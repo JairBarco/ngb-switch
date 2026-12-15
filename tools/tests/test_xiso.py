@@ -227,15 +227,19 @@ class Cli(XisoBase):
             self.assertEqual(cli.main(["xbe-info", self.iso]), 0)
         self.assertIn("4E470001", out.getvalue())
 
-    def test_list_needs_image(self):
+    def test_list_folder(self):
         d = os.path.join(self.tmp, "folder")
-        os.mkdir(d)
+        os.makedirs(os.path.join(d, "media"))
         with open(os.path.join(d, "default.xbe"), "wb") as fh:
             fh.write(self.xbe)
-        with contextlib.redirect_stderr(io.StringIO()):
-            self.assertEqual(cli.main(["extract", d, "--list"]), 2)
-        self.assertIsInstance(inputs.classify(d), inputs.Input)
-
+        with open(os.path.join(d, "media", "a.txt"), "wb") as fh:
+            fh.write(b"abc")
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(cli.main(["extract", d, "--list"]), 0)
+        self.assertIn("default.xbe", out.getvalue())
+        self.assertIn("media/a.txt", out.getvalue())
+        self.assertIn("2 files, 1 folders, %d bytes" % (len(self.xbe) + 3), out.getvalue())
 
 if __name__ == "__main__":
     unittest.main()

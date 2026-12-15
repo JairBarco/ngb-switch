@@ -386,8 +386,27 @@ def run(opts: Options, out=None) -> int:
     state_path = os.path.join(opts.out, STATE_FILE)
     if opts.dry_run:
         state = _load_state(state_path)
-        say("dry run: nothing is read beyond the state file, nothing is written")
+        say("dry run: only the input's headers and the state file are read, nothing is written")
         say("input  %s" % os.path.abspath(os.path.expanduser(opts.input)))
+        # Recognise the input now (volume descriptor and directory tables only, no hashing), so a wrong path or an
+        # unreadable image is reported here rather than after the first stages of a real run.
+        try:
+            inp = inputs.classify(opts.input)
+            if inp.kind == "image":
+                with xiso.Image(inp.image_path) as img:
+                    e = img.find("default.xbe")
+                    if e is None or e.is_dir:
+                        raise inputs.InputError("the disc image %s has no default.xbe at its root" % inp.image_path)
+                    files, _, nbytes = img.totals()
+                    say("       %s, partition at 0x%X; %d files, %.1f MB; default.xbe %d bytes"
+                        % (img.volume.kind, img.volume.partition_offset, files, nbytes / 1e6, e.size))
+                if inp.image_path != inp.path:
+                    say("       image file %s" % inp.image_path)
+            else:
+                say("       %s: %s" % (inp.detail, inp.xbe_path))
+        except (OSError, ValueError) as e:
+            say("input not usable: %s" % e)
+            return EXIT_FAILED
         say("out    %s  (logs in %s)" % (opts.out, os.path.join(opts.out, "logs")))
         forced = opts.force
         for i, s in enumerate(stages, 1):

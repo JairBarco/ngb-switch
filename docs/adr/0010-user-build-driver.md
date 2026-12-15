@@ -67,7 +67,10 @@ or **read XDVDFS in pure Python** (chosen; about 250 lines, read-only, bounds-ch
 6. **Inputs**: folder with `default.xbe`; `default.xbe`; XDVDFS image detected by content (partition at 0,
    0x18300000, 0x0FD90000 or 0x02080000); a folder holding exactly one image; single-track `MODE1/2048` `.cue`.
    Archives and other `.cue` layouts stop with "unpack/convert first". `verify-input` and `xbe-info` read
-   `default.xbe` straight from an image, so no extraction is needed to check a dump.
+   `default.xbe` straight from an image, so no extraction is needed to check a dump. (Amended 2026-12-15, ISO usage
+   pass: `verify-input`, `xbe-info`, `extract --list` and `build --dry-run` accept the same layouts through one
+   classifier; the dry run reads the image's headers so a bad input fails before a real run; a `.cue` may carry a
+   byte-order mark, CRLF, a backslash path or different letter case; truncated images are named as such.)
 7. **Version detection**: `verify-input` prints title ID, region flags, certificate version, disc number and
    certificate timestamp, and matches them against the optional `Region flags` and `XBE timestamp` columns of
    `docs/known-hashes.md` to say which release the header claims to be, even when the hash differs. A file that is
