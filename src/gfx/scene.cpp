@@ -123,7 +123,11 @@ std::string parse_scene(const std::string& text, Scene* out) {
             s.tris.push_back({a, c, d});
         } else if (k == "rc_random" && t.size() == 3) {
             Rng rng(std::strtoull(t[1].c_str(), nullptr, 10));
-            s.combiner = random_config(rng, std::atoi(t[2].c_str()));
+            // random_config writes stages[0..n) and retries until the config validates: n outside 1..8 overflowed
+            // the stage array or looped forever.
+            const int n = std::atoi(t[2].c_str());
+            if (n < 1 || n > static_cast<int>(kMaxCombinerStages)) return at + "rc_random stage count must be 1..8";
+            s.combiner = random_config(rng, n);
         } else if (k.rfind("rc_", 0) == 0) {
             err = parse_combiner_line(line, &s.combiner);
             if (!err.empty()) return at + err;

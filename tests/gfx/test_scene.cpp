@@ -21,6 +21,10 @@ TEST(parser_accepts_and_rejects) {
     CHECK(!parse_scene("size 8 8\n", &s).empty());                    // no name
     CHECK(!parse_scene("scene a\nv 0 0\nv 1 1\n", &s).empty());        // incomplete triangle
     CHECK(!parse_scene("scene a\nwhat 1\n", &s).empty());              // unknown directive
+    // rc_random with a stage count outside 1..8 used to write past the stage array or loop forever
+    CHECK(!parse_scene("scene a\nrc_random 1 9\n", &s).empty());
+    CHECK(!parse_scene("scene a\nrc_random 1 0\n", &s).empty());
+    CHECK(parse_scene("scene a\nsize 8 8\nrc_random 1 8\nrect 0 0 8 8 v0=1,0,0,1\n", &s).empty());
     // a bare "desc" (or "desc" followed only by a comment) used to throw std::out_of_range
     CHECK(parse_scene("scene a\ndesc\nsize 8 8\nrect 0 0 8 8 v0=1,0,0,1\n", &s).empty() && s.desc.empty());
     CHECK(parse_scene("scene a\n  desc# note\nsize 8 8\nrect 0 0 8 8 v0=1,0,0,1\n", &s).empty());
