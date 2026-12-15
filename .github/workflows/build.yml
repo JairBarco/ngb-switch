@@ -10,7 +10,7 @@ jobs:
     name: host-tests
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Configure, build and run unit tests (portable core)
         run: scripts/build-host.sh
   switch-nro:
@@ -19,7 +19,7 @@ jobs:
     container:
       image: devkitpro/devkita64:20260219
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Build NRO
         run: make
       - name: Upload NRO (our code only, no game data)

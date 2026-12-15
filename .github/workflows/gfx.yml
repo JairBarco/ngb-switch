@@ -21,7 +21,7 @@ jobs:
     name: gfx host tests (ASan/UBSan)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Build and run src/gfx tests and the CPU scene check
         run: make -C src/gfx test
 
@@ -29,7 +29,7 @@ jobs:
     name: gfx scenes on lavapipe
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Install the Vulkan loader, lavapipe and glslang from apt
         id: deps
         run: |
