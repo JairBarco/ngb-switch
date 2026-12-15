@@ -93,3 +93,21 @@ content of MoltenVK and the Vulkan loader with it. Licence compatibility with GP
 | Vulkan loader (Khronos) | https://github.com/KhronosGroup/Vulkan-Loader | not pinned | Apache-2.0 | Planned dependency (user-installed, dynamic link) | Vulkan loader for the host shell |
 | SDL2 (libsdl.org) or GLFW | https://github.com/libsdl-org/SDL, https://github.com/glfw/glfw | not pinned | zlib | Planned dependency, one of the two (user-installed, dynamic link) | Window, surface, input and audio for the host shell |
 | Ryubing (Ryujinx fork) | https://git.ryujinx.app/ryubing/ryujinx; read on the GitHub copy `Leuconoe/Ryubing` | `69f2c09` (copy, **unverified** against canonical) | MIT | Read for facts | Homebrew launch behaviour without firmware or keys, command-line flags (ADR 0019 (a)). Nothing from the emulator enters the repo or CI |
+
+## ADR 0023 (feat/m4-boot): boot sequence, guest space, kernel header stand-in, TLS, USB stubs
+All code is original, written for this project, GPL-3.0-or-later. **No third-party code was copied.** The facts below
+are public format and hardware facts, read for understanding; no game-derived address, symbol or string is in the
+tree (the harness's detailed log stays under `~/ngb-local`). Working assumption, not legal advice, lawyer review owed.
+
+| Source | URL | Version read | Licence (as read) | Status | Facts used |
+|---|---|---|---|---|---|
+| Microsoft PE format specification | https://learn.microsoft.com/en-us/windows/win32/debug/pe-format | read 2026-12-15 | Microsoft documentation (no code taken) | Read for facts | Minimal PE header stand-in at 0x80010000 (`rt_boot.cpp`): `MZ`, `e_lfanew` at 0x3C, `PE\0\0`, machine 0x014C (i386), optional-header magic 0x010B, section-name field |
+| xboxdevwiki.net Memory, Kernel, Hard Drive | https://xboxdevwiki.net/Memory, https://xboxdevwiki.net/Kernel, https://xboxdevwiki.net/Hard_Drive | read 2026-12-15 | wiki text (no code taken) | Read for facts | Kernel image at 0x80010000; USB (OHCI) controller windows 0xFED00000 and 0xFED08000 (unverified); partition table Partition0..5 (config area, E, C, X, Y, Z) and the 512 KiB config-area size (unverified) |
+| nxdk `lib/xboxkrnl/xboxkrnl.h` | https://github.com/XboxDev/nxdk/tree/848bc0e9b4cf/lib/xboxkrnl | `848bc0e9b4cf` | CC0-1.0 | Read for facts | `KTHREAD.TlsData` offset 0x28 (`sched_adapter.cpp`); `LAUNCH_DATA_PAGE` field offsets (`rt_boot.cpp`) |
+| Intel 64 and IA-32 SDM, vol. 1, 8.1.5 | https://www.intel.com/content/www/us/en/developer/articles/technical/intel-sdm.html | read 2026-12-15 | Intel documentation | Read for facts | x87 control word reset value 0x037F (`rt_gen_bridge.c`) |
+| Cxbx-Reloaded | https://github.com/Cxbx-Reloaded/Cxbx-Reloaded/tree/585c49a50af1 | `585c49a50af1` | GPL-2.0-or-later | Read for facts | Second source for the Harddisk0 partition-to-drive mapping (`path_map.cpp`; unverified) |
+
+The TLS-slot behaviour (negative TLS index, `[TlsData] = TlsData + 4`) and the start-up opens of `Partition1` and
+`Partition5` were observed on the local host boot harness (ADR 0023). They are described in prose only, as generic
+XAPI/compiler behaviour; no game code, address or string from those runs is committed. Working assumption, not legal
+advice, lawyer review owed.

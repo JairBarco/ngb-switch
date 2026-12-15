@@ -44,6 +44,11 @@ bool parse_xbe(const std::vector<uint8_t>& x, XbeInfo& o, std::string& err) {
         err = "header size " + hx(o.headers_size) + " is outside the file";
         return false;
     }
+    // The image span must fit the 32-bit address space and hold the headers (they are copied to the base).
+    if (uint64_t(o.base) + o.image_size > 0x100000000ull || o.headers_size > o.image_size) {
+        err = "image span " + hx(o.base) + " (+" + hx(o.image_size) + ") is not a valid 32-bit range holding the headers";
+        return false;
+    }
     if (nsect == 0 || nsect > kMaxSections) {
         err = "implausible section count " + std::to_string(nsect);
         return false;
@@ -83,6 +88,12 @@ bool parse_xbe(const std::vector<uint8_t>& x, XbeInfo& o, std::string& err) {
         s.header_va = sect_va + i * kSectionHeaderSize;
         if (uint64_t(s.raw) + s.rsize > x.size()) {
             err = "section " + std::to_string(i) + " raw data is outside the file";
+            return false;
+        }
+        // Sections live inside the image span the loader claims: otherwise a crafted header could load over kernel
+        // data or the alias window (the span check above makes va + vsize overflow-free).
+        if (s.va < o.base || uint64_t(s.va) + s.vsize > uint64_t(o.base) + o.image_size) {
+            err = "section " + std::to_string(i) + " at " + hx(s.va) + " (+" + hx(s.vsize) + ") is outside the image";
             return false;
         }
         if (s.executable() && s.vsize) {

@@ -1,6 +1,8 @@
 #!/bin/sh
 # Builds the host boot harness (see Makefile). Space-safe: every path is quoted.
 set -eu
+# Local only (ADR 0023): never in CI, checked before anything is read or created.
+if [ -n "${CI:-}" ] || [ -n "${GITHUB_ACTIONS:-}" ]; then echo "host-boot: local only, not built in CI"; exit 3; fi
 here=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$here/../.." && pwd -P)
 : "${NGB_GEN_DIR:?NGB_GEN_DIR is required}"
@@ -19,7 +21,6 @@ out=$(cd "$out" && pwd -P)
 case "$out/" in "$repo"/*) echo "host-boot: refusing NGB_HOST_OUT inside the repository ($out)"; exit 3;; esac
 gen=$(cd "$NGB_GEN_DIR" && pwd -P)
 case "$gen/" in "$repo"/*) echo "host-boot: refusing an NGB_GEN_DIR inside the repository ($gen)"; exit 3;; esac
-if [ -n "${CI:-}" ]; then echo "host-boot: local only, not built in CI"; exit 3; fi
 
 CC=${CC:-cc}
 CXX=${CXX:-c++}

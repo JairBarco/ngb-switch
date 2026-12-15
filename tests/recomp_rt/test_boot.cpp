@@ -93,6 +93,15 @@ TEST(xbe_parse) {
     bad = synthetic_xbe(126, 25);
     put32(bad, 0x348 + 0xC, 0x10000);  // raw data past the end of the file
     CHECK(!kshim::parse_xbe(bad, info, err));
+    bad = synthetic_xbe(126, 25);
+    put32(bad, 0x348 + 8, 0xFFFFFFF0u);  // section vsize runs past the image (and would wrap 32 bits)
+    CHECK(!kshim::parse_xbe(bad, info, err));
+    bad = synthetic_xbe(126, 25);
+    put32(bad, 0x348 + 4, 0x80000000u);  // section placed outside the image span
+    CHECK(!kshim::parse_xbe(bad, info, err));
+    bad = synthetic_xbe(126, 25);
+    put32(bad, 0x10C, 0x200);  // image smaller than the headers
+    CHECK(!kshim::parse_xbe(bad, info, err));
 }
 
 TEST(guest_space_alias) {
