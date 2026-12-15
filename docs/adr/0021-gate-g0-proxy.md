@@ -43,7 +43,7 @@ Option 2. **G0 is passed by a build when all four conditions hold, measured on t
 | G0.3 | **Per-frame budget.** Each enforced runtime subsystem's per-frame cost, projected to a stock A57 (proxy ms × 10, (E)), fits its allocation of the **33.3 ms** frame in [FRAME_BUDGET.md](../perf/FRAME_BUDGET.md); the **16.7 ms** column is reported, not enforced | same job, `frame` section of `budgets.json` | Yes (33.3 ms), report only (16.7 ms) |
 | G0.4 | **Correctness of fast paths.** Every fast path is bit-identical to the reference path (checksum oracles in both benches, `tests/perf/test_guest_mem_fast.cpp`) | ctest `perf_guest_mem_fast`, `make -C bench/runtime test`, oracles | Yes |
 
-**Status on 2026-12-15 (PR #38, run on the CI arm64 runner):** G0.1 pass (BENCH_RESULTS.md; 1.21x M1, ≈ 1.25x gcc at
+**Status on 2026-12-15 (PR #38, CI arm64 runner, workflow `perf-g0` run 49630683731):** G0.1 pass (BENCH_RESULTS.md; 1.21x M1, ≈ 1.25x gcc at
 M1 weights), G0.2 pass, G0.3 pass for every enforced row, G0.4 pass. **G0 (proxy) is passed.** The numbers are in
 FRAME_BUDGET.md. This says the runtime around the game is cheap enough and the codegen recipe points the right way; it
 says nothing about the game's own tick cost.

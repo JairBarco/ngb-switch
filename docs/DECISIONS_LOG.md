@@ -81,6 +81,10 @@ ADR statuses moved from Proposed to Accepted on 2026-12-15: 0001-0008 (0001, 000
 | BENCH-1 | Unknown; blocked on hardware (`ngb-diag`). Fallback: the page-checked path [H] | [BENCH_RESULTS.md §9](architecture/BENCH_RESULTS.md), [ADR 0009](adr/0009-optimisation-recipe-v1.md) | 2026-12-15 |
 | BENCH-2 | Yes [H] | [BENCH_RESULTS.md §9](architecture/BENCH_RESULTS.md), [ADR 0009](adr/0009-optimisation-recipe-v1.md) | 2026-12-15 |
 | BENCH-3 | No [A] | [BENCH_RESULTS.md §9](architecture/BENCH_RESULTS.md), [ADR 0009](adr/0009-optimisation-recipe-v1.md) | 2026-12-15 |
+| PERF-1 | Yes: G0 is a proxy gate (ADR 0021), A57 criterion moved to G2; standing policy [A] | [ADR 0021](adr/0021-gate-g0-proxy.md) | 2026-12-15 |
+| PERF-2 | Yes: projection factor 10 until G2 measures it; standing policy [H] | [ADR 0021](adr/0021-gate-g0-proxy.md) | 2026-12-15 |
+| PERF-3 | Yes: recipe amendment B3a behind a lifter option, A/B at G1; standing policy [A] | [ADR 0021](adr/0021-gate-g0-proxy.md) | 2026-12-15 |
+| PERF-4 | Yes: emulator runs labelled (EMU), never counted toward G0.3/G2; standing policy [H] | [ADR 0021](adr/0021-gate-g0-proxy.md) | 2026-12-15 |
 | REV-1 | Yes (done: ADR 0013 amendment, `74fdbe1`) [A] | [2026-12-wave2-review.md §6](reviews/2026-12-wave2-review.md) | 2026-12-15 |
 | REV-2 | No; move those checks above the allow short-circuit. Accepted; code change still open (legal-steward) [A] | [2026-12-wave2-review.md §6](reviews/2026-12-wave2-review.md) | 2026-12-15 |
 | REV-3 | Yes (done in #26) [A] | [2026-12-wave2-review.md §6](reviews/2026-12-wave2-review.md) | 2026-12-15 |

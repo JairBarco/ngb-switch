@@ -28,7 +28,7 @@ Status as of 2026-12-15 (agents report; the founder closes milestones):
 | M2 Platform layer with synthetic input | No | In progress: `src/platform` portable logic with host tests and the `ngb-diag` NRO (ADR 0012); scheduler, memory and display parts not built |
 | M3 Recompile pipeline against the user's disc | **Yes** | User-side driver ready (`tools/ngb`, ADR 0010); blocked on the founder's local disc dump |
 | M4 Boots | Yes | Not started |
-| M5 Playable at stable fps | Yes | Not started; proxy evidence and optimisation recipe v1 in [BENCH_RESULTS.md](architecture/BENCH_RESULTS.md) / ADR 0009 (gate G0 still open) |
+| M5 Playable at stable fps | Yes | Not started; proxy evidence and optimisation recipe v1 in [BENCH_RESULTS.md](architecture/BENCH_RESULTS.md) / ADR 0009; gate G0 redefined as a proxy gate and passed on host and arm64 proxy ([ADR 0021](adr/0021-gate-g0-proxy.md), [FRAME_BUDGET.md](perf/FRAME_BUDGET.md)); G1/G2 open |
 | M6 Settings menu | Partly (UI and store no; tuning yes) | In progress: settings library v3 and the overlay menu model with goldens (ADR 0016); Switch presenter backend not built |
 | M7 Enhancements | Yes | Not started |
 

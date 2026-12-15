@@ -29,5 +29,6 @@ Start from [`0000-template.md`](0000-template.md).
 | 0015 | [Kernel shim design and licensing](0015-kernel-shim.md) | Accepted (2026-12-15) with caveat |
 | 0016 | [Overlay menu architecture](0016-overlay-menu.md) | Accepted (2026-12-15) |
 | 0017 | [Kernel shim on the real scheduler, guest register state (S1)](0017-kshim-sched-glue.md) | Proposed |
+| 0021 | [Gate G0 on host and arm64 proxy](0021-gate-g0-proxy.md) | Accepted (2026-12-15, standing policy) |
 
 Add a row when you add an ADR (rows from parallel PRs are merged by the maintainer).
