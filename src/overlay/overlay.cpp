@@ -1,0 +1,71 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "overlay.hpp"
+
+#include "../platform/input_map.hpp"
+
+namespace ngb::overlay {
+
+using namespace ngb::platform;
+
+bool OverlayController::Repeat::fire(bool now, int dt) {
+    if (!now) { was = false; held_ms = 0; return false; }
+    if (!was) { was = true; held_ms = 0; next_ms = kRepeatDelayMs; return true; }
+    held_ms += dt;
+    if (held_ms >= next_ms) { next_ms += kRepeatIntervalMs; return true; }
+    return false;
+}
+
+OverlayOutput OverlayController::update(int dt, const PadFrame& in) {
+    menu.update(dt);
+    const bool chord = overlay_chord_held(in.buttons);
+    const bool rising = chord && !chord_prev_;
+    chord_prev_ = chord;
+
+    if (rising) {
+        if (menu.is_open()) {
+            if (menu.close()) swallow_ = in.buttons;  // refused while the keep-or-revert dialog is up
+        } else {
+            menu.open();
+            swallow_ = in.buttons;
+        }
+    }
+    swallow_ &= in.buttons;  // a swallowed button is released once it goes up
+    const std::uint64_t eff = strip_overlay_chord(in.buttons) & ~swallow_;
+
+    if (menu.is_open()) {
+        auto edge = [&](std::uint64_t bit) { return (eff & bit) && !(prev_buttons_ & bit); };
+        const bool up = (eff & SW_UP) || in.ly > kStickThreshold;
+        const bool down = (eff & SW_DOWN) || in.ly < -kStickThreshold;
+        const bool left = (eff & SW_LEFT) || in.lx < -kStickThreshold;
+        const bool right = (eff & SW_RIGHT) || in.lx > kStickThreshold;
+        if (rep_[0].fire(up, dt)) menu.handle(Nav::Up);
+        if (rep_[1].fire(down, dt)) menu.handle(Nav::Down);
+        if (rep_[2].fire(left, dt)) menu.handle(Nav::Left);
+        if (rep_[3].fire(right, dt)) menu.handle(Nav::Right);
+        if (edge(SW_A)) menu.handle(Nav::Accept);
+        if (edge(SW_B)) menu.handle(Nav::Back);
+        if (edge(SW_X)) menu.handle(Nav::Reset);
+        if (edge(SW_Y)) menu.handle(Nav::SwitchProfile);
+        if (edge(SW_ZL)) menu.handle(Nav::PagePrev);
+        if (edge(SW_ZR)) menu.handle(Nav::PageNext);
+        if (in.touch_down && !touch_prev_) touch_menu(menu, compute_layout(menu, w_, h_), in.touch_x, in.touch_y);
+        if (!menu.is_open()) swallow_ |= in.buttons;  // closed with B: the game must not see that B press
+    } else {
+        for (Repeat& r : rep_) r.fire(false, dt);
+    }
+    touch_prev_ = in.touch_down;
+    prev_buttons_ = eff;
+
+    OverlayOutput out;
+    out.block_game_input = menu.is_open();
+    out.want_pause = menu.is_open();
+    out.game_buttons = menu.is_open() ? 0 : (strip_overlay_chord(in.buttons) & ~swallow_);
+    return out;
+}
+
+void OverlayController::draw(DrawList& dl, int w, int h) const {
+    if (perf_visible()) perf.draw(dl, w, h, menu.lang(), menu.high_contrast());
+    if (menu.is_open()) draw_menu(menu, dl, w, h);
+}
+
+}  // namespace ngb::overlay
