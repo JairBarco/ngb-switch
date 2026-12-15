@@ -85,12 +85,27 @@ struct LoadResult {
 };
 
 LoadResult load_from_string(const std::string& toml_text);
-// A missing file is not an error: defaults are returned with a warning.
+// A missing file is not an error: defaults are returned with a warning. Before reading, leftovers of an interrupted save
+// are recovered (see save_to_file); what was done is reported as a warning.
 LoadResult load_from_file(const std::string& path);
 
 std::string to_toml(const Settings& s);
-// Writes via temp file + rename. Returns false and fills *err on failure.
+// SD-safe save, the sequence of src/platform/atomic_save.hpp (never renames over an existing file, which the Switch SD
+// devoptab does not guarantee): write <path>.tmp, flush + fsync, read back and compare; if <path> exists remove
+// <path>.bak and rename <path> -> <path>.bak; rename <path>.tmp -> <path> (on failure the .bak is put back). One
+// .bak is kept. Returns false and fills *err on failure.
 bool save_to_file(const std::string& path, const Settings& s, std::string* err = nullptr);
+
+namespace detail {
+// File operations behind save_to_file / load_from_file. Tests swap them to simulate the Switch SD (no
+// rename-over-existing) and power cuts. Each returns true on success.
+struct FileOps {
+    bool (*write_file)(const std::string& path, const std::string& data);  // create/truncate, flush, fsync
+    bool (*rename_file)(const std::string& from, const std::string& to);
+    bool (*remove_file)(const std::string& path);
+};
+FileOps& file_ops();
+}  // namespace detail
 
 // Result of mode resolution: what the renderer/presenter should use right now.
 struct ResolvedGraphics {

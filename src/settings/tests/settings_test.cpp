@@ -239,6 +239,119 @@ TEST(file_save_load_atomic) {
     CHECK(!save_to_file("/nonexistent_dir_ngb/x.toml", s, &err) && !err.empty());
 }
 
+// ---- SD-safe save: Switch semantics (no rename over an existing file) and power cuts -------------------------
+
+namespace sim {
+int ops_left = -1;  // mutating calls before the power cut; -1 = never
+bool cut() {
+    if (ops_left == 0) return true;
+    if (ops_left > 0) --ops_left;
+    return false;
+}
+bool exists(const std::string& p) { return access(p.c_str(), F_OK) == 0; }
+bool write_file(const std::string& p, const std::string& d) {
+    if (cut()) {  // the cut lands in the middle of this write: half the bytes reach the card
+        if (FILE* f = std::fopen(p.c_str(), "wb")) { std::fwrite(d.data(), 1, d.size() / 2, f); std::fclose(f); }
+        ops_left = 0;
+        return false;
+    }
+    FILE* f = std::fopen(p.c_str(), "wb");
+    if (!f) return false;
+    bool ok = std::fwrite(d.data(), 1, d.size(), f) == d.size();
+    return std::fclose(f) == 0 && ok;
+}
+bool rename_file(const std::string& a, const std::string& b) {
+    if (cut() || exists(b)) return false;  // Switch SD devoptab: rename over an existing file is not guaranteed
+    return std::rename(a.c_str(), b.c_str()) == 0;
+}
+bool remove_file(const std::string& p) { return !cut() && std::remove(p.c_str()) == 0; }
+struct Install {
+    detail::FileOps saved = detail::file_ops();
+    Install() { detail::file_ops() = {write_file, rename_file, remove_file}; ops_left = -1; }
+    ~Install() { detail::file_ops() = saved; ops_left = -1; }
+};
+}  // namespace sim
+
+static std::string temp_path(const char* tag) {
+    return std::string(getenv("TMPDIR") ? getenv("TMPDIR") : "/tmp") + "/ngb_settings_" + tag + "_" +
+           std::to_string(getpid()) + ".toml";
+}
+static void cleanup(const std::string& p) {
+    for (const char* s : {"", ".tmp", ".bak"}) std::remove((p + s).c_str());
+}
+
+TEST(save_never_relies_on_rename_over_existing) {
+    sim::Install fs;
+    const std::string p = temp_path("sd");
+    cleanup(p);
+    Settings s;
+    std::string err;
+    for (int aniso : {2, 8, 16}) {  // the second and third saves used to fail on the Switch SD (review F6)
+        s.docked.anisotropic = aniso;
+        CHECK(save_to_file(p, s, &err));
+        CHECK(load_from_file(p).settings.docked.anisotropic == aniso);
+    }
+    CHECK(!sim::exists(p + ".tmp") && sim::exists(p + ".bak"));  // one rolling backup
+    cleanup(p);
+}
+
+TEST(power_cut_at_every_step_of_a_save_leaves_old_or_new) {
+    sim::Install fs;
+    const std::string p = temp_path("cut");
+    bool saw_old = false, saw_new = false, completed = false;
+    for (int k = 0; k < 10 && !completed; ++k) {
+        cleanup(p);
+        Settings old_s, new_s;
+        old_s.docked.anisotropic = 2;
+        new_s.docked.anisotropic = 16;
+        std::string err;
+        CHECK(save_to_file(p, old_s, &err));  // a previous save with its own backup cycle
+        CHECK(save_to_file(p, old_s, &err));
+        sim::ops_left = k;
+        completed = save_to_file(p, new_s, &err) && sim::ops_left != 0;
+        sim::ops_left = -1;  // power back; the next boot loads
+        LoadResult r = load_from_file(p);
+        CHECK(r.diag.ok());
+        const int a = r.settings.docked.anisotropic;
+        CHECK(a == 2 || a == 16);
+        saw_old |= a == 2;
+        saw_new |= a == 16;
+        CHECK(!sim::exists(p + ".tmp"));
+    }
+    CHECK(completed && saw_old && saw_new);
+    cleanup(p);
+}
+
+TEST(load_recovers_interrupted_save_states) {
+    const std::string p = temp_path("rec");
+    auto put = [](const std::string& f, const Settings& s) { std::ofstream(f, std::ios::binary) << to_toml(s); };
+    Settings a, b;
+    a.docked.anisotropic = 2;
+    b.docked.anisotropic = 16;
+    // Cut between "path -> bak" and "tmp -> path": the verified tmp is the newest version.
+    cleanup(p);
+    put(p + ".bak", a);
+    put(p + ".tmp", b);
+    LoadResult r = load_from_file(p);
+    CHECK(r.settings.docked.anisotropic == 16 && has_warning(r.diag, "interrupted save completed"));
+    CHECK(sim::exists(p) && !sim::exists(p + ".tmp"));
+    // Only the backup survived.
+    cleanup(p);
+    put(p + ".bak", a);
+    r = load_from_file(p);
+    CHECK(r.settings.docked.anisotropic == 2 && has_warning(r.diag, "restored"));
+    // Committed file plus a half-written tmp from a later cut: the file wins, the tmp goes.
+    std::ofstream(p + ".tmp", std::ios::binary) << "[docked";
+    r = load_from_file(p);
+    CHECK(r.diag.ok() && r.settings.docked.anisotropic == 2 && !sim::exists(p + ".tmp"));
+    // A first save that never committed: defaults, the tmp is removed.
+    cleanup(p);
+    std::ofstream(p + ".tmp", std::ios::binary) << "config_vers";
+    r = load_from_file(p);
+    CHECK(r.diag.ok() && r.settings.docked.anisotropic == Settings().docked.anisotropic && !sim::exists(p + ".tmp"));
+    cleanup(p);
+}
+
 // ---- schema v3: fps_mode, overlay readability flags, overlay chord -------------------------------------------
 
 TEST(v3_defaults) {

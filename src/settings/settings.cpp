@@ -8,6 +8,8 @@
 #include <functional>
 #include <limits>
 #include <sstream>
+#include <sys/stat.h>
+#include <unistd.h>
 
 #include "toml_lite.hpp"
 
@@ -370,16 +372,69 @@ LoadResult load_from_string(const std::string& text) {
     return res;
 }
 
+namespace {
+bool file_exists(const std::string& p) {
+    struct stat st;
+    return ::stat(p.c_str(), &st) == 0;
+}
+bool read_all(const std::string& p, std::string* out) {
+    std::ifstream in(p, std::ios::binary);
+    if (!in) return false;
+    std::stringstream ss;
+    ss << in.rdbuf();
+    *out = ss.str();
+    return !in.bad();
+}
+bool posix_write(const std::string& path, const std::string& data) {
+    std::FILE* f = std::fopen(path.c_str(), "wb");
+    if (!f) return false;
+    bool ok = data.empty() || std::fwrite(data.data(), 1, data.size(), f) == data.size();
+    ok = std::fflush(f) == 0 && ok;
+    ok = ::fsync(fileno(f)) == 0 && ok;
+    ok = std::fclose(f) == 0 && ok;
+    return ok;
+}
+bool posix_rename(const std::string& a, const std::string& b) { return std::rename(a.c_str(), b.c_str()) == 0; }
+bool posix_remove(const std::string& p) { return std::remove(p.c_str()) == 0; }
+
+// Same states as platform::recover_save. Returns a note for the diagnostics, or an empty string.
+std::string recover_file(const std::string& path) {
+    const std::string tmp = path + ".tmp", bak = path + ".bak";
+    detail::FileOps& ops = detail::file_ops();
+    if (file_exists(path)) {
+        if (file_exists(tmp) && ops.remove_file(tmp)) return "removed '" + tmp + "' left by an interrupted save";
+        return std::string();
+    }
+    if (file_exists(bak)) {
+        // Cut between "path -> bak" and "tmp -> path": tmp was complete and verified before the first rename.
+        if (file_exists(tmp) && ops.rename_file(tmp, path)) return "interrupted save completed from '" + tmp + "'";
+        if (ops.rename_file(bak, path)) return "interrupted save: previous settings restored from '" + bak + "'";
+        return "interrupted save: could not restore '" + bak + "'";
+    }
+    if (file_exists(tmp) && ops.remove_file(tmp)) return "removed '" + tmp + "' left by an interrupted first save";
+    return std::string();
+}
+}  // namespace
+
+namespace detail {
+FileOps& file_ops() {
+    static FileOps ops{posix_write, posix_rename, posix_remove};
+    return ops;
+}
+}  // namespace detail
+
 LoadResult load_from_file(const std::string& path) {
-    std::ifstream in(path, std::ios::binary);
-    if (!in) {
+    const std::string note = recover_file(path);
+    std::string text;
+    if (!read_all(path, &text)) {
         LoadResult res;
+        if (!note.empty()) res.diag.warnings.push_back(note);
         res.diag.warnings.push_back("no settings file at '" + path + "', using defaults");
         return res;
     }
-    std::stringstream ss;
-    ss << in.rdbuf();
-    return load_from_string(ss.str());
+    LoadResult res = load_from_string(text);
+    if (!note.empty()) res.diag.warnings.insert(res.diag.warnings.begin(), note);
+    return res;
 }
 
 // ---- save --------------------------------------------------------------------------------------
@@ -450,18 +505,25 @@ std::string to_toml(const Settings& s) {
 }
 
 bool save_to_file(const std::string& path, const Settings& s, std::string* err) {
-    std::string tmp = path + ".tmp";
-    {
-        std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
-        if (!out) { if (err) *err = "cannot open '" + tmp + "' for writing"; return false; }
-        out << to_toml(s);
-        out.flush();
-        if (!out) { if (err) *err = "write failed for '" + tmp + "'"; return false; }
-    }
-    if (std::rename(tmp.c_str(), path.c_str()) != 0) {
-        std::remove(tmp.c_str());
-        if (err) *err = "rename to '" + path + "' failed";
+    detail::FileOps& ops = detail::file_ops();
+    const std::string tmp = path + ".tmp", bak = path + ".bak";
+    const std::string text = to_toml(s);
+    auto fail = [&](const std::string& why) {
+        ops.remove_file(tmp);
+        if (err) *err = why;
         return false;
+    };
+    if (!ops.write_file(tmp, text)) return fail("cannot write '" + tmp + "'");
+    std::string back;
+    if (!read_all(tmp, &back) || back != text) return fail("verify failed for '" + tmp + "'");
+    const bool had_old = file_exists(path);
+    if (had_old) {
+        if (file_exists(bak) && !ops.remove_file(bak)) return fail("cannot remove '" + bak + "'");
+        if (!ops.rename_file(path, bak)) return fail("cannot rename '" + path + "' to '" + bak + "'");
+    }
+    if (!ops.rename_file(tmp, path)) {
+        if (had_old) ops.rename_file(bak, path);  // put the previous file back
+        return fail("rename to '" + path + "' failed");
     }
     return true;
 }

@@ -17,16 +17,62 @@ std::string join_path(const std::string& a, const std::string& b) {
 }
 
 bool write_file_atomic(FileSystem& fs, const std::string& path, const std::vector<std::uint8_t>& data) {
-    const std::string tmp = path + ".tmp";
+    const std::string tmp = path + ".tmp", bak = path + ".bak";
     if (!fs.write_file(tmp, data)) {
         fs.remove(tmp);
         return false;
     }
+    const bool had_old = fs.exists(path);
+    if (had_old) {
+        if (fs.exists(bak) && !fs.remove(bak)) {
+            fs.remove(tmp);
+            return false;
+        }
+        if (!fs.rename(path, bak)) {
+            fs.remove(tmp);
+            return false;
+        }
+    }
     if (!fs.rename(tmp, path)) {
+        if (had_old) fs.rename(bak, path);  // put the previous file back
         fs.remove(tmp);
         return false;
     }
+    if (fs.exists(bak)) fs.remove(bak);  // best effort: recover_atomic() also removes it
     return true;
+}
+
+const char* to_string(Recovery r) {
+    switch (r) {
+        case Recovery::Nothing: return "nothing to do";
+        case Recovery::RemovedLeftovers: return "removed stale tmp/bak";
+        case Recovery::PromotedTmp: return "promoted tmp";
+        case Recovery::RestoredBackup: return "restored bak";
+        case Recovery::Failed: return "recovery failed";
+    }
+    return "?";
+}
+
+Recovery recover_atomic(FileSystem& fs, const std::string& path) {
+    const std::string tmp = path + ".tmp", bak = path + ".bak";
+    const bool has_tmp = fs.exists(tmp), has_bak = fs.exists(bak);
+    if (fs.exists(path)) {
+        if (!has_tmp && !has_bak) return Recovery::Nothing;
+        bool ok = true;
+        if (has_tmp) ok = fs.remove(tmp) && ok;
+        if (has_bak) ok = fs.remove(bak) && ok;
+        return ok ? Recovery::RemovedLeftovers : Recovery::Failed;
+    }
+    if (has_bak) {
+        if (has_tmp) {
+            if (!fs.rename(tmp, path)) return Recovery::Failed;
+            fs.remove(bak);
+            return Recovery::PromotedTmp;
+        }
+        return fs.rename(bak, path) ? Recovery::RestoredBackup : Recovery::Failed;
+    }
+    if (has_tmp) return fs.remove(tmp) ? Recovery::RemovedLeftovers : Recovery::Failed;
+    return Recovery::Nothing;
 }
 
 // ---- POSIX ----------------------------------------------------------------------------------------------
@@ -115,7 +161,14 @@ std::int64_t MemFileSystem::file_size(const std::string& path) {
     return it == files_.end() ? -1 : static_cast<std::int64_t>(it->second.size());
 }
 
+bool MemFileSystem::mutate_ok() {
+    if (cut_in_ == 0) return false;
+    if (cut_in_ > 0) --cut_in_;
+    return true;
+}
+
 bool MemFileSystem::write_file(const std::string& path, const std::vector<std::uint8_t>& data) {
+    if (!mutate_ok()) return false;
     ++writes_;
     if (cut_after_ >= 0) {
         std::size_t n = std::min<std::size_t>(static_cast<std::size_t>(cut_after_), data.size());
@@ -128,18 +181,20 @@ bool MemFileSystem::write_file(const std::string& path, const std::vector<std::u
 }
 
 bool MemFileSystem::rename(const std::string& from, const std::string& to) {
+    if (!mutate_ok()) return false;
     if (fail_rename_) {
         fail_rename_ = false;
         return false;
     }
     auto it = files_.find(from);
     if (it == files_.end()) return false;
+    if (files_.count(to)) return false;  // Switch SD semantics: no rename over an existing file
     files_[to] = std::move(it->second);
     files_.erase(from);
     return true;
 }
 
-bool MemFileSystem::remove(const std::string& path) { return files_.erase(path) > 0; }
+bool MemFileSystem::remove(const std::string& path) { return mutate_ok() && files_.erase(path) > 0; }
 
 bool MemFileSystem::make_dirs(const std::string& path) {
     dirs_[path] = true;
