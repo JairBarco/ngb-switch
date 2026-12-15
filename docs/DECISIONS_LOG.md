@@ -6,7 +6,7 @@ chat: "Go with the recommended answers for questions". Each decision below is th
 Tags: `[A]` accepted. `[L]` legal: accepted as a working assumption only, not legal advice, **not cleared**, a lawyer
 review is still owed. `[H]` accepted, blocked on the founder's disc dump or a hardware measurement.
 
-ADR statuses moved from Proposed to Accepted on 2026-12-15: 0001-0008 (0001, 0003, 0005, 0008 keep their legal caveat). On 2026-12-15 (standing policy, AGENTS.md) 0009-0016 followed; 0009, 0015 and 0016 keep caveats (see the ADR index).
+ADR statuses moved from Proposed to Accepted on 2026-12-15: 0001-0008 (0001, 0003, 0005, 0008 keep their legal caveat). On 2026-12-15 (standing policy, AGENTS.md) 0009-0016 followed; 0009, 0015 and 0016 keep caveats (see the ADR index). ADR 0017 (kshim on the real scheduler, decision S1) is Accepted as standing policy, 2026-12-15.
 
 | Id | Decision | Source | Date |
 |---|---|---|---|

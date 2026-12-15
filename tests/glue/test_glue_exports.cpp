@@ -619,6 +619,29 @@ TEST(thunk_abi_calls_reach_the_scheduler) {
     }
 }
 
+TEST(thread_creation_failing_after_the_scheduler_thread_exists_never_runs_it) {
+    FOR_EACH_BACKEND(b) {
+        Env e(b);
+        LeakGuard lg(e);
+        bool ran = false;
+        const uint32_t fn = e.g.add([&](ngb_guest_ctx&, const uint32_t*, uint32_t) { ran = true; return 0u; });
+        NTSTATUS failed = st::SUCCESS;
+        const RunResult r = e.boot([&](ngb_guest_ctx&, const uint32_t*, uint32_t) {
+            const uint32_t h = e.buf(4);
+            const uint32_t keep = e.k.ob.max_handles;
+            e.k.ob.max_handles = static_cast<uint32_t>(e.k.ob.handle_count());  // the table is full: no handle for it
+            failed = e.k.PsCreateSystemThreadEx(h, 0, 0x4000, 0, 0, fn, 0, 0, 0, 0);
+            e.k.ob.max_handles = keep;
+            return 0u;
+        });
+        CHECK(r == RunResult::AllExited);
+        CHECK(failed == st::INSUFFICIENT_RESOURCES);
+        CHECK(!ran);
+        CHECK(e.a.live_threads() == 0);
+        lg.check();
+    }
+}
+
 TEST(deadlock_is_reported_and_shutdown_releases_everything) {
     FOR_EACH_BACKEND(b) {
         Env e(b);

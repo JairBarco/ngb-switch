@@ -53,6 +53,9 @@ public:
     virtual void exit_thread(NTSTATUS_ status) = 0;  // does not return to guest code on the real scheduler
     virtual NTSTATUS_ suspend_thread(uint32_t tid, uint32_t& previous_count) = 0;
     virtual NTSTATUS_ resume_thread(uint32_t tid, uint32_t& previous_count) = 0;
+    // Tears down a thread created suspended that never ran, when PsCreateSystemThreadEx fails after create_thread
+    // (no handle could be made). It must never run guest code. Default: nothing to tear down.
+    virtual void abandon_thread(uint32_t /*tid*/) {}
     virtual int32_t set_priority(uint32_t tid, int32_t priority) = 0;  // returns the previous priority
     virtual int32_t priority(uint32_t tid) const = 0;
     // KeSetBasePriorityThread / KeQueryBasePriorityThread take and return a base-priority *increment* relative to the
