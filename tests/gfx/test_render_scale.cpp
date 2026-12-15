@@ -5,6 +5,7 @@
 #include "test_util.hpp"
 
 #include <algorithm>
+#include <climits>
 #include <cmath>
 
 using namespace ngb::gfx;
@@ -120,6 +121,12 @@ TEST(edge_rounding_monotonic_identity_and_clamped) {
     }
     IRect full = scale_rect({0, 0, 640, 480}, 2.0, 1.5, {1280, 720});
     CHECK(full == (IRect{0, 0, 1280, 720}));
+    // Untrusted guest edges near the int limits saturate instead of overflowing the cast (UBSan).
+    CHECK(scale_edge(INT_MAX, 4.5) == INT_MAX);
+    CHECK(scale_edge(INT_MIN, 4.5) == INT_MIN);
+    CHECK(scale_edge(-655360000, 4.5) == INT_MIN);
+    IRect huge = scale_rect({INT_MIN, INT_MIN, INT_MAX, INT_MAX}, 4.5, 4.5, {1920, 1080});
+    CHECK(huge == (IRect{0, 0, 1920, 1080}));
 }
 
 TEST(viewport_scales_exactly_and_half_pixel) {

@@ -174,6 +174,17 @@ TEST(newer_version_flagged_and_known_keys_read) {
     CHECK(r.settings.docked.fps_cap == 30);
 }
 
+TEST(huge_config_version_is_newer_not_wrapped) {
+    // 2^31 and 2^32+1 used to narrow to INT_MIN / 1; INT_MIN indexed the migration table out of bounds.
+    for (const char* v : {"2147483648", "4294967297", "9223372036854775807"}) {
+        LoadResult r = load_from_string(std::string("config_version = ") + v + "\n[docked]\nfps_cap = 30\n");
+        CHECK(r.diag.ok());
+        CHECK(r.diag.newer_than_supported);
+        CHECK(!r.diag.migrated);
+        CHECK(r.settings.docked.fps_cap == 30);
+    }
+}
+
 TEST(profile_resolution_auto) {
     Settings s;  // preset auto in both
     ResolvedGraphics d = resolve(s, OperationMode::Docked);

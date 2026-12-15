@@ -1,0 +1,183 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Retained-mode overlay menu model: pages, items, focus, value editing (steps and limits from the settings schema),
+// change tracking, apply-now vs restart-needed flags, the keep-or-revert confirmation timer and accessibility flags.
+// No drawing and no platform calls here (see menu_view.hpp, overlay.hpp). Design: docs/architecture/OVERLAY_MENU.md.
+#pragma once
+#include <cstdint>
+#include <functional>
+#include <string>
+#include <vector>
+
+#include "../settings/settings.hpp"
+#include "loc.hpp"
+
+namespace ngb::overlay {
+
+using ngb::settings::OperationMode;
+using ngb::settings::Settings;
+
+enum class Page : int { Graphics, Performance, Input, General, Info, Save, Count };
+constexpr int kPageCount = static_cast<int>(Page::Count);
+
+// Frame-rate choice shown in the menu. The settings schema only has fps_cap 30/60, so FullSpeed30 ("2-tick",
+// ADR 0004) lives in Extras until the schema gets a field (request in the PR body).
+enum class FpsChoice : int { Fps60 = 0, Cap30 = 1, TwoTick30 = 2 };
+
+// Overlay state that has no home in the settings schema yet. Not persisted by the library.
+struct Extras {
+    bool large_text = false;
+    bool high_contrast = false;
+    bool two_tick[2] = {false, false};  // index 0 docked, 1 handheld
+    bool operator==(const Extras& o) const {
+        return large_text == o.large_text && high_contrast == o.high_contrast && two_tick[0] == o.two_tick[0] &&
+               two_tick[1] == o.two_tick[1];
+    }
+};
+
+// What this build can honour. The renderer / runtime fills it in; defaults describe the host test setup.
+struct Capabilities {
+    bool two_tick = false;          // TickModeController::supports_forced_two_tick()
+    bool shadows_live = false;      // shadow quality changes apply without a scene change
+    bool aniso_live = false;
+    bool widescreen_live = false;
+    std::vector<std::string> languages = {"auto", "en", "es"};  // values accepted by general.language
+};
+
+enum class Field : int {
+    // global
+    Language, ProfileSelect, PerfOverlay, LargeText, HighContrast, Layout, DeadzoneLeft, DeadzoneRight, Rumble,
+    // per profile
+    ResPreset, ResScale, Aniso, Shadows, Bloom, PostProcessing, Widescreen, FpsMode, VSync,
+    // view-only / actions / info
+    EditProfile, ActSave, ActApply, ActDiscard, ActResetPage, ActResetAll, ActOverwrite, Info,
+    Count
+};
+
+enum class ItemKind { Toggle, Choice, Number, Action, Info };
+// Colour scheme of nfsmw-nx adopted: Immediate green, Later yellow, ReadOnly grey. Inactive: the edited profile is not the
+// one in use, so the change cannot show yet (yellow, own legend). Local: view state of the menu itself (no marker).
+enum class ApplyPolicy { Immediate, Later, Inactive, ReadOnly, Local };
+
+struct ItemView {
+    Field field = Field::Info;
+    ItemKind kind = ItemKind::Info;
+    ApplyPolicy policy = ApplyPolicy::Local;
+    std::string label;
+    std::string value;
+    bool focusable = true;   // false: greyed out / skipped by navigation
+    bool changed = false;    // working copy differs from the saved file
+    bool can_dec = false, can_inc = false;  // arrows shown when focused
+    int info_index = -1;     // Info rows: index of the warning (for tests)
+};
+
+enum class Nav { Up, Down, Left, Right, Accept, Back, PagePrev, PageNext, Reset, SwitchProfile };
+
+struct Hooks {
+    // The applied (in-effect) settings changed. Called synchronously from the menu.
+    std::function<void(const Settings&, const Extras&)> apply;
+    // Persist the working copy (e.g. ngb::settings::save_to_file). Fill *err on failure.
+    std::function<bool(const Settings&, std::string* err)> save;
+};
+
+struct Snapshot {
+    Settings working, applied;
+    Extras extras, applied_extras;
+};
+
+class Menu {
+public:
+    Menu(const Settings& loaded, OperationMode console_mode, Lang system_lang = Lang::En);
+
+    Hooks hooks;
+    Capabilities caps;
+    int confirm_ms = 10000;  // SETTINGS.md section 6: 10 s
+
+    void set_diagnostics(const ngb::settings::Diagnostics& d) { diag_ = d; }
+    void set_console_mode(OperationMode m);  // docked <-> handheld change while running
+    void set_system_lang(Lang l) { system_lang_ = l; }
+
+    // ---- open / close
+    bool is_open() const { return open_; }
+    void open();
+    bool close();              // false (refused) while the confirmation dialog is up
+    // ---- input
+    void handle(Nav n);
+    void update(int dt_ms);    // confirmation timer, status message timer
+    // ---- pages and items
+    Page page() const { return page_; }
+    void set_page(Page p);
+    int focus() const { return focus_[static_cast<int>(page_)]; }
+    void set_focus(int index);
+    std::vector<ItemView> items() const { return items(page_); }
+    std::vector<ItemView> items(Page p) const;
+    // scroll window: index of the first visible item so that the focus is visible
+    int first_visible(int visible_rows) const;
+    // ---- state
+    const Settings& working() const { return working_; }
+    const Settings& applied() const { return applied_; }
+    const Settings& saved() const { return saved_; }
+    const Extras& extras() const { return extras_; }
+    const Extras& applied_extras() const { return applied_extras_; }
+    bool dirty() const;                   // working copy differs from the saved file
+    bool page_dirty(Page p) const;
+    int pending_count() const;            // changes waiting for a scene change or restart
+    int editing_profile() const { return editing_; }  // 0 docked, 1 handheld
+    int active_profile() const;
+    Lang lang() const;
+    bool large_text() const { return extras_.large_text; }
+    bool high_contrast() const { return extras_.high_contrast; }
+    // ---- confirmation dialog
+    bool confirming() const { return confirm_active_; }
+    int confirm_remaining_ms() const { return confirm_left_ms_; }
+    // ---- status line
+    const std::string& status() const { return status_; }
+    // ---- direct access used by tests and the preview tool
+    FpsChoice fps_choice(int profile) const;
+    int value_of(Field f) const;                       // current working value for the edited profile
+    void set_value(Field f, int v);                    // clamps, tracks, applies, may start the confirmation
+    const ngb::settings::Diagnostics& diagnostics() const { return diag_; }
+
+private:
+    struct Slot { Field f; int prof; };
+    static const std::vector<Slot>& slots();
+    int get(const Settings& s, const Extras& e, Slot sl) const;
+    void put(Settings& s, Extras& e, Slot sl, int v) const;
+    ApplyPolicy policy_of(Slot sl) const;
+    bool is_risky(Field f) const;
+    Snapshot snap() const { return Snapshot{working_, applied_, extras_, applied_extras_}; }
+    void commit(const Snapshot& before);
+    void do_action(Field f);
+    void do_save(bool overwrite);
+    void reset_field(Field f);
+    void step(Field f, int dir);
+    void say(Str id, const std::string& arg = std::string());
+    void revert_confirm();
+    std::vector<Field> page_fields(Page p) const;
+    int language_index() const;
+    bool field_changed(Field f) const;
+    bool fps_choice_available(int c) const;
+    void after_mode_change();
+
+    Settings saved_, working_, applied_;
+    Extras saved_extras_, extras_, applied_extras_;
+    Page last_edit_page_ = Page::Graphics;
+    OperationMode mode_;
+    Lang system_lang_;
+    ngb::settings::Diagnostics diag_;
+    bool open_ = false;
+    Page page_ = Page::Graphics;
+    int focus_[kPageCount] = {};
+    mutable int scroll_[kPageCount] = {};
+    int editing_ = 0;
+    bool editing_follows_mode_ = true;
+    bool overwrite_newer_ = false;
+    bool confirm_active_ = false;
+    int confirm_left_ms_ = 0;
+    Snapshot confirm_before_;
+    std::string status_;
+    int status_left_ms_ = 0;
+};
+
+const char* page_name(Lang l, Page p);
+
+}  // namespace ngb::overlay

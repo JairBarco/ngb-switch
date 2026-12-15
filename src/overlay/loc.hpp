@@ -1,0 +1,122 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Localisation tables for the overlay (English, Spanish). One X-macro list holds both languages side by side, so a
+// string cannot exist in one language only. Text is UTF-8; every code point must have a glyph in font.cpp (test).
+#pragma once
+#include <initializer_list>
+#include <string>
+
+namespace ngb::overlay {
+
+#define NGB_OVERLAY_STRINGS(X) \
+    X(Title, "ngb-switch settings", "Ajustes de ngb-switch") \
+    X(PageGraphics, "Graphics", "Gráficos") \
+    X(PagePerformance, "Performance", "Rendimiento") \
+    X(PageInput, "Input", "Controles") \
+    X(PageGeneral, "General", "General") \
+    X(PageInfo, "Info", "Info") \
+    X(PageSave, "Save", "Guardar") \
+    X(EditingProfile, "Editing profile", "Perfil en edición") \
+    X(ProfileDocked, "Docked", "Sobremesa") \
+    X(ProfileHandheld, "Handheld", "Portátil") \
+    X(ResPreset, "Resolution", "Resolución") \
+    X(ResAuto, "Auto", "Auto") \
+    X(Res480, "480p", "480p") \
+    X(Res720, "720p", "720p") \
+    X(Res1080, "1080p", "1080p") \
+    X(ResScaleMode, "Custom scale", "Escala propia") \
+    X(ResScale, "Resolution scale", "Escala de resolución") \
+    X(Aniso, "Anisotropic filtering", "Filtrado anisotrópico") \
+    X(AnisoValue, "{0}x", "{0}x") \
+    X(Shadows, "Shadows", "Sombras") \
+    X(ShadowOff, "Off", "Sin sombras") \
+    X(ShadowLow, "Low", "Bajas") \
+    X(ShadowMedium, "Medium", "Medias") \
+    X(ShadowHigh, "High", "Altas") \
+    X(Bloom, "Bloom", "Resplandor (bloom)") \
+    X(PostProcessing, "Post-processing", "Posprocesado") \
+    X(Widescreen, "Widescreen 16:9", "Panorámico 16:9") \
+    X(FpsMode, "Frame rate mode", "Modo de fotogramas") \
+    X(Fps60, "60 fps", "60 fps") \
+    X(Fps30Cap, "30 fps (display cap)", "30 fps (límite)") \
+    X(Fps30TwoTick, "30 fps (2-tick)", "30 fps (2 ticks)") \
+    X(VSync, "V-Sync", "Sincronía vertical") \
+    X(PerfOverlay, "Performance overlay", "Panel de rendimiento") \
+    X(Layout, "Controller layout", "Disposición del mando") \
+    X(LayoutXbox, "Xbox positions", "Posiciones de Xbox") \
+    X(LayoutNintendo, "Nintendo labels", "Etiquetas de Nintendo") \
+    X(DeadzoneLeft, "Left stick dead zone", "Zona muerta stick izq.") \
+    X(DeadzoneRight, "Right stick dead zone", "Zona muerta stick der.") \
+    X(Rumble, "Rumble strength", "Intensidad de vibración") \
+    X(Percent, "{0}%", "{0}%") \
+    X(Language, "Language", "Idioma") \
+    X(LangAuto, "Automatic", "Automático") \
+    X(LangEn, "English", "English") \
+    X(LangEs, "Español", "Español") \
+    X(ProfileSelect, "Profile in use", "Perfil en uso") \
+    X(ProfileAuto, "Automatic", "Automático") \
+    X(LargeText, "Large text", "Texto grande") \
+    X(HighContrast, "High contrast", "Alto contraste") \
+    X(On, "On", "Sí") \
+    X(Off, "Off", "No") \
+    X(SaveFile, "Save to file", "Guardar en archivo") \
+    X(ApplyPending, "Apply pending changes", "Aplicar cambios pendientes") \
+    X(DiscardChanges, "Discard unsaved changes", "Descartar cambios sin guardar") \
+    X(ResetPage, "Reset this page to defaults", "Restablecer esta página") \
+    X(ResetAll, "Reset everything to defaults", "Restablecer todo") \
+    X(OverwriteNewer, "Overwrite file from newer version", "Sobrescribir archivo de versión nueva") \
+    X(FlagNow, "applies now", "se aplica al instante") \
+    X(FlagLater, "needs scene change or restart", "requiere cambiar de escena o reiniciar") \
+    X(FlagInactive, "applies when that mode is active", "se aplica cuando ese modo esté activo") \
+    X(FlagReadOnly, "read-only or unavailable", "solo lectura o no disponible") \
+    X(HintMain, "A Select  B Back  </>: Change  ZL/ZR: Page  X: Default  Y: Profile", "A Elegir  B Atrás  </>: Cambiar  ZL/ZR: Página  X: Original  Y: Perfil") \
+    X(ConfirmTitle, "Keep this setting?", "¿Mantener este ajuste?") \
+    X(ConfirmBody, "Reverting in {0} s", "Se revertirá en {0} s") \
+    X(ConfirmKeep, "A Keep", "A Mantener") \
+    X(ConfirmRevert, "B Revert", "B Revertir") \
+    X(StatusSaved, "Saved to file", "Guardado en archivo") \
+    X(StatusSaveFailed, "Save failed: {0}", "Error al guardar: {0}") \
+    X(StatusNewer, "File is from a newer version; not overwritten", "El archivo es de una versión más nueva; no se sobrescribió") \
+    X(StatusReverted, "Reverted", "Revertido") \
+    X(StatusReset, "Reset to defaults", "Valores restablecidos") \
+    X(StatusDiscarded, "Unsaved changes discarded", "Cambios sin guardar descartados") \
+    X(StatusApplied, "Applied", "Aplicado") \
+    X(StatusNothingPending, "Nothing pending", "Nada pendiente") \
+    X(StatusUnavailable, "Not available in this build", "No disponible en esta versión") \
+    X(PendingBanner, "{0} change(s) wait for a scene change or restart", "{0} cambio(s) esperan un cambio de escena o reinicio") \
+    X(UnsavedBanner, "Unsaved changes", "Cambios sin guardar") \
+    X(InfoMode, "Console mode", "Modo de consola") \
+    X(InfoRender, "Render resolution", "Resolución de render") \
+    X(InfoOutput, "Output resolution", "Resolución de salida") \
+    X(InfoPending, "Waiting for restart", "Esperando reinicio") \
+    X(InfoUnsaved, "Unsaved changes", "Cambios sin guardar") \
+    X(InfoWarnings, "Warnings from loading", "Avisos al cargar") \
+    X(InfoNone, "none", "ninguno") \
+    X(InfoError, "Config error", "Error de configuración") \
+    X(InfoDocked, "Docked", "Sobremesa") \
+    X(InfoHandheld, "Handheld", "Portátil") \
+    X(PerfFps, "FPS", "FPS") \
+    X(PerfFrame, "frame", "cuadro") \
+    X(PerfCpu, "CPU", "CPU") \
+    X(PerfGpu, "GPU", "GPU") \
+    X(PerfLate, "late", "tardíos") \
+    X(PerfMode, "mode", "modo") \
+    X(PerfNoData, "no data yet", "sin datos aún")
+
+enum class Str : int {
+#define X(id, en, es) id,
+    NGB_OVERLAY_STRINGS(X)
+#undef X
+    Count
+};
+
+enum class Lang : int { En, Es, Count };
+
+const char* tr(Lang lang, Str id);
+// Resolves general.language ("auto", "en", "es", "es-MX", "es_ES"...) to a table. "auto" uses system_default.
+Lang lang_from_code(const std::string& code, Lang system_default = Lang::En);
+const char* lang_code(Lang lang);
+// Replaces {0}, {1}... with args (missing args leave the placeholder).
+std::string fmt(const char* tmpl, std::initializer_list<std::string> args);
+inline std::string tr_fmt(Lang l, Str id, std::initializer_list<std::string> args) { return fmt(tr(l, id), args); }
+
+}  // namespace ngb::overlay
