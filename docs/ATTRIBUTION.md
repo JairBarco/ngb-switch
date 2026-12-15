@@ -53,6 +53,16 @@ layouts); no text or code from them is in the tree.
 | FIPS 180-4 (SHA-256), RFC 1950/1951 (zlib/deflate stored blocks), W3C PNG spec, netpbm PAM format, Vulkan spec (`VkPipelineCacheHeaderVersionOne`) | public standards | n/a | standards | Read | Algorithms and file layouts implemented from the specifications |
 | Vulkan-Headers (Khronos) | https://github.com/KhronosGroup/Vulkan-Headers | shallow clone in a scratch dir, not in the tree | Apache-2.0 / MIT | Build-time only (CI installs `libvulkan-dev` from apt) | Compile check of the Vulkan scene runner |
 
+## Task R-02 (feat/devices-on-bus): `src/devices`, `tests/devices`, `.github/workflows/devices.yml`
+All code is original, written for this project, GPL-3.0-or-later. **No third-party code was copied.** The sources
+below were read for facts only (addresses, register offsets, bit positions, reset and acknowledge behaviour); each is
+cited in [RENDERER.md](architecture/RENDERER.md) section 18 and in the headers.
+
+| Source | URL | Version read | Licence (as read) | Status | Facts used |
+|---|---|---|---|---|---|
+| xemu NV2A model | https://github.com/xemu-project/xemu/tree/9896f073e739a46102d8f4b97c7eaa3bac54c1aa/hw/xbox/nv2a (`nv2a_regs.h`, `nv2a.c`, `pmc.c`, `pfifo.c`, `user.c`) | `9896f073e739` | LGPL-2.1-or-later (xemu `hw/xbox`); not copied | Read | Block offsets and sizes, BAR0 size, register offsets (PMC/PFIFO/PGRAPH/PCRTC interrupt pairs, CACHE1 and USER DMA put/get), PMC bit positions, `PMC_BOOT_0` value, write-1-to-clear status, how the IRQ line is derived, USER channel decoding |
+| xboxdevwiki.net Memory | https://xboxdevwiki.net/Memory | read 2026-12-15 | wiki text (no code taken) | Read for facts | Physical windows of the NV2A, APU and AC97 (ACI) registers |
+
 ## Task KSHIM (feat/kernel-shim): `src/kshim`, `tests/kshim`, `tools/ngbtool/bind_imports.py`, `.github/workflows/kshim.yml`
 All code is original, written for this project, GPL-3.0-or-later. **No third-party code or text was copied.** The
 sources below were read for facts only (export names and ordinals, prototypes, structure layouts, constant values,
