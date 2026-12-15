@@ -30,6 +30,9 @@ class KnownEntry:
     sections_sha256: Optional[str]  # None when not yet supplied
     title_id: Optional[str]
     line: int
+    version_num: Optional[int] = None       # certificate version, when the Version cell is a number
+    region_flags: Optional[int] = None      # certificate game-region bit mask ("Region flags" column)
+    timestamp: Optional[int] = None         # certificate timestamp ("XBE timestamp" column)
 
     @property
     def populated(self) -> bool:
@@ -71,13 +74,25 @@ def parse_table(text: str) -> List[KnownEntry]:
             sec = get("Sections SHA-256")
             tid = get("Title ID")
             size = get("Size (bytes)").replace(",", "").replace("_", "")
+
+            def opt_int(col):
+                if col not in idx:
+                    return None
+                v = get(col).replace(",", "").replace("_", "")
+                try:
+                    return int(v, 0)
+                except ValueError:
+                    return None
             entries.append(KnownEntry(
                 region=get("Region"), version=get("Version"), file=get("File"),
                 size=int(size) if size.isdigit() else None,
                 sha256=sha.lower() if SHA256_RE.match(sha) else None,
                 sections_sha256=sec.lower() if SHA256_RE.match(sec) else None,
                 title_id=tid.upper() if TITLE_ID_RE.match(tid) else None,
-                line=j + 1))
+                line=j + 1,
+                version_num=opt_int("Version"),
+                region_flags=opt_int("Region flags"),
+                timestamp=opt_int("XBE timestamp")))
         return entries
     raise ValueError("no known-hashes table with columns %s found" % ", ".join(REQUIRED_COLUMNS))
 
@@ -118,6 +133,9 @@ class VerifyResult:
     regions: List[str]
     matched: Optional[KnownEntry]
     messages: List[str]
+    header: Optional[dict] = None             # version facts read from the XBE header (see identify())
+    identified: Optional[KnownEntry] = None   # row the header facts point at, even when the hash differs
+    source: str = "xbe"                       # "xbe" or "image" (read from inside a disc image)
 
 
 def resolve_input(path: str) -> str:
@@ -144,30 +162,76 @@ def inside_git_worktree(path: str) -> Optional[str]:
         d = parent
 
 
-def verify(path: str, entries: List[KnownEntry]) -> VerifyResult:
+def header_facts(x: "xbe_mod.Xbe") -> dict:
+    """Version facts from the XBE header and certificate: never file bytes, only numbers."""
+    c = x.certificate
+    return {"title_id": c.title_id_hex, "title_name": c.title_name, "regions": c.regions,
+            "region_flags": c.game_region, "version": c.version, "disc_number": c.disc_number,
+            "cert_timestamp": c.timestamp, "image_timestamp": x.timestamp,
+            "build": "debug" if x.is_debug else "retail"}
+
+
+def identify(facts: Optional[dict], entries: List[KnownEntry]) -> Optional[KnownEntry]:
+    """The row whose header facts match (title ID, then every populated version/region/timestamp cell)."""
+    if not facts:
+        return None
+    best = None
+    for e in entries:
+        if not e.title_id or e.title_id != facts["title_id"]:
+            continue
+        if e.version_num is not None and e.version_num != facts["version"]:
+            continue
+        if e.region_flags is not None and e.region_flags != facts["region_flags"]:
+            continue
+        if e.timestamp is not None and e.timestamp != facts["cert_timestamp"]:
+            continue
+        best = e
+        break
+    return best
+
+
+def _read_input(path: str):
+    """Return (resolved_path, data, source). Accepts default.xbe, a folder holding it, or a disc image."""
+    from . import xiso
+    if os.path.isfile(path):
+        with open(path, "rb") as fh:
+            head = fh.read(4)
+        if head != xbe_mod.MAGIC and xiso.is_xiso(path):
+            with xiso.Image(path) as img:
+                e = img.find("default.xbe")
+                if e is None or e.is_dir:
+                    raise FileNotFoundError("the disc image %s has no default.xbe at its root" % path)
+                return path, img.read_file(e, 128 << 20), "image"
     path = resolve_input(path)
-    size = os.path.getsize(path)
-    digest = sha256_file(path)
+    if os.path.getsize(path) > (128 << 20):
+        raise ValueError("%s is larger than any Xbox executable and is not an Xbox disc image "
+                         "(no XDVDFS volume found)" % path)
+    with open(path, "rb") as fh:
+        return path, fh.read(), "xbe"
+
+
+def verify(path: str, entries: List[KnownEntry]) -> VerifyResult:
+    path, data, source = _read_input(path)
+    size = len(data)
+    digest = hashlib.sha256(data).hexdigest()
     msgs: List[str] = []
     sec_digest = title_id = title_name = None
     regions: List[str] = []
+    facts = None
 
     repo = inside_git_worktree(path)
     if repo:
         msgs.append("warning: the input is inside a git work tree (%s). Keep game files outside any "
                     "repository, e.g. under ~/ngb-local/." % repo)
+    if source == "image":
+        msgs.append("note: default.xbe was read from inside the disc image (no extraction needed for this check)")
 
-    with open(path, "rb") as fh:
-        head = fh.read(4)
-    if head == xbe_mod.MAGIC:
-        with open(path, "rb") as fh:
-            data = fh.read()
+    if data[:4] == xbe_mod.MAGIC:
         try:
             x = xbe_mod.parse(data)
             sec_digest = xbe_mod.sections_sha256(x, data)
-            title_id = x.certificate.title_id_hex
-            title_name = x.certificate.title_name
-            regions = x.certificate.regions
+            facts = header_facts(x)
+            title_id, title_name, regions = facts["title_id"], facts["title_name"], facts["regions"]
         except xbe_mod.XbeError as e:
             msgs.append("warning: XBE header could not be parsed: %s" % e)
     else:
@@ -175,9 +239,11 @@ def verify(path: str, entries: List[KnownEntry]) -> VerifyResult:
                     "Disc images must be extracted first (see docs/architecture/USER_BUILD_FLOW.md).")
 
     populated = [e for e in entries if e.populated]
+    identified = identify(facts, entries)
 
     def result(code, matched=None):
-        return VerifyResult(code, path, size, digest, sec_digest, title_id, title_name, regions, matched, msgs)
+        return VerifyResult(code, path, size, digest, sec_digest, title_id, title_name, regions, matched, msgs,
+                            facts, identified, source)
 
     for e in populated:
         if e.sha256 and e.sha256 == digest:
@@ -188,6 +254,9 @@ def verify(path: str, entries: List[KnownEntry]) -> VerifyResult:
                 msgs.append("the header/certificate differs from the known file but every section matches "
                             "(a re-packed or patched image); code generation will be identical")
                 return result(SECTIONS_MATCH, e)
+    if identified:
+        msgs.append("the header identifies this as %s %s (title ID, version, region flags and timestamp agree "
+                    "with that row), but the bytes differ" % (identified.region, identified.version))
     if not populated:
         msgs.append("the known-hashes list has no populated rows yet (TODO: founder to supply); "
                     "the input cannot be verified")
@@ -197,3 +266,19 @@ def verify(path: str, entries: List[KnownEntry]) -> VerifyResult:
         msgs.append("same title ID as a known entry but different bytes: another version or region, "
                     "or a modified/corrupted dump")
     return result(MISMATCH)
+
+
+def unknown_advice(code: int, is_xbe: bool) -> str:
+    """The one-paragraph 'not in the list' explanation printed for MISMATCH and UNVERIFIABLE."""
+    if not is_xbe:
+        return ("This is not an Xbox executable, so it cannot be built. --accept-unknown does not apply.")
+    return ("This executable is not in docs/known-hashes.md. The annotations and hooks were written for the "
+            "exact executables listed there; another version, region or a modified dump may fail to build or "
+            "misbehave. To continue anyway, at your own risk, re-run with --accept-unknown.")
+
+
+def accepted(code: int, accept_unknown: bool, is_xbe: bool) -> bool:
+    """Whether later stages may run on this verdict."""
+    if code in (MATCH, SECTIONS_MATCH):
+        return True
+    return accept_unknown and is_xbe and code in (MISMATCH, UNVERIFIABLE)

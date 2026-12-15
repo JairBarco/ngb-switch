@@ -17,14 +17,19 @@ Rules for this file:
   reported as "MATCH (sections only)", exit code 4.
 - `Title ID` holds 8 hex digits from the XBE certificate (`tools/ngb xbe-info` prints it). It is used only to
   explain a mismatch ("same game, different version").
+- `Region flags` (the certificate's game-region bit mask: 0x1 NA, 0x2 JP, 0x4 rest of world) and `XBE timestamp`
+  (the certificate timestamp, hex) are optional. `verify-input` prints both, and when they are filled it uses them
+  with `Title ID` and `Version` (a number) to say which release a header claims to be, even when the bytes differ.
+  Fill them from your own disc like the hashes; never guess them.
 - The arcade executables (`NinjaTrilogy.xbe` and `NinjaTomoe.xbe`, see RECOMP_PIPELINE.md) get their own rows once
   that stretch goal is planned.
 
-| Region | Title ID | Version | Disc | File | Size (bytes) | SHA-256 | Sections SHA-256 | Source | Notes |
-|---|---|---|---|---|---|---|---|---|---|
-| NTSC-U | TODO: founder to supply | TODO: founder to supply | 1 | default.xbe | TODO: founder to supply | TODO: founder to supply | TODO: founder to supply | founder's own disc | Primary target. ngbrecomp's README says it supports the USA retail release with title ID 5443000D ([source](https://github.com/gamboozino/ngbrecomp)); confirm it from your own disc with `xbe-info`. |
-| PAL | TODO: founder to supply | TODO: founder to supply | 1 | default.xbe | TODO: founder to supply | TODO: founder to supply | TODO: founder to supply | - | Stretch goal. Needs its own annotations (addresses differ). |
-| NTSC-J | TODO: founder to supply | TODO: founder to supply | 1 | default.xbe | TODO: founder to supply | TODO: founder to supply | TODO: founder to supply | - | Stretch goal. Needs its own annotations (addresses differ). |
+| Region | Title ID | Version | Disc | File | Size (bytes) | SHA-256 | Sections SHA-256 | Region flags | XBE timestamp | Source | Notes |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| NTSC-U | TODO: founder to supply | TODO: founder to supply | 1 | default.xbe | TODO: founder to supply | TODO: founder to supply | TODO: founder to supply | TODO: founder to supply | TODO: founder to supply | founder's own disc | Primary target. ngbrecomp's README says it supports the USA retail release with title ID 5443000D ([source](https://github.com/gamboozino/ngbrecomp)); confirm it from your own disc with `xbe-info`. |
+| PAL | TODO: founder to supply | TODO: founder to supply | 1 | default.xbe | TODO: founder to supply | TODO: founder to supply | TODO: founder to supply | TODO: founder to supply | TODO: founder to supply | - | Stretch goal. Needs its own annotations (addresses differ). |
+| NTSC-J | TODO: founder to supply | TODO: founder to supply | 1 | default.xbe | TODO: founder to supply | TODO: founder to supply | TODO: founder to supply | TODO: founder to supply | TODO: founder to supply | - | Stretch goal. Needs its own annotations (addresses differ). |
 
 Exit codes of `verify-input`: 0 match, 1 unknown input, 2 error (unreadable file or list), 3 the list has no
-populated rows yet, 4 the sections match but the header differs.
+populated rows yet, 4 the sections match but the header differs. With `--accept-unknown`, 1 and 3 become 0 for a
+file that is an Xbox executable ("not in the list, continue at your own risk").

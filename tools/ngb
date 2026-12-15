@@ -1,4 +1,4 @@
 #!/usr/bin/env sh
-# Entry point for the user-side tools: tools/ngb doctor | verify-input <path> | xbe-info <path>
+# Entry point for the user-side tools: tools/ngb --help (doctor, verify-input, extract, fetch-recompiler, build, package, ...)
 here=$(cd "$(dirname "$0")" && pwd)
 PYTHONPATH="$here${PYTHONPATH:+:$PYTHONPATH}" exec "${PYTHON:-python3}" -m ngbtool "$@"
