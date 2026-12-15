@@ -27,8 +27,10 @@ jobs:
         run: make -C bench -j"$(nproc)" smoke CC=gcc
       - name: Build and smoke (clang)
         run: make -C bench -j"$(nproc)" smoke CC=clang BUILDROOT=../build/bench-clang
-      - name: Mini campaign incl. the gcc PGO flow (checks the scripts, not a measurement)
-        run: CC=gcc bench/scripts/run_host.sh --rounds 2 --reps 2 --scale 0.05 --flagsets "ref_nx ref_nx_ctl lto" --pgo-bases "ref_nx" --out ../build/bench/mini
+      - name: Short gcc proxy campaign incl. the gcc PGO flow (shared VM: noisy, proxy only)
+        run: |
+          CC=gcc bench/scripts/run_host.sh --rounds 3 --reps 5 --flagsets "ref_nx ref_nx_ctl o3 o2_strict lto recipe_v1" --pgo-bases "ref_nx" --out ../build/bench/mini
+          cat build/bench/mini/summary.md >> "$GITHUB_STEP_SUMMARY"
       - name: Full campaign (manual only)
         if: ${{ github.event_name == 'workflow_dispatch' && inputs.campaign }}
         run: CC=gcc bench/scripts/run_host.sh --rounds 5 --reps 8 --out ../build/bench/campaign

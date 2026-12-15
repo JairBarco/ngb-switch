@@ -26,9 +26,19 @@ rng = random.Random(12345)
 rejected = [0]
 
 
+def checked_path(p, suffix, must_exist=True):
+    """Only plain .csv inputs (and a .json output) are accepted: resolve the path, check the suffix
+    and, for inputs, that it is an existing regular file."""
+    real = os.path.realpath(p)
+    if not real.endswith(suffix) or (must_exist and not os.path.isfile(real)):
+        raise SystemExit(f"refusing path {p!r}: expected an existing *{suffix} file")
+    return real
+
+
 def load(paths):
     rows = []
     for p in paths:
+        p = checked_path(p, ".csv")
         m = re.match(r"(.+)\.r(\d+)\.csv$", os.path.basename(p))
         rnd = int(m.group(2)) if m else 0
         with open(p, newline="") as f:
@@ -243,7 +253,7 @@ def main():
                 print(f"| {x['flagset']} | {x['probe']} | {x['n']} | {x['median_ns']:.1f} | {x['cv']:.1f} |")
         print()
     if a.json:
-        with open(a.json, "w") as f:
+        with open(checked_path(a.json, ".json", must_exist=False), "w") as f:
             json.dump(dict(platform=plat, within=w, across=acr, probes=pr), f, indent=1)
 
 

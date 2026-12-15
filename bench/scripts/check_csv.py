@@ -3,6 +3,7 @@
 matched its kernel baseline's checksum in every repetition. Standard library only.
 SPDX-License-Identifier: GPL-3.0-or-later"""
 import csv
+import os
 import sys
 
 EXPECTED_KERNELS = {"K1", "K2", "K3", "K4", "K5", "K6", "K6S", "K7", "K8", "MIX"}
@@ -11,7 +12,12 @@ EXPECTED_KERNELS = {"K1", "K2", "K3", "K4", "K5", "K6", "K6S", "K7", "K8", "MIX"
 def main(paths):
     bad = 0
     for path in paths:
-        with open(path, newline="") as f:
+        real = os.path.realpath(path)
+        if not real.endswith(".csv") or not os.path.isfile(real):
+            print(f"{path}: not a .csv file")
+            bad += 1
+            continue
+        with open(real, newline="") as f:
             rows = list(csv.DictReader(line for line in f if not line.startswith("#")))
         if not rows:
             print(f"{path}: no rows")
