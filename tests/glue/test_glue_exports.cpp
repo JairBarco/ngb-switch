@@ -109,7 +109,11 @@ TEST(guest_context_follows_every_switch_and_has_its_own_stack) {
             layout_ok &= c.stack_limit < c.esp && c.esp <= c.tls_base && c.tls_base <= c.fs_base &&
                          c.fs_base < c.stack_base && (c.esp & 15) == 0;
             layout_ok &= e.k.mem.rd32(c.fs_base) == 0xFFFFFFFFu && e.k.mem.rd32(c.fs_base + 0x18) == c.fs_base &&
-                         e.k.mem.rd32(c.fs_base + 0x28) == c.thread_object && e.k.mem.rd32(c.fs_base + 4) == c.tls_base;
+                         e.k.mem.rd32(c.fs_base + 0x28) == c.thread_object;
+            // StackBase = end of the TLS data (sizes here are multiples of 16, so the TIB); KTHREAD.TlsData = the
+            // TLS block, 0 without TLS (ADR 0023).
+            layout_ok &= e.k.mem.rd32(c.fs_base + 4) == c.fs_base &&
+                         e.k.mem.rd32(c.thread_object + 0x28) == (c.tls_base != c.fs_base ? c.tls_base : 0u);
             layout_ok &= c.kind == 0 && c.thread_id == e.k.sched.current_thread();
             const uint32_t w = e.k.KeWaitForSingleObject(ev, 0, 0, 0, 0);
             CHECK(w == st::WAIT_0);
