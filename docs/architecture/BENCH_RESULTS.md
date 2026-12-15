@@ -279,3 +279,28 @@ Gains are "M1 + clang / N2 + gcc", within one binary unless marked as a flag set
      `switch-platform-engineer`.
   2. Will the founder run the ngb-bench NROs at stock clocks before the first game build (§7)? Default: yes.
   3. Should fast trigonometry ever be offered, behind differential tests, as a user "performance" option? Default: no.
+
+## 10. Guest-thread scheduler (`src/sched`, ADR 0014)
+
+Harness: `tests/sched/bench_sched.cpp` (`make -C src/sched bench`), measuring the real scheduler rather than the K7/K8
+models. **All (P).** Apple M1 + Apple clang 21, 7 interleaved rounds, medians, load average 3.0-3.5 (other apps
+running); GitHub `ubuntu-24.04-arm` + gcc, 5 rounds (workflow `sched`, run 49584519244). Raw:
+[macos-arm64-m1/sched-bench.txt](../../bench/results/macos-arm64-m1/sched-bench.txt) (+ `.csv`),
+[linux-aarch64-neoverse-n2-gcc/sched-bench.txt](../../bench/results/linux-aarch64-neoverse-n2-gcc/sched-bench.txt).
+
+| Measure | M1 + clang | arm64 runner + gcc |
+|---|---|---|
+| Fiber round trip, own asm switch (K8 equivalent) | 30.9 ns | 17.5 ns |
+| Scheduler switch: event ping-pong (`set_event` + `wait`) | 60.2 ns | 64.8 ns |
+| Scheduler switch: `yield` | 23.5 ns | 33.0 ns |
+| Same, threads backend (host thread per guest thread) | 2.44-2.67 µs | 7.5-7.8 µs |
+| Back-edge checkpoint overhead, poll 64, host clock | +0.25 ns | +0.56 ns |
+| Back-edge checkpoint overhead, poll 1, host clock (clock read every time) | +14.1 ns | +37.9 ns |
+| Asynchronous wake latency, poll 64 (median / p99) | 0.62 / 1.33 µs | 0.50 / 0.81 µs |
+| Asynchronous wake latency, poll 4096 (median / p99) | 16.9 / 32.8 µs | 10.5 / 19.9 µs |
+
+Reading (P): the K8 conclusion (fibers, not threads) holds for the full scheduler path, by 40-120x. The checkpoint fast
+path is not measurable next to an 8-multiply body on either core; the slow path's cost is the clock read, amortised by
+the poll interval. Poll 64 is the chosen default (ADR 0014): under 1 ns per back-edge, about 1 µs asynchronous
+latency. The Switch numbers will come from `ngb-sched.nro` (SCHEDULER.md §4); until then ADR 0014's budget is an
+estimate (E). The full trade-off table is in [SCHEDULER.md §3](SCHEDULER.md#3-preemption-points-and-the-guest-clock-the-costaccuracy-trade-off).

@@ -41,6 +41,7 @@ __pycache__/
 build-host/
 build-switch/
 build-diag/
+build-sched/
 *.nro
 *.nacp
 *.elf

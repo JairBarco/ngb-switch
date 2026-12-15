@@ -36,3 +36,10 @@ jobs:
           path: ngb-diag.nro
           if-no-files-found: error
           retention-days: 14
+      - name: Upload ngb-sched NRO (scheduler replay check and bench, our code only)
+        uses: actions/upload-artifact@v7
+        with:
+          name: ngb-sched-nro
+          path: ngb-sched.nro
+          if-no-files-found: error
+          retention-days: 14

@@ -78,6 +78,7 @@ devkitPro advises against running `pacman` in CI and provides the Docker images 
 | `make` | both NROs | |
 | `make APP=ngb-switch` | `ngb-switch.nro` hello-world | `src/switch/main.cpp`, `src/core` |
 | `make APP=ngb-diag` | `ngb-diag.nro` diagnostics | `src/switch/diag`, `src/switch/backend`, `src/platform`, `src/core` |
+| `make APP=ngb-sched` | `ngb-sched.nro` scheduler replay check and bench ([SCHEDULER.md](architecture/SCHEDULER.md)) | `src/switch/sched`, `src/sched`, `src/core` |
 | `make clean` | removes both | |
 
 Build directories are `build-switch/` and `build-diag/` (git-ignored). Paths with spaces are still unsupported by the

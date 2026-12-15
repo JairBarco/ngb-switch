@@ -1,0 +1,29 @@
+bench,variant,unit,median,min,p99,samples
+B1 raw fiber round trip,asm,ns/round trip,30.895,30.773,34.218,7
+B2 event ping-pong,asm,ns/switch,60.190,60.063,64.036,7
+B2 event ping-pong, trace on,asm,ns/switch,86.392,75.681,105.175,7
+B3 yield,asm,ns/switch,23.469,23.149,24.128,7
+B1 raw fiber round trip,threads,ns/round trip,5526.371,3100.508,7785.700,7
+B2 event ping-pong,threads,ns/switch,2670.616,1636.757,2749.588,7
+B2 event ping-pong, trace on,threads,ns/switch,2567.254,1729.579,2862.545,7
+B3 yield,threads,ns/switch,2443.504,1526.427,3061.399,7
+B4 checkpoint, sim clock,poll 1,ns/iteration,9.043,9.040,9.265,7
+B4 checkpoint, host clock,poll 1,ns/iteration,22.237,22.210,23.307,7
+B4 checkpoint, sim clock,poll 4,ns/iteration,8.099,8.097,8.266,7
+B4 checkpoint, host clock,poll 4,ns/iteration,8.236,8.189,8.734,7
+B4 checkpoint, sim clock,poll 16,ns/iteration,8.105,8.099,8.202,7
+B4 checkpoint, host clock,poll 16,ns/iteration,9.171,9.167,9.317,7
+B4 checkpoint, sim clock,poll 64,ns/iteration,8.105,8.097,8.287,7
+B4 checkpoint, host clock,poll 64,ns/iteration,8.364,8.225,9.154,7
+B4 checkpoint, sim clock,poll 256,ns/iteration,8.093,8.087,8.670,7
+B4 checkpoint, host clock,poll 256,ns/iteration,8.107,8.067,8.845,7
+B4 checkpoint, sim clock,poll 1024,ns/iteration,8.094,8.089,8.774,7
+B4 checkpoint, host clock,poll 1024,ns/iteration,8.081,8.054,8.680,7
+B4 checkpoint, sim clock,poll 4096,ns/iteration,8.090,8.085,8.615,7
+B4 checkpoint, host clock,poll 4096,ns/iteration,8.076,8.040,8.349,7
+B4 no checkpoint (baseline),-,ns/iteration,8.119,8.036,8.298,7
+B5 async wake latency, host clock,poll 16,us,0.459,0.167,10.458,300
+B5 async wake latency, host clock,poll 64,us,0.625,0.333,1.333,300
+B5 async wake latency, host clock,poll 256,us,1.417,0.375,4.875,300
+B5 async wake latency, host clock,poll 1024,us,5.042,0.416,9.667,300
+B5 async wake latency, host clock,poll 4096,us,16.917,0.375,32.833,300
