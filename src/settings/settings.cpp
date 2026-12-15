@@ -1,0 +1,401 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "settings.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <fstream>
+#include <functional>
+#include <sstream>
+
+#include "toml_lite.hpp"
+
+namespace ngb::settings {
+
+using toml_lite::Document;
+using toml_lite::Table;
+using toml_lite::Value;
+
+Settings::Settings() {
+    // Handheld: 720p panel, lighter defaults. Docked: 1080p, heavier defaults. (SETTINGS.md section 5)
+    handheld.anisotropic = 2;
+    handheld.shadow_quality = ShadowQuality::Low;
+    handheld.bloom = true;
+    handheld.post_processing = false;
+    docked.anisotropic = 4;
+    docked.shadow_quality = ShadowQuality::Medium;
+}
+
+const char* to_string(ResolutionPreset p) {
+    switch (p) {
+        case ResolutionPreset::Auto: return "auto";
+        case ResolutionPreset::P480: return "480p";
+        case ResolutionPreset::P720: return "720p";
+        case ResolutionPreset::P1080: return "1080p";
+        case ResolutionPreset::Scale: return "scale";
+    }
+    return "auto";
+}
+const char* to_string(ShadowQuality q) {
+    switch (q) {
+        case ShadowQuality::Off: return "off";
+        case ShadowQuality::Low: return "low";
+        case ShadowQuality::Medium: return "medium";
+        case ShadowQuality::High: return "high";
+    }
+    return "medium";
+}
+const char* to_string(ControllerLayout l) {
+    return l == ControllerLayout::XboxPosition ? "xbox_position" : "nintendo_label";
+}
+const char* to_string(ProfileSelect p) {
+    switch (p) {
+        case ProfileSelect::Auto: return "auto";
+        case ProfileSelect::Handheld: return "handheld";
+        case ProfileSelect::Docked: return "docked";
+    }
+    return "auto";
+}
+
+namespace {
+
+template <typename E, size_t N>
+bool parse_enum(const std::string& s, const E (&all)[N], E& out) {
+    for (E e : all)
+        if (s == to_string(e)) { out = e; return true; }
+    return false;
+}
+const ResolutionPreset kPresets[] = {ResolutionPreset::Auto, ResolutionPreset::P480, ResolutionPreset::P720,
+                                     ResolutionPreset::P1080, ResolutionPreset::Scale};
+const ShadowQuality kShadows[] = {ShadowQuality::Off, ShadowQuality::Low, ShadowQuality::Medium, ShadowQuality::High};
+const ControllerLayout kLayouts[] = {ControllerLayout::XboxPosition, ControllerLayout::NintendoLabel};
+const ProfileSelect kSelects[] = {ProfileSelect::Auto, ProfileSelect::Handheld, ProfileSelect::Docked};
+
+// ---- reading with validation ------------------------------------------------------------------
+
+struct Reader {
+    const Document& doc;
+    Diagnostics& diag;
+    std::vector<std::string> seen;  // "table.key" consumed
+
+    void warn(const std::string& table, const std::string& key, int line, const std::string& msg) {
+        diag.warnings.push_back("[" + table + "] " + key + " (line " + std::to_string(line) + "): " + msg);
+    }
+    const Value* find(const std::string& table, const std::string& key) {
+        auto t = doc.tables.find(table);
+        if (t == doc.tables.end()) return nullptr;
+        auto k = t->second.find(key);
+        if (k == t->second.end()) return nullptr;
+        seen.push_back(table + "." + key);
+        return &k->second;
+    }
+    void boolean(const std::string& t, const std::string& k, bool& out) {
+        const Value* v = find(t, k);
+        if (!v) return;
+        if (v->type != Value::Type::Bool) return warn(t, k, v->line, "expected true/false, using default");
+        out = v->b;
+    }
+    void integer_in(const std::string& t, const std::string& k, int& out, int lo, int hi) {
+        const Value* v = find(t, k);
+        if (!v) return;
+        if (v->type != Value::Type::Int) return warn(t, k, v->line, "expected an integer, using default");
+        long long n = v->i;
+        if (n < lo || n > hi) {
+            warn(t, k, v->line, "out of range " + std::to_string(lo) + ".." + std::to_string(hi) + ", clamped");
+            n = std::min<long long>(hi, std::max<long long>(lo, n));
+        }
+        out = static_cast<int>(n);
+    }
+    void one_of(const std::string& t, const std::string& k, int& out, std::initializer_list<int> allowed) {
+        const Value* v = find(t, k);
+        if (!v) return;
+        if (v->type != Value::Type::Int) return warn(t, k, v->line, "expected an integer, using default");
+        for (int a : allowed)
+            if (v->i == a) { out = a; return; }
+        warn(t, k, v->line, "not an allowed value, using default");
+    }
+    void real_in(const std::string& t, const std::string& k, double& out, double lo, double hi) {
+        const Value* v = find(t, k);
+        if (!v) return;
+        double d;
+        if (v->type == Value::Type::Float) d = v->f;
+        else if (v->type == Value::Type::Int) d = static_cast<double>(v->i);
+        else return warn(t, k, v->line, "expected a number, using default");
+        if (!(d >= lo && d <= hi)) {
+            warn(t, k, v->line, "out of range, clamped");
+            d = std::isnan(d) ? out : std::min(hi, std::max(lo, d));
+        }
+        out = d;
+    }
+    template <typename E, size_t N>
+    void enumeration(const std::string& t, const std::string& k, E& out, const E (&all)[N]) {
+        const Value* v = find(t, k);
+        if (!v) return;
+        E e;
+        if (v->type != Value::Type::String || !parse_enum(v->s, all, e))
+            return warn(t, k, v->line, "unknown choice, using default");
+        out = e;
+    }
+    void string(const std::string& t, const std::string& k, std::string& out) {
+        const Value* v = find(t, k);
+        if (!v) return;
+        if (v->type != Value::Type::String) return warn(t, k, v->line, "expected a string, using default");
+        out = v->s;
+    }
+};
+
+void read_profile(Reader& r, const std::string& t, GraphicsProfile& p) {
+    r.enumeration(t, "resolution_preset", p.resolution_preset, kPresets);
+    r.real_in(t, "resolution_scale", p.resolution_scale, 0.5, 4.5);
+    r.one_of(t, "anisotropic", p.anisotropic, {1, 2, 4, 8, 16});
+    r.enumeration(t, "shadow_quality", p.shadow_quality, kShadows);
+    r.boolean(t, "bloom", p.bloom);
+    r.boolean(t, "post_processing", p.post_processing);
+    r.boolean(t, "widescreen", p.widescreen);
+    r.one_of(t, "fps_cap", p.fps_cap, {30, 60});
+    r.boolean(t, "vsync", p.vsync);
+}
+
+// ---- migration ---------------------------------------------------------------------------------
+// Each step upgrades a parsed document from version N to N+1 in place.
+
+// v1 (prototype format) had one shared [graphics] table with integer keys. v2 splits it into
+// per-mode [docked]/[handheld] tables with named choices.
+void migrate_1_to_2(Document& doc, Diagnostics& d) {
+    auto g = doc.tables.find("graphics");
+    if (g != doc.tables.end()) {
+        Table out;
+        auto get = [&](const char* k) -> const Value* {
+            auto it = g->second.find(k);
+            return it == g->second.end() ? nullptr : &it->second;
+        };
+        if (const Value* v = get("internal_resolution"); v && v->type == Value::Type::Int) {
+            Value s; s.type = Value::Type::String; s.line = v->line;
+            switch (v->i) {
+                case 480: s.s = "480p"; break;
+                case 720: s.s = "720p"; break;
+                case 1080: s.s = "1080p"; break;
+                default: s.s = "auto"; d.warnings.push_back("migration: internal_resolution had an unknown value, using auto");
+            }
+            out["resolution_preset"] = s;
+        }
+        if (const Value* v = get("aniso")) out["anisotropic"] = *v;
+        if (const Value* v = get("shadows"); v && v->type == Value::Type::Int) {
+            static const char* names[] = {"off", "low", "medium", "high"};
+            Value s; s.type = Value::Type::String; s.line = v->line;
+            s.s = (v->i >= 0 && v->i <= 3) ? names[v->i] : "medium";
+            out["shadow_quality"] = s;
+        }
+        if (const Value* v = get("bloom")) out["bloom"] = *v;
+        if (const Value* v = get("fps_limit")) out["fps_cap"] = *v;
+        if (const Value* v = get("vsync")) out["vsync"] = *v;
+        doc.tables["docked"] = out;
+        doc.tables["handheld"] = out;
+        doc.tables.erase("graphics");
+        d.warnings.push_back("migration 1->2: [graphics] copied into [docked] and [handheld]");
+    }
+}
+
+using Migration = std::function<void(Document&, Diagnostics&)>;
+const Migration kMigrations[] = {nullptr /*0*/, migrate_1_to_2 /*1->2*/};
+
+const char* kKnownTables[] = {"", "general", "input", "docked", "handheld"};
+
+}  // namespace
+
+// ---- load --------------------------------------------------------------------------------------
+
+LoadResult load_from_string(const std::string& text) {
+    LoadResult res;
+    toml_lite::ParseResult pr = toml_lite::parse(text);
+    if (!pr.ok) {
+        res.diag.error = pr.error;
+        return res;  // defaults
+    }
+    Document& doc = pr.doc;
+    Diagnostics& d = res.diag;
+
+    if (const Value* v = [&]() -> const Value* {
+            auto it = doc.root().find("config_version");
+            return it == doc.root().end() ? nullptr : &it->second;
+        }()) {
+        if (v->type == Value::Type::Int && v->i >= 1) d.file_version = static_cast<int>(v->i);
+        else d.warnings.push_back("config_version is not a positive integer, assuming current");
+    } else {
+        d.warnings.push_back("config_version missing, assuming " + std::to_string(kConfigVersion));
+    }
+    if (d.file_version == 0) d.file_version = kConfigVersion;
+
+    if (d.file_version > kConfigVersion) {
+        d.newer_than_supported = true;
+        d.warnings.push_back("file is version " + std::to_string(d.file_version) +
+                             ", newer than supported " + std::to_string(kConfigVersion) +
+                             "; reading known keys, file will not be overwritten by default");
+    } else {
+        for (int v = d.file_version; v < kConfigVersion; ++v) {
+            kMigrations[v](doc, d);
+            d.migrated = true;
+        }
+    }
+
+    Reader r{doc, d, {}};
+    Settings& s = res.settings;
+    r.string("general", "language", s.general.language);
+    r.enumeration("general", "profile_select", s.general.profile_select, kSelects);
+    r.boolean("general", "performance_overlay", s.general.performance_overlay);
+    r.enumeration("input", "layout", s.input.layout, kLayouts);
+    r.real_in("input", "deadzone_left", s.input.deadzone_left, 0.0, 0.9);
+    r.real_in("input", "deadzone_right", s.input.deadzone_right, 0.0, 0.9);
+    r.integer_in("input", "rumble_strength", s.input.rumble_strength, 0, 100);
+    read_profile(r, "docked", s.docked);
+    read_profile(r, "handheld", s.handheld);
+
+    for (const auto& [tname, table] : doc.tables) {
+        bool known = false;
+        for (const char* k : kKnownTables) known |= (tname == k);
+        if (!known) {
+            d.warnings.push_back("unknown table [" + tname + "] ignored");
+            continue;
+        }
+        for (const auto& [key, val] : table) {
+            if (tname.empty() && key == "config_version") continue;
+            std::string id = tname + "." + key;
+            if (std::find(r.seen.begin(), r.seen.end(), id) == r.seen.end())
+                d.warnings.push_back("unknown key '" + key + "' in [" + tname + "] (line " +
+                                     std::to_string(val.line) + ") ignored");
+        }
+    }
+    return res;
+}
+
+LoadResult load_from_file(const std::string& path) {
+    std::ifstream in(path, std::ios::binary);
+    if (!in) {
+        LoadResult res;
+        res.diag.warnings.push_back("no settings file at '" + path + "', using defaults");
+        return res;
+    }
+    std::stringstream ss;
+    ss << in.rdbuf();
+    return load_from_string(ss.str());
+}
+
+// ---- save --------------------------------------------------------------------------------------
+
+namespace {
+std::string num(double d) {
+    char buf[32];
+    std::snprintf(buf, sizeof buf, "%.2f", d);
+    return buf;
+}
+void write_profile(std::ostringstream& o, const char* name, const GraphicsProfile& p, const char* blurb) {
+    o << "[" << name << "]\n# " << blurb << "\n"
+      << "# resolution_preset: auto (720p handheld / 1080p docked), 480p, 720p, 1080p, scale\n"
+      << "resolution_preset = " << toml_lite::quote(to_string(p.resolution_preset)) << "\n"
+      << "# resolution_scale: used only when preset = \"scale\". Internal height = 480 * scale (0.5 - 4.5).\n"
+      << "resolution_scale = " << num(p.resolution_scale) << "\n"
+      << "# anisotropic: texture filtering, 1 (off), 2, 4, 8 or 16\n"
+      << "anisotropic = " << p.anisotropic << "\n"
+      << "# shadow_quality: off, low, medium, high\n"
+      << "shadow_quality = " << toml_lite::quote(to_string(p.shadow_quality)) << "\n"
+      << "# bloom / post_processing: glow and screen-space effects; turn off to save GPU time\n"
+      << "bloom = " << (p.bloom ? "true" : "false") << "\n"
+      << "post_processing = " << (p.post_processing ? "true" : "false") << "\n"
+      << "# widescreen: 16:9 view instead of the original 4:3\n"
+      << "widescreen = " << (p.widescreen ? "true" : "false") << "\n"
+      << "# fps_cap: 30 or 60. Game logic is tied to 60 Hz; 30 only halves how often frames are shown.\n"
+      << "fps_cap = " << p.fps_cap << "\n"
+      << "# vsync: wait for the display refresh (recommended; off may tear)\n"
+      << "vsync = " << (p.vsync ? "true" : "false") << "\n\n";
+}
+}  // namespace
+
+std::string to_toml(const Settings& s) {
+    std::ostringstream o;
+    o << "# ngb-switch settings. Edit freely; the in-game menu rewrites this file.\n"
+      << "# Invalid values are ignored with a warning in the log and replaced by defaults.\n"
+      << "config_version = " << kConfigVersion << "\n\n"
+      << "[general]\n"
+      << "# language: \"auto\" follows the console language\n"
+      << "language = " << toml_lite::quote(s.general.language) << "\n"
+      << "# profile_select: auto (follow docked/handheld), handheld or docked (force one profile)\n"
+      << "profile_select = " << toml_lite::quote(to_string(s.general.profile_select)) << "\n"
+      << "# performance_overlay: show fps / frame time on screen\n"
+      << "performance_overlay = " << (s.general.performance_overlay ? "true" : "false") << "\n\n"
+      << "[input]\n"
+      << "# layout: xbox_position (physical position kept: Switch B = Xbox A at the bottom, Switch A = Xbox B at the right,\n"
+      << "#         Switch Y = Xbox X at the left, Switch X = Xbox Y at the top)\n"
+      << "#         nintendo_label (button names match: Switch A = Xbox A, B = B, X = X, Y = Y, so positions swap)\n"
+      << "layout = " << toml_lite::quote(to_string(s.input.layout)) << "\n"
+      << "# deadzone_left / deadzone_right: stick dead zone as a fraction of full travel (0.0 - 0.9)\n"
+      << "deadzone_left = " << num(s.input.deadzone_left) << "\n"
+      << "deadzone_right = " << num(s.input.deadzone_right) << "\n"
+      << "# rumble_strength: 0 (off) to 100\n"
+      << "rumble_strength = " << s.input.rumble_strength << "\n\n";
+    write_profile(o, "docked", s.docked, "Used when the console is docked (TV).");
+    write_profile(o, "handheld", s.handheld, "Used in handheld / tabletop mode.");
+    return o.str();
+}
+
+bool save_to_file(const std::string& path, const Settings& s, std::string* err) {
+    std::string tmp = path + ".tmp";
+    {
+        std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
+        if (!out) { if (err) *err = "cannot open '" + tmp + "' for writing"; return false; }
+        out << to_toml(s);
+        out.flush();
+        if (!out) { if (err) *err = "write failed for '" + tmp + "'"; return false; }
+    }
+    if (std::rename(tmp.c_str(), path.c_str()) != 0) {
+        std::remove(tmp.c_str());
+        if (err) *err = "rename to '" + path + "' failed";
+        return false;
+    }
+    return true;
+}
+
+// ---- profile resolution --------------------------------------------------------------------------
+
+const GraphicsProfile& profile_for(const Settings& s, OperationMode m) {
+    switch (s.general.profile_select) {
+        case ProfileSelect::Handheld: return s.handheld;
+        case ProfileSelect::Docked: return s.docked;
+        case ProfileSelect::Auto: break;
+    }
+    return m == OperationMode::Docked ? s.docked : s.handheld;
+}
+
+ResolvedGraphics resolve(const Settings& s, OperationMode console_mode) {
+    ResolvedGraphics r;
+    r.mode = console_mode;  // presentation surface always follows the real console mode
+    bool docked = console_mode == OperationMode::Docked;
+    r.output_width = docked ? 1920 : 1280;
+    r.output_height = docked ? 1080 : 720;
+    r.profile = profile_for(s, console_mode);
+
+    // The profile's own mode decides what "auto" means, so a forced docked profile in handheld
+    // still renders at 1080p internally (and is downscaled by the presenter).
+    bool profile_docked = &profile_for(s, console_mode) == &s.docked;
+    int h = 720;
+    switch (r.profile.resolution_preset) {
+        case ResolutionPreset::Auto:
+            h = profile_docked ? 1080 : 720;
+            r.profile.resolution_preset = profile_docked ? ResolutionPreset::P1080 : ResolutionPreset::P720;
+            break;
+        case ResolutionPreset::P480: h = 480; break;
+        case ResolutionPreset::P720: h = 720; break;
+        case ResolutionPreset::P1080: h = 1080; break;
+        case ResolutionPreset::Scale:
+            h = static_cast<int>(std::lround(480.0 * r.profile.resolution_scale));
+            break;
+    }
+    h = std::min(2160, std::max(240, h));
+    h &= ~1;
+    double aspect = r.profile.widescreen ? 16.0 / 9.0 : 4.0 / 3.0;
+    int w = static_cast<int>(std::lround(h * aspect / 2.0)) * 2;  // nearest even
+    r.render_width = w;
+    r.render_height = h;
+    return r;
+}
+
+}  // namespace ngb::settings

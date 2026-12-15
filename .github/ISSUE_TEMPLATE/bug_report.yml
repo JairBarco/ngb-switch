@@ -1,0 +1,33 @@
+name: Bug report
+description: Something in our code or docs is wrong
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Do not attach or request game files, disc images, `.xbe` files, keys, firmware, shader caches or save files.**
+        Describe the problem and give hashes (SHA-256) only. Issues that ask for such files are closed.
+  - type: textarea
+    id: what
+    attributes: {label: What happened, description: Expected vs actual behaviour.}
+    validations: {required: true}
+  - type: textarea
+    id: steps
+    attributes: {label: Steps to reproduce}
+    validations: {required: true}
+  - type: input
+    id: commit
+    attributes: {label: Commit or version}
+  - type: input
+    id: env
+    attributes: {label: Environment, description: "Host OS and toolchain, or Switch firmware version. No keys or console-modification details."}
+  - type: textarea
+    id: logs
+    attributes: {label: Logs, description: Paste logs after checking they contain no game data.}
+  - type: checkboxes
+    id: confirm
+    attributes:
+      label: Confirmation
+      options:
+        - label: This issue contains no game data, keys or firmware, and does not ask for any.
+          required: true
