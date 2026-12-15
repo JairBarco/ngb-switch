@@ -44,7 +44,9 @@ use is known; alternative is L and R as triggers and ZL/ZR as black/white. Open 
   right motor to the high band via `HidVibrationValue`, scaled by `rumble_strength`. Rumble is stopped on pause, applet focus
   loss and exit. HD rumble handles are initialised only for connected pads. Handheld Joy-Cons rumble too.
 - **Hot-plug**: poll style set each frame; when player 1 changes controller type, rebuild the mapping; if no pad is connected the game keeps the last neutral state and the overlay shows "connect a controller".
-- **Overlay chord** L+R+Right is consumed by the platform and never reaches the game.
+- **Overlay chord** (default Minus+R, decision ADR2-Q7; rebind with `[general] overlay_chord`) is consumed by the platform and
+  never reaches the game while the whole chord is held; a partial chord passes through. L+R alone stays the game's Black+White
+  (PLATFORM-Q1). A lone Joy-Con has no Minus+R pair; single-Joy-Con players need a custom chord (limitation).
 - Touch (handheld) is used by the overlay only.
 
 ## 2. Audio output

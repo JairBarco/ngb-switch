@@ -38,7 +38,8 @@ game used).
   (left motor -> low band, right motor -> high band). 160/320 Hz band centres are placeholders to be tuned on hardware.
 - Single Joy-Con: reduced best-effort mapping documented in code (left alone: d-pad buttons are the face buttons, SL/SR
   the triggers, Minus is Start). Rotation as reported by HID in sideways grip is **unverified**.
-- Overlay chord L+R+Right is stripped (`strip_overlay_chord`); `StyleTracker` reports hot-plug style changes.
+- Overlay chord (default Minus+R, `kOverlayChord`; configurable through `overlay_chord_mask` and `settings_bridge.hpp`'s
+  `overlay_chord_from`) is stripped (`strip_overlay_chord`); `StyleTracker` reports hot-plug style changes.
 - `settings_bridge.hpp` converts the `[input]` section of the settings library.
 
 ## 3. Audio (`audio_*`, `adpcm_xbox.*`, `backend/audout_sink.*`)

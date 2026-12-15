@@ -27,7 +27,7 @@ It is split so that nothing in it depends on the console, the renderer or the ga
 | `raster.*`, `png.*` | software rasteriser and our own PNG codec (tests and preview only) |
 | `scenes.*` | the demo scenes shared by the goldens and the preview tool |
 
-Dependencies: `src/settings` (schema, `resolve()`), `src/platform/input_map.hpp` (`SwBtn`, `kOverlayChord`,
+Dependencies: `src/settings` (schema, `resolve()`), `src/platform/input_map.hpp` (`SwBtn`, `kOverlayChord`, `overlay_chord_mask`,
 `strip_overlay_chord`), `src/gfx/frame_stats.hpp` and `frame_pacer.hpp` (read only, not modified).
 
 ## 2. Pages and items
@@ -83,7 +83,9 @@ Another risky edit during the dialog restarts the timer but keeps the first snap
 (they cannot blank the screen). The 10 s timer is `Menu::confirm_ms`.
 
 ## 3. Input
-The platform layer already reserves the chord and strips it from the game (`kOverlayChord` = L+R+Right, from nfsmw-nx;
+The platform layer already reserves the chord and strips it from the game (`kOverlayChord` = Minus+R, decision ADR2-Q7; `[general]
+overlay_chord` rebinds it and `OverlayController::chord_mask()` follows the applied settings; an invalid value falls back to the
+default;
 `strip_overlay_chord`). `OverlayController::update(dt_ms, PadFrame)`:
 
 - chord rising edge opens or closes the menu (closing is refused during the confirmation dialog);

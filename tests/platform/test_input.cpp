@@ -173,11 +173,51 @@ TEST(trigger_ramp) {
 }
 
 TEST(overlay_chord_is_consumed) {
-    const uint64_t chord = SW_L | SW_R | SW_RIGHT;
-    CHECK(overlay_chord_held(chord | SW_A));
+    // Default chord is Minus+R (decision ADR2-Q7); L+R alone is the game's Black+White and must pass through.
+    CHECK(kOverlayChord == (SW_MINUS | SW_R));
+    CHECK(overlay_chord_held(SW_MINUS | SW_R | SW_A));
     CHECK(!overlay_chord_held(SW_L | SW_R));
-    CHECK(strip_overlay_chord(chord | SW_A) == SW_A);
-    CHECK(strip_overlay_chord(SW_L | SW_A) == (SW_L | SW_A));  // partial chord passes through
+    CHECK(!overlay_chord_held(SW_MINUS));
+    CHECK(strip_overlay_chord(SW_MINUS | SW_R | SW_A) == SW_A);
+    CHECK(strip_overlay_chord(SW_L | SW_R | SW_RIGHT) == (SW_L | SW_R | SW_RIGHT));  // the old chord is game input now
+    CHECK(strip_overlay_chord(SW_MINUS | SW_A) == (SW_MINUS | SW_A));  // partial chord passes through
+    // A configured chord.
+    const uint64_t custom = SW_L | SW_R | SW_RIGHT;
+    CHECK(overlay_chord_held(custom | SW_A, custom) && !overlay_chord_held(SW_MINUS | SW_R, custom));
+    CHECK(strip_overlay_chord(custom | SW_A, custom) == SW_A);
+    CHECK(!overlay_chord_held(SW_A, 0));  // an empty mask never fires
+}
+
+TEST(overlay_chord_from_settings_text) {
+    CHECK(overlay_chord_mask("") == kOverlayChord);
+    CHECK(overlay_chord_mask("minus+r") == (SW_MINUS | SW_R));
+    CHECK(overlay_chord_mask(" L + R + Right ") == (SW_L | SW_R | SW_RIGHT));
+    CHECK(overlay_chord_mask("zl+zr+lstick+rstick") == (SW_ZL | SW_ZR | SW_STICK_L | SW_STICK_R));
+    // invalid -> default, never a chord that fires on one button or on nothing
+    for (const char* bad : {"r", "minus+minus", "minus+home", "minus++r", "a+b+x+y+l", "+", "verylongname+a"})
+        CHECK(overlay_chord_mask(bad) == kOverlayChord);
+    CHECK(chord_bits("minus+home") == 0 && chord_bits("r") == SW_R);
+    // settings_bridge reads [general] overlay_chord
+    ngb::settings::General g;
+    CHECK(overlay_chord_from(g) == kOverlayChord);
+    g.overlay_chord = "l+r+right";
+    CHECK(overlay_chord_from(g) == (SW_L | SW_R | SW_RIGHT));
+}
+
+TEST(chord_names_agree_with_settings) {
+    // Every name the settings validator accepts maps to exactly one distinct pad bit here, and the default agrees.
+    uint64_t all = 0;
+    for (const std::string& n : ngb::settings::chord_button_names()) {
+        const uint64_t b = chord_bits(n);
+        CHECK(b != 0 && (b & (b - 1)) == 0);
+        CHECK((all & b) == 0);
+        all |= b;
+    }
+    CHECK(ngb::settings::chord_button_names().size() == 16);
+    CHECK(overlay_chord_mask(ngb::settings::kDefaultOverlayChord) == kOverlayChord);
+    // Whatever the settings validator canonicalises, the platform parses to the same buttons.
+    std::string c;
+    CHECK(ngb::settings::normalize_chord("Right + R + L", &c) && overlay_chord_mask(c) == (SW_L | SW_R | SW_RIGHT));
 }
 
 TEST(style_tracker_hotplug) {

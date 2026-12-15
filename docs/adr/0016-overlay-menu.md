@@ -9,7 +9,8 @@ SETTINGS.md section 6 designs an nfsmw-nx-style in-game overlay ([repo](https://
 was built. Constraints: it must run on the console on top of a finished frame, in menus, videos and loading screens, without going
 through the game renderer; it must be testable on a Mac or Linux CI without a GPU; the schema in `src/settings` is fixed for this
 task; no third-party font or code may enter the repository (ADR 0008, AGENTS.md); the platform input layer already reserves the
-chord L+R+Right.
+chord L+R+Right (amended 2026-12-15, review F10: the chord is now Minus+R per decision ADR2-Q7 and configurable with
+`[general] overlay_chord`).
 
 ## Options considered
 1. **Dear ImGui (MIT).** Fast to build, but pulls a large third-party dependency and font data (needs an ATTRIBUTION entry and a

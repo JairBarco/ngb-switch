@@ -133,9 +133,43 @@ uint8_t TriggerRamp::step(bool pressed, int dt_ms) {
     return static_cast<uint8_t>(std::lround(value_ * 255.0));
 }
 
-bool overlay_chord_held(uint64_t buttons) { return (buttons & kOverlayChord) == kOverlayChord; }
-uint64_t strip_overlay_chord(uint64_t buttons) {
-    return overlay_chord_held(buttons) ? (buttons & ~kOverlayChord) : buttons;
+uint64_t chord_bits(const std::string& names) {
+    static const struct { const char* name; uint64_t bit; } kNames[] = {
+        {"plus", SW_PLUS}, {"minus", SW_MINUS}, {"l", SW_L}, {"r", SW_R}, {"zl", SW_ZL}, {"zr", SW_ZR},
+        {"a", SW_A}, {"b", SW_B}, {"x", SW_X}, {"y", SW_Y}, {"lstick", SW_STICK_L}, {"rstick", SW_STICK_R},
+        {"up", SW_UP}, {"down", SW_DOWN}, {"left", SW_LEFT}, {"right", SW_RIGHT},
+    };
+    uint64_t mask = 0;
+    std::string tok;
+    auto take = [&]() -> bool {
+        for (const auto& n : kNames)
+            if (tok == n.name) {
+                if (mask & n.bit) return false;  // repeated
+                mask |= n.bit;
+                tok.clear();
+                return true;
+            }
+        return false;
+    };
+    for (char c : names) {
+        if (c == ' ' || c == '\t') continue;
+        if (c == '+') { if (!take()) return 0; continue; }
+        tok.push_back((c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c);
+        if (tok.size() > 8) return 0;
+    }
+    return take() ? mask : 0;
+}
+
+uint64_t overlay_chord_mask(const std::string& names) {
+    const uint64_t m = names.empty() ? 0 : chord_bits(names);
+    int n = 0;
+    for (uint64_t b = m; b; b &= b - 1) ++n;
+    return (n >= 2 && n <= 4) ? m : kOverlayChord;
+}
+
+bool overlay_chord_held(uint64_t buttons, uint64_t chord) { return chord != 0 && (buttons & chord) == chord; }
+uint64_t strip_overlay_chord(uint64_t buttons, uint64_t chord) {
+    return overlay_chord_held(buttons, chord) ? (buttons & ~chord) : buttons;
 }
 
 RumbleValue rumble_off() { return {0.0f, kRumbleFreqLow, 0.0f, kRumbleFreqHigh}; }

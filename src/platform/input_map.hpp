@@ -3,6 +3,7 @@
 // Design: docs/architecture/PLATFORM_LAYER.md section 1, docs/architecture/PLATFORM_CODE.md.
 #pragma once
 #include <cstdint>
+#include <string>
 
 namespace ngb::platform {
 
@@ -81,10 +82,17 @@ private:
     double value_ = 0.0;  // 0..1
 };
 
-// Overlay chord L+R+Right is consumed by the platform and never reaches the game.
-constexpr uint64_t kOverlayChord = SW_L | SW_R | SW_RIGHT;
-bool overlay_chord_held(uint64_t buttons);
-uint64_t strip_overlay_chord(uint64_t buttons);  // returns buttons without the chord bits when it is held
+// Overlay chord: held together, it opens/closes the in-game menu and is consumed by the platform (never reaches the game).
+// Default Minus+R (decision ADR2-Q7, DECISIONS_LOG.md); configurable with settings [general] overlay_chord.
+constexpr uint64_t kOverlayChord = SW_MINUS | SW_R;
+// Button bits for '+'-joined names ("minus+r"; case and spaces ignored; names as settings::chord_button_names()).
+// Returns 0 if any name is unknown or a name repeats.
+uint64_t chord_bits(const std::string& names);
+// The chord to use for a settings value: kOverlayChord when empty or invalid (fewer than 2 or more than 4 buttons).
+uint64_t overlay_chord_mask(const std::string& names);
+bool overlay_chord_held(uint64_t buttons, uint64_t chord = kOverlayChord);
+// Returns buttons without the chord bits while the whole chord is held; a partial chord passes through.
+uint64_t strip_overlay_chord(uint64_t buttons, uint64_t chord = kOverlayChord);
 
 // Hot-plug: report when the controller style of player 1 changed so the caller rebuilds state.
 class StyleTracker {
