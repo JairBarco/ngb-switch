@@ -1,0 +1,5 @@
+# LeakSanitizer suppressions for test_boot only (src/recomp_rt/Makefile).
+# The boot run ends at the first unimplemented kernel service by parking that guest fiber inside Kernel::call()
+# (rt_boot.cpp on_fatal, ADR 0023) and never resuming it, so the fail-loud message string built there is abandoned
+# with the fiber by design.
+leak:ngb::kshim::Kernel::call

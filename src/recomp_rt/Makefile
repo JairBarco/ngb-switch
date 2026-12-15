@@ -65,7 +65,8 @@ $(BUILD)/test_rt: $(T)/test_rt.cpp $(OBJ) $(HDR)
 
 test: all
 	"$(CURDIR)/$(BUILD)/test_rt"
-	ASAN_OPTIONS="detect_stack_use_after_return=0:$$ASAN_OPTIONS" "$(CURDIR)/$(BUILD)/test_boot"
+	ASAN_OPTIONS="detect_stack_use_after_return=0:$$ASAN_OPTIONS" \
+	  LSAN_OPTIONS="suppressions=$(T)/lsan.supp:$$LSAN_OPTIONS" "$(CURDIR)/$(BUILD)/test_boot"
 
 clean:
 	rm -rf $(BUILD)
