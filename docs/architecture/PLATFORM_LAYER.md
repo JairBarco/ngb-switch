@@ -63,13 +63,17 @@ use is known; alternative is L and R as triggers and ZL/ZR as black/white. Open 
 
 ## 3. Save data and profile directories
 Xbox saves live in `E:\UDATA\<TitleID>\<SaveID>\` and the game also uses `T:` (title data) and `Z:` (cache) partitions (XDK convention; mapping of exact IDs unverified, needs the XBE).
+Decision (2026-12-15, review F21, standing policy): `T:` and `E:\TDATA\<title id>` map to the same save root, as `U:` and
+`E:\UDATA\<title id>` already did; the title-id folder is spelled the same (upper-case hex) whichever way the game names it.
 Mapping to the SD card, no cloud, no Switch save-data device for homebrew by default:
 
 | Xbox path | Host path |
 |---|---|
 | `D:\` (game disc) | `<root>/game/` (user-supplied files) |
 | `E:\UDATA\...` | `<root>/saves/UDATA/...` |
-| `T:\` | `<root>/saves/T/` |
+| `E:\TDATA\...` | `<root>/saves/TDATA/...` |
+| `T:\` (title data; on the Xbox the same folder as `E:\TDATA\<title id>`) | `<root>/saves/TDATA/<title id>/` |
+| `U:\` (same as `E:\UDATA\<title id>`) | `<root>/saves/UDATA/<title id>/` |
 | `Z:\` | `<root>/cache/Z/` (disposable) |
 
 - A path-translation layer lower-cases and normalises separators; the SD card is FAT32/exFAT and case-insensitive, no names over 255, none of `<>:"|?*`.
@@ -84,7 +88,7 @@ sdmc:/switch/ngb-switch/
   ngb-switch.nro
   ngb-switch.toml          settings (SETTINGS.md)
   game/                    user-supplied disc contents (copied by the user; never shipped)
-  saves/UDATA, saves/T     persistent game data
+  saves/UDATA, saves/TDATA persistent game data (T: = saves/TDATA/<title id>, U: = saves/UDATA/<title id>)
   cache/                   shader caches, Z: data; safe to delete
   logs/ngb-switch.log      and one previous log
 ```

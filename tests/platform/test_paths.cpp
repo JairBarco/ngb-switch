@@ -18,9 +18,9 @@ TEST(drive_mapping_table) {
     auto d = map_xbox_path(roots(), "D:\\default.xbe");
     CHECK(d.ok() && d.host_path == R + "/game/default.xbe" && !d.writable && d.drive == Drive::D);
     auto e = map_xbox_path(roots(), "E:\\UDATA\\4d530001\\0000000000000001\\save.dat");
-    CHECK(e.ok() && e.host_path == R + "/saves/UDATA/4d530001/0000000000000001/save.dat" && e.writable);
+    CHECK(e.ok() && e.host_path == R + "/saves/UDATA/4D530001/0000000000000001/save.dat" && e.writable);  // same spelling as U:
     auto t = map_xbox_path(roots(), "T:\\config.bin");
-    CHECK(t.ok() && t.host_path == R + "/saves/T/config.bin");
+    CHECK(t.ok() && t.host_path == R + "/saves/TDATA/4D530001/config.bin");
     auto u = map_xbox_path(roots(), "U:\\slot0\\game.sav");
     CHECK(u.ok() && u.host_path == R + "/saves/UDATA/4D530001/slot0/game.sav");
     auto z = map_xbox_path(roots(), "Z:\\shader.cache");
@@ -58,6 +58,22 @@ TEST(e_drive_only_maps_udata_and_tdata) {
     CHECK(map_xbox_path(roots(), "E:\\Other\\x").error == PathError::NotMapped);
 }
 
+TEST(t_drive_and_e_tdata_are_one_folder) {
+    // On the Xbox T:\ is E:\TDATA\<title id>: both spellings must reach the same host path (review F21).
+    const std::string want = R + "/saves/TDATA/4D530001/sub/f.bin";
+    CHECK(map_xbox_path(roots(), "T:\\sub\\f.bin").host_path == want);
+    CHECK(map_xbox_path(roots(), "E:\\TDATA\\4D530001\\sub\\f.bin").host_path == want);
+    CHECK(map_xbox_path(roots(), "e:\\tdata\\4d530001\\sub\\f.bin").host_path == want);  // title id spelled like T:
+    CHECK(map_xbox_path(roots(), "\\Device\\Harddisk0\\Partition1\\TDATA\\4d530001\\sub\\f.bin").host_path == want);
+    CHECK(map_xbox_path(roots(), "T:").host_path == R + "/saves/TDATA/4D530001");
+    // Same rule for U: and E:\UDATA\<title id>.
+    CHECK(map_xbox_path(roots(), "U:\\s").host_path == map_xbox_path(roots(), "E:\\UDATA\\4d530001\\s").host_path);
+    // Another title's folder keeps its own spelling (case-insensitive lookup happens in resolve_case).
+    CHECK(map_xbox_path(roots(), "E:\\TDATA\\0000abcd\\x").host_path == R + "/saves/TDATA/0000abcd/x");
+    // T: cannot climb out of its title folder into a sibling title.
+    CHECK(map_xbox_path(roots(), "T:\\..\\0000abcd\\x").error == PathError::Traversal);
+}
+
 TEST(unknown_and_missing_drives) {
     CHECK(map_xbox_path(roots(), "").error == PathError::Empty);
     CHECK(map_xbox_path(roots(), "file.txt").error == PathError::NoDrive);
@@ -76,7 +92,7 @@ TEST(traversal_is_rejected) {
     CHECK(map_xbox_path(roots(), "D:\\a/..\\..").error == PathError::Traversal);
     // staying inside is fine, and the result never leaves its drive directory
     auto ok = map_xbox_path(roots(), "T:\\a\\b\\..\\..\\c");
-    CHECK(ok.ok() && ok.host_path == R + "/saves/T/c");
+    CHECK(ok.ok() && ok.host_path == R + "/saves/TDATA/4D530001/c");
     // drive switching tricks
     CHECK(map_xbox_path(roots(), "D:\\x\\E:\\y").error == PathError::BadCharacter);
     CHECK(map_xbox_path(roots(), "D:\\...\\x").error == PathError::TrailingDotOrSpace);
@@ -115,7 +131,8 @@ TEST(title_id_and_root_normalisation) {
     PathRoots r = roots();
     r.title_id = "not-hex!";
     CHECK(map_xbox_path(r, "U:\\a").error == PathError::NotMapped);
-    CHECK(map_xbox_path(r, "T:\\a").ok());  // other drives unaffected
+    CHECK(map_xbox_path(r, "T:\\a").error == PathError::NotMapped);  // T: is E:\TDATA\<title id> too
+    CHECK(map_xbox_path(r, "D:\\a").ok());  // other drives unaffected
     r.root = "sdmc:/switch/ngb-switch///";
     CHECK(map_xbox_path(r, "D:\\a").host_path == R + "/game/a");
 }

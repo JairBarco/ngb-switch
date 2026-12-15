@@ -77,7 +77,7 @@ and maps:
 |---|---|---|
 | `D:` | `game/` | no |
 | `E:` | `saves/UDATA/...` and `saves/TDATA/...` only; any other `E:` folder is `NotMapped` | yes |
-| `T:` | `saves/T/` | yes |
+| `T:` | `saves/TDATA/<title id>/` (same folder as `E:\TDATA\<title id>`; `NotMapped` without a valid title id) | yes |
 | `U:` | `saves/UDATA/<title_id>/` (title id config, `00000000` until the XBE is read) | yes |
 | `Z:` `X:` `Y:` `C:` | `cache/Z|X|Y|C/` (disposable) | yes |
 
