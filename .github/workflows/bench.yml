@@ -36,7 +36,7 @@ jobs:
         run: CC=gcc bench/scripts/run_host.sh --rounds 5 --reps 8 --out ../build/bench/campaign
       - name: Upload CSVs
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: ngb-bench-host-csv
           path: |
@@ -59,7 +59,7 @@ jobs:
           make -C bench/switch -j"$(nproc)"
           ls -l bench/switch/out/*.nro
       - name: Upload NROs (our code only, no game data)
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: ngb-bench
           path: bench/switch/out/*.nro
