@@ -410,6 +410,35 @@ TEST(dpc_and_isr_ready_threads_asynchronously) {
     }
 }
 
+TEST(posted_interrupt_runs_at_the_next_service_point_not_inside_the_post) {
+    FOR_EACH_BACKEND(b) {
+        Scheduler s(cfg(b));
+        ngb_handle h;
+        struct Ctx { int isr = 0, again = 0; Scheduler* s; } ctx;
+        ctx.s = &s;
+        s.connect_interrupt(7, [](void* p, uint32_t) {
+            auto* c = static_cast<Ctx*>(p);
+            ++c->isr;
+            if (c->again-- > 0) c->s->post_interrupt(7);  // still asserted: delivered again in the same pass
+        }, &ctx);
+        int seen_inside = -1, seen_after = -1, polls = 0;
+        s.create_thread([&] {
+            s.post_interrupt(7);
+            seen_inside = ctx.isr;  // a post never runs the ISR itself
+            while (ctx.isr == 0 && polls < 1000) { ngb_sched_checkpoint(); ++polls; }
+            seen_after = ctx.isr;
+            ctx.again = 2;
+            s.post_interrupt(7);
+            s.yield();  // a kernel entry is a service point
+        }, 8, &h, "T");
+        CHECK(s.run() == RunResult::AllExited);
+        CHECK(seen_inside == 0 && seen_after == 1);
+        CHECK(polls <= 64);  // within one poll interval
+        CHECK(ctx.isr == 4 && s.stats().isrs == 4);
+        s.post_interrupt(64);  // out of range: ignored
+    }
+}
+
 TEST(interrupt_from_another_host_thread_wakes_idle_dispatcher) {
     FOR_EACH_BACKEND(b) {
         Config c = cfg(b);
