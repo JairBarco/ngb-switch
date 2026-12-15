@@ -1,0 +1,63 @@
+# Kernel shim on the real scheduler (src/glue, ADR 0017): the 22 forwarded exports and a synthetic game (frame loop,
+# render/audio/loader threads, file I/O through the path mapper) on both fiber backends, under ASan+UBSan and, on the
+# threads backend, TSan; plus the CMake/ctest build of the same tests. Synthetic programs only: no game data.
+name: glue
+on:
+  pull_request:
+    paths:
+      - "src/glue/**"
+      - "tests/glue/**"
+      - "src/sched/**"
+      - "src/kshim/**"
+      - "src/platform/path_map.*"
+      - "tests/platform/check.hpp"
+      - "CMakeLists.txt"
+      - ".github/workflows/glue.yml"
+  push:
+    branches: [main]
+    paths:
+      - "src/glue/**"
+      - "tests/glue/**"
+      - "src/sched/**"
+      - "src/kshim/**"
+      - "src/platform/path_map.*"
+      - "tests/platform/check.hpp"
+      - "CMakeLists.txt"
+      - ".github/workflows/glue.yml"
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: glue-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  glue-sanitizers:
+    name: glue ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: "x86_64 gcc asan+ubsan", os: ubuntu-24.04, target: test, cxx: g++ }
+          - { name: "arm64 gcc asan+ubsan", os: ubuntu-24.04-arm, target: test, cxx: g++ }
+          - { name: "x86_64 clang tsan (threads backend)", os: ubuntu-24.04, target: tsan, cxx: clang++ }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Toolchain
+        run: ${{ matrix.cxx }} --version
+      - name: Build and run the glue integration tests
+        env:
+          TSAN_OPTIONS: "history_size=4 halt_on_error=1"
+        run: make -C src/glue ${{ matrix.target }} CXX=${{ matrix.cxx }}
+  glue-cmake:
+    name: glue cmake (ctest)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Configure, build and run the glue tests with ctest
+        run: |
+          cmake -S . -B build-cmake -DCMAKE_BUILD_TYPE=Debug
+          cmake --build build-cmake -j "$(nproc)" --target glue_exports_test glue_game_test
+          ctest --test-dir build-cmake -R '^glue_' --output-on-failure

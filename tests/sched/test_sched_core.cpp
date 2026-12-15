@@ -317,3 +317,34 @@ TEST(exit_thread_from_deep_stack) {
         CHECK(s.thread_state(h) == ThreadState::Terminated);
     }
 }
+
+TEST(switch_hook_sees_every_incoming_thread) {
+    // Config::on_switch_in (ADR 0017, guest register-state pointer): called on the incoming thread each time it gets
+    // the CPU, with its set_thread_user pointer; never while another thread runs.
+    static void* g_cur = nullptr;
+    static int g_calls = 0;
+    FOR_EACH_BACKEND(b) {
+        Config c = cfg(b);
+        c.on_switch_in = [](void* u) { g_cur = u; ++g_calls; };
+        g_cur = nullptr;
+        g_calls = 0;
+        Scheduler s(c);
+        int a_tag = 1, b_tag = 2, wrong = 0;
+        ngb_handle ha, hb;
+        s.create_thread([&] {
+            for (int i = 0; i < 20; ++i) { s.consume(ms(6)); if (g_cur != &a_tag) ++wrong; }
+        }, 8, &ha, "A", NGB_THREAD_CREATE_SUSPENDED);
+        s.create_thread([&] {
+            for (int i = 0; i < 20; ++i) { s.consume(ms(6)); if (g_cur != &b_tag) ++wrong; }
+        }, 8, &hb, "B", NGB_THREAD_CREATE_SUSPENDED);
+        CHECK(s.set_thread_user(ha, &a_tag) == NGB_STATUS_SUCCESS);
+        CHECK(s.set_thread_user(hb, &b_tag) == NGB_STATUS_SUCCESS);
+        CHECK(s.thread_user(ha) == &a_tag);
+        CHECK(s.set_thread_user(0x1234, nullptr) == NGB_STATUS_INVALID_HANDLE);
+        s.resume_thread(ha, nullptr);
+        s.resume_thread(hb, nullptr);
+        CHECK(s.run() == RunResult::AllExited);
+        CHECK(wrong == 0);
+        CHECK(g_calls >= 10);  // 240 ms of work in 10 ms quanta, two threads
+    }
+}
