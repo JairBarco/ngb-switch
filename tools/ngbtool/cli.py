@@ -7,19 +7,17 @@ import os
 import sys
 from typing import List, Optional
 
-from . import doctor, known_hashes, xbe
+from . import annotations, build, doctor, fetch, inputs, known_hashes, package, paths, xbe, xiso
 
-REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+REPO_ROOT = paths.REPO_ROOT
 DEFAULT_HASHES = os.path.join(REPO_ROOT, "docs", "known-hashes.md")
 
 
 def cmd_xbe_info(a) -> int:
     try:
-        path = known_hashes.resolve_input(a.path)
-        with open(path, "rb") as fh:
-            data = fh.read()
+        data = inputs.classify(a.path).read_xbe()
         info = xbe.summary(xbe.parse(data))
-    except (OSError, xbe.XbeError) as e:
+    except (OSError, xbe.XbeError, xiso.XisoError, inputs.InputError) as e:
         print("error: %s" % e, file=sys.stderr)
         return 2
     if a.json:
@@ -48,7 +46,7 @@ def cmd_verify_input(a) -> int:
         return known_hashes.ERROR
     try:
         r = known_hashes.verify(a.path, entries)
-    except OSError as e:
+    except (OSError, ValueError) as e:
         print("error: %s" % e, file=sys.stderr)
         return known_hashes.ERROR
     verdict = {
@@ -61,17 +59,27 @@ def cmd_verify_input(a) -> int:
         print(json.dumps({
             "verdict": verdict, "code": r.code, "path": r.path, "size": r.size, "sha256": r.sha256,
             "sections_sha256": r.sections_sha256, "title_id": r.title_id, "title_name": r.title_name,
-            "regions": r.regions,
+            "regions": r.regions, "header": r.header, "source": r.source,
+            "identified": None if not r.identified else {"region": r.identified.region,
+                                                         "version": r.identified.version},
+            "accepted": known_hashes.accepted(r.code, a.accept_unknown, r.header is not None),
             "matched": None if not r.matched else {"region": r.matched.region, "version": r.matched.version,
                                                    "line": r.matched.line},
             "messages": r.messages}, indent=2))
-        return r.code
+        return _verify_exit(r, a)
     print("file      %s (%d bytes)" % (r.path, r.size))
     print("sha256    %s" % r.sha256)
     if r.sections_sha256:
         print("sections  %s" % r.sections_sha256)
-    if r.title_id:
-        print("title     %s %r regions=%s" % (r.title_id, r.title_name, ",".join(r.regions) or "-"))
+    if r.header:
+        h = r.header
+        print("title     %s %r regions=%s (flags 0x%X)" % (h["title_id"], h["title_name"],
+                                                          ",".join(h["regions"]) or "-", h["region_flags"]))
+        print("version   %d  disc %d  certificate timestamp 0x%08X  %s" % (
+            h["version"], h["disc_number"], h["cert_timestamp"], h["build"]))
+    if r.identified and r.identified is not r.matched:
+        print("header    looks like %s %s (from title ID, version, region flags, timestamp)"
+              % (r.identified.region, r.identified.version))
     for m in r.messages:
         print(m)
     if r.matched:
@@ -79,12 +87,121 @@ def cmd_verify_input(a) -> int:
                                                      os.path.basename(a.hashes), r.matched.line))
     else:
         print("verdict   %s" % verdict)
+    if r.code in (known_hashes.MISMATCH, known_hashes.UNVERIFIABLE):
+        is_xbe = r.header is not None
+        if a.accept_unknown and is_xbe:
+            print("accepted  NOT IN THE LIST: continuing at your own risk (--accept-unknown)")
+        else:
+            print(known_hashes.unknown_advice(r.code, is_xbe))
+    return _verify_exit(r, a)
+
+
+def _verify_exit(r, a) -> int:
+    if a.accept_unknown and known_hashes.accepted(r.code, True, r.header is not None):
+        return 0
     return r.code
+
+
+def cmd_extract(a) -> int:
+    try:
+        inp = inputs.classify(a.input)
+        if a.list:
+            if inp.kind != "image":
+                print("error: --list reads disc images; %s is a %s" % (inp.path, inp.detail), file=sys.stderr)
+                return 2
+            with xiso.Image(inp.image_path) as img:
+                print("image     %s (%s, partition at 0x%X)" % (inp.image_path, img.volume.kind,
+                                                                img.volume.partition_offset))
+                for e in img.walk():
+                    print("%s %12s  %s" % ("d" if e.is_dir else "-", "" if e.is_dir else e.size,
+                                           e.path + ("/" if e.is_dir else "")))
+                files, dirs, nbytes = img.totals()
+                print("%d files, %d folders, %d bytes" % (files, dirs, nbytes))
+            return 0
+        if not a.out:
+            print("error: --out is required (a folder outside the repository)", file=sys.stderr)
+            return 2
+        dest = paths.require_outside_repo(os.path.join(a.out, "game_files"), "the extract output")
+        if inp.kind == "image":
+            counts = xiso.extract(inp.image_path, dest)
+        else:
+            counts = xiso.copy_tree(os.path.dirname(inp.xbe_path), dest)
+        print("extracted %d files (%d bytes) to %s" % (counts["files"], counts["bytes"], dest))
+        return 0
+    except paths.OutsideRepoError as e:
+        print("refused: %s" % e, file=sys.stderr)
+        return build.EXIT_REFUSED
+    except (OSError, xiso.XisoError, inputs.InputError) as e:
+        print("error: %s" % e, file=sys.stderr)
+        return 2
+
+
+def cmd_fetch(a) -> int:
+    try:
+        lock = fetch.load_lock(a.lock)
+        if a.list:
+            for n, src in sorted(lock.sources.items()):
+                print("%s%-22s %s @ %s  subdir=%s" % ("*" if n == lock.default else " ", n, src.repo,
+                                                     src.commit[:12], src.subdir or "."))
+            return 0
+        src = lock.get(a.source)
+        cache = a.cache or paths.default_cache_dir()
+        offline = a.offline or os.environ.get("NGB_OFFLINE") == "1"
+        if a.verify:
+            p = fetch.verify_cached(src, paths.require_outside_repo(cache, "the recompiler cache"))
+            if not p:
+                print("FAIL: %s is not cached, or its tree hash does not match the lock" % src.dirname)
+                return 1
+            print("ok: %s verified at %s" % (src.dirname, p))
+            return 0
+        fetch.fetch(src, cache, offline=offline, archive=a.archive)
+        return 0
+    except paths.OutsideRepoError as e:
+        print("refused: %s" % e, file=sys.stderr)
+        return build.EXIT_REFUSED
+    except fetch.FetchError as e:
+        print("error: %s" % e, file=sys.stderr)
+        return 3 if isinstance(e, fetch.OfflineError) else 1
+
+
+def cmd_lint(a) -> int:
+    targets = a.paths or [annotations.default_root()]
+    sets, files, problems = annotations.lint(targets)
+    for p in problems:
+        print(p)
+    print("%d annotation set(s), %d file(s), %d problem(s)" % (sets, files, len(problems)))
+    return 1 if problems else 0
+
+
+def cmd_build(a) -> int:
+    opts = build.Options(input=a.input, out=a.out or os.path.join(paths.ngb_local(), "build"),
+                         dry_run=a.dry_run, accept_unknown=a.accept_unknown, force=a.force,
+                         from_stage=a.from_stage, until=a.until, only=a.only, hashes=a.hashes, lock=a.lock,
+                         source=a.source, cache=a.cache,
+                         offline=a.offline or os.environ.get("NGB_OFFLINE") == "1", archive=a.archive,
+                         game_files_mode=a.game_files, nro=a.nro)
+    return build.run(opts)
+
+
+def cmd_package(a) -> int:
+    try:
+        rep = package.assemble(a.out, nro=a.nro, game_files=a.game_files_dir, game_mode=a.game_files)
+    except paths.OutsideRepoError as e:
+        print("refused: %s" % e, file=sys.stderr)
+        return build.EXIT_REFUSED
+    except (OSError, package.PackageError) as e:
+        print("error: %s" % e, file=sys.stderr)
+        return 1
+    for w in rep.warnings:
+        print(w)
+    print("packaged %d file(s), %d bytes. Copy the contents of %s to the root of your SD card."
+          % (rep.files, rep.bytes, rep.sd_root))
+    return 0
 
 
 def cmd_doctor(a) -> int:
     stages = a.stage or list(doctor.STAGES)
-    checks = doctor.run_checks(doctor.Probe(), stages=stages)
+    checks = doctor.run_checks(doctor.Probe(), stages=stages, work_dir=a.out)
     if a.json:
         print(json.dumps([c.__dict__ for c in checks], indent=2))
     else:
@@ -105,11 +222,67 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("path", help="default.xbe or a folder containing it")
     s.add_argument("--hashes", default=DEFAULT_HASHES, help="known-hashes Markdown table (default: %(default)s)")
     s.add_argument("--json", action="store_true")
+    s.add_argument("--accept-unknown", "--unverified-input", dest="accept_unknown", action="store_true",
+                   help="exit 0 for an XBE that is not in the list: continue at your own risk")
     s.set_defaults(func=cmd_verify_input)
     s = sub.add_parser("doctor", help="check the local toolchain")
     s.add_argument("--stage", action="append", choices=doctor.STAGES, help="limit to a stage (repeatable)")
+    s.add_argument("--out", help="work folder to measure free space at (default: $NGB_LOCAL or ~/ngb-local)")
     s.add_argument("--json", action="store_true")
     s.set_defaults(func=cmd_doctor)
+
+    s = sub.add_parser("extract", help="list or unpack an Xbox disc image (pure Python, no external tools)")
+    s.add_argument("input", help=".iso/.xiso image, single-track .cue, or an extracted folder")
+    s.add_argument("--out", help="work folder outside the repository; files go to <out>/game_files/")
+    s.add_argument("--list", action="store_true", help="print the image's file tree and exit")
+    s.set_defaults(func=cmd_extract)
+
+    s = sub.add_parser("fetch-recompiler", help="download and verify the pinned recompiler toolkit",
+                       description="Exit codes: 0 ok, 1 fetch or verification failed, 3 offline and not cached, "
+                                   "5 refused (cache inside a repository).")
+    s.add_argument("--lock", default=fetch.DEFAULT_LOCK, help="lock file (default: %(default)s)")
+    s.add_argument("--source", help="lock source name (default: the lock's default)")
+    s.add_argument("--cache", help="cache folder (default: $NGB_CACHE or $NGB_LOCAL/cache)")
+    s.add_argument("--offline", action="store_true", help="never use the network (also NGB_OFFLINE=1)")
+    s.add_argument("--archive", help="use this already-downloaded tarball instead of the URL (still verified)")
+    s.add_argument("--verify", action="store_true", help="only check the cached copy against the lock")
+    s.add_argument("--list", action="store_true", help="list the sources in the lock")
+    s.set_defaults(func=cmd_fetch)
+
+    s = sub.add_parser("lint-annotations", help="validate annotation files (addresses only; CI-safe)")
+    s.add_argument("paths", nargs="*", help="annotation sets, files, or a root of sets (default: annotations/)")
+    s.set_defaults(func=cmd_lint)
+
+    s = sub.add_parser("build", help="run the user build stages in order, resumably",
+                       description="Exit codes: 0 done, 1 a stage failed, 2 usage, 5 refused (output inside a "
+                                   "repository, input not accepted), 6 reached a stage that needs the disc to be "
+                                   "implemented.")
+    s.add_argument("--input", required=True, help="your own disc image (.iso/.xiso) or extracted folder")
+    s.add_argument("--out", help="work folder outside the repository (default: $NGB_LOCAL/build)")
+    s.add_argument("--dry-run", action="store_true", help="print each stage and whether it would run")
+    s.add_argument("--accept-unknown", "--unverified-input", dest="accept_unknown", action="store_true",
+                   help="continue with an XBE that is not in docs/known-hashes.md, at your own risk")
+    s.add_argument("--force", action="store_true", help="re-run every stage")
+    s.add_argument("--from", dest="from_stage", choices=build.STAGE_NAMES, help="re-run from this stage")
+    s.add_argument("--until", choices=build.STAGE_NAMES, help="stop after this stage")
+    s.add_argument("--only", choices=build.STAGE_NAMES, help="run just this stage on recorded outputs")
+    s.add_argument("--hashes", default=DEFAULT_HASHES)
+    s.add_argument("--lock", default=fetch.DEFAULT_LOCK)
+    s.add_argument("--source", help="recompiler lock source (default: the lock's default)")
+    s.add_argument("--cache", help="recompiler cache folder")
+    s.add_argument("--offline", action="store_true")
+    s.add_argument("--archive", help="pre-downloaded toolkit tarball (verified against the lock)")
+    s.add_argument("--game-files", choices=("copy", "link", "skip"), default="copy",
+                   help="how package puts your disc files into the SD folder (default: copy)")
+    s.add_argument("--nro", help="package this .nro instead of build/ngb-switch.nro (developers)")
+    s.set_defaults(func=cmd_build)
+
+    s = sub.add_parser("package", help="assemble the SD-card folder from the build outputs")
+    s.add_argument("--out", required=True, help="the work folder used by `ngb build`")
+    s.add_argument("--nro", help="the .nro to package (default: <out>/build/ngb-switch.nro)")
+    s.add_argument("--game-files-dir", help="extracted disc folder (default: <out>/game_files)")
+    s.add_argument("--game-files", choices=("copy", "link", "skip"), default="copy")
+    s.set_defaults(func=cmd_package)
     return p
 
 
