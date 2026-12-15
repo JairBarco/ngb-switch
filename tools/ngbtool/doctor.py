@@ -31,8 +31,17 @@ class Probe:
     has_module: Callable[[str], bool] = None  # type: ignore[assignment]
     free_gb: Callable[[str], Optional[float]] = None  # type: ignore[assignment]
     memory_gb: Callable[[], Tuple[Optional[float], Optional[float]]] = None  # type: ignore[assignment]
+    # The Python 3.10+ that stage discover would build the toolkit virtualenv from (toolkit.find_python), or None.
+    toolkit_python: Callable[[], Optional[str]] = None  # type: ignore[assignment]
+    # (docker path, image) -> "ok" | "down" (daemon not reachable) | "no-image" (image not pulled yet).
+    docker_state: Callable[[str, str], str] = None  # type: ignore[assignment]
 
     def __post_init__(self):
+        if self.toolkit_python is None:
+            from . import toolkit
+            self.toolkit_python = lambda: toolkit.find_python(self.which)
+        if self.docker_state is None:
+            self.docker_state = _docker_state
         if self.has_module is None:
             self.has_module = _has_module
         if self.free_gb is None:
@@ -87,6 +96,17 @@ def suggested_jobs(avail_gb: Optional[float], cpus: Optional[int] = None) -> int
     return max(1, min(cpus, int(avail_gb // GB_PER_COMPILE_JOB)))
 
 
+def _docker_state(docker: str, image: str) -> str:
+    import subprocess
+    try:
+        if subprocess.run([docker, "info"], capture_output=True, timeout=30).returncode != 0:
+            return "down"
+        r = subprocess.run([docker, "image", "inspect", image], capture_output=True, timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        return "down"
+    return "ok" if r.returncode == 0 else "no-image"
+
+
 def _has_module(name: str) -> bool:
     import importlib.util
     return importlib.util.find_spec(name) is not None
@@ -130,13 +150,30 @@ def run_checks(p: Probe, stages=STAGES, work_dir: Optional[str] = None) -> List[
                          "" if ok else "install Python %d.%d or newer" % MIN_PYTHON_TOOL))
 
     if "recomp" in stages:
-        ok = p.python_version >= MIN_PYTHON_RECOMP
-        out.append(Check("recomp", "python>=3.10", OK if ok else FAIL, "Python %s" % pv,
-                         "" if ok else "xboxrecomp's tools need Python 3.10+; run doctor with a newer python3"))
-        cap = p.has_module("capstone")
-        out.append(Check("recomp", "capstone", OK if cap else FAIL,
-                         "x86 disassembler for the lifter" + ("" if cap else ": not importable"),
-                         "" if cap else "pip install capstone (inside a virtualenv)"))
+        # Stage discover provisions its own interpreter: a virtualenv made from the first Python 3.10+ it finds, with
+        # capstone installed hash-locked (deps/toolkit-requirements.txt). So the Python running doctor does not have
+        # to be 3.10+ or have capstone; what matters is that discover can find one (tools/ngbtool/toolkit.py).
+        forced = p.env.get("NGB_TOOLKIT_PYTHON")
+        if forced:
+            out.append(Check("recomp", "python>=3.10", OK, "NGB_TOOLKIT_PYTHON=%s (used as given)" % forced))
+            out.append(Check("recomp", "capstone", WARN, "not checked: NGB_TOOLKIT_PYTHON is used as given",
+                             "that interpreter must have capstone 5.0.9 installed"))
+        else:
+            if p.python_version >= MIN_PYTHON_RECOMP:
+                base = "this Python %s" % pv
+                found = True
+            else:
+                tp = p.toolkit_python()
+                found = bool(tp)
+                base = tp or ""
+            out.append(Check("recomp", "python>=3.10", OK if found else FAIL,
+                             ("discover makes the toolkit virtualenv from %s" % base) if found else
+                             "no Python 3.10+ on PATH or via `uv python find` (this one is %s)" % pv,
+                             "" if found else "install Python 3.10+ (or uv), or set NGB_TOOLKIT_PYTHON"))
+            out.append(Check("recomp", "capstone", OK if found else WARN,
+                             "installed by discover into the toolkit virtualenv (hash-locked, "
+                             "deps/toolkit-requirements.txt)" if found else
+                             "discover installs it once a Python 3.10+ is available"))
         out.append(_tool(p, "recomp", ["git"], "updates this repository; fetch-recompiler itself uses HTTPS", "install git"))
         out.append(_tool(p, "recomp", ["cmake"], "build system", "install CMake 3.20+"))
         out.append(_tool(p, "recomp", ["ninja"], "build backend", "install Ninja", required=False))
@@ -197,9 +234,22 @@ def run_checks(p: Probe, stages=STAGES, work_dir: Optional[str] = None) -> List[
                 ok = p.exists(path)
                 out.append(Check("switch", name, OK if ok else FAIL,
                                  path if ok else "missing: %s" % path, "" if ok else hint))
-        out.append(Check("switch", "docker", OK if docker else WARN,
-                         docker or "not found (optional when devkitPro is installed: reproducible image)",
-                         "" if docker else "install Docker Desktop or docker engine"))
+        if not docker:
+            out.append(Check("switch", "docker", WARN, "not found (optional when devkitPro is installed: "
+                             "reproducible image)", "install Docker Desktop, docker engine, or colima"))
+        else:
+            from . import switchbuild
+            image = p.env.get("NGB_DEVKIT_DOCKER_IMAGE") or p.env.get("NGB_DEVKITA64_IMAGE") or switchbuild.DOCKER_IMAGE
+            state = p.docker_state(docker, image)
+            if state == "ok":
+                out.append(Check("switch", "docker", OK, "%s; image %s present" % (docker, image)))
+            elif state == "no-image":
+                out.append(Check("switch", "docker", WARN, "%s; daemon up, image %s not pulled yet" % (docker, image),
+                                 "docker pull --platform %s %s (or let switch-build pull it)"
+                                 % (switchbuild.DOCKER_PLATFORM, image)))
+            else:
+                out.append(Check("switch", "docker", WARN, "%s installed but the daemon is not running" % docker,
+                                 "start Docker Desktop or `colima start`"))
     return out
 
 

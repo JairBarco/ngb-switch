@@ -1,0 +1,298 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// The lifted-code runtime that needs no generated header (ngb_rt.h explains the split and the kernel binding).
+// Every symbol below is one the toolkit's generated headers declare `extern`; the behaviour is ours (ADR 0022).
+// Stubs log once per site and never stop the program; the kernel shim stays fail-loud for unimplemented exports.
+#include <chrono>
+#include <cinttypes>
+#include <cstddef>
+#include <cstdio>
+#include <cstring>
+#include <mutex>
+#include <string>
+
+#include "../kshim/binding.hpp"
+#include "../kshim/kernel.hpp"
+#include "ngb_rt.h"
+
+using ngb::kshim::Kernel;
+
+extern "C" {
+
+// ---- globals the generated code reads ----
+ptrdiff_t g_xbox_mem_offset = 0;   // host address of guest VA 0 (set by ngb_rt_attach_kernel)
+uint32_t g_xbox_code_lo = 0;        // title code range; 0/0 = not loaded, which the lifter treats as allow-all
+uint32_t g_xbox_code_hi = 0;
+int g_force_return = 0;             // the lifter's --force-return switch: off
+volatile uint32_t g_icall_trace[16];  // ring of recent indirect-call targets (crash forensics)
+volatile uint32_t g_icall_trace_idx = 0;
+volatile uint64_t g_icall_count = 0;
+uint32_t g_recomp_capture_va = 0;   // differential capture: not supported, so never armed
+
+void (*ngb_rt_spin_hook)(uint32_t) = nullptr;
+void (*ngb_rt_log_sink)(const char*) = nullptr;
+void (*ngb_rt_kernel_hook)(uint32_t, const ngb_rt_kregs*, const ngb_rt_kregs*) = nullptr;
+
+void ngb_rt_regs_snapshot(uint32_t out[4]);  // rt_gen_bridge.c
+
+}  // extern "C"
+
+namespace {
+
+ngb::kshim::Kernel* g_kernel = nullptr;
+std::mutex g_mu;
+ngb_rt_stats g_stats{};
+uint64_t g_hits[ngb::kshim::kLastOrdinal + 1] = {};
+
+// Log-once set: open addressing over (kind pointer hash, key); bounded so a flood cannot grow memory.
+constexpr size_t kOnceSlots = 4096;
+struct OnceSlot {
+    uint64_t tag;
+    bool used;
+};
+OnceSlot g_once[kOnceSlots];
+size_t g_once_used = 0;
+uint64_t g_once_dropped = 0;
+
+void emit(const char* line) {
+    if (ngb_rt_log_sink) {
+        ngb_rt_log_sink(line);
+        return;
+    }
+    std::fprintf(stderr, "%s\n", line);
+    std::fflush(stderr);
+}
+
+uint64_t fnv(const char* s) {
+    uint64_t h = 1469598103934665603ull;
+    for (; *s; ++s) h = (h ^ static_cast<unsigned char>(*s)) * 1099511628211ull;
+    return h;
+}
+
+std::string hex32(uint32_t v) {
+    char b[16];
+    std::snprintf(b, sizeof b, "0x%08" PRIX32, v);
+    return b;
+}
+
+uint8_t* guest_ptr(uint32_t va, uint32_t len) {
+    if (g_kernel) return g_kernel->mem.ptr(va, len);
+    return nullptr;
+}
+
+}  // namespace
+
+extern "C" {
+
+int ngb_rt_log_once(const char* kind, uint32_t key, const char* msg) {
+    const uint64_t tag = (fnv(kind) * 31u) ^ (uint64_t(key) << 1) ^ 1u;  // never 0
+    std::lock_guard<std::mutex> lk(g_mu);
+    size_t i = static_cast<size_t>(tag % kOnceSlots);
+    for (size_t n = 0; n < kOnceSlots; ++n, i = (i + 1) % kOnceSlots) {
+        if (g_once[i].used && g_once[i].tag == tag) return 0;
+        if (!g_once[i].used) {
+            if (g_once_used >= kOnceSlots * 3 / 4) {
+                ++g_once_dropped;
+                return 0;
+            }
+            g_once[i] = {tag, true};
+            ++g_once_used;
+            std::string line = std::string("[ngb-rt] ") + kind + ": " + msg;
+            emit(line.c_str());
+            return 1;
+        }
+    }
+    return 0;
+}
+
+void ngb_rt_get_stats(ngb_rt_stats* out) {
+    std::lock_guard<std::mutex> lk(g_mu);
+    *out = g_stats;
+}
+
+// ---- kernel binding ----
+uint32_t ngb_rt_kernel_va(uint32_t ordinal) {
+    if (ordinal < ngb::kshim::kFirstOrdinal || ordinal > ngb::kshim::kLastOrdinal) return 0;
+    return NGB_RT_KERNEL_VA_BASE | ngb::kshim::fn_token(ordinal);
+}
+
+int ngb_rt_kernel_ordinal(uint32_t va, uint32_t* ordinal) {
+    if ((va & 0xFF000000u) != NGB_RT_KERNEL_VA_BASE) return 0;
+    uint32_t ord;
+    if (!ngb::kshim::is_fn_token(va & 0x00FFFFFFu, ord)) return 0;
+    *ordinal = ord;
+    return 1;
+}
+
+void ngb_rt_kernel_call(uint32_t ordinal, ngb_rt_kregs* r) {
+    {
+        std::lock_guard<std::mutex> lk(g_mu);
+        ++g_stats.kernel_calls;
+        if (!g_kernel) ++g_stats.kernel_unattached;
+        if (ordinal <= ngb::kshim::kLastOrdinal) ++g_hits[ordinal];
+    }
+    const ngb_rt_kregs in = *r;
+    if (g_kernel) {
+        ngb::kshim::CpuRegs c;
+        c.eax = r->eax;
+        c.ecx = r->ecx;
+        c.edx = r->edx;
+        c.esp = r->esp;
+        g_kernel->call(ordinal, c);
+        r->eax = c.eax;
+        r->ecx = c.ecx;
+        r->edx = c.edx;
+        r->esp = c.esp;
+        if (ngb_rt_kernel_hook) ngb_rt_kernel_hook(ordinal, &in, r);
+        return;
+    }
+    // No kernel attached (link tests, or a call before boot finished): answer and keep the stack balanced.
+    const ngb::kshim::ExportInfo* e = ngb::kshim::find_export(ordinal);
+    std::string msg = std::string("no kernel attached; xboxkrnl!") + ngb::kshim::export_name(ordinal) + " (ordinal " +
+                      std::to_string(ordinal) + ") returns STATUS_NOT_IMPLEMENTED";
+    ngb_rt_log_once("kernel", ordinal, msg.c_str());
+    r->eax = 0xC0000002u;  // STATUS_NOT_IMPLEMENTED
+    r->esp += 4 + ((e && e->cc != ngb::kshim::ExpCc::CDECL) ? e->argbytes : 0);
+}
+
+// ---- services the lifter calls directly ----
+// INT 2D debug service; service 1 prints the ANSI_STRING {u16 Length, u16 MaximumLength, u32 Buffer} at arg_va.
+void recomp_debug_service(uint32_t service, uint32_t arg_va) {
+    {
+        std::lock_guard<std::mutex> lk(g_mu);
+        ++g_stats.debug_prints;
+    }
+    if (service == 1 && g_kernel) {
+        const uint16_t len = g_kernel->mem.rd16(arg_va);
+        const uint32_t buf = g_kernel->mem.rd32(arg_va + 4);
+        std::string s = "[guest] ";
+        if (const uint8_t* p = guest_ptr(buf, len)) s.append(reinterpret_cast<const char*>(p), len);
+        while (!s.empty() && (s.back() == '\n' || s.back() == '\r')) s.pop_back();
+        emit(s.c_str());
+        return;
+    }
+    std::string msg = "service " + std::to_string(service) + " ignored";
+    ngb_rt_log_once("debug-service", service, msg.c_str());
+}
+
+void recomp_icall_fail_log(uint32_t va) {
+    {
+        std::lock_guard<std::mutex> lk(g_mu);
+        ++g_stats.icall_fail;
+    }
+    uint32_t r[4];
+    ngb_rt_regs_snapshot(r);
+    std::string msg = "no translated function at " + hex32(va) + " (esp " + hex32(r[3]) +
+                      "); call skipped, eax = 0. Feed the address to annotations/<id>/icall_targets.json";
+    ngb_rt_log_once("icall-miss", va, msg.c_str());
+}
+
+void recomp_icall_not_code_log(uint32_t va) {
+    {
+        std::lock_guard<std::mutex> lk(g_mu);
+        ++g_stats.icall_not_code;
+    }
+    std::string msg = "indirect call to " + hex32(va) + " outside the title's code range; skipped";
+    ngb_rt_log_once("icall-not-code", va, msg.c_str());
+}
+
+void recomp_unimpl(const char* text, uint32_t va) {
+    {
+        std::lock_guard<std::mutex> lk(g_mu);
+        ++g_stats.unimpl;
+    }
+    std::string msg = "untranslated instruction reached at " + hex32(va) + " (" + (text ? text : "?") + "); no-op";
+    ngb_rt_log_once("unimpl", va, msg.c_str());
+}
+
+int recomp_capture_entry(uint32_t va) {
+    (void)va;
+    return 0;  // capture never armed (g_recomp_capture_va stays 0)
+}
+
+void recomp_spin_pause(uint32_t loop_va) {
+    {
+        std::lock_guard<std::mutex> lk(g_mu);
+        ++g_stats.spin_pauses;
+    }
+    if (!ngb_rt_spin_hook) return;
+    // The hook may switch guest threads: keep this thread's registers on its own host stack (ADR 0023).
+    alignas(16) unsigned char saved[1024];
+    if (ngb_rt_regs_size() > sizeof saved) {
+        ngb_rt_log_once("spin", 0, "register block larger than the save buffer; spin hook skipped");
+        return;
+    }
+    ngb_rt_regs_save(saved);
+    ngb_rt_spin_hook(loop_va);
+    ngb_rt_regs_load(saved);
+}
+
+// RDTSC: the Xbox CPU clock, 733.33 MHz (xboxdevwiki "Xbox Hardware Specifications", unverified to the Hz).
+uint64_t xbox_ReadTimeStampCounter(void) {
+    using namespace std::chrono;
+    static const steady_clock::time_point t0 = steady_clock::now();
+    const uint64_t ns = static_cast<uint64_t>(duration_cast<nanoseconds>(steady_clock::now() - t0).count());
+    return ns / 3u * 2200u / 1000u;  // 733.333 MHz = 2.2 ticks per 3 ns
+}
+
+// x86 port I/O. Only the ACPI PM timer (port 0x8008, 24 bit) is modelled, at the kernel shim's performance-counter
+// rate (KernelConfig::perf_frequency, 3.375 MHz, one source: Cxbx-Reloaded; unverified). Everything else reads 0 and
+// is logged once per port.
+uint32_t xbox_PortIn(uint32_t port, int size) {
+    {
+        std::lock_guard<std::mutex> lk(g_mu);
+        ++g_stats.port_in;
+    }
+    if (port == 0x8008u && size == 4) {
+        using namespace std::chrono;
+        static const steady_clock::time_point t0 = steady_clock::now();
+        const uint64_t ns = static_cast<uint64_t>(duration_cast<nanoseconds>(steady_clock::now() - t0).count());
+        return static_cast<uint32_t>(ns * 27u / 8000u) & 0x00FFFFFFu;  // 3.375 MHz
+    }
+    std::string msg = "in " + hex32(port) + " (" + std::to_string(size) + " bytes) not modelled; reads 0";
+    ngb_rt_log_once("port-in", port, msg.c_str());
+    return 0;
+}
+
+void xbox_PortOut(uint32_t port, uint32_t value, int size) {
+    {
+        std::lock_guard<std::mutex> lk(g_mu);
+        ++g_stats.port_out;
+    }
+    std::string msg = "out " + hex32(port) + " = " + hex32(value) + " (" + std::to_string(size) +
+                      " bytes) not modelled; ignored";
+    ngb_rt_log_once("port-out", port, msg.c_str());
+}
+
+}  // extern "C"
+
+void ngb_rt_attach_kernel(ngb::kshim::Kernel* k) {
+    g_kernel = k;
+    g_xbox_mem_offset = k ? reinterpret_cast<ptrdiff_t>(k->mem.host_base()) : 0;
+}
+
+ngb::kshim::Kernel* ngb_rt_kernel() { return g_kernel; }
+
+extern "C" uint64_t ngb_rt_kernel_hits(uint32_t ordinal) {
+    std::lock_guard<std::mutex> lk(g_mu);
+    return ordinal <= ngb::kshim::kLastOrdinal ? g_hits[ordinal] : 0;
+}
+
+extern "C" void ngb_rt_set_code_range(uint32_t lo, uint32_t hi) {
+    g_xbox_code_lo = lo;
+    g_xbox_code_hi = hi;
+}
+
+int ngb_rt_bind_kernel_imports(uint32_t thunk_va) {
+    if (!g_kernel) return -1;
+    auto ords = ngb::kshim::read_thunk_table(g_kernel->mem, thunk_va);
+    auto t = ngb::kshim::bind_imports(ords, thunk_va, g_kernel);
+    for (const auto& p : t.problems) ngb_rt_log_once("bind", static_cast<uint32_t>(fnv(p.c_str())), p.c_str());
+    if (!t.ok()) return -1;
+    int n = 0;
+    for (const auto& b : t.entries) {
+        const bool fn = b.info && b.info->kind == ngb::kshim::ExpKind::FN;
+        g_kernel->mem.wr32(b.slot_va, fn ? ngb_rt_kernel_va(b.ordinal) : b.value);
+        ++n;
+    }
+    return n;
+}

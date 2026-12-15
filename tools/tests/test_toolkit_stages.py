@@ -39,7 +39,7 @@ class ToolkitStages(unittest.TestCase):
         shutil.rmtree(self.tmp)
 
     def run_build(self, env=None, **kw):
-        e = {"NGB_LOCAL": os.path.join(self.tmp, "local"), "NGB_TOOLKIT_PYTHON": sys.executable,
+        e = {"NGB_LOCAL": os.path.join(self.tmp, "local"), "NGB_TOOLKIT_PYTHON": sys.executable, "NGB_SWITCH_TOOLCHAIN": "wrapper",
              "PATH": os.environ.get("PATH", "")}
         e.update(env or {})
         base = dict(input=self.iso, out=self.out, hashes=self.hashes, lock=self.lock, cache=self.cache,
@@ -52,16 +52,18 @@ class ToolkitStages(unittest.TestCase):
         with open(os.path.join(self.out, build.STATE_FILE)) as fh:
             return json.load(fh)["stages"]
 
-    def test_discover_and_lift_then_stop_at_next_stub(self):
+    def test_discover_lift_and_apply_then_stop_at_switch_build(self):
         code, text = self.run_build()
-        self.assertEqual(code, build.EXIT_NOT_READY, text)
+        self.assertEqual(code, build.EXIT_TOOLCHAIN, text)
         st = self.state()
         self.assertEqual(st["discover"]["status"], "done", text)
         self.assertEqual(st["discover"]["outputs"]["functions"], 2)
         self.assertEqual(st["lift"]["status"], "done", text)
         self.assertEqual(st["lift"]["outputs"]["translated"], 2)
         self.assertEqual(st["lift"]["outputs"]["c_files"], 1)
-        self.assertEqual(st["apply-annotations"]["status"], "not-ready")
+        self.assertEqual(st["apply-annotations"]["status"], "done")
+        self.assertEqual(st["apply-annotations"]["outputs"]["functions"], 2)
+        self.assertEqual(st["switch-build"]["status"], "no-toolchain")
         self.assertTrue(os.path.isfile(os.path.join(self.out, "gen", "recomp_0000.c")))
         self.assertTrue(os.path.isfile(os.path.join(self.out, "analysis", "default_analysis.json")))
         # the toolkit wrote nothing into its own cached tree (no __pycache__, no tools/*/output)

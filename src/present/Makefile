@@ -1,0 +1,45 @@
+# Host build and tests for the presenter (macOS/Linux). No Switch toolchain needed.
+#   make -C src/present test      build and run the tests (ASan + UBSan) with the golden checks
+#   make -C src/present bless     rewrite tests/present/golden (only in a PR that says why)
+CXX ?= c++
+SAN ?= -fsanitize=address,undefined
+CXXFLAGS ?= -std=c++17 -O1 -g -Wall -Wextra -Wpedantic -Werror $(SAN)
+BUILD ?= build
+T := ../../tests/present
+O := ../overlay
+
+SRC := presenter.cpp hello_scene.cpp vk_caps.cpp \
+       $(O)/font.cpp $(O)/drawlist.cpp $(O)/loc.cpp $(O)/menu.cpp $(O)/menu_view.cpp $(O)/perf_overlay.cpp \
+       $(O)/overlay.cpp $(O)/raster.cpp $(O)/png.cpp $(O)/scenes.cpp \
+       ../settings/settings.cpp ../settings/toml_lite.cpp ../gfx/frame_stats.cpp ../gfx/frame_pacer.cpp \
+       ../platform/input_map.cpp
+HDR := $(wildcard *.hpp) $(wildcard $(O)/*.hpp) $(wildcard ../settings/*.hpp) $(wildcard ../gfx/*.hpp) ../platform/input_map.hpp
+OBJ := $(addprefix $(BUILD)/obj/,$(subst /,_,$(subst ../,,$(SRC:.cpp=.o))))
+TESTS := test_present test_vk_caps
+
+all: $(addprefix $(BUILD)/,$(TESTS))
+
+define compile_rule
+$(BUILD)/obj/$(subst /,_,$(subst ../,,$(1:.cpp=.o))): $(1) $(HDR)
+	@mkdir -p $(BUILD)/obj
+	$(CXX) $(CXXFLAGS) -c $(1) -o $$@
+endef
+$(foreach s,$(SRC),$(eval $(call compile_rule,$(s))))
+
+$(BUILD)/libngbpresent.a: $(OBJ)
+	rm -f $@
+	ar rcs $@ $^
+
+$(BUILD)/test_%: $(T)/test_%.cpp $(BUILD)/libngbpresent.a $(HDR)
+	$(CXX) $(CXXFLAGS) $< $(BUILD)/libngbpresent.a -o $@
+
+test: all
+	@set -e; for t in $(TESTS); do (cd $(T) && "$(CURDIR)/$(BUILD)/$$t"); done
+
+bless: $(BUILD)/test_present
+	cd $(T) && NGB_PRESENT_BLESS=1 "$(CURDIR)/$(BUILD)/test_present"
+
+clean:
+	rm -rf $(BUILD)
+
+.PHONY: all test bless clean

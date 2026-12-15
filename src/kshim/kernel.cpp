@@ -12,7 +12,7 @@ constexpr uint32_t kKdataSize = 0x2000;
 }  // namespace
 
 Kernel::Kernel(const KernelConfig& c, IVfs& v, ISched& s)
-    : cfg(c), mem(c.window, c.ram, diag), mm(mem, diag), pool(mem, mm, diag), ob(pool, diag), vfs(v), sched(s) {
+    : cfg(c), mem(c.window, c.ram, diag, c.host_window), mm(mem, diag), pool(mem, mm, diag), ob(pool, diag), vfs(v), sched(s) {
     if (!cfg.boot_time) cfg.boot_time = kDefaultBoot;
     ob.max_handles = cfg.max_handles;
     setup_kernel_data();
@@ -65,10 +65,10 @@ void Kernel::setup_kernel_data() {
     mem.wr8(kd_alloc(88, 4), 0);   // KdDebuggerEnabled
     mem.wr8(kd_alloc(89, 4), 1);   // KdDebuggerNotPresent
     kd_alloc(102, 0x20);           // MmGlobalData (opaque, zero)
-    kd_alloc(120, 12);             // KeInterruptTime (KSYSTEM_TIME)
-    kd_alloc(154, 12);             // KeSystemTime
-    kd_alloc(156, 4);              // KeTickCount
-    mem.wr32(kd_alloc(157, 4), 10000);  // KeTimeIncrement: 1 ms in 100 ns units
+    itime_va_ = kd_alloc(120, 12); // KeInterruptTime (KSYSTEM_TIME)
+    stime_va_ = kd_alloc(154, 12); // KeSystemTime
+    tick_va_ = kd_alloc(156, 4);   // KeTickCount
+    mem.wr32(kd_alloc(157, 4), kTimeIncrement);  // KeTimeIncrement: 1 ms in 100 ns units
     kd_alloc(162, 0x14);           // KiBugCheckData[5]
     kd_alloc(164, 4);              // LaunchDataPage pointer: NULL on a cold boot
     kd_alloc(245, 0x20);           // ObpObjectHandleTable (opaque)
@@ -119,15 +119,19 @@ uint32_t Kernel::type_from_va(uint32_t type_va) const {
 }
 
 void Kernel::tick() {
-    const uint64_t t = sched.interrupt_time();
-    mem.wr32(data_va_[156], static_cast<uint32_t>(t / 10000));
+    // Hot: runs on every kernel call. One virtual call and a divide unless the 1 ms tick changed (ADR 0021 F2).
+    const uint64_t tk = sched.interrupt_time() / kTimeIncrement;
+    if (tk == last_tick_) return;
+    last_tick_ = tk;
+    const uint64_t t = tk * kTimeIncrement;  // the clock interrupt's view: tick-aligned
+    mem.wr32(tick_va_, static_cast<uint32_t>(tk));
     auto ksys = [&](uint32_t va, uint64_t v) {
         mem.wr32(va + 8, uint32_t(v >> 32));  // High2Time first, then LowPart, then High1Time (NT update order)
         mem.wr32(va, uint32_t(v));
         mem.wr32(va + 4, uint32_t(v >> 32));
     };
-    ksys(data_va_[120], t);
-    ksys(data_va_[154], cfg.boot_time + t + time_offset_);
+    ksys(itime_va_, t);
+    ksys(stime_va_, cfg.boot_time + t + time_offset_);
 }
 
 uint32_t Kernel::set_launch_data(uint32_t title_id, const std::string& path, const std::vector<uint8_t>& data) {

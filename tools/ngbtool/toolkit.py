@@ -6,7 +6,9 @@ that folder, the same way ngbrecomp's `tools/pipeline.sh` does, with three diffe
 
 - every output path is passed explicitly and lies under the build folder (`<out>/analysis/`, `<out>/gen/`); the
   toolkit's own defaults (`tools/*/output/` inside the toolkit tree) are never used;
-- Python runs with `-B` and `PYTHONDONTWRITEBYTECODE=1`, so the cached toolkit tree stays byte-identical and
+- Python runs isolated (`-I -B`: no PYTHON* variables, no user site-packages, no current folder on sys.path), the
+  toolkit folder is put on sys.path explicitly, and every PYTHON* and PIP_* variable is stripped from the child's
+  environment as well; nothing is written as bytecode, so the cached toolkit tree stays byte-identical and
   `fetch-recompiler --verify` keeps passing;
 - the toolkit's stdout and stderr go to a log file under `<out>/logs/`, never into this repository. Those logs are
   local: they can name game addresses and must never be pasted into an issue or PR.
@@ -14,7 +16,8 @@ that folder, the same way ngbrecomp's `tools/pipeline.sh` does, with three diffe
 Python for the toolkit (it needs 3.10+ and `capstone`):
 - `NGB_TOOLKIT_PYTHON=/path/to/python` is used as given (no virtualenv, no checks): the developer owns it.
 - Otherwise a Python 3.10+ is looked up on PATH (python3.13 ... python3.10, python3), then with `uv python find`,
-  and a virtualenv is made once at `<cache>/venv/<source>@<commit12>/` with the pinned REQUIREMENTS installed.
+  and a virtualenv is made once at `<cache>/venv/<source>@<commit12>/` with `deps/toolkit-requirements.txt`
+  installed by `pip --isolated --require-hashes --only-binary=:all:` (every wheel hash is pinned; review nit (a)).
   With `--offline` the virtualenv must already exist.
 """
 from __future__ import annotations
@@ -26,11 +29,15 @@ import shutil
 import subprocess
 from typing import Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
+from . import paths
+
 MIN_PYTHON = (3, 10)
 # capstone is BSD-3-Clause (https://github.com/capstone-engine/capstone). The toolkit's own setup installs it unpinned
 # (`pip install capstone`, tools/README.md); we pin the release the founder's local run used, so two users get the
 # same disassembler. Bump it in a reviewed PR.
 REQUIREMENTS: Tuple[str, ...] = ("capstone==5.0.9",)
+# The same requirement with the SHA-256 of every published wheel; pip refuses anything else (--require-hashes).
+REQUIREMENTS_FILE = os.path.join(paths.REPO_ROOT, "deps", "toolkit-requirements.txt")
 PY_CANDIDATES = ("python3.13", "python3.12", "python3.11", "python3.10", "python3.14", "python3")
 LIFT_SPLIT = 250        # functions per generated .c file (ngbrecomp tools/pipeline.sh uses 250)
 
@@ -42,9 +49,23 @@ class ToolkitError(RuntimeError):
 Runner = Callable[..., subprocess.CompletedProcess]
 
 
+def clean_env(env: Dict[str, str]) -> Dict[str, str]:
+    """A copy of env without PYTHON* and PIP_* variables, which could redirect imports or the package index."""
+    return {k: v for k, v in env.items() if not (k.upper().startswith("PYTHON") or k.upper().startswith("PIP_"))}
+
+
+def requirements_digest(path: str = REQUIREMENTS_FILE) -> str:
+    import hashlib
+    try:
+        with open(path, "rb") as fh:
+            return hashlib.sha256(fh.read()).hexdigest()
+    except OSError:
+        return "missing"
+
+
 def python_version(py: str, run: Runner = subprocess.run) -> Optional[Tuple[int, int]]:
     try:
-        r = run([py, "-c", "import sys; print('%d %d' % sys.version_info[:2])"], capture_output=True, text=True,
+        r = run([py, "-I", "-c", "import sys; print('%d %d' % sys.version_info[:2])"], capture_output=True, text=True,
                 timeout=30)
     except (OSError, subprocess.SubprocessError):
         return None
@@ -82,7 +103,8 @@ def _venv_python(venv: str) -> str:
 
 
 def ensure_python(cache_dir: str, tag: str, env: Dict[str, str], offline: bool, log: Callable[[str], None],
-                  run: Runner = subprocess.run, which: Callable[[str], Optional[str]] = shutil.which) -> str:
+                  run: Runner = subprocess.run, which: Callable[[str], Optional[str]] = shutil.which,
+                  requirements: str = REQUIREMENTS_FILE) -> str:
     """Return the interpreter that runs the toolkit, making its virtualenv if needed."""
     forced = env.get("NGB_TOOLKIT_PYTHON")
     if forced:
@@ -91,7 +113,10 @@ def ensure_python(cache_dir: str, tag: str, env: Dict[str, str], offline: bool, 
     venv = os.path.join(cache_dir, "venv", tag)
     py = _venv_python(venv)
     stamp = os.path.join(venv, "ngb-requirements.txt")
-    want = "\n".join(REQUIREMENTS) + "\n"
+    if not os.path.isfile(requirements):
+        raise ToolkitError("the hash-locked requirements file %s is missing; restore it from the repository"
+                           % requirements)
+    want = "\n".join(REQUIREMENTS) + "\nsha256 %s\n" % requirements_digest(requirements)
     try:
         with open(stamp, "r", encoding="utf-8") as fh:
             if fh.read() == want and os.path.isfile(py):
@@ -110,9 +135,11 @@ def ensure_python(cache_dir: str, tag: str, env: Dict[str, str], offline: bool, 
     log("making the toolkit virtualenv %s from %s" % (venv, base))
     shutil.rmtree(venv, ignore_errors=True)
     os.makedirs(os.path.dirname(venv), exist_ok=True)
-    for cmd in ([base, "-m", "venv", venv],
-                [py, "-m", "pip", "install", "--quiet", "--disable-pip-version-check"] + list(REQUIREMENTS)):
-        r = run(cmd, capture_output=True, text=True)
+    child_env = clean_env(env)
+    for cmd in ([base, "-I", "-m", "venv", venv],
+                [py, "-I", "-m", "pip", "install", "--isolated", "--quiet", "--disable-pip-version-check",
+                 "--no-input", "--require-hashes", "--only-binary=:all:", "-r", requirements]):
+        r = run(cmd, capture_output=True, text=True, env=child_env)
         if r.returncode != 0:
             raise ToolkitError("`%s` failed (exit %d): %s" % (" ".join(cmd), r.returncode,
                                                              (r.stderr or r.stdout or "").strip()[-800:]))
@@ -121,13 +148,19 @@ def ensure_python(cache_dir: str, tag: str, env: Dict[str, str], offline: bool, 
     return py
 
 
+# argv: <toolkit dir> <module> <args...>. Runs the module as __main__ with sys.argv[0] set as `-m` would.
+RUN_MODULE = ("import runpy, sys; d = sys.argv[1]; m = sys.argv[2]; sys.path.insert(0, d); "
+              "sys.argv = [m] + sys.argv[3:]; runpy.run_module(m, run_name='__main__', alter_sys=True)")
+
+
 def run_module(py: str, toolkit_dir: str, module: str, args: Sequence[str], log_path: str,
                env: Dict[str, str], log: Callable[[str], None], run: Runner = subprocess.run) -> None:
-    """Run `python -B -m tools.<module> args...` inside the toolkit folder, output appended to log_path."""
-    cmd = [py, "-B", "-m", "tools." + module] + list(args)
-    child_env = dict(env)
-    child_env["PYTHONDONTWRITEBYTECODE"] = "1"
-    child_env.pop("PYTHONPATH", None)
+    """Run `python -I -B` on tools.<module> (as `-m` would) inside the toolkit folder, output appended to log_path.
+
+    -I drops the current folder from sys.path, so the toolkit folder is inserted explicitly by RUN_MODULE.
+    """
+    cmd = [py, "-I", "-B", "-c", RUN_MODULE, toolkit_dir, "tools." + module] + list(args)
+    child_env = clean_env(env)
     os.makedirs(os.path.dirname(log_path), exist_ok=True)
     with open(log_path, "a", encoding="utf-8") as fh:
         fh.write("\n$ %s\n" % " ".join(cmd))

@@ -49,14 +49,21 @@ NTSTATUS Kernel::HalWriteSMBusValue(uint32_t address, uint32_t command, uint32_t
 }
 
 void Kernel::HalReadWritePCISpace(uint32_t bus, uint32_t slot, uint32_t reg, uint32_t buffer, uint32_t len, uint32_t write) {
+    // Warned once per direction (the first access names its slot), then counted by stub_calls (ADR 0021 F1).
     if (write & 0xFF) {
-        diag.warn("HalReadWritePCISpace: write to bus " + std::to_string(bus) + " slot " + std::to_string(slot) +
-                  " reg " + hex32(reg) + " ignored (no PCI devices are emulated)");
+        if (!pci_write_warned_ && diag.wants(Sev::Warn)) {
+            pci_write_warned_ = true;
+            diag.warn("HalReadWritePCISpace: write to bus " + std::to_string(bus) + " slot " + std::to_string(slot) +
+                      " reg " + hex32(reg) + " ignored (no PCI devices are emulated; further accesses not logged)");
+        }
         return;
     }
     mem.fill(buffer, 0xFF, len);  // what an empty PCI slot reads as
-    diag.warn("HalReadWritePCISpace: read of bus " + std::to_string(bus) + " slot " + std::to_string(slot) +
-              " returned no device");
+    if (!pci_read_warned_ && diag.wants(Sev::Warn)) {
+        pci_read_warned_ = true;
+        diag.warn("HalReadWritePCISpace: read of bus " + std::to_string(bus) + " slot " + std::to_string(slot) +
+                  " returned no device (further reads not logged)");
+    }
 }
 
 void Kernel::HalRegisterShutdownNotification(uint32_t registration, uint32_t do_register) {
@@ -86,13 +93,15 @@ void Kernel::HalInitiateShutdown() {
 }
 
 void Kernel::AvSendTVEncoderOption(uint32_t, uint32_t option, uint32_t param, uint32_t result_va) {
-    diag.debug("AvSendTVEncoderOption(" + std::to_string(option) + ", " + hex32(param) + ") accepted; the renderer owns the display");
+    if (diag.wants(Sev::Debug))  // formatted only when it is emitted (ADR 0021 F1)
+        diag.debug("AvSendTVEncoderOption(" + std::to_string(option) + ", " + hex32(param) + ") accepted; the renderer owns the display");
     if (result_va) mem.wr32(result_va, 0);
 }
 
 uint32_t Kernel::AvSetDisplayMode(uint32_t, uint32_t, uint32_t mode, uint32_t format, uint32_t pitch, uint32_t fb) {
-    diag.debug("AvSetDisplayMode(mode " + hex32(mode) + ", format " + hex32(format) + ", pitch " + std::to_string(pitch) +
-               ", fb " + hex32(fb) + ") accepted; the renderer owns the display");
+    if (diag.wants(Sev::Debug))
+        diag.debug("AvSetDisplayMode(mode " + hex32(mode) + ", format " + hex32(format) + ", pitch " +
+                   std::to_string(pitch) + ", fb " + hex32(fb) + ") accepted; the renderer owns the display");
     return st::SUCCESS;
 }
 
@@ -140,6 +149,85 @@ NTSTATUS Kernel::XeUnloadSection(uint32_t section) {
             if (const uint32_t p = mem.rd32(section + off)) mem.wr16(p, static_cast<uint16_t>(mem.rd16(p) - 1));
     }
     return st::SUCCESS;
+}
+
+// ---- interrupts (KERNEL_SHIM.md section 9a) ----
+// KINTERRUPT (nxdk xboxkrnl.h at 848bc0e9b4cf, CC0, layout only): ServiceRoutine @0, ServiceContext @4,
+// BusInterruptLevel @8, Irql @0xC, Connected @0x10, ShareVector @0x11, Mode @0x12 (0 LevelSensitive, 1 Latched),
+// ServiceCount @0x14, DispatchCode[22] @0x18; 0x70 bytes. The Xbox kernel stores the bus level (vector - 0x30), not
+// the vector (Cxbx-Reloaded EmuKrnlKe.cpp KeInitializeInterrupt, (1)). DispatchCode is x86 code on the console; the
+// shim never runs it and leaves it zero.
+namespace {
+constexpr uint32_t kIntrSize = 0x70;
+}  // namespace
+
+void Kernel::KeInitializeInterrupt(uint32_t intr, uint32_t routine, uint32_t context, uint32_t vector, uint8_t irql,
+                                   uint32_t mode, uint32_t share_vector) {
+    mem.fill(intr, 0, kIntrSize);
+    mem.wr32(intr + 0x00, routine);
+    mem.wr32(intr + 0x04, context);
+    mem.wr32(intr + 0x08, vector - kIrqBase);
+    mem.wr32(intr + 0x0C, irql);
+    mem.wr8(intr + 0x11, static_cast<uint8_t>(share_vector));
+    mem.wr8(intr + 0x12, static_cast<uint8_t>(mode));
+    if (vector < kIrqBase || vector - kIrqBase > kMaxBusLevel)
+        diag.warn("KeInitializeInterrupt: vector " + hex32(vector) + " is not a bus interrupt vector (0x30..0x4B)");
+}
+
+uint32_t Kernel::KeConnectInterrupt(uint32_t intr) {
+    const uint32_t level = mem.rd32(intr + 0x08);
+    if (mem.rd8(intr + 0x10)) return 0;  // already connected
+    if (level > kMaxBusLevel) {
+        diag.error("KeConnectInterrupt: KINTERRUPT " + hex32(intr) + " has bus level " + std::to_string(level));
+        return 0;
+    }
+    if (irq_obj_[level]) {  // one object per level (Cxbx-Reloaded does the same); shared vectors are not modelled
+        diag.warn("KeConnectInterrupt: bus level " + std::to_string(level) + " already has " + hex32(irq_obj_[level]) +
+                  (mem.rd8(intr + 0x11) ? " (ShareVector is not supported)" : ""));
+        return 0;
+    }
+    mem.wr8(intr + 0x10, 1);
+    irq_obj_[level] = intr;
+    HalEnableSystemInterrupt(level, mem.rd8(intr + 0x12));  // tells the scheduler side (interrupt_changed)
+    return 1;
+}
+
+uint32_t Kernel::KeDisconnectInterrupt(uint32_t intr) {
+    const uint32_t level = mem.rd32(intr + 0x08);
+    if (!mem.rd8(intr + 0x10) || level > kMaxBusLevel || irq_obj_[level] != intr) return 0;
+    irq_obj_[level] = 0;
+    mem.wr8(intr + 0x10, 0);
+    HalDisableSystemInterrupt(level);
+    return 1;
+}
+
+uint32_t Kernel::HalGetInterruptVector(uint32_t level, uint32_t irql_va) {
+    if (level > kMaxBusLevel) return 0;  // as Cxbx-Reloaded: no vector, Irql untouched
+    if (irql_va) mem.wr8(irql_va, static_cast<uint8_t>(kMaxBusLevel - level));
+    return level + kIrqBase;
+}
+
+void Kernel::HalEnableSystemInterrupt(uint32_t level, uint32_t /*mode: kept in the KINTERRUPT*/) {
+    if (level > kMaxBusLevel) {
+        diag.error("HalEnableSystemInterrupt: bus level " + std::to_string(level) + " out of range");
+        return;
+    }
+    irq_enabled_ |= 1u << level;
+    sched.interrupt_changed(level);
+}
+
+void Kernel::HalDisableSystemInterrupt(uint32_t level) {
+    if (level > kMaxBusLevel) {
+        diag.error("HalDisableSystemInterrupt: bus level " + std::to_string(level) + " out of range");
+        return;
+    }
+    irq_enabled_ &= ~(1u << level);
+    sched.interrupt_changed(level);
+}
+
+uint32_t Kernel::interrupt_object(uint32_t level) const {
+    if (level > kMaxBusLevel || !(irq_enabled_ & (1u << level))) return 0;
+    return irq_obj_[level];
 }
 
 }  // namespace ngb::kshim

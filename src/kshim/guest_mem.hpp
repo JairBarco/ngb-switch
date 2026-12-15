@@ -20,13 +20,19 @@ namespace ngb::kshim {
 constexpr uint32_t kPageSize = 0x1000;
 constexpr uint32_t kAllocGranularity = 0x10000;  // NtAllocateVirtualMemory reservations
 constexpr uint32_t kKernelAlias = 0x80000000u;   // contiguous / physical view
-constexpr uint32_t kNullGuard = 0x10000;         // [0, 64 KB) is never mapped (XBE base is 0x10000)
+constexpr uint32_t kNullGuard = 0x10000;
+// The kernel's own PE image on a real Xbox sits at 0x80010000 (physical 0x10000, where our identity model puts the
+// title's XBE). Titles read its headers (XAPI looks for the kernel's INIT section), so with an external 4 GiB backing
+// this range is separate memory (platform/mem/guest_space.hpp) holding a minimal header (rt_boot), not the alias.
+constexpr uint32_t kKernelImage = 0x80010000u, kKernelImageSize = 0x10000u;         // [0, 64 KB) is never mapped (XBE base is 0x10000)
 
 class GuestMemory {
 public:
     // window: guest VA span backed by host memory (multiple of 64 KB). ram: physical RAM size (64 MB retail);
-    // must be <= window. Both are rounded up to 64 KB.
-    GuestMemory(uint32_t window, uint32_t ram, Diag& diag);
+    // must be <= window. Both are rounded up to 64 KB. external: caller-owned, zero-filled host memory of at least
+    // `window` bytes to use instead of an owned buffer (the reserved 4 GiB guest space, platform/mem/guest_space.hpp,
+    // so lifted code reaching host_base() + va for any 32-bit va lands in reserved address space).
+    GuestMemory(uint32_t window, uint32_t ram, Diag& diag, uint8_t* external = nullptr);
 
     uint32_t window() const { return window_; }
     uint32_t ram() const { return ram_; }
@@ -58,12 +64,14 @@ public:
     uint32_t last_fault_va() const { return last_fault_; }
 
     // Host-side base for the backend/recompiler (host = base + offset). Not used by shim logic.
-    uint8_t* host_base() { return bytes_.data(); }
+    uint8_t* host_base() { return base_; }
 
 private:
     void fault(uint32_t va, uint32_t len, const char* what) const;
     uint32_t window_, ram_;
-    std::vector<uint8_t> bytes_;
+    std::vector<uint8_t> bytes_;  // owned backing (empty when external)
+    uint8_t* base_ = nullptr;
+    bool kernel_image_ = false;  // external 4 GiB backing: [kKernelImage, +size) is its own memory
     Diag& diag_;
     mutable uint32_t faults_ = 0, last_fault_ = 0;
 };

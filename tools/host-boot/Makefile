@@ -1,0 +1,15 @@
+# macOS/Linux host boot harness (ADR 0019 stage B3, ADR 0023): the player's lifted C compiled for the host against
+# our runtime, to boot the title's entry point without a console. LOCAL ONLY: it needs a lift (NGB_GEN_DIR), writes
+# only under NGB_HOST_OUT (default ~/ngb-local/host-boot, refused inside the repository), and is never built in CI.
+#   make -C tools/host-boot NGB_GEN_DIR=<gen> [NGB_TOOLKIT_DIR=<toolkit>] [NGB_HOST_OUT=<dir>] [JOBS=<n>] [GEN_OPT=-O1]
+#   then: <out>/ngb-host-boot --xbe <default.xbe> --root <dir with game/> [--time-limit-ms N] [--log <file>]
+# The binary contains game-derived code: never commit, upload or share it (AGENTS.md).
+NGB_HOST_OUT ?= $(HOME)/ngb-local/host-boot
+JOBS ?= 8
+GEN_OPT ?= -O1
+
+.PHONY: all
+all:
+	@test -n "$(NGB_GEN_DIR)" || { echo "host-boot: NGB_GEN_DIR is required (the lifted C from ngb build, kept outside the repo)"; exit 2; }
+	@NGB_GEN_DIR="$(NGB_GEN_DIR)" NGB_TOOLKIT_DIR="$(NGB_TOOLKIT_DIR)" NGB_HOST_OUT="$(NGB_HOST_OUT)" JOBS="$(JOBS)" \
+	  GEN_OPT="$(GEN_OPT)" sh ./build.sh

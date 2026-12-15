@@ -111,6 +111,37 @@ std::string to_json(const DiagReport& r) {
     j.key("median_miter_per_s").value(r.spin.median_miter_per_s);
     j.end_object();
 
+    j.key("guest_window").begin_object();
+    j.key("probed").value(r.window.probed);
+    j.key("requested").value(r.window.requested);
+    j.key("reserved").value(r.window.reserved);
+    j.key("base").hex(r.window.base);
+    j.key("range_free").value(r.window.range_free);
+    j.key("backing").value(r.window.backing);
+    j.key("backed_bytes").value(r.window.backed_bytes);
+    rc_obj(j, "svcCreateCodeMemory", r.window.create);
+    rc_obj(j, "map_owner_rw", r.window.map);
+    j.key("tail_unmapped").value(r.window.tail_unmapped);
+    j.key("rw_ok").value(r.window.rw_ok);
+    j.key("b2_load_ok").value(r.window.b2_load_ok);
+    rc_obj(j, "unmap_owner", r.window.unmap);
+    j.end_object();
+
+    j.key("mmio_fault").begin_object();
+    j.key("probed").value(r.fault.probed);
+    j.key("handler_entered").value(r.fault.handler_entered);
+    j.key("error_desc").hex(r.fault.error_desc);
+    j.key("fault_addr_in_window").hex(r.fault.fault_addr);
+    j.key("first_result").value(r.fault.first_result);
+    j.key("resumed").value(r.fault.resumed);
+    j.key("load_ok").value(r.fault.load_ok);
+    j.key("store_ok").value(r.fault.store_ok);
+    j.key("faults_handled").value(r.fault.faults_handled);
+    j.key("timed_iterations").value(r.fault.timed_iterations);
+    j.key("ns_per_fault").value(r.fault.ns_per_fault);
+    j.key("ns_per_direct_call").value(r.fault.ns_per_direct_call);
+    j.end_object();
+
     j.key("input").begin_object();
     j.key("style_set").hex(r.input.style_set);
     j.key("connected").value(r.input.connected);

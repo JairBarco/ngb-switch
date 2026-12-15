@@ -218,7 +218,7 @@ On the gcc runner the same MIX steps gave 1.00x, 1.01x, 1.05x, 1.07x and 1.44x (
 there because gcc left the per-lane SSE loops scalar, and K6S weighs about 31 % of the gcc baseline instead of 5.6 %.
 At the M1 weights the gcc result is **about 1.25x** (review F8, 2026-12-15).
 
-**Gate G0 is not cleared by these results.** ADR 0004 G0 measures the codegen levers 2, 3, 4 and 7 together (guest RAM
+**Gate G0 is not cleared by these results** (as G0 was defined then; ADR 0021 redefines G0 as a proxy gate and these results are its condition G0.1, see §11). ADR 0004 G0 measures the codegen levers 2, 3, 4 and 7 together (guest RAM
 without `volatile`, registers as locals, flat-table dispatch, back-edge polls). On MIX those steps give about 1.09x on
 the M1 and 1.05x on gcc, below G0's ≥ 30 % target and even below its 15 % fallback line. Most of the recipe's gain comes
 from levers 8 and 9 (flag elision, x87 in `float`, explicit NEON). What is shown: each recipe item is faster or equal
@@ -290,7 +290,8 @@ Gains are "M1 + clang / N2 + gcc", within one binary unless marked as a flag set
 - No hardware counters on macOS; instruction counts were not measured. The gcc runner is a shared VM (3 rounds only).
 - Questions for the founder or later tasks (also in the PR description):
   1. Can a Horizon homebrew process reserve a 4 GB virtual window for guest RAM (ADR 0009 B2)? (U) Owner:
-     `switch-platform-engineer`.
+     `switch-platform-engineer`. **Emulator-verified, console unconfirmed** (Ryubing 1.4.0, 2026-12-15): yes, see
+     [EMULATOR_RUNS.md](EMULATOR_RUNS.md); the console answer depends on code-memory syscall hinting (PC-6).
   2. Will the founder run the ngb-bench NROs at stock clocks before the first game build (§7)? Default: yes.
   3. Should fast trigonometry ever be offered, behind differential tests, as a user "performance" option? Default: no.
 
@@ -318,3 +319,23 @@ path is not measurable next to an 8-multiply body on either core; the slow path'
 the poll interval. Poll 64 is the chosen default (ADR 0014): under 1 ns per back-edge, about 1 µs asynchronous
 latency. The Switch numbers will come from `ngb-sched.nro` (SCHEDULER.md §4); until then ADR 0014's budget is an
 estimate (E). The full trade-off table is in [SCHEDULER.md §3](SCHEDULER.md#3-preemption-points-and-the-guest-clock-the-costaccuracy-trade-off).
+
+## 11. Runtime hot paths and gate G0 (`bench/runtime`, ADR 0021)
+
+Harness: `ngb-rt-bench` (`make -C bench/runtime bench`), budgets in `bench/runtime/budgets.json`, checked with
+`ngb-sched-bench` by `make -C bench/runtime g0` and the CI job **perf g0 (proxy, arm64)**. All (P), arm64 runner + gcc
+13, pinned to one core, 7 rounds, medians; run 49630117601 (PR #38). The per-frame table built from these rows is in
+[docs/perf/FRAME_BUDGET.md](../perf/FRAME_BUDGET.md); the findings F1-F5 are in [ADR 0021](../adr/0021-gate-g0-proxy.md).
+
+| Bench | Variant | arm64 runner + gcc (P) |
+|---|---|---|
+| R1 guest-memory pointer walk, ns/access | shim / fast / window | 2.95 / 2.60 / 2.61 |
+| R2 push-buffer-shaped parse, ns/word | shim / fast / window | 2.04 / 1.45 / 1.12 |
+| R3 kshim call, ns/call | KeGetCurrentIrql / InterlockedIncrement / KeQueryPerformanceCounter / a STUB export / `tick()` alone | 32.2 / 36.8 / 35.2 / 559.5 / 22.8 |
+| R4 lifted call ABI, ns/call | ctx spill (global) / register args / ctx pointer arg / ctx in TLS | 4.42 / 2.07 / 4.23 / 4.13 |
+| R6 audio mix per 16.7 ms of 48 kHz output, µs | 16 / 32 / 64 voices (22.05 kHz mono, resampled) | 54 / 108 / 216 |
+
+On the M1 (local, heavily loaded machine, load average 57) the directions are the same: fast/shim 0.69 on R2 (by
+minima), ctx spill/args 2.08 on R4, TLS slower than the global on R4 (unlike the gcc runner, where Linux initial-exec TLS
+is as cheap as a global).
+

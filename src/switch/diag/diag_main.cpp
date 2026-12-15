@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // ngb-diag: console diagnostics for a real Switch. Prints and logs (SD card) firmware/mode, clock rates (read only,
 // never changed), cores and priority range, memory limits, whether executable memory can be mapped, a controller
-// viewer for the input mapping, a fixed-length CPU spin, and writes diag.json for the founder to send back.
+// viewer for the input mapping, a fixed-length CPU spin, a 4 GB guest-window reservation and a deliberate MMIO fault
+// that it serves and resumes (its own memory only), and writes diag.json for the founder to send back.
 // Contains no game data and reads none. Everything here is read-only with respect to console state.
 #include <stdarg.h>
 #include <stdio.h>
@@ -16,6 +17,7 @@
 #include "atomic_save.hpp"
 #include "audio_mixer.hpp"
 #include "audout_sink.hpp"
+#include "diag_guestmem.hpp"
 #include "diag_probe.hpp"
 #include "diag_report.hpp"
 #include "input_map.hpp"
@@ -67,6 +69,8 @@ void before_exec(void* p) {
     write_report(c, "before generated code");
 }
 
+void before_fault(void* p) { write_report(*static_cast<Ctx*>(p), "before deliberate fault"); }
+
 void print_summary(const DiagReport& r, const std::string& root) {
     consoleClear();
     printf("ngb-diag %s   (read-only diagnostics)\n", r.tool_version.c_str());
@@ -87,6 +91,14 @@ void print_summary(const DiagReport& r, const std::string& root) {
     if (r.spin.ran)
         printf("spin %llu iters: best %.1f, median %.1f Miter/s (%.2f s)\n", (unsigned long long)r.spin.iterations,
                r.spin.best_miter_per_s, r.spin.median_miter_per_s, r.spin.run_ns.empty() ? 0.0 : r.spin.run_ns[0] / 1e9);
+    if (r.window.probed)
+        printf("guest window 4 GB: reserved=%d free=%d backing=%s map=0x%x tail_unmapped=%d rw=%d b2=%d\n", r.window.reserved,
+               r.window.range_free, r.window.backing.c_str(), r.window.map.rc, r.window.tail_unmapped, r.window.rw_ok,
+               r.window.b2_load_ok);
+    if (r.fault.probed)
+        printf("mmio fault: handler=%d first=%s resumed=%d load=%d store=%d  %.0f ns/fault vs %.0f ns direct\n",
+               r.fault.handler_entered, r.fault.first_result.c_str(), r.fault.resumed, r.fault.load_ok, r.fault.store_ok,
+               r.fault.ns_per_fault, r.fault.ns_per_direct_call);
     for (const auto& n : r.notes) printf("note: %s\n", n.c_str());
     printf("\nfiles: %s/diag.json, %s/logs/diag.log\n", root.c_str(), root.c_str());
     printf("\n[-] controller viewer   [A] re-run spin   [Y] audio test tone   [+] exit\n");
@@ -213,12 +225,44 @@ int main(int argc, char** argv) {
     diag::run_spin(ctx.rep, 50'000'000ull, 3);
     write_report(ctx, "final");
 
+    // Guest memory (BENCH-1, MEM-1). Last on purpose: a fault the handler cannot resume ends the process, and every
+    // other result is on disk by then.
+    INFO("diag", "guest window (4 GB reservation) and MMIO fault probes...");
+    consoleUpdate(NULL);
+    {
+        diag::GuestWindowState gw;
+        if (diag::probe_guest_window(ctx.rep, gw)) {
+            INFO("diag", "guest window: base=0x%llx backing=%s b2=%d", (unsigned long long)ctx.rep.window.base,
+                 ctx.rep.window.backing.c_str(), ctx.rep.window.b2_load_ok ? 1 : 0);
+            write_report(ctx, "after guest window");
+            // An empty "nofault" file next to diag.json skips the deliberate fault: Ryubing 1.4.0 does not deliver guest
+            // data aborts to the libnx handler and aborts the whole emulator instead (EMULATOR_RUNS.md, MEM-1).
+            FILE* nf = fopen((ctx.root + "/nofault").c_str(), "r");
+            if (nf) { fclose(nf); ctx.rep.notes.push_back("mmio fault probe skipped (nofault file)"); }
+            else diag::probe_mmio_fault(ctx.rep, gw, &before_fault, &ctx);
+            INFO("diag", "mmio fault: resumed=%d load=%d store=%d %.0f ns/fault, %.0f ns direct", ctx.rep.fault.resumed ? 1 : 0,
+                 ctx.rep.fault.load_ok ? 1 : 0, ctx.rep.fault.store_ok ? 1 : 0, ctx.rep.fault.ns_per_fault,
+                 ctx.rep.fault.ns_per_direct_call);
+            diag::close_guest_window(ctx.rep, gw);
+        }
+        write_report(ctx, "guest memory");
+    }
+
     platform::InputConfig cfg;
     bool viewer = false;
     uint64_t prev = 0;
     platform::SwitchPadState raw;
     platform::StyleTracker tracker;
     print_summary(ctx.rep, ctx.root);
+
+    // Unattended runs (scripts/emu-run.sh, ADR 0019): an empty file named "autoexit" next to diag.json makes ngb-diag
+    // poll input for 2 s and exit cleanly. Milestone lines (BOOT_OK, BUTTON_READ, EXIT_OK) let a log check the run.
+    FILE* ae = fopen((ctx.root + "/autoexit").c_str(), "r");
+    const bool autoexit = ae != nullptr;
+    if (ae) fclose(ae);
+    INFO("diag", "BOOT_OK probes done%s", autoexit ? ", autoexit armed" : "");
+    const uint64_t loop_t0 = now_ms();
+    bool button_read_logged = false;
 
     while (appletMainLoop()) {
         pad.poll(raw);
@@ -233,7 +277,12 @@ int main(int argc, char** argv) {
 
         platform::Actions acts[4];
         const int n = applet.poll(now_ms(), acts, 4);
-        bool quit = false;
+        if (!button_read_logged) {
+            button_read_logged = true;
+            INFO("diag", "BUTTON_READ buttons=0x%llx style_set=0x%x connected=%d", (unsigned long long)raw.buttons, pad.style_set(),
+                 pad.connected() ? 1 : 0);
+        }
+        bool quit = autoexit && now_ms() - loop_t0 > 2000;
         for (int i = 0; i < n; ++i) {
             for (int k = 0; k < acts[i].count; ++k) {
                 INFO("applet", "action %s%s", action_name(acts[i].list[k]),
@@ -277,7 +326,7 @@ int main(int argc, char** argv) {
     pad.rumble_stop();
     ctx.rep.notes.push_back("clean exit");
     write_report(ctx, "exit");
-    INFO("diag", "exit");
+    INFO("diag", "EXIT_OK clean exit");
     if (g_log) fclose(g_log);
     consoleExit(NULL);
     return 0;

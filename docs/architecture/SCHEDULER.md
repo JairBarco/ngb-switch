@@ -207,7 +207,7 @@ confirm from the founder's dump; the export names below are the Xbox kernel's, U
 | `RtlInitializeCriticalSection`, `RtlEnterCriticalSection`, `RtlTryEnterCriticalSection`, `RtlLeaveCriticalSection` | `cs_init`, `cs_enter`, `cs_try_enter`, `cs_leave` |
 | `KeInitializeDpc`/`KeInsertQueueDpc` | `queue_dpc` |
 | `KeInitializeApc`/`KeInsertQueueApc`, `NtQueueApcThread` | `queue_apc(user_mode)` |
-| `KeConnectInterrupt` (+ the runtime's GPU/APU/USB interrupt sources) | `connect_interrupt`; device emulation calls `raise_interrupt` from any host thread |
+| `KeConnectInterrupt` (+ the runtime's GPU/APU/USB interrupt sources) | `connect_interrupt`; device emulation calls `raise_interrupt` from any host thread, or `post_interrupt` (one atomic OR, async-signal-safe, no idle wake) from the guest-CPU thread, as `SchedAdapter` does ([KSHIM_SCHED_GLUE.md](KSHIM_SCHED_GLUE.md) section 5a) |
 | `KeQueryInterruptTime`, `KeTickCount`, `KeQueryPerformanceCounter`/`rdtsc`, ACPI PM timer | `interrupt_time`, `tick_count`, `rdtsc` (733.333 MHz), `acpi_timer` (3.579545 MHz) |
 | any blocking handle close | `close` |
 

@@ -44,7 +44,12 @@ SRC_EXT = re.compile(r"\.(c|cc|cpp|cxx|h|hh|hpp|inc|inl|s|asm)$", re.I)
 MARK_ENTRY = re.compile(rb"RECOMP_ENTRY\(0x")
 MARK_LABEL = re.compile(rb"^[ \t]*loc_[0-9A-Fa-f]{8}:", re.M)
 MARK_SUB = re.compile(rb"\bsub_[0-9A-Fa-f]{8}\b")
-MARK_SUBDEF = re.compile(rb"^[ \t]*(?:static[ \t]+)?void[ \t]+sub_[0-9A-Fa-f]{8}[ \t]*\([^)]*\)[ \t]*\{", re.M)
+MARK_SUBDEF = re.compile(rb"^[ \t]*(?:static[ \t]+)?void[ \t]+sub_[0-9A-Fa-f]{8}[ \t]*\([^)]*\)[ \t]*\r?\n?[ \t]*\{", re.M)
+# apply-annotations outputs (tools/ngbtool/hooksplit.py) under any file name: renamed lifted bodies, the toolkit's
+# per-function header comment, and the banner hooksplit writes into hooks_orig.c and hooks_table.c.
+MARK_ORIG = re.compile(rb"^[ \t]*void[ \t]+ngb_orig_[0-9A-Fa-f]{8}[ \t]*\([^)]*\)[ \t]*\r?\n?[ \t]*\{", re.M)
+MARK_HEADER = re.compile(rb"^ \* Original: 0x[0-9A-Fa-f]{8} - 0x[0-9A-Fa-f]{8}", re.M)
+MARK_BANNER = re.compile(rb"stage apply-annotations from the player" + rb"'s own lift")
 HEX_BYTE = re.compile(rb"0x[0-9A-Fa-f]{2}\b")
 HEX_RUN = re.compile(rb"[0-9A-Fa-f]{1024,}")
 ESC_RUN = re.compile(rb"(?:\\x[0-9A-Fa-f]{2}){512,}")
@@ -161,7 +166,8 @@ def scan(rel, size, opener, cfg):
             if SRC_EXT.search(rel):
                 if size > MAX_SRC_BYTES:
                     why.append("huge source file %dB (generated code?)" % size)
-                if MARK_ENTRY.search(data) or MARK_LABEL.search(data) or MARK_SUBDEF.search(data):
+                if (MARK_ENTRY.search(data) or MARK_LABEL.search(data) or MARK_SUBDEF.search(data)
+                        or MARK_ORIG.search(data) or MARK_HEADER.search(data) or MARK_BANNER.search(data)):
                     why.append("lifted-code marker")
                 elif len(MARK_SUB.findall(data)) > SUB_LIMIT:
                     why.append("many sub_XXXXXXXX symbols (lifted code?)")
@@ -390,6 +396,11 @@ def self_test():
             "m3/gen/recomp_0001.c": b"/* x */\n",
             "m3/gen/small.c": b"int x;\n",
             "m3/src/one.c": b"void sub_" + b"0001ABCD(void) {\n}\n",
+            "m3/src/two.c": b"void sub_" + b"0001ABCD(void)\n{\n}\n",
+            "m3/src/three.c": b"void ngb_" + b"orig_0001ABCD(void)\n{\n}\n",
+            "m3/src/four.c": b"/**\n * f\n * Orig" + b"inal: 0x0001ABCD - 0x0001ABDD (16 bytes)\n */\n",
+            "m3/src/five.c": b"/* Generated on this machine by `ngb build` stage apply-" + b"annotations from the "
+                             b"player's own lift. */\n",
             "m3/analysis/notes.json": b"{}\n",
             "m3/x/default_analysis.json": b"{}\n",
             "m3/x/xbe_summary.json": b"{}\n",

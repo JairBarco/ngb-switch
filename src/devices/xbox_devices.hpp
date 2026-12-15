@@ -55,7 +55,8 @@ public:
         for (const DeviceWindow& w : kWindows) mm.register_device(w.base, w.size, w.name);
     }
 
-    // Interrupt routing: every device line goes to one sink (IrqLatch until the kshim interrupt path exists).
+    // Interrupt routing: every device line goes to one sink (SchedAdapter::irq_sink() in the runtime, IrqLatch in
+    // the device tests).
     void set_irq_sink(IrqSink* sink) { nv2a.set_irq_sink(sink); }
 
     void reset();

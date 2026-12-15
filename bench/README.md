@@ -57,7 +57,7 @@ CI builds `ngb-bench-<flagset>.nro` for `nxref`, `o3`, `lto` and `recipe_v1` (ar
 `bench`). Local build: `make -C bench/switch` in the devkitA64 image or with devkitPro (repo path without spaces).
 
 1. Copy the NROs to `/switch/` on the SD card. Optional `sdmc:/switch/ngb-bench/config.txt` (`reps=20`, `warmup=3`,
-   `scale=0.5`, `seed=1`, `kernel=K1`).
+   `scale=0.5`, `seed=1`, `kernel=K1`, `autostart=1` to start without pressing A and exit when done).
 2. Launch from the Homebrew Menu (full application mode preferred), press A, wait a few minutes, press + to exit.
 3. CSVs land in `sdmc:/switch/ngb-bench/<flagset>-<time>.csv`. Run the NROs in A B B A order, handheld and docked.
 4. Copy the CSVs under the repository (e.g. `build/bench/nx/`; the scripts only read files under the current
@@ -82,3 +82,5 @@ On the Switch the analysis uses wall time (the thread is pinned); `thread_cpu_ns
 | `switch/` | libnx platform layer, NRO main, devkitA64 Makefile |
 | `scripts/run_host.sh`, `scripts/analyze.py`, `scripts/check_csv.py` | Campaign, analysis (stdlib only), smoke check |
 | `results/` | Committed proxy CSVs and summaries behind BENCH_RESULTS.md |
+| `runtime/` | `ngb-rt-bench` (runtime hot paths: guest-memory accessors, kernel-shim calls, lifted-call ABI, audio mix), `budgets.json` and `make -C bench/runtime g0`, the gate G0 check ([ADR 0021](../docs/adr/0021-gate-g0-proxy.md), [FRAME_BUDGET.md](../docs/perf/FRAME_BUDGET.md)) |
+| `scripts/check_budgets.py` | Budget check for G0 (absolute, ratio, per-frame); CI job `perf g0 (proxy, arm64)` |

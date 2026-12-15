@@ -121,7 +121,7 @@ class EveryLayout(Base):
                 code, text = self.cli("build", "--input", path, "--out", out, "--dry-run")
                 self.assertEqual(code, 0, text)
                 self.assertFalse(os.path.exists(out))
-                self.assertIn("STUB", text)
+                self.assertIn("switch-build", text)
                 if name == "folder":
                     self.assertIn("extracted disc folder", text)
                 else:
@@ -133,7 +133,7 @@ class EveryLayout(Base):
 
 
 class RealRun(Base):
-    """`ngb build` (not a dry run) on the full-disc and .cue layouts reaches the first stub with the disc files
+    """`ngb build` (not a dry run) on the full-disc and .cue layouts reaches switch-build (not wired yet) with the disc files
     unpacked, exactly like the trimmed image in test_build.py."""
 
     def run_build(self, path):
@@ -143,18 +143,18 @@ class RealRun(Base):
         out = os.path.join(self.tmp, "work-" + os.path.basename(os.path.dirname(path)))
         opts = build.Options(input=path, out=out, hashes=self.hashes, lock=lock, cache=os.path.join(self.tmp, "c"),
                              annotations_root=os.path.join(self.tmp, "ann"), accept_unknown=True,
-                             env={"NGB_LOCAL": os.path.join(self.tmp, "local"), "NGB_TOOLKIT_PYTHON": sys.executable,
+                             env={"NGB_LOCAL": os.path.join(self.tmp, "local"), "NGB_TOOLKIT_PYTHON": sys.executable, "NGB_SWITCH_TOOLCHAIN": "wrapper",
                                   "PATH": os.environ.get("PATH", "")})
         buf = io.StringIO()
         code = build.run(opts, out=buf)
         return code, buf.getvalue(), out
 
-    def test_full_disc_and_cue_reach_the_first_stub(self):
+    def test_full_disc_and_cue_reach_switch_build(self):
         L = self.layouts()
         for name in ("full-disc", "cue"):
             with self.subTest(layout=name):
                 code, text, out = self.run_build(L[name])
-                self.assertEqual(code, build.EXIT_NOT_READY, text)
+                self.assertEqual(code, build.EXIT_TOOLCHAIN, text)
                 with open(os.path.join(out, "game_files", "default.xbe"), "rb") as fh:
                     self.assertEqual(fh.read(), self.xbe)
                 with open(os.path.join(out, "game_files", "media", "deep", "level3", "note.bin"), "rb") as fh:

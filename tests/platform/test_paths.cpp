@@ -44,7 +44,8 @@ TEST(device_style_paths) {
     CHECK(map_xbox_path(roots(), "\\Device\\CdRom0\\default.xbe").host_path == R + "/game/default.xbe");
     CHECK(map_xbox_path(roots(), "\\device\\cdrom0\\a").host_path == R + "/game/a");
     CHECK(map_xbox_path(roots(), "\\Device\\Harddisk0\\Partition1\\UDATA\\x").host_path == R + "/saves/UDATA/x");
-    CHECK(map_xbox_path(roots(), "\\Device\\Harddisk0\\Partition4\\a").host_path == R + "/cache/Z/a");
+    CHECK(map_xbox_path(roots(), "\\Device\\Harddisk0\\Partition5\\a").host_path == R + "/cache/Z/a");
+    CHECK(map_xbox_path(roots(), "\\Device\\Harddisk0\\Partition2\\a").host_path == R + "/cache/C/a");
     CHECK(map_xbox_path(roots(), "\\??\\D:\\a").host_path == R + "/game/a");
     CHECK(map_xbox_path(roots(), "\\Device\\Harddisk0\\Partition9\\a").error == PathError::UnknownDrive);
     CHECK(map_xbox_path(roots(), "\\Device\\Floppy0\\a").error == PathError::UnknownDrive);
@@ -54,8 +55,11 @@ TEST(device_style_paths) {
 TEST(e_drive_only_maps_udata_and_tdata) {
     CHECK(map_xbox_path(roots(), "E:\\udata\\x").host_path == R + "/saves/UDATA/x");  // case-insensitive, canonical
     CHECK(map_xbox_path(roots(), "E:\\TDATA\\x").host_path == R + "/saves/TDATA/x");
-    CHECK(map_xbox_path(roots(), "E:\\").error == PathError::NotMapped);
+    CHECK(map_xbox_path(roots(), "E:\\").ok() && map_xbox_path(roots(), "E:\\").host_path == R + "/saves");  // partition root (ADR 0023)
     CHECK(map_xbox_path(roots(), "E:\\Other\\x").error == PathError::NotMapped);
+    // Partition0 (raw disk start) is one image file; nothing below it maps.
+    CHECK(map_xbox_path(roots(), "\\Device\\Harddisk0\\partition0").host_path == R + "/cache/partition0.img");
+    CHECK(map_xbox_path(roots(), "\\Device\\Harddisk0\\Partition0\\x").error == PathError::NotMapped);
 }
 
 TEST(t_drive_and_e_tdata_are_one_folder) {

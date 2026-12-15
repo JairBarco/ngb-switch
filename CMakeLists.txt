@@ -39,7 +39,7 @@ add_test(NAME diag_readonly COMMAND ${CMAKE_SOURCE_DIR}/scripts/check-diag-reado
 #     arm64 Linux/macOS and reports a skip elsewhere. ---
 add_library(ngb_mem STATIC
   src/platform/mem/a64_ldst.cpp src/platform/mem/mmio_bus.cpp src/platform/mem/mmio_fault.cpp
-  src/platform/mem/posix_fault_host.cpp)
+  src/platform/mem/posix_fault_host.cpp src/platform/mem/guest_space.cpp)
 target_include_directories(ngb_mem PUBLIC src/platform/mem)
 target_compile_options(ngb_mem PRIVATE -Wall -Wextra -Wpedantic)
 foreach(t a64_ldst mmio_fault posix_fault)
@@ -54,7 +54,8 @@ endforeach()
 add_library(ngb_kshim STATIC
   src/kshim/binding.cpp src/kshim/diag.cpp src/kshim/dispatch.cpp src/kshim/exports.cpp src/kshim/file_io.cpp
   src/kshim/guest_mem.cpp src/kshim/hal.cpp src/kshim/ke.cpp src/kshim/kernel.cpp src/kshim/mm.cpp src/kshim/ob.cpp
-  src/kshim/pool.cpp src/kshim/rtl.cpp src/kshim/sched_stub.cpp src/kshim/vfs.cpp src/kshim/xcrypt.cpp)
+  src/kshim/pool.cpp src/kshim/rtl.cpp src/kshim/sched_stub.cpp src/kshim/vfs.cpp src/kshim/xcrypt.cpp
+  src/kshim/posix_vfs.cpp src/kshim/xbe_image.cpp)
 target_include_directories(ngb_kshim PUBLIC src/kshim)
 target_compile_options(ngb_kshim PRIVATE -Wall -Wextra -Wpedantic)
 target_link_libraries(ngb_kshim PUBLIC ngb_platform)
@@ -65,6 +66,14 @@ foreach(t exports mm pool ob file_io time_sync rtl hal_misc dispatch binding)
   add_test(NAME kshim_${t} COMMAND kshim_${t}_test)
 endforeach()
 add_test(NAME kshim_coverage COMMAND python3 ${CMAKE_SOURCE_DIR}/tests/kshim/check_coverage.py)
+
+# --- perf primitives (src/perf, ADR 0021 gate G0): the fast guest-RAM accessor must match kshim::GuestMemory. The
+#     benchmarks themselves are built by bench/runtime/Makefile (make -C bench/runtime g0). ---
+add_executable(perf_guest_mem_fast_test tests/perf/test_guest_mem_fast.cpp)
+target_compile_definitions(perf_guest_mem_fast_test PRIVATE NGB_TEST_NAME="perf_guest_mem_fast")
+target_include_directories(perf_guest_mem_fast_test PRIVATE src/perf)
+target_link_libraries(perf_guest_mem_fast_test PRIVATE ngb_kshim)
+add_test(NAME perf_guest_mem_fast COMMAND perf_guest_mem_fast_test)
 
 # --- Xbox MMIO devices on the ADR 0018 bus: NV2A, APU and AC97 (docs/architecture/RENDERER.md section 18).
 #     `make -C src/devices test` runs the same tests under ASan/UBSan; devices_real takes real faults on arm64. ---
@@ -87,11 +96,11 @@ add_library(ngb_sched STATIC
 target_include_directories(ngb_sched PUBLIC src/sched)
 target_compile_options(ngb_sched PRIVATE -Wall -Wextra -Wpedantic)
 target_link_libraries(ngb_sched PUBLIC Threads::Threads)
-add_library(ngb_glue STATIC src/glue/sched_adapter.cpp src/glue/guest_seh.cpp)
+add_library(ngb_glue STATIC src/glue/sched_adapter.cpp src/glue/guest_seh.cpp src/glue/vblank.cpp)
 target_include_directories(ngb_glue PUBLIC src/glue)
 target_compile_options(ngb_glue PRIVATE -Wall -Wextra -Wpedantic)
-target_link_libraries(ngb_glue PUBLIC ngb_kshim ngb_sched)
-foreach(t exports game)
+target_link_libraries(ngb_glue PUBLIC ngb_kshim ngb_sched ngb_devices)
+foreach(t exports game interrupts)
   add_executable(glue_${t}_test tests/glue/test_glue_${t}.cpp)
   target_compile_definitions(glue_${t}_test PRIVATE NGB_TEST_NAME="glue_${t}")
   target_link_libraries(glue_${t}_test PRIVATE ngb_glue)

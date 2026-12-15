@@ -99,6 +99,8 @@ bool SchedAdapter::attach(kshim::Kernel& k) {
     dpc_ctx_->stack_base = dpc_stack_top_;
     dpc_ctx_->stack_limit = dpc_stack_limit_;
     dpc_ctx_->esp = dpc_stack_top_;
+    // One scheduler vector per bus interrupt level; the ISR entry looks the KINTERRUPT up in the shim each time.
+    for (uint32_t level = 0; level <= kshim::Kernel::kMaxBusLevel; ++level) s_.connect_interrupt(level, &isr_entry, this);
     return true;
 }
 
@@ -113,6 +115,9 @@ void SchedAdapter::detach() {
     timers_.clear();
     retired_.clear();
     dpcs_.clear();
+    for (uint32_t level = 0; level <= kshim::Kernel::kMaxBusLevel; ++level) s_.connect_interrupt(level, nullptr, nullptr);
+    lines_.store(0);
+    redelivery_ = 0;
     if (dpc_stack_top_) k_->mm.delete_stack(dpc_stack_top_, dpc_stack_limit_);
     dpc_stack_top_ = dpc_stack_limit_ = 0;
     dpc_ctx_.reset();
@@ -184,10 +189,16 @@ NTSTATUS_ SchedAdapter::create_thread(const kshim::ThreadStart& start, uint32_t&
     c.esp = c.tls_base;  // 16-byte aligned: top, kTibSize and tls are
     k_->mem.fill(c.tls_base, 0, tls + kTibSize);
     k_->mem.wr32(c.fs_base + 0x00, 0xFFFFFFFFu);  // NT_TIB.ExceptionList: end of the SEH chain
-    k_->mem.wr32(c.fs_base + 0x04, c.tls_base);   // StackBase (below the TLS block)
+    // StackBase = the end of the TLS data (TlsData + TlsDataSize): the title's TLS index is negative,
+    // -(TlsDataSize / 4) (seen on the host boot harness, ADR 0023), so [StackBase + 4 * index] is the slot at TlsData.
+    k_->mem.wr32(c.fs_base + 0x04, c.tls_base + start.tls_size);
     k_->mem.wr32(c.fs_base + 0x08, c.stack_limit);
     k_->mem.wr32(c.fs_base + 0x18, c.fs_base);    // Self
     k_->mem.wr32(c.fs_base + 0x28, start.thread_object);  // KPCR.PrcbData.CurrentThread (unverified offset)
+    // KTHREAD.TlsData (+0x28, nxdk xboxkrnl.h) = the start of the TLS block. XAPI's thread start writes the slot
+    // [TlsData] = TlsData + 4 and copies the title's TLS template after it, so compiler TLS access
+    // ([fs:4 + 4 * tls_index], index negative) reaches the data (lifted code on the host boot harness, ADR 0023).
+    if (start.thread_object) k_->mem.wr32(start.thread_object + 0x28, tls ? c.tls_base : 0);
 
     ThreadRec* rp = r.get();
     char name[32];
@@ -576,10 +587,86 @@ void SchedAdapter::run_dpc(uint32_t dpc, uint64_t seq, uint32_t a1, uint32_t a2)
     {
         CtxScope scope(dpc_ctx_.get());
         dpc_ctx_->esp = dpc_stack_top_;
+        in_dpc_ = true;
         const uint32_t args[4] = {dpc, context, a1, a2};  // PKDEFERRED_ROUTINE(Dpc, DeferredContext, Arg1, Arg2)
         if (routine) call_guest(*dpc_ctx_, routine, args, 4);
+        in_dpc_ = false;
     }
     if (irql < 2) k_->KfLowerIrql(irql);
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Device interrupts (KSHIM_SCHED_GLUE.md section 5a)
+// ---------------------------------------------------------------------------------------------------------------------
+uint32_t SchedAdapter::bus_level(dev::IrqSource src) {
+    switch (src) {
+        case dev::IrqSource::Nv2a: return 3;  // "GPU", IRQ 3
+        case dev::IrqSource::Apu: return 5;   // "APU", IRQ 5
+        case dev::IrqSource::Ac97: return 6;  // "ACI", IRQ 6
+        default: return kshim::Kernel::kMaxBusLevel + 1;  // no line
+    }
+}
+
+void SchedAdapter::set_line(uint32_t level, bool asserted) {
+    if (level > kshim::Kernel::kMaxBusLevel) return;
+    const uint32_t bit = 1u << level;
+    if (!asserted) {
+        lines_.fetch_and(~bit, std::memory_order_acq_rel);
+        return;
+    }
+    if (!(lines_.fetch_or(bit, std::memory_order_acq_rel) & bit)) s_.post_interrupt(level);  // rising edge
+}
+
+void SchedAdapter::interrupt_changed(uint32_t level) {
+    // Connected, disconnected, enabled or masked. A line that is already asserted is delivered once an ISR can take
+    // it (a level-triggered line keeps interrupting until its device is acknowledged).
+    if (!k_ || level > kshim::Kernel::kMaxBusLevel || !line(level) || !k_->interrupt_object(level)) return;
+    redelivery_ &= ~(1u << level);
+    s_.post_interrupt(level);
+}
+
+void SchedAdapter::isr_entry(void* ctx, uint32_t vector) { static_cast<SchedAdapter*>(ctx)->run_isr(vector); }
+
+void SchedAdapter::run_isr(uint32_t level) {
+    // Dispatch context, inside a scheduler service pass: never from the device's own call or a signal handler.
+    if (!k_ || level > kshim::Kernel::kMaxBusLevel) return;
+    const uint32_t bit = 1u << level;
+    if (!(redelivery_ & bit)) storm_[level] = 0;  // a fresh delivery (edge or connect), not our own re-post
+    redelivery_ &= ~bit;
+    if (!line(level)) {
+        ++stats_.irqs_spurious;
+        return;
+    }
+    const uint32_t intr = k_->interrupt_object(level);
+    if (!intr) {
+        ++stats_.irqs_masked;
+        return;
+    }
+    const uint32_t routine = k_->mem.rd32(intr + 0x00), context = k_->mem.rd32(intr + 0x04);
+    const uint8_t irql = static_cast<uint8_t>(k_->mem.rd32(intr + 0x0C));
+    const bool level_sensitive = k_->mem.rd8(intr + 0x12) == 0;
+    const uint8_t old = k_->KeGetCurrentIrql();
+    if (irql > old) k_->KfRaiseIrql(irql);
+    uint32_t claimed = 0;
+    {
+        CtxScope scope(dpc_ctx_.get());  // ISRs and DPCs never nest (one service pass at a time): one stack
+        dpc_ctx_->esp = dpc_stack_top_;
+        const uint32_t args[2] = {intr, context};  // PKSERVICE_ROUTINE(Interrupt, ServiceContext), stdcall
+        if (routine) claimed = call_guest(*dpc_ctx_, routine, args, 2);
+    }
+    if (irql > old) k_->KfLowerIrql(old);
+    ++stats_.isrs_run;
+    if (!(claimed & 0xFF)) ++stats_.isrs_unclaimed;
+    if (!level_sensitive || !line(level)) return;  // acknowledged (or latched: one call per edge)
+    if (++storm_[level] < kStormLimit) {
+        redelivery_ |= bit;
+        s_.post_interrupt(level);  // still asserted: interrupts again, in this same service pass
+        return;
+    }
+    ++stats_.irq_storms;
+    error("interrupt storm on bus level " + std::to_string(level) + ": the ISR at " + kshim::hex32(routine) +
+          " returned " + std::to_string(kStormLimit) + " times with its line still asserted; not re-delivered until "
+          "the line rises again");
 }
 
 uint32_t SchedAdapter::call_guest(ngb_guest_ctx& ctx, uint32_t routine, const uint32_t* args, uint32_t n) {
