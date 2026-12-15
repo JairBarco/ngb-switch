@@ -2,6 +2,7 @@
 #include "rt_boot.hpp"
 
 #include <cstdio>
+#include <cstdlib>
 #include <fstream>
 #include <iterator>
 #include <memory>
@@ -58,10 +59,16 @@ struct Runtime {
 
 Runtime* g = nullptr;  // one boot per process
 
-void on_kernel_call(uint32_t ordinal, const ngb_rt_kregs*, const ngb_rt_kregs*) {
+void on_kernel_call(uint32_t ordinal, const ngb_rt_kregs*, const ngb_rt_kregs* out) {
     if (!g) return;
     BootReport& r = *g->rep;
     ++r.kernel_calls;
+    static const bool trace = std::getenv("NGB_BOOT_TRACE") != nullptr;  // every call, local log only
+    if (trace) {
+        char b[160];
+        std::snprintf(b, sizeof b, "[trace] %s -> %08x", kshim::export_name(ordinal), out ? out->eax : 0u);
+        g->log(b);
+    }
     if (ngb_rt_kernel_hits(ordinal) == 1) {
         r.exports_reached.push_back(kshim::export_name(ordinal));
         ++r.distinct_exports;
@@ -167,6 +174,22 @@ int run(const BootOptions& opt, BootReport& rep) {
     }
     ngb_rt_attach_kernel(&k);
     ngb_rt_kernel_hook = on_kernel_call;
+    // Kernel -> guest callbacks (driver dispatch, StartIo, completion routines) run on the calling guest thread,
+    // below the frame of the kernel call that made them (its esp is kept in the thread's ngb_guest_ctx).
+    ngb_rt_esp_slot = []() -> uint32_t* { return ngb_guest_cur ? &ngb_guest_cur->esp : nullptr; };
+    k.guest_call = [](uint32_t routine, const uint32_t* args, uint32_t n) -> uint32_t {
+        ngb_guest_ctx* c = ngb_guest_cur;
+        if (!c || !c->esp) {
+            g->log("[boot] guest callback outside a guest thread; skipped");
+            return 0xC0000001u;  // STATUS_UNSUCCESSFUL
+        }
+        const uint32_t esp = (c->esp - 0x80u) & ~15u;
+        const uint32_t saved = c->esp;
+        c->esp = esp;  // nested kernel calls record deeper frames; this one is restored below
+        const uint32_t eax = ngb_rt_enter(routine, esp, c->fs_base, args, n);
+        c->esp = saved;
+        return eax;
+    };
     ngb_rt_spin_hook = on_spin;
 
     // 2. Devices and the MMIO fault path.

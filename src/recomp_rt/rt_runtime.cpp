@@ -30,6 +30,7 @@ uint32_t g_recomp_capture_va = 0;   // differential capture: not supported, so n
 
 void (*ngb_rt_spin_hook)(uint32_t) = nullptr;
 void (*ngb_rt_log_sink)(const char*) = nullptr;
+uint32_t* (*ngb_rt_esp_slot)(void) = nullptr;
 void (*ngb_rt_kernel_hook)(uint32_t, const ngb_rt_kregs*, const ngb_rt_kregs*) = nullptr;
 
 void ngb_rt_regs_snapshot(uint32_t out[4]);  // rt_gen_bridge.c
@@ -137,7 +138,11 @@ void ngb_rt_kernel_call(uint32_t ordinal, ngb_rt_kregs* r) {
         c.ecx = r->ecx;
         c.edx = r->edx;
         c.esp = r->esp;
+        uint32_t* slot = ngb_rt_esp_slot ? ngb_rt_esp_slot() : nullptr;
+        const uint32_t prev = slot ? *slot : 0;
+        if (slot) *slot = r->esp;
         g_kernel->call(ordinal, c);
+        if (slot) *slot = prev;
         r->eax = c.eax;
         r->ecx = c.ecx;
         r->edx = c.edx;

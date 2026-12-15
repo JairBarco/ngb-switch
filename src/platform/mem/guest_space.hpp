@@ -2,7 +2,8 @@
 // The reserved 4 GiB guest address space (ADR 0009 B2, ADR 0018, ADR 0023). Lifted code addresses guest memory as
 // host = base + (uint32_t)va for any 32-bit va, so the whole 4 GiB behind base must be reserved: otherwise a stray
 // or MMIO access lands in unrelated host memory. Layout:
-//   [0, window)                      RAM window, read-write (kshim::GuestMemory uses it as its backing)
+//   [0, 64 KiB)                      unmapped NULL guard (kshim kNullGuard)
+//   [64 KiB, window)                 RAM window, read-write (kshim::GuestMemory uses it as its backing)
 //   [0x80000000, 0x80000000 + ram)   kernel alias of the same physical pages (a second mapping, not a copy)
 //   [0x80010000, +64 KiB)            separate read-write pages: the kernel's own PE image range (kshim kKernelImage)
 //   everything else                  reserved, no access: an access faults, and the ADR 0018 handler serves it from
@@ -18,6 +19,7 @@ class GuestSpace {
 public:
     static constexpr uint64_t kSpan = 0x100000000ull;
     static constexpr uint32_t kAlias = 0x80000000u;
+    static constexpr uint32_t kNullGuard = 0x10000u;
     static constexpr uint32_t kKernelImage = 0x80010000u, kKernelImageSize = 0x10000u;
 
     static bool supported();

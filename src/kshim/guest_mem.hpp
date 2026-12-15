@@ -68,6 +68,9 @@ public:
 
 private:
     void fault(uint32_t va, uint32_t len, const char* what) const;
+    // Host address of a resolved access. With an external 4 GiB backing the alias has its own mapping of the same
+    // pages and the window's first 64 KiB are unmapped, so alias accesses go through base_ + va (ADR 0023).
+    uint8_t* host(uint32_t va, uint32_t off) const { return base_ + (kernel_image_ && va >= kKernelAlias ? va : off); }
     uint32_t window_, ram_;
     std::vector<uint8_t> bytes_;  // owned backing (empty when external)
     uint8_t* base_ = nullptr;
