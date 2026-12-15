@@ -23,14 +23,14 @@ jobs:
       - name: Build NRO
         run: make
       - name: Upload NRO (our code only, no game data)
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: ngb-switch-nro
           path: ngb-switch.nro
           if-no-files-found: error
           retention-days: 14
       - name: Upload ngb-diag NRO (console diagnostics, our code only)
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: ngb-diag-nro
           path: ngb-diag.nro

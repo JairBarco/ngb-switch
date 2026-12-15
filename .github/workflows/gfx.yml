@@ -70,7 +70,7 @@ jobs:
           exit "$rc"
       - name: Upload renders and diff images (failure only)
         if: failure() && steps.probe.outputs.lavapipe == 'true'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: gfx-scene-diffs
           path: vk-out/
