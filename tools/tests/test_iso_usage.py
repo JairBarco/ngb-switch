@@ -143,7 +143,7 @@ class RealRun(Base):
         out = os.path.join(self.tmp, "work-" + os.path.basename(os.path.dirname(path)))
         opts = build.Options(input=path, out=out, hashes=self.hashes, lock=lock, cache=os.path.join(self.tmp, "c"),
                              annotations_root=os.path.join(self.tmp, "ann"), accept_unknown=True,
-                             env={"NGB_LOCAL": os.path.join(self.tmp, "local"), "NGB_TOOLKIT_PYTHON": sys.executable,
+                             env={"NGB_LOCAL": os.path.join(self.tmp, "local"), "NGB_TOOLKIT_PYTHON": sys.executable, "NGB_SWITCH_TOOLCHAIN": "wrapper",
                                   "PATH": os.environ.get("PATH", "")})
         buf = io.StringIO()
         code = build.run(opts, out=buf)
@@ -154,7 +154,7 @@ class RealRun(Base):
         for name in ("full-disc", "cue"):
             with self.subTest(layout=name):
                 code, text, out = self.run_build(L[name])
-                self.assertEqual(code, build.EXIT_NOT_READY, text)
+                self.assertEqual(code, build.EXIT_TOOLCHAIN, text)
                 with open(os.path.join(out, "game_files", "default.xbe"), "rb") as fh:
                     self.assertEqual(fh.read(), self.xbe)
                 with open(os.path.join(out, "game_files", "media", "deep", "level3", "note.bin"), "rb") as fh:
