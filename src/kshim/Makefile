@@ -33,7 +33,7 @@ $(BUILD)/obj/zpack_vfs.o: zpack_vfs.cpp $(LIB_HDR)
 $(BUILD)/test_zpack_vfs: $(T)/test_zpack_vfs.cpp $(T)/zpack_writer.hpp $(BUILD)/obj/zpack_vfs.o $(BUILD)/libngbkshim.a \
                          $(T)/kshim_test.hpp $(LIB_HDR)
 	$(CXX) $(CXXFLAGS) $(ZSTD_CFLAGS) -DNGB_TEST_NAME='"zpack_vfs"' -I. $< $(BUILD)/obj/zpack_vfs.o \
-	    $(BUILD)/libngbkshim.a $(ZSTD_LIBS) -o $@
+	    $(BUILD)/libngbkshim.a $(ZSTD_LIBS) -pthread -o $@
 
 # Decode microbench (host proxy, ADR 0020): make -C src/kshim bench SAN= CXXFLAGS='-std=c++17 -O2'
 $(BUILD)/bench_zpack: $(T)/bench_zpack.cpp $(T)/zpack_writer.hpp $(BUILD)/obj/zpack_vfs.o $(BUILD)/libngbkshim.a

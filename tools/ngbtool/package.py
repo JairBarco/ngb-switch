@@ -144,6 +144,8 @@ def assemble(work_dir: str, nro: Optional[str] = None, game_files: Optional[str]
     if game_mode not in GAME_MODES:
         raise PackageError("game_mode must be one of %s" % ", ".join(GAME_MODES))
     work_dir = paths.require_outside_repo(work_dir, "the package output")
+    if game_mode == "compress":  # the zpack virtualenv, if one is needed, must not land in a git work tree
+        cache_dir = paths.require_outside_repo(cache_dir or paths.default_cache_dir(), "the zpack cache")
     nro = nro or os.path.join(work_dir, "build", NRO_NAME)
     game_files = game_files or os.path.join(work_dir, "game_files")
     if not os.path.isfile(nro):
@@ -174,7 +176,7 @@ def assemble(work_dir: str, nro: Optional[str] = None, game_files: Optional[str]
         packed = None
         if game_mode == "compress":
             try:
-                packed = zpack.pack_tree_any(game_files, game_dst, cache_dir or paths.default_cache_dir(),
+                packed = zpack.pack_tree_any(game_files, game_dst, cache_dir,
                                              offline=offline, log=log or (lambda m: None))
             except zpack.ZpackError as e:
                 raise PackageError("compressing the game files failed: %s" % e)

@@ -237,6 +237,25 @@ class PackageCompress(Base):
         self.assertEqual(m["game_compression"]["original_bytes"], sum(len(d) for d in files.values()))
         self.assertEqual(rep.files, 4)
 
+    def test_cache_inside_repo_refused(self):
+        from ngbtool import paths
+        work = os.path.join(self.tmp, "work")
+        fake_nro(os.path.join(work, "build", "ngb-switch.nro"))
+        with self.assertRaises(paths.OutsideRepoError):
+            package.assemble(work, game_mode="compress", cache_dir=os.path.join(paths.REPO_ROOT, "cache"))
+
+    def test_failed_pack_leaves_no_output(self):
+        class Boom(zpack.Backend):
+            def compress(self, data, level):
+                raise zpack.ZpackError("boom")
+        src = os.path.join(self.tmp, "s.bin")
+        with open(src, "wb") as fh:
+            fh.write(synthetic(3 * BS, "text"))
+        dst = os.path.join(self.tmp, "out.bin")
+        with self.assertRaises(zpack.ZpackError):
+            zpack.pack_file(src, dst, Boom())
+        self.assertEqual(sorted(os.listdir(self.tmp)), ["s.bin"])
+
     def test_bad_mode(self):
         with self.assertRaises(package.PackageError):
             package.assemble(self.tmp, game_mode="squash")

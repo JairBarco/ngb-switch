@@ -2,7 +2,10 @@
 // ZpackVfs (ADR 0020): transparent read-through of zpack containers over MemVfs, random access, the block cache,
 // read-only enforcement, and loud failure on truncated or corrupt containers; plus NtCreateFile/NtReadFile through
 // the kernel file layer on top of it. Synthetic data only (zpack_writer.hpp).
+#include <atomic>
 #include <map>
+#include <thread>
+#include <vector>
 
 #include "kshim_test.hpp"
 #include "zpack_writer.hpp"
@@ -235,6 +238,41 @@ TEST(file_truncated_after_open_never_reads_past_end) {
     CHECK(e.diag.saw("is truncated"));
     CHECK(e.z.read(fd, 0, &buf[0], 100, got) == VfsError::Ok && got == 100);  // earlier blocks still fine
     e.z.close(fd);
+}
+
+TEST(concurrent_reads_share_the_cache_safely) {
+    // Several host threads (the scheduler's worker threads stand in) read two containers at random offsets through
+    // one ZpackVfs with a 2-block cache, so slots are evicted and recycled while other threads read.
+    ZEnv e(2);
+    const std::string a = zt::synth(5 * BS + 777, 'm', 21), b = zt::synth(4 * BS + 3, 't', 22);
+    e.mem.put_file("sd/game/a.bin", zt::pack(a, 3));
+    e.mem.put_file("sd/game/b.bin", zt::pack(b, 3));
+    IVfs::Fd fa = 0, fb = 0;
+    CHECK(e.z.open("sd/game/a.bin", false, false, false, fa) == VfsError::Ok);
+    CHECK(e.z.open("sd/game/b.bin", false, false, false, fb) == VfsError::Ok);
+    std::atomic<int> bad{0};
+    std::vector<std::thread> ts;
+    for (int t = 0; t < 4; ++t)
+        ts.emplace_back([&, t] {
+            uint64_t x = 0x9E3779B97F4A7C15ull * (t + 1);
+            for (int k = 0; k < 300; ++k) {
+                x ^= x << 13, x ^= x >> 7, x ^= x << 17;
+                const bool use_a = x & 1;
+                const std::string& src = use_a ? a : b;
+                const uint64_t off = (x >> 8) % src.size();
+                const uint32_t len = static_cast<uint32_t>(1 + (x >> 40) % (BS + BS / 2));
+                std::string buf(len, '\0');
+                uint32_t got = 0;
+                if (e.z.read(use_a ? fa : fb, off, &buf[0], len, got) != VfsError::Ok ||
+                    buf.compare(0, got, src, off, got) != 0 || got != std::min<uint64_t>(len, src.size() - off))
+                    ++bad;
+            }
+        });
+    for (auto& th : ts) th.join();
+    CHECK(bad.load() == 0);
+    CHECK(e.z.stats().errors == 0);
+    e.z.close(fa);
+    e.z.close(fb);
 }
 
 TEST(magic_without_valid_header_is_not_served_raw) {
