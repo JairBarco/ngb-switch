@@ -24,7 +24,7 @@ Status as of 2026-12-15 (agents report; the founder closes milestones):
 | Milestone | Needs disc? | Status |
 |---|---|---|
 | M0 Scaffold | No | **Closed by the founder, 2026-12-15** |
-| M1 Toolchain + hello-world NRO | No | In progress: `Makefile`, pinned devkitA64 image, `build.yml` builds the NROs in CI; hello NRO presents through the framebuffer presenter, reads a button and exits (ADR 0024); Vulkan device blocked on NXVK in the toolchain; probe evaluation host-tested; not yet run on a console |
+| M1 Toolchain + hello-world NRO | No | In progress: `Makefile`, pinned devkitA64 image, `build.yml` builds the NROs in CI; hello NRO presents through the framebuffer presenter, reads a button and exits (ADR 0024); NXVK image (#49) builds the probe and the Vulkan hello NRO (`NGB_VULKAN=1`: device, swapchain, GPU clear, dock resize; CI compile and link); probe evaluation and swapchain policy host-tested; not yet run on a console |
 | M2 Platform layer with synthetic input | No | In progress: `src/platform` portable logic with host tests and the `ngb-diag` NRO (ADR 0012); MMIO bus, AArch64 load/store decoder and fault path host-tested with real faults on arm64 (ADR 0018); guest arena mapping on Horizon, display not built |
 | M3 Recompile pipeline against the user's disc | **Yes** | In progress: founder's disc verified locally (known-hashes MATCH, #31); `discover` and `lift` implemented and run locally (#37, 0 lift failures, output only in `~/ngb-local`); `apply-annotations` and `switch-build` in progress; local devkitA64 toolchain (#42) |
 | M4 Boots | Yes | Groundwork: kshim on the real scheduler (#28, #35), MMIO fault path (ADR 0018, #33), NV2A/APU/AC97 on the device bus (#40); interrupts/vblank in progress |

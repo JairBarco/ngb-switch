@@ -46,3 +46,23 @@ backend.
   `docker/` image that builds NXVK at `c3abea1e` from source (ADR3-R2), then `VkBackend` with an `NWindow` WSI swapchain, the
   probe's query half and `VK_DEVICE_OK`.
 - Open question PRES-1 in [OPEN_QUESTIONS.md](../OPEN_QUESTIONS.md) (decided by standing policy).
+
+## Follow-up (2026-12-15): `VkBackend` on NXVK
+The NXVK toolchain image landed (#49, `docker/`), so the Vulkan backend now exists behind the same interface:
+`src/switch/present_vk/vk_backend.*`, built with `make APP=ngb-switch NGB_VULKAN=1` in that image (CI: the `nxvk` workflow
+compiles and links it, nothing published).
+- Instance and device through `vk_icdGetInstanceProcAddr` (static ICD, no loader), instance extensions `VK_KHR_surface` +
+  `VK_NN_vi_surface`, device extension `VK_KHR_swapchain`, `NVK_I_WANT_A_BROKEN_VULKAN_DRIVER=1` as NXVK's
+  [switch/README.md](https://github.com/PalindromicBreadLoaf/nxvk/blob/c3abea1efde44027b7e3e20b48eb55beeecd5ab4/switch/README.md)
+  says every app must set (also added to the probe NRO).
+- Swapchain on `nwindowGetDefault()`: R8G8B8A8_UNORM, FIFO, NXVK's 3 images; the window size is set to the presenter's
+  extent before the first swapchain, and dock changes recreate it with `oldSwapchain` (NXVK then resizes the window).
+- Frames: the first is a GPU clear (`vkCmdClearColorImage`, new `Backend::clear_present` / `Presenter::clear`); the rest
+  upload the presenter's software-composed frame through a host-visible staging buffer (`vkCmdCopyBufferToImage`), two
+  frames in flight. Same pixels as the goldens; the CPU composition cost noted above still applies until the overlay draws
+  on the GPU.
+- The framebuffer backend stays the default build and the runtime fallback: if the Vulkan open fails the NRO logs
+  `VK_DEVICE_FAIL step=... vkresult=...` and presents through `nwindow-fb`.
+- The swapchain policy (format, extent, image count, acquire/present result handling) is portable and host-tested
+  (`src/present/vk_wsi.*`); the device query fills `VkDeviceInfo`, so the probe's query half also runs in the hello NRO
+  (`VK_CAPS` milestone). Console and emulator runs: **not done** (unverified). Choices recorded as PRES-2.

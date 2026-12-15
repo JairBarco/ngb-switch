@@ -28,7 +28,9 @@ the `switch-build` stage) until this image becomes the CI default. Use it by ove
 # cross-platform COPY, so use buildx (brew install docker-buildx).
 docker buildx build --platform linux/amd64 --load -t ngb-switch-toolchain:nxvk-c3abea1e docker/
 NGB_DEVKIT_DOCKER_IMAGE=ngb-switch-toolchain:nxvk-c3abea1e scripts/switch-build-local.sh ngb-vkprobe
+# The hello NRO with the Vulkan presenter backend (src/switch/present_vk, ADR 0024):
+NGB_DEVKIT_DOCKER_IMAGE=ngb-switch-toolchain:nxvk-c3abea1e scripts/switch-build-local.sh APP=ngb-switch NGB_VULKAN=1
 ```
 
-CI: `.github/workflows/nxvk.yml` builds the image with a GitHub Actions layer cache and links `ngb-vkprobe.nro`. It
-compiles and links only. Nothing is pushed or uploaded.
+CI: `.github/workflows/nxvk.yml` builds the image with a GitHub Actions layer cache and links `ngb-vkprobe.nro` and the
+Vulkan `ngb-switch.nro` (`NGB_VULKAN=1`). It compiles and links only. Nothing is pushed or uploaded.
