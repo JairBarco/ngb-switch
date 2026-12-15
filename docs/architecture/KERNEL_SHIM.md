@@ -61,11 +61,11 @@ title's own Direct3D code does not run, so the exports only D3D's internals use 
 
 | Status | Count | Meaning |
 |---|---:|---|
-| IMPL | 175 | implemented here and unit-tested by name |
+| IMPL | 182 | implemented here and unit-tested by name |
 | FWD | 22 | argument handling and objects here; the behaviour (threads, waits, timers, DPCs) goes through `sched_iface.h` |
-| STUB | 30 | documented fixed result (no-op or constant), unit-tested, traced at debug level |
+| STUB | 28 | documented fixed result (no-op or constant), unit-tested, logged once per export then counted (section 3) |
 | DATA | 34 | variable in the kernel data area (section 5) |
-| TRACE | 105 | not implemented: a call fails loudly with name and ordinal (section 3). Only one is CORE: `RtlUnwind` |
+| TRACE | 100 | not implemented: a call fails loudly with name and ordinal (section 3). Only one is CORE: `RtlUnwind` |
 
 `tests/kshim/check_coverage.py` fails the build if any IMPL/FWD/STUB/DATA export is not named in a test.
 
@@ -111,12 +111,12 @@ Notes in the table say what the shim does when it is not obvious from the name.
 | 36 | `FscInvalidateIdleBlocks` | FSC | std 0 | RARE | STUB |  |
 | 37 | `FscSetCacheSize` | FSC | std 4 | COMMON | STUB | stored only |
 | 38 | `HalClearSoftwareInterrupt` | HAL | fast 0 | RARE | STUB |  |
-| 39 | `HalDisableSystemInterrupt` | HAL | std 4 | RARE | STUB |  |
+| 39 | `HalDisableSystemInterrupt` | HAL | std 4 | RARE | IMPL | masks the bus level (section 9a) |
 | 40 | `HalDiskCachePartitionCount` | HAL | data | COMMON | DATA | 3 |
 | 41 | `HalDiskModelNumber` | HAL | data | RARE | DATA | ANSI_STRING "NGB-SWITCH VIRTUAL DISK" |
 | 42 | `HalDiskSerialNumber` | HAL | data | RARE | DATA | ANSI_STRING "0000000000" |
-| 43 | `HalEnableSystemInterrupt` | HAL | std 8 | RARE | STUB |  |
-| 44 | `HalGetInterruptVector` | HAL | std 8 | RARE | TRACE |  |
+| 43 | `HalEnableSystemInterrupt` | HAL | std 8 | RARE | IMPL | unmasks the bus level (section 9a) |
+| 44 | `HalGetInterruptVector` | HAL | std 8 | RARE | IMPL | vector = level + 0x30, IRQL = 27 - level (section 9a) |
 | 45 | `HalReadSMBusValue` | HAL | std 16 | COMMON | IMPL | small SMC register table (tray, temperatures) + recorded writes; other devices: warning + STATUS_UNSUCCESSFUL |
 | 46 | `HalReadWritePCISpace` | HAL | std 24 | RARE | STUB | reads return 0xFF (empty slot), writes ignored; both warn |
 | 47 | `HalRegisterShutdownNotification` | HAL | std 8 | COMMON | IMPL | list kept for the backend |
@@ -170,9 +170,9 @@ Notes in the table say what the shim does when it is not obvious from the name.
 | 95 | `KeBugCheck` | KE | std 4 | COMMON | IMPL | fatal with the code; KiBugCheckData filled |
 | 96 | `KeBugCheckEx` | KE | std 20 | COMMON | IMPL | fatal with code + 4 parameters |
 | 97 | `KeCancelTimer` | KE | std 4 | CORE | FWD | sched_iface cancel_timer |
-| 98 | `KeConnectInterrupt` | KE | std 4 | RARE | TRACE |  |
+| 98 | `KeConnectInterrupt` | KE | std 4 | RARE | IMPL | one KINTERRUPT per bus level (section 9a) |
 | 99 | `KeDelayExecutionThread` | KE | std 12 | CORE | FWD | sched_iface delay (NT relative/absolute 100 ns) |
-| 100 | `KeDisconnectInterrupt` | KE | std 4 | RARE | TRACE |  |
+| 100 | `KeDisconnectInterrupt` | KE | std 4 | RARE | IMPL | section 9a |
 | 101 | `KeEnterCriticalRegion` | KE | std 0 | COMMON | STUB |  |
 | 102 | `MmGlobalData` | MM | data | RARE | DATA |  |
 | 103 | `KeGetCurrentIrql` | KE | std 0 | COMMON | IMPL | tracked IRQL |
@@ -181,7 +181,7 @@ Notes in the table say what the shim does when it is not obvious from the name.
 | 106 | `KeInitializeDeviceQueue` | KE | std 4 | RARE | TRACE |  |
 | 107 | `KeInitializeDpc` | KE | std 12 | CORE | IMPL | KDPC layout written; routine run by the scheduler |
 | 108 | `KeInitializeEvent` | KE | std 12 | CORE | IMPL | DISPATCHER_HEADER in guest memory |
-| 109 | `KeInitializeInterrupt` | KE | std 28 | RARE | TRACE |  |
+| 109 | `KeInitializeInterrupt` | KE | std 28 | RARE | IMPL | stores the bus level, not the vector (section 9a) |
 | 110 | `KeInitializeMutant` | KE | std 8 | RARE | IMPL | owner tracked by thread id |
 | 111 | `KeInitializeQueue` | KE | std 8 | RARE | TRACE |  |
 | 112 | `KeInitializeSemaphore` | KE | std 12 | COMMON | IMPL | count + limit |
@@ -193,7 +193,7 @@ Notes in the table say what the shim does when it is not obvious from the name.
 | 118 | `KeInsertQueueApc` | KE | std 16 | RARE | TRACE |  |
 | 119 | `KeInsertQueueDpc` | KE | std 12 | CORE | FWD | sched_iface queue_dpc |
 | 120 | `KeInterruptTime` | KE | data | COMMON | DATA | KSYSTEM_TIME from the simulated clock |
-| 121 | `KeIsExecutingDpc` | KE | std 0 | RARE | TRACE |  |
+| 121 | `KeIsExecutingDpc` | KE | std 0 | RARE | IMPL | true while a guest DPC routine runs |
 | 122 | `KeLeaveCriticalRegion` | KE | std 0 | COMMON | STUB |  |
 | 123 | `KePulseEvent` | KE | std 12 | RARE | IMPL | set, wake, reset |
 | 124 | `KeQueryBasePriorityThread` | KE | std 4 | COMMON | FWD | sched_iface priority |
@@ -455,7 +455,7 @@ crash reports and tests) and a fatal hook.
 | Guest memory corruption: pool overrun/underrun, double free, contiguous/system slack overwrite, reference count underflow, non-owner mutant or critical-section release, invalid IRQL transition | Error | the documented NT status, state left unchanged |
 | Guest access outside guest memory (NULL page, MMIO through plain memory) | Error `guest fault: ...` | reads return 0, writes are dropped |
 | Unsupported information class, EEPROM index, SMBus device, PCI access, path outside the mapped namespace, APC completion routine | Warn (or Error for APCs) | the NT error status |
-| STUB export called | Debug `stub: xboxkrnl!<Name>` | the documented constant |
+| STUB export called | Debug `stub: xboxkrnl!<Name>` (Warn for `DbgBreakPoint*`), **once per export**; later calls are only counted (`Kernel::stub_calls`) | the documented constant |
 
 The default fatal hook is `std::abort()`: an unimplemented export never returns a fake `0` that the game would take as
 success. This is the main difference from xboxrecomp, whose generic stub logs once and returns 0
@@ -463,6 +463,14 @@ success. This is the main difference from xboxrecomp, whose generic stub logs on
 backend may install a hook that records and continues; the stack stays balanced because every row carries its
 argument size. `RtlUnwind`, `RtlRaiseException`, `ExRaiseException`/`ExRaiseStatus` and `RtlCaptureContext` stay
 TRACE on purpose: SEH needs the recompiler's frame model (RECOMP_PIPELINE.md), not a kernel stub.
+
+Cost of the policy on the hot path (ADR 0021 F1): `Diag::wants(sev)` is true only for messages at or above
+`min_sev`; anything below is counted, never formatted or kept, and call sites with variable text (`Av*`,
+`HalReadWritePCISpace`) format only when `wants()` says so. A STUB is logged the first time it is called and then
+only counted, so a STUB in a frame loop costs what an implemented export costs and allocates nothing
+(`stub_path_logs_once_and_makes_no_allocation` counts global `operator new` calls). Measured with `ngb-rt-bench` R3
+(PR #38) on an M1 with Apple clang, medians of 7 rounds, same machine back to back: a STUB call went from 334.7 ns to
+9.4 ns; the cheapest implemented call (`KeGetCurrentIrql`) from 26.5 ns to 9.1 ns (mostly F2 below).
 
 Leak detection: `Kernel::report_leaks()` lists every live pool block (with tag and sequence number), every page
 allocation except the image, kernel data, GPU instance memory and persisted contiguous memory, and every open handle
@@ -532,8 +540,15 @@ variable's address (`Kernel::data_address`). Layouts follow nxdk `xboxkrnl.h` (C
 | `XboxHDKey`, `XboxSignatureKey`, `XboxLANKey`, `XboxEEPROMKey`, `XboxAlternateSignatureKeys`, `XePublicKeyData` | **zero-filled on purpose**: the project never ships, derives or asks for console keys (AGENTS.md). Consequence: save signatures differ from a console's, so saves are not portable to real hardware |
 | `MmGlobalData`, `ObpObjectHandleTable`, `IdexChannelObject`, `KiBugCheckData`, `HalBootSMCVideoMode` | zeroed opaque blocks (`KiBugCheckData` is filled by `KeBugCheckEx`) |
 
-The time variables are refreshed by `Kernel::tick()`, which `Kernel::call` runs before every export and the scheduler
-should run on its timer tick, so a title polling `KeTickCount` in a loop sees time move as the simulated clock does.
+The time variables are refreshed by `Kernel::tick()`, which `Kernel::call` runs before every export, so a title
+polling `KeTickCount` in a loop sees time move as the simulated clock does. Since ADR 0021 F2 the refresh is **by
+tick**: `tick()` reads the clock and returns at once unless the 1 ms tick (`KeTimeIncrement`) changed; when it did,
+it writes the **tick-aligned** time (`floor(t / 10000) * 10000`) into `KeInterruptTime` and `KeSystemTime`, which is
+what NT's clock interrupt does (it adds `KeTimeIncrement` each tick). The values are therefore a pure function of
+the clock, independent of how often the guest calls the kernel, and replay bit for bit. The function exports
+(`KeQueryInterruptTime`, `KeQuerySystemTime`, `KeQueryPerformanceCounter`) stay exact to 100 ns. `NtSetSystemTime`
+forces a rewrite. Cost: `tick()` alone went from 18.9 ns to 2.5 ns (`ngb-rt-bench` R3 `tick_only`, M1, same run as
+section 3).
 
 ## 6. File I/O
 
@@ -578,13 +593,13 @@ OBJECT_ATTRIBUTES (RootDirectory + ANSI ObjectName)
 |---|---|
 | `HalReadSMCTrayState` | `KernelConfig::tray_state`, default 0x60 "media detected"; 0x10 open, 0x40 closed/no media (V: Cxbx-Reloaded `EmuKrnlHal.cpp:63-65` and xemu `smbus_xbox_smc.c:63-65`). xboxrecomp writes 0x10 with a "media detected" comment, which per those two sources means "open" |
 | `HalReadSMBusValue` / `HalWriteSMBusValue` | SMC at 0x20/0x21: tray (0x03), CPU/board temperature (0x09/0x0A, plausible constants); writes are recorded and read back; any other device answers `STATUS_UNSUCCESSFUL` with a warning (register meanings (U)) |
-| `HalReadWritePCISpace` | reads as an empty slot (0xFF), writes ignored, both warn |
+| `HalReadWritePCISpace` | reads as an empty slot (0xFF), writes ignored; the first read and the first write warn, later ones are counted |
 | `HalReturnToFirmware`, `HalInitiateShutdown` | call the backend hook (exit to the homebrew menu, or relaunch for `XLaunchNewImage`); fatal without a hook. Shutdown notifications are kept for the backend, which must call them through the recompiler |
 | `HalIsResetOrShutdownPending`, `HalEnableSecureTrayEject`, `HalWriteSMCScratchRegister` | flag / no-op / stored |
 | `Av*` | accepted and traced; the renderer owns the display mode ([RENDERER.md](RENDERER.md)) |
 | `ExQueryNonVolatileSetting` | EEPROM values from `KernelConfig`, which the settings bridge fills from the user's TOML: language (`XC_LANGUAGE` 7; 1 English ... 9 Portuguese), video flags (`XC_VIDEO` 8: 0x10000 widescreen, 0x20000 720p, 0x40000 1080i, 0x80000 480p), audio, AV region (`0x103`, default NTSC-M 60 Hz 0x00400100), game region (`0x104`, 1 = North America), parental controls. Indices (V: nxdk `xboxkrnl.h:4260-4288` and Cxbx-Reloaded); language ids and region values (1). Other indices (MAC address, serial, online key) warn and fail. Type is `REG_DWORD` (4). `ExSaveNonVolatileSetting` keeps user-section changes for the session only |
 | `KeQueryPerformanceFrequency` | 3,375,000 Hz, the value Cxbx-Reloaded returns (`EmuKrnlKe.cpp:546,1493-1496`, (1)). 733,333,333 Hz is the CPU clock (`rdtsc`), which titles that read the TSC compile in themselves (xboxrecomp `kernel_hal.c:1762-1775`) (U on hardware) |
-| IRQL (`KfRaiseIrql`, `KfLowerIrql`, `KeRaiseIrqlTo*`, `KeGetCurrentIrql`) | tracked; an inverted raise/lower is reported. There are no interrupts to mask |
+| IRQL (`KfRaiseIrql`, `KfLowerIrql`, `KeRaiseIrqlTo*`, `KeGetCurrentIrql`) | tracked; an inverted raise/lower is reported. An ISR runs at its KINTERRUPT's IRQL and a DPC at 2 (section 9a); a raised IRQL does not hold back an interrupt (one guest CPU, [KSHIM_SCHED_GLUE.md](KSHIM_SCHED_GLUE.md) section 9) |
 | `Phy*` | link down, offline: Xbox Live and system link are out of scope |
 | `XeLoadSection` / `XeUnloadSection` | reference counted on the XBE section header (`SectionReferenceCount` at 0x18, head/tail shared-page counters at 0x1C/0x20); the first load copies raw bytes through the loader's `section_reader` and zeroes the tail; the last unload zeroes the section |
 | `XcSHA*`, `XcRC4*`, `XcHMAC` | SHA-1, RC4 and HMAC-SHA1 written for this project from FIPS 180-4 / RFC 2104, tested against published vectors (FIPS "abc", RFC 2202). The other `Xc*` (public key, DES) are TRACE |
@@ -631,6 +646,33 @@ recorded timers/DPCs, deadlock counted instead of hanging).
 
 The implementation on the real scheduler, and the wait semantics it adds: [KSHIM_SCHED_GLUE.md](KSHIM_SCHED_GLUE.md) (ADR 0017).
 
+### 9a. Interrupts
+
+The shim owns the guest-visible half; the scheduler side (`SchedAdapter`, [KSHIM_SCHED_GLUE.md](KSHIM_SCHED_GLUE.md)
+section 5a) owns the device lines and calls the guest ISR.
+
+- `KINTERRUPT` lives in guest memory, layout from nxdk `xboxkrnl.h` (CC0, layout only): `ServiceRoutine` @0,
+  `ServiceContext` @4, `BusInterruptLevel` @8, `Irql` @0xC, `Connected` @0x10, `ShareVector` @0x11, `Mode` @0x12
+  (0 `LevelSensitive`, 1 `Latched`), `ServiceCount` @0x14, `DispatchCode[22]` @0x18; 0x70 bytes.
+  `KeInitializeInterrupt` stores `Vector - 0x30` as the bus level, as Cxbx-Reloaded does (`EmuKrnlKe.cpp`, (1)), and
+  leaves `DispatchCode` zero (it is x86 code on the console; nothing runs it here).
+- `HalGetInterruptVector(level)` = `level + 0x30` with IRQL `27 - level`, for levels 0..27, else 0 and the IRQL is
+  left untouched (Cxbx-Reloaded `CxbxKrnl.h` `IRQ2VECTOR`/`VECTOR2IRQL`, (1); the console's own values are (U)).
+- `KeConnectInterrupt` sets `Connected`, records the object for its level and enables the level; it returns FALSE if
+  the object is already connected, its level is out of range, or the level already has an object (one per level, as
+  in Cxbx-Reloaded; `ShareVector` is not modelled and is reported). `KeDisconnectInterrupt` (BOOLEAN, nxdk
+  prototype) undoes it and returns whether the object was connected. `HalEnableSystemInterrupt` /
+  `HalDisableSystemInterrupt` set and clear the level's enable bit without touching the connection.
+- `Kernel::interrupt_object(level)` is the object to call: connected **and** enabled, else 0. After every change the
+  shim calls `ISched::interrupt_changed(level)`, so a line that is already asserted is delivered as soon as an ISR
+  can take it. `KeIsExecutingDpc` asks `ISched::in_dpc()` (`SchedStub`: always false).
+- Device to level: NV2A 3, APU 5, ACI (AC97) 6 (Cxbx-Reloaded `EmuKrnlHal.cpp` `IRQNames`, taken from Xbox Linux,
+  (1)); the mapping lives in `SchedAdapter::bus_level`, the device models only know `IrqSource`.
+
+Sources: nxdk [`xboxkrnl.h`](https://github.com/XboxDev/nxdk/blob/848bc0e9b4cf/lib/xboxkrnl/xboxkrnl.h) (CC0);
+Cxbx-Reloaded [`EmuKrnlKe.cpp`, `EmuKrnlHal.cpp`, `CxbxKrnl.h`](https://github.com/Cxbx-Reloaded/Cxbx-Reloaded/tree/585c49a50af1255ab155099e06f24505f9c5a800/src/core/kernel)
+(GPL-2.0-or-later, read for facts, no code copied).
+
 ## 10. Mapping to Switch services
 
 | Shim piece | Switch (libnx/Horizon) mapping | State |
@@ -643,7 +685,7 @@ The implementation on the real scheduler, and the wait semantics it adds: [KSHIM
 | `HalReturnToFirmware` | `appletRequestExitToSelf` / return from `main`; relaunch for `XLaunchNewImage` | backend |
 | `Diag` sink | the platform log ring (`logs/ngb-switch.log`), fatal hook -> error screen with name + ordinal | backend |
 | EEPROM settings | settings bridge (`src/platform/settings_bridge.hpp`): language, video mode flags (480p/720p/widescreen), region | backend |
-| MMIO devices | `XboxDevices::register_with` (`src/devices/`) registers NV2A, APU and AC97 with `MemoryManager::register_device` ([RENDERER.md](RENDERER.md) section 18) | done on the host; interrupt delivery is a TODO (RENDERER.md section 18.4) |
+| MMIO devices | `XboxDevices::register_with` (`src/devices/`) registers NV2A, APU and AC97 with `MemoryManager::register_device` ([RENDERER.md](RENDERER.md) section 18) | done on the host; device lines reach the connected guest ISR through `SchedAdapter` (section 9a, [KSHIM_SCHED_GLUE.md](KSHIM_SCHED_GLUE.md) section 5a) |
 
 ## 11. How existing projects do it (read-only study)
 
@@ -678,12 +720,12 @@ All host tests are synthetic (no game bytes) and run under AddressSanitizer + Un
 | `test_pool` | 7 | 127 | `ExAllocatePool*`, `ExFreePool`, `ExQueryPoolBlockSize`, overrun, underrun, double free, reuse, exhaustion |
 | `test_ob` | 12 | 87 | handles, `NtClose`, `NtDuplicateObject`, `Ob*`, names, symbolic links, handle-table overflow, leaks |
 | `test_file_io` | 16 | 179 | every file export over `MemVfs` and `path_map`, case resolution, rename, delete-on-close, directory masks |
-| `test_time_sync` | 16 | 164 | time exports, `KeTickCount`, events, semaphores, mutants, waits, critical sections with contention, timers, DPCs, threads, IRQL, bug checks |
+| `test_time_sync` | 17 | 176 | time exports (data exports by tick), `KeTickCount`, events, semaphores, mutants, waits, critical sections with contention, timers, DPCs, threads, IRQL, bug checks |
 | `test_rtl` | 20 | 165 | strings, conversions, lists, interlocked, large integers, time fields, status mapping, printf family |
-| `test_hal_misc` | 12 | 706 | HAL, SMBus, PCI, shutdown, AV, EEPROM, XBE sections, SHA-1/RC4/HMAC vectors, data exports |
-| `test_dispatch` | 11 | 705 | thunk ABI (stdcall/fastcall/cdecl, 64-bit returns, LARGE_INTEGER by value), every STUB, every TRACE fails loudly |
+| `test_hal_misc` | 14 | 743 | HAL, SMBus, PCI, shutdown, AV, EEPROM, XBE sections, SHA-1/RC4/HMAC vectors, data exports, `KINTERRUPT` layout, connect/disconnect, enable mask, `HalGetInterruptVector` |
+| `test_dispatch` | 12 | 684 | thunk ABI (stdcall/fastcall/cdecl, 64-bit returns, LARGE_INTEGER by value), every STUB, every TRACE fails loudly, STUB path logged once with no allocation |
 | `test_binding` | 5 | 32 | thunk table read, binding, unknown/duplicate detection, slot patching, call tokens |
-| **total** | **124** | **5706** | |
+| **total** | **128** | **5734** | |
 | `check_coverage.py` | - | - | every IMPL/FWD/STUB/DATA export is named in a test |
 | `tools/tests/test_bind_imports.py` | 7 | - | `ngb bind-imports` on synthetic XBEs, table parsing, token base shared with C++ |
 
@@ -695,7 +737,7 @@ SMBus register meanings; `XboxKrnlVersion` and hardware revisions the title expe
 the size of the title's SHA-1 context buffer (ours uses 92 bytes); which symbolic links XAPI creates.
 
 Limits by design: synchronous I/O only (no APCs, no `STATUS_PENDING`); no SEH (`RtlUnwind` and friends are the
-recompiler's); protections recorded, not enforced; no IRPs, devices, interrupts, port I/O or public-key crypto; EEPROM
+recompiler's); protections recorded, not enforced; no IRPs, devices, port I/O or public-key crypto; interrupts only for the bus levels above (no shared vectors, no software interrupts); EEPROM
 writes last for the session; key material is zero.
 
 Open questions (for the PR and `docs/OPEN_QUESTIONS.md` owners; defaults in brackets):
