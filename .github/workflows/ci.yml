@@ -20,7 +20,8 @@ jobs:
         run: scripts/check-no-game-data.sh --self-test
   tools-tests:
     name: tools-tests (py${{ matrix.python }})
-    runs-on: ubuntu-latest
+    # ubuntu-latest (26.04) has no prebuilt Python 3.9; pin an LTS image that does.
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     strategy:
       fail-fast: false
