@@ -117,25 +117,29 @@ regions never mix.
 | 0 | Toolchain check | `tools/ngb doctor` | PATH, `DEVKITPRO` | report, exit code | **implemented** |
 | 1 | Provide input | user | own disc image or extracted folder | path argument | user action |
 | 2 | Verify | `tools/ngb verify-input` | `default.xbe`, `docs/known-hashes.md` | verdict: whole-file and sections SHA-256 | **implemented** (hash rows are TODO: founder to supply) |
-| 3 | Extract | `ngb extract` (planned; wraps the toolkit's `tools.xiso unpack`) | disc image | `$NGB_LOCAL/<id>/game_files/` | planned |
-| 4 | Fetch recompiler | `ngb fetch-recompiler` (planned) | `deps/recompiler.lock` (URL, commit, subdir) | `$NGB_LOCAL/deps/xboxrecomp@<commit>/` plus its venv | planned |
-| 5 | Parse | toolkit `tools.xbe_parser` (our `xbe-info` for checks) | `default.xbe` | `analysis/default_analysis.json` | toolkit |
-| 6 | Discover functions | toolkit `tools.disasm`, `func_id`, `abi_analysis` | XBE, analysis JSON, **our seeds** (`annotations/<id>/icall_targets.json`, `functions.json`) | `analysis/` JSON | toolkit |
-| 7 | Lift | toolkit `tools.recomp --all --split N --manual-functions` | XBE, analysis, **our** `manual_functions.json` | `gen/recomp_*.c`, dispatch, headers | toolkit |
-| 8 | Local hook split | `ngb apply-annotations` (planned; our tool, same idea as `take_d3d.py`) | `gen/`, **our** `hooks.json` (VA to hook name) | `gen/hooks_orig.c` (lifted fallback bodies), `gen/hooks_table.c` | planned |
+| 3 | Extract | `ngb extract` (pure-Python XDVDFS reader, ADR 0010) | disc image | `<out>/game_files/` | **implemented** |
+| 4 | Fetch recompiler | `ngb fetch-recompiler` | `deps/recompiler.lock` (URL, commit, tarball and tree SHA-256, subdir) | `$NGB_LOCAL/cache/recompiler/<source>@<commit>/` (venv: with stage 6) | **implemented** |
+| 5 | Parse | our parser now (`analysis/xbe_summary.json`); toolkit `tools.xbe_parser` with stage 6 | `default.xbe` | `analysis/` | **implemented** (ours); toolkit: stub |
+| 6 | Discover functions | toolkit `tools.disasm`, `func_id`, `abi_analysis` (after `ngb lint-annotations` on the seeds) | XBE, analysis JSON, **our seeds** (`annotations/<id>/icall_targets.json`, `functions.json`) | `analysis/` JSON | lint **implemented**; discovery: stub (needs the disc) |
+| 7 | Lift | toolkit `tools.recomp --all --split N --manual-functions` | XBE, analysis, **our** `manual_functions.json` | `gen/recomp_*.c`, dispatch, headers | stub (needs the disc) |
+| 8 | Local hook split | `ngb apply-annotations` (planned; our tool, same idea as `take_d3d.py`) | `gen/`, **our** `hooks.json` (VA to hook name) | `gen/hooks_orig.c` (lifted fallback bodies), `gen/hooks_table.c` | stub (needs the disc) |
 | 9 | Host build (bring-up) | CMake with clang | `gen/`, toolkit runtime, our `src/` | Linux/macOS binary for debugging | planned |
-| 10 | Switch build | CMake with the devkitA64 toolchain file, libnx | same, plus the Switch platform layer | `.elf`, then `elf2nro` + `nacptool` to `.nro` | planned |
-| 11 | Package | `ngb package` (planned) | `.nro`, user's `game_files/` | `$NGB_LOCAL/<id>/dist/ngb-switch/` folder to copy to SD | planned |
+| 10 | Switch build | CMake with the devkitA64 toolchain file, libnx | same, plus the Switch platform layer | `.elf`, then `elf2nro` + `nacptool` to `.nro` | stub `switch-build` (needs the disc) |
+| 11 | Package | `ngb package` | `.nro`, user's `game_files/` | `<out>/dist/sd/switch/ngb-switch/` folder to copy to SD | **implemented** |
 | 12 | Feedback (developers) | instrumented build | runtime ICALL dump | new addresses for `annotations/<id>/icall_targets.json`, reviewed and then committed | planned |
+
+All stages are driven in order, resumably, by `tools/ngb build` ([ADR 0010](../adr/0010-user-build-driver.md)).
 
 Stage-gate rules:
 
-- Stages 5 to 11 refuse to run unless stage 2 returned MATCH, or MATCH (sections only). The only override is an
-  explicit `--unverified-input` flag that prints a warning, for developers bringing up a new region.
-- Stage 7 writes only under `$NGB_LOCAL`. The tool refuses a `--gen-dir` inside a git work tree. This is a second
-  wall beside `scripts/check-no-game-data.sh` and the `.gitignore` entries `generated/` and `recomp-out/`.
-- Every output directory gets a `SOURCE.txt` naming the input hash and the toolkit commit, so a stale build is
-  detected (ngbrecomp-nx's `build-runtime.sh` does the same with `gen-raw/input.sha256`).
+- Stages 3 to 11 refuse to run unless stage 2 returned MATCH, or MATCH (sections only). The only override is an
+  explicit `--accept-unknown` flag (alias `--unverified-input`) that prints a warning and is recorded in
+  `SOURCE.txt`, for developers bringing up a new region. A file that is not an XBE is never accepted.
+- Every output (`ngb build --out`, the toolkit cache, the package folder) is refused inside this repository or any
+  git work tree. This is a second wall beside `scripts/check-no-game-data.sh` and the `.gitignore` entries
+  `generated/` and `recomp-out/`.
+- The work folder gets a `SOURCE.txt` naming the input hash and the toolkit commit, and every stage records a
+  fingerprint of its inputs in `state.json`, so a stale build is detected and redone (ngbrecomp-nx's `build-runtime.sh` does the same with `gen-raw/input.sha256`).
 
 ### 2.1 Switch-specific notes for stages 9 and 10 (pointers, not decisions)
 
@@ -163,7 +167,8 @@ known-hashes row. Each file records **what is at an address**, never the bytes t
 | `data.json` | `[{va, type, name, note}]` addresses of game variables our code reads (e.g. a frame-rate flag) | our `src/` |
 
 Our hand-written C references the game only through these names and VAs, using the guest-memory accessors.
-Schema validation is a planned `ngb check-annotations` command, and every field above is plain metadata.
+Schema validation is `tools/ngb lint-annotations` (`tools/ngbtool/annotations.py`; closed schemas, addresses as
+`"0x…"` strings, no byte-like text, no per-instruction density; ADR 0010), and every field above is plain metadata.
 
 ## 4. What this repository may publish
 
@@ -212,7 +217,9 @@ known-hashes row. PAL and NTSC-J are stretch goals. PAL also raises a 50/60 Hz q
 
 ## 6. What can be built before the disc arrives
 
-Done in this PR: the parser, `verify-input`, `doctor`, and tests on a synthetic XBE. Next, all without game data:
-`deps/recompiler.lock` and `fetch-recompiler`; the annotation schema and `check-annotations`; the stage-8 applier,
-tested on a synthetic `gen/` that we write by hand; a pinned devkitPro build of an empty NRO; and a CI job that
-runs `tools/ngb` tests. Lifting, the feedback loop and every annotation value wait for the founder's disc.
+Done: the parser, `verify-input` (with header version facts and `--accept-unknown`), `doctor` (disk, memory,
+devkitPro or Docker), a pure-Python XDVDFS reader and `extract`, `deps/recompiler.lock` and `fetch-recompiler`, the
+annotation schemas and `lint-annotations`, `package`, and the resumable `ngb build` driver (ADR 0010), all tested on
+synthetic data. Next, still without game data: the stage-8 applier, tested on a synthetic `gen/` that we write by
+hand, and a CI job that runs the `tools/ngb` tests and `lint-annotations`. Wiring stages 6, 7 and 10 to the
+toolkit's real command lines, lifting, the feedback loop and every annotation value wait for the founder's disc.

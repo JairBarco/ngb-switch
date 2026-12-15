@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "comment": "Pinned recompiler toolkit for `tools/ngb fetch-recompiler` (ADR 0005, ADR 0010). Commits are the ones studied in docs/architecture/RECOMP_PIPELINE.md section 1. archive_sha256 is the SHA-256 of the GitHub source tarball for that commit; tree_sha256 is ngbtool.fetch.tree_digest() of the kept subdirectory. Never edit a hash to make a failing fetch pass: bump the commit and both hashes together in a reviewed PR. The default follows ADR 0005's proposal and is pending the founder's decision (RECOMP-5).",
+  "comment": "Pinned recompiler toolkit for `tools/ngb fetch-recompiler` (ADR 0005, ADR 0010). Commits are the ones studied in docs/architecture/RECOMP_PIPELINE.md section 1. archive_sha256 is the SHA-256 of the GitHub source tarball for that commit; tree_sha256 is ngbtool.fetch.tree_digest() of the kept subdirectory. Never edit a hash to make a failing fetch pass: bump the commit and both hashes together in a reviewed PR. The default (ngbrecomp's xboxrecomp/ subtree) was accepted by the founder as a working assumption on 2026-12-15 (RECOMP-5, docs/DECISIONS_LOG.md); not legal advice.",
   "default": "ngbrecomp-xboxrecomp",
   "sources": {
     "ngbrecomp-xboxrecomp": {
@@ -11,7 +11,7 @@
       "archive_prefix": "ngbrecomp-7f884229d785780dc1ca5bd520352632ffe57b99/",
       "subdir": "xboxrecomp",
       "tree_sha256": "56281cd30ec9cfbe3e375163fef44a382d634d510a8391f698995767e43bf0c0",
-      "licence": "xboxrecomp/LICENSE is MIT (xemu-derived parts LGPL-2.1-or-later, see its NOTICE) inside a GPL-3.0 repository; which applies to the modified files is RECOMP-5. Only the xboxrecomp/ subdirectory is unpacked; the repository's src/ (lifted game code) is never written to disk."
+      "licence": "xboxrecomp/LICENSE is MIT (xemu-derived parts LGPL-2.1-or-later, see its NOTICE) inside a GPL-3.0 repository; attributed as both MIT (xboxrecomp) and GPL-3.0 (ngbrecomp changes) until clarified (RECOMP-5). Only the xboxrecomp/ subdirectory is unpacked; the repository's src/ (lifted game code) is never written to disk."
     },
     "xboxrecomp": {
       "repo": "https://github.com/sp00nznet/xboxrecomp",
