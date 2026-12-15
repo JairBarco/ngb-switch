@@ -176,13 +176,21 @@ Working assumption, not legal advice, lawyer review owed.
 MAC-1. The emulator is used locally by the founder for testing only. Nothing emulator-related, no firmware, keys or
 game data is committed or vendored. No releases.
 
-**Items for legal-steward to clear (non-emulator):**
-1. Linking against MoltenVK (Apache-2.0), the Vulkan loader (Apache-2.0) and SDL2/GLFW (zlib) from a GPL-3.0-or-later
-   host shell. They are installed by the user and not vendored. If any is used, add it to `docs/ATTRIBUTION.md`.
-2. A B3 host binary from the founder's dump is a local-only derivative, as the NRO is (Q1, RECOMP-8). It is never
-   uploaded, attached to issues or produced in CI.
-3. Repository docs may name the emulator and link its source, and nothing else. They contain no firmware or key
-   guidance, and no instructions for obtaining or decrypting anything (Q11 style).
+**Items cleared by legal-steward (non-emulator), 2026-12-15:**
+1. **Licences: compatible.** The repository is GPL-3.0-or-later (`LICENSE`, README). The host shell links
+   dynamically against MoltenVK (Apache-2.0), the Khronos Vulkan loader (Apache-2.0) and SDL2 or GLFW (zlib).
+   Apache-2.0 is compatible with GPL-3.0 (one way, into GPL-3.0 works) and zlib is GPL-compatible, per the FSF
+   licence list (<https://www.gnu.org/licenses/license-list.html>). The libraries are installed by the user (Homebrew
+   or the LunarG SDK), never vendored, and no host binary is distributed, so no NOTICE file is needed now. They are
+   recorded as planned dependencies in [ATTRIBUTION.md](../ATTRIBUTION.md). If a host binary or bundle is ever
+   distributed (not planned; a release needs the founder), Apache-2.0 §4 applies: ship the licence texts and
+   MoltenVK's and the loader's NOTICE content with it.
+2. **B3 stays local.** A B3 host binary from the founder's dump is a local-only derivative, as the NRO is (Q1,
+   RECOMP-8). It is built only on the founder's machine, never in CI, and never uploaded, attached to issues or
+   released.
+3. **Docs: names and source links only.** Repository docs may name the emulator and link its source. They contain no
+   firmware or key guidance, and no instructions for obtaining, dumping or decrypting anything (Q11 style). This ADR
+   was checked against that rule: it states only that our homebrew test needs neither.
 
 ## Consequences
 **Good:**
@@ -199,5 +207,5 @@ game data is committed or vendored. No releases.
 - `switch-platform-engineer`: B0-B2 and the host shell, under `src/host/` (proposed).
 - `build-ci-engineer`: `scripts/mac-check.sh` and the `macos-14` job.
 - `gpu-renderer-engineer`: portability flags and a MoltenVK feature probe in the scene runner.
-- `legal-steward`: the three items above.
+- `legal-steward`: the three items above (cleared 2026-12-15); recheck if a host binary is ever distributed.
 - Open question MAC-1 in [OPEN_QUESTIONS.md](../OPEN_QUESTIONS.md#pre-hardware-testing-adr-0019).
