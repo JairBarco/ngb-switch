@@ -35,7 +35,7 @@ inline Nanos ms_to_ns(double ms) { return static_cast<Nanos>(ms * 1e6 + (ms >= 0
 enum class PresentMode { Immediate, Fifo };  // Horizon WSI exposes only these two (RENDERER.md §2)
 enum class RateMode { Fps60, PresentCap30, FullSpeed30 };
 const char* to_string(RateMode m);
-// ADR 0004 Q3 proposes "no automatic 60<->30 switching" as the default; Auto is opt-in until the founder decides.
+// ADR 0004 Q3 is decided: no automatic 60<->30 switching for players. Auto exists for simulation and benches only.
 enum class RatePolicy { Manual, Auto };
 
 // ---- ADR 0004 forced 2-tick contract ------------------------------------------------------------------------

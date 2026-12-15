@@ -1,6 +1,6 @@
 # ADR 0008: Legal stance and contribution terms
 
-- Status: Proposed
+- Status: **Accepted** 2026-12-15 (founder, chat; legal stance is a working assumption, not legal advice, lawyer review still owed)
 - Date: 2026-12-15
 - Deciders: founder (accepts); proposed by legal-steward
 - Not legal advice. See `docs/LEGAL.md` and `docs/OPEN_QUESTIONS.md`.

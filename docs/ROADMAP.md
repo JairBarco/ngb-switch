@@ -6,6 +6,10 @@ from the roster. The founder approves each milestone's closure; agents do not cl
 Design basis: [architecture overview](architecture/OVERVIEW.md), [build model](architecture/BUILD_MODEL.md),
 [ADR 0001](adr/0001-base-strategy.md) (base strategy), [ADR 0002](adr/0002-native-settings.md) (settings).
 
+**Decisions (2026-12-15).** The founder accepted the default answers in [OPEN_QUESTIONS.md](OPEN_QUESTIONS.md) (see
+[DECISIONS_LOG.md](DECISIONS_LOG.md)). No milestone order or ownership changes. Legal items remain uncleared pending a lawyer
+review; items blocked on the disc or hardware gate M3-M5.
+
 **Disc dependency.** M0-M2 need no game data. M3 and later need the founder's own disc dump, kept locally outside the
 repository. No agent fetches, asks for or searches for one. Each agent says exactly what it needs and waits.
 

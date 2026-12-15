@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // ngb-switch gfx: adaptive 60 / 30-full-speed target selection with hysteresis.
 //
-// Opt-in only (RatePolicy::Auto). ADR 0004 Q3 proposes no automatic switching by default because a switch is a
-// visible cadence change; this class exists so the policy can be measured on synthetic traces (and on the game
-// once the dump exists) before the founder decides.
+// Not a player-facing setting: ADR 0004 Q3 was decided "No: user-chosen only" (docs/DECISIONS_LOG.md, 2026-12-15),
+// so players pick 60 or 30-full-speed themselves. This class is a measurement tool (RatePolicy::Auto in the
+// simulator and benches) that tells perf-engineer which mode a scene could hold; it can also drive a menu hint.
 //
 // Input per frame: the projected cost of a 1-tick frame, cost60 = logic_ms / ticks + render_ms, so the same
 // signal is available while running in either mode. Shader-compile hitches are excluded (they are transient and

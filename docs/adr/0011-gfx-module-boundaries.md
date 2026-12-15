@@ -3,7 +3,7 @@
 - Status: Proposed
 - Date: 2026-12-15
 - Deciders: founder (accepts); proposed by `gpu-renderer-engineer` (task GFX, branch `feat/renderer-harness`)
-- Related: [ADR 0003](0003-renderer-backend-switch.md) (backend: ngbrecomp's Vulkan renderer on NVK now, deko3d only
+- Related: [ADR 0003](0003-renderer-backend-switch.md) (accepted 2026-12-15; backend: ngbrecomp's Vulkan renderer on NVK now, deko3d only
   behind measurement gates, an RHI seam in our code), [ADR 0004](0004-performance-strategy.md) (the 2-tick
   "30 fps full speed" MVP, gates), [RENDERER.md](../architecture/RENDERER.md),
   [GFX_IMPLEMENTATION_PLAN.md](../architecture/GFX_IMPLEMENTATION_PLAN.md)
@@ -40,7 +40,7 @@ written and tested now. They must:
 | Module | Files | Owns | Inputs from outside | Must not include |
 |---|---|---|---|---|
 | Render-scale maths | `render_scale.*` | presets, aspect/content rect, edge-rounded viewport/scissor scaling, target classes and scaled sizes, effect sizing rules | plain values | anything platform |
-| Frame pacing | `frame_stats.*`, `frame_pacer.*`, `rate_selector.*` | present scheduling, frame-time statistics, swap-interval guard, adaptive 60/30 selection | timestamps as `int64` ns; `TickModeController` (ADR 0004 contract) | clocks, threads, NWindow |
+| Frame pacing | `frame_stats.*`, `frame_pacer.*`, `rate_selector.*` | present scheduling, frame-time statistics, swap-interval guard, 60/30 selection logic for benches (players choose the mode: ADR 0004 Q3) | timestamps as `int64` ns; `TickModeController` (ADR 0004 contract) | clocks, threads, NWindow |
 | Pacing simulator | `pacer_sim.*` | synthetic traces and the display model used by tests and future benches | none | |
 | Cache storage | `cache_fs.*`, `pipeline_cache.*`, `hash.*` | epoch, versioned keys, file format, LRU cap, atomic writes, corruption handling, recipes/prewarm | `FileSystem` interface; compile callback; driver identity | `vulkan.h` (the VkPipelineCache header is parsed by hand) |
 | Shader generation | `combiner.*`, `combiner_glsl.*`, `ff_combiner.*`, `shaders/*.{vert,frag}` | NV2A combiner model and CPU reference, GLSL 4.50 generator, D3D fixed-function translation, uber/fallback shader sources, UBO packing | configuration structs | glslang, uam (compilation happens in the backend or a tool) |
