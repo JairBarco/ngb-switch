@@ -390,11 +390,11 @@ public:
     }
 
 private:
+    // Notify under the lock: once `to` runs it may finish and be destroyed by another fiber's host thread, so the
+    // waker must not touch to->cv after releasing to->m (TSan found this on Linux).
     static void wake(Fiber* to) {
-        {
-            std::lock_guard<std::mutex> lk(to->m);
-            to->go = true;
-        }
+        std::lock_guard<std::mutex> lk(to->m);
+        to->go = true;
         to->cv.notify_one();
     }
     static void* thread_main(void* p) {

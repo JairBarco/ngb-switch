@@ -63,7 +63,7 @@ typedef struct ngb_sched_critical_section {
 /* ---- threads ---- */
 ngb_status ngb_sched_create_thread(ngb_sched_entry entry, void* arg, int priority, uint32_t stack_size,
                                    uint32_t flags, ngb_handle* out_thread);
-void ngb_sched_exit_thread(int32_t exit_status); /* does not return */
+void ngb_sched_exit_thread(int32_t exit_status) __attribute__((noreturn));
 ngb_handle ngb_sched_current_thread(void);
 int ngb_sched_get_priority(ngb_handle thread);
 ngb_status ngb_sched_set_priority(ngb_handle thread, int priority, int* old_priority);           /* KeSetPriorityThread */
