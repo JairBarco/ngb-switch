@@ -15,14 +15,13 @@ The format (version 1, all integers little-endian) is specified in docs/adr/0020
 Blocks are 128 KiB (block shift 17) except the last. A block is stored as zstd only if that saves at least 3 %;
 otherwise it is stored raw. Identical blocks inside one file are stored once and share a table entry's offset.
 
-This module is standalone (standard library only, plus a zstd backend), so `ngb build` can run it as a script
+This module is standalone (standard library only, plus a zstd backend), so `ngb build` can import it by file path
 inside the hash-locked virtualenv from deps/zpack-requirements.txt when the current Python has no zstd. Backends,
 in order: `compression.zstd` (Python 3.14+ standard library), `zstandard` (BSD-3-Clause), the `zstd` command-line
 tool. All three wrap libzstd (BSD-3-Clause); see docs/ATTRIBUTION.md.
 
-Command line (local use on the player's own files; prints totals only):
-    python zpack.py pack-tree SRC_DIR DST_DIR [--level 19] [--jobs N]
-    python zpack.py pack SRC DST | unpack SRC DST | verify CONTAINER [ORIGINAL]
+There is no command line of its own (decision ZPACK-1): packing is reached only through
+`ngb build`/`ngb package --game-files compress`, which validate their input and output folders.
 """
 from __future__ import annotations
 
@@ -423,77 +422,13 @@ def pack_tree_any(src_root: str, dst_root: str, cache_dir: str, offline: bool = 
         return pack_tree(src_root, dst_root, be, level)
     py = ensure_venv(cache_dir, offline, log)
     log("zpack: zstd backend zstandard (virtualenv %s), level %d" % (os.path.dirname(os.path.dirname(py)), level))
-    src_root, dst_root = os.path.realpath(src_root), os.path.realpath(dst_root)
-    os.makedirs(dst_root, exist_ok=True)
-    r = subprocess.run([py, "-I", "-B", os.path.abspath(__file__), "pack-tree", src_root, dst_root,
-                        "--level", str(level), "--json"], capture_output=True, text=True,
-                       cwd=os.path.commonpath([src_root, dst_root]))
+    # The child imports this file by path and calls pack_tree; the folders travel inside the code string (repr),
+    # already validated by the package stage, so the child parses no arguments.
+    code = ("import json, sys; sys.path.insert(0, %r); import zpack; "
+            "print(json.dumps(zpack.pack_tree(%r, %r, zpack.find_backend(), %d)))"
+            % (os.path.dirname(os.path.abspath(__file__)), os.path.realpath(src_root), os.path.realpath(dst_root),
+               int(level)))
+    r = subprocess.run([py, "-I", "-B", "-c", code], capture_output=True, text=True)
     if r.returncode != 0:
         raise ZpackError("zpack in the virtualenv failed (exit %d): %s" % (r.returncode, (r.stderr or "")[-800:]))
     return json.loads(r.stdout.strip().splitlines()[-1])
-
-
-def confined(path: str, root: str) -> str:
-    """Resolve `path` and require it to lie inside `root`. The command line only touches files below its current
-    folder, so a mistyped or injected argument cannot reach elsewhere."""
-    if "\0" in path:
-        raise ZpackError("path contains a NUL byte")
-    base = os.path.realpath(root)
-    real = os.path.realpath(os.path.join(base, path))
-    if os.path.commonpath([base, real]) != base:
-        raise ZpackError("%s is outside the current folder %s; run zpack from a folder that contains it" % (path, base))
-    return real
-
-
-def main(argv: Optional[List[str]] = None) -> int:
-    import argparse
-    p = argparse.ArgumentParser(prog="zpack", description=__doc__.split("\n")[0])
-    sub = p.add_subparsers(dest="cmd", required=True)
-    s = sub.add_parser("pack-tree")
-    s.add_argument("src")
-    s.add_argument("dst")
-    s.add_argument("--level", type=int, default=DEFAULT_LEVEL)
-    s.add_argument("--jobs", type=int)
-    s.add_argument("--json", action="store_true")
-    for name in ("pack", "unpack"):
-        s = sub.add_parser(name)
-        s.add_argument("src")
-        s.add_argument("dst")
-        s.add_argument("--level", type=int, default=DEFAULT_LEVEL)
-    s = sub.add_parser("verify")
-    s.add_argument("container")
-    s.add_argument("original", nargs="?")
-    a = p.parse_args(argv)
-    be = find_backend()
-    if be is None:
-        print("no zstd backend: use Python 3.14+, install the zstd tool, or pip install --require-hashes -r %s"
-              % REQUIREMENTS_FILE, file=sys.stderr)
-        return 2
-    try:
-        root = os.getcwd()
-        if a.cmd == "verify":
-            container = confined(a.container, root)
-            original = confined(a.original, root) if a.original else None
-            print("ok sha256 %s" % verify_file(container, be, original))
-            return 0
-        src = confined(a.src, root)
-        dst = confined(a.dst, root)
-        if a.cmd == "pack-tree":
-            r = pack_tree(src, dst, be, a.level, a.jobs)
-            print(json.dumps(r) if a.json else
-                  "%d file(s): %d -> %d bytes in %.1f s (%s, level %d)" % (r["files"], r["original_bytes"],
-                                                                            r["stored_bytes"], r["seconds"],
-                                                                            r["backend"], r["level"]))
-        elif a.cmd == "pack":
-            with concurrent.futures.ThreadPoolExecutor() as pool:
-                print("%d -> %d bytes" % pack_file(src, dst, be, a.level, pool=pool))
-        else:
-            print("%d bytes" % unpack_file(src, dst, be))
-    except (OSError, ZpackError) as e:
-        print("zpack: %s" % e, file=sys.stderr)
-        return 1
-    return 0
-
-
-if __name__ == "__main__":
-    sys.exit(main())

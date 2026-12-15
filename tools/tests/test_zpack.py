@@ -4,9 +4,7 @@ Format tests run with a stand-in codec (zlib wrapped as a "frame"), so they need
 with whichever zstd backend this machine has (Python 3.14 standard library, zstandard, or the zstd tool) and are
 skipped when there is none.
 """
-import contextlib
 import hashlib
-import io
 import json
 import os
 import random
@@ -253,32 +251,6 @@ class PackageCompress(Base):
             body = fh.read()
         self.assertIn("zstandard==0.25.0", body)
         self.assertGreater(body.count("--hash=sha256:"), 10)
-
-    def test_cli_main(self):
-        if zpack.find_backend() is None:
-            self.skipTest("no zstd backend")
-        src = os.path.join(self.tmp, "in")
-        os.makedirs(src)
-        with open(os.path.join(src, "x"), "wb") as fh:
-            fh.write(synthetic(BS + 1, "text"))
-        out = io.StringIO()
-        here = os.getcwd()
-        os.chdir(self.tmp)
-        try:
-            with contextlib.redirect_stdout(out):
-                self.assertEqual(zpack.main(["pack-tree", "in", "out", "--json", "--level", "3"]), 0)
-            with contextlib.redirect_stderr(io.StringIO()):
-                self.assertEqual(zpack.main(["verify", "../escape"]), 1)   # outside the current folder: refused
-        finally:
-            os.chdir(here)
-        r = json.loads(out.getvalue())
-        self.assertEqual((r["files"], r["original_bytes"]), (1, BS + 1))
-
-    def test_confined(self):
-        self.assertEqual(zpack.confined("a/b", self.tmp), os.path.join(os.path.realpath(self.tmp), "a", "b"))
-        for bad in ("../x", "/etc/passwd", "a/../../x", "a\0b"):
-            with self.assertRaises(zpack.ZpackError):
-                zpack.confined(bad, self.tmp)
 
 
 if __name__ == "__main__":

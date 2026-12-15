@@ -256,6 +256,9 @@ Choices taken under the standing policy (ZPACK-1, `docs/DECISIONS_LOG.md`):
   and decoder faults. It is not a defence against a deliberately crafted file, which the player's own SD card does not
   need.
 - **Module name** `zpack.py` (the task name) rather than `ngbz.py`. The magic stays `NGBZ`.
+- **No standalone command line.** `zpack.py` is a library. Packing is reached only through `ngb build` or
+  `ngb package --game-files compress`, whose input and output folders are already validated (outside the
+  repository). In the virtualenv fallback, the child process imports the module and receives no arguments.
 - **No cross-file deduplication.** The ADR measured about 0.02 GB of duplicate files. Deduplicating them would need
   links, which FAT32 lacks, or an index file. It is left for later.
 - **Encoder dependency.** The encoders are tried in this order: `compression.zstd` (Python 3.14+), then `zstandard`,
@@ -296,7 +299,8 @@ suite prints SKIPPED, so CI images without libzstd-dev stay green.
   | Random 4 KiB reads (cache mostly misses) | 32 | 8 | ~2.5 |
 
   Sequential rates agree with the earlier estimate. Random small reads pay the full 128 KiB decode each time (32x
-  amplification). If the game turns out to read that way, the 64 KiB block option or a larger cache is the lever.
+  amplification). Random 4 KiB reads therefore decode a full 128 KiB block each, about 2.5 MB/s on the proxy, so a
+  smaller block size or a larger decoded-block cache is a follow-up that waits for the console measurement (F3).
   **This is a proxy. Hardware numbers come from F3.**
 - **Link check.** `zpack_vfs.cpp` was compiled with the Makefile's `ARCH` flags in the pinned image, and a test
   program was linked against `-lzstd -lnx` (`ZSTD_decompressDCtx` resolved from the portlib).
