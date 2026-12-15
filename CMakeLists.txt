@@ -66,6 +66,14 @@ foreach(t exports mm pool ob file_io time_sync rtl hal_misc dispatch binding)
 endforeach()
 add_test(NAME kshim_coverage COMMAND python3 ${CMAKE_SOURCE_DIR}/tests/kshim/check_coverage.py)
 
+# --- perf primitives (src/perf, ADR 0021 gate G0): the fast guest-RAM accessor must match kshim::GuestMemory. The
+#     benchmarks themselves are built by bench/runtime/Makefile (make -C bench/runtime g0). ---
+add_executable(perf_guest_mem_fast_test tests/perf/test_guest_mem_fast.cpp)
+target_compile_definitions(perf_guest_mem_fast_test PRIVATE NGB_TEST_NAME="perf_guest_mem_fast")
+target_include_directories(perf_guest_mem_fast_test PRIVATE src/perf)
+target_link_libraries(perf_guest_mem_fast_test PRIVATE ngb_kshim)
+add_test(NAME perf_guest_mem_fast COMMAND perf_guest_mem_fast_test)
+
 # --- Xbox MMIO devices on the ADR 0018 bus: NV2A, APU and AC97 (docs/architecture/RENDERER.md section 18).
 #     `make -C src/devices test` runs the same tests under ASan/UBSan; devices_real takes real faults on arm64. ---
 add_library(ngb_devices STATIC src/devices/nv2a.cpp src/devices/stub_device.cpp src/devices/xbox_devices.cpp)
