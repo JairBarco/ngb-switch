@@ -12,7 +12,7 @@ namespace ngb::present {
 struct HelloInfo {
     std::string version;         // ngb_version_string()
     std::string backend;         // Backend::name()
-    std::string gpu_status;      // one line, e.g. "Vulkan: skipped (NXVK not in the pinned toolchain, ADR 0024)"
+    std::string gpu_status;      // one line, e.g. "Vulkan: NXVK <device name> (ADR 0024)"
     OutputMode mode = OutputMode::Handheld;
     std::uint64_t frame = 0;
     std::uint64_t buttons = 0;   // platform::SwBtn bits read this frame
@@ -32,7 +32,9 @@ void build_hello(DrawList& dl, Extent e, const HelloInfo& info);
 namespace milestone {
 constexpr const char* kStart = "START";
 constexpr const char* kVkDeviceOk = "VK_DEVICE_OK";
-constexpr const char* kVkDeviceSkipped = "VK_DEVICE_SKIPPED";
+constexpr const char* kVkDeviceSkipped = "VK_DEVICE_SKIPPED";   // built without NXVK
+constexpr const char* kVkDeviceFail = "VK_DEVICE_FAIL";         // NXVK build, device or swapchain refused: fb fallback
+constexpr const char* kVkCaps = "VK_CAPS";                      // capability probe summary (summarize_vk_caps)
 constexpr const char* kDisplayOk = "DISPLAY_OK";
 constexpr const char* kClearOk = "CLEAR_OK";
 constexpr const char* kButtonRead = "BUTTON_READ";

@@ -31,6 +31,7 @@ TEST(vulkan13_device_with_everything) {
           "VK_CAP push_descriptor=ok (VK_KHR_push_descriptor)\n"
           "VK_CAP anisotropy=ok (max 16x)\n"
           "VK_CAPS all_ok=1\n");
+    CHECK(summarize_vk_caps(r) == "dynamic_rendering=ok synchronization2=ok push_descriptor=ok anisotropy=ok all_ok=1");
 }
 
 TEST(vulkan12_device_needs_extensions) {

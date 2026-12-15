@@ -86,6 +86,17 @@ bool Presenter::present(const DrawList& dl, Color clear) {
     return end_frame();
 }
 
+bool Presenter::clear(Color c) {
+    if (in_frame_ || state_ != PresenterState::Open) return false;
+    if (b_.clear_present(Color{c.r, c.g, c.b, 255})) {
+        ++stats_.frames;
+        ++stats_.gpu_clears;
+        return true;
+    }
+    begin_frame(c);
+    return end_frame();
+}
+
 void Presenter::close() {
     in_frame_ = false;
     mode_pending_ = false;
@@ -126,6 +137,15 @@ bool NullBackend::submit(const Image& frame) {
     events.push_back(buf);
     if (ok) last = frame;
     return ok;
+}
+
+bool NullBackend::clear_present(Color c) {
+    if (!gpu_clear) return false;
+    char buf[64];
+    std::snprintf(buf, sizeof buf, "clear %dx%d rgb=%02x%02x%02x%s", extent.w, extent.h, c.r, c.g, c.b,
+                  opened ? "" : " FAIL");
+    events.push_back(buf);
+    return opened;
 }
 
 void NullBackend::close() {

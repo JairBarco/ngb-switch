@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Presenter: owns the output surface, composes one frame (clear, then the caller's draw list or pixels) and hands it to a
 // display backend. The backend seam keeps this file portable: the host uses NullBackend (tests, goldens), the Switch uses
-// the libnx framebuffer backend in src/switch/present (ADR 0024). A Vulkan backend on NXVK slots in behind the same
-// interface once NXVK is in the pinned toolchain. Design: docs/architecture/PRESENTER.md.
+// the libnx framebuffer backend in src/switch/present or, in builds with NXVK (make NGB_VULKAN=1), the Vulkan backend in
+// src/switch/present_vk (ADR 0024). Design: docs/architecture/PRESENTER.md.
 #pragma once
 #include <cstdint>
 #include <string>
@@ -38,6 +38,13 @@ public:
     virtual bool open(Extent e) = 0;            // create display + swapchain at e
     virtual bool resize(Extent e) = 0;          // recreate the swapchain at e (mode change)
     virtual bool submit(const Image& frame) = 0;
+    // Presents a frame that is only `c` (alpha opaque), cleared by the backend itself (vkCmdClearColorImage on Vulkan)
+    // without a CPU-composed image. Backends without a GPU clear return false without side effects, and
+    // Presenter::clear() composes and submit()s a cleared frame instead.
+    virtual bool clear_present(Color c) {
+        (void)c;
+        return false;
+    }
     virtual void close() = 0;                   // idempotent; releases the swapchain and display
 };
 
@@ -45,6 +52,7 @@ struct PresentStats {
     std::uint64_t frames = 0;           // frames the backend accepted
     std::uint64_t recreations = 0;      // swapchain recreations after a mode change
     std::uint64_t submit_failures = 0;
+    std::uint64_t gpu_clears = 0;       // frames of `frames` that the backend cleared itself (clear_present)
 };
 
 enum class PresenterState : std::uint8_t { Closed, Open, Failed };
@@ -67,6 +75,9 @@ public:
     bool end_frame();
     // Convenience: begin_frame(clear), replay the draw list with the software rasteriser, end_frame().
     bool present(const DrawList& dl, Color clear);
+    // A frame that is only the clear colour: the backend's GPU clear when it has one, else a composed cleared frame.
+    // Outside a frame only (returns false inside begin_frame/end_frame).
+    bool clear(Color c);
     void close();
 
     PresenterState state() const { return state_; }
@@ -98,15 +109,17 @@ public:
     bool open(Extent e) override;
     bool resize(Extent e) override;
     bool submit(const Image& frame) override;
+    bool clear_present(Color c) override;     // only when gpu_clear is set
     void close() override;
 
+    bool gpu_clear = false;             // pretend to be a GPU backend: clear_present() accepts and logs "clear ..."
     bool fail_open = false, fail_resize = false;
     long fail_submit_at = -1;           // 0-based submit index that fails, -1 never
     bool opened = false;
     Extent extent;
     long submits = 0;
     Image last;
-    std::vector<std::string> events;    // "open 1280x720", "submit 1280x720 crc=89abcdef", "resize ...", "close"
+    std::vector<std::string> events;    // "open 1280x720", "submit 1280x720 crc=89abcdef", "clear ...", "resize ...", "close"
 };
 
 }  // namespace ngb::present

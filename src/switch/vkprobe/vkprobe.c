@@ -50,6 +50,9 @@ static void cap(const char* name, bool ok, const char* detail) {
 
 // Runs the probe; returns true when all four capabilities are usable and a device with them opened.
 static bool probe(void) {
+    // NVK reports no usable device on non-conformant hardware (the Tegra X1 is one) unless this is set; NXVK's
+    // switch/README.md ("Calling") sets it in every app. Kept if the environment already has it.
+    setenv("NVK_I_WANT_A_BROKEN_VULKAN_DRIVER", "1", 0);
     LOAD(VK_NULL_HANDLE, CreateInstance);
     LOAD(VK_NULL_HANDLE, EnumerateInstanceVersion);
     if (!CreateInstance) {
