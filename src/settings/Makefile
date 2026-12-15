@@ -1,6 +1,6 @@
 # Host build and test for the settings library (macOS/Linux). No Switch toolchain needed.
 CXX ?= c++
-CXXFLAGS ?= -std=c++17 -O1 -g -Wall -Wextra -Wpedantic -Werror -fsanitize=address,undefined
+CXXFLAGS ?= -std=c++17 -O1 -g -Wall -Wextra -Wpedantic -Werror -fsanitize=address,undefined -fno-sanitize-recover=undefined
 BUILD ?= build
 
 $(BUILD)/settings_test: settings.cpp toml_lite.cpp tests/settings_test.cpp settings.hpp toml_lite.hpp

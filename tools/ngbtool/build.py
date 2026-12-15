@@ -336,7 +336,13 @@ class _BuildLock:
                 try:
                     with open(self.path) as fh:
                         pid = int(fh.read().strip() or "0")
+                    if pid <= 0:
+                        # Empty or garbled file (a crash between create and write). os.kill(0, 0) would signal
+                        # our own process group and "succeed", locking the folder forever.
+                        raise ValueError("no pid in the lock file")
                     os.kill(pid, 0)
+                except PermissionError:
+                    pass    # the process exists but belongs to another user: the lock is live
                 except (ValueError, OSError):
                     os.unlink(self.path)    # stale lock from a crashed run
                     continue

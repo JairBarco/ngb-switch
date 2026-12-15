@@ -21,10 +21,17 @@ Open source, public repo, GPL-3.0-or-later.
 - Not legal advice; flag legal doubts in `docs/OPEN_QUESTIONS.md`, do not decide them.
 
 ## Workflow
-- `main` is protected: work on a branch, open a PR, one concern per PR. Merge only on the founder's explicit go in chat.
+- `main` is protected: work on a branch, open a PR, one concern per PR. Only the owner can push to `main`; everyone else forks and opens a PR, as on any public repo (workflow runs from outside contributors need the owner's approval). Never push to `main` directly.
 - Docs first for design decisions: an ADR in `docs/adr/NNNN-title.md` before large code. Open questions go to
   `docs/OPEN_QUESTIONS.md` with a default and an empty Founder decision column; agents record, never decide.
 - Every claim about an external project cites a URL or a path; unverified claims are labelled unverified.
 - Tests: synthetic fixtures only (no game bytes). A change ships with a test or a stated reason it cannot have one.
 - Commits: normal English, imperative, small. No secrets, no tokens.
 - One build owner at a time for heavy builds; long outputs go to `vault/output/` (git-ignored), summaries to the PR.
+
+## Standing founder policy (2026-12-15, chat)
+The founder is away and has delegated decisions to the orchestrator:
+- **Always take the recommended option** whenever an agent or the orchestrator would ask a question; record the choice (docs/OPEN_QUESTIONS.md and docs/DECISIONS_LOG.md, with the date and "standing policy") instead of asking. Do not interrupt the founder for routine choices.
+- **Merging** PRs into `main` is authorised once every required check is green and the change follows these rules (squash only). Never use `--admin`, never weaken branch protection or the no-game-data guard.
+- **Still never delegated:** anything legal (record it as a working assumption, "not legal advice, lawyer review owed"), publishing a release or binaries that contain game-derived code (never), changing the licence, spending money, anything that needs the disc dump (the founder supplies it; keep it local), and anything that modifies the founder's accounts or hardware.
+- Goal: make the port work on a stock-clock Switch at a stable 30 fps minimum and up to 60 as soon as the founder supplies a legally owned disc dump.
