@@ -1,7 +1,10 @@
 # User build flow
 
-Status: design, December 2026. The steps marked **available** work today; the rest are planned (see
-[RECOMP_PIPELINE.md](RECOMP_PIPELINE.md) §2 for the stage table and [ADR 0005](../adr/0005-recompiler-reuse.md)).
+Status: December 2026. Every step below exists in `tools/ngb` except the four marked **stub**, which need real
+game analysis on the founder's own disc before they can be written and tested (see
+[RECOMP_PIPELINE.md](RECOMP_PIPELINE.md) §2 for the stage table, [ADR 0005](../adr/0005-recompiler-reuse.md) for the
+toolkit and [ADR 0010](../adr/0010-user-build-driver.md) for the driver). The player-facing walkthrough is
+[docs/USER_GUIDE.md](../USER_GUIDE.md).
 
 The project never distributes the game or anything built from it. Each player turns **their own** copy into a Switch
 homebrew build on their own computer. Nothing is uploaded, and the generated code and the finished `.nro` stay on
@@ -20,116 +23,202 @@ that machine. This page describes that journey from the player's side.
 ## The journey
 
 ```
- own disc image / folder
+ own disc image (.iso/.xiso, trimmed or full) / extracted folder / single-track .cue
           |
-   [1] ngb doctor ............ is my toolchain ready?            (available)
-   [2] ngb verify-input ...... is this the exact supported XBE?  (available)
-   [3] ngb extract ........... disc image -> game_files/         (planned)
-   [4] ngb fetch-recompiler .. pinned toolkit -> deps/           (planned)
-   [5] ngb recompile ......... parse, discover, lift -> gen/     (planned)
-   [6] ngb build --switch .... devkitA64 -> .elf -> .nro         (planned)
-   [7] ngb package ........... -> dist/ngb-switch/ (copy to SD)  (planned)
+   tools/ngb build --input <dump> --out ~/ngb-local/build        (one command, resumable)
+          |
+   [1]  doctor ............. toolchain, disk, memory (advisory)        available
+   [2]  verify ............. hash + header facts vs known-hashes.md   available
+   [3]  extract ............ pure-Python XDVDFS -> game_files/        available
+   [4]  fetch-recompiler ... pinned toolkit tarball -> cache          available
+   [5]  parse .............. XBE layout -> analysis/xbe_summary.json  available
+   [6]  lint-annotations ... this input's annotation set              available
+   [7]  discover ........... toolkit function discovery               stub (needs the disc)
+   [8]  lift ............... toolkit lifter -> gen/                   stub (needs the disc)
+   [9]  apply-annotations .. local hook split of gen/                 stub (needs the disc)
+   [10] switch-build ....... devkitA64 -> build/ngb-switch.nro        stub (needs the disc)
+   [11] package ............ -> dist/sd/switch/ngb-switch/            available
 ```
 
-Every planned command will check the previous step's output and stop with one clear message, not a stack of
-errors. `ngb all <path>` (planned) runs 1 to 7 and can be resumed.
+`ngb build` runs the stages in order and records each one in `<out>/state.json` with a fingerprint of its inputs
+(plus the previous stage's fingerprint). Re-running the same command skips what is up to date and resumes at the
+first stage that changed or failed. Today a full run stops at stage 7 with exit code 6 and a "not implemented yet:
+needs real game analysis on the founder's own disc" message; everything before it is done and kept.
+
+```sh
+tools/ngb build --input ~/ngb-local/disc/NGB.iso --out ~/ngb-local/build --dry-run   # print the plan, write nothing
+tools/ngb build --input ~/ngb-local/disc/NGB.iso --out ~/ngb-local/build             # run / resume
+tools/ngb build ... --from parse      # re-run from a stage;  --until extract  stop after one;  --only package
+tools/ngb build ... --force           # re-run everything
+```
+
+Every individual step is also its own command (below). Options shared with the driver: `--accept-unknown`,
+`--offline`, `--archive`, `--cache`, `--source`, `--game-files copy|link|skip`.
+
+### Where things go
+
+| What | Where | Notes |
+|---|---|---|
+| Work folder (`--out`) | default `$NGB_LOCAL/build` (`~/ngb-local/build`) | refused if inside this repo or any git work tree |
+| State, provenance | `<out>/state.json`, `<out>/SOURCE.txt` | input SHA-256, accepted-unknown flag, toolkit commit |
+| Logs | `<out>/logs/build-<time>.log` | one per run |
+| Extracted disc | `<out>/game_files/` | only for image inputs; a folder input is used in place |
+| Analysis | `<out>/analysis/` | addresses and sizes only |
+| Toolkit cache | `$NGB_CACHE` or `$NGB_LOCAL/cache/recompiler/<source>@<commit>/` | refused inside a repository |
+| SD-card folder | `<out>/dist/sd/` | copy its contents to the SD root |
 
 ### 1. Check the toolchain: available
 
 ```sh
-tools/ngb doctor                 # all stages
-tools/ngb doctor --stage switch  # only the devkitPro part
+tools/ngb doctor                       # all stages
+tools/ngb doctor --stage switch        # only the devkitPro part
+tools/ngb doctor --out ~/ngb-local     # measure free space where you will build
 ```
 
-It reports `ok`, `warn` or `FAIL` for each tool, with a one-line fix for each problem. It exits 1 if anything
-required is missing. It installs nothing.
+It reports `ok`, `warn` or `FAIL` for each tool, with a one-line fix: Python version (3.9 for these tools, 3.10+ for
+the toolkit), `capstone`, git, CMake, Ninja, a C compiler, devkitPro (`DEVKITPRO`, devkitA64, libnx, `elf2nro`,
+`nacptool`) or Docker as the alternative, free disk at the work folder (20 GB, *estimate*), RAM with a suggested
+`NGB_BUILD_JOBS` (about 2 GB per compile job, *estimate*), and whether the work folder is outside any repository.
+It exits 1 if anything required is missing. It installs nothing. Inside `ngb build` it is advisory.
 
 ### 2. Verify the input: available
 
 ```sh
 tools/ngb verify-input ~/ngb-local/disc/            # a folder containing default.xbe
-tools/ngb verify-input ~/ngb-local/disc/default.xbe
+tools/ngb verify-input ~/ngb-local/disc/NGB.iso     # reads default.xbe from inside the image
+tools/ngb verify-input ~/ngb-local/disc/default.xbe --accept-unknown
 ```
 
-It hashes the file (SHA-256) and also hashes the sections alone. It then compares both against
-[`docs/known-hashes.md`](../known-hashes.md), which ships hashes only and no game data. It prints the title ID,
-title name and regions read from the XBE certificate. Exit codes:
+It hashes `default.xbe` (whole file and sections only) and reads the header: title ID, title name, region flags,
+certificate version, disc number, certificate timestamp, retail or debug. It compares the hashes with
+[`docs/known-hashes.md`](../known-hashes.md) and, separately, the header facts with that table's optional
+`Region flags` and `XBE timestamp` columns, so it can say "the header says NTSC-U v1, but the bytes differ".
 
 | Code | Verdict | Meaning and what to do |
 |---|---|---|
 | 0 | MATCH | Exactly the release the annotations were written for. Continue. |
 | 4 | MATCH (sections only) | Same code and data, but a different header or certificate (a re-packed image). Generation is identical. Continue. |
-| 1 | UNKNOWN INPUT | Not a known release. If the title ID matches a row, it is another version or region, or a modified or corrupted dump: re-dump, or wait for that region's support. Otherwise it is the wrong file or game. |
-| 3 | UNVERIFIED | The hash list has no populated rows yet (true until the founder supplies them). Developers can continue with `--unverified-input` (planned). |
-| 2 | error | The file or the hash list cannot be read. |
+| 1 | UNKNOWN INPUT | Not in the list. Prints the "not in the list, continue at your own risk with `--accept-unknown`" explanation. |
+| 3 | UNVERIFIED | The hash list has no populated rows yet (true until the founder supplies them). Same `--accept-unknown` path. |
+| 2 | error | The file, image or hash list cannot be read. |
 
-If the input sits inside a git work tree, the tool warns. Keep game files under `~/ngb-local/` or any folder that is
-not a repository.
+With `--accept-unknown` (alias `--unverified-input`), codes 1 and 3 become 0 for an input that is an Xbox
+executable, and `ngb build` records the acceptance in `SOURCE.txt` and the package manifest. A file that is not an
+XBE is never accepted. If the input sits inside a git work tree, the tool warns.
 
-### 3. Extract: planned
+### 3. Extract: available
 
-`ngb extract <image> ` unpacks an XDVDFS image (plain or full dump) into `$NGB_LOCAL/<id>/game_files/` using the
-pinned toolkit's `tools.xiso`. Archives (`.7z`, `.zip`) must be unpacked by the user first. After extraction it
-runs step 2 again on the extracted `default.xbe`.
-
-### 4. Fetch the recompiler: planned
-
-It reads `deps/recompiler.lock` (repository URL, commit, subdirectory, expected tree hash) and clones exactly that
-into `$NGB_LOCAL/deps/`, outside the repository. It then makes a Python virtualenv there with `capstone`. A lock
-mismatch is an error, not a warning.
-
-### 5. Recompile: planned
-
-This runs the toolkit's parse, discover and lift stages. It uses our `annotations/<region>-<version>/` seeds and
-manual-function list, then applies our hook split (stage 8 in the pipeline doc). The output goes to
-`$NGB_LOCAL/<id>/gen/`, along with a `SOURCE.txt` that records the input hash and the toolkit commit. The output
-path cannot be inside a git work tree. Expect minutes, not seconds (about 11.5k functions, 2.2M lines, as ngbrecomp
-reports).
-
-### 6. Build for Switch: planned
-
-This step runs CMake with the devkitA64 toolchain against libnx. Our Switch platform layer and the toolkit runtime
-are compiled with `gen/`. The result is linked to `.elf`, then turned into `ngb-switch.nro` by `nacptool` and
-`elf2nro`. With Docker, it uses the devkitPro image pinned by digest. Compile parallelism is capped by available
-memory, which can be overridden with `NGB_BUILD_JOBS`.
-
-### 7. Package: planned
-
-This produces `$NGB_LOCAL/<id>/dist/ngb-switch/`, laid out to be copied to the root of the SD card:
-
-```
-switch/ngb-switch/
-  ngb-switch.nro
-  game/            the player's own extracted files (copied from game_files/, never downloaded)
-  settings.ini     created on first run (resolution, graphics, fps; see the settings docs)
-  data/            saves, created on first run
+```sh
+tools/ngb extract ~/ngb-local/disc/NGB.iso --list                   # print the file tree
+tools/ngb extract ~/ngb-local/disc/NGB.iso --out ~/ngb-local/build  # -> <out>/game_files/
 ```
 
-ngbrecomp-nx documents a similar layout (`/switch/ngb-runtime/` with `disc/` and `data/`; its README). Other
-Xbox-era ports say applet mode "does not provide enough memory" and launch in application (title) mode
-([mkda-nx](https://github.com/FOTLabs/mkda-nx), [nfsmw-nx](https://github.com/StevensND/nfsmw-nx)). The details
-belong to switch-platform-engineer. Updating means rebuilding: re-run `ngb all`, which reuses the extracted files
-and regenerates only when the input hash, annotations or toolkit commit changed, and copy `ngb-switch.nro` over the
-old one. `data/` stays.
+A pure-Python, read-only XDVDFS reader (`tools/ngbtool/xiso.py`); no `extract-xiso` or other tool is needed. It
+finds the game partition in a trimmed `.xiso` or a full disc image, walks the directory trees with loop, bounds and
+unsafe-name checks, and writes each file through a `.part` temp name. A folder input is copied by `extract`, but
+`ngb build` uses it in place. Archives (`.7z`, `.zip`, ...) must be unpacked first; a `.cue` is accepted only with
+one `MODE1/2048` track.
+
+### 4. Fetch the recompiler: available
+
+```sh
+tools/ngb fetch-recompiler --list       # sources in deps/recompiler.lock (* = default)
+tools/ngb fetch-recompiler              # download, verify, cache
+tools/ngb fetch-recompiler --verify     # re-check the cached tree against the lock
+tools/ngb fetch-recompiler --offline    # never touch the network (also NGB_OFFLINE=1)
+tools/ngb fetch-recompiler --archive ~/Downloads/<tarball>.tar.gz   # bring your own tarball, still verified
+```
+
+`deps/recompiler.lock` pins each source's repository, commit, tarball URL, tarball SHA-256, the subdirectory to keep
+and a SHA-256 of the kept tree. The default is ngbrecomp's `xboxrecomp/` subdirectory at `7f88422` (ADR 0005; the
+founder accepted this default as a working assumption, RECOMP-5); upstream `sp00nznet/xboxrecomp` at `e71693b` is the alternative
+(`--source xboxrecomp`). The tarball is streamed: hashed, and only the kept subdirectory unpacked into a staging
+folder that becomes the cache entry only if both hashes match. ngbrecomp's other folders (which hold lifted game
+code) are never written to disk. Exit codes: 0 ok, 1 fetch or verification failed, 3 offline and not cached,
+5 refused (cache inside a repository). The toolkit's own Python dependency (`capstone`) and its virtualenv are set up
+by the `discover` stage once it is wired.
+
+### 5. Parse: available
+
+Writes `<out>/analysis/xbe_summary.json` with our own parser: sections, entry point, kernel thunk address and
+ordinals, library versions. Addresses and sizes only.
+
+### 6. Annotations: available
+
+```sh
+tools/ngb lint-annotations                          # every set under annotations/ (none yet: passes)
+tools/ngb lint-annotations annotations/ntsc-u-v1    # one set
+```
+
+Validates the seven files of RECOMP_PIPELINE.md §3 with closed schemas: unknown keys rejected, addresses as `"0x…"`
+strings of at most 8 hex digits, bounded integers, short single-line text with no long hex or base64 runs, no
+duplicate addresses, and no function list dense enough to be a per-instruction listing. It needs no disc, network
+or toolchain, so CI can run it. In `ngb build` it lints the set named after the known-hashes row the input matched
+(for example `annotations/ntsc-u-v1/`); with no set yet it notes that and continues.
+
+### 7 to 10. Discover, lift, hook split, Switch build: stub
+
+These run the toolkit's discovery and lifter on the player's `default.xbe` with our seeds, split hooked functions
+out of `gen/`, and compile with devkitA64 (the Makefile and Docker image of [ADR 0006](../adr/0006-toolchain-build-ci.md))
+into `<out>/build/ngb-switch.nro`. Their command lines and outputs can only be wired and tested with real game
+analysis, so today they stop with exit code 6 and a clear message. Expect minutes, not seconds, for lifting (about
+11.5k functions, 2.2M lines, as ngbrecomp reports), and a long, memory-hungry compile (cap with `NGB_BUILD_JOBS`).
+
+### 11. Package: available
+
+```sh
+tools/ngb package --out ~/ngb-local/build                  # from the stage outputs
+tools/ngb package --out ~/ngb-local/build --game-files link   # hard links instead of copies (same disk)
+tools/ngb package --out ~/ngb-local/build --nro path/to/test.nro --game-files skip   # developers
+```
+
+It builds `<out>/dist/` atomically, laid out per [PLATFORM_LAYER.md](PLATFORM_LAYER.md) §4:
+
+```
+dist/
+  MANIFEST.json            sizes, .nro SHA-256, input SHA-256, toolkit commit, warnings
+  README.txt               where to copy it; do not share it
+  sd/                      copy the CONTENTS of this folder to the SD card root
+    switch/ngb-switch/
+      ngb-switch.nro
+      game/                the player's own disc files
+      saves/  cache/  logs/  (empty; the game fills them)
+```
+
+`ngb-switch.toml` (settings) is created by the game on first run. Names are checked against FAT32/exFAT rules
+(forbidden characters, length, trailing dot or space, case-insensitive collisions); files over 4 GiB are flagged
+because FAT32 cannot hold them. Launch from the homebrew menu started through a game title (application mode):
+other Xbox-era ports say applet mode "does not provide enough memory"
+([mkda-nx](https://github.com/FOTLabs/mkda-nx), [nfsmw-nx](https://github.com/StevensND/nfsmw-nx)). Updating means
+re-running `ngb build`, which regenerates only what changed, and copying `ngb-switch.nro` over the old one;
+`saves/` stays.
 
 ## Errors and how they surface
 
 | Situation | Detected at | Message (gist) | Exit |
 |---|---|---|---|
-| Path missing or not readable | 2 | "X does not exist" / OS error | 2 |
-| Folder without `default.xbe` at its top | 2 | "no default.xbe directly inside X (extract the disc image first)" | 2 |
-| Disc image given to `verify-input` | 2 | "not an Xbox executable … must be extracted first" | 1 |
+| Path missing or not readable | 2 | "X does not exist" / OS error | 2 (build: 1) |
+| Folder without `default.xbe` or a single image | 2 | "no default.xbe directly inside X, and no disc image there either" | 2 (build: 1) |
+| Archive (`.7z`, `.zip`, ...) | 2 | "unpack it with your archive tool first" | 2 (build: 1) |
+| Multi-track or raw `.cue` | 2 | "only MODE1/2048 single-track ... convert it to a plain .iso" | 2 (build: 1) |
+| Damaged or hostile image | 3 | "trailing magic missing", "directory loop", "unsafe file name", "runs past the end of the image" | 2 (build: 1) |
+| Not an Xbox executable | 2 | "not an Xbox executable"; never accepted | 1 (build: 5) |
 | Truncated or corrupted XBE | 2 | "XBE header could not be parsed: …" plus UNKNOWN INPUT | 1 |
-| Another region or version | 2 | "same title ID … another version or region" | 1 |
-| Hash list not populated | 2 | "no populated rows yet (TODO: founder to supply)" | 3 |
+| Another region or version | 2 | "same title ID … another version or region"; header facts name the row it looks like | 1 |
+| Not in the list / list empty | 2 | "not in docs/known-hashes.md … re-run with --accept-unknown" | 1 or 3 (build: 5) |
 | Input inside a git repository | 2 | warning: keep game files outside any repository | (verdict) |
-| Toolchain missing | 1 | per-tool FAIL with an install hint | 1 |
-| Low disk space | 1 | warn with free and needed GB | 0 (warn) |
-| Output directory inside a git work tree | 5 | refuse (planned) | non-zero |
-| Toolkit commit differs from the lock | 4 | refuse (planned) | non-zero |
-| Lifting fails | 5 | last lines of `recomp_log.txt` and its path (planned) | non-zero |
-| Compiler killed (out of memory) | 6 | suggests a lower `NGB_BUILD_JOBS` (planned) | non-zero |
-| Stale `gen/` for a different input | 5/6 | `SOURCE.txt` mismatch, regenerates (planned) | n/a |
+| Toolchain missing | 1 | per-tool FAIL with an install hint (advisory inside `build`) | 1 |
+| Low disk space or RAM | 1 | warn with free GB / suggested `NGB_BUILD_JOBS` | 0 (warn) |
+| Output, cache or package folder inside a git work tree | any | "refusing … inside the ngb-switch repository / a git work tree" | 5 |
+| Another `ngb build` on the same `--out` | start | "another `ngb build` (pid N) is using …"; a stale lock is cleared | 5 |
+| Offline and toolkit not cached | 4 | "offline mode: … not in the cache … run once online or pass --archive" | 3 (build: 1) |
+| Tarball or tree hash differs from the lock | 4 | "SHA-256 mismatch … the download was discarded" | 1 |
+| Unsafe archive member | 4 | "unsafe archive member" / "symlink … points outside the toolkit tree" | 1 |
+| Bad annotation set | 6 | `file: where: problem` per finding | 1 |
+| Stage not implemented yet | 7-10 | "not implemented yet: … needs real game analysis on the founder's own disc" | 6 |
+| No `.nro` to package | 11 | "the Switch build has not produced it yet" | 1 |
+| Game file names the SD card cannot hold | 11 | "contains ':'", "differ only by case" | 1 |
+| Stale outputs for a different input | any | fingerprints differ, so the stage and every later one re-run | n/a |
 
 ## Region support
 
@@ -144,7 +233,8 @@ have even before their region is supported.
 
 ## Privacy
 
-The tools read the player's files only from the path the player gives. They write only under `$NGB_LOCAL` (default
-`~/ngb-local`). They make no network requests, except `fetch-recompiler` cloning the pinned public toolkit and
-devkitPro's own package manager. Hashes are printed locally. The player can share a hash in an issue to help add a
-region, but nothing is ever sent automatically.
+The tools read the player's files only from the path the player gives. They write only to `--out`, `--cache` and
+their defaults under `$NGB_LOCAL` (default `~/ngb-local`), and refuse any of those inside a git work tree. They make
+no network requests, except `fetch-recompiler` downloading the pinned public toolkit tarball (never with
+`--offline`) and devkitPro's own package manager. Hashes are printed locally. The player can share a hash in an
+issue to help add a region, but nothing is ever sent automatically.

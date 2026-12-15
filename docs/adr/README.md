@@ -20,6 +20,7 @@ Start from [`0000-template.md`](0000-template.md).
 | 0006 | [Toolchain, build system and CI](0006-toolchain-build-ci.md) | Accepted (2026-12-15) |
 | 0007 | [Settings architecture](0007-settings-architecture.md) | Accepted (2026-12-15) |
 | 0008 | [Legal stance and contribution terms](0008-legal-stance.md) | Accepted (2026-12-15) |
+| 0010 | [User build driver](0010-user-build-driver.md) | Proposed |
 | 0012 | [Platform layer code split, diagnostics app](0012-platform-layer-code.md) | Proposed |
 | 0013 | [CI policy and the game-data guard](0013-ci-policy.md) | Proposed |
 

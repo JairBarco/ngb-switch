@@ -16,7 +16,7 @@ DKP_FILES = {
 }
 
 
-def machine(tools=(), env=None, files=(), py=(3, 12), modules=(), free=100.0):
+def machine(tools=(), env=None, files=(), py=(3, 12), modules=(), free=100.0, mem=(16.0, 10.0)):
     return doctor.Probe(
         which=lambda n: "/usr/bin/" + n if n in tools else None,
         env=dict(env or {}),
@@ -24,6 +24,7 @@ def machine(tools=(), env=None, files=(), py=(3, 12), modules=(), free=100.0):
         python_version=py,
         has_module=lambda m: m in modules,
         free_gb=lambda p: free,
+        memory_gb=lambda: mem,
     )
 
 
@@ -67,6 +68,40 @@ class Doctor(unittest.TestCase):
     def test_docker_mentioned_when_no_devkitpro(self):
         c = by_name(doctor.run_checks(machine(tools=("docker",)), stages=["switch"]))
         self.assertIn("Docker", c[("switch", "DEVKITPRO")].hint)
+
+    def test_docker_alone_is_a_warning_not_a_failure(self):
+        c = by_name(doctor.run_checks(machine(tools=("docker",)), stages=["switch"]))
+        self.assertEqual(c[("switch", "DEVKITPRO")].status, doctor.WARN)
+        self.assertEqual(c[("switch", "docker")].status, doctor.OK)
+        c = by_name(doctor.run_checks(machine(), stages=["switch"]))
+        self.assertEqual(c[("switch", "DEVKITPRO")].status, doctor.FAIL)
+        self.assertIn("Docker", c[("switch", "DEVKITPRO")].hint)
+
+    def test_memory(self):
+        c = by_name(doctor.run_checks(machine(mem=(4.0, 1.5)), stages=["recomp"]))
+        self.assertEqual(c[("recomp", "memory")].status, doctor.WARN)
+        self.assertIn("NGB_BUILD_JOBS=1", c[("recomp", "memory")].detail)
+        c = by_name(doctor.run_checks(machine(mem=(None, None)), stages=["recomp"]))
+        self.assertEqual(c[("recomp", "memory")].status, doctor.WARN)
+        c = by_name(doctor.run_checks(machine(mem=(32.0, None)), stages=["recomp"]))
+        self.assertEqual(c[("recomp", "memory")].status, doctor.OK)
+        self.assertEqual(doctor.suggested_jobs(9.0, cpus=8), 4)
+        self.assertEqual(doctor.suggested_jobs(0.5, cpus=8), 1)
+        self.assertEqual(doctor.suggested_jobs(100.0, cpus=6), 6)
+
+    def test_work_folder_inside_repo_fails(self):
+        from ngbtool import paths
+        c = by_name(doctor.run_checks(machine(), stages=["recomp"], work_dir=paths.REPO_ROOT))
+        self.assertEqual(c[("recomp", "work folder")].status, doctor.FAIL)
+        c = by_name(doctor.run_checks(machine(env={"NGB_LOCAL": "/nonexistent/ngb-local"}), stages=["recomp"]))
+        self.assertEqual(c[("recomp", "work folder")].status, doctor.OK)
+
+    def test_real_memory_probe_shape(self):
+        total, avail = doctor._memory_gb()
+        if total is not None:
+            self.assertGreater(total, 0.1)
+        if avail is not None:
+            self.assertGreaterEqual(avail, 0)
 
     def test_real_probe_runs(self):
         checks = doctor.run_checks(doctor.Probe(), stages=["verify"])

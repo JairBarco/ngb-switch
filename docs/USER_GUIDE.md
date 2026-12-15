@@ -1,0 +1,114 @@
+# ngb-switch user guide
+
+This guide takes you from your own *Ninja Gaiden Black* disc dump to a folder you copy to your Switch's SD card.
+Design details: [USER_BUILD_FLOW.md](architecture/USER_BUILD_FLOW.md) and [ADR 0010](adr/0010-user-build-driver.md).
+
+> **Status, December 2026.** The build stops partway with "not implemented yet: needs real game analysis on the
+> founder's own disc" (exit code 6). That is expected until the recompilation stages are wired. Everything before
+> that point already works: checking your dump, unpacking it, and fetching the recompiler. This guide will not
+> change when the rest arrives; you will just get further.
+
+## Legal reminder: your own copy only
+
+- Use only a copy of the game **you own**, dumped by you from your own disc. This project never provides the game,
+  its files, its code, or a ready-made build, and nobody involved will send you one. Do not ask for one, and do
+  not share yours.
+- The folder you build contains the game's files and code generated from them. **Keep it to yourself.** Do not
+  upload it, post it, or put it in a git repository. The tools refuse to write into one.
+- How you dump your disc and how your Switch runs homebrew are outside this project. We give no instructions for
+  either. This is not legal advice; see [LEGAL.md](LEGAL.md).
+
+## What you need
+
+| Item | Notes |
+|---|---|
+| Your dump of *Ninja Gaiden Black* | An `.iso`/`.xiso` (trimmed or full disc), or a folder with `default.xbe` at its top. A `.cue` works only for one `MODE1/2048` track. Unpack `.7z`/`.zip` archives first. |
+| A computer | macOS or Linux. Windows through WSL2 is expected to work (*unverified*). |
+| Python 3.10 or newer | The ngb tools themselves run on 3.9; the recompiler needs 3.10+. |
+| git | To get this repository. |
+| devkitPro (devkitA64, libnx, switch-tools) **or** Docker | For the Switch build. `doctor` tells you which is missing. |
+| Free space | About 20 GB where you build (*estimate*). |
+| Memory | 8 GB or more is comfortable (*estimate*); less works with `NGB_BUILD_JOBS=1`. |
+| A Switch that runs homebrew | Your responsibility; not covered here. |
+| Internet, once | To fetch the pinned recompiler (about 5 MB). After that you can build offline. |
+
+## Where to put your dump
+
+Anywhere **outside** this repository. The default work area is `~/ngb-local/`:
+
+```
+~/ngb-local/
+  disc/NGB.iso          your dump (or disc/ with default.xbe and the other files)
+  build/                created by ngb build: work files, logs, and the SD-card folder
+  cache/                created by fetch-recompiler: the pinned recompiler
+```
+
+Set `NGB_LOCAL=/some/big/disk/ngb-local` to move the whole area. Never place the dump or the build folder inside
+the `ngb-switch` folder or any other git repository.
+
+## The commands
+
+Run them from the `ngb-switch` folder.
+
+```sh
+# 1. Is my computer ready? (installs nothing)
+tools/ngb doctor
+
+# 2. Is this the release the port supports? (reads default.xbe straight from the .iso)
+tools/ngb verify-input ~/ngb-local/disc/NGB.iso
+
+# 3. See what will happen, without writing anything
+tools/ngb build --input ~/ngb-local/disc/NGB.iso --out ~/ngb-local/build --dry-run
+
+# 4. Build. Safe to stop with Ctrl-C and run again: it resumes where it stopped.
+tools/ngb build --input ~/ngb-local/disc/NGB.iso --out ~/ngb-local/build
+```
+
+When the build finishes, copy **the contents** of `~/ngb-local/build/dist/sd/` to the root of your SD card. You get:
+
+```
+sdmc:/switch/ngb-switch/ngb-switch.nro
+sdmc:/switch/ngb-switch/game/default.xbe   (and the rest of your disc files)
+sdmc:/switch/ngb-switch/saves/  cache/  logs/
+```
+
+Launch it from the homebrew menu opened **through a game title** (application mode), not from the Album: other
+Xbox-era ports report that applet mode does not leave enough memory. Settings (resolution, graphics, frame rate)
+are stored in `ngb-switch.toml` next to the `.nro`, created on first run.
+
+Handy extras:
+
+```sh
+tools/ngb extract ~/ngb-local/disc/NGB.iso --list    # list the files inside your image
+tools/ngb xbe-info ~/ngb-local/disc/NGB.iso          # title ID, regions, sections of default.xbe
+tools/ngb fetch-recompiler                           # fetch the recompiler on its own (e.g. before going offline)
+tools/ngb build ... --offline                        # never use the network
+tools/ngb build ... --game-files link                # hard-link your disc files into the SD folder (saves space)
+tools/ngb build ... --force                          # start over
+```
+
+**Updating:** pull the new `ngb-switch`, run the same `ngb build` command (only what changed is redone), and copy
+the new `ngb-switch.nro` over the old one. Your `saves/` folder on the SD card is not touched.
+
+## Troubleshooting
+
+| You see | What it means | What to do |
+|---|---|---|
+| `UNVERIFIED` / exit 3 from `verify-input` | The list of known dumps is still empty (it is filled from the founder's own disc). | Continue with `--accept-unknown` if you are sure it is your NG Black disc. |
+| `UNKNOWN INPUT` / exit 1, "not in docs/known-hashes.md" | Your `default.xbe` is not a release the port was written for: another region or version, or a modified or damaged dump. | Check the region it prints. Re-dump if it should match. To try anyway: `--accept-unknown` (at your own risk; it may fail to build or misbehave). |
+| "header looks like PAL …" | The header names a known release but the bytes differ. | Probably a modified or damaged dump of that release; re-dump. |
+| "not an Xbox executable" / "neither an Xbox executable nor an Xbox disc image" | Wrong file, or a compressed image. | Point `--input` at the `.iso` or the folder with `default.xbe`; unpack `.7z`/`.zip` first. |
+| "no XDVDFS volume descriptor … at any known offset" | The image is not a plain Xbox disc image. | Re-create it as a plain `.iso`, or extract it with your own tool and pass the folder. |
+| "only MODE1/2048 single-track" | Your `.cue` has several tracks or raw sectors. | Convert it to a plain `.iso`. |
+| "refusing --out … inside the ngb-switch repository" (exit 5) | The build folder would be inside a git repository. | Use `--out ~/ngb-local/build` or another folder outside any repository. |
+| "another `ngb build` (pid N) is using …" | Two builds share a folder. | Wait for the other one, or use another `--out`. |
+| "offline mode: … not in the cache" | You are offline and have not fetched the recompiler yet. | Run `tools/ngb fetch-recompiler` once online, or `--archive <tarball>` with the file from the URL it prints. |
+| "SHA-256 mismatch … the download was discarded" | The download was corrupted, or the host changed the file. | Run again. If it keeps failing, open an issue with the message; do not edit `deps/recompiler.lock`. |
+| `doctor` FAIL for `DEVKITPRO` | No devkitPro and no Docker. | Install one of them (`doctor` prints the link). |
+| `doctor` warns about memory | Little RAM for the compile. | Close programs; set `NGB_BUILD_JOBS=1` (or the number `doctor` suggests). |
+| "not implemented yet: … needs real game analysis on the founder's own disc" (exit 6) | You reached the part of the port that is not finished. | Nothing to fix on your side. Everything before it is saved; re-run after updating `ngb-switch`. |
+| "contains ':' … FAT32/exFAT reject" / "differ only by case" | A file name in your disc folder cannot live on the SD card. | Re-extract from the image with `ngb build` instead of using a hand-renamed folder. |
+| "larger than 4 GiB" warning | FAT32 cannot hold that file. | Format the SD card as exFAT. |
+
+Every build writes a log to `~/ngb-local/build/logs/`. When asking for help, share the error lines and the hashes
+`verify-input` prints, **never** the dump, the `game_files/` folder, `gen/`, or the `.nro`.
