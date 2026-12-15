@@ -267,7 +267,12 @@ def main(argv):
     allow = load_allow(ALLOW_FILE)
     deny = load_deny(DENY_FILE)
     if "--dir" in argv:
-        d = argv[argv.index("--dir") + 1]
+        i = argv.index("--dir") + 1
+        d = argv[i] if i < len(argv) else ""
+        if not os.path.isdir(d):
+            # A typo in a workflow must not turn into "ok" after scanning nothing.
+            print("error: --dir needs an existing directory, got %r" % d)
+            return 2
         cfg = Cfg(allow, deny, True)
         n = run(sorted(walk(d)), cfg, d)
         root = d
@@ -395,6 +400,8 @@ def self_test():
             expect("allow-file without reason rejected", True)
         open(al, "w").write("# only a comment\n\n")
         expect("denylist file comments ok", load_deny(al) == set())
+        expect("--dir on a missing folder is an error", _quiet_main(["--dir", os.path.join(t, "nope")]) == 2)
+        expect("--dir without a value is an error", _quiet_main(["--dir"]) == 2)
     print("self-test: %s" % ("FAILED %d" % len(fails) if fails else "ok"))
     return 1 if fails else 0
 
@@ -408,6 +415,16 @@ def _tgz(members):
             ti.size = len(d)
             tf.addfile(ti, io.BytesIO(d))
     return bio.getvalue()
+
+
+def _quiet_main(argv):
+    import contextlib
+    cwd = os.getcwd()
+    try:
+        with contextlib.redirect_stdout(open(os.devnull, "w")):
+            return main(argv)
+    finally:
+        os.chdir(cwd)
 
 
 def _quiet(rel, cfg, root):
