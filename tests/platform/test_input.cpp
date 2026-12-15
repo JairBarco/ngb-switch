@@ -1,0 +1,217 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#define NGB_TEST_NAME "platform_input"
+#include "check.hpp"
+
+#include <cmath>
+#include <cstdlib>
+
+#include "../../src/platform/input_map.hpp"
+#include "../../src/platform/settings_bridge.hpp"
+
+using namespace ngb::platform;
+
+static SwitchPadState pad(uint64_t b) { SwitchPadState s; s.buttons = b; return s; }
+
+TEST(face_buttons_xbox_position) {
+    InputConfig c;  // default: XboxPosition
+    XboxPad p = map_pad(pad(SW_B), c);
+    CHECK(p.analog[XA_A] == 255 && p.analog[XA_B] == 0);   // Switch B (bottom) = Xbox A (bottom)
+    p = map_pad(pad(SW_A), c);
+    CHECK(p.analog[XA_B] == 255 && p.analog[XA_A] == 0);
+    p = map_pad(pad(SW_Y), c);
+    CHECK(p.analog[XA_X] == 255 && p.analog[XA_Y] == 0);   // left
+    p = map_pad(pad(SW_X), c);
+    CHECK(p.analog[XA_Y] == 255 && p.analog[XA_X] == 0);   // top
+}
+
+TEST(face_buttons_nintendo_label) {
+    InputConfig c;
+    c.layout = FaceLayout::NintendoLabel;
+    CHECK(map_pad(pad(SW_A), c).analog[XA_A] == 255);
+    CHECK(map_pad(pad(SW_B), c).analog[XA_B] == 255);
+    CHECK(map_pad(pad(SW_X), c).analog[XA_X] == 255);
+    CHECK(map_pad(pad(SW_Y), c).analog[XA_Y] == 255);
+}
+
+TEST(shoulders_black_white_default_and_alternative) {
+    InputConfig c;
+    XboxPad p = map_pad(pad(SW_L | SW_R | SW_ZL | SW_ZR), c);
+    CHECK(p.analog[XA_BLACK] == 255 && p.analog[XA_WHITE] == 255 && p.analog[XA_LT] == 255 && p.analog[XA_RT] == 255);
+    p = map_pad(pad(SW_L), c);
+    CHECK(p.analog[XA_BLACK] == 255 && p.analog[XA_LT] == 0);
+    c.shoulders = ShoulderMode::BlackWhiteOnTriggers;
+    p = map_pad(pad(SW_L), c);
+    CHECK(p.analog[XA_LT] == 255 && p.analog[XA_BLACK] == 0);
+    p = map_pad(pad(SW_ZR), c);
+    CHECK(p.analog[XA_WHITE] == 255 && p.analog[XA_RT] == 0);
+}
+
+TEST(digital_buttons_and_dpad) {
+    InputConfig c;
+    XboxPad p = map_pad(pad(SW_PLUS | SW_MINUS | SW_STICK_L | SW_STICK_R | SW_UP | SW_RIGHT), c);
+    CHECK(p.buttons == (XB_START | XB_BACK | XB_LEFT_THUMB | XB_RIGHT_THUMB | XB_DPAD_UP | XB_DPAD_RIGHT));
+    p = map_pad(pad(SW_DOWN | SW_LEFT), c);
+    CHECK(p.buttons == (XB_DPAD_DOWN | XB_DPAD_LEFT));
+}
+
+TEST(no_pad_gives_neutral) {
+    SwitchPadState s = pad(0xFFFFFFFFull);
+    s.style = PadStyle::None;
+    s.lx = 30000;
+    CHECK(map_pad(s, InputConfig{}) == XboxPad{});
+}
+
+TEST(stick_deadzone_rescale_and_full_travel) {
+    StickCurve c;  // dz 0.15
+    StickOut o = map_stick(0, 0, c);
+    CHECK(o.x == 0 && o.y == 0);
+    o = map_stick(3000, 3000, c);  // magnitude ~0.129 < 0.15
+    CHECK(o.x == 0 && o.y == 0);
+    o = map_stick(32767, 0, c);
+    CHECK(o.x == 32767 && o.y == 0);
+    o = map_stick(-32767, 0, c);
+    CHECK(o.x == -32767);
+    // just above the deadzone the output is near zero (rescaled), not a jump to 0.15
+    o = map_stick(static_cast<int32_t>(0.16 * 32767), 0, c);
+    CHECK(o.x > 0 && o.x < 600);
+    // halfway between dz and 1 -> 0.5 output
+    const double mid = 0.15 + 0.85 * 0.5;
+    o = map_stick(static_cast<int32_t>(mid * 32767), 0, c);
+    CHECK(std::abs(o.x - 16383) <= 4);
+}
+
+TEST(stick_is_radial_and_clamped) {
+    StickCurve c;
+    c.deadzone = 0.0;
+    StickOut o = map_stick(32767, 32767, c);  // corner of the square: magnitude 1.414 clamps to 1
+    const double m = std::hypot(o.x, o.y) / 32767.0;
+    CHECK(std::abs(m - 1.0) < 0.001);
+    CHECK(std::abs(o.x - o.y) <= 1);
+    // direction preserved inside the deadzone-free range
+    o = map_stick(8000, 16000, c);
+    CHECK(std::abs(o.y - 2 * o.x) <= 2);
+    // far out-of-range input from a misbehaving driver is clamped
+    o = map_stick(1000000, -1000000, c);
+    CHECK(std::hypot(o.x, o.y) <= 32768.0);
+}
+
+TEST(stick_outer_gate_and_curve_clamping_of_parameters) {
+    StickCurve c;
+    c.deadzone = 0.1;
+    c.outer = 0.9;  // octagonal gate: 0.9 already counts as full
+    StickOut o = map_stick(static_cast<int32_t>(0.9 * 32767), 0, c);
+    CHECK(o.x >= 32760);
+    c.exponent = 2.0;  // softer near centre
+    o = map_stick(static_cast<int32_t>(0.5 * 32767), 0, c);
+    const double t = (0.5 - 0.1) / 0.8;
+    CHECK(std::abs(o.x / 32767.0 - t * t) < 0.002);
+    // absurd parameters are clamped, never NaN/UB
+    StickCurve bad;
+    bad.deadzone = 5.0; bad.outer = -3.0; bad.exponent = 0.0;
+    o = map_stick(32767, 32767, bad);
+    CHECK(o.x >= -32767 && o.x <= 32767);
+}
+
+TEST(stick_symmetry) {
+    StickCurve c;
+    for (int v = -32767; v <= 32767; v += 997) {
+        const StickOut a = map_stick(v, 0, c), b = map_stick(-v, 0, c);
+        CHECK(a.x == -b.x);
+    }
+}
+
+TEST(sticks_map_in_full_pad_and_y_up) {
+    SwitchPadState s;
+    s.lx = 0; s.ly = 32767; s.rx = -32767; s.ry = 0;
+    XboxPad p = map_pad(s, InputConfig{});
+    CHECK(p.ly == 32767 && p.lx == 0 && p.rx == -32767 && p.ry == 0);
+}
+
+TEST(per_stick_deadzones) {
+    InputConfig c;
+    c.left.deadzone = 0.5;
+    c.right.deadzone = 0.0;
+    SwitchPadState s;
+    s.lx = 10000; s.rx = 10000;  // 0.305
+    XboxPad p = map_pad(s, c);
+    CHECK(p.lx == 0 && p.rx > 9000);
+}
+
+TEST(single_joycon_left) {
+    SwitchPadState s;
+    s.style = PadStyle::JoyLeft;
+    s.buttons = SW_DOWN | SW_LEFT_SL | SW_L | SW_MINUS;
+    s.lx = 32767;
+    XboxPad p = map_pad(s, InputConfig{});
+    CHECK(p.analog[XA_A] == 255 && p.analog[XA_LT] == 255 && p.analog[XA_BLACK] == 255);
+    CHECK((p.buttons & XB_START) != 0);
+    CHECK(p.lx == 32767 && p.rx == 0);
+    CHECK(p.buttons & XB_START);
+}
+
+TEST(single_joycon_right) {
+    SwitchPadState s;
+    s.style = PadStyle::JoyRight;
+    s.buttons = SW_B | SW_RIGHT_SR | SW_PLUS;
+    s.rx = -32767;
+    XboxPad p = map_pad(s, InputConfig{});
+    CHECK(p.analog[XA_A] == 255);  // layout applies
+    CHECK(p.analog[XA_RT] == 255 && (p.buttons & XB_START));
+    CHECK(p.lx == -32767);  // lone right stick drives the Xbox left stick
+}
+
+TEST(trigger_ramp) {
+    TriggerRamp t(30);
+    CHECK(t.step(true, 0) == 0);
+    const uint8_t mid = t.step(true, 15);
+    CHECK(mid > 120 && mid < 135);
+    CHECK(t.step(true, 100) == 255);
+    CHECK(t.step(false, 15) < 135);
+    CHECK(t.step(false, 100) == 0);
+    TriggerRamp d(0);  // instant
+    CHECK(d.step(true, 1) == 255 && d.step(false, 1) == 0);
+}
+
+TEST(overlay_chord_is_consumed) {
+    const uint64_t chord = SW_L | SW_R | SW_RIGHT;
+    CHECK(overlay_chord_held(chord | SW_A));
+    CHECK(!overlay_chord_held(SW_L | SW_R));
+    CHECK(strip_overlay_chord(chord | SW_A) == SW_A);
+    CHECK(strip_overlay_chord(SW_L | SW_A) == (SW_L | SW_A));  // partial chord passes through
+}
+
+TEST(style_tracker_hotplug) {
+    StyleTracker t;
+    CHECK(!t.update(PadStyle::None));
+    CHECK(t.update(PadStyle::Full));
+    CHECK(!t.update(PadStyle::Full));
+    CHECK(t.update(PadStyle::JoyLeft));
+    CHECK(t.update(PadStyle::None));
+}
+
+TEST(rumble_mapping) {
+    RumbleValue v = map_rumble(65535, 0, 100);
+    CHECK(v.amp_low == 1.0f && v.amp_high == 0.0f);
+    v = map_rumble(65535, 32768, 50);
+    CHECK(std::fabs(v.amp_low - 0.5f) < 1e-4f && std::fabs(v.amp_high - 0.25f) < 1e-3f);
+    v = map_rumble(65535, 65535, 0);
+    CHECK(v.amp_low == 0.0f && v.amp_high == 0.0f);
+    v = map_rumble(65535, 65535, 1000);  // strength clamps to 100
+    CHECK(v.amp_low <= 1.0f && v.amp_high <= 1.0f);
+    v = map_rumble(1, 1, -5);
+    CHECK(v.amp_low == 0.0f);
+    CHECK(rumble_off().amp_low == 0.0f && rumble_off().freq_low > 0.0f);
+}
+
+TEST(settings_bridge) {
+    ngb::settings::Input in;
+    in.layout = ngb::settings::ControllerLayout::NintendoLabel;
+    in.deadzone_left = 0.3;
+    in.deadzone_right = 0.05;
+    in.rumble_strength = 40;
+    InputConfig c = input_config_from(in);
+    CHECK(c.layout == FaceLayout::NintendoLabel);
+    CHECK(c.left.deadzone == 0.3 && c.right.deadzone == 0.05 && c.rumble_strength == 40);
+    InputConfig d = input_config_from(ngb::settings::Input{});
+    CHECK(d.layout == FaceLayout::XboxPosition && d.shoulders == ShoulderMode::BlackWhiteOnShoulders);
+}
