@@ -290,7 +290,8 @@ Gains are "M1 + clang / N2 + gcc", within one binary unless marked as a flag set
 - No hardware counters on macOS; instruction counts were not measured. The gcc runner is a shared VM (3 rounds only).
 - Questions for the founder or later tasks (also in the PR description):
   1. Can a Horizon homebrew process reserve a 4 GB virtual window for guest RAM (ADR 0009 B2)? (U) Owner:
-     `switch-platform-engineer`.
+     `switch-platform-engineer`. **Emulator-verified, console unconfirmed** (Ryubing 1.4.0, 2026-12-15): yes, see
+     [EMULATOR_RUNS.md](EMULATOR_RUNS.md); the console answer depends on code-memory syscall hinting (PC-6).
   2. Will the founder run the ngb-bench NROs at stock clocks before the first game build (§7)? Default: yes.
   3. Should fast trigonometry ever be offered, behind differential tests, as a user "performance" option? Default: no.
 
