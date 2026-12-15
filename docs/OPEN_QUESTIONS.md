@@ -105,3 +105,9 @@ Consolidated 2026-12-15 from the source docs, which keep their own tables as the
 | REV-2 | Allow-list semantics (F17): may an entry waive a blocked extension or folder? | No; move those checks above the allow short-circuit. Accepted; code change still open (legal-steward) | Default accepted (founder standing policy, 2026-12-15) | [2026-12-wave2-review.md §6](reviews/2026-12-wave2-review.md) |
 | REV-3 | `T:` maps to `saves/TDATA/<title id>`? | Yes (done in #26) | Default accepted (founder standing policy, 2026-12-15) | [2026-12-wave2-review.md §6](reviews/2026-12-wave2-review.md) |
 | REV-4 | Verify the archive hash before unpacking? | Yes (done: `tools/ngbtool/fetch.py`) | Default accepted (founder standing policy, 2026-12-15) | [2026-12-wave2-review.md §6](reviews/2026-12-wave2-review.md) |
+
+## Pre-hardware testing (ADR 0019)
+
+| ID | Question | Default | Founder decision | Source |
+|---|---|---|---|---|
+| MAC-1 | How do we test-run the port on the founder's Mac before the Switch install? | (c) existing host suites plus a `scripts/mac-check.sh` wrapper now; (b) a native macOS host build (SDL2 window, Vulkan through MoltenVK, stages B0-B2 in about 1.5-2.5 weeks, B3 with the founder's own build kept local); (a) Ryubing as an optional local check with `--no-gui` on our NROs. Performance gate stays on hardware. Working assumption (emulator, relayed from the founder by the orchestrator, 2026-12-15): "Emulator used locally by the founder for testing only; nothing emulator-related, no firmware, keys or game data committed or vendored; no releases; lawyer review owed." Not legal advice. | | [ADR 0019](adr/0019-mac-pre-hardware-test-runs.md) |
