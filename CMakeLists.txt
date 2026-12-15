@@ -51,6 +51,14 @@ foreach(t exports mm pool ob file_io time_sync rtl hal_misc dispatch binding)
 endforeach()
 add_test(NAME kshim_coverage COMMAND python3 ${CMAKE_SOURCE_DIR}/tests/kshim/check_coverage.py)
 
+# --- perf primitives (src/perf, ADR 0021 gate G0): the fast guest-RAM accessor must match kshim::GuestMemory. The
+#     benchmarks themselves are built by bench/runtime/Makefile (make -C bench/runtime g0). ---
+add_executable(perf_guest_mem_fast_test tests/perf/test_guest_mem_fast.cpp)
+target_compile_definitions(perf_guest_mem_fast_test PRIVATE NGB_TEST_NAME="perf_guest_mem_fast")
+target_include_directories(perf_guest_mem_fast_test PRIVATE src/perf)
+target_link_libraries(perf_guest_mem_fast_test PRIVATE ngb_kshim)
+add_test(NAME perf_guest_mem_fast COMMAND perf_guest_mem_fast_test)
+
 # --- kernel shim on the real scheduler (docs/architecture/KSHIM_SCHED_GLUE.md, ADR 0017). `make -C src/glue test`
 #     runs the same tests under ASan/UBSan on both fiber backends, `make -C src/glue tsan` under TSan. ---
 add_library(ngb_sched STATIC
