@@ -1,6 +1,6 @@
 # ADR 0001: Base strategy: pinned upstream fetched at build time, our Switch layer in-tree
 
-- Status: **Proposed** (founder decision pending)
+- Status: **Accepted** 2026-12-15 (founder, chat; questions ADR1-Q1..Q5 accepted as working assumptions only: not legal advice, lawyer review still owed)
 - Date: 2026-12-15
 - Deciders: founder. Recorded by ngb-orchestrator's architecture task.
 - Consulted: legal-steward (to review), recomp-engineer, switch-platform-engineer, build-ci-engineer

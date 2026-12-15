@@ -1,6 +1,6 @@
 # ADR 0005: Reuse xboxrecomp as a pinned external dependency (not a fork, not our own recompiler)
 
-- Status: Proposed (awaiting the founder's decision)
+- Status: **Accepted** 2026-12-15 (founder, chat; RECOMP-1..8 are legal working assumptions, lawyer review still owed)
 - Date: 2026-12-15
 - Author: recomp-engineer
 - Related: [RECOMP_PIPELINE.md](../architecture/RECOMP_PIPELINE.md), [USER_BUILD_FLOW.md](../architecture/USER_BUILD_FLOW.md),
@@ -82,5 +82,5 @@ Choose **A: reuse as a pinned external dependency.**
 
 | Item | Decision |
 |---|---|
-| Option A as proposed | |
-| Default toolkit source (ngbrecomp subtree vs upstream xboxrecomp) | |
+| Option A as proposed | Default accepted (founder, 2026-12-15, chat) |
+| Default toolkit source (ngbrecomp subtree vs upstream xboxrecomp) | Default accepted by founder as working assumption (RECOMP-5); not legal advice; a lawyer review is still owed |
