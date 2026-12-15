@@ -51,6 +51,17 @@ timing that reads the clock often is distorted by this tick cost.
 
 ## 3. Blocked
 
+- **M1 emulator proof, second attempt (17:25 local, 2026-12-15, `origin/main` at `a55ecb4`).** Fresh NROs were built
+  locally with `scripts/switch-build-local.sh`: `ngb-switch` (hello NRO with the presenter, #45), `ngb-diag` and
+  `ngb-sched` on the pinned devkitA64 image, and `ngb-vkprobe` on the NXVK image
+  `ngb-switch-toolchain:nxvk-c3abea1e-bb0b2996b15b` (#49). All four builds succeeded and the outputs stay in
+  `~/ngb-local/build/`. Two emulator runs were tried: `ngb-switch` (60 s), then `ngb-diag --autoexit --no-fault-probe`
+  (45 s) after waking the display with `caffeinate -u`. Both stalled the same way as below: 0 % CPU after
+  `Hid SetupNpad`, no GPU initialisation, and no START, DISPLAY_OK or BOOT_OK line. At that time the system reported
+  `Display Asleep: Yes`, `UserIsActive 0` and `CGSSessionScreenIsLocked true`, even though the display-sleep assertions
+  held (caffeinate, Amphetamine). The attempt stopped after 2 tries (orchestrator rule). `ngb-vkprobe`, `ngb-sched` and
+  ngb-bench were therefore not run. **Needed:** a user who is logged in at the Mac with the screen unlocked and the
+  display on while the runs execute. The commands are below.
 - **ngb-bench (G0) and later runs.** From 13:49 local time on 2026-12-15, every emulator start stalls at 0 % CPU
   right after `Hid SetupNpad` and before the GPU and window come up. This included the `ngb-diag` build that had run
   fine minutes earlier, a fresh data directory and a woken display. The macOS session was locked. The cause is not
@@ -63,6 +74,8 @@ timing that reads the clock often is distorted by this tick cost.
   printf 'autostart=1\nreps=8\nwarmup=2\n' > ~/ngb-local/emu/data/sdcard/switch/ngb-bench/config.txt
   for fs in nxref recipe_v1 recipe_v1 nxref; do scripts/emu-run.sh -t 900 <dir>/ngb-bench-$fs.nro --ignore-missing-services; done
   scripts/emu-run.sh -t 120 --autoexit --no-fault-probe <dir>/ngb-diag.nro --ignore-missing-services
+  scripts/emu-run.sh -t 60 <dir>/ngb-switch.nro --ignore-missing-services     # hello NRO: START .. EXIT_OK
+  scripts/emu-run.sh -t 60 <dir>/ngb-vkprobe.nro --ignore-missing-services    # built on the NXVK image
   ```
 
   The emulator marks every bench row `clock_ok = 0` (pcv returns 0 Hz). The analysis therefore needs a copy with that
