@@ -38,6 +38,7 @@ struct BootReport {
     uint64_t files_opened = 0;       // successful opens through the file backend
     uint64_t nv2a_kicks = 0;         // pushbuffer pointer writes that reached the NV2A model
     uint64_t mmio_faults = 0;        // accesses served by the fault handler
+    uint64_t usb_accesses = 0;       // register accesses to the USB controller stubs
     uint64_t icall_misses = 0, untranslated = 0, debug_prints = 0;
     int bound_slots = 0;
     int64_t guest_ns = 0;

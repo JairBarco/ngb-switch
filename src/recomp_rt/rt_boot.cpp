@@ -41,6 +41,9 @@ struct Runtime {
     std::unique_ptr<kshim::Kernel> kernel;
     mem::MmioBus bus;
     dev::XboxDevices devices;
+    // USB host controllers (OHCI): 0xFED00000 and 0xFED08000, 4 KiB each (xboxdevwiki "Memory", unverified). Not
+    // modelled: register storage only, so XAPI's USB start-up is served and logged instead of faulting.
+    dev::StubDevice usb0{dev::IrqSource::Count, 0x1000}, usb1{dev::IrqSource::Count, 0x1000};
     std::unique_ptr<mem::ExceptionSlotPool> pool;
     mem::FaultLog fault_log;
     std::unique_ptr<glue::VblankSource> vblank;
@@ -169,6 +172,10 @@ int run(const BootOptions& opt, BootReport& rep) {
     // 2. Devices and the MMIO fault path.
     if (!rt->devices.attach(rt->bus)) rt->log("[boot] device bus attach failed");
     rt->devices.register_with(k.mm);
+    if (!rt->bus.add("USB0", 0xFED00000u, 0x1000, rt->usb0.ops()) || !rt->bus.add("USB1", 0xFED08000u, 0x1000, rt->usb1.ops()))
+        rt->log("[boot] USB stub windows not added");
+    k.mm.register_device(0xFED00000u, 0x1000, "USB0");
+    k.mm.register_device(0xFED08000u, 0x1000, "USB1");
     rt->devices.set_irq_sink(&rt->adapter->irq_sink());  // device lines -> guest ISRs (KeConnectInterrupt)
     rt->vblank.reset(new glue::VblankSource(*rt->sched, rt->devices.nv2a));
     if (opt.fault_handler && rep.guest_space && mem::posix::supported()) {
@@ -236,6 +243,7 @@ int run(const BootOptions& opt, BootReport& rep) {
     rep.files_opened = rt->vfs.opens();
     rep.nv2a_kicks = rt->devices.nv2a.stats().kicks;
     rep.mmio_faults = rt->fault_log.total();
+    rep.usb_accesses = rt->usb0.reads() + rt->usb0.writes() + rt->usb1.reads() + rt->usb1.writes();
     ngb_rt_stats st;
     ngb_rt_get_stats(&st);
     rep.icall_misses = st.icall_fail + st.icall_not_code;
@@ -250,12 +258,12 @@ std::string format_report(const BootReport& r) {
     std::snprintf(b, sizeof b,
                   "stage=%s end=%s first_unimplemented=%s guest_space=%d bound_slots=%d kernel_calls=%llu "
                   "distinct_exports=%u threads=%llu/%llu exited files_opened=%llu nv2a_kicks=%llu mmio_faults=%llu "
-                  "icall_misses=%llu untranslated=%llu debug_prints=%llu guest_ms=%lld",
+                  "usb_accesses=%llu icall_misses=%llu untranslated=%llu debug_prints=%llu guest_ms=%lld",
                   r.stage.c_str(), r.end.c_str(), r.first_unimplemented.empty() ? "-" : r.first_unimplemented.c_str(),
                   r.guest_space ? 1 : 0, r.bound_slots, (unsigned long long)r.kernel_calls, r.distinct_exports,
                   (unsigned long long)r.threads_created, (unsigned long long)r.threads_exited,
                   (unsigned long long)r.files_opened, (unsigned long long)r.nv2a_kicks,
-                  (unsigned long long)r.mmio_faults, (unsigned long long)r.icall_misses,
+                  (unsigned long long)r.mmio_faults, (unsigned long long)r.usb_accesses, (unsigned long long)r.icall_misses,
                   (unsigned long long)r.untranslated, (unsigned long long)r.debug_prints,
                   (long long)(r.guest_ns / 1000000));
     std::string s = b;

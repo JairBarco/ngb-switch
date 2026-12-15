@@ -181,7 +181,7 @@ MappedPath map_xbox_path(const PathRoots& roots, std::string_view p) {
         case Drive::D: prefix = "game"; writable = false; break;
         case Drive::E:
             // Only the partition root and the standard top-level folders are mapped; saves are kept as
-            // saves/UDATA/... and saves/TDATA/... The root itself is saves/: XAPI opens \Device\Harddisk0\Partition1\
+            // saves/UDATA/... and saves/TDATA/... The root itself is saves/: XAPI opens the root of Partition1
             // at start-up (seen on the host boot harness, ADR 0023) and a title treats a failure as a bad drive.
             if (!comps.empty() && !(fold_equal(comps[0], "UDATA") || fold_equal(comps[0], "TDATA"))) return fail(PathError::NotMapped);
             prefix = "saves";
