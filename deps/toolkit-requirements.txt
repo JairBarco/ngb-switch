@@ -1,6 +1,7 @@
 # Hash-locked requirements for the recompiler toolkit virtualenv that `ngb build` (stage discover) makes.
 # Installed with: pip install --isolated --require-hashes --only-binary=:all: -r this-file
-# capstone is BSD-3-Clause (https://github.com/capstone-engine/capstone). Hashes from
+# capstone is BSD-3-Clause (https://github.com/capstone-engine/capstone; LLVM-derived parts under LICENSE_LLVM.TXT);
+# licence record: docs/ATTRIBUTION.md row "capstone". Installed at user-build time, never vendored. Hashes from
 # https://pypi.org/pypi/capstone/5.0.9/json: every 5.0.9 wheel (macOS arm64/x86_64/universal2, Linux glibc and musl
 # x86_64/aarch64/i686, Windows amd64). No source build, so the sdist is not listed. Bump in a reviewed PR, all hashes together.
 capstone==5.0.9 \
