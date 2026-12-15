@@ -2,6 +2,9 @@
 #   make                       -> ngb-switch.nro (hello-world), ngb-diag.nro (console diagnostics, src/switch/diag)
 #                                 and ngb-sched.nro (scheduler replay check and bench)
 #   make APP=ngb-switch        -> only the hello-world NRO
+#   make APP=ngb-switch NGB_GEN_DIR=<gen> [NGB_TOOLKIT_DIR=<toolkit>] [NGB_GEN_TYPES_H=<hdr>] -j<n>
+#                              -> the game NRO: lifted C + our runtime (what `ngb build` stage switch-build runs;
+#                                 CI uses NGB_GEN_DIR=tests/fixtures/synthetic_lift NGB_GEN_TYPES_H=fixture_types.h)
 #   make APP=ngb-diag          -> only the diagnostics NRO
 #   make APP=ngb-sched         -> only the scheduler self-test/bench NRO (src/switch/sched + src/sched, ADR 0014)
 #   make clean                 -> cleans both
@@ -38,10 +41,29 @@ include $(DEVKITPRO)/libnx/switch_rules
 
 ifeq ($(APP),ngb-switch)
 TARGET      := ngb-switch
+APP_TITLE   := ngb-switch
+ifeq ($(strip $(NGB_GEN_DIR)),)
+# No lift given: the hello-world NRO (CI's default build).
 BUILD       := build-switch
 SOURCES     := src/switch src/core
 INCLUDES    := src/core/include
-APP_TITLE   := ngb-switch
+else
+# Game build (RECOMP_PIPELINE.md stage 10, ADR 0022): the lifted C in NGB_GEN_DIR (written by `ngb build` on the
+# player's machine, never in the repo), the toolkit's headers in NGB_TOOLKIT_DIR, and our runtime: the lifted-code
+# runtime (src/recomp_rt), kernel shim, scheduler, glue, MMIO devices and fault path, platform layer, renderer core
+# and overlay. CI runs the same rules on tests/fixtures/synthetic_lift (NGB_GEN_TYPES_H=fixture_types.h).
+BUILD       := build-game
+RT_DIRS     := src/recomp_rt src/kshim src/sched src/glue src/devices src/platform src/platform/mem \
+               src/switch/backend src/gfx src/overlay
+SOURCES     := src/switch/boot src/core $(RT_DIRS)
+INCLUDES    := src/core/include $(RT_DIRS)
+# Resolved once in the top-level make (relative to the repo or staged tree) and inherited by the recursive make.
+NGB_GEN_ABS ?= $(abspath $(NGB_GEN_DIR))
+NGB_TOOLKIT_ABS ?= $(if $(strip $(NGB_TOOLKIT_DIR)),$(abspath $(NGB_TOOLKIT_DIR)))
+export NGB_GEN_ABS NGB_TOOLKIT_ABS
+NGB_GEN_TYPES_H ?=
+export NGB_GEN_TYPES_H
+endif
 else ifeq ($(APP),ngb-diag)
 TARGET      := ngb-diag
 BUILD       := build-diag
@@ -70,17 +92,33 @@ LDFLAGS   = -specs=$(DEVKITPRO)/libnx/switch.specs -g $(ARCH) -Wl,-Map,$(notdir 
 LIBS     := -lnx
 LIBDIRS  := $(PORTLIBS) $(LIBNX)
 
+# Lifted C (game build only). Flags follow ngbrecomp's own build of the same generated code (its CMakeLists.txt,
+# target ngb_gen, commit 7f884229: -O2 -fno-strict-aliasing -fwrapv; the guest memory model aliases freely). No -g:
+# debug info for ~2.2M generated lines costs memory and time and is not useful without the guest addresses.
+ifneq ($(strip $(NGB_GEN_ABS)),)
+GEN_INCLUDE := -I$(NGB_GEN_ABS) $(if $(NGB_TOOLKIT_ABS),-I$(NGB_TOOLKIT_ABS)/include)
+GEN_CFLAGS  := -O2 -fno-strict-aliasing -fwrapv -w -ffunction-sections $(ARCH) -D__SWITCH__ $(GEN_INCLUDE)
+CFLAGS      += $(GEN_INCLUDE) -fno-strict-aliasing -fwrapv \
+               $(if $(strip $(NGB_GEN_TYPES_H)),-DNGB_GEN_TYPES_H='"$(NGB_GEN_TYPES_H)"')
+endif
+
 ifneq ($(BUILD),$(notdir $(CURDIR)))
 
 export OUTPUT := $(CURDIR)/$(TARGET)
 export TOPDIR := $(CURDIR)
-export VPATH  := $(foreach dir,$(SOURCES),$(CURDIR)/$(dir))
+export VPATH  := $(foreach dir,$(SOURCES),$(CURDIR)/$(dir)) $(NGB_GEN_ABS)
 export DEPSDIR := $(CURDIR)/$(BUILD)
 
 CFILES   := $(foreach dir,$(SOURCES),$(notdir $(wildcard $(dir)/*.c)))
 CPPFILES := $(foreach dir,$(SOURCES),$(notdir $(wildcard $(dir)/*.cpp)))
+export GEN_OFILES := $(if $(NGB_GEN_ABS),$(patsubst %.c,%.o,$(notdir $(wildcard $(NGB_GEN_ABS)/*.c))))
+ifneq ($(strip $(NGB_GEN_ABS)),)
+ifeq ($(strip $(GEN_OFILES)),)
+$(error NGB_GEN_DIR=$(NGB_GEN_DIR) has no .c files)
+endif
+endif
 export LD := $(CXX)
-export OFILES := $(CPPFILES:.cpp=.o) $(CFILES:.c=.o)
+export OFILES := $(CPPFILES:.cpp=.o) $(CFILES:.c=.o) $(GEN_OFILES)
 export INCLUDE := $(foreach dir,$(INCLUDES),-I$(CURDIR)/$(dir)) \
                   $(foreach dir,$(LIBDIRS),-I$(dir)/include) -I$(CURDIR)/$(BUILD)
 export LIBPATHS := $(foreach dir,$(LIBDIRS),-L$(dir)/lib)
@@ -103,6 +141,12 @@ DEPENDS := $(OFILES:.o=.d)
 all: $(OUTPUT).nro
 $(OUTPUT).nro: $(OUTPUT).elf $(OUTPUT).nacp
 $(OUTPUT).elf: $(OFILES)
+ifneq ($(strip $(GEN_OFILES)),)
+$(GEN_OFILES): CFLAGS := $(GEN_CFLAGS)
+# src/gfx/render_scale.cpp throws on an unknown preset id (a programming error); with -fexceptions that is a
+# terminate() instead of a compile error. Everything else keeps -fno-exceptions.
+render_scale.o: CXXFLAGS += -fexceptions
+endif
 -include $(DEPENDS)
 
 endif
