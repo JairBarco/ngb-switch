@@ -1,0 +1,6 @@
+# Python build tools for NXVK's Mesa build (docker/Dockerfile), pinned with hashes. Wheels only, for the base image's
+# Python 3.11 on linux/amd64. Hashes from https://pypi.org/pypi/<name>/<version>/json (checked 2026-12-15).
+meson==1.12.1 --hash=sha256:930bc7542cbd9f57009e182fd014eba48cf1a0180a7b9006d2d32d8f168d8b02
+mako==1.4.3 --hash=sha256:723296007c870bfd6b3f0c3230dba7198096e5269297ebf5e4eff9e7ffa39d4f
+markupsafe==3.0.4 --hash=sha256:6da83a088f8ef93b2d483a8232a4dbf4d69d3d8496b568a03c56becac43e1808
+pyyaml==6.0.5 --hash=sha256:de71486f7196b2a0300b1df9688baefd98f4795ef18d9b67d0b284a62bec6fae

@@ -33,14 +33,23 @@ ENV DEBIAN_FRONTEND=noninteractive DEVKITPRO=/opt/devkitpro CARGO_BUILD_JOBS=${B
 RUN apt-get update && apt-get install -y --no-install-recommends \
         python3-pip bison flex curl ca-certificates pkg-config git \
     && rm -rf /var/lib/apt/lists/*
-RUN python3 -m pip install --break-system-packages --no-cache-dir 'meson>=1.4' mako pyyaml
+COPY requirements-nxvk.txt /tmp/requirements-nxvk.txt
+RUN python3 -m pip install --break-system-packages --no-cache-dir --only-binary :all: --require-hashes \
+        -r /tmp/requirements-nxvk.txt
 
 # Rust nightly pinned by date, as NXVK's recipe does (NAK, the NVK shader compiler, is Rust; std is rebuilt for Horizon).
 ENV RUSTUP_HOME=/opt/rust/rustup CARGO_HOME=/opt/rust/cargo PATH=/opt/rust/cargo/bin:${PATH}
 ENV RUST_NIGHTLY=nightly-2026-07-02
-RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | \
-        sh -s -- -y --default-toolchain "${RUST_NIGHTLY}" --profile minimal --component rust-src,rustfmt \
-    && rustc --version && cargo --version
+# rustup-init pinned by version and SHA-256 (https://static.rust-lang.org/rustup/archive/<v>/<target>/rustup-init.sha256).
+ARG RUSTUP_VERSION=1.29.3
+ARG RUSTUP_SHA256=b1c8cb14e30889e7e2999e6b69e62d9e9b9ffc0f4df8180564d306d9680e6c55
+RUN curl --proto '=https' --tlsv1.2 -sSfo /tmp/rustup-init \
+        "https://static.rust-lang.org/rustup/archive/${RUSTUP_VERSION}/x86_64-unknown-linux-gnu/rustup-init" \
+    && echo "${RUSTUP_SHA256}  /tmp/rustup-init" | sha256sum -c - \
+    && chmod 755 /tmp/rustup-init \
+    && /tmp/rustup-init -y --no-modify-path --default-toolchain "${RUST_NIGHTLY}" --profile minimal \
+        --component rust-src --component rustfmt \
+    && rm /tmp/rustup-init && rustc --version && cargo --version
 RUN cargo install --locked bindgen-cli cbindgen && bindgen --version && cbindgen --version
 
 # Host OpenCL C / SPIR-V stack for mesa_clc (native tools only; nothing from it reaches the Switch archives).
@@ -49,7 +58,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         llvm-spirv-15 libllvmspirvlib-15-dev libdrm-dev glslang-tools \
     && rm -rf /var/lib/apt/lists/*
 ENV LLVM_CONFIG=/usr/bin/llvm-config-15 LIBCLANG_PATH=/usr/lib/llvm-15/lib
-RUN echo "deb http://deb.debian.org/debian trixie main" > /etc/apt/sources.list.d/trixie.list \
+RUN echo "deb https://deb.debian.org/debian trixie main" > /etc/apt/sources.list.d/trixie.list \
     && printf 'Package: *\nPin: release n=trixie\nPin-Priority: 100\n' > /etc/apt/preferences.d/trixie-pin \
     && apt-get update && apt-get install -y --no-install-recommends -t trixie spirv-tools \
     && rm -rf /var/lib/apt/lists/*
@@ -105,6 +114,11 @@ RUN make CONTAINER= install PORTLIB="${STAGE}" \
 FROM ${BASE_IMAGE}
 COPY --from=builder /stage/opt/devkitpro/portlibs/switch/ /opt/devkitpro/portlibs/switch/
 ENV DEVKITPRO=/opt/devkitpro
+# Run as an unprivileged user by default. Callers that build in a bind mount owned by another uid, or GitHub
+# `container:` jobs, pass `--user` (for example `--user "$(id -u):$(id -g)"`); docker/README.md has the details.
+RUN useradd --create-home --uid 1000 --user-group ngb
+USER ngb
+WORKDIR /home/ngb
 LABEL org.opencontainers.image.title="ngb-switch toolchain (devkitA64 + NXVK)" \
       org.opencontainers.image.source="https://github.com/JairBarco/ngb-switch" \
       org.opencontainers.image.licenses="GPL-3.0-or-later AND GPL-2.0-or-later AND MIT" \
