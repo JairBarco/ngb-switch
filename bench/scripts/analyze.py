@@ -123,19 +123,23 @@ def within(rows, flagset):
                           checksum_ok=ok, exact_required=m["exact_required"] == "1",
                           is_base=(v == base), is_ctl=(m["lever"] == "control"))
         ctl = next((x for x in res.values() if x["is_ctl"]), None)
-        ctl_ok = ctl is None or (ctl["lo"] <= 1.0 <= ctl["hi"])
+        # Noise band: the A' control's largest deviation from 1 (its whole interval). A variant
+        # counts only if its interval lies entirely outside the band. When the control includes 1
+        # this is at least as strict as "interval excludes 1"; when it does not, it still works.
+        noise = max(abs(1.0 - ctl["lo"]), abs(ctl["hi"] - 1.0)) if ctl else 0.0
         for x in res.values():
+            x["noise_band"] = noise
             if x["is_base"]:
                 x["verdict"] = "baseline"
             elif x["is_ctl"]:
-                x["verdict"] = "noise floor ok" if ctl_ok else "NOISY: control interval excludes 1"
+                x["verdict"] = f"noise band +/-{100 * noise:.1f} %"
             elif not x["checksum_ok"] and x["exact_required"]:
                 x["verdict"] = "FAILED (checksum)"
             else:
                 tag = "" if x["checksum_ok"] else " (not bit-exact)"
-                if x["hi"] < 1.0 and ctl_ok:
+                if x["hi"] < 1.0 - noise:
                     x["verdict"] = "faster" + tag
-                elif x["lo"] > 1.0 and ctl_ok:
+                elif x["lo"] > 1.0 + noise:
                     x["verdict"] = "slower" + tag
                 else:
                     x["verdict"] = "no detectable change" + tag
@@ -184,6 +188,22 @@ def across(rows, ref):
             round_meds = [st.median(med[(fs, k, v, rd)]) for rd in rounds if (fs, k, v, rd) in med]
             out.append(dict(flagset=fs, kernel=k, variant=v, rounds=len(logs), ratio=ratio, lo=lo, hi=hi,
                             speedup=1.0 / ratio, same_checksum_as_ref=same, run_cv=cv(round_meds)))
+    # Noise band per kernel/variant from the duplicate reference build (<ref>_ctl), as within().
+    ctl = {(x["kernel"], x["variant"]): x for x in out if x["flagset"] == ref + "_ctl"}
+    for x in out:
+        c = ctl.get((x["kernel"], x["variant"]))
+        noise = max(abs(1.0 - c["lo"]), abs(c["hi"] - 1.0)) if c else 0.0
+        x["noise_band"] = noise
+        if x["flagset"] in (ref, ref + "_ctl"):
+            x["verdict"] = "reference" if x["flagset"] == ref else f"noise band +/-{100 * noise:.1f} %"
+        elif x["hi"] < 1.0 - noise:
+            x["verdict"] = "faster"
+        elif x["lo"] > 1.0 + noise:
+            x["verdict"] = "slower"
+        else:
+            x["verdict"] = "no detectable change"
+        if not x["same_checksum_as_ref"]:
+            x["verdict"] += " (results differ)"
     return out
 
 
@@ -210,8 +230,8 @@ def fmt_within(res, title):
 
 def fmt_across(res, ref, only_variants=None, title=None):
     lines = [f"#### {title or 'Flag sets vs ' + ref}", "",
-             f"| Flag set | Kernel | Variant | rounds | time ratio vs {ref} [95 % CI] | speed-up | run-to-run CV % | same checksum as {ref} |",
-             "|---|---|---|---|---|---|---|---|"]
+             f"| Flag set | Kernel | Variant | rounds | time ratio vs {ref} [95 % CI] | speed-up | run-to-run CV % | same checksum as {ref} | verdict |",
+             "|---|---|---|---|---|---|---|---|---|"]
     for x in res:
         if x["flagset"] == ref:
             continue
@@ -219,7 +239,7 @@ def fmt_across(res, ref, only_variants=None, title=None):
             continue
         lines.append(f"| {x['flagset']} | {x['kernel']} | {x['variant']} | {x['rounds']} | {x['ratio']:.3f} "
                      f"[{x['lo']:.3f}, {x['hi']:.3f}] | {x['speedup']:.2f}x | {x['run_cv']:.1f} | "
-                     f"{'yes' if x['same_checksum_as_ref'] else 'NO'} |")
+                     f"{'yes' if x['same_checksum_as_ref'] else 'NO'} | {x['verdict']} |")
     return "\n".join(lines) + "\n"
 
 
@@ -228,6 +248,7 @@ def main():
     ap.add_argument("--ref", default="ref_nx", help="reference flag set for cross-binary ratios")
     ap.add_argument("--within", default=None, help="flag set for the within-binary table (default: --ref)")
     ap.add_argument("--json", default=None)
+    ap.add_argument("--medians", default=None, help="write per (flagset, round, kernel, variant) medians to this .csv")
     ap.add_argument("files", nargs="+")
     a = ap.parse_args()
     rows = load(a.files)
@@ -252,6 +273,23 @@ def main():
             if x["flagset"] == (a.within or a.ref):
                 print(f"| {x['flagset']} | {x['probe']} | {x['n']} | {x['median_ns']:.1f} | {x['cv']:.1f} |")
         print()
+    if a.medians:
+        groups = collections.defaultdict(list)
+        info = {}
+        for r in rows:
+            key = (r["flagset"], r["_round"], r["kernel"], r["variant"])
+            groups[key].append(r["_ns"])
+            info[key] = r
+        with open(checked_path(a.medians, ".csv", must_exist=False), "w", newline="") as f:
+            w = csv.writer(f)
+            w.writerow(["platform", "cpu_model", "flagset", "round", "kernel", "variant", "lever", "reps",
+                        "median_ns_per_iter", "cv_pct", "checksum", "checksum_ok", "binary_sha256"])
+            for key in sorted(groups, key=lambda k: (k[0], k[1], kernel_order(k[2]), k[3])):
+                r = info[key]
+                xs = groups[key]
+                w.writerow([r["platform"], r["cpu_model"], key[0], key[1], key[2], key[3], r["lever"], len(xs),
+                            f"{st.median(xs):.2f}", f"{cv(xs):.2f}", r["checksum"], r["checksum_ok"],
+                            r["binary_sha256"]])
     if a.json:
         with open(checked_path(a.json, ".json", must_exist=False), "w") as f:
             json.dump(dict(platform=plat, within=w, across=acr, probes=pr), f, indent=1)

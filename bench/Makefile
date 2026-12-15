@@ -54,10 +54,12 @@ FS_lto_thin     := -O2 $(SAFE) $(LTO_THIN)
 FS_lto          := -O2 $(SAFE) -flto
 FS_nosi         := -O2 $(SAFE) -fno-semantic-interposition
 FS_o3_lto       := -O3 $(SAFE) -flto
+# frame pointers kept for the x29-chain sampling profiler (PERFORMANCE.md 2.1); always on for macOS arm64
+FS_fp           := -O2 $(SAFE) -fno-omit-frame-pointer
 # recipe_v1 = ADR 0009 default (keep in sync with docs/adr/0009-optimisation-recipe-v1.md)
 FS_recipe_v1    := -O2 $(SAFE) -flto -fno-semantic-interposition
 
-ALL_FLAGSETS := ref_nx ref_nx_ctl o3 o2_strict o2_nowrapv o2_fpfast a57 armv8 lto_thin lto nosi o3_lto recipe_v1
+ALL_FLAGSETS := ref_nx ref_nx_ctl o3 o2_strict o2_nowrapv o2_fpfast a57 armv8 lto_thin lto nosi o3_lto fp recipe_v1
 
 ifeq ($(origin FS_$(FLAGSET)),undefined)
   $(error unknown FLAGSET '$(FLAGSET)'; one of: $(ALL_FLAGSETS))
