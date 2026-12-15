@@ -37,6 +37,7 @@
 #define NGB_TSAN 1
 #endif
 #ifdef NGB_ASAN
+#include <sanitizer/asan_interface.h>
 #include <sanitizer/common_interface_defs.h>
 #endif
 #ifdef NGB_TSAN
@@ -274,8 +275,9 @@ public:
 #ifdef NGB_TSAN
         __tsan_switch_to_fiber(to->tsan, 0);
 #endif
-        void* dead = nullptr;
-        ngb_fiber_swap(&dead, to->sp);
+        // Save into the heap Fiber, never a local: start_switch_fiber(nullptr, ...) has just released this frame's
+        // ASan fake stack (detect_stack_use_after_return), so a stack slot here may already be unmapped.
+        ngb_fiber_swap(&from->sp, to->sp);
         std::fprintf(stderr, "ngb-sched: a finished fiber was resumed\n");
         std::abort();
     }
@@ -288,6 +290,11 @@ public:
 #if defined(__SWITCH__)
         std::free(f->mem);
 #else
+#ifdef NGB_ASAN
+        // Frames left on a dead fiber's stack keep their redzones; clear them so a later mapping at the same address
+        // does not inherit stale poison.
+        __asan_unpoison_memory_region(f->stack_lo, f->stack_size);
+#endif
         munmap(f->mem, f->mem_size);
 #endif
         delete f;

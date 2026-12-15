@@ -34,8 +34,9 @@ $(BUILD)/test_%: $(T)/test_%.cpp $(BUILD)/libngbsched.a $(T)/sched_test.hpp $(LI
 $(BUILD)/ngb-sched-trace: $(T)/trace_tool.cpp $(BUILD)/libngbsched.a $(LIB_HDR)
 	$(CXX) $(CXXFLAGS) -I. $< $(BUILD)/libngbsched.a -o $@ $(LDLIBS)
 
+# detect_stack_use_after_return exercises ASan's fake stacks across fiber switches (gcc's default on Linux).
 test: all
-	@set -e; for t in $(TESTS); do "$(BUILD)/$$t"; done
+	@set -e; for t in $(TESTS); do ASAN_OPTIONS="detect_stack_use_after_return=1:$$ASAN_OPTIONS" "$(BUILD)/$$t"; done
 	@$(MAKE) --no-print-directory replay-check
 
 # Replay check through the CLI: the same scenario on both backends (where available) must give identical traces.
