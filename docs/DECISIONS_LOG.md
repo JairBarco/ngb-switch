@@ -101,5 +101,6 @@ Milestone M0 (Scaffold) closed by the founder, 2026-12-15 (relayed in chat).
 | RECOMP-13 | M3 link: our own runtime for the lifted code (`src/recomp_rt`), toolkit used for lifting only, base stays ngbrecomp (no switch to ngbrecomp-nx); callable thunk slots = `0xFE000000 \| (0xE000 + 4*ordinal)`; stubs log once (standing policy) [A] | [ADR 0022](adr/0022-m3-link-runtime.md) | 2026-12-15 |
 | RECOMP-12 | Hook ABI `int hook(void)` with lifted fallback; `patches.json` only `call-hook-at-entry`; switch-build staged tree, native > wrapper > Docker, exit 7 = no toolchain, exit 6 until the Makefile compiles gen/; hash-locked capstone, `python -I` (standing policy) [A] | [OPEN_QUESTIONS](OPEN_QUESTIONS.md), [USER_BUILD_FLOW.md](architecture/USER_BUILD_FLOW.md) | 2026-12-15 |
 | RECOMP-11 | Toolkit virtualenv per commit under `<cache>/venv/`, `capstone==5.0.9` pinned, split 250 (standing policy) [A] | [OPEN_QUESTIONS](OPEN_QUESTIONS.md), [USER_BUILD_FLOW.md](architecture/USER_BUILD_FLOW.md) | 2026-12-15 |
+| PRES-1 | Presenter backend seam with the libnx framebuffer backend first; Vulkan on NXVK when the toolchain has it (standing policy) [A] | [ADR 0024](adr/0024-switch-presenter-backend.md) | 2026-12-15 |
 
 2026-12-15: the founder asked to start the ISO usage pass and the port work; both were delegated to subagents (standing policy, AGENTS.md).
