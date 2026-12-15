@@ -7,9 +7,10 @@ fingerprint is unchanged and re-runs from the first one that changed; a changed 
 because each fingerprint includes the previous stage's. Logs go to `<out>/logs/`. `--out` (and therefore every
 output, log and state file) must be outside this repository and outside any git work tree.
 
-discover and lift run the pinned toolkit (tools/ngbtool/toolkit.py). Stages that still need real game analysis
-(apply-annotations, switch-build) are explicit stubs: they stop with StageNotReady and exit code 6, after every
-stage before them has completed and been recorded.
+discover and lift run the pinned toolkit (tools/ngbtool/toolkit.py); apply-annotations splits hooked functions out
+of gen/ (tools/ngbtool/hooksplit.py); switch-build compiles for the Switch (tools/ngbtool/switchbuild.py). When no
+Switch toolchain is found, switch-build stops with exit code 7; while the Switch Makefile does not compile gen/ yet,
+it stops with StageNotReady and exit code 6, after every stage before it has completed and been recorded.
 """
 from __future__ import annotations
 
@@ -21,7 +22,8 @@ import time
 from dataclasses import dataclass, field
 from typing import Callable, Dict, List, Optional
 
-from . import __version__, annotations, doctor, fetch, inputs, known_hashes, package, paths, toolkit, xbe, xiso
+from . import (__version__, annotations, doctor, fetch, hooksplit, inputs, known_hashes, package, paths, switchbuild,
+               toolkit, xbe, xiso)
 
 STATE_FILE = "state.json"
 LOCK_FILE = ".ngb-build.lock"
@@ -32,6 +34,11 @@ EXIT_FAILED = 1
 EXIT_USAGE = 2
 EXIT_REFUSED = 5
 EXIT_NOT_READY = 6
+EXIT_TOOLCHAIN = 7
+
+
+class ToolchainMissing(RuntimeError):
+    """No Switch toolchain (devkitPro, the wrapper, or Docker with a running daemon) was found."""
 
 
 class StageFailed(RuntimeError):
@@ -63,6 +70,7 @@ class Options:
     offline: bool = False
     archive: Optional[str] = None
     annotations_root: str = os.path.join(paths.REPO_ROOT, "annotations")
+    switch_src: str = paths.REPO_ROOT
     game_files_mode: str = "copy"
     nro: Optional[str] = None
     env: Dict[str, str] = field(default_factory=lambda: dict(os.environ))
@@ -246,16 +254,6 @@ def run_parse(ctx):
     return {"summary": p}
 
 
-def _stub(stage_no: str, what: str):
-    def run(ctx):
-        raise StageNotReady(
-            "stage %s (RECOMP_PIPELINE.md stage %s) is not implemented yet: %s Its command line and outputs can "
-            "only be wired and tested with real game analysis on the founder's own disc. Every stage before it "
-            "completed and is recorded in %s, so a later `ngb build` resumes here."
-            % (ctx.current, stage_no, what, ctx.path(STATE_FILE)))
-    return run
-
-
 def fp_chain(ctx):
     return {"sha256": ctx.outputs("verify").get("sha256"), "toolkit": ctx.outputs("fetch-recompiler").get("commit")}
 
@@ -376,6 +374,67 @@ def run_lift(ctx):
     return result
 
 
+# ---- local hook split and Switch build (RECOMP_PIPELINE.md stages 8 and 10) -------------------------------------
+
+def fp_apply(ctx):
+    return {**fp_chain(ctx), "set": annotations.digest(ctx.outputs("lint-annotations").get("set")),
+            "version": hooksplit.VERSION}
+
+
+def run_apply(ctx):
+    gen = ctx.outputs("lift").get("gen") or ctx.path("gen")
+    ann = ctx.outputs("lint-annotations").get("set")
+    try:
+        c = hooksplit.apply(gen, ann, ctx.path("analysis", "apply-annotations"), lambda m: ctx.log("  " + m))
+    except hooksplit.HookSplitError as e:
+        raise StageFailed(str(e))
+    ctx.log("  %(functions)d lifted functions in %(chunks)d chunks (%(failed_stubs)d failed stubs); %(hooks)d hooked "
+            "(%(hooks_fallback)d with fallback), %(patched_entries)d entry patches, %(manual_listed)d hand-written "
+            "(%(manual_removed)d bodies removed here); %(chunks_modified)d chunks edited, %(restored)d restored "
+            "from an earlier run" % c)
+    return dict(c, gen=gen)
+
+
+def fp_switch(ctx):
+    return {**fp_chain(ctx), "apply": ctx.state["stages"].get("apply-annotations", {}).get("fingerprint"),
+            "makefile": _lock_digest(os.path.join(ctx.o.switch_src, "Makefile")),
+            "src": _tree_digest(os.path.join(ctx.o.switch_src, "src"))}
+
+
+def _tree_digest(root: str) -> str:
+    h = hashlib.sha256()
+    for dirpath, dirnames, files in os.walk(root):
+        dirnames.sort()
+        for f in sorted(files):
+            p = os.path.join(dirpath, f)
+            st = os.stat(p)
+            h.update(("%s %d %d\n" % (os.path.relpath(p, root), st.st_size, int(st.st_mtime))).encode())
+    return h.hexdigest()
+
+
+def run_switch(ctx):
+    env = ctx.o.env
+    try:
+        jobs = int(env.get("NGB_BUILD_JOBS") or 0)
+    except ValueError:
+        raise StageFailed("NGB_BUILD_JOBS must be a whole number, got %r" % env.get("NGB_BUILD_JOBS"))
+    if jobs <= 0:
+        jobs = doctor.suggested_jobs(doctor.Probe(env=env).memory_gb()[1])
+    gen = ctx.outputs("apply-annotations").get("gen") or ctx.path("gen")
+    kit = ctx.outputs("fetch-recompiler").get("toolkit") or ""
+    try:
+        return switchbuild.build(ctx.o.switch_src, ctx.path("build"), gen, kit, jobs, env,
+                                 ctx.path("logs", "switch-build.log"), lambda m: ctx.log("  " + m))
+    except switchbuild.ToolchainMissing as e:
+        raise ToolchainMissing(str(e))
+    except switchbuild.NotWired as e:
+        raise StageNotReady("stage switch-build (RECOMP_PIPELINE.md stage 10) is not wired yet: %s Every stage "
+                            "before it is recorded in %s, so a later `ngb build` resumes here."
+                            % (e, ctx.path(STATE_FILE)))
+    except switchbuild.BuildFailed as e:
+        raise StageFailed(str(e))
+
+
 def fp_package(ctx):
     nro = ctx.o.nro or ctx.path("build", package.NRO_NAME)
     return {"nro": _file_id(nro) if os.path.isfile(nro) else None, "mode": ctx.o.game_files_mode,
@@ -404,12 +463,10 @@ STAGES: List[Stage] = [
     Stage("lint-annotations", "6 seeds", "validate this input's annotation set", run_lint, fp_lint),
     Stage("discover", "6", "toolkit function discovery with our seeds", run_discover, fp_discover),
     Stage("lift", "7", "toolkit lifter: x86 to C into gen/", run_lift, fp_lift),
-    Stage("apply-annotations", "8", "local hook split of gen/", _stub(
-        "8", "it splits hooked functions out of gen/ using hooks.json, which needs generated code to test on."),
-        fp_chain, stub=True),
-    Stage("switch-build", "10", "devkitA64 build to build/ngb-switch.nro", _stub(
-        "10", "it compiles gen/ with the runtime and the Switch platform layer, which needs gen/."),
-        fp_chain, stub=True),
+    Stage("apply-annotations", "8", "local hook split of gen/ (hooks.json, manual_functions.json, patches.json)",
+          run_apply, fp_apply),
+    Stage("switch-build", "10", "devkitA64 build to build/ngb-switch.nro (devkitPro, wrapper or Docker)",
+          run_switch, fp_switch),
     Stage("package", "11", "assemble dist/sd/switch/ngb-switch/ for the SD card", run_package, fp_package),
 ]
 STAGE_NAMES = [s.name for s in STAGES]
@@ -492,6 +549,9 @@ def run(opts: Options, out=None) -> int:
         opts.out = paths.require_outside_repo(opts.out, "--out")
         if opts.cache:
             opts.cache = paths.require_outside_repo(opts.cache, "--cache")
+        else:
+            # $NGB_CACHE (or $NGB_LOCAL/cache) gets the same wall as --cache.
+            paths.require_outside_repo(paths.default_cache_dir(opts.env), "the cache folder ($NGB_CACHE/$NGB_LOCAL)")
         stages = _select(opts)
     except (paths.OutsideRepoError, Refused) as e:
         say("refused: %s" % e)
@@ -580,6 +640,11 @@ def run(opts: Options, out=None) -> int:
                     _save_state(state_path, ctx.state)
                     log("[%2d] %s: NOT READY\n%s" % (i, s.name, e))
                     return EXIT_NOT_READY
+                except ToolchainMissing as e:
+                    rec.update(status="no-toolchain", message=str(e), finished=time.time())
+                    _save_state(state_path, ctx.state)
+                    log("[%2d] %s: TOOLCHAIN MISSING: %s" % (i, s.name, e))
+                    return EXIT_TOOLCHAIN
                 except Refused as e:
                     rec.update(status="refused", message=str(e), finished=time.time())
                     _save_state(state_path, ctx.state)
