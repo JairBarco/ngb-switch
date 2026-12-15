@@ -169,6 +169,46 @@ class HookSplit(unittest.TestCase):
                 for n, t in self.chunks.items():
                     self.assertEqual(read(os.path.join(self.gen, n)), t)
 
+    def test_duplicate_hook_address_is_rejected(self):
+        hooks = [{"va": "0x00010040", "symbol": "S", "hook": "h1"}, {"va": "0x00010040", "symbol": "T", "hook": "h2"}]
+        write_set(self.ann)
+        with open(os.path.join(self.ann, "hooks.json"), "w") as fh:
+            json.dump(hooks, fh)
+        with self.assertRaises(hooksplit.HookSplitError):     # caught by the schema check on load
+            self.apply()
+        orig = hooksplit._load
+        try:    # and by apply's own check if the schema check were ever bypassed
+            hooksplit._load = lambda d, n: [dict(h) for h in hooks] if n == "hooks.json" else []
+            with self.assertRaises(hooksplit.HookSplitError) as cm:
+                self.apply()
+            self.assertIn("twice", str(cm.exception))
+        finally:
+            hooksplit._load = orig
+        for n, t in self.chunks.items():
+            self.assertEqual(read(os.path.join(self.gen, n)), t)
+
+    def test_rename_target_missing_stops(self):
+        # If the block handed to the rename does not contain `void <name>(void)`, the body must not be kept under its
+        # old name (that would define the symbol twice, here and in the wrapper): the stage stops instead.
+        write_set(self.ann, hooks=[{"va": "0x00010000", "symbol": "S", "hook": "h"}])
+        real = hooksplit.parse_chunk
+
+        def shifted(name, lines):
+            blocks = real(name, lines)
+            for b in blocks:
+                if b.va == 0x10000:
+                    b.end = b.open_brace - 1    # the cut ends before the signature line
+            return blocks
+        try:
+            hooksplit.parse_chunk = shifted
+            with self.assertRaises(hooksplit.HookSplitError) as cm:
+                self.apply()
+            self.assertIn("could not find", str(cm.exception))
+        finally:
+            hooksplit.parse_chunk = real
+        for n, t in self.chunks.items():
+            self.assertEqual(read(os.path.join(self.gen, n)), t)
+
     def test_unexpected_layout_stops(self):
         with open(os.path.join(self.gen, "recomp_0002.c"), "w") as fh:
             fh.write("/**\n * sub_00020000\n * Original: 0x00020000 - 0x00020010 (16 bytes, 4 insns)\n */\n"
@@ -288,10 +328,19 @@ class SwitchBuild(unittest.TestCase):
         r = self.run_build(self.env(FAKE_DOCKER_UP="1", NGB_DEVKIT_DOCKER_IMAGE="example/devkita64:test"))
         self.assertEqual(r["toolchain"], "docker")
         line = read(self.log).splitlines()[-1]
-        for part in ("run --rm --platform linux/amd64", "%s:/work" % os.path.join(self.out, "tree"),
-                     "%s:/gen:ro" % self.gen, "-e DEVKITPRO=/opt/devkitpro", "example/devkita64:test",
+        for part in ("run --rm --platform linux/amd64",
+                     "--mount type=bind,src=%s,dst=/work " % os.path.join(self.out, "tree"),
+                     "--mount type=bind,src=%s,dst=/gen,readonly" % self.gen, "-e DEVKITPRO=/opt/devkitpro", "example/devkita64:test",
                      "make APP=ngb-switch NGB_GEN_DIR=/gen NGB_TOOLKIT_DIR=/toolkit -j3"):
             self.assertIn(part, line)
+
+    def test_docker_refuses_comma_in_path(self):
+        _exe(os.path.join(self.bin, "docker"), FAKE_DOCKER)
+        self.gen = os.path.join(self.tmp, "ge,n")
+        write_gen(self.gen)
+        with self.assertRaises(switchbuild.BuildFailed) as cm:
+            self.run_build(self.env(FAKE_DOCKER_UP="1"))
+        self.assertIn("comma", str(cm.exception))
 
     def test_docker_daemon_down(self):
         _exe(os.path.join(self.bin, "docker"), FAKE_DOCKER)

@@ -176,7 +176,12 @@ def apply(gen_dir: str, ann_dir: Optional[str], state_dir: str,
     if bad_ops:
         raise HookSplitError("patches.json uses op(s) %s, which apply-annotations does not apply yet (supported: "
                              "%s)" % (", ".join(bad_ops), ", ".join(SUPPORTED_PATCH_OPS)))
-    hook_by_va = {int(h["va"], 16): h for h in hooks}
+    hook_by_va: Dict[int, Dict] = {}
+    for h in hooks:
+        va = int(h["va"], 16)
+        if va in hook_by_va:
+            raise HookSplitError("hooks.json hooks 0x%08X twice; keep one entry per address" % va)
+        hook_by_va[va] = h
     manual_vas = {int(m["va"], 16) for m in manual}
     clash = sorted(set(hook_by_va) & manual_vas)
     if clash:
@@ -245,6 +250,10 @@ def apply(gen_dir: str, ann_dir: Optional[str], state_dir: str,
                     ln = "void %s(void)" % _orig_name(va) + ln[len(sig_old):]
                     done = True
                 renamed.append(ln)
+            if not done:
+                # Leaving the body under its old name would define the symbol twice (here and in the wrapper).
+                raise HookSplitError("could not find `%s` in the lifted body of 0x%08X to rename it; the toolkit's "
+                                     "output layout changed" % (sig_old, va))
             if fallback:
                 orig_bodies.append("".join(renamed))
                 counts["hooks_fallback"] += 1
