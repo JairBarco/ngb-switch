@@ -301,6 +301,8 @@ suite prints SKIPPED, so CI images without libzstd-dev stay green.
 - **Link check.** `zpack_vfs.cpp` was compiled with the Makefile's `ARCH` flags in the pinned image, and a test
   program was linked against `-lzstd -lnx` (`ZSTD_decompressDCtx` resolved from the portlib).
 - **Founder's disc.** The local pack, run with Python 3.14 `compression.zstd`, level 19, 128 KiB blocks, on an M1 with
-  8 threads, produced the totals below (local only, no per-file data). A hash spot check of the round trip passed.
-
-  @@LOCALPACK@@
+  8 threads, produced the totals below (local only, no per-file data):
+  - 249 files, **6.34 GB to 5.28 GB** (6,336,512,060 to 5,284,913,942 bytes; -1.05 GB, -16.6 %), as predicted;
+  - **170 s** wall time;
+  - round trip spot check: 14 files (12 sampled with a fixed seed plus the 2 largest) decoded with SHA-256 equal to
+    the originals, and 280 random-offset reads equal.
