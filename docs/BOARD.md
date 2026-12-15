@@ -12,7 +12,6 @@ Line format: `ID | title | owner agent | model | branch/PR | blocker`. Check PR 
 - R-04 | Kshim interrupts: follow-ups after #46 merges (game-facing IRQL exclusion KINT-3, if needed) | recomp-engineer | opus | none | evidence from M4 boot
 
 ## In progress (checkpoint 2026-12-15, usage limit: max 2 implementers)
-- P-11 | M3 link: Makefile gen rules, link lifted C against runtime, synthetic CI fixture | recomp-engineer | opus | feat/m3-link (PR to open) | next: reach an NRO or report unresolved-symbol counts by category
 - P-08 | M4: kshim interrupts/DPCs, 60 Hz vblank, perf F1/F2 | recomp-engineer | opus | feat/kshim-interrupts, PR #46 | next: align KeQuery* with tick-aligned data exports, then merge (code + legal reviewed)
 
 ## Parked (work in progress pushed; resume in this order)
@@ -32,6 +31,7 @@ Line format: `ID | title | owner agent | model | branch/PR | blocker`. Check PR 
 - P-05 | Perf gate G0 on proxy (ADR 0021): PASS, 7.37 / 10.5 ms projected | perf-engineer | opus | PR #38 (merged) | none
 - P-10 | Local devkitA64 toolchain (colima + pinned image) | build-ci-engineer | sonnet | PR #42 (merged) | none
 - P-03 | M3 apply-annotations + switch-build stages | recomp-engineer | opus | PR #44 (merged) | none
+- P-11 | M3 link | recomp-engineer | opus | PR #50 (merged): real lift links into ngb-switch.nro, 0 unresolved | none
 - M0 | Scaffold milestone | orchestrator | - | - | closed by the founder 2026-12-15
 - P-02 | MMIO fault path (ADR 0018) | recomp-engineer | opus | PR #33 (merged) | none
 - P-04 | kshim glue follow-ups (ADR 0017 Accepted) | recomp-engineer | sonnet | PR #35 (merged) | none
