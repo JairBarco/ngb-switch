@@ -28,6 +28,26 @@ shadercache/
 *.cache
 build/
 out/
+# ngb build outputs (ADR 0010, RECOMP_PIPELINE.md): lifted code, analysis, extracted disc files, logs, manifests
+gen/
+gen-raw/
+analysis/
+game_files/
+lifted/
+logs/
+dist/
+ngb-local/
+*.log
+*.bin
+*.cue
+*.img
+*.mdf
+*.mds
+*.nrg
+*.ccd
+*.cso
+*.7z
+*.rar
 .DS_Store
 .env
 .env.*

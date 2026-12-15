@@ -29,7 +29,7 @@ class Driver(unittest.TestCase):
         with open(self.hashes, "w") as fh:
             fh.write(HEADER + EMPTY_ROW)
         archive = os.path.join(self.tmp, tk.archive_name())
-        sha = tk.build_tarball(archive)
+        sha = tk.build_tarball(archive, extra=tk.fake_toolkit_members())
         self.lock = tk.write_lock(os.path.join(self.tmp, "recompiler.lock"), tk.lock_doc(archive, sha))
         self.out = os.path.join(self.tmp, "work")
         self.ann = os.path.join(self.tmp, "annotations")
@@ -40,7 +40,8 @@ class Driver(unittest.TestCase):
     def opts(self, **kw):
         base = dict(input=self.iso, out=self.out, hashes=self.hashes, lock=self.lock,
                     cache=os.path.join(self.tmp, "cache"), annotations_root=self.ann, accept_unknown=True,
-                    env={"NGB_LOCAL": os.path.join(self.tmp, "local")})
+                    env={"NGB_LOCAL": os.path.join(self.tmp, "local"),
+                         "NGB_TOOLKIT_PYTHON": sys.executable, "PATH": os.environ.get("PATH", "")})
         base.update(kw)
         return build.Options(**base)
 
@@ -57,18 +58,19 @@ class Driver(unittest.TestCase):
         code, text = self.run_build()
         self.assertEqual(code, build.EXIT_NOT_READY, text)
         st = self.state()["stages"]
-        for s in ("doctor", "verify", "extract", "fetch-recompiler", "lint-annotations", "parse"):
+        for s in ("doctor", "verify", "extract", "fetch-recompiler", "lint-annotations", "parse", "discover", "lift"):
             self.assertEqual(st[s]["status"], "done", s)
-        self.assertEqual(st["discover"]["status"], "not-ready")
-        self.assertIn("founder's own disc", st["discover"]["message"])
-        self.assertNotIn("lift", st)
+        self.assertEqual(st["apply-annotations"]["status"], "not-ready")
+        self.assertIn("founder's own disc", st["apply-annotations"]["message"])
+        self.assertNotIn("switch-build", st)
         self.assertTrue(os.path.isfile(os.path.join(self.out, "game_files", "default.xbe")))
         self.assertTrue(os.path.isfile(os.path.join(self.out, "analysis", "xbe_summary.json")))
         with open(os.path.join(self.out, "SOURCE.txt")) as fh:
             self.assertIn(tk.COMMIT, fh.read())
         self.assertTrue(st["verify"]["outputs"]["accepted_unknown"])
-        logs = os.listdir(os.path.join(self.out, "logs"))
-        self.assertEqual(len(logs), 1)
+        logs = sorted(os.listdir(os.path.join(self.out, "logs")))
+        self.assertEqual(len([f for f in logs if f.startswith("build-")]), 1, logs)
+        self.assertIn("discover-toolkit.log", logs)
         self.assertFalse(os.path.exists(os.path.join(self.out, build.LOCK_FILE)))
 
     def test_resume_skips_done_stages(self):

@@ -460,7 +460,12 @@ NTSTATUS Kernel::PsCreateSystemThreadEx(uint32_t handle_va, uint32_t, uint32_t k
     }
     ob.get(body)->thread_id = tid;
     s = finish_create(ob, mem, body, handle_va);
-    if (nt_success(s) && tid_va) mem.wr32(tid_va, tid);
+    if (!nt_success(s)) {
+        // No handle exists: the thread must never start. finish_create already dropped the creator's reference.
+        sched.abandon_thread(tid);
+        return s;
+    }
+    if (tid_va) mem.wr32(tid_va, tid);
     if (!want_suspended) {
         uint32_t prev = 0;
         sched.resume_thread(tid, prev);

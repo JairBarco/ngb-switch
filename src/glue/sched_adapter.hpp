@@ -48,6 +48,7 @@ struct GlueConfig {
 struct GlueStats {
     uint64_t threads_created = 0, threads_exited = 0;
     uint64_t waits = 0, waits_blocked = 0, waits_satisfied_by_signal = 0, waits_timed_out = 0;
+    uint64_t waits_spurious_wakes = 0;  // woken without the object satisfied (not expected): retried, counted here
     uint64_t timers_fired = 0, dpcs_run = 0, dpcs_removed = 0;
 };
 
@@ -63,6 +64,9 @@ public:
 
     // The Kernel is constructed with *this as its ISched; attach it before any guest code runs, detach before the
     // Kernel is destroyed (frees what threads that never exited still hold). attach() allocates the DPC context.
+    // LIFETIME: the Scheduler passed to the constructor must outlive this adapter, or detach() must have run before
+    // the Scheduler is destroyed: detach() (and so the destructor of an attached adapter) calls Scheduler::shutdown()
+    // and closes scheduler handles. After detach() the destructor no longer touches the Scheduler.
     bool attach(kshim::Kernel& k);
     void detach();
 
@@ -78,6 +82,7 @@ public:
     void exit_thread(NTSTATUS_ status) override;
     NTSTATUS_ suspend_thread(uint32_t tid, uint32_t& previous_count) override;
     NTSTATUS_ resume_thread(uint32_t tid, uint32_t& previous_count) override;
+    void abandon_thread(uint32_t tid) override;
     int32_t set_priority(uint32_t tid, int32_t priority) override;
     int32_t priority(uint32_t tid) const override;
     int32_t set_base_priority(uint32_t tid, int32_t increment) override;
