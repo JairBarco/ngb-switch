@@ -59,8 +59,8 @@ or **read XDVDFS in pure Python** (chosen; about 250 lines, read-only, bounds-ch
    on synthetic data.
 5. **Toolkit fetch**: `deps/recompiler.lock` (JSON: repo, 40-digit commit, tarball URL, `archive_sha256`,
    `archive_prefix`, `subdir`, `tree_sha256`). Default source `ngbrecomp-xboxrecomp` (ngbrecomp's `xboxrecomp/`
-   at `7f88422`), alternative `xboxrecomp` (upstream at `e71693b`); this default was accepted by the founder as a working assumption (RECOMP-5, 2026-12-15). Download streams
-   through SHA-256 and a member-by-member safe extractor into a staging folder; it is promoted only if both hashes
+   at `7f88422`), alternative `xboxrecomp` (upstream at `e71693b`); the founder accepted this default as a
+   working assumption (RECOMP-5, 2026-12-15). Download streams through SHA-256 and a member-by-member safe extractor into a staging folder; it is promoted only if both hashes
    match. Cache: `$NGB_CACHE` or `$NGB_LOCAL/cache` (`~/ngb-local/cache`). `--offline`/`NGB_OFFLINE=1` never uses the
    network; `--archive` accepts a tarball the player downloaded by other means, verified the same way.
 6. **Inputs**: folder with `default.xbe`; `default.xbe`; XDVDFS image detected by content (partition at 0,
