@@ -440,7 +440,7 @@ def confined(path: str, root: str) -> str:
         raise ZpackError("path contains a NUL byte")
     base = os.path.realpath(root)
     real = os.path.realpath(os.path.join(base, path))
-    if real != base and not real.startswith(base.rstrip(os.sep) + os.sep):
+    if os.path.commonpath([base, real]) != base:
         raise ZpackError("%s is outside the current folder %s; run zpack from a folder that contains it" % (path, base))
     return real
 
@@ -471,22 +471,24 @@ def main(argv: Optional[List[str]] = None) -> int:
         return 2
     try:
         root = os.getcwd()
-        for name in ("src", "dst", "container", "original"):
-            if getattr(a, name, None):
-                setattr(a, name, confined(getattr(a, name), root))
+        if a.cmd == "verify":
+            container = confined(a.container, root)
+            original = confined(a.original, root) if a.original else None
+            print("ok sha256 %s" % verify_file(container, be, original))
+            return 0
+        src = confined(a.src, root)
+        dst = confined(a.dst, root)
         if a.cmd == "pack-tree":
-            r = pack_tree(a.src, a.dst, be, a.level, a.jobs)
+            r = pack_tree(src, dst, be, a.level, a.jobs)
             print(json.dumps(r) if a.json else
                   "%d file(s): %d -> %d bytes in %.1f s (%s, level %d)" % (r["files"], r["original_bytes"],
                                                                             r["stored_bytes"], r["seconds"],
                                                                             r["backend"], r["level"]))
         elif a.cmd == "pack":
             with concurrent.futures.ThreadPoolExecutor() as pool:
-                print("%d -> %d bytes" % pack_file(a.src, a.dst, be, a.level, pool=pool))
-        elif a.cmd == "unpack":
-            print("%d bytes" % unpack_file(a.src, a.dst, be))
+                print("%d -> %d bytes" % pack_file(src, dst, be, a.level, pool=pool))
         else:
-            print("ok sha256 %s" % verify_file(a.container, be, a.original))
+            print("%d bytes" % unpack_file(src, dst, be))
     except (OSError, ZpackError) as e:
         print("zpack: %s" % e, file=sys.stderr)
         return 1
