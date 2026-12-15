@@ -8,6 +8,8 @@ review is still owed. `[H]` accepted, blocked on the founder's disc dump or a ha
 
 ADR statuses moved from Proposed to Accepted on 2026-12-15: 0001-0008 (0001, 0003, 0005, 0008 keep their legal caveat). On 2026-12-15 (standing policy, AGENTS.md) 0009-0016 followed; 0009, 0015 and 0016 keep caveats (see the ADR index). ADR 0017 (kshim on the real scheduler, decision S1) is Accepted as standing policy, 2026-12-15.
 
+Milestone M0 (Scaffold) closed by the founder, 2026-12-15 (relayed in chat).
+
 | Id | Decision | Source | Date |
 |---|---|---|---|
 | Q1 | Own-copy, build locally, no binaries with game code [L] | [ADR 0008](adr/0008-legal-stance.md) / [OPEN_QUESTIONS](OPEN_QUESTIONS.md) | 2026-12-15 |
@@ -81,6 +83,10 @@ ADR statuses moved from Proposed to Accepted on 2026-12-15: 0001-0008 (0001, 000
 | BENCH-1 | Unknown; blocked on hardware (`ngb-diag`). Fallback: the page-checked path [H] | [BENCH_RESULTS.md §9](architecture/BENCH_RESULTS.md), [ADR 0009](adr/0009-optimisation-recipe-v1.md) | 2026-12-15 |
 | BENCH-2 | Yes [H] | [BENCH_RESULTS.md §9](architecture/BENCH_RESULTS.md), [ADR 0009](adr/0009-optimisation-recipe-v1.md) | 2026-12-15 |
 | BENCH-3 | No [A] | [BENCH_RESULTS.md §9](architecture/BENCH_RESULTS.md), [ADR 0009](adr/0009-optimisation-recipe-v1.md) | 2026-12-15 |
+| PERF-1 | Yes: G0 is a proxy gate (ADR 0021), A57 criterion moved to G2; standing policy [A] | [ADR 0021](adr/0021-gate-g0-proxy.md) | 2026-12-15 |
+| PERF-2 | Yes: projection factor 10 until G2 measures it; standing policy [H] | [ADR 0021](adr/0021-gate-g0-proxy.md) | 2026-12-15 |
+| PERF-3 | Yes: recipe amendment B3a behind a lifter option, A/B at G1; standing policy [A] | [ADR 0021](adr/0021-gate-g0-proxy.md) | 2026-12-15 |
+| PERF-4 | Yes: emulator runs labelled (EMU), never counted toward G0.3/G2; standing policy [H] | [ADR 0021](adr/0021-gate-g0-proxy.md) | 2026-12-15 |
 | REV-1 | Yes (done: ADR 0013 amendment, `74fdbe1`) [A] | [2026-12-wave2-review.md §6](reviews/2026-12-wave2-review.md) | 2026-12-15 |
 | REV-2 | No; move those checks above the allow short-circuit. Done in `legal/m3-guard` [A] | [2026-12-wave2-review.md §6](reviews/2026-12-wave2-review.md) | 2026-12-15 |
 | REV-3 | Yes (done in #26) [A] | [2026-12-wave2-review.md §6](reviews/2026-12-wave2-review.md) | 2026-12-15 |
@@ -92,6 +98,7 @@ ADR statuses moved from Proposed to Accepted on 2026-12-15: 0001-0008 (0001, 000
 | DEV-2 | Drain the pushbuffer (`get = put`) while no gfx consumer is attached (standing policy) [A] | [RENDERER.md §18](architecture/RENDERER.md) | 2026-12-15 |
 | DEV-3 | `IrqSink` seam with `IrqLatch` until the kshim interrupt path exists; NV2A narrow accesses rejected (standing policy) [A] | [RENDERER.md §18](architecture/RENDERER.md) | 2026-12-15 |
 | DISC-1 | Yes: populate the NTSC-U `known-hashes.md` row with hashes and header facts only, from the founder's own disc (founder decision relayed by the orchestrator) [L] | [OPEN_QUESTIONS](OPEN_QUESTIONS.md) | 2026-12-15 |
+| RECOMP-12 | Hook ABI `int hook(void)` with lifted fallback; `patches.json` only `call-hook-at-entry`; switch-build staged tree, native > wrapper > Docker, exit 7 = no toolchain, exit 6 until the Makefile compiles gen/; hash-locked capstone, `python -I` (standing policy) [A] | [OPEN_QUESTIONS](OPEN_QUESTIONS.md), [USER_BUILD_FLOW.md](architecture/USER_BUILD_FLOW.md) | 2026-12-15 |
 | RECOMP-11 | Toolkit virtualenv per commit under `<cache>/venv/`, `capstone==5.0.9` pinned, split 250 (standing policy) [A] | [OPEN_QUESTIONS](OPEN_QUESTIONS.md), [USER_BUILD_FLOW.md](architecture/USER_BUILD_FLOW.md) | 2026-12-15 |
 | PRES-1 | Presenter backend seam with the libnx framebuffer backend first; Vulkan on NXVK when the toolchain has it (standing policy) [A] | [ADR 0024](adr/0024-switch-presenter-backend.md) | 2026-12-15 |
 

@@ -91,11 +91,22 @@ def write_lock(path: str, doc: dict) -> str:
 
 _FAKE_COMMON = b'''import argparse, json, os, sys
 
+def c_function(va):
+    # The layout of a function in the toolkit's chunks (tools/recomp translate_function), with a made-up body.
+    return ("/**\\n * sub_%08X\\n * Original: 0x%08X - 0x%08X (16 bytes, 4 insns)\\n * CC: cdecl, 0 params, "
+            "returns int_or_void\\n * Frame: fpo_leaf\\n */\\nvoid sub_%08X(void)\\n{\\n    g_fake_calls++;\\n"
+            "    if (g_fake_calls) {\\n        g_fake_calls--;\\n    }\\n    return;\\n}\\n\\n" % (va, va, va + 16, va))
+
 def start(name):
     if not os.path.isfile(os.path.join("tools", name, "__main__.py")):
         sys.exit("fake toolkit: not run from the toolkit folder")
-    if os.environ.get("PYTHONDONTWRITEBYTECODE") != "1" or not sys.flags.dont_write_bytecode:
+    if not sys.flags.dont_write_bytecode:
         sys.exit("fake toolkit: bytecode writing is on")
+    if not sys.flags.isolated:
+        sys.exit("fake toolkit: not run with python -I")
+    leaked = [k for k in os.environ if k.upper().startswith(("PYTHON", "PIP_"))]
+    if leaked:
+        sys.exit("fake toolkit: PYTHON*/PIP_* variables reached the toolkit: %s" % ",".join(sorted(leaked)))
     if os.environ.get("NGB_FAKE_FAIL") == name:
         sys.exit("fake toolkit: %s told to fail" % name)
 
@@ -161,7 +172,7 @@ for i in range(0, len(todo), a.split):
     path = os.path.join(a.gen_dir, "recomp_%04d.c" % (i // a.split))
     with open(path, "w") as fh:
         for va in todo[i:i + a.split]:
-            fh.write("void sub_%s(void) { }\\n" % va[2:])
+            fh.write(c_function(int(va, 16)))
     files.append(path)
 open(os.path.join(a.gen_dir, "recomp_funcs.h"), "w").write("/* fake */\\n")
 dump(os.path.join(a.out, "summary.json"), {"translated": len(todo), "total": len(todo), "failed": 0,

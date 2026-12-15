@@ -52,7 +52,7 @@ class ToolkitStages(unittest.TestCase):
         with open(os.path.join(self.out, build.STATE_FILE)) as fh:
             return json.load(fh)["stages"]
 
-    def test_discover_and_lift_then_stop_at_next_stub(self):
+    def test_discover_lift_and_apply_then_stop_at_switch_build(self):
         code, text = self.run_build()
         self.assertEqual(code, build.EXIT_NOT_READY, text)
         st = self.state()
@@ -61,7 +61,9 @@ class ToolkitStages(unittest.TestCase):
         self.assertEqual(st["lift"]["status"], "done", text)
         self.assertEqual(st["lift"]["outputs"]["translated"], 2)
         self.assertEqual(st["lift"]["outputs"]["c_files"], 1)
-        self.assertEqual(st["apply-annotations"]["status"], "not-ready")
+        self.assertEqual(st["apply-annotations"]["status"], "done")
+        self.assertEqual(st["apply-annotations"]["outputs"]["functions"], 2)
+        self.assertEqual(st["switch-build"]["status"], "not-ready")
         self.assertTrue(os.path.isfile(os.path.join(self.out, "gen", "recomp_0000.c")))
         self.assertTrue(os.path.isfile(os.path.join(self.out, "analysis", "default_analysis.json")))
         # the toolkit wrote nothing into its own cached tree (no __pycache__, no tools/*/output)

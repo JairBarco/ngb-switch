@@ -21,7 +21,8 @@ case "$out/" in "$repo"/*) echo "NGB_SWITCH_OUT_DIR must be outside the repo: $o
 # Source goes in and NROs come out as tar streams over stdin/stdout, so no bind mount is needed. This matters
 # because colima only shares $HOME with the VM (not /Volumes/..., and not paths with spaces reliably).
 export COPYFILE_DISABLE=1
-tar -C "$repo" --exclude=.git --exclude='*.nro' --exclude='build*' --exclude=vault -cf - . |
+# Ship only git-tracked files (never ignored or untracked ones such as disc/, game data or ~/ngb-local copies).
+git -C "$repo" ls-files -z --cached --deduplicate | tar -C "$repo" --null -T - -cf - |
   docker run --rm -i --platform "$platform" -e DEVKITPRO=/opt/devkitpro "$image" bash -euc '
     mkdir /work && tar -xf - -C /work && cd /work
     make "$@" >&2

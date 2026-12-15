@@ -121,7 +121,7 @@ class EveryLayout(Base):
                 code, text = self.cli("build", "--input", path, "--out", out, "--dry-run")
                 self.assertEqual(code, 0, text)
                 self.assertFalse(os.path.exists(out))
-                self.assertIn("STUB", text)
+                self.assertIn("switch-build", text)
                 if name == "folder":
                     self.assertIn("extracted disc folder", text)
                 else:
@@ -133,7 +133,7 @@ class EveryLayout(Base):
 
 
 class RealRun(Base):
-    """`ngb build` (not a dry run) on the full-disc and .cue layouts reaches the first stub with the disc files
+    """`ngb build` (not a dry run) on the full-disc and .cue layouts reaches switch-build (not wired yet) with the disc files
     unpacked, exactly like the trimmed image in test_build.py."""
 
     def run_build(self, path):
@@ -149,7 +149,7 @@ class RealRun(Base):
         code = build.run(opts, out=buf)
         return code, buf.getvalue(), out
 
-    def test_full_disc_and_cue_reach_the_first_stub(self):
+    def test_full_disc_and_cue_reach_switch_build(self):
         L = self.layouts()
         for name in ("full-disc", "cue"):
             with self.subTest(layout=name):
