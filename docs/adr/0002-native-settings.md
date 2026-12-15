@@ -1,6 +1,6 @@
 # ADR 0002: What "native, user-adjustable settings" means, and where each one hooks in
 
-- Status: **Proposed** (founder decision pending)
+- Status: **Accepted** 2026-12-15 (founder, chat)
 - Date: 2026-12-15
 - Owners after acceptance: settings-ux-engineer (schema, store, menu), gpu-renderer-engineer (renderer inputs),
   perf-engineer (frame pacing, clocks), recomp-engineer (game-side hooks)
