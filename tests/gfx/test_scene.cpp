@@ -75,6 +75,10 @@ TEST(far_off_vertices_are_clamped) {
                       &s).empty());
     RenderOutput r = render_reference(s);
     CHECK_EQ(r.image.px(4, 4)[0], 255);
+    // NaN colours (atof("nan") in a scene file) quantise to 0 instead of an undefined float -> u8 cast.
+    CHECK(parse_scene("scene n\nsize 4 4\nclear nan 0 0 1\nrect 0 0 4 4 v0=nan,1,0,1\n", &s).empty());
+    RenderOutput n = render_reference(s);
+    CHECK_EQ(n.image.px(1, 1)[0], 0);
 }
 
 TEST(scissor_and_edge_mask) {

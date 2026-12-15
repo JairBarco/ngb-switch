@@ -204,7 +204,7 @@ std::vector<float> scene_vertex_buffer(const Scene& s, int scale) {
 namespace {
 
 std::uint8_t q8(double x) {
-    x = std::min(std::max(x, 0.0), 1.0);
+    x = std::isnan(x) ? 0.0 : std::min(std::max(x, 0.0), 1.0);  // NaN survives min/max; the cast would be UB
     return static_cast<std::uint8_t>(std::floor(x * 255.0 + 0.5));
 }
 
