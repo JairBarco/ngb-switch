@@ -1,7 +1,7 @@
 # User build flow
 
-Status: December 2026. Every step below exists in `tools/ngb` except the two marked **stub**, which need real
-game analysis on the founder's own disc before they can be written and tested (see
+Status: December 2026. Every step below exists in `tools/ngb`. `switch-build` finds the toolchain and is tested
+with a fake one, but stops until the Switch Makefile compiles `gen/` (see
 [RECOMP_PIPELINE.md](RECOMP_PIPELINE.md) §2 for the stage table, [ADR 0005](../adr/0005-recompiler-reuse.md) for the
 toolkit and [ADR 0010](../adr/0010-user-build-driver.md) for the driver). The player-facing walkthrough is
 [docs/USER_GUIDE.md](../USER_GUIDE.md).
@@ -35,15 +35,16 @@ that machine. This page describes that journey from the player's side.
    [6]  lint-annotations ... this input's annotation set              available
    [7]  discover ........... toolkit function discovery               available
    [8]  lift ............... toolkit lifter -> gen/                   available
-   [9]  apply-annotations .. local hook split of gen/                 stub (needs the disc)
-   [10] switch-build ....... devkitA64 -> build/ngb-switch.nro        stub (needs the disc)
+   [9]  apply-annotations .. local hook split of gen/                 available
+   [10] switch-build ....... devkitA64 -> build/ngb-switch.nro        waits for the Makefile to compile gen/ (exit 6)
    [11] package ............ -> dist/sd/switch/ngb-switch/            available
 ```
 
 `ngb build` runs the stages in order and records each one in `<out>/state.json` with a fingerprint of its inputs
 (plus the previous stage's fingerprint). Re-running the same command skips what is up to date and resumes at the
-first stage that changed or failed. Today a full run stops at stage 9 with exit code 6 and a "not implemented yet:
-needs real game analysis on the founder's own disc" message; everything before it is done and kept.
+first stage that changed or failed. Today a full run stops at stage 10 with exit code 6 ("not wired yet: the
+Switch Makefile does not compile the generated code yet"), or with exit code 7 if no Switch toolchain is found;
+everything before it is done and kept.
 
 ```sh
 tools/ngb build --input ~/ngb-local/disc/NGB.iso --out ~/ngb-local/build --dry-run   # print the plan, write nothing
@@ -178,12 +179,35 @@ Runs `tools.recomp --all --split 250` (the chunk size ngbrecomp's `tools/pipelin
 failed counts, lines of C and the number of `.c` files, and deletes chunk files a previous, larger lift left behind.
 `gen/` is generated from the player's game: it stays on that machine and is never published (RECOMP_PIPELINE.md §4).
 
-### 9 and 10. Hook split, Switch build: stub
+### 9. Hook split: available
 
-These split hooked functions out of `gen/` and compile with devkitA64 (the Makefile and Docker image of
-[ADR 0006](../adr/0006-toolchain-build-ci.md)) into `<out>/build/ngb-switch.nro`. They stop with exit code 6 and a
-clear message until they are implemented. Expect a long, memory-hungry compile (about 2.2M lines of C, as ngbrecomp
-reports; cap with `NGB_BUILD_JOBS`).
+`tools/ngbtool/hooksplit.py` reads the annotation set's `hooks.json`, `manual_functions.json` and `patches.json`.
+It works out where each lifted function starts and ends in the `gen/recomp_NNNN.c` chunks, and stops if the
+toolkit's layout is not what it expects. It then:
+
+- moves each hooked body into `gen/hooks_orig.c` as `ngb_orig_<VA>`;
+- writes `gen/hooks_table.c`, which defines the original symbol as a wrapper: `int hook(void)` first, then the
+  lifted body if the hook returns 0. With `fallback: false` it calls `void hook(void)` only;
+- removes any body still present for a hand-written function;
+- inserts `call-hook-at-entry` patches.
+
+Pristine copies of the edited chunks are kept in `analysis/apply-annotations/`, so a re-run gives the same result.
+It reports counts only. Both generated files stay local, like the rest of `gen/`.
+
+### 10. Switch build: toolchain ready, waits for the Makefile
+
+`tools/ngbtool/switchbuild.py` copies `Makefile` and `src/` to `<out>/build/tree/`. Running the repo's Makefile in
+place would put game-derived objects inside a git work tree. It then runs
+`make APP=ngb-switch NGB_GEN_DIR=<gen> NGB_TOOLKIT_DIR=<toolkit> -j<NGB_BUILD_JOBS>` with the first toolchain it finds:
+
+- native devkitPro (`DEVKITPRO`, takes precedence);
+- `NGB_SWITCH_BUILD_WRAPPER`;
+- Docker (`docker run --platform linux/amd64`, image `NGB_DEVKIT_DOCKER_IMAGE`, default the CI tag and digest).
+
+Set `NGB_SWITCH_TOOLCHAIN=native|wrapper|docker` to force one. If none is found, the stage exits with code 7 and
+says what is missing. Until the Makefile compiles `gen/` (it must mention `NGB_GEN_DIR`), the stage stops first with
+exit code 6. Expect a long, memory-hungry compile: about 2.2M lines of C, as ngbrecomp reports. Cap the jobs with
+`NGB_BUILD_JOBS`.
 
 ### 11. Package: available
 
