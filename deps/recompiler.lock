@@ -1,0 +1,27 @@
+{
+  "schema": 1,
+  "comment": "Pinned recompiler toolkit for `tools/ngb fetch-recompiler` (ADR 0005, ADR 0010). Commits are the ones studied in docs/architecture/RECOMP_PIPELINE.md section 1. archive_sha256 is the SHA-256 of the GitHub source tarball for that commit; tree_sha256 is ngbtool.fetch.tree_digest() of the kept subdirectory. Never edit a hash to make a failing fetch pass: bump the commit and both hashes together in a reviewed PR. The default follows ADR 0005's proposal and is pending the founder's decision (RECOMP-5).",
+  "default": "ngbrecomp-xboxrecomp",
+  "sources": {
+    "ngbrecomp-xboxrecomp": {
+      "repo": "https://github.com/gamboozino/ngbrecomp",
+      "commit": "7f884229d785780dc1ca5bd520352632ffe57b99",
+      "url": "https://codeload.github.com/gamboozino/ngbrecomp/tar.gz/7f884229d785780dc1ca5bd520352632ffe57b99",
+      "archive_sha256": "190fab9abf4ac0158a2da283c202acb0466dc077a9b01e13acb5aead736706a6",
+      "archive_prefix": "ngbrecomp-7f884229d785780dc1ca5bd520352632ffe57b99/",
+      "subdir": "xboxrecomp",
+      "tree_sha256": "56281cd30ec9cfbe3e375163fef44a382d634d510a8391f698995767e43bf0c0",
+      "licence": "xboxrecomp/LICENSE is MIT (xemu-derived parts LGPL-2.1-or-later, see its NOTICE) inside a GPL-3.0 repository; which applies to the modified files is RECOMP-5. Only the xboxrecomp/ subdirectory is unpacked; the repository's src/ (lifted game code) is never written to disk."
+    },
+    "xboxrecomp": {
+      "repo": "https://github.com/sp00nznet/xboxrecomp",
+      "commit": "e71693bb389e604cefd2f39dc35cc18b1a8ff5c2",
+      "url": "https://codeload.github.com/sp00nznet/xboxrecomp/tar.gz/e71693bb389e604cefd2f39dc35cc18b1a8ff5c2",
+      "archive_sha256": "a53250f3678a0152b4f0daea4cd529fb2a9aeafaccb68f47c76892b63fa6b329",
+      "archive_prefix": "xboxrecomp-e71693bb389e604cefd2f39dc35cc18b1a8ff5c2/",
+      "subdir": "",
+      "tree_sha256": "f478df001e06c01dfdea7f3a89372c3872c54659f7f9b0049bf312cc365a8760",
+      "licence": "MIT; xemu-derived APU and NV2A register files LGPL-2.1-or-later (its NOTICE). Upstream toolkit without ngbrecomp's NG Black lifter fixes."
+    }
+  }
+}
