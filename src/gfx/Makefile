@@ -53,7 +53,7 @@ bless: $(BUILD)/ngb-scene-tool
 vk-runner: $(BUILD)/ngb-vk-scene-runner
 $(BUILD)/ngb-vk-scene-runner: $(T)/vk/vk_scene_runner.cpp $(LIB_SRC) $(LIB_HDR)
 	@mkdir -p $(BUILD)
-	$(CXX) -std=c++17 -O2 -g -Wall -Wextra $< $(LIB_SRC) -lvulkan -o $@
+	$(CXX) -std=c++17 -O2 -g -Wall -Wextra -Wno-missing-field-initializers $< $(LIB_SRC) -lvulkan -o $@
 
 clean:
 	rm -rf $(BUILD)
