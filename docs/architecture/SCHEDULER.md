@@ -248,4 +248,6 @@ address; that table is the shim's job, not the scheduler's.
 | S3 | May scheduler traces recorded from the real game (ids, priorities, times only) be attached to issues and PRs? | Yes, they hold no game bytes | `legal-steward` |
 | S4 | Will the founder run `ngb-sched.nro` once (handheld, stock clocks) and send `sched.csv`? | Yes | founder |
 
+S1 is decided (default option, standing policy): [ADR 0017](../adr/0017-kshim-sched-glue.md), [KSHIM_SCHED_GLUE.md](KSHIM_SCHED_GLUE.md).
+
 [vcpuc]: https://github.com/gamboozino/ngbrecomp/blob/7f884229d785780dc1ca5bd520352632ffe57b99/xboxrecomp/src/platform/vcpu.c
