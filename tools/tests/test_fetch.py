@@ -107,10 +107,56 @@ class Fetch(Base):
             fetch.fetch(self.source(), os.path.join(self.tmp, "other-repo", "cache"), log=quiet)
 
 
+def file_sha256(path):
+    import hashlib
+    with open(path, "rb") as fh:
+        return hashlib.sha256(fh.read()).hexdigest()
+
+
 class HostileArchives(Base):
+    # Each hostile archive is pinned with its own hash, so the per-member checks are what stops it.
     def hostile(self, **kw):
         self.sha = tk.build_tarball(self.archive, **kw)
         return self.source()
+
+    def repin(self):
+        self.sha = file_sha256(self.archive)
+        return self.source()
+
+    def test_wrong_hash_unpacks_nothing(self):
+        # Review F1 follow-up: hash first, then unpack. A hostile archive that does not match its pin must not
+        # write a single member, not even inside the staging folder.
+        import tarfile
+        with tarfile.open(self.archive, "w:gz") as tf:
+            tk._add(tf, tk.PREFIX + "kit", kind=tarfile.DIRTYPE)
+            tk._add(tf, tk.PREFIX + "kit/a", kind=tarfile.DIRTYPE)
+            tk._add(tf, tk.PREFIX + "kit/a/b", kind=tarfile.SYMTYPE, link="..")
+            tk._add(tf, tk.PREFIX + "kit/a/b/c", kind=tarfile.SYMTYPE, link="../..")
+            tk._add(tf, tk.PREFIX + "kit/a/b/c/evil.txt", b"x")
+            tk._add(tf, tk.PREFIX + "kit/marker.txt", b"unpacked")
+        calls = []
+        real = fetch._extract
+        fetch._extract = lambda *a, **k: calls.append(1) or real(*a, **k)
+        try:
+            with self.assertRaisesRegex(fetch.FetchError, "SHA-256 mismatch.*before anything was unpacked"):
+                fetch.fetch(self.source(sha="0" * 64), self.cache, log=quiet)
+        finally:
+            fetch._extract = real
+        self.assertEqual(calls, [])
+        for dirpath, _, files in os.walk(self.tmp):
+            self.assertNotIn("evil.txt", files, dirpath)
+            self.assertNotIn("marker.txt", files, dirpath)
+        self.assertEqual(os.listdir(os.path.join(self.cache, "recompiler")), [])  # temp copy removed too
+
+    def test_archive_size_cap(self):
+        old = fetch.MAX_ARCHIVE_BYTES
+        fetch.MAX_ARCHIVE_BYTES = 100
+        try:
+            with self.assertRaisesRegex(fetch.FetchError, "larger than 100 bytes"):
+                fetch.fetch(self.source(), self.cache, log=quiet)
+        finally:
+            fetch.MAX_ARCHIVE_BYTES = old
+        self.assertEqual(os.listdir(os.path.join(self.cache, "recompiler")), [])
 
     def test_dotdot_member(self):
         src = self.hostile(extra={tk.PREFIX + "kit/../../evil.txt": b"x"})
@@ -143,7 +189,7 @@ class HostileArchives(Base):
             tk._add(tf, tk.PREFIX + "kit/a/b/c", kind=tarfile.SYMTYPE, link="../..")
             tk._add(tf, tk.PREFIX + "kit/a/b/c/evil.txt", b"x")
         with self.assertRaisesRegex(fetch.FetchError, "outside the toolkit tree"):
-            fetch.fetch(self.source(), self.cache, log=quiet)
+            fetch.fetch(self.repin(), self.cache, log=quiet)
         for dirpath, _, files in os.walk(self.tmp):
             self.assertNotIn("evil.txt", files, dirpath)
 
@@ -155,13 +201,13 @@ class HostileArchives(Base):
             tk._add(tf, tk.PREFIX + "kit/link", kind=tarfile.SYMTYPE, link="data.txt")
             tk._add(tf, tk.PREFIX + "kit/link", b"overwrite through the link")
         with self.assertRaisesRegex(fetch.FetchError, "through a symlink"):
-            fetch.fetch(self.source(), self.cache, log=quiet)
+            fetch.fetch(self.repin(), self.cache, log=quiet)
 
     def test_not_an_archive(self):
         with open(self.archive, "wb") as fh:
             fh.write(b"not a tarball at all")
         with self.assertRaisesRegex(fetch.FetchError, "could not read the archive"):
-            fetch.fetch(self.source(), self.cache, log=quiet)
+            fetch.fetch(self.repin(), self.cache, log=quiet)
 
 
 class LockFile(unittest.TestCase):

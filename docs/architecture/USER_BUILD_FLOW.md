@@ -132,9 +132,10 @@ tools/ngb fetch-recompiler --archive ~/Downloads/<tarball>.tar.gz   # bring your
 `deps/recompiler.lock` pins each source's repository, commit, tarball URL, tarball SHA-256, the subdirectory to keep
 and a SHA-256 of the kept tree. The default is ngbrecomp's `xboxrecomp/` subdirectory at `7f88422` (ADR 0005; the
 founder accepted this default as a working assumption, RECOMP-5); upstream `sp00nznet/xboxrecomp` at `e71693b` is the alternative
-(`--source xboxrecomp`). The tarball is streamed: hashed, and only the kept subdirectory unpacked into a staging
-folder that becomes the cache entry only if both hashes match. ngbrecomp's other folders (which hold lifted game
-code) are never written to disk. Exit codes: 0 ok, 1 fetch or verification failed, 3 offline and not cached,
+(`--source xboxrecomp`). The tarball is copied to a temporary file in the cache while it is hashed; nothing is
+unpacked unless its SHA-256 matches the lock. Then only the kept subdirectory is unpacked into a staging folder that
+becomes the cache entry only if the tree hash matches too, and the temporary copy is deleted. ngbrecomp's other folders
+(which hold lifted game code) are never unpacked; they sit on the user's disk only inside that compressed temporary copy. Exit codes: 0 ok, 1 fetch or verification failed, 3 offline and not cached,
 5 refused (cache inside a repository). The toolkit's own Python dependency (`capstone`) and its virtualenv are set up
 by the `discover` stage once it is wired.
 
