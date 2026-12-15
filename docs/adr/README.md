@@ -30,5 +30,6 @@ Start from [`0000-template.md`](0000-template.md).
 | 0016 | [Overlay menu architecture](0016-overlay-menu.md) | Accepted (2026-12-15) |
 | 0017 | [Kernel shim on the real scheduler, guest register state (S1)](0017-kshim-sched-glue.md) | Accepted (2026-12-15) |
 | 0018 | [MMIO access path: one device bus, lift-time slow path first, fault-and-decode fallback](0018-mmio-fault-path.md) | Proposed |
+| 0019 | [Pre-hardware test runs on macOS](0019-mac-pre-hardware-test-runs.md) | Proposed |
 
 Add a row when you add an ADR (rows from parallel PRs are merged by the maintainer).
