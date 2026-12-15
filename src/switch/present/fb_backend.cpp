@@ -8,6 +8,10 @@ namespace ngb::sw {
 bool FbBackend::open(present::Extent e) {
     close();
     NWindow* win = nwindowGetDefault();
+    if (!win) {  // no default window (e.g. applet without a layer): fail cleanly instead of dereferencing null in libnx
+        rc_ = MAKERESULT(Module_Libnx, LibnxError_BadInput);
+        return false;
+    }
     // framebufferCreate sets the window's buffer dimensions; the compositor scales the layer to the panel or TV.
     rc_ = framebufferCreate(&fb_, win, static_cast<u32>(e.w), static_cast<u32>(e.h), PIXEL_FORMAT_RGBA_8888, 2);
     if (R_FAILED(rc_)) return false;
