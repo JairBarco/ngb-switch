@@ -1,6 +1,6 @@
 # ADR 0003: Renderer backend on Switch: keep ngbrecomp's Vulkan renderer on NVK now; deko3d only if measurements justify it
 
-- Status: **Proposed** (founder decision pending)
+- Status: **Accepted** 2026-12-15 (founder, chat; ADR3-R1 and R3 are legal working assumptions, lawyer review still owed, uam is not cleared to link; ADR3-R4 is blocked on hardware)
 - Date: 2026-12-15
 - Deciders: founder accepts. Proposed by `gpu-renderer-engineer` (renderer-design task).
 - Consulted: `perf-engineer`, `switch-platform-engineer`, `build-ci-engineer`, `legal-steward` (licence and game-data review)

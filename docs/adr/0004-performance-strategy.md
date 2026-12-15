@@ -1,6 +1,6 @@
 # ADR 0004: Performance strategy and the go/no-go gate
 
-- Status: **Proposed** (needs the founder's decision on the gate values and on Q1-Q4)
+- Status: **Accepted** 2026-12-15 (founder, chat; gate values are blocked on hardware measurement and the founder's disc dump)
 - Date: 2026-12-15
 - Author: `perf-engineer`
 - Related: [PERFORMANCE.md](../architecture/PERFORMANCE.md), [TIMING_AND_THREADS.md](../architecture/TIMING_AND_THREADS.md),
