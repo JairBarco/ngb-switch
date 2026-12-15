@@ -247,14 +247,14 @@ TEST(nv2a_widths_and_unmodelled_registers) {
     CHECK(r.bus.stats(0).rejected == 1);
     // Unmodelled register: reads 0, writes dropped, both logged with their offset.
     const uint64_t before = r.dev.nv2a.unmodelled_log().total();
-    r.st32(NV + 0x400800, 0xABCD);
+    r.st32(NV + 0x008800, 0xABCD);
     CHECK(r.last == FaultResult::Handled);
-    CHECK(r.ld32(NV + 0x400800) == 0);
+    CHECK(r.ld32(NV + 0x008800) == 0);
     CHECK(r.dev.nv2a.unmodelled_log().total() - before == 2);
     AccessRecord rec[2];
     CHECK(r.dev.nv2a.unmodelled_log().snapshot(rec, 2) == 2);
-    CHECK(rec[0].off == 0x400800 && !rec[0].write);
-    CHECK(rec[1].off == 0x400800 && rec[1].write && rec[1].value == 0xABCD);
+    CHECK(rec[0].off == 0x008800 && !rec[0].write);
+    CHECK(rec[1].off == 0x008800 && rec[1].write && rec[1].value == 0xABCD);
 }
 
 TEST(apu_and_ac97_stubs_log_accesses) {

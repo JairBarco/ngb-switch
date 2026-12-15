@@ -594,15 +594,46 @@ All three are callbacks on the bus. They allocate nothing, take no locks, and ar
 
 ### 18.3 Pushbuffer path
 
-A guest write to `DMA_PUT` (through USER or CACHE1) kicks the pusher. If a `PushbufferSink` is attached, it receives
-`[get, put)` and returns the new `get`. A sink that is behind leaves `get` where it was, and the guest sees the
-backlog. With no sink, the model **drains**: `get = put`, the skipped bytes are counted, and a guest that waits for
-`get == put` keeps running. A `DMA_GET` write only sets the position. xemu kicks on that write too, but with
-`get != put` we wait for the next put rather than guess a wrap.
+**With guest RAM attached** (`Nv2a::set_ram(RamView)`, done by the runtime in `rt_boot.cpp`) the model runs a PFIFO
+DMA pusher and puller, synchronously inside the MMIO write that can unblock them (a `DMA_PUT` write, any PFIFO
+write, PGRAPH `INTR`, `FIFO`, `CTX_*` and `INCREMENT` writes), on the guest thread. Facts: envytools
+`docs/hw/fifo/dma-pusher.rst` and `puller.rst` (MIT) and xemu `pfifo.c`, `user.c`, `nv2a.c`, `pgraph/pgraph.c`,
+`pfb.c`, `pcrtc.c` at `9896f073e739` (LGPL-2.1-or-later, read for facts, no code copied; [ATTRIBUTION](../ATTRIBUTION.md)).
 
-`src/gfx` has no pushbuffer decoder yet, so nothing is attached today. The planned consumer records the range from
-the MMIO callback without blocking and decodes it on the render thread (section 4). That way it can feed fences,
-vblank and flips, which is the NV2A model's role in section 3.
+- **Pusher.** Runs while `CACHE1_PUSH0.ACCESS` and `CACHE1_DMA_PUSH.ACCESS` are set, the pusher is not suspended,
+  PGRAPH grants FIFO access and no software method is pending. Words come from guest physical RAM through the DMA
+  object named by `CACHE1_DMA_INSTANCE` (RAMIN: flags, limit, frame; base masked to 128 MiB). Commands: old jump
+  (`0x20000000` form), jump (`| 1`), call (`| 2`, one level, return address in `DMA_SUBROUTINE`), return
+  (`0x00020000`), increasing and non-increasing method headers (method bits 2-12, subchannel 13-15, count 18-28,
+  bit 30 non-increasing). A nested call, a stray return, a reserved form or a fetch past the DMA limit sets the
+  `DMA_STATE` error, suspends the pusher and raises PFIFO `DMA_PUSHER` (envytools; xemu leaves that interrupt
+  commented out). At most 4 Mi words per run, so a jump cycle cannot hang the MMIO callback.
+- **Puller.** Method 0 binds an object: RAMHT lookup (xemu's hash), engine recorded in `CACHE1_ENGINE`; an unknown
+  handle raises PFIFO `CACHE_ERROR` and drops the method. If PGRAPH's current channel is not valid, the bind raises
+  PGRAPH `CONTEXT_SWITCH` and waits until the guest's ISR loads `CTX_USER`/`CTX_CONTROL` and acknowledges.
+  Built-ins: `REF_CNT` (0x50) sets the reference counter that `USER_REF` reads; the NV1A semaphores (0x60-0x6C):
+  release writes guest RAM, acquire waits until the value appears (`DMA_PUSH.ACQUIRE`). Methods 0x180-0x1FC have
+  their handle parameter replaced by the instance (RAMHT). Every executed method goes to a `MethodSink`
+  (`MethodRecorder` in the runtime: counts only).
+- **Stub PGRAPH.** Loads the bound object's instance words into `CTX_CACHE1..5[subchannel]` and `CTX_SWITCH1..5`
+  (class = `CTX_SWITCH1 & 0xFF`). For Kelvin (0x97): `NO_OPERATION` with a non-zero parameter traps (`TRAPPED_ADDR`,
+  `TRAPPED_DATA_LOW`, `NSOURCE`), raises PGRAPH `ERROR` and holds the FIFO until acknowledged (xemu: a software
+  method); the flip counters (`SET_FLIP_READ/WRITE/MODULO`, `FLIP_INCREMENT_WRITE`, `FLIP_STALL` holding the puller
+  until the read counter differs from the write counter; `PGRAPH_INCREMENT` bit 1 advances the read counter); the
+  back-end semaphore (`SET_CONTEXT_DMA_SEMAPHORE`, `SET_SEMAPHORE_OFFSET`, `BACK_END_WRITE_SEMAPHORE_RELEASE` writes
+  guest RAM). Everything else is only recorded: nothing is drawn.
+- **Idle as the guest reads it.** `CACHE1_STATUS` bit 4 (empty) is set whenever no method waits; `DMA_PUSH` bit 4
+  (busy) reads 1 only while `get != put` and the pusher is not suspended (envytools field, behaviour (U));
+  `PGRAPH_STATUS` (0x400700) reads 0; `RUNOUT_STATUS` reads low-mark; `DMA_CTL` reads valid (xemu). PFIFO, PGRAPH
+  and PFB are register files (unmodelled registers read back what was written, as in xemu), with `PFB_CSTATUS` =
+  RAM size, `PFB_WBC` = 0, `PCRTC_START` stored and `PCRTC_RASTER` advancing per read. RAMIN (1 MiB at `0x700000`)
+  is device storage, as in xemu, not the top of guest RAM (DEV-4).
+
+**Without guest RAM** (device tests that predate the pusher) the older path stays: a `DMA_PUT` write hands
+`[get, put)` to a `PushbufferSink` if one is attached, or **drains** (`get = put`, bytes counted).
+
+On the host boot harness (ADR 0023, local only) the pusher takes the title past its GPU-idle wait into a steady
+60 Hz present loop: one `FLIP_INCREMENT_WRITE` per vblank. Counts are in the PR, never traces.
 
 ### 18.4 Interrupts
 
@@ -626,7 +657,8 @@ clang on x86_64 and arm64, plus a CMake job).
 
 | Suite | Tests | Checks | Covers |
 |---|---:|---:|---|
-| `test_devices` | 10 | 99 | guest loads and stores (assembler-produced words, including the B2 `[xbase, wN, uxtw]` form, `str x`, `stp`) through `handle_mmio_fault` on synthetic contexts: windows and overlap refusal, NV2A reset values, the vblank status/enable pair up to the IRQ line with W1C acknowledge and PMC masking, PFIFO/PGRAPH sources, PMC derived bits, put/get drain and sink, rejected byte accesses, unmodelled-register log, APU/AC97 logs and read-back, gaps still `NotMmio`, a late sink learning the level |
+| `test_devices` | 10 | 110 | guest loads and stores (assembler-produced words, including the B2 `[xbase, wN, uxtw]` form, `str x`, `stp`) through `handle_mmio_fault` on synthetic contexts: windows and overlap refusal, NV2A reset values, the vblank status/enable pair up to the IRQ line with W1C acknowledge and PMC masking, PFIFO/PGRAPH sources, PMC derived bits, put/get drain and sink, rejected byte accesses, unmodelled-register log, APU/AC97 logs and read-back, gaps still `NotMmio`, a late sink learning the level |
+| `test_devices_pfifo` | 12 | 566 | handmade pushbuffers in a synthetic RAM: increasing/non-increasing methods, a method split across kicks, subchannels and classes, jump/call/return, nested call, stray return, reserved command and DMA-limit errors (suspend + PFIFO interrupt), reference counter, PFIFO and Kelvin semaphores (acquire waits for RAM), software-method NOP interrupt and resume, context-switch interrupt and resume, unknown handle, FLIP_STALL and `PGRAPH_INCREMENT`, access bits, idle status, RAMIN/PFB/PCRTC registers |
 | `test_devices_real` | 3 | 16 | arm64 only: real CPU faults from inline-asm `ldr`/`str`/B2/`stp`/`strb`/`ldrh` on a reserved 4 GB window, served by the three devices |
 | `test_devices_kshim` | 2 | 16 | `MmMapIoSpace` refuses the windows before registration and maps them, identity, after `register_with`; guest accesses at the returned addresses reach the devices |
 
@@ -634,4 +666,4 @@ Counts are from macOS arm64 (Apple clang 21); x86_64 reports the real-fault suit
 
 ### 18.6 Open questions
 
-DEV-1..DEV-3 in [OPEN_QUESTIONS.md](../OPEN_QUESTIONS.md).
+DEV-1..DEV-4 in [OPEN_QUESTIONS.md](../OPEN_QUESTIONS.md).

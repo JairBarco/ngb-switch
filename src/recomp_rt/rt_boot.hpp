@@ -37,6 +37,7 @@ struct BootReport {
     uint64_t threads_created = 0, threads_exited = 0;
     uint64_t files_opened = 0;       // successful opens through the file backend
     uint64_t nv2a_kicks = 0;         // pushbuffer pointer writes that reached the NV2A model
+    std::string nv2a;                // NV2A pusher/puller counts (one line)
     uint64_t mmio_faults = 0;        // accesses served by the fault handler
     uint64_t usb_accesses = 0;       // register accesses to the USB controller stubs
     uint64_t icall_misses = 0, untranslated = 0, debug_prints = 0;

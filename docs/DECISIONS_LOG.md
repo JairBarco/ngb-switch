@@ -108,6 +108,7 @@ Milestone M0 (Scaffold) closed by the founder, 2026-12-15 (relayed in chat).
 | KINT-5 | ADR 0021 F1: messages below `min_sev` counted only; STUB exports logged once, then counted (standing policy) [A] | [KERNEL_SHIM.md §3](architecture/KERNEL_SHIM.md) | 2026-12-15 |
 | KINT-6 | Vblank 60/1 Hz by default (configurable), missed periods skipped (standing policy) [A] | [KSHIM_SCHED_GLUE.md §5b](architecture/KSHIM_SCHED_GLUE.md) | 2026-12-15 |
 | DEV-3 (follow-up) | The `IrqSink` seam now feeds the real kshim interrupt path (`SchedAdapter::irq_sink`); `IrqLatch` stays as the test sink [A] | [RENDERER.md §18.4](architecture/RENDERER.md) | 2026-12-15 |
+| DEV-4 | NV2A RAMIN as device storage and a synchronous PFIFO pusher/puller in the MMIO write (standing policy) [A] | [RENDERER.md §18.3](architecture/RENDERER.md) | 2026-12-15 |
 | PRES-1 | Presenter backend seam with the libnx framebuffer backend first; Vulkan on NXVK when the toolchain has it (standing policy) [A] | [ADR 0024](adr/0024-switch-presenter-backend.md) | 2026-12-15 |
 
 2026-12-15: the founder asked to start the ISO usage pass and the port work; both were delegated to subagents (standing policy, AGENTS.md).
