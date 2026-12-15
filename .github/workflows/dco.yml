@@ -19,7 +19,17 @@ jobs:
         run: |
           set -eu
           fail=0
+          # Exemptions (documented, deliberately narrow):
+          #  - merge commits are skipped by --no-merges; this covers the merge
+          #    commits GitHub authors for 'gh pr update-branch' / "Update branch".
+          #  - commits authored by dependabot[bot] cannot carry a human
+          #    Signed-off-by. Matched on the exact author name, not on the
+          #    commit message, so real contributors are still checked.
           for c in $(git rev-list --no-merges "$BASE..$HEAD"); do
+            if [ "$(git show -s --format=%an "$c")" = "dependabot[bot]" ]; then
+              echo "skip (dependabot[bot]): $(git show -s --format='%h %s' "$c")"
+              continue
+            fi
             if ! git show -s --format=%B "$c" | grep -Eq '^Signed-off-by: .+ <.+@.+>[[:space:]]*$'; then
               echo "Missing Signed-off-by: $(git show -s --format='%h %s' "$c")"
               fail=1
