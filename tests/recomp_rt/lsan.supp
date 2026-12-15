@@ -3,3 +3,5 @@
 # (rt_boot.cpp on_fatal, ADR 0023) and never resuming it, so the fail-loud message string built there is abandoned
 # with the fiber by design.
 leak:ngb::kshim::Kernel::call
+# clang inlines Kernel::call() into the runtime bridge, so the same allocation is reported under its caller.
+leak:ngb_rt_kernel_call
