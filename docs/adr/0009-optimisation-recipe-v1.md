@@ -50,7 +50,7 @@ priority order; each names its evidence and what must stay true.
 | A4 | Whole-program **LTO** (`-flto`, partitioned; `-flto=auto` jobs) for game code + runtime | Call-heavy kernels 1.05-1.1x faster (P); MW's LTO+PGO+direct calls ≈ +12 % fps on Switch ((M) MW) | Medium-high |
 | A5 | `-ffunction-sections -fdata-sections -Wl,--gc-sections`; keep `-fno-omit-frame-pointer` in game code while the sampling profiler needs x29 chains | Frame-pointer cost measured on the gcc runner (BENCH_RESULTS.md); profiler needs it (PERFORMANCE.md §2.1) | Medium |
 | A6 | **PGO is phase 2**, after the game runs: `-fprofile-generate` on device, `-fprofile-use -fprofile-correction`, MW's Horizon caveats (`-fno-profile-values`, keep `_start` first) | Small extra gain on the proxy (P); needs real game profiles to matter | Medium |
-| A7 | `-fno-semantic-interposition` is **not** needed | No effect for a `-fPIE` executable: identical NRO size in CI; no-op on the Mac (P) | High |
+| A7 | `-fno-semantic-interposition` is **not** needed (harmless; kept in `FS_recipe_v1` only for now) | Same NRO size with and without it in CI; ignored by clang on the Mac (P) | High |
 | A8 | If guest registers are pinned with GCC global register variables, compile those TUs with `-fno-lto` and enter them through an asm call boundary that clobbers the pinned registers | What `k2_pinned.c` does; `-fno-lto` is a precaution, we did not test the pinned TU under LTO (U) | Medium |
 
 ### B. Code-generation policy for the recompiler
