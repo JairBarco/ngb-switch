@@ -300,6 +300,15 @@ ScenarioResult scenario_prodcons(Config cfg, int producers, int consumers, int i
 
 std::vector<std::string> scenario_names() { return {"inversion", "inversion_cs", "mixed", "frame_loop", "prodcons"}; }
 
+uint64_t scenario_golden_hash(const std::string& name) {
+    if (name == "inversion") return 0xc15f80861cefd16bull;
+    if (name == "inversion_cs") return 0xc15f80861cefd16bull;  // same schedule: the CS hand-off is an event
+    if (name == "mixed") return 0x4cf08af3dcb4d603ull;
+    if (name == "frame_loop") return 0xc88366d2dde89336ull;
+    if (name == "prodcons") return 0xf929637f3c5317ceull;
+    return 0;
+}
+
 ScenarioResult run_scenario(const std::string& name, Config cfg, uint32_t seed) {
     if (name == "inversion") return scenario_inversion(cfg, false);
     if (name == "inversion_cs") return scenario_inversion(cfg, true);

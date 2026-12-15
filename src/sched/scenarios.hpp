@@ -40,6 +40,10 @@ ScenarioResult scenario_frame_loop(Config cfg, int frames = 120, int64_t game_ns
 ScenarioResult scenario_prodcons(Config cfg, int producers = 4, int consumers = 4, int items = 2000);
 
 std::vector<std::string> scenario_names();
+// Trace hash of run_scenario(name, Config{} with trace on, seed 7), recorded on macOS arm64 (clang). A different
+// compiler, CPU or fiber backend must reproduce it exactly: the simulated clock makes the schedule platform-independent.
+// Returns 0 for an unknown name. Changing scheduler behaviour on purpose means updating these values in the same PR.
+uint64_t scenario_golden_hash(const std::string& name);
 // Runs a scenario by name with default parameters (seed used by "mixed"). Unknown name: run = Error.
 ScenarioResult run_scenario(const std::string& name, Config cfg, uint32_t seed = 1);
 

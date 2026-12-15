@@ -32,6 +32,21 @@ TEST(every_scenario_replays_bit_for_bit) {
     }
 }
 
+TEST(golden_hashes_hold_on_this_platform) {
+    // Recorded on macOS arm64 + clang; CI checks them on Linux x86_64 + gcc and Linux arm64. A mismatch means the
+    // schedule changed: either a bug or an intended change (then update scenario_golden_hash in the same PR).
+    FOR_EACH_BACKEND(b) {
+        for (const std::string& name : scenario_names()) {
+            const ScenarioResult r = run_scenario(name, cfg(b), 7);
+            if (r.hash != scenario_golden_hash(name))
+                std::printf("  %s/%s: hash %016llx, golden %016llx\n", name.c_str(), to_string(b),
+                            static_cast<unsigned long long>(r.hash),
+                            static_cast<unsigned long long>(scenario_golden_hash(name)));
+            CHECK(r.hash == scenario_golden_hash(name));
+        }
+    }
+}
+
 TEST(mixed_seeds_differ_and_all_complete) {
     FOR_EACH_BACKEND(b) {
         std::vector<uint64_t> hashes;
