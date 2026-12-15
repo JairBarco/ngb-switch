@@ -281,13 +281,13 @@ def main():
             groups[key].append(r["_ns"])
             info[key] = r
         with open(checked_path(a.medians, ".csv", must_exist=False), "w", newline="") as f:
-            w = csv.writer(f)
-            w.writerow(["platform", "cpu_model", "flagset", "round", "kernel", "variant", "lever", "reps",
+            cw = csv.writer(f)
+            cw.writerow(["platform", "cpu_model", "flagset", "round", "kernel", "variant", "lever", "reps",
                         "median_ns_per_iter", "cv_pct", "checksum", "checksum_ok", "binary_sha256"])
             for key in sorted(groups, key=lambda k: (k[0], k[1], kernel_order(k[2]), k[3])):
                 r = info[key]
                 xs = groups[key]
-                w.writerow([r["platform"], r["cpu_model"], key[0], key[1], key[2], key[3], r["lever"], len(xs),
+                cw.writerow([r["platform"], r["cpu_model"], key[0], key[1], key[2], key[3], r["lever"], len(xs),
                             f"{st.median(xs):.2f}", f"{cv(xs):.2f}", r["checksum"], r["checksum_ok"],
                             r["binary_sha256"]])
     if a.json:

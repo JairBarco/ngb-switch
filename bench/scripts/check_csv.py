@@ -10,8 +10,9 @@ EXPECTED_KERNELS = {"K1", "K2", "K3", "K4", "K5", "K6", "K6S", "K7", "K8", "MIX"
 
 
 def main(paths):
-    bad = 0
+    total_bad = 0
     for path in paths:
+        bad = 0
         real = os.path.realpath(path)
         if not real.endswith(".csv") or not os.path.isfile(real):
             print(f"{path}: not a .csv file")
@@ -38,7 +39,8 @@ def main(paths):
         n_var = len({(r["kernel"], r["variant"]) for r in rows})
         print(f"{path}: {len(rows)} rows, {len(kernels)} kernels, {n_var} variants, "
               f"{'OK' if not bad else 'FAIL'}")
-    return 1 if bad else 0
+        total_bad += bad
+    return 1 if total_bad else 0
 
 
 if __name__ == "__main__":
