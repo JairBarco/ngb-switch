@@ -1,0 +1,17 @@
+# Synthetic scene written for ngb-switch (no game data). RENDERER.md §16.2 S04 subset: a random but deterministic
+# 8-stage configuration (our generator, seed 1234) over interpolated inputs. Mux and clamp thresholds make a few
+# pixels sensitive to float rounding on GPUs; up to 1 % outliers are allowed for that reason.
+scene s04c_random8
+desc 8 random general stages (seed 1234) + random final combiner, all inputs interpolated.
+size 64 64
+clear 0 0 0 1
+tolerance 2
+max_outliers 41
+scale_check off
+rc_random 1234 8
+v 0 0 v0=1,0,0,1 v1=0,0.2,0.4,0.6 t0=0.1,0.2,0.3,0.9 t1=1,1,0,0 t2=0.3,0.3,0.3,0.3 t3=0,0,1,1 fog=1
+v 64 0 v0=0,1,0,0.5 v1=0.4,0.2,0,0.1 t0=0.9,0.8,0.7,0.1 t1=0,1,1,1 t2=0.6,0.2,0.9,0.4 t3=1,0,0,0 fog=0.5
+v 64 64 v0=0,0,1,0 v1=0.2,0.2,0.2,0.2 t0=0.5,0.5,0.5,0.5 t1=1,0,1,0.5 t2=0.1,0.8,0.5,0.9 t3=0.5,1,0.5,0.5 fog=0
+v 0 0 v0=1,0,0,1 v1=0,0.2,0.4,0.6 t0=0.1,0.2,0.3,0.9 t1=1,1,0,0 t2=0.3,0.3,0.3,0.3 t3=0,0,1,1 fog=1
+v 64 64 v0=0,0,1,0 v1=0.2,0.2,0.2,0.2 t0=0.5,0.5,0.5,0.5 t1=1,0,1,0.5 t2=0.1,0.8,0.5,0.9 t3=0.5,1,0.5,0.5 fog=0
+v 0 64 v0=1,1,1,1 v1=0,0,0,0 t0=0.2,0.9,0.4,0.3 t1=0.5,0.5,0,1 t2=0.7,0.1,0.2,0.6 t3=0.2,0.4,0.8,0.1 fog=0.25

@@ -1,0 +1,13 @@
+# Synthetic scene written for ngb-switch (no game data). RENDERER.md §16.2 S09 subset: axis-aligned "HUD" quads
+# on integer and half-integer edges with a scissor, to check rect/scissor rounding when scaled.
+scene s09_hud_rects
+desc Adjacent HUD-like rects (no gaps expected at 1x and 2x), a half-pixel-offset rect and a scissor.
+size 80 60
+clear 0 0 0 1
+scissor 2 2 78 58
+rect 4 4 20 16 v0=1,1,1,1
+rect 20 4 36 16 v0=1,0,0,1
+rect 36 4 52 16 v0=0,1,0,1
+rect 52 4 76 16 v0=0,0,1,1
+rect 4.5 20.5 40.5 40.5 v0=1,1,0,1
+rect 44 20 90 70 v0=0,1,1,0.5

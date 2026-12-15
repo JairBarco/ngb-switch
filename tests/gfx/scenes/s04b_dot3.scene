@@ -1,0 +1,17 @@
+# Synthetic scene written for ngb-switch (no game data). RENDERER.md §16.2 S04 subset: dot product with expand
+# mappings and NV2A blue-to-alpha, gradient normals interpolated across a triangle pair.
+scene s04b_dot3
+desc dot(expand(t0), expand(c0)) into r0.rgb and r0.a (blue-to-alpha), shown through the final combiner.
+size 64 64
+clear 0 0 0 1
+rc_stages 1
+rc_stage 0 rgb t0:exp c0:exp zero zero -> r0 discard discard dot_ab b2a_ab
+rc_stage 0 alpha zero zero zero zero -> discard discard discard
+rc_const 0 c0 0.5 0.85 0.85 1
+rc_final zero zero r0 zero zero zero r0.a
+v 0 0 t0=0.5,1,0.5,1
+v 64 0 t0=1,0.5,0.5,1
+v 64 64 t0=0.5,0.5,1,1
+v 0 0 t0=0.5,1,0.5,1
+v 64 64 t0=0.5,0.5,1,1
+v 0 64 t0=0,0.5,0.75,1

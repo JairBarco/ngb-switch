@@ -1,0 +1,78 @@
+# Graphics library: host tests everywhere, plus the synthetic scenes rendered headless on Mesa lavapipe.
+# Only synthetic data we author is rendered here (tests/gfx/scenes); uploaded images are those renders.
+name: gfx
+on:
+  pull_request:
+    paths:
+      - "src/gfx/**"
+      - "tests/gfx/**"
+      - ".github/workflows/gfx.yml"
+  push:
+    branches: [main]
+    paths:
+      - "src/gfx/**"
+      - "tests/gfx/**"
+      - ".github/workflows/gfx.yml"
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  host-tests:
+    name: gfx host tests (ASan/UBSan)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and run src/gfx tests and the CPU scene check
+        run: make -C src/gfx test
+
+  lavapipe-scenes:
+    name: gfx scenes on lavapipe
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install the Vulkan loader, lavapipe and glslang from apt
+        id: deps
+        run: |
+          sudo apt-get update -q
+          if sudo apt-get install -y -q --no-install-recommends \
+              mesa-vulkan-drivers libvulkan-dev vulkan-tools glslang-tools; then
+            echo "available=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "available=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::Vulkan packages not installable on this runner image; lavapipe scenes skipped."
+          fi
+      - name: Probe for a lavapipe device
+        id: probe
+        if: steps.deps.outputs.available == 'true'
+        run: |
+          if vulkaninfo --summary > vulkaninfo.txt 2>&1 && grep -qi "llvmpipe" vulkaninfo.txt; then
+            echo "lavapipe=true" >> "$GITHUB_OUTPUT"
+            grep -iE "deviceName|driverInfo|apiVersion" vulkaninfo.txt || true
+          else
+            echo "lavapipe=false" >> "$GITHUB_OUTPUT"
+            cat vulkaninfo.txt || true
+            echo "::notice::No lavapipe device found; lavapipe scenes skipped."
+          fi
+      - name: Host tests with glslang (adds the GLSL syntax check of generated shaders)
+        if: steps.deps.outputs.available == 'true'
+        run: make -C src/gfx test
+      - name: Build the Vulkan scene runner
+        if: steps.probe.outputs.lavapipe == 'true'
+        run: make -C src/gfx vk-runner
+      - name: Render the synthetic scenes headless and compare with the CPU reference
+        if: steps.probe.outputs.lavapipe == 'true'
+        run: |
+          set +e
+          src/gfx/build/ngb-vk-scene-runner --scenes tests/gfx/scenes --shaders src/gfx/shaders \
+            --out vk-out --work vk-work
+          rc=$?
+          if [ "$rc" -eq 77 ]; then echo "::notice::Runner found no Vulkan device; skipped."; exit 0; fi
+          exit "$rc"
+      - name: Upload renders and diff images (failure only)
+        if: failure() && steps.probe.outputs.lavapipe == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: gfx-scene-diffs
+          path: vk-out/
+          if-no-files-found: ignore
+          retention-days: 14

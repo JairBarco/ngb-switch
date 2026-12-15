@@ -1,0 +1,18 @@
+# Synthetic scene written for ngb-switch (no game data). RENDERER.md §16.2 S04 subset: final combiner E*F,
+# v1+r0 sum with complement flags, constants and output mappings.
+scene s04d_final_ef
+desc r0 = (v0 + c0) * 0.5 (shr1); final = lerp(t1, ef, v1+r0) with ef = t0 * c1 (final constants).
+size 64 32
+clear 0 0 0 0
+rc_stages 1
+rc_stage 0 rgb v0 zero:inv c0 zero:inv -> discard discard r0 map=shr1
+rc_stage 0 alpha v0.a zero.a:inv c0.a zero.a:inv -> discard discard r0 map=shr1
+rc_const 0 c0 0.2 0.4 0.6 1
+rc_final t1 sum ef zero t0 c1 r0.a inv_v1
+rc_const final c1 0.9 0.5 0.1 1
+v 0 0 v0=1,0,0,1 v1=0,0,0,0 t0=1,1,1,1 t1=0,0,0,1
+v 64 0 v0=0,1,0,0 v1=0.5,0.5,0.5,0 t0=0.5,0.5,0.5,1 t1=0.5,0.5,0.5,1
+v 64 32 v0=0,0,1,1 v1=1,1,1,0 t0=0,0,0,1 t1=1,1,1,1
+v 0 0 v0=1,0,0,1 v1=0,0,0,0 t0=1,1,1,1 t1=0,0,0,1
+v 64 32 v0=0,0,1,1 v1=1,1,1,0 t0=0,0,0,1 t1=1,1,1,1
+v 0 32 v0=1,1,1,0.5 v1=0.25,0,0.75,0 t0=0.2,0.4,0.6,1 t1=0.7,0.2,0.1,1
