@@ -20,7 +20,7 @@ INC := -I. -I$(S) -I$(K) -I$(D) -I$(M)
 
 SCHED_SRC := fiber.cpp scheduler.cpp trace.cpp ngb_sched_c.cpp
 KSHIM_SRC := diag.cpp guest_mem.cpp mm.cpp pool.cpp ob.cpp vfs.cpp exports.cpp kernel.cpp file_io.cpp ke.cpp rtl.cpp \
-             hal.cpp xcrypt.cpp dispatch.cpp binding.cpp
+             hal.cpp xcrypt.cpp dispatch.cpp binding.cpp io.cpp
 GLUE_SRC := sched_adapter.cpp guest_seh.cpp vblank.cpp
 DEV_SRC := nv2a.cpp
 HDR := $(wildcard *.h *.hpp $(S)/*.hpp $(S)/*.h $(K)/*.hpp $(K)/*.h $(D)/*.hpp) $(M)/mmio_bus.hpp $(K)/exports.def \

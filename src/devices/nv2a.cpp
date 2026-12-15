@@ -109,8 +109,17 @@ void Nv2a::write32(uint32_t off, uint32_t v) {
 bool Nv2a::mmio_read(void* user, uint32_t off, unsigned size, uint64_t& value) {
     auto* d = static_cast<Nv2a*>(user);
     // Registers are 32 bits wide. 4- and 8-byte aligned accesses are served (8 = two registers, low first, as a
-    // pair or 64-bit access would split); narrower or unaligned accesses are rejected so they fault loudly.
-    if ((size != 4 && size != 8) || (off & (size - 1))) return false;
+    // pair or 64-bit access would split). 1- and 2-byte naturally aligned accesses address part of one register
+    // (the title's driver does byte accesses in the PRAMDAC/VGA ranges, seen on the host boot harness, ADR 0023):
+    // reads extract the bytes, writes read-modify-write. Unaligned accesses are rejected so they fault loudly.
+    if (off & (size - 1)) return false;
+    if (size == 1 || size == 2) {
+        uint32_t v = 0;
+        if (!d->read32(off & ~3u, v)) d->unknown_.record(off & ~3u, 4, false, 0);
+        value = (v >> (8 * (off & 3))) & (size == 1 ? 0xFFu : 0xFFFFu);
+        return true;
+    }
+    if (size != 4 && size != 8) return false;
     uint64_t out = 0;
     for (unsigned i = 0; i < size / 4; ++i) {
         uint32_t v = 0;
@@ -123,7 +132,20 @@ bool Nv2a::mmio_read(void* user, uint32_t off, unsigned size, uint64_t& value) {
 
 bool Nv2a::mmio_write(void* user, uint32_t off, unsigned size, uint64_t value) {
     auto* d = static_cast<Nv2a*>(user);
-    if ((size != 4 && size != 8) || (off & (size - 1))) return false;
+    if (off & (size - 1)) return false;
+    if (size == 1 || size == 2) {  // part of one register: read-modify-write (see mmio_read)
+        const uint32_t reg = off & ~3u;
+        uint32_t v = 0;
+        // Write-1-to-clear status registers: the bytes outside the access are not written on the bus (PCI byte
+        // enables), so they merge as 0; merging the read value would write its pending 1s back and clear them.
+        const bool w1c = reg == PMC_INTR_0 || reg == PFIFO_INTR_0 || reg == PGRAPH_INTR || reg == PCRTC_INTR_0;
+        if (!w1c) d->read32(reg, v);
+        const unsigned sh = 8 * (off & 3);
+        const uint32_t mask = (size == 1 ? 0xFFu : 0xFFFFu) << sh;
+        d->write32(reg, (v & ~mask) | ((uint32_t(value) << sh) & mask));
+        return true;
+    }
+    if (size != 4 && size != 8) return false;
     for (unsigned i = 0; i < size / 4; ++i) d->write32(off + 4 * i, uint32_t(value >> (32 * i)));
     return true;
 }

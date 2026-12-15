@@ -113,3 +113,17 @@ The TLS-slot behaviour (negative TLS index, `[TlsData] = TlsData + 4`) and the s
 `Partition5` were observed on the local host boot harness (ADR 0023). They are described in prose only, as generic
 XAPI/compiler behaviour; no game code, address or string from those runs is committed. Working assumption, not legal
 advice, lawyer review owed.
+
+## M4 I/O (feat/m4-io): Io manager, KPCR block, NV2A sub-word access
+All code is original, written for this project, GPL-3.0-or-later. **No third-party code was copied.** The sources below
+were read for facts only (structure layouts and documented I/O-manager semantics). No ReactOS source is cited by the change (if ReactOS is ever read: GPL-2.0-or-later, facts only, no code). Structure
+offsets were also checked against the title's lifted code on the local host boot harness; only kernel-structure offsets
+(public ABI facts) are in the tree, never game code, addresses or strings. Working assumption, not legal advice, lawyer
+review owed.
+
+| Source | URL | Version read | Licence (as read) | Status | Facts used |
+|---|---|---|---|---|---|
+| nxdk `lib/xboxkrnl/xboxkrnl.h` | https://github.com/XboxDev/nxdk/blob/848bc0e9b4cf/lib/xboxkrnl/xboxkrnl.h | `848bc0e9b4cf` | CC0-1.0 | Read for facts | `IRP`, `DRIVER_OBJECT`, `DEVICE_OBJECT`, `KDEVICE_QUEUE` layouts, `IRP_MJ_*` values (`src/kshim/io.cpp`) |
+| Cxbx-Reloaded `src/core/kernel/common/types.h` | https://github.com/Cxbx-Reloaded/Cxbx-Reloaded/blob/585c49a50af1/src/core/kernel/common/types.h | `585c49a50af1` | GPL-2.0-or-later | Read for facts | `KPCR` (SelfPcr 0x1C, Prcb 0x20, Irql 0x24, PrcbData 0x28) and `KPRCB` size 0x258 (`src/glue/sched_adapter.cpp`); first 0x14 bytes of `IO_STACK_LOCATION` |
+| Microsoft Windows driver documentation (IoCallDriver, IoCompleteRequest, IoSetCompletionRoutine, IoStartPacket, IoStartNextPacket, IO_STACK_LOCATION) | https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/wdm/ | read 2026-12-15 | Microsoft documentation (no code taken) | Read for facts | NT I/O-manager semantics (stack-location walk, SL_INVOKE_ON_* flags, STATUS_MORE_PROCESSING_REQUIRED, StartIo at DISPATCH_LEVEL); Xbox differences are not public, so the NT behaviour is assumed (unverified) |
+| xemu NV2A model | https://github.com/xemu-project/xemu/tree/9896f073e739a46102d8f4b97c7eaa3bac54c1aa/hw/xbox/nv2a | `9896f073e739` | LGPL-2.1-or-later; not copied | Already listed (R-02) | Write-1-to-clear interrupt status, kept for byte and halfword writes (`src/devices/nv2a.cpp`) |

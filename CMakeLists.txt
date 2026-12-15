@@ -53,13 +53,13 @@ endforeach()
 #     ASan/UBSan; this target set lets IDEs and ctest see them too. ---
 add_library(ngb_kshim STATIC
   src/kshim/binding.cpp src/kshim/diag.cpp src/kshim/dispatch.cpp src/kshim/exports.cpp src/kshim/file_io.cpp
-  src/kshim/guest_mem.cpp src/kshim/hal.cpp src/kshim/ke.cpp src/kshim/kernel.cpp src/kshim/mm.cpp src/kshim/ob.cpp
+  src/kshim/guest_mem.cpp src/kshim/hal.cpp src/kshim/io.cpp src/kshim/ke.cpp src/kshim/kernel.cpp src/kshim/mm.cpp src/kshim/ob.cpp
   src/kshim/pool.cpp src/kshim/rtl.cpp src/kshim/sched_stub.cpp src/kshim/vfs.cpp src/kshim/xcrypt.cpp
   src/kshim/posix_vfs.cpp src/kshim/xbe_image.cpp)
 target_include_directories(ngb_kshim PUBLIC src/kshim)
 target_compile_options(ngb_kshim PRIVATE -Wall -Wextra -Wpedantic)
 target_link_libraries(ngb_kshim PUBLIC ngb_platform)
-foreach(t exports mm pool ob file_io time_sync rtl hal_misc dispatch binding)
+foreach(t exports mm pool ob file_io time_sync rtl hal_misc dispatch binding io)
   add_executable(kshim_${t}_test tests/kshim/test_${t}.cpp)
   target_compile_definitions(kshim_${t}_test PRIVATE NGB_TEST_NAME="${t}")
   target_link_libraries(kshim_${t}_test PRIVATE ngb_kshim)

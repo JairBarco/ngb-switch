@@ -14,6 +14,8 @@
 #include <csignal>
 #include <cstddef>
 #include <vector>
+#include <chrono>
+#include <thread>
 
 extern "C" ptrdiff_t g_xbox_mem_offset;
 
@@ -48,6 +50,16 @@ int main(int argc, char** argv) {
         else if (a == "--time-limit-ms" && v) o.time_limit_ns = std::atoll(argv[++i]) * 1000000ll;
         else if (a == "--log" && v) log_path = argv[++i];
         else if (a == "--no-fault-handler") o.fault_handler = false;
+        else if (a == "--wall-limit-s" && v) {
+            // Watchdog: after N host seconds, log the live summary (recent MMIO faults) and exit (local triage).
+            const int secs = std::atoi(argv[++i]);
+            std::thread([secs]() {
+                std::this_thread::sleep_for(std::chrono::seconds(secs));
+                std::fprintf(stderr, "wall limit reached\n%s", ngb::boot::live_summary().c_str());
+                std::fflush(stderr);
+                std::_Exit(4);
+            }).detach();
+        }
         else if (a == "--dump" && v) {
             std::string l = argv[++i];
             for (size_t p = 0; p < l.size();) {

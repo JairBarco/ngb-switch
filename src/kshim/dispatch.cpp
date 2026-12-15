@@ -46,6 +46,19 @@ std::array<Bridge, kLastOrdinal + 1> make_table() {
     BR(9, x.ret(k.HalReadSMCTrayState(x.a(0), x.a(1))));
     BR(10, x.ret(0));  // DbgPrompt: no debugger, empty response
     BR(11, (void)0);   // DbgUnLoadImageSymbols
+    // ---- Io manager (io.cpp) ----
+    BR(59, x.ret(k.IoAllocateIrp(x.a(0))));
+    BR(65, x.ret(k.IoCreateDevice(x.a(0), x.a(1), x.a(2), x.a(3), x.a(4), x.a(5))));
+    BR(68, k.IoDeleteDevice(x.a(0)));
+    BR(72, k.IoFreeIrp(x.a(0)));
+    BR(73, k.IoInitializeIrp(x.a(0), x.a(1), x.a(2)));
+    BR(74, x.ret(k.IoInvalidDeviceRequest(x.a(0), x.a(1))));
+    BR(81, k.IoStartNextPacket(x.a(0)));
+    BR(82, k.IoStartNextPacketByKey(x.a(0), x.a(1)));
+    BR(83, k.IoStartPacket(x.a(0), x.a(1), x.a(2)));
+    BR(86, x.ret(k.IofCallDriver(x.a(0), x.a(1))));
+    BR(87, k.IofCompleteRequest(x.a(0), x.a(1)));
+    BR(359, k.IoMarkIrpMustComplete(x.a(0)));
     // ---- Ex ----
     BR(14, x.ret(k.ExAllocatePool(x.a(0))));
     BR(15, x.ret(k.ExAllocatePoolWithTag(x.a(0), x.a(1))));
