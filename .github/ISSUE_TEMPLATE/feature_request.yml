@@ -1,0 +1,22 @@
+name: Feature or settings request
+description: Suggest a feature, a graphics or performance setting
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Do not request or offer game files, disc images, keys, firmware or links to them.** Such issues are closed.
+  - type: textarea
+    id: what
+    attributes: {label: What would you like, description: And why.}
+    validations: {required: true}
+  - type: textarea
+    id: alt
+    attributes: {label: Alternatives considered}
+  - type: checkboxes
+    id: confirm
+    attributes:
+      label: Confirmation
+      options:
+        - label: This request involves no game data, keys, firmware or console-modification steps.
+          required: true
