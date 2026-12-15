@@ -5,7 +5,7 @@ Numbers are allocated by the orchestrator; never reuse one. An ADR is not edited
 supersede it with a new ADR instead.
 
 Statuses: `Proposed`, `Accepted`, `Superseded by NNNN`, `Rejected`. Agents propose; the founder accepts
-(see `docs/OPEN_QUESTIONS.md`). ADRs 0001-0008 were accepted on 2026-12-15 (founder, chat) and 0009-0016 the same day under the standing policy in AGENTS.md (0009: proxy-benchmark caveat; 0015: legal working assumption, lawyer review owed); legal caveats are kept
+(see `docs/OPEN_QUESTIONS.md`). ADRs 0001-0008 were accepted on 2026-12-15 (founder, chat) and 0009-0017 the same day under the standing policy in AGENTS.md (0009: proxy-benchmark caveat; 0015: legal working assumption, lawyer review owed); legal caveats are kept
 in each ADR and the decisions are listed in [`../DECISIONS_LOG.md`](../DECISIONS_LOG.md).
 
 Start from [`0000-template.md`](0000-template.md).
@@ -28,7 +28,7 @@ Start from [`0000-template.md`](0000-template.md).
 | 0014 | [Guest-thread scheduler: deterministic fibers with preemption points](0014-guest-thread-scheduler.md) | Accepted (2026-12-15) |
 | 0015 | [Kernel shim design and licensing](0015-kernel-shim.md) | Accepted (2026-12-15) with caveat |
 | 0016 | [Overlay menu architecture](0016-overlay-menu.md) | Accepted (2026-12-15) |
-| 0017 | [Kernel shim on the real scheduler, guest register state (S1)](0017-kshim-sched-glue.md) | Proposed |
+| 0017 | [Kernel shim on the real scheduler, guest register state (S1)](0017-kshim-sched-glue.md) | Accepted (2026-12-15) |
 | 0018 | [MMIO access path: one device bus, lift-time slow path first, fault-and-decode fallback](0018-mmio-fault-path.md) | Proposed |
 | 0019 | [Pre-hardware test runs on macOS](0019-mac-pre-hardware-test-runs.md) | Proposed |
 
