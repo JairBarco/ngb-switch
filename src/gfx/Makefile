@@ -7,8 +7,8 @@ CXX ?= c++
 SAN ?= -fsanitize=address,undefined
 CXXFLAGS ?= -std=c++17 -O1 -g -Wall -Wextra -Wpedantic -Werror $(SAN)
 BUILD ?= build
-ROOT := $(abspath ../..)
-T := $(ROOT)/tests/gfx
+# Relative paths on purpose: the checkout may live under a directory with spaces, which make cannot quote.
+T := ../../tests/gfx
 
 LIB_SRC := hash.cpp render_scale.cpp frame_stats.cpp frame_pacer.cpp rate_selector.cpp pacer_sim.cpp cache_fs.cpp pipeline_cache.cpp \
            combiner.cpp combiner_glsl.cpp ff_combiner.cpp image.cpp scene.cpp
@@ -40,7 +40,7 @@ $(BUILD)/ngb-scene-tool: $(T)/scene_tool.cpp $(BUILD)/libngbgfx.a $(LIB_HDR)
 	$(CXX) $(CXXFLAGS) $< $(BUILD)/libngbgfx.a -o $@
 
 test: all
-	@set -e; for t in $(TESTS); do (cd $(T) && $(CURDIR)/$(BUILD)/$$t); done
+	@set -e; for t in $(TESTS); do (cd $(T) && "$(CURDIR)/$(BUILD)/$$t"); done
 	@$(MAKE) --no-print-directory scenes
 
 scenes: $(BUILD)/ngb-scene-tool
@@ -51,7 +51,7 @@ bless: $(BUILD)/ngb-scene-tool
 
 # Vulkan runner: CI (gfx.yml) only. Plain flags: lavapipe + ASan together is slow and noisy.
 vk-runner: $(BUILD)/ngb-vk-scene-runner
-$(BUILD)/ngb-vk-scene-runner: $(T)/vk/vk_scene_runner.cpp $(addprefix $(CURDIR)/,$(LIB_SRC)) $(LIB_HDR)
+$(BUILD)/ngb-vk-scene-runner: $(T)/vk/vk_scene_runner.cpp $(LIB_SRC) $(LIB_HDR)
 	@mkdir -p $(BUILD)
 	$(CXX) -std=c++17 -O2 -g -Wall -Wextra $< $(LIB_SRC) -lvulkan -o $@
 

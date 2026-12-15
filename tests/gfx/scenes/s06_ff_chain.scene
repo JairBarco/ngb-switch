@@ -1,0 +1,16 @@
+# Synthetic scene written for ngb-switch (no game data). D3D fixed-function 3-stage chain: dot3, lerp by
+# texture factor alpha, add-signed with complemented diffuse.
+scene s06_ff_chain
+desc FF: dotproduct3(tex, tfactor) -> lerp(tex, current, tfactor) -> addsigned(current, diffuse:c).
+size 64 64
+clear 0 0 0 1
+ff_tfactor 0.75 0.6 0.9 0.4
+ff_stage 0 color dotproduct3 tex tfactor current alpha selectarg1 diffuse current current
+ff_stage 1 color lerp tex current tfactor alpha modulate tex current current
+ff_stage 2 color addsigned current diffuse:c current alpha selectarg1 current current current
+v 0 0 v0=1,0,0,1 t0=0.5,1,0.5,1 t1=1,0,0,1 t2=0,0,0,1
+v 64 0 v0=0,1,0,1 t0=1,0.5,0.5,0.5 t1=0,1,0,1 t2=0,0,0,1
+v 64 64 v0=0,0,1,1 t0=0.5,0.5,1,0 t1=0,0,1,1 t2=0,0,0,1
+v 0 0 v0=1,0,0,1 t0=0.5,1,0.5,1 t1=1,0,0,1 t2=0,0,0,1
+v 64 64 v0=0,0,1,1 t0=0.5,0.5,1,0 t1=0,0,1,1 t2=0,0,0,1
+v 0 64 v0=1,1,1,1 t0=0.2,0.2,0.2,1 t1=1,1,1,1 t2=0,0,0,1

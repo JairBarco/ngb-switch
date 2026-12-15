@@ -1,0 +1,13 @@
+# Synthetic scene written for ngb-switch (no game data). RENDERER.md §16.2 S04 subset: modulate, mux on r0.a.
+scene s04a_modulate_mux
+desc t0*v0 in stage 0 (alpha t0.a*v0.a); stage 1 muxes between r0 and t1 on r0.a (left half < 0.5, right half > 0.5).
+size 64 64
+clear 0 0 0 1
+rc_stages 2
+rc_stage 0 rgb t0 v0 zero zero -> r0 discard discard
+rc_stage 0 alpha t0.a v0.a zero zero -> r0 discard discard
+rc_stage 1 rgb r0 zero:inv t1 zero:inv -> discard discard r1 mux
+rc_stage 1 alpha r0.a zero.a:inv zero.a zero.a -> discard discard r1
+rc_final zero zero r1 zero zero zero r1.a
+rect 2 2 30 62 v0=1,0.8,0.6,1 t0=0.9,0.5,0.25,0.25 t1=0,1,0,1
+rect 34 2 62 62 v0=1,0.8,0.6,1 t0=0.9,0.5,0.25,0.75 t1=0,1,0,1

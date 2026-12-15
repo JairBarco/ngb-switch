@@ -1,0 +1,12 @@
+# Synthetic scene written for ngb-switch (no game data). RENDERER.md §16.2 S01 subset.
+scene s01_triangle
+desc Vertex-colour triangle over a clear colour, default combiner (r0 = v0, out = r0 + v1), scissor.
+size 64 48
+clear 0.1 0.2 0.3 1
+scissor 4 2 60 46
+v 8 4 v0=1,0,0,1
+v 58 12 v0=0,1,0,1
+v 20 44 v0=0,0,1,0.5
+v 40 30 v0=1,1,1,1 v1=0.2,0.1,0,0
+v 62 46 v0=1,1,0,1 v1=0.2,0.1,0,0
+v 30 47 v0=0,1,1,1 v1=0.2,0.1,0,0
