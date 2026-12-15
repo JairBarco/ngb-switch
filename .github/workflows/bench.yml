@@ -1,0 +1,65 @@
+name: bench
+# Synthetic benchmark harness (bench/): host build + smoke run on an ARM64 runner, and the Switch
+# NRO build in the devkitA64 image. No game data is involved anywhere.
+on:
+  pull_request:
+    paths: ["bench/**", ".github/workflows/bench.yml"]
+  push:
+    branches: [main]
+    paths: ["bench/**", ".github/workflows/bench.yml"]
+  workflow_dispatch:
+    inputs:
+      campaign:
+        description: "Also run the full proxy campaign on the ARM64 runner (noisy shared VM; gcc)"
+        type: boolean
+        default: false
+permissions:
+  contents: read
+jobs:
+  host-bench:
+    name: host-bench (linux arm64)
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+      - name: Toolchains
+        run: gcc --version | head -1; clang --version | head -1; nproc; grep -m1 -i "CPU part" /proc/cpuinfo || true
+      - name: Build and smoke (gcc, the devkitA64 compiler family)
+        run: make -C bench -j"$(nproc)" smoke CC=gcc
+      - name: Build and smoke (clang)
+        run: make -C bench -j"$(nproc)" smoke CC=clang BUILDROOT=../build/bench-clang
+      - name: Mini campaign incl. the gcc PGO flow (checks the scripts, not a measurement)
+        run: CC=gcc bench/scripts/run_host.sh --rounds 2 --reps 2 --scale 0.05 --flagsets "ref_nx ref_nx_ctl lto" --pgo-bases "ref_nx" --out ../build/bench/mini
+      - name: Full campaign (manual only)
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.campaign }}
+        run: CC=gcc bench/scripts/run_host.sh --rounds 5 --reps 8 --out ../build/bench/campaign
+      - name: Upload CSVs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ngb-bench-host-csv
+          path: |
+            build/bench/ref_nx/smoke.csv
+            build/bench-clang/ref_nx/smoke.csv
+            build/bench/mini/
+            build/bench/campaign/
+          if-no-files-found: warn
+          retention-days: 14
+  switch-bench:
+    name: switch-bench (devkitA64 NRO)
+    runs-on: ubuntu-latest
+    container:
+      image: devkitpro/devkita64:20260219
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build ngb-bench NROs (never changes clocks; read-back only)
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE" || true
+          make -C bench/switch -j"$(nproc)"
+          ls -l bench/switch/out/*.nro
+      - name: Upload NROs (our code only, no game data)
+        uses: actions/upload-artifact@v4
+        with:
+          name: ngb-bench
+          path: bench/switch/out/*.nro
+          if-no-files-found: error
+          retention-days: 14

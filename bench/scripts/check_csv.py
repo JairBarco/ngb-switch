@@ -1,0 +1,42 @@
+#!/usr/bin/env python3
+"""Smoke check for an ngb-bench CSV: every kernel ran, and every variant that must be exact
+matched its kernel baseline's checksum in every repetition. Standard library only.
+SPDX-License-Identifier: GPL-3.0-or-later"""
+import csv
+import sys
+
+EXPECTED_KERNELS = {"K1", "K2", "K3", "K4", "K5", "K6", "K6S", "K7", "K8", "MIX"}
+
+
+def main(paths):
+    bad = 0
+    for path in paths:
+        with open(path, newline="") as f:
+            rows = list(csv.DictReader(line for line in f if not line.startswith("#")))
+        if not rows:
+            print(f"{path}: no rows")
+            bad += 1
+            continue
+        kernels = {r["kernel"] for r in rows}
+        missing = EXPECTED_KERNELS - kernels
+        if missing and len(kernels) > 1:
+            print(f"{path}: missing kernels {sorted(missing)}")
+            bad += 1
+        for r in rows:
+            if r["exact_required"] == "1" and r["checksum_ok"] != "1":
+                print(f"{path}: checksum mismatch {r['kernel']}/{r['variant']} rep {r['rep']}")
+                bad += 1
+            if int(r["thread_cpu_ns"]) < 0 or int(r["wall_ns"]) <= 0:
+                print(f"{path}: bad timing {r['kernel']}/{r['variant']}")
+                bad += 1
+        n_var = len({(r["kernel"], r["variant"]) for r in rows})
+        print(f"{path}: {len(rows)} rows, {len(kernels)} kernels, {n_var} variants, "
+              f"{'OK' if not bad else 'FAIL'}")
+    return 1 if bad else 0
+
+
+if __name__ == "__main__":
+    if len(sys.argv) < 2:
+        print("usage: check_csv.py file.csv [...]")
+        sys.exit(2)
+    sys.exit(main(sys.argv[1:]))
