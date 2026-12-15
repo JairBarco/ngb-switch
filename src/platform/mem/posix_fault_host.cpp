@@ -81,6 +81,9 @@ void handler(int sig, siginfo_t* si, void* raw) {
     if (ExceptionSlotPool::Slot* slot = g_pool->acquire()) {
         load(slot->ctx, uc);
         uint32_t insn;
+        // Reading *pc is safe here: the fault came from a data access, so the faulting instruction itself was
+        // fetched, i.e. its page is mapped executable (and readable on Horizon/macOS arm64 user code). An
+        // instruction-fetch fault would have pc == si_addr, which the fault_addr/ea check later rejects as a mismatch.
         memcpy(&insn, reinterpret_cast<const void*>(slot->ctx.pc), sizeof insn);
         r = handle_mmio_fault(*g_bus, g_window, slot->ctx, insn, reinterpret_cast<uint64_t>(si->si_addr), g_log);
         if (r == FaultResult::Handled) store(slot->ctx, uc);

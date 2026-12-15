@@ -32,6 +32,8 @@ class MmioBus {
 public:
     static constexpr unsigned kMaxDevices = 16;
 
+    // Ordering: every add() must complete before posix_fault_host::install() (or any concurrent find()/read()/
+    // write()). add() is not synchronised with them; calling it while the fault handler can run is a data race.
     // Adds [base, base+size). Fails on size 0, wrap past 4 GB, overlap with a registered device, a full table, or
     // missing callbacks. name must outlive the bus (a string literal).
     bool add(const char* name, uint32_t base, uint32_t size, const MmioOps& ops);

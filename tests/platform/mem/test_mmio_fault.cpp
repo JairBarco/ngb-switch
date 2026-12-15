@@ -209,6 +209,17 @@ TEST(acquire_release) {
     CHECK(r.dev.get32(0x90) == 0x99);
 }
 
+TEST(window_smaller_than_access) {
+    Rig r;
+    for (uint64_t sz : {0ull, 1ull, 3ull, 8ull, 15ull}) {
+        r.win.size = sz;  // smaller than the 16-byte ldp q access: must not underflow into a huge bound
+        r.ctx.x[8] = r.host(0);
+        FaultContext before = r.ctx;
+        CHECK(r.run(0xad411d06) == FaultResult::OutsideWindow);  // ldp q6, q7, [x8, #32] (32 bytes)
+        CHECK(std::memcmp(&before, &r.ctx, sizeof before) == 0);
+    }
+}
+
 TEST(failures_leave_context_unchanged) {
     Rig r;
     r.ctx.x[1] = r.host(kDev);

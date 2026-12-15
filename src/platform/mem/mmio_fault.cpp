@@ -61,7 +61,9 @@ FaultResult handle_mmio_fault(MmioBus& bus, const GuestWindow& window, FaultCont
     const uint32_t total = access_bytes(d);
     rec.size = uint8_t(total);
     rec.write = d.load ? 0 : 1;
-    if (ea < window.host_base || ea - window.host_base > window.size - total) return done(FaultResult::OutsideWindow);
+    // window.size < total would underflow the subtraction below, so reject it first.
+    if (window.size < total || ea < window.host_base || ea - window.host_base > window.size - total)
+        return done(FaultResult::OutsideWindow);
     if (fault_addr != 0 && (fault_addr < ea || fault_addr - ea >= total)) return done(FaultResult::AddressMismatch);
     const uint32_t guest = uint32_t(ea - window.host_base);
     rec.guest_addr = guest;
