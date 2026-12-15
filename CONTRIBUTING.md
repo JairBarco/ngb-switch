@@ -9,6 +9,11 @@ any `.xbe`, extracted assets, audio/video, textures, code generated from the gam
 keys. Do not ask for them and do not offer them. Use hashes (for example SHA-256 of your own file) to identify a build.
 `scripts/check-no-game-data.sh` and the `guard` workflow enforce this; do not weaken or bypass them.
 
+**A pull request that contains game data in any commit is closed without merging, and its branch is deleted** (for a PR
+from a fork, the maintainers ask you to delete it). This holds even if a later commit removes the data: the PR is closed,
+not fixed in place. Start again from a fresh branch that never contained it. The repository merges by squash only, so
+only the reviewed final tree of a PR ever reaches `main`.
+
 ## What we need
 - Switch platform layer, renderer, settings, build system, tests with synthetic data, docs, CI.
 - Bug reports and measurements without game data (see the issue templates).

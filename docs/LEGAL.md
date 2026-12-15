@@ -10,6 +10,8 @@ decision is ADR 0008 (`docs/adr/0008-legal-stance.md`).
 2. Nothing derived from the game is published: no disc image, `.xbe`, assets, generated code, shader caches, saves or
    binaries that embed game code. Each user builds locally.
 3. We identify builds by hash only.
+   Pull requests that contain game data in any commit are closed unmerged and their branch is deleted (see
+   [CONTRIBUTING.md](../CONTRIBUTING.md)); `main` accepts squash merges only.
 4. No console-modification or copy-protection-defeating instructions. Running homebrew on a Switch needs a modified
    console, which is the user's own legal and warranty matter.
 5. Our code is GPL-3.0-or-later; contributions are signed off under the DCO.

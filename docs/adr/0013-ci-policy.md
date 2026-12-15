@@ -38,6 +38,16 @@ not enough: the recompiler pipeline emits huge C files, hex tables, resource blo
 8. **Paths with spaces:** a proper fix inside devkitPro's `switch_rules` is out of our hands. The Makefile fails early with a
    clear message; `scripts/build-switch.sh` mirrors to a no-space temp dir automatically; the Docker script mounts at `/work`.
 
+**Amendment 2026-12-15 (review F5, standing policy):** the review found that `guard.yml` scans only the PR tip, so a PR
+that adds a dump in one commit and deletes it in the next would pass, and a merge or rebase merge would carry that blob
+into `main`'s history. The repository is now **squash-merge only** (`allow_merge_commit: false`,
+`allow_rebase_merge: false`, `allow_squash_merge: true`, `delete_branch_on_merge: true`, checked with `gh api` on
+2026-12-15), so only the PR's final tree, which the guard scans, can reach `main`. A PR-history scanner is therefore not
+needed and is not built. A PR whose history contains game data is still closed unmerged and its branch deleted, because
+the blob stays reachable on the PR ref on GitHub (CONTRIBUTING.md, LEGAL.md); purging it from GitHub needs GitHub
+support. If merge or rebase merges are ever re-enabled, this amendment no longer holds and the scanner is needed first.
+Still for the owner: bind the required `no-game-data` check to the GitHub Actions app (it has `app_id: null`).
+
 ## Required status checks (for the orchestrator to apply after the wave-2 PRs land)
 Keep: `no-game-data`, `dco`, `host-tests`. Add from this PR: `guard-selftest`, `tools-tests (py3.9)`, `tools-tests (py3.12)`,
 `settings-tests (asan+ubsan)`, `shellcheck`, `markdown-links`, `actionlint`. Consider `switch-nro` once stable. Matrix job
