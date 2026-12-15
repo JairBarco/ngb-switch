@@ -173,6 +173,36 @@ class Hostile(XisoBase):
             xiso.Image(self.write("nl.iso", bytes(img)))
 
 
+    def entry_offsets(self, img):
+        """Byte offset of each root entry, by name (the synthetic tables are small and contiguous)."""
+        off, size = self.root_table(img)
+        out, pos = {}, off
+        while pos + 14 <= off + size and img[pos:pos + 2] != b"\xff\xff":
+            nlen = img[pos + 13]
+            out[bytes(img[pos + 14:pos + 14 + nlen]).decode("latin-1")] = pos
+            pos += (14 + nlen + 3) & ~3
+        return out
+
+    def test_shared_directory_table(self):
+        img = self.image({"d1": {"x": b"1"}, "d2": {"y": b"2"}})
+        ents = self.entry_offsets(img)
+        sec = struct.unpack_from("<I", img, ents["d1"] + 4)[0]
+        struct.pack_into("<I", img, ents["d2"] + 4, sec)    # both folders now read the same table
+        with self.assertRaisesRegex(xiso.XisoError, "shared"):
+            xiso.Image(self.write("shared.iso", bytes(img)))
+
+    def test_overlapping_files_refused_before_extract(self):
+        img = self.image({"a.bin": b"1", "b.bin": b"2", "c.bin": b"3"})
+        for pos in self.entry_offsets(img).values():
+            struct.pack_into("<II", img, pos + 4, 0, len(img))    # every file claims the whole image
+        p = self.write("bomb.iso", bytes(img))
+        with xiso.Image(p) as im:                                  # listing still works
+            self.assertEqual(im.totals()[2], 3 * len(img))
+        out = os.path.join(self.tmp, "out")
+        with self.assertRaisesRegex(xiso.XisoError, "overlapping"):
+            xiso.extract(p, out)
+        self.assertEqual(os.listdir(out), [])
+
 class Cli(XisoBase):
     def test_list_and_extract(self):
         out = io.StringIO()

@@ -15,6 +15,7 @@ import fnmatch
 import hashlib
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tarfile
@@ -254,6 +255,17 @@ def git(*a):
     return subprocess.run(["git", *a], check=False, capture_output=True, text=True).stdout
 
 
+def git_paths(*a):
+    """Paths from a git listing, NUL-separated and unquoted: with the default core.quotePath, a name with non-ASCII
+    bytes or a newline comes back as "t/caf\\303\\251.xbe", which is not a file, so it was silently skipped."""
+    out = subprocess.run(["git", "-c", "core.quotePath=false", *a, "-z"], check=False, capture_output=True).stdout
+    return [x for x in out.decode("utf-8", "surrogateescape").split("\0") if x]
+
+
+def git_ok(*a):
+    return subprocess.run(["git", *a], check=False, capture_output=True).returncode == 0
+
+
 def walk(d):
     for dp, _, fns in os.walk(d):
         for fn in fns:
@@ -267,7 +279,12 @@ def main(argv):
     allow = load_allow(ALLOW_FILE)
     deny = load_deny(DENY_FILE)
     if "--dir" in argv:
-        d = argv[argv.index("--dir") + 1]
+        i = argv.index("--dir") + 1
+        d = argv[i] if i < len(argv) else ""
+        if not os.path.isdir(d):
+            # A typo in a workflow must not turn into "ok" after scanning nothing.
+            print("error: --dir needs an existing directory, got %r" % d)
+            return 2
         cfg = Cfg(allow, deny, True)
         n = run(sorted(walk(d)), cfg, d)
         root = d
@@ -278,10 +295,14 @@ def main(argv):
         if "--files" in argv:
             files = argv[argv.index("--files") + 1:]
         elif "--all" in argv:
-            files = git("ls-files").splitlines()
+            files = git_paths("ls-files")
+        elif not git_ok("rev-parse", "--verify", "-q", "origin/main^{commit}"):
+            # Without origin/main the branch diff is empty and everything committed would pass unseen.
+            print("note: origin/main not found (no remote, or a fork named differently); scanning all tracked files")
+            files = git_paths("ls-files")
         else:
-            files = sorted(set(git("diff", "--name-only", "--cached").splitlines()
-                               + git("diff", "--name-only", "origin/main...HEAD").splitlines()))
+            files = sorted(set(git_paths("diff", "--name-only", "--cached")
+                               + git_paths("diff", "--name-only", "origin/main...HEAD")))
         n = run(files, cfg, root)
     if n:
         print("Game data and anything generated from it must stay out of the repository and release artifacts.")
@@ -395,6 +416,10 @@ def self_test():
             expect("allow-file without reason rejected", True)
         open(al, "w").write("# only a comment\n\n")
         expect("denylist file comments ok", load_deny(al) == set())
+        expect("--dir on a missing folder is an error", _quiet_main(["--dir", os.path.join(t, "nope")]) == 2)
+        expect("--dir without a value is an error", _quiet_main(["--dir"]) == 2)
+        if shutil.which("git"):
+            _git_self_test(t, expect)
     print("self-test: %s" % ("FAILED %d" % len(fails) if fails else "ok"))
     return 1 if fails else 0
 
@@ -408,6 +433,50 @@ def _tgz(members):
             ti.size = len(d)
             tf.addfile(ti, io.BytesIO(d))
     return bio.getvalue()
+
+
+def _quiet_main(argv):
+    import contextlib
+    cwd = os.getcwd()
+    try:
+        with contextlib.redirect_stdout(open(os.devnull, "w")):
+            return main(argv)
+    finally:
+        os.chdir(cwd)
+
+
+def _git_self_test(t, expect):
+    """Repo modes on a throwaway git repo: non-ASCII and newline names, and a clone with no origin/main."""
+    repo = os.path.join(t, "repo")
+    os.makedirs(os.path.join(repo, "t"))
+    env = dict(os.environ, GIT_CONFIG_NOSYSTEM="1", HOME=t)
+
+    def g(*a):
+        subprocess.run(["git", "-C", repo, *a], check=True, capture_output=True, env=env)
+
+    g("init", "-q")
+    g("config", "user.email", "selftest@example.invalid")
+    g("config", "user.name", "selftest")
+    with open(os.path.join(repo, "t", "ok.md"), "wb") as f:
+        f.write(b"hello\n")
+    g("add", "-A")
+    g("commit", "-q", "-m", "clean")
+    cwd = os.getcwd()
+    os.chdir(repo)
+    try:
+        expect("git --all passes a clean repo", _quiet_main(["--all"]) == 0)
+        for name in ("caf\u00e9.dat", "new\nline.dat"):
+            p = os.path.join(repo, "t", name)
+            with open(p, "wb") as f:
+                f.write(b"XBEH" + b"\0" * 16)
+            g("add", "-A")
+            g("commit", "-q", "-m", "x")
+            expect("git --all blocks %r" % name, _quiet_main(["--all"]) == 1)
+            expect("default mode without origin/main blocks %r" % name, _quiet_main([]) == 1)
+            g("rm", "-q", os.path.join("t", name))
+            g("commit", "-q", "-m", "rm")
+    finally:
+        os.chdir(cwd)
 
 
 def _quiet(rel, cfg, root):
