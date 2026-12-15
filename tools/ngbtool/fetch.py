@@ -7,16 +7,20 @@ tarball for that commit, the tarball's SHA-256, the subdirectory to keep, and a 
 Safety properties:
 - Nothing is vendored: the cache defaults to `$NGB_LOCAL/cache` (`~/ngb-local/cache`) and a cache inside any git
   work tree is refused.
-- The tarball is streamed: it is hashed and only the pinned subdirectory is unpacked, into a staging folder. The
-  staging folder becomes the cache entry only if the tarball's SHA-256 and the tree's SHA-256 both match the lock;
-  otherwise it is deleted. For the ngbrecomp source this means the repository's other folders (which hold
-  lifted game code, see ADR 0005) are never written to disk.
+- Hash first, then unpack: the tarball is copied to a temporary file next to the cache entry while it is hashed
+  (one archive of extra disk, capped at MAX_ARCHIVE_BYTES), and nothing is unpacked unless its SHA-256 matches the
+  lock. Only then is the pinned subdirectory unpacked from that copy into a staging folder, which becomes the cache
+  entry only if the tree's SHA-256 also matches; otherwise it is deleted. The temporary copy is always removed.
+  For the ngbrecomp source this means the repository's other folders (which hold lifted game code, see ADR 0005) are
+  never unpacked; they exist on disk only inside the compressed temporary copy, in the user's local cache, until
+  fetch() returns.
 - Archive members are checked one by one: no absolute paths, no `..`, symlinks must stay inside the tree, no
   device files. Python's tarfile extraction filters are not relied on (they need Python 3.12 or a late 3.9 patch).
 - `--offline` (or `NGB_OFFLINE=1`) never touches the network: it verifies the cache or fails with a clear message.
 """
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
@@ -35,6 +39,7 @@ from . import paths
 DEFAULT_LOCK = os.path.join(paths.REPO_ROOT, "deps", "recompiler.lock")
 MARKER = ".ngb-fetch.json"
 MAX_TREE_BYTES = 2 << 30
+MAX_ARCHIVE_BYTES = 2 << 30
 MAX_MEMBERS = 100000
 USER_AGENT = "ngb-switch-fetch/1"
 SHA_LEN = 64
@@ -190,6 +195,23 @@ def _open_stream(src: Source, archive: Optional[str]):
                          "downloaded yourself (it is verified against the same SHA-256)" % (src.url, e))
 
 
+def _spool(stream, path: str):
+    """Copy `stream` to `path` while hashing it; return (sha256 hex, byte count)."""
+    h = hashlib.sha256()
+    n = 0
+    with open(path, "wb") as out:
+        while True:
+            b = stream.read(1 << 16)
+            if not b:
+                break
+            n += len(b)
+            if n > MAX_ARCHIVE_BYTES:
+                raise FetchError("the archive is larger than %d bytes" % MAX_ARCHIVE_BYTES)
+            h.update(b)
+            out.write(b)
+    return h.hexdigest(), n
+
+
 def _safe_rel(name: str, src: Source) -> Optional[str]:
     """Map an archive member to a path inside the kept subtree, None to skip it, or raise if unsafe."""
     if name.startswith("/") or "\\" in name:
@@ -226,7 +248,8 @@ def _extract(reader: _HashingReader, src: Source, dest: str) -> int:
             # The lexical checks above do not see symlinks created by earlier members: "a/b" -> ".." makes
             # "a/b/c" live at the top of the tree, so a later "a/b/c" -> "../.." would escape. Every write is
             # therefore checked against the real (symlink-resolved) parent, and an existing link is never
-            # written through. This runs before the archive hash is known, so it must hold for any archive.
+            # written through. The archive hash is verified before this runs; these checks still hold for a
+            # hostile archive that matches its pin (defence in depth).
             if rel and (not _inside(dest_real, os.path.dirname(target)) or os.path.islink(target)):
                 raise FetchError("archive member %r would be written through a symlink or outside the toolkit "
                                  "tree" % m.name)
@@ -293,24 +316,32 @@ def fetch(src: Source, cache_dir: str, offline: bool = False, archive: Optional[
             "<tarball> with the file from %s" % (src.name, src.commit, final, src.url))
     os.makedirs(os.path.dirname(final), exist_ok=True)
     staging = os.path.join(os.path.dirname(final), ".staging-%s-%d" % (src.dirname, os.getpid()))
+    spool = os.path.join(os.path.dirname(final), ".download-%s-%d" % (src.dirname, os.getpid()))
     shutil.rmtree(staging, ignore_errors=True)
-    os.makedirs(staging)
     log("fetching %s at %s from %s" % (src.name, src.commit[:12], archive or src.url))
     try:
+        # 1. Copy and hash. Nothing is unpacked from an archive whose hash does not match the lock.
         stream = _open_stream(src, archive)
         try:
-            reader = _HashingReader(stream)
+            got, _ = _spool(stream, spool)
+        except OSError as e:
+            raise FetchError("download of %s failed: %s" % (archive or src.url, e))
+        finally:
+            stream.close()
+        if got != src.archive_sha256:
+            raise FetchError("SHA-256 mismatch for %s: expected %s, got %s. The download was discarded before "
+                             "anything was unpacked; it may be corrupted, or the host changed the archive. Do not "
+                             "edit the lock to make this pass without review." % (src.url, src.archive_sha256, got))
+        # 2. Unpack the verified copy (still member by member, with the path and symlink checks).
+        os.makedirs(staging)
+        with open(spool, "rb") as fh:
+            reader = _HashingReader(fh)
             try:
                 nbytes = _extract(reader, src, staging)
             except (tarfile.TarError, EOFError, OSError) as e:
                 raise FetchError("could not read the archive: %s" % e)
-        finally:
-            stream.close()
-        got = reader.h.hexdigest()
-        if got != src.archive_sha256:
-            raise FetchError("SHA-256 mismatch for %s: expected %s, got %s. The download was discarded; it may be "
-                             "corrupted, or the host changed the archive. Do not edit the lock to make this pass "
-                             "without review." % (src.url, src.archive_sha256, got))
+        if reader.h.hexdigest() != got:  # the copy changed between hashing and unpacking
+            raise FetchError("the downloaded archive changed while it was unpacked; try again")
         tree = tree_digest(staging)
         if src.tree_sha256 and tree != src.tree_sha256:
             raise FetchError("tree SHA-256 mismatch for %s/%s: expected %s, got %s. The extraction was discarded."
@@ -326,5 +357,8 @@ def fetch(src: Source, cache_dir: str, offline: bool = False, archive: Optional[
     except BaseException:
         shutil.rmtree(staging, ignore_errors=True)
         raise
+    finally:
+        with contextlib.suppress(OSError):
+            os.remove(spool)
     log("ok: %s verified (archive %s, tree %s) at %s" % (src.dirname, got[:16], tree[:16], final))
     return final

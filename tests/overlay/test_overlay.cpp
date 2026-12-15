@@ -44,10 +44,11 @@ TEST(chord_opens_and_closes_and_never_reaches_the_game) {
 TEST(chord_is_stripped_even_when_menu_stays_closed_flag_off) {
     // platform helper semantics the controller relies on
     CHECK(strip_overlay_chord(kOverlayChord | SW_X) == SW_X);
-    CHECK(strip_overlay_chord(SW_L | SW_R | SW_X) == (SW_L | SW_R | SW_X));  // L+R without Right is the game's
+    CHECK(strip_overlay_chord(SW_MINUS | SW_X) == (SW_MINUS | SW_X));  // Minus without R is the game's Back
     OverlayController o(Settings(), OperationMode::Docked);
-    OverlayOutput out = o.update(16, pad(SW_L | SW_R | SW_X));
-    CHECK(!o.menu.is_open() && out.game_buttons == (SW_L | SW_R | SW_X));
+    CHECK(o.chord_mask() == (SW_MINUS | SW_R));  // decision ADR2-Q7
+    OverlayOutput out = o.update(16, pad(SW_L | SW_R | SW_RIGHT | SW_X));  // the old chord is plain game input now
+    CHECK(!o.menu.is_open() && out.game_buttons == (SW_L | SW_R | SW_RIGHT | SW_X));
 }
 
 TEST(buttons_held_at_close_are_swallowed_until_released) {
@@ -64,13 +65,36 @@ TEST(buttons_held_at_close_are_swallowed_until_released) {
 
 TEST(buttons_held_at_open_do_not_navigate) {
     OverlayController o(Settings(), OperationMode::Docked);
-    o.update(16, pad(kOverlayChord));      // Right is part of the chord: must not step the focused row
-    o.update(16, pad(SW_L | SW_R));        // Right released first
-    o.update(16, pad(SW_L | SW_R));
+    o.update(16, pad(kOverlayChord | SW_RIGHT));  // Right held with the chord: must not step the focused row
+    o.update(16, pad(SW_R | SW_RIGHT));           // Minus released first
+    o.update(16, pad(SW_RIGHT));
     CHECK(o.menu.focus() == 0 && !o.menu.dirty());
     o.update(16, pad(0));
     tap(o, SW_DOWN);
     CHECK(o.menu.focus() == 1);
+}
+
+TEST(chord_is_configurable_from_settings) {
+    Settings s;
+    s.general.overlay_chord = "l+r+right";
+    OverlayController o(s, OperationMode::Docked);
+    CHECK(o.chord_mask() == (SW_L | SW_R | SW_RIGHT));
+    OverlayOutput out = o.update(16, pad(SW_MINUS | SW_R));  // the default no longer opens it
+    CHECK(!o.menu.is_open() && out.game_buttons == (SW_MINUS | SW_R));
+    o.update(16, pad(0));
+    out = o.update(16, pad(SW_L | SW_R | SW_RIGHT));
+    CHECK(o.menu.is_open() && out.game_buttons == 0);
+    // An invalid value falls back to the default instead of disabling the menu.
+    Settings bad;
+    bad.general.overlay_chord = "r";
+    OverlayController ob(bad, OperationMode::Docked);
+    CHECK(ob.chord_mask() == kOverlayChord);
+    // Reset all in the menu keeps the chord: it has no menu row, so resetting it would lock the user out of their binding.
+    o.update(16, pad(0));
+    o.menu.set_page(Page::Save);
+    CHECK(focus_field(o.menu, Field::ActResetAll));
+    o.menu.handle(Nav::Accept);
+    CHECK(o.menu.working().general.overlay_chord == "l+r+right");
 }
 
 TEST(button_mapping_to_menu_events) {

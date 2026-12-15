@@ -13,15 +13,23 @@ review; items blocked on the disc or hardware gate M3-M5.
 **Disc dependency.** M0-M2 need no game data. M3 and later need the founder's own disc dump, kept locally outside the
 repository. No agent fetches, asks for or searches for one. Each agent says exactly what it needs and waits.
 
+> **Names superseded (2026-12-15, review F28).** The tool and file names below predate [ADR 0010](adr/0010-user-build-driver.md).
+> What exists: `tools/identify.py` + `tools/editions.toml` = `tools/ngb verify-input` + [`docs/known-hashes.md`](known-hashes.md);
+> `tools/fetch-upstream.sh` + `third_party/upstream.lock` = `tools/ngb fetch-recompiler` + `deps/recompiler.lock`;
+> `tools/lift.sh`, `tools/build.sh` (and the later stages) = `tools/ngb build`; `platform/` = `src/platform`.
+> The model is unchanged; ADR 0010 and [USER_BUILD_FLOW.md](architecture/USER_BUILD_FLOW.md) are the current reference.
+
+Status as of 2026-12-15 (agents report; the founder closes milestones):
+
 | Milestone | Needs disc? | Status |
 |---|---|---|
-| M0 Scaffold | No | In progress |
-| M1 Toolchain + hello-world NRO | No | Not started |
-| M2 Platform layer with synthetic input | No | Not started |
-| M3 Recompile pipeline against the user's disc | **Yes** | Blocked on the founder's local disc dump |
+| M0 Scaffold | No | Exit criteria met (AGENTS.md, guard + CI, ADRs 0001-0016); founder closure pending |
+| M1 Toolchain + hello-world NRO | No | In progress: `Makefile`, pinned devkitA64 image, `build.yml` builds the NROs in CI; not yet run on a console |
+| M2 Platform layer with synthetic input | No | In progress: `src/platform` portable logic with host tests and the `ngb-diag` NRO (ADR 0012); scheduler, memory and display parts not built |
+| M3 Recompile pipeline against the user's disc | **Yes** | User-side driver ready (`tools/ngb`, ADR 0010); blocked on the founder's local disc dump |
 | M4 Boots | Yes | Not started |
-| M5 Playable at stable fps | Yes | Not started |
-| M6 Settings menu | Partly (UI and store no; tuning yes) | Not started |
+| M5 Playable at stable fps | Yes | Not started; proxy evidence and optimisation recipe v1 in [BENCH_RESULTS.md](architecture/BENCH_RESULTS.md) / ADR 0009 (gate G0 still open) |
+| M6 Settings menu | Partly (UI and store no; tuning yes) | In progress: settings library v3 and the overlay menu model with goldens (ADR 0016); Switch presenter backend not built |
 | M7 Enhancements | Yes | Not started |
 
 ---

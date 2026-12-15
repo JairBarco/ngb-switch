@@ -61,7 +61,8 @@ or **read XDVDFS in pure Python** (chosen; about 250 lines, read-only, bounds-ch
    `archive_prefix`, `subdir`, `tree_sha256`). Default source `ngbrecomp-xboxrecomp` (ngbrecomp's `xboxrecomp/`
    at `7f88422`), alternative `xboxrecomp` (upstream at `e71693b`); the founder accepted this default as a
    working assumption (RECOMP-5, 2026-12-15). Download streams through SHA-256 and a member-by-member safe extractor into a staging folder; it is promoted only if both hashes
-   match. Cache: `$NGB_CACHE` or `$NGB_LOCAL/cache` (`~/ngb-local/cache`). `--offline`/`NGB_OFFLINE=1` never uses the
+   match. (Amended 2026-12-15, review F1 follow-up: the tarball is first copied to a temporary file in the local cache while
+   it is hashed, and nothing is unpacked unless that hash matches the lock; the temporary copy is deleted afterwards.) Cache: `$NGB_CACHE` or `$NGB_LOCAL/cache` (`~/ngb-local/cache`). `--offline`/`NGB_OFFLINE=1` never uses the
    network; `--archive` accepts a tarball the player downloaded by other means, verified the same way.
 6. **Inputs**: folder with `default.xbe`; `default.xbe`; XDVDFS image detected by content (partition at 0,
    0x18300000, 0x0FD90000 or 0x02080000); a folder holding exactly one image; single-track `MODE1/2048` `.cue`.

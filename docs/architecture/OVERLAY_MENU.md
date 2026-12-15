@@ -27,7 +27,7 @@ It is split so that nothing in it depends on the console, the renderer or the ga
 | `raster.*`, `png.*` | software rasteriser and our own PNG codec (tests and preview only) |
 | `scenes.*` | the demo scenes shared by the goldens and the preview tool |
 
-Dependencies: `src/settings` (schema, `resolve()`), `src/platform/input_map.hpp` (`SwBtn`, `kOverlayChord`,
+Dependencies: `src/settings` (schema, `resolve()`), `src/platform/input_map.hpp` (`SwBtn`, `kOverlayChord`, `overlay_chord_mask`,
 `strip_overlay_chord`), `src/gfx/frame_stats.hpp` and `frame_pacer.hpp` (read only, not modified).
 
 ## 2. Pages and items
@@ -36,7 +36,7 @@ Six pages, switched with ZL / ZR (or touch). `[P]` marks a per-profile field (do
 | Page | Rows |
 |---|---|
 | Graphics | Editing profile (selector, Y), Resolution `[P]` (auto, 480p, 720p, 1080p, custom scale), Resolution scale `[P]` (0.50-4.50 step 0.25, greyed unless custom), Anisotropic filtering `[P]` (1-16x), Shadows `[P]`, Bloom `[P]`, Post-processing `[P]`, Widescreen 16:9 `[P]` |
-| Performance | Editing profile, Frame-rate mode `[P]` (60 / 30 display cap / 30 2-tick), V-Sync `[P]`, Performance overlay |
+| Performance | Editing profile, Frame-rate mode `[P]` (60 / 30 present cap, labelled "no CPU saving" / 30 2-tick), V-Sync `[P]`, Performance overlay |
 | Input | Controller layout, left and right stick dead zone (0-90 % step 5), Rumble strength (0-100 step 10) |
 | General | Language, Profile in use (auto, handheld, docked), Large text, High contrast |
 | Info | Console mode, render and output resolution (from `resolve()`), changes waiting for restart, unsaved changes, config error, warnings from loading |
@@ -47,9 +47,10 @@ writes edited values through `to_toml` and loads them again, so an out-of-range 
 off-grid because the file was hand-edited snap to the next grid point on the first step.
 
 ### Frame-rate mode
-The schema has only `fps_cap` 30 or 60. The menu shows three choices, matching ADR 0004 and `gfx::RateMode`:
-`60 fps` = `Fps60`, `30 fps (display cap)` = `PresentCap30` (`fps_cap = 30`), `30 fps (2-tick)` = `FullSpeed30`. The third choice
-is session-only state (`Extras::two_tick`) until the schema has a field (request in section 12) and is greyed out unless
+The menu edits the schema's per-profile `fps_mode` (settings v3, 2026-12-15), matching ADR 0004 and `gfx::RateMode`:
+`60 fps` = `fps_mode = "60"` = `Fps60`; `30 (no CPU saving)` = `"30_present"` = `PresentCap30`; `30 fps (2-tick)` =
+`"30_2tick"` = `FullSpeed30`. The present cap is labelled so it is never mistaken for a CPU-saving mode: the game still runs
+60 ticks per second and ADR 0004 rejects it as a performance lever. The 2-tick choice is skipped unless
 `Capabilities::two_tick` is true (`TickModeController::supports_forced_two_tick()`).
 
 ### Apply policy (the colour flags)
@@ -82,7 +83,9 @@ Another risky edit during the dialog restarts the timer but keeps the first snap
 (they cannot blank the screen). The 10 s timer is `Menu::confirm_ms`.
 
 ## 3. Input
-The platform layer already reserves the chord and strips it from the game (`kOverlayChord` = L+R+Right, from nfsmw-nx;
+The platform layer already reserves the chord and strips it from the game (`kOverlayChord` = Minus+R, decision ADR2-Q7; `[general]
+overlay_chord` rebinds it and `OverlayController::chord_mask()` follows the applied settings; an invalid value falls back to the
+default;
 `strip_overlay_chord`). `OverlayController::update(dt_ms, PadFrame)`:
 
 - chord rising edge opens or closes the menu (closing is refused during the confirmation dialog);
@@ -107,7 +110,8 @@ they do not fit (large text, Spanish). Limitation: large text at 1280x720 leaves
 a two-line row layout would fix that if it proves a problem on hardware.
 
 Themes: default (dark blue panel, blue focus bar) and high contrast (opaque black, white frame, yellow focus bar with black text,
-saturated markers). Large text and high contrast live in `Extras` (not in the schema; section 12) and take effect at once.
+saturated markers). Large text and high contrast are the schema's `[general] overlay_large_text` and `overlay_high_contrast` (settings v3), take
+effect at once and are saved with the file.
 
 ## 5. The font
 `font.cpp` is an original design: each glyph is 5 columns by 7 design rows (hex values, five bits per row), each design row drawn two
@@ -171,10 +175,9 @@ of the repeat timing.
 - Spanish wording; the key hint line assumes the Switch face-button names.
 
 ## 12. Requests and open questions
-Schema requests (the schema was not changed; this PR works around each one):
-1. `[docked]` / `[handheld]` `fps_mode` = "60" | "30_present" | "30_2tick" (replaces the 30/60 reading of `fps_cap` and persists the 2-tick choice).
-2. `[general]` `overlay_large_text` (bool) and `overlay_high_contrast` (bool).
-3. Optional: `[general]` `overlay_chord` (so the chord can be rebound; today it is the platform constant).
+Schema requests, all done in settings v3 (2026-12-15, review follow-up F10/F11): `[docked]`/`[handheld]` `fps_mode`;
+`[general]` `overlay_large_text`, `overlay_high_contrast` and the optional `overlay_chord`. The menu's former session-only
+`Extras` struct is gone.
 
 Questions: do we want a "Info" row for build id and GPU driver; is the 10 s timeout acceptable for people with slower reaction; should
 Save also be offered automatically when leaving the menu with unsaved changes; do we add a second overlay language later (the list is

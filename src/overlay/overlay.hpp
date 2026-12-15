@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Glue between the platform input and the menu: opens/closes on the platform chord (L+R+Right, platform::kOverlayChord),
+// Glue between the platform input and the menu: opens/closes on the platform chord (default Minus+R, platform::kOverlayChord;
+// [general] overlay_chord rebinds it),
 // turns pad state into menu navigation events with hold-to-repeat, blocks game input while the menu is open, and
 // draws performance overlay + menu. One instance per process, driven from the presenter thread once per frame.
 #pragma once
@@ -37,6 +38,8 @@ public:
     void draw(DrawList& dl) const { draw(dl, w_, h_); }
     void draw(DrawList& dl, int w, int h) const;
     bool perf_visible() const { return menu.applied().general.performance_overlay; }
+    // The chord in use: platform::SwBtn bits, rebuilt when the applied [general] overlay_chord changes.
+    std::uint64_t chord_mask();
 
 private:
     struct Repeat {
@@ -46,6 +49,8 @@ private:
     };
     int w_ = 1280, h_ = 720;
     bool chord_prev_ = false;
+    std::string chord_src_;            // applied().general.overlay_chord the mask was built from
+    std::uint64_t chord_ = 0;          // 0 until the first update
     std::uint64_t prev_buttons_ = 0, swallow_ = 0;
     bool touch_prev_ = false;
     Repeat rep_[4];  // up, down, left, right

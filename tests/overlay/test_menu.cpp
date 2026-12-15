@@ -264,23 +264,24 @@ TEST(fps_mode_choices_and_two_tick) {
     CHECK(focus_field(m, Field::FpsMode));
     CHECK(find_item(m.items(), Field::FpsMode)->value == "60 fps");
     m.handle(Nav::Right);
-    CHECK(m.working().docked.fps_cap == 30 && m.fps_choice(0) == FpsChoice::Cap30);
+    CHECK(m.working().docked.fps_mode == FpsChoice::Present30 && m.fps_choice(0) == FpsChoice::Present30);
+    CHECK(find_item(m.items(), Field::FpsMode)->value == "30 (no CPU saving)");  // present cap, ADR 0004
     CHECK(m.confirming());
     m.handle(Nav::Accept);
     m.handle(Nav::Right);  // 2-tick is not supported by this build: skipped, wraps to 60
-    CHECK(m.working().docked.fps_cap == 60 && m.fps_choice(0) == FpsChoice::Fps60);
+    CHECK(m.working().docked.fps_cap() == 60 && m.fps_choice(0) == FpsChoice::Fps60);
     m.handle(Nav::Accept);
     m.set_value(Field::FpsMode, 2);
-    CHECK(m.working().docked.fps_cap == 60);  // refused
+    CHECK(m.working().docked.fps_cap() == 60);  // refused
     m.caps.two_tick = true;
     m.set_value(Field::FpsMode, 2);
-    CHECK(m.working().docked.fps_cap == 30 && m.extras().two_tick[0] && !m.extras().two_tick[1]);
+    CHECK(m.working().docked.fps_mode == FpsChoice::TwoTick30 && m.working().handheld.fps_mode == FpsChoice::Fps60);
     CHECK(m.fps_choice(0) == FpsChoice::TwoTick30);
-    CHECK(r.last_extras.two_tick[0]);
+    CHECK(r.last_applied.docked.fps_mode == FpsChoice::TwoTick30);  // persisted through the schema (settings v3)
     CHECK(find_item(m.items(), Field::FpsMode)->value == "30 fps (2-tick)");
     m.handle(Nav::Accept);
     m.handle(Nav::Right);  // wraps 2-tick -> 60
-    CHECK(m.working().docked.fps_cap == 60 && !m.extras().two_tick[0]);
+    CHECK(m.working().docked.fps_mode == FpsChoice::Fps60);
 }
 
 TEST(profile_switching_and_mode_following) {
@@ -382,11 +383,18 @@ TEST(accessibility_flags) {
     CHECK(!m.large_text() && !m.high_contrast());
     CHECK(focus_field(m, Field::LargeText));
     m.handle(Nav::Accept);
-    CHECK(m.large_text() && r.last_extras.large_text);
+    CHECK(m.large_text() && r.last_applied.general.overlay_large_text);
     CHECK(focus_field(m, Field::HighContrast));
     m.handle(Nav::Accept);
-    CHECK(m.high_contrast() && m.applied_extras().high_contrast);
-    CHECK(m.dirty());  // not persisted yet (schema request), still tracked
+    CHECK(m.high_contrast() && m.applied().general.overlay_high_contrast);
+    CHECK(m.dirty());
+    m.set_page(Page::Save);
+    CHECK(focus_field(m, Field::ActSave));
+    m.handle(Nav::Accept);  // saved through the schema now (settings v3), so it survives a restart
+    CHECK(r.saves == 1 && r.last_saved.general.overlay_large_text && r.last_saved.general.overlay_high_contrast);
+    CHECK(!m.dirty());
+    m.set_page(Page::General);
+    CHECK(focus_field(m, Field::HighContrast));
     m.handle(Nav::Reset);
     CHECK(!m.high_contrast());
 }

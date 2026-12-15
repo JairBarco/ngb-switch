@@ -30,7 +30,10 @@ repetition; the only declared exception is `ssa_float_fasttrig`. The CSV records
 
 All variants of a kernel live in one binary and run interleaved, forward order on even repetitions and reverse on odd
 ones (ABBA); the first repetitions are written as `warmup=1` and ignored; A' controls give the noise floor; a lever
-"passes" only if its 95 % block-bootstrap interval excludes 1 and the control's includes 1 (`scripts/analyze.py`).
+"passes" only if its 95 % block-bootstrap interval lies entirely outside the noise band, which is the A' control's
+largest deviation from 1 (its whole interval) and never less than 1 % (`scripts/analyze.py`, `MIN_EFFECT`). A control
+whose interval excludes 1 widens the band; it does not void the run. Cross-build intervals over 3-6 rounds are
+percentile ranges, not confidence intervals (with n = 3 they are just min..max).
 Across flag sets, separate binaries run in interleaved rounds (forward, then reverse), paired by round.
 Thread placement: Linux pins to the current core; macOS cannot pin, so the thread runs at
 `QOS_CLASS_USER_INTERACTIVE` (performance cores); Switch pins to its start core.

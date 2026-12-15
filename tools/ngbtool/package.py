@@ -9,7 +9,7 @@ Layout (docs/architecture/PLATFORM_LAYER.md section 4), built under `<work>/dist
         switch/ngb-switch/
           ngb-switch.nro
           game/                the player's own extracted disc files
-          saves/               empty; the game writes UDATA and T here
+          saves/               empty; the game writes UDATA and TDATA here
           cache/               empty; shader cache and Z: data, safe to delete
           logs/                empty; ngb-switch.log
     (ngb-switch.toml, the settings file, is created by the game on first run.)

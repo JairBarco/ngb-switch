@@ -15,9 +15,19 @@ bool OverlayController::Repeat::fire(bool now, int dt) {
     return false;
 }
 
+std::uint64_t OverlayController::chord_mask() {
+    const std::string& want = menu.applied().general.overlay_chord;
+    if (chord_ == 0 || want != chord_src_) {
+        chord_src_ = want;
+        chord_ = overlay_chord_mask(want);
+    }
+    return chord_;
+}
+
 OverlayOutput OverlayController::update(int dt, const PadFrame& in) {
     menu.update(dt);
-    const bool chord = overlay_chord_held(in.buttons);
+    const std::uint64_t cm = chord_mask();
+    const bool chord = overlay_chord_held(in.buttons, cm);
     const bool rising = chord && !chord_prev_;
     chord_prev_ = chord;
 
@@ -30,7 +40,7 @@ OverlayOutput OverlayController::update(int dt, const PadFrame& in) {
         }
     }
     swallow_ &= in.buttons;  // a swallowed button is released once it goes up
-    const std::uint64_t eff = strip_overlay_chord(in.buttons) & ~swallow_;
+    const std::uint64_t eff = strip_overlay_chord(in.buttons, cm) & ~swallow_;
 
     if (menu.is_open()) {
         auto edge = [&](std::uint64_t bit) { return (eff & bit) && !(prev_buttons_ & bit); };
@@ -59,7 +69,7 @@ OverlayOutput OverlayController::update(int dt, const PadFrame& in) {
     OverlayOutput out;
     out.block_game_input = menu.is_open();
     out.want_pause = menu.is_open();
-    out.game_buttons = menu.is_open() ? 0 : (strip_overlay_chord(in.buttons) & ~swallow_);
+    out.game_buttons = menu.is_open() ? 0 : (strip_overlay_chord(in.buttons, cm) & ~swallow_);
     return out;
 }
 

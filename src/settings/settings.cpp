@@ -8,6 +8,8 @@
 #include <functional>
 #include <limits>
 #include <sstream>
+#include <sys/stat.h>
+#include <unistd.h>
 
 #include "toml_lite.hpp"
 
@@ -49,6 +51,56 @@ const char* to_string(ShadowQuality q) {
 const char* to_string(ControllerLayout l) {
     return l == ControllerLayout::XboxPosition ? "xbox_position" : "nintendo_label";
 }
+const char* to_string(FpsMode m) {
+    switch (m) {
+        case FpsMode::Fps60: return "60";
+        case FpsMode::Present30: return "30_present";
+        case FpsMode::TwoTick30: return "30_2tick";
+    }
+    return "60";
+}
+
+const std::vector<std::string>& chord_button_names() {
+    // Canonical order: system buttons, shoulders, face buttons, sticks, d-pad (so the default reads "minus+r").
+    static const std::vector<std::string> v = {"plus", "minus", "l",      "r",      "zl", "zr",   "a",    "b",
+                                               "x",    "y",     "lstick", "rstick", "up", "down", "left", "right"};
+    return v;
+}
+
+bool normalize_chord(const std::string& text, std::string* canonical) {
+    const std::vector<std::string>& names = chord_button_names();
+    std::vector<bool> used(names.size(), false);
+    std::string tok;
+    int count = 0;
+    auto take = [&]() {
+        if (tok.empty()) return false;
+        for (std::size_t i = 0; i < names.size(); ++i)
+            if (names[i] == tok) {
+                if (used[i]) return false;
+                used[i] = true;
+                ++count;
+                tok.clear();
+                return true;
+            }
+        return false;
+    };
+    for (char c : text) {
+        if (c == ' ' || c == '\t') continue;
+        if (c == '+') {
+            if (!take()) return false;
+            continue;
+        }
+        tok.push_back(static_cast<char>((c >= 'A' && c <= 'Z') ? c - 'A' + 'a' : c));
+        if (tok.size() > 8) return false;
+    }
+    if (!take() || count < 2 || count > 4) return false;
+    std::string out;
+    for (std::size_t i = 0; i < names.size(); ++i)
+        if (used[i]) out += (out.empty() ? "" : "+") + names[i];
+    if (canonical) *canonical = out;
+    return true;
+}
+
 const char* to_string(ProfileSelect p) {
     switch (p) {
         case ProfileSelect::Auto: return "auto";
@@ -71,6 +123,7 @@ const ResolutionPreset kPresets[] = {ResolutionPreset::Auto, ResolutionPreset::P
 const ShadowQuality kShadows[] = {ShadowQuality::Off, ShadowQuality::Low, ShadowQuality::Medium, ShadowQuality::High};
 const ControllerLayout kLayouts[] = {ControllerLayout::XboxPosition, ControllerLayout::NintendoLabel};
 const ProfileSelect kSelects[] = {ProfileSelect::Auto, ProfileSelect::Handheld, ProfileSelect::Docked};
+const FpsMode kFpsModes[] = {FpsMode::Fps60, FpsMode::Present30, FpsMode::TwoTick30};
 
 // ---- reading with validation ------------------------------------------------------------------
 
@@ -153,7 +206,19 @@ void read_profile(Reader& r, const std::string& t, GraphicsProfile& p) {
     r.boolean(t, "bloom", p.bloom);
     r.boolean(t, "post_processing", p.post_processing);
     r.boolean(t, "widescreen", p.widescreen);
-    r.one_of(t, "fps_cap", p.fps_cap, {30, 60});
+    if (r.find(t, "fps_mode")) {
+        r.enumeration(t, "fps_mode", p.fps_mode, kFpsModes);
+        if (const Value* v = r.find(t, "fps_cap"))
+            r.warn(t, "fps_cap", v->line, "replaced by fps_mode in version 3, ignored");
+    } else if (const Value* v = r.find(t, "fps_cap")) {
+        // A file with no or a newer config_version (no migration ran) may still carry the version 2 key.
+        if (v->type == Value::Type::Int && (v->i == 30 || v->i == 60)) {
+            p.fps_mode = v->i == 60 ? FpsMode::Fps60 : FpsMode::Present30;
+            r.warn(t, "fps_cap", v->line, "version 2 key, read as fps_mode \"" + std::string(to_string(p.fps_mode)) + "\"");
+        } else {
+            r.warn(t, "fps_cap", v->line, "not an allowed value, using default");
+        }
+    }
     r.boolean(t, "vsync", p.vsync);
 }
 
@@ -197,8 +262,33 @@ void migrate_1_to_2(Document& doc, Diagnostics& d) {
     }
 }
 
+// v3 replaces the per-profile fps_cap (30/60, where 30 was a present-only cap) with fps_mode, which also names the
+// game's 2-tick mode (ADR 0004). fps_cap 60 -> "60", 30 -> "30_present" (same behaviour as before; the user must pick
+// "30_2tick" explicitly, since it needs build support). Any other value falls back to the default with a warning.
+// The overlay keys added in v3 ([general] overlay_*) have defaults and need no migration.
+void migrate_2_to_3(Document& doc, Diagnostics& d) {
+    for (const char* name : {"docked", "handheld"}) {
+        auto t = doc.tables.find(name);
+        if (t == doc.tables.end()) continue;
+        auto k = t->second.find("fps_cap");
+        if (k == t->second.end()) continue;
+        const Value old = k->second;
+        t->second.erase(k);
+        if (t->second.count("fps_mode")) continue;  // already has the new key: keep it, drop the old one
+        if (old.type == Value::Type::Int && (old.i == 30 || old.i == 60)) {
+            Value s; s.type = Value::Type::String; s.line = old.line;
+            s.s = old.i == 60 ? "60" : "30_present";
+            t->second["fps_mode"] = s;
+        } else {
+            d.warnings.push_back(std::string("[") + name + "] fps_cap (line " + std::to_string(old.line) +
+                                 "): not an allowed value, using default");
+        }
+    }
+}
+
 using Migration = std::function<void(Document&, Diagnostics&)>;
-const Migration kMigrations[] = {nullptr /*0*/, migrate_1_to_2 /*1->2*/};
+const Migration kMigrations[] = {nullptr /*0*/, migrate_1_to_2 /*1->2*/, migrate_2_to_3 /*2->3*/};
+static_assert(sizeof(kMigrations) / sizeof(kMigrations[0]) == kConfigVersion, "one migration per version step");
 
 const char* kKnownTables[] = {"", "general", "input", "docked", "handheld"};
 
@@ -247,6 +337,16 @@ LoadResult load_from_string(const std::string& text) {
     r.string("general", "language", s.general.language);
     r.enumeration("general", "profile_select", s.general.profile_select, kSelects);
     r.boolean("general", "performance_overlay", s.general.performance_overlay);
+    r.boolean("general", "overlay_large_text", s.general.overlay_large_text);
+    r.boolean("general", "overlay_high_contrast", s.general.overlay_high_contrast);
+    if (const Value* v = r.find("general", "overlay_chord")) {
+        std::string c;
+        if (v->type != Value::Type::String) r.warn("general", "overlay_chord", v->line, "expected a string, using default");
+        else if (v->s.empty()) s.general.overlay_chord.clear();
+        else if (normalize_chord(v->s, &c)) s.general.overlay_chord = c;
+        else r.warn("general", "overlay_chord", v->line,
+                    "needs 2-4 different buttons from: plus minus l r zl zr a b x y lstick rstick up down left right; using default");
+    }
     r.enumeration("input", "layout", s.input.layout, kLayouts);
     r.real_in("input", "deadzone_left", s.input.deadzone_left, 0.0, 0.9);
     r.real_in("input", "deadzone_right", s.input.deadzone_right, 0.0, 0.9);
@@ -272,16 +372,69 @@ LoadResult load_from_string(const std::string& text) {
     return res;
 }
 
+namespace {
+bool file_exists(const std::string& p) {
+    struct stat st;
+    return ::stat(p.c_str(), &st) == 0;
+}
+bool read_all(const std::string& p, std::string* out) {
+    std::ifstream in(p, std::ios::binary);
+    if (!in) return false;
+    std::stringstream ss;
+    ss << in.rdbuf();
+    *out = ss.str();
+    return !in.bad();
+}
+bool posix_write(const std::string& path, const std::string& data) {
+    std::FILE* f = std::fopen(path.c_str(), "wb");
+    if (!f) return false;
+    bool ok = data.empty() || std::fwrite(data.data(), 1, data.size(), f) == data.size();
+    ok = std::fflush(f) == 0 && ok;
+    ok = ::fsync(fileno(f)) == 0 && ok;
+    ok = std::fclose(f) == 0 && ok;
+    return ok;
+}
+bool posix_rename(const std::string& a, const std::string& b) { return std::rename(a.c_str(), b.c_str()) == 0; }
+bool posix_remove(const std::string& p) { return std::remove(p.c_str()) == 0; }
+
+// Same states as platform::recover_save. Returns a note for the diagnostics, or an empty string.
+std::string recover_file(const std::string& path) {
+    const std::string tmp = path + ".tmp", bak = path + ".bak";
+    detail::FileOps& ops = detail::file_ops();
+    if (file_exists(path)) {
+        if (file_exists(tmp) && ops.remove_file(tmp)) return "removed '" + tmp + "' left by an interrupted save";
+        return std::string();
+    }
+    if (file_exists(bak)) {
+        // Cut between "path -> bak" and "tmp -> path": tmp was complete and verified before the first rename.
+        if (file_exists(tmp) && ops.rename_file(tmp, path)) return "interrupted save completed from '" + tmp + "'";
+        if (ops.rename_file(bak, path)) return "interrupted save: previous settings restored from '" + bak + "'";
+        return "interrupted save: could not restore '" + bak + "'";
+    }
+    if (file_exists(tmp) && ops.remove_file(tmp)) return "removed '" + tmp + "' left by an interrupted first save";
+    return std::string();
+}
+}  // namespace
+
+namespace detail {
+FileOps& file_ops() {
+    static FileOps ops{posix_write, posix_rename, posix_remove};
+    return ops;
+}
+}  // namespace detail
+
 LoadResult load_from_file(const std::string& path) {
-    std::ifstream in(path, std::ios::binary);
-    if (!in) {
+    const std::string note = recover_file(path);
+    std::string text;
+    if (!read_all(path, &text)) {
         LoadResult res;
+        if (!note.empty()) res.diag.warnings.push_back(note);
         res.diag.warnings.push_back("no settings file at '" + path + "', using defaults");
         return res;
     }
-    std::stringstream ss;
-    ss << in.rdbuf();
-    return load_from_string(ss.str());
+    LoadResult res = load_from_string(text);
+    if (!note.empty()) res.diag.warnings.insert(res.diag.warnings.begin(), note);
+    return res;
 }
 
 // ---- save --------------------------------------------------------------------------------------
@@ -307,8 +460,10 @@ void write_profile(std::ostringstream& o, const char* name, const GraphicsProfil
       << "post_processing = " << (p.post_processing ? "true" : "false") << "\n"
       << "# widescreen: 16:9 view instead of the original 4:3\n"
       << "widescreen = " << (p.widescreen ? "true" : "false") << "\n"
-      << "# fps_cap: 30 or 60. Game logic is tied to 60 Hz; 30 only halves how often frames are shown.\n"
-      << "fps_cap = " << p.fps_cap << "\n"
+      << "# fps_mode: \"60\" (default); \"30_2tick\" = 30 fps at full game speed using the game's own 2-tick mode (lowers the\n"
+      << "#   per-second render cost; only if this build supports it); \"30_present\" = present cap only: shows every second\n"
+      << "#   frame while the game still runs 60 ticks per second, so it does NOT reduce CPU load or fix slowdown.\n"
+      << "fps_mode = " << toml_lite::quote(to_string(p.fps_mode)) << "\n"
       << "# vsync: wait for the display refresh (recommended; off may tear)\n"
       << "vsync = " << (p.vsync ? "true" : "false") << "\n\n";
 }
@@ -325,7 +480,15 @@ std::string to_toml(const Settings& s) {
       << "# profile_select: auto (follow docked/handheld), handheld or docked (force one profile)\n"
       << "profile_select = " << toml_lite::quote(to_string(s.general.profile_select)) << "\n"
       << "# performance_overlay: show fps / frame time on screen\n"
-      << "performance_overlay = " << (s.general.performance_overlay ? "true" : "false") << "\n\n"
+      << "performance_overlay = " << (s.general.performance_overlay ? "true" : "false") << "\n"
+      << "# overlay_large_text / overlay_high_contrast: readability of the in-game menu\n"
+      << "overlay_large_text = " << (s.general.overlay_large_text ? "true" : "false") << "\n"
+      << "overlay_high_contrast = " << (s.general.overlay_high_contrast ? "true" : "false") << "\n"
+      << "# overlay_chord: buttons held together to open the in-game menu (2-4 of: plus minus l r zl zr a b x y lstick\n"
+      << "#   rstick up down left right, joined by +). Leave it commented out for the default, " << kDefaultOverlayChord << ".\n"
+      << (s.general.overlay_chord.empty() ? "# overlay_chord = " + toml_lite::quote(kDefaultOverlayChord)
+                                          : "overlay_chord = " + toml_lite::quote(s.general.overlay_chord))
+      << "\n\n"
       << "[input]\n"
       << "# layout: xbox_position (physical position kept: Switch B = Xbox A at the bottom, Switch A = Xbox B at the right,\n"
       << "#         Switch Y = Xbox X at the left, Switch X = Xbox Y at the top)\n"
@@ -342,18 +505,25 @@ std::string to_toml(const Settings& s) {
 }
 
 bool save_to_file(const std::string& path, const Settings& s, std::string* err) {
-    std::string tmp = path + ".tmp";
-    {
-        std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
-        if (!out) { if (err) *err = "cannot open '" + tmp + "' for writing"; return false; }
-        out << to_toml(s);
-        out.flush();
-        if (!out) { if (err) *err = "write failed for '" + tmp + "'"; return false; }
-    }
-    if (std::rename(tmp.c_str(), path.c_str()) != 0) {
-        std::remove(tmp.c_str());
-        if (err) *err = "rename to '" + path + "' failed";
+    detail::FileOps& ops = detail::file_ops();
+    const std::string tmp = path + ".tmp", bak = path + ".bak";
+    const std::string text = to_toml(s);
+    auto fail = [&](const std::string& why) {
+        ops.remove_file(tmp);
+        if (err) *err = why;
         return false;
+    };
+    if (!ops.write_file(tmp, text)) return fail("cannot write '" + tmp + "'");
+    std::string back;
+    if (!read_all(tmp, &back) || back != text) return fail("verify failed for '" + tmp + "'");
+    const bool had_old = file_exists(path);
+    if (had_old) {
+        if (file_exists(bak) && !ops.remove_file(bak)) return fail("cannot remove '" + bak + "'");
+        if (!ops.rename_file(path, bak)) return fail("cannot rename '" + path + "' to '" + bak + "'");
+    }
+    if (!ops.rename_file(tmp, path)) {
+        if (had_old) ops.rename_file(bak, path);  // put the previous file back
+        return fail("rename to '" + path + "' failed");
     }
     return true;
 }

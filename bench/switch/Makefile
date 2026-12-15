@@ -3,7 +3,8 @@
 #   make -C bench/switch              -> bench/switch/out/ngb-bench-<flagset>.nro for each flag set
 #   make -C bench/switch FLAGSETS=nxref
 # The repo path must not contain spaces (devkitPro Makefile limitation, docs/BUILDING.md).
-# Written for this project; not copied from the libnx templates. SPDX-License-Identifier: GPL-3.0-or-later
+# Written for this project; a few lines follow the libnx application template (switchbrew/switch-examples,
+# public domain mark; docs/ATTRIBUTION.md). SPDX-License-Identifier: GPL-3.0-or-later
 .SUFFIXES:
 ifeq ($(strip $(DEVKITPRO)),)
 $(error "Please set DEVKITPRO in your environment. export DEVKITPRO=<path to>/devkitpro")

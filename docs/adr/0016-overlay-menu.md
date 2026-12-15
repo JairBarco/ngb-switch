@@ -9,7 +9,8 @@ SETTINGS.md section 6 designs an nfsmw-nx-style in-game overlay ([repo](https://
 was built. Constraints: it must run on the console on top of a finished frame, in menus, videos and loading screens, without going
 through the game renderer; it must be testable on a Mac or Linux CI without a GPU; the schema in `src/settings` is fixed for this
 task; no third-party font or code may enter the repository (ADR 0008, AGENTS.md); the platform input layer already reserves the
-chord L+R+Right.
+chord L+R+Right (amended 2026-12-15, review F10: the chord is now Minus+R per decision ADR2-Q7 and configurable with
+`[general] overlay_chord`).
 
 ## Options considered
 1. **Dear ImGui (MIT).** Fast to build, but pulls a large third-party dependency and font data (needs an ATTRIBUTION entry and a
@@ -34,6 +35,9 @@ Details that matter:
   dialog that reverts everything after 10 s without an answer (SETTINGS.md section 6).
 - Frame-rate mode has three choices (60, 30 display cap, 30 2-tick, per ADR 0004). The 2-tick choice and the accessibility flags
   are session-only (`Extras`) until the schema grows fields; nothing is added to the schema here.
+  **Amended 2026-12-15 (review F10/F11):** settings v3 adds `fps_mode`, `overlay_large_text`, `overlay_high_contrast` and
+  `overlay_chord`; `Extras` is removed and the menu edits the schema directly. The 30 fps present cap is labelled
+  "30 (no CPU saving)" so it is not offered as a CPU-saving mode (ADR 0004).
 - Draw list = rects and text only, no clipping commands; the view emits only what fits. Keeps every backend trivial.
 - Goldens compare decoded pixels, not file bytes, so an encoder change does not invalidate them.
 

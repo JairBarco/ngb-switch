@@ -34,6 +34,10 @@ Settings must be testable without a Switch or game data.
   non-default keys; we prefer a complete, self-documenting file). Revisit if users object.
 - `fps_cap = 30` is a presentation cap only: game logic is tied to 60 Hz in the reference game (per the feasibility
   research, unverified for our build). A true 30 Hz logic mode is out of scope.
+  **Amended 2026-12-15 (review F11):** superseded by ADR 0004, which makes the game's own 2-tick mode the 30 fps MVP and
+  rejects a present-only cap as a performance lever. Settings v3 replaces `fps_cap` with `fps_mode` = "60" |
+  "30_present" | "30_2tick"; v2 files migrate `fps_cap = 30` to "30_present" (unchanged behaviour), and the file and
+  the menu say that "30_present" does not reduce CPU load.
 - Renderer options (anisotropic, shadow quality, bloom, post) are requests; the renderer may clamp them and must report
   what it applied so the overlay can show it.
 - Defaults are guesses until measured on hardware; they are recorded in SETTINGS.md section 5.

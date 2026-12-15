@@ -31,12 +31,11 @@ inline bool focus_field(Menu& m, Field f) {
 struct Recorder {
     int applies = 0, saves = 0;
     Settings last_applied;
-    Extras last_extras;
     bool save_ok = true;
     std::string save_err = "disk full";
     Settings last_saved;
     void attach(Menu& m) {
-        m.hooks.apply = [this](const Settings& s, const Extras& e) { ++applies; last_applied = s; last_extras = e; };
+        m.hooks.apply = [this](const Settings& s) { ++applies; last_applied = s; };
         m.hooks.save = [this](const Settings& s, std::string* err) {
             ++saves;
             last_saved = s;

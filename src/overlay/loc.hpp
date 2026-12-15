@@ -37,7 +37,7 @@ namespace ngb::overlay {
     X(Widescreen, "Widescreen 16:9", "Panorámico 16:9") \
     X(FpsMode, "Frame rate mode", "Modo de fotogramas") \
     X(Fps60, "60 fps", "60 fps") \
-    X(Fps30Cap, "30 fps (display cap)", "30 fps (límite)") \
+    X(Fps30Cap, "30 (no CPU saving)", "30 (no ahorra CPU)") \
     X(Fps30TwoTick, "30 fps (2-tick)", "30 fps (2 ticks)") \
     X(VSync, "V-Sync", "Sincronía vertical") \
     X(PerfOverlay, "Performance overlay", "Panel de rendimiento") \

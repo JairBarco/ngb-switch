@@ -136,7 +136,7 @@ void draw_viewer(const platform::SwitchPadState& raw, const platform::XboxPad& x
     for (const auto& b : kXbDigital) if (xb.buttons & b.bit) printf(" %s", b.name);
     for (int i = 0; i < platform::XA_COUNT; ++i) if (xb.analog[i]) printf(" %s=%u", kXbAnalog[i], xb.analog[i]);
     printf("\n  Lstick %6d %6d   Rstick %6d %6d\n", xb.lx, xb.ly, xb.rx, xb.ry);
-    printf("\noverlay chord L+R+Right held: %s (consumed, never reaches the game)\n", chord ? "YES" : "no");
+    printf("\noverlay chord Minus+R (default) held: %s (consumed, never reaches the game)\n", chord ? "YES" : "no");
     printf("\nL+R+Up: toggle layout   L+R+Down: toggle black/white   L+R+A / +B: rumble low / high motor\n");
     printf("L+R+Minus: back   L+R+Plus: exit\n");
     consoleUpdate(NULL);

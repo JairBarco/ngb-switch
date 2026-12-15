@@ -261,7 +261,9 @@ The problem: every new combination costs 50-100 ms on NVK, and up to 245 ms of h
 - **Validation:** reject the file on any mismatch. For the `VkPipelineCache`, also check the vendor, device and `pipelineCacheUUID`, as `ngbnx:backend.cpp:6345-6360` does. If the driver refuses the blob, start empty (`nfs:...dibujos.cpp:7596`).
 - **Writes:**
   - on the cache-writer thread, every 64 new entries or 60 s, as `nfs` does;
-  - via `tmp` then `rename`, so power loss never leaves a half-written file;
+  - via `tmp` + fsync, then `<file>` -> `<file>.bak`, `tmp` -> `<file>`, remove `.bak` (never a rename over an existing
+    file, which the Switch SD does not guarantee; `src/gfx/cache_fs.hpp`), and `recover_atomic()` before each load, so a
+    power cut never leaves a half-written or missing file;
   - flushed on suspend (`AppletMessage_FocusState` change) and on exit.
 - **Read cap:** 256 MB.
 - **Disable `MESA_SHADER_CACHE_DISABLE=1`.** Mesa's `sdmc:/.mesa` duplicates L2 (`nfs:docs/platform-notes.md`). `ngbnx` instead keeps it and patches its flush (`nxvk-cache.patch`). Measure both: it is in the plan below.

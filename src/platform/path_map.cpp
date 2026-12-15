@@ -180,8 +180,15 @@ MappedPath map_xbox_path(const PathRoots& roots, std::string_view p) {
             if (comps.empty() || !(fold_equal(comps[0], "UDATA") || fold_equal(comps[0], "TDATA"))) return fail(PathError::NotMapped);
             prefix = "saves";
             comps[0] = ascii_lower(comps[0]) == "udata" ? "UDATA" : "TDATA";
+            // Spell this title's own folder like T: and U: do, so E:\TDATA\5443000d and T:\ are one host folder.
+            if (comps.size() >= 2 && valid_title_id(roots.title_id) && fold_equal(comps[1], roots.title_id))
+                comps[1] = roots.title_id;
             break;
-        case Drive::T: prefix = "saves/T"; break;
+        case Drive::T:
+            // On the Xbox T:\ is E:\TDATA\<title id>; both spellings must reach the same folder (review F21).
+            if (!valid_title_id(roots.title_id)) return fail(PathError::NotMapped);
+            prefix = "saves/TDATA/" + roots.title_id;
+            break;
         case Drive::U:
             if (!valid_title_id(roots.title_id)) return fail(PathError::NotMapped);
             prefix = "saves/UDATA/" + roots.title_id;

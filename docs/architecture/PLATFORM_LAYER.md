@@ -44,7 +44,9 @@ use is known; alternative is L and R as triggers and ZL/ZR as black/white. Open 
   right motor to the high band via `HidVibrationValue`, scaled by `rumble_strength`. Rumble is stopped on pause, applet focus
   loss and exit. HD rumble handles are initialised only for connected pads. Handheld Joy-Cons rumble too.
 - **Hot-plug**: poll style set each frame; when player 1 changes controller type, rebuild the mapping; if no pad is connected the game keeps the last neutral state and the overlay shows "connect a controller".
-- **Overlay chord** L+R+Right is consumed by the platform and never reaches the game.
+- **Overlay chord** (default Minus+R, decision ADR2-Q7; rebind with `[general] overlay_chord`) is consumed by the platform and
+  never reaches the game while the whole chord is held; a partial chord passes through. L+R alone stays the game's Black+White
+  (PLATFORM-Q1). A lone Joy-Con has no Minus+R pair; single-Joy-Con players need a custom chord (limitation).
 - Touch (handheld) is used by the overlay only.
 
 ## 2. Audio output
@@ -61,13 +63,17 @@ use is known; alternative is L and R as triggers and ZL/ZR as black/white. Open 
 
 ## 3. Save data and profile directories
 Xbox saves live in `E:\UDATA\<TitleID>\<SaveID>\` and the game also uses `T:` (title data) and `Z:` (cache) partitions (XDK convention; mapping of exact IDs unverified, needs the XBE).
+Decision (2026-12-15, review F21, standing policy): `T:` and `E:\TDATA\<title id>` map to the same save root, as `U:` and
+`E:\UDATA\<title id>` already did; the title-id folder is spelled the same (upper-case hex) whichever way the game names it.
 Mapping to the SD card, no cloud, no Switch save-data device for homebrew by default:
 
 | Xbox path | Host path |
 |---|---|
 | `D:\` (game disc) | `<root>/game/` (user-supplied files) |
 | `E:\UDATA\...` | `<root>/saves/UDATA/...` |
-| `T:\` | `<root>/saves/T/` |
+| `E:\TDATA\...` | `<root>/saves/TDATA/...` |
+| `T:\` (title data; on the Xbox the same folder as `E:\TDATA\<title id>`) | `<root>/saves/TDATA/<title id>/` |
+| `U:\` (same as `E:\UDATA\<title id>`) | `<root>/saves/UDATA/<title id>/` |
 | `Z:\` | `<root>/cache/Z/` (disposable) |
 
 - A path-translation layer lower-cases and normalises separators; the SD card is FAT32/exFAT and case-insensitive, no names over 255, none of `<>:"|?*`.
@@ -82,7 +88,7 @@ sdmc:/switch/ngb-switch/
   ngb-switch.nro
   ngb-switch.toml          settings (SETTINGS.md)
   game/                    user-supplied disc contents (copied by the user; never shipped)
-  saves/UDATA, saves/T     persistent game data
+  saves/UDATA, saves/TDATA persistent game data (T: = saves/TDATA/<title id>, U: = saves/UDATA/<title id>)
   cache/                   shader caches, Z: data; safe to delete
   logs/ngb-switch.log      and one previous log
 ```
@@ -94,7 +100,7 @@ Preflight at boot: check the folders, check free space (warn under 100 MB), chec
 - **Operation mode**: query at start (`appletGetOperationMode`), and subscribe to the applet hook (`appletHook` / operation-mode-changed message) to get dock/undock events. On event: re-resolve settings, ask the renderer to recreate the swapchain/render target at a frame boundary, update clock request (perf-engineer). Debounce 500 ms (docking sends several events, unverified).
 - **Performance mode / clocks**: stock clocks; handheld GPU can request an official faster profile like nfsmw-nx does ([platform-notes](https://github.com/StevensND/nfsmw-nx/blob/main/docs/platform-notes.md)); handled by perf-engineer, not a setting yet.
 - **Focus / suspend**: on focus lost or HOME press: pause game time, stop audio and rumble, stop presenting. On sleep: same, plus flush any pending save. On resume: restore and re-poll input. An exit request (`appletMainLoop` returns false) triggers flush and clean shutdown within the OS grace period (short; keep exit work under about a second).
-- Frame pacing: vsync via the swapchain FIFO; `fps_cap` 30 presents every second vsync. Presentation limits from nfsmw-nx notes: three swapchain images, FIFO and IMMEDIATE only (Vulkan on NVK; deko3d option is renderer's call).
+- Frame pacing: vsync via the swapchain FIFO; `fps_mode = "30_present"` presents every second vsync (no CPU saving); `"30_2tick"` also forces the game's 2-tick mode (ADR 0004). Presentation limits from nfsmw-nx notes: three swapchain images, FIFO and IMMEDIATE only (Vulkan on NVK; deko3d option is renderer's call).
 - Overlay and loading screens are drawn by the platform presenter so they work during blocking loads.
 
 ## 6. Memory

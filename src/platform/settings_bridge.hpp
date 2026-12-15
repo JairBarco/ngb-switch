@@ -18,4 +18,7 @@ inline InputConfig input_config_from(const ngb::settings::Input& in,
     return c;
 }
 
+// The overlay chord from [general] overlay_chord (empty or invalid: the default Minus+R).
+inline uint64_t overlay_chord_from(const ngb::settings::General& g) { return overlay_chord_mask(g.overlay_chord); }
+
 }  // namespace ngb::platform

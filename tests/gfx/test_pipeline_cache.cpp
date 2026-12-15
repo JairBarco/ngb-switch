@@ -201,6 +201,80 @@ TEST(power_loss_keeps_previous_file) {
     CHECK(!fs.exists("/c/m.bin.tmp"));
 }
 
+TEST(flush_never_renames_over_an_existing_file) {
+    // MemFileSystem refuses rename-over-existing, like the Switch SD devoptab may (review F6). Repeated flushes must
+    // still update the file; before the fix every flush after the first failed silently.
+    MemFileSystem fs;
+    CHECK(fs.write_file("/a", blob(1, 1)) && fs.write_file("/b", blob(1, 2)));
+    CHECK(!fs.rename("/a", "/b"));  // the double really models the stricter contract
+    BlobCache c(fs, "/c/m.bin", CacheKind::Modules, 1 << 20);
+    for (int i = 0; i < 5; ++i) {
+        c.put(K(static_cast<std::uint64_t>(i)), blob(50, static_cast<std::uint8_t>(i)));
+        CHECK(c.flush());
+        BlobCache d(fs, "/c/m.bin", CacheKind::Modules, 1 << 20);
+        CHECK(d.load().status == LoadReport::Status::Ok);
+        CHECK_EQ(d.size(), static_cast<std::size_t>(i + 1));
+    }
+    CHECK(!fs.exists("/c/m.bin.tmp") && !fs.exists("/c/m.bin.bak"));
+}
+
+TEST(power_cut_at_every_step_of_a_flush_leaves_old_or_new) {
+    // Cut the power after k mutating calls, for every k until a flush completes; the next load must see either the
+    // previous file (1 record) or the new one (2 records), never an empty or corrupt cache.
+    bool saw_old = false, saw_new = false, completed = false;
+    for (std::size_t k = 0; k < 12 && !completed; ++k) {
+        MemFileSystem fs;
+        BlobCache c(fs, "/c/m.bin", CacheKind::Modules, 1 << 20);
+        c.put(K(1), blob(100, 1));
+        CHECK(c.flush());
+        c.put(K(2), blob(100, 2));
+        fs.power_cut_after(k);
+        completed = c.flush() && !fs.powered_off();
+        fs.restore_power();
+        BlobCache d(fs, "/c/m.bin", CacheKind::Modules, 1 << 20);
+        const LoadReport r = d.load();
+        CHECK(r.status == LoadReport::Status::Ok);
+        CHECK(d.size() == 1 || d.size() == 2);
+        CHECK(d.peek(K(1)) != nullptr);
+        saw_old |= d.size() == 1;
+        saw_new |= d.size() == 2;
+        CHECK(!fs.exists("/c/m.bin.tmp") && !fs.exists("/c/m.bin.bak"));  // recovery leaves a clean directory
+    }
+    CHECK(completed && saw_old && saw_new);
+}
+
+TEST(recover_atomic_states) {
+    MemFileSystem fs;
+    // Cut between "path -> bak" and "tmp -> path": the complete tmp is the newest version.
+    fs.files()["/p.tmp"] = blob(3, 2);
+    fs.files()["/p.bak"] = blob(3, 1);
+    CHECK(recover_atomic(fs, "/p") == Recovery::PromotedTmp);
+    CHECK(fs.files()["/p"] == blob(3, 2) && !fs.exists("/p.bak") && !fs.exists("/p.tmp"));
+    // Only the backup survived.
+    fs.files().clear();
+    fs.files()["/p.bak"] = blob(3, 1);
+    CHECK(recover_atomic(fs, "/p") == Recovery::RestoredBackup && fs.files()["/p"] == blob(3, 1));
+    // Committed file plus leftovers.
+    fs.files()["/p.tmp"] = blob(2, 9);
+    fs.files()["/p.bak"] = blob(2, 8);
+    CHECK(recover_atomic(fs, "/p") == Recovery::RemovedLeftovers && fs.files()["/p"] == blob(3, 1));
+    CHECK(!fs.exists("/p.tmp") && !fs.exists("/p.bak"));
+    // A first write that never committed.
+    fs.files().clear();
+    fs.files()["/p.tmp"] = blob(2, 9);
+    CHECK(recover_atomic(fs, "/p") == Recovery::RemovedLeftovers && !fs.exists("/p"));
+    CHECK(recover_atomic(fs, "/p") == Recovery::Nothing);
+    // The BlobCache reports what it recovered.
+    MemFileSystem fs2;
+    BlobCache c(fs2, "/m.bin", CacheKind::Modules, 1 << 20);
+    c.put(K(1), blob(10, 1));
+    CHECK(c.flush());
+    CHECK(fs2.rename("/m.bin", "/m.bin.bak"));
+    BlobCache d(fs2, "/m.bin", CacheKind::Modules, 1 << 20);
+    const LoadReport r = d.load();
+    CHECK(r.status == LoadReport::Status::Ok && r.recovery == Recovery::RestoredBackup && d.size() == 1);
+}
+
 TEST(corruption_is_quarantined_and_cache_recovers) {
     MemFileSystem fs;
     BlobCache c(fs, "/c/m.bin", CacheKind::Modules, 1 << 20);

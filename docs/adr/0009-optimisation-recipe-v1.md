@@ -76,9 +76,16 @@ Proxy numbers are given as "M1 + clang / N2 + gcc" (BENCH_RESULTS.md §4-5).
 | B13 | Fibers (user-mode context switch) for guest threads, not one host thread per guest thread | Round trip 27 ns vs 2.96 µs / 18 ns vs 4.46 µs (K8) | Medium (Horizon numbers pending) |
 | B14 | Pinned host registers for guest registers (GCC only) are optional | 1.05x on the gcc runner, just outside the control band | Low |
 
-Combined, B1-B3, B6-B8 and B10 cut the MIX kernel's time by **1.21x on the M1 and 1.44x on the gcc runner** (P).
-ADR 0004 gate G0 asks for ≥ 30 % on the Switch or a Tegra X1 proxy; these proxies do not decide G0, but the gcc result
-is above that line.
+Combined, B1-B3, B6-B8 and B10 cut the MIX kernel's time by **1.21x on the M1 and about 1.25x on the gcc runner** at
+the M1 MIX weights (P). The gcc run measured 1.44x, but that figure is a weighting artefact: the MIX was calibrated on
+the M1, and on gcc the unvectorised K6S kernel is about 31 % of the baseline time instead of 5.6 %.
+
+**What this does and does not prove (amended 2026-12-15, review F8/F9).** It shows that every recipe item is faster or
+equal on two proxies, within one binary and bit-exact. It does **not** clear ADR 0004 gate G0: G0 is defined over the
+codegen levers 2, 3, 4 and 7 on the Switch or a Tegra X1 proxy, and on MIX those levers give only about 1.09x (M1) and
+1.05x (gcc), below G0's ≥ 30 % target and its 15 % fallback line. Most of the recipe's gain comes from levers 8 and 9.
+G0 stays open until the A57 runs of BENCH_RESULTS.md §7; the earlier wording ("the gcc result is above that line") is
+withdrawn.
 
 ### C. Process requirements
 

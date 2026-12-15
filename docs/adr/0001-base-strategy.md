@@ -106,7 +106,11 @@ There are three facts that drive this decision.
   their MIT, BSD-3 or LGPL notices. Private, non-distributed builds by a user are outside the distribution
   conditions (open question Q1).
 
-## Decision (proposed)
+## Decision
+
+> Amended 2026-12-15 (review F28): the tool names in this ADR (`tools/fetch-upstream.sh`, `third_party/upstream.lock`,
+> `tools/apply-patches.sh`, `tools/editions.toml`) are superseded by [ADR 0010](0010-user-build-driver.md):
+> `tools/ngb fetch-recompiler`, `deps/recompiler.lock`, `tools/ngb build`, `docs/known-hashes.md`. The decision is unchanged.
 
 Adopt **E**.
 

@@ -45,7 +45,7 @@ Confidence labels used below (how likely the *direction and rough size* carry ov
 | Raw data | [bench/results/macos-arm64-m1/](../../bench/results/macos-arm64-m1/) (`summary.md`, `summary.json`, per-round medians, log) |
 
 Noise floor: within one binary the A' controls stayed within ±0.1 % to ±4.1 % (K1, the memory-bound kernel, is the
-noisiest). Across binaries the duplicate reference build stayed within ±1.3 % to ±4.6 %, but a flag that does nothing
+noisiest; `analyze.py` never uses a band narrower than ±1 %). Across binaries the duplicate reference build stayed within ±1.3 % to ±4.6 %, but a flag that does nothing
 on Mach-O (`-fno-semantic-interposition`, see §4) still moved some kernels by up to 6 % with run-to-run CV up to
 12 %. **Within-binary ratios are the reliable results; cross-binary (flag) ratios below about 1.07x are not.**
 
@@ -161,7 +161,13 @@ detectable change):
 | K6S | vector extension | 2.78x | 12.95x | yes (gcc `-O2` did not vectorise the per-lane loops) |
 | K7 | TLS counter | 0.87x | 0.97x | yes (slower) |
 | K7 | back-edge polls only | 1.11x | 1.23x | yes |
-| MIX | recipe v1 (cumulative) | **1.21x** | **1.44x** | yes |
+| MIX | recipe v1 (cumulative) | **1.21x** | 1.44x as measured; **≈ 1.25x** at the M1 MIX weights (see the note below and §6) | yes |
+
+**Note on the gcc MIX figure (corrected 2026-12-15, review F8).** The MIX iteration counts (`bench/src/mix.c`) were
+calibrated on the M1. On gcc the unvectorised K6S kernel is about 31 % of the baseline MIX time, against about 5.6 % on
+the M1, so the 13x K6S gain dominates the gcc MIX ratio. Re-weighting gcc's per-kernel speed-ups to the M1 profile gives
+**about 1.25x**, not 1.44x; the same linear model predicts 1.216x for the M1 MIX against 1.21x measured. 1.44x is a
+weighting artefact and must not be used for projections.
 
 **Flag sets on gcc** (vs `ref_nx`; the duplicate build's band was ±0.2-1.5 % except K1 ±10.9 % and MIX ±3.9 %):
 
@@ -180,7 +186,8 @@ K8 probes on the runner: fiber round trip 17.7 ns, thread hand-off round trip 4.
 What the second proxy changes:
 
 1. The High items (dispatch, direct calls, page check, flags elision, x87 renaming, NEON, back-edge polls) agree in
-   direction on both machines and compilers, and the MIX gain is larger with gcc (1.44x).
+   direction on both machines and compilers. The gcc MIX gain at the M1 weights is about 1.25x, close to the M1's 1.21x
+   (the raw 1.44x is a weighting artefact, see the note above).
 2. The register-file items (locals, global vs TLS) are not confirmed on gcc: they stay Medium, pending the Switch,
    where TLS goes through `-mtp=soft` (U).
 3. **Packing eager flags into one word is a trap with gcc** (2.5x slower). Recipe v1 forbids it (ADR 0009 B7).
@@ -207,26 +214,35 @@ profile (memory/geometry largest; PERFORMANCE.md §3), then applies the levers c
 The MIX baseline here uses the xboxrecomp memory path, not NX's page-checked one; against NX's path the memory step
 would be larger (K1: 2x).
 
-On the gcc runner the same MIX steps gave 1.00x, 1.01x, 1.05x, 1.07x and **1.44x** (§5); the last step is larger
-there because gcc left the per-lane SSE loops scalar.
+On the gcc runner the same MIX steps gave 1.00x, 1.01x, 1.05x, 1.07x and 1.44x (§5); the last step is larger
+there because gcc left the per-lane SSE loops scalar, and K6S weighs about 31 % of the gcc baseline instead of 5.6 %.
+At the M1 weights the gcc result is **about 1.25x** (review F8, 2026-12-15).
+
+**Gate G0 is not cleared by these results.** ADR 0004 G0 measures the codegen levers 2, 3, 4 and 7 together (guest RAM
+without `volatile`, registers as locals, flat-table dispatch, back-edge polls). On MIX those steps give about 1.09x on
+the M1 and 1.05x on gcc, below G0's ≥ 30 % target and even below its 15 % fallback line. Most of the recipe's gain comes
+from levers 8 and 9 (flag elision, x87 in `float`, explicit NEON). What is shown: each recipe item is faster or equal
+on two proxies within one binary, bit-exact. What is not shown: any number on an A57, G0 itself (it is defined on the
+Switch or a Tegra X1 proxy), and the tick share these kernels represent in the real game.
 
 **What that could mean on the Switch (E, low confidence).** About 75 % of the NX game thread is lifted game code (E:
 100 % minus HLE draw 13.4 %, NV2A FIFO parsing 4.9 % and part of the runtime, from the NX Alma profile in
-PERFORMANCE.md §3). A 1.21x gain on that share (M1) shrinks the tick by about 13 %; a 1.44x gain (gcc runner) by
-about 23 % (E). The A57 may show more than either: it is a narrower core that pays more for each extra dependent load
-and branch, and NX's ≈ 12-16 % of samples in translation instructions would mostly go (PERFORMANCE.md §3). We use
-−13 % and −25 % as the bracket. Against the stock
-projection of 26-31 ms mean and ≈ 32 ms P99 per tick (PERFORMANCE.md §1), that means:
+PERFORMANCE.md §3). A 1.21x gain on that share (M1) shrinks the tick by about 13 %; the re-weighted 1.25x (gcc runner) by
+about 15 % (E). The A57 may show more: it is a narrower core that pays more for each extra dependent load
+and branch, and NX's ≈ 12-16 % of samples in translation instructions would mostly go (PERFORMANCE.md §3), but that is
+unmeasured. We use −13 % and −15 % as the bracket (the earlier −25 % came from the 1.44x artefact and is withdrawn).
+Against the stock projection of 26-31 ms mean and ≈ 32-38 ms P99 per tick (PERFORMANCE.md §1), that means:
 
 | Scenario (E) | Tick mean | P99 | 30 fps full speed with the 2-tick mode (needs L+R ≤ 21.6 ms) | 60 fps (needs ≤ 16.7 ms) |
 |---|---|---|---|---|
-| Recipe v1, M1-like gain (−13 %) | 22.6-27.0 ms | ≈ 28 ms | Not yet | No |
-| Recipe v1, gcc-runner-like or larger gain (−25 %) | 19.5-23.3 ms | ≈ 24 ms | Borderline (mean yes, P99 no) | No |
-| + HLE draw path, lever 6 (−1-2 ms at 1785 MHz ≈ −1.5-3.5 ms at stock, E) | ≈ 17-21 ms | ≈ 21 ms | Likely | No |
-| + guarded native rewrites of the hottest functions (lever 5; MW: 34 → 35.4 fps, (M)) | lower | lower | Yes, with margin | Light scenes only (ADR 0004 "Target") |
+| Recipe v1, M1-like gain (−13 %) | 22.6-27.0 ms | ≈ 28-33 ms | No | No |
+| Recipe v1, re-weighted gcc gain (−15 %) | 22.1-26.4 ms | ≈ 27-32 ms | No | No |
+| + HLE draw path, lever 6 (−1-2 ms at 1785 MHz ≈ −1.5-3.5 ms at stock, E) | ≈ 19-25 ms | ≈ 24-31 ms | Not yet | No |
+| + the 2-tick mode and guarded native rewrites of the hottest functions (levers 1 and 5; MW: 34 → 35.4 fps, (M)) | lower | lower | Possible; unproven until measured with the game | Light scenes only (ADR 0004 "Target") |
 
-So the recipe is necessary but not sufficient: a stable 30 fps at stock needs recipe v1 **plus** the 2-tick mode
-(lever 1, needs the game, ADR 0004 G1) **plus** the HLE draw-path work; 60 fps everywhere stays a stretch goal.
+So the recipe is necessary but far from sufficient: a stable 30 fps at stock needs recipe v1 **plus** the 2-tick mode
+(lever 1, needs the game, ADR 0004 G1) **plus** the HLE draw-path work **plus** more than these proxies show (A57
+behaviour, native rewrites); 60 fps everywhere stays a stretch goal.
 
 ## 7. What to try first on hardware (founder, no game needed)
 
@@ -239,15 +255,13 @@ So the recipe is necessary but not sufficient: a stable 30 fps at stock needs re
    - **K1** `nx_checked` and `plain_window` vs `xr_volatile` (does the A57 pay more for `volatile` than the M1?);
    - **K2** `tls_struct` vs `global_struct` vs `pinned_x19_x25` (TLS cost under `-mtp=soft`; pinned registers exist
      only in the gcc/Switch build);
-   - **K4**, **K5**, **K6**, **K7** ratios, and the **MIX** cumulative steps (gate G0 of ADR 0004 wants ≥ 30 %);
+   - **K4**, **K5**, **K6**, **K7** ratios, and the **MIX** cumulative steps (gate G0 of ADR 0004 wants ≥ 30 % from levers 2, 3, 4 and 7 alone; the proxies give 1.05-1.09x for those, so G0 is open);
    - **K8**: fiber vs thread round trip, the cost of `svcGetInfo(ThreadTickCount)`, and whether `thread_cpu_ns`
      tracks `wall_ns` (its granularity is unverified).
 4. Optional: the `o3` and `lto` NROs, in the same ABBA way, to check the flag results on GCC + A57.
 
 ## 8. Ranked levers (proxy evidence) and what they become
 
-| Rank | Lever | Measured gain (P) | Confidence | Becomes |
-|---|---|---|---|---|
 Gains are "M1 + clang / N2 + gcc", within one binary unless marked as a flag set.
 
 | Rank | Lever | Measured gain (P) | Confidence | Becomes |

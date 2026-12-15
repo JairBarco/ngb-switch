@@ -24,7 +24,7 @@ static bool has_warning(const Diagnostics& d, const std::string& sub) {
 
 TEST(defaults_are_valid_and_differ_per_mode) {
     Settings s;
-    CHECK(s.docked.fps_cap == 60 && s.handheld.fps_cap == 60);
+    CHECK(s.docked.fps_mode == FpsMode::Fps60 && s.handheld.fps_mode == FpsMode::Fps60);
     CHECK(s.docked.shadow_quality == ShadowQuality::Medium);
     CHECK(s.handheld.shadow_quality == ShadowQuality::Low);
     CHECK(s.input.layout == ControllerLayout::XboxPosition);
@@ -45,7 +45,7 @@ TEST(roundtrip_modified) {
     s.docked.resolution_preset = ResolutionPreset::Scale;
     s.docked.resolution_scale = 3.25;
     s.docked.anisotropic = 16;
-    s.handheld.fps_cap = 30;
+    s.handheld.fps_mode = FpsMode::TwoTick30;
     s.handheld.widescreen = false;
     s.input.layout = ControllerLayout::NintendoLabel;
     s.input.deadzone_left = 0.25;
@@ -58,7 +58,7 @@ TEST(roundtrip_modified) {
     CHECK(r.settings.docked.resolution_preset == ResolutionPreset::Scale);
     CHECK(r.settings.docked.resolution_scale == 3.25);
     CHECK(r.settings.docked.anisotropic == 16);
-    CHECK(r.settings.handheld.fps_cap == 30);
+    CHECK(r.settings.handheld.fps_mode == FpsMode::TwoTick30 && r.settings.handheld.fps_cap() == 30);
     CHECK(!r.settings.handheld.widescreen);
     CHECK(r.settings.input.layout == ControllerLayout::NintendoLabel);
     CHECK(r.settings.input.deadzone_left == 0.25);
@@ -70,7 +70,7 @@ TEST(roundtrip_modified) {
 
 TEST(output_has_comments_and_version) {
     std::string t = to_toml(Settings());
-    CHECK(t.find("config_version = 2") != std::string::npos);
+    CHECK(t.find("config_version = 3") != std::string::npos);
     CHECK(t.find("# anisotropic") != std::string::npos);
     CHECK(t.find("[docked]") != std::string::npos && t.find("[handheld]") != std::string::npos);
 }
@@ -92,7 +92,7 @@ TEST(invalid_values_fall_back_with_warnings) {
     LoadResult r = load_from_string(txt);
     CHECK(r.diag.ok());
     CHECK(r.settings.docked.anisotropic == 4);
-    CHECK(r.settings.docked.fps_cap == 60);
+    CHECK(r.settings.docked.fps_cap() == 60);
     CHECK(r.settings.docked.resolution_scale == 4.5);
     CHECK(r.settings.docked.shadow_quality == ShadowQuality::Medium);
     CHECK(r.settings.docked.bloom == true);
@@ -138,7 +138,7 @@ TEST(parser_handles_comments_strings_numbers) {
 TEST(missing_version_warns_but_loads) {
     LoadResult r = load_from_string("[handheld]\nfps_cap = 30\n");
     CHECK(r.diag.ok());
-    CHECK(r.settings.handheld.fps_cap == 30);
+    CHECK(r.settings.handheld.fps_cap() == 30);
     CHECK(has_warning(r.diag, "config_version missing"));
 }
 
@@ -156,7 +156,7 @@ TEST(migrate_v1_to_v2) {
         CHECK(p->anisotropic == 8);
         CHECK(p->shadow_quality == ShadowQuality::High);
         CHECK(!p->bloom);
-        CHECK(p->fps_cap == 30);
+        CHECK(p->fps_cap() == 30);
         CHECK(!p->vsync);
     }
     CHECK(r.settings.general.language == "es");
@@ -171,7 +171,7 @@ TEST(newer_version_flagged_and_known_keys_read) {
     CHECK(r.diag.ok());
     CHECK(r.diag.newer_than_supported);
     CHECK(!r.diag.migrated);
-    CHECK(r.settings.docked.fps_cap == 30);
+    CHECK(r.settings.docked.fps_cap() == 30);
 }
 
 TEST(huge_config_version_is_newer_not_wrapped) {
@@ -181,7 +181,7 @@ TEST(huge_config_version_is_newer_not_wrapped) {
         CHECK(r.diag.ok());
         CHECK(r.diag.newer_than_supported);
         CHECK(!r.diag.migrated);
-        CHECK(r.settings.docked.fps_cap == 30);
+        CHECK(r.settings.docked.fps_cap() == 30);
     }
 }
 
@@ -237,6 +237,206 @@ TEST(file_save_load_atomic) {
     LoadResult missing = load_from_file(path);
     CHECK(missing.diag.ok() && !missing.diag.warnings.empty());  // defaults + warning, not an error
     CHECK(!save_to_file("/nonexistent_dir_ngb/x.toml", s, &err) && !err.empty());
+}
+
+// ---- SD-safe save: Switch semantics (no rename over an existing file) and power cuts -------------------------
+
+namespace sim {
+int ops_left = -1;  // mutating calls before the power cut; -1 = never
+bool cut() {
+    if (ops_left == 0) return true;
+    if (ops_left > 0) --ops_left;
+    return false;
+}
+bool exists(const std::string& p) { return access(p.c_str(), F_OK) == 0; }
+bool write_file(const std::string& p, const std::string& d) {
+    if (cut()) {  // the cut lands in the middle of this write: half the bytes reach the card
+        if (FILE* f = std::fopen(p.c_str(), "wb")) { std::fwrite(d.data(), 1, d.size() / 2, f); std::fclose(f); }
+        ops_left = 0;
+        return false;
+    }
+    FILE* f = std::fopen(p.c_str(), "wb");
+    if (!f) return false;
+    bool ok = std::fwrite(d.data(), 1, d.size(), f) == d.size();
+    return std::fclose(f) == 0 && ok;
+}
+bool rename_file(const std::string& a, const std::string& b) {
+    if (cut() || exists(b)) return false;  // Switch SD devoptab: rename over an existing file is not guaranteed
+    return std::rename(a.c_str(), b.c_str()) == 0;
+}
+bool remove_file(const std::string& p) { return !cut() && std::remove(p.c_str()) == 0; }
+struct Install {
+    detail::FileOps saved = detail::file_ops();
+    Install() { detail::file_ops() = {write_file, rename_file, remove_file}; ops_left = -1; }
+    ~Install() { detail::file_ops() = saved; ops_left = -1; }
+};
+}  // namespace sim
+
+static std::string temp_path(const char* tag) {
+    return std::string(getenv("TMPDIR") ? getenv("TMPDIR") : "/tmp") + "/ngb_settings_" + tag + "_" +
+           std::to_string(getpid()) + ".toml";
+}
+static void cleanup(const std::string& p) {
+    for (const char* s : {"", ".tmp", ".bak"}) std::remove((p + s).c_str());
+}
+
+TEST(save_never_relies_on_rename_over_existing) {
+    sim::Install fs;
+    const std::string p = temp_path("sd");
+    cleanup(p);
+    Settings s;
+    std::string err;
+    for (int aniso : {2, 8, 16}) {  // the second and third saves used to fail on the Switch SD (review F6)
+        s.docked.anisotropic = aniso;
+        CHECK(save_to_file(p, s, &err));
+        CHECK(load_from_file(p).settings.docked.anisotropic == aniso);
+    }
+    CHECK(!sim::exists(p + ".tmp") && sim::exists(p + ".bak"));  // one rolling backup
+    cleanup(p);
+}
+
+TEST(power_cut_at_every_step_of_a_save_leaves_old_or_new) {
+    sim::Install fs;
+    const std::string p = temp_path("cut");
+    bool saw_old = false, saw_new = false, completed = false;
+    for (int k = 0; k < 10 && !completed; ++k) {
+        cleanup(p);
+        Settings old_s, new_s;
+        old_s.docked.anisotropic = 2;
+        new_s.docked.anisotropic = 16;
+        std::string err;
+        CHECK(save_to_file(p, old_s, &err));  // a previous save with its own backup cycle
+        CHECK(save_to_file(p, old_s, &err));
+        sim::ops_left = k;
+        completed = save_to_file(p, new_s, &err) && sim::ops_left != 0;
+        sim::ops_left = -1;  // power back; the next boot loads
+        LoadResult r = load_from_file(p);
+        CHECK(r.diag.ok());
+        const int a = r.settings.docked.anisotropic;
+        CHECK(a == 2 || a == 16);
+        saw_old |= a == 2;
+        saw_new |= a == 16;
+        CHECK(!sim::exists(p + ".tmp"));
+    }
+    CHECK(completed && saw_old && saw_new);
+    cleanup(p);
+}
+
+TEST(load_recovers_interrupted_save_states) {
+    const std::string p = temp_path("rec");
+    auto put = [](const std::string& f, const Settings& s) { std::ofstream(f, std::ios::binary) << to_toml(s); };
+    Settings a, b;
+    a.docked.anisotropic = 2;
+    b.docked.anisotropic = 16;
+    // Cut between "path -> bak" and "tmp -> path": the verified tmp is the newest version.
+    cleanup(p);
+    put(p + ".bak", a);
+    put(p + ".tmp", b);
+    LoadResult r = load_from_file(p);
+    CHECK(r.settings.docked.anisotropic == 16 && has_warning(r.diag, "interrupted save completed"));
+    CHECK(sim::exists(p) && !sim::exists(p + ".tmp"));
+    // Only the backup survived.
+    cleanup(p);
+    put(p + ".bak", a);
+    r = load_from_file(p);
+    CHECK(r.settings.docked.anisotropic == 2 && has_warning(r.diag, "restored"));
+    // Committed file plus a half-written tmp from a later cut: the file wins, the tmp goes.
+    std::ofstream(p + ".tmp", std::ios::binary) << "[docked";
+    r = load_from_file(p);
+    CHECK(r.diag.ok() && r.settings.docked.anisotropic == 2 && !sim::exists(p + ".tmp"));
+    // A first save that never committed: defaults, the tmp is removed.
+    cleanup(p);
+    std::ofstream(p + ".tmp", std::ios::binary) << "config_vers";
+    r = load_from_file(p);
+    CHECK(r.diag.ok() && r.settings.docked.anisotropic == Settings().docked.anisotropic && !sim::exists(p + ".tmp"));
+    cleanup(p);
+}
+
+// ---- schema v3: fps_mode, overlay readability flags, overlay chord -------------------------------------------
+
+TEST(v3_defaults) {
+    Settings s;
+    CHECK(kConfigVersion == 3);
+    CHECK(!s.general.overlay_large_text && !s.general.overlay_high_contrast);
+    CHECK(s.general.overlay_chord.empty());
+    CHECK(std::string(kDefaultOverlayChord) == "minus+r");
+    const std::string t = to_toml(s);
+    CHECK(t.find("fps_mode = \"60\"") != std::string::npos);
+    CHECK(t.find("fps_cap") == std::string::npos);
+    CHECK(t.find("does NOT reduce CPU") != std::string::npos);  // the present cap is never sold as a CPU saving
+    CHECK(t.find("# overlay_chord = \"minus+r\"") != std::string::npos);  // optional key: commented out by default
+}
+
+TEST(v3_roundtrip_new_keys) {
+    Settings s;
+    s.docked.fps_mode = FpsMode::Present30;
+    s.handheld.fps_mode = FpsMode::TwoTick30;
+    s.general.overlay_large_text = true;
+    s.general.overlay_high_contrast = true;
+    s.general.overlay_chord = "l+r+right";
+    LoadResult r = load_from_string(to_toml(s));
+    CHECK(r.diag.ok() && r.diag.warnings.empty());
+    CHECK(r.settings.docked.fps_mode == FpsMode::Present30);
+    CHECK(r.settings.handheld.fps_mode == FpsMode::TwoTick30);
+    CHECK(r.settings.general.overlay_large_text && r.settings.general.overlay_high_contrast);
+    CHECK(r.settings.general.overlay_chord == "l+r+right");
+    CHECK(to_toml(r.settings) == to_toml(s));
+}
+
+TEST(v3_fps_mode_validation) {
+    LoadResult r = load_from_string(
+        "config_version = 3\n[docked]\nfps_mode = \"45\"\n[handheld]\nfps_mode = 30\n");
+    CHECK(r.diag.ok());
+    CHECK(r.settings.docked.fps_mode == FpsMode::Fps60);    // unknown choice -> default
+    CHECK(r.settings.handheld.fps_mode == FpsMode::Fps60);  // wrong type -> default
+    CHECK(r.diag.warnings.size() == 2);
+    // A v3 file that carries both keys: fps_mode wins, fps_cap is reported.
+    LoadResult both = load_from_string("config_version = 3\n[docked]\nfps_mode = \"30_2tick\"\nfps_cap = 60\n");
+    CHECK(both.settings.docked.fps_mode == FpsMode::TwoTick30);
+    CHECK(has_warning(both.diag, "replaced by fps_mode"));
+}
+
+TEST(v3_overlay_keys_validation) {
+    LoadResult r = load_from_string(
+        "config_version = 3\n[general]\noverlay_large_text = \"yes\"\noverlay_high_contrast = true\noverlay_chord = \" R + Minus \"\n");
+    CHECK(!r.settings.general.overlay_large_text && r.settings.general.overlay_high_contrast);
+    CHECK(r.settings.general.overlay_chord == "minus+r");  // normalised: case, spaces, canonical order
+    CHECK(r.diag.warnings.size() == 1 && has_warning(r.diag, "overlay_large_text"));
+    for (const char* bad : {"r", "minus+minus", "minus+r+l+zl+zr", "minus+home", "minus++r", "+r", "\""}) {
+        LoadResult b = load_from_string(std::string("config_version = 3\n[general]\noverlay_chord = '") + bad + "'\n");
+        CHECK(b.settings.general.overlay_chord.empty());
+        CHECK(has_warning(b.diag, "overlay_chord"));
+    }
+    LoadResult num = load_from_string("config_version = 3\n[general]\noverlay_chord = 5\n");
+    CHECK(num.settings.general.overlay_chord.empty() && has_warning(num.diag, "expected a string"));
+    LoadResult empty = load_from_string("config_version = 3\n[general]\noverlay_chord = \"\"\n");
+    CHECK(empty.settings.general.overlay_chord.empty() && empty.diag.warnings.empty());
+    std::string c;
+    CHECK(normalize_chord("ZL+zr+LStick+RSTICK", &c) && c == "zl+zr+lstick+rstick");
+    CHECK(!normalize_chord("", &c) && !normalize_chord("a", &c) && !normalize_chord("averyveryverylongname+a", &c));
+}
+
+TEST(migrate_v2_to_v3) {
+    const char* v2 =
+        "config_version = 2\n[general]\nperformance_overlay = true\n"
+        "[docked]\nfps_cap = 30\nvsync = false\n[handheld]\nfps_cap = 60\n";
+    LoadResult r = load_from_string(v2);
+    CHECK(r.diag.ok() && r.diag.migrated && r.diag.file_version == 2);
+    CHECK(r.diag.warnings.empty());
+    CHECK(r.settings.docked.fps_mode == FpsMode::Present30);  // same behaviour as the old cap; 2-tick is opt-in
+    CHECK(r.settings.handheld.fps_mode == FpsMode::Fps60);
+    CHECK(!r.settings.docked.vsync && r.settings.general.performance_overlay);
+    CHECK(!r.settings.general.overlay_large_text && r.settings.general.overlay_chord.empty());
+    LoadResult again = load_from_string(to_toml(r.settings));
+    CHECK(again.diag.warnings.empty() && !again.diag.migrated && again.diag.file_version == 3);
+    CHECK(again.settings.docked.fps_mode == FpsMode::Present30);
+    // Invalid old value: default plus one warning; the old key is not reported a second time as unknown.
+    LoadResult bad = load_from_string("config_version = 2\n[docked]\nfps_cap = 45\n");
+    CHECK(bad.settings.docked.fps_mode == FpsMode::Fps60 && bad.diag.warnings.size() == 1);
+    CHECK(has_warning(bad.diag, "fps_cap") && !has_warning(bad.diag, "unknown key"));
+    // v1 goes through both steps: fps_limit -> fps_cap -> fps_mode.
+    LoadResult v1 = load_from_string("config_version = 1\n[graphics]\nfps_limit = 60\n");
+    CHECK(v1.diag.migrated && v1.settings.docked.fps_mode == FpsMode::Fps60 && !has_warning(v1.diag, "unknown key"));
 }
 
 int main() {

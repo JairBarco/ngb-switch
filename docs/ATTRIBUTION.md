@@ -10,7 +10,8 @@ Rules (from AGENTS.md):
 - No licence means all rights reserved, so do not copy.
 - Record every reuse here in the same PR that adds it.
 
-As of 2026-12-15 **no third-party code has been copied into this repository**. Every row below is "read".
+As of 2026-12-15 **no third-party code has been copied into this repository** under a licence that needs a notice.
+The one reuse is the public-domain libnx Makefile template (row "switch-examples" below); every other row is "read".
 
 | Source | URL | Commit / version studied | Licence (as read) | Status | What was used | Notes |
 |---|---|---|---|---|---|---|
@@ -27,6 +28,10 @@ As of 2026-12-15 **no third-party code has been copied into this repository**. E
 | deko3d (devkitPro) | https://github.com/devkitPro/deko3d | not studied | **unverified** | Referenced | Possible later renderer backend (M7) | |
 | doa3-nx (toniisound) | https://github.com/toniisound/doa3-nx | not cloned (earlier research) | GPL-3.0 | Referenced | "Each user builds it" distribution model | |
 | defjam-sw, nfsu2-sw | https://github.com/R-drg/defjam-sw, https://github.com/antoxa2584x/nfsu2-sw | not cloned (earlier research) | defjam-sw MIT (nfsu2-derived files unclear); **nfsu2-sw has no licence** | Referenced | Settings precedents | **Do not copy from nfsu2-sw** |
+| switch-examples application template (switchbrew) | https://github.com/switchbrew/switch-examples/blob/d6db1e45c9a577fdfc2cb9304aa51266d7c175dd/templates/application/Makefile | `d6db1e45c9a577fdfc2cb9304aa51266d7c175dd` (2019-04-05, last change to that file) | Creative Commons Public Domain Mark 1.0 (repo README badge; no LICENSE file) | **Reused (public domain)** | Structure and about 21 of the 61 non-trivial lines of the top-level `Makefile` (build-directory re-invocation, `switch_rules` include, NRO/NACP variables, dependency rules); about 4 lines of `bench/switch/Makefile` | No notice is required for public-domain material; recorded here for provenance (review F26, 2026-12-15). Our changes (two-app driver, flags, paths) are GPL-3.0-or-later |
+| extract-xiso (XboxDev) | https://github.com/XboxDev/extract-xiso | `3f5b62cfe68f000b0e3c8a30104973f3a297948e` | No licence detected by GitHub (NOASSERTION); treat as all rights reserved | Read for facts | XDVDFS directory-entry layout and full-dump partition offsets, cited in `tools/ngbtool/xiso.py` | No code copied; `xiso.py` is written from the facts |
+| xboxdevwiki.net | https://xboxdevwiki.net/XDVDFS, https://xboxdevwiki.net/Xbe and related pages | read 2026-12 | wiki text (no code taken) | Read for facts | XDVDFS sector size, volume descriptor and attribute flags (`tools/ngbtool/xiso.py`); XBE header fields (`tools/ngbtool/xbe.py`); drive letters and partitions (`src/platform/path_map.hpp`) | Facts only |
+| nxdk (XboxDev) | https://github.com/XboxDev/nxdk | not pinned (repo `master`, `848bc0e9` at 2026-12-15); the `lib/xid/` path cited in `input_map.hpp` is from memory and unverified | Multiple licences (its `LICENSES/` folder); not checked file by file | Read for facts | `XINPUT_GAMEPAD` button bits and analogue-button order (`src/platform/input_map.hpp`, labelled unverified there) | No code copied |
 
 ## Task PLATFORM (feat/platform-settings): settings library and platform design
 - `src/settings/` (settings library, `toml_lite` TOML-subset parser, tests): original code written for this project, GPL-3.0-or-later. No third-party source copied.

@@ -38,7 +38,8 @@ game used).
   (left motor -> low band, right motor -> high band). 160/320 Hz band centres are placeholders to be tuned on hardware.
 - Single Joy-Con: reduced best-effort mapping documented in code (left alone: d-pad buttons are the face buttons, SL/SR
   the triggers, Minus is Start). Rotation as reported by HID in sideways grip is **unverified**.
-- Overlay chord L+R+Right is stripped (`strip_overlay_chord`); `StyleTracker` reports hot-plug style changes.
+- Overlay chord (default Minus+R, `kOverlayChord`; configurable through `overlay_chord_mask` and `settings_bridge.hpp`'s
+  `overlay_chord_from`) is stripped (`strip_overlay_chord`); `StyleTracker` reports hot-plug style changes.
 - `settings_bridge.hpp` converts the `[input]` section of the settings library.
 
 ## 3. Audio (`audio_*`, `adpcm_xbox.*`, `backend/audout_sink.*`)
@@ -76,7 +77,7 @@ and maps:
 |---|---|---|
 | `D:` | `game/` | no |
 | `E:` | `saves/UDATA/...` and `saves/TDATA/...` only; any other `E:` folder is `NotMapped` | yes |
-| `T:` | `saves/T/` | yes |
+| `T:` | `saves/TDATA/<title id>/` (same folder as `E:\TDATA\<title id>`; `NotMapped` without a valid title id) | yes |
 | `U:` | `saves/UDATA/<title_id>/` (title id config, `00000000` until the XBE is read) | yes |
 | `Z:` `X:` `Y:` `C:` | `cache/Z|X|Y|C/` (disposable) | yes |
 

@@ -62,6 +62,7 @@ struct LoadReport {
     std::size_t records = 0;
     std::string detail;
     bool quarantined = false;  // a bad file was renamed to <file>.corrupt for diagnosis
+    Recovery recovery = Recovery::Nothing;  // what recover_atomic() did before reading (power cut during a flush)
 };
 const char* to_string(LoadReport::Status s);
 

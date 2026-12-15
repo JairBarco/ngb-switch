@@ -1,5 +1,8 @@
 # Wave 1-2 review (2026-12-15)
 
+> Follow-up (2026-12-15, branch `fix/review-followups`): the Status column now records which branch commit closed each item (the PR is squash-merged, so look them up in the PR).
+> Still open after it: F7 (platform sanitizer job), F15, F17, F18, F22, F23, and parts of F25 and F27.
+
 Reviewer: code-reviewer (with security and legal-hygiene passes). Scope: everything on `main` at `9bf3aa8`:
 `tools/ngb` (ngbtool), `scripts/check_no_game_data.py`, `src/settings`, `src/platform`, `src/gfx`, the bench harness and
 `docs/architecture/BENCH_RESULTS.md`, `.github/workflows`, the ADRs and docs, and attribution. Every fix in this branch
@@ -18,13 +21,13 @@ row says otherwise.
 | 2 | major | settings | `config_version = 2147483648` indexes the migration table at -2^31 | fixed `b080881` |
 | 3 | major | guard | Non-ASCII and newline file names are silently skipped in repo mode | fixed `9b49cb6` |
 | 4 | major | guard | Default (pre-push) mode passes everything when `origin/main` is missing | fixed `9b49cb6` |
-| 5 | major | guard/CI | PR history is not scanned; a dump added then deleted in a PR reaches `main` via merge or rebase | open (build-ci-engineer, founder setting) |
-| 6 | major | gfx | Cache flush relies on rename-over-existing; `atomic_save.hpp` says the Switch SD does not guarantee it | open (gpu-renderer-engineer), unverified on hardware |
+| 5 | major | guard/CI | PR history is not scanned; a dump added then deleted in a PR reaches `main` via merge or rebase | closed: repo is squash-only (ADR 0013 amendment) `74fdbe1` |
+| 6 | major | gfx | Cache flush relies on rename-over-existing; `atomic_save.hpp` says the Switch SD does not guarantee it | fixed `ee2e58e` (SD-safe sequence + .bak recovery); on-hardware check still unverified |
 | 7 | major | CI | UBSan recovered silently: host tests exited 0 on undefined behaviour | fixed `8d9675b` (gfx, settings); platform open |
-| 8 | major | docs/bench | The gcc MIX 1.44x (and the "-25 %" Switch row) is a weighting artefact; about 1.25x on the M1 profile | open (perf-engineer) |
-| 9 | major | docs | ADR 0009 says the gcc result is "above" gate G0; the G0 levers give 1.05-1.09x | open (perf-engineer) |
-| 10 | major | docs/code | Overlay combo: code is L+R+Right, accepted decision ADR2-Q7 is Minus+R (configurable) | open (settings-ux-engineer, founder) |
-| 11 | major | docs/code | `fps_cap = 30` is a present-only cap, which ADR 0004 rejects; the 2-tick mode has no setting | open (settings-ux-engineer, perf-engineer) |
+| 8 | major | docs/bench | The gcc MIX 1.44x (and the "-25 %" Switch row) is a weighting artefact; about 1.25x on the M1 profile | fixed `f28548e` (≈ 1.25x at M1 weights) |
+| 9 | major | docs | ADR 0009 says the gcc result is "above" gate G0; the G0 levers give 1.05-1.09x | fixed `f28548e` |
+| 10 | major | docs/code | Overlay combo: code is L+R+Right, accepted decision ADR2-Q7 is Minus+R (configurable) | fixed `eb95be6` (Minus+R, `overlay_chord`) |
+| 11 | major | docs/code | `fps_cap = 30` is a present-only cap, which ADR 0004 rejects; the 2-tick mode has no setting | fixed `63d2cd1` (settings v3 `fps_mode`; present cap labelled "no CPU saving") |
 | 12 | minor | tools/xiso | Sibling folders sharing one large table: ~12 TB of reads within the caps | fixed `be232f2` |
 | 13 | minor | tools/xiso | Overlapping file extents make `extract` a disk-filling bomb | fixed `be232f2` |
 | 14 | minor | tools/build | Empty or zero-pid build lock locks the folder forever | fixed `ccb8c89` |
@@ -34,14 +37,14 @@ row says otherwise.
 | 18 | minor | guard | Content bypasses: renamed archives, single-file compression, base64, NUL-prefixed text, LFS, `--dir` symlinks | open (build-ci-engineer) |
 | 19 | minor | gfx | Scene parser: bare `desc` throws; `rc_random` with n outside 1..8 overflows or loops | fixed `73464b7`, `2ce8d82` |
 | 20 | minor | gfx | UB float-to-int casts in `scale_edge` (runtime) and the reference rasterizer (tests) | fixed `a20a44c`, `63216dc`, `7f466ad` |
-| 21 | minor | platform | `T:` maps to `saves/T`, but `E:\TDATA\<id>` maps to `saves/TDATA/<id>`: one Xbox location, two host paths | open (switch-platform-engineer) |
+| 21 | minor | platform | `T:` maps to `saves/T`, but `E:\TDATA\<id>` maps to `saves/TDATA/<id>`: one Xbox location, two host paths | fixed `15dbfb9` |
 | 22 | minor | platform | `<name>.tmp` and `<name>.bak` from `save_atomic` can collide with real guest file names | open (switch-platform-engineer) |
 | 23 | minor | platform | `AudioRing::available()` read from a third thread can underflow | open (switch-platform-engineer) |
-| 24 | minor | CI | Actions pinned by tag in 5 workflows (ADR 0013 section 6 says SHA); `guard.yml` has no `permissions:` | open (build-ci-engineer) |
-| 25 | minor | CI | Release: no tag ruleset; `package` job holds `contents: write` with a persisted token; images pinned by tag | open (build-ci-engineer, founder) |
-| 26 | minor | legal | `Makefile` says "not copied" but shares 21 lines with the switch-examples template; missing ATTRIBUTION "read" rows | open (legal-steward) |
-| 27 | minor | docs/bench | Pass rule in `bench/README.md` is not the rule `analyze.py` applies; CI labels on n = 3; broken table | open (perf-engineer) |
-| 28 | minor | docs | Stale names in BUILD_MODEL/ROADMAP; ROADMAP status table; ADR 0004 overclock wording | open (docs-steward) |
+| 24 | minor | CI | Actions pinned by tag in 5 workflows (ADR 0013 section 6 says SHA); `guard.yml` has no `permissions:` | fixed `f38abf1` |
+| 25 | minor | CI | Release: no tag ruleset; `package` job holds `contents: write` with a persisted token; images pinned by tag | code part fixed `f38abf1`; tag ruleset and SHA-pin policy are owner settings |
+| 26 | minor | legal | `Makefile` says "not copied" but shares 21 lines with the switch-examples template; missing ATTRIBUTION "read" rows | fixed `f7c4bfe` |
+| 27 | minor | docs/bench | Pass rule in `bench/README.md` is not the rule `analyze.py` applies; CI labels on n = 3; broken table | partly fixed `f28548e` (pass rule, ranges, table, noise floor, P99 bracket); raw CSVs and the K7 note open |
+| 28 | minor | docs | Stale names in BUILD_MODEL/ROADMAP; ROADMAP status table; ADR 0004 overclock wording | fixed `f9f9c61` (ADR1-Q3 row in OPEN_QUESTIONS.md left to docs-steward) |
 
 No blockers. Nothing game-derived is in the tree, and no copied code without attribution was found (section 5).
 
@@ -58,8 +61,8 @@ No blockers. Nothing game-derived is in the tree, and no copied code without att
   confirmed that the file appeared outside the staging folder.
 - **Fix:** every member is checked against its real, symlink-resolved parent. Link targets are resolved against the
   real parent. An existing link is never written through (`test_member_written_through_existing_symlink`).
-- **Further suggestion (open):** hash first, then extract. Spooling the tarball to a temp file costs about one archive
-  of disk.
+- **Further suggestion:** hash first, then extract. Spooling the tarball to a temp file costs about one archive
+  of disk. **Done** in the follow-up PR (`ea7eed0`).
 
 ### F2 (major, fixed): `config_version` narrowing
 - **Where:** `src/settings/settings.cpp:222`.

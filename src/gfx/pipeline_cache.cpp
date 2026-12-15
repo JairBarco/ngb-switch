@@ -158,8 +158,10 @@ LoadReport BlobCache::load() {
     bytes_ = 0;
     dirty_ = false;
     new_since_flush_ = 0;
-    fs_.remove(path_ + ".tmp");  // leftover from a write interrupted by power loss
+    // Leftovers of a flush interrupted by a power cut: promote or restore, then read (cache_fs.hpp, write_file_atomic).
+    const Recovery recovery = recover_atomic(fs_, path_);
     LoadReport rep;
+    rep.recovery = recovery;
     const std::int64_t sz = fs_.file_size(path_);
     if (sz < 0) return rep;  // Missing
     std::vector<std::uint8_t> data;
@@ -172,6 +174,7 @@ LoadReport BlobCache::load() {
         rep.detail = "read failed";
     } else {
         rep = decode_cache_file(kind_, data, &recs);
+        rep.recovery = recovery;
     }
     if (rep.status != LoadReport::Status::Ok) {
         // Keep one copy of the bad file for diagnosis, then start empty. A version mismatch is not damage.
