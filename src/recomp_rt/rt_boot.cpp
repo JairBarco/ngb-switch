@@ -276,6 +276,24 @@ int run(const BootOptions& opt, BootReport& rep) {
     return 0;
 }
 
+std::string live_summary() {
+    if (!g) return "no boot running";
+    std::string s;
+    char b[128];
+    std::snprintf(b, sizeof b, "kernel_calls=%llu mmio_faults=%llu nv2a_kicks=%llu vblanks=%llu\n",
+                  (unsigned long long)g->rep->kernel_calls, (unsigned long long)g->fault_log.total(),
+                  (unsigned long long)g->devices.nv2a.stats().kicks, (unsigned long long)g->devices.nv2a.stats().vblanks);
+    s += b;
+    mem::FaultRecord fr[16];
+    const unsigned n = g->fault_log.snapshot(fr, 16);
+    for (unsigned i = 0; i < n; ++i) {
+        std::snprintf(b, sizeof b, "  fault %08x size %u %s result %s\n", fr[i].guest_addr, fr[i].size,
+                      fr[i].write ? "write" : "read", mem::to_string(fr[i].result));
+        s += b;
+    }
+    return s;
+}
+
 std::string format_report(const BootReport& r) {
     char b[512];
     std::snprintf(b, sizeof b,

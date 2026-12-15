@@ -220,13 +220,17 @@ TEST(nv2a_widths_and_unmodelled_registers) {
     // 64-bit load of BOOT_0 and the dword after it.
     CHECK(r.run(LDR_X0_X1, NV + nv2a::PMC_BOOT_0) == FaultResult::Handled);
     CHECK(r.ctx.x[0] == nv2a::kBoot0);
-    // Byte accesses to the NV2A are rejected, so the fault stays fatal and the context is unchanged.
-    r.ctx.x[0] = 0x77;
-    const uint64_t pc = r.ctx.pc;
-    CHECK(r.run(LDRB_W0_X1, NV + nv2a::PMC_BOOT_0) == FaultResult::DeviceRejected);
-    CHECK(r.ctx.x[0] == 0x77 && r.ctx.pc == pc);
-    CHECK(r.run(STRB_W0_X1, NV + nv2a::PMC_INTR_EN_0) == FaultResult::DeviceRejected);
-    CHECK(r.bus.stats(0).rejected == 2);
+    // Byte accesses address part of one register (ADR 0023): a read extracts the byte, a write is read-modify-write.
+    CHECK(r.run(LDRB_W0_X1, NV + nv2a::PMC_BOOT_0 + 1) == FaultResult::Handled);
+    CHECK(r.ctx.x[0] == ((nv2a::kBoot0 >> 8) & 0xFF));
+    r.ctx.x[0] = 1;
+    CHECK(r.run(STRB_W0_X1, NV + nv2a::PMC_INTR_EN_0) == FaultResult::Handled);
+    uint64_t en = 0;
+    CHECK(r.bus.read(NV + nv2a::PMC_INTR_EN_0, 4, en) && en == 1);
+    // Unaligned accesses are still rejected, so such a fault stays fatal.
+    uint64_t v2 = 0;
+    CHECK(!r.bus.read(NV + nv2a::PMC_BOOT_0 + 1, 2, v2));
+    CHECK(r.bus.stats(0).rejected == 1);
     // Unmodelled register: reads 0, writes dropped, both logged with their offset.
     const uint64_t before = r.dev.nv2a.unmodelled_log().total();
     r.st32(NV + 0x400800, 0xABCD);

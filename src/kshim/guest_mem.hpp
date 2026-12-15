@@ -24,7 +24,7 @@ constexpr uint32_t kNullGuard = 0x10000;
 // The kernel's own PE image on a real Xbox sits at 0x80010000 (physical 0x10000, where our identity model puts the
 // title's XBE). Titles read its headers (XAPI looks for the kernel's INIT section), so with an external 4 GiB backing
 // this range is separate memory (platform/mem/guest_space.hpp) holding a minimal header (rt_boot), not the alias.
-constexpr uint32_t kKernelImage = 0x80010000u, kKernelImageSize = 0x10000u;         // [0, 64 KB) is never mapped (XBE base is 0x10000)
+constexpr uint32_t kKernelImage = 0x80010000u, kKernelImageSize = 0x50000u;         // [0, 64 KB) is never mapped (XBE base is 0x10000)
 
 class GuestMemory {
 public:

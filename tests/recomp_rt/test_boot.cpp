@@ -108,10 +108,16 @@ TEST(guest_space_alias) {
     if (!mem::GuestSpace::supported()) return;
     mem::GuestSpace s;
     CHECK(s.reserve(16u << 20, 8u << 20));
-    s.base()[0x20000] = 0x5A;
-    CHECK(s.base()[0x80000000ull + 0x20000] == 0x5A);  // same physical page through the kernel alias
-    s.base()[0x80000000ull + 0x30000] = 0x77;
-    CHECK(s.base()[0x30000] == 0x77);
+    s.base()[0x100000] = 0x5A;
+    CHECK(s.base()[0x80000000ull + 0x100000] == 0x5A);  // same physical page through the kernel alias
+    s.base()[0x80000000ull + 0x110000] = 0x77;
+    CHECK(s.base()[0x110000] == 0x77);
+    // Low physical memory stays reachable through the alias while the VA NULL guard is unmapped; the kernel image
+    // range is separate memory (ADR 0023).
+    s.base()[0x80000000ull + 0x100] = 0x11;
+    CHECK(s.base()[0x80000000ull + 0x100] == 0x11);
+    s.base()[0x80000000ull + 0x20000] = 0x22;
+    CHECK(s.base()[0x20000] != 0x22);
 }
 
 TEST(posix_vfs) {

@@ -5,7 +5,7 @@
 //   [0, 64 KiB)                      unmapped NULL guard (kshim kNullGuard)
 //   [64 KiB, window)                 RAM window, read-write (kshim::GuestMemory uses it as its backing)
 //   [0x80000000, 0x80000000 + ram)   kernel alias of the same physical pages (a second mapping, not a copy)
-//   [0x80010000, +64 KiB)            separate read-write pages: the kernel's own PE image range (kshim kKernelImage)
+//   [0x80010000, +320 KiB)           separate read-write pages: the kernel's own PE image range (kshim kKernelImage)
 //   everything else                  reserved, no access: an access faults, and the ADR 0018 handler serves it from
 //                                    the MMIO bus (NV2A at 0xFD000000, APU, ...) or lets the crash path run.
 // POSIX (macOS, Linux): one anonymous shared-memory object mapped twice inside a PROT_NONE reservation.
@@ -20,7 +20,7 @@ public:
     static constexpr uint64_t kSpan = 0x100000000ull;
     static constexpr uint32_t kAlias = 0x80000000u;
     static constexpr uint32_t kNullGuard = 0x10000u;
-    static constexpr uint32_t kKernelImage = 0x80010000u, kKernelImageSize = 0x10000u;
+    static constexpr uint32_t kKernelImage = 0x80010000u, kKernelImageSize = 0x50000u;
 
     static bool supported();
 

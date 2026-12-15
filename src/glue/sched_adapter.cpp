@@ -20,7 +20,10 @@ using sched::Scheduler;
 
 namespace {
 constexpr uint32_t kPage = 0x1000;
-constexpr uint32_t kTibSize = 0x40;                // TIB/KPCR-like block at the very top of each guest stack
+// KPCR-like block at the very top of each guest stack: NT_TIB, SelfPcr @0x1C, Prcb @0x20, Irql @0x24, PrcbData
+// (KPRCB) @0x28. 0x300 bytes: the title reads KPRCB fields up to +0x250 (host boot harness, ADR 0023; KPRCB with its
+// 0x210-byte FX_SAVE_AREA per nxdk xboxkrnl.h, unverified).
+constexpr uint32_t kTibSize = 0x300;
 constexpr NTSTATUS_ kInvalidDeviceState = 0xC0000184;  // a blocking wait with no guest thread (DPC context, set-up)
 constexpr uint32_t kMaxWait = 64;
 
@@ -194,6 +197,8 @@ NTSTATUS_ SchedAdapter::create_thread(const kshim::ThreadStart& start, uint32_t&
     k_->mem.wr32(c.fs_base + 0x04, c.tls_base + start.tls_size);
     k_->mem.wr32(c.fs_base + 0x08, c.stack_limit);
     k_->mem.wr32(c.fs_base + 0x18, c.fs_base);    // Self
+    k_->mem.wr32(c.fs_base + 0x1C, c.fs_base);         // KPCR.SelfPcr
+    k_->mem.wr32(c.fs_base + 0x20, c.fs_base + 0x28);  // KPCR.Prcb -> PrcbData
     k_->mem.wr32(c.fs_base + 0x28, start.thread_object);  // KPCR.PrcbData.CurrentThread (unverified offset)
     // KTHREAD.TlsData (+0x28, nxdk xboxkrnl.h) = the start of the TLS block. XAPI's thread start writes the slot
     // [TlsData] = TlsData + 4 and copies the title's TLS template after it, so compiler TLS access
