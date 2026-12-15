@@ -74,6 +74,8 @@ timing that reads the clock often is distorted by this tick cost.
   printf 'autostart=1\nreps=8\nwarmup=2\n' > ~/ngb-local/emu/data/sdcard/switch/ngb-bench/config.txt
   for fs in nxref recipe_v1 recipe_v1 nxref; do scripts/emu-run.sh -t 900 <dir>/ngb-bench-$fs.nro --ignore-missing-services; done
   scripts/emu-run.sh -t 120 --autoexit --no-fault-probe <dir>/ngb-diag.nro --ignore-missing-services
+  scripts/emu-run.sh -t 60 <dir>/ngb-switch.nro --ignore-missing-services     # hello NRO: START .. EXIT_OK
+  scripts/emu-run.sh -t 60 <dir>/ngb-vkprobe.nro --ignore-missing-services    # built on the NXVK image
   ```
 
   The emulator marks every bench row `clock_ok = 0` (pcv returns 0 Hz). The analysis therefore needs a copy with that
