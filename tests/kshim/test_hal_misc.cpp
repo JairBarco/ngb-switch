@@ -54,7 +54,7 @@ TEST(HalReadWritePCISpace_reads_no_device) {
     e.k.HalReadWritePCISpace(0, 1, 0, b, 4, 0);
     CHECK(e.k.mem.rd32(b) == 0xFFFFFFFF);
     e.k.HalReadWritePCISpace(0, 1, 0, b, 4, 1);
-    CHECK(e.saw("ignored (no PCI devices are emulated)"));
+    CHECK(e.saw("ignored (no PCI devices are emulated"));
 }
 
 TEST(shutdown_and_return_to_firmware) {
@@ -248,4 +248,81 @@ TEST(set_launch_data_persists_a_page) {
     const size_t live = k.mm.live().size();
     CHECK(k.mm.report_leaks(Sev::Debug) == live);  // persisted: not a leak
     for (const auto& a : k.mm.live()) CHECK(a.base != page - kKernelAlias);
+}
+
+// Interrupt objects and the HAL interrupt controller (KERNEL_SHIM.md section 9a). Delivery to the guest ISR is the
+// scheduler side's job (tests/glue/test_glue_interrupts.cpp); here: layouts, return values, the enable mask and the
+// notifications the scheduler side receives.
+TEST(KeInitializeInterrupt_layout_and_HalGetInterruptVector) {
+    Env e;
+    Kernel& k = e.k;
+    const uint32_t irql_va = e.buf(4);
+    CHECK(k.HalGetInterruptVector(3, irql_va) == 0x33);  // NV2A's IRQ 3 (Cxbx-Reloaded IRQNames, (1))
+    CHECK(k.mem.rd8(irql_va) == 24);                     // 27 - level
+    CHECK(k.HalGetInterruptVector(0, irql_va) == 0x30 && k.mem.rd8(irql_va) == 27);
+    k.mem.wr8(irql_va, 0x5A);
+    CHECK(k.HalGetInterruptVector(28, irql_va) == 0 && k.mem.rd8(irql_va) == 0x5A);  // out of range: untouched
+    const uint32_t intr = e.buf(0x70);
+    k.mem.fill(intr, 0xCC, 0x70);
+    k.KeInitializeInterrupt(intr, 0x00012000, 0x00034000, 0x33, 24, 0, 0);
+    CHECK(k.mem.rd32(intr + 0x00) == 0x00012000);  // ServiceRoutine
+    CHECK(k.mem.rd32(intr + 0x04) == 0x00034000);  // ServiceContext
+    CHECK(k.mem.rd32(intr + 0x08) == 3);           // BusInterruptLevel = vector - 0x30
+    CHECK(k.mem.rd32(intr + 0x0C) == 24);          // Irql
+    CHECK(k.mem.rd8(intr + 0x10) == 0);            // Connected
+    CHECK(k.mem.rd8(intr + 0x12) == 0);            // Mode: LevelSensitive
+    CHECK(k.mem.rd32(intr + 0x14) == 0 && k.mem.rd32(intr + 0x6C) == 0);  // ServiceCount, DispatchCode zeroed
+    k.KeInitializeInterrupt(intr, 1, 2, 0x10, 5, 1, 0);  // not a bus vector: warned, connect refuses it
+    CHECK(e.saw("KeInitializeInterrupt: vector 0x00000010"));
+    CHECK(k.KeConnectInterrupt(intr) == 0);
+}
+
+TEST(KeConnectInterrupt_KeDisconnectInterrupt_and_the_enable_mask) {
+    Env e;
+    Kernel& k = e.k;
+    const uint32_t a = e.buf(0x70), b = e.buf(0x70);
+    k.KeInitializeInterrupt(a, 0x12000, 0, 0x33, 24, 0, 0);
+    k.KeInitializeInterrupt(b, 0x13000, 0, 0x33, 24, 0, 1);
+    CHECK(k.interrupt_object(3) == 0);
+    CHECK(k.KeConnectInterrupt(a) == 1);
+    CHECK(k.mem.rd8(a + 0x10) == 1);
+    CHECK(k.interrupt_object(3) == a);
+    CHECK(e.sched.interrupt_changes == std::vector<uint32_t>{3});
+    CHECK(k.KeConnectInterrupt(a) == 0);  // already connected
+    CHECK(k.KeConnectInterrupt(b) == 0);  // level taken (no shared vectors)
+    CHECK(e.saw("ShareVector is not supported"));
+    // HalDisableSystemInterrupt masks without disconnecting; HalEnableSystemInterrupt unmasks.
+    k.HalDisableSystemInterrupt(3);
+    CHECK(k.interrupt_object(3) == 0 && k.mem.rd8(a + 0x10) == 1);
+    k.HalEnableSystemInterrupt(3, 0);
+    CHECK(k.interrupt_object(3) == a);
+    CHECK(k.KeDisconnectInterrupt(b) == 0);  // never connected
+    CHECK(k.KeDisconnectInterrupt(a) == 1);
+    CHECK(k.mem.rd8(a + 0x10) == 0 && k.interrupt_object(3) == 0);
+    CHECK(k.KeDisconnectInterrupt(a) == 0);  // twice
+    CHECK(k.KeConnectInterrupt(b) == 1);     // the level is free again
+    CHECK(e.sched.interrupt_changes == (std::vector<uint32_t>{3, 3, 3, 3, 3}));
+    k.HalEnableSystemInterrupt(40, 0);
+    CHECK(e.saw("HalEnableSystemInterrupt: bus level 40 out of range"));
+    CHECK(k.KeIsExecutingDpc() == 0);  // the stub has no DPC context
+    // Through the thunk ABI: KeInitializeInterrupt pops 28 bytes, KeConnectInterrupt returns BOOLEAN in eax.
+    const uint32_t c = e.buf(0x70);
+    CpuRegs r = e.stack({c, 0x14000, 0x77, 0x35, 22, 1, 0});
+    const uint32_t esp = r.esp;
+    k.call(109, r);
+    CHECK(r.esp == esp + 32 && k.mem.rd32(c + 8) == 5 && k.mem.rd8(c + 0x12) == 1);
+    r = e.stack({c});
+    k.call(98, r);
+    CHECK(r.eax == 1 && k.interrupt_object(5) == c);
+    const uint32_t irql_va = e.buf(4);
+    r = e.stack({5, irql_va});
+    k.call(44, r);
+    CHECK(r.eax == 0x35 && k.mem.rd8(irql_va) == 22);
+    r = e.stack({});
+    k.call(121, r);  // KeIsExecutingDpc
+    CHECK(r.eax == 0);
+    r = e.stack({c});
+    k.call(100, r);
+    CHECK(r.eax == 1 && k.interrupt_object(5) == 0);
+    CHECK(e.fatals.empty());
 }

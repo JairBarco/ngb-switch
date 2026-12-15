@@ -1,0 +1,7 @@
+open 1280x720
+submit 1280x720 crc=2db33673
+resize 1920x1080
+submit 1920x1080 crc=bd6cd33c
+resize 1280x720
+submit 1280x720 crc=770a120e
+close
