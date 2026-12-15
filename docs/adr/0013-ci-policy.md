@@ -25,6 +25,14 @@ not enough: the recompiler pipeline emits huge C files, hex tables, resource blo
    `markdown-links` (offline, `scripts/check_md_links.py`), `actionlint` (rhysd/actionlint, MIT, `go install` at a pinned tag).
 6. **Actions policy:** only `actions/*` (GitHub-owned, pinned by commit SHA with a version comment); no third-party
    actions; releases use the preinstalled `gh` CLI. Dependabot (`github-actions`, weekly) proposes bumps.
+   **Amended 2026-12-15 (review F24/F25):** five workflows still used `actions/*@v4`/`@v7` tags; every `uses:` is now a
+   40-hex SHA with a trailing `# vX.Y.Z` comment (looked up with `gh api repos/<owner>/<repo>/git/ref/tags/<tag>`), and the
+   `devkitpro/devkita64:20260219` container is pinned by its index digest. Every workflow has a top-level `permissions:`
+   block (`guard.yml` had none). In `release.yml` no job that runs repo code holds a write token (`persist-credentials:
+   false`, `package` is `contents: read`); a separate `publish` job with `contents: write` runs no repo code, re-checks
+   `SHA256SUMS` and calls `gh release create --verify-tag`. Still for the owner (repo settings, not code): a tag ruleset
+   for `v*`, "require actions to be pinned to a full-length commit SHA", and binding the `no-game-data` required check to
+   GitHub Actions.
 7. **Release workflow** (`release.yml`): manual dispatch or `v*` tag; builds only our NROs and the tools bundle, runs the
    guard on the tree and then on `dist/` before checksums, publishes `SHA256SUMS`. See `docs/RELEASING.md`.
 8. **Paths with spaces:** a proper fix inside devkitPro's `switch_rules` is out of our hands. The Makefile fails early with a

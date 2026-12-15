@@ -21,7 +21,7 @@ jobs:
     name: gfx host tests (ASan/UBSan)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Build and run src/gfx tests and the CPU scene check
         run: make -C src/gfx test
 
@@ -29,7 +29,7 @@ jobs:
     name: gfx scenes on lavapipe
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install the Vulkan loader, lavapipe and glslang from apt
         id: deps
         run: |
@@ -70,7 +70,7 @@ jobs:
           exit "$rc"
       - name: Upload renders and diff images (failure only)
         if: failure() && steps.probe.outputs.lavapipe == 'true'
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: gfx-scene-diffs
           path: vk-out/
