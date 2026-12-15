@@ -545,9 +545,11 @@ polling `KeTickCount` in a loop sees time move as the simulated clock does. Sinc
 tick**: `tick()` reads the clock and returns at once unless the 1 ms tick (`KeTimeIncrement`) changed; when it did,
 it writes the **tick-aligned** time (`floor(t / 10000) * 10000`) into `KeInterruptTime` and `KeSystemTime`, which is
 what NT's clock interrupt does (it adds `KeTimeIncrement` each tick). The values are therefore a pure function of
-the clock, independent of how often the guest calls the kernel, and replay bit for bit. The function exports
-(`KeQueryInterruptTime`, `KeQuerySystemTime`, `KeQueryPerformanceCounter`) stay exact to 100 ns. `NtSetSystemTime`
-forces a rewrite. Cost: `tick()` alone went from 18.9 ns to 2.5 ns (`ngb-rt-bench` R3 `tick_only`, M1, same run as
+the clock, independent of how often the guest calls the kernel, and replay bit for bit. `KeQueryInterruptTime` and
+`KeQuerySystemTime` return the same tick-aligned values (on the console both read the KSYSTEM_TIME the clock
+interrupt updates), so a function read followed by a data read never goes backwards
+(`query_functions_and_data_exports_never_go_backwards`); only `KeQueryPerformanceCounter` stays exact to 100 ns.
+`NtSetSystemTime` forces a rewrite. Cost: `tick()` alone went from 18.9 ns to 2.5 ns (`ngb-rt-bench` R3 `tick_only`, M1, same run as
 section 3).
 
 ## 6. File I/O
@@ -720,12 +722,12 @@ All host tests are synthetic (no game bytes) and run under AddressSanitizer + Un
 | `test_pool` | 7 | 127 | `ExAllocatePool*`, `ExFreePool`, `ExQueryPoolBlockSize`, overrun, underrun, double free, reuse, exhaustion |
 | `test_ob` | 12 | 87 | handles, `NtClose`, `NtDuplicateObject`, `Ob*`, names, symbolic links, handle-table overflow, leaks |
 | `test_file_io` | 16 | 179 | every file export over `MemVfs` and `path_map`, case resolution, rename, delete-on-close, directory masks |
-| `test_time_sync` | 17 | 176 | time exports (data exports by tick), `KeTickCount`, events, semaphores, mutants, waits, critical sections with contention, timers, DPCs, threads, IRQL, bug checks |
+| `test_time_sync` | 18 | 178 | time exports (data exports by tick), `KeTickCount`, events, semaphores, mutants, waits, critical sections with contention, timers, DPCs, threads, IRQL, bug checks |
 | `test_rtl` | 20 | 165 | strings, conversions, lists, interlocked, large integers, time fields, status mapping, printf family |
 | `test_hal_misc` | 14 | 743 | HAL, SMBus, PCI, shutdown, AV, EEPROM, XBE sections, SHA-1/RC4/HMAC vectors, data exports, `KINTERRUPT` layout, connect/disconnect, enable mask, `HalGetInterruptVector` |
 | `test_dispatch` | 12 | 684 | thunk ABI (stdcall/fastcall/cdecl, 64-bit returns, LARGE_INTEGER by value), every STUB, every TRACE fails loudly, STUB path logged once with no allocation |
 | `test_binding` | 5 | 32 | thunk table read, binding, unknown/duplicate detection, slot patching, call tokens |
-| **total** | **128** | **5734** | |
+| **total** | **129** | **5736** | |
 | `check_coverage.py` | - | - | every IMPL/FWD/STUB/DATA export is named in a test |
 | `tools/tests/test_bind_imports.py` | 7 | - | `ngb bind-imports` on synthetic XBEs, table parsing, token base shared with C++ |
 

@@ -88,8 +88,10 @@ public:
     // Dispatch calls it on every kernel call, but it writes only when the 1 ms tick (KeTimeIncrement) changed, and
     // it writes the tick-aligned time, as the clock interrupt of NT does: the data exports advance in 1 ms steps and
     // their values do not depend on how often the guest calls the kernel (ADR 0021 F2, KERNEL_SHIM.md section 5).
-    // The function exports (KeQueryInterruptTime, KeQuerySystemTime, KeQueryPerformanceCounter) stay exact.
+    // KeQueryInterruptTime and KeQuerySystemTime return the same tick-aligned values (never behind the data exports);
+    // only KeQueryPerformanceCounter stays exact to 100 ns.
     void tick();
+    uint64_t tick_time() const { return sched.interrupt_time() / kTimeIncrement * kTimeIncrement; }
     static constexpr uint32_t kTimeIncrement = 10000;  // KeTimeIncrement: 1 ms in 100 ns units
 
     // ---- interrupts (hal.cpp, KERNEL_SHIM.md section 9a) ----

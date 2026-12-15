@@ -14,8 +14,8 @@ TEST(time_services_follow_the_simulated_clock) {
     CHECK(boot == 127490112000000000ull);  // 2005-01-01 00:00 UTC default
     e.sched.now = 12345678;               // 1.2345678 s
     k.KeQuerySystemTime(t);
-    CHECK(k.mem.rd64(t) == boot + 12345678);
-    CHECK(k.KeQueryInterruptTime() == 12345678);
+    CHECK(k.mem.rd64(t) == boot + 12340000);         // tick-aligned (1 ms), as the data exports (KINT-4)
+    CHECK(k.KeQueryInterruptTime() == 12340000);
     CHECK(k.KeQueryPerformanceFrequency() == 3375000);
     CHECK(k.KeQueryPerformanceCounter() == 12345678ull * 3375000 / 10000000);
     e.sched.now = 36000000000ull * 24;  // a day: no overflow in the counter maths
@@ -36,8 +36,8 @@ TEST(KeTickCount_and_KSYSTEM_TIME_data_exports) {
     CHECK(k.mem.rd32(itime + 4) == uint32_t(aligned >> 32) && k.mem.rd32(itime + 8) == uint32_t(aligned >> 32));
     const uint64_t sys = uint64_t(k.mem.rd32(stime)) | (uint64_t(k.mem.rd32(stime + 4)) << 32);
     CHECK(sys == 127490112000000000ull + aligned);
-    // The function exports stay exact.
-    CHECK(k.KeQueryInterruptTime() == 0x1234567890ull);
+    // The query function returns the same tick-aligned value as the data export.
+    CHECK(k.KeQueryInterruptTime() == aligned);
     // Within the same 1 ms tick nothing is rewritten: a guest scribble survives a kernel call.
     k.mem.wr32(itime, 0xDEADBEEF);
     e.sched.now = aligned + 9999;
@@ -69,10 +69,10 @@ TEST(NtSetSystemTime_moves_wall_clock_only) {
     CHECK(k.mem.rd64(prev) == 127490112000000000ull);
     k.KeQuerySystemTime(now);
     CHECK(k.mem.rd64(now) == 132000000000000000ull);
-    e.sched.now += 10;
+    e.sched.now += 10010;
     k.KeQuerySystemTime(now);
-    CHECK(k.mem.rd64(now) == 132000000000000010ull);
-    CHECK(k.KeQueryInterruptTime() == 10);  // interrupt time unaffected
+    CHECK(k.mem.rd64(now) == 132000000000010000ull);  // tick-aligned
+    CHECK(k.KeQueryInterruptTime() == 10000);  // interrupt time unaffected by the wall clock
 }
 
 TEST(KeInitializeEvent_KeSetEvent_KeResetEvent_KePulseEvent) {
@@ -389,4 +389,32 @@ TEST(KeBugCheck_and_KeBugCheckEx_are_fatal) {
     CHECK(k.mem.rd32(k.data_address(162) + 16) == 4);
     k.KeBugCheck(0x77);
     CHECK(e.fatals.size() == 2);
+}
+
+// KINT-4: a query-function read followed by a data-export read never sees time go backwards (both read the same
+// tick-aligned clock, as on the console); the performance counter stays high-resolution.
+TEST(query_functions_and_data_exports_never_go_backwards) {
+    Env e;
+    Kernel& k = e.k;
+    const uint32_t itime = k.data_address(120), stime = k.data_address(154), out = e.buf(8);
+    auto ksys = [&](uint32_t va) { return uint64_t(k.mem.rd32(va)) | (uint64_t(k.mem.rd32(va + 4)) << 32); };
+    uint64_t last_i = 0, last_s = 0, steps = 0, bad = 0;
+    for (uint64_t now = 0; now < 50000; now += 1237) {  // crosses tick boundaries at odd phases
+        e.sched.now = now;
+        CpuRegs r = e.stack({});
+        k.call(238, r);  // any kernel call refreshes the data exports
+        const uint64_t fi = k.KeQueryInterruptTime();
+        k.KeQuerySystemTime(out);
+        const uint64_t fs = k.mem.rd64(out);
+        const uint64_t di = ksys(itime), ds = ksys(stime);
+        bad += di < fi || ds < fs || fi < last_i || fs < last_s;
+        bad += fi != di || fs != ds;  // same value, not just ordered
+        last_i = di;
+        last_s = ds;
+        ++steps;
+        e.used = 0;  // reuse the scratch frame
+    }
+    CHECK(steps > 30 && bad == 0);
+    e.sched.now = 12345678;
+    CHECK(k.KeQueryPerformanceCounter() == 12345678ull * 3375000 / 10000000);  // not tick-aligned
 }

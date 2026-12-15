@@ -543,9 +543,12 @@ int64_t Kernel::to_interrupt_time(int64_t t) const {
     return u > bias ? static_cast<int64_t>(u - bias) : 0;
 }
 
-void Kernel::KeQuerySystemTime(uint32_t time_va) { mem.wr64(time_va, cfg.boot_time + sched.interrupt_time() + time_offset_); }
+// KeQuerySystemTime / KeQueryInterruptTime read the same tick-aligned value as the KeSystemTime / KeInterruptTime
+// data exports (on the console both read the KSYSTEM_TIME the clock interrupt updates), so a function read followed
+// by a data read never goes backwards (KINT-4). KeQueryPerformanceCounter stays high-resolution.
+void Kernel::KeQuerySystemTime(uint32_t time_va) { mem.wr64(time_va, cfg.boot_time + tick_time() + time_offset_); }
 
-uint64_t Kernel::KeQueryInterruptTime() { return sched.interrupt_time(); }
+uint64_t Kernel::KeQueryInterruptTime() { return tick_time(); }
 
 uint64_t Kernel::KeQueryPerformanceCounter() {
     const uint64_t t = sched.interrupt_time(), f = cfg.perf_frequency;

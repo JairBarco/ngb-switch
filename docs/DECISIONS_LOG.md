@@ -103,7 +103,7 @@ Milestone M0 (Scaffold) closed by the founder, 2026-12-15 (relayed in chat).
 | KINT-1 | Bus levels NV2A 3 / APU 5 / ACI 6, vector = level + 0x30, IRQL = 27 - level, single source labelled (standing policy) [A] | [KERNEL_SHIM.md §9a](architecture/KERNEL_SHIM.md) | 2026-12-15 |
 | KINT-2 | Level-sensitive re-delivery bounded at 16 per service pass, then an error until the next edge (standing policy) [A] | [KSHIM_SCHED_GLUE.md §5a](architecture/KSHIM_SCHED_GLUE.md) | 2026-12-15 |
 | KINT-3 | A raised guest IRQL does not hold back ISR/DPC delivery, as for DPCs (standing policy) [A] | [KSHIM_SCHED_GLUE.md §9](architecture/KSHIM_SCHED_GLUE.md) | 2026-12-15 |
-| KINT-4 | ADR 0021 F2: clock data exports advance per 1 ms tick, tick-aligned; function exports exact (standing policy) [A] | [KERNEL_SHIM.md §5](architecture/KERNEL_SHIM.md) | 2026-12-15 |
+| KINT-4 | ADR 0021 F2: clock data exports advance per 1 ms tick, tick-aligned; `KeQueryInterruptTime`/`KeQuerySystemTime` return the same values, only `KeQueryPerformanceCounter` exact (standing policy, review follow-up) [A] | [KERNEL_SHIM.md §5](architecture/KERNEL_SHIM.md) | 2026-12-15 |
 | KINT-5 | ADR 0021 F1: messages below `min_sev` counted only; STUB exports logged once, then counted (standing policy) [A] | [KERNEL_SHIM.md §3](architecture/KERNEL_SHIM.md) | 2026-12-15 |
 | KINT-6 | Vblank 60/1 Hz by default (configurable), missed periods skipped (standing policy) [A] | [KSHIM_SCHED_GLUE.md §5b](architecture/KSHIM_SCHED_GLUE.md) | 2026-12-15 |
 | DEV-3 (follow-up) | The `IrqSink` seam now feeds the real kshim interrupt path (`SchedAdapter::irq_sink`); `IrqLatch` stays as the test sink [A] | [RENDERER.md §18.4](architecture/RENDERER.md) | 2026-12-15 |
