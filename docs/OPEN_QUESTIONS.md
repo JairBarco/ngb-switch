@@ -105,3 +105,11 @@ Consolidated 2026-12-15 from the source docs, which keep their own tables as the
 | REV-2 | Allow-list semantics (F17): may an entry waive a blocked extension or folder? | No; move those checks above the allow short-circuit. Accepted; code change still open (legal-steward) | Default accepted (founder standing policy, 2026-12-15) | [2026-12-wave2-review.md §6](reviews/2026-12-wave2-review.md) |
 | REV-3 | `T:` maps to `saves/TDATA/<title id>`? | Yes (done in #26) | Default accepted (founder standing policy, 2026-12-15) | [2026-12-wave2-review.md §6](reviews/2026-12-wave2-review.md) |
 | REV-4 | Verify the archive hash before unpacking? | Yes (done: `tools/ngbtool/fetch.py`) | Default accepted (founder standing policy, 2026-12-15) | [2026-12-wave2-review.md §6](reviews/2026-12-wave2-review.md) |
+
+## Guest memory MMIO path (ADR 0018)
+
+| ID | Question | Default | Founder decision | Source |
+|---|---|---|---|---|
+| MEM-1 | Can the Horizon exception handler (libnx) resume a thread with a modified register context, and what does one fault cost on a stock-clock Switch? | Assume yes; verify with an `ngb-diag` probe. If not, the fault path only records and stops, and lift-time classification (ADR 0009 B1) is the only MMIO path | accepted (standing policy, 2026-12-15), blocked on disc/hardware | [GUEST_MEMORY_MMIO.md](architecture/GUEST_MEMORY_MMIO.md), [ADR 0018](adr/0018-mmio-fault-path.md) |
+| MEM-2 | Exception slot pool size? | 8 slots of 16 KB (more than the 3 application cores; revisit with a console trace) | Default accepted (founder standing policy, 2026-12-15) | [GUEST_MEMORY_MMIO.md](architecture/GUEST_MEMORY_MMIO.md), [ADR 0018](adr/0018-mmio-fault-path.md) |
+| MEM-3 | MMIO through exclusives, atomics, LD1-LD4 or literal loads? | Refused: the fault stays fatal with the instruction in the log; add a form only when a trace shows it | Default accepted (founder standing policy, 2026-12-15) | [GUEST_MEMORY_MMIO.md](architecture/GUEST_MEMORY_MMIO.md), [ADR 0018](adr/0018-mmio-fault-path.md) |
