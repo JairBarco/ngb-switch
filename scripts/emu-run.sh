@@ -3,7 +3,10 @@
 # with a timeout, and keep its log outside the repo. ADR 0019 option (a); results go to docs/architecture/EMULATOR_RUNS.md
 # labelled "emulator-verified, console unconfirmed".
 #
-#   NGB_EMU=/path/to/Ryujinx.app scripts/emu-run.sh [-t SECONDS] [--handheld] <file.nro> [extra emulator args...]
+#   NGB_EMU=/path/to/Ryujinx.app scripts/emu-run.sh [-t SECONDS] [--handheld] [--autoexit] <file.nro> [extra emulator args...]
+#   --autoexit: ngb-diag polls input for 2 s after its probes and exits cleanly (creates sdmc:/switch/ngb-switch/autoexit
+#               in the emulator's own SD folder); the log then shows BOOT_OK, BUTTON_READ and EXIT_OK.
+#   --no-fault-probe: ngb-diag skips its deliberate MMIO fault (the emulator aborts on it; see EMULATOR_RUNS.md).
 #
 # Environment:
 #   NGB_EMU       required: the emulator executable or its .app bundle. This repo never bundles or downloads it.
@@ -15,13 +18,17 @@
 # interactive NROs, which wait for a button press); anything else is the emulator's own exit code.
 set -euo pipefail
 
-usage() { sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
+usage() { sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
 timeout_s=60
 handheld=0
+autoexit=0
+nofault=0
 while [ $# -gt 0 ]; do
   case "$1" in
     -t) timeout_s="$2"; shift 2 ;;
     --handheld) handheld=1; shift ;;
+    --autoexit) autoexit=1; shift ;;
+    --no-fault-probe) nofault=1; shift ;;
     -h|--help) usage ;;
     --) shift; break ;;
     -*) echo "unknown option $1"; usage ;;
@@ -49,6 +56,11 @@ for d in "$data" "$logs"; do
   case "$real/" in "$repo"/*) echo "refusing: $d is inside the repo; emulator data and logs stay outside it"; exit 2 ;; esac
 done
 
+diagdir="$data/sdcard/switch/ngb-switch"
+rm -f "$diagdir/autoexit" "$diagdir/nofault"
+if [ "$autoexit" = 1 ] || [ "$nofault" = 1 ]; then mkdir -p "$diagdir"; fi
+if [ "$autoexit" = 1 ]; then : > "$diagdir/autoexit"; fi
+if [ "$nofault" = 1 ]; then : > "$diagdir/nofault"; fi
 name="$(basename "$nro" .nro)"
 stamp="$(date +%Y%m%d-%H%M%S)"
 log="$logs/$name-$stamp.log"
@@ -82,6 +94,10 @@ if [ -d "$sd" ]; then
   rmdir "$out" 2>/dev/null || true
 fi
 rm -f "$marker"
+if ! grep -aq 'PrintGpuInformation' "$log"; then
+  echo "warning: the emulator never initialised its GPU (no window/swapchain). On 2026-12-15 runs stalled here at 0 % CPU" >&2
+  echo "         after earlier runs had worked; check that the Mac display is awake and the session unlocked." >&2
+fi
 ver="$(grep -aom1 'Ryujinx Version: [^ ]*' "$log" | cut -d' ' -f3 || true)"
 echo "exit=$rc emulator=${ver:-unknown} log=$log"
 exit "$rc"
