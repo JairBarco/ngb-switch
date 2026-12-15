@@ -57,7 +57,7 @@ tools/ngb doctor
 # 2. Is this the release the port supports? (reads default.xbe straight from the .iso)
 tools/ngb verify-input ~/ngb-local/disc/NGB.iso
 
-# 3. See what will happen, without writing anything
+# 3. See what will happen, without writing anything (it also checks that the image can be read)
 tools/ngb build --input ~/ngb-local/disc/NGB.iso --out ~/ngb-local/build --dry-run
 
 # 4. Build. Safe to stop with Ctrl-C and run again: it resumes where it stopped.
@@ -79,7 +79,7 @@ are stored in `ngb-switch.toml` next to the `.nro`, created on first run.
 Handy extras:
 
 ```sh
-tools/ngb extract ~/ngb-local/disc/NGB.iso --list    # list the files inside your image
+tools/ngb extract ~/ngb-local/disc/NGB.iso --list    # list the files inside your image (or extracted folder)
 tools/ngb xbe-info ~/ngb-local/disc/NGB.iso          # title ID, regions, sections of default.xbe
 tools/ngb fetch-recompiler                           # fetch the recompiler on its own (e.g. before going offline)
 tools/ngb build ... --offline                        # never use the network
@@ -99,7 +99,11 @@ the new `ngb-switch.nro` over the old one. Your `saves/` folder on the SD card i
 | "header looks like PAL …" | The header names a known release but the bytes differ. | Probably a modified or damaged dump of that release; re-dump. |
 | "not an Xbox executable" / "neither an Xbox executable nor an Xbox disc image" | Wrong file, or a compressed image. | Point `--input` at the `.iso` or the folder with `default.xbe`; unpack `.7z`/`.zip` first. |
 | "no XDVDFS volume descriptor … at any known offset" | The image is not a plain Xbox disc image. | Re-create it as a plain `.iso`, or extract it with your own tool and pass the folder. |
-| "only MODE1/2048 single-track" | Your `.cue` has several tracks or raw sectors. | Convert it to a plain `.iso`. |
+| "only MODE1/2048 single-track" / "only a single-track data .cue" | Your `.cue` has several tracks or raw sectors. | Convert it to a plain `.iso`. |
+| "names a WAVE file; only BINARY" | The `.cue` points at an audio or other non-plain file. | Convert it to a plain `.iso`. |
+| "… (named by …cue) is not a plain Xbox disc image" | The `.bin` next to your `.cue` is not a plain 2048-byte-sector Xbox image. | Convert it to a plain `.iso`, or pass the `.iso` itself. |
+| "the image looks truncated (an incomplete copy or download)" | The file is shorter than its own directory says: a copy or download that stopped early. Variants: "ends before byte 0x18300000" (a full disc image cut before its game partition), "ends before byte 0x10800", "not a whole number of 2048-byte sectors", "runs past the end of the image", "is outside the image". | Copy or dump it again and compare the size with the original. |
+| "input not usable: …" (exit 1) from `build --dry-run` | The dry run could not read your input (wrong path, not an Xbox image, no `default.xbe` in it). The rest of the line says which. | Fix the path or the file as that message says, then run the dry run again. |
 | "refusing --out … inside the ngb-switch repository" (exit 5) | The build folder would be inside a git repository. | Use `--out ~/ngb-local/build` or another folder outside any repository. |
 | "another `ngb build` (pid N) is using …" | Two builds share a folder. | Wait for the other one, or use another `--out`. |
 | "offline mode: … not in the cache" | You are offline and have not fetched the recompiler yet. | Run `tools/ngb fetch-recompiler` once online, or `--archive <tarball>` with the file from the URL it prints. |

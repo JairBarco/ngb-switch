@@ -67,7 +67,10 @@ def cmd_verify_input(a) -> int:
                                                    "line": r.matched.line},
             "messages": r.messages}, indent=2))
         return _verify_exit(r, a)
-    print("file      %s (%d bytes)" % (r.path, r.size))
+    if r.source == "image":
+        print("file      default.xbe inside %s (%d bytes)" % (r.path, r.size))
+    else:
+        print("file      %s (%d bytes)" % (r.path, r.size))
     print("sha256    %s" % r.sha256)
     if r.sections_sha256:
         print("sections  %s" % r.sections_sha256)
@@ -107,8 +110,7 @@ def cmd_extract(a) -> int:
         inp = inputs.classify(a.input)
         if a.list:
             if inp.kind != "image":
-                print("error: --list reads disc images; %s is a %s" % (inp.path, inp.detail), file=sys.stderr)
-                return 2
+                return _list_folder(os.path.dirname(inp.xbe_path))
             with xiso.Image(inp.image_path) as img:
                 print("image     %s (%s, partition at 0x%X)" % (inp.image_path, img.volume.kind,
                                                                 img.volume.partition_offset))
@@ -134,6 +136,30 @@ def cmd_extract(a) -> int:
     except (OSError, xiso.XisoError, inputs.InputError) as e:
         print("error: %s" % e, file=sys.stderr)
         return 2
+
+
+def _list_folder(root: str) -> int:
+    """`extract --list` for an extracted disc folder: the same listing as for an image (symlinks skipped, as the
+    copy does)."""
+    print("folder    %s (extracted disc folder)" % root)
+    files = dirs = nbytes = 0
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames.sort(key=str.lower)
+        rel = os.path.relpath(dirpath, root)
+        prefix = "" if rel == "." else rel.replace(os.sep, "/") + "/"
+        if prefix:
+            print("d %12s  %s" % ("", prefix))
+            dirs += 1
+        for f in sorted(filenames, key=str.lower):
+            fp = os.path.join(dirpath, f)
+            if os.path.islink(fp):
+                continue
+            size = os.path.getsize(fp)
+            print("- %12s  %s" % (size, prefix + f))
+            files += 1
+            nbytes += size
+    print("%d files, %d folders, %d bytes" % (files, dirs, nbytes))
+    return 0
 
 
 def cmd_fetch(a) -> int:
@@ -213,13 +239,15 @@ def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="ngb", description="ngb-switch user-side build tools (no game data inside)")
     sub = p.add_subparsers(dest="cmd")
     s = sub.add_parser("xbe-info", help="print an XBE's header, sections and kernel imports")
-    s.add_argument("path", help="default.xbe or a folder containing it")
+    s.add_argument("path", help="default.xbe, a folder containing it, a disc image (.iso/.xiso, trimmed or full) "
+                                "or a single-track .cue")
     s.add_argument("--json", action="store_true")
     s.set_defaults(func=cmd_xbe_info)
     s = sub.add_parser("verify-input", help="hash your default.xbe and compare it with docs/known-hashes.md",
                        description="Exit codes: 0 match, 1 unknown input, 2 error, 3 list not populated, "
                                    "4 sections match but header differs.")
-    s.add_argument("path", help="default.xbe or a folder containing it")
+    s.add_argument("path", help="default.xbe, a folder containing it, a disc image (.iso/.xiso, trimmed or "
+                                "full) or a single-track .cue; default.xbe is read straight from an image")
     s.add_argument("--hashes", default=DEFAULT_HASHES, help="known-hashes Markdown table (default: %(default)s)")
     s.add_argument("--json", action="store_true")
     s.add_argument("--accept-unknown", "--unverified-input", dest="accept_unknown", action="store_true",
@@ -234,7 +262,7 @@ def build_parser() -> argparse.ArgumentParser:
     s = sub.add_parser("extract", help="list or unpack an Xbox disc image (pure Python, no external tools)")
     s.add_argument("input", help=".iso/.xiso image, single-track .cue, or an extracted folder")
     s.add_argument("--out", help="work folder outside the repository; files go to <out>/game_files/")
-    s.add_argument("--list", action="store_true", help="print the image's file tree and exit")
+    s.add_argument("--list", action="store_true", help="print the image's (or folder's) file tree and exit")
     s.set_defaults(func=cmd_extract)
 
     s = sub.add_parser("fetch-recompiler", help="download and verify the pinned recompiler toolkit",
