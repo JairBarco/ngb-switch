@@ -12,7 +12,7 @@ constexpr uint32_t kKdataSize = 0x2000;
 }  // namespace
 
 Kernel::Kernel(const KernelConfig& c, IVfs& v, ISched& s)
-    : cfg(c), mem(c.window, c.ram, diag), mm(mem, diag), pool(mem, mm, diag), ob(pool, diag), vfs(v), sched(s) {
+    : cfg(c), mem(c.window, c.ram, diag, c.host_window), mm(mem, diag), pool(mem, mm, diag), ob(pool, diag), vfs(v), sched(s) {
     if (!cfg.boot_time) cfg.boot_time = kDefaultBoot;
     ob.max_handles = cfg.max_handles;
     setup_kernel_data();

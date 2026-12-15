@@ -1,0 +1,53 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Boot sequence for a lifted title (ADR 0023): the same code runs in the macOS host boot harness (tools/host-boot,
+// ADR 0019 stage B3, local only) and in the Switch game NRO (src/switch/boot).
+//   1. reserve the 4 GiB guest space (platform/mem/guest_space) and build the kernel shim on it, with a POSIX file
+//      backend rooted at <root> (D:\ = <root>/game, read-only) and the guest-thread scheduler through the glue;
+//   2. put the Xbox MMIO devices on the device bus and install the ADR 0018 fault handler where the platform has one;
+//   3. load the XBE (headers + preload sections), set the lifter's code range, bind the kernel thunk table;
+//   4. start the entry point as the first guest thread and run the scheduler until every thread exits, it deadlocks,
+//      a time limit passes, or the first unimplemented kernel service stops it (the kernel shim's fail-loud path).
+// The report holds counts and our own export names only, so it can be shared; the detailed log (which may contain
+// guest addresses) goes to the caller's sink and stays local.
+#pragma once
+#include <cstdint>
+#include <functional>
+#include <string>
+#include <vector>
+
+namespace ngb::boot {
+
+struct BootOptions {
+    std::string xbe_path;   // the title's default.xbe (read into host memory)
+    std::string root;       // host directory holding game/ (D:\) and the writable drives (path_map.hpp layout)
+    int64_t time_limit_ns = 30'000'000'000;  // guest time; -1 = none
+    uint32_t window = 128u << 20;            // guest RAM window (KernelConfig::window)
+    bool fault_handler = true;               // install the ADR 0018 handler when the platform supports it
+    std::function<void(const std::string&)> log;  // detailed local log (default: stderr)
+};
+
+struct BootReport {
+    std::string stage;               // last stage reached: reserve, load, bind, entry, run, stopped
+    std::string end;                 // why the run ended (all-exited, deadlock, time-limit, unimplemented, error)
+    std::string first_unimplemented; // our export name of the first unimplemented service called, if any
+    bool guest_space = false;        // the reserved 4 GiB space was used (else kshim's own window)
+    uint64_t kernel_calls = 0;
+    uint32_t distinct_exports = 0;
+    std::vector<std::string> exports_reached;  // our export names, in first-call order
+    uint64_t threads_created = 0, threads_exited = 0;
+    uint64_t files_opened = 0;       // successful opens through the file backend
+    uint64_t nv2a_kicks = 0;         // pushbuffer pointer writes that reached the NV2A model
+    uint64_t mmio_faults = 0;        // accesses served by the fault handler
+    uint64_t icall_misses = 0, untranslated = 0, debug_prints = 0;
+    int bound_slots = 0;
+    int64_t guest_ns = 0;
+};
+
+// Runs the whole sequence. Returns 0 when the entry point was reached (whatever happened after), nonzero when a
+// setup stage failed. Not re-entrant; the runtime is left in place afterwards (fibers of stopped guest threads are
+// not unwound), so the process should exit after reading the report.
+int run(const BootOptions& opt, BootReport& rep);
+
+std::string format_report(const BootReport& rep);
+
+}  // namespace ngb::boot

@@ -51,3 +51,17 @@ void fx_touch_services(void)
     FX_ICALL(0x00000010u);
     g_esp += 4;
 }
+
+/* Entry point of the boot test's synthetic XBE: one call through thunk slot 0 (no arguments), then one through
+ * slot 1 with three stdcall arguments, then return. */
+void fx_boot_entry(void)
+{
+    FX_PUSH32(0x00011150u);
+    FX_ICALL(FX_MEM32(FX_VA_THUNKS));
+    FX_PUSH32(3u);
+    FX_PUSH32(2u);
+    FX_PUSH32(1u);
+    FX_PUSH32(0x00011160u);
+    FX_ICALL(FX_MEM32(FX_VA_THUNKS + 4u));
+    g_esp += 4 + 8; /* our own return (stdcall, two arguments) */
+}

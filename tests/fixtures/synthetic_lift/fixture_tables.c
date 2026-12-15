@@ -13,6 +13,7 @@ static const fx_entry fx_table[] = {
     {FX_VA_CALL_ADD, fx_call_add},
     {FX_VA_KERNEL_CALL, fx_kernel_call},
     {FX_VA_TOUCH, fx_touch_services},
+    {FX_VA_BOOT, fx_boot_entry},
 };
 
 recomp_func_t recomp_lookup(uint32_t va)

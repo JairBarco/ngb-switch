@@ -11,6 +11,11 @@
 
 #include "ngb_rt.h"
 
+#include <string.h>
+
+void recomp_icall_fail_log(uint32_t va);
+recomp_func_t recomp_lookup(uint32_t va); /* generated dispatch */
+
 /* The register block, one per host thread (the lifter's own choice; ADR 0017's single-global model replaces it when
  * the generated code is moved onto ngb_guest_cur). */
 RECOMP_TLS RecompRegs g_regs;
@@ -20,14 +25,22 @@ RECOMP_TLS RecompRegs g_regs;
  * lookup, same thread, nothing in between), so the ordinal is handed over in a thread-local. */
 static RECOMP_TLS uint32_t s_kernel_ordinal;
 
+/* Per-guest-thread registers (ADR 0023, M4 item d): the register block is one per HOST thread, but guest threads
+ * are fibers sharing one host thread, and a kernel call is where a fiber switch can happen (waits, yields, delays).
+ * So the whole block is saved on this fiber's host stack around the call and restored after it: whatever other
+ * guest threads ran in between, this thread gets its own registers back. The ordinal is read before the call for
+ * the same reason (s_kernel_ordinal is per host thread too). */
 static void ngb_rt_kernel_trampoline(void)
 {
     ngb_rt_kregs r;
+    const uint32_t ordinal = s_kernel_ordinal;
+    RecompRegs saved = g_regs;
     r.eax = g_eax;
     r.ecx = g_ecx;
     r.edx = g_edx;
     r.esp = g_esp;
-    ngb_rt_kernel_call(s_kernel_ordinal, &r);
+    ngb_rt_kernel_call(ordinal, &r);
+    g_regs = saved;
     g_eax = r.eax;
     g_ecx = r.ecx;
     g_edx = r.edx;
@@ -40,6 +53,48 @@ recomp_func_t recomp_lookup_kernel(uint32_t xbox_va)
     if (!ngb_rt_kernel_ordinal(xbox_va, &ordinal)) return 0;
     s_kernel_ordinal = ordinal;
     return ngb_rt_kernel_trampoline;
+}
+
+/* ---- register block access for the C++ half (preemption points other than kernel calls) ---- */
+size_t ngb_rt_regs_size(void) { return sizeof(RecompRegs); }
+void ngb_rt_regs_save(void *dst) { memcpy(dst, &g_regs, sizeof(RecompRegs)); }
+void ngb_rt_regs_load(const void *src) { memcpy(&g_regs, src, sizeof(RecompRegs)); }
+
+/* ---- entering guest code from the host (thread start routines, DPCs, timer callbacks; ADR 0023) ----
+ * Fresh register state on a guest stack: esp and the fs: base from the caller, x87 control word at the x86 reset
+ * default 0x037F (extended precision, all exceptions masked; Intel SDM vol. 1 8.1.5), direction flag clear. The
+ * arguments are pushed right to left with a 0 return address (stdcall callee pops them). The caller's registers
+ * are restored afterwards, so a DPC run inside another thread's kernel call leaves that thread's state intact. */
+uint32_t ngb_rt_enter(uint32_t routine, uint32_t esp, uint32_t fs_base, const uint32_t *args, uint32_t nargs)
+{
+    RecompRegs saved = g_regs;
+    recomp_func_t fn = recomp_lookup_manual(routine);
+    uint32_t eax = 0;
+    if (!fn) fn = recomp_lookup(routine);
+    memset(&g_regs, 0, sizeof g_regs);
+#ifdef g_fs_base
+    g_fs_base = fs_base;
+#else
+    (void)fs_base;
+#endif
+#ifdef g_fp_control_word
+    g_fp_control_word = 0x037F;
+#endif
+    g_esp = esp;
+    for (uint32_t i = nargs; i > 0; --i) {
+        g_esp -= 4;
+        *(volatile uint32_t *)((uintptr_t)g_esp + g_xbox_mem_offset) = args[i - 1];
+    }
+    g_esp -= 4;
+    *(volatile uint32_t *)((uintptr_t)g_esp + g_xbox_mem_offset) = 0u; /* return address: none */
+    if (fn) {
+        fn();
+        eax = g_eax;
+    } else {
+        recomp_icall_fail_log(routine);
+    }
+    g_regs = saved;
+    return eax;
 }
 
 /* ---- manual tier: the hook table apply-annotations writes (gen/hooks_table.c) ----

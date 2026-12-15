@@ -70,10 +70,13 @@ void fx_call_add(void);            /* pushes 2 + 3, calls fx_add through the dis
 void fx_kernel_call(void);         /* calls the kernel through the thunk slot whose guest VA is in ecx */
 void fx_hooked(void);              /* reached through the manual tier only */
 void fx_touch_services(void);      /* every runtime service once */
+void fx_boot_entry(void);          /* boot test entry point: calls the kernel through thunk slots 0 and 1 */
 #define FX_VA_ADD 0x00011000u
 #define FX_VA_CALL_ADD 0x00011040u
 #define FX_VA_HOOKED 0x00011080u
 #define FX_VA_KERNEL_CALL 0x000110C0u
 #define FX_VA_TOUCH 0x00011100u
+#define FX_VA_BOOT 0x00011140u
+#define FX_VA_THUNKS 0x00012000u /* the boot test XBE's kernel thunk table (tests/recomp_rt/test_boot.cpp) */
 
 #endif
