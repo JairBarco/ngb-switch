@@ -643,7 +643,7 @@ The implementation on the real scheduler, and the wait semantics it adds: [KSHIM
 | `HalReturnToFirmware` | `appletRequestExitToSelf` / return from `main`; relaunch for `XLaunchNewImage` | backend |
 | `Diag` sink | the platform log ring (`logs/ngb-switch.log`), fatal hook -> error screen with name + ordinal | backend |
 | EEPROM settings | settings bridge (`src/platform/settings_bridge.hpp`): language, video mode flags (480p/720p/widescreen), region | backend |
-| MMIO devices | HLE renderer and audio register their ranges with `MemoryManager::register_device` | renderer/audio tasks |
+| MMIO devices | `XboxDevices::register_with` (`src/devices/`) registers NV2A, APU and AC97 with `MemoryManager::register_device` ([RENDERER.md](RENDERER.md) section 18) | done on the host; interrupt delivery is a TODO (RENDERER.md section 18.4) |
 
 ## 11. How existing projects do it (read-only study)
 
@@ -709,4 +709,4 @@ Open questions (for the PR and `docs/OPEN_QUESTIONS.md` owners; defaults in brac
 - **K4 (switch-platform-engineer)**: `path_map` maps Partition2/3/4 to X/Y/Z, xboxdevwiki says 2 = C and 3/4/5 =
   X/Y/Z. Align `path_map` with the wiki? [yes, in a platform PR]
 - **K5 (gpu-renderer-engineer)**: register NV2A/APU MMIO with `MemoryManager::register_device` from the HLE backends,
-  and read `PAGE_WRITECOMBINE` via `MmQueryAddressProtect` for upload heuristics. [yes]
+  and read `PAGE_WRITECOMBINE` via `MmQueryAddressProtect` for upload heuristics. [yes] Registration done (R-02: `src/devices`, RENDERER.md section 18).

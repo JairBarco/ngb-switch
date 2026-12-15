@@ -1,6 +1,6 @@
 # Renderer architecture (Switch)
 
-Status: design, no code yet. Owner: `gpu-renderer-engineer` (skill `nv2a-to-vulkan`). Decision record: [ADR 0003](../adr/0003-renderer-backend-switch.md).
+Status: design; the MMIO device models of section 18 are code (`src/devices/`). Owner: `gpu-renderer-engineer` (skill `nv2a-to-vulkan`). Decision record: [ADR 0003](../adr/0003-renderer-backend-switch.md).
 Settings detail: [SETTINGS_GFX_MATRIX.md](SETTINGS_GFX_MATRIX.md).
 Implementation status of the parts that need no game data: [GFX_IMPLEMENTATION_PLAN.md](GFX_IMPLEMENTATION_PLAN.md).
 
@@ -539,3 +539,97 @@ Goal: every renderer feature is covered by a scene **we author**, rendered by ou
 | Can a per-edition descriptor with **game addresses** (hook points, aspect constants) be committed? | No; generate it locally from the player's XBE |
 | Ship a "shader warm-up" PC tool that reads the player's dump locally? | Yes later; outputs stay local |
 | Request the 460.8 MHz handheld GPU mode by default? | Yes (official mode, not an overclock) |
+
+## 18. MMIO device models on the device bus (NV2A, APU, AC97)
+
+Code: [`src/devices/`](../../src/devices/), tests: [`tests/devices/`](../../tests/devices/) (task R-02, 2026-12-15).
+It connects the guest's register accesses to devices: the ADR 0018 bus ([GUEST_MEMORY_MMIO.md](GUEST_MEMORY_MMIO.md))
+serves them and the kernel shim's device table (`MemoryManager::register_device`, [KERNEL_SHIM.md](KERNEL_SHIM.md)
+section 4, open question K5) lets `MmMapIoSpace` hand them out. It draws nothing: drawing comes from the D3D hooks
+(section 4). The NV2A model only keeps the guest's interrupt and pushbuffer bookkeeping moving. Labels: **(1)** one
+source, **(U)** unverified. No ADR: this follows ADR 0018's "follow-ups" item and K5, and no new decision was needed.
+
+### 18.1 Windows
+
+| Device | Guest physical window | Source |
+|---|---|---|
+| NV2A | `0xFD000000`, 16 MiB | Base: [ADR 0018](../adr/0018-mmio-fault-path.md), [GUEST_MEMORY_MMIO.md](GUEST_MEMORY_MMIO.md) section 1, [KERNEL_SHIM.md](KERNEL_SHIM.md) section 4. Size: <https://xboxdevwiki.net/Memory> (`0xFD000000-0xFDFFFFFF`) and xemu `hw/xbox/nv2a/nv2a.c` at `9896f073e739` (BAR0 `0x1000000`). `tests/kshim/test_mm.cpp` already used this range |
+| APU (MCPX audio) | `0xFE800000`, 512 KiB | <https://xboxdevwiki.net/Memory> (`0xFE800000-0xFE87FFFF`), (1). Our docs only said "APU, ..." |
+| AC97 (ACI) | `0xFEC00000`, 4 KiB | <https://xboxdevwiki.net/Memory> (`0xFEC00000-0xFEC00FFF`), (1) |
+
+`XboxDevices::attach(MmioBus&)` adds all three windows to the bus, or none of them. `register_with(MemoryManager&)`
+puts the same table into the shim. Both run before any guest code, as the bus contract requires. The gaps between
+windows (for example `0xFE880000`) still fault and stay fatal.
+
+### 18.2 Register models
+
+All three are callbacks on the bus. They allocate nothing, take no locks, and are safe in the fault handler.
+
+- **NV2A** (`nv2a.*`). Only 32-bit registers. Aligned 4-byte accesses are served, and so are 8-byte ones (two
+  registers, low first, as from an `stp` or `str x`). Byte, halfword and unaligned accesses are rejected, so they
+  fault loudly. Offsets are the xemu block table plus `nv2a_regs.h` (1), and all were read for facts only:
+
+  | Register | Offset in window | Model |
+  |---|---|---|
+  | `PMC_BOOT_0` | `0x000000` | constant `0x02A000A3` (xemu `pmc.c`: "NV2A, A03, Rev 0") |
+  | `PMC_INTR_0` | `0x000100` | read: bit 8 PFIFO, 12 PGRAPH, 24 PCRTC set while that block has an interrupt both pending and enabled. Writes are ignored, because the bits are derived and are acknowledged in each block |
+  | `PMC_INTR_EN_0` | `0x000140` | stored. Line = `PMC_INTR_0 != 0 && PMC_INTR_EN_0 != 0` (xemu's logical AND; it does not split envytools' hardware/software enable bits, (U)) |
+  | `PFIFO_INTR_0` / `_EN_0` | `0x002100` / `0x002140` | status write-1-to-clear / enable stored (xemu `pfifo.c`) |
+  | `PFIFO_CACHE1_DMA_PUT` / `_GET` | `0x003240` / `0x003244` | pushbuffer put/get (section 18.3) |
+  | `PGRAPH_INTR` / `_EN` | `0x400100` / `0x400140` | status write-1-to-clear / enable |
+  | `PCRTC_INTR_0` / `_EN_0` | `0x600100` / `0x600140` | bit 0 = vblank; status write-1-to-clear / enable |
+  | `USER_DMA_PUT` / `_GET` (channel 0) | `0x800040` / `0x800044` | the same put/get as CACHE1 (xemu `user.c`: channel = offset >> 16) |
+
+  Reset values are 0, except BOOT_0. That matches xemu's zeroed state; the console's power-on values are (U). Any
+  other register reads as 0 and drops writes. Both are logged with their offset in `unmodelled_log()`, a 64-entry
+  ring, and counted. That log is the list of what to model next. Device-side sources are `raise_vblank()`,
+  `raise_pfifo(bits)` and `raise_pgraph(bits)`. The vblank is meant to come from the scheduler's 60 Hz device timer
+  ([KSHIM_SCHED_GLUE.md](KSHIM_SCHED_GLUE.md) sections 5 and 8), on the guest-CPU thread, so line changes are never
+  reordered.
+- **APU and AC97** (`stub_device.*`). These are logging stubs. Any width that fits the window is accepted. The window
+  is plain storage, so a register reads back the last value written and starts at 0. Every access is recorded in an
+  `AccessLog` ring with its offset, size, direction and value, and counted. Neither asserts its interrupt line.
+  Audio in this port is the HLE mixer ([PLATFORM_CODE.md](PLATFORM_CODE.md) section 3). The stubs only make a
+  missed APU/AC97 site visible instead of fatal.
+
+### 18.3 Pushbuffer path
+
+A guest write to `DMA_PUT` (through USER or CACHE1) kicks the pusher. If a `PushbufferSink` is attached, it receives
+`[get, put)` and returns the new `get`. A sink that is behind leaves `get` where it was, and the guest sees the
+backlog. With no sink, the model **drains**: `get = put`, the skipped bytes are counted, and a guest that waits for
+`get == put` keeps running. A `DMA_GET` write only sets the position. xemu kicks on that write too, but with
+`get != put` we wait for the next put rather than guess a wrap.
+
+`src/gfx` has no pushbuffer decoder yet, so nothing is attached today. The planned consumer records the range from
+the MMIO callback without blocking and decodes it on the render thread (section 4). That way it can feed fences,
+vblank and flips, which is the NV2A model's role in section 3.
+
+### 18.4 Interrupts (TODO interface)
+
+The kernel shim has no interrupt path. `KeConnectInterrupt` (98) and `KeInitializeInterrupt` (109) are TRACE, and
+`HalEnableSystemInterrupt` (43) is a STUB ([KERNEL_SHIM.md](KERNEL_SHIM.md) section 2), so no guest ISR is connected.
+In the meantime the devices drive `IrqSink::set_level(IrqSource, bool)` (`irq.hpp`). It is level-triggered and
+called only when a line changes, plus once when a sink is attached. `IrqLatch` keeps the levels and counts rising
+edges; it is the sink the tests read and the stand-in until the shim's path exists.
+
+Planned delivery (U), for the kshim owner: the shim implements `IrqSink` and records the level. At the next scheduler
+service point, where DPCs already run (ADR 0017), it calls the guest ISR connected with `KeConnectInterrupt` at that
+interrupt's IRQL. That ISR acknowledges the device through MMIO and may queue its KDPC with `ISched::queue_dpc`. The
+`IrqSource` to x86 vector mapping (`HalGetInterruptVector`) belongs to that work. The device side does not need it.
+
+### 18.5 Tests
+
+`make -C src/devices test` runs under ASan + UBSan, and so do CTest (`devices*`) and the `devices` workflow (gcc and
+clang on x86_64 and arm64, plus a CMake job).
+
+| Suite | Tests | Checks | Covers |
+|---|---:|---:|---|
+| `test_devices` | 10 | 99 | guest loads and stores (assembler-produced words, including the B2 `[xbase, wN, uxtw]` form, `str x`, `stp`) through `handle_mmio_fault` on synthetic contexts: windows and overlap refusal, NV2A reset values, the vblank status/enable pair up to the IRQ line with W1C acknowledge and PMC masking, PFIFO/PGRAPH sources, PMC derived bits, put/get drain and sink, rejected byte accesses, unmodelled-register log, APU/AC97 logs and read-back, gaps still `NotMmio`, a late sink learning the level |
+| `test_devices_real` | 3 | 16 | arm64 only: real CPU faults from inline-asm `ldr`/`str`/B2/`stp`/`strb`/`ldrh` on a reserved 4 GB window, served by the three devices |
+| `test_devices_kshim` | 2 | 16 | `MmMapIoSpace` refuses the windows before registration and maps them, identity, after `register_with`; guest accesses at the returned addresses reach the devices |
+
+Counts are from macOS arm64 (Apple clang 21); x86_64 reports the real-fault suite as a skip.
+
+### 18.6 Open questions
+
+DEV-1..DEV-3 in [OPEN_QUESTIONS.md](../OPEN_QUESTIONS.md).
