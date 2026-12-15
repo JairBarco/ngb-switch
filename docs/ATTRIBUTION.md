@@ -52,3 +52,19 @@ layouts); no text or code from them is in the tree.
 | nfsmw-nx presentation notes | https://github.com/StevensND/nfsmw-nx/blob/900e8bdcb73467922da3cb66593d619640de115b/app/src/nfsmw_ajustes_graficos.cpp and `sdk/src/ui/vulkan/vulkan_presenter.cpp` | `900e8bdcb734` | GPL-3.0 | Read | Swap-interval-2 problems (beating clocks, WSI resetting the interval on swapchain creation, FIFO quantisation and producer blocking measurements) modelled in `pacer_sim` |
 | FIPS 180-4 (SHA-256), RFC 1950/1951 (zlib/deflate stored blocks), W3C PNG spec, netpbm PAM format, Vulkan spec (`VkPipelineCacheHeaderVersionOne`) | public standards | n/a | standards | Read | Algorithms and file layouts implemented from the specifications |
 | Vulkan-Headers (Khronos) | https://github.com/KhronosGroup/Vulkan-Headers | shallow clone in a scratch dir, not in the tree | Apache-2.0 / MIT | Build-time only (CI installs `libvulkan-dev` from apt) | Compile check of the Vulkan scene runner |
+
+## Task KSHIM (feat/kernel-shim): `src/kshim`, `tests/kshim`, `tools/ngbtool/bind_imports.py`, `.github/workflows/kshim.yml`
+All code is original, written for this project, GPL-3.0-or-later. **No third-party code or text was copied.** The
+sources below were read for facts only (export names and ordinals, prototypes, structure layouts, constant values,
+emulator behaviour); each fact is cited with its path in `docs/architecture/KERNEL_SHIM.md`. ADR 0015 has the
+licensing notes.
+
+| Source | URL | Version read | Licence (as read) | Status | Facts used |
+|---|---|---|---|---|---|
+| nxdk `lib/xboxkrnl/` (`xboxkrnl.exe.def`, `xboxkrnl.h`, `xboxdef.h`) | https://github.com/XboxDev/nxdk/tree/848bc0e9b4cf/lib/xboxkrnl | `848bc0e9b4cf` | CC0-1.0 (SPDX line 1 of each file); repo per-file SPDX | Read | Export names/ordinals 1..366, calling conventions and argument sizes (all 363 prototypes cross-checked against our table), structure layouts (DISPATCHER_HEADER, KTIMER, KDPC, KMUTANT, KSEMAPHORE, RTL_CRITICAL_SECTION, OBJECT_ATTRIBUTES, FILE_* classes, MM_STATISTICS, MEMORY_BASIC_INFORMATION, XBOX_HARDWARE_INFO, XBOX_KRNL_VERSION, LAUNCH_DATA_PAGE), EEPROM indices, PAGE_* values |
+| xboxdevwiki (Kernel, Hard Drive, XBE pages) | https://xboxdevwiki.net/Kernel, https://xboxdevwiki.net/Hard_Drive, https://xboxdevwiki.net/Xbe | read 2026-12-15 | wiki content | Read | Retail ordinal range, devkit/profiling-only ordinals, partition/drive table, XBE section header layout |
+| xboxrecomp (sp00nznet) `src/kernel/`, `docs/formats/kernel-exports.md`, `tools/kernel_audit/` | https://github.com/sp00nznet/xboxrecomp/tree/e71693bb389e604cefd2f39dc35cc18b1a8ff5c2 | `e71693bb389e` | MIT | Read | Shim architecture (thunk patching, ICALL routing, argument-size table, data area), its stub policy and known pitfalls; "~147 typical imports" figure |
+| ngbrecomp (gamboozino), vendored `xboxrecomp/` | https://github.com/gamboozino/ngbrecomp/tree/7f884229d785780dc1ca5bd520352632ffe57b99 | `7f884229d785` | GPL-3.0-or-later; `xboxrecomp/` MIT | Read | Which kernel copy it builds and where it initialises it (`src/main.c`) |
+| Cxbx-Reloaded | https://github.com/Cxbx-Reloaded/Cxbx-Reloaded/tree/585c49a50af1 | `585c49a50af1` | GPL-2.0-or-later (file headers); repo GPL-2.0 | Read | KeQueryPerformanceFrequency value, KeTimeIncrement, tray-state values, EEPROM defaults and enumerations, 64 KB granularity, top-down contiguous search, 0x80000000 contiguous window, MmMapIoSpace and MmClaimGpuInstanceMemory behaviour, one-entry NtQueryDirectoryFile |
+| xemu `hw/xbox/smbus_xbox_smc.c` | https://github.com/xemu-project/xemu/blob/9896f073e739/hw/xbox/smbus_xbox_smc.c | `9896f073e739` | MIT-style notice in that file (repo GPL-2.0) | Read | SMC tray-state values (second source) |
+| FIPS 180-4 (SHA-1), RFC 2104 (HMAC), RFC 2202 test vectors, RC4 (public description) | public standards | n/a | standards | Read | Algorithms and test vectors implemented from the specifications |

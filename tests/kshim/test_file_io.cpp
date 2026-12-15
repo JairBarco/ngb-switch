@@ -1,0 +1,420 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// File I/O over the in-memory VFS and the src/platform path mapper: NtCreateFile, NtOpenFile, IoCreateFile,
+// NtReadFile, NtWriteFile, NtQueryInformationFile, NtSetInformationFile, NtQueryDirectoryFile,
+// NtQueryFullAttributesFile, NtQueryVolumeInformationFile, NtDeleteFile, NtFlushBuffersFile. Synthetic files only.
+#include "kshim_test.hpp"
+
+using namespace kt;
+
+namespace {
+
+struct FileEnv : Env {
+    FileEnv() {
+        vfs.put_file("sd/game/default.xbe", "XBEH-synthetic");
+        vfs.put_file("sd/game/Media/Title.XPR", std::string("0123456789ABCDEF"));
+        vfs.put_file("sd/game/Media/Stage1.dat", std::string(5000, 'x'));
+        vfs.put_file("sd/game/Media/stage2.dat", "two");
+        vfs.put_file("sd/game/Media/readme.txt", "hello");
+        vfs.put_dir("sd/game/Media/Sub");
+        vfs.read_only_prefixes.push_back("sd/game");
+    }
+    uint32_t iosb = 0, ph = 0;
+    NTSTATUS open(const std::string& path, uint32_t access, uint32_t disposition, uint32_t options, uint32_t& h,
+                  uint32_t root = 0) {
+        if (!iosb) { iosb = buf(8); ph = buf(4); }
+        const NTSTATUS s = k.NtCreateFile(ph, access, oa(path, root), iosb, 0, 0, 0, disposition, options);
+        h = nt_success(s) ? k.mem.rd32(ph) : 0;
+        return s;
+    }
+    uint32_t info() { return k.mem.rd32(iosb + 4); }
+    std::string read_all(uint32_t h, uint32_t n) {
+        const uint32_t b = buf(n), off = buf(8);
+        k.mem.wr64(off, 0);
+        if (k.NtReadFile(h, 0, 0, 0, iosb, b, n, off) != st::SUCCESS) return "<fail>";
+        std::string s(k.mem.rd32(iosb + 4), '\0');
+        k.mem.read(b, &s[0], static_cast<uint32_t>(s.size()));
+        return s;
+    }
+};
+
+constexpr uint32_t R = fa::GENERIC_READ | fa::SYNCHRONIZE, W = fa::GENERIC_READ | fa::GENERIC_WRITE | fa::SYNCHRONIZE;
+
+}  // namespace
+
+TEST(NtCreateFile_open_dvd_file_case_insensitive) {
+    FileEnv e;
+    uint32_t h;
+    CHECK(e.open("\\Device\\CdRom0\\media\\title.xpr", R, fa::OPEN, fa::NON_DIRECTORY_FILE, h) == st::SUCCESS);
+    CHECK(e.info() == fa::OPENED);
+    CHECK(e.read_all(h, 64) == "0123456789ABCDEF");
+    CHECK(e.k.NtClose(h) == st::SUCCESS);
+    CHECK(e.vfs.open_count() == 0);  // closing the handle closed the host file
+    CHECK(e.open("\\??\\D:\\MEDIA\\README.TXT", R, fa::OPEN, 0, h) == st::SUCCESS);  // drive-letter form
+    CHECK(e.read_all(h, 64) == "hello");
+    e.k.NtClose(h);
+}
+
+TEST(NtCreateFile_dispositions) {
+    FileEnv e;
+    uint32_t h;
+    CHECK(e.open("\\Device\\CdRom0\\Media\\missing.bin", R, fa::OPEN, 0, h) == st::OBJECT_NAME_NOT_FOUND);
+    CHECK(e.open("\\Device\\CdRom0\\NoDir\\x.bin", R, fa::OPEN, 0, h) == st::OBJECT_PATH_NOT_FOUND);
+    CHECK(e.open("\\Device\\CdRom0\\Media\\Title.XPR", W, fa::OPEN, 0, h) == st::ACCESS_DENIED);    // DVD is read-only
+    CHECK(e.open("\\Device\\CdRom0\\Media\\new.bin", W, fa::CREATE, 0, h) == st::ACCESS_DENIED);
+    CHECK(e.open("\\Device\\CdRom0\\Media", R, fa::OPEN, fa::NON_DIRECTORY_FILE, h) == st::FILE_IS_A_DIRECTORY);
+    CHECK(e.open("\\Device\\CdRom0\\Media\\readme.txt", R, fa::OPEN, fa::DIRECTORY_FILE, h) == st::NOT_A_DIRECTORY);
+    CHECK(e.open("\\Device\\CdRom0\\Media", R, fa::OPEN, fa::DIRECTORY_FILE | fa::NON_DIRECTORY_FILE, h) == st::INVALID_PARAMETER);
+    CHECK(e.open("\\Device\\CdRom0\\Media", R, 9, 0, h) == st::INVALID_PARAMETER);
+
+    const std::string dir = "\\Device\\Harddisk0\\Partition1\\TDATA";
+    CHECK(e.open(dir, R, fa::OPEN_IF, fa::DIRECTORY_FILE, h) == st::SUCCESS);
+    CHECK(e.info() == fa::CREATED);
+    e.k.NtClose(h);
+    CHECK(e.open(dir, R, fa::OPEN_IF, fa::DIRECTORY_FILE, h) == st::SUCCESS);
+    CHECK(e.info() == fa::OPENED);
+    e.k.NtClose(h);
+    const std::string f = dir + "\\save.dat";
+    CHECK(e.open(f, W, fa::CREATE, 0, h) == st::SUCCESS);
+    CHECK(e.info() == fa::CREATED);
+    e.k.NtClose(h);
+    CHECK(e.open(f, W, fa::CREATE, 0, h) == st::OBJECT_NAME_COLLISION);
+    CHECK(e.open(f, W, fa::OPEN_IF, 0, h) == st::SUCCESS);
+    CHECK(e.info() == fa::OPENED);
+    e.k.NtClose(h);
+    e.vfs.put_file("sd/saves/TDATA/save.dat", "old contents");
+    CHECK(e.open(f, W, fa::OVERWRITE, 0, h) == st::SUCCESS);
+    CHECK(e.info() == fa::OVERWRITTEN);
+    e.k.NtClose(h);
+    std::string got;
+    CHECK(e.vfs.get_file("sd/saves/TDATA/save.dat", got) && got.empty());
+    CHECK(e.open(f, W, fa::SUPERSEDE, 0, h) == st::SUCCESS);
+    CHECK(e.info() == fa::SUPERSEDED);
+    e.k.NtClose(h);
+    CHECK(e.open(dir + "\\other.dat", W, fa::OVERWRITE_IF, 0, h) == st::SUCCESS);
+    CHECK(e.info() == fa::CREATED);
+    e.k.NtClose(h);
+}
+
+TEST(NtCreateFile_rejects_paths_outside_the_namespace) {
+    FileEnv e;
+    uint32_t h;
+    CHECK(e.open("\\Device\\CdRom0\\..\\..\\etc\\passwd", R, fa::OPEN, 0, h) == st::OBJECT_NAME_INVALID);
+    CHECK(e.open("\\Device\\Harddisk0\\Partition9\\x", R, fa::OPEN, 0, h) == st::OBJECT_PATH_NOT_FOUND);
+    CHECK(e.open("\\Device\\Floppy0\\x", R, fa::OPEN, 0, h) == st::OBJECT_PATH_NOT_FOUND);
+    CHECK(e.saw("outside the mapped Xbox namespace"));
+    CHECK(e.open("\\Device\\CdRom0\\bad|name", R, fa::OPEN, 0, h) == st::OBJECT_NAME_INVALID);
+    const uint32_t ph = e.buf(4);
+    CHECK(e.k.NtCreateFile(ph, R, 0, 0, 0, 0, 0, fa::OPEN, 0) == st::INVALID_PARAMETER);  // no OBJECT_ATTRIBUTES
+    CHECK(e.k.NtCreateFile(ph, R, e.oa(""), 0, 0, 0, 0, fa::OPEN, 0) == st::OBJECT_NAME_INVALID);
+}
+
+TEST(NtOpenFile_and_IoCreateFile) {
+    FileEnv e;
+    const uint32_t ph = e.buf(4), iosb = e.buf(8);
+    CHECK(e.k.NtOpenFile(ph, R, e.oa("\\Device\\CdRom0\\default.xbe"), iosb, 1, fa::SYNCHRONOUS_IO_NONALERT) == st::SUCCESS);
+    CHECK(e.k.mem.rd32(iosb) == st::SUCCESS);
+    CHECK(e.k.mem.rd32(iosb + 4) == fa::OPENED);
+    e.k.NtClose(e.k.mem.rd32(ph));
+    CHECK(e.k.NtOpenFile(ph, R, e.oa("\\Device\\CdRom0\\nothing"), iosb, 1, 0) == st::OBJECT_NAME_NOT_FOUND);
+    CHECK(e.k.IoCreateFile(ph, R, e.oa("\\Device\\CdRom0\\default.xbe"), iosb, 0, 0, 1, fa::OPEN, 0, 0) == st::SUCCESS);
+    e.k.NtClose(e.k.mem.rd32(ph));
+}
+
+TEST(root_directory_relative_open) {
+    FileEnv e;
+    uint32_t dir, h;
+    CHECK(e.open("\\Device\\CdRom0\\Media", R, fa::OPEN, fa::DIRECTORY_FILE, dir) == st::SUCCESS);
+    CHECK(e.open("Stage2.DAT", R, fa::OPEN, 0, h, dir) == st::SUCCESS);
+    CHECK(e.read_all(h, 16) == "two");
+    e.k.NtClose(h);
+    CHECK(e.open("\\absolute", R, fa::OPEN, 0, h, dir) == st::OBJECT_NAME_INVALID);
+    CHECK(e.open("x", R, fa::OPEN, 0, h, 0x7770) == st::INVALID_HANDLE);
+    e.k.NtClose(dir);
+}
+
+TEST(NtReadFile_positions_and_end_of_file) {
+    FileEnv e;
+    Kernel& k = e.k;
+    uint32_t h;
+    e.open("\\Device\\CdRom0\\Media\\Title.XPR", R, fa::OPEN, 0, h);
+    const uint32_t b = e.buf(32), iosb = e.buf(8), off = e.buf(8);
+    CHECK(k.NtReadFile(h, 0, 0, 0, iosb, b, 4, 0) == st::SUCCESS);  // current position
+    CHECK(k.mem.rd32(iosb + 4) == 4 && k.mem.rd8(b) == '0');
+    CHECK(k.NtReadFile(h, 0, 0, 0, iosb, b, 4, 0) == st::SUCCESS);
+    CHECK(k.mem.rd8(b) == '4');
+    k.mem.wr64(off, 14);
+    CHECK(k.NtReadFile(h, 0, 0, 0, iosb, b, 10, off) == st::SUCCESS);  // short read at the tail
+    CHECK(k.mem.rd32(iosb + 4) == 2 && k.mem.rd8(b) == 'E');
+    CHECK(k.NtReadFile(h, 0, 0, 0, iosb, b, 10, 0) == st::END_OF_FILE);
+    CHECK(k.mem.rd32(iosb) == st::END_OF_FILE && k.mem.rd32(iosb + 4) == 0);
+    k.mem.wr64(off, 0xFFFFFFFFFFFFFFFEull);  // FILE_USE_FILE_POINTER_POSITION
+    CHECK(k.NtReadFile(h, 0, 0, 0, iosb, b, 1, off) == st::END_OF_FILE);
+    CHECK(k.NtReadFile(h, 0, 0, 0, iosb, 0x7FFF0000, 4, 0) == st::ACCESS_VIOLATION);  // bad buffer
+    CHECK(k.NtReadFile(0x5550, 0, 0, 0, iosb, b, 4, 0) == st::INVALID_HANDLE);
+    uint32_t ev;
+    const uint32_t pev = e.buf(4);
+    k.NtCreateEvent(pev, 0, 0, 0);
+    ev = k.mem.rd32(pev);
+    CHECK(k.NtReadFile(ev, 0, 0, 0, iosb, b, 4, 0) == st::OBJECT_TYPE_MISMATCH);
+    // Completion event is signalled; APC routines are reported, request still completes.
+    k.mem.wr64(off, 0);
+    CHECK(k.NtReadFile(h, ev, 0x00011111, 0, iosb, b, 4, off) == st::SUCCESS);
+    CHECK(k.mem.rd32(k.ob.from_handle(ev)->body + 4) == 1);
+    CHECK(e.saw("APC completion routine"));
+    uint32_t d;
+    e.open("\\Device\\CdRom0\\Media", R, fa::OPEN, 0, d);
+    CHECK(k.NtReadFile(d, 0, 0, 0, iosb, b, 4, 0) == st::INVALID_PARAMETER);
+}
+
+TEST(NtWriteFile_and_append) {
+    FileEnv e;
+    Kernel& k = e.k;
+    uint32_t h;
+    CHECK(e.open("\\Device\\Harddisk0\\Partition1\\UDATA\\4E470001\\..\\note.txt", W, fa::OPEN_IF, 0, h) ==
+          st::OBJECT_PATH_NOT_FOUND);  // UDATA does not exist yet
+    uint32_t d;
+    e.open("\\Device\\Harddisk0\\Partition1\\UDATA", R, fa::OPEN_IF, fa::DIRECTORY_FILE, d);
+    e.k.NtClose(d);
+    CHECK(e.open("\\Device\\Harddisk0\\Partition1\\UDATA\\note.txt", W, fa::OPEN_IF, 0, h) == st::SUCCESS);
+    const uint32_t iosb = e.buf(8), off = e.buf(8);
+    CHECK(k.NtWriteFile(h, 0, 0, 0, iosb, e.cstr("hello"), 5, 0) == st::SUCCESS);
+    CHECK(k.mem.rd32(iosb + 4) == 5);
+    k.mem.wr64(off, 0xFFFFFFFFFFFFFFFFull);  // FILE_WRITE_TO_END_OF_FILE
+    CHECK(k.NtWriteFile(h, 0, 0, 0, iosb, e.cstr(" world"), 6, off) == st::SUCCESS);
+    k.mem.wr64(off, 0);
+    CHECK(k.NtWriteFile(h, 0, 0, 0, iosb, e.cstr("J"), 1, off) == st::SUCCESS);
+    std::string got;
+    CHECK(e.vfs.get_file("sd/saves/UDATA/note.txt", got) && got == "Jello world");
+    CHECK(k.NtFlushBuffersFile(h, iosb) == st::SUCCESS);
+    k.NtClose(h);
+    // Read-only handle cannot write.
+    e.open("\\Device\\Harddisk0\\Partition1\\UDATA\\note.txt", R, fa::OPEN, 0, h);
+    CHECK(k.NtWriteFile(h, 0, 0, 0, iosb, e.cstr("x"), 1, 0) == st::ACCESS_DENIED);
+    k.NtClose(h);
+    // Disk full.
+    e.vfs.capacity = 64;
+    e.open("\\Device\\Harddisk0\\Partition1\\UDATA\\big.bin", W, fa::CREATE, 0, h);
+    CHECK(k.NtWriteFile(h, 0, 0, 0, iosb, e.buf(256), 256, 0) == st::DISK_FULL);
+    k.NtClose(h);
+}
+
+TEST(title_save_through_symbolic_link) {
+    FileEnv e;
+    Kernel& k = e.k;
+    uint32_t h;
+    k.IoCreateSymbolicLink(e.ansi("\\??\\T:"), e.ansi("\\Device\\Harddisk0\\Partition1\\TDATA\\4E470001"));
+    e.open("\\Device\\Harddisk0\\Partition1\\TDATA", R, fa::OPEN_IF, fa::DIRECTORY_FILE, h);
+    k.NtClose(h);
+    e.open("\\??\\T:", R, fa::OPEN_IF, fa::DIRECTORY_FILE, h);
+    k.NtClose(h);
+    CHECK(e.open("\\??\\T:\\Profile.sav", W, fa::CREATE, 0, h) == st::SUCCESS);
+    k.NtWriteFile(h, 0, 0, 0, e.buf(8), e.cstr("SAVE"), 4, 0);
+    k.NtClose(h);
+    std::string got;
+    CHECK(e.vfs.get_file("sd/saves/TDATA/4E470001/Profile.sav", got) && got == "SAVE");
+    CHECK(e.open("\\??\\t:\\PROFILE.SAV", R, fa::OPEN, 0, h) == st::SUCCESS);  // case-insensitive both ways
+    CHECK(e.read_all(h, 8) == "SAVE");
+    k.NtClose(h);
+}
+
+TEST(NtQueryInformationFile_classes) {
+    FileEnv e;
+    Kernel& k = e.k;
+    uint32_t h;
+    e.open("\\Device\\CdRom0\\Media\\Stage1.dat", R, fa::OPEN, 0, h);
+    const uint32_t iosb = e.buf(8), info = e.buf(64);
+    e.read_all(h, 100);
+    CHECK(k.NtQueryInformationFile(h, iosb, info, 8, 14) == st::SUCCESS);  // FilePositionInformation
+    CHECK(k.mem.rd64(info) == 100);
+    CHECK(k.NtQueryInformationFile(h, iosb, info, 24, 5) == st::SUCCESS);  // FileStandardInformation
+    CHECK(k.mem.rd64(info + 8) == 5000);
+    CHECK(k.mem.rd64(info) == 0x4000);  // allocation rounded to 16 KB clusters
+    CHECK(k.mem.rd32(info + 16) == 1);
+    CHECK(k.mem.rd8(info + 21) == 0);
+    CHECK(k.NtQueryInformationFile(h, iosb, info, 40, 4) == st::SUCCESS);  // FileBasicInformation
+    CHECK(k.mem.rd32(info + 32) == fa::ATTRIBUTE_READONLY);                // DVD files are read-only
+    CHECK(k.NtQueryInformationFile(h, iosb, info, 56, 34) == st::SUCCESS); // FileNetworkOpenInformation
+    CHECK(k.mem.rd64(info + 0x28) == 5000);
+    CHECK(k.mem.rd32(iosb + 4) == 56);
+    CHECK(k.NtQueryInformationFile(h, iosb, info, 4, 14) == st::INFO_LENGTH_MISMATCH);
+    CHECK(k.NtQueryInformationFile(h, iosb, info, 64, 9) == st::INVALID_INFO_CLASS);
+    CHECK(e.saw("information class 9 is not supported"));
+    k.NtClose(h);
+    e.open("\\Device\\CdRom0\\Media", R, fa::OPEN, 0, h);
+    CHECK(k.NtQueryInformationFile(h, iosb, info, 24, 5) == st::SUCCESS);
+    CHECK(k.mem.rd8(info + 21) == 1);  // Directory
+    k.NtClose(h);
+}
+
+TEST(NtSetInformationFile_position_size_delete_rename) {
+    FileEnv e;
+    Kernel& k = e.k;
+    uint32_t h, d;
+    e.open("\\Device\\Harddisk0\\Partition1\\TDATA", R, fa::OPEN_IF, fa::DIRECTORY_FILE, d);
+    e.open("\\Device\\Harddisk0\\Partition1\\TDATA\\a.bin", W, fa::CREATE, 0, h);
+    const uint32_t iosb = e.buf(8), info = e.buf(32);
+    k.NtWriteFile(h, 0, 0, 0, iosb, e.cstr("abcdefgh"), 8, 0);
+    k.mem.wr64(info, 2);
+    CHECK(k.NtSetInformationFile(h, iosb, info, 8, 14) == st::SUCCESS);  // position
+    CHECK(e.read_all(h, 3) == "abc");  // read_all reads from offset 0 explicitly
+    k.mem.wr64(info, 2);
+    k.NtSetInformationFile(h, iosb, info, 8, 14);
+    const uint32_t b = e.buf(4);
+    k.NtReadFile(h, 0, 0, 0, iosb, b, 1, 0);
+    CHECK(k.mem.rd8(b) == 'c');
+    k.mem.wr64(info, 4);
+    CHECK(k.NtSetInformationFile(h, iosb, info, 8, 20) == st::SUCCESS);  // end of file
+    std::string got;
+    CHECK(e.vfs.get_file("sd/saves/TDATA/a.bin", got) && got == "abcd");
+    CHECK(k.NtSetInformationFile(h, iosb, info, 8, 19) == st::SUCCESS);  // allocation: advisory
+    CHECK(k.NtSetInformationFile(h, iosb, info, 40, 4) == st::SUCCESS);  // basic: accepted, not stored
+    CHECK(k.NtSetInformationFile(h, iosb, info, 4, 14) == st::INFO_LENGTH_MISMATCH);
+    CHECK(k.NtSetInformationFile(h, iosb, info, 8, 99) == st::INVALID_INFO_CLASS);
+
+    // Rename (FILE_RENAME_INFORMATION: ReplaceIfExists, RootDirectory, FileName OBJECT_STRING inline).
+    const uint32_t ren = e.buf(16), name = e.ansi("\\Device\\Harddisk0\\Partition1\\TDATA\\b.bin");
+    k.mem.wr8(ren, 0);
+    k.mem.wr32(ren + 4, 0);
+    k.mem.write(ren + 8, k.mem.ptr(name, 8), 8);
+    CHECK(k.NtSetInformationFile(h, iosb, ren, 16, 10) == st::SUCCESS);
+    CHECK(!e.vfs.get_file("sd/saves/TDATA/a.bin", got));
+    CHECK(e.vfs.get_file("sd/saves/TDATA/b.bin", got) && got == "abcd");
+    k.NtWriteFile(h, 0, 0, 0, iosb, e.cstr("Z"), 1, 0);  // handle still usable after the rename
+    CHECK(e.vfs.get_file("sd/saves/TDATA/b.bin", got) && got.back() == 'Z');
+    e.vfs.put_file("sd/saves/TDATA/c.bin", "c");
+    const uint32_t name2 = e.ansi("c.bin");
+    k.mem.wr32(ren + 4, d);  // relative to the directory handle
+    k.mem.write(ren + 8, k.mem.ptr(name2, 8), 8);
+    CHECK(k.NtSetInformationFile(h, iosb, ren, 16, 10) == st::OBJECT_NAME_COLLISION);
+    k.mem.wr8(ren, 1);
+    CHECK(k.NtSetInformationFile(h, iosb, ren, 16, 10) == st::SUCCESS);
+    CHECK(e.vfs.get_file("sd/saves/TDATA/c.bin", got) && got[0] == 'a');
+
+    // Delete on close (FileDispositionInformation).
+    k.mem.wr8(info, 1);
+    CHECK(k.NtSetInformationFile(h, iosb, info, 1, 13) == st::SUCCESS);
+    CHECK(k.NtQueryInformationFile(h, iosb, info, 24, 5) == st::SUCCESS);
+    CHECK(k.mem.rd8(info + 20) == 1);  // DeletePending
+    k.NtClose(h);
+    CHECK(!e.vfs.get_file("sd/saves/TDATA/c.bin", got));
+    k.NtClose(d);
+    // DVD files cannot be deleted or truncated.
+    e.open("\\Device\\CdRom0\\Media\\readme.txt", R, fa::OPEN, 0, h);
+    CHECK(k.NtSetInformationFile(h, iosb, info, 1, 13) == st::CANNOT_DELETE);
+    CHECK(k.NtSetInformationFile(h, iosb, info, 8, 20) == st::ACCESS_DENIED);
+    k.NtClose(h);
+}
+
+TEST(NtCreateFile_delete_on_close_option) {
+    FileEnv e;
+    uint32_t h;
+    e.open("\\Device\\Harddisk0\\Partition1\\TDATA", R, fa::OPEN_IF, fa::DIRECTORY_FILE, h);
+    e.k.NtClose(h);
+    CHECK(e.open("\\Device\\Harddisk0\\Partition1\\TDATA\\tmp", W, fa::CREATE, fa::DELETE_ON_CLOSE, h) == st::SUCCESS);
+    std::string got;
+    CHECK(e.vfs.get_file("sd/saves/TDATA/tmp", got));
+    e.k.NtClose(h);
+    CHECK(!e.vfs.get_file("sd/saves/TDATA/tmp", got));
+    CHECK(e.open("\\Device\\CdRom0\\default.xbe", R, fa::OPEN, fa::DELETE_ON_CLOSE, h) == st::CANNOT_DELETE);
+}
+
+TEST(NtQueryDirectoryFile_masks_restart_and_buffers) {
+    FileEnv e;
+    Kernel& k = e.k;
+    uint32_t d;
+    e.open("\\Device\\CdRom0\\Media", R, fa::OPEN, fa::DIRECTORY_FILE, d);
+    const uint32_t iosb = e.buf(8), info = e.buf(0x200);
+    std::vector<std::string> names;
+    for (;;) {
+        const NTSTATUS s = k.NtQueryDirectoryFile(d, 0, 0, 0, iosb, info, 0x200, 1, 0, 0);
+        if (s != st::SUCCESS) { CHECK(s == st::NO_MORE_FILES); break; }
+        const uint32_t n = k.mem.rd32(info + 0x3C);
+        std::string nm(n, '\0');
+        k.mem.read(info + 0x40, &nm[0], n);
+        names.push_back(nm);
+        CHECK(k.mem.rd32(info) == 0);  // one entry per call
+        CHECK(k.mem.rd32(iosb + 4) == 0x40 + n);
+    }
+    CHECK(names.size() == 5);
+    CHECK(names[0] == "readme.txt");  // case-insensitive order
+    CHECK(names[1] == "Stage1.dat");
+    CHECK(names[3] == "Sub");
+    CHECK(names[4] == "Title.XPR");
+
+    // Restart with a mask.
+    CHECK(k.NtQueryDirectoryFile(d, 0, 0, 0, iosb, info, 0x200, 1, e.ansi("STAGE?.DAT"), 1) == st::SUCCESS);
+    CHECK(k.mem.rd64(info + 0x28) == 5000);
+    CHECK(k.mem.rd32(info + 0x38) == fa::ATTRIBUTE_READONLY);
+    CHECK(k.NtQueryDirectoryFile(d, 0, 0, 0, iosb, info, 0x200, 1, 0, 0) == st::SUCCESS);   // stage2.dat
+    CHECK(k.NtQueryDirectoryFile(d, 0, 0, 0, iosb, info, 0x200, 1, 0, 0) == st::NO_MORE_FILES);
+    CHECK(k.NtQueryDirectoryFile(d, 0, 0, 0, iosb, info, 0x200, 1, e.ansi("*.none"), 1) == st::NO_SUCH_FILE);
+    CHECK(k.NtQueryDirectoryFile(d, 0, 0, 0, iosb, info, 0x200, 1, e.ansi("s*"), 1) == st::SUCCESS);
+    CHECK(k.mem.rd32(info + 0x38) & fa::ATTRIBUTE_READONLY);
+    // A buffer too small for the entry keeps it for the next call.
+    CHECK(k.NtQueryDirectoryFile(d, 0, 0, 0, iosb, info, 0x40, 1, e.ansi("*.*"), 1) == st::BUFFER_OVERFLOW);
+    CHECK(k.NtQueryDirectoryFile(d, 0, 0, 0, iosb, info, 0x200, 1, 0, 0) == st::SUCCESS);
+    CHECK(k.mem.rd32(info + 0x3C) == 10);  // readme.txt
+    CHECK(k.NtQueryDirectoryFile(d, 0, 0, 0, iosb, info, 0x200, 3, 0, 0) == st::INVALID_INFO_CLASS);
+    uint32_t f;
+    e.open("\\Device\\CdRom0\\default.xbe", R, fa::OPEN, 0, f);
+    CHECK(k.NtQueryDirectoryFile(f, 0, 0, 0, iosb, info, 0x200, 1, 0, 0) == st::INVALID_PARAMETER);
+}
+
+TEST(NtQueryFullAttributesFile_by_name) {
+    FileEnv e;
+    const uint32_t info = e.buf(56);
+    CHECK(e.k.NtQueryFullAttributesFile(e.oa("\\??\\D:\\media\\stage2.dat"), info) == st::SUCCESS);
+    CHECK(e.k.mem.rd64(info + 0x28) == 3);
+    CHECK(e.k.mem.rd32(info + 0x30) == fa::ATTRIBUTE_READONLY);
+    CHECK(e.k.NtQueryFullAttributesFile(e.oa("\\??\\D:\\media"), info) == st::SUCCESS);
+    CHECK(e.k.mem.rd32(info + 0x30) & fa::ATTRIBUTE_DIRECTORY);
+    CHECK(e.k.NtQueryFullAttributesFile(e.oa("\\??\\D:\\nope"), info) == st::OBJECT_NAME_NOT_FOUND);
+    CHECK(e.k.NtQueryFullAttributesFile(e.oa("\\??\\Q:\\x"), info) == st::OBJECT_PATH_NOT_FOUND);
+}
+
+TEST(NtQueryVolumeInformationFile_sizes) {
+    FileEnv e;
+    Kernel& k = e.k;
+    uint32_t dvd, hdd;
+    e.open("\\Device\\CdRom0", R, fa::OPEN, 0, dvd);
+    e.open("\\Device\\Harddisk0\\Partition1\\TDATA", R, fa::OPEN_IF, fa::DIRECTORY_FILE, hdd);
+    const uint32_t iosb = e.buf(8), info = e.buf(32);
+    CHECK(k.NtQueryVolumeInformationFile(dvd, iosb, info, 24, 3) == st::SUCCESS);
+    CHECK(k.mem.rd64(info + 8) == 0);        // nothing free on the disc
+    CHECK(k.mem.rd32(info + 20) == 2048);
+    CHECK(k.NtQueryVolumeInformationFile(hdd, iosb, info, 24, 3) == st::SUCCESS);
+    CHECK(k.mem.rd32(info + 16) == 32 && k.mem.rd32(info + 20) == 512);
+    CHECK(k.mem.rd64(info + 8) * 16384 <= e.vfs.capacity);
+    CHECK(k.mem.rd64(info + 8) > 0);
+    CHECK(k.NtQueryVolumeInformationFile(hdd, iosb, info, 32, 7) == st::SUCCESS);  // full size
+    CHECK(k.NtQueryVolumeInformationFile(dvd, iosb, info, 8, 4) == st::SUCCESS);   // device
+    CHECK(k.mem.rd32(info) == 2);
+    CHECK(k.NtQueryVolumeInformationFile(dvd, iosb, info, 8, 3) == st::INFO_LENGTH_MISMATCH);
+    CHECK(k.NtQueryVolumeInformationFile(dvd, iosb, info, 32, 1) == st::INVALID_INFO_CLASS);
+}
+
+TEST(NtDeleteFile_rules) {
+    FileEnv e;
+    uint32_t h;
+    e.open("\\Device\\Harddisk0\\Partition1\\TDATA", R, fa::OPEN_IF, fa::DIRECTORY_FILE, h);
+    e.k.NtClose(h);
+    e.vfs.put_file("sd/saves/TDATA/x/y.bin", "y");
+    CHECK(e.k.NtDeleteFile(e.oa("\\Device\\Harddisk0\\Partition1\\TDATA\\x")) == st::DIRECTORY_NOT_EMPTY);
+    CHECK(e.k.NtDeleteFile(e.oa("\\Device\\Harddisk0\\Partition1\\TDATA\\x\\Y.BIN")) == st::SUCCESS);
+    CHECK(e.k.NtDeleteFile(e.oa("\\Device\\Harddisk0\\Partition1\\TDATA\\x")) == st::SUCCESS);
+    CHECK(e.k.NtDeleteFile(e.oa("\\Device\\Harddisk0\\Partition1\\TDATA\\x")) == st::OBJECT_NAME_NOT_FOUND);
+    CHECK(e.k.NtDeleteFile(e.oa("\\Device\\CdRom0\\default.xbe")) == st::CANNOT_DELETE);
+}
+
+TEST(NtFlushBuffersFile_and_waits_on_files) {
+    FileEnv e;
+    uint32_t h;
+    e.open("\\Device\\CdRom0\\default.xbe", R, fa::OPEN, 0, h);
+    const uint32_t iosb = e.buf(8);
+    CHECK(e.k.NtFlushBuffersFile(h, iosb) == st::SUCCESS);
+    CHECK(e.k.NtFlushBuffersFile(0x4440, iosb) == st::INVALID_HANDLE);
+    CHECK(e.k.NtWaitForSingleObject(h, 0, 0) == st::WAIT_0);  // synchronous I/O: file objects are signalled
+    e.k.NtClose(h);
+    CHECK(e.k.ob.handle_count() == 0);
+    CHECK(e.vfs.open_count() == 0);
+}

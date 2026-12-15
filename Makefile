@@ -1,7 +1,9 @@
 # Switch homebrew build (devkitA64 + libnx). Run inside the devkitpro/devkita64 image or a local devkitPro install:
-#   make                       -> ngb-switch.nro (hello-world) and ngb-diag.nro (console diagnostics, src/switch/diag)
+#   make                       -> ngb-switch.nro (hello-world), ngb-diag.nro (console diagnostics, src/switch/diag)
+#                                 and ngb-sched.nro (scheduler replay check and bench)
 #   make APP=ngb-switch        -> only the hello-world NRO
 #   make APP=ngb-diag          -> only the diagnostics NRO
+#   make APP=ngb-sched         -> only the scheduler self-test/bench NRO (src/switch/sched + src/sched, ADR 0014)
 #   make clean                 -> cleans both
 # Known limitation: a repo path containing spaces breaks the VPATH/recursive-make logic (and devkitPro's rules);
 # build from a path without spaces (docs/BUILDING.md).
@@ -13,13 +15,14 @@
 # No APP given: build every app by re-invoking make once per app (APP on the command line also reaches the
 # recursive make inside the build directory through MAKEFLAGS).
 ifeq ($(origin APP),undefined)
-.PHONY: all clean ngb-switch ngb-diag
-all: ngb-switch ngb-diag
-ngb-switch ngb-diag:
+.PHONY: all clean ngb-switch ngb-diag ngb-sched
+all: ngb-switch ngb-diag ngb-sched
+ngb-switch ngb-diag ngb-sched:
 	@$(MAKE) --no-print-directory APP=$@
 clean:
 	@$(MAKE) --no-print-directory APP=ngb-switch clean
 	@$(MAKE) --no-print-directory APP=ngb-diag clean
+	@$(MAKE) --no-print-directory APP=ngb-sched clean
 else
 
 ifeq ($(strip $(DEVKITPRO)),)
@@ -45,8 +48,14 @@ BUILD       := build-diag
 SOURCES     := src/switch/diag src/switch/backend src/platform src/core
 INCLUDES    := src/core/include src/platform src/switch/backend src/switch/diag
 APP_TITLE   := ngb-diag
+else ifeq ($(APP),ngb-sched)
+TARGET      := ngb-sched
+BUILD       := build-sched
+SOURCES     := src/switch/sched src/sched src/core
+INCLUDES    := src/core/include src/sched
+APP_TITLE   := ngb-sched
 else
-$(error Unknown APP '$(APP)': use ngb-switch or ngb-diag)
+$(error Unknown APP '$(APP)': use ngb-switch, ngb-diag or ngb-sched)
 endif
 
 APP_AUTHOR  := ngb-switch contributors

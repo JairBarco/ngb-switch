@@ -1,0 +1,30 @@
+ngb-sched-bench (proxy (P): relative numbers on this host only; rounds=7)
+bench                                variant    unit                 median      min/p50      max/p99
+B1 raw fiber round trip              asm        ns/round trip         30.89        30.77        34.22
+B2 event ping-pong                   asm        ns/switch             60.19        60.06        64.04
+B2 event ping-pong, trace on         asm        ns/switch             86.39        75.68       105.18
+B3 yield                             asm        ns/switch             23.47        23.15        24.13
+B1 raw fiber round trip              threads    ns/round trip       5526.37      3100.51      7785.70
+B2 event ping-pong                   threads    ns/switch           2670.62      1636.76      2749.59
+B2 event ping-pong, trace on         threads    ns/switch           2567.25      1729.58      2862.54
+B3 yield                             threads    ns/switch           2443.50      1526.43      3061.40
+B4 checkpoint, sim clock             poll 1     ns/iteration           9.04         9.04         9.26   overhead +0.92 ns (+11.4 %)
+B4 checkpoint, host clock            poll 1     ns/iteration          22.24        22.21        23.31   overhead +14.12 ns (+173.9 %)
+B4 checkpoint, sim clock             poll 4     ns/iteration           8.10         8.10         8.27   overhead -0.02 ns (-0.2 %)
+B4 checkpoint, host clock            poll 4     ns/iteration           8.24         8.19         8.73   overhead +0.12 ns (+1.4 %)
+B4 checkpoint, sim clock             poll 16    ns/iteration           8.10         8.10         8.20   overhead -0.01 ns (-0.2 %)
+B4 checkpoint, host clock            poll 16    ns/iteration           9.17         9.17         9.32   overhead +1.05 ns (+13.0 %)
+B4 checkpoint, sim clock             poll 64    ns/iteration           8.11         8.10         8.29   overhead -0.01 ns (-0.2 %)
+B4 checkpoint, host clock            poll 64    ns/iteration           8.36         8.22         9.15   overhead +0.25 ns (+3.0 %)
+B4 checkpoint, sim clock             poll 256   ns/iteration           8.09         8.09         8.67   overhead -0.03 ns (-0.3 %)
+B4 checkpoint, host clock            poll 256   ns/iteration           8.11         8.07         8.85   overhead -0.01 ns (-0.1 %)
+B4 checkpoint, sim clock             poll 1024  ns/iteration           8.09         8.09         8.77   overhead -0.02 ns (-0.3 %)
+B4 checkpoint, host clock            poll 1024  ns/iteration           8.08         8.05         8.68   overhead -0.04 ns (-0.5 %)
+B4 checkpoint, sim clock             poll 4096  ns/iteration           8.09         8.08         8.62   overhead -0.03 ns (-0.4 %)
+B4 checkpoint, host clock            poll 4096  ns/iteration           8.08         8.04         8.35   overhead -0.04 ns (-0.5 %)
+B4 no checkpoint (baseline)          -          ns/iteration           8.12         8.04         8.30
+B5 async wake latency, host clock    poll 16    us                     0.46         0.46        10.46
+B5 async wake latency, host clock    poll 64    us                     0.62         0.62         1.33
+B5 async wake latency, host clock    poll 256   us                     1.42         1.42         4.88
+B5 async wake latency, host clock    poll 1024  us                     5.04         5.04         9.67
+B5 async wake latency, host clock    poll 4096  us                    16.92        16.92        32.83
