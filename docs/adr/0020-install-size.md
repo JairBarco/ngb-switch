@@ -18,15 +18,15 @@ Constraints:
 - **Read path.** At run time the game reads files through the kernel shim: `NtReadFile` goes to
   `IVfs::read(fd, off, dst, len, got)` (`src/kshim/vfs.hpp`, `src/kshim/file_io.cpp`), with arbitrary offsets and
   lengths. A transparent layer has to support random access.
-- **Card format.** The card is FAT32 or exFAT, and FAT32 cannot hold a file over 4 GiB (`package.py`). The largest
+- **Card format.** The card is FAT32 or exFAT, and FAT32 cannot hold a file over 4 GiB (`package.py`). Every
   file on this disc is well under 1 GiB.
 - **CPU.** The Switch has four Cortex-A57 cores at 1020 MHz in the stock profile, three of them usable by an
   application (<https://switchbrew.org/wiki/Hardware>; core availability **unverified** for homebrew in application
   mode). The recompiled game and the renderer will use most of that.
 
 ## Measurements (founder's disc, local only)
-The measurements ran on the founder's machine against `~/ngb-local/disc/NGB.iso`. Scratch output stayed in
-`~/ngb-local/size-study/`. Files were read straight from the image with `tools/ngbtool/xiso.py`, so nothing was
+The measurements ran on the founder's machine against their local disc image under `~/ngb-local/`. Scratch output
+stayed in `~/ngb-local/size-study/`. Files were read straight from the image with `tools/ngbtool/xiso.py`, so nothing was
 extracted. The only things recorded here are totals by file extension and by size class. No file names, paths,
 contents or per-file figures appear anywhere in the repository.
 
@@ -69,7 +69,7 @@ The image is already trimmed: it is only 0.6 MB larger than the sum of its files
 - If the movies stay raw and only everything else is compressed, zstd 19 saves 0.70 GB and zstd 3 saves 0.59 GB.
 - Block size matters little. On a 128 MiB strided sample, the zstd 19 ratio is 0.834 at 64 KiB, 0.829 at 128 KiB,
   0.827 at 256 KiB and 0.823 at 1 MiB.
-- Byte-identical duplicates: one pair of identical files, worth 0.02 GB.
+- Byte-identical duplicate files are negligible: about 0.02 GB in total.
 
 ### Decompression throughput, single thread
 Each class was sampled with 64 MiB of strided 128 KiB blocks, with raw blocks copied as stored. The table gives the
@@ -130,8 +130,8 @@ was 2x to 5x CAV). The worst case is therefore the game reading continuously at 
    codec at similar quality is typically 2 to 3 times smaller (**literature estimate, not measured**: no encoder was
    run). That could save about 2 to 3 GB. Rejected for now:
    - it is lossy;
-   - the game decodes movies with the middleware statically linked in its own executable, so the port would need a
-     high-level replacement player, which is game-specific work;
+   - the game decodes movies with the middleware statically linked in its own executable (**unverified**), so the
+     port would need a high-level replacement player, which is game-specific work;
    - software H.264 decode on the A57 would cost far more CPU than zstd, and homebrew access to the hardware video
      decoder is **unverified**.
 
@@ -148,7 +148,8 @@ was 2x to 5x CAV). The worst case is therefore the game reading continuously at 
    - Non-essential video, meaning alternate-language variants and promotional material (about 1.7 GB raw in total).
      Dropping it is only safe if the game never opens those files under the player's settings, and that is
      **unverified**. The read-through layer can log any attempt to open a dropped file. This needs a test on the
-     disc before it is offered.
+     disc before it is offered. It is only ever a user-local opt-in on the player's own dump, never a default, and
+     nothing dropped or kept is redistributed (**working assumption, not legal advice, lawyer review owed**).
 8. **Trimmed layout.** The image is already trimmed: the gap between image and files is 0.6 MB. Extracted files
    cost the same plus cluster slack, which is a few MB at most for 249 files. Nothing to gain.
 
