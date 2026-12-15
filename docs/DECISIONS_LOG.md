@@ -8,6 +8,8 @@ review is still owed. `[H]` accepted, blocked on the founder's disc dump or a ha
 
 ADR statuses moved from Proposed to Accepted on 2026-12-15: 0001-0008 (0001, 0003, 0005, 0008 keep their legal caveat). On 2026-12-15 (standing policy, AGENTS.md) 0009-0016 followed; 0009, 0015 and 0016 keep caveats (see the ADR index). ADR 0017 (kshim on the real scheduler, decision S1) is Accepted as standing policy, 2026-12-15.
 
+Milestone M0 (Scaffold) closed by the founder, 2026-12-15 (relayed in chat).
+
 | Id | Decision | Source | Date |
 |---|---|---|---|
 | Q1 | Own-copy, build locally, no binaries with game code [L] | [ADR 0008](adr/0008-legal-stance.md) / [OPEN_QUESTIONS](OPEN_QUESTIONS.md) | 2026-12-15 |

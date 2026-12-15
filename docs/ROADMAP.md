@@ -23,11 +23,11 @@ Status as of 2026-12-15 (agents report; the founder closes milestones):
 
 | Milestone | Needs disc? | Status |
 |---|---|---|
-| M0 Scaffold | No | Exit criteria met (AGENTS.md, guard + CI, ADRs 0001-0016); founder closure pending |
+| M0 Scaffold | No | **Closed by the founder, 2026-12-15** |
 | M1 Toolchain + hello-world NRO | No | In progress: `Makefile`, pinned devkitA64 image, `build.yml` builds the NROs in CI; not yet run on a console |
 | M2 Platform layer with synthetic input | No | In progress: `src/platform` portable logic with host tests and the `ngb-diag` NRO (ADR 0012); MMIO bus, AArch64 load/store decoder and fault path host-tested with real faults on arm64 (ADR 0018); guest arena mapping on Horizon, display not built |
-| M3 Recompile pipeline against the user's disc | **Yes** | User-side driver ready (`tools/ngb`, ADR 0010); blocked on the founder's local disc dump |
-| M4 Boots | Yes | Not started |
+| M3 Recompile pipeline against the user's disc | **Yes** | In progress: founder's disc verified locally (known-hashes MATCH, #31); `discover` and `lift` implemented and run locally (#37, 0 lift failures, output only in `~/ngb-local`); `apply-annotations` and `switch-build` in progress; local devkitA64 toolchain (#42) |
+| M4 Boots | Yes | Groundwork: kshim on the real scheduler (#28, #35), MMIO fault path (ADR 0018, #33), NV2A/APU/AC97 on the device bus (#40); interrupts/vblank in progress |
 | M5 Playable at stable fps | Yes | Not started; proxy evidence and optimisation recipe v1 in [BENCH_RESULTS.md](architecture/BENCH_RESULTS.md) / ADR 0009 (gate G0 still open) |
 | M6 Settings menu | Partly (UI and store no; tuning yes) | In progress: settings library v3 and the overlay menu model with goldens (ADR 0016); Switch presenter backend not built |
 | M7 Enhancements | Yes | Not started |
