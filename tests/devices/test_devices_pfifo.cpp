@@ -186,6 +186,23 @@ TEST(nested_call_and_stray_return_suspend_the_pusher) {
     }
 }
 
+TEST(jump_to_self_and_out_of_range_put_terminate) {
+    {
+        Rig g;
+        g.push({jmp(0)});  // jump to itself while get != put: bounded by the per-run word cap, no hang
+        g.pb_end = 0x10;
+        g.put();
+        CHECK(g.n.stats().jumps > 0 && g.n.stats().pusher_errors == 0);
+        CHECK(g.r(USER_DMA_GET) == 0);
+    }
+    {
+        Rig g;
+        g.push({hdr(0, 0x0400, 1), 1});
+        g.w(USER_DMA_PUT, 0x20000);  // put beyond the DMA object's limit: get runs off the end, protection error
+        CHECK((g.r(PFIFO_CACHE1_DMA_STATE) >> DMA_STATE_ERROR_SHIFT) == kErrProtection);
+    }
+}
+
 TEST(reference_counter_reports_progress) {
     Rig g;
     g.push({hdr(0, M_REF_CNT, 1), 1});
