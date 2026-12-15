@@ -18,7 +18,7 @@ INC := -I. -I$(M)
 DEV_SRC := nv2a.cpp stub_device.cpp xbox_devices.cpp
 MEM_SRC := a64_ldst.cpp mmio_bus.cpp mmio_fault.cpp posix_fault_host.cpp
 KSHIM_SRC := diag.cpp guest_mem.cpp mm.cpp pool.cpp ob.cpp vfs.cpp exports.cpp kernel.cpp file_io.cpp ke.cpp rtl.cpp \
-             hal.cpp xcrypt.cpp dispatch.cpp binding.cpp sched_stub.cpp
+             hal.cpp xcrypt.cpp dispatch.cpp binding.cpp io.cpp sched_stub.cpp
 HDR := $(wildcard *.hpp $(M)/*.hpp)
 KHDR := $(wildcard $(K)/*.hpp) $(K)/sched_iface.h $(K)/exports.def $(P)/path_map.hpp
 OBJ := $(patsubst %.cpp,$(BUILD)/obj/dev_%.o,$(DEV_SRC)) $(patsubst %.cpp,$(BUILD)/obj/mem_%.o,$(MEM_SRC))

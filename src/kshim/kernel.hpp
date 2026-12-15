@@ -7,6 +7,7 @@
 #pragma once
 #include <bitset>
 #include <cstdint>
+#include <deque>
 #include <functional>
 #include <map>
 #include <memory>
@@ -342,6 +343,27 @@ public:
     int32_t RtlSprintfFrom(uint32_t buf, uint32_t fmt, uint32_t args_va);                   // also RtlVsprintf
     std::string format(uint32_t fmt, uint32_t args_va);  // shared formatter (host string)
 
+    // Io manager: device objects, IRPs, driver dispatch (io.cpp). Drivers are guest code (the title links its own
+    // USB/memory-unit drivers); the kernel calls their routines through guest_call.
+    // guest_call(routine, args, n): run a guest stdcall routine on the calling guest thread and return eax. Set by
+    // the runtime (src/recomp_rt/rt_boot.cpp); tests install C++ stand-ins. Unset: the call fails loudly.
+    std::function<uint32_t(uint32_t routine, const uint32_t* args, uint32_t nargs)> guest_call;
+    NTSTATUS IoCreateDevice(uint32_t driver, uint32_t ext_size, uint32_t name_va, uint32_t type, uint32_t exclusive,
+                            uint32_t device_va);
+    void IoDeleteDevice(uint32_t device);
+    uint32_t IoAllocateIrp(uint32_t stack_size);
+    void IoInitializeIrp(uint32_t irp, uint32_t packet_size, uint32_t stack_size);
+    void IoFreeIrp(uint32_t irp);
+    NTSTATUS IofCallDriver(uint32_t device, uint32_t irp);
+    void IofCompleteRequest(uint32_t irp, uint32_t boost);
+    void IoStartPacket(uint32_t device, uint32_t irp, uint32_t key_va);
+    void IoStartNextPacket(uint32_t device);
+    void IoStartNextPacketByKey(uint32_t device, uint32_t key);
+    void IoMarkIrpMustComplete(uint32_t irp);
+    NTSTATUS IoInvalidDeviceRequest(uint32_t device, uint32_t irp);
+    uint32_t device_by_name(const std::string& name) const;  // IoCreateDevice name -> DEVICE_OBJECT VA, 0 if none
+    size_t queued_packets(uint32_t device) const;            // IoStartPacket queue depth (tests)
+
     // Hal / Av / misc (hal.cpp)
     NTSTATUS HalReadSMCTrayState(uint32_t state_va, uint32_t count_va);
     NTSTATUS HalReadSMBusValue(uint32_t address, uint32_t command, uint32_t read_word, uint32_t value_va);
@@ -414,6 +436,12 @@ private:
     std::map<uint32_t, uint32_t> mutant_owner_;  // mutant VA -> tid
     std::map<uint32_t, std::pair<uint32_t, uint32_t>> eeprom_;  // index -> (type, value) overrides
     std::map<uint32_t, uint32_t> smbus_writes_;  // (address << 8 | command) -> last value written
+    // Io manager (io.cpp)
+    uint32_t call_guest(uint32_t routine, const uint32_t* args, uint32_t n, const char* who);
+    void start_io(uint32_t device, uint32_t irp);
+    std::map<uint32_t, std::deque<uint32_t>> dev_queue_;  // device VA -> IRPs waiting for StartIo (FIFO)
+    std::map<std::string, uint32_t> devices_by_name_;     // lower-cased name -> device VA
+    std::map<uint32_t, uint32_t> irps_;                   // IRP VA -> allocation size (IoAllocateIrp)
 };
 
 }  // namespace ngb::kshim

@@ -58,7 +58,12 @@ bool GuestSpace::reserve(uint32_t window, uint32_t ram) {
         release();
         return false;
     }
-    if (mmap(base_, window, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, fd_, 0) == MAP_FAILED ||
+    // The first 64 KiB of the VA window stay unmapped (the NULL guard, kshim kNullGuard): a NULL-based access faults
+    // as on the console, while the same physical pages stay reachable through the alias (titles use low physical
+    // memory through 0x8000xxxx).
+    if (window <= kNullGuard ||
+        mmap(base_ + kNullGuard, window - kNullGuard, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, fd_, kNullGuard) ==
+            MAP_FAILED ||
         (ram && mmap(base_ + kAlias, ram, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, fd_, 0) == MAP_FAILED)) {
         err_ = "mapping the RAM window or its alias failed";
         release();
