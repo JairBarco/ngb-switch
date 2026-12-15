@@ -19,20 +19,9 @@ using ngb::settings::Settings;
 enum class Page : int { Graphics, Performance, Input, General, Info, Save, Count };
 constexpr int kPageCount = static_cast<int>(Page::Count);
 
-// Frame-rate choice shown in the menu. The settings schema only has fps_cap 30/60, so FullSpeed30 ("2-tick",
-// ADR 0004) lives in Extras until the schema gets a field (request in the PR body).
-enum class FpsChoice : int { Fps60 = 0, Cap30 = 1, TwoTick30 = 2 };
-
-// Overlay state that has no home in the settings schema yet. Not persisted by the library.
-struct Extras {
-    bool large_text = false;
-    bool high_contrast = false;
-    bool two_tick[2] = {false, false};  // index 0 docked, 1 handheld
-    bool operator==(const Extras& o) const {
-        return large_text == o.large_text && high_contrast == o.high_contrast && two_tick[0] == o.two_tick[0] &&
-               two_tick[1] == o.two_tick[1];
-    }
-};
+// Frame-rate choice shown in the menu: the schema's per-profile fps_mode (settings v3). Present30 is labelled as a
+// present cap that does not reduce CPU load (ADR 0004); TwoTick30 is offered only when the build supports it.
+using FpsChoice = ngb::settings::FpsMode;
 
 // What this build can honour. The renderer / runtime fills it in; defaults describe the host test setup.
 struct Capabilities {
@@ -74,14 +63,13 @@ enum class Nav { Up, Down, Left, Right, Accept, Back, PagePrev, PageNext, Reset,
 
 struct Hooks {
     // The applied (in-effect) settings changed. Called synchronously from the menu.
-    std::function<void(const Settings&, const Extras&)> apply;
+    std::function<void(const Settings&)> apply;
     // Persist the working copy (e.g. ngb::settings::save_to_file). Fill *err on failure.
     std::function<bool(const Settings&, std::string* err)> save;
 };
 
 struct Snapshot {
     Settings working, applied;
-    Extras extras, applied_extras;
 };
 
 class Menu {
@@ -116,16 +104,14 @@ public:
     const Settings& working() const { return working_; }
     const Settings& applied() const { return applied_; }
     const Settings& saved() const { return saved_; }
-    const Extras& extras() const { return extras_; }
-    const Extras& applied_extras() const { return applied_extras_; }
     bool dirty() const;                   // working copy differs from the saved file
     bool page_dirty(Page p) const;
     int pending_count() const;            // changes waiting for a scene change or restart
     int editing_profile() const { return editing_; }  // 0 docked, 1 handheld
     int active_profile() const;
     Lang lang() const;
-    bool large_text() const { return extras_.large_text; }
-    bool high_contrast() const { return extras_.high_contrast; }
+    bool large_text() const { return working_.general.overlay_large_text; }
+    bool high_contrast() const { return working_.general.overlay_high_contrast; }
     // ---- confirmation dialog
     bool confirming() const { return confirm_active_; }
     int confirm_remaining_ms() const { return confirm_left_ms_; }
@@ -140,11 +126,11 @@ public:
 private:
     struct Slot { Field f; int prof; };
     static const std::vector<Slot>& slots();
-    int get(const Settings& s, const Extras& e, Slot sl) const;
-    void put(Settings& s, Extras& e, Slot sl, int v) const;
+    int get(const Settings& s, Slot sl) const;
+    void put(Settings& s, Slot sl, int v) const;
     ApplyPolicy policy_of(Slot sl) const;
     bool is_risky(Field f) const;
-    Snapshot snap() const { return Snapshot{working_, applied_, extras_, applied_extras_}; }
+    Snapshot snap() const { return Snapshot{working_, applied_}; }
     void commit(const Snapshot& before);
     void do_action(Field f);
     void do_save(bool overwrite);
@@ -159,7 +145,6 @@ private:
     void after_mode_change();
 
     Settings saved_, working_, applied_;
-    Extras saved_extras_, extras_, applied_extras_;
     Page last_edit_page_ = Page::Graphics;
     OperationMode mode_;
     Lang system_lang_;

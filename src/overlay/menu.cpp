@@ -108,7 +108,7 @@ int Menu::language_index() const {
     return -1;
 }
 
-int Menu::get(const Settings& s, const Extras& e, Slot sl) const {
+int Menu::get(const Settings& s, Slot sl) const {
     const GraphicsProfile& g = sl.prof == 0 ? s.docked : s.handheld;
     switch (sl.f) {
         case Field::Language: {
@@ -118,8 +118,8 @@ int Menu::get(const Settings& s, const Extras& e, Slot sl) const {
         }
         case Field::ProfileSelect: return static_cast<int>(s.general.profile_select);
         case Field::PerfOverlay: return s.general.performance_overlay;
-        case Field::LargeText: return e.large_text;
-        case Field::HighContrast: return e.high_contrast;
+        case Field::LargeText: return s.general.overlay_large_text;
+        case Field::HighContrast: return s.general.overlay_high_contrast;
         case Field::Layout: return static_cast<int>(s.input.layout);
         case Field::DeadzoneLeft: return round100(s.input.deadzone_left);
         case Field::DeadzoneRight: return round100(s.input.deadzone_right);
@@ -134,15 +134,13 @@ int Menu::get(const Settings& s, const Extras& e, Slot sl) const {
         case Field::Bloom: return g.bloom;
         case Field::PostProcessing: return g.post_processing;
         case Field::Widescreen: return g.widescreen;
-        case Field::FpsMode:
-            if (g.fps_cap == 30) return e.two_tick[sl.prof] ? 2 : 1;
-            return 0;
+        case Field::FpsMode: return static_cast<int>(g.fps_mode);
         case Field::VSync: return g.vsync;
         default: return 0;
     }
 }
 
-void Menu::put(Settings& s, Extras& e, Slot sl, int v) const {
+void Menu::put(Settings& s, Slot sl, int v) const {
     GraphicsProfile& g = sl.prof == 0 ? s.docked : s.handheld;
     switch (sl.f) {
         case Field::Language:
@@ -150,8 +148,8 @@ void Menu::put(Settings& s, Extras& e, Slot sl, int v) const {
             break;
         case Field::ProfileSelect: s.general.profile_select = static_cast<ProfileSelect>(v); break;
         case Field::PerfOverlay: s.general.performance_overlay = v != 0; break;
-        case Field::LargeText: e.large_text = v != 0; break;
-        case Field::HighContrast: e.high_contrast = v != 0; break;
+        case Field::LargeText: s.general.overlay_large_text = v != 0; break;
+        case Field::HighContrast: s.general.overlay_high_contrast = v != 0; break;
         case Field::Layout: s.input.layout = static_cast<ControllerLayout>(v); break;
         case Field::DeadzoneLeft: s.input.deadzone_left = v / 100.0; break;
         case Field::DeadzoneRight: s.input.deadzone_right = v / 100.0; break;
@@ -163,10 +161,7 @@ void Menu::put(Settings& s, Extras& e, Slot sl, int v) const {
         case Field::Bloom: g.bloom = v != 0; break;
         case Field::PostProcessing: g.post_processing = v != 0; break;
         case Field::Widescreen: g.widescreen = v != 0; break;
-        case Field::FpsMode:
-            g.fps_cap = v == 0 ? 60 : 30;
-            e.two_tick[sl.prof] = v == 2;
-            break;
+        case Field::FpsMode: g.fps_mode = static_cast<FpsMode>(std::clamp(v, 0, 2)); break;
         case Field::VSync: g.vsync = v != 0; break;
         default: break;
     }
@@ -195,23 +190,23 @@ void Menu::say(Str id, const std::string& arg) {
 void Menu::commit(const Snapshot& before) {
     bool applied_changed = false, risky = false;
     for (const Slot& sl : slots()) {
-        int w = get(working_, extras_, sl);
-        if (w == get(before.working, before.extras, sl)) continue;
+        int w = get(working_, sl);
+        if (w == get(before.working, sl)) continue;
         ApplyPolicy p = policy_of(sl);
         if (p != ApplyPolicy::Later) {
-            if (get(applied_, applied_extras_, sl) != w) {
-                put(applied_, applied_extras_, sl, w);
+            if (get(applied_, sl) != w) {
+                put(applied_, sl, w);
                 applied_changed = true;
             }
             if (p == ApplyPolicy::Immediate && is_risky(sl.f)) {
                 // a scale step only asks when it raises the internal height above 1080 (a heavy load), so walking the
                 // scale up through 0.5-2.25 does not pop the dialog on every press
-                const int prev = get(before.working, before.extras, sl);
+                const int prev = get(before.working, sl);
                 if (sl.f != Field::ResScale || (w > prev && w * 480 > 108000)) risky = true;
             }
         }
     }
-    if (applied_changed && hooks.apply) hooks.apply(applied_, applied_extras_);
+    if (applied_changed && hooks.apply) hooks.apply(applied_);
     if (risky && !confirm_active_) {
         confirm_active_ = true;
         confirm_left_ms_ = confirm_ms;
@@ -224,10 +219,8 @@ void Menu::commit(const Snapshot& before) {
 void Menu::revert_confirm() {
     working_ = confirm_before_.working;
     applied_ = confirm_before_.applied;
-    extras_ = confirm_before_.extras;
-    applied_extras_ = confirm_before_.applied_extras;
     confirm_active_ = false;
-    if (hooks.apply) hooks.apply(applied_, applied_extras_);
+    if (hooks.apply) hooks.apply(applied_);
     say(Str::StatusReverted);
 }
 
@@ -244,22 +237,22 @@ void Menu::set_value(Field f, int v) {
     } else {
         v = std::clamp(v, m.min, m.max);
     }
-    if (f == Field::FpsMode && v == 2 && !caps.two_tick) return;
+    if (f == Field::FpsMode && !fps_choice_available(v)) return;
     Snapshot before = snap();
-    put(working_, extras_, Slot{f, is_profile_field(f) ? editing_ : 0}, v);
+    put(working_, Slot{f, is_profile_field(f) ? editing_ : 0}, v);
     commit(before);
 }
 
 int Menu::value_of(Field f) const {
     if (f == Field::EditProfile) return editing_;
-    return get(working_, extras_, Slot{f, is_profile_field(f) ? editing_ : 0});
+    return get(working_, Slot{f, is_profile_field(f) ? editing_ : 0});
 }
 
 FpsChoice Menu::fps_choice(int profile) const {
-    return static_cast<FpsChoice>(get(working_, extras_, Slot{Field::FpsMode, profile}));
+    return static_cast<FpsChoice>(get(working_, Slot{Field::FpsMode, profile}));
 }
 
-bool Menu::fps_choice_available(int c) const { return c != 2 || caps.two_tick; }
+bool Menu::fps_choice_available(int c) const { return c != static_cast<int>(FpsChoice::TwoTick30) || caps.two_tick; }
 
 void Menu::step(Field f, int dir) {
     Meta m = meta_of(f);
@@ -287,10 +280,9 @@ void Menu::reset_field(Field f) {
     Meta m = meta_of(f);
     if (m.kind == ItemKind::Action || m.kind == ItemKind::Info) return;
     Settings d;
-    Extras de;
     int prof = is_profile_field(f) ? editing_ : 0;
     Snapshot before = snap();
-    put(working_, extras_, Slot{f, prof}, get(d, de, Slot{f, prof}));
+    put(working_, Slot{f, prof}, get(d, Slot{f, prof}));
     commit(before);
 }
 
@@ -314,12 +306,12 @@ std::vector<Field> Menu::page_fields(Page p) const {
 bool Menu::field_changed(Field f) const {
     if (f == Field::EditProfile || meta_of(f).kind == ItemKind::Action || meta_of(f).kind == ItemKind::Info) return false;
     Slot sl{f, is_profile_field(f) ? editing_ : 0};
-    return get(working_, extras_, sl) != get(saved_, saved_extras_, sl);
+    return get(working_, sl) != get(saved_, sl);
 }
 
 bool Menu::dirty() const {
     for (const Slot& sl : slots())
-        if (get(working_, extras_, sl) != get(saved_, saved_extras_, sl)) return true;
+        if (get(working_, sl) != get(saved_, sl)) return true;
     return false;
 }
 
@@ -329,7 +321,7 @@ bool Menu::page_dirty(Page p) const {
         if (m.kind == ItemKind::Action || m.kind == ItemKind::Info || f == Field::EditProfile) continue;
         for (int prof = 0; prof < (is_profile_field(f) ? 2 : 1); ++prof) {
             Slot sl{f, prof};
-            if (get(working_, extras_, sl) != get(saved_, saved_extras_, sl)) return true;
+            if (get(working_, sl) != get(saved_, sl)) return true;
         }
     }
     return false;
@@ -338,7 +330,7 @@ bool Menu::page_dirty(Page p) const {
 int Menu::pending_count() const {
     int n = 0;
     for (const Slot& sl : slots())
-        if (get(working_, extras_, sl) != get(applied_, applied_extras_, sl)) ++n;
+        if (get(working_, sl) != get(applied_, sl)) ++n;
     return n;
 }
 
@@ -515,7 +507,6 @@ void Menu::do_save(bool overwrite) {
     std::string err;
     if (hooks.save(working_, &err)) {
         saved_ = working_;
-        saved_extras_ = extras_;
         say(Str::StatusSaved);
     } else {
         say(Str::StatusSaveFailed, err);
@@ -529,17 +520,16 @@ void Menu::do_action(Field f) {
         case Field::ActApply: {
             bool any = false;
             for (const Slot& sl : slots()) {
-                int w = get(working_, extras_, sl);
-                if (w != get(applied_, applied_extras_, sl)) { put(applied_, applied_extras_, sl, w); any = true; }
+                int w = get(working_, sl);
+                if (w != get(applied_, sl)) { put(applied_, sl, w); any = true; }
             }
-            if (any) { if (hooks.apply) hooks.apply(applied_, applied_extras_); say(Str::StatusApplied); }
+            if (any) { if (hooks.apply) hooks.apply(applied_); say(Str::StatusApplied); }
             else say(Str::StatusNothingPending);
             break;
         }
         case Field::ActDiscard: {
             Snapshot before = snap();
             working_ = saved_;
-            extras_ = saved_extras_;
             commit(before);
             say(Str::StatusDiscarded);
             break;
@@ -547,11 +537,10 @@ void Menu::do_action(Field f) {
         case Field::ActResetPage: {
             Snapshot before = snap();
             Settings d;
-            Extras de;
             for (Field pf : page_fields(last_edit_page_)) {
                 if (pf == Field::EditProfile) continue;
                 int prof = is_profile_field(pf) ? editing_ : 0;
-                put(working_, extras_, Slot{pf, prof}, get(d, de, Slot{pf, prof}));
+                put(working_, Slot{pf, prof}, get(d, Slot{pf, prof}));
             }
             commit(before);
             say(Str::StatusReset);
@@ -559,8 +548,9 @@ void Menu::do_action(Field f) {
         }
         case Field::ActResetAll: {
             Snapshot before = snap();
+            const std::string chord = working_.general.overlay_chord;  // not a menu row: Reset all keeps it
             working_ = Settings();
-            extras_ = Extras();
+            working_.general.overlay_chord = chord;
             commit(before);
             say(Str::StatusReset);
             break;

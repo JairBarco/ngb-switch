@@ -8,13 +8,18 @@
 
 namespace ngb::settings {
 
-constexpr int kConfigVersion = 2;
+constexpr int kConfigVersion = 3;
 
 enum class OperationMode { Handheld, Docked };
 enum class ProfileSelect { Auto, Handheld, Docked };  // Auto follows the console's operation mode
 enum class ResolutionPreset { Auto, P480, P720, P1080, Scale };
 enum class ShadowQuality { Off, Low, Medium, High };
 enum class ControllerLayout { XboxPosition, NintendoLabel };
+// Frame-rate mode (ADR 0004). Fps60: one game tick per presented frame. TwoTick30: the game's own 2-tick mode, 30 fps at
+// full game speed (the MVP); needs a build that can force it. Present30: shows every second frame while the game still
+// runs 60 ticks per second, so it does NOT reduce CPU load (ADR 0004 rejects it as a performance mode); kept only as a
+// display/battery preference. Numeric values are stable (the overlay menu uses them as choice indices).
+enum class FpsMode { Fps60 = 0, Present30 = 1, TwoTick30 = 2 };
 
 // Graphics options that may differ between docked and handheld.
 struct GraphicsProfile {
@@ -25,15 +30,29 @@ struct GraphicsProfile {
     bool bloom = true;
     bool post_processing = true;
     bool widescreen = true;         // 16:9 projection; false keeps the original 4:3
-    int fps_cap = 60;               // 30 or 60 (see SETTINGS.md: 30 is a presentation cap)
+    FpsMode fps_mode = FpsMode::Fps60;  // file key fps_mode: "60", "30_present", "30_2tick" (v2 had fps_cap 30/60)
     bool vsync = true;
+    int fps_cap() const { return fps_mode == FpsMode::Fps60 ? 60 : 30; }  // presented frames per second
 };
 
 struct General {
     std::string language = "auto";  // "auto" or an ISO-style code the game supports
     ProfileSelect profile_select = ProfileSelect::Auto;
     bool performance_overlay = false;
+    bool overlay_large_text = false;     // in-game menu: bigger text
+    bool overlay_high_contrast = false;  // in-game menu: high-contrast colours
+    // Buttons held together to open the in-game menu, canonical lower-case names joined by '+' (see chord_button_names).
+    // Empty = the default, kDefaultOverlayChord. Validated on load: 2-4 distinct known names.
+    std::string overlay_chord;
 };
+
+constexpr const char* kDefaultOverlayChord = "minus+r";  // decision ADR2-Q7 (DECISIONS_LOG.md)
+// Button names accepted in overlay_chord, in canonical order. The platform maps each to a pad bit
+// (platform::overlay_chord_mask); tests/platform/test_input.cpp checks the two lists agree.
+const std::vector<std::string>& chord_button_names();
+// Parses "Minus + R" style text (case and spaces ignored) into canonical form ("minus+r"). False if a name is unknown,
+// repeated, or the count is outside 2..4.
+bool normalize_chord(const std::string& text, std::string* canonical);
 
 struct Input {
     ControllerLayout layout = ControllerLayout::XboxPosition;
@@ -91,5 +110,6 @@ const char* to_string(ResolutionPreset);
 const char* to_string(ShadowQuality);
 const char* to_string(ControllerLayout);
 const char* to_string(ProfileSelect);
+const char* to_string(FpsMode);  // "60", "30_present", "30_2tick"
 
 }  // namespace ngb::settings

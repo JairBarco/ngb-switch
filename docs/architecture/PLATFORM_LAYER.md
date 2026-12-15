@@ -94,7 +94,7 @@ Preflight at boot: check the folders, check free space (warn under 100 MB), chec
 - **Operation mode**: query at start (`appletGetOperationMode`), and subscribe to the applet hook (`appletHook` / operation-mode-changed message) to get dock/undock events. On event: re-resolve settings, ask the renderer to recreate the swapchain/render target at a frame boundary, update clock request (perf-engineer). Debounce 500 ms (docking sends several events, unverified).
 - **Performance mode / clocks**: stock clocks; handheld GPU can request an official faster profile like nfsmw-nx does ([platform-notes](https://github.com/StevensND/nfsmw-nx/blob/main/docs/platform-notes.md)); handled by perf-engineer, not a setting yet.
 - **Focus / suspend**: on focus lost or HOME press: pause game time, stop audio and rumble, stop presenting. On sleep: same, plus flush any pending save. On resume: restore and re-poll input. An exit request (`appletMainLoop` returns false) triggers flush and clean shutdown within the OS grace period (short; keep exit work under about a second).
-- Frame pacing: vsync via the swapchain FIFO; `fps_cap` 30 presents every second vsync. Presentation limits from nfsmw-nx notes: three swapchain images, FIFO and IMMEDIATE only (Vulkan on NVK; deko3d option is renderer's call).
+- Frame pacing: vsync via the swapchain FIFO; `fps_mode = "30_present"` presents every second vsync (no CPU saving); `"30_2tick"` also forces the game's 2-tick mode (ADR 0004). Presentation limits from nfsmw-nx notes: three swapchain images, FIFO and IMMEDIATE only (Vulkan on NVK; deko3d option is renderer's call).
 - Overlay and loading screens are drawn by the platform presenter so they work during blocking loads.
 
 ## 6. Memory

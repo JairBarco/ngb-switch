@@ -49,6 +49,56 @@ const char* to_string(ShadowQuality q) {
 const char* to_string(ControllerLayout l) {
     return l == ControllerLayout::XboxPosition ? "xbox_position" : "nintendo_label";
 }
+const char* to_string(FpsMode m) {
+    switch (m) {
+        case FpsMode::Fps60: return "60";
+        case FpsMode::Present30: return "30_present";
+        case FpsMode::TwoTick30: return "30_2tick";
+    }
+    return "60";
+}
+
+const std::vector<std::string>& chord_button_names() {
+    // Canonical order: system buttons, shoulders, face buttons, sticks, d-pad (so the default reads "minus+r").
+    static const std::vector<std::string> v = {"plus", "minus", "l",      "r",      "zl", "zr",   "a",    "b",
+                                               "x",    "y",     "lstick", "rstick", "up", "down", "left", "right"};
+    return v;
+}
+
+bool normalize_chord(const std::string& text, std::string* canonical) {
+    const std::vector<std::string>& names = chord_button_names();
+    std::vector<bool> used(names.size(), false);
+    std::string tok;
+    int count = 0;
+    auto take = [&]() {
+        if (tok.empty()) return false;
+        for (std::size_t i = 0; i < names.size(); ++i)
+            if (names[i] == tok) {
+                if (used[i]) return false;
+                used[i] = true;
+                ++count;
+                tok.clear();
+                return true;
+            }
+        return false;
+    };
+    for (char c : text) {
+        if (c == ' ' || c == '\t') continue;
+        if (c == '+') {
+            if (!take()) return false;
+            continue;
+        }
+        tok.push_back(static_cast<char>((c >= 'A' && c <= 'Z') ? c - 'A' + 'a' : c));
+        if (tok.size() > 8) return false;
+    }
+    if (!take() || count < 2 || count > 4) return false;
+    std::string out;
+    for (std::size_t i = 0; i < names.size(); ++i)
+        if (used[i]) out += (out.empty() ? "" : "+") + names[i];
+    if (canonical) *canonical = out;
+    return true;
+}
+
 const char* to_string(ProfileSelect p) {
     switch (p) {
         case ProfileSelect::Auto: return "auto";
@@ -71,6 +121,7 @@ const ResolutionPreset kPresets[] = {ResolutionPreset::Auto, ResolutionPreset::P
 const ShadowQuality kShadows[] = {ShadowQuality::Off, ShadowQuality::Low, ShadowQuality::Medium, ShadowQuality::High};
 const ControllerLayout kLayouts[] = {ControllerLayout::XboxPosition, ControllerLayout::NintendoLabel};
 const ProfileSelect kSelects[] = {ProfileSelect::Auto, ProfileSelect::Handheld, ProfileSelect::Docked};
+const FpsMode kFpsModes[] = {FpsMode::Fps60, FpsMode::Present30, FpsMode::TwoTick30};
 
 // ---- reading with validation ------------------------------------------------------------------
 
@@ -153,7 +204,19 @@ void read_profile(Reader& r, const std::string& t, GraphicsProfile& p) {
     r.boolean(t, "bloom", p.bloom);
     r.boolean(t, "post_processing", p.post_processing);
     r.boolean(t, "widescreen", p.widescreen);
-    r.one_of(t, "fps_cap", p.fps_cap, {30, 60});
+    if (r.find(t, "fps_mode")) {
+        r.enumeration(t, "fps_mode", p.fps_mode, kFpsModes);
+        if (const Value* v = r.find(t, "fps_cap"))
+            r.warn(t, "fps_cap", v->line, "replaced by fps_mode in version 3, ignored");
+    } else if (const Value* v = r.find(t, "fps_cap")) {
+        // A file with no or a newer config_version (no migration ran) may still carry the version 2 key.
+        if (v->type == Value::Type::Int && (v->i == 30 || v->i == 60)) {
+            p.fps_mode = v->i == 60 ? FpsMode::Fps60 : FpsMode::Present30;
+            r.warn(t, "fps_cap", v->line, "version 2 key, read as fps_mode \"" + std::string(to_string(p.fps_mode)) + "\"");
+        } else {
+            r.warn(t, "fps_cap", v->line, "not an allowed value, using default");
+        }
+    }
     r.boolean(t, "vsync", p.vsync);
 }
 
@@ -197,8 +260,33 @@ void migrate_1_to_2(Document& doc, Diagnostics& d) {
     }
 }
 
+// v3 replaces the per-profile fps_cap (30/60, where 30 was a present-only cap) with fps_mode, which also names the
+// game's 2-tick mode (ADR 0004). fps_cap 60 -> "60", 30 -> "30_present" (same behaviour as before; the user must pick
+// "30_2tick" explicitly, since it needs build support). Any other value falls back to the default with a warning.
+// The overlay keys added in v3 ([general] overlay_*) have defaults and need no migration.
+void migrate_2_to_3(Document& doc, Diagnostics& d) {
+    for (const char* name : {"docked", "handheld"}) {
+        auto t = doc.tables.find(name);
+        if (t == doc.tables.end()) continue;
+        auto k = t->second.find("fps_cap");
+        if (k == t->second.end()) continue;
+        const Value old = k->second;
+        t->second.erase(k);
+        if (t->second.count("fps_mode")) continue;  // already has the new key: keep it, drop the old one
+        if (old.type == Value::Type::Int && (old.i == 30 || old.i == 60)) {
+            Value s; s.type = Value::Type::String; s.line = old.line;
+            s.s = old.i == 60 ? "60" : "30_present";
+            t->second["fps_mode"] = s;
+        } else {
+            d.warnings.push_back(std::string("[") + name + "] fps_cap (line " + std::to_string(old.line) +
+                                 "): not an allowed value, using default");
+        }
+    }
+}
+
 using Migration = std::function<void(Document&, Diagnostics&)>;
-const Migration kMigrations[] = {nullptr /*0*/, migrate_1_to_2 /*1->2*/};
+const Migration kMigrations[] = {nullptr /*0*/, migrate_1_to_2 /*1->2*/, migrate_2_to_3 /*2->3*/};
+static_assert(sizeof(kMigrations) / sizeof(kMigrations[0]) == kConfigVersion, "one migration per version step");
 
 const char* kKnownTables[] = {"", "general", "input", "docked", "handheld"};
 
@@ -247,6 +335,16 @@ LoadResult load_from_string(const std::string& text) {
     r.string("general", "language", s.general.language);
     r.enumeration("general", "profile_select", s.general.profile_select, kSelects);
     r.boolean("general", "performance_overlay", s.general.performance_overlay);
+    r.boolean("general", "overlay_large_text", s.general.overlay_large_text);
+    r.boolean("general", "overlay_high_contrast", s.general.overlay_high_contrast);
+    if (const Value* v = r.find("general", "overlay_chord")) {
+        std::string c;
+        if (v->type != Value::Type::String) r.warn("general", "overlay_chord", v->line, "expected a string, using default");
+        else if (v->s.empty()) s.general.overlay_chord.clear();
+        else if (normalize_chord(v->s, &c)) s.general.overlay_chord = c;
+        else r.warn("general", "overlay_chord", v->line,
+                    "needs 2-4 different buttons from: plus minus l r zl zr a b x y lstick rstick up down left right; using default");
+    }
     r.enumeration("input", "layout", s.input.layout, kLayouts);
     r.real_in("input", "deadzone_left", s.input.deadzone_left, 0.0, 0.9);
     r.real_in("input", "deadzone_right", s.input.deadzone_right, 0.0, 0.9);
@@ -307,8 +405,10 @@ void write_profile(std::ostringstream& o, const char* name, const GraphicsProfil
       << "post_processing = " << (p.post_processing ? "true" : "false") << "\n"
       << "# widescreen: 16:9 view instead of the original 4:3\n"
       << "widescreen = " << (p.widescreen ? "true" : "false") << "\n"
-      << "# fps_cap: 30 or 60. Game logic is tied to 60 Hz; 30 only halves how often frames are shown.\n"
-      << "fps_cap = " << p.fps_cap << "\n"
+      << "# fps_mode: \"60\" (default); \"30_2tick\" = 30 fps at full game speed using the game's own 2-tick mode (lowers the\n"
+      << "#   per-second render cost; only if this build supports it); \"30_present\" = present cap only: shows every second\n"
+      << "#   frame while the game still runs 60 ticks per second, so it does NOT reduce CPU load or fix slowdown.\n"
+      << "fps_mode = " << toml_lite::quote(to_string(p.fps_mode)) << "\n"
       << "# vsync: wait for the display refresh (recommended; off may tear)\n"
       << "vsync = " << (p.vsync ? "true" : "false") << "\n\n";
 }
@@ -325,7 +425,15 @@ std::string to_toml(const Settings& s) {
       << "# profile_select: auto (follow docked/handheld), handheld or docked (force one profile)\n"
       << "profile_select = " << toml_lite::quote(to_string(s.general.profile_select)) << "\n"
       << "# performance_overlay: show fps / frame time on screen\n"
-      << "performance_overlay = " << (s.general.performance_overlay ? "true" : "false") << "\n\n"
+      << "performance_overlay = " << (s.general.performance_overlay ? "true" : "false") << "\n"
+      << "# overlay_large_text / overlay_high_contrast: readability of the in-game menu\n"
+      << "overlay_large_text = " << (s.general.overlay_large_text ? "true" : "false") << "\n"
+      << "overlay_high_contrast = " << (s.general.overlay_high_contrast ? "true" : "false") << "\n"
+      << "# overlay_chord: buttons held together to open the in-game menu (2-4 of: plus minus l r zl zr a b x y lstick\n"
+      << "#   rstick up down left right, joined by +). Leave it commented out for the default, " << kDefaultOverlayChord << ".\n"
+      << (s.general.overlay_chord.empty() ? "# overlay_chord = " + toml_lite::quote(kDefaultOverlayChord)
+                                          : "overlay_chord = " + toml_lite::quote(s.general.overlay_chord))
+      << "\n\n"
       << "[input]\n"
       << "# layout: xbox_position (physical position kept: Switch B = Xbox A at the bottom, Switch A = Xbox B at the right,\n"
       << "#         Switch Y = Xbox X at the left, Switch X = Xbox Y at the top)\n"
