@@ -1,0 +1,13 @@
+name: guard
+on:
+  pull_request:
+  push:
+    branches: [main]
+jobs:
+  no-game-data:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - run: git fetch origin main --depth=1 || true
+      - run: scripts/check-no-game-data.sh --all
