@@ -237,10 +237,12 @@ RenderOutput render_reference(const Scene& s, int scale) {
         double area = (v[1].x - v[0].x) * (v[2].y - v[0].y) - (v[1].y - v[0].y) * (v[2].x - v[0].x);
         if (area == 0) continue;
         if (area < 0) { std::swap(v[1], v[2]); area = -area; }
-        int x0 = std::max(0, static_cast<int>(std::floor(std::min({v[0].x, v[1].x, v[2].x}))) - 1);
-        int x1 = std::min(W - 1, static_cast<int>(std::ceil(std::max({v[0].x, v[1].x, v[2].x}))) + 1);
-        int y0 = std::max(0, static_cast<int>(std::floor(std::min({v[0].y, v[1].y, v[2].y}))) - 1);
-        int y1 = std::min(H - 1, static_cast<int>(std::ceil(std::max({v[0].y, v[1].y, v[2].y}))) + 1);
+        // Clamp in double before converting: a far-off (or NaN) vertex must not overflow the int cast (UB).
+        auto to_px = [](double d, int hi) { return d >= 0 ? (d <= hi ? static_cast<int>(d) : hi) : (d < 0 ? -1 : hi); };
+        int x0 = std::max(0, to_px(std::floor(std::min({v[0].x, v[1].x, v[2].x})), W) - 1);
+        int x1 = std::min(W - 1, to_px(std::ceil(std::max({v[0].x, v[1].x, v[2].x})), W) + 1);
+        int y0 = std::max(0, to_px(std::floor(std::min({v[0].y, v[1].y, v[2].y})), H) - 1);
+        int y1 = std::min(H - 1, to_px(std::ceil(std::max({v[0].y, v[1].y, v[2].y})), H) + 1);
         for (int y = y0; y <= y1; ++y)
             for (int x = x0; x <= x1; ++x) {
                 const double px = x + 0.5, py = y + 0.5;

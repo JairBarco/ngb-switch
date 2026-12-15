@@ -63,6 +63,16 @@ TEST(rasterizer_interpolation_is_linear) {
     }
 }
 
+TEST(far_off_vertices_are_clamped) {
+    // Vertices far outside the target used to overflow the float -> int bounding-box cast (UBSan).
+    Scene s;
+    CHECK(parse_scene("scene far\nsize 8 8\nclear 0 0 0 1\n"
+                      "v -1e12 -1e12 v0=1,1,1,1\nv 1e12 -1e12 v0=1,1,1,1\nv 0 1e12 v0=1,1,1,1\n",
+                      &s).empty());
+    RenderOutput r = render_reference(s);
+    CHECK_EQ(r.image.px(4, 4)[0], 255);
+}
+
 TEST(scissor_and_edge_mask) {
     Scene s;
     CHECK(parse_scene("scene sc\nsize 32 32\nclear 0 0 0 1\nscissor 8 8 24 24\nrect 0 0 32 32 v0=1,1,1,1\n", &s).empty());
