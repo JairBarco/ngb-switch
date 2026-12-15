@@ -227,6 +227,20 @@ TEST(nv2a_widths_and_unmodelled_registers) {
     CHECK(r.run(STRB_W0_X1, NV + nv2a::PMC_INTR_EN_0) == FaultResult::Handled);
     uint64_t en = 0;
     CHECK(r.bus.read(NV + nv2a::PMC_INTR_EN_0, 4, en) && en == 1);
+    // Sub-word writes keep the other bytes (little-endian lanes); halfword reads extract the right lane.
+    r.st32(NV + nv2a::PFIFO_INTR_EN_0, 0x11223344);
+    CHECK(r.bus.write(NV + nv2a::PFIFO_INTR_EN_0 + 2, 1, 0xAB));
+    CHECK(r.ld32(NV + nv2a::PFIFO_INTR_EN_0) == 0x11AB3344);
+    CHECK(r.bus.write(NV + nv2a::PFIFO_INTR_EN_0, 2, 0xBEEF));
+    CHECK(r.ld32(NV + nv2a::PFIFO_INTR_EN_0) == 0x11ABBEEF);
+    CHECK(r.bus.read(NV + nv2a::PFIFO_INTR_EN_0 + 2, 2, en) && en == 0x11AB);
+    r.st32(NV + nv2a::PFIFO_INTR_EN_0, 0);
+    // A byte write to a write-1-to-clear status register clears only the bits it carries, not the other bytes'.
+    r.dev.nv2a.raise_pfifo(0x0101);
+    CHECK(r.bus.write(NV + nv2a::PFIFO_INTR_0 + 1, 1, 0x01));
+    CHECK(r.ld32(NV + nv2a::PFIFO_INTR_0) == 0x0001);
+    CHECK(r.bus.write(NV + nv2a::PFIFO_INTR_0, 1, 0x01));
+    CHECK(r.ld32(NV + nv2a::PFIFO_INTR_0) == 0);
     // Unaligned accesses are still rejected, so such a fault stays fatal.
     uint64_t v2 = 0;
     CHECK(!r.bus.read(NV + nv2a::PMC_BOOT_0 + 1, 2, v2));

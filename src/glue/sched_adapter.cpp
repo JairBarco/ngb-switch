@@ -21,8 +21,9 @@ using sched::Scheduler;
 namespace {
 constexpr uint32_t kPage = 0x1000;
 // KPCR-like block at the very top of each guest stack: NT_TIB, SelfPcr @0x1C, Prcb @0x20, Irql @0x24, PrcbData
-// (KPRCB) @0x28. 0x300 bytes: the title reads KPRCB fields up to +0x250 (host boot harness, ADR 0023; KPRCB with its
-// 0x210-byte FX_SAVE_AREA per nxdk xboxkrnl.h, unverified).
+// (KPRCB) @0x28. 0x300 bytes: the title reads KPRCB fields up to +0x250 (host boot harness, ADR 0023;
+// KPCR/KPRCB layout per Cxbx-Reloaded src/core/kernel/common/types.h @585c49a50af1: KPRCB 0x258 bytes, KPCR 0x280;
+// nxdk's xboxkrnl.h has no KPCR. KPCR.Irql @0x24 is not kept in sync: the shim's IRQL is host-side.)
 constexpr uint32_t kTibSize = 0x300;
 constexpr NTSTATUS_ kInvalidDeviceState = 0xC0000184;  // a blocking wait with no guest thread (DPC context, set-up)
 constexpr uint32_t kMaxWait = 64;

@@ -134,11 +134,15 @@ bool Nv2a::mmio_write(void* user, uint32_t off, unsigned size, uint64_t value) {
     auto* d = static_cast<Nv2a*>(user);
     if (off & (size - 1)) return false;
     if (size == 1 || size == 2) {  // part of one register: read-modify-write (see mmio_read)
+        const uint32_t reg = off & ~3u;
         uint32_t v = 0;
-        d->read32(off & ~3u, v);
+        // Write-1-to-clear status registers: the bytes outside the access are not written on the bus (PCI byte
+        // enables), so they merge as 0; merging the read value would write its pending 1s back and clear them.
+        const bool w1c = reg == PMC_INTR_0 || reg == PFIFO_INTR_0 || reg == PGRAPH_INTR || reg == PCRTC_INTR_0;
+        if (!w1c) d->read32(reg, v);
         const unsigned sh = 8 * (off & 3);
         const uint32_t mask = (size == 1 ? 0xFFu : 0xFFFFu) << sh;
-        d->write32(off & ~3u, (v & ~mask) | ((uint32_t(value) << sh) & mask));
+        d->write32(reg, (v & ~mask) | ((uint32_t(value) << sh) & mask));
         return true;
     }
     if (size != 4 && size != 8) return false;

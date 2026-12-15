@@ -14,14 +14,18 @@
 //                  @0x34, StartIoKey @0x44; 0x48 bytes, the extension follows.
 //   IRP            Type @0 (u16), Size @2, Flags @4, ThreadListEntry @8, IoStatus {Status @0x10, Information @0x14},
 //                  StackCount @0x18, CurrentLocation @0x19, PendingReturned @0x1A, Cancel @0x1B, UserIosb @0x1C,
-//                  UserEvent @0x20, Overlay @0x24, UserBuffer @0x2C, SegmentArray @0x30, LockedBufferLength @0x34,
-//                  Tail.Overlay {DriverContext @0x38 (u), Thread @0x4C (u), CurrentStackLocation @0x5C},
-//                  0x64 bytes (u); the stack locations follow.
-//   IO_STACK_LOCATION  MajorFunction @0, MinorFunction @1, Flags @2, Control @3, Parameters @4 (16 bytes),
+//                  UserEvent @0x20, Overlay @0x28 (a LARGE_INTEGER union, 8-aligned: 4 bytes of padding @0x24),
+//                  UserBuffer @0x30, SegmentArray @0x34, LockedBufferLength @0x38, Tail.Overlay {DriverContext[5]
+//                  @0x3C (u), Thread @0x50 (u), ListEntry @0x54 (u), CurrentStackLocation @0x5C, OriginalFileObject
+//                  @0x60 (u)}, 0x64 bytes; the stack locations follow. (CurrentStackLocation @0x5C and the size only
+//                  hold with that padding, which is how they agree with nxdk's struct.)
+//   IO_STACK_LOCATION  (not in nxdk's header; Cxbx-Reloaded types.h has the first 0x14 bytes, the rest is the NT x86
+//                  layout, (u) for Xbox) MajorFunction @0, MinorFunction @1, Flags @2, Control @3, Parameters @4 (16 bytes),
 //                  DeviceObject @0x14, FileObject @0x18, CompletionRoutine @0x1C, Context @0x20; 0x24 bytes.
 // Semantics follow the documented NT I/O manager (IoCallDriver, IoCompleteRequest, IoStartPacket in the Windows
 // driver documentation); Xbox differences are not documented publicly, so this is the NT behaviour (unverified).
 #include <algorithm>
+#include <cctype>
 
 #include "kernel.hpp"
 
