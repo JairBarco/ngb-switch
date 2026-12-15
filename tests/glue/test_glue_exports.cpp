@@ -637,6 +637,7 @@ TEST(thread_creation_failing_after_the_scheduler_thread_exists_never_runs_it) {
         CHECK(r == RunResult::AllExited);
         CHECK(failed == st::INSUFFICIENT_RESOURCES);
         CHECK(!ran);
+        CHECK(e.a.stats().threads_created == 2 && e.a.stats().threads_exited == 2);  // boot thread + the abandoned one
         CHECK(e.a.live_threads() == 0);
         lg.check();
     }

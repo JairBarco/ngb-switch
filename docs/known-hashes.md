@@ -26,7 +26,7 @@ Rules for this file:
 
 | Region | Title ID | Version | Disc | File | Size (bytes) | SHA-256 | Sections SHA-256 | Region flags | XBE timestamp | Source | Notes |
 |---|---|---|---|---|---|---|---|---|---|---|---|
-| NTSC-U | TODO: founder to supply | TODO: founder to supply | 1 | default.xbe | TODO: founder to supply | TODO: founder to supply | TODO: founder to supply | TODO: founder to supply | TODO: founder to supply | founder's own disc | Primary target. ngbrecomp's README says it supports the USA retail release with title ID 5443000D ([source](https://github.com/gamboozino/ngbrecomp)); confirm it from your own disc with `xbe-info`. |
+| NTSC-U | 5443000D | 5 | 1 | default.xbe | 4571136 | 5fa3997b0d518a9db3867ca6ae2942c99e5349fd138f536ff56772e1a0202200 | 98e0d989bffd113d5e8f85324df69562abeaab2cf723a73d7677bc0cf4fff0af | 0x1 | - | founder's own disc | Primary target. USA retail ("NINJA GAIDEN Black", region NA, retail certificate), hashed locally by the founder with `tools/ngb verify-input` on 2026-12-15. Hashes and header facts only; no game bytes. ngbrecomp's README says it supports this release ([source](https://github.com/gamboozino/ngbrecomp)). |
 | PAL | TODO: founder to supply | TODO: founder to supply | 1 | default.xbe | TODO: founder to supply | TODO: founder to supply | TODO: founder to supply | TODO: founder to supply | TODO: founder to supply | - | Stretch goal. Needs its own annotations (addresses differ). |
 | NTSC-J | TODO: founder to supply | TODO: founder to supply | 1 | default.xbe | TODO: founder to supply | TODO: founder to supply | TODO: founder to supply | TODO: founder to supply | TODO: founder to supply | - | Stretch goal. Needs its own annotations (addresses differ). |
 

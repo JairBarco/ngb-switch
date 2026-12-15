@@ -110,6 +110,7 @@ Preflight at boot: check the folders, check free space (warn under 100 MB), chec
 - Budget (initial proposal, unmeasured): guest 128 MB, mixer 8 MB, renderer/GPU decided by gpu-renderer-engineer within what remains, leaving at least 256 MB headroom.
 - `svcSetProcessMemoryPermission` is refused on guest pages (nfsmw-nx): page-protection tricks must not rely on it.
 - libnx provides one exception stack per process; SIGSEGV-style handling for MMIO needs to account for that (same source).
+  The MMIO bus, decoder, fault core and slot pool are in `src/platform/mem/` ([GUEST_MEMORY_MMIO.md](GUEST_MEMORY_MMIO.md), ADR 0018); the Horizon entry point is not written yet.
 
 ## 7. Threads
 Application cores: three (mask 0x7). Priority 0x3B is the only level that time-slices on a core (nfsmw-nx notes; unverified for our code). Assignment proposal: core 0 game thread, core 1 renderer submit, core 2 audio + input + presenter. perf-engineer owns the final layout.
