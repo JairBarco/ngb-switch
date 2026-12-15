@@ -101,7 +101,7 @@ interleaved rounds, medians; GitHub `ubuntu-24.04-arm` + gcc, 5 rounds. Raw file
 
 Checkpoint cost per back-edge (B4, overhead over the body alone) and asynchronous wake latency with the **host clock**
 (B5: an interrupt raised from another host thread readies a priority-12 thread while a priority-4 thread runs the B4
-loop; 300 samples on the M1, 50 on the runner):
+loop; 300 samples each):
 
 | poll interval | M1 sim clock | M1 host clock | runner sim | runner host | B5 M1 median / p99 | B5 runner median / p99 |
 |---|---|---|---|---|---|---|
