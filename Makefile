@@ -45,7 +45,7 @@ APP_TITLE   := ngb-switch
 else ifeq ($(APP),ngb-diag)
 TARGET      := ngb-diag
 BUILD       := build-diag
-SOURCES     := src/switch/diag src/switch/backend src/platform src/core
+SOURCES     := src/switch/diag src/switch/backend src/platform src/platform/mem src/core
 INCLUDES    := src/core/include src/platform src/switch/backend src/switch/diag
 APP_TITLE   := ngb-diag
 else ifeq ($(APP),ngb-sched)
