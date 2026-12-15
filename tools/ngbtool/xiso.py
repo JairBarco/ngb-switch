@@ -121,6 +121,7 @@ class Image:
             self.size = _image_size(self._fh)
             self.volume = find_volume(self._fh)
             self._count = 0
+            self._tables = set()     # every directory table read so far, image-wide
             self.root = Entry("", "", True, self.volume.root_sector, self.volume.root_size, ATTR_DIRECTORY)
             self.root.children = self._read_dir(self.volume.root_sector, self.volume.root_size, "", 0, set())
         except BaseException:
@@ -148,6 +149,11 @@ class Image:
             raise XisoError("directory table of %d bytes at %r is implausibly large" % (size, prefix))
         if sector in seen_tables:
             raise XisoError("directory loop: table at sector %d is reached twice" % sector)
+        if sector in self._tables:
+            # Real images give every folder its own table. A table shared by sibling folders is not a loop, but
+            # lets a small crafted image make the reader re-read one large table for each of MAX_ENTRIES folders.
+            raise XisoError("directory table at sector %d is shared by two folders in %r" % (sector, prefix or "/"))
+        self._tables.add(sector)
         seen_tables = seen_tables | {sector}
         table = _read_at(self._fh, self._abs(sector), size, self.size, "directory table %r" % (prefix or "/"))
         if table[:2] == b"\xff\xff":
@@ -249,6 +255,12 @@ def extract(image_path: str, dest: str, progress=None) -> Dict[str, int]:
     root = os.path.realpath(dest)
     files = dirs = nbytes = 0
     with Image(image_path) as img:
+        _, _, total = img.totals()
+        if total > img.size:
+            # File extents of a real image never overlap, so their sizes add up to less than the image. A crafted
+            # image can point many entries at the same bytes and fill the disk ("zip bomb"): refuse before writing.
+            raise XisoError("the files add up to %d bytes, more than the %d-byte image: overlapping extents in a "
+                            "damaged or crafted image" % (total, img.size))
         for e in img.walk():
             target = os.path.realpath(os.path.join(root, *e.path.split("/")))
             if not (target == root or target.startswith(root + os.sep)):

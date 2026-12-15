@@ -89,7 +89,10 @@ std::string parse_scene(const std::string& text, Scene* out) {
         const std::string& k = t[0];
         std::string err;
         if (k == "scene" && t.size() == 2) s.name = t[1];
-        else if (k == "desc") s.desc = line.substr(line.find("desc") + 5);
+        else if (k == "desc") {
+            const std::size_t d = line.find("desc") + 4;  // a bare "desc" has no text after it
+            s.desc = d < line.size() ? line.substr(d + 1) : std::string();
+        }
         else if (k == "size" && t.size() == 3) {
             s.w = std::atoi(t[1].c_str());
             s.h = std::atoi(t[2].c_str());
@@ -120,7 +123,11 @@ std::string parse_scene(const std::string& text, Scene* out) {
             s.tris.push_back({a, c, d});
         } else if (k == "rc_random" && t.size() == 3) {
             Rng rng(std::strtoull(t[1].c_str(), nullptr, 10));
-            s.combiner = random_config(rng, std::atoi(t[2].c_str()));
+            // random_config writes stages[0..n) and retries until the config validates: n outside 1..8 overflowed
+            // the stage array or looped forever.
+            const int n = std::atoi(t[2].c_str());
+            if (n < 1 || n > static_cast<int>(kMaxCombinerStages)) return at + "rc_random stage count must be 1..8";
+            s.combiner = random_config(rng, n);
         } else if (k.rfind("rc_", 0) == 0) {
             err = parse_combiner_line(line, &s.combiner);
             if (!err.empty()) return at + err;
@@ -197,7 +204,7 @@ std::vector<float> scene_vertex_buffer(const Scene& s, int scale) {
 namespace {
 
 std::uint8_t q8(double x) {
-    x = std::min(std::max(x, 0.0), 1.0);
+    x = std::isnan(x) ? 0.0 : std::min(std::max(x, 0.0), 1.0);  // NaN survives min/max; the cast would be UB
     return static_cast<std::uint8_t>(std::floor(x * 255.0 + 0.5));
 }
 
@@ -234,10 +241,12 @@ RenderOutput render_reference(const Scene& s, int scale) {
         double area = (v[1].x - v[0].x) * (v[2].y - v[0].y) - (v[1].y - v[0].y) * (v[2].x - v[0].x);
         if (area == 0) continue;
         if (area < 0) { std::swap(v[1], v[2]); area = -area; }
-        int x0 = std::max(0, static_cast<int>(std::floor(std::min({v[0].x, v[1].x, v[2].x}))) - 1);
-        int x1 = std::min(W - 1, static_cast<int>(std::ceil(std::max({v[0].x, v[1].x, v[2].x}))) + 1);
-        int y0 = std::max(0, static_cast<int>(std::floor(std::min({v[0].y, v[1].y, v[2].y}))) - 1);
-        int y1 = std::min(H - 1, static_cast<int>(std::ceil(std::max({v[0].y, v[1].y, v[2].y}))) + 1);
+        // Clamp in double before converting: a far-off (or NaN) vertex must not overflow the int cast (UB).
+        auto to_px = [](double d, int hi) { return d >= 0 ? (d <= hi ? static_cast<int>(d) : hi) : (d < 0 ? -1 : hi); };
+        int x0 = std::max(0, to_px(std::floor(std::min({v[0].x, v[1].x, v[2].x})), W) - 1);
+        int x1 = std::min(W - 1, to_px(std::ceil(std::max({v[0].x, v[1].x, v[2].x})), W) + 1);
+        int y0 = std::max(0, to_px(std::floor(std::min({v[0].y, v[1].y, v[2].y})), H) - 1);
+        int y1 = std::min(H - 1, to_px(std::ceil(std::max({v[0].y, v[1].y, v[2].y})), H) + 1);
         for (int y = y0; y <= y1; ++y)
             for (int x = x0; x <= x1; ++x) {
                 const double px = x + 0.5, py = y + 0.5;

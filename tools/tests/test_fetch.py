@@ -131,6 +131,32 @@ class HostileArchives(Base):
         with self.assertRaisesRegex(fetch.FetchError, "outside the toolkit tree"):
             fetch.fetch(src, self.cache, log=quiet)
 
+    def test_symlink_chain_escape(self):
+        # Each link passes the lexical check on its own: "a/b" -> ".." resolves to "kit/", and "a/b/c" -> "../.."
+        # looks like "kit/" too, but really sits at kit/c and points two levels above the staging folder. The
+        # archive is written before its hash is checked, so nothing may land outside even with a wrong hash.
+        import tarfile
+        with tarfile.open(self.archive, "w:gz") as tf:
+            tk._add(tf, tk.PREFIX + "kit", kind=tarfile.DIRTYPE)
+            tk._add(tf, tk.PREFIX + "kit/a", kind=tarfile.DIRTYPE)
+            tk._add(tf, tk.PREFIX + "kit/a/b", kind=tarfile.SYMTYPE, link="..")
+            tk._add(tf, tk.PREFIX + "kit/a/b/c", kind=tarfile.SYMTYPE, link="../..")
+            tk._add(tf, tk.PREFIX + "kit/a/b/c/evil.txt", b"x")
+        with self.assertRaisesRegex(fetch.FetchError, "outside the toolkit tree"):
+            fetch.fetch(self.source(), self.cache, log=quiet)
+        for dirpath, _, files in os.walk(self.tmp):
+            self.assertNotIn("evil.txt", files, dirpath)
+
+    def test_member_written_through_existing_symlink(self):
+        import tarfile
+        with tarfile.open(self.archive, "w:gz") as tf:
+            tk._add(tf, tk.PREFIX + "kit", kind=tarfile.DIRTYPE)
+            tk._add(tf, tk.PREFIX + "kit/data.txt", b"inside")
+            tk._add(tf, tk.PREFIX + "kit/link", kind=tarfile.SYMTYPE, link="data.txt")
+            tk._add(tf, tk.PREFIX + "kit/link", b"overwrite through the link")
+        with self.assertRaisesRegex(fetch.FetchError, "through a symlink"):
+            fetch.fetch(self.source(), self.cache, log=quiet)
+
     def test_not_an_archive(self):
         with open(self.archive, "wb") as fh:
             fh.write(b"not a tarball at all")
