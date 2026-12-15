@@ -27,3 +27,7 @@ As of 2026-12-15 **no third-party code has been copied into this repository**. E
 | deko3d (devkitPro) | https://github.com/devkitPro/deko3d | not studied | **unverified** | Referenced | Possible later renderer backend (M7) | |
 | doa3-nx (toniisound) | https://github.com/toniisound/doa3-nx | not cloned (earlier research) | GPL-3.0 | Referenced | "Each user builds it" distribution model | |
 | defjam-sw, nfsu2-sw | https://github.com/R-drg/defjam-sw, https://github.com/antoxa2584x/nfsu2-sw | not cloned (earlier research) | defjam-sw MIT (nfsu2-derived files unclear); **nfsu2-sw has no licence** | Referenced | Settings precedents | **Do not copy from nfsu2-sw** |
+
+## Task PLATFORM (feat/platform-settings): settings library and platform design
+- `src/settings/` (settings library, `toml_lite` TOML-subset parser, tests): original code written for this project, GPL-3.0-or-later. No third-party source copied.
+- Design ideas (not code) were taken from reading, under their licences: nfsmw-nx (GPL-3.0, https://github.com/StevensND/nfsmw-nx: TOML config and docked/handheld auto resolution, overlay colour scheme, audio output parameters, memory notes); defjam-sw (MIT, https://github.com/R-drg/defjam-sw: settings keys, button-layout issue #2); ngbrecomp / ngbrecomp-nx (https://github.com/aniikiki/ngbrecomp-nx: settings menu options). No files copied.

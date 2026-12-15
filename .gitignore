@@ -34,3 +34,11 @@ out/
 vault/output/
 .claude/worktrees/
 .claude/settings.local.json
+
+# Build outputs
+build-host/
+build-switch/
+*.nro
+*.nacp
+*.elf
+*.map
