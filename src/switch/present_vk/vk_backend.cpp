@@ -437,7 +437,6 @@ bool VkBackend::frame(Op op, present::Color c, const present::Image* img) {
     }
     if (idx >= image_count_) return fail("acquire-bad-index", VK_ERROR_UNKNOWN);
 
-    vk_.ResetFences(dev_, 1, &s.fence);
     vk_.ResetCommandBuffer(s.cmd, 0);
     VkCommandBufferBeginInfo bi{};
     bi.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
@@ -486,6 +485,8 @@ bool VkBackend::frame(Op op, present::Color c, const present::Image* img) {
                            nullptr, 1, &to_present);
     if ((r = vk_.EndCommandBuffer(s.cmd)) != VK_SUCCESS) return fail("vkEndCommandBuffer", r);
 
+    // Reset only now: an earlier failure must not leave the slot's fence unsignalled (the next wait would time out).
+    vk_.ResetFences(dev_, 1, &s.fence);
     const VkPipelineStageFlags wait_stage = VK_PIPELINE_STAGE_TRANSFER_BIT;
     VkSubmitInfo si{};
     si.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
