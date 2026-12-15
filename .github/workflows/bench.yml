@@ -20,7 +20,7 @@ jobs:
     name: host-bench (linux arm64)
     runs-on: ubuntu-24.04-arm
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Toolchains
         run: gcc --version | head -1; clang --version | head -1; nproc; grep -m1 -i "CPU part" /proc/cpuinfo || true
       - name: Build and smoke (gcc, the devkitA64 compiler family)
@@ -52,7 +52,7 @@ jobs:
     container:
       image: devkitpro/devkita64:20260219
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Build ngb-bench NROs (never changes clocks; read-back only)
         run: |
           git config --global --add safe.directory "$GITHUB_WORKSPACE" || true
