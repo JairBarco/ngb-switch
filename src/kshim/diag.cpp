@@ -19,14 +19,13 @@ const char* to_string(Sev s) {
 
 void Diag::report(Sev s, const std::string& msg) {
     ++counts_[static_cast<int>(s)];
+    if (!wants(s)) return;  // below min_sev: counted only (neither kept nor sent to the sink)
     if (keep) {
         if (recent_.size() >= keep) recent_.erase(recent_.begin());
         recent_.push_back({s, msg});
     }
-    if (s >= min_sev || s == Sev::Fatal) {
-        if (sink) sink(s, msg);
-        else std::fprintf(stderr, "[kshim %s] %s\n", to_string(s), msg.c_str());
-    }
+    if (sink) sink(s, msg);
+    else std::fprintf(stderr, "[kshim %s] %s\n", to_string(s), msg.c_str());
     if (s == Sev::Fatal) {
         if (on_fatal) on_fatal(msg);
         else std::abort();

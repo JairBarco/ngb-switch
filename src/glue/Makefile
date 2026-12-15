@@ -14,16 +14,21 @@ T := ../../tests/glue
 S := ../sched
 K := ../kshim
 P := ../platform
-INC := -I. -I$(S) -I$(K)
+D := ../devices
+M := ../platform/mem
+INC := -I. -I$(S) -I$(K) -I$(D) -I$(M)
 
 SCHED_SRC := fiber.cpp scheduler.cpp trace.cpp ngb_sched_c.cpp
 KSHIM_SRC := diag.cpp guest_mem.cpp mm.cpp pool.cpp ob.cpp vfs.cpp exports.cpp kernel.cpp file_io.cpp ke.cpp rtl.cpp \
              hal.cpp xcrypt.cpp dispatch.cpp binding.cpp
-GLUE_SRC := sched_adapter.cpp guest_seh.cpp
-HDR := $(wildcard *.h *.hpp $(S)/*.hpp $(S)/*.h $(K)/*.hpp $(K)/*.h) $(K)/exports.def $(P)/path_map.hpp
+GLUE_SRC := sched_adapter.cpp guest_seh.cpp vblank.cpp
+DEV_SRC := nv2a.cpp
+HDR := $(wildcard *.h *.hpp $(S)/*.hpp $(S)/*.h $(K)/*.hpp $(K)/*.h $(D)/*.hpp) $(M)/mmio_bus.hpp $(K)/exports.def \
+       $(P)/path_map.hpp
 OBJ := $(patsubst %.cpp,$(BUILD)/obj/sched_%.o,$(SCHED_SRC)) $(patsubst %.cpp,$(BUILD)/obj/kshim_%.o,$(KSHIM_SRC)) \
-       $(patsubst %.cpp,$(BUILD)/obj/glue_%.o,$(GLUE_SRC)) $(BUILD)/obj/path_map.o
-TESTS := test_glue_exports test_glue_game
+       $(patsubst %.cpp,$(BUILD)/obj/glue_%.o,$(GLUE_SRC)) $(patsubst %.cpp,$(BUILD)/obj/dev_%.o,$(DEV_SRC)) \
+       $(BUILD)/obj/path_map.o
+TESTS := test_glue_exports test_glue_game test_glue_interrupts
 
 all: $(addprefix $(BUILD)/,$(TESTS))
 
@@ -31,6 +36,9 @@ $(BUILD)/obj/sched_%.o: $(S)/%.cpp $(HDR)
 	@mkdir -p $(BUILD)/obj
 	$(CXX) $(CXXFLAGS) $(INC) -c $< -o $@
 $(BUILD)/obj/kshim_%.o: $(K)/%.cpp $(HDR)
+	@mkdir -p $(BUILD)/obj
+	$(CXX) $(CXXFLAGS) $(INC) -c $< -o $@
+$(BUILD)/obj/dev_%.o: $(D)/%.cpp $(HDR)
 	@mkdir -p $(BUILD)/obj
 	$(CXX) $(CXXFLAGS) $(INC) -c $< -o $@
 $(BUILD)/obj/glue_%.o: %.cpp $(HDR)

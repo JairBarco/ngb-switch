@@ -9,6 +9,8 @@ on:
       - "tests/glue/**"
       - "src/sched/**"
       - "src/kshim/**"
+      - "src/devices/**"
+      - "src/platform/mem/mmio_bus.hpp"
       - "src/platform/path_map.*"
       - "tests/platform/check.hpp"
       - "CMakeLists.txt"
@@ -20,6 +22,8 @@ on:
       - "tests/glue/**"
       - "src/sched/**"
       - "src/kshim/**"
+      - "src/devices/**"
+      - "src/platform/mem/mmio_bus.hpp"
       - "src/platform/path_map.*"
       - "tests/platform/check.hpp"
       - "CMakeLists.txt"
@@ -59,5 +63,5 @@ jobs:
       - name: Configure, build and run the glue tests with ctest
         run: |
           cmake -S . -B build-cmake -DCMAKE_BUILD_TYPE=Debug
-          cmake --build build-cmake -j "$(nproc)" --target glue_exports_test glue_game_test
+          cmake --build build-cmake -j "$(nproc)" --target glue_exports_test glue_game_test glue_interrupts_test
           ctest --test-dir build-cmake -R '^glue_' --output-on-failure

@@ -83,6 +83,15 @@ public:
     virtual bool cancel_timer(uint32_t timer) = 0;
     virtual bool queue_dpc(uint32_t dpc, uint32_t arg1, uint32_t arg2) = 0;  // false if already queued
     virtual bool remove_dpc(uint32_t dpc) = 0;
+    // KeIsExecutingDpc: true while a guest DPC routine runs (the real adapter; the stub has no DPC context).
+    virtual bool in_dpc() const { return false; }
+
+    // Interrupts (KERNEL_SHIM.md section 9a). The shim keeps the KINTERRUPT objects in guest memory and the
+    // connected/enabled table per bus interrupt level (Kernel::interrupt_object); the scheduler side owns the device
+    // line levels and calls the guest ISR at a scheduler service point. The shim calls this after any change to
+    // the table for `level` (KeConnectInterrupt, KeDisconnectInterrupt, HalEnable/DisableSystemInterrupt), so a line
+    // that is already asserted is delivered once it becomes connected and enabled.
+    virtual void interrupt_changed(uint32_t level) { (void)level; }
 };
 
 }  // namespace ngb::kshim

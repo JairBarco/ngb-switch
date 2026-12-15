@@ -29,16 +29,35 @@ TEST(KeTickCount_and_KSYSTEM_TIME_data_exports) {
     CHECK(k.mem.rd32(k.data_address(157)) == 10000);  // KeTimeIncrement: 1 ms
     e.sched.now = 0x1234567890ull;
     k.tick();
+    // The data exports show the tick-aligned time, as NT's clock interrupt writes them (ADR 0021 F2).
+    const uint64_t aligned = 0x1234567890ull / 10000 * 10000;
     CHECK(k.mem.rd32(tick) == static_cast<uint32_t>(0x1234567890ull / 10000));
-    CHECK(k.mem.rd32(itime) == 0x34567890u);
-    CHECK(k.mem.rd32(itime + 4) == 0x12 && k.mem.rd32(itime + 8) == 0x12);  // High1Time == High2Time
+    CHECK(k.mem.rd32(itime) == static_cast<uint32_t>(aligned));
+    CHECK(k.mem.rd32(itime + 4) == uint32_t(aligned >> 32) && k.mem.rd32(itime + 8) == uint32_t(aligned >> 32));
     const uint64_t sys = uint64_t(k.mem.rd32(stime)) | (uint64_t(k.mem.rd32(stime + 4)) << 32);
-    CHECK(sys == 127490112000000000ull + 0x1234567890ull);
-    // Every dispatched call refreshes the data exports first.
-    e.sched.now += 50000;
+    CHECK(sys == 127490112000000000ull + aligned);
+    // The function exports stay exact.
+    CHECK(k.KeQueryInterruptTime() == 0x1234567890ull);
+    // Within the same 1 ms tick nothing is rewritten: a guest scribble survives a kernel call.
+    k.mem.wr32(itime, 0xDEADBEEF);
+    e.sched.now = aligned + 9999;
     CpuRegs r = e.stack({});
     k.call(238, r);  // NtYieldExecution
+    CHECK(k.mem.rd32(itime) == 0xDEADBEEF);
+    // Every dispatched call refreshes the data exports once the tick changed.
+    e.sched.now = 0x1234567890ull + 50000;
+    r = e.stack({});
+    k.call(238, r);
     CHECK(k.mem.rd32(tick) == static_cast<uint32_t>(0x1234567890ull / 10000) + 5);
+    CHECK(k.mem.rd32(itime) == static_cast<uint32_t>(aligned + 50000));
+    // Deterministic: the same clock gives the same exports, however many calls happened in between.
+    for (int i = 0; i < 7; ++i) { e.sched.now += 1234; r = e.stack({}); k.call(238, r); }
+    const uint64_t at = e.sched.now;
+    Env e2;
+    e2.sched.now = at;
+    e2.k.tick();
+    CHECK(e2.k.mem.rd32(e2.k.data_address(120)) == k.mem.rd32(itime));
+    CHECK(e2.k.mem.rd32(e2.k.data_address(156)) == k.mem.rd32(tick));
 }
 
 TEST(NtSetSystemTime_moves_wall_clock_only) {

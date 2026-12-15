@@ -560,6 +560,7 @@ NTSTATUS Kernel::NtSetSystemTime(uint32_t new_va, uint32_t prev_va) {
     if (new_va) {
         const uint64_t want = mem.rd64(new_va);
         time_offset_ = want - (cfg.boot_time + sched.interrupt_time());  // wraps correctly modulo 2^64
+        last_tick_ = ~0ull;  // KeSystemTime moved within the same tick: rewrite the exports now
         tick();
     }
     return st::SUCCESS;
