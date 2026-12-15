@@ -25,8 +25,9 @@ later, the game use the adapter.
 | `src/glue/sched_adapter.{hpp,cpp}` | `SchedAdapter` (ISched), `IGuestCalls` (how the runtime enters guest code), `GlueConfig`, stats |
 | `src/glue/guest_context.h` | `ngb_guest_ctx` and `ngb_guest_cur`: the guest register-state placement (S1) and the rules for generated code |
 | `src/glue/guest_seh.{h,cpp}` | SEH interface stub: the contract `RtlUnwind`/`RtlRaiseException` need from the recompiler |
-| `src/glue/Makefile` | host build of sched + kshim + glue, tests under ASan/UBSan (both backends) and TSan (threads) |
-| `tests/glue/` | `test_glue_exports` (the 22 forwarded exports), `test_glue_game` (synthetic game), `glue_test.hpp` (fixture) |
+| `src/glue/vblank.{hpp,cpp}` | `VblankSource`: the 60 Hz vblank as a scheduler device timer that raises the NV2A PCRTC interrupt (section 5b) |
+| `src/glue/Makefile` | host build of sched + kshim + devices (NV2A) + glue, tests under ASan/UBSan (both backends) and TSan (threads) |
+| `tests/glue/` | `test_glue_exports` (the 22 forwarded exports), `test_glue_game` (synthetic game), `test_glue_interrupts` (device line to ISR to DPC, vblank), `glue_test.hpp` (fixture) |
 
 Set-up order: `Scheduler s(SchedAdapter::configure(cfg))`, `SchedAdapter a(s, guest_calls)`,
 `Kernel k(kcfg, vfs, a)`, `a.attach(k)`, `a.start_thread(entry, 0, h)` (the title's entry point, through
@@ -112,6 +113,56 @@ it (`cancelling_a_timer_whose_expiry_is_already_queued_is_safe`). `KeInsertQueue
 `DeferredRoutine(Dpc, DeferredContext, SystemArgument1, SystemArgument2)` at IRQL 2 on the DPC context; queued from a
 guest thread it runs inside the call (DPCs outrank every thread); `KeRemoveQueueDpc` makes the queued run a no-op.
 
+## 5a. Device interrupts: line, ISR, DPC
+
+The guest-visible half (KINTERRUPT objects, connect/disconnect, the enable mask, vectors) is the shim's
+([KERNEL_SHIM.md](KERNEL_SHIM.md) section 9a). The adapter adds the delivery:
+
+```
+ device model (src/devices, e.g. Nv2a::update_irq)      any context on the guest-CPU thread, incl. the MMIO fault handler
+   └─ IrqSink::set_level(src, level) = SchedAdapter::irq_sink()
+        └─ set_line(bus_level(src), level): one atomic OR/AND on lines_; rising edge -> Scheduler::post_interrupt(level)
+ next scheduler service point (kernel entry/exit, checkpoint slow path, dispatcher loop)    dispatch context
+   └─ Scheduler::service(): ISR phase -> SchedAdapter::run_isr(level)
+        ├─ line dropped meanwhile -> nothing (irqs_spurious); no connected+enabled KINTERRUPT -> nothing (irqs_masked)
+        ├─ IRQL raised to KINTERRUPT.Irql, ngb_guest_cur = the dispatch context (DPC stack, kind 1)
+        ├─ ServiceRoutine(Interrupt, ServiceContext): acknowledges the device by MMIO, KeInsertQueueDpc(...)
+        └─ IRQL restored; level-sensitive and line still asserted -> posted again (same pass), at most kStormLimit
+      DPC phase of the same pass -> the KDPC the ISR queued (IRQL 2, KeIsExecutingDpc TRUE) -> may ready a thread
+```
+
+- **Never from host signal context.** `set_line` only touches atomics and calls `Scheduler::post_interrupt`, which
+  is one atomic OR (no lock, no allocation, no wake of an idle host-clock dispatcher), so a store from the fault
+  handler that changes an enable bit is safe. The guest ISR runs later, on the scheduler's terms, so its trace
+  position is deterministic on the simulated clock.
+- **Level semantics.** A line asserted while no ISR is connected or enabled stays recorded; `KeConnectInterrupt` and
+  `HalEnableSystemInterrupt` call `ISched::interrupt_changed`, which posts it again, so a held line is delivered once
+  an ISR can take it. A line that drops before the service point delivers nothing. A **level-sensitive** ISR that
+  returns with its line still asserted is called again in the same pass, as the hardware would re-interrupt; after
+  `kStormLimit` (16) calls in a row the adapter reports `interrupt storm on bus level N` and stops until the line
+  rises again (the console would hang instead). A **latched** ISR runs once per rising edge.
+- **Order.** ISRs run before DPCs in a service pass, and a DPC queued by an ISR runs in the same pass, after the ISR
+  returned (`isr_runs_at_a_service_point_then_its_dpc_in_order`). ISRs and DPCs share the dispatch context's guest
+  stack: they never nest, because a service pass is not re-entered (a kernel call from guest ISR code does not
+  service).
+- One scheduler vector per bus level (0..27), connected at `attach()` and cleared at `detach()`. The return value of
+  the ISR (BOOLEAN) only feeds `isrs_unclaimed`; shared vectors are not modelled.
+- Stats: `isrs_run`, `isrs_unclaimed`, `irqs_spurious`, `irqs_masked`, `irq_storms` in `GlueStats`.
+
+Wiring: `XboxDevices::set_irq_sink(&adapter.irq_sink())` (or `Nv2a::set_irq_sink`) after `attach()`.
+
+## 5b. Vblank
+
+`VblankSource` (`src/glue/vblank.hpp`) is a scheduler timer owned by the glue: each expiry, in dispatch context,
+calls `Nv2a::raise_vblank()`; the NV2A model sets `PCRTC_INTR_0` bit 0, and if the guest enabled `PCRTC_INTR_EN_0`
+and `PMC_INTR_EN_0` its line rises, which section 5a delivers to the connected ISR in the same service pass. Vblank
+k is due at `t0 + floor(k * 1e9 * den / num)` ns (default 60/1 Hz: 16666666 or 16666667 ns, exactly 60 per
+second, no drift); the timer is re-armed one-shot at the next due time, and due times the clock already passed are
+counted in `skipped()` instead of raised in a burst (host clock). Because it is part of the scheduler's clock, a
+simulated-clock run replays bit for bit: `vblank_cadence_holds_under_replay` runs 120 frames (ISR, DPC, render
+thread woken, 2 ms of work per frame) twice on each fiber backend and checks every ISR at its exact due time, every
+wake at the same instant, 60 vblanks = 1 s, and identical trace hashes and guest logs across all runs.
+
 ## 6. Guest SEH: interface stub only
 
 `RtlUnwind` is the one CORE export the shim leaves TRACE (KERNEL_SHIM.md section 3). Its implementation needs the one
@@ -157,8 +208,9 @@ Counts on macOS arm64 + Apple clang (this PR), both backends per test:
 
 | Binary | ASan + UBSan | TSan (threads) |
 |---|---|---|
-| `test_glue_exports` | 15 tests, 611 checks | 15 tests, 321 checks |
+| `test_glue_exports` | 16 tests, 633 checks | 16 tests, 332 checks |
 | `test_glue_game` | 2 tests, 4548 checks | 2 tests, 2273 checks |
+| `test_glue_interrupts` (this change) | 4 tests, 2231 checks | 4 tests, 1116 checks |
 | `test_sched_core` (new hook test) | 15 tests, 196 checks | (sched.yml) |
 
 CI: `.github/workflows/glue.yml`, jobs `glue x86_64 gcc asan+ubsan`, `glue arm64 gcc asan+ubsan`,
@@ -173,8 +225,11 @@ because both halves changed. No existing check was renamed.
   boost waiters; the scheduler's own boost (off by default) is unused here.
 - `KeSetBasePriorityThread` sets the base and the current priority to the same level (NT moves the current priority
   by the same delta). Real-time levels are reachable only through `KeSetPriorityThread`.
-- DPCs run at the next service point regardless of the guest's IRQL (one guest CPU; a thread at IRQL 2 is not
-  protected from a DPC). The shim's IRQL is raised to 2 for the DPC and restored.
+- DPCs and ISRs run at the next service point regardless of the guest's IRQL (one guest CPU; a thread at IRQL 2 or
+  above is not protected from a DPC or a device interrupt; KINT-3). The shim's IRQL is raised to 2 for a DPC and to
+  the KINTERRUPT's IRQL for an ISR, and restored.
+- Interrupt delivery is late by up to one poll interval (64 checkpoints) when the guest is running, like any
+  asynchronous readiness (ADR 0014); when the guest CPU is idle it is exact.
 - Guest threads are not added to the Switch NRO yet (no title to run); `src/glue` builds on the host only today.
 - The Xbox base priority (8), default stack size (64 KiB) and TIB offsets are **unverified** for this title.
 

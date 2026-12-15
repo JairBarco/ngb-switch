@@ -2,9 +2,25 @@
 // The thunk ABI (Kernel::call): stdcall/fastcall/cdecl argument passing and stack cleanup, 64-bit returns,
 // by-value LARGE_INTEGER arguments, the stub policy, and the "fail loudly with name + ordinal" policy for every
 // unimplemented export.
+#include <atomic>
+#include <cstdlib>
+#include <new>
+
 #include "kshim_test.hpp"
 
 using namespace kt;
+
+// Allocation counter for the stub-path test: every global operator new in this binary goes through here.
+namespace {
+std::atomic<uint64_t> g_allocs{0};
+}  // namespace
+void* operator new(std::size_t n) {
+    g_allocs.fetch_add(1, std::memory_order_relaxed);
+    if (void* p = std::malloc(n ? n : 1)) return p;
+    throw std::bad_alloc();
+}
+void operator delete(void* p) noexcept { std::free(p); }
+void operator delete(void* p, std::size_t) noexcept { std::free(p); }
 
 TEST(stdcall_pops_arguments_and_returns_in_eax) {
     Env e;
@@ -121,7 +137,7 @@ TEST(every_stub_returns_without_failing) {
         ++n;
     }
     CHECK(e.fatals.empty());
-    CHECK(n == 30);
+    CHECK(n == 28);
     CHECK(e.saw("stub: xboxkrnl!AvSetDisplayMode"));
     CHECK(e.saw("DbgBreakPoint: guest breakpoint ignored"));
 }
@@ -144,7 +160,7 @@ TEST(every_unimplemented_export_fails_loudly_with_name_and_ordinal) {
         CHECK(r.esp == esp + 4 + x->argbytes);            // stack stays balanced if the handler returns
         ++n;
     }
-    CHECK(n == 105);
+    CHECK(n == 100);
 }
 
 TEST(data_exports_and_unknown_ordinals_are_not_callable) {
@@ -172,7 +188,7 @@ TEST(default_fatal_policy_aborts) {
     d.fatal("shown");
     CHECK(sunk == 1 && fatal == "shown");
     CHECK(d.count(Sev::Warn) == 1 && d.count(Sev::Fatal) == 1);
-    CHECK(d.saw("hidden"));
+    CHECK(!d.saw("hidden"));  // below min_sev: counted only, never formatted into the kept log (ADR 0021 F1)
     d.clear();
     CHECK(d.count(Sev::Warn) == 0 && d.recent().empty());
     CHECK(std::string(to_string(Sev::Error)) == "error");
@@ -196,11 +212,60 @@ TEST(bridge_only_stubs_have_documented_results) {
     call("RtlGetCallersAddress", {a, b});
     CHECK(e.k.mem.rd32(a) == 0 && e.k.mem.rd32(b) == 0);
     call("DbgBreakPointWithStatus", {3});
-    CHECK(e.saw("DbgBreakPointWithStatus(0x00000003): guest breakpoint ignored"));
+    CHECK(e.saw("stub: xboxkrnl!DbgBreakPointWithStatus: guest breakpoint ignored"));
+    CHECK(e.k.diag.count(Sev::Warn) == 1);
+    call("DbgBreakPointWithStatus", {4});  // warned once per export, then counted
+    CHECK(e.k.diag.count(Sev::Warn) == 1 && e.k.stub_calls(6) == 2);
     // No observable effect by design (documented no-ops): they must simply not fail.
     for (const char* n : {"DbgLoadImageSymbols", "DbgUnLoadImageSymbols", "FscInvalidateIdleBlocks",
                           "HalClearSoftwareInterrupt", "HalDisableSystemInterrupt", "HalEnableSystemInterrupt",
                           "HalRequestSoftwareInterrupt", "KeEnterCriticalRegion", "KeLeaveCriticalRegion"})
         call(n, {0, 0, 0});
     CHECK(e.fatals.empty() && e.k.diag.count(Sev::Error) == 0);
+}
+
+// ADR 0021 F1: a STUB export is logged once per export and then only counted, so the hot path neither formats nor
+// allocates, whatever the diagnostic level. Below min_sev nothing is formatted at all.
+TEST(stub_path_logs_once_and_makes_no_allocation) {
+    Env e;  // min_sev Debug, keep 4096: the most expensive diagnostic setting
+    CpuRegs r = e.stack({});
+    e.k.call(1, r);  // AvGetSavedDataAddress: first call logs
+    CHECK(e.saw("stub: xboxkrnl!AvGetSavedDataAddress"));
+    const uint32_t logged = e.k.diag.count(Sev::Debug);
+    const CpuRegs frame = e.stack({});  // one guest frame, reused (the call only reads the return address)
+    const uint64_t before = g_allocs.load();
+    for (int i = 0; i < 1000; ++i) {
+        r = frame;
+        e.k.call(1, r);
+    }
+    CHECK(g_allocs.load() == before);
+    CHECK(e.k.diag.count(Sev::Debug) == logged);  // not logged again
+    CHECK(e.k.stub_calls(1) == 1001);
+    size_t lines = 0;
+    for (const auto& d : e.k.diag.recent()) lines += d.msg.find("AvGetSavedDataAddress") != std::string::npos;
+    CHECK(lines == 1);
+
+    // Every STUB export, at the default level (Info): after one warm-up call, further calls allocate nothing.
+    Env q;
+    q.k.diag.min_sev = Sev::Info;
+    std::vector<CpuRegs> regs;
+    std::vector<uint32_t> stubs;
+    for (const ExportInfo* x = exports_begin(); x != exports_end(); ++x)
+        if (x->status == ExpStatus::STUB) stubs.push_back(x->ordinal);
+    for (uint32_t o : stubs) {
+        CpuRegs w = q.stack(std::vector<uint32_t>(12, 0));
+        q.k.call(o, w);
+    }
+    const uint32_t warns = q.k.diag.count(Sev::Warn);
+    CHECK(warns == 3);  // DbgBreakPoint, DbgBreakPointWithStatus and the PCI read, once each
+    CpuRegs base = q.stack(std::vector<uint32_t>(12, 0));
+    const uint64_t b2 = g_allocs.load();
+    for (int rep = 0; rep < 10; ++rep)
+        for (uint32_t o : stubs) {
+            CpuRegs w = base;
+            q.k.call(o, w);
+        }
+    CHECK(g_allocs.load() == b2);
+    CHECK(q.k.diag.count(Sev::Warn) == warns);
+    CHECK(q.fatals.empty());
 }

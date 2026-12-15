@@ -129,6 +129,17 @@ Consolidated 2026-12-15 from the source docs, which keep their own tables as the
 | DEV-2 | NV2A pushbuffer with no gfx consumer attached: drain (`get = put`), or leave `get` and let the guest wait? | Drain and count the bytes, so the guest keeps running; a real consumer replaces it | Default accepted (founder standing policy, 2026-12-15) | [RENDERER.md §18.3](architecture/RENDERER.md) |
 | DEV-3 | Interrupts: the shim has no `KeConnectInterrupt` path. Route device lines through an `IrqSink` seam now, with delivery at scheduler service points later? NV2A byte/halfword accesses: reject (fatal) or serve? | Yes to the seam (`IrqLatch` until kshim implements it); reject narrow NV2A accesses so they show up in the fault log | Default accepted (founder standing policy, 2026-12-15) | [RENDERER.md §18.2, §18.4](architecture/RENDERER.md) |
 
+## Kernel-shim interrupts and hot path (M4 groundwork, KERNEL_SHIM.md 9a, KSHIM_SCHED_GLUE.md 5a/5b)
+
+| ID | Question | Default | Founder decision | Source |
+|---|---|---|---|---|
+| KINT-1 | Bus interrupt levels and vectors: NV2A 3, APU 5, ACI 6; vector = level + 0x30; IRQL = 27 - level. All from Cxbx-Reloaded (Xbox Linux IRQ names), one source. Use them? | Yes, labelled (1); check against a second source (xemu's PIC wiring) before relying on more than NV2A | Default accepted (standing policy, 2026-12-15) | [KERNEL_SHIM.md §9a](architecture/KERNEL_SHIM.md) |
+| KINT-2 | A level-sensitive ISR that returns with its line still asserted: re-deliver at once (hardware behaviour, a storm on a broken ISR) or bound it? | Re-deliver in the same service pass up to 16 times, then report an error and wait for the next rising edge | Default accepted (standing policy, 2026-12-15) | [KSHIM_SCHED_GLUE.md §5a](architecture/KSHIM_SCHED_GLUE.md) |
+| KINT-3 | Should a guest thread's raised IRQL hold back ISR and DPC delivery? | No, as for DPCs today (one guest CPU, delivery at service points); revisit if a game trace shows code that relies on it | Default accepted (standing policy, 2026-12-15) | [KSHIM_SCHED_GLUE.md §9](architecture/KSHIM_SCHED_GLUE.md) |
+| KINT-4 | ADR 0021 F2: the clock data exports (`KeTickCount`, `KeInterruptTime`, `KeSystemTime`) advance by 1 ms tick with tick-aligned values (as NT's clock interrupt), instead of exact 100 ns values rewritten on every kernel call? | Yes; `KeQueryInterruptTime`/`KeQuerySystemTime` return the same tick-aligned values (never behind the data exports); only `KeQueryPerformanceCounter` stays exact | Default accepted (standing policy, 2026-12-15) | [KERNEL_SHIM.md §5](architecture/KERNEL_SHIM.md) |
+| KINT-5 | ADR 0021 F1: `Diag` stops keeping messages below `min_sev`, and each STUB export is logged once and then counted? | Yes; tests and debug builds set `min_sev = Debug` to see everything | Default accepted (standing policy, 2026-12-15) | [KERNEL_SHIM.md §3](architecture/KERNEL_SHIM.md) |
+| KINT-6 | Vblank rate: exactly 60 Hz, or NTSC's 60000/1001? Missed periods (host clock): skip or catch up? | 60/1 (configurable), skip missed periods (a display does not queue vblanks); the console's exact rate is (U) | Default accepted (standing policy, 2026-12-15) | [KSHIM_SCHED_GLUE.md §5b](architecture/KSHIM_SCHED_GLUE.md) |
+
 ## Pre-hardware testing (ADR 0019)
 
 | ID | Question | Default | Founder decision | Source |

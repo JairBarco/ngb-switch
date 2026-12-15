@@ -148,6 +148,14 @@ public:
     ngb_status queue_apc(ngb_handle t, ngb_sched_apc_fn fn, void* ctx, void* a1, void* a2, bool user_mode);
     ngb_status connect_interrupt(uint32_t vector, ngb_sched_isr_fn isr, void* ctx);
     void raise_interrupt(uint32_t vector);  // any host thread
+    // Marks `vector` pending with one atomic OR and nothing else: no lock, no allocation, no wake of an idle
+    // host-clock dispatcher. Async-signal-safe, so a device model may call it from the MMIO fault handler or from a
+    // scheduler callback on the thread running guest code. The ISR runs at the next service point (kernel entry or
+    // exit, checkpoint slow path, the dispatcher loop), never inside this call. Re-posting a vector from its own ISR
+    // runs it again in the same service pass (a level-triggered line still asserted).
+    void post_interrupt(uint32_t vector) {
+        if (vector < 64) irq_pending_.fetch_or(uint64_t(1) << vector, std::memory_order_release);
+    }
 
     // ---- clock and preemption points ----
     int64_t now_ns() const { return now_; }

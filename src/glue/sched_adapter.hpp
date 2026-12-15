@@ -13,9 +13,13 @@
 //     signalled, a reference on the thread object for the thread's life;
 //   - KTIMERs as scheduler timers that signal guest memory and queue the timer's KDPC; KDPCs run guest routines in
 //     DPC context (own guest stack, IRQL DISPATCH_LEVEL);
-//   - base-priority increments (KeSetBasePriorityThread) mapped to scheduler levels.
-// One guest CPU: every call happens on the scheduler's single thread of control; nothing here is thread safe.
+//   - base-priority increments (KeSetBasePriorityThread) mapped to scheduler levels;
+//   - device interrupt lines (src/devices IrqSink) delivered to the guest ISR connected with KeConnectInterrupt, at a
+//     scheduler service point, then the DPCs the ISR queued (KSHIM_SCHED_GLUE.md section 5a).
+// One guest CPU: every call happens on the scheduler's single thread of control; nothing here is thread safe, except
+// set_line()/irq_sink(), which are lock-free and async-signal-safe (the MMIO fault handler may call them).
 #pragma once
+#include <atomic>
 #include <cstdint>
 #include <map>
 #include <memory>
@@ -23,6 +27,7 @@
 #include <vector>
 
 #include "guest_context.h"
+#include "irq.hpp"  // src/devices: the device side of the interrupt lines
 #include "kernel.hpp"
 #include "scheduler.hpp"
 
@@ -50,6 +55,11 @@ struct GlueStats {
     uint64_t waits = 0, waits_blocked = 0, waits_satisfied_by_signal = 0, waits_timed_out = 0;
     uint64_t waits_spurious_wakes = 0;  // woken without the object satisfied (not expected): retried, counted here
     uint64_t timers_fired = 0, dpcs_run = 0, dpcs_removed = 0;
+    uint64_t isrs_run = 0;        // guest ISR calls
+    uint64_t isrs_unclaimed = 0;  // the ISR returned FALSE (not its device)
+    uint64_t irqs_spurious = 0;   // the line dropped again before the service point (level semantics: nothing to do)
+    uint64_t irqs_masked = 0;     // asserted while no ISR was connected and enabled (delivered once one is)
+    uint64_t irq_storms = 0;      // a level-sensitive ISR left its line asserted kStormLimit times in a row
 };
 
 class SchedAdapter final : public kshim::ISched {
@@ -98,6 +108,22 @@ public:
     bool cancel_timer(uint32_t timer) override;
     bool queue_dpc(uint32_t dpc, uint32_t arg1, uint32_t arg2) override;
     bool remove_dpc(uint32_t dpc) override;
+    bool in_dpc() const override { return in_dpc_; }
+    void interrupt_changed(uint32_t level) override;
+
+    // ---- device interrupt lines (RENDERER.md section 18.4, KSHIM_SCHED_GLUE.md section 5a) ----
+    // The sink the device models drive (XboxDevices::set_irq_sink). Maps each IrqSource to its Xbox bus interrupt
+    // level: NV2A 3, APU 5, ACI (AC97) 6 (Cxbx-Reloaded EmuKrnlHal.cpp IRQNames, taken from Xbox Linux, (1)).
+    dev::IrqSink& irq_sink() { return sink_; }
+    static uint32_t bus_level(dev::IrqSource src);
+    // Level of bus line `level` (0..Kernel::kMaxBusLevel). A rising edge posts the scheduler interrupt; the guest ISR
+    // runs at the next service point, never inside this call. Lock-free, allocation-free, async-signal-safe.
+    void set_line(uint32_t level, bool asserted);
+    bool line(uint32_t level) const { return level < 32 && (lines_.load(std::memory_order_acquire) >> level) & 1; }
+    // A level-sensitive ISR that returns with its line still asserted is called again in the same service pass, as
+    // the hardware would re-interrupt; after this many calls in a row the adapter reports a storm and stops
+    // re-delivering until the line rises again (the console would hang instead).
+    static constexpr uint32_t kStormLimit = 16;
 
     // ---- introspection (tests, diagnostics) ----
     const GlueStats& stats() const { return stats_; }
@@ -128,6 +154,13 @@ private:
     void retire_timer(uint32_t va);  // close + forget an armed KTIMER (deferred free in dispatch context)
     void purge_timers();
     void run_dpc(uint32_t dpc, uint64_t seq, uint32_t a1, uint32_t a2);
+    static void isr_entry(void* ctx, uint32_t vector);
+    void run_isr(uint32_t level);
+    struct LineSink final : dev::IrqSink {
+        explicit LineSink(SchedAdapter* a) : adapter(a) {}
+        void set_level(dev::IrqSource src, bool asserted) override { adapter->set_line(bus_level(src), asserted); }
+        SchedAdapter* adapter;
+    };
     uint32_t call_guest(ngb_guest_ctx& ctx, uint32_t routine, const uint32_t* args, uint32_t n);
     void error(const std::string& m) const;
 
@@ -147,6 +180,11 @@ private:
     std::unique_ptr<ngb_guest_ctx> dpc_ctx_;
     uint32_t dpc_stack_top_ = 0, dpc_stack_limit_ = 0;
     const ThreadRec* acting_for_ = nullptr;  // satisfy() runs try_satisfy in the waiter's identity
+    bool in_dpc_ = false;                    // a guest DPC routine is running (KeIsExecutingDpc)
+    LineSink sink_{this};
+    std::atomic<uint32_t> lines_{0};         // asserted bus lines, bit per level (written from any context)
+    uint32_t redelivery_ = 0;                // levels re-posted by run_isr (dispatch context only)
+    uint32_t storm_[kshim::Kernel::kMaxBusLevel + 1] = {};
 };
 
 }  // namespace ngb::glue

@@ -38,8 +38,9 @@ std::array<Bridge, kLastOrdinal + 1> make_table() {
     BR(2, k.AvSendTVEncoderOption(x.a(0), x.a(1), x.a(2), x.a(3)));
     BR(3, x.ret(k.AvSetDisplayMode(x.a(0), x.a(1), x.a(2), x.a(3), x.a(4), x.a(5))));
     BR(4, k.AvSetSavedDataAddress(x.a(0)));
-    BR(5, k.diag.warn("DbgBreakPoint: guest breakpoint ignored"));
-    BR(6, k.diag.warn("DbgBreakPointWithStatus(" + hex32(x.a(0)) + "): guest breakpoint ignored"));
+    // DbgBreakPoint*: warned once per export by call() (STUB path), then counted (stub_calls).
+    BR(5, (void)0);
+    BR(6, (void)0);
     BR(7, (void)0);  // DbgLoadImageSymbols: no debugger
     BR(8, x.ret(k.DbgPrintFrom(x.slot(0), x.r.esp + 8)));
     BR(9, x.ret(k.HalReadSMCTrayState(x.a(0), x.a(1))));
@@ -63,8 +64,9 @@ std::array<Bridge, kLastOrdinal + 1> make_table() {
     BR(37, x.ret(k.FscSetCacheSize(x.a(0))));
     // ---- Hal ----
     BR(38, (void)0);  // HalClearSoftwareInterrupt: no interrupt controller
-    BR(39, (void)0);  // HalDisableSystemInterrupt
-    BR(43, (void)0);  // HalEnableSystemInterrupt
+    BR(39, k.HalDisableSystemInterrupt(x.a(0)));
+    BR(43, k.HalEnableSystemInterrupt(x.a(0), x.a(1)));
+    BR(44, x.ret(k.HalGetInterruptVector(x.a(0), x.a(1))));
     BR(45, x.ret(k.HalReadSMBusValue(x.a(0), x.a(1), x.a(2), x.a(3))));
     BR(46, k.HalReadWritePCISpace(x.a(0), x.a(1), x.a(2), x.a(3), x.a(4), x.a(5)));
     BR(47, k.HalRegisterShutdownNotification(x.a(0), x.a(1)));
@@ -89,15 +91,19 @@ std::array<Bridge, kLastOrdinal + 1> make_table() {
     BR(96, k.KeBugCheckEx(x.a(0), x.a(1), x.a(2), x.a(3), x.a(4)));
     BR(97, x.ret(k.KeCancelTimer(x.a(0))));
     BR(99, x.ret(k.KeDelayExecutionThread(x.a(0), x.a(1), x.a(2))));
+    BR(98, x.ret(k.KeConnectInterrupt(x.a(0))));
+    BR(100, x.ret(k.KeDisconnectInterrupt(x.a(0))));
     BR(101, (void)0);  // KeEnterCriticalRegion: APC disabling has no effect without APCs
     BR(103, x.ret(k.KeGetCurrentIrql()));
     BR(104, x.ret(k.KeGetCurrentThread()));
     BR(107, k.KeInitializeDpc(x.a(0), x.a(1), x.a(2)));
     BR(108, k.KeInitializeEvent(x.a(0), x.a(1), x.a(2)));
+    BR(109, k.KeInitializeInterrupt(x.a(0), x.a(1), x.a(2), x.a(3), static_cast<uint8_t>(x.a(4)), x.a(5), x.a(6)));
     BR(110, k.KeInitializeMutant(x.a(0), x.a(1)));
     BR(112, k.KeInitializeSemaphore(x.a(0), static_cast<int32_t>(x.a(1)), static_cast<int32_t>(x.a(2))));
     BR(113, k.KeInitializeTimerEx(x.a(0), x.a(1)));
     BR(119, x.ret(k.KeInsertQueueDpc(x.a(0), x.a(1), x.a(2))));
+    BR(121, x.ret(k.KeIsExecutingDpc()));
     BR(122, (void)0);  // KeLeaveCriticalRegion
     BR(123, x.ret(static_cast<uint32_t>(k.KePulseEvent(x.a(0), static_cast<int32_t>(x.a(1)), x.a(2)))));
     BR(124, x.ret(static_cast<uint32_t>(k.KeQueryBasePriorityThread(x.a(0)))));
@@ -311,7 +317,20 @@ void Kernel::call(uint32_t ordinal, CpuRegs& r) {
         r.esp += pop;
         return;
     }
-    if (e->status == ExpStatus::STUB) diag.debug(std::string("stub: xboxkrnl!") + e->name);
+    if (e->status == ExpStatus::STUB) {
+        // Logged once per export, then only counted: a STUB in a frame loop must cost what an implemented export
+        // costs, with no formatting or allocation (ADR 0021 F1). DbgBreakPoint* are warnings, the rest debug.
+        ++stub_calls_[ordinal];
+        if (!stub_logged_[ordinal]) {
+            const Sev sev = (ordinal == 5 || ordinal == 6) ? Sev::Warn : Sev::Debug;
+            if (diag.wants(sev)) {
+                stub_logged_.set(ordinal);
+                diag.report(sev, std::string("stub: xboxkrnl!") + e->name +
+                                     (sev == Sev::Warn ? ": guest breakpoint ignored" : "") +
+                                     " (logged once; further calls are counted)");
+            }
+        }
+    }
     tick();
     Args a{*this, r, e->cc};
     b(a);

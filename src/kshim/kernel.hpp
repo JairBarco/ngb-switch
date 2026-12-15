@@ -5,6 +5,7 @@
 // The thunk-ABI entry point (call()) lives in dispatch.cpp; the export table in exports.def.
 // Design: docs/architecture/KERNEL_SHIM.md; decision: docs/adr/0015-kernel-shim.md.
 #pragma once
+#include <bitset>
 #include <cstdint>
 #include <functional>
 #include <map>
@@ -82,8 +83,26 @@ public:
     bool has_bridge(uint32_t ordinal) const;
     uint32_t data_address(uint32_t ordinal) const;  // guest VA of a data export, 0 if not a data export
 
-    // ---- simulated clock (call before guest code reads KeTickCount; dispatch does it on every call) ----
+    // ---- simulated clock ----
+    // Refreshes the clock data exports (KeTickCount, KeInterruptTime, KeSystemTime) from sched.interrupt_time().
+    // Dispatch calls it on every kernel call, but it writes only when the 1 ms tick (KeTimeIncrement) changed, and
+    // it writes the tick-aligned time, as the clock interrupt of NT does: the data exports advance in 1 ms steps and
+    // their values do not depend on how often the guest calls the kernel (ADR 0021 F2, KERNEL_SHIM.md section 5).
+    // KeQueryInterruptTime and KeQuerySystemTime return the same tick-aligned values (never behind the data exports);
+    // only KeQueryPerformanceCounter stays exact to 100 ns.
     void tick();
+    uint64_t tick_time() const { return sched.interrupt_time() / kTimeIncrement * kTimeIncrement; }
+    static constexpr uint32_t kTimeIncrement = 10000;  // KeTimeIncrement: 1 ms in 100 ns units
+
+    // ---- interrupts (hal.cpp, KERNEL_SHIM.md section 9a) ----
+    // Bus interrupt levels (IRQ lines) 0..kMaxBusLevel; x86 vector = level + kIrqBase, IRQL = kMaxBusLevel - level
+    // (Cxbx-Reloaded CxbxKrnl.h IRQ2VECTOR/VECTOR2IRQL, (1)). One KINTERRUPT per level (no sharing).
+    static constexpr uint32_t kIrqBase = 0x30, kMaxBusLevel = 27;
+    // The KINTERRUPT connected to `level` if it is also enabled (HalEnableSystemInterrupt), else 0. The scheduler
+    // side calls its ServiceRoutine at a service point (src/glue).
+    uint32_t interrupt_object(uint32_t level) const;
+    // Calls made so far to a STUB export through call() (each STUB is logged once, then only counted).
+    uint32_t stub_calls(uint32_t ordinal) const { return ordinal <= kLastOrdinal ? stub_calls_[ordinal] : 0; }
 
     // ---- loader hooks ----
     // XeLoadSection reads raw XBE bytes through this (raw offset, size, destination). Set by the loader.
@@ -242,6 +261,15 @@ public:
     // absolute interrupt time (0 when already past).
     int64_t to_interrupt_time(int64_t t) const;
     NTSTATUS NtSetSystemTime(uint32_t new_va, uint32_t prev_va);
+    // Interrupt objects (KINTERRUPT layout: nxdk xboxkrnl.h, CC0, layout facts only).
+    void KeInitializeInterrupt(uint32_t intr, uint32_t routine, uint32_t context, uint32_t vector, uint8_t irql,
+                               uint32_t mode, uint32_t share_vector);
+    uint32_t KeConnectInterrupt(uint32_t intr);     // TRUE if connected now; FALSE if already connected or level taken
+    uint32_t KeDisconnectInterrupt(uint32_t intr);  // TRUE if it was connected
+    uint32_t KeIsExecutingDpc() const { return sched.in_dpc() ? 1 : 0; }
+    uint32_t HalGetInterruptVector(uint32_t level, uint32_t irql_va);
+    void HalEnableSystemInterrupt(uint32_t level, uint32_t mode);
+    void HalDisableSystemInterrupt(uint32_t level);
     uint8_t KeGetCurrentIrql() const { return irql_; }
     uint8_t KfRaiseIrql(uint8_t irql);
     void KfLowerIrql(uint8_t irql);
@@ -370,9 +398,16 @@ private:
     std::map<uint32_t, uint32_t> type_va_;  // object-type data export VA -> ObType
     uint32_t kdata_ = 0, kdata_used_ = 0;
     uint64_t time_offset_ = 0;             // system time = boot + interrupt time + offset
+    uint64_t last_tick_ = ~0ull;           // tick (interrupt time / kTimeIncrement) the clock exports show
+    uint32_t tick_va_ = 0, itime_va_ = 0, stime_va_ = 0;  // KeTickCount, KeInterruptTime, KeSystemTime
+    uint32_t irq_obj_[kMaxBusLevel + 1] = {};  // connected KINTERRUPT per bus level
+    uint32_t irq_enabled_ = 0;                 // HalEnableSystemInterrupt mask, bit per bus level
+    uint32_t stub_calls_[kLastOrdinal + 1] = {};
+    std::bitset<kLastOrdinal + 1> stub_logged_;  // STUB exports already logged once
     uint8_t irql_ = 0;
     uint32_t av_saved_ = 0, smc_scratch_ = 0, fsc_pages_ = 0, tray_changes_ = 0;
     bool shutdown_pending_ = false;
+    bool pci_read_warned_ = false, pci_write_warned_ = false;  // HalReadWritePCISpace: warned once each
     std::vector<uint32_t> shutdown_regs_;
     std::map<uint32_t, uint32_t> mutant_owner_;  // mutant VA -> tid
     std::map<uint32_t, std::pair<uint32_t, uint32_t>> eeprom_;  // index -> (type, value) overrides

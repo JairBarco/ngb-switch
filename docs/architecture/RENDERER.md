@@ -604,18 +604,20 @@ backlog. With no sink, the model **drains**: `get = put`, the skipped bytes are 
 the MMIO callback without blocking and decodes it on the render thread (section 4). That way it can feed fences,
 vblank and flips, which is the NV2A model's role in section 3.
 
-### 18.4 Interrupts (TODO interface)
+### 18.4 Interrupts
 
-The kernel shim has no interrupt path. `KeConnectInterrupt` (98) and `KeInitializeInterrupt` (109) are TRACE, and
-`HalEnableSystemInterrupt` (43) is a STUB ([KERNEL_SHIM.md](KERNEL_SHIM.md) section 2), so no guest ISR is connected.
-In the meantime the devices drive `IrqSink::set_level(IrqSource, bool)` (`irq.hpp`). It is level-triggered and
-called only when a line changes, plus once when a sink is attached. `IrqLatch` keeps the levels and counts rising
-edges; it is the sink the tests read and the stand-in until the shim's path exists.
+Devices drive `IrqSink::set_level(IrqSource, bool)` (`irq.hpp`). It is level-triggered and called only when a line
+changes, plus once when a sink is attached. The interface is unchanged since R-02; what changed is the sink behind it.
 
-Planned delivery (U), for the kshim owner: the shim implements `IrqSink` and records the level. At the next scheduler
-service point, where DPCs already run (ADR 0017), it calls the guest ISR connected with `KeConnectInterrupt` at that
-interrupt's IRQL. That ISR acknowledges the device through MMIO and may queue its KDPC with `ISched::queue_dpc`. The
-`IrqSource` to x86 vector mapping (`HalGetInterruptVector`) belongs to that work. The device side does not need it.
+In the runtime the sink is `SchedAdapter::irq_sink()` (`src/glue`, [KSHIM_SCHED_GLUE.md](KSHIM_SCHED_GLUE.md)
+section 5a). It maps `IrqSource` to the Xbox bus interrupt level (NV2A 3, APU 5, ACI 6, (1)), records the level
+with one atomic operation and posts a scheduler interrupt on a rising edge. At the next scheduler service point,
+never inside `set_level` and never in the fault handler, the adapter calls the guest ISR connected with
+`KeConnectInterrupt` at that interrupt's IRQL ([KERNEL_SHIM.md](KERNEL_SHIM.md) section 9a). That ISR acknowledges
+the device through MMIO (here: `PCRTC_INTR_0` write-1-to-clear) and queues its KDPC, which runs right after it in the
+same service pass. The NV2A vblank comes from `VblankSource` (`src/glue/vblank.*`), a 60 Hz scheduler device timer
+that calls `raise_vblank()` in dispatch context (KSHIM_SCHED_GLUE.md section 5b). `IrqLatch` keeps the levels and
+counts rising edges; it stays the sink the device tests read.
 
 ### 18.5 Tests
 
