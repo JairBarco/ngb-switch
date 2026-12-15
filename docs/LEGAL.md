@@ -22,7 +22,7 @@ before quoting).
   game"; contains none of the game's data; on first start it asks for your disc image; made for the retail USA release;
   closes with "Ninja Gaiden is a trademark of Koei Tecmo. This project is not affiliated with or endorsed by Koei Tecmo
   or Team Ninja." It does not commit generated C from the game.
-- **nfsmw-nx** (https://github.com/R-drg/ or its README "Legal" section; exact repo URL unverified in our notes): no
+- **nfsmw-nx** (https://github.com/StevensND/nfsmw-nx, README "Legal" section): no
   affiliation with the publisher; "contains no assets or program code from the original game"; users must provide their
   own legally obtained copy and the installer page builds the package on their own computer; running homebrew violates
   Nintendo's ToS and can get a console banned, "your call". Code GPL-3.0.
