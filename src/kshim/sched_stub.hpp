@@ -18,6 +18,7 @@ public:
     uint32_t tid = 1;                // current thread id
     uint32_t thread_object = 0;      // KeGetCurrentThread result
     std::vector<ThreadStart> created;
+    std::vector<uint32_t> abandoned; // threads torn down by abandon_thread
     std::vector<uint32_t> exits;     // statuses passed to exit_thread
     std::map<uint32_t, int32_t> priorities;
     std::map<uint32_t, uint32_t> suspend_counts;
@@ -35,6 +36,7 @@ public:
     void exit_thread(NTSTATUS_ status) override { exits.push_back(status); }
     NTSTATUS_ suspend_thread(uint32_t t, uint32_t& prev) override;
     NTSTATUS_ resume_thread(uint32_t t, uint32_t& prev) override;
+    void abandon_thread(uint32_t t) override { abandoned.push_back(t); suspend_counts.erase(t); }
     int32_t set_priority(uint32_t t, int32_t p) override;
     int32_t priority(uint32_t t) const override;
     void yield() override { ++yields; }

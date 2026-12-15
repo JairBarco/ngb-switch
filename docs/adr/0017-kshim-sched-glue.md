@@ -1,6 +1,6 @@
 # ADR 0017: Kernel shim on the real scheduler, and where the guest register state lives
 
-- Status: Proposed
+- Status: Accepted (2026-12-15)
 - Date: 2026-12-15
 - Deciders: founder (accepts); proposed by recomp-engineer. Choices taken under the standing founder policy
   (AGENTS.md, 2026-12-15): recommended option, recorded instead of asked.

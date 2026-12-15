@@ -6,7 +6,7 @@ chat: "Go with the recommended answers for questions". Each decision below is th
 Tags: `[A]` accepted. `[L]` legal: accepted as a working assumption only, not legal advice, **not cleared**, a lawyer
 review is still owed. `[H]` accepted, blocked on the founder's disc dump or a hardware measurement.
 
-ADR statuses moved from Proposed to Accepted on 2026-12-15: 0001-0008 (0001, 0003, 0005, 0008 keep their legal caveat). On 2026-12-15 (standing policy, AGENTS.md) 0009-0016 followed; 0009, 0015 and 0016 keep caveats (see the ADR index).
+ADR statuses moved from Proposed to Accepted on 2026-12-15: 0001-0008 (0001, 0003, 0005, 0008 keep their legal caveat). On 2026-12-15 (standing policy, AGENTS.md) 0009-0016 followed; 0009, 0015 and 0016 keep caveats (see the ADR index). ADR 0017 (kshim on the real scheduler, decision S1) is Accepted as standing policy, 2026-12-15.
 
 | Id | Decision | Source | Date |
 |---|---|---|---|
@@ -92,5 +92,6 @@ ADR statuses moved from Proposed to Accepted on 2026-12-15: 0001-0008 (0001, 000
 | DEV-2 | Drain the pushbuffer (`get = put`) while no gfx consumer is attached (standing policy) [A] | [RENDERER.md §18](architecture/RENDERER.md) | 2026-12-15 |
 | DEV-3 | `IrqSink` seam with `IrqLatch` until the kshim interrupt path exists; NV2A narrow accesses rejected (standing policy) [A] | [RENDERER.md §18](architecture/RENDERER.md) | 2026-12-15 |
 | DISC-1 | Yes: populate the NTSC-U `known-hashes.md` row with hashes and header facts only, from the founder's own disc (founder decision relayed by the orchestrator) [L] | [OPEN_QUESTIONS](OPEN_QUESTIONS.md) | 2026-12-15 |
+| RECOMP-11 | Toolkit virtualenv per commit under `<cache>/venv/`, `capstone==5.0.9` pinned, split 250 (standing policy) [A] | [OPEN_QUESTIONS](OPEN_QUESTIONS.md), [USER_BUILD_FLOW.md](architecture/USER_BUILD_FLOW.md) | 2026-12-15 |
 
 2026-12-15: the founder asked to start the ISO usage pass and the port work; both were delegated to subagents (standing policy, AGENTS.md).
