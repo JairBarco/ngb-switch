@@ -12,15 +12,14 @@ Line format: `ID | title | owner agent | model | branch/PR | blocker`. Check PR 
 - R-04 | Kshim interrupts: follow-ups after #46 merges (game-facing IRQL exclusion KINT-3, if needed) | recomp-engineer | opus | none | evidence from M4 boot
 
 ## In progress (checkpoint 2026-12-15, usage limit: max 2 implementers)
-- P-08 | M4: kshim interrupts/DPCs, 60 Hz vblank, perf F1/F2 | recomp-engineer | opus | feat/kshim-interrupts, PR #46 | next: align KeQuery* with tick-aligned data exports, then merge (code + legal reviewed)
+
+- P-14 | M4 boot: XBE loader, thunk binding, guest range, D:\\ file backend, per-thread regs (ADR 0023); host harness reaches first unimplemented export `IoCreateDevice` | recomp-engineer | opus | feat/m4-boot, draft PR #51 | next: code+legal review, then I/O manager exports in hit order
+- P-13 | NXVK toolchain image + Vulkan probe NRO | build-ci-engineer | opus | feat/nxvk-toolchain, draft PR #49 | local image build running; then CI job, Sonar fixes
 
 ## Parked (work in progress pushed; resume in this order)
 - P-12 | R-01 install-size packaging: zpack container + kshim read-through (ADR 0020) | switch-platform-engineer | opus | feat/zpack (draft PR) | next step in PR body
-- P-13 | NXVK toolchain image + Vulkan probe NRO (M1 Vulkan criterion, ADR 0024 follow-up) | build-ci-engineer | opus | feat/nxvk-toolchain (draft PR) | next step in PR body
 
 ## In review
-- P-06 | Emulator runs, ngb-diag BENCH-1/MEM-1/PC-6 probes (ADR 0019) | switch-platform-engineer | opus | feat/emu-runs, PR #39 | reviewed; merging when green
-- P-09 | Switch presenter (libnx framebuffer, ADR 0024), hello NRO | gpu-renderer-engineer | opus | feat/switch-presenter, PR #45 | reviewed (FIXED); merging after #39
 
 ## Waiting founder
 - W-02 | Switch hardware run of `ngb-diag` (incl. MEM-1 fault probe: console-only) | switch-platform-engineer | sonnet | none | founder's console, at the end on the final build
@@ -28,6 +27,9 @@ Line format: `ID | title | owner agent | model | branch/PR | blocker`. Check PR 
 - W-04 | Unlock the Mac session for emulator runs | - | - | - | founder
 
 ## Done
+- P-08 | M4: kshim interrupts/DPCs, 60 Hz vblank, perf F1/F2 | recomp-engineer | opus | PR #46 (merged) | none
+- P-09 | Switch presenter (libnx framebuffer, ADR 0024), hello NRO | gpu-renderer-engineer | opus | PR #45 (merged) | none
+- P-06 | Emulator runs + probes (ADR 0019) | switch-platform-engineer | opus | PR #39 (merged) | none
 - P-05 | Perf gate G0 on proxy (ADR 0021): PASS, 7.37 / 10.5 ms projected | perf-engineer | opus | PR #38 (merged) | none
 - P-10 | Local devkitA64 toolchain (colima + pinned image) | build-ci-engineer | sonnet | PR #42 (merged) | none
 - P-03 | M3 apply-annotations + switch-build stages | recomp-engineer | opus | PR #44 (merged) | none
