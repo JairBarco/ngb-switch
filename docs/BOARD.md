@@ -8,7 +8,7 @@ Line format: `ID | title | owner agent | model | branch/PR | blocker`. Check PR 
 - B-02 | M6 settings menu on hardware | settings-ux-engineer | sonnet | none | needs M4
 
 ## Ready
-- R-03 | M1 emulator proof: hello (framebuffer + Vulkan), ngb-diag, ngb-vkprobe, ngb-sched via `scripts/emu-run.sh` | switch-platform-engineer | sonnet | none | founder at the Mac, screen unlocked and display on during the run (EMULATOR_RUNS.md section 3)
+(Emulator verification dropped by the founder, 2026-12-15: no emulator jobs.)
 
 ## In progress (max 3 implementers)
 - P-15 | M4: why the title's 60 Hz present loop does not advance (waits, audio, USB/XID input, timers) and fix | recomp-engineer | opus | feat/m4-advance | next: root cause, then the next stage

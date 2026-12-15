@@ -21,6 +21,8 @@ repository. No agent fetches, asks for or searches for one. Each agent says exac
 
 Status as of 2026-12-15 (agents report; the founder closes milestones):
 
+**Verification scope (founder, 2026-12-15):** the Mac emulator is out of scope. Verification uses the host harness, proxy benches and CI only. Results already marked "emulator-verified, console unconfirmed" (BENCH-1, PC-6) keep that label; everything else on-device is "awaiting console run" for the founder's final install test.
+
 | Milestone | Needs disc? | Status |
 |---|---|---|
 | M0 Scaffold | No | **Closed by the founder, 2026-12-15** |
