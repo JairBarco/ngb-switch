@@ -193,6 +193,16 @@ class Driver(unittest.TestCase):
         self.assertIn("another `ngb build`", text)
         os.remove(os.path.join(self.out, build.LOCK_FILE))
 
+    def test_empty_or_zero_pid_lock_is_stale(self):
+        # A lock file with no pid (crash between create and write) used to read as pid 0; os.kill(0, 0) signals
+        # the caller's own process group and succeeds, so every later build was refused.
+        os.makedirs(self.out)
+        for content in ("", "0", "-1"):
+            with open(os.path.join(self.out, build.LOCK_FILE), "w") as fh:
+                fh.write(content)
+            code, text = self.run_build(until="verify")
+            self.assertEqual(code, 0, (content, text))
+
     def test_cli_entry(self):
         with contextlib.redirect_stdout(io.StringIO()) as out:
             code = cli.main(["build", "--input", self.iso, "--out", self.out, "--dry-run"])
