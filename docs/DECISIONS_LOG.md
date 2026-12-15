@@ -82,11 +82,12 @@ ADR statuses moved from Proposed to Accepted on 2026-12-15: 0001-0008 (0001, 000
 | BENCH-2 | Yes [H] | [BENCH_RESULTS.md §9](architecture/BENCH_RESULTS.md), [ADR 0009](adr/0009-optimisation-recipe-v1.md) | 2026-12-15 |
 | BENCH-3 | No [A] | [BENCH_RESULTS.md §9](architecture/BENCH_RESULTS.md), [ADR 0009](adr/0009-optimisation-recipe-v1.md) | 2026-12-15 |
 | REV-1 | Yes (done: ADR 0013 amendment, `74fdbe1`) [A] | [2026-12-wave2-review.md §6](reviews/2026-12-wave2-review.md) | 2026-12-15 |
-| REV-2 | No; move those checks above the allow short-circuit. Accepted; code change still open (legal-steward) [A] | [2026-12-wave2-review.md §6](reviews/2026-12-wave2-review.md) | 2026-12-15 |
+| REV-2 | No; move those checks above the allow short-circuit. Done in `legal/m3-guard` [A] | [2026-12-wave2-review.md §6](reviews/2026-12-wave2-review.md) | 2026-12-15 |
 | REV-3 | Yes (done in #26) [A] | [2026-12-wave2-review.md §6](reviews/2026-12-wave2-review.md) | 2026-12-15 |
 | REV-4 | Yes (done: `tools/ngbtool/fetch.py`) [A] | [2026-12-wave2-review.md §6](reviews/2026-12-wave2-review.md) | 2026-12-15 |
 | MEM-1 | Assume yes; verify on the console with `ngb-diag`; otherwise record and stop [H] | [GUEST_MEMORY_MMIO.md](architecture/GUEST_MEMORY_MMIO.md), [ADR 0018](adr/0018-mmio-fault-path.md) | 2026-12-15 |
 | MEM-2 | 8 slots of 16 KB [A] | [GUEST_MEMORY_MMIO.md](architecture/GUEST_MEMORY_MMIO.md), [ADR 0018](adr/0018-mmio-fault-path.md) | 2026-12-15 |
 | MEM-3 | Refused; fatal with the instruction logged [A] | [GUEST_MEMORY_MMIO.md](architecture/GUEST_MEMORY_MMIO.md), [ADR 0018](adr/0018-mmio-fault-path.md) | 2026-12-15 |
+| DISC-1 | Yes: populate the NTSC-U `known-hashes.md` row with hashes and header facts only, from the founder's own disc (founder decision relayed by the orchestrator) [L] | [OPEN_QUESTIONS](OPEN_QUESTIONS.md) | 2026-12-15 |
 
 2026-12-15: the founder asked to start the ISO usage pass and the port work; both were delegated to subagents (standing policy, AGENTS.md).
