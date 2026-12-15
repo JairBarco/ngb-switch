@@ -1,0 +1,71 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Guest address space window. Recompiled code addresses Xbox memory with 32-bit guest virtual addresses (VAs); the
+// shim reads and writes guest structures only through this class, so every access is bounds-checked and
+// endian-explicit, and the same code runs on the host (tests, ASan) and on the Switch.
+//
+// Model (docs/architecture/KERNEL_SHIM.md section 4):
+//   [0, window)                  flat guest VA window; guest physical address == VA for the RAM part [0, ram)
+//   [0x80000000, 0x80000000+ram) kernel alias of physical RAM (what MmAllocateContiguousMemory returns); same bytes
+// Anything else (NULL page included, MMIO such as NV2A at 0xFD000000) is not memory here: an access is a guest fault,
+// reported loudly through Diag and answered with zeros. MMIO goes through MmMapIoSpace device hooks instead.
+#pragma once
+#include <cstdint>
+#include <string>
+#include <vector>
+
+#include "diag.hpp"
+
+namespace ngb::kshim {
+
+constexpr uint32_t kPageSize = 0x1000;
+constexpr uint32_t kAllocGranularity = 0x10000;  // NtAllocateVirtualMemory reservations
+constexpr uint32_t kKernelAlias = 0x80000000u;   // contiguous / physical view
+constexpr uint32_t kNullGuard = 0x10000;         // [0, 64 KB) is never mapped (XBE base is 0x10000)
+
+class GuestMemory {
+public:
+    // window: guest VA span backed by host memory (multiple of 64 KB). ram: physical RAM size (64 MB retail);
+    // must be <= window. Both are rounded up to 64 KB.
+    GuestMemory(uint32_t window, uint32_t ram, Diag& diag);
+
+    uint32_t window() const { return window_; }
+    uint32_t ram() const { return ram_; }
+
+    // Canonical window offset for a guest VA range (the alias folds onto [0, ram)), or false if any byte is outside.
+    bool resolve(uint32_t va, uint32_t len, uint32_t& off) const;
+    bool valid(uint32_t va, uint32_t len) const { uint32_t o; return resolve(va, len, o); }
+    // Host pointer to a guest range or nullptr (and a reported fault). len 0 is valid for any mapped va.
+    uint8_t* ptr(uint32_t va, uint32_t len);
+    const uint8_t* ptr(uint32_t va, uint32_t len) const;
+
+    uint8_t rd8(uint32_t va);
+    uint16_t rd16(uint32_t va);
+    uint32_t rd32(uint32_t va);
+    uint64_t rd64(uint32_t va);
+    void wr8(uint32_t va, uint8_t v);
+    void wr16(uint32_t va, uint16_t v);
+    void wr32(uint32_t va, uint32_t v);
+    void wr64(uint32_t va, uint64_t v);
+    bool read(uint32_t va, void* dst, uint32_t len);
+    bool write(uint32_t va, const void* src, uint32_t len);
+    bool fill(uint32_t va, uint8_t byte, uint32_t len);
+    bool move(uint32_t dst, uint32_t src, uint32_t len);  // memmove semantics
+    // NUL-terminated byte string at va, at most max bytes (fault -> what was read so far, fault reported).
+    std::string read_cstr(uint32_t va, uint32_t max = 4096);
+    std::u16string read_wstr(uint32_t va, uint32_t max_chars = 4096);
+
+    uint32_t faults() const { return faults_; }
+    uint32_t last_fault_va() const { return last_fault_; }
+
+    // Host-side base for the backend/recompiler (host = base + offset). Not used by shim logic.
+    uint8_t* host_base() { return bytes_.data(); }
+
+private:
+    void fault(uint32_t va, uint32_t len, const char* what) const;
+    uint32_t window_, ram_;
+    std::vector<uint8_t> bytes_;
+    Diag& diag_;
+    mutable uint32_t faults_ = 0, last_fault_ = 0;
+};
+
+}  // namespace ngb::kshim

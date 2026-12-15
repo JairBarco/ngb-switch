@@ -7,7 +7,7 @@ import os
 import sys
 from typing import List, Optional
 
-from . import annotations, build, doctor, fetch, inputs, known_hashes, package, paths, xbe, xiso
+from . import annotations, bind_imports, build, doctor, fetch, inputs, known_hashes, package, paths, xbe, xiso
 
 REPO_ROOT = paths.REPO_ROOT
 DEFAULT_HASHES = os.path.join(REPO_ROOT, "docs", "known-hashes.md")
@@ -283,6 +283,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--game-files-dir", help="extracted disc folder (default: <out>/game_files)")
     s.add_argument("--game-files", choices=("copy", "link", "skip"), default="copy")
     s.set_defaults(func=cmd_package)
+    bind_imports.register(sub)
     return p
 
 
