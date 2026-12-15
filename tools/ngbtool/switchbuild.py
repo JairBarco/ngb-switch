@@ -160,7 +160,11 @@ def bind_mount(src: str, dst: str, readonly: bool = False) -> List[str]:
 def command(tc: Toolchain, tree: str, gen: str, toolkit: str, jobs: int, env: Dict[str, str]) -> List[str]:
     if tc.kind == "docker":
         image = env.get("NGB_DEVKIT_DOCKER_IMAGE") or env.get("NGB_DEVKITA64_IMAGE") or DOCKER_IMAGE
-        return tc.argv_prefix + bind_mount(tree, "/work") + bind_mount(gen, "/gen", True) + \
+        # Run as the caller's uid:gid so the container can write the bind-mounted tree whatever the image's default
+        # user is (the NXVK toolchain image from docker/Dockerfile runs as uid 1000) and the objects stay owned by the
+        # caller. Not on Windows, which has no POSIX uid.
+        user = ["--user", "%d:%d" % (os.getuid(), os.getgid())] if hasattr(os, "getuid") else []
+        return tc.argv_prefix + user + bind_mount(tree, "/work") + bind_mount(gen, "/gen", True) + \
             bind_mount(toolkit, "/toolkit", True) + ["-w", "/work", "-e", "DEVKITPRO=/opt/devkitpro", image] + \
             make_args("/gen", "/toolkit", jobs)
     return tc.argv_prefix + make_args(gen, toolkit, jobs)

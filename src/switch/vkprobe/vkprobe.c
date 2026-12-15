@@ -4,7 +4,7 @@
 // synchronization2, push descriptors, sampler anisotropy), opens a device with them, then waits for PLUS and exits to
 // hbmenu. Output goes to the console and to sdmc:/switch/ngb-vkprobe.log, one "VK_CAP <name>=<ok|missing> (<detail>)"
 // line per capability and "VK_CAPS all_ok=<0|1>", the format of ngb::present::format_vk_caps (ADR 0024).
-// CI only compiles and links this file (build.yml, job vkprobe-nro); results come from a console run by the founder.
+// CI only compiles and links this file (.github/workflows/nxvk.yml, job vkprobe-nro); results come from a console run by the founder.
 // No game code or data.
 #define VK_NO_PROTOTYPES
 #include <stdarg.h>

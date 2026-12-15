@@ -50,7 +50,8 @@ RUN curl --proto '=https' --tlsv1.2 -sSfo /tmp/rustup-init \
     && /tmp/rustup-init -y --no-modify-path --default-toolchain "${RUST_NIGHTLY}" --profile minimal \
         --component rust-src --component rustfmt \
     && rm /tmp/rustup-init && rustc --version && cargo --version
-RUN cargo install --locked bindgen-cli cbindgen && bindgen --version && cbindgen --version
+# Versions pinned (crates.io checksums and each crate's Cargo.lock via --locked); bump them deliberately.
+RUN cargo install --locked bindgen-cli@0.73.2 cbindgen@0.29.4 && bindgen --version && cbindgen --version
 
 # Host OpenCL C / SPIR-V stack for mesa_clc (native tools only; nothing from it reaches the Switch archives).
 RUN apt-get update && apt-get install -y --no-install-recommends \

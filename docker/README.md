@@ -20,7 +20,8 @@ the `switch-build` stage) until this image becomes the CI default. Use it by ove
   `vk_icdGetInstanceProcAddr`. See `src/switch/vkprobe/vkprobe.c` and the `ngb-vkprobe` target in the top `Makefile`.
 - The default user is `ngb` (uid 1000). The base image runs as root. When you bind-mount a tree owned by another uid,
   pass `--user "$(id -u):$(id -g)"`, as the `nxvk` workflow does. `scripts/switch-build-local.sh` streams the tree
-  in, so it works as `ngb`.
+  in, so it works as `ngb`. The `ngb build` stage switch-build bind-mounts its tree and passes the caller's
+  `--user` (`tools/ngbtool/switchbuild.py`).
 
 ```sh
 # Apple Silicon: colima with Rosetta (colima start --vm-type vz --vz-rosetta). The legacy builder fails on the

@@ -328,7 +328,7 @@ class SwitchBuild(unittest.TestCase):
         r = self.run_build(self.env(FAKE_DOCKER_UP="1", NGB_DEVKIT_DOCKER_IMAGE="example/devkita64:test"))
         self.assertEqual(r["toolchain"], "docker")
         line = read(self.log).splitlines()[-1]
-        for part in ("run --rm --platform linux/amd64",
+        for part in ("run --rm --platform linux/amd64", "--user %d:%d " % (os.getuid(), os.getgid()),
                      "--mount type=bind,src=%s,dst=/work " % os.path.join(self.out, "tree"),
                      "--mount type=bind,src=%s,dst=/gen,readonly" % self.gen, "-e DEVKITPRO=/opt/devkitpro", "example/devkita64:test",
                      "make APP=ngb-switch NGB_GEN_DIR=/gen NGB_TOOLKIT_DIR=/toolkit -j3"):
