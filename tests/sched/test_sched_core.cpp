@@ -303,6 +303,7 @@ TEST(exit_thread_from_deep_stack) {
         s.create_thread([&] {
             Guard g{&dtors};
             auto deep = [&](auto&& self, int d) -> void {
+                if (d < 0) return;  // never taken; gives gcc a returning path (-Winfinite-recursion)
                 if (d == 0) ngb_sched_exit_thread(42);
                 self(self, d - 1);
             };

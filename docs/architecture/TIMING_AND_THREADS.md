@@ -1,5 +1,7 @@
 # Timing and threads: the Xbox model on Horizon
 
+Implementation of option A: [SCHEDULER.md](SCHEDULER.md) and [ADR 0014](../adr/0014-guest-thread-scheduler.md).
+
 Owners: `perf-engineer` with `switch-platform-engineer`. Related: [PERFORMANCE.md](PERFORMANCE.md) (number labels
 **(M: src)** / **(E)** / **(U)** and the source list are defined there), [ADR 0004](../adr/0004-performance-strategy.md).
 
