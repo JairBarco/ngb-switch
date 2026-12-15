@@ -89,7 +89,10 @@ std::string parse_scene(const std::string& text, Scene* out) {
         const std::string& k = t[0];
         std::string err;
         if (k == "scene" && t.size() == 2) s.name = t[1];
-        else if (k == "desc") s.desc = line.substr(line.find("desc") + 5);
+        else if (k == "desc") {
+            const std::size_t d = line.find("desc") + 4;  // a bare "desc" has no text after it
+            s.desc = d < line.size() ? line.substr(d + 1) : std::string();
+        }
         else if (k == "size" && t.size() == 3) {
             s.w = std::atoi(t[1].c_str());
             s.h = std::atoi(t[2].c_str());
