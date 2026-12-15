@@ -1,0 +1,3 @@
+# Allow-list for scripts/check_no_game_data.py. Format:  <glob relative to repo root>  # mandatory reason
+# Entries waive size/binary/hex-table/marker rules only. Game formats (XBE/XISO/XPR/XIP/ISO9660), game-derived
+# filenames and deny-listed hashes can never be waived. Entries without a "# reason" make the guard fail.

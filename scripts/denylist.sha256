@@ -1,0 +1,3 @@
+# SHA-256 deny-list (one 64-hex digest per line, optional "# comment").
+# Intentionally empty: we never record hashes of game files in this repository (docs/LEGAL.md, ADR 0013).
+# Contributors may add digests of THEIR OWN accidental artifacts locally; do not commit game hashes.

@@ -25,6 +25,10 @@ ifeq ($(strip $(DEVKITPRO)),)
 $(error "Please set DEVKITPRO in your environment. export DEVKITPRO=<path to>/devkitpro")
 endif
 
+# switch_rules and the recursive make are not space-safe; fail early with a pointer instead of obscure errors.
+ifneq ($(word 2,$(CURDIR)),)
+$(error "Path contains spaces: $(CURDIR). Use scripts/build-switch-docker.sh or scripts/build-switch.sh (both handle it), see docs/BUILDING.md")
+endif
 TOPDIR ?= $(CURDIR)
 include $(DEVKITPRO)/libnx/switch_rules
 
