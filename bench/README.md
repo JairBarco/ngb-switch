@@ -57,7 +57,9 @@ CI builds `ngb-bench-<flagset>.nro` for `nxref`, `o3`, `lto` and `recipe_v1` (ar
    `scale=0.5`, `seed=1`, `kernel=K1`).
 2. Launch from the Homebrew Menu (full application mode preferred), press A, wait a few minutes, press + to exit.
 3. CSVs land in `sdmc:/switch/ngb-bench/<flagset>-<time>.csv`. Run the NROs in A B B A order, handheld and docked.
-4. `python3 bench/scripts/analyze.py --ref nxref <csv files>`; for one NRO the within-binary table is what matters.
+4. Copy the CSVs under the repository (e.g. `build/bench/nx/`; the scripts only read files under the current
+   directory or the repository), then `python3 bench/scripts/analyze.py --ref nxref build/bench/nx/*.csv`. For one
+   NRO the within-binary table is what matters.
 
 The app **never changes clocks**: it only reads them back (clkrst on 8.0.0+, pcv before) and marks every row with
 `clock_ok`; rows at non-stock clocks (CPU ≠ 1020 MHz, GPU > 768 MHz or EMC > 1600 MHz) are rejected by the analysis.

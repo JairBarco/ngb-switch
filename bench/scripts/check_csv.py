@@ -6,6 +6,8 @@ import csv
 import os
 import sys
 
+ALLOWED_ROOTS = [os.path.realpath(os.getcwd()),
+                 os.path.realpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))]
 EXPECTED_KERNELS = {"K1", "K2", "K3", "K4", "K5", "K6", "K6S", "K7", "K8", "MIX"}
 
 
@@ -14,8 +16,9 @@ def main(paths):
     for path in paths:
         bad = 0
         real = os.path.realpath(path)
-        if not real.endswith(".csv") or not os.path.isfile(real):
-            print(f"{path}: not a .csv file")
+        inside = any(real.startswith(root + os.sep) for root in ALLOWED_ROOTS)
+        if not inside or not real.endswith(".csv") or not os.path.isfile(real):
+            print(f"{path}: not a .csv file under the current directory or the repository")
             bad += 1
             continue
         with open(real, newline="") as f:

@@ -27,12 +27,18 @@ rng = random.Random(12345)
 rejected = [0]
 
 
+ALLOWED_ROOTS = [os.path.realpath(os.getcwd()),
+                 os.path.realpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))]
+
+
 def checked_path(p, suffix, must_exist=True):
-    """Only plain .csv inputs (and a .json output) are accepted: resolve the path, check the suffix
-    and, for inputs, that it is an existing regular file."""
+    """Accept only *.csv inputs (and *.json/*.csv outputs) under the current directory or this
+    repository: resolve the path, check containment and suffix, and for inputs that the file exists."""
     real = os.path.realpath(p)
-    if not real.endswith(suffix) or (must_exist and not os.path.isfile(real)):
-        raise SystemExit(f"refusing path {p!r}: expected an existing *{suffix} file")
+    inside = any(real.startswith(root + os.sep) for root in ALLOWED_ROOTS)
+    if not inside or not real.endswith(suffix) or (must_exist and not os.path.isfile(real)):
+        raise SystemExit(f"refusing path {p!r}: expected an existing *{suffix} file under the current "
+                         f"directory or the repository")
     return real
 
 
