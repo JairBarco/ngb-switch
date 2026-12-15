@@ -2,6 +2,7 @@
 
 Status: design, no code yet. Owner: `gpu-renderer-engineer` (skill `nv2a-to-vulkan`). Decision record: [ADR 0003](../adr/0003-renderer-backend-switch.md).
 Settings detail: [SETTINGS_GFX_MATRIX.md](SETTINGS_GFX_MATRIX.md).
+Implementation status of the parts that need no game data: [GFX_IMPLEMENTATION_PLAN.md](GFX_IMPLEMENTATION_PLAN.md).
 
 **Read this first.**
 - **Every performance number here is an estimate unless it has a source.** Numbers with a source are that project's own measurement. Nobody has reproduced them, and they were taken on another game or at other clocks.

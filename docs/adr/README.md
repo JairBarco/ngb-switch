@@ -19,5 +19,6 @@ Start from [`0000-template.md`](0000-template.md).
 | 0006 | [Toolchain, build system and CI](0006-toolchain-build-ci.md) | Proposed |
 | 0007 | [Settings architecture](0007-settings-architecture.md) | Proposed |
 | 0008 | [Legal stance and contribution terms](0008-legal-stance.md) | Proposed |
+| 0011 | [Module boundaries of the graphics library (`src/gfx`)](0011-gfx-module-boundaries.md) | Proposed |
 
 Add a row when you add an ADR (rows from parallel PRs are merged by the maintainer).
