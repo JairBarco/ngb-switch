@@ -1,0 +1,61 @@
+# Lifted-code runtime (src/recomp_rt, ADR 0022) on the synthetic lift fixture (tests/fixtures/synthetic_lift):
+# host tests under ASan+UBSan with GCC and Clang, and the Switch game-build rules of the top-level Makefile
+# (APP=ngb-switch with NGB_GEN_DIR) compiled and linked in the pinned devkitA64 image. Hand-written fixture only:
+# no game data, and the resulting NRO is not uploaded.
+name: recomp-rt
+on:
+  pull_request:
+    paths:
+      - "src/**"
+      - "tests/recomp_rt/**"
+      - "tests/fixtures/synthetic_lift/**"
+      - "tests/platform/check.hpp"
+      - "Makefile"
+      - ".github/workflows/recomp-rt.yml"
+  push:
+    branches: [main]
+    paths:
+      - "src/**"
+      - "tests/recomp_rt/**"
+      - "tests/fixtures/synthetic_lift/**"
+      - "tests/platform/check.hpp"
+      - "Makefile"
+      - ".github/workflows/recomp-rt.yml"
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: recomp-rt-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  host-tests:
+    name: recomp_rt host tests (${{ matrix.cxx }}, asan+ubsan)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { cc: gcc, cxx: g++ }
+          - { cc: clang, cxx: clang++ }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Build and run the runtime test on the synthetic lift
+        run: make -C src/recomp_rt test CC=${{ matrix.cc }} CXX=${{ matrix.cxx }}
+  switch-game-link:
+    name: game-build rules on the synthetic lift (devkitA64)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    container:
+      image: devkitpro/devkita64:20260219@sha256:1fc388c3a0d34bd2045a6dadcb1020e069d5f876a187fd705de14b4440c00282
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Compile and link ngb-switch.nro from the fixture and our runtime
+        run: make APP=ngb-switch NGB_GEN_DIR=tests/fixtures/synthetic_lift NGB_GEN_TYPES_H=fixture_types.h -j"$(nproc)"
+      - name: Check the NRO and that every runtime symbol came from our sources
+        run: |
+          test -s ngb-switch.nro
+          ls -l ngb-switch.nro
+          for s in recomp_lookup_kernel recomp_lookup_manual g_regs g_xbox_mem_offset xbox_PortIn recomp_unimpl; do
+            /opt/devkitpro/devkitA64/bin/aarch64-none-elf-nm ngb-switch.elf | grep -qw "$s" || { echo "missing $s"; exit 1; }
+          done

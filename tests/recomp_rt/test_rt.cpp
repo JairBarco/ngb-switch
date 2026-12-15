@@ -1,0 +1,133 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Host test of the lifted-code runtime (src/recomp_rt) on the synthetic lift fixture (tests/fixtures/synthetic_lift):
+// indirect-call tiers, kernel import binding to the kernel shim (ADR 0015/0022), log-once stubs. No game data.
+#include <cstdio>
+#include <string>
+#include <vector>
+
+#include "../platform/check.hpp"
+#include "binding.hpp"
+#include "kernel.hpp"
+#include "ngb_rt.h"
+#include "sched_stub.hpp"
+
+extern "C" {
+#include "fixture_types.h"
+}
+
+using namespace ngb::kshim;
+
+namespace {
+std::vector<std::string> g_lines;
+void sink(const char* l) { g_lines.push_back(l); }
+size_t count_lines(const std::string& needle) {
+    size_t n = 0;
+    for (const auto& l : g_lines) n += l.find(needle) != std::string::npos;
+    return n;
+}
+}  // namespace
+
+TEST(runtime_on_synthetic_lift) {
+    ngb_rt_log_sink = sink;
+
+    // Kernel VA encoding round-trips and stays in the lifter's always-allowed range.
+    uint32_t ord = 0;
+    CHECK(ngb_rt_kernel_va(127) == 0xFE00E000u + 4 * 127);
+    CHECK(ngb_rt_kernel_ordinal(ngb_rt_kernel_va(127), &ord) && ord == 127);
+    CHECK(!ngb_rt_kernel_ordinal(0x0000E000u + 4 * 127, &ord));  // a bare kshim token is not a recomp kernel VA
+    CHECK(!ngb_rt_kernel_ordinal(0xFE00E002u, &ord));
+    CHECK(ngb_rt_kernel_va(0) == 0 && ngb_rt_kernel_va(367) == 0);
+
+    KernelConfig c;
+    c.window = 16u << 20;
+    c.ram = 8u << 20;
+    c.roots.root = "sd";
+    c.roots.title_id = "4E470001";
+    MemVfs vfs;
+    SchedStub sched;
+    Kernel k(c, vfs, sched);
+    std::vector<std::string> fatals;
+    k.diag.sink = [](Sev, const std::string&) {};
+    k.diag.on_fatal = [&](const std::string& m) { fatals.push_back(m); };
+
+    // No kernel attached: a kernel call answers STATUS_NOT_IMPLEMENTED, pops the stdcall frame, logs once.
+    {
+        static uint8_t scratch[0x2000];
+        g_xbox_mem_offset = reinterpret_cast<ptrdiff_t>(scratch);
+        g_esp = 0x1000;
+        FX_MEM32(0x100) = ngb_rt_kernel_va(127);
+        for (int i = 0; i < 2; ++i) {
+            FX_PUSH32(0x2u);  // caller's return address, popped by fx_kernel_call's own return
+            g_ecx = 0x100;
+            fx_kernel_call();
+        }
+        CHECK(g_eax == 0xC0000002u);
+        CHECK(g_esp == 0x1000);
+        CHECK(count_lines("no kernel attached") == 1);
+    }
+
+    ngb_rt_attach_kernel(&k);
+    CHECK(g_xbox_mem_offset == reinterpret_cast<ptrdiff_t>(k.mem.host_base()));
+
+    // Guest stack and a thunk table in guest RAM.
+    const uint32_t stack = k.mm.alloc_pages(0x10000, MemKind::System, prot::READWRITE, "rt test stack");
+    const uint32_t thunk = k.mm.alloc_pages(0x1000, MemKind::System, prot::READWRITE, "rt test thunks");
+    CHECK(stack != 0 && thunk != 0);
+    k.mem.wr32(thunk + 0, 0x80000000u | 127);  // KeQueryPerformanceFrequency (function, stdcall, no args)
+    k.mem.wr32(thunk + 4, 0x80000000u | 156);  // KeTickCount (data)
+    k.mem.wr32(thunk + 8, 0);
+    CHECK(ngb_rt_bind_kernel_imports(thunk) == 2);
+    CHECK(k.mem.rd32(thunk) == ngb_rt_kernel_va(127));
+    CHECK(k.mem.rd32(thunk + 4) == k.data_address(156));
+
+    // Kernel call through the bound slot reaches the shim.
+    g_esp = stack + 0x8000;
+    FX_PUSH32(0x2u);
+    g_ecx = thunk;
+    fx_kernel_call();
+    CHECK(g_eax == c.perf_frequency);
+    CHECK(g_esp == stack + 0x8000);
+
+    // Dispatch tier: a lifted-style call with stdcall arguments.
+    g_esp = stack + 0x8000;
+    FX_PUSH32(0x12345678u);
+    fx_call_add();
+    CHECK(g_eax == 5);
+    CHECK(g_esp == stack + 0x8000);
+
+    // Manual tier (hook table) wins over dispatch.
+    CHECK(recomp_lookup_manual(FX_VA_HOOKED) == fx_hooked);
+    CHECK(recomp_lookup_manual(FX_VA_ADD) == nullptr);
+    CHECK(recomp_lookup_kernel(FX_VA_ADD) == nullptr);
+
+    // Services: every one returns, and repeated sites are logged once.
+    g_xbox_code_lo = 0x00011000u;
+    g_xbox_code_hi = 0x00012000u;
+    g_esp = stack + 0x8000;
+    for (int i = 0; i < 2; ++i) {
+        FX_PUSH32(0x1u);  // caller's return address; misses pop only what they pushed
+        fx_touch_services();
+    }
+    CHECK(g_esp == stack + 0x8000);
+    ngb_rt_stats st;
+    ngb_rt_get_stats(&st);
+    CHECK(st.unimpl == 4);
+    CHECK(count_lines("untranslated instruction") == 1);
+    CHECK(st.icall_fail == 2 && count_lines("no translated function") == 1);
+    CHECK(st.icall_not_code == 2 && count_lines("outside the title's code range") == 1);
+    CHECK(count_lines("port-in") == 1 && count_lines("port-out") == 1);
+    CHECK(st.kernel_unattached == 2 && st.kernel_calls == 3);
+    CHECK(fatals.empty());
+
+    // Guest debug print (INT 2D service 1) goes to the log sink.
+    const uint32_t s = stack + 0x100;
+    const char msg[] = "hello from guest\n";
+    k.mem.write(s + 0x10, msg, sizeof msg - 1);
+    k.mem.wr16(s, sizeof msg - 1);
+    k.mem.wr16(s + 2, sizeof msg - 1);
+    k.mem.wr32(s + 4, s + 0x10);
+    recomp_debug_service(1, s);
+    CHECK(count_lines("[guest] hello from guest") == 1);
+
+    ngb_rt_attach_kernel(nullptr);
+}

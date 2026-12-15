@@ -79,6 +79,11 @@ static DiagReport sample() {
     r.jit.create = {0, true};
     r.jit.executed = true; r.jit.exec_result = 0x2a;
     r.spin.ran = true; r.spin.iterations = 1000; r.spin.run_ns = {10, 11}; r.spin.best_miter_per_s = 123.4;
+    r.window.probed = true; r.window.requested = 1ull << 32; r.window.reserved = true; r.window.base = 0x8000000000ull;
+    r.window.backing = "code_memory_owner"; r.window.backed_bytes = 64ull << 20; r.window.map = {0, true};
+    r.window.b2_load_ok = true;
+    r.fault.probed = true; r.fault.handler_entered = true; r.fault.first_result = "handled"; r.fault.resumed = true;
+    r.fault.fault_addr = 0xFD000010u; r.fault.timed_iterations = 256; r.fault.ns_per_fault = 1234.5;
     r.notes.push_back("quote \" and backslash \\ survive");
     return r;
 }
@@ -86,8 +91,11 @@ static DiagReport sample() {
 TEST(diag_json_contains_all_sections_and_no_personal_fields) {
     const std::string js = to_json(sample());
     for (const char* k : {"\"system\"", "\"clocks_read_only\"", "\"cpu\"", "\"memory\"", "\"executable_memory\"", "\"cpu_spin\"",
-                          "\"input\"", "\"notes\"", "\"schema_version\": 1", "\"jitCreate\"", "\"executed_generated_code\": true",
-                          "\"core_mask\": \"0x7\"", "\"hz\": 1020000000", "\"rc\": \"0x1234\""})
+                          "\"input\"", "\"notes\"", "\"schema_version\": 2", "\"jitCreate\"", "\"executed_generated_code\": true",
+                          "\"core_mask\": \"0x7\"", "\"hz\": 1020000000", "\"rc\": \"0x1234\"",
+                          "\"guest_window\"", "\"requested\": 4294967296", "\"b2_load_ok\": true", "\"map_owner_rw\"",
+                          "\"mmio_fault\"", "\"fault_addr_in_window\": \"0xfd000010\"", "\"resumed\": true",
+                          "\"timed_iterations\": 256"})
         CHECK(js.find(k) != std::string::npos);
     // privacy: nothing that identifies the user or the console
     for (const char* k : {"serial", "nickname", "mac", "account", "user", "ip_address"}) CHECK(js.find(k) == std::string::npos);

@@ -41,7 +41,7 @@ class Driver(unittest.TestCase):
         base = dict(input=self.iso, out=self.out, hashes=self.hashes, lock=self.lock,
                     cache=os.path.join(self.tmp, "cache"), annotations_root=self.ann, accept_unknown=True,
                     env={"NGB_LOCAL": os.path.join(self.tmp, "local"),
-                         "NGB_TOOLKIT_PYTHON": sys.executable, "PATH": os.environ.get("PATH", "")})
+                         "NGB_TOOLKIT_PYTHON": sys.executable, "NGB_SWITCH_TOOLCHAIN": "wrapper", "PATH": os.environ.get("PATH", "")})
         base.update(kw)
         return build.Options(**base)
 
@@ -56,13 +56,13 @@ class Driver(unittest.TestCase):
 
     def test_runs_real_stages_then_stops_at_switch_build(self):
         code, text = self.run_build()
-        self.assertEqual(code, build.EXIT_NOT_READY, text)
+        self.assertEqual(code, build.EXIT_TOOLCHAIN, text)
         st = self.state()["stages"]
         for s in ("doctor", "verify", "extract", "fetch-recompiler", "lint-annotations", "parse", "discover", "lift"):
             self.assertEqual(st[s]["status"], "done", s)
         self.assertEqual(st["apply-annotations"]["status"], "done")
-        self.assertEqual(st["switch-build"]["status"], "not-ready")
-        self.assertIn("does not compile the generated code yet", st["switch-build"]["message"])
+        self.assertEqual(st["switch-build"]["status"], "no-toolchain")
+        self.assertIn("NGB_SWITCH_BUILD_WRAPPER", st["switch-build"]["message"])
         self.assertNotIn("package", st)
         self.assertTrue(os.path.isfile(os.path.join(self.out, "game_files", "default.xbe")))
         self.assertTrue(os.path.isfile(os.path.join(self.out, "analysis", "xbe_summary.json")))
@@ -77,7 +77,7 @@ class Driver(unittest.TestCase):
     def test_resume_skips_done_stages(self):
         self.run_build()
         code, text = self.run_build()
-        self.assertEqual(code, build.EXIT_NOT_READY)
+        self.assertEqual(code, build.EXIT_TOOLCHAIN)
         for s in ("verify", "extract", "fetch-recompiler", "parse"):
             self.assertIn("%s: up to date, skipped" % s, text)
         # --from re-runs from that stage on
@@ -116,7 +116,7 @@ class Driver(unittest.TestCase):
         with open(os.path.join(folder, "default.xbe"), "wb") as fh:
             fh.write(self.xbe)
         code, text = self.run_build(input=folder)
-        self.assertEqual(code, build.EXIT_NOT_READY)
+        self.assertEqual(code, build.EXIT_TOOLCHAIN)
         self.assertEqual(self.state()["stages"]["extract"]["outputs"]["game_files"], folder)
         self.assertFalse(os.path.exists(os.path.join(self.out, "game_files")))
 
@@ -170,7 +170,7 @@ class Driver(unittest.TestCase):
         # resuming online picks up at the failed stage
         code, text = self.run_build()
         self.assertIn("extract: up to date, skipped", text)
-        self.assertEqual(code, build.EXIT_NOT_READY)
+        self.assertEqual(code, build.EXIT_TOOLCHAIN)
 
     def test_annotation_set_is_linted(self):
         tid_row = "| NTSC-U | 4E470001 | 1 | 1 | default.xbe | TODO | TODO | TODO | - | - |\n"
