@@ -1,0 +1,420 @@
+#!/usr/bin/env python3
+"""Game-data guard (ADR 0013, closes RECOMP-10). Run through scripts/check-no-game-data.sh.
+
+Blocks anything that looks like game data, dumps, keys, recompiler output or game-derived blobs, by pattern. It never
+contains or needs a game hash. Modes:
+  (default)        files changed vs origin/main plus the index
+  --all            every tracked file
+  --dir DIR        every file under DIR (release artifacts; implies --artifacts)
+  --artifacts      allow our own NRO/NSO/ELF/PE binaries, still block game magic, names, tables, hashes
+  --files F...     explicit files
+  --self-test      run built-in tests on synthetic fixtures generated on the fly
+Archives (.zip, .tar, .tar.gz, .tgz) are scanned member by member. Exit: 0 ok, 1 blocked, 2 usage/config error.
+"""
+import fnmatch
+import hashlib
+import os
+import re
+import subprocess
+import sys
+import tarfile
+import tempfile
+import zipfile
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ALLOW_FILE = os.path.join(HERE, "no-game-data.allow")
+DENY_FILE = os.path.join(HERE, "denylist.sha256")
+
+BAD_EXT = re.compile(r"\.(iso|xiso|xbe|xbx|xpr|xmv|xwb|xsb|xip|nro|nsp|xci|nca|keys?)$", re.I)
+BAD_DIR = re.compile(r"(^|/)(disc|game|gamedata|firmware|shader-cache|shadercache|recomp-out|generated)/", re.I)
+# Files known (from public ngbrecomp layout) to be game-derived or recorded from play.
+BAD_NAME = re.compile(
+    r"(^|/)(d3d_orig[^/]*|dsound_orig[^/]*|[^/]*native_model[^/]*\.inc|d3d-seed[^/]*|[^/]*(shader|pipeline)[-_]?seed[^/]*"
+    r"|[^/]*\.seed)$", re.I)
+SRC_EXT = re.compile(r"\.(c|cc|cpp|cxx|h|hh|hpp|inc|inl|s|asm)$", re.I)
+# Lifted-code markers. Written so this file does not match its own patterns.
+MARK_ENTRY = re.compile(rb"RECOMP_ENTRY\(0x")
+MARK_LABEL = re.compile(rb"^[ \t]*loc_[0-9A-Fa-f]{8}:", re.M)
+MARK_SUB = re.compile(rb"\bsub_[0-9A-Fa-f]{8}\b")
+HEX_BYTE = re.compile(rb"0x[0-9A-Fa-f]{2}\b")
+HEX_RUN = re.compile(rb"[0-9A-Fa-f]{1024,}")
+ESC_RUN = re.compile(rb"(?:\\x[0-9A-Fa-f]{2}){512,}")
+
+MAX_BYTES = 2_000_000          # any file
+MAX_SRC_BYTES = 1_000_000      # one generated-looking source file
+MAX_BIN_BYTES = 65_536         # PE/ELF/NRO/NSO above this need an allow-list entry
+MAX_ARTIFACT_BIN = 64 * 1024 * 1024
+HEX_BYTE_LIMIT = 2048
+SUB_LIMIT = 20
+SCAN_LIMIT = 4 * 1024 * 1024
+
+
+def load_allow(path):
+    pats = []
+    if not os.path.exists(path):
+        return pats
+    for n, line in enumerate(open(path, encoding="utf-8"), 1):
+        s = line.strip()
+        if not s or s.startswith("#"):
+            continue
+        pat, sep, why = s.partition("#")
+        if not sep or not why.strip():
+            raise SystemExit("%s:%d: allow-list entry needs a '# reason' comment" % (path, n))
+        pats.append(pat.strip())
+    return pats
+
+
+def load_deny(path):
+    out = set()
+    if os.path.exists(path):
+        for line in open(path, encoding="utf-8"):
+            tok = line.split("#", 1)[0].strip().split()
+            if tok:
+                if not re.fullmatch(r"[0-9a-fA-F]{64}", tok[0]):
+                    raise SystemExit("%s: not a sha256: %r" % (path, tok[0]))
+                out.add(tok[0].lower())
+    return out
+
+
+class Cfg:
+    def __init__(self, allow, deny, artifacts):
+        self.allow, self.deny, self.artifacts = allow, deny, artifacts
+
+
+def binary_kind(f, head, size):
+    if head[:4] == b"\x7fELF":
+        return "ELF"
+    if head[:4] == b"NSO0":
+        return "NSO"
+    if head[16:20] == b"NRO0":
+        return "NRO"
+    if head[:2] == b"MZ" and size >= 0x40:
+        off = int.from_bytes(head[0x3C:0x40], "little") if len(head) >= 0x40 else 0
+        if 0 < off < size - 4:
+            f.seek(off)
+            if f.read(4) == b"PE\0\0":
+                return "PE"
+    return None
+
+
+def scan(rel, size, opener, cfg):
+    """Return a list of reasons this file is blocked (empty if fine)."""
+    why = []
+    allowed = any(fnmatch.fnmatch(rel, p) for p in cfg.allow)
+    # Rules that an allow-list entry may NOT waive: game formats, names that are game-derived, deny-listed hashes.
+    if BAD_NAME.search(rel):
+        why.append("game-derived filename")
+    with opener() as f:
+        head = f.read(8192)
+        if head[:4] == b"XBEH":
+            why.append("Xbox executable (XBE) magic")
+        if head[:4] in (b"XPR0", b"XPR1"):
+            why.append("Xbox XPR resource magic")
+        if head[:3] == b"XIP":
+            why.append("Xbox XIP resource magic")
+        if size >= 0x10000 + 20:
+            f.seek(0x10000)
+            if f.read(20) == b"MICROSOFT*XBOX*MEDIA":
+                why.append("Xbox XISO volume descriptor")
+        if size >= 0x8000 + 6:
+            f.seek(0x8000)
+            if f.read(6)[1:] == b"CD001":
+                why.append("ISO9660 volume descriptor")
+        if cfg.deny and size <= 512 * 1024 * 1024:
+            f.seek(0)
+            h = hashlib.sha256()
+            for chunk in iter(lambda: f.read(1 << 20), b""):
+                h.update(chunk)
+            if h.hexdigest() in cfg.deny:
+                why.append("sha256 on deny-list")
+        if why or allowed:
+            return why
+        kind = binary_kind(f, head, size)
+        if not cfg.artifacts:
+            if BAD_EXT.search(rel):
+                why.append("blocked extension")
+            if BAD_DIR.search(rel):
+                why.append("blocked directory")
+            if size > MAX_BYTES:
+                why.append("size %dB > %dB (binary or data?)" % (size, MAX_BYTES))
+            if kind and size > MAX_BIN_BYTES:
+                why.append("%s binary %dB > %dB" % (kind, size, MAX_BIN_BYTES))
+        else:
+            if kind and size > MAX_ARTIFACT_BIN:
+                why.append("%s binary too large" % kind)
+            if not kind and size > MAX_BYTES * 20:
+                why.append("size %dB unexpectedly large for an artifact member" % size)
+        if kind is None and b"\0" not in head:  # text
+            f.seek(0)
+            data = f.read(SCAN_LIMIT)
+            if SRC_EXT.search(rel):
+                if size > MAX_SRC_BYTES:
+                    why.append("huge source file %dB (generated code?)" % size)
+                if MARK_ENTRY.search(data) or MARK_LABEL.search(data):
+                    why.append("lifted-code marker")
+                elif len(MARK_SUB.findall(data)) > SUB_LIMIT:
+                    why.append("many sub_XXXXXXXX symbols (lifted code?)")
+            if len(HEX_BYTE.findall(data)) > HEX_BYTE_LIMIT or HEX_RUN.search(data) or ESC_RUN.search(data):
+                why.append("long hex table / embedded blob")
+    return why
+
+
+def is_archive(rel):
+    return re.search(r"\.(zip|tar|tar\.gz|tgz|tar\.xz|tar\.bz2)$", rel, re.I) is not None
+
+
+def scan_archive(rel, path, cfg):
+    bad = []
+
+    def open_zip(zf, info):
+        return lambda: zf.open(info)
+
+    try:
+        if zipfile.is_zipfile(path):
+            with zipfile.ZipFile(path) as zf:
+                for i in zf.infolist():
+                    if not i.is_dir():
+                        bad += [("%s!%s" % (rel, i.filename), w) for w in scan(i.filename, i.file_size, _seekable(zf, i), cfg)]
+        else:
+            with tarfile.open(path, "r:*") as tf:
+                for m in tf:
+                    if m.isfile():
+                        bad += [("%s!%s" % (rel, m.name), w) for w in scan(m.name, m.size, _seekable_tar(path, m.name), cfg)]
+    except (zipfile.BadZipFile, tarfile.TarError, OSError) as e:
+        bad.append((rel, "unreadable archive: %s" % e))
+    return bad
+
+
+class _Mem:
+    """Seekable wrapper: members are read in a bounded way (first MAX 4 MiB + 0x10000-region probes)."""
+
+    def __init__(self, reader, size):
+        self.reader, self.size, self.pos, self.buf = reader, size, 0, {}
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        self.reader.close()
+
+    def seek(self, p):
+        self.pos = p
+
+    def read(self, n=-1):
+        # Sequential streams: re-open is expensive; cache whole member up to 64 MiB, else only head.
+        if "all" not in self.buf:
+            self.buf["all"] = self.reader.read(min(self.size, 64 * 1024 * 1024))
+        d = self.buf["all"]
+        out = d[self.pos:] if n < 0 else d[self.pos:self.pos + n]
+        self.pos += len(out)
+        return out
+
+
+def _seekable(zf, info):
+    return lambda: _Mem(zf.open(info), info.file_size)
+
+
+def _seekable_tar(path, name):
+    def op():
+        tf = tarfile.open(path, "r:*")
+        r = tf.extractfile(name)
+        return _Mem(_Closer(r, tf), r.raw.size if hasattr(r, "raw") and hasattr(r.raw, "size") else tf.getmember(name).size)
+    return op
+
+
+class _Closer:
+    def __init__(self, r, tf):
+        self.r, self.tf = r, tf
+
+    def read(self, n=-1):
+        return self.r.read(n)
+
+    def close(self):
+        self.r.close()
+        self.tf.close()
+
+
+def run(files, cfg, root):
+    """files: list of paths relative to root. Returns number of blocked items."""
+    bad = []
+    for rel in files:
+        p = os.path.join(root, rel)
+        if os.path.islink(p) or not os.path.isfile(p):
+            continue
+        size = os.path.getsize(p)
+        bad += [(rel, w) for w in scan(rel, size, lambda p=p: open(p, "rb"), cfg)]
+        if is_archive(rel):
+            bad += scan_archive(rel, p, cfg)
+    for rel, w in bad:
+        print("BLOCKED %s: %s" % (w, rel))
+    return len(bad)
+
+
+def git(*a):
+    return subprocess.run(["git", *a], check=False, capture_output=True, text=True).stdout
+
+
+def walk(d):
+    for dp, _, fns in os.walk(d):
+        for fn in fns:
+            yield os.path.relpath(os.path.join(dp, fn), d).replace(os.sep, "/")
+
+
+def main(argv):
+    if "--self-test" in argv:
+        return self_test()
+    artifacts = "--artifacts" in argv
+    allow = load_allow(ALLOW_FILE)
+    deny = load_deny(DENY_FILE)
+    if "--dir" in argv:
+        d = argv[argv.index("--dir") + 1]
+        cfg = Cfg(allow, deny, True)
+        n = run(sorted(walk(d)), cfg, d)
+        root = d
+    else:
+        root = git("rev-parse", "--show-toplevel").strip()
+        os.chdir(root)
+        cfg = Cfg(allow, deny, artifacts)
+        if "--files" in argv:
+            files = argv[argv.index("--files") + 1:]
+        elif "--all" in argv:
+            files = git("ls-files").splitlines()
+        else:
+            files = sorted(set(git("diff", "--name-only", "--cached").splitlines()
+                               + git("diff", "--name-only", "origin/main...HEAD").splitlines()))
+        n = run(files, cfg, root)
+    if n:
+        print("Game data and anything generated from it must stay out of the repository and release artifacts.")
+        print("Allow-listing needs a reasoned entry in scripts/no-game-data.allow (never for game formats).")
+        return 1
+    print("ok: no game data, keys, recompiler output or oversized files")
+    return 0
+
+
+def self_test():
+    """Synthetic fixtures only; every byte is generated here."""
+    def put(root, rel, data=b"", at=0, size=None):
+        p = os.path.join(root, rel)
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        with open(p, "wb") as f:
+            f.seek(at)
+            f.write(data)
+            if size and size > at + len(data):
+                f.truncate(size)
+
+    fails = []
+
+    def expect(name, cond):
+        print(("pass " if cond else "FAIL ") + name)
+        if not cond:
+            fails.append(name)
+
+    with tempfile.TemporaryDirectory() as t:
+        put(t, "ok/readme.md", b"hello\n")
+        put(t, "ok/small.c", b"int main(void){return 0;}\n")
+        put(t, "bad/xbe.dat", b"XBEH" + b"\0" * 100)
+        put(t, "bad/xiso.dat", b"MICROSOFT*XBOX*MEDIA", at=0x10000)
+        put(t, "bad/iso.dat", b"\x01CD001", at=0x8000)
+        put(t, "bad/tex.dat", b"XPR0" + b"\0" * 64)
+        put(t, "bad/res.dat", b"XIP0" + b"\0" * 64)
+        put(t, "bad/d3d_orig.c", b"/* x */\n")
+        put(t, "bad/dsound_orig_x.c", b"/* x */\n")
+        put(t, "bad/a_native_model.inc", b"\n")
+        put(t, "bad/d3d-seed.bin", b"\0")
+        put(t, "bad/huge.dat", b"\0", size=MAX_BYTES + 10)
+        put(t, "bad/big.elf", b"\x7fELF" + b"\0" * (MAX_BIN_BYTES + 10))
+        put(t, "bad/lift1.c", b"void f(){\n" + b"RECOMP" + b"_ENTRY(" + b"0x1000)\n}\n")
+        put(t, "bad/lift2.c", b"f:\n" + b"loc_" + b"0012AB34:\n  ret\n")
+        put(t, "bad/hex.h", b"const unsigned char t[]={" + b"0x1f," * 2500 + b"};\n")
+        put(t, "bad/hexrun.txt", b"A" * 2000 + b"\n")
+        put(t, "bad/subs.c", b"".join(b"void sub_%08X(void);\n" % i for i in range(30)))
+        put(t, "bad/xbe.nro", b"x")
+        put(t, "ok2/okelf.elf", b"\x7fELF" + b"\0" * (MAX_BIN_BYTES + 10))
+        put(t, "ok2/dir/note.md", b"RECOMP_ENTRY(0x mentioned in docs is fine\n")
+        pe = bytearray(b"MZ" + b"\0" * 0x3E)
+        pe[0x3C:0x40] = (0x80).to_bytes(4, "little")
+        put(t, "bad/pe.exe", bytes(pe) + b"\0" * 0x40 + b"PE\0\0" + b"\0" * MAX_BIN_BYTES)
+        nro = b"\0" * 16 + b"NRO0" + b"\0" * (MAX_BIN_BYTES + 100)
+        put(t, "bad/x.bin", nro)
+        put(t, "art/ngb-diag.nro", nro)
+        put(t, "art/tool.py", b"print(1)\n")
+        put(t, "art/bundle/default.xbe.txt", b"XBEH0000")
+        # archive with a game magic member and a clean one
+        import io
+        bio = io.BytesIO()
+        with zipfile.ZipFile(bio, "w") as zf:
+            zf.writestr("inner/a.txt", b"hi")
+            zf.writestr("inner/b.dat", b"XBEH" + b"\0" * 10)
+        put(t, "bad/pack.zip", bio.getvalue())
+        bio = io.BytesIO()
+        with tarfile.open(fileobj=bio, mode="w:gz") as tf:
+            ti = tarfile.TarInfo("m/d.dat")
+            data = b"XPR0" + b"\0" * 8
+            ti.size = len(data)
+            tf.addfile(ti, io.BytesIO(data))
+        put(t, "bad/pack.tgz", bio.getvalue())
+        put(t, "art2/clean.tgz", _tgz({"ngb/tool.py": b"print(1)\n"}))
+        known = b"synthetic-denylist-content-not-game-data"
+        put(t, "bad/denied.txt", known)
+
+        def blocked(rel, **kw):
+            cfg = Cfg(kw.get("allow", []), kw.get("deny", set()), kw.get("artifacts", False))
+            return bool(run([rel], cfg, t) if False else _quiet(rel, cfg, t))
+
+        for rel in sorted(os.listdir(os.path.join(t, "bad"))):
+            if rel in ("denied.txt", "x.bin"):
+                continue
+            expect("blocks " + rel, blocked("bad/" + rel))
+        expect("blocks NRO-by-magic as binary", blocked("bad/x.bin"))
+        expect("passes clean readme", not blocked("ok/readme.md"))
+        expect("passes small source", not blocked("ok/small.c"))
+        expect("passes docs mentioning markers", not blocked("ok2/dir/note.md"))
+        expect("big elf blocked w/o allow", blocked("ok2/okelf.elf"))
+        expect("big elf ok with allow", not blocked("ok2/okelf.elf", allow=["ok2/*.elf"]))
+        expect("allow cannot waive XBE", blocked("bad/xbe.dat", allow=["bad/*"]))
+        expect("allow cannot waive game filename", blocked("bad/d3d_orig.c", allow=["bad/*"]))
+        expect("allow waives hex table", not blocked("bad/hex.h", allow=["bad/hex.h"]))
+        expect("artifacts mode allows NRO", not blocked("art/ngb-diag.nro", artifacts=True))
+        expect("repo mode blocks NRO", blocked("art/ngb-diag.nro"))
+        expect("artifacts mode still blocks XBE magic", blocked("art/bundle/default.xbe.txt", artifacts=True))
+        expect("artifacts mode blocks zip member", blocked("bad/pack.zip", artifacts=True))
+        expect("artifacts mode blocks tgz member", blocked("bad/pack.tgz", artifacts=True))
+        expect("clean tgz passes", not blocked("art2/clean.tgz", artifacts=True))
+        digest = hashlib.sha256(known).hexdigest()
+        expect("passes without deny entry", not blocked("bad/denied.txt"))
+        expect("deny-list hash blocks", blocked("bad/denied.txt", deny={digest}))
+        expect("allow cannot waive deny-list", blocked("bad/denied.txt", deny={digest}, allow=["bad/*"]))
+        al = os.path.join(t, "a1")
+        open(al, "w").write("path/x  # because reasons\n")
+        expect("allow-file with reason loads", load_allow(al) == ["path/x"])
+        open(al, "w").write("path/x\n")
+        try:
+            load_allow(al)
+            expect("allow-file without reason rejected", False)
+        except SystemExit:
+            expect("allow-file without reason rejected", True)
+        open(al, "w").write("# only a comment\n\n")
+        expect("denylist file comments ok", load_deny(al) == set())
+    print("self-test: %s" % ("FAILED %d" % len(fails) if fails else "ok"))
+    return 1 if fails else 0
+
+
+def _tgz(members):
+    import io
+    bio = io.BytesIO()
+    with tarfile.open(fileobj=bio, mode="w:gz") as tf:
+        for n, d in members.items():
+            ti = tarfile.TarInfo(n)
+            ti.size = len(d)
+            tf.addfile(ti, io.BytesIO(d))
+    return bio.getvalue()
+
+
+def _quiet(rel, cfg, root):
+    import contextlib
+    with contextlib.redirect_stdout(open(os.devnull, "w")):
+        return run([rel], cfg, root)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
