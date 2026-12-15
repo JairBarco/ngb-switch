@@ -149,11 +149,19 @@ def make_args(gen: str, toolkit: str, jobs: int) -> List[str]:
     return ["make", "APP=%s" % APP, "NGB_GEN_DIR=%s" % gen, "NGB_TOOLKIT_DIR=%s" % toolkit, "-j%d" % max(1, jobs)]
 
 
+def bind_mount(src: str, dst: str, readonly: bool = False) -> List[str]:
+    """`--mount type=bind,...` for docker run. Its value is comma-separated, so a comma in the path is refused."""
+    if "," in src or "\n" in src:
+        raise BuildFailed("the Docker toolchain cannot mount %r: the path contains a comma or newline; use an --out "
+                          "and cache path without one" % src)
+    return ["--mount", "type=bind,src=%s,dst=%s%s" % (src, dst, ",readonly" if readonly else "")]
+
+
 def command(tc: Toolchain, tree: str, gen: str, toolkit: str, jobs: int, env: Dict[str, str]) -> List[str]:
     if tc.kind == "docker":
         image = env.get("NGB_DEVKIT_DOCKER_IMAGE") or env.get("NGB_DEVKITA64_IMAGE") or DOCKER_IMAGE
-        return tc.argv_prefix + ["-v", "%s:/work" % tree, "-v", "%s:/gen:ro" % gen, "-v", "%s:/toolkit:ro" % toolkit,
-                                 "-w", "/work", "-e", "DEVKITPRO=/opt/devkitpro", image] + \
+        return tc.argv_prefix + bind_mount(tree, "/work") + bind_mount(gen, "/gen", True) + \
+            bind_mount(toolkit, "/toolkit", True) + ["-w", "/work", "-e", "DEVKITPRO=/opt/devkitpro", image] + \
             make_args("/gen", "/toolkit", jobs)
     return tc.argv_prefix + make_args(gen, toolkit, jobs)
 
