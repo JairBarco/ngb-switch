@@ -13,7 +13,23 @@ namespace {
 constexpr uint64_t kMaxWordsPerRun = 1u << 22;
 inline uint32_t ld32(const uint8_t* p) { uint32_t v; std::memcpy(&v, p, 4); return v; }  // little-endian hosts
 inline void st32(uint8_t* p, uint32_t v) { std::memcpy(p, &v, 4); }
+std::atomic<MethodTap*> g_tap{nullptr};
 }  // namespace
+
+void set_method_tap(MethodTap* t) { g_tap.store(t, std::memory_order_release); }
+MethodTap* method_tap() { return g_tap.load(std::memory_order_acquire); }
+
+void Nv2a::set_ram(RamView r, uint32_t ram_size) {
+    ram_ = r;
+    ram_size_ = ram_size;
+    if (MethodTap* t = method_tap()) t->attach(*this);
+}
+
+uint8_t* Nv2a::dma_map(uint32_t inst, uint32_t offset, uint32_t len) const {
+    const Dma d = dma_object(inst);
+    if (!d.ok || !ram_ || len == 0 || offset > d.limit || len - 1 > d.limit - offset) return nullptr;
+    return ram_.map(ram_.user, d.base + offset, len);
+}
 
 Nv2a::Nv2a() : ramin_(new uint8_t[kRaminSize]) { reset(); }
 
@@ -326,6 +342,7 @@ bool Nv2a::pull(uint32_t subch, uint32_t method, uint32_t param, bool non_inc) {
     m.grclass = gr(PGRAPH_CTX_CACHE1 + 4 * subch) & 0xFF;
     methods_.fetch_add(1, std::memory_order_relaxed);
     if (ms_) ms_->method(m);
+    if (MethodTap* t = method_tap()) t->method(m);
     fifo(PFIFO_CACHE1_STATUS) |= CACHE1_STATUS_LOW_MARK;
     return true;
 }

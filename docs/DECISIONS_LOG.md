@@ -111,5 +111,6 @@ Milestone M0 (Scaffold) closed by the founder, 2026-12-15 (relayed in chat).
 | DEV-4 | NV2A RAMIN as device storage and a synchronous PFIFO pusher/puller in the MMIO write (standing policy) [A] | [RENDERER.md §18.3](architecture/RENDERER.md) | 2026-12-15 |
 | PRES-1 | Presenter backend seam with the libnx framebuffer backend first; Vulkan on NXVK when the toolchain has it (standing policy) [A] | [ADR 0024](adr/0024-switch-presenter-backend.md) | 2026-12-15 |
 | PRES-2 | `VkBackend` behind `NGB_VULKAN=1` with framebuffer fallback; FIFO, RGBA8 UNORM, GPU first clear then staged upload of the composed frame (standing policy) [A] | [ADR 0024 follow-up](adr/0024-switch-presenter-backend.md) | 2026-12-15 |
+| GFX-7 | First renderer slice decodes PGRAPH (Kelvin) methods; the MMIO handler only records into a preallocated lock-free ring, decoding and Vulkan run on a render thread; flips wait (bounded) for the render thread (standing policy) [A] | [ADR 0025](adr/0025-pgraph-method-renderer.md) | 2026-12-15 |
 
 2026-12-15: the founder asked to start the ISO usage pass and the port work; both were delegated to subagents (standing policy, AGENTS.md).

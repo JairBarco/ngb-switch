@@ -207,6 +207,19 @@ private:
     unsigned distinct_ = 0;
 };
 
+class Nv2a;
+
+// Process-wide observer (host harness only, tools/host-boot --frames): every Nv2a with guest RAM attached also hands
+// each executed method to the tap, after its own sink. attach() runs inside set_ram(), so the tap can read guest
+// memory through the model's DMA objects (Nv2a::dma_map). Set before the model is used; null removes it. Same
+// thread and allocation rules as MethodSink.
+class MethodTap : public MethodSink {
+public:
+    virtual void attach(Nv2a& n) { (void)n; }
+};
+void set_method_tap(MethodTap* t);
+MethodTap* method_tap();
+
 struct Nv2aStats {
     uint64_t kicks = 0;          // put writes
     uint64_t bytes_drained = 0;  // legacy path: bytes skipped because neither RAM nor sink is attached
@@ -235,7 +248,7 @@ public:
     void set_irq_sink(IrqSink* s);
     void set_pushbuffer_sink(PushbufferSink* s) { pb_ = s; }
     // Attaching guest RAM switches the pushbuffer path from drain/sink to the DMA pusher.
-    void set_ram(RamView r, uint32_t ram_size = 64u << 20) { ram_ = r; ram_size_ = ram_size; }
+    void set_ram(RamView r, uint32_t ram_size = 64u << 20);
     void set_method_sink(MethodSink* s) { ms_ = s; }
 
     mem::MmioOps ops() { return mem::MmioOps{this, &Nv2a::mmio_read, &Nv2a::mmio_write}; }
@@ -256,6 +269,9 @@ public:
     uint32_t dma_put() const { return fifo(nv2a::PFIFO_CACHE1_DMA_PUT); }
     uint32_t dma_get() const { return fifo(nv2a::PFIFO_CACHE1_DMA_GET); }
     uint32_t reg(uint32_t off) const;  // raw PFIFO/PGRAPH register file or RAMIN word
+    // Guest RAM behind the DMA object at RAMIN offset `inst`: host pointer to [offset, offset + len) or nullptr when
+    // the object, the range (past its limit) or the RAM view is missing. For engine consumers (PGRAPH sinks).
+    uint8_t* dma_map(uint32_t inst, uint32_t offset, uint32_t len) const;
     Nv2aStats stats() const;
     const AccessLog& unmodelled_log() const { return unknown_; }
 

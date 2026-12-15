@@ -153,3 +153,9 @@ Consolidated 2026-12-15 from the source docs, which keep their own tables as the
 |---|---|---|---|---|
 | PRES-1 | NXVK is not in the pinned devkitA64 image. Which presenter backend first? | libnx framebuffer on the default `NWindow` behind a `Backend` interface; Vulkan on NXVK replaces it once a `docker/` image builds NXVK from source (ADR3-R2); deko3d stays a spike (ADR 0003) | | [ADR 0024](adr/0024-switch-presenter-backend.md) |
 | PRES-2 | How does the first `VkBackend` present, and when is it used? | Build flag `NGB_VULKAN=1` (NXVK image only; the plain build stays the default until the NXVK image is the CI default), framebuffer as runtime fallback; FIFO, R8G8B8A8_UNORM, 3 images; GPU clear for the first frame, then the software-composed frame uploaded through a staging buffer until the overlay draws on the GPU; no forced `__nx_applet_type` (in applet mode the device may not open and the fallback takes over) | | [ADR 0024 follow-up](adr/0024-switch-presenter-backend.md) |
+
+## First renderer slice (ADR 0025)
+
+| ID | Question | Default | Founder decision | Source |
+|---|---|---|---|---|
+| GFX-7 | How does the first renderer slice get draws while the D3D hooks do not exist, and where does the work run? | Decode Kelvin methods from the NV2A puller; the MMIO handler only records into a preallocated lock-free ring; decoding, CPU vertex programs and Vulkan run on a render thread; flips wait up to 50 ms for the render thread | Default accepted (standing policy, 2026-12-15) | [ADR 0025](adr/0025-pgraph-method-renderer.md) |
