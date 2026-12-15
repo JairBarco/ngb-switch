@@ -2,7 +2,8 @@
  * sdmc:/switch/ngb-bench/. It never changes clocks: it only reads them back, and the CSV marks
  * any non-stock run (clock_ok = 0), which the analysis rejects.
  * Optional config file sdmc:/switch/ngb-bench/config.txt, one "key=value" per line:
- *   reps=20  warmup=3  scale=0.5  seed=1  kernel=K1
+ *   reps=20  warmup=3  scale=0.5  seed=1  kernel=K1  autostart=1
+ * autostart=1 starts without waiting for A and exits when done (unattended runs, e.g. scripts/emu-run.sh).
  * SPDX-License-Identifier: GPL-3.0-or-later */
 #include <stdio.h>
 #include <stdlib.h>
@@ -24,6 +25,7 @@
 void plat_shutdown(void);
 
 static char g_kernel[16];
+static int g_autostart;
 
 static void read_config(BenchOpts *o) {
   FILE *f = fopen(OUT_DIR "/config.txt", "r");
@@ -37,6 +39,7 @@ static void read_config(BenchOpts *o) {
     if (!strcmp(k, "reps")) o->reps = atoi(v);
     else if (!strcmp(k, "warmup")) o->warmup = atoi(v);
     else if (!strcmp(k, "scale")) o->scale = atof(v);
+    else if (!strcmp(k, "autostart")) g_autostart = atoi(v);
     else if (!strcmp(k, "seed")) o->seed = (uint32_t)strtoul(v, NULL, 0);
     else if (!strcmp(k, "kernel")) {
       snprintf(g_kernel, sizeof g_kernel, "%s", v);
@@ -82,7 +85,7 @@ int main(int argc, char **argv) {
          o.only_kernel ? o.only_kernel : "all");
   printf("Press A to start (takes a few minutes), + to exit.\n");
   consoleUpdate(NULL);
-  if (wait_buttons(&pad, HidNpadButton_A | HidNpadButton_Plus) != HidNpadButton_A) {
+  if (!g_autostart && wait_buttons(&pad, HidNpadButton_A | HidNpadButton_Plus) != HidNpadButton_A) {
     consoleExit(NULL);
     return 0;
   }
@@ -97,7 +100,7 @@ int main(int argc, char **argv) {
   printf(rc == 0 ? "\nWrote %s\n" : "\nFailed (%s)\n", path);
   printf("Press + to exit.\n");
   consoleUpdate(NULL);
-  wait_buttons(&pad, HidNpadButton_Plus);
+  if (!g_autostart) wait_buttons(&pad, HidNpadButton_Plus);
   consoleExit(NULL);
   return rc;
 }
