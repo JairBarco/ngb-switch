@@ -1,6 +1,6 @@
 # ADR 0007: Settings architecture
 
-Status: Proposed (founder decides). Owner: settings-ux-engineer / switch-platform-engineer.
+Status: **Accepted** 2026-12-15 (founder, chat). Owner: settings-ux-engineer / switch-platform-engineer.
 
 ## Context
 The port must let users change resolution, graphics and frame rate, with different values docked and handheld. Reference

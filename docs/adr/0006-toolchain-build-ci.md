@@ -1,6 +1,6 @@
 # ADR 0006: Switch toolchain, build system and CI
 
-Status: proposed. Date: 2026-12-15. Owner: build-ci-engineer.
+Status: **Accepted** 2026-12-15 (founder, chat). Date: 2026-12-15. Owner: build-ci-engineer.
 
 ## Context
 The port needs a reproducible way to build a Switch homebrew `.nro` for any contributor and in CI, and a way to test
