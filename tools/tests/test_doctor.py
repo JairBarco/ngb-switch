@@ -16,7 +16,8 @@ DKP_FILES = {
 }
 
 
-def machine(tools=(), env=None, files=(), py=(3, 12), modules=(), free=100.0, mem=(16.0, 10.0)):
+def machine(tools=(), env=None, files=(), py=(3, 12), modules=(), free=100.0, mem=(16.0, 10.0), toolkit_py=None,
+            docker="ok"):
     return doctor.Probe(
         which=lambda n: "/usr/bin/" + n if n in tools else None,
         env=dict(env or {}),
@@ -25,6 +26,8 @@ def machine(tools=(), env=None, files=(), py=(3, 12), modules=(), free=100.0, me
         has_module=lambda m: m in modules,
         free_gb=lambda p: free,
         memory_gb=lambda: mem,
+        toolkit_python=lambda: toolkit_py,
+        docker_state=lambda path, image: docker,
     )
 
 
@@ -33,6 +36,28 @@ def by_name(checks):
 
 
 class Doctor(unittest.TestCase):
+    def test_discover_provisions_python_and_capstone(self):
+        # doctor runs under Python 3.9 without capstone, but discover can build its virtualenv from a 3.12.
+        c = by_name(doctor.run_checks(machine(py=(3, 9), toolkit_py="/x/python3.12"), stages=["recomp"]))
+        self.assertEqual(c[("recomp", "python>=3.10")].status, doctor.OK)
+        self.assertIn("/x/python3.12", c[("recomp", "python>=3.10")].detail)
+        self.assertEqual(c[("recomp", "capstone")].status, doctor.OK)
+        self.assertIn("hash-locked", c[("recomp", "capstone")].detail)
+        c = by_name(doctor.run_checks(machine(py=(3, 12)), stages=["recomp"]))
+        self.assertEqual(c[("recomp", "capstone")].status, doctor.OK)
+        c = by_name(doctor.run_checks(machine(py=(3, 9), env={"NGB_TOOLKIT_PYTHON": "/p"}), stages=["recomp"]))
+        self.assertEqual(c[("recomp", "python>=3.10")].status, doctor.OK)
+        self.assertEqual(c[("recomp", "capstone")].status, doctor.WARN)
+
+    def test_docker_states_are_told_apart(self):
+        for state, status, word in (("ok", doctor.OK, "present"), ("down", doctor.WARN, "not running"),
+                                    ("no-image", doctor.WARN, "not pulled")):
+            c = by_name(doctor.run_checks(machine(tools=("docker",), docker=state), stages=["switch"]))
+            self.assertEqual(c[("switch", "docker")].status, status, state)
+            self.assertIn(word, c[("switch", "docker")].detail)
+        c = by_name(doctor.run_checks(machine(), stages=["switch"]))
+        self.assertIn("not found", c[("switch", "docker")].detail)
+
     def test_complete_machine_passes(self):
         p = machine(tools=("git", "cmake", "ninja", "clang", "docker"), env={"DEVKITPRO": DKP},
                     files=DKP_FILES, modules=("capstone",))
@@ -45,7 +70,7 @@ class Doctor(unittest.TestCase):
         c = by_name(checks)
         self.assertEqual(c[("verify", "python")].status, doctor.OK)
         self.assertEqual(c[("recomp", "python>=3.10")].status, doctor.FAIL)
-        self.assertEqual(c[("recomp", "capstone")].status, doctor.FAIL)
+        self.assertEqual(c[("recomp", "capstone")].status, doctor.WARN)   # discover installs it
         self.assertEqual(c[("recomp", "ninja")].status, doctor.WARN)  # optional
         self.assertEqual(c[("recomp", "disk")].status, doctor.WARN)
         self.assertEqual(c[("switch", "DEVKITPRO")].status, doctor.FAIL)
