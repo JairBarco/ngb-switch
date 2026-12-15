@@ -238,6 +238,9 @@ public:
     uint64_t KeQueryInterruptTime();
     uint64_t KeQueryPerformanceCounter();
     uint64_t KeQueryPerformanceFrequency();
+    // Guest timeout/due time -> sched_iface time: negative (relative) unchanged, positive absolute system time ->
+    // absolute interrupt time (0 when already past).
+    int64_t to_interrupt_time(int64_t t) const;
     NTSTATUS NtSetSystemTime(uint32_t new_va, uint32_t prev_va);
     uint8_t KeGetCurrentIrql() const { return irql_; }
     uint8_t KfRaiseIrql(uint8_t irql);

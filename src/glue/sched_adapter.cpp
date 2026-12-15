@@ -1,0 +1,570 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// kshim ISched on the real scheduler. See sched_adapter.hpp and docs/architecture/KSHIM_SCHED_GLUE.md.
+#include "sched_adapter.hpp"
+
+#include <algorithm>
+#include <cstdio>
+
+extern "C" {
+ngb_guest_ctx* ngb_guest_cur = nullptr;
+}
+
+namespace ngb::glue {
+
+namespace st = kshim::st;
+using sched::Scheduler;
+
+namespace {
+constexpr uint32_t kPage = 0x1000;
+constexpr uint32_t kTibSize = 0x40;                // TIB/KPCR-like block at the very top of each guest stack
+constexpr NTSTATUS_ kInvalidDeviceState = 0xC0000184;  // a blocking wait with no guest thread (DPC context, set-up)
+constexpr uint32_t kMaxWait = 64;
+
+uint32_t round_page(uint32_t v) { return (v + kPage - 1) & ~(kPage - 1); }
+
+void switch_hook(void* user) { ngb_guest_cur = static_cast<ngb_guest_ctx*>(user); }
+
+// Sets ngb_guest_cur for a scope and restores the previous value (DPC and timer callbacks).
+struct CtxScope {
+    ngb_guest_ctx* prev;
+    explicit CtxScope(ngb_guest_ctx* c) : prev(ngb_guest_cur) { ngb_guest_cur = c; }
+    ~CtxScope() { ngb_guest_cur = prev; }
+};
+}  // namespace
+
+struct SchedAdapter::ThreadRec {
+    ngb_guest_ctx ctx{};             // first member: the scheduler's thread_user points here
+    uint32_t tid = 0;                // scheduler handle
+    uint32_t wake = 0;               // scheduler synchronization event the thread blocks on
+    kshim::ThreadStart start;
+    uint32_t stack_top = 0, stack_limit = 0;  // 0 once released
+    int32_t base_increment = 0;
+    bool exited = false;
+    Waiter* waiting = nullptr;
+};
+
+struct SchedAdapter::Waiter {
+    Waiter(ThreadRec* r, kshim::IWaitTarget* t, const uint32_t* k, uint32_t n, bool all, uint64_t s)
+        : rec(r), target(t), keys(k), count(n), wait_all(all), serial(s) {}
+    ThreadRec* rec;
+    kshim::IWaitTarget* target;
+    const uint32_t* keys;
+    uint32_t count;
+    bool wait_all;
+    uint64_t serial;
+    bool satisfied = false;
+    NTSTATUS_ status = st::TIMEOUT;
+};
+
+struct SchedAdapter::TimerRec {
+    SchedAdapter* self;
+    uint32_t va;       // KTIMER
+    uint32_t handle;   // scheduler timer
+    uint32_t dpc;      // KDPC to queue on expiry (0 = none)
+    bool periodic;
+    bool dead = false; // retired: a pending callback must do nothing
+};
+
+SchedAdapter::SchedAdapter(Scheduler& s, IGuestCalls& calls, const GlueConfig& cfg) : s_(s), calls_(calls), cfg_(cfg) {}
+
+SchedAdapter::~SchedAdapter() { detach(); }
+
+sched::Config SchedAdapter::configure(sched::Config c) {
+    c.on_switch_in = &switch_hook;
+    return c;
+}
+
+void SchedAdapter::error(const std::string& m) const {
+    if (k_) k_->diag.error("glue: " + m);
+}
+
+bool SchedAdapter::attach(kshim::Kernel& k) {
+    k_ = &k;
+    if (s_.config().on_switch_in != &switch_hook)
+        error("scheduler was not configured with SchedAdapter::configure(): ngb_guest_cur will not follow switches");
+    const uint32_t size = round_page(cfg_.dpc_stack);
+    dpc_stack_top_ = k.mm.create_stack(size);
+    if (!dpc_stack_top_) {
+        error("no guest memory for the DPC stack");
+        return false;
+    }
+    dpc_stack_limit_ = dpc_stack_top_ - size;
+    dpc_ctx_.reset(new ngb_guest_ctx());
+    dpc_ctx_->kind = 1;
+    dpc_ctx_->stack_base = dpc_stack_top_;
+    dpc_ctx_->stack_limit = dpc_stack_limit_;
+    dpc_ctx_->esp = dpc_stack_top_;
+    return true;
+}
+
+void SchedAdapter::detach() {
+    if (!k_) return;
+    // Unwind threads still alive first (host builds run their destructors, which unregister their waits).
+    s_.shutdown();
+    // Threads that never exited (run stopped early, deadlock): give their guest memory back. Their thread objects
+    // keep our reference; the Kernel reports them as leaks, which is the honest answer.
+    for (auto& kv : threads_) release_thread_memory(kv.second.get());
+    for (auto& kv : timers_) s_.close(kv.second->handle);
+    timers_.clear();
+    retired_.clear();
+    dpcs_.clear();
+    if (dpc_stack_top_) k_->mm.delete_stack(dpc_stack_top_, dpc_stack_limit_);
+    dpc_stack_top_ = dpc_stack_limit_ = 0;
+    dpc_ctx_.reset();
+    for (auto& kv : threads_) {
+        if (kv.second->wake) s_.close(kv.second->wake);
+        s_.close(kv.first);
+        if (kshim::Object* o = k_->ob.get(kv.second->start.thread_object)) o->on_delete = nullptr;
+    }
+    threads_.clear();
+    if (ngb_guest_cur) ngb_guest_cur = nullptr;
+    k_ = nullptr;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Threads
+// ---------------------------------------------------------------------------------------------------------------------
+SchedAdapter::ThreadRec* SchedAdapter::rec_of(uint32_t tid) const {
+    auto it = threads_.find(tid);
+    return it == threads_.end() ? nullptr : it->second.get();
+}
+
+SchedAdapter::ThreadRec* SchedAdapter::current_rec() const { return rec_of(s_.current_thread()); }
+
+const ngb_guest_ctx* SchedAdapter::context_of(uint32_t tid) const {
+    const ThreadRec* r = rec_of(tid);
+    return r ? &r->ctx : nullptr;
+}
+
+int SchedAdapter::level_for_increment(int32_t inc) const {
+    // NT: base = process base + increment; |increment| == 16 saturates; non-real-time threads stay in 1..15.
+    const int64_t v = int64_t(cfg_.process_base) + inc;
+    return static_cast<int>(std::min<int64_t>(15, std::max<int64_t>(1, v)));
+}
+
+uint64_t SchedAdapter::interrupt_time() const {
+    const int64_t ns = s_.now_ns();
+    return ns > 0 ? static_cast<uint64_t>(ns / 100) : 0;
+}
+
+uint32_t SchedAdapter::current_thread() const { return s_.current_thread(); }
+
+uint32_t SchedAdapter::current_thread_object() const {
+    if (acting_for_) return acting_for_->ctx.thread_object;
+    const ThreadRec* r = current_rec();
+    return r ? r->ctx.thread_object : 0;
+}
+
+NTSTATUS_ SchedAdapter::create_thread(const kshim::ThreadStart& start, uint32_t& thread_id) {
+    thread_id = 0;
+    if (!k_) return st::INTERNAL_ERROR;
+    if (!start.start_routine && !start.context1) return st::INVALID_PARAMETER;
+    const uint32_t tls = (start.tls_size + 15) & ~15u;
+    const uint32_t size = round_page((start.stack_size ? start.stack_size : cfg_.default_stack) + tls + kTibSize);
+    const uint32_t top = k_->mm.create_stack(size);
+    if (!top) return st::NO_MEMORY;
+
+    std::unique_ptr<ThreadRec> r(new ThreadRec());
+    r->start = start;
+    r->stack_top = top;
+    r->stack_limit = top - size;
+    r->base_increment = start.priority;
+    ngb_guest_ctx& c = r->ctx;
+    c.kind = 0;
+    c.thread_object = start.thread_object;
+    c.stack_base = top;
+    c.stack_limit = r->stack_limit;
+    c.fs_base = top - kTibSize;
+    c.tls_base = c.fs_base - tls;
+    c.esp = c.tls_base;  // 16-byte aligned: top, kTibSize and tls are
+    k_->mem.fill(c.tls_base, 0, tls + kTibSize);
+    k_->mem.wr32(c.fs_base + 0x00, 0xFFFFFFFFu);  // NT_TIB.ExceptionList: end of the SEH chain
+    k_->mem.wr32(c.fs_base + 0x04, c.tls_base);   // StackBase (below the TLS block)
+    k_->mem.wr32(c.fs_base + 0x08, c.stack_limit);
+    k_->mem.wr32(c.fs_base + 0x18, c.fs_base);    // Self
+    k_->mem.wr32(c.fs_base + 0x28, start.thread_object);  // KPCR.PrcbData.CurrentThread (unverified offset)
+
+    ThreadRec* rp = r.get();
+    char name[32];
+    std::snprintf(name, sizeof name, "guest@%08x", start.start_routine ? start.start_routine : start.context1);
+    uint32_t h = 0;
+    // Always created suspended, so the record is complete before the thread can run; resumed below unless the
+    // caller asked for a suspended thread (the shim itself creates suspended and resumes once its handle exists).
+    ngb_status s = s_.create_thread([this, rp] { thread_body(rp); }, level_for_increment(start.priority), &h, name,
+                                    NGB_THREAD_CREATE_SUSPENDED);
+    if (s != NGB_STATUS_SUCCESS) {
+        k_->mm.delete_stack(top, r->stack_limit);
+        return static_cast<NTSTATUS_>(s);
+    }
+    r->tid = h;
+    c.thread_id = h;
+    s_.set_thread_user(h, &r->ctx);
+    if (s_.create_event(false, false, &r->wake) != NGB_STATUS_SUCCESS) error("no scheduler event for a thread");
+    // NT keeps a reference on the thread object while the thread lives; dropped at exit. When the object goes away
+    // (thread exited and every handle closed) the record and the scheduler handles go too.
+    if (kshim::Object* o = k_->ob.get(start.thread_object)) {
+        k_->ob.reference(start.thread_object);
+        o->on_delete = [this, h](kshim::Object&) { on_thread_object_deleted(h); };
+    }
+    threads_[h] = std::move(r);
+    ++stats_.threads_created;
+    thread_id = h;
+    if (!start.suspended) s_.resume_thread(h, nullptr);  // may switch to it at once (higher priority)
+    return st::SUCCESS;
+}
+
+void SchedAdapter::thread_body(ThreadRec* r) {
+    ngb_guest_cur = &r->ctx;
+    // Start convention (nxdk xboxkrnl.h, CC0, layouts/prototypes only): PsCreateSystemThreadEx passes
+    // SystemRoutine(StartRoutine, StartContext) when a system routine is given, else StartRoutine(StartContext).
+    // ThreadStart: start_routine = SystemRoutine or 0, context1 = StartRoutine, context2 = StartContext; the shim's
+    // PsCreateSystemThread passes start_routine = StartRoutine, context1 = StartContext.
+    const kshim::ThreadStart& st0 = r->start;
+    if (st0.start_routine) {
+        const uint32_t a[2] = {st0.context1, st0.context2};
+        call_guest(r->ctx, st0.start_routine, a, 2);
+    } else {
+        const uint32_t a[1] = {st0.context2};
+        call_guest(r->ctx, st0.context1, a, 1);
+    }
+    // Returning from the start routine is PsTerminateSystemThread(STATUS_SUCCESS) (signals the thread object).
+    k_->PsTerminateSystemThread(st::SUCCESS);
+}
+
+void SchedAdapter::release_thread_memory(ThreadRec* r) {
+    if (r->stack_top && k_) k_->mm.delete_stack(r->stack_top, r->stack_limit);
+    r->stack_top = r->stack_limit = 0;
+}
+
+void SchedAdapter::exit_thread(NTSTATUS_ status) {
+    ThreadRec* r = current_rec();
+    if (!r || s_.in_dispatch_context()) {
+        error("PsTerminateSystemThread outside a guest thread");
+        return;
+    }
+    r->exited = true;
+    ++stats_.threads_exited;
+    release_thread_memory(r);
+    const uint32_t obj = r->start.thread_object;
+    ngb_guest_cur = nullptr;
+    // May delete the thread object (no handle left) and with it this record (on_thread_object_deleted).
+    if (k_->ob.get(obj)) k_->ob.dereference(obj);
+    s_.exit_thread(static_cast<int32_t>(status));
+}
+
+void SchedAdapter::on_thread_object_deleted(uint32_t tid) {
+    auto it = threads_.find(tid);
+    if (it == threads_.end()) return;
+    ThreadRec* r = it->second.get();
+    if (!r->exited) error("thread object deleted while its thread still runs");  // cannot happen: we hold a reference
+    if (r->wake) s_.close(r->wake);
+    s_.set_thread_user(tid, nullptr);
+    s_.close(tid);
+    threads_.erase(it);
+}
+
+NTSTATUS_ SchedAdapter::start_thread(uint32_t routine, uint32_t context, uint32_t& handle, bool suspended) {
+    handle = 0;
+    if (!k_) return st::INTERNAL_ERROR;
+    const uint32_t buf = k_->pool.alloc(8, 0x65756C47 /* 'Glue' */);
+    if (!buf) return st::NO_MEMORY;
+    const NTSTATUS_ s = k_->PsCreateSystemThreadEx(buf, 0, 0, 0, buf + 4, routine, context, suspended ? 1 : 0, 0, 0);
+    if (kshim::nt_success(s)) handle = k_->mem.rd32(buf);
+    k_->pool.free(buf);
+    return s;
+}
+
+NTSTATUS_ SchedAdapter::suspend_thread(uint32_t tid, uint32_t& previous_count) {
+    uint32_t prev = 0;
+    const ngb_status s = s_.suspend_thread(tid, &prev);
+    previous_count = prev;
+    return static_cast<NTSTATUS_>(s);
+}
+
+NTSTATUS_ SchedAdapter::resume_thread(uint32_t tid, uint32_t& previous_count) {
+    uint32_t prev = 0;
+    const ngb_status s = s_.resume_thread(tid, &prev);
+    previous_count = prev;
+    return static_cast<NTSTATUS_>(s);
+}
+
+int32_t SchedAdapter::set_priority(uint32_t tid, int32_t priority) {
+    int old = 0;
+    const ngb_status s = s_.set_priority(tid, priority, &old);
+    if (s != NGB_STATUS_SUCCESS) {
+        error("KeSetPriorityThread: priority " + std::to_string(priority) + " for thread " + std::to_string(tid) +
+              " rejected (status " + kshim::hex32(static_cast<uint32_t>(s)) + ")");
+        return 0;
+    }
+    return old;
+}
+
+int32_t SchedAdapter::priority(uint32_t tid) const {
+    const int p = s_.get_priority(tid);
+    return p < 0 ? 0 : p;
+}
+
+int32_t SchedAdapter::set_base_priority(uint32_t tid, int32_t increment) {
+    ThreadRec* r = rec_of(tid);
+    if (!r) {
+        error("KeSetBasePriorityThread: unknown thread " + std::to_string(tid));
+        return 0;
+    }
+    const int32_t old = r->base_increment;
+    if (s_.set_base_priority(tid, level_for_increment(increment), nullptr) != NGB_STATUS_SUCCESS) return old;
+    r->base_increment = increment;
+    return old;
+}
+
+int32_t SchedAdapter::base_priority(uint32_t tid) const {
+    const ThreadRec* r = rec_of(tid);
+    return r ? r->base_increment : 0;
+}
+
+NTSTATUS_ SchedAdapter::yield_execution() {
+    return static_cast<NTSTATUS_>(s_.yield());  // STATUS_SUCCESS or STATUS_NO_YIELD_PERFORMED (0x40000024)
+}
+
+NTSTATUS_ SchedAdapter::delay(int64_t interval, bool alertable) {
+    return static_cast<NTSTATUS_>(s_.delay(alertable, interval));
+}
+
+void SchedAdapter::stall_us(uint32_t us) { s_.consume(static_cast<int64_t>(us) * 1000); }
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Waits on guest dispatcher objects
+// ---------------------------------------------------------------------------------------------------------------------
+bool SchedAdapter::satisfy(Waiter& w, uint32_t key) {
+    acting_for_ = w.rec;
+    const uint32_t tid = w.rec->tid;
+    bool ok = false;
+    if (!w.wait_all) {
+        uint32_t idx = 0;
+        while (idx < w.count && w.keys[idx] != key) ++idx;
+        if (idx < w.count && w.target->try_satisfy(key, tid)) {
+            w.status = st::WAIT_0 + idx;
+            ok = true;
+        }
+    } else {
+        ok = true;
+        for (uint32_t i = 0; i < w.count && ok; ++i) ok = w.target->is_signalled(w.keys[i], tid);
+        if (ok) {
+            for (uint32_t i = 0; i < w.count; ++i) w.target->try_satisfy(w.keys[i], tid);
+            w.status = st::WAIT_0;
+        }
+    }
+    acting_for_ = nullptr;
+    if (ok) w.satisfied = true;
+    return ok;
+}
+
+void SchedAdapter::unregister(Waiter& w) {
+    for (uint32_t i = 0; i < w.count; ++i) {
+        auto it = lists_.find(w.keys[i]);
+        if (it == lists_.end()) continue;
+        auto& v = it->second;
+        v.erase(std::remove(v.begin(), v.end(), &w), v.end());
+        if (v.empty()) lists_.erase(it);
+    }
+    if (w.rec->waiting == &w) w.rec->waiting = nullptr;
+}
+
+NTSTATUS_ SchedAdapter::wait(kshim::IWaitTarget& target, const uint32_t* keys, uint32_t count, bool wait_all,
+                             bool alertable, const int64_t* timeout) {
+    ++stats_.waits;
+    purge_timers();
+    if (count == 0 || count > kMaxWait || !keys) return st::INVALID_PARAMETER;
+    if (wait_all)
+        for (uint32_t i = 0; i < count; ++i)
+            for (uint32_t j = 0; j < i; ++j)
+                if (keys[i] == keys[j]) return st::INVALID_PARAMETER_MIX;
+    ThreadRec* r = s_.in_dispatch_context() ? nullptr : current_rec();
+    const uint32_t tid = r ? r->tid : s_.current_thread();
+
+    // Already satisfiable: take it now (wait-any: lowest index; wait-all: all or nothing).
+    if (!wait_all) {
+        for (uint32_t i = 0; i < count; ++i)
+            if (target.try_satisfy(keys[i], tid)) return st::WAIT_0 + i;
+    } else {
+        bool all = true;
+        for (uint32_t i = 0; i < count && all; ++i) all = target.is_signalled(keys[i], tid);
+        if (all) {
+            for (uint32_t i = 0; i < count; ++i) target.try_satisfy(keys[i], tid);
+            return st::WAIT_0;
+        }
+    }
+    if (timeout && *timeout == 0) {
+        ++stats_.waits_timed_out;
+        return st::TIMEOUT;
+    }
+    if (!r) {
+        error("a blocking wait outside a guest thread (DPC context or before the scheduler runs)");
+        return kInvalidDeviceState;
+    }
+
+    Waiter w(r, &target, keys, count, wait_all, ++wait_serial_);
+    for (uint32_t i = 0; i < count; ++i) {
+        bool dup = false;
+        for (uint32_t j = 0; j < i && !dup; ++j) dup = keys[j] == keys[i];
+        if (!dup) lists_[keys[i]].push_back(&w);
+    }
+    r->waiting = &w;
+    struct Unreg {  // also runs when the thread is unwound at scheduler shutdown
+        SchedAdapter* a;
+        Waiter* w;
+        ~Unreg() { a->unregister(*w); }
+    } unreg{this, &w};
+    ++stats_.waits_blocked;
+
+    s_.reset_event(r->wake, nullptr);  // a stale wake from an earlier wait must not end this one
+    const int64_t* t = timeout;
+    int64_t abs_deadline = 0;
+    if (timeout && *timeout < 0) abs_deadline = static_cast<int64_t>(interrupt_time()) - *timeout;
+    for (;;) {
+        const ngb_status s = s_.wait(r->wake, alertable, t);
+        if (w.satisfied) {
+            ++stats_.waits_satisfied_by_signal;
+            return w.status;  // the object was consumed for us: success wins over a simultaneous timeout or alert
+        }
+        if (s == NGB_STATUS_WAIT_0) {  // a wake without satisfaction (not expected): keep waiting until the deadline
+            if (timeout && *timeout < 0) t = &abs_deadline;
+            continue;
+        }
+        if (s == NGB_STATUS_TIMEOUT) ++stats_.waits_timed_out;
+        return static_cast<NTSTATUS_>(s);
+    }
+}
+
+void SchedAdapter::signalled(uint32_t key) {
+    auto it = lists_.find(key);
+    if (it == lists_.end()) return;
+    // NT KiWaitTest: walk the object's wait list in FIFO order and satisfy every waiter the object can satisfy
+    // (consuming it on the waiter's behalf). Wakes are issued after the walk: a wake may switch to the woken thread
+    // (higher priority, synchronous readiness) and that thread may change the lists.
+    const std::vector<Waiter*> snapshot = it->second;
+    std::vector<std::pair<uint32_t, uint64_t>> wake;
+    for (Waiter* w : snapshot) {
+        if (w->satisfied) continue;
+        if (satisfy(*w, key)) wake.emplace_back(w->rec->tid, w->serial);
+    }
+    for (const auto& [tid, serial] : wake) {
+        ThreadRec* r = rec_of(tid);
+        if (!r || !r->waiting || r->waiting->serial != serial) continue;  // it already returned (timeout raced)
+        s_.set_event(r->wake, 0, nullptr);
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Timers and DPCs
+// ---------------------------------------------------------------------------------------------------------------------
+void SchedAdapter::purge_timers() {
+    if (!retired_.empty() && !s_.in_dispatch_context()) retired_.clear();
+}
+
+void SchedAdapter::retire_timer(uint32_t va) {
+    auto it = timers_.find(va);
+    if (it == timers_.end()) return;
+    it->second->dead = true;
+    s_.close(it->second->handle);
+    retired_.push_back(std::move(it->second));
+    timers_.erase(it);
+    purge_timers();
+}
+
+bool SchedAdapter::set_timer(uint32_t timer, int64_t due, int32_t period_ms, uint32_t dpc) {
+    purge_timers();
+    if (period_ms < 0) {
+        error("KeSetTimerEx: negative period");
+        return false;
+    }
+    TimerRec* t;
+    auto it = timers_.find(timer);
+    if (it != timers_.end()) {
+        t = it->second.get();
+    } else {
+        uint32_t h = 0;
+        if (s_.create_timer(true, &h) != NGB_STATUS_SUCCESS) {
+            error("no scheduler timer for KTIMER " + kshim::hex32(timer));
+            return false;
+        }
+        t = new TimerRec{this, timer, h, 0, false};
+        timers_[timer].reset(t);
+    }
+    t->dpc = dpc;
+    t->periodic = period_ms > 0;
+    int was = 0;
+    s_.set_timer(t->handle, due, period_ms, &SchedAdapter::timer_fired, t, &was);
+    return was != 0;
+}
+
+bool SchedAdapter::cancel_timer(uint32_t timer) {
+    auto it = timers_.find(timer);
+    if (it == timers_.end()) return false;
+    int was = 0;
+    s_.cancel_timer(it->second->handle, &was);
+    retire_timer(timer);
+    return was != 0;
+}
+
+void SchedAdapter::timer_fired(void* ctx) {
+    TimerRec* t = static_cast<TimerRec*>(ctx);
+    if (!t->dead) t->self->on_timer(t);
+}
+
+void SchedAdapter::on_timer(TimerRec* t) {
+    // Dispatch context. The KTIMER becomes signalled in guest memory, its waiters are satisfied, its DPC is queued
+    // (SystemArgument1/2 = the low/high halves of the interrupt time, unverified NT detail).
+    ++stats_.timers_fired;
+    const uint32_t va = t->va, dpc = t->dpc;
+    const bool periodic = t->periodic;
+    k_->mem.wr32(va + 4, 1);
+    signalled(va);
+    if (dpc) {
+        const uint64_t now = interrupt_time();
+        if (k_->KeInsertQueueDpc(dpc, static_cast<uint32_t>(now), static_cast<uint32_t>(now >> 32)) == 0) {
+            // already queued: NT drops the second insertion too
+        }
+    }
+    if (!periodic) {  // a one-shot timer is done: release its scheduler timer (freed after this service pass)
+        auto it = timers_.find(va);
+        if (it != timers_.end() && it->second.get() == t) retire_timer(va);
+    }
+}
+
+bool SchedAdapter::queue_dpc(uint32_t dpc, uint32_t a1, uint32_t a2) {
+    if (dpcs_.count(dpc)) return false;
+    const uint64_t seq = ++dpc_seq_;
+    dpcs_[dpc] = seq;
+    s_.queue_dpc([this, dpc, seq, a1, a2] { run_dpc(dpc, seq, a1, a2); });
+    return true;
+}
+
+bool SchedAdapter::remove_dpc(uint32_t dpc) {
+    if (!dpcs_.erase(dpc)) return false;
+    ++stats_.dpcs_removed;
+    return true;
+}
+
+void SchedAdapter::run_dpc(uint32_t dpc, uint64_t seq, uint32_t a1, uint32_t a2) {
+    auto it = dpcs_.find(dpc);
+    if (it == dpcs_.end() || it->second != seq || !k_) return;  // removed (KeRemoveQueueDpc) or re-queued since
+    dpcs_.erase(it);
+    ++stats_.dpcs_run;
+    k_->mem.wr8(dpc + 2, 0);  // KDPC.Inserted
+    const uint32_t routine = k_->mem.rd32(dpc + 0xC), context = k_->mem.rd32(dpc + 0x10);
+    const uint8_t irql = k_->KeGetCurrentIrql();
+    if (irql < 2) k_->KfRaiseIrql(2);
+    {
+        CtxScope scope(dpc_ctx_.get());
+        dpc_ctx_->esp = dpc_stack_top_;
+        const uint32_t args[4] = {dpc, context, a1, a2};  // PKDEFERRED_ROUTINE(Dpc, DeferredContext, Arg1, Arg2)
+        if (routine) call_guest(*dpc_ctx_, routine, args, 4);
+    }
+    if (irql < 2) k_->KfLowerIrql(irql);
+}
+
+uint32_t SchedAdapter::call_guest(ngb_guest_ctx& ctx, uint32_t routine, const uint32_t* args, uint32_t n) {
+    return calls_.call(ctx, routine, args, n);
+}
+
+}  // namespace ngb::glue

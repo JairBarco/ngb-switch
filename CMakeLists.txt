@@ -50,3 +50,21 @@ foreach(t exports mm pool ob file_io time_sync rtl hal_misc dispatch binding)
   add_test(NAME kshim_${t} COMMAND kshim_${t}_test)
 endforeach()
 add_test(NAME kshim_coverage COMMAND python3 ${CMAKE_SOURCE_DIR}/tests/kshim/check_coverage.py)
+
+# --- kernel shim on the real scheduler (docs/architecture/KSHIM_SCHED_GLUE.md, ADR 0017). `make -C src/glue test`
+#     runs the same tests under ASan/UBSan on both fiber backends, `make -C src/glue tsan` under TSan. ---
+add_library(ngb_sched STATIC
+  src/sched/fiber.cpp src/sched/scheduler.cpp src/sched/trace.cpp src/sched/ngb_sched_c.cpp)
+target_include_directories(ngb_sched PUBLIC src/sched)
+target_compile_options(ngb_sched PRIVATE -Wall -Wextra -Wpedantic)
+target_link_libraries(ngb_sched PUBLIC Threads::Threads)
+add_library(ngb_glue STATIC src/glue/sched_adapter.cpp src/glue/guest_seh.cpp)
+target_include_directories(ngb_glue PUBLIC src/glue)
+target_compile_options(ngb_glue PRIVATE -Wall -Wextra -Wpedantic)
+target_link_libraries(ngb_glue PUBLIC ngb_kshim ngb_sched)
+foreach(t exports game)
+  add_executable(glue_${t}_test tests/glue/test_glue_${t}.cpp)
+  target_compile_definitions(glue_${t}_test PRIVATE NGB_TEST_NAME="glue_${t}")
+  target_link_libraries(glue_${t}_test PRIVATE ngb_glue)
+  add_test(NAME glue_${t} COMMAND glue_${t}_test)
+endforeach()

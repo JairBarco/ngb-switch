@@ -1,14 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // The only interface between the kernel shim and the guest thread scheduler. The scheduler itself (src/sched/, task
 // feat/xbox-scheduler) owns threads, the simulated clock, waits, timers and DPCs; the shim declares here exactly what
-// it needs and never includes src/sched/ directly. An adapter in src/sched/ implements this; host tests use
-// SchedStub (sched_stub.hpp). Contract notes: docs/architecture/KERNEL_SHIM.md section 9.
+// it needs and never includes src/sched/ directly. The adapter in src/glue/ (ADR 0017) implements it on the real
+// scheduler; the shim's unit tests use SchedStub (sched_stub.hpp). Contract notes: docs/architecture/KERNEL_SHIM.md section 9.
 //
 // Conventions shared with the shim:
 // - A "dispatcher key" is the guest VA of a DISPATCHER_HEADER (KEVENT, KSEMAPHORE, KMUTANT, KTIMER, thread object,
 //   or the event embedded at offset 0 of an RTL_CRITICAL_SECTION). The shim keeps the signal state in guest memory;
 //   the scheduler asks the shim whether a wait is satisfied through IWaitTarget (implemented by the shim).
-// - Times are NT 100 ns units. A negative interval is relative, a positive one absolute (interrupt-time base).
+// - Times are NT 100 ns units. A negative interval is relative, a positive one absolute (interrupt-time base: the
+//   shim converts guest absolute system times with Kernel::to_interrupt_time before calling).
 // - All calls happen on the thread running guest code with the kernel lock held (one guest CPU, like the Xbox).
 #pragma once
 #include <cstdint>
@@ -54,9 +55,16 @@ public:
     virtual NTSTATUS_ resume_thread(uint32_t tid, uint32_t& previous_count) = 0;
     virtual int32_t set_priority(uint32_t tid, int32_t priority) = 0;  // returns the previous priority
     virtual int32_t priority(uint32_t tid) const = 0;
+    // KeSetBasePriorityThread / KeQueryBasePriorityThread take and return a base-priority *increment* relative to the
+    // (single) process base, as in NT; ThreadStart::priority is such an increment too. The defaults keep the older
+    // absolute behaviour for the stub; the real adapter (src/glue) maps increments to levels (ADR 0017).
+    virtual int32_t set_base_priority(uint32_t tid, int32_t increment) { return set_priority(tid, increment); }
+    virtual int32_t base_priority(uint32_t tid) const { return priority(tid); }
 
     // Yielding and sleeping.
     virtual void yield() = 0;
+    // NtYieldExecution: STATUS_SUCCESS, or STATUS_NO_YIELD_PERFORMED (0x40000024) when nothing else could run.
+    virtual NTSTATUS_ yield_execution() { yield(); return 0; }
     virtual NTSTATUS_ delay(int64_t interval, bool alertable) = 0;     // STATUS_SUCCESS / STATUS_ALERTED
     virtual void stall_us(uint32_t microseconds) = 0;                  // busy-wait equivalent (advances the clock)
 

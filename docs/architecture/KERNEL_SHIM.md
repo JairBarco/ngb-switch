@@ -629,6 +629,8 @@ recorded timers/DPCs, deadlock counted instead of hanging).
 - Thread objects are created here (handle, body, `ThreadStart` with start routine, two contexts, stack and TLS sizes,
   the object VA to signal at exit); `create_thread` returns the scheduler's thread id.
 
+The implementation on the real scheduler, and the wait semantics it adds: [KSHIM_SCHED_GLUE.md](KSHIM_SCHED_GLUE.md) (ADR 0017).
+
 ## 10. Mapping to Switch services
 
 | Shim piece | Switch (libnx/Horizon) mapping | State |

@@ -303,7 +303,8 @@ TEST(threads_are_forwarded) {
     CHECK(e.sched.exits.back() == 0x1234);
     CHECK(k.NtWaitForSingleObject(h, 0, zero) == st::WAIT_0);
     CHECK(k.PsCreateSystemThread(ph, 0, 0x00013000, 0x77, 0) == st::SUCCESS);
-    CHECK(e.sched.created.back().context1 == 0x77);
+    CHECK(e.sched.created.back().start_routine == 0 && e.sched.created.back().context1 == 0x00013000 &&
+          e.sched.created.back().context2 == 0x77);
     const uint32_t ps = e.buf(12);
     k.mem.wr32(ps, 12);
     CHECK(k.PsQueryStatistics(ps) == st::SUCCESS);

@@ -143,6 +143,7 @@ struct Scheduler::Thread {
     bool killed = false;
     bool started = false;
     int64_t runtime = 0;
+    void* user = nullptr;  // set_thread_user (Config::on_switch_in)
 };
 
 struct Scheduler::IdleWait {
@@ -591,6 +592,7 @@ void Scheduler::after_switch_in() {
     reap_zombies();
     Thread* t = current_;
     if (!t) return;
+    if (cfg_.on_switch_in) cfg_.on_switch_in(t->user);
 #if NGB_SCHED_EXC
     if (t->killed) throw ThreadKill{};
 #endif
@@ -1175,6 +1177,18 @@ ngb_status Scheduler::alert_thread(ngb_handle h) {
     else if (t->state != ThreadState::Terminated) t->alerted = true;
     leave();
     return NGB_STATUS_SUCCESS;
+}
+
+ngb_status Scheduler::set_thread_user(ngb_handle h, void* user) {
+    Thread* t = thread_of(h);
+    if (!t) return NGB_STATUS_INVALID_HANDLE;
+    t->user = user;
+    return NGB_STATUS_SUCCESS;
+}
+
+void* Scheduler::thread_user(ngb_handle h) const {
+    const Thread* t = thread_of(h);
+    return t ? t->user : nullptr;
 }
 
 ThreadState Scheduler::thread_state(ngb_handle h) const {
