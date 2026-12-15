@@ -44,8 +44,10 @@ class Table(unittest.TestCase):
     def test_shipped_list_parses_and_holds_no_invented_hashes(self):
         entries = kh.load(os.path.join(REPO, "docs", "known-hashes.md"))
         self.assertEqual({e.region for e in entries} >= {"NTSC-U", "PAL", "NTSC-J"}, True)
-        # Until the founder supplies them, no row may carry a hash.
-        self.assertFalse(any(e.populated for e in entries))
+        # Only rows the founder hashed from their own disc may carry a hash (NTSC-U, 2026-12-15).
+        populated = [e for e in entries if e.populated]
+        self.assertEqual([e.region for e in populated], ["NTSC-U"])
+        self.assertEqual(populated[0].title_id, "5443000D")
 
 
 class Verify(unittest.TestCase):

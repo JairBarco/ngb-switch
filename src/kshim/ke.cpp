@@ -282,7 +282,7 @@ NTSTATUS Kernel::do_wait(const uint32_t* keys, uint32_t count, bool wait_all, bo
     int64_t t = 0;
     const int64_t* tp = nullptr;
     if (timeout_va) {
-        t = static_cast<int64_t>(mem.rd64(timeout_va));
+        t = to_interrupt_time(static_cast<int64_t>(mem.rd64(timeout_va)));
         tp = &t;
     }
     const NTSTATUS s = sched.wait(*this, keys, count, wait_all, alertable, tp);
@@ -352,7 +352,7 @@ NTSTATUS Kernel::KeWaitForMultipleObjects(uint32_t count, uint32_t objects_va, u
 }
 
 NTSTATUS Kernel::KeDelayExecutionThread(uint32_t, uint32_t alertable, uint32_t interval_va) {
-    const NTSTATUS s = sched.delay(static_cast<int64_t>(mem.rd64(interval_va)), (alertable & 0xFF) != 0);
+    const NTSTATUS s = sched.delay(to_interrupt_time(static_cast<int64_t>(mem.rd64(interval_va))), (alertable & 0xFF) != 0);
     tick();
     return s;
 }
@@ -363,9 +363,9 @@ void Kernel::KeStallExecutionProcessor(uint32_t us) {
 }
 
 NTSTATUS Kernel::NtYieldExecution() {
-    sched.yield();
+    const NTSTATUS s = sched.yield_execution();
     tick();
-    return st::SUCCESS;
+    return s;
 }
 
 // ---- timers and DPCs ----
@@ -386,7 +386,7 @@ uint32_t Kernel::KeSetTimerEx(uint32_t timer, int64_t due, int32_t period, uint3
     mem.wr64(timer + 0x10, static_cast<uint64_t>(due));
     mem.wr32(timer + 0x20, dpc);
     mem.wr32(timer + 0x24, static_cast<uint32_t>(period));
-    return sched.set_timer(timer, due, period, dpc) ? 1 : 0;
+    return sched.set_timer(timer, to_interrupt_time(due), period, dpc) ? 1 : 0;
 }
 
 uint32_t Kernel::KeCancelTimer(uint32_t timer) { return sched.cancel_timer(timer) ? 1 : 0; }
@@ -404,10 +404,18 @@ void Kernel::KeInitializeDpc(uint32_t dpc, uint32_t routine, uint32_t context) {
 }
 
 uint32_t Kernel::KeInsertQueueDpc(uint32_t dpc, uint32_t a1, uint32_t a2) {
-    if (!sched.queue_dpc(dpc, a1, a2)) return 0;
+    // Fill the KDPC before queueing: a real scheduler may run the DPC inside queue_dpc (no thread to preempt).
+    const uint8_t was = mem.rd8(dpc + 2);
+    const uint32_t o1 = mem.rd32(dpc + 0x14), o2 = mem.rd32(dpc + 0x18);
     mem.wr8(dpc + 2, 1);
     mem.wr32(dpc + 0x14, a1);
     mem.wr32(dpc + 0x18, a2);
+    if (!sched.queue_dpc(dpc, a1, a2)) {  // already queued: NT leaves the KDPC untouched
+        mem.wr8(dpc + 2, was);
+        mem.wr32(dpc + 0x14, o1);
+        mem.wr32(dpc + 0x18, o2);
+        return 0;
+    }
     return 1;
 }
 
@@ -440,7 +448,10 @@ NTSTATUS Kernel::PsCreateSystemThreadEx(uint32_t handle_va, uint32_t, uint32_t k
     ts.stack_size = kstack;
     ts.tls_size = tls;
     ts.thread_object = body;
-    ts.suspended = (suspended & 0xFF) != 0;
+    // Created suspended so the thread cannot run before its handle and id exist (it may outrank the creator); then
+    // resumed unless the caller asked for CreateSuspended.
+    const bool want_suspended = (suspended & 0xFF) != 0;
+    ts.suspended = true;
     uint32_t tid = 0;
     s = sched.create_thread(ts, tid);
     if (!nt_success(s)) {
@@ -450,11 +461,16 @@ NTSTATUS Kernel::PsCreateSystemThreadEx(uint32_t handle_va, uint32_t, uint32_t k
     ob.get(body)->thread_id = tid;
     s = finish_create(ob, mem, body, handle_va);
     if (nt_success(s) && tid_va) mem.wr32(tid_va, tid);
+    if (!want_suspended) {
+        uint32_t prev = 0;
+        sched.resume_thread(tid, prev);
+    }
     return s;
 }
 
 NTSTATUS Kernel::PsCreateSystemThread(uint32_t handle_va, uint32_t tid_va, uint32_t start, uint32_t ctx, uint32_t debug) {
-    return PsCreateSystemThreadEx(handle_va, 0, 0x3000, 0, tid_va, ctx, 0, 0, debug, start);
+    // StartRoutine(StartContext) with no system routine: ThreadStart start_routine 0, context1/2 = routine/context.
+    return PsCreateSystemThreadEx(handle_va, 0, 0x3000, 0, tid_va, start, ctx, 0, debug, 0);
 }
 
 void Kernel::PsTerminateSystemThread(NTSTATUS status) {
@@ -470,12 +486,12 @@ uint32_t Kernel::KeGetCurrentThread() { return sched.current_thread_object(); }
 
 int32_t Kernel::KeSetBasePriorityThread(uint32_t thread, int32_t priority) {
     const uint32_t tid = thread_tid(thread, "KeSetBasePriorityThread");
-    return tid ? sched.set_priority(tid, priority) : 0;
+    return tid ? sched.set_base_priority(tid, priority) : 0;
 }
 
 int32_t Kernel::KeQueryBasePriorityThread(uint32_t thread) {
     const uint32_t tid = thread_tid(thread, "KeQueryBasePriorityThread");
-    return tid ? sched.priority(tid) : 0;
+    return tid ? sched.base_priority(tid) : 0;
 }
 
 int32_t Kernel::KeSetPriorityThread(uint32_t thread, int32_t priority) {
@@ -513,6 +529,14 @@ NTSTATUS Kernel::PsQueryStatistics(uint32_t va) {
 }
 
 // ---- time ----
+
+int64_t Kernel::to_interrupt_time(int64_t t) const {
+    if (t <= 0) return t;  // relative (or zero): unchanged
+    // Absolute NT system time (100 ns since 1601) -> absolute interrupt time; a time already past becomes 0 (now).
+    const uint64_t bias = cfg.boot_time + time_offset_;
+    const uint64_t u = static_cast<uint64_t>(t);
+    return u > bias ? static_cast<int64_t>(u - bias) : 0;
+}
 
 void Kernel::KeQuerySystemTime(uint32_t time_va) { mem.wr64(time_va, cfg.boot_time + sched.interrupt_time() + time_offset_); }
 

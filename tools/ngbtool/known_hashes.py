@@ -191,27 +191,47 @@ def identify(facts: Optional[dict], entries: List[KnownEntry]) -> Optional[Known
 
 
 def _read_input(path: str):
-    """Return (resolved_path, data, source). Accepts default.xbe, a folder holding it, or a disc image."""
-    from . import xiso
+    """Return (resolved_path, data, source, note). Accepts default.xbe, a folder holding it or one disc image, a
+    disc image (trimmed or full) and a single-track .cue; `note` explains why a non-XBE file is not an image."""
+    from . import inputs, xiso
+    if os.path.isdir(path) or path.lower().endswith(".cue"):
+        # The same rules as xbe-info and build (folder with default.xbe or exactly one image, .cue/.bin).
+        try:
+            inp = inputs.classify(path)
+        except inputs.InputError as e:
+            raise FileNotFoundError(str(e))
+        if inp.kind == "image":
+            try:
+                return inp.image_path, inp.read_xbe(), "image", None
+            except inputs.InputError as e:
+                raise FileNotFoundError(str(e))
+        path = inp.xbe_path
+    note = None
     if os.path.isfile(path):
         with open(path, "rb") as fh:
             head = fh.read(4)
-        if head != xbe_mod.MAGIC and xiso.is_xiso(path):
-            with xiso.Image(path) as img:
-                e = img.find("default.xbe")
-                if e is None or e.is_dir:
-                    raise FileNotFoundError("the disc image %s has no default.xbe at its root" % path)
-                return path, img.read_file(e, 128 << 20), "image"
+        if head != xbe_mod.MAGIC:
+            try:
+                with open(path, "rb") as fh:
+                    xiso.find_volume(fh)
+            except xiso.XisoError as e:
+                note = str(e)
+            else:
+                # Errors from inside a found image (no default.xbe, damaged tree, truncation) are real errors.
+                with xiso.Image(path) as img:
+                    e = img.find("default.xbe")
+                    if e is None or e.is_dir:
+                        raise FileNotFoundError("the disc image %s has no default.xbe at its root" % path)
+                    return path, img.read_file(e, 128 << 20), "image", None
     path = resolve_input(path)
     if os.path.getsize(path) > (128 << 20):
-        raise ValueError("%s is larger than any Xbox executable and is not an Xbox disc image "
-                         "(no XDVDFS volume found)" % path)
+        raise ValueError("%s is larger than any Xbox executable and is not an Xbox disc image: %s" % (path, note))
     with open(path, "rb") as fh:
-        return path, fh.read(), "xbe"
+        return path, fh.read(), "xbe", note
 
 
 def verify(path: str, entries: List[KnownEntry]) -> VerifyResult:
-    path, data, source = _read_input(path)
+    path, data, source, why_not_image = _read_input(path)
     size = len(data)
     digest = hashlib.sha256(data).hexdigest()
     msgs: List[str] = []
@@ -235,8 +255,9 @@ def verify(path: str, entries: List[KnownEntry]) -> VerifyResult:
         except xbe_mod.XbeError as e:
             msgs.append("warning: XBE header could not be parsed: %s" % e)
     else:
-        msgs.append("note: the file does not start with XBEH; it is not an Xbox executable. "
-                    "Disc images must be extracted first (see docs/architecture/USER_BUILD_FLOW.md).")
+        msgs.append("note: the file does not start with XBEH; it is not an Xbox executable.")
+        if why_not_image:
+            msgs.append("note: it is not a readable Xbox disc image either: %s" % why_not_image)
 
     populated = [e for e in entries if e.populated]
     identified = identify(facts, entries)

@@ -44,6 +44,10 @@ struct Config {
     int64_t host_idle_deadlock_ns = 2'000'000'000;  // host clock: idle with nothing pending this long = deadlock
     uint32_t max_threads = 256;
     bool trace = false;
+    // Called on the incoming guest thread every time it gets the CPU (first run, and after every switch back to it),
+    // with the pointer set by set_thread_user(). The kernel-shim glue uses it to swap the guest register-state pointer
+    // (ADR 0017, SCHEDULER.md section 9 S1). Must not call back into the scheduler. nullptr = no hook.
+    void (*on_switch_in)(void* thread_user) = nullptr;
 };
 
 enum class RunResult { AllExited, Deadlock, TimeLimit, Stopped, Error };
@@ -99,6 +103,9 @@ public:
     int32_t exit_status(ngb_handle t) const;
     uint32_t trace_id(ngb_handle t) const;  // the id used in traces (creation order, from 1)
     int64_t thread_runtime_ns(ngb_handle t) const;
+    // Opaque per-thread pointer owned by the caller (the glue's guest context); passed to Config::on_switch_in.
+    ngb_status set_thread_user(ngb_handle t, void* user);
+    void* thread_user(ngb_handle t) const;
 
     // ---- objects ----
     ngb_status create_event(bool notification, bool initial, ngb_handle* out);
