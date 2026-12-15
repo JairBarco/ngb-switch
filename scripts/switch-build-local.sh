@@ -4,7 +4,10 @@
 # The repo is streamed into the container (never modified); only the .nro files come back.
 #
 # Usage:   scripts/switch-build-local.sh [make args]        (default: all three NROs)
-# Env:     NGB_DEVKIT_DOCKER_IMAGE  image ref (default: the CI-pinned tag@digest below)
+# Env:     NGB_DEVKIT_DOCKER_IMAGE  image ref (default: the CI-pinned tag@digest below). Set it to the NXVK toolchain
+#                                   image from docker/Dockerfile (e.g. ngb-switch-toolchain:nxvk-c3abea1e, or its
+#                                   image ID) to get Vulkan; then `scripts/switch-build-local.sh ngb-vkprobe` builds
+#                                   the probe. The default stays the plain image until that image is the CI default.
 #          NGB_SWITCH_OUT_DIR       output dir, must be OUTSIDE the repo (default ~/ngb-local/build/switch-nro)
 #          NGB_DOCKER_PLATFORM      default linux/amd64 (the image is amd64 only; Apple Silicon uses Rosetta/QEMU)
 # Keep the default image in sync with .github/workflows/build.yml (scripts/check-no-game-data.sh does not check this).
@@ -24,7 +27,7 @@ export COPYFILE_DISABLE=1
 # Ship only git-tracked files (never ignored or untracked ones such as disc/, game data or ~/ngb-local copies).
 git -C "$repo" ls-files -z --cached --deduplicate | tar -C "$repo" --null -T - -cf - |
   docker run --rm -i --platform "$platform" -e DEVKITPRO=/opt/devkitpro "$image" bash -euc '
-    mkdir /work && tar -xf - -C /work && cd /work
+    w="$(mktemp -d)" && tar -xf - -C "$w" && cd "$w"
     make "$@" >&2
     tar -cf - ./*.nro' _ "$@" |
   tar -xf - -C "$out"

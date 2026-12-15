@@ -1,0 +1,49 @@
+# NXVK toolchain image (docker/Dockerfile, ROADMAP M1): builds the image with a GitHub Actions layer cache, then
+# compiles and links the Vulkan capability probe NRO (src/switch/vkprobe) against it. Compile and link only: the image
+# is never pushed, and the NRO is neither uploaded nor released. Our code only, no game data.
+name: nxvk
+on:
+  pull_request:
+    paths:
+      - "docker/**"
+      - "src/switch/vkprobe/**"
+      - "Makefile"
+      - ".github/workflows/nxvk.yml"
+  push:
+    branches: [main]
+    paths:
+      - "docker/**"
+      - "src/switch/vkprobe/**"
+      - "Makefile"
+      - ".github/workflows/nxvk.yml"
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  vkprobe-nro:
+    name: vkprobe-nro
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Build the toolchain image (cached, not pushed)
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: docker
+          platforms: linux/amd64
+          build-args: BUILD_JOBS=4
+          tags: ngb-switch-toolchain:ci
+          load: true
+          push: false
+          cache-from: type=gha,scope=nxvk-toolchain
+          cache-to: type=gha,scope=nxvk-toolchain,mode=max
+      - name: Image size and NXVK revision
+        run: |
+          docker image inspect ngb-switch-toolchain:ci --format 'image {{.Id}} size {{.Size}} bytes'
+          docker run --rm ngb-switch-toolchain:ci cat /opt/devkitpro/portlibs/switch/share/nxvk/REVISION
+      - name: Compile and link the Vulkan probe NRO
+        run: |
+          docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/src" -w /src -e DEVKITPRO=/opt/devkitpro \
+            ngb-switch-toolchain:ci make ngb-vkprobe
+          ls -l ngb-vkprobe.nro

@@ -1,5 +1,34 @@
 # docker/
 
-No custom image yet: builds use the official `devkitpro/devkita64` image (see `docs/adr/0006-toolchain-build-ci.md`).
-Put a Dockerfile here only when the project needs packages the official image lacks (for example a patched Mesa),
-and base it on `devkitpro/devkita64`, pinned by tag.
+`Dockerfile` builds the **ngb-switch toolchain image**. It starts from the digest-pinned official
+`devkitpro/devkita64:20260219@sha256:1fc388c3…c00282` image (ADR 0006) and adds NXVK, Mesa's NVK Vulkan driver ported
+to Horizon. NXVK is built at the pinned commit `c3abea1e` (ROADMAP M1, ADR 0024) and installed into
+`/opt/devkitpro/portlibs/switch`. The plain image stays the default everywhere (`build.yml`, `scripts/switch-build-local.sh`,
+the `switch-build` stage) until this image becomes the CI default. Use it by overriding the image.
+
+- NXVK sources are fetched during the build and checked against the pinned commit and tree hash. They are never
+  vendored (licences: docs/ATTRIBUTION.md). `requirements-nxvk.txt` pins the Python build tools by hash. rustup-init
+  is pinned by version and SHA-256, and the Rust nightly by date. Debian packages still resolve from the archive, so
+  the image is pinned but not byte-reproducible.
+- The image is built in two stages. The final image is the base image plus what NXVK installs:
+  - `libnvk.a`, `libnvk_support.a` and `libnxvk_compat.a`;
+  - `lib/pkgconfig/nxvk.pc`;
+  - `include/vulkan` and `include/vk_video`;
+  - `licenses/nxvk/`;
+  - `share/nxvk/REVISION`.
+- There is no Vulkan loader on Horizon. The ICD is linked statically and apps resolve entry points through
+  `vk_icdGetInstanceProcAddr`. See `src/switch/vkprobe/vkprobe.c` and the `ngb-vkprobe` target in the top `Makefile`.
+- The default user is `ngb` (uid 1000). The base image runs as root. When you bind-mount a tree owned by another uid,
+  pass `--user "$(id -u):$(id -g)"`, as the `nxvk` workflow does. `scripts/switch-build-local.sh` streams the tree
+  in, so it works as `ngb`. The `ngb build` stage switch-build bind-mounts its tree and passes the caller's
+  `--user` (`tools/ngbtool/switchbuild.py`).
+
+```sh
+# Apple Silicon: colima with Rosetta (colima start --vm-type vz --vz-rosetta). The legacy builder fails on the
+# cross-platform COPY, so use buildx (brew install docker-buildx).
+docker buildx build --platform linux/amd64 --load -t ngb-switch-toolchain:nxvk-c3abea1e docker/
+NGB_DEVKIT_DOCKER_IMAGE=ngb-switch-toolchain:nxvk-c3abea1e scripts/switch-build-local.sh ngb-vkprobe
+```
+
+CI: `.github/workflows/nxvk.yml` builds the image with a GitHub Actions layer cache and links `ngb-vkprobe.nro`. It
+compiles and links only. Nothing is pushed or uploaded.

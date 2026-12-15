@@ -7,7 +7,9 @@
 #                                 CI uses NGB_GEN_DIR=tests/fixtures/synthetic_lift NGB_GEN_TYPES_H=fixture_types.h)
 #   make APP=ngb-diag          -> only the diagnostics NRO
 #   make APP=ngb-sched         -> only the scheduler self-test/bench NRO (src/switch/sched + src/sched, ADR 0014)
-#   make clean                 -> cleans both
+#   make ngb-vkprobe           -> Vulkan capability probe (src/switch/vkprobe). Needs the NXVK toolchain image
+#                                 (docker/Dockerfile); not part of the default goal, the plain devkitA64 image has no Vulkan
+#   make clean                 -> cleans every app
 # Known limitation: a repo path containing spaces breaks the VPATH/recursive-make logic (and devkitPro's rules);
 # build from a path without spaces (docs/BUILDING.md).
 # Based on the standard libnx application template (switchbrew/switch-examples, templates/application/Makefile,
@@ -18,14 +20,15 @@
 # No APP given: build every app by re-invoking make once per app (APP on the command line also reaches the
 # recursive make inside the build directory through MAKEFLAGS).
 ifeq ($(origin APP),undefined)
-.PHONY: all clean ngb-switch ngb-diag ngb-sched
+.PHONY: all clean ngb-switch ngb-diag ngb-sched ngb-vkprobe
 all: ngb-switch ngb-diag ngb-sched
-ngb-switch ngb-diag ngb-sched:
+ngb-switch ngb-diag ngb-sched ngb-vkprobe:
 	@$(MAKE) --no-print-directory APP=$@
 clean:
 	@$(MAKE) --no-print-directory APP=ngb-switch clean
 	@$(MAKE) --no-print-directory APP=ngb-diag clean
 	@$(MAKE) --no-print-directory APP=ngb-sched clean
+	@$(MAKE) --no-print-directory APP=ngb-vkprobe clean
 else
 
 ifeq ($(strip $(DEVKITPRO)),)
@@ -78,8 +81,14 @@ BUILD       := build-sched
 SOURCES     := src/switch/sched src/sched src/core
 INCLUDES    := src/core/include src/sched
 APP_TITLE   := ngb-sched
+else ifeq ($(APP),ngb-vkprobe)
+TARGET      := ngb-vkprobe
+BUILD       := build-vkprobe
+SOURCES     := src/switch/vkprobe
+INCLUDES    :=
+APP_TITLE   := ngb-vkprobe
 else
-$(error Unknown APP '$(APP)': use ngb-switch, ngb-diag or ngb-sched)
+$(error Unknown APP '$(APP)': use ngb-switch, ngb-diag, ngb-sched or ngb-vkprobe)
 endif
 
 APP_AUTHOR  := ngb-switch contributors
@@ -92,6 +101,15 @@ CXXFLAGS := $(CFLAGS) -fno-rtti -fno-exceptions -std=gnu++17
 ASFLAGS  := -g $(ARCH)
 LDFLAGS   = -specs=$(DEVKITPRO)/libnx/switch.specs -g $(ARCH) -Wl,-Map,$(notdir $*.map)
 LIBS     := -lnx
+ifeq ($(APP),ngb-vkprobe)
+# NXVK is a static Vulkan ICD with no loader: link it as its nxvk.pc says (whole-archive libnvk, then its support group).
+NXVK_PC := $(PORTLIBS)/lib/pkgconfig/nxvk.pc
+ifeq ($(wildcard $(NXVK_PC))$(filter clean,$(MAKECMDGOALS)),)
+$(error ngb-vkprobe needs NXVK in $(PORTLIBS); build in the toolchain image from docker/Dockerfile (docs/BUILDING.md))
+endif
+CFLAGS   += -Wextra -Werror -fdata-sections
+LIBS     := $(shell sed -n 's|^Libs: ||p' $(NXVK_PC) 2>/dev/null | sed 's|$${libdir}|$(PORTLIBS)/lib|g') -lnx -lstdc++ -lm
+endif
 LIBDIRS  := $(PORTLIBS) $(LIBNX)
 
 # Lifted C (game build only). Flags follow ngbrecomp's own build of the same generated code (its CMakeLists.txt,
