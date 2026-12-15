@@ -1,7 +1,7 @@
 # Board
 
 Owned by `ngb-orchestrator`, formatted by `docs-steward`. Last updated 2026-12-15. Milestones live in [ROADMAP.md](ROADMAP.md).
-Line format: `ID | title | owner agent | model | branch/PR | blocker`. Branch/PR values marked "tbd" are not recorded here yet.
+Line format: `ID | title | owner agent | model | branch/PR | blocker`. Check PR state with `gh pr list`.
 
 ## Backlog
 - B-01 | M5 stable-fps work | perf-engineer | opus | none | needs M4 and hardware
@@ -11,8 +11,8 @@ Line format: `ID | title | owner agent | model | branch/PR | blocker`. Branch/PR
 (none)
 
 ## In progress
-- P-01 | ISO input path hardening | recomp-engineer | opus | PR tbd | none
-- P-02 | M4/M2 boot groundwork | recomp-engineer | opus | PR tbd | none (final M4 boot needs the disc dump)
+- P-01 | ISO input path hardening | recomp-engineer | opus | no PR open yet (checked gh pr list) | none
+- P-02 | M4/M2 boot groundwork (kernel shim on scheduler glue) | recomp-engineer | opus | feat/sched-kshim-glue, PR #28 | none (final M4 boot needs the disc dump)
 
 ## In review
 (none)
