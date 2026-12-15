@@ -1,12 +1,18 @@
 # NXVK toolchain image (docker/Dockerfile, ROADMAP M1): builds the image with a GitHub Actions layer cache, then
-# compiles and links the Vulkan capability probe NRO (src/switch/vkprobe) against it. Compile and link only: the image
-# is never pushed, and the NRO is neither uploaded nor released. Our code only, no game data.
+# compiles and links the Vulkan capability probe NRO (src/switch/vkprobe) and the hello NRO with the Vulkan presenter
+# backend (make APP=ngb-switch NGB_VULKAN=1, src/switch/present_vk; ADR 0024) against it, in the same job so the image
+# is loaded once. Compile and link only: the image is never pushed, and the NROs are neither uploaded nor released.
+# Our code only, no game data.
 name: nxvk
 on:
   pull_request:
     paths:
       - "docker/**"
       - "src/switch/vkprobe/**"
+      - "src/switch/present_vk/**"
+      - "src/switch/present/**"
+      - "src/switch/main.cpp"
+      - "src/present/**"
       - "Makefile"
       - ".github/workflows/nxvk.yml"
   push:
@@ -14,6 +20,10 @@ on:
     paths:
       - "docker/**"
       - "src/switch/vkprobe/**"
+      - "src/switch/present_vk/**"
+      - "src/switch/present/**"
+      - "src/switch/main.cpp"
+      - "src/present/**"
       - "Makefile"
       - ".github/workflows/nxvk.yml"
   workflow_dispatch:
@@ -47,3 +57,8 @@ jobs:
           docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/src" -w /src -e DEVKITPRO=/opt/devkitpro \
             ngb-switch-toolchain:ci make ngb-vkprobe
           ls -l ngb-vkprobe.nro
+      - name: Compile and link the Vulkan hello NRO (VkBackend on NXVK)
+        run: |
+          docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/src" -w /src -e DEVKITPRO=/opt/devkitpro \
+            ngb-switch-toolchain:ci make APP=ngb-switch NGB_VULKAN=1 -j4
+          ls -l ngb-switch.nro

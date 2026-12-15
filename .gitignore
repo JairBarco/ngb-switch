@@ -63,6 +63,8 @@ build-switch/
 build-diag/
 build-sched/
 build-game/
+build-switch-vk/
+build-vkprobe/
 *.nro
 *.nacp
 *.elf

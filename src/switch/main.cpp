@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Hello NRO (ROADMAP M1): opens the display through the presenter (src/present, libnx framebuffer backend per ADR 0024),
-// clears and draws the hello screen, reads the pad, follows handheld/docked changes (720p/1080p), opens the settings
+// Hello NRO (ROADMAP M1): opens the display through the presenter (src/present). Built with NXVK (make NGB_VULKAN=1 in
+// the docker/ toolchain image) it opens a Vulkan device and swapchain on NXVK (src/switch/present_vk, ADR 0024) and
+// falls back to the libnx framebuffer backend if that fails; the plain build uses the framebuffer backend. It clears
+// the screen (a GPU clear on Vulkan), draws the hello screen, reads the pad, follows handheld/docked changes (720p/1080p), opens the settings
 // overlay on the chord (Minus+R) and exits cleanly to hbmenu on + or after 30 s without input. Contains no game data.
 //
 // Milestones ("NGB_HELLO <NAME> ...", docs/architecture/PRESENTER.md section 5) go to three sinks: stdout (nxlink when
@@ -16,6 +18,10 @@
 #include <string>
 
 #include "fb_backend.hpp"
+#if NGB_HAVE_VULKAN
+#include "vk_backend.hpp"
+#include "vk_caps.hpp"
+#endif
 #include "hello_scene.hpp"
 #include "ngb/version.h"
 #include "overlay.hpp"
@@ -82,21 +88,58 @@ int main(int argc, char** argv) {
     ngb_version_string(version, sizeof version);
     milestone(present::milestone::kStart, fmt("%s nxlink=%d sdlog=%d", version, nxlink ? 1 : 0, g_log ? 1 : 0));
 
-    // No Vulkan in the pinned toolchain (ADR 0024): say so instead of pretending. VK_DEVICE_OK appears once NXVK lands.
-    const char* gpu_status = "Vulkan: skipped (NXVK not in the pinned toolchain, ADR 0024)";
-    milestone(present::milestone::kVkDeviceSkipped, "reason=nxvk-not-in-pinned-toolchain adr=0024");
-
+    // Backend choice (ADR 0024): Vulkan on NXVK when the build has it, else (or when the device refuses) the framebuffer.
     sw::FbBackend fb;
-    present::Presenter presenter(fb);
+    present::Presenter fb_presenter(fb);
+    present::Presenter* active = &fb_presenter;
     present::OutputMode mode = console_mode();
+    std::string gpu_status;
+#if NGB_HAVE_VULKAN
+    sw::VkBackend vkb;
+    present::Presenter vk_presenter(vkb);
+    if (vk_presenter.open(mode)) {
+        active = &vk_presenter;
+        const present::VkDeviceInfo& di = vkb.device_info();
+        const std::uint32_t api = di.api_version;
+        milestone(present::milestone::kVkDeviceOk,
+                  fmt("name=\"%s\" api=%u.%u.%u queue_family=%u swapchain=%dx%d images=%u", di.device_name.c_str(),
+                      (api >> 22) & 0x7fu, (api >> 12) & 0x3ffu, api & 0xfffu, vkb.queue_family(),
+                      vk_presenter.extent().w, vk_presenter.extent().h, vkb.image_count()));
+        milestone(present::milestone::kVkCaps, present::summarize_vk_caps(present::evaluate_vk_caps(di)));
+        gpu_status = "Vulkan: NXVK " + di.device_name + " (ADR 0024)";
+    } else {
+        milestone(present::milestone::kVkDeviceFail,
+                  fmt("step=%s vkresult=%d fallback=nwindow-fb", vkb.fail_step(), static_cast<int>(vkb.last_result())));
+        gpu_status = std::string("Vulkan: failed at ") + vkb.fail_step() + ", framebuffer fallback (ADR 0024)";
+    }
+#else
+    gpu_status = "Vulkan: not in this build (make NGB_VULKAN=1, ADR 0024)";
+    milestone(present::milestone::kVkDeviceSkipped, "reason=built-without-nxvk adr=0024");
+#endif
+    present::Presenter& presenter = *active;
+    auto backend_rc = [&]() -> int {
+#if NGB_HAVE_VULKAN
+        if (active == &vk_presenter) return static_cast<int>(vkb.last_result());
+#endif
+        return static_cast<int>(fb.last_result());
+    };
     int rc = 0;
-    if (!presenter.open(mode)) {
-        milestone(present::milestone::kFail, fmt("display-open rc=0x%x", fb.last_result()));
+    if (!presenter.is_open() && !presenter.open(mode)) {
+        milestone(present::milestone::kFail, fmt("display-open rc=0x%x", backend_rc()));
         rc = 1;
     } else {
         const present::Extent e = presenter.extent();
         milestone(present::milestone::kDisplayOk,
                   fmt("backend=%s mode=%s %dx%d", presenter.backend_name(), present::mode_name(mode), e.w, e.h));
+        // First frame: only the clear colour. On Vulkan it is vkCmdClearColorImage on the swapchain image; on the
+        // framebuffer it is a composed cleared frame.
+        if (presenter.clear(present::kHelloClear)) {
+            milestone(present::milestone::kClearOk,
+                      fmt("%dx%d frame=1 path=%s", e.w, e.h, presenter.stats().gpu_clears ? "gpu-clear" : "cpu-compose"));
+        } else {
+            milestone(present::milestone::kFail, fmt("clear rc=%d", backend_rc()));
+            rc = 1;
+        }
     }
 
     sw::PadBackend pad;
@@ -110,7 +153,7 @@ int main(int argc, char** argv) {
     info.gpu_status = gpu_status;
     overlay::DrawList dl;
 
-    bool button_logged = false, clear_logged = false;
+    bool button_logged = false;
     const char* exit_reason = "applet";
     u64 last = now_ms(), last_input = last;
     uint64_t prev_game = 0;
@@ -124,7 +167,7 @@ int main(int argc, char** argv) {
         const present::OutputMode m = console_mode();
         if (m != presenter.mode()) {
             if (!presenter.set_mode(m)) {
-                milestone(present::milestone::kFail, fmt("swapchain-recreate rc=0x%x", fb.last_result()));
+                milestone(present::milestone::kFail, fmt("swapchain-recreate rc=%d", backend_rc()));
                 rc = 1;
                 break;
             }
@@ -173,11 +216,6 @@ int main(int argc, char** argv) {
             milestone(present::milestone::kFail, fmt("present frame=%llu", static_cast<unsigned long long>(info.frame)));
             rc = 1;
             break;
-        }
-        if (!clear_logged) {
-            const present::Extent e = presenter.extent();
-            milestone(present::milestone::kClearOk, fmt("%dx%d frame=1", e.w, e.h));
-            clear_logged = true;
         }
     }
 

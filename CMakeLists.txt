@@ -98,7 +98,7 @@ add_library(ngb_devices STATIC src/devices/nv2a.cpp src/devices/stub_device.cpp 
 target_include_directories(ngb_devices PUBLIC src/devices)
 target_compile_options(ngb_devices PRIVATE -Wall -Wextra -Wpedantic)
 target_link_libraries(ngb_devices PUBLIC ngb_mem)
-foreach(t devices devices_real devices_kshim)
+foreach(t devices devices_pfifo devices_real devices_kshim)
   add_executable(${t}_test tests/devices/test_${t}.cpp)
   target_compile_definitions(${t}_test PRIVATE NGB_TEST_NAME="${t}")
   target_link_libraries(${t}_test PRIVATE ngb_devices Threads::Threads)
