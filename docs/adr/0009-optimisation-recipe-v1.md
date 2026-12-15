@@ -1,6 +1,6 @@
 # ADR 0009: Optimisation recipe v1 (default flags and code-generation policy for recompiled code)
 
-- Status: **Proposed** (founder accepts; to be re-checked on a real Switch with `ngb-bench` before the first game build)
+- Status: Accepted (2026-12-15, standing policy); caveat: the ranked levers are proxy evidence (ARM proxies), to be re-checked with `ngb-bench` on a real Switch before the first game build
 - Date: 2026-12-15
 - Deciders: founder (accepts); proposed by `perf-engineer`
 - Related: [BENCH_RESULTS.md](../architecture/BENCH_RESULTS.md) (the evidence),

@@ -1,6 +1,6 @@
 # ADR 0012: Platform layer code split, diagnostics app
 
-- Status: Proposed
+- Status: Accepted (2026-12-15, standing policy); PC-1..PC-6 blocked on hardware or the disc
 - Date: 2026-12-15
 - Deciders: founder (accepts); proposed by switch-platform-engineer
 

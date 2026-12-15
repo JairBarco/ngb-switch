@@ -1,6 +1,6 @@
 # ADR 0014: Guest-thread scheduler: deterministic fibers with preemption points
 
-- Status: Proposed
+- Status: Accepted (2026-12-15, standing policy); S2 and S4 blocked on a game trace and a hardware run
 - Date: 2026-12-15
 - Deciders: founder (accepts); proposed by `perf-engineer` with `switch-platform-engineer`
 - Related: [ADR 0004](0004-performance-strategy.md) (strategy step 2: "scheduler model A"),

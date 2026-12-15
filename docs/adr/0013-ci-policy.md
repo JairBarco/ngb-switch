@@ -1,6 +1,6 @@
 # ADR 0013: CI policy and the game-data guard
 
-Status: proposed. Date: 2026-12-15. Owner: build-ci-engineer. Extends ADR 0006 (toolchain and build), ADR 0008 (legal).
+Status: Accepted (2026-12-15, standing policy); REV-2 (allow-list semantics) code change still open. Date: 2026-12-15. Owner: build-ci-engineer. Extends ADR 0006 (toolchain and build), ADR 0008 (legal).
 
 ## Context
 The repository is public and must never hold game data or anything generated from it. A single extension/size check is

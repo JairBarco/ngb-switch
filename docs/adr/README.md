@@ -5,7 +5,7 @@ Numbers are allocated by the orchestrator; never reuse one. An ADR is not edited
 supersede it with a new ADR instead.
 
 Statuses: `Proposed`, `Accepted`, `Superseded by NNNN`, `Rejected`. Agents propose; the founder accepts
-(see `docs/OPEN_QUESTIONS.md`). ADRs 0001-0008 were accepted on 2026-12-15 (founder, chat); legal caveats are kept
+(see `docs/OPEN_QUESTIONS.md`). ADRs 0001-0008 were accepted on 2026-12-15 (founder, chat) and 0009-0016 the same day under the standing policy in AGENTS.md (0009: proxy-benchmark caveat; 0015: legal working assumption, lawyer review owed); legal caveats are kept
 in each ADR and the decisions are listed in [`../DECISIONS_LOG.md`](../DECISIONS_LOG.md).
 
 Start from [`0000-template.md`](0000-template.md).
@@ -20,13 +20,13 @@ Start from [`0000-template.md`](0000-template.md).
 | 0006 | [Toolchain, build system and CI](0006-toolchain-build-ci.md) | Accepted (2026-12-15) |
 | 0007 | [Settings architecture](0007-settings-architecture.md) | Accepted (2026-12-15) |
 | 0008 | [Legal stance and contribution terms](0008-legal-stance.md) | Accepted (2026-12-15) |
-| 0009 | [Optimisation recipe v1](0009-optimisation-recipe-v1.md) | Proposed |
-| 0010 | [User build driver](0010-user-build-driver.md) | Proposed |
-| 0011 | [Module boundaries of the graphics library (`src/gfx`)](0011-gfx-module-boundaries.md) | Proposed |
-| 0012 | [Platform layer code split, diagnostics app](0012-platform-layer-code.md) | Proposed |
-| 0013 | [CI policy and the game-data guard](0013-ci-policy.md) | Proposed |
-| 0014 | [Guest-thread scheduler: deterministic fibers with preemption points](0014-guest-thread-scheduler.md) | Proposed |
-| 0015 | [Kernel shim design and licensing](0015-kernel-shim.md) | Proposed |
-| 0016 | [Overlay menu architecture](0016-overlay-menu.md) | Proposed |
+| 0009 | [Optimisation recipe v1](0009-optimisation-recipe-v1.md) | Accepted (2026-12-15) with caveat |
+| 0010 | [User build driver](0010-user-build-driver.md) | Accepted (2026-12-15) |
+| 0011 | [Module boundaries of the graphics library (`src/gfx`)](0011-gfx-module-boundaries.md) | Accepted (2026-12-15) |
+| 0012 | [Platform layer code split, diagnostics app](0012-platform-layer-code.md) | Accepted (2026-12-15) |
+| 0013 | [CI policy and the game-data guard](0013-ci-policy.md) | Accepted (2026-12-15) |
+| 0014 | [Guest-thread scheduler: deterministic fibers with preemption points](0014-guest-thread-scheduler.md) | Accepted (2026-12-15) |
+| 0015 | [Kernel shim design and licensing](0015-kernel-shim.md) | Accepted (2026-12-15) with caveat |
+| 0016 | [Overlay menu architecture](0016-overlay-menu.md) | Accepted (2026-12-15) |
 
 Add a row when you add an ADR (rows from parallel PRs are merged by the maintainer).

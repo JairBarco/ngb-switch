@@ -1,6 +1,6 @@
 # ADR 0011: Module boundaries of the graphics library (`src/gfx`)
 
-- Status: Proposed
+- Status: Accepted (2026-12-15, standing policy); GFX-2..GFX-5 stay unverified until hardware/game evidence
 - Date: 2026-12-15
 - Deciders: founder (accepts); proposed by `gpu-renderer-engineer` (task GFX, branch `feat/renderer-harness`)
 - Related: [ADR 0003](0003-renderer-backend-switch.md) (accepted 2026-12-15; backend: ngbrecomp's Vulkan renderer on NVK now, deko3d only
