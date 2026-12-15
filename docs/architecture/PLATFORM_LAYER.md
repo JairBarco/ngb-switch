@@ -1,7 +1,7 @@
 # Switch platform layer (design)
 
 Scope: everything between the recompiled game and Horizon OS except GPU and CPU/recompilation: input, audio, save data,
-filesystem layout, display and applet lifecycle, memory limits, logging. Status: **design only**; no code runs on a console.
+filesystem layout, display and applet lifecycle, memory limits, logging. Status: design; implemented as portable code + libnx backend, see [PLATFORM_CODE.md](PLATFORM_CODE.md) (never run on a console yet).
 libnx API names below come from memory of libnx (https://github.com/switchbrew/libnx) and are **unverified** against the
 header version that CI will pin; switch-platform-engineer must check them when the toolchain exists.
 Related: [SETTINGS.md](SETTINGS.md), [ADR 0007](../adr/0007-settings-architecture.md).

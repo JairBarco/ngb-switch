@@ -1,9 +1,25 @@
 # Switch homebrew build (devkitA64 + libnx). Run inside the devkitpro/devkita64 image or a local devkitPro install:
-#   make            -> ngb-switch.nro
-#   make clean
+#   make                       -> ngb-switch.nro (hello-world) and ngb-diag.nro (console diagnostics, src/switch/diag)
+#   make APP=ngb-switch        -> only the hello-world NRO
+#   make APP=ngb-diag          -> only the diagnostics NRO
+#   make clean                 -> cleans both
+# Known limitation: a repo path containing spaces breaks the VPATH/recursive-make logic (and devkitPro's rules);
+# build from a path without spaces (docs/BUILDING.md).
 # Structure follows the standard libnx application template (switchbrew/switch-examples, templates/application);
 # this file is written for this project, not copied. Host tests use CMakeLists.txt instead.
 .SUFFIXES:
+
+# No APP given: build every app by re-invoking make once per app (APP on the command line also reaches the
+# recursive make inside the build directory through MAKEFLAGS).
+ifeq ($(origin APP),undefined)
+.PHONY: all clean ngb-switch ngb-diag
+all: ngb-switch ngb-diag
+ngb-switch ngb-diag:
+	@$(MAKE) --no-print-directory APP=$@
+clean:
+	@$(MAKE) --no-print-directory APP=ngb-switch clean
+	@$(MAKE) --no-print-directory APP=ngb-diag clean
+else
 
 ifeq ($(strip $(DEVKITPRO)),)
 $(error "Please set DEVKITPRO in your environment. export DEVKITPRO=<path to>/devkitpro")
@@ -16,12 +32,22 @@ endif
 TOPDIR ?= $(CURDIR)
 include $(DEVKITPRO)/libnx/switch_rules
 
-TARGET   := ngb-switch
-BUILD    := build-switch
-SOURCES  := src/switch src/core
-INCLUDES := src/core/include
-
+ifeq ($(APP),ngb-switch)
+TARGET      := ngb-switch
+BUILD       := build-switch
+SOURCES     := src/switch src/core
+INCLUDES    := src/core/include
 APP_TITLE   := ngb-switch
+else ifeq ($(APP),ngb-diag)
+TARGET      := ngb-diag
+BUILD       := build-diag
+SOURCES     := src/switch/diag src/switch/backend src/platform src/core
+INCLUDES    := src/core/include src/platform src/switch/backend src/switch/diag
+APP_TITLE   := ngb-diag
+else
+$(error Unknown APP '$(APP)': use ngb-switch or ngb-diag)
+endif
+
 APP_AUTHOR  := ngb-switch contributors
 APP_VERSION := 0.0.1
 
@@ -70,3 +96,5 @@ $(OUTPUT).elf: $(OFILES)
 -include $(DEPENDS)
 
 endif
+
+endif # APP selected
