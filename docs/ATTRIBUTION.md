@@ -69,3 +69,17 @@ licensing notes.
 | Cxbx-Reloaded | https://github.com/Cxbx-Reloaded/Cxbx-Reloaded/tree/585c49a50af1 | `585c49a50af1` | GPL-2.0-or-later (file headers); repo GPL-2.0 | Read | KeQueryPerformanceFrequency value, KeTimeIncrement, tray-state values, EEPROM defaults and enumerations, 64 KB granularity, top-down contiguous search, 0x80000000 contiguous window, MmMapIoSpace and MmClaimGpuInstanceMemory behaviour, one-entry NtQueryDirectoryFile |
 | xemu `hw/xbox/smbus_xbox_smc.c` | https://github.com/xemu-project/xemu/blob/9896f073e739/hw/xbox/smbus_xbox_smc.c | `9896f073e739` | MIT-style notice in that file (repo GPL-2.0) | Read | SMC tray-state values (second source) |
 | FIPS 180-4 (SHA-1), RFC 2104 (HMAC), RFC 2202 test vectors, RC4 (public description) | public standards | n/a | standards | Read | Algorithms and test vectors implemented from the specifications |
+
+## ADR 0019 (docs/adr-0019-mac-testrun): pre-hardware test runs on macOS
+No third-party code was copied. The host-shell libraries are planned **dynamic-link dependencies installed by the
+user** (Homebrew or the LunarG SDK), never vendored and never distributed by this project, so no NOTICE file is needed.
+If a host binary is ever distributed (not planned), Apache-2.0 §4 requires shipping the licence texts and the NOTICE
+content of MoltenVK and the Vulkan loader with it. Licence compatibility with GPL-3.0-or-later: FSF licence list,
+<https://www.gnu.org/licenses/license-list.html>. Working assumption, not legal advice, lawyer review owed.
+
+| Source | URL | Version read | Licence (as read) | Status | What was used |
+|---|---|---|---|---|---|
+| MoltenVK (Khronos) | https://github.com/KhronosGroup/MoltenVK | not pinned | Apache-2.0 | Planned dependency (user-installed, dynamic link) | Vulkan-on-Metal driver for the host shell (ADR 0019 (b)) |
+| Vulkan loader (Khronos) | https://github.com/KhronosGroup/Vulkan-Loader | not pinned | Apache-2.0 | Planned dependency (user-installed, dynamic link) | Vulkan loader for the host shell |
+| SDL2 (libsdl.org) or GLFW | https://github.com/libsdl-org/SDL, https://github.com/glfw/glfw | not pinned | zlib | Planned dependency, one of the two (user-installed, dynamic link) | Window, surface, input and audio for the host shell |
+| Ryubing (Ryujinx fork) | https://git.ryujinx.app/ryubing/ryujinx; read on the GitHub copy `Leuconoe/Ryubing` | `69f2c09` (copy, **unverified** against canonical) | MIT | Read for facts | Homebrew launch behaviour without firmware or keys, command-line flags (ADR 0019 (a)). Nothing from the emulator enters the repo or CI |
