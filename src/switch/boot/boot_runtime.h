@@ -3,5 +3,6 @@
 #pragma once
 #include <stddef.h>
 
-int ngb_boot_runtime_init(char* status, size_t size);  // 0 on success; status gets a one-line summary
+// Boots the title (ADR 0023) and returns when the run ends; status gets the shareable report. 0 = entry reached.
+int ngb_boot_runtime_init(const char* argv0, char* status, size_t size);
 void ngb_boot_runtime_exit(void);

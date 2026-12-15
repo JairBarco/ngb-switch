@@ -30,6 +30,7 @@ uint32_t g_recomp_capture_va = 0;   // differential capture: not supported, so n
 
 void (*ngb_rt_spin_hook)(uint32_t) = nullptr;
 void (*ngb_rt_log_sink)(const char*) = nullptr;
+void (*ngb_rt_kernel_hook)(uint32_t, const ngb_rt_kregs*, const ngb_rt_kregs*) = nullptr;
 
 void ngb_rt_regs_snapshot(uint32_t out[4]);  // rt_gen_bridge.c
 
@@ -40,6 +41,7 @@ namespace {
 ngb::kshim::Kernel* g_kernel = nullptr;
 std::mutex g_mu;
 ngb_rt_stats g_stats{};
+uint64_t g_hits[ngb::kshim::kLastOrdinal + 1] = {};
 
 // Log-once set: open addressing over (kind pointer hash, key); bounded so a flood cannot grow memory.
 constexpr size_t kOnceSlots = 4096;
@@ -126,7 +128,9 @@ void ngb_rt_kernel_call(uint32_t ordinal, ngb_rt_kregs* r) {
         std::lock_guard<std::mutex> lk(g_mu);
         ++g_stats.kernel_calls;
         if (!g_kernel) ++g_stats.kernel_unattached;
+        if (ordinal <= ngb::kshim::kLastOrdinal) ++g_hits[ordinal];
     }
+    const ngb_rt_kregs in = *r;
     if (g_kernel) {
         ngb::kshim::CpuRegs c;
         c.eax = r->eax;
@@ -138,6 +142,7 @@ void ngb_rt_kernel_call(uint32_t ordinal, ngb_rt_kregs* r) {
         r->ecx = c.ecx;
         r->edx = c.edx;
         r->esp = c.esp;
+        if (ngb_rt_kernel_hook) ngb_rt_kernel_hook(ordinal, &in, r);
         return;
     }
     // No kernel attached (link tests, or a call before boot finished): answer and keep the stack balanced.
@@ -209,7 +214,16 @@ void recomp_spin_pause(uint32_t loop_va) {
         std::lock_guard<std::mutex> lk(g_mu);
         ++g_stats.spin_pauses;
     }
-    if (ngb_rt_spin_hook) ngb_rt_spin_hook(loop_va);
+    if (!ngb_rt_spin_hook) return;
+    // The hook may switch guest threads: keep this thread's registers on its own host stack (ADR 0023).
+    alignas(16) unsigned char saved[1024];
+    if (ngb_rt_regs_size() > sizeof saved) {
+        ngb_rt_log_once("spin", 0, "register block larger than the save buffer; spin hook skipped");
+        return;
+    }
+    ngb_rt_regs_save(saved);
+    ngb_rt_spin_hook(loop_va);
+    ngb_rt_regs_load(saved);
 }
 
 // RDTSC: the Xbox CPU clock, 733.33 MHz (xboxdevwiki "Xbox Hardware Specifications", unverified to the Hz).
@@ -257,6 +271,16 @@ void ngb_rt_attach_kernel(ngb::kshim::Kernel* k) {
 }
 
 ngb::kshim::Kernel* ngb_rt_kernel() { return g_kernel; }
+
+extern "C" uint64_t ngb_rt_kernel_hits(uint32_t ordinal) {
+    std::lock_guard<std::mutex> lk(g_mu);
+    return ordinal <= ngb::kshim::kLastOrdinal ? g_hits[ordinal] : 0;
+}
+
+extern "C" void ngb_rt_set_code_range(uint32_t lo, uint32_t hi) {
+    g_xbox_code_lo = lo;
+    g_xbox_code_hi = hi;
+}
 
 int ngb_rt_bind_kernel_imports(uint32_t thunk_va) {
     if (!g_kernel) return -1;

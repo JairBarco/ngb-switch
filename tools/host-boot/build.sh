@@ -1,0 +1,68 @@
+#!/bin/sh
+# Builds the host boot harness (see Makefile). Space-safe: every path is quoted.
+set -eu
+# Local only (ADR 0023): never in CI, checked before anything is read or created.
+if [ -n "${CI:-}" ] || [ -n "${GITHUB_ACTIONS:-}" ]; then echo "host-boot: local only, not built in CI"; exit 3; fi
+here=$(cd "$(dirname "$0")" && pwd)
+repo=$(cd "$here/../.." && pwd -P)
+: "${NGB_GEN_DIR:?NGB_GEN_DIR is required}"
+NGB_TOOLKIT_DIR=${NGB_TOOLKIT_DIR:-}
+out=${NGB_HOST_OUT:-$HOME/ngb-local/host-boot}
+case "$out" in /*) ;; *) echo "host-boot: NGB_HOST_OUT must be an absolute path"; exit 2;; esac
+case "$NGB_GEN_DIR" in /*) ;; *) echo "host-boot: NGB_GEN_DIR must be an absolute path"; exit 2;; esac
+# Guard: game-derived objects and binaries must never land inside the repository (AGENTS.md legal guardrails).
+# Checked on the nearest existing ancestor (symlinks resolved) before anything is created.
+anc=$out
+while [ ! -d "$anc" ]; do anc=$(dirname "$anc"); done
+anc=$(cd "$anc" && pwd -P)
+case "$anc/" in "$repo"/*) echo "host-boot: refusing NGB_HOST_OUT inside the repository ($out)"; exit 3;; esac
+mkdir -p "$out"
+out=$(cd "$out" && pwd -P)
+case "$out/" in "$repo"/*) echo "host-boot: refusing NGB_HOST_OUT inside the repository ($out)"; exit 3;; esac
+gen=$(cd "$NGB_GEN_DIR" && pwd -P)
+case "$gen/" in "$repo"/*) echo "host-boot: refusing an NGB_GEN_DIR inside the repository ($gen)"; exit 3;; esac
+
+CC=${CC:-cc}
+CXX=${CXX:-c++}
+JOBS=${JOBS:-8}
+GEN_OPT=${GEN_OPT:--O1}
+# The repository path may contain spaces; reach it through a link in the output dir so flags need no quoting.
+ln -sfn "$repo" "$out/repo"
+src="$out/repo/src"
+case "$src" in *" "*) echo "host-boot: NGB_HOST_OUT must not contain spaces"; exit 2;; esac
+inc="-I$src/recomp_rt -I$src/kshim -I$src/sched -I$src/glue -I$src/devices -I$src/platform -I$src/platform/mem -I$src/core/include"
+geninc="-I$gen"
+[ -n "$NGB_TOOLKIT_DIR" ] && geninc="$geninc -I$(cd "$NGB_TOOLKIT_DIR" && pwd -P)/include"
+mkdir -p "$out/obj/gen" "$out/obj/rt"
+
+# Lifted chunks: cached by mtime, compiled in parallel (-w: generated code; flags per ADR 0022).
+ls "$gen"/*.c > "$out/gen.list"
+while IFS= read -r f; do
+  o="$out/obj/gen/$(basename "$f" .c).o"
+  if [ ! -f "$o" ] || [ "$f" -nt "$o" ]; then printf '%s\n' "$f"; fi
+done < "$out/gen.list" > "$out/gen.todo"
+n=$(wc -l < "$out/gen.todo" | tr -d ' ')
+echo "host-boot: compiling $n lifted file(s) with $GEN_OPT, $JOBS jobs"
+export CC GEN_OPT geninc out
+tr '\n' '\0' < "$out/gen.todo" | xargs -0 -n1 -P "$JOBS" sh -c \
+  '$CC $GEN_OPT -g0 -fno-strict-aliasing -fwrapv -w $geninc -c "$1" -o "$out/obj/gen/$(basename "$1" .c).o"' sh
+
+# Our runtime (small; always rebuilt).
+rt_src="recomp_rt/rt_runtime.cpp recomp_rt/rt_boot.cpp kshim/diag.cpp kshim/guest_mem.cpp kshim/mm.cpp kshim/pool.cpp
+kshim/ob.cpp kshim/vfs.cpp kshim/exports.cpp kshim/kernel.cpp kshim/file_io.cpp kshim/ke.cpp kshim/rtl.cpp kshim/hal.cpp
+kshim/xcrypt.cpp kshim/dispatch.cpp kshim/binding.cpp kshim/posix_vfs.cpp kshim/xbe_image.cpp sched/fiber.cpp
+sched/scheduler.cpp sched/trace.cpp sched/ngb_sched_c.cpp glue/sched_adapter.cpp glue/guest_seh.cpp glue/vblank.cpp
+devices/nv2a.cpp devices/stub_device.cpp devices/xbox_devices.cpp platform/path_map.cpp platform/mem/a64_ldst.cpp
+platform/mem/mmio_bus.cpp platform/mem/mmio_fault.cpp platform/mem/posix_fault_host.cpp platform/mem/guest_space.cpp"
+objs=""
+for s in $rt_src; do
+  o="$out/obj/rt/$(echo "$s" | tr '/' '_' | sed 's/\.cpp$/.o/')"
+  $CXX -std=c++17 -O2 -g $inc -c "$src/$s" -o "$o" &
+  objs="$objs $o"
+done
+$CC -O2 -g -fno-strict-aliasing -fwrapv -w $geninc $inc -c "$src/recomp_rt/rt_gen_bridge.c" -o "$out/obj/rt/rt_gen_bridge.o" &
+$CXX -std=c++17 -O2 -g $inc -c "$out/repo/tools/host-boot/main.cpp" -o "$out/obj/rt/main.o" &
+wait
+# shellcheck disable=SC2086
+$CXX -o "$out/ngb-host-boot" $objs "$out/obj/rt/rt_gen_bridge.o" "$out/obj/rt/main.o" "$out"/obj/gen/*.o -lpthread
+echo "host-boot: built $out/ngb-host-boot"

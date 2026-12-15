@@ -133,14 +133,18 @@ MappedPath map_xbox_path(const PathRoots& roots, std::string_view p) {
         if (pp.size() >= 2 && fold_equal(pp[0], "Device")) {
             if (fold_equal(pp[1], "CdRom0")) { drive = Drive::D; first = 2; }
             else if (pp.size() >= 3 && fold_equal(pp[1], "Harddisk0")) {
-                // Partition numbers: 1 = E, 2 = X, 3 = Y, 4 = Z (public xboxdevwiki convention; UNVERIFIED here).
+                // Partition numbers: 0 = raw disk start, 1 = E (data), 2 = C (system), 3 = X, 4 = Y, 5 = Z (cache);
+                // xboxdevwiki "Hard Drive" partition table and Cxbx-Reloaded's device mapping agree (UNVERIFIED here).
+                // ADR 0023: the title opened Partition5 on the host boot harness, which the old 2..4 = X..Z map lacked.
                 const std::string_view pn = pp[2];
                 if (pn.size() == 10 && fold_equal(pn.substr(0, 9), "Partition")) {
                     switch (pn[9]) {
+                        case '0': drive = Drive::P0; break;
                         case '1': drive = Drive::E; break;
-                        case '2': drive = Drive::X; break;
-                        case '3': drive = Drive::Y; break;
-                        case '4': drive = Drive::Z; break;
+                        case '2': drive = Drive::C; break;
+                        case '3': drive = Drive::X; break;
+                        case '4': drive = Drive::Y; break;
+                        case '5': drive = Drive::Z; break;
                         default: return fail(PathError::UnknownDrive);
                     }
                     first = 3;
@@ -176,10 +180,12 @@ MappedPath map_xbox_path(const PathRoots& roots, std::string_view p) {
     switch (drive) {
         case Drive::D: prefix = "game"; writable = false; break;
         case Drive::E:
-            // Only the standard top-level folders are mapped; saves are kept as saves/UDATA/... and saves/TDATA/...
-            if (comps.empty() || !(fold_equal(comps[0], "UDATA") || fold_equal(comps[0], "TDATA"))) return fail(PathError::NotMapped);
+            // Only the partition root and the standard top-level folders are mapped; saves are kept as
+            // saves/UDATA/... and saves/TDATA/... The root itself is saves/: XAPI opens the root of Partition1
+            // at start-up (seen on the host boot harness, ADR 0023) and a title treats a failure as a bad drive.
+            if (!comps.empty() && !(fold_equal(comps[0], "UDATA") || fold_equal(comps[0], "TDATA"))) return fail(PathError::NotMapped);
             prefix = "saves";
-            comps[0] = ascii_lower(comps[0]) == "udata" ? "UDATA" : "TDATA";
+            if (!comps.empty()) comps[0] = ascii_lower(comps[0]) == "udata" ? "UDATA" : "TDATA";
             // Spell this title's own folder like T: and U: do, so E:\TDATA\5443000d and T:\ are one host folder.
             if (comps.size() >= 2 && valid_title_id(roots.title_id) && fold_equal(comps[1], roots.title_id))
                 comps[1] = roots.title_id;
@@ -197,6 +203,11 @@ MappedPath map_xbox_path(const PathRoots& roots, std::string_view p) {
         case Drive::X: prefix = "cache/X"; break;
         case Drive::Y: prefix = "cache/Y"; break;
         case Drive::C: prefix = "cache/C"; break;
+        case Drive::P0:
+            if (!comps.empty()) return fail(PathError::NotMapped);
+            prefix = "cache";
+            comps.push_back("partition0.img");
+            break;
     }
 
     std::string host = roots.root;

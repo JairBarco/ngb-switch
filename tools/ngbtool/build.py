@@ -69,7 +69,9 @@ class Options:
     cache: Optional[str] = None
     offline: bool = False
     archive: Optional[str] = None
-    annotations_root: str = os.path.join(paths.REPO_ROOT, "annotations")
+    # NGB_ANNOTATIONS_ROOT: a local annotation tree (e.g. ~/ngb-local/annotations) for addresses found on the host
+    # boot harness that are not reviewed for the repository yet (ADR 0023).
+    annotations_root: str = os.environ.get("NGB_ANNOTATIONS_ROOT") or os.path.join(paths.REPO_ROOT, "annotations")
     switch_src: str = paths.REPO_ROOT
     game_files_mode: str = "copy"
     nro: Optional[str] = None

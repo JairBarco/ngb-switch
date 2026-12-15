@@ -22,6 +22,7 @@
 #ifndef NGB_RECOMP_RT_H
 #define NGB_RECOMP_RT_H
 
+#include <stddef.h>
 #include <stdint.h>
 
 #ifdef __cplusplus
@@ -43,6 +44,26 @@ int ngb_rt_kernel_ordinal(uint32_t va, uint32_t *ordinal);
 /* Performs the kernel call (rt_runtime.cpp). With no kernel attached, logs once per ordinal, returns
  * STATUS_NOT_IMPLEMENTED in eax and pops the frame the export table describes, so a test can keep going. */
 void ngb_rt_kernel_call(uint32_t ordinal, ngb_rt_kregs *r);
+
+/* Called after every kernel call with the ordinal and the register state before (in) and after (out); the boot
+ * harness uses it for its progress report (first call of each export, files opened). Default: none. */
+extern void (*ngb_rt_kernel_hook)(uint32_t ordinal, const ngb_rt_kregs *in, const ngb_rt_kregs *out);
+/* Number of calls made to `ordinal` so far. */
+uint64_t ngb_rt_kernel_hits(uint32_t ordinal);
+
+/* Title code range for the lifter's indirect-call check (g_xbox_code_lo/hi; from the XBE's executable sections). */
+void ngb_rt_set_code_range(uint32_t lo, uint32_t hi);
+
+/* The lifter's register block (rt_gen_bridge.c): its size, and copies out of and into the calling host thread's
+ * block. Used around preemption points other than kernel calls (ADR 0023). */
+size_t ngb_rt_regs_size(void);
+void ngb_rt_regs_save(void *dst);
+void ngb_rt_regs_load(const void *src);
+
+/* Runs guest `routine` (stdcall, nargs arguments) on a fresh register state with esp/fs_base given, through the
+ * manual then the generated dispatch tier, and restores the caller's registers. Returns eax (0 and a log line if
+ * no translated function exists at routine). rt_gen_bridge.c. */
+uint32_t ngb_rt_enter(uint32_t routine, uint32_t esp, uint32_t fs_base, const uint32_t *args, uint32_t nargs);
 
 /* Log `msg` once per (kind, key) pair; returns nonzero the first time. Thread-safe, bounded (after 4096 distinct
  * pairs further ones are counted but not logged). */

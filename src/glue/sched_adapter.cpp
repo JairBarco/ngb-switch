@@ -189,10 +189,16 @@ NTSTATUS_ SchedAdapter::create_thread(const kshim::ThreadStart& start, uint32_t&
     c.esp = c.tls_base;  // 16-byte aligned: top, kTibSize and tls are
     k_->mem.fill(c.tls_base, 0, tls + kTibSize);
     k_->mem.wr32(c.fs_base + 0x00, 0xFFFFFFFFu);  // NT_TIB.ExceptionList: end of the SEH chain
-    k_->mem.wr32(c.fs_base + 0x04, c.tls_base);   // StackBase (below the TLS block)
+    // StackBase = the end of the TLS data (TlsData + TlsDataSize): the title's TLS index is negative,
+    // -(TlsDataSize / 4) (seen on the host boot harness, ADR 0023), so [StackBase + 4 * index] is the slot at TlsData.
+    k_->mem.wr32(c.fs_base + 0x04, c.tls_base + start.tls_size);
     k_->mem.wr32(c.fs_base + 0x08, c.stack_limit);
     k_->mem.wr32(c.fs_base + 0x18, c.fs_base);    // Self
     k_->mem.wr32(c.fs_base + 0x28, start.thread_object);  // KPCR.PrcbData.CurrentThread (unverified offset)
+    // KTHREAD.TlsData (+0x28, nxdk xboxkrnl.h) = the start of the TLS block. XAPI's thread start writes the slot
+    // [TlsData] = TlsData + 4 and copies the title's TLS template after it, so compiler TLS access
+    // ([fs:4 + 4 * tls_index], index negative) reaches the data (lifted code on the host boot harness, ADR 0023).
+    if (start.thread_object) k_->mem.wr32(start.thread_object + 0x28, tls ? c.tls_base : 0);
 
     ThreadRec* rp = r.get();
     char name[32];

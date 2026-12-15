@@ -567,8 +567,8 @@ OBJECT_ATTRIBUTES (RootDirectory + ANSI ObjectName)
   which targets exactly is (U)). Without a link, `\??\D:\x` still works because the path mapper accepts drive
   letters. Device objects exist for `\Device\CdRom0` and `\Device\Harddisk0\Partition1..5`. The partition-to-drive
   table is the platform layer's ([PLATFORM_CODE.md](PLATFORM_CODE.md) section 4); note that xboxdevwiki
-  ([Hard Drive](https://xboxdevwiki.net/Hard_Drive)) lists Partition2 = C (system) and 3/4/5 = X/Y/Z, while
-  `path_map` maps 2/3/4 to X/Y/Z: a mismatch to resolve in `src/platform` (open question K4).
+  ([Hard Drive](https://xboxdevwiki.net/Hard_Drive)) lists Partition2 = C (system) and 3/4/5 = X/Y/Z, and
+  `path_map` follows it since ADR 0023 (open question K4, resolved).
 - `NtCreateFile`/`NtOpenFile`/`IoCreateFile`: the six dispositions with the NT `Information` values, directory and
   non-directory options, `FILE_DELETE_ON_CLOSE`; `D:` is read-only (`STATUS_ACCESS_DENIED`); a writable drive's
   root directory is created on first use (a console always has it).

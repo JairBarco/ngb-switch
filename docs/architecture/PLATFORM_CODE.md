@@ -76,13 +76,14 @@ and maps:
 | Drive | Host (under `<root>`) | Writable |
 |---|---|---|
 | `D:` | `game/` | no |
-| `E:` | `saves/UDATA/...` and `saves/TDATA/...` only; any other `E:` folder is `NotMapped` | yes |
+| `E:` | the root (`saves/`), `saves/UDATA/...` and `saves/TDATA/...` only; any other `E:` folder is `NotMapped` | yes |
 | `T:` | `saves/TDATA/<title id>/` (same folder as `E:\TDATA\<title id>`; `NotMapped` without a valid title id) | yes |
 | `U:` | `saves/UDATA/<title_id>/` (title id config, `00000000` until the XBE is read) | yes |
 | `Z:` `X:` `Y:` `C:` | `cache/Z|X|Y|C/` (disposable) | yes |
+| `\Device\Harddisk0\Partition0` | `cache/partition0.img` (the bare device only; nothing below it) | yes |
 
-Anything else is rejected, never guessed. The drive meanings and the Partition1..4 = E/X/Y/Z numbering follow public
-xboxdevwiki conventions and are **unverified** for this game. Sanitising: both separators, `.` and empty parts dropped, `..`
+Anything else is rejected, never guessed. The drive meanings and the Partition1..5 = E/C/X/Y/Z numbering (1 = E, 2 = C, 3/4/5 = X/Y/Z; open
+question K4, ADR 0023) follow public xboxdevwiki conventions ([Hard Drive](https://xboxdevwiki.net/Hard_Drive)) and are **unverified** for this game. Sanitising: both separators, `.` and empty parts dropped, `..`
 resolved lexically but **rejected if it would climb above the drive root**, reject control characters and `<>:"|?*`, trailing
 dot/space, reserved device names, invalid UTF-8 (overlongs included), components over 255 bytes, host paths over 768.
 A 5000-case structured fuzz asserts that every accepted path stays under `<root>/` and contains no `..`.

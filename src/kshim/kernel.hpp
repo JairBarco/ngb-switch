@@ -53,6 +53,8 @@ struct KernelConfig {
     uint32_t timezone_bias = 0;
     uint32_t parental_games = 0, parental_movies = 0;
     uint32_t max_handles = 4096;
+    // Host memory backing the guest window (GuestMemory's `external`); null = an owned buffer (tests).
+    uint8_t* host_window = nullptr;
 };
 
 struct CpuRegs {  // the recompiler's register model, as far as kernel calls need it

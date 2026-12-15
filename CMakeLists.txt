@@ -39,7 +39,7 @@ add_test(NAME diag_readonly COMMAND ${CMAKE_SOURCE_DIR}/scripts/check-diag-reado
 #     arm64 Linux/macOS and reports a skip elsewhere. ---
 add_library(ngb_mem STATIC
   src/platform/mem/a64_ldst.cpp src/platform/mem/mmio_bus.cpp src/platform/mem/mmio_fault.cpp
-  src/platform/mem/posix_fault_host.cpp)
+  src/platform/mem/posix_fault_host.cpp src/platform/mem/guest_space.cpp)
 target_include_directories(ngb_mem PUBLIC src/platform/mem)
 target_compile_options(ngb_mem PRIVATE -Wall -Wextra -Wpedantic)
 foreach(t a64_ldst mmio_fault posix_fault)
@@ -54,7 +54,8 @@ endforeach()
 add_library(ngb_kshim STATIC
   src/kshim/binding.cpp src/kshim/diag.cpp src/kshim/dispatch.cpp src/kshim/exports.cpp src/kshim/file_io.cpp
   src/kshim/guest_mem.cpp src/kshim/hal.cpp src/kshim/ke.cpp src/kshim/kernel.cpp src/kshim/mm.cpp src/kshim/ob.cpp
-  src/kshim/pool.cpp src/kshim/rtl.cpp src/kshim/sched_stub.cpp src/kshim/vfs.cpp src/kshim/xcrypt.cpp)
+  src/kshim/pool.cpp src/kshim/rtl.cpp src/kshim/sched_stub.cpp src/kshim/vfs.cpp src/kshim/xcrypt.cpp
+  src/kshim/posix_vfs.cpp src/kshim/xbe_image.cpp)
 target_include_directories(ngb_kshim PUBLIC src/kshim)
 target_compile_options(ngb_kshim PRIVATE -Wall -Wextra -Wpedantic)
 target_link_libraries(ngb_kshim PUBLIC ngb_platform)
