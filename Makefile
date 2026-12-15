@@ -5,8 +5,9 @@
 #   make clean                 -> cleans both
 # Known limitation: a repo path containing spaces breaks the VPATH/recursive-make logic (and devkitPro's rules);
 # build from a path without spaces (docs/BUILDING.md).
-# Structure follows the standard libnx application template (switchbrew/switch-examples, templates/application);
-# this file is written for this project, not copied. Host tests use CMakeLists.txt instead.
+# Based on the standard libnx application template (switchbrew/switch-examples, templates/application/Makefile,
+# commit d6db1e45), which is under the Creative Commons Public Domain Mark; about a third of its lines are shared
+# with that template (docs/ATTRIBUTION.md). The two-app driver, flags and paths are ours. Host tests use CMakeLists.txt.
 .SUFFIXES:
 
 # No APP given: build every app by re-invoking make once per app (APP on the command line also reaches the
