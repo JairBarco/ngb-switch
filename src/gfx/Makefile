@@ -4,7 +4,7 @@
 #   make -C src/gfx bless         rewrite the goldens from the CPU reference (only in a PR that says why)
 #   make -C src/gfx vk-runner     build the Vulkan scene runner (needs libvulkan-dev + glslangValidator; CI)
 CXX ?= c++
-SAN ?= -fsanitize=address,undefined
+SAN ?= -fsanitize=address,undefined -fno-sanitize-recover=undefined
 CXXFLAGS ?= -std=c++17 -O1 -g -Wall -Wextra -Wpedantic -Werror $(SAN)
 BUILD ?= build
 # Relative paths on purpose: the checkout may live under a directory with spaces, which make cannot quote.

@@ -1,0 +1,610 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "menu.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+
+namespace ngb::overlay {
+namespace {
+
+using namespace ngb::settings;
+
+const int kAniso[5] = {1, 2, 4, 8, 16};
+
+struct Meta { ItemKind kind; int min, max, step; };
+
+Meta meta_of(Field f) {
+    switch (f) {
+        case Field::Language: return {ItemKind::Choice, 0, 0, 1};
+        case Field::ProfileSelect: return {ItemKind::Choice, 0, 2, 1};
+        case Field::PerfOverlay: case Field::LargeText: case Field::HighContrast:
+        case Field::Bloom: case Field::PostProcessing: case Field::Widescreen: case Field::VSync:
+            return {ItemKind::Toggle, 0, 1, 1};
+        case Field::Layout: return {ItemKind::Choice, 0, 1, 1};
+        case Field::DeadzoneLeft: case Field::DeadzoneRight: return {ItemKind::Number, 0, 90, 5};   // schema 0.0-0.9
+        case Field::Rumble: return {ItemKind::Number, 0, 100, 10};                                    // schema 0-100
+        case Field::ResPreset: return {ItemKind::Choice, 0, 4, 1};
+        case Field::ResScale: return {ItemKind::Number, 50, 450, 25};                                 // schema 0.5-4.5
+        case Field::Aniso: return {ItemKind::Choice, 0, 4, 1};
+        case Field::Shadows: return {ItemKind::Choice, 0, 3, 1};
+        case Field::FpsMode: return {ItemKind::Choice, 0, 2, 1};
+        case Field::EditProfile: return {ItemKind::Choice, 0, 1, 1};
+        case Field::ActSave: case Field::ActApply: case Field::ActDiscard: case Field::ActResetPage:
+        case Field::ActResetAll: case Field::ActOverwrite: return {ItemKind::Action, 0, 0, 1};
+        default: return {ItemKind::Info, 0, 0, 1};
+    }
+}
+
+bool is_profile_field(Field f) { return f >= Field::ResPreset && f <= Field::VSync; }
+
+Str label_of(Field f) {
+    switch (f) {
+        case Field::Language: return Str::Language;
+        case Field::ProfileSelect: return Str::ProfileSelect;
+        case Field::PerfOverlay: return Str::PerfOverlay;
+        case Field::LargeText: return Str::LargeText;
+        case Field::HighContrast: return Str::HighContrast;
+        case Field::Layout: return Str::Layout;
+        case Field::DeadzoneLeft: return Str::DeadzoneLeft;
+        case Field::DeadzoneRight: return Str::DeadzoneRight;
+        case Field::Rumble: return Str::Rumble;
+        case Field::ResPreset: return Str::ResPreset;
+        case Field::ResScale: return Str::ResScale;
+        case Field::Aniso: return Str::Aniso;
+        case Field::Shadows: return Str::Shadows;
+        case Field::Bloom: return Str::Bloom;
+        case Field::PostProcessing: return Str::PostProcessing;
+        case Field::Widescreen: return Str::Widescreen;
+        case Field::FpsMode: return Str::FpsMode;
+        case Field::VSync: return Str::VSync;
+        case Field::EditProfile: return Str::EditingProfile;
+        case Field::ActSave: return Str::SaveFile;
+        case Field::ActApply: return Str::ApplyPending;
+        case Field::ActDiscard: return Str::DiscardChanges;
+        case Field::ActResetPage: return Str::ResetPage;
+        case Field::ActResetAll: return Str::ResetAll;
+        case Field::ActOverwrite: return Str::OverwriteNewer;
+        default: return Str::Title;
+    }
+}
+
+int round100(double x) { return static_cast<int>(std::lround(x * 100.0)); }
+
+}  // namespace
+
+const char* page_name(Lang l, Page p) {
+    static const Str ids[kPageCount] = {Str::PageGraphics, Str::PagePerformance, Str::PageInput,
+                                        Str::PageGeneral, Str::PageInfo, Str::PageSave};
+    return tr(l, ids[static_cast<int>(p)]);
+}
+
+const std::vector<Menu::Slot>& Menu::slots() {
+    static const std::vector<Slot> v = [] {
+        std::vector<Slot> r;
+        for (Field f : {Field::Language, Field::ProfileSelect, Field::PerfOverlay, Field::LargeText, Field::HighContrast,
+                        Field::Layout, Field::DeadzoneLeft, Field::DeadzoneRight, Field::Rumble})
+            r.push_back({f, 0});
+        for (int p = 0; p < 2; ++p)
+            for (Field f : {Field::ResPreset, Field::ResScale, Field::Aniso, Field::Shadows, Field::Bloom,
+                            Field::PostProcessing, Field::Widescreen, Field::FpsMode, Field::VSync})
+                r.push_back({f, p});
+        return r;
+    }();
+    return v;
+}
+
+Menu::Menu(const Settings& loaded, OperationMode mode, Lang sys)
+    : saved_(loaded), working_(loaded), applied_(loaded), mode_(mode), system_lang_(sys) {
+    editing_ = active_profile();
+}
+
+int Menu::active_profile() const { return &profile_for(applied_, mode_) == &applied_.docked ? 0 : 1; }
+Lang Menu::lang() const { return lang_from_code(working_.general.language, system_lang_); }
+
+int Menu::language_index() const {
+    for (std::size_t i = 0; i < caps.languages.size(); ++i)
+        if (caps.languages[i] == working_.general.language) return static_cast<int>(i);
+    return -1;
+}
+
+int Menu::get(const Settings& s, const Extras& e, Slot sl) const {
+    const GraphicsProfile& g = sl.prof == 0 ? s.docked : s.handheld;
+    switch (sl.f) {
+        case Field::Language: {
+            for (std::size_t i = 0; i < caps.languages.size(); ++i)
+                if (caps.languages[i] == s.general.language) return static_cast<int>(i);
+            return -1;
+        }
+        case Field::ProfileSelect: return static_cast<int>(s.general.profile_select);
+        case Field::PerfOverlay: return s.general.performance_overlay;
+        case Field::LargeText: return e.large_text;
+        case Field::HighContrast: return e.high_contrast;
+        case Field::Layout: return static_cast<int>(s.input.layout);
+        case Field::DeadzoneLeft: return round100(s.input.deadzone_left);
+        case Field::DeadzoneRight: return round100(s.input.deadzone_right);
+        case Field::Rumble: return s.input.rumble_strength;
+        case Field::ResPreset: return static_cast<int>(g.resolution_preset);
+        case Field::ResScale: return round100(g.resolution_scale);
+        case Field::Aniso: {
+            for (int i = 0; i < 5; ++i) if (kAniso[i] == g.anisotropic) return i;
+            return 2;
+        }
+        case Field::Shadows: return static_cast<int>(g.shadow_quality);
+        case Field::Bloom: return g.bloom;
+        case Field::PostProcessing: return g.post_processing;
+        case Field::Widescreen: return g.widescreen;
+        case Field::FpsMode:
+            if (g.fps_cap == 30) return e.two_tick[sl.prof] ? 2 : 1;
+            return 0;
+        case Field::VSync: return g.vsync;
+        default: return 0;
+    }
+}
+
+void Menu::put(Settings& s, Extras& e, Slot sl, int v) const {
+    GraphicsProfile& g = sl.prof == 0 ? s.docked : s.handheld;
+    switch (sl.f) {
+        case Field::Language:
+            if (v >= 0 && v < static_cast<int>(caps.languages.size())) s.general.language = caps.languages[v];
+            break;
+        case Field::ProfileSelect: s.general.profile_select = static_cast<ProfileSelect>(v); break;
+        case Field::PerfOverlay: s.general.performance_overlay = v != 0; break;
+        case Field::LargeText: e.large_text = v != 0; break;
+        case Field::HighContrast: e.high_contrast = v != 0; break;
+        case Field::Layout: s.input.layout = static_cast<ControllerLayout>(v); break;
+        case Field::DeadzoneLeft: s.input.deadzone_left = v / 100.0; break;
+        case Field::DeadzoneRight: s.input.deadzone_right = v / 100.0; break;
+        case Field::Rumble: s.input.rumble_strength = v; break;
+        case Field::ResPreset: g.resolution_preset = static_cast<ResolutionPreset>(v); break;
+        case Field::ResScale: g.resolution_scale = v / 100.0; break;
+        case Field::Aniso: g.anisotropic = kAniso[std::clamp(v, 0, 4)]; break;
+        case Field::Shadows: g.shadow_quality = static_cast<ShadowQuality>(v); break;
+        case Field::Bloom: g.bloom = v != 0; break;
+        case Field::PostProcessing: g.post_processing = v != 0; break;
+        case Field::Widescreen: g.widescreen = v != 0; break;
+        case Field::FpsMode:
+            g.fps_cap = v == 0 ? 60 : 30;
+            e.two_tick[sl.prof] = v == 2;
+            break;
+        case Field::VSync: g.vsync = v != 0; break;
+        default: break;
+    }
+}
+
+ApplyPolicy Menu::policy_of(Slot sl) const {
+    if (is_profile_field(sl.f) && sl.prof != active_profile()) return ApplyPolicy::Inactive;
+    switch (sl.f) {
+        case Field::Language: return ApplyPolicy::Later;  // the game's own text; the overlay itself follows at once
+        case Field::Aniso: return caps.aniso_live ? ApplyPolicy::Immediate : ApplyPolicy::Later;
+        case Field::Shadows: return caps.shadows_live ? ApplyPolicy::Immediate : ApplyPolicy::Later;
+        case Field::Widescreen: return caps.widescreen_live ? ApplyPolicy::Immediate : ApplyPolicy::Later;
+        default: return ApplyPolicy::Immediate;
+    }
+}
+
+bool Menu::is_risky(Field f) const {
+    return f == Field::ResPreset || f == Field::ResScale || f == Field::FpsMode || f == Field::VSync;
+}
+
+void Menu::say(Str id, const std::string& arg) {
+    status_ = tr_fmt(lang(), id, {arg});
+    status_left_ms_ = 4000;
+}
+
+void Menu::commit(const Snapshot& before) {
+    bool applied_changed = false, risky = false;
+    for (const Slot& sl : slots()) {
+        int w = get(working_, extras_, sl);
+        if (w == get(before.working, before.extras, sl)) continue;
+        ApplyPolicy p = policy_of(sl);
+        if (p != ApplyPolicy::Later) {
+            if (get(applied_, applied_extras_, sl) != w) {
+                put(applied_, applied_extras_, sl, w);
+                applied_changed = true;
+            }
+            if (p == ApplyPolicy::Immediate && is_risky(sl.f)) {
+                // a scale step only asks when it raises the internal height above 1080 (a heavy load), so walking the
+                // scale up through 0.5-2.25 does not pop the dialog on every press
+                const int prev = get(before.working, before.extras, sl);
+                if (sl.f != Field::ResScale || (w > prev && w * 480 > 108000)) risky = true;
+            }
+        }
+    }
+    if (applied_changed && hooks.apply) hooks.apply(applied_, applied_extras_);
+    if (risky && !confirm_active_) {
+        confirm_active_ = true;
+        confirm_left_ms_ = confirm_ms;
+        confirm_before_ = before;
+    } else if (risky) {
+        confirm_left_ms_ = confirm_ms;  // another risky edit: restart the timer, keep the first snapshot
+    }
+}
+
+void Menu::revert_confirm() {
+    working_ = confirm_before_.working;
+    applied_ = confirm_before_.applied;
+    extras_ = confirm_before_.extras;
+    applied_extras_ = confirm_before_.applied_extras;
+    confirm_active_ = false;
+    if (hooks.apply) hooks.apply(applied_, applied_extras_);
+    say(Str::StatusReverted);
+}
+
+void Menu::set_value(Field f, int v) {
+    Meta m = meta_of(f);
+    if (m.kind == ItemKind::Action || m.kind == ItemKind::Info) return;
+    if (f == Field::EditProfile) {
+        editing_ = v ? 1 : 0;
+        editing_follows_mode_ = false;
+        return;
+    }
+    if (f == Field::Language) {
+        v = std::clamp(v, 0, std::max(0, static_cast<int>(caps.languages.size()) - 1));
+    } else {
+        v = std::clamp(v, m.min, m.max);
+    }
+    if (f == Field::FpsMode && v == 2 && !caps.two_tick) return;
+    Snapshot before = snap();
+    put(working_, extras_, Slot{f, is_profile_field(f) ? editing_ : 0}, v);
+    commit(before);
+}
+
+int Menu::value_of(Field f) const {
+    if (f == Field::EditProfile) return editing_;
+    return get(working_, extras_, Slot{f, is_profile_field(f) ? editing_ : 0});
+}
+
+FpsChoice Menu::fps_choice(int profile) const {
+    return static_cast<FpsChoice>(get(working_, extras_, Slot{Field::FpsMode, profile}));
+}
+
+bool Menu::fps_choice_available(int c) const { return c != 2 || caps.two_tick; }
+
+void Menu::step(Field f, int dir) {
+    Meta m = meta_of(f);
+    int cur = value_of(f);
+    if (m.kind == ItemKind::Toggle) {
+        set_value(f, cur ? 0 : 1);
+    } else if (m.kind == ItemKind::Choice) {
+        int count = f == Field::Language ? static_cast<int>(caps.languages.size()) : m.max + 1;
+        if (count <= 0) return;
+        int v = cur;
+        for (int tries = 0; tries < count; ++tries) {
+            v = ((v + dir) % count + count) % count;
+            if (f != Field::FpsMode || fps_choice_available(v)) break;
+        }
+        set_value(f, v);
+    } else if (m.kind == ItemKind::Number) {
+        // all numeric ranges are non-negative; off-grid values (hand-edited file) snap to the next grid point
+        int v = dir > 0 ? (cur / m.step + 1) * m.step : (cur % m.step == 0 ? cur - m.step : (cur / m.step) * m.step);
+        set_value(f, std::clamp(v, m.min, m.max));
+    }
+}
+
+void Menu::reset_field(Field f) {
+    if (f == Field::EditProfile) { editing_ = active_profile(); editing_follows_mode_ = true; return; }
+    Meta m = meta_of(f);
+    if (m.kind == ItemKind::Action || m.kind == ItemKind::Info) return;
+    Settings d;
+    Extras de;
+    int prof = is_profile_field(f) ? editing_ : 0;
+    Snapshot before = snap();
+    put(working_, extras_, Slot{f, prof}, get(d, de, Slot{f, prof}));
+    commit(before);
+}
+
+std::vector<Field> Menu::page_fields(Page p) const {
+    switch (p) {
+        case Page::Graphics:
+            return {Field::EditProfile, Field::ResPreset, Field::ResScale, Field::Aniso, Field::Shadows, Field::Bloom,
+                    Field::PostProcessing, Field::Widescreen};
+        case Page::Performance: return {Field::EditProfile, Field::FpsMode, Field::VSync, Field::PerfOverlay};
+        case Page::Input: return {Field::Layout, Field::DeadzoneLeft, Field::DeadzoneRight, Field::Rumble};
+        case Page::General: return {Field::Language, Field::ProfileSelect, Field::LargeText, Field::HighContrast};
+        case Page::Save: {
+            std::vector<Field> v = {Field::ActSave, Field::ActApply, Field::ActDiscard, Field::ActResetPage, Field::ActResetAll};
+            if (diag_.newer_than_supported) v.insert(v.begin() + 1, Field::ActOverwrite);
+            return v;
+        }
+        default: return {};
+    }
+}
+
+bool Menu::field_changed(Field f) const {
+    if (f == Field::EditProfile || meta_of(f).kind == ItemKind::Action || meta_of(f).kind == ItemKind::Info) return false;
+    Slot sl{f, is_profile_field(f) ? editing_ : 0};
+    return get(working_, extras_, sl) != get(saved_, saved_extras_, sl);
+}
+
+bool Menu::dirty() const {
+    for (const Slot& sl : slots())
+        if (get(working_, extras_, sl) != get(saved_, saved_extras_, sl)) return true;
+    return false;
+}
+
+bool Menu::page_dirty(Page p) const {
+    for (Field f : page_fields(p)) {
+        Meta m = meta_of(f);
+        if (m.kind == ItemKind::Action || m.kind == ItemKind::Info || f == Field::EditProfile) continue;
+        for (int prof = 0; prof < (is_profile_field(f) ? 2 : 1); ++prof) {
+            Slot sl{f, prof};
+            if (get(working_, extras_, sl) != get(saved_, saved_extras_, sl)) return true;
+        }
+    }
+    return false;
+}
+
+int Menu::pending_count() const {
+    int n = 0;
+    for (const Slot& sl : slots())
+        if (get(working_, extras_, sl) != get(applied_, applied_extras_, sl)) ++n;
+    return n;
+}
+
+std::vector<ItemView> Menu::items(Page p) const {
+    std::vector<ItemView> out;
+    const Lang L = lang();
+    if (p == Page::Info) {
+        auto row = [&](const std::string& label, const std::string& value) {
+            ItemView v;
+            v.field = Field::Info; v.kind = ItemKind::Info; v.policy = ApplyPolicy::ReadOnly;
+            v.label = label; v.value = value;
+            out.push_back(v);
+        };
+        ResolvedGraphics r = resolve(applied_, mode_);
+        row(tr(L, Str::InfoMode), tr(L, mode_ == OperationMode::Docked ? Str::InfoDocked : Str::InfoHandheld));
+        row(tr(L, Str::InfoRender), std::to_string(r.render_width) + "x" + std::to_string(r.render_height));
+        row(tr(L, Str::InfoOutput), std::to_string(r.output_width) + "x" + std::to_string(r.output_height));
+        row(tr(L, Str::InfoPending), std::to_string(pending_count()));
+        row(tr(L, Str::InfoUnsaved), tr(L, dirty() ? Str::On : Str::Off));
+        if (!diag_.error.empty()) row(tr(L, Str::InfoError), diag_.error);
+        row(tr(L, Str::InfoWarnings), diag_.warnings.empty() ? tr(L, Str::InfoNone) : std::to_string(diag_.warnings.size()));
+        for (std::size_t i = 0; i < diag_.warnings.size(); ++i) {
+            row(diag_.warnings[i], "");
+            out.back().info_index = static_cast<int>(i);
+        }
+        return out;
+    }
+    for (Field f : page_fields(p)) {
+        ItemView v;
+        Meta m = meta_of(f);
+        v.field = f; v.kind = m.kind;
+        v.label = tr(L, label_of(f));
+        const bool pf = is_profile_field(f);
+        Slot sl{f, pf ? editing_ : 0};
+        v.policy = (m.kind == ItemKind::Action || f == Field::EditProfile) ? ApplyPolicy::Local : policy_of(sl);
+        v.changed = field_changed(f);
+        const int cur = value_of(f);
+        auto onoff = [&](int x) { return std::string(tr(L, x ? Str::On : Str::Off)); };
+        switch (f) {
+            case Field::EditProfile:
+                v.value = tr(L, editing_ == 0 ? Str::ProfileDocked : Str::ProfileHandheld);
+                v.can_dec = v.can_inc = true;
+                break;
+            case Field::Language: {
+                const std::string code = cur >= 0 ? caps.languages[cur] : working_.general.language;
+                v.value = code == "auto" ? tr(L, Str::LangAuto) : code == "en" ? tr(L, Str::LangEn)
+                        : code == "es" ? tr(L, Str::LangEs) : code;
+                v.can_dec = v.can_inc = caps.languages.size() > 1;
+                break;
+            }
+            case Field::ProfileSelect:
+                v.value = cur == 0 ? tr(L, Str::ProfileAuto) : cur == 1 ? tr(L, Str::ProfileHandheld) : tr(L, Str::ProfileDocked);
+                v.can_dec = v.can_inc = true;
+                break;
+            case Field::Layout:
+                v.value = tr(L, cur == 0 ? Str::LayoutXbox : Str::LayoutNintendo);
+                v.can_dec = v.can_inc = true;
+                break;
+            case Field::ResPreset: {
+                static const Str ids[5] = {Str::ResAuto, Str::Res480, Str::Res720, Str::Res1080, Str::ResScaleMode};
+                v.value = tr(L, ids[cur]);
+                v.can_dec = v.can_inc = true;
+                break;
+            }
+            case Field::ResScale: {
+                int height = static_cast<int>(std::lround(cur * 4.80));
+                char b[48];
+                std::snprintf(b, sizeof b, "%d.%02dx (%dp)", cur / 100, cur % 100, height);
+                v.value = b;
+                v.can_dec = cur > m.min; v.can_inc = cur < m.max;
+                v.focusable = value_of(Field::ResPreset) == static_cast<int>(ResolutionPreset::Scale);
+                if (!v.focusable) v.policy = ApplyPolicy::ReadOnly;
+                break;
+            }
+            case Field::Aniso:
+                v.value = tr_fmt(L, Str::AnisoValue, {std::to_string(kAniso[cur])});
+                v.can_dec = v.can_inc = true;
+                break;
+            case Field::Shadows: {
+                static const Str ids[4] = {Str::ShadowOff, Str::ShadowLow, Str::ShadowMedium, Str::ShadowHigh};
+                v.value = tr(L, ids[cur]);
+                v.can_dec = v.can_inc = true;
+                break;
+            }
+            case Field::FpsMode: {
+                static const Str ids[3] = {Str::Fps60, Str::Fps30Cap, Str::Fps30TwoTick};
+                v.value = tr(L, ids[cur]);
+                v.can_dec = v.can_inc = true;
+                break;
+            }
+            case Field::DeadzoneLeft: case Field::DeadzoneRight: case Field::Rumble:
+                v.value = tr_fmt(L, Str::Percent, {std::to_string(cur)});
+                v.can_dec = cur > m.min; v.can_inc = cur < m.max;
+                break;
+            case Field::ActResetPage:
+                v.value = page_name(L, last_edit_page_);
+                break;
+            case Field::ActApply:
+                v.value = pending_count() ? std::to_string(pending_count()) : "";
+                break;
+            case Field::ActSave:
+                v.value = dirty() ? tr(L, Str::UnsavedBanner) : "";
+                break;
+            default:
+                if (m.kind == ItemKind::Toggle) v.value = onoff(cur);
+                break;
+        }
+        out.push_back(v);
+    }
+    return out;
+}
+
+void Menu::set_focus(int index) {
+    std::vector<ItemView> it = items();
+    if (it.empty()) { focus_[static_cast<int>(page_)] = 0; return; }
+    index = std::clamp(index, 0, static_cast<int>(it.size()) - 1);
+    for (int d = 0; d < static_cast<int>(it.size()); ++d) {
+        for (int s : {1, -1}) {
+            int j = index + s * d;
+            if (j >= 0 && j < static_cast<int>(it.size()) && it[j].focusable) { focus_[static_cast<int>(page_)] = j; return; }
+        }
+    }
+    focus_[static_cast<int>(page_)] = index;
+}
+
+void Menu::set_page(Page p) {
+    page_ = p;
+    if (p != Page::Info && p != Page::Save) last_edit_page_ = p;
+    set_focus(focus_[static_cast<int>(p)]);
+}
+
+int Menu::first_visible(int visible) const {
+    int n = static_cast<int>(items().size());
+    int& s = scroll_[static_cast<int>(page_)];
+    int f = focus();
+    if (visible < 1) visible = 1;
+    if (f < s) s = f;
+    if (f >= s + visible) s = f - visible + 1;
+    s = std::clamp(s, 0, std::max(0, n - visible));
+    return s;
+}
+
+void Menu::open() {
+    open_ = true;
+    set_focus(focus());
+}
+
+bool Menu::close() {
+    if (confirm_active_) return false;
+    open_ = false;
+    return true;
+}
+
+void Menu::set_console_mode(OperationMode m) {
+    mode_ = m;
+    if (editing_follows_mode_) editing_ = active_profile();
+}
+
+void Menu::update(int dt) {
+    if (dt < 0) dt = 0;
+    if (confirm_active_) {
+        confirm_left_ms_ -= dt;
+        if (confirm_left_ms_ <= 0) { confirm_left_ms_ = 0; revert_confirm(); }
+    }
+    if (status_left_ms_ > 0) {
+        status_left_ms_ -= dt;
+        if (status_left_ms_ <= 0) { status_left_ms_ = 0; status_.clear(); }
+    }
+}
+
+void Menu::do_save(bool overwrite) {
+    if (diag_.newer_than_supported && !overwrite) { say(Str::StatusNewer); return; }
+    if (!hooks.save) { say(Str::StatusUnavailable); return; }
+    std::string err;
+    if (hooks.save(working_, &err)) {
+        saved_ = working_;
+        saved_extras_ = extras_;
+        say(Str::StatusSaved);
+    } else {
+        say(Str::StatusSaveFailed, err);
+    }
+}
+
+void Menu::do_action(Field f) {
+    switch (f) {
+        case Field::ActSave: do_save(false); break;
+        case Field::ActOverwrite: do_save(true); break;
+        case Field::ActApply: {
+            bool any = false;
+            for (const Slot& sl : slots()) {
+                int w = get(working_, extras_, sl);
+                if (w != get(applied_, applied_extras_, sl)) { put(applied_, applied_extras_, sl, w); any = true; }
+            }
+            if (any) { if (hooks.apply) hooks.apply(applied_, applied_extras_); say(Str::StatusApplied); }
+            else say(Str::StatusNothingPending);
+            break;
+        }
+        case Field::ActDiscard: {
+            Snapshot before = snap();
+            working_ = saved_;
+            extras_ = saved_extras_;
+            commit(before);
+            say(Str::StatusDiscarded);
+            break;
+        }
+        case Field::ActResetPage: {
+            Snapshot before = snap();
+            Settings d;
+            Extras de;
+            for (Field pf : page_fields(last_edit_page_)) {
+                if (pf == Field::EditProfile) continue;
+                int prof = is_profile_field(pf) ? editing_ : 0;
+                put(working_, extras_, Slot{pf, prof}, get(d, de, Slot{pf, prof}));
+            }
+            commit(before);
+            say(Str::StatusReset);
+            break;
+        }
+        case Field::ActResetAll: {
+            Snapshot before = snap();
+            working_ = Settings();
+            extras_ = Extras();
+            commit(before);
+            say(Str::StatusReset);
+            break;
+        }
+        default: break;
+    }
+}
+
+void Menu::handle(Nav n) {
+    if (confirm_active_) {
+        if (n == Nav::Accept) { confirm_active_ = false; }
+        else if (n == Nav::Back) { revert_confirm(); }
+        return;
+    }
+    if (!open_) return;
+    std::vector<ItemView> it = items();
+    const int cnt = static_cast<int>(it.size());
+    int& fo = focus_[static_cast<int>(page_)];
+    auto move = [&](int dir) {
+        for (int k = 1; k <= cnt; ++k) {
+            int j = ((fo + dir * k) % cnt + cnt) % cnt;
+            if (it[j].focusable) { fo = j; return; }
+        }
+    };
+    switch (n) {
+        case Nav::Up: if (cnt) move(-1); break;
+        case Nav::Down: if (cnt) move(1); break;
+        case Nav::Left: case Nav::Right:
+            if (fo < cnt && it[fo].kind != ItemKind::Action && it[fo].kind != ItemKind::Info)
+                step(it[fo].field, n == Nav::Left ? -1 : 1);
+            break;
+        case Nav::Accept:
+            if (fo < cnt) {
+                if (it[fo].kind == ItemKind::Action) do_action(it[fo].field);
+                else if (it[fo].kind == ItemKind::Toggle || it[fo].kind == ItemKind::Choice) step(it[fo].field, 1);
+            }
+            break;
+        case Nav::Back: close(); break;
+        case Nav::PagePrev: set_page(static_cast<Page>((static_cast<int>(page_) + kPageCount - 1) % kPageCount)); break;
+        case Nav::PageNext: set_page(static_cast<Page>((static_cast<int>(page_) + 1) % kPageCount)); break;
+        case Nav::Reset: if (fo < cnt) reset_field(it[fo].field); break;
+        case Nav::SwitchProfile: editing_ ^= 1; editing_follows_mode_ = false; break;
+    }
+    set_focus(focus());
+}
+
+}  // namespace ngb::overlay

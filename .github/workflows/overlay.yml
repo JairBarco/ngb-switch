@@ -1,0 +1,38 @@
+# Overlay menu library: host tests with AddressSanitizer + UBSan, golden PNG comparison, sample image drift check.
+# Synthetic data only (src/overlay/scenes.cpp); no game content is rendered or stored.
+name: overlay
+on:
+  pull_request:
+    paths:
+      - "src/overlay/**"
+      - "tests/overlay/**"
+      - "tools/ngb-menu-preview/**"
+      - "src/settings/**"
+      - "src/gfx/frame_stats.*"
+      - "src/gfx/frame_pacer.*"
+      - "src/platform/input_map.*"
+      - "docs/img/overlay/**"
+      - ".github/workflows/overlay.yml"
+  push:
+    branches: [main]
+    paths:
+      - "src/overlay/**"
+      - "tests/overlay/**"
+      - "tools/ngb-menu-preview/**"
+      - ".github/workflows/overlay.yml"
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  host-tests:
+    name: overlay host tests (ASan/UBSan)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Build and run src/overlay tests with golden image comparison
+        run: make -C src/overlay test CXX=g++
+      - name: Committed sample images match what the tool renders now
+        run: |
+          make -C src/overlay samples CXX=g++
+          git diff --exit-code --stat -- docs/img/overlay

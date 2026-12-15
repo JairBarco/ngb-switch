@@ -21,6 +21,14 @@ TEST(parser_accepts_and_rejects) {
     CHECK(!parse_scene("size 8 8\n", &s).empty());                    // no name
     CHECK(!parse_scene("scene a\nv 0 0\nv 1 1\n", &s).empty());        // incomplete triangle
     CHECK(!parse_scene("scene a\nwhat 1\n", &s).empty());              // unknown directive
+    // rc_random with a stage count outside 1..8 used to write past the stage array or loop forever
+    CHECK(!parse_scene("scene a\nrc_random 1 9\n", &s).empty());
+    CHECK(!parse_scene("scene a\nrc_random 1 0\n", &s).empty());
+    CHECK(parse_scene("scene a\nsize 8 8\nrc_random 1 8\nrect 0 0 8 8 v0=1,0,0,1\n", &s).empty());
+    // a bare "desc" (or "desc" followed only by a comment) used to throw std::out_of_range
+    CHECK(parse_scene("scene a\ndesc\nsize 8 8\nrect 0 0 8 8 v0=1,0,0,1\n", &s).empty() && s.desc.empty());
+    CHECK(parse_scene("scene a\n  desc# note\nsize 8 8\nrect 0 0 8 8 v0=1,0,0,1\n", &s).empty());
+    CHECK(parse_scene("scene a\ndesc hello\nsize 8 8\nrect 0 0 8 8 v0=1,0,0,1\n", &s).empty() && s.desc == "hello");
     CHECK(!parse_scene("scene a\nv 0 0 v0=1,2\nv 1 1\nv 2 2\n", &s).empty());  // short vector
     CHECK(!parse_scene("scene a\nsize 0 4\n", &s).empty());
     CHECK(!parse_scene("scene a\nff_stage 0 color bumpenvmap tex current current alpha disable tex current current\n", &s).empty());
@@ -57,6 +65,20 @@ TEST(rasterizer_interpolation_is_linear) {
         double expect = (x + 0.5) / 64.0;
         CHECK(std::abs(int(r.image.px(x, 2)[0]) - int(std::floor(expect * 255 + 0.5))) <= 1);
     }
+}
+
+TEST(far_off_vertices_are_clamped) {
+    // Vertices far outside the target used to overflow the float -> int bounding-box cast (UBSan).
+    Scene s;
+    CHECK(parse_scene("scene far\nsize 8 8\nclear 0 0 0 1\n"
+                      "v -1e12 -1e12 v0=1,1,1,1\nv 1e12 -1e12 v0=1,1,1,1\nv 0 1e12 v0=1,1,1,1\n",
+                      &s).empty());
+    RenderOutput r = render_reference(s);
+    CHECK_EQ(r.image.px(4, 4)[0], 255);
+    // NaN colours (atof("nan") in a scene file) quantise to 0 instead of an undefined float -> u8 cast.
+    CHECK(parse_scene("scene n\nsize 4 4\nclear nan 0 0 1\nrect 0 0 4 4 v0=nan,1,0,1\n", &s).empty());
+    RenderOutput n = render_reference(s);
+    CHECK_EQ(n.image.px(1, 1)[0], 0);
 }
 
 TEST(scissor_and_edge_mask) {

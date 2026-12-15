@@ -26,5 +26,6 @@ Start from [`0000-template.md`](0000-template.md).
 | 0012 | [Platform layer code split, diagnostics app](0012-platform-layer-code.md) | Proposed |
 | 0013 | [CI policy and the game-data guard](0013-ci-policy.md) | Proposed |
 | 0014 | [Guest-thread scheduler: deterministic fibers with preemption points](0014-guest-thread-scheduler.md) | Proposed |
+| 0016 | [Overlay menu architecture](0016-overlay-menu.md) | Proposed |
 
 Add a row when you add an ADR (rows from parallel PRs are merged by the maintainer).

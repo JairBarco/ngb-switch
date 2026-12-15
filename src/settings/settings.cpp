@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <fstream>
 #include <functional>
+#include <limits>
 #include <sstream>
 
 #include "toml_lite.hpp"
@@ -219,7 +220,10 @@ LoadResult load_from_string(const std::string& text) {
             auto it = doc.root().find("config_version");
             return it == doc.root().end() ? nullptr : &it->second;
         }()) {
-        if (v->type == Value::Type::Int && v->i >= 1) d.file_version = static_cast<int>(v->i);
+        // Clamp before narrowing: a huge value must read as "newer than supported", never wrap to a
+        // negative int that would index kMigrations out of bounds.
+        if (v->type == Value::Type::Int && v->i >= 1)
+            d.file_version = static_cast<int>(std::min<long long>(v->i, std::numeric_limits<int>::max()));
         else d.warnings.push_back("config_version is not a positive integer, assuming current");
     } else {
         d.warnings.push_back("config_version missing, assuming " + std::to_string(kConfigVersion));
