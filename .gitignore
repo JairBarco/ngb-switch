@@ -34,3 +34,5 @@ out/
 vault/output/
 .claude/worktrees/
 .claude/settings.local.json
+__pycache__/
+*.pyc
