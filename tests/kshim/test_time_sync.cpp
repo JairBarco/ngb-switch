@@ -313,6 +313,22 @@ TEST(threads_are_forwarded) {
     CHECK(k.PsQueryStatistics(ps) == st::INVALID_PARAMETER);
 }
 
+TEST(thread_create_failure_never_starts_the_thread) {
+    KernelConfig c = small_config();
+    c.max_handles = 1;
+    Env e(c);
+    Kernel& k = e.k;
+    const uint32_t ph = e.buf(4), ptid = e.buf(4);
+    CHECK(k.NtCreateEvent(ph, 0, 0, 0) == st::SUCCESS);  // fills the handle table: the thread cannot get a handle
+    const size_t before = k.ob.handle_count();
+    CHECK(k.PsCreateSystemThreadEx(ph, 0, 0x4000, 0, ptid, 0xAA, 0xBB, 0, 0, 0x00012000) == st::INSUFFICIENT_RESOURCES);
+    CHECK(e.sched.created.size() == 1);
+    CHECK(e.sched.abandoned.size() == 1);  // torn down, never resumed
+    CHECK(e.sched.suspend_counts.count(e.sched.abandoned[0]) == 0);
+    CHECK(k.mem.rd32(ptid) == 0);
+    CHECK(k.ob.handle_count() == before);
+}
+
 TEST(delay_stall_yield_are_forwarded) {
     Env e;
     Kernel& k = e.k;

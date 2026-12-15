@@ -34,6 +34,21 @@ foreach(t input audio adpcm paths save applet diag)
 endforeach()
 add_test(NAME diag_readonly COMMAND ${CMAKE_SOURCE_DIR}/scripts/check-diag-readonly.sh WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
 
+# --- guest memory: MMIO bus, AArch64 load/store decoder, fault path (ADR 0018, docs/architecture/GUEST_MEMORY_MMIO.md).
+#     `make -C src/platform/mem test` runs the same tests under ASan/UBSan. test_posix_fault takes real CPU faults on
+#     arm64 Linux/macOS and reports a skip elsewhere. ---
+add_library(ngb_mem STATIC
+  src/platform/mem/a64_ldst.cpp src/platform/mem/mmio_bus.cpp src/platform/mem/mmio_fault.cpp
+  src/platform/mem/posix_fault_host.cpp)
+target_include_directories(ngb_mem PUBLIC src/platform/mem)
+target_compile_options(ngb_mem PRIVATE -Wall -Wextra -Wpedantic)
+foreach(t a64_ldst mmio_fault posix_fault)
+  add_executable(mem_${t}_test tests/platform/mem/test_${t}.cpp)
+  target_compile_definitions(mem_${t}_test PRIVATE NGB_TEST_NAME="mem_${t}")
+  target_link_libraries(mem_${t}_test PRIVATE ngb_mem Threads::Threads)
+  add_test(NAME mem_${t} COMMAND mem_${t}_test)
+endforeach()
+
 # --- kernel shim (docs/architecture/KERNEL_SHIM.md, ADR 0015). `make -C src/kshim test` runs the same tests under
 #     ASan/UBSan; this target set lets IDEs and ctest see them too. ---
 add_library(ngb_kshim STATIC

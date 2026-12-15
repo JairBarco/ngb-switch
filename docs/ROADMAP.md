@@ -25,7 +25,7 @@ Status as of 2026-12-15 (agents report; the founder closes milestones):
 |---|---|---|
 | M0 Scaffold | No | Exit criteria met (AGENTS.md, guard + CI, ADRs 0001-0016); founder closure pending |
 | M1 Toolchain + hello-world NRO | No | In progress: `Makefile`, pinned devkitA64 image, `build.yml` builds the NROs in CI; not yet run on a console |
-| M2 Platform layer with synthetic input | No | In progress: `src/platform` portable logic with host tests and the `ngb-diag` NRO (ADR 0012); scheduler, memory and display parts not built |
+| M2 Platform layer with synthetic input | No | In progress: `src/platform` portable logic with host tests and the `ngb-diag` NRO (ADR 0012); MMIO bus, AArch64 load/store decoder and fault path host-tested with real faults on arm64 (ADR 0018); guest arena mapping on Horizon, display not built |
 | M3 Recompile pipeline against the user's disc | **Yes** | User-side driver ready (`tools/ngb`, ADR 0010); blocked on the founder's local disc dump |
 | M4 Boots | Yes | Not started |
 | M5 Playable at stable fps | Yes | Not started; proxy evidence and optimisation recipe v1 in [BENCH_RESULTS.md](architecture/BENCH_RESULTS.md) / ADR 0009; gate G0 redefined as a proxy gate and passed on host and arm64 proxy ([ADR 0021](adr/0021-gate-g0-proxy.md), [FRAME_BUDGET.md](perf/FRAME_BUDGET.md)); G1/G2 open |

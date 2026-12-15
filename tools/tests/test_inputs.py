@@ -171,7 +171,8 @@ class VerifyUpgrade(Base):
     def test_shipped_list_keeps_new_columns_optional(self):
         from ngbtool import paths
         entries = kh.load(os.path.join(paths.REPO_ROOT, "docs", "known-hashes.md"))
-        self.assertFalse(any(e.populated for e in entries))
+        # Only the founder-supplied NTSC-U row may carry values (2026-12-15).
+        self.assertEqual([e.region for e in entries if e.populated], ["NTSC-U"])
         self.assertFalse(any(e.timestamp for e in entries))   # never invented
 
 

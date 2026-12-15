@@ -11,7 +11,7 @@ Disc images, any `.xbe`, game assets, audio/video, textures, generated C/C++ or 
 
 ## The founder's dump
 - Lives outside the repo (default `~/ngb-local/`). Tools take a path argument or env var; never copy it into the tree.
-- Hash-check locally; record only pass/fail.
+- Hash-check locally; record only pass/fail, except the founder-entered identity row in `docs/known-hashes.md` (DISC-1).
 - Real-data tests are local-only and skipped when the env var is unset.
 - Never ask anyone for pirated material; never search for dumps, firmware or keys.
 
