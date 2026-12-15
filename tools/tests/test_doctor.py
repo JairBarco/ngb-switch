@@ -1,0 +1,77 @@
+import os
+import sys
+import unittest
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from ngbtool import doctor  # noqa: E402
+
+DKP = "/opt/devkitpro"
+DKP_FILES = {
+    DKP + "/devkitA64/bin/aarch64-none-elf-gcc",
+    DKP + "/libnx/lib/libnx.a",
+    DKP + "/libnx/switch.specs",
+    DKP + "/tools/bin/elf2nro",
+    DKP + "/tools/bin/nacptool",
+}
+
+
+def machine(tools=(), env=None, files=(), py=(3, 12), modules=(), free=100.0):
+    return doctor.Probe(
+        which=lambda n: "/usr/bin/" + n if n in tools else None,
+        env=dict(env or {}),
+        exists=lambda p: p in set(files),
+        python_version=py,
+        has_module=lambda m: m in modules,
+        free_gb=lambda p: free,
+    )
+
+
+def by_name(checks):
+    return {(c.stage, c.name): c for c in checks}
+
+
+class Doctor(unittest.TestCase):
+    def test_complete_machine_passes(self):
+        p = machine(tools=("git", "cmake", "ninja", "clang", "docker"), env={"DEVKITPRO": DKP},
+                    files=DKP_FILES, modules=("capstone",))
+        checks = doctor.run_checks(p)
+        self.assertEqual([c for c in checks if c.status != doctor.OK], [])
+        self.assertEqual(doctor.exit_code(checks), 0)
+
+    def test_bare_machine_fails_with_hints(self):
+        checks = doctor.run_checks(machine(py=(3, 9), free=3.0))
+        c = by_name(checks)
+        self.assertEqual(c[("verify", "python")].status, doctor.OK)
+        self.assertEqual(c[("recomp", "python>=3.10")].status, doctor.FAIL)
+        self.assertEqual(c[("recomp", "capstone")].status, doctor.FAIL)
+        self.assertEqual(c[("recomp", "ninja")].status, doctor.WARN)  # optional
+        self.assertEqual(c[("recomp", "disk")].status, doctor.WARN)
+        self.assertEqual(c[("switch", "DEVKITPRO")].status, doctor.FAIL)
+        self.assertIn("devkitpro.org", c[("switch", "DEVKITPRO")].hint)
+        self.assertEqual(doctor.exit_code(checks), 1)
+        self.assertIn("failed", doctor.format_report(checks))
+
+    def test_partial_devkitpro(self):
+        files = DKP_FILES - {DKP + "/tools/bin/elf2nro"}
+        c = by_name(doctor.run_checks(machine(env={"DEVKITPRO": DKP}, files=files), stages=["switch"]))
+        self.assertEqual(c[("switch", "elf2nro")].status, doctor.FAIL)
+        self.assertIn("switch-tools", c[("switch", "elf2nro")].hint)
+        self.assertEqual(c[("switch", "libnx")].status, doctor.OK)
+
+    def test_stage_filter_and_compiler_fallback(self):
+        checks = doctor.run_checks(machine(tools=("gcc",)), stages=["recomp"])
+        self.assertTrue(all(c.stage == "recomp" for c in checks))
+        self.assertEqual(by_name(checks)[("recomp", "clang")].status, doctor.OK)
+
+    def test_docker_mentioned_when_no_devkitpro(self):
+        c = by_name(doctor.run_checks(machine(tools=("docker",)), stages=["switch"]))
+        self.assertIn("Docker", c[("switch", "DEVKITPRO")].hint)
+
+    def test_real_probe_runs(self):
+        checks = doctor.run_checks(doctor.Probe(), stages=["verify"])
+        self.assertEqual(len(checks), 1)
+
+
+if __name__ == "__main__":
+    unittest.main()
