@@ -110,7 +110,8 @@ the new `ngb-switch.nro` over the old one. Your `saves/` folder on the SD card i
 | "SHA-256 mismatch … the download was discarded" | The download was corrupted, or the host changed the file. | Run again. If it keeps failing, open an issue with the message; do not edit `deps/recompiler.lock`. |
 | `doctor` FAIL for `DEVKITPRO` | No devkitPro and no Docker. | Install one of them (`doctor` prints the link). |
 | `doctor` warns about memory | Little RAM for the compile. | Close programs; set `NGB_BUILD_JOBS=1` (or the number `doctor` suggests). |
-| "not implemented yet: … needs real game analysis on the founder's own disc" (exit 6) | You reached the part of the port that is not finished. | Nothing to fix on your side. Everything before it is saved; re-run after updating `ngb-switch`. |
+| "not implemented yet: …" or "not wired yet: …" (exit 6) | You reached the part of the port that is not finished. | Nothing to fix on your side. Everything before it is saved; re-run after updating `ngb-switch`. |
+| "TOOLCHAIN MISSING: no Switch toolchain found" (exit 7) | Neither devkitPro, `NGB_SWITCH_BUILD_WRAPPER`, nor a running Docker was found. | Install devkitPro or Docker as the message says (`tools/ngb doctor` shows which), then run the same command again. |
 | "contains ':' … FAT32/exFAT reject" / "differ only by case" | A file name in your disc folder cannot live on the SD card. | Re-extract from the image with `ngb build` instead of using a hand-renamed folder. |
 | "larger than 4 GiB" warning | FAT32 cannot hold that file. | Format the SD card as exFAT. |
 

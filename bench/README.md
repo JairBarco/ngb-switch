@@ -82,3 +82,5 @@ On the Switch the analysis uses wall time (the thread is pinned); `thread_cpu_ns
 | `switch/` | libnx platform layer, NRO main, devkitA64 Makefile |
 | `scripts/run_host.sh`, `scripts/analyze.py`, `scripts/check_csv.py` | Campaign, analysis (stdlib only), smoke check |
 | `results/` | Committed proxy CSVs and summaries behind BENCH_RESULTS.md |
+| `runtime/` | `ngb-rt-bench` (runtime hot paths: guest-memory accessors, kernel-shim calls, lifted-call ABI, audio mix), `budgets.json` and `make -C bench/runtime g0`, the gate G0 check ([ADR 0021](../docs/adr/0021-gate-g0-proxy.md), [FRAME_BUDGET.md](../docs/perf/FRAME_BUDGET.md)) |
+| `scripts/check_budgets.py` | Budget check for G0 (absolute, ratio, per-frame); CI job `perf g0 (proxy, arm64)` |

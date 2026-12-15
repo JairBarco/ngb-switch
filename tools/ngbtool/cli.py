@@ -283,8 +283,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     s = sub.add_parser("build", help="run the user build stages in order, resumably",
                        description="Exit codes: 0 done, 1 a stage failed, 2 usage, 5 refused (output inside a "
-                                   "repository, input not accepted), 6 reached a stage that needs the disc to be "
-                                   "implemented.")
+                                   "repository, input not accepted), 6 reached a stage that is not wired yet "
+                                   "(switch-build: the Switch Makefile does not compile gen/ yet), 7 no Switch "
+                                   "toolchain found (devkitPro, NGB_SWITCH_BUILD_WRAPPER, or Docker).")
     s.add_argument("--input", required=True, help="your own disc image (.iso/.xiso) or extracted folder")
     s.add_argument("--out", help="work folder outside the repository (default: $NGB_LOCAL/build)")
     s.add_argument("--dry-run", action="store_true", help="print each stage and whether it would run")

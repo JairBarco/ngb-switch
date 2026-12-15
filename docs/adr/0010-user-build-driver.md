@@ -60,6 +60,12 @@ or **read XDVDFS in pure Python** (chosen; about 250 lines, read-only, bounds-ch
    *Amended 2026-12-15 (M3):* `discover` and `lift` are implemented (`tools/ngbtool/toolkit.py`), run on the
    founder's disc locally and tested against a fake toolkit in `tools/tests/synthetic_toolkit.py`;
    `apply-annotations` and `switch-build` remain stubs.
+   *Amended 2026-12-15 (M3, standing policy):* `apply-annotations` is implemented (`tools/ngbtool/hooksplit.py`,
+   ngbrecomp's `take_d3d.py` idea run locally). `switch-build` is implemented up to the build rules
+   (`tools/ngbtool/switchbuild.py`). It stages `Makefile` and `src/` under `<out>/build/tree/` and runs `make` with
+   native devkitPro, `NGB_SWITCH_BUILD_WRAPPER` or Docker, in that order. It stops with exit 6 while the Makefile
+   does not compile `gen/`. New exit code **7**: no Switch toolchain found. Both are tested with synthetic `gen/`
+   and a fake toolchain.
 5. **Toolkit fetch**: `deps/recompiler.lock` (JSON: repo, 40-digit commit, tarball URL, `archive_sha256`,
    `archive_prefix`, `subdir`, `tree_sha256`). Default source `ngbrecomp-xboxrecomp` (ngbrecomp's `xboxrecomp/`
    at `7f88422`), alternative `xboxrecomp` (upstream at `e71693b`); the founder accepted this default as a
