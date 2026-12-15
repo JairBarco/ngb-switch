@@ -1,6 +1,10 @@
-# scripts/bench: benchmark harness (design only)
+# scripts/bench: benchmark harness (design)
 
-Status: **design skeleton, no code yet.** Owner: `perf-engineer`; build integration: `build-ci-engineer`.
+Status: **synthetic half (S) implemented in [`bench/`](../../bench/README.md)** (kernels K1-K8 plus a MIX kernel,
+host and Switch builds, analysis, CI workflow `bench`); proxy results in
+[BENCH_RESULTS.md](../../docs/architecture/BENCH_RESULTS.md). The implementation uses a C-preprocessor generator
+instead of `synth/gen.py` and lives in `bench/` instead of `runner/`/`analysis/`. The game half (G) is still design.
+Owner: `perf-engineer`; build integration: `build-ci-engineer`.
 Background: [PERFORMANCE.md](../../docs/architecture/PERFORMANCE.md), [ADR 0004](../../docs/adr/0004-performance-strategy.md).
 
 The harness has two halves:

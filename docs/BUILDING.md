@@ -102,6 +102,8 @@ forks) is untested here.
 
 ## CI
 
+Benchmark harness: `.github/workflows/bench.yml` (host smoke + Switch NROs, artifact `ngb-bench`); see [bench/README.md](../bench/README.md).
+
 `.github/workflows/build.yml` has two jobs, `host-tests` (runs `scripts/build-host.sh`) and `switch-nro` (runs `make`
 in `devkitpro/devkita64`, uploads artifact `ngb-switch-nro`, kept 14 days). The `guard` workflow's required check
 `no-game-data` is separate and untouched. The artifact is our code only; `.nro`/`.nacp`/`.elf` are git-ignored, and
