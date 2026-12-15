@@ -25,6 +25,7 @@ Start from [`0000-template.md`](0000-template.md).
 | 0011 | [Module boundaries of the graphics library (`src/gfx`)](0011-gfx-module-boundaries.md) | Proposed |
 | 0012 | [Platform layer code split, diagnostics app](0012-platform-layer-code.md) | Proposed |
 | 0013 | [CI policy and the game-data guard](0013-ci-policy.md) | Proposed |
+| 0015 | [Kernel shim design and licensing](0015-kernel-shim.md) | Proposed |
 | 0016 | [Overlay menu architecture](0016-overlay-menu.md) | Proposed |
 
 Add a row when you add an ADR (rows from parallel PRs are merged by the maintainer).

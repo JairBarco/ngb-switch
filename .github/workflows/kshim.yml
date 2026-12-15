@@ -1,0 +1,34 @@
+# Kernel shim (src/kshim): host tests under AddressSanitizer + UBSan with GCC and Clang. Synthetic data only.
+name: kshim
+on:
+  pull_request:
+    paths:
+      - "src/kshim/**"
+      - "tests/kshim/**"
+      - "src/platform/path_map.*"
+      - "tests/platform/check.hpp"
+      - ".github/workflows/kshim.yml"
+  push:
+    branches: [main]
+    paths:
+      - "src/kshim/**"
+      - "tests/kshim/**"
+      - "src/platform/path_map.*"
+      - "tests/platform/check.hpp"
+      - ".github/workflows/kshim.yml"
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  host-tests:
+    name: kshim host tests (${{ matrix.cxx }}, asan+ubsan)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        cxx: [g++, clang++]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Build and run src/kshim tests and the export coverage check
+        run: make -C src/kshim test CXX=${{ matrix.cxx }}

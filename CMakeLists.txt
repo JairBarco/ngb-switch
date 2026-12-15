@@ -33,3 +33,20 @@ foreach(t input audio adpcm paths save applet diag)
   add_test(NAME platform_${t} COMMAND platform_${t}_test)
 endforeach()
 add_test(NAME diag_readonly COMMAND ${CMAKE_SOURCE_DIR}/scripts/check-diag-readonly.sh WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+
+# --- kernel shim (docs/architecture/KERNEL_SHIM.md, ADR 0015). `make -C src/kshim test` runs the same tests under
+#     ASan/UBSan; this target set lets IDEs and ctest see them too. ---
+add_library(ngb_kshim STATIC
+  src/kshim/binding.cpp src/kshim/diag.cpp src/kshim/dispatch.cpp src/kshim/exports.cpp src/kshim/file_io.cpp
+  src/kshim/guest_mem.cpp src/kshim/hal.cpp src/kshim/ke.cpp src/kshim/kernel.cpp src/kshim/mm.cpp src/kshim/ob.cpp
+  src/kshim/pool.cpp src/kshim/rtl.cpp src/kshim/sched_stub.cpp src/kshim/vfs.cpp src/kshim/xcrypt.cpp)
+target_include_directories(ngb_kshim PUBLIC src/kshim)
+target_compile_options(ngb_kshim PRIVATE -Wall -Wextra -Wpedantic)
+target_link_libraries(ngb_kshim PUBLIC ngb_platform)
+foreach(t exports mm pool ob file_io time_sync rtl hal_misc dispatch binding)
+  add_executable(kshim_${t}_test tests/kshim/test_${t}.cpp)
+  target_compile_definitions(kshim_${t}_test PRIVATE NGB_TEST_NAME="${t}")
+  target_link_libraries(kshim_${t}_test PRIVATE ngb_kshim)
+  add_test(NAME kshim_${t} COMMAND kshim_${t}_test)
+endforeach()
+add_test(NAME kshim_coverage COMMAND python3 ${CMAKE_SOURCE_DIR}/tests/kshim/check_coverage.py)
