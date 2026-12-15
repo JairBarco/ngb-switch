@@ -36,15 +36,15 @@ that machine. This page describes that journey from the player's side.
    [7]  discover ........... toolkit function discovery               available
    [8]  lift ............... toolkit lifter -> gen/                   available
    [9]  apply-annotations .. local hook split of gen/                 available
-   [10] switch-build ....... devkitA64 -> build/ngb-switch.nro        waits for the Makefile to compile gen/ (exit 6)
+   [10] switch-build ....... devkitA64 -> build/ngb-switch.nro        lifted C + src/recomp_rt + src/ (ADR 0022)
    [11] package ............ -> dist/sd/switch/ngb-switch/            available
 ```
 
 `ngb build` runs the stages in order and records each one in `<out>/state.json` with a fingerprint of its inputs
 (plus the previous stage's fingerprint). Re-running the same command skips what is up to date and resumes at the
-first stage that changed or failed. Today a full run stops at stage 10 with exit code 6 ("not wired yet: the
-Switch Makefile does not compile the generated code yet"), or with exit code 7 if no Switch toolchain is found;
-everything before it is done and kept.
+first stage that changed or failed. Stage 10 compiles the lifted C with our runtime into
+`build/ngb-switch.nro` (ADR 0022); it stops with exit code 7 if no Switch toolchain is found, and everything before
+it is done and kept. The NRO links but does not boot the game yet (M4).
 
 ```sh
 tools/ngb build --input ~/ngb-local/disc/NGB.iso --out ~/ngb-local/build --dry-run   # print the plan, write nothing

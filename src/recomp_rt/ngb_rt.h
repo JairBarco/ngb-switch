@@ -1,0 +1,87 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later
+ * Runtime that lifted code links against (RECOMP_PIPELINE.md stage 10, ADR 0022).
+ *
+ * The toolkit's lifter (tools.recomp of the pinned ngbrecomp/xboxrecomp, deps/recompiler.lock) emits C that expects
+ * a small set of runtime symbols: the per-thread register block, the guest memory offset, the indirect-call tiers
+ * (manual, generated dispatch, kernel), debug/port/timestamp services and a few logging hooks. The toolkit
+ * implements them in its Win32-hosted kernel library; we implement them here, from the interface the generated
+ * headers declare, and route kernel calls to our own kernel shim (src/kshim, ADR 0015). No toolkit code is copied.
+ *
+ * Two halves:
+ *   rt_gen_bridge.c  C, compiled against the generated headers (NGB_GEN_TYPES_H, default "recomp_types.h"), so the
+ *                    register block has exactly the lifter's layout: g_regs, the kernel trampoline,
+ *                    recomp_lookup_kernel, recomp_lookup_manual (the apply-annotations hook table).
+ *   rt_runtime.cpp   C++, no generated headers: everything else, plus the bridge into the kernel shim.
+ *
+ * Kernel import binding (ADR 0015 section "Decision", last bullet, adapted in ADR 0022): kshim gives function slots
+ * the call token 0xE000 + 4*ordinal. The lifter's indirect-call macros only let a target through when it is inside
+ * the title's code range or at or above 0xFE000000 (its synthetic kernel range), so the runtime writes each callable
+ * slot as NGB_RT_KERNEL_VA_BASE | token = 0xFE00E000 + 4*ordinal. recomp_lookup_kernel() maps it back to the ordinal
+ * and the trampoline calls Kernel::call() with the guest eax/ecx/edx/esp.
+ */
+#ifndef NGB_RECOMP_RT_H
+#define NGB_RECOMP_RT_H
+
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define NGB_RT_KERNEL_VA_BASE 0xFE000000u
+
+/* Registers a kernel call reads and writes: in = guest state at the call (esp at the pushed return address),
+ * out = state after the callee popped its frame. */
+typedef struct ngb_rt_kregs {
+    uint32_t eax, ecx, edx, esp;
+} ngb_rt_kregs;
+
+/* Guest VA a callable kernel slot holds for `ordinal` (0 if the ordinal is outside the export table). */
+uint32_t ngb_rt_kernel_va(uint32_t ordinal);
+/* Inverse: nonzero and *ordinal set if va is a kernel call VA. */
+int ngb_rt_kernel_ordinal(uint32_t va, uint32_t *ordinal);
+/* Performs the kernel call (rt_runtime.cpp). With no kernel attached, logs once per ordinal, returns
+ * STATUS_NOT_IMPLEMENTED in eax and pops the frame the export table describes, so a test can keep going. */
+void ngb_rt_kernel_call(uint32_t ordinal, ngb_rt_kregs *r);
+
+/* Log `msg` once per (kind, key) pair; returns nonzero the first time. Thread-safe, bounded (after 4096 distinct
+ * pairs further ones are counted but not logged). */
+int ngb_rt_log_once(const char *kind, uint32_t key, const char *msg);
+/* Counters for diagnostics and tests. */
+typedef struct ngb_rt_stats {
+    uint64_t kernel_calls, kernel_unattached, icall_fail, icall_not_code, unimpl, port_in, port_out, spin_pauses,
+        debug_prints;
+} ngb_rt_stats;
+void ngb_rt_get_stats(ngb_rt_stats *out);
+
+/* Optional hook the scheduler glue installs: called on a busy-wait back edge (RECOMP_SPIN). Default: nothing. */
+extern void (*ngb_rt_spin_hook)(uint32_t loop_va);
+/* Optional log sink (default: stderr). */
+extern void (*ngb_rt_log_sink)(const char *line);
+
+/* Hook table written by apply-annotations (gen/hooks_table.c, tools/ngbtool/hooksplit.py). */
+typedef struct {
+    uint32_t va;
+    const char *symbol;
+    void (*fn)(void);
+} ngb_hook_entry;
+extern const ngb_hook_entry ngb_hook_table[];
+extern const unsigned ngb_hook_count;
+
+#ifdef __cplusplus
+}
+
+namespace ngb::kshim {
+class Kernel;
+}
+// Attach the kernel shim instance kernel calls go to (nullptr detaches). Sets the guest memory offset the lifted
+// code uses (g_xbox_mem_offset) to the kernel's guest window.
+void ngb_rt_attach_kernel(ngb::kshim::Kernel *k);
+ngb::kshim::Kernel *ngb_rt_kernel();
+// Bind the XBE's kernel thunk table at thunk_va in the attached kernel's guest memory: data slots get the data
+// export's address, callable function slots ngb_rt_kernel_va(ordinal), unimplemented ones too (they fail loudly
+// when called, ADR 0015). Returns the number of slots written, or -1 if the table is not ok().
+int ngb_rt_bind_kernel_imports(uint32_t thunk_va);
+#endif
+
+#endif

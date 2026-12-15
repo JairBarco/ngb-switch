@@ -62,6 +62,7 @@ build-host/
 build-switch/
 build-diag/
 build-sched/
+build-game/
 *.nro
 *.nacp
 *.elf
