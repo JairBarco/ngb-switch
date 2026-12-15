@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Vulkan capability probe, evaluation half (ROADMAP M1): decides from what a device reports whether the four features
 // the renderer plan relies on are usable: dynamic rendering, synchronization2, push descriptors and sampler anisotropy.
-// No Vulkan headers here on purpose: the pinned devkitA64 image has no Vulkan loader or headers (ADR 0024), so the
-// query half (vkEnumerateDeviceExtensionProperties, vkGetPhysicalDeviceFeatures2) is written when NXVK joins the
-// toolchain and only fills VkDeviceInfo. Host tests feed synthetic device descriptions.
+// No Vulkan headers here on purpose: the plain devkitA64 image has no Vulkan headers (ADR 0024). The query half
+// (vkEnumerateDeviceExtensionProperties, vkGetPhysicalDeviceFeatures2) lives in the NXVK backend
+// (src/switch/present_vk/vk_backend.cpp) and the probe NRO (src/switch/vkprobe) and only fills VkDeviceInfo. Host tests
+// feed synthetic device descriptions.
 #pragma once
 #include <cstdint>
 #include <string>
@@ -44,5 +45,7 @@ struct VkCapsReport {
 VkCapsReport evaluate_vk_caps(const VkDeviceInfo& d);
 // One "VK_CAP <name>=<ok|missing> (<detail>)" line per capability, then "VK_CAPS all_ok=<0|1>".
 std::string format_vk_caps(const VkCapsReport& r);
+// The same on one line for a milestone: "dynamic_rendering=ok synchronization2=ok push_descriptor=missing ... all_ok=0".
+std::string summarize_vk_caps(const VkCapsReport& r);
 
 }  // namespace ngb::present

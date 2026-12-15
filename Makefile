@@ -2,6 +2,9 @@
 #   make                       -> ngb-switch.nro (hello-world), ngb-diag.nro (console diagnostics, src/switch/diag)
 #                                 and ngb-sched.nro (scheduler replay check and bench)
 #   make APP=ngb-switch        -> only the hello NRO (presenter, framebuffer backend, overlay menu; ADR 0024)
+#   make APP=ngb-switch NGB_VULKAN=1
+#                              -> the hello NRO with the Vulkan presenter backend on NXVK (src/switch/present_vk),
+#                                 framebuffer as runtime fallback. Needs the NXVK toolchain image (docker/Dockerfile)
 #   make APP=ngb-switch NGB_GEN_DIR=<gen> [NGB_TOOLKIT_DIR=<toolkit>] [NGB_GEN_TYPES_H=<hdr>] -j<n>
 #                              -> the game NRO: lifted C + our runtime (what `ngb build` stage switch-build runs;
 #                                 CI uses NGB_GEN_DIR=tests/fixtures/synthetic_lift NGB_GEN_TYPES_H=fixture_types.h)
@@ -52,6 +55,13 @@ BUILD       := build-switch
 SOURCES     := src/switch src/switch/present src/present src/overlay src/settings src/core
 SOURCE_FILES := src/switch/backend/pad_backend.cpp src/platform/input_map.cpp src/gfx/frame_stats.cpp src/gfx/frame_pacer.cpp
 INCLUDES    := src/core/include src/present src/overlay src/platform src/switch/backend src/switch/present
+ifeq ($(NGB_VULKAN),1)
+# Plus the Vulkan backend on NXVK (its own build dir, so objects never mix with the framebuffer-only build).
+BUILD       := build-switch-vk
+SOURCES     += src/switch/present_vk
+INCLUDES    += src/switch/present_vk
+NGB_NXVK    := 1
+endif
 else
 # Game build (RECOMP_PIPELINE.md stage 10, ADR 0022): the lifted C in NGB_GEN_DIR (written by `ngb build` on the
 # player's machine, never in the repo), the toolkit's headers in NGB_TOOLKIT_DIR, and our runtime: the lifted-code
@@ -102,13 +112,21 @@ ASFLAGS  := -g $(ARCH)
 LDFLAGS   = -specs=$(DEVKITPRO)/libnx/switch.specs -g $(ARCH) -Wl,-Map,$(notdir $*.map)
 LIBS     := -lnx
 ifeq ($(APP),ngb-vkprobe)
+NGB_NXVK := 1
+CFLAGS   += -Wextra -Werror -fdata-sections
+endif
+ifeq ($(NGB_NXVK),1)
 # NXVK is a static Vulkan ICD with no loader: link it as its nxvk.pc says (whole-archive libnvk, then its support group).
 NXVK_PC := $(PORTLIBS)/lib/pkgconfig/nxvk.pc
 ifeq ($(wildcard $(NXVK_PC))$(filter clean,$(MAKECMDGOALS)),)
-$(error ngb-vkprobe needs NXVK in $(PORTLIBS); build in the toolchain image from docker/Dockerfile (docs/BUILDING.md))
+$(error $(APP) with Vulkan needs NXVK in $(PORTLIBS); build in the toolchain image from docker/Dockerfile (docs/BUILDING.md))
 endif
-CFLAGS   += -Wextra -Werror -fdata-sections
 LIBS     := $(shell sed -n 's|^Libs: ||p' $(NXVK_PC) 2>/dev/null | sed 's|$${libdir}|$(PORTLIBS)/lib|g') -lnx -lstdc++ -lm
+endif
+ifeq ($(APP)$(NGB_NXVK),ngb-switch1)
+# nxvk.pc's Cflags (VK_USE_PLATFORM_VI_NN for VkViSurfaceCreateInfoNN) plus the switch main.cpp tests.
+CFLAGS   += -DVK_USE_PLATFORM_VI_NN -DNGB_HAVE_VULKAN=1 -fdata-sections
+CXXFLAGS += -DVK_USE_PLATFORM_VI_NN -DNGB_HAVE_VULKAN=1 -fdata-sections
 endif
 LIBDIRS  := $(PORTLIBS) $(LIBNX)
 

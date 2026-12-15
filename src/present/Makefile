@@ -8,14 +8,14 @@ BUILD ?= build
 T := ../../tests/present
 O := ../overlay
 
-SRC := presenter.cpp hello_scene.cpp vk_caps.cpp \
+SRC := presenter.cpp hello_scene.cpp vk_caps.cpp vk_wsi.cpp \
        $(O)/font.cpp $(O)/drawlist.cpp $(O)/loc.cpp $(O)/menu.cpp $(O)/menu_view.cpp $(O)/perf_overlay.cpp \
        $(O)/overlay.cpp $(O)/raster.cpp $(O)/png.cpp $(O)/scenes.cpp \
        ../settings/settings.cpp ../settings/toml_lite.cpp ../gfx/frame_stats.cpp ../gfx/frame_pacer.cpp \
        ../platform/input_map.cpp
 HDR := $(wildcard *.hpp) $(wildcard $(O)/*.hpp) $(wildcard ../settings/*.hpp) $(wildcard ../gfx/*.hpp) ../platform/input_map.hpp
 OBJ := $(addprefix $(BUILD)/obj/,$(subst /,_,$(subst ../,,$(SRC:.cpp=.o))))
-TESTS := test_present test_vk_caps
+TESTS := test_present test_vk_caps test_vk_wsi
 
 all: $(addprefix $(BUILD)/,$(TESTS))
 
