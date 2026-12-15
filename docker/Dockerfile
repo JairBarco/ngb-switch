@@ -70,7 +70,7 @@ RUN git init -q /work \
     && git -C /work checkout -q --detach FETCH_HEAD \
     && test "$(git -C /work rev-parse HEAD)" = "${NXVK_COMMIT}" \
     && test "$(git -C /work rev-parse 'HEAD^{tree}')" = "${NXVK_TREE}" \
-    && git -C /work fsck --no-dangling -q \
+    && git -C /work fsck --no-dangling >/dev/null \
     && echo "NXVK verified: commit ${NXVK_COMMIT} tree ${NXVK_TREE}"
 WORKDIR /work
 
@@ -90,6 +90,8 @@ RUN mkdir -p /opt/switch-cross-include/libdrm \
 # Ninja is invoked from several NXVK scripts; cap its jobs so the build fits the VM's memory.
 RUN printf '#!/bin/sh\nexec /usr/bin/ninja -j%s "$@"\n' "${BUILD_JOBS}" > /usr/local/bin/ninja \
     && chmod 755 /usr/local/bin/ninja
+# NXVK's Makefile runs Ninja through `bash -lc`, and Debian's /etc/profile resets PATH, so expose the Rust tools there.
+RUN for t in /opt/rust/cargo/bin/*; do ln -sf "$t" "/usr/local/bin/$(basename "$t")"; done && command -v rustc bindgen
 
 # Build the Vulkan driver and stage the portlib package (NXVK `make`, run without a container: CONTAINER=).
 RUN make CONTAINER= \
