@@ -92,8 +92,9 @@ Thread placement (lever 11) is tuned last, and only for pacing.
 - **A present-only 30 fps cap**: rejected, because it saves no game-thread CPU.
 - **A 30 Hz logic step**: rejected, because it changes physics and input timing.
 - **Lowering the emulated vblank**: rejected, because it slows the game.
-- **Relying on user overclocking for the MVP**: rejected as the definition of MVP. It remains the documented
-  fallback if G3 fails.
+- **Relying on user overclocking for the MVP**: rejected as the definition of MVP. If G3 fails, the founder may decide
+  to accept boosted clocks as a fallback target; even then this project ships no overclocking code or instructions
+  (amended 2026-12-15, review F28, to match "Overclocking is out of scope" above).
 - **Moving game tasks to other cores**: deferred. NX measured shared writes and an 88.6 % critical path
   (M: NX switch-critical-path.md).
 

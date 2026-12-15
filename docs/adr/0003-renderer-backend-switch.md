@@ -106,7 +106,7 @@ Cons:
 - No benefit over A at the cost of B.
 - **Rejected.**
 
-## Decision (proposed)
+## Decision
 
 1. **Adopt A now.** The Switch renderer is ngbrecomp's Vulkan renderer on NVK: pinned upstream, our Switch patches, our presenter, caches and settings. Start at the NXVK pin and import nfsmw-nx's correctness fixes first.
 2. **Keep an RHI seam in our code.** Our presenter, caches, telemetry and harness talk to a small backend interface, so that B stays possible without rewriting them.

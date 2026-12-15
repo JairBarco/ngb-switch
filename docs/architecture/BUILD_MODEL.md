@@ -4,6 +4,12 @@ Not legal advice. This describes the engineering model that keeps every game-der
 machine. Legal doubts are listed in [ADR 0001](../adr/0001-base-strategy.md) §"Open questions" and belong in
 `docs/OPEN_QUESTIONS.md` once it exists.
 
+> **Names superseded (2026-12-15, review F28).** The tool and file names below predate [ADR 0010](../adr/0010-user-build-driver.md).
+> What exists: `tools/identify.py` + `tools/editions.toml` = `tools/ngb verify-input` + [`docs/known-hashes.md`](../known-hashes.md);
+> `tools/fetch-upstream.sh` + `third_party/upstream.lock` = `tools/ngb fetch-recompiler` + `deps/recompiler.lock`;
+> `tools/lift.sh`, `tools/build.sh` (and the later stages) = `tools/ngb build`; `platform/` = `src/platform`.
+> The model is unchanged; ADR 0010 and [USER_BUILD_FLOW.md](USER_BUILD_FLOW.md) are the current reference.
+
 ## 1. Principle
 
 > **Inputs the user provides stay local, and outputs derived from them stay local. The repository publishes only
@@ -43,7 +49,8 @@ tools/build.sh --disc ~/ngb-local/disc/ngb.iso      # or a folder that holds def
 ```
 
 1. **Identify** (`tools/identify.py`, ours). It reads `default.xbe` from the disc path and computes its SHA-256 and
-   size, then matches them against `tools/editions.toml`. It refuses unknown editions with a clear message. This is
+   size, then matches them against `tools/editions.toml`. It refuses unknown editions with a clear message, unless the user passes `--accept-unknown` (ADR 0010), which
+   continues at the user's own risk and records the choice in `state.json`. This is
    the same idea as the defjam-sw/nfsmw-nx installers' XBE hash check (earlier research), but it runs on the
    command line and downloads nothing.
 2. **Fetch upstream** (`tools/fetch-upstream.sh`, ours). It reads `third_party/upstream.lock`, which has one entry
