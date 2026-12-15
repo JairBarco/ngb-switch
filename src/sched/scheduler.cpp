@@ -945,17 +945,18 @@ ngb_status Scheduler::signal_and_wait(ngb_handle sig, ngb_handle w, bool alertab
     Object* so = lookup(sig);
     Object* wo = lookup(w);
     if (!so || !wo) return NGB_STATUS_INVALID_HANDLE;
+    if (so->type == OT_Semaphore && so->signal >= so->limit) return NGB_STATUS_SEMAPHORE_LIMIT_EXCEEDED;
+    if (so->type == OT_Mutant && so->owner != current_) return NGB_STATUS_MUTANT_NOT_OWNED;
+    if (so->type != OT_Event && so->type != OT_Semaphore && so->type != OT_Mutant) return NGB_STATUS_OBJECT_TYPE_MISMATCH;
     enter();
     // Signal without a preemption point, then wait: the pair is atomic as in NtSignalAndWaitForSingleObject.
     switch (so->type) {
         case OT_Event: so->signal = 1; signal_waiters(so, 1); break;
         case OT_Semaphore:
-            if (so->signal >= so->limit) return NGB_STATUS_SEMAPHORE_LIMIT_EXCEEDED;
             ++so->signal;
             signal_waiters(so, 1);
             break;
         case OT_Mutant:
-            if (so->owner != current_) return NGB_STATUS_MUTANT_NOT_OWNED;
             if (--so->recursion == 0) {
                 Thread* t = current_;
                 if (so->own_prev) so->own_prev->own_next = so->own_next; else t->owned = so->own_next;
@@ -966,7 +967,7 @@ ngb_status Scheduler::signal_and_wait(ngb_handle sig, ngb_handle w, bool alertab
                 release_ref(so);
             }
             break;
-        default: return NGB_STATUS_OBJECT_TYPE_MISMATCH;
+        default: break;
     }
     Object* objs[1] = {wo};
     return do_wait(objs, 1, false, alertable, deadline_from_100ns(timeout), false);
