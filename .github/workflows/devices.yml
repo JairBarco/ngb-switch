@@ -1,0 +1,60 @@
+# Xbox MMIO device models (src/devices: NV2A, APU, AC97) on the ADR 0018 bus: host tests under AddressSanitizer +
+# UBSan. The arm64 jobs drive the devices with real CPU faults; the x86_64 jobs use synthetic register contexts and
+# report the real-fault test as skipped. Synthetic data only. Design: docs/architecture/RENDERER.md section 18.
+name: devices
+on:
+  pull_request:
+    paths:
+      - "src/devices/**"
+      - "tests/devices/**"
+      - "src/platform/mem/**"
+      - "src/kshim/**"
+      - "tests/kshim/kshim_test.hpp"
+      - "tests/platform/check.hpp"
+      - ".github/workflows/devices.yml"
+  push:
+    branches: [main]
+    paths:
+      - "src/devices/**"
+      - "tests/devices/**"
+      - "src/platform/mem/**"
+      - "src/kshim/**"
+      - "tests/kshim/kshim_test.hpp"
+      - "tests/platform/check.hpp"
+      - ".github/workflows/devices.yml"
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: devices-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  host-tests:
+    name: devices ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: "x86_64 gcc asan+ubsan", os: ubuntu-24.04, cxx: g++ }
+          - { name: "x86_64 clang asan+ubsan", os: ubuntu-24.04, cxx: clang++ }
+          - { name: "arm64 gcc asan+ubsan (real faults)", os: ubuntu-24.04-arm, cxx: g++ }
+          - { name: "arm64 clang asan+ubsan (real faults)", os: ubuntu-24.04-arm, cxx: clang++ }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Toolchain
+        run: ${{ matrix.cxx }} --version
+      - name: Build and run the device tests
+        run: make -C src/devices test CXX=${{ matrix.cxx }}
+  devices-cmake:
+    name: devices cmake (ctest)
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Configure, build and run the device tests with ctest
+        run: |
+          cmake -S . -B build-cmake -DCMAKE_BUILD_TYPE=Debug
+          cmake --build build-cmake -j "$(nproc)" --target devices_test devices_real_test devices_kshim_test
+          ctest --test-dir build-cmake -R '^devices' --output-on-failure

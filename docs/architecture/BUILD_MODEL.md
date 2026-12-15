@@ -92,6 +92,30 @@ tools/build.sh --disc ~/ngb-local/disc/ngb.iso      # or a folder that holds def
 Nothing in steps 1-7 writes inside the repository checkout. `tools/build.sh` refuses to run if `--out` or the
 upstream dir resolves inside the repo.
 
+### Local toolchain contract (macOS, no sudo)
+
+The Mac setup mirrors CI's `switch-nro` job (`.github/workflows/build.yml`, image `devkitpro/devkita64:20260219@sha256:1fc388c3...`).
+The image is amd64 only; on Apple Silicon it runs through Rosetta.
+
+```
+brew install cmake colima docker docker-buildx shellcheck
+colima start --vm-type vz --vz-rosetta --cpu 4 --memory 6 --disk 40
+scripts/switch-build-local.sh            # builds ngb-switch.nro, ngb-diag.nro, ngb-sched.nro (the bench NRO)
+```
+
+Output goes to `$NGB_SWITCH_OUT_DIR` (default `~/ngb-local/build/switch-nro`, refused if inside the repo). Measured: about 40 s
+with a warm image on an M-series Mac. The script streams the source in and the NROs out as tar over stdin/stdout, because colima
+shares only `$HOME` with its VM, so bind-mounting a repo on `/Volumes/...` yields an empty directory.
+
+How the M3 `switch-build` stage finds the toolchain (stable contract, in this order):
+
+1. `NGB_DEVKIT_DOCKER_IMAGE`: the image reference to `docker run` (default is the CI-pinned tag plus digest; the script and the
+   stage must use the same default). Run with `--platform linux/amd64` (`NGB_DOCKER_PLATFORM` overrides) and `DEVKITPRO=/opt/devkitpro`
+   inside, where `Switch.cmake` lives at `/opt/devkitpro/cmake/Switch.cmake`.
+2. A native `DEVKITPRO` install (`doctor --stage switch` already checks it) takes precedence if present.
+3. `doctor` should report docker-missing, daemon-down (`colima start`) and image-missing (`docker pull --platform linux/amd64 $NGB_DEVKIT_DOCKER_IMAGE`) separately.
+4. Mount only paths under `$HOME` (colima limit), or stream via tar as `scripts/switch-build-local.sh` does.
+
 ## 4. What the repository contains, and the guards
 
 ```

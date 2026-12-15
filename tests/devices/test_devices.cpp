@@ -1,0 +1,292 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// NV2A, APU and AC97 device models driven by guest-style loads and stores through the ADR 0018 fault core
+// (handle_mmio_fault on synthetic register contexts, as tests/platform/mem/test_mmio_fault.cpp does). Runs on any
+// host. Instruction words come from the LLVM assembler (clang -c -arch arm64; listed next to each use). All values
+// are synthetic.
+#include "xbox_devices.hpp"
+
+#include <string>
+#include <vector>
+
+#include "../platform/check.hpp"
+#include "mmio_fault.hpp"
+
+using namespace ngb;
+using namespace ngb::dev;
+using mem::FaultResult;
+
+namespace {
+
+constexpr uint64_t kHostBase = 0x0000001000000000ull;  // fake host base of the guest window (never dereferenced)
+
+constexpr uint32_t LDR_W0_X1 = 0xb9400020;       // ldr  w0, [x1]
+constexpr uint32_t STR_W0_X1 = 0xb9000020;       // str  w0, [x1]
+constexpr uint32_t LDR_X0_X1 = 0xf9400020;       // ldr  x0, [x1]
+constexpr uint32_t STR_X0_X1 = 0xf9000020;       // str  x0, [x1]
+constexpr uint32_t LDRB_W0_X1 = 0x39400020;      // ldrb w0, [x1]
+constexpr uint32_t STRB_W0_X1 = 0x39000020;      // strb w0, [x1]
+constexpr uint32_t STP_W2_W3_X1 = 0x29000c22;    // stp  w2, w3, [x1]
+constexpr uint32_t LDR_W0_X2_W1 = 0xb8614840;    // ldr  w0, [x2, w1, uxtw]   (ADR 0009 B2 form)
+constexpr uint32_t STR_W0_X2_W1 = 0xb8214840;    // str  w0, [x2, w1, uxtw]
+
+struct Rig {
+    XboxDevices dev;
+    IrqLatch irq;
+    mem::MmioBus bus;
+    mem::GuestWindow win{kHostBase, 0x100000000ull};
+    mem::FaultContext ctx;
+    mem::FaultLog log;
+    bool ok = false;
+
+    Rig() {
+        ok = dev.attach(bus);
+        dev.set_irq_sink(&irq);
+    }
+    // Guest 32-bit load / store at a physical address, as a missed MMIO site would do it.
+    uint32_t ld32(uint32_t guest) {
+        ctx.x[1] = kHostBase + guest;
+        ctx.x[0] = 0xDEADDEADDEADDEADull;
+        last = mem::handle_mmio_fault(bus, win, ctx, LDR_W0_X1, kHostBase + guest, &log);
+        return uint32_t(ctx.x[0]);
+    }
+    void st32(uint32_t guest, uint32_t v) {
+        ctx.x[0] = v;
+        ctx.x[1] = kHostBase + guest;
+        last = mem::handle_mmio_fault(bus, win, ctx, STR_W0_X1, kHostBase + guest, &log);
+    }
+    // B2 form: base register holds the window base, w1 the 32-bit guest address.
+    uint32_t ld32_b2(uint32_t guest) {
+        ctx.x[2] = kHostBase;
+        ctx.x[1] = guest;
+        last = mem::handle_mmio_fault(bus, win, ctx, LDR_W0_X2_W1, kHostBase + guest, &log);
+        return uint32_t(ctx.x[0]);
+    }
+    void st32_b2(uint32_t guest, uint32_t v) {
+        ctx.x[0] = v;
+        ctx.x[2] = kHostBase;
+        ctx.x[1] = guest;
+        last = mem::handle_mmio_fault(bus, win, ctx, STR_W0_X2_W1, kHostBase + guest, &log);
+    }
+    FaultResult run(uint32_t insn, uint32_t guest) {
+        ctx.x[1] = kHostBase + guest;
+        last = mem::handle_mmio_fault(bus, win, ctx, insn, kHostBase + guest, &log);
+        return last;
+    }
+    FaultResult last = FaultResult::Handled;
+};
+
+constexpr uint32_t NV = kNv2aBase;
+
+struct RecordingSink final : PushbufferSink {
+    struct Kick { uint32_t get, put; };
+    std::vector<Kick> kicks;
+    uint32_t advance_to_put = 1;  // 1: consume everything; 0: consume nothing
+    RecordingSink() { kicks.reserve(16); }
+    uint32_t kick(uint32_t get, uint32_t put) override {
+        if (kicks.size() < kicks.capacity()) kicks.push_back({get, put});
+        return advance_to_put ? put : get;
+    }
+};
+
+}  // namespace
+
+TEST(windows_attach_to_bus) {
+    Rig r;
+    CHECK(r.ok);
+    CHECK(r.bus.devices() == 3);
+    CHECK(r.bus.find(0xFD000000u, 4) == 0 && r.bus.find(0xFDFFFFFCu, 4) == 0);
+    CHECK(r.bus.find(0xFE800000u, 4) == 1 && r.bus.find(0xFE87FFFCu, 4) == 1 && r.bus.find(0xFE880000u, 4) < 0);
+    CHECK(r.bus.find(0xFEC00000u, 4) == 2 && r.bus.find(0xFEC00FFCu, 4) == 2 && r.bus.find(0xFEC01000u, 4) < 0);
+    CHECK(std::string(r.bus.name(0)) == "NV2A" && std::string(r.bus.name(1)) == "APU" &&
+          std::string(r.bus.name(2)) == "AC97");
+    // A second set cannot be attached on top (overlap), and a failed attach adds nothing.
+    XboxDevices again;
+    CHECK(!again.attach(r.bus));
+    CHECK(r.bus.devices() == 3);
+}
+
+TEST(nv2a_reset_values_through_fault_path) {
+    Rig r;
+    CHECK(r.ld32(NV + nv2a::PMC_BOOT_0) == nv2a::kBoot0);
+    CHECK(r.last == FaultResult::Handled);
+    CHECK(r.ld32(NV + nv2a::PMC_INTR_0) == 0);
+    CHECK(r.ld32(NV + nv2a::PMC_INTR_EN_0) == 0);
+    CHECK(r.ld32(NV + nv2a::PFIFO_INTR_0) == 0 && r.ld32(NV + nv2a::PFIFO_INTR_EN_0) == 0);
+    CHECK(r.ld32(NV + nv2a::PGRAPH_INTR) == 0 && r.ld32(NV + nv2a::PGRAPH_INTR_EN) == 0);
+    CHECK(r.ld32(NV + nv2a::PCRTC_INTR_0) == 0 && r.ld32(NV + nv2a::PCRTC_INTR_EN_0) == 0);
+    CHECK(r.ld32(NV + nv2a::USER_DMA_PUT) == 0 && r.ld32(NV + nv2a::USER_DMA_GET) == 0);
+    CHECK(!r.irq.asserted(IrqSource::Nv2a));
+    CHECK(r.ld32_b2(NV + nv2a::PMC_BOOT_0) == nv2a::kBoot0);  // same through the B2 register-offset form
+    CHECK(r.log.total() == 12);
+}
+
+TEST(nv2a_vblank_interrupt_status_enable_pair) {
+    Rig r;
+    // Vblank pending but not enabled: no PMC bit, no line.
+    r.dev.nv2a.raise_vblank();
+    CHECK(r.ld32(NV + nv2a::PCRTC_INTR_0) == nv2a::PCRTC_INTR_VBLANK);
+    CHECK(r.ld32(NV + nv2a::PMC_INTR_0) == 0);
+    CHECK(!r.irq.asserted(IrqSource::Nv2a));
+    // Enable in the block: PMC shows PCRTC, line still low until PMC_INTR_EN_0.
+    r.st32(NV + nv2a::PCRTC_INTR_EN_0, nv2a::PCRTC_INTR_VBLANK);
+    CHECK(r.last == FaultResult::Handled);
+    CHECK(r.ld32(NV + nv2a::PMC_INTR_0) == nv2a::PMC_INTR_PCRTC);
+    CHECK(!r.irq.asserted(IrqSource::Nv2a));
+    r.st32_b2(NV + nv2a::PMC_INTR_EN_0, 1);
+    CHECK(r.ld32(NV + nv2a::PMC_INTR_EN_0) == 1);
+    CHECK(r.irq.asserted(IrqSource::Nv2a) && r.dev.nv2a.irq_line());
+    CHECK(r.irq.rising_edges(IrqSource::Nv2a) == 1);
+    // Writing 0 to the status register clears nothing; writing the bit (W1C) acknowledges it and drops the line.
+    r.st32(NV + nv2a::PCRTC_INTR_0, 0);
+    CHECK(r.irq.asserted(IrqSource::Nv2a));
+    r.st32(NV + nv2a::PCRTC_INTR_0, nv2a::PCRTC_INTR_VBLANK);
+    CHECK(r.ld32(NV + nv2a::PCRTC_INTR_0) == 0 && r.ld32(NV + nv2a::PMC_INTR_0) == 0);
+    CHECK(!r.irq.asserted(IrqSource::Nv2a));
+    // Next vblank re-asserts: a second rising edge. Masking at PMC drops it without acknowledging.
+    r.dev.nv2a.raise_vblank();
+    CHECK(r.irq.asserted(IrqSource::Nv2a) && r.irq.rising_edges(IrqSource::Nv2a) == 2);
+    r.st32(NV + nv2a::PMC_INTR_EN_0, 0);
+    CHECK(!r.irq.asserted(IrqSource::Nv2a));
+    CHECK(r.ld32(NV + nv2a::PCRTC_INTR_0) == nv2a::PCRTC_INTR_VBLANK);
+    CHECK(r.dev.nv2a.stats().vblanks == 2);
+}
+
+TEST(nv2a_pfifo_and_pgraph_interrupts) {
+    Rig r;
+    r.st32(NV + nv2a::PMC_INTR_EN_0, 1);
+    r.st32(NV + nv2a::PFIFO_INTR_EN_0, 0x11);
+    r.st32(NV + nv2a::PGRAPH_INTR_EN, 0x100);
+    r.dev.nv2a.raise_pfifo(0x10);
+    CHECK(r.ld32(NV + nv2a::PMC_INTR_0) == nv2a::PMC_INTR_PFIFO);
+    r.dev.nv2a.raise_pgraph(0x100 | 0x2);  // 0x2 is pending but not enabled
+    CHECK(r.ld32(NV + nv2a::PMC_INTR_0) == (nv2a::PMC_INTR_PFIFO | nv2a::PMC_INTR_PGRAPH));
+    CHECK(r.ld32(NV + nv2a::PGRAPH_INTR) == 0x102);
+    CHECK(r.irq.asserted(IrqSource::Nv2a));
+    r.st32(NV + nv2a::PFIFO_INTR_0, 0x10);
+    CHECK(r.ld32(NV + nv2a::PMC_INTR_0) == nv2a::PMC_INTR_PGRAPH);
+    CHECK(r.irq.asserted(IrqSource::Nv2a));  // PGRAPH still holds the line
+    r.st32(NV + nv2a::PGRAPH_INTR, 0x100);
+    CHECK(r.ld32(NV + nv2a::PGRAPH_INTR) == 0x2);
+    CHECK(!r.irq.asserted(IrqSource::Nv2a));
+    // Writes to PMC_INTR_0 do not clear block bits (they are derived).
+    r.dev.nv2a.raise_pfifo(0x1);
+    r.st32(NV + nv2a::PMC_INTR_0, 0xFFFFFFFF);
+    CHECK(r.ld32(NV + nv2a::PMC_INTR_0) == nv2a::PMC_INTR_PFIFO && r.irq.asserted(IrqSource::Nv2a));
+    CHECK(r.irq.rising_edges(IrqSource::Nv2a) == 2);
+}
+
+TEST(nv2a_pushbuffer_put_get_drain_without_sink) {
+    Rig r;
+    // Guest writes put through the channel-0 USER area; with no consumer the pusher drains (get = put).
+    r.st32(NV + nv2a::USER_DMA_PUT, 0x00001000);
+    CHECK(r.dev.nv2a.dma_put() == 0x1000 && r.dev.nv2a.dma_get() == 0x1000);
+    CHECK(r.ld32(NV + nv2a::USER_DMA_GET) == 0x1000);
+    CHECK(r.ld32(NV + nv2a::PFIFO_CACHE1_DMA_GET) == 0x1000);  // same pointer through CACHE1
+    r.st32_b2(NV + nv2a::PFIFO_CACHE1_DMA_PUT, 0x00001400);
+    CHECK(r.ld32(NV + nv2a::USER_DMA_PUT) == 0x1400 && r.ld32(NV + nv2a::USER_DMA_GET) == 0x1400);
+    const Nv2aStats s = r.dev.nv2a.stats();
+    CHECK(s.kicks == 2 && s.bytes_drained == 0x1400);
+}
+
+TEST(nv2a_pushbuffer_feeds_sink) {
+    Rig r;
+    RecordingSink sink;
+    r.dev.nv2a.set_pushbuffer_sink(&sink);
+    r.st32(NV + nv2a::USER_DMA_GET, 0x2000);  // guest sets up the ring start: no kick
+    CHECK(sink.kicks.empty() && r.dev.nv2a.dma_get() == 0x2000);
+    r.st32(NV + nv2a::USER_DMA_PUT, 0x2040);
+    CHECK(sink.kicks.size() == 1);
+    CHECK(sink.kicks[0].get == 0x2000 && sink.kicks[0].put == 0x2040);
+    CHECK(r.ld32(NV + nv2a::USER_DMA_GET) == 0x2040);
+    // A consumer that is behind leaves get where it is; the guest sees the backlog.
+    sink.advance_to_put = 0;
+    r.st32(NV + nv2a::USER_DMA_PUT, 0x2080);
+    CHECK(r.ld32(NV + nv2a::USER_DMA_GET) == 0x2040 && r.ld32(NV + nv2a::USER_DMA_PUT) == 0x2080);
+    CHECK(sink.kicks.back().get == 0x2040 && sink.kicks.back().put == 0x2080);
+    CHECK(r.dev.nv2a.stats().bytes_drained == 0);
+}
+
+TEST(nv2a_widths_and_unmodelled_registers) {
+    Rig r;
+    // 64-bit store = two registers, low first: PFIFO_INTR_EN_0 is at +0x140, the next dword is unmodelled.
+    r.ctx.x[0] = 0x00000000'00000005ull;
+    CHECK(r.run(STR_X0_X1, NV + nv2a::PFIFO_INTR_EN_0) == FaultResult::Handled);
+    CHECK(r.ld32(NV + nv2a::PFIFO_INTR_EN_0) == 5);
+    // Pair store: put then get in one instruction (USER +0x40/+0x44).
+    r.ctx.x[2] = 0x3000;
+    r.ctx.x[3] = 0x3000;
+    CHECK(r.run(STP_W2_W3_X1, NV + nv2a::USER_DMA_PUT) == FaultResult::Handled);
+    CHECK(r.dev.nv2a.dma_put() == 0x3000 && r.dev.nv2a.dma_get() == 0x3000);
+    // 64-bit load of BOOT_0 and the dword after it.
+    CHECK(r.run(LDR_X0_X1, NV + nv2a::PMC_BOOT_0) == FaultResult::Handled);
+    CHECK(r.ctx.x[0] == nv2a::kBoot0);
+    // Byte accesses to the NV2A are rejected, so the fault stays fatal and the context is unchanged.
+    r.ctx.x[0] = 0x77;
+    const uint64_t pc = r.ctx.pc;
+    CHECK(r.run(LDRB_W0_X1, NV + nv2a::PMC_BOOT_0) == FaultResult::DeviceRejected);
+    CHECK(r.ctx.x[0] == 0x77 && r.ctx.pc == pc);
+    CHECK(r.run(STRB_W0_X1, NV + nv2a::PMC_INTR_EN_0) == FaultResult::DeviceRejected);
+    CHECK(r.bus.stats(0).rejected == 2);
+    // Unmodelled register: reads 0, writes dropped, both logged with their offset.
+    const uint64_t before = r.dev.nv2a.unmodelled_log().total();
+    r.st32(NV + 0x400800, 0xABCD);
+    CHECK(r.last == FaultResult::Handled);
+    CHECK(r.ld32(NV + 0x400800) == 0);
+    CHECK(r.dev.nv2a.unmodelled_log().total() - before == 2);
+    AccessRecord rec[2];
+    CHECK(r.dev.nv2a.unmodelled_log().snapshot(rec, 2) == 2);
+    CHECK(rec[0].off == 0x400800 && !rec[0].write);
+    CHECK(rec[1].off == 0x400800 && rec[1].write && rec[1].value == 0xABCD);
+}
+
+TEST(apu_and_ac97_stubs_log_accesses) {
+    Rig r;
+    r.st32(kApuBase + 0x2040, 0x12345678);
+    CHECK(r.last == FaultResult::Handled);
+    CHECK(r.ld32(kApuBase + 0x2040) == 0x12345678);
+    CHECK(r.ld32_b2(kApuBase + 0x7FFFC) == 0);  // last dword of the window, reset value 0
+    r.ctx.x[0] = 0x5A;
+    CHECK(r.run(STRB_W0_X1, kAc97Base + 0x2C) == FaultResult::Handled);
+    CHECK(r.run(LDRB_W0_X1, kAc97Base + 0x2C) == FaultResult::Handled && r.ctx.x[0] == 0x5A);
+    r.st32_b2(kAc97Base + 0x100, 0xCAFE);
+    CHECK(r.dev.ac97.peek(0x100, 4) == 0xCAFE);
+    CHECK(r.dev.apu.reads() == 2 && r.dev.apu.writes() == 1);
+    CHECK(r.dev.ac97.reads() == 1 && r.dev.ac97.writes() == 2);
+    AccessRecord rec[8];
+    CHECK(r.dev.apu.log().snapshot(rec, 8) == 3);
+    CHECK(rec[2].off == 0x2040 && rec[2].write && rec[2].size == 4 && rec[2].value == 0x12345678);
+    CHECK(rec[0].off == 0x7FFFC && !rec[0].write);
+    CHECK(r.dev.ac97.log().snapshot(rec, 8) == 3);
+    CHECK(rec[0].off == 0x100 && rec[0].value == 0xCAFE);
+    CHECK(rec[1].off == 0x2C && rec[1].size == 1 && !rec[1].write);
+    // Stubs never raise their lines.
+    CHECK(!r.irq.asserted(IrqSource::Apu) && !r.irq.asserted(IrqSource::Ac97));
+    // Reset clears storage.
+    r.dev.reset();
+    CHECK(r.ld32(kApuBase + 0x2040) == 0);
+}
+
+TEST(gaps_between_windows_still_fault) {
+    Rig r;
+    // Between the AC97 and APU windows and just past NV2A: no device, so NotMmio (the process would die).
+    r.ctx.x[0] = 1;
+    CHECK(r.run(LDR_W0_X1, 0xFE880000u) == FaultResult::NotMmio);
+    CHECK(r.run(LDR_W0_X1, 0xFEC01000u) == FaultResult::NotMmio);
+    CHECK(r.run(LDR_W0_X1, 0xFE000000u) == FaultResult::NotMmio);
+    CHECK(r.ctx.x[0] == 1);
+    CHECK(r.log.total() == 3);  // each one recorded for the lifter feedback loop
+}
+
+TEST(late_sink_learns_current_level) {
+    XboxDevices d;
+    mem::MmioBus bus;
+    CHECK(d.attach(bus));
+    uint64_t v = 0;
+    CHECK(bus.write(kNv2aBase + nv2a::PMC_INTR_EN_0, 4, 1));
+    CHECK(bus.write(kNv2aBase + nv2a::PCRTC_INTR_EN_0, 4, 1));
+    d.nv2a.raise_vblank();  // no sink yet
+    CHECK(bus.read(kNv2aBase + nv2a::PMC_INTR_0, 4, v) && v == nv2a::PMC_INTR_PCRTC);
+    IrqLatch latch;
+    d.set_irq_sink(&latch);
+    CHECK(latch.asserted(IrqSource::Nv2a));
+}

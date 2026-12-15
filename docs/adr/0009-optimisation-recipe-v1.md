@@ -84,7 +84,7 @@ the M1, and on gcc the unvectorised K6S kernel is about 31 % of the baseline tim
 equal on two proxies, within one binary and bit-exact. It does **not** clear ADR 0004 gate G0: G0 is defined over the
 codegen levers 2, 3, 4 and 7 on the Switch or a Tegra X1 proxy, and on MIX those levers give only about 1.09x (M1) and
 1.05x (gcc), below G0's ≥ 30 % target and its 15 % fallback line. Most of the recipe's gain comes from levers 8 and 9.
-G0 stays open until the A57 runs of BENCH_RESULTS.md §7; the earlier wording ("the gcc result is above that line") is
+G0 stays open until the A57 runs of BENCH_RESULTS.md §7 (superseded 2026-12-15: [ADR 0021](0021-gate-g0-proxy.md) redefines G0 as a proxy gate, which is passed, moves the A57 criterion to G2, and adds amendment B3a, lifted-to-lifted calls pass live guest registers as C arguments, from finding F3); the earlier wording ("the gcc result is above that line") is
 withdrawn.
 
 ### C. Process requirements

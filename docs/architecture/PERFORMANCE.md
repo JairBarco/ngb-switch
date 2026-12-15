@@ -3,6 +3,9 @@
 Owner: `perf-engineer`. Related: [TIMING_AND_THREADS.md](TIMING_AND_THREADS.md),
 [ADR 0004](../adr/0004-performance-strategy.md), [scripts/bench/README.md](../../scripts/bench/README.md).
 
+Gate G0 is now a proxy gate checked on every PR ([ADR 0021](../adr/0021-gate-g0-proxy.md)); the per-frame budget table
+is [docs/perf/FRAME_BUDGET.md](../perf/FRAME_BUDGET.md).
+
 This page plans how we measure and speed up the recompiled game on the Switch. It is written before we have
 the game. It separates what other projects measured from what we estimate.
 
