@@ -33,6 +33,7 @@ Start from [`0000-template.md`](0000-template.md).
 | 0019 | [Pre-hardware test runs on macOS](0019-mac-pre-hardware-test-runs.md) | Proposed |
 | 0020 | [Installed size: local compression and packaging](0020-install-size.md) | Proposed |
 | 0021 | [Gate G0 on host and arm64 proxy](0021-gate-g0-proxy.md) | Accepted (2026-12-15, standing policy) |
+| 0022 | [M3 link: our own lifted-code runtime on the fetched toolkit's lift](0022-m3-link-runtime.md) | Accepted (2026-12-15, standing policy) |
 | 0024 | [Switch presenter: backend seam, libnx framebuffer first, Vulkan on NXVK later](0024-switch-presenter-backend.md) | Accepted (2026-12-15, standing policy) |
 
 Add a row when you add an ADR (rows from parallel PRs are merged by the maintainer).

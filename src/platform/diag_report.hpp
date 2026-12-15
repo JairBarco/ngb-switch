@@ -45,6 +45,41 @@ struct DiagSpin {
     double median_miter_per_s = 0;
 };
 
+// BENCH-1 / ADR 0009 B2: can this process reserve a 4 GB virtual window for guest RAM, back its first bytes with
+// memory, and leave the rest unmapped (so out-of-range and MMIO accesses fault)?
+struct DiagGuestWindow {
+    bool probed = false;
+    uint64_t requested = 0;        // bytes of virtual address space asked for (4 GB)
+    bool reserved = false;         // a free range was found and reserved (libnx virtmem bookkeeping)
+    uint64_t base = 0;             // address of the reserved range (ASLR: differs per run)
+    bool range_free = false;       // svcQueryMemory: the whole range was unmapped before backing it
+    std::string backing;           // "code_memory_owner" | "none"
+    uint64_t backed_bytes = 0;     // bytes mapped at the window base (guest RAM)
+    DiagRc create;                 // svcCreateCodeMemory
+    DiagRc map;                    // svcControlCodeMemory(MapOwner, RW) at the window base
+    bool tail_unmapped = false;    // svcQueryMemory: [base + backed, base + requested) still unmapped after backing
+    bool rw_ok = false;            // wrote and read back the first and last word of the backed part
+    bool b2_load_ok = false;       // `ldr w, [xbase, wN, uxtw]` (the B2 access form) read the expected value
+    DiagRc unmap;                  // UnmapOwner at the end
+};
+
+// MEM-1 / ADR 0018: does the libnx exception handler see a fault in the guest window, can the MMIO fault core
+// serve it from a device and resume the thread with a modified register context, and what does a fault cost?
+struct DiagMmioFault {
+    bool probed = false;
+    bool handler_entered = false;  // __libnx_exception_handler ran at least once
+    uint32_t error_desc = 0;       // ThreadExceptionDump.error_desc of the first fault
+    uint64_t fault_addr = 0;       // FAR of the first fault, relative to the window base (0 = not reported)
+    std::string first_result;      // mem::to_string(FaultResult) of the first fault
+    bool resumed = false;          // execution continued after the faulting load
+    bool load_ok = false;          // the faulting load returned the device value
+    bool store_ok = false;         // the faulting store reached the device
+    uint64_t faults_handled = 0;
+    uint32_t timed_iterations = 0;
+    double ns_per_fault = 0;       // faulting load, mean over timed_iterations (emulator: relative only)
+    double ns_per_direct_call = 0; // the same device read through MmioBus::read (the lift-time slow path)
+};
+
 struct DiagInput {
     uint32_t style_set = 0;
     bool connected = false, handheld = false;
@@ -54,7 +89,7 @@ struct DiagInput {
 struct DiagReport {
     std::string tool = "ngb-diag";
     std::string tool_version;
-    int schema_version = 1;
+    int schema_version = 2;  // 2: guest_window and mmio_fault sections
     // system
     std::string firmware_display;       // "18.1.0"
     uint32_t fw_major = 0, fw_minor = 0, fw_micro = 0;
@@ -78,6 +113,8 @@ struct DiagReport {
              mem_stack_region_size = 0;
     DiagJit jit;
     DiagSpin spin;
+    DiagGuestWindow window;
+    DiagMmioFault fault;
     DiagInput input;
     std::vector<std::string> notes;   // human-readable warnings from the run (e.g. "pcv unavailable")
 };
