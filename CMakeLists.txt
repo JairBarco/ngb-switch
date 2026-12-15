@@ -74,6 +74,20 @@ target_include_directories(perf_guest_mem_fast_test PRIVATE src/perf)
 target_link_libraries(perf_guest_mem_fast_test PRIVATE ngb_kshim)
 add_test(NAME perf_guest_mem_fast COMMAND perf_guest_mem_fast_test)
 
+# --- Xbox MMIO devices on the ADR 0018 bus: NV2A, APU and AC97 (docs/architecture/RENDERER.md section 18).
+#     `make -C src/devices test` runs the same tests under ASan/UBSan; devices_real takes real faults on arm64. ---
+add_library(ngb_devices STATIC src/devices/nv2a.cpp src/devices/stub_device.cpp src/devices/xbox_devices.cpp)
+target_include_directories(ngb_devices PUBLIC src/devices)
+target_compile_options(ngb_devices PRIVATE -Wall -Wextra -Wpedantic)
+target_link_libraries(ngb_devices PUBLIC ngb_mem)
+foreach(t devices devices_real devices_kshim)
+  add_executable(${t}_test tests/devices/test_${t}.cpp)
+  target_compile_definitions(${t}_test PRIVATE NGB_TEST_NAME="${t}")
+  target_link_libraries(${t}_test PRIVATE ngb_devices Threads::Threads)
+  add_test(NAME ${t} COMMAND ${t}_test)
+endforeach()
+target_link_libraries(devices_kshim_test PRIVATE ngb_kshim)
+
 # --- kernel shim on the real scheduler (docs/architecture/KSHIM_SCHED_GLUE.md, ADR 0017). `make -C src/glue test`
 #     runs the same tests under ASan/UBSan on both fiber backends, `make -C src/glue tsan` under TSan. ---
 add_library(ngb_sched STATIC

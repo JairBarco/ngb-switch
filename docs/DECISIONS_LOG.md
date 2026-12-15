@@ -92,6 +92,9 @@ ADR statuses moved from Proposed to Accepted on 2026-12-15: 0001-0008 (0001, 000
 | MEM-1 | Assume yes; verify on the console with `ngb-diag`; otherwise record and stop [H] | [GUEST_MEMORY_MMIO.md](architecture/GUEST_MEMORY_MMIO.md), [ADR 0018](adr/0018-mmio-fault-path.md) | 2026-12-15 |
 | MEM-2 | 8 slots of 16 KB [A] | [GUEST_MEMORY_MMIO.md](architecture/GUEST_MEMORY_MMIO.md), [ADR 0018](adr/0018-mmio-fault-path.md) | 2026-12-15 |
 | MEM-3 | Refused; fatal with the instruction logged [A] | [GUEST_MEMORY_MMIO.md](architecture/GUEST_MEMORY_MMIO.md), [ADR 0018](adr/0018-mmio-fault-path.md) | 2026-12-15 |
+| DEV-1 | Use the single-source APU/AC97 windows and xemu NV2A offsets, labelled (1); cross-check before modelling more (standing policy) [A] | [RENDERER.md §18](architecture/RENDERER.md) | 2026-12-15 |
+| DEV-2 | Drain the pushbuffer (`get = put`) while no gfx consumer is attached (standing policy) [A] | [RENDERER.md §18](architecture/RENDERER.md) | 2026-12-15 |
+| DEV-3 | `IrqSink` seam with `IrqLatch` until the kshim interrupt path exists; NV2A narrow accesses rejected (standing policy) [A] | [RENDERER.md §18](architecture/RENDERER.md) | 2026-12-15 |
 | DISC-1 | Yes: populate the NTSC-U `known-hashes.md` row with hashes and header facts only, from the founder's own disc (founder decision relayed by the orchestrator) [L] | [OPEN_QUESTIONS](OPEN_QUESTIONS.md) | 2026-12-15 |
 | RECOMP-11 | Toolkit virtualenv per commit under `<cache>/venv/`, `capstone==5.0.9` pinned, split 250 (standing policy) [A] | [OPEN_QUESTIONS](OPEN_QUESTIONS.md), [USER_BUILD_FLOW.md](architecture/USER_BUILD_FLOW.md) | 2026-12-15 |
 

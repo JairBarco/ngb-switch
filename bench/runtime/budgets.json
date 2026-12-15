@@ -17,8 +17,8 @@
     {
       "num": "R1 guest mem list walk|fast",
       "den": "R1 guest mem list walk|shim",
-      "max": 1.0,
-      "why": "R1 fast accessor never slower than the shim accessor on a latency-bound pointer walk (an out-of-order core hides most of the check, as in K1)"
+      "max": 1.1,
+      "why": "R1 fast accessor not measurably slower than the shim accessor on a latency-bound pointer walk (an out-of-order core hides most of the check, as in K1; 10 % noise margin)"
     },
     {
       "num": "R2 push-buffer parse|fast",

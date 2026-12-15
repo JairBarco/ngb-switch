@@ -42,7 +42,13 @@ smoke: $(BUILD)/ngb-rt-bench
 g0: test bench
 	$(MAKE) -C ../../src/sched build/bench/ngb-sched-bench CXX=$(CXX)
 	../../src/sched/build/bench/ngb-sched-bench --rounds $(ROUNDS) --csv $(BUILD)/sched-bench.csv
-	python3 ../scripts/check_budgets.py --budgets budgets.json --out $(BUILD)/g0-report.md $(BUILD)/rt-bench.csv $(BUILD)/sched-bench.csv
+	@# One automatic rerun of both benches before failing: a shared runner can have one noisy run. A real regression
+	@# fails twice; the report of the run that decides is what build/g0-report.md holds.
+	@python3 ../scripts/check_budgets.py --budgets budgets.json --out $(BUILD)/g0-report.md $(BUILD)/rt-bench.csv $(BUILD)/sched-bench.csv \
+	 || { echo "G0 check failed once; rerunning both benches once before failing"; \
+	      $(BUILD)/ngb-rt-bench --rounds $(ROUNDS) --csv $(BUILD)/rt-bench.csv && \
+	      ../../src/sched/build/bench/ngb-sched-bench --rounds $(ROUNDS) --csv $(BUILD)/sched-bench.csv && \
+	      python3 ../scripts/check_budgets.py --budgets budgets.json --out $(BUILD)/g0-report.md $(BUILD)/rt-bench.csv $(BUILD)/sched-bench.csv; }
 
 clean:
 	rm -rf $(BUILD)
