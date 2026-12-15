@@ -1,0 +1,548 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#define NGB_TEST_NAME "overlay_menu"
+#include "helpers.hpp"
+
+#include <cstdio>
+
+#include "../../src/settings/settings.hpp"
+
+using namespace ovt;
+
+static Menu make(Settings s = Settings(), OperationMode mode = OperationMode::Docked) {
+    Menu m(s, mode);
+    m.open();
+    return m;
+}
+
+TEST(page_layout_and_defaults) {
+    Menu m = make();
+    CHECK(m.is_open());
+    CHECK(m.page() == Page::Graphics);
+    auto g = m.items(Page::Graphics);
+    CHECK(g.size() == 8);
+    CHECK(g[0].field == Field::EditProfile && g[0].policy == ApplyPolicy::Local);
+    CHECK(find_item(g, Field::ResPreset)->value == "Auto");
+    CHECK(find_item(g, Field::Aniso)->value == "4x");
+    CHECK(find_item(g, Field::Shadows)->value == "Medium");
+    CHECK(find_item(g, Field::ResScale)->value == "2.00x (960p)");
+    CHECK(m.items(Page::Performance).size() == 4);
+    CHECK(m.items(Page::Input).size() == 4);
+    CHECK(m.items(Page::General).size() == 4);
+    CHECK(m.items(Page::Save).size() == 5);
+    CHECK(find_item(m.items(Page::Input), Field::DeadzoneLeft)->value == "15%");
+    CHECK(!m.dirty() && m.pending_count() == 0);
+    CHECK(m.editing_profile() == 0);  // docked console: editing docked
+    CHECK(make(Settings(), OperationMode::Handheld).editing_profile() == 1);
+}
+
+TEST(toggle_applies_immediately_and_tracks_change) {
+    Menu m = make();
+    Recorder r;
+    r.attach(m);
+    CHECK(focus_field(m, Field::Bloom));
+    CHECK(find_item(m.items(), Field::Bloom)->policy == ApplyPolicy::Immediate);
+    m.handle(Nav::Right);
+    CHECK(!m.working().docked.bloom);
+    CHECK(!m.applied().docked.bloom);
+    CHECK(m.working().handheld.bloom);  // the other profile is untouched
+    CHECK(r.applies == 1 && !r.last_applied.docked.bloom);
+    CHECK(m.dirty() && m.page_dirty(Page::Graphics) && !m.page_dirty(Page::Input));
+    CHECK(find_item(m.items(), Field::Bloom)->changed);
+    CHECK(!find_item(m.items(), Field::Shadows)->changed);
+    m.handle(Nav::Accept);  // A toggles back
+    CHECK(m.working().docked.bloom);
+    CHECK(!m.dirty());
+    CHECK(!find_item(m.items(), Field::Bloom)->changed);
+}
+
+TEST(restart_needed_fields_wait_until_applied) {
+    Menu m = make();
+    Recorder r;
+    r.attach(m);
+    CHECK(focus_field(m, Field::Aniso));
+    CHECK(find_item(m.items(), Field::Aniso)->policy == ApplyPolicy::Later);
+    m.handle(Nav::Right);  // 4x -> 8x
+    CHECK(m.working().docked.anisotropic == 8);
+    CHECK(m.applied().docked.anisotropic == 4);
+    CHECK(r.applies == 0);
+    CHECK(m.pending_count() == 1);
+    m.set_page(Page::Save);
+    CHECK(focus_field(m, Field::ActApply));
+    CHECK(find_item(m.items(), Field::ActApply)->value == "1");
+    m.handle(Nav::Accept);
+    CHECK(m.applied().docked.anisotropic == 8 && r.applies == 1 && m.pending_count() == 0);
+    CHECK(m.status() == "Applied");
+    m.handle(Nav::Accept);
+    CHECK(m.status() == "Nothing pending" && r.applies == 1);
+    // capabilities can make a field live
+    Menu live = make();
+    live.caps.shadows_live = true;
+    live.set_page(Page::Graphics);
+    CHECK(find_item(live.items(), Field::Shadows)->policy == ApplyPolicy::Immediate);
+}
+
+TEST(save_clears_dirty_and_failure_keeps_it) {
+    Menu m = make();
+    Recorder r;
+    r.attach(m);
+    m.set_value(Field::Bloom, 0);
+    m.set_page(Page::Save);
+    CHECK(focus_field(m, Field::ActSave));
+    r.save_ok = false;
+    m.handle(Nav::Accept);
+    CHECK(r.saves == 1 && m.dirty());
+    CHECK(m.status() == "Save failed: disk full");
+    r.save_ok = true;
+    m.handle(Nav::Accept);
+    CHECK(r.saves == 2 && !m.dirty() && m.status() == "Saved to file");
+    CHECK(!r.last_saved.docked.bloom);
+    CHECK(!m.saved().docked.bloom);
+    m.update(5000);  // status message expires
+    CHECK(m.status().empty());
+    Menu nohook = make();
+    nohook.set_page(Page::Save);
+    nohook.handle(Nav::Accept);
+    CHECK(nohook.status() == "Not available in this build");
+}
+
+TEST(discard_restores_saved_state) {
+    Menu m = make();
+    Recorder r;
+    r.attach(m);
+    m.set_value(Field::Bloom, 0);
+    m.set_value(Field::Rumble, 50);
+    m.set_value(Field::Aniso, 0);
+    CHECK(m.dirty());
+    m.set_page(Page::Save);
+    CHECK(focus_field(m, Field::ActDiscard));
+    m.handle(Nav::Accept);
+    CHECK(!m.dirty());
+    CHECK(m.working().docked.bloom && m.applied().docked.bloom && m.working().input.rumble_strength == 100);
+    CHECK(r.last_applied.input.rumble_strength == 100);
+    CHECK(m.status() == "Unsaved changes discarded");
+}
+
+TEST(number_steps_and_limits_follow_the_schema) {
+    Menu m = make();
+    m.set_page(Page::Input);
+    CHECK(focus_field(m, Field::DeadzoneLeft));
+    m.handle(Nav::Right);
+    CHECK(m.value_of(Field::DeadzoneLeft) == 20 && m.working().input.deadzone_left == 0.20);
+    for (int i = 0; i < 30; ++i) m.handle(Nav::Right);
+    CHECK(m.working().input.deadzone_left == 0.9);   // schema maximum
+    auto it = *find_item(m.items(), Field::DeadzoneLeft);
+    CHECK(!it.can_inc && it.can_dec);
+    for (int i = 0; i < 30; ++i) m.handle(Nav::Left);
+    CHECK(m.working().input.deadzone_left == 0.0);   // schema minimum
+    CHECK(focus_field(m, Field::Rumble));
+    m.handle(Nav::Left);
+    CHECK(m.working().input.rumble_strength == 90);
+    for (int i = 0; i < 20; ++i) m.handle(Nav::Left);
+    CHECK(m.working().input.rumble_strength == 0);
+    m.set_value(Field::Rumble, 1000);                 // direct sets clamp too
+    CHECK(m.working().input.rumble_strength == 100);
+    m.set_value(Field::DeadzoneRight, -5);
+    CHECK(m.working().input.deadzone_right == 0.0);
+    // values written are always valid for the library: round trip through to_toml/load
+    auto lr = ngb::settings::load_from_string(ngb::settings::to_toml(m.working()));
+    CHECK(lr.diag.ok() && lr.diag.warnings.empty());
+}
+
+TEST(resolution_scale_row_needs_the_scale_preset) {
+    Menu m = make();
+    auto g = m.items();
+    CHECK(!find_item(g, Field::ResScale)->focusable);
+    CHECK(find_item(g, Field::ResScale)->policy == ApplyPolicy::ReadOnly);
+    CHECK(focus_field(m, Field::ResPreset));
+    m.handle(Nav::Down);  // skips the disabled row
+    CHECK(m.items()[m.focus()].field == Field::Aniso);
+    m.set_value(Field::ResPreset, 4);
+    m.handle(Nav::Accept);  // dismiss dialog (keep)
+    CHECK(find_item(m.items(), Field::ResScale)->focusable);
+    CHECK(focus_field(m, Field::ResScale));
+    m.handle(Nav::Right);  // 2.00 -> 2.25 = 1080 lines: no dialog
+    CHECK(!m.confirming());
+    m.handle(Nav::Right);  // 2.50 = 1200 lines: heavy, asks
+    CHECK(m.confirming());
+    m.handle(Nav::Accept);
+    for (int i = 0; i < 40; ++i) {
+        m.handle(Nav::Right);
+        if (m.confirming()) m.handle(Nav::Accept);
+    }
+    CHECK(m.working().docked.resolution_scale == 4.5);
+    CHECK(find_item(m.items(), Field::ResScale)->value == "4.50x (2160p)");
+    for (int i = 0; i < 40; ++i) m.handle(Nav::Left);  // going down never asks
+    CHECK(!m.confirming() && m.working().docked.resolution_scale == 0.5);
+}
+
+TEST(off_grid_values_snap_to_the_step_grid) {
+    Settings s;
+    s.docked.resolution_preset = ngb::settings::ResolutionPreset::Scale;
+    s.docked.resolution_scale = 1.37;
+    Menu m = make(s);
+    CHECK(focus_field(m, Field::ResScale));
+    m.handle(Nav::Right);
+    CHECK(m.value_of(Field::ResScale) == 150);
+    m.handle(Nav::Accept);  // keep
+    Settings s2 = s;
+    Menu m2 = make(s2);
+    CHECK(focus_field(m2, Field::ResScale));
+    m2.handle(Nav::Left);
+    CHECK(m2.value_of(Field::ResScale) == 125);
+}
+
+TEST(risky_change_asks_to_keep_and_reverts_on_timeout) {
+    Menu m = make();
+    Recorder r;
+    r.attach(m);
+    m.set_value(Field::ResPreset, 2);  // 720p
+    CHECK(m.confirming());
+    CHECK(m.confirm_remaining_ms() == 10000);
+    CHECK(m.applied().docked.resolution_preset == ngb::settings::ResolutionPreset::P720);
+    CHECK(r.applies == 1);
+    m.update(9999);
+    CHECK(m.confirming() && m.confirm_remaining_ms() == 1);
+    CHECK(!m.close());  // cannot close while the dialog is up
+    CHECK(m.is_open());
+    m.update(1);
+    CHECK(!m.confirming());
+    CHECK(m.working().docked.resolution_preset == ngb::settings::ResolutionPreset::Auto);
+    CHECK(m.applied().docked.resolution_preset == ngb::settings::ResolutionPreset::Auto);
+    CHECK(r.applies == 2 && r.last_applied.docked.resolution_preset == ngb::settings::ResolutionPreset::Auto);
+    CHECK(m.status() == "Reverted");
+    CHECK(!m.dirty());
+}
+
+TEST(risky_change_keep_and_back) {
+    Menu m = make();
+    Recorder r;
+    r.attach(m);
+    m.set_value(Field::VSync, 0);
+    CHECK(m.confirming());
+    // while the dialog is up only Accept / Back act
+    m.handle(Nav::Right);
+    m.handle(Nav::PageNext);
+    CHECK(m.page() == Page::Graphics && m.confirming());
+    m.handle(Nav::Accept);
+    CHECK(!m.confirming() && !m.working().docked.vsync && !m.applied().docked.vsync);
+    CHECK(m.close());
+    m.open();
+    m.set_value(Field::VSync, 1);
+    CHECK(m.confirming());
+    m.handle(Nav::Back);  // B reverts at once
+    CHECK(!m.confirming() && !m.working().docked.vsync);
+}
+
+TEST(second_risky_edit_keeps_the_first_snapshot) {
+    Menu m = make();
+    m.set_value(Field::ResPreset, 2);
+    m.update(6000);
+    m.set_value(Field::ResPreset, 1);  // another risky edit while waiting: timer restarts, snapshot stays the original
+    CHECK(m.confirming() && m.confirm_remaining_ms() == 10000);
+    m.update(10000);
+    CHECK(m.working().docked.resolution_preset == ngb::settings::ResolutionPreset::Auto);
+}
+
+TEST(risky_flag_not_raised_for_safe_or_inactive_edits) {
+    Menu m = make();
+    m.set_value(Field::Bloom, 0);
+    m.set_value(Field::Rumble, 20);
+    CHECK(!m.confirming());
+    // editing the handheld profile while docked cannot black-screen the user: no dialog
+    m.handle(Nav::SwitchProfile);
+    CHECK(m.editing_profile() == 1);
+    m.set_value(Field::ResPreset, 1);
+    CHECK(!m.confirming());
+    CHECK(m.applied().handheld.resolution_preset == ngb::settings::ResolutionPreset::P480);
+}
+
+TEST(fps_mode_choices_and_two_tick) {
+    Menu m = make();
+    Recorder r;
+    r.attach(m);
+    m.set_page(Page::Performance);
+    CHECK(focus_field(m, Field::FpsMode));
+    CHECK(find_item(m.items(), Field::FpsMode)->value == "60 fps");
+    m.handle(Nav::Right);
+    CHECK(m.working().docked.fps_cap == 30 && m.fps_choice(0) == FpsChoice::Cap30);
+    CHECK(m.confirming());
+    m.handle(Nav::Accept);
+    m.handle(Nav::Right);  // 2-tick is not supported by this build: skipped, wraps to 60
+    CHECK(m.working().docked.fps_cap == 60 && m.fps_choice(0) == FpsChoice::Fps60);
+    m.handle(Nav::Accept);
+    m.set_value(Field::FpsMode, 2);
+    CHECK(m.working().docked.fps_cap == 60);  // refused
+    m.caps.two_tick = true;
+    m.set_value(Field::FpsMode, 2);
+    CHECK(m.working().docked.fps_cap == 30 && m.extras().two_tick[0] && !m.extras().two_tick[1]);
+    CHECK(m.fps_choice(0) == FpsChoice::TwoTick30);
+    CHECK(r.last_extras.two_tick[0]);
+    CHECK(find_item(m.items(), Field::FpsMode)->value == "30 fps (2-tick)");
+    m.handle(Nav::Accept);
+    m.handle(Nav::Right);  // wraps 2-tick -> 60
+    CHECK(m.working().docked.fps_cap == 60 && !m.extras().two_tick[0]);
+}
+
+TEST(profile_switching_and_mode_following) {
+    Menu m = make(Settings(), OperationMode::Docked);
+    CHECK(m.active_profile() == 0 && m.editing_profile() == 0);
+    m.set_console_mode(OperationMode::Handheld);   // undocked while the menu is open: editing follows
+    CHECK(m.active_profile() == 1 && m.editing_profile() == 1);
+    m.handle(Nav::SwitchProfile);                  // user picks docked manually
+    CHECK(m.editing_profile() == 0);
+    m.set_console_mode(OperationMode::Docked);
+    m.set_console_mode(OperationMode::Handheld);
+    CHECK(m.editing_profile() == 0);               // no longer follows
+    CHECK(find_item(m.items(), Field::Bloom)->policy == ApplyPolicy::Inactive);
+    CHECK(focus_field(m, Field::EditProfile));
+    m.handle(Nav::Reset);                          // reset on the selector: back to following the console
+    CHECK(m.editing_profile() == 1);
+    CHECK(find_item(m.items(), Field::Bloom)->policy == ApplyPolicy::Immediate);
+    // forced profile selection changes which profile is active
+    m.set_page(Page::General);
+    CHECK(focus_field(m, Field::ProfileSelect));
+    m.handle(Nav::Right);  // Auto -> Handheld
+    CHECK(m.working().general.profile_select == ngb::settings::ProfileSelect::Handheld);
+    m.handle(Nav::Right);  // -> Docked
+    CHECK(m.active_profile() == 0);
+}
+
+TEST(edits_go_to_the_edited_profile_only) {
+    Menu m = make(Settings(), OperationMode::Handheld);
+    CHECK(m.editing_profile() == 1);
+    m.set_value(Field::Aniso, 4);  // 16x
+    CHECK(m.working().handheld.anisotropic == 16 && m.working().docked.anisotropic == 4);
+    m.handle(Nav::SwitchProfile);
+    CHECK(find_item(m.items(), Field::Aniso)->value == "4x");
+    CHECK(find_item(m.items(), Field::Aniso)->changed == false);
+    m.handle(Nav::SwitchProfile);
+    CHECK(find_item(m.items(), Field::Aniso)->value == "16x" && find_item(m.items(), Field::Aniso)->changed);
+}
+
+TEST(reset_item_page_and_all) {
+    Menu m = make(Settings(), OperationMode::Handheld);
+    m.set_value(Field::Aniso, 4);
+    m.set_value(Field::Shadows, 3);
+    m.set_value(Field::Bloom, 0);
+    CHECK(focus_field(m, Field::Aniso));
+    m.handle(Nav::Reset);
+    CHECK(m.working().handheld.anisotropic == 2);    // handheld default differs from docked (4)
+    CHECK(m.working().handheld.shadow_quality == ngb::settings::ShadowQuality::High);
+    m.set_page(Page::Save);
+    CHECK(focus_field(m, Field::ActResetPage));
+    CHECK(find_item(m.items(), Field::ActResetPage)->value == "Graphics");
+    m.handle(Nav::Accept);
+    CHECK(m.working().handheld.shadow_quality == ngb::settings::ShadowQuality::Low && m.working().handheld.bloom);
+    CHECK(!m.dirty());
+    m.set_value(Field::Rumble, 10);
+    m.set_page(Page::Input);
+    m.set_page(Page::Save);
+    CHECK(find_item(m.items(), Field::ActResetPage)->value == "Input");  // last edited page
+    m.set_value(Field::Language, 2);
+    CHECK(m.dirty());
+    CHECK(focus_field(m, Field::ActResetAll));
+    m.handle(Nav::Accept);
+    CHECK(!m.dirty() && m.working().general.language == "auto" && m.working().input.rumble_strength == 100);
+}
+
+TEST(language_switch_is_immediate_for_the_overlay_only) {
+    Menu m = make();
+    Recorder r;
+    r.attach(m);
+    m.set_page(Page::General);
+    CHECK(focus_field(m, Field::Language));
+    CHECK(m.items()[m.focus()].label == "Language" && m.items()[m.focus()].value == "Automatic");
+    CHECK(find_item(m.items(), Field::Language)->policy == ApplyPolicy::Later);  // the game's text needs a restart
+    m.handle(Nav::Right);  // auto -> en
+    m.handle(Nav::Right);  // en -> es
+    CHECK(m.working().general.language == "es" && m.lang() == Lang::Es);
+    CHECK(find_item(m.items(), Field::Language)->label == "Idioma");
+    CHECK(find_item(m.items(), Field::Language)->value == "Español");
+    CHECK(r.applies == 0 && m.pending_count() == 1);
+    // an unknown language already in the file is kept and shown raw
+    Settings s;
+    s.general.language = "fr";
+    Menu f = make(s);
+    f.set_page(Page::General);
+    CHECK(find_item(f.items(), Field::Language)->value == "fr");
+    CHECK(f.lang() == Lang::En);
+    f.set_system_lang(Lang::Es);
+    CHECK(f.lang() == Lang::En);
+    Settings a;
+    Menu autom = make(a);
+    autom.set_system_lang(Lang::Es);
+    CHECK(autom.lang() == Lang::Es);
+}
+
+TEST(accessibility_flags) {
+    Menu m = make();
+    Recorder r;
+    r.attach(m);
+    m.set_page(Page::General);
+    CHECK(!m.large_text() && !m.high_contrast());
+    CHECK(focus_field(m, Field::LargeText));
+    m.handle(Nav::Accept);
+    CHECK(m.large_text() && r.last_extras.large_text);
+    CHECK(focus_field(m, Field::HighContrast));
+    m.handle(Nav::Accept);
+    CHECK(m.high_contrast() && m.applied_extras().high_contrast);
+    CHECK(m.dirty());  // not persisted yet (schema request), still tracked
+    m.handle(Nav::Reset);
+    CHECK(!m.high_contrast());
+}
+
+TEST(newer_config_is_not_overwritten_without_confirmation) {
+    Menu m = make();
+    Recorder r;
+    r.attach(m);
+    ngb::settings::Diagnostics d;
+    d.newer_than_supported = true;
+    m.set_diagnostics(d);
+    m.set_page(Page::Save);
+    CHECK(m.items().size() == 6);
+    CHECK(focus_field(m, Field::ActSave));
+    m.handle(Nav::Accept);
+    CHECK(r.saves == 0 && m.status() == "File is from a newer version; not overwritten");
+    CHECK(focus_field(m, Field::ActOverwrite));
+    m.handle(Nav::Accept);
+    CHECK(r.saves == 1 && m.status() == "Saved to file");
+}
+
+TEST(info_page_shows_resolved_state_and_warnings) {
+    Settings s;
+    Menu m = make(s, OperationMode::Handheld);
+    ngb::settings::Diagnostics d;
+    d.warnings = {"line 3: x", "line 9: y"};
+    d.error = "line 4: syntax";
+    m.set_diagnostics(d);
+    auto v = m.items(Page::Info);
+    CHECK(v[0].value == "Handheld" && v[1].value == "1280x720" && v[2].value == "1280x720");
+    bool has_err = false;
+    int warn_rows = 0;
+    for (const ItemView& i : v) {
+        if (i.value == "line 4: syntax") has_err = true;
+        if (i.info_index >= 0) ++warn_rows;
+    }
+    CHECK(has_err && warn_rows == 2);
+    m.set_value(Field::ResPreset, 3);  // 1080p in handheld: render res changes at once
+    m.handle(Nav::Accept);
+    CHECK(m.items(Page::Info)[1].value == "1920x1080");
+    for (const ItemView& i : m.items(Page::Info)) CHECK(i.policy == ApplyPolicy::ReadOnly);
+}
+
+TEST(navigation_wraps_skips_and_remembers_focus) {
+    Menu m = make();
+    CHECK(m.focus() == 0);
+    m.handle(Nav::Up);  // wraps to the last row
+    CHECK(m.items()[m.focus()].field == Field::Widescreen);
+    m.handle(Nav::Down);
+    CHECK(m.focus() == 0);
+    m.handle(Nav::PageNext);
+    CHECK(m.page() == Page::Performance);
+    m.handle(Nav::Down);
+    m.handle(Nav::PagePrev);
+    CHECK(m.page() == Page::Graphics && m.focus() == 0);
+    m.handle(Nav::PageNext);
+    CHECK(m.focus() == 1);  // remembered per page
+    for (int i = 0; i < 6; ++i) m.handle(Nav::PagePrev);
+    CHECK(m.page() == Page::Performance);  // wrapped around the six pages
+    CHECK(page_name(Lang::En, Page::Save) == std::string("Save"));
+}
+
+TEST(scroll_window_keeps_focus_visible) {
+    Menu m = make();
+    CHECK(m.first_visible(4) == 0);
+    for (int i = 0; i < 6; ++i) m.handle(Nav::Down);
+    int f = m.focus();
+    int fv = m.first_visible(4);
+    CHECK(f >= fv && f < fv + 4);
+    m.set_focus(0);
+    CHECK(m.first_visible(4) == 0);
+    CHECK(m.first_visible(100) == 0);
+    CHECK(m.first_visible(0) >= 0);
+}
+
+TEST(closed_menu_ignores_input_and_close_reopen) {
+    Menu m = make();
+    CHECK(m.close());
+    m.handle(Nav::Right);
+    m.handle(Nav::PageNext);
+    CHECK(m.page() == Page::Graphics && !m.dirty());
+    m.open();
+    CHECK(m.is_open());
+}
+
+TEST(touch_taps_hit_tabs_rows_and_dialog) {
+    Menu m = make();
+    Layout l = compute_layout(m, 1280, 720);
+    CHECK(!l.compact_tabs && l.rows.size() >= 8);
+    // tab
+    const Rect& t = l.tabs[static_cast<int>(Page::Input)];
+    CHECK(touch_menu(m, l, t.x + 2, t.y + 2));
+    CHECK(m.page() == Page::Input);
+    l = compute_layout(m, 1280, 720);
+    // right half of a number row's value increments
+    const RowRect& rr = l.rows[1];  // dead zone left
+    CHECK(touch_menu(m, l, rr.value.x + rr.value.w - 4, rr.r.y + 4));
+    CHECK(m.value_of(Field::DeadzoneLeft) == 20);
+    CHECK(touch_menu(m, l, rr.value.x + 4, rr.r.y + 4));
+    CHECK(m.value_of(Field::DeadzoneLeft) == 15);
+    // outside everything
+    CHECK(!touch_menu(m, l, 2, 2));
+    // toggle on a row: any tap flips
+    m.set_page(Page::General);
+    l = compute_layout(m, 1280, 720);
+    CHECK(touch_menu(m, l, l.rows[2].r.x + 30, l.rows[2].r.y + 4));
+    CHECK(m.large_text());
+    l = compute_layout(m, 1280, 720);
+    // dialog buttons
+    m.set_page(Page::Graphics);
+    m.set_value(Field::ResPreset, 2);
+    l = compute_layout(m, 1280, 720);
+    CHECK(touch_menu(m, l, 3, 3));  // modal: swallowed
+    CHECK(m.confirming());
+    CHECK(touch_menu(m, l, l.revert_btn.x + 3, l.revert_btn.y + 3));
+    CHECK(!m.confirming() && m.working().docked.resolution_preset == ngb::settings::ResolutionPreset::Auto);
+    m.set_value(Field::ResPreset, 2);
+    CHECK(touch_menu(m, l, l.keep_btn.x + 3, l.keep_btn.y + 3));
+    CHECK(!m.confirming() && m.working().docked.resolution_preset == ngb::settings::ResolutionPreset::P720);
+    m.close();
+    CHECK(!touch_menu(m, l, 100, 100));
+}
+
+TEST(layout_adapts_to_size_and_large_text) {
+    Menu m = make();
+    Layout a = compute_layout(m, 1280, 720);
+    CHECK(a.scale == 2 && a.visible_rows >= 8);
+    Layout small = compute_layout(m, 640, 360);
+    CHECK(small.scale == 1 && !small.rows.empty());
+    Layout big = compute_layout(m, 1920, 1080);
+    CHECK(big.scale == 2 && big.visible_rows >= a.visible_rows);
+    m.set_value(Field::LargeText, 1);
+    Layout large = compute_layout(m, 1280, 720);
+    CHECK(large.scale == 3 && large.visible_rows < a.visible_rows && large.visible_rows >= 1);
+    CHECK(large.compact_tabs);
+    for (const RowRect& r : large.rows) CHECK(r.r.y + r.r.h <= large.panel.y + large.panel.h);
+    CHECK(ui_scale(1080, false) == 2 && ui_scale(400, false) == 1 && ui_scale(400, true) == 2);
+    Layout tiny = compute_layout(m, 200, 100);  // degenerate surface: must not crash
+    CHECK(tiny.visible_rows >= 1);
+}
+
+TEST(saves_through_the_settings_library_and_reloads) {
+    const char* path = "overlay_roundtrip_tmp.toml";
+    Menu m = make(Settings(), OperationMode::Docked);
+    m.hooks.save = [path](const Settings& s, std::string* err) { return ngb::settings::save_to_file(path, s, err); };
+    m.set_value(Field::Bloom, 0);
+    m.set_value(Field::Aniso, 4);
+    m.set_value(Field::Shadows, 3);
+    m.set_value(Field::DeadzoneLeft, 25);
+    m.set_page(Page::Save);
+    CHECK(focus_field(m, Field::ActSave));
+    m.handle(Nav::Accept);
+    CHECK(m.status() == "Saved to file");
+    auto lr = ngb::settings::load_from_file(path);
+    CHECK(lr.diag.ok() && lr.diag.warnings.empty());
+    CHECK(!lr.settings.docked.bloom && lr.settings.docked.anisotropic == 16 && lr.settings.input.deadzone_left == 0.25);
+    CHECK(lr.settings.docked.shadow_quality == ngb::settings::ShadowQuality::High);
+    std::remove(path);
+}

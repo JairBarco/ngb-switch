@@ -78,6 +78,7 @@ Handheld defaults favour battery and the 720p panel; docked favours image qualit
 settings will mostly not buy fps (feasibility research, unverified). Re-tune after perf-engineer measurements.
 
 ## 6. In-game overlay menu (design)
+Implemented in `src/overlay/`: see [OVERLAY_MENU.md](OVERLAY_MENU.md) and [ADR 0016](../adr/0016-overlay-menu.md).
 - Opened with a chord (default L+R+Right, as in nfsmw-nx; configurable later), closed with B or the same chord. While open,
   game input is blocked and the game is paused if the recompiled game exposes a pause hook (otherwise it keeps running).
 - Drawn by the platform presenter on top of the finished frame (not through the game renderer), using a bitmap font, so it

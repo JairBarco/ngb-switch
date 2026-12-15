@@ -20,7 +20,7 @@ jobs:
     name: host-bench (linux arm64)
     runs-on: ubuntu-24.04-arm
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Toolchains
         run: gcc --version | head -1; clang --version | head -1; nproc; grep -m1 -i "CPU part" /proc/cpuinfo || true
       - name: Build and smoke (gcc, the devkitA64 compiler family)
@@ -36,7 +36,7 @@ jobs:
         run: CC=gcc bench/scripts/run_host.sh --rounds 5 --reps 8 --out ../build/bench/campaign
       - name: Upload CSVs
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: ngb-bench-host-csv
           path: |
@@ -52,14 +52,14 @@ jobs:
     container:
       image: devkitpro/devkita64:20260219
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Build ngb-bench NROs (never changes clocks; read-back only)
         run: |
           git config --global --add safe.directory "$GITHUB_WORKSPACE" || true
           make -C bench/switch -j"$(nproc)"
           ls -l bench/switch/out/*.nro
       - name: Upload NROs (our code only, no game data)
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: ngb-bench
           path: bench/switch/out/*.nro

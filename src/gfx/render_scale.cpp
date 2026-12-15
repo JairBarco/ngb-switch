@@ -2,6 +2,7 @@
 #include "render_scale.hpp"
 
 #include <algorithm>
+#include <climits>
 #include <cmath>
 #include <stdexcept>
 
@@ -108,7 +109,14 @@ OutputPlan plan_output(const Preset& p, Aspect a) {
     return plan_output(scene_size_for_lines(p.scene_lines, a), p.output, a, p.point_upscale);
 }
 
-int scale_edge(int guest_edge, double s) { return static_cast<int>(std::floor(guest_edge * s + 0.5)); }
+int scale_edge(int guest_edge, double s) {
+    // Saturate before the cast: guest scissor values are untrusted ints, and edge * scale can leave int range
+    // (undefined behaviour). scale_rect clamps to the target afterwards, so saturation loses nothing.
+    const double v = std::floor(guest_edge * s + 0.5);
+    if (!(v > static_cast<double>(INT_MIN))) return INT_MIN;  // also NaN
+    if (v >= static_cast<double>(INT_MAX)) return INT_MAX;
+    return static_cast<int>(v);
+}
 
 IRect scale_rect(const IRect& g, double sx, double sy, Size target) {
     auto cx = [&](int v) { return std::min(std::max(v, 0), target.w); };
