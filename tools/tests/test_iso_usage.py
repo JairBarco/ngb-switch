@@ -138,12 +138,13 @@ class RealRun(Base):
 
     def run_build(self, path):
         archive = os.path.join(self.tmp, tk.archive_name())
-        sha = tk.build_tarball(archive)
+        sha = tk.build_tarball(archive, extra=tk.fake_toolkit_members())
         lock = tk.write_lock(os.path.join(self.tmp, "recompiler.lock"), tk.lock_doc(archive, sha))
         out = os.path.join(self.tmp, "work-" + os.path.basename(os.path.dirname(path)))
         opts = build.Options(input=path, out=out, hashes=self.hashes, lock=lock, cache=os.path.join(self.tmp, "c"),
                              annotations_root=os.path.join(self.tmp, "ann"), accept_unknown=True,
-                             env={"NGB_LOCAL": os.path.join(self.tmp, "local")})
+                             env={"NGB_LOCAL": os.path.join(self.tmp, "local"), "NGB_TOOLKIT_PYTHON": sys.executable,
+                                  "PATH": os.environ.get("PATH", "")})
         buf = io.StringIO()
         code = build.run(opts, out=buf)
         return code, buf.getvalue(), out

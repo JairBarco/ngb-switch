@@ -89,5 +89,6 @@ ADR statuses moved from Proposed to Accepted on 2026-12-15: 0001-0008 (0001, 000
 | MEM-2 | 8 slots of 16 KB [A] | [GUEST_MEMORY_MMIO.md](architecture/GUEST_MEMORY_MMIO.md), [ADR 0018](adr/0018-mmio-fault-path.md) | 2026-12-15 |
 | MEM-3 | Refused; fatal with the instruction logged [A] | [GUEST_MEMORY_MMIO.md](architecture/GUEST_MEMORY_MMIO.md), [ADR 0018](adr/0018-mmio-fault-path.md) | 2026-12-15 |
 | DISC-1 | Yes: populate the NTSC-U `known-hashes.md` row with hashes and header facts only, from the founder's own disc (founder decision relayed by the orchestrator) [L] | [OPEN_QUESTIONS](OPEN_QUESTIONS.md) | 2026-12-15 |
+| RECOMP-11 | Toolkit virtualenv per commit under `<cache>/venv/`, `capstone==5.0.9` pinned, split 250 (standing policy) [A] | [OPEN_QUESTIONS](OPEN_QUESTIONS.md), [USER_BUILD_FLOW.md](architecture/USER_BUILD_FLOW.md) | 2026-12-15 |
 
 2026-12-15: the founder asked to start the ISO usage pass and the port work; both were delegated to subagents (standing policy, AGENTS.md).

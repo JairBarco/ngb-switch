@@ -57,6 +57,9 @@ or **read XDVDFS in pure Python** (chosen; about 250 lines, read-only, bounds-ch
    every earlier stage has completed and been recorded. They are wired once the disc exists, because their
    command lines and outputs (toolkit CLI flags, `gen/` layout, build time and memory) cannot be tested honestly
    on synthetic data.
+   *Amended 2026-12-15 (M3):* `discover` and `lift` are implemented (`tools/ngbtool/toolkit.py`), run on the
+   founder's disc locally and tested against a fake toolkit in `tools/tests/synthetic_toolkit.py`;
+   `apply-annotations` and `switch-build` remain stubs.
 5. **Toolkit fetch**: `deps/recompiler.lock` (JSON: repo, 40-digit commit, tarball URL, `archive_sha256`,
    `archive_prefix`, `subdir`, `tree_sha256`). Default source `ngbrecomp-xboxrecomp` (ngbrecomp's `xboxrecomp/`
    at `7f88422`), alternative `xboxrecomp` (upstream at `e71693b`); the founder accepted this default as a

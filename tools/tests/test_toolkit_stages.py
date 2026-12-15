@@ -1,0 +1,159 @@
+"""discover and lift (RECOMP_PIPELINE.md stages 6 and 7) against a fake toolkit authored in synthetic_toolkit.py.
+
+No real toolkit, no network, no game data: the fake modules take the same command lines as xboxrecomp's tools and
+write small made-up files. NGB_TOOLKIT_PYTHON points them at this interpreter, so no virtualenv is made.
+"""
+import io
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from ngbtool import build, fetch, toolkit  # noqa: E402
+from tests import synthetic_toolkit as tk, synthetic_xbe as sxbe, synthetic_xiso as sx  # noqa: E402
+from tests.test_build import EMPTY_ROW, HEADER  # noqa: E402
+
+
+class ToolkitStages(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="ngb-kit-")
+        self.iso = os.path.join(self.tmp, "mydisc.iso")
+        with open(self.iso, "wb") as fh:
+            fh.write(sx.build(sx.sample_tree(sxbe.build())))
+        self.hashes = os.path.join(self.tmp, "hashes.md")
+        with open(self.hashes, "w") as fh:
+            fh.write(HEADER + EMPTY_ROW)
+        archive = os.path.join(self.tmp, tk.archive_name())
+        sha = tk.build_tarball(archive, extra=tk.fake_toolkit_members())
+        self.lock = tk.write_lock(os.path.join(self.tmp, "recompiler.lock"), tk.lock_doc(archive, sha))
+        self.out = os.path.join(self.tmp, "work")
+        self.cache = os.path.join(self.tmp, "cache")
+        self.ann = os.path.join(self.tmp, "annotations")
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp)
+
+    def run_build(self, env=None, **kw):
+        e = {"NGB_LOCAL": os.path.join(self.tmp, "local"), "NGB_TOOLKIT_PYTHON": sys.executable,
+             "PATH": os.environ.get("PATH", "")}
+        e.update(env or {})
+        base = dict(input=self.iso, out=self.out, hashes=self.hashes, lock=self.lock, cache=self.cache,
+                    annotations_root=self.ann, accept_unknown=True, env=e)
+        base.update(kw)
+        out = io.StringIO()
+        return build.run(build.Options(**base), out=out), out.getvalue()
+
+    def state(self):
+        with open(os.path.join(self.out, build.STATE_FILE)) as fh:
+            return json.load(fh)["stages"]
+
+    def test_discover_and_lift_then_stop_at_next_stub(self):
+        code, text = self.run_build()
+        self.assertEqual(code, build.EXIT_NOT_READY, text)
+        st = self.state()
+        self.assertEqual(st["discover"]["status"], "done", text)
+        self.assertEqual(st["discover"]["outputs"]["functions"], 2)
+        self.assertEqual(st["lift"]["status"], "done", text)
+        self.assertEqual(st["lift"]["outputs"]["translated"], 2)
+        self.assertEqual(st["lift"]["outputs"]["c_files"], 1)
+        self.assertEqual(st["apply-annotations"]["status"], "not-ready")
+        self.assertTrue(os.path.isfile(os.path.join(self.out, "gen", "recomp_0000.c")))
+        self.assertTrue(os.path.isfile(os.path.join(self.out, "analysis", "default_analysis.json")))
+        # the toolkit wrote nothing into its own cached tree (no __pycache__, no tools/*/output)
+        kit = st["fetch-recompiler"]["outputs"]["toolkit"]
+        src = fetch.load_lock(self.lock).get(None)
+        self.assertEqual(fetch.tree_digest(kit), src.tree_sha256 or fetch.tree_digest(kit))
+        for dirpath, dirnames, _ in os.walk(kit):
+            self.assertNotIn("__pycache__", dirnames, dirpath)
+            self.assertNotIn("output", dirnames, dirpath)
+        self.assertIsNotNone(fetch.verify_cached(src, self.cache))
+        # a re-run skips both
+        code, text = self.run_build()
+        self.assertIn("discover: up to date, skipped", text)
+        self.assertIn("lift: up to date, skipped", text)
+
+    def test_annotation_seeds_and_manual_functions_reach_the_toolkit(self):
+        row = "| NTSC-U | 4E470001 | 1 | 1 | default.xbe | TODO | TODO | TODO | - | - |\n"
+        with open(self.hashes, "w") as fh:
+            fh.write(HEADER + row)
+        d = os.path.join(self.ann, "ntsc-u-1")
+        os.makedirs(d)
+        with open(os.path.join(d, "target.json"), "w") as fh:
+            json.dump({"region": "NTSC-U", "version": "1", "sha256_row": "TODO"}, fh)
+        with open(os.path.join(d, "functions.json"), "w") as fh:
+            json.dump([{"va": "0x00012000", "source": "manual"}], fh)
+        with open(os.path.join(d, "icall_targets.json"), "w") as fh:
+            json.dump([{"start": "0x00013000", "source": "feedback"}], fh)
+        with open(os.path.join(d, "manual_functions.json"), "w") as fh:
+            json.dump([{"va": "0x00011040", "replaced_by": "src/game/x.c:ngb_x", "reason": "hand-written"}], fh)
+        code, text = self.run_build(until="lift")
+        self.assertEqual(code, 0, text)
+        st = self.state()
+        self.assertEqual(st["discover"]["outputs"]["seed_files"], 2)
+        self.assertEqual(st["discover"]["outputs"]["functions"], 4)
+        self.assertEqual(st["lift"]["outputs"]["translated"], 3)   # one replaced by hand-written code
+        self.assertTrue(st["lift"]["outputs"]["manual"])
+
+    def test_toolkit_failure_is_reported_and_resumable(self):
+        code, text = self.run_build(env={"NGB_FAKE_FAIL": "disasm"})
+        self.assertEqual(code, build.EXIT_FAILED, text)
+        self.assertIn("tools.disasm failed", text)
+        self.assertIn("do not paste it publicly", text)
+        self.assertEqual(self.state()["discover"]["status"], "failed")
+        self.assertTrue(os.path.isfile(os.path.join(self.out, "logs", "discover-toolkit.log")))
+        code, text = self.run_build()
+        self.assertIn("parse: up to date, skipped", text)
+        self.assertEqual(self.state()["lift"]["status"], "done", text)
+
+    def test_stale_chunks_are_pruned(self):
+        os.makedirs(os.path.join(self.out, "gen"))
+        stale = os.path.join(self.out, "gen", "recomp_0007.c")
+        with open(stale, "w") as fh:
+            fh.write("/* left by a larger earlier lift */\n")
+        self.run_build(until="lift")
+        self.assertFalse(os.path.exists(stale))
+        self.assertEqual(self.state()["lift"]["outputs"]["pruned"], 1)
+
+
+class Python(unittest.TestCase):
+    def fake_run(self, versions, uv_path=None):
+        def run(cmd, **kw):
+            if cmd[1:3] == ["python", "find"]:
+                return subprocess.CompletedProcess(cmd, 0 if uv_path else 1, stdout=(uv_path or "") + "\n")
+            v = versions.get(cmd[0])
+            return subprocess.CompletedProcess(cmd, 0 if v else 1, stdout=("%d %d\n" % v) if v else "")
+        return run
+
+    def test_finds_first_new_enough_python(self):
+        which = {"python3.12": "/x/py312", "python3": "/x/py39"}.get
+        run = self.fake_run({"/x/py312": (3, 12), "/x/py39": (3, 9)})
+        self.assertEqual(toolkit.find_python(which, run), "/x/py312")
+
+    def test_falls_back_to_uv_then_none(self):
+        which = {"python3": "/x/py39", "uv": "/x/uv"}.get
+        self.assertEqual(toolkit.find_python(which, self.fake_run({"/x/py39": (3, 9), "/u/py": (3, 13)}, "/u/py")),
+                         "/u/py")
+        self.assertIsNone(toolkit.find_python({"python3": "/x/py39"}.get, self.fake_run({"/x/py39": (3, 9)})))
+
+    def test_offline_without_venv_fails_and_forced_python_wins(self):
+        tmp = tempfile.mkdtemp()
+        try:
+            with self.assertRaises(toolkit.ToolkitError) as cm:
+                toolkit.ensure_python(tmp, "kit@0", {}, True, lambda m: None)
+            self.assertIn("offline", str(cm.exception))
+            self.assertEqual(toolkit.ensure_python(tmp, "kit@0", {"NGB_TOOLKIT_PYTHON": "/p"}, True, lambda m: None),
+                             "/p")
+            with self.assertRaises(toolkit.ToolkitError):
+                toolkit.ensure_python(tmp, "kit@0", {}, False, lambda m: None, run=self.fake_run({}),
+                                      which=lambda n: None)
+        finally:
+            shutil.rmtree(tmp)
+
+
+if __name__ == "__main__":
+    unittest.main()

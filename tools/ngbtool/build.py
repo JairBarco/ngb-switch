@@ -7,8 +7,9 @@ fingerprint is unchanged and re-runs from the first one that changed; a changed 
 because each fingerprint includes the previous stage's. Logs go to `<out>/logs/`. `--out` (and therefore every
 output, log and state file) must be outside this repository and outside any git work tree.
 
-Stages that need real game analysis (discover, lift, apply-annotations, switch-build) are explicit stubs: they stop
-with StageNotReady and exit code 6, after every stage before them has completed and been recorded.
+discover and lift run the pinned toolkit (tools/ngbtool/toolkit.py). Stages that still need real game analysis
+(apply-annotations, switch-build) are explicit stubs: they stop with StageNotReady and exit code 6, after every
+stage before them has completed and been recorded.
 """
 from __future__ import annotations
 
@@ -20,7 +21,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Callable, Dict, List, Optional
 
-from . import __version__, annotations, doctor, fetch, inputs, known_hashes, package, paths, xbe, xiso
+from . import __version__, annotations, doctor, fetch, inputs, known_hashes, package, paths, toolkit, xbe, xiso
 
 STATE_FILE = "state.json"
 LOCK_FILE = ".ngb-build.lock"
@@ -259,6 +260,122 @@ def fp_chain(ctx):
     return {"sha256": ctx.outputs("verify").get("sha256"), "toolkit": ctx.outputs("fetch-recompiler").get("commit")}
 
 
+# ---- toolkit stages (RECOMP_PIPELINE.md stages 6 and 7) --------------------------------------------------------
+
+def _toolkit_xbe(ctx) -> str:
+    inp = ctx.input
+    if inp.kind != "image":
+        return inp.xbe_path
+    game = ctx.outputs("extract").get("game_files") or ctx.path("game_files")
+    p = toolkit.find_file_ci(game, "default.xbe")
+    if not p:
+        raise StageFailed("no default.xbe in %s; run the extract stage again (--from extract)" % game)
+    return p
+
+
+def _toolkit_python(ctx) -> str:
+    f = ctx.outputs("fetch-recompiler")
+    cache = ctx.o.cache or paths.default_cache_dir(ctx.o.env)
+    tag = "%s@%s" % (f.get("source"), (f.get("commit") or "")[:12])
+    try:
+        return toolkit.ensure_python(cache, tag, ctx.o.env, ctx.o.offline, lambda m: ctx.log("  " + m))
+    except toolkit.ToolkitError as e:
+        raise StageFailed(str(e))
+
+
+def _toolkit_dir(ctx) -> str:
+    kit = ctx.outputs("fetch-recompiler").get("toolkit")
+    if not kit or not os.path.isdir(os.path.join(kit, "tools")):
+        raise StageFailed("the toolkit folder %r has no tools/; run fetch-recompiler again (--from fetch-recompiler)"
+                          % kit)
+    return kit
+
+
+def _toolkit_run(ctx, py: str, module: str, args, log_name: str) -> None:
+    kit = _toolkit_dir(ctx)
+    try:
+        toolkit.run_module(py, kit, module, args, ctx.path("logs", log_name), ctx.o.env, lambda m: ctx.log("  " + m))
+    except toolkit.ToolkitError as e:
+        raise StageFailed(str(e))
+
+
+def fp_discover(ctx):
+    return {**fp_chain(ctx), "requirements": list(toolkit.REQUIREMENTS),
+            "python": ctx.o.env.get("NGB_TOOLKIT_PYTHON")}
+
+
+def run_discover(ctx):
+    xbe_path = _toolkit_xbe(ctx)
+    _toolkit_dir(ctx)
+    py = _toolkit_python(ctx)
+    a = ctx.path("analysis")
+    d_disasm, d_func, d_abi = (os.path.join(a, n) for n in ("disasm", "func_id", "abi"))
+    for d in (d_disasm, d_func, d_abi):
+        os.makedirs(d, exist_ok=True)
+    analysis_json = os.path.join(a, "default_analysis.json")
+    seeds = toolkit.seed_files(ctx.outputs("lint-annotations").get("set"), os.path.join(a, "seeds"))
+    ctx.log("  xbe       %s" % xbe_path)
+    ctx.log("  seeds     %d file(s) from the annotation set" % len(seeds))
+    logn = "discover-toolkit.log"
+    _toolkit_run(ctx, py, "xbe_parser", [xbe_path, "--json", analysis_json], logn)
+    seed_args = []
+    for s in seeds:
+        seed_args += ["--seed-functions", s]
+    _toolkit_run(ctx, py, "disasm", [xbe_path, "--force", "--analysis-json", analysis_json, "-o", d_disasm]
+                 + seed_args, logn)
+    _toolkit_run(ctx, py, "func_id", [xbe_path, "--functions", os.path.join(d_disasm, "functions.json"),
+                                      "--strings", os.path.join(d_disasm, "strings.json"),
+                                      "--xrefs", os.path.join(d_disasm, "xrefs.json"), "-o", d_func], logn)
+    _toolkit_run(ctx, py, "abi_analysis", [xbe_path, "--disasm-dir", d_disasm, "--func-id-dir", d_func,
+                                           "--output-dir", d_abi], logn)
+    counts = {"functions": toolkit.count_json_list(os.path.join(d_disasm, "functions.json")),
+              "identified": toolkit.count_json_list(os.path.join(d_func, "identified_functions.json")),
+              "abi_entries": toolkit.count_json_list(os.path.join(d_abi, "abi_functions.json"))}
+    if counts["functions"] <= 0:
+        raise StageFailed("the toolkit found no functions (functions.json missing or empty); see %s"
+                          % ctx.path("logs", logn))
+    ctx.log("  found %(functions)d functions, %(identified)d classified, %(abi_entries)d ABI entries" % counts)
+    return {"xbe": xbe_path, "python": py, "disasm": d_disasm, "func_id": d_func, "abi": d_abi,
+            "seed_files": len(seeds), **counts}
+
+
+def fp_lift(ctx):
+    return {**fp_chain(ctx), "split": toolkit.LIFT_SPLIT}
+
+
+def run_lift(ctx):
+    disc = ctx.outputs("discover")
+    py = disc.get("python") or _toolkit_python(ctx)
+    gen = ctx.path("gen")
+    rec = ctx.path("analysis", "recomp")
+    os.makedirs(gen, exist_ok=True)
+    os.makedirs(rec, exist_ok=True)
+    args = [disc["xbe"], "--all", "--split", str(toolkit.LIFT_SPLIT), "--gen-dir", gen, "-o", rec,
+            "--disasm-dir", disc["disasm"], "--func-id-dir", disc["func_id"], "--abi-dir", disc["abi"],
+            "--icall-sites", os.path.join(rec, "icall_sites.json")]
+    manual = toolkit.manual_functions_file(ctx.outputs("lint-annotations").get("set"), rec)
+    if manual:
+        args += ["--manual-functions", manual]
+    _toolkit_run(ctx, py, "recomp", args, "lift-toolkit.log")
+    try:
+        with open(os.path.join(rec, "summary.json"), "r", encoding="utf-8") as fh:
+            stats = json.load(fh)
+    except (OSError, ValueError) as e:
+        raise StageFailed("the lifter wrote no readable summary.json in %s: %s" % (rec, e))
+    files = [f for f in stats.get("files", []) if isinstance(f, str)]
+    pruned = toolkit.prune_stale(gen, files) if files else 0
+    c_files = sorted(f for f in os.listdir(gen) if f.endswith(".c"))
+    result = {"gen": gen, "translated": stats.get("translated"), "total": stats.get("total"),
+              "failed": stats.get("failed"), "lines": stats.get("total_lines"), "c_files": len(c_files),
+              "chunks": stats.get("num_chunks"), "unresolved_stubs": stats.get("unresolved_stubs", 0),
+              "manual": bool(manual), "pruned": pruned}
+    if not c_files:
+        raise StageFailed("the lifter wrote no .c files into %s; see %s" % (gen, ctx.path("logs", "lift-toolkit.log")))
+    ctx.log("  lifted %s/%s functions (%s failed), %s lines of C in %d .c files -> %s"
+            % (result["translated"], result["total"], result["failed"], result["lines"], len(c_files), gen))
+    return result
+
+
 def fp_package(ctx):
     nro = ctx.o.nro or ctx.path("build", package.NRO_NAME)
     return {"nro": _file_id(nro) if os.path.isfile(nro) else None, "mode": ctx.o.game_files_mode,
@@ -285,11 +402,8 @@ STAGES: List[Stage] = [
     Stage("fetch-recompiler", "4", "pinned toolkit from deps/recompiler.lock into the cache", run_fetch, fp_fetch),
     Stage("parse", "5", "XBE layout summary (addresses only) into analysis/", run_parse, fp_parse),
     Stage("lint-annotations", "6 seeds", "validate this input's annotation set", run_lint, fp_lint),
-    Stage("discover", "6", "toolkit function discovery with our seeds", _stub(
-        "6", "it runs the toolkit's disasm, func_id and abi_analysis on your default.xbe with our seeds."),
-        fp_chain, stub=True),
-    Stage("lift", "7", "toolkit lifter: x86 to C into gen/", _stub(
-        "7", "it runs the toolkit's lifter (tools.recomp) to write gen/ from your default.xbe."), fp_chain, stub=True),
+    Stage("discover", "6", "toolkit function discovery with our seeds", run_discover, fp_discover),
+    Stage("lift", "7", "toolkit lifter: x86 to C into gen/", run_lift, fp_lift),
     Stage("apply-annotations", "8", "local hook split of gen/", _stub(
         "8", "it splits hooked functions out of gen/ using hooks.json, which needs generated code to test on."),
         fp_chain, stub=True),

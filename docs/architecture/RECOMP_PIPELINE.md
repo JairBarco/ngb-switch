@@ -119,9 +119,9 @@ regions never mix.
 | 2 | Verify | `tools/ngb verify-input` | `default.xbe`, `docs/known-hashes.md` | verdict: whole-file and sections SHA-256 | **implemented** (hash rows are TODO: founder to supply) |
 | 3 | Extract | `ngb extract` (pure-Python XDVDFS reader, ADR 0010) | disc image | `<out>/game_files/` | **implemented** |
 | 4 | Fetch recompiler | `ngb fetch-recompiler` | `deps/recompiler.lock` (URL, commit, tarball and tree SHA-256, subdir) | `$NGB_LOCAL/cache/recompiler/<source>@<commit>/` (venv: with stage 6) | **implemented** |
-| 5 | Parse | our parser now (`analysis/xbe_summary.json`); toolkit `tools.xbe_parser` with stage 6 | `default.xbe` | `analysis/` | **implemented** (ours); toolkit: stub |
-| 6 | Discover functions | toolkit `tools.disasm`, `func_id`, `abi_analysis` (after `ngb lint-annotations` on the seeds) | XBE, analysis JSON, **our seeds** (`annotations/<id>/icall_targets.json`, `functions.json`) | `analysis/` JSON | lint **implemented**; discovery: stub (needs the disc) |
-| 7 | Lift | toolkit `tools.recomp --all --split N --manual-functions` | XBE, analysis, **our** `manual_functions.json` | `gen/recomp_*.c`, dispatch, headers | stub (needs the disc) |
+| 5 | Parse | our parser now (`analysis/xbe_summary.json`); toolkit `tools.xbe_parser` with stage 6 | `default.xbe` | `analysis/` | **implemented** (ours); toolkit `xbe_parser` runs in stage 6 |
+| 6 | Discover functions | toolkit `tools.disasm`, `func_id`, `abi_analysis` (after `ngb lint-annotations` on the seeds) | XBE, analysis JSON, **our seeds** (`annotations/<id>/icall_targets.json`, `functions.json`) | `analysis/` JSON | **implemented** (`tools/ngbtool/toolkit.py`; real run on the founder's disc, counts only in the M3 PR) |
+| 7 | Lift | toolkit `tools.recomp --all --split N --manual-functions` | XBE, analysis, **our** `manual_functions.json` | `gen/recomp_*.c`, dispatch, headers | **implemented** (`--split 250`) |
 | 8 | Local hook split | `ngb apply-annotations` (planned; our tool, same idea as `take_d3d.py`) | `gen/`, **our** `hooks.json` (VA to hook name) | `gen/hooks_orig.c` (lifted fallback bodies), `gen/hooks_table.c` | stub (needs the disc) |
 | 9 | Host build (bring-up) | CMake with clang | `gen/`, toolkit runtime, our `src/` | Linux/macOS binary for debugging | planned |
 | 10 | Switch build | CMake with the devkitA64 toolchain file, libnx | same, plus the Switch platform layer | `.elf`, then `elf2nro` + `nacptool` to `.nro` | stub `switch-build` (needs the disc) |
@@ -221,5 +221,5 @@ Done: the parser, `verify-input` (with header version facts and `--accept-unknow
 devkitPro or Docker), a pure-Python XDVDFS reader and `extract`, `deps/recompiler.lock` and `fetch-recompiler`, the
 annotation schemas and `lint-annotations`, `package`, and the resumable `ngb build` driver (ADR 0010), all tested on
 synthetic data. Next, still without game data: the stage-8 applier, tested on a synthetic `gen/` that we write by
-hand, and a CI job that runs the `tools/ngb` tests and `lint-annotations`. Wiring stages 6, 7 and 10 to the
-toolkit's real command lines, lifting, the feedback loop and every annotation value wait for the founder's disc.
+hand, and a CI job that runs the `tools/ngb` tests and `lint-annotations`. Stages 6 and 7 are wired to the toolkit's real command lines (M3) and tested on a fake toolkit authored in
+`tools/tests/synthetic_toolkit.py`; stage 10, the feedback loop and every annotation value still wait for the disc.
