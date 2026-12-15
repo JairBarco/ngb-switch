@@ -1,0 +1,311 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// ZpackVfs (ADR 0020): transparent read-through of zpack containers over MemVfs, random access, the block cache,
+// read-only enforcement, and loud failure on truncated or corrupt containers; plus NtCreateFile/NtReadFile through
+// the kernel file layer on top of it. Synthetic data only (zpack_writer.hpp).
+#include <map>
+
+#include "kshim_test.hpp"
+#include "zpack_writer.hpp"
+
+using namespace ngb::kshim;
+
+namespace {
+
+constexpr uint32_t BS = 1u << 17;
+
+struct ZEnv {
+    MemVfs mem;
+    Diag diag;
+    ZpackVfs z;
+    explicit ZEnv(size_t cache = 8) : z(mem, {"sd/game"}, cache, &diag) {
+        diag.sink = [](Sev, const std::string&) {};
+        diag.keep = 64;
+        mem.capacity = 512ull << 20;
+    }
+    std::string read(const std::string& path, uint64_t off, uint32_t len, VfsError* err = nullptr) {
+        IVfs::Fd fd = 0;
+        VfsError e = z.open(path, false, false, false, fd);
+        std::string out;
+        if (e == VfsError::Ok) {
+            out.assign(len, '\0');
+            uint32_t got = 0;
+            e = z.read(fd, off, len ? &out[0] : nullptr, len, got);
+            out.resize(got);
+            z.close(fd);
+        }
+        if (err) *err = e;
+        return e == VfsError::Ok ? out : "<err>";
+    }
+};
+
+}  // namespace
+
+TEST(crc32_matches_zlib) {
+    CHECK(zpack::crc32("", 0) == 0);
+    CHECK(zpack::crc32("123456789", 9) == 0xCBF43926u);  // the standard CRC-32 check value
+    std::string s = zt::synth(1000, 'r');
+    CHECK(zpack::crc32(s.data() + 3, 997) == zpack::crc32(s.data() + 503, 497, zpack::crc32(s.data() + 3, 500)));
+}
+
+TEST(roundtrip_sizes_and_stat) {
+    ZEnv e;
+    const size_t sizes[] = {0, 1, 4095, BS - 1, BS, BS + 1, 3 * BS + 77};
+    for (size_t n : sizes) {
+        const std::string data = zt::synth(n, 'm', n + 1);
+        const std::string path = "sd/game/f" + std::to_string(n);
+        e.mem.put_file(path, zt::pack(data, 3));
+        VfsStat st;
+        CHECK(e.z.stat(path, st) == VfsError::Ok);
+        CHECK(st.size == n);
+        CHECK(st.read_only);
+        CHECK(e.read(path, 0, uint32_t(n + 100)) == data);
+        IVfs::Fd fd = 0;
+        CHECK(e.z.open(path, false, false, false, fd) == VfsError::Ok);
+        uint64_t sz = 0;
+        CHECK(e.z.size(fd, sz) == VfsError::Ok && sz == n);
+        CHECK(e.z.is_container_fd(fd));
+        e.z.close(fd);
+    }
+    std::vector<VfsEntry> ls;
+    CHECK(e.z.list_dir("sd/game", ls) == VfsError::Ok);
+    std::map<std::string, uint64_t> sz;
+    for (auto& x : ls) sz[x.name] = x.st.size;
+    CHECK(sz["f131073"] == BS + 1);
+    CHECK(sz["f0"] == 0);
+    CHECK(e.diag.count(Sev::Error) == 0);
+}
+
+TEST(raw_zero_and_mixed_blocks) {
+    ZEnv e;
+    const std::string data = zt::synth(BS, 'r', 2) + zt::synth(BS, 'z') + zt::synth(BS + 9, 't', 3);
+    const std::string c = zt::pack(data, 19);
+    CHECK(c.size() < data.size());
+    e.mem.put_file("sd/game/mix.bin", c);
+    CHECK(e.read("sd/game/mix.bin", 0, uint32_t(data.size())) == data);
+    const ZpackStats s = e.z.stats();
+    CHECK(s.raw_blocks >= 1);
+    CHECK(s.blocks_decoded >= 2);
+    const std::string all_raw = zt::pack(data, 0);  // every block stored raw
+    e.mem.put_file("sd/game/raw.bin", all_raw);
+    CHECK(e.read("sd/game/raw.bin", 5, 3 * BS) == data.substr(5, 3 * BS));
+}
+
+TEST(random_access_matches_original) {
+    ZEnv e(3);
+    const std::string data = zt::synth(7 * BS + 1234, 'm', 9);
+    e.mem.put_file("sd/game/big.dat", zt::pack(data, 3));
+    IVfs::Fd fd = 0;
+    CHECK(e.z.open("sd/game/big.dat", false, false, false, fd) == VfsError::Ok);
+    zt::Rng r(5);
+    const uint32_t lens[] = {1, 17, 4096, BS - 1, BS, BS + 1, 3 * BS};
+    int bad = 0;
+    std::string buf(3 * BS + 8, '\0');
+    for (int i = 0; i < 400; ++i) {
+        const uint64_t off = r.next() % (data.size() + 64);
+        const uint32_t len = lens[r.next() % 7];
+        uint32_t got = 0;
+        if (e.z.read(fd, off, &buf[0], len, got) != VfsError::Ok) { ++bad; continue; }
+        const std::string want = off < data.size() ? data.substr(size_t(off), len) : std::string();
+        if (got != want.size() || std::memcmp(buf.data(), want.data(), got) != 0) ++bad;
+    }
+    CHECK(bad == 0);
+    // reads that end exactly at EOF, and one byte past it
+    uint32_t got = 0;
+    CHECK(e.z.read(fd, data.size() - 10, &buf[0], 10, got) == VfsError::Ok && got == 10);
+    CHECK(e.z.read(fd, data.size(), &buf[0], 10, got) == VfsError::Ok && got == 0);
+    e.z.close(fd);
+}
+
+TEST(cache_hits_and_lru_eviction) {
+    ZEnv e(2);
+    const std::string data = zt::synth(4 * BS, 'm', 4);
+    e.mem.put_file("sd/game/c.bin", zt::pack(data, 3));
+    IVfs::Fd fd = 0;
+    e.z.open("sd/game/c.bin", false, false, false, fd);
+    char b[64];
+    uint32_t got = 0;
+    for (int i = 0; i < 10; ++i) e.z.read(fd, 100 + i * 64, b, 64, got);  // block 0, ten small reads
+    ZpackStats s = e.z.stats();
+    CHECK(s.blocks_decoded == 1);
+    CHECK(s.cache_hits == 9);
+    e.z.read(fd, BS + 5, b, 8, got);      // block 1
+    e.z.read(fd, 2 * BS + 5, b, 8, got);  // block 2 evicts block 0 (capacity 2)
+    e.z.read(fd, 7, b, 8, got);           // block 0 again: decoded again
+    s = e.z.stats();
+    CHECK(s.blocks_decoded == 4);
+    e.z.close(fd);
+    e.z.read(fd, 7, b, 8, got);
+    CHECK(e.z.read(fd, 7, b, 8, got) == VfsError::BadHandle);
+    // reopen: cached blocks survive (stable id per path)
+    CHECK(e.read("sd/game/c.bin", 2 * BS + 9, 4) == data.substr(2 * BS + 9, 4));
+    CHECK(e.z.stats().cache_hits == s.cache_hits + 1);
+    // a whole-block read goes straight into the caller's buffer
+    CHECK(e.read("sd/game/c.bin", 3 * BS, BS) == data.substr(3 * BS, BS));
+    CHECK(e.z.stats().direct == 1);
+}
+
+TEST(read_only_and_pass_through) {
+    ZEnv e;
+    const std::string data = zt::synth(5000, 't');
+    const std::string c = zt::pack(data, 3);
+    e.mem.put_file("sd/game/a.bin", c);
+    e.mem.put_file("sd/game/plain.txt", "plain bytes");
+    e.mem.put_file("sd/saves/a.bin", c);  // outside the sniffed prefix: served as stored
+    IVfs::Fd fd = 0;
+    CHECK(e.z.open("sd/game/a.bin", true, false, false, fd) == VfsError::ReadOnly);
+    CHECK(e.z.open("sd/game/a.bin", false, true, true, fd) == VfsError::ReadOnly);
+    CHECK(e.z.open("sd/game/a.bin", false, false, false, fd) == VfsError::Ok);
+    uint32_t put = 0;
+    CHECK(e.z.write(fd, 0, "x", 1, put) == VfsError::ReadOnly);
+    CHECK(e.z.truncate(fd, 0) == VfsError::ReadOnly);
+    CHECK(e.z.flush(fd) == VfsError::Ok);
+    e.z.close(fd);
+    CHECK(e.read("sd/game/plain.txt", 0, 100) == "plain bytes");
+    CHECK(e.read("sd/saves/a.bin", 0, uint32_t(c.size())) == c);
+    // writing a plain file under the prefix passes through (the backend decides; MemVfs here allows it)
+    CHECK(e.z.open("sd/game/new.txt", true, true, false, fd) == VfsError::Ok);
+    CHECK(e.z.write(fd, 0, "hi", 2, put) == VfsError::Ok && put == 2);
+    e.z.close(fd);
+    CHECK(e.read("sd/game/new.txt", 0, 10) == "hi");
+    VfsStat st;
+    CHECK(e.z.stat("sd/game/missing", st) == VfsError::NotFound);
+    CHECK(e.mem.open_count() == 0);
+}
+
+TEST(corrupt_containers_fail_loudly) {
+    const std::string data = zt::synth(3 * BS + 100, 'm', 11);
+    const std::string good = zt::pack(data, 3);
+    struct Case {
+        const char* what;
+        void (*mut)(std::string&);
+        bool fails_on_open;
+    };
+    const Case cases[] = {
+        {"header crc", [](std::string& c) { c[20] ^= 1; }, true},
+        {"table crc", [](std::string& c) { c[100] ^= 1; }, true},
+        {"version", [](std::string& c) { c[4] = 2; zt::reseal(c); }, true},
+        {"block shift", [](std::string& c) { c[9] = 30; zt::reseal(c); }, true},
+        {"block count", [](std::string& c) { c[12] = 9; zt::reseal(c); }, true},
+        {"reserved", [](std::string& c) { c[70] = 1; zt::reseal(c); }, true},
+        {"entry past end", [](std::string& c) { zt::put64(c, 96, c.size() - 4); zt::reseal(c); }, true},
+        {"entry inside header", [](std::string& c) { zt::put64(c, 96, 8); zt::reseal(c); }, true},
+        {"raw length lie", [](std::string& c) { zt::put32(c, 104, 5 | zpack::kRawFlag); zt::reseal(c); }, true},
+        {"truncated table", [](std::string& c) { c.resize(100); }, true},
+        {"truncated data", [](std::string& c) { c.resize(c.size() - 1); }, true},
+        {"payload flip", [](std::string& c) { c[c.size() - 20] ^= 0x5A; }, false},
+        {"block crc", [](std::string& c) { c[96 + 12] ^= 1; zt::reseal(c); }, false},
+    };
+    for (const Case& k : cases) {
+        ZEnv e;
+        std::string c = good;
+        k.mut(c);
+        e.mem.put_file("sd/game/x.bin", c);
+        VfsError err = VfsError::Ok;
+        IVfs::Fd fd = 0;
+        const VfsError oe = e.z.open("sd/game/x.bin", false, false, false, fd);
+        if (k.fails_on_open) {
+            CHECK(oe == VfsError::Io);
+            VfsStat st;
+            CHECK(e.z.stat("sd/game/x.bin", st) == VfsError::Io);
+        } else {
+            CHECK(oe == VfsError::Ok);
+            if (oe == VfsError::Ok) e.z.close(fd);
+            CHECK(e.read("sd/game/x.bin", 0, uint32_t(data.size()), &err) == "<err>");
+            CHECK(err == VfsError::Io);
+        }
+        CHECK(e.diag.count(Sev::Error) >= 1);
+        CHECK(e.diag.saw("zpack: sd/game/x.bin"));
+        CHECK(e.mem.open_count() == 0);
+        if (e.diag.count(Sev::Error) == 0) std::printf("  case not rejected: %s\n", k.what);
+    }
+}
+
+TEST(file_truncated_after_open_never_reads_past_end) {
+    ZEnv e;
+    const std::string data = zt::synth(3 * BS, 'm', 12);
+    const std::string c = zt::pack(data, 3);
+    e.mem.put_file("sd/game/t.bin", c);
+    IVfs::Fd fd = 0;
+    CHECK(e.z.open("sd/game/t.bin", false, false, false, fd) == VfsError::Ok);
+    e.mem.put_file("sd/game/t.bin", c.substr(0, c.size() - 50));  // the card file shrinks under us
+    std::string buf(BS, '\0');
+    uint32_t got = 1;
+    CHECK(e.z.read(fd, 2 * BS, &buf[0], BS, got) == VfsError::Io);
+    CHECK(got == 0);
+    CHECK(e.diag.saw("is truncated"));
+    CHECK(e.z.read(fd, 0, &buf[0], 100, got) == VfsError::Ok && got == 100);  // earlier blocks still fine
+    e.z.close(fd);
+}
+
+TEST(magic_without_valid_header_is_not_served_raw) {
+    ZEnv e;
+    e.mem.put_file("sd/game/fake.bin", "NGBZ but not a container");
+    VfsError err;
+    CHECK(e.read("sd/game/fake.bin", 0, 10, &err) == "<err>");
+    CHECK(err == VfsError::Io);
+    e.mem.put_file("sd/game/short.bin", "NGB");  // shorter than the magic: a plain file
+    CHECK(e.read("sd/game/short.bin", 0, 10) == "NGB");
+}
+
+// ---- through the kernel file layer -------------------------------------------------------------------------------
+namespace {
+struct KEnv {
+    MemVfs mem;
+    ZpackVfs z{mem, {"sd/game"}, 8, nullptr};
+    SchedStub sched;
+    Kernel k;
+    uint32_t scratch = 0, used = 0;
+    KEnv() : k(kt::small_config(), z, sched) {
+        k.diag.sink = [](Sev, const std::string&) {};
+        k.diag.on_fatal = [](const std::string&) {};
+        scratch = k.mm.alloc_pages(0x40000, MemKind::System, prot::READWRITE, "test scratch");
+        mem.read_only_prefixes.push_back("sd/game");
+    }
+    uint32_t buf(uint32_t n) {
+        used = (used + 15) & ~15u;
+        const uint32_t va = scratch + used;
+        used += n;
+        k.mem.fill(va, 0, n);
+        return va;
+    }
+    uint32_t oa(const std::string& s) {
+        const uint32_t b = buf(uint32_t(s.size() + 1)), str = buf(8), va = buf(12);
+        k.mem.write(b, s.data(), uint32_t(s.size()));
+        k.mem.wr16(str, uint16_t(s.size()));
+        k.mem.wr16(str + 2, uint16_t(s.size() + 1));
+        k.mem.wr32(str + 4, b);
+        k.mem.wr32(va, 0);
+        k.mem.wr32(va + 4, str);
+        k.mem.wr32(va + 8, 0x40);
+        return va;
+    }
+};
+}  // namespace
+
+TEST(kernel_reads_containers_transparently) {
+    KEnv e;
+    const std::string data = zt::synth(2 * BS + 333, 'm', 21);
+    e.mem.put_file("sd/game/default.xbe", "XBEH-synthetic");
+    e.mem.put_file("sd/game/Media/Stage.dat", zt::pack(data, 3));
+    Kernel& k = e.k;
+    const uint32_t iosb = e.buf(8), ph = e.buf(4);
+    const uint32_t R = fa::GENERIC_READ | fa::SYNCHRONIZE;
+    CHECK(k.NtCreateFile(ph, R, e.oa("\\Device\\CdRom0\\media\\stage.dat"), iosb, 0, 0, 0, fa::OPEN, 0) ==
+          st::SUCCESS);
+    const uint32_t h = k.mem.rd32(ph);
+    const uint32_t info = e.buf(24);
+    CHECK(k.NtQueryInformationFile(h, iosb, info, 24, 5) == st::SUCCESS);  // FileStandardInformation
+    CHECK(k.mem.rd64(info + 8) == data.size());                           // EndOfFile = original size
+    const uint32_t n = 70000, b = e.buf(n), off = e.buf(8);
+    k.mem.wr64(off, BS - 1000);  // spans blocks 0 and 1
+    CHECK(k.NtReadFile(h, 0, 0, 0, iosb, b, n, off) == st::SUCCESS);
+    CHECK(k.mem.rd32(iosb + 4) == n);
+    std::string got(n, '\0');
+    k.mem.read(b, &got[0], n);
+    CHECK(got == data.substr(BS - 1000, n));
+    k.mem.wr64(off, data.size() - 33);  // tail: short read at EOF
+    CHECK(k.NtReadFile(h, 0, 0, 0, iosb, b, n, off) == st::SUCCESS);
+    CHECK(k.mem.rd32(iosb + 4) == 33);
+    CHECK(k.NtClose(h) == st::SUCCESS);
+    CHECK(e.mem.open_count() == 0);
+}
