@@ -14,7 +14,8 @@ GuestMemory::GuestMemory(uint32_t window, uint32_t ram, Diag& diag, uint8_t* ext
     if (ram_ > window_) ram_ = window_;
     if (window_ > kKernelAlias) window_ = kKernelAlias;  // the alias must not overlap the window
     if (external) {
-        base_ = external;  // caller-owned, zero-filled, at least window_ bytes (platform/mem/guest_space.hpp)
+        base_ = external;
+        kernel_image_ = true;  // caller-owned, zero-filled, at least window_ bytes (platform/mem/guest_space.hpp)
     } else {
         bytes_.assign(window_, 0);
         base_ = bytes_.data();
@@ -24,6 +25,7 @@ GuestMemory::GuestMemory(uint32_t window, uint32_t ram, Diag& diag, uint8_t* ext
 bool GuestMemory::resolve(uint32_t va, uint32_t len, uint32_t& off) const {
     const uint64_t end = uint64_t(va) + len;
     if (va >= kNullGuard && end <= window_) { off = va; return true; }
+    if (kernel_image_ && va >= kKernelImage && end <= uint64_t(kKernelImage) + kKernelImageSize) { off = va; return true; }
     if (va >= kKernelAlias && end <= uint64_t(kKernelAlias) + ram_) { off = va - kKernelAlias; return true; }
     return false;
 }

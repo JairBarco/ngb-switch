@@ -14,6 +14,7 @@
 #include "posix_fault_host.hpp"
 #include "posix_vfs.hpp"
 #include "sched_adapter.hpp"
+#include "vblank.hpp"
 #include "scheduler.hpp"
 #include "xbe_image.hpp"
 #include "xbox_devices.hpp"
@@ -42,10 +43,14 @@ struct Runtime {
     dev::XboxDevices devices;
     std::unique_ptr<mem::ExceptionSlotPool> pool;
     mem::FaultLog fault_log;
+    std::unique_ptr<glue::VblankSource> vblank;
     std::vector<uint8_t> xbe;
     BootReport* rep = nullptr;
     std::function<void(const std::string&)> log;
     bool stopping = false;
+    std::string relaunch_path;
+    uint32_t relaunch_title = 0, relaunch_type = 0;
+    std::vector<uint8_t> relaunch_data;
 };
 
 Runtime* g = nullptr;  // one boot per process
@@ -90,6 +95,7 @@ int run(const BootOptions& opt, BootReport& rep) {
     // 1. Guest space, kernel, scheduler.
     rep.stage = "reserve";
     rt->cfg.window = opt.window;
+    if (rt->cfg.ram > rt->cfg.window) rt->cfg.ram = rt->cfg.window;
     rt->cfg.roots.root = opt.root;
     if (mem::GuestSpace::supported() && rt->space.reserve(rt->cfg.window, rt->cfg.ram)) {
         rt->cfg.host_window = rt->space.base();
@@ -99,6 +105,20 @@ int run(const BootOptions& opt, BootReport& rep) {
                 "); out-of-window accesses are not caught");
     }
     rt->vfs.read_only_prefixes.push_back(opt.root + "/game");
+    // Writable drives (path_map.hpp layout): E:\ = saves/ (UDATA, TDATA), X/Y/Z/C = cache/<letter>. Existing is fine.
+    for (const char* d : {"/saves", "/saves/UDATA", "/saves/TDATA", "/cache", "/cache/X", "/cache/Y", "/cache/Z", "/cache/C"})
+        rt->vfs.mkdir(opt.root + d);
+    // \Device\Harddisk0\Partition0: a zeroed 512 KiB image (config area size per xboxdevwiki "Hard Drive", 1 source,
+    // unverified) created once; XAPI reads it at start-up.
+    {
+        kshim::VfsStat st;
+        const std::string p0 = opt.root + "/cache/partition0.img";
+        kshim::IVfs::Fd fd = 0;
+        if (rt->vfs.stat(p0, st) != kshim::VfsError::Ok && rt->vfs.open(p0, true, true, true, fd) == kshim::VfsError::Ok) {
+            rt->vfs.truncate(fd, 512u * 1024u);
+            rt->vfs.close(fd);
+        }
+    }
     sched::Config sc = glue::SchedAdapter::configure(sched::Config());
     sc.default_stack = 4u << 20;  // host stack per guest thread: lifted frames are large
     sc.time_limit_ns = opt.time_limit_ns;
@@ -118,6 +138,26 @@ int run(const BootOptions& opt, BootReport& rep) {
         g->sched->request_stop();
         g->sched->yield();
     };
+    // HalReturnToFirmware: a quick reboot (routine 2) with a LaunchDataPage is XLaunchNewImage; record the target
+    // (LAUNCH_DATA_PAGE: type @0, title id @4, path @8, data @0x400) for a relaunch and end the run.
+    k.on_return_to_firmware = [](uint32_t routine) {
+        if (!g || g->stopping) return;
+        g->stopping = true;
+        kshim::Kernel& kk = *g->kernel;
+        const uint32_t page = kk.mem.rd32(kk.data_address(164));
+        g->rep->end = "return-to-firmware";
+        if (routine == 2 && page) {
+            g->relaunch_path = kk.mem.read_cstr(page + 8, 520);
+            g->relaunch_title = kk.mem.rd32(page + 4);
+            g->relaunch_type = kk.mem.rd32(page);
+            g->relaunch_data.resize(3072);
+            kk.mem.read(page + 0x400, g->relaunch_data.data(), 3072);
+            g->rep->end = "relaunch";
+            g->log("[boot] relaunch requested: " + g->relaunch_path);
+        }
+        g->sched->request_stop();
+        g->sched->yield();
+    };
     if (!rt->adapter->attach(k)) {
         rt->log("[boot] scheduler glue failed to attach");
         return 1;
@@ -129,12 +169,29 @@ int run(const BootOptions& opt, BootReport& rep) {
     // 2. Devices and the MMIO fault path.
     if (!rt->devices.attach(rt->bus)) rt->log("[boot] device bus attach failed");
     rt->devices.register_with(k.mm);
+    rt->devices.set_irq_sink(&rt->adapter->irq_sink());  // device lines -> guest ISRs (KeConnectInterrupt)
+    rt->vblank.reset(new glue::VblankSource(*rt->sched, rt->devices.nv2a));
     if (opt.fault_handler && rep.guest_space && mem::posix::supported()) {
         rt->pool.reset(new mem::ExceptionSlotPool(8, 16 * 1024));
         mem::GuestWindow w;
         w.host_base = reinterpret_cast<uint64_t>(rt->space.base());
         if (!mem::posix::install(&rt->bus, w, rt->pool.get(), &rt->fault_log))
             rt->log("[boot] MMIO fault handler not installed");
+    }
+
+    // The kernel's PE header at 0x80010000 (only with the reserved space; see guest_mem.hpp kKernelImage): MZ,
+    // e_lfanew 0x80, PE signature, i386, one section named ".text" with no INIT section (PE/COFF layout, Microsoft
+    // PE format spec). Titles that look for the kernel's INIT section to reclaim it find none and move on.
+    if (rep.guest_space) {
+        const uint32_t h = kshim::kKernelImage, pe = h + 0x80, opt_size = 0xE0, sect = pe + 0x18 + opt_size;
+        k.mem.wr16(h, 0x5A4D);
+        k.mem.wr32(h + 0x3C, 0x80);
+        k.mem.wr32(pe, 0x00004550);
+        k.mem.wr16(pe + 4, 0x014C);
+        k.mem.wr16(pe + 6, 1);
+        k.mem.wr16(pe + 0x14, opt_size);
+        k.mem.wr16(pe + 0x18, 0x010B);  // PE32 optional header magic
+        k.mem.write(sect, ".text\0\0\0", 8);
     }
 
     // 3. XBE.
@@ -169,6 +226,7 @@ int run(const BootOptions& opt, BootReport& rep) {
         return 5;
     }
     rep.stage = "run";
+    if (!rt->vblank->start()) rt->log("[boot] vblank timer not started");
     const sched::RunResult rr = rt->sched->run();
     rep.stage = "stopped";
     if (rep.end.empty()) rep.end = end_name(rr);

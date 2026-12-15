@@ -64,6 +64,12 @@ bool GuestSpace::reserve(uint32_t window, uint32_t ram) {
         release();
         return false;
     }
+    if (mmap(base_ + kKernelImage, kKernelImageSize, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON | MAP_FIXED, -1,
+             0) == MAP_FAILED) {
+        err_ = "mapping the kernel image range failed";
+        release();
+        return false;
+    }
     window_ = window;
     ram_ = ram;
     return true;

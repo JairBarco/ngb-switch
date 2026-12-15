@@ -169,7 +169,10 @@ NTSTATUS_ SchedAdapter::create_thread(const kshim::ThreadStart& start, uint32_t&
     thread_id = 0;
     if (!k_) return st::INTERNAL_ERROR;
     if (!start.start_routine && !start.context1) return st::INVALID_PARAMETER;
-    const uint32_t tls = (start.tls_size + 15) & ~15u;
+    // TLS block (ADR 0023): a 16-byte slot array (slot 0 = the title's TLS index) followed by the TLS data, so that
+    // compiler TLS access, [fs:4 + 4*tls_index] -> data, and XAPI's KTHREAD.TlsData (+0x28) both reach the data.
+    // Layout read from lifted XAPI code on the host boot harness; KTHREAD.TlsData @0x28 per nxdk xboxkrnl.h.
+    const uint32_t tls = start.tls_size ? ((start.tls_size + 15) & ~15u) + 16 : 0;
     const uint32_t size = round_page((start.stack_size ? start.stack_size : cfg_.default_stack) + tls + kTibSize);
     const uint32_t top = k_->mm.create_stack(size);
     if (!top) return st::NO_MEMORY;
@@ -193,6 +196,10 @@ NTSTATUS_ SchedAdapter::create_thread(const kshim::ThreadStart& start, uint32_t&
     k_->mem.wr32(c.fs_base + 0x08, c.stack_limit);
     k_->mem.wr32(c.fs_base + 0x18, c.fs_base);    // Self
     k_->mem.wr32(c.fs_base + 0x28, start.thread_object);  // KPCR.PrcbData.CurrentThread (unverified offset)
+    if (tls) {
+        k_->mem.wr32(c.tls_base, c.tls_base + 16);  // slot 0 -> TLS data
+        if (start.thread_object) k_->mem.wr32(start.thread_object + 0x28, c.tls_base + 16);  // KTHREAD.TlsData
+    }
 
     ThreadRec* rp = r.get();
     char name[32];
