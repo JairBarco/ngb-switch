@@ -51,4 +51,9 @@ int run(const BootOptions& opt, BootReport& rep);
 
 std::string format_report(const BootReport& rep);
 
+// Live diagnostics for a watchdog (local logs only: holds guest addresses): the counters so far plus the most
+// recent MMIO faults (guest address, size, read/write) and kernel calls. Safe to call from another host thread
+// while the guest runs (reads are racy but bounded).
+std::string live_summary();
+
 }  // namespace ngb::boot

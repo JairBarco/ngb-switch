@@ -48,6 +48,11 @@ void ngb_rt_kernel_call(uint32_t ordinal, ngb_rt_kregs *r);
 /* Called after every kernel call with the ordinal and the register state before (in) and after (out); the boot
  * harness uses it for its progress report (first call of each export, files opened). Default: none. */
 extern void (*ngb_rt_kernel_hook)(uint32_t ordinal, const ngb_rt_kregs *in, const ngb_rt_kregs *out);
+/* Optional: where the calling guest thread's esp is recorded for the duration of each kernel call (the runtime
+ * points it at the glue's per-thread ngb_guest_ctx.esp), so a kernel service that calls back into guest code (driver
+ * dispatch, completion routines) can put that frame below the caller's arguments. Restored after the call. */
+extern uint32_t *(*ngb_rt_esp_slot)(void);
+
 /* Number of calls made to `ordinal` so far. */
 uint64_t ngb_rt_kernel_hits(uint32_t ordinal);
 
