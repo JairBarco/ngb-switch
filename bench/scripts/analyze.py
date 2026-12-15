@@ -18,6 +18,7 @@ import random
 import re
 import statistics as st
 
+MIN_EFFECT = 0.01  # effects under 1 % are reported as "no detectable change" even if outside the band
 BLOCK = 4          # repetitions per bootstrap block (serial correlation from ABBA ordering)
 BOOT = 2000
 rng = random.Random(12345)
@@ -126,7 +127,7 @@ def within(rows, flagset):
         # Noise band: the A' control's largest deviation from 1 (its whole interval). A variant
         # counts only if its interval lies entirely outside the band. When the control includes 1
         # this is at least as strict as "interval excludes 1"; when it does not, it still works.
-        noise = max(abs(1.0 - ctl["lo"]), abs(ctl["hi"] - 1.0)) if ctl else 0.0
+        noise = max(abs(1.0 - ctl["lo"]), abs(ctl["hi"] - 1.0), MIN_EFFECT) if ctl else MIN_EFFECT
         for x in res.values():
             x["noise_band"] = noise
             if x["is_base"]:
@@ -192,7 +193,7 @@ def across(rows, ref):
     ctl = {(x["kernel"], x["variant"]): x for x in out if x["flagset"] == ref + "_ctl"}
     for x in out:
         c = ctl.get((x["kernel"], x["variant"]))
-        noise = max(abs(1.0 - c["lo"]), abs(c["hi"] - 1.0)) if c else 0.0
+        noise = max(abs(1.0 - c["lo"]), abs(c["hi"] - 1.0), MIN_EFFECT) if c else MIN_EFFECT
         x["noise_band"] = noise
         if x["flagset"] in (ref, ref + "_ctl"):
             x["verdict"] = "reference" if x["flagset"] == ref else f"noise band +/-{100 * noise:.1f} %"

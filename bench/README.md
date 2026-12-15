@@ -39,7 +39,7 @@ Thread placement: Linux pins to the current core; macOS cannot pin, so the threa
 
 ```sh
 make -C bench smoke                          # build ref_nx, quick run, verify checksums
-bench/scripts/run_host.sh                    # full campaign: 13 flag sets + 2 PGO builds, 5 rounds (~15 min)
+bench/scripts/run_host.sh                    # full campaign: 14 flag sets + 2 PGO builds, 5 rounds (~10 min on an M1)
 bench/scripts/run_host.sh --rounds 3 --flagsets "ref_nx lto" --pgo-bases ref_nx
 python3 bench/scripts/analyze.py --ref ref_nx build/bench/results/*.csv
 ```

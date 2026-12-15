@@ -26,14 +26,16 @@ ADR is a Switch measurement.
 ## Options considered
 
 1. **Keep xboxrecomp's output as is** (volatile `MEM32`, TLS register struct, binary-search `RECOMP_ICALL`, eager or
-   lightly elided flags, memory-array x87 stack) and only tune compiler flags. Cheapest. Flags alone moved the proxy
-   by at most about 1.1x on call-heavy kernels and nothing elsewhere (P), so this leaves most of the gain unused.
+   lightly elided flags, memory-array x87 stack) and only tune compiler flags. Cheapest. LTO moved the proxies by
+   1.07-1.18x on call-heavy kernels and other flags by nothing that the code changes do not do better (P), so this
+   leaves most of the gain unused.
 2. **Recipe v1: change the generated code's conventions** (below), keep conservative compiler flags, add LTO now and
    PGO later. Needs lifter work, each item guarded by the checksum/differential tests that already exist upstream
    (xboxrecomp's fpdiff vectors) and in `ngb-bench`.
-3. **Aggressive flags** (`-O3`, strict aliasing, `-ffp-contract=fast`, fast trigonometry). Rejected: no measured gain
-   from `-O3` or strict aliasing (P), and contraction and fast trig change guest-visible float results (checksum
-   mismatches in BENCH_RESULTS.md).
+3. **Aggressive flags** (`-O3`, strict aliasing, `-ffp-contract=fast`, fast trigonometry). Rejected: strict aliasing gave
+   nothing; `-O3` gained only where gcc auto-vectorised per-lane SSE loops (B10 does that explicitly) and slowed the
+   register kernel (P); contraction and fast trig change guest-visible float results (checksum mismatches in
+   BENCH_RESULTS.md).
 
 ## Decision
 
@@ -42,38 +44,41 @@ priority order; each names its evidence and what must stay true.
 
 ### A. Compiler and link flags for generated game code (devkitA64 GCC)
 
+Proxy numbers are given as "M1 + clang / N2 + gcc" (BENCH_RESULTS.md §4-5).
+
 | # | Requirement | Evidence | Confidence |
 |---|---|---|---|
-| A1 | `-O2` (not `-O3`) | `-O3` no faster on any kernel (P); NG saw no difference on PC (PERFORMANCE.md lever 13) | Medium |
-| A2 | `-march=armv8-a+crc+crypto -mtune=cortex-a57 -mtp=soft -fPIE` (the libnx template) | Target CPU; `-mcpu` tuning cannot be judged on the proxy (P: within noise) | Medium |
-| A3 | Keep `-fno-strict-aliasing -fwrapv -ffp-contract=off` | No measurable cost (P). Strict aliasing is unsafe for lifted code that type-puns guest memory; contraction changed K1 and MIX results (P: checksum differs) | High |
-| A4 | Whole-program **LTO** (`-flto`, partitioned; `-flto=auto` jobs) for game code + runtime | Call-heavy kernels 1.05-1.1x faster (P); MW's LTO+PGO+direct calls ≈ +12 % fps on Switch ((M) MW) | Medium-high |
-| A5 | `-ffunction-sections -fdata-sections -Wl,--gc-sections`; keep `-fno-omit-frame-pointer` in game code while the sampling profiler needs x29 chains | Frame-pointer cost measured on the gcc runner (BENCH_RESULTS.md); profiler needs it (PERFORMANCE.md §2.1) | Medium |
-| A6 | **PGO is phase 2**, after the game runs: `-fprofile-generate` on device, `-fprofile-use -fprofile-correction`, MW's Horizon caveats (`-fno-profile-values`, keep `_start` first) | Small extra gain on the proxy (P); needs real game profiles to matter | Medium |
+| A1 | `-O2` (not `-O3`) | `-O3`: no gain on M1; on gcc it only helped by vectorising per-lane SSE loops that B10 removes anyway; the register kernel was 5-6 % slower at `-O3` on both (P). NG saw no difference on PC (PERFORMANCE.md lever 13) | Medium |
+| A2 | `-march=armv8-a+crc+crypto -mtune=cortex-a57 -mtp=soft -fPIE` (the libnx template) | Target CPU; `-mcpu`/`-march` tuning cannot be judged on the proxies (P: within noise) | Medium |
+| A3 | Keep `-fno-strict-aliasing -fwrapv -ffp-contract=off` | No measurable cost on either proxy (P). Strict aliasing is unsafe for lifted code that type-puns guest memory; `-ffp-contract=fast` changed K1 and MIX results and made variants disagree inside one binary (P: checksums differ) | High |
+| A4 | Whole-program **LTO** (`-flto`, partitioned, `-flto=auto` jobs) for game code + runtime | Call-heavy kernels: K3 1.07x / 1.12x, K7 1.08x / 1.18x (P); MW's LTO+PGO+direct calls ≈ +12 % fps on Switch ((M) MW) | Medium-high |
+| A5 | `-ffunction-sections -fdata-sections -Wl,--gc-sections`; keep `-fno-omit-frame-pointer` in game code (the sampling profiler walks x29 chains, PERFORMANCE.md §2.1) | Frame pointers: no measurable cost on the gcc runner (P) | Medium |
+| A6 | **PGO is phase 2**, trained on the real game on the device: `-fprofile-generate`, then `-fprofile-use -fprofile-correction`, with MW's Horizon caveats (`-fno-profile-values`, keep `_start` first); accept a PGO build only after an A/B per hot unit | No gain on M1; with synthetic training data gcc PGO made one kernel 2.1x **slower** (P) | Medium |
 | A7 | `-fno-semantic-interposition` is **not** needed (harmless; kept in `FS_recipe_v1` only for now) | Same NRO size with and without it in CI; ignored by clang on the Mac (P) | High |
 | A8 | If guest registers are pinned with GCC global register variables, compile those TUs with `-fno-lto` and enter them through an asm call boundary that clobbers the pinned registers | What `k2_pinned.c` does; `-fno-lto` is a precaution, we did not test the pinned TU under LTO (U) | Medium |
 
 ### B. Code-generation policy for the recompiler
 
-| # | Requirement on the generated C | Proxy gain (P), within one binary, bit-exact | Confidence it transfers to the A57 |
+| # | Requirement on the generated C | Proxy gain (P), within one binary, bit-exact, M1 / gcc runner | Confidence it transfers to the A57 |
 |---|---|---|---|
-| B1 | **Guest RAM access without `volatile`**, base pointer in a local (or pinned register), and **no per-access page-table lookup**. Classify MMIO at lift time (constant addresses in the NV2A/APU ranges, or pointers proven to come from them); emit `volatile` + the slow path only there. Ordering-sensitive sites (DMA, fences, spin loops) get explicit barriers | Dropping the NX-style per-access page check: ≈ 2x on the memory kernel; `volatile` → plain with a reserved window: ≈ 1.05x | High for removing the page-table check (an extra dependent load per access on an in-order-ish core, E); Medium for `volatile` removal |
-| B2 | Prefer a **reserved 4 GB guest window** so a 32-bit guest offset needs no check (`ldr w, [xbase, wN, uxtw]`). Fallback if Horizon cannot reserve it: bounds check `a < 64 MB` with a cold path (cost ≈ 0 on the proxy). Not the `& mask` form (slower, P) | see B1 | Medium; the 4 GB reservation on Horizon is (U) |
-| B3 | **Guest registers as C locals** inside each lifted function (MW `non_volatile_as_local`): load at entry, store at exit; across calls store all, reload only `eax/ecx/edx` | 1.08x on the register kernel | Medium-high |
-| B4 | Guest CPU state in a **plain global**, not `__thread`: on Switch with `-mtp=soft` every TLS access is a call (E/U); the proxy already shows TLS slower (global 1.05x, TLS checkpoint counter 0.87x) | 1.05x | High |
-| B5 | **Direct calls for every statically known target**; never route known targets through the dispatcher; **no weak definitions/aliases** on hot paths | Binary-search dispatch of known targets 2.8x slower; flat table 1.13x slower; weak definitions 1.07x slower | High |
-| B6 | Indirect calls: **flat table** indexed by `(addr - text_base) >> 2` (never binary search), plus **guarded devirtualisation** at hot monomorphic sites (from PGO/feedback); a per-site inline cache is optional | Flat table 6.8x over binary search; guarded devirt 7.0x; `switch` dispatch 3.9x (worse than the table) | High |
-| B7 | **Flag liveness elision into locals**: compute only flags a reader uses; publish to the context only where the far side reads them (XR #311 rule) | 1.30x on the flags kernel; lazy-in-context only 1.03x; packing eager flags into one word 1.00x | High |
-| B8 | **x87: rename stack slots to locals** when TOP is statically known; with precision control at 24 bits, compute in `float` (bit-exact for + − × ÷ √) | SSA 1.11x; float 1.16x, both bit-exact | Medium-high |
-| B9 | Exact `fsin/fcos` stay the default. Fast trigonometry only as a per-function opt-in proven by differential tests | Fast trig 5.4x but **not bit-exact** (checksum differs) | — (behavioural risk) |
-| B10 | SSE1: emit NEON through GCC vector extensions or `arm_neon.h`, not per-lane loops over a context struct | 2.8x | High |
-| B11 | Scheduler checkpoints at **loop back-edges** (and blocking calls), not at every function entry; poll counter in a global or register, never TLS. Subject to the timing rules in TIMING_AND_THREADS.md | Back-edge only 1.12x vs entry; TLS counter 0.87x | Medium (semantic risk owned by TIMING_AND_THREADS) |
-| B12 | Struct layout of runtime state: keep hot guest registers on one cache line; do not expect a gain from it | No effect beyond noise (P) | Low |
-| B13 | Fibers (user-mode context switch) for guest threads, not host threads per guest thread | Round trip ≈ 100x cheaper than a thread hand-off on the proxy (K8) | Medium (Horizon numbers pending) |
+| B1 | **Guest RAM access without `volatile`**, base pointer in a local (or pinned register), and **no per-access page-table lookup**. Classify MMIO at lift time (constant addresses in the NV2A/APU ranges, or pointers proven to come from them); emit `volatile` + the slow path only there. Ordering-sensitive sites (DMA, fences, spin loops) get explicit barriers | Removing the NX-style per-access page check: 2.0x / 1.4x on the memory kernel. `volatile` → plain with a reserved window: 1.05x / no change | High for removing the page-table check (an extra dependent load per access, E); Medium for `volatile` removal |
+| B2 | Prefer a **reserved 4 GB guest window** so a 32-bit guest offset needs no check (`ldr w, [xbase, wN, uxtw]`). Fallback if Horizon cannot reserve it: bounds check `a < 64 MB` with a cold path (no measurable cost). Not the `& mask` form | Mask form 0.94x / 0.90x (slower) | Medium; the 4 GB reservation on Horizon is (U) |
+| B3 | **Guest registers as C locals** inside each lifted function (MW `non_volatile_as_local`): load at entry, store at exit; across calls store all, reload only `eax/ecx/edx` | 1.09x / no change | Medium (one proxy) |
+| B4 | Guest CPU state in a **plain global**, not `__thread`: on Switch with `-mtp=soft` a TLS access goes through a helper call (U) | 1.06x / no change; a TLS poll counter 0.87x / 0.97x | Medium-high |
+| B5 | **Direct calls for every statically known target**; never route known targets through the dispatcher or a table; **no weak definitions/aliases** on hot paths | Dispatcher 2.8x / 4.2x slower; flat table 1.13x / 1.06x slower; weak definitions 1.08x / 1.02x slower | High |
+| B6 | Indirect calls: **flat table** indexed by `(addr - text_base) >> 2` (never binary search), plus **guarded devirtualisation** at hot monomorphic sites (from feedback runs or PGO); a per-site inline cache is optional | Flat table 6.8x / 5.6x over binary search; guarded devirt 7.0x / 6.0x; `switch` 3.9x / 2.8x (worse than the table) | High |
+| B7 | **Flag liveness elision into locals**: compute only flags a reader uses; publish to the context only where the far side reads them (XR #311 rule). Never pack eager flags into one EFLAGS word | 1.30x / 1.41x; lazy-in-context 1.03x / 1.19x; packed word 1.00x / **0.40x** | High |
+| B8 | **x87: rename stack slots to locals** when TOP is statically known; with precision control at 24 bits, compute in `float` (bit-exact for + − × ÷ √) | Renamed 1.11x / 1.24x; `float` 1.16x / 1.26x | Medium-high |
+| B9 | Exact `fsin/fcos` stay the default. Fast trigonometry only as a per-function opt-in proven by differential tests | 5.4x / 2.7x but **not bit-exact** | — (behavioural risk) |
+| B10 | SSE1: emit NEON through GCC vector extensions or `arm_neon.h`, not per-lane loops over a context struct | 2.8x / 13x | High |
+| B11 | Scheduler checkpoints at **loop back-edges** (and blocking calls), not at every function entry; poll counter in a global or register, never TLS. Subject to the timing rules in TIMING_AND_THREADS.md | 1.11x / 1.23x | Medium (semantic risk owned by TIMING_AND_THREADS) |
+| B12 | Struct layout of runtime state: keep hot guest registers on one cache line; do not expect a gain from it | ≤ 2 % either way (P) | Low |
+| B13 | Fibers (user-mode context switch) for guest threads, not one host thread per guest thread | Round trip 27 ns vs 2.96 µs / 18 ns vs 4.46 µs (K8) | Medium (Horizon numbers pending) |
+| B14 | Pinned host registers for guest registers (GCC only) are optional | 1.05x on the gcc runner, just outside the control band | Low |
 
-Combined, the policy items B1, B3, B6, B7, B8 and B10 cut the MIX kernel's time by the factor reported in
-BENCH_RESULTS.md (P). ADR 0004 gate G0 asks for ≥ 30 % on the Switch or a Tegra X1 proxy; the Mac result does not
-decide G0.
+Combined, B1-B3, B6-B8 and B10 cut the MIX kernel's time by **1.21x on the M1 and 1.44x on the gcc runner** (P).
+ADR 0004 gate G0 asks for ≥ 30 % on the Switch or a Tegra X1 proxy; these proxies do not decide G0, but the gcc result
+is above that line.
 
 ### C. Process requirements
 

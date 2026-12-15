@@ -18,7 +18,7 @@ FS_nxref     := -O2 $(SAFE)
 FS_o3        := -O3 $(SAFE)
 FS_lto       := -O2 $(SAFE) -flto
 # keep in sync with bench/Makefile FS_recipe_v1 and ADR 0009
-FS_recipe_v1 := -O2 $(SAFE) -flto -fno-semantic-interposition
+FS_recipe_v1 := -O2 $(SAFE) -flto -fno-semantic-interposition -fno-omit-frame-pointer
 
 ARCH := -march=armv8-a+crc+crypto -mtune=cortex-a57 -mtp=soft -fPIE
 SRCDIR := ../src

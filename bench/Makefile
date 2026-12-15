@@ -57,7 +57,7 @@ FS_o3_lto       := -O3 $(SAFE) -flto
 # frame pointers kept for the x29-chain sampling profiler (PERFORMANCE.md 2.1); always on for macOS arm64
 FS_fp           := -O2 $(SAFE) -fno-omit-frame-pointer
 # recipe_v1 = ADR 0009 default (keep in sync with docs/adr/0009-optimisation-recipe-v1.md)
-FS_recipe_v1    := -O2 $(SAFE) -flto -fno-semantic-interposition
+FS_recipe_v1    := -O2 $(SAFE) -flto -fno-semantic-interposition -fno-omit-frame-pointer
 
 ALL_FLAGSETS := ref_nx ref_nx_ctl o3 o2_strict o2_nowrapv o2_fpfast a57 armv8 lto_thin lto nosi o3_lto fp recipe_v1
 

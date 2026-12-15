@@ -67,7 +67,7 @@ static NOINLINE uint64_t k8_thread_pingpong(uint32_t iters, uint32_t seed) {
   if (pthread_create(&th, NULL, pp_partner, NULL) != 0) return 0;
   pthread_mutex_lock(&pp_mu);
   for (uint32_t i = 0; i < iters; i++) {
-    pp_left = iters - i - 1u + 1u; /* nonzero while running */
+    pp_left = iters - i; /* nonzero while running; 0 tells the partner to exit */
     pp_turn = 1;
     pthread_cond_broadcast(&pp_cv);
     while (pp_turn != 0) pthread_cond_wait(&pp_cv, &pp_mu);

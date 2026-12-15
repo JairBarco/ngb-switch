@@ -9,7 +9,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 ROUNDS=5; REPS=8; SCALE=1.0; PGO=1
 OUT=../build/bench/results
-FLAGSETS="ref_nx ref_nx_ctl o3 o2_strict o2_nowrapv o2_fpfast a57 armv8 lto_thin lto nosi o3_lto recipe_v1"
+FLAGSETS="ref_nx ref_nx_ctl o3 o2_strict o2_nowrapv o2_fpfast a57 armv8 lto_thin lto nosi o3_lto fp recipe_v1"
 PGO_BASES="ref_nx lto"
 while [ $# -gt 0 ]; do
   case "$1" in

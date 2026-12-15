@@ -108,7 +108,7 @@ Ratios are flag set / `ref_nx` per kernel baseline; intervals from 6 interleaved
 |---|---|---|---|
 | `lto` | `-flto` (full) | **Faster on call-heavy kernels**: K3 1.07x, K4 1.09x, K7 1.08x; others no change | Medium |
 | `lto_thin` | `-flto=thin` | Same pattern: K3 1.06x, K4 1.08x, K7 1.06x, MIX 1.07x; K2 0.93x | Medium |
-| `recipe_v1` | `-flto -fno-semantic-interposition` | K3 1.05x, K4 1.07x, K7 1.07x; K2 0.96x | Medium |
+| `recipe_v1` | `-flto -fno-semantic-interposition` (frame pointers added after this campaign; always on for macOS) | K3 1.05x, K4 1.07x, K7 1.07x; K2 0.96x | Medium |
 | `o3` | `-O3` instead of `-O2` | No change, except K2 0.94x (slower) | Medium (agrees with NG on PC) |
 | `o3_lto` | `-O3 -flto` | K4 1.07x, K7 1.07x; K2 0.89x | Low |
 | `o2_strict` | strict aliasing on | No change | Medium |
@@ -118,7 +118,7 @@ Ratios are flag set / `ref_nx` per kernel baseline; intervals from 6 interleaved
 | `armv8` | `-march=armv8-a` | No change | Low |
 | `nosi` | `-fno-semantic-interposition` | No effect: clang ignores it on Mach-O (warning: unused argument), and in CI the `lto` and `recipe_v1` NROs (which differ only by this flag) have the same size. Its spread (up to ±6 %) shows the cross-binary noise | High (no-op) |
 | `ref_nx+pgo`, `lto+pgo` | clang IR PGO trained on seed 7, measured on seed 1 | No detectable gain overall: K4 1.05x faster, K2 0.93x slower; noisy (run CV up to 25 %) | Low (synthetic training data; PGO needs the game) |
-| `fp` | `-fno-omit-frame-pointer` | Not measurable on macOS (frame pointers are always on); see the gcc runner (§5) | — |
+| `fp` | `-fno-omit-frame-pointer` | Not measurable on macOS (frame pointers are always on); no cost on the gcc runner (§5) | Medium |
 
 The MIX kernel showed no flag-level change outside noise except `lto_thin` (1.07x).
 
@@ -129,7 +129,65 @@ The `bench` workflow runs a short gcc campaign (3 rounds × 5 reps; flag sets `r
 It is a shared virtual machine, so it is noisier than the Mac; it is useful because gcc is the compiler devkitA64 uses
 and because it exercises the gcc PGO flow and the GCC-only pinned-register variant (`pinned_x19_x25`).
 
-<!-- GCC-RUNNER-RESULTS -->
+Run: workflow `bench`, run 49568678563 (PR #14, merge commit `d8cef21`), Neoverse-N2 (4 vCPU), gcc 13.3.0,
+Linux pinned to one core, 3 rounds × 5 measured reps (15 per variant and binary). Raw summary:
+[bench/results/linux-aarch64-neoverse-n2-gcc/](../../bench/results/linux-aarch64-neoverse-n2-gcc/). CSVs are kept as
+the run's `ngb-bench-host-csv` artifact for 14 days.
+
+**Within one binary (`ref_nx`), side by side with the M1** (speed-up = baseline time / variant time; "=" means no
+detectable change):
+
+| Kernel | Variant | M1 + clang (P) | N2 + gcc (P) | Agree? |
+|---|---|---|---|---|
+| K1 | NX-style page check | 0.50x | 0.71x | yes (slower) |
+| K1 | plain, global base | = | 1.02x | ≈ |
+| K1 | plain, `& mask` | 0.94x | 0.90x | yes (slower) |
+| K1 | plain, 4 GB window | 1.05x | = | partly |
+| K2 | global struct instead of TLS | 1.06x | = | partly |
+| K2 | C locals | 1.09x | = | **no** |
+| K2 | pinned x19-x25 (gcc only) | n/a | 1.05x (control band ±3.7 %) | — |
+| K3 | weak definitions | 0.93x | 0.98x | yes (slower) |
+| K3 | flat table for known targets | 0.88x | 0.95x | yes (slower) |
+| K3 | binary-search dispatcher | 0.35x | 0.24x | yes (much slower) |
+| K4 | flat table | 6.85x | 5.61x | yes |
+| K4 | guarded devirtualisation | 6.99x | 6.04x | yes |
+| K4 | `switch` | 3.89x | 2.84x | yes |
+| K5 | eager, packed EFLAGS word | = | **0.40x** | **no**: gcc 2.5x slower |
+| K5 | lazy in context | 1.03x | 1.19x | yes |
+| K5 | liveness-elided locals | 1.30x | 1.41x | yes |
+| K6 | stack renamed to locals | 1.11x | 1.24x | yes |
+| K6 | `float` locals | 1.16x | 1.26x | yes |
+| K6 | fast trig (not exact) | 5.44x | 2.65x | yes |
+| K6S | vector extension | 2.78x | 12.95x | yes (gcc `-O2` did not vectorise the per-lane loops) |
+| K7 | TLS counter | 0.87x | 0.97x | yes (slower) |
+| K7 | back-edge polls only | 1.11x | 1.23x | yes |
+| MIX | recipe v1 (cumulative) | **1.21x** | **1.44x** | yes |
+
+**Flag sets on gcc** (vs `ref_nx`; the duplicate build's band was ±0.2-1.5 % except K1 ±10.9 % and MIX ±3.9 %):
+
+| Flag set | Result (P) |
+|---|---|
+| `lto` | K3 1.12x, K7 1.18x faster; others no change; MIX 1.06x (inside its band) |
+| `recipe_v1` | Same as `lto` (K3 1.12x, K7 1.18x) |
+| `o3` | **K6S 3.65x and MIX 1.26x faster** (gcc `-O3` vectorises the per-lane SSE loops), K3 1.03x; K2 0.95x slower |
+| `o2_strict` | No change |
+| `fp` (`-fno-omit-frame-pointer`) | No change on any kernel: frame pointers cost nothing measurable |
+| `ref_nx+pgo` (trained on seed 7 at scale 0.3) | **K5 0.48x (2.1x slower)**, K2 0.94x, K3 0.95x; MIX no change. PGO trained on unrepresentative data can hurt badly |
+
+K8 probes on the runner: fiber round trip 17.7 ns, thread hand-off round trip 4.46 µs, thread CPU-time read 306 ns,
+`cntvct` read 13.4 ns, `sched_yield` 369 ns.
+
+What the second proxy changes:
+
+1. The High items (dispatch, direct calls, page check, flags elision, x87 renaming, NEON, back-edge polls) agree in
+   direction on both machines and compilers, and the MIX gain is larger with gcc (1.44x).
+2. The register-file items (locals, global vs TLS) are not confirmed on gcc: they stay Medium, pending the Switch,
+   where TLS goes through `-mtp=soft` (U).
+3. **Packing eager flags into one word is a trap with gcc** (2.5x slower). Recipe v1 forbids it (ADR 0009 B7).
+4. `-O3` helps gcc only when the generated code leaves vectorisable per-lane loops; with explicit NEON (B10) the gain
+   disappears, while K2 gets slower on both proxies. Recipe v1 keeps `-O2` and requires explicit vectors.
+5. PGO must be trained on the real game and checked kernel by kernel: on synthetic training data it regressed one
+   kernel 2.1x on gcc.
 
 ## 6. The game-thread MIX and what it implies
 
@@ -149,17 +207,21 @@ profile (memory/geometry largest; PERFORMANCE.md §3), then applies the levers c
 The MIX baseline here uses the xboxrecomp memory path, not NX's page-checked one; against NX's path the memory step
 would be larger (K1: 2x).
 
+On the gcc runner the same MIX steps gave 1.00x, 1.01x, 1.05x, 1.07x and **1.44x** (§5); the last step is larger
+there because gcc left the per-lane SSE loops scalar.
+
 **What that could mean on the Switch (E, low confidence).** About 75 % of the NX game thread is lifted game code (E:
 100 % minus HLE draw 13.4 %, NV2A FIFO parsing 4.9 % and part of the runtime, from the NX Alma profile in
-PERFORMANCE.md §3). If the A57 showed the same 1.21x on that share, the tick would shrink by about 13 % (E). If it
-shows more (an in-order-ish core pays more for each extra dependent load and branch; and NX's ≈ 12-16 % of samples in
-translation instructions would mostly go, PERFORMANCE.md §3), the cut could reach 20-30 % (E). Against the stock
+PERFORMANCE.md §3). A 1.21x gain on that share (M1) shrinks the tick by about 13 %; a 1.44x gain (gcc runner) by
+about 23 % (E). The A57 may show more than either: it is a narrower core that pays more for each extra dependent load
+and branch, and NX's ≈ 12-16 % of samples in translation instructions would mostly go (PERFORMANCE.md §3). We use
+−13 % and −25 % as the bracket. Against the stock
 projection of 26-31 ms mean and ≈ 32 ms P99 per tick (PERFORMANCE.md §1), that means:
 
 | Scenario (E) | Tick mean | P99 | 30 fps full speed with the 2-tick mode (needs L+R ≤ 21.6 ms) | 60 fps (needs ≤ 16.7 ms) |
 |---|---|---|---|---|
 | Recipe v1, M1-like gain (−13 %) | 22.6-27.0 ms | ≈ 28 ms | Not yet | No |
-| Recipe v1, larger A57 gain (−25 %) | 19.5-23.3 ms | ≈ 24 ms | Borderline (mean yes, P99 no) | No |
+| Recipe v1, gcc-runner-like or larger gain (−25 %) | 19.5-23.3 ms | ≈ 24 ms | Borderline (mean yes, P99 no) | No |
 | + HLE draw path, lever 6 (−1-2 ms at 1785 MHz ≈ −1.5-3.5 ms at stock, E) | ≈ 17-21 ms | ≈ 21 ms | Likely | No |
 | + guarded native rewrites of the hottest functions (lever 5; MW: 34 → 35.4 fps, (M)) | lower | lower | Yes, with margin | Light scenes only (ADR 0004 "Target") |
 
@@ -186,17 +248,22 @@ So the recipe is necessary but not sufficient: a stable 30 fps at stock needs re
 
 | Rank | Lever | Measured gain (P) | Confidence | Becomes |
 |---|---|---|---|---|
-| 1 | Indirect calls: flat table + guarded devirtualisation, never binary search | 6.8-7.0x on K4 | High | ADR 0009 B6 |
-| 2 | Known targets as direct calls (not dispatcher, not table, not weak) | 2.8x vs dispatcher, 1.13x vs table, 1.08x vs weak | High | B5 |
-| 3 | No per-access page-table check on guest RAM | 2.0x on K1 | High | B1 |
-| 4 | SSE as NEON vectors | 2.78x on K6S | High | B10 |
-| 5 | Flag liveness elision into locals | 1.30x on K5 | High | B7 |
-| 6 | x87 stack renamed, `float` under 24-bit precision | 1.16x on K6 | Medium | B8 |
-| 7 | Scheduler polls at back-edges, no TLS counter | 1.11x (1.15x vs TLS) on K7 | Medium | B11 |
-| 8 | Registers as locals; CPU state global, not TLS | 1.09x / 1.06x on K2 | Medium | B3, B4 |
-| 9 | LTO | 1.05-1.09x on call-heavy kernels | Medium | A4 |
-| 10 | 4 GB window without `volatile` | 1.05x on K1 | Medium | B1, B2 |
-| 11 | `-O3`, strict aliasing, `-fwrapv` removal, `-mcpu`/`-march`, `-fno-semantic-interposition`, PGO on synthetic data, struct layout | none detectable | Low | Not adopted (A1, A3, A6, A7, B12) |
+Gains are "M1 + clang / N2 + gcc", within one binary unless marked as a flag set.
+
+| Rank | Lever | Measured gain (P) | Confidence | Becomes |
+|---|---|---|---|---|
+| 1 | Indirect calls: flat table + guarded devirtualisation, never binary search | 6.8-7.0x / 5.6-6.0x on K4 | High | ADR 0009 B6 |
+| 2 | Known targets as direct calls (not dispatcher, not table, not weak) | vs dispatcher 2.8x / 4.2x; vs table 1.13x / 1.06x; vs weak 1.08x / 1.02x | High | B5 |
+| 3 | No per-access page-table check on guest RAM | 2.0x / 1.4x on K1 | High | B1 |
+| 4 | SSE as explicit NEON vectors | 2.8x / 13x on K6S | High | B10 |
+| 5 | Flag liveness elision into locals (and never a packed EFLAGS word) | 1.30x / 1.41x on K5 (packed word: 1.00x / 0.40x) | High | B7 |
+| 6 | x87 stack renamed, `float` under 24-bit precision | 1.16x / 1.26x on K6 | Medium-high | B8 |
+| 7 | Scheduler polls at back-edges, no TLS counter | 1.11x / 1.23x on K7 | Medium | B11 |
+| 8 | LTO (flag set) | K3 1.07x / 1.12x, K7 1.08x / 1.18x, K4 1.09x / = | Medium | A4 |
+| 9 | Registers as locals; CPU state global, not TLS | 1.09x / =, 1.06x / = on K2 | Medium (one proxy) | B3, B4 |
+| 10 | 4 GB window without `volatile` | 1.05x / = on K1 | Medium | B1, B2 |
+| 11 | `-O3`, strict aliasing, `-fwrapv` removal, `-mcpu`/`-march`, `-fno-semantic-interposition`, frame pointers, struct layout | none detectable, except gcc `-O3` vectorising leftover per-lane loops (made moot by rank 4) and K2 slower at `-O3` on both | Low | Not adopted (A1, A3, A5, A7, B12) |
+| 12 | PGO | none on M1; one kernel 2.1x **slower** on gcc with synthetic training data | Low | Phase 2 with real profiles (A6) |
 | — | `-ffp-contract=fast`, fast trigonometry | changes results | High | Rejected / opt-in only (A3, B9) |
 
 ## 9. Limits and open questions
@@ -206,7 +273,7 @@ So the recipe is necessary but not sufficient: a stable 30 fps at stock needs re
 - The kernels are synthetic. They reproduce code shapes, not the game's instruction mix, branch behaviour or working
   set. Hot-function work (lever 5) and the HLE draw path (lever 6) are not represented.
 - The MIX proportions come from one NX profile of one scene (Alma, 82 samples) (M: PERFORMANCE.md §3).
-- No hardware counters on macOS; instruction counts were not measured.
+- No hardware counters on macOS; instruction counts were not measured. The gcc runner is a shared VM (3 rounds only).
 - Questions for the founder or later tasks (also in the PR description):
   1. Can a Horizon homebrew process reserve a 4 GB virtual window for guest RAM (ADR 0009 B2)? (U) Owner:
      `switch-platform-engineer`.

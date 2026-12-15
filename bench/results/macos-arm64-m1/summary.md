@@ -25,23 +25,23 @@ All numbers: **proxy-measured** on macos-arm64 / Apple M1; relative only, not Sw
 | K3 | flat_table | 4,7 | 48 | 676.9 | 1.9 | 1.133 [1.127, 1.138] | 0.88x | ok | slower |
 | K3 | xr_bsearch | 4,7 | 48 | 1693.8 | 2.3 | 2.833 [2.814, 2.852] | 0.35x | ok | slower |
 | K4 | xr_bsearch | 7 | 48 | 294.8 | 2.2 | 1 (reference) |  | ok | baseline |
-| K4 | xr_bsearch_ctl | control | 48 | 294.6 | 2.2 | 1.001 [0.998, 1.004] | 1.00x | ok | noise band +/-0.4 % |
+| K4 | xr_bsearch_ctl | control | 48 | 294.6 | 2.2 | 1.001 [0.998, 1.004] | 1.00x | ok | noise band +/-1.0 % |
 | K4 | flat_table | 7 | 48 | 42.9 | 3.4 | 0.146 [0.145, 0.147] | 6.85x | ok | faster |
 | K4 | flat_table_ic | 7 | 48 | 43.5 | 2.6 | 0.147 [0.146, 0.148] | 6.80x | ok | faster |
 | K4 | switch | 7 | 48 | 76.2 | 2.8 | 0.257 [0.255, 0.259] | 3.89x | ok | faster |
 | K4 | devirt_guarded | 7 | 48 | 42.8 | 3.4 | 0.143 [0.142, 0.144] | 6.99x | ok | faster |
 | K5 | eager_ctx | 8 | 48 | 33.8 | 1.9 | 1 (reference) |  | ok | baseline |
-| K5 | eager_ctx_ctl | control | 48 | 33.8 | 2.1 | 0.999 [0.998, 1.001] | 1.00x | ok | noise band +/-0.2 % |
+| K5 | eager_ctx_ctl | control | 48 | 33.8 | 2.1 | 0.999 [0.998, 1.001] | 1.00x | ok | noise band +/-1.0 % |
 | K5 | eager_packed | 8 | 48 | 33.8 | 1.6 | 0.997 [0.993, 0.999] | 1.00x | ok | no detectable change |
 | K5 | lazy_ctx | 8 | 48 | 33.0 | 1.5 | 0.972 [0.968, 0.975] | 1.03x | ok | faster |
 | K5 | live_locals | 8 | 48 | 26.0 | 2.7 | 0.769 [0.767, 0.771] | 1.30x | ok | faster |
 | K6 | memstack_pc | 9 | 48 | 271.5 | 1.6 | 1 (reference) |  | ok | baseline |
-| K6 | memstack_pc_ctl | control | 48 | 272.0 | 1.6 | 1.001 [1.000, 1.001] | 1.00x | ok | noise band +/-0.1 % |
+| K6 | memstack_pc_ctl | control | 48 | 272.0 | 1.6 | 1.001 [1.000, 1.001] | 1.00x | ok | noise band +/-1.0 % |
 | K6 | ssa_pc | 9 | 48 | 244.5 | 1.7 | 0.900 [0.898, 0.902] | 1.11x | ok | faster |
 | K6 | ssa_float | 9 | 48 | 233.0 | 3.4 | 0.862 [0.857, 0.870] | 1.16x | ok | faster |
 | K6 | ssa_float_fasttrig | 9 | 48 | 49.9 | 1.6 | 0.184 [0.184, 0.184] | 5.44x | differs | faster (not bit-exact) |
 | K6S | lanes_ctx | 9 | 48 | 17.6 | 2.1 | 1 (reference) |  | ok | baseline |
-| K6S | lanes_ctx_ctl | control | 48 | 17.7 | 2.5 | 1.002 [0.998, 1.007] | 1.00x | ok | noise band +/-0.7 % |
+| K6S | lanes_ctx_ctl | control | 48 | 17.7 | 2.5 | 1.002 [0.998, 1.007] | 1.00x | ok | noise band +/-1.0 % |
 | K6S | vector_ext | 9 | 48 | 6.3 | 2.5 | 0.359 [0.358, 0.361] | 2.78x | ok | faster |
 | K7 | poll_entry_global | 10 | 48 | 676.9 | 2.2 | 1 (reference) |  | ok | baseline |
 | K7 | poll_entry_global_ctl | control | 48 | 681.6 | 2.7 | 1.008 [1.006, 1.010] | 0.99x | ok | noise band +/-1.0 % |
