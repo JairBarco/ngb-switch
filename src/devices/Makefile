@@ -23,7 +23,7 @@ HDR := $(wildcard *.hpp $(M)/*.hpp)
 KHDR := $(wildcard $(K)/*.hpp) $(K)/sched_iface.h $(K)/exports.def $(P)/path_map.hpp
 OBJ := $(patsubst %.cpp,$(BUILD)/obj/dev_%.o,$(DEV_SRC)) $(patsubst %.cpp,$(BUILD)/obj/mem_%.o,$(MEM_SRC))
 KOBJ := $(patsubst %.cpp,$(BUILD)/obj/kshim_%.o,$(KSHIM_SRC)) $(BUILD)/obj/path_map.o
-TESTS := test_devices test_devices_real test_devices_kshim
+TESTS := test_devices test_devices_pfifo test_devices_real test_devices_kshim
 
 all: $(addprefix $(BUILD)/,$(TESTS))
 

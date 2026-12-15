@@ -48,6 +48,7 @@ struct Runtime {
     std::unique_ptr<mem::ExceptionSlotPool> pool;
     mem::FaultLog fault_log;
     std::unique_ptr<glue::VblankSource> vblank;
+    dev::MethodRecorder nv2a_methods;  // counts of the methods the NV2A puller executed (no drawing yet)
     std::vector<uint8_t> xbe;
     BootReport* rep = nullptr;
     std::function<void(const std::string&)> log;
@@ -93,6 +94,8 @@ std::string end_name(sched::RunResult r) {
 }
 
 }  // namespace
+
+static std::string nv2a_summary(const dev::Nv2a& n, const dev::MethodRecorder& m);
 
 int run(const BootOptions& opt, BootReport& rep) {
     rep = BootReport{};
@@ -200,6 +203,14 @@ int run(const BootOptions& opt, BootReport& rep) {
     k.mm.register_device(0xFED00000u, 0x1000, "USB0");
     k.mm.register_device(0xFED08000u, 0x1000, "USB1");
     rt->devices.set_irq_sink(&rt->adapter->irq_sink());  // device lines -> guest ISRs (KeConnectInterrupt)
+    // NV2A DMA: guest physical RAM through the kernel's memory view (physical == VA above the NULL guard; the first
+    // 64 KiB through the 0x80000000 alias). The pusher then consumes the pushbuffer (RENDERER.md section 18.3).
+    rt->devices.nv2a.set_ram(dev::RamView{&k.mem, [](void* u, uint32_t phys, uint32_t len) -> uint8_t* {
+        auto* m = static_cast<kshim::GuestMemory*>(u);
+        if (phys >= m->ram() || len > m->ram() - phys) return nullptr;
+        return m->ptr(phys >= kshim::kNullGuard ? phys : kshim::kKernelAlias + phys, len);
+    }}, k.mem.ram());
+    rt->devices.nv2a.set_method_sink(&rt->nv2a_methods);
     rt->vblank.reset(new glue::VblankSource(*rt->sched, rt->devices.nv2a));
     if (opt.fault_handler && rep.guest_space && mem::posix::supported()) {
         rt->pool.reset(new mem::ExceptionSlotPool(8, 16 * 1024));
@@ -265,6 +276,7 @@ int run(const BootOptions& opt, BootReport& rep) {
     rep.threads_exited = gs.threads_exited;
     rep.files_opened = rt->vfs.opens();
     rep.nv2a_kicks = rt->devices.nv2a.stats().kicks;
+    rep.nv2a = nv2a_summary(rt->devices.nv2a, rt->nv2a_methods);
     rep.mmio_faults = rt->fault_log.total();
     rep.usb_accesses = rt->usb0.reads() + rt->usb0.writes() + rt->usb1.reads() + rt->usb1.writes();
     ngb_rt_stats st;
@@ -276,6 +288,23 @@ int run(const BootOptions& opt, BootReport& rep) {
     return 0;
 }
 
+static std::string nv2a_summary(const dev::Nv2a& n, const dev::MethodRecorder& m) {
+    const dev::Nv2aStats st = n.stats();
+    char b[512];
+    std::snprintf(b, sizeof b,
+                  "nv2a: words=%llu methods=%llu kelvin=%llu distinct=%u jumps=%llu calls=%llu returns=%llu "
+                  "errors=%llu stalls=%llu sw_methods=%llu ctx_switches=%llu ref_writes=%llu sem_releases=%llu "
+                  "flips=%llu vblanks=%llu idle=%d get_eq_put=%d unmodelled=%llu\n",
+                  (unsigned long long)st.words, (unsigned long long)st.methods, (unsigned long long)m.kelvin(),
+                  m.distinct_methods(), (unsigned long long)st.jumps, (unsigned long long)st.calls,
+                  (unsigned long long)st.returns, (unsigned long long)st.pusher_errors, (unsigned long long)st.stalls,
+                  (unsigned long long)st.sw_methods, (unsigned long long)st.ctx_switches,
+                  (unsigned long long)st.ref_writes, (unsigned long long)st.semaphore_releases,
+                  (unsigned long long)st.flips, (unsigned long long)st.vblanks, n.idle() ? 1 : 0, n.dma_get() == n.dma_put() ? 1 : 0,
+                  (unsigned long long)st.unmodelled);
+    return b;
+}
+
 std::string live_summary() {
     if (!g) return "no boot running";
     std::string s;
@@ -284,6 +313,15 @@ std::string live_summary() {
                   (unsigned long long)g->rep->kernel_calls, (unsigned long long)g->fault_log.total(),
                   (unsigned long long)g->devices.nv2a.stats().kicks, (unsigned long long)g->devices.nv2a.stats().vblanks);
     s += b;
+    s += nv2a_summary(g->devices.nv2a, g->nv2a_methods);
+    {
+        dev::AccessRecord ar[16];
+        const unsigned m = g->devices.nv2a.unmodelled_log().snapshot(ar, 16);
+        for (unsigned i = 0; i < m; ++i) {
+            std::snprintf(b, sizeof b, "  nv2a unmodelled %06x %s\n", ar[i].off, ar[i].write ? "write" : "read");
+            s += b;
+        }
+    }
     mem::FaultRecord fr[16];
     const unsigned n = g->fault_log.snapshot(fr, 16);
     for (unsigned i = 0; i < n; ++i) {
@@ -308,6 +346,7 @@ std::string format_report(const BootReport& r) {
                   (unsigned long long)r.untranslated, (unsigned long long)r.debug_prints,
                   (long long)(r.guest_ns / 1000000));
     std::string s = b;
+    if (!r.nv2a.empty()) s += "\n" + r.nv2a.substr(0, r.nv2a.size() - 1);
     s += "\nexports reached:";
     for (const auto& n : r.exports_reached) s += " " + n;
     return s;
