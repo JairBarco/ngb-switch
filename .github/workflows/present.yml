@@ -1,0 +1,34 @@
+# Presenter: host tests with AddressSanitizer + UBSan, hello-screen goldens, lifecycle log golden, overlay-golden equivalence
+# and the Vulkan capability probe evaluation. Synthetic data only; no game content is rendered or stored. The NRO itself is
+# built by the switch-nro job in build.yml.
+name: present
+on:
+  pull_request:
+    paths:
+      - "src/present/**"
+      - "tests/present/**"
+      - "src/overlay/**"
+      - "tests/overlay/golden/**"
+      - "src/settings/**"
+      - "src/gfx/frame_stats.*"
+      - "src/gfx/frame_pacer.*"
+      - "src/platform/input_map.*"
+      - ".github/workflows/present.yml"
+  push:
+    branches: [main]
+    paths:
+      - "src/present/**"
+      - "tests/present/**"
+      - ".github/workflows/present.yml"
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  host-tests:
+    name: present host tests (ASan/UBSan)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Build and run src/present tests with golden comparison
+        run: make -C src/present test CXX=g++

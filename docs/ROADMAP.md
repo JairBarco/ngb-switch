@@ -24,12 +24,12 @@ Status as of 2026-12-15 (agents report; the founder closes milestones):
 | Milestone | Needs disc? | Status |
 |---|---|---|
 | M0 Scaffold | No | Exit criteria met (AGENTS.md, guard + CI, ADRs 0001-0016); founder closure pending |
-| M1 Toolchain + hello-world NRO | No | In progress: `Makefile`, pinned devkitA64 image, `build.yml` builds the NROs in CI; not yet run on a console |
+| M1 Toolchain + hello-world NRO | No | In progress: `Makefile`, pinned devkitA64 image, `build.yml` builds the NROs in CI; hello NRO presents through the framebuffer presenter, reads a button and exits (ADR 0024); Vulkan device blocked on NXVK in the toolchain; probe evaluation host-tested; not yet run on a console |
 | M2 Platform layer with synthetic input | No | In progress: `src/platform` portable logic with host tests and the `ngb-diag` NRO (ADR 0012); MMIO bus, AArch64 load/store decoder and fault path host-tested with real faults on arm64 (ADR 0018); guest arena mapping on Horizon, display not built |
 | M3 Recompile pipeline against the user's disc | **Yes** | User-side driver ready (`tools/ngb`, ADR 0010); blocked on the founder's local disc dump |
 | M4 Boots | Yes | Not started |
 | M5 Playable at stable fps | Yes | Not started; proxy evidence and optimisation recipe v1 in [BENCH_RESULTS.md](architecture/BENCH_RESULTS.md) / ADR 0009 (gate G0 still open) |
-| M6 Settings menu | Partly (UI and store no; tuning yes) | In progress: settings library v3 and the overlay menu model with goldens (ADR 0016); Switch presenter backend not built |
+| M6 Settings menu | Partly (UI and store no; tuning yes) | In progress: settings library v3 and the overlay menu model with goldens (ADR 0016); Switch presenter (libnx framebuffer backend, ADR 0024) replays it in the hello NRO, handheld/docked recreation host-tested; console unconfirmed |
 | M7 Enhancements | Yes | Not started |
 
 ---
