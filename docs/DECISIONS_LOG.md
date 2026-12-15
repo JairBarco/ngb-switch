@@ -6,7 +6,7 @@ chat: "Go with the recommended answers for questions". Each decision below is th
 Tags: `[A]` accepted. `[L]` legal: accepted as a working assumption only, not legal advice, **not cleared**, a lawyer
 review is still owed. `[H]` accepted, blocked on the founder's disc dump or a hardware measurement.
 
-ADR statuses moved from Proposed to Accepted on 2026-12-15: 0001-0008 (0001, 0003, 0005, 0008 keep their legal caveat).
+ADR statuses moved from Proposed to Accepted on 2026-12-15: 0001-0008 (0001, 0003, 0005, 0008 keep their legal caveat). On 2026-12-15 (standing policy, AGENTS.md) 0009-0016 followed; 0009, 0015 and 0016 keep caveats (see the ADR index).
 
 | Id | Decision | Source | Date |
 |---|---|---|---|
@@ -34,7 +34,7 @@ ADR statuses moved from Proposed to Accepted on 2026-12-15: 0001-0008 (0001, 000
 | RECOMP-10 | Yes; propose it in that owner's PR [A] | [RECOMP_PIPELINE](architecture/RECOMP_PIPELINE.md) / [ADR 0005](adr/0005-recompiler-reuse.md) | 2026-12-15 |
 | ADR1-Q1 | No distribution, so no GPL distribution duty; scripts are our own work [L] | [ADR 0001](adr/0001-base-strategy.md) | 2026-12-15 |
 | ADR1-Q2 | Yes: never commit or ship them; build caches on the console (overlaps RECOMP-4) [L] | [ADR 0001](adr/0001-base-strategy.md) | 2026-12-15 |
-| ADR1-Q3 | Edition hashes yes (`tools/editions.toml`); address lists stay upstream and are fetched (overlaps RECOMP-1) [L] | [ADR 0001](adr/0001-base-strategy.md) | 2026-12-15 |
+| ADR1-Q3 | Edition hashes yes (`docs/known-hashes.md`; the old `tools/editions.toml` name never existed); address lists stay upstream and are fetched (overlaps RECOMP-1) [L] | [ADR 0001](adr/0001-base-strategy.md) | 2026-12-15 |
 | ADR1-Q4 | Expected yes; unverified [L] | [ADR 0001](adr/0001-base-strategy.md) | 2026-12-15 |
 | ADR1-Q5 | Yes: names and addresses only, no lifted bodies [L] | [ADR 0001](adr/0001-base-strategy.md) | 2026-12-15 |
 | ADR2-Q6 | No: stock plus the official handheld boost only [A] | [ADR 0002](adr/0002-native-settings.md), [SETTINGS.md](architecture/SETTINGS.md) | 2026-12-15 |
@@ -53,3 +53,35 @@ ADR statuses moved from Proposed to Accepted on 2026-12-15: 0001-0008 (0001, 000
 | PLATFORM-Q1 | L/R [A] | [PLATFORM_LAYER.md](architecture/PLATFORM_LAYER.md) | 2026-12-15 |
 | PLATFORM-Q2 | audout [A] | [PLATFORM_LAYER.md](architecture/PLATFORM_LAYER.md) | 2026-12-15 |
 | PLATFORM-Q3 | SD only [A] | [PLATFORM_LAYER.md](architecture/PLATFORM_LAYER.md) | 2026-12-15 |
+| S1 | Locals for hot registers, a per-thread struct pointer swapped on switch [A] | [SCHEDULER.md §9](architecture/SCHEDULER.md), [ADR 0014](adr/0014-guest-thread-scheduler.md) | 2026-12-15 |
+| S2 | PC port's rule; perf-engineer revisits after a game trace [H] | [SCHEDULER.md §9](architecture/SCHEDULER.md), [ADR 0014](adr/0014-guest-thread-scheduler.md) | 2026-12-15 |
+| S3 | Yes, they hold no game bytes [L] | [SCHEDULER.md §9](architecture/SCHEDULER.md), [ADR 0014](adr/0014-guest-thread-scheduler.md) | 2026-12-15 |
+| S4 | Yes [H] | [SCHEDULER.md §9](architecture/SCHEDULER.md), [ADR 0014](adr/0014-guest-thread-scheduler.md) | 2026-12-15 |
+| K1 | Yes: CC0 source (nxdk, xboxdevwiki), names only, no Microsoft text [L] | [KERNEL_SHIM.md](architecture/KERNEL_SHIM.md), [ADR 0015](adr/0015-kernel-shim.md) | 2026-12-15 |
+| K2 | Abort with an error screen in all builds until the first full playthrough log is clean [A] | [KERNEL_SHIM.md](architecture/KERNEL_SHIM.md), [ADR 0015](adr/0015-kernel-shim.md) | 2026-12-15 |
+| K3 | Yes [A] | [KERNEL_SHIM.md](architecture/KERNEL_SHIM.md), [ADR 0015](adr/0015-kernel-shim.md) | 2026-12-15 |
+| K4 | Yes, in a platform PR [A] | [KERNEL_SHIM.md](architecture/KERNEL_SHIM.md), [ADR 0015](adr/0015-kernel-shim.md) | 2026-12-15 |
+| K5 | Yes [A] | [KERNEL_SHIM.md](architecture/KERNEL_SHIM.md), [ADR 0015](adr/0015-kernel-shim.md) | 2026-12-15 |
+| GFX-1 | Yes, hint only (consistent with ADR4-Q3) [A] | [GFX_IMPLEMENTATION_PLAN.md §5](architecture/GFX_IMPLEMENTATION_PLAN.md) | 2026-12-15 |
+| GFX-2 | Vsync event; unverified until validated on the console [H] | [GFX_IMPLEMENTATION_PLAN.md §5](architecture/GFX_IMPLEMENTATION_PLAN.md) | 2026-12-15 |
+| GFX-3 | Keep float until a measured difference shows in a game scene [H] | [GFX_IMPLEMENTATION_PLAN.md §5](architecture/GFX_IMPLEMENTATION_PLAN.md) | 2026-12-15 |
+| GFX-4 | Round; revisit with hardware evidence [H] | [GFX_IMPLEMENTATION_PLAN.md §5](architecture/GFX_IMPLEMENTATION_PLAN.md) | 2026-12-15 |
+| GFX-5 | Rejected by `validate()` until evidence exists [H] | [GFX_IMPLEMENTATION_PLAN.md §5](architecture/GFX_IMPLEMENTATION_PLAN.md) | 2026-12-15 |
+| GFX-6 | PAM for now [A] | [GFX_IMPLEMENTATION_PLAN.md §5](architecture/GFX_IMPLEMENTATION_PLAN.md) | 2026-12-15 |
+| OVL-1 | Yes, read-only row [A] | [OVERLAY_MENU.md §12](architecture/OVERLAY_MENU.md) | 2026-12-15 |
+| OVL-2 | Yes; keep it, revisit if the accessibility toggles are not enough [A] | [OVERLAY_MENU.md §12](architecture/OVERLAY_MENU.md) | 2026-12-15 |
+| OVL-3 | Prompt, never save silently [A] | [OVERLAY_MENU.md §12](architecture/OVERLAY_MENU.md) | 2026-12-15 |
+| OVL-4 | Not now; the list is data (`Capabilities::languages`), add on request [A] | [OVERLAY_MENU.md §12](architecture/OVERLAY_MENU.md) | 2026-12-15 |
+| PC-1 | Document the assumption; needs hardware [H] | [PLATFORM_CODE.md §9](architecture/PLATFORM_CODE.md) | 2026-12-15 |
+| PC-2 | Assume yes, as documented; needs the game [H] | [PLATFORM_CODE.md §9](architecture/PLATFORM_CODE.md) | 2026-12-15 |
+| PC-3 | Keep the documented layout; needs the game or a user sample [H] | [PLATFORM_CODE.md §9](architecture/PLATFORM_CODE.md) | 2026-12-15 |
+| PC-4 | `T:` maps to `saves/TDATA/<title id>` (done, #26); title id needs the XBE [H] | [PLATFORM_CODE.md §9](architecture/PLATFORM_CODE.md) | 2026-12-15 |
+| PC-5 | Treat both as suspend; needs hardware [H] | [PLATFORM_CODE.md §9](architecture/PLATFORM_CODE.md) | 2026-12-15 |
+| PC-6 | No runtime codegen; ahead-of-time only; ngb-diag reports it [H] | [PLATFORM_CODE.md §9](architecture/PLATFORM_CODE.md) | 2026-12-15 |
+| BENCH-1 | Unknown; blocked on hardware (`ngb-diag`). Fallback: the page-checked path [H] | [BENCH_RESULTS.md §9](architecture/BENCH_RESULTS.md), [ADR 0009](adr/0009-optimisation-recipe-v1.md) | 2026-12-15 |
+| BENCH-2 | Yes [H] | [BENCH_RESULTS.md §9](architecture/BENCH_RESULTS.md), [ADR 0009](adr/0009-optimisation-recipe-v1.md) | 2026-12-15 |
+| BENCH-3 | No [A] | [BENCH_RESULTS.md §9](architecture/BENCH_RESULTS.md), [ADR 0009](adr/0009-optimisation-recipe-v1.md) | 2026-12-15 |
+| REV-1 | Yes (done: ADR 0013 amendment, `74fdbe1`) [A] | [2026-12-wave2-review.md §6](reviews/2026-12-wave2-review.md) | 2026-12-15 |
+| REV-2 | No; move those checks above the allow short-circuit. Accepted; code change still open (legal-steward) [A] | [2026-12-wave2-review.md §6](reviews/2026-12-wave2-review.md) | 2026-12-15 |
+| REV-3 | Yes (done in #26) [A] | [2026-12-wave2-review.md §6](reviews/2026-12-wave2-review.md) | 2026-12-15 |
+| REV-4 | Yes (done: `tools/ngbtool/fetch.py`) [A] | [2026-12-wave2-review.md §6](reviews/2026-12-wave2-review.md) | 2026-12-15 |

@@ -1,6 +1,6 @@
 # ADR 0010: User build driver (`ngb build`), toolkit fetch, disc reading and packaging
 
-- Status: Proposed
+- Status: Accepted (2026-12-15, standing policy)
 - Date: 2026-12-15
 - Deciders: founder (accepts); proposed by recomp-engineer
 - Related: [ADR 0005](0005-recompiler-reuse.md) (which toolkit), [ADR 0006](0006-toolchain-build-ci.md) (Switch

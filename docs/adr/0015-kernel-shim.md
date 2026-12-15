@@ -1,6 +1,6 @@
 # ADR 0015: Kernel shim design and licensing
 
-- Status: Proposed
+- Status: Accepted (2026-12-15, standing policy); caveat: K1 is a legal working assumption, not legal advice, lawyer review owed
 - Date: 2026-12-15
 - Deciders: founder (accepts); proposed by recomp-engineer
 

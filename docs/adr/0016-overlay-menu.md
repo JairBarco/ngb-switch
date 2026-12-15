@@ -1,6 +1,6 @@
 # ADR 0016: Overlay menu architecture
 
-- Status: Proposed
+- Status: Accepted (2026-12-15, standing policy)
 - Date: 2026-12-15
 - Deciders: founder (accepts); proposed by settings-ux-engineer
 
