@@ -4,11 +4,15 @@ Two builds, both free of game data:
 
 | Build | What | Needs | Command |
 |---|---|---|---|
-| Host | portable core + unit tests (`src/core`, `tests/`) | CMake, a C++17 compiler | `scripts/build-host.sh` |
-| Switch | `ngb-switch.nro` hello-world homebrew (`src/switch`) | Docker **or** devkitPro | `scripts/build-switch-docker.sh` or `scripts/build-switch.sh` |
+| Host | portable core, platform layer (`src/platform`), settings library and their unit tests (`src/core`, `src/platform`, `src/settings`, `tests/`) | CMake, a C++17 compiler, pthreads | `scripts/build-host.sh` |
+| Switch | `ngb-switch.nro` hello-world and `ngb-diag.nro` console diagnostics (`src/switch`) | Docker **or** devkitPro | `scripts/build-switch-docker.sh` or `scripts/build-switch.sh` |
 
-Do not put the repo in a path containing spaces when running the Switch build: the devkitPro-style Makefile
-(recursive `make -C`, unquoted paths) fails on such paths (observed here with the path `.../SSD Externo/...`).
+Repo paths with spaces: the Switch Makefile (devkitPro `switch_rules`, recursive `make -C`) is not space-safe, and a
+symlink does not help because make resolves `CURDIR` physically. `scripts/build-switch-docker.sh` is unaffected (the repo
+is bind-mounted at `/work`). `scripts/build-switch.sh` detects a space in the path, mirrors the tree with `rsync` into
+`$TMPDIR/ngb-switch-build-<uid>`, builds there and copies the `.nro` back (`scripts/lib-nospace.sh`). Running plain
+`make` in such a path stops early with an explanatory error. The mirror and the Docker path are **unverified** here (no
+devkitPro or Docker on the author's Mac); the early error was checked with `make -n`.
 Host builds with CMake are fine.
 
 ## Host build and tests (macOS, Linux, WSL)
@@ -19,7 +23,13 @@ Host builds with CMake are fine.
 scripts/build-host.sh
 ```
 
-Output goes to `build-host/` (git-ignored). Tests use synthetic data only.
+Output goes to `build-host/` (git-ignored). Tests use synthetic data only. CTest runs the version test, the settings
+tests, seven platform test binaries (`platform_input`, `_audio`, `_adpcm`, `_paths`, `_save`, `_applet`, `_diag`; 103 test
+cases, 508 checks at the time of writing) and `diag_readonly` (a script that fails if ngb-diag ever calls a clock or
+performance setter). Each test binary prints `<name>: N tests, M checks, F failed`.
+
+Quick loop with sanitizers and no CMake: `c++ -std=c++17 -fsanitize=address,undefined -Isrc/settings -Isrc/platform
+src/platform/*.cpp src/settings/*.cpp tests/platform/test_input.cpp -o /tmp/t && /tmp/t` (swap in any other `tests/platform/test_*.cpp`).
 
 ## Switch build with Docker (recommended, same as CI)
 
@@ -59,6 +69,31 @@ Docker Desktop with the WSL2 backend also works for `scripts/build-switch-docker
 
 devkitPro advises against running `pacman` in CI and provides the Docker images instead, which is what CI does.
 
+## What the Switch build produces
+
+`make` (also what CI runs) builds both apps through the `APP` variable of the root `Makefile`:
+
+| Command | Output | Sources |
+|---|---|---|
+| `make` | both NROs | |
+| `make APP=ngb-switch` | `ngb-switch.nro` hello-world | `src/switch/main.cpp`, `src/core` |
+| `make APP=ngb-diag` | `ngb-diag.nro` diagnostics | `src/switch/diag`, `src/switch/backend`, `src/platform`, `src/core` |
+| `make clean` | removes both | |
+
+Build directories are `build-switch/` and `build-diag/` (git-ignored). Paths with spaces are still unsupported by the
+Makefile structure (VPATH is a space-separated list; devkitPro's rules are unquoted): this is a known limitation, left to
+the build-ci-engineer's Makefile hardening rather than patched here. Use a checkout path without spaces, or copy the repo.
+
+## Running ngb-diag (hardware diagnostics)
+
+Copy `ngb-diag.nro` (from `make`, or the `ngb-diag-nro` artifact of the CI run) to `/switch/ngb-diag/` on the SD card and
+start it from the Homebrew Menu in application mode (hold R while launching a game; Album/applet mode gives too little
+memory and the app records which mode it got). It runs its probes, shows a summary and writes `diag.json` and
+`logs/diag.log` next to the NRO. **Send those two files back.** They hold firmware, clock, core, memory, executable-memory,
+CPU-speed and controller data only (no serial number, console name, account or save data; the field list is in
+[PLATFORM_CODE.md](architecture/PLATFORM_CODE.md) section 6). It never changes clocks or performance profiles. Controls
+are printed on screen: `-` controller viewer, `Y` test tone, `A` repeat the CPU spin, `+` exit.
+
 ## Running the NRO
 
 Copy `ngb-switch.nro` to `/switch/` on the SD card of a console that already runs homebrew and launch it from the
@@ -66,6 +101,8 @@ Homebrew Menu. Press `+` to exit. This repo does not document how to prepare a c
 forks) is untested here.
 
 ## CI
+
+Benchmark harness: `.github/workflows/bench.yml` (host smoke + Switch NROs, artifact `ngb-bench`); see [bench/README.md](../bench/README.md).
 
 `.github/workflows/build.yml` has two jobs, `host-tests` (runs `scripts/build-host.sh`) and `switch-nro` (runs `make`
 in `devkitpro/devkita64`, uploads artifact `ngb-switch-nro`, kept 14 days). The `guard` workflow's required check
@@ -78,3 +115,7 @@ in `devkitpro/devkita64`, uploads artifact `ngb-switch-nro`, kept 14 days). The 
 - Switch build: **not run locally** (no Docker, no `/opt/devkitpro` on the author's Mac, nothing installed). CI is the
   first real run. The Makefile logic was checked with a stub rules file only; libnx calls were checked against the
   libnx headers on GitHub.
+- Platform layer and ngb-diag: host tests pass on macOS (Apple clang, CMake via a throwaway venv), also under
+  ASan/UBSan, ring test under TSan. The Switch sources (`src/switch/backend`, `src/switch/diag`) were syntax-checked against
+  libnx headers with host clang (`-fsyntax-only`, newlib lock types stubbed) and the Makefile driver with a stub rules file;
+  the real devkitA64 compile happens first in CI and no code has run on a console.

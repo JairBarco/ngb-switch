@@ -1,0 +1,469 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#define NGB_TEST_NAME "platform_audio"
+#include "check.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdlib>
+#include <thread>
+#include <vector>
+
+#include "../../src/platform/adpcm_xbox.hpp"
+#include "../../src/platform/audio_mixer.hpp"
+#include "../../src/platform/audio_resample.hpp"
+#include "../../src/platform/audio_ring.hpp"
+
+using namespace ngb::platform;
+
+namespace {
+std::vector<uint8_t> pcm_bytes(const std::vector<int16_t>& v) {
+    std::vector<uint8_t> b(v.size() * 2);
+    for (size_t i = 0; i < v.size(); ++i) {
+        b[i * 2] = static_cast<uint8_t>(v[i] & 0xFF);
+        b[i * 2 + 1] = static_cast<uint8_t>((static_cast<uint16_t>(v[i]) >> 8) & 0xFF);
+    }
+    return b;
+}
+VoiceId make_mono(Mixer& m, const std::vector<int16_t>& s, uint32_t rate = 48000) {
+    auto b = pcm_bytes(s);
+    BufferDesc d;
+    d.channels = 1; d.sample_rate = rate; d.data = b.data(); d.bytes = b.size();
+    return m.create(d);
+}
+std::vector<int16_t> render(Mixer& m, size_t frames) {
+    std::vector<int16_t> out(frames * 2);
+    m.mix(out.data(), frames);
+    return out;
+}
+}  // namespace
+
+// ---- ring ----
+TEST(ring_fifo_and_wraparound) {
+    AudioRing r(8);
+    int16_t in[2 * 6], out[2 * 6];
+    for (int i = 0; i < 6; ++i) { in[i * 2] = static_cast<int16_t>(i + 1); in[i * 2 + 1] = static_cast<int16_t>(-(i + 1)); }
+    CHECK(r.write(in, 6) == 6);
+    CHECK(r.available() == 6 && r.space() == 2);
+    CHECK(r.read(out, 4) == 4);
+    CHECK(out[0] == 1 && out[7] == -4);
+    CHECK(r.write(in, 6) == 6);  // wraps around the end
+    int16_t big[2 * 8];
+    CHECK(r.read(big, 8) == 8);
+    CHECK(big[0] == 5 && big[2] == 6 && big[4] == 1 && big[14] == 6);
+    CHECK(r.underrun_frames() == 0 && r.overrun_frames() == 0);
+}
+
+TEST(ring_underrun_gives_silence_and_counts) {
+    AudioRing r(16);
+    int16_t in[2 * 3] = {1, 1, 2, 2, 3, 3};
+    r.write(in, 3);
+    int16_t out[2 * 8];
+    for (auto& v : out) v = 99;
+    CHECK(r.read(out, 8) == 3);
+    CHECK(out[4] == 3 && out[6] == 0 && out[15] == 0);
+    CHECK(r.underrun_frames() == 5 && r.underrun_events() == 1);
+    r.read(out, 4);
+    CHECK(r.underrun_frames() == 9 && r.underrun_events() == 2);
+    r.reset_stats();
+    CHECK(r.underrun_frames() == 0 && r.underrun_events() == 0);
+}
+
+TEST(ring_overrun_drops_newest_and_counts) {
+    AudioRing r(4);
+    int16_t in[2 * 6];
+    for (int i = 0; i < 12; ++i) in[i] = static_cast<int16_t>(i / 2 + 1);
+    CHECK(r.write(in, 6) == 4);
+    CHECK(r.overrun_frames() == 2);
+    int16_t out[2 * 4];
+    r.read(out, 4);
+    CHECK(out[0] == 1 && out[6] == 4);  // the oldest four survive
+    CHECK(r.write(in, 0) == 0);
+}
+
+TEST(ring_spsc_threads_preserve_order) {
+    AudioRing r(256);
+    constexpr int kN = 200000;
+    std::thread prod([&] {
+        int16_t f[2];
+        for (int i = 1; i <= kN; ++i) {
+            f[0] = static_cast<int16_t>(i & 0x7FFF); f[1] = static_cast<int16_t>(~i & 0x7FFF);
+            while (r.write(f, 1) == 0) std::this_thread::yield();
+        }
+    });
+    int expect = 1;
+    bool ordered = true;
+    int16_t f[2 * 32];
+    while (expect <= kN) {
+        const size_t got = r.read(f, 32);  // may return fewer; the rest is silence (0,0)
+        for (size_t i = 0; i < got; ++i) {
+            if (f[i * 2] != static_cast<int16_t>(expect & 0x7FFF) || f[i * 2 + 1] != static_cast<int16_t>(~expect & 0x7FFF)) ordered = false;
+            ++expect;
+        }
+    }
+    prod.join();
+    CHECK(ordered);
+}
+
+TEST(gain_ramp_fades_without_clicks) {
+    GainRamp g(100);
+    std::vector<int16_t> f(2 * 300, 10000);
+    g.apply(f.data(), 300);  // open: untouched
+    CHECK(f[0] == 10000 && f[599] == 10000);
+    g.set_open(false);
+    std::vector<int16_t> a(2 * 300, 10000);
+    g.apply(a.data(), 300);
+    CHECK(a[0] > 9000 && a[0] < 10000);
+    int maxstep = 0;
+    for (int i = 1; i < 300; ++i) maxstep = std::max(maxstep, std::abs(a[i * 2] - a[(i - 1) * 2]));
+    CHECK(maxstep <= 110);  // 10000/100 per frame
+    CHECK(a[2 * 150] == 0 && a[2 * 299] == 0);
+    CHECK(g.fully_closed());
+    g.set_open(true);
+    std::vector<int16_t> b(2 * 300, 10000);
+    g.apply(b.data(), 300);
+    CHECK(b[0] < 200 && b[2 * 299] == 10000);
+}
+
+// ---- resampler ----
+TEST(resample_same_rate_is_identity) {
+    LinearResampler r(1);
+    r.set_rates(48000, 48000);
+    std::vector<float> in(100), out(120);
+    for (int i = 0; i < 100; ++i) in[i] = static_cast<float>(i);
+    size_t used = 0;
+    const size_t n = r.process(in.data(), 100, out.data(), 120, &used);
+    CHECK(n >= 98 && n <= 100);
+    bool same = true;
+    for (size_t i = 0; i < n; ++i) same = same && std::fabs(out[i] - in[i]) < 1e-4f;
+    CHECK(same);
+}
+
+TEST(resample_upsample_2x_interpolates_linearly) {
+    LinearResampler r(1);
+    r.set_rates(24000, 48000);
+    std::vector<float> in = {0, 2, 4, 6, 8, 10}, out(32);
+    size_t used = 0;
+    const size_t n = r.process(in.data(), 6, out.data(), 32, &used);
+    CHECK(n >= 9);
+    bool ok = true;
+    for (size_t i = 0; i < n; ++i) ok = ok && std::fabs(out[i] - static_cast<float>(i)) < 1e-4f;  // 0,1,2,3...
+    CHECK(ok);
+}
+
+TEST(resample_downsample_2x_decimates) {
+    LinearResampler r(1);
+    r.set_rates(96000, 48000);
+    std::vector<float> in(64), out(64);
+    for (int i = 0; i < 64; ++i) in[i] = static_cast<float>(i);
+    size_t used = 0;
+    const size_t n = r.process(in.data(), 64, out.data(), 64, &used);
+    CHECK(n >= 31);
+    bool ok = true;
+    for (size_t i = 0; i < n; ++i) ok = ok && std::fabs(out[i] - 2.0f * i) < 1e-3f;
+    CHECK(ok);
+}
+
+TEST(resample_44100_to_48000_length_and_dc) {
+    LinearResampler r(1);
+    r.set_rates(44100, 48000);
+    std::vector<float> in(44100, 0.25f), out(r.estimate_output(44100) + 8);
+    size_t used = 0;
+    const size_t n = r.process(in.data(), in.size(), out.data(), out.size(), &used);
+    CHECK(n >= 47998 && n <= 48000);
+    CHECK(used == 44100);
+    bool dc = true;
+    for (size_t i = 0; i < n; ++i) dc = dc && std::fabs(out[i] - 0.25f) < 1e-6f;
+    CHECK(dc);
+}
+
+TEST(resample_is_chunk_invariant) {
+    std::vector<float> in(5000);
+    for (size_t i = 0; i < in.size(); ++i) in[i] = std::sin(0.05f * static_cast<float>(i)) * 0.5f;
+    auto run = [&](size_t chunk) {
+        LinearResampler r(1);
+        r.set_rates(32000, 48000);
+        std::vector<float> all;
+        std::vector<float> out(chunk * 2 + 8);
+        for (size_t pos = 0; pos < in.size(); pos += chunk) {
+            const size_t n = std::min(chunk, in.size() - pos);
+            size_t used = 0;
+            size_t produced = r.process(in.data() + pos, n, out.data(), out.size(), &used);
+            all.insert(all.end(), out.begin(), out.begin() + static_cast<long>(produced));
+        }
+        return all;
+    };
+    const auto ref = run(5000);
+    for (size_t chunk : {1u, 3u, 7u, 64u, 999u}) {
+        const auto got = run(chunk);
+        CHECK(got.size() == ref.size());
+        bool same = got.size() == ref.size();
+        for (size_t i = 0; same && i < ref.size(); ++i) same = got[i] == ref[i];
+        CHECK(same);
+    }
+}
+
+TEST(resample_output_cap_limits_and_resumes) {
+    LinearResampler r(1);
+    r.set_rates(24000, 48000);
+    std::vector<float> in(100);
+    for (int i = 0; i < 100; ++i) in[i] = static_cast<float>(i);
+    std::vector<float> all, out(7);
+    size_t pos = 0;
+    int guard = 0;
+    while (pos < in.size() && guard++ < 1000) {
+        size_t used = 0;
+        const size_t n = r.process(in.data() + pos, in.size() - pos, out.data(), 7, &used);
+        all.insert(all.end(), out.begin(), out.begin() + static_cast<long>(n));
+        pos += used;
+        if (n == 0 && used == 0) break;
+    }
+    LinearResampler r2(1);
+    r2.set_rates(24000, 48000);
+    std::vector<float> ref(300);
+    size_t u2 = 0;
+    const size_t n2 = r2.process(in.data(), 100, ref.data(), 300, &u2);
+    CHECK(all.size() == n2);
+    bool same = all.size() == n2;
+    for (size_t i = 0; same && i < n2; ++i) same = all[i] == ref[i];
+    CHECK(same);
+}
+
+TEST(resample_stereo_keeps_channels_apart) {
+    LinearResampler r(2);
+    r.set_rates(24000, 48000);
+    std::vector<float> in = {0, 10, 2, 8, 4, 6, 6, 4}, out(40);
+    size_t used = 0;
+    const size_t n = r.process(in.data(), 4, out.data(), 20, &used);
+    CHECK(n >= 5);
+    CHECK(std::fabs(out[0] - 0) < 1e-5f && std::fabs(out[1] - 10) < 1e-5f);
+    CHECK(std::fabs(out[2] - 1) < 1e-5f && std::fabs(out[3] - 9) < 1e-5f);
+}
+
+TEST(resample_ignores_zero_rates) {
+    LinearResampler r(1);
+    r.set_rates(0, 48000);
+    r.set_rates(48000, 0);
+    std::vector<float> in(10, 1.0f), out(20);
+    size_t used = 0;
+    CHECK(r.process(in.data(), 10, out.data(), 20, &used) >= 8);
+}
+
+// ---- mixer ----
+TEST(mixer_plays_native_rate_buffer_exactly_then_stops) {
+    Mixer m;
+    std::vector<int16_t> s = {1000, -2000, 3000, -4000, 5000};
+    const VoiceId v = make_mono(m, s);
+    CHECK(v != 0);
+    CHECK(m.play(v, false));
+    auto out = render(m, 8);
+    for (size_t i = 0; i < 5; ++i) CHECK(out[i * 2] == s[i] && out[i * 2 + 1] == s[i]);
+    CHECK(out[5 * 2] == 0 && out[7 * 2 + 1] == 0);
+    CHECK(!m.status(v).playing);
+    CHECK(m.status(v).position == 5);
+    CHECK(m.active_voices() == 0);
+}
+
+TEST(mixer_loop_repeats_and_loop_region) {
+    Mixer m;
+    std::vector<int16_t> s = {100, 200, 300, 400};
+    const VoiceId v = make_mono(m, s);
+    m.play(v, true);
+    auto out = render(m, 10);
+    const int expect[10] = {100, 200, 300, 400, 100, 200, 300, 400, 100, 200};
+    bool ok = true;
+    for (int i = 0; i < 10; ++i) ok = ok && out[i * 2] == expect[i];
+    CHECK(ok);
+    CHECK(m.status(v).looping);
+    // loop region: frames 1..2 only
+    const VoiceId w = make_mono(m, s);
+    CHECK(m.set_loop_region(w, 1, 2));
+    CHECK(!m.set_loop_region(w, 3, 5));  // out of range
+    m.set_position(w, 1);
+    m.stop(v);
+    m.play(w, true);
+    out = render(m, 6);
+    const int e2[6] = {200, 300, 200, 300, 200, 300};
+    ok = true;
+    for (int i = 0; i < 6; ++i) ok = ok && out[i * 2] == e2[i];
+    CHECK(ok);
+}
+
+TEST(mixer_volume_in_millibels) {
+    Mixer m;
+    const VoiceId v = make_mono(m, std::vector<int16_t>(4, 10000));
+    m.set_volume(v, -600);  // -6 dB = 0.501
+    m.play(v, false);
+    auto out = render(m, 2);
+    CHECK(std::abs(out[0] - 5012) <= 3);
+    const VoiceId z = make_mono(m, std::vector<int16_t>(4, 10000));
+    m.set_volume(z, -10000);
+    m.set_volume(v, -10000);
+    m.play(z, false);
+    out = render(m, 2);
+    CHECK(out[0] == 0);
+    CHECK(Mixer::mb_to_gain(0) == 1.0f && Mixer::mb_to_gain(5) == 1.0f);
+    CHECK(std::fabs(Mixer::mb_to_gain(-2000) - 0.1f) < 1e-4f);
+}
+
+TEST(mixer_pan_attenuates_opposite_channel) {
+    Mixer m;
+    const VoiceId v = make_mono(m, std::vector<int16_t>(8, 10000));
+    m.set_pan(v, 10000);  // full right
+    m.play(v, false);
+    auto out = render(m, 2);
+    CHECK(out[0] == 0 && out[1] == 10000);
+    m.set_pan(v, -10000);
+    m.set_position(v, 0);
+    m.play(v, false);
+    out = render(m, 2);
+    CHECK(out[0] == 10000 && out[1] == 0);
+    m.set_pan(v, -2000);  // -20 dB on the right
+    m.set_position(v, 0);
+    m.play(v, false);
+    out = render(m, 2);
+    CHECK(out[0] == 10000 && std::abs(out[1] - 1000) <= 2);
+}
+
+TEST(mixer_stereo_buffer_keeps_channels) {
+    Mixer m;
+    std::vector<int16_t> s = {100, -100, 200, -200, 300, -300};
+    auto b = pcm_bytes(s);
+    BufferDesc d;
+    d.channels = 2; d.sample_rate = 48000; d.data = b.data(); d.bytes = b.size();
+    const VoiceId v = m.create(d);
+    m.play(v, false);
+    auto out = render(m, 3);
+    CHECK(out[0] == 100 && out[1] == -100 && out[4] == 300 && out[5] == -300);
+}
+
+TEST(mixer_frequency_changes_pitch_and_rate_conversion) {
+    Mixer m;
+    std::vector<int16_t> ramp(200);
+    for (int i = 0; i < 200; ++i) ramp[i] = static_cast<int16_t>(i * 10);
+    // 24 kHz source plays at 48 kHz: each source frame lasts two output frames
+    const VoiceId v = make_mono(m, ramp, 24000);
+    m.play(v, false);
+    auto out = render(m, 20);
+    CHECK(out[0] == 0 && std::abs(out[2] - 5) <= 1 && std::abs(out[4] - 10) <= 1 && std::abs(out[6] - 15) <= 1);
+    // set_frequency 96 kHz on a 48 kHz buffer reads two frames per output frame
+    m.stop(v);
+    const VoiceId w = make_mono(m, ramp, 48000);
+    m.set_frequency(w, 96000);
+    m.play(w, false);
+    out = render(m, 10);
+    CHECK(out[0] == 0 && std::abs(out[2] - 20) <= 1 && std::abs(out[4] - 40) <= 1);
+    m.set_frequency(w, 1);  // clamped to the documented minimum, not UB
+    CHECK(m.status(w).valid);
+}
+
+TEST(mixer_sums_voices_and_clips) {
+    Mixer m;
+    const VoiceId a = make_mono(m, std::vector<int16_t>(4, 30000));
+    const VoiceId b = make_mono(m, std::vector<int16_t>(4, 30000));
+    const VoiceId c = make_mono(m, std::vector<int16_t>(4, -30000));
+    m.play(a, false); m.play(b, false);
+    auto out = render(m, 2);
+    CHECK(out[0] == 32767);  // clipped, not wrapped
+    m.set_position(a, 0); m.set_position(b, 0); m.play(a, false); m.play(b, false); m.play(c, false); m.set_position(c, 0);
+    m.stop(c);
+    const VoiceId d = make_mono(m, std::vector<int16_t>(4, -30000));
+    const VoiceId e = make_mono(m, std::vector<int16_t>(4, -30000));
+    m.stop(a); m.stop(b);
+    m.play(d, false); m.play(e, false);
+    out = render(m, 2);
+    CHECK(out[0] == -32768);
+}
+
+TEST(mixer_adpcm_buffer_decodes_on_create) {
+    // 1 block of synthetic ADPCM: header predictor 1000, nibbles 0 -> output creeps slowly from 1000.
+    std::vector<uint8_t> blk(36, 0);
+    blk[0] = 1000 & 0xFF; blk[1] = 1000 >> 8;
+    Mixer m;
+    BufferDesc d;
+    d.format = BufferFormat::XboxAdpcm; d.channels = 1; d.sample_rate = 48000; d.data = blk.data(); d.bytes = blk.size();
+    const VoiceId v = m.create(d);
+    CHECK(v != 0);
+    CHECK(m.status(v).length == 65);
+    m.play(v, false);
+    auto out = render(m, 65);
+    CHECK(out[0] == 1000);
+    // the decoded stream equals the standalone decoder
+    std::vector<int16_t> ref;
+    xadpcm_decode(blk.data(), blk.size(), 1, ref);
+    bool same = true;
+    for (size_t i = 0; i < 65; ++i) same = same && out[i * 2] == ref[i];
+    CHECK(same);
+    // too small for one block -> rejected
+    d.bytes = 20;
+    CHECK(m.create(d) == 0);
+}
+
+TEST(mixer_rejects_bad_buffers_and_handles) {
+    Mixer m(2);
+    BufferDesc d;
+    uint8_t b[8] = {};
+    d.data = b; d.bytes = 8;
+    d.channels = 3;
+    CHECK(m.create(d) == 0);
+    d.channels = 1; d.sample_rate = 0;
+    CHECK(m.create(d) == 0);
+    d.sample_rate = 48000; d.bytes = 1;
+    CHECK(m.create(d) == 0);
+    d.bytes = 8;
+    const VoiceId a = m.create(d), b2 = m.create(d);
+    CHECK(a == 1 && b2 == 2);
+    CHECK(m.create(d) == 0);  // table full
+    CHECK(m.destroy(a));
+    CHECK(!m.destroy(a));
+    CHECK(m.create(d) == 1);  // slot reused
+    CHECK(!m.play(0, false) && !m.play(99, false) && !m.play(-1, false));
+    CHECK(!m.status(77).valid);
+}
+
+TEST(mixer_gate_fades_out_on_pause) {
+    Mixer m;
+    const VoiceId v = make_mono(m, std::vector<int16_t>(4000, 10000));
+    m.play(v, false);
+    render(m, 10);
+    m.gate().set_open(false);
+    auto out = render(m, 600);
+    CHECK(out[0] < 10000 && out[2 * 599] == 0);
+    CHECK(m.gate().fully_closed());
+}
+
+// ---- pump and device behaviour ----
+TEST(pump_fills_to_target_and_never_overruns) {
+    Mixer m;
+    AudioRing ring(4800);
+    AudioPump p(m, ring, 2400);
+    const size_t n = p.pump();
+    CHECK(n >= 2400 && n <= 2400 + 256);
+    CHECK(ring.available() >= 2400);
+    CHECK(p.pump() == 0);  // already full enough
+    CHECK(ring.overrun_frames() == 0);
+}
+
+TEST(device_loop_one_second_has_no_underruns_when_pumped) {
+    Mixer m;
+    std::vector<int16_t> s(48000);
+    for (int i = 0; i < 48000; ++i) s[i] = static_cast<int16_t>(8000 * std::sin(0.1 * i));
+    const VoiceId v = make_mono(m, s);
+    m.play(v, false);
+    AudioRing ring(8192);
+    AudioPump p(m, ring, 2400);
+    p.pump();  // prefill before the device starts
+    std::vector<int16_t> dev(1024 * 2);
+    for (int tick = 0; tick < 46; ++tick) {  // ~1 s of 1024-frame device buffers
+        ring.read(dev.data(), 1024);
+        p.pump();
+    }
+    CHECK(ring.underrun_frames() == 0);
+    CHECK(ring.overrun_frames() == 0);
+}
+
+TEST(device_loop_starved_producer_counts_underruns) {
+    AudioRing ring(4096);
+    std::vector<int16_t> dev(1024 * 2);
+    ring.read(dev.data(), 1024);
+    CHECK(ring.underrun_events() == 1 && ring.underrun_frames() == 1024);
+}

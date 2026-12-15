@@ -18,6 +18,8 @@ STAGES = ("verify", "recomp", "switch")
 MIN_PYTHON_TOOL = (3, 9)       # this tool
 MIN_PYTHON_RECOMP = (3, 10)    # xboxrecomp's tools/README.md asks for 3.10+
 MIN_FREE_GB = 20               # estimate, unverified: ~2.2M lines of C plus objects and LTO
+MIN_MEM_GB = 8                 # ngbrecomp-nx sizes its Docker build for an 8 GiB VM (RECOMP_PIPELINE.md 2.1)
+GB_PER_COMPILE_JOB = 2.0       # estimate, unverified: peak RSS of one devkitA64 GCC on a large generated file
 
 
 @dataclass
@@ -28,12 +30,61 @@ class Probe:
     python_version: Tuple[int, int] = tuple(sys.version_info[:2])  # type: ignore[assignment]
     has_module: Callable[[str], bool] = None  # type: ignore[assignment]
     free_gb: Callable[[str], Optional[float]] = None  # type: ignore[assignment]
+    memory_gb: Callable[[], Tuple[Optional[float], Optional[float]]] = None  # type: ignore[assignment]
 
     def __post_init__(self):
         if self.has_module is None:
             self.has_module = _has_module
         if self.free_gb is None:
             self.free_gb = _free_gb
+        if self.memory_gb is None:
+            self.memory_gb = _memory_gb
+
+
+def _memory_gb() -> Tuple[Optional[float], Optional[float]]:
+    """(total, available) RAM in GB, from /proc/meminfo (Linux) or sysctl + vm_stat (macOS). None if unknown."""
+    import subprocess
+    try:
+        with open("/proc/meminfo", "r") as fh:
+            info = {}
+            for line in fh:
+                k, _, v = line.partition(":")
+                info[k.strip()] = int(v.split()[0]) * 1024
+        total = info.get("MemTotal")
+        avail = info.get("MemAvailable", info.get("MemFree"))
+        return (total / 1e9 if total else None, avail / 1e9 if avail else None)
+    except (OSError, ValueError, IndexError):
+        pass
+    try:
+        total = int(subprocess.run(["sysctl", "-n", "hw.memsize"], capture_output=True, text=True,
+                                   timeout=5).stdout.strip())
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None, None
+    avail = None
+    try:
+        out = subprocess.run(["vm_stat"], capture_output=True, text=True, timeout=5).stdout
+        page = 4096
+        pages = {}
+        for line in out.splitlines():
+            if "page size of" in line:
+                page = int(line.split("page size of")[1].split()[0])
+            k, _, v = line.partition(":")
+            v = v.strip().rstrip(".")
+            if v.isdigit():
+                pages[k.strip()] = int(v)
+        free = sum(pages.get(k, 0) for k in ("Pages free", "Pages inactive", "Pages speculative", "Pages purgeable"))
+        avail = free * page
+    except (OSError, ValueError, IndexError, subprocess.SubprocessError):
+        pass
+    return total / 1e9, (avail / 1e9 if avail is not None else None)
+
+
+def suggested_jobs(avail_gb: Optional[float], cpus: Optional[int] = None) -> int:
+    """Compile jobs that fit in memory (estimate): what NGB_BUILD_JOBS should be if the build runs out of RAM."""
+    cpus = cpus or os.cpu_count() or 1
+    if avail_gb is None:
+        return max(1, min(cpus, 2))
+    return max(1, min(cpus, int(avail_gb // GB_PER_COMPILE_JOB)))
 
 
 def _has_module(name: str) -> bool:
@@ -86,11 +137,18 @@ def run_checks(p: Probe, stages=STAGES, work_dir: Optional[str] = None) -> List[
         out.append(Check("recomp", "capstone", OK if cap else FAIL,
                          "x86 disassembler for the lifter" + ("" if cap else ": not importable"),
                          "" if cap else "pip install capstone (inside a virtualenv)"))
-        out.append(_tool(p, "recomp", ["git"], "fetches the pinned recompiler", "install git"))
+        out.append(_tool(p, "recomp", ["git"], "updates this repository; fetch-recompiler itself uses HTTPS", "install git"))
         out.append(_tool(p, "recomp", ["cmake"], "build system", "install CMake 3.20+"))
         out.append(_tool(p, "recomp", ["ninja"], "build backend", "install Ninja", required=False))
         out.append(_tool(p, "recomp", ["clang", "gcc", "cc"], "host C compiler for tests and tools",
                          "install clang or gcc"))
+        from . import paths
+        try:
+            paths.require_outside_repo(work_dir, "the work folder")
+            out.append(Check("recomp", "work folder", OK, "%s (outside any repository)" % work_dir))
+        except paths.OutsideRepoError as e:
+            out.append(Check("recomp", "work folder", FAIL, str(e),
+                             "set NGB_LOCAL or --out to a folder outside any git repository"))
         free = p.free_gb(work_dir)
         if free is None:
             out.append(Check("recomp", "disk", WARN, "could not measure free space at %s" % work_dir))
@@ -99,6 +157,18 @@ def run_checks(p: Probe, stages=STAGES, work_dir: Optional[str] = None) -> List[
             out.append(Check("recomp", "disk", OK if ok else WARN,
                              "%.1f GB free at %s (estimate: %d GB needed)" % (free, work_dir, MIN_FREE_GB),
                              "" if ok else "free space or set NGB_LOCAL to a larger disk"))
+        total, avail = p.memory_gb()
+        if total is None:
+            out.append(Check("recomp", "memory", WARN, "could not measure RAM",
+                             "if the compiler gets killed, lower NGB_BUILD_JOBS"))
+        else:
+            jobs = suggested_jobs(avail)
+            ok = total >= MIN_MEM_GB
+            detail = "%.1f GB total, %s available; suggested NGB_BUILD_JOBS=%d (estimate)" % (
+                total, "%.1f GB" % avail if avail is not None else "unknown", jobs)
+            out.append(Check("recomp", "memory", OK if ok else WARN, detail,
+                             "" if ok else "under %d GB: build with NGB_BUILD_JOBS=1 and close other programs"
+                             % MIN_MEM_GB))
 
     if "switch" in stages:
         dkp = p.env.get("DEVKITPRO")
@@ -108,7 +178,11 @@ def run_checks(p: Probe, stages=STAGES, work_dir: Optional[str] = None) -> List[
                     "DEVKITPRO=/opt/devkitpro")
             if docker:
                 hint += ", or build inside the devkitpro/devkita64 Docker image"
-            out.append(Check("switch", "DEVKITPRO", FAIL, "environment variable not set", hint))
+                out.append(Check("switch", "DEVKITPRO", WARN,
+                                 "not set; Docker is available, so the pinned devkitPro image can be used", hint))
+            else:
+                hint += "; or install Docker to use the pinned devkitPro image"
+                out.append(Check("switch", "DEVKITPRO", FAIL, "environment variable not set and no Docker", hint))
         else:
             out.append(Check("switch", "DEVKITPRO", OK, dkp))
             files = [
@@ -124,7 +198,8 @@ def run_checks(p: Probe, stages=STAGES, work_dir: Optional[str] = None) -> List[
                 out.append(Check("switch", name, OK if ok else FAIL,
                                  path if ok else "missing: %s" % path, "" if ok else hint))
         out.append(Check("switch", "docker", OK if docker else WARN,
-                         docker or "not found (optional: reproducible devkitPro image)"))
+                         docker or "not found (optional when devkitPro is installed: reproducible image)",
+                         "" if docker else "install Docker Desktop or docker engine"))
     return out
 
 
