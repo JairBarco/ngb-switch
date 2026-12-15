@@ -6,6 +6,10 @@
 #include <cstdio>
 
 extern "C" {
+// Plain global, deliberately not thread_local: under the threads backend the scheduler hands a baton so exactly one
+// guest thread (or the dispatch context) runs at any time, and the baton hand-off is a synchronisation point, so every
+// switch_hook write happens-before the next thread's reads. A thread_local would also be wrong under the fiber
+// backend, where all guest threads share one OS thread.
 ngb_guest_ctx* ngb_guest_cur = nullptr;
 }
 
@@ -40,6 +44,7 @@ struct SchedAdapter::ThreadRec {
     uint32_t stack_top = 0, stack_limit = 0;  // 0 once released
     int32_t base_increment = 0;
     bool exited = false;
+    bool abandoned = false;          // never ran: PsCreateSystemThreadEx failed after create_thread
     Waiter* waiting = nullptr;
 };
 
@@ -98,7 +103,7 @@ bool SchedAdapter::attach(kshim::Kernel& k) {
 }
 
 void SchedAdapter::detach() {
-    if (!k_) return;
+    if (!k_) return;  // idempotent; once detached the Scheduler is no longer touched (see the lifetime note in the header)
     // Unwind threads still alive first (host builds run their destructors, which unregister their waits).
     s_.shutdown();
     // Threads that never exited (run stopped early, deadlock): give their guest memory back. Their thread objects
@@ -215,6 +220,10 @@ NTSTATUS_ SchedAdapter::create_thread(const kshim::ThreadStart& start, uint32_t&
 
 void SchedAdapter::thread_body(ThreadRec* r) {
     ngb_guest_cur = &r->ctx;
+    if (r->abandoned) {  // torn down before it ever ran: no guest code
+        k_->PsTerminateSystemThread(st::SUCCESS);
+        return;
+    }
     // Start convention (nxdk xboxkrnl.h, CC0, layouts/prototypes only): PsCreateSystemThreadEx passes
     // SystemRoutine(StartRoutine, StartContext) when a system routine is given, else StartRoutine(StartContext).
     // ThreadStart: start_routine = SystemRoutine or 0, context1 = StartRoutine, context2 = StartContext; the shim's
@@ -272,6 +281,15 @@ NTSTATUS_ SchedAdapter::start_thread(uint32_t routine, uint32_t context, uint32_
     if (kshim::nt_success(s)) handle = k_->mem.rd32(buf);
     k_->pool.free(buf);
     return s;
+}
+
+void SchedAdapter::abandon_thread(uint32_t tid) {
+    ThreadRec* r = rec_of(tid);
+    if (!r || r->exited) return;
+    // The scheduler has no "kill a suspended thread": mark the record and let it run once to exit at its first
+    // instruction. That drops our reference on the thread object, which deletes it and the record.
+    r->abandoned = true;
+    s_.resume_thread(tid, nullptr);
 }
 
 NTSTATUS_ SchedAdapter::suspend_thread(uint32_t tid, uint32_t& previous_count) {
@@ -427,6 +445,7 @@ NTSTATUS_ SchedAdapter::wait(kshim::IWaitTarget& target, const uint32_t* keys, u
             return w.status;  // the object was consumed for us: success wins over a simultaneous timeout or alert
         }
         if (s == NGB_STATUS_WAIT_0) {  // a wake without satisfaction (not expected): keep waiting until the deadline
+            ++stats_.waits_spurious_wakes;
             if (timeout && *timeout < 0) t = &abs_deadline;
             continue;
         }

@@ -1,6 +1,6 @@
 # User build flow
 
-Status: December 2026. Every step below exists in `tools/ngb` except the four marked **stub**, which need real
+Status: December 2026. Every step below exists in `tools/ngb` except the two marked **stub**, which need real
 game analysis on the founder's own disc before they can be written and tested (see
 [RECOMP_PIPELINE.md](RECOMP_PIPELINE.md) §2 for the stage table, [ADR 0005](../adr/0005-recompiler-reuse.md) for the
 toolkit and [ADR 0010](../adr/0010-user-build-driver.md) for the driver). The player-facing walkthrough is
@@ -33,8 +33,8 @@ that machine. This page describes that journey from the player's side.
    [4]  fetch-recompiler ... pinned toolkit tarball -> cache          available
    [5]  parse .............. XBE layout -> analysis/xbe_summary.json  available
    [6]  lint-annotations ... this input's annotation set              available
-   [7]  discover ........... toolkit function discovery               stub (needs the disc)
-   [8]  lift ............... toolkit lifter -> gen/                   stub (needs the disc)
+   [7]  discover ........... toolkit function discovery               available
+   [8]  lift ............... toolkit lifter -> gen/                   available
    [9]  apply-annotations .. local hook split of gen/                 stub (needs the disc)
    [10] switch-build ....... devkitA64 -> build/ngb-switch.nro        stub (needs the disc)
    [11] package ............ -> dist/sd/switch/ngb-switch/            available
@@ -42,7 +42,7 @@ that machine. This page describes that journey from the player's side.
 
 `ngb build` runs the stages in order and records each one in `<out>/state.json` with a fingerprint of its inputs
 (plus the previous stage's fingerprint). Re-running the same command skips what is up to date and resumes at the
-first stage that changed or failed. Today a full run stops at stage 7 with exit code 6 and a "not implemented yet:
+first stage that changed or failed. Today a full run stops at stage 9 with exit code 6 and a "not implemented yet:
 needs real game analysis on the founder's own disc" message; everything before it is done and kept.
 
 ```sh
@@ -137,7 +137,7 @@ unpacked unless its SHA-256 matches the lock. Then only the kept subdirectory is
 becomes the cache entry only if the tree hash matches too, and the temporary copy is deleted. ngbrecomp's other folders
 (which hold lifted game code) are never unpacked; they sit on the user's disk only inside that compressed temporary copy. Exit codes: 0 ok, 1 fetch or verification failed, 3 offline and not cached,
 5 refused (cache inside a repository). The toolkit's own Python dependency (`capstone`) and its virtualenv are set up
-by the `discover` stage once it is wired.
+by the `discover` stage.
 
 ### 5. Parse: available
 
@@ -157,13 +157,33 @@ duplicate addresses, and no function list dense enough to be a per-instruction l
 or toolchain, so CI can run it. In `ngb build` it lints the set named after the known-hashes row the input matched
 (for example `annotations/ntsc-u-v1/`); with no set yet it notes that and continues.
 
-### 7 to 10. Discover, lift, hook split, Switch build: stub
+### 7. Discover: available
 
-These run the toolkit's discovery and lifter on the player's `default.xbe` with our seeds, split hooked functions
-out of `gen/`, and compile with devkitA64 (the Makefile and Docker image of [ADR 0006](../adr/0006-toolchain-build-ci.md))
-into `<out>/build/ngb-switch.nro`. Their command lines and outputs can only be wired and tested with real game
-analysis, so today they stop with exit code 6 and a clear message. Expect minutes, not seconds, for lifting (about
-11.5k functions, 2.2M lines, as ngbrecomp reports), and a long, memory-hungry compile (cap with `NGB_BUILD_JOBS`).
+Runs the pinned toolkit (`tools/ngbtool/toolkit.py`) from its cache folder: `tools.xbe_parser --json`, then
+`tools.disasm --force` with our annotation seeds (`functions.json` and `icall_targets.json`, addresses only), then
+`tools.func_id` and `tools.abi_analysis`. Every output path is explicit and under `<out>/analysis/`
+(`default_analysis.json`, `disasm/`, `func_id/`, `abi/`); the toolkit's own default output folders are never used,
+and Python runs with bytecode writing off, so `fetch-recompiler --verify` still passes afterwards. The toolkit's
+output goes to `<out>/logs/discover-toolkit.log`; the console shows counts only.
+
+The toolkit needs Python 3.10+ and `capstone`. The stage finds a Python 3.10+ (on PATH, then `uv python find`) and
+makes a virtualenv once at `<cache>/venv/<source>@<commit>/` with the pinned `capstone` (`toolkit.REQUIREMENTS`).
+`--offline` needs that virtualenv to exist already. Developers can set `NGB_TOOLKIT_PYTHON` to use an interpreter as
+given.
+
+### 8. Lift: available
+
+Runs `tools.recomp --all --split 250` (the chunk size ngbrecomp's `tools/pipeline.sh` uses) into `<out>/gen/`, with
+`--manual-functions` from our annotation set when it has `manual_functions.json`. It reports translated, total and
+failed counts, lines of C and the number of `.c` files, and deletes chunk files a previous, larger lift left behind.
+`gen/` is generated from the player's game: it stays on that machine and is never published (RECOMP_PIPELINE.md §4).
+
+### 9 and 10. Hook split, Switch build: stub
+
+These split hooked functions out of `gen/` and compile with devkitA64 (the Makefile and Docker image of
+[ADR 0006](../adr/0006-toolchain-build-ci.md)) into `<out>/build/ngb-switch.nro`. They stop with exit code 6 and a
+clear message until they are implemented. Expect a long, memory-hungry compile (about 2.2M lines of C, as ngbrecomp
+reports; cap with `NGB_BUILD_JOBS`).
 
 ### 11. Package: available
 
