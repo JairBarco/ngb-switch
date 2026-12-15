@@ -1,0 +1,74 @@
+name: release
+# Builds ONLY our own binaries (NROs built from this repo's source) and the user-side tools bundle.
+# Never game data, never game-derived builds (docs/RELEASING.md, ADR 0013).
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version label for a dry run (e.g. 0.1.0-test). Ignored for tag pushes."
+        required: false
+        default: "dev"
+  push:
+    tags: ["v*"]
+permissions:
+  contents: read
+jobs:
+  build-nro:
+    name: build-nro
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    container:
+      image: devkitpro/devkita64:20260219
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Build NROs from our source
+        run: make
+      - name: Collect NROs
+        run: |
+          mkdir -p dist
+          cp ./*.nro dist/
+          ls -l dist
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: nro
+          path: dist/*.nro
+          if-no-files-found: error
+          retention-days: 7
+  package:
+    name: package
+    needs: build-nro
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ github.ref_type == 'tag' && github.ref_name || inputs.version }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+      - name: Guard the source tree
+        run: scripts/check-no-game-data.sh --all
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: nro
+          path: dist
+      - name: Build the tools bundle
+        run: scripts/make-tools-bundle.sh dist "$VERSION"
+      - name: Guard the release artifacts BEFORE checksumming or publishing
+        run: scripts/check-no-game-data.sh --dir dist
+      - name: Checksums
+        working-directory: dist
+        run: sha256sum -- * > SHA256SUMS && cat SHA256SUMS
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: release-${{ env.VERSION }}
+          path: dist/*
+          if-no-files-found: error
+      - name: Create GitHub release (tags only)
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$VERSION" dist/* --repo "$GITHUB_REPOSITORY" --title "$VERSION" \
+            --notes "Our own binaries only (homebrew NROs and the user-side tools). No game data. Verify with SHA256SUMS. See docs/RELEASING.md."

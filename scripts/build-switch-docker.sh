@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Build ngb-switch.nro inside the official devkitPro image. Needs Docker only (no devkitPro install).
+# Works from a repo path with spaces: the repo is bind-mounted at /work inside the container (no spaces there).
 # Usage: scripts/build-switch-docker.sh [make args]     e.g. scripts/build-switch-docker.sh clean
 # Override the image: NGB_DEVKITA64_IMAGE=devkitpro/devkita64:20260219 scripts/build-switch-docker.sh
 set -euo pipefail

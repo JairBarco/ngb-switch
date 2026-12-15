@@ -7,8 +7,12 @@ Two builds, both free of game data:
 | Host | portable core + unit tests (`src/core`, `tests/`) | CMake, a C++17 compiler | `scripts/build-host.sh` |
 | Switch | `ngb-switch.nro` hello-world homebrew (`src/switch`) | Docker **or** devkitPro | `scripts/build-switch-docker.sh` or `scripts/build-switch.sh` |
 
-Do not put the repo in a path containing spaces when running the Switch build: the devkitPro-style Makefile
-(recursive `make -C`, unquoted paths) fails on such paths (observed here with the path `.../SSD Externo/...`).
+Repo paths with spaces: the Switch Makefile (devkitPro `switch_rules`, recursive `make -C`) is not space-safe, and a
+symlink does not help because make resolves `CURDIR` physically. `scripts/build-switch-docker.sh` is unaffected (the repo
+is bind-mounted at `/work`). `scripts/build-switch.sh` detects a space in the path, mirrors the tree with `rsync` into
+`$TMPDIR/ngb-switch-build-<uid>`, builds there and copies the `.nro` back (`scripts/lib-nospace.sh`). Running plain
+`make` in such a path stops early with an explanatory error. The mirror and the Docker path are **unverified** here (no
+devkitPro or Docker on the author's Mac); the early error was checked with `make -n`.
 Host builds with CMake are fine.
 
 ## Host build and tests (macOS, Linux, WSL)

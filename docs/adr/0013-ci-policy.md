@@ -1,0 +1,51 @@
+# ADR 0013: CI policy and the game-data guard
+
+Status: proposed. Date: 2026-12-15. Owner: build-ci-engineer. Extends ADR 0006 (toolchain and build), ADR 0008 (legal).
+
+## Context
+The repository is public and must never hold game data or anything generated from it. A single extension/size check is
+not enough: the recompiler pipeline emits huge C files, hex tables, resource blobs and shader seeds
+(`docs/architecture/RECOMP_PIPELINE.md`; open question RECOMP-10). We also want fast, well-known, low-supply-chain-risk CI.
+
+## Decision
+1. **Guard by pattern, not by hash.** `scripts/check-no-game-data.sh` (stable path; required check `no-game-data` in
+   `guard.yml` unchanged) wraps `scripts/check_no_game_data.py`. It blocks: blocked extensions and directories; known
+   game-derived filenames (`d3d_orig*`, `dsound_orig*`, `*native_model*.inc`, `d3d-seed*`, `*seed*` blobs); magic bytes
+   for XBE (`XBEH`), XISO (`MICROSOFT*XBOX*MEDIA` at 0x10000), ISO9660 (`CD001` at 0x8000), `XPR0/XPR1`, `XIP`; PE/ELF/NRO/NSO
+   binaries over 64 KiB; source files over 1 MB; lifted-code markers (`RECOMP_ENTRY(0x`, `loc_XXXXXXXX:`, many
+   `sub_XXXXXXXX`) in source files (answers RECOMP-10: yes); long hex tables or escaped-byte runs; any file over 2 MB.
+   Archives (zip, tar, tgz) are scanned member by member. Runtime on this repo is well under a second.
+2. **Deny-list file** `scripts/denylist.sha256` exists for the mechanism and stays empty: we do not record hashes of game
+   files in the repo (they would also be a pointer to specific dumps). It cannot be waived.
+3. **Allow-list** `scripts/no-game-data.allow`: `glob  # mandatory reason`; entries without a reason fail the guard. It
+   can waive size/binary/table/marker rules only, never game formats, game-derived names or deny-listed hashes.
+4. **Modes:** default (changed files), `--all`, `--dir DIR` (release artifacts: our own NRO/ELF/PE allowed, game magic,
+   names, tables and hashes still blocked), `--self-test` (synthetic fixtures generated on the fly, no real data).
+5. **Unified `ci.yml`:** jobs `guard-selftest`, `tools-tests (py3.9 / py3.12)`, `settings-tests (asan+ubsan)`, `shellcheck`,
+   `markdown-links` (offline, `scripts/check_md_links.py`), `actionlint` (rhysd/actionlint, MIT, `go install` at a pinned tag).
+6. **Actions policy:** only `actions/*` (GitHub-owned, pinned by commit SHA with a version comment); no third-party
+   actions; releases use the preinstalled `gh` CLI. Dependabot (`github-actions`, weekly) proposes bumps.
+7. **Release workflow** (`release.yml`): manual dispatch or `v*` tag; builds only our NROs and the tools bundle, runs the
+   guard on the tree and then on `dist/` before checksums, publishes `SHA256SUMS`. See `docs/RELEASING.md`.
+8. **Paths with spaces:** a proper fix inside devkitPro's `switch_rules` is out of our hands. The Makefile fails early with a
+   clear message; `scripts/build-switch.sh` mirrors to a no-space temp dir automatically; the Docker script mounts at `/work`.
+
+## Required status checks (for the orchestrator to apply after the wave-2 PRs land)
+Keep: `no-game-data`, `dco`, `host-tests`. Add from this PR: `guard-selftest`, `tools-tests (py3.9)`, `tools-tests (py3.12)`,
+`settings-tests (asan+ubsan)`, `shellcheck`, `markdown-links`, `actionlint`. Consider `switch-nro` once stable. Matrix job
+names are literal strings in the check list. The branch-protection API is not called by this PR.
+
+## Consequences
+- A heuristic guard has false positives (legit large tables); the allow-list with reasons is the release valve and is
+  reviewed in PRs. Heuristics are a second wall: reviewers and AGENTS.md remain the first.
+- Dependabot commits carry no DCO sign-off, so the `dco` job will fail on them unless it exempts the bot (it is owned
+  elsewhere; open question below).
+
+## Unverified
+- Everything in the workflows is untested on GitHub until the PR runs. `shellcheck` was not available locally.
+- Magic offsets for XIP are not documented in a source we cite; the check is a prefix match on `XIP` (unverified, cheap).
+- The mirror and Docker paths for space-containing repo paths were not run.
+
+## Open questions
+- Should `dco.yml` skip `dependabot[bot]`? (owner: build-ci-engineer / founder)
+- Should `ci.yml` jobs gate merges for docs-only PRs? Currently yes (all fast).
