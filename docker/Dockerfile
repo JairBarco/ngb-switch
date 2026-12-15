@@ -1,0 +1,111 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# ngb-switch toolchain image: the digest-pinned devkitA64 image plus NXVK (NVK, Mesa's Vulkan driver, ported to
+# Horizon) built at a pinned commit and installed into the devkitPro portlibs prefix. ROADMAP M1, ADR 0024.
+#
+# NXVK sources are fetched at build time and never vendored. The fetch is checked against the pinned commit and its
+# tree hash. The build steps follow NXVK's own toolchain recipe (`switch/docker/Dockerfile` and `Makefile` at the pinned
+# commit, GPL-2.0-or-later), rewritten here; see docs/ATTRIBUTION.md.
+#
+# Build (amd64 only, like the base image; Apple Silicon uses colima with Rosetta):
+#   docker build --platform linux/amd64 -t ngb-switch-toolchain:nxvk-c3abea1e docker/
+# The final image is the plain base image plus only what NXVK installs (two-stage build): the Rust, LLVM and Mesa build
+# trees stay in the builder stage.
+#
+# Installed into /opt/devkitpro/portlibs/switch:
+#   lib/libnvk.a, lib/libnvk_support.a   the static Vulkan ICD (NVK) and its Mesa support archives
+#   lib/libnxvk_compat.a                 NXVK's newlib gap fills (`switch/smoke/nvk_compat.c`), needed by every app
+#   lib/pkgconfig/nxvk.pc                link line; there is no separate Vulkan loader on Horizon: the app resolves
+#                                        entry points through `vk_icdGetInstanceProcAddr` of the static ICD
+#   include/vulkan, include/vk_video     the Vulkan headers NXVK ships (Mesa's vendored Khronos headers)
+#   licenses/nxvk/                       NXVK's licence texts and Mesa's licence page
+#   share/nxvk/REVISION                  the pinned commit, read by CI and scripts
+
+ARG BASE_IMAGE=devkitpro/devkita64:20260219@sha256:1fc388c3a0d34bd2045a6dadcb1020e069d5f876a187fd705de14b4440c00282
+
+FROM ${BASE_IMAGE} AS builder
+ARG NXVK_REPO=https://github.com/PalindromicBreadLoaf/nxvk.git
+ARG NXVK_COMMIT=c3abea1efde44027b7e3e20b48eb55beeecd5ab4
+ARG NXVK_TREE=a01c3e22e1c40172cdd521823dcfd55d6982a38b
+# Parallel jobs for Ninja and Cargo. 2 fits a 6 GiB colima VM; CI passes more.
+ARG BUILD_JOBS=2
+ENV DEBIAN_FRONTEND=noninteractive DEVKITPRO=/opt/devkitpro CARGO_BUILD_JOBS=${BUILD_JOBS}
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        python3-pip bison flex curl ca-certificates pkg-config git \
+    && rm -rf /var/lib/apt/lists/*
+RUN python3 -m pip install --break-system-packages --no-cache-dir 'meson>=1.4' mako pyyaml
+
+# Rust nightly pinned by date, as NXVK's recipe does (NAK, the NVK shader compiler, is Rust; std is rebuilt for Horizon).
+ENV RUSTUP_HOME=/opt/rust/rustup CARGO_HOME=/opt/rust/cargo PATH=/opt/rust/cargo/bin:${PATH}
+ENV RUST_NIGHTLY=nightly-2026-07-02
+RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | \
+        sh -s -- -y --default-toolchain "${RUST_NIGHTLY}" --profile minimal --component rust-src,rustfmt \
+    && rustc --version && cargo --version
+RUN cargo install --locked bindgen-cli cbindgen && bindgen --version && cbindgen --version
+
+# Host OpenCL C / SPIR-V stack for mesa_clc (native tools only; nothing from it reaches the Switch archives).
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        build-essential cmake llvm-15-dev clang-15 libclang-15-dev libclc-15-dev libclc-15 \
+        llvm-spirv-15 libllvmspirvlib-15-dev libdrm-dev glslang-tools \
+    && rm -rf /var/lib/apt/lists/*
+ENV LLVM_CONFIG=/usr/bin/llvm-config-15 LIBCLANG_PATH=/usr/lib/llvm-15/lib
+RUN echo "deb http://deb.debian.org/debian trixie main" > /etc/apt/sources.list.d/trixie.list \
+    && printf 'Package: *\nPin: release n=trixie\nPin-Priority: 100\n' > /etc/apt/preferences.d/trixie-pin \
+    && apt-get update && apt-get install -y --no-install-recommends -t trixie spirv-tools \
+    && rm -rf /var/lib/apt/lists/*
+
+# Fetch NXVK at the pinned commit and verify it. NXVK's scripts expect the checkout at /work.
+RUN git init -q /work \
+    && git -C /work remote add origin "${NXVK_REPO}" \
+    && git -C /work fetch -q --depth 1 origin "${NXVK_COMMIT}" \
+    && git -C /work checkout -q --detach FETCH_HEAD \
+    && test "$(git -C /work rev-parse HEAD)" = "${NXVK_COMMIT}" \
+    && test "$(git -C /work rev-parse 'HEAD^{tree}')" = "${NXVK_TREE}" \
+    && git -C /work fsck --no-dangling -q \
+    && echo "NXVK verified: commit ${NXVK_COMMIT} tree ${NXVK_TREE}"
+WORKDIR /work
+
+# Cross-build plumbing from NXVK's recipe: host libdrm headers and NXVK's cross-include stubs, the host CLC/SPIR-V .pc
+# files in the cross pkg-config dir, and an empty libdl.a. All of this stays in the builder stage.
+RUN mkdir -p /opt/switch-cross-include/libdrm \
+    && cp /usr/include/xf86drm.h /usr/include/xf86drmMode.h /opt/switch-cross-include/ \
+    && cp -r /usr/include/libdrm/. /opt/switch-cross-include/ \
+    && cp -r /usr/include/libdrm/. /opt/switch-cross-include/libdrm/ \
+    && cp -r switch/docker/cross-include/. /opt/switch-cross-include/ \
+    && xdir=/opt/devkitpro/portlibs/switch/lib/pkgconfig && mkdir -p "$xdir" \
+    && for name in libclc LLVMSPIRVLib SPIRV-Tools SPIRV-Tools-shared SPIRV-Headers; do \
+         f=$(find /usr -name "$name.pc" 2>/dev/null | head -1); if [ -n "$f" ]; then cp "$f" "$xdir/"; fi; \
+       done \
+    && /opt/devkitpro/devkitA64/bin/aarch64-none-elf-ar rcs /opt/devkitpro/portlibs/switch/lib/libdl.a
+
+# Ninja is invoked from several NXVK scripts; cap its jobs so the build fits the VM's memory.
+RUN printf '#!/bin/sh\nexec /usr/bin/ninja -j%s "$@"\n' "${BUILD_JOBS}" > /usr/local/bin/ninja \
+    && chmod 755 /usr/local/bin/ninja
+
+# Build the Vulkan driver and stage the portlib package (NXVK `make`, run without a container: CONTAINER=).
+RUN make CONTAINER= \
+    && test -f switch/build/pkg/lib/libnvk.a
+
+# Install into a staging root that mirrors /opt/devkitpro. The .pc keeps prefix /opt/devkitpro/portlibs/switch.
+ARG STAGE=/stage/opt/devkitpro/portlibs/switch
+RUN make CONTAINER= install PORTLIB="${STAGE}" \
+    && arch="-march=armv8-a+crc+crypto -mtune=cortex-a57 -mtp=soft -fPIE -ffunction-sections -fdata-sections" \
+    && /opt/devkitpro/devkitA64/bin/aarch64-none-elf-gcc -c switch/smoke/nvk_compat.c -o /tmp/nvk_compat.o -O2 -Wall \
+         $arch -D__SWITCH__ -D_GNU_SOURCE -D_DEFAULT_SOURCE -I/opt/devkitpro/libnx/include \
+    && /opt/devkitpro/devkitA64/bin/aarch64-none-elf-ar rcs "${STAGE}/lib/libnxvk_compat.a" /tmp/nvk_compat.o \
+    && sed -i 's/-lnvk_support /-lnvk_support -lnxvk_compat /' "${STAGE}/lib/pkgconfig/nxvk.pc" \
+    && grep -q -- '-lnxvk_compat' "${STAGE}/lib/pkgconfig/nxvk.pc" \
+    && cp -r licenses/. "${STAGE}/licenses/nxvk/" \
+    && cp docs/license.rst "${STAGE}/licenses/nxvk/mesa-license.rst" \
+    && mkdir -p "${STAGE}/share/nxvk" \
+    && printf 'repo=%s\ncommit=%s\ntree=%s\nversion=%s\n' "${NXVK_REPO}" "${NXVK_COMMIT}" "${NXVK_TREE}" \
+         "$(cat VERSION)" > "${STAGE}/share/nxvk/REVISION" \
+    && ls -lR "${STAGE}/lib" "${STAGE}/share"
+
+FROM ${BASE_IMAGE}
+COPY --from=builder /stage/opt/devkitpro/portlibs/switch/ /opt/devkitpro/portlibs/switch/
+ENV DEVKITPRO=/opt/devkitpro
+LABEL org.opencontainers.image.title="ngb-switch toolchain (devkitA64 + NXVK)" \
+      org.opencontainers.image.source="https://github.com/JairBarco/ngb-switch" \
+      org.opencontainers.image.licenses="GPL-3.0-or-later AND GPL-2.0-or-later AND MIT" \
+      ngb.nxvk.commit="c3abea1efde44027b7e3e20b48eb55beeecd5ab4"
