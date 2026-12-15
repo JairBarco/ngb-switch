@@ -116,6 +116,14 @@ Consolidated 2026-12-15 from the source docs, which keep their own tables as the
 | MEM-2 | Exception slot pool size? | 8 slots of 16 KB (more than the 3 application cores; revisit with a console trace) | Default accepted (founder standing policy, 2026-12-15) | [GUEST_MEMORY_MMIO.md](architecture/GUEST_MEMORY_MMIO.md), [ADR 0018](adr/0018-mmio-fault-path.md) |
 | MEM-3 | MMIO through exclusives, atomics, LD1-LD4 or literal loads? | Refused: the fault stays fatal with the instruction in the log; add a form only when a trace shows it | Default accepted (founder standing policy, 2026-12-15) | [GUEST_MEMORY_MMIO.md](architecture/GUEST_MEMORY_MMIO.md), [ADR 0018](adr/0018-mmio-fault-path.md) |
 
+## MMIO devices on the bus (RENDERER.md section 18)
+
+| ID | Question | Default | Founder decision | Source |
+|---|---|---|---|---|
+| DEV-1 | The APU (`0xFE800000`, 512 KiB) and AC97 (`0xFEC00000`, 4 KiB) windows come from one source (xboxdevwiki), as do the NV2A register offsets (xemu). Use them? | Yes, labelled single-source; check against a second source (envytools, nxdk headers) before relying on more than logging | Default accepted (founder standing policy, 2026-12-15) | [RENDERER.md §18.1](architecture/RENDERER.md) |
+| DEV-2 | NV2A pushbuffer with no gfx consumer attached: drain (`get = put`), or leave `get` and let the guest wait? | Drain and count the bytes, so the guest keeps running; a real consumer replaces it | Default accepted (founder standing policy, 2026-12-15) | [RENDERER.md §18.3](architecture/RENDERER.md) |
+| DEV-3 | Interrupts: the shim has no `KeConnectInterrupt` path. Route device lines through an `IrqSink` seam now, with delivery at scheduler service points later? NV2A byte/halfword accesses: reject (fatal) or serve? | Yes to the seam (`IrqLatch` until kshim implements it); reject narrow NV2A accesses so they show up in the fault log | Default accepted (founder standing policy, 2026-12-15) | [RENDERER.md §18.2, §18.4](architecture/RENDERER.md) |
+
 ## Pre-hardware testing (ADR 0019)
 
 | ID | Question | Default | Founder decision | Source |

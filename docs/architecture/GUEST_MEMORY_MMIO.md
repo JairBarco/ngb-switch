@@ -62,6 +62,11 @@ x86_64 and arm64.
 
 Counts are from macOS arm64 (Apple clang); x86_64 runs report the real-fault suite as a skip.
 
-## 5. Open questions
+## 5. Devices on the bus
+
+The NV2A, APU and AC97 models and their windows (`src/devices/`) are described in
+[RENDERER.md](RENDERER.md) section 18; their tests drive them through this fault path.
+
+## 6. Open questions
 
 MEM-1..MEM-3 in [OPEN_QUESTIONS.md](../OPEN_QUESTIONS.md).
