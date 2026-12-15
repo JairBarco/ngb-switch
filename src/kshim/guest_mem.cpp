@@ -9,16 +9,23 @@ namespace {
 uint32_t round64k(uint32_t v) { return static_cast<uint32_t>((uint64_t(v) + 0xFFFF) & ~uint64_t(0xFFFF)); }
 }  // namespace
 
-GuestMemory::GuestMemory(uint32_t window, uint32_t ram, Diag& diag)
+GuestMemory::GuestMemory(uint32_t window, uint32_t ram, Diag& diag, uint8_t* external)
     : window_(round64k(window)), ram_(round64k(ram)), diag_(diag) {
     if (ram_ > window_) ram_ = window_;
     if (window_ > kKernelAlias) window_ = kKernelAlias;  // the alias must not overlap the window
-    bytes_.assign(window_, 0);
+    if (external) {
+        base_ = external;
+        kernel_image_ = true;  // caller-owned, zero-filled, at least window_ bytes (platform/mem/guest_space.hpp)
+    } else {
+        bytes_.assign(window_, 0);
+        base_ = bytes_.data();
+    }
 }
 
 bool GuestMemory::resolve(uint32_t va, uint32_t len, uint32_t& off) const {
     const uint64_t end = uint64_t(va) + len;
     if (va >= kNullGuard && end <= window_) { off = va; return true; }
+    if (kernel_image_ && va >= kKernelImage && end <= uint64_t(kKernelImage) + kKernelImageSize) { off = va; return true; }
     if (va >= kKernelAlias && end <= uint64_t(kKernelAlias) + ram_) { off = va - kKernelAlias; return true; }
     return false;
 }
@@ -33,12 +40,12 @@ void GuestMemory::fault(uint32_t va, uint32_t len, const char* what) const {
 uint8_t* GuestMemory::ptr(uint32_t va, uint32_t len) {
     uint32_t off;
     if (!resolve(va, len, off)) { fault(va, len, "access"); return nullptr; }
-    return bytes_.data() + off;
+    return base_ + off;
 }
 const uint8_t* GuestMemory::ptr(uint32_t va, uint32_t len) const {
     uint32_t off;
     if (!resolve(va, len, off)) { fault(va, len, "access"); return nullptr; }
-    return bytes_.data() + off;
+    return base_ + off;
 }
 
 // Explicit little-endian composition: correct on any host byte order.
@@ -103,7 +110,7 @@ std::string GuestMemory::read_cstr(uint32_t va, uint32_t max) {
     for (uint32_t i = 0; i < max; ++i) {
         uint32_t off;
         if (!resolve(va + i, 1, off)) { fault(va + i, 1, "string read"); break; }
-        const char c = static_cast<char>(bytes_[off]);
+        const char c = static_cast<char>(base_[off]);
         if (!c) break;
         s.push_back(c);
     }

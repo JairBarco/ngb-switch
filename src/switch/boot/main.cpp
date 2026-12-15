@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Entry point of the game NRO (Makefile: APP=ngb-switch with NGB_GEN_DIR). Built only on the player's machine from
-// their own lift; this source holds no game data. M3 scope (ADR 0022): the lifted code, the lifted-code runtime and
-// the kernel shim are linked and initialised; loading the XBE image into guest memory, binding its kernel thunks
-// (ngb_rt_bind_kernel_imports) and running the entry point are M4 (boot) and not wired yet, which this screen says.
+// their own lift; this source holds no game data. M4 (ADR 0023): boots the title from <root>/game/default.xbe and runs
+// it until it ends or stops at the first unimplemented kernel service, then shows the report on the console.
 #include <switch.h>
 
 #include <cstdio>
@@ -11,8 +10,6 @@
 #include "ngb/version.h"
 
 int main(int argc, char** argv) {
-    (void)argc;
-    (void)argv;
     consoleInit(NULL);
     padConfigureInput(1, HidNpadStyleSet_NpadStandard);
     PadState pad;
@@ -22,10 +19,11 @@ int main(int argc, char** argv) {
     ngb_version_string(version, sizeof version);
     std::printf("%s (game build)\n\n", version);
 
-    char status[160];
-    ngb_boot_runtime_init(status, sizeof status);
-    std::printf("%s\n", status);
-    std::printf("Boot (M4) is not wired yet: XBE load, thunk binding and entry point come next.\n\nPress + to exit.\n");
+    std::printf("Booting...\n");
+    consoleUpdate(NULL);
+    char status[1024];
+    ngb_boot_runtime_init(argc > 0 ? argv[0] : "", status, sizeof status);
+    std::printf("%s\n\nPress + to exit.\n", status);
 
     while (appletMainLoop()) {
         padUpdate(&pad);

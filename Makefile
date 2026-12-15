@@ -1,7 +1,7 @@
 # Switch homebrew build (devkitA64 + libnx). Run inside the devkitpro/devkita64 image or a local devkitPro install:
 #   make                       -> ngb-switch.nro (hello-world), ngb-diag.nro (console diagnostics, src/switch/diag)
 #                                 and ngb-sched.nro (scheduler replay check and bench)
-#   make APP=ngb-switch        -> only the hello-world NRO
+#   make APP=ngb-switch        -> only the hello NRO (presenter, framebuffer backend, overlay menu; ADR 0024)
 #   make APP=ngb-switch NGB_GEN_DIR=<gen> [NGB_TOOLKIT_DIR=<toolkit>] [NGB_GEN_TYPES_H=<hdr>] -j<n>
 #                              -> the game NRO: lifted C + our runtime (what `ngb build` stage switch-build runs;
 #                                 CI uses NGB_GEN_DIR=tests/fixtures/synthetic_lift NGB_GEN_TYPES_H=fixture_types.h)
@@ -48,8 +48,10 @@ APP_TITLE   := ngb-switch
 ifeq ($(strip $(NGB_GEN_DIR)),)
 # No lift given: the hello-world NRO (CI's default build).
 BUILD       := build-switch
-SOURCES     := src/switch src/core
-INCLUDES    := src/core/include
+# Hello NRO with the presenter (ADR 0024): src/present + the libnx framebuffer backend, the overlay menu and its deps.
+SOURCES     := src/switch src/switch/present src/present src/overlay src/settings src/core
+SOURCE_FILES := src/switch/backend/pad_backend.cpp src/platform/input_map.cpp src/gfx/frame_stats.cpp src/gfx/frame_pacer.cpp
+INCLUDES    := src/core/include src/present src/overlay src/platform src/switch/backend src/switch/present
 else
 # Game build (RECOMP_PIPELINE.md stage 10, ADR 0022): the lifted C in NGB_GEN_DIR (written by `ngb build` on the
 # player's machine, never in the repo), the toolkit's headers in NGB_TOOLKIT_DIR, and our runtime: the lifted-code
@@ -124,11 +126,11 @@ ifneq ($(BUILD),$(notdir $(CURDIR)))
 
 export OUTPUT := $(CURDIR)/$(TARGET)
 export TOPDIR := $(CURDIR)
-export VPATH  := $(foreach dir,$(SOURCES),$(CURDIR)/$(dir)) $(NGB_GEN_ABS)
+export VPATH  := $(foreach dir,$(SOURCES),$(CURDIR)/$(dir)) $(sort $(foreach f,$(SOURCE_FILES),$(CURDIR)/$(dir $(f)))) $(NGB_GEN_ABS)
 export DEPSDIR := $(CURDIR)/$(BUILD)
 
 CFILES   := $(foreach dir,$(SOURCES),$(notdir $(wildcard $(dir)/*.c)))
-CPPFILES := $(foreach dir,$(SOURCES),$(notdir $(wildcard $(dir)/*.cpp)))
+CPPFILES := $(foreach dir,$(SOURCES),$(notdir $(wildcard $(dir)/*.cpp))) $(notdir $(filter %.cpp,$(SOURCE_FILES)))
 export GEN_OFILES := $(if $(NGB_GEN_ABS),$(patsubst %.c,%.o,$(notdir $(wildcard $(NGB_GEN_ABS)/*.c))))
 ifneq ($(strip $(NGB_GEN_ABS)),)
 ifeq ($(strip $(GEN_OFILES)),)

@@ -1,42 +1,42 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Runtime bring-up for the game NRO, kept out of main.cpp because the kernel shim's NT names (INVALID_HANDLE and
-// friends) collide with libnx macros from <switch.h>. M3 scope: construct the kernel shim and attach it to the
-// lifted-code runtime; XBE load, thunk binding and entry are M4 (ADR 0022).
+// friends) collide with libnx macros from <switch.h>. M4 (ADR 0023): the same boot sequence as the host harness
+// (src/recomp_rt/rt_boot.cpp): XBE from <root>/game/default.xbe, D:\ = <root>/game on the SD card, kernel imports
+// bound, entry point started as the first guest thread, run until it ends or hits the first unimplemented service.
+// Horizon differences for now: no reserved 4 GiB guest space and no MMIO fault entry yet (open question MEM-1), so
+// kernel-alias and MMIO accesses outside the RAM window are not caught.
 #include <cstdio>
-#include <memory>
+#include <string>
 
 #include "boot_runtime.h"
-#include "kernel.hpp"
-#include "ngb_rt.h"
-#include "sched_stub.hpp"
-#include "vfs.hpp"
-
-extern "C" {
-typedef void (*recomp_func_t)(void);
-recomp_func_t recomp_lookup(uint32_t va);  // generated dispatch (keeps every lifted function in the link)
-}
+#include "path_map.hpp"
+#include "rt_boot.hpp"
 
 namespace {
-struct Runtime {
-    ngb::kshim::KernelConfig cfg;
-    ngb::kshim::MemVfs vfs;  // placeholder until the SD-card VFS backend lands (switch-platform-engineer)
-    ngb::kshim::SchedStub sched;
-    ngb::kshim::Kernel kernel{cfg, vfs, sched};
-};
-std::unique_ptr<Runtime> g_rt;
-}  // namespace
+std::string g_log_path;
+}
 
-int ngb_boot_runtime_init(char* status, size_t size) {
-    g_rt.reset(new Runtime());
-    ngb_rt_attach_kernel(&g_rt->kernel);
-    // An address no title maps (the NULL guard): proves the dispatch is linked and callable.
-    const bool hit = recomp_lookup(0x00001000u) != nullptr;
-    std::snprintf(status, size, "Runtime linked: kernel shim window %u MB, dispatch probe %s.",
-                  static_cast<unsigned>(g_rt->cfg.window >> 20), hit ? "unexpected hit" : "ok");
-    return hit ? 1 : 0;
+int ngb_boot_runtime_init(const char* argv0, char* status, size_t size) {
+    ngb::boot::BootOptions o;
+    o.root = ngb::platform::root_from_argv0(argv0);
+    o.xbe_path = o.root + "/game/default.xbe";
+    o.time_limit_ns = 60'000'000'000ll;
+    g_log_path = o.root + "/boot.log";
+    static FILE* logf = nullptr;
+    logf = std::fopen(g_log_path.c_str(), "w");
+    o.log = [](const std::string& m) {
+        if (logf) {
+            std::fputs(m.c_str(), logf);
+            std::fputc('\n', logf);
+            std::fflush(logf);
+        }
+    };
+    ngb::boot::BootReport r;
+    const int rc = ngb::boot::run(o, r);
+    std::snprintf(status, size, "%s\n(detailed log: %s)", ngb::boot::format_report(r).c_str(), g_log_path.c_str());
+    return rc;
 }
 
 void ngb_boot_runtime_exit(void) {
-    ngb_rt_attach_kernel(nullptr);
-    g_rt.reset();
+    // The boot runtime stays in place (parked guest threads); the process exits after this.
 }

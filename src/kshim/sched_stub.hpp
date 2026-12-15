@@ -26,6 +26,7 @@ public:
     std::vector<uint32_t> signalled_keys;
     std::map<uint32_t, int64_t> timers;   // timer -> due
     std::set<uint32_t> dpcs;
+    std::vector<uint32_t> interrupt_changes;  // levels passed to interrupt_changed, in order
     // Called when a wait cannot be satisfied and has no timeout; may change state (e.g. switch tid and release).
     std::function<void()> on_block;
 
@@ -49,6 +50,7 @@ public:
     bool cancel_timer(uint32_t timer) override { return timers.erase(timer) != 0; }
     bool queue_dpc(uint32_t dpc, uint32_t, uint32_t) override { return dpcs.insert(dpc).second; }
     bool remove_dpc(uint32_t dpc) override { return dpcs.erase(dpc) != 0; }
+    void interrupt_changed(uint32_t level) override { interrupt_changes.push_back(level); }
 
 private:
     NTSTATUS_ poll(IWaitTarget& t, const uint32_t* keys, uint32_t count, bool wait_all, bool& done);

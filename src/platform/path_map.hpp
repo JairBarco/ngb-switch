@@ -18,7 +18,9 @@ enum class PathError {
 };
 const char* to_string(PathError);
 
-enum class Drive : char { D = 'D', E = 'E', T = 'T', U = 'U', Z = 'Z', X = 'X', Y = 'Y', C = 'C' };
+// P0 = \Device\Harddisk0\Partition0, the raw start of the hard disk (config area), kept as one image file
+// cache/partition0.img; only the bare device path maps (no files below it).
+enum class Drive : char { D = 'D', E = 'E', T = 'T', U = 'U', Z = 'Z', X = 'X', Y = 'Y', C = 'C', P0 = '0' };
 
 struct PathRoots {
     std::string root = "sdmc:/switch/ngb-switch";  // no trailing slash; derived from argv[0] by the backend

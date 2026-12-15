@@ -1,0 +1,48 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Vulkan capability probe, evaluation half (ROADMAP M1): decides from what a device reports whether the four features
+// the renderer plan relies on are usable: dynamic rendering, synchronization2, push descriptors and sampler anisotropy.
+// No Vulkan headers here on purpose: the pinned devkitA64 image has no Vulkan loader or headers (ADR 0024), so the
+// query half (vkEnumerateDeviceExtensionProperties, vkGetPhysicalDeviceFeatures2) is written when NXVK joins the
+// toolchain and only fills VkDeviceInfo. Host tests feed synthetic device descriptions.
+#pragma once
+#include <cstdint>
+#include <string>
+#include <vector>
+
+namespace ngb::present {
+
+// Vulkan's VK_MAKE_API_VERSION(0, major, minor, patch) packing.
+constexpr std::uint32_t vk_api(std::uint32_t major, std::uint32_t minor, std::uint32_t patch = 0) {
+    return (major << 22) | (minor << 12) | patch;
+}
+
+struct VkDeviceInfo {
+    std::string device_name;
+    std::uint32_t api_version = 0;
+    std::vector<std::string> extensions;    // device extension names
+    // Feature bits as returned through VkPhysicalDeviceVulkan13Features or the matching extension feature structs.
+    bool dynamic_rendering = false;
+    bool synchronization2 = false;
+    bool sampler_anisotropy = false;        // VkPhysicalDeviceFeatures::samplerAnisotropy
+    float max_sampler_anisotropy = 0.0f;    // VkPhysicalDeviceLimits::maxSamplerAnisotropy
+};
+
+enum class CapSource : std::uint8_t { Core, Extension, Missing };
+
+struct CapResult {
+    const char* name = "";  // "dynamic_rendering", "synchronization2", "push_descriptor", "anisotropy"
+    bool ok = false;
+    CapSource source = CapSource::Missing;
+    std::string detail;    // e.g. "core 1.3", "VK_KHR_push_descriptor", "max 16x", "feature bit off"
+};
+
+struct VkCapsReport {
+    std::vector<CapResult> caps;
+    bool all_ok = false;
+};
+
+VkCapsReport evaluate_vk_caps(const VkDeviceInfo& d);
+// One "VK_CAP <name>=<ok|missing> (<detail>)" line per capability, then "VK_CAPS all_ok=<0|1>".
+std::string format_vk_caps(const VkCapsReport& r);
+
+}  // namespace ngb::present

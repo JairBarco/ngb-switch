@@ -38,7 +38,7 @@ typedef struct ngb_guest_ctx {
     uint32_t stack_base, stack_limit, tls_base;
     uint32_t thread_object; /* guest VA of the KTHREAD-like object (KeGetCurrentThread), 0 for the DPC context */
     uint32_t thread_id;     /* scheduler handle (sched_iface thread id), 0 for the DPC context */
-    uint32_t kind;          /* 0 = guest thread, 1 = DPC/timer context */
+    uint32_t kind;          /* 0 = guest thread, 1 = DPC/timer/ISR context (dispatch context, shared stack) */
     uint32_t reserved[3];
     uint8_t fpu[512] __attribute__((aligned(16))); /* x87/MMX/SSE state kept in memory by the recompiler (FXSAVE) */
 } ngb_guest_ctx;
