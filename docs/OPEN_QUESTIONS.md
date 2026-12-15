@@ -145,3 +145,9 @@ Consolidated 2026-12-15 from the source docs, which keep their own tables as the
 | ID | Question | Default | Founder decision | Source |
 |---|---|---|---|---|
 | MAC-1 | How do we test-run the port on the founder's Mac before the Switch install? | (c) existing host suites plus a `scripts/mac-check.sh` wrapper now; (b) a native macOS host build (SDL2 window, Vulkan through MoltenVK, stages B0-B2 in about 1.5-2.5 weeks, B3 with the founder's own build kept local); (a) Ryubing as an optional local check with `--no-gui` on our NROs. Performance gate stays on hardware. Working assumption (emulator, relayed from the founder by the orchestrator, 2026-12-15): "Emulator used locally by the founder for testing only; nothing emulator-related, no firmware, keys or game data committed or vendored; no releases; lawyer review owed." Not legal advice. | Yes (founder, 2026-12-15, relayed): local emulator testing only; working assumption, not legal advice, lawyer review owed | [ADR 0019](adr/0019-mac-pre-hardware-test-runs.md) |
+
+## Switch presenter (ADR 0024)
+
+| ID | Question | Default | Founder decision | Source |
+|---|---|---|---|---|
+| PRES-1 | NXVK is not in the pinned devkitA64 image. Which presenter backend first? | libnx framebuffer on the default `NWindow` behind a `Backend` interface; Vulkan on NXVK replaces it once a `docker/` image builds NXVK from source (ADR3-R2); deko3d stays a spike (ADR 0003) | | [ADR 0024](adr/0024-switch-presenter-backend.md) |

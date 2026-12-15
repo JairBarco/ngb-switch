@@ -3,8 +3,8 @@
 Implementation: `src/overlay/` (portable C++17), tests: `tests/overlay/` (`make -C src/overlay test`), review images:
 [docs/img/overlay](../img/overlay/index.md), preview tool: `tools/ngb-menu-preview` (`make -C src/overlay preview`).
 Decision record: [ADR 0016](../adr/0016-overlay-menu.md). Design source: [SETTINGS.md](SETTINGS.md) section 6.
-Status: library, software rasteriser and tests exist and pass on the host. Nothing runs on a console yet; the Switch presenter
-hook (section 9) is not written. Every number in the images is synthetic.
+Status: library, software rasteriser and tests exist and pass on the host. The Switch presenter ([PRESENTER.md](PRESENTER.md),
+ADR 0024) replays the draw list in the hello NRO; console unconfirmed. Every number in the images is synthetic.
 
 ## 1. What it is
 The in-game settings menu in the style of nfsmw-nx's overlay ([repo](https://github.com/StevensND/nfsmw-nx), read, not run):

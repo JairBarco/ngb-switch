@@ -1,0 +1,48 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// The hello NRO's screen (ROADMAP M1) as a draw list, plus the milestone lines it logs. Portable so the host goldens
+// show exactly what the console draws. Synthetic text only; no game content.
+#pragma once
+#include <cstdint>
+#include <string>
+
+#include "presenter.hpp"
+
+namespace ngb::present {
+
+struct HelloInfo {
+    std::string version;         // ngb_version_string()
+    std::string backend;         // Backend::name()
+    std::string gpu_status;      // one line, e.g. "Vulkan: skipped (NXVK not in the pinned toolchain, ADR 0024)"
+    OutputMode mode = OutputMode::Handheld;
+    std::uint64_t frame = 0;
+    std::uint64_t buttons = 0;   // platform::SwBtn bits read this frame
+    int idle_exit_s = 0;         // seconds left before the idle auto-exit, 0 hides the line
+};
+
+constexpr Color kHelloClear{16, 24, 40, 255};
+
+// Text scale for an extent: 2 at 720 lines, 3 at 1080 lines.
+int hello_text_scale(Extent e);
+// Four 32x32 (x scale) corner markers (red, green, blue, white from top-left, clockwise) so a photo or emulator
+// screenshot shows that the whole surface is visible, then the text block.
+void build_hello(DrawList& dl, Extent e, const HelloInfo& info);
+
+// Milestones written by the hello NRO, one per line, prefix "NGB_HELLO ". The emulator runner and the founder's console
+// run grep for these names (docs/architecture/PRESENTER.md section 5).
+namespace milestone {
+constexpr const char* kStart = "START";
+constexpr const char* kVkDeviceOk = "VK_DEVICE_OK";
+constexpr const char* kVkDeviceSkipped = "VK_DEVICE_SKIPPED";
+constexpr const char* kDisplayOk = "DISPLAY_OK";
+constexpr const char* kClearOk = "CLEAR_OK";
+constexpr const char* kButtonRead = "BUTTON_READ";
+constexpr const char* kModeChange = "MODE_CHANGE";
+constexpr const char* kExitRequested = "EXIT_REQUESTED";
+constexpr const char* kExitOk = "EXIT_OK";
+constexpr const char* kFail = "FAIL";
+}  // namespace milestone
+
+// "NGB_HELLO <name> <detail>\n" (detail may be empty).
+std::string milestone_line(const char* name, const std::string& detail);
+
+}  // namespace ngb::present

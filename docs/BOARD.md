@@ -8,23 +8,30 @@ Line format: `ID | title | owner agent | model | branch/PR | blocker`. Check PR 
 - B-02 | M6 settings menu on hardware | settings-ux-engineer | sonnet | none | needs M4
 
 ## Ready
-- R-01 | Install-size packaging: opt-in `--game-files compress` (zstd) + read-through layer (ADR 0020) | switch-platform-engineer | opus | none | after M3 `package`/`build.py` work lands
+- R-03 | M1 emulator proof: run hello NRO (#45) and ngb-diag via `scripts/emu-run.sh` (#39) | switch-platform-engineer | sonnet | none | founder: Mac display awake and session unlocked (emulator stalls before GPU window when locked)
+- R-04 | Kshim interrupts: follow-ups after #46 merges (game-facing IRQL exclusion KINT-3, if needed) | recomp-engineer | opus | none | evidence from M4 boot
 
-## In progress
-- P-03 | M3: `apply-annotations` and `switch-build` stages, #37 review nits | recomp-engineer | opus | feat/m3-apply-annotations | none (disc stays local)
-- P-06 | M1 in the emulator + BENCH-1/MEM-1/PC-6 probes (ADR 0019) | switch-platform-engineer | opus | feat/emu-runs, PR #39 | none (emulator local only)
-- P-08 | M4: kshim interrupts/DPCs, 60 Hz vblank, perf F1/F2 | recomp-engineer | opus | feat/kshim-interrupts | none
-- P-09 | M6/M1: Switch presenter backend, hello path, Vulkan probe | gpu-renderer-engineer | opus | feat/switch-presenter | none
+## In progress (checkpoint 2026-12-15, usage limit: max 2 implementers)
+- P-08 | M4: kshim interrupts/DPCs, 60 Hz vblank, perf F1/F2 | recomp-engineer | opus | feat/kshim-interrupts, PR #46 | next: align KeQuery* with tick-aligned data exports, then merge (code + legal reviewed)
+
+## Parked (work in progress pushed; resume in this order)
+- P-12 | R-01 install-size packaging: zpack container + kshim read-through (ADR 0020) | switch-platform-engineer | opus | feat/zpack (draft PR) | next step in PR body
+- P-13 | NXVK toolchain image + Vulkan probe NRO (M1 Vulkan criterion, ADR 0024 follow-up) | build-ci-engineer | opus | feat/nxvk-toolchain (draft PR) | next step in PR body
 
 ## In review
-- P-05 | Perf gate G0 on proxy (ADR 0021) | perf-engineer | opus | feat/perf-g0, PR #38 | code-reviewer
-- P-10 | Local devkitA64 toolchain (colima + pinned image) | build-ci-engineer | sonnet | feat/local-toolchain, PR #42 | code-reviewer
+- P-06 | Emulator runs, ngb-diag BENCH-1/MEM-1/PC-6 probes (ADR 0019) | switch-platform-engineer | opus | feat/emu-runs, PR #39 | reviewed; merging when green
+- P-09 | Switch presenter (libnx framebuffer, ADR 0024), hello NRO | gpu-renderer-engineer | opus | feat/switch-presenter, PR #45 | reviewed (FIXED); merging after #39
 
 ## Waiting founder
-- W-02 | Switch hardware run of `ngb-diag` | switch-platform-engineer | sonnet | none | founder's console, at the end on the final build
+- W-02 | Switch hardware run of `ngb-diag` (incl. MEM-1 fault probe: console-only) | switch-platform-engineer | sonnet | none | founder's console, at the end on the final build
 - W-03 | Switch hardware run of `ngb-bench` | perf-engineer | opus | none | founder's console, at the end on the final build
+- W-04 | Unlock the Mac session for emulator runs | - | - | - | founder
 
 ## Done
+- P-05 | Perf gate G0 on proxy (ADR 0021): PASS, 7.37 / 10.5 ms projected | perf-engineer | opus | PR #38 (merged) | none
+- P-10 | Local devkitA64 toolchain (colima + pinned image) | build-ci-engineer | sonnet | PR #42 (merged) | none
+- P-03 | M3 apply-annotations + switch-build stages | recomp-engineer | opus | PR #44 (merged) | none
+- P-11 | M3 link | recomp-engineer | opus | PR #50 (merged): real lift links into ngb-switch.nro, 0 unresolved | none
 - M0 | Scaffold milestone | orchestrator | - | - | closed by the founder 2026-12-15
 - P-02 | MMIO fault path (ADR 0018) | recomp-engineer | opus | PR #33 (merged) | none
 - P-04 | kshim glue follow-ups (ADR 0017 Accepted) | recomp-engineer | sonnet | PR #35 (merged) | none
