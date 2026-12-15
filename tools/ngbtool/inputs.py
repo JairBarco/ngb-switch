@@ -49,17 +49,33 @@ class Input:
 
 
 def _parse_cue(cue: str) -> str:
-    with open(cue, "r", encoding="utf-8", errors="replace") as fh:
-        text = fh.read()
-    files = re.findall(r'^\s*FILE\s+"?(.+?)"?\s+BINARY\s*$', text, re.M | re.I)
+    # utf-8-sig: cue sheets written by Windows tools often start with a byte-order mark, which would otherwise hide
+    # the first FILE line. CRLF line endings are handled by the patterns (\s matches \r).
+    with open(cue, "r", encoding="utf-8-sig", errors="replace") as fh:
+        text = fh.read(1 << 16)
+    files = re.findall(r'^\s*FILE\s+(?:"([^"]+)"|(\S+))\s+(\S+)\s*$', text, re.M | re.I)
     tracks = re.findall(r"^\s*TRACK\s+\d+\s+(\S+)", text, re.M | re.I)
     if len(files) != 1 or len(tracks) != 1:
         raise InputError("%s lists %d file(s) and %d track(s); only a single-track data .cue is supported. "
                          "Convert it to a plain .iso first." % (cue, len(files), len(tracks)))
+    quoted, bare, ftype = files[0]
+    if ftype.upper() != "BINARY":
+        raise InputError("%s names a %s file; only BINARY (a plain sector dump) is supported. Convert it to a "
+                         "plain .iso first." % (cue, ftype))
     if tracks[0].upper() != "MODE1/2048":
         raise InputError("%s uses track mode %s; only MODE1/2048 (plain 2048-byte sectors) is supported. "
                          "Convert it to a plain .iso first." % (cue, tracks[0]))
-    return os.path.join(os.path.dirname(cue), os.path.basename(files[0]))
+    # The .bin is looked up next to the .cue by its base name only (a cue written on Windows may carry a
+    # backslash path, and one written elsewhere may differ in letter case from the file on disk).
+    name = (quoted or bare).replace("\\", "/").rsplit("/", 1)[-1]
+    folder = os.path.dirname(cue)
+    binp = os.path.join(folder, name)
+    if not os.path.isfile(binp):
+        same = [n for n in os.listdir(folder) if n.lower() == name.lower()
+                and os.path.isfile(os.path.join(folder, n))]
+        if len(same) == 1:
+            binp = os.path.join(folder, same[0])
+    return binp
 
 
 def classify(path: str) -> Input:
@@ -94,9 +110,12 @@ def classify(path: str) -> Input:
         binp = _parse_cue(ap)
         if not os.path.isfile(binp):
             raise InputError("%s names %s, which does not exist" % (ap, binp))
-        if not xiso.is_xiso(binp):
-            raise InputError("%s is not a plain Xbox disc image (no XDVDFS volume found)" % binp)
-        return Input("image", ap, image_path=binp, detail="single-track .cue/.bin")
+        try:
+            with open(binp, "rb") as fh:
+                vol = xiso.find_volume(fh)
+        except xiso.XisoError as e:
+            raise InputError("%s (named by %s) is not a plain Xbox disc image: %s" % (binp, ap, e))
+        return Input("image", ap, image_path=binp, detail="single-track .cue/.bin, " + vol.kind)
     with open(ap, "rb") as fh:
         head = fh.read(4)
     if head == xbe_mod.MAGIC:

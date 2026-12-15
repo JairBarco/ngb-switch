@@ -42,6 +42,8 @@ ENTRY_HEADER = 14
 MAX_ENTRIES = 200000        # far above any real disc; stops a crafted image from looping forever
 MAX_DEPTH = 64
 MAX_DIR_TABLE = 64 << 20
+TRUNCATED_HINT = ("the image looks truncated (an incomplete copy or download): copy or dump it again and compare "
+                  "its size with the original")
 
 
 class XisoError(ValueError):
@@ -70,7 +72,8 @@ class Volume:
 
 def _read_at(fh: BinaryIO, offset: int, n: int, image_size: int, what: str) -> bytes:
     if offset < 0 or n < 0 or offset + n > image_size:
-        raise XisoError("%s at byte 0x%X (+%d) is outside the image (%d bytes)" % (what, offset, n, image_size))
+        raise XisoError("%s at byte 0x%X (+%d) is outside the image (%d bytes); %s"
+                        % (what, offset, n, image_size, TRUNCATED_HINT))
     fh.seek(offset)
     b = fh.read(n)
     if len(b) != n:
@@ -85,9 +88,11 @@ def _image_size(fh: BinaryIO) -> int:
 
 def find_volume(fh: BinaryIO) -> Volume:
     size = _image_size(fh)
+    beyond = []
     for off, kind in PARTITION_OFFSETS:
         vd = off + VOLUME_DESCRIPTOR_SECTOR * SECTOR
         if vd + SECTOR > size:
+            beyond.append(off)
             continue
         fh.seek(vd)
         sec = fh.read(SECTOR)
@@ -98,8 +103,28 @@ def find_volume(fh: BinaryIO) -> Volume:
                             "(truncated or damaged image)" % vd)
         root_sector, root_size, filetime = struct.unpack_from("<IIQ", sec, 20)
         return Volume(off, kind, root_sector, root_size, filetime)
-    raise XisoError("no XDVDFS volume descriptor (MICROSOFT*XBOX*MEDIA) found at any known offset: "
-                    "this is not an Xbox disc image, or it is compressed/encrypted (unpack .7z/.zip first)")
+    msg = ("no XDVDFS volume descriptor (MICROSOFT*XBOX*MEDIA) found at any known offset: "
+           "this is not an Xbox disc image, or it is compressed/encrypted (unpack .7z/.zip first)")
+    msg += _size_hint(size, beyond)
+    raise XisoError(msg)
+
+
+def _size_hint(size: int, beyond) -> str:
+    """Extra words for a file that may be an incomplete copy of a disc image."""
+    if size == 0:
+        return ". The file is empty (0 bytes)"
+    hints = []
+    if size % SECTOR:
+        hints.append("its size (%d bytes) is not a whole number of 2048-byte sectors" % size)
+    if 0 in beyond:
+        hints.append("it ends before byte 0x%X, where even a trimmed image has its volume descriptor"
+                     % ((VOLUME_DESCRIPTOR_SECTOR + 1) * SECTOR))
+    elif 0x18300000 in beyond and size >= 0x02080000:
+        # Big enough to be part of a full disc image, too small to reach the XGD1 game partition.
+        hints.append("it ends before byte 0x18300000, where the game partition of a full disc image starts")
+    if not hints:
+        return ""
+    return ". Also, %s: %s" % ("; ".join(hints), TRUNCATED_HINT)
 
 
 def is_xiso(path: str) -> bool:
@@ -149,6 +174,11 @@ class Image:
             raise XisoError("directory table of %d bytes at %r is implausibly large" % (size, prefix))
         if sector in seen_tables:
             raise XisoError("directory loop: table at sector %d is reached twice" % sector)
+        # An empty folder's table is all 0xFF. Some authoring tools point every empty folder at one such sector;
+        # that is harmless (nothing to walk), so check for it before the shared-table rule below.
+        first = _read_at(self._fh, self._abs(sector), 2, self.size, "directory table %r" % (prefix or "/"))
+        if first == b"\xff\xff":
+            return []
         if sector in self._tables:
             # Real images give every folder its own table. A table shared by sibling folders is not a loop, but
             # lets a small crafted image make the reader re-read one large table for each of MAX_ENTRIES folders.
@@ -183,8 +213,10 @@ class Image:
             path = name if not prefix else prefix + "/" + name
             is_dir = bool(attr & ATTR_DIRECTORY)
             e = Entry(path, name, is_dir, esec, esize, attr)
-            if not is_dir and self._abs(esec) + esize > self.size:
-                raise XisoError("file %r (sector %d, %d bytes) runs past the end of the image" % (path, esec, esize))
+            # A zero-length file has no data; trimming tools may leave any sector number in it.
+            if not is_dir and esize and self._abs(esec) + esize > self.size:
+                raise XisoError("file %r (sector %d, %d bytes) runs past the end of the image (%d bytes); %s"
+                                % (path, esec, esize, self.size, TRUNCATED_HINT))
             out.append(e)
             for child in (right, left):
                 if child:
@@ -222,12 +254,17 @@ class Image:
             raise XisoError("%r is a directory" % entry.path)
         if max_bytes is not None and entry.size > max_bytes:
             raise XisoError("%r is %d bytes, more than the %d allowed here" % (entry.path, entry.size, max_bytes))
+        if entry.size == 0:
+            return b""
         return _read_at(self._fh, self._abs(entry.sector), entry.size, self.size, repr(entry.path))
 
     def copy_file(self, entry: Entry, dest: str, chunk: int = 1 << 20) -> None:
+        if entry.size == 0:
+            open(dest, "wb").close()
+            return
         start = self._abs(entry.sector)
         if start + entry.size > self.size:
-            raise XisoError("file %r runs past the end of the image" % entry.path)
+            raise XisoError("file %r runs past the end of the image; %s" % (entry.path, TRUNCATED_HINT))
         self._fh.seek(start)
         left = entry.size
         with open(dest, "wb") as out:
