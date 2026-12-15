@@ -17,11 +17,27 @@ import os
 import sys
 
 
+# Same rule as analyze.py: read and write only *.csv / *.json / *.md files under the current directory or this
+# repository (resolved, containment-checked).
+ALLOWED_ROOTS = [os.path.realpath(os.getcwd()),
+                 os.path.realpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))]
+
+
+def checked_path(p, suffix, must_exist=True):
+    real = os.path.realpath(p)
+    inside = any(real.startswith(root + os.sep) for root in ALLOWED_ROOTS)
+    if not inside or not real.endswith(suffix) or (must_exist and not os.path.isfile(real)):
+        raise SystemExit(f"refusing path {p!r}: expected {'an existing ' if must_exist else ''}*{suffix} file under "
+                         f"the current directory or the repository")
+    return real
+
+
 def load_rows(paths):
     # ngb-sched-bench writes bench names with unquoted commas ("B4 checkpoint, host clock"), so split from the right:
     # the last six fields are variant,unit,median,min,p99,samples and the bench name is everything before them.
     rows = {}
     for p in paths:
+        p = checked_path(p, ".csv")
         with open(p) as f:
             lines = f.read().splitlines()
         for ln in lines[1:]:
@@ -53,7 +69,7 @@ def main():
     ap.add_argument("csv", nargs="+")
     a = ap.parse_args()
 
-    with open(a.budgets) as f:
+    with open(checked_path(a.budgets, ".json")) as f:
         b = json.load(f)
     rows = load_rows(a.csv)
     out, failed = [], []
@@ -142,7 +158,7 @@ def main():
 
     text = "\n".join(out) + "\n"
     if a.out:
-        with open(a.out, "w") as f:
+        with open(checked_path(a.out, ".md", must_exist=False), "w") as f:
             f.write(text)
     sys.stdout.write(text)
     return 1 if failed else 0
