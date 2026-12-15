@@ -1,42 +1,155 @@
 {
-  "_doc": "Gate G0 budgets (ADR 0021). absolute: regression guard on the CI arm64 runner (proxy, gcc -O2), set at about 2.5x the runner's median from the first run on this PR. ratios: relative claims. frame: per-frame budget table, per 33.3 ms frame (2 logic ticks + 1 render, the 30 fps mode); per_frame counts are planning estimates (E) until the G1 counters replace them; factor is the proxy-to-stock-A57 projection (E, BENCH_RESULTS.md / PERFORMANCE.md section 5: an 8-9x host-to-Switch gap measured by NX, rounded up).",
+  "_doc": "Gate G0 budgets (ADR 0021). absolute: regression guard on the CI arm64 runner (proxy, gcc -O2), set at about 2.5x the runner's medians from the first CI run of PR #38 (run 49630117601). ratios: relative claims. frame: per-frame budget table, per 33.3 ms frame (2 logic ticks + 1 render, the 30 fps mode); per_frame counts are planning estimates (E) until the G1 counters replace them; factor is the proxy-to-stock-A57 projection (E, BENCH_RESULTS.md / PERFORMANCE.md section 5: an 8-9x host-to-Switch gap measured by NX, rounded up).",
   "absolute": {
-    "R1 guest mem list walk|fast": 20.0,
-    "R2 push-buffer parse|fast": 20.0,
-    "R3 kshim call|irql_std0": 1000.0,
-    "R3 kshim call|interlocked_inc": 1000.0,
-    "R3 kshim call|tick_only": 1000.0,
-    "R4 lifted call ABI|ctx_global": 100.0,
-    "R4 lifted call ABI|args": 100.0,
-    "R6 audio mix 16.7ms|voices32": 3000.0,
-    "B1 raw fiber round trip|asm": 100.0,
-    "B2 event ping-pong|asm": 300.0,
-    "B3 yield|asm": 200.0
+    "R1 guest mem list walk|fast": 6.5,
+    "R2 push-buffer parse|fast": 3.6,
+    "R3 kshim call|irql_std0": 80.0,
+    "R3 kshim call|interlocked_inc": 92.0,
+    "R3 kshim call|tick_only": 57.0,
+    "R4 lifted call ABI|ctx_global": 11.0,
+    "R4 lifted call ABI|args": 5.2,
+    "R6 audio mix 16.7ms|voices32": 270.0,
+    "B1 raw fiber round trip|asm": 45.0,
+    "B2 event ping-pong|asm": 160.0,
+    "B3 yield|asm": 82.0
   },
   "ratios": [
-    {"num": "R1 guest mem list walk|fast", "den": "R1 guest mem list walk|shim", "max": 1.0, "why": "R1 fast accessor never slower than the shim accessor on a latency-bound pointer walk (an out-of-order core hides most of the check, as in K1)"},
-    {"num": "R2 push-buffer parse|fast", "den": "R2 push-buffer parse|shim", "max": 0.85, "why": "R2 fast accessor at least 1.18x faster than the shim accessor (ADR 0009 B1)"},
-    {"num": "R4 lifted call ABI|ctx_global", "den": "R4 lifted call ABI|args", "max": 3.0, "why": "R4 context-spill call (ADR 0009 B3 sync) stays under 3x a register-argument call (regression guard; the gap itself is finding F3)"},
-    {"num": "B2 event ping-pong|asm", "den": "B2 event ping-pong|threads", "max": 0.05, "why": "Fiber scheduler switch at least 20x cheaper than a host-thread switch (ADR 0009 B13)"},
-    {"num": "B4 checkpoint, host clock|poll 64", "den": "B4 no checkpoint (baseline)|-", "max": 1.25, "why": "Back-edge checkpoint at poll 64 adds at most 25 % to an 8-multiply loop body (ADR 0014)"}
+    {
+      "num": "R1 guest mem list walk|fast",
+      "den": "R1 guest mem list walk|shim",
+      "max": 1.0,
+      "why": "R1 fast accessor never slower than the shim accessor on a latency-bound pointer walk (an out-of-order core hides most of the check, as in K1)"
+    },
+    {
+      "num": "R2 push-buffer parse|fast",
+      "den": "R2 push-buffer parse|shim",
+      "max": 0.85,
+      "why": "R2 fast accessor at least 1.18x faster than the shim accessor (ADR 0009 B1)"
+    },
+    {
+      "num": "R4 lifted call ABI|ctx_global",
+      "den": "R4 lifted call ABI|args",
+      "max": 3.0,
+      "why": "R4 context-spill call (ADR 0009 B3 sync) stays under 3x a register-argument call (regression guard; the gap itself is finding F3)"
+    },
+    {
+      "num": "B2 event ping-pong|asm",
+      "den": "B2 event ping-pong|threads",
+      "max": 0.05,
+      "why": "Fiber scheduler switch at least 20x cheaper than a host-thread switch (ADR 0009 B13)"
+    },
+    {
+      "num": "B4 checkpoint, host clock|poll 64",
+      "den": "B4 no checkpoint (baseline)|-",
+      "max": 1.25,
+      "why": "Back-edge checkpoint at poll 64 adds at most 25 % to an 8-multiply loop body (ADR 0014)"
+    }
   ],
   "frame": {
     "factor": 10,
     "notes": [
       "Per-frame counts are planning estimates (E); G1 replaces them with the runtime's own counters on the real game (PERFORMANCE.md section 2.1).",
       "Projection: proxy ms x factor (E). A Switch run of the same binaries (G2) replaces it.",
-      "Rows marked info are reported but not enforced: they are lifted-code costs (G1) or known shim findings with a proposed fix."
+      "Rows marked info are reported but not enforced: they are lifted-code costs (G1) or known shim findings with a proposed fix.",
+      "The pointer-chasing walk (R1) costs the same through the unchecked window as through the fast accessor on the runner: its cost is cache latency, which no accessor removes; data layout is a G1 question."
     ],
     "items": [
-      {"name": "kshim calls, implemented exports", "thread": "game", "key": "R3 kshim call|interlocked_inc", "per_frame": 1000, "per": "calls", "budget_30": 1.0, "budget_60": 0.5},
-      {"name": "scheduler switches (fibers)", "thread": "game", "key": "B2 event ping-pong|asm", "per_frame": 400, "per": "switches", "budget_30": 0.5, "budget_60": 0.25},
-      {"name": "back-edge checkpoints, poll 64, host clock", "thread": "game", "key": "B4 checkpoint, host clock|poll 64", "minus": "B4 no checkpoint (baseline)|-", "per_frame": 500000, "per": "back-edges", "budget_30": 3.0, "budget_60": 1.5},
-      {"name": "push-buffer parse, fast accessor", "thread": "game", "key": "R2 push-buffer parse|fast", "per_frame": 120000, "per": "words", "budget_30": 2.5, "budget_60": 1.25},
-      {"name": "HLE guest-memory traffic, fast accessor", "thread": "game", "key": "R1 guest mem list walk|fast", "per_frame": 100000, "per": "accesses", "budget_30": 2.5, "budget_60": 1.25},
-      {"name": "audio mix, 32 voices", "thread": "audio core", "key": "R6 audio mix 16.7ms|voices32", "per_frame": 2, "per": "x 16.7 ms", "unit_to_ms": 0.001, "budget_30": 8.0, "budget_60": 4.0},
-      {"name": "info: push-buffer parse through the shim accessor", "thread": "info", "key": "R2 push-buffer parse|shim", "per_frame": 120000, "per": "words", "budget_30": 2.5, "budget_60": 1.25, "enforce": false},
-      {"name": "info: kshim STUB-export calls (debug trace path)", "thread": "info", "key": "R3 kshim call|stub_std0", "per_frame": 50, "per": "calls", "budget_30": 0.2, "budget_60": 0.1, "enforce": false},
-      {"name": "info: lifted call ABI, ctx spill vs register args", "thread": "info", "key": "R4 lifted call ABI|ctx_global", "minus": "R4 lifted call ABI|args", "per_frame": 300000, "per": "calls", "budget_30": 1.0, "budget_60": 0.5, "enforce": false}
+      {
+        "name": "kshim calls, implemented exports",
+        "thread": "game",
+        "key": "R3 kshim call|interlocked_inc",
+        "per_frame": 1000,
+        "per": "calls",
+        "budget_30": 1.0,
+        "budget_60": 0.5
+      },
+      {
+        "name": "scheduler switches (fibers)",
+        "thread": "game",
+        "key": "B2 event ping-pong|asm",
+        "per_frame": 400,
+        "per": "switches",
+        "budget_30": 0.5,
+        "budget_60": 0.25
+      },
+      {
+        "name": "back-edge checkpoints, poll 64, host clock",
+        "thread": "game",
+        "key": "B4 checkpoint, host clock|poll 64",
+        "minus": "B4 no checkpoint (baseline)|-",
+        "per_frame": 500000,
+        "per": "back-edges",
+        "budget_30": 3.0,
+        "budget_60": 1.5
+      },
+      {
+        "name": "push-buffer parse, fast accessor",
+        "thread": "game",
+        "key": "R2 push-buffer parse|fast",
+        "per_frame": 120000,
+        "per": "words",
+        "budget_30": 2.5,
+        "budget_60": 1.25
+      },
+      {
+        "name": "guest list walks (pointer chasing), fast accessor",
+        "thread": "game",
+        "key": "R1 guest mem list walk|fast",
+        "per_frame": 50000,
+        "per": "accesses",
+        "budget_30": 1.5,
+        "budget_60": 0.75
+      },
+      {
+        "name": "HLE state reads (sequential), fast accessor",
+        "thread": "game",
+        "key": "R2 push-buffer parse|fast",
+        "per_frame": 100000,
+        "per": "accesses",
+        "budget_30": 2.0,
+        "budget_60": 1.0
+      },
+      {
+        "name": "audio mix, 32 voices",
+        "thread": "audio core",
+        "key": "R6 audio mix 16.7ms|voices32",
+        "per_frame": 2,
+        "per": "x 16.7 ms",
+        "unit_to_ms": 0.001,
+        "budget_30": 8.0,
+        "budget_60": 4.0
+      },
+      {
+        "name": "info: push-buffer parse through the shim accessor",
+        "thread": "info",
+        "key": "R2 push-buffer parse|shim",
+        "per_frame": 120000,
+        "per": "words",
+        "budget_30": 2.5,
+        "budget_60": 1.25,
+        "enforce": false
+      },
+      {
+        "name": "info: kshim STUB-export calls (debug trace path)",
+        "thread": "info",
+        "key": "R3 kshim call|stub_std0",
+        "per_frame": 50,
+        "per": "calls",
+        "budget_30": 0.2,
+        "budget_60": 0.1,
+        "enforce": false
+      },
+      {
+        "name": "info: lifted call ABI, ctx spill vs register args",
+        "thread": "info",
+        "key": "R4 lifted call ABI|ctx_global",
+        "minus": "R4 lifted call ABI|args",
+        "per_frame": 300000,
+        "per": "calls",
+        "budget_30": 1.0,
+        "budget_60": 0.5,
+        "enforce": false
+      }
     ]
   }
 }
