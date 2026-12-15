@@ -26,17 +26,25 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ALLOW_FILE = os.path.join(HERE, "no-game-data.allow")
 DENY_FILE = os.path.join(HERE, "denylist.sha256")
 
-BAD_EXT = re.compile(r"\.(iso|xiso|xbe|xbx|xpr|xmv|xwb|xsb|xip|nro|nsp|xci|nca|keys?)$", re.I)
-BAD_DIR = re.compile(r"(^|/)(disc|game|gamedata|firmware|shader-cache|shadercache|recomp-out|generated)/", re.I)
+BAD_EXT = re.compile(r"\.(iso|xiso|xbe|xbx|xpr|xmv|xwb|xsb|xip|nro|nsp|xci|nca|keys?"
+                     r"|bin|cue|img|mdf|mds|nrg|ccd|cso|7z|rar|log)$", re.I)
+# Folders of disc dumps and of `ngb build` outputs (ADR 0010: gen/, gen-raw/, analysis/, game_files/, logs/).
+BAD_DIR = re.compile(r"(^|/)(disc|game|gamedata|game_files|firmware|shader-cache|shadercache|recomp-out|generated"
+                     r"|gen|gen-raw|analysis|lifted|logs|ngb-local)/", re.I)
 # Files known (from public ngbrecomp layout) to be game-derived or recorded from play.
 BAD_NAME = re.compile(
     r"(^|/)(d3d_orig[^/]*|dsound_orig[^/]*|[^/]*native_model[^/]*\.inc|d3d-seed[^/]*|[^/]*(shader|pipeline)[-_]?seed[^/]*"
-    r"|[^/]*\.seed)$", re.I)
+    r"|[^/]*\.seed"
+    # `ngb build` / toolkit outputs (RECOMP_PIPELINE.md stages 5-8, ADR 0010): lifted code, analysis, manifests that
+    # embed the input hash.
+    r"|recomp_[^/]*\.(c|h)|hooks_(orig|table)\.c|[^/]*_analysis\.json|xbe_summary\.json"
+    r"|state\.json|MANIFEST\.json|SOURCE\.txt)$", re.I)
 SRC_EXT = re.compile(r"\.(c|cc|cpp|cxx|h|hh|hpp|inc|inl|s|asm)$", re.I)
 # Lifted-code markers. Written so this file does not match its own patterns.
 MARK_ENTRY = re.compile(rb"RECOMP_ENTRY\(0x")
 MARK_LABEL = re.compile(rb"^[ \t]*loc_[0-9A-Fa-f]{8}:", re.M)
 MARK_SUB = re.compile(rb"\bsub_[0-9A-Fa-f]{8}\b")
+MARK_SUBDEF = re.compile(rb"^[ \t]*(?:static[ \t]+)?void[ \t]+sub_[0-9A-Fa-f]{8}[ \t]*\([^)]*\)[ \t]*\{", re.M)
 HEX_BYTE = re.compile(rb"0x[0-9A-Fa-f]{2}\b")
 HEX_RUN = re.compile(rb"[0-9A-Fa-f]{1024,}")
 ESC_RUN = re.compile(rb"(?:\\x[0-9A-Fa-f]{2}){512,}")
@@ -102,9 +110,15 @@ def scan(rel, size, opener, cfg):
     """Return a list of reasons this file is blocked (empty if fine)."""
     why = []
     allowed = any(fnmatch.fnmatch(rel, p) for p in cfg.allow)
-    # Rules that an allow-list entry may NOT waive: game formats, names that are game-derived, deny-listed hashes.
+    # Rules that an allow-list entry may NOT waive: game formats, names that are game-derived, deny-listed hashes,
+    # and (repo mode) blocked extensions and folders (REV-2: an allow entry must never waive these).
     if BAD_NAME.search(rel):
         why.append("game-derived filename")
+    if not cfg.artifacts:
+        if BAD_EXT.search(rel):
+            why.append("blocked extension")
+        if BAD_DIR.search(rel):
+            why.append("blocked directory")
     with opener() as f:
         head = f.read(8192)
         if head[:4] == b"XBEH":
@@ -132,10 +146,6 @@ def scan(rel, size, opener, cfg):
             return why
         kind = binary_kind(f, head, size)
         if not cfg.artifacts:
-            if BAD_EXT.search(rel):
-                why.append("blocked extension")
-            if BAD_DIR.search(rel):
-                why.append("blocked directory")
             if size > MAX_BYTES:
                 why.append("size %dB > %dB (binary or data?)" % (size, MAX_BYTES))
             if kind and size > MAX_BIN_BYTES:
@@ -151,7 +161,7 @@ def scan(rel, size, opener, cfg):
             if SRC_EXT.search(rel):
                 if size > MAX_SRC_BYTES:
                     why.append("huge source file %dB (generated code?)" % size)
-                if MARK_ENTRY.search(data) or MARK_LABEL.search(data):
+                if MARK_ENTRY.search(data) or MARK_LABEL.search(data) or MARK_SUBDEF.search(data):
                     why.append("lifted-code marker")
                 elif len(MARK_SUB.findall(data)) > SUB_LIMIT:
                     why.append("many sub_XXXXXXXX symbols (lifted code?)")
@@ -375,6 +385,27 @@ def self_test():
             tf.addfile(ti, io.BytesIO(data))
         put(t, "bad/pack.tgz", bio.getvalue())
         put(t, "art2/clean.tgz", _tgz({"ngb/tool.py": b"print(1)\n"}))
+        # M3 outputs someone might stage by mistake (all synthetic; names and markers only).
+        m3 = {
+            "m3/gen/recomp_0001.c": b"/* x */\n",
+            "m3/gen/small.c": b"int x;\n",
+            "m3/src/one.c": b"void sub_" + b"0001ABCD(void) {\n}\n",
+            "m3/analysis/notes.json": b"{}\n",
+            "m3/x/default_analysis.json": b"{}\n",
+            "m3/x/xbe_summary.json": b"{}\n",
+            "m3/x/functions_from_run.log": b"ok\n",
+            "m3/x/state.json": b"{}\n",
+            "m3/x/MANIFEST.json": b"{}\n",
+            "m3/x/SOURCE.txt": b"input_sha256 0\n",
+            "m3/x/hooks_orig.c": b"\n",
+            "m3/game_files/readme.txt": b"x\n",
+            "m3/logs/build-1.txt": b"x\n",
+            "m3/x/track.bin": b"x",
+            "m3/x/track.cue": b"x\n",
+            "m3/x/pack.7z": b"x",
+        }
+        for rel, data in m3.items():
+            put(t, rel, data)
         known = b"synthetic-denylist-content-not-game-data"
         put(t, "bad/denied.txt", known)
 
@@ -395,6 +426,14 @@ def self_test():
         expect("allow cannot waive XBE", blocked("bad/xbe.dat", allow=["bad/*"]))
         expect("allow cannot waive game filename", blocked("bad/d3d_orig.c", allow=["bad/*"]))
         expect("allow waives hex table", not blocked("bad/hex.h", allow=["bad/hex.h"]))
+        expect("allow cannot waive blocked extension (REV-2)", blocked("bad/xbe.nro", allow=["bad/*"]))
+        expect("allow cannot waive blocked folder (REV-2)", blocked("m3/gen/small.c", allow=["m3/*"]))
+        for rel in sorted(m3):
+            expect("blocks M3 output " + rel, blocked(rel))
+            if not rel.startswith("m3/src/"):  # content markers stay waivable by design (allow-file header)
+                expect("allow cannot waive M3 output " + rel, blocked(rel, allow=["m3/*"]))
+        put(t, "ok/annotations/x/functions.json", b'{"functions": [{"va": "0x00011000"}]}\n')
+        expect("passes annotation-style functions.json", not blocked("ok/annotations/x/functions.json"))
         expect("artifacts mode allows NRO", not blocked("art/ngb-diag.nro", artifacts=True))
         expect("repo mode blocks NRO", blocked("art/ngb-diag.nro"))
         expect("artifacts mode still blocks XBE magic", blocked("art/bundle/default.xbe.txt", artifacts=True))
