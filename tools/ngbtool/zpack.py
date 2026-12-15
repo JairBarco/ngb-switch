@@ -423,11 +423,26 @@ def pack_tree_any(src_root: str, dst_root: str, cache_dir: str, offline: bool = 
         return pack_tree(src_root, dst_root, be, level)
     py = ensure_venv(cache_dir, offline, log)
     log("zpack: zstd backend zstandard (virtualenv %s), level %d" % (os.path.dirname(os.path.dirname(py)), level))
+    src_root, dst_root = os.path.realpath(src_root), os.path.realpath(dst_root)
+    os.makedirs(dst_root, exist_ok=True)
     r = subprocess.run([py, "-I", "-B", os.path.abspath(__file__), "pack-tree", src_root, dst_root,
-                        "--level", str(level), "--json"], capture_output=True, text=True)
+                        "--level", str(level), "--json"], capture_output=True, text=True,
+                       cwd=os.path.commonpath([src_root, dst_root]))
     if r.returncode != 0:
         raise ZpackError("zpack in the virtualenv failed (exit %d): %s" % (r.returncode, (r.stderr or "")[-800:]))
     return json.loads(r.stdout.strip().splitlines()[-1])
+
+
+def confined(path: str, root: str) -> str:
+    """Resolve `path` and require it to lie inside `root`. The command line only touches files below its current
+    folder, so a mistyped or injected argument cannot reach elsewhere."""
+    if "\0" in path:
+        raise ZpackError("path contains a NUL byte")
+    base = os.path.realpath(root)
+    real = os.path.realpath(os.path.join(base, path))
+    if real != base and not real.startswith(base.rstrip(os.sep) + os.sep):
+        raise ZpackError("%s is outside the current folder %s; run zpack from a folder that contains it" % (path, base))
+    return real
 
 
 def main(argv: Optional[List[str]] = None) -> int:
@@ -455,6 +470,10 @@ def main(argv: Optional[List[str]] = None) -> int:
               % REQUIREMENTS_FILE, file=sys.stderr)
         return 2
     try:
+        root = os.getcwd()
+        for name in ("src", "dst", "container", "original"):
+            if getattr(a, name, None):
+                setattr(a, name, confined(getattr(a, name), root))
         if a.cmd == "pack-tree":
             r = pack_tree(a.src, a.dst, be, a.level, a.jobs)
             print(json.dumps(r) if a.json else

@@ -66,6 +66,23 @@ foreach(t exports mm pool ob file_io time_sync rtl hal_misc dispatch binding)
   add_test(NAME kshim_${t} COMMAND kshim_${t}_test)
 endforeach()
 add_test(NAME kshim_coverage COMMAND python3 ${CMAKE_SOURCE_DIR}/tests/kshim/check_coverage.py)
+# ZpackVfs (ADR 0020): built only when libzstd is found (host tests; the console links devkitPro's switch-libzstd).
+find_path(ZSTD_INCLUDE_DIR zstd.h)
+find_library(ZSTD_LIBRARY zstd)
+if(ZSTD_INCLUDE_DIR AND ZSTD_LIBRARY)
+  add_library(ngb_kshim_zpack STATIC src/kshim/zpack_vfs.cpp)
+  target_include_directories(ngb_kshim_zpack PUBLIC ${ZSTD_INCLUDE_DIR})
+  target_compile_options(ngb_kshim_zpack PRIVATE -Wall -Wextra -Wpedantic)
+  target_link_libraries(ngb_kshim_zpack PUBLIC ngb_kshim ${ZSTD_LIBRARY})
+  add_executable(kshim_zpack_vfs_test tests/kshim/test_zpack_vfs.cpp)
+  target_compile_definitions(kshim_zpack_vfs_test PRIVATE NGB_TEST_NAME="zpack_vfs")
+  target_link_libraries(kshim_zpack_vfs_test PRIVATE ngb_kshim_zpack)
+  add_test(NAME kshim_zpack_vfs COMMAND kshim_zpack_vfs_test)
+  add_executable(bench_zpack tests/kshim/bench_zpack.cpp)
+  target_link_libraries(bench_zpack PRIVATE ngb_kshim_zpack)
+else()
+  message(STATUS "libzstd not found: ZpackVfs (ADR 0020) and its test are skipped")
+endif()
 
 # --- perf primitives (src/perf, ADR 0021 gate G0): the fast guest-RAM accessor must match kshim::GuestMemory. The
 #     benchmarks themselves are built by bench/runtime/Makefile (make -C bench/runtime g0). ---

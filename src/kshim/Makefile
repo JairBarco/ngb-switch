@@ -15,7 +15,32 @@ LIB_HDR := $(wildcard *.hpp) sched_iface.h exports.def $(P)/path_map.hpp
 LIB_OBJ := $(patsubst %.cpp,$(BUILD)/obj/%.o,$(LIB_SRC)) $(BUILD)/obj/path_map.o
 TESTS := test_exports test_mm test_pool test_ob test_file_io test_time_sync test_rtl test_hal_misc test_dispatch test_binding
 
-all: $(addprefix $(BUILD)/,$(TESTS))
+# ZpackVfs (ADR 0020) needs libzstd: the host's for tests (Homebrew, /usr/local or the distro's libzstd-dev), the
+# switch-libzstd portlib on the console. Without zstd.h the zpack test and bench are skipped with a message.
+ZSTD_PREFIX ?= $(firstword $(foreach d,/opt/homebrew /usr/local /usr,$(if $(wildcard $(d)/include/zstd.h),$(d))))
+ifneq ($(ZSTD_PREFIX),)
+ZSTD_CFLAGS := $(if $(filter /usr,$(ZSTD_PREFIX)),,-I$(ZSTD_PREFIX)/include)
+ZSTD_LIBS := $(if $(filter /usr,$(ZSTD_PREFIX)),,-L$(ZSTD_PREFIX)/lib) -lzstd
+ZTESTS := test_zpack_vfs
+endif
+
+all: $(addprefix $(BUILD)/,$(TESTS) $(ZTESTS))
+
+$(BUILD)/obj/zpack_vfs.o: zpack_vfs.cpp $(LIB_HDR)
+	@mkdir -p $(BUILD)/obj
+	$(CXX) $(CXXFLAGS) $(ZSTD_CFLAGS) -c $< -o $@
+
+$(BUILD)/test_zpack_vfs: $(T)/test_zpack_vfs.cpp $(T)/zpack_writer.hpp $(BUILD)/obj/zpack_vfs.o $(BUILD)/libngbkshim.a \
+                         $(T)/kshim_test.hpp $(LIB_HDR)
+	$(CXX) $(CXXFLAGS) $(ZSTD_CFLAGS) -DNGB_TEST_NAME='"zpack_vfs"' -I. $< $(BUILD)/obj/zpack_vfs.o \
+	    $(BUILD)/libngbkshim.a $(ZSTD_LIBS) -o $@
+
+# Decode microbench (host proxy, ADR 0020): make -C src/kshim bench SAN= CXXFLAGS='-std=c++17 -O2'
+$(BUILD)/bench_zpack: $(T)/bench_zpack.cpp $(T)/zpack_writer.hpp $(BUILD)/obj/zpack_vfs.o $(BUILD)/libngbkshim.a
+	$(CXX) $(CXXFLAGS) $(ZSTD_CFLAGS) -I. $< $(BUILD)/obj/zpack_vfs.o $(BUILD)/libngbkshim.a $(ZSTD_LIBS) -o $@
+
+bench: $(BUILD)/bench_zpack
+	"$(CURDIR)/$(BUILD)/bench_zpack"
 
 $(BUILD)/obj/%.o: %.cpp $(LIB_HDR)
 	@mkdir -p $(BUILD)/obj
@@ -33,10 +58,11 @@ $(BUILD)/test_%: $(T)/test_%.cpp $(BUILD)/libngbkshim.a $(T)/kshim_test.hpp $(LI
 	$(CXX) $(CXXFLAGS) -DNGB_TEST_NAME='"$*"' -I. $< $(BUILD)/libngbkshim.a -o $@
 
 test: all
-	@set -e; for t in $(TESTS); do "$(CURDIR)/$(BUILD)/$$t"; done
+	@set -e; for t in $(TESTS) $(ZTESTS); do "$(CURDIR)/$(BUILD)/$$t"; done
+	@$(if $(ZTESTS),:,echo "zpack_vfs: SKIPPED (no zstd.h found; install libzstd-dev or set ZSTD_PREFIX)")
 	@python3 $(T)/check_coverage.py
 
 clean:
 	rm -rf $(BUILD)
 
-.PHONY: all test clean
+.PHONY: all test bench clean

@@ -1,6 +1,7 @@
 # ADR 0020: Installed size: local compression and packaging
 
-- Status: Proposed
+- Status: Accepted (2026-12-15, standing policy); implemented as an opt-in mode (R-01). It becomes the default only
+  after the decoder is measured on the console (F3)
 - Date: 2026-12-15
 - Deciders: founder (accepts); proposed by switch-platform-engineer. Choices taken under the standing founder policy
   (AGENTS.md, 2026-12-15): recommended option, recorded instead of asked.
@@ -206,3 +207,100 @@ dropped bytes). Options 5 and 6 are rejected for now. Option 7's video part wait
   decided from it.
 - **F4, optional drops, on the disc.** Verify which files the game opens under each language setting before
   offering the non-essential video drop. Record the result as aggregates only.
+
+## Container format (version 1)
+Implemented in R-01. The writer is `tools/ngbtool/zpack.py`. The runtime reader is `ZpackVfs`
+(`src/kshim/zpack_vfs.{hpp,cpp}`). A test-only writer lives in `tests/kshim/zpack_writer.hpp`. Each game file becomes
+one container under **the same name**, so the path mapping does not change. All integers are little-endian.
+
+| Offset | Size | Field | Value |
+|---:|---:|---|---|
+| 0 | 4 | magic | `NGBZ` |
+| 4 | 2 | version | 1 |
+| 6 | 2 | header size | 96 |
+| 8 | 1 | codec | 1 = zstd (0 and 2 are reserved for "none" and LZ4) |
+| 9 | 1 | block shift | 17 (128 KiB); 12..24 accepted |
+| 10 | 2 | flags | 0 |
+| 12 | 4 | block count | ceil(original size / block size) |
+| 16 | 8 | original size | bytes |
+| 24 | 8 | data offset | at least 96 + 16 x block count |
+| 32 | 32 | SHA-256 | of the whole original file (checked by `zpack verify`; the runtime relies on the per-block CRCs) |
+| 64 | 4 | table CRC-32 | of the block table |
+| 68 | 24 | reserved | zero |
+| 92 | 4 | header CRC-32 | of bytes 0..91 |
+
+The block table follows at offset 96, with 16 bytes per block: u64 offset of the stored block in the container, u32
+stored length (bit 31 set means stored raw), and u32 CRC-32 (IEEE, as in zlib) of the decoded block. A zstd block is
+one complete zstd frame (no frame checksum) that decodes on its own. A block is stored as zstd only if that saves at
+least 3 %; otherwise it is stored raw. Identical blocks within one file share one stored copy, because two table
+entries may hold the same offset.
+
+The reader refuses a container, with `VfsError::Io` and a Diag error naming the file, if any of these hold:
+- the magic, version, codec, flags or reserved bytes are wrong, or either CRC fails;
+- the block count does not match the size;
+- an entry lies outside the file;
+- a raw block's length differs from the block size, or a zstd block is not shorter than it.
+
+Reads also fail if:
+- the stored bytes come back short (for example, the file shrank after open);
+- the frame does not decode to exactly the block size into a buffer of exactly that size;
+- the CRC differs.
+
+It never reads past the end of the container and never writes past the caller's buffer. A file under the game prefix
+that does not start with the magic is passed through unchanged, so a mixed tree works. A file that starts with the
+magic but fails validation is never served raw.
+
+Choices taken under the standing policy (ZPACK-1, `docs/DECISIONS_LOG.md`):
+- **CRC-32 instead of xxHash64.** It is in the Python standard library (`zlib.crc32`), and it is a single A64
+  instruction per 8 bytes (`CRC32X`, the zlib polynomial) on the A57 and the M1. Being per block, it catches corruption
+  and decoder faults. It is not a defence against a deliberately crafted file, which the player's own SD card does not
+  need.
+- **Module name** `zpack.py` (the task name) rather than `ngbz.py`. The magic stays `NGBZ`.
+- **No cross-file deduplication.** The ADR measured about 0.02 GB of duplicate files. Deduplicating them would need
+  links, which FAT32 lacks, or an index file. It is left for later.
+- **Encoder dependency.** The encoders are tried in this order: `compression.zstd` (Python 3.14+), then `zstandard`,
+  then the `zstd` command line tool. If none is present, a virtualenv is made at `<cache>/venv/zpack-<digest>/` from
+  `deps/zpack-requirements.txt` (zstandard 0.25.0, all 98 wheel SHA-256s, `--require-hashes --only-binary=:all:`).
+  This is the same pattern as `deps/toolkit-requirements.txt`, but kept as a separate file and virtualenv: the
+  package stage runs in `ngb`'s own Python, not in the toolkit's, and the toolkit virtualenv is keyed to a toolkit
+  commit.
+
+### Runtime layer
+`ZpackVfs` is an `IVfs` decorator. On the console it sits between the kernel file layer and `PosixVfs`, and only
+files under the configured prefixes (the read-only game tree) are inspected:
+- `stat`, `list_dir` and `size` report the original size;
+- containers are read-only (`ReadOnly` for write, truncate and open-for-write);
+- reads decode only the blocks they touch;
+- a read that covers a whole block decodes straight into the caller's buffer;
+- other reads go through an LRU cache shared by all handles (8 blocks, 1 MiB, by default), keyed per path, so the
+  cache survives a close and reopen;
+- one mutex serialises the decorator, and one `ZSTD_DCtx` is reused.
+
+The decoder is libzstd:
+- on the console, devkitPro's portlib **switch-libzstd 1.5.7-1**. It is present in the pinned image
+  `devkitpro/devkita64:20260219` (digest `sha256:1fc388c3a0d34bd2045a6dadcb1020e069d5f876a187fd705de14b4440c00282`),
+  with `include/zstd.h`, `lib/libzstd.a` and `licenses/switch-libzstd/{LICENSE,COPYING}`;
+- on the host, the system libzstd.
+
+Host build: `make -C src/kshim test` and CMake build `test_zpack_vfs` only when `zstd.h` is found. Otherwise the
+suite prints SKIPPED, so CI images without libzstd-dev stay green.
+
+### Measured (R-01, host proxy)
+- **Decode microbench**, `tests/kshim/bench_zpack.cpp`. It uses 64 MiB of synthetic mixed data at zstd 19, a ratio
+  of 0.490, single-threaded, best of 5, in MB/s of output:
+
+  | Read pattern | M1 P-core | M1 E-core (`taskpolicy -c background`) | **A57 @ 1020 MHz proxy** (0.3 x E-core, as above) |
+  |---|---:|---:|---:|
+  | Sequential 128 KiB reads (direct decode) | 1000 | 342 | ~100 |
+  | Sequential 4 KiB reads (block cache) | 975 | 262 | ~80 |
+  | Random 4 KiB reads (cache mostly misses) | 32 | 8 | ~2.5 |
+
+  Sequential rates agree with the earlier estimate. Random small reads pay the full 128 KiB decode each time (32x
+  amplification). If the game turns out to read that way, the 64 KiB block option or a larger cache is the lever.
+  **This is a proxy. Hardware numbers come from F3.**
+- **Link check.** `zpack_vfs.cpp` was compiled with the Makefile's `ARCH` flags in the pinned image, and a test
+  program was linked against `-lzstd -lnx` (`ZSTD_decompressDCtx` resolved from the portlib).
+- **Founder's disc.** The local pack, run with Python 3.14 `compression.zstd`, level 19, 128 KiB blocks, on an M1 with
+  8 threads, produced the totals below (local only, no per-file data). A hash spot check of the round trip passed.
+
+  @@LOCALPACK@@

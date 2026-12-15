@@ -262,11 +262,23 @@ class PackageCompress(Base):
         with open(os.path.join(src, "x"), "wb") as fh:
             fh.write(synthetic(BS + 1, "text"))
         out = io.StringIO()
-        with contextlib.redirect_stdout(out):
-            self.assertEqual(zpack.main(["pack-tree", src, os.path.join(self.tmp, "out"), "--json", "--level", "3"]),
-                             0)
+        here = os.getcwd()
+        os.chdir(self.tmp)
+        try:
+            with contextlib.redirect_stdout(out):
+                self.assertEqual(zpack.main(["pack-tree", "in", "out", "--json", "--level", "3"]), 0)
+            with contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(zpack.main(["verify", "../escape"]), 1)   # outside the current folder: refused
+        finally:
+            os.chdir(here)
         r = json.loads(out.getvalue())
         self.assertEqual((r["files"], r["original_bytes"]), (1, BS + 1))
+
+    def test_confined(self):
+        self.assertEqual(zpack.confined("a/b", self.tmp), os.path.join(os.path.realpath(self.tmp), "a", "b"))
+        for bad in ("../x", "/etc/passwd", "a/../../x", "a\0b"):
+            with self.assertRaises(zpack.ZpackError):
+                zpack.confined(bad, self.tmp)
 
 
 if __name__ == "__main__":
