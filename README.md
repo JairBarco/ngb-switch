@@ -11,6 +11,7 @@ the existing community native ports: not an emulator, with user-adjustable resol
 - You must supply **your own legally owned copy** of the game. This project never distributes it, and it will not link
   to anywhere that does.
 - It does not contain or describe how to modify a console. Running homebrew on a Switch is your own responsibility.
+- Details and open questions: `docs/LEGAL.md` (not legal advice) and `docs/adr/0008-legal-stance.md`. Contributions need a DCO sign-off (`CONTRIBUTING.md`).
 - Not affiliated with or endorsed by Koei Tecmo, Team Ninja, Microsoft or Nintendo. Game and console names belong to their owners.
 
 ## Approach
