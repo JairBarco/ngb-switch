@@ -204,9 +204,16 @@ def _safe_rel(name: str, src: Source) -> Optional[str]:
     return norm[len(keep):].strip("/")
 
 
+def _inside(dest_real: str, path: str) -> bool:
+    """True if `path`, with every existing symlink resolved, stays inside the real destination folder."""
+    p = os.path.realpath(path)
+    return p == dest_real or p.startswith(dest_real + os.sep)
+
+
 def _extract(reader: _HashingReader, src: Source, dest: str) -> int:
     total = 0
     count = 0
+    dest_real = os.path.realpath(dest)
     with tarfile.open(fileobj=reader, mode="r|*") as tf:
         for m in tf:
             count += 1
@@ -216,6 +223,13 @@ def _extract(reader: _HashingReader, src: Source, dest: str) -> int:
             if rel is None:
                 continue        # outside the kept subdirectory: never written to disk
             target = os.path.join(dest, *rel.split("/")) if rel else dest
+            # The lexical checks above do not see symlinks created by earlier members: "a/b" -> ".." makes
+            # "a/b/c" live at the top of the tree, so a later "a/b/c" -> "../.." would escape. Every write is
+            # therefore checked against the real (symlink-resolved) parent, and an existing link is never
+            # written through. This runs before the archive hash is known, so it must hold for any archive.
+            if rel and (not _inside(dest_real, os.path.dirname(target)) or os.path.islink(target)):
+                raise FetchError("archive member %r would be written through a symlink or outside the toolkit "
+                                 "tree" % m.name)
             if m.isdir():
                 os.makedirs(target, exist_ok=True)
             elif m.isfile():
@@ -230,7 +244,8 @@ def _extract(reader: _HashingReader, src: Source, dest: str) -> int:
             elif m.issym():
                 link = m.linkname
                 resolved = posixpath.normpath(posixpath.join(posixpath.dirname(rel), link))
-                if link.startswith("/") or resolved == ".." or resolved.startswith("../"):
+                if link.startswith("/") or resolved == ".." or resolved.startswith("../") or \
+                        not _inside(dest_real, os.path.join(os.path.dirname(target), link)):
                     raise FetchError("symlink %r -> %r points outside the toolkit tree" % (m.name, link))
                 os.makedirs(os.path.dirname(target), exist_ok=True)
                 os.symlink(link, target)
