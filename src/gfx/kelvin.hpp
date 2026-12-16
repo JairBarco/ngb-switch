@@ -55,7 +55,10 @@ public:
     using Log = std::function<void(const std::string&)>;
     using Present = std::function<void(const NvSurface&)>;
 
-    Kelvin(NvRenderer& r, NvMemory* mem) : r_(r), mem_(mem) { reset(); }
+    Kelvin(NvRenderer& r, NvMemory* mem) : r_(&r), mem_(mem) { reset(); }
+    // Replaces the renderer between methods (R-06 fallback to the CPU renderer). Decoded state is kept; the new renderer
+    // starts with empty surfaces, so the picture is complete again after the title's next full clear.
+    void set_renderer(NvRenderer& r) { r_ = &r; }
     void reset();
     void set_log(Log l) { log_ = std::move(l); }
     void set_present(Present p) { present_ = std::move(p); }
@@ -96,7 +99,7 @@ private:
     NvTexStage texture_stage(int i, unsigned mode);
     void clear_surface(std::uint32_t param);
 
-    NvRenderer& r_;
+    NvRenderer* r_;
     NvMemory* mem_;
     Log log_;
     Present present_;

@@ -20,7 +20,11 @@ GFX_SRC := $(addprefix $(G)/,hash.cpp combiner.cpp combiner_glsl.cpp image.cpp r
            nv_texture.cpp nv_renderer.cpp kelvin.cpp)
 HDR := $(wildcard *.hpp) $(wildcard $(G)/*.hpp) $(D)/nv2a.hpp $(T)/../gfx/nv_streams.hpp
 
-all: $(BUILD)/test_pgraph_tap $(BUILD)/test_vk_renderer
+O := ../overlay
+PRESENT_SRC := vk_compositor.cpp vk_offscreen.cpp ../present/presenter.cpp $(O)/drawlist.cpp $(O)/font.cpp \
+               $(O)/raster.cpp $(O)/png.cpp
+
+all: $(BUILD)/test_pgraph_tap $(BUILD)/test_vk_renderer $(BUILD)/test_vk_present
 
 $(BUILD)/gen/pgraph.frag: shaders/make_pgraph_frag.sh shaders/pgraph_tex.glsl $(G)/shaders/uber_combiner.frag
 	@mkdir -p $(BUILD)/gen
@@ -31,6 +35,13 @@ $(BUILD)/gen/pgraph_vert_spv.h: shaders/pgraph.vert
 	@mkdir -p $(BUILD)/gen
 	$(GLSLANG) -V --quiet --vn kPgraphVertSpv -o $@ $<
 
+$(BUILD)/gen/overlay_vert_spv.h: shaders/overlay.vert
+	@mkdir -p $(BUILD)/gen
+	$(GLSLANG) -V --quiet --vn kOverlayVertSpv -o $@ $<
+$(BUILD)/gen/overlay_frag_spv.h: shaders/overlay.frag
+	@mkdir -p $(BUILD)/gen
+	$(GLSLANG) -V --quiet --vn kOverlayFragSpv -o $@ $<
+
 $(BUILD)/test_pgraph_tap: $(T)/test_pgraph_tap.cpp pgraph_tap.cpp frame_dir.cpp $(D)/nv2a.cpp $(GFX_SRC) $(HDR)
 	@mkdir -p $(BUILD)
 	$(CXX) $(CXXFLAGS) $(INC) -I$(D) $(T)/test_pgraph_tap.cpp pgraph_tap.cpp frame_dir.cpp $(D)/nv2a.cpp $(GFX_SRC) -o $@ -lpthread
@@ -39,10 +50,17 @@ $(BUILD)/test_pgraph_tap: $(T)/test_pgraph_tap.cpp pgraph_tap.cpp frame_dir.cpp 
 $(BUILD)/test_vk_renderer: $(T)/test_vk_renderer.cpp vk_renderer.cpp $(GFX_SRC) $(HDR) $(BUILD)/gen/pgraph_frag_spv.h $(BUILD)/gen/pgraph_vert_spv.h
 	$(CXX) -std=c++17 -O2 -g -Wall -Wextra -Werror -Wno-missing-field-initializers $(INC) $(T)/test_vk_renderer.cpp vk_renderer.cpp $(GFX_SRC) -o $@ -ldl
 
+# Zero-copy present (ADR 0025 amendment 5): snapshot -> blit -> GPU overlay on an offscreen "swapchain" image.
+$(BUILD)/test_vk_present: $(T)/test_vk_present.cpp vk_renderer.cpp $(PRESENT_SRC) $(GFX_SRC) $(HDR) $(wildcard $(O)/*.hpp) \
+		$(BUILD)/gen/pgraph_frag_spv.h $(BUILD)/gen/pgraph_vert_spv.h $(BUILD)/gen/overlay_vert_spv.h $(BUILD)/gen/overlay_frag_spv.h
+	$(CXX) -std=c++17 -O2 -g -Wall -Wextra -Werror -Wno-missing-field-initializers $(INC) $(T)/test_vk_present.cpp \
+		vk_renderer.cpp $(PRESENT_SRC) $(GFX_SRC) -o $@ -ldl -lpthread
+
 test: $(BUILD)/test_pgraph_tap
 	@cd $(T) && "$(CURDIR)/$(BUILD)/test_pgraph_tap"
 	@if [ -n "$(HAVE_VK)" ] && command -v $(GLSLANG) >/dev/null 2>&1; then \
-	  $(MAKE) --no-print-directory $(BUILD)/test_vk_renderer && cd $(T) && "$(CURDIR)/$(BUILD)/test_vk_renderer"; \
+	  $(MAKE) --no-print-directory $(BUILD)/test_vk_renderer $(BUILD)/test_vk_present && cd $(T) && \
+	  "$(CURDIR)/$(BUILD)/test_vk_renderer" && "$(CURDIR)/$(BUILD)/test_vk_present"; \
 	else echo "vk_renderer: SKIP (no Vulkan headers or glslangValidator)"; fi
 
 clean:

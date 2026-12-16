@@ -518,7 +518,7 @@ void Kelvin::clear_surface(std::uint32_t p) {
             sv = static_cast<std::uint8_t>(clear_zs_ & 0xFF);
             if (zfloat && z != 0xFFFFFF) feature("float depth clear value other than max");
         }
-        r_.clear_zs(s, r, (p & 1) != 0, d, (p & 2) != 0, sv);
+        r_->clear_zs(s, r, (p & 1) != 0, d, (p & 2) != 0, sv);
     }
     const unsigned mask = (p >> 4) & 0xF;
     if (!mask) return;
@@ -529,7 +529,7 @@ void Kelvin::clear_surface(std::uint32_t p) {
     case 0x03: c = Vec4{((v >> 11) & 31) / 31.0, ((v >> 5) & 63) / 63.0, (v & 31) / 31.0, 1}; break;
     default: c = nv_argb(v); break;
     }
-    r_.clear(s, r, c, mask);
+    r_->clear(s, r, c, mask);
 }
 
 CombinerConfig Kelvin::combiner_config() {
@@ -1050,7 +1050,7 @@ void Kelvin::draw_end() {
         log_(b);
         log_("[pgraph] combiner: " + to_text(ds.combiner));
     }
-    r_.draw(surface(), ds, tris);
+    r_->draw(surface(), ds, tris);
     st_.renderer_ns += static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(clk::now() - t3).count());
 }
 
