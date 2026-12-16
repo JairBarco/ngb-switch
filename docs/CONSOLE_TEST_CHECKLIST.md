@@ -85,8 +85,9 @@ card to the Mac before the next run overwrites them (`diag.json` and `diag.log` 
 - **Pass (G2 proxy part):** every kept row has `clock_ok`; handheld and docked sets are both complete; the factor
   and the lever table are recorded in [BENCH_RESULTS.md](architecture/BENCH_RESULTS.md) and
   [FRAME_BUDGET.md](perf/FRAME_BUDGET.md). **Not measurable yet:** the game's own frame time at stock clocks in
-  handheld and docked. The game NRO has no presenter loop, and the `ngb-rt-bench` NRO is still to be written, so
-  the 30 fps and 60 fps gate numbers (ADR 0004 tables) stay open (G1/G2).
+  handheld and docked. The game NRO now has a presenter loop and a first renderer (item 9), but the title does not
+  reach gameplay and the `ngb-rt-bench` NRO is still to be written, so the 30 fps and 60 fps gate numbers (ADR 0004
+  tables) stay open (G1/G2).
 
 ## 5. Hello NRO, framebuffer: boot, display, dock switch, overlay combo (M1, M6)
 
@@ -116,14 +117,19 @@ card to the Mac before the next run overwrites them (`diag.json` and `diag.log` 
   screen), the capability line is recorded, and the dock change keeps rendering. `VK_DEVICE_FAIL` with a framebuffer
   fallback is a **fail for NXVK** (the app still works): attach the log, the line says which step failed.
 
-## 7. Settings persistence (M6): not testable yet
+## 7. Settings persistence (M6)
 
-The hello NRO starts from default settings and does not read or write `ngb-switch.toml` (`src/switch/main.cpp`), and
-the game NRO has no overlay yet. Only the settings library and the overlay are host-tested. **Run only the
-negative check:** after item 5, confirm no `ngb-switch.toml` appeared next to the NRO and the overlay shows defaults
-again on relaunch. **Awaiting:** a build that loads and saves the store. Then check that values survive a restart,
-that a corrupt file is replaced with defaults plus a warning, and that docked and handheld sets switch on a mode
-change.
+- **Run:** launch the game NRO (item 9) handheld. Open the overlay with **Minus + R**, change a Graphics value and
+  one Input value, save from the Save page, close the overlay, press `+`. Launch again and open the overlay. Then
+  dock and open it once more. Last, on the Mac, replace `sdmc:/switch/ngb-switch/settings.toml` with a few random
+  bytes and launch once more.
+- **Look for:** in `sdmc:/switch/ngb-switch/boot-ui.log`: `SETTINGS_LOADED path=... ok=1`, `SETTINGS_SAVED`,
+  `SETTINGS_APPLIED mode=handheld ...` and, after docking, `MODE_CHANGE mode=docked` with `SETTINGS_APPLIED
+  mode=docked render=...`. After the corrupt file: `ok=0 ... corrupt_kept=1`, a `settings.toml.bad` beside it, and
+  the overlay shows defaults with a warning on its Info page.
+- **Attach:** `boot-ui.log` from each launch (rename them), `settings.toml` (it holds only our settings).
+- **Pass:** the changed values are there after the restart; the docked and handheld profiles switch on the mode
+  change; the corrupt file is kept as `.bad` and the app starts with defaults.
 
 ## 8. Saves (M2/M4)
 
@@ -131,22 +137,33 @@ change.
   the SD card on the Mac.
 - **Look for:** `diag.json` complete and valid JSON after a normal exit; no `.part` or temporary leftovers beside it.
 - **Attach:** nothing more.
-- **Pass:** the file is intact. **Awaiting:** a game save under `saves/TDATA/<title id>/` that loads after a restart
-  (M4 criterion); the game does not get that far yet.
+- **Also look for:** after item 9, the folders `saves/TDATA/<title id>/` (T:\) and `saves/UDATA/<title id>/` (U:\)
+  next to the game NRO, and the line `SAVE_PATHS E=... T=saves/TDATA/<id> U=... failed=0` in `boot-ui.log`.
+- **Pass:** the file is intact and the save folders exist. **Awaiting:** a game save under `saves/TDATA/<title id>/`
+  that loads after a restart (M4 criterion); the game does not get that far yet.
 
-## 9. Game NRO, boot to title and in game (M3/M4)
+## 9. Game NRO: display, renderer, overlay pause, boot to title (M3/M4/M5/M6)
 
-- **Run:** launch `sdmc:/switch/ngb-switch/ngb-switch.nro` from a game title, wait up to about 60 seconds (the boot has
-  a 60 s limit), photograph the screen, press `+`. Optional second run with a `--game-files compress` build for the
-  zpack decode (ZPACK-1), noting load time.
-- **Look for:** the version line `(game build)`, then a report that says how far the title ran and, if it stopped,
-  which kernel service was missing, then `(detailed log: .../boot.log)`. The target ladder (ROADMAP M4): warnings and
-  logo screens, opening movie with sound, title screen, main menu, new game into Chapter 1, no unimplemented-service
-  stop on that path.
-- **Attach:** photos of the report only (not `boot.log`). Say which rung of the ladder was reached.
-- **Pass today (M3):** the NRO starts, loads `game/default.xbe`, shows the report, exits on `+` to the homebrew menu
-  and the console did not crash. **Pass for M4:** the whole ladder, then a save and a restart. Anything short of
-  that is a result, not a failure: report the last rung and the missing service from the photo.
+- **Run:** launch `sdmc:/switch/ngb-switch/ngb-switch.nro` from a game title, handheld. Wait up to about 60 seconds
+  (the boot has a 60 s guest-time limit). Open the overlay with **Minus + R** while the boot runs, wait 5 seconds,
+  close it. Dock and undock once. Photograph the screen at each step, press `+`. Optional: a second run with a
+  `--no-vulkan` build (framebuffer and CPU renderer), and one with a `--game-files compress` build for the zpack
+  decode (ZPACK-1), noting load time.
+- **Look for:** in `boot-ui.log`: `START ... game-build`, `DISPLAY_OK backend=nxvk` (Vulkan build; `framebuffer` on
+  the other), `SAVE_PATHS ... failed=0`, `RENDERER kind=vulkan shared-device=nxvk` (or `kind=cpu reason=...`),
+  `SETTINGS_LOADED`, then, if the title presents, `FIRST_GAME_FRAME <w>x<h>`. At the overlay: `OVERLAY_OPEN`,
+  `GAME_PAUSE requested=1 parked=1` (the guest really stopped), then
+  `OVERLAY_CLOSE`. `BOOT_DONE rc=...`, `RENDERER_STATS renderer=... flips=... dropped=...`, `EXIT_OK`. On screen:
+  the boot status screen until the first flip, then the title's frames (whatever the first renderer slice can draw)
+  under the overlay. The boot report names how far the title ran and, if it stopped, the missing kernel service.
+  The target ladder (ROADMAP M4): warnings and logo screens, opening movie with sound, title screen, main menu, new
+  game into Chapter 1, no unimplemented-service stop on that path.
+- **Attach:** `boot-ui.log` and photos only (not `boot.log`). Say which rung of the ladder was reached.
+- **Pass today:** the NRO starts, opens the display (Vulkan on the Vulkan build), shows the boot screen and then any
+  game frames, the overlay opens over it and parks the guest (`parked=1`), the dock change keeps the picture, `+`
+  returns to the homebrew menu and the console did not crash. The title does not see the pad yet (the USB/XID model
+  is pending), so pressing game buttons changes nothing. **Pass for M4:** the whole ladder, then a save and a
+  restart. Anything short of that is a result, not a failure: report the last rung and the missing service.
 
 ## 10. Console questions this closes
 
@@ -160,7 +177,8 @@ change.
 | GFX-2 vblank source, PC-5 HOME versus sleep | 2, 5 | observe `PauseGame` on HOME and on sleep in `diag.log` (press HOME once during item 2) |
 | ZPACK-1 compress as default | 9 | decide after the decode cost is measured |
 | M1 hello (framebuffer and Vulkan) | 5, 6 | console confirmed |
-| M6 combo, dock sets | 5; 7 (blocked) | combo confirmed; persistence awaiting a build |
+| M6 combo, dock sets, persistence, pause | 5, 7, 9 | combo, persistence and the real guest pause confirmed |
+| M5 first renderer slice on the console | 9 | `FIRST_GAME_FRAME` and the `RENDERER_STATS` counts |
 | M4 boot ladder, G1/G2 game frame time | 9 | awaiting the game reaching the title |
 
 Record results in a PR as text and photos; update the statuses in [OPEN_QUESTIONS.md](OPEN_QUESTIONS.md) and

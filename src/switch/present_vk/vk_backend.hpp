@@ -45,6 +45,15 @@ public:
     std::uint32_t image_count() const { return image_count_; }
     std::uint64_t recreations() const { return recreations_; }   // includes OUT_OF_DATE / SUBOPTIMAL recreations
 
+    // Handles for a renderer that shares this device (VkNvRenderer::open_shared, ADR 0025; the game NRO). Valid while
+    // open. The queue is externally synchronised (Vulkan spec): a second user serialises its submits with every
+    // Presenter call that reaches this backend (src/switch/boot/game_frames.hpp, GameFrames::queue_lock).
+    VkInstance instance() const { return inst_; }
+    VkPhysicalDevice physical_device() const { return phys_; }
+    VkDevice device() const { return dev_; }
+    VkQueue queue() const { return queue_; }
+    static PFN_vkGetInstanceProcAddr instance_proc_addr();   // NXVK's static ICD entry (vk_icdGetInstanceProcAddr)
+
 private:
     static constexpr std::uint32_t kInFlight = 2;
     static constexpr std::uint32_t kMaxImages = 8;

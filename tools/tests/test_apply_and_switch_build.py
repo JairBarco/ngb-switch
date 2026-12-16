@@ -4,6 +4,7 @@ Everything here is synthetic: a hand-written gen/ in the toolkit's chunk layout 
 a made-up annotation set, and a fake devkitPro, `make`, `docker` and wrapper written into a temp folder. No toolkit,
 no toolchain and no game data are needed.
 """
+import contextlib
 import io
 import json
 import os
@@ -16,7 +17,7 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from ngbtool import build, hooksplit, switchbuild, toolkit  # noqa: E402
+from ngbtool import build, cli, hooksplit, switchbuild, toolkit  # noqa: E402
 from tests import synthetic_toolkit as tk, synthetic_xbe as sxbe, synthetic_xiso as sx  # noqa: E402
 from tests.test_build import EMPTY_ROW, HEADER  # noqa: E402
 
@@ -245,6 +246,8 @@ with open(log, "a") as fh:
     fh.write("docker " + " ".join(sys.argv[1:]) + "\n")
 if sys.argv[1] == "info":
     sys.exit(0 if os.environ.get("FAKE_DOCKER_UP") else 1)
+if sys.argv[1] == "image":            # image inspect <ref>: present only when FAKE_DOCKER_IMAGES lists it
+    sys.exit(0 if sys.argv[-1] in os.environ.get("FAKE_DOCKER_IMAGES", "").split(",") else 1)
 with open("ngb-switch.nro", "wb") as fh:
     fh.write(b"NRO0docker")
 '''
@@ -364,6 +367,151 @@ class SwitchBuild(unittest.TestCase):
     def test_bad_forced_toolchain(self):
         with self.assertRaises(switchbuild.ToolchainMissing):
             switchbuild.find_toolchain({"NGB_SWITCH_TOOLCHAIN": "nope"})
+
+
+REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+FAKE_GLSLANG = r'''#!%s
+import sys
+if sys.argv[1:] == ["--version"]:
+    print("Glslang Version: synthetic")
+    sys.exit(0)
+out = sys.argv[sys.argv.index("-o") + 1]
+with open(out, "w") as fh:
+    fh.write("// fake spv for " + sys.argv[-1] + "\n")
+'''
+
+
+class SwitchBuildVulkan(unittest.TestCase):
+    """`ngb build --vulkan`: NGB_VULKAN=1 for the game make, the NXVK image, SPIR-V headers; synthetic tools only."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="ngb-vk-")
+        self.bin = os.path.join(self.tmp, "bin")
+        os.makedirs(self.bin)
+        self.log = os.path.join(self.tmp, "tools.log")
+        self.src = os.path.join(self.tmp, "repo")
+        files = {
+            "Makefile": "# synthetic: compiles $(NGB_GEN_DIR)/*.c\n",
+            "src/switch/main.c": "int main(void) { return 0; }\n",
+            "src/gfx/shaders/uber_combiner.frag": "#version 450\nin vec4 ngb_in_t0;\nvoid main() {}\n",
+            "src/pgraph/shaders/pgraph_tex.glsl": "vec4 ngb_sample(int i) { return vec4(0); }\n",
+            "src/pgraph/shaders/pgraph.vert": "#version 450\nvoid main() {}\n",
+        }
+        for rel, text in files.items():
+            p = os.path.join(self.src, rel)
+            os.makedirs(os.path.dirname(p), exist_ok=True)
+            with open(p, "w") as fh:
+                fh.write(text)
+        os.makedirs(os.path.join(self.src, "scripts"))
+        for rel in ("scripts/gen-pgraph-spv.sh", "src/pgraph/shaders/make_pgraph_frag.sh"):
+            shutil.copy2(os.path.join(REPO, rel), os.path.join(self.src, rel))
+        self.gen = os.path.join(self.tmp, "gen")
+        write_gen(self.gen)
+        self.kit = os.path.join(self.tmp, "kit")
+        os.makedirs(self.kit)
+        self.out = os.path.join(self.tmp, "build")
+        _exe(os.path.join(self.bin, "docker"), FAKE_DOCKER)
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp)
+
+    def env(self, **kw):
+        e = {"PATH": self.bin + os.pathsep + "/bin" + os.pathsep + "/usr/bin", "FAKE_TOOL_LOG": self.log,
+             "FAKE_DOCKER_UP": "1"}
+        e.update(kw)
+        return e
+
+    def run_build(self, env, vulkan=None):
+        notes = []
+        r = switchbuild.build(self.src, self.out, self.gen, self.kit, 2, env, os.path.join(self.tmp, "sb.log"),
+                              log=notes.append, vulkan=vulkan)
+        return r, notes, read(self.log).splitlines()[-1]
+
+    def test_auto_on_when_the_nxvk_image_is_present(self):
+        _exe(os.path.join(self.bin, "glslangValidator"), FAKE_GLSLANG)
+        r, notes, line = self.run_build(self.env(FAKE_DOCKER_IMAGES=switchbuild.NXVK_IMAGE))
+        self.assertTrue(r["vulkan"])
+        self.assertEqual(r["renderer"], "vulkan")
+        self.assertEqual(r["glslang"], "Glslang Version: synthetic")
+        self.assertIn(" %s make APP=ngb-switch " % switchbuild.NXVK_IMAGE, line)
+        self.assertIn("NGB_VULKAN=1 NGB_SPV_DIR=spv -j2", line)
+        for h in switchbuild.SPV_HEADERS:
+            self.assertTrue(os.path.isfile(os.path.join(self.out, "tree", "spv", h)))
+        self.assertTrue(any("Vulkan on: NXVK image" in n for n in notes))
+
+    def test_auto_off_with_a_clear_message_when_the_image_is_missing(self):
+        r, notes, line = self.run_build(self.env())
+        self.assertFalse(r["vulkan"])
+        self.assertNotIn("NGB_VULKAN", line)
+        self.assertIn(switchbuild.DOCKER_IMAGE, line)
+        msg = " ".join(notes)
+        self.assertIn("Vulkan off: the NXVK image %s is not present" % switchbuild.NXVK_IMAGE, msg)
+        self.assertIn("docker buildx build", msg)
+
+    def test_forced_on_without_the_image_is_toolchain_missing(self):
+        with self.assertRaises(switchbuild.ToolchainMissing) as cm:
+            self.run_build(self.env(), vulkan=True)
+        self.assertIn("docker buildx build --platform linux/amd64 --load -t %s docker/" % switchbuild.NXVK_IMAGE,
+                      str(cm.exception))
+
+    def test_env_var_and_no_vulkan(self):
+        with self.assertRaises(switchbuild.ToolchainMissing):
+            self.run_build(self.env(NGB_VULKAN="1"))
+        r, _, line = self.run_build(self.env(FAKE_DOCKER_IMAGES=switchbuild.NXVK_IMAGE, NGB_VULKAN="1"), vulkan=False)
+        self.assertFalse(r["vulkan"])
+        self.assertNotIn("NGB_VULKAN", line)
+
+    def test_without_glslang_vulkan_presents_and_renders_on_the_cpu(self):
+        r, notes, line = self.run_build(self.env(FAKE_DOCKER_IMAGES=switchbuild.NXVK_IMAGE, GLSLANG="/nonexistent/glslang"))
+        self.assertTrue(r["vulkan"])
+        self.assertEqual(r["renderer"], "cpu")
+        self.assertIn("NGB_VULKAN=1 -j2", line)
+        self.assertNotIn("NGB_SPV_DIR", line)
+        self.assertTrue(any("Vulkan renderer off" in n for n in notes))
+
+    def test_explicit_image_is_respected(self):
+        r, notes, line = self.run_build(self.env(NGB_DEVKIT_DOCKER_IMAGE="example/devkita64:test",
+                                                 FAKE_DOCKER_IMAGES=switchbuild.NXVK_IMAGE))
+        self.assertFalse(r["vulkan"])
+        self.assertIn("example/devkita64:test make", line)
+        r, _, line = self.run_build(self.env(NGB_DEVKIT_DOCKER_IMAGE="my/nxvk:1"), vulkan=True)
+        self.assertTrue(r["vulkan"])
+        self.assertIn("my/nxvk:1 make", line)
+
+    def test_native_uses_nxvk_pc(self):
+        dkp = os.path.join(self.tmp, "dkp")
+        for rel in ("devkitA64/bin/aarch64-none-elf-gcc", "libnx/switch_rules"):
+            os.makedirs(os.path.dirname(os.path.join(dkp, rel)), exist_ok=True)
+            open(os.path.join(dkp, rel), "w").close()
+        _exe(os.path.join(self.bin, "make"), FAKE_MAKE)
+        r, notes, line = self.run_build(self.env(DEVKITPRO=dkp, GLSLANG="/nonexistent"))
+        self.assertFalse(r["vulkan"])
+        pc = os.path.join(dkp, "portlibs/switch/lib/pkgconfig/nxvk.pc")
+        os.makedirs(os.path.dirname(pc))
+        open(pc, "w").close()
+        r, notes, line = self.run_build(self.env(DEVKITPRO=dkp, GLSLANG="/nonexistent"))
+        self.assertTrue(r["vulkan"])
+        self.assertIn("NGB_VULKAN=1", line)
+
+    def test_fingerprint_follows_what_auto_finds(self):
+        off = switchbuild.vulkan_fingerprint(None, self.env())
+        on = switchbuild.vulkan_fingerprint(None, self.env(FAKE_DOCKER_IMAGES=switchbuild.NXVK_IMAGE,
+                                                           GLSLANG="/nonexistent/glslang"))
+        self.assertEqual((off["auto"], on["auto"]), (False, True))
+        self.assertEqual(switchbuild.vulkan_fingerprint(False, self.env()), {"want": False})
+        _exe(os.path.join(self.bin, "glslangValidator"), FAKE_GLSLANG)
+        with_glslang = switchbuild.vulkan_fingerprint(None, self.env(FAKE_DOCKER_IMAGES=switchbuild.NXVK_IMAGE))
+        self.assertEqual(with_glslang["glslang"], "Glslang Version: synthetic")
+        self.assertIsNone(on["glslang"])
+
+    def test_cli_flags(self):
+        p = cli.build_parser()
+        self.assertIsNone(p.parse_args(["build", "--input", "x"]).vulkan)
+        self.assertTrue(p.parse_args(["build", "--input", "x", "--vulkan"]).vulkan)
+        self.assertFalse(p.parse_args(["build", "--input", "x", "--no-vulkan"]).vulkan)
+        with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
+            p.parse_args(["build", "--input", "x", "--vulkan", "--no-vulkan"])
 
 
 class DriverEndToEnd(unittest.TestCase):

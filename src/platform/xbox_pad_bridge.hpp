@@ -8,8 +8,10 @@
 //
 // The device model is owned by the M4 agent (src/devices, not modelled yet: the USB controllers are register stubs).
 // It finds the bridge through pad_source() (null = no pad attached) and must not assume anything else about it.
-// read() and rumble() are lock-free and allocation-free (a seqlock over atomics), so they are safe from the MMIO
-// fault handler. publish() and take_rumble() are for one producer thread.
+// read() and rumble() are lock-free and allocation-free, so they are safe from the MMIO fault handler. read() never
+// waits for the producer: publish() writes the slot readers are not using and then flips an index (two seqlocked
+// slots), so a producer preempted mid-write (same core, Horizon does not time-slice it back in while the reader spins)
+// leaves the other slot complete. publish() and take_rumble() are for one producer thread.
 //
 // XID report layout (20-byte input report: id 0, length 20, wButtons LE, 8 analogue buttons, 4 signed 16-bit stick
 // axes LE; 6-byte output report: id 0, length 6, left and right motor LE): xboxdevwiki "Xbox Input Devices"
@@ -68,11 +70,15 @@ public:
 
 private:
     static constexpr int kWords = 5;  // buttons + 8 analogue bytes + 4 axes = 18 bytes, packed in 5 words
-    struct Port {
-        std::atomic<std::uint64_t> seq{0};            // seqlock: odd while the producer writes
+    struct Slot {
+        std::atomic<std::uint32_t> seq{0};            // odd while the producer writes this slot
         std::atomic<std::uint32_t> words[kWords] = {};
         std::atomic<std::uint32_t> connected{0};
         std::atomic<std::uint64_t> changes{0};
+    };
+    struct Port {
+        Slot slot[2];
+        std::atomic<std::uint32_t> cur{0};            // the complete slot readers use; the producer writes the other
         std::atomic<std::uint32_t> rumble{0};         // left << 16 | right
         std::atomic<bool> rumble_dirty{false};
     };

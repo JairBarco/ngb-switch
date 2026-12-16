@@ -1,0 +1,27 @@
+# Host test of the game NRO's renderer hookup (game_frames.*): the PGRAPH tap, the Kelvin decoder and the CPU reference
+# renderer on the synthetic streams (tests/gfx/nv_streams.hpp). The Switch build of this folder is ./Makefile's game
+# branch; this file only builds the host test.
+#   make -C src/switch/boot test      ASan + UBSan
+CXX ?= c++
+SAN ?= -fsanitize=address,undefined -fno-sanitize-recover=undefined
+CXXFLAGS ?= -std=c++17 -O1 -g -Wall -Wextra -Wpedantic -Werror $(SAN)
+BUILD ?= build
+# Relative paths on purpose: the checkout may live under a directory with spaces.
+T := ../../../tests/boot
+G := ../../gfx
+SRC := game_frames.cpp ../../pgraph/pgraph_tap.cpp ../../devices/nv2a.cpp \
+       $(addprefix $(G)/,hash.cpp combiner.cpp combiner_glsl.cpp image.cpp render_scale.cpp nv_vertex_program.cpp \
+       nv_texture.cpp nv_renderer.cpp kelvin.cpp)
+HDR := $(wildcard *.hpp) $(wildcard $(G)/*.hpp) ../../pgraph/pgraph_tap.hpp ../../devices/nv2a.hpp
+
+$(BUILD)/test_game_frames: $(T)/test_game_frames.cpp $(SRC) $(HDR)
+	@mkdir -p $(BUILD)
+	$(CXX) $(CXXFLAGS) -I../../platform/mem $(T)/test_game_frames.cpp $(SRC) -o $@ -lpthread
+
+test: $(BUILD)/test_game_frames
+	@cd $(T) && "$(CURDIR)/$(BUILD)/test_game_frames"
+
+clean:
+	rm -rf $(BUILD)
+
+.PHONY: test clean
