@@ -33,6 +33,10 @@ public:
     bool resize(present::Extent e) override;
     bool submit(const present::Image& frame) override;
     bool clear_present(present::Color c) override;
+    // Zero-copy present (ADR 0025 amendment 6): the recorder writes the acquired swapchain image itself (a blit of the
+    // renderer's snapshot plus the overlay, src/pgraph/vk_compositor); no staging upload.
+    bool submit_gpu(const present::GpuRecorder& rec) override;
+    bool gpu_capable() const override { return dev_ != VK_NULL_HANDLE; }
     void close() override;
     // R-06: releases the swapchain and the surface (NWindow free for another backend) but keeps the device and its
     // queue for a renderer that may still use them; close() later destroys the rest.
@@ -81,7 +85,7 @@ private:
         bool staging_coherent = true;
     };
 
-    enum class Op : std::uint8_t { Clear, Upload };
+    enum class Op : std::uint8_t { Clear, Upload, Gpu };
 
     bool fail(const char* step, VkResult r);
     bool load_instance_fns();
@@ -97,7 +101,7 @@ private:
     bool ensure_staging(Slot& s, VkDeviceSize bytes);
     void free_staging(Slot& s);
     bool recreate(present::Extent e);
-    bool frame(Op op, present::Color c, const present::Image* img);
+    bool frame(Op op, present::Color c, const present::Image* img, const present::GpuRecorder* rec = nullptr);
 
     // Entry points, resolved at open().
 #define NGB_VK_INSTANCE_FNS(X)                                                                                         \
@@ -144,6 +148,7 @@ private:
     const char* fail_step_ = "";
     VkResult rc_ = VK_SUCCESS;
     std::mutex* qlock_ = nullptr;
+    bool rec_failed_ = false;
     struct QueueGuard {
         std::mutex* m;
         explicit QueueGuard(std::mutex* mm) : m(mm) { if (m) m->lock(); }

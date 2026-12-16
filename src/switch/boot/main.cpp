@@ -35,6 +35,7 @@
 #include "thread_cores.hpp"
 #include "xbox_pad_bridge.hpp"
 #if NGB_HAVE_PGRAPH_VK
+#include "vk_compositor.hpp"
 #include "vk_renderer.hpp"
 #endif
 
@@ -277,6 +278,32 @@ int main(int argc, char** argv) {
     overlay::DrawList dl;
     overlay::Image game_frame;
     bool have_game_frame = false;
+#if NGB_HAVE_PGRAPH_VK
+    // Zero-copy present (ADR 0025 amendment 6): the renderer's snapshot is blitted into the swapchain image and the
+    // overlay drawn on the GPU, on the shared device and queue. The CPU readback path stays as the fallback.
+    pgraph::VkCompositor compositor;
+    boot::GpuFrameRef gpu_frame;
+    bool have_gpu_frame = false;
+    if (frames.kind() == boot::GameFrames::Kind::Vulkan && display.vulkan()) {
+        sw::VkBackend* vk = display.vulkan();
+        pgraph::VkShared d;
+        d.gipa = sw::VkBackend::instance_proc_addr();
+        d.instance = vk->instance();
+        d.phys = vk->physical_device();
+        d.device = vk->device();
+        d.queue_family = vk->queue_family();
+        d.queue = vk->queue();
+        d.queue_lock = &boot::GameFrames::queue_lock();
+        if (compositor.open(d)) {
+            milestone("PRESENT_PATH", "zero-copy");
+        } else {
+            milestone("PRESENT_PATH", "readback reason=" + compositor.error());
+            frames.set_gpu_present(false);
+        }
+    } else {
+        frames.set_gpu_present(false);
+    }
+#endif
     bool was_open = false, was_done = false;
     u64 last = now_ms();
     uint64_t prev_game = 0;
@@ -336,7 +363,17 @@ int main(int argc, char** argv) {
 
         // The newest flipped game frame, if the renderer produced one; the last one is re-presented while the guest
         // is parked or between flips.
-        if (frames.take(game_frame) && !have_game_frame) {
+        bool gpu_path = false;
+#if NGB_HAVE_PGRAPH_VK
+        gpu_path = compositor.is_open() && frames.gpu_present() && frames.kind() == boot::GameFrames::Kind::Vulkan &&
+                   pres->gpu_capable();
+        if (gpu_path && frames.take_gpu(&gpu_frame) && !have_gpu_frame) {
+            have_gpu_frame = true;
+            milestone("FIRST_GAME_FRAME", std::to_string(gpu_frame.w) + "x" + std::to_string(gpu_frame.h) + " gpu");
+        }
+        if (have_gpu_frame) have_game_frame = true;
+#endif
+        if (!gpu_path && frames.take(game_frame) && !have_game_frame) {
             have_game_frame = true;
             milestone("FIRST_GAME_FRAME", std::to_string(game_frame.w) + "x" + std::to_string(game_frame.h));
         }
@@ -351,8 +388,34 @@ int main(int argc, char** argv) {
             present::build_boot(dl, pres->extent(), bi);
         }
         session.draw(dl);
-        const bool presented = have_game_frame ? pres->present_over(&game_frame, dl, present::kBootClear)
-                                               : pres->present(dl, present::kBootClear);
+        bool presented = false;
+#if NGB_HAVE_PGRAPH_VK
+        if (gpu_path) {
+            presented = pres->present_gpu([&](const present::GpuTarget& t, present::GpuTargetState* st) {
+                pgraph::GpuFrame f;
+                f.image = reinterpret_cast<VkImage>(static_cast<std::uintptr_t>(gpu_frame.image));
+                f.view = reinterpret_cast<VkImageView>(static_cast<std::uintptr_t>(gpu_frame.view));
+                f.format = static_cast<VkFormat>(gpu_frame.format);
+                f.layout = static_cast<VkImageLayout>(gpu_frame.layout);
+                f.w = gpu_frame.w;
+                f.h = gpu_frame.h;
+                return compositor.record(t, have_gpu_frame ? &f : nullptr, dl, present::kBootClear,
+                                         pgraph::VkCompositor::Filter::Linear, st);
+            });
+            if (!presented && !(display.vulkan() && display.vulkan()->fatal())) {
+                // Not a device loss: the GPU path itself failed. Back to readback per flip, CPU composition.
+                milestone("PRESENT_PATH", "readback reason=gpu-present-failed " + compositor.error());
+                frames.set_gpu_present(false);
+                gpu_path = false;
+                have_gpu_frame = false;
+                have_game_frame = false;
+                continue;
+            }
+        }
+#endif
+        if (!gpu_path)
+            presented = have_game_frame ? pres->present_over(&game_frame, dl, present::kBootClear)
+                                        : pres->present(dl, present::kBootClear);
         // R-06: Vulkan failed mid-run. The renderer switches to the CPU on its own thread (GameFrames::gpu_lost);
         // the presenter switches to the framebuffer here, and the device goes once the renderer has released it.
         bool lost = frames.gpu_lost();
@@ -373,6 +436,10 @@ int main(int argc, char** argv) {
         }
         if (frames.gpu_lost()) {
             frames.release_lost_gpu();
+#if NGB_HAVE_PGRAPH_VK
+            compositor.close();   // its objects live on the lost device
+            have_gpu_frame = false;
+#endif
             display.release_vulkan();
         }
         if (!presented) {
@@ -385,6 +452,9 @@ int main(int argc, char** argv) {
     pad.rumble_stop();
     milestone("RENDERER_STATS", frames.summary() + " pad_publishes=" + std::to_string(pad_bridge.publishes()));
     frames.stop();       // joins the render thread; the shared device is idle after it
+#if NGB_HAVE_PGRAPH_VK
+    compositor.close();
+#endif
     pres->close();
     ngb_boot_runtime_exit();
     milestone(rc == 0 ? ms::kExitOk : ms::kFail, "frames=" + std::to_string(pres->stats().frames));
