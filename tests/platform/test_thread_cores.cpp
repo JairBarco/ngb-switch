@@ -54,3 +54,11 @@ TEST(fallback_avoids_core3_even_when_available) {
     CorePlan p = plan_cores(0xF, r);               // cores 0-3 available
     CHECK(p.relocated && p.ideal(ThreadRole::Render) != 3);
 }
+TEST(audio_thread_follows_the_presenter_core) {
+    CorePlan p = plan_cores(0x7, CoreRequest{});
+    CHECK(audio_core(p) == 2 && kAudioThreadPriority < 0x2C);   // higher priority = lower number on Horizon
+    CoreRequest r;
+    CHECK(parse_core_spec("0,1,-", &r));
+    CHECK(audio_core(plan_cores(0x7, r)) == 0);                 // presenter unpinned: the guest's core
+    CHECK(audio_core(plan_cores(0, CoreRequest{})) == -1);       // nothing pinned
+}

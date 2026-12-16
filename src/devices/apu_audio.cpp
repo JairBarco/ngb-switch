@@ -1,0 +1,186 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "apu_audio.hpp"
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+
+// No fused multiply-add: the mix must give the same bits on every host (golden checksums in tests).
+#if defined(__clang__)
+#pragma clang fp contract(off)
+#elif defined(__GNUC__)
+#pragma GCC optimize("fp-contract=off")
+#endif
+
+namespace ngb::dev {
+
+namespace {
+uint64_t now_ns() {
+    return static_cast<uint64_t>(
+        std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
+}
+size_t pow2_at_least(size_t n) {
+    size_t p = 16;
+    while (p < n) p <<= 1;
+    return p;
+}
+}  // namespace
+
+ApuAudio::ApuAudio(platform::AudioSink* sink, Options o)
+    : sink_(sink), opt_(std::move(o)), ring_(pow2_at_least(opt_.ring_slots)), mask_(ring_.size() - 1),
+      mixer_(new ApuMixer()) {
+    if (opt_.block_frames == 0) opt_.block_frames = 240;
+    block_.assign(size_t(opt_.block_frames) * 2, 0);
+    timeline_.reserve(opt_.timeline_seconds);
+}
+
+ApuAudio::~ApuAudio() { stop(); }
+
+// ---- producer (guest thread) -------------------------------------------------------------------------------------
+
+void ApuAudio::attach(RamView ram) {
+    if (ram_ready_.load(std::memory_order_acquire)) return;  // once: the consumer may be reading it
+    ram_ = ram;
+    ram_ready_.store(true, std::memory_order_release);
+}
+
+void ApuAudio::frame_begin(int64_t guest_ns) {
+    in_frame_ = true;
+    overflow_ = false;
+    pending_ = 0;
+    w_ = head_.load(std::memory_order_relaxed);
+    if (w_ - tail_.load(std::memory_order_acquire) >= ring_.size()) {
+        overflow_ = true;
+        return;
+    }
+    Slot& h = ring_[w_ & mask_];
+    h.header = 1;
+    h.count = 0;
+    h.guest_ns = guest_ns;
+}
+
+void ApuAudio::voice(const ApuVoiceFrame& f) {
+    if (!in_frame_ || overflow_) return;
+    const uint64_t at = w_ + 1 + pending_;
+    if (at - tail_.load(std::memory_order_acquire) >= ring_.size()) {
+        overflow_ = true;
+        return;
+    }
+    Slot& s = ring_[at & mask_];
+    s.header = 0;
+    s.f = f;
+    ++pending_;
+}
+
+void ApuAudio::frame_end() {
+    if (!in_frame_) return;
+    in_frame_ = false;
+    if (overflow_) {
+        frames_dropped_.fetch_add(1, std::memory_order_relaxed);
+        return;
+    }
+    ring_[w_ & mask_].count = pending_;
+    head_.store(w_ + 1 + pending_, std::memory_order_release);
+    frames_in_.fetch_add(1, std::memory_order_relaxed);
+}
+
+// ---- consumer (audio thread) -------------------------------------------------------------------------------------
+
+void ApuAudio::emit(const float* acc, int64_t guest_ns) {
+    int16_t* out = block_.data() + block_fill_ * 2;
+    uint32_t loud = 0;
+    for (unsigned k = 0; k < ApuMixer::kFrame; ++k) {
+        const float l = std::clamp(acc[2 * k] * 32768.0f, -32768.0f, 32767.0f);
+        const float r = std::clamp(acc[2 * k + 1] * 32768.0f, -32768.0f, 32767.0f);
+        out[2 * k] = static_cast<int16_t>(std::lrint(l));
+        out[2 * k + 1] = static_cast<int16_t>(std::lrint(r));
+        loud += (out[2 * k] | out[2 * k + 1]) != 0;
+    }
+    nonsilent_.fetch_add(loud, std::memory_order_relaxed);
+    out_frames_.fetch_add(ApuMixer::kFrame, std::memory_order_relaxed);
+    if (guest_ns >= 0 && opt_.timeline_seconds) {
+        const size_t sec = static_cast<size_t>(guest_ns / 1000000000ll);
+        if (sec < opt_.timeline_seconds) {
+            if (timeline_.size() <= sec) timeline_.resize(sec + 1);
+            timeline_[sec].frames += ApuMixer::kFrame;
+            timeline_[sec].nonsilent += loud;
+        }
+    }
+    block_fill_ += ApuMixer::kFrame;
+}
+
+void ApuAudio::flush() {
+    if (!block_fill_) return;
+    if (sink_) sink_->write(block_.data(), block_fill_);
+    blocks_.fetch_add(1, std::memory_order_relaxed);
+    mix_ns_.fetch_add(block_ns_, std::memory_order_relaxed);
+    if (block_ns_ > max_block_ns_.load(std::memory_order_relaxed)) max_block_ns_.store(block_ns_, std::memory_order_relaxed);
+    block_fill_ = 0;
+    block_ns_ = 0;
+}
+
+size_t ApuAudio::drain() {
+    if (ram_ready_.load(std::memory_order_acquire)) mixer_->set_ram(ram_);
+    uint64_t t = tail_.load(std::memory_order_relaxed);
+    const uint64_t h = head_.load(std::memory_order_acquire);
+    size_t frames = 0;
+    float acc[ApuMixer::kFrame * 2];
+    while (t < h) {
+        const Slot& hd = ring_[t & mask_];
+        const uint32_t n = hd.header ? hd.count : 0;
+        const int64_t gns = hd.guest_ns;
+        const uint64_t t0 = now_ns();
+        std::fill(std::begin(acc), std::end(acc), 0.0f);
+        for (uint32_t i = 0; i < n; ++i) mixer_->mix_voice(ring_[(t + 1 + i) & mask_].f, acc);
+        t += 1 + n;
+        tail_.store(t, std::memory_order_release);  // the slots are free once mixed
+        if (block_fill_ + ApuMixer::kFrame > opt_.block_frames) flush();
+        emit(acc, gns);
+        block_ns_ += now_ns() - t0;
+        if (block_fill_ + ApuMixer::kFrame > opt_.block_frames) flush();
+        voice_records_.fetch_add(n, std::memory_order_relaxed);
+        if (n > max_voices_.load(std::memory_order_relaxed)) max_voices_.store(n, std::memory_order_relaxed);
+        ++frames;
+    }
+    frames_mixed_.fetch_add(frames, std::memory_order_relaxed);
+    return frames;
+}
+
+void ApuAudio::run() {
+    if (opt_.on_thread_start) opt_.on_thread_start();
+    while (running_.load(std::memory_order_acquire)) {
+        const size_t n = drain();
+        if (sink_) sink_->service();
+        if (!n) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+}
+
+bool ApuAudio::start() {
+    if (running_.load()) return true;
+    running_.store(true, std::memory_order_release);
+    thread_ = std::thread([this] { run(); });
+    return true;
+}
+
+void ApuAudio::stop() {
+    if (running_.exchange(false) && thread_.joinable()) thread_.join();
+    drain();
+    flush();
+}
+
+ApuAudio::Stats ApuAudio::stats() const {
+    Stats s;
+    s.frames_in = frames_in_.load();
+    s.frames_dropped = frames_dropped_.load();
+    s.frames_mixed = frames_mixed_.load();
+    s.voice_records = voice_records_.load();
+    s.out_frames = out_frames_.load();
+    s.nonsilent_frames = nonsilent_.load();
+    s.blocks = blocks_.load();
+    s.mix_ns = mix_ns_.load();
+    s.max_block_ns = max_block_ns_.load();
+    s.max_voices = max_voices_.load();
+    return s;
+}
+
+}  // namespace ngb::dev
