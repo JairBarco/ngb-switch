@@ -209,3 +209,42 @@ Closes GFX-13 and the F3 part of R-08 (overlay composited on the GPU, M6-4).
   takes effect at the flip boundary. Host harness: `NGB_PGRAPH_SCALE`, `NGB_PGRAPH_ANISO`, `NGB_PGRAPH_MSAA`, and
   `--overlay-chord-frame K` (holds Minus+R, runs the settings overlay and draws it on the GPU; counts only). Costs on
   the Switch are **unmeasured** (SETTINGS_GFX_MATRIX.md §4).
+
+## Amendment 8: gameplay correctness: render to texture, fixed-function lighting and skinning (2026-12-16, standing policy)
+
+On the local host harness the Chapter 1 gameplay scene drew as a fog-like smear over flat floors with no character
+(play agent report). Draw counters (`pgraph: draw_kinds`, counts only) showed why: the characters and most of the
+level are fixed-function draws with lighting (about a third of them) and two-matrix skinning, and the frame is
+composited from render targets the title samples as textures (a post-processing chain through 256x256 and smaller
+targets). Neither was implemented: lighting and skinning were counted, and textures read guest memory, which the
+renderer never writes. Changes:
+- **Render to texture (GFX-14):** Kelvin remembers every surface it draws or clears by the host address of its first
+  byte, with a sparse hash of the guest bytes there (32 bytes per KiB). A texture stage whose first byte is such an
+  address, in a format with the surface's colour layout (A8R8G8B8/X8R8G8B8, R5G6B5, 1555 each only with its own
+  surface layout; a linear texture over a linear surface also needs the surface's pitch, otherwise refused and
+  counted; the channel-reordered 32-bit formats are served unswapped and counted), becomes an `NvRtSource`: the Vulkan renderer binds the target image itself, resolved first under MSAA and
+  moved to SHADER_READ_ONLY outside a render pass, with the coordinates scaled to the texture's share of the surface,
+  so a target rendered at 1.5x or 2.25x is sampled at that resolution and never goes through guest memory. Formats
+  without alpha read alpha 1. If the guest bytes change (the CPU or a DMA engine wrote that memory) the entry is
+  dropped and the texture decodes from memory again. Sampling the surface being drawn is refused and counted. A
+  write-back for CPU reads (the `guest_dirty` flag) needs a read fault on those pages, which the runtime does not offer
+  yet (out of this owner's scope; recorded).
+- **Fixed-function lighting (GFX-15)** per vertex on the CPU, after xemu `vsh-ff.c`: colour material sources, scene
+  ambient and material emission, infinite, local and spot lights (range, attenuation, the rational spot and specular
+  approximations of US6417851B1 as xemu implements them), local eye, separate specular and the specular-alpha rule.
+  Back colours of two-sided lighting are counted, not produced. **Skinning** blends position and normal over 2 to 4
+  model-view matrices and their inverses, with the per-vertex weights or the sum-to-one form; oPos then comes from the
+  eye position through the composite (projection) matrix.
+- **Texgen eye vector (item 4):** sphere and reflection maps take the viewer from `SET_TEXGEN_VIEW_MODEL` (infinite:
+  +z; local: the normalised eye position; the register resets to local, as in xemu), no longer from the lighting
+  LOCALEYE bit.
+- **Triage support:** `Kelvin::set_state_only` keeps decoding state while drawing nothing, so a harness can start
+  drawing late in a run (`HostFrames::Options::draw_from`) without missing state set at boot (the DMA objects: a late
+  start before this showed every texture failing). Renderer work counters (`pgraph: gpu_work`: passes, barriers,
+  vertex bytes, ring flushes, pipeline creation time, longest fence wait) and `pgraph: rtt` in the host summary.
+- **Tests (synthetic):** `nv_rtt` (a 32x16 target sampled 1:1 through a linear texture and magnified through a
+  swizzled one; guest memory holds a different colour), the CPU-overwrite fallback, and `nv_ff_light` (two-matrix
+  skinning, an infinite and a spot light) with hand-computed values; both on the CPU reference and on Vulkan at 1x, 2x
+  and MSAA 4x.
+
+Measured on the local harness (counts only; frames stay under `~/ngb-local`): see the PR.

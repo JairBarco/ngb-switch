@@ -49,6 +49,18 @@ struct KelvinStats {
     // Render-thread time (steady clock): vertex fetch + CPU transform, draw-state build (textures, combiners), and
     // the renderer's draw call. Measures whether moving vertex programs to the GPU pays (slice 2 item 7).
     std::uint64_t transform_ns = 0, state_ns = 0, renderer_ns = 0;
+    // Draw kinds (local triage, counts only): transform program vs fixed function, FF with lighting, fog.
+    std::uint64_t draws_vp = 0, draws_ff = 0, draws_ff_lit = 0;
+    std::uint64_t draws_fog = 0;            // fog enabled
+    std::uint64_t draws_fog_final = 0;      // the final combiner reads the fog register
+    std::uint64_t draws_fogged_out = 0;     // fog enabled and every vertex's fog factor below 1/64 (all fog colour)
+    std::uint64_t draws_bad_attr = 0;       // an enabled vertex attribute of a type that is not decoded
+    std::array<std::uint64_t, 8> fog_mode_draws{};  // linear, exp, exp2, exp_abs, exp2_abs, linear_abs, other
+    std::array<std::uint64_t, 8> fog_gen_draws{};   // SET_FOG_GEN_MODE 0..6, 7 = other
+    // Render to texture (RENDERER.md §10): texture stages served by the renderer's image of a render target, render
+    // targets dropped because the CPU rewrote their memory, and stages that matched a render target but could not use
+    // it (texel size differs, or it is the surface being drawn).
+    std::uint64_t rtt_hits = 0, rtt_cpu_writes = 0, rtt_rejects = 0;
 };
 
 class Kelvin {
@@ -65,6 +77,10 @@ public:
     void set_present(Present p) { present_ = std::move(p); }
     // Logs a one-line summary of the first n draws (local triage; the lines describe guest state, keep them local).
     void set_trace_draws(int n) { trace_draws_ = n; }
+    // State only (local triage): methods keep the decoded state (DMA objects, programs, constants, textures set up
+    // early), but draws, clears and flips reach no renderer. Lets a harness start drawing late in a run without missing
+    // state set at boot.
+    void set_state_only(bool on) { state_only_ = on; }
 
     // One executed method. grclass is the class bound to the subchannel (0x97 = Kelvin); other classes are counted.
     void method(std::uint32_t grclass, std::uint32_t method, std::uint32_t param);
@@ -72,6 +88,8 @@ public:
     const KelvinStats& stats() const { return st_; }
     // Per (class << 16 | method) execution counts of methods without a handler.
     const std::map<std::uint32_t, std::uint64_t>& unimplemented() const { return unimpl_; }
+    // Per unsupported feature (string literal) the number of uses.
+    const std::unordered_map<const char*, std::uint64_t>& features() const { return features_; }
     NvSurface surface() const;
     const VpStats& vp_stats() const { return vps_; }
 
@@ -92,19 +110,41 @@ private:
     void unhandled(std::uint32_t key);
     void feature(const char* what);
     void draw_end();
+    void count_draw_kind(const std::vector<NvVertex>& v, const CombinerConfig& cfg);
     bool fetch_array_vertex(std::uint32_t index, std::array<Vec4f, kVpInputs>* in);
     void finish_immediate_vertex();
     bool batch_room(std::size_t after);
     void transform(const std::array<Vec4f, kVpInputs>& in, NvVertex* out);
     NvDrawState draw_state();
     NvTexStage texture_stage(int i, unsigned mode);
+    void sampler_params(const Tex& t, NvTexStage* st);
     void clear_surface(std::uint32_t param);
+    // Render to texture: every surface drawn or cleared is remembered by the address of its first byte, with a sparse
+    // hash of the guest bytes there. The renderer's image never goes back to guest memory, so those bytes only change
+    // when the CPU (or a DMA engine) writes them: then the entry is dropped and the texture decodes from memory again.
+    // A write-back for CPU reads (guest_dirty) needs a read fault on those pages, which the runtime does not offer yet.
+    struct RtEntry {
+        NvSurface s;
+        std::uint32_t len = 0;         // pitch * height
+        std::uint32_t pitch = 0;
+        int layout = 0;                // colour layout class of the surface format (kelvin.cpp)
+        bool swizzled = false;         // SET_SURFACE_FORMAT type 2
+        std::uint64_t guest_hash = 0;  // sparse hash of the guest bytes when last drawn
+        std::uint64_t drawn = 0, checked = 0;  // frame stamps (flips + 1)
+        bool guest_dirty = false;      // drawn on the GPU since the guest bytes were last current
+    };
+    std::unordered_map<const std::uint8_t*, RtEntry> rts_;
+    static constexpr std::size_t kRtMax = 64;
+    void note_render_target();
+    bool rt_stage(std::uint32_t dma, std::uint32_t offset, unsigned fmt, bool linear, int pitch, int w, int h,
+                  NvTexStage* st);
 
     NvRenderer* r_;
     NvMemory* mem_;
     Log log_;
     Present present_;
     int trace_draws_ = 0;
+    bool state_only_ = false;
     KelvinStats st_;
     VpStats vps_;
     std::map<std::uint32_t, std::uint64_t> unimpl_;
@@ -150,6 +190,22 @@ private:
     std::uint32_t fog_mode_ = 0x2601, fog_gen_ = 0, light_control_ = 0, skin_mode_ = 0;
     std::array<float, 3> fog_params_{};
     Vec4f fog_plane_{};
+    // Fixed-function lighting (xemu vsh-ff.c, (1)): material and light state as the methods carry it (floats).
+    struct Light {
+        std::array<float, 3> amb{}, dif{}, spc{}, half{}, dir{}, pos{}, atten{};
+        std::array<float, 3> falloff{0.0f, -0.494592f, 1.494592f};   // xemu's reset values (U)
+        std::array<float, 4> spot_dir{};
+        float range = 0;
+    };
+    std::array<Light, 8> lights_{};
+    std::uint32_t light_mask_ = 0, color_material_ = 0, texgen_view_ = 0;
+    bool two_side_ = false;
+    std::array<float, 3> material_emission_{}, scene_ambient_{};
+    float material_alpha_ = 0;
+    std::array<float, 4> eye_position_{};
+    std::array<float, 7> specular_params_{0.0f, -0.494592f, 1.494592f, 0, 0, 0, 0};
+    bool light_method(std::uint32_t m, std::uint32_t p);
+    void ff_lighting(const std::array<Vec4f, kVpInputs>& in, const Vec4f& tp, const Vec4f& tn, VpOutputs* o);
     void ff_transform(const std::array<Vec4f, kVpInputs>& in, VpOutputs* o);
     float fog_factor(float distance) const;
     std::array<std::uint32_t, 8> window_clip_h_{}, window_clip_v_{};

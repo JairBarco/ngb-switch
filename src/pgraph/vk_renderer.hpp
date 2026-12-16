@@ -108,6 +108,14 @@ public:
     std::uint64_t pipelines() const { return pipes_.size(); }
     std::uint64_t textures() const { return textures_.size(); }
     std::uint64_t descriptor_set_reuses() const { return dset_hits_; }
+    std::uint64_t rt_samples() const { return rt_samples_; }   // texture stages served by a render target
+    // GPU-side work counters (item 5 triage): render passes begun, image barriers, vertex bytes uploaded, submits
+    // forced by a full ring.
+    struct WorkCounters {
+        std::uint64_t passes = 0, barriers = 0, vertex_bytes = 0, ring_flushes = 0, draws = 0;
+        double pipeline_ms = 0, pipeline_max_ms = 0, fence_wait_max_ms = 0;   // pipeline creation; longest fence wait
+    };
+    const WorkCounters& work() const { return work_; }
 
 private:
     struct Buffer {
@@ -153,6 +161,9 @@ private:
     VkPipeline pipeline(const PipeKey& k);
     VkSampler sampler(const gfx::NvTexStage& st, int levels);
     Img* texture(const gfx::NvTexture& t);
+    Img* rt_source(const gfx::NvRtSource& rt);
+    std::uint64_t rt_samples_ = 0;
+    WorkCounters work_;
     bool begin_cmd();
     void end_pass();
     void barrier(Img& im, VkImageLayout to);
