@@ -8,6 +8,7 @@
 #include "../../src/gfx/image.hpp"
 
 #include <cstdlib>
+#include <cstring>
 #include <cmath>
 
 using namespace ngb::gfx;
@@ -338,6 +339,23 @@ TEST(ff_fog_and_texgen) {
     CHECK_EQ(int(p[2]), 0xE0);
     p = img.px(33, 25);   // s = 1.03 wraps -> texel 0
     CHECK_EQ(int(p[0]), 0xE0);
+}
+
+// EXP fog keeps fogParam.x: f = p0 + 2^(d * p1 * 16) - 1.5 (xemu vsh.c). With p1 = 0 and p0 = 1, f = 0.5 everywhere.
+TEST(ff_exp_fog_uses_param0) {
+    ngbt_nv::Stream t = ngbt_nv::scene_ff_fog_texgen();
+    for (auto& mp : t.m) {
+        if (mp.first == 0x029C) mp.second = 0x800;                                      // EXP
+        if (mp.first == 0x09C0) { const float f = 1.0f; std::memcpy(&mp.second, &f, 4); }  // p0
+        if (mp.first == 0x09C4) mp.second = 0;                                          // p1 = 0.0f
+    }
+    NvCpuRenderer r;
+    Image img;
+    CHECK(ngbt_nv::run(t, r, &img));
+    const std::uint8_t* p = img.px(0, 10);  // 0.5 * 0x20 + 0.5 * 0xFF
+    CHECK(std::abs(int(p[0]) - 0x90) <= 2);
+    p = img.px(63, 10);
+    CHECK(std::abs(int(p[0]) - 0x90) <= 2);
 }
 
 // A texture whose size exceeds the decoder's limit (log2 width/height 15: 2^32 bytes as A8R8G8B8) is a counted
