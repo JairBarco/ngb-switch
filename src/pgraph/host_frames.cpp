@@ -276,6 +276,16 @@ std::string HostFrames::summary() const {
                   (unsigned long long)k.rtt_hits, (unsigned long long)k.rtt_cpu_writes, (unsigned long long)k.rtt_rejects,
                   (unsigned long long)impl_->vk.rt_samples());
     out += t;
+    {
+        const auto& w = impl_->vk.work();
+        std::snprintf(t, sizeof t,
+                      "\npgraph: gpu_work passes=%llu barriers=%llu draws=%llu vertex_mb=%.1f ring_flushes=%llu "
+                      "pipeline_ms=%.1f pipeline_max_ms=%.1f fence_wait_max_ms=%.1f",
+                      (unsigned long long)w.passes, (unsigned long long)w.barriers, (unsigned long long)w.draws,
+                      w.vertex_bytes / 1048576.0, (unsigned long long)w.ring_flushes, w.pipeline_ms, w.pipeline_max_ms,
+                      w.fence_wait_max_ms);
+        out += t;
+    }
     out += "\npgraph: features=";
     {
         std::vector<std::pair<std::uint64_t, std::string>> fs;
