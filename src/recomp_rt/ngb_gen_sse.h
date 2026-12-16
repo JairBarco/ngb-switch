@@ -6,7 +6,8 @@
  * no toolkit code is copied.
  *
  * Two interfaces over one implementation:
- *   XMM_ADD(a, b) ...   the generated code's names, RecompXmm in and out (the lifted register block's type).
+ *   XMM_ADD(a, b) ...   the generated code's names, RecompXmm in and out (the lifted register block's type);
+ *                       defined only with NGB_SSE_DEFINE_XMM=1 (the prelude sets it on AArch64).
  *   NGB_V_ADD(a, b) ... the same operations on vector values (ngb_v4f), accepting a RecompXmm or an ngb_v4f per
  *                       argument. tools/ngbtool/regpromote.py rewrites promoted functions to these, so guest XMM
  *                       registers live in host vector registers (ADR 0030 item 5).
@@ -419,6 +420,8 @@ static inline void ngb_v_store_half(uint32_t addr, ngb_v4f src, int high)
 #define NGB_V_TO_REG(v) ngb_v2x(v)
 
 /* ---- the generated code's names (item 4), RecompXmm in and out ---------------------------------------------- */
+/* Defined when the includer asks (the prelude does on AArch64, after renaming the generated header's own). */
+#if defined(NGB_SSE_DEFINE_XMM) && NGB_SSE_DEFINE_XMM
 #define NGB_SSE_X(e) ngb_v2x(e)
 #define XMM_ADD(a, b) NGB_SSE_X(NGB_V_ADD(a, b))
 #define XMM_SUB(a, b) NGB_SSE_X(NGB_V_SUB(a, b))
@@ -446,5 +449,6 @@ static inline void ngb_v_store_half(uint32_t addr, ngb_v4f src, int high)
 #define XMM_MOVE_HIGH_TO_LOW(a, b) NGB_SSE_X(NGB_V_MOVE_HIGH_TO_LOW(a, b))
 #define XMM_MEM(addr) NGB_SSE_X(NGB_V_MEM(addr))
 #define XMM_STORE(addr, v) NGB_V_STORE(addr, v)
+#endif
 
 #endif

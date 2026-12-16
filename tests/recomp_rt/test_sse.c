@@ -24,6 +24,7 @@ static uint8_t g_mem[1u << 16] __attribute__((aligned(16)));
 /* Guest addresses wrap into a 64 KiB buffer, so the RAM and the device-window paths are both reachable. */
 #define XBOX_PTR(a) ((uintptr_t)(g_mem + ((uint32_t)(a) & 0xFFFFu)))
 
+#define NGB_SSE_DEFINE_XMM 1
 #include "ngb_gen_sse.h"
 
 #if defined(__x86_64__)

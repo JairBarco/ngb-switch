@@ -176,9 +176,11 @@ ptrdiff_t ngb_perf_mem_off(void);
 #undef XMM_MOVE_HIGH_TO_LOW
 #undef XMM_MEM
 #undef XMM_STORE
-#if defined(RECOMP_XMM_DEFINED) && defined(XBOX_PTR)
-#include "ngb_gen_sse.h"
+#define NGB_SSE_DEFINE_XMM 1
 #endif
+/* The vector forms (NGB_V_*) on every GCC/Clang host, for promoted functions (tools/ngbtool/regpromote.py). */
+#if defined(RECOMP_XMM_DEFINED) && defined(XBOX_PTR) && defined(__GNUC__)
+#include "ngb_gen_sse.h"
 #endif
 
 #ifdef NGB_GEN_HAVE_TYPES
