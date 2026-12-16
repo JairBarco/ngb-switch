@@ -569,6 +569,15 @@ TEST(v6_migration_from_v5_layout) {
     CHECK(b.settings.input.layout_preset == ControllerPreset::Xbox);
     LoadResult c = load_from_string("config_version = 4\n[input]\nlayout = \"nintendo_label\"\n[general]\nhud = false\n");
     CHECK(c.settings.input.layout_preset == ControllerPreset::Switch && !c.settings.general.hud && !c.settings.general.frame_time_hud);
+    // every older version reaches v6 with the label layout kept and the default otherwise
+    for (int v = 1; v <= 5; ++v) {
+        const std::string head = "config_version = " + std::to_string(v) + "\n[input]\n";
+        LoadResult n = load_from_string(head + "layout = \"nintendo_label\"\n");
+        CHECK(n.diag.migrated && n.settings.input.layout_preset == ControllerPreset::Switch);
+        LoadResult x = load_from_string(head + "deadzone_left = 0.2\n");
+        CHECK(x.diag.migrated && x.settings.input.layout_preset == ControllerPreset::Xbox);
+        CHECK(x.settings.input.custom == ControlMap());
+    }
     // the rewritten file no longer carries the legacy key and is stable on a second round trip
     const std::string t = to_toml(a.settings);
     CHECK(t.find("layout = ") == std::string::npos && t.find("layout_preset = \"switch\"") != std::string::npos);

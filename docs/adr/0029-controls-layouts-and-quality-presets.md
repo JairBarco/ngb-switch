@@ -48,10 +48,17 @@ Detection compares the keys; anything else shows "Custom" (never selectable). Th
 | Quality | 1200p (scale 2.5), AF 8x, MSAA 2x, shadows high | 1080p, AF 8x, MSAA 2x, shadows medium |
 | Enhanced (experimental) | 1440p (scale 3.0), AF 16x, MSAA 4x, shadows high | 1200p (scale 2.5), AF 16x, MSAA 2x, shadows high |
 "Locked 30" is the 2-tick mode when the build can force it, else the present cap with a row note "no CPU saving" (ADR 0004).
+**What the game NRO honours today (review of PR #98, 2026-12-16):** of the bundled keys only the internal resolution
+(render height over 480), anisotropic filtering and MSAA reach the renderer (`src/switch/boot/main.cpp`, render-quality
+block; SETTINGS_GFX_MATRIX.md section 5). `fps_mode` is stored and shown but nothing in the game NRO paces to it yet (no
+2-tick force and no present cap is wired; `src/gfx/frame_pacer` is host-only), so Performance's "30 locked" is not in effect
+on the console until perf-engineer wires it. Shadows, bloom, post-processing and lower-detail are likewise stored only
+(matrix section 5, "Not yet"). The frame-time readout therefore budgets 33.3 ms for a 30 mode the console is not yet running.
 Enhanced is labelled "Enhanced (experimental)" with the row note "Experimental: check the frame-time readout". It cannot be
 chosen (the Right arrow skips it, a direct choice says it is locked) until `FrameHud::headroom_proven` holds: a full 10 s
 window (600 frames) in which every frame had a measured CPU/GPU work time, mean frame time within 3 % of the budget, P99 within
-15 %, mean work under 80 % and P99 work under 95 % of the budget. The gate only gates a choice; nothing ever changes a setting
+15 %, mean work under 80 % and P99 work under 95 % of the budget. The budget for the gate is always the 60 fps one (16.7 ms),
+because Enhanced runs at 60: headroom shown at a 30 fps cadence does not unlock it. The gate reads false while the menu is closed. The gate only gates a choice; nothing ever changes a setting
 by itself (ADR4-Q3). Editing the file by hand is not gated. The game NRO feeds frame times now but no work time yet, so the
 gate stays closed on the console until the render thread reports it (follow-up for perf-engineer).
 

@@ -31,9 +31,10 @@ double OverlayController::budget_ms() const {
 
 OverlayOutput OverlayController::update(int dt, const PadFrame& in) {
     menu.update(dt);
-    // Enhanced is offered only while the readout proves headroom. Computed while the menu is open (when it matters); it
-    // only gates a choice and never changes a setting.
-    if (menu.is_open()) menu.set_headroom(hud.headroom_proven(budget_ms()));
+    // Enhanced is offered only while the readout proves headroom. Computed while the menu is open (when it matters) and false
+    // otherwise; it only gates a choice and never changes a setting. The budget is always the 60 fps one: Enhanced runs at 60,
+    // so headroom shown at a 30 fps cadence (Performance) must not unlock it.
+    menu.set_headroom(menu.is_open() && hud.headroom_proven(frame_budget_ms(true)));
     const std::uint64_t cm = chord_mask();
     const bool chord = overlay_chord_held(in.buttons, cm);
     const bool rising = chord && !chord_prev_;

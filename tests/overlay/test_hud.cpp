@@ -118,6 +118,24 @@ TEST(enhanced_unlocks_in_the_menu_only_through_measured_headroom_and_never_by_it
     CHECK(!o.menu.headroom());
 }
 
+TEST(enhanced_gate_uses_the_60_fps_budget_even_when_the_profile_runs_at_30) {
+    st::Settings s;
+    s.docked.fps_mode = st::FpsMode::TwoTick30;                  // Performance-style cadence: 33.3 ms budget for the readout
+    OverlayController o(s, st::OperationMode::Docked);
+    o.menu.caps.two_tick = true;
+    PadFrame p;
+    p.buttons = ngb::platform::kOverlayChord;
+    o.update(16, p);
+    p.buttons = 0;
+    for (int i = 0; i < 600; ++i) o.push_frame(33.3, 20.0);       // proven at 33.3 ms, but 20 ms of work cannot hold 60 fps
+    CHECK(o.hud.headroom_proven(frame_budget_ms(false)));
+    o.update(16, p);
+    CHECK(o.menu.is_open() && !o.menu.headroom());
+    for (int i = 0; i < 600; ++i) o.push_frame(16.7, 0.0);       // console today: frame times but no work time
+    o.update(16, p);
+    CHECK(!o.menu.headroom());
+}
+
 TEST(reserved_chord_opens_the_menu_and_stays_hidden_for_every_layout) {
     using namespace ngb::platform;
     uint32_t r = 2024;
