@@ -351,10 +351,14 @@ def verify_file(container: str, backend: Backend, original: Optional[str] = None
 # ---- trees ------------------------------------------------------------------------------------------------------
 
 def pack_tree(src_root: str, dst_root: str, backend: Backend, level: int = DEFAULT_LEVEL,
-              jobs: Optional[int] = None, shift: int = DEFAULT_SHIFT) -> Dict:
-    """Pack every regular file under src_root into the same relative path under dst_root. Totals only."""
+              jobs: Optional[int] = None, shift: int = DEFAULT_SHIFT, keep_raw: Tuple[str, ...] = ()) -> Dict:
+    """Pack every regular file under src_root into the same relative path under dst_root. Totals only.
+
+    keep_raw: relative paths ('/'-separated, compared case-insensitively) copied as they are instead of packed, for
+    files the console reads outside the VFS (default.xbe: the boot loader and the save-path setup read it directly)."""
     t0 = time.monotonic()
-    files = orig = stored = 0
+    files = orig = stored = raw_files = 0
+    raw_set = {k.replace(os.sep, "/").lower() for k in keep_raw}
     jobs = jobs or os.cpu_count() or 1
     src_root = os.path.realpath(src_root)
     with concurrent.futures.ThreadPoolExecutor(max_workers=jobs) as pool:
@@ -367,12 +371,18 @@ def pack_tree(src_root: str, dst_root: str, backend: Backend, level: int = DEFAU
                 sp = os.path.join(dirpath, f)
                 if os.path.islink(sp):
                     continue
-                a, b = pack_file(sp, os.path.join(out, f), backend, level, shift, pool)
+                relf = (f if rel == "." else os.path.join(rel, f)).replace(os.sep, "/").lower()
+                if relf in raw_set:
+                    shutil.copyfile(sp, os.path.join(out, f))
+                    a = b = os.path.getsize(sp)
+                    raw_files += 1
+                else:
+                    a, b = pack_file(sp, os.path.join(out, f), backend, level, shift, pool)
                 files += 1
                 orig += a
                 stored += b
     return {"files": files, "original_bytes": orig, "stored_bytes": stored, "seconds": round(time.monotonic() - t0, 1),
-            "backend": backend.name, "level": level, "block_shift": shift}
+            "backend": backend.name, "level": level, "block_shift": shift, "kept_raw": raw_files}
 
 
 # ---- hash-locked virtualenv fallback ----------------------------------------------------------------------------
@@ -414,20 +424,21 @@ def ensure_venv(cache_dir: str, offline: bool, log: Callable[[str], None] = lamb
 
 
 def pack_tree_any(src_root: str, dst_root: str, cache_dir: str, offline: bool = False, level: int = DEFAULT_LEVEL,
-                  log: Callable[[str], None] = lambda s: None) -> Dict:
+                  log: Callable[[str], None] = lambda s: None, keep_raw: Tuple[str, ...] = ()) -> Dict:
     """pack_tree with the first backend found here, else inside the hash-locked virtualenv (as a subprocess)."""
+    keep_raw = tuple(str(k) for k in keep_raw)
     be = find_backend()
     if be is not None:
         log("zpack: zstd backend %s, level %d" % (be.name, level))
-        return pack_tree(src_root, dst_root, be, level)
+        return pack_tree(src_root, dst_root, be, level, keep_raw=keep_raw)
     py = ensure_venv(cache_dir, offline, log)
     log("zpack: zstd backend zstandard (virtualenv %s), level %d" % (os.path.dirname(os.path.dirname(py)), level))
     # The child imports this file by path and calls pack_tree; the folders travel inside the code string (repr),
     # already validated by the package stage, so the child parses no arguments.
     code = ("import json, sys; sys.path.insert(0, %r); import zpack; "
-            "print(json.dumps(zpack.pack_tree(%r, %r, zpack.find_backend(), %d)))"
+            "print(json.dumps(zpack.pack_tree(%r, %r, zpack.find_backend(), %d, keep_raw=%r)))"
             % (os.path.dirname(os.path.abspath(__file__)), os.path.realpath(src_root), os.path.realpath(dst_root),
-               int(level)))
+               int(level), keep_raw))
     r = subprocess.run([py, "-I", "-B", "-c", code], capture_output=True, text=True)
     if r.returncode != 0:
         raise ZpackError("zpack in the virtualenv failed (exit %d): %s" % (r.returncode, (r.stderr or "")[-800:]))

@@ -1,0 +1,91 @@
+# ngb-switch settings. Edit freely; the in-game menu rewrites this file.
+# Invalid values are ignored with a warning in the log and replaced by defaults.
+config_version = 4
+
+[general]
+# language: "auto" follows the console language
+language = "auto"
+# profile_select: auto (follow docked/handheld), handheld or docked (force one profile)
+profile_select = "auto"
+# performance_overlay: show fps / frame time on screen
+performance_overlay = false
+# overlay_large_text / overlay_high_contrast: readability of the in-game menu
+overlay_large_text = false
+overlay_high_contrast = false
+# overlay_chord: buttons held together to open the in-game menu (2-4 of: plus minus l r zl zr a b x y lstick
+#   rstick up down left right, joined by +). Leave it commented out for the default, minus+r.
+# overlay_chord = "minus+r"
+# hud: show the game's HUD (off is cosmetic only)
+hud = true
+
+[input]
+# layout: xbox_position (physical position kept: Switch B = Xbox A at the bottom, Switch A = Xbox B at the right,
+#         Switch Y = Xbox X at the left, Switch X = Xbox Y at the top)
+#         nintendo_label (button names match: Switch A = Xbox A, B = B, X = X, Y = Y, so positions swap)
+layout = "xbox_position"
+# deadzone_left / deadzone_right: stick dead zone as a fraction of full travel (0.0 - 0.9)
+deadzone_left = 0.15
+deadzone_right = 0.15
+# rumble_strength: 0 (off) to 100
+rumble_strength = 100
+# camera_sensitivity: percent of the game's own camera speed (25 - 200)
+camera_sensitivity = 100
+# invert_camera_y: invert the vertical camera axis
+invert_camera_y = false
+
+[audio]
+# master_volume: percent (0 - 100) of the console volume; output is stereo (fixed, audout has no 5.1)
+master_volume = 100
+
+[docked]
+# Used when the console is docked (TV).
+# resolution_preset: auto (720p handheld / 1080p docked), 480p, 720p, 1080p, scale
+resolution_preset = "auto"
+# resolution_scale: used only when preset = "scale". Internal height = 480 * scale (0.5 - 4.5).
+resolution_scale = 2.00
+# anisotropic: texture filtering, 1 (off), 2, 4, 8 or 16
+anisotropic = 4
+# shadow_quality: off, low, medium, high
+shadow_quality = "medium"
+# bloom / post_processing: glow and screen-space effects; turn off to save GPU time
+bloom = true
+post_processing = true
+# widescreen: 16:9 view instead of the original 4:3
+widescreen = true
+# fps_mode: "60" (default); "30_2tick" = 30 fps at full game speed using the game's own 2-tick mode (lowers the
+#   per-second render cost; only if this build supports it); "30_present" = present cap only: shows every second
+#   frame while the game still runs 60 ticks per second, so it does NOT reduce CPU load or fix slowdown.
+fps_mode = "60"
+# vsync: wait for the display refresh (recommended; off may tear)
+vsync = true
+# msaa: anti-aliasing, "off", "2x" or "4x" (bandwidth heavy on the Switch GPU; the first change recompiles pipelines)
+msaa = "off"
+# lower_detail: let the game swap shadow maps for blob shadows when the GPU is overloaded
+lower_detail = true
+
+[handheld]
+# Used in handheld / tabletop mode.
+# resolution_preset: auto (720p handheld / 1080p docked), 480p, 720p, 1080p, scale
+resolution_preset = "auto"
+# resolution_scale: used only when preset = "scale". Internal height = 480 * scale (0.5 - 4.5).
+resolution_scale = 2.00
+# anisotropic: texture filtering, 1 (off), 2, 4, 8 or 16
+anisotropic = 2
+# shadow_quality: off, low, medium, high
+shadow_quality = "low"
+# bloom / post_processing: glow and screen-space effects; turn off to save GPU time
+bloom = true
+post_processing = false
+# widescreen: 16:9 view instead of the original 4:3
+widescreen = true
+# fps_mode: "60" (default); "30_2tick" = 30 fps at full game speed using the game's own 2-tick mode (lowers the
+#   per-second render cost; only if this build supports it); "30_present" = present cap only: shows every second
+#   frame while the game still runs 60 ticks per second, so it does NOT reduce CPU load or fix slowdown.
+fps_mode = "60"
+# vsync: wait for the display refresh (recommended; off may tear)
+vsync = true
+# msaa: anti-aliasing, "off", "2x" or "4x" (bandwidth heavy on the Switch GPU; the first change recompiles pipelines)
+msaa = "off"
+# lower_detail: let the game swap shadow maps for blob shadows when the GPU is overloaded
+lower_detail = true
+
