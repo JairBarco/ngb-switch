@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "boot_runtime.h"
+#include "kernel.hpp"
 #include "pause.hpp"
 #include "path_map.hpp"
 #include "rt_boot.hpp"
@@ -85,6 +86,13 @@ void ngb_boot_vblank_clock(unsigned long long* count, long long* last_wall_ns, l
 void ngb_boot_pause(int paused) { g_gate.set_paused(paused != 0); }
 int ngb_boot_parked(void) { return g_gate.parked() ? 1 : 0; }
 unsigned long long ngb_boot_pause_parks(void) { return g_gate.parks(); }
+
+int ngb_boot_io_summary(char* out, size_t size) {
+    if (!out || !size) return 0;
+    const std::string s = ngb::kshim::io_live_summary();
+    std::snprintf(out, size, "%s", s.c_str());
+    return s.empty() ? 0 : 1;
+}
 
 int ngb_boot_check_game(const char* argv0, char* msg, size_t size) {
     std::string layout;

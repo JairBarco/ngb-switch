@@ -58,7 +58,7 @@ ifeq ($(strip $(NGB_GEN_DIR)),)
 BUILD       := build-switch
 # Hello NRO with the presenter (ADR 0024): src/present + the libnx framebuffer backend, the overlay menu and its deps.
 SOURCES     := src/switch src/switch/present src/present src/overlay src/settings src/core
-SOURCE_FILES := src/switch/backend/pad_backend.cpp src/switch/backend/clock_backend.cpp src/platform/overclock.cpp src/platform/input_map.cpp src/gfx/frame_stats.cpp src/gfx/frame_pacer.cpp
+SOURCE_FILES := src/switch/backend/pad_backend.cpp src/switch/backend/clock_backend.cpp src/platform/overclock.cpp src/platform/diag_log.cpp src/platform/input_map.cpp src/gfx/frame_stats.cpp src/gfx/frame_pacer.cpp
 INCLUDES    := src/core/include src/present src/overlay src/platform src/switch/backend src/switch/present
 ifeq ($(NGB_VULKAN),1)
 # Plus the Vulkan backend on NXVK (its own build dir, so objects never mix with the framebuffer-only build).

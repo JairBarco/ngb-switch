@@ -10,6 +10,7 @@
 #include <time.h>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <cstdio>
@@ -994,13 +995,17 @@ bool trace_path_ok(const std::string& path, std::string& why) {
 void Kernel::IoStateDelete::operator()(IoState* p) const { delete p; }
 
 namespace {
-Kernel* g_io_kernel = nullptr;  // the kernel io_finish() reports on (one boot per process on the harness)
+std::atomic<Kernel*> g_io_kernel{nullptr};  // the kernel io_finish() reports on (one boot per process on the harness)
 }  // namespace
+
+std::string io_live_summary() {
+    Kernel* k = g_io_kernel.load();
+    return k ? k->io_summary() : std::string();
+}
 
 std::string io_finish() {
     if (!g_io_kernel) return {};
-    Kernel* k = g_io_kernel;
-    g_io_kernel = nullptr;
+    Kernel* k = g_io_kernel.exchange(nullptr);
     k->io_shutdown_trace();
     return k->io_summary();
 }
@@ -1089,7 +1094,8 @@ IVfs& Kernel::io_setup(IVfs& backend, ISched& s) {
 
 void Kernel::io_shutdown() {
     if (!io_) return;
-    if (g_io_kernel == this) g_io_kernel = nullptr;
+    Kernel* self = this;
+    g_io_kernel.compare_exchange_strong(self, nullptr);
     if (io_worker) io_worker->stop();  // the running task finishes; queued overlapped reads are marked cancelled
     io_shutdown_trace();
 }

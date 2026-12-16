@@ -68,7 +68,7 @@ struct GameFrames::Impl final : pgraph::PgraphTap::Consumer {
     // Vulkan renderer memory after each flip (render thread writes, summary() reads): texture bytes, their peak,
     // evictions, textures kept as BC1-3, and the renderer's device memory peak (MEM-7).
     std::function<void()> sample_memory;
-    std::atomic<std::uint64_t> tex_bytes{0}, tex_peak{0}, tex_evicted{0}, tex_bc{0}, tex_budget{0}, device_peak{0};
+    std::atomic<std::uint64_t> tex_bytes{0}, tex_peak{0}, tex_evicted{0}, tex_bc{0}, tex_budget{0}, device_peak{0}, tex_hits{0}, tex_uploads{0};
 
     gfx::NvQuality quality_pending;   // under slot_mu
     bool quality_dirty = false;
@@ -209,6 +209,8 @@ bool GameFrames::start_vulkan(const pgraph::VkShared* dev, const Options& o, std
             im->tex_bc.store(w.tex_bc, std::memory_order_relaxed);
             im->tex_budget.store(raw->texture_budget(), std::memory_order_relaxed);
             im->device_peak.store(w.device_peak_bytes, std::memory_order_relaxed);
+            im->tex_hits.store(w.tex_hits, std::memory_order_relaxed);
+            im->tex_uploads.store(w.tex_uploads, std::memory_order_relaxed);
             if (cb) cb(raw->ring_bytes(), raw->target_bytes(), raw->texture_bytes());
         };
     }
@@ -338,6 +340,20 @@ const char* GameFrames::kind_name(Kind k) {
 std::uint64_t GameFrames::flips() const {
     std::lock_guard<std::mutex> g(impl_->slot_mu);
     return impl_->flips;
+}
+
+GameFrames::TexCounters GameFrames::tex_counters() const {
+    auto ld = [](const std::atomic<std::uint64_t>& v) { return v.load(std::memory_order_relaxed); };
+    TexCounters t;
+    t.valid = impl_->sample_memory != nullptr && kind() == Kind::Vulkan;
+    t.bytes = ld(impl_->tex_bytes);
+    t.peak = ld(impl_->tex_peak);
+    t.budget = ld(impl_->tex_budget);
+    t.evicted = ld(impl_->tex_evicted);
+    t.hits = ld(impl_->tex_hits);
+    t.misses = ld(impl_->tex_uploads);
+    t.device_peak = ld(impl_->device_peak);
+    return t;
 }
 
 std::string GameFrames::summary() const {

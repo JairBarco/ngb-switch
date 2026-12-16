@@ -83,12 +83,26 @@ Step 5. Where things are on the card
   /switch/ngb-switch/settings.toml   settings (a commented text file; the menu rewrites it)
   /switch/ngb-switch/saves/          game saves (TDATA and UDATA folders are made at start). Back this up.
   /switch/ngb-switch/cache/          shader and scratch cache, safe to delete
-  /switch/ngb-switch/logs/           other logs
+  /switch/ngb-switch/logs/           diag-NNN.txt: one file per run (the last 5 runs are kept), see "How to report"
   /switch/ngb-switch/boot-ui.log     start-up milestones (safe to share)
   /switch/ngb-switch/boot.log        detailed boot log (local only: it can name game files)
 
 Step 6. Test it and report problems
 -----------------------------------
-Follow TEST-CHECKLIST.txt in this folder. To report a problem share ONLY: boot-ui.log, a photo of the screen, whether
-you were docked or handheld, and the NRO sha256 above. Never share boot.log, the .nro, anything from game/, or this
-folder.
+Follow TEST-CHECKLIST.txt in this folder, then see "How to report" below.
+
+How to report
+-------------
+Send these (they hold counters and timings only, no game data, no personal data):
+  /switch/ngb-switch/logs/diag-NNN.txt   the run's diagnostics; send the newest one, plus the one before it after a crash.
+        What it shows: the build, firmware, application or applet mode, dock state, graphics preset and overclock
+        profile at the start; the memory budget; every 60 seconds and at exit the memory peaks (heap, GPU, texture
+        cache bytes, peak, evictions, hit rate), the file-read stalls and a frame-time histogram per preset and
+        docked/handheld (n, mean, p95, p99, max and how many frames fell in each band: under 16.7, 20, 25, 33.3, 40,
+        50 ms and 50 ms or more). A line starting with CRASH says why the run ended and after how many seconds.
+        Files named diag-NNN.old.txt are the older half of a run that went past 1 MiB; send those too.
+  /switch/ngb-switch/boot-ui.log         start-up milestones (what started, in what order, and where it stopped).
+Also send: a photo of the screen if something looked wrong, whether you were docked or handheld, which preset, and the NRO
+sha256 above.
+NEVER send: saves/ (your save games), game/ (your disc files), the .nro, boot.log (it can name game files), or this folder.
+These instructions are for 0.9.0-rc2 and later; the rc1 build wrote only boot-ui.log.

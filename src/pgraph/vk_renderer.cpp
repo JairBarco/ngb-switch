@@ -1619,6 +1619,7 @@ bool VkNvRenderer::upload_levels(Img& im, const gfx::NvTexture& t) {
 VkNvRenderer::Img* VkNvRenderer::texture(const gfx::NvTexture& t) {
     auto it = textures_.find(t.hash);
     if (it != textures_.end()) {
+        ++work_.tex_hits;   // cache hit (uploads are the misses)
         it->second.last_use = flips_;
         it->second.serial = submits_ + 1;   // the batch being recorded
         return &it->second;
