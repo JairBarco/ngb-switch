@@ -524,6 +524,23 @@ TEST(apu_vp_idle_voice_traps_the_front_end) {
     CHECK(r.dev.apu.vp_run(3) == 3 && r.dev.apu.vp_traps() == 1);
 }
 
+TEST(apu_vp_cyclic_voice_list_advances_each_voice_once_per_frame) {
+    VpRig r;
+    r.buffer_voice(5, 0, 0, 100000, 0);
+    r.m(Apu::kMAntecedent, 1u << 16);
+    r.m(Apu::kMVoiceOn, 5);  // VOICE_ON again while it is the head: links voice 5 to itself
+    CHECK((r.field(5, Apu::kVoPitchLink) & 0xFFFF) == 5);
+    CHECK(r.dev.apu.vp_run(2) == 2 && r.cbo(5) == 64);
+    // A two-voice cycle across lists (6 -> 7 -> 6, 7 also the 3D head): each still advances once per frame.
+    r.buffer_voice(6, 0, 0, 100000, 0);
+    r.buffer_voice(7, 0, 0, 100000, 0);
+    r.st32(kApuBase + Apu::kTvl2d, 6);
+    r.st32(kApuBase + Apu::kTvl3d, 7);
+    g_vp_ram[kVoices + 7 * Apu::kVoiceSize + Apu::kVoPitchLink] = 6;
+    g_vp_ram[kVoices + 7 * Apu::kVoiceSize + Apu::kVoPitchLink + 1] = 0;
+    CHECK(r.dev.apu.vp_run(1) == 1 && r.cbo(6) == 32 && r.cbo(7) == 32);
+}
+
 TEST(apu_vp_stream_voice_walks_its_segment_list) {
     VpRig r;
     // Two segments of 64 samples in SSL A (pages 0-1), one in SSL B (page 2): (offset, length) pairs.

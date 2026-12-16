@@ -236,9 +236,13 @@ void Apu::vp_voice(uint32_t v) {
 
 bool Apu::vp_frame() {
     static constexpr uint32_t kTops[3] = {kTvl2d, kTvl3d, kTvlMp};
+    // Each voice is processed at most once per frame: a cyclic or cross-linked list in guest RAM (a VOICE_ON of a
+    // voice that is already the list head links it to itself) stops at the first voice already seen.
+    uint8_t seen[kMaxVoices / 8] = {};
     for (const uint32_t top : kTops) {
         uint32_t v = reg(top) & 0xFFFF;
-        for (unsigned guard = 0; v != kNoVoice && v < kMaxVoices && guard < kMaxVoices; ++guard) {
+        while (v != kNoVoice && v < kMaxVoices && !(seen[v >> 3] & (1u << (v & 7)))) {
+            seen[v >> 3] |= static_cast<uint8_t>(1u << (v & 7));
             const uint32_t next = voice_rd(v, kVoPitchLink) & 0xFFFF;
             if (!(voice_rd(v, kVoState) & kStateActive)) {
                 if (reg(kFeTForce1) & kForceIdleVoice) {
