@@ -56,6 +56,26 @@ kshim/xcrypt.cpp kshim/dispatch.cpp kshim/binding.cpp kshim/io.cpp kshim/posix_v
 sched/scheduler.cpp sched/trace.cpp sched/ngb_sched_c.cpp glue/sched_adapter.cpp glue/guest_seh.cpp glue/vblank.cpp
 devices/nv2a.cpp devices/ac97.cpp devices/apu.cpp devices/stub_device.cpp devices/usb_ohci.cpp devices/xid_gamepad.cpp devices/xbox_devices.cpp platform/path_map.cpp platform/xbox_pad_bridge.cpp platform/input_map.cpp platform/input_script.cpp platform/mem/a64_ldst.cpp
 platform/mem/mmio_bus.cpp platform/mem/mmio_fault.cpp platform/mem/posix_fault_host.cpp platform/mem/guest_space.cpp"
+# Optional renderer (ADR 0025, --frames): needs Vulkan headers (brew install vulkan-headers molten-vk vulkan-loader) and
+# glslangValidator (brew install glslang); the loader is opened at run time, nothing is linked or vendored.
+vkinc=""
+for d in /opt/homebrew/include /usr/local/include /usr/include; do [ -f "$d/vulkan/vulkan.h" ] && vkinc="-I$d" && break; done
+pg_def="" pg_inc=""
+if [ -n "$vkinc" ] && command -v glslangValidator >/dev/null 2>&1; then
+  gen_pg="$out/obj/pgraph-gen"
+  mkdir -p "$gen_pg"
+  sh "$src/pgraph/shaders/make_pgraph_frag.sh" "$src/gfx/shaders/uber_combiner.frag" "$src/pgraph/shaders/pgraph_tex.glsl" "$gen_pg/pgraph.frag"
+  glslangValidator -V --quiet --vn kPgraphFragSpv -o "$gen_pg/pgraph_frag_spv.h" "$gen_pg/pgraph.frag"
+  glslangValidator -V --quiet --vn kPgraphVertSpv -o "$gen_pg/pgraph_vert_spv.h" "$src/pgraph/shaders/pgraph.vert"
+  rt_src="$rt_src pgraph/pgraph_tap.cpp pgraph/vk_renderer.cpp pgraph/host_frames.cpp pgraph/frame_dir.cpp gfx/hash.cpp gfx/combiner.cpp
+gfx/combiner_glsl.cpp gfx/image.cpp gfx/render_scale.cpp gfx/nv_vertex_program.cpp gfx/nv_texture.cpp gfx/nv_renderer.cpp
+gfx/kelvin.cpp overlay/png.cpp overlay/raster.cpp overlay/drawlist.cpp overlay/font.cpp"
+  pg_def="-DNGB_HOST_PGRAPH" pg_inc="-I$src/pgraph -I$gen_pg $vkinc"
+  echo "host-boot: renderer enabled (--frames)"
+else
+  echo "host-boot: renderer disabled (no Vulkan headers or glslangValidator)"
+fi
+inc="$inc $pg_inc"
 objs=""
 for s in $rt_src; do
   o="$out/obj/rt/$(echo "$s" | tr '/' '_' | sed 's/\.cpp$/.o/')"
@@ -63,7 +83,7 @@ for s in $rt_src; do
   objs="$objs $o"
 done
 $CC -O2 -g -fno-strict-aliasing -fwrapv -w $RT_CFLAGS $geninc $inc -c "$src/recomp_rt/rt_gen_bridge.c" -o "$out/obj/rt/rt_gen_bridge.o" &
-$CXX -std=c++17 -O2 -g $RT_CFLAGS $inc -c "$out/repo/tools/host-boot/main.cpp" -o "$out/obj/rt/main.o" &
+$CXX -std=c++17 -O2 -g $RT_CFLAGS $pg_def $inc -c "$out/repo/tools/host-boot/main.cpp" -o "$out/obj/rt/main.o" &
 wait
 # shellcheck disable=SC2086
 $CXX -o "$out/ngb-host-boot" $objs "$out/obj/rt/rt_gen_bridge.o" "$out/obj/rt/main.o" "$out"/obj/gen/*.o -lpthread

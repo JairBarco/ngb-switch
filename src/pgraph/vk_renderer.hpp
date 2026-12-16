@@ -1,0 +1,148 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// gfx::NvRenderer on Vulkan (first renderer slice, ADR 0025). Portable Vulkan 1.0 code with every entry point loaded
+// through vkGetInstanceProcAddr, so the same file runs on the macOS host (Khronos loader + MoltenVK, portability
+// enumeration; ADR 0019 option b) and on the Switch (NXVK's static ICD: pass its vk_icdGetInstanceProcAddr and the
+// device VkBackend opened, ADR 0024).
+//
+// Shape: one offscreen RGBA8 image per colour surface (keyed by colour offset), one render pass (load/store), a
+// pipeline per blend/colour-mask state, the game-independent uber combiner shader (src/gfx/shaders/uber_combiner.frag,
+// with t0-t3 sampled from bindings 1-4: src/pgraph/shaders/make_pgraph_frag.sh), host-visible rings for vertices
+// and combiner state, textures uploaded once per content hash. Work is recorded into one command buffer and submitted
+// on read() (flip) or when a ring fills; read() waits and copies the surface back. Slow but simple: bring-up only.
+// Not implemented yet: depth/stencil, culling, alpha test, custom border colours, MSAA, mipmaps.
+#pragma once
+#define VK_NO_PROTOTYPES
+#include <vulkan/vulkan.h>
+
+#include "../gfx/nv_renderer.hpp"
+
+#include <cstdint>
+#include <map>
+#include <string>
+#include <tuple>
+#include <unordered_map>
+#include <vector>
+
+namespace ngb::pgraph {
+
+struct VkShared {
+    PFN_vkGetInstanceProcAddr gipa = nullptr;
+    VkInstance instance = VK_NULL_HANDLE;
+    VkPhysicalDevice phys = VK_NULL_HANDLE;
+    VkDevice device = VK_NULL_HANDLE;
+    std::uint32_t queue_family = 0;
+    VkQueue queue = VK_NULL_HANDLE;
+};
+
+class VkNvRenderer final : public gfx::NvRenderer {
+public:
+    VkNvRenderer() = default;
+    ~VkNvRenderer() override { close(); }
+    VkNvRenderer(const VkNvRenderer&) = delete;
+    VkNvRenderer& operator=(const VkNvRenderer&) = delete;
+
+    // Creates its own instance and device through `gipa` (host: the loader's vkGetInstanceProcAddr). Enables
+    // VK_KHR_portability_enumeration / VK_KHR_portability_subset when present (MoltenVK).
+    bool open(PFN_vkGetInstanceProcAddr gipa);
+    // Uses a device someone else owns (Switch: VkBackend's). The device must stay alive until close().
+    bool open_shared(const VkShared& s);
+    void close();
+
+    void clear(const gfx::NvSurface& s, const gfx::IRect& rect, const gfx::Vec4& rgba, unsigned channel_mask) override;
+    void draw(const gfx::NvSurface& s, const gfx::NvDrawState& st, const std::vector<gfx::NvVertex>& tris) override;
+    bool read(const gfx::NvSurface& s, gfx::Image* out) override;
+
+    const std::string& error() const { return err_; }
+    const std::string& device_name() const { return dev_name_; }
+    std::uint64_t submits() const { return submits_; }
+    std::uint64_t pipelines() const { return pipes_.size(); }
+    std::uint64_t textures() const { return textures_.size(); }
+
+private:
+    struct Buffer {
+        VkBuffer buf = VK_NULL_HANDLE;
+        VkDeviceMemory mem = VK_NULL_HANDLE;
+        void* map = nullptr;
+        VkDeviceSize size = 0, used = 0;
+    };
+    struct Img {
+        VkImage img = VK_NULL_HANDLE;
+        VkDeviceMemory mem = VK_NULL_HANDLE;
+        VkImageView view = VK_NULL_HANDLE;
+        VkFramebuffer fb = VK_NULL_HANDLE;
+        int w = 0, h = 0;
+        VkImageLayout layout = VK_IMAGE_LAYOUT_UNDEFINED;
+    };
+    using PipeKey = std::tuple<bool, std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t>;
+
+    bool fail(const char* step, VkResult r);
+    bool init_common();
+    bool create_buffer(VkDeviceSize size, VkBufferUsageFlags usage, Buffer* b);
+    void destroy_buffer(Buffer& b);
+    bool create_image(int w, int h, VkImageUsageFlags usage, Img* im);
+    void destroy_image(Img& im);
+    std::uint32_t memory_type(std::uint32_t bits, VkMemoryPropertyFlags want);
+    Img* target(const gfx::NvSurface& s);
+    VkPipeline pipeline(const PipeKey& k);
+    VkSampler sampler(const gfx::NvTexStage& st);
+    Img* texture(const gfx::NvTexture& t);
+    bool begin_cmd();
+    void end_pass();
+    void barrier(Img& im, VkImageLayout to);
+    bool submit_and_wait();
+    void draw_internal(const gfx::NvSurface& s, const gfx::NvDrawState& st, const std::vector<gfx::NvVertex>& tris);
+
+#define NGB_PG_INSTANCE_FNS(X)                                                                                         \
+    X(DestroyInstance) X(EnumeratePhysicalDevices) X(GetPhysicalDeviceProperties) X(GetPhysicalDeviceMemoryProperties) \
+    X(GetPhysicalDeviceQueueFamilyProperties) X(EnumerateDeviceExtensionProperties) X(CreateDevice) X(GetDeviceProcAddr)
+#define NGB_PG_DEVICE_FNS(X)                                                                                           \
+    X(DestroyDevice) X(GetDeviceQueue) X(DeviceWaitIdle) X(QueueSubmit) X(QueueWaitIdle) X(CreateCommandPool)           \
+    X(DestroyCommandPool) X(AllocateCommandBuffers) X(ResetCommandBuffer) X(BeginCommandBuffer) X(EndCommandBuffer)     \
+    X(CmdPipelineBarrier) X(CmdCopyBufferToImage) X(CmdCopyImageToBuffer) X(CmdBeginRenderPass) X(CmdEndRenderPass)    \
+    X(CmdBindPipeline) X(CmdBindDescriptorSets) X(CmdBindVertexBuffers) X(CmdDraw) X(CmdSetViewport) X(CmdSetScissor)   \
+    X(CmdPushConstants) X(CmdClearColorImage) X(CreateFence) X(DestroyFence) X(WaitForFences) X(ResetFences)            \
+    X(CreateBuffer) X(DestroyBuffer) X(GetBufferMemoryRequirements) X(AllocateMemory) X(FreeMemory)                     \
+    X(BindBufferMemory) X(MapMemory) X(UnmapMemory) X(CreateImage) X(DestroyImage) X(GetImageMemoryRequirements)       \
+    X(BindImageMemory) X(CreateImageView) X(DestroyImageView) X(CreateSampler) X(DestroySampler) X(CreateRenderPass)    \
+    X(DestroyRenderPass) X(CreateFramebuffer) X(DestroyFramebuffer) X(CreateShaderModule) X(DestroyShaderModule)        \
+    X(CreatePipelineLayout) X(DestroyPipelineLayout) X(CreateGraphicsPipelines) X(DestroyPipeline)                      \
+    X(CreateDescriptorSetLayout) X(DestroyDescriptorSetLayout) X(CreateDescriptorPool) X(DestroyDescriptorPool)         \
+    X(ResetDescriptorPool) X(AllocateDescriptorSets) X(UpdateDescriptorSets)
+#define NGB_PG_DECLARE(fn) PFN_vk##fn fn = nullptr;
+    struct Fns {
+        NGB_PG_INSTANCE_FNS(NGB_PG_DECLARE)
+        NGB_PG_DEVICE_FNS(NGB_PG_DECLARE)
+    } vk_;
+#undef NGB_PG_DECLARE
+
+    bool own_ = false, ok_ = false;
+    std::string err_, dev_name_;
+    PFN_vkGetInstanceProcAddr gipa_ = nullptr;
+    VkInstance inst_ = VK_NULL_HANDLE;
+    VkPhysicalDevice phys_ = VK_NULL_HANDLE;
+    VkPhysicalDeviceMemoryProperties memp_{};
+    VkDeviceSize ubo_align_ = 256;
+    VkDevice dev_ = VK_NULL_HANDLE;
+    std::uint32_t qfi_ = 0;
+    VkQueue queue_ = VK_NULL_HANDLE;
+    VkCommandPool pool_ = VK_NULL_HANDLE;
+    VkCommandBuffer cmd_ = VK_NULL_HANDLE;
+    VkFence fence_ = VK_NULL_HANDLE;
+    bool recording_ = false;
+    Img* pass_ = nullptr;  // target of the open render pass
+    VkRenderPass rp_ = VK_NULL_HANDLE;
+    VkDescriptorSetLayout dsl_ = VK_NULL_HANDLE;
+    VkPipelineLayout pl_ = VK_NULL_HANDLE;
+    VkDescriptorPool dpool_ = VK_NULL_HANDLE;
+    std::uint32_t dsets_used_ = 0;
+    VkShaderModule vs_ = VK_NULL_HANDLE, fs_ = VK_NULL_HANDLE;
+    Buffer vtx_, ubo_, staging_, readback_;
+    Img dummy_;
+    std::map<std::uint32_t, Img> targets_;
+    std::map<PipeKey, VkPipeline> pipes_;
+    std::map<std::uint32_t, VkSampler> samplers_;
+    std::unordered_map<std::uint64_t, Img> textures_;
+    std::uint64_t submits_ = 0;
+};
+
+}  // namespace ngb::pgraph
