@@ -28,6 +28,20 @@
 
 namespace ngb::pgraph {
 
+// A presented colour surface kept on the GPU (readback-free present, slice 2d): a copy of the surface in an image the
+// renderer owns, left in TRANSFER_SRC_OPTIMAL with its work complete, for a consumer on the same device and queue to
+// blit into its swapchain (under the same external queue lock). R8G8B8A8_UNORM; alpha is the surface's alpha, which an
+// opaque display ignores. Valid until kPresentImages further snapshots have been taken.
+struct GpuFrame {
+    VkImage image = VK_NULL_HANDLE;
+    VkImageView view = VK_NULL_HANDLE;
+    VkFormat format = VK_FORMAT_UNDEFINED;
+    VkImageLayout layout = VK_IMAGE_LAYOUT_UNDEFINED;
+    int w = 0, h = 0;
+    std::uint64_t seq = 0;
+    bool has_alpha = false;  // the surface format carries alpha (else force it opaque when it matters)
+};
+
 struct VkShared {
     PFN_vkGetInstanceProcAddr gipa = nullptr;
     VkInstance instance = VK_NULL_HANDLE;
@@ -55,6 +69,13 @@ public:
     void clear_zs(const gfx::NvSurface& s, const gfx::IRect& rect, bool depth, float d, bool stencil, std::uint8_t st) override;
     void draw(const gfx::NvSurface& s, const gfx::NvDrawState& st, const std::vector<gfx::NvVertex>& tris) override;
     bool read(const gfx::NvSurface& s, gfx::Image* out) override;
+
+    // Readback-free present: copies the surface into the next present image on the GPU and waits for the work
+    // (no image-to-buffer copy, no CPU pixel copy). False if the surface was never drawn.
+    bool snapshot(const gfx::NvSurface& s, GpuFrame* out);
+    // Test/debug: reads a snapshot back to the CPU.
+    bool read_snapshot(const GpuFrame& f, gfx::Image* out);
+    static constexpr int kPresentImages = 2;
 
     const std::string& error() const { return err_; }
     const std::string& device_name() const { return dev_name_; }
@@ -110,7 +131,7 @@ private:
 #define NGB_PG_DEVICE_FNS(X)                                                                                           \
     X(DestroyDevice) X(GetDeviceQueue) X(DeviceWaitIdle) X(QueueSubmit) X(QueueWaitIdle) X(CreateCommandPool)           \
     X(DestroyCommandPool) X(AllocateCommandBuffers) X(ResetCommandBuffer) X(BeginCommandBuffer) X(EndCommandBuffer)     \
-    X(CmdPipelineBarrier) X(CmdCopyBufferToImage) X(CmdCopyImageToBuffer) X(CmdBeginRenderPass) X(CmdEndRenderPass)    \
+    X(CmdPipelineBarrier) X(CmdCopyBufferToImage) X(CmdCopyImageToBuffer) X(CmdCopyImage) X(CmdBeginRenderPass) X(CmdEndRenderPass)    \
     X(CmdBindPipeline) X(CmdBindDescriptorSets) X(CmdBindVertexBuffers) X(CmdDraw) X(CmdSetViewport) X(CmdSetScissor)   \
     X(CmdPushConstants) X(CmdClearColorImage) X(CmdClearDepthStencilImage) X(CmdClearAttachments) X(CreateFence) X(DestroyFence) X(WaitForFences) X(ResetFences)            \
     X(CreateBuffer) X(DestroyBuffer) X(GetBufferMemoryRequirements) X(AllocateMemory) X(FreeMemory)                     \
@@ -156,6 +177,9 @@ private:
     Img dummy_;
     std::map<std::uint32_t, Img> targets_;
     std::map<std::uint32_t, Img> zetas_;
+    Img present_[kPresentImages];
+    std::uint64_t present_seq_ = 0;
+    bool copy_to_buffer(Img& im, gfx::Image* out);
     std::map<PipeKey, VkPipeline> pipes_;
     std::map<std::uint32_t, VkSampler> samplers_;
     std::unordered_map<std::uint64_t, Img> textures_;

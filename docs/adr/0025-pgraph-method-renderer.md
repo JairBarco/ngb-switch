@@ -104,3 +104,14 @@ Measured on the local host harness (counts only; frames stay under `~/ngb-local`
   (unverified against the hardware).
 - Still unsupported and counted: cube maps, 3D textures, G8B8/R8B8/R6G5B5, depth and 16-bit luminance textures,
   custom border colours (Vulkan border is transparent black), the convolution filter, FF lighting.
+
+## Amendment 4: readback-free present, renderer side (2026-12-15, standing policy)
+
+`VkNvRenderer::snapshot()` copies the presented colour surface into one of two renderer-owned present images on the
+GPU (no image-to-buffer copy, no CPU pixel copy) and returns it (`GpuFrame`) in `TRANSFER_SRC_OPTIMAL` with its work
+complete, for a consumer on the same device and queue to blit into the swapchain under the shared queue lock (GN-1).
+The consumer side is owned by the presenter integration of #66 and is a follow-up there (GFX-13):
+`src/switch/boot/game_frames.cpp` calls `snapshot()` instead of `read()` while the overlay is closed, and
+`VkBackend` gains a submit that blits a `GpuFrame` (scaling to the swapchain) instead of uploading CPU pixels. With the
+overlay open the CPU path stays until the overlay composites on the GPU (M6-4). The renderer still waits for its work
+at a flip; a semaphore hand-off can replace that wait later.

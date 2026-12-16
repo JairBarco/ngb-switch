@@ -273,6 +273,7 @@ void VkNvRenderer::close() {
         for (auto& s : samplers_) vk_.DestroySampler(dev_, s.second, nullptr);
         for (auto& t : targets_) destroy_image(t.second);
         for (auto& t : zetas_) destroy_image(t.second);
+        for (auto& p : present_) destroy_image(p);
         for (auto& r : rpz_) vk_.DestroyRenderPass(dev_, r.second, nullptr);
         for (auto& t : textures_) destroy_image(t.second);
         destroy_image(dummy_);
@@ -917,11 +918,66 @@ void VkNvRenderer::clear_zs(const NvSurface& s, const IRect& rect, bool depth, f
     vk_.CmdClearAttachments(cmd_, 1, &ca, 1, &cr);
 }
 
+bool VkNvRenderer::snapshot(const NvSurface& s, GpuFrame* out) {
+    if (!ok_) return false;
+    auto it = targets_.find(s.color_offset);
+    if (it == targets_.end()) return false;
+    Img& src = it->second;
+    Img& dst = present_[present_seq_ % kPresentImages];
+    if (dst.img && (dst.w != src.w || dst.h != src.h)) {
+        submit_and_wait();
+        vk_.DeviceWaitIdle(dev_);
+        destroy_image(dst);
+    }
+    if (!dst.img && !create_image(src.w, src.h, VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT |
+                                                    VK_IMAGE_USAGE_SAMPLED_BIT, &dst))
+        return false;
+    if (!begin_cmd()) return false;
+    end_pass();
+    barrier(src, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+    barrier(dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+    VkImageCopy cp{};
+    cp.srcSubresource = cp.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+    cp.extent = {static_cast<std::uint32_t>(src.w), static_cast<std::uint32_t>(src.h), 1};
+    vk_.CmdCopyImage(cmd_, src.img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, dst.img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &cp);
+    barrier(dst, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+    barrier(src, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+    if (!submit_and_wait()) return false;
+    out->image = dst.img;
+    out->view = dst.view;
+    out->format = dst.format;
+    out->layout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+    out->w = dst.w;
+    out->h = dst.h;
+    out->seq = ++present_seq_;
+    out->has_alpha = gfx::nv_format_has_alpha(s.color_format);
+    return true;
+}
+
+bool VkNvRenderer::read_snapshot(const GpuFrame& f, gfx::Image* out) {
+    for (Img& p : present_)
+        if (p.img == f.image) {
+            // The consumer leaves it in TRANSFER_SRC_OPTIMAL; record that before copying.
+            p.layout = f.layout;
+            const bool ok = copy_to_buffer(p, out);
+            if (ok && !f.has_alpha)
+                for (std::size_t i = 3; i < out->rgba.size(); i += 4) out->rgba[i] = 255;
+            return ok;
+        }
+    return false;
+}
+
 bool VkNvRenderer::read(const NvSurface& s, gfx::Image* out) {
     if (!ok_) return false;
     auto it = targets_.find(s.color_offset);
     if (it == targets_.end()) return false;
-    Img& im = it->second;
+    if (!copy_to_buffer(it->second, out)) return false;
+    if (!gfx::nv_format_has_alpha(s.color_format))
+        for (std::size_t i = 3; i < out->rgba.size(); i += 4) out->rgba[i] = 255;
+    return true;
+}
+
+bool VkNvRenderer::copy_to_buffer(Img& im, gfx::Image* out) {
     const VkDeviceSize bytes = static_cast<VkDeviceSize>(im.w) * im.h * 4;
     if (readback_.size < bytes) {
         submit_and_wait();
@@ -935,12 +991,10 @@ bool VkNvRenderer::read(const NvSurface& s, gfx::Image* out) {
     cp.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
     cp.imageExtent = {static_cast<std::uint32_t>(im.w), static_cast<std::uint32_t>(im.h), 1};
     vk_.CmdCopyImageToBuffer(cmd_, im.img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, readback_.buf, 1, &cp);
-    barrier(im, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+    if (im.fb) barrier(im, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);  // colour targets go back to rendering
     if (!submit_and_wait()) return false;
     *out = gfx::Image(im.w, im.h);
     std::memcpy(out->rgba.data(), readback_.map, static_cast<std::size_t>(bytes));
-    if (!gfx::nv_format_has_alpha(s.color_format))
-        for (std::size_t i = 3; i < out->rgba.size(); i += 4) out->rgba[i] = 255;
     return true;
 }
 
