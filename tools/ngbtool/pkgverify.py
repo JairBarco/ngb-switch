@@ -11,7 +11,7 @@ Checks, each problem reported as one line (exit 1 when there is any, 0 and "pack
     the decoded size and SHA-256 recorded in its header match the manifest's original size and hash, and the NRO
     carries the `NGB-ZPACK-READER v1` marker; --deep also decodes every block and checks the whole-file SHA-256;
   - settings.toml parses and equals the default (src/settings/default_settings.toml);
-  - --dry-run: builds src/kshim/pkg_dryrun (host compiler and libzstd needed) and opens a sample of game files through
+  - --dry-run: builds tests/kshim/pkg_dryrun (host compiler and libzstd needed) and opens a sample of game files through
     the kernel shim's file layer, path mapper and ZpackVfs, reading them to the end, including default.xbe raw.
 Only reads the package; writes nothing there. Contains no game data.
 """
@@ -195,7 +195,7 @@ def pick_sample(files: List[dict], limit: int = 12) -> List[dict]:
 
 
 def build_dryrun(cache_dir: str, say: Callable[[str], None] = lambda m: None) -> str:
-    """Compile src/kshim/pkg_dryrun into <cache>/pkg-dryrun (outside the repository). Returns the binary path."""
+    """Compile tests/kshim/pkg_dryrun into <cache>/pkg-dryrun (outside the repository). Returns the binary path."""
     out = os.path.join(paths.require_outside_repo(cache_dir, "the dry-run build folder"), "pkg-dryrun")
     exe = os.path.join(out, DRYRUN_TARGET)
     cmd = ["make", "-C", os.path.join(paths.REPO_ROOT, "src", "kshim"), "BUILD=" + out, "SAN=", exe]

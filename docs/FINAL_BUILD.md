@@ -236,7 +236,7 @@ Exit 0 and `package OK`, or exit 1 and a list of problems (nothing is copied or 
   match the manifest, and the NRO carries the `NGB-ZPACK-READER v1` marker; `--deep` decodes every block as well;
 - `settings.toml` parses and equals `src/settings/default_settings.toml`.
 
-`--dry-run` is the host dry run of the loader. It compiles `src/kshim/pkg_dryrun.cpp` (needs `make`, a C++17 compiler
+`--dry-run` is the host dry run of the loader. It compiles `tests/kshim/pkg_dryrun.cpp` (needs `make`, a C++17 compiler
 and libzstd with headers; built into `$NGB_CACHE`, default `~/ngb-local/cache/pkg-dryrun`, outside the repository) and
 runs it on `switch-sd/switch/ngb-switch`. For `default.xbe` plus a sample of game files (smallest, largest, evenly
 spread, 12 in all) it does what the game's file calls do: `NtCreateFile` on `\Device\CdRom0\<path>`, the drive and path

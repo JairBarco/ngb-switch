@@ -38,7 +38,7 @@ $(BUILD)/test_zpack_vfs: $(T)/test_zpack_vfs.cpp $(T)/zpack_writer.hpp $(BUILD)/
 
 # Host dry run of a console package (`ngb package --verify --dry-run`): the kernel's file layer over ZpackVfs over the
 # POSIX backend, reading a package's game/ folder. make -C src/kshim BUILD=<dir> SAN= <dir>/pkg_dryrun
-$(BUILD)/pkg_dryrun: pkg_dryrun.cpp $(BUILD)/obj/zpack_vfs.o $(BUILD)/libngbkshim.a $(LIB_HDR)
+$(BUILD)/pkg_dryrun: $(T)/pkg_dryrun.cpp $(BUILD)/obj/zpack_vfs.o $(BUILD)/libngbkshim.a $(LIB_HDR)
 	@test -n "$(ZSTD_PREFIX)" || { echo "pkg_dryrun: no zstd.h found; install libzstd-dev or set ZSTD_PREFIX"; exit 1; }
 	$(CXX) $(CXXFLAGS) $(ZSTD_CFLAGS) -I. $< $(BUILD)/obj/zpack_vfs.o $(BUILD)/libngbkshim.a $(ZSTD_LIBS) -pthread -o $@
 
