@@ -21,12 +21,16 @@
 #include <functional>
 #include <mutex>
 #include <cstdio>
+#include <memory>
 #include <string>
 
 #include "boot_runtime.h"
 #include "boot_scene.hpp"
 #include "display_stack.hpp"
 #include "game_frames.hpp"
+#include "apu_audio.hpp"
+#include "audio_sink.hpp"
+#include "audout_sink.hpp"
 #include "nv_renderer.hpp"
 #include "hello_scene.hpp"
 #include "ngb/version.h"
@@ -62,6 +66,53 @@ Result pin_current_thread(platform::ThreadRole r) {
     if (g_cores.ideal(r) < 0) return 0;
     return svcSetThreadCoreMask(CUR_THREAD_HANDLE, g_cores.ideal(r), (u32)g_cores.affinity(r));
 }
+
+// Audio (ADR 0027): the APU voice mixer on its own thread, on the presenter's core at priority 0x2B
+// (platform::audio_core, kAudioThreadPriority); audout drains the ring the thread fills (3 x 1024 frames).
+struct GameAudio {
+    platform::AudioRing ring{4800};
+    sw::AudoutSink out;
+    platform::RingSink sink{ring, 100, [this] { out.poll(); }};
+    std::unique_ptr<dev::ApuAudio> engine;
+    bool start(std::string* how) {
+        if (!out.init(&ring)) {
+            char b[64];
+            std::snprintf(b, sizeof b, "audout init failed rc=0x%x, no sound", (unsigned)out.last_error());
+            *how = b;
+            out.shutdown();
+            return false;
+        }
+        dev::ApuAudio::Options o;
+        o.timeline_seconds = 0;
+        o.on_thread_start = [] {
+            const int core = platform::audio_core(g_cores);
+            if (core >= 0) svcSetThreadCoreMask(CUR_THREAD_HANDLE, core, 1u << core);
+            svcSetThreadPriority(CUR_THREAD_HANDLE, platform::kAudioThreadPriority);
+        };
+        engine.reset(new dev::ApuAudio(&sink, o));
+        dev::set_apu_voice_tap(engine.get());
+        engine->start();
+        *how = "audout 48000 Hz stereo, core " + std::to_string(platform::audio_core(g_cores)) + " priority 0x2b";
+        return true;
+    }
+    std::string summary() const {
+        if (!engine) return "off";
+        const auto st = engine->stats();
+        char b[256];
+        std::snprintf(b, sizeof b, "vp_frames=%llu dropped=%llu out_frames=%llu nonsilent=%llu mix_us_per_block=%.1f "
+                      "ring_underruns=%llu sink_dropped=%llu", (unsigned long long)st.frames_in,
+                      (unsigned long long)st.frames_dropped, (unsigned long long)st.out_frames,
+                      (unsigned long long)st.nonsilent_frames, st.blocks ? st.mix_ns / 1e3 / st.blocks : 0.0,
+                      (unsigned long long)ring.underrun_events(), (unsigned long long)sink.dropped());
+        return b;
+    }
+    void stop() {
+        if (!engine) return;
+        engine->stop();
+        dev::set_apu_voice_tap(nullptr);
+        out.shutdown();
+    }
+};
 
 struct BootJob {
     std::string argv0;
@@ -226,6 +277,12 @@ int main(int argc, char** argv) {
     boot::GameFrames& frames = *start_renderer(display, milestone);
     static platform::XboxPadBridge pad_bridge;   // static: the guest may read it until the process exits
     platform::set_pad_source(&pad_bridge);
+    // Audio before the boot thread too: the APU picks the voice tap up when the boot attaches guest RAM.
+    static GameAudio audio;   // static: the guest may report voices until the process exits
+    {
+        std::string how;
+        milestone(audio.start(&how) ? "AUDIO" : "AUDIO_FAIL", how);
+    }
 
     {
         std::string how;
@@ -491,6 +548,8 @@ int main(int argc, char** argv) {
 #if NGB_HAVE_PGRAPH_VK
     compositor.close();
 #endif
+    milestone("AUDIO_STATS", audio.summary());
+    audio.stop();
     pres->close();
     ngb_boot_runtime_exit();
     milestone(rc == 0 ? ms::kExitOk : ms::kFail, "frames=" + std::to_string(pres->stats().frames));

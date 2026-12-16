@@ -44,8 +44,16 @@ game used).
 
 ## 3. Audio (`audio_*`, `adpcm_xbox.*`, `backend/audout_sink.*`)
 
-Chain: game-facing DirectSound shim (later) -> `Mixer` -> `AudioPump` -> `AudioRing` -> `AudoutSink` (3 x 1024 frames at
-48 kHz stereo s16, per PLATFORM_LAYER.md; decision PLATFORM-Q2: audout).
+Chain used by the game (ADR 0027): APU voice processor (`src/devices/apu.cpp`, guest thread) -> `ApuVoiceTap` records
+-> lock-free SPSC ring -> audio thread (`ApuAudio`, `src/devices/apu_audio.*`) -> `ApuMixer` (fetch, PCM/ADPCM decode,
+pitch, millibel volumes, mixbins to stereo; `src/devices/apu_mixer.*`) -> `AudioSink` (`audio_sink.*`): `RingSink` ->
+`AudioRing` -> `AudoutSink` on Switch (3 x 1024 frames at 48 kHz stereo s16; decision PLATFORM-Q2: audout), AudioQueue on
+the macOS harness (`tools/host-boot/coreaudio_sink.*`, `--audio-out`), `WavSink`/`NullSink` for tests and local
+recordings (`--audio-wav`, `--audio-timeline`, kept under `~/ngb-local`). The audio thread runs on the presenter's core
+at priority 0x2B (`audio_core`, AUD-3). GP/EP DSP effects are bypassed (AUD-1, AUD-4).
+
+The DirectSound-style `Mixer` below predates the VP path and has no caller in the game today (kept for an HLE route and
+its tests): `Mixer` -> `AudioPump` -> `AudioRing`.
 
 - `AudioRing`: SPSC lock-free stereo ring. Underrun: the reader gets silence and `underrun_frames/events` count it.
   Overrun: the newest frames are dropped and counted. Tested with a producer and a consumer thread (and under TSan).
