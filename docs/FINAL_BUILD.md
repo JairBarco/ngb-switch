@@ -201,6 +201,21 @@ sync && diskutil eject /Volumes/SWITCHSD
   from the overlay).
 - How your Switch runs homebrew is your own responsibility and is not covered here.
 
+### The console package (recommended for a test on the Switch)
+
+```sh
+export NGB_ANNOTATIONS_ROOT="$HOME/ngb-local/annotations"
+tools/ngb install --input ~/ngb-local/disc/NGB.iso --package-dir "<a folder outside any repository>" --vulkan
+```
+
+It runs the stages up to `switch-build` (reusing what is done) and writes `ngb-switch.nro`, `INSTALL.txt`,
+`MANIFEST.json` and `switch-sd/` (copy its contents to the SD card root) into the package folder, with the default
+`settings.toml` and the game files as zpack containers (`--no-compress` for copies; `default.xbe` always stays as
+it is). The packer compresses only when the `.nro` has the zpack reader (marker `NGB-ZPACK-READER v1`, PR #111);
+an older `.nro` gets copies and a warning. From an existing build: `tools/ngb package --package-dir <dir>`. The
+package folder is refused inside a git work tree, and only those four names are ever replaced in it. On macOS,
+copy to the card with `rsync -rtv` as above, not by dragging `switch/` in Finder (that replaces the whole folder).
+
 ## 7. The test NROs for the console checklist
 
 These contain none of the game and come from this repository's code only. Build them with the repository script,

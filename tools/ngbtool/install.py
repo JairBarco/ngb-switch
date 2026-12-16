@@ -76,12 +76,12 @@ def run(opts: build.Options, package_dir: str, compress: bool, out=None) -> int:
     except paths.OutsideRepoError as e:
         say("refused: %s" % e)
         return build.EXIT_REFUSED
+    opts.until = "switch-build"   # the build's own package stage (dist/) is not needed here
     if opts.dry_run:
         code = build.run(opts, out=out)
         say("then: console package -> %s (game files %s)" % (os.path.abspath(os.path.expanduser(package_dir)),
                                                            "zpack" if compress else "plain copies"))
         return code
-    opts.until = "switch-build"
     code = build.run(opts, out=out)
     if code != build.EXIT_OK:
         return code

@@ -298,21 +298,31 @@ How your Switch runs homebrew is your own responsibility and is not covered here
 
 3. In-game menu and settings
 ----------------------------
-  Minus + R (hold both)  opens and closes the settings menu; the game pauses while it is open.
-                         The combo can be changed in the menu or with overlay_chord in settings.toml.
+  Minus + R (hold both)  opens and closes the settings menu; the game pauses while it is open. The combo can be
+                         changed (overlay_chord in settings.toml) but is read before any button mapping, so it can
+                         never be remapped away.
   Settings live in sdmc:/switch/ngb-switch/settings.toml (a commented text file; the menu rewrites it).
-  There is one build for every language: language = "auto" follows the console language.
 
-  Graphics options, separate for docked (TV) and handheld:
-    resolution_preset   auto (720p handheld / 1080p docked), 480p, 720p, 1080p, scale (+ resolution_scale)
-    anisotropic         texture filtering 1, 2, 4, 8, 16
-    shadow_quality      off, low, medium, high
-    bloom, post_processing, widescreen (16:9 or the original 4:3)
-    fps_mode            60, 30_2tick (game's own 30 fps mode), 30_present (present cap only)
-    vsync, msaa (off, 2x, 4x), lower_detail
-  General: profile_select (auto/handheld/docked), performance_overlay, HUD, menu text size and contrast.
-  Input and audio: button layout, stick dead zones, rumble, camera sensitivity and inversion, master volume.
-  In this build the menu saves every option; the renderer does not apply all of them yet (bring-up stage).
+  Language: one build for every language. game_language = auto follows the Switch system language; or pick
+    english, japanese, german, french, spanish, italian, korean, chinese_trad, portuguese (applies after a restart;
+    a language your disc lacks falls back to the game's own default). language = auto sets the menu language.
+
+  Controls (layout_preset):
+    xbox     default: original Xbox positions (Switch B = Xbox A at the bottom, A = B, Y = X, X = Y)
+    switch   Nintendo labels (Switch A/B/X/Y act as the same-named Xbox buttons)
+    classic  Xbox positions, triggers on L/R and Black/White on ZL/ZR
+    custom   your own swap table ([controls] in settings.toml)
+    Plus: stick dead zones, rumble strength, camera sensitivity and Y inversion.
+
+  Graphics, separate for docked (TV) and handheld:
+    Quality preset   Performance, Balanced (default), Quality, Enhanced; Custom when you change single options
+    Frame rate       60 (default) or a 30 lock (each frame held two refreshes, even pacing; fps_mode 30_present
+                     or 30_2tick in the file, both run as the 30 lock in this build)
+    Single options   resolution (auto = 720p handheld / 1080p docked, 480p, 720p, 1080p, scale), anisotropic
+                     filtering, shadow quality, bloom, post-processing, widescreen (16:9 or the original 4:3),
+                     vsync, MSAA (off, 2x, 4x), lower detail under load
+  Also: performance overlay, frame-time graph, HUD on/off, menu text size and contrast, master volume.
+  This is a bring-up build: not every graphics option changes the picture yet.
 
 4. Where things live on the card
 --------------------------------
