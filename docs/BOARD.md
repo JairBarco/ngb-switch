@@ -1,28 +1,40 @@
 # Board
 
-Owned by `ngb-orchestrator`, formatted by `docs-steward`. Last updated 2026-12-15. Milestones live in [ROADMAP.md](ROADMAP.md).
-Line format: `ID | title | owner agent | model | branch/PR | blocker`. Check PR state with `gh pr list`.
+Owned by `ngb-orchestrator`, formatted by `docs-steward`. Last updated 2026-12-16. Milestones live in [ROADMAP.md](ROADMAP.md).
+Line format: `ID | title | owner agent | model | branch/PR | blocker`. Check PR state with `gh pr list`. Models follow the [routing policy](../.claude/agents/ngb-orchestrator.md#model-routing-policy-founder-2026-12-16).
+
+## Next 3 (resume here after a pause or usage limit)
+1. Merge #107 (memory budget) once CI is green, then rebuild the console package with `tools/ngb package --package-dir <ISO folder>` | sonnet
+2. MEM-7: texture memory cap (Chapter 1 host process ~3.85 GiB, mostly GPU memory) | gpu-renderer-engineer | opus (design), sonnet (tests) | feat/mem7
+3. #112 devirtualisation: push the main merge, review, merge (gain ~0.13 ms/frame proxy) | sonnet
 
 ## Backlog
-- B-01 | M5 stable-fps work | perf-engineer | opus | none | needs M4 and hardware
-- B-02 | M6 settings menu on hardware | settings-ux-engineer | sonnet | none | needs M4
+- B-01 | M5 stable-fps work | perf-engineer | opus | none | needs hardware
+- B-02 | M6 settings menu on hardware | settings-ux-engineer | sonnet | none | needs the console run
 
-## In progress (max 4 implementers)
-- P-44 | M4: SIGBUS at ~89.8 s guest time on main (regression), bisect + fix | recomp-engineer | opus | fix/sigbus-90s | blocks long gameplay runs
-- P-45 | M4: walk to save point, E:\\ save written and loaded after restart | recomp-engineer | opus | fix/save-path | needs the SIGBUS fix
-- P-46 | ADR 0028: FF uber vertex shader, then spec-constant combiner pipelines with async compile + disk cache | gpu-renderer-engineer | opus | feat/adr0028 | none
-- P-47 | ADR 0030 items 4+5: SSE as NEON in the prelude, post-lift register pass with differential tests | recomp-engineer | opus | feat/regs-neon | none
+## In progress (2 implementers, 3 only for an independent critical-path task)
+- P-48 | MEM-7: texture memory cap | gpu-renderer-engineer | opus | feat/mem7 | top priority
+- P-49 | ADR 0030 item d: devirtualise indirect calls | recomp-engineer | sonnet (remainder is mechanical) | feat/devirt, PR #112 | none
 
 ## In review
-- R-09 | Lift-time MMIO classification (PERF-11) | recomp-engineer | opus | feat/mmio-classify, PR #92 | Sonar fix in progress
+- R-10 | Memory budget (ADR 0030 item n) | perf-engineer | sonnet | feat/mem-budget, PR #107 | CI on the Makefile fix
+- R-11 | Renderer: FF transform on the GPU (ADR 0028 item 1) | gpu-renderer-engineer | sonnet review | feat/adr0028, PR #100 | none
+- R-12 | Renderer: specialised combiner pipelines (ADR 0028 item 2) | gpu-renderer-engineer | sonnet review | feat/adr0028-combiner, PR #103 | after #100
 
 ## Queued (ADR 0030 ranking, after the above)
-- Q-01 | PERF-10: push-buffer parse off the guest thread
-- Q-02 | Pipeline cache prewarm at install/first run (never shipped)
-- Q-03 | Hot-function link order, then PGO from a console profile
-- Q-04 | DXT as native BC1-3, palette/YUV in shader
-- Q-05 | Renderer honours fps lock 30/60 pacing; shadows/bloom/post/lower-detail knobs (from #98 review)
-- Q-06 | Renderer follow-ups: CPU-write detection, write-back on CPU read, tighter 2x test, two-sided colour, cube/3D textures, multi-rect window clips, FXAA
+- Q-01 | PERF-10: push-buffer parse off the guest thread | perf-engineer | opus spec, sonnet impl
+- Q-02 | Pipeline cache prewarm at install/first run (never shipped) | gpu-renderer-engineer | sonnet
+- Q-03 | PGO from a console profile | perf-engineer | sonnet | needs the console run
+- Q-04 | DXT as native BC1-3, palette/YUV in shader | gpu-renderer-engineer | sonnet (spec in ADR 0028)
+- Q-05 | Renderer honours fps lock 30/60 pacing; shadows/bloom/post/lower-detail knobs (from #98 review) | settings-ux-engineer | sonnet
+- Q-06 | Renderer follow-ups: CPU-write detection, write-back on CPU read, tighter 2x test, two-sided colour, cube/3D textures, multi-rect window clips, FXAA | gpu-renderer-engineer | sonnet
+
+## Usage ledger (delegations since 2026-12-16 routing policy; target >= 60% sonnet/haiku)
+| Model | Delegations | Share |
+|---|---|---|
+| opus | 1 | 33% |
+| sonnet | 2 | 67% |
+| haiku | 0 | 0% |
 
 ## Waiting founder
 - W-02 | Console run: everything in [CONSOLE_TEST_CHECKLIST.md](CONSOLE_TEST_CHECKLIST.md) | founder | - | none | final install test
