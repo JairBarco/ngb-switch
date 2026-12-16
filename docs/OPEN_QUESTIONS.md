@@ -213,3 +213,10 @@ Consolidated 2026-12-15 from the source docs, which keep their own tables as the
 | PACE-Q1 | Force the game's own 2-tick mode for "30_2tick" (CPU-saving 30 fps)? | ADR 0031 ships the 30 lock as a present cap (guest at 60, swap interval 2). The 2-tick mode needs a hook at a game variable that only the founder's copy can confirm (TIMING_AND_THREADS.md section 1); owned by recompiler work. | Keep "30_2tick" mapped to the 30 lock and labelled "2-tick unavailable" until a build can force it. Standing policy, recorded 2026-12-16. | |
 | PACE-Q2 | IMMEDIATE plus our own pacer instead of FIFO? | RENDERER.md section 12 left it to the S15 histogram on the console; nfsmw preferred IMMEDIATE for a GPU-gap reason. FIFO gives an exact hold for the 30 lock with no timer. | FIFO (interval 1 or 2) until the console histogram (checklist 12) shows a GPU gap that IMMEDIATE would close. Standing policy, recorded 2026-12-16. | |
 | PACE-Q3 | Phase-align the guest's vblank to the display's vsync? | Two 60 Hz clocks with an arbitrary phase make a guest frame sometimes miss the presenter's pick (a repeat). Aligning means slewing the real-time anchor by a fraction of a millisecond, never scaling guest time. | Not now; decide on console `PACING_STATS` repeats. Standing policy, recorded 2026-12-16. | |
+
+## Installed size, round 2 (ADR 0032, 2026-12-16)
+
+| # | Question | Default used until decided | Founder decision |
+|---|----------|----------------------------|------------------|
+| SIZE-Q1 | Build zpack v2 delta blocks (language-variant movies stored as deltas, about -0.5 GB) and cross-file references? | Yes, as a prototype ADR 0033; lossless only. Standing policy, recorded 2026-12-16. | |
+| SIZE-Q2 | Offer lossy opt-ins (video re-encode about -3 GB, Opus about -0.4 GB)? | No: not default, not built; revisit after the game runs. Standing policy, recorded 2026-12-16. | |
