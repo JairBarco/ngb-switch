@@ -82,4 +82,30 @@ present::Presenter* DisplayStack::open(present::OutputMode mode, const Sink& sin
     return active_;
 }
 
+present::Presenter* DisplayStack::fallback_to_framebuffer(present::OutputMode mode, const Sink& sink) {
+    namespace ms = present::milestone;
+#if NGB_HAVE_VULKAN
+    if (active_ == &vk_p_) {
+        sink(ms::kVkDeviceFail, fmt("step=%s vkresult=%d mid-run=1 fallback=nwindow-fb", vk_.fail_step(),
+                                    static_cast<int>(vk_.last_result())));
+        vk_.drop_display();
+        gpu_status_ = std::string("Vulkan: lost at ") + vk_.fail_step() + ", framebuffer fallback (R-06)";
+    }
+#else
+    (void)sink;
+#endif
+    active_ = &fb_p_;
+    if (!fb_p_.open(mode)) {
+        active_ = nullptr;
+        return nullptr;
+    }
+    return active_;
+}
+
+void DisplayStack::release_vulkan() {
+#if NGB_HAVE_VULKAN
+    if (active_ != &vk_p_) vk_.close();
+#endif
+}
+
 }  // namespace ngb::sw

@@ -61,6 +61,17 @@ int main() {
         std::printf("  snapshot %s: %s\n", s.name.c_str(), ok ? "ok" : "FAIL");
         if (!ok) ++failed;
     }
+    // R-06: a lost device (injected) makes the renderer fatal and every later call a no-op.
+    {
+        ngb::pgraph::VkNvRenderer lost;
+        Image img;
+        ngbt_nv::Stream s = ngbt_nv::scene_triangle(), s2 = ngbt_nv::scene_clear();
+        const bool ok = lost.open(gipa) && !lost.fatal() && (lost.inject_fault(VK_ERROR_DEVICE_LOST), true) &&
+                        !ngbt_nv::run(s, lost, &img) && lost.fatal() && lost.fatal_result() == VK_ERROR_DEVICE_LOST &&
+                        !ngbt_nv::run(s2, lost, &img);
+        std::printf("  device loss is fatal: %s\n", ok ? "ok" : "FAIL");
+        if (!ok) ++failed;
+    }
     std::printf("vk_renderer: %d scenes failed (submits %llu, pipelines %llu, textures %llu)\n", failed,
                 (unsigned long long)vk.submits(), (unsigned long long)vk.pipelines(), (unsigned long long)vk.textures());
     return failed ? 1 : 0;

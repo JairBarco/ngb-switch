@@ -21,8 +21,27 @@
 //                      the host boot harness (the audio library writes a command there and spins until it reads 0;
 //                      counts only, no title data). The same acknowledgement is done by ngbrecomp's xboxrecomp
 //                      src/apu/apu_dsp.c "DSP doorbell ack" at fixed addresses (read for facts only).
+//   VP front end (NV1BA0 PIO methods at 0x20000 + method): the voice-setup methods are applied to the voice
+//                      structures in guest RAM (NV_PAPU_VPVADDR, 0x80 bytes per voice), VOICE_ON links a voice into a
+//                      voice list (TVL2D/3D/MP heads at 0x2054/0x2060/0x206C, chained through the voice's
+//                      TAR_PITCH_LINK), VOICE_OFF/RELEASE/PAUSE update its PAR_STATE, and the stream segment list
+//                      methods fill NV_PAPU_VPSSLADDR. FEDECMETH/FEDECPARAM hold the last method.
+//   VP voice processing: once per 32-sample frame at 48 kHz on the guest clock (run from frame(), while SECTL
+//                      XCNTMODE is on and the front end is neither halted nor trapped), every active, unpaused,
+//                      unlocked voice in the three lists advances its current buffer offset (PAR_OFFSET CBO) by
+//                      32 * 2^(pitch/4096) samples. A buffer voice loops to LBO or ends at EBO (voice off); a stream
+//                      voice walks its segment list and posts the SSL A/B done notifiers. No samples are fetched or
+//                      mixed: only the playback position, which is what the audio library polls (play cursors, voice
+//                      stop, stream packet completion). A listed voice that is no longer active traps the front end
+//                      (FECTL TRAPPED, FEDECMETH = SE2FE_IDLE_VOICE, ISTS FETINTSTS) when FETFORCE1 bit 15 asks for
+//                      it, so the driver's interrupt handler can unlink it; processing waits until FECTL is rewritten.
+//                      Notifier: status byte 0x01 (done) at FENADDR + 16 * (2 + 4 * voice + n) + 15, with ISTS
+//                      FEVINTSTS | FENINTSTS. Envelopes are not stepped (pitch scale ignored). GINTSTS (ISTS bit 0)
+//                      mirrors "an enabled source is pending".
 // Behaviour taken from xemu hw/xbox/mcpx/apu/apu.c (mcpx_apu_read/mcpx_apu_write), apu_regs.h and vp/vp.c (vp_read),
-// https://github.com/xemu-project/xemu, read 2026-12-15 for facts only (LGPL-2.1+); no code copied.
+// https://github.com/xemu-project/xemu, read 2026-12-15 for facts only (LGPL-2.1+); no code copied. VP facts from
+// hw/xbox/mcpx/apu/vp/vp.c (fe_method, voice_get_samples, mcpx_apu_vp_frame) and apu.c (update_irq, frame gating),
+// read 2026-12-15.
 // Register names follow xemu's apu_regs.h. One source: unverified against hardware.
 //
 // The access callbacks run inside the MMIO fault handler: no allocation, no locks, no logging (async-signal-safe).
@@ -45,6 +64,32 @@ public:
     static constexpr uint32_t kSampleRate = 48000, kSamplesPerFrame = 32;
     static constexpr uint32_t kGpSAddr = 0x2040, kGpSMaxSge = 0x20D4, kGpRst = 0x3FFFC, kRstRunning = 0x3;
     static constexpr uint32_t kGpMailbox = 0x810;  // GP scratch offset (see above)
+    // VP front end and voice processor (xemu apu_regs.h names).
+    static constexpr uint32_t kFeCtl = 0x1100, kFeCv = 0x1110, kFeAv = 0x1118, kFeNAddr = 0x115C,
+                              kFeDecMeth = 0x1300, kFeDecParam = 0x1304, kFeTForce1 = 0x1504, kSeCtl = 0x2000,
+                              kVpVAddr = 0x202C, kVpSslAddr = 0x2034, kTvl2d = 0x2054, kTvl3d = 0x2060,
+                              kTvlMp = 0x206C;
+    static constexpr uint32_t kVpBase = 0x20000, kVpSize = 0x10000;
+    static constexpr uint32_t kIstsGint = 1u << 0, kIstsFeTrap = 1u << 4, kIstsFeNotify = 1u << 5,
+                              kIstsFeVoice = 1u << 6;
+    static constexpr uint32_t kFeCtlModeMask = 0xE0, kFeCtlHalted = 0x80, kFeCtlTrapped = 0xE0,
+                              kFeCtlTrapReasonMask = 0xF00, kFeCtlTrapRequested = 0xF00;
+    static constexpr uint32_t kForceIdleVoice = 1u << 15, kMethIdleVoice = 0x8000;
+    static constexpr uint32_t kSeCtlXcntMode = 0x18;
+    static constexpr unsigned kMaxVoices = 256;
+    static constexpr uint32_t kVoiceSize = 0x80, kNoVoice = 0xFFFF;
+    // Voice structure fields (NV_PAVS_VOICE_*).
+    static constexpr uint32_t kVoFmt = 0x04, kVoPslStart = 0x20, kVoPshSample = 0x24, kVoState = 0x54,
+                              kVoOffset = 0x58, kVoNext = 0x5C, kVoPitchLink = 0x7C;
+    static constexpr uint32_t kFmtPersist = 1u << 23, kFmtStream = 1u << 24, kFmtLoop = 1u << 25;
+    static constexpr uint32_t kStatePaused = 1u << 18, kStateNew = 1u << 20, kStateActive = 1u << 21;
+    static constexpr uint32_t kEnvRelease = 6;
+    // NV1BA0 PIO methods (offsets inside the VP window).
+    static constexpr uint32_t kMAntecedent = 0x120, kMVoiceOn = 0x124, kMVoiceOff = 0x128, kMVoiceRelease = 0x12C,
+                              kMVoicePause = 0x140, kMCurrentSsl = 0x190, kMCurrentVoice = 0x2F8,
+                              kMVoiceLock = 0x2FC, kMSslA = 0x320, kMSslB = 0x35C, kMPitch = 0x37C,
+                              kMBufBase = 0x3A0, kMBufLbo = 0x3A4, kMBufCbo = 0x3D8, kMBufEbo = 0x3DC,
+                              kMSslSegFirst = 0x600, kMSslSegLast = 0x7FF;
 
     // Guest time source for XGSCNT, in nanoseconds (the scheduler's clock in the runtime). Must be signal-safe.
     struct Clock {
@@ -76,6 +121,16 @@ public:
     // Raises interrupt status bits (a source inside the APU model; none yet besides tests).
     void raise(uint32_t ists_bits);
 
+    // Voice processor: runs `frames` 32-sample frames now (frame() calls it on the guest clock; tests call it
+    // directly). Returns the frames run (fewer when the front end traps or is halted, or XCNTMODE is off).
+    unsigned vp_run(unsigned frames);
+    uint64_t vp_frames() const { return vp_frames_; }
+    uint64_t vp_methods() const { return vp_methods_; }
+    uint64_t vp_voices_on() const { return voices_on_; }
+    uint64_t vp_voices_ended() const { return voices_ended_; }
+    uint64_t vp_notifies() const { return notifies_; }
+    uint64_t vp_traps() const { return traps_; }
+
     static bool mmio_read(void* user, uint32_t off, unsigned size, uint64_t& value);
     static bool mmio_write(void* user, uint32_t off, unsigned size, uint64_t value);
 
@@ -83,8 +138,31 @@ private:
     uint32_t reg(uint32_t off) const { return static_cast<uint32_t>(regs_.peek(off, 4)); }
     void store(uint32_t off, uint32_t v);
     void update_irq();
+    // Voice processor internals (apu.cpp). Voice structure access goes through ram_; a missing page reads 0.
+    void fe_method(uint32_t method, uint32_t arg);
+    uint32_t voice_rd(uint32_t v, uint32_t field) const;
+    void voice_wr(uint32_t v, uint32_t field, uint32_t mask, uint32_t value);
+    uint32_t phys_rd32(uint32_t pa) const;
+    void phys_wr32(uint32_t pa, uint32_t v);
+    void voice_off(uint32_t v);
+    void notify(uint32_t v, unsigned notifier);
+    bool vp_runnable() const;
+    bool vp_frame();  // false: the front end trapped
+    void vp_voice(uint32_t v);
+
+    struct VoiceState {
+        uint32_t ssl_base[2] = {0, 0};
+        uint8_t ssl_count[2] = {0, 0};
+        uint8_t ssl_index = 0, ssl_seg = 0;
+        bool locked = false;
+        uint32_t frac = 0;  // sub-sample position, 1/65536
+    };
 
     StubDevice regs_;
+    VoiceState voices_[kMaxVoices];
+    uint32_t ssl_base_page_ = 0;
+    int64_t vp_last_ns_ = -1;
+    uint64_t vp_frames_ = 0, vp_methods_ = 0, voices_on_ = 0, voices_ended_ = 0, notifies_ = 0, traps_ = 0;
     RamView ram_;
     Clock clock_;
     IrqSink* irq_ = nullptr;

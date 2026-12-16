@@ -31,6 +31,7 @@
 #include "path_map.hpp"
 #include "session.hpp"
 #include "settings_bridge.hpp"
+#include "thread_cores.hpp"
 #include "xbox_pad_bridge.hpp"
 #if NGB_HAVE_PGRAPH_VK
 #include "vk_renderer.hpp"
@@ -39,6 +40,23 @@
 namespace {
 
 using namespace ngb;
+
+// R-05: one core per busy thread (src/platform/thread_cores.hpp). Chosen once at start, before the threads exist.
+platform::CorePlan g_cores;
+
+platform::CorePlan choose_cores() {
+    platform::CoreRequest want;
+    platform::parse_core_spec(NGB_CORES_DEFAULT, &want);   // a bad compile-time string keeps the 0,1,2 default
+    u64 avail = 0;
+    if (R_FAILED(svcGetInfo(&avail, InfoType_CoreMask, CUR_PROCESS_HANDLE, 0))) avail = 0;   // unknown: do not pin
+    return platform::plan_cores(avail, want);
+}
+
+// Pins the calling thread to its role's core (a no-op when the role is unpinned). Returns the libnx result.
+Result pin_current_thread(platform::ThreadRole r) {
+    if (g_cores.ideal(r) < 0) return 0;
+    return svcSetThreadCoreMask(CUR_THREAD_HANDLE, g_cores.ideal(r), (u32)g_cores.affinity(r));
+}
 
 struct BootJob {
     std::string argv0;
@@ -91,6 +109,7 @@ boot::GameFrames* start_renderer(sw::DisplayStack& display, const std::function<
     // Never destroyed: a guest thread may still be inside the tap when main returns (the process exits right after).
     boot::GameFrames* gf = new boot::GameFrames;
     boot::GameFrames::Options o;
+    o.on_render_thread = [] { pin_current_thread(platform::ThreadRole::Render); };
     std::string why = "presenter is not Vulkan";
 #if NGB_HAVE_VULKAN
     if (sw::VkBackend* vk = display.vulkan()) {
@@ -102,6 +121,8 @@ boot::GameFrames* start_renderer(sw::DisplayStack& display, const std::function<
         d.device = vk->device();
         d.queue_family = vk->queue_family();
         d.queue = vk->queue();
+        d.queue_lock = &boot::GameFrames::queue_lock();
+        vk->set_queue_lock(d.queue_lock);   // both sides lock only around queue calls (R-06)
         if (gf->start_vulkan(&d, o, &why)) {
             gf->install();
             ms("RENDERER", "kind=vulkan shared-device=nxvk");
@@ -136,6 +157,17 @@ int main(int argc, char** argv) {
     namespace ms = present::milestone;
     milestone(ms::kStart, std::string(version) + " game-build");
 
+    // Core layout (R-05): this (main, presenter) thread goes on its core now; the render thread pins itself on its
+    // first method, the boot thread is created on its core below.
+    g_cores = choose_cores();
+    {
+        const Result pr = pin_current_thread(platform::ThreadRole::Presenter);
+        char b[128];
+        std::snprintf(b, sizeof b, "guest=%d render=%d presenter=%d relocated=%d shared=%d rc=0x%x",
+                      g_cores.core[0], g_cores.core[1], g_cores.core[2], g_cores.relocated, g_cores.shared, (unsigned)pr);
+        milestone("THREAD_CORES", b);
+    }
+
     sw::DisplayStack display;
     present::OutputMode mode = console_mode();
     present::Presenter* active = display.open(mode, [&](const char* n, const std::string& d) { milestone(n, d); });
@@ -144,8 +176,8 @@ int main(int argc, char** argv) {
         ml.close();
         return console_fallback(argc, argv, version);
     }
-    present::Presenter& presenter = *active;
-    milestone(ms::kDisplayOk, std::string("backend=") + presenter.backend_name());
+    present::Presenter* pres = active;   // R-06 may switch it to the framebuffer presenter mid-run
+    milestone(ms::kDisplayOk, std::string("backend=") + pres->backend_name());
     {
         char saves[512];
         const int src = ngb_boot_prepare_saves(argv0.c_str(), saves, sizeof saves);
@@ -154,22 +186,20 @@ int main(int argc, char** argv) {
     // Renderer and input bridge go in before the boot thread: the NV2A model picks the tap up when the boot attaches
     // guest RAM, and the USB/XID model looks the pad source up when it exists.
     boot::GameFrames& frames = *start_renderer(display, milestone);
-    const bool gpu_shared = frames.kind() == boot::GameFrames::Kind::Vulkan;
-    auto queue_guard = [&]() {
-        return gpu_shared ? std::unique_lock<std::mutex>(boot::GameFrames::queue_lock()) : std::unique_lock<std::mutex>();
-    };
     static platform::XboxPadBridge pad_bridge;   // static: the guest may read it until the process exits
     platform::set_pad_source(&pad_bridge);
 
     BootJob job;
     job.argv0 = argv0;
     Thread boot_thread;
-    const bool threaded = R_SUCCEEDED(threadCreate(&boot_thread, boot_thread_main, &job, nullptr, kBootStack, 0x2C, -2)) &&
+    const int boot_core = g_cores.ideal(platform::ThreadRole::Guest);
+    const bool threaded = R_SUCCEEDED(threadCreate(&boot_thread, boot_thread_main, &job, nullptr, kBootStack, 0x2C,
+                                                   boot_core >= 0 ? boot_core : -2)) &&
                           R_SUCCEEDED(threadStart(&boot_thread));
     if (!threaded) {
         milestone(ms::kFail, "boot-thread");
         frames.stop();
-        presenter.close();
+        pres->close();
         ml.close();
         return console_fallback(argc, argv, version);
     }
@@ -179,8 +209,8 @@ int main(int argc, char** argv) {
     overlay::SessionConfig sc;
     sc.settings_path = root + "/settings.toml";
     sc.mode = to_settings(mode);
-    sc.surface_w = presenter.extent().w;
-    sc.surface_h = presenter.extent().h;
+    sc.surface_w = pres->extent().w;
+    sc.surface_h = pres->extent().h;
     // The pause gate lives in boot_runtime.cpp; this adapter forwards to it through the C interface.
     struct BootPause final : overlay::IGamePause {
         bool want = false;
@@ -221,19 +251,14 @@ int main(int argc, char** argv) {
         last = t;
 
         const present::OutputMode m = console_mode();
-        if (m != presenter.mode()) {
-            bool ok;
-            {
-                auto q = queue_guard();
-                ok = presenter.set_mode(m);
-            }
-            if (!ok) {
+        if (m != pres->mode()) {
+            if (!pres->set_mode(m)) {
                 milestone(ms::kFail, "swapchain-recreate");
                 rc = 1;
                 break;
             }
             session.set_mode(to_settings(m));
-            session.set_surface(presenter.extent().w, presenter.extent().h);
+            session.set_surface(pres->extent().w, pres->extent().h);
             milestone(ms::kModeChange, std::string("mode=") + present::mode_name(m));
         }
 
@@ -282,18 +307,36 @@ int main(int argc, char** argv) {
         if (!have_game_frame) {
             bi.running = !done;
             bi.status = done ? job.status : std::string();
-            bi.mode = presenter.mode();
+            bi.mode = pres->mode();
             bi.pause_requested = session.pause_requested();
             bi.paused = ngb_boot_parked() != 0;
-            bi.frame = presenter.stats().frames;
-            present::build_boot(dl, presenter.extent(), bi);
+            bi.frame = pres->stats().frames;
+            present::build_boot(dl, pres->extent(), bi);
         }
         session.draw(dl);
-        bool presented;
-        {
-            auto q = queue_guard();
-            presented = have_game_frame ? presenter.present_over(&game_frame, dl, present::kBootClear)
-                                        : presenter.present(dl, present::kBootClear);
+        const bool presented = have_game_frame ? pres->present_over(&game_frame, dl, present::kBootClear)
+                                               : pres->present(dl, present::kBootClear);
+        // R-06: Vulkan failed mid-run. The renderer switches to the CPU on its own thread (GameFrames::gpu_lost);
+        // the presenter switches to the framebuffer here, and the device goes once the renderer has released it.
+        bool lost = frames.gpu_lost();
+#if NGB_HAVE_VULKAN
+        if (!presented && display.vulkan() && display.vulkan()->fatal()) lost = true;
+#endif
+        if (lost && pres->backend_name() != std::string("nwindow-fb")) {
+            milestone("RENDERER_FALLBACK", "renderer=" + std::string(boot::GameFrames::kind_name(frames.kind())) +
+                                               " reason=" + (frames.gpu_lost() ? frames.lost_reason() : "presenter"));
+            pres = display.fallback_to_framebuffer(pres->mode(), [&](const char* n, const std::string& d) { milestone(n, d); });
+            if (!pres) {
+                milestone(ms::kFail, "framebuffer-fallback");
+                rc = 1;
+                break;
+            }
+            session.set_surface(pres->extent().w, pres->extent().h);
+            continue;
+        }
+        if (frames.gpu_lost()) {
+            frames.release_lost_gpu();
+            display.release_vulkan();
         }
         if (!presented) {
             milestone(ms::kFail, "present");
@@ -305,12 +348,9 @@ int main(int argc, char** argv) {
     pad.rumble_stop();
     milestone("RENDERER_STATS", frames.summary() + " pad_publishes=" + std::to_string(pad_bridge.publishes()));
     frames.stop();       // joins the render thread; the shared device is idle after it
-    {
-        auto q = queue_guard();
-        presenter.close();
-    }
+    pres->close();
     ngb_boot_runtime_exit();
-    milestone(rc == 0 ? ms::kExitOk : ms::kFail, "frames=" + std::to_string(presenter.stats().frames));
+    milestone(rc == 0 ? ms::kExitOk : ms::kFail, "frames=" + std::to_string(pres->stats().frames));
     ml.close();
     return rc;   // the boot thread (if still running) dies with the process
 }

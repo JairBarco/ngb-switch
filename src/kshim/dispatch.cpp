@@ -139,6 +139,7 @@ std::array<Bridge, kLastOrdinal + 1> make_table() {
     BR(149, x.ret(k.KeSetTimer(x.a(0), static_cast<int64_t>(x.a64(1)), x.a(3))));
     BR(150, x.ret(k.KeSetTimerEx(x.a(0), static_cast<int64_t>(x.a64(1)), static_cast<int32_t>(x.a(3)), x.a(4))));
     BR(151, k.KeStallExecutionProcessor(x.a(0)));
+    BR(153, x.ret(k.KeSynchronizeExecution(x.a(0), x.a(1), x.a(2))));
     BR(158, x.ret(k.KeWaitForMultipleObjects(x.a(0), x.a(1), x.a(2), x.a(3), x.a(4), x.a(5), x.a(6), x.a(7))));
     BR(159, x.ret(k.KeWaitForSingleObject(x.a(0), x.a(1), x.a(2), x.a(3), x.a(4))));
     BR(160, x.ret(k.KfRaiseIrql(static_cast<uint8_t>(x.a(0)))));

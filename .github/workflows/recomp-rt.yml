@@ -52,13 +52,45 @@ jobs:
       image: devkitpro/devkita64:20260219@sha256:1fc388c3a0d34bd2045a6dadcb1020e069d5f876a187fd705de14b4440c00282
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Compile and link ngb-switch.nro from the fixture and our runtime
-        run: make APP=ngb-switch NGB_GEN_DIR=tests/fixtures/synthetic_lift NGB_GEN_TYPES_H=fixture_types.h -j"$(nproc)"
-      - name: Check the NRO and that every runtime symbol came from our sources
+      - name: Compile and link ngb-switch.nro from the fixture and our runtime (default profile, ADR 0026)
         run: |
+          make APP=ngb-switch NGB_GEN_DIR=tests/fixtures/synthetic_lift NGB_GEN_TYPES_H=fixture_types.h -j"$(nproc)"
           test -s ngb-switch.nro
           ls -l ngb-switch.nro
+      - name: Check that every runtime symbol came from our sources (profile without LTO, which inlines and drops them)
+        run: |
+          make APP=ngb-switch NGB_GEN_DIR=tests/fixtures/synthetic_lift clean
+          make APP=ngb-switch NGB_GEN_DIR=tests/fixtures/synthetic_lift NGB_GEN_TYPES_H=fixture_types.h \
+            NGB_LTO=0 NGB_GEN_HIDDEN=0 -j"$(nproc)"
+          test -s ngb-switch.nro
           for s in recomp_lookup_kernel recomp_lookup_manual g_regs g_xbox_mem_offset xbox_PortIn recomp_unimpl \
                    ngb_boot_prepare_saves _ZN3ngb4boot10GameFrames9start_cpuERKNS1_7OptionsE; do
             /opt/devkitpro/devkitA64/bin/aarch64-none-elf-nm ngb-switch.elf | grep -qw "$s" || { echo "missing $s"; exit 1; }
+          done
+      - name: "Other optimisation profiles still link (ADR 0026): runtime-only LTO, PGO instrumentation, function order"
+        run: |
+          NM=/opt/devkitpro/devkitA64/bin/aarch64-none-elf-nm
+          OBJDUMP=/opt/devkitpro/devkitA64/bin/aarch64-none-elf-objdump
+          G="NGB_GEN_DIR=tests/fixtures/synthetic_lift NGB_GEN_TYPES_H=fixture_types.h"
+          for p in "NGB_LTO=rt" "NGB_LTO=0 NGB_PGO_GEN=1" "NGB_FUNC_ORDER=tests/fixtures/func_order.ld"; do
+            make APP=ngb-switch NGB_GEN_DIR=tests/fixtures/synthetic_lift clean
+            # shellcheck disable=SC2086  # $G and $p are lists of make variables, split on purpose
+            make APP=ngb-switch $G $p -j"$(nproc)"
+            test -s ngb-switch.nro && echo "$p: $(stat -c %s ngb-switch.nro) bytes"
+            case "$p" in
+              NGB_LTO=rt)
+                # Lifted objects are real objects here: they must reach runtime globals without GOT loads.
+                $OBJDUMP -r build-game/fixture_prog.o > relocs.txt
+                grep -q 'g_xbox_mem_offset' relocs.txt || { echo "fixture_prog.o does not reference g_xbox_mem_offset"; exit 1; }
+                if grep -E 'GOT' relocs.txt; then echo "GOT relocations in a lifted object (NGB_GEN_HIDDEN=1)"; exit 1; fi ;;
+              NGB_FUNC_ORDER=*)
+                # _start (libnx crt0) stays at the start of .text, and the listed function comes before main.
+                text=$($OBJDUMP -h ngb-switch.elf | awk '$2==".text"{print $4}')
+                start=$($NM ngb-switch.elf | awk '$3=="_start"{print $1}')
+                hot=$($NM ngb-switch.elf | awk '$3=="ngb_fiber_entry_c"{print $1}')
+                main=$($NM ngb-switch.elf | awk '$3=="main"{print $1}')
+                echo ".text $text, _start $start, ngb_fiber_entry_c $hot, main $main"
+                [ "$start" = "$text" ] || { echo "_start is not at the start of .text"; exit 1; }
+                [ "$((0x$hot))" -lt "$((0x$main))" ] || { echo "the ordering file was not applied"; exit 1; } ;;
+            esac
           done

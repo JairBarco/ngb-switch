@@ -195,7 +195,7 @@ void Kelvin::unhandled(std::uint32_t key) {
 
 void Kelvin::feature(const char* what) {
     ++st_.unsupported_features;
-    if (++features_[what] == 1 && log_) log_(std::string("[pgraph] unsupported feature: ") + what + " (first use)");
+    if (++features_[what] == 1 && log_) log_(std::string("[pgraph] unsupported feature: ") + what + " (first use)");  // `what` is a literal
 }
 
 NvSurface Kelvin::surface() const {
@@ -649,27 +649,28 @@ NvTexStage Kelvin::texture_stage(int i, unsigned mode) {
     if (ce != tex_cache_.end() && ce->second.frame == st_.flips) {
         tex = ce->second.tex;
     } else if (src) {
-        std::uint64_t sh = fnv1a64(src, bytes);
-        if (pal) sh ^= fnv1a64(pal, pal_n * 4) * 31;
+        std::uint64_t sh = hash64_fast(src, bytes);
+        if (pal) sh ^= hash64_fast(pal, pal_n * 4, 31);
         if (ce != tex_cache_.end() && ce->second.src_hash == sh) {
             ce->second.frame = st_.flips;
             tex = ce->second.tex;
         } else {
             auto fresh = std::make_shared<NvTexture>();
             bool ok = nv_tex_decode(fmt, src, bytes, w, h, pitch, &fresh->rgba, pal, pal ? pal_n : 0);
-            std::uint64_t hh = ok ? fnv1a64(fresh->rgba.data(), fresh->rgba.size()) : 0;
             for (int l = 1; ok && l < nlev; ++l) {
                 fresh->mips.emplace_back();
                 const std::size_t o = lev_off[static_cast<std::size_t>(l)];
                 ok = nv_tex_decode(fmt, src + o, bytes - o, std::max(1, w >> l), std::max(1, h >> l), pitch,
                                    &fresh->mips.back(), pal, pal ? pal_n : 0);
-                if (ok) hh = hh * 1099511628211ull ^ fnv1a64(fresh->mips.back().data(), fresh->mips.back().size());
             }
             if (ok) {
                 fresh->w = w;
                 fresh->h = h;
-                fresh->hash = hh ^ (static_cast<std::uint64_t>(w) << 48) ^ (static_cast<std::uint64_t>(h) << 32) ^
-                              (static_cast<std::uint64_t>(nlev) << 40);
+                // Identity for the GPU texture cache: the same source (and palette) bytes decoded with the same format,
+                // size, pitch and level count give the same texels, so no hash over the decoded pixels is needed.
+                fresh->hash = mix64(sh ^ mix64(static_cast<std::uint64_t>(fmt) << 56 ^ static_cast<std::uint64_t>(w) << 40 ^
+                                               static_cast<std::uint64_t>(h) << 24 ^ static_cast<std::uint64_t>(nlev) << 16 ^
+                                               static_cast<std::uint64_t>(pitch)));
                 if (tex_cache_.size() >= kTexCacheMax) tex_cache_.clear();
                 tex_cache_[key] = TexEntry{fresh, sh, st_.flips};
                 tex = fresh;
@@ -679,9 +680,12 @@ NvTexStage Kelvin::texture_stage(int i, unsigned mode) {
     if (!tex) {
         ++st_.texture_failures;
         if (!info.known) {
-            char b[48];
-            std::snprintf(b, sizeof b, "texture format 0x%02x not decoded", fmt);
-            feature(b);
+            ++st_.unsupported_features;
+            if (unknown_tex_fmt_[fmt & 0xFF]++ == 0 && log_) {
+                char b[80];
+                std::snprintf(b, sizeof b, "[pgraph] unsupported feature: texture format 0x%02x not decoded (first use)", fmt);
+                log_(b);
+            }
         }
         return st;
     }

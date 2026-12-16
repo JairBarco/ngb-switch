@@ -6,7 +6,6 @@
 namespace ngb::pgraph {
 
 namespace {
-constexpr int kFullWaitUs = 20000;
 constexpr std::uint32_t kFlipIncrementWrite = 0x012C;
 
 inline std::int64_t now_us() {
@@ -26,21 +25,34 @@ void PgraphTap::method(const dev::Nv2aMethod& m) {
     if (!running_.load(std::memory_order_acquire)) return;
     const std::uint64_t h = head_.load(std::memory_order_relaxed);
     if (h - tail_.load(std::memory_order_acquire) > mask_) {
-        // Overflowing (an earlier wait timed out and the ring has not drained since): drop at once, so a stalled
-        // render thread costs the guest one bounded wait, not kFullWaitUs per method.
+        // Hung render thread (an earlier wait saw no progress and the ring has not drained since): drop at once.
         if (overflowing_) {
             dropped_.fetch_add(1, std::memory_order_relaxed);
             return;
         }
-        const std::int64_t t0 = now_us();
-        while (h - tail_.load(std::memory_order_acquire) > mask_) {
-            if (now_us() - t0 > kFullWaitUs) {
+        // Backpressure: wait while the render thread makes progress; give up only after stall_ms without any.
+        full_waits_.fetch_add(1, std::memory_order_relaxed);
+        const std::int64_t t0 = now_us(), stall = static_cast<std::int64_t>(opt_.stall_ms) * 1000;
+        std::int64_t last_progress = t0;
+        std::uint64_t seen = tail_.load(std::memory_order_acquire);
+        unsigned spins = 0;
+        while (h - seen > mask_) {
+            const std::int64_t t = now_us();
+            if (t - last_progress > stall) {
                 overflowing_ = true;
+                full_wait_us_.fetch_add(static_cast<std::uint64_t>(t - t0), std::memory_order_relaxed);
                 dropped_.fetch_add(1, std::memory_order_relaxed);
                 return;
             }
-            std::this_thread::yield();
+            if (++spins < 64) std::this_thread::yield();
+            else std::this_thread::sleep_for(std::chrono::microseconds(50));
+            const std::uint64_t now_tail = tail_.load(std::memory_order_acquire);
+            if (now_tail != seen) {
+                seen = now_tail;
+                last_progress = now_us();
+            }
         }
+        full_wait_us_.fetch_add(static_cast<std::uint64_t>(now_us() - t0), std::memory_order_relaxed);
     }
     overflowing_ = false;
     ring_[h & mask_] = Rec{m.method, m.param, m.grclass};
@@ -71,22 +83,36 @@ void PgraphTap::stop() {
 }
 
 void PgraphTap::run() {
+    std::unique_ptr<Rec[]> buf(new Rec[kBatch]);
+    unsigned idle = 0;
     while (running_.load(std::memory_order_acquire)) {
-        std::uint64_t t = tail_.load(std::memory_order_relaxed);
+        const std::uint64_t t = tail_.load(std::memory_order_relaxed);
         const std::uint64_t h = head_.load(std::memory_order_acquire);
         if (t == h) {
-            std::this_thread::sleep_for(std::chrono::microseconds(200));
+            // Short spin first (the producer is usually mid-frame), then sleep so an idle title costs no CPU.
+            if (++idle < 256) std::this_thread::yield();
+            else std::this_thread::sleep_for(std::chrono::microseconds(100));
             continue;
         }
-        while (t != h) {
-            const Rec r = ring_[t & mask_];
-            // Release the slot before the (possibly slow) consumer runs only for non-flip records: a flip must be
-            // fully processed (frame rendered) before the producer resumes.
-            if (!(r.cls == 0x97 && r.method == kFlipIncrementWrite)) tail_.store(t + 1, std::memory_order_release);
-            consumer_->method(r.cls, r.method, r.param);
-            ++t;
-            tail_.store(t, std::memory_order_release);
+        idle = 0;
+        std::size_t n = static_cast<std::size_t>(h - t < kBatch ? h - t : kBatch);
+        bool flip = false;
+        for (std::size_t i = 0; i < n; ++i) {
+            buf[i] = ring_[(t + i) & mask_];
+            if (buf[i].cls == 0x97 && buf[i].method == kFlipIncrementWrite) {
+                n = i + 1;   // a flip ends its batch
+                flip = true;
+                break;
+            }
         }
+        // Release the copied slots before decoding, except a flip: it must be fully processed (frame rendered)
+        // before the producer, which waits for it, resumes.
+        tail_.store(t + n - (flip ? 1 : 0), std::memory_order_release);
+        const std::int64_t t0 = now_us();
+        consumer_->batch(buf.get(), n);
+        busy_us_.fetch_add(static_cast<std::uint64_t>(now_us() - t0), std::memory_order_relaxed);
+        batches_.fetch_add(1, std::memory_order_relaxed);
+        if (flip) tail_.store(t + n, std::memory_order_release);
     }
 }
 
@@ -97,6 +123,10 @@ PgraphTap::Counters PgraphTap::counters() const {
     c.dropped = dropped_.load(std::memory_order_relaxed);
     c.flip_waits = flip_waits_.load(std::memory_order_relaxed);
     c.flip_timeouts = flip_timeouts_.load(std::memory_order_relaxed);
+    c.full_waits = full_waits_.load(std::memory_order_relaxed);
+    c.full_wait_us = full_wait_us_.load(std::memory_order_relaxed);
+    c.batches = batches_.load(std::memory_order_relaxed);
+    c.busy_us = busy_us_.load(std::memory_order_relaxed);
     return c;
 }
 

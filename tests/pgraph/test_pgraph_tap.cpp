@@ -72,15 +72,16 @@ struct Blocked final : PgraphTap::Consumer {
 };
 }  // namespace
 
-// A stalled render thread costs the producer one bounded wait, then methods are dropped (counted) without waiting.
+// A hung render thread (no progress for stall_ms) costs the producer one bounded wait, then methods are dropped
+// (counted) without waiting.
 TEST(full_ring_drops_without_waiting_again) {
-    PgraphTap tap(PgraphTap::Options{8, 0});  // 256 records
+    PgraphTap tap(PgraphTap::Options{8, 0, 50});  // 256 records, hung after 50 ms without progress
     Blocked c;
     tap.start(&c);
     const auto t0 = std::chrono::steady_clock::now();
     for (std::uint32_t i = 0; i < 2000; ++i) tap.method(meth(0x1818, i));
     const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
-    CHECK(ms < 1000);  // without the overflow state: ~1700 waits of 20 ms
+    CHECK(ms < 1000);  // without the overflow state: ~1700 waits of 50 ms
     CHECK(tap.counters().dropped > 1000u);
     c.release.store(true);
     for (int spin = 0; spin < 2000 && tap.counters().consumed < tap.counters().pushed; ++spin)
@@ -91,6 +92,49 @@ TEST(full_ring_drops_without_waiting_again) {
     tap.stop();
     CHECK_EQ(tap.counters().pushed + tap.counters().dropped, 2001u);
     CHECK_EQ(c.seen.load(), tap.counters().pushed);
+}
+
+namespace {
+struct Slow final : PgraphTap::Consumer {
+    std::atomic<std::uint64_t> seen{0}, batches{0};
+    void method(std::uint32_t, std::uint32_t, std::uint32_t) override {
+        std::this_thread::sleep_for(std::chrono::microseconds(20));
+        seen.fetch_add(1);
+    }
+    void batch(const Item* it, std::size_t n) override {
+        batches.fetch_add(1);
+        for (std::size_t i = 0; i < n; ++i) method(it[i].cls, it[i].method, it[i].param);
+    }
+};
+}  // namespace
+
+// A render thread slower than the producer but still making progress: backpressure, never a drop (gameplay rule).
+TEST(slow_render_thread_gets_backpressure_not_drops) {
+    PgraphTap tap(PgraphTap::Options{8, 0, 200});  // 256 records
+    Slow c;
+    tap.start(&c);
+    for (std::uint32_t i = 0; i < 5000; ++i) tap.method(meth(0x1818, i));
+    for (int spin = 0; spin < 5000 && tap.counters().consumed < tap.counters().pushed; ++spin)
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    tap.stop();
+    const PgraphTap::Counters k = tap.counters();
+    CHECK_EQ(k.dropped, 0u);
+    CHECK_EQ(k.pushed, 5000u);
+    CHECK_EQ(c.seen.load(), 5000u);
+    CHECK(k.full_waits > 0u && k.full_wait_us > 0u);
+    CHECK(c.batches.load() < 5000u);   // popped in batches
+    CHECK(k.batches == c.batches.load());
+}
+
+// A flip ends its batch, and the producer resumes only after it was handled.
+TEST(flip_ends_its_batch) {
+    PgraphTap tap(PgraphTap::Options{10, 1000});
+    Slow c;
+    tap.start(&c);
+    for (std::uint32_t i = 0; i < 300; ++i) tap.method(meth(0x1818, i));
+    tap.method(meth(0x012C, 0));
+    CHECK_EQ(c.seen.load(), 301u);
+    tap.stop();
 }
 
 TEST(memory_without_model_is_null) {

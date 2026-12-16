@@ -23,6 +23,7 @@
 #include <cstdint>
 #include <functional>
 #include <map>
+#include <unordered_map>
 #include <memory>
 #include <string>
 #include <tuple>
@@ -107,7 +108,9 @@ private:
     KelvinStats st_;
     VpStats vps_;
     std::map<std::uint32_t, std::uint64_t> unimpl_;
-    std::map<std::string, std::uint64_t> features_;
+    // Keyed by the string literal's address: a hot draw path calls feature() per draw, so no std::string is built.
+    std::unordered_map<const char*, std::uint64_t> features_;
+    std::array<std::uint64_t, 256> unknown_tex_fmt_{};
 
     // Context DMA objects (RAMIN instance offsets).
     std::uint32_t dma_a_ = 0, dma_b_ = 0, dma_color_ = 0, dma_zeta_ = 0, dma_vtx_a_ = 0, dma_vtx_b_ = 0;

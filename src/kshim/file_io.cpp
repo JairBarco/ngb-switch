@@ -182,6 +182,7 @@ NTSTATUS Kernel::create_file(uint32_t handle_va, uint32_t access, uint32_t oa_va
     std::string name;
     NTSTATUS err;
     if (!object_name(oa_va, name, err)) return err;
+    if (diag.wants(Sev::Debug)) diag.debug(std::string(who) + ": '" + name + "' disposition " + std::to_string(disposition));
     Resolved r = FileOps::resolve(*this, name, who);
     if (!nt_success(r.status)) return r.status;
 
@@ -255,6 +256,7 @@ NTSTATUS Kernel::create_file(uint32_t handle_va, uint32_t access, uint32_t oa_va
     ob.dereference(body);  // the handle now holds the only reference
     if (!nt_success(s2)) return s2;
     mem.wr32(handle_va, h);
+    if (diag.wants(Sev::Debug)) diag.debug(std::string(who) + ": handle " + hex32(h) + " for '" + name + "'");
     if (iosb_va) {
         mem.wr32(iosb_va, st::SUCCESS);
         mem.wr32(iosb_va + 4, info);

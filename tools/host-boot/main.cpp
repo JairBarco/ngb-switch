@@ -21,6 +21,7 @@
 #include <csignal>
 #include <execinfo.h>
 #include <unistd.h>
+#include <pthread.h>
 #include <cstddef>
 #include <vector>
 #include <chrono>
@@ -98,6 +99,26 @@ public:
 ScriptedPads g_pads;
 
 
+// Stack sampler (--sample-ms N, local triage): every N host milliseconds a watcher thread signals the boot thread, whose
+// handler prints the guest register block's first eight words and the host backtrace (lifted functions are named
+// sub_<VA>, so this is the running guest thread's call chain) to stderr. Same signal-safety rules as on_crash.
+pthread_t g_boot_thread;
+void on_sample(int) {
+    put("sample guest_ms 0x");
+    put_hex(static_cast<uint64_t>(ngb::boot::guest_ms()), 8);
+    put(" regs:");
+    if (ngb_rt_regs_size() <= sizeof g_crash_regs) ngb_rt_regs_save(g_crash_regs);
+    for (int i = 0; i < 8; ++i) {
+        put(" ");
+        put_hex(g_crash_regs[i], 8);
+    }
+    put("\n");
+    void* frames[64];
+    const int nf = backtrace(frames, 64);
+    backtrace_symbols_fd(frames, nf, 2);
+    put("end sample\n");
+}
+
 void install_crash_handler() {
     void* warm[1];
     (void)backtrace(warm, 1);  // the first call may load the unwinder (and allocate): do it outside the handler
@@ -139,6 +160,24 @@ int main(int argc, char** argv) {
                 std::_Exit(4);
             }).detach();
         }
+        else if (a == "--sample-ms" && v) {
+            const int secs = std::atoi(argv[++i]);
+            g_boot_thread = pthread_self();
+            void* warm[1];
+            (void)backtrace(warm, 1);
+            struct sigaction sa;
+            std::memset(&sa, 0, sizeof sa);
+            sa.sa_handler = on_sample;
+            sigemptyset(&sa.sa_mask);
+            sa.sa_flags = SA_RESTART | SA_NODEFER;
+            sigaction(SIGUSR2, &sa, nullptr);
+            std::thread([secs]() {
+                for (;;) {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(secs > 0 ? secs : 1));
+                    pthread_kill(g_boot_thread, SIGUSR2);
+                }
+            }).detach();
+        }
         else if (a == "--dump" && v) {
             std::string l = argv[++i];
             for (size_t p = 0; p < l.size();) {
@@ -150,7 +189,7 @@ int main(int argc, char** argv) {
         else {
             std::fprintf(stderr, "usage: %s --xbe <default.xbe> --root <dir with game/> [--time-limit-ms N] "
                                  "[--log <file>] [--no-fault-handler] [--crash-handler] [--dump va,...] "
-                                 "[--frames N [--frames-dir <dir>]]\n", argv[0]);
+                                 "[--frames N [--frames-dir <dir>]] [--sample-ms N]\n", argv[0]);
             return 2;
         }
     }
