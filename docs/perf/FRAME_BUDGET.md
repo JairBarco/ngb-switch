@@ -162,6 +162,49 @@ CPU per frame (≈ 150 ms stock, E), FF transform 8.5 ms, 30 MB vertex upload, s
 With #92 the guest tick projects to ≈ 23 ms stock (E). The ranked plan that closes the rest is
 [ADR 0030](../adr/0030-performance-strategy-v2.md); details in [BENCH_RESULTS.md §12](../architecture/BENCH_RESULTS.md).
 
+### ADR 0030 items 4 and 5 (host, 2026-12-16, PERF-14/15)
+
+Method: a private copy of the current lift (`~/ngb-local/build-regs2`: the build-fx2 input and annotation set, stages
+`lint-annotations` to `promote-registers` re-run with `main` at `1a9b9e3`, so it includes #92's MMIO rewrite (370
+direct and 238,410 guarded accesses, 74 left to the fault path, `NGB_MMIO_CLASSIFY=auto` without a site list), #102's
+discover fix and #104 with the review fixes), toolkit `7f884229`, `tools/host-boot` from that `main` with
+`GEN_OPT="-O2 -DNGB_PERF=1"`; "before" is the same lift with `-DNGB_SSE_NEON=0` and without the promotion stage.
+Fresh root per run, the PERF-7..13 input script and deterministic clock, renderer off, Apple M1 under a load average of
+50-125 (other agents). Window 240-320 s of guest time (4,800 vblanks, Chapter 1 gameplay, as PERF-7..13); this
+harness build does not hit the 89.8 s crash, and the 30-88 s window before it was measured too. Instructions are
+stable to 0.2 % between runs; cycles and guest-thread CPU are the minimum of three runs, with the median in brackets
+(single runs vary up to 2.5x under this load). All 136 guest-visible counters (flips, vblanks, push-buffer words and
+methods, kernel calls by export, indirect calls, MMIO by device, fiber switches, spin edges, entry checkpoints) are
+identical in every build. Per 16.7 ms frame:
+
+| Build | Instructions | Cycles | Guest-thread CPU (H) | Stock (E, ×10) |
+|---|---|---|---|---|
+| before (#92 lift, toolkit packed helpers, no promotion) | 28.53 M | 7.22 M (7.65 M) | 2.40 ms (2.56) | 24.0 ms (25.6) |
+| item 4: packed SSE as NEON (#101, PERF-14) | 27.79 M (−2.6 %) | 6.93 M (7.02 M) | 2.30 ms (2.33) | 23.0 ms (23.3) |
+| items 4 + 5: GPR and XMM promotion (#104, PERF-15, default) | 25.28 M (−11.4 %) | 4.93 M (6.22 M) | 1.63 ms (2.09) | 16.3 ms (20.9) |
+
+30-88 s window (3,480 frames, single runs): 43.5 M → 42.0 M (item 4) → 36.3 M (items 4 + 5) instructions per frame,
+guest-thread CPU 3.46 → 3.39 → 2.70 ms.
+
+Promotion covers 11,349 of 11,561 functions (GPRs in all of them, XMM in 3,425; 59,045 sync statements); the other
+212 have too little register work outside calls to pay for the copies, and none is skipped for a `switch` (the lift
+has none). Static code (one lifted object, A64, Apple clang `-O2`): 433 k instructions, 37.1 % loads or stores before;
+508 k and 35.5 % with items 4 + 5 (the guarded MMIO accessors of #92 make every object larger; the publish and reload
+copies at sync points add 17 %). Projection (E, labelled proxy, ×10 of guest-thread CPU): item 4 −1.0 ms (−2.3 by the
+median) and item 5 −6.7 ms (−2.4 by the median) per tick, against ADR 0030's −0.5 to −1 and −2 to −4; the host
+timing under this load cannot separate them better, the instruction counts (−2.6 % and a further −9.0 %) are the
+stable figure. The guest tick goes from ≈ 24-26 to ≈ 16-21 ms stock: under the 26.7 ms per two ticks of the 30 fps
+target, above 13.3 ms for 60 fps. The console A/B is CONSOLE_TEST_CHECKLIST §11 (register promotion and NEON).
+
+The first PERF-14/15 measurement (a lift without #92 and before the review fixes to the promotion flow graph) gave
+29.89 → 29.15 → 27.00 M instructions per frame; it is superseded by the table above.
+
+### Memory (ADR 0030 item n, host, 2026-12-16)
+
+The whole-process memory budget, its planner (caps and fallback) and the host peaks in Chapter 1 gameplay are in
+[MEMORY_BUDGET.md](MEMORY_BUDGET.md). Allocation churn in the same window: 672 (1x) and 823 (2.25x + 4x MSAA) `operator new`
+calls per frame across the process (renderer included); guest fibers do not churn (121 started in 320 s, 16 live).
+
 ## G1: measured on the lifted title (host, 2026-12-15)
 
 > **Host numbers (H) and projections (E), not Switch measurements.** Measured on the founder's lift with the local
@@ -307,6 +350,55 @@ in the same A64 object; ADR 0009 B4, U until measured on the console).
 > LTO and hidden references alone were inside the noise on the host.
 > Hidden references: 1.15x on a lifted-shape arm64 microbenchmark (P). Steady idle loop unchanged (0.19 ms). Switch
 > build: +11 % wall time, 1.6 GB link, NRO +0.1 %. Details: [ADR 0026](../adr/0026-game-build-optimisation-profile.md).
+
+### zpack read-ahead and overlapped reads (ADR 0030 (m), host, 2026-12-16, PR #108)
+
+> Host (H) numbers on the M1 harness, not Switch measurements. Design: [IO_PREFETCH.md](../architecture/IO_PREFETCH.md).
+> Run: the scripted new game (menu, New Game, cutscenes skipped, into Chapter 1), 360 s of guest time, lifted code at
+> `-O2`, no renderer; the game folder as extracted (plain) or packed with zstd 19 / 128 KiB blocks from the same local
+> copy; fresh roots per run. Every run makes the same 5,589 reads (555 MB; 5,582 of them overlapped reads with an
+> event), so the guest side is identical. "Blocked" = host wall time the guest's thread of control spent in reads
+> (synchronous reads: inside the read; overlapped: issuing plus the completion point waiting or reading); "CPU" = that
+> thread's CPU time in the same places, which a loaded host does not stretch. The host was shared with other jobs:
+> load average 63 → 8 across the eight runs; the table is the second round (load ≤ 8), the first round is in brackets.
+
+| Run | Blocked total, ms | Worst single stall, ms | Guest-thread CPU in reads, ms | Block-cache hit rate | Blocks decoded on the guest side |
+|---|---|---|---|---|---|
+| Plain files (uncompressed baseline, today) | 340 (352) | 2.9 (2.6) | 245 (234) | — | — |
+| zpack before (m): synchronous, 1 MiB LRU | 1,107 (1,314) | 5.6 (25.1) | 1,024 (1,093) | 0.409 | 3,988 of 3,988 |
+| zpack after: worker read-ahead, 16 + 4 MiB cache, overlapped reads | **267** (297) | 3.7 (4.0) | **137** (151) | **0.957** | 282 of 4,166 |
+| zpack after + recorded list (from the plain run's trace) | **223** (149) | 4.8 (4.2) | **136** (104) | **0.994** | 25 of 5,359 |
+
+Per load (second round; a load = reads closer than 1 s of guest time, guest second it starts at, MB read), blocked ms /
+worst stall ms:
+
+| Load | Plain | zpack before | zpack after | after + list |
+|---|---|---|---|---|
+| boot, 0 s, 43 MB | 31 / 0.8 | 108 / 5.6 | 63 / 3.7 | 22 / 4.8 |
+| title and menus, 24 s, 141 MB | 73 / 1.5 | 286 / 2.2 | 32 / 0.9 | 28 / 0.3 |
+| new game, 117 s, 79 MB | 34 / 0.8 | 141 / 2.3 | 26 / 2.5 | 29 / 1.5 |
+| 179 s, 18 MB | 13 / 0.9 | 9 / 2.3 | 15 / 2.4 | 15 / 1.1 |
+| into Chapter 1, 183 s, 273 MB | 189 / 2.9 | 559 / 2.7 | 131 / 3.1 | 128 / 1.8 |
+
+Reading. Packing cost 3.3x the baseline's blocked time with synchronous decodes; read-ahead on the worker brings it
+under the uncompressed baseline (−76 % against zpack before, −21 % against plain files), because the guest side now
+mostly copies decoded blocks (CPU −87 %) while the worker decodes and reads ahead. The recorded list lifts the hit
+rate to 99 % and takes the first loads further down. The worst single stall stays in the 3-5 ms range, set by the
+first reads after boot (container headers and the first blocks before any stream is detected), not by load screens.
+Read-ahead wastes 344 decoded blocks (9 %) with the sequential detector alone and 1,524 (29 %) with the list, all inside the
+20 MiB cache. On the host the worker's wake-up is often slower than the read itself: 2,800-3,600 of the 5,582
+overlapped reads were run by the completion point instead (it reads a request the worker has not started), so the
+gain here comes from read-ahead, not from overlapping the guest's own reads.
+
+Console (U): the A57 decodes several times slower than the M1 (E), which makes the gain larger and the first-read
+stalls longer; SD card random reads, the worker on core 2 at 0x2D beside the presenter, and zpack in the game NRO
+(libzstd not linked yet) are open.
+
+Reproduce (local only; traces and lists hold game file names and stay under `~/ngb-local`): build the harness, then
+`NGB_IO_TRACE=<abs path> ngb-host-boot --xbe <xbe> --root <root> --time-limit-ms 360000 --input-script <script>` with
+`NGB_IO_ZPACK=0 NGB_IO_ASYNC=0` (plain), `NGB_IO_LEGACY=1 NGB_IO_ASYNC=0` (zpack before), nothing (after), or
+`NGB_IO_PREFETCH_LIST=<list>` (after + list, the list from `tools/ngb io-prefetch-list`). The `io:` line at exit has the
+totals.
 
 ## Frames
 

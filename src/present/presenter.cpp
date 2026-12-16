@@ -2,6 +2,7 @@
 #include "presenter.hpp"
 
 #include <cstdio>
+#include <string>
 
 #include "../overlay/png.hpp"
 
@@ -132,6 +133,12 @@ bool Presenter::clear(Color c) {
     return end_frame();
 }
 
+bool Presenter::set_swap_interval(int n) {
+    interval_ = n < 1 ? 1 : n;
+    interval_hw_ = b_.set_swap_interval(interval_);
+    return interval_hw_;
+}
+
 void Presenter::close() {
     in_frame_ = false;
     mode_pending_ = false;
@@ -197,6 +204,13 @@ bool NullBackend::submit_gpu(const GpuRecorder& rec) {
         return false;
     }
     events.push_back(buf);
+    return true;
+}
+
+bool NullBackend::set_swap_interval(int n) {
+    events.push_back("interval " + std::to_string(n) + (no_swap_interval ? " SOFT" : ""));
+    if (no_swap_interval) return false;
+    swap_interval = n;
     return true;
 }
 

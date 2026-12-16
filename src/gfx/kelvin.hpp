@@ -73,7 +73,10 @@ public:
     Kelvin(NvRenderer& r, NvMemory* mem) : r_(&r), mem_(mem) { reset(); }
     // Replaces the renderer between methods (R-06 fallback to the CPU renderer). Decoded state is kept; the new renderer
     // starts with empty surfaces, so the picture is complete again after the title's next full clear.
-    void set_renderer(NvRenderer& r) { r_ = &r; }
+    void set_renderer(NvRenderer& r) {
+        r_ = &r;
+        tex_cache_.clear();   // entries may hold BC blocks the new renderer does not sample (MEM-7)
+    }
     void reset();
     void set_log(Log l) { log_ = std::move(l); }
     void set_present(Present p) { present_ = std::move(p); }

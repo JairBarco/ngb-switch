@@ -72,6 +72,7 @@ void MemoryManager::take(uint32_t first, uint32_t count, MemKind kind, bool comm
         if (commit && !pg.committed) {
             pg.committed = true;
             ++committed_;
+            mem_.note_commit(i * kPageSize, kPageSize);   // lazy backing and the memory budget (ADR 0030 n)
             mem_.fill(i * kPageSize, 0, kPageSize);
         }
         pg.protect = commit ? protect : 0;

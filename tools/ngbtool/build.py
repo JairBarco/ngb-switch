@@ -17,6 +17,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import shutil
 import subprocess
 import sys
 import time
@@ -24,7 +25,7 @@ from dataclasses import dataclass, field
 from typing import Callable, Dict, List, Optional
 
 from . import (__version__, annotations, doctor, fetch, hooksplit, inputs, known_hashes, mmioclassify, mmiosites,
-               package, paths, switchbuild, toolkit, xbe, xiso)
+               package, paths, regpromote, switchbuild, toolkit, xbe, xiso)
 
 STATE_FILE = "state.json"
 LOCK_FILE = ".ngb-build.lock"
@@ -303,7 +304,7 @@ def _toolkit_run(ctx, py: str, module: str, args, log_name: str) -> None:
 
 def fp_discover(ctx):
     return {**fp_chain(ctx), "requirements": list(toolkit.REQUIREMENTS),
-            "python": ctx.o.env.get("NGB_TOOLKIT_PYTHON")}
+            "python": ctx.o.env.get("NGB_TOOLKIT_PYTHON"), "vtable_padding_seeds": 1}
 
 
 def run_discover(ctx):
@@ -323,11 +324,25 @@ def run_discover(ctx):
     seed_args = []
     for s in seeds:
         seed_args += ["--seed-functions", s]
-    _toolkit_run(ctx, py, "disasm", [xbe_path, "--force", "--analysis-json", analysis_json, "-o", d_disasm]
-                 + seed_args, logn)
-    _toolkit_run(ctx, py, "func_id", [xbe_path, "--functions", os.path.join(d_disasm, "functions.json"),
-                                      "--strings", os.path.join(d_disasm, "strings.json"),
-                                      "--xrefs", os.path.join(d_disasm, "xrefs.json"), "-o", d_func], logn)
+
+    def disasm_and_identify(extra):
+        _toolkit_run(ctx, py, "disasm", [xbe_path, "--force", "--analysis-json", analysis_json, "-o", d_disasm]
+                     + seed_args + extra, logn)
+        _toolkit_run(ctx, py, "func_id", [xbe_path, "--functions", os.path.join(d_disasm, "functions.json"),
+                                          "--strings", os.path.join(d_disasm, "strings.json"),
+                                          "--xrefs", os.path.join(d_disasm, "xrefs.json"), "-o", d_func], logn)
+
+    disasm_and_identify([])
+    # Second pass: vtable methods disasm folded into padding (toolkit.vtable_padding_seeds), so the lift has a body
+    # for every such slot instead of an icall miss that returns 0.
+    vt = _vtable_seeds(xbe_path, d_disasm, d_func)
+    if vt:
+        p = os.path.join(a, "seeds", "seeds_vtable_padding.json")
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        with open(p, "w", encoding="utf-8") as fh:
+            json.dump(vt, fh, indent=1)
+        ctx.log("  %d vtable start(s) after int3 padding added as seeds; discovering again" % len(vt))
+        disasm_and_identify(["--seed-functions", p])
     _toolkit_run(ctx, py, "abi_analysis", [xbe_path, "--disasm-dir", d_disasm, "--func-id-dir", d_func,
                                            "--output-dir", d_abi], logn)
     counts = {"functions": toolkit.count_json_list(os.path.join(d_disasm, "functions.json")),
@@ -338,7 +353,27 @@ def run_discover(ctx):
                           % ctx.path("logs", logn))
     ctx.log("  found %(functions)d functions, %(identified)d classified, %(abi_entries)d ABI entries" % counts)
     return {"xbe": xbe_path, "python": py, "disasm": d_disasm, "func_id": d_func, "abi": d_abi,
-            "seed_files": len(seeds), **counts}
+            "seed_files": len(seeds), "vtable_seeds": len(vt), **counts}
+
+
+def _vtable_seeds(xbe_path: str, d_disasm: str, d_func: str) -> List[Dict]:
+    try:
+        with open(xbe_path, "rb") as fh:
+            data = fh.read()
+        image = xbe.parse(data)
+        identified = toolkit._load_list(os.path.join(d_func, "identified_functions.json"))
+        functions = toolkit._load_list(os.path.join(d_disasm, "functions.json"))
+    except (OSError, ValueError, xbe.XbeError, toolkit.ToolkitError):
+        return []
+    code = [s for s in image.sections if s.executable]
+
+    def byte_at(va: int) -> Optional[int]:
+        for s in code:
+            if s.virtual_addr <= va < s.virtual_addr + min(s.raw_size, s.virtual_size):
+                return data[s.raw_addr + va - s.virtual_addr]
+        return None
+
+    return toolkit.vtable_padding_seeds(identified, functions, byte_at)
 
 
 def fp_lift(ctx):
@@ -459,8 +494,56 @@ def run_apply(ctx):
     return dict(c, gen=gen)
 
 
+# ---- register promotion (ADR 0030 item 5, tools/ngbtool/regpromote.py) -----------------------------------------
+
+REGPROMOTE_MODES = ("on", "all", "gpr", "off")
+
+
+def _regpromote_mode(ctx) -> str:
+    """NGB_REGPROMOTE: on (GPRs and XMM as vector locals; default), all (also the x87 stack: measured no better in
+    gameplay, PERF-15), gpr, off."""
+    mode = (ctx.o.env.get("NGB_REGPROMOTE") or "on").strip()
+    if mode not in REGPROMOTE_MODES:
+        raise StageFailed("NGB_REGPROMOTE must be one of %s, got %r" % (", ".join(REGPROMOTE_MODES), mode))
+    return mode
+
+
+def _regpromote_mmio_sync_all(ctx) -> bool:
+    """NGB_REGPROMOTE_MMIO_SYNC: guarded (default; the guarded MMIO accessors stay plain statements, ADR 0030 item 5)
+    or all (they are sync points too)."""
+    v = (ctx.o.env.get("NGB_REGPROMOTE_MMIO_SYNC") or "guarded").strip()
+    if v not in ("guarded", "all"):
+        raise StageFailed("NGB_REGPROMOTE_MMIO_SYNC must be guarded or all, got %r" % v)
+    return v == "all"
+
+
+def fp_promote(ctx):
+    return {**fp_chain(ctx), "apply": ctx.state["stages"].get("apply-annotations", {}).get("fingerprint"),
+            "version": regpromote.VERSION, "mode": _regpromote_mode(ctx),
+            "mmio_sync_all": _regpromote_mmio_sync_all(ctx)}
+
+
+def run_promote(ctx):
+    gen = ctx.outputs("apply-annotations").get("gen") or ctx.path("gen")
+    mode = _regpromote_mode(ctx)
+    if mode == "off":
+        ctx.log("  register promotion off (NGB_REGPROMOTE=off): switch-build compiles the lift as split")
+        return {"gen": gen, "mode": mode}
+    out = ctx.path("gen-promoted")
+    opts = regpromote.Options(xmm=mode in ("on", "all"), x87=mode == "all",
+                              mmio_sync_all=_regpromote_mmio_sync_all(ctx))
+    if os.path.isdir(out):
+        shutil.rmtree(out)
+    try:
+        d = regpromote.apply(gen, out, opts, lambda m: ctx.log("  " + m))
+    except (regpromote.RegPromoteError, OSError) as e:
+        raise StageFailed(str(e))
+    return dict(d, gen=out, mode=mode)
+
+
 def fp_switch(ctx):
     return {**fp_chain(ctx), "apply": ctx.state["stages"].get("apply-annotations", {}).get("fingerprint"),
+            "promote": ctx.state["stages"].get("promote-registers", {}).get("fingerprint"),
             "makefile": _lock_digest(os.path.join(ctx.o.switch_src, "Makefile")),
             "src": _tree_digest(os.path.join(ctx.o.switch_src, "src")),
             "vulkan": switchbuild.vulkan_fingerprint(ctx.o.vulkan, ctx.o.env)}
@@ -485,7 +568,8 @@ def run_switch(ctx):
         raise StageFailed("NGB_BUILD_JOBS must be a whole number, got %r" % env.get("NGB_BUILD_JOBS"))
     if jobs <= 0:
         jobs = doctor.suggested_jobs(doctor.Probe(env=env).memory_gb()[1])
-    gen = ctx.outputs("apply-annotations").get("gen") or ctx.path("gen")
+    gen = (ctx.outputs("promote-registers").get("gen") or ctx.outputs("apply-annotations").get("gen")
+           or ctx.path("gen"))
     kit = ctx.outputs("fetch-recompiler").get("toolkit") or ""
     try:
         return switchbuild.build(ctx.o.switch_src, ctx.path("build"), gen, kit, jobs, env,
@@ -532,6 +616,8 @@ STAGES: List[Stage] = [
     Stage("lift", "7", "toolkit lifter: x86 to C into gen/", run_lift, fp_lift),
     Stage("apply-annotations", "8", "local hook split of gen/ (hooks.json, manual_functions.json, patches.json)",
           run_apply, fp_apply),
+    Stage("promote-registers", "8b", "register promotion of gen/ into gen-promoted/ (NGB_REGPROMOTE, ADR 0030)",
+          run_promote, fp_promote),
     Stage("switch-build", "10", "devkitA64 build to build/ngb-switch.nro (devkitPro, wrapper or Docker)",
           run_switch, fp_switch),
     Stage("package", "11", "assemble dist/sd/switch/ngb-switch/ for the SD card", run_package, fp_package),

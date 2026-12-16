@@ -38,7 +38,11 @@ struct NvTexture {
     std::vector<std::uint8_t> rgba;  // decoded level 0
     std::vector<std::vector<std::uint8_t>> mips;  // levels 1.. (each half the previous size, at least 1x1)
     std::uint64_t hash = 0;          // identity of the decoded texels, all levels (cache key in GPU renderers)
-    int levels() const { return 1 + static_cast<int>(mips.size()); }
+    // DXT kept compressed (ADR 0030 item j, MEM-7): for a renderer whose texture_bc() is true, Kelvin stores the BC1-3
+    // blocks of every level instead of decoding them (rgba and mips stay empty). The CPU reference never gets these.
+    std::uint8_t bc = 0;                                 // 0 decoded RGBA8, 1 BC1 (DXT1), 2 BC2 (DXT3), 3 BC3 (DXT5)
+    std::vector<std::vector<std::uint8_t>> blocks;       // per level
+    int levels() const { return bc ? static_cast<int>(blocks.size()) : 1 + static_cast<int>(mips.size()); }
     int level_w(int l) const { return std::max(1, w >> l); }
     int level_h(int l) const { return std::max(1, h >> l); }
     const std::vector<std::uint8_t>& level(int l) const { return l == 0 ? rgba : mips[static_cast<std::size_t>(l - 1)]; }
@@ -184,6 +188,8 @@ public:
     virtual void draw_ff(const NvSurface& s, const NvDrawState& st, const NvFfDraw& d) { (void)s; (void)st; (void)d; }
     // Quality for the frames after this call (the CPU reference renderer ignores it: it renders at 1x).
     virtual void set_quality(const NvQuality& q) { (void)q; }
+    // True when the renderer samples DXT textures as BC1-3 blocks (NvTexture::bc); Kelvin then skips the CPU decode.
+    virtual bool texture_bc() const { return false; }
     // Clears `rect` (clamped to the surface) to `rgba`; channel_mask bit 0 R, 1 G, 2 B, 3 A.
     virtual void clear(const NvSurface& s, const IRect& rect, const Vec4& rgba, unsigned channel_mask) = 0;
     // Clears the surface's depth and/or stencil inside `rect` (no-op without a zeta buffer). depth in [0, 1].

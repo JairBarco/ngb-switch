@@ -48,13 +48,14 @@ while IFS= read -r f; do
 done < "$out/gen.list" > "$out/gen.todo"
 n=$(wc -l < "$out/gen.todo" | tr -d ' ')
 echo "host-boot: compiling $n lifted file(s) with $GEN_OPT, $JOBS jobs"
-# Every lifted file gets the prelude (inline entry countdown, spin interval; perf counters under -DNGB_PERF):
+# Every lifted file gets the prelude (inline entry countdown, spin interval, packed SSE as NEON; perf counters under
+# -DNGB_PERF), and -ffp-contract=off (no fused multiply-add in lifted code, ADR 0009 A3):
 # src/recomp_rt/ngb_gen_prelude.h. The object cache keys on the lift's mtime only: after changing the prelude or
 # GEN_OPT, use a fresh NGB_HOST_OUT (or delete $out/obj/gen).
 prelude="-include $src/recomp_rt/ngb_gen_prelude.h"
 export CC GEN_OPT geninc out prelude
 tr '\n' '\0' < "$out/gen.todo" | xargs -0 -n1 -P "$JOBS" sh -c \
-  '$CC $GEN_OPT $prelude -g0 -fno-strict-aliasing -fwrapv -w $geninc -c "$1" -o "$out/obj/gen/$(basename "$1" .c).o"' sh
+  '$CC $GEN_OPT $prelude -g0 -fno-strict-aliasing -fwrapv -ffp-contract=off -w $geninc -c "$1" -o "$out/obj/gen/$(basename "$1" .c).o"' sh
 
 # Our runtime (small; always rebuilt).
 rt_src="recomp_rt/rt_runtime.cpp recomp_rt/rt_boot.cpp recomp_rt/rt_fibers.cpp kshim/diag.cpp kshim/guest_mem.cpp kshim/mm.cpp kshim/pool.cpp
@@ -63,7 +64,20 @@ kshim/xcrypt.cpp kshim/dispatch.cpp kshim/binding.cpp kshim/io.cpp kshim/posix_v
 sched/scheduler.cpp sched/trace.cpp sched/ngb_sched_c.cpp glue/sched_adapter.cpp glue/guest_seh.cpp glue/vblank.cpp
 devices/nv2a.cpp devices/ac97.cpp devices/apu.cpp devices/apu_mixer.cpp devices/apu_audio.cpp platform/adpcm_xbox.cpp
 platform/audio_mixer.cpp platform/audio_resample.cpp platform/audio_ring.cpp platform/audio_sink.cpp devices/stub_device.cpp devices/usb_ohci.cpp devices/xid_gamepad.cpp devices/xbox_devices.cpp platform/path_map.cpp platform/xbox_pad_bridge.cpp platform/input_map.cpp platform/input_script.cpp platform/mem/a64_ldst.cpp
-platform/mem/mmio_bus.cpp platform/mem/mmio_fault.cpp platform/mem/posix_fault_host.cpp platform/mem/guest_space.cpp"
+platform/mem/mmio_bus.cpp platform/mem/mmio_fault.cpp platform/mem/posix_fault_host.cpp platform/mem/guest_space.cpp platform/mem/mem_budget.cpp"
+# zpack containers under game/ (ADR 0020, ADR 0030 (m)): ZpackVfs and its read-ahead when libzstd is found.
+zdef="" zlib=""
+for d in /opt/homebrew /usr/local /usr; do
+  if [ -f "$d/include/zstd.h" ]; then
+    rt_src="$rt_src kshim/zpack_vfs.cpp"
+    zdef="-DNGB_HAVE_ZSTD"
+    [ "$d" != /usr ] && zdef="$zdef -I$d/include" && zlib="-L$d/lib"
+    zlib="$zlib -lzstd"
+    echo "host-boot: zpack enabled (libzstd in $d)"
+    break
+  fi
+done
+[ -z "$zdef" ] && echo "host-boot: zpack disabled (no zstd.h; brew install zstd)"
 # Optional renderer (ADR 0025, --frames): needs Vulkan headers (brew install vulkan-headers molten-vk vulkan-loader) and
 # glslangValidator (brew install glslang); the loader is opened at run time, nothing is linked or vendored.
 vkinc=""
@@ -92,7 +106,7 @@ inc="$inc $pg_inc"
 objs=""
 for s in $rt_src; do
   o="$out/obj/rt/$(echo "$s" | tr '/' '_' | sed 's/\.cpp$/.o/')"
-  $CXX -std=c++17 -O2 -g $RT_CFLAGS $inc -c "$src/$s" -o "$o" &
+  $CXX -std=c++17 -O2 -g $RT_CFLAGS $zdef $inc -c "$src/$s" -o "$o" &
   objs="$objs $o"
 done
 $CC -O2 -g -fno-strict-aliasing -fwrapv -w $RT_CFLAGS $geninc $inc -c "$src/recomp_rt/rt_gen_bridge.c" -o "$out/obj/rt/rt_gen_bridge.o" &
@@ -107,5 +121,5 @@ fi
 $CXX -std=c++17 -O2 -g $RT_CFLAGS $pg_def $ca_def $inc -I"$out/repo/tools/host-boot" -c "$out/repo/tools/host-boot/main.cpp" -o "$out/obj/rt/main.o" &
 wait
 # shellcheck disable=SC2086
-$CXX $HOST_LDFLAGS -o "$out/ngb-host-boot" $objs "$out/obj/rt/rt_gen_bridge.o" "$out/obj/rt/main.o" "$out"/obj/gen/*.o $ca_obj -lpthread $ca_lib
+$CXX $HOST_LDFLAGS -o "$out/ngb-host-boot" $objs "$out/obj/rt/rt_gen_bridge.o" "$out/obj/rt/main.o" "$out"/obj/gen/*.o $ca_obj -lpthread $ca_lib $zlib
 echo "host-boot: built $out/ngb-host-boot"

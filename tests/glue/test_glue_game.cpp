@@ -151,8 +151,13 @@ struct Game {
                 CHECK(k.NtWaitForSingleObject(sem_free, 0, 0) == st::WAIT_0);
                 k.mem.wr64(off, pos);
                 const uint32_t len = std::min(kChunk, size - pos);
-                CHECK(k.NtReadFile(h, ev_io, 0, 0, iosb, ring + slot * kChunk, len, off) == st::SUCCESS);
-                CHECK(k.NtWaitForSingleObject(ev_io, 0, 0) == st::WAIT_0);  // completion event (synchronous I/O)
+                // The handle is not FILE_SYNCHRONOUS_IO_*: an overlapped read, completed from the I/O worker at a
+                // guest-time point (ADR 0030 (m)); the event wait below is the completion, and the trace must still
+                // be identical on repeat and across backends.
+                const NTSTATUS rs = k.NtReadFile(h, ev_io, 0, 0, iosb, ring + slot * kChunk, len, off);
+                CHECK(rs == st::SUCCESS || rs == st::PENDING);
+                CHECK(k.NtWaitForSingleObject(ev_io, 0, 0) == st::WAIT_0);  // completion event
+                CHECK(k.mem.rd32(iosb) == st::SUCCESS && k.mem.rd32(iosb + 4) == len);
                 k.KeDelayExecutionThread(0, 0, e.i64(-ms100(2)));         // 2 ms of DVD latency per chunk
                 k.KeStallExecutionProcessor(20);                           // a short busy wait, as drivers do
                 CHECK(k.NtReleaseSemaphore(sem_filled, 1, 0) == st::SUCCESS);

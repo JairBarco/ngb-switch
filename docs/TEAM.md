@@ -18,7 +18,7 @@ The founder talks to the main Claude Code session, which acts as `ngb-orchestrat
 | `test-author` | sonnet | Synthetic-fixture tests |
 | `code-reviewer` | sonnet | Read-only diff review |
 
-Model policy: opus for hard work (CPU recompilation, GPU/shader translation, thread timing, performance, legal review), sonnet for routine. The orchestrator can override per task.
+The Model column is the default owner model. Each delegation sets `model` explicitly by task type and risk ([routing policy](../.claude/agents/ngb-orchestrator.md#model-routing-policy-founder-2026-12-16)): opus only for new design with real trade-offs, hard debugging without a clear repro, and correctness-critical lifter/codegen/scheduler/kernel semantics; sonnet for well-specified ADR items, tests, CI fixes, merges, docs, refactors, settings, scripts, packaging and small/medium reviews; haiku for log triage, inventories, formatting, status and link checks. Opus specs, sonnet implements; reviews on sonnet unless the diff touches the lifter, scheduler or memory safety. Target: at least 60% of delegations on sonnet or haiku, tracked in the ledger in [BOARD.md](BOARD.md).
 
 ## Skills (`.claude/skills/`)
 `ngb-architecture`, `xbox-hardware-and-xbe`, `recompilation-workflow`, `nv2a-to-vulkan`, `switch-homebrew-toolchain`, `switch-perf-profiling`, `settings-system`, `legal-guardrails`.
@@ -31,7 +31,8 @@ Model policy: opus for hard work (CPU recompilation, GPU/shader translation, thr
 5. Orchestrator reports to the founder (short). Merge to `main` happens only on the founder's explicit go.
 
 ## Rules the orchestrator enforces
-- Parallelism: at most 4 concurrent implementers; one heavy build owner at a time.
+- Parallelism: 2 concurrent implementers by default, 3 only for a clearly independent critical-path task, never 4; one heavy build owner at a time.
+- Disk: `scripts/clean-local.sh` at the start and end of every task and before large builds; `~/ngb-local` under 40 GB; stop below 15 GB free.
 - Stop-loss: after two failed attempts on the same problem or a blown turn budget, park the task on the board as waiting-founder with evidence.
 - Stop and ask: merging, releases, licence changes, incompatible-licence dependencies, anything legal, copying third-party code, anything needing the disc dump.
 

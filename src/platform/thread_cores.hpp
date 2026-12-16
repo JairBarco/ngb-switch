@@ -45,4 +45,12 @@ constexpr int kAudioThreadPriority = 0x2B;
 // The audio thread's core: the presenter's, else the guest's, else -1 (unpinned).
 int audio_core(const CorePlan& plan);
 
+// I/O worker (ADR 0030 items (h) and (m), docs/architecture/IO_PREFETCH.md): overlapped guest reads and zpack
+// read-ahead decodes. It shares the presenter's core with audio, below both: audio 0x2B and the presenter 0x2C stay
+// ahead of it, and it is the only thread at 0x2D there (TIMING_AND_THREADS section 6: no two busy threads at one
+// non-0x3B priority on a core). Its work is bursty (load screens), so it fills the presenter's vsync waits.
+constexpr int kIoThreadPriority = 0x2D;
+// The I/O worker's core: the same rule as audio_core (the presenter's, else the guest's, else -1).
+int io_core(const CorePlan& plan);
+
 }  // namespace ngb::platform

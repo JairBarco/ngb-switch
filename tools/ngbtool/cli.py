@@ -7,7 +7,8 @@ import os
 import sys
 from typing import List, Optional
 
-from . import annotations, bind_imports, build, doctor, fetch, inputs, known_hashes, package, paths, xbe, xiso
+from . import (annotations, bind_imports, build, doctor, fetch, inputs, install, ioprefetch, known_hashes, package, paths, pkgverify,
+               profile, xbe, xiso)
 
 REPO_ROOT = paths.REPO_ROOT
 DEFAULT_HASHES = os.path.join(REPO_ROOT, "docs", "known-hashes.md")
@@ -199,17 +200,45 @@ def cmd_lint(a) -> int:
     return 1 if problems else 0
 
 
-def cmd_build(a) -> int:
-    opts = build.Options(input=a.input, out=a.out or os.path.join(paths.ngb_local(), "build"),
+def _build_opts(a) -> "build.Options":
+    return build.Options(input=a.input, out=a.out or os.path.join(paths.ngb_local(), "build"),
                          dry_run=a.dry_run, accept_unknown=a.accept_unknown, force=a.force,
                          from_stage=a.from_stage, until=a.until, only=a.only, hashes=a.hashes, lock=a.lock,
                          source=a.source, cache=a.cache,
                          offline=a.offline or os.environ.get("NGB_OFFLINE") == "1", archive=a.archive,
-                         game_files_mode=a.game_files, nro=a.nro, vulkan=a.vulkan)
-    return build.run(opts)
+                         game_files_mode=getattr(a, "game_files", "copy"), nro=a.nro, vulkan=a.vulkan)
+
+
+def cmd_build(a) -> int:
+    return build.run(_build_opts(a))
+
+
+def cmd_install(a) -> int:
+    pdir = install.package_dir_from(a.package_dir)
+    if not pdir:
+        print("error: --package-dir (or NGB_PACKAGE_DIR) is required: a folder outside any repository", file=sys.stderr)
+        return build.EXIT_USAGE
+    return install.run(_build_opts(a), pdir, compress=not a.no_compress)
 
 
 def cmd_package(a) -> int:
+    out = a.out or os.path.join(paths.ngb_local(), "build")
+    pdir = install.package_dir_from(a.package_dir)
+    if a.verify:
+        if not pdir:
+            print("error: --verify needs --package-dir (or NGB_PACKAGE_DIR)", file=sys.stderr)
+            return build.EXIT_USAGE
+        return pkgverify.run(pdir, deep=a.deep, dry=a.dry_run, cache_dir=a.cache)
+    if a.deep or a.dry_run:
+        print("error: --deep and --dry-run apply to --verify", file=sys.stderr)
+        return build.EXIT_USAGE
+    if pdir:
+        return install.write_package(out, pdir, compress=not a.no_compress, nro=a.nro, game_files=a.game_files_dir,
+                                     offline=os.environ.get("NGB_OFFLINE") == "1")
+    if a.no_compress:
+        print("error: --no-compress applies to --package-dir; for dist/ use --game-files", file=sys.stderr)
+        return build.EXIT_USAGE
+    a.out = out
     try:
         rep = package.assemble(a.out, nro=a.nro, game_files=a.game_files_dir, game_mode=a.game_files,
                                offline=os.environ.get("NGB_OFFLINE") == "1", log=print)
@@ -282,45 +311,79 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("paths", nargs="*", help="annotation sets, files, or a root of sets (default: annotations/)")
     s.set_defaults(func=cmd_lint)
 
+    def add_build_args(s, stages=True):
+        s.add_argument("--input", required=True, help="your own disc image (.iso/.xiso) or extracted folder")
+        s.add_argument("--out", help="work folder outside the repository (default: $NGB_LOCAL/build)")
+        s.add_argument("--dry-run", action="store_true", help="print each stage and whether it would run")
+        s.add_argument("--accept-unknown", "--unverified-input", dest="accept_unknown", action="store_true",
+                       help="continue with an XBE that is not in docs/known-hashes.md, at your own risk")
+        s.add_argument("--force", action="store_true", help="re-run every stage")
+        if stages:
+            s.add_argument("--from", dest="from_stage", choices=build.STAGE_NAMES, help="re-run from this stage")
+            s.add_argument("--until", choices=build.STAGE_NAMES, help="stop after this stage")
+            s.add_argument("--only", choices=build.STAGE_NAMES, help="run just this stage on recorded outputs")
+        else:
+            s.set_defaults(from_stage=None, until=None, only=None)
+        s.add_argument("--hashes", default=DEFAULT_HASHES)
+        s.add_argument("--lock", default=fetch.DEFAULT_LOCK)
+        s.add_argument("--source", help="recompiler lock source (default: the lock's default)")
+        s.add_argument("--cache", help="recompiler cache folder")
+        s.add_argument("--offline", action="store_true")
+        s.add_argument("--archive", help="pre-downloaded toolkit tarball (verified against the lock)")
+        s.add_argument("--nro", help="package this .nro instead of build/ngb-switch.nro (developers)")
+        v = s.add_mutually_exclusive_group()
+        v.add_argument("--vulkan", dest="vulkan", action="store_true", default=None,
+                       help="switch-build: Vulkan presenter and renderer on NXVK (needs the NXVK image, "
+                            "docker/README.md). Default: on when the NXVK image is present (also NGB_VULKAN=1/0)")
+        v.add_argument("--no-vulkan", dest="vulkan", action="store_false",
+                       help="switch-build: framebuffer presenter and CPU renderer, plain devkitA64 image")
+
+    s = sub.add_parser("install", help="build (or reuse) the NRO from your disc and write the console package",
+                       description="Runs the build stages up to switch-build (unchanged stages are skipped, so a "
+                                   "built NRO is reused), then writes <package-dir>/: ngb-switch.nro, INSTALL.txt, "
+                                   "MANIFEST.json and switch-sd/ (copy its contents to the SD card root). Game files "
+                                   "are zpack containers unless --no-compress (ADR 0020). The package dir must be "
+                                   "outside every git work tree; other files in it are left alone. Exit codes as "
+                                   "for build.")
+    add_build_args(s, stages=False)
+    s.add_argument("--package-dir", help="where the console package goes (default: $NGB_PACKAGE_DIR)")
+    s.add_argument("--no-compress", action="store_true", help="copy the game files as they are (no zpack)")
+    s.set_defaults(func=cmd_install)
+
     s = sub.add_parser("build", help="run the user build stages in order, resumably",
                        description="Exit codes: 0 done, 1 a stage failed, 2 usage, 5 refused (output inside a "
                                    "repository, input not accepted), 6 reached a stage that is not wired yet "
                                    "(switch-build: the Switch Makefile does not compile gen/ yet), 7 no Switch "
                                    "toolchain found (devkitPro, NGB_SWITCH_BUILD_WRAPPER, or Docker).")
-    s.add_argument("--input", required=True, help="your own disc image (.iso/.xiso) or extracted folder")
-    s.add_argument("--out", help="work folder outside the repository (default: $NGB_LOCAL/build)")
-    s.add_argument("--dry-run", action="store_true", help="print each stage and whether it would run")
-    s.add_argument("--accept-unknown", "--unverified-input", dest="accept_unknown", action="store_true",
-                   help="continue with an XBE that is not in docs/known-hashes.md, at your own risk")
-    s.add_argument("--force", action="store_true", help="re-run every stage")
-    s.add_argument("--from", dest="from_stage", choices=build.STAGE_NAMES, help="re-run from this stage")
-    s.add_argument("--until", choices=build.STAGE_NAMES, help="stop after this stage")
-    s.add_argument("--only", choices=build.STAGE_NAMES, help="run just this stage on recorded outputs")
-    s.add_argument("--hashes", default=DEFAULT_HASHES)
-    s.add_argument("--lock", default=fetch.DEFAULT_LOCK)
-    s.add_argument("--source", help="recompiler lock source (default: the lock's default)")
-    s.add_argument("--cache", help="recompiler cache folder")
-    s.add_argument("--offline", action="store_true")
-    s.add_argument("--archive", help="pre-downloaded toolkit tarball (verified against the lock)")
+    add_build_args(s)
     s.add_argument("--game-files", choices=package.GAME_MODES, default="copy",
                    help="how package puts your disc files into the SD folder (default: copy; compress is opt-in, "
                         "ADR 0020)")
-    s.add_argument("--nro", help="package this .nro instead of build/ngb-switch.nro (developers)")
-    v = s.add_mutually_exclusive_group()
-    v.add_argument("--vulkan", dest="vulkan", action="store_true", default=None,
-                   help="switch-build: Vulkan presenter and renderer on NXVK (needs the NXVK image, docker/README.md). "
-                        "Default: on when the NXVK image is present (also NGB_VULKAN=1/0)")
-    v.add_argument("--no-vulkan", dest="vulkan", action="store_false",
-                   help="switch-build: framebuffer presenter and CPU renderer, plain devkitA64 image")
     s.set_defaults(func=cmd_build)
 
-    s = sub.add_parser("package", help="assemble the SD-card folder from the build outputs")
-    s.add_argument("--out", required=True, help="the work folder used by `ngb build`")
+    s = sub.add_parser("package", help="assemble the SD-card folder from the build outputs",
+                       description="Without --package-dir: <out>/dist/ (as the build's package stage). With "
+                                   "--package-dir (or NGB_PACKAGE_DIR): the console package (ngb-switch.nro, "
+                                   "INSTALL.txt, switch-sd/), game files as zpack unless --no-compress.")
+    s.add_argument("--out", help="the work folder used by `ngb build` (default: $NGB_LOCAL/build)")
+    s.add_argument("--package-dir", help="write the console package here (outside any repository)")
+    s.add_argument("--no-compress", action="store_true", help="--package-dir: copy the game files as they are")
+    s.add_argument("--verify", action="store_true",
+                   help="check an existing console package (needs --package-dir): layout the NRO expects, NRO copies, "
+                        "every file's size and SHA-256 against MANIFEST.json, zpack headers, default settings; exit 1 "
+                        "with a list of problems")
+    s.add_argument("--deep", action="store_true", help="--verify: also decode every zpack block (slow, needs zstd)")
+    s.add_argument("--dry-run", action="store_true",
+                   help="--verify: also build the host loader harness and read a sample of game files through the "
+                        "kernel file layer, path mapper and zpack reader (needs make, a C++ compiler, libzstd)")
+    s.add_argument("--cache", help="--verify --dry-run: where the harness is built (default: $NGB_CACHE or ~/ngb-local/cache)")
     s.add_argument("--nro", help="the .nro to package (default: <out>/build/ngb-switch.nro)")
     s.add_argument("--game-files-dir", help="extracted disc folder (default: <out>/game_files)")
     s.add_argument("--game-files", choices=package.GAME_MODES, default="copy")
     s.set_defaults(func=cmd_package)
     bind_imports.register(sub)
+    ioprefetch.register(sub)
+    profile.register(sub)
     return p
 
 

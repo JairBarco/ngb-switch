@@ -20,6 +20,7 @@
 #include "exports.hpp"
 #include "guest_space.hpp"
 #include "kernel.hpp"
+#include "mem_budget.hpp"
 #include "mmio_fault.hpp"
 #include "ngb_perf.h"
 #include "ngb_rt.h"
@@ -35,6 +36,12 @@
 #include "xbox_devices.hpp"
 #include "xbox_pad_bridge.hpp"
 #include "xid_gamepad.hpp"
+
+// Build marker for the packager (`ngb package`, ADR 0020): only a game NRO built with the zpack reader (NGB_HAVE_ZSTD:
+// ZpackVfs over game/, src/kshim/file_io.cpp) may be given a compressed game/. Logged at boot, so the linker keeps it.
+#if defined(NGB_HAVE_ZSTD)
+extern "C" const char ngb_zpack_reader_marker[] = "NGB-ZPACK-READER v1";
+#endif
 
 extern "C" volatile uint64_t g_icall_count;  // rt_runtime.cpp: indirect calls made by lifted code
 
@@ -356,6 +363,9 @@ int run(const BootOptions& opt, BootReport& rep) {
                 "); out-of-window accesses are not caught");
     }
     rt->vfs.read_only_prefixes.push_back(opt.root + "/game");
+#if defined(NGB_HAVE_ZSTD)
+    rt->log(std::string("[boot] game files: ") + ngb_zpack_reader_marker + " (zpack containers in game/ decoded on read)");
+#endif
     // Writable drives (path_map.hpp layout): E:\ = saves/ (UDATA, TDATA), X/Y/Z/C = cache/<letter>. Existing is fine.
     for (const char* d : {"/saves", "/saves/UDATA", "/saves/TDATA", "/cache", "/cache/X", "/cache/Y", "/cache/Z", "/cache/C"})
         rt->vfs.mkdir(opt.root + d);
@@ -377,6 +387,9 @@ int run(const BootOptions& opt, BootReport& rep) {
     rt->adapter.reset(new glue::SchedAdapter(*rt->sched, rt->calls));
     rt->kernel.reset(new kshim::Kernel(rt->cfg, rt->vfs, *rt->adapter));
     kshim::Kernel& k = *rt->kernel;
+    // Memory budget (ADR 0030 item n): committed guest-window granules feed the process ledger.
+    mem::ledger().set(mem::Sub::GuestWindow, k.mem.committed_bytes());
+    k.mem.set_commit_hook([](void*, uint32_t, uint32_t len) { mem::ledger().add(mem::Sub::GuestWindow, len); }, nullptr);
     if (std::getenv("NGB_BOOT_DEBUG")) k.diag.min_sev = kshim::Sev::Debug;  // local triage: shim debug lines
     k.diag.sink = [](kshim::Sev s, const std::string& m) { g->log(std::string("[kshim ") + kshim::to_string(s) + "] " + m); };
     k.diag.on_fatal = [](const std::string& m) {

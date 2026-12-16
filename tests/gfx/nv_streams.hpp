@@ -823,10 +823,45 @@ inline Stream scene_ff_gpu_texgen() {
     return s;
 }
 
+// DXT1/3/5 (MEM-7: a Vulkan renderer with BC support samples the blocks as BC1-3, the CPU reference decodes them):
+// 8x8 textures with two levels from deterministic pseudo-random blocks (any bytes are valid blocks; DXT1 covers both
+// the opaque and the 1-bit-alpha mode), drawn magnified 2x with nearest filtering, then each minified to its 4x4 level.
+inline Stream scene_dxt() {
+    Stream s;
+    s.name = "nv_dxt";
+    surface_setup(s, 0x0);
+    clear(s, 0xFF203040u, 0, 0, kW - 1, kH - 1, 0xF0);
+    ff_identity(s);
+    std::uint32_t x = 0x2468ACE1u;
+    auto rnd = [&] { x ^= x << 13; x ^= x >> 17; x ^= x << 5; return x; };
+    s.op(0x0184, 0x2000);
+    s.op(0x1E70, 1);
+    combiner_final(s, 0x08, 0x18u << 8);   // out = t0, alpha = t0.a
+    s.op(0x019C, 0x3000);
+    attr_formats(s, 4, false, 4, 32);
+    const unsigned fmts[3] = {0x0C, 0x0E, 0x0F};
+    for (int k = 0; k < 3; ++k) {
+        const unsigned bb = fmts[k] == 0x0C ? 8 : 16;   // bytes per block
+        const std::uint32_t at = 0x8000 + 0x400 * static_cast<std::uint32_t>(k);
+        for (unsigned i = 0; i < 5 * bb; i += 4) s.ram.put32(at + i, rnd());   // 4 blocks (8x8) + 1 block (4x4)
+        s.op(0x1B00, at);
+        s.op(0x1B04, 1u | 2u << 4 | fmts[k] << 8 | 2u << 16 | 3u << 20 | 3u << 24);   // 8x8, 2 levels
+        s.op(0x1B08, 0x00030303);
+        s.op(0x1B0C, 1u << 30);
+        s.op(0x1B14, 0x01010000);   // nearest, level 0
+        const float x0 = 4.0f + 20.0f * static_cast<float>(k);
+        tex_quad(s, x0, 4, x0 + 16, 20, 1, 1, 0x1000 + 0x100 * static_cast<std::uint32_t>(k));
+        s.op(0x1B14, 0x01030000);   // nearest-mipmap-nearest: a 4x4 quad samples level 1
+        tex_quad(s, x0, 28, x0 + 4, 32, 1, 1, 0x1800 + 0x100 * static_cast<std::uint32_t>(k));
+    }
+    s.op(0x012C, 0);
+    return s;
+}
+
 inline std::vector<Stream> all_scenes() {
     return {scene_clear(), scene_triangle(), scene_textured_quad(), scene_depth_stencil(), scene_cull_alpha(),
             scene_near_clip(), scene_palette(), scene_ff_fog_texgen(), scene_mip_yuv(), scene_rtt(), scene_ff_light(),
-            scene_ff_gpu_light(), scene_ff_gpu_texgen()};
+            scene_ff_gpu_light(), scene_ff_gpu_texgen(), scene_dxt()};
 }
 
 // Runs a stream through a Kelvin decoder bound to renderer `r`; returns the image presented by the last flip.

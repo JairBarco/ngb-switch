@@ -13,7 +13,8 @@ LIB_SRC := diag.cpp guest_mem.cpp mm.cpp pool.cpp ob.cpp vfs.cpp exports.cpp ker
            hal.cpp xcrypt.cpp dispatch.cpp binding.cpp io.cpp sched_stub.cpp posix_vfs.cpp xbe_image.cpp
 LIB_HDR := $(wildcard *.hpp) sched_iface.h exports.def $(P)/path_map.hpp
 LIB_OBJ := $(patsubst %.cpp,$(BUILD)/obj/%.o,$(LIB_SRC)) $(BUILD)/obj/path_map.o
-TESTS := test_exports test_mm test_pool test_ob test_file_io test_time_sync test_rtl test_hal_misc test_dispatch test_binding test_io
+TESTS := test_exports test_mm test_pool test_ob test_file_io test_time_sync test_rtl test_hal_misc test_dispatch test_binding test_io \
+         test_io_prefetch test_io_async
 
 # ZpackVfs (ADR 0020) needs libzstd: the host's for tests (Homebrew, /usr/local or the distro's libzstd-dev), the
 # switch-libzstd portlib on the console. Without zstd.h the zpack test and bench are skipped with a message.
@@ -35,6 +36,12 @@ $(BUILD)/test_zpack_vfs: $(T)/test_zpack_vfs.cpp $(T)/zpack_writer.hpp $(BUILD)/
 	$(CXX) $(CXXFLAGS) $(ZSTD_CFLAGS) -DNGB_TEST_NAME='"zpack_vfs"' -I. $< $(BUILD)/obj/zpack_vfs.o \
 	    $(BUILD)/libngbkshim.a $(ZSTD_LIBS) -pthread -o $@
 
+# Host dry run of a console package (`ngb package --verify --dry-run`): the kernel's file layer over ZpackVfs over the
+# POSIX backend, reading a package's game/ folder. make -C src/kshim BUILD=<dir> SAN= <dir>/pkg_dryrun
+$(BUILD)/pkg_dryrun: $(T)/pkg_dryrun.cpp $(BUILD)/obj/zpack_vfs.o $(BUILD)/libngbkshim.a $(LIB_HDR)
+	@test -n "$(ZSTD_PREFIX)" || { echo "pkg_dryrun: no zstd.h found; install libzstd-dev or set ZSTD_PREFIX"; exit 1; }
+	$(CXX) $(CXXFLAGS) $(ZSTD_CFLAGS) -I. $< $(BUILD)/obj/zpack_vfs.o $(BUILD)/libngbkshim.a $(ZSTD_LIBS) -pthread -o $@
+
 # Decode microbench (host proxy, ADR 0020): make -C src/kshim bench SAN= CXXFLAGS='-std=c++17 -O2'
 $(BUILD)/bench_zpack: $(T)/bench_zpack.cpp $(T)/zpack_writer.hpp $(BUILD)/obj/zpack_vfs.o $(BUILD)/libngbkshim.a
 	$(CXX) $(CXXFLAGS) $(ZSTD_CFLAGS) -I. $< $(BUILD)/obj/zpack_vfs.o $(BUILD)/libngbkshim.a $(ZSTD_LIBS) -o $@
@@ -55,7 +62,7 @@ $(BUILD)/libngbkshim.a: $(LIB_OBJ)
 	ar rcs $@ $^
 
 $(BUILD)/test_%: $(T)/test_%.cpp $(BUILD)/libngbkshim.a $(T)/kshim_test.hpp $(LIB_HDR)
-	$(CXX) $(CXXFLAGS) -DNGB_TEST_NAME='"$*"' -I. $< $(BUILD)/libngbkshim.a -o $@
+	$(CXX) $(CXXFLAGS) -DNGB_TEST_NAME='"$*"' -I. $< $(BUILD)/libngbkshim.a -pthread -o $@
 
 test: all
 	@set -e; for t in $(TESTS) $(ZTESTS); do "$(CURDIR)/$(BUILD)/$$t"; done

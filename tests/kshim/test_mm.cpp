@@ -400,3 +400,57 @@ TEST(device_physical_view_matches_MmGetPhysicalAddress) {
     CHECK(k.mem.phys_ptr(0xFFFFFFF0u, 0x20) == nullptr);       // no wrap
     CHECK(k.mem.faults() == f0);                               // device misses are not guest faults
 }
+
+// Lazy commit (ADR 0030 item n): the window counts the 64 KiB granules the memory manager commits, calls the hook
+// once per new granule, and never counts a reservation or a recommit.
+TEST(guest_window_lazy_commit_granules) {
+    Env e;
+    Kernel& k = e.k;
+    struct Seen { uint32_t calls = 0; uint64_t bytes = 0; uint32_t last_off = 0; } seen;
+    k.mem.set_commit_hook([](void* u, uint32_t off, uint32_t len) {
+        auto* s = static_cast<Seen*>(u);
+        ++s->calls;
+        s->bytes += len;
+        s->last_off = off;
+    }, &seen);
+    const uint64_t before = k.mem.committed_bytes();
+    CHECK(before > 0);                              // the scratch buffer is committed
+    CHECK(before < k.mem.window());                 // ... but not the whole window
+    CHECK(before % GuestMemory::kCommitGranule == 0);
+    // Reserve only: nothing committed.
+    const uint32_t pbase = e.buf(4), psize = e.buf(4);
+    k.mem.wr32(pbase, 0);
+    k.mem.wr32(psize, 0x200000);
+    CHECK(k.NtAllocateVirtualMemory(pbase, 0, psize, mem::RESERVE, prot::READWRITE) == st::SUCCESS);
+    CHECK(k.mem.committed_bytes() == before && seen.calls == 0);
+    // Commit one page: one granule.
+    const uint32_t base = k.mem.rd32(pbase);
+    k.mem.wr32(psize, 0x1000);
+    CHECK(k.NtAllocateVirtualMemory(pbase, 0, psize, mem::COMMIT, prot::READWRITE) == st::SUCCESS);
+    CHECK(k.mem.committed_bytes() == before + GuestMemory::kCommitGranule);
+    CHECK(seen.calls == 1 && seen.last_off == (base & ~(GuestMemory::kCommitGranule - 1)));
+    // A second page in the same granule: no new commit.
+    k.mem.wr32(pbase, base + 0x1000);
+    k.mem.wr32(psize, 0x1000);
+    CHECK(k.NtAllocateVirtualMemory(pbase, 0, psize, mem::COMMIT, prot::READWRITE) == st::SUCCESS);
+    CHECK(seen.calls == 1);
+    // Decommit and recommit: the backing stays, counted once.
+    k.mem.wr32(pbase, base);
+    k.mem.wr32(psize, 0x2000);
+    CHECK(k.NtFreeVirtualMemory(pbase, psize, mem::DECOMMIT) == st::SUCCESS);
+    k.mem.wr32(pbase, base);
+    k.mem.wr32(psize, 0x2000);
+    CHECK(k.NtAllocateVirtualMemory(pbase, 0, psize, mem::COMMIT, prot::READWRITE) == st::SUCCESS);
+    CHECK(seen.calls == 1 && k.mem.committed_bytes() == before + GuestMemory::kCommitGranule);
+    // The full 2 MiB: the rest of its 32 granules.
+    k.mem.wr32(pbase, base);
+    k.mem.wr32(psize, 0x200000);
+    CHECK(k.NtAllocateVirtualMemory(pbase, 0, psize, mem::COMMIT, prot::READWRITE) == st::SUCCESS);
+    CHECK(seen.calls == 32 && seen.bytes == 0x200000);
+    CHECK(k.mem.committed_bytes() == before + 0x200000);
+    // Direct reports: out-of-window and empty ranges are ignored.
+    k.mem.note_commit(k.mem.window(), 0x10000);
+    k.mem.note_commit(base, 0);
+    CHECK(seen.calls == 32);
+    k.mem.set_commit_hook(nullptr, nullptr);
+}

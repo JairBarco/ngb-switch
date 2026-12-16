@@ -8,14 +8,22 @@
 // Files under one of `prefixes` (the read-only game tree) are sniffed on open/stat: a file that starts with the
 // magic "NGBZ" is a container and must validate (header CRC, table CRC, every entry inside the file) or the call
 // fails with VfsError::Io and a Diag error; everything else passes through unchanged. Reads decode only the 128 KiB
-// blocks they touch, through a small shared LRU cache; a block whose stored bytes are short, whose zstd frame does
+// blocks they touch, through a shared decoded-block cache (io_prefetch.hpp: a general LRU tier for streamed blocks and
+// a hot tier for small files); a block whose stored bytes are short, whose zstd frame does
 // not decode to exactly the block size, or whose CRC-32 differs, fails the read with VfsError::Io. Nothing is ever
 // read past the end of the container or written past the caller's buffer. Containers are read-only.
 //
 // Decoder: libzstd (BSD-3-Clause), from devkitPro's switch-libzstd portlib on the console and the host's libzstd in
-// tests (docs/ATTRIBUTION.md). Thread-safe: one mutex around the decorator's state.
+// tests (docs/ATTRIBUTION.md). Thread-safe: one mutex around the decorator's state, another around every call into the
+// backend; decodes run outside both, so the guest thread and the I/O worker decode in parallel, and a reader that
+// finds its block already being decoded waits for that decode instead of starting a second one.
+// Read-ahead (ADR 0030 (m), docs/architecture/IO_PREFETCH.md): with an IoWorker set, a sequential read pattern on a
+// handle queues the next blocks on the worker, and a recorded prefetch list (set_pattern) queues what the user's own
+// earlier run read next. Read-ahead only fills the cache: the bytes a read returns never depend on it.
 #pragma once
 #include <cstdint>
+#include <condition_variable>
+#include <deque>
 #include <list>
 #include <map>
 #include <memory>
@@ -25,6 +33,7 @@
 #include <vector>
 
 #include "diag.hpp"
+#include "io_prefetch.hpp"
 #include "vfs.hpp"
 
 namespace ngb::kshim {
@@ -65,23 +74,59 @@ uint32_t block_count(const uint8_t* head, size_t head_len);
 
 struct ZpackStats {
     uint64_t opens = 0;           // containers opened
-    uint64_t blocks_decoded = 0;  // zstd blocks decoded (cached or direct)
+    uint64_t blocks_decoded = 0;  // zstd blocks decoded (cached, direct or prefetched)
     uint64_t raw_blocks = 0;      // raw blocks copied
-    uint64_t cache_hits = 0;
+    uint64_t cache_hits = 0;      // block lookups served from the decoded-block cache
+    uint64_t cache_misses = 0;    // block lookups that found nothing (decoded by the reader, or waited for)
     uint64_t direct = 0;          // blocks decoded straight into the caller's buffer (fully covered by the read)
+    uint64_t demand_decodes = 0;  // blocks a reader decoded itself (miss, nothing in flight)
+    uint64_t prefetch_queued = 0, prefetch_decodes = 0, prefetch_dropped = 0;  // read-ahead work on the I/O worker
+    uint64_t prefetch_used = 0, prefetch_wasted = 0;  // prefetched blocks later hit / evicted unused
+    uint64_t inflight_waits = 0;  // a reader found its block being decoded by another thread and waited for it
+    uint64_t inflight_wait_ns = 0;
+    uint64_t pattern_hits = 0;    // demand reads found in the recorded prefetch list
+    uint64_t evictions = 0;
     uint64_t bytes_out = 0;
     uint64_t errors = 0;
 };
 
+// Read-ahead and cache configuration (docs/architecture/IO_PREFETCH.md). The defaults fit the memory budget of
+// RENDERER.md section 11 with room to spare: 16 MiB of streamed blocks plus 4 MiB for small files.
+struct ZpackOptions {
+    size_t cache_bytes = 16u << 20;      // general tier (streamed blocks)
+    size_t hot_bytes = 4u << 20;         // hot tier: blocks of small files
+    uint64_t hot_file_max = 256u << 10;  // a container whose original size is at most this is a "small file"
+    uint32_t readahead_base = 4;         // sequential read-ahead window in blocks (0 = off), doubling per
+    uint32_t readahead_max = 16;         // sequential read up to this many
+    size_t pattern_lookahead = 16;       // recorded-list pairs queued ahead of a matching demand read
+    size_t pinned_containers = 16;       // containers kept open for list prefetches of files the guest has not opened
+};
+
+class IoWorker;
+
 class ZpackVfs final : public IVfs {
 public:
-    // `inner` must outlive this object. `prefixes` are host-path prefixes ("sd/game") whose files are sniffed;
-    // `cache_blocks` decoded blocks are kept (8 x 128 KiB = 1 MiB by default). `diag` may be null.
+    // `inner` must outlive this object. `prefixes` are host-path prefixes ("sd/game") whose files are sniffed.
+    // This form keeps `cache_blocks` decoded blocks (8 x 128 KiB = 1 MiB by default), no hot tier and no read-ahead:
+    // the behaviour before ADR 0030 (m). `diag` may be null.
     ZpackVfs(IVfs& inner, std::vector<std::string> prefixes, size_t cache_blocks = 8, Diag* diag = nullptr);
+    ZpackVfs(IVfs& inner, std::vector<std::string> prefixes, const ZpackOptions& opt, Diag* diag = nullptr);
     ~ZpackVfs() override;
 
     ZpackStats stats() const;
+    // Resizes the decoded-block cache tiers at run time (the memory-budget owner's knob, RENDERER.md section 11):
+    // a smaller budget evicts the least recent blocks at once. Any thread. 0 disables a tier.
+    void set_cache_budget(size_t general_bytes, size_t hot_bytes);
+    size_t cache_budget(int tier) const;
     bool is_container_fd(Fd fd) const;
+    // Read-ahead runs on `w` (null = none). Must be set before reads start; `w` must outlive this object or be
+    // stopped first (queued read-ahead is then dropped).
+    void set_worker(IoWorker* w) { worker_ = w; }
+    // The recorded prefetch list; paths in it are relative to `base` (the game folder's host path, "sd/game").
+    void set_pattern(io::PatternList list, const std::string& base);
+    // Errors met on the I/O worker are queued and reported here, on a thread that may use the Diag.
+    void flush_diag();
+    const ZpackOptions& options() const { return opt_; }
 
     VfsError stat(const std::string& path, VfsStat& out) override;
     VfsError open(const std::string& path, bool write, bool create, bool truncate, Fd& fd) override;
@@ -95,56 +140,71 @@ public:
     VfsError remove(const std::string& path) override;
     VfsError rename(const std::string& from, const std::string& to) override;
     VfsError list_dir(const std::string& path, std::vector<VfsEntry>& out) override;
-    uint64_t free_bytes(const std::string& path) override { return inner_.free_bytes(path); }
-    uint64_t total_bytes(const std::string& path) override { return inner_.total_bytes(path); }
+    uint64_t free_bytes(const std::string& path) override;
+    uint64_t total_bytes(const std::string& path) override;
 
 private:
     struct Container {
+        ZpackVfs* owner = nullptr;
         std::string path;
         uint64_t id = 0;  // stable per path (path_ids_), so cached blocks survive a close and reopen
         zpack::Header h;
+        bool hot = false;  // small file: its blocks go to the hot tier
+        Fd fd = 0;         // own inner fd for decodes (any thread); closed with the container
+        ~Container();
     };
     struct Open {
         std::shared_ptr<Container> c;  // null: pass-through
+        io::SeqDetector seq;
     };
-    struct CacheKey {
-        uint64_t id;
-        uint32_t block;
-        bool operator==(const CacheKey& o) const { return id == o.id && block == o.block; }
+    struct DecodeCtx {
+        void* dctx = nullptr;  // ZSTD_DCtx
+        std::vector<uint8_t> scratch;
     };
-    struct KeyHash {
-        size_t operator()(const CacheKey& k) const {
-            return static_cast<size_t>((k.id * 0x9E3779B97F4A7C15ull) ^ k.block);
-        }
-    };
-    struct Slot {
-        CacheKey key;
-        std::vector<uint8_t> data;
-    };
+    enum class Pend : uint8_t { Queued, InFlight };
 
     bool sniffed(const std::string& path) const;
     // Loads the container header of an open inner fd if the file is one; `c` stays null for plain files.
     VfsError load(const std::string& path, Fd inner_fd, std::shared_ptr<Container>& c);
+    std::string read_header(Fd inner_fd, bool& is_container, zpack::Header& h);  // I/O only, no mu_ needed
+    VfsError adopt(const std::string& path, zpack::Header&& h, std::shared_ptr<Container>& c);  // mu_ held
     // Header-only probe for stat/list_dir: original size of a container, or `is_container` false.
     VfsError probe_size(const std::string& path, bool& is_container, uint64_t& size);
-    VfsError decode_block(Fd fd, const Container& c, uint32_t i, uint8_t* dst);
-    const std::vector<uint8_t>* cached(const Container& c, uint32_t i);
+    // Decodes block i of c into dst (no lock held). Returns "" or the reason; `raw` tells which counter to bump.
+    std::string decode_block(const Container& c, uint32_t i, uint8_t* dst, DecodeCtx& dc, bool& raw);
+    DecodeCtx* take_ctx();
+    void give_ctx(DecodeCtx* d);
     VfsError fail(const std::string& path, const std::string& why);
+    void close_inner(Fd fd);
+    // Read-ahead (mu_ held): queue one block on the worker unless cached, queued or in flight.
+    void queue_block(const std::shared_ptr<Container>& c, uint32_t i);
+    void queue_path(const std::string& rel, std::vector<uint32_t> blocks);
+    void prefetch_task(const std::weak_ptr<Container>& wc, uint64_t id, uint32_t i, bool cancelled);
+    void after_read(Fd fd, const std::shared_ptr<Container>& c, uint64_t off, uint64_t end);
 
     IVfs& inner_;
     std::vector<std::string> prefixes_;
-    size_t cache_blocks_;
+    ZpackOptions opt_;
     Diag* diag_;
-    mutable std::mutex mu_;
+    IoWorker* worker_ = nullptr;
+    mutable std::mutex mu_;   // all state below; taken before inner_mu_, never after it
+    std::mutex inner_mu_;     // every call into inner_ (the host backends are not thread-safe)
+    std::condition_variable cv_;  // pending_ changed or outstanding_ dropped
     std::map<Fd, Open> fds_;
     std::map<std::string, std::weak_ptr<Container>> live_;  // path -> shared header while open
     std::map<std::string, uint64_t> path_ids_;
     uint64_t next_id_ = 1;
     std::map<std::string, uint64_t> sizes_;                  // container path -> original size (stat cache)
-    std::list<Slot> lru_;                                    // front = most recent
-    std::unordered_map<CacheKey, std::list<Slot>::iterator, KeyHash> index_;
-    std::vector<uint8_t> scratch_;                           // stored (compressed) bytes of one block
-    void* dctx_ = nullptr;                                   // ZSTD_DCtx
+    io::BlockCache cache_;
+    std::unordered_map<io::BlockKey, Pend, io::BlockKeyHash> pending_;
+    std::vector<DecodeCtx*> ctx_pool_;
+    io::PatternList pattern_;
+    std::string pattern_base_;
+    bool have_pattern_ = false;
+    std::deque<std::pair<std::string, std::shared_ptr<Container>>> pinned_;  // list prefetch targets kept open
+    size_t outstanding_ = 0;  // worker tasks posted and not finished
+    bool closing_ = false;
+    std::vector<std::string> deferred_errors_;
     ZpackStats st_;
 };
 

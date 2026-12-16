@@ -165,3 +165,37 @@ TEST(reserved_chord_opens_the_menu_and_stays_hidden_for_every_layout) {
         CHECK(map_pad(sp, cfg) == XboxPad());                    // the chord never reaches the game, whatever the map
     }
 }
+
+TEST(split_cpu_and_gpu_work_feed_the_gate_only_when_both_are_measured) {
+    // ADR 0031: the presenter measures the busiest thread's CPU time and the GPU busy time separately.
+    st::Settings s;
+    OverlayController o(s, st::OperationMode::Docked);
+    const double b = frame_budget_ms(true);
+    for (int i = 0; i < 600; ++i) o.push_frame_split(16.7, 9.0, -1);   // GPU unmeasured: cannot prove headroom
+    CHECK(!o.hud.headroom_proven(b));
+    CHECK(o.hud.mean_cpu(30) == 9.0 && o.hud.mean_gpu(30) < 0);
+    for (int i = 0; i < 600; ++i) o.push_frame_split(16.7, 9.0, 6.0);  // both measured: work = the busier (CPU 9)
+    CHECK(o.hud.headroom_proven(b));
+    for (int i = 0; i < 600; ++i) o.push_frame_split(16.7, 6.0, 15.0);  // GPU-bound: 15 ms is over 80 % of 16.7
+    CHECK(!o.hud.headroom_proven(b));
+    for (int i = 0; i < 600; ++i) o.push_frame_split(16.7, 0.0, 0.0);   // measured idle is still "measured"
+    CHECK(o.hud.headroom_proven(b));
+    // The readout shows both, with "-" for the one not measured.
+    FrameHud h;
+    for (int i = 0; i < 40; ++i) {
+        FrameSample f;
+        f.frame_ms = 16.7;
+        f.cpu_ms = 7.25;
+        h.push(f);
+    }
+    DrawList dl;
+    h.draw(dl, 1280, 720, Lang::En, false, b, 1);
+    std::string all, tmp;
+    for (const DrawCmd& c : dl.cmds) if (c.type == CmdType::Text) all += dl.string_of(c, &tmp) + "\n";
+    CHECK(all.find("CPU 7.2  GPU - ms") != std::string::npos || all.find("CPU 7.3  GPU - ms") != std::string::npos);
+    DrawList none;
+    steady(16.7, 0, 40).draw(none, 1280, 720, Lang::En, false, b, 1);   // nothing measured: no work line
+    all.clear();
+    for (const DrawCmd& c : none.cmds) if (c.type == CmdType::Text) all += none.string_of(c, &tmp) + "\n";
+    CHECK(all.find("CPU") == std::string::npos);
+}

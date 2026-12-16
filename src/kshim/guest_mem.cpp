@@ -1,12 +1,41 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "guest_mem.hpp"
 
+#include <cstdlib>
+#include <algorithm>
 #include <cstring>
+#if !defined(__SWITCH__) && (defined(__APPLE__) || defined(__linux__))
+#define NGB_GUEST_MEM_MMAP 1
+#include <sys/mman.h>
+#endif
 
 namespace ngb::kshim {
 
 namespace {
 uint32_t round64k(uint32_t v) { return static_cast<uint32_t>((uint64_t(v) + 0xFFFF) & ~uint64_t(0xFFFF)); }
+
+// Zero-filled owned backing. POSIX: an anonymous mapping, committed page by page on first touch (no up-front memset
+// of the whole window). Switch: one heap block aligned to 2 MiB so Horizon can use block mappings for it.
+uint8_t* alloc_window(uint32_t bytes) {
+#if NGB_GUEST_MEM_MMAP
+    void* p = mmap(nullptr, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+    return p == MAP_FAILED ? nullptr : static_cast<uint8_t*>(p);
+#else
+    constexpr size_t kBig = 2u << 20;
+    void* p = std::aligned_alloc(kBig, (size_t(bytes) + kBig - 1) & ~(kBig - 1));
+    if (p) std::memset(p, 0, bytes);
+    return static_cast<uint8_t*>(p);
+#endif
+}
+void free_window(uint8_t* p, uint32_t bytes) {
+    if (!p) return;
+#if NGB_GUEST_MEM_MMAP
+    munmap(p, bytes);
+#else
+    (void)bytes;
+    std::free(p);
+#endif
+}
 }  // namespace
 
 GuestMemory::GuestMemory(uint32_t window, uint32_t ram, Diag& diag, uint8_t* external)
@@ -17,8 +46,26 @@ GuestMemory::GuestMemory(uint32_t window, uint32_t ram, Diag& diag, uint8_t* ext
         base_ = external;
         kernel_image_ = true;  // caller-owned, zero-filled, at least window_ bytes (platform/mem/guest_space.hpp)
     } else {
-        bytes_.assign(window_, 0);
-        base_ = bytes_.data();
+        owned_ = alloc_window(window_);
+        if (!owned_) {
+            diag_.error("guest memory: could not allocate the " + std::to_string(window_ >> 20) + " MiB window");
+            std::abort();
+        }
+        base_ = owned_;
+    }
+    granules_.assign(window_ / kCommitGranule, 0);
+}
+
+GuestMemory::~GuestMemory() { free_window(owned_, window_); }
+
+void GuestMemory::note_commit(uint32_t off, uint32_t len) {
+    if (len == 0 || off >= window_) return;
+    const uint64_t end = std::min<uint64_t>(uint64_t(off) + len, window_);
+    for (uint32_t g = off / kCommitGranule; uint64_t(g) * kCommitGranule < end; ++g) {
+        if (granules_[g]) continue;
+        granules_[g] = 1;
+        ++committed_granules_;
+        if (hook_) hook_(hook_user_, g * kCommitGranule, kCommitGranule);
     }
 }
 

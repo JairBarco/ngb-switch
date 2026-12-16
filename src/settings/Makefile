@@ -10,7 +10,11 @@ $(BUILD)/settings_test: settings.cpp toml_lite.cpp tests/settings_test.cpp setti
 test: $(BUILD)/settings_test
 	./$(BUILD)/settings_test
 
+# Regenerate default_settings.toml (the settings.toml `ngb package --package-dir` puts on the SD card) from to_toml.
+defaults: $(BUILD)/settings_test
+	./$(BUILD)/settings_test --write-defaults default_settings.toml
+
 clean:
 	rm -rf $(BUILD)
 
-.PHONY: test clean
+.PHONY: test clean defaults

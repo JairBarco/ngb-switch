@@ -49,6 +49,10 @@ NGB_RT_TLS RecompRegs g_regs;
  * lookup, same thread, nothing in between), so the ordinal is handed over in a thread-local. */
 static NGB_RT_TLS uint32_t s_kernel_ordinal;
 
+/* ADR 0030 item 5: nothing below may run inside a device access (ngb_rt.h, ngb_rt_mmio_reg_use). */
+#define NGB_RT_NOT_IN_MMIO(who) \
+    do { if (__builtin_expect(ngb_rt_mmio_depth != 0, 0)) ngb_rt_mmio_reg_use(who); } while (0)
+
 /* Per-guest-thread registers (ADR 0023, M4 item d): the register block is one per HOST thread, but guest threads
  * are fibers sharing one host thread, and a kernel call is where a fiber switch can happen (waits, yields, delays).
  * So the whole block is saved on this fiber's host stack around the call and restored after it: whatever other
@@ -58,6 +62,7 @@ static void ngb_rt_kernel_trampoline(void)
 {
     ngb_rt_kregs r;
     const uint32_t ordinal = s_kernel_ordinal;
+    NGB_RT_NOT_IN_MMIO("a kernel call");
     RecompRegs saved = g_regs;
     r.eax = g_eax;
     r.ecx = g_ecx;
@@ -83,8 +88,16 @@ recomp_func_t recomp_lookup_kernel(uint32_t xbox_va)
 
 /* ---- register block access for the C++ half (preemption points other than kernel calls) ---- */
 size_t ngb_rt_regs_size(void) { return sizeof(RecompRegs); }
-void ngb_rt_regs_save(void *dst) { memcpy(dst, &g_regs, sizeof(RecompRegs)); }
-void ngb_rt_regs_load(const void *src) { memcpy(&g_regs, src, sizeof(RecompRegs)); }
+void ngb_rt_regs_save(void *dst)
+{
+    NGB_RT_NOT_IN_MMIO("ngb_rt_regs_save");
+    memcpy(dst, &g_regs, sizeof(RecompRegs));
+}
+void ngb_rt_regs_load(const void *src)
+{
+    NGB_RT_NOT_IN_MMIO("ngb_rt_regs_load");
+    memcpy(&g_regs, src, sizeof(RecompRegs));
+}
 
 /* ---- entering guest code from the host (thread start routines, DPCs, timer callbacks; ADR 0023) ----
  * Fresh register state on a guest stack: esp and the fs: base from the caller, x87 control word at the x86 reset
@@ -93,6 +106,7 @@ void ngb_rt_regs_load(const void *src) { memcpy(&g_regs, src, sizeof(RecompRegs)
  * are restored afterwards, so a DPC run inside another thread's kernel call leaves that thread's state intact. */
 uint32_t ngb_rt_enter(uint32_t routine, uint32_t esp, uint32_t fs_base, const uint32_t *args, uint32_t nargs)
 {
+    NGB_RT_NOT_IN_MMIO("guest code entered from the host (ngb_rt_enter)");
     RecompRegs saved = g_regs;
     recomp_func_t fn = recomp_lookup_manual(routine);
     if (fn == ngb_rt_kernel_trampoline) fn = 0; /* the manual tier's cache also answers kernel VAs; not here */
@@ -131,11 +145,13 @@ uint32_t ngb_rt_enter(uint32_t routine, uint32_t esp, uint32_t fs_base, const ui
  * layout). */
 void ngb_rt_gpr_get(uint32_t out[8])
 {
+    NGB_RT_NOT_IN_MMIO("ngb_rt_gpr_get");
     out[0] = g_eax; out[1] = g_ecx; out[2] = g_edx; out[3] = g_esp;
     out[4] = g_ebx; out[5] = g_esi; out[6] = g_edi; out[7] = g_ebp;
 }
 void ngb_rt_gpr_set(const uint32_t in[8])
 {
+    NGB_RT_NOT_IN_MMIO("ngb_rt_gpr_set");
     g_eax = in[0]; g_ecx = in[1]; g_edx = in[2]; g_esp = in[3];
     g_ebx = in[4]; g_esi = in[5]; g_edi = in[6]; g_ebp = in[7];
 }
@@ -153,6 +169,7 @@ uint32_t ngb_rt_fs_base(void)
  * if the routine returns; the caller's registers are restored. */
 void ngb_rt_jump(uint32_t routine, const uint32_t gpr[8], uint32_t fs_base)
 {
+    NGB_RT_NOT_IN_MMIO("guest code entered from the host (ngb_rt_jump)");
     RecompRegs saved = g_regs;
     recomp_func_t fn = recomp_lookup_manual(routine);
     if (fn == ngb_rt_kernel_trampoline) fn = 0; /* the manual tier's cache also answers kernel VAs; not here */

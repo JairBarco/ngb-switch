@@ -39,6 +39,13 @@ BAD_NAME = re.compile(
     # embed the input hash.
     r"|recomp_[^/]*\.(c|h)|hooks_(orig|table)\.c|[^/]*_analysis\.json|xbe_summary\.json"
     r"|state\.json|MANIFEST\.json|SOURCE\.txt)$", re.I)
+# `ngb profile --order` outputs name the player's functions (ADR 0030 item 7): never in the repo, whatever their
+# content. The synthetic CI fixture under tests/fixtures/ is the one exception.
+BAD_ORDER = re.compile(r"^(?!tests/fixtures/)(?:.*/)?(?:func_order[^/]*\.(?:ld|ld64|tsv)|samples-\d{8}-\d{6}\.txt"
+                       r"|ngb-io-prefetch[^/]*)$", re.I)
+# The I/O trace (NGB_IO_TRACE) and the recorded prefetch list (`ngb io-prefetch-list`, ADR 0030 item (m)) name game files
+# and their access order. The trace's name is the player's choice, so both are also recognised by their first line.
+IO_HEADS = (b"# ngb io trace v1", b"# ngb io prefetch list v1")
 SRC_EXT = re.compile(r"\.(c|cc|cpp|cxx|h|hh|hpp|inc|inl|s|asm)$", re.I)
 # Lifted-code markers. Written so this file does not match its own patterns.
 MARK_ENTRY = re.compile(rb"RECOMP_ENTRY\(0x")
@@ -117,7 +124,7 @@ def scan(rel, size, opener, cfg):
     allowed = any(fnmatch.fnmatch(rel, p) for p in cfg.allow)
     # Rules that an allow-list entry may NOT waive: game formats, names that are game-derived, deny-listed hashes,
     # and (repo mode) blocked extensions and folders (REV-2: an allow entry must never waive these).
-    if BAD_NAME.search(rel):
+    if BAD_NAME.search(rel) or BAD_ORDER.search(rel):
         why.append("game-derived filename")
     if not cfg.artifacts:
         if BAD_EXT.search(rel):
@@ -132,6 +139,8 @@ def scan(rel, size, opener, cfg):
             why.append("Xbox XPR resource magic")
         if head[:3] == b"XIP":
             why.append("Xbox XIP resource magic")
+        if head.startswith(IO_HEADS):
+            why.append("I/O trace or prefetch list (game file names)")
         if size >= 0x10000 + 20:
             f.seek(0x10000)
             if f.read(20) == b"MICROSOFT*XBOX*MEDIA":
@@ -417,6 +426,8 @@ def self_test():
         }
         for rel, data in m3.items():
             put(t, rel, data)
+        for rel in ("x/func_order.tsv", "func_order.ld64", "samples-20260101-120000.txt", "tests/fixtures/func_order.ld"):
+            put(t, rel, b"1 plain_name\n")
         known = b"synthetic-denylist-content-not-game-data"
         put(t, "bad/denied.txt", known)
 
@@ -436,6 +447,17 @@ def self_test():
         expect("big elf ok with allow", not blocked("ok2/okelf.elf", allow=["ok2/*.elf"]))
         expect("allow cannot waive XBE", blocked("bad/xbe.dat", allow=["bad/*"]))
         expect("allow cannot waive game filename", blocked("bad/d3d_orig.c", allow=["bad/*"]))
+        expect("profile order file blocked", blocked("x/func_order.tsv") and blocked("func_order.ld64", allow=["*"]))
+        expect("profile sample file blocked", blocked("samples-20260101-120000.txt"))
+        expect("synthetic order fixture ok", not blocked("tests/fixtures/func_order.ld"))
+        put(t, "x/ngb-io-prefetch.txt", b"a\t0\n")
+        put(t, "x/run1.trace", b"# ngb io trace v1 (local only)\nF 1 a\n")
+        put(t, "x/mylist.txt", b"# ngb io prefetch list v1: x\na\t0\n")
+        put(t, "x/io.cpp", b'const char* h = "# ngb io trace v1";\n')
+        expect("prefetch list blocked by name", blocked("x/ngb-io-prefetch.txt", allow=["*"]))
+        expect("io trace blocked by header", blocked("x/run1.trace", allow=["*"]))
+        expect("prefetch list blocked by header", blocked("x/mylist.txt"))
+        expect("source quoting the io header ok", not blocked("x/io.cpp"))
         expect("allow waives hex table", not blocked("bad/hex.h", allow=["bad/hex.h"]))
         expect("allow cannot waive blocked extension (REV-2)", blocked("bad/xbe.nro", allow=["bad/*"]))
         expect("allow cannot waive blocked folder (REV-2)", blocked("m3/gen/small.c", allow=["m3/*"]))

@@ -155,6 +155,19 @@ endif
 CFLAGS   += -I$(NGB_SPV_ABS) -DNGB_HAVE_PGRAPH_VK=1
 CXXFLAGS += -I$(NGB_SPV_ABS) -DNGB_HAVE_PGRAPH_VK=1
 endif
+ifneq ($(APP)$(strip $(NGB_GEN_DIR)),ngb-switch)
+ifeq ($(APP),ngb-switch)
+# Game build: game/ may hold zpack containers (ADR 0020), served by ZpackVfs and its read-ahead (src/kshim/file_io.cpp,
+# zpack_vfs.cpp) with devkitPro's switch-libzstd portlib (BSD-3-Clause, docs/ATTRIBUTION.md), which both pinned images
+# carry. Plain files pass through, so a copied game/ still works.
+ifeq ($(wildcard $(PORTLIBS)/lib/libzstd.a)$(filter clean,$(MAKECMDGOALS)),)
+$(error the game build needs libzstd in $(PORTLIBS)/lib (devkitPro: pacman -S switch-zstd; or use the toolchain image, docs/BUILDING.md))
+endif
+CFLAGS   += -DNGB_HAVE_ZSTD
+CXXFLAGS += -DNGB_HAVE_ZSTD
+LIBS     := -lzstd $(LIBS)
+endif
+endif
 LIBDIRS  := $(PORTLIBS) $(LIBNX)
 
 # Lifted C (game build only). Flags follow ngbrecomp's own build of the same generated code (its CMakeLists.txt,
@@ -186,8 +199,11 @@ NGB_FUNC_ORDER ?=
 ifneq ($(strip $(NGB_GEN_ABS)),)
 GEN_INCLUDE := -I$(NGB_GEN_ABS) $(if $(NGB_TOOLKIT_ABS),-I$(NGB_TOOLKIT_ABS)/include)
 # Every lifted file gets src/recomp_rt/ngb_gen_prelude.h force-included: inline entry-checkpoint countdown and the
-# spin-pause interval (docs/perf/FRAME_BUDGET.md, G1). TOPDIR is the repo, exported to the recursive make.
-GEN_CFLAGS  := $(NGB_GEN_OPT) -fno-strict-aliasing -fwrapv -w -ffunction-sections $(ARCH) -D__SWITCH__ $(GEN_INCLUDE) \
+# spin-pause interval (docs/perf/FRAME_BUDGET.md, G1), packed SSE as NEON (ngb_gen_sse.h, ADR 0030 item 4).
+# -ffp-contract=off: no fused multiply-add in lifted code (ADR 0009 A3); GCC's default in GNU C is `fast`, which
+# fuses a guest mulss/mulps and a following addss/addps into one rounding and changes guest-visible results.
+# TOPDIR is the repo, exported to the recursive make.
+GEN_CFLAGS  := $(NGB_GEN_OPT) -fno-strict-aliasing -fwrapv -ffp-contract=off -w -ffunction-sections $(ARCH) -D__SWITCH__ $(GEN_INCLUDE) \
                $(if $(strip $(NGB_GEN_TYPES_H)),-DNGB_GEN_TYPES_H='"$(NGB_GEN_TYPES_H)"') \
                $(if $(filter 1,$(NGB_GEN_HIDDEN)),-DNGB_GEN_HIDDEN=1) \
                -include $(TOPDIR)/src/recomp_rt/ngb_gen_prelude.h
@@ -198,7 +214,7 @@ CFLAGS      += $(NGB_LTO_FLAGS)
 CXXFLAGS    += $(NGB_LTO_FLAGS)
 # GCC LTO takes -fno-strict-aliasing / -fwrapv from the compile step; repeat them at link so the guest memory model
 # holds even if a unit lacks them.
-LDFLAGS     += $(NGB_LTO_FLAGS) -O2 -ffunction-sections -fno-strict-aliasing -fwrapv
+LDFLAGS     += $(NGB_LTO_FLAGS) -O2 -ffunction-sections -fno-strict-aliasing -fwrapv -ffp-contract=off
 endif
 ifeq ($(NGB_LTO),all)
 GEN_CFLAGS  += $(NGB_LTO_FLAGS)

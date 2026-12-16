@@ -127,9 +127,13 @@ priority on one core.
 3. **The 2-tick mode** (lever 1 in PERFORMANCE.md) is the only frame-rate mode we plan that changes the tick
    multiplier, and it uses the game's own variable, with presentation interval 2 → Vulkan swap interval 2 on Horizon
    FIFO (M: [mwplat] presentation limits: FIFO/IMMEDIATE only, 3 images).
-4. **Frame pacing on the Switch compositor**: shown frames are quantised to 16.67 ms. A 30 fps mode needs about 90 %
+4. **Real time (ADR 0031).** The scheduler's clock is simulated (idle jumps to the next deadline), so the game NRO anchors
+   each guest vblank to the wall clock (`glue::VblankHooks::realtime`): a guest ahead of real time waits before the
+   vblank, one behind runs late and is re-anchored, never in a catch-up burst. The host harness keeps the pure
+   simulated clock. The pad is sampled in the same hook, right before the vblank is raised.
+5. **Frame pacing on the Switch compositor**: shown frames are quantised to 16.67 ms. A 30 fps mode needs about 90 %
    of frames within about 31 ms *and* swap interval 2 to remove judder (M: [MW measuring.md][mwmeas]).
-5. **Busy-waits in the guest** spin on the single virtual CPU. Any spin that waits on a host-side event (GPU fence,
+6. **Busy-waits in the guest** spin on the single virtual CPU. Any spin that waits on a host-side event (GPU fence,
    audio buffer) must be hooked into a real wait (MW precedent, [mwplat]).
 
 ## 8. Open questions (also listed in ADR 0004)

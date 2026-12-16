@@ -75,6 +75,13 @@ public:
         return false;
     }
     virtual bool gpu_capable() const { return false; }
+    // FIFO swap interval (ADR 0031): the display shows each queued frame for at least `n` vblanks (1 = 60 fps, 2 = a 30
+    // lock). The backend keeps it across swapchain recreation. False when the backend cannot set it (the presenter then
+    // holds frames in software, PresentPacer).
+    virtual bool set_swap_interval(int n) {
+        (void)n;
+        return false;
+    }
     virtual void close() = 0;                   // idempotent; releases the swapchain and display
 };
 
@@ -117,6 +124,10 @@ public:
     // failed (submit_failures counts the latter); the caller then presents on the CPU path. Outside a frame only.
     bool present_gpu(const GpuRecorder& rec);
     bool gpu_capable() const { return b_.gpu_capable(); }
+    // Sets the display's swap interval (Backend::set_swap_interval). Returns whether the display enforces it.
+    bool set_swap_interval(int n);
+    int swap_interval() const { return interval_; }
+    bool swap_interval_hw() const { return interval_hw_; }
     void close();
 
     PresenterState state() const { return state_; }
@@ -138,6 +149,8 @@ private:
     bool mode_pending_ = false;
     OutputMode pending_ = OutputMode::Handheld;
     PresentStats stats_;
+    int interval_ = 1;
+    bool interval_hw_ = false;
 };
 
 // Host backend: keeps the last frame in memory and logs every call, so tests can check the swapchain lifecycle and
@@ -151,7 +164,11 @@ public:
     bool clear_present(Color c) override;     // only when gpu_clear is set
     bool submit_gpu(const GpuRecorder& rec) override;   // only when gpu is set: calls rec, logs "gpu WxH slot=N"
     bool gpu_capable() const override { return gpu; }
+    bool set_swap_interval(int n) override;   // logs "interval N"; accepted unless no_swap_interval
     void close() override;
+
+    bool no_swap_interval = false;      // pretend the display cannot set the interval (software hold)
+    int swap_interval = 1;
 
     bool gpu = false;                   // pretend to have the zero-copy path (submit_gpu)
     long fail_gpu_at = -1;              // 0-based submit_gpu index that fails, -1 never

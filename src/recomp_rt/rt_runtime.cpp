@@ -207,6 +207,48 @@ void recomp_debug_service(uint32_t service, uint32_t arg_va) {
     ngb_rt_log_once("debug-service", service, msg.c_str());
 }
 
+}  // extern "C"
+
+namespace {
+// Strict mode for missed indirect calls (NGB_ICALL_STRICT=1, opt-in): the default skips the call with eax = 0, logs
+// once and counts, which keeps a run going but lets a missing target pass as a silent wrong result. Strict mode
+// aborts on the first miss with the target, the recent-target ring and a host backtrace, so CI and harness runs fail
+// loudly instead. -1 = not read yet (the environment is read once, on the first miss or query).
+int g_icall_strict = -1;
+
+[[noreturn]] void icall_strict_abort(const char* what, uint32_t va) {
+    std::string msg = std::string("NGB_ICALL_STRICT: ") + what + " " + hex32(va) + "; aborting (unset NGB_ICALL_STRICT"
+                      " to log once and skip). Recent indirect-call targets, oldest first:";
+    for (uint32_t i = 0; i < 16; ++i) {
+        const uint32_t t = g_icall_trace[(g_icall_trace_idx + i) & 15u];
+        if (t) msg += " " + hex32(t);
+    }
+    emit(msg.c_str());
+    std::fputs((msg + "\n").c_str(), stderr);  // also stderr when a log sink is installed
+#if defined(__APPLE__) || defined(__linux__)
+    void* frames[48];
+    const int n = backtrace(frames, 48);
+    std::fputs("NGB_ICALL_STRICT: host backtrace (lifted functions are sub_<VA>):\n", stderr);
+    std::fflush(stderr);
+    backtrace_symbols_fd(frames, n, 2);
+#endif
+    std::fflush(stderr);
+    std::abort();
+}
+}  // namespace
+
+extern "C" {
+
+int ngb_rt_icall_strict(void) {
+    if (g_icall_strict < 0) {
+        const char* e = std::getenv("NGB_ICALL_STRICT");
+        g_icall_strict = (e && *e && std::strcmp(e, "0") != 0) ? 1 : 0;
+    }
+    return g_icall_strict;
+}
+
+void ngb_rt_set_icall_strict(int mode) { g_icall_strict = mode < 0 ? -1 : (mode ? 1 : 0); }
+
 void recomp_icall_fail_log(uint32_t va) {
     {
         std::lock_guard<std::mutex> lk(g_mu);
@@ -217,6 +259,7 @@ void recomp_icall_fail_log(uint32_t va) {
     std::string msg = "no translated function at " + hex32(va) + " (esp " + hex32(r[3]) +
                       "); call skipped, eax = 0. Feed the address to annotations/<id>/icall_targets.json";
     ngb_rt_log_once("icall-miss", va, msg.c_str());
+    if (ngb_rt_icall_strict()) icall_strict_abort("no translated function at", va);
 }
 
 void recomp_icall_not_code_log(uint32_t va) {
@@ -244,6 +287,7 @@ void recomp_icall_not_code_log(uint32_t va) {
 #else
     (void)first;
 #endif
+    if (ngb_rt_icall_strict()) icall_strict_abort("indirect call outside the title's code range to", va);
 }
 
 void recomp_unimpl(const char* text, uint32_t va) {
@@ -434,14 +478,34 @@ extern "C" void ngb_rt_mmio_map(uint32_t base, uint32_t size) {
 
 extern "C" void ngb_rt_mmio_unmap_all(void) { std::memset(ngb_mmio_page, 0, sizeof ngb_mmio_page); }
 
+unsigned ngb_rt_mmio_depth = 0;
+uint64_t ngb_rt_mmio_reg_uses = 0;
+int ngb_rt_mmio_reg_use_fatal = 1;
+
+extern "C" void ngb_rt_mmio_reg_use(const char* who) {
+    ++ngb_rt_mmio_reg_uses;
+    if (!ngb_rt_mmio_reg_use_fatal) return;
+    std::fprintf(stderr, "ngb: %s touched the guest register block inside a device access; register promotion "
+                         "(ADR 0030 item 5) assumes it never does. Rebuild with NGB_REGPROMOTE_MMIO_SYNC=all.\n", who);
+    std::abort();
+}
+
 extern "C" int ngb_mmio_rd(uint32_t addr, unsigned size, uint64_t* value) {
-    if (!g_mmio_rd || !g_mmio_rd(g_mmio_user, addr, size, value)) return 0;
+    if (!g_mmio_rd) return 0;
+    ++ngb_rt_mmio_depth;
+    const int ok = g_mmio_rd(g_mmio_user, addr, size, value);
+    --ngb_rt_mmio_depth;
+    if (!ok) return 0;
     ++ngb_rt_mmio_direct;
     return 1;
 }
 
 extern "C" int ngb_mmio_wr(uint32_t addr, unsigned size, uint64_t value) {
-    if (!g_mmio_wr || !g_mmio_wr(g_mmio_user, addr, size, value)) return 0;
+    if (!g_mmio_wr) return 0;
+    ++ngb_rt_mmio_depth;
+    const int ok = g_mmio_wr(g_mmio_user, addr, size, value);
+    --ngb_rt_mmio_depth;
+    if (!ok) return 0;
     ++ngb_rt_mmio_direct;
     return 1;
 }

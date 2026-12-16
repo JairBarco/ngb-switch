@@ -32,6 +32,7 @@ out/
 # ngb build outputs (ADR 0010, RECOMP_PIPELINE.md): lifted code, analysis, extracted disc files, logs, manifests
 gen/
 gen-raw/
+gen-promoted/
 analysis/
 game_files/
 lifted/
@@ -73,3 +74,9 @@ build-vkprobe/
 
 # Generated SPIR-V headers (scripts/gen-pgraph-spv.sh <dir>; CI writes spv/), never committed
 /spv/
+
+# ngb profile --order outputs (game function names)
+func_order.*
+ngb-io-prefetch*
+*.iotrace
+samples-*.txt
