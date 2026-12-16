@@ -187,6 +187,22 @@ private:
     std::uint32_t fog_mode_ = 0x2601, fog_gen_ = 0, light_control_ = 0, skin_mode_ = 0;
     std::array<float, 3> fog_params_{};
     Vec4f fog_plane_{};
+    // Fixed-function lighting (xemu vsh-ff.c, (1)): material and light state as the methods carry it (floats).
+    struct Light {
+        std::array<float, 3> amb{}, dif{}, spc{}, half{}, dir{}, pos{}, atten{};
+        std::array<float, 3> falloff{0.0f, -0.494592f, 1.494592f};   // xemu's reset values (U)
+        std::array<float, 4> spot_dir{};
+        float range = 0;
+    };
+    std::array<Light, 8> lights_{};
+    std::uint32_t light_mask_ = 0, color_material_ = 0, texgen_view_ = 0;
+    bool two_side_ = false;
+    std::array<float, 3> material_emission_{}, scene_ambient_{};
+    float material_alpha_ = 0;
+    std::array<float, 4> eye_position_{};
+    std::array<float, 7> specular_params_{0.0f, -0.494592f, 1.494592f, 0, 0, 0, 0};
+    bool light_method(std::uint32_t m, std::uint32_t p);
+    void ff_lighting(const std::array<Vec4f, kVpInputs>& in, const Vec4f& tp, const Vec4f& tn, VpOutputs* o);
     void ff_transform(const std::array<Vec4f, kVpInputs>& in, VpOutputs* o);
     float fog_factor(float distance) const;
     std::array<std::uint32_t, 8> window_clip_h_{}, window_clip_v_{};

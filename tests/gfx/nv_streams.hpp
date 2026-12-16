@@ -507,9 +507,78 @@ inline Stream scene_rtt() {
     return s;
 }
 
+// Fixed-function lighting and skinning (ADR 0025 amendment 8): two-matrix skinning with per-vertex weights (model-view
+// 1 moves x by +24), one infinite light, diffuse from the vertex colour, ambient from the material. The left edge's
+// normal faces the light (lit), the right edge's is perpendicular (ambient only); a second quad uses a spot light.
+inline Stream scene_ff_light() {
+    Stream s;
+    s.name = "nv_ff_light";
+    surface_setup(s, 0x0);
+    clear(s, 0xFF000000u, 0, 0, kW - 1, kH - 1, 0xF0);
+    ff_identity(s);
+    const float tx[2] = {0.0f, 24.0f};
+    for (int m = 0; m < 2; ++m)
+        for (int i = 0; i < 16; ++i) {
+            float v = (i % 5) == 0 ? 1.0f : 0.0f;
+            if (i == 3) v = tx[m];
+            s.opf(0x0480 + 64 * m + 4 * i, v);                       // model-view m
+            s.opf(0x0580 + 64 * m + 4 * i, (i % 5) == 0 ? 1.0f : 0.0f);  // inverse: identity (normals)
+        }
+    s.op(0x0328, 2);                        // skin: 2 matrices, own weights
+    s.op(0x0314, 1);                        // lighting
+    s.op(0x0298, 1u << 4);                  // colour material: diffuse from the vertex colour
+    s.opf(0x0A10, 0.05f); s.opf(0x0A14, 0.05f); s.opf(0x0A18, 0.05f);   // scene ambient
+    s.op(0x03BC, 1);                        // light 0 infinite
+    s.opf(0x1000, 0.1f); s.opf(0x1004, 0.1f); s.opf(0x1008, 0.1f);      // light ambient
+    s.opf(0x100C, 0.8f); s.opf(0x1010, 0.6f); s.opf(0x1014, 0.4f);      // light diffuse
+    s.opf(0x1034, 0.0f); s.opf(0x1038, 0.0f); s.opf(0x103C, -1.0f);     // direction (towards the light)
+    combiner_final(s, 0x04, 0x14u << 8);   // out = v0
+    // Vertex buffer at 0x1000: pos xyzw, weight xy, normal xyz, diffuse (D3DCOLOR): 40 bytes.
+    s.op(0x019C, 0x3000);
+    for (unsigned i = 0; i < 16; ++i) {
+        std::uint32_t f = 2;
+        if (i == 0) f = 2 | 4u << 4 | 40u << 8;
+        if (i == 1) f = 2 | 2u << 4 | 40u << 8;
+        if (i == 2) f = 2 | 3u << 4 | 40u << 8;
+        if (i == 3) f = 0 | 4u << 4 | 40u << 8;
+        s.op(0x1760 + 4 * i, f);
+    }
+    auto quad = [&](float y0, float y1, std::uint32_t at) {
+        // x0 = 4 (model-view 0), x1 = 12 moved by +24 (model-view 1) -> 36.
+        const float v[4][9] = {{4, y0, 0, 1, 1, 0, 0, 0, -1}, {12, y0, 0, 1, 0, 1, 1, 0, 0},
+                               {12, y1, 0, 1, 0, 1, 1, 0, 0}, {4, y1, 0, 1, 1, 0, 0, 0, -1}};
+        for (int k = 0; k < 4; ++k) {
+            for (int j = 0; j < 9; ++j) s.ram.putf(at + 40 * k + 4 * j, v[k][j]);
+            s.ram.put32(at + 40 * k + 36, 0xFFFFFFFFu);
+        }
+        s.op(0x1720 + 0, at);
+        s.op(0x1720 + 4, at + 16);
+        s.op(0x1720 + 8, at + 24);
+        s.op(0x1720 + 12, at + 36);
+        s.op(0x17FC, 8);
+        s.op(0x1810, 0 | 3u << 24);
+        s.op(0x17FC, 0);
+    };
+    quad(4, 20, 0x1000);
+    // Local spot light 1 at eye (8, 32, -20) pointing at +z with a cone that cuts the quad's right side.
+    s.op(0x03BC, 3u << 2);
+    s.opf(0x1080, 0.0f); s.opf(0x1084, 0.0f); s.opf(0x1088, 0.0f);
+    s.opf(0x108C, 1.0f); s.opf(0x1090, 1.0f); s.opf(0x1094, 1.0f);
+    s.opf(0x10A4, 1000.0f);                                              // range
+    s.opf(0x10C0, 0.0f); s.opf(0x10C4, 0.0f); s.opf(0x10C8, 1.0f);      // falloff L, M, N: s / 1
+    s.opf(0x10CC, 0.0f); s.opf(0x10D0, 0.0f); s.opf(0x10D4, -2.0f); s.opf(0x10D8, -0.9f);   // s = -2 * VP.z - 0.9
+    s.opf(0x10DC, 8.0f); s.opf(0x10E0, 32.0f); s.opf(0x10E4, -20.0f);   // position
+    s.opf(0x10E8, 1.0f); s.opf(0x10EC, 0.0f); s.opf(0x10F0, 0.0f);      // attenuation 1
+    quad(26, 44, 0x1200);
+    s.op(0x0314, 0);
+    s.op(0x0328, 0);
+    s.op(0x012C, 0);
+    return s;
+}
+
 inline std::vector<Stream> all_scenes() {
     return {scene_clear(), scene_triangle(), scene_textured_quad(), scene_depth_stencil(), scene_cull_alpha(),
-            scene_near_clip(), scene_palette(), scene_ff_fog_texgen(), scene_mip_yuv(), scene_rtt()};
+            scene_near_clip(), scene_palette(), scene_ff_fog_texgen(), scene_mip_yuv(), scene_rtt(), scene_ff_light()};
 }
 
 // Runs a stream through a Kelvin decoder bound to renderer `r`; returns the image presented by the last flip.

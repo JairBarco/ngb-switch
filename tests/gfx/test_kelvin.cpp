@@ -136,12 +136,12 @@ TEST(unimplemented_counted_and_logged_once) {
     Kelvin k(r, nullptr);
     int logs = 0;
     k.set_log([&](const std::string&) { ++logs; });
-    for (int i = 0; i < 5; ++i) k.method(0x97, 0x17C4, 1);  // SET_LIGHT_TWO_SIDE_ENABLE: not handled
+    for (int i = 0; i < 5; ++i) k.method(0x97, 0x1D84, 1);  // not handled
     k.method(0x44, 0x0310, 1);                              // another class
     k.method(0x97, 0x0304, 1);                              // handled
     CHECK_EQ(k.stats().unimplemented, 6u);
     CHECK_EQ(k.unimplemented().size(), 2u);
-    CHECK_EQ(k.unimplemented().at(0x9717C4u), 5u);
+    CHECK_EQ(k.unimplemented().at(0x971D84u), 5u);
     CHECK_EQ(logs, 2);
 }
 
@@ -222,6 +222,26 @@ TEST(render_to_texture) {
     CHECK_EQ(k.stats().rtt_cpu_writes, 1u);
     CHECK_EQ(int(out.px(3, 3)[2]), 0xFF);   // blue from guest memory
     CHECK_EQ(int(out.px(3, 3)[0]), 0x00);
+}
+
+TEST(ff_lighting_and_skinning) {
+    ngbt_nv::Stream t = ngbt_nv::scene_ff_light();
+    NvCpuRenderer r;
+    Image img;
+    KelvinStats st;
+    CHECK(ngbt_nv::run(t, r, &img, &st));
+    CHECK_EQ(st.draws_ff_lit, 2u);
+    // Skinned right edge: x = 12 + 24 = 36. Pixel 34 is inside the quad, 37 is not.
+    CHECK(img.px(34, 12)[0] > 0);
+    CHECK_EQ(int(img.px(37, 12)[0]), 0);
+    // Left edge lit: scene ambient 0.05 + light ambient 0.1 + diffuse (0.8, 0.6, 0.4) x 1 = (0.95, 0.75, 0.55).
+    const std::uint8_t* p = img.px(4, 12);
+    CHECK(std::abs(int(p[0]) - 242) <= 8);
+    CHECK(std::abs(int(p[1]) - 191) <= 8);
+    CHECK(std::abs(int(p[2]) - 140) <= 8);
+    // Right edge ambient only: 0.15.
+    p = img.px(35, 12);
+    CHECK(std::abs(int(p[0]) - 38) <= 10);
 }
 
 TEST(golden_streams_draw_counts) {

@@ -83,6 +83,7 @@ std::uint8_t stencil_op(std::uint32_t p) {
 
 inline float as_f(std::uint32_t v) { float f; std::memcpy(&f, &v, 4); return f; }
 inline void set_comp(Vec4f& v, unsigned i, float f) { (i == 0 ? v.x : i == 1 ? v.y : i == 2 ? v.z : v.w) = f; }
+inline float comp(const Vec4f& v, int i) { return i == 0 ? v.x : i == 1 ? v.y : i == 2 ? v.z : v.w; }
 
 Vec4f ub4(std::uint32_t p) {
     return Vec4f{(p & 0xFF) / 255.0f, ((p >> 8) & 0xFF) / 255.0f, ((p >> 16) & 0xFF) / 255.0f, ((p >> 24) & 0xFF) / 255.0f};
@@ -163,6 +164,13 @@ void Kelvin::reset() {
     fog_mode_ = 0x2601;
     fog_gen_ = light_control_ = skin_mode_ = 0;
     fog_params_ = {};
+    lights_ = {};
+    light_mask_ = color_material_ = texgen_view_ = 0;
+    two_side_ = false;
+    material_emission_ = scene_ambient_ = {};
+    material_alpha_ = 0;
+    eye_position_ = {};
+    specular_params_ = {0.0f, -0.494592f, 1.494592f, 0, 0, 0, 0};
     fog_plane_ = Vec4f{};
     zs_ = NvDepthStencil{};
     raster_ = NvRaster{};
@@ -266,6 +274,7 @@ void Kelvin::method(std::uint32_t grclass, std::uint32_t m, std::uint32_t p) {
         tex_mat_enable_[(m - M_TEXTURE_MATRIX_ENABLE) / 4] = p != 0;
         return;
     }
+    if (light_method(m, p)) return;
     if (m >= M_FOG_PARAMS && m < M_FOG_PARAMS + 12) { fog_params_[(m - M_FOG_PARAMS) / 4] = as_f(p); return; }
     if (m >= M_FOG_PLANE && m < M_FOG_PLANE + 16) { set_comp(fog_plane_, (m - M_FOG_PLANE) / 4, as_f(p)); return; }
     if (m >= M_COMPOSITE_MATRIX && m < M_COMPOSITE_MATRIX + 64) {
@@ -418,8 +427,9 @@ void Kelvin::method(std::uint32_t grclass, std::uint32_t m, std::uint32_t p) {
     case M_DITHER_ENABLE: case M_POINT_PARAMS_ENABLE: case M_POINT_SMOOTH_ENABLE: case M_LINE_SMOOTH_ENABLE:
     case M_POLY_SMOOTH_ENABLE: case M_LINE_WIDTH: case M_POINT_SIZE: case M_POLY_OFFSET_POINT_ENABLE:
     case M_POLY_OFFSET_LINE_ENABLE: case M_POLY_OFFSET_SCALE: case M_POLY_OFFSET_BIAS: case M_PROVOKING_VERTEX:
-    case M_LIGHT_ENABLE_MASK: case M_ZMIN_MAX_CONTROL:
+    case M_ZMIN_MAX_CONTROL:
         return;
+    case M_LIGHT_ENABLE_MASK: light_mask_ = p; return;
     case M_POLY_OFFSET_FILL_ENABLE: if (p) feature("polygon offset (depth bias)"); return;
     case M_FRONT_POLYGON_MODE: case M_BACK_POLYGON_MODE: if (p != 0x1B02) feature("point or line polygon mode"); return;
     case M_LOGIC_OP_ENABLE: if (p) feature("logic op"); return;
@@ -1006,34 +1016,208 @@ float Kelvin::fog_factor(float d) const {
     return f;
 }
 
-// Fixed-function transform without lighting (xemu vsh-ff.c, (1)): eye-space position and normal from model-view 0
+// Lighting and material methods (xemu nv2a_regs.h and pgraph.c, (1)): SET_COLOR_MATERIAL 0x298, material emission
+// 0x3A8-0x3B0 and alpha 0x3B4, texgen view model 0x9CC, specular params 0x9E0-0x9F8, scene ambient 0xA10-0xA18, eye
+// position 0xA50-0xA5C, two-sided lighting 0x17C4, and per light (0x1000 + 0x80 * i): ambient, diffuse and specular
+// colours, local range, infinite half vector and direction, spot falloff and direction, local position, attenuation.
+bool Kelvin::light_method(std::uint32_t m, std::uint32_t p) {
+    const float f = as_f(p);
+    auto in = [&](std::uint32_t base, std::uint32_t n) { return m >= base && m < base + 4 * n; };
+    if (m == 0x0298) { color_material_ = p; return true; }
+    if (in(0x03A8, 3)) { material_emission_[(m - 0x03A8) / 4] = f; return true; }
+    if (m == 0x03B4) { material_alpha_ = f; return true; }
+    if (m == 0x09CC) { texgen_view_ = p & 1; return true; }
+    if (in(0x09E0, 7)) { specular_params_[(m - 0x09E0) / 4] = f; return true; }
+    if (in(0x0A10, 3)) { scene_ambient_[(m - 0x0A10) / 4] = f; return true; }
+    if (in(0x0A50, 4)) { eye_position_[(m - 0x0A50) / 4] = f; return true; }
+    if (m == 0x17C4) { two_side_ = p != 0; return true; }
+    if (m < 0x1000 || m >= 0x1400) return false;
+    Light& L = lights_[(m - 0x1000) / 0x80];
+    const std::uint32_t o = (m - 0x1000) % 0x80;
+    auto put3 = [&](std::array<float, 3>& a, std::uint32_t base) {
+        if (o >= base && o < base + 12) { a[(o - base) / 4] = f; return true; }
+        return false;
+    };
+    if (put3(L.amb, 0x00) || put3(L.dif, 0x0C) || put3(L.spc, 0x18) || put3(L.half, 0x28) || put3(L.dir, 0x34) ||
+        put3(L.falloff, 0x40) || put3(L.pos, 0x5C) || put3(L.atten, 0x68))
+        return true;
+    if (o == 0x24) { L.range = f; return true; }
+    if (o >= 0x4C && o < 0x5C) { L.spot_dir[(o - 0x4C) / 4] = f; return true; }
+    return false;
+}
+
+namespace {
+float dot3(const float* a, const float* b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; }
+void norm3(float* v) {
+    const float l = std::sqrt(dot3(v, v));
+    if (l > 0) { v[0] /= l; v[1] /= l; v[2] /= l; }
+}
+// (x + L) / (M x + N), the NV2A's rational approximation of the specular power and the spot cone (xemu vsh-ff.c,
+// after US6417851B1, (1)).
+float specular_factor(const float* lmn, float n_dot_vp, float n_dot_hv) {
+    if (!(n_dot_vp > 0.0f && n_dot_hv > -lmn[0])) return 0.0f;
+    const float den = lmn[1] * n_dot_hv + lmn[2];
+    if (den == 0.0f) return 10000.0f;
+    if (den < 0.0f) return 0.0f;
+    return std::min(std::max((n_dot_hv + lmn[0]) / den, 0.0f), 10000.0f);
+}
+}  // namespace
+
+// Front-face fixed-function lighting, per vertex (xemu vsh-ff.c, (1)): colour material sources 0 material, 1 vertex
+// diffuse, 2 vertex specular; lights infinite (1), local (2) and spot (3) from SET_LIGHT_ENABLE_MASK; specular per
+// SET_LIGHT_CONTROL (separate specular, local eye, alpha from material specular) and SET_SPECULAR_ENABLE. Back-face
+// colours (two-sided lighting) are not produced: this renderer has no back colours yet (counted).
+void Kelvin::ff_lighting(const std::array<Vec4f, kVpInputs>& in, const Vec4f& tp, const Vec4f& tn, VpOutputs* out) {
+    VpOutputs& o = *out;
+    const Vec4f& dif = in[kAttrDiffuse];
+    const Vec4f& spc = in[kAttrSpecular];
+    const unsigned emission_src = color_material_ & 3, ambient_src = (color_material_ >> 2) & 3,
+                   diffuse_src = (color_material_ >> 4) & 3, specular_src = (color_material_ >> 6) & 3;
+    auto vcol = [&](unsigned src, int c) { return src == 1 ? comp(dif, c) : src == 2 ? comp(spc, c) : 1.0f; };
+    const float alpha = diffuse_src == 0 ? material_alpha_ : diffuse_src == 2 ? spc.w : dif.w;
+    float d0[3], d1[3] = {0, 0, 0};
+    for (int c = 0; c < 3; ++c) {
+        if (emission_src == 0 || ambient_src == 0) {
+            d0[c] = scene_ambient_[static_cast<std::size_t>(c)];
+            const unsigned added = emission_src != 0 ? emission_src : ambient_src;
+            if (added != 0) d0[c] += vcol(added, c) * material_emission_[static_cast<std::size_t>(c)];
+        } else {
+            d0[c] = vcol(emission_src, c) + vcol(ambient_src, c) * material_emission_[static_cast<std::size_t>(c)];
+        }
+    }
+    const float n[3] = {tn.x, tn.y, tn.z};
+    const bool local_eye = (light_control_ & (1u << 16)) != 0;
+    float vpeye[3] = {0, 0, 0};
+    if (local_eye) {
+        const float ew = eye_position_[3] != 0 ? eye_position_[3] : 1.0f, pw = tp.w != 0 ? tp.w : 1.0f;
+        vpeye[0] = eye_position_[0] / ew - tp.x / pw;
+        vpeye[1] = eye_position_[1] / ew - tp.y / pw;
+        vpeye[2] = eye_position_[2] / ew - tp.z / pw;
+        norm3(vpeye);
+    }
+    for (int i = 0; i < 8; ++i) {
+        const unsigned type = (light_mask_ >> (2 * i)) & 3;
+        if (!type) continue;
+        const Light& L = lights_[static_cast<std::size_t>(i)];
+        float atten = 1.0f, vp[3], hv[3];
+        if (type == 1) {
+            vp[0] = L.dir[0]; vp[1] = L.dir[1]; vp[2] = L.dir[2];
+            norm3(vp);
+            if (local_eye) {
+                hv[0] = vp[0] + vpeye[0]; hv[1] = vp[1] + vpeye[1]; hv[2] = vp[2] + vpeye[2];
+                norm3(hv);
+            } else {
+                hv[0] = L.half[0]; hv[1] = L.half[1]; hv[2] = L.half[2];
+            }
+        } else {
+            const float pw = tp.w != 0 ? tp.w : 1.0f;
+            vp[0] = L.pos[0] - tp.x / pw; vp[1] = L.pos[1] - tp.y / pw; vp[2] = L.pos[2] - tp.z / pw;
+            const float d = std::sqrt(dot3(vp, vp));
+            if (!(d <= L.range)) continue;
+            norm3(vp);
+            atten = 1.0f / (L.atten[0] + L.atten[1] * d + L.atten[2] * d * d);
+            hv[0] = vp[0] + vpeye[0]; hv[1] = vp[1] + vpeye[1]; hv[2] = vp[2] + vpeye[2];
+            norm3(hv);
+            if (type == 3) {
+                const float s = dot3(L.spot_dir.data(), vp) + L.spot_dir[3];
+                if (s <= 0.0f) {
+                    atten = 0.0f;
+                } else if (s < 1.0f) {
+                    float sf = 0.0f;
+                    if (s > -L.falloff[0]) {
+                        const float den = L.falloff[1] * s + L.falloff[2];
+                        if (den == 0.0f) sf = 1.0f;
+                        else if (den > 0.0f) sf = std::min(std::max((s + L.falloff[0]) / den, 0.0f), 1.0f);
+                    }
+                    atten *= sf;
+                }
+            }
+        }
+        const float ndvp = std::max(0.0f, dot3(n, vp)), ndhv = std::max(0.0f, dot3(n, hv));
+        const float pf = specular_factor(specular_params_.data(), ndvp, ndhv);
+        for (int c = 0; c < 3; ++c) {
+            const std::size_t k = static_cast<std::size_t>(c);
+            d0[c] += vcol(ambient_src, c) * L.amb[k] * atten;
+            d0[c] += vcol(diffuse_src, c) * L.dif[k] * atten * ndvp;
+            d1[c] += vcol(specular_src, c) * L.spc[k] * atten * pf;
+        }
+    }
+    Vec4f od0{d0[0], d0[1], d0[2], alpha};
+    Vec4f od1{d1[0], d1[1], d1[2], spc.w};
+    if (specular_ && !(light_control_ & 1u)) {   // not separate: specular folds into diffuse, D1 passes through
+        od0.x += od1.x; od0.y += od1.y; od0.z += od1.z;
+        od1 = spc;
+    }
+    if (specular_ && !(light_control_ & (1u << 17))) od1.w = 1.0f;   // alpha not from material specular
+    o.o[kOutD0] = od0;
+    o.o[kOutD1] = od1;
+}
+
+// Fixed-function transform (xemu vsh-ff.c, (1)): eye-space position and normal from model-view 0
 // and its inverse (skinning off), texgen (eye/object linear, sphere, reflection, normal map), texture matrices, fog
 // distance by NV097_SET_FOG_GEN_MODE, then the composite matrix for the position.
 void Kelvin::ff_transform(const std::array<Vec4f, kVpInputs>& in, VpOutputs* out) {
     VpOutputs& o = *out;
-    if (lighting_) feature("fixed-function lighting");
-    if (skin_mode_) feature("fixed-function skinning");
+    if (lighting_ && two_side_) feature("two-sided lighting (back colours)");
     const Vec4f& pos = in[kAttrPosition];
-    o.o[kOutPos] = ff_position(consts_, pos);
     o.o[kOutD0] = in[kAttrDiffuse];
     o.o[kOutD1] = in[kAttrSpecular];
     for (int t = 0; t < 4; ++t) o.o[static_cast<std::size_t>(kOutT0 + t)] = in[static_cast<std::size_t>(kAttrTex0 + t)];
-    bool need_eye = fog_enable_ && (fog_gen_ == 1 || fog_gen_ == 2 || fog_gen_ == 3);
+    bool need_eye = lighting_ || skin_mode_ != 0 || (fog_enable_ && (fog_gen_ == 1 || fog_gen_ == 2 || fog_gen_ == 3));
     for (const auto& st : texgen_mode_)
         for (std::uint32_t g : st) need_eye = need_eye || g != 0;
+    // Skinning (SET_SKIN_MODE: 1/3/5 = 2/3/4 matrices with the last weight 1 - the others, 2/4/6 = 2/3/4 matrices
+    // with their own weights; xemu vsh-ff.c, (1)): eye-space position and normal blended over model-view 0..n-1 and
+    // their inverses. The composite matrix then holds the projection only, so oPos comes from the eye position.
+    unsigned count = 0;
+    bool sum_unity = false;
+    switch (skin_mode_) {
+    case 1: count = 2; sum_unity = true; break;
+    case 2: count = 2; break;
+    case 3: count = 3; sum_unity = true; break;
+    case 4: count = 3; break;
+    case 5: count = 4; sum_unity = true; break;
+    case 6: count = 4; break;
+    default: break;
+    }
+    Vec4f tp{0, 0, 0, 0}, tn{0, 0, 0, 0};
     if (need_eye) {
-        const Vec4f tp = mul(pos, mv_[0]);
         const Vec4f& nrm = in[kAttrNormal];
         const Vec4f n4{nrm.x, nrm.y, nrm.z, 0.0f};
-        Vec4f tn = mul(n4, inv_mv_[0]);
+        if (count == 0) {
+            tp = mul(pos, mv_[0]);
+            tn = mul(n4, inv_mv_[0]);
+        } else {
+            const Vec4f& wv = in[kAttrWeight];
+            float rest = 1.0f;
+            for (unsigned i = 0; i < count; ++i) {
+                float w;
+                if (sum_unity && i + 1 == count) {
+                    w = rest;
+                } else {
+                    w = comp(wv, static_cast<int>(i));
+                    rest -= w;
+                }
+                const Vec4f a = mul(pos, mv_[i]), b = mul(n4, inv_mv_[i]);
+                tp.x += a.x * w; tp.y += a.y * w; tp.z += a.z * w; tp.w += a.w * w;
+                tn.x += b.x * w; tn.y += b.y * w; tn.z += b.z * w;
+            }
+        }
         tn.w = 0;
         if (normalization_) {
             const float l = std::sqrt(tn.x * tn.x + tn.y * tn.y + tn.z * tn.z);
             if (l > 0) { tn.x /= l; tn.y /= l; tn.z /= l; }
         }
-        // Reflection of the eye vector; the infinite viewer looks down +z (light control without LOCALEYE, (U)).
+    }
+    o.o[kOutPos] = ff_position(consts_, count ? tp : pos);
+    if (lighting_) ff_lighting(in, tp, tn, &o);
+    else if (specular_ && !(light_control_ & (1u << 17))) o.o[kOutD1].w = 1.0f;   // xemu: ignore specular alpha
+    if (need_eye) {
+        // Reflection of the eye vector: SET_TEXGEN_VIEW_MODEL selects an infinite viewer (eye looks down +z) or a local
+        // one (the normalised eye-space position), as xemu vsh-ff.c does; the register resets to the local viewer (1).
+        // Lighting's LOCALEYE bit does not apply here.
         Vec4f u{0, 0, 1, 0};
-        if (light_control_ & (1u << 16)) {
+        if (texgen_view_ == 0) {
             const float l = std::sqrt(tp.x * tp.x + tp.y * tp.y + tp.z * tp.z);
             if (l > 0) u = Vec4f{tp.x / l, tp.y / l, tp.z / l, 0};
         }
