@@ -15,6 +15,8 @@
 #include <string>
 #include <vector>
 
+#include "xbox_pad_bridge.hpp"
+
 namespace ngb::boot {
 
 struct BootOptions {
@@ -22,6 +24,7 @@ struct BootOptions {
     std::string root;       // host directory holding game/ (D:\) and the writable drives (path_map.hpp layout)
     int64_t time_limit_ns = 30'000'000'000;  // guest time; -1 = none
     uint32_t window = 128u << 20;            // guest RAM window (KernelConfig::window)
+    ngb::platform::IXboxPadSource* pads = nullptr;  // gamepad input; null = platform::pad_source() (may be null)
     bool fault_handler = true;               // install the ADR 0018 handler when the platform supports it
     bool entry_checkpoints = true;           // guest time and preemption at lifted function entries (ngb_rt.h)
     std::function<void(const std::string&)> log;  // detailed local log (default: stderr)
@@ -45,6 +48,7 @@ struct BootReport {
     uint64_t files_opened = 0;       // successful opens through the file backend
     uint64_t nv2a_kicks = 0;         // pushbuffer pointer writes that reached the NV2A model
     std::string nv2a;                // NV2A pusher/puller counts (one line)
+    std::string usb;                 // USB controller and gamepad counts (one line)
     uint64_t mmio_faults = 0;        // accesses served by the fault handler
     uint64_t usb_accesses = 0;       // register accesses to the USB controller stubs
     uint64_t icall_misses = 0, untranslated = 0, debug_prints = 0;
@@ -64,5 +68,8 @@ std::string format_report(const BootReport& rep);
 // recent MMIO faults (guest address, size, read/write) and kernel calls. Safe to call from another host thread
 // while the guest runs (reads are racy but bounded).
 std::string live_summary();
+
+// Guest clock of the running boot in milliseconds (0 before it starts): for input scripts and other time sources.
+int64_t guest_ms();
 
 }  // namespace ngb::boot

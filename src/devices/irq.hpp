@@ -18,7 +18,7 @@ namespace ngb::dev {
 
 // Logical sources, not x86 vectors: the bus level / vector mapping (HalGetInterruptVector) lives in the kernel shim
 // and src/glue, and is not needed by the device models.
-enum class IrqSource : uint8_t { Nv2a = 0, Apu = 1, Ac97 = 2, Count = 3 };
+enum class IrqSource : uint8_t { Nv2a = 0, Apu = 1, Ac97 = 2, Usb0 = 3, Usb1 = 4, Count = 5 };
 
 class IrqSink {
 public:
