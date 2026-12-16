@@ -19,6 +19,7 @@
 
 #include "../gfx/nv_renderer.hpp"
 
+#include <array>
 #include <cstdint>
 #include <map>
 #include <mutex>
@@ -78,6 +79,14 @@ public:
     void draw_indexed(const gfx::NvSurface& s, const gfx::NvDrawState& st, const std::vector<gfx::NvVertex>& verts,
                       const std::vector<std::uint32_t>& idx) override;
     bool read(const gfx::NvSurface& s, gfx::Image* out) override;
+    // Fixed-function transform on the GPU (ADR 0028): the FF uber vertex shader (shaders/pgraph_ff.vert) reads the
+    // guest's attribute bytes from the vertex ring (as a storage buffer) and the FF state from the UBO ring.
+    // set_gpu_ff(false) keeps the CPU transform (A/B on the harness: NGB_PGRAPH_CPU_FF=1; tests run both).
+    bool gpu_ff() const override { return gpu_ff_ && ok_; }
+    void set_gpu_ff(bool on) { gpu_ff_ = on; }
+    // Tests: false draws with the unspecialised FF shader (every flag read from the UBO) instead of a variant.
+    void set_ff_specialise(bool on) { ff_specialise_ = on; }
+    void draw_ff(const gfx::NvSurface& s, const gfx::NvDrawState& st, const gfx::NvFfDraw& d) override;
     // Internal resolution and anisotropic filtering (F2). A scale change re-creates each render target at its next use
     // (its contents are lost: the title's next clear repaints it); an anisotropy change only selects other samplers.
     void set_quality(const gfx::NvQuality& q) override;
@@ -115,7 +124,13 @@ public:
     // forced by a full ring.
     struct WorkCounters {
         std::uint64_t passes = 0, barriers = 0, vertex_bytes = 0, ring_flushes = 0, draws = 0;
+        std::uint64_t ff_draws = 0, ff_state_writes = 0;   // GPU fixed-function draws; FF state blocks written
         double pipeline_ms = 0, pipeline_max_ms = 0, fence_wait_max_ms = 0;   // pipeline creation; longest fence wait
+        // GPU time of the completed submits (timestamp queries at the start and end of each command buffer; local
+        // measurement, ADR 0028). gpu_timed is false when the device has no graphics timestamps.
+        double gpu_ms = 0;
+        std::uint64_t gpu_submits = 0;
+        bool gpu_timed = false;
     };
     const WorkCounters& work() const { return work_; }
 
@@ -140,9 +155,9 @@ private:
         std::map<VkImageView, VkFramebuffer> fbz;  // colour targets: framebuffers with a zeta view
     };
     // blend enable, sfactor, dfactor, equation, colour mask, depth/stencil/raster bits, zeta format (0 = none),
-    // samples per pixel.
-    using PipeKey =
-        std::tuple<bool, std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t, std::uint64_t, unsigned, unsigned>;
+    // samples per pixel, vertex stage (0 = pre-transformed vertices, else NvFfVariant::key() of the FF shader).
+    using PipeKey = std::tuple<bool, std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t, std::uint64_t, unsigned,
+                               unsigned, std::uint32_t>;
 
     bool fail(const char* step, VkResult r);
     bool init_common();
@@ -176,9 +191,9 @@ private:
     void swap_ctx();
     void reset_rings();
     VkResult queue_submit(const VkSubmitInfo& si, VkFence f);
-    // idx null: `verts` is a triangle list.
+    // idx null: `verts` is a triangle list. ff: a GPU fixed-function draw (verts unused, idx = ff->idx).
     void draw_internal(const gfx::NvSurface& s, const gfx::NvDrawState& st, const std::vector<gfx::NvVertex>& verts,
-                       const std::vector<std::uint32_t>* idx = nullptr);
+                       const std::vector<std::uint32_t>* idx = nullptr, const gfx::NvFfDraw* ff = nullptr);
 
 #define NGB_PG_INSTANCE_FNS(X)                                                                                         \
     X(DestroyInstance) X(EnumeratePhysicalDevices) X(GetPhysicalDeviceProperties) X(GetPhysicalDeviceMemoryProperties) \
@@ -196,7 +211,8 @@ private:
     X(DestroyRenderPass) X(CreateFramebuffer) X(DestroyFramebuffer) X(CreateShaderModule) X(DestroyShaderModule)        \
     X(CreatePipelineLayout) X(DestroyPipelineLayout) X(CreateGraphicsPipelines) X(DestroyPipeline)                      \
     X(CreateDescriptorSetLayout) X(DestroyDescriptorSetLayout) X(CreateDescriptorPool) X(DestroyDescriptorPool)         \
-    X(ResetDescriptorPool) X(AllocateDescriptorSets) X(UpdateDescriptorSets)
+    X(ResetDescriptorPool) X(AllocateDescriptorSets) X(UpdateDescriptorSets) X(CreateQueryPool) X(DestroyQueryPool)    \
+    X(CmdResetQueryPool) X(CmdWriteTimestamp) X(GetQueryPoolResults)
 #define NGB_PG_DECLARE(fn) PFN_vk##fn fn = nullptr;
     struct Fns {
         NGB_PG_INSTANCE_FNS(NGB_PG_DECLARE)
@@ -230,7 +246,11 @@ private:
     VkPipelineLayout pl_ = VK_NULL_HANDLE;
     VkDescriptorPool dpool_ = VK_NULL_HANDLE;
     std::uint32_t dsets_used_ = 0;
-    VkShaderModule vs_ = VK_NULL_HANDLE, fs_ = VK_NULL_HANDLE;
+    VkShaderModule vs_ = VK_NULL_HANDLE, fs_ = VK_NULL_HANDLE, ffvs_ = VK_NULL_HANDLE;
+    bool gpu_ff_ = true, ff_specialise_ = true;
+    std::vector<gfx::NvVertex> no_verts_;
+    VkDeviceSize last_ffoff_ = ~VkDeviceSize(0);   // FF state block last written in the current context's UBO ring
+    std::array<std::uint32_t, gfx::kNvFfStateWords> last_ff_{};
     Buffer vtx_, idx_, ubo_, staging_, readback_;
     struct DescKey {
         VkImageView view[4] = {};
@@ -259,7 +279,7 @@ private:
     // What the current command buffer / pass has bound (skips redundant binds).
     VkPipeline bound_pipe_ = VK_NULL_HANDLE;
     VkDescriptorSet bound_set_ = VK_NULL_HANDLE;
-    std::uint32_t bound_uoff_ = ~0u;
+    std::uint32_t bound_uoff_[3] = {~0u, ~0u, ~0u};
     float bound_info_[28] = {};
     bool bound_info_ok_ = false, bound_vp_ = false, bound_sc_ok_ = false, bound_vtx_ = false, bound_idx_ = false, bound_bc_ok_ = false;
     std::uint32_t bound_bc_ = 0;   // NV097_SET_BLEND_COLOR (ARGB) last set as the blend constants
@@ -273,9 +293,15 @@ private:
         VkDescriptorPool dpool = VK_NULL_HANDLE;
         std::uint32_t dsets_used = 0;
         bool pending = false;
+        VkQueryPool qpool = VK_NULL_HANDLE;
+        bool timed = false;
         DescCache dcache;
     } spare_;  // the other submit context (its resources swap with the current members in swap_ctx())
     std::mutex* qlock_ = nullptr;
+    VkQueryPool qpool_ = VK_NULL_HANDLE;   // the recording context's two timestamps (start, end)
+    bool timed_ = false;                    // its command buffer wrote them
+    double ts_period_ns_ = 0;
+    void collect_gpu_time(VkQueryPool qp, bool* timed);
     bool aniso_ = false;
     float max_aniso_ = 1.0f;
     gfx::NvQuality quality_;

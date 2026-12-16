@@ -136,9 +136,52 @@ struct NvQuality {
     bool operator!=(const NvQuality& o) const { return !(*this == o); }
 };
 
+// Fixed-function transform on the GPU (ADR 0028 option 2). Kelvin hands a renderer that supports it the guest's raw
+// attribute bytes and the fixed-function state instead of transformed vertices; the renderer's FF vertex shader
+// (src/pgraph/shaders/pgraph_ff.vert) does what Kelvin::transform does on the CPU (the reference, kept for tests and
+// for renderers without the path).
+//
+// State block (std140, binding 7 of the shader; offsets in 32-bit words, vec4 = 4 words):
+//   0 flags0: colour material, light enable mask, light control, bits (1 lighting, 2 specular, 4 normalisation,
+//             8 texgen view model)
+//   4 flags1: fog enable, fog mode, fog gen mode, skin mode     8 flags2: texture-matrix enable bits, texgen in use
+//  12 viewport: surface w, h, clip max (z range), 0           16 composite rows 0-3 (transform constants 0-3)
+//  32 viewport offset (constant 59)   36 fog params   40 fog plane   44 material emission rgb, alpha
+//  48 scene ambient   52 eye position   56 specular L, M, N   60 inline attribute values [16]
+// 124 model-view rows [4 x 4]   188 inverse model-view rows [4 x 4]   252 texture-matrix rows [4 x 4]
+// 316 texgen modes per stage (S, T, R, Q)   332 texgen planes [stage * 4 + coordinate]
+// 396 lights [8] x 9 vec4: ambient rgb + range, diffuse, specular, half vector, direction, position, attenuation,
+//     spot falloff, spot direction
+constexpr int kNvFfStateWords = 396 + 8 * 36;
+// Per-draw block (binding 6): per attribute i, word 2i = byte offset of vertex 0 in the attribute buffer, word 2i + 1 =
+// stride | type << 16 | count << 24 (count 0: the inline value is used).
+constexpr int kNvFfDrawWords = 32;
+// Specialisation of the FF vertex shader (constant ids 0-3): lighting, skin mode, texgen or texture matrices, fog.
+struct NvFfVariant {
+    std::uint8_t lit = 0, skin = 0, texgen = 0, fog = 0;
+    std::uint32_t key() const { return 1u << 31 | lit | std::uint32_t(skin) << 1 | std::uint32_t(texgen) << 4 | std::uint32_t(fog) << 5; }
+};
+struct NvFfAttr {
+    const std::uint8_t* data = nullptr;  // vertex 0 of the draw (host pointer into guest memory or the inline array)
+    std::uint32_t bytes = 0;              // readable bytes from data (covers every vertex the indices name)
+    std::uint32_t stride = 0;
+    std::uint8_t type = 0, count = 0;     // SET_VERTEX_DATA_ARRAY_FORMAT type; count 0 = inline value
+};
+struct NvFfDraw {
+    std::array<NvFfAttr, 16> attr;
+    std::uint32_t vertices = 0;                       // indices are below this
+    const std::vector<std::uint32_t>* idx = nullptr;  // triangle list
+    std::array<std::uint32_t, kNvFfStateWords> state{};
+    NvFfVariant variant;
+};
+
 class NvRenderer {
 public:
     virtual ~NvRenderer() = default;
+    // GPU fixed-function transform (ADR 0028): when true, Kelvin calls draw_ff() for fixed-function draws from vertex
+    // arrays and inline arrays; otherwise (and for the CPU reference) it transforms on the CPU and calls draw_indexed().
+    virtual bool gpu_ff() const { return false; }
+    virtual void draw_ff(const NvSurface& s, const NvDrawState& st, const NvFfDraw& d) { (void)s; (void)st; (void)d; }
     // Quality for the frames after this call (the CPU reference renderer ignores it: it renders at 1x).
     virtual void set_quality(const NvQuality& q) { (void)q; }
     // Clears `rect` (clamped to the surface) to `rgba`; channel_mask bit 0 R, 1 G, 2 B, 3 A.

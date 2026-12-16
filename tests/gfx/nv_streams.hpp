@@ -27,6 +27,9 @@ struct FakeRam final : ngb::gfx::NvMemory {
 
 struct Stream {
     std::string name;
+    // False for scenes whose content is deliberately high-frequency (per-pixel gradients, sub-pixel skinned edges):
+    // the 2x box-downscale and MSAA checks budget only a few edge pixels against the 1x goldens.
+    bool scale_check = true;
     std::vector<std::pair<std::uint32_t, std::uint32_t>> m;  // method, param (class 0x97)
     FakeRam ram;
     void op(std::uint32_t method, std::uint32_t param) { m.emplace_back(method, param); }
@@ -582,9 +585,248 @@ inline Stream scene_ff_light() {
     return s;
 }
 
+// --- ADR 0028: scenes for the GPU fixed-function vertex shader (also drawn by the CPU reference for the goldens) -----
+
+// Little-endian vertex-buffer writer into the fake RAM (unaligned on purpose where a layout says so).
+struct VbWriter {
+    FakeRam& r;
+    std::uint32_t at;
+    void f(float v) { r.putf(at, v); at += 4; }
+    void s16(float v) {   // normalised signed short
+        const std::int16_t x = static_cast<std::int16_t>(v * 32767.0f);
+        std::memcpy(&r.bytes[at], &x, 2);
+        at += 2;
+    }
+    void u32(std::uint32_t v) { r.put32(at, v); at += 4; }
+    void ub4(std::uint8_t a, std::uint8_t b, std::uint8_t c, std::uint8_t d) {
+        r.bytes[at] = a; r.bytes[at + 1] = b; r.bytes[at + 2] = c; r.bytes[at + 3] = d;
+        at += 4;
+    }
+    void cmp(float x, float y, float z) {   // 11:11:10 signed normalised
+        auto q = [](float v, int bits) {
+            const int m = (1 << (bits - 1)) - 1;
+            return static_cast<std::uint32_t>(static_cast<int>(v * m)) & ((1u << bits) - 1);
+        };
+        u32(q(x, 11) | q(y, 11) << 11 | q(z, 10) << 22);
+    }
+};
+inline void matrix(Stream& s, std::uint32_t method, const float m[16]) {
+    for (int i = 0; i < 16; ++i) s.opf(method + 4 * i, m[i]);
+}
+inline void array_formats(Stream& s, const std::vector<std::pair<int, std::uint32_t>>& fmt /* slot, type | count << 4 */,
+                          unsigned stride) {
+    for (unsigned i = 0; i < 16; ++i) {
+        std::uint32_t f = 2;   // float, count 0: disabled
+        for (const auto& x : fmt)
+            if (x.first == static_cast<int>(i)) f = x.second | stride << 8;
+        s.op(0x1760 + 4 * i, f);
+    }
+}
+
+// Lighting and skinning on unaligned, mixed-type attributes (stride 42: float4 position, float3 weights, normalised
+// short normal, D3DCOLOR diffuse, unsigned-byte specular). Rows of 8 pixels: (A) four-matrix skinning with the last
+// weight 1 - the others, an infinite light with a local eye, separate specular (v0 then v1); (B) four matrices with
+// their own weights, a local light with attenuation and a spot light, specular folded into diffuse, normalisation
+// (v0 then v1); (C) three-matrix skinning without lighting (v0, then v1 with the specular-alpha rule).
+inline Stream scene_ff_gpu_light() {
+    Stream s;
+    s.name = "nv_ff_gpu_light";
+    s.scale_check = false;
+    surface_setup(s, 0x0);
+    clear(s, 0xFF000000u, 0, 0, kW - 1, kH - 1, 0xF0);
+    ff_identity(s);
+    const float c = 0.866f, sn = 0.5f;
+    const float mv[4][16] = {{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1},
+                             {1, 0, 0, 4, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1},
+                             {1, 0, 0, 0, 0, 1, 0, 1, 0, 0, 1, 0, 0, 0, 0, 1},
+                             {0.9f, 0, 0, 2, 0, 0.9f, 0, 0.5f, 0, 0, 1, 0, 0, 0, 0, 1}};
+    const float imv[4][16] = {{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1},
+                              {c, 0, sn, 0, 0, 1, 0, 0, -sn, 0, c, 0, 0, 0, 0, 1},
+                              {1, 0, 0, 0, 0, 0.94f, -0.34f, 0, 0, 0.34f, 0.94f, 0, 0, 0, 0, 1},
+                              {0.5f, 0, 0, 0, 0, 0.5f, 0, 0, 0, 0, 0.5f, 0, 0, 0, 0, 1}};
+    for (int m = 0; m < 4; ++m) {
+        matrix(s, 0x0480 + 64 * m, mv[m]);
+        matrix(s, 0x0580 + 64 * m, imv[m]);
+    }
+    // Vertex buffer at 0x1000: 4 vertices per row, 6 rows, 42 bytes each.
+    struct Vx { float x, y; float w0, w1, w2; float nx, ny, nz; std::uint32_t dif; std::uint8_t spc[4]; };
+    std::uint32_t at = 0x1000;
+    auto row = [&](float y0, float y1) {
+        const Vx v[4] = {{2, y0, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, -1.0f, 0xFF4080C0u, {200, 40, 90, 30}},
+                         {56, y0, 0.2f, 0.5f, 0.1f, 0.5f, 0.0f, -0.8f, 0x80C04020u, {30, 220, 60, 250}},
+                         {56, y1, 0.3f, 0.3f, 0.3f, -0.3f, 0.4f, -0.8f, 0xFF20E080u, {90, 90, 200, 120}},
+                         {2, y1, 0.0f, 0.4f, 0.2f, 0.0f, 0.7f, -0.7f, 0x40FFFFFFu, {250, 250, 10, 200}}};
+        const std::uint32_t first = (at - 0x1000) / 42;
+        VbWriter w{s.ram, at};
+        for (const Vx& x : v) {
+            w.f(x.x); w.f(x.y); w.f(0.0f); w.f(1.0f);
+            w.f(x.w0); w.f(x.w1); w.f(x.w2);
+            w.s16(x.nx); w.s16(x.ny); w.s16(x.nz);
+            w.u32(x.dif);
+            w.ub4(x.spc[0], x.spc[1], x.spc[2], x.spc[3]);
+        }
+        at = w.at;
+        return first;
+    };
+    s.op(0x019C, 0x3000);
+    array_formats(s, {{0, 2 | 4u << 4}, {1, 2 | 3u << 4}, {2, 1 | 3u << 4}, {3, 0 | 4u << 4}, {4, 4 | 4u << 4}}, 42);
+    for (int i : {0, 1, 2, 3, 4}) {
+        const std::uint32_t off[5] = {0, 16, 28, 34, 38};
+        s.op(0x1720 + 4 * i, 0x1000 + off[i]);
+    }
+    auto draw = [&](std::uint32_t first, std::uint32_t final_d) {
+        combiner_final(s, final_d, 0x14u << 8);
+        s.op(0x17FC, 8);
+        s.op(0x1810, first | 3u << 24);
+        s.op(0x17FC, 0);
+    };
+    // (A)
+    s.op(0x0328, 5);                                   // skin: 4 matrices, last weight = 1 - the others
+    s.op(0x0314, 1);                                   // lighting
+    s.op(0x03B8, 1);                                   // specular
+    s.op(0x0294, 1u | 1u << 16 | 1u << 17);            // separate specular, local eye, alpha from material specular
+    s.op(0x0298, 0u | 2u << 2 | 1u << 4 | 0u << 6);   // emission material, ambient specular attr, diffuse attr, spec material
+    s.opf(0x03A8, 0.10f); s.opf(0x03AC, 0.05f); s.opf(0x03B0, 0.0f); s.opf(0x03B4, 0.6f);   // emission, alpha
+    s.opf(0x0A10, 0.08f); s.opf(0x0A14, 0.06f); s.opf(0x0A18, 0.04f);                      // scene ambient
+    s.opf(0x0A50, 32.0f); s.opf(0x0A54, 24.0f); s.opf(0x0A58, -60.0f); s.opf(0x0A5C, 1.0f);  // eye position
+    s.opf(0x09E0, -0.1f); s.opf(0x09E4, -0.4f); s.opf(0x09E8, 1.3f);                       // specular L, M, N
+    s.op(0x03BC, 1);                                   // light 0 infinite
+    s.opf(0x1000, 0.1f); s.opf(0x1004, 0.2f); s.opf(0x1008, 0.1f);
+    s.opf(0x100C, 0.7f); s.opf(0x1010, 0.5f); s.opf(0x1014, 0.6f);
+    s.opf(0x1018, 0.9f); s.opf(0x101C, 0.8f); s.opf(0x1020, 0.3f);   // specular colour
+    s.opf(0x1034, 0.3f); s.opf(0x1038, -0.2f); s.opf(0x103C, -1.0f);  // direction
+    const std::uint32_t ra = row(0, 8), rb = row(8, 16);
+    draw(ra, 0x04);
+    draw(rb, 0x05);
+    // (B)
+    s.op(0x0328, 6);                                   // 4 matrices, own weights (w = 0 for the 4th: weight.w is 1)
+    s.op(0x03A4, 1);                                   // normalisation
+    s.op(0x0294, 0);                                   // specular folds into diffuse; infinite eye
+    s.op(0x0298, 1u << 4 | 1u << 2);                   // ambient and diffuse from the vertex diffuse
+    s.op(0x03BC, 2u << 2 | 3u << 4);                   // light 1 local, light 2 spot
+    s.opf(0x1080, 0.05f); s.opf(0x1084, 0.05f); s.opf(0x1088, 0.1f);
+    s.opf(0x108C, 1.0f); s.opf(0x1090, 0.6f); s.opf(0x1094, 0.3f);
+    s.opf(0x1098, 0.5f); s.opf(0x109C, 0.5f); s.opf(0x10A0, 0.9f);
+    s.opf(0x10A4, 200.0f);                                              // range
+    s.opf(0x10DC, 10.0f); s.opf(0x10E0, 20.0f); s.opf(0x10E4, -30.0f);  // position
+    s.opf(0x10E8, 1.0f); s.opf(0x10EC, 0.01f); s.opf(0x10F0, 0.0002f);  // attenuation
+    s.opf(0x1100, 0.0f); s.opf(0x1104, 0.0f); s.opf(0x1108, 0.0f);
+    s.opf(0x110C, 0.3f); s.opf(0x1110, 0.9f); s.opf(0x1114, 0.6f);
+    s.opf(0x1124, 500.0f);
+    s.opf(0x1140, -0.2f); s.opf(0x1144, 0.5f); s.opf(0x1148, 0.8f);     // falloff
+    s.opf(0x114C, 0.0f); s.opf(0x1150, 0.0f); s.opf(0x1154, -1.5f); s.opf(0x1158, -0.6f);   // spot direction
+    s.opf(0x115C, 50.0f); s.opf(0x1160, 30.0f); s.opf(0x1164, -40.0f);
+    s.opf(0x1168, 1.0f); s.opf(0x116C, 0.0f); s.opf(0x1170, 0.0f);
+    const std::uint32_t rc = row(16, 24), rd = row(24, 32);
+    draw(rc, 0x04);
+    draw(rd, 0x05);
+    // (C)
+    s.op(0x0314, 0);
+    s.op(0x03A4, 0);
+    s.op(0x0328, 3);                                   // 3 matrices, last weight = 1 - the others
+    const std::uint32_t re = row(32, 40), rf = row(40, 48);
+    draw(re, 0x04);
+    draw(rf, 0x05);
+    s.op(0x03B8, 0);
+    s.op(0x0328, 0);
+    s.op(0x012C, 0);
+    return s;
+}
+
+// Texgen and fog on the GPU path: texture coordinates shown through pass-through texture stages (colour = the
+// coordinate). Vertices: float3 position, CMP-packed normal, fog coordinate, float2 texcoord (stride 28). Rows of 8
+// pixels: sphere map (local viewer); reflection map (infinite viewer) and normal map through a texture matrix; eye
+// linear; radial fog exp2 and fog-coordinate exp_abs fog mixing the inline diffuse with the fog colour; the last row
+// drawn from a 16-bit index list starting above index 0.
+inline Stream scene_ff_gpu_texgen() {
+    Stream s;
+    s.name = "nv_ff_gpu_texgen";
+    s.scale_check = false;
+    surface_setup(s, 0x0);
+    clear(s, 0xFF000000u, 0, 0, kW - 1, kH - 1, 0xF0);
+    ff_identity(s);
+    const float mv[16] = {0.98f, 0.0f, 0.17f, 1.0f, 0.0f, 1.0f, 0.0f, 0.0f, -0.17f, 0.0f, 0.98f, -40.0f, 0, 0, 0, 1};
+    const float imv[16] = {0.98f, 0.0f, -0.17f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.17f, 0.0f, 0.98f, 0.0f, 0, 0, 0, 1};
+    matrix(s, 0x0480, mv);
+    matrix(s, 0x0580, imv);
+    // The composite stays identity: positions are pixels; eye space only feeds texgen and fog.
+    std::uint32_t at = 0x2000;
+    auto row = [&](float y0, float y1) {
+        const float v[4][7] = {{1, y0, 0, -0.6f, -0.5f, 0.6f, -0.2f}, {63, y0, 0, 0.7f, -0.3f, 0.6f, 0.05f},
+                               {63, y1, 0, 0.5f, 0.6f, -0.6f, 0.1f}, {1, y1, 0, -0.4f, 0.6f, -0.7f, -0.05f}};
+        const std::uint32_t first = (at - 0x2000) / 28;
+        VbWriter w{s.ram, at};
+        for (const auto& x : v) {
+            w.f(x[0]); w.f(x[1]); w.f(x[2]);
+            w.cmp(x[3], x[4], x[5]);
+            w.f(x[6]);
+            w.f(x[0] / 64.0f); w.f(x[1] / 48.0f);
+        }
+        at = w.at;
+        return first;
+    };
+    s.op(0x019C, 0x3000);
+    array_formats(s, {{0, 2 | 3u << 4}, {2, 6 | 1u << 4}, {5, 2 | 1u << 4}, {9, 2 | 2u << 4}}, 28);
+    s.op(0x1720 + 0, 0x2000);
+    s.op(0x1720 + 8, 0x2000 + 12);
+    s.op(0x1720 + 20, 0x2000 + 16);
+    s.op(0x1720 + 36, 0x2000 + 20);
+    s.op(0x1E70, 4);   // stage 0 pass-through: colour = clamp(t0.xy)
+    auto draw = [&](std::uint32_t first) {
+        s.op(0x17FC, 6);   // fan
+        s.op(0x1810, first | 3u << 24);
+        s.op(0x17FC, 0);
+    };
+    combiner_final(s, 0x08, 0x14u << 8);   // out = t0
+    // Sphere map, local viewer (texgen view model 0).
+    s.op(0x09CC, 0);
+    s.op(0x03C0, 0x2402); s.op(0x03C4, 0x2402);
+    draw(row(0, 8));
+    // Reflection map, infinite viewer, then the normal map; the texture matrix takes [-1, 1] to [0, 1].
+    s.op(0x09CC, 1);
+    const float tm[16] = {0.5f, 0, 0, 0.5f, 0, 0.5f, 0, 0.5f, 0, 0, 1, 0, 0, 0, 0, 1};
+    matrix(s, 0x06C0, tm);
+    s.op(0x0420, 1);
+    s.op(0x03C0, 0x8512); s.op(0x03C4, 0x8512); s.op(0x03C8, 0x8512);
+    draw(row(8, 16));
+    s.op(0x03C0, 0x8511); s.op(0x03C4, 0x8511); s.op(0x03C8, 0x8511);
+    draw(row(16, 24));
+    s.op(0x0420, 0);
+    s.op(0x03C8, 0);
+    // Eye linear: s = x / 64 + 0.1 z, t = y / 48 in eye space.
+    s.op(0x03C0, 0x2400); s.op(0x03C4, 0x2400);
+    s.opf(0x0840, 1.0f / 64); s.opf(0x0844, 0); s.opf(0x0848, 0.004f); s.opf(0x084C, 0.1f);
+    s.opf(0x0850, 0); s.opf(0x0854, 1.0f / 48); s.opf(0x0858, 0); s.opf(0x085C, 0);
+    draw(row(24, 32));
+    s.op(0x03C0, 0); s.op(0x03C4, 0);
+    // Fog: radial exp2, then the fog coordinate with exp_abs; out = fog * v0 + (1 - fog) * fog colour.
+    s.op(0x1E70, 0);
+    s.op(0x156C, 0xFF3080E0u);              // inline diffuse
+    s.op(0x02A8, 0xFF40C0FFu);              // fog colour
+    combiner_final(s, 0x13u << 24 | 0x04u << 16 | 0x03u << 8, 0x14u << 8);
+    s.op(0x02A4, 1);
+    s.op(0x029C, 0x801);
+    s.op(0x02A0, 1);
+    s.opf(0x09C0, 1.5f); s.opf(0x09C4, 1.0f / 400); s.opf(0x09C8, 0.0f);
+    draw(row(32, 40));
+    s.op(0x029C, 0x802);
+    s.op(0x02A0, 6);
+    s.opf(0x09C0, 1.2f); s.opf(0x09C4, -0.6f);
+    // Index list: the row's 4 vertices as a fan through ARRAY_ELEMENT16 (indices above 0).
+    const std::uint32_t f = row(40, 48);
+    s.op(0x17FC, 6);
+    s.op(0x1800, f | (f + 1) << 16);
+    s.op(0x1800, (f + 2) | (f + 3) << 16);
+    s.op(0x17FC, 0);
+    s.op(0x02A4, 0);
+    s.op(0x012C, 0);
+    return s;
+}
+
 inline std::vector<Stream> all_scenes() {
     return {scene_clear(), scene_triangle(), scene_textured_quad(), scene_depth_stencil(), scene_cull_alpha(),
-            scene_near_clip(), scene_palette(), scene_ff_fog_texgen(), scene_mip_yuv(), scene_rtt(), scene_ff_light()};
+            scene_near_clip(), scene_palette(), scene_ff_fog_texgen(), scene_mip_yuv(), scene_rtt(), scene_ff_light(),
+            scene_ff_gpu_light(), scene_ff_gpu_texgen()};
 }
 
 // Runs a stream through a Kelvin decoder bound to renderer `r`; returns the image presented by the last flip.

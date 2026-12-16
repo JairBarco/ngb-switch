@@ -100,9 +100,26 @@ struct HostFrames::Impl final : PgraphTap::Consumer {
         session->draw(overlay_dl);
     }
     std::uint64_t present_ns = 0, flips = 0;
+    // Per-flip counters for frame-time analysis (NGB_PGRAPH_FRAME_LOG=<file>, local measurement, ADR 0028): wall
+    // clock (ms since the epoch, as --timeline), then cumulative render-thread busy and CPU time, GPU time, pipelines
+    // and draws. Counts and timings only.
+    std::FILE* frame_log = nullptr;
+    void log_frame() {
+        if (!frame_log) return;
+        const PgraphTap::Counters c = tap->counters();
+        const auto& w = vk.work();
+        const gfx::KelvinStats& k = kelvin->stats();
+        const long long now = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                  std::chrono::system_clock::now().time_since_epoch()).count();
+        std::fprintf(frame_log, "%llu %lld %llu %llu %.3f %llu %llu %llu %.3f\n", (unsigned long long)flips, now,
+                     (unsigned long long)c.busy_us, (unsigned long long)c.busy_cpu_us, w.gpu_ms,
+                     (unsigned long long)vk.pipelines(), (unsigned long long)k.draws, (unsigned long long)k.draws_ff_gpu,
+                     w.pipeline_ms);
+    }
     void present(const gfx::NvSurface& s) {
         const auto t0 = std::chrono::steady_clock::now();
         ++flips;
+        log_frame();
         gfx::Image img;
         bool ok;
         if (readback_all) {
@@ -163,6 +180,13 @@ std::unique_ptr<HostFrames> HostFrames::start(const Options& o, std::string* err
     impl->kelvin = std::make_unique<gfx::Kelvin>(impl->vk, &impl->tap->memory());
     impl->kelvin->set_log([](const std::string& l) { std::fprintf(stderr, "%s\n", l.c_str()); });
     impl->readback_all = std::getenv("NGB_PGRAPH_READBACK") != nullptr;
+    // ADR 0028 A/B: NGB_PGRAPH_CPU_FF=1 keeps the fixed-function transform on the CPU.
+    if (std::getenv("NGB_PGRAPH_CPU_FF")) impl->vk.set_gpu_ff(false);
+    if (const char* f = std::getenv("NGB_PGRAPH_FRAME_LOG")) {
+        impl->frame_log = std::fopen(f, "w");
+        if (impl->frame_log)
+            std::fprintf(impl->frame_log, "# flip wall_ms busy_us busy_cpu_us gpu_ms pipelines draws draws_ff_gpu pipeline_ms\n");
+    }
     if (o.draw_from) {
         impl->draw_from = o.draw_from;
         impl->kelvin->set_state_only(true);
@@ -211,6 +235,7 @@ HostFrames::HostFrames(std::unique_ptr<Impl> i) : impl_(std::move(i)) {}
 HostFrames::~HostFrames() {
     dev::set_method_tap(nullptr);
     if (impl_ && impl_->tap) impl_->tap->stop();
+    if (impl_ && impl_->frame_log) std::fclose(impl_->frame_log);
 }
 
 std::string HostFrames::summary() const {
@@ -238,7 +263,7 @@ std::string HostFrames::summary() const {
     for (const auto& u : impl_->kelvin->unimplemented()) top.emplace_back(u.second, u.first);
     std::sort(top.rbegin(), top.rend());
     std::string out = s;
-    char t[320];
+    char t[640];
     std::snprintf(t, sizeof t, "\npgraph: render_thread_ms transform=%.1f state=%.1f renderer=%.1f vertices=%llu",
                   k.transform_ns / 1e6, k.state_ns / 1e6, k.renderer_ns / 1e6, (unsigned long long)k.vertices);
     out += t;
@@ -286,10 +311,12 @@ std::string HostFrames::summary() const {
         const auto& w = impl_->vk.work();
         std::snprintf(t, sizeof t,
                       "\npgraph: gpu_work passes=%llu barriers=%llu draws=%llu vertex_mb=%.1f ring_flushes=%llu "
-                      "pipeline_ms=%.1f pipeline_max_ms=%.1f fence_wait_max_ms=%.1f",
+                      "pipeline_ms=%.1f pipeline_max_ms=%.1f fence_wait_max_ms=%.1f gpu_ms=%.1f%s ff_draws=%llu "
+                      "ff_state_writes=%llu ff_attr_mb=%.1f",
                       (unsigned long long)w.passes, (unsigned long long)w.barriers, (unsigned long long)w.draws,
                       w.vertex_bytes / 1048576.0, (unsigned long long)w.ring_flushes, w.pipeline_ms, w.pipeline_max_ms,
-                      w.fence_wait_max_ms);
+                      w.fence_wait_max_ms, w.gpu_ms, w.gpu_timed ? "" : "(untimed)", (unsigned long long)w.ff_draws,
+                      (unsigned long long)w.ff_state_writes, k.ff_gpu_attr_bytes / 1048576.0);
         out += t;
     }
     out += "\npgraph: features=";

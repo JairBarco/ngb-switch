@@ -1308,7 +1308,7 @@ void Kelvin::count_draw_kind(const std::vector<NvVertex>& v, const CombinerConfi
     }
     ++st_.fog_mode_draws[mi];
     ++st_.fog_gen_draws[fog_gen_ < 7 ? fog_gen_ : 7];
-    bool out = true;
+    bool out = !v.empty();   // GPU path (ADR 0028): no CPU vertices, not counted
     for (const NvVertex& x : v) out = out && x.fog < 1.0f / 64;
     if (out) ++st_.draws_fogged_out;
     const FinalStage& f = cfg.fin;
@@ -1319,50 +1319,209 @@ void Kelvin::count_draw_kind(const std::vector<NvVertex>& v, const CombinerConfi
         }
 }
 
+namespace {
+inline std::uint32_t f2u(float f) { std::uint32_t u; std::memcpy(&u, &f, 4); return u; }
+}  // namespace
+
+// The GPU path's state block (layout: nv_renderer.hpp, kNvFfStateWords). Mirrors what ff_transform, ff_lighting and
+// transform() read.
+void Kelvin::ff_gpu_state(NvFfDraw* d) const {
+    std::array<std::uint32_t, kNvFfStateWords>& w = d->state;
+    auto f4 = [&](int at, float a, float b, float c, float e) {
+        w[static_cast<std::size_t>(at)] = f2u(a);
+        w[static_cast<std::size_t>(at + 1)] = f2u(b);
+        w[static_cast<std::size_t>(at + 2)] = f2u(c);
+        w[static_cast<std::size_t>(at + 3)] = f2u(e);
+    };
+    auto v4 = [&](int at, const Vec4f& v) { f4(at, v.x, v.y, v.z, v.w); };
+    auto m16 = [&](int at, const std::array<float, 16>& m) {
+        for (int i = 0; i < 16; ++i) w[static_cast<std::size_t>(at + i)] = f2u(m[static_cast<std::size_t>(i)]);
+    };
+    bool texgen = false;
+    for (const auto& st : texgen_mode_)
+        for (std::uint32_t g : st) texgen = texgen || g != 0;
+    unsigned texmat = 0;
+    for (int t = 0; t < 4; ++t) texmat |= tex_mat_enable_[static_cast<std::size_t>(t)] ? 1u << t : 0u;
+    w[0] = color_material_;
+    w[1] = light_mask_;
+    w[2] = light_control_;
+    w[3] = (lighting_ ? 1u : 0u) | (specular_ ? 2u : 0u) | (normalization_ ? 4u : 0u) | (texgen_view_ ? 8u : 0u);
+    w[4] = fog_enable_ ? 1u : 0u;
+    w[5] = fog_mode_;
+    w[6] = fog_gen_;
+    w[7] = skin_mode_ <= 6 ? skin_mode_ : 0u;
+    w[8] = texmat;
+    w[9] = texgen ? 1u : 0u;
+    w[10] = w[11] = 0;
+    const NvSurface s = surface();
+    f4(12, static_cast<float>(s.w), static_cast<float>(s.h), clip_max_ > 0 ? clip_max_ : 1.0f, 0.0f);
+    for (int r = 0; r < 4; ++r) v4(16 + 4 * r, consts_[static_cast<std::size_t>(r)]);
+    v4(32, consts_[59]);
+    f4(36, fog_params_[0], fog_params_[1], fog_params_[2], 0.0f);
+    v4(40, fog_plane_);
+    f4(44, material_emission_[0], material_emission_[1], material_emission_[2], material_alpha_);
+    f4(48, scene_ambient_[0], scene_ambient_[1], scene_ambient_[2], 0.0f);
+    f4(52, eye_position_[0], eye_position_[1], eye_position_[2], eye_position_[3]);
+    f4(56, specular_params_[0], specular_params_[1], specular_params_[2], 0.0f);
+    for (int i = 0; i < 16; ++i) v4(60 + 4 * i, attr_[static_cast<std::size_t>(i)].inline_value);
+    for (int m = 0; m < 4; ++m) {
+        m16(124 + 16 * m, mv_[static_cast<std::size_t>(m)]);
+        m16(188 + 16 * m, inv_mv_[static_cast<std::size_t>(m)]);
+        m16(252 + 16 * m, tex_mat_[static_cast<std::size_t>(m)]);
+    }
+    for (int t = 0; t < 4; ++t)
+        for (int c = 0; c < 4; ++c) {
+            w[static_cast<std::size_t>(316 + 4 * t + c)] = texgen_mode_[static_cast<std::size_t>(t)][static_cast<std::size_t>(c)];
+            v4(332 + 16 * t + 4 * c, tex_plane_[static_cast<std::size_t>(t)][static_cast<std::size_t>(c)]);
+        }
+    for (int i = 0; i < 8; ++i) {
+        const Light& L = lights_[static_cast<std::size_t>(i)];
+        const int b = 396 + 36 * i;
+        f4(b, L.amb[0], L.amb[1], L.amb[2], L.range);
+        f4(b + 4, L.dif[0], L.dif[1], L.dif[2], 0.0f);
+        f4(b + 8, L.spc[0], L.spc[1], L.spc[2], 0.0f);
+        f4(b + 12, L.half[0], L.half[1], L.half[2], 0.0f);
+        f4(b + 16, L.dir[0], L.dir[1], L.dir[2], 0.0f);
+        f4(b + 20, L.pos[0], L.pos[1], L.pos[2], 0.0f);
+        f4(b + 24, L.atten[0], L.atten[1], L.atten[2], 0.0f);
+        f4(b + 28, L.falloff[0], L.falloff[1], L.falloff[2], 0.0f);
+        f4(b + 32, L.spot_dir[0], L.spot_dir[1], L.spot_dir[2], L.spot_dir[3]);
+    }
+    d->variant.lit = lighting_ ? 1 : 0;
+    d->variant.skin = static_cast<std::uint8_t>(w[7]);
+    d->variant.texgen = (texgen || texmat) ? 1 : 0;
+    d->variant.fog = fog_enable_ ? 1 : 0;
+}
+
+// Attribute streams for the GPU path, read in place: an inline array (gidx null: vertex k is the k-th packed vertex)
+// or vertex arrays (gidx: the guest index of each position; the streams start at the lowest index and `vid` receives
+// each position's index from there). False when an attribute type is not decoded, memory is not mapped, or the
+// indices are too sparse to upload their span.
+bool Kelvin::ff_gpu_prepare(std::size_t n, const std::vector<std::uint32_t>* gidx, std::vector<std::uint32_t>* vid,
+                            NvFfDraw* d) {
+    for (const Attr& a : attr_)
+        if (a.count && attr_bytes(a.type, a.count) == 0) return false;
+    vid->clear();
+    if (!gidx) {
+        unsigned vsize = 0;
+        for (const Attr& a : attr_) vsize += a.count ? attr_bytes(a.type, a.count) : 0;
+        vsize = (vsize + 3) / 4;
+        const std::uint8_t* base = reinterpret_cast<const std::uint8_t*>(inline_array_.data());
+        const std::uint32_t total = static_cast<std::uint32_t>(inline_array_.size() * 4);
+        unsigned off = 0;
+        for (int i = 0; i < kVpInputs; ++i) {
+            const Attr& a = attr_[static_cast<std::size_t>(i)];
+            NvFfAttr& o = d->attr[static_cast<std::size_t>(i)];
+            o = NvFfAttr{};
+            if (!a.count) continue;
+            o.data = base + off;
+            o.bytes = total - off;
+            o.stride = vsize * 4;
+            o.type = static_cast<std::uint8_t>(a.type);
+            o.count = static_cast<std::uint8_t>(a.count);
+            off += attr_bytes(a.type, a.count);
+        }
+        d->vertices = static_cast<std::uint32_t>(n);
+        return true;
+    }
+    if (!mem_ || gidx->empty()) return false;
+    std::uint32_t lo = ~0u, hi = 0;
+    for (std::uint32_t g : *gidx) {
+        lo = std::min(lo, g);
+        hi = std::max(hi, g);
+    }
+    const std::uint64_t span = std::uint64_t(hi) - lo + 1;
+    if (span > 4 * std::uint64_t(n) + 1024) return false;
+    for (int i = 0; i < kVpInputs; ++i) {
+        const Attr& a = attr_[static_cast<std::size_t>(i)];
+        NvFfAttr& o = d->attr[static_cast<std::size_t>(i)];
+        o = NvFfAttr{};
+        if (!a.count) continue;
+        const std::uint64_t len = (span - 1) * a.stride + attr_bytes(a.type, a.count);
+        if (len > (64u << 20)) return false;
+        const std::uint8_t* p = mem_->map(a.dma_b ? dma_vtx_b_ : dma_vtx_a_, a.offset + lo * a.stride,
+                                          static_cast<std::uint32_t>(len));
+        if (!p) return false;
+        o.data = p;
+        o.bytes = static_cast<std::uint32_t>(len);
+        o.stride = a.stride;
+        o.type = static_cast<std::uint8_t>(a.type);
+        o.count = static_cast<std::uint8_t>(a.count);
+    }
+    vid->resize(gidx->size());
+    for (std::size_t k = 0; k < gidx->size(); ++k) (*vid)[k] = (*gidx)[k] - lo;
+    d->vertices = static_cast<std::uint32_t>(span);
+    return true;
+}
+
 void Kelvin::draw_end() {
     using clk = std::chrono::steady_clock;
     const auto t0 = clk::now();
-    std::vector<std::array<Vec4f, kVpInputs>> in;
+    // Vertex source and count: an inline array, vertex arrays (indices or DRAW_ARRAYS ranges), or immediate vertices.
+    enum { kInline, kArrays, kImmediate } src = kImmediate;
+    unsigned vsize = 0;
+    std::size_t n = 0;
+    std::vector<std::uint32_t>& gidx = gidx_scratch_;
+    gidx.clear();
     if (!inline_array_.empty()) {
         // Inline array: enabled attributes packed in slot order, tightly (pgraph renderers, (U)).
-        unsigned vsize = 0;
+        src = kInline;
         for (const Attr& a : attr_) vsize += a.count ? attr_bytes(a.type, a.count) : 0;
         vsize = (vsize + 3) / 4;  // words
-        if (vsize) {
-            const std::uint8_t* base = reinterpret_cast<const std::uint8_t*>(inline_array_.data());
-            for (std::size_t w = 0; w + vsize <= inline_array_.size(); w += vsize) {
-                std::array<Vec4f, kVpInputs> v;
-                unsigned off = 0;
-                for (int i = 0; i < kVpInputs; ++i) {
-                    const Attr& a = attr_[static_cast<std::size_t>(i)];
-                    if (!a.count) { v[static_cast<std::size_t>(i)] = a.inline_value; continue; }
-                    v[static_cast<std::size_t>(i)] = decode_attr(a.type, a.count, base + w * 4 + off);
-                    off += attr_bytes(a.type, a.count);
-                }
-                in.push_back(v);
-            }
-        }
+        n = vsize ? inline_array_.size() / vsize : 0;
     } else if (!elements_.empty() || !ranges_.empty()) {
-        std::vector<std::uint32_t> idx = elements_;
-        if (idx.empty())
+        src = kArrays;
+        gidx = elements_;
+        if (gidx.empty())
             for (const auto& r : ranges_)
-                for (std::uint32_t i = 0; i < r.second; ++i) idx.push_back(r.first + i);
-        in.resize(idx.size());
-        for (std::size_t i = 0; i < idx.size(); ++i)
-            if (!fetch_array_vertex(idx[i], &in[i])) ++st_.vertex_fetch_failures;
+                for (std::uint32_t i = 0; i < r.second; ++i) gidx.push_back(r.first + i);
+        n = gidx.size();
     } else {
-        in = immediate_;
+        n = immediate_.size();
     }
-    if (in.empty()) return;
+    if (n == 0) return;
     if (prim_ < kTriangles || prim_ > kPolygon) {
         ++st_.skipped_prims;
         feature("points and lines");
         return;
     }
+    // Fixed function on the GPU (ADR 0028) when the renderer has the path; the CPU transform otherwise (and for
+    // traced draws, whose log line shows a transformed vertex).
+    NvFfDraw& ffd = ff_scratch_;
+    std::vector<std::uint32_t>& vid = vid_scratch_;
+    const bool gpu = src != kImmediate && exec_mode_ != 2 && trace_draws_ == 0 && r_->gpu_ff() &&
+                     ff_gpu_prepare(n, src == kArrays ? &gidx : nullptr, &vid, &ffd);
     std::vector<NvVertex>& v = v_scratch_;   // reused across draws: no allocation per draw once warmed up
-    v.resize(in.size());
-    for (std::size_t i = 0; i < in.size(); ++i) transform(in[i], &v[i]);
-    st_.vertices += v.size();
+    if (gpu) {
+        v.clear();
+        if (lighting_ && two_side_) feature("two-sided lighting (back colours)");
+        ff_gpu_state(&ffd);
+    } else {
+        std::vector<std::array<Vec4f, kVpInputs>> in;
+        if (src == kInline) {
+            const std::uint8_t* base = reinterpret_cast<const std::uint8_t*>(inline_array_.data());
+            in.resize(n);
+            for (std::size_t k = 0; k < n; ++k) {
+                std::array<Vec4f, kVpInputs>& vv = in[k];
+                unsigned off = 0;
+                for (int i = 0; i < kVpInputs; ++i) {
+                    const Attr& a = attr_[static_cast<std::size_t>(i)];
+                    if (!a.count) { vv[static_cast<std::size_t>(i)] = a.inline_value; continue; }
+                    vv[static_cast<std::size_t>(i)] = decode_attr(a.type, a.count, base + k * vsize * 4 + off);
+                    off += attr_bytes(a.type, a.count);
+                }
+            }
+        } else if (src == kArrays) {
+            in.resize(n);
+            for (std::size_t i = 0; i < n; ++i)
+                if (!fetch_array_vertex(gidx[i], &in[i])) ++st_.vertex_fetch_failures;
+        } else {
+            in = immediate_;
+        }
+        v.resize(n);
+        for (std::size_t i = 0; i < n; ++i) transform(in[i], &v[i]);
+    }
+    st_.vertices += n;
     const auto t1 = clk::now();
     st_.transform_ns += static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(t1 - t0).count());
     std::vector<std::uint32_t>& idx = idx_scratch_;
@@ -1373,7 +1532,6 @@ void Kelvin::draw_end() {
         idx.push_back(static_cast<std::uint32_t>(b));
         idx.push_back(static_cast<std::uint32_t>(c));
     };
-    const std::size_t n = v.size();
     switch (prim_) {
     case kTriangles: for (std::size_t i = 0; i + 2 < n; i += 3) tri(i, i + 1, i + 2); break;
     case kTriStrip: for (std::size_t i = 0; i + 2 < n; ++i) (i & 1) ? tri(i + 1, i, i + 2) : tri(i, i + 1, i + 2); break;
@@ -1383,6 +1541,8 @@ void Kelvin::draw_end() {
     default: break;
     }
     if (idx.empty()) return;
+    if (gpu && !vid.empty())
+        for (std::uint32_t& i : idx) i = vid[i];   // positions -> vertices of the uploaded span
     ++st_.draws;
     st_.triangles += idx.size() / 3;
     const auto t2 = clk::now();
@@ -1399,7 +1559,7 @@ void Kelvin::draw_end() {
                       "[pgraph] draw %llu: prim=%u verts=%zu mode=%u surf=%dx%d fmt=%u off=%08x v0.pos=(%g,%g,%g,%g) "
                       "v0.d0=(%g,%g,%g,%g) t0=(%g,%g,%g,%g) blend=%d %x/%x mask=%08x stages=%08x tex0=%dx%d fmt=%02x ctl=%08x "
                       "tex0_off=%08x rt=%d pitch=%u zoff=%08x",
-                      (unsigned long long)st_.draws, prim_, in.size(), exec_mode_, s.w, s.h, s.color_format, s.color_offset,
+                      (unsigned long long)st_.draws, prim_, n, exec_mode_, s.w, s.h, s.color_format, s.color_offset,
                       v0v.pos[0], v0v.pos[1], v0v.pos[2], v0v.pos[3], v0v.v0[0], v0v.v0[1], v0v.v0[2], v0v.v0[3],
                       v0v.t[0][0], v0v.t[0][1], v0v.t[0][2], v0v.t[0][3], ds.blend.enable ? 1 : 0, ds.blend.sfactor, ds.blend.dfactor, ds.color_mask,
                       stage_program_, ds.stages[0].tex ? ds.stages[0].tex->w : 0, ds.stages[0].tex ? ds.stages[0].tex->h : 0,
@@ -1409,7 +1569,14 @@ void Kelvin::draw_end() {
         log_("[pgraph] combiner: " + to_text(ds.combiner));
     }
     note_render_target();
-    r_->draw_indexed(surface(), ds, v, idx);
+    if (gpu) {
+        ++st_.draws_ff_gpu;
+        for (const NvFfAttr& a : ffd.attr) st_.ff_gpu_attr_bytes += a.count ? a.bytes : 0;
+        ffd.idx = &idx;
+        r_->draw_ff(surface(), ds, ffd);
+    } else {
+        r_->draw_indexed(surface(), ds, v, idx);
+    }
     st_.renderer_ns += static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(clk::now() - t3).count());
 }
 

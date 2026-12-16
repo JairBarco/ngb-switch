@@ -51,6 +51,8 @@ struct KelvinStats {
     std::uint64_t transform_ns = 0, state_ns = 0, renderer_ns = 0;
     // Draw kinds (local triage, counts only): transform program vs fixed function, FF with lighting, fog.
     std::uint64_t draws_vp = 0, draws_ff = 0, draws_ff_lit = 0;
+    std::uint64_t draws_ff_gpu = 0;         // fixed-function draws transformed by the renderer's FF vertex shader (ADR 0028)
+    std::uint64_t ff_gpu_attr_bytes = 0;    // raw attribute bytes handed to it
     std::uint64_t draws_fog = 0;            // fog enabled
     std::uint64_t draws_fog_final = 0;      // the final combiner reads the fog register
     std::uint64_t draws_fogged_out = 0;     // fog enabled and every vertex's fog factor below 1/64 (all fog colour)
@@ -111,6 +113,12 @@ private:
     void feature(const char* what);
     void draw_end();
     void count_draw_kind(const std::vector<NvVertex>& v, const CombinerConfig& cfg);
+    // GPU fixed-function path (ADR 0028): fills the attribute streams of `d` for the draw's vertices (positions in
+    // `pos_of`, empty for an inline array), the state block and the variant. False (the CPU path draws instead) when an
+    // attribute cannot be read in place.
+    bool ff_gpu_prepare(std::size_t n, const std::vector<std::uint32_t>* gidx, std::vector<std::uint32_t>* vid,
+                        NvFfDraw* d);
+    void ff_gpu_state(NvFfDraw* d) const;
     bool fetch_array_vertex(std::uint32_t index, std::array<Vec4f, kVpInputs>* in);
     void finish_immediate_vertex();
     bool batch_room(std::size_t after);
@@ -152,7 +160,8 @@ private:
     std::unordered_map<const char*, std::uint64_t> features_;
     std::array<std::uint64_t, 256> unknown_tex_fmt_{};
     std::vector<NvVertex> v_scratch_;                  // draw_end() scratch, kept to avoid per-draw allocations
-    std::vector<std::uint32_t> idx_scratch_;
+    std::vector<std::uint32_t> idx_scratch_, gidx_scratch_, vid_scratch_;
+    NvFfDraw ff_scratch_;
 
     // Context DMA objects (RAMIN instance offsets).
     std::uint32_t dma_a_ = 0, dma_b_ = 0, dma_color_ = 0, dma_zeta_ = 0, dma_vtx_a_ = 0, dma_vtx_b_ = 0;
