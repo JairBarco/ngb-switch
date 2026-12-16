@@ -23,7 +23,11 @@ public:
     bool submit(const present::Image& frame) override;
     void close() override {}
 
+    // Whether frame k is written (the caller reads back only those).
+    bool wants(std::uint64_t k) const { return k % every_ == 0; }
+    void skip() { ++frames; }   // a presented frame that was not read back
     std::uint64_t frames = 0, written = 0, non_empty = 0, write_failures = 0;
+    std::uint64_t inspected = 0;   // frames whose pixels were seen (non_empty counts among these)
 
 private:
     std::string dir_;

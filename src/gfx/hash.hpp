@@ -36,6 +36,10 @@ std::string to_hex(const std::uint8_t* p, std::size_t n);
 std::uint32_t crc32(const void* data, std::size_t len, std::uint32_t seed = 0);
 std::uint64_t fnv1a64(const void* data, std::size_t len, std::uint64_t seed = 0xcbf29ce484222325ull);
 // Final avalanche for 64-bit hashes used in open-addressing tables (splitmix64 finaliser).
+// Fast content hash for large buffers (texture source bytes, checked once per frame per texture): four independent
+// 64-bit multiply-rotate lanes over 32-byte blocks, then a full mix. Several times faster than fnv1a64, which works a
+// byte at a time. Not cryptographic; 64-bit identity for caches only.
+std::uint64_t hash64_fast(const void* data, std::size_t len, std::uint64_t seed = 0);
 std::uint64_t mix64(std::uint64_t x);
 
 // 128-bit persistent key (first 16 bytes of SHA-256). Used for on-disk cache records.

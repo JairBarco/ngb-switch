@@ -115,3 +115,35 @@ The consumer side is owned by the presenter integration of #66 and is a follow-u
 `VkBackend` gains a submit that blits a `GpuFrame` (scaling to the swapchain) instead of uploading CPU pixels. With the
 overlay open the CPU path stays until the overlay composites on the GPU (M6-4). The renderer still waits for its work
 at a flip; a semaphore hand-off can replace that wait later.
+
+## Amendment 5: render-thread throughput, backpressure and R-06 (2026-12-15, standing policy)
+
+In Chapter 1 the title pushes about 1.7 M methods per guest second on the local harness (mostly inline vertex data),
+and the render thread fell behind: the ring overflowed and the tap dropped about 7e8 methods over a 420 s run, so
+the level rendered garbled. A sample of the render thread (local, macOS `sample`) put about half its time in texture
+validation (a byte-wise FNV hash of every bound texture's source bytes once per frame, plus a second hash of the
+decoded pixels) and about 40 % in the synchronous readback at each flip. Method decoding itself was negligible.
+Changes (standing policy: take the recommended option):
+- **No silent drops during gameplay: backpressure.** When the ring is full the producer waits for as long as the
+  render thread makes progress, so the guest runs at the renderer's speed, as a console's pusher stalls on a full
+  FIFO. It drops (counted) only when the render thread made no progress for `stall_ms` (2 s default: hung), then
+  drops without waiting until the ring has room again. The ring stays at 1 Mi records; growing it would only delay
+  the same stall. Counters: `full_waits`, `full_wait_ms`.
+- **Batched pops.** The render thread copies up to 1024 records out of the ring, releases their slots and decodes
+  them as one batch (`Consumer::batch`); a flip ends its batch and is released only after it was processed. Consumers
+  take their locks once per batch.
+- **Texture validation:** `hash64_fast` (four 64-bit lanes over 32-byte blocks) replaces FNV-1a for the per-frame
+  source check, and the GPU texture identity is derived from the source hash plus format, size, pitch and level
+  count (same bytes, same decode), so decoded pixels are no longer hashed. `Kelvin::feature()` no longer builds a
+  `std::string` per call.
+- **Flip without a fence wait:** the Vulkan renderer submits through two contexts and `snapshot()` returns without
+  waiting (amendment 4's "semaphore hand-off later": on the shared queue a pipeline barrier in the consumer is enough,
+  no semaphore). The host harness snapshots every flip and reads back only the frames it writes
+  (`NGB_PGRAPH_READBACK=1` restores a readback per flip; `non_empty` then counts among the frames read back).
+- **R-06, queue lock:** the shared queue's lock moves inside the renderer and `VkBackend` and is held only around
+  `vkQueueSubmit`, `vkQueuePresentKHR` and `vkDeviceWaitIdle`; decoding and the presenter's acquire/vsync wait run
+  unlocked (before: the render thread took the lock per method while the presenter held it across its vsync wait).
+- **R-06, device loss:** a `VkResult` of DEVICE_LOST or OUT_OF_*_MEMORY makes the renderer fatal; the game NRO's
+  render thread switches Kelvin to the CPU reference renderer (`GameFrames::gpu_lost`) and the main loop switches the
+  display to the libnx framebuffer (`DisplayStack::fallback_to_framebuffer`), destroying the device only after the
+  renderer released it. Host-tested with a renderer stand-in; console behaviour is **unverified**.

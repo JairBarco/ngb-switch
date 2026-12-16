@@ -17,6 +17,9 @@
 
 #include "../../overlay/raster.hpp"
 
+namespace ngb::gfx {
+class NvRenderer;
+}
 namespace ngb::pgraph {
 class PgraphTap;
 struct VkShared;
@@ -53,14 +56,22 @@ public:
     // Presenter thread: copies the newest flipped frame not taken yet into `out` (alpha forced opaque). False if none.
     bool take(overlay::Image& out);
 
-    Kind kind() const;
+    Kind kind() const;   // Cpu after an R-06 fallback
+    // R-06: the Vulkan renderer hit a fatal error (device lost, out of memory) and the render thread switched to the
+    // CPU renderer. The presenter thread then switches its own backend (the device is unusable) and, once it no longer
+    // uses the device, calls release_lost_gpu() to destroy the old renderer's objects before destroying the device.
+    bool gpu_lost() const;
+    std::string lost_reason() const;
+    void release_lost_gpu();
+    // Tests: start the render thread on a given renderer, reported as kind `k`.
+    bool start_custom(std::unique_ptr<gfx::NvRenderer> r, Kind k, const Options& o);
     static const char* kind_name(Kind k);
     std::uint64_t flips() const;      // frames the render thread produced
     std::string summary() const;      // one line of counters for the milestone log (no guest data)
 
     // The VkQueue is externally synchronised (Vulkan spec): when the renderer shares the presenter's device and queue,
-    // the render thread holds this lock while it decodes (and may submit), and the presenter holds it around every
-    // Presenter call that reaches VkBackend.
+    // both take this lock only around their vkQueueSubmit / vkQueuePresentKHR / vkDeviceWaitIdle calls
+    // (VkShared::queue_lock, VkBackend::set_queue_lock). Decoding and the presenter's acquire (vsync) wait run unlocked.
     static std::mutex& queue_lock();
 
     pgraph::PgraphTap* tap();   // tests: feed synthetic methods

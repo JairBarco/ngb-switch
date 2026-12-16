@@ -23,6 +23,7 @@
 #include <cstdint>
 #include <functional>
 #include <map>
+#include <unordered_map>
 #include <memory>
 #include <string>
 #include <tuple>
@@ -55,7 +56,10 @@ public:
     using Log = std::function<void(const std::string&)>;
     using Present = std::function<void(const NvSurface&)>;
 
-    Kelvin(NvRenderer& r, NvMemory* mem) : r_(r), mem_(mem) { reset(); }
+    Kelvin(NvRenderer& r, NvMemory* mem) : r_(&r), mem_(mem) { reset(); }
+    // Replaces the renderer between methods (R-06 fallback to the CPU renderer). Decoded state is kept; the new renderer
+    // starts with empty surfaces, so the picture is complete again after the title's next full clear.
+    void set_renderer(NvRenderer& r) { r_ = &r; }
     void reset();
     void set_log(Log l) { log_ = std::move(l); }
     void set_present(Present p) { present_ = std::move(p); }
@@ -96,7 +100,7 @@ private:
     NvTexStage texture_stage(int i, unsigned mode);
     void clear_surface(std::uint32_t param);
 
-    NvRenderer& r_;
+    NvRenderer* r_;
     NvMemory* mem_;
     Log log_;
     Present present_;
@@ -104,7 +108,9 @@ private:
     KelvinStats st_;
     VpStats vps_;
     std::map<std::uint32_t, std::uint64_t> unimpl_;
-    std::map<std::string, std::uint64_t> features_;
+    // Keyed by the string literal's address: a hot draw path calls feature() per draw, so no std::string is built.
+    std::unordered_map<const char*, std::uint64_t> features_;
+    std::array<std::uint64_t, 256> unknown_tex_fmt_{};
 
     // Context DMA objects (RAMIN instance offsets).
     std::uint32_t dma_a_ = 0, dma_b_ = 0, dma_color_ = 0, dma_zeta_ = 0, dma_vtx_a_ = 0, dma_vtx_b_ = 0;

@@ -5,12 +5,17 @@
 // Consumer (the Kelvin decoder plus a renderer). Guest memory for vertex arrays and textures is read on the render
 // thread through Nv2a::dma_map().
 //
-// Ring full: the producer waits for the render thread (bounded by kFullWaitUs) and then drops the method (counted);
-// after a timed-out wait it drops without waiting until the ring has room again.
+// Ring full: backpressure. The producer waits for the render thread as long as the render thread makes progress (the
+// guest runs at the renderer's speed, as a console's pusher stalls on a full FIFO); it drops (counted as
+// `dropped`) only when the render thread made no progress for Options::stall_ms, i.e. it is hung, and then drops
+// without waiting until the ring has room again, so a hung render thread costs the guest one bounded wait.
+// The render thread pops methods in batches (Consumer::batch), copying up to kBatch records out of the ring before
+// it releases their slots, so the producer refills while the batch is decoded.
 // Flip (FLIP_INCREMENT_WRITE): the producer waits until the render thread has consumed everything up to it, bounded by
 // Options::flip_wait_ms, so data read from guest RAM is at most one frame old.
 #pragma once
 #include <atomic>
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <thread>
@@ -26,13 +31,25 @@ public:
     public:
         virtual ~Consumer() = default;
         virtual void method(std::uint32_t grclass, std::uint32_t method, std::uint32_t param) = 0;
+        // A run of methods in order (at most kBatch; a flip is always the last one of its batch). The default calls
+        // method() for each; consumers take their locks once per batch instead of once per method.
+        struct Item {
+            std::uint32_t method, param, cls;
+        };
+        virtual void batch(const Item* m, std::size_t n) {
+            for (std::size_t i = 0; i < n; ++i) method(m[i].cls, m[i].method, m[i].param);
+        }
     };
+    static constexpr std::size_t kBatch = 1024;
     struct Options {
         unsigned ring_log2 = 20;  // 1 Mi records of 12 bytes
         int flip_wait_ms = 50;
+        int stall_ms = 2000;      // ring full and no render-thread progress for this long: the render thread is hung
     };
     struct Counters {
         std::uint64_t pushed = 0, consumed = 0, dropped = 0, flip_waits = 0, flip_timeouts = 0;
+        std::uint64_t full_waits = 0, full_wait_us = 0;   // backpressure: times the ring was full, guest time spent waiting
+        std::uint64_t batches = 0, busy_us = 0;           // render thread: batches decoded, time inside the consumer
     };
 
     explicit PgraphTap(Options o);
@@ -51,9 +68,7 @@ public:
     Counters counters() const;
 
 private:
-    struct Rec {
-        std::uint32_t method, param, cls;
-    };
+    using Rec = Consumer::Item;
     struct Mem final : gfx::NvMemory {
         std::atomic<dev::Nv2a*>* n = nullptr;
         const std::uint8_t* map(std::uint32_t inst, std::uint32_t off, std::uint32_t len) override {
@@ -67,7 +82,8 @@ private:
     std::unique_ptr<Rec[]> ring_;
     std::uint64_t mask_;
     std::atomic<std::uint64_t> head_{0}, tail_{0};
-    std::atomic<std::uint64_t> dropped_{0}, flip_waits_{0}, flip_timeouts_{0};
+    std::atomic<std::uint64_t> dropped_{0}, flip_waits_{0}, flip_timeouts_{0}, full_waits_{0}, full_wait_us_{0};
+    std::atomic<std::uint64_t> batches_{0}, busy_us_{0};
     bool overflowing_ = false;  // producer only: last full-ring wait timed out
     std::atomic<bool> running_{false};
     std::atomic<dev::Nv2a*> nv2a_{nullptr};

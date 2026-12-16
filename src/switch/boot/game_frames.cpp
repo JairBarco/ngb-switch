@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "game_frames.hpp"
 
+#include <atomic>
 #include <cstdio>
 #include <utility>
 
@@ -27,17 +28,39 @@ struct GameFrames::Impl final : pgraph::PgraphTap::Consumer {
     bool fresh = false;
     std::uint64_t flips = 0, read_failures = 0, taken = 0;
 
+    // No lock here: the renderer takes the shared queue lock itself, only around its queue calls (VkShared::queue_lock),
+    // so decoding never waits for the presenter's vsync (R-06).
     void method(std::uint32_t cls, std::uint32_t m, std::uint32_t p) override {
-        if (on_render_thread) { auto f = std::move(on_render_thread); on_render_thread = nullptr; f(); }
-        if (kind == Kind::Vulkan) {
-            std::lock_guard<std::mutex> q(GameFrames::queue_lock());
-            kelvin->method(cls, m, p);
-        } else {
-            kelvin->method(cls, m, p);
+        kelvin->method(cls, m, p);
+        if (kind_now.load(std::memory_order_relaxed) != Kind::Cpu && renderer->fatal()) fall_back();
+    }
+    void batch(const Item* it, std::size_t n) override {
+        for (std::size_t i = 0; i < n; ++i) {
+            kelvin->method(it[i].cls, it[i].method, it[i].param);
+            // A lost device makes every renderer call a no-op; switch before the next method so at most the rest of
+            // this frame is lost (R-06).
+            if (kind_now.load(std::memory_order_relaxed) != Kind::Cpu && renderer->fatal()) fall_back();
         }
     }
 
-    // Render thread, from Kelvin's flip (inside method(), so the queue lock is held on Vulkan).
+    // R-06: the GPU renderer cannot continue (device lost, out of memory). Render thread only. The CPU reference
+    // renderer takes over with Kelvin's decoded state; the presenter thread sees gpu_lost() and switches its backend.
+    std::atomic<Kind> kind_now{Kind::Off};
+    std::atomic<bool> gpu_lost{false};
+    std::string lost_reason;   // written before gpu_lost is set
+    void fall_back() {
+        lost_reason = renderer_error ? renderer_error(*renderer) : std::string("fatal");
+        auto cpu = std::make_unique<gfx::NvCpuRenderer>();
+        kelvin->set_renderer(*cpu);
+        old_renderer = std::move(renderer);   // released by stop() (the device may be torn down only after it)
+        renderer = std::move(cpu);
+        kind_now.store(Kind::Cpu, std::memory_order_release);
+        gpu_lost.store(true, std::memory_order_release);
+    }
+    std::unique_ptr<gfx::NvRenderer> old_renderer;
+    std::function<std::string(const gfx::NvRenderer&)> renderer_error;
+
+    // Render thread, from Kelvin's flip.
     void present(const gfx::NvSurface& s) {
         gfx::Image img;
         if (!renderer->read(s, &img) || img.w <= 0 || img.h <= 0) {
@@ -55,6 +78,7 @@ struct GameFrames::Impl final : pgraph::PgraphTap::Consumer {
     }
 
     void start(const Options& o) {
+        kind_now.store(kind, std::memory_order_release);
         on_render_thread = o.on_render_thread;
         tap = std::make_unique<pgraph::PgraphTap>(pgraph::PgraphTap::Options{o.ring_log2, o.flip_wait_ms});
         kelvin = std::make_unique<gfx::Kelvin>(*renderer, &tap->memory());
@@ -99,19 +123,17 @@ bool GameFrames::start_vulkan(const pgraph::VkShared* dev, const Options& o, std
         return false;
     }
     auto vk = std::make_unique<pgraph::VkNvRenderer>();
-    bool ok;
-    {
-        std::lock_guard<std::mutex> q(queue_lock());
-        ok = vk->open_shared(*dev);
-    }
-    if (!ok) {
+    pgraph::VkShared d = *dev;
+    if (!d.queue_lock) d.queue_lock = &queue_lock();   // the renderer locks it around its own queue calls only
+    if (!vk->open_shared(d)) {
         if (err) *err = vk->error();
-        // Its partial objects are destroyed on the shared device (vkDeviceWaitIdle included): under the queue lock too.
-        std::lock_guard<std::mutex> q(queue_lock());
-        vk.reset();
+        vk.reset();   // its close() waits for the device under the same lock
         return false;
     }
     impl_->renderer = std::move(vk);
+    impl_->renderer_error = [](const gfx::NvRenderer& r) {
+        return static_cast<const pgraph::VkNvRenderer&>(r).error();
+    };
     impl_->kind = Kind::Vulkan;
     impl_->start(o);
     return true;
@@ -140,12 +162,8 @@ void GameFrames::stop() {
     // The render thread is gone: release the renderer's GPU objects now, before the presenter destroys a shared device.
     // The tap stays (a guest thread may still call it; a stopped tap ignores methods).
     impl_->kelvin.reset();
-    if (impl_->kind == Kind::Vulkan) {
-        std::lock_guard<std::mutex> q(queue_lock());
-        impl_->renderer.reset();
-    } else {
-        impl_->renderer.reset();
-    }
+    impl_->renderer.reset();
+    impl_->old_renderer.reset();   // VkNvRenderer::close() takes the queue lock around its vkDeviceWaitIdle
 }
 
 bool GameFrames::take(overlay::Image& out) {
@@ -159,7 +177,24 @@ bool GameFrames::take(overlay::Image& out) {
     return true;
 }
 
-GameFrames::Kind GameFrames::kind() const { return impl_->kind; }
+GameFrames::Kind GameFrames::kind() const { return impl_->kind_now.load(std::memory_order_acquire); }
+
+bool GameFrames::gpu_lost() const { return impl_->gpu_lost.load(std::memory_order_acquire); }
+
+std::string GameFrames::lost_reason() const { return gpu_lost() ? impl_->lost_reason : std::string(); }
+
+void GameFrames::release_lost_gpu() {
+    // Only after the render thread switched (gpu_lost): it never touches old_renderer again.
+    if (gpu_lost()) impl_->old_renderer.reset();
+}
+
+bool GameFrames::start_custom(std::unique_ptr<gfx::NvRenderer> r, Kind k, const Options& o) {
+    if (impl_->kind != Kind::Off || !r) return false;
+    impl_->renderer = std::move(r);
+    impl_->kind = k;
+    impl_->start(o);
+    return true;
+}
 
 const char* GameFrames::kind_name(Kind k) {
     switch (k) {
@@ -188,7 +223,7 @@ std::string GameFrames::summary() const {
     char b[256];
     std::snprintf(b, sizeof b,
                   "renderer=%s flips=%llu taken=%llu read_failures=%llu methods=%llu dropped=%llu flip_timeouts=%llu",
-                  kind_name(impl_->kind), static_cast<unsigned long long>(flips), static_cast<unsigned long long>(taken),
+                  kind_name(kind()), static_cast<unsigned long long>(flips), static_cast<unsigned long long>(taken),
                   static_cast<unsigned long long>(rf), static_cast<unsigned long long>(c.consumed),
                   static_cast<unsigned long long>(c.dropped), static_cast<unsigned long long>(c.flip_timeouts));
     return b;
