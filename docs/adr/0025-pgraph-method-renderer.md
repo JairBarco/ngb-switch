@@ -162,11 +162,14 @@ Closes GFX-13 and the F3 part of R-08 (overlay composited on the GPU, M6-4).
   fence is signalled.
 - **Hand-off:** same device and same queue, so the snapshot's submit precedes the blit in submission order, and a
   pipeline barrier is enough (no fence wait, no semaphore). The image the presenter holds is passed to `snapshot()`
-  as `avoid` and is never overwritten (three present images). The queue lock is held only around submit, present
-  and idle (amendment 5).
+  as `avoid` and is never overwritten (three present images). A fresh snapshot the presenter has not taken yet is
+  withdrawn while the next snapshot is taken (it may be the image rewritten), so `take_gpu()` never hands out an image
+  being copied into or destroyed. The queue lock is held only around submit, present and idle (amendment 5).
 - **Switch:** `VkBackend::submit_gpu`; the game NRO opens a `VkCompositor` on the shared device when the renderer is
   on Vulkan (`PRESENT_PATH zero-copy`). It falls back to readback and CPU composition if the compositor does not open
-  or a GPU frame fails without a device loss (`PRESENT_PATH readback reason=...`). Device loss follows R-06
+  or the compositor fails to record a frame without a device loss (`PRESENT_PATH readback reason=...`). OUT_OF_DATE at
+  present and an acquire timeout only drop that frame (`VkBackend::frame_dropped()`); the next frame recreates the
+  swapchain and the compositor drops its views of the old images (`GpuTarget::generation`). Device loss follows R-06
   (amendment 5).
 - **Host:** `VkOffscreenBackend` stands in for the swapchain (MoltenVK, lavapipe). The host harness presents through
   it at the handheld output size and reads back only the frames it writes as PNG.
