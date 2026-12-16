@@ -61,7 +61,8 @@ rt_src="recomp_rt/rt_runtime.cpp recomp_rt/rt_boot.cpp recomp_rt/rt_fibers.cpp k
 kshim/ob.cpp kshim/vfs.cpp kshim/exports.cpp kshim/kernel.cpp kshim/file_io.cpp kshim/ke.cpp kshim/rtl.cpp kshim/hal.cpp
 kshim/xcrypt.cpp kshim/dispatch.cpp kshim/binding.cpp kshim/io.cpp kshim/posix_vfs.cpp kshim/xbe_image.cpp sched/fiber.cpp
 sched/scheduler.cpp sched/trace.cpp sched/ngb_sched_c.cpp glue/sched_adapter.cpp glue/guest_seh.cpp glue/vblank.cpp
-devices/nv2a.cpp devices/ac97.cpp devices/apu.cpp devices/stub_device.cpp devices/usb_ohci.cpp devices/xid_gamepad.cpp devices/xbox_devices.cpp platform/path_map.cpp platform/xbox_pad_bridge.cpp platform/input_map.cpp platform/input_script.cpp platform/mem/a64_ldst.cpp
+devices/nv2a.cpp devices/ac97.cpp devices/apu.cpp devices/apu_mixer.cpp devices/apu_audio.cpp platform/adpcm_xbox.cpp
+platform/audio_mixer.cpp platform/audio_resample.cpp platform/audio_ring.cpp platform/audio_sink.cpp devices/stub_device.cpp devices/usb_ohci.cpp devices/xid_gamepad.cpp devices/xbox_devices.cpp platform/path_map.cpp platform/xbox_pad_bridge.cpp platform/input_map.cpp platform/input_script.cpp platform/mem/a64_ldst.cpp
 platform/mem/mmio_bus.cpp platform/mem/mmio_fault.cpp platform/mem/posix_fault_host.cpp platform/mem/guest_space.cpp"
 # Optional renderer (ADR 0025, --frames): needs Vulkan headers (brew install vulkan-headers molten-vk vulkan-loader) and
 # glslangValidator (brew install glslang); the loader is opened at run time, nothing is linked or vendored.
@@ -94,8 +95,16 @@ for s in $rt_src; do
   objs="$objs $o"
 done
 $CC -O2 -g -fno-strict-aliasing -fwrapv -w $RT_CFLAGS $geninc $inc -c "$src/recomp_rt/rt_gen_bridge.c" -o "$out/obj/rt/rt_gen_bridge.o" &
-$CXX -std=c++17 -O2 -g $RT_CFLAGS $pg_def $inc -c "$out/repo/tools/host-boot/main.cpp" -o "$out/obj/rt/main.o" &
+# Audio output (ADR 0027): CoreAudio on macOS for --audio-out; --audio-wav works everywhere.
+ca_def="" ca_obj="" ca_lib=""
+if [ "$(uname -s)" = Darwin ]; then
+  ca_def="-DNGB_HOST_COREAUDIO"
+  ca_obj="$out/obj/rt/coreaudio_sink.o"
+  ca_lib="-framework AudioToolbox -framework CoreFoundation"
+  $CXX -std=c++17 -O2 -g $RT_CFLAGS $inc -c "$out/repo/tools/host-boot/coreaudio_sink.cpp" -o "$ca_obj" &
+fi
+$CXX -std=c++17 -O2 -g $RT_CFLAGS $pg_def $ca_def $inc -I"$out/repo/tools/host-boot" -c "$out/repo/tools/host-boot/main.cpp" -o "$out/obj/rt/main.o" &
 wait
 # shellcheck disable=SC2086
-$CXX $HOST_LDFLAGS -o "$out/ngb-host-boot" $objs "$out/obj/rt/rt_gen_bridge.o" "$out/obj/rt/main.o" "$out"/obj/gen/*.o -lpthread
+$CXX $HOST_LDFLAGS -o "$out/ngb-host-boot" $objs "$out/obj/rt/rt_gen_bridge.o" "$out/obj/rt/main.o" "$out"/obj/gen/*.o $ca_obj -lpthread $ca_lib
 echo "host-boot: built $out/ngb-host-boot"
