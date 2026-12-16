@@ -11,6 +11,8 @@ extern "C" {
 // Blocks: the game NRO runs it on its own thread while the main thread presents (src/switch/boot/main.cpp).
 int ngb_boot_runtime_init(const char* argv0, char* status, size_t size);
 void ngb_boot_runtime_exit(void);
+// XC_LANGUAGE (1..9) the game reads at boot; call before ngb_boot_runtime_init. Default 1 (English).
+void ngb_boot_set_xbox_language(unsigned id);
 
 // Same-title relaunch (relaunch.hpp): before init, 1 appends to boot.log instead of truncating it; after init returns,
 // ngb_boot_relaunch_requested() is 1 when the title asked for a quick reboot into itself (an empty launch path).

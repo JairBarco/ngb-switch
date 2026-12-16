@@ -30,6 +30,7 @@ tap down                   open=1 page=Input focus="Invert camera Y" pending=3 d
 tap a                      open=1 page=Input focus="Invert camera Y" pending=3 dirty=1 applies=4 saves=0 game=0x0 paused=1
 -- General page: master volume 95
 tap zr                     open=1 page=General focus="Language" pending=3 dirty=1 applies=4 saves=0 game=0x0 paused=1
+tap down                   open=1 page=General focus="Game language" pending=3 dirty=1 applies=4 saves=0 game=0x0 paused=1
 tap down                   open=1 page=General focus="Profile in use" pending=3 dirty=1 applies=4 saves=0 game=0x0 paused=1
 tap down                   open=1 page=General focus="Master volume" pending=3 dirty=1 applies=4 saves=0 game=0x0 paused=1
 tap left                   open=1 page=General focus="Master volume" pending=3 dirty=1 applies=5 saves=0 game=0x0 paused=1

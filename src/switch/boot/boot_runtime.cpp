@@ -21,6 +21,7 @@
 
 namespace {
 std::string g_log_path;
+unsigned g_xbox_language = 1;
 ngb::overlay::PauseGate g_gate;   // the overlay's pause request, served at the scheduler's service tick (F1)
 bool g_log_append = false;        // a same-title relaunch keeps the previous boot's log
 bool g_relaunch_same = false;     // the last run ended with a quick reboot into the same title
@@ -32,6 +33,7 @@ int ngb_boot_runtime_init(const char* argv0, char* status, size_t size) {
     ngb::boot::BootOptions o;
     o.root = ngb::platform::root_from_argv0(argv0);
     o.xbe_path = o.root + "/game/default.xbe";
+    o.xbox_language = g_xbox_language;
     o.time_limit_ns = 60'000'000'000ll;
     o.service_point = &gate_service_point;
     o.service_user = &g_gate;
@@ -51,6 +53,8 @@ int ngb_boot_runtime_init(const char* argv0, char* status, size_t size) {
     std::snprintf(status, size, "%s\n(detailed log: %s)", ngb::boot::format_report(r).c_str(), g_log_path.c_str());
     return rc;
 }
+
+void ngb_boot_set_xbox_language(unsigned id) { g_xbox_language = id; }
 
 void ngb_boot_runtime_exit(void) {
     // The boot runtime stays in place (parked guest threads); the process exits after this.

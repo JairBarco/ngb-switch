@@ -81,6 +81,21 @@ present::OutputMode console_mode() {
 settings::OperationMode to_settings(present::OutputMode m) {
     return m == present::OutputMode::Docked ? settings::OperationMode::Docked : settings::OperationMode::Handheld;
 }
+// The language the game boots in: [general] game_language from settings.toml, or for "auto" the Switch system language
+// (setGetSystemLanguage + setMakeLanguage), mapped to the nearest Xbox language. Falls back to English.
+unsigned game_xbox_language(const std::string& root, std::string* how) {
+    const settings::LoadResult lr = settings::load_from_file(root + "/settings.toml");
+    int sw_lang = -1;
+    if (R_SUCCEEDED(setInitialize())) {
+        u64 code = 0;
+        SetLanguage l = SetLanguage_ENUS;
+        if (R_SUCCEEDED(setGetSystemLanguage(&code)) && R_SUCCEEDED(setMakeLanguage(code, &l))) sw_lang = static_cast<int>(l);
+        setExit();
+    }
+    const settings::GameLanguage gl = settings::resolve_game_language(lr.settings.general, sw_lang, "");
+    if (how) *how = std::string(to_string(lr.settings.general.game_language)) + " -> " + to_string(gl);
+    return static_cast<unsigned>(gl);
+}
 u64 now_ms() { return armTicksToNs(armGetSystemTick()) / 1000000ull; }
 
 constexpr size_t kBootStack = 8u << 20;   // the guest runs as fibers on this thread; size is a guess (unverified)
@@ -209,6 +224,11 @@ int main(int argc, char** argv) {
     static platform::XboxPadBridge pad_bridge;   // static: the guest may read it until the process exits
     platform::set_pad_source(&pad_bridge);
 
+    {
+        std::string how;
+        ngb_boot_set_xbox_language(game_xbox_language(root, &how));
+        milestone("GAME_LANGUAGE", how);
+    }
     BootJob job;
     job.argv0 = argv0;
     Thread boot_thread;
