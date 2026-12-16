@@ -64,7 +64,7 @@ kshim/xcrypt.cpp kshim/dispatch.cpp kshim/binding.cpp kshim/io.cpp kshim/posix_v
 sched/scheduler.cpp sched/trace.cpp sched/ngb_sched_c.cpp glue/sched_adapter.cpp glue/guest_seh.cpp glue/vblank.cpp
 devices/nv2a.cpp devices/ac97.cpp devices/apu.cpp devices/apu_mixer.cpp devices/apu_audio.cpp platform/adpcm_xbox.cpp
 platform/audio_mixer.cpp platform/audio_resample.cpp platform/audio_ring.cpp platform/audio_sink.cpp devices/stub_device.cpp devices/usb_ohci.cpp devices/xid_gamepad.cpp devices/xbox_devices.cpp platform/path_map.cpp platform/xbox_pad_bridge.cpp platform/input_map.cpp platform/input_script.cpp platform/mem/a64_ldst.cpp
-platform/mem/mmio_bus.cpp platform/mem/mmio_fault.cpp platform/mem/posix_fault_host.cpp platform/mem/guest_space.cpp"
+platform/mem/mmio_bus.cpp platform/mem/mmio_fault.cpp platform/mem/posix_fault_host.cpp platform/mem/guest_space.cpp platform/mem/mem_budget.cpp"
 # Optional renderer (ADR 0025, --frames): needs Vulkan headers (brew install vulkan-headers molten-vk vulkan-loader) and
 # glslangValidator (brew install glslang); the loader is opened at run time, nothing is linked or vendored.
 vkinc=""

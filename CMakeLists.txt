@@ -41,10 +41,10 @@ add_test(NAME diag_readonly COMMAND ${CMAKE_SOURCE_DIR}/scripts/check-diag-reado
 #     arm64 Linux/macOS and reports a skip elsewhere. ---
 add_library(ngb_mem STATIC
   src/platform/mem/a64_ldst.cpp src/platform/mem/mmio_bus.cpp src/platform/mem/mmio_fault.cpp
-  src/platform/mem/posix_fault_host.cpp src/platform/mem/guest_space.cpp)
+  src/platform/mem/posix_fault_host.cpp src/platform/mem/guest_space.cpp src/platform/mem/mem_budget.cpp)
 target_include_directories(ngb_mem PUBLIC src/platform/mem)
 target_compile_options(ngb_mem PRIVATE -Wall -Wextra -Wpedantic)
-foreach(t a64_ldst mmio_fault posix_fault)
+foreach(t a64_ldst mmio_fault posix_fault mem_budget)
   add_executable(mem_${t}_test tests/platform/mem/test_${t}.cpp)
   target_compile_definitions(mem_${t}_test PRIVATE NGB_TEST_NAME="mem_${t}")
   target_link_libraries(mem_${t}_test PRIVATE ngb_mem Threads::Threads)
