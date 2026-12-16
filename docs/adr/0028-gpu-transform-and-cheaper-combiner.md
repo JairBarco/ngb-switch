@@ -47,3 +47,28 @@ synthetic goldens as the oracle; every Kelvin stream runs on both paths in the V
   compiles) on the combiner side; NXVK must support the specialisation constants and vertex formats used (to verify on
   the console).
 - Not decided here: moving vertex programs to the GPU (GFX-12 stays), PERF-10 (push-buffer parse on the render thread).
+
+## Amendment 1: item 1 implemented, the FF uber vertex shader (2026-12-16, standing policy)
+
+- **Shader:** `src/pgraph/shaders/pgraph_ff.vert` (ours, game-independent, shippable like the uber combiner). It reads
+  the guest's raw attributes from the vertex ring bound as a storage buffer (byte-addressed, so unaligned layouts and
+  every decoded type work: float, D3DCOLOR, normalised and plain shorts, unsigned bytes, CMP 11:11:10) and does the
+  composite transform, 2-4 matrix skinning (own weights or last = 1 - the others), lighting (infinite, local, spot,
+  local eye, separate or folded specular, colour-material sources), texgen (eye/object linear, sphere, reflection,
+  normal map, view model), texture matrices, fog (every mode and gen mode) and the clip-space epilogue, mirroring
+  `Kelvin::ff_transform`/`ff_lighting`/`transform`.
+- **State:** `gfx::NvFfDraw` (layout in `src/gfx/nv_renderer.hpp`): a 2.7 KB FF state block (dynamic UBO, written once
+  per distinct state per submit context) and a 128-byte per-draw attribute layout (dynamic UBO). Interleaved attribute
+  streams are merged and copied once; the upload is the guest's attribute bytes, not 116-byte transformed vertices.
+  The ADR's "push constants" are not used: the 128 bytes every device guarantees are taken by the fragment stage's
+  texture info, so per-draw data goes through the dynamic UBO (recorded deviation).
+- **Variants:** specialisation constants lighting, skin mode, texgen/texture matrix, fog select the minimal path; the
+  unspecialised module (every constant -1) reads the flags from the UBO and is the uber FF shader.
+- **CPU reference kept:** the CPU renderer, immediate-mode vertices, traced draws, vertex programs (GFX-12) and draws
+  whose attributes cannot be read in place (undecoded type, unmapped memory, indices too sparse) use the CPU transform.
+  `VkNvRenderer::set_gpu_ff(false)` / `NGB_PGRAPH_CPU_FF=1` force it.
+- **Tests (synthetic):** every Kelvin stream on the specialised FF shader, the uber FF shader and the CPU transform
+  against the CPU goldens (max delta 0-1 on Apple M1); new goldens `nv_ff_gpu_light` and `nv_ff_gpu_texgen`.
+- **Measured:** see the PR (local harness, Chapter 1 gameplay, counts and timings only).
+- Console: **not run** (unverified); NXVK must accept a storage buffer read in the vertex stage (core Vulkan 1.0, no
+  feature needed) and the specialisation constants.

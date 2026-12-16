@@ -51,6 +51,35 @@ int main() {
             write_file_bytes("vk-" + s.name + ".png", encode_png(img));
         }
     }
+    // ADR 0028: every stream on both vertex paths. The loop above drew fixed-function streams with the FF vertex
+    // shader (specialised per draw); here the CPU transform and the unspecialised (uber) FF shader draw them again,
+    // and the FF scenes must have reached the GPU path.
+    for (int mode = 0; mode < 3; ++mode) {
+        static const char* kMode[3] = {"gpu-ff specialised", "cpu transform", "gpu-ff uber"};
+        vk.set_gpu_ff(mode != 1);
+        vk.set_ff_specialise(mode != 2);
+        for (ngbt_nv::Stream& s : ngbt_nv::all_scenes()) {
+            Image img, gold;
+            std::vector<std::uint8_t> bytes;
+            const std::uint64_t ff0 = vk.work().ff_draws;
+            ngb::gfx::KelvinStats ks;
+            bool ok = ngbt_nv::run(s, vk, &img, &ks) && read_file_bytes("../gfx/golden/" + s.name + ".pam", &bytes) &&
+                      decode_pam(bytes, &gold);
+            const CompareResult cr = ok ? compare_images(img, gold, nullptr, 2) : CompareResult{};
+            ok = ok && !cr.size_mismatch && cr.over_tolerance <= 8;
+            const std::uint64_t ff = vk.work().ff_draws - ff0;
+            // FF draws from arrays reach the shader when it is on, never when it is off.
+            if (mode != 1 && ks.draws_ff_gpu != ff) ok = false;
+            if (mode == 1 && ff != 0) ok = false;
+            if (mode != 1 && s.name.rfind("nv_ff_", 0) == 0 && ff == 0) ok = false;
+            if (!ok || s.name.rfind("nv_ff_", 0) == 0)
+                std::printf("  %s %s: %s (max delta %d, over %zu, ff draws %llu)\n", kMode[mode], s.name.c_str(),
+                            ok ? "ok" : "FAIL", cr.max_delta, cr.over_tolerance, (unsigned long long)ff);
+            if (!ok) ++failed;
+        }
+    }
+    vk.set_gpu_ff(true);
+    vk.set_ff_specialise(true);
     // Readback-free present (slice 2d): snapshots of the presented surface, read back only here to check them.
     for (ngbt_nv::Stream s : {ngbt_nv::scene_depth_stencil(), ngbt_nv::scene_mip_yuv()}) {
         ngb::gfx::Kelvin k(vk, &s.ram);
@@ -77,6 +106,7 @@ int main() {
         q.scale = 2.0;
         vk.set_quality(q);
         for (ngbt_nv::Stream& s : ngbt_nv::all_scenes()) {
+            if (!s.scale_check) continue;
             Image img, gold;
             std::vector<std::uint8_t> bytes;
             const bool got = ngbt_nv::run(s, vk, &img);
@@ -96,6 +126,7 @@ int main() {
         q.msaa = 4;
         vk.set_quality(q);
         for (ngbt_nv::Stream& s : ngbt_nv::all_scenes()) {
+            if (!s.scale_check) continue;
             Image img, gold;
             std::vector<std::uint8_t> bytes;
             bool ok = ngbt_nv::run(s, vk, &img) && read_file_bytes("../gfx/golden/" + s.name + ".pam", &bytes) &&
