@@ -797,7 +797,7 @@ VkNvRenderer::Img* VkNvRenderer::target(const NvSurface& s) {
     if (it == targets_.end()) {
         Img im;
         if (!create_image(tw, th, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
-                                        VK_IMAGE_USAGE_TRANSFER_DST_BIT, &im))
+                                        VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, &im))
             return nullptr;
         it = targets_.emplace(s.color_offset, im).first;
         if (!begin_cmd()) return nullptr;
@@ -948,6 +948,27 @@ VkSampler VkNvRenderer::sampler(const gfx::NvTexStage& st, int levels) {
     return s;
 }
 
+// A render target as a texture: resolved first when MSAA drew into its multisampled twin, then moved to
+// SHADER_READ_ONLY outside any render pass (begin_pass() moves it back when the title draws into it again). Null if
+// the surface was never drawn here.
+VkNvRenderer::Img* VkNvRenderer::rt_source(const gfx::NvRtSource& rt) {
+    auto it = targets_.find(rt.color_offset);
+    if (it == targets_.end()) return nullptr;
+    NvSurface s;
+    s.color_offset = rt.color_offset;
+    s.w = rt.surf_w;
+    s.h = rt.surf_h;
+    if (!resolve(s)) return nullptr;
+    Img& im = it->second;
+    if (im.layout != VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL) {
+        if (!begin_cmd()) return nullptr;
+        end_pass();
+        barrier(im, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    }
+    ++rt_samples_;
+    return &im;
+}
+
 VkNvRenderer::Img* VkNvRenderer::texture(const gfx::NvTexture& t) {
     auto it = textures_.find(t.hash);
     if (it != textures_.end()) return &it->second;
@@ -1034,7 +1055,16 @@ void VkNvRenderer::draw_internal(const NvSurface& s, const NvDrawState& st, cons
         info[4 * i] = static_cast<float>(static_cast<int>(ts.mode));
         info[4 * i + 1] = info[4 * i + 2] = 1.0f;
         info[4 * i + 3] = 0.0f;  // 1 = texture bound
-        if (ts.mode == gfx::NvTexMode::Project2D && ts.tex) {
+        if (ts.mode == gfx::NvTexMode::Project2D && ts.rt.valid()) {
+            // Render to texture: sample the target itself, at the internal resolution. Normalised coordinates span the
+            // texture (tex_w of the surface's surf_w pixels); unnormalised ones are texels of the surface.
+            if (Img* im = rt_source(ts.rt)) {
+                tex[i] = im;
+                info[4 * i + 3] = ts.rt.opaque ? 2.0f : 1.0f;
+                info[4 * i + 1] = (ts.unnormalized ? 1.0f : static_cast<float>(ts.rt.tex_w)) / ts.rt.surf_w;
+                info[4 * i + 2] = (ts.unnormalized ? 1.0f : static_cast<float>(ts.rt.tex_h)) / ts.rt.surf_h;
+            }
+        } else if (ts.mode == gfx::NvTexMode::Project2D && ts.tex) {
             if (Img* im = texture(*ts.tex)) {
                 tex[i] = im;
                 info[4 * i + 3] = 1.0f;

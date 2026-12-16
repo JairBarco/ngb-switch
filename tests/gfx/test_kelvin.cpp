@@ -184,6 +184,46 @@ TEST(golden_streams_cpu_reference) {
     }
 }
 
+TEST(render_to_texture) {
+    // The target is sampled, not the green bytes in guest memory at its address.
+    ngbt_nv::Stream t = ngbt_nv::scene_rtt();
+    NvCpuRenderer r;
+    Image img;
+    KelvinStats st;
+    CHECK(ngbt_nv::run(t, r, &img, &st));
+    CHECK_EQ(st.rtt_hits, 2u);
+    CHECK_EQ(st.rtt_cpu_writes, 0u);
+    CHECK_EQ(st.texture_failures, 0u);
+    const std::uint8_t* p = img.px(3, 3);    // texel (1, 1): the orange clear
+    CHECK_EQ(int(p[0]), 0xE0);
+    CHECK_EQ(int(p[1]), 0x40);
+    CHECK_EQ(int(p[2]), 0x20);
+    p = img.px(33, 3);                       // texel (31, 1): the blue clear
+    CHECK_EQ(int(p[0]), 0x20);
+    CHECK_EQ(int(p[2]), 0xC0);
+    p = img.px(62, 23);                      // magnified texel (31, 0)
+    CHECK_EQ(int(p[2]), 0xC0);
+    // The CPU rewrites the target's memory (a new texture there): the stage decodes guest memory again.
+    ngbt_nv::Stream u = ngbt_nv::scene_rtt();
+    NvCpuRenderer r2;
+    Kelvin k(r2, &u.ram);
+    Image out;
+    k.set_present([&](const NvSurface& surf) { r2.read(surf, &out); });
+    for (const auto& mp : u.m) k.method(0x97, mp.first, mp.second);
+    for (std::uint32_t o = 0; o < 128 * 16; o += 4) u.ram.put32(ngbt_nv::kRtOffset + o, 0xFF0000FFu);
+    std::size_t first_tex = 0;
+    for (std::size_t i = 0; i < u.m.size(); ++i)
+        if (u.m[i].first == 0x1B00) first_tex = i;   // the main pass's texture set-up starts at the last 0x1B00
+    std::size_t main_start = 0;
+    for (std::size_t i = 0; i < u.m.size(); ++i)
+        if (u.m[i].first == 0x0210 && u.m[i].second == 0x0) main_start = i;
+    CHECK(first_tex > main_start);
+    for (std::size_t i = main_start; i < u.m.size(); ++i) k.method(0x97, u.m[i].first, u.m[i].second);
+    CHECK_EQ(k.stats().rtt_cpu_writes, 1u);
+    CHECK_EQ(int(out.px(3, 3)[2]), 0xFF);   // blue from guest memory
+    CHECK_EQ(int(out.px(3, 3)[0]), 0x00);
+}
+
 TEST(golden_streams_draw_counts) {
     ngbt_nv::Stream t = ngbt_nv::scene_textured_quad();
     NvCpuRenderer r;

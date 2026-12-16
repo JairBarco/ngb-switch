@@ -455,9 +455,61 @@ inline Stream scene_mip_yuv() {
     return s;
 }
 
+// Render to texture (ADR 0025 amendment 8): a 32x16 target at 0x4000 (pitch 128) gets two clears and a Gouraud
+// triangle, then the main surface samples it as a linear A8R8G8B8 texture (unnormalised, 1:1) and as a swizzled one
+// (normalised, magnified 2x). The guest bytes at 0x4000 hold green, which shows wherever the target is not used.
+constexpr std::uint32_t kRtOffset = 0x4000;
+inline Stream scene_rtt() {
+    Stream s;
+    s.name = "nv_rtt";
+    for (std::uint32_t o = 0; o < 128 * 16; o += 4) s.ram.put32(kRtOffset + o, 0xFF00FF00u);
+    // The target.
+    s.op(0x0194, 0x1000);
+    s.op(0x0200, 32u << 16);
+    s.op(0x0204, 16u << 16);
+    s.op(0x0208, 0x08 | (1u << 8));
+    s.op(0x020C, 128);
+    s.op(0x0210, kRtOffset);
+    s.opf(0x0398, 16777215.0f);
+    clear(s, 0xFF2040C0u, 0, 0, 31, 15, 0xF0);
+    clear(s, 0xFFE04020u, 0, 0, 15, 7, 0xF0);
+    vp_passthrough(s, false);
+    combiner_final(s, 0x04, 0x14u << 8);
+    attr_formats(s, 4, true, 0, 20);
+    s.op(0x17FC, 5);
+    const float pos[3][4] = {{20.0f, 2.0f, 0.0f, 1.0f}, {30.0f, 14.0f, 0.0f, 1.0f}, {6.0f, 13.0f, 0.0f, 1.0f}};
+    const std::uint32_t col[3] = {0xFFFFFF00u, 0xFF00FFFFu, 0xFFFF00FFu};
+    for (int v = 0; v < 3; ++v) {
+        for (int k = 0; k < 4; ++k) s.opf(0x1818, pos[v][k]);
+        s.op(0x1818, col[v]);
+    }
+    s.op(0x17FC, 0);
+    // The main surface samples it.
+    surface_setup(s, 0x0);
+    clear(s, 0xFF101010u, 0, 0, kW - 1, kH - 1, 0xF0);
+    ff_identity(s);
+    s.op(0x0184, 0x1000);                                   // DMA A: same memory as the colour DMA
+    s.op(0x1B00, kRtOffset);
+    s.op(0x1B04, 1u | 2u << 4 | 0x12u << 8 | 1u << 16);     // LU_IMAGE_A8R8G8B8, one level
+    s.op(0x1B08, 0x00030303);                               // clamp
+    s.op(0x1B0C, 1u << 30);
+    s.op(0x1B10, 128u << 16);                               // pitch
+    s.op(0x1B1C, 32u << 16 | 16u);                          // 32 x 16
+    s.op(0x1B14, 0x01010000);                               // nearest
+    s.op(0x1E70, 1);
+    combiner_final(s, 0x08, 0x18u << 8);                    // out = t0
+    s.op(0x019C, 0x3000);
+    attr_formats(s, 4, false, 4, 32);
+    tex_quad(s, 2, 2, 34, 18, 32, 16, 0x1000);              // 1:1, texel coordinates
+    s.op(0x1B04, 1u | 2u << 4 | 0x06u << 8 | 1u << 16 | 5u << 20 | 4u << 24);   // SZ_A8R8G8B8 32 x 16
+    tex_quad(s, 0, 22, 64, 46, 1, 0.75f, 0x1100);           // 2x magnified, normalised
+    s.op(0x012C, 0);
+    return s;
+}
+
 inline std::vector<Stream> all_scenes() {
     return {scene_clear(), scene_triangle(), scene_textured_quad(), scene_depth_stencil(), scene_cull_alpha(),
-            scene_near_clip(), scene_palette(), scene_ff_fog_texgen(), scene_mip_yuv()};
+            scene_near_clip(), scene_palette(), scene_ff_fog_texgen(), scene_mip_yuv(), scene_rtt()};
 }
 
 // Runs a stream through a Kelvin decoder bound to renderer `r`; returns the image presented by the last flip.

@@ -272,6 +272,10 @@ std::string HostFrames::summary() const {
                       (unsigned long long)vp.const_writes, (unsigned long long)vp.no_final);
         out += t;
     }
+    std::snprintf(t, sizeof t, "\npgraph: rtt hits=%llu cpu_writes=%llu rejects=%llu gpu_samples=%llu",
+                  (unsigned long long)k.rtt_hits, (unsigned long long)k.rtt_cpu_writes, (unsigned long long)k.rtt_rejects,
+                  (unsigned long long)impl_->vk.rt_samples());
+    out += t;
     out += "\npgraph: features=";
     {
         std::vector<std::pair<std::uint64_t, std::string>> fs;

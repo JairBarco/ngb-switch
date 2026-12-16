@@ -108,6 +108,7 @@ public:
     std::uint64_t pipelines() const { return pipes_.size(); }
     std::uint64_t textures() const { return textures_.size(); }
     std::uint64_t descriptor_set_reuses() const { return dset_hits_; }
+    std::uint64_t rt_samples() const { return rt_samples_; }   // texture stages served by a render target
 
 private:
     struct Buffer {
@@ -153,6 +154,8 @@ private:
     VkPipeline pipeline(const PipeKey& k);
     VkSampler sampler(const gfx::NvTexStage& st, int levels);
     Img* texture(const gfx::NvTexture& t);
+    Img* rt_source(const gfx::NvRtSource& rt);
+    std::uint64_t rt_samples_ = 0;
     bool begin_cmd();
     void end_pass();
     void barrier(Img& im, VkImageLayout to);

@@ -57,6 +57,10 @@ struct KelvinStats {
     std::uint64_t draws_bad_attr = 0;       // an enabled vertex attribute of a type that is not decoded
     std::array<std::uint64_t, 8> fog_mode_draws{};  // linear, exp, exp2, exp_abs, exp2_abs, linear_abs, other
     std::array<std::uint64_t, 8> fog_gen_draws{};   // SET_FOG_GEN_MODE 0..6, 7 = other
+    // Render to texture (RENDERER.md §10): texture stages served by the renderer's image of a render target, render
+    // targets dropped because the CPU rewrote their memory, and stages that matched a render target but could not use
+    // it (texel size differs, or it is the surface being drawn).
+    std::uint64_t rtt_hits = 0, rtt_cpu_writes = 0, rtt_rejects = 0;
 };
 
 class Kelvin {
@@ -113,7 +117,24 @@ private:
     void transform(const std::array<Vec4f, kVpInputs>& in, NvVertex* out);
     NvDrawState draw_state();
     NvTexStage texture_stage(int i, unsigned mode);
+    void sampler_params(const Tex& t, NvTexStage* st);
     void clear_surface(std::uint32_t param);
+    // Render to texture: every surface drawn or cleared is remembered by the address of its first byte, with a sparse
+    // hash of the guest bytes there. The renderer's image never goes back to guest memory, so those bytes only change
+    // when the CPU (or a DMA engine) writes them: then the entry is dropped and the texture decodes from memory again.
+    // A write-back for CPU reads (guest_dirty) needs a read fault on those pages, which the runtime does not offer yet.
+    struct RtEntry {
+        NvSurface s;
+        std::uint32_t len = 0;         // pitch * height
+        int bpp = 4;
+        std::uint64_t guest_hash = 0;  // sparse hash of the guest bytes when last drawn
+        std::uint64_t drawn = 0, checked = 0;  // frame stamps (flips + 1)
+        bool guest_dirty = false;      // drawn on the GPU since the guest bytes were last current
+    };
+    std::unordered_map<const std::uint8_t*, RtEntry> rts_;
+    static constexpr std::size_t kRtMax = 64;
+    void note_render_target();
+    bool rt_stage(std::uint32_t dma, std::uint32_t offset, unsigned fmt, int w, int h, NvTexStage* st);
 
     NvRenderer* r_;
     NvMemory* mem_;

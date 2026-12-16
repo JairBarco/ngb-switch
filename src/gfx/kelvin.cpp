@@ -171,6 +171,7 @@ void Kelvin::reset() {
     window_clip_type_ = 0;
     window_clip_h_ = window_clip_v_ = {};
     tex_cache_.clear();
+    rts_.clear();
     attr_ = {};
     program_ = {};
     consts_ = {};
@@ -499,6 +500,7 @@ bool Kelvin::batch_room(std::size_t after) {
 void Kelvin::clear_surface(std::uint32_t p) {
     ++st_.clears;
     const NvSurface s = surface();
+    if (p & 0xF0) note_render_target();
     // Clear rect: x/y min in bits 0-15, inclusive max in bits 16-31 (pgraph.c, (1)).
     IRect r{static_cast<int>(clear_rect_h_ & 0xFFFF), static_cast<int>(clear_rect_v_ & 0xFFFF),
             static_cast<int>(clear_rect_h_ >> 16) + 1, static_cast<int>(clear_rect_v_ >> 16) + 1};
@@ -598,6 +600,101 @@ CombinerConfig Kelvin::combiner_config() {
     return cfg;
 }
 
+namespace {
+// Sparse hash of a render target's guest bytes: 32 bytes of every KiB. A CPU upload into that memory (a new texture,
+// a video frame) changes far more than that, so it shows (heuristic, (U)); the cost stays near 1 us per 640x480 surface.
+std::uint64_t sparse_hash(const std::uint8_t* p, std::size_t len) {
+    std::uint64_t h = len;
+    for (std::size_t o = 0; o < len; o += 1024) h = hash64_fast(p + o, std::min<std::size_t>(32, len - o), h);
+    return h;
+}
+int surface_bpp(unsigned color_format) {
+    switch (color_format) {
+    case 0x01: case 0x02: case 0x03: case 0x0A: return 2;
+    case 0x09: return 1;
+    default: return 4;
+    }
+}
+// Texture formats that read a render target's pixels as the same colour layout: bytes per texel, and whether alpha
+// reads as 1. 0 for every other format (luminance, palettised, compressed, YUV: a reinterpretation we do not model).
+int rt_texel_bytes(unsigned fmt, bool* opaque) {
+    *opaque = false;
+    switch (fmt) {
+    case 0x06: case 0x12: case 0x3A: case 0x3B: case 0x3C: case 0x3F: case 0x40: case 0x41: return 4;
+    case 0x07: case 0x1E: *opaque = true; return 4;
+    case 0x05: case 0x11: case 0x03: case 0x1C: *opaque = true; return 2;
+    case 0x02: case 0x10: return 2;
+    default: return 0;
+    }
+}
+}  // namespace
+
+void Kelvin::note_render_target() {
+    const std::uint32_t pitch = surf_pitch_ & 0xFFFF;
+    if (!mem_ || !pitch) return;
+    const NvSurface s = surface();
+    const std::uint32_t len = pitch * static_cast<std::uint32_t>(s.h);
+    const std::uint8_t* p = mem_->map(dma_color_, color_offset_, len);
+    if (!p) return;
+    const std::uint64_t now = st_.flips + 1;
+    auto it = rts_.find(p);
+    if (it != rts_.end() && it->second.drawn == now && it->second.len == len && it->second.s.color_offset == s.color_offset)
+        return;   // already noted this frame
+    if (it == rts_.end()) {
+        if (rts_.size() >= kRtMax) {   // drop the least recently drawn
+            auto old = rts_.begin();
+            for (auto j = rts_.begin(); j != rts_.end(); ++j)
+                if (j->second.drawn < old->second.drawn) old = j;
+            rts_.erase(old);
+        }
+        it = rts_.emplace(p, RtEntry{}).first;
+    }
+    RtEntry& e = it->second;
+    e.s = s;
+    e.len = len;
+    e.bpp = surface_bpp(s.color_format);
+    e.guest_hash = sparse_hash(p, len);
+    e.drawn = e.checked = now;
+    e.guest_dirty = true;
+}
+
+// A texture whose first byte is a render target's first byte samples that target (same pitch layout assumed: the
+// title points the texture at the surface it rendered). The surface being drawn is never sampled (a feedback loop the
+// hardware leaves undefined): such a stage falls back to guest memory.
+bool Kelvin::rt_stage(std::uint32_t dma, std::uint32_t offset, unsigned fmt, int w, int h, NvTexStage* st) {
+    if (rts_.empty() || !mem_) return false;
+    const std::uint8_t* p = mem_->map(dma, offset, 1);
+    auto it = rts_.find(p);
+    if (!p || it == rts_.end()) return false;
+    RtEntry& e = it->second;
+    const std::uint64_t now = st_.flips + 1;
+    if (e.checked != now) {
+        const std::uint8_t* full = mem_->map(dma, offset, e.len);
+        if (!full || sparse_hash(full, e.len) != e.guest_hash) {
+            ++st_.rtt_cpu_writes;
+            rts_.erase(it);
+            return false;
+        }
+        e.checked = now;
+    }
+    bool opaque = false;
+    const int tb = rt_texel_bytes(fmt, &opaque);
+    if (tb != e.bpp || e.s.color_offset == color_offset_) {
+        ++st_.rtt_rejects;
+        feature(tb != e.bpp ? "texture reads a render target in another format"
+                            : "texture samples the render target being drawn");
+        return false;
+    }
+    st->rt.color_offset = e.s.color_offset;
+    st->rt.surf_w = e.s.w;
+    st->rt.surf_h = e.s.h;
+    st->rt.tex_w = w;
+    st->rt.tex_h = h;
+    st->rt.opaque = opaque || !nv_format_has_alpha(e.s.color_format);
+    ++st_.rtt_hits;
+    return true;
+}
+
 NvTexStage Kelvin::texture_stage(int i, unsigned mode) {
     NvTexStage st;
     switch (mode) {
@@ -634,6 +731,11 @@ NvTexStage Kelvin::texture_stage(int i, unsigned mode) {
     // 32-bit 32768x32768 texture wraps to 0).
     if (w > 4096 || h > 4096 || bytes > 0xFFFFFFFFull) bytes = 0;
     const std::uint32_t dma = ((t.format & 3) == 2) ? dma_b_ : dma_a_;
+    if (rt_stage(dma, t.offset, fmt, w, h, &st)) {
+        st.unnormalized = info.linear;
+        sampler_params(t, &st);
+        return st;
+    }
     const std::uint8_t* src = (bytes && mem_) ? mem_->map(dma, t.offset, static_cast<std::uint32_t>(bytes)) : nullptr;
     const std::uint8_t* pal = nullptr;
     std::size_t pal_n = 0;
@@ -692,6 +794,12 @@ NvTexStage Kelvin::texture_stage(int i, unsigned mode) {
     }
     st.tex = tex;
     st.unnormalized = info.linear;
+    sampler_params(t, &st);
+    return st;
+}
+
+void Kelvin::sampler_params(const Tex& t, NvTexStage* out) {
+    NvTexStage& st = *out;
     const unsigned mag = (t.filter >> 24) & 0xF, minf = (t.filter >> 16) & 0xFF;
     // MIN: 1 nearest, 2 linear, 3/4 nearest/linear with the nearest level, 5/6 with linear between levels (1).
     st.mag_linear = mag == 2 || mag == 4;
@@ -709,7 +817,6 @@ NvTexStage Kelvin::texture_stage(int i, unsigned mode) {
     st.wrap_u = wrap(t.address);
     st.wrap_v = wrap(t.address >> 8);
     st.border = nv_argb(t.border);
-    return st;
 }
 
 NvDrawState Kelvin::draw_state() {
@@ -1086,15 +1193,18 @@ void Kelvin::draw_end() {
         const NvVertex& v = tris[0];
         std::snprintf(b, sizeof b,
                       "[pgraph] draw %llu: prim=%u verts=%zu mode=%u surf=%dx%d fmt=%u off=%08x v0.pos=(%g,%g,%g,%g) "
-                      "v0.d0=(%g,%g,%g,%g) t0=(%g,%g,%g,%g) blend=%d %x/%x mask=%08x stages=%08x tex0=%dx%d fmt=%02x ctl=%08x",
+                      "v0.d0=(%g,%g,%g,%g) t0=(%g,%g,%g,%g) blend=%d %x/%x mask=%08x stages=%08x tex0=%dx%d fmt=%02x ctl=%08x "
+                      "tex0_off=%08x rt=%d pitch=%u zoff=%08x",
                       (unsigned long long)st_.draws, prim_, in.size(), exec_mode_, s.w, s.h, s.color_format, s.color_offset,
                       v.pos[0], v.pos[1], v.pos[2], v.pos[3], v.v0[0], v.v0[1], v.v0[2], v.v0[3], v.t[0][0], v.t[0][1],
                       v.t[0][2], v.t[0][3], ds.blend.enable ? 1 : 0, ds.blend.sfactor, ds.blend.dfactor, ds.color_mask,
                       stage_program_, ds.stages[0].tex ? ds.stages[0].tex->w : 0, ds.stages[0].tex ? ds.stages[0].tex->h : 0,
-                      (tex_[0].format >> 8) & 0xFF, combiner_ctl_);
+                      (tex_[0].format >> 8) & 0xFF, combiner_ctl_, tex_[0].offset, ds.stages[0].rt.valid() ? 1 : 0,
+                      surf_pitch_, zeta_offset_);
         log_(b);
         log_("[pgraph] combiner: " + to_text(ds.combiner));
     }
+    note_render_target();
     r_->draw(surface(), ds, tris);
     st_.renderer_ns += static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(clk::now() - t3).count());
 }
