@@ -24,6 +24,12 @@ struct BootOptions {
     uint32_t window = 128u << 20;            // guest RAM window (KernelConfig::window)
     bool fault_handler = true;               // install the ADR 0018 handler when the platform supports it
     std::function<void(const std::string&)> log;  // detailed local log (default: stderr)
+    // Host service point (game NRO: the overlay's PauseGate, OVERLAY_MENU.md follow-up F1): called every
+    // service_period_ns of guest time in the scheduler's dispatch context (glue::ServiceTick). It may block; the
+    // whole guest then waits there. nullptr = none (the host harness and every replay leave it unset).
+    void (*service_point)(void* user) = nullptr;
+    void* service_user = nullptr;
+    int64_t service_period_ns = 16'666'667;
 };
 
 struct BootReport {

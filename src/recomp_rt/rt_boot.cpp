@@ -19,6 +19,7 @@
 #include "posix_fault_host.hpp"
 #include "posix_vfs.hpp"
 #include "sched_adapter.hpp"
+#include "service_tick.hpp"
 #include "vblank.hpp"
 #include "scheduler.hpp"
 #include "xbe_image.hpp"
@@ -52,6 +53,7 @@ struct Runtime {
     std::unique_ptr<mem::ExceptionSlotPool> pool;
     mem::FaultLog fault_log;
     std::unique_ptr<glue::VblankSource> vblank;
+    std::unique_ptr<glue::ServiceTick> service;  // BootOptions::service_point (game NRO pause gate)
     dev::MethodRecorder nv2a_methods;  // counts of the methods the NV2A puller executed (no drawing yet)
     std::vector<uint8_t> xbe;
     BootReport* rep = nullptr;
@@ -307,6 +309,10 @@ int run(const BootOptions& opt, BootReport& rep) {
     }
     rep.stage = "run";
     if (!rt->vblank->start()) rt->log("[boot] vblank timer not started");
+    if (opt.service_point) {
+        rt->service.reset(new glue::ServiceTick(*rt->sched, opt.service_period_ns, opt.service_point, opt.service_user));
+        if (!rt->service->start()) rt->log("[boot] service tick not started");
+    }
 #if defined(NGB_PERF) && NGB_PERF > 0
     const int perf_flat = std::getenv("NGB_PERF_FLAT") ? perf_flat_dispatch() : 0;
     ngb_perf.t_last = ngb_perf_now_ns();

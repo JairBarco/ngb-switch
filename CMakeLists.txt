@@ -22,11 +22,12 @@ add_library(ngb_platform STATIC
   src/platform/adpcm_xbox.cpp src/platform/applet_state.cpp src/platform/atomic_save.cpp
   src/platform/audio_mixer.cpp src/platform/audio_resample.cpp src/platform/audio_ring.cpp
   src/platform/diag_report.cpp src/platform/input_map.cpp src/platform/json_writer.cpp
-  src/platform/log_format.cpp src/platform/path_map.cpp src/platform/spin.cpp)
+  src/platform/log_format.cpp src/platform/path_map.cpp src/platform/spin.cpp
+  src/platform/xbox_pad_bridge.cpp)
 target_include_directories(ngb_platform PUBLIC src/platform)
 target_compile_options(ngb_platform PRIVATE -Wall -Wextra -Wpedantic)
 target_link_libraries(ngb_platform PUBLIC ngb_settings)
-foreach(t input audio adpcm paths save applet diag)
+foreach(t input audio adpcm paths save applet diag pad_bridge)
   add_executable(platform_${t}_test tests/platform/test_${t}.cpp)
   target_link_libraries(platform_${t}_test PRIVATE ngb_platform Threads::Threads)
   target_compile_options(platform_${t}_test PRIVATE -Wall -Wextra)
