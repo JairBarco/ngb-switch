@@ -436,3 +436,36 @@ TEST(mmio_never_touches_registers) {
     ngb_rt_mmio_reg_use_fatal = 1;
     ngb_rt_set_mmio(nullptr, nullptr, nullptr);
 }
+
+// Indirect-call target sets (ADR 0030 item d): the runtime half of `ngb icall-sites`. Counts per (site, tag,
+// target), the code-range flag, the file format tools/ngbtool/devirt.py reads, and the refusal inside a work tree.
+TEST(icall_target_sets) {
+    char dir[] = "/tmp/ngb-icall-XXXXXX";
+    CHECK(mkdtemp(dir) != nullptr);
+    const std::string path = std::string(dir) + "/icall_sites.txt";
+    const uint32_t lo = g_xbox_code_lo, hi = g_xbox_code_hi;
+    g_xbox_code_lo = 0x00011000u;
+    g_xbox_code_hi = 0x00020000u;
+    ngb_rt_icall_sites_reset(path.c_str());
+    CHECK(ngb_rt_icall_recording == 1);
+    ngb_rt_icall_record(0x00011234u, 0, 0x00011800u);
+    ngb_rt_icall_record(0x00011234u, 0, 0x00011800u);
+    ngb_rt_icall_record(0x00011234u, 0, 0xFE000010u);
+    ngb_rt_icall_record(0x00011000u, 2, 0x00000040u);  // a tail jump to a non-code address
+    CHECK(ngb_rt_icall_sites_flush() == 3);
+    std::FILE* f = std::fopen(path.c_str(), "r");
+    CHECK(f != nullptr);
+    char buf[512] = {};
+    const size_t n = std::fread(buf, 1, sizeof buf - 1, f);
+    std::fclose(f);
+    const std::string text(buf, n);
+    CHECK(text.rfind("# ngb-icall-sites 1\n", 0) == 0);
+    CHECK(text.find("\n00011000 2 00000040 1 0\n00011234 0 00011800 2 1\n00011234 0 fe000010 1 1\n") !=
+          std::string::npos);
+    ngb_rt_icall_sites_reset(nullptr);
+    CHECK(ngb_rt_icall_recording == 0 && ngb_rt_icall_sites_flush() == -1);
+    std::remove(path.c_str());
+    rmdir(dir);
+    g_xbox_code_lo = lo;
+    g_xbox_code_hi = hi;
+}

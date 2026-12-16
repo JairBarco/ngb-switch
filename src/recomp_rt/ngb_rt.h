@@ -89,6 +89,18 @@ int ngb_rt_log_once(const char *kind, uint32_t key, const char *msg);
  * (0 off, 1 on, -1 re-read the environment), for tests that exercise the miss path on purpose. */
 int ngb_rt_icall_strict(void);
 void ngb_rt_set_icall_strict(int mode);
+/* Indirect-call target sets (ADR 0030 item d). Lifted code that went through the devirtualise stage
+ * (tools/ngbtool/devirt.py) reports every indirect call and indirect tail jump through NGB_ICALL_SITE
+ * (ngb_gen_prelude.h), which calls ngb_rt_icall_record() while ngb_rt_icall_recording is nonzero. The runtime turns
+ * recording on when NGB_ICALL_SITES_OUT names a file outside any git work tree, and writes the table there at the end
+ * of the run (ngb_rt_icall_sites_flush, also at exit): one "site tag target count flags" row per pair, under a
+ * "# ngb-icall-sites 1" header. The file names game code addresses: local only (`ngb icall-sites`, the guard blocks
+ * it). ngb_rt_icall_sites_reset() restarts recording into `path` (NULL stops it), for tests. Flush returns the number
+ * of rows written, or -1. */
+extern int ngb_rt_icall_recording;
+void ngb_rt_icall_record(uint32_t site, uint32_t tag, uint32_t target);
+int ngb_rt_icall_sites_flush(void);
+void ngb_rt_icall_sites_reset(const char *path);
 /* Counters for diagnostics and tests. */
 typedef struct ngb_rt_stats {
     uint64_t kernel_calls, kernel_unattached, icall_fail, icall_not_code, unimpl, port_in, port_out, spin_pauses,

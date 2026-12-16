@@ -253,6 +253,40 @@ static inline uint32_t ngb_f2u(float f) { uint32_t u; __builtin_memcpy(&u, &f, 4
 static inline uint64_t ngb_d2u(double d) { uint64_t u; __builtin_memcpy(&u, &d, 8); return u; }
 #endif
 
+/* Devirtualised indirect calls (tools/ngbtool/devirt.py, ADR 0030 item d). The devirtualise stage rewrites each
+ * indirect-call site of the lift, on its one line, as
+ *     NGB_ICALL_SITE(site, 0u, t); NGB_DV_ARM(t, A, sub_A) NGB_DV_ARM(t, B, sub_B) RECOMP_ICALL_SAFE_AT(t, esp0, site);
+ * and each indirect tail jump `RECOMP_ITAIL(x);` as
+ *     { uint32_t _dv_t = (uint32_t)(x); NGB_ICALL_SITE(fn, k, _dv_t); NGB_DV_TARM(_dv_t, A, sub_A) NGB_DV_ITAIL(_dv_t); }
+ * An arm compares the target with a translated function's guest address recorded on that site and calls it
+ * directly, as the generic path would after its lookup (the dispatch table, or the hook table whose entries keep the
+ * lifted symbol: hooksplit.py); anything else, recorded or not, takes the unchanged generic path, so an unseen target
+ * is slow, never wrong. Arms skip the generic path's bookkeeping (the 16-entry recent-target ring and g_icall_count,
+ * host diagnostics only), so `icalls` in the perf report counts generic dispatches; NGB_PERF counts the arms
+ * (dv_hits, dv_tail_hits) and generic tail jumps (itail_generic). A tail arm's call is followed by the lifter's
+ * `return;`, a direct sibling call (a jump) at -O1 and above.
+ * NGB_ICALL_SITE records (site, tag, target) for `ngb icall-sites` while ngb_rt_icall_recording is set
+ * (NGB_ICALL_SITES_OUT, rt_runtime.cpp): one predictable branch otherwise. NGB_ICALL_RECORD=0 compiles it out; the
+ * Switch build does (nothing reads the environment there). */
+#ifndef NGB_ICALL_RECORD
+#if defined(__SWITCH__)
+#define NGB_ICALL_RECORD 0
+#else
+#define NGB_ICALL_RECORD 1
+#endif
+#endif
+#if NGB_ICALL_RECORD
+extern int ngb_rt_icall_recording;
+void ngb_rt_icall_record(uint32_t site, uint32_t tag, uint32_t target);
+#define NGB_ICALL_SITE(site, tag, t) \
+    (__builtin_expect(ngb_rt_icall_recording != 0, 0) ? ngb_rt_icall_record((site), (tag), (t)) : (void)0)
+#else
+#define NGB_ICALL_SITE(site, tag, t) ((void)0)
+#endif
+#define NGB_DV_ARM(t, va, fn) if ((t) == (va)) { NGB_PERF_INC(dv_hits); RECOMP_ABI_CALL((va), fn); } else
+#define NGB_DV_TARM(t, va, fn) if ((t) == (va)) { NGB_PERF_INC(dv_tail_hits); RECOMP_ABI_CALL((va), fn); } else
+#define NGB_DV_ITAIL(t) do { NGB_PERF_INC(itail_generic); RECOMP_ITAIL(t); } while (0)
+
 /* Register promotion (tools/ngbtool/regpromote.py, ADR 0030 item 5): the x87 stack of a promoted function as eight
  * double locals, ngb_f_st[k] holding g_fp_stack[(ngb_f_top0 + k) & 7] where ngb_f_top0 is the stack top at the last
  * reload, and ngb_f_d the top's offset from it. A balanced push/pop sequence then indexes the locals with constants,

@@ -24,7 +24,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Callable, Dict, List, Optional
 
-from . import (__version__, annotations, doctor, fetch, hooksplit, inputs, known_hashes, mmioclassify, mmiosites,
+from . import (__version__, annotations, devirt, doctor, fetch, hooksplit, inputs, known_hashes, mmioclassify, mmiosites,
                package, paths, regpromote, switchbuild, toolkit, xbe, xiso)
 
 STATE_FILE = "state.json"
@@ -494,6 +494,88 @@ def run_apply(ctx):
     return dict(c, gen=gen)
 
 
+# ---- devirtualised indirect calls (ADR 0030 item d, tools/ngbtool/devirt.py) ------------------------------------
+
+DEVIRT_MODES = ("on", "off")
+
+
+def _devirt_mode(ctx) -> str:
+    """NGB_DEVIRT: on (default: every indirect-call site carries the recording hook, and gets guarded direct arms
+    when NGB_ICALL_SITES names a recorded target set) or off (the lift as split)."""
+    mode = (ctx.o.env.get("NGB_DEVIRT") or "on").strip()
+    if mode not in DEVIRT_MODES:
+        raise StageFailed("NGB_DEVIRT must be one of %s, got %r" % (", ".join(DEVIRT_MODES), mode))
+    return mode
+
+
+def _devirt_arity(ctx) -> int:
+    v = (ctx.o.env.get("NGB_DEVIRT_MAX_ARITY") or str(devirt.MAX_ARITY)).strip()
+    try:
+        n = int(v)
+    except ValueError:
+        n = -1
+    if not 1 <= n <= 16:
+        raise StageFailed("NGB_DEVIRT_MAX_ARITY must be a whole number from 1 to 16, got %r" % v)
+    return n
+
+
+def _devirt_poly(ctx) -> bool:
+    """NGB_DEVIRT_POLY: off (default: sites with more than NGB_DEVIRT_MAX_ARITY targets stay generic) or top (arm
+    their hottest targets when those carry at least half of the site's recorded calls)."""
+    v = (ctx.o.env.get("NGB_DEVIRT_POLY") or "off").strip()
+    if v not in ("off", "top"):
+        raise StageFailed("NGB_DEVIRT_POLY must be off or top, got %r" % v)
+    return v == "top"
+
+
+def _devirt_sites_path(ctx) -> Optional[str]:
+    """NGB_ICALL_SITES: the target-set file `ngb icall-sites` wrote. It names game code addresses, so it must be
+    outside this repository and any git work tree (e.g. under ~/ngb-local)."""
+    path = ctx.o.env.get("NGB_ICALL_SITES")
+    if not path:
+        return None
+    try:
+        return paths.require_outside_repo(path, "NGB_ICALL_SITES")
+    except paths.OutsideRepoError as e:
+        raise Refused(str(e))
+
+
+def fp_devirt(ctx):
+    path = _devirt_sites_path(ctx)
+    digest = None
+    if path:
+        try:
+            with open(path, "rb") as fh:
+                digest = hashlib.sha256(fh.read()).hexdigest()
+        except OSError as e:
+            raise StageFailed("NGB_ICALL_SITES=%s could not be read: %s" % (path, e))
+    # The target set enters the fingerprint as a hash only: state.json keeps no game addresses.
+    return {**fp_chain(ctx), "apply": ctx.state["stages"].get("apply-annotations", {}).get("fingerprint"),
+            "version": devirt.VERSION, "mode": _devirt_mode(ctx), "max_arity": _devirt_arity(ctx),
+            "poly_top": _devirt_poly(ctx), "sites": digest}
+
+
+def run_devirt(ctx):
+    gen = ctx.outputs("apply-annotations").get("gen") or ctx.path("gen")
+    mode = _devirt_mode(ctx)
+    if mode == "off":
+        ctx.log("  devirtualisation off (NGB_DEVIRT=off): later stages use the lift as split")
+        return {"gen": gen, "mode": mode}
+    path = _devirt_sites_path(ctx)
+    try:
+        sites = devirt.load_sites(path) if path else None
+    except (OSError, devirt.DevirtError) as e:
+        raise StageFailed("NGB_ICALL_SITES=%s: %s" % (path, e))
+    if not path:
+        ctx.log("  no NGB_ICALL_SITES: every site gets the recording hook only (record with `ngb icall-sites`)")
+    try:
+        d = devirt.apply(gen, ctx.path("gen-devirt"), sites, devirt.Options(max_arity=_devirt_arity(ctx), poly_top=_devirt_poly(ctx)),
+                         lambda m: ctx.log("  " + m))
+    except (devirt.DevirtError, OSError) as e:
+        raise StageFailed(str(e))
+    return dict(d, gen=ctx.path("gen-devirt"), mode=mode, recorded=bool(path))
+
+
 # ---- register promotion (ADR 0030 item 5, tools/ngbtool/regpromote.py) -----------------------------------------
 
 REGPROMOTE_MODES = ("on", "all", "gpr", "off")
@@ -519,12 +601,14 @@ def _regpromote_mmio_sync_all(ctx) -> bool:
 
 def fp_promote(ctx):
     return {**fp_chain(ctx), "apply": ctx.state["stages"].get("apply-annotations", {}).get("fingerprint"),
+            "devirt": ctx.state["stages"].get("devirtualise", {}).get("fingerprint"),
             "version": regpromote.VERSION, "mode": _regpromote_mode(ctx),
             "mmio_sync_all": _regpromote_mmio_sync_all(ctx)}
 
 
 def run_promote(ctx):
-    gen = ctx.outputs("apply-annotations").get("gen") or ctx.path("gen")
+    gen = (ctx.outputs("devirtualise").get("gen") or ctx.outputs("apply-annotations").get("gen")
+           or ctx.path("gen"))
     mode = _regpromote_mode(ctx)
     if mode == "off":
         ctx.log("  register promotion off (NGB_REGPROMOTE=off): switch-build compiles the lift as split")
@@ -568,8 +652,8 @@ def run_switch(ctx):
         raise StageFailed("NGB_BUILD_JOBS must be a whole number, got %r" % env.get("NGB_BUILD_JOBS"))
     if jobs <= 0:
         jobs = doctor.suggested_jobs(doctor.Probe(env=env).memory_gb()[1])
-    gen = (ctx.outputs("promote-registers").get("gen") or ctx.outputs("apply-annotations").get("gen")
-           or ctx.path("gen"))
+    gen = (ctx.outputs("promote-registers").get("gen") or ctx.outputs("devirtualise").get("gen")
+           or ctx.outputs("apply-annotations").get("gen") or ctx.path("gen"))
     kit = ctx.outputs("fetch-recompiler").get("toolkit") or ""
     try:
         return switchbuild.build(ctx.o.switch_src, ctx.path("build"), gen, kit, jobs, env,
@@ -616,6 +700,8 @@ STAGES: List[Stage] = [
     Stage("lift", "7", "toolkit lifter: x86 to C into gen/", run_lift, fp_lift),
     Stage("apply-annotations", "8", "local hook split of gen/ (hooks.json, manual_functions.json, patches.json)",
           run_apply, fp_apply),
+    Stage("devirtualise", "8a", "guarded direct arms for recorded indirect-call targets, gen/ into gen-devirt/ "
+          "(NGB_ICALL_SITES, NGB_DEVIRT, ADR 0030 item d)", run_devirt, fp_devirt),
     Stage("promote-registers", "8b", "register promotion of gen/ into gen-promoted/ (NGB_REGPROMOTE, ADR 0030)",
           run_promote, fp_promote),
     Stage("switch-build", "10", "devkitA64 build to build/ngb-switch.nro (devkitPro, wrapper or Docker)",

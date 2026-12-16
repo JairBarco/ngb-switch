@@ -325,6 +325,9 @@ static std::string window_snapshot() {
     put("enters", ngb_perf.enters);
     put("spin_edges", ngb_perf.spin_edges);
     put("mem_lifted", ngb_perf.mem_lifted);
+    put("dv_hits", ngb_perf.dv_hits);
+    put("dv_tail_hits", ngb_perf.dv_tail_hits);
+    put("itail_generic", ngb_perf.itail_generic);
 #if NGB_PERF >= 2
     put("shim_mem", ngb_perf_shim_mem);
 #endif
@@ -609,6 +612,11 @@ int run(const BootOptions& opt, BootReport& rep) {
     rep.mmio_faults = rt->fault_log.total();
     rep.mmio_direct = ngb_rt_mmio_direct;
     write_fault_sites(rt->fault_log);
+    if (ngb_rt_icall_recording) {
+        const int rows = ngb_rt_icall_sites_flush();
+        rt->log(rows >= 0 ? "[boot] indirect-call target sets written (NGB_ICALL_SITES_OUT), " + std::to_string(rows) + " rows"
+                          : std::string("[boot] NGB_ICALL_SITES_OUT could not be written"));
+    }
     rep.usb_accesses = rt->usb0.stats().reads + rt->usb0.stats().writes + rt->usb1.stats().reads + rt->usb1.stats().writes;
     rep.usb = usb_summary();
     ngb_rt_stats st;

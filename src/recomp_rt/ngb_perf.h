@@ -29,6 +29,9 @@ typedef struct ngb_perf_counters {
     uint64_t spin_edges;    /* busy-wait back edges (RECOMP_SPIN), every iteration */
     uint64_t enters;        /* host -> guest entries (thread starts, DPCs, callbacks; ngb_rt_enter) */
     uint64_t mem_lifted;    /* level 2: guest-memory accesses by lifted code (direct window = fast path) */
+    uint64_t dv_hits;       /* indirect calls taken by a guarded direct arm (devirtualise stage, ADR 0030 item d) */
+    uint64_t dv_tail_hits;  /* indirect tail jumps taken by a guarded direct arm */
+    uint64_t itail_generic; /* indirect tail jumps through the generic dispatch (RECOMP_ITAIL) */
     uint64_t ns[2];         /* host ns spent with the guest thread in runtime / lifted code */
     uint64_t t_last;        /* host ns at the last mode change */
     int mode;

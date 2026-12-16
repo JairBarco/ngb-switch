@@ -7,8 +7,8 @@ import os
 import sys
 from typing import List, Optional
 
-from . import (annotations, bind_imports, build, doctor, fetch, inputs, install, ioprefetch, known_hashes, package, paths, pkgverify,
-               profile, xbe, xiso)
+from . import (annotations, bind_imports, build, doctor, fetch, icallsites, inputs, install, ioprefetch, known_hashes,
+               package, paths, pkgverify, profile, xbe, xiso)
 
 REPO_ROOT = paths.REPO_ROOT
 DEFAULT_HASHES = os.path.join(REPO_ROOT, "docs", "known-hashes.md")
@@ -384,6 +384,7 @@ def build_parser() -> argparse.ArgumentParser:
     bind_imports.register(sub)
     ioprefetch.register(sub)
     profile.register(sub)
+    icallsites.register(sub)
     return p
 
 
