@@ -60,7 +60,7 @@ _DEVICE_LIT_RE = re.compile(r"\b0[xX][Ff][DdEe][0-9A-Fa-f]{6}(?![0-9A-Fa-f])|-\s
 TYPES_HEADER = "recomp_types.h"
 _MACRO_TYPE = {"MEM8": "uint8_t", "MEM16": "uint16_t", "MEM32": "uint32_t", "SMEM8": "int8_t", "SMEM16": "int16_t",
                "SMEM32": "int32_t", "SMEM64": "int64_t", "MEMF": "float", "MEMD": "double"}
-_DEFINE_RE = re.compile(r"^[ \t]*#[ \t]*define[ \t]+(\w+)\([ \t]*(\w+)[ \t]*\)[ \t]*(.*?)[ \t]*$", re.M)
+_DEFINE_RE = re.compile(r"^[ \t]*#[ \t]*define[ \t]+(\w+)\([ \t]*(\w+)[ \t]*\)(.*)$", re.M)  # body trimmed below
 
 
 def check_types_header(gen_dir: str) -> None:
