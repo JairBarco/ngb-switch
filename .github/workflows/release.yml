@@ -15,13 +15,17 @@ on:
     tags: ["v*"]
 permissions:
   contents: read
+  packages: read
 jobs:
   build-nro:
     name: build-nro
     runs-on: ubuntu-latest
     timeout-minutes: 30
     container:
-      image: devkitpro/devkita64:20260219@sha256:1fc388c3a0d34bd2045a6dadcb1020e069d5f876a187fd705de14b4440c00282
+      image: ghcr.io/jairbarco/devkita64:20260219@sha256:1fc388c3a0d34bd2045a6dadcb1020e069d5f876a187fd705de14b4440c00282
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
