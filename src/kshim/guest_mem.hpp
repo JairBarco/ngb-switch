@@ -44,6 +44,12 @@ public:
     uint8_t* ptr(uint32_t va, uint32_t len);
     const uint8_t* ptr(uint32_t va, uint32_t len) const;
 
+    // Host pointer for a device (DMA) access at physical address pa, or nullptr; no fault is reported (the device
+    // decides). Physical addresses are what MemoryManager::physical hands out: the first 64 KiB through the alias,
+    // everything else the canonical window offset. That includes pages above `ram` (a MEM_TOP_DOWN allocation lands
+    // near the top of the window), which have no alias but are real backing.
+    uint8_t* phys_ptr(uint32_t pa, uint32_t len);
+
     uint8_t rd8(uint32_t va);
     uint16_t rd16(uint32_t va);
     uint32_t rd32(uint32_t va);
