@@ -20,6 +20,7 @@
 //     asks the homebrew loader to start it again (relaunch.hpp, at most 3 times) and exits.
 // Without a display (no backend opens) it falls back to the console report.
 #include <switch.h>
+#include <sys/stat.h>
 
 #include <atomic>
 #include <functional>
@@ -375,6 +376,11 @@ int main(int argc, char** argv) {
     const std::string argv0 = argc > 0 ? argv[0] : "";
     const std::string root = platform::root_from_argv0(argv0.c_str());
 
+    {   // First run on a flat layout: settings.toml is optional on the card, so write the defaults when absent.
+        struct stat sb;
+        const std::string sp = root + "/settings.toml";
+        if (::stat(sp.c_str(), &sb) != 0) settings::save_to_file(sp, settings::Settings());
+    }
     sw::MilestoneLog ml;
     ml.open((root + "/boot-ui.log").c_str());
     auto milestone = [&](const char* n, const std::string& d = std::string()) { ml.emit(n, d); };
@@ -449,10 +455,19 @@ int main(int argc, char** argv) {
     job.argv0 = argv0;
     Thread boot_thread;
     const int boot_core = g_cores.ideal(platform::ThreadRole::Guest);
-    const bool threaded = R_SUCCEEDED(threadCreate(&boot_thread, boot_thread_main, &job, nullptr, kBootStack, 0x2C,
+    char game_msg[512] = {};
+    const bool game_bad = ngb_boot_check_game(argv0.c_str(), game_msg, sizeof game_msg) != 0;
+    if (game_bad) {
+        // Missing or truncated part, bad header or index: say so on the boot screen and in boot-ui.log, no game start.
+        milestone("GAME_FILES_BAD", game_msg);
+        std::snprintf(job.status, sizeof job.status, "%s", game_msg);
+        job.rc = 2;
+        job.done.store(true, std::memory_order_release);
+    }
+    const bool threaded = !game_bad && R_SUCCEEDED(threadCreate(&boot_thread, boot_thread_main, &job, nullptr, kBootStack, 0x2C,
                                                    boot_core >= 0 ? boot_core : -2)) &&
                           R_SUCCEEDED(threadStart(&boot_thread));
-    if (!threaded) {
+    if (!threaded && !game_bad) {
         milestone(ms::kFail, "boot-thread");
         frames.stop();
         pres->close();

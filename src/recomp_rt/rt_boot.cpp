@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "rt_boot.hpp"
 
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <ctime>
@@ -25,6 +26,7 @@
 #include "ngb_perf.h"
 #include "ngb_rt.h"
 #include "posix_fault_host.hpp"
+#include "archive_vfs.hpp"
 #include "posix_vfs.hpp"
 #include "rt_fibers.hpp"
 #include "sched_adapter.hpp"
@@ -61,6 +63,7 @@ struct Runtime {
     mem::GuestSpace space;
     kshim::KernelConfig cfg;
     kshim::PosixVfs vfs;
+    std::unique_ptr<kshim::ArchiveVfs> archive;  // NGBA layout: serves <root>/game from game.zpk.NNN
     std::unique_ptr<sched::Scheduler> sched;
     LiftedCalls calls;
     std::unique_ptr<glue::SchedAdapter> adapter;
@@ -366,6 +369,17 @@ int run(const BootOptions& opt, BootReport& rep) {
                 "); out-of-window accesses are not caught");
     }
     rt->vfs.read_only_prefixes.push_back(opt.root + "/game");
+    if (kshim::ngba::detect_layout(opt.root) == kshim::ngba::Layout::Archive) {
+        rt->archive.reset(new kshim::ArchiveVfs(rt->vfs, opt.root + "/game"));
+        const std::string why = rt->archive->open_archive(opt.root);
+        if (!why.empty()) {
+            rt->log("[boot] game archive: " + why);
+            rep.stage = "archive";
+            rep.end = "error";
+            return 6;
+        }
+        rt->log("[boot] game layout: archive, " + std::to_string(rt->archive->entry_count()) + " files");
+    }
 #if defined(NGB_HAVE_ZSTD)
     rt->log(std::string("[boot] game files: ") + ngb_zpack_reader_marker + " (zpack containers in game/ decoded on read)");
 #endif
@@ -388,7 +402,8 @@ int run(const BootOptions& opt, BootReport& rep) {
     sc.time_limit_ns = opt.time_limit_ns;
     rt->sched.reset(new sched::Scheduler(sc));
     rt->adapter.reset(new glue::SchedAdapter(*rt->sched, rt->calls));
-    rt->kernel.reset(new kshim::Kernel(rt->cfg, rt->vfs, *rt->adapter));
+    kshim::IVfs& game_vfs = rt->archive ? static_cast<kshim::IVfs&>(*rt->archive) : static_cast<kshim::IVfs&>(rt->vfs);
+    rt->kernel.reset(new kshim::Kernel(rt->cfg, game_vfs, *rt->adapter));
     kshim::Kernel& k = *rt->kernel;
     // Memory budget (ADR 0030 item n): committed guest-window granules feed the process ledger.
     mem::ledger().set(mem::Sub::GuestWindow, k.mem.committed_bytes());
@@ -556,12 +571,29 @@ int run(const BootOptions& opt, BootReport& rep) {
     // 3. XBE.
     rep.stage = "load";
     {
-        std::ifstream f(opt.xbe_path, std::ios::binary);
-        if (!f) {
-            rt->log("[boot] cannot read the XBE");
-            return 2;
+        if (rt->archive) {
+            kshim::IVfs::Fd fd = 0;
+            uint64_t n = 0;
+            if (rt->archive->open(opt.root + "/game/default.xbe", false, false, false, fd) != kshim::VfsError::Ok ||
+                rt->archive->size(fd, n) != kshim::VfsError::Ok) {
+                rt->log("[boot] cannot read the XBE (default.xbe is not in the archive)");
+                return 2;
+            }
+            rt->xbe.resize(size_t(n));
+            uint32_t got = 0;
+            if (n && (rt->archive->read(fd, 0, rt->xbe.data(), uint32_t(n), got) != kshim::VfsError::Ok || got != n)) {
+                rt->log("[boot] cannot read the XBE from the archive");
+                return 2;
+            }
+            rt->archive->close(fd);
+        } else {
+            std::ifstream f(opt.xbe_path, std::ios::binary);
+            if (!f) {
+                rt->log("[boot] cannot read the XBE");
+                return 2;
+            }
+            rt->xbe.assign(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
         }
-        rt->xbe.assign(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
     }
     kshim::XbeInfo info;
     std::string err;
@@ -749,6 +781,43 @@ std::string live_summary() {
         s += b;
     }
     return s;
+}
+
+std::string check_game_layout(const std::string& root, std::string& layout) {
+    switch (kshim::ngba::detect_layout(root)) {
+        case kshim::ngba::Layout::Tree: layout = "tree"; return {};
+        case kshim::ngba::Layout::None: layout = "none"; return {};
+        case kshim::ngba::Layout::Archive: break;
+    }
+    layout = "archive";
+    kshim::PosixVfs posix;
+    kshim::ArchiveVfs a(posix, root + "/game");
+    return a.open_archive(root);
+}
+
+bool read_game_file_head(const std::string& root, const std::string& rel, std::vector<uint8_t>& out, size_t max) {
+    out.clear();
+    if (kshim::ngba::detect_layout(root) == kshim::ngba::Layout::Archive) {
+        kshim::PosixVfs posix;
+        kshim::ArchiveVfs a(posix, root + "/game");
+        if (!a.open_archive(root).empty()) return false;
+        kshim::IVfs::Fd fd = 0;
+        uint64_t n = 0;
+        if (a.open(root + "/game/" + rel, false, false, false, fd) != kshim::VfsError::Ok) return false;
+        a.size(fd, n);
+        out.resize(size_t(std::min<uint64_t>(n, max)));
+        uint32_t got = 0;
+        const bool ok = out.empty() || a.read(fd, 0, out.data(), uint32_t(out.size()), got) == kshim::VfsError::Ok;
+        a.close(fd);
+        out.resize(ok ? got : 0);
+        return ok;
+    }
+    std::ifstream f(root + "/game/" + rel, std::ios::binary);
+    if (!f) return false;
+    out.resize(max);
+    f.read(reinterpret_cast<char*>(out.data()), std::streamsize(max));
+    out.resize(size_t(f.gcount()));
+    return true;
 }
 
 std::string format_report(const BootReport& r) {

@@ -86,18 +86,24 @@ void ngb_boot_pause(int paused) { g_gate.set_paused(paused != 0); }
 int ngb_boot_parked(void) { return g_gate.parked() ? 1 : 0; }
 unsigned long long ngb_boot_pause_parks(void) { return g_gate.parks(); }
 
+int ngb_boot_check_game(const char* argv0, char* msg, size_t size) {
+    std::string layout;
+    const std::string why = ngb::boot::check_game_layout(ngb::platform::root_from_argv0(argv0), layout);
+    std::snprintf(msg, size, "%s", why.c_str());
+    return why.empty() ? 0 : 1;
+}
+
 int ngb_boot_prepare_saves(const char* argv0, char* summary, size_t size) {
     ngb::platform::PathRoots roots;
     roots.root = ngb::platform::root_from_argv0(argv0);
     // The title id from the XBE's headers (the certificate sits in the first pages); without it T:\ and U:\ wait
     // for the kernel shim, which reads the same id at load time.
     bool have_id = false;
-    if (FILE* f = std::fopen((roots.root + "/game/default.xbe").c_str(), "rb")) {
-        std::vector<unsigned char> head(64u * 1024u);
-        const size_t n = std::fread(head.data(), 1, head.size(), f);
-        std::fclose(f);
+    {
+        std::vector<uint8_t> head;
         std::string id;
-        if (ngb::platform::xbe_title_id(head.data(), n, id)) {
+        if (ngb::boot::read_game_file_head(roots.root, "default.xbe", head, 64u * 1024u) &&
+            ngb::platform::xbe_title_id(head.data(), head.size(), id)) {
             roots.title_id = id;
             have_id = true;
         }
@@ -106,6 +112,10 @@ int ngb_boot_prepare_saves(const char* argv0, char* summary, size_t size) {
     for (const std::string& d : ngb::platform::writable_dirs(roots)) {
         const std::string p = roots.root + "/" + d;
         if (::mkdir(p.c_str(), 0777) != 0 && errno != EEXIST) ++failed;
+    }
+    {
+        const std::string logs = roots.root + "/logs";   // first run on a flat (archive) layout
+        if (::mkdir(logs.c_str(), 0777) != 0 && errno != EEXIST) ++failed;
     }
     const std::string t = have_id ? "saves/TDATA/" + roots.title_id : "(title id unknown)";
     const std::string u = have_id ? "saves/UDATA/" + roots.title_id : "(title id unknown)";

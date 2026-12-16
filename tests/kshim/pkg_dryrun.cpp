@@ -2,6 +2,8 @@
 // Host dry run of the loader over a console package (`ngb package --verify --dry-run`, docs/FINAL_BUILD.md).
 //
 //     pkg_dryrun <app root> <path below D:\> ...      app root = <package>/switch-sd/switch/ngb-switch
+// The layout is detected like the NRO does: a game/ folder (tree) or game.zpk.001 (NGBA archive, src/kshim/archive_vfs.hpp);
+// an archive that fails the first-boot checks prints "FAIL archive <message>" and exits 1.
 //
 // Opens each file the way the guest does: NtCreateFile on "\Device\CdRom0\<path>" in the kernel shim, which maps the
 // drive with platform::map_xbox_path to <root>/game, resolves the case against the real directory, and reads through
@@ -14,9 +16,11 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
+#include <memory>
 #include <string>
 #include <vector>
 
+#include "archive_vfs.hpp"
 #include "kernel.hpp"
 #include "posix_vfs.hpp"
 #include "sched_stub.hpp"
@@ -30,8 +34,23 @@ constexpr uint32_t kChunk = 1u << 20;
 constexpr uint64_t kWholeMax = 256ull << 20;  // larger files: first, middle and last 4 MiB only
 constexpr uint64_t kPart = 4ull << 20;
 
-struct Guest {
+// Layout as the NRO detects it at boot: game/ -> tree; else game.zpk.001 -> NGBA archive (ArchiveVfs under ZpackVfs).
+struct Layer {
     PosixVfs posix;
+    std::unique_ptr<ArchiveVfs> archive;
+    std::string error;
+    explicit Layer(const std::string& root) {
+        if (ngba::detect_layout(root) == ngba::Layout::Archive) {
+            archive.reset(new ArchiveVfs(posix, root + "/game"));
+            error = archive->open_archive(root);
+        }
+    }
+    IVfs& top() { return archive ? static_cast<IVfs&>(*archive) : static_cast<IVfs&>(posix); }
+};
+
+struct Guest {
+    Layer layer;
+    PosixVfs& posix = layer.posix;
     ZpackVfs z;
     SchedStub sched;
     Kernel k;
@@ -45,7 +64,7 @@ struct Guest {
         return c;
     }
     explicit Guest(const std::string& root)
-        : z(posix, {root + "/game"}, 8, nullptr), k(config(root), z, sched) {
+        : layer(root), z(layer.top(), {root + "/game"}, 8, nullptr), k(config(root), z, sched) {
         posix.read_only_prefixes.push_back(root + "/game");
         k.diag.sink = [](Sev, const std::string&) {};
         k.diag.on_fatal = [](const std::string&) {};
@@ -97,6 +116,11 @@ int main(int argc, char** argv) {
     std::string root = argv[1];
     while (root.size() > 1 && root.back() == '/') root.pop_back();
     Guest g(root);
+    if (!g.layer.error.empty()) {
+        std::printf("FAIL archive %s\n", g.layer.error.c_str());
+        return 1;
+    }
+    if (g.layer.archive) std::printf("layout archive entries=%zu\n", g.layer.archive->entry_count());
     int bad = 0;
     for (int i = 2; i < argc; ++i) {
         std::string rel = argv[i];
