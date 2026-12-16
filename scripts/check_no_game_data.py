@@ -42,6 +42,11 @@ BAD_NAME = re.compile(
 # `ngb profile --order` outputs name the player's functions (ADR 0030 item 7): never in the repo, whatever their
 # content. The synthetic CI fixture under tests/fixtures/ is the one exception.
 BAD_ORDER = re.compile(r"^(?!tests/fixtures/)(?:.*/)?(?:func_order[^/]*\.(?:ld|ld64|tsv)|samples-\d{8}-\d{6}\.txt)$", re.I)
+# `ngb icall-sites` outputs (ADR 0030 item d): indirect-call target sets name game code addresses. Blocked by name
+# (any extension, including the runtime's .run/.tmp files) and by the header the runtime writes on the first line,
+# under any name; neither can be waived.
+BAD_ICALL_NAME = re.compile(r"(?:^|/)icall_sites[^/]*\.(?:txt|tsv|run|tmp|json)$", re.I)
+ICALL_HEADER = b"# ngb-icall" + b"-sites "
 SRC_EXT = re.compile(r"\.(c|cc|cpp|cxx|h|hh|hpp|inc|inl|s|asm)$", re.I)
 # Lifted-code markers. Written so this file does not match its own patterns.
 MARK_ENTRY = re.compile(rb"RECOMP_ENTRY\(0x")
@@ -120,7 +125,7 @@ def scan(rel, size, opener, cfg):
     allowed = any(fnmatch.fnmatch(rel, p) for p in cfg.allow)
     # Rules that an allow-list entry may NOT waive: game formats, names that are game-derived, deny-listed hashes,
     # and (repo mode) blocked extensions and folders (REV-2: an allow entry must never waive these).
-    if BAD_NAME.search(rel) or BAD_ORDER.search(rel):
+    if BAD_NAME.search(rel) or BAD_ORDER.search(rel) or BAD_ICALL_NAME.search(rel):
         why.append("game-derived filename")
     if not cfg.artifacts:
         if BAD_EXT.search(rel):
@@ -135,6 +140,8 @@ def scan(rel, size, opener, cfg):
             why.append("Xbox XPR resource magic")
         if head[:3] == b"XIP":
             why.append("Xbox XIP resource magic")
+        if head.lstrip(b"\xef\xbb\xbf \t\r\n").startswith(ICALL_HEADER):
+            why.append("indirect-call target sets (ngb icall-sites output)")
         if size >= 0x10000 + 20:
             f.seek(0x10000)
             if f.read(20) == b"MICROSOFT*XBOX*MEDIA":
@@ -422,6 +429,10 @@ def self_test():
             put(t, rel, data)
         for rel in ("x/func_order.tsv", "func_order.ld64", "samples-20260101-120000.txt", "tests/fixtures/func_order.ld"):
             put(t, rel, b"1 plain_name\n")
+        for rel in ("x/icall_sites.txt", "icall_sites.txt.run", "y/icall_sites-merged.tsv"):
+            put(t, rel, b"plain\n")
+        put(t, "z/renamed.dat", ICALL_HEADER + b"1\n0002000b 0 00010010 3 1\n")
+        put(t, "ok/devirt-notes.md", b"The file starts with a header line; see tools/ngbtool/devirt.py.\n")
         known = b"synthetic-denylist-content-not-game-data"
         put(t, "bad/denied.txt", known)
 
@@ -444,6 +455,11 @@ def self_test():
         expect("profile order file blocked", blocked("x/func_order.tsv") and blocked("func_order.ld64", allow=["*"]))
         expect("profile sample file blocked", blocked("samples-20260101-120000.txt"))
         expect("synthetic order fixture ok", not blocked("tests/fixtures/func_order.ld"))
+        for rel in ("x/icall_sites.txt", "icall_sites.txt.run", "y/icall_sites-merged.tsv"):
+            expect("icall target-set file blocked by name " + rel, blocked(rel) and blocked(rel, allow=["*"]))
+        expect("icall target-set header blocked under any name",
+               blocked("z/renamed.dat") and blocked("z/renamed.dat", allow=["*"]))
+        expect("notes about the devirtualise stage pass", not blocked("ok/devirt-notes.md"))
         expect("allow waives hex table", not blocked("bad/hex.h", allow=["bad/hex.h"]))
         expect("allow cannot waive blocked extension (REV-2)", blocked("bad/xbe.nro", allow=["bad/*"]))
         expect("allow cannot waive blocked folder (REV-2)", blocked("m3/gen/small.c", allow=["m3/*"]))

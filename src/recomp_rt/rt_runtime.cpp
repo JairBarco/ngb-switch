@@ -13,6 +13,12 @@
 #include <execinfo.h>
 #endif
 #include <string>
+#include <algorithm>
+#include <unordered_map>
+#include <utility>
+#include <vector>
+#include <sys/stat.h>
+#include <unistd.h>
 
 #include "../kshim/binding.hpp"
 #include "../kshim/kernel.hpp"
@@ -248,6 +254,112 @@ int ngb_rt_icall_strict(void) {
 }
 
 void ngb_rt_set_icall_strict(int mode) { g_icall_strict = mode < 0 ? -1 : (mode ? 1 : 0); }
+
+}  // extern "C"
+
+// ---- indirect-call target sets (ADR 0030 item d; tools/ngbtool/devirt.py, `ngb icall-sites`) ----
+// Every indirect-call site the devirtualise stage saw carries NGB_ICALL_SITE(site, tag, target) (ngb_gen_prelude.h):
+// site = the guest address of the call instruction (tag 0), or for an indirect tail jump the lifted function's guest
+// address and the jump's ordinal in it (tag >= 1). With NGB_ICALL_SITES_OUT=<file> in the environment the runtime
+// counts (site, tag, target) and writes the table at the end of the run; otherwise the hook is one predictable
+// branch. The file names game code addresses: it is local, game-derived output (never commit it; the guard blocks it
+// by name and header), and the runtime refuses a path inside a git work tree. One host thread runs guest code (ADR
+// 0009 B4), so no lock on the hot path.
+namespace {
+struct IcallKey {
+    uint64_t site_tag;
+    uint32_t target;
+    bool operator==(const IcallKey& o) const { return site_tag == o.site_tag && target == o.target; }
+};
+struct IcallKeyHash {
+    size_t operator()(const IcallKey& k) const {
+        return static_cast<size_t>((k.site_tag * 0x9E3779B97F4A7C15ull) ^ (k.target * 0xC2B2AE3D27D4EB4Full));
+    }
+};
+struct IcallRec {
+    uint64_t count = 0;
+    uint32_t flags = 0;  // bit 0: the target was in the title's code range (RECOMP_ICALL_IS_CODE) every time
+};
+std::unordered_map<IcallKey, IcallRec, IcallKeyHash>* g_icall_sites = nullptr;
+std::string g_icall_sites_path;
+
+bool inside_git_worktree(const std::string& path) {
+    std::string d = path;
+    for (;;) {
+        const size_t slash = d.find_last_of('/');
+        if (slash == std::string::npos) return false;
+        d.erase(slash);
+        struct stat st {};
+        if (::stat(((d.empty() ? std::string("/") : d) + "/.git").c_str(), &st) == 0) return true;
+        if (d.empty()) return false;
+    }
+}
+
+int icall_recording_init() {
+    const char* p = std::getenv("NGB_ICALL_SITES_OUT");
+    if (!p || !*p) return 0;
+    std::string path = p;
+    if (path[0] != '/') {
+        char cwd[4096];
+        if (!::getcwd(cwd, sizeof cwd)) return 0;
+        path = std::string(cwd) + "/" + path;
+    }
+    if (inside_git_worktree(path)) {
+        std::fprintf(stderr, "NGB_ICALL_SITES_OUT: refusing %s: it is inside a git work tree; the file names game "
+                     "code addresses and must stay outside any repository (e.g. under ~/ngb-local)\n", path.c_str());
+        return 0;
+    }
+    g_icall_sites_path = path;
+    g_icall_sites = new std::unordered_map<IcallKey, IcallRec, IcallKeyHash>();
+    g_icall_sites->reserve(8192);
+    std::atexit([] { ngb_rt_icall_sites_flush(); });
+    return 1;
+}
+}  // namespace
+
+extern "C" {
+
+int ngb_rt_icall_recording = icall_recording_init();
+
+void ngb_rt_icall_record(uint32_t site, uint32_t tag, uint32_t target) {
+    if (!g_icall_sites) return;
+    IcallRec& r = (*g_icall_sites)[IcallKey{(uint64_t(site) << 32) | tag, target}];
+    const bool code = target >= 0xFE000000u || g_xbox_code_hi == 0u || (target >= g_xbox_code_lo && target < g_xbox_code_hi);
+    r.flags = r.count == 0 ? (code ? 1u : 0u) : (r.flags & (code ? 1u : 0u));
+    ++r.count;
+}
+
+int ngb_rt_icall_sites_flush(void) {
+    if (!g_icall_sites || g_icall_sites_path.empty()) return -1;
+    std::vector<std::pair<IcallKey, IcallRec>> rows(g_icall_sites->begin(), g_icall_sites->end());
+    std::sort(rows.begin(), rows.end(), [](const auto& a, const auto& b) {
+        return a.first.site_tag != b.first.site_tag ? a.first.site_tag < b.first.site_tag
+                                                    : a.first.target < b.first.target;
+    });
+    const std::string tmp = g_icall_sites_path + ".tmp";
+    std::FILE* f = std::fopen(tmp.c_str(), "w");
+    if (!f) return -1;
+    std::fprintf(f, "# ngb-icall-sites 1\n# Recorded by the ngb-switch runtime from your own run; names game code "
+                 "addresses. Local only: never commit or share.\n# site tag target count flags\n");
+    for (const auto& r : rows)
+        std::fprintf(f, "%08x %u %08x %llu %u\n", unsigned(r.first.site_tag >> 32), unsigned(r.first.site_tag & 0xFFFFFFFFu),
+                     r.first.target, (unsigned long long)r.second.count, r.second.flags);
+    const bool ok = std::fclose(f) == 0;
+    if (!ok || std::rename(tmp.c_str(), g_icall_sites_path.c_str()) != 0) return -1;
+    return static_cast<int>(rows.size());
+}
+
+void ngb_rt_icall_sites_reset(const char* path) {
+    delete g_icall_sites;
+    g_icall_sites = nullptr;
+    g_icall_sites_path.clear();
+    ngb_rt_icall_recording = 0;
+    if (path && *path) {
+        g_icall_sites_path = path;
+        g_icall_sites = new std::unordered_map<IcallKey, IcallRec, IcallKeyHash>();
+        ngb_rt_icall_recording = 1;
+    }
+}
 
 void recomp_icall_fail_log(uint32_t va) {
     {
