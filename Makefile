@@ -160,6 +160,9 @@ ifeq ($(APP),ngb-switch)
 # Game build: game/ may hold zpack containers (ADR 0020), served by ZpackVfs and its read-ahead (src/kshim/file_io.cpp,
 # zpack_vfs.cpp) with devkitPro's switch-libzstd portlib (BSD-3-Clause, docs/ATTRIBUTION.md), which both pinned images
 # carry. Plain files pass through, so a copied game/ still works.
+ifeq ($(wildcard $(PORTLIBS)/lib/libzstd.a)$(filter clean,$(MAKECMDGOALS)),)
+$(error the game build needs libzstd in $(PORTLIBS)/lib (devkitPro: pacman -S switch-zstd; or use the toolchain image, docs/BUILDING.md))
+endif
 CFLAGS   += -DNGB_HAVE_ZSTD
 CXXFLAGS += -DNGB_HAVE_ZSTD
 LIBS     := -lzstd $(LIBS)

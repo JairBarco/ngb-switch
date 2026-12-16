@@ -12,6 +12,7 @@
 // still queued is called once with cancelled = true on the stopping thread (so an owner can fail a guest request
 // instead of leaving it pending). A post after stop() runs nothing and returns false. Header-only (see io_prefetch.hpp).
 #pragma once
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
@@ -72,7 +73,9 @@ public:
         std::unique_lock<std::mutex> g(mu_);
         idle_cv_.wait(g, [this] { return (urgent_.empty() && background_.empty() && !busy_) || stopped_; });
     }
-    bool on_worker_thread() const { return std::this_thread::get_id() == thread_.get_id(); }
+    // Lock-free and race-free from any thread: the id is published by the worker itself (not read from thread_,
+    // which post() assigns while the new thread may already run).
+    bool on_worker_thread() const { return std::this_thread::get_id() == worker_id_.load(std::memory_order_acquire); }
     bool stopped() const {
         std::lock_guard<std::mutex> g(mu_);
         return stopped_;
@@ -88,6 +91,7 @@ public:
 
 private:
     void run() {
+        worker_id_.store(std::this_thread::get_id(), std::memory_order_release);
         if (io_thread_start_hook) io_thread_start_hook();
         std::unique_lock<std::mutex> g(mu_);
         for (;;) {
@@ -114,6 +118,7 @@ private:
     std::condition_variable cv_, idle_cv_;
     std::deque<Task> urgent_, background_;
     std::thread thread_;
+    std::atomic<std::thread::id> worker_id_{};
     bool stopped_ = false, busy_ = false;
     Stats st_;
 };

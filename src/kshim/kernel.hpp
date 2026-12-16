@@ -168,6 +168,9 @@ public:
     IoStats io_stats() const;
     // One line with the I/O and zpack counters (the harness prints it at exit; also written to the trace).
     std::string io_summary() const;
+    // Memory-budget knob: resizes the zpack decoded-block cache tiers (MiB) at run time; a smaller budget evicts at
+    // once. False when no zpack layer is active (builds without NGB_HAVE_ZSTD, io_zpack off) or in legacy mode.
+    bool io_set_cache_mb(uint32_t general_mb, uint32_t hot_mb);
 
     // ---- leak / health report at shutdown ----
     size_t report_leaks(Sev sev = Sev::Warn);  // pool + memory + handles; returns total
