@@ -1,10 +1,11 @@
-ngb-switch: install on your Switch
-==================================
+ngb-switch @VERSION@: install on your Switch
+============================================
 
 This folder was built on YOUR computer from YOUR OWN disc. It contains the game's files and code generated from
 them. Keep it to yourself: do not share, upload or post any of it, not even the .nro. The ngb-switch project
 distributes no game data. This is not legal advice.
 
+Version @BUILD_ID@
 Built @CREATED@
 NRO @NRO_BYTES@ bytes, sha256 @NRO_SHA@
 Game files: @GAME_MODE@

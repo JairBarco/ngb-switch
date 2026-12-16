@@ -461,6 +461,7 @@ int main(int argc, char** argv) {
     }
 
     overlay::SessionConfig sc;
+    sc.build_id = version;
     sc.settings_path = root + "/settings.toml";
     sc.mode = to_settings(mode);
     sc.surface_w = pres->extent().w;

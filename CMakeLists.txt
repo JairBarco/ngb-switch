@@ -7,6 +7,15 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 add_library(ngb_core STATIC src/core/version.cpp)
+# VERSION (repo root) is the single source of the version; the git short hash is optional ("unknown" without git).
+file(STRINGS ${CMAKE_SOURCE_DIR}/VERSION NGB_VERSION_FILE LIMIT_COUNT 1)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/VERSION)
+execute_process(COMMAND git -C ${CMAKE_SOURCE_DIR} rev-parse --short=8 HEAD OUTPUT_VARIABLE NGB_GIT_HASH_OUT
+                OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET RESULT_VARIABLE NGB_GIT_RC)
+if(NOT NGB_GIT_RC EQUAL 0 OR NGB_GIT_HASH_OUT STREQUAL "")
+  set(NGB_GIT_HASH_OUT unknown)
+endif()
+target_compile_definitions(ngb_core PUBLIC NGB_VERSION_STR="${NGB_VERSION_FILE}" NGB_GIT_HASH="${NGB_GIT_HASH_OUT}")
 target_include_directories(ngb_core PUBLIC src/core/include)
 target_compile_options(ngb_core PRIVATE -Wall -Wextra -Wpedantic)
 

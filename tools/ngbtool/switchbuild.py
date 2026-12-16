@@ -50,6 +50,9 @@ import subprocess
 from dataclasses import dataclass
 from typing import Callable, Dict, List, Optional
 
+from . import icon as icon_mod
+from . import version as version_mod
+
 # Same digest as the GHCR mirror used by .github/workflows/build.yml (ADR 0006, 0013); bump both together.
 DOCKER_IMAGE = ("devkitpro/devkita64:20260219"
                 "@sha256:1fc388c3a0d34bd2045a6dadcb1020e069d5f876a187fd705de14b4440c00282")
@@ -147,14 +150,28 @@ def find_toolchain(env: Dict[str, str], which=shutil.which, run: Runner = subpro
         % ("; ".join(tried), DOCKER_IMAGE))
 
 
-def stage_tree(repo_root: str, tree: str) -> None:
-    """Copy the Makefile and src/ into tree, replacing what an earlier run put there (objects are rebuilt)."""
+def stage_tree(repo_root: str, tree: str, icon: Optional[str] = None) -> None:
+    """Copy the Makefile, VERSION, the NRO icon and src/ into tree, replacing what an earlier run put there (objects
+    are rebuilt). `icon` is a local override (validated/converted to a 256x256 JPEG); default assets/icon/ngb-icon.jpg."""
     src = os.path.join(repo_root, "src")
     mk = os.path.join(repo_root, "Makefile")
     if not (os.path.isfile(mk) and os.path.isdir(src)):
         raise BuildFailed("%s has no Makefile and src/ to build from" % repo_root)
     os.makedirs(tree, exist_ok=True)
     shutil.copy2(mk, os.path.join(tree, "Makefile"))
+    ver = os.path.join(repo_root, "VERSION")
+    if os.path.isfile(ver):
+        shutil.copy2(ver, os.path.join(tree, "VERSION"))
+    # The staged tree is not a git checkout: the Makefile reads the short hash from this file (-DNGB_GIT_HASH).
+    with open(os.path.join(tree, "NGB_GIT_HASH"), "w", encoding="utf-8") as fh:
+        fh.write(version_mod.git_short_hash(repo_root) + "\n")
+    icon_dst = os.path.join(tree, "assets", "icon", "ngb-icon.jpg")
+    default_icon = os.path.join(repo_root, "assets", "icon", "ngb-icon.jpg")
+    if icon:
+        icon_mod.prepare(icon, icon_dst)
+    elif os.path.isfile(default_icon):
+        os.makedirs(os.path.dirname(icon_dst), exist_ok=True)
+        shutil.copy2(default_icon, icon_dst)
     dst = os.path.join(tree, "src")
     shutil.rmtree(dst, ignore_errors=True)
     shutil.copytree(src, dst, ignore=shutil.ignore_patterns(".git", "__pycache__"))
@@ -399,7 +416,7 @@ def command(tc: Toolchain, tree: str, gen: str, toolkit: str, jobs: int, env: Di
 
 def build(repo_root: str, out_build: str, gen: str, toolkit: str, jobs: int, env: Dict[str, str],
           log_path: str, log: Callable[[str], None] = lambda m: None, which=shutil.which,
-          run: Runner = subprocess.run, vulkan: Optional[bool] = None) -> Dict:
+          run: Runner = subprocess.run, vulkan: Optional[bool] = None, icon: Optional[str] = None) -> Dict:
     """Stage, check, compile, collect. Returns facts about the build (no game data)."""
     if not os.path.isdir(gen) or not any(f.endswith(".c") for f in os.listdir(gen)):
         raise BuildFailed("%s has no generated C; run stages lift and apply-annotations first" % gen)
@@ -415,7 +432,10 @@ def build(repo_root: str, out_build: str, gen: str, toolkit: str, jobs: int, env
     if not tc.in_container and any(ch.isspace() for ch in tree + gen + toolkit):
         raise BuildFailed("devkitPro's make rules break on paths with spaces (%s); use an --out and cache path "
                           "without spaces, or the Docker toolchain (NGB_SWITCH_TOOLCHAIN=docker)" % tree)
-    stage_tree(repo_root, tree)
+    try:
+        stage_tree(repo_root, tree, icon)
+    except icon_mod.IconError as e:
+        raise BuildFailed("icon: %s" % e)
     plan = plan_vulkan(tc, env, want_vulkan(vulkan, env), run)
     log(plan.note)
     spv = glslang = None

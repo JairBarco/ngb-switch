@@ -137,6 +137,9 @@ public:
     int confirm_remaining_ms() const { return confirm_left_ms_; }
     // ---- status line
     const std::string& status() const { return status_; }
+    // ---- footer build identity (empty = not drawn; the Switch front ends pass NGB_BUILD_ID)
+    void set_build_id(const std::string& s) { build_id_ = s; }
+    const std::string& build_id() const { return build_id_; }
     // ---- direct access used by tests and the preview tool
     FpsChoice fps_choice(int profile) const;
     int value_of(Field f) const;                       // current working value for the edited profile
@@ -183,6 +186,7 @@ private:
     int confirm_left_ms_ = 0;
     Snapshot confirm_before_;
     std::string status_;
+    std::string build_id_;
     int status_left_ms_ = 0;
 };
 

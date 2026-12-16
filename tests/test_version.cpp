@@ -10,15 +10,15 @@ static int failures = 0;
 int main() {
     char buf[64];
     size_t n = ngb_version_string(buf, sizeof buf);
-    CHECK(strcmp(buf, "ngb-switch 0.0.1") == 0);
+    CHECK(strcmp(buf, NGB_BUILD_ID) == 0);
     CHECK(n == strlen(buf));
 
     char tiny[5];
     n = ngb_version_string(tiny, sizeof tiny);
-    CHECK(n == strlen("ngb-switch 0.0.1"));  // reports the needed length
+    CHECK(n == strlen(NGB_BUILD_ID));  // reports the needed length
     CHECK(strlen(tiny) == 4);                // truncated but NUL-terminated
 
-    CHECK(ngb_version_string(NULL, 0) == strlen("ngb-switch 0.0.1"));
+    CHECK(ngb_version_string(NULL, 0) == strlen(NGB_BUILD_ID));
 
     if (failures == 0) printf("version: all checks passed\n");
     return failures == 0 ? 0 : 1;
