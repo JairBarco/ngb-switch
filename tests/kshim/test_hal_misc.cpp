@@ -326,3 +326,30 @@ TEST(KeConnectInterrupt_KeDisconnectInterrupt_and_the_enable_mask) {
     CHECK(r.eax == 1 && k.interrupt_object(5) == 0);
     CHECK(e.fatals.empty());
 }
+
+// KeSynchronizeExecution runs the routine through guest_call at the interrupt object's IRQL with its context, and
+// returns the routine's BOOLEAN (low byte of eax). Synthetic routine VA and context.
+TEST(KeSynchronizeExecution_runs_the_routine_at_the_interrupt_irql) {
+    Env e;
+    Kernel& k = e.k;
+    const uint32_t intr = e.buf(0x70);
+    k.KeInitializeInterrupt(intr, 0x12000, 0, 0x35, 22, 0, 0);
+    uint32_t seen_routine = 0, seen_ctx = 0, seen_n = 0;
+    uint8_t seen_irql = 0;
+    k.guest_call = [&](uint32_t routine, const uint32_t* a, uint32_t n) -> uint32_t {
+        seen_routine = routine;
+        seen_n = n;
+        seen_ctx = n ? a[0] : 0;
+        seen_irql = k.KeGetCurrentIrql();
+        return 0x1234501;  // only the low byte is the BOOLEAN
+    };
+    CHECK(k.KeSynchronizeExecution(intr, 0x13000, 0xABCD) == 1);
+    CHECK(seen_routine == 0x13000 && seen_n == 1 && seen_ctx == 0xABCD && seen_irql == 22);
+    CHECK(k.KeGetCurrentIrql() == 0);  // lowered again
+    // Through the thunk ABI: stdcall, 12 bytes popped, BOOLEAN in eax.
+    CpuRegs r = e.stack({intr, 0x14000, 0x77});
+    const uint32_t esp = r.esp;
+    k.call(153, r);
+    CHECK(r.eax == 1 && r.esp == esp + 16 && seen_routine == 0x14000 && seen_ctx == 0x77);
+    CHECK(e.fatals.empty() && !e.saw("KfRaiseIrql"));
+}

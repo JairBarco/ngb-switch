@@ -192,6 +192,18 @@ uint32_t Kernel::KeConnectInterrupt(uint32_t intr) {
     return 1;
 }
 
+// KeSynchronizeExecution(Interrupt, SynchronizeRoutine, SynchronizeContext): runs the routine at the interrupt
+// object's IRQL, so it cannot race that interrupt's service routine, and returns its BOOLEAN (ntddk semantics; the
+// Xbox kernel exports the same function, xboxdevwiki "Kernel" export list, unverified beyond the signature).
+uint32_t Kernel::KeSynchronizeExecution(uint32_t intr, uint32_t routine, uint32_t context) {
+    uint8_t irql = intr && mem.valid(intr + 0x0C, 4) ? static_cast<uint8_t>(mem.rd32(intr + 0x0C)) : 2;
+    if (irql < irql_) irql = irql_;
+    const uint8_t old = KfRaiseIrql(irql);
+    const uint32_t r = call_guest(routine, &context, 1, "KeSynchronizeExecution");
+    KfLowerIrql(old);
+    return r & 0xFF;
+}
+
 uint32_t Kernel::KeDisconnectInterrupt(uint32_t intr) {
     const uint32_t level = mem.rd32(intr + 0x08);
     if (!mem.rd8(intr + 0x10) || level > kMaxBusLevel || irq_obj_[level] != intr) return 0;
