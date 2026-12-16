@@ -79,6 +79,8 @@ OverlayOutput OverlayController::update(int dt, const PadFrame& in) {
     out.block_game_input = menu.is_open();
     out.want_pause = menu.is_open();
     out.game_buttons = menu.is_open() ? 0 : (strip_overlay_chord(in.buttons, cm) & ~swallow_);
+    out.chord = cm;
+    out.swallow = swallow_;
     return out;
 }
 

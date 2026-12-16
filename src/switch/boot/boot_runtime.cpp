@@ -18,6 +18,7 @@
 #include "pause.hpp"
 #include "path_map.hpp"
 #include "rt_boot.hpp"
+#include "vblank.hpp"
 
 namespace {
 std::string g_log_path;
@@ -62,6 +63,24 @@ void ngb_boot_runtime_exit(void) {
 
 void ngb_boot_set_log_append(int append) { g_log_append = append != 0; }
 int ngb_boot_relaunch_requested(void) { return g_relaunch_same ? 1 : 0; }
+
+void ngb_boot_set_vblank_pacing(int realtime, void (*before_vblank)(void*), void* user) {
+    ngb::glue::VblankHooks h;
+    h.realtime = realtime != 0;
+    h.before = before_vblank;
+    h.user = user;
+    ngb::glue::set_vblank_hooks(h);
+}
+
+void ngb_boot_vblank_clock(unsigned long long* count, long long* last_wall_ns, long long* next_wall_ns,
+                           unsigned long long* reanchors, long long* waited_ns) {
+    const ngb::glue::VblankClock c = ngb::glue::vblank_clock();
+    if (count) *count = c.count;
+    if (last_wall_ns) *last_wall_ns = c.last_wall_ns;
+    if (next_wall_ns) *next_wall_ns = c.next_wall_ns;
+    if (reanchors) *reanchors = c.reanchors;
+    if (waited_ns) *waited_ns = c.waited_ns;
+}
 
 void ngb_boot_pause(int paused) { g_gate.set_paused(paused != 0); }
 int ngb_boot_parked(void) { return g_gate.parked() ? 1 : 0; }

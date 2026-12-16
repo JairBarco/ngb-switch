@@ -352,7 +352,19 @@ bool VkBackend::create_swapchain(present::Extent e) {
         if ((r = vk_.CreateSemaphore(dev_, &si, nullptr, &rendered_[i])) != VK_SUCCESS)
             return fail("vkCreateSemaphore", r);
     }
+    apply_swap_interval();   // NXVK reset it to 1 (FIFO) in vkCreateSwapchainKHR
     return true;
+}
+
+bool VkBackend::apply_swap_interval() {
+    NWindow* win = nwindowGetDefault();
+    return win && R_SUCCEEDED(nwindowSetSwapInterval(win, static_cast<u32>(interval_)));
+}
+
+bool VkBackend::set_swap_interval(int n) {
+    interval_ = n < 1 ? 1 : n;
+    if (!swapchain_) return true;   // applied when the swapchain is created
+    return apply_swap_interval();
 }
 
 void VkBackend::destroy_swapchain() {

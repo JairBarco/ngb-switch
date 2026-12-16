@@ -283,6 +283,95 @@ TEST(vblank_cadence_holds_under_replay) {
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
+// Real-time anchor and the pre-vblank hook (frame pacing, ADR 0031). A fake wall clock that only moves when a vblank
+// waits: every vblank waits exactly the guest time since the previous one, the hook runs once per vblank right before
+// the line rises, and the guest's own vblank times are unchanged (guest time is never scaled).
+// ---------------------------------------------------------------------------------------------------------------------
+namespace {
+int64_t g_fake_wall = 0;
+int64_t fake_wall_now() { return g_fake_wall; }
+void fake_sleep(int64_t ns) { g_fake_wall += ns; }
+struct HookProbe {
+    Nv2a* gpu = nullptr;
+    int calls = 0;
+    bool before_raise = true;
+    uint64_t vblanks_seen = 0;
+};
+void probe_hook(void* u) {
+    HookProbe* p = static_cast<HookProbe*>(u);
+    ++p->calls;
+    // Runs before this vblank is raised: the model has counted exactly the previous ones.
+    p->before_raise = p->before_raise && p->gpu->stats().vblanks == static_cast<uint64_t>(p->calls - 1);
+}
+}  // namespace
+
+TEST(vblank_realtime_anchor_waits_for_the_wall_clock_and_samples_before_the_line) {
+    constexpr int kFrames = 60;
+    FOR_EACH_BACKEND(b) {
+        Env e(b);
+        Nv2a gpu;
+        gpu.set_irq_sink(&e.a.irq_sink());
+        HookProbe probe;
+        probe.gpu = &gpu;
+        g_fake_wall = 5'000'000'000;
+        ngb::glue::VblankHooks h;
+        h.realtime = true;
+        h.before = &probe_hook;
+        h.user = &probe;
+        h.wall_now_ns = &fake_wall_now;
+        h.sleep_ns = &fake_sleep;
+        ngb::glue::set_vblank_hooks(h);
+        const ngb::glue::VblankClock c0 = ngb::glue::vblank_clock();
+        ngb::glue::VblankSource vbl(e.s, gpu);
+        Driver d(e, gpu);
+        const RunResult r = e.boot([&](ngb_guest_ctx&, const uint32_t*, uint32_t) -> uint32_t {
+            d.init();
+            CHECK(e.k.KeConnectInterrupt(d.intr) == 1);
+            CHECK(vbl.start());
+            for (int f = 0; f < kFrames; ++f) {
+                CHECK(d.wait() == st::WAIT_0);
+                e.s.consume(3'000'000);  // 3 ms of "game work": the guest is far ahead of the (frozen) wall clock
+            }
+            vbl.stop();
+            CHECK(e.k.KeDisconnectInterrupt(d.intr) == 1);
+            return 0;
+        });
+        ngb::glue::set_vblank_hooks(ngb::glue::VblankHooks());
+        CHECK(r == RunResult::AllExited);
+        CHECK(probe.calls == kFrames && probe.before_raise);
+        CHECK(vbl.count() == static_cast<uint64_t>(kFrames) && vbl.skipped() == 0);
+        bool exact = true;   // guest time untouched: ISR k still at due time k+1
+        for (int k = 0; k < kFrames && k < static_cast<int>(d.isr_ns.size()); ++k) exact = exact && d.isr_ns[k] == vbl.due_ns(k + 1);
+        CHECK(exact);
+        // The first vblank anchors; each later one waited for its guest period: wall advanced by vblank 1 -> 60.
+        const ngb::glue::VblankClock c = ngb::glue::vblank_clock();
+        CHECK(g_fake_wall - 5'000'000'000 == vbl.due_ns(kFrames) - vbl.due_ns(1));
+        CHECK(c.waited_ns - c0.waited_ns == vbl.due_ns(kFrames) - vbl.due_ns(1));
+        CHECK(c.reanchors == c0.reanchors);
+        CHECK(c.last_wall_ns == g_fake_wall);
+        CHECK(c.next_wall_ns - c.last_wall_ns >= 16'666'666 && c.next_wall_ns - c.last_wall_ns <= 16'666'667);
+        CHECK(e.fatals.empty() && e.errors.empty());
+    }
+}
+
+TEST(realtime_anchor_waits_ahead_runs_late_behind_and_never_bursts) {
+    ngb::glue::RealtimeAnchor a(33'000'000);
+    CHECK(a.wait_ns(0, 1'000) == 0 && a.anchored());               // anchors: guest 0 = wall 1000
+    CHECK(a.wait_ns(16'666'667, 1'000) == 16'666'667);              // guest ahead: wait the whole period
+    CHECK(a.wait_ns(33'333'333, 1'000 + 33'333'333) == 0);           // on time
+    CHECK(a.wait_ns(50'000'000, 1'000 + 60'000'000) == 0);           // 10 ms late: within the lag, keep the anchor
+    CHECK(a.reanchors() == 0);
+    CHECK(a.wait_ns(66'666'667, 1'000 + 66'666'667 - 2'000'000) == 2'000'000);   // caught up: waits again
+    // 100 ms behind (a load, a pause): re-anchored at the current wall time; the next vblank waits a full period,
+    // never a burst of zero-wait vblanks to catch the 100 ms up.
+    CHECK(a.wait_ns(83'333'333, 1'000 + 183'333'333) == 0);
+    CHECK(a.reanchors() == 1);
+    CHECK(a.wait_ns(100'000'000, 1'000 + 183'333'333) == 16'666'667);
+    a.reset();
+    CHECK(!a.anchored());
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
 // IRQL at service points (KINT-3, SCHEDULER.md section 4a): an interrupt is delivered only above the current IRQL,
 // DPCs and thread switches only below DISPATCH_LEVEL, and what was held back is delivered when the IRQL is lowered.
 // ---------------------------------------------------------------------------------------------------------------------

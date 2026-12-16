@@ -26,6 +26,16 @@ void ngb_boot_pause(int paused);
 int ngb_boot_parked(void);
 unsigned long long ngb_boot_pause_parks(void);
 
+// Frame pacing (ADR 0031), set before ngb_boot_runtime_init. realtime=1 anchors the guest's 60 Hz vblank to the wall
+// clock (a guest faster than the console waits; a slower one runs late, never in a catch-up burst; guest time is never
+// scaled). before_vblank (may be NULL) runs on the guest thread right before each vblank is raised: the pad is sampled
+// there. It must not block.
+void ngb_boot_set_vblank_pacing(int realtime, void (*before_vblank)(void*), void* user);
+// The guest's vblank as the presenter sees it: vblanks raised, wall ns of the last one (steady clock, -1 none), wall ns
+// the next one is due at (-1 unknown), times the guest fell behind real time, total ns vblanks waited for the wall clock.
+void ngb_boot_vblank_clock(unsigned long long* count, long long* last_wall_ns, long long* next_wall_ns,
+                           unsigned long long* reanchors, long long* waited_ns);
+
 // Save paths on the SD card (PLATFORM_CODE.md section 4): creates the folders the writable drives map to under the NRO's
 // folder, E:\ = <root>/saves and T:\ = <root>/saves/TDATA/<title id> (title id read from game/default.xbe's headers),
 // before the boot. summary gets one shareable line. 0 = every folder exists.
