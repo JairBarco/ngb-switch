@@ -13,6 +13,9 @@
 #include "../../src/overlay/overlay.hpp"
 #include "../../src/overlay/png.hpp"
 #include "../../src/overlay/scenes.hpp"
+#include "../../src/overlay/session.hpp"
+#include "../../src/platform/input_map.hpp"
+#include "../../src/present/boot_scene.hpp"
 #include "../../src/present/hello_scene.hpp"
 #include "../../src/present/presenter.hpp"
 
@@ -247,6 +250,124 @@ TEST(hello_with_overlay_menu_opened_by_chord) {
     CHECK(p.present(dl, kHelloClear));
     CHECK(ngb::overlay::diff_pixels(closed, nb.last) > 10000);
     CHECK(golden_png("hello-overlay-open", nb.last));
+}
+
+// ---- overlay composited over a game frame (M6): the same path on the framebuffer and the Vulkan backend, because both
+// take the finished RGBA frame through Backend::submit(). Synthetic frames only.
+
+static ngb::overlay::Session make_session(ngb::settings::OperationMode m, const char* tag, bool perf = false) {
+    mkdir("../../src/present/build", 0755);
+    ngb::overlay::SessionConfig c;
+    c.settings_path = std::string("../../src/present/build/") + tag + "-missing.toml";   // absent: defaults
+    c.mode = m;
+    ngb::overlay::Session s(c);
+    if (perf) s.menu().set_value(ngb::overlay::Field::PerfOverlay, 1);
+    return s;
+}
+
+static Image game_frame(int w, int h) {
+    Image g(w, h);
+    ngb::overlay::fill_test_backdrop(g);
+    return g;
+}
+
+static void press_chord(ngb::overlay::Session& s) {
+    ngb::overlay::PadFrame p;
+    p.buttons = ngb::platform::kOverlayChord;
+    s.update(16, p);
+    p.buttons = 0;
+    s.update(16, p);
+}
+
+TEST(overlay_over_a_game_frame_handheld) {
+    NullBackend nb;
+    Presenter p(nb);
+    CHECK(p.open(OutputMode::Handheld));
+    ngb::overlay::Session s = make_session(ngb::settings::OperationMode::Handheld, "hh");
+    const Image game = game_frame(1280, 720);
+    // Closed: the presented frame is the game frame, bit for bit.
+    DrawList dl;
+    s.draw(dl);
+    CHECK(dl.cmds.empty());
+    CHECK(p.present_over(&game, dl, kHelloClear));
+    CHECK(ngb::overlay::diff_pixels(nb.last, game) == 0);
+    // Open: the menu panel covers the middle, the frame edge stays the game's.
+    press_chord(s);
+    CHECK(s.menu().is_open());
+    dl.clear();
+    s.draw(dl);
+    CHECK(p.present_over(&game, dl, kHelloClear));
+    // Outside the panel the game frame shows through, only dimmed (the menu darkens everything behind it).
+    CHECK(nb.last.at(2, 2).g < game.at(2, 2).g && nb.last.at(2, 2).g > 0);
+    CHECK(ngb::overlay::diff_pixels(nb.last, game) > 100000);
+    CHECK(ngb::overlay::diff_pixels(game, game_frame(1280, 720)) == 0);   // the source frame is never modified
+    CHECK(golden_png("composite-handheld-graphics", nb.last));
+    // The session's own compose() gives the same pixels as the presenter path.
+    Image direct = game;
+    s.compose(direct);
+    CHECK(ngb::overlay::diff_pixels(direct, nb.last) == 0);
+}
+
+TEST(overlay_over_a_scaled_game_frame_docked_with_perf_meter) {
+    NullBackend nb;
+    Presenter p(nb);
+    CHECK(p.open(OutputMode::Docked));
+    ngb::overlay::Session s = make_session(ngb::settings::OperationMode::Docked, "dk", true);
+    s.set_surface(1920, 1080);
+    for (int i = 0; i < 30; ++i) s.ctl().perf.push(ngb::overlay::PerfSample{16.7, 6.0, 9.0});   // synthetic frame times
+    const Image game = game_frame(1280, 720);   // internal 720p target shown on the 1080p output
+    press_chord(s);
+    s.menu().set_page(ngb::overlay::Page::Performance);
+    DrawList dl;
+    s.draw(dl);
+    CHECK(p.present_over(&game, dl, kHelloClear));
+    CHECK(nb.last.w == 1920 && nb.last.h == 1080);
+    CHECK(nb.last.at(1, 1).g <= game.at(0, 0).g && nb.last.at(1919, 1079).g <= game.at(1279, 719).g);
+    CHECK(nb.last.at(1, 1).b > 0 || nb.last.at(1, 1).g > 0);   // the scaled game frame is still visible behind the dim layer
+    CHECK(golden_png("composite-docked-perf", nb.last));
+}
+
+TEST(boot_screen_under_the_overlay_and_a_mode_change) {
+    NullBackend nb;
+    Presenter p(nb);
+    CHECK(p.open(OutputMode::Handheld));
+    ngb::overlay::Session s = make_session(ngb::settings::OperationMode::Handheld, "boot");
+    BootInfo bi;
+    bi.version = "ngb-switch 0.0.1 (golden)";
+    bi.running = true;
+    bi.pause_requested = true;
+    bi.status = "stage: run\nend: time-limit\nthreads 3/1\nkernel calls 1234 (synthetic)";
+    bi.frame = 7;
+    press_chord(s);
+    CHECK(s.pause_requested());
+    DrawList dl;
+    build_boot(dl, p.extent(), bi);
+    s.draw(dl);
+    CHECK(p.present(dl, kBootClear));
+    CHECK(golden_png("composite-boot-handheld", nb.last));
+    // Undock while the menu is open: the swapchain is recreated, the surface follows, the overlay redraws at 1080p.
+    CHECK(p.set_mode(OutputMode::Docked));
+    s.set_mode(ngb::settings::OperationMode::Docked);
+    s.set_surface(p.extent().w, p.extent().h);
+    bi.mode = OutputMode::Docked;
+    dl.clear();
+    build_boot(dl, p.extent(), bi);
+    s.draw(dl);
+    CHECK(p.present(dl, kBootClear));
+    CHECK(nb.last.w == 1920 && nb.last.h == 1080 && p.stats().recreations == 1);
+    CHECK(s.menu().items(ngb::overlay::Page::Info)[0].value == "Docked");
+}
+
+TEST(scale_nearest_is_exact_for_integer_factors) {
+    Image a(2, 2);
+    a.set(0, 0, Color{1, 0, 0, 255}); a.set(1, 0, Color{2, 0, 0, 255});
+    a.set(0, 1, Color{3, 0, 0, 255}); a.set(1, 1, Color{4, 0, 0, 255});
+    Image b(4, 4);
+    scale_nearest(a, b);
+    CHECK(b.at(0, 0).r == 1 && b.at(1, 1).r == 1 && b.at(2, 0).r == 2 && b.at(3, 3).r == 4 && b.at(0, 3).r == 3);
+    Image same(2, 2);
+    scale_nearest(a, same);
+    CHECK(ngb::overlay::diff_pixels(a, same) == 0);
 }
 
 TEST(milestone_lines) {

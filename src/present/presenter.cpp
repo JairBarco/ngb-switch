@@ -86,6 +86,30 @@ bool Presenter::present(const DrawList& dl, Color clear) {
     return end_frame();
 }
 
+void scale_nearest(const Image& src, Image& dst) {
+    if (src.w <= 0 || src.h <= 0 || dst.w <= 0 || dst.h <= 0) return;
+    if (src.w == dst.w && src.h == dst.h) {
+        dst.rgba = src.rgba;
+        return;
+    }
+    for (int y = 0; y < dst.h; ++y) {
+        const std::size_t sy = static_cast<std::size_t>((static_cast<long long>(y) * src.h) / dst.h);
+        for (int x = 0; x < dst.w; ++x) {
+            const std::size_t sx = static_cast<std::size_t>((static_cast<long long>(x) * src.w) / dst.w);
+            const std::uint8_t* sp = &src.rgba[(sy * static_cast<std::size_t>(src.w) + sx) * 4];
+            std::uint8_t* dp = &dst.rgba[(static_cast<std::size_t>(y) * static_cast<std::size_t>(dst.w) + static_cast<std::size_t>(x)) * 4];
+            dp[0] = sp[0]; dp[1] = sp[1]; dp[2] = sp[2]; dp[3] = 255;
+        }
+    }
+}
+
+bool Presenter::present_over(const Image* base, const DrawList& dl, Color clear) {
+    Image& img = begin_frame(clear);
+    if (base) scale_nearest(*base, img);
+    overlay::render(dl, img);
+    return end_frame();
+}
+
 bool Presenter::clear(Color c) {
     if (in_frame_ || state_ != PresenterState::Open) return false;
     if (b_.clear_present(Color{c.r, c.g, c.b, 255})) {

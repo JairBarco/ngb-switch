@@ -26,6 +26,8 @@ CC=${CC:-cc}
 CXX=${CXX:-c++}
 JOBS=${JOBS:-8}
 GEN_OPT=${GEN_OPT:--O1}
+# Extra flags for our runtime objects only (local perf builds: NGB_RT_CFLAGS=-DNGB_PERF=1, docs/perf/FRAME_BUDGET.md).
+RT_CFLAGS=${NGB_RT_CFLAGS:-}
 # The repository path may contain spaces; reach it through a link in the output dir so flags need no quoting.
 ln -sfn "$repo" "$out/repo"
 src="$out/repo/src"
@@ -57,11 +59,11 @@ platform/mem/mmio_bus.cpp platform/mem/mmio_fault.cpp platform/mem/posix_fault_h
 objs=""
 for s in $rt_src; do
   o="$out/obj/rt/$(echo "$s" | tr '/' '_' | sed 's/\.cpp$/.o/')"
-  $CXX -std=c++17 -O2 -g $inc -c "$src/$s" -o "$o" &
+  $CXX -std=c++17 -O2 -g $RT_CFLAGS $inc -c "$src/$s" -o "$o" &
   objs="$objs $o"
 done
-$CC -O2 -g -fno-strict-aliasing -fwrapv -w $geninc $inc -c "$src/recomp_rt/rt_gen_bridge.c" -o "$out/obj/rt/rt_gen_bridge.o" &
-$CXX -std=c++17 -O2 -g $inc -c "$out/repo/tools/host-boot/main.cpp" -o "$out/obj/rt/main.o" &
+$CC -O2 -g -fno-strict-aliasing -fwrapv -w $RT_CFLAGS $geninc $inc -c "$src/recomp_rt/rt_gen_bridge.c" -o "$out/obj/rt/rt_gen_bridge.o" &
+$CXX -std=c++17 -O2 -g $RT_CFLAGS $inc -c "$out/repo/tools/host-boot/main.cpp" -o "$out/obj/rt/main.o" &
 wait
 # shellcheck disable=SC2086
 $CXX -o "$out/ngb-host-boot" $objs "$out/obj/rt/rt_gen_bridge.o" "$out/obj/rt/main.o" "$out"/obj/gen/*.o -lpthread

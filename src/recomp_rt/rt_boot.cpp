@@ -2,6 +2,9 @@
 #include "rt_boot.hpp"
 
 #include <cstdio>
+#if defined(NGB_PERF) && NGB_PERF > 0
+#include <dlfcn.h>
+#endif
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
@@ -12,6 +15,7 @@
 #include "guest_space.hpp"
 #include "kernel.hpp"
 #include "mmio_fault.hpp"
+#include "ngb_perf.h"
 #include "ngb_rt.h"
 #include "posix_fault_host.hpp"
 #include "posix_vfs.hpp"
@@ -127,6 +131,41 @@ std::string end_name(sched::RunResult r) {
 }  // namespace
 
 static std::string nv2a_summary(const dev::Nv2a& n, const dev::MethodRecorder& m);
+
+#if defined(NGB_PERF) && NGB_PERF > 0
+// NGB_PERF_FLAT=1 (measurement only): build the generated flat indirect-call table (recomp_dispatch_init in the
+// lift's recomp_dispatch.c, ADR 0009 B6) before the run. Looked up at run time: the synthetic fixture has none.
+static int perf_flat_dispatch() {
+    using Init = int (*)(void);
+    auto init = reinterpret_cast<Init>(dlsym(RTLD_DEFAULT, "recomp_dispatch_init"));
+    return init ? init() : -1;
+}
+extern "C" volatile uint64_t g_icall_count;
+// Gate G1 counters (ngb_perf.h): totals for the run, counts and host ns only.
+static std::string perf_summary(const sched::Stats& ss, uint64_t wall_ns, int flat) {
+    ngb_rt_stats st;
+    ngb_rt_get_stats(&st);
+    char b[640];
+    std::snprintf(b, sizeof b,
+                  "perf: level=%d flat_dispatch=%d wall_ns=%llu lifted_ns=%llu runtime_ns=%llu lifted_calls=%llu "
+                  "icalls=%llu kernel_calls=%llu enters=%llu spin_edges=%llu spin_pauses=%llu fiber_switches=%llu "
+                  "isrs=%llu dpcs=%llu timers=%llu mem_lifted=%llu shim_mem=%llu",
+                  NGB_PERF, flat, (unsigned long long)wall_ns, (unsigned long long)ngb_perf.ns[NGB_PERF_LIFTED],
+                  (unsigned long long)ngb_perf.ns[NGB_PERF_RUNTIME], (unsigned long long)ngb_perf.lifted_calls,
+                  (unsigned long long)g_icall_count, (unsigned long long)st.kernel_calls,
+                  (unsigned long long)ngb_perf.enters, (unsigned long long)ngb_perf.spin_edges,
+                  (unsigned long long)st.spin_pauses, (unsigned long long)ss.switches, (unsigned long long)ss.isrs,
+                  (unsigned long long)ss.dpcs, (unsigned long long)ss.timers_fired,
+                  (unsigned long long)ngb_perf.mem_lifted,
+#if NGB_PERF >= 2
+                  (unsigned long long)ngb_perf_shim_mem
+#else
+                  0ull
+#endif
+    );
+    return b;
+}
+#endif
 
 int run(const BootOptions& opt, BootReport& rep) {
     rep = BootReport{};
@@ -307,7 +346,16 @@ int run(const BootOptions& opt, BootReport& rep) {
     }
     rep.stage = "run";
     if (!rt->vblank->start()) rt->log("[boot] vblank timer not started");
+#if defined(NGB_PERF) && NGB_PERF > 0
+    const int perf_flat = std::getenv("NGB_PERF_FLAT") ? perf_flat_dispatch() : 0;
+    ngb_perf.t_last = ngb_perf_now_ns();
+    const uint64_t perf_t0 = ngb_perf.t_last;
+#endif
     const sched::RunResult rr = rt->sched->run();
+#if defined(NGB_PERF) && NGB_PERF > 0
+    ngb_perf_mode(NGB_PERF_RUNTIME);
+    rep.perf = perf_summary(rt->sched->stats(), ngb_perf.t_last - perf_t0, perf_flat);
+#endif
     rep.stage = "stopped";
     if (rep.end.empty()) rep.end = end_name(rr);
     const glue::GlueStats& gs = rt->adapter->stats();
@@ -431,6 +479,7 @@ std::string format_report(const BootReport& r) {
                   (long long)(r.guest_ns / 1000000));
     std::string s = b;
     if (!r.nv2a.empty()) s += "\n" + r.nv2a.substr(0, r.nv2a.size() - 1);
+    if (!r.perf.empty()) s += "\n" + r.perf;
     s += "\nexports reached:";
     for (const auto& n : r.exports_reached) s += " " + n;
     return s;

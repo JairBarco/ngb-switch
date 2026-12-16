@@ -182,4 +182,11 @@ TEST(z_boot_to_first_unimplemented) {
     CHECK(r.threads_created == 1);
     CHECK(r.guest_space == mem::GuestSpace::supported());
     CHECK(r.icall_misses == 0);
+#if defined(NGB_PERF) && NGB_PERF > 0
+    CHECK(r.perf.rfind("perf: level=", 0) == 0);           // gate G1 counters (make perf-test)
+    CHECK(r.perf.find(" kernel_calls=2 ") != std::string::npos);
+    CHECK(r.perf.find(" enters=1 ") != std::string::npos);  // the entry thread
+#else
+    CHECK(r.perf.empty());  // counters off by default
+#endif
 }

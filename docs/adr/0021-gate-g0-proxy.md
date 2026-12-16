@@ -53,6 +53,15 @@ says nothing about the game's own tick cost.
 - **G1 (needs the disc, on PC and host):** the real per-frame counts (kernel calls, switches, back-edges, push-buffer
   words) from the runtime's own counters, replacing every (E) count in the table; the lifted code's tick cost and hot
   functions; the 2-tick mode (ADR 0004 G1); the lifter A/B builds of recipe items B1-B11 and of finding F3 below.
+  **G1 status (2026-12-15, PR #60, host only):** open. Done: the runtime's counters (`NGB_PERF`, off by default;
+  `src/recomp_rt/ngb_perf.h`) measured the lifted title's steady **idle present loop** on the M1 host: per 16.7 ms
+  frame 88 lifted calls, 4 kernel calls, 174k fast-path guest accesses (171k of them one busy-wait loop), 309
+  shim (slow-path) accesses, 35 MMIO faults, 333 fiber switches, 194 push-buffer methods; 0.19 ms host per frame,
+  ≈ 1.9 ms projected stock (×10, E) against 16.7 / 33.3 ms. Two host A/Bs (B4 global registers, B6 flat table) were
+  within noise in that state; B3a has no lifter option in the pinned toolkit, so it is estimated (≈ 0.002 ms stock
+  per frame here). Still open: the same counts in gameplay (needs the title to advance, M4), the lifted tick cost and
+  hot functions, the 2-tick mode, the lifter A/B builds. Details and the top three optimisations:
+  [FRAME_BUDGET.md, section G1](../perf/FRAME_BUDGET.md#g1-measured-on-the-lifted-title-host-2026-12-15).
 - **G2 (final build, on the console at stock clocks, once):** the ADR 0004 hardware criterion (levers 2, 3, 4, 7 on the
   A57, the old G0 text) becomes part of G2, run with the same NROs (`ngb-bench-*.nro`, `ngb-sched.nro`, and an
   `ngb-rt-bench` NRO to be added); the proxy-to-A57 factor (10, E) is replaced by the measured ratio; then ADR 0004's

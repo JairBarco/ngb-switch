@@ -7,6 +7,10 @@
 #ifndef NGB_GEN_TYPES_H
 #define NGB_GEN_TYPES_H "recomp_types.h"
 #endif
+#include "ngb_perf.h"
+#if defined(NGB_PERF) && NGB_PERF > 0 && defined(NGB_PERF_GLOBAL_REGS) && NGB_PERF_GLOBAL_REGS
+#define __thread /* measurement only (ngb_perf_gen.h): register block as a plain global, ADR 0009 B4 A/B */
+#endif
 #include NGB_GEN_TYPES_H
 
 #include "ngb_rt.h"
@@ -39,7 +43,9 @@ static void ngb_rt_kernel_trampoline(void)
     r.ecx = g_ecx;
     r.edx = g_edx;
     r.esp = g_esp;
+    NGB_PERF_MODE_SAVE(perf_mode, NGB_PERF_RUNTIME);
     ngb_rt_kernel_call(ordinal, &r);
+    NGB_PERF_MODE_RESTORE(perf_mode);
     g_regs = saved;
     g_eax = r.eax;
     g_ecx = r.ecx;
@@ -88,7 +94,10 @@ uint32_t ngb_rt_enter(uint32_t routine, uint32_t esp, uint32_t fs_base, const ui
     g_esp -= 4;
     *(volatile uint32_t *)((uintptr_t)g_esp + g_xbox_mem_offset) = 0u; /* return address: none */
     if (fn) {
+        NGB_PERF_INC(enters);
+        NGB_PERF_MODE_SAVE(perf_mode, NGB_PERF_LIFTED);
         fn();
+        NGB_PERF_MODE_RESTORE(perf_mode);
         eax = g_eax;
     } else {
         recomp_icall_fail_log(routine);
