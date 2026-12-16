@@ -44,9 +44,22 @@ struct NvTexture {
     const std::vector<std::uint8_t>& level(int l) const { return l == 0 ? rgba : mips[static_cast<std::size_t>(l - 1)]; }
 };
 
+// A texture stage whose texels are a render target the title drew earlier (render to texture, RENDERER.md §10): the
+// renderer samples its own image of that surface (at the internal resolution, without a trip through guest memory)
+// instead of decoded guest bytes. Coordinates stay in the texture's terms: a w x h texture over the surface's
+// top-left w x h pixels.
+struct NvRtSource {
+    std::uint32_t color_offset = 0;  // the render target (renderers key surfaces by colour offset)
+    int surf_w = 0, surf_h = 0;      // its guest size
+    int tex_w = 0, tex_h = 0;        // the texture's size as the title set it
+    bool opaque = false;             // alpha reads as 1 (X8 or R5G6B5 texture formats, or a surface without alpha)
+    bool valid() const { return surf_w > 0 && surf_h > 0 && tex_w > 0 && tex_h > 0; }
+};
+
 struct NvTexStage {
     NvTexMode mode = NvTexMode::None;
-    std::shared_ptr<const NvTexture> tex;  // null: sampling returns (0, 0, 0, 1)
+    std::shared_ptr<const NvTexture> tex;  // null: sampling returns (0, 0, 0, 1) unless rt is valid
+    NvRtSource rt;                         // render-to-texture source (tex is null then)
     bool unnormalized = false;             // linear (rectangle) textures address in texels
     bool mag_linear = false, min_linear = false;
     std::uint8_t mip = 0;  // 0 = level 0 only, 1 = nearest level, 2 = linear between levels
@@ -166,6 +179,7 @@ private:
     };
     Target& target(const NvSurface& s);
     Zeta* zeta(const NvSurface& s);
+    std::shared_ptr<const NvTexture> rt_texture(const NvRtSource& rt) const;
     void raster_tri(const NvSurface& s, const NvDrawState& st, const NvVertex* v0, const NvVertex* v1, const NvVertex* v2);
     std::map<std::uint32_t, Target> targets_;
     std::map<std::uint32_t, Zeta> zetas_;

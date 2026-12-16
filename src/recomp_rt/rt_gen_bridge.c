@@ -8,10 +8,30 @@
 #define NGB_GEN_TYPES_H "recomp_types.h"
 #endif
 #include "ngb_perf.h"
-#if defined(NGB_PERF) && NGB_PERF > 0 && defined(NGB_PERF_GLOBAL_REGS) && NGB_PERF_GLOBAL_REGS
-#define __thread /* measurement only (ngb_perf_gen.h): register block as a plain global, ADR 0009 B4 A/B */
+/* Register block as a plain global unless NGB_GLOBAL_REGS=0: the same knob and default as ngb_gen_prelude.h. */
+#if !defined(NGB_GLOBAL_REGS) && defined(NGB_PERF_GLOBAL_REGS)
+#define NGB_GLOBAL_REGS NGB_PERF_GLOBAL_REGS
+#endif
+#ifndef NGB_GLOBAL_REGS
+#define NGB_GLOBAL_REGS 1
+#endif
+#include <math.h>
+#include <setjmp.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#if NGB_GLOBAL_REGS
+#define __thread /* plain global: one host thread runs guest code (ADR 0009 B4, ADR 0017) */
 #endif
 #include NGB_GEN_TYPES_H
+#if NGB_GLOBAL_REGS
+#undef __thread
+#define NGB_RT_TLS /* the register block and the kernel-ordinal hand-over below: plain globals */
+#else
+#define NGB_RT_TLS RECOMP_TLS
+#endif
 
 #include "ngb_rt.h"
 
@@ -22,12 +42,12 @@ recomp_func_t recomp_lookup(uint32_t va); /* generated dispatch */
 
 /* The register block, one per host thread (the lifter's own choice; ADR 0017's single-global model replaces it when
  * the generated code is moved onto ngb_guest_cur). */
-RECOMP_TLS RecompRegs g_regs;
+NGB_RT_TLS RecompRegs g_regs;
 
 /* ---- kernel tier of the indirect-call resolver ----
  * recomp_lookup_kernel() returns a function the lifted call site invokes at once (RECOMP_ABI_CALL right after the
  * lookup, same thread, nothing in between), so the ordinal is handed over in a thread-local. */
-static RECOMP_TLS uint32_t s_kernel_ordinal;
+static NGB_RT_TLS uint32_t s_kernel_ordinal;
 
 /* Per-guest-thread registers (ADR 0023, M4 item d): the register block is one per HOST thread, but guest threads
  * are fibers sharing one host thread, and a kernel call is where a fiber switch can happen (waits, yields, delays).
@@ -75,6 +95,7 @@ uint32_t ngb_rt_enter(uint32_t routine, uint32_t esp, uint32_t fs_base, const ui
 {
     RecompRegs saved = g_regs;
     recomp_func_t fn = recomp_lookup_manual(routine);
+    if (fn == ngb_rt_kernel_trampoline) fn = 0; /* the manual tier's cache also answers kernel VAs; not here */
     uint32_t eax = 0;
     if (!fn) fn = recomp_lookup(routine);
     memset(&g_regs, 0, sizeof g_regs);
@@ -134,6 +155,7 @@ void ngb_rt_jump(uint32_t routine, const uint32_t gpr[8], uint32_t fs_base)
 {
     RecompRegs saved = g_regs;
     recomp_func_t fn = recomp_lookup_manual(routine);
+    if (fn == ngb_rt_kernel_trampoline) fn = 0; /* the manual tier's cache also answers kernel VAs; not here */
     if (!fn) fn = recomp_lookup(routine);
     memset(&g_regs, 0, sizeof g_regs);
 #ifdef g_fs_base
@@ -151,12 +173,51 @@ void ngb_rt_jump(uint32_t routine, const uint32_t gpr[8], uint32_t fs_base)
 }
 
 /* ---- manual tier: the hook table apply-annotations writes (gen/hooks_table.c) ----
- * Small (hooks.json lists tens of entries), so a linear scan; the generated dispatch handles everything else. */
+ * Small (hooks.json lists tens of entries), so a linear scan.
+ *
+ * Every RECOMP_ICALL* site and ngb_rt_enter ask this tier first, then the generated dispatch (a binary search over
+ * every translated function, about 14 dependent compares for this title), then the kernel tier. So this is also where
+ * an indirect-call cache goes without touching generated code (ADR 0022) or the 8-bytes-per-guest-code-byte flat table
+ * of recomp_dispatch_init (≈ 115 MB for the title, too much on the Switch): a direct-mapped cache of resolved
+ * targets, 4096 entries (64 KiB), filled from the generated dispatch and from the kernel tier. The result is the one
+ * the later tiers would return, so call behaviour is unchanged; misses (no function) are not cached and keep the old
+ * path. Gameplay makes ≈ 1,100-1,300 indirect calls per frame, a third of them kernel thunks that paid a full failed
+ * search each (docs/perf/FRAME_BUDGET.md, "Gameplay"). One host thread runs guest code (plain globals, ADR 0009 B4).
+ * NGB_RT_ICALL_CACHE=0 at build time (local A/B) turns it off. */
+#ifndef NGB_RT_ICALL_CACHE
+#define NGB_RT_ICALL_CACHE 1
+#endif
+#if NGB_RT_ICALL_CACHE
+#define NGB_ICACHE_BITS 12u
+static struct {
+    uint32_t va;
+    uint32_t kernel_ordinal; /* nonzero: the kernel trampoline, with this ordinal */
+    recomp_func_t fn;
+} s_icache[1u << NGB_ICACHE_BITS];
+#endif
+
 recomp_func_t recomp_lookup_manual(uint32_t xbox_va)
 {
     for (unsigned i = 0; i < ngb_hook_count; ++i)
         if (ngb_hook_table[i].va == xbox_va) return ngb_hook_table[i].fn;
+#if NGB_RT_ICALL_CACHE
+    const uint32_t slot = (xbox_va * 0x9E3779B1u) >> (32u - NGB_ICACHE_BITS);
+    if (s_icache[slot].va == xbox_va && s_icache[slot].fn) {
+        if (s_icache[slot].kernel_ordinal) s_kernel_ordinal = s_icache[slot].kernel_ordinal;
+        return s_icache[slot].fn;
+    }
+    recomp_func_t fn = recomp_lookup(xbox_va);
+    uint32_t ordinal = 0;
+    if (!fn && ngb_rt_kernel_ordinal(xbox_va, &ordinal) && ordinal) fn = recomp_lookup_kernel(xbox_va);
+    if (fn) {
+        s_icache[slot].va = xbox_va;
+        s_icache[slot].kernel_ordinal = ordinal;
+        s_icache[slot].fn = fn;
+    }
+    return fn;
+#else
     return 0;
+#endif
 }
 
 /* Guest register snapshot for logs (eax, ecx, edx, esp of the calling thread). */

@@ -7,6 +7,7 @@
 #include "pgraph_vert_spv.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstring>
 
@@ -666,6 +667,7 @@ bool VkNvRenderer::begin_pass(Img* tgt, Img* z) {
     }
     rb.renderArea = {{0, 0}, {static_cast<std::uint32_t>(tgt->w), static_cast<std::uint32_t>(tgt->h)}};
     vk_.CmdBeginRenderPass(cmd_, &rb, VK_SUBPASS_CONTENTS_INLINE);
+    ++work_.passes;
     // Dynamic state and bindings persist across render passes in a command buffer, but a new target needs its own
     // viewport and the pipeline's render pass may differ: start the pass with nothing assumed.
     forget_binds(false);
@@ -721,6 +723,7 @@ void VkNvRenderer::barrier(Img& im, VkImageLayout to) {
     vk_.CmdPipelineBarrier(cmd_, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, nullptr, 0,
                            nullptr, 1, &b);
     im.layout = to;
+    ++work_.barriers;
 }
 
 void VkNvRenderer::swap_ctx() {
@@ -762,7 +765,10 @@ bool VkNvRenderer::flush() {
         swap_ctx();
     }
     if (pending_) {
+        const auto t0 = std::chrono::steady_clock::now();
         const VkResult r = vk_.WaitForFences(dev_, 1, &fence_, VK_TRUE, 5000000000ull);
+        work_.fence_wait_max_ms = std::max(
+            work_.fence_wait_max_ms, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
         if (r != VK_SUCCESS) return fail("vkWaitForFences", r == VK_TIMEOUT ? VK_ERROR_DEVICE_LOST : r);
         pending_ = false;
         reset_rings();
@@ -797,7 +803,7 @@ VkNvRenderer::Img* VkNvRenderer::target(const NvSurface& s) {
     if (it == targets_.end()) {
         Img im;
         if (!create_image(tw, th, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
-                                        VK_IMAGE_USAGE_TRANSFER_DST_BIT, &im))
+                                        VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, &im))
             return nullptr;
         it = targets_.emplace(s.color_offset, im).first;
         if (!begin_cmd()) return nullptr;
@@ -899,7 +905,11 @@ VkPipeline VkNvRenderer::pipeline(const PipeKey& k) {
         if (!gi.renderPass) return VK_NULL_HANDLE;
     }
     VkPipeline p = VK_NULL_HANDLE;
+    const auto t0 = std::chrono::steady_clock::now();
     const VkResult r = vk_.CreateGraphicsPipelines(dev_, VK_NULL_HANDLE, 1, &gi, nullptr, &p);
+    const double took = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    work_.pipeline_ms += took;
+    work_.pipeline_max_ms = std::max(work_.pipeline_max_ms, took);
     if (r != VK_SUCCESS) {
         fail("vkCreateGraphicsPipelines", r);
         return VK_NULL_HANDLE;
@@ -946,6 +956,27 @@ VkSampler VkNvRenderer::sampler(const gfx::NvTexStage& st, int levels) {
     if (vk_.CreateSampler(dev_, &si, nullptr, &s) != VK_SUCCESS) return VK_NULL_HANDLE;
     samplers_.emplace(key, s);
     return s;
+}
+
+// A render target as a texture: resolved first when MSAA drew into its multisampled twin, then moved to
+// SHADER_READ_ONLY outside any render pass (begin_pass() moves it back when the title draws into it again). Null if
+// the surface was never drawn here.
+VkNvRenderer::Img* VkNvRenderer::rt_source(const gfx::NvRtSource& rt) {
+    auto it = targets_.find(rt.color_offset);
+    if (it == targets_.end()) return nullptr;
+    NvSurface s;
+    s.color_offset = rt.color_offset;
+    s.w = rt.surf_w;
+    s.h = rt.surf_h;
+    if (!resolve(s)) return nullptr;
+    Img& im = it->second;
+    if (im.layout != VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL) {
+        if (!begin_cmd()) return nullptr;
+        end_pass();
+        barrier(im, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    }
+    ++rt_samples_;
+    return &im;
 }
 
 VkNvRenderer::Img* VkNvRenderer::texture(const gfx::NvTexture& t) {
@@ -1011,8 +1042,10 @@ void VkNvRenderer::draw_internal(const NvSurface& s, const NvDrawState& st, cons
     if (!ok_ || tris.empty() || s.w <= 0 || s.h <= 0) return;
     const VkDeviceSize vbytes = tris.size() * sizeof(NvVertex);
     if (vbytes > vtx_.size) return;
-    if (vtx_.used + vbytes > vtx_.size || ubo_.used + kUberBytes + ubo_align_ > ubo_.size || dsets_used_ >= kMaxSets)
+    if (vtx_.used + vbytes > vtx_.size || ubo_.used + kUberBytes + ubo_align_ > ubo_.size || dsets_used_ >= kMaxSets) {
+        ++work_.ring_flushes;
         if (!flush()) return;
+    }
     // Texture cache cap (crude; a real cache evicts by age, RENDERER.md §8). Trimmed here, before this draw looks up
     // its stages, so no Img* taken for an earlier stage of the same draw is destroyed under it.
     if (textures_.size() + 4 > kMaxTextures) {
@@ -1034,7 +1067,16 @@ void VkNvRenderer::draw_internal(const NvSurface& s, const NvDrawState& st, cons
         info[4 * i] = static_cast<float>(static_cast<int>(ts.mode));
         info[4 * i + 1] = info[4 * i + 2] = 1.0f;
         info[4 * i + 3] = 0.0f;  // 1 = texture bound
-        if (ts.mode == gfx::NvTexMode::Project2D && ts.tex) {
+        if (ts.mode == gfx::NvTexMode::Project2D && ts.rt.valid()) {
+            // Render to texture: sample the target itself, at the internal resolution. Normalised coordinates span the
+            // texture (tex_w of the surface's surf_w pixels); unnormalised ones are texels of the surface.
+            if (Img* im = rt_source(ts.rt)) {
+                tex[i] = im;
+                info[4 * i + 3] = ts.rt.opaque ? 2.0f : 1.0f;
+                info[4 * i + 1] = (ts.unnormalized ? 1.0f : static_cast<float>(ts.rt.tex_w)) / ts.rt.surf_w;
+                info[4 * i + 2] = (ts.unnormalized ? 1.0f : static_cast<float>(ts.rt.tex_h)) / ts.rt.surf_h;
+            }
+        } else if (ts.mode == gfx::NvTexMode::Project2D && ts.tex) {
             if (Img* im = texture(*ts.tex)) {
                 tex[i] = im;
                 info[4 * i + 3] = 1.0f;
@@ -1174,6 +1216,8 @@ void VkNvRenderer::draw_internal(const NvSurface& s, const NvDrawState& st, cons
         bound_vtx_ = true;
     }
     vk_.CmdDraw(cmd_, static_cast<std::uint32_t>(tris.size()), 1, static_cast<std::uint32_t>(voff / sizeof(NvVertex)), 0);
+    ++work_.draws;
+    work_.vertex_bytes += vbytes;
 }
 
 void VkNvRenderer::clear_zs(const NvSurface& s, const IRect& rect, bool depth, float d, bool stencil, std::uint8_t sv) {
