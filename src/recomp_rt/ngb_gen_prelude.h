@@ -253,6 +253,32 @@ static inline uint32_t ngb_f2u(float f) { uint32_t u; __builtin_memcpy(&u, &f, 4
 static inline uint64_t ngb_d2u(double d) { uint64_t u; __builtin_memcpy(&u, &d, 8); return u; }
 #endif
 
+/* Register promotion (tools/ngbtool/regpromote.py, ADR 0030 item 5): the x87 stack of a promoted function as eight
+ * double locals, ngb_f_st[k] holding g_fp_stack[(ngb_f_top0 + k) & 7] where ngb_f_top0 is the stack top at the last
+ * reload, and ngb_f_d the top's offset from it. A balanced push/pop sequence then indexes the locals with constants,
+ * which the compiler keeps in registers. Same arithmetic as the lifter's per-function fp_* macros. */
+#if defined(g_fp_stack) && defined(g_fp_top)
+#define NGB_FP_LOAD8() \
+    ngb_f_st[0] = g_fp_stack[(ngb_f_top0 + 0u) & 7u]; ngb_f_st[1] = g_fp_stack[(ngb_f_top0 + 1u) & 7u]; \
+    ngb_f_st[2] = g_fp_stack[(ngb_f_top0 + 2u) & 7u]; ngb_f_st[3] = g_fp_stack[(ngb_f_top0 + 3u) & 7u]; \
+    ngb_f_st[4] = g_fp_stack[(ngb_f_top0 + 4u) & 7u]; ngb_f_st[5] = g_fp_stack[(ngb_f_top0 + 5u) & 7u]; \
+    ngb_f_st[6] = g_fp_stack[(ngb_f_top0 + 6u) & 7u]; ngb_f_st[7] = g_fp_stack[(ngb_f_top0 + 7u) & 7u]
+#define NGB_FP_DECL() uint32_t ngb_f_top0 = (uint32_t)g_fp_top & 7u, ngb_f_d = 0; double ngb_f_st[8]; NGB_FP_LOAD8()
+#define NGB_FP_RELOAD() do { ngb_f_top0 = (uint32_t)g_fp_top & 7u; ngb_f_d = 0; NGB_FP_LOAD8(); } while (0)
+#define NGB_FP_PUBLISH() do { g_fp_top = (int)((ngb_f_top0 + ngb_f_d) & 7u); \
+    g_fp_stack[(ngb_f_top0 + 0u) & 7u] = ngb_f_st[0]; g_fp_stack[(ngb_f_top0 + 1u) & 7u] = ngb_f_st[1]; \
+    g_fp_stack[(ngb_f_top0 + 2u) & 7u] = ngb_f_st[2]; g_fp_stack[(ngb_f_top0 + 3u) & 7u] = ngb_f_st[3]; \
+    g_fp_stack[(ngb_f_top0 + 4u) & 7u] = ngb_f_st[4]; g_fp_stack[(ngb_f_top0 + 5u) & 7u] = ngb_f_st[5]; \
+    g_fp_stack[(ngb_f_top0 + 6u) & 7u] = ngb_f_st[6]; g_fp_stack[(ngb_f_top0 + 7u) & 7u] = ngb_f_st[7]; } while (0)
+#define NGB_FP_TOP() ngb_f_st[ngb_f_d & 7u]
+#define NGB_FP_ST(i) ngb_f_st[(ngb_f_d + (uint32_t)(i)) & 7u]
+#define NGB_FP_ST1() NGB_FP_ST(1)
+#define NGB_FP_POP() (ngb_f_d = (ngb_f_d + 1u) & 7u)
+#define NGB_FP_PUSH(v) do { double _fp_value = (v); ngb_f_d = (ngb_f_d + 7u) & 7u; ngb_f_st[ngb_f_d] = _fp_value; } \
+    while (0)
+#define NGB_FP_TOPV ((int)((ngb_f_top0 + ngb_f_d) & 7u))
+#endif
+
 #endif /* NGB_GEN_HAVE_TYPES */
 
 #endif

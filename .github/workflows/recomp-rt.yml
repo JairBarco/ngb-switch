@@ -9,6 +9,10 @@ on:
       - "src/**"
       - "tests/recomp_rt/**"
       - "tests/fixtures/synthetic_lift/**"
+      - "tests/fixtures/regpromote/**"
+      - "tools/ngbtool/regpromote.py"
+      - "tools/tests/test_regpromote.py"
+      - "tools/tests/regpromote_fuzz.py"
       - "tests/platform/check.hpp"
       - "Makefile"
       - ".github/workflows/recomp-rt.yml"
@@ -18,6 +22,10 @@ on:
       - "src/**"
       - "tests/recomp_rt/**"
       - "tests/fixtures/synthetic_lift/**"
+      - "tests/fixtures/regpromote/**"
+      - "tools/ngbtool/regpromote.py"
+      - "tools/tests/test_regpromote.py"
+      - "tools/tests/regpromote_fuzz.py"
       - "tests/platform/check.hpp"
       - "Makefile"
       - ".github/workflows/recomp-rt.yml"
@@ -58,6 +66,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: NEON against the reference, static and dynamic MXCSR (ASan+UBSan)
         run: make -C src/recomp_rt test-sse CC=${{ matrix.cc }}
+      - name: Register promotion differential test on AArch64 (NEON vector locals; tools/tests/test_regpromote.py)
+        working-directory: tools
+        run: CC=${{ matrix.cc }} python3 -m unittest tests.test_regpromote -v
   switch-game-link:
     name: game-build rules on the synthetic lift (devkitA64)
     runs-on: ubuntu-latest

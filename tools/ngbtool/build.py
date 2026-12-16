@@ -17,6 +17,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import shutil
 import subprocess
 import sys
 import time
@@ -24,7 +25,7 @@ from dataclasses import dataclass, field
 from typing import Callable, Dict, List, Optional
 
 from . import (__version__, annotations, doctor, fetch, hooksplit, inputs, known_hashes, mmioclassify, mmiosites,
-               package, paths, switchbuild, toolkit, xbe, xiso)
+               package, paths, regpromote, switchbuild, toolkit, xbe, xiso)
 
 STATE_FILE = "state.json"
 LOCK_FILE = ".ngb-build.lock"
@@ -459,8 +460,44 @@ def run_apply(ctx):
     return dict(c, gen=gen)
 
 
+# ---- register promotion (ADR 0030 item 5, tools/ngbtool/regpromote.py) -----------------------------------------
+
+REGPROMOTE_MODES = ("on", "off", "gpr", "gpr-xmm")
+
+
+def _regpromote_mode(ctx) -> str:
+    """NGB_REGPROMOTE: on (GPRs, XMM as vectors, x87; default), gpr-xmm, gpr, off."""
+    mode = (ctx.o.env.get("NGB_REGPROMOTE") or "on").strip()
+    if mode not in REGPROMOTE_MODES:
+        raise StageFailed("NGB_REGPROMOTE must be one of %s, got %r" % (", ".join(REGPROMOTE_MODES), mode))
+    return mode
+
+
+def fp_promote(ctx):
+    return {**fp_chain(ctx), "apply": ctx.state["stages"].get("apply-annotations", {}).get("fingerprint"),
+            "version": regpromote.VERSION, "mode": _regpromote_mode(ctx)}
+
+
+def run_promote(ctx):
+    gen = ctx.outputs("apply-annotations").get("gen") or ctx.path("gen")
+    mode = _regpromote_mode(ctx)
+    if mode == "off":
+        ctx.log("  register promotion off (NGB_REGPROMOTE=off): switch-build compiles the lift as split")
+        return {"gen": gen, "mode": mode}
+    out = ctx.path("gen-promoted")
+    opts = regpromote.Options(xmm=mode in ("on", "gpr-xmm"), x87=mode == "on")
+    if os.path.isdir(out):
+        shutil.rmtree(out)
+    try:
+        d = regpromote.apply(gen, out, opts, lambda m: ctx.log("  " + m))
+    except (regpromote.RegPromoteError, OSError) as e:
+        raise StageFailed(str(e))
+    return dict(d, gen=out, mode=mode)
+
+
 def fp_switch(ctx):
     return {**fp_chain(ctx), "apply": ctx.state["stages"].get("apply-annotations", {}).get("fingerprint"),
+            "promote": ctx.state["stages"].get("promote-registers", {}).get("fingerprint"),
             "makefile": _lock_digest(os.path.join(ctx.o.switch_src, "Makefile")),
             "src": _tree_digest(os.path.join(ctx.o.switch_src, "src")),
             "vulkan": switchbuild.vulkan_fingerprint(ctx.o.vulkan, ctx.o.env)}
@@ -485,7 +522,8 @@ def run_switch(ctx):
         raise StageFailed("NGB_BUILD_JOBS must be a whole number, got %r" % env.get("NGB_BUILD_JOBS"))
     if jobs <= 0:
         jobs = doctor.suggested_jobs(doctor.Probe(env=env).memory_gb()[1])
-    gen = ctx.outputs("apply-annotations").get("gen") or ctx.path("gen")
+    gen = (ctx.outputs("promote-registers").get("gen") or ctx.outputs("apply-annotations").get("gen")
+           or ctx.path("gen"))
     kit = ctx.outputs("fetch-recompiler").get("toolkit") or ""
     try:
         return switchbuild.build(ctx.o.switch_src, ctx.path("build"), gen, kit, jobs, env,
@@ -532,6 +570,8 @@ STAGES: List[Stage] = [
     Stage("lift", "7", "toolkit lifter: x86 to C into gen/", run_lift, fp_lift),
     Stage("apply-annotations", "8", "local hook split of gen/ (hooks.json, manual_functions.json, patches.json)",
           run_apply, fp_apply),
+    Stage("promote-registers", "9", "register promotion of gen/ into gen-promoted/ (NGB_REGPROMOTE, ADR 0030)",
+          run_promote, fp_promote),
     Stage("switch-build", "10", "devkitA64 build to build/ngb-switch.nro (devkitPro, wrapper or Docker)",
           run_switch, fp_switch),
     Stage("package", "11", "assemble dist/sd/switch/ngb-switch/ for the SD card", run_package, fp_package),
