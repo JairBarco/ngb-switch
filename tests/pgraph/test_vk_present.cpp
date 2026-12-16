@@ -16,7 +16,6 @@
 #include "../../src/pgraph/vk_offscreen.hpp"
 #include "../../src/pgraph/vk_renderer.hpp"
 
-#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <memory>
@@ -58,28 +57,35 @@ ngb::gfx::Image to_gfx(const ngb::overlay::Image& o) {
     return g;
 }
 
-// vkCmdBlitImage with VK_FILTER_LINEAR over the whole images (Vulkan spec "Image Blits": texel centres, clamp to edge).
+// vkCmdBlitImage with VK_FILTER_LINEAR over the whole images (Vulkan spec "Image Blits": texel centres, clamp to edge),
+// in integer fixed point with 8-bit weights so the golden is the same on every compiler and CPU (no floating-point
+// contraction differences).
 ngb::overlay::Image blit_linear(const ngb::overlay::Image& s, int dw, int dh) {
     ngb::overlay::Image d(dw, dh);
+    // Source coordinate of a destination texel centre: u = ((2x + 1) * sw - dw) / (2 * dw), split into a floor and an
+    // 8-bit fraction.
+    auto split = [](int x, int sn, int dn, int* i0, int* f) {
+        const long long num = static_cast<long long>(2 * x + 1) * sn - dn, den = 2LL * dn;
+        long long fl = num >= 0 ? num / den : -((-num + den - 1) / den);
+        *i0 = static_cast<int>(fl);
+        *f = static_cast<int>(((num - fl * den) * 256) / den);
+    };
     for (int y = 0; y < dh; ++y) {
-        const double v = (y + 0.5) * s.h / dh - 0.5;
-        const int y0 = static_cast<int>(std::floor(v));
-        const double fy = v - y0;
+        int y0, fy;
+        split(y, s.h, dh, &y0, &fy);
         for (int x = 0; x < dw; ++x) {
-            const double u = (x + 0.5) * s.w / dw - 0.5;
-            const int x0 = static_cast<int>(std::floor(u));
-            const double fx = u - x0;
+            int x0, fx;
+            split(x, s.w, dw, &x0, &fx);
             Color out{0, 0, 0, 255};
             for (int c = 0; c < 3; ++c) {
                 auto at = [&](int xx, int yy) {
                     xx = xx < 0 ? 0 : xx >= s.w ? s.w - 1 : xx;
                     yy = yy < 0 ? 0 : yy >= s.h ? s.h - 1 : yy;
-                    return static_cast<double>(s.rgba[(static_cast<std::size_t>(yy) * s.w + xx) * 4 + c]);
+                    return static_cast<long long>(s.rgba[(static_cast<std::size_t>(yy) * s.w + xx) * 4 + c]);
                 };
-                const double t = at(x0, y0) * (1 - fx) + at(x0 + 1, y0) * fx;
-                const double b = at(x0, y0 + 1) * (1 - fx) + at(x0 + 1, y0 + 1) * fx;
-                const double val = t * (1 - fy) + b * fy;
-                (&out.r)[c] = static_cast<std::uint8_t>(std::lround(val));
+                const long long t = at(x0, y0) * (256 - fx) + at(x0 + 1, y0) * fx;
+                const long long bt = at(x0, y0 + 1) * (256 - fx) + at(x0 + 1, y0 + 1) * fx;
+                (&out.r)[c] = static_cast<std::uint8_t>((t * (256 - fy) + bt * fy + 32768) >> 16);
             }
             d.set(x, y, out);
         }
