@@ -20,13 +20,17 @@ Facts from prior research (repos read, not run). Items marked unverified were no
 What we take: nfsmw-nx's commented TOML and auto docked/handheld resolution; ngbrecomp's menu option list; defjam-sw's
 button-layout request. Unverified: that the ngbrecomp Switch fork switches resolution automatically on dock change.
 
-## 3. Schema (config_version = 3)
+## 3. Schema (config_version = 4)
 Global: `config_version`.
 
 `[general]`: `language` (string, "auto" or code), `profile_select` (auto|handheld|docked), `performance_overlay` (bool),
 `overlay_large_text` (bool, false), `overlay_high_contrast` (bool, false), optional `overlay_chord` (string, 2-4 distinct button
 names from plus minus l r zl zr a b x y lstick rstick up down left right joined by `+`, case and spaces ignored; empty or absent =
-the default `minus+r`; written commented out while unset; invalid = default plus a warning).
+the default `minus+r`; written commented out while unset; invalid = default plus a warning), `hud` (bool, true; v4).
+
+v4 (M6) adds the rows of ADR 0002 section 4 that had no key: `[input]` `camera_sensitivity` (25-200 percent, 100) and `invert_camera_y` (bool),
+`[audio]` `master_volume` (0-100 percent, 100) and, per profile, `msaa` ("off", "2x", "4x"; off) and `lower_detail` (bool; true).
+Migration 3 to 4 changes nothing in the document (all new keys have defaults).
 
 `[input]`: `layout` (xbox_position|nintendo_label), `deadzone_left`, `deadzone_right` (0.0-0.9), `rumble_strength` (0-100).
 
@@ -106,7 +110,7 @@ Implemented in `src/overlay/`: see [OVERLAY_MENU.md](OVERLAY_MENU.md) and [ADR 0
 
 ## 7. Host test results
 `make -C src/settings test` builds with `-Wall -Wextra -Wpedantic -Werror` and AddressSanitizer/UBSan. Covered: defaults, round trip,
-validation fallbacks, parser edge cases, syntax errors, version missing/newer, v1 to v2 and v2 to v3 migration, v3 keys
+validation fallbacks, parser edge cases, syntax errors, version missing/newer, v1 to v2 and v2 to v3 migration, v3 keys, v4 keys (round trip, validation, 3 to 4 migration)
 (`fps_mode`, overlay flags, chord validation), per-mode resolution, forced
 profile, atomic file save. Not covered: Switch filesystem behaviour, renderer integration, overlay (not written).
 

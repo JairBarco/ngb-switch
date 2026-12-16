@@ -3,14 +3,14 @@
 #   make -C src/present bless     rewrite tests/present/golden (only in a PR that says why)
 CXX ?= c++
 SAN ?= -fsanitize=address,undefined
-CXXFLAGS ?= -std=c++17 -O1 -g -Wall -Wextra -Wpedantic -Werror $(SAN)
+CXXFLAGS ?= -pthread -std=c++17 -O1 -g -Wall -Wextra -Wpedantic -Werror $(SAN)
 BUILD ?= build
 T := ../../tests/present
 O := ../overlay
 
-SRC := presenter.cpp hello_scene.cpp vk_caps.cpp vk_wsi.cpp \
+SRC := presenter.cpp hello_scene.cpp boot_scene.cpp vk_caps.cpp vk_wsi.cpp \
        $(O)/font.cpp $(O)/drawlist.cpp $(O)/loc.cpp $(O)/menu.cpp $(O)/menu_view.cpp $(O)/perf_overlay.cpp \
-       $(O)/overlay.cpp $(O)/raster.cpp $(O)/png.cpp $(O)/scenes.cpp \
+       $(O)/overlay.cpp $(O)/raster.cpp $(O)/png.cpp $(O)/scenes.cpp $(O)/pause.cpp $(O)/session.cpp \
        ../settings/settings.cpp ../settings/toml_lite.cpp ../gfx/frame_stats.cpp ../gfx/frame_pacer.cpp \
        ../platform/input_map.cpp
 HDR := $(wildcard *.hpp) $(wildcard $(O)/*.hpp) $(wildcard ../settings/*.hpp) $(wildcard ../gfx/*.hpp) ../platform/input_map.hpp

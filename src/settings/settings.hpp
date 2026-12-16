@@ -8,12 +8,13 @@
 
 namespace ngb::settings {
 
-constexpr int kConfigVersion = 3;
+constexpr int kConfigVersion = 4;
 
 enum class OperationMode { Handheld, Docked };
 enum class ProfileSelect { Auto, Handheld, Docked };  // Auto follows the console's operation mode
 enum class ResolutionPreset { Auto, P480, P720, P1080, Scale };
 enum class ShadowQuality { Off, Low, Medium, High };
+enum class MsaaMode { Off = 0, X2 = 1, X4 = 2 };  // ADR 0002 section 4 "Anti-aliasing"; numeric values are menu choice indices
 enum class ControllerLayout { XboxPosition, NintendoLabel };
 // Frame-rate mode (ADR 0004). Fps60: one game tick per presented frame. TwoTick30: the game's own 2-tick mode, 30 fps at
 // full game speed (the MVP); needs a build that can force it. Present30: shows every second frame while the game still
@@ -32,6 +33,8 @@ struct GraphicsProfile {
     bool widescreen = true;         // 16:9 projection; false keeps the original 4:3
     FpsMode fps_mode = FpsMode::Fps60;  // file key fps_mode: "60", "30_present", "30_2tick" (v2 had fps_cap 30/60)
     bool vsync = true;
+    MsaaMode msaa = MsaaMode::Off;   // v4; applies by recompiling pipelines (hitch on change); bandwidth heavy, unmeasured
+    bool lower_detail = true;        // v4; "lower detail under load": the game swaps shadow maps for blobs above ~94 % GPU load
     int fps_cap() const { return fps_mode == FpsMode::Fps60 ? 60 : 30; }  // presented frames per second
 };
 
@@ -44,6 +47,7 @@ struct General {
     // Buttons held together to open the in-game menu, canonical lower-case names joined by '+' (see chord_button_names).
     // Empty = the default, kDefaultOverlayChord. Validated on load: 2-4 distinct known names.
     std::string overlay_chord;
+    bool hud = true;                     // v4: show the game's HUD (cosmetic)
 };
 
 constexpr const char* kDefaultOverlayChord = "minus+r";  // decision ADR2-Q7 (DECISIONS_LOG.md)
@@ -59,11 +63,18 @@ struct Input {
     double deadzone_left = 0.15;   // fraction of full deflection, 0..0.9
     double deadzone_right = 0.15;
     int rumble_strength = 100;     // 0..100, 0 disables rumble
+    int camera_sensitivity = 100;  // v4: percent, 25..200
+    bool invert_camera_y = false;  // v4
+};
+
+struct Audio {
+    int master_volume = 100;       // v4: percent, 0..100; scales the audout sink gain (the console volume still applies)
 };
 
 struct Settings {
     General general;
     Input input;
+    Audio audio;
     GraphicsProfile docked;
     GraphicsProfile handheld;
     // Defaults differ per mode: docked favours resolution, handheld favours battery/perf.
@@ -125,6 +136,7 @@ const char* to_string(ResolutionPreset);
 const char* to_string(ShadowQuality);
 const char* to_string(ControllerLayout);
 const char* to_string(ProfileSelect);
+const char* to_string(MsaaMode);  // "off", "2x", "4x"
 const char* to_string(FpsMode);  // "60", "30_present", "30_2tick"
 
 }  // namespace ngb::settings

@@ -19,15 +19,15 @@ TEST(page_layout_and_defaults) {
     CHECK(m.is_open());
     CHECK(m.page() == Page::Graphics);
     auto g = m.items(Page::Graphics);
-    CHECK(g.size() == 8);
+    CHECK(g.size() == 11);
     CHECK(g[0].field == Field::EditProfile && g[0].policy == ApplyPolicy::Local);
     CHECK(find_item(g, Field::ResPreset)->value == "Auto");
     CHECK(find_item(g, Field::Aniso)->value == "4x");
     CHECK(find_item(g, Field::Shadows)->value == "Medium");
     CHECK(find_item(g, Field::ResScale)->value == "2.00x (960p)");
     CHECK(m.items(Page::Performance).size() == 4);
-    CHECK(m.items(Page::Input).size() == 4);
-    CHECK(m.items(Page::General).size() == 4);
+    CHECK(m.items(Page::Input).size() == 6);
+    CHECK(m.items(Page::General).size() == 5);
     CHECK(m.items(Page::Save).size() == 5);
     CHECK(find_item(m.items(Page::Input), Field::DeadzoneLeft)->value == "15%");
     CHECK(!m.dirty() && m.pending_count() == 0);
@@ -442,7 +442,7 @@ TEST(navigation_wraps_skips_and_remembers_focus) {
     Menu m = make();
     CHECK(m.focus() == 0);
     m.handle(Nav::Up);  // wraps to the last row
-    CHECK(m.items()[m.focus()].field == Field::Widescreen);
+    CHECK(m.items()[m.focus()].field == Field::Hud);
     m.handle(Nav::Down);
     CHECK(m.focus() == 0);
     m.handle(Nav::PageNext);
@@ -500,7 +500,7 @@ TEST(touch_taps_hit_tabs_rows_and_dialog) {
     // toggle on a row: any tap flips
     m.set_page(Page::General);
     l = compute_layout(m, 1280, 720);
-    CHECK(touch_menu(m, l, l.rows[2].r.x + 30, l.rows[2].r.y + 4));
+    CHECK(touch_menu(m, l, l.rows[3].r.x + 30, l.rows[3].r.y + 4));
     CHECK(m.large_text());
     l = compute_layout(m, 1280, 720);
     // dialog buttons

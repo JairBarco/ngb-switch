@@ -44,6 +44,7 @@ struct BootReport {
     uint64_t icall_misses = 0, untranslated = 0, debug_prints = 0;
     int bound_slots = 0;
     int64_t guest_ns = 0;
+    std::string perf;                // NGB_PERF builds only: per-run counters and host ns (ngb_perf.h); else empty
 };
 
 // Runs the whole sequence. Returns 0 when the entry point was reached (whatever happened after), nonzero when a
