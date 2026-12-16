@@ -3,6 +3,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
+#include <iterator>
 #include <string>
 #include <unistd.h>
 
@@ -630,7 +631,26 @@ TEST(v6_quality_presets_apply_and_detect) {
     CHECK(load_from_string(t).settings.docked.msaa == MsaaMode::X2);
 }
 
-int main() {
+// default_settings.toml (next to settings.cpp) is the file `ngb package --package-dir` puts on the SD card. It must be
+// exactly what to_toml writes for the defaults; after changing a default or a comment, regenerate it with
+// `make -C src/settings defaults`. Run from src/settings (the Makefile and CTest both do).
+TEST(default_settings_file_matches_to_toml) {
+    std::ifstream f("default_settings.toml", std::ios::binary);
+    CHECK(f.good());
+    std::string text((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+    const bool same = text == to_toml(Settings());
+    if (!same) std::printf("  default_settings.toml is stale: run `make -C src/settings defaults`\n");
+    CHECK(same);
+    LoadResult r = load_from_string(text);
+    CHECK(r.diag.ok() && r.diag.warnings.empty() && !r.diag.migrated);
+}
+
+int main(int argc, char** argv) {
+    if (argc == 3 && std::string(argv[1]) == "--write-defaults") {  // `make defaults`
+        std::ofstream o(argv[2], std::ios::binary | std::ios::trunc);
+        o << to_toml(Settings());
+        return o.good() ? 0 : 1;
+    }
     for (auto& t : tests()) {
         int before = g_fail;
         t.f();
