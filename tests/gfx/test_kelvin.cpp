@@ -191,7 +191,7 @@ TEST(render_to_texture) {
     Image img;
     KelvinStats st;
     CHECK(ngbt_nv::run(t, r, &img, &st));
-    CHECK_EQ(st.rtt_hits, 2u);
+    CHECK_EQ(st.rtt_hits, 3u);
     CHECK_EQ(st.rtt_cpu_writes, 0u);
     CHECK_EQ(st.texture_failures, 0u);
     const std::uint8_t* p = img.px(3, 3);    // texel (1, 1): the orange clear
@@ -226,7 +226,8 @@ TEST(render_to_texture) {
 
 TEST(render_to_texture_refuses_other_layouts) {
     // A linear texture with another pitch, or a texel layout other than the surface's, would read the target's bytes
-    // differently on the hardware: refused and counted, the stage decodes guest memory. The swizzled quad still hits.
+    // differently on the hardware: refused and counted, the stage decodes guest memory. The swizzled quad still hits;
+    // both linear quads (1:1 and the repeated corner) are refused.
     for (int variant = 0; variant < 2; ++variant) {
         ngbt_nv::Stream t = ngbt_nv::scene_rtt();
         for (auto& mp : t.m) {
@@ -239,7 +240,7 @@ TEST(render_to_texture_refuses_other_layouts) {
         KelvinStats st;
         CHECK(ngbt_nv::run(t, r, &img, &st));
         CHECK_EQ(st.rtt_hits, 1u);
-        CHECK_EQ(st.rtt_rejects, 1u);
+        CHECK_EQ(st.rtt_rejects, 2u);
     }
 }
 

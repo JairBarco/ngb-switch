@@ -204,3 +204,10 @@ card to the Mac before the next run overwrites them (`diag.json` and `diag.log` 
 
 Record results in a PR as text and photos; update the statuses in [OPEN_QUESTIONS.md](OPEN_QUESTIONS.md) and
 [ROADMAP.md](ROADMAP.md) from the answers (the owner decides; agents only record).
+
+
+## Overclock (optional) setting
+
+- Launch with defaults: confirm clocks are stock (plus the official handheld boost only) and nothing changes on launch (ngb-diag reads clocks).
+- With Overclock Off, confirm each preset default (Performance, Balanced, Quality) holds its target fps at stock clocks, handheld and docked.
+- Select Mild, then Boosted: the warning is shown before applying; clocks change as listed (log); clocks return to stock after a normal exit, HOME/close, sleep/wake and a forced crash. Without 'remember', the next launch starts at stock. Note temperature and battery drain over 20 minutes handheld per profile.
