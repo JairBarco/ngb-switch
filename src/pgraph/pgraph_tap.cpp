@@ -44,6 +44,11 @@ void PgraphTap::method(const dev::Nv2aMethod& m) {
                 dropped_.fetch_add(1, std::memory_order_relaxed);
                 return;
             }
+            if (!running_.load(std::memory_order_acquire)) {   // stop() while waiting: the ring never drains again
+                full_wait_us_.fetch_add(static_cast<std::uint64_t>(t - t0), std::memory_order_relaxed);
+                dropped_.fetch_add(1, std::memory_order_relaxed);
+                return;
+            }
             if (++spins < 64) std::this_thread::yield();
             else std::this_thread::sleep_for(std::chrono::microseconds(50));
             const std::uint64_t now_tail = tail_.load(std::memory_order_acquire);

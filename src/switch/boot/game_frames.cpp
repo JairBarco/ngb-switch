@@ -30,11 +30,16 @@ struct GameFrames::Impl final : pgraph::PgraphTap::Consumer {
 
     // No lock here: the renderer takes the shared queue lock itself, only around its queue calls (VkShared::queue_lock),
     // so decoding never waits for the presenter's vsync (R-06).
+    void first_on_render_thread() {
+        if (on_render_thread) { auto f = std::move(on_render_thread); on_render_thread = nullptr; f(); }
+    }
     void method(std::uint32_t cls, std::uint32_t m, std::uint32_t p) override {
+        first_on_render_thread();
         kelvin->method(cls, m, p);
         if (kind_now.load(std::memory_order_relaxed) != Kind::Cpu && renderer->fatal()) fall_back();
     }
     void batch(const Item* it, std::size_t n) override {
+        first_on_render_thread();   // core pinning (Options::on_render_thread) before the first decode
         for (std::size_t i = 0; i < n; ++i) {
             kelvin->method(it[i].cls, it[i].method, it[i].param);
             // A lost device makes every renderer call a no-op; switch before the next method so at most the rest of

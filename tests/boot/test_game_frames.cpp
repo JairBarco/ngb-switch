@@ -2,6 +2,8 @@
 // GameFrames (src/switch/boot/game_frames.hpp): the game NRO's renderer hookup on the CPU reference renderer, fed the
 // synthetic Kelvin streams through the PGRAPH tap as the NV2A puller would. The frame the presenter takes must equal
 // the CPU renderer's own output for the same stream. Synthetic methods only; no GPU, no game data.
+#include <atomic>
+
 #include "../gfx/nv_streams.hpp"
 #include "../gfx/test_util.hpp"
 
@@ -151,6 +153,21 @@ TEST(gpu_path_hands_out_snapshots_and_protects_the_held_image) {
     ngbt_nv::Stream s3 = ngbt_nv::scene_clear();
     feed(gf, s3);
     CHECK(gf.take(cpu) && cpu.w == ngbt_nv::kW);
+    gf.stop();
+}
+
+// Options::on_render_thread (core pinning) runs once, on the render thread, before the first batch is decoded.
+TEST(on_render_thread_runs_once_before_decoding) {
+    GameFrames gf;
+    GameFrames::Options o;
+    o.flip_wait_ms = 2000;
+    std::atomic<int> calls{0};
+    o.on_render_thread = [&calls] { calls.fetch_add(1); };
+    CHECK(gf.start_cpu(o));
+    ngbt_nv::Stream s = ngbt_nv::scene_clear(), s2 = ngbt_nv::scene_clear();
+    feed(gf, s);
+    feed(gf, s2);
+    CHECK_EQ(calls.load(), 1);
     gf.stop();
 }
 
