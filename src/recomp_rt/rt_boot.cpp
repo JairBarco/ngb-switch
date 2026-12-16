@@ -236,16 +236,18 @@ static std::string window_snapshot() {
         std::snprintf(b, sizeof b, "%s%s=%llu", s.empty() ? "" : " ", k, v);
         s += b;
     };
+    put("guest_ns", static_cast<unsigned long long>(g->sched->now_ns()));
+    put("wall_ns", static_cast<unsigned long long>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                                       std::chrono::steady_clock::now().time_since_epoch()).count()));
+#if defined(CLOCK_THREAD_CPUTIME_ID) && defined(CLOCK_PROCESS_CPUTIME_ID)  // POSIX hosts; not in the Switch's newlib
     auto cpu_ns = [](clockid_t c) {
         timespec ts{};
         clock_gettime(c, &ts);
         return static_cast<unsigned long long>(ts.tv_sec) * 1000000000ull + static_cast<unsigned long long>(ts.tv_nsec);
     };
-    put("guest_ns", static_cast<unsigned long long>(g->sched->now_ns()));
-    put("wall_ns", static_cast<unsigned long long>(std::chrono::duration_cast<std::chrono::nanoseconds>(
-                                                       std::chrono::steady_clock::now().time_since_epoch()).count()));
     put("guest_thread_cpu_ns", cpu_ns(CLOCK_THREAD_CPUTIME_ID));
     put("process_cpu_ns", cpu_ns(CLOCK_PROCESS_CPUTIME_ID));
+#endif
 #if defined(__APPLE__)
     // Retired instructions and core cycles of the process (macOS): a load-independent A/B measure on a shared host.
     rusage_info_v4 ru{};
