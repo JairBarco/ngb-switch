@@ -340,4 +340,17 @@ TEST(ff_fog_and_texgen) {
     CHECK_EQ(int(p[0]), 0xE0);
 }
 
+// A texture whose size exceeds the decoder's limit (log2 width/height 15: 2^32 bytes as A8R8G8B8) is a counted
+// failure, never a truncated map() followed by a hash over the full length (ASan catches the over-read).
+TEST(oversized_texture_is_rejected_before_mapping) {
+    ngbt_nv::Stream t = ngbt_nv::scene_palette();
+    for (auto& mp : t.m)
+        if (mp.first == 0x1B04) mp.second = 1u | 2u << 4 | 0x06u << 8 | 1u << 16 | 15u << 20 | 15u << 24;
+    NvCpuRenderer r;
+    Image img;
+    KelvinStats st;
+    CHECK(ngbt_nv::run(t, r, &img, &st));
+    CHECK(st.texture_failures > 0u);
+}
+
 int main() { return ngbt::run_all("kelvin"); }

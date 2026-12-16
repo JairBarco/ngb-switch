@@ -618,7 +618,11 @@ NvTexStage Kelvin::texture_stage(int i, unsigned mode) {
         h = static_cast<int>(t.rect & 0xFFFF);
     }
     const int pitch = static_cast<int>(t.control1 >> 16);
-    const std::size_t bytes = nv_tex_bytes(fmt, w, h, pitch);
+    std::size_t bytes = nv_tex_bytes(fmt, w, h, pitch);
+    // Larger than the decoder accepts (4096) or than a 32-bit DMA length: never map or hash it. Without this the
+    // length passed to map() is truncated while the hash below reads `bytes` (log2 sizes reach 2^15, so a 32-bit
+    // 32768x32768 texture wraps to 0).
+    if (w > 4096 || h > 4096 || bytes > 0xFFFFFFFFull) bytes = 0;
     const std::uint32_t dma = ((t.format & 3) == 2) ? dma_b_ : dma_a_;
     const std::uint8_t* src = (bytes && mem_) ? mem_->map(dma, t.offset, static_cast<std::uint32_t>(bytes)) : nullptr;
     const std::uint8_t* pal = nullptr;
