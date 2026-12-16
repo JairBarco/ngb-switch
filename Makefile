@@ -155,15 +155,6 @@ endif
 CFLAGS   += -I$(NGB_SPV_ABS) -DNGB_HAVE_PGRAPH_VK=1
 CXXFLAGS += -I$(NGB_SPV_ABS) -DNGB_HAVE_PGRAPH_VK=1
 endif
-ifneq ($(APP)$(strip $(NGB_GEN_DIR)),ngb-switch)
-ifeq ($(APP),ngb-switch)
-# Game build: game/ may hold zpack containers (ADR 0020), decoded on read by ZpackVfs (src/kshim/zpack_vfs.cpp) with
-# devkitPro's switch-libzstd portlib (BSD-3-Clause, docs/ATTRIBUTION.md), present in the pinned devkitA64 image.
-CFLAGS   += -DNGB_HAVE_ZPACK=1
-CXXFLAGS += -DNGB_HAVE_ZPACK=1
-LIBS     := -lzstd $(LIBS)
-endif
-endif
 LIBDIRS  := $(PORTLIBS) $(LIBNX)
 
 # Lifted C (game build only). Flags follow ngbrecomp's own build of the same generated code (its CMakeLists.txt,

@@ -29,15 +29,6 @@
 #include "xbox_devices.hpp"
 #include "xbox_pad_bridge.hpp"
 #include "xid_gamepad.hpp"
-#if defined(NGB_HAVE_ZPACK) && NGB_HAVE_ZPACK
-#include "zpack_vfs.hpp"
-#endif
-
-// Build marker that `ngb package --package-dir` looks for in the .nro before it compresses game/ (ADR 0020): only a
-// game NRO with the zpack reader below can read containers. Logged at boot, so the linker keeps it.
-#if defined(NGB_HAVE_ZPACK) && NGB_HAVE_ZPACK
-extern "C" const char ngb_zpack_reader_marker[] = "NGB-ZPACK-READER v1";
-#endif
 
 namespace ngb::boot {
 
@@ -55,10 +46,6 @@ struct Runtime {
     mem::GuestSpace space;
     kshim::KernelConfig cfg;
     kshim::PosixVfs vfs;
-#if defined(NGB_HAVE_ZPACK) && NGB_HAVE_ZPACK
-    std::unique_ptr<kshim::ZpackVfs> zvfs;  // over vfs: zpack containers under <root>/game read as their original bytes
-#endif
-    kshim::IVfs* kvfs = &vfs;               // what the kernel's file layer uses
     std::unique_ptr<sched::Scheduler> sched;
     LiftedCalls calls;
     std::unique_ptr<glue::SchedAdapter> adapter;
@@ -248,13 +235,6 @@ int run(const BootOptions& opt, BootReport& rep) {
                 "); out-of-window accesses are not caught");
     }
     rt->vfs.read_only_prefixes.push_back(opt.root + "/game");
-#if defined(NGB_HAVE_ZPACK) && NGB_HAVE_ZPACK
-    // `ngb package --package-dir` stores game/ (all but default.xbe, which is read directly below) as zpack
-    // containers; plain files pass through unchanged, so a copied game/ works too.
-    rt->zvfs.reset(new kshim::ZpackVfs(rt->vfs, {opt.root + "/game"}));
-    rt->kvfs = rt->zvfs.get();
-    rt->log(std::string("[boot] game files: ") + ngb_zpack_reader_marker + " (zpack containers in game/ decoded on read)");
-#endif
     // Writable drives (path_map.hpp layout): E:\ = saves/ (UDATA, TDATA), X/Y/Z/C = cache/<letter>. Existing is fine.
     for (const char* d : {"/saves", "/saves/UDATA", "/saves/TDATA", "/cache", "/cache/X", "/cache/Y", "/cache/Z", "/cache/C"})
         rt->vfs.mkdir(opt.root + d);
@@ -274,7 +254,7 @@ int run(const BootOptions& opt, BootReport& rep) {
     sc.time_limit_ns = opt.time_limit_ns;
     rt->sched.reset(new sched::Scheduler(sc));
     rt->adapter.reset(new glue::SchedAdapter(*rt->sched, rt->calls));
-    rt->kernel.reset(new kshim::Kernel(rt->cfg, *rt->kvfs, *rt->adapter));
+    rt->kernel.reset(new kshim::Kernel(rt->cfg, rt->vfs, *rt->adapter));
     kshim::Kernel& k = *rt->kernel;
     if (std::getenv("NGB_BOOT_DEBUG")) k.diag.min_sev = kshim::Sev::Debug;  // local triage: shim debug lines
     k.diag.sink = [](kshim::Sev s, const std::string& m) { g->log(std::string("[kshim ") + kshim::to_string(s) + "] " + m); };
@@ -462,16 +442,6 @@ int run(const BootOptions& opt, BootReport& rep) {
     rep.threads_created = gs.threads_created;
     rep.threads_exited = gs.threads_exited;
     rep.files_opened = rt->vfs.opens();
-#if defined(NGB_HAVE_ZPACK) && NGB_HAVE_ZPACK
-    {
-        const kshim::ZpackStats zs = rt->zvfs->stats();
-        char b[192];
-        std::snprintf(b, sizeof b, "[boot] zpack: %llu containers opened, %llu blocks decoded, %llu raw, %llu cache hits, "
-                      "%llu errors", (unsigned long long)zs.opens, (unsigned long long)zs.blocks_decoded,
-                      (unsigned long long)zs.raw_blocks, (unsigned long long)zs.cache_hits, (unsigned long long)zs.errors);
-        rt->log(b);
-    }
-#endif
     rep.nv2a_kicks = rt->devices.nv2a.stats().kicks;
     rep.nv2a = nv2a_summary(rt->devices.nv2a, rt->nv2a_methods);
     rep.mmio_faults = rt->fault_log.total();
