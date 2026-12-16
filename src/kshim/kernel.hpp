@@ -271,6 +271,7 @@ public:
     // Interrupt objects (KINTERRUPT layout: nxdk xboxkrnl.h, CC0, layout facts only).
     void KeInitializeInterrupt(uint32_t intr, uint32_t routine, uint32_t context, uint32_t vector, uint8_t irql,
                                uint32_t mode, uint32_t share_vector);
+    uint32_t KeSynchronizeExecution(uint32_t intr, uint32_t routine, uint32_t context);  // routine's BOOLEAN
     uint32_t KeConnectInterrupt(uint32_t intr);     // TRUE if connected now; FALSE if already connected or level taken
     uint32_t KeDisconnectInterrupt(uint32_t intr);  // TRUE if it was connected
     uint32_t KeIsExecutingDpc() const { return sched.in_dpc() ? 1 : 0; }
