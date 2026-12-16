@@ -68,7 +68,9 @@ class Verify(Base):
         m = self.manifest()
         self.assertEqual(m["manifest_version"], 2)
         paths_ = [e["path"] for e in m["file_list"]]
-        self.assertIn("ngb-switch.nro", paths_)
+        self.assertNotIn("ngb-switch.nro", paths_)
+        self.assertIn("switch-sd/switch/ngb-switch/ngb-switch.nro", paths_)
+        self.assertFalse(os.path.exists(os.path.join(self.pdir, "ngb-switch.nro")))
         self.assertIn("TEST-CHECKLIST.txt", paths_)
         self.assertIn("switch-sd/switch/ngb-switch/game/Media/Stage.dat", paths_)
         by = {e["path"]: e for e in m["file_list"]}
@@ -115,10 +117,12 @@ class Verify(Base):
         with open(self.app("extra.bin"), "wb") as fh:
             fh.write(b"x")
         self.expect("not in the manifest: switch-sd/switch/ngb-switch/extra.bin")
-        with open(os.path.join(self.pdir, "ngb-switch.nro"), "ab") as fh:
+        with open(self.app("ngb-switch.nro"), "ab") as fh:
             fh.write(b"!")
-        self.expect("differs from switch-sd/switch/ngb-switch/ngb-switch.nro")
         self.expect("does not match nro_sha256")
+        with open(os.path.join(self.pdir, "ngb-switch.nro"), "wb") as fh:
+            fh.write(b"stale")
+        self.expect("stale top-level ngb-switch.nro")
 
     def test_settings_not_default(self):
         self.make()
@@ -148,7 +152,6 @@ class Verify(Base):
         self.make()
         m = self.manifest()
         fake_nro(self.nro, zpack_reader=False)
-        shutil.copyfile(self.nro, os.path.join(self.pdir, "ngb-switch.nro"))
         shutil.copyfile(self.nro, self.app("ngb-switch.nro"))
         m["nro_sha256"] = package._sha256(self.nro)
         m["nro_bytes"] = os.path.getsize(self.nro)

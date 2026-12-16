@@ -58,7 +58,7 @@ class ConsolePackage(unittest.TestCase):
 
     def test_layout_uncompressed(self):
         rep = self.make()
-        self.assertEqual(sorted(os.listdir(self.pdir)), ["INSTALL.txt", "MANIFEST.json", "TEST-CHECKLIST.txt", "ngb-switch.nro", "switch-sd"])
+        self.assertEqual(sorted(os.listdir(self.pdir)), ["INSTALL.txt", "MANIFEST.json", "TEST-CHECKLIST.txt", "switch-sd"])
         for d in ("saves", "cache", "logs"):
             self.assertEqual(os.listdir(self.app(d)), [])
         with open(self.app("settings.toml"), "rb") as a, open(package.DEFAULT_SETTINGS, "rb") as b:

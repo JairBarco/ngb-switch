@@ -227,13 +227,12 @@ def assemble(work_dir: str, nro: Optional[str] = None, game_files: Optional[str]
 # ---- console package: a folder for one person's console, outside any repository ----------------------------------
 #
 #     <package-dir>/
-#       ngb-switch.nro         the same NRO as on the card (handy for updates: copy just this one)
 #       INSTALL.txt            step by step: SD copy, launch, menu, settings, logs (tools/ngbtool/templates/)
 #       TEST-CHECKLIST.txt     what to try on the console, how to report, NRO sha256 and size
 #       MANIFEST.json          sizes, SHA-256 of every file, toolkit commit, toolchain image; no game bytes
 #       switch-sd/             copy its CONTENTS to the root of the SD card
 #         switch/ngb-switch/
-#           ngb-switch.nro
+#           ngb-switch.nro     the only copy of the NRO in the package (updates: copy just this file)
 #           settings.toml      the defaults (src/settings/default_settings.toml)
 #           game/              your disc files; zpack containers by default (ADR 0020), default.xbe kept as it is
 #           saves/ cache/ logs/  empty; filled on the console
@@ -244,6 +243,7 @@ def assemble(work_dir: str, nro: Optional[str] = None, game_files: Optional[str]
 CONSOLE_KIND = "ngb-console-package"
 CONSOLE_SD = "switch-sd"
 NSP_NAME = "ngb-switch.nsp"      # optional home-menu forwarder (forwarder.py); owned, so a stale one is never left behind
+# NRO_NAME stays owned so a top-level NRO left by an older package is removed (the NRO now lives only in switch-sd/).
 CONSOLE_OWNED = (CONSOLE_SD, NRO_NAME, NSP_NAME, "INSTALL.txt", "TEST-CHECKLIST.txt", "MANIFEST.json")
 MANIFEST_VERSION = 2
 TEMPLATE_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "templates")
@@ -414,7 +414,6 @@ def assemble_console(package_dir: str, nro: str, game_files: str, compress: bool
     try:
         os.makedirs(app)
         shutil.copyfile(nro, os.path.join(app, NRO_NAME))
-        shutil.copyfile(nro, os.path.join(tmp, NRO_NAME))
         shutil.copyfile(settings_template, os.path.join(app, "settings.toml"))
         has_nsp = bool(forwarder and forwarder.nsp)
         if has_nsp:
@@ -457,7 +456,7 @@ def assemble_console(package_dir: str, nro: str, game_files: str, compress: bool
         for name, text in texts.items():
             with open(os.path.join(tmp, name), "w", encoding="utf-8", newline="\r\n") as fh:
                 fh.write(text)
-        listing = [NRO_NAME, "INSTALL.txt", "TEST-CHECKLIST.txt"] + ([NSP_NAME] if has_nsp else [])
+        listing = ["INSTALL.txt", "TEST-CHECKLIST.txt"] + ([NSP_NAME] if has_nsp else [])
         if forwarder:
             warnings += forwarder.warnings
             rep.warnings = warnings

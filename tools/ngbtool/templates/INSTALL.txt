@@ -12,8 +12,8 @@ Game files: @GAME_MODE@
 
 What is in this folder
 ----------------------
-  ngb-switch.nro      the game program (the same file as switch-sd/switch/ngb-switch/ngb-switch.nro)
-  switch-sd/          everything that goes on the SD card, laid out like the card's root
+  switch-sd/          everything that goes on the SD card, laid out like the card's root; the game program
+                      is switch-sd/switch/ngb-switch/ngb-switch.nro (sha256 above)
   TEST-CHECKLIST.txt  what to try on the console and how to report it
   MANIFEST.json       sizes and hashes of every file (no game data)
 
@@ -37,7 +37,7 @@ Step 2. Copy to the SD card
      Windows: copy the switch folder from switch-sd onto the card's root and choose to merge and replace files.
   d. Eject the card safely and put it back in the Switch.
 
-Updating later: copy only the new ngb-switch.nro to /switch/ngb-switch/ on the card. Copying all of switch-sd/ again
+Updating later: copy only the new switch-sd/switch/ngb-switch/ngb-switch.nro to /switch/ngb-switch/ on the card. Copying all of switch-sd/ again
 also works, but it puts settings.toml back to the defaults. Saves are kept (nothing here deletes files on the card).
 
 Step 3. Launch (application mode)
