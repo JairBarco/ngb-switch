@@ -131,6 +131,22 @@ card to the Mac before the next run overwrites them (`diag.json` and `diag.log` 
 - **Pass:** the changed values are there after the restart; the docked and handheld profiles switch on the mode
   change; the corrupt file is kept as `.bad` and the app starts with defaults.
 
+## 7b. Controls layouts, quality presets, frame-time readout (ADR 0029)
+
+- **Run (each layout, on a Pro Controller and on handheld Joy-Cons):** open the overlay with Minus + R, Input page, pick Switch, then
+  Xbox, Classic, Custom (set Xbox Y to ZR and check the diagram). Close the overlay and press every face button, L, R, ZL, ZR, Plus,
+  Minus and both stick clicks in a game menu where the effect is visible. Reopen with Minus + R while Custom is active. Edit the
+  Custom table so Minus is Xbox A: the chord must still open and close the menu.
+- **Run (each preset, docked and handheld):** Graphics page, pick Performance, Balanced, Quality; for each turn the frame-time readout
+  on and play one minute in a busy area. Record the fps shown (average and P99) and whether it says "within budget". Try Enhanced:
+  it must refuse until the readout has shown headroom (expected: refuses while the build reports no work time).
+- **Look for:** the layout applies without a restart; the diagram matches what the buttons do; the preset row reads Custom after
+  you change one value; resolution presets show the 10 s keep-or-revert dialog; `settings.toml` has `layout_preset`, `[controls]`
+  and `frame_time_hud`.
+- **Attach:** `settings.toml`, `boot-ui.log`, a photo of the readout per preset (no game content beyond the screen photo you keep).
+- **Pass:** every layout matches its diagram on both controllers; the chord works under every layout; each preset's fps and P99 are
+  recorded; no preset changes by itself.
+
 ## 8. Saves (M2/M4)
 
 - **Run:** the atomic SD write already ran in items 1 and 2 (`diag.json`). Power the console off and on, and open
@@ -188,3 +204,56 @@ card to the Mac before the next run overwrites them (`diag.json` and `diag.log` 
 
 Record results in a PR as text and photos; update the statuses in [OPEN_QUESTIONS.md](OPEN_QUESTIONS.md) and
 [ROADMAP.md](ROADMAP.md) from the answers (the owner decides; agents only record).
+
+## 11. Performance strategy v2: console-only measurements (ADR 0030)
+
+These need a game build that reaches gameplay; run them when item 9 passes M4. Stock clocks unless stated, both
+handheld and docked, overclock setting Off. Share only the CSV and text logs (frame times, counters, clocks), never
+profiles with symbol names, the function order file or the pipeline cache.
+
+| What | How | Decides |
+|---|---|---|
+| ×10 host-to-A57 factor (PERF-2) on the gameplay window | game NRO with `NGB_PERF=1`, the same scripted window; guest-thread ms per frame | the (E) column of ADR 0030 |
+| Register promotion and NEON A/Bs (b, f) | two NROs differing only in the option; guest ms per frame | keep or downgrade items 4-5 |
+| Function order and PGO A/Bs (c) | NRO with and without the order file (`tools/ngb profile --order` on your own harness run writes it under `~/ngb-local/profile`; build with `NGB_FUNC_ORDER=<func_order.ld>`); then a PGO build from a console profile | item 7 |
+| Horizon MMIO fault cost (MEM-1) | `ngb-diag` `probe_mmio_fault` and #92 on/off | how much #92 saves on the console |
+| 4 GiB window, big pages, lazy commit (BENCH-1, n) | `ngb-diag`; guest ms with and without big pages | item 16 |
+| GPU ms per preset at 307.2 / 460.8 / 768 MHz (i, k, l) | renderer GPU timestamps (×1.627 ns) | preset defaults, item 19 |
+| Pipeline prewarm time at first run, and in-frame compiles after it (i) | `RENDERER_STATS` pipeline counters | item 6 (target: 0 in-frame compiles) |
+| zpack decode cost while streaming (m, ZPACK-1) | I/O worker CPU % in gameplay | item 11 |
+| 30/60 pacing (P99, frames over 33.3 / 50 ms), IMMEDIATE + pacer vs FIFO interval 2 | 10 s rolling frame log | item 9 |
+| Input-to-photon latency | high-speed phone camera on a button press, 20 presses | item 9 |
+| 30-minute handheld soak (Erista and Mariko if available) | clocks, temperature, battery % per hour, frame times | thermal notes; never an automatic quality change |
+
+## 12. Frame pacing, 30 lock, input latency, work counters (ADR 0031)
+
+Game NRO, any scene that reaches gameplay or the title loop. Results go into `boot-ui.log`; share its `PACING*`,
+`VSYNC_EVENT` and `WORK_METER` lines only. Details and the soak plan: [FRAME_PACING.md](perf/FRAME_PACING.md).
+
+- [ ] **Fallbacks taken.** `VSYNC_EVENT ok` (else the presenter blocks on the acquire: one frame more latency);
+      `WORK_METER gpu_load=nvhost-ctrl-gpu` (else the readout shows `GPU -` and Enhanced stays locked); the readout's
+      `CPU` value is not `-` (thread tick counts readable). Note each one: these are the three unverified calls.
+- [ ] **60.** Balanced, docked then handheld, 2 minutes: `PACING fps=60 swap_interval=1 hold=display`; every
+      `PACING_STATS` line: `vblanks_1..6` almost all in the first bucket, `late` small. `reanchors` stays 0 only while the game keeps its full
+      rate; today's guest is slower than real time (ADR 0030), so it grows (the guest runs late, by design, never in a burst).
+- [ ] **30 lock.** Performance (or `fps_mode = "30_present"`): `PACING fps=30 ... swap_interval=2`; `PACING_STATS` intervals
+      in the second bucket, `early=0` (no frame shown after one vblank), the game runs at normal speed (a cutscene
+      lasts as long as at 60), and motion has no judder by eye. Switch 60 -> 30 -> 60 in the menu without a restart.
+- [ ] **Dock switch at the 30 lock** (swapchain recreated): still `swap_interval=2` behaviour after the switch (no 60 fps
+      motion); NXVK resets the interval at creation and the backend re-applies it.
+- [ ] **Guest clock.** Once the guest keeps up: `guest_vblanks` grows by about 600 per 10 s line while not paused,
+      `waited_ms` grows (the guest waits for the wall clock instead of running fast), and `reanchors` grows only after a
+      menu pause or a load. Before that it grows by less than 600 and `reanchors` keeps growing (slower than real time).
+- [ ] **Enhanced gate.** Frame-time readout on, Balanced, a calm scene for 10 s with the menu open: Enhanced becomes
+      selectable only if the readout shows CPU and GPU below about 13 ms; it stays locked otherwise.
+- [ ] **Input latency.** High-speed phone camera (240 fps) on a button whose effect is immediate on screen (menu
+      cursor), 20 presses at 60 and at the 30 lock: frames from the press to the first changed frame. Host harness
+      expectation: about 2-3 display frames plus the game's own reaction time.
+- [ ] **Soak.** FRAME_PACING.md section 3: 30 minutes handheld at Balanced (60) and Performance (30 lock): battery % per
+      hour, `late` and `reanchors` over time, temperatures if a tool shows them.
+
+## Overclock (optional) setting
+
+- Launch with defaults: confirm clocks are stock (plus the official handheld boost only) and nothing changes on launch (ngb-diag reads clocks).
+- With Overclock Off, confirm each preset default (Performance, Balanced, Quality) holds its target fps at stock clocks, handheld and docked.
+- Select Mild, then Boosted: the warning is shown before applying; clocks change as listed (log); clocks return to stock after a normal exit, HOME/close, sleep/wake and a forced crash. Without 'remember', the next launch starts at stock. Note temperature and battery drain over 20 minutes handheld per profile.

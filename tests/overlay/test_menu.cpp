@@ -19,15 +19,15 @@ TEST(page_layout_and_defaults) {
     CHECK(m.is_open());
     CHECK(m.page() == Page::Graphics);
     auto g = m.items(Page::Graphics);
-    CHECK(g.size() == 11);
+    CHECK(g.size() == 12);
     CHECK(g[0].field == Field::EditProfile && g[0].policy == ApplyPolicy::Local);
     CHECK(find_item(g, Field::ResPreset)->value == "Auto");
     CHECK(find_item(g, Field::Aniso)->value == "4x");
     CHECK(find_item(g, Field::Shadows)->value == "Medium");
     CHECK(find_item(g, Field::ResScale)->value == "2.00x (960p)");
-    CHECK(m.items(Page::Performance).size() == 4);
-    CHECK(m.items(Page::Input).size() == 6);
-    CHECK(m.items(Page::General).size() == 5);
+    CHECK(m.items(Page::Performance).size() == 5);
+    CHECK(m.items(Page::Input).size() == 9);
+    CHECK(m.items(Page::General).size() == 6);
     CHECK(m.items(Page::Save).size() == 5);
     CHECK(find_item(m.items(Page::Input), Field::DeadzoneLeft)->value == "15%");
     CHECK(!m.dirty() && m.pending_count() == 0);
@@ -55,8 +55,19 @@ TEST(toggle_applies_immediately_and_tracks_change) {
     CHECK(!find_item(m.items(), Field::Bloom)->changed);
 }
 
+TEST(anisotropy_and_msaa_apply_live_by_default) {
+    Menu m = make();
+    CHECK(focus_field(m, Field::Aniso));
+    CHECK(find_item(m.items(), Field::Aniso)->policy == ApplyPolicy::Immediate);
+    CHECK(focus_field(m, Field::Msaa));
+    CHECK(find_item(m.items(), Field::Msaa)->policy == ApplyPolicy::Immediate);
+    CHECK(focus_field(m, Field::Shadows));
+    CHECK(find_item(m.items(), Field::Shadows)->policy == ApplyPolicy::Later);
+}
+
 TEST(restart_needed_fields_wait_until_applied) {
     Menu m = make();
+    m.caps.aniso_live = false;   // a renderer that cannot change samplers live
     Recorder r;
     r.attach(m);
     CHECK(focus_field(m, Field::Aniso));
@@ -346,6 +357,23 @@ TEST(reset_item_page_and_all) {
     CHECK(!m.dirty() && m.working().general.language == "auto" && m.working().input.rumble_strength == 100);
 }
 
+TEST(game_language_row_is_a_restart_setting_with_help) {
+    Menu m = make();
+    m.set_page(Page::General);
+    CHECK(focus_field(m, Field::GameLanguage));
+    const auto items = m.items();
+    const ItemView* it = find_item(items, Field::GameLanguage);
+    CHECK(it->label == "Game language" && it->value == "Automatic (system)" && it->policy == ApplyPolicy::Later);
+    m.handle(Nav::Right);
+    CHECK(m.working().general.game_language == ngb::settings::GameLanguage::English && m.pending_count() == 1);
+    for (int i = 0; i < 8; ++i) m.handle(Nav::Right);
+    CHECK(m.working().general.game_language == ngb::settings::GameLanguage::Portuguese);
+    CHECK(find_item(m.items(), Field::GameLanguage)->value == "Portuguese");
+    m.handle(Nav::Right);  // wraps to auto
+    CHECK(m.working().general.game_language == ngb::settings::GameLanguage::Auto);
+    CHECK(m.working().general.language == "auto");  // the overlay's own language is a separate row
+}
+
 TEST(language_switch_is_immediate_for_the_overlay_only) {
     Menu m = make();
     Recorder r;
@@ -490,7 +518,7 @@ TEST(touch_taps_hit_tabs_rows_and_dialog) {
     CHECK(m.page() == Page::Input);
     l = compute_layout(m, 1280, 720);
     // right half of a number row's value increments
-    const RowRect& rr = l.rows[1];  // dead zone left
+    const RowRect& rr = l.rows[4];  // dead zone left (after the layout row and its three diagram rows)
     CHECK(touch_menu(m, l, rr.value.x + rr.value.w - 4, rr.r.y + 4));
     CHECK(m.value_of(Field::DeadzoneLeft) == 20);
     CHECK(touch_menu(m, l, rr.value.x + 4, rr.r.y + 4));
@@ -500,7 +528,7 @@ TEST(touch_taps_hit_tabs_rows_and_dialog) {
     // toggle on a row: any tap flips
     m.set_page(Page::General);
     l = compute_layout(m, 1280, 720);
-    CHECK(touch_menu(m, l, l.rows[3].r.x + 30, l.rows[3].r.y + 4));
+    CHECK(touch_menu(m, l, l.rows[4].r.x + 30, l.rows[4].r.y + 4));
     CHECK(m.large_text());
     l = compute_layout(m, 1280, 720);
     // dialog buttons
@@ -553,4 +581,148 @@ TEST(saves_through_the_settings_library_and_reloads) {
     CHECK(!lr.settings.docked.bloom && lr.settings.docked.anisotropic == 16 && lr.settings.input.deadzone_left == 0.25);
     CHECK(lr.settings.docked.shadow_quality == ngb::settings::ShadowQuality::High);
     std::remove(path);
+}
+
+// ---- controls layouts, quality presets, frame-time readout row (ADR 0029) -----------------------------------------------
+
+static std::string rows_text(const std::vector<ItemView>& v) {
+    std::string t;
+    for (const ItemView& i : v) t += i.label + " | " + i.value + "\n";
+    return t;
+}
+
+TEST(layout_row_diagram_text_for_each_preset) {
+    Menu m = make();
+    m.set_page(Page::Input);
+    auto v = m.items();
+    CHECK(v[0].field == Field::Layout && v[0].value == "Xbox (positions)");
+    CHECK(v[1].label == "Face buttons (Switch=Xbox)" && v[1].value == "X=Y Y=X A=B B=A" && !v[1].focusable);
+    CHECK(v[2].value == "L=Black R=White ZL=LT ZR=RT" && v[3].value == "+=Start -=Back LS=L3 RS=R3");
+    m.set_value(Field::Layout, 0);
+    CHECK(m.items()[0].value == "Switch (Nintendo labels)" && m.items()[1].value == "X=X Y=Y A=A B=B");
+    m.set_value(Field::Layout, 2);
+    CHECK(m.items()[0].value == "Classic (triggers on L/R)" && m.items()[2].value == "L=LT R=RT ZL=Black ZR=White");
+    CHECK(m.items().size() == 9);   // no custom rows for a preset
+    m.set_value(Field::Layout, 0);
+    const std::string t = rows_text(m.items());
+    CHECK(t.find("Controller layout | Switch (Nintendo labels)\n") == 0);
+    CHECK(t.find("Face buttons (Switch=Xbox) | X=X Y=Y A=A B=B\n") != std::string::npos);
+}
+
+TEST(layout_applies_live_and_tracks_changes) {
+    ovt::Recorder rec;
+    Menu m = make();
+    rec.attach(m);
+    m.set_page(Page::Input);
+    m.set_value(Field::Layout, 0);
+    CHECK(rec.applies == 1 && rec.last_applied.input.layout_preset == ngb::settings::ControllerPreset::Switch);
+    CHECK(rec.last_applied.input.layout == ngb::settings::ControllerLayout::NintendoLabel);
+    CHECK(m.dirty() && m.pending_count() == 0 && m.items()[0].policy == ApplyPolicy::Immediate);
+    m.set_value(Field::Layout, 99);   // clamps to Custom
+    CHECK(m.value_of(Field::Layout) == 3);
+}
+
+TEST(custom_rows_swap_and_reset) {
+    Menu m = make();
+    m.set_page(Page::Input);
+    m.set_value(Field::Layout, 3);
+    auto v = m.items();
+    CHECK(v.size() == 9 + 13);
+    CHECK(find_item(v, Field::MapA)->label == "Custom: Xbox A" && find_item(v, Field::MapA)->value == "B");
+    // Xbox A takes Switch A: Xbox B (which had A) takes B, so nothing is lost
+    m.set_value(Field::MapA, 0);
+    { auto r = m.items(); CHECK(find_item(r, Field::MapA)->value == "A" && find_item(r, Field::MapB)->value == "B"); }
+    CHECK(ngb::settings::control_map_valid(m.working().input.custom));
+    CHECK(m.items()[1].value == "X=Y Y=X A=A B=B");
+    // stepping through every value of one row never breaks the map
+    ovt::focus_field(m, Field::MapStart);
+    for (int i = 0; i < 40; ++i) {
+        m.handle(Nav::Right);
+        CHECK(ngb::settings::control_map_valid(m.working().input.custom));
+    }
+    // the reset action restores the Xbox table
+    ovt::focus_field(m, Field::ActResetCustom);
+    m.handle(Nav::Accept);
+    CHECK(m.working().input.custom == ngb::settings::ControlMap() && m.status() == "Custom layout reset");
+    // back to a preset hides the rows again but keeps the table
+    m.set_value(Field::MapY, 7);
+    const ngb::settings::ControlMap keep = m.working().input.custom;
+    m.set_value(Field::Layout, 1);
+    CHECK(m.items().size() == 9 && m.working().input.custom == keep);
+}
+
+TEST(any_custom_table_stays_valid_and_leaves_the_chord_alone) {
+    // Menu navigation reads raw Switch buttons (overlay.cpp), so a custom layout cannot lock the player out.
+    Menu m = make();
+    m.set_page(Page::Input);
+    m.set_value(Field::Layout, 3);
+    for (int i = 0; i < 12; ++i) m.set_value(static_cast<Field>(static_cast<int>(Field::MapA) + i), (i * 5 + 3) % 12);
+    CHECK(ngb::settings::control_map_valid(m.working().input.custom));
+    CHECK(m.working().general.overlay_chord.empty());   // the chord is not part of the map; empty = Minus+R
+}
+
+TEST(quality_row_applies_bundles_detects_custom_and_locks_enhanced) {
+    ovt::Recorder rec;
+    Menu m = make();
+    m.caps.two_tick = true;
+    rec.attach(m);
+    auto q = [&]() { struct R { std::string value; }; return R{find_item(m.items(Page::Graphics), Field::Quality)->value}; };
+    CHECK(q().value == "Balanced");
+    m.set_value(Field::Quality, 0);   // Performance
+    CHECK(q().value == "Performance" && m.working().docked.fps_mode == ngb::settings::FpsMode::TwoTick30);
+    CHECK(m.working().docked.anisotropic == 1 && m.working().docked.msaa == ngb::settings::MsaaMode::Off);
+    CHECK(m.working().handheld.anisotropic == 2);   // only the edited profile changes
+    CHECK(m.confirming());                          // the resolution changed: keep-or-revert
+    m.handle(Nav::Accept);
+    m.set_value(Field::Quality, 2);
+    CHECK(q().value == "Quality" && m.working().docked.msaa == ngb::settings::MsaaMode::X2);
+    m.handle(Nav::Accept);
+    m.set_value(Field::Aniso, 1);                   // any single override
+    CHECK(q().value == "Custom");
+    m.set_value(Field::Quality, 4);                 // Custom is never chosen
+    CHECK(q().value == "Custom");
+    m.set_value(Field::Quality, 3);                 // Enhanced is locked until headroom is proven
+    CHECK(q().value == "Custom" && m.status().find("locked") != std::string::npos);
+    m.set_value(Field::Quality, 1);
+    m.handle(Nav::Accept);
+    for (int i = 0; i < 6; ++i) {
+        m.set_page(Page::Graphics);
+        ovt::focus_field(m, Field::Quality);
+        m.handle(Nav::Right);
+        m.handle(Nav::Accept);
+        CHECK(q().value != "Enhanced (experimental)");   // stepping skips it
+    }
+    m.set_headroom(true);
+    m.set_value(Field::Quality, 3);
+    m.handle(Nav::Accept);
+    CHECK(q().value == "Enhanced (experimental)");
+    CHECK(find_item(m.items(Page::Graphics), Field::QualityNote) != nullptr);
+    CHECK(m.items(Page::Graphics)[2].label == "Experimental: check the frame-time readout");
+    ovt::focus_field(m, Field::Quality);
+    m.handle(Nav::Reset);   // X on the row returns to Balanced
+    m.handle(Nav::Accept);
+    CHECK(q().value == "Balanced" && !m.dirty());
+}
+
+TEST(performance_preset_notes_when_two_tick_is_missing) {
+    Menu m = make();   // caps.two_tick false
+    m.set_value(Field::Quality, 0);
+    m.handle(Nav::Accept);
+    CHECK(m.working().docked.fps_mode == ngb::settings::FpsMode::Present30);
+    auto rows = m.items(Page::Graphics);
+    auto n = find_item(rows, Field::QualityNote);
+    CHECK(n && n->label.find("no CPU saving") != std::string::npos);
+}
+
+TEST(frame_hud_toggle_row_and_edit_profile_target) {
+    Menu m = make();
+    m.set_page(Page::Performance);
+    { auto r = m.items(); CHECK(find_item(r, Field::FrameHud)->value == "Off"); }
+    m.set_value(Field::FrameHud, 1);
+    CHECK(m.applied().general.frame_time_hud);
+    m.handle(Nav::SwitchProfile);   // editing handheld while docked
+    m.set_page(Page::Graphics);
+    m.set_value(Field::Quality, 2);
+    CHECK(m.working().handheld.msaa == ngb::settings::MsaaMode::X2 && m.working().docked.msaa == ngb::settings::MsaaMode::Off);
+    { auto r = m.items(); CHECK(find_item(r, Field::Quality)->policy == ApplyPolicy::Inactive); }
 }

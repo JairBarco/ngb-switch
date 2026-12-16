@@ -571,16 +571,19 @@ NTSTATUS Kernel::NtSetSystemTime(uint32_t new_va, uint32_t prev_va) {
 
 // ---- IRQL and bug checks ----
 
+// The IRQL lives on the scheduler side (ISched::irql, KINT-3): raising it masks interrupts at or below it and, from
+// DISPATCH_LEVEL, DPCs and thread switches; lowering it delivers what was held back, inside this call.
 uint8_t Kernel::KfRaiseIrql(uint8_t irql) {
-    const uint8_t old = irql_;
-    if (irql < irql_) diag.error("KfRaiseIrql: new IRQL " + std::to_string(irql) + " is below current " + std::to_string(irql_));
-    irql_ = irql;
+    const uint8_t old = sched.irql();
+    if (irql < old) diag.error("KfRaiseIrql: new IRQL " + std::to_string(irql) + " is below current " + std::to_string(old));
+    sched.set_irql(irql);
     return old;
 }
 
 void Kernel::KfLowerIrql(uint8_t irql) {
-    if (irql > irql_) diag.error("KfLowerIrql: new IRQL " + std::to_string(irql) + " is above current " + std::to_string(irql_));
-    irql_ = irql;
+    const uint8_t cur = sched.irql();
+    if (irql > cur) diag.error("KfLowerIrql: new IRQL " + std::to_string(irql) + " is above current " + std::to_string(cur));
+    sched.set_irql(irql);
 }
 
 void Kernel::KeBugCheck(uint32_t code) { KeBugCheckEx(code, 0, 0, 0, 0); }

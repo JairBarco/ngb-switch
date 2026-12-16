@@ -147,3 +147,160 @@ Changes (standing policy: take the recommended option):
   render thread switches Kelvin to the CPU reference renderer (`GameFrames::gpu_lost`) and the main loop switches the
   display to the libnx framebuffer (`DisplayStack::fallback_to_framebuffer`), destroying the device only after the
   renderer released it. Host-tested with a renderer stand-in; console behaviour is **unverified**.
+
+## Amendment 6: zero-copy present, consumer side, and the overlay on the GPU (2026-12-16, standing policy)
+
+Closes GFX-13 and the F3 part of R-08 (overlay composited on the GPU, M6-4).
+- **Seam:** `present::Backend::submit_gpu(GpuRecorder)` / `Presenter::present_gpu()`. The backend acquires an image,
+  moves it to TRANSFER_DST, lets the recorder write it (Vulkan handles travel as integers, so `src/present` stays free
+  of Vulkan), then transitions from the layout and stage the recorder reports to PRESENT_SRC and presents. The CPU
+  `submit()` path is unchanged and remains the fallback.
+- **`src/pgraph/vk_compositor.*`:** blits the renderer's `GpuFrame` into the whole target (linear filter when scaled;
+  the CPU path's `present_over` stretches the same way), or clears it when there is no game frame yet, then draws the
+  overlay `DrawList` on the GPU: one quad per rectangle or glyph, the overlay's 8x16 font in an R8 atlas, and the same
+  straight-alpha blend as `raster.cpp`. Per-slot vertex and glyph staging buffers are reused once the backend's slot
+  fence is signalled.
+- **Hand-off:** same device and same queue, so the snapshot's submit precedes the blit in submission order, and a
+  pipeline barrier is enough (no fence wait, no semaphore). The image the presenter holds is passed to `snapshot()`
+  as `avoid` and is never overwritten (three present images). A fresh snapshot the presenter has not taken yet is
+  withdrawn while the next snapshot is taken (it may be the image rewritten), so `take_gpu()` never hands out an image
+  being copied into or destroyed. The queue lock is held only around submit, present and idle (amendment 5).
+- **Switch:** `VkBackend::submit_gpu`; the game NRO opens a `VkCompositor` on the shared device when the renderer is
+  on Vulkan (`PRESENT_PATH zero-copy`). It falls back to readback and CPU composition if the compositor does not open
+  or the compositor fails to record a frame without a device loss (`PRESENT_PATH readback reason=...`). OUT_OF_DATE at
+  present and an acquire timeout only drop that frame (`VkBackend::frame_dropped()`); the next frame recreates the
+  swapchain and the compositor drops its views of the old images (`GpuTarget::generation`). Device loss follows R-06
+  (amendment 5).
+- **Host:** `VkOffscreenBackend` stands in for the swapchain (MoltenVK, lavapipe). The host harness presents through
+  it at the handheld output size and reads back only the frames it writes as PNG.
+- **Goldens (synthetic):** `tests/pgraph/golden/present_overlay.pam` (the overlay over a renderer frame, RGBA and BGRA
+  targets) and `present_scaled.pam` (64x48 to 200x150 with a linear blit, plus the overlay). Each golden is the CPU
+  reference, and the test checks that reference against the stored file. Apple M1: max delta 0 for the overlay and
+  1 for the scaled output.
+- Console and emulator: **not run** (unverified).
+
+## Amendment 7: settings drive renderer quality (R-08 / F2) (2026-12-16, standing policy)
+
+`gfx::NvRenderer::set_quality(NvQuality)`, implemented by `VkNvRenderer` (the CPU reference renderer stays at 1x):
+- **Internal resolution:** every colour and depth target is the guest surface size times `scale` (0.5 to 3, clamped
+  to 4096). Scissors and depth clears are scaled edge by edge. Vertices are already in clip space, so the viewport
+  follows the target. The game NRO takes the scale from the active profile's render height over the title's 480 lines:
+  handheld 720p is 1.5 (960x720), docked 1080p is 2.25 (1440x1080). The presenter scales the result to the output
+  (zero-copy blit, linear filter). Limits: render-to-texture and surface readback into guest memory are not
+  implemented, so the scaled targets never have to be resampled for the title (RENDERER.md §9-10 still apply when
+  they arrive).
+- **Anisotropic filtering:** 2 to 16 on samplers the title made trilinear (linear minification, linear between mip
+  levels, more than one level), capped at the device limit. Other samplers (UI, point-sampled) keep the title's
+  settings. The Switch `VkBackend` enables `samplerAnisotropy` when the device offers it.
+- **MSAA 2x/4x** (the highest the device supports for colour and depth up to the request): draws go to a
+  multisampled colour and depth pair per target, resolved into the 1x target only at a flip (`snapshot`/`read`), so
+  presentation, readback and the zero-copy path are unchanged. Pipelines and render passes are keyed by sample count.
+  FXAA (a cheaper post-AA) is not implemented; it stays an M7 item.
+- **Apply classes (ADR 0002):** all three are LIVE and take effect at the next flip (`GameFrames::set_quality` is
+  applied by the render thread after the frame's snapshot), so no frame is drawn half at one setting. A scale or
+  sample-count change re-creates each target at its next use; its contents are lost until the title's next clear.
+  An anisotropy change only selects other samplers. The game NRO re-applies on every settings apply and on a
+  docked/handheld change (`RENDER_QUALITY` milestone). The overlay shows anisotropy and MSAA as "applies now"
+  (`overlay::Capabilities::aniso_live`/`msaa_live` default to true; goldens and docs/img/overlay re-blessed).
+- **Lower detail under load:** not a renderer setting. It is a game-side hook (ADR 0002 §4) that stays with the
+  recompilation work.
+- **Tests (synthetic):** every Kelvin stream at 2x, box-downscaled, against the 1x goldens; every stream with MSAA 4x
+  against the goldens (only edges differ); anisotropy 16 on the mipmapped stream; the GameFrames quality change
+  takes effect at the flip boundary. Host harness: `NGB_PGRAPH_SCALE`, `NGB_PGRAPH_ANISO`, `NGB_PGRAPH_MSAA`, and
+  `--overlay-chord-frame K` (holds Minus+R, runs the settings overlay and draws it on the GPU; counts only). Costs on
+  the Switch are **unmeasured** (SETTINGS_GFX_MATRIX.md §4).
+
+## Amendment 8: gameplay correctness: render to texture, fixed-function lighting and skinning (2026-12-16, standing policy)
+
+On the local host harness the Chapter 1 gameplay scene drew as a fog-like smear over flat floors with no character
+(play agent report). Draw counters (`pgraph: draw_kinds`, counts only) showed why: the characters and most of the
+level are fixed-function draws with lighting (about a third of them) and two-matrix skinning, and the frame is
+composited from render targets the title samples as textures (a post-processing chain through 256x256 and smaller
+targets). Neither was implemented: lighting and skinning were counted, and textures read guest memory, which the
+renderer never writes. Changes:
+- **Render to texture (GFX-14):** Kelvin remembers every surface it draws or clears by the host address of its first
+  byte, with a sparse hash of the guest bytes there (32 bytes per KiB). A texture stage whose first byte is such an
+  address, in a format with the surface's colour layout (A8R8G8B8/X8R8G8B8, R5G6B5, 1555 each only with its own
+  surface layout; a linear texture over a linear surface also needs the surface's pitch, otherwise refused and
+  counted; the channel-reordered 32-bit formats are served unswapped and counted), becomes an `NvRtSource`: the Vulkan renderer binds the target image itself, resolved first under MSAA and
+  moved to SHADER_READ_ONLY outside a render pass, with the coordinates scaled to the texture's share of the surface,
+  so a target rendered at 1.5x or 2.25x is sampled at that resolution and never goes through guest memory. Formats
+  without alpha read alpha 1. If the guest bytes change (the CPU or a DMA engine wrote that memory) the entry is
+  dropped and the texture decodes from memory again. Sampling the surface being drawn is refused and counted. A
+  write-back for CPU reads (the `guest_dirty` flag) needs a read fault on those pages, which the runtime does not offer
+  yet (out of this owner's scope; recorded).
+- **Fixed-function lighting (GFX-15)** per vertex on the CPU, after xemu `vsh-ff.c`: colour material sources, scene
+  ambient and material emission, infinite, local and spot lights (range, attenuation, the rational spot and specular
+  approximations of US6417851B1 as xemu implements them), local eye, separate specular and the specular-alpha rule.
+  Back colours of two-sided lighting are counted, not produced. **Skinning** blends position and normal over 2 to 4
+  model-view matrices and their inverses, with the per-vertex weights or the sum-to-one form; oPos then comes from the
+  eye position through the composite (projection) matrix.
+- **Texgen eye vector (item 4):** sphere and reflection maps take the viewer from `SET_TEXGEN_VIEW_MODEL` (infinite:
+  +z; local: the normalised eye position; the register resets to local, as in xemu), no longer from the lighting
+  LOCALEYE bit.
+- **Triage support:** `Kelvin::set_state_only` keeps decoding state while drawing nothing, so a harness can start
+  drawing late in a run (`HostFrames::Options::draw_from`) without missing state set at boot (the DMA objects: a late
+  start before this showed every texture failing). Renderer work counters (`pgraph: gpu_work`: passes, barriers,
+  vertex bytes, ring flushes, pipeline creation time, longest fence wait) and `pgraph: rtt` in the host summary.
+- **Tests (synthetic):** `nv_rtt` (a 32x16 target sampled 1:1 through a linear texture and magnified through a
+  swizzled one; guest memory holds a different colour), the CPU-overwrite fallback, and `nv_ff_light` (two-matrix
+  skinning, an infinite and a spot light) with hand-computed values; both on the CPU reference and on Vulkan at 1x, 2x
+  and MSAA 4x.
+
+Measured on the local harness (counts only; frames stay under `~/ngb-local`): see the PR.
+
+## Amendment 9: render-thread cost: indexed draws, ring sizes, waits (2026-12-16, standing policy)
+
+Counters from amendment 8 on the local harness (Chapter 1 gameplay, counts only): the render thread uploaded about
+61 MB of transformed vertices per presented frame (every strip and fan expanded to a triangle list of 116-byte
+vertices) and forced about 8 ring-full submits per frame, each waiting for the other submit context; the guest thread
+yield-spun in the flip wait. Changes:
+- **Indexed draws:** `NvRenderer::draw_indexed` takes the transformed vertices once plus a 32-bit index list; Kelvin
+  emits strips, fans, quads and polygons that way. The Vulkan renderer copies both into per-context rings and draws
+  with `vkCmdDrawIndexed`; the CPU reference expands the list (goldens unchanged).
+- **Rings:** vertex ring 32 MiB (was 8) plus an 8 MiB index ring per submit context. With the 4 MiB UBO ring and the
+  32 MiB staging buffer each context holds 76 MiB, so the two contexts hold **152 MiB of host-visible memory** (was
+  88), before render targets and textures. SETTINGS_GFX_MATRIX has no memory budget for this; on the Switch it is
+  **unmeasured** and a large share of an application's memory. Follow-up before console runs: size the rings from
+  the measured per-frame peak (the counters above) with headroom, or grow them on demand from a smaller start.
+- **Stall rule (review):** the producer drops methods only when the render thread is dead, not slow: the consumer
+  beats a heartbeat per decoded method and a beat counts as progress like a released ring slot, and `stall_ms` is
+  6 s (above the 5 s fence timeout after which a lost device fails fast). A GPU-bound batch of 2.7 s no longer drops
+  methods (which produced wrong frames in gameplay); a deadlocked or wedged render thread still costs the guest one
+  bounded wait.
+- **Waits:** the producer's flip and full-ring waits spin 32 times, then sleep in 100 us steps (no lock, so still
+  legal in the MMIO handler).
+- **Render targets keyed by offset and size:** the title reuses one offset at several sizes within a frame; each size
+  change destroyed and re-created the image after waiting for the GPU. Zeta buffers likewise.
+- **Render-to-texture regions (review follow-up a):** a texture smaller than its target now wraps, mirrors or clamps
+  within its own region (shader-side, the sampler clamps; the filter stays half a texel inside); `nv_rtt` gains a
+  repeated corner.
+- **Counters:** longest render-thread batch, batches over 500 ms, and the batch count at the first dropped method.
+- Measured (local, Apple M1, synthetic `bench_vk_draws` 430 draws x 430 strip triangles): submits per frame halved;
+  frame time unchanged within noise (35-42 ms at 1x, about 90 ms at 1.5x): the frame is bound by the uber combiner
+  fragment shader, whose time scales with the pixel count. A cheaper fragment path (specialisation constants or
+  specialised shaders, RENDERER.md §6.3) and moving the fixed-function transform to the GPU are the next steps
+  (ADR 0028).
+
+## Amendment 10: renderer memory on the console budget (2026-12-16, standing policy)
+
+Review of amendment 9: the rings reserved 152 MiB of host-visible memory (two contexts x 76 MiB) and render targets
+keyed by offset and size were never freed, so scaling and MSAA could grow them without bound. Changes:
+- **Rings grow on demand:** each context starts at 10 MiB (vertex 4, index 1, combiner state 1, texture staging 4) and
+  a ring that fills within a frame doubles after the submit it forces, when that context is idle, up to 64 / 16 / 8 /
+  64 MiB. Growing the combiner-state ring drops that context's descriptor sets (they name the buffer).
+- **Render-target budget (SETTINGS_GFX_MATRIX §2.2 row):** colour, multisampled and zeta images carry the flip at
+  which they were last drawn or sampled. At each flip, while the total is over the budget (192 MiB by default,
+  `VkNvRenderer::set_target_budget`), images unused for two flips are evicted, least recently used first, after one
+  wait for the GPU; images unused for 1800 flips go regardless. The presented surface is always kept.
+- **Counters:** `pgraph: memory` (ring MiB, grows, target MiB and peak, evictions).
+- **Test (synthetic):** the Vulkan test grows the vertex ring with a 48k-vertex draw (compared with the CPU reference)
+  and evicts with a 1-byte budget. Console figures are **unmeasured**.
+- **Overshoot and total budget:** the 192 MiB target budget is soft. Targets used in this or the previous flip are never
+  evicted (they may be referenced by pending GPU work or a render-to-texture alias, which sets `last_use` when sampled),
+  so the working set can exceed it (local peak 225 MiB; settles at 160 after evictions). Eviction runs after a full
+  GPU wait (`wait_idle`), which also clears descriptor sets. Ring growth happens only on an idle context after
+  `flush()`, so no in-flight work references the replaced buffer; a failed grow keeps the old ring and, on OOM, is fatal
+  (CPU-renderer fallback). Switch application memory (about 3.2 GB, shared with the 128 MiB guest window, texture
+  cache 256 MB, and code/heap) leaves room for rings (at most 2 x 152 MiB) plus targets (about 225 MiB peak); this is
+  an estimate, **unmeasured on console**.

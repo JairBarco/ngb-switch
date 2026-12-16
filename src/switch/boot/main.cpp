@@ -10,30 +10,47 @@
 //   - settings overlay (M6): Minus+R, settings.toml next to the NRO; an open menu parks the guest at the scheduler's
 //     service tick (PauseGate, follow-up F1);
 //   - input (F5): the pad after the overlay goes to the Xbox gamepad bridge (platform/xbox_pad_bridge.hpp) the USB/XID
-//     model reads; its rumble comes back to the pad;
-//   - save paths: E:\ and T:\ folders on the SD card before the boot (PLATFORM_CODE.md section 4).
+//     model reads; its rumble comes back to the pad. Sampled late (ADR 0031): right before each guest vblank by the
+//     vblank hook (platform/input_pump.hpp), by this loop only while the guest is not sampling (parked, not started);
+//   - frame pacing (ADR 0031): the fps target sets the display's FIFO swap interval (1 = 60, 2 = a 30 lock that holds
+//     each frame for two vblanks); the guest's vblank stays 60 Hz, anchored to the wall clock; PresentPacer measures the
+//     cadence and the frame-time readout gets CPU and GPU work per frame;
+//   - save paths: E:\ and T:\ folders on the SD card before the boot (PLATFORM_CODE.md section 4);
+//   - first boot on a fresh root: the title quick-reboots into itself once its cache partition is set up; the NRO
+//     asks the homebrew loader to start it again (relaunch.hpp, at most 3 times) and exits.
 // Without a display (no backend opens) it falls back to the console report.
 #include <switch.h>
 
 #include <atomic>
 #include <functional>
 #include <mutex>
+#include <chrono>
 #include <cstdio>
+#include <memory>
 #include <string>
+#include <vector>
 
 #include "boot_runtime.h"
 #include "boot_scene.hpp"
 #include "display_stack.hpp"
 #include "game_frames.hpp"
+#include "apu_audio.hpp"
+#include "audio_sink.hpp"
+#include "audout_sink.hpp"
+#include "nv_renderer.hpp"
+#include "frame_pacing.hpp"
 #include "hello_scene.hpp"
+#include "input_pump.hpp"
 #include "ngb/version.h"
 #include "pad_backend.hpp"
 #include "path_map.hpp"
+#include "relaunch.hpp"
 #include "session.hpp"
 #include "settings_bridge.hpp"
 #include "thread_cores.hpp"
 #include "xbox_pad_bridge.hpp"
 #if NGB_HAVE_PGRAPH_VK
+#include "vk_compositor.hpp"
 #include "vk_renderer.hpp"
 #endif
 
@@ -58,6 +75,53 @@ Result pin_current_thread(platform::ThreadRole r) {
     return svcSetThreadCoreMask(CUR_THREAD_HANDLE, g_cores.ideal(r), (u32)g_cores.affinity(r));
 }
 
+// Audio (ADR 0027): the APU voice mixer on its own thread, on the presenter's core at priority 0x2B
+// (platform::audio_core, kAudioThreadPriority); audout drains the ring the thread fills (3 x 1024 frames).
+struct GameAudio {
+    platform::AudioRing ring{4800};
+    sw::AudoutSink out;
+    platform::RingSink sink{ring, 100, [this] { out.poll(); }};
+    std::unique_ptr<dev::ApuAudio> engine;
+    bool start(std::string* how) {
+        if (!out.init(&ring)) {
+            char b[64];
+            std::snprintf(b, sizeof b, "audout init failed rc=0x%x, no sound", (unsigned)out.last_error());
+            *how = b;
+            out.shutdown();
+            return false;
+        }
+        dev::ApuAudio::Options o;
+        o.timeline_seconds = 0;
+        o.on_thread_start = [] {
+            const int core = platform::audio_core(g_cores);
+            if (core >= 0) svcSetThreadCoreMask(CUR_THREAD_HANDLE, core, 1u << core);
+            svcSetThreadPriority(CUR_THREAD_HANDLE, platform::kAudioThreadPriority);
+        };
+        engine.reset(new dev::ApuAudio(&sink, o));
+        dev::set_apu_voice_tap(engine.get());
+        engine->start();
+        *how = "audout 48000 Hz stereo, core " + std::to_string(platform::audio_core(g_cores)) + " priority 0x2b";
+        return true;
+    }
+    std::string summary() const {
+        if (!engine) return "off";
+        const auto st = engine->stats();
+        char b[256];
+        std::snprintf(b, sizeof b, "vp_frames=%llu dropped=%llu out_frames=%llu nonsilent=%llu mix_us_per_block=%.1f "
+                      "ring_underruns=%llu sink_dropped=%llu", (unsigned long long)st.frames_in,
+                      (unsigned long long)st.frames_dropped, (unsigned long long)st.out_frames,
+                      (unsigned long long)st.nonsilent_frames, st.blocks ? st.mix_ns / 1e3 / st.blocks : 0.0,
+                      (unsigned long long)ring.underrun_events(), (unsigned long long)sink.dropped());
+        return b;
+    }
+    void stop() {
+        if (!engine) return;
+        engine->stop();
+        dev::set_apu_voice_tap(nullptr);
+        out.shutdown();
+    }
+};
+
 struct BootJob {
     std::string argv0;
     char status[1024] = {};
@@ -78,9 +142,95 @@ present::OutputMode console_mode() {
 settings::OperationMode to_settings(present::OutputMode m) {
     return m == present::OutputMode::Docked ? settings::OperationMode::Docked : settings::OperationMode::Handheld;
 }
+// The language the game boots in: [general] game_language from settings.toml, or for "auto" the Switch system language
+// (setGetSystemLanguage + setMakeLanguage), mapped to the nearest Xbox language. Falls back to English.
+unsigned game_xbox_language(const std::string& root, std::string* how) {
+    const settings::LoadResult lr = settings::load_from_file(root + "/settings.toml");
+    int sw_lang = -1;
+    if (R_SUCCEEDED(setInitialize())) {
+        u64 code = 0;
+        SetLanguage l = SetLanguage_ENUS;
+        if (R_SUCCEEDED(setGetSystemLanguage(&code)) && R_SUCCEEDED(setMakeLanguage(code, &l))) sw_lang = static_cast<int>(l);
+        setExit();
+    }
+    const settings::GameLanguage gl = settings::resolve_game_language(lr.settings.general, sw_lang, "");
+    if (how) *how = std::string(to_string(lr.settings.general.game_language)) + " -> " + to_string(gl);
+    return static_cast<unsigned>(gl);
+}
 u64 now_ms() { return armTicksToNs(armGetSystemTick()) / 1000000ull; }
+std::int64_t now_ns() { return static_cast<std::int64_t>(armTicksToNs(armGetSystemTick())); }
+
+// Work measurement for the frame-time readout (ADR 0031). Thread CPU time from the kernel's per-thread tick count
+// (svcGetInfo ThreadTickCount, 13.0.0+; the deprecated id before that; libnx svc.h). Unverified on a console: -1 when
+// the kernel refuses, and the readout then shows no work time (the Enhanced gate stays closed).
+std::atomic<Handle> g_render_thread{INVALID_HANDLE};
+std::int64_t thread_cpu_ns(Handle h) {
+    if (h == INVALID_HANDLE) return -1;
+    u64 t = 0;
+    if (R_SUCCEEDED(svcGetInfo(&t, InfoType_ThreadTickCount, h, TickCountInfo_Total)) ||
+        R_SUCCEEDED(svcGetInfo(&t, InfoType_ThreadTickCountDeprecated, h, TickCountInfo_Total)))
+        return static_cast<std::int64_t>(armTicksToNs(t));
+    return -1;
+}
+// The display's vsync event (vi service, libnx services/vi.h): the presenter starts each frame right after a vsync so at
+// most one frame waits in the FIFO queue (ADR 0031, vsync lock). Unverified on a console: whether an application may
+// take the default display's vsync event next to the applet's own layer. Without it the presenter blocks on the
+// swapchain's acquire as before (two frames queued, one display frame more latency).
+struct VsyncEvent {
+    ViDisplay disp{};
+    Event ev{};
+    bool vi = false, open = false, ok = false;
+    void init() {
+        vi = R_SUCCEEDED(viInitialize(ViServiceType_Default));
+        open = vi && R_SUCCEEDED(viOpenDefaultDisplay(&disp));
+        ok = open && R_SUCCEEDED(viGetDisplayVsyncEvent(&disp, &ev));
+    }
+    bool wait(u64 timeout_ns) {
+        if (!ok || R_FAILED(eventWait(&ev, timeout_ns))) return false;
+        eventClear(&ev);   // in case the event is not auto-clearing: one wake per vsync
+        return true;
+    }
+    void close() {
+        if (ok) eventClose(&ev);
+        if (open) viCloseDisplay(&disp);
+        if (vi) viExit();
+        ok = open = vi = false;
+    }
+};
+// GPU busy fraction from the GPU driver's PMU load (permille) on /dev/nvhost-ctrl-gpu, the counter system overlays read
+// (NVGPU_GPU_IOCTL_PMU_GET_GPU_LOAD = 0x80044715, as used by Status-Monitor-Overlay,
+// https://github.com/masagrator/Status-Monitor-Overlay, source/Utils.hpp; unverified here). It is the whole GPU's
+// load, the compositor included, so it can only overstate this title's GPU time (safe for the Enhanced gate). -1 when
+// the device or the ioctl is not available.
+struct GpuLoad {
+    u32 fd = 0;
+    bool ok = false, nv = false;
+    void open() {
+        nv = R_SUCCEEDED(nvInitialize());
+        ok = nv && R_SUCCEEDED(nvOpen(&fd, "/dev/nvhost-ctrl-gpu"));
+    }
+    double busy() {
+        if (!ok) return -1;
+        u32 permille = 0;
+        if (R_FAILED(nvIoctl(fd, 0x80044715u, &permille)) || permille > 1000) return -1;
+        return permille / 1000.0;
+    }
+    void close() {
+        if (ok) nvClose(fd);
+        if (nv) nvExit();
+        ok = nv = false;
+    }
+};
 
 constexpr size_t kBootStack = 8u << 20;   // the guest runs as fibers on this thread; size is a guess (unverified)
+
+// Same-title relaunch (relaunch.hpp): asks the homebrew loader to start this NRO again after it exits. False when the
+// loader cannot chain (no next-load support) or the path cannot be passed; the run's status stays on screen then.
+bool set_next_load_self(const std::string& nro, int count) {
+    if (!envHasNextLoad()) return false;
+    const std::string args = boot::next_load_argv(nro, count);
+    return !args.empty() && R_SUCCEEDED(envSetNextLoad(nro.c_str(), args.c_str()));
+}
 
 // Old behaviour, kept as the fallback when no display backend opens: console text, boot on this thread.
 int console_fallback(int argc, char** argv, const char* version) {
@@ -93,7 +243,14 @@ int console_fallback(int argc, char** argv, const char* version) {
     std::printf("%s (game build, console fallback)\nsave paths: %s\n\nBooting...\n", version, saves);
     consoleUpdate(NULL);
     char status[1024];
+    const int relaunches = boot::relaunch_count(argc, argv);
+    ngb_boot_set_log_append(relaunches > 0);
     ngb_boot_runtime_init(argc > 0 ? argv[0] : "", status, sizeof status);
+    if (boot::should_relaunch(ngb_boot_relaunch_requested() != 0, relaunches) &&
+        set_next_load_self(argc > 0 ? argv[0] : "", relaunches)) {
+        consoleExit(NULL);
+        return 0;
+    }
     std::printf("%s\n\nPress + to exit.\n", status);
     while (appletMainLoop()) {
         padUpdate(&pad);
@@ -109,7 +266,10 @@ boot::GameFrames* start_renderer(sw::DisplayStack& display, const std::function<
     // Never destroyed: a guest thread may still be inside the tap when main returns (the process exits right after).
     boot::GameFrames* gf = new boot::GameFrames;
     boot::GameFrames::Options o;
-    o.on_render_thread = [] { pin_current_thread(platform::ThreadRole::Render); };
+    o.on_render_thread = [] {
+        pin_current_thread(platform::ThreadRole::Render);
+        g_render_thread.store(threadGetCurHandle(), std::memory_order_release);   // CPU time for the frame-time readout
+    };
     std::string why = "presenter is not Vulkan";
 #if NGB_HAVE_VULKAN
     if (sw::VkBackend* vk = display.vulkan()) {
@@ -122,6 +282,7 @@ boot::GameFrames* start_renderer(sw::DisplayStack& display, const std::function<
         d.queue_family = vk->queue_family();
         d.queue = vk->queue();
         d.queue_lock = &boot::GameFrames::queue_lock();
+        d.anisotropy = vk->anisotropy_enabled();
         vk->set_queue_lock(d.queue_lock);   // both sides lock only around queue calls (R-06)
         if (gf->start_vulkan(&d, o, &why)) {
             gf->install();
@@ -155,7 +316,9 @@ int main(int argc, char** argv) {
     ml.open((root + "/boot-ui.log").c_str());
     auto milestone = [&](const char* n, const std::string& d = std::string()) { ml.emit(n, d); };
     namespace ms = present::milestone;
-    milestone(ms::kStart, std::string(version) + " game-build");
+    const int relaunches = boot::relaunch_count(argc, argv);
+    ngb_boot_set_log_append(relaunches > 0);   // boot.log keeps the boot that asked for the relaunch
+    milestone(ms::kStart, std::string(version) + " game-build relaunch=" + std::to_string(relaunches));
 
     // Core layout (R-05): this (main, presenter) thread goes on its core now; the render thread pins itself on its
     // first method, the boot thread is created on its core below.
@@ -188,7 +351,25 @@ int main(int argc, char** argv) {
     boot::GameFrames& frames = *start_renderer(display, milestone);
     static platform::XboxPadBridge pad_bridge;   // static: the guest may read it until the process exits
     platform::set_pad_source(&pad_bridge);
+    // Late input (ADR 0031): the guest's vblank hook samples the pad right before each vblank; the vblank is anchored
+    // to the wall clock so the guest's 60 Hz is real time. Static: the guest thread may call them until the process exits.
+    static sw::PadBackend pad;
+    pad.init();
+    static platform::InputPump pump(
+        pad_bridge, [](platform::SwitchPadState& s) { pad.poll(s); return pad.connected(); }, &now_ns);
+    ngb_boot_set_vblank_pacing(1, [](void* u) { static_cast<platform::InputPump*>(u)->on_guest_vblank(); }, &pump);
+    // Audio before the boot thread too: the APU picks the voice tap up when the boot attaches guest RAM.
+    static GameAudio audio;   // static: the guest may report voices until the process exits
+    {
+        std::string how;
+        milestone(audio.start(&how) ? "AUDIO" : "AUDIO_FAIL", how);
+    }
 
+    {
+        std::string how;
+        ngb_boot_set_xbox_language(game_xbox_language(root, &how));
+        milestone("GAME_LANGUAGE", how);
+    }
     BootJob job;
     job.argv0 = argv0;
     Thread boot_thread;
@@ -204,8 +385,6 @@ int main(int argc, char** argv) {
         return console_fallback(argc, argv, version);
     }
 
-    sw::PadBackend pad;
-    pad.init();
     overlay::SessionConfig sc;
     sc.settings_path = root + "/settings.toml";
     sc.mode = to_settings(mode);
@@ -221,12 +400,51 @@ int main(int argc, char** argv) {
     sc.pause = &pause;
     overlay::Session session(sc);
     session.on_saved = [&](const std::string& p) { milestone(ms::kSettingsSaved, "path=" + p); };
+    // F2: the renderer's quality follows the active graphics profile (internal resolution as a scale of the title's
+    // 480-line surface, anisotropic filtering). Applied by the render thread at the next flip.
+    auto apply_quality = [&](const settings::ResolvedGraphics& g) {
+        gfx::NvQuality q;
+        q.scale = g.render_height > 0 ? g.render_height / 480.0 : 1.0;
+        q.anisotropy = g.profile.anisotropic;
+        q.msaa = g.profile.msaa == settings::MsaaMode::X4 ? 4 : g.profile.msaa == settings::MsaaMode::X2 ? 2 : 1;
+        frames.set_quality(q);
+        char b[112];
+        std::snprintf(b, sizeof b, "scale=%.3f anisotropy=%d msaa=%d renderer=%s", q.scale, q.anisotropy, q.msaa,
+                      boot::GameFrames::kind_name(frames.kind()));
+        milestone("RENDER_QUALITY", b);
+    };
+    // Frame pacing (ADR 0031): the fps target of the active profile -> the display's swap interval and the pacer.
+    present::PresentPacer pacer;
+    present::PacingPlan plan;
+    VsyncEvent vsync;
+    vsync.init();
+    milestone("VSYNC_EVENT", vsync.ok ? "ok" : std::string("unavailable vi=") + (vsync.vi ? "1" : "0") +
+                                              " display=" + (vsync.open ? "1" : "0"));
+    bool plan_set = false;
+    auto apply_pacing = [&](const settings::ResolvedGraphics& g, bool force) {
+        const present::PacingPlan p = present::plan_pacing(g.profile.fps_mode);
+        if (!force && plan_set && p.swap_interval == plan.swap_interval) return;
+        plan = p;
+        plan_set = true;
+        const bool hw = pres->set_swap_interval(p.swap_interval);
+        pacer.configure(p.swap_interval, hw);
+        pacer.set_vsync_locked(hw && vsync.ok);
+        char b[192];
+        std::snprintf(b, sizeof b, "fps=%d label=%s swap_interval=%d hold=%s vsync_lock=%d guest_vblank_hz=%d backend=%s",
+                      p.target_fps, p.label, p.swap_interval, hw ? "display" : "software", pacer.vsync_locked() ? 1 : 0,
+                      p.guest_hz, pres->backend_name());
+        milestone("PACING", b);
+    };
+    apply_quality(settings::resolve(session.applied(), to_settings(mode)));
+    apply_pacing(settings::resolve(session.applied(), to_settings(mode)), true);
     session.on_apply = [&](const settings::Settings&, const settings::ResolvedGraphics& g) {
+        apply_quality(g);
+        apply_pacing(g, false);
         char b[128];
         std::snprintf(b, sizeof b, "mode=%s render=%dx%d output=%dx%d",
                       g.mode == settings::OperationMode::Docked ? "docked" : "handheld", g.render_width, g.render_height,
                       g.output_width, g.output_height);
-        milestone(ms::kSettingsApplied, b);   // the renderer consumes this once it exists (follow-up F2)
+        milestone(ms::kSettingsApplied, b);
     };
     {
         char b[256];
@@ -241,14 +459,77 @@ int main(int argc, char** argv) {
     overlay::DrawList dl;
     overlay::Image game_frame;
     bool have_game_frame = false;
+#if NGB_HAVE_PGRAPH_VK
+    // Zero-copy present (ADR 0025 amendment 6): the renderer's snapshot is blitted into the swapchain image and the
+    // overlay drawn on the GPU, on the shared device and queue. The CPU readback path stays as the fallback.
+    pgraph::VkCompositor compositor;
+    boot::GpuFrameRef gpu_frame;
+    bool have_gpu_frame = false;
+    if (frames.kind() == boot::GameFrames::Kind::Vulkan && display.vulkan()) {
+        sw::VkBackend* vk = display.vulkan();
+        pgraph::VkShared d;
+        d.gipa = sw::VkBackend::instance_proc_addr();
+        d.instance = vk->instance();
+        d.phys = vk->physical_device();
+        d.device = vk->device();
+        d.queue_family = vk->queue_family();
+        d.queue = vk->queue();
+        d.queue_lock = &boot::GameFrames::queue_lock();
+        if (compositor.open(d)) {
+            milestone("PRESENT_PATH", "zero-copy");
+        } else {
+            milestone("PRESENT_PATH", "readback reason=" + compositor.error());
+            frames.set_gpu_present(false);
+        }
+    } else {
+        frames.set_gpu_present(false);
+    }
+#endif
+    GpuLoad gpu_load;
+    gpu_load.open();
+    milestone("WORK_METER", std::string("gpu_load=") + (gpu_load.ok ? "nvhost-ctrl-gpu" : "unavailable") +
+                                " cpu=thread-ticks");
+    present::WorkMeter work;
+    const Handle main_thread = threadGetCurHandle();
+    std::vector<std::int64_t> cpu_now(3);
+    std::uint64_t stats_mark = 0;
     bool was_open = false, was_done = false;
     u64 last = now_ms();
     uint64_t prev_game = 0;
     int rc = 0;
     while (appletMainLoop()) {
+        // Vsync lock (ADR 0031): start the frame right after a display vsync, on every swap-interval-th one, so the
+        // newest guest frame and the newest pad state go into a frame that waits at most one vsync in the queue.
+        // A timeout (no vsync for 50 ms) presents anyway; PresentPacer::kVsyncSilentLimit timeouts in a row mean the
+        // event never fires for us: the lock turns off for good (queue depth 2, blocking on the acquire as before).
+        if (pacer.vsync_locked()) {
+            for (;;) {
+                if (!vsync.wait(50'000'000ull)) {
+                    if (pacer.on_vsync_timeout()) {
+                        vsync.close();   // apply_pacing locks again only while the event is open
+                        milestone("VSYNC_EVENT", "silent: lock off, queue depth 2");
+                    }
+                    break;
+                }
+                if (pacer.on_vsync(now_ns())) break;
+            }
+        }
         const u64 t = now_ms();
         const int dt = static_cast<int>(t - last > 100 ? 100 : t - last);
         last = t;
+        {
+            // Frame-time readout (ADR 0029, 0031): present-to-present interval, plus the busiest thread's CPU time (guest,
+            // render, presenter) and the GPU's busy time over the same interval, kept apart.
+            static auto prev_frame = std::chrono::steady_clock::now();
+            const auto now_f = std::chrono::steady_clock::now();
+            const double frame_ms = std::chrono::duration<double, std::milli>(now_f - prev_frame).count();
+            prev_frame = now_f;
+            cpu_now[0] = thread_cpu_ns(boot_thread.handle);
+            cpu_now[1] = thread_cpu_ns(g_render_thread.load(std::memory_order_acquire));
+            cpu_now[2] = thread_cpu_ns(main_thread);
+            const present::WorkSample ws = work.on_frame(cpu_now, gpu_load.busy(), frame_ms);
+            session.ctl().push_frame_split(frame_ms, ws.cpu_ms, ws.gpu_ms);
+        }
 
         const present::OutputMode m = console_mode();
         if (m != pres->mode()) {
@@ -258,12 +539,15 @@ int main(int argc, char** argv) {
                 break;
             }
             session.set_mode(to_settings(m));
+            apply_quality(settings::resolve(session.applied(), to_settings(m)));   // the profile follows the mode
             session.set_surface(pres->extent().w, pres->extent().h);
             milestone(ms::kModeChange, std::string("mode=") + present::mode_name(m));
         }
 
-        platform::SwitchPadState ps;
-        pad.poll(ps);
+        // The newest pad sample: the guest's vblank hook keeps it fresh; this loop polls itself only when it is older
+        // than a vblank and a bit (guest parked by the menu, not started yet, or running below 60).
+        bool pad_connected = false;
+        const platform::SwitchPadState ps = pump.latest(20'000'000, &pad_connected);
         overlay::PadFrame pf;
         pf.buttons = ps.buttons;
         pf.lx = ps.lx;
@@ -275,22 +559,35 @@ int main(int argc, char** argv) {
             milestone(ms::kGamePause, std::string("requested=") + (session.pause_requested() ? "1" : "0") +
                                           " parked=" + (ngb_boot_parked() ? "1" : "0"));
         }
-        // Game input (F5): the buttons the overlay lets through, neutral while the menu is open, to the Xbox pad the
-        // USB/XID model reads; its rumble comes back to the pad.
+        // Game input (F5): the overlay's verdict (neutral while the menu is open, chord stripped, held-at-close buttons
+        // swallowed) becomes the pump's filter; the pump publishes every sample through it to the Xbox pad the USB/XID
+        // model reads (and re-publishes the newest one now). Its rumble comes back to the pad.
         {
-            platform::SwitchPadState gs = ps;
-            gs.buttons = out.game_buttons;
-            const platform::InputConfig icfg = platform::input_config_from(session.applied().input);
-            pad_bridge.publish(0, gs, pad.connected(), out.block_game_input, icfg);
+            platform::InputPump::Filter f;
+            f.block = out.block_game_input;
+            f.chord = out.chord;
+            f.swallow = out.swallow;
+            f.cfg = platform::input_config_from(session.applied().input);
+            pump.set_filter(f);
             platform::RumbleValue rv;
-            if (pad_bridge.take_rumble(0, icfg.rumble_strength, rv)) pad.rumble(rv);
+            pump.take_rumble(f.cfg.rumble_strength, rv, [](const platform::RumbleValue& v) { pad.rumble(v); });
         }
+        (void)pad_connected;
         const uint64_t down = out.game_buttons & ~prev_game;
         prev_game = out.game_buttons;
         const bool done = job.done.load(std::memory_order_acquire);
         if (done && !was_done) {
             was_done = true;
             milestone("BOOT_DONE", "rc=" + std::to_string(job.rc));
+            if (ngb_boot_relaunch_requested()) {
+                // First boot on a fresh root: the title set up its cache partition and quick-reboots into itself.
+                if (boot::should_relaunch(true, relaunches) && set_next_load_self(argv0, relaunches)) {
+                    milestone("RELAUNCH", "count=" + std::to_string(relaunches + 1));
+                    break;
+                }
+                milestone("RELAUNCH_SKIPPED", "count=" + std::to_string(relaunches) +
+                                                  " next_load=" + (envHasNextLoad() ? "1" : "0"));
+            }
         }
         if (!session.menu().is_open() && (down & platform::SW_PLUS)) {
             milestone(ms::kExitRequested, "reason=button-plus");
@@ -299,7 +596,17 @@ int main(int argc, char** argv) {
 
         // The newest flipped game frame, if the renderer produced one; the last one is re-presented while the guest
         // is parked or between flips.
-        if (frames.take(game_frame) && !have_game_frame) {
+        bool gpu_path = false;
+#if NGB_HAVE_PGRAPH_VK
+        gpu_path = compositor.is_open() && frames.gpu_present() && frames.kind() == boot::GameFrames::Kind::Vulkan &&
+                   pres->gpu_capable();
+        if (gpu_path && frames.take_gpu(&gpu_frame) && !have_gpu_frame) {
+            have_gpu_frame = true;
+            milestone("FIRST_GAME_FRAME", std::to_string(gpu_frame.w) + "x" + std::to_string(gpu_frame.h) + " gpu");
+        }
+        if (have_gpu_frame) have_game_frame = true;
+#endif
+        if (!gpu_path && frames.take(game_frame) && !have_game_frame) {
             have_game_frame = true;
             milestone("FIRST_GAME_FRAME", std::to_string(game_frame.w) + "x" + std::to_string(game_frame.h));
         }
@@ -314,8 +621,39 @@ int main(int argc, char** argv) {
             present::build_boot(dl, pres->extent(), bi);
         }
         session.draw(dl);
-        const bool presented = have_game_frame ? pres->present_over(&game_frame, dl, present::kBootClear)
-                                               : pres->present(dl, present::kBootClear);
+        // Software hold only when the display cannot hold frames itself (no swap interval): never present earlier than
+        // the previous present plus the cadence (PresentPacer). With FIFO interval N the display does it.
+        if (const std::int64_t w = pacer.wait_before_present(now_ns())) svcSleepThread(w);
+        bool presented = false;
+#if NGB_HAVE_PGRAPH_VK
+        bool recorded = true;   // false only when the compositor itself failed (not a dropped or out-of-date frame)
+        if (gpu_path) {
+            presented = pres->present_gpu([&](const present::GpuTarget& t, present::GpuTargetState* st) {
+                pgraph::GpuFrame f;
+                f.image = reinterpret_cast<VkImage>(static_cast<std::uintptr_t>(gpu_frame.image));
+                f.view = reinterpret_cast<VkImageView>(static_cast<std::uintptr_t>(gpu_frame.view));
+                f.format = static_cast<VkFormat>(gpu_frame.format);
+                f.layout = static_cast<VkImageLayout>(gpu_frame.layout);
+                f.w = gpu_frame.w;
+                f.h = gpu_frame.h;
+                recorded = compositor.record(t, have_gpu_frame ? &f : nullptr, dl, present::kBootClear,
+                                             pgraph::VkCompositor::Filter::Linear, st);
+                return recorded;
+            });
+            if (!presented && !recorded && !(display.vulkan() && display.vulkan()->fatal())) {
+                // Not a device loss: the GPU path itself failed. Back to readback per flip, CPU composition.
+                milestone("PRESENT_PATH", "readback reason=gpu-present-failed " + compositor.error());
+                frames.set_gpu_present(false);
+                gpu_path = false;
+                have_gpu_frame = false;
+                have_game_frame = false;
+                continue;
+            }
+        }
+#endif
+        if (!gpu_path)
+            presented = have_game_frame ? pres->present_over(&game_frame, dl, present::kBootClear)
+                                        : pres->present(dl, present::kBootClear);
         // R-06: Vulkan failed mid-run. The renderer switches to the CPU on its own thread (GameFrames::gpu_lost);
         // the presenter switches to the framebuffer here, and the device goes once the renderer has released it.
         bool lost = frames.gpu_lost();
@@ -332,22 +670,63 @@ int main(int argc, char** argv) {
                 break;
             }
             session.set_surface(pres->extent().w, pres->extent().h);
+            apply_pacing(settings::resolve(session.applied(), to_settings(pres->mode())), true);   // the new backend's interval
             continue;
         }
         if (frames.gpu_lost()) {
             frames.release_lost_gpu();
+#if NGB_HAVE_PGRAPH_VK
+            compositor.close();   // its objects live on the lost device
+            have_gpu_frame = false;
+#endif
             display.release_vulkan();
         }
+#if NGB_HAVE_VULKAN
+        // Acquire timeout or OUT_OF_DATE at present: the frame was dropped and the next one recreates the swapchain.
+        if (!presented && !lost && display.vulkan() && display.vulkan()->frame_dropped()) continue;
+#endif
         if (!presented) {
             milestone(ms::kFail, "present");
             rc = 1;
             break;
         }
+        pacer.on_presented(now_ns());
+        // Every 10 s at the target rate: the cadence (jitter = standard deviation of the present intervals), the guest
+        // vblank's real-time anchor and where the pad was sampled. Shareable numbers only (no guest data).
+        if (pacer.stats().count() >= stats_mark + 600u / static_cast<unsigned>(plan.swap_interval)) {
+            stats_mark = pacer.stats().count();
+            const present::FrameTimeStats& st = pacer.stats();
+            const std::uint64_t* h = st.vblank_histogram();
+            unsigned long long vb = 0, rean = 0;
+            long long lw = 0, nw = 0, waited = 0;
+            ngb_boot_vblank_clock(&vb, &lw, &nw, &rean, &waited);
+            const platform::InputPump::Stats is = pump.stats();
+            char b[400];
+            std::snprintf(b, sizeof b,
+                          "fps=%d n=%llu mean_ms=%.3f sd_ms=%.3f p99_ms=%.3f max_ms=%.3f late=%llu early=%llu "
+                          "vblanks_1..6=%llu,%llu,%llu,%llu,%llu,%llu guest_vblanks=%llu reanchors=%llu waited_ms=%lld "
+                          "pad_guest=%llu pad_presenter=%llu pad_skips=%llu",
+                          plan.target_fps, (unsigned long long)st.count(), st.mean(), st.stddev(), st.percentile(99),
+                          st.max(), (unsigned long long)st.late(), (unsigned long long)st.early(),
+                          (unsigned long long)h[1], (unsigned long long)h[2], (unsigned long long)h[3],
+                          (unsigned long long)h[4], (unsigned long long)h[5], (unsigned long long)h[6], vb, rean,
+                          waited / 1000000, (unsigned long long)is.guest_polls, (unsigned long long)is.presenter_polls,
+                          (unsigned long long)is.guest_busy_skips);
+            milestone("PACING_STATS", b);
+        }
     }
+    gpu_load.close();
+    vsync.close();
     ngb_boot_pause(0);   // never leave the guest parked at exit
+    ngb_boot_set_vblank_pacing(0, nullptr, nullptr);   // the guest may still raise vblanks while the process exits
     pad.rumble_stop();
     milestone("RENDERER_STATS", frames.summary() + " pad_publishes=" + std::to_string(pad_bridge.publishes()));
     frames.stop();       // joins the render thread; the shared device is idle after it
+#if NGB_HAVE_PGRAPH_VK
+    compositor.close();
+#endif
+    milestone("AUDIO_STATS", audio.summary());
+    audio.stop();
     pres->close();
     ngb_boot_runtime_exit();
     milestone(rc == 0 ? ms::kExitOk : ms::kFail, "frames=" + std::to_string(pres->stats().frames));

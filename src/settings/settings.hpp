@@ -3,19 +3,61 @@
 // per-mode (docked/handheld) profile resolution. Portable C++17, no Switch or game dependency.
 // Design: docs/architecture/SETTINGS.md, docs/adr/0007-settings-architecture.md
 #pragma once
+#include <array>
+#include <cstdint>
 #include <string>
 #include <vector>
 
 namespace ngb::settings {
 
-constexpr int kConfigVersion = 4;
+constexpr int kConfigVersion = 6;
 
 enum class OperationMode { Handheld, Docked };
 enum class ProfileSelect { Auto, Handheld, Docked };  // Auto follows the console's operation mode
 enum class ResolutionPreset { Auto, P480, P720, P1080, Scale };
 enum class ShadowQuality { Off, Low, Medium, High };
 enum class MsaaMode { Off = 0, X2 = 1, X4 = 2 };  // ADR 0002 section 4 "Anti-aliasing"; numeric values are menu choice indices
-enum class ControllerLayout { XboxPosition, NintendoLabel };
+// The Xbox XC_LANGUAGE set the game reads at boot (ExQueryNonVolatileSetting index 7; nxdk xboxkrnl.h, xboxdevwiki
+// "EEPROM"). Values after Auto equal the Xbox ids (1 English .. 9 Portuguese). The disc may offer only some of them; the game
+// falls back to its own default for the rest (docs/architecture/SETTINGS.md section 9).
+enum class GameLanguage { Auto = 0, English, Japanese, German, French, Spanish, Italian, Korean, ChineseTrad, Portuguese };
+enum class ControllerLayout { XboxPosition, NintendoLabel };  // legacy key `layout`, kept in step with ControllerPreset (v6)
+// v6 (ADR 0029): the player-facing controls layouts. Numeric values are the menu choice indices.
+//   Switch  : Nintendo labels, Switch A/B/X/Y act as the same-named Xbox buttons.
+//   Xbox    : the original Xbox positions (default; SETTINGS-Q1): Switch B = Xbox A at the bottom ...
+//   Classic : Xbox positions with the triggers on L/R and Black/White on ZL/ZR (finger positions of the original pad).
+//   Custom  : the per-button table [controls].
+enum class ControllerPreset { Switch = 0, Xbox = 1, Classic = 2, Custom = 3 };
+// The twelve remappable Xbox inputs and the twelve Switch buttons that can drive them. A map assigns one Switch button to
+// each Xbox input and is always a permutation, so no input is lost and no button is used twice. The D-pad is not remappable.
+constexpr int kControlCount = 12;
+enum class XboxInput : int { A, B, X, Y, Black, White, Start, Back, LT, RT, LThumb, RThumb };
+enum class SwitchButton : int { A, B, X, Y, L, R, ZL, ZR, Plus, Minus, LStick, RStick };
+struct ControlMap {
+    std::array<SwitchButton, kControlCount> src;  // src[XboxInput] = the Switch button that drives it
+    ControlMap();                                 // the Xbox preset
+    SwitchButton& operator[](XboxInput i) { return src[static_cast<std::size_t>(i)]; }
+    SwitchButton operator[](XboxInput i) const { return src[static_cast<std::size_t>(i)]; }
+    bool operator==(const ControlMap& o) const { return src == o.src; }
+    bool operator!=(const ControlMap& o) const { return src != o.src; }
+};
+ControlMap preset_map(ControllerPreset p);  // Custom returns the Xbox map
+// True when the map is a permutation. On false *why names the first problem ("Xbox A and Xbox B both use Switch A").
+bool control_map_valid(const ControlMap& m, std::string* why = nullptr);
+// Gives Xbox input `in` the Switch button `b`; the input that had `b` takes the button `in` had (a swap), so the map stays valid.
+void assign_control(ControlMap& m, XboxInput in, SwitchButton b);
+// Text diagram (three lines, each "Switch=Xbox" pairs): faces, shoulders and triggers, system and sticks.
+// Example, Xbox preset: "X=Y Y=X A=B B=A" / "L=Black R=White ZL=LT ZR=RT" / "+=Start -=Back LS=L3 RS=R3".
+std::array<std::string, 3> control_diagram(const ControlMap& m);
+// The same, as the names used in the file.
+const char* to_string(ControllerPreset);
+const char* to_string(XboxInput);
+const char* to_string(SwitchButton);
+
+// Quality presets (ADR 0029): a bundle of existing per-profile graphics keys. Not stored; the preset shown is detected from
+// the values ("Custom" when they match no bundle). Numeric values are the menu choice indices.
+enum class QualityPreset { Performance = 0, Balanced = 1, Quality = 2, Enhanced = 3, Custom = 4 };
+constexpr int kQualityPresetCount = 5;
 // Frame-rate mode (ADR 0004). Fps60: one game tick per presented frame. TwoTick30: the game's own 2-tick mode, 30 fps at
 // full game speed (the MVP); needs a build that can force it. Present30: shows every second frame while the game still
 // runs 60 ticks per second, so it does NOT reduce CPU load (ADR 0004 rejects it as a performance mode); kept only as a
@@ -48,6 +90,10 @@ struct General {
     // Empty = the default, kDefaultOverlayChord. Validated on load: 2-4 distinct known names.
     std::string overlay_chord;
     bool hud = true;                     // v4: show the game's HUD (cosmetic)
+    bool frame_time_hud = false;         // v6: compact frame-time readout (graph, average, over-budget warning); never changes settings
+    // v5: language the game itself runs in (file key game_language). Auto follows the Switch system language. Needs a
+    // restart: the game reads XC_LANGUAGE once at boot. `language` above is only the overlay's own text language.
+    GameLanguage game_language = GameLanguage::Auto;
 };
 
 constexpr const char* kDefaultOverlayChord = "minus+r";  // decision ADR2-Q7 (DECISIONS_LOG.md)
@@ -59,13 +105,26 @@ const std::vector<std::string>& chord_button_names();
 bool normalize_chord(const std::string& text, std::string* canonical);
 
 struct Input {
-    ControllerLayout layout = ControllerLayout::XboxPosition;
+    ControllerLayout layout = ControllerLayout::XboxPosition;  // legacy: derived from layout_preset on load and save
+    ControllerPreset layout_preset = ControllerPreset::Xbox;   // v6
+    ControlMap custom;                                         // v6: [controls], used when layout_preset is Custom
     double deadzone_left = 0.15;   // fraction of full deflection, 0..0.9
     double deadzone_right = 0.15;
     int rumble_strength = 100;     // 0..100, 0 disables rumble
     int camera_sensitivity = 100;  // v4: percent, 25..200
     bool invert_camera_y = false;  // v4
 };
+
+// The control map in force for an [input] section.
+ControlMap effective_control_map(const Input& in);
+// Presets and detection. `docked` picks the profile family (the bundles differ: handheld 720p panel vs 1080p TV).
+// `two_tick` tells whether this build can force the game's 2-tick mode: without it Performance uses the present-only 30 cap
+// (no CPU saving, ADR 0004) and detection accepts either.
+void apply_quality_preset(GraphicsProfile& p, QualityPreset q, bool docked, bool two_tick);
+QualityPreset detect_quality_preset(const GraphicsProfile& p, bool docked, bool two_tick);
+const char* to_string(QualityPreset);
+// What the file/menu call each preset, plus the experimental flag the menu and docs repeat.
+inline bool quality_is_experimental(QualityPreset q) { return q == QualityPreset::Enhanced; }
 
 struct Audio {
     int master_volume = 100;       // v4: percent, 0..100; scales the audout sink gain (the console volume still applies)
@@ -136,7 +195,23 @@ const char* to_string(ResolutionPreset);
 const char* to_string(ShadowQuality);
 const char* to_string(ControllerLayout);
 const char* to_string(ProfileSelect);
+const char* to_string(GameLanguage);  // "auto", "english", ..., "chinese_trad", "portuguese"
 const char* to_string(MsaaMode);  // "off", "2x", "4x"
 const char* to_string(FpsMode);  // "60", "30_present", "30_2tick"
+
+
+// Game language resolution (Auto -> nearest Xbox language).
+// libnx SetLanguage values (switch/services/set.h): 0 Ja, 1 EnUS, 2 Fr, 3 De, 4 It, 5 Es, 6 Zhcn, 7 Ko, 8 Nl, 9 Pt, 10 Ru,
+// 11 Zhtw, 12 EnGB, 13 FrCA, 14 Es419, 15 Zhhans, 16 Zhhant, 17 PtBR. Languages the Xbox lacks (Nl, Ru) map to English; all
+// Chinese variants map to Traditional (the only Chinese Xbox language). Negative or unknown: English.
+GameLanguage game_language_from_switch(int libnx_set_language);
+// "ja_JP.UTF-8", "zh-TW", "pt_BR", "de" ...: only the language part (and zh region) is used. Null, "C", "POSIX", unknown: English.
+GameLanguage game_language_from_locale(const char* locale);
+// Host fallback: LC_ALL, LC_MESSAGES, LANG (first non-empty) through game_language_from_locale.
+GameLanguage host_game_language();
+// Concrete language (never Auto). switch_language < 0 means "not on a Switch / unknown": the host locale is used.
+GameLanguage resolve_game_language(const General& g, int switch_language, const char* locale = nullptr);
+// The XC_LANGUAGE value for KernelConfig::language (1..9).
+uint32_t xbox_language_id(const General& g, int switch_language, const char* locale = nullptr);
 
 }  // namespace ngb::settings

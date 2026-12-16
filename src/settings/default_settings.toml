@@ -1,10 +1,14 @@
 # ngb-switch settings. Edit freely; the in-game menu rewrites this file.
 # Invalid values are ignored with a warning in the log and replaced by defaults.
-config_version = 4
+config_version = 6
 
 [general]
 # language: "auto" follows the console language
 language = "auto"
+# game_language: language the game runs in: auto (Switch system language), english, japanese, german, french,
+# spanish, italian, korean, chinese_trad, portuguese. Applies after a restart. If the disc lacks the language the
+# game uses its own default.
+game_language = "auto"
 # profile_select: auto (follow docked/handheld), handheld or docked (force one profile)
 profile_select = "auto"
 # performance_overlay: show fps / frame time on screen
@@ -17,12 +21,17 @@ overlay_high_contrast = false
 # overlay_chord = "minus+r"
 # hud: show the game's HUD (off is cosmetic only)
 hud = true
+# frame_time_hud: small on-screen frame-time graph with the average and an over-budget warning. It only shows; it never
+#   changes a setting (no automatic switching).
+frame_time_hud = false
 
 [input]
-# layout: xbox_position (physical position kept: Switch B = Xbox A at the bottom, Switch A = Xbox B at the right,
-#         Switch Y = Xbox X at the left, Switch X = Xbox Y at the top)
-#         nintendo_label (button names match: Switch A = Xbox A, B = B, X = X, Y = Y, so positions swap)
-layout = "xbox_position"
+# layout_preset: switch (Nintendo labels: Switch A/B/X/Y act as the same-named Xbox buttons), xbox (original Xbox
+#   positions, the default: Switch B = Xbox A at the bottom, A = B at the right, Y = X at the left, X = Y at the top),
+#   classic (Xbox positions, triggers on L/R and Black/White on ZL/ZR) or custom (the [controls] table below).
+#   Black/White sit on L/R in switch and xbox. The menu chord (Minus+R by default) is read before any mapping and
+#   cannot be remapped away.
+layout_preset = "xbox"
 # deadzone_left / deadzone_right: stick dead zone as a fraction of full travel (0.0 - 0.9)
 deadzone_left = 0.15
 deadzone_right = 0.15
@@ -33,12 +42,31 @@ camera_sensitivity = 100
 # invert_camera_y: invert the vertical camera axis
 invert_camera_y = false
 
+[controls]
+# Used when layout_preset = "custom". Each Xbox input names the Switch button that drives it: a b x y l r zl zr plus
+# minus lstick rstick. Every Switch button must be used exactly once (a swap, never a copy); otherwise the whole table
+# is ignored with a warning. The D-pad is fixed.
+a = "b"
+b = "a"
+x = "y"
+y = "x"
+black = "l"
+white = "r"
+start = "plus"
+back = "minus"
+lt = "zl"
+rt = "zr"
+lthumb = "lstick"
+rthumb = "rstick"
+
 [audio]
 # master_volume: percent (0 - 100) of the console volume; output is stereo (fixed, audout has no 5.1)
 master_volume = 100
 
 [docked]
 # Used when the console is docked (TV).
+# Quality preset these values match (not a key; the menu bundles keys into Performance, Balanced, Quality, Enhanced and
+# shows Custom when they match none): balanced
 # resolution_preset: auto (720p handheld / 1080p docked), 480p, 720p, 1080p, scale
 resolution_preset = "auto"
 # resolution_scale: used only when preset = "scale". Internal height = 480 * scale (0.5 - 4.5).
@@ -65,6 +93,8 @@ lower_detail = true
 
 [handheld]
 # Used in handheld / tabletop mode.
+# Quality preset these values match (not a key; the menu bundles keys into Performance, Balanced, Quality, Enhanced and
+# shows Custom when they match none): balanced
 # resolution_preset: auto (720p handheld / 1080p docked), 480p, 720p, 1080p, scale
 resolution_preset = "auto"
 # resolution_scale: used only when preset = "scale". Internal height = 480 * scale (0.5 - 4.5).

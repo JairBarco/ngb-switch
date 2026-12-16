@@ -18,10 +18,14 @@
 #include "pause.hpp"
 #include "path_map.hpp"
 #include "rt_boot.hpp"
+#include "vblank.hpp"
 
 namespace {
 std::string g_log_path;
+unsigned g_xbox_language = 1;
 ngb::overlay::PauseGate g_gate;   // the overlay's pause request, served at the scheduler's service tick (F1)
+bool g_log_append = false;        // a same-title relaunch keeps the previous boot's log
+bool g_relaunch_same = false;     // the last run ended with a quick reboot into the same title
 
 void gate_service_point(void* gate) { static_cast<ngb::overlay::PauseGate*>(gate)->service_point(); }
 }
@@ -30,12 +34,13 @@ int ngb_boot_runtime_init(const char* argv0, char* status, size_t size) {
     ngb::boot::BootOptions o;
     o.root = ngb::platform::root_from_argv0(argv0);
     o.xbe_path = o.root + "/game/default.xbe";
+    o.xbox_language = g_xbox_language;
     o.time_limit_ns = 60'000'000'000ll;
     o.service_point = &gate_service_point;
     o.service_user = &g_gate;
     g_log_path = o.root + "/boot.log";
     static FILE* logf = nullptr;
-    logf = std::fopen(g_log_path.c_str(), "w");
+    logf = std::fopen(g_log_path.c_str(), g_log_append ? "a" : "w");
     o.log = [](const std::string& m) {
         if (logf) {
             std::fputs(m.c_str(), logf);
@@ -45,12 +50,36 @@ int ngb_boot_runtime_init(const char* argv0, char* status, size_t size) {
     };
     ngb::boot::BootReport r;
     const int rc = ngb::boot::run(o, r);
+    g_relaunch_same = r.end == "relaunch" && r.relaunch_path.empty();
     std::snprintf(status, size, "%s\n(detailed log: %s)", ngb::boot::format_report(r).c_str(), g_log_path.c_str());
     return rc;
 }
 
+void ngb_boot_set_xbox_language(unsigned id) { g_xbox_language = id; }
+
 void ngb_boot_runtime_exit(void) {
     // The boot runtime stays in place (parked guest threads); the process exits after this.
+}
+
+void ngb_boot_set_log_append(int append) { g_log_append = append != 0; }
+int ngb_boot_relaunch_requested(void) { return g_relaunch_same ? 1 : 0; }
+
+void ngb_boot_set_vblank_pacing(int realtime, void (*before_vblank)(void*), void* user) {
+    ngb::glue::VblankHooks h;
+    h.realtime = realtime != 0;
+    h.before = before_vblank;
+    h.user = user;
+    ngb::glue::set_vblank_hooks(h);
+}
+
+void ngb_boot_vblank_clock(unsigned long long* count, long long* last_wall_ns, long long* next_wall_ns,
+                           unsigned long long* reanchors, long long* waited_ns) {
+    const ngb::glue::VblankClock c = ngb::glue::vblank_clock();
+    if (count) *count = c.count;
+    if (last_wall_ns) *last_wall_ns = c.last_wall_ns;
+    if (next_wall_ns) *next_wall_ns = c.next_wall_ns;
+    if (reanchors) *reanchors = c.reanchors;
+    if (waited_ns) *waited_ns = c.waited_ns;
 }
 
 void ngb_boot_pause(int paused) { g_gate.set_paused(paused != 0); }

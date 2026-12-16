@@ -59,6 +59,15 @@ const uint8_t* GuestMemory::ptr(uint32_t va, uint32_t len) const {
     return host(va, off);
 }
 
+uint8_t* GuestMemory::phys_ptr(uint32_t pa, uint32_t len) {
+    if (pa < kNullGuard) {
+        if (uint64_t(pa) + len > kNullGuard || uint64_t(pa) + len > ram_) return nullptr;
+        return host(kKernelAlias + pa, pa);
+    }
+    if (uint64_t(pa) + len > window_) return nullptr;
+    return base_ + pa;
+}
+
 // Explicit little-endian composition: correct on any host byte order.
 uint8_t GuestMemory::rd8(uint32_t va) { const uint8_t* p = ptr(va, 1); return p ? p[0] : 0; }
 uint16_t GuestMemory::rd16(uint32_t va) {

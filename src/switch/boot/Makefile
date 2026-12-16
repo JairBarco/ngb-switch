@@ -18,8 +18,13 @@ $(BUILD)/test_game_frames: $(T)/test_game_frames.cpp $(SRC) $(HDR)
 	@mkdir -p $(BUILD)
 	$(CXX) $(CXXFLAGS) -I../../platform/mem $(T)/test_game_frames.cpp $(SRC) -o $@ -lpthread
 
-test: $(BUILD)/test_game_frames
+$(BUILD)/test_relaunch: $(T)/test_relaunch.cpp relaunch.hpp
+	@mkdir -p $(BUILD)
+	$(CXX) $(CXXFLAGS) -I. $(T)/test_relaunch.cpp -o $@
+
+test: $(BUILD)/test_game_frames $(BUILD)/test_relaunch
 	@cd $(T) && "$(CURDIR)/$(BUILD)/test_game_frames"
+	@"$(CURDIR)/$(BUILD)/test_relaunch"
 
 clean:
 	rm -rf $(BUILD)

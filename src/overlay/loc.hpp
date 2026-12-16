@@ -54,8 +54,32 @@ namespace ngb::overlay {
     X(InfoStereo, "stereo (fixed)", "estéreo (fijo)") \
     X(PerfOverlay, "Performance overlay", "Panel de rendimiento") \
     X(Layout, "Controller layout", "Disposición del mando") \
-    X(LayoutXbox, "Xbox positions", "Posiciones de Xbox") \
-    X(LayoutNintendo, "Nintendo labels", "Etiquetas de Nintendo") \
+    X(LayoutXbox, "Xbox (positions)", "Xbox (posiciones)") \
+    X(LayoutNintendo, "Switch (Nintendo labels)", "Switch (etiquetas Nintendo)") \
+    X(LayoutClassic, "Classic (triggers on L/R)", "Clásico (gatillos en L/R)") \
+    X(LayoutCustom, "Custom", "Personalizado") \
+    X(DiagFace, "Face buttons (Switch=Xbox)", "Botones (Switch=Xbox)") \
+    X(DiagShoulder, "Shoulders and triggers", "Hombros y gatillos") \
+    X(DiagSystem, "System and stick clicks", "Sistema y clics de stick") \
+    X(MapLabel, "Custom: {0}", "Propio: {0}") \
+    X(ActResetCustom, "Reset custom layout", "Restablecer disposición propia") \
+    X(StatusCustomReset, "Custom layout reset", "Disposición propia restablecida") \
+    X(StatusSwapped, "Swapped with {0}", "Intercambiado con {0}") \
+    X(Quality, "Quality preset", "Preset de calidad") \
+    X(QualityPerformance, "Performance", "Rendimiento") \
+    X(QualityBalanced, "Balanced", "Equilibrado") \
+    X(QualityQuality, "Quality", "Calidad") \
+    X(QualityEnhanced, "Enhanced (experimental)", "Mejorado (experimental)") \
+    X(QualityCustom, "Custom", "Personalizado") \
+    X(NoteEnhanced, "Experimental: check the frame-time readout", "Experimental: revisa el medidor de tiempo de cuadro") \
+    X(NotePerf30, "30 fps cap only in this build: no CPU saving", "Solo límite de 30 fps en esta versión: sin ahorro de CPU") \
+    X(StatusEnhancedLocked, "Enhanced is locked until the frame-time readout proves headroom", "Mejorado se bloquea hasta que el medidor demuestre margen") \
+    X(FrameHud, "Frame-time readout", "Medidor de tiempo de cuadro") \
+    X(HudAvg, "avg", "prom") \
+    X(HudBudget, "budget", "límite") \
+    X(HudOver, "! OVER BUDGET", "! SOBRE EL LÍMITE") \
+    X(HudSpikes, "! SPIKES", "! PICOS") \
+    X(HudOk, "within budget", "dentro del límite") \
     X(DeadzoneLeft, "Left stick dead zone", "Zona muerta stick izq.") \
     X(DeadzoneRight, "Right stick dead zone", "Zona muerta stick der.") \
     X(Rumble, "Rumble strength", "Intensidad de vibración") \
@@ -64,6 +88,18 @@ namespace ngb::overlay {
     X(LangAuto, "Automatic", "Automático") \
     X(LangEn, "English", "English") \
     X(LangEs, "Español", "Español") \
+    X(GameLanguage, "Game language", "Idioma del juego") \
+    X(GameLangAuto, "Automatic (system)", "Automático (sistema)") \
+    X(GameLangEnglish, "English", "Inglés") \
+    X(GameLangJapanese, "Japanese", "Japonés") \
+    X(GameLangGerman, "German", "Alemán") \
+    X(GameLangFrench, "French", "Francés") \
+    X(GameLangSpanish, "Spanish", "Español") \
+    X(GameLangItalian, "Italian", "Italiano") \
+    X(GameLangKorean, "Korean", "Coreano") \
+    X(GameLangChinese, "Chinese (Trad.)", "Chino (trad.)") \
+    X(GameLangPortuguese, "Portuguese", "Portugués") \
+    X(GameLangHelp, "Applies after restart. If the disc lacks it, the game uses its own default.", "Se aplica al reiniciar. Si el disco no la incluye, el juego usa la suya por defecto.") \
     X(ProfileSelect, "Profile in use", "Perfil en uso") \
     X(ProfileAuto, "Automatic", "Automático") \
     X(LargeText, "Large text", "Texto grande") \

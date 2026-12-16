@@ -22,6 +22,7 @@ namespace ngb::boot {
 struct BootOptions {
     std::string xbe_path;   // the title's default.xbe (read into host memory)
     std::string root;       // host directory holding game/ (D:\) and the writable drives (path_map.hpp layout)
+    uint32_t xbox_language = 1;  // XC_LANGUAGE the game reads via ExQueryNonVolatileSetting (1 English .. 9 Portuguese)
     int64_t time_limit_ns = 30'000'000'000;  // guest time; -1 = none
     uint32_t window = 128u << 20;            // guest RAM window (KernelConfig::window)
     ngb::platform::IXboxPadSource* pads = nullptr;  // gamepad input; null = platform::pad_source() (may be null)
@@ -34,12 +35,19 @@ struct BootOptions {
     void (*service_point)(void* user) = nullptr;
     void* service_user = nullptr;
     int64_t service_period_ns = 16'666'667;
+    // Measurement window (local perf runs, docs/perf/FRAME_BUDGET.md): at the first vblank at or after this guest
+    // time, snapshot the counters into BootReport::window_start (the end-of-run values go to window_end), so a
+    // steady-state segment such as gameplay is measured in one run without the boot. -1 = off. window_probe, if set,
+    // adds caller counters (the host renderer's) to both snapshots; it runs on the guest host thread.
+    int64_t perf_window_ns = -1;
+    std::function<std::string()> window_probe;
 };
 
 struct BootReport {
     std::string stage;               // last stage reached: reserve, load, bind, entry, run, stopped
     std::string end;                 // why the run ended (all-exited, deadlock, time-limit, unimplemented, error)
     std::string first_unimplemented; // our export name of the first unimplemented service called, if any
+    std::string relaunch_path;       // end == "relaunch": the launch data page's target (empty: the same title)
     bool guest_space = false;        // the reserved 4 GiB space was used (else kshim's own window)
     uint64_t kernel_calls = 0;
     uint32_t distinct_exports = 0;
@@ -50,11 +58,14 @@ struct BootReport {
     std::string nv2a;                // NV2A pusher/puller counts (one line)
     std::string usb;                 // USB controller and gamepad counts (one line)
     uint64_t mmio_faults = 0;        // accesses served by the fault handler
+    uint64_t mmio_direct = 0;        // classified MMIO accesses served without a fault (ngb_rt.h, PERF-11)
     uint64_t usb_accesses = 0;       // register accesses to the USB controller stubs
     uint64_t icall_misses = 0, untranslated = 0, debug_prints = 0;
     int bound_slots = 0;
     int64_t guest_ns = 0;
     std::string perf;                // NGB_PERF builds only: per-run counters and host ns (ngb_perf.h); else empty
+    // BootOptions::perf_window_ns: key=value counter snapshots (counts, host ns and our export names only).
+    std::string window_start, window_end;
 };
 
 // Runs the whole sequence. Returns 0 when the entry point was reached (whatever happened after), nonzero when a

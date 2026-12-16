@@ -13,6 +13,10 @@
  *                 every 64 (NGB_SPIN_MASK), with a plain static per site (no TLS helper on the Switch's -mtp=soft).
  *                 Measured in docs/perf/FRAME_BUDGET.md (section G1).
  *
+ *   XMM_*         packed SSE helpers (addps, mulps, shufps, movaps loads and stores, ...). On AArch64 the generated
+ *                 header's per-lane loops are replaced by NEON with x86-exact results (ngb_gen_sse.h, ADR 0030 item
+ *                 4); NGB_SSE_NEON=0 keeps the toolkit's helpers.
+ *
  * A/B knobs (measurement only): -DNGB_ENTRY_TOOLKIT=1 keeps the toolkit's out-of-line RECOMP_ENTRY,
  * -DNGB_SPIN_MASK=1023u the toolkit's spin interval (NGB_PERF_SPIN_MASK is accepted as an alias).
  *
@@ -20,8 +24,14 @@
  *   level 1  RECOMP_ENTRY counts lifted calls, RECOMP_SPIN every back edge.
  *   level 2  g_xbox_mem_offset becomes a counting call, so every MEMn/PUSH32/POP32/XMM access through XBOX_PTR is
  *            counted, in 32-bit units for XMM (four per 16-byte access) and one per MMX 8-byte access.
- *   NGB_PERF_GLOBAL_REGS=1 makes the register block a plain global instead of __thread (ADR 0009 B4 A/B);
- *   rt_gen_bridge.c must be built with the same define (NGB_RT_CFLAGS). */
+ *
+ * NGB_GLOBAL_REGS (default 1, ADR 0009 B4): the lifter's register block (g_regs, RECOMP_TLS = __thread in the
+ * generated header) is a plain global. One host thread runs guest code at a time (fibers, ADR 0017/0023) and the
+ * runtime keeps each guest thread's registers across switches itself (rt_gen_bridge.c), so the thread-local copy only
+ * cost an indirection per access: a _tlv_get_addr call on macOS, the __aarch64_read_tp helper under the Switch's
+ * -mtp=soft. Measured in gameplay in docs/perf/FRAME_BUDGET.md ("Gameplay"). rt_gen_bridge.c reads the same knob;
+ * a mismatch fails at link time (TLS and non-TLS definitions of one symbol). NGB_GLOBAL_REGS=0 restores __thread
+ * (the older measurement-only spelling NGB_PERF_GLOBAL_REGS=1 is still accepted). */
 #ifndef NGB_GEN_PRELUDE_H
 #define NGB_GEN_PRELUDE_H
 
@@ -46,10 +56,27 @@
 
 #include "ngb_perf.h"
 
-#if defined(NGB_PERF) && NGB_PERF > 0
-#if defined(NGB_PERF_GLOBAL_REGS) && NGB_PERF_GLOBAL_REGS
-#define __thread /* plain global: guest threads are fibers on one host thread (ADR 0023) */
+#if !defined(NGB_GLOBAL_REGS) && defined(NGB_PERF_GLOBAL_REGS)
+#define NGB_GLOBAL_REGS NGB_PERF_GLOBAL_REGS
 #endif
+#ifndef NGB_GLOBAL_REGS
+#define NGB_GLOBAL_REGS 1
+#endif
+#if NGB_GLOBAL_REGS
+/* The system headers the generated code includes come first, so that only the generated header's RECOMP_TLS
+ * declarations see the empty __thread below (it is undefined again after them). */
+#include <math.h>
+#include <setjmp.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#define __thread /* plain global: one host thread runs guest code (ADR 0009 B4, ADR 0017) */
+#define NGB_GEN_UNDEF_THREAD 1
+#endif
+
+#if defined(NGB_PERF) && NGB_PERF > 0
 #if NGB_PERF >= 2
 ptrdiff_t ngb_perf_mem_off(void);
 #define g_xbox_mem_offset ngb_perf_mem_off()
@@ -67,6 +94,47 @@ ptrdiff_t ngb_perf_mem_off(void);
 #ifndef RECOMP_GENERATED_CODE
 #define RECOMP_GENERATED_CODE
 #endif
+
+/* Packed SSE as NEON (ngb_gen_sse.h, ADR 0030 item 4): on AArch64 hosts the generated header's packed helpers are
+ * renamed out of the way while it is read (ngb_tk_<name>, defined and unused) and ngb_gen_sse.h defines the names
+ * again after it. NGB_SSE_NEON=0 keeps the toolkit's helpers. Other hosts keep them too (x86-64 has its own
+ * intrinsics there). */
+#ifndef NGB_SSE_NEON
+#if defined(__aarch64__)
+#define NGB_SSE_NEON 1
+#else
+#define NGB_SSE_NEON 0
+#endif
+#endif
+#if NGB_SSE_NEON
+#define XMM_ADD ngb_tk_XMM_ADD
+#define XMM_SUB ngb_tk_XMM_SUB
+#define XMM_MUL ngb_tk_XMM_MUL
+#define XMM_DIV ngb_tk_XMM_DIV
+#define XMM_MIN ngb_tk_XMM_MIN
+#define XMM_MAX ngb_tk_XMM_MAX
+#define XMM_SQRT ngb_tk_XMM_SQRT
+#define XMM_RCP ngb_tk_XMM_RCP
+#define XMM_RSQRT ngb_tk_XMM_RSQRT
+#define XMM_AND ngb_tk_XMM_AND
+#define XMM_OR ngb_tk_XMM_OR
+#define XMM_XOR ngb_tk_XMM_XOR
+#define XMM_ANDN ngb_tk_XMM_ANDN
+#define XMM_CMP_EQ ngb_tk_XMM_CMP_EQ
+#define XMM_CMP_LT ngb_tk_XMM_CMP_LT
+#define XMM_CMP_LE ngb_tk_XMM_CMP_LE
+#define XMM_CMP_NEQ ngb_tk_XMM_CMP_NEQ
+#define XMM_CMP_PRED ngb_tk_XMM_CMP_PRED
+#define XMM_MOVEMASK ngb_tk_XMM_MOVEMASK
+#define XMM_UNPACK_LOW ngb_tk_XMM_UNPACK_LOW
+#define XMM_UNPACK_HIGH ngb_tk_XMM_UNPACK_HIGH
+#define XMM_SHUFFLE ngb_tk_XMM_SHUFFLE
+#define XMM_MOVE_LOW_TO_HIGH ngb_tk_XMM_MOVE_LOW_TO_HIGH
+#define XMM_MOVE_HIGH_TO_LOW ngb_tk_XMM_MOVE_HIGH_TO_LOW
+#define XMM_MEM ngb_tk_XMM_MEM
+#define XMM_STORE ngb_tk_XMM_STORE
+#endif
+
 #if defined(NGB_GEN_TYPES_H)
 #include NGB_GEN_TYPES_H
 #define NGB_GEN_HAVE_TYPES 1
@@ -75,6 +143,44 @@ ptrdiff_t ngb_perf_mem_off(void);
 #include "recomp_types.h"
 #define NGB_GEN_HAVE_TYPES 1
 #endif
+#endif
+#if defined(NGB_GEN_UNDEF_THREAD)
+#undef __thread
+#undef NGB_GEN_UNDEF_THREAD
+#endif
+
+#if NGB_SSE_NEON
+#undef XMM_ADD
+#undef XMM_SUB
+#undef XMM_MUL
+#undef XMM_DIV
+#undef XMM_MIN
+#undef XMM_MAX
+#undef XMM_SQRT
+#undef XMM_RCP
+#undef XMM_RSQRT
+#undef XMM_AND
+#undef XMM_OR
+#undef XMM_XOR
+#undef XMM_ANDN
+#undef XMM_CMP_EQ
+#undef XMM_CMP_LT
+#undef XMM_CMP_LE
+#undef XMM_CMP_NEQ
+#undef XMM_CMP_PRED
+#undef XMM_MOVEMASK
+#undef XMM_UNPACK_LOW
+#undef XMM_UNPACK_HIGH
+#undef XMM_SHUFFLE
+#undef XMM_MOVE_LOW_TO_HIGH
+#undef XMM_MOVE_HIGH_TO_LOW
+#undef XMM_MEM
+#undef XMM_STORE
+#define NGB_SSE_DEFINE_XMM 1
+#endif
+/* The vector forms (NGB_V_*) on every GCC/Clang host, for promoted functions (tools/ngbtool/regpromote.py). */
+#if defined(RECOMP_XMM_DEFINED) && defined(XBOX_PTR) && defined(__GNUC__)
+#include "ngb_gen_sse.h"
 #endif
 
 #ifdef NGB_GEN_HAVE_TYPES
@@ -105,6 +211,73 @@ void recomp_spin_pause(uint32_t loop_va);
 #undef RECOMP_SPIN
 #define RECOMP_SPIN(va) do { static unsigned _spin; NGB_GEN_COUNT_SPIN(); \
     if ((++_spin & (NGB_SPIN_MASK)) == 0) recomp_spin_pause(va); } while (0)
+
+/* Classified MMIO (tools/ngbtool/mmioclassify.py, ADR 0021 PERF-11). The post-lift stage rewrites device-register
+ * accesses to these accessors so they reach the device bus without the ADR 0018 fault:
+ *   ngb_mldN / ngb_mstN  direct: a constant device address. The bus is asked first; a miss performs the plain
+ *                        access (MEMn), which faults exactly as an unclassified site would.
+ *   ngb_gldN / ngb_gstN  guarded: a variable address. NGB_MMIO_IS() picks the bus path for device addresses and the
+ *                        plain access for everything else. Default check: one range compare over 0xFD000000-
+ *                        0xFEFFFFFF, where every device window lies; NGB_MMIO_GUARD_TABLE=1 reads the runtime's
+ *                        page-class table instead (one byte per 4 KiB page; measured as option B in PERF-11).
+ * The plain access is the generated header's own MEMn macro, so a site rewritten by mistake still does exactly what
+ * the lifter emitted. Defined only when the generated header provides MEM32 (the fixture tests define their own). */
+#if defined(MEM32) && defined(MEM8) && defined(MEM16)
+int ngb_mmio_rd(uint32_t addr, unsigned size, uint64_t *value);
+int ngb_mmio_wr(uint32_t addr, unsigned size, uint64_t value);
+extern uint8_t ngb_mmio_page[1u << 20];
+#if defined(NGB_MMIO_GUARD_TABLE) && NGB_MMIO_GUARD_TABLE
+#define NGB_MMIO_IS(a) (ngb_mmio_page[(uint32_t)(a) >> 12] != 0)
+#else
+#define NGB_MMIO_IS(a) ((uint32_t)((uint32_t)(a) - 0xFD000000u) < 0x02000000u)
+#endif
+#define NGB_MMIO_PLAIN64(a) (*(volatile uint64_t *)XBOX_PTR(a))
+/* Written as conditional expressions: a macro expands to one line, where an if/else trips -Wmisleading-indentation. */
+#define NGB_MMIO_ACCESSORS(N, T, PLAIN) \
+    static inline T ngb_mld##N(uint32_t a) { uint64_t v = 0; \
+        return ngb_mmio_rd(a, N / 8, &v) ? (T)v : PLAIN(a); } \
+    static inline void ngb_mst##N(uint32_t a, T v) { \
+        (void)(ngb_mmio_wr(a, N / 8, (uint64_t)v) || ((PLAIN(a) = v), 0)); } \
+    static inline T ngb_gld##N(uint32_t a) { \
+        return __builtin_expect(NGB_MMIO_IS(a), 0) ? ngb_mld##N(a) : PLAIN(a); } \
+    static inline void ngb_gst##N(uint32_t a, T v) { \
+        __builtin_expect(NGB_MMIO_IS(a), 0) ? ngb_mst##N(a, v) : (void)(PLAIN(a) = v); }
+NGB_MMIO_ACCESSORS(8, uint8_t, MEM8)
+NGB_MMIO_ACCESSORS(16, uint16_t, MEM16)
+NGB_MMIO_ACCESSORS(32, uint32_t, MEM32)
+NGB_MMIO_ACCESSORS(64, uint64_t, NGB_MMIO_PLAIN64)
+#undef NGB_MMIO_ACCESSORS
+static inline float ngb_u2f(uint32_t u) { float f; __builtin_memcpy(&f, &u, 4); return f; }
+static inline double ngb_u2d(uint64_t u) { double d; __builtin_memcpy(&d, &u, 8); return d; }
+static inline uint32_t ngb_f2u(float f) { uint32_t u; __builtin_memcpy(&u, &f, 4); return u; }
+static inline uint64_t ngb_d2u(double d) { uint64_t u; __builtin_memcpy(&u, &d, 8); return u; }
+#endif
+
+/* Register promotion (tools/ngbtool/regpromote.py, ADR 0030 item 5): the x87 stack of a promoted function as eight
+ * double locals, ngb_f_st[k] holding g_fp_stack[(ngb_f_top0 + k) & 7] where ngb_f_top0 is the stack top at the last
+ * reload, and ngb_f_d the top's offset from it. A balanced push/pop sequence then indexes the locals with constants,
+ * which the compiler keeps in registers. Same arithmetic as the lifter's per-function fp_* macros. */
+#if defined(g_fp_stack) && defined(g_fp_top)
+#define NGB_FP_LOAD8() \
+    ngb_f_st[0] = g_fp_stack[(ngb_f_top0 + 0u) & 7u]; ngb_f_st[1] = g_fp_stack[(ngb_f_top0 + 1u) & 7u]; \
+    ngb_f_st[2] = g_fp_stack[(ngb_f_top0 + 2u) & 7u]; ngb_f_st[3] = g_fp_stack[(ngb_f_top0 + 3u) & 7u]; \
+    ngb_f_st[4] = g_fp_stack[(ngb_f_top0 + 4u) & 7u]; ngb_f_st[5] = g_fp_stack[(ngb_f_top0 + 5u) & 7u]; \
+    ngb_f_st[6] = g_fp_stack[(ngb_f_top0 + 6u) & 7u]; ngb_f_st[7] = g_fp_stack[(ngb_f_top0 + 7u) & 7u]
+#define NGB_FP_DECL() uint32_t ngb_f_top0 = (uint32_t)g_fp_top & 7u, ngb_f_d = 0; double ngb_f_st[8]; NGB_FP_LOAD8()
+#define NGB_FP_RELOAD() do { ngb_f_top0 = (uint32_t)g_fp_top & 7u; ngb_f_d = 0; NGB_FP_LOAD8(); } while (0)
+#define NGB_FP_PUBLISH() do { g_fp_top = (int)((ngb_f_top0 + ngb_f_d) & 7u); \
+    g_fp_stack[(ngb_f_top0 + 0u) & 7u] = ngb_f_st[0]; g_fp_stack[(ngb_f_top0 + 1u) & 7u] = ngb_f_st[1]; \
+    g_fp_stack[(ngb_f_top0 + 2u) & 7u] = ngb_f_st[2]; g_fp_stack[(ngb_f_top0 + 3u) & 7u] = ngb_f_st[3]; \
+    g_fp_stack[(ngb_f_top0 + 4u) & 7u] = ngb_f_st[4]; g_fp_stack[(ngb_f_top0 + 5u) & 7u] = ngb_f_st[5]; \
+    g_fp_stack[(ngb_f_top0 + 6u) & 7u] = ngb_f_st[6]; g_fp_stack[(ngb_f_top0 + 7u) & 7u] = ngb_f_st[7]; } while (0)
+#define NGB_FP_TOP() ngb_f_st[ngb_f_d & 7u]
+#define NGB_FP_ST(i) ngb_f_st[(ngb_f_d + (uint32_t)(i)) & 7u]
+#define NGB_FP_ST1() NGB_FP_ST(1)
+#define NGB_FP_POP() (ngb_f_d = (ngb_f_d + 1u) & 7u)
+#define NGB_FP_PUSH(v) do { double _fp_value = (v); ngb_f_d = (ngb_f_d + 7u) & 7u; ngb_f_st[ngb_f_d] = _fp_value; } \
+    while (0)
+#define NGB_FP_TOPV ((int)((ngb_f_top0 + ngb_f_d) & 7u))
+#endif
 
 #endif /* NGB_GEN_HAVE_TYPES */
 

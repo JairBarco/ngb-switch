@@ -1,9 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Host test of the lifted-code runtime (src/recomp_rt) on the synthetic lift fixture (tests/fixtures/synthetic_lift):
 // indirect-call tiers, kernel import binding to the kernel shim (ADR 0015/0022), log-once stubs. No game data.
+#include <csignal>
 #include <cstdio>
+#include <cstdlib>
+#include <cstring>
 #include <string>
 #include <vector>
+
+#include <sys/wait.h>
+#include <unistd.h>
 
 #include "../platform/check.hpp"
 #include "binding.hpp"
@@ -97,10 +103,28 @@ TEST(runtime_on_synthetic_lift) {
 
     // Manual tier (hook table) wins over dispatch.
     CHECK(recomp_lookup_manual(FX_VA_HOOKED) == fx_hooked);
-    CHECK(recomp_lookup_manual(FX_VA_ADD) == nullptr);
     CHECK(recomp_lookup_kernel(FX_VA_ADD) == nullptr);
+    // The manual tier's indirect-call cache answers what the later tiers would: the generated function (twice, the
+    // second time from the cache), the kernel trampoline for a kernel VA, nothing for an unknown VA.
+    CHECK(recomp_lookup_manual(FX_VA_ADD) == recomp_lookup(FX_VA_ADD));
+    CHECK(recomp_lookup_manual(FX_VA_ADD) == recomp_lookup(FX_VA_ADD) && recomp_lookup(FX_VA_ADD) != nullptr);
+    CHECK(recomp_lookup_manual(ngb_rt_kernel_va(127)) == recomp_lookup_kernel(ngb_rt_kernel_va(127)));
+    CHECK(recomp_lookup_manual(0x00011FFCu) == nullptr && recomp_lookup_manual(0x00011FFCu) == nullptr);
+    // A cached kernel target keeps its own ordinal: call 126 after resolving another kernel VA through the cache.
+    CHECK(recomp_lookup_manual(ngb_rt_kernel_va(127)) != nullptr);
+    CHECK(recomp_lookup_manual(ngb_rt_kernel_va(126)) != nullptr);  // KeQueryPerformanceCounter: last one resolved
+    {
+        recomp_func_t kf = recomp_lookup_manual(ngb_rt_kernel_va(127));  // KeQueryPerformanceFrequency, from cache
+        g_esp = stack + 0x8000;
+        FX_PUSH32(0x2u);
+        kf();
+        CHECK(g_eax == c.perf_frequency);
+        CHECK(g_esp == stack + 0x8000);
+    }
 
-    // Services: every one returns, and repeated sites are logged once.
+    // Services: every one returns, and repeated sites are logged once. The misses here are deliberate, so strict mode
+    // (NGB_ICALL_STRICT=1, which CI sets for this job) is off for this block; icall_strict_aborts covers it.
+    ngb_rt_set_icall_strict(0);
     g_xbox_code_lo = 0x00011000u;
     g_xbox_code_hi = 0x00012000u;
     g_esp = stack + 0x8000;
@@ -116,7 +140,8 @@ TEST(runtime_on_synthetic_lift) {
     CHECK(st.icall_fail == 2 && count_lines("no translated function") == 1);
     CHECK(st.icall_not_code == 2 && count_lines("outside the title's code range") == 1);
     CHECK(count_lines("port-in") == 1 && count_lines("port-out") == 1);
-    CHECK(st.kernel_unattached == 2 && st.kernel_calls == 3);
+    ngb_rt_set_icall_strict(-1);  // back to the environment's setting
+    CHECK(st.kernel_unattached == 2 && st.kernel_calls == 4);
     CHECK(fatals.empty());
 
     // Guest debug print (INT 2D service 1) goes to the log sink.
@@ -128,6 +153,21 @@ TEST(runtime_on_synthetic_lift) {
     k.mem.wr32(s + 4, s + 0x10);
     recomp_debug_service(1, s);
     CHECK(count_lines("[guest] hello from guest") == 1);
+
+    // RDTSC and the ACPI PM timer follow the guest clock (the scheduler's interrupt time, 100 ns units), as the
+    // kernel's clocks do: 733.33 MHz and 3.375 MHz (24 bit).
+    sched.now = 30000000;  // 3 s
+    CHECK(xbox_ReadTimeStampCounter() == 2200000000ull);
+    CHECK(xbox_PortIn(0x8008u, 4) == (10125000u & 0x00FFFFFFu));
+    sched.now += 3;  // 300 ns: 220 ticks
+    CHECK(xbox_ReadTimeStampCounter() == 2200000220ull);
+    // The guest clock does not move between scheduler points: repeated reads still increase by at least one tick,
+    // and the guest clock takes over again once it passes them.
+    CHECK(xbox_ReadTimeStampCounter() == 2200000221ull && xbox_ReadTimeStampCounter() == 2200000222ull);
+    const uint32_t pm0 = xbox_PortIn(0x8008u, 4);
+    CHECK(xbox_PortIn(0x8008u, 4) == ((pm0 + 1u) & 0x00FFFFFFu));
+    sched.now += 3;
+    CHECK(xbox_ReadTimeStampCounter() == 2200000440ull);
 
     ngb_rt_attach_kernel(nullptr);
 }
@@ -193,4 +233,206 @@ TEST(spin_pause_every_64) {
     fx_spin_loop();
     ngb_rt_get_stats(&b);
     CHECK(b.spin_pauses - a.spin_pauses == 5u);
+}
+
+// Classified MMIO (ngb_gen_prelude.h accessors, ngb_rt.h API; ADR 0021 PERF-11): fixture_mmio.c holds the calls the
+// post-lift stage emits. A fake device at 0xFD000000-0xFD0000FF stands in for the bus; the guest window maps
+// 0xFCFFF000-0xFD001FFF to plain memory, so an access the device does not serve lands there, as the plain access
+// (and, on a real window, the fault path) would.
+namespace {
+struct FakeDev {
+    uint8_t regs[0x100] = {};
+    int reads = 0, writes = 0;
+} g_dev;
+constexpr uint32_t kDevBase = 0xFD000000u, kRamBase = 0xFCFFF000u;
+int dev_rd(void* u, uint32_t a, unsigned n, uint64_t* v) {
+    auto* d = static_cast<FakeDev*>(u);
+    if (a < kDevBase || a + n > kDevBase + sizeof d->regs) return 0;
+    uint64_t x = 0;
+    std::memcpy(&x, d->regs + (a - kDevBase), n);
+    *v = x;
+    ++d->reads;
+    return 1;
+}
+int dev_wr(void* u, uint32_t a, unsigned n, uint64_t v) {
+    auto* d = static_cast<FakeDev*>(u);
+    if (a < kDevBase || a + n > kDevBase + sizeof d->regs) return 0;
+    std::memcpy(d->regs + (a - kDevBase), &v, n);
+    ++d->writes;
+    return 1;
+}
+uint32_t rd32(const uint8_t* p) { uint32_t v; std::memcpy(&v, p, 4); return v; }
+}  // namespace
+
+TEST(mmio_classified_accessors) {
+    static uint8_t ram[0x3000];
+    std::memset(ram, 0, sizeof ram);
+    g_xbox_mem_offset = reinterpret_cast<ptrdiff_t>(ram) - ptrdiff_t(kRamBase);
+    ngb_rt_set_mmio(dev_rd, dev_wr, &g_dev);
+    const uint32_t r14 = 0x12345678u;
+    std::memcpy(g_dev.regs + 0x14, &r14, 4);
+    g_dev.regs[0x20] = 0x01;
+    g_dev.regs[0x40] = 0xEF;
+    g_dev.regs[0x41] = 0xBE;
+    const uint64_t direct0 = ngb_rt_mmio_direct;
+
+    // Direct: every claimed access goes to the device, none touches the window; the unclaimed one falls through.
+    g_eax = 0xCAFEF00Du;
+    fx_mmio_direct();
+    CHECK(rd32(g_dev.regs + 0x10) == 0xCAFEF00Du);
+    CHECK(g_ecx == 0x12345678u);
+    CHECK(g_dev.regs[0x20] == 0x81);
+    CHECK(g_edx == 0xBEEFu);
+    CHECK(rd32(ram + (0xFD001000u - kRamBase)) == 0xCAFEF00Cu);  // -50327552 == 0xFD001000: no device there
+    CHECK(rd32(ram + (0xFD000010u - kRamBase)) == 0 && ram[0xFD000020u - kRamBase] == 0);
+    CHECK(g_dev.writes == 2 && g_dev.reads == 3);
+    CHECK(ngb_rt_mmio_direct - direct0 == 5);
+
+    // Guarded: a device base in esi reaches the device; a RAM base does not; base + register offset both ways.
+    g_esi = kDevBase;
+    g_eax = 0x55u;
+    g_edi = 0x30u;
+    g_dev.regs[0x08] = 0x99;
+    fx_mmio_guarded();
+    CHECK(g_dev.regs[0x04] == 0x55 && g_ebx == 0x99u && g_dev.regs[0x30] == 7);
+    const int dev_ops = g_dev.reads + g_dev.writes;
+    g_esi = 0xFCFFF800u;
+    g_edi = 0x1800u;  // 0xFD001800: in the device range, but no device: the plain access
+    ram[0x808] = 0x42;
+    fx_mmio_guarded();
+    CHECK(ram[0x804] == 0x55 && g_ebx == 0x42u && ram[0xFD001800u - kRamBase] == 7);
+    CHECK(g_dev.reads + g_dev.writes == dev_ops);
+
+    // No bus attached: everything is a plain access (what a build without the runtime hook would do).
+    ngb_rt_set_mmio(nullptr, nullptr, nullptr);
+    g_eax = 0x77u;
+    fx_mmio_direct();
+    CHECK(rd32(ram + (0xFD000010u - kRamBase)) == 0x77u && g_dev.reads + g_dev.writes == dev_ops);
+
+    // The range guard at the window edges: 0xFD000000-0xFEFFFFFF inclusive, nothing on either side, no wrap.
+    CHECK(fx_mmio_is(0xFCFFFFFFu) == 0 && fx_mmio_is(0xFD000000u) == 1 && fx_mmio_is(0xFEFFFFFFu) == 1);
+    CHECK(fx_mmio_is(0xFF000000u) == 0 && fx_mmio_is(0u) == 0 && fx_mmio_is(0xFFFFFFFFu) == 0);
+
+    // Page-class table (the guard of NGB_MMIO_GUARD_TABLE=1).
+    ngb_rt_mmio_unmap_all();
+    ngb_rt_mmio_map(kDevBase, 0x100);
+    ngb_rt_mmio_map(0xFED08000u, 0x1000);
+    CHECK(ngb_mmio_page[0xFD000] == 1 && ngb_mmio_page[0xFD001] == 0 && ngb_mmio_page[0xFCFFF] == 0);
+    CHECK(ngb_mmio_page[0xFED08] == 1 && ngb_mmio_page[0xFED07] == 0 && ngb_mmio_page[0xFED09] == 0);
+    ngb_rt_mmio_map(0xFFFFF000u, 0x1000);
+    CHECK(ngb_mmio_page[0xFFFFF] == 1);
+    ngb_rt_mmio_unmap_all();
+}
+
+// Strict mode (NGB_ICALL_STRICT): the variable is read once and can be overridden; with it on, the first missed
+// indirect call (either kind) aborts with the target and a backtrace on stderr instead of being skipped. Each abort
+// runs in a forked child; the parent checks the signal and the message.
+namespace {
+struct StrictRun {
+    int sig = 0;
+    std::string err;
+};
+StrictRun run_strict_child(void (*miss)(uint32_t), uint32_t va) {
+    StrictRun r;
+    int fds[2];
+    if (pipe(fds) != 0) return r;
+    std::fflush(stdout);
+    std::fflush(stderr);
+    const pid_t pid = fork();
+    if (pid == 0) {
+        dup2(fds[1], 2);
+        close(fds[0]);
+        close(fds[1]);
+        ngb_rt_log_sink = nullptr;
+        ngb_rt_set_icall_strict(1);
+        miss(va);
+        _exit(0);  // not reached when strict mode works
+    }
+    close(fds[1]);
+    char buf[4096];
+    ssize_t n;
+    while ((n = read(fds[0], buf, sizeof buf)) > 0) r.err.append(buf, static_cast<size_t>(n));
+    close(fds[0]);
+    int status = 0;
+    waitpid(pid, &status, 0);
+    r.sig = WIFSIGNALED(status) ? WTERMSIG(status) : 0;
+    return r;
+}
+}  // namespace
+
+TEST(icall_strict_aborts) {
+    const char* saved = std::getenv("NGB_ICALL_STRICT");
+    const std::string keep = saved ? saved : "";
+    setenv("NGB_ICALL_STRICT", "1", 1);
+    ngb_rt_set_icall_strict(-1);
+    CHECK(ngb_rt_icall_strict() == 1);
+    setenv("NGB_ICALL_STRICT", "0", 1);
+    CHECK(ngb_rt_icall_strict() == 1);  // read once: a later change needs the -1 reset
+    ngb_rt_set_icall_strict(-1);
+    CHECK(ngb_rt_icall_strict() == 0);
+    unsetenv("NGB_ICALL_STRICT");
+    ngb_rt_set_icall_strict(-1);
+    CHECK(ngb_rt_icall_strict() == 0);
+    ngb_rt_set_icall_strict(1);
+    CHECK(ngb_rt_icall_strict() == 1);
+
+    // Default (off): a miss is counted and skipped, the process goes on.
+    ngb_rt_set_icall_strict(0);
+    ngb_rt_stats a, b;
+    ngb_rt_get_stats(&a);
+    recomp_icall_fail_log(0x00011FF4u);
+    ngb_rt_get_stats(&b);
+    CHECK(b.icall_fail == a.icall_fail + 1);
+
+    // On: the first miss aborts, for both kinds of miss.
+    g_icall_trace[g_icall_trace_idx & 15u] = 0x00011FF8u;
+    ++g_icall_trace_idx;
+    const StrictRun miss = run_strict_child(recomp_icall_fail_log, 0x00011FF8u);
+    CHECK(miss.sig == SIGABRT);
+    CHECK(miss.err.find("NGB_ICALL_STRICT: no translated function at 0x00011FF8") != std::string::npos);
+    CHECK(miss.err.find("host backtrace") != std::string::npos);
+    const StrictRun not_code = run_strict_child(recomp_icall_not_code_log, 0x7FFF0000u);
+    CHECK(not_code.sig == SIGABRT);
+    CHECK(not_code.err.find("outside the title's code range to 0x7FFF0000") != std::string::npos);
+
+    if (saved) setenv("NGB_ICALL_STRICT", keep.c_str(), 1);
+    ngb_rt_set_icall_strict(-1);
+}
+
+// Register promotion (ADR 0030 item 5) keeps guarded MMIO accesses out of its sync points, which is sound only while
+// no device access reads or writes the register block. The runtime guard sees a device callback that does, and stays
+// silent for one that does not.
+namespace {
+int dev_rd_touching(void* u, uint32_t a, unsigned n, uint64_t* v) {
+    uint32_t r[8];
+    ngb_rt_gpr_get(r);  // what a device must never do
+    return dev_rd(u, a, n, v);
+}
+int dev_wr_touching(void* u, uint32_t a, unsigned n, uint64_t v) {
+    alignas(16) unsigned char saved[1024];
+    if (ngb_rt_regs_size() <= sizeof saved) ngb_rt_regs_save(saved);
+    return dev_wr(u, a, n, v);
+}
+}  // namespace
+
+TEST(mmio_never_touches_registers) {
+    static uint8_t ram[0x3000];
+    std::memset(ram, 0, sizeof ram);
+    g_xbox_mem_offset = reinterpret_cast<ptrdiff_t>(ram) - ptrdiff_t(kRamBase);
+    const uint64_t uses0 = ngb_rt_mmio_reg_uses;
+    ngb_rt_set_mmio(dev_rd, dev_wr, &g_dev);
+    fx_mmio_direct();
+    g_esi = kDevBase;
+    fx_mmio_guarded();
+    CHECK(ngb_rt_mmio_reg_uses == uses0 && ngb_rt_mmio_depth == 0);
+    uint32_t r[8];
+    ngb_rt_gpr_get(r);  // outside a device access: fine
+    CHECK(ngb_rt_mmio_reg_uses == uses0);
+
+    ngb_rt_mmio_reg_use_fatal = 0;
+    ngb_rt_set_mmio(dev_rd_touching, dev_wr_touching, &g_dev);
+    fx_mmio_direct();
+    CHECK(ngb_rt_mmio_reg_uses - uses0 >= 5 && ngb_rt_mmio_depth == 0);  // every bus callback, served or not
+    ngb_rt_mmio_reg_use_fatal = 1;
+    ngb_rt_set_mmio(nullptr, nullptr, nullptr);
 }

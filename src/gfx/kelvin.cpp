@@ -83,6 +83,7 @@ std::uint8_t stencil_op(std::uint32_t p) {
 
 inline float as_f(std::uint32_t v) { float f; std::memcpy(&f, &v, 4); return f; }
 inline void set_comp(Vec4f& v, unsigned i, float f) { (i == 0 ? v.x : i == 1 ? v.y : i == 2 ? v.z : v.w) = f; }
+inline float comp(const Vec4f& v, int i) { return i == 0 ? v.x : i == 1 ? v.y : i == 2 ? v.z : v.w; }
 
 Vec4f ub4(std::uint32_t p) {
     return Vec4f{(p & 0xFF) / 255.0f, ((p >> 8) & 0xFF) / 255.0f, ((p >> 16) & 0xFF) / 255.0f, ((p >> 24) & 0xFF) / 255.0f};
@@ -140,6 +141,7 @@ void Kelvin::reset() {
     vps_ = VpStats{};
     unimpl_.clear();
     features_.clear();
+    unknown_tex_fmt_.fill(0);
     dma_a_ = dma_b_ = dma_color_ = dma_zeta_ = dma_vtx_a_ = dma_vtx_b_ = 0;
     clip_h_ = clip_v_ = surf_format_ = surf_pitch_ = color_offset_ = zeta_offset_ = 0;
     clear_color_ = clear_zs_ = clear_rect_h_ = clear_rect_v_ = 0;
@@ -162,6 +164,13 @@ void Kelvin::reset() {
     fog_mode_ = 0x2601;
     fog_gen_ = light_control_ = skin_mode_ = 0;
     fog_params_ = {};
+    lights_ = {};
+    light_mask_ = color_material_ = texgen_view_ = 0;
+    two_side_ = false;
+    material_emission_ = scene_ambient_ = {};
+    material_alpha_ = 0;
+    eye_position_ = {};
+    specular_params_ = {0.0f, -0.494592f, 1.494592f, 0, 0, 0, 0};
     fog_plane_ = Vec4f{};
     zs_ = NvDepthStencil{};
     raster_ = NvRaster{};
@@ -170,6 +179,7 @@ void Kelvin::reset() {
     window_clip_type_ = 0;
     window_clip_h_ = window_clip_v_ = {};
     tex_cache_.clear();
+    rts_.clear();
     attr_ = {};
     program_ = {};
     consts_ = {};
@@ -264,6 +274,7 @@ void Kelvin::method(std::uint32_t grclass, std::uint32_t m, std::uint32_t p) {
         tex_mat_enable_[(m - M_TEXTURE_MATRIX_ENABLE) / 4] = p != 0;
         return;
     }
+    if (light_method(m, p)) return;
     if (m >= M_FOG_PARAMS && m < M_FOG_PARAMS + 12) { fog_params_[(m - M_FOG_PARAMS) / 4] = as_f(p); return; }
     if (m >= M_FOG_PLANE && m < M_FOG_PLANE + 16) { set_comp(fog_plane_, (m - M_FOG_PLANE) / 4, as_f(p)); return; }
     if (m >= M_COMPOSITE_MATRIX && m < M_COMPOSITE_MATRIX + 64) {
@@ -377,7 +388,7 @@ void Kelvin::method(std::uint32_t grclass, std::uint32_t m, std::uint32_t p) {
         return;
     case M_FLIP_INCREMENT_WRITE:
         ++st_.flips;
-        if (present_) present_(surface());
+        if (present_ && !state_only_) present_(surface());
         return;
     case M_DMA_A: dma_a_ = p; return;
     case M_DMA_B: dma_b_ = p; return;
@@ -416,8 +427,9 @@ void Kelvin::method(std::uint32_t grclass, std::uint32_t m, std::uint32_t p) {
     case M_DITHER_ENABLE: case M_POINT_PARAMS_ENABLE: case M_POINT_SMOOTH_ENABLE: case M_LINE_SMOOTH_ENABLE:
     case M_POLY_SMOOTH_ENABLE: case M_LINE_WIDTH: case M_POINT_SIZE: case M_POLY_OFFSET_POINT_ENABLE:
     case M_POLY_OFFSET_LINE_ENABLE: case M_POLY_OFFSET_SCALE: case M_POLY_OFFSET_BIAS: case M_PROVOKING_VERTEX:
-    case M_LIGHT_ENABLE_MASK: case M_ZMIN_MAX_CONTROL:
+    case M_ZMIN_MAX_CONTROL:
         return;
+    case M_LIGHT_ENABLE_MASK: light_mask_ = p; return;
     case M_POLY_OFFSET_FILL_ENABLE: if (p) feature("polygon offset (depth bias)"); return;
     case M_FRONT_POLYGON_MODE: case M_BACK_POLYGON_MODE: if (p != 0x1B02) feature("point or line polygon mode"); return;
     case M_LOGIC_OP_ENABLE: if (p) feature("logic op"); return;
@@ -456,10 +468,10 @@ void Kelvin::method(std::uint32_t grclass, std::uint32_t m, std::uint32_t p) {
     case M_COLOR_CLEAR_VALUE: clear_color_ = p; return;
     case M_CLEAR_RECT_H: clear_rect_h_ = p; return;
     case M_CLEAR_RECT_V: clear_rect_v_ = p; return;
-    case M_CLEAR_SURFACE: clear_surface(p); return;
+    case M_CLEAR_SURFACE: if (!state_only_) clear_surface(p); return;
     case M_BEGIN_END:
         if (p == 0) {
-            if (prim_ != 0) draw_end();
+            if (prim_ != 0 && !state_only_) draw_end();
             prim_ = 0;
         } else {
             prim_ = p;
@@ -498,6 +510,7 @@ bool Kelvin::batch_room(std::size_t after) {
 void Kelvin::clear_surface(std::uint32_t p) {
     ++st_.clears;
     const NvSurface s = surface();
+    if (p & 0xF0) note_render_target();
     // Clear rect: x/y min in bits 0-15, inclusive max in bits 16-31 (pgraph.c, (1)).
     IRect r{static_cast<int>(clear_rect_h_ & 0xFFFF), static_cast<int>(clear_rect_v_ & 0xFFFF),
             static_cast<int>(clear_rect_h_ >> 16) + 1, static_cast<int>(clear_rect_v_ >> 16) + 1};
@@ -597,6 +610,121 @@ CombinerConfig Kelvin::combiner_config() {
     return cfg;
 }
 
+namespace {
+// Sparse hash of a render target's guest bytes: 32 bytes of every KiB. A CPU upload into that memory (a new texture,
+// a video frame) changes far more than that, so it shows (heuristic, (U)); the cost stays near 1 us per 640x480 surface.
+std::uint64_t sparse_hash(const std::uint8_t* p, std::size_t len) {
+    std::uint64_t h = len;
+    for (std::size_t o = 0; o < len; o += 1024) h = hash64_fast(p + o, std::min<std::size_t>(32, len - o), h);
+    return h;
+}
+// Colour layout of a surface (SET_SURFACE_FORMAT bits 0-3) and of a texture format that reads it: render to texture
+// only serves a texture whose texels have the surface's layout (same size is not enough: R5G6B5 is not X1R5G5B5,
+// G8B8 is not 16-bit colour). 0 = no colour layout we model.
+enum RtLayout : int { kRtNone = 0, kRt1555 = 1, kRt565 = 2, kRt8888 = 3, kRtB8 = 4, kRtG8B8 = 5 };
+int surface_layout(unsigned color_format) {
+    switch (color_format) {
+    case 0x01: case 0x02: return kRt1555;
+    case 0x03: return kRt565;
+    case 0x04: case 0x05: case 0x06: case 0x07: case 0x08: return kRt8888;
+    case 0x09: return kRtB8;
+    case 0x0A: return kRtG8B8;
+    default: return kRtNone;
+    }
+}
+// Texture formats that read a render target's pixels: their layout, whether alpha reads as 1, and whether the channel
+// order differs from the surface's A8R8G8B8 (A8B8G8R8, B8G8R8A8, R8G8B8A8: served unswapped for now, counted).
+// kRtNone for every other format (luminance, palettised, compressed, YUV: a reinterpretation we do not model).
+int rt_texture_layout(unsigned fmt, bool* opaque, bool* reordered) {
+    *opaque = *reordered = false;
+    switch (fmt) {
+    case 0x06: case 0x12: return kRt8888;
+    case 0x3A: case 0x3B: case 0x3C: case 0x3F: case 0x40: case 0x41: *reordered = true; return kRt8888;
+    case 0x07: case 0x1E: *opaque = true; return kRt8888;
+    case 0x05: case 0x11: *opaque = true; return kRt565;
+    case 0x03: case 0x1C: *opaque = true; return kRt1555;
+    case 0x02: case 0x10: return kRt1555;
+    default: return kRtNone;
+    }
+}
+}  // namespace
+
+void Kelvin::note_render_target() {
+    const std::uint32_t pitch = surf_pitch_ & 0xFFFF;
+    if (!mem_ || !pitch) return;
+    const NvSurface s = surface();
+    const std::uint32_t len = pitch * static_cast<std::uint32_t>(s.h);
+    const std::uint8_t* p = mem_->map(dma_color_, color_offset_, len);
+    if (!p) return;
+    const std::uint64_t now = st_.flips + 1;
+    auto it = rts_.find(p);
+    if (it != rts_.end() && it->second.drawn == now && it->second.len == len && it->second.pitch == pitch &&
+        it->second.s.color_offset == s.color_offset && it->second.s.color_format == s.color_format)
+        return;   // already noted this frame (a format or pitch change re-notes it)
+    if (it == rts_.end()) {
+        if (rts_.size() >= kRtMax) {   // drop the least recently drawn
+            auto old = rts_.begin();
+            for (auto j = rts_.begin(); j != rts_.end(); ++j)
+                if (j->second.drawn < old->second.drawn) old = j;
+            rts_.erase(old);
+        }
+        it = rts_.emplace(p, RtEntry{}).first;
+    }
+    RtEntry& e = it->second;
+    e.s = s;
+    e.len = len;
+    e.pitch = pitch;
+    e.layout = surface_layout(s.color_format);
+    e.swizzled = ((surf_format_ >> 8) & 0xF) == 2;
+    e.guest_hash = sparse_hash(p, len);
+    e.drawn = e.checked = now;
+    e.guest_dirty = true;
+}
+
+// A texture whose first byte is a render target's first byte samples that target if it reads the same colour layout
+// and, for a linear texture over a linear surface, the same pitch (otherwise the hardware would read the rows
+// differently: refused and counted). The surface being drawn is never sampled (a feedback loop the
+// hardware leaves undefined): such a stage falls back to guest memory.
+bool Kelvin::rt_stage(std::uint32_t dma, std::uint32_t offset, unsigned fmt, bool linear, int pitch, int w, int h,
+                      NvTexStage* st) {
+    if (rts_.empty() || !mem_) return false;
+    const std::uint8_t* p = mem_->map(dma, offset, 1);
+    auto it = rts_.find(p);
+    if (!p || it == rts_.end()) return false;
+    RtEntry& e = it->second;
+    const std::uint64_t now = st_.flips + 1;
+    if (e.checked != now) {
+        const std::uint8_t* full = mem_->map(dma, offset, e.len);
+        if (!full || sparse_hash(full, e.len) != e.guest_hash) {
+            ++st_.rtt_cpu_writes;
+            rts_.erase(it);
+            return false;
+        }
+        e.checked = now;
+    }
+    bool opaque = false, reordered = false;
+    const int layout = rt_texture_layout(fmt, &opaque, &reordered);
+    const char* refuse = nullptr;
+    if (layout == kRtNone || layout != e.layout) refuse = "texture reads a render target in another format";
+    else if (linear && !e.swizzled && static_cast<std::uint32_t>(pitch) != e.pitch)
+        refuse = "texture reads a render target with another pitch";
+    else if (e.s.color_offset == color_offset_) refuse = "texture samples the render target being drawn";
+    if (refuse) {
+        ++st_.rtt_rejects;
+        feature(refuse);
+        return false;
+    }
+    if (reordered) feature("texture reads a render target with reordered channels (not swapped)");
+    st->rt.color_offset = e.s.color_offset;
+    st->rt.surf_w = e.s.w;
+    st->rt.surf_h = e.s.h;
+    st->rt.tex_w = w;
+    st->rt.tex_h = h;
+    st->rt.opaque = opaque || !nv_format_has_alpha(e.s.color_format);
+    ++st_.rtt_hits;
+    return true;
+}
+
 NvTexStage Kelvin::texture_stage(int i, unsigned mode) {
     NvTexStage st;
     switch (mode) {
@@ -633,6 +761,11 @@ NvTexStage Kelvin::texture_stage(int i, unsigned mode) {
     // 32-bit 32768x32768 texture wraps to 0).
     if (w > 4096 || h > 4096 || bytes > 0xFFFFFFFFull) bytes = 0;
     const std::uint32_t dma = ((t.format & 3) == 2) ? dma_b_ : dma_a_;
+    if (rt_stage(dma, t.offset, fmt, info.linear, pitch, w, h, &st)) {
+        st.unnormalized = info.linear;
+        sampler_params(t, &st);
+        return st;
+    }
     const std::uint8_t* src = (bytes && mem_) ? mem_->map(dma, t.offset, static_cast<std::uint32_t>(bytes)) : nullptr;
     const std::uint8_t* pal = nullptr;
     std::size_t pal_n = 0;
@@ -691,6 +824,12 @@ NvTexStage Kelvin::texture_stage(int i, unsigned mode) {
     }
     st.tex = tex;
     st.unnormalized = info.linear;
+    sampler_params(t, &st);
+    return st;
+}
+
+void Kelvin::sampler_params(const Tex& t, NvTexStage* out) {
+    NvTexStage& st = *out;
     const unsigned mag = (t.filter >> 24) & 0xF, minf = (t.filter >> 16) & 0xFF;
     // MIN: 1 nearest, 2 linear, 3/4 nearest/linear with the nearest level, 5/6 with linear between levels (1).
     st.mag_linear = mag == 2 || mag == 4;
@@ -708,7 +847,6 @@ NvTexStage Kelvin::texture_stage(int i, unsigned mode) {
     st.wrap_u = wrap(t.address);
     st.wrap_v = wrap(t.address >> 8);
     st.border = nv_argb(t.border);
-    return st;
 }
 
 NvDrawState Kelvin::draw_state() {
@@ -898,34 +1036,208 @@ float Kelvin::fog_factor(float d) const {
     return f;
 }
 
-// Fixed-function transform without lighting (xemu vsh-ff.c, (1)): eye-space position and normal from model-view 0
+// Lighting and material methods (xemu nv2a_regs.h and pgraph.c, (1)): SET_COLOR_MATERIAL 0x298, material emission
+// 0x3A8-0x3B0 and alpha 0x3B4, texgen view model 0x9CC, specular params 0x9E0-0x9F8, scene ambient 0xA10-0xA18, eye
+// position 0xA50-0xA5C, two-sided lighting 0x17C4, and per light (0x1000 + 0x80 * i): ambient, diffuse and specular
+// colours, local range, infinite half vector and direction, spot falloff and direction, local position, attenuation.
+bool Kelvin::light_method(std::uint32_t m, std::uint32_t p) {
+    const float f = as_f(p);
+    auto in = [&](std::uint32_t base, std::uint32_t n) { return m >= base && m < base + 4 * n; };
+    if (m == 0x0298) { color_material_ = p; return true; }
+    if (in(0x03A8, 3)) { material_emission_[(m - 0x03A8) / 4] = f; return true; }
+    if (m == 0x03B4) { material_alpha_ = f; return true; }
+    if (m == 0x09CC) { texgen_view_ = p & 1; return true; }
+    if (in(0x09E0, 7)) { specular_params_[(m - 0x09E0) / 4] = f; return true; }
+    if (in(0x0A10, 3)) { scene_ambient_[(m - 0x0A10) / 4] = f; return true; }
+    if (in(0x0A50, 4)) { eye_position_[(m - 0x0A50) / 4] = f; return true; }
+    if (m == 0x17C4) { two_side_ = p != 0; return true; }
+    if (m < 0x1000 || m >= 0x1400) return false;
+    Light& L = lights_[(m - 0x1000) / 0x80];
+    const std::uint32_t o = (m - 0x1000) % 0x80;
+    auto put3 = [&](std::array<float, 3>& a, std::uint32_t base) {
+        if (o >= base && o < base + 12) { a[(o - base) / 4] = f; return true; }
+        return false;
+    };
+    if (put3(L.amb, 0x00) || put3(L.dif, 0x0C) || put3(L.spc, 0x18) || put3(L.half, 0x28) || put3(L.dir, 0x34) ||
+        put3(L.falloff, 0x40) || put3(L.pos, 0x5C) || put3(L.atten, 0x68))
+        return true;
+    if (o == 0x24) { L.range = f; return true; }
+    if (o >= 0x4C && o < 0x5C) { L.spot_dir[(o - 0x4C) / 4] = f; return true; }
+    return false;
+}
+
+namespace {
+float dot3(const float* a, const float* b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; }
+void norm3(float* v) {
+    const float l = std::sqrt(dot3(v, v));
+    if (l > 0) { v[0] /= l; v[1] /= l; v[2] /= l; }
+}
+// (x + L) / (M x + N), the NV2A's rational approximation of the specular power and the spot cone (xemu vsh-ff.c,
+// after US6417851B1, (1)).
+float specular_factor(const float* lmn, float n_dot_vp, float n_dot_hv) {
+    if (!(n_dot_vp > 0.0f && n_dot_hv > -lmn[0])) return 0.0f;
+    const float den = lmn[1] * n_dot_hv + lmn[2];
+    if (den == 0.0f) return 10000.0f;
+    if (den < 0.0f) return 0.0f;
+    return std::min(std::max((n_dot_hv + lmn[0]) / den, 0.0f), 10000.0f);
+}
+}  // namespace
+
+// Front-face fixed-function lighting, per vertex (xemu vsh-ff.c, (1)): colour material sources 0 material, 1 vertex
+// diffuse, 2 vertex specular; lights infinite (1), local (2) and spot (3) from SET_LIGHT_ENABLE_MASK; specular per
+// SET_LIGHT_CONTROL (separate specular, local eye, alpha from material specular) and SET_SPECULAR_ENABLE. Back-face
+// colours (two-sided lighting) are not produced: this renderer has no back colours yet (counted).
+void Kelvin::ff_lighting(const std::array<Vec4f, kVpInputs>& in, const Vec4f& tp, const Vec4f& tn, VpOutputs* out) {
+    VpOutputs& o = *out;
+    const Vec4f& dif = in[kAttrDiffuse];
+    const Vec4f& spc = in[kAttrSpecular];
+    const unsigned emission_src = color_material_ & 3, ambient_src = (color_material_ >> 2) & 3,
+                   diffuse_src = (color_material_ >> 4) & 3, specular_src = (color_material_ >> 6) & 3;
+    auto vcol = [&](unsigned src, int c) { return src == 1 ? comp(dif, c) : src == 2 ? comp(spc, c) : 1.0f; };
+    const float alpha = diffuse_src == 0 ? material_alpha_ : diffuse_src == 2 ? spc.w : dif.w;
+    float d0[3], d1[3] = {0, 0, 0};
+    for (int c = 0; c < 3; ++c) {
+        if (emission_src == 0 || ambient_src == 0) {
+            d0[c] = scene_ambient_[static_cast<std::size_t>(c)];
+            const unsigned added = emission_src != 0 ? emission_src : ambient_src;
+            if (added != 0) d0[c] += vcol(added, c) * material_emission_[static_cast<std::size_t>(c)];
+        } else {
+            d0[c] = vcol(emission_src, c) + vcol(ambient_src, c) * material_emission_[static_cast<std::size_t>(c)];
+        }
+    }
+    const float n[3] = {tn.x, tn.y, tn.z};
+    const bool local_eye = (light_control_ & (1u << 16)) != 0;
+    float vpeye[3] = {0, 0, 0};
+    if (local_eye) {
+        const float ew = eye_position_[3] != 0 ? eye_position_[3] : 1.0f, pw = tp.w != 0 ? tp.w : 1.0f;
+        vpeye[0] = eye_position_[0] / ew - tp.x / pw;
+        vpeye[1] = eye_position_[1] / ew - tp.y / pw;
+        vpeye[2] = eye_position_[2] / ew - tp.z / pw;
+        norm3(vpeye);
+    }
+    for (int i = 0; i < 8; ++i) {
+        const unsigned type = (light_mask_ >> (2 * i)) & 3;
+        if (!type) continue;
+        const Light& L = lights_[static_cast<std::size_t>(i)];
+        float atten = 1.0f, vp[3], hv[3];
+        if (type == 1) {
+            vp[0] = L.dir[0]; vp[1] = L.dir[1]; vp[2] = L.dir[2];
+            norm3(vp);
+            if (local_eye) {
+                hv[0] = vp[0] + vpeye[0]; hv[1] = vp[1] + vpeye[1]; hv[2] = vp[2] + vpeye[2];
+                norm3(hv);
+            } else {
+                hv[0] = L.half[0]; hv[1] = L.half[1]; hv[2] = L.half[2];
+            }
+        } else {
+            const float pw = tp.w != 0 ? tp.w : 1.0f;
+            vp[0] = L.pos[0] - tp.x / pw; vp[1] = L.pos[1] - tp.y / pw; vp[2] = L.pos[2] - tp.z / pw;
+            const float d = std::sqrt(dot3(vp, vp));
+            if (!(d <= L.range)) continue;
+            norm3(vp);
+            atten = 1.0f / (L.atten[0] + L.atten[1] * d + L.atten[2] * d * d);
+            hv[0] = vp[0] + vpeye[0]; hv[1] = vp[1] + vpeye[1]; hv[2] = vp[2] + vpeye[2];
+            norm3(hv);
+            if (type == 3) {
+                const float s = dot3(L.spot_dir.data(), vp) + L.spot_dir[3];
+                if (s <= 0.0f) {
+                    atten = 0.0f;
+                } else if (s < 1.0f) {
+                    float sf = 0.0f;
+                    if (s > -L.falloff[0]) {
+                        const float den = L.falloff[1] * s + L.falloff[2];
+                        if (den == 0.0f) sf = 1.0f;
+                        else if (den > 0.0f) sf = std::min(std::max((s + L.falloff[0]) / den, 0.0f), 1.0f);
+                    }
+                    atten *= sf;
+                }
+            }
+        }
+        const float ndvp = std::max(0.0f, dot3(n, vp)), ndhv = std::max(0.0f, dot3(n, hv));
+        const float pf = specular_factor(specular_params_.data(), ndvp, ndhv);
+        for (int c = 0; c < 3; ++c) {
+            const std::size_t k = static_cast<std::size_t>(c);
+            d0[c] += vcol(ambient_src, c) * L.amb[k] * atten;
+            d0[c] += vcol(diffuse_src, c) * L.dif[k] * atten * ndvp;
+            d1[c] += vcol(specular_src, c) * L.spc[k] * atten * pf;
+        }
+    }
+    Vec4f od0{d0[0], d0[1], d0[2], alpha};
+    Vec4f od1{d1[0], d1[1], d1[2], spc.w};
+    if (specular_ && !(light_control_ & 1u)) {   // not separate: specular folds into diffuse, D1 passes through
+        od0.x += od1.x; od0.y += od1.y; od0.z += od1.z;
+        od1 = spc;
+    }
+    if (specular_ && !(light_control_ & (1u << 17))) od1.w = 1.0f;   // alpha not from material specular
+    o.o[kOutD0] = od0;
+    o.o[kOutD1] = od1;
+}
+
+// Fixed-function transform (xemu vsh-ff.c, (1)): eye-space position and normal from model-view 0
 // and its inverse (skinning off), texgen (eye/object linear, sphere, reflection, normal map), texture matrices, fog
 // distance by NV097_SET_FOG_GEN_MODE, then the composite matrix for the position.
 void Kelvin::ff_transform(const std::array<Vec4f, kVpInputs>& in, VpOutputs* out) {
     VpOutputs& o = *out;
-    if (lighting_) feature("fixed-function lighting");
-    if (skin_mode_) feature("fixed-function skinning");
+    if (lighting_ && two_side_) feature("two-sided lighting (back colours)");
     const Vec4f& pos = in[kAttrPosition];
-    o.o[kOutPos] = ff_position(consts_, pos);
     o.o[kOutD0] = in[kAttrDiffuse];
     o.o[kOutD1] = in[kAttrSpecular];
     for (int t = 0; t < 4; ++t) o.o[static_cast<std::size_t>(kOutT0 + t)] = in[static_cast<std::size_t>(kAttrTex0 + t)];
-    bool need_eye = fog_enable_ && (fog_gen_ == 1 || fog_gen_ == 2 || fog_gen_ == 3);
+    bool need_eye = lighting_ || skin_mode_ != 0 || (fog_enable_ && (fog_gen_ == 1 || fog_gen_ == 2 || fog_gen_ == 3));
     for (const auto& st : texgen_mode_)
         for (std::uint32_t g : st) need_eye = need_eye || g != 0;
+    // Skinning (SET_SKIN_MODE: 1/3/5 = 2/3/4 matrices with the last weight 1 - the others, 2/4/6 = 2/3/4 matrices
+    // with their own weights; xemu vsh-ff.c, (1)): eye-space position and normal blended over model-view 0..n-1 and
+    // their inverses. The composite matrix then holds the projection only, so oPos comes from the eye position.
+    unsigned count = 0;
+    bool sum_unity = false;
+    switch (skin_mode_) {
+    case 1: count = 2; sum_unity = true; break;
+    case 2: count = 2; break;
+    case 3: count = 3; sum_unity = true; break;
+    case 4: count = 3; break;
+    case 5: count = 4; sum_unity = true; break;
+    case 6: count = 4; break;
+    default: break;
+    }
+    Vec4f tp{0, 0, 0, 0}, tn{0, 0, 0, 0};
     if (need_eye) {
-        const Vec4f tp = mul(pos, mv_[0]);
         const Vec4f& nrm = in[kAttrNormal];
         const Vec4f n4{nrm.x, nrm.y, nrm.z, 0.0f};
-        Vec4f tn = mul(n4, inv_mv_[0]);
+        if (count == 0) {
+            tp = mul(pos, mv_[0]);
+            tn = mul(n4, inv_mv_[0]);
+        } else {
+            const Vec4f& wv = in[kAttrWeight];
+            float rest = 1.0f;
+            for (unsigned i = 0; i < count; ++i) {
+                float w;
+                if (sum_unity && i + 1 == count) {
+                    w = rest;
+                } else {
+                    w = comp(wv, static_cast<int>(i));
+                    rest -= w;
+                }
+                const Vec4f a = mul(pos, mv_[i]), b = mul(n4, inv_mv_[i]);
+                tp.x += a.x * w; tp.y += a.y * w; tp.z += a.z * w; tp.w += a.w * w;
+                tn.x += b.x * w; tn.y += b.y * w; tn.z += b.z * w;
+            }
+        }
         tn.w = 0;
         if (normalization_) {
             const float l = std::sqrt(tn.x * tn.x + tn.y * tn.y + tn.z * tn.z);
             if (l > 0) { tn.x /= l; tn.y /= l; tn.z /= l; }
         }
-        // Reflection of the eye vector; the infinite viewer looks down +z (light control without LOCALEYE, (U)).
+    }
+    o.o[kOutPos] = ff_position(consts_, count ? tp : pos);
+    if (lighting_) ff_lighting(in, tp, tn, &o);
+    else if (specular_ && !(light_control_ & (1u << 17))) o.o[kOutD1].w = 1.0f;   // xemu: ignore specular alpha
+    if (need_eye) {
+        // Reflection of the eye vector: SET_TEXGEN_VIEW_MODEL selects an infinite viewer (eye looks down +z) or a local
+        // one (the normalised eye-space position), as xemu vsh-ff.c does; the register resets to the local viewer (1).
+        // Lighting's LOCALEYE bit does not apply here.
         Vec4f u{0, 0, 1, 0};
-        if (light_control_ & (1u << 16)) {
+        if (texgen_view_ == 0) {
             const float l = std::sqrt(tp.x * tp.x + tp.y * tp.y + tp.z * tp.z);
             if (l > 0) u = Vec4f{tp.x / l, tp.y / l, tp.z / l, 0};
         }
@@ -970,6 +1282,43 @@ void Kelvin::ff_transform(const std::array<Vec4f, kVpInputs>& in, VpOutputs* out
             o.o[static_cast<std::size_t>(kOutT0 + t)] = mul(o.o[static_cast<std::size_t>(kOutT0 + t)], tex_mat_[static_cast<std::size_t>(t)]);
 }
 
+void Kelvin::count_draw_kind(const std::vector<NvVertex>& v, const CombinerConfig& cfg) {
+    if (exec_mode_ == 2) {
+        ++st_.draws_vp;
+    } else {
+        ++st_.draws_ff;
+        if (lighting_) ++st_.draws_ff_lit;
+    }
+    for (const Attr& a : attr_)
+        if (a.count && attr_bytes(a.type, a.count) == 0) {
+            ++st_.draws_bad_attr;
+            break;
+        }
+    if (!fog_enable_) return;
+    ++st_.draws_fog;
+    unsigned mi = 6;
+    switch (fog_mode_) {
+    case 0x2601: mi = 0; break;
+    case 0x800: mi = 1; break;
+    case 0x801: mi = 2; break;
+    case 0x802: mi = 3; break;
+    case 0x803: mi = 4; break;
+    case 0x804: mi = 5; break;
+    default: break;
+    }
+    ++st_.fog_mode_draws[mi];
+    ++st_.fog_gen_draws[fog_gen_ < 7 ? fog_gen_ : 7];
+    bool out = true;
+    for (const NvVertex& x : v) out = out && x.fog < 1.0f / 64;
+    if (out) ++st_.draws_fogged_out;
+    const FinalStage& f = cfg.fin;
+    for (const Input* in : {&f.a, &f.b, &f.c, &f.d, &f.e, &f.f, &f.g})
+        if (in->reg == Reg::Fog) {
+            ++st_.draws_fog_final;
+            break;
+        }
+}
+
 void Kelvin::draw_end() {
     using clk = std::chrono::steady_clock;
     const auto t0 = clk::now();
@@ -1010,17 +1359,19 @@ void Kelvin::draw_end() {
         feature("points and lines");
         return;
     }
-    std::vector<NvVertex> v(in.size());
+    std::vector<NvVertex>& v = v_scratch_;   // reused across draws: no allocation per draw once warmed up
+    v.resize(in.size());
     for (std::size_t i = 0; i < in.size(); ++i) transform(in[i], &v[i]);
     st_.vertices += v.size();
     const auto t1 = clk::now();
     st_.transform_ns += static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(t1 - t0).count());
-    std::vector<NvVertex> tris;
+    std::vector<std::uint32_t>& idx = idx_scratch_;
+    idx.clear();
     if (flat_shade_) feature("flat shading (drawn smooth)");
     auto tri = [&](std::size_t a, std::size_t b, std::size_t c) {
-        tris.push_back(v[a]);
-        tris.push_back(v[b]);
-        tris.push_back(v[c]);
+        idx.push_back(static_cast<std::uint32_t>(a));
+        idx.push_back(static_cast<std::uint32_t>(b));
+        idx.push_back(static_cast<std::uint32_t>(c));
     };
     const std::size_t n = v.size();
     switch (prim_) {
@@ -1031,30 +1382,34 @@ void Kelvin::draw_end() {
     case kQuadStrip: for (std::size_t i = 0; i + 3 < n; i += 2) { tri(i, i + 1, i + 3); tri(i, i + 3, i + 2); } break;
     default: break;
     }
-    if (tris.empty()) return;
+    if (idx.empty()) return;
     ++st_.draws;
-    st_.triangles += tris.size() / 3;
+    st_.triangles += idx.size() / 3;
     const auto t2 = clk::now();
     const NvDrawState ds = draw_state();
+    count_draw_kind(v, ds.combiner);
     const auto t3 = clk::now();
     st_.state_ns += static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(t3 - t2).count());
     if (trace_draws_ > 0 && log_) {
         --trace_draws_;
         const NvSurface s = surface();
         char b[512];
-        const NvVertex& v = tris[0];
+        const NvVertex& v0v = v[idx[0]];
         std::snprintf(b, sizeof b,
                       "[pgraph] draw %llu: prim=%u verts=%zu mode=%u surf=%dx%d fmt=%u off=%08x v0.pos=(%g,%g,%g,%g) "
-                      "v0.d0=(%g,%g,%g,%g) t0=(%g,%g,%g,%g) blend=%d %x/%x mask=%08x stages=%08x tex0=%dx%d fmt=%02x ctl=%08x",
+                      "v0.d0=(%g,%g,%g,%g) t0=(%g,%g,%g,%g) blend=%d %x/%x mask=%08x stages=%08x tex0=%dx%d fmt=%02x ctl=%08x "
+                      "tex0_off=%08x rt=%d pitch=%u zoff=%08x",
                       (unsigned long long)st_.draws, prim_, in.size(), exec_mode_, s.w, s.h, s.color_format, s.color_offset,
-                      v.pos[0], v.pos[1], v.pos[2], v.pos[3], v.v0[0], v.v0[1], v.v0[2], v.v0[3], v.t[0][0], v.t[0][1],
-                      v.t[0][2], v.t[0][3], ds.blend.enable ? 1 : 0, ds.blend.sfactor, ds.blend.dfactor, ds.color_mask,
+                      v0v.pos[0], v0v.pos[1], v0v.pos[2], v0v.pos[3], v0v.v0[0], v0v.v0[1], v0v.v0[2], v0v.v0[3],
+                      v0v.t[0][0], v0v.t[0][1], v0v.t[0][2], v0v.t[0][3], ds.blend.enable ? 1 : 0, ds.blend.sfactor, ds.blend.dfactor, ds.color_mask,
                       stage_program_, ds.stages[0].tex ? ds.stages[0].tex->w : 0, ds.stages[0].tex ? ds.stages[0].tex->h : 0,
-                      (tex_[0].format >> 8) & 0xFF, combiner_ctl_);
+                      (tex_[0].format >> 8) & 0xFF, combiner_ctl_, tex_[0].offset, ds.stages[0].rt.valid() ? 1 : 0,
+                      surf_pitch_, zeta_offset_);
         log_(b);
         log_("[pgraph] combiner: " + to_text(ds.combiner));
     }
-    r_->draw(surface(), ds, tris);
+    note_render_target();
+    r_->draw_indexed(surface(), ds, v, idx);
     st_.renderer_ns += static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(clk::now() - t3).count());
 }
 

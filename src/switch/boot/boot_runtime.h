@@ -11,6 +11,13 @@ extern "C" {
 // Blocks: the game NRO runs it on its own thread while the main thread presents (src/switch/boot/main.cpp).
 int ngb_boot_runtime_init(const char* argv0, char* status, size_t size);
 void ngb_boot_runtime_exit(void);
+// XC_LANGUAGE (1..9) the game reads at boot; call before ngb_boot_runtime_init. Default 1 (English).
+void ngb_boot_set_xbox_language(unsigned id);
+
+// Same-title relaunch (relaunch.hpp): before init, 1 appends to boot.log instead of truncating it; after init returns,
+// ngb_boot_relaunch_requested() is 1 when the title asked for a quick reboot into itself (an empty launch path).
+void ngb_boot_set_log_append(int append);
+int ngb_boot_relaunch_requested(void);
 
 // Pause hook for the settings overlay (M6, ADR 0002 section 3). ngb_boot_pause(1) asks the guest to stop at its next
 // service point, ngb_boot_pause(0) releases it; ngb_boot_parked() is 1 once the guest has really stopped. The gate is
@@ -18,6 +25,16 @@ void ngb_boot_runtime_exit(void);
 void ngb_boot_pause(int paused);
 int ngb_boot_parked(void);
 unsigned long long ngb_boot_pause_parks(void);
+
+// Frame pacing (ADR 0031), set before ngb_boot_runtime_init. realtime=1 anchors the guest's 60 Hz vblank to the wall
+// clock (a guest faster than the console waits; a slower one runs late, never in a catch-up burst; guest time is never
+// scaled). before_vblank (may be NULL) runs on the guest thread right before each vblank is raised: the pad is sampled
+// there. It must not block.
+void ngb_boot_set_vblank_pacing(int realtime, void (*before_vblank)(void*), void* user);
+// The guest's vblank as the presenter sees it: vblanks raised, wall ns of the last one (steady clock, -1 none), wall ns
+// the next one is due at (-1 unknown), times the guest fell behind real time, total ns vblanks waited for the wall clock.
+void ngb_boot_vblank_clock(unsigned long long* count, long long* last_wall_ns, long long* next_wall_ns,
+                           unsigned long long* reanchors, long long* waited_ns);
 
 // Save paths on the SD card (PLATFORM_CODE.md section 4): creates the folders the writable drives map to under the NRO's
 // folder, E:\ = <root>/saves and T:\ = <root>/saves/TDATA/<title id> (title id read from game/default.xbe's headers),

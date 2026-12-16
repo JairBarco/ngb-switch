@@ -75,7 +75,15 @@ public:
     void clear(const gfx::NvSurface& s, const gfx::IRect& rect, const gfx::Vec4& rgba, unsigned channel_mask) override;
     void clear_zs(const gfx::NvSurface& s, const gfx::IRect& rect, bool depth, float d, bool stencil, std::uint8_t st) override;
     void draw(const gfx::NvSurface& s, const gfx::NvDrawState& st, const std::vector<gfx::NvVertex>& tris) override;
+    void draw_indexed(const gfx::NvSurface& s, const gfx::NvDrawState& st, const std::vector<gfx::NvVertex>& verts,
+                      const std::vector<std::uint32_t>& idx) override;
     bool read(const gfx::NvSurface& s, gfx::Image* out) override;
+    // Internal resolution and anisotropic filtering (F2). A scale change re-creates each render target at its next use
+    // (its contents are lost: the title's next clear repaints it); an anisotropy change only selects other samplers.
+    void set_quality(const gfx::NvQuality& q) override;
+    const gfx::NvQuality& quality() const { return quality_; }
+    int samples() const { return static_cast<int>(samples_); }   // MSAA in effect (1 = off)
+    float max_anisotropy() const { return max_aniso_; }
 
     // Readback-free present: copies the surface into the next present image on the GPU and waits for the work
     // (no image-to-buffer copy, no CPU pixel copy). False if the surface was never drawn.
@@ -101,6 +109,23 @@ public:
     std::uint64_t submits() const { return submits_; }
     std::uint64_t pipelines() const { return pipes_.size(); }
     std::uint64_t textures() const { return textures_.size(); }
+    std::uint64_t descriptor_set_reuses() const { return dset_hits_; }
+    std::uint64_t rt_samples() const { return rt_samples_; }   // texture stages served by a render target
+    // GPU-side work counters (item 5 triage): render passes begun, image barriers, vertex bytes uploaded, submits
+    // forced by a full ring.
+    struct WorkCounters {
+        std::uint64_t passes = 0, barriers = 0, vertex_bytes = 0, ring_flushes = 0, draws = 0;
+        double pipeline_ms = 0, pipeline_max_ms = 0, fence_wait_max_ms = 0;   // pipeline creation; longest fence wait
+        std::uint64_t ring_grows = 0, targets_evicted = 0, target_peak_bytes = 0;
+    };
+    // Memory (console budget, amendment 10): host-visible ring bytes of both submit contexts, and the bytes of render
+    // targets, multisampled targets and zeta buffers.
+    std::uint64_t ring_bytes() const;
+    std::uint64_t target_bytes() const;
+    // Render-target budget: at a flip, targets unused for two frames are evicted, least recently used first, while
+    // the total is over the budget (and any target unused for 1800 frames). Default 192 MiB.
+    void set_target_budget(std::uint64_t bytes) { target_budget_ = bytes; }
+    const WorkCounters& work() const { return work_; }
 
 private:
     struct Buffer {
@@ -118,16 +143,26 @@ private:
         VkImageLayout layout = VK_IMAGE_LAYOUT_UNDEFINED;
         VkImageAspectFlags aspect = VK_IMAGE_ASPECT_COLOR_BIT;
         VkFormat format = VK_FORMAT_R8G8B8A8_UNORM;
+        VkSampleCountFlagBits samples = VK_SAMPLE_COUNT_1_BIT;
+        bool ms_dirty = false;   // multisampled colour target drawn since its last resolve
+        std::uint64_t last_use = 0;   // flip count when last drawn or sampled (render targets, zeta buffers)
         std::map<VkImageView, VkFramebuffer> fbz;  // colour targets: framebuffers with a zeta view
     };
-    // blend enable, sfactor, dfactor, equation, colour mask, depth/stencil/raster bits, zeta format (0 = none).
-    using PipeKey = std::tuple<bool, std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t, std::uint64_t, unsigned>;
+    // blend enable, sfactor, dfactor, equation, colour mask, depth/stencil/raster bits, zeta format (0 = none),
+    // samples per pixel.
+    using PipeKey =
+        std::tuple<bool, std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t, std::uint64_t, unsigned, unsigned>;
 
     bool fail(const char* step, VkResult r);
     bool init_common();
     bool create_buffer(VkDeviceSize size, VkBufferUsageFlags usage, Buffer* b);
     void destroy_buffer(Buffer& b);
-    bool create_image(int w, int h, VkImageUsageFlags usage, Img* im, VkFormat fmt = VK_FORMAT_R8G8B8A8_UNORM, int levels = 1);
+    bool create_image(int w, int h, VkImageUsageFlags usage, Img* im, VkFormat fmt = VK_FORMAT_R8G8B8A8_UNORM, int levels = 1,
+                      VkSampleCountFlagBits samples = VK_SAMPLE_COUNT_1_BIT);
+    // The image draws go to: the multisampled colour target when MSAA is on (resolved into target() at a flip), else
+    // target() itself.
+    Img* draw_target(const gfx::NvSurface& s);
+    bool resolve(const gfx::NvSurface& s);
     void destroy_image(Img& im);
     std::uint32_t memory_type(std::uint32_t bits, VkMemoryPropertyFlags want);
     Img* target(const gfx::NvSurface& s);
@@ -137,6 +172,13 @@ private:
     VkPipeline pipeline(const PipeKey& k);
     VkSampler sampler(const gfx::NvTexStage& st, int levels);
     Img* texture(const gfx::NvTexture& t);
+    Img* rt_source(const gfx::NvRtSource& rt);
+    std::uint64_t rt_samples_ = 0;
+    WorkCounters work_;
+    std::uint64_t flips_ = 0, target_budget_ = 192ull << 20;
+    bool grow_ring(Buffer& b, VkDeviceSize need, VkDeviceSize cap, VkBufferUsageFlags usage);
+    void evict_targets();
+    static std::uint64_t img_bytes(const Img& im);
     bool begin_cmd();
     void end_pass();
     void barrier(Img& im, VkImageLayout to);
@@ -147,7 +189,9 @@ private:
     void swap_ctx();
     void reset_rings();
     VkResult queue_submit(const VkSubmitInfo& si, VkFence f);
-    void draw_internal(const gfx::NvSurface& s, const gfx::NvDrawState& st, const std::vector<gfx::NvVertex>& tris);
+    // idx null: `verts` is a triangle list.
+    void draw_internal(const gfx::NvSurface& s, const gfx::NvDrawState& st, const std::vector<gfx::NvVertex>& verts,
+                       const std::vector<std::uint32_t>* idx = nullptr);
 
 #define NGB_PG_INSTANCE_FNS(X)                                                                                         \
     X(DestroyInstance) X(EnumeratePhysicalDevices) X(GetPhysicalDeviceProperties) X(GetPhysicalDeviceMemoryProperties) \
@@ -156,8 +200,8 @@ private:
 #define NGB_PG_DEVICE_FNS(X)                                                                                           \
     X(DestroyDevice) X(GetDeviceQueue) X(DeviceWaitIdle) X(QueueSubmit) X(QueueWaitIdle) X(CreateCommandPool)           \
     X(DestroyCommandPool) X(AllocateCommandBuffers) X(ResetCommandBuffer) X(BeginCommandBuffer) X(EndCommandBuffer)     \
-    X(CmdPipelineBarrier) X(CmdCopyBufferToImage) X(CmdCopyImageToBuffer) X(CmdCopyImage) X(CmdBeginRenderPass) X(CmdEndRenderPass)    \
-    X(CmdBindPipeline) X(CmdBindDescriptorSets) X(CmdBindVertexBuffers) X(CmdDraw) X(CmdSetViewport) X(CmdSetScissor)   \
+    X(CmdPipelineBarrier) X(CmdCopyBufferToImage) X(CmdCopyImageToBuffer) X(CmdCopyImage) X(CmdResolveImage) X(CmdBeginRenderPass) X(CmdEndRenderPass)    \
+    X(CmdBindPipeline) X(CmdBindDescriptorSets) X(CmdBindVertexBuffers) X(CmdBindIndexBuffer) X(CmdDraw) X(CmdDrawIndexed) X(CmdSetViewport) X(CmdSetScissor) X(CmdSetBlendConstants) \
     X(CmdPushConstants) X(CmdClearColorImage) X(CmdClearDepthStencilImage) X(CmdClearAttachments) X(CreateFence) X(DestroyFence) X(WaitForFences) X(ResetFences)            \
     X(CreateBuffer) X(DestroyBuffer) X(GetBufferMemoryRequirements) X(AllocateMemory) X(FreeMemory)                     \
     X(BindBufferMemory) X(MapMemory) X(UnmapMemory) X(CreateImage) X(DestroyImage) X(GetImageMemoryRequirements)       \
@@ -192,28 +236,78 @@ private:
     Img* pass_z_ = nullptr;  // its zeta attachment (null: colour-only pass)
     VkRenderPass rp_ = VK_NULL_HANDLE;
     VkFormat fmt_z24s8_ = VK_FORMAT_UNDEFINED;
-    std::map<VkFormat, VkRenderPass> rpz_;  // colour + depth/stencil, per depth format
-    VkRenderPass render_pass_for(VkFormat zf);
+    std::map<std::uint64_t, VkRenderPass> rpz_;   // keyed by depth format | samples << 32
+    // Colour (+ depth/stencil when zf is not UNDEFINED) at `samples`; rp_ is the 1x colour-only pass.
+    VkRenderPass render_pass_for(VkFormat zf, VkSampleCountFlagBits samples = VK_SAMPLE_COUNT_1_BIT);
     VkDescriptorSetLayout dsl_ = VK_NULL_HANDLE;
     VkPipelineLayout pl_ = VK_NULL_HANDLE;
     VkDescriptorPool dpool_ = VK_NULL_HANDLE;
     std::uint32_t dsets_used_ = 0;
     VkShaderModule vs_ = VK_NULL_HANDLE, fs_ = VK_NULL_HANDLE;
-    Buffer vtx_, ubo_, staging_, readback_;
+    Buffer vtx_, idx_, ubo_, staging_, readback_;
+    struct DescKey {
+        VkImageView view[4] = {};
+        VkSampler smp[4] = {};
+        bool operator==(const DescKey& o) const {
+            for (int i = 0; i < 4; ++i)
+                if (view[i] != o.view[i] || smp[i] != o.smp[i]) return false;
+            return true;
+        }
+    };
+    struct DescKeyHash {
+        std::size_t operator()(const DescKey& k) const {
+            std::uint64_t h = 0x9e3779b97f4a7c15ull;
+            for (int i = 0; i < 4; ++i) {
+                h = (h ^ reinterpret_cast<std::uintptr_t>(k.view[i])) * 0x100000001b3ull;
+                h = (h ^ reinterpret_cast<std::uintptr_t>(k.smp[i])) * 0x100000001b3ull;
+            }
+            return static_cast<std::size_t>(h ^ (h >> 29));
+        }
+    };
+    using DescCache = std::unordered_map<DescKey, VkDescriptorSet, DescKeyHash>;
+    DescCache dcache_;   // sets of the current context's pool (cleared with it)
+    std::vector<std::uint32_t> words_, last_words_;
+    static constexpr VkDeviceSize kNoOffset = ~VkDeviceSize(0);
+    VkDeviceSize last_uoff_ = kNoOffset;
+    // What the current command buffer / pass has bound (skips redundant binds).
+    VkPipeline bound_pipe_ = VK_NULL_HANDLE;
+    VkDescriptorSet bound_set_ = VK_NULL_HANDLE;
+    std::uint32_t bound_uoff_ = ~0u;
+    float bound_info_[28] = {};
+    bool bound_info_ok_ = false, bound_vp_ = false, bound_sc_ok_ = false, bound_vtx_ = false, bound_idx_ = false, bound_bc_ok_ = false;
+    std::uint32_t bound_bc_ = 0;   // NV097_SET_BLEND_COLOR (ARGB) last set as the blend constants
+    VkRect2D bound_sc_{};
+    std::uint64_t dset_hits_ = 0;
+    void forget_binds(bool command_buffer);
     struct Ctx {
         VkCommandBuffer cmd = VK_NULL_HANDLE;
         VkFence fence = VK_NULL_HANDLE;
-        Buffer vtx, ubo, staging;
+        Buffer vtx, idx, ubo, staging;
         VkDescriptorPool dpool = VK_NULL_HANDLE;
         std::uint32_t dsets_used = 0;
         bool pending = false;
+        DescCache dcache;
     } spare_;  // the other submit context (its resources swap with the current members in swap_ctx())
     std::mutex* qlock_ = nullptr;
     bool aniso_ = false;
+    float max_aniso_ = 1.0f;
+    gfx::NvQuality quality_;
+    // Render-target size for a guest surface at the current scale (clamped to 1..4096).
+    int scaled(int guest) const;
     VkResult fatal_ = VK_SUCCESS, inject_ = VK_SUCCESS;
     Img dummy_;
-    std::map<std::uint32_t, Img> targets_;
-    std::map<std::uint32_t, Img> zetas_;
+    // Render targets and zeta buffers are keyed by guest offset and guest size: titles reuse one offset at several
+    // sizes within a frame (an effect chain), and re-creating the image on every size change waited for the GPU each
+    // time (amendment 9).
+    static std::uint64_t skey(std::uint32_t offset, int w, int h) {
+        return static_cast<std::uint64_t>(offset) << 26 ^ static_cast<std::uint64_t>(w & 0x1FFF) << 13 ^
+               static_cast<std::uint64_t>(h & 0x1FFF);
+    }
+    std::map<std::uint64_t, Img> targets_;
+    std::map<std::uint64_t, Img> mstargets_;   // multisampled colour, per colour offset (MSAA on)
+    VkSampleCountFlagBits samples_ = VK_SAMPLE_COUNT_1_BIT;   // from quality_.msaa and the device limits
+    VkSampleCountFlags ms_supported_ = VK_SAMPLE_COUNT_1_BIT;
+    std::map<std::uint64_t, Img> zetas_;
     Img present_[kPresentImages];
     std::uint64_t present_seq_ = 0;
     bool copy_to_buffer(Img& im, gfx::Image* out);

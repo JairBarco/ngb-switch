@@ -3,6 +3,7 @@
 
 #include <cstdint>
 
+#include "frame_hud.hpp"
 #include "menu_view.hpp"
 #include "overlay.hpp"
 
@@ -22,8 +23,8 @@ void make_menu(Menu& m, Page p, int focus) {
     m.caps.two_tick = true;
     m.open();
     m.set_value(Field::Bloom, 0);
-    m.set_value(Field::Aniso, 3);       // 8x, waits for a scene change
-    m.set_value(Field::Layout, 1);
+    m.set_value(Field::Aniso, 3);       // 8x, applied at the next frame
+    m.set_value(Field::Layout, 0);      // Switch (Nintendo labels): the default is Xbox, so the row shows as changed
     m.set_page(p);
     m.set_focus(focus);
 }
@@ -57,6 +58,65 @@ void b_performance_es(DrawList& d) { menu_scene(d, 1280, 720, Page::Performance,
 void b_graphics_large_hc(DrawList& d) { menu_scene(d, 1280, 720, Page::Graphics, 1, true, "en", true, true); }
 void b_general_es_large(DrawList& d) { menu_scene(d, 1280, 720, Page::General, 0, true, "es", true, false); }
 void b_graphics_1080(DrawList& d) { menu_scene(d, 1920, 1080, Page::Graphics, 1, true, "en", false, false); }
+
+void b_input_custom(DrawList& d) {
+    Settings s;
+    Menu m(s, ngb::settings::OperationMode::Docked);
+    m.open();
+    m.set_page(Page::Input);
+    m.set_value(Field::Layout, 3);
+    m.set_value(Field::MapA, 0);        // Xbox A on Switch A; Xbox B takes Switch B
+    m.set_value(Field::MapY, 7);        // Xbox Y on ZR; Xbox RT takes Switch X
+    m.set_focus(5);
+    draw_menu(m, d, 1280, 720);
+}
+
+void b_graphics_quality(DrawList& d) {
+    Settings s;
+    Menu m(s, ngb::settings::OperationMode::Docked);
+    m.caps.two_tick = true;
+    m.open();
+    m.set_value(Field::Quality, 2);     // Quality: 1200p, 8x, MSAA 2x (starts the keep-or-revert dialog, accepted below)
+    m.handle(Nav::Accept);
+    m.set_value(Field::Aniso, 4);       // 16x: no preset matches any more
+    m.set_page(Page::Graphics);
+    m.set_focus(1);
+    draw_menu(m, d, 1280, 720);
+}
+
+void b_graphics_enhanced(DrawList& d) {
+    Settings s;
+    s.general.language = "es";
+    Menu m(s, ngb::settings::OperationMode::Docked);
+    m.caps.two_tick = true;
+    m.set_headroom(true);
+    m.open();
+    m.set_value(Field::Quality, 3);
+    m.handle(Nav::Accept);
+    m.set_page(Page::Graphics);
+    m.set_focus(1);
+    draw_menu(m, d, 1280, 720);
+}
+
+// Synthetic frames: 60 fps budget, a slow stretch and two hitches, so the warning shows.
+void b_hud_over(DrawList& d) {
+    FrameHud h;
+    std::uint32_t rng = 777;
+    for (int i = 0; i < 120; ++i) {
+        rng = rng * 1664525u + 1013904223u;
+        double ms = 16.7 + ((rng >> 16) % 100) / 100.0 * 0.6;
+        if (i >= 70) ms = 20.5 + ((rng >> 16) % 100) / 100.0 * 2.0;
+        if (i == 40 || i == 95) ms = 41.0;
+        h.push(FrameSample{ms, 0});
+    }
+    h.draw(d, 1280, 720, Lang::En, false, frame_budget_ms(true), 2);
+}
+
+void b_hud_ok_es_hc(DrawList& d) {
+    FrameHud h;
+    for (int i = 0; i < 90; ++i) h.push(FrameSample{i % 2 ? 33.4 : 33.3, 21.0});
+    h.draw(d, 1280, 720, Lang::Es, true, frame_budget_ms(false), 2);
+}
 
 void b_confirm(DrawList& d) {
     Settings s;
@@ -105,6 +165,11 @@ const std::vector<Scene>& scenes() {
         {"graphics-large-contrast", 1280, 720, "Large text and high contrast", b_graphics_large_hc},
         {"general-es-large", 1280, 720, "Spanish, large text (compact tab header, scrolling)", b_general_es_large},
         {"graphics-1080", 1920, 1080, "Graphics page at 1920x1080 (docked output)", b_graphics_1080},
+        {"input-custom-en", 1280, 720, "Input page with the Custom layout: one row per Xbox input, the diagram follows the table", b_input_custom},
+        {"graphics-quality-en", 1280, 720, "Graphics page: quality preset row showing Custom after an override", b_graphics_quality},
+        {"graphics-enhanced-es", 1280, 720, "Graphics page in Spanish: Enhanced (experimental) with its note", b_graphics_enhanced},
+        {"frame-hud-over", 1280, 720, "Frame-time readout over a synthetic 60 fps budget: slow stretch, two hitches, warning", b_hud_over},
+        {"frame-hud-ok-es-contrast", 1280, 720, "Frame-time readout, Spanish, high contrast, steady 30 fps within budget", b_hud_ok_es_hc},
         {"confirm", 1280, 720, "Keep-or-revert dialog after a resolution change", b_confirm},
         {"perf-overlay", 1280, 720, "Performance overlay (60 fps with one 52 ms hitch)", b_perf},
         {"perf-overlay-es-contrast", 1280, 720, "Performance overlay, Spanish, high contrast, 2-tick 30 fps", b_perf_es_hc},

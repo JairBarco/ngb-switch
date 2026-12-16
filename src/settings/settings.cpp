@@ -2,7 +2,9 @@
 #include "settings.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
+#include <cstdlib>
 #include <cstdio>
 #include <fstream>
 #include <functional>
@@ -51,6 +53,214 @@ const char* to_string(ShadowQuality q) {
 const char* to_string(ControllerLayout l) {
     return l == ControllerLayout::XboxPosition ? "xbox_position" : "nintendo_label";
 }
+// ---- controls layouts (v6, ADR 0029) -------------------------------------------------------------------------------
+
+namespace {
+using SB = SwitchButton;
+// src per XboxInput in the order A B X Y Black White Start Back LT RT LThumb RThumb.
+constexpr SB kXboxMap[kControlCount] = {SB::B, SB::A, SB::Y, SB::X, SB::L, SB::R, SB::Plus, SB::Minus, SB::ZL, SB::ZR, SB::LStick, SB::RStick};
+constexpr SB kSwitchMap[kControlCount] = {SB::A, SB::B, SB::X, SB::Y, SB::L, SB::R, SB::Plus, SB::Minus, SB::ZL, SB::ZR, SB::LStick, SB::RStick};
+// Classic: Xbox face positions; the analogue triggers sit under the index fingers (L/R), Black and White on ZL/ZR.
+constexpr SB kClassicMap[kControlCount] = {SB::B, SB::A, SB::Y, SB::X, SB::ZL, SB::ZR, SB::Plus, SB::Minus, SB::L, SB::R, SB::LStick, SB::RStick};
+const char* const kXboxNames[kControlCount] = {"a", "b", "x", "y", "black", "white", "start", "back", "lt", "rt", "lthumb", "rthumb"};
+const char* const kXboxPretty[kControlCount] = {"Xbox A", "Xbox B", "Xbox X", "Xbox Y", "Black", "White", "Start", "Back", "LT", "RT", "L3", "R3"};
+const char* const kSwitchNames[kControlCount] = {"a", "b", "x", "y", "l", "r", "zl", "zr", "plus", "minus", "lstick", "rstick"};
+const char* const kSwitchShort[kControlCount] = {"A", "B", "X", "Y", "L", "R", "ZL", "ZR", "+", "-", "LS", "RS"};
+const char* const kSwitchPretty[kControlCount] = {"Switch A", "Switch B", "Switch X", "Switch Y", "Switch L", "Switch R", "Switch ZL", "Switch ZR", "Switch +", "Switch -", "Left stick", "Right stick"};
+}  // namespace
+
+ControlMap::ControlMap() { for (int i = 0; i < kControlCount; ++i) src[static_cast<std::size_t>(i)] = kXboxMap[i]; }
+
+ControlMap preset_map(ControllerPreset p) {
+    const SB* t = p == ControllerPreset::Switch ? kSwitchMap : p == ControllerPreset::Classic ? kClassicMap : kXboxMap;
+    ControlMap m;
+    for (int i = 0; i < kControlCount; ++i) m.src[static_cast<std::size_t>(i)] = t[i];
+    return m;
+}
+
+bool control_map_valid(const ControlMap& m, std::string* why) {
+    int owner[kControlCount];
+    for (int& o : owner) o = -1;
+    for (int i = 0; i < kControlCount; ++i) {
+        const int b = static_cast<int>(m.src[static_cast<std::size_t>(i)]);
+        if (b < 0 || b >= kControlCount) {
+            if (why) *why = std::string(kXboxPretty[i]) + " has no Switch button";
+            return false;
+        }
+        if (owner[b] >= 0) {
+            if (why) *why = std::string(kXboxPretty[owner[b]]) + " and " + kXboxPretty[i] + " both use " + kSwitchPretty[b];
+            return false;
+        }
+        owner[b] = i;
+    }
+    return true;
+}
+
+void assign_control(ControlMap& m, XboxInput in, SwitchButton b) {
+    const int bi = static_cast<int>(b);
+    if (bi < 0 || bi >= kControlCount) return;
+    const std::size_t me = static_cast<std::size_t>(in);
+    if (m.src[me] == b) return;
+    for (std::size_t i = 0; i < m.src.size(); ++i)
+        if (i != me && m.src[i] == b) { m.src[i] = m.src[me]; break; }
+    m.src[me] = b;
+}
+
+ControlMap effective_control_map(const Input& in) {
+    return in.layout_preset == ControllerPreset::Custom ? in.custom : preset_map(in.layout_preset);
+}
+
+std::array<std::string, 3> control_diagram(const ControlMap& m) {
+    // Each pair reads "the Switch button = the Xbox input it drives". Order of pairs follows the Switch pad: face buttons
+    // X Y A B (top, left, right, bottom), then shoulders, then system buttons and stick clicks.
+    auto line = [&](std::initializer_list<SB> order) {
+        std::string out;
+        for (SB sw : order) {
+            int xi = -1;
+            for (int i = 0; i < kControlCount; ++i)
+                if (m.src[static_cast<std::size_t>(i)] == sw) xi = i;
+            const char* name = xi < 0 ? "-" : (xi >= 4 && xi <= 5) ? (xi == 4 ? "Black" : "White")
+                              : xi == 6 ? "Start" : xi == 7 ? "Back" : xi == 8 ? "LT" : xi == 9 ? "RT"
+                              : xi == 10 ? "L3" : xi == 11 ? "R3" : kXboxPretty[xi] + 5;  // "Xbox A" -> "A"
+            if (!out.empty()) out += ' ';
+            out += std::string(kSwitchShort[static_cast<int>(sw)]) + "=" + name;
+        }
+        return out;
+    };
+    return {line({SB::X, SB::Y, SB::A, SB::B}), line({SB::L, SB::R, SB::ZL, SB::ZR}), line({SB::Plus, SB::Minus, SB::LStick, SB::RStick})};
+}
+
+const char* to_string(ControllerPreset p) {
+    switch (p) {
+        case ControllerPreset::Switch: return "switch";
+        case ControllerPreset::Xbox: return "xbox";
+        case ControllerPreset::Classic: return "classic";
+        case ControllerPreset::Custom: return "custom";
+    }
+    return "xbox";
+}
+const char* to_string(XboxInput i) { return kXboxNames[static_cast<int>(i)]; }
+const char* to_string(SwitchButton b) { return kSwitchNames[static_cast<int>(b)]; }
+
+// ---- quality presets (v6, ADR 0029) --------------------------------------------------------------------------------
+
+namespace {
+struct Bundle {
+    ResolutionPreset res; double scale; int aniso; ShadowQuality shadow; bool bloom, post; FpsMode fps; MsaaMode msaa; bool lower;
+};
+// [preset][docked]. Balanced equals the Settings() defaults (a test checks it). Costs: docs/architecture/SETTINGS_GFX_MATRIX.md
+// and docs/adr/0029; every number is an estimate, nothing is measured on a console.
+const Bundle kBundles[kQualityPresetCount - 1][2] = {
+    // Performance: lower resolution, no AF, no MSAA, locked 30 (2-tick when the build can).
+    {{ResolutionPreset::P480, 2.0, 1, ShadowQuality::Off, false, false, FpsMode::TwoTick30, MsaaMode::Off, true},
+     {ResolutionPreset::P720, 2.0, 1, ShadowQuality::Low, false, false, FpsMode::TwoTick30, MsaaMode::Off, true}},
+    // Balanced: the defaults.
+    {{ResolutionPreset::Auto, 2.0, 2, ShadowQuality::Low, true, false, FpsMode::Fps60, MsaaMode::Off, true},
+     {ResolutionPreset::Auto, 2.0, 4, ShadowQuality::Medium, true, true, FpsMode::Fps60, MsaaMode::Off, true}},
+    // Quality: higher internal resolution, AF 8x, MSAA 2x.
+    {{ResolutionPreset::P1080, 2.0, 8, ShadowQuality::Medium, true, true, FpsMode::Fps60, MsaaMode::X2, true},
+     {ResolutionPreset::Scale, 2.5, 8, ShadowQuality::High, true, true, FpsMode::Fps60, MsaaMode::X2, true}},
+    // Enhanced (experimental): the heaviest bundle of the existing keys.
+    {{ResolutionPreset::Scale, 2.5, 16, ShadowQuality::High, true, true, FpsMode::Fps60, MsaaMode::X2, true},
+     {ResolutionPreset::Scale, 3.0, 16, ShadowQuality::High, true, true, FpsMode::Fps60, MsaaMode::X4, true}},
+};
+}  // namespace
+
+void apply_quality_preset(GraphicsProfile& p, QualityPreset q, bool docked, bool two_tick) {
+    if (q == QualityPreset::Custom) return;
+    const Bundle& b = kBundles[static_cast<int>(q)][docked ? 1 : 0];
+    p.resolution_preset = b.res;
+    p.resolution_scale = b.scale;   // the default 2.0 for non-scale bundles, so Balanced is exactly the defaults again
+    p.anisotropic = b.aniso;
+    p.shadow_quality = b.shadow;
+    p.bloom = b.bloom;
+    p.post_processing = b.post;
+    p.fps_mode = (b.fps == FpsMode::TwoTick30 && !two_tick) ? FpsMode::Present30 : b.fps;
+    p.msaa = b.msaa;
+    p.lower_detail = b.lower;
+}
+
+QualityPreset detect_quality_preset(const GraphicsProfile& p, bool docked, bool two_tick) {
+    for (int q = 0; q < kQualityPresetCount - 1; ++q) {
+        GraphicsProfile t = p;
+        apply_quality_preset(t, static_cast<QualityPreset>(q), docked, two_tick);
+        if (t.resolution_preset != p.resolution_preset) continue;
+        if (p.resolution_preset == ResolutionPreset::Scale && std::fabs(t.resolution_scale - p.resolution_scale) > 1e-6) continue;
+        // Performance accepts either 30 fps variant so a file written by a 2-tick build still reads as Performance.
+        const bool fps_ok = t.fps_mode == p.fps_mode ||
+                            (static_cast<QualityPreset>(q) == QualityPreset::Performance &&
+                             p.fps_mode != FpsMode::Fps60 && t.fps_mode != FpsMode::Fps60);
+        if (!fps_ok) continue;
+        if (t.anisotropic == p.anisotropic && t.shadow_quality == p.shadow_quality && t.bloom == p.bloom &&
+            t.post_processing == p.post_processing && t.msaa == p.msaa && t.lower_detail == p.lower_detail)
+            return static_cast<QualityPreset>(q);
+    }
+    return QualityPreset::Custom;
+}
+
+const char* to_string(QualityPreset q) {
+    static const char* const n[] = {"performance", "balanced", "quality", "enhanced", "custom"};
+    const int i = static_cast<int>(q);
+    return i >= 0 && i < kQualityPresetCount ? n[i] : "custom";
+}
+
+const char* to_string(GameLanguage l) {
+    static const char* const names[] = {"auto", "english", "japanese", "german", "french",
+                                        "spanish", "italian", "korean", "chinese_trad", "portuguese"};
+    const int i = static_cast<int>(l);
+    return i >= 0 && i < 10 ? names[i] : "auto";
+}
+
+GameLanguage game_language_from_switch(int c) {
+    switch (c) {
+        case 0: return GameLanguage::Japanese;
+        case 1: case 12: return GameLanguage::English;
+        case 2: case 13: return GameLanguage::French;
+        case 3: return GameLanguage::German;
+        case 4: return GameLanguage::Italian;
+        case 5: case 14: return GameLanguage::Spanish;
+        case 6: case 11: case 15: case 16: return GameLanguage::ChineseTrad;
+        case 7: return GameLanguage::Korean;
+        case 9: case 17: return GameLanguage::Portuguese;
+        default: return GameLanguage::English;  // 8 Dutch, 10 Russian (no Xbox equivalent), unknown
+    }
+}
+
+GameLanguage game_language_from_locale(const char* locale) {
+    if (!locale) return GameLanguage::English;
+    std::string l;
+    for (const char* p = locale; *p && *p != '.' && *p != '@'; ++p)
+        l += *p == '-' ? '_' : static_cast<char>(std::tolower(static_cast<unsigned char>(*p)));
+    const std::string lang = l.substr(0, l.find('_'));
+    if (lang == "ja") return GameLanguage::Japanese;
+    if (lang == "de") return GameLanguage::German;
+    if (lang == "fr") return GameLanguage::French;
+    if (lang == "es") return GameLanguage::Spanish;
+    if (lang == "it") return GameLanguage::Italian;
+    if (lang == "ko") return GameLanguage::Korean;
+    if (lang == "zh") return GameLanguage::ChineseTrad;
+    if (lang == "pt") return GameLanguage::Portuguese;
+    return GameLanguage::English;
+}
+
+GameLanguage host_game_language() {
+    for (const char* name : {"LC_ALL", "LC_MESSAGES", "LANG"}) {
+        const char* v = std::getenv(name);
+        if (v && *v) return game_language_from_locale(v);
+    }
+    return GameLanguage::English;
+}
+
+GameLanguage resolve_game_language(const General& g, int switch_language, const char* locale) {
+    if (g.game_language != GameLanguage::Auto) return g.game_language;
+    if (switch_language >= 0) return game_language_from_switch(switch_language);
+    return locale ? game_language_from_locale(locale) : host_game_language();
+}
+
+uint32_t xbox_language_id(const General& g, int switch_language, const char* locale) {
+    return static_cast<uint32_t>(resolve_game_language(g, switch_language, locale));
+}
+
 const char* to_string(MsaaMode m) {
     switch (m) {
         case MsaaMode::Off: return "off";
@@ -130,6 +340,13 @@ const ResolutionPreset kPresets[] = {ResolutionPreset::Auto, ResolutionPreset::P
                                      ResolutionPreset::P1080, ResolutionPreset::Scale};
 const ShadowQuality kShadows[] = {ShadowQuality::Off, ShadowQuality::Low, ShadowQuality::Medium, ShadowQuality::High};
 const ControllerLayout kLayouts[] = {ControllerLayout::XboxPosition, ControllerLayout::NintendoLabel};
+const ControllerPreset kControllerPresets[] = {ControllerPreset::Switch, ControllerPreset::Xbox, ControllerPreset::Classic, ControllerPreset::Custom};
+const SwitchButton kSwitchButtons[] = {SwitchButton::A, SwitchButton::B, SwitchButton::X, SwitchButton::Y, SwitchButton::L, SwitchButton::R,
+                                       SwitchButton::ZL, SwitchButton::ZR, SwitchButton::Plus, SwitchButton::Minus, SwitchButton::LStick,
+                                       SwitchButton::RStick};
+const GameLanguage kGameLanguages[] = {GameLanguage::Auto, GameLanguage::English, GameLanguage::Japanese, GameLanguage::German,
+                                       GameLanguage::French, GameLanguage::Spanish, GameLanguage::Italian, GameLanguage::Korean,
+                                       GameLanguage::ChineseTrad, GameLanguage::Portuguese};
 const ProfileSelect kSelects[] = {ProfileSelect::Auto, ProfileSelect::Handheld, ProfileSelect::Docked};
 const MsaaMode kMsaaModes[] = {MsaaMode::Off, MsaaMode::X2, MsaaMode::X4};
 const FpsMode kFpsModes[] = {FpsMode::Fps60, FpsMode::Present30, FpsMode::TwoTick30};
@@ -300,12 +517,28 @@ void migrate_2_to_3(Document& doc, Diagnostics& d) {
 // v4 adds keys only ([general] hud, [input] camera_sensitivity / invert_camera_y, [audio] master_volume, per-profile msaa /
 // lower_detail); every one has a default, so the step changes nothing in the document.
 void migrate_3_to_4(Document&, Diagnostics&) {}
+// v5 adds [general] game_language (default "auto"); nothing to rewrite.
+void migrate_4_to_5(Document&, Diagnostics&) {}
+
+// v6 (ADR 0029) adds [input] layout_preset, the [controls] table and [general] frame_time_hud. The old two-way `layout` key becomes the
+// preset: nintendo_label -> "switch"; xbox_position (or absent) keeps the default "xbox". The old key is no longer written.
+void migrate_5_to_6(Document& doc, Diagnostics& d) {
+    auto t = doc.tables.find("input");
+    if (t == doc.tables.end() || t->second.count("layout_preset")) return;
+    auto k = t->second.find("layout");
+    if (k == t->second.end()) return;
+    if (k->second.type == Value::Type::String && k->second.s == "nintendo_label") {
+        Value v; v.type = Value::Type::String; v.line = k->second.line; v.s = "switch";
+        t->second["layout_preset"] = v;
+        d.warnings.push_back("migration 5->6: layout nintendo_label is now layout_preset \"switch\"");
+    }
+}
 
 using Migration = std::function<void(Document&, Diagnostics&)>;
-const Migration kMigrations[] = {nullptr /*0*/, migrate_1_to_2 /*1->2*/, migrate_2_to_3 /*2->3*/, migrate_3_to_4 /*3->4*/};
+const Migration kMigrations[] = {nullptr /*0*/, migrate_1_to_2 /*1->2*/, migrate_2_to_3 /*2->3*/, migrate_3_to_4 /*3->4*/, migrate_4_to_5 /*4->5*/, migrate_5_to_6 /*5->6*/};
 static_assert(sizeof(kMigrations) / sizeof(kMigrations[0]) == kConfigVersion, "one migration per version step");
 
-const char* kKnownTables[] = {"", "general", "input", "audio", "docked", "handheld"};
+const char* kKnownTables[] = {"", "general", "input", "controls", "audio", "docked", "handheld"};
 
 }  // namespace
 
@@ -350,6 +583,7 @@ LoadResult load_from_string(const std::string& text) {
     Reader r{doc, d, {}};
     Settings& s = res.settings;
     r.string("general", "language", s.general.language);
+    r.enumeration("general", "game_language", s.general.game_language, kGameLanguages);
     r.enumeration("general", "profile_select", s.general.profile_select, kSelects);
     r.boolean("general", "performance_overlay", s.general.performance_overlay);
     r.boolean("general", "overlay_large_text", s.general.overlay_large_text);
@@ -363,7 +597,37 @@ LoadResult load_from_string(const std::string& text) {
                     "needs 2-4 different buttons from: plus minus l r zl zr a b x y lstick rstick up down left right; using default");
     }
     r.boolean("general", "hud", s.general.hud);
-    r.enumeration("input", "layout", s.input.layout, kLayouts);
+    r.boolean("general", "frame_time_hud", s.general.frame_time_hud);
+    r.enumeration("input", "layout", s.input.layout, kLayouts);  // legacy: read so old files raise no warning
+    s.input.layout_preset = s.input.layout == ControllerLayout::NintendoLabel ? ControllerPreset::Switch : ControllerPreset::Xbox;
+    r.enumeration("input", "layout_preset", s.input.layout_preset, kControllerPresets);
+    s.input.layout = s.input.layout_preset == ControllerPreset::Switch ? ControllerLayout::NintendoLabel : ControllerLayout::XboxPosition;
+    {
+        // [controls]: one Switch button name per Xbox input. A bad name, or a table that is not a permutation (an input
+        // without a button, or a button used twice), is replaced as a whole by the default so the pad is never half-mapped.
+        ControlMap m;
+        bool any = false, bad = false;
+        for (int i = 0; i < kControlCount; ++i) {
+            const Value* v = r.find("controls", kXboxNames[i]);
+            if (!v) continue;
+            any = true;
+            SwitchButton b;
+            if (v->type != Value::Type::String || !parse_enum(v->s, kSwitchButtons, b)) {
+                r.warn("controls", kXboxNames[i], v->line, "unknown Switch button, the whole [controls] table is ignored");
+                bad = true;
+                continue;
+            }
+            m.src[static_cast<std::size_t>(i)] = b;
+        }
+        std::string why;
+        if (bad) {
+            m = ControlMap();
+        } else if (any && !control_map_valid(m, &why)) {
+            d.warnings.push_back("[controls]: " + why + ", the table is ignored and the Xbox layout is used for Custom");
+            m = ControlMap();
+        }
+        s.input.custom = m;
+    }
     r.real_in("input", "deadzone_left", s.input.deadzone_left, 0.0, 0.9);
     r.real_in("input", "deadzone_right", s.input.deadzone_right, 0.0, 0.9);
     r.integer_in("input", "rumble_strength", s.input.rumble_strength, 0, 100);
@@ -464,8 +728,10 @@ std::string num(double d) {
     std::snprintf(buf, sizeof buf, "%.2f", d);
     return buf;
 }
-void write_profile(std::ostringstream& o, const char* name, const GraphicsProfile& p, const char* blurb) {
+void write_profile(std::ostringstream& o, const char* name, const GraphicsProfile& p, const char* blurb, bool docked) {
     o << "[" << name << "]\n# " << blurb << "\n"
+      << "# Quality preset these values match (not a key; the menu bundles keys into Performance, Balanced, Quality, Enhanced and\n"
+      << "# shows Custom when they match none): " << to_string(detect_quality_preset(p, docked, false)) << "\n"
       << "# resolution_preset: auto (720p handheld / 1080p docked), 480p, 720p, 1080p, scale\n"
       << "resolution_preset = " << toml_lite::quote(to_string(p.resolution_preset)) << "\n"
       << "# resolution_scale: used only when preset = \"scale\". Internal height = 480 * scale (0.5 - 4.5).\n"
@@ -500,6 +766,10 @@ std::string to_toml(const Settings& s) {
       << "[general]\n"
       << "# language: \"auto\" follows the console language\n"
       << "language = " << toml_lite::quote(s.general.language) << "\n"
+      << "# game_language: language the game runs in: auto (Switch system language), english, japanese, german, french,\n"
+      << "# spanish, italian, korean, chinese_trad, portuguese. Applies after a restart. If the disc lacks the language the\n"
+      << "# game uses its own default.\n"
+      << "game_language = " << toml_lite::quote(to_string(s.general.game_language)) << "\n"
       << "# profile_select: auto (follow docked/handheld), handheld or docked (force one profile)\n"
       << "profile_select = " << toml_lite::quote(to_string(s.general.profile_select)) << "\n"
       << "# performance_overlay: show fps / frame time on screen\n"
@@ -513,12 +783,17 @@ std::string to_toml(const Settings& s) {
                                           : "overlay_chord = " + toml_lite::quote(s.general.overlay_chord))
       << "\n"
       << "# hud: show the game's HUD (off is cosmetic only)\n"
-      << "hud = " << (s.general.hud ? "true" : "false") << "\n\n"
+      << "hud = " << (s.general.hud ? "true" : "false") << "\n"
+      << "# frame_time_hud: small on-screen frame-time graph with the average and an over-budget warning. It only shows; it never\n"
+      << "#   changes a setting (no automatic switching).\n"
+      << "frame_time_hud = " << (s.general.frame_time_hud ? "true" : "false") << "\n\n"
       << "[input]\n"
-      << "# layout: xbox_position (physical position kept: Switch B = Xbox A at the bottom, Switch A = Xbox B at the right,\n"
-      << "#         Switch Y = Xbox X at the left, Switch X = Xbox Y at the top)\n"
-      << "#         nintendo_label (button names match: Switch A = Xbox A, B = B, X = X, Y = Y, so positions swap)\n"
-      << "layout = " << toml_lite::quote(to_string(s.input.layout)) << "\n"
+      << "# layout_preset: switch (Nintendo labels: Switch A/B/X/Y act as the same-named Xbox buttons), xbox (original Xbox\n"
+      << "#   positions, the default: Switch B = Xbox A at the bottom, A = B at the right, Y = X at the left, X = Y at the top),\n"
+      << "#   classic (Xbox positions, triggers on L/R and Black/White on ZL/ZR) or custom (the [controls] table below).\n"
+      << "#   Black/White sit on L/R in switch and xbox. The menu chord (Minus+R by default) is read before any mapping and\n"
+      << "#   cannot be remapped away.\n"
+      << "layout_preset = " << toml_lite::quote(to_string(s.input.layout_preset)) << "\n"
       << "# deadzone_left / deadzone_right: stick dead zone as a fraction of full travel (0.0 - 0.9)\n"
       << "deadzone_left = " << num(s.input.deadzone_left) << "\n"
       << "deadzone_right = " << num(s.input.deadzone_right) << "\n"
@@ -528,11 +803,18 @@ std::string to_toml(const Settings& s) {
       << "camera_sensitivity = " << s.input.camera_sensitivity << "\n"
       << "# invert_camera_y: invert the vertical camera axis\n"
       << "invert_camera_y = " << (s.input.invert_camera_y ? "true" : "false") << "\n\n"
+      << "[controls]\n"
+      << "# Used when layout_preset = \"custom\". Each Xbox input names the Switch button that drives it: a b x y l r zl zr plus\n"
+      << "# minus lstick rstick. Every Switch button must be used exactly once (a swap, never a copy); otherwise the whole table\n"
+      << "# is ignored with a warning. The D-pad is fixed.\n";
+    for (int i = 0; i < kControlCount; ++i)
+        o << kXboxNames[i] << " = " << toml_lite::quote(kSwitchNames[static_cast<int>(s.input.custom.src[static_cast<std::size_t>(i)])]) << "\n";
+    o << "\n"
       << "[audio]\n"
       << "# master_volume: percent (0 - 100) of the console volume; output is stereo (fixed, audout has no 5.1)\n"
       << "master_volume = " << s.audio.master_volume << "\n\n";
-    write_profile(o, "docked", s.docked, "Used when the console is docked (TV).");
-    write_profile(o, "handheld", s.handheld, "Used in handheld / tabletop mode.");
+    write_profile(o, "docked", s.docked, "Used when the console is docked (TV).", true);
+    write_profile(o, "handheld", s.handheld, "Used in handheld / tabletop mode.", false);
     return o.str();
 }
 

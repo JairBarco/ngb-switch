@@ -357,4 +357,42 @@ TEST(ramin_pfb_and_pcrtc_registers) {
     CHECK(a != b);
 }
 
+TEST(pusher_reads_across_pages_and_up_to_the_dma_limit) {
+    // The pusher reads the pushbuffer one 4 KiB page at a time (one RAM-view lookup per page): methods that straddle
+    // page boundaries, a jump back into an earlier page, and a DMA limit that ends inside a page must give exactly
+    // the per-word result.
+    Rig g;
+    g.push({hdr(0, M_SET_OBJECT, 1), kHandleKelvin});
+    while (g.pb_end < 0x1000 - 8) g.push({0});  // NOPs (method 0, count 0) up to the page end
+    g.push({hdr(0, 0x0300, 4), 0x11, 0x22, 0x33, 0x44});  // header and data cross into the second page
+    g.put();
+    CHECK(g.drained());
+    CHECK(g.rec.recent(0).method == 0x030C && g.rec.recent(0).param == 0x44);
+    CHECK(g.rec.recent(3).method == 0x0300 && g.rec.recent(3).param == 0x11);
+    const uint64_t words = g.n.stats().words, methods = g.n.stats().methods;
+    CHECK(words == g.pb_end / 4 && methods == 5);
+    // Jump back to a word of the first page that was rewritten after the pusher read that page.
+    const uint32_t back = 0x0800;
+    g.set_ram32(kPbPhys + back, hdr(0, 0x0400, 1));
+    g.set_ram32(kPbPhys + back + 4, 0x55);
+    g.set_ram32(kPbPhys + back + 8, jmp(g.pb_end + 4));
+    g.push({jmp(back)});  // at the old end; the jump at back + 8 returns right after it, to the new end
+    g.put();
+    CHECK(g.drained());
+    CHECK(g.rec.recent(0).method == 0x0400 && g.rec.recent(0).param == 0x55);
+    CHECK(g.n.stats().methods == methods + 1 && g.n.stats().words == words + 4);
+
+    // DMA limit 0x1005 (inside the second page): words up to offset 0x1004 are read, the next one is a protection
+    // error, as with the per-word check.
+    Rig h;
+    h.dma(kDmaPb, kPbPhys, 0x1005);
+    h.push({hdr(0, M_SET_OBJECT, 1), kHandleKelvin});
+    while (h.pb_end < 0x1000) h.push({0});
+    h.push({hdr(0, 0x0300, 2), 0x66, 0x77});  // the header at 0x1000 and the first data word at 0x1004 are in range
+    h.put();
+    CHECK(h.rec.recent(0).method == 0x0300 && h.rec.recent(0).param == 0x66);
+    CHECK(h.r(USER_DMA_GET) == 0x1008);
+    CHECK((h.r(PFIFO_CACHE1_DMA_STATE) >> DMA_STATE_ERROR_SHIFT) == kErrProtection);
+}
+
 }  // namespace

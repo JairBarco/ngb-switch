@@ -93,6 +93,34 @@ tools/ngb build ... --force                          # start over
 **Updating:** pull the new `ngb-switch`, run the same `ngb build` command (only what changed is redone), and copy
 the new `ngb-switch.nro` over the old one. Your `saves/` folder on the SD card is not touched.
 
+## Controls layouts, quality presets and the frame-time readout
+
+Open the in-game menu with **Minus + R** (it is never passed to the game and no layout can remap it away).
+
+**Controls layout** (Input page, applies at once, saved with Save):
+| Layout | What it does |
+|---|---|
+| Switch | Nintendo labels: Switch A, B, X, Y act as the same-named Xbox buttons. |
+| Xbox (default) | Original Xbox positions: Switch B is Xbox A (bottom), A is B (right), Y is X (left), X is Y (top). |
+| Classic | Xbox positions, triggers on L/R and Black/White on ZL/ZR. |
+| Custom | You pick, for each Xbox input (A, B, X, Y, Black, White, Start, Back, LT, RT, stick clicks), the Switch button that drives it. |
+Black and White sit on L and R in Switch and Xbox. A text diagram under the layout row shows what each Switch button does, for example
+`X=Y Y=X A=B B=A`. In Custom every button is used exactly once: picking a button that another input uses swaps the two, so the
+pad cannot end up without Start or A. "Reset custom layout" brings back the Xbox table. A lone Joy-Con keeps its own reduced mapping.
+
+**Quality presets** (Graphics page, for the profile you are editing, docked or handheld). Each is just a bundle of the individual
+settings, and you can still change any of them; the row then reads "Custom".
+| Preset | Idea |
+|---|---|
+| Performance | lower resolution, no anisotropic filtering or anti-aliasing, locked 30 fps |
+| Balanced | the defaults |
+| Quality | higher resolution, 8x anisotropic filtering, 2x MSAA |
+| Enhanced (experimental) | the heaviest bundle; selectable only after the frame-time readout has shown stable headroom for about 10 seconds. Check the readout. |
+All costs are estimates until measured on a console. The port never switches presets by itself.
+
+**Frame-time readout** (Performance page, "Frame-time readout"): a small panel at the top right with the average frame time, P95 and P99,
+a graph against the budget (16.7 ms for 60 fps, 33.3 ms for 30 fps) and a warning, "! OVER BUDGET" or "! SPIKES", when the budget is missed.
+
 ## Troubleshooting
 
 | You see | What it means | What to do |

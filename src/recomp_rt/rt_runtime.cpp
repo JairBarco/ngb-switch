@@ -63,7 +63,12 @@ namespace {
 ngb::kshim::Kernel* g_kernel = nullptr;
 std::mutex g_mu;
 ngb_rt_stats g_stats{};
-uint64_t g_entry_checkpoints = 0;  // outside g_stats: bumped on the guest hot path without g_mu
+// Guest hot-path counters, outside g_stats and without g_mu: one host thread runs guest code at a time (fibers, ADR
+// 0017/0023), so plain increments. Kernel calls were 2 lock round trips each (here and the boot's per-call hook);
+// gameplay makes 300-900 of them per frame (docs/perf/FRAME_BUDGET.md, "Gameplay"). Readers on other threads
+// (watchdog summaries) may see a stale count, never a torn 64-bit one on the hosts and the Switch (aligned stores).
+uint64_t g_entry_checkpoints = 0;
+uint64_t g_kernel_calls = 0, g_kernel_unattached = 0, g_spin_pauses = 0;
 uint64_t g_hits[ngb::kshim::kLastOrdinal + 1] = {};
 
 // Log-once set: open addressing over (kind pointer hash, key); bounded so a flood cannot grow memory.
@@ -131,6 +136,9 @@ void ngb_rt_get_stats(ngb_rt_stats* out) {
     std::lock_guard<std::mutex> lk(g_mu);
     *out = g_stats;
     out->entry_checkpoints = g_entry_checkpoints;
+    out->kernel_calls = g_kernel_calls;
+    out->kernel_unattached = g_kernel_unattached;
+    out->spin_pauses = g_spin_pauses;
 }
 
 // ---- kernel binding ----
@@ -148,12 +156,9 @@ int ngb_rt_kernel_ordinal(uint32_t va, uint32_t* ordinal) {
 }
 
 void ngb_rt_kernel_call(uint32_t ordinal, ngb_rt_kregs* r) {
-    {
-        std::lock_guard<std::mutex> lk(g_mu);
-        ++g_stats.kernel_calls;
-        if (!g_kernel) ++g_stats.kernel_unattached;
-        if (ordinal <= ngb::kshim::kLastOrdinal) ++g_hits[ordinal];
-    }
+    ++g_kernel_calls;
+    if (!g_kernel) ++g_kernel_unattached;
+    if (ordinal <= ngb::kshim::kLastOrdinal) ++g_hits[ordinal];
     const ngb_rt_kregs in = *r;
     if (g_kernel) {
         ngb::kshim::CpuRegs c;
@@ -202,6 +207,48 @@ void recomp_debug_service(uint32_t service, uint32_t arg_va) {
     ngb_rt_log_once("debug-service", service, msg.c_str());
 }
 
+}  // extern "C"
+
+namespace {
+// Strict mode for missed indirect calls (NGB_ICALL_STRICT=1, opt-in): the default skips the call with eax = 0, logs
+// once and counts, which keeps a run going but lets a missing target pass as a silent wrong result. Strict mode
+// aborts on the first miss with the target, the recent-target ring and a host backtrace, so CI and harness runs fail
+// loudly instead. -1 = not read yet (the environment is read once, on the first miss or query).
+int g_icall_strict = -1;
+
+[[noreturn]] void icall_strict_abort(const char* what, uint32_t va) {
+    std::string msg = std::string("NGB_ICALL_STRICT: ") + what + " " + hex32(va) + "; aborting (unset NGB_ICALL_STRICT"
+                      " to log once and skip). Recent indirect-call targets, oldest first:";
+    for (uint32_t i = 0; i < 16; ++i) {
+        const uint32_t t = g_icall_trace[(g_icall_trace_idx + i) & 15u];
+        if (t) msg += " " + hex32(t);
+    }
+    emit(msg.c_str());
+    std::fputs((msg + "\n").c_str(), stderr);  // also stderr when a log sink is installed
+#if defined(__APPLE__) || defined(__linux__)
+    void* frames[48];
+    const int n = backtrace(frames, 48);
+    std::fputs("NGB_ICALL_STRICT: host backtrace (lifted functions are sub_<VA>):\n", stderr);
+    std::fflush(stderr);
+    backtrace_symbols_fd(frames, n, 2);
+#endif
+    std::fflush(stderr);
+    std::abort();
+}
+}  // namespace
+
+extern "C" {
+
+int ngb_rt_icall_strict(void) {
+    if (g_icall_strict < 0) {
+        const char* e = std::getenv("NGB_ICALL_STRICT");
+        g_icall_strict = (e && *e && std::strcmp(e, "0") != 0) ? 1 : 0;
+    }
+    return g_icall_strict;
+}
+
+void ngb_rt_set_icall_strict(int mode) { g_icall_strict = mode < 0 ? -1 : (mode ? 1 : 0); }
+
 void recomp_icall_fail_log(uint32_t va) {
     {
         std::lock_guard<std::mutex> lk(g_mu);
@@ -212,6 +259,7 @@ void recomp_icall_fail_log(uint32_t va) {
     std::string msg = "no translated function at " + hex32(va) + " (esp " + hex32(r[3]) +
                       "); call skipped, eax = 0. Feed the address to annotations/<id>/icall_targets.json";
     ngb_rt_log_once("icall-miss", va, msg.c_str());
+    if (ngb_rt_icall_strict()) icall_strict_abort("no translated function at", va);
 }
 
 void recomp_icall_not_code_log(uint32_t va) {
@@ -239,6 +287,7 @@ void recomp_icall_not_code_log(uint32_t va) {
 #else
     (void)first;
 #endif
+    if (ngb_rt_icall_strict()) icall_strict_abort("indirect call outside the title's code range to", va);
 }
 
 void recomp_unimpl(const char* text, uint32_t va) {
@@ -293,10 +342,7 @@ int recomp_capture_entry(uint32_t va) {
 }
 
 void recomp_spin_pause(uint32_t loop_va) {
-    {
-        std::lock_guard<std::mutex> lk(g_mu);
-        ++g_stats.spin_pauses;
-    }
+    ++g_spin_pauses;
     if (!ngb_rt_spin_hook) return;
     // The hook may switch guest threads: keep this thread's registers on its own host stack (ADR 0023).
     alignas(16) unsigned char saved[1024];
@@ -311,27 +357,52 @@ void recomp_spin_pause(uint32_t loop_va) {
     ngb_rt_regs_load(saved);
 }
 
-// RDTSC: the Xbox CPU clock, 733.33 MHz (xboxdevwiki "Xbox Hardware Specifications", unverified to the Hz).
-uint64_t xbox_ReadTimeStampCounter(void) {
+// Guest time source for RDTSC and the ACPI PM timer. The kernel's clocks (KeQueryPerformanceCounter, interrupt time)
+// follow the scheduler's guest clock, which is simulated on the host (ADR 0014); reading the host clock here made the
+// title see two clocks that disagree, and made runs depend on host speed and load (two identical harness runs
+// diverged; docs/perf/FRAME_BUDGET.md, "Gameplay"). Default: the guest clock when a kernel is attached;
+// NGB_HOST_TSC=1 (local A/B only) restores the host clock. Guest interrupt time is in 100 ns units.
+static bool tsc_from_guest() {
+    static const bool host = std::getenv("NGB_HOST_TSC") != nullptr;
+    return !host && g_kernel;
+}
+static uint64_t host_ns_since_start() {
     using namespace std::chrono;
     static const steady_clock::time_point t0 = steady_clock::now();
-    const uint64_t ns = static_cast<uint64_t>(duration_cast<nanoseconds>(steady_clock::now() - t0).count());
-    return ns / 3u * 2200u / 1000u;  // 733.333 MHz = 2.2 ticks per 3 ns
+    return static_cast<uint64_t>(duration_cast<nanoseconds>(steady_clock::now() - t0).count());
+}
+// The guest clock only moves at scheduler points (entry checkpoints, spin edges, kernel waits), so between two of them
+// every read would return the same value: a polling loop with neither a lifted call nor a spin edge would never see
+// time pass, and a rate computed from two reads would divide by zero. Each source therefore advances by at least one
+// of its own ticks per read (strictly increasing, still deterministic); the guest clock takes over again as soon as it
+// passes. Reset when a kernel is attached (a new boot starts its clock at 0). Plain: one host thread runs guest code.
+static uint64_t g_tsc_last = 0, g_pm_last = 0;
+static uint64_t advance(uint64_t& last, uint64_t t) {
+    if (t <= last) t = last + 1;
+    last = t;
+    return t;
+}
+
+// RDTSC: the Xbox CPU clock, 733.33 MHz (xboxdevwiki "Xbox Hardware Specifications", unverified to the Hz).
+uint64_t xbox_ReadTimeStampCounter(void) {
+    if (tsc_from_guest()) {
+        const uint64_t t = g_kernel->sched.interrupt_time();  // 100 ns units: 73.333 ticks each
+        return advance(g_tsc_last, t / 3u * 220u + (t % 3u) * 220u / 3u);
+    }
+    return advance(g_tsc_last, host_ns_since_start() / 3u * 2200u / 1000u);  // 733.333 MHz = 2.2 ticks per 3 ns
 }
 
 // x86 port I/O. Only the ACPI PM timer (port 0x8008, 24 bit) is modelled, at the kernel shim's performance-counter
-// rate (KernelConfig::perf_frequency, 3.375 MHz, one source: Cxbx-Reloaded; unverified). Everything else reads 0 and
-// is logged once per port.
+// rate (KernelConfig::perf_frequency, 3.375 MHz, one source: Cxbx-Reloaded; unverified), on the same clock as RDTSC.
+// Everything else reads 0 and is logged once per port.
 uint32_t xbox_PortIn(uint32_t port, int size) {
     {
         std::lock_guard<std::mutex> lk(g_mu);
         ++g_stats.port_in;
     }
     if (port == 0x8008u && size == 4) {
-        using namespace std::chrono;
-        static const steady_clock::time_point t0 = steady_clock::now();
-        const uint64_t ns = static_cast<uint64_t>(duration_cast<nanoseconds>(steady_clock::now() - t0).count());
-        return static_cast<uint32_t>(ns * 27u / 8000u) & 0x00FFFFFFu;  // 3.375 MHz
+        const uint64_t ns = tsc_from_guest() ? g_kernel->sched.interrupt_time() * 100u : host_ns_since_start();
+        return static_cast<uint32_t>(advance(g_pm_last, ns * 27u / 8000u)) & 0x00FFFFFFu;  // 3.375 MHz
     }
     std::string msg = "in " + hex32(port) + " (" + std::to_string(size) + " bytes) not modelled; reads 0";
     ngb_rt_log_once("port-in", port, msg.c_str());
@@ -352,14 +423,14 @@ void xbox_PortOut(uint32_t port, uint32_t value, int size) {
 
 void ngb_rt_attach_kernel(ngb::kshim::Kernel* k) {
     g_kernel = k;
+    g_tsc_last = g_pm_last = 0;
     g_xbox_mem_offset = k ? reinterpret_cast<ptrdiff_t>(k->mem.host_base()) : 0;
 }
 
 ngb::kshim::Kernel* ngb_rt_kernel() { return g_kernel; }
 
 extern "C" uint64_t ngb_rt_kernel_hits(uint32_t ordinal) {
-    std::lock_guard<std::mutex> lk(g_mu);
-    return ordinal <= ngb::kshim::kLastOrdinal ? g_hits[ordinal] : 0;
+    return ordinal <= ngb::kshim::kLastOrdinal ? g_hits[ordinal] : 0;  // plain: see g_hits
 }
 
 extern "C" void ngb_rt_set_code_range(uint32_t lo, uint32_t hi) {
@@ -380,4 +451,61 @@ int ngb_rt_bind_kernel_imports(uint32_t thunk_va) {
         ++n;
     }
     return n;
+}
+
+// ---- classified MMIO (ngb_rt.h; ADR 0021 PERF-11) ----
+// One host thread runs guest code (ADR 0017/0023), so the counter is plain. The callbacks are the device bus's
+// (rt_boot.cpp): the same read()/write() the fault handler calls, so device behaviour is identical on both paths.
+uint8_t ngb_mmio_page[1u << 20];
+uint64_t ngb_rt_mmio_direct = 0;
+namespace {
+ngb_rt_mmio_read_fn g_mmio_rd = nullptr;
+ngb_rt_mmio_write_fn g_mmio_wr = nullptr;
+void* g_mmio_user = nullptr;
+}  // namespace
+
+extern "C" void ngb_rt_set_mmio(ngb_rt_mmio_read_fn rd, ngb_rt_mmio_write_fn wr, void* user) {
+    g_mmio_rd = rd;
+    g_mmio_wr = wr;
+    g_mmio_user = user;
+}
+
+extern "C" void ngb_rt_mmio_map(uint32_t base, uint32_t size) {
+    if (size == 0) return;
+    const uint64_t last = (uint64_t(base) + size - 1) >> 12;
+    for (uint64_t p = base >> 12; p <= last && p < (1u << 20); ++p) ngb_mmio_page[p] = 1;
+}
+
+extern "C" void ngb_rt_mmio_unmap_all(void) { std::memset(ngb_mmio_page, 0, sizeof ngb_mmio_page); }
+
+unsigned ngb_rt_mmio_depth = 0;
+uint64_t ngb_rt_mmio_reg_uses = 0;
+int ngb_rt_mmio_reg_use_fatal = 1;
+
+extern "C" void ngb_rt_mmio_reg_use(const char* who) {
+    ++ngb_rt_mmio_reg_uses;
+    if (!ngb_rt_mmio_reg_use_fatal) return;
+    std::fprintf(stderr, "ngb: %s touched the guest register block inside a device access; register promotion "
+                         "(ADR 0030 item 5) assumes it never does. Rebuild with NGB_REGPROMOTE_MMIO_SYNC=all.\n", who);
+    std::abort();
+}
+
+extern "C" int ngb_mmio_rd(uint32_t addr, unsigned size, uint64_t* value) {
+    if (!g_mmio_rd) return 0;
+    ++ngb_rt_mmio_depth;
+    const int ok = g_mmio_rd(g_mmio_user, addr, size, value);
+    --ngb_rt_mmio_depth;
+    if (!ok) return 0;
+    ++ngb_rt_mmio_direct;
+    return 1;
+}
+
+extern "C" int ngb_mmio_wr(uint32_t addr, unsigned size, uint64_t value) {
+    if (!g_mmio_wr) return 0;
+    ++ngb_rt_mmio_depth;
+    const int ok = g_mmio_wr(g_mmio_user, addr, size, value);
+    --ngb_rt_mmio_depth;
+    if (!ok) return 0;
+    ++ngb_rt_mmio_direct;
+    return 1;
 }

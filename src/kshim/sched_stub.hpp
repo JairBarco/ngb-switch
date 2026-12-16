@@ -51,6 +51,9 @@ public:
     bool queue_dpc(uint32_t dpc, uint32_t, uint32_t) override { return dpcs.insert(dpc).second; }
     bool remove_dpc(uint32_t dpc) override { return dpcs.erase(dpc) != 0; }
     void interrupt_changed(uint32_t level) override { interrupt_changes.push_back(level); }
+    uint8_t cur_irql = 0;            // KeGetCurrentIrql (no masking: the stub delivers nothing)
+    uint8_t irql() const override { return cur_irql; }
+    void set_irql(uint8_t v) override { cur_irql = v; }
 
 private:
     NTSTATUS_ poll(IWaitTarget& t, const uint32_t* keys, uint32_t count, bool wait_all, bool& done);

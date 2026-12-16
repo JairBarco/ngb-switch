@@ -81,6 +81,14 @@ uint32_t ngb_rt_enter(uint32_t routine, uint32_t esp, uint32_t fs_base, const ui
 /* Log `msg` once per (kind, key) pair; returns nonzero the first time. Thread-safe, bounded (after 4096 distinct
  * pairs further ones are counted but not logged). */
 int ngb_rt_log_once(const char *kind, uint32_t key, const char *msg);
+/* Missed indirect calls (recomp_icall_fail_log: no translated function; recomp_icall_not_code_log: target outside
+ * the title's code range). Default: the call is skipped with eax = 0, logged once per target and counted
+ * (icall_fail, icall_not_code). With NGB_ICALL_STRICT=1 in the environment (opt-in; CI's synthetic-lift jobs and
+ * harness runs set it) the first miss aborts with the target, the recent-target ring and a host backtrace, so a
+ * miss cannot pass silently. ngb_rt_icall_strict() reads the variable once; ngb_rt_set_icall_strict() overrides it
+ * (0 off, 1 on, -1 re-read the environment), for tests that exercise the miss path on purpose. */
+int ngb_rt_icall_strict(void);
+void ngb_rt_set_icall_strict(int mode);
 /* Counters for diagnostics and tests. */
 typedef struct ngb_rt_stats {
     uint64_t kernel_calls, kernel_unattached, icall_fail, icall_not_code, unimpl, port_in, port_out, spin_pauses,
@@ -112,6 +120,34 @@ typedef struct {
 } ngb_hook_entry;
 extern const ngb_hook_entry ngb_hook_table[];
 extern const unsigned ngb_hook_count;
+
+/* MMIO accesses classified after the lift (tools/ngbtool/mmioclassify.py, ADR 0021 PERF-11): the rewritten sites
+ * call ngb_mmio_rd/ngb_mmio_wr (through the inline accessors in ngb_gen_prelude.h) instead of loading or storing
+ * through the guest window, so they reach the device bus without the ADR 0018 fault. Both return 1 when a device
+ * served the access and 0 otherwise (no bus attached, no device at that address, or the device refused it); the
+ * caller then performs the plain guest access, which takes the fault path exactly as an unclassified site does.
+ * The runtime attaches the bus with ngb_rt_set_mmio() (rt_boot.cpp) and marks every device window in
+ * ngb_mmio_page (one byte per 4 KiB guest page, nonzero = device page) with ngb_rt_mmio_map(). Not thread-safe to
+ * set up: attach and map before guest code runs. ngb_rt_mmio_direct counts the accesses served here. */
+typedef int (*ngb_rt_mmio_read_fn)(void *user, uint32_t addr, unsigned size, uint64_t *value);
+typedef int (*ngb_rt_mmio_write_fn)(void *user, uint32_t addr, unsigned size, uint64_t value);
+void ngb_rt_set_mmio(ngb_rt_mmio_read_fn rd, ngb_rt_mmio_write_fn wr, void *user);
+void ngb_rt_mmio_map(uint32_t base, uint32_t size);
+void ngb_rt_mmio_unmap_all(void);
+int ngb_mmio_rd(uint32_t addr, unsigned size, uint64_t *value);
+int ngb_mmio_wr(uint32_t addr, unsigned size, uint64_t value);
+extern uint8_t ngb_mmio_page[1u << 20];
+extern uint64_t ngb_rt_mmio_direct;
+
+/* Register promotion guard (ADR 0030 item 5, "MMIO and the register block"): the guarded MMIO accessors are not sync
+ * points of tools/ngbtool/regpromote.py, so a device access must never read or write the guest register block. While
+ * a bus callback runs, ngb_rt_mmio_depth is nonzero; every runtime entry that touches the block (ngb_rt_regs_*,
+ * ngb_rt_gpr_*, ngb_rt_enter, ngb_rt_jump, the kernel trampoline) then calls ngb_rt_mmio_reg_use(), which counts the use in
+ * ngb_rt_mmio_reg_uses and aborts unless ngb_rt_mmio_reg_use_fatal is 0 (tests only). */
+extern unsigned ngb_rt_mmio_depth;
+extern uint64_t ngb_rt_mmio_reg_uses;
+extern int ngb_rt_mmio_reg_use_fatal;
+void ngb_rt_mmio_reg_use(const char *who);
 
 #ifdef __cplusplus
 }

@@ -206,6 +206,10 @@ public:
     NTSTATUS NtQueryVolumeInformationFile(uint32_t h, uint32_t iosb_va, uint32_t info_va, uint32_t len, uint32_t cls);
     NTSTATUS NtDeleteFile(uint32_t oa_va);
     NTSTATUS NtFlushBuffersFile(uint32_t h, uint32_t iosb_va);
+    NTSTATUS NtDeviceIoControlFile(uint32_t h, uint32_t event, uint32_t apc, uint32_t apc_ctx, uint32_t iosb_va,
+                                   uint32_t code, uint32_t in, uint32_t in_len, uint32_t out, uint32_t out_len);
+    NTSTATUS NtFsControlFile(uint32_t h, uint32_t event, uint32_t apc, uint32_t apc_ctx, uint32_t iosb_va, uint32_t code,
+                             uint32_t in, uint32_t in_len, uint32_t out, uint32_t out_len);
     NTSTATUS IoCreateSymbolicLink(uint32_t link_va, uint32_t target_va);
     NTSTATUS IoDeleteSymbolicLink(uint32_t link_va);
     NTSTATUS NtOpenSymbolicLinkObject(uint32_t handle_va, uint32_t oa_va);
@@ -278,7 +282,7 @@ public:
     uint32_t HalGetInterruptVector(uint32_t level, uint32_t irql_va);
     void HalEnableSystemInterrupt(uint32_t level, uint32_t mode);
     void HalDisableSystemInterrupt(uint32_t level);
-    uint8_t KeGetCurrentIrql() const { return irql_; }
+    uint8_t KeGetCurrentIrql() const { return sched.irql(); }
     uint8_t KfRaiseIrql(uint8_t irql);
     void KfLowerIrql(uint8_t irql);
     uint8_t KeRaiseIrqlToDpcLevel() { return KfRaiseIrql(2); }
@@ -433,7 +437,6 @@ private:
     uint32_t irq_enabled_ = 0;                 // HalEnableSystemInterrupt mask, bit per bus level
     uint32_t stub_calls_[kLastOrdinal + 1] = {};
     std::bitset<kLastOrdinal + 1> stub_logged_;  // STUB exports already logged once
-    uint8_t irql_ = 0;
     uint32_t av_saved_ = 0, smc_scratch_ = 0, fsc_pages_ = 0, tray_changes_ = 0;
     bool shutdown_pending_ = false;
     bool pci_read_warned_ = false, pci_write_warned_ = false;  // HalReadWritePCISpace: warned once each

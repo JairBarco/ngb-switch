@@ -10,6 +10,10 @@
 #include "../overlay/png.hpp"
 #include "pgraph_tap.hpp"
 #include "vk_loader.hpp"
+#include "../overlay/session.hpp"
+#include "../platform/input_map.hpp"
+#include "vk_compositor.hpp"
+#include "vk_offscreen.hpp"
 #include "vk_renderer.hpp"
 
 #include <algorithm>
@@ -47,24 +51,80 @@ struct HostFrames::Impl final : PgraphTap::Consumer {
     mutable std::mutex mu;  // guards the counters read by summary() from another thread
     std::uint64_t present_failures = 0;
 
+    std::function<bool()> draw_from;   // Options::draw_from; cleared once it returned true
+    void check_draw_from() {
+        if (draw_from && draw_from()) {
+            draw_from = nullptr;
+            kelvin->set_state_only(false);
+        }
+    }
     void method(std::uint32_t cls, std::uint32_t m, std::uint32_t p) override {
         std::lock_guard<std::mutex> g(mu);
+        check_draw_from();
         kelvin->method(cls, m, p);
     }
     void batch(const Item* it, std::size_t n) override {   // one lock per batch, not per method
         std::lock_guard<std::mutex> g(mu);
-        for (std::size_t i = 0; i < n; ++i) kelvin->method(it[i].cls, it[i].method, it[i].param);
+        check_draw_from();
+        for (std::size_t i = 0; i < n; ++i) {
+            kelvin->method(it[i].cls, it[i].method, it[i].param);
+            beat();   // a slow batch (GPU-bound draws) is progress, not a stall (pgraph_tap.hpp)
+        }
     }
     // Readback-free flip (ADR 0025 amendment 4): the surface is copied on the GPU and submitted without a wait; only
     // the frames written as PNG (every Nth) are read back. NGB_PGRAPH_READBACK=1 restores a readback per flip.
     bool readback_all = false;
+    VkCompositor compositor;
+    std::unique_ptr<VkOffscreenBackend> offscreen;
+    std::unique_ptr<present::Presenter> gpu_presenter;
+    overlay::DrawList overlay_dl;   // the overlay session's draw list (empty without --overlay-chord)
+    std::unique_ptr<overlay::Session> session;
+    unsigned chord_frame = 0;
+    std::uint64_t overlay_open_frames = 0, overlay_open_written = 0, overlay_opened = 0;
+    bool was_open = false;
+    // Runs the settings overlay for this presented frame: the chord is held for 20 frames from chord_frame.
+    void step_overlay() {
+        overlay_dl.clear();
+        if (!session) return;
+        overlay::PadFrame pf;
+        const std::uint64_t k = backend->frames;
+        if (k >= chord_frame && k < chord_frame + 20) pf.buttons = platform::kOverlayChord;
+        session->update(16, pf);
+        const bool open = session->menu().is_open();
+        if (open && !was_open) ++overlay_opened;
+        was_open = open;
+        if (open) {
+            ++overlay_open_frames;
+            if (backend->wants(k)) ++overlay_open_written;
+        }
+        session->draw(overlay_dl);
+    }
     std::uint64_t present_ns = 0, flips = 0;
     void present(const gfx::NvSurface& s) {
         const auto t0 = std::chrono::steady_clock::now();
         ++flips;
         gfx::Image img;
         bool ok;
-        if (readback_all || backend->wants(backend->frames)) {
+        if (readback_all) {
+            ok = vk.read(s, &img);
+        } else if (gpu_presenter) {
+            step_overlay();
+            // The Switch path on the host (ADR 0025 amendment 6): snapshot, blit into the "swapchain" image (output
+            // size, linear scaling), nothing on the CPU; the frames written as PNG are read back from that image.
+            GpuFrame f;
+            ok = vk.snapshot(s, &f) &&
+                 gpu_presenter->present_gpu([&](const present::GpuTarget& t, present::GpuTargetState* st) {
+                     return compositor.record(t, &f, overlay_dl, overlay::Color{0, 0, 0, 255},
+                                              VkCompositor::Filter::Linear, st);
+                 });
+            if (ok && backend->wants(backend->frames)) {
+                present::Image shown;
+                ok = offscreen->read_last(&shown);
+                img.w = shown.w;
+                img.h = shown.h;
+                img.rgba = std::move(shown.rgba);
+            }
+        } else if (backend->wants(backend->frames)) {
             ok = vk.read(s, &img);
         } else {
             GpuFrame f;
@@ -103,6 +163,40 @@ std::unique_ptr<HostFrames> HostFrames::start(const Options& o, std::string* err
     impl->kelvin = std::make_unique<gfx::Kelvin>(impl->vk, &impl->tap->memory());
     impl->kelvin->set_log([](const std::string& l) { std::fprintf(stderr, "%s\n", l.c_str()); });
     impl->readback_all = std::getenv("NGB_PGRAPH_READBACK") != nullptr;
+    if (o.draw_from) {
+        impl->draw_from = o.draw_from;
+        impl->kelvin->set_state_only(true);
+    }
+    if (o.overlay_chord_frame) {
+        overlay::SessionConfig sc;
+        sc.settings_path = o.dir + "/settings.toml";   // local, next to the frames (never in the repository)
+        sc.surface_w = 1280;
+        sc.surface_h = 720;
+        impl->session = std::make_unique<overlay::Session>(sc);
+        impl->chord_frame = o.overlay_chord_frame;
+    }
+    // F2 on the harness (local measurement): NGB_PGRAPH_SCALE=1.5 (handheld 720p) or 2.25 (docked 1080p),
+    // NGB_PGRAPH_ANISO=1..16.
+    {
+        gfx::NvQuality q;
+        if (const char* v = std::getenv("NGB_PGRAPH_SCALE")) q.scale = std::atof(v);
+        if (const char* v = std::getenv("NGB_PGRAPH_ANISO")) q.anisotropy = std::atoi(v);
+        if (const char* v = std::getenv("NGB_PGRAPH_MSAA")) q.msaa = std::atoi(v);
+        impl->vk.set_quality(q);
+        if (q != gfx::NvQuality())
+            std::fprintf(stderr, "[pgraph] quality scale=%.3f anisotropy=%d msaa=%d\n", impl->vk.quality().scale,
+                         impl->vk.quality().anisotropy, impl->vk.samples());
+    }
+    // Zero-copy presenter at the handheld output size, like the Switch (NGB_PGRAPH_NO_GPU_PRESENT=1: snapshot only).
+    if (!impl->readback_all && !std::getenv("NGB_PGRAPH_NO_GPU_PRESENT") && impl->compositor.open(impl->vk.shared())) {
+        impl->offscreen = std::make_unique<VkOffscreenBackend>(impl->vk.shared(), VK_FORMAT_R8G8B8A8_UNORM);
+        impl->gpu_presenter = std::make_unique<present::Presenter>(*impl->offscreen);
+        if (!impl->gpu_presenter->open(present::OutputMode::Handheld)) {
+            std::fprintf(stderr, "[pgraph] zero-copy presenter: %s; snapshot only\n", impl->offscreen->error().c_str());
+            impl->gpu_presenter.reset();
+            impl->offscreen.reset();
+        }
+    }
     if (const char* t = std::getenv("NGB_PGRAPH_TRACE_DRAWS")) impl->kelvin->set_trace_draws(std::atoi(t));  // local triage
     Impl* raw = impl.get();
     impl->kelvin->set_present([raw](const gfx::NvSurface& s) { raw->present(s); });
@@ -149,12 +243,67 @@ std::string HostFrames::summary() const {
                   k.transform_ns / 1e6, k.state_ns / 1e6, k.renderer_ns / 1e6, (unsigned long long)k.vertices);
     out += t;
     std::snprintf(t, sizeof t,
-                  "\npgraph: render_thread busy_ms=%.1f batches=%llu present_ms=%.1f flips=%llu full_waits=%llu "
+                  "\npgraph: render_thread busy_ms=%.1f cpu_ms=%.1f batches=%llu present_ms=%.1f flips=%llu full_waits=%llu "
                   "full_wait_ms=%.1f%s",
-                  c.busy_us / 1e3, (unsigned long long)c.batches, impl_->present_ns / 1e6,
+                  c.busy_us / 1e3, c.busy_cpu_us / 1e3, (unsigned long long)c.batches, impl_->present_ns / 1e6,
                   (unsigned long long)impl_->flips, (unsigned long long)c.full_waits, c.full_wait_us / 1e3,
-                  impl_->readback_all ? " readback=every-flip" : "");
+                  impl_->readback_all ? " readback=every-flip" : impl_->gpu_presenter ? " present=zero-copy" : " present=snapshot");
     out += t;
+    std::snprintf(t, sizeof t, "\npgraph: tap batch_max_ms=%.1f slow_batches=%llu first_drop_batch=%llu",
+                  c.batch_max_us / 1e3, (unsigned long long)c.slow_batches, (unsigned long long)c.first_drop_batch);
+    out += t;
+    std::snprintf(t, sizeof t, "\npgraph: overlay chord_frame=%u opened=%llu open_frames=%llu open_written=%llu",
+                  impl_->chord_frame, (unsigned long long)impl_->overlay_opened,
+                  (unsigned long long)impl_->overlay_open_frames, (unsigned long long)impl_->overlay_open_written);
+    out += t;
+    std::snprintf(t, sizeof t,
+                  "\npgraph: draw_kinds vp=%llu ff=%llu ff_lit=%llu fog=%llu fog_final=%llu fogged_out=%llu bad_attr=%llu "
+                  "fog_mode=%llu/%llu/%llu/%llu/%llu/%llu/%llu fog_gen=%llu/%llu/%llu/%llu/%llu/%llu/%llu/%llu",
+                  (unsigned long long)k.draws_vp, (unsigned long long)k.draws_ff, (unsigned long long)k.draws_ff_lit,
+                  (unsigned long long)k.draws_fog, (unsigned long long)k.draws_fog_final,
+                  (unsigned long long)k.draws_fogged_out, (unsigned long long)k.draws_bad_attr,
+                  (unsigned long long)k.fog_mode_draws[0], (unsigned long long)k.fog_mode_draws[1],
+                  (unsigned long long)k.fog_mode_draws[2], (unsigned long long)k.fog_mode_draws[3],
+                  (unsigned long long)k.fog_mode_draws[4], (unsigned long long)k.fog_mode_draws[5],
+                  (unsigned long long)k.fog_mode_draws[6], (unsigned long long)k.fog_gen_draws[0],
+                  (unsigned long long)k.fog_gen_draws[1], (unsigned long long)k.fog_gen_draws[2],
+                  (unsigned long long)k.fog_gen_draws[3], (unsigned long long)k.fog_gen_draws[4],
+                  (unsigned long long)k.fog_gen_draws[5], (unsigned long long)k.fog_gen_draws[6],
+                  (unsigned long long)k.fog_gen_draws[7]);
+    out += t;
+    {
+        const gfx::VpStats& vp = impl_->kelvin->vp_stats();
+        std::snprintf(t, sizeof t, "\npgraph: vp vertices=%llu instructions=%llu const_writes=%llu no_final=%llu",
+                      (unsigned long long)vp.vertices, (unsigned long long)vp.instructions,
+                      (unsigned long long)vp.const_writes, (unsigned long long)vp.no_final);
+        out += t;
+    }
+    std::snprintf(t, sizeof t, "\npgraph: rtt hits=%llu cpu_writes=%llu rejects=%llu gpu_samples=%llu",
+                  (unsigned long long)k.rtt_hits, (unsigned long long)k.rtt_cpu_writes, (unsigned long long)k.rtt_rejects,
+                  (unsigned long long)impl_->vk.rt_samples());
+    out += t;
+    {
+        const auto& w = impl_->vk.work();
+        std::snprintf(t, sizeof t,
+                      "\npgraph: gpu_work passes=%llu barriers=%llu draws=%llu vertex_mb=%.1f ring_flushes=%llu "
+                      "pipeline_ms=%.1f pipeline_max_ms=%.1f fence_wait_max_ms=%.1f",
+                      (unsigned long long)w.passes, (unsigned long long)w.barriers, (unsigned long long)w.draws,
+                      w.vertex_bytes / 1048576.0, (unsigned long long)w.ring_flushes, w.pipeline_ms, w.pipeline_max_ms,
+                      w.fence_wait_max_ms);
+        out += t;
+        std::snprintf(t, sizeof t, "\npgraph: memory rings_mb=%.1f ring_grows=%llu targets_mb=%.1f target_peak_mb=%.1f evicted=%llu",
+                      impl_->vk.ring_bytes() / 1048576.0, (unsigned long long)w.ring_grows,
+                      impl_->vk.target_bytes() / 1048576.0, w.target_peak_bytes / 1048576.0,
+                      (unsigned long long)w.targets_evicted);
+        out += t;
+    }
+    out += "\npgraph: features=";
+    {
+        std::vector<std::pair<std::uint64_t, std::string>> fs;
+        for (const auto& f : impl_->kelvin->features()) fs.emplace_back(f.second, f.first);
+        std::sort(fs.rbegin(), fs.rend());
+        for (std::size_t i = 0; i < fs.size(); ++i) out += (i ? "; " : "") + fs[i].second + "*" + std::to_string(fs[i].first);
+    }
     out += "\npgraph: top_unimplemented=";
     for (std::size_t i = 0; i < top.size() && i < 12; ++i) {
         char b[48];

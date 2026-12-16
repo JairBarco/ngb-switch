@@ -58,6 +58,7 @@ class ToolkitStages(unittest.TestCase):
         st = self.state()
         self.assertEqual(st["discover"]["status"], "done", text)
         self.assertEqual(st["discover"]["outputs"]["functions"], 2)
+        self.assertEqual(st["discover"]["outputs"]["vtable_seeds"], 0)
         self.assertEqual(st["lift"]["status"], "done", text)
         self.assertEqual(st["lift"]["outputs"]["translated"], 2)
         self.assertEqual(st["lift"]["outputs"]["c_files"], 1)
@@ -120,6 +121,53 @@ class ToolkitStages(unittest.TestCase):
         self.run_build(until="lift")
         self.assertFalse(os.path.exists(stale))
         self.assertEqual(self.state()["lift"]["outputs"]["pruned"], 1)
+
+
+class VtablePaddingSeeds(unittest.TestCase):
+    """A vtable slot's method that disasm folded into the int3 run after the function before it (synthetic bytes)."""
+
+    # 0x11000: push ebp; mov ebp,esp; pop ebp; ret; int3 x4 | 0x11008: sub esp,8; ret | 0x1100C: int3 x4 |
+    # 0x11010: mov eax,ecx; ret (in the middle of nothing: preceded by ret, not padding)
+    TEXT = bytes([0x55, 0x89, 0xE5, 0x5D, 0xC3, 0xCC, 0xCC, 0xCC, 0x83, 0xEC, 0x08, 0xC3, 0xCC, 0xCC, 0xCC, 0xCC,
+                  0x8B, 0xC1, 0xC3, 0x90])
+
+    def byte_at(self, va):
+        off = va - sxbe.TEXT_VA
+        return self.TEXT[off] if 0 <= off < len(self.TEXT) else None
+
+    def test_only_unknown_vtable_starts_after_padding(self):
+        identified = [
+            {"start": "0x00011008", "method": "vtable_thunk"},   # after int3 padding: seeded
+            {"start": "0x00011008", "method": "vtable_scan"},    # duplicate: once
+            {"start": "0x00011011", "method": "vtable_thunk"},   # mid-instruction, after a code byte: not seeded
+            {"start": "0x0001100D", "method": "vtable_thunk"},   # inside the padding itself: not seeded
+            {"start": "0x00011000", "method": "vtable_ctor"},    # already discovered: not seeded
+            {"start": "0x00011010", "method": "none"},           # not from a vtable: not seeded
+            {"start": "0x00011010", "method": "vtable_thunk"},   # after padding: seeded
+            {"start": "0x00013000", "method": "vtable_thunk"},   # outside code: not seeded
+            {"start": "bogus", "method": "vtable_thunk"},
+        ]
+        seeds = toolkit.vtable_padding_seeds(identified, [{"start": "0x00011000"}], self.byte_at)
+        self.assertEqual([s["start"] for s in seeds], ["0x00011008", "0x00011010"])
+
+    def test_reads_code_bytes_from_the_xbe(self):
+        tmp = tempfile.mkdtemp(prefix="ngb-vt-")
+        try:
+            x = os.path.join(tmp, "default.xbe")
+            with open(x, "wb") as fh:
+                fh.write(sxbe.build(text=self.TEXT))
+            d, f = os.path.join(tmp, "disasm"), os.path.join(tmp, "func_id")
+            os.makedirs(d)
+            os.makedirs(f)
+            with open(os.path.join(d, "functions.json"), "w") as fh:
+                json.dump([{"start": "0x00011000"}], fh)
+            with open(os.path.join(f, "identified_functions.json"), "w") as fh:
+                json.dump([{"start": "0x00011008", "method": "vtable_thunk"},
+                           {"start": "0x00012004", "method": "vtable_thunk"}], fh)   # .rdata: not code
+            self.assertEqual([s["start"] for s in build._vtable_seeds(x, d, f)], ["0x00011008"])
+            self.assertEqual(build._vtable_seeds(os.path.join(tmp, "missing.xbe"), d, f), [])
+        finally:
+            shutil.rmtree(tmp)
 
 
 class Python(unittest.TestCase):

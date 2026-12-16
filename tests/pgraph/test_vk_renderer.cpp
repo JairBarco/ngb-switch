@@ -22,6 +22,15 @@ int main() {
     }
     std::printf("vk_renderer: device %s\n", vk.device_name().c_str());
     int failed = 0;
+    {   // Render to texture: both textured quads of nv_rtt sample the target image (no guest bytes).
+        ngbt_nv::Stream s = ngbt_nv::scene_rtt();
+        Image img;
+        const std::uint64_t before = vk.rt_samples();
+        const bool ok = ngbt_nv::run(s, vk, &img) && vk.rt_samples() - before == 3;
+        std::printf("  rtt samples the target: %s (%llu)\n", ok ? "ok" : "FAIL",
+                    static_cast<unsigned long long>(vk.rt_samples() - before));
+        if (!ok) ++failed;
+    }
     for (ngbt_nv::Stream& s : ngbt_nv::all_scenes()) {
         Image img, gold;
         std::vector<std::uint8_t> bytes;
@@ -60,6 +69,178 @@ int main() {
                         decode_pam(bytes, &gold) && compare_images(img, gold, nullptr, 2).over_tolerance == 0;
         std::printf("  snapshot %s: %s\n", s.name.c_str(), ok ? "ok" : "FAIL");
         if (!ok) ++failed;
+    }
+    // F2 internal resolution: every scene at 2x, box-downscaled to 1x, against the 1x CPU goldens (edges may differ by a
+    // sub-pixel of coverage, so a looser tolerance and a pixel budget). Then anisotropy 16 on the mipmapped scene.
+    {
+        ngb::gfx::NvQuality q;
+        q.scale = 2.0;
+        vk.set_quality(q);
+        for (ngbt_nv::Stream& s : ngbt_nv::all_scenes()) {
+            Image img, gold;
+            std::vector<std::uint8_t> bytes;
+            const bool got = ngbt_nv::run(s, vk, &img);
+            bool ok = got && img.w == 2 * ngbt_nv::kW && img.h == 2 * ngbt_nv::kH &&
+                      read_file_bytes("../gfx/golden/" + s.name + ".pam", &bytes) && decode_pam(bytes, &gold);
+            CompareResult cr;
+            if (ok) {
+                cr = compare_images(box_downscale(img, 2), gold, nullptr, 24);
+                ok = !cr.size_mismatch && cr.over_tolerance <= static_cast<std::size_t>(ngbt_nv::kW * ngbt_nv::kH / 20);
+            }
+            std::printf("  2x %s: %s (%dx%d, max delta %d, pixels over 24: %zu)\n", s.name.c_str(), ok ? "ok" : "FAIL",
+                        img.w, img.h, cr.max_delta, cr.over_tolerance);
+            if (!ok) ++failed;
+        }
+        // MSAA 4x: the same scenes, resolved at the flip; interiors unchanged, edges smoothed (pixel budget).
+        q.scale = 1.0;
+        q.msaa = 4;
+        vk.set_quality(q);
+        for (ngbt_nv::Stream& s : ngbt_nv::all_scenes()) {
+            Image img, gold;
+            std::vector<std::uint8_t> bytes;
+            bool ok = ngbt_nv::run(s, vk, &img) && read_file_bytes("../gfx/golden/" + s.name + ".pam", &bytes) &&
+                      decode_pam(bytes, &gold);
+            CompareResult cr;
+            if (ok) {
+                cr = compare_images(img, gold, nullptr, 24);
+                ok = !cr.size_mismatch && cr.over_tolerance <= static_cast<std::size_t>(ngbt_nv::kW * ngbt_nv::kH / 20);
+            }
+            std::printf("  msaa %dx %s: %s (max delta %d, pixels over 24: %zu)\n", vk.samples(), s.name.c_str(),
+                        ok ? "ok" : "FAIL", cr.max_delta, cr.over_tolerance);
+            if (!ok) ++failed;
+        }
+        q.msaa = 1;
+        q.anisotropy = 16;
+        vk.set_quality(q);
+        ngbt_nv::Stream s = ngbt_nv::scene_mip_yuv();
+        Image img, gold;
+        std::vector<std::uint8_t> bytes;
+        const bool ok = ngbt_nv::run(s, vk, &img) && read_file_bytes("../gfx/golden/" + s.name + ".pam", &bytes) &&
+                        decode_pam(bytes, &gold) && !compare_images(img, gold, nullptr, 2).size_mismatch;
+        std::printf("  anisotropy 16 (device max %.0f): %s\n", vk.max_anisotropy(), ok ? "ok" : "FAIL");
+        if (!ok) ++failed;
+        vk.set_quality(ngb::gfx::NvQuality());
+    }
+    // Draw-path caches (#86): descriptor sets keyed by (view, sampler) and the deduplicated combiner UBO slot must
+    // never hand a draw another draw's texture or state. Alternating textures and combiner states, a repeat that hits
+    // the cache, then a target resize (destroy_image: view handles may be reused) and the same draws again; every
+    // frame must match the CPU reference.
+    {
+        auto solid = [](std::uint8_t r, std::uint8_t g, std::uint8_t b, std::uint64_t id) {
+            auto t = std::make_shared<NvTexture>();
+            t->w = t->h = 4;
+            for (int i = 0; i < 16; ++i) t->rgba.insert(t->rgba.end(), {r, g, b, 255});
+            t->hash = id;
+            return std::shared_ptr<const NvTexture>(t);
+        };
+        const auto ta = solid(255, 0, 0, 0xA11CEull), tb = solid(0, 0, 255, 0xB0Bull);
+        auto quad = [](int sw, int sh, int x0, int y0, int x1, int y1) {
+            auto v = [&](int x, int y, float u, float t) {
+                NvVertex n;
+                n.pos[0] = 2.0f * x / sw - 1.0f;
+                n.pos[1] = 2.0f * y / sh - 1.0f;
+                n.v0[0] = 0.0f;
+                n.v0[1] = 1.0f;
+                n.v0[2] = 0.0f;
+                n.t[0][0] = u;
+                n.t[0][1] = t;
+                n.t[0][3] = 1.0f;
+                return n;
+            };
+            return std::vector<NvVertex>{v(x0, y0, 0, 0), v(x1, y0, 1, 0), v(x1, y1, 1, 1),
+                                         v(x0, y0, 0, 0), v(x1, y1, 1, 1), v(x0, y1, 0, 1)};
+        };
+        auto state = [](const std::shared_ptr<const NvTexture>& t, bool from_texture) {
+            NvDrawState st;
+            st.stages[0].mode = NvTexMode::Project2D;
+            st.stages[0].tex = t;
+            st.combiner.num_stages = 1;
+            st.combiner.fin.a = st.combiner.fin.b = st.combiner.fin.c = st.combiner.fin.e = st.combiner.fin.f = Input{};
+            st.combiner.fin.d = Input{from_texture ? Reg::T0 : Reg::V0, Map::UnsignedIdentity, Chan::Rgb};
+            st.combiner.fin.g = Input{Reg::V0, Map::UnsignedIdentity, Chan::Alpha};
+            return st;
+        };
+        NvCpuRenderer cpu;
+        bool ok = true;
+        for (int w : {32, 48}) {   // the second size recreates the target: destroy_image clears the set caches
+            NvSurface s;
+            s.color_offset = 0x7000;
+            s.w = w;
+            s.h = 16;
+            for (NvRenderer* r : {static_cast<NvRenderer*>(&vk), static_cast<NvRenderer*>(&cpu)}) {
+                r->clear(s, IRect{0, 0, s.w, s.h}, Vec4{0, 0, 0, 1}, 0xF);
+                r->draw(s, state(ta, true), quad(s.w, s.h, 0, 0, 8, 8));
+                r->draw(s, state(tb, true), quad(s.w, s.h, 8, 0, 16, 8));
+                r->draw(s, state(ta, false), quad(s.w, s.h, 16, 0, 24, 8));   // same set as draw 1, other UBO state
+                r->draw(s, state(ta, true), quad(s.w, s.h, 0, 8, 8, 16));     // set and state of draw 1 again
+                r->draw(s, state(tb, true), quad(s.w, s.h, 8, 8, 16, 16));
+            }
+            Image a, b;
+            const bool same = vk.read(s, &a) && cpu.read(s, &b) && compare_images(a, b, nullptr, 2).over_tolerance == 0;
+            if (!same) write_file_bytes("vk-draw-cache.png", encode_png(a));
+            ok = ok && same;
+        }
+        ok = ok && vk.descriptor_set_reuses() > 0;
+        std::printf("  draw-path caches (sets, combiner state, target resize): %s\n", ok ? "ok" : "FAIL");
+        if (!ok) ++failed;
+        // Memory (amendment 10): a draw larger than the initial vertex ring grows it and still matches the CPU
+        // reference; with a tiny budget, a target unused for two flips is evicted while the presented one stays.
+        {
+            NvSurface big;
+            big.color_offset = 0x9000;
+            big.w = 64;
+            big.h = 48;
+            std::vector<NvVertex> many;
+            for (int k = 0; k < 8000; ++k) {   // 8000 copies of one quad: 48k vertices, about 5.6 MB
+                const auto q = quad(big.w, big.h, 8, 8, 40, 30);
+                many.insert(many.end(), q.begin(), q.end());
+            }
+            const std::uint64_t grows0 = vk.work().ring_grows;
+            NvCpuRenderer ref;
+            for (NvRenderer* r : {static_cast<NvRenderer*>(&vk), static_cast<NvRenderer*>(&ref)}) {
+                r->clear(big, IRect{0, 0, big.w, big.h}, Vec4{0, 0, 0, 1}, 0xF);
+                r->draw(big, state(ta, true), many);
+            }
+            Image a, b;
+            bool mok = vk.read(big, &a) && ref.read(big, &b) && compare_images(a, b, nullptr, 2).over_tolerance == 0 &&
+                       vk.work().ring_grows > grows0;
+            vk.set_target_budget(1);
+            NvSurface other = big;
+            other.color_offset = 0xA000;
+            vk.clear(other, IRect{0, 0, other.w, other.h}, Vec4{0, 1, 0, 1}, 0xF);
+            const std::uint64_t ev0 = vk.work().targets_evicted;
+            Image c;
+            for (int f = 0; f < 3; ++f) mok = vk.read(other, &c) && mok;   // `big` unused for three flips
+            mok = mok && vk.work().targets_evicted > ev0 && c.w == other.w;
+            vk.set_target_budget(192ull << 20);
+            std::printf("  memory (ring growth, target eviction): %s (grows %llu, evicted %llu, rings %.1f MiB)\n",
+                        mok ? "ok" : "FAIL", static_cast<unsigned long long>(vk.work().ring_grows - grows0),
+                        static_cast<unsigned long long>(vk.work().targets_evicted - ev0), vk.ring_bytes() / 1048576.0);
+            if (!mok) ++failed;
+        }
+        // NV097_SET_BLEND_COLOR is not in the pipeline key: it is dynamic state, set when it changes between draws.
+        NvSurface s;
+        s.color_offset = 0x9000;
+        s.w = 24;
+        s.h = 8;
+        bool bc_ok = true;
+        for (NvRenderer* r : {static_cast<NvRenderer*>(&vk), static_cast<NvRenderer*>(&cpu)}) {
+            r->clear(s, IRect{0, 0, s.w, s.h}, Vec4{0, 0, 0, 1}, 0xF);
+            NvDrawState st = state(ta, false);
+            st.combiner.fin.d = Input{Reg::Zero, Map::UnsignedInvert, Chan::Rgb};   // white: the result is the constant
+            st.blend.enable = true;
+            st.blend.sfactor = 0x8001;   // CONSTANT_COLOR
+            st.blend.dfactor = 0x0000;   // ZERO
+            const std::uint32_t colors[3] = {0x80FF8040u, 0x8020C0FFu, 0x80FF8040u};
+            for (int i = 0; i < 3; ++i) {
+                st.blend.color = colors[i];
+                r->draw(s, st, quad(s.w, s.h, 8 * i, 0, 8 * i + 8, 8));
+            }
+        }
+        Image a, b;
+        bc_ok = vk.read(s, &a) && cpu.read(s, &b) && compare_images(a, b, nullptr, 2).over_tolerance == 0;
+        std::printf("  blend constant colour: %s\n", bc_ok ? "ok" : "FAIL");
+        if (!bc_ok) ++failed;
     }
     // R-06: a lost device (injected) makes the renderer fatal and every later call a no-op.
     {

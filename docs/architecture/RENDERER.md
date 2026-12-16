@@ -420,6 +420,9 @@ Design:
   - (b) **ADR 0004's MVP mode:** force the game's own 2-tick-per-frame mode, so the game records and draws once per 2 ticks. This saves render-thread and draw-preparation CPU, and it is the mode that matters at stock clocks. It is owned by `perf-engineer` and `recomp-engineer`. The renderer's part is the pacing.
   - For (b), nfsmw measured that `swap interval 2` sent 22 % of frames to 66.7 ms (`nfs:app/src/nfsmw_ajustes_graficos.cpp:115-135`). Compare interval 2 against IMMEDIATE plus our pacer at a 33.3 ms cadence in S15 before ADR 0004's MVP fixes one.
   - The menu text must say which mode the player has chosen.
+- **As built (ADR 0031):** FIFO with swap interval 1 or 2 (re-applied after NXVK recreates the swapchain), the 30 lock
+  is mode (a) with the guest's vblank at 60, and the presenter starts frames right after the display's vsync (queue depth
+  1). IMMEDIATE + pacer stays open (PACE-Q2).
 - **Report:** a 10 s rolling log of mean, P95, P99, the count of frames over 33.3 / 50 / 100 ms, render-thread ms and GPU ms (timestamps are scaled by the measured 1.627 ns tick, `nfs`). Also publish the SaltyNX NX-FPS block.
 
 ## 13. Docked vs handheld

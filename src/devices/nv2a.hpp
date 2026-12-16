@@ -319,6 +319,7 @@ private:
     uint32_t sem_dma_ = 0, sem_offset_ = 0;  // PFIFO old-style semaphore (instance offset in RAMIN, offset)
     uint32_t kelvin_sem_dma_ = 0;            // NV097_SET_CONTEXT_DMA_SEMAPHORE (instance offset)
     bool waiting_nop_ = false, waiting_ctx_ = false, waiting_flip_ = false, running_ = false;
+    uint64_t methods_run_ = 0;  // methods pulled in the current pusher run (added to methods_ at its end)
     std::atomic<bool> line_{false};
     std::atomic<uint64_t> kicks_{0}, drained_{0}, vblanks_{0}, words_{0}, methods_{0}, jumps_{0}, calls_{0},
         returns_{0}, errors_{0}, stalls_{0}, sw_{0}, ctxsw_{0}, refs_{0}, sems_{0}, flips_{0};

@@ -64,13 +64,14 @@ Column guide:
 | **Anisotropic filtering** | Original (game sampler), 2x, **4x (H)**, **8x (D)**, 16x | 0.3-2 ms; nfsmw measured about 2 ms at 8x in a heavier game | M. UI, font and shadow samplers must be excluded; the generated mips may change the look | Sampler override on linear-mipmapped, non-compare, non-UI samplers. Generate mips for single-level power-of-two opaque textures | live (sampler cache flush) | S14 (AF plane: sharper bands at the oblique angle); S09 (HUD unchanged bit for bit); S10 (shadow unchanged) |
 | **Texture LOD bias at scale** | Off (default); auto −log2(scale) | ≈ 0-0.5 ms (more texture bandwidth) | M. Shimmer | Add to the sampler bias; clamp to `maxSamplerLodBias` | live | S14 temporal: shimmer metric over 60 frames under 1 % pixel flicker |
 | **Texture cache size** | 128 / **256** / 512 MB | Memory only; a smaller cache causes re-upload hitches | L | LRU with 120-frame idle and 75 % high water; sub-allocated slabs | restart | S16: no OOM, no hitch over 5 ms from eviction, NvMap handles under the limit |
+| **Renderer memory budget** (render targets; rings) | Render targets: **192 MiB** (fixed for now; a setting later). Rings: start at 10 MiB per submit context (vertex 4, index 1, combiner state 1, texture staging 4), each doubles on demand up to 64 / 16 / 8 / 64 MiB | Memory only. Targets: at 2.25x a 1440×1080 colour + D24S8 pair is about 12 MB, ×4 with MSAA 4x; the effect chain adds small targets. Eviction waits for the GPU once (hitch, measured locally only) | M. An evicted target the title still expected to keep comes back black until it is redrawn | `VkNvRenderer`: LRU over targets unused for two flips while over budget, and any target unused for 1800 flips; rings grow after the submit that a full ring forces (ADR 0025 amendment 10) | live (next flip) | `tests/pgraph/test_vk_renderer.cpp` memory case: a draw larger than the ring grows it and matches the CPU reference; a 1-byte budget evicts an unused target and keeps the presented one. Harness: `pgraph: memory` line. Console: **unmeasured** |
 | **Keep 16-bit and BC formats native** | On (fixed) | Saves memory and bandwidth | M. Component swizzle mistakes | Format table with Vulkan/deko3d component swizzles | n/a | S02, S03 against the generator round-trip |
 
 ### 2.3 Anti-aliasing
 
 | Setting | Values (default H / D) | Cost (estimate) | Risk | How to implement | Applies | Test plan |
 |---|---|---|---|---|---|---|
-| **MSAA** | **Off (H, D)**; 2x; 4x | 2x: +1.5-4 ms at 720p, 307.2 MHz; 4x: +3-8 ms, which is bandwidth-bound. Docked 1080p 4x: +4-8 ms. Memory: RENDERER.md §11 table | **H**. Resolve rules; MSAA targets sampled after a copy; point sprites; pipeline re-warm stutter on change | Display-class targets only; resolve in the pass; refill after a copy (`ngb` FillMs); re-warm pipelines for the sample count in the background with uber fallback | scene | S13 (edges, resolve, sample after copy), S11 (sprites), S15 (re-warm causes no stutter over 5 ms) |
+| **MSAA** | **Off (H, D)**; 2x; 4x | 2x: +1.5-4 ms at 720p, 307.2 MHz; 4x: +3-8 ms, which is bandwidth-bound. Docked 1080p 4x: +4-8 ms. Memory: RENDERER.md §11 table | **H**. Resolve rules; MSAA targets sampled after a copy; point sprites; pipeline re-warm stutter on change | Display-class targets only; resolve in the pass; refill after a copy (`ngb` FillMs); re-warm pipelines for the sample count in the background with uber fallback | live (next frame since F2, §5; hitch on change) | S13 (edges, resolve, sample after copy), S11 (sprites), S15 (re-warm causes no stutter over 5 ms) |
 | **FXAA** | Off; **On (H, D)** | 0.6-1.2 ms at 720p, 307.2 MHz; 0.8-1.5 ms at 1080p, 768 MHz | M. Must run before the HUD; HUD/scene boundary detection can fail | Post pass at the scene/HUD boundary (first back-buffer 2D draw after the last 3D draw); whole-frame fallback | live | S09 + S13 composite: HUD strips unchanged when the boundary is found; edges smoothed |
 | **SMAA 1x** (later) | Off | 1.5-3 ms at 720p | M | Three passes plus area/search textures, which are ours or MIT | live | Same as FXAA |
 
@@ -96,7 +97,7 @@ Column guide:
 
 | Setting | Values | Cost (estimate) | Risk | How to implement | Applies | Test plan |
 |---|---|---|---|---|---|---|
-| **Frame-rate cap (present cap)** | **60**; 30 (presents every other guest frame) | 30 halves GPU work; **no CPU saving**, because game logic and recording stay at 60 Hz | M. Must not change game speed; pacing | The pacer shows every second guest frame; the vblank clock is untouched | live | S15 pacing: 30 mode shows 33.3 ms ± 1 ms for P95 with no 50 ms frames under a steady load |
+| **Frame-rate cap (present cap)** | **60**; 30 (presents every other guest frame) | 30 halves GPU work; **no CPU saving**, because game logic and recording stay at 60 Hz | M. Must not change game speed; pacing | The pacer shows every second guest frame; the vblank clock is untouched. **Done (ADR 0031):** FIFO swap interval 2 on NXVK and the framebuffer | live | S15 pacing: 30 mode shows 33.3 ms ± 1 ms for P95 with no 50 ms frames under a steady load |
 | **30 fps full speed** (ADR 0004 MVP; owned by `perf-engineer`) | Off / On | Saves render-thread and draw-preparation CPU (the game draws once per 2 ticks). Size of the saving: see ADR 0004 | M. Game-side mode switch | The game's own 2-tick mode is forced; the renderer only paces at 33.3 ms (swap interval 2 vs Immediate + pacer, decided by S15) | scene | S15 cadence; game check under ADR 0004 |
 | **Present mode** | **Immediate + own pacer**; FIFO | Immediate removes the 6-8 ms GPU gap nfsmw measured with FIFO | M. Pacing jitter | `nwindowSetSwapInterval(0)`; the pacer never shows a frame before last flip + N × 16.67 ms; never drops rendered frames | restart | S15 frame-time histogram on the console: Immediate vs FIFO at 50/80/100 % GPU load |
 | **Keep 60 FPS** (upstream) | **Off** | Doubles CPU and GPU in the game's 30 fps scenes | M (upstream-proven on PC) | Upstream hook | scene | Game only |
@@ -137,3 +138,19 @@ Column guide:
    - Publish the numbers with clocks in `docs/perf/` (owned by `perf-engineer`).
    - Logs, captures and screenshots of the game stay outside the repo.
 3. A setting's default changes only when there is a measured number, never from an estimate alone.
+
+## 5. Implementation status (2026-12-16)
+
+Implemented in the method renderer (ADR 0025 amendment 7), host-tested with synthetic streams, costs on the Switch
+**unmeasured**:
+- Render scale / internal resolution: the active profile's render height over 480 (720p handheld = 1.5, 1080p
+  docked = 2.25, higher where the profile asks). LIVE, next frame.
+- Anisotropic filtering 2x-16x on trilinear samplers. LIVE, next frame.
+- MSAA 2x/4x, resolved at the flip. LIVE, next frame (targets and pipelines re-created; expect a hitch on change).
+- Output and upscale: the zero-copy present blits the scene to the swapchain with a linear filter (amendment 6).
+- Frame-rate target (ADR 0031, presenter): 60 = FIFO swap interval 1; both 30 modes = the 30 lock, swap interval 2 with the
+  guest's vblank at 60 (the "present cap" row; the "30 fps full speed" row is not forceable yet, PACE-Q1). LIVE, next
+  frame; re-applied after a dock switch. `vsync = false` is not honoured (FIFO always, PACE-Q2).
+
+Not yet: FXAA/SMAA, sharp bilinear/FSR upscale, LOD bias at scale, shadow resolution, bloom modes, aspect/HUD
+options, and dynamic resolution. These need the D3D-capture renderer or game-side hooks.

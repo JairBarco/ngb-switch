@@ -275,6 +275,30 @@ TEST(fault_log_ring) {
     CHECK(r.log.snapshot(rec, 1) == 1 && rec[0].result == FaultResult::NotMmio);
 }
 
+TEST(fault_log_sites) {
+    Rig r;
+    r.ctx.x[1] = r.host(kDev);
+    for (unsigned i = 0; i < 10; ++i) {
+        r.ctx.pc = 0x20000 + 4 * (i % 3);  // three sites: 4, 3 and 3 faults
+        r.run(0xb9400020);
+    }
+    FaultSite s[8];
+    const unsigned n = r.log.sites(s, 8);
+    CHECK(n == 3);
+    uint64_t sum = 0;
+    for (unsigned i = 0; i < n; ++i) {
+        CHECK(s[i].pc >= 0x20000 && s[i].pc <= 0x20008 && s[i].guest_addr == kDev && s[i].write == 0);
+        CHECK(s[i].count == (s[i].pc == 0x20000 ? 4u : 3u));
+        sum += s[i].count;
+    }
+    CHECK(sum == 10 && r.log.sites_dropped() == 0);
+    // A full table counts further pcs as dropped instead of losing them silently.
+    FaultLog log;
+    for (unsigned i = 0; i < FaultLog::kSites + 7; ++i) log.record(FaultRecord{0x40000ull + 4 * i, kDev, 0, 4, 0, FaultResult::Handled});
+    CHECK(log.sites_dropped() == 7);
+    CHECK(log.total() == FaultLog::kSites + 7);
+}
+
 TEST(bus_registration_rules) {
     MmioBus bus;
     FakeDevice d;

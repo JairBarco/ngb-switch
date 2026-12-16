@@ -59,13 +59,14 @@ Each row carries one marker, shown as a coloured character so colour is not the 
 
 | Marker | Colour | Meaning | Rows (defaults) |
 |---|---|---|---|
-| `+` | green | applies now | resolution, scale, fps mode, vsync, bloom, post-processing, perf overlay, layout, dead zones, rumble, profile in use |
-| `!` | yellow | needs a scene change or restart | anisotropic, shadows, widescreen, language (the game's text; the overlay's own text switches at once) |
+| `+` | green | applies now | resolution, scale, anisotropic, MSAA, fps mode, vsync, bloom, post-processing, perf overlay, layout, dead zones, rumble, profile in use |
+| `!` | yellow | needs a scene change or restart | shadows, widescreen, language (the game's text; the overlay's own text switches at once) |
 | `~` | yellow | the edited profile is not the one in use; takes effect when that mode becomes active | any per-profile row while editing the other profile |
 | `-` | grey | read-only or unavailable | Info rows, scale when the preset is not "custom" |
 
-`Capabilities::{shadows_live, aniso_live, widescreen_live}` let the renderer promote a row to green when it can really change it
-live. Which rows the renderer can apply live is not decided yet (renderer work), so the defaults are the cautious ones.
+`Capabilities::{shadows_live, aniso_live, widescreen_live, msaa_live}` let the renderer promote a row to green when it can really
+change it live. Since F2 (ADR 0025 amendment 7) the Vulkan renderer applies anisotropy and MSAA at the next flip, so `aniso_live`
+and `msaa_live` default to true; shadows and widescreen stay cautious (game-side, not wired).
 
 ### Three copies of the settings
 `saved` (what is on disk), `working` (what the user is editing) and `applied` (what the game is using). An edit changes
@@ -100,7 +101,7 @@ default;
 - touch: a tap on a tab changes page; a tap on a row focuses it, on the left/right half of a number or choice value steps it, elsewhere
   activates it. Only the press edge counts.
 
-UI buttons are Switch labels; the face-button layout setting (`xbox_position` / `nintendo_label`) only changes the game's mapping.
+UI buttons are Switch labels; the controls layout (Switch, Xbox, Classic, Custom; [ADR 0029](../adr/0029-controls-layouts-and-quality-presets.md)) only changes the game's mapping. The chord and menu navigation read raw Switch buttons before any mapping, so no layout (including Custom) can remap them away.
 
 ## 4. Layout and themes
 Pixel based, any surface size. Text scale is 2 from 600 px height (16x32 pixel cells, 80 characters across 1280 px), 1 below, +1 for
@@ -146,6 +147,14 @@ the over-budget counts from `gfx::FrameTimeHistory::stats()`, the pacer's late-f
 gpu_ms})` and `set_pacer(pacer)`; `gpu_ms` may be 0 if timestamp queries are not available. It is drawn when
 `general.performance_overlay` is on, with or without the menu.
 
+### Controls layout, quality preset, frame-time readout (ADR 0029)
+- Input page: "Controller layout" (Switch, Xbox, Classic, Custom) with three read-only diagram rows; Custom adds one row per Xbox input
+  (editing swaps with the button that held the choice, so the table stays a permutation) and "Reset custom layout". Applies live.
+- Graphics page: "Quality preset" above Resolution acts on the edited profile (Performance, Balanced, Quality, Enhanced; "Custom" is
+  shown, not chosen). Enhanced is skipped until `FrameHud::headroom_proven` (a full 10 s window with work time under 80 % of the budget).
+- Performance page: "Frame-time readout" toggles the top-right `FrameHud` (src/overlay/frame_hud.*). The presenter pushes one sample per
+  presented frame (`OverlayController::push_frame`). It never changes a setting.
+
 ## 8. Localisation
 `loc.cpp` has 90+ strings in English and Spanish in one table, so a missing translation does not compile. Tests check that no string
 is empty, that `{0}` placeholders match across languages, that every code point has a glyph and that most strings really differ. The
@@ -186,10 +195,10 @@ game NRO points it at its gate (`src/switch/boot/boot_runtime.cpp`). Blocking th
 |---|---|---|---|
 | Internal resolution | Resolution, Resolution scale (Graphics) | now (risky: 10 s keep dialog) | 900p is a custom scale of 1.875, which is off the 0.25 grid; use 720p/1080p/custom |
 | Output resolution | Info: Output resolution | read-only | follows the console mode, as the ADR says |
-| Texture filtering | Anisotropic filtering (Graphics) | scene change until the renderer reports it live | 1-16x; "Original/Trilinear" are 1x here |
+| Texture filtering | Anisotropic filtering (Graphics) | now (next frame, F2) | 1-16x; "Original/Trilinear" are 1x here |
 | Shadow quality | Shadows (Graphics) | scene change until live | off/low/medium/high |
 | Lower detail under load | Lower detail under load (Graphics), new in v4 | now | hook value for the game-side logic, not wired |
-| Anti-aliasing | Anti-aliasing (MSAA) (Graphics), new in v4 | scene change until live (pipeline recompile) | off/2x/4x; FXAA is M7 |
+| Anti-aliasing | Anti-aliasing (MSAA) (Graphics), new in v4 | now (next frame, F2; new pipelines on the first change) | off/2x/4x; FXAA is M7 |
 | Aspect ratio | Widescreen 16:9 (Graphics) | scene change until live | |
 | Frame-rate mode | Frame rate mode (Performance) | now (risky) | 60 / 30 present cap / 30 2-tick (only when the build can force it) |
 | V-Sync / pacing | V-Sync (Performance) | now (risky) | ADR says FIXED; the toggle predates it (schema v1) and stays, flagged as a decision below |
@@ -232,7 +241,8 @@ of the repeat timing.
 ## 11. What is unverified
 - Everything on a console: frame cost of the overlay, readability of 8x16 text at 6.2 in handheld (the default scale 2 is a guess),
   touch coordinates, repeat timings.
-- Which rows the renderer can apply live (defaults are the cautious ones).
+- Which rows the renderer can apply live: anisotropy and MSAA are live since F2 (host-tested, console unverified); shadows and
+  widescreen keep the cautious default.
 - That the pause hook exists in the recompiled game; that 10 s is the right confirmation time.
 - Spanish wording; the key hint line assumes the Switch face-button names.
 

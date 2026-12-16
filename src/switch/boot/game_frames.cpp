@@ -65,8 +65,54 @@ struct GameFrames::Impl final : pgraph::PgraphTap::Consumer {
     std::unique_ptr<gfx::NvRenderer> old_renderer;
     std::function<std::string(const gfx::NvRenderer&)> renderer_error;
 
+    gfx::NvQuality quality_pending;   // under slot_mu
+    bool quality_dirty = false;
+    void apply_quality() {
+        gfx::NvQuality q;
+        {
+            std::lock_guard<std::mutex> g(slot_mu);
+            if (!quality_dirty) return;
+            quality_dirty = false;
+            q = quality_pending;
+        }
+        renderer->set_quality(q);
+    }
+
+    // Zero-copy path: snapshot on the GPU, no readback. `held` is the image the presenter shows (never overwritten).
+    SnapshotFn snap;
+    std::atomic<bool> gpu_on{false};
+    GpuFrameRef gpu_slot;
+    bool gpu_fresh = false;
+    std::uint64_t held = 0, gpu_taken = 0;
+
     // Render thread, from Kelvin's flip.
     void present(const gfx::NvSurface& s) {
+        struct AtEnd {
+            Impl* i;
+            ~AtEnd() { i->apply_quality(); }   // after this frame's snapshot or readback: the next frame uses it
+        } at_end{this};
+        if (gpu_on.load(std::memory_order_acquire) && snap && kind_now.load(std::memory_order_relaxed) == Kind::Vulkan) {
+            std::uint64_t avoid;
+            {
+                std::lock_guard<std::mutex> g(slot_mu);
+                avoid = held;
+                // The snapshot may go into any present image but the held one, including the fresh one not taken yet.
+                // Withdraw that first, so the presenter cannot take an image while the renderer rewrites (or, on a
+                // size change, destroys) it; until the new snapshot is published it re-shows the held one.
+                gpu_fresh = false;
+            }
+            GpuFrameRef f;
+            const bool ok = snap(s, avoid, &f);
+            std::lock_guard<std::mutex> g(slot_mu);
+            if (!ok) {
+                ++read_failures;
+                return;
+            }
+            gpu_slot = f;
+            gpu_fresh = true;
+            ++flips;
+            return;
+        }
         gfx::Image img;
         if (!renderer->read(s, &img) || img.w <= 0 || img.h <= 0) {
             std::lock_guard<std::mutex> g(slot_mu);
@@ -139,6 +185,22 @@ bool GameFrames::start_vulkan(const pgraph::VkShared* dev, const Options& o, std
     impl_->renderer_error = [](const gfx::NvRenderer& r) {
         return static_cast<const pgraph::VkNvRenderer&>(r).error();
     };
+    {
+        pgraph::VkNvRenderer* raw = static_cast<pgraph::VkNvRenderer*>(impl_->renderer.get());
+        set_snapshot_fn([raw](const gfx::NvSurface& s, std::uint64_t avoid, GpuFrameRef* out) {
+            pgraph::GpuFrame f;
+            if (!raw->snapshot(s, &f, reinterpret_cast<VkImage>(static_cast<std::uintptr_t>(avoid)))) return false;
+            out->image = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(f.image));
+            out->view = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(f.view));
+            out->format = static_cast<std::uint32_t>(f.format);
+            out->layout = static_cast<std::uint32_t>(f.layout);
+            out->w = f.w;
+            out->h = f.h;
+            out->seq = f.seq;
+            out->has_alpha = f.has_alpha;
+            return true;
+        });
+    }
     impl_->kind = Kind::Vulkan;
     impl_->start(o);
     return true;
@@ -171,6 +233,33 @@ void GameFrames::stop() {
     impl_->old_renderer.reset();   // VkNvRenderer::close() takes the queue lock around its vkDeviceWaitIdle
 }
 
+bool GameFrames::take_gpu(GpuFrameRef* out) {
+    std::lock_guard<std::mutex> g(impl_->slot_mu);
+    if (!impl_->gpu_fresh) return false;
+    *out = impl_->gpu_slot;
+    impl_->held = out->image;   // the previously held image is free for the renderer again
+    impl_->gpu_fresh = false;
+    ++impl_->taken;
+    ++impl_->gpu_taken;
+    return true;
+}
+
+bool GameFrames::gpu_present() const { return impl_->gpu_on.load(std::memory_order_acquire); }
+
+void GameFrames::set_gpu_present(bool on) {
+    impl_->gpu_on.store(on && impl_->snap != nullptr, std::memory_order_release);
+    if (!on) {
+        std::lock_guard<std::mutex> g(impl_->slot_mu);
+        impl_->gpu_fresh = false;
+        impl_->held = 0;
+    }
+}
+
+void GameFrames::set_snapshot_fn(SnapshotFn f) {
+    impl_->snap = std::move(f);
+    impl_->gpu_on.store(impl_->snap != nullptr, std::memory_order_release);
+}
+
 bool GameFrames::take(overlay::Image& out) {
     std::lock_guard<std::mutex> g(impl_->slot_mu);
     if (!impl_->fresh) return false;
@@ -180,6 +269,12 @@ bool GameFrames::take(overlay::Image& out) {
     impl_->fresh = false;
     ++impl_->taken;
     return true;
+}
+
+void GameFrames::set_quality(const gfx::NvQuality& q) {
+    std::lock_guard<std::mutex> g(impl_->slot_mu);
+    impl_->quality_pending = q;
+    impl_->quality_dirty = true;
 }
 
 GameFrames::Kind GameFrames::kind() const { return impl_->kind_now.load(std::memory_order_acquire); }
@@ -227,8 +322,8 @@ std::string GameFrames::summary() const {
     if (impl_->tap) c = impl_->tap->counters();
     char b[256];
     std::snprintf(b, sizeof b,
-                  "renderer=%s flips=%llu taken=%llu read_failures=%llu methods=%llu dropped=%llu flip_timeouts=%llu",
-                  kind_name(kind()), static_cast<unsigned long long>(flips), static_cast<unsigned long long>(taken),
+                  "renderer=%s present=%s flips=%llu taken=%llu read_failures=%llu methods=%llu dropped=%llu flip_timeouts=%llu",
+                  kind_name(kind()), gpu_present() ? "gpu" : "readback", static_cast<unsigned long long>(flips), static_cast<unsigned long long>(taken),
                   static_cast<unsigned long long>(rf), static_cast<unsigned long long>(c.consumed),
                   static_cast<unsigned long long>(c.dropped), static_cast<unsigned long long>(c.flip_timeouts));
     return b;

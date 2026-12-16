@@ -130,6 +130,32 @@ What it says (P):
 latency near 1 µs. On the A57 at 1020 MHz we expect each number to be 3-6x larger (E: narrower in-order-ish core at a
 third of the clock); 64 still gives a few µs. The Switch values come from the `ngb-sched` NRO (§6).
 
+### 4a. IRQL (one virtual CPU, KINT-3)
+
+The scheduler owns the CPU's IRQL (`Scheduler::irql()` / `set_irql()`); the kernel shim's `KfRaiseIrql`,
+`KfLowerIrql`, `KeRaiseIrqlTo*` and `KeGetCurrentIrql` go through `ISched::irql()` / `set_irql()`. Rules, as NT on
+one processor:
+
+- **Per thread.** A switch saves the outgoing thread's IRQL and restores the incoming one's; the dispatcher's idle
+  context runs at PASSIVE_LEVEL. A switch to a thread at a lower IRQL delivers what that unmasks as it resumes.
+- **Interrupts.** Each vector has an IRQL (`set_interrupt_irql`, default 255 = never masked). At a service point a
+  pending vector is delivered only if its IRQL is above the current one; a masked vector stays pending.
+- **DPCs and timer callbacks** run only below DISPATCH_LEVEL (2). Timer expiry itself (the clock interrupt: wait
+  timeouts, signalling the timer object) is never masked. `set_device_timer_ns` is for hardware timers (the vblank):
+  their callback runs whatever the IRQL, in the service pass, and must not run guest code.
+- **No thread switch at DISPATCH_LEVEL or above**: preemption, quantum end and `yield()` (which returns
+  `STATUS_NO_YIELD_PERFORMED`) are held back. Two exceptions: a host stop or time limit, and a blocking wait at raised
+  IRQL (a bug check on NT), which blocks anyway and is counted (`Stats::raised_blocks`); the thread resumes at its IRQL.
+- **Lowering is a service point**: `set_irql` to a lower value delivers the interrupts it unmasked and, below
+  DISPATCH_LEVEL, the held-back DPCs and then the held-back switch, all inside the call.
+- **Spin waits** (`spin_wait`, the #67 busy-wait hook) at DISPATCH_LEVEL or above do not block: the thread spins in
+  place, the guest clock moves to the next timer deadline or by `max_ns`, interrupts above the IRQL and device timers
+  are delivered, and the call returns. A guest spinning at raised IRQL for a DPC or another thread spins on, as it
+  would on the console, but the host never blocks.
+- Everything is a function of guest actions and the simulated clock, so traces still replay bit for bit
+  (`test_sched_core`: `irql_*`; `test_glue_interrupts`: `irql_*`, `synchronize_execution_*`, `raised_spin_waits_*`,
+  every backend, same trace hash).
+
 ## 4. Fiber backends
 
 | Backend | Where | How | Switch cost (P) | Notes |

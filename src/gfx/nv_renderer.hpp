@@ -37,16 +37,29 @@ struct NvTexture {
     int w = 0, h = 0;
     std::vector<std::uint8_t> rgba;  // decoded level 0
     std::vector<std::vector<std::uint8_t>> mips;  // levels 1.. (each half the previous size, at least 1x1)
-    std::uint64_t hash = 0;          // of the decoded texels, all levels (cache key in GPU renderers)
+    std::uint64_t hash = 0;          // identity of the decoded texels, all levels (cache key in GPU renderers)
     int levels() const { return 1 + static_cast<int>(mips.size()); }
     int level_w(int l) const { return std::max(1, w >> l); }
     int level_h(int l) const { return std::max(1, h >> l); }
     const std::vector<std::uint8_t>& level(int l) const { return l == 0 ? rgba : mips[static_cast<std::size_t>(l - 1)]; }
 };
 
+// A texture stage whose texels are a render target the title drew earlier (render to texture, RENDERER.md §10): the
+// renderer samples its own image of that surface (at the internal resolution, without a trip through guest memory)
+// instead of decoded guest bytes. Coordinates stay in the texture's terms: a w x h texture over the surface's
+// top-left w x h pixels.
+struct NvRtSource {
+    std::uint32_t color_offset = 0;  // the render target (renderers key surfaces by colour offset)
+    int surf_w = 0, surf_h = 0;      // its guest size
+    int tex_w = 0, tex_h = 0;        // the texture's size as the title set it
+    bool opaque = false;             // alpha reads as 1 (X8 or R5G6B5 texture formats, or a surface without alpha)
+    bool valid() const { return surf_w > 0 && surf_h > 0 && tex_w > 0 && tex_h > 0; }
+};
+
 struct NvTexStage {
     NvTexMode mode = NvTexMode::None;
-    std::shared_ptr<const NvTexture> tex;  // null: sampling returns (0, 0, 0, 1)
+    std::shared_ptr<const NvTexture> tex;  // null: sampling returns (0, 0, 0, 1) unless rt is valid
+    NvRtSource rt;                         // render-to-texture source (tex is null then)
     bool unnormalized = false;             // linear (rectangle) textures address in texels
     bool mag_linear = false, min_linear = false;
     std::uint8_t mip = 0;  // 0 = level 0 only, 1 = nearest level, 2 = linear between levels
@@ -112,15 +125,37 @@ struct NvDrawState {
     std::array<NvTexStage, 4> stages;
 };
 
+// Renderer quality from the settings (R-08 / F2, SETTINGS_GFX_MATRIX.md §2.1-2.3). Applied between frames.
+struct NvQuality {
+    double scale = 1.0;   // internal resolution: render targets are the guest surface size times this (0.5..3)
+    int anisotropy = 1;   // 1 = the game's sampler; 2..16 on linear-mipmapped samplers where the device supports it
+    int msaa = 1;         // samples per pixel: 1, 2 or 4 (the highest the device supports up to this)
+    bool operator==(const NvQuality& o) const {
+        return scale == o.scale && anisotropy == o.anisotropy && msaa == o.msaa;
+    }
+    bool operator!=(const NvQuality& o) const { return !(*this == o); }
+};
+
 class NvRenderer {
 public:
     virtual ~NvRenderer() = default;
+    // Quality for the frames after this call (the CPU reference renderer ignores it: it renders at 1x).
+    virtual void set_quality(const NvQuality& q) { (void)q; }
     // Clears `rect` (clamped to the surface) to `rgba`; channel_mask bit 0 R, 1 G, 2 B, 3 A.
     virtual void clear(const NvSurface& s, const IRect& rect, const Vec4& rgba, unsigned channel_mask) = 0;
     // Clears the surface's depth and/or stencil inside `rect` (no-op without a zeta buffer). depth in [0, 1].
     virtual void clear_zs(const NvSurface& s, const IRect& rect, bool depth, float d, bool stencil, std::uint8_t st) = 0;
     // Draws a triangle list (3 vertices per triangle).
     virtual void draw(const NvSurface& s, const NvDrawState& st, const std::vector<NvVertex>& tris) = 0;
+    // Draws indexed triangles (3 indices per triangle into `verts`): strips and fans share their vertices, so a GPU
+    // renderer uploads each transformed vertex once. The default expands into a triangle list.
+    virtual void draw_indexed(const NvSurface& s, const NvDrawState& st, const std::vector<NvVertex>& verts,
+                              const std::vector<std::uint32_t>& idx) {
+        std::vector<NvVertex> tris;
+        tris.reserve(idx.size());
+        for (std::uint32_t i : idx) tris.push_back(verts[i]);
+        draw(s, st, tris);
+    }
     // The surface's current pixels (RGBA8; alpha forced to 255 for formats without alpha). False if never touched.
     virtual bool read(const NvSurface& s, Image* out) = 0;
     // True once the renderer cannot continue (a GPU renderer whose device was lost or ran out of memory, R-06): the
@@ -153,6 +188,7 @@ private:
     };
     Target& target(const NvSurface& s);
     Zeta* zeta(const NvSurface& s);
+    std::shared_ptr<const NvTexture> rt_texture(const NvRtSource& rt) const;
     void raster_tri(const NvSurface& s, const NvDrawState& st, const NvVertex* v0, const NvVertex* v1, const NvVertex* v2);
     std::map<std::uint32_t, Target> targets_;
     std::map<std::uint32_t, Zeta> zetas_;

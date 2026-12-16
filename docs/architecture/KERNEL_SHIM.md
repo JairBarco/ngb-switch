@@ -269,11 +269,11 @@ Notes in the table say what the shim does when it is not obvious from the name.
 | 193 | `NtCreateSemaphore` | NT | std 16 | CORE | IMPL |  |
 | 194 | `NtCreateTimer` | NT | std 12 | RARE | TRACE |  |
 | 195 | `NtDeleteFile` | NT | std 4 | CORE | IMPL | writable drives only |
-| 196 | `NtDeviceIoControlFile` | NT | std 40 | COMMON | TRACE | first-boot triage candidate |
+| 196 | `NtDeviceIoControlFile` | NT | std 40 | COMMON | IMPL | disk geometry and partition info on a bare `PartitionN` device |
 | 197 | `NtDuplicateObject` | NT | std 12 | CORE | IMPL | DUPLICATE_CLOSE_SOURCE |
 | 198 | `NtFlushBuffersFile` | NT | std 8 | CORE | IMPL | IVfs flush |
 | 199 | `NtFreeVirtualMemory` | NT | std 12 | CORE | IMPL | DECOMMIT ranges, RELEASE whole reservations |
-| 200 | `NtFsControlFile` | NT | std 40 | COMMON | TRACE | first-boot triage candidate |
+| 200 | `NtFsControlFile` | NT | std 40 | COMMON | IMPL | dismount of a bare `PartitionN` device (no-op) |
 | 201 | `NtOpenDirectoryObject` | NT | std 8 | RARE | TRACE |  |
 | 202 | `NtOpenFile` | NT | std 24 | CORE | IMPL | FILE_OPEN |
 | 203 | `NtOpenSymbolicLinkObject` | NT | std 8 | CORE | IMPL |  |
@@ -574,7 +574,11 @@ OBJECT_ATTRIBUTES (RootDirectory + ANSI ObjectName)
   `path_map` follows it since ADR 0023 (open question K4, resolved).
 - `NtCreateFile`/`NtOpenFile`/`IoCreateFile`: the six dispositions with the NT `Information` values, directory and
   non-directory options, `FILE_DELETE_ON_CLOSE`; `D:` is read-only (`STATUS_ACCESS_DENIED`); a writable drive's
-  root directory is created on first use (a console always has it).
+  root directory is created on first use (a console always has it). Crash-safe overwrite: an existing file on a
+  writable drive opened with truncation (`SUPERSEDE`, `OVERWRITE`, `OVERWRITE_IF`) is written to `<file>.ngb-tmp` and
+  moved over `<file>` when the handle closes (rename over, else remove + rename). A run killed mid-save leaves the
+  old file; a shadow whose target is gone (stop between remove and rename) is finished on the next open or listing;
+  shadows are never listed. Other handles see the last committed bytes until the writer closes.
 - `NtReadFile`/`NtWriteFile`: explicit offsets, `FILE_USE_FILE_POINTER_POSITION`, `FILE_WRITE_TO_END_OF_FILE`,
   `STATUS_END_OF_FILE`, `STATUS_DISK_FULL`. Requests complete synchronously: a completion event is signalled, an APC
   routine is reported loudly (it would need a guest callback), and file handles are always signalled for waits.
@@ -588,9 +592,17 @@ OBJECT_ATTRIBUTES (RootDirectory + ANSI ObjectName)
   FATX/XDVDFS order is on-disk order (U).
 - `NtQueryVolumeInformationFile` classes 3, 4, 7: DVD 2048-byte sectors and no free space; HDD 512-byte sectors and
   16 KB clusters (FATX, (1)); sizes from `IVfs`.
-- Not supported: classes beyond these (warning + `STATUS_INVALID_INFO_CLASS`), `NtReadFileScatter`/`NtWriteFileGather`,
-  `NtDeviceIoControlFile`/`NtFsControlFile` and IRP-level `Io*` (TRACE: first-boot triage will tell which XAPI
-  device probes the title makes).
+- `NtDeviceIoControlFile` / `NtFsControlFile` on a bare `\Device\Harddisk0\PartitionN` (first boot: the config area
+  has no cache table, so XAPI checks the title's cache partition, dismounts it, writes the table and quick-reboots):
+  `IOCTL_DISK_GET_DRIVE_GEOMETRY` (0x70000; one sector per track and track per cylinder, 512-byte sectors, fixed
+  media), `IOCTL_DISK_GET_PARTITION_INFO` (0x74004) and `FSCTL_DISMOUNT_VOLUME` (0x90020, a no-op: a host folder
+  backs the volume). Offsets and lengths are the retail layout per https://xboxdevwiki.net/Hard_Drive (unverified
+  on a console). Other codes, or a handle below the partition root: warning + `STATUS_INVALID_DEVICE_REQUEST`.
+  The host harness (tools/host-boot) and the game NRO (src/switch/boot/relaunch.hpp: libnx `envSetNextLoad` on
+  itself, then exit; one boot per process) follow that quick reboot, at most 3 relaunches each, so a fresh root (game
+  files only) reaches the title. The launch data page is not carried over yet.
+- Not supported: classes beyond these (warning + `STATUS_INVALID_INFO_CLASS`), `NtReadFileScatter`/`NtWriteFileGather`
+  and IRP-level `Io*` (TRACE).
 
 ## 7. HAL, AV and settings
 
@@ -602,9 +614,9 @@ OBJECT_ATTRIBUTES (RootDirectory + ANSI ObjectName)
 | `HalReturnToFirmware`, `HalInitiateShutdown` | call the backend hook (exit to the homebrew menu, or relaunch for `XLaunchNewImage`); fatal without a hook. Shutdown notifications are kept for the backend, which must call them through the recompiler |
 | `HalIsResetOrShutdownPending`, `HalEnableSecureTrayEject`, `HalWriteSMCScratchRegister` | flag / no-op / stored |
 | `Av*` | accepted and traced; the renderer owns the display mode ([RENDERER.md](RENDERER.md)) |
-| `ExQueryNonVolatileSetting` | EEPROM values from `KernelConfig`, which the settings bridge fills from the user's TOML: language (`XC_LANGUAGE` 7; 1 English ... 9 Portuguese), video flags (`XC_VIDEO` 8: 0x10000 widescreen, 0x20000 720p, 0x40000 1080i, 0x80000 480p), audio, AV region (`0x103`, default NTSC-M 60 Hz 0x00400100), game region (`0x104`, 1 = North America), parental controls. Indices (V: nxdk `xboxkrnl.h:4260-4288` and Cxbx-Reloaded); language ids and region values (1). Other indices (MAC address, serial, online key) warn and fail. Type is `REG_DWORD` (4). `ExSaveNonVolatileSetting` keeps user-section changes for the session only |
+| `ExQueryNonVolatileSetting` | EEPROM values from `KernelConfig`, which the settings bridge fills from the user's TOML: language (`XC_LANGUAGE` 7; 1 English ... 9 Portuguese; from `[general] game_language`, SETTINGS.md section 9), video flags (`XC_VIDEO` 8: 0x10000 widescreen, 0x20000 720p, 0x40000 1080i, 0x80000 480p), audio, AV region (`0x103`, default NTSC-M 60 Hz 0x00400100), game region (`0x104`, 1 = North America), parental controls. Indices (V: nxdk `xboxkrnl.h:4260-4288` and Cxbx-Reloaded); language ids and region values (1). Other indices (MAC address, serial, online key) warn and fail. Type is `REG_DWORD` (4). `ExSaveNonVolatileSetting` keeps user-section changes for the session only |
 | `KeQueryPerformanceFrequency` | 3,375,000 Hz, the value Cxbx-Reloaded returns (`EmuKrnlKe.cpp:546,1493-1496`, (1)). 733,333,333 Hz is the CPU clock (`rdtsc`), which titles that read the TSC compile in themselves (xboxrecomp `kernel_hal.c:1762-1775`) (U on hardware) |
-| IRQL (`KfRaiseIrql`, `KfLowerIrql`, `KeRaiseIrqlTo*`, `KeGetCurrentIrql`) | tracked; an inverted raise/lower is reported. An ISR runs at its KINTERRUPT's IRQL and a DPC at 2 (section 9a); a raised IRQL does not hold back an interrupt (one guest CPU, [KSHIM_SCHED_GLUE.md](KSHIM_SCHED_GLUE.md) section 9) |
+| IRQL (`KfRaiseIrql`, `KfLowerIrql`, `KeRaiseIrqlTo*`, `KeGetCurrentIrql`) | tracked; an inverted raise/lower is reported. An ISR runs at its KINTERRUPT's IRQL and a DPC at 2 (section 9a); the IRQL is the scheduler's (`ISched::irql`), per thread: a raised IRQL holds back interrupts at or below it and, from 2, DPCs and thread switches; `KfLowerIrql` delivers them (KINT-3, [SCHEDULER.md](SCHEDULER.md) section 4a) |
 | `Phy*` | link down, offline: Xbox Live and system link are out of scope |
 | `XeLoadSection` / `XeUnloadSection` | reference counted on the XBE section header (`SectionReferenceCount` at 0x18, head/tail shared-page counters at 0x1C/0x20); the first load copies raw bytes through the loader's `section_reader` and zeroes the tail; the last unload zeroes the section |
 | `XcSHA*`, `XcRC4*`, `XcHMAC` | SHA-1, RC4 and HMAC-SHA1 written for this project from FIPS 180-4 / RFC 2104, tested against published vectors (FIPS "abc", RFC 2202). The other `Xc*` (public key, DES) are TRACE |

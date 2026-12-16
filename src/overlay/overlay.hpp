@@ -7,6 +7,7 @@
 #include <cstdint>
 
 #include "menu.hpp"
+#include "frame_hud.hpp"
 #include "menu_view.hpp"
 #include "perf_overlay.hpp"
 
@@ -23,6 +24,9 @@ struct OverlayOutput {
     bool block_game_input = false;   // menu open: feed the game neutral input (sticks too)
     std::uint64_t game_buttons = 0;  // buttons the game may see: chord stripped, held-at-close buttons swallowed
     bool want_pause = false;         // the runtime may pause the game if it has a pause hook
+    // The verdict as a filter, for input sampled later than this update (late sampling at the guest vblank, ADR 0031):
+    // game buttons = block ? 0 : strip_overlay_chord(raw, chord) & ~swallow.
+    std::uint64_t chord = 0, swallow = 0;
 };
 
 class OverlayController {
@@ -32,6 +36,23 @@ public:
 
     Menu menu;
     PerfOverlay perf;
+    FrameHud hud;   // frame-time readout (ADR 0029); the presenter pushes one sample per presented frame
+
+    void push_frame(double frame_ms, double work_ms = 0) { hud.push(FrameSample{frame_ms, work_ms}); }
+    // CPU and GPU work kept apart (ADR 0031); negative = not measured. The work time is the busier of the two, and only
+    // when both were measured (the Enhanced gate needs both).
+    void push_frame_split(double frame_ms, double cpu_ms, double gpu_ms) {
+        FrameSample s;
+        s.frame_ms = frame_ms;
+        s.cpu_ms = cpu_ms;
+        s.gpu_ms = gpu_ms;
+        s.work_ms = (cpu_ms >= 0 && gpu_ms >= 0) ? (cpu_ms > gpu_ms ? cpu_ms : gpu_ms) : 0;
+        if (s.work_ms <= 0 && cpu_ms >= 0 && gpu_ms >= 0) s.work_ms = 1e-3;   // measured as idle, not "unmeasured"
+        hud.push(s);
+    }
+    // Frame budget of the profile in use: 16.7 ms for 60 fps, 33.3 ms for the 30 fps modes.
+    double budget_ms() const;
+    bool hud_visible() const { return menu.applied().general.frame_time_hud; }
 
     void set_surface(int w, int h) { w_ = w; h_ = h; }
     OverlayOutput update(int dt_ms, const PadFrame& in);

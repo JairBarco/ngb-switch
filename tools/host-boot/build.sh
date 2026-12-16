@@ -48,20 +48,22 @@ while IFS= read -r f; do
 done < "$out/gen.list" > "$out/gen.todo"
 n=$(wc -l < "$out/gen.todo" | tr -d ' ')
 echo "host-boot: compiling $n lifted file(s) with $GEN_OPT, $JOBS jobs"
-# Every lifted file gets the prelude (inline entry countdown, spin interval; perf counters under -DNGB_PERF):
+# Every lifted file gets the prelude (inline entry countdown, spin interval, packed SSE as NEON; perf counters under
+# -DNGB_PERF), and -ffp-contract=off (no fused multiply-add in lifted code, ADR 0009 A3):
 # src/recomp_rt/ngb_gen_prelude.h. The object cache keys on the lift's mtime only: after changing the prelude or
 # GEN_OPT, use a fresh NGB_HOST_OUT (or delete $out/obj/gen).
 prelude="-include $src/recomp_rt/ngb_gen_prelude.h"
 export CC GEN_OPT geninc out prelude
 tr '\n' '\0' < "$out/gen.todo" | xargs -0 -n1 -P "$JOBS" sh -c \
-  '$CC $GEN_OPT $prelude -g0 -fno-strict-aliasing -fwrapv -w $geninc -c "$1" -o "$out/obj/gen/$(basename "$1" .c).o"' sh
+  '$CC $GEN_OPT $prelude -g0 -fno-strict-aliasing -fwrapv -ffp-contract=off -w $geninc -c "$1" -o "$out/obj/gen/$(basename "$1" .c).o"' sh
 
 # Our runtime (small; always rebuilt).
 rt_src="recomp_rt/rt_runtime.cpp recomp_rt/rt_boot.cpp recomp_rt/rt_fibers.cpp kshim/diag.cpp kshim/guest_mem.cpp kshim/mm.cpp kshim/pool.cpp
 kshim/ob.cpp kshim/vfs.cpp kshim/exports.cpp kshim/kernel.cpp kshim/file_io.cpp kshim/ke.cpp kshim/rtl.cpp kshim/hal.cpp
 kshim/xcrypt.cpp kshim/dispatch.cpp kshim/binding.cpp kshim/io.cpp kshim/posix_vfs.cpp kshim/xbe_image.cpp sched/fiber.cpp
 sched/scheduler.cpp sched/trace.cpp sched/ngb_sched_c.cpp glue/sched_adapter.cpp glue/guest_seh.cpp glue/vblank.cpp
-devices/nv2a.cpp devices/ac97.cpp devices/apu.cpp devices/stub_device.cpp devices/usb_ohci.cpp devices/xid_gamepad.cpp devices/xbox_devices.cpp platform/path_map.cpp platform/xbox_pad_bridge.cpp platform/input_map.cpp platform/input_script.cpp platform/mem/a64_ldst.cpp
+devices/nv2a.cpp devices/ac97.cpp devices/apu.cpp devices/apu_mixer.cpp devices/apu_audio.cpp platform/adpcm_xbox.cpp
+platform/audio_mixer.cpp platform/audio_resample.cpp platform/audio_ring.cpp platform/audio_sink.cpp devices/stub_device.cpp devices/usb_ohci.cpp devices/xid_gamepad.cpp devices/xbox_devices.cpp platform/path_map.cpp platform/xbox_pad_bridge.cpp platform/input_map.cpp platform/input_script.cpp platform/mem/a64_ldst.cpp
 platform/mem/mmio_bus.cpp platform/mem/mmio_fault.cpp platform/mem/posix_fault_host.cpp platform/mem/guest_space.cpp"
 # Optional renderer (ADR 0025, --frames): needs Vulkan headers (brew install vulkan-headers molten-vk vulkan-loader) and
 # glslangValidator (brew install glslang); the loader is opened at run time, nothing is linked or vendored.
@@ -74,9 +76,13 @@ if [ -n "$vkinc" ] && command -v glslangValidator >/dev/null 2>&1; then
   sh "$src/pgraph/shaders/make_pgraph_frag.sh" "$src/gfx/shaders/uber_combiner.frag" "$src/pgraph/shaders/pgraph_tex.glsl" "$gen_pg/pgraph.frag"
   glslangValidator -V --quiet --vn kPgraphFragSpv -o "$gen_pg/pgraph_frag_spv.h" "$gen_pg/pgraph.frag"
   glslangValidator -V --quiet --vn kPgraphVertSpv -o "$gen_pg/pgraph_vert_spv.h" "$src/pgraph/shaders/pgraph.vert"
-  rt_src="$rt_src pgraph/pgraph_tap.cpp pgraph/vk_renderer.cpp pgraph/host_frames.cpp pgraph/frame_dir.cpp gfx/hash.cpp gfx/combiner.cpp
+  glslangValidator -V --quiet --vn kOverlayVertSpv -o "$gen_pg/overlay_vert_spv.h" "$src/pgraph/shaders/overlay.vert"
+  glslangValidator -V --quiet --vn kOverlayFragSpv -o "$gen_pg/overlay_frag_spv.h" "$src/pgraph/shaders/overlay.frag"
+  rt_src="$rt_src pgraph/pgraph_tap.cpp pgraph/vk_renderer.cpp pgraph/vk_compositor.cpp pgraph/vk_offscreen.cpp present/presenter.cpp pgraph/host_frames.cpp pgraph/frame_dir.cpp gfx/hash.cpp gfx/combiner.cpp
 gfx/combiner_glsl.cpp gfx/image.cpp gfx/render_scale.cpp gfx/nv_vertex_program.cpp gfx/nv_texture.cpp gfx/nv_renderer.cpp
-gfx/kelvin.cpp overlay/png.cpp overlay/raster.cpp overlay/drawlist.cpp overlay/font.cpp"
+gfx/kelvin.cpp overlay/png.cpp overlay/raster.cpp overlay/drawlist.cpp overlay/font.cpp overlay/session.cpp
+overlay/menu.cpp overlay/menu_view.cpp overlay/overlay.cpp overlay/loc.cpp overlay/pause.cpp overlay/perf_overlay.cpp overlay/frame_hud.cpp
+settings/settings.cpp settings/toml_lite.cpp gfx/frame_stats.cpp gfx/frame_pacer.cpp"
   pg_def="-DNGB_HOST_PGRAPH" pg_inc="-I$src/pgraph -I$gen_pg $vkinc"
   echo "host-boot: renderer enabled (--frames)"
 else
@@ -90,8 +96,16 @@ for s in $rt_src; do
   objs="$objs $o"
 done
 $CC -O2 -g -fno-strict-aliasing -fwrapv -w $RT_CFLAGS $geninc $inc -c "$src/recomp_rt/rt_gen_bridge.c" -o "$out/obj/rt/rt_gen_bridge.o" &
-$CXX -std=c++17 -O2 -g $RT_CFLAGS $pg_def $inc -c "$out/repo/tools/host-boot/main.cpp" -o "$out/obj/rt/main.o" &
+# Audio output (ADR 0027): CoreAudio on macOS for --audio-out; --audio-wav works everywhere.
+ca_def="" ca_obj="" ca_lib=""
+if [ "$(uname -s)" = Darwin ]; then
+  ca_def="-DNGB_HOST_COREAUDIO"
+  ca_obj="$out/obj/rt/coreaudio_sink.o"
+  ca_lib="-framework AudioToolbox -framework CoreFoundation"
+  $CXX -std=c++17 -O2 -g $RT_CFLAGS $inc -c "$out/repo/tools/host-boot/coreaudio_sink.cpp" -o "$ca_obj" &
+fi
+$CXX -std=c++17 -O2 -g $RT_CFLAGS $pg_def $ca_def $inc -I"$out/repo/tools/host-boot" -c "$out/repo/tools/host-boot/main.cpp" -o "$out/obj/rt/main.o" &
 wait
 # shellcheck disable=SC2086
-$CXX $HOST_LDFLAGS -o "$out/ngb-host-boot" $objs "$out/obj/rt/rt_gen_bridge.o" "$out/obj/rt/main.o" "$out"/obj/gen/*.o -lpthread
+$CXX $HOST_LDFLAGS -o "$out/ngb-host-boot" $objs "$out/obj/rt/rt_gen_bridge.o" "$out/obj/rt/main.o" "$out"/obj/gen/*.o $ca_obj -lpthread $ca_lib
 echo "host-boot: built $out/ngb-host-boot"
