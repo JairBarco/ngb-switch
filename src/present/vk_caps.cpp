@@ -77,4 +77,14 @@ std::string format_vk_caps(const VkCapsReport& r) {
     return out;
 }
 
+std::string summarize_vk_caps(const VkCapsReport& r) {
+    std::string out;
+    for (const CapResult& c : r.caps) {
+        out += c.name;
+        out += c.ok ? "=ok " : "=missing ";
+    }
+    out += r.all_ok ? "all_ok=1" : "all_ok=0";
+    return out;
+}
+
 }  // namespace ngb::present

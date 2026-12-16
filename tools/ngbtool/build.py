@@ -445,7 +445,8 @@ def fp_package(ctx):
 
 def run_package(ctx):
     rep = package.assemble(ctx.out, nro=ctx.o.nro, game_files=ctx.outputs("extract").get("game_files"),
-                           game_mode=ctx.o.game_files_mode,
+                           game_mode=ctx.o.game_files_mode, offline=ctx.o.offline, log=lambda m: ctx.log("  " + m),
+                           cache_dir=ctx.o.cache or paths.default_cache_dir(ctx.o.env),
                            provenance={"input_sha256": ctx.outputs("verify").get("sha256"),
                                        "accepted_unknown": ctx.outputs("verify").get("accepted_unknown"),
                                        "toolkit_commit": ctx.outputs("fetch-recompiler").get("commit"),

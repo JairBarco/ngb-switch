@@ -10,6 +10,8 @@ ADR statuses moved from Proposed to Accepted on 2026-12-15: 0001-0008 (0001, 000
 
 Milestone M0 (Scaffold) closed by the founder, 2026-12-15 (relayed in chat).
 
+Emulator-based verification dropped by the founder, 2026-12-15 (relayed): the Mac cannot be kept unlocked, so no emulator jobs run. ADR 0019 option (a) is out of scope; options (b) host harness and (c) host tests and proxy benches remain. Existing emulator-verified results keep their label; all other on-device criteria are "awaiting console run".
+
 | Id | Decision | Source | Date |
 |---|---|---|---|
 | Q1 | Own-copy, build locally, no binaries with game code [L] | [ADR 0008](adr/0008-legal-stance.md) / [OPEN_QUESTIONS](OPEN_QUESTIONS.md) | 2026-12-15 |
@@ -110,5 +112,7 @@ Milestone M0 (Scaffold) closed by the founder, 2026-12-15 (relayed in chat).
 | DEV-3 (follow-up) | The `IrqSink` seam now feeds the real kshim interrupt path (`SchedAdapter::irq_sink`); `IrqLatch` stays as the test sink [A] | [RENDERER.md §18.4](architecture/RENDERER.md) | 2026-12-15 |
 | DEV-4 | NV2A RAMIN as device storage and a synchronous PFIFO pusher/puller in the MMIO write (standing policy) [A] | [RENDERER.md §18.3](architecture/RENDERER.md) | 2026-12-15 |
 | PRES-1 | Presenter backend seam with the libnx framebuffer backend first; Vulkan on NXVK when the toolchain has it (standing policy) [A] | [ADR 0024](adr/0024-switch-presenter-backend.md) | 2026-12-15 |
+| ZPACK-1 | R-01: zpack container v1 with a CRC-32 per block plus a SHA-256 of the file (not xxHash64); module `zpack.py`; no cross-file dedup; encoder order stdlib, zstandard, zstd CLI, then a hash-locked virtualenv from a separate `deps/zpack-requirements.txt`; `--game-files compress` opt-in, default stays `copy` until F3; no standalone zpack command line: packing is reached only through `ngb build`/`ngb package --game-files compress`, whose paths are validated, and the virtualenv child imports the module instead of parsing arguments (standing policy, 2026-12-15) [A] | [ADR 0020](adr/0020-install-size.md#container-format-version-1) | 2026-12-15 |
+| PRES-2 | `VkBackend` behind `NGB_VULKAN=1` with framebuffer fallback; FIFO, RGBA8 UNORM, GPU first clear then staged upload of the composed frame (standing policy) [A] | [ADR 0024 follow-up](adr/0024-switch-presenter-backend.md) | 2026-12-15 |
 
 2026-12-15: the founder asked to start the ISO usage pass and the port work; both were delegated to subagents (standing policy, AGENTS.md).

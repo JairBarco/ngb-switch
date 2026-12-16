@@ -8,25 +8,27 @@ Line format: `ID | title | owner agent | model | branch/PR | blocker`. Check PR 
 - B-02 | M6 settings menu on hardware | settings-ux-engineer | sonnet | none | needs M4
 
 ## Ready
-- R-03 | M1 emulator proof: run hello NRO (#45) and ngb-diag via `scripts/emu-run.sh` (#39) | switch-platform-engineer | sonnet | none | founder: Mac display awake and session unlocked (emulator stalls before GPU window when locked)
-- R-04 | Kshim interrupts: follow-ups after #46 merges (game-facing IRQL exclusion KINT-3, if needed) | recomp-engineer | opus | none | evidence from M4 boot
+(Emulator verification dropped by the founder, 2026-12-15: no emulator jobs.)
 
-## In progress (checkpoint 2026-12-15, usage limit: max 2 implementers)
-
-- P-14 | M4 boot: XBE loader, thunk binding, guest range, D:\\ file backend, per-thread regs (ADR 0023); host harness reaches first unimplemented export `IoCreateDevice` | recomp-engineer | opus | feat/m4-boot, draft PR #51 | next: code+legal review, then I/O manager exports in hit order
-- P-13 | NXVK toolchain image + Vulkan probe NRO | build-ci-engineer | opus | feat/nxvk-toolchain, draft PR #49 | local image build running; then CI job, Sonar fixes
-
-## Parked (work in progress pushed; resume in this order)
-- P-12 | R-01 install-size packaging: zpack container + kshim read-through (ADR 0020) | switch-platform-engineer | opus | feat/zpack (draft PR) | next step in PR body
+## In progress (max 3 implementers)
+- P-15 | M4: why the title's 60 Hz present loop does not advance (waits, audio, USB/XID input, timers) and fix | recomp-engineer | opus | feat/m4-advance | next: root cause, then the next stage
+- P-16 | Renderer slice: PGRAPH method sink (ring, outside the MMIO handler) to Vulkan on macOS (MoltenVK); local PNG frame dumps | gpu-renderer-engineer | opus | feat/pgraph-vk | next: first non-empty frames
 
 ## In review
+(none)
 
 ## Waiting founder
 - W-02 | Switch hardware run of `ngb-diag` (incl. MEM-1 fault probe: console-only) | switch-platform-engineer | sonnet | none | founder's console, at the end on the final build
 - W-03 | Switch hardware run of `ngb-bench` | perf-engineer | opus | none | founder's console, at the end on the final build
-- W-04 | Unlock the Mac session for emulator runs | - | - | - | founder
+- W-05 | Console run of the Vulkan hello NRO (M1: device, clear, button, exit) | gpu-renderer-engineer | - | none | founder's console; attach `hello.log`
 
 ## Done
+- P-12 | Install-size packaging: NGBZ zstd container + kshim read-through (ADR 0020): 6.34 GB to 5.28 GB | switch-platform-engineer | opus | PR #48 (merged) | none
+- P-13 | NXVK toolchain image + Vulkan probe NRO | build-ci-engineer | opus | PR #49 (merged) | none
+- P-14 | M4 boot: XBE loader, thunks, guest range, VFS, per-thread regs (ADR 0023) | recomp-engineer | opus | PR #51 (merged) | none
+- P-17 | M4: I/O manager; title reaches graphics init | recomp-engineer | opus | PR #53 (merged) | none
+- P-18 | Vulkan presenter backend on NXVK (M1 criteria met in CI) | gpu-renderer-engineer | opus | PR #55 (merged) | none
+- P-19 | NV2A PFIFO pusher/puller; title passes GPU init into a 60 Hz present loop | gpu-renderer-engineer | opus | PR #56 (merged) | none
 - P-08 | M4: kshim interrupts/DPCs, 60 Hz vblank, perf F1/F2 | recomp-engineer | opus | PR #46 (merged) | none
 - P-09 | Switch presenter (libnx framebuffer, ADR 0024), hello NRO | gpu-renderer-engineer | opus | PR #45 (merged) | none
 - P-06 | Emulator runs + probes (ADR 0019) | switch-platform-engineer | opus | PR #39 (merged) | none

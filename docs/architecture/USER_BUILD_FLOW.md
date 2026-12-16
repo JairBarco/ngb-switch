@@ -54,7 +54,7 @@ tools/ngb build ... --force           # re-run everything
 ```
 
 Every individual step is also its own command (below). Options shared with the driver: `--accept-unknown`,
-`--offline`, `--archive`, `--cache`, `--source`, `--game-files copy|link|skip`.
+`--offline`, `--archive`, `--cache`, `--source`, `--game-files copy|link|skip|compress`.
 
 ### Where things go
 
@@ -215,7 +215,18 @@ exit code 6. Expect a long, memory-hungry compile: about 2.2M lines of C, as ngb
 tools/ngb package --out ~/ngb-local/build                  # from the stage outputs
 tools/ngb package --out ~/ngb-local/build --game-files link   # hard links instead of copies (same disk)
 tools/ngb package --out ~/ngb-local/build --nro path/to/test.nro --game-files skip   # developers
+tools/ngb package --out ~/ngb-local/build --game-files compress   # opt-in: zstd containers, ~17 % smaller (ADR 0020)
 ```
+
+`--game-files compress` (also accepted by `ngb build`) writes each disc file as a zpack container with the same name:
+zstd level 19, 128 KiB blocks, raw blocks where zstd saves less than 3 %, and a CRC-32 per block. The format is in
+[ADR 0020](../adr/0020-install-size.md#container-format-version-1). On the console, `ZpackVfs` decompresses on read,
+so the game sees the original bytes. `MANIFEST.json` records totals only (`game_compression`: files, original and
+stored bytes, seconds, encoder). The encoder is the first one found of: Python 3.14's `compression.zstd`,
+`zstandard`, or the `zstd` tool. With none of them, `ngb` installs `zstandard` into
+`<cache>/venv/zpack-<digest>/` from the hash-locked `deps/zpack-requirements.txt` (with `--offline` that virtualenv
+must already exist). Level 19 is slow to encode. The founder's disc took the time given in ADR 0020 on an M1 with 8
+threads. The mode stays opt-in, and `copy` stays the default, until the decoder's cost is measured on the console.
 
 It builds `<out>/dist/` atomically, laid out per [PLATFORM_LAYER.md](PLATFORM_LAYER.md) §4:
 

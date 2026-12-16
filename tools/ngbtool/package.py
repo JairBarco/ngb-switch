@@ -28,7 +28,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional
 
-from . import paths
+from . import paths, zpack
 
 APP_DIR = ("switch", "ngb-switch")
 NRO_NAME = "ngb-switch.nro"
@@ -37,6 +37,9 @@ NRO_MAGIC_OFFSET = 0x10
 NRO_MAGIC = b"NRO0"
 FAT32_MAX_FILE = (4 << 30) - 1
 BAD_CHARS = set('<>:"|?*\\') | {chr(c) for c in range(32)}
+# copy (default), link (hard links), skip, compress (opt-in: one zpack container per file, ADR 0020; the default
+# stays copy until the decoder is measured on the console).
+GAME_MODES = ("copy", "link", "skip", "compress")
 
 
 class PackageError(RuntimeError):
@@ -132,11 +135,17 @@ See docs/USER_GUIDE.md in the ngb-switch repository for troubleshooting.
 
 
 def assemble(work_dir: str, nro: Optional[str] = None, game_files: Optional[str] = None,
-             game_mode: str = "copy", provenance: Optional[dict] = None) -> Report:
-    """Build `<work_dir>/dist/` atomically from stage outputs. game_mode: copy, link (hard links) or skip."""
-    if game_mode not in ("copy", "link", "skip"):
-        raise PackageError("game_mode must be copy, link or skip")
+             game_mode: str = "copy", provenance: Optional[dict] = None, cache_dir: Optional[str] = None,
+             offline: bool = False, log=None) -> Report:
+    """Build `<work_dir>/dist/` atomically from stage outputs. game_mode: one of GAME_MODES.
+
+    compress writes each game file as a zpack container under the same name (tools/ngbtool/zpack.py); cache_dir and
+    offline only matter when no zstd encoder is installed and zpack has to make its hash-locked virtualenv."""
+    if game_mode not in GAME_MODES:
+        raise PackageError("game_mode must be one of %s" % ", ".join(GAME_MODES))
     work_dir = paths.require_outside_repo(work_dir, "the package output")
+    if game_mode == "compress":  # the zpack virtualenv, if one is needed, must not land in a git work tree
+        cache_dir = paths.require_outside_repo(cache_dir or paths.default_cache_dir(), "the zpack cache")
     nro = nro or os.path.join(work_dir, "build", NRO_NAME)
     game_files = game_files or os.path.join(work_dir, "game_files")
     if not os.path.isfile(nro):
@@ -164,7 +173,16 @@ def assemble(work_dir: str, nro: Optional[str] = None, game_files: Optional[str]
             os.makedirs(os.path.join(app, d))
         game_dst = os.path.join(app, "game")
         os.makedirs(game_dst)
-        if game_mode != "skip":
+        packed = None
+        if game_mode == "compress":
+            try:
+                packed = zpack.pack_tree_any(game_files, game_dst, cache_dir,
+                                             offline=offline, log=log or (lambda m: None))
+            except zpack.ZpackError as e:
+                raise PackageError("compressing the game files failed: %s" % e)
+            rep.files += packed["files"]
+            rep.bytes += packed["stored_bytes"]
+        elif game_mode != "skip":
             src_root = os.path.realpath(game_files)
             for dirpath, dirnames, filenames in os.walk(src_root):
                 rel = os.path.relpath(dirpath, src_root)
@@ -184,6 +202,7 @@ def assemble(work_dir: str, nro: Optional[str] = None, game_files: Optional[str]
             "nro_sha256": _sha256(nro),
             "nro_bytes": os.path.getsize(nro),
             "game_files": game_mode,
+            "game_compression": packed,
             "files": rep.files,
             "bytes": rep.bytes,
             "provenance": provenance or {},
