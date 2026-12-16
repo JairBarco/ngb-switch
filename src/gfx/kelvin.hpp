@@ -111,6 +111,7 @@ private:
     // Keyed by the string literal's address: a hot draw path calls feature() per draw, so no std::string is built.
     std::unordered_map<const char*, std::uint64_t> features_;
     std::array<std::uint64_t, 256> unknown_tex_fmt_{};
+    std::vector<NvVertex> v_scratch_, tris_scratch_;   // draw_end() scratch, kept to avoid per-draw allocations
 
     // Context DMA objects (RAMIN instance offsets).
     std::uint32_t dma_a_ = 0, dma_b_ = 0, dma_color_ = 0, dma_zeta_ = 0, dma_vtx_a_ = 0, dma_vtx_b_ = 0;

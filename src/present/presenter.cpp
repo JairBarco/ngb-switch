@@ -110,6 +110,17 @@ bool Presenter::present_over(const Image* base, const DrawList& dl, Color clear)
     return end_frame();
 }
 
+bool Presenter::present_gpu(const GpuRecorder& rec) {
+    if (in_frame_ || state_ != PresenterState::Open || !b_.gpu_capable()) return false;
+    if (!b_.submit_gpu(rec)) {
+        ++stats_.submit_failures;
+        return false;
+    }
+    ++stats_.frames;
+    ++stats_.gpu_frames;
+    return true;
+}
+
 bool Presenter::clear(Color c) {
     if (in_frame_ || state_ != PresenterState::Open) return false;
     if (b_.clear_present(Color{c.r, c.g, c.b, 255})) {
@@ -170,6 +181,23 @@ bool NullBackend::clear_present(Color c) {
                   opened ? "" : " FAIL");
     events.push_back(buf);
     return opened;
+}
+
+bool NullBackend::submit_gpu(const GpuRecorder& rec) {
+    if (!gpu) return false;
+    const long k = gpu_submits++;
+    GpuTarget t;
+    t.extent = extent;
+    t.slot = static_cast<std::uint32_t>(k % 2);
+    t.generation = 0;
+    char buf[64];
+    std::snprintf(buf, sizeof buf, "gpu %dx%d slot=%u", extent.w, extent.h, t.slot);
+    if (!opened || k == fail_gpu_at || !rec(t, &last_gpu_state)) {
+        events.push_back(std::string(buf) + " FAIL");
+        return false;
+    }
+    events.push_back(buf);
+    return true;
 }
 
 void NullBackend::close() {

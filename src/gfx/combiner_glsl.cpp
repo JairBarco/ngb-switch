@@ -211,6 +211,13 @@ std::uint32_t pack_input_word(const Input& in) {
 
 std::vector<std::uint32_t> pack_uber_state(const CombinerConfig& c, const Vec4& fog) {
     std::vector<std::uint32_t> w;
+    pack_uber_state(c, fog, &w);
+    return w;
+}
+
+void pack_uber_state(const CombinerConfig& c, const Vec4& fog, std::vector<std::uint32_t>* out) {
+    std::vector<std::uint32_t>& w = *out;
+    w.clear();
     w.reserve(kUberWords);
     auto f2u = [](double d) {
         float f = static_cast<float>(d);
@@ -249,7 +256,6 @@ std::vector<std::uint32_t> pack_uber_state(const CombinerConfig& c, const Vec4& 
     vec(c.fin.c0);
     vec(c.fin.c1);
     vec(fog);
-    return w;
 }
 
 }  // namespace ngb::gfx

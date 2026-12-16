@@ -27,9 +27,10 @@ using FpsChoice = ngb::settings::FpsMode;
 struct Capabilities {
     bool two_tick = false;          // TickModeController::supports_forced_two_tick()
     bool shadows_live = false;      // shadow quality changes apply without a scene change
-    bool aniso_live = false;
+    // The renderer applies anisotropy and MSAA at the next flip (F2, ADR 0025 amendment 7): live, not "scene change".
+    bool aniso_live = true;
     bool widescreen_live = false;
-    bool msaa_live = false;         // sample-count changes apply without a scene change
+    bool msaa_live = true;          // sample-count changes apply at the next frame (new pipelines on the first change)
     std::vector<std::string> languages = {"auto", "en", "es"};  // values accepted by general.language
 };
 

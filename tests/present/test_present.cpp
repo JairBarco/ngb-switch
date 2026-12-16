@@ -370,6 +370,39 @@ TEST(scale_nearest_is_exact_for_integer_factors) {
     CHECK(ngb::overlay::diff_pixels(a, same) == 0);
 }
 
+TEST(gpu_present_path_is_optional_and_counted) {
+    NullBackend nb;
+    Presenter p(nb);
+    CHECK(p.open(OutputMode::Handheld));
+    int calls = 0;
+    auto rec = [&](const ngb::present::GpuTarget& t, ngb::present::GpuTargetState* st) {
+        ++calls;
+        CHECK(t.extent == (Extent{1280, 720}));
+        st->layout = 7;  // TRANSFER_DST_OPTIMAL
+        return true;
+    };
+    CHECK(!p.gpu_capable());
+    CHECK(!p.present_gpu(rec));      // no GPU path: the caller composes on the CPU
+    CHECK(calls == 0);
+    CHECK(p.stats().submit_failures == 0u);
+    nb.gpu = true;
+    nb.fail_gpu_at = 1;
+    CHECK(p.present_gpu(rec));
+    CHECK(!p.present_gpu(rec));      // a failed GPU frame is counted, the caller falls back
+    CHECK(p.present_gpu(rec));
+    CHECK(p.stats().frames == 2u && p.stats().gpu_frames == 2u && p.stats().submit_failures == 1u);
+    CHECK(nb.last_gpu_state.layout == 7u);
+    CHECK(nb.events.back() == "gpu 1280x720 slot=0");
+    CHECK(p.set_mode(OutputMode::Docked));
+    CHECK(p.present_gpu([&](const ngb::present::GpuTarget& t, ngb::present::GpuTargetState*) {
+        return t.extent == Extent{1920, 1080};
+    }));
+    CHECK(!p.present_gpu([](const ngb::present::GpuTarget&, ngb::present::GpuTargetState*) { return false; }));
+    p.begin_frame(Color{});
+    CHECK(!p.present_gpu(rec));      // not inside a CPU frame
+    p.end_frame();
+}
+
 TEST(milestone_lines) {
     CHECK(milestone_line(milestone::kClearOk, "1280x720") == "NGB_HELLO CLEAR_OK 1280x720\n");
     CHECK(milestone_line(milestone::kExitOk, "") == "NGB_HELLO EXIT_OK\n");

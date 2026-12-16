@@ -143,6 +143,7 @@ int main(int argc, char** argv) {
     // --frames-from-ms T: start that renderer only at guest time T (the run before it is several times faster; state
     // set before T is not seen, so the first frames after it can be incomplete). Local triage.
     int64_t frames_from_ms = 0;
+    unsigned overlay_chord_frame = 0;  // --overlay-chord-frame K: hold Minus+R from presented frame K (overlay check)
     std::string frames_dir = std::string(std::getenv("HOME") ? std::getenv("HOME") : "") + "/ngb-local/host-boot/frames";
     for (int i = 1; i < argc; ++i) {
         const std::string a = argv[i];
@@ -156,6 +157,7 @@ int main(int argc, char** argv) {
         else if (a == "--input-script" && v) setenv("NGB_INPUT_SCRIPT", argv[++i], 1);
         else if (a == "--frames" && v) frames_every = static_cast<unsigned>(std::atoi(argv[++i]));
         else if (a == "--frames-from-ms" && v) frames_from_ms = std::atoll(argv[++i]);
+        else if (a == "--overlay-chord-frame" && v) overlay_chord_frame = static_cast<unsigned>(std::atoi(argv[++i]));
         else if (a == "--frames-dir" && v) frames_dir = argv[++i];
         else if (a == "--no-entry-checkpoints") o.entry_checkpoints = false;
         else if (a == "--crash-handler") crash_handler = true;
@@ -217,8 +219,8 @@ int main(int argc, char** argv) {
         else {
             std::fprintf(stderr, "usage: %s --xbe <default.xbe> --root <dir with game/> [--time-limit-ms N] "
                                  "[--log <file>] [--no-fault-handler] [--crash-handler] [--dump va,...] "
-                                 "[--frames N [--frames-dir <dir>] [--frames-from-ms T]] [--sample-ms N] [--input-script <file>] "
-                                 "[--timeline <file>]\n", argv[0]);
+                                 "[--frames N [--frames-dir <dir>] [--frames-from-ms T] [--overlay-chord-frame K]] [--sample-ms N] "
+                                 "[--input-script <file>] [--timeline <file>]\n", argv[0]);
             return 2;
         }
     }
@@ -250,7 +252,12 @@ int main(int argc, char** argv) {
     static std::atomic<bool> frames_ready{false};
     if (frames_every && frames_from_ms <= 0) {
         std::string err;
-        frames = ngb::pgraph::HostFrames::start({frames_dir, frames_every, 50}, &err);
+        ngb::pgraph::HostFrames::Options fo;
+        fo.dir = frames_dir;
+        fo.every = frames_every;
+        fo.flip_wait_ms = 50;
+        fo.overlay_chord_frame = overlay_chord_frame;
+        frames = ngb::pgraph::HostFrames::start(fo, &err);
         if (!frames) {
             std::fprintf(stderr, "--frames: %s\n", err.c_str());
             return 2;

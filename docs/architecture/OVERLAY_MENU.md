@@ -59,13 +59,14 @@ Each row carries one marker, shown as a coloured character so colour is not the 
 
 | Marker | Colour | Meaning | Rows (defaults) |
 |---|---|---|---|
-| `+` | green | applies now | resolution, scale, fps mode, vsync, bloom, post-processing, perf overlay, layout, dead zones, rumble, profile in use |
-| `!` | yellow | needs a scene change or restart | anisotropic, shadows, widescreen, language (the game's text; the overlay's own text switches at once) |
+| `+` | green | applies now | resolution, scale, anisotropic, MSAA, fps mode, vsync, bloom, post-processing, perf overlay, layout, dead zones, rumble, profile in use |
+| `!` | yellow | needs a scene change or restart | shadows, widescreen, language (the game's text; the overlay's own text switches at once) |
 | `~` | yellow | the edited profile is not the one in use; takes effect when that mode becomes active | any per-profile row while editing the other profile |
 | `-` | grey | read-only or unavailable | Info rows, scale when the preset is not "custom" |
 
-`Capabilities::{shadows_live, aniso_live, widescreen_live}` let the renderer promote a row to green when it can really change it
-live. Which rows the renderer can apply live is not decided yet (renderer work), so the defaults are the cautious ones.
+`Capabilities::{shadows_live, aniso_live, widescreen_live, msaa_live}` let the renderer promote a row to green when it can really
+change it live. Since F2 (ADR 0025 amendment 7) the Vulkan renderer applies anisotropy and MSAA at the next flip, so `aniso_live`
+and `msaa_live` default to true; shadows and widescreen stay cautious (game-side, not wired).
 
 ### Three copies of the settings
 `saved` (what is on disk), `working` (what the user is editing) and `applied` (what the game is using). An edit changes
@@ -186,10 +187,10 @@ game NRO points it at its gate (`src/switch/boot/boot_runtime.cpp`). Blocking th
 |---|---|---|---|
 | Internal resolution | Resolution, Resolution scale (Graphics) | now (risky: 10 s keep dialog) | 900p is a custom scale of 1.875, which is off the 0.25 grid; use 720p/1080p/custom |
 | Output resolution | Info: Output resolution | read-only | follows the console mode, as the ADR says |
-| Texture filtering | Anisotropic filtering (Graphics) | scene change until the renderer reports it live | 1-16x; "Original/Trilinear" are 1x here |
+| Texture filtering | Anisotropic filtering (Graphics) | now (next frame, F2) | 1-16x; "Original/Trilinear" are 1x here |
 | Shadow quality | Shadows (Graphics) | scene change until live | off/low/medium/high |
 | Lower detail under load | Lower detail under load (Graphics), new in v4 | now | hook value for the game-side logic, not wired |
-| Anti-aliasing | Anti-aliasing (MSAA) (Graphics), new in v4 | scene change until live (pipeline recompile) | off/2x/4x; FXAA is M7 |
+| Anti-aliasing | Anti-aliasing (MSAA) (Graphics), new in v4 | now (next frame, F2; new pipelines on the first change) | off/2x/4x; FXAA is M7 |
 | Aspect ratio | Widescreen 16:9 (Graphics) | scene change until live | |
 | Frame-rate mode | Frame rate mode (Performance) | now (risky) | 60 / 30 present cap / 30 2-tick (only when the build can force it) |
 | V-Sync / pacing | V-Sync (Performance) | now (risky) | ADR says FIXED; the toggle predates it (schema v1) and stays, flagged as a decision below |
@@ -232,7 +233,8 @@ of the repeat timing.
 ## 11. What is unverified
 - Everything on a console: frame cost of the overlay, readability of 8x16 text at 6.2 in handheld (the default scale 2 is a guess),
   touch coordinates, repeat timings.
-- Which rows the renderer can apply live (defaults are the cautious ones).
+- Which rows the renderer can apply live: anisotropy and MSAA are live since F2 (host-tested, console unverified); shadows and
+  widescreen keep the cautious default.
 - That the pause hook exists in the recompiled game; that 10 s is the right confirmation time.
 - Spanish wording; the key hint line assumes the Switch face-button names.
 
