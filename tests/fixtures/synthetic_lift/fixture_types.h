@@ -10,7 +10,12 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#if defined(__GNUC__) || defined(__clang__)
+/* The generated header declares the register block __thread; ngb_gen_prelude.h and rt_gen_bridge.c make it a plain
+ * global unless NGB_GLOBAL_REGS=0 (ADR 0009 B4). Test code includes this header directly, so it follows the same knob
+ * here (the empty __thread of the prelude still applies when that is what includes it). */
+#if !defined(NGB_GLOBAL_REGS) || NGB_GLOBAL_REGS
+#define RECOMP_TLS
+#elif defined(__GNUC__) || defined(__clang__)
 #define RECOMP_TLS __thread
 #else
 #define RECOMP_TLS _Thread_local

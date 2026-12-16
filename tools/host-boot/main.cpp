@@ -230,6 +230,7 @@ int main(int argc, char** argv) {
         else if (a == "--overlay-chord-frame" && v) overlay_chord_frame = static_cast<unsigned>(std::atoi(argv[++i]));
         else if (a == "--frames-dir" && v) frames_dir = argv[++i];
         else if (a == "--no-entry-checkpoints") o.entry_checkpoints = false;
+        else if (a == "--perf-window-ms" && v) o.perf_window_ns = std::atoll(argv[++i]) * 1000000ll;
         else if (a == "--crash-handler") crash_handler = true;
         else if (a == "--audio-wav" && v) audio_wav = argv[++i];
         else if (a == "--audio-out") audio_out = true;
@@ -294,7 +295,7 @@ int main(int argc, char** argv) {
                                  "[--log <file>] [--no-fault-handler] [--crash-handler] [--dump va,...] "
                                  "[--frames N [--frames-dir <dir>] [--frames-from-ms T] [--overlay-chord-frame K]] [--sample-ms N] "
                                  "[--input-script <file>] [--timeline <file>] [--audio-wav <file>] [--audio-out] "
-                                 "[--audio-timeline <csv>]\n", argv[0]);
+                                 "[--audio-timeline <csv>] [--perf-window-ms N]\n", argv[0]);
             return 2;
         }
     }
@@ -346,6 +347,22 @@ int main(int argc, char** argv) {
             else frames_ready = true;
         }).detach();
     }
+    // --perf-window-ms: the renderer's counters (once it runs) join the window snapshots, as pg_<key>=<value> tokens.
+    if (frames_every) o.window_probe = []() {
+        std::string out;
+        if (!frames_ready || !frames) return out;
+        const std::string in = frames->summary();
+        for (size_t p = 0; p < in.size();) {
+            size_t e = in.find_first_of(" \n", p);
+            if (e == std::string::npos) e = in.size();
+            const std::string t = in.substr(p, e - p);
+            const size_t eq = t.find('=');
+            if (eq != std::string::npos && eq > 0 && t.find(',') == std::string::npos && t.find('/') == std::string::npos)
+                out += (out.empty() ? "pg_" : " pg_") + t;
+            p = e + 1;
+        }
+        return out;
+    };
 #else
     if (frames_every) {
         std::fprintf(stderr, "--frames: built without the renderer (needs Vulkan headers and glslangValidator)\n");
