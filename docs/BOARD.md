@@ -4,8 +4,8 @@ Owned by `ngb-orchestrator`, formatted by `docs-steward`. Last updated 2026-12-1
 Line format: `ID | title | owner agent | model | branch/PR | blocker`. Check PR state with `gh pr list`. Models follow the [routing policy](../.claude/agents/ngb-orchestrator.md#model-routing-policy-founder-2026-12-16).
 
 ## Next 3 (resume here after a pause or usage limit)
-1. Merge #107 (memory budget) once CI is green, then rebuild the console package with `tools/ngb package --package-dir <ISO folder>` | sonnet
-2. MEM-7: texture memory cap (Chapter 1 host process ~3.85 GiB, mostly GPU memory) | gpu-renderer-engineer | opus (design), sonnet (tests) | feat/mem7
+1. MEM-7: texture memory cap (Chapter 1 host process ~3.85 GiB, mostly GPU memory); hard blocker for the console package | gpu-renderer-engineer | opus | feat/mem7
+2. Console package for the founder: merge `ngb package --verify` + TEST-CHECKLIST (feat/package-verify, sonnet), then after MEM-7 build the package into the ISO folder and verify it | sonnet
 3. #112 devirtualisation: push the main merge, review, merge (gain ~0.13 ms/frame proxy) | sonnet
 
 ## Backlog
@@ -17,7 +17,7 @@ Line format: `ID | title | owner agent | model | branch/PR | blocker`. Check PR 
 - P-49 | ADR 0030 item d: devirtualise indirect calls | recomp-engineer | sonnet (remainder is mechanical) | feat/devirt, PR #112 | none
 
 ## In review
-- R-10 | Memory budget (ADR 0030 item n) | perf-engineer | sonnet | feat/mem-budget, PR #107 | CI on the Makefile fix
+- P-50 | Package verify, host dry run, TEST-CHECKLIST.txt, plain INSTALL.txt | build-ci-engineer | sonnet | feat/package-verify | none
 - R-11 | Renderer: FF transform on the GPU (ADR 0028 item 1) | gpu-renderer-engineer | sonnet review | feat/adr0028, PR #100 | none
 - R-12 | Renderer: specialised combiner pipelines (ADR 0028 item 2) | gpu-renderer-engineer | sonnet review | feat/adr0028-combiner, PR #103 | after #100
 
@@ -32,8 +32,8 @@ Line format: `ID | title | owner agent | model | branch/PR | blocker`. Check PR 
 ## Usage ledger (delegations since 2026-12-16 routing policy; target >= 60% sonnet/haiku)
 | Model | Delegations | Share |
 |---|---|---|
-| opus | 1 | 33% |
-| sonnet | 2 | 67% |
+| opus | 1 | 25% |
+| sonnet | 3 | 75% |
 | haiku | 0 | 0% |
 
 ## Waiting founder
@@ -46,6 +46,8 @@ Line format: `ID | title | owner agent | model | branch/PR | blocker`. Check PR 
 - E-02 | Local test package + installer | build-ci-engineer | opus | draft PR #82 | end of project
 
 ## Done
+- D-107 | Memory budget: per-subsystem caps, lazy guest-window commit (ADR 0030 item n) | PR #107 merged 2026-12-16
+- D-82 | Console test package and installer | PR #82 merged 2026-12-16
 - #84 language, #85 fresh-root boot + Switch relaunch, #87 gameplay perf G1, #88 draw path + zero-copy + graphics settings, #89 audio output, #90 input scripts/movement, #91 FF lighting/skinning + render-to-texture (character draws), #93 movie audio, #94 renderer perf + ADR 0028, #95 ADR2-Q6 overclock decision, #96 renderer memory budget, #97 ADR 0030, #98 control layouts + quality presets (ADR 0029)
 - P-35 | M4: USB OHCI + XID gamepad, scripted input; title menu reached; T:\ saves | recomp-engineer | opus | PR #68 (merged) | none
 - P-36 | M4: APU voice processor; Chapter 1 reached | recomp-engineer | opus | PR #76 (merged) | none
