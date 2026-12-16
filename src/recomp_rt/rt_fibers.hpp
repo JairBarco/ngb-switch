@@ -23,6 +23,7 @@ struct FiberStats {
     uint64_t switches = 0;  // SwitchToFiber calls handled
     uint64_t started = 0;   // fibers started at their start thunk
     uint64_t adopted = 0;   // running contexts that became a fiber record's (threads converted to fibers)
+    uint64_t recycled = 0;  // stale host fibers dropped because their record address was reused for a new fiber
 };
 FiberStats fiber_stats();
 
