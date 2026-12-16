@@ -10,6 +10,7 @@
 #endif
 
 namespace ngb::sw {
+#if NGB_HAVE_VULKAN
 namespace {
 std::string fmt(const char* f, ...) __attribute__((format(printf, 1, 2)));
 std::string fmt(const char* f, ...) {
@@ -21,6 +22,7 @@ std::string fmt(const char* f, ...) {
     return buf;
 }
 }  // namespace
+#endif
 
 void MilestoneLog::open(const char* path) {
     close();
