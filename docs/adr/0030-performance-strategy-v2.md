@@ -370,8 +370,8 @@ report them (CONSOLE_TEST_CHECKLIST.md §11).
 | 1 | Merge #92: MMIO classification at lift time (g, PERF-11) | guest | **−4** (−15 % instructions, H) | L | done, in review | — | `recomp-engineer` |
 | 2 | FF uber vertex shader (i, ADR 0028 step 1) | render | **−85 to −200** | M | L | — | `gpu-renderer-engineer` |
 | 3 | Asynchronous pusher on the render core (h, PERF-10): ADR, then implementation | guest | **−6** (moved to render) | M | L | 2 (render headroom) | `gpu-renderer-engineer` + device model |
-| 4 | Prelude NEON for packed SSE (f.1). **Done: #101 (PERF-14)**, −0.7 stock (P from H) | guest | −0.5 to −1 | L | S | — | `recomp-engineer` |
-| 5 | Register promotion pass: GPRs, vector-typed XMM, x87 known-TOP slots, non-volatile RAM (b, e, g, f.2). **GPR + XMM done: #104 (PERF-15)**, −4.6 stock (P from H); x87 slots built but off (no gain); non-volatile RAM not done | guest | **−2 to −4** | M-H | L (3 PRs: GPR, XMM, x87) | 4 | `recomp-engineer` |
+| 4 | Prelude NEON for packed SSE (f.1). **Done: #101 (PERF-14)**, −1.0 stock (P from H) | guest | −0.5 to −1 | L | S | — | `recomp-engineer` |
+| 5 | Register promotion pass: GPRs, vector-typed XMM, x87 known-TOP slots, non-volatile RAM (b, e, g, f.2). **GPR + XMM done: #104 (PERF-15)**, −2.4 to −6.7 stock (P from H, median to best of three; −9 % instructions); x87 slots built but off (no gain); non-volatile RAM not done | guest | **−2 to −4** | M-H | L (3 PRs: GPR, XMM, x87) | 4 | `recomp-engineer` |
 | 6 | Specialised combiner pipelines + background prewarm + on-SD pipeline cache (i, ADR 0028 step 2) | GPU, render | GPU fragment time (G2); 0 stutter | M | M | 2 | `gpu-renderer-engineer` |
 | 7 | Hot-function order file from host samples; console PGO run (c) | guest | −0.7 to −1.4 | L | M | 5 (profile after codegen changes) | `perf-engineer` + `build-ci-engineer` |
 | 8 | Native BC1-3, P8/YUV in shader, install-time unswizzle (j) | render, GPU | upload spikes, memory 4-8x on DXT | L-M | M | — | `gpu-renderer-engineer` |
