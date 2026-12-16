@@ -76,12 +76,19 @@ int ngb_rt_log_once(const char *kind, uint32_t key, const char *msg);
 /* Counters for diagnostics and tests. */
 typedef struct ngb_rt_stats {
     uint64_t kernel_calls, kernel_unattached, icall_fail, icall_not_code, unimpl, port_in, port_out, spin_pauses,
-        debug_prints;
+        debug_prints, entry_checkpoints;
 } ngb_rt_stats;
 void ngb_rt_get_stats(ngb_rt_stats *out);
 
 /* Optional hook the scheduler glue installs: called on a busy-wait back edge (RECOMP_SPIN). Default: nothing. */
 extern void (*ngb_rt_spin_hook)(uint32_t loop_va);
+/* Function-entry checkpoints (TIMING_AND_THREADS.md option A, as ngbrecomp-nx's ngb_checkpoint at function entries):
+ * every lifted function starts with RECOMP_ENTRY, which calls recomp_capture_entry() only while g_recomp_capture_va
+ * is nonzero. Installing a hook arms that call; every `every` entries the hook runs with the caller's registers
+ * saved around it (it may switch guest threads, as the spin hook). The glue charges guest time there and lets the
+ * scheduler deliver timers, interrupts and preemption, so guest code that computes or polls without kernel calls
+ * still advances the guest clock. nullptr disarms (one load and compare per entry left). */
+void ngb_rt_set_entry_hook(void (*hook)(uint32_t va), uint32_t every);
 /* Optional log sink (default: stderr). */
 extern void (*ngb_rt_log_sink)(const char *line);
 

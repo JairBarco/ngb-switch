@@ -472,6 +472,12 @@ NTSTATUS_ SchedAdapter::wait(kshim::IWaitTarget& target, const uint32_t* keys, u
 }
 
 void SchedAdapter::signalled(uint32_t key) {
+    if (trace_signals_) {
+        SignalRec& sr = signal_trace_[key];
+        ++sr.count;
+        sr.by = in_dpc_ ? kByDpc : s_.in_dispatch_context() ? kByDispatch : s_.current_thread();
+        sr.at_ns = s_.now_ns();
+    }
     auto it = lists_.find(key);
     if (it == lists_.end()) return;
     // NT KiWaitTest: walk the object's wait list in FIFO order and satisfy every waiter the object can satisfy
@@ -677,6 +683,86 @@ void SchedAdapter::run_isr(uint32_t level) {
 
 uint32_t SchedAdapter::call_guest(ngb_guest_ctx& ctx, uint32_t routine, const uint32_t* args, uint32_t n) {
     return calls_.call(ctx, routine, args, n);
+}
+
+}  // namespace ngb::glue
+
+namespace ngb::glue {
+
+std::string SchedAdapter::wait_dump() const {
+    std::string s;
+    char b[256];
+    auto who = [](uint32_t by, char* out, size_t n) {
+        if (by == kByDpc) std::snprintf(out, n, "dpc");
+        else if (by == kByDispatch) std::snprintf(out, n, "dispatch");
+        else std::snprintf(out, n, "t%u", by);
+    };
+    auto describe_key = [&](uint32_t key) {
+        // DISPATCHER_HEADER: Type (byte 0), SignalState (dword at 4) (NT layout, as the kernel shim keeps it).
+        uint32_t type = 0, sig = 0;
+        if (k_ && k_->mem.valid(key, 8)) {
+            type = k_->mem.rd8(key);
+            sig = k_->mem.rd32(key + 4);
+        }
+        const auto li = lists_.find(key);
+        std::snprintf(b, sizeof b, "      object %08x type %u signal %d waiters %zu", key, type, int32_t(sig),
+                      li == lists_.end() ? size_t(0) : li->second.size());
+        s += b;
+        const auto si = signal_trace_.find(key);
+        if (si != signal_trace_.end()) {
+            char w[16];
+            who(si->second.by, w, sizeof w);
+            std::snprintf(b, sizeof b, "; signalled %llu times, last by %s at %lld ms\n",
+                          (unsigned long long)si->second.count, w, (long long)(si->second.at_ns / 1000000));
+        } else {
+            std::snprintf(b, sizeof b, "; never signalled%s\n", trace_signals_ ? "" : " (signal trace off)");
+        }
+        s += b;
+    };
+    std::snprintf(b, sizeof b, "threads (now %lld ms): %zu records, current t%u\n", (long long)(s_.now_ns() / 1000000),
+                  threads_.size(), s_.current_thread());
+    s += b;
+    for (const auto& kv : threads_) {
+        const ThreadRec& r = *kv.second;
+        std::snprintf(b, sizeof b, "  t%u %s prio %d base %+d%s esp %08x start %08x ctx %08x\n", r.tid,
+                      r.exited ? "exited" : sched::to_string(s_.thread_state(r.tid)), s_.get_priority(r.tid),
+                      r.base_increment, r.abandoned ? " abandoned" : "", r.ctx.esp, r.start.start_routine, r.start.context1);
+        s += b;
+        if (r.waiting) {
+            std::snprintf(b, sizeof b, "    waits %s on %u object(s), serial %llu\n", r.waiting->wait_all ? "all" : "any",
+                          r.waiting->count, (unsigned long long)r.waiting->serial);
+            s += b;
+            for (uint32_t i = 0; i < r.waiting->count; ++i) describe_key(r.waiting->keys[i]);
+        }
+    }
+    std::snprintf(b, sizeof b, "  timers armed %zu, dpcs queued %zu, wait lists %zu\n", timers_.size(), dpcs_.size(),
+                  lists_.size());
+    s += b;
+    const GlueStats& g = stats_;
+    std::snprintf(b, sizeof b,
+                  "  stats: waits %llu blocked %llu by-signal %llu timeouts %llu timers %llu dpcs %llu isrs %llu "
+                  "unclaimed %llu masked %llu storms %llu\n",
+                  (unsigned long long)g.waits, (unsigned long long)g.waits_blocked,
+                  (unsigned long long)g.waits_satisfied_by_signal, (unsigned long long)g.waits_timed_out,
+                  (unsigned long long)g.timers_fired, (unsigned long long)g.dpcs_run, (unsigned long long)g.isrs_run,
+                  (unsigned long long)g.isrs_unclaimed, (unsigned long long)g.irqs_masked,
+                  (unsigned long long)g.irq_storms);
+    s += b;
+    if (trace_signals_) {
+        // Objects signalled but nobody waits on now (most signalled first, up to 8): the "who signals what" side.
+        std::vector<std::pair<uint64_t, uint32_t>> top;
+        for (const auto& kv : signal_trace_) top.emplace_back(kv.second.count, kv.first);
+        std::sort(top.rbegin(), top.rend());
+        for (size_t i = 0; i < top.size() && i < 8; ++i) {
+            const SignalRec& sr = signal_trace_.at(top[i].second);
+            char w[16];
+            who(sr.by, w, sizeof w);
+            std::snprintf(b, sizeof b, "  signalled %08x: %llu times, last by %s\n", top[i].second,
+                          (unsigned long long)sr.count, w);
+            s += b;
+        }
+    }
+    return s;
 }
 
 }  // namespace ngb::glue

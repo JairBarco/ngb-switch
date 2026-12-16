@@ -134,6 +134,12 @@ public:
     const ngb_guest_ctx* dpc_context() const { return dpc_ctx_.get(); }
     const ngb_guest_ctx* context_of(uint32_t tid) const;
     sched::Scheduler& scheduler() { return s_; }
+    // Diagnostics (local logs only: holds guest addresses). wait_dump(): every guest thread with its scheduler state,
+    // priority, and the dispatcher objects it waits on (type and SignalState read from guest memory, current waiter
+    // count, and, with the signal trace on, how often and by whom each was last signalled), then timer/DPC/wait
+    // counts and the most signalled objects. The signal trace costs a map update per signal: off by default.
+    std::string wait_dump() const;
+    void set_signal_trace(bool on) { trace_signals_ = on; }
     // Maps a base-priority increment to a scheduler level (process base + increment, saturating to 1..15).
     int level_for_increment(int32_t increment) const;
 
@@ -170,6 +176,14 @@ private:
     kshim::Kernel* k_ = nullptr;
     GlueStats stats_;
     std::map<uint32_t, std::unique_ptr<ThreadRec>> threads_;        // by scheduler handle (= sched_iface tid)
+    struct SignalRec {
+        uint64_t count = 0;
+        uint32_t by = 0;  // scheduler thread handle, or kByDpc / kByDispatch
+        int64_t at_ns = 0;
+    };
+    static constexpr uint32_t kByDpc = 0xFFFFFFFFu, kByDispatch = 0xFFFFFFFEu;
+    bool trace_signals_ = false;
+    std::map<uint32_t, SignalRec> signal_trace_;
     std::map<uint32_t, std::vector<Waiter*>> lists_;                // dispatcher key -> blocked waiters, FIFO
     std::map<uint32_t, std::unique_ptr<TimerRec>> timers_;          // KTIMER VA -> armed scheduler timer
     // Records retired while a service pass may still hold their callback (a timer DPC queued behind a guest DPC that

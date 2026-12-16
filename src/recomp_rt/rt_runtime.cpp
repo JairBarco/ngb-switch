@@ -209,9 +209,34 @@ void recomp_unimpl(const char* text, uint32_t va) {
     ngb_rt_log_once("unimpl", va, msg.c_str());
 }
 
+namespace {
+void (*g_entry_hook)(uint32_t) = nullptr;
+uint32_t g_entry_every = 1;
+uint32_t g_entry_left = 1;
+}  // namespace
+
+void ngb_rt_set_entry_hook(void (*hook)(uint32_t), uint32_t every) {
+    g_entry_hook = hook;
+    g_entry_every = every ? every : 1;
+    g_entry_left = g_entry_every;
+    g_recomp_capture_va = hook ? 1u : 0u;  // differential capture itself is not supported: the flag only arms the call
+}
+
+// Reached from RECOMP_ENTRY while armed. One guest CPU at a time (one host thread runs guest code), so plain
+// globals are enough (ADR 0009 B4: no TLS on the hot path).
 int recomp_capture_entry(uint32_t va) {
-    (void)va;
-    return 0;  // capture never armed (g_recomp_capture_va stays 0)
+    if (--g_entry_left > 0 || !g_entry_hook) return 0;
+    g_entry_left = g_entry_every;
+    {
+        std::lock_guard<std::mutex> lk(g_mu);
+        ++g_stats.entry_checkpoints;
+    }
+    alignas(16) unsigned char saved[1024];
+    if (ngb_rt_regs_size() > sizeof saved) return 0;
+    ngb_rt_regs_save(saved);
+    g_entry_hook(va);
+    ngb_rt_regs_load(saved);
+    return 0;  // always run the function
 }
 
 void recomp_spin_pause(uint32_t loop_va) {

@@ -3,6 +3,7 @@
 
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <fstream>
 #include <iterator>
 #include <memory>
@@ -77,9 +78,39 @@ void on_kernel_call(uint32_t ordinal, const ngb_rt_kregs*, const ngb_rt_kregs* o
     }
 }
 
+// Busy-wait back edges per loop address (diagnostics: which loop a stuck thread spins in). Small fixed table.
+struct SpinSite {
+    uint32_t va = 0;
+    uint64_t n = 0;
+    uint32_t regs[8] = {};  // eax ecx edx esp ebx esi edi ebp at the latest back edge (lifter register order)
+};
+SpinSite g_spins[32];
+
 // Busy-wait back edge in lifted code: give other guest threads (and simulated time) a chance.
-void on_spin(uint32_t) {
+void on_spin(uint32_t loop_va) {
+    for (SpinSite& e : g_spins) {
+        if (e.va == loop_va || e.va == 0) {
+            e.va = loop_va;
+            if ((++e.n & 1023) == 1) {  // sample the registers now and then (a ~330-byte copy)
+                uint32_t r[128];
+                if (ngb_rt_regs_size() <= sizeof r) {
+                    ngb_rt_regs_save(r);
+                    std::memcpy(e.regs, r, sizeof e.regs);
+                }
+            }
+            break;
+        }
+    }
     if (g && g->kernel) g->kernel->sched.delay(-1000, false);  // 100 us, relative
+}
+
+// Function-entry checkpoint (ngb_rt_set_entry_hook): every kEntryEvery lifted function entries, charge their guest
+// time (kEntryNs each, the scheduler's ns_per_checkpoint default; an estimate, unverified against the console's
+// 733 MHz CPU) and let the scheduler run timers, interrupts and preemption.
+constexpr uint32_t kEntryEvery = 64;
+constexpr int64_t kEntryNs = 100;
+void on_entry(uint32_t) {
+    if (g && g->sched) g->sched->consume(kEntryEvery * kEntryNs);
 }
 
 std::string end_name(sched::RunResult r) {
@@ -171,6 +202,7 @@ int run(const BootOptions& opt, BootReport& rep) {
         g->sched->request_stop();
         g->sched->yield();
     };
+    if (std::getenv("NGB_BOOT_SIGNALS")) rt->adapter->set_signal_trace(true);  // local diagnostics (wait_dump)
     if (!rt->adapter->attach(k)) {
         rt->log("[boot] scheduler glue failed to attach");
         return 1;
@@ -194,6 +226,7 @@ int run(const BootOptions& opt, BootReport& rep) {
         return eax;
     };
     ngb_rt_spin_hook = on_spin;
+    if (opt.entry_checkpoints) ngb_rt_set_entry_hook(on_entry, kEntryEvery);
 
     // 2. Devices and the MMIO fault path.
     if (!rt->devices.attach(rt->bus)) rt->log("[boot] device bus attach failed");
@@ -205,13 +238,19 @@ int run(const BootOptions& opt, BootReport& rep) {
     rt->devices.set_irq_sink(&rt->adapter->irq_sink());  // device lines -> guest ISRs (KeConnectInterrupt)
     // NV2A DMA: guest physical RAM through the kernel's memory view (physical == VA above the NULL guard; the first
     // 64 KiB through the 0x80000000 alias). The pusher then consumes the pushbuffer (RENDERER.md section 18.3).
-    rt->devices.nv2a.set_ram(dev::RamView{&k.mem, [](void* u, uint32_t phys, uint32_t len) -> uint8_t* {
+    const dev::RamView ram{&k.mem, [](void* u, uint32_t phys, uint32_t len) -> uint8_t* {
         auto* m = static_cast<kshim::GuestMemory*>(u);
         if (phys >= m->ram() || len > m->ram() - phys) return nullptr;
         return m->ptr(phys >= kshim::kNullGuard ? phys : kshim::kKernelAlias + phys, len);
-    }}, k.mem.ram());
+    }};
+    rt->devices.nv2a.set_ram(ram, k.mem.ram());
+    rt->devices.apu.set_ram(ram);  // the APU front end's notifier writes
+    rt->devices.apu.set_clock(dev::Apu::Clock{rt->sched.get(), [](void* s) {
+        return static_cast<sched::Scheduler*>(s)->now_ns();  // a plain read: safe inside the fault handler
+    }});
     rt->devices.nv2a.set_method_sink(&rt->nv2a_methods);
     rt->vblank.reset(new glue::VblankSource(*rt->sched, rt->devices.nv2a));
+    rt->vblank->set_on_vblank([](void* d) { static_cast<dev::XboxDevices*>(d)->apu.frame(); }, &rt->devices);
     if (opt.fault_handler && rep.guest_space && mem::posix::supported()) {
         rt->pool.reset(new mem::ExceptionSlotPool(8, 16 * 1024));
         mem::GuestWindow w;
@@ -309,6 +348,17 @@ std::string live_summary() {
     if (!g) return "no boot running";
     std::string s;
     char b[128];
+    s += g->adapter->wait_dump();
+    for (const SpinSite& e : g_spins) {
+        if (!e.va) break;
+        std::snprintf(b, sizeof b, "  spin loop %08x: %llu back edges; regs", e.va, (unsigned long long)e.n);
+        s += b;
+        for (uint32_t v : e.regs) {
+            std::snprintf(b, sizeof b, " %08x", v);
+            s += b;
+        }
+        s += "\n";
+    }
     std::snprintf(b, sizeof b, "kernel_calls=%llu mmio_faults=%llu nv2a_kicks=%llu vblanks=%llu\n",
                   (unsigned long long)g->rep->kernel_calls, (unsigned long long)g->fault_log.total(),
                   (unsigned long long)g->devices.nv2a.stats().kicks, (unsigned long long)g->devices.nv2a.stats().vblanks);
@@ -322,11 +372,45 @@ std::string live_summary() {
             s += b;
         }
     }
+    {
+        // APU DSP scratch: GP/EP scatter-gather tables (8-byte entries, first word = physical page), reset regs.
+        const dev::StubDevice& a = g->devices.apu.regs();
+        kshim::Kernel& k = *g->kernel;
+        for (const auto& t : {std::make_pair("gp", 0x2040u), std::make_pair("ep", 0x2048u)}) {
+            const uint32_t base = static_cast<uint32_t>(a.peek(t.second, 4));
+            std::snprintf(b, sizeof b, "  apu %s scratch table %08x max %u rst %x pages", t.first, base,
+                          (unsigned)a.peek(t.second == 0x2040u ? 0x20D4 : 0x20DC, 4),
+                          (unsigned)a.peek(t.second == 0x2040u ? 0x3FFFC : 0x5FFFC, 4));
+            s += b;
+            for (uint32_t i = 0; base && i < 4; ++i) {
+                const uint32_t pa = base + 8 * i;
+                std::snprintf(b, sizeof b, " %08x", k.mem.valid(0x80000000u | pa, 4) ? k.mem.rd32(0x80000000u | pa) : 0u);
+                s += b;
+            }
+            s += "\n";
+        }
+    }
+    // Newest register accesses of the audio and USB devices, with values (newest first).
+    const std::pair<const char*, const dev::AccessLog*> logs[] = {{"apu", &g->devices.apu.regs().log()},
+                                                                    {"ac97", &g->devices.ac97.log()},
+                                                                    {"usb0", &g->usb0.log()},
+                                                                    {"usb1", &g->usb1.log()}};
+    for (const auto& l : logs) {
+        dev::AccessRecord ar[12];
+        const unsigned m = l.second->snapshot(ar, 12);
+        std::snprintf(b, sizeof b, "  %s: %llu accesses\n", l.first, (unsigned long long)l.second->total());
+        s += b;
+        for (unsigned i = 0; i < m; ++i) {
+            std::snprintf(b, sizeof b, "    %s %05x/%u = %llx\n", ar[i].write ? "w" : "r", ar[i].off, ar[i].size,
+                          (unsigned long long)ar[i].value);
+            s += b;
+        }
+    }
     mem::FaultRecord fr[16];
     const unsigned n = g->fault_log.snapshot(fr, 16);
     for (unsigned i = 0; i < n; ++i) {
-        std::snprintf(b, sizeof b, "  fault %08x size %u %s result %s\n", fr[i].guest_addr, fr[i].size,
-                      fr[i].write ? "write" : "read", mem::to_string(fr[i].result));
+        std::snprintf(b, sizeof b, "  fault %08x size %u %s result %s host pc %llx\n", fr[i].guest_addr, fr[i].size,
+                      fr[i].write ? "write" : "read", mem::to_string(fr[i].result), (unsigned long long)fr[i].pc);
         s += b;
     }
     return s;
