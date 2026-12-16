@@ -12,8 +12,8 @@ Game files: @GAME_MODE@
 
 What is in this folder
 ----------------------
-  ngb-switch.nro      the game program (the same file as switch-sd/switch/ngb-switch/ngb-switch.nro)
-  switch-sd/          everything that goes on the SD card, laid out like the card's root
+  switch-sd/          everything that goes on the SD card, laid out like the card's root; the game program
+                      is switch-sd/switch/ngb-switch/ngb-switch.nro (sha256 above)
   TEST-CHECKLIST.txt  what to try on the console and how to report it
   MANIFEST.json       sizes and hashes of every file (no game data)
 
@@ -37,7 +37,7 @@ Step 2. Copy to the SD card
      Windows: copy the switch folder from switch-sd onto the card's root and choose to merge and replace files.
   d. Eject the card safely and put it back in the Switch.
 
-Updating later: copy only the new ngb-switch.nro to /switch/ngb-switch/ on the card. Copying all of switch-sd/ again
+Updating later: copy only the new switch-sd/switch/ngb-switch/ngb-switch.nro to /switch/ngb-switch/ on the card. Copying all of switch-sd/ again
 also works, but it puts settings.toml back to the defaults. Saves are kept (nothing here deletes files on the card).
 
 Step 3. Launch (application mode)
@@ -49,13 +49,13 @@ Step 3. Launch (application mode)
 
 Home-menu shortcut (optional)
 -----------------------------
-If this folder holds ngb-switch.nsp (made with `tools/ngb package --forwarder`, which needs YOUR prod.keys), install
-it like any other title with your usual installer (DBI, Tinfoil, Awoo, Sphaira), with signature patches on. A tile
-"Ninja Gaiden Black" then appears on the HOME menu and starts /switch/ngb-switch/ngb-switch.nro in application mode.
-Without the NSP: create a forwarder with Sphaira's forwarder creator, or keep using the homebrew menu (Step 3).
-Risks: this needs Atmosphere with signature patches; installed unsigned titles can be flagged online, so stay offline
-or use emuMMC; a firmware update can break the signature patches until they are updated. Your console, your risk.
-The NSP is not game data and contains no keys, but do not share it: it is built with your keys.
+Launch from the homebrew menu in application mode (Step 3), or make your own HOME-menu shortcut with any forwarder
+app on the console (for example Sphaira's forwarder creator) pointing at:
+  sdmc:/switch/ngb-switch/ngb-switch.nro
+For the shortcut's icon, copy one of the images in this folder to the SD card if they are there: icon.jpg
+(256x256 JPEG) or ngb-switch-icon.png; ngb-switch-banner.png is 1280x720 for apps that ask for one.
+Forwarders need Atmosphere with signature patches; installed unsigned titles can be flagged online, so stay offline
+or use emuMMC. Your console, your risk. This package does not include a forwarder.
 
 Step 4. Controls and the settings menu
 --------------------------------------

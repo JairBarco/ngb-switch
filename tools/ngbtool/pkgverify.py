@@ -5,7 +5,7 @@
 Checks, each problem reported as one line (exit 1 when there is any, 0 and "package OK" otherwise):
   - the paths the NRO resolves exist under switch-sd/ (package.REQUIRED_DIRS, settings.toml, ngb-switch.nro,
     game/default.xbe), and default.xbe is a plain file (the NRO reads it outside the VFS);
-  - the top-level ngb-switch.nro is byte-identical to the switch-sd copy and has the NRO0 magic;
+  - switch-sd/switch/ngb-switch/ngb-switch.nro (the only NRO) has the NRO0 magic and matches the manifest;
   - every file in MANIFEST.json's file_list exists with the listed size and SHA-256, and nothing else is in the package;
   - with zpack game files, each container's header and block table validate (zpack.parse, the checks ZpackVfs makes),
     the decoded size and SHA-256 recorded in its header match the manifest's original size and hash, and the NRO
@@ -72,7 +72,7 @@ def verify(package_dir: str, deep: bool = False, say: Callable[[str], None] = la
     for name in (package.NRO_NAME, package.SETTINGS_NAME):
         if not os.path.isfile(os.path.join(app, name)):
             problems.append("missing file %s/%s" % (APP, name))
-    for name in (package.NRO_NAME, "INSTALL.txt", "TEST-CHECKLIST.txt"):
+    for name in ("INSTALL.txt", "TEST-CHECKLIST.txt"):
         if not os.path.isfile(os.path.join(root, name)):
             problems.append("missing top-level file %s" % name)
     xbe = os.path.join(app, "game", *package.RAW_GAME_FILES[0].split("/"))
@@ -82,17 +82,17 @@ def verify(package_dir: str, deep: bool = False, say: Callable[[str], None] = la
         problems.append("%s/game/default.xbe is a zpack container; the NRO reads it raw" % APP)
 
     # 2. NRO
-    top, sd = os.path.join(root, package.NRO_NAME), os.path.join(app, package.NRO_NAME)
+    sd = os.path.join(app, package.NRO_NAME)
     nro_sha = None
-    if os.path.isfile(top) and os.path.isfile(sd):
-        nro_sha = package._sha256(top)
-        if package._sha256(sd) != nro_sha:
-            problems.append("top-level ngb-switch.nro differs from %s/ngb-switch.nro" % APP)
+    if os.path.lexists(os.path.join(root, package.NRO_NAME)):
+        problems.append("stale top-level ngb-switch.nro: the NRO lives only in %s/ (re-run `ngb package`)" % APP)
+    if os.path.isfile(sd):
+        nro_sha = package._sha256(sd)
         try:
-            package.check_nro(top)
+            package.check_nro(sd)
         except package.PackageError as e:
             problems.append(str(e))
-        if m.get("nro_sha256") != nro_sha or m.get("nro_bytes") != os.path.getsize(top):
+        if m.get("nro_sha256") != nro_sha or m.get("nro_bytes") != os.path.getsize(sd):
             problems.append("ngb-switch.nro does not match nro_sha256/nro_bytes in MANIFEST.json")
 
     # 3. every manifest file, and nothing else
@@ -135,7 +135,7 @@ def verify(package_dir: str, deep: bool = False, say: Callable[[str], None] = la
 
     # 5. zpack containers
     if m.get("game_files") == "zpack":
-        if os.path.isfile(top) and not package.nro_reads_zpack(top):
+        if os.path.isfile(sd) and not package.nro_reads_zpack(sd):
             problems.append("game files are zpack but ngb-switch.nro has no %s marker"
                             % package.ZPACK_MARKER.decode())
         backend = None
