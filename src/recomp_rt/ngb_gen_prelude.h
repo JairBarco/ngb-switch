@@ -13,6 +13,10 @@
  *                 every 64 (NGB_SPIN_MASK), with a plain static per site (no TLS helper on the Switch's -mtp=soft).
  *                 Measured in docs/perf/FRAME_BUDGET.md (section G1).
  *
+ *   XMM_*         packed SSE helpers (addps, mulps, shufps, movaps loads and stores, ...). On AArch64 the generated
+ *                 header's per-lane loops are replaced by NEON with x86-exact results (ngb_gen_sse.h, ADR 0030 item
+ *                 4); NGB_SSE_NEON=0 keeps the toolkit's helpers.
+ *
  * A/B knobs (measurement only): -DNGB_ENTRY_TOOLKIT=1 keeps the toolkit's out-of-line RECOMP_ENTRY,
  * -DNGB_SPIN_MASK=1023u the toolkit's spin interval (NGB_PERF_SPIN_MASK is accepted as an alias).
  *
@@ -90,6 +94,47 @@ ptrdiff_t ngb_perf_mem_off(void);
 #ifndef RECOMP_GENERATED_CODE
 #define RECOMP_GENERATED_CODE
 #endif
+
+/* Packed SSE as NEON (ngb_gen_sse.h, ADR 0030 item 4): on AArch64 hosts the generated header's packed helpers are
+ * renamed out of the way while it is read (ngb_tk_<name>, defined and unused) and ngb_gen_sse.h defines the names
+ * again after it. NGB_SSE_NEON=0 keeps the toolkit's helpers. Other hosts keep them too (x86-64 has its own
+ * intrinsics there). */
+#ifndef NGB_SSE_NEON
+#if defined(__aarch64__)
+#define NGB_SSE_NEON 1
+#else
+#define NGB_SSE_NEON 0
+#endif
+#endif
+#if NGB_SSE_NEON
+#define XMM_ADD ngb_tk_XMM_ADD
+#define XMM_SUB ngb_tk_XMM_SUB
+#define XMM_MUL ngb_tk_XMM_MUL
+#define XMM_DIV ngb_tk_XMM_DIV
+#define XMM_MIN ngb_tk_XMM_MIN
+#define XMM_MAX ngb_tk_XMM_MAX
+#define XMM_SQRT ngb_tk_XMM_SQRT
+#define XMM_RCP ngb_tk_XMM_RCP
+#define XMM_RSQRT ngb_tk_XMM_RSQRT
+#define XMM_AND ngb_tk_XMM_AND
+#define XMM_OR ngb_tk_XMM_OR
+#define XMM_XOR ngb_tk_XMM_XOR
+#define XMM_ANDN ngb_tk_XMM_ANDN
+#define XMM_CMP_EQ ngb_tk_XMM_CMP_EQ
+#define XMM_CMP_LT ngb_tk_XMM_CMP_LT
+#define XMM_CMP_LE ngb_tk_XMM_CMP_LE
+#define XMM_CMP_NEQ ngb_tk_XMM_CMP_NEQ
+#define XMM_CMP_PRED ngb_tk_XMM_CMP_PRED
+#define XMM_MOVEMASK ngb_tk_XMM_MOVEMASK
+#define XMM_UNPACK_LOW ngb_tk_XMM_UNPACK_LOW
+#define XMM_UNPACK_HIGH ngb_tk_XMM_UNPACK_HIGH
+#define XMM_SHUFFLE ngb_tk_XMM_SHUFFLE
+#define XMM_MOVE_LOW_TO_HIGH ngb_tk_XMM_MOVE_LOW_TO_HIGH
+#define XMM_MOVE_HIGH_TO_LOW ngb_tk_XMM_MOVE_HIGH_TO_LOW
+#define XMM_MEM ngb_tk_XMM_MEM
+#define XMM_STORE ngb_tk_XMM_STORE
+#endif
+
 #if defined(NGB_GEN_TYPES_H)
 #include NGB_GEN_TYPES_H
 #define NGB_GEN_HAVE_TYPES 1
@@ -102,6 +147,38 @@ ptrdiff_t ngb_perf_mem_off(void);
 #if defined(NGB_GEN_UNDEF_THREAD)
 #undef __thread
 #undef NGB_GEN_UNDEF_THREAD
+#endif
+
+#if NGB_SSE_NEON
+#undef XMM_ADD
+#undef XMM_SUB
+#undef XMM_MUL
+#undef XMM_DIV
+#undef XMM_MIN
+#undef XMM_MAX
+#undef XMM_SQRT
+#undef XMM_RCP
+#undef XMM_RSQRT
+#undef XMM_AND
+#undef XMM_OR
+#undef XMM_XOR
+#undef XMM_ANDN
+#undef XMM_CMP_EQ
+#undef XMM_CMP_LT
+#undef XMM_CMP_LE
+#undef XMM_CMP_NEQ
+#undef XMM_CMP_PRED
+#undef XMM_MOVEMASK
+#undef XMM_UNPACK_LOW
+#undef XMM_UNPACK_HIGH
+#undef XMM_SHUFFLE
+#undef XMM_MOVE_LOW_TO_HIGH
+#undef XMM_MOVE_HIGH_TO_LOW
+#undef XMM_MEM
+#undef XMM_STORE
+#if defined(RECOMP_XMM_DEFINED) && defined(XBOX_PTR)
+#include "ngb_gen_sse.h"
+#endif
 #endif
 
 #ifdef NGB_GEN_HAVE_TYPES
