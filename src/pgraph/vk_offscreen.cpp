@@ -185,8 +185,9 @@ bool VkOffscreenBackend::frame(const present::GpuRecorder& rec) {
     b.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
     b.oldLayout = static_cast<VkImageLayout>(st.layout);
     b.newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;   // the host's "PRESENT_SRC": read_last copies from it
-    vk_.CmdPipelineBarrier(s.cmd, st.stage ? st.stage : VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0,
-                           0, nullptr, 0, nullptr, 1, &b);
+    const VkPipelineStageFlags src_stage =
+        st.stage ? static_cast<VkPipelineStageFlags>(st.stage) : static_cast<VkPipelineStageFlags>(VK_PIPELINE_STAGE_TRANSFER_BIT);
+    vk_.CmdPipelineBarrier(s.cmd, src_stage, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr, 1, &b);
     VkResult r = vk_.EndCommandBuffer(s.cmd);
     if (r != VK_SUCCESS) return fail("vkEndCommandBuffer", r);
     vk_.ResetFences(d_.device, 1, &s.fence);
