@@ -21,7 +21,9 @@ using gfx::NvVertex;
 namespace {
 constexpr std::size_t kMaxTextures = 4096;
 constexpr VkFormat kFormat = VK_FORMAT_R8G8B8A8_UNORM;
-constexpr VkDeviceSize kVtxRing = 8u << 20, kUboRing = 4u << 20, kStaging = 32u << 20;
+// Vertex ring per submit context: a gameplay frame on the local harness uploads 10-20 MB of transformed vertices even
+// indexed; a ring that fills forces a submit that waits for the other context (amendment 9).
+constexpr VkDeviceSize kVtxRing = 32u << 20, kIdxRing = 8u << 20, kUboRing = 4u << 20, kStaging = 32u << 20;
 constexpr std::uint32_t kMaxSets = 1024;
 constexpr std::size_t kUberBytes = gfx::kUberWords * 4;
 
@@ -365,6 +367,8 @@ bool VkNvRenderer::init_common() {
     if ((r = vk_.CreateShaderModule(dev_, &smi, nullptr, &fs_)) != VK_SUCCESS) return fail("fragment shader", r);
 
     if (!create_buffer(kVtxRing, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, &vtx_) ||
+        !create_buffer(kIdxRing, VK_BUFFER_USAGE_INDEX_BUFFER_BIT, &idx_) ||
+        !create_buffer(kIdxRing, VK_BUFFER_USAGE_INDEX_BUFFER_BIT, &spare_.idx) ||
         !create_buffer(kUboRing, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, &ubo_) ||
         !create_buffer(kStaging, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, &staging_) ||
         !create_buffer(kVtxRing, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, &spare_.vtx) ||
@@ -412,6 +416,8 @@ void VkNvRenderer::close() {
         for (auto& t : textures_) destroy_image(t.second);
         destroy_image(dummy_);
         destroy_buffer(vtx_);
+        destroy_buffer(idx_);
+        destroy_buffer(spare_.idx);
         destroy_buffer(ubo_);
         destroy_buffer(staging_);
         destroy_buffer(readback_);
@@ -584,7 +590,7 @@ void VkNvRenderer::forget_binds(bool command_buffer) {
     bound_set_ = VK_NULL_HANDLE;
     bound_uoff_ = ~0u;
     bound_info_ok_ = bound_vp_ = bound_sc_ok_ = bound_bc_ok_ = false;
-    if (command_buffer) bound_vtx_ = false;
+    if (command_buffer) bound_vtx_ = bound_idx_ = false;
 }
 
 void VkNvRenderer::end_pass() {
@@ -730,6 +736,7 @@ void VkNvRenderer::swap_ctx() {
     std::swap(cmd_, spare_.cmd);
     std::swap(fence_, spare_.fence);
     std::swap(vtx_, spare_.vtx);
+    std::swap(idx_, spare_.idx);
     std::swap(ubo_, spare_.ubo);
     std::swap(staging_, spare_.staging);
     std::swap(dpool_, spare_.dpool);
@@ -742,7 +749,7 @@ void VkNvRenderer::swap_ctx() {
 void VkNvRenderer::reset_rings() {
     dcache_.clear();
     last_uoff_ = kNoOffset;
-    vtx_.used = ubo_.used = staging_.used = 0;
+    vtx_.used = idx_.used = ubo_.used = staging_.used = 0;
     vk_.ResetDescriptorPool(dev_, dpool_, 0);
     dsets_used_ = 0;
 }
@@ -783,7 +790,7 @@ bool VkNvRenderer::wait_idle() {
         const VkResult r = vk_.WaitForFences(dev_, 1, &spare_.fence, VK_TRUE, 5000000000ull);
         if (r != VK_SUCCESS) return fail("vkWaitForFences", r == VK_TIMEOUT ? VK_ERROR_DEVICE_LOST : r);
         spare_.pending = false;
-        spare_.vtx.used = spare_.ubo.used = spare_.staging.used = 0;
+        spare_.vtx.used = spare_.idx.used = spare_.ubo.used = spare_.staging.used = 0;
         vk_.ResetDescriptorPool(dev_, spare_.dpool, 0);
         spare_.dsets_used = 0;
         spare_.dcache.clear();
@@ -1038,11 +1045,19 @@ void VkNvRenderer::draw(const NvSurface& s, const NvDrawState& st, const std::ve
     draw_internal(s, st, tris);
 }
 
-void VkNvRenderer::draw_internal(const NvSurface& s, const NvDrawState& st, const std::vector<NvVertex>& tris) {
-    if (!ok_ || tris.empty() || s.w <= 0 || s.h <= 0) return;
+void VkNvRenderer::draw_indexed(const NvSurface& s, const NvDrawState& st, const std::vector<NvVertex>& verts,
+                                const std::vector<std::uint32_t>& idx) {
+    draw_internal(s, st, verts, &idx);
+}
+
+void VkNvRenderer::draw_internal(const NvSurface& s, const NvDrawState& st, const std::vector<NvVertex>& tris,
+                                 const std::vector<std::uint32_t>* idx) {
+    if (!ok_ || tris.empty() || s.w <= 0 || s.h <= 0 || (idx && idx->empty())) return;
     const VkDeviceSize vbytes = tris.size() * sizeof(NvVertex);
-    if (vbytes > vtx_.size) return;
-    if (vtx_.used + vbytes > vtx_.size || ubo_.used + kUberBytes + ubo_align_ > ubo_.size || dsets_used_ >= kMaxSets) {
+    const VkDeviceSize ibytes = idx ? idx->size() * sizeof(std::uint32_t) : 0;
+    if (vbytes > vtx_.size || ibytes > idx_.size) return;
+    if (vtx_.used + vbytes > vtx_.size || idx_.used + ibytes > idx_.size || ubo_.used + kUberBytes + ubo_align_ > ubo_.size ||
+        dsets_used_ >= kMaxSets) {
         ++work_.ring_flushes;
         if (!flush()) return;
     }
@@ -1174,6 +1189,11 @@ void VkNvRenderer::draw_internal(const NvSurface& s, const NvDrawState& st, cons
     const VkDeviceSize voff = vtx_.used;
     std::memcpy(static_cast<std::uint8_t*>(vtx_.map) + voff, tris.data(), vbytes);
     vtx_.used += vbytes;
+    const VkDeviceSize ioff = idx_.used;
+    if (idx) {
+        std::memcpy(static_cast<std::uint8_t*>(idx_.map) + ioff, idx->data(), ibytes);
+        idx_.used += ibytes;
+    }
     // Render pass on the target; state is only re-bound when it changes within the pass.
     if (!begin_pass(tgt, zt)) return;
     if (bound_pipe_ != pipe) {
@@ -1215,9 +1235,18 @@ void VkNvRenderer::draw_internal(const NvSurface& s, const NvDrawState& st, cons
         vk_.CmdBindVertexBuffers(cmd_, 0, 1, &vtx_.buf, &zero);
         bound_vtx_ = true;
     }
-    vk_.CmdDraw(cmd_, static_cast<std::uint32_t>(tris.size()), 1, static_cast<std::uint32_t>(voff / sizeof(NvVertex)), 0);
+    if (idx) {
+        if (!bound_idx_) {   // like the vertex ring: one binding per command buffer, draws use firstIndex/vertexOffset
+            vk_.CmdBindIndexBuffer(cmd_, idx_.buf, 0, VK_INDEX_TYPE_UINT32);
+            bound_idx_ = true;
+        }
+        vk_.CmdDrawIndexed(cmd_, static_cast<std::uint32_t>(idx->size()), 1, static_cast<std::uint32_t>(ioff / 4),
+                           static_cast<std::int32_t>(voff / sizeof(NvVertex)), 0);
+    } else {
+        vk_.CmdDraw(cmd_, static_cast<std::uint32_t>(tris.size()), 1, static_cast<std::uint32_t>(voff / sizeof(NvVertex)), 0);
+    }
     ++work_.draws;
-    work_.vertex_bytes += vbytes;
+    work_.vertex_bytes += vbytes + ibytes;
 }
 
 void VkNvRenderer::clear_zs(const NvSurface& s, const IRect& rect, bool depth, float d, bool stencil, std::uint8_t sv) {

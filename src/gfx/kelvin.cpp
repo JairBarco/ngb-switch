@@ -1345,13 +1345,13 @@ void Kelvin::draw_end() {
     st_.vertices += v.size();
     const auto t1 = clk::now();
     st_.transform_ns += static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(t1 - t0).count());
-    std::vector<NvVertex>& tris = tris_scratch_;
-    tris.clear();
+    std::vector<std::uint32_t>& idx = idx_scratch_;
+    idx.clear();
     if (flat_shade_) feature("flat shading (drawn smooth)");
     auto tri = [&](std::size_t a, std::size_t b, std::size_t c) {
-        tris.push_back(v[a]);
-        tris.push_back(v[b]);
-        tris.push_back(v[c]);
+        idx.push_back(static_cast<std::uint32_t>(a));
+        idx.push_back(static_cast<std::uint32_t>(b));
+        idx.push_back(static_cast<std::uint32_t>(c));
     };
     const std::size_t n = v.size();
     switch (prim_) {
@@ -1362,9 +1362,9 @@ void Kelvin::draw_end() {
     case kQuadStrip: for (std::size_t i = 0; i + 3 < n; i += 2) { tri(i, i + 1, i + 3); tri(i, i + 3, i + 2); } break;
     default: break;
     }
-    if (tris.empty()) return;
+    if (idx.empty()) return;
     ++st_.draws;
-    st_.triangles += tris.size() / 3;
+    st_.triangles += idx.size() / 3;
     const auto t2 = clk::now();
     const NvDrawState ds = draw_state();
     count_draw_kind(v, ds.combiner);
@@ -1374,14 +1374,14 @@ void Kelvin::draw_end() {
         --trace_draws_;
         const NvSurface s = surface();
         char b[512];
-        const NvVertex& v = tris[0];
+        const NvVertex& v0v = v[idx[0]];
         std::snprintf(b, sizeof b,
                       "[pgraph] draw %llu: prim=%u verts=%zu mode=%u surf=%dx%d fmt=%u off=%08x v0.pos=(%g,%g,%g,%g) "
                       "v0.d0=(%g,%g,%g,%g) t0=(%g,%g,%g,%g) blend=%d %x/%x mask=%08x stages=%08x tex0=%dx%d fmt=%02x ctl=%08x "
                       "tex0_off=%08x rt=%d pitch=%u zoff=%08x",
                       (unsigned long long)st_.draws, prim_, in.size(), exec_mode_, s.w, s.h, s.color_format, s.color_offset,
-                      v.pos[0], v.pos[1], v.pos[2], v.pos[3], v.v0[0], v.v0[1], v.v0[2], v.v0[3], v.t[0][0], v.t[0][1],
-                      v.t[0][2], v.t[0][3], ds.blend.enable ? 1 : 0, ds.blend.sfactor, ds.blend.dfactor, ds.color_mask,
+                      v0v.pos[0], v0v.pos[1], v0v.pos[2], v0v.pos[3], v0v.v0[0], v0v.v0[1], v0v.v0[2], v0v.v0[3],
+                      v0v.t[0][0], v0v.t[0][1], v0v.t[0][2], v0v.t[0][3], ds.blend.enable ? 1 : 0, ds.blend.sfactor, ds.blend.dfactor, ds.color_mask,
                       stage_program_, ds.stages[0].tex ? ds.stages[0].tex->w : 0, ds.stages[0].tex ? ds.stages[0].tex->h : 0,
                       (tex_[0].format >> 8) & 0xFF, combiner_ctl_, tex_[0].offset, ds.stages[0].rt.valid() ? 1 : 0,
                       surf_pitch_, zeta_offset_);
@@ -1389,7 +1389,7 @@ void Kelvin::draw_end() {
         log_("[pgraph] combiner: " + to_text(ds.combiner));
     }
     note_render_target();
-    r_->draw(surface(), ds, tris);
+    r_->draw_indexed(surface(), ds, v, idx);
     st_.renderer_ns += static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(clk::now() - t3).count());
 }
 
