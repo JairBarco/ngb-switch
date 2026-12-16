@@ -174,6 +174,29 @@ int main() {
         ok = ok && vk.descriptor_set_reuses() > 0;
         std::printf("  draw-path caches (sets, combiner state, target resize): %s\n", ok ? "ok" : "FAIL");
         if (!ok) ++failed;
+        // NV097_SET_BLEND_COLOR is not in the pipeline key: it is dynamic state, set when it changes between draws.
+        NvSurface s;
+        s.color_offset = 0x9000;
+        s.w = 24;
+        s.h = 8;
+        bool bc_ok = true;
+        for (NvRenderer* r : {static_cast<NvRenderer*>(&vk), static_cast<NvRenderer*>(&cpu)}) {
+            r->clear(s, IRect{0, 0, s.w, s.h}, Vec4{0, 0, 0, 1}, 0xF);
+            NvDrawState st = state(ta, false);
+            st.combiner.fin.d = Input{Reg::Zero, Map::UnsignedInvert, Chan::Rgb};   // white: the result is the constant
+            st.blend.enable = true;
+            st.blend.sfactor = 0x8001;   // CONSTANT_COLOR
+            st.blend.dfactor = 0x0000;   // ZERO
+            const std::uint32_t colors[3] = {0x80FF8040u, 0x8020C0FFu, 0x80FF8040u};
+            for (int i = 0; i < 3; ++i) {
+                st.blend.color = colors[i];
+                r->draw(s, st, quad(s.w, s.h, 8 * i, 0, 8 * i + 8, 8));
+            }
+        }
+        Image a, b;
+        bc_ok = vk.read(s, &a) && cpu.read(s, &b) && compare_images(a, b, nullptr, 2).over_tolerance == 0;
+        std::printf("  blend constant colour: %s\n", bc_ok ? "ok" : "FAIL");
+        if (!bc_ok) ++failed;
     }
     // R-06: a lost device (injected) makes the renderer fatal and every later call a no-op.
     {
