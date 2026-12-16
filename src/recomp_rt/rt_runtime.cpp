@@ -478,14 +478,34 @@ extern "C" void ngb_rt_mmio_map(uint32_t base, uint32_t size) {
 
 extern "C" void ngb_rt_mmio_unmap_all(void) { std::memset(ngb_mmio_page, 0, sizeof ngb_mmio_page); }
 
+unsigned ngb_rt_mmio_depth = 0;
+uint64_t ngb_rt_mmio_reg_uses = 0;
+int ngb_rt_mmio_reg_use_fatal = 1;
+
+extern "C" void ngb_rt_mmio_reg_use(const char* who) {
+    ++ngb_rt_mmio_reg_uses;
+    if (!ngb_rt_mmio_reg_use_fatal) return;
+    std::fprintf(stderr, "ngb: %s touched the guest register block inside a device access; register promotion "
+                         "(ADR 0030 item 5) assumes it never does. Rebuild with NGB_REGPROMOTE_MMIO_SYNC=all.\n", who);
+    std::abort();
+}
+
 extern "C" int ngb_mmio_rd(uint32_t addr, unsigned size, uint64_t* value) {
-    if (!g_mmio_rd || !g_mmio_rd(g_mmio_user, addr, size, value)) return 0;
+    if (!g_mmio_rd) return 0;
+    ++ngb_rt_mmio_depth;
+    const int ok = g_mmio_rd(g_mmio_user, addr, size, value);
+    --ngb_rt_mmio_depth;
+    if (!ok) return 0;
     ++ngb_rt_mmio_direct;
     return 1;
 }
 
 extern "C" int ngb_mmio_wr(uint32_t addr, unsigned size, uint64_t value) {
-    if (!g_mmio_wr || !g_mmio_wr(g_mmio_user, addr, size, value)) return 0;
+    if (!g_mmio_wr) return 0;
+    ++ngb_rt_mmio_depth;
+    const int ok = g_mmio_wr(g_mmio_user, addr, size, value);
+    --ngb_rt_mmio_depth;
+    if (!ok) return 0;
     ++ngb_rt_mmio_direct;
     return 1;
 }
