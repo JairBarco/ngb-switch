@@ -79,10 +79,11 @@ jobs:
           docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/src" -w /src -e DEVKITPRO=/opt/devkitpro \
             ngb-switch-toolchain:ci make APP=ngb-switch NGB_VULKAN=1 -j4
           ls -l ngb-switch.nro
-      - name: Generate the renderer's SPIR-V headers on the runner (the images have no glslang)
+      - name: Generate the renderer's SPIR-V headers with the image's pinned glslang
         run: |
-          sudo apt-get update -qq && sudo apt-get install -y -qq glslang-tools
-          scripts/gen-pgraph-spv.sh "$PWD/spv"
+          docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/src" -w /src ngb-switch-toolchain:ci \
+            sh -c 'glslangValidator --version | head -1 && scripts/gen-pgraph-spv.sh /src/spv /src'
+          ls -l spv
       - name: Compile and link the integrated game NRO on the synthetic lift (Vulkan presenter and renderer)
         run: |
           rm -f ngb-switch.nro ngb-switch.elf

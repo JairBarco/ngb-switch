@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "host_frames.hpp"
 
+#include <algorithm>
+#include <vector>
+
 #include "frame_dir.hpp"
 
 #include "../gfx/kelvin.hpp"
@@ -9,11 +12,13 @@
 #include "vk_loader.hpp"
 #include "vk_renderer.hpp"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <mutex>
 #include <string>
+#include <vector>
 
 namespace ngb::pgraph {
 
@@ -110,7 +115,23 @@ std::string HostFrames::summary() const {
                   (unsigned long long)c.dropped, (unsigned long long)c.flip_timeouts,
                   (unsigned long long)impl_->vk.submits(), (unsigned long long)impl_->vk.pipelines(),
                   (unsigned long long)impl_->vk.textures());
-    return s;
+    // The most executed methods without a handler (class << 16 | method, count): local triage of what to add next.
+    std::vector<std::pair<std::uint64_t, std::uint32_t>> top;
+    for (const auto& u : impl_->kelvin->unimplemented()) top.emplace_back(u.second, u.first);
+    std::sort(top.rbegin(), top.rend());
+    std::string out = s;
+    char t[160];
+    std::snprintf(t, sizeof t, "\npgraph: render_thread_ms transform=%.1f state=%.1f renderer=%.1f vertices=%llu",
+                  k.transform_ns / 1e6, k.state_ns / 1e6, k.renderer_ns / 1e6, (unsigned long long)k.vertices);
+    out += t;
+    out += "\npgraph: top_unimplemented=";
+    for (std::size_t i = 0; i < top.size() && i < 12; ++i) {
+        char b[48];
+        std::snprintf(b, sizeof b, "%s%02x:%04x*%llu", i ? "," : "", top[i].second >> 16, top[i].second & 0xFFFF,
+                      (unsigned long long)top[i].first);
+        out += b;
+    }
+    return out;
 }
 
 }  // namespace ngb::pgraph

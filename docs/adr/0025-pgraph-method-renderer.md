@@ -57,6 +57,61 @@ Option 3, as a bring-up path that lives next to the planned D3D capture (both fe
   goldens cover the clear, triangle and textured-quad paths on the CPU reference, MoltenVK and lavapipe.
 - Bad: CPU vertex processing and a synchronous readback per flip are slow paths, fine for bring-up only. Guest-RAM reads
   from the render thread can see data the title has already rewritten within a frame (bounded by the flip wait).
-- Not covered yet (counted as unimplemented when used): depth/stencil testing, alpha test, fog, lighting and texgen in
-  fixed function, texture shader modes other than none/2D projection/pass-through, cube and 3D textures, palettes,
+- Not covered yet (counted as unimplemented when used): fog, lighting and texgen in fixed function (depth/stencil and
+  alpha test: amendment 1), texture shader modes other than none/2D projection/pass-through, cube and 3D textures,
   anti-aliased surface scaling, swizzled render targets and surface readback into guest memory.
+
+## Amendment 1: slice 2 (2026-12-15, standing policy)
+
+Same architecture; the Kelvin decoder and both renderers gain (synthetic goldens `tests/gfx/golden/nv_*.pam`, CPU
+reference and Vulkan):
+- **Depth/stencil:** the zeta surface (`SET_SURFACE_FORMAT` bits 4-7: Z16, Z24S8; `SET_SURFACE_ZETA_OFFSET`), depth
+  test/function/mask, stencil test/function/reference/masks/operations, depth and stencil clears from
+  `SET_ZSTENCIL_CLEAR_VALUE`. Vulkan uses D16 for Z16 and D24S8 for Z24S8, or D32S8 where D24S8 is not renderable
+  (Apple GPUs) (GFX-8). The CPU reference quantises depth to the zeta format.
+- **Culling and front face:** mapped straight to `VkCullModeFlags`/`VkFrontFace`, as xemu's Vulkan renderer does.
+- **Alpha test:** `round(alpha * 255)` against the 8-bit reference after the combiners (xemu psh.c), appended to the
+  uber combiner shader by `make_pgraph_frag.sh`.
+- **Near-plane clipping:** the CPU reference clips against w > 0, z >= 0 and z <= w like a Vulkan rasteriser; depth is
+  still clamped to [0, 1] per vertex before clipping (GFX-11).
+- **Palettised textures** (`SZ_I8_A8R8G8B8` with `SET_TEXTURE_PALETTE`), the **window clip** (one inclusive
+  rectangle narrows the scissor; other shapes are counted, GFX-10) and a **decoded-texture cache** that re-hashes a
+  texture's source bytes at most once per frame (GFX-9).
+
+Measured on the local host harness (counts only; frames stay under `~/ngb-local`): see the PR for the numbers.
+
+## Amendment 2: slice 2b (2026-12-15, standing policy)
+
+- **Fixed-function transform without lighting:** eye-space position and normal from model-view 0 and its inverse,
+  texgen (eye linear, object linear, sphere map, reflection map, normal map), texture matrices, fog distance by
+  `SET_FOG_GEN_MODE` (specular alpha, radial, planar, abs planar, fog coordinate) and the fog factor by `SET_FOG_MODE`
+  (linear, exp, exp2 and their _ABS forms), per vertex as xemu's vsh.c does. With a transform program the program's
+  `oFog.x` is the fog distance. Fog disabled gives a factor of 1. `SET_FOG_COLOR` is read as ABGR.
+- Still counted as unsupported: FF lighting, skinning, flat shading (drawn smooth), polygon offset, point/line polygon
+  modes, logic op, multisample anti-aliasing. Accepted without a visible effect at 1x: dither, smoothing hints, point
+  and line sizes, provoking vertex, z-min/max control, light enable mask.
+- **Vertex programs stay on the CPU for now (GFX-12):** the host summary times the render thread; on the local run the
+  transform (vertex fetch + interpreter) was about 20% of the draw path, behind draw-state building. Revisit when a
+  3D scene shows the transform dominating.
+
+## Amendment 3: slice 2c (2026-12-15, standing policy)
+
+- **Mipmaps and filtering:** the level count in `SET_TEXTURE_FORMAT` bits 16-19 decodes the whole chain (levels follow
+  level 0, each half the size); the min filter's mip modes (nearest level, linear between levels) and the separate
+  min/mag filters reach the Vulkan sampler. The CPU reference computes the LOD from the texel footprint of one-pixel
+  steps and selects levels as Vulkan does (lod <= 0 magnifies). LOD bias and the LOD clamps are not applied yet.
+- **YUV:** linear `CR8YB8CB8YA8` and `YB8CR8YA8CB8` decode as YUY2 and UYVY with BT.601 limited-range maths
+  (unverified against the hardware).
+- Still unsupported and counted: cube maps, 3D textures, G8B8/R8B8/R6G5B5, depth and 16-bit luminance textures,
+  custom border colours (Vulkan border is transparent black), the convolution filter, FF lighting.
+
+## Amendment 4: readback-free present, renderer side (2026-12-15, standing policy)
+
+`VkNvRenderer::snapshot()` copies the presented colour surface into one of two renderer-owned present images on the
+GPU (no image-to-buffer copy, no CPU pixel copy) and returns it (`GpuFrame`) in `TRANSFER_SRC_OPTIMAL` with its work
+complete, for a consumer on the same device and queue to blit into the swapchain under the shared queue lock (GN-1).
+The consumer side is owned by the presenter integration of #66 and is a follow-up there (GFX-13):
+`src/switch/boot/game_frames.cpp` calls `snapshot()` instead of `read()` while the overlay is closed, and
+`VkBackend` gains a submit that blits a `GpuFrame` (scaling to the swapchain) instead of uploading CPU pixels. With the
+overlay open the CPU path stays until the overlay composites on the GPU (M6-4). The renderer still waits for its work
+at a flip; a semaphore hand-off can replace that wait later.

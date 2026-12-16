@@ -20,6 +20,7 @@ struct GameFrames::Impl final : pgraph::PgraphTap::Consumer {
     std::unique_ptr<gfx::Kelvin> kelvin;
     std::unique_ptr<pgraph::PgraphTap> tap;
     bool installed = false;
+    std::function<void()> on_render_thread;   // consumed on the render thread's first method()
 
     mutable std::mutex slot_mu;   // frame slot and counters (render thread writes, presenter reads)
     overlay::Image slot;
@@ -27,6 +28,7 @@ struct GameFrames::Impl final : pgraph::PgraphTap::Consumer {
     std::uint64_t flips = 0, read_failures = 0, taken = 0;
 
     void method(std::uint32_t cls, std::uint32_t m, std::uint32_t p) override {
+        if (on_render_thread) { auto f = std::move(on_render_thread); on_render_thread = nullptr; f(); }
         if (kind == Kind::Vulkan) {
             std::lock_guard<std::mutex> q(GameFrames::queue_lock());
             kelvin->method(cls, m, p);
@@ -53,6 +55,7 @@ struct GameFrames::Impl final : pgraph::PgraphTap::Consumer {
     }
 
     void start(const Options& o) {
+        on_render_thread = o.on_render_thread;
         tap = std::make_unique<pgraph::PgraphTap>(pgraph::PgraphTap::Options{o.ring_log2, o.flip_wait_ms});
         kelvin = std::make_unique<gfx::Kelvin>(*renderer, &tap->memory());
         if (o.log) kelvin->set_log(o.log);

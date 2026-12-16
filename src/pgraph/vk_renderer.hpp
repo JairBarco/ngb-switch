@@ -9,7 +9,10 @@
 // with t0-t3 sampled from bindings 1-4: src/pgraph/shaders/make_pgraph_frag.sh), host-visible rings for vertices
 // and combiner state, textures uploaded once per content hash. Work is recorded into one command buffer and submitted
 // on read() (flip) or when a ring fills; read() waits and copies the surface back. Slow but simple: bring-up only.
-// Not implemented yet: depth/stencil, culling, alpha test, custom border colours, MSAA, mipmaps.
+// Slice 2: one depth/stencil image per zeta surface (keyed by zeta offset; D16 for Z16, D24S8 or D32S8 for Z24S8,
+// whichever the device supports), a second render pass with the depth attachment, depth/stencil/cull state in the
+// pipeline key, the alpha test in the fragment shader (push constants). Not implemented yet: custom border colours,
+// MSAA. Mipmapped textures upload their whole chain; the sampler takes the stage's min/mag/mip filters.
 #pragma once
 #define VK_NO_PROTOTYPES
 #include <vulkan/vulkan.h>
@@ -24,6 +27,20 @@
 #include <vector>
 
 namespace ngb::pgraph {
+
+// A presented colour surface kept on the GPU (readback-free present, slice 2d): a copy of the surface in an image the
+// renderer owns, left in TRANSFER_SRC_OPTIMAL with its work complete, for a consumer on the same device and queue to
+// blit into its swapchain (under the same external queue lock). R8G8B8A8_UNORM; alpha is the surface's alpha, which an
+// opaque display ignores. Valid until kPresentImages further snapshots have been taken.
+struct GpuFrame {
+    VkImage image = VK_NULL_HANDLE;
+    VkImageView view = VK_NULL_HANDLE;
+    VkFormat format = VK_FORMAT_UNDEFINED;
+    VkImageLayout layout = VK_IMAGE_LAYOUT_UNDEFINED;
+    int w = 0, h = 0;
+    std::uint64_t seq = 0;
+    bool has_alpha = false;  // the surface format carries alpha (else force it opaque when it matters)
+};
 
 struct VkShared {
     PFN_vkGetInstanceProcAddr gipa = nullptr;
@@ -49,8 +66,16 @@ public:
     void close();
 
     void clear(const gfx::NvSurface& s, const gfx::IRect& rect, const gfx::Vec4& rgba, unsigned channel_mask) override;
+    void clear_zs(const gfx::NvSurface& s, const gfx::IRect& rect, bool depth, float d, bool stencil, std::uint8_t st) override;
     void draw(const gfx::NvSurface& s, const gfx::NvDrawState& st, const std::vector<gfx::NvVertex>& tris) override;
     bool read(const gfx::NvSurface& s, gfx::Image* out) override;
+
+    // Readback-free present: copies the surface into the next present image on the GPU and waits for the work
+    // (no image-to-buffer copy, no CPU pixel copy). False if the surface was never drawn.
+    bool snapshot(const gfx::NvSurface& s, GpuFrame* out);
+    // Test/debug: reads a snapshot back to the CPU.
+    bool read_snapshot(const GpuFrame& f, gfx::Image* out);
+    static constexpr int kPresentImages = 2;
 
     const std::string& error() const { return err_; }
     const std::string& device_name() const { return dev_name_; }
@@ -72,19 +97,26 @@ private:
         VkFramebuffer fb = VK_NULL_HANDLE;
         int w = 0, h = 0;
         VkImageLayout layout = VK_IMAGE_LAYOUT_UNDEFINED;
+        VkImageAspectFlags aspect = VK_IMAGE_ASPECT_COLOR_BIT;
+        VkFormat format = VK_FORMAT_R8G8B8A8_UNORM;
+        std::map<VkImageView, VkFramebuffer> fbz;  // colour targets: framebuffers with a zeta view
     };
-    using PipeKey = std::tuple<bool, std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t>;
+    // blend enable, sfactor, dfactor, equation, colour mask, depth/stencil/raster bits, zeta format (0 = none).
+    using PipeKey = std::tuple<bool, std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t, std::uint64_t, unsigned>;
 
     bool fail(const char* step, VkResult r);
     bool init_common();
     bool create_buffer(VkDeviceSize size, VkBufferUsageFlags usage, Buffer* b);
     void destroy_buffer(Buffer& b);
-    bool create_image(int w, int h, VkImageUsageFlags usage, Img* im);
+    bool create_image(int w, int h, VkImageUsageFlags usage, Img* im, VkFormat fmt = VK_FORMAT_R8G8B8A8_UNORM, int levels = 1);
     void destroy_image(Img& im);
     std::uint32_t memory_type(std::uint32_t bits, VkMemoryPropertyFlags want);
     Img* target(const gfx::NvSurface& s);
+    Img* zeta(const gfx::NvSurface& s);
+    VkFormat zeta_vk_format(unsigned zeta_format) const;
+    bool begin_pass(Img* tgt, Img* z);
     VkPipeline pipeline(const PipeKey& k);
-    VkSampler sampler(const gfx::NvTexStage& st);
+    VkSampler sampler(const gfx::NvTexStage& st, int levels);
     Img* texture(const gfx::NvTexture& t);
     bool begin_cmd();
     void end_pass();
@@ -94,13 +126,14 @@ private:
 
 #define NGB_PG_INSTANCE_FNS(X)                                                                                         \
     X(DestroyInstance) X(EnumeratePhysicalDevices) X(GetPhysicalDeviceProperties) X(GetPhysicalDeviceMemoryProperties) \
-    X(GetPhysicalDeviceQueueFamilyProperties) X(EnumerateDeviceExtensionProperties) X(CreateDevice) X(GetDeviceProcAddr)
+    X(GetPhysicalDeviceQueueFamilyProperties) X(EnumerateDeviceExtensionProperties) X(CreateDevice) X(GetDeviceProcAddr) \
+    X(GetPhysicalDeviceFormatProperties)
 #define NGB_PG_DEVICE_FNS(X)                                                                                           \
     X(DestroyDevice) X(GetDeviceQueue) X(DeviceWaitIdle) X(QueueSubmit) X(QueueWaitIdle) X(CreateCommandPool)           \
     X(DestroyCommandPool) X(AllocateCommandBuffers) X(ResetCommandBuffer) X(BeginCommandBuffer) X(EndCommandBuffer)     \
-    X(CmdPipelineBarrier) X(CmdCopyBufferToImage) X(CmdCopyImageToBuffer) X(CmdBeginRenderPass) X(CmdEndRenderPass)    \
+    X(CmdPipelineBarrier) X(CmdCopyBufferToImage) X(CmdCopyImageToBuffer) X(CmdCopyImage) X(CmdBeginRenderPass) X(CmdEndRenderPass)    \
     X(CmdBindPipeline) X(CmdBindDescriptorSets) X(CmdBindVertexBuffers) X(CmdDraw) X(CmdSetViewport) X(CmdSetScissor)   \
-    X(CmdPushConstants) X(CmdClearColorImage) X(CreateFence) X(DestroyFence) X(WaitForFences) X(ResetFences)            \
+    X(CmdPushConstants) X(CmdClearColorImage) X(CmdClearDepthStencilImage) X(CmdClearAttachments) X(CreateFence) X(DestroyFence) X(WaitForFences) X(ResetFences)            \
     X(CreateBuffer) X(DestroyBuffer) X(GetBufferMemoryRequirements) X(AllocateMemory) X(FreeMemory)                     \
     X(BindBufferMemory) X(MapMemory) X(UnmapMemory) X(CreateImage) X(DestroyImage) X(GetImageMemoryRequirements)       \
     X(BindImageMemory) X(CreateImageView) X(DestroyImageView) X(CreateSampler) X(DestroySampler) X(CreateRenderPass)    \
@@ -130,7 +163,11 @@ private:
     VkFence fence_ = VK_NULL_HANDLE;
     bool recording_ = false;
     Img* pass_ = nullptr;  // target of the open render pass
+    Img* pass_z_ = nullptr;  // its zeta attachment (null: colour-only pass)
     VkRenderPass rp_ = VK_NULL_HANDLE;
+    VkFormat fmt_z24s8_ = VK_FORMAT_UNDEFINED;
+    std::map<VkFormat, VkRenderPass> rpz_;  // colour + depth/stencil, per depth format
+    VkRenderPass render_pass_for(VkFormat zf);
     VkDescriptorSetLayout dsl_ = VK_NULL_HANDLE;
     VkPipelineLayout pl_ = VK_NULL_HANDLE;
     VkDescriptorPool dpool_ = VK_NULL_HANDLE;
@@ -139,6 +176,10 @@ private:
     Buffer vtx_, ubo_, staging_, readback_;
     Img dummy_;
     std::map<std::uint32_t, Img> targets_;
+    std::map<std::uint32_t, Img> zetas_;
+    Img present_[kPresentImages];
+    std::uint64_t present_seq_ = 0;
+    bool copy_to_buffer(Img& im, gfx::Image* out);
     std::map<PipeKey, VkPipeline> pipes_;
     std::map<std::uint32_t, VkSampler> samplers_;
     std::unordered_map<std::uint64_t, Img> textures_;
