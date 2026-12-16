@@ -26,6 +26,12 @@ int main(int argc, char** argv) {
         std::printf("bench_vk_draws: SKIP (no Vulkan)\n");
         return 0;
     }
+    // Optional F2 quality: scale, MSAA samples, anisotropy.
+    NvQuality q;
+    if (argc > 4) q.scale = std::atof(argv[4]);
+    if (argc > 5) q.msaa = std::atoi(argv[5]);
+    if (argc > 6) q.anisotropy = std::atoi(argv[6]);
+    vk.set_quality(q);
     NvSurface s;
     s.color_offset = 0x1000;
     s.w = 640;
@@ -66,6 +72,7 @@ int main(int argc, char** argv) {
         st[i].stages[0].mode = NvTexMode::Project2D;
         st[i].stages[0].tex = texs[static_cast<std::size_t>(i % 4)];
         st[i].stages[0].min_linear = st[i].stages[0].mag_linear = true;
+        st[i].stages[0].mip = 2;
         st[i].blend.enable = (i / 4) != 0;
         st[i].blend.sfactor = 0x0302;
         st[i].blend.dfactor = 0x0303;
@@ -96,7 +103,8 @@ int main(int argc, char** argv) {
     const int n = frames > 10 ? frames - 10 : 1;
     std::sort(times.begin(), times.end());
     const double median = times.empty() ? 0 : times[times.size() / 2];
-    std::printf("bench_vk_draws: %s, %d frames x %d draws x %d triangles: median %.3f ms/frame (best %.3f, mean %.3f), "
+    std::printf("bench_vk_draws: scale %.2f msaa %d aniso %d: ", vk.quality().scale, vk.samples(), vk.quality().anisotropy);
+    std::printf("%s, %d frames x %d draws x %d triangles: median %.3f ms/frame (best %.3f, mean %.3f), "
                 "median %.2f us/draw, submits %llu\n",
                 vk.device_name().c_str(), n, draws, tris, median, best, total / n, 1000.0 * median / draws,
                 static_cast<unsigned long long>(vk.submits()));
