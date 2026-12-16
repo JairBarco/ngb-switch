@@ -90,7 +90,9 @@ struct SpinSite {
 };
 SpinSite g_spins[32];
 
-// Busy-wait back edge in lifted code: give other guest threads (and simulated time) a chance.
+// Busy-wait back edge in lifted code (every 64 iterations, ngb_gen_prelude.h): give other guest threads and
+// simulated time a chance.
+constexpr int64_t kSpinMaxNs = 100000;
 void on_spin(uint32_t loop_va) {
     for (SpinSite& e : g_spins) {
         if (e.va == loop_va || e.va == 0) {
@@ -105,7 +107,13 @@ void on_spin(uint32_t loop_va) {
             break;
         }
     }
-    if (g && g->kernel) g->kernel->sched.delay(-1000, false);  // 100 us, relative
+    if (!g) return;
+    // Block until an interrupt, timer or DPC is delivered (or 100 us; up to the next deadline when nothing else is
+    // ready): one scheduler round trip per event instead of one per 100 us (FRAME_BUDGET.md, G1).
+    // NGB_SPIN_TIMED=1 (local A/B only): the earlier fixed 100 us delay.
+    static const bool timed = std::getenv("NGB_SPIN_TIMED") != nullptr;
+    if (g->sched && !timed) g->sched->spin_wait(kSpinMaxNs);
+    else if (g->kernel) g->kernel->sched.delay(-1000, false);  // 100 us, relative
 }
 
 // Function-entry checkpoint (ngb_rt_set_entry_hook): every kEntryEvery lifted function entries, charge their guest
@@ -145,11 +153,12 @@ extern "C" volatile uint64_t g_icall_count;
 static std::string perf_summary(const sched::Stats& ss, uint64_t wall_ns, int flat) {
     ngb_rt_stats st;
     ngb_rt_get_stats(&st);
-    char b[640];
+    char b[768];
     std::snprintf(b, sizeof b,
                   "perf: level=%d flat_dispatch=%d wall_ns=%llu lifted_ns=%llu runtime_ns=%llu lifted_calls=%llu "
                   "icalls=%llu kernel_calls=%llu enters=%llu spin_edges=%llu spin_pauses=%llu fiber_switches=%llu "
-                  "isrs=%llu dpcs=%llu timers=%llu mem_lifted=%llu shim_mem=%llu",
+                  "isrs=%llu dpcs=%llu timers=%llu mem_lifted=%llu shim_mem=%llu entry_checkpoints=%llu spin_waits=%llu "
+                  "spin_wakes=%llu idle_ns=%lld",
                   NGB_PERF, flat, (unsigned long long)wall_ns, (unsigned long long)ngb_perf.ns[NGB_PERF_LIFTED],
                   (unsigned long long)ngb_perf.ns[NGB_PERF_RUNTIME], (unsigned long long)ngb_perf.lifted_calls,
                   (unsigned long long)g_icall_count, (unsigned long long)st.kernel_calls,
@@ -158,11 +167,12 @@ static std::string perf_summary(const sched::Stats& ss, uint64_t wall_ns, int fl
                   (unsigned long long)ss.dpcs, (unsigned long long)ss.timers_fired,
                   (unsigned long long)ngb_perf.mem_lifted,
 #if NGB_PERF >= 2
-                  (unsigned long long)ngb_perf_shim_mem
+                  (unsigned long long)ngb_perf_shim_mem,
 #else
-                  0ull
+                  0ull,
 #endif
-    );
+                  (unsigned long long)st.entry_checkpoints, (unsigned long long)ss.spin_waits,
+                  (unsigned long long)ss.spin_wakes, (long long)ss.idle_ns);
     return b;
 }
 #endif

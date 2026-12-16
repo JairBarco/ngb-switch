@@ -91,12 +91,16 @@ void ngb_rt_get_stats(ngb_rt_stats *out);
 /* Optional hook the scheduler glue installs: called on a busy-wait back edge (RECOMP_SPIN). Default: nothing. */
 extern void (*ngb_rt_spin_hook)(uint32_t loop_va);
 /* Function-entry checkpoints (TIMING_AND_THREADS.md option A, as ngbrecomp-nx's ngb_checkpoint at function entries):
- * every lifted function starts with RECOMP_ENTRY, which calls recomp_capture_entry() only while g_recomp_capture_va
- * is nonzero. Installing a hook arms that call; every `every` entries the hook runs with the caller's registers
- * saved around it (it may switch guest threads, as the spin hook). The glue charges guest time there and lets the
- * scheduler deliver timers, interrupts and preemption, so guest code that computes or polls without kernel calls
- * still advances the guest clock. nullptr disarms (one load and compare per entry left). */
+ * every lifted function starts with RECOMP_ENTRY, which ngb_gen_prelude.h turns into an inline countdown of
+ * ngb_rt_entry_left (one decrement and a not-taken branch); every `every` entries it calls ngb_rt_entry_slow(), which
+ * runs the hook with the caller's registers saved around it (it may switch guest threads, as the spin hook). A lift
+ * compiled without the prelude keeps the toolkit's macro, which calls recomp_capture_entry() on every entry while
+ * g_recomp_capture_va is nonzero; that path shares the countdown. The glue charges guest time in the hook and lets
+ * the scheduler deliver timers, interrupts and preemption, so guest code that computes or polls without kernel calls
+ * still advances the guest clock. nullptr disarms (the countdown then starts at INT32_MAX). */
 void ngb_rt_set_entry_hook(void (*hook)(uint32_t va), uint32_t every);
+extern int32_t ngb_rt_entry_left;
+void ngb_rt_entry_slow(uint32_t va);
 /* Optional log sink (default: stderr). */
 extern void (*ngb_rt_log_sink)(const char *line);
 

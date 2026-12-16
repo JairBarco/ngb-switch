@@ -2,8 +2,8 @@
 # our runtime, to boot the title's entry point without a console. LOCAL ONLY: it needs a lift (NGB_GEN_DIR), writes
 # only under NGB_HOST_OUT (default ~/ngb-local/host-boot, refused inside the repository), and is never built in CI.
 #   make -C tools/host-boot NGB_GEN_DIR=<gen> [NGB_TOOLKIT_DIR=<toolkit>] [NGB_HOST_OUT=<dir>] [JOBS=<n>] [GEN_OPT=-O1]
-#   local perf counters (gate G1, off by default): NGB_RT_CFLAGS=-DNGB_PERF=1 and
-#   GEN_OPT="-O2 -DNGB_PERF=1 -include <repo>/src/recomp_rt/ngb_perf_gen.h" (docs/perf/FRAME_BUDGET.md)
+#   local perf counters (gate G1, off by default): NGB_RT_CFLAGS=-DNGB_PERF=1 and GEN_OPT="-O2 -DNGB_PERF=1"
+#   (every lifted file gets src/recomp_rt/ngb_gen_prelude.h force-included; docs/perf/FRAME_BUDGET.md)
 #   then: <out>/ngb-host-boot --xbe <default.xbe> --root <dir with game/> [--time-limit-ms N] [--log <file>]
 # The binary contains game-derived code: never commit, upload or share it (AGENTS.md).
 NGB_HOST_OUT ?= $(HOME)/ngb-local/host-boot

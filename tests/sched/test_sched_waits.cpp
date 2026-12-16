@@ -275,6 +275,50 @@ TEST(delay_execution) {
     }
 }
 
+// spin_wait (busy-wait pause): alone, it sleeps to the next timer deadline in one hop; with another thread ready it
+// waits at most max_ns; a delivered interrupt or DPC wakes it early; with no timer at all it is a max_ns delay.
+TEST(spin_wait_blocks_until_the_next_event) {
+    FOR_EACH_BACKEND(b) {
+        Scheduler s(cfg(b));
+        ngb_handle t, h;
+        s.create_timer(false, &t);
+        s.set_timer_ns(t, ms(5), 0, nullptr, nullptr);
+        int64_t alone = -1, busy = -1, irq = -1;
+        s.connect_interrupt(4, [](void*, uint32_t) {}, nullptr);
+        s.create_thread([&] {
+            CHECK(s.spin_wait(us(100)) == NGB_STATUS_SUCCESS);
+            alone = s.now_ns();  // the timer at 5 ms, not 100 us
+            ngb_handle o;
+            bool ran = false;
+            s.create_thread([&] { ran = true; s.consume(ms(1)); }, 4, &o, "worker");
+            s.spin_wait(us(100));  // the worker is ready: 100 us at most
+            busy = s.now_ns();
+            CHECK(ran);
+            s.post_interrupt(4);   // pending before the wait: delivered at the next service pass, which wakes us
+            const int64_t t0 = s.now_ns();
+            s.spin_wait(ms(50));
+            irq = s.now_ns() - t0;
+        }, 8, &h);
+        CHECK(s.run() == RunResult::AllExited);
+        CHECK(alone == ms(5));
+        CHECK(busy == ms(5) + us(100));
+        CHECK(irq < ms(1));
+        CHECK(s.stats().spin_waits == 3);
+        CHECK(s.stats().spin_wakes >= 1);
+    }
+}
+
+TEST(spin_wait_without_timers_is_a_bounded_delay) {
+    FOR_EACH_BACKEND(b) {
+        Scheduler s(cfg(b));
+        ngb_handle h;
+        int64_t t1 = -1;
+        s.create_thread([&] { s.spin_wait(us(100)); t1 = s.now_ns(); }, 8, &h);
+        CHECK(s.run() == RunResult::AllExited);
+        CHECK(t1 == us(100));
+    }
+}
+
 TEST(user_apc_needs_an_alertable_wait) {
     FOR_EACH_BACKEND(b) {
         Scheduler s(cfg(b));
