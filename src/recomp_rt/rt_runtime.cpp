@@ -327,14 +327,25 @@ static uint64_t host_ns_since_start() {
     static const steady_clock::time_point t0 = steady_clock::now();
     return static_cast<uint64_t>(duration_cast<nanoseconds>(steady_clock::now() - t0).count());
 }
+// The guest clock only moves at scheduler points (entry checkpoints, spin edges, kernel waits), so between two of them
+// every read would return the same value: a polling loop with neither a lifted call nor a spin edge would never see
+// time pass, and a rate computed from two reads would divide by zero. Each source therefore advances by at least one
+// of its own ticks per read (strictly increasing, still deterministic); the guest clock takes over again as soon as it
+// passes. Reset when a kernel is attached (a new boot starts its clock at 0). Plain: one host thread runs guest code.
+static uint64_t g_tsc_last = 0, g_pm_last = 0;
+static uint64_t advance(uint64_t& last, uint64_t t) {
+    if (t <= last) t = last + 1;
+    last = t;
+    return t;
+}
 
 // RDTSC: the Xbox CPU clock, 733.33 MHz (xboxdevwiki "Xbox Hardware Specifications", unverified to the Hz).
 uint64_t xbox_ReadTimeStampCounter(void) {
     if (tsc_from_guest()) {
         const uint64_t t = g_kernel->sched.interrupt_time();  // 100 ns units: 73.333 ticks each
-        return t / 3u * 220u + (t % 3u) * 220u / 3u;
+        return advance(g_tsc_last, t / 3u * 220u + (t % 3u) * 220u / 3u);
     }
-    return host_ns_since_start() / 3u * 2200u / 1000u;  // 733.333 MHz = 2.2 ticks per 3 ns
+    return advance(g_tsc_last, host_ns_since_start() / 3u * 2200u / 1000u);  // 733.333 MHz = 2.2 ticks per 3 ns
 }
 
 // x86 port I/O. Only the ACPI PM timer (port 0x8008, 24 bit) is modelled, at the kernel shim's performance-counter
@@ -347,7 +358,7 @@ uint32_t xbox_PortIn(uint32_t port, int size) {
     }
     if (port == 0x8008u && size == 4) {
         const uint64_t ns = tsc_from_guest() ? g_kernel->sched.interrupt_time() * 100u : host_ns_since_start();
-        return static_cast<uint32_t>(ns * 27u / 8000u) & 0x00FFFFFFu;  // 3.375 MHz
+        return static_cast<uint32_t>(advance(g_pm_last, ns * 27u / 8000u)) & 0x00FFFFFFu;  // 3.375 MHz
     }
     std::string msg = "in " + hex32(port) + " (" + std::to_string(size) + " bytes) not modelled; reads 0";
     ngb_rt_log_once("port-in", port, msg.c_str());
@@ -368,6 +379,7 @@ void xbox_PortOut(uint32_t port, uint32_t value, int size) {
 
 void ngb_rt_attach_kernel(ngb::kshim::Kernel* k) {
     g_kernel = k;
+    g_tsc_last = g_pm_last = 0;
     g_xbox_mem_offset = k ? reinterpret_cast<ptrdiff_t>(k->mem.host_base()) : 0;
 }
 

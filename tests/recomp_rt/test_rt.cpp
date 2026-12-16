@@ -152,6 +152,13 @@ TEST(runtime_on_synthetic_lift) {
     CHECK(xbox_PortIn(0x8008u, 4) == (10125000u & 0x00FFFFFFu));
     sched.now += 3;  // 300 ns: 220 ticks
     CHECK(xbox_ReadTimeStampCounter() == 2200000220ull);
+    // The guest clock does not move between scheduler points: repeated reads still increase by at least one tick,
+    // and the guest clock takes over again once it passes them.
+    CHECK(xbox_ReadTimeStampCounter() == 2200000221ull && xbox_ReadTimeStampCounter() == 2200000222ull);
+    const uint32_t pm0 = xbox_PortIn(0x8008u, 4);
+    CHECK(xbox_PortIn(0x8008u, 4) == ((pm0 + 1u) & 0x00FFFFFFu));
+    sched.now += 3;
+    CHECK(xbox_ReadTimeStampCounter() == 2200000440ull);
 
     ngb_rt_attach_kernel(nullptr);
 }
