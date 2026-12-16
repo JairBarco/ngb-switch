@@ -41,6 +41,10 @@ public:
         std::string dir;         // frame directory (created; must be under ~/ngb-local, refused inside a checkout)
         unsigned every = 60;     // write every Nth presented frame
         int flip_wait_ms = 50;
+        // Scripted overlay check (F2, local only): from presented frame `overlay_chord_frame` (>0) the harness holds
+        // Minus+R for 20 frames, runs the in-game settings overlay (overlay::Session, settings file in `dir`) and draws
+        // it on the GPU over the game frame. The summary counts the frames with the menu open.
+        unsigned overlay_chord_frame = 0;
     };
     // Installs the process-wide NV2A method tap and starts the render thread. Returns null (with *err) on failure:
     // no Vulkan loader or device, or a refused directory.

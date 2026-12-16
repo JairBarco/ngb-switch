@@ -27,6 +27,7 @@
 #include "boot_scene.hpp"
 #include "display_stack.hpp"
 #include "game_frames.hpp"
+#include "nv_renderer.hpp"
 #include "hello_scene.hpp"
 #include "ngb/version.h"
 #include "pad_backend.hpp"
@@ -37,6 +38,7 @@
 #include "thread_cores.hpp"
 #include "xbox_pad_bridge.hpp"
 #if NGB_HAVE_PGRAPH_VK
+#include "vk_compositor.hpp"
 #include "vk_renderer.hpp"
 #endif
 
@@ -155,6 +157,7 @@ boot::GameFrames* start_renderer(sw::DisplayStack& display, const std::function<
         d.queue_family = vk->queue_family();
         d.queue = vk->queue();
         d.queue_lock = &boot::GameFrames::queue_lock();
+        d.anisotropy = vk->anisotropy_enabled();
         vk->set_queue_lock(d.queue_lock);   // both sides lock only around queue calls (R-06)
         if (gf->start_vulkan(&d, o, &why)) {
             gf->install();
@@ -261,12 +264,27 @@ int main(int argc, char** argv) {
     sc.pause = &pause;
     overlay::Session session(sc);
     session.on_saved = [&](const std::string& p) { milestone(ms::kSettingsSaved, "path=" + p); };
+    // F2: the renderer's quality follows the active graphics profile (internal resolution as a scale of the title's
+    // 480-line surface, anisotropic filtering). Applied by the render thread at the next flip.
+    auto apply_quality = [&](const settings::ResolvedGraphics& g) {
+        gfx::NvQuality q;
+        q.scale = g.render_height > 0 ? g.render_height / 480.0 : 1.0;
+        q.anisotropy = g.profile.anisotropic;
+        q.msaa = g.profile.msaa == settings::MsaaMode::X4 ? 4 : g.profile.msaa == settings::MsaaMode::X2 ? 2 : 1;
+        frames.set_quality(q);
+        char b[112];
+        std::snprintf(b, sizeof b, "scale=%.3f anisotropy=%d msaa=%d renderer=%s", q.scale, q.anisotropy, q.msaa,
+                      boot::GameFrames::kind_name(frames.kind()));
+        milestone("RENDER_QUALITY", b);
+    };
+    apply_quality(settings::resolve(session.applied(), to_settings(mode)));
     session.on_apply = [&](const settings::Settings&, const settings::ResolvedGraphics& g) {
+        apply_quality(g);
         char b[128];
         std::snprintf(b, sizeof b, "mode=%s render=%dx%d output=%dx%d",
                       g.mode == settings::OperationMode::Docked ? "docked" : "handheld", g.render_width, g.render_height,
                       g.output_width, g.output_height);
-        milestone(ms::kSettingsApplied, b);   // the renderer consumes this once it exists (follow-up F2)
+        milestone(ms::kSettingsApplied, b);
     };
     {
         char b[256];
@@ -281,6 +299,32 @@ int main(int argc, char** argv) {
     overlay::DrawList dl;
     overlay::Image game_frame;
     bool have_game_frame = false;
+#if NGB_HAVE_PGRAPH_VK
+    // Zero-copy present (ADR 0025 amendment 6): the renderer's snapshot is blitted into the swapchain image and the
+    // overlay drawn on the GPU, on the shared device and queue. The CPU readback path stays as the fallback.
+    pgraph::VkCompositor compositor;
+    boot::GpuFrameRef gpu_frame;
+    bool have_gpu_frame = false;
+    if (frames.kind() == boot::GameFrames::Kind::Vulkan && display.vulkan()) {
+        sw::VkBackend* vk = display.vulkan();
+        pgraph::VkShared d;
+        d.gipa = sw::VkBackend::instance_proc_addr();
+        d.instance = vk->instance();
+        d.phys = vk->physical_device();
+        d.device = vk->device();
+        d.queue_family = vk->queue_family();
+        d.queue = vk->queue();
+        d.queue_lock = &boot::GameFrames::queue_lock();
+        if (compositor.open(d)) {
+            milestone("PRESENT_PATH", "zero-copy");
+        } else {
+            milestone("PRESENT_PATH", "readback reason=" + compositor.error());
+            frames.set_gpu_present(false);
+        }
+    } else {
+        frames.set_gpu_present(false);
+    }
+#endif
     bool was_open = false, was_done = false;
     u64 last = now_ms();
     uint64_t prev_game = 0;
@@ -298,6 +342,7 @@ int main(int argc, char** argv) {
                 break;
             }
             session.set_mode(to_settings(m));
+            apply_quality(settings::resolve(session.applied(), to_settings(m)));   // the profile follows the mode
             session.set_surface(pres->extent().w, pres->extent().h);
             milestone(ms::kModeChange, std::string("mode=") + present::mode_name(m));
         }
@@ -348,7 +393,17 @@ int main(int argc, char** argv) {
 
         // The newest flipped game frame, if the renderer produced one; the last one is re-presented while the guest
         // is parked or between flips.
-        if (frames.take(game_frame) && !have_game_frame) {
+        bool gpu_path = false;
+#if NGB_HAVE_PGRAPH_VK
+        gpu_path = compositor.is_open() && frames.gpu_present() && frames.kind() == boot::GameFrames::Kind::Vulkan &&
+                   pres->gpu_capable();
+        if (gpu_path && frames.take_gpu(&gpu_frame) && !have_gpu_frame) {
+            have_gpu_frame = true;
+            milestone("FIRST_GAME_FRAME", std::to_string(gpu_frame.w) + "x" + std::to_string(gpu_frame.h) + " gpu");
+        }
+        if (have_gpu_frame) have_game_frame = true;
+#endif
+        if (!gpu_path && frames.take(game_frame) && !have_game_frame) {
             have_game_frame = true;
             milestone("FIRST_GAME_FRAME", std::to_string(game_frame.w) + "x" + std::to_string(game_frame.h));
         }
@@ -363,8 +418,36 @@ int main(int argc, char** argv) {
             present::build_boot(dl, pres->extent(), bi);
         }
         session.draw(dl);
-        const bool presented = have_game_frame ? pres->present_over(&game_frame, dl, present::kBootClear)
-                                               : pres->present(dl, present::kBootClear);
+        bool presented = false;
+#if NGB_HAVE_PGRAPH_VK
+        bool recorded = true;   // false only when the compositor itself failed (not a dropped or out-of-date frame)
+        if (gpu_path) {
+            presented = pres->present_gpu([&](const present::GpuTarget& t, present::GpuTargetState* st) {
+                pgraph::GpuFrame f;
+                f.image = reinterpret_cast<VkImage>(static_cast<std::uintptr_t>(gpu_frame.image));
+                f.view = reinterpret_cast<VkImageView>(static_cast<std::uintptr_t>(gpu_frame.view));
+                f.format = static_cast<VkFormat>(gpu_frame.format);
+                f.layout = static_cast<VkImageLayout>(gpu_frame.layout);
+                f.w = gpu_frame.w;
+                f.h = gpu_frame.h;
+                recorded = compositor.record(t, have_gpu_frame ? &f : nullptr, dl, present::kBootClear,
+                                             pgraph::VkCompositor::Filter::Linear, st);
+                return recorded;
+            });
+            if (!presented && !recorded && !(display.vulkan() && display.vulkan()->fatal())) {
+                // Not a device loss: the GPU path itself failed. Back to readback per flip, CPU composition.
+                milestone("PRESENT_PATH", "readback reason=gpu-present-failed " + compositor.error());
+                frames.set_gpu_present(false);
+                gpu_path = false;
+                have_gpu_frame = false;
+                have_game_frame = false;
+                continue;
+            }
+        }
+#endif
+        if (!gpu_path)
+            presented = have_game_frame ? pres->present_over(&game_frame, dl, present::kBootClear)
+                                        : pres->present(dl, present::kBootClear);
         // R-06: Vulkan failed mid-run. The renderer switches to the CPU on its own thread (GameFrames::gpu_lost);
         // the presenter switches to the framebuffer here, and the device goes once the renderer has released it.
         bool lost = frames.gpu_lost();
@@ -385,8 +468,16 @@ int main(int argc, char** argv) {
         }
         if (frames.gpu_lost()) {
             frames.release_lost_gpu();
+#if NGB_HAVE_PGRAPH_VK
+            compositor.close();   // its objects live on the lost device
+            have_gpu_frame = false;
+#endif
             display.release_vulkan();
         }
+#if NGB_HAVE_VULKAN
+        // Acquire timeout or OUT_OF_DATE at present: the frame was dropped and the next one recreates the swapchain.
+        if (!presented && !lost && display.vulkan() && display.vulkan()->frame_dropped()) continue;
+#endif
         if (!presented) {
             milestone(ms::kFail, "present");
             rc = 1;
@@ -397,6 +488,9 @@ int main(int argc, char** argv) {
     pad.rumble_stop();
     milestone("RENDERER_STATS", frames.summary() + " pad_publishes=" + std::to_string(pad_bridge.publishes()));
     frames.stop();       // joins the render thread; the shared device is idle after it
+#if NGB_HAVE_PGRAPH_VK
+    compositor.close();
+#endif
     pres->close();
     ngb_boot_runtime_exit();
     milestone(rc == 0 ? ms::kExitOk : ms::kFail, "frames=" + std::to_string(pres->stats().frames));

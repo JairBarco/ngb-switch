@@ -7,6 +7,9 @@
 // controls: '+'-joined names, case-insensitive: start back a b x y black white lt rt up down left right ls rs,
 // and stick deflections lx-, lx+, ly-, ly+, rx-, rx+, ry-, ry+ (full travel; y+ is up). port 0..3, default 0.
 // Example: "8000 150 start" presses Start at 8 s of guest time for 150 ms; "+" chains a chord: "20000 100 a+up".
+// Partial values: "lx=-0.5" (sticks, -1..1) and "rt=0.25" (analog buttons a b x y black white lt rt, 0..1), e.g.
+// "1000 500 lx=0.3+ly=1" walks slowly forward-right. A time written "+<ms>" is relative to the previous timed
+// line's time (the first counts from 0), so a menu sequence reads "+800 100 a" / "+600 100 down" / "+600 100 a".
 // A line may also be "repeat <every_ms> <hold_ms> <controls> [from_ms] [port]": a press every every_ms from
 // from_ms (default 0), for menus that need several confirmations.
 #pragma once

@@ -257,7 +257,7 @@ if "glslangValidator" in sys.argv and sys.argv[-1] == "--version":     # the ima
 if "/ngb-scripts/gen-pgraph-spv.sh" in sys.argv:                          # shader build inside the image
     src = [a for a in sys.argv if a.startswith("type=bind,") and a.endswith(",dst=/work")][0].split(",")[1][4:]
     os.makedirs(os.path.join(src, "spv"), exist_ok=True)
-    for h in ("pgraph_frag_spv.h", "pgraph_vert_spv.h"):
+    for h in ("pgraph_frag_spv.h", "pgraph_vert_spv.h", "overlay_vert_spv.h", "overlay_frag_spv.h"):
         with open(os.path.join(src, "spv", h), "w") as fh:
             fh.write("// fake spv from the image\n")
     sys.exit(0)
@@ -410,6 +410,8 @@ class SwitchBuildVulkan(unittest.TestCase):
             "src/gfx/shaders/uber_combiner.frag": "#version 450\nin vec4 ngb_in_t0;\nvoid main() {}\n",
             "src/pgraph/shaders/pgraph_tex.glsl": "vec4 ngb_sample(int i) { return vec4(0); }\n",
             "src/pgraph/shaders/pgraph.vert": "#version 450\nvoid main() {}\n",
+            "src/pgraph/shaders/overlay.vert": "#version 450\nvoid main() {}\n",
+            "src/pgraph/shaders/overlay.frag": "#version 450\nvoid main() {}\n",
         }
         for rel, text in files.items():
             p = os.path.join(self.src, rel)

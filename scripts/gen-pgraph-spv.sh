@@ -1,6 +1,6 @@
 #!/bin/sh
 # Compiles the first renderer slice's shaders (ADR 0025; our own GLSL in src/pgraph/shaders and src/gfx/shaders) into
-# the two SPIR-V headers src/pgraph/vk_renderer.cpp includes, for the Switch game build with Vulkan
+# the SPIR-V headers src/pgraph/vk_renderer.cpp and vk_compositor.cpp include, for the Switch game build with Vulkan
 # (make APP=ngb-switch NGB_GEN_DIR=... NGB_VULKAN=1 NGB_SPV_DIR=<out>). Same steps as src/pgraph/Makefile. `tools/ngb build` runs it inside the NXVK image, which carries a pinned glslang
 # (docker/Dockerfile, PINNED_GLSLANG in tools/ngbtool/switchbuild.py); on a host it needs that same version for identical SPIR-V.
 # Usage: scripts/gen-pgraph-spv.sh <out-dir> [repo-or-staged-tree]     needs glslangValidator (or GLSLANG=<path>)
@@ -15,4 +15,8 @@ sh "$tree/src/pgraph/shaders/make_pgraph_frag.sh" "$tree/src/gfx/shaders/uber_co
   "$tree/src/pgraph/shaders/pgraph_tex.glsl" "$out/pgraph.frag"
 "$glslang" -V --quiet --vn kPgraphFragSpv -o "$out/pgraph_frag_spv.h" "$out/pgraph.frag"
 "$glslang" -V --quiet --vn kPgraphVertSpv -o "$out/pgraph_vert_spv.h" "$tree/src/pgraph/shaders/pgraph.vert"
-test -s "$out/pgraph_frag_spv.h" && test -s "$out/pgraph_vert_spv.h"
+# Zero-copy present: the overlay drawn on the GPU (src/pgraph/vk_compositor.cpp).
+"$glslang" -V --quiet --vn kOverlayVertSpv -o "$out/overlay_vert_spv.h" "$tree/src/pgraph/shaders/overlay.vert"
+"$glslang" -V --quiet --vn kOverlayFragSpv -o "$out/overlay_frag_spv.h" "$tree/src/pgraph/shaders/overlay.frag"
+test -s "$out/pgraph_frag_spv.h" && test -s "$out/pgraph_vert_spv.h" && test -s "$out/overlay_vert_spv.h" && \
+  test -s "$out/overlay_frag_spv.h"

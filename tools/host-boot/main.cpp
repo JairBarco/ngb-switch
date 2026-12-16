@@ -15,6 +15,7 @@
 #include "xbox_pad_bridge.hpp"
 #ifdef NGB_HOST_PGRAPH
 #include "host_frames.hpp"  // src/pgraph (ADR 0025): --frames
+#include <atomic>
 #include <memory>
 #endif
 
@@ -139,6 +140,10 @@ int main(int argc, char** argv) {
     bool crash_handler = std::getenv("NGB_CRASH_HANDLER") && std::strcmp(std::getenv("NGB_CRASH_HANDLER"), "0") != 0;
     std::string log_path;
     unsigned frames_every = 0;  // --frames N: render through PGRAPH and write every Nth presented frame (local only)
+    // --frames-from-ms T: start that renderer only at guest time T (the run before it is several times faster; state
+    // set before T is not seen, so the first frames after it can be incomplete). Local triage.
+    int64_t frames_from_ms = 0;
+    unsigned overlay_chord_frame = 0;  // --overlay-chord-frame K: hold Minus+R from presented frame K (overlay check)
     std::string frames_dir = std::string(std::getenv("HOME") ? std::getenv("HOME") : "") + "/ngb-local/host-boot/frames";
     for (int i = 1; i < argc; ++i) {
         const std::string a = argv[i];
@@ -151,6 +156,8 @@ int main(int argc, char** argv) {
         else if (a == "--no-fault-handler") o.fault_handler = false;
         else if (a == "--input-script" && v) setenv("NGB_INPUT_SCRIPT", argv[++i], 1);
         else if (a == "--frames" && v) frames_every = static_cast<unsigned>(std::atoi(argv[++i]));
+        else if (a == "--frames-from-ms" && v) frames_from_ms = std::atoll(argv[++i]);
+        else if (a == "--overlay-chord-frame" && v) overlay_chord_frame = static_cast<unsigned>(std::atoi(argv[++i]));
         else if (a == "--frames-dir" && v) frames_dir = argv[++i];
         else if (a == "--no-entry-checkpoints") o.entry_checkpoints = false;
         else if (a == "--perf-window-ms" && v) o.perf_window_ns = std::atoll(argv[++i]) * 1000000ll;
@@ -183,6 +190,25 @@ int main(int argc, char** argv) {
                 }
             }).detach();
         }
+        else if (a == "--timeline" && v) {
+            // Every 100 host ms, one line "<host epoch ms> <guest ms>" to the file: maps a dumped frame's mtime to guest
+            // time when writing input scripts (local triage; the file stays under ~/ngb-local).
+            static std::ofstream tl;
+            tl.open(argv[++i], open_mode);
+            if (!tl) {
+                std::fprintf(stderr, "--timeline: cannot open %s\n", argv[i]);
+                return 2;
+            }
+            std::thread([]() {
+                for (;;) {
+                    const auto now = std::chrono::system_clock::now().time_since_epoch();
+                    tl << std::chrono::duration_cast<std::chrono::milliseconds>(now).count() << ' '
+                       << ngb::boot::guest_ms() << '\n';
+                    tl.flush();
+                    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+                }
+            }).detach();
+        }
         else if (a == "--dump" && v) {
             std::string l = argv[++i];
             for (size_t p = 0; p < l.size();) {
@@ -194,8 +220,8 @@ int main(int argc, char** argv) {
         else {
             std::fprintf(stderr, "usage: %s --xbe <default.xbe> --root <dir with game/> [--time-limit-ms N] "
                                  "[--log <file>] [--no-fault-handler] [--crash-handler] [--dump va,...] "
-                                 "[--frames N [--frames-dir <dir>]] [--sample-ms N] [--input-script <file>] "
-                                 "[--perf-window-ms N]\n", argv[0]);
+                                 "[--frames N [--frames-dir <dir>] [--frames-from-ms T] [--overlay-chord-frame K]] [--sample-ms N] "
+                                 "[--input-script <file>] [--timeline <file>] [--perf-window-ms N]\n", argv[0]);
             return 2;
         }
     }
@@ -224,28 +250,45 @@ int main(int argc, char** argv) {
     }
 #ifdef NGB_HOST_PGRAPH
     static std::unique_ptr<ngb::pgraph::HostFrames> frames;
-    if (frames_every) {
+    static std::atomic<bool> frames_ready{false};
+    if (frames_every && frames_from_ms <= 0) {
         std::string err;
-        frames = ngb::pgraph::HostFrames::start({frames_dir, frames_every, 50}, &err);
+        ngb::pgraph::HostFrames::Options fo;
+        fo.dir = frames_dir;
+        fo.every = frames_every;
+        fo.flip_wait_ms = 50;
+        fo.overlay_chord_frame = overlay_chord_frame;
+        frames = ngb::pgraph::HostFrames::start(fo, &err);
         if (!frames) {
             std::fprintf(stderr, "--frames: %s\n", err.c_str());
             return 2;
         }
-        // --perf-window-ms: the renderer's counters join the window snapshots, as pg_<key>=<value> tokens.
-        o.window_probe = []() {
-            std::string in = frames->summary(), out;
-            for (size_t p = 0; p < in.size();) {
-                size_t e = in.find_first_of(" \n", p);
-                if (e == std::string::npos) e = in.size();
-                const std::string t = in.substr(p, e - p);
-                const size_t eq = t.find('=');
-                if (eq != std::string::npos && eq > 0 && t.find(',') == std::string::npos && t.find('/') == std::string::npos)
-                    out += (out.empty() ? "pg_" : " pg_") + t;
-                p = e + 1;
-            }
-            return out;
-        };
+        frames_ready = true;
+    } else if (frames_every) {
+        std::thread([frames_dir, frames_every, frames_from_ms]() {
+            while (ngb::boot::guest_ms() < frames_from_ms) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            std::string err;
+            frames = ngb::pgraph::HostFrames::start({frames_dir, frames_every, 50}, &err);
+            if (!frames) std::fprintf(stderr, "--frames: %s\n", err.c_str());
+            else frames_ready = true;
+        }).detach();
     }
+    // --perf-window-ms: the renderer's counters (once it runs) join the window snapshots, as pg_<key>=<value> tokens.
+    if (frames_every) o.window_probe = []() {
+        std::string out;
+        if (!frames_ready || !frames) return out;
+        const std::string in = frames->summary();
+        for (size_t p = 0; p < in.size();) {
+            size_t e = in.find_first_of(" \n", p);
+            if (e == std::string::npos) e = in.size();
+            const std::string t = in.substr(p, e - p);
+            const size_t eq = t.find('=');
+            if (eq != std::string::npos && eq > 0 && t.find(',') == std::string::npos && t.find('/') == std::string::npos)
+                out += (out.empty() ? "pg_" : " pg_") + t;
+            p = e + 1;
+        }
+        return out;
+    };
 #else
     if (frames_every) {
         std::fprintf(stderr, "--frames: built without the renderer (needs Vulkan headers and glslangValidator)\n");
@@ -256,11 +299,11 @@ int main(int argc, char** argv) {
     const int rc = ngb::boot::run(o, r);
     std::printf("%s\n", ngb::boot::format_report(r).c_str());
 #ifdef NGB_HOST_PGRAPH
-    if (frames) std::printf("%s\n", frames->summary().c_str());
+    if (frames_ready && frames) std::printf("%s\n", frames->summary().c_str());
 #endif
     // A quick reboot into the same title (an empty launch path: XAPI rebooting itself after it set up a fresh cache
     // partition on first boot) starts this harness again with the same arguments, at most kMaxRelaunch times. The
-    // launch data page is not carried over yet (the relaunched boot sees a cold boot). The log appends.
+    // launch data page is not carried over yet (the relaunched boot sees a cold boot). The log and the timeline append.
     if (r.end == "relaunch" && r.relaunch_path.empty() && relaunches < kMaxRelaunch) {
         std::fprintf(stderr, "relaunch %d: starting the harness again\n", relaunches + 1);
         std::fflush(stdout);

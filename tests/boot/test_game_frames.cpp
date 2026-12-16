@@ -11,6 +11,8 @@
 #include "../../src/pgraph/pgraph_tap.hpp"
 #include "../../src/switch/boot/game_frames.hpp"
 
+#include <vector>
+
 using ngb::boot::GameFrames;
 
 namespace {
@@ -42,7 +44,7 @@ TEST(cpu_frames_match_the_reference) {
     for (std::size_t i = 0; same && i < want.rgba.size(); ++i)
         same = (i % 4 == 3) ? out.rgba[i] == 255 : out.rgba[i] == want.rgba[i];
     CHECK(same);
-    CHECK(gf.summary().find("renderer=cpu flips=1 taken=1") != std::string::npos);
+    CHECK(gf.summary().find("renderer=cpu present=readback flips=1 taken=1") != std::string::npos);
     gf.stop();
     gf.stop();
 }
@@ -119,6 +121,67 @@ TEST(fatal_gpu_renderer_falls_back_to_cpu) {
     gf.stop();
 }
 
+// Zero-copy path: each flip is a snapshot; the image the presenter holds is passed as "avoid" until a newer one is taken.
+TEST(gpu_path_hands_out_snapshots_and_protects_the_held_image) {
+    GameFrames gf;
+    GameFrames::Options o;
+    o.flip_wait_ms = 2000;
+    CHECK(gf.start_custom(std::unique_ptr<ngb::gfx::NvRenderer>(new ngb::gfx::NvCpuRenderer), GameFrames::Kind::Vulkan, o));
+    std::vector<std::uint64_t> avoided;
+    std::uint64_t next = 100;
+    gf.set_snapshot_fn([&](const ngb::gfx::NvSurface& s, std::uint64_t avoid, ngb::boot::GpuFrameRef* f) {
+        avoided.push_back(avoid);
+        f->image = next++;
+        f->w = s.w;
+        f->h = s.h;
+        return true;
+    });
+    CHECK(gf.gpu_present());
+    ngb::boot::GpuFrameRef f;
+    CHECK(!gf.take_gpu(&f));
+    ngbt_nv::Stream s = ngbt_nv::scene_clear();
+    feed(gf, s);
+    CHECK(gf.take_gpu(&f) && f.image == 100u && f.w == ngbt_nv::kW);
+    CHECK(!gf.take_gpu(&f));                     // taken once
+    ngb::overlay::Image cpu;
+    CHECK(!gf.take(cpu));                        // no readback on the GPU path
+    ngbt_nv::Stream s2 = ngbt_nv::scene_clear();
+    feed(gf, s2);
+    CHECK(avoided.size() == 2u && avoided[0] == 0u && avoided[1] == 100u);   // the held image is protected
+    CHECK(gf.summary().find("present=gpu") != std::string::npos);
+    gf.set_gpu_present(false);                   // the presenter's GPU path failed: back to readback
+    ngbt_nv::Stream s3 = ngbt_nv::scene_clear();
+    feed(gf, s3);
+    CHECK(gf.take(cpu) && cpu.w == ngbt_nv::kW);
+    gf.stop();
+}
+
+// A fresh snapshot the presenter has not taken is the image the next snapshot rewrites: it is withdrawn before the
+// renderer writes it, so a take_gpu() racing with the snapshot never hands out an image being rewritten.
+TEST(gpu_path_withdraws_the_fresh_image_while_it_is_rewritten) {
+    GameFrames gf;
+    GameFrames::Options o;
+    o.flip_wait_ms = 2000;
+    CHECK(gf.start_custom(std::unique_ptr<ngb::gfx::NvRenderer>(new ngb::gfx::NvCpuRenderer), GameFrames::Kind::Vulkan, o));
+    std::uint64_t next = 100;
+    int racing_takes = 0;
+    gf.set_snapshot_fn([&](const ngb::gfx::NvSurface& s, std::uint64_t, ngb::boot::GpuFrameRef* f) {
+        ngb::boot::GpuFrameRef raced;
+        if (gf.take_gpu(&raced)) ++racing_takes;   // the presenter's take in the middle of a snapshot
+        f->image = next++;
+        f->w = s.w;
+        f->h = s.h;
+        return true;
+    });
+    ngbt_nv::Stream s = ngbt_nv::scene_clear(), s2 = ngbt_nv::scene_clear();
+    feed(gf, s);    // 100 fresh, not taken
+    feed(gf, s2);   // rewrites it: the take inside the snapshot must not get 100
+    CHECK_EQ(racing_takes, 0);
+    ngb::boot::GpuFrameRef f;
+    CHECK(gf.take_gpu(&f) && f.image == 101u);
+    gf.stop();
+}
+
 // Options::on_render_thread (core pinning) runs once, on the render thread, before the first batch is decoded.
 TEST(on_render_thread_runs_once_before_decoding) {
     GameFrames gf;
@@ -132,6 +195,51 @@ TEST(on_render_thread_runs_once_before_decoding) {
     feed(gf, s2);
     CHECK_EQ(calls.load(), 1);
     gf.stop();
+}
+
+namespace {
+struct QualityProbe final : ngb::gfx::NvRenderer {
+    ngb::gfx::NvCpuRenderer inner;
+    std::vector<double> scales;   // scale in force at each draw/clear call
+    ngb::gfx::NvQuality q;
+    void set_quality(const ngb::gfx::NvQuality& n) override { q = n; }
+    void clear(const ngb::gfx::NvSurface& s, const ngb::gfx::IRect& r, const ngb::gfx::Vec4& c, unsigned m) override {
+        scales.push_back(q.scale);
+        inner.clear(s, r, c, m);
+    }
+    void clear_zs(const ngb::gfx::NvSurface& s, const ngb::gfx::IRect& r, bool d, float z, bool st, std::uint8_t v) override {
+        inner.clear_zs(s, r, d, z, st, v);
+    }
+    void draw(const ngb::gfx::NvSurface& s, const ngb::gfx::NvDrawState& st, const std::vector<ngb::gfx::NvVertex>& t) override {
+        scales.push_back(q.scale);
+        inner.draw(s, st, t);
+    }
+    bool read(const ngb::gfx::NvSurface& s, ngb::gfx::Image* out) override { return inner.read(s, out); }
+};
+}  // namespace
+
+// F2: a quality change reaches the renderer at the next flip, never in the middle of a frame.
+TEST(quality_applies_at_the_next_flip) {
+    GameFrames gf;
+    GameFrames::Options o;
+    o.flip_wait_ms = 2000;
+    auto* probe = new QualityProbe;
+    CHECK(gf.start_custom(std::unique_ptr<ngb::gfx::NvRenderer>(probe), GameFrames::Kind::Cpu, o));
+    ngb::gfx::NvQuality q;
+    q.scale = 2.25;
+    q.anisotropy = 8;
+    gf.set_quality(q);   // between frames: the frame being decoded keeps its scale
+    ngbt_nv::Stream s = ngbt_nv::scene_triangle(), s2 = ngbt_nv::scene_triangle();
+    feed(gf, s);
+    const std::size_t first = probe->scales.size();
+    feed(gf, s2);
+    const std::vector<double> scales = probe->scales;   // the flips waited for the render thread
+    gf.stop();                                          // releases the probe
+    CHECK(first > 0u && scales.size() > first);
+    bool frame1 = true, frame2 = true;
+    for (std::size_t i = 0; i < first; ++i) frame1 = frame1 && scales[i] == 1.0;
+    for (std::size_t i = first; i < scales.size(); ++i) frame2 = frame2 && scales[i] == 2.25;
+    CHECK(frame1 && frame2);
 }
 
 int main() { return ngbt::run_all("game_frames"); }
