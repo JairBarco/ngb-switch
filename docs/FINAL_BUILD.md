@@ -72,8 +72,9 @@ docker buildx build --platform linux/amd64 --load -t ngb-switch-toolchain:nxvk-c
 
 It builds Mesa's NVK for Horizon at the pinned commit `c3abea1e` on top of the same pinned base
 ([docker/README.md](../docker/README.md), ADR 0024). Run it from the repository root. It takes a while and needs
-the network once. For the Vulkan renderer the build also needs `glslangValidator` on the Mac
-(`brew install glslang`): the images have no shader compiler, so `ngb build` compiles our shaders on the host.
+the network once. The image also carries glslang 16.7.0 (pinned tag and commit, built in the image), and `ngb build`
+compiles the renderer's shaders with it, so nothing needs installing on the Mac and the SPIR-V is the same on every
+machine. An NXVK image built before this change has no glslang: rebuild it, or install glslang 16.7.0 on the Mac.
 
 ## 2. Your disc dump
 
@@ -152,9 +153,11 @@ The log of each run is `~/ngb-local/build/logs/build-<time>.log` and the compile
 | `--vulkan` (or `NGB_VULKAN=1`) | Vulkan on: `make ... NGB_VULKAN=1` in the NXVK image. Without the image it stops with `TOOLCHAIN MISSING` (exit 7) and the build command. |
 | `--no-vulkan` (or `NGB_VULKAN=0`) | Framebuffer presenter and CPU renderer, plain pinned devkitA64 image. |
 
-With Vulkan on, `ngb build` also compiles the renderer's shaders with the Mac's `glslangValidator`
-(`scripts/gen-pgraph-spv.sh`) and passes `NGB_SPV_DIR`. Without `glslang` the game NRO still presents with Vulkan but
-renders on the CPU; the log line `Vulkan renderer off: glslangValidator not found` says so. `NGB_NXVK_DOCKER_IMAGE`
+With Vulkan on, `ngb build` also compiles the renderer's shaders (`scripts/gen-pgraph-spv.sh`) with the pinned glslang
+16.7.0 inside the NXVK image and passes `NGB_SPV_DIR`. If the image has none, it uses the host's `glslangValidator` only
+when that reports exactly 16.7.0 (`NGB_ALLOW_UNPINNED_GLSLANG=1` accepts another and records its version). Without a
+usable glslang the game NRO still presents with Vulkan but renders on the CPU; the log line `Vulkan renderer off: ...`
+says why. `NGB_NXVK_DOCKER_IMAGE`
 names another NXVK tag; an explicit `NGB_DEVKIT_DOCKER_IMAGE` is always used as given (auto then leaves Vulkan off
 unless it is the NXVK tag). To rebuild only the NRO with Vulkan:
 
@@ -235,7 +238,7 @@ with `gh run list --workflow bench.yml --branch main --limit 1`).
 | The NRO does not start from hbmenu | Launch through a game title (application mode). Check `switch/ngb-switch/game/default.xbe` exists on the card. |
 | `boot.log` or the console report shows an unimplemented kernel service | Expected at this stage (M4). Photograph the report; share `boot-ui.log`, not `boot.log` (it can name game files). |
 | `Vulkan off: the NXVK image ... is not present` in the build log | Build the NXVK image (section 1) or pass `--no-vulkan` to silence it. |
-| `Vulkan renderer off: glslangValidator not found` | `brew install glslang`, then `--from switch-build --vulkan` again. |
+| `Vulkan renderer off: ... glslangValidator` (not found, or not the pinned 16.7.0) | Rebuild the NXVK image (section 1), then `--from switch-build --vulkan` again. |
 | `RENDERER kind=cpu` in `boot-ui.log` on a Vulkan build | The Vulkan device did not open on the console (framebuffer fallback) or the shaders were missing at build time; the `reason=` says which. |
 
 Every other `ngb` message is in the [USER_GUIDE.md](USER_GUIDE.md) troubleshooting table.

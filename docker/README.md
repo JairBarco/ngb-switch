@@ -15,7 +15,11 @@ the `switch-build` stage) until this image becomes the CI default. Use it by ove
   - `lib/pkgconfig/nxvk.pc`;
   - `include/vulkan` and `include/vk_video`;
   - `licenses/nxvk/`;
-  - `share/nxvk/REVISION`.
+  - `share/nxvk/REVISION`;
+  - `/usr/local/bin/glslangValidator` (glslang 16.7.0, tag and commit pinned, built in its own stage with
+    `ENABLE_OPT=OFF`; licence in `licenses/glslang/`). `ngb build` and the `nxvk` workflow compile the renderer's
+    shaders with it so the SPIR-V does not depend on a host package (R-05/R-07, DECISIONS_LOG GN-6). Bump
+    `GLSLANG_TAG`/`GLSLANG_COMMIT` here and `PINNED_GLSLANG` in `tools/ngbtool/switchbuild.py` together.
 - There is no Vulkan loader on Horizon. The ICD is linked statically and apps resolve entry points through
   `vk_icdGetInstanceProcAddr`. See `src/switch/vkprobe/vkprobe.c` and the `ngb-vkprobe` target in the top `Makefile`.
 - The default user is `ngb` (uid 1000). The base image runs as root. When you bind-mount a tree owned by another uid,

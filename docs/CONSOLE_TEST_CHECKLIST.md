@@ -158,6 +158,11 @@ card to the Mac before the next run overwrites them (`diag.json` and `diag.log` 
   under the overlay. The boot report names how far the title ran and, if it stopped, the missing kernel service.
   The target ladder (ROADMAP M4): warnings and logo screens, opening movie with sound, title screen, main menu, new
   game into Chapter 1, no unimplemented-service stop on that path.
+- **Core pinning (R-05):** `boot-ui.log` has `THREAD_CORES guest=0 render=1 presenter=2 relocated=0 shared=0 rc=0x0`
+  (an `rc` other than 0x0 or a `relocated=1` or `shared=1` is a result to report: the application did not get the
+  cores asked for). Verify there is no starvation (the overlay stays responsive and the picture keeps updating while
+  the guest runs; no frozen frame or stalled `+`), and measure fps with the overlay stats or `RENDERER_STATS`
+  over the same 60 seconds. If it stutters, note it; a build with `-DNGB_CORES_DEFAULT='"off"'` is the comparison.
 - **Attach:** `boot-ui.log` and photos only (not `boot.log`). Say which rung of the ladder was reached.
 - **Pass today:** the NRO starts, opens the display (Vulkan on the Vulkan build), shows the boot screen and then any
   game frames, the overlay opens over it and parks the guest (`parked=1`), the dock change keeps the picture, `+`

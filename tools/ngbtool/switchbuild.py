@@ -24,9 +24,14 @@ What it runs (ADR 0006 owns the toolchain, ADR 0010 the driver):
    produce the hello-world NRO.
 4. `<tree>/ngb-switch.nro` is copied to `<out>/build/ngb-switch.nro`, where stage package looks for it.
 5. Vulkan (`ngb build --vulkan` / `--no-vulkan`, or NGB_VULKAN=1/0; default: auto). With Vulkan the make gets
-   NGB_VULKAN=1 (VkBackend presenter on NXVK, ADR 0024) and, when glslangValidator is on PATH (or GLSLANG=<path>),
+   NGB_VULKAN=1 (VkBackend presenter on NXVK, ADR 0024) and, when the pinned glslang is available,
    NGB_SPV_DIR=spv with the renderer's SPIR-V headers generated into the staged tree by scripts/gen-pgraph-spv.sh
-   (the Vulkan renderer, ADR 0025; without them the game NRO renders on the CPU reference renderer). It needs NXVK:
+   (the Vulkan renderer, ADR 0025; without them the game NRO renders on the CPU reference renderer). The glslang is
+   PINNED_GLSLANG (R-07), so the SPIR-V does not depend on a host package: the shaders compile inside the NXVK image,
+   which carries that version (docker/Dockerfile). An older image without it, or a native/wrapper toolchain, falls back
+   to the host's glslangValidator (or GLSLANG=<path>) only when `--version` reports PINNED_GLSLANG exactly; any other
+   version is refused with a message and the CPU renderer is used (NGB_ALLOW_UNPINNED_GLSLANG=1 accepts it, and the
+   version is then recorded as is). It needs NXVK:
    - docker: the NXVK image NGB_NXVK_DOCKER_IMAGE (default NXVK_IMAGE below, built from docker/Dockerfile) replaces
      the plain image, unless NGB_DEVKIT_DOCKER_IMAGE names an image explicitly (then that one is used as is);
    - native: $DEVKITPRO/portlibs/switch/lib/pkgconfig/nxvk.pc;
@@ -39,6 +44,7 @@ Nothing is installed here. Tests run it against a fake devkitPro folder, a fake 
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess
 from dataclasses import dataclass
@@ -55,6 +61,8 @@ GEN_MARKER = "NGB_GEN_DIR"
 # The NXVK toolchain image (docker/Dockerfile, docker/README.md); built locally, never pulled or pushed.
 NXVK_IMAGE = "ngb-switch-toolchain:nxvk-c3abea1e"
 NXVK_BUILD_HINT = "docker buildx build --platform linux/amd64 --load -t %s docker/" % NXVK_IMAGE
+# glslang that compiles the renderer's shaders (R-07). Keep in step with GLSLANG_TAG in docker/Dockerfile and docs/ATTRIBUTION.md.
+PINNED_GLSLANG = "16.7.0"
 SPV_DIR = "spv"     # in the staged tree, so the same relative path works natively and in the container
 SPV_HEADERS = ("pgraph_frag_spv.h", "pgraph_vert_spv.h")
 
@@ -228,18 +236,70 @@ def plan_vulkan(tc: Toolchain, env: Dict[str, str], want: Optional[bool], run: R
     return VulkanPlan(False, None, "Vulkan off: a wrapper toolchain cannot be checked for NXVK (pass --vulkan)")
 
 
-def glslang_version(env: Dict[str, str], run: Runner = subprocess.run) -> Optional[str]:
-    """First line of `glslangValidator --version` (GLSLANG=<path> overrides), or None when it does not run. SPIR-V
-    output depends on the glslang release (not pinned: brew or apt), so the build records it and fingerprints it."""
+def glslang_is_pinned(version_line: Optional[str]) -> bool:
+    """True when a `glslangValidator --version` first line names exactly PINNED_GLSLANG ("Glslang Version: 11:16.7.0")."""
+    return bool(version_line) and re.search(r"(?<![\d.])%s(?![\d.])" % re.escape(PINNED_GLSLANG), version_line) is not None
+
+
+def _version_line(argv: List[str], env: Dict[str, str], run: Runner) -> Optional[str]:
     try:
-        r = run([env.get("GLSLANG") or "glslangValidator", "--version"], capture_output=True, text=True, timeout=30,
-                env=env)
+        r = run(argv + ["--version"], capture_output=True, text=True, timeout=120, env=env)
     except (OSError, subprocess.SubprocessError):
         return None
     if r.returncode != 0:
         return None
     lines = (r.stdout or "").strip().splitlines()
     return lines[0].strip() if lines else ""
+
+
+def glslang_version(env: Dict[str, str], run: Runner = subprocess.run) -> Optional[str]:
+    """First line of the HOST's `glslangValidator --version` (GLSLANG=<path> overrides), or None when it does not run."""
+    return _version_line([env.get("GLSLANG") or "glslangValidator"], env, run)
+
+
+def _build_image(tc: Toolchain, plan: Optional[VulkanPlan], env: Dict[str, str]) -> Optional[str]:
+    """The image the game make runs in (same choice as command()), or None when the toolchain is not Docker."""
+    if tc.kind != "docker":
+        return None
+    on = bool(plan and plan.on)
+    return (plan.image if on and plan.image else None) or env.get("NGB_DEVKIT_DOCKER_IMAGE") or \
+        env.get("NGB_DEVKITA64_IMAGE") or DOCKER_IMAGE
+
+
+def _user_args() -> List[str]:
+    return ["--user", "%d:%d" % (os.getuid(), os.getgid())] if hasattr(os, "getuid") else []
+
+
+@dataclass
+class GlslangChoice:
+    where: Optional[str]        # "image", "host" or None (no usable glslang)
+    version: Optional[str]      # the --version line of the one chosen (or found but refused)
+    note: str = ""              # why none, when where is None
+
+
+def choose_glslang(tc: Toolchain, plan: Optional[VulkanPlan], env: Dict[str, str],
+                   run: Runner = subprocess.run) -> GlslangChoice:
+    """Which glslang compiles the shaders: the pinned one in the NXVK image first, else the host's if it is exactly the
+    pinned version (NGB_ALLOW_UNPINNED_GLSLANG=1 lifts that), else none (CPU renderer)."""
+    image = _build_image(tc, plan, env)
+    if image:
+        v = _version_line(tc.argv_prefix + _user_args() + [image, "glslangValidator"], env, run)
+        if glslang_is_pinned(v):
+            return GlslangChoice("image", v)
+        image_note = ("image %s has no glslangValidator %s (rebuild it: %s)" % (image, PINNED_GLSLANG, NXVK_BUILD_HINT)
+                      if v is None else "image %s has glslang %r, not the pinned %s" % (image, v, PINNED_GLSLANG))
+    else:
+        image_note = ""
+    v = glslang_version(env, run)
+    if v is None:
+        return GlslangChoice(None, None, (image_note + "; " if image_note else "") +
+                             "glslangValidator not found on the host (GLSLANG=<path> names one)")
+    if glslang_is_pinned(v) or env.get("NGB_ALLOW_UNPINNED_GLSLANG") == "1":
+        return GlslangChoice("host", v)
+    return GlslangChoice(None, v, (image_note + "; " if image_note else "") +
+                         "the host glslang reports %r but SPIR-V is only generated with the pinned %s (install that "
+                         "version, use the NXVK image, or set NGB_ALLOW_UNPINNED_GLSLANG=1 to accept this one)"
+                         % (v, PINNED_GLSLANG))
 
 
 def vulkan_fingerprint(option: Optional[bool], env: Dict[str, str], which=shutil.which,
@@ -251,27 +311,49 @@ def vulkan_fingerprint(option: Optional[bool], env: Dict[str, str], which=shutil
     fp = {"want": want}
     if want is False:
         return fp
+    tc = plan = None
+    try:
+        tc = find_toolchain(env, which, run)
+        plan = plan_vulkan(tc, env, want, run)
+    except ToolchainMissing:
+        pass
     if want is None:
-        try:
-            fp["auto"] = plan_vulkan(find_toolchain(env, which, run), env, None, run).on
-        except ToolchainMissing:
-            fp["auto"] = None
-    fp["glslang"] = glslang_version(env, run)
+        fp["auto"] = plan.on if plan else None
+    if tc is not None:
+        c = choose_glslang(tc, plan, env, run)
+    else:
+        v = glslang_version(env, run)
+        c = GlslangChoice("host" if glslang_is_pinned(v) or (v and env.get("NGB_ALLOW_UNPINNED_GLSLANG") == "1")
+                          else None, v)
+    fp["glslang"] = c.version if c.where else None
+    fp["glslang_where"] = c.where
     return fp
 
 
-def generate_spv(repo_root: str, tree: str, env: Dict[str, str], run: Runner = subprocess.run) -> Optional[str]:
-    """Writes the renderer's SPIR-V headers into <tree>/spv with the host's glslangValidator (scripts/gen-pgraph-spv.sh).
-    Returns the tree-relative directory, or None when glslang is missing or fails (the build then uses the CPU
-    renderer)."""
+def generate_spv(repo_root: str, tree: str, env: Dict[str, str], run: Runner = subprocess.run,
+                 choice: Optional[GlslangChoice] = None, tc: Optional[Toolchain] = None,
+                 plan: Optional[VulkanPlan] = None) -> Optional[str]:
+    """Writes the renderer's SPIR-V headers into <tree>/spv with scripts/gen-pgraph-spv.sh: inside the NXVK image when
+    `choice.where` is "image", else on the host. Returns the tree-relative directory, or None when there is no usable
+    glslang or it fails (the build then uses the CPU renderer)."""
     script = os.path.join(repo_root, "scripts", "gen-pgraph-spv.sh")
     if not os.path.isfile(script):
+        return None
+    if choice is not None and choice.where is None:
         return None
     out = os.path.join(tree, SPV_DIR)
     shutil.rmtree(out, ignore_errors=True)
     try:
-        sh = shutil.which("sh", path=env.get("PATH")) or "/bin/sh"
-        r = run([sh, script, out, tree], capture_output=True, text=True, timeout=300, env=env)
+        if choice is not None and choice.where == "image" and tc is not None:
+            image = _build_image(tc, plan, env)
+            cmd = tc.argv_prefix + _user_args() + bind_mount(tree, "/work") + \
+                bind_mount(os.path.dirname(script), "/ngb-scripts", True) + ["-w", "/work", image, "sh",
+                                                                              "/ngb-scripts/gen-pgraph-spv.sh",
+                                                                              "/work/" + SPV_DIR, "/work"]
+        else:
+            sh = shutil.which("sh", path=env.get("PATH")) or "/bin/sh"
+            cmd = [sh, script, out, tree]
+        r = run(cmd, capture_output=True, text=True, timeout=300, env=env)
     except (OSError, subprocess.SubprocessError):
         return None
     if r.returncode != 0 or not all(os.path.isfile(os.path.join(out, h)) for h in SPV_HEADERS):
@@ -291,12 +373,11 @@ def command(tc: Toolchain, tree: str, gen: str, toolkit: str, jobs: int, env: Di
             vulkan: Optional[VulkanPlan] = None, spv: Optional[str] = None) -> List[str]:
     on = bool(vulkan and vulkan.on)
     if tc.kind == "docker":
-        image = (vulkan.image if on and vulkan.image else None) or env.get("NGB_DEVKIT_DOCKER_IMAGE") or \
-            env.get("NGB_DEVKITA64_IMAGE") or DOCKER_IMAGE
+        image = _build_image(tc, vulkan, env)
         # Run as the caller's uid:gid so the container can write the bind-mounted tree whatever the image's default
         # user is (the NXVK toolchain image from docker/Dockerfile runs as uid 1000) and the objects stay owned by the
         # caller. Not on Windows, which has no POSIX uid.
-        user = ["--user", "%d:%d" % (os.getuid(), os.getgid())] if hasattr(os, "getuid") else []
+        user = _user_args()
         return tc.argv_prefix + user + bind_mount(tree, "/work") + bind_mount(gen, "/gen", True) + \
             bind_mount(toolkit, "/toolkit", True) + ["-w", "/work", "-e", "DEVKITPRO=/opt/devkitpro", image] + \
             make_args("/gen", "/toolkit", jobs, on, spv)
@@ -326,12 +407,14 @@ def build(repo_root: str, out_build: str, gen: str, toolkit: str, jobs: int, env
     log(plan.note)
     spv = glslang = None
     if plan.on:
-        spv = generate_spv(repo_root, tree, env, run)
-        glslang = glslang_version(env, run) if spv else None
-        log("Vulkan renderer: SPIR-V headers generated (NGB_SPV_DIR=%s, %s)" % (spv, glslang or "glslang version unknown")
-            if spv else
-            "Vulkan renderer off: glslangValidator not found or failed (brew install glslang, or GLSLANG=<path>); "
-            "the game NRO presents with Vulkan and renders on the CPU reference renderer")
+        choice = choose_glslang(tc, plan, env, run)
+        spv = generate_spv(repo_root, tree, env, run, choice, tc, plan)
+        glslang = choice.version if spv else None
+        if spv:
+            log("Vulkan renderer: SPIR-V headers generated in the %s (NGB_SPV_DIR=%s, %s)" % (choice.where, spv, glslang))
+        else:
+            log("Vulkan renderer off: %s; the game NRO presents with Vulkan and renders on the CPU reference renderer"
+                % (choice.note or "glslang failed on the shaders"))
     cmd = command(tc, tree, gen, toolkit, jobs, env, plan, spv)
     child_env = dict(tc.env)
     child_env.update(NGB_GEN_DIR=gen, NGB_TOOLKIT_DIR=toolkit, NGB_SWITCH_TREE=tree)

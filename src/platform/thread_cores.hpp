@@ -1,0 +1,41 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Core selection for the game NRO's three busy threads (R-05, docs/DECISIONS_LOG.md GN-5). Horizon does not promise to
+// time-slice threads of equal priority on one core, and the boot (guest), render and presenter threads all run at
+// priority 0x2C, so each gets its own core. Pure logic, no libnx: src/switch/boot/main.cpp feeds it the process core
+// mask (svcGetInfo InfoType_CoreMask) and applies the result with svcSetThreadCoreMask / threadCreate.
+#pragma once
+#include <cstdint>
+
+namespace ngb::platform {
+
+enum class ThreadRole : int { Guest = 0, Render = 1, Presenter = 2 };
+constexpr int kThreadRoles = 3;
+
+#ifndef NGB_CORES_DEFAULT
+#define NGB_CORES_DEFAULT "0,1,2"   // guest, render, presenter. Override at build time: CXXFLAGS+=-DNGB_CORES_DEFAULT='"0,1,2"'
+#endif
+
+// Requested core per role; -1 = leave that thread where the system put it.
+struct CoreRequest {
+    int core[kThreadRoles] = {0, 1, 2};
+};
+
+// Parses "g,r,p" (three core numbers 0-7, "-" or "x" for unpinned) or "off" (no pinning). False on bad text; *out is
+// untouched then.
+bool parse_core_spec(const char* text, CoreRequest* out);
+
+struct CorePlan {
+    int core[kThreadRoles] = {-1, -1, -1};   // chosen core per role, -1 = do not pin
+    bool relocated = false;                  // a requested core was not available and a role was moved
+    bool shared = false;                     // two roles ended up on one core (fewer cores than roles)
+    bool pinned() const { return core[0] >= 0 || core[1] >= 0 || core[2] >= 0; }
+    int ideal(ThreadRole r) const { return core[static_cast<int>(r)]; }
+    std::uint64_t affinity(ThreadRole r) const { return core[static_cast<int>(r)] < 0 ? 0 : (1ull << core[static_cast<int>(r)]); }
+};
+
+// available_mask: bit n set = this process may run on core n (libnx homebrew in application mode gets cores 0-2; core 3
+// is kept by the system, so the default layout never asks for it). A requested core outside the mask moves to the
+// available core with the fewest roles on it (lowest id wins ties). An empty mask means no pinning.
+CorePlan plan_cores(std::uint64_t available_mask, const CoreRequest& want);
+
+}  // namespace ngb::platform
