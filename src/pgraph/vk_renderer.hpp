@@ -116,7 +116,15 @@ public:
     struct WorkCounters {
         std::uint64_t passes = 0, barriers = 0, vertex_bytes = 0, ring_flushes = 0, draws = 0;
         double pipeline_ms = 0, pipeline_max_ms = 0, fence_wait_max_ms = 0;   // pipeline creation; longest fence wait
+        std::uint64_t ring_grows = 0, targets_evicted = 0, target_peak_bytes = 0;
     };
+    // Memory (console budget, amendment 10): host-visible ring bytes of both submit contexts, and the bytes of render
+    // targets, multisampled targets and zeta buffers.
+    std::uint64_t ring_bytes() const;
+    std::uint64_t target_bytes() const;
+    // Render-target budget: at a flip, targets unused for two frames are evicted, least recently used first, while
+    // the total is over the budget (and any target unused for 1800 frames). Default 192 MiB.
+    void set_target_budget(std::uint64_t bytes) { target_budget_ = bytes; }
     const WorkCounters& work() const { return work_; }
 
 private:
@@ -137,6 +145,7 @@ private:
         VkFormat format = VK_FORMAT_R8G8B8A8_UNORM;
         VkSampleCountFlagBits samples = VK_SAMPLE_COUNT_1_BIT;
         bool ms_dirty = false;   // multisampled colour target drawn since its last resolve
+        std::uint64_t last_use = 0;   // flip count when last drawn or sampled (render targets, zeta buffers)
         std::map<VkImageView, VkFramebuffer> fbz;  // colour targets: framebuffers with a zeta view
     };
     // blend enable, sfactor, dfactor, equation, colour mask, depth/stencil/raster bits, zeta format (0 = none),
@@ -166,6 +175,10 @@ private:
     Img* rt_source(const gfx::NvRtSource& rt);
     std::uint64_t rt_samples_ = 0;
     WorkCounters work_;
+    std::uint64_t flips_ = 0, target_budget_ = 192ull << 20;
+    bool grow_ring(Buffer& b, VkDeviceSize need, VkDeviceSize cap, VkBufferUsageFlags usage);
+    void evict_targets();
+    static std::uint64_t img_bytes(const Img& im);
     bool begin_cmd();
     void end_pass();
     void barrier(Img& im, VkImageLayout to);

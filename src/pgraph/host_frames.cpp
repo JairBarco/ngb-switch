@@ -291,6 +291,11 @@ std::string HostFrames::summary() const {
                       w.vertex_bytes / 1048576.0, (unsigned long long)w.ring_flushes, w.pipeline_ms, w.pipeline_max_ms,
                       w.fence_wait_max_ms);
         out += t;
+        std::snprintf(t, sizeof t, "\npgraph: memory rings_mb=%.1f ring_grows=%llu targets_mb=%.1f target_peak_mb=%.1f evicted=%llu",
+                      impl_->vk.ring_bytes() / 1048576.0, (unsigned long long)w.ring_grows,
+                      impl_->vk.target_bytes() / 1048576.0, w.target_peak_bytes / 1048576.0,
+                      (unsigned long long)w.targets_evicted);
+        out += t;
     }
     out += "\npgraph: features=";
     {
