@@ -17,21 +17,26 @@ jobs:
       contents: read
       packages: write
     env:
-      SRC: docker.io/devkitpro/devkita64:20260219@sha256:1fc388c3a0d34bd2045a6dadcb1020e069d5f876a187fd705de14b4440c00282
+      DIGEST: sha256:1fc388c3a0d34bd2045a6dadcb1020e069d5f876a187fd705de14b4440c00282
       DST: ghcr.io/jairbarco/devkita64:20260219
     steps:
       - name: Log in to GHCR with the workflow token
         run: echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
       - name: Copy the image by digest (all platforms, same manifest), with retries
+        # Docker Hub rate-limits shared runner IPs (HTTP 429 on the token endpoint), so try Google's public Docker Hub
+        # cache first and Docker Hub second. The manifest is addressed by digest, so either source is content-verified.
+        # No --annotation: it would rewrite the index and change the digest.
         run: |
-          for i in 1 2 3 4 5; do
-            docker buildx imagetools create --annotation "index:org.opencontainers.image.source=https://github.com/${{ github.repository }}" \
-              -t "$DST" "$SRC" && ok=1 && break
-            echo "attempt $i failed; backing off"; sleep $((i * 20))
+          for i in 1 2 3 4; do
+            for src in mirror.gcr.io docker.io; do
+              if docker buildx imagetools create -t "$DST" "$src/devkitpro/devkita64@$DIGEST"; then ok=1; echo "source: $src" >> "$GITHUB_STEP_SUMMARY"; break 2; fi
+            done
+            echo "attempt $i failed; backing off"; sleep $((i * 30))
           done
           test "${ok:-0}" = 1
       - name: Compare manifest digests
         run: |
-          docker buildx imagetools inspect "$SRC" | grep -m1 '^Digest:' | tee /tmp/src.digest
-          docker buildx imagetools inspect "$DST" | grep -m1 '^Digest:' | tee /tmp/dst.digest
-          echo "source: $(cat /tmp/src.digest)  ghcr: $(cat /tmp/dst.digest)" >> "$GITHUB_STEP_SUMMARY"
+          dst=$(docker buildx imagetools inspect "$DST" | sed -n 's/^Digest: *//p' | head -1)
+          echo "pinned: $DIGEST  ghcr: $dst" | tee -a "$GITHUB_STEP_SUMMARY"
+          docker buildx imagetools inspect "$DST" >> "$GITHUB_STEP_SUMMARY"
+          test "$dst" = "$DIGEST"
