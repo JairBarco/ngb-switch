@@ -220,6 +220,44 @@ def manual_functions_file(ann_dir: Optional[str], dest: str) -> Optional[str]:
     return p
 
 
+VTABLE_METHODS = ("vtable_thunk", "vtable_scan", "vtable_ctor")
+PAD_BYTE = 0xCC         # int3: the compiler's padding between functions
+
+
+def vtable_padding_seeds(identified: Iterable[Dict], functions: Iterable[Dict],
+                         byte_at: Callable[[int], Optional[int]]) -> List[Dict]:
+    """Function starts that func_id found in a vtable but disasm did not discover, as `--seed-functions` entries.
+
+    A virtual method that is reached only through its vtable has no direct call, so disasm can fold it into the
+    padding run after the function before it, and the lift then has no body for it: every call through that vtable
+    slot becomes an icall miss that skips the call and returns eax = 0, and the caller goes on with a wrong result.
+    func_id still lists such a start (method vtable_*), but it also lists slots that point into the middle of code or
+    at data. Only a start right after int3 padding is taken: the byte before it is 0xCC (padding, never the last byte
+    of a function the compiler emitted) and its own first byte is not. `byte_at(va)` returns the byte at a VA inside
+    an executable section, or None.
+    """
+    known = set()
+    for f in functions:
+        try:
+            known.add(int(f["start"], 16))
+        except (KeyError, TypeError, ValueError):
+            continue
+    out: Dict[int, Dict] = {}
+    for f in identified:
+        if not isinstance(f, dict) or f.get("method") not in VTABLE_METHODS:
+            continue
+        try:
+            va = int(f["start"], 16)
+        except (KeyError, TypeError, ValueError):
+            continue
+        if va in known or va in out:
+            continue
+        before, first = byte_at(va - 1), byte_at(va)
+        if before == PAD_BYTE and first is not None and first != PAD_BYTE:
+            out[va] = {"start": "0x%08X" % va, "note": "ngb discover: vtable start after int3 padding"}
+    return [out[k] for k in sorted(out)]
+
+
 def count_json_list(path: str) -> int:
     try:
         with open(path, "r", encoding="utf-8") as fh:
