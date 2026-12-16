@@ -2,11 +2,23 @@
 #include "pgraph_tap.hpp"
 
 #include <chrono>
+#include <ctime>
 
 namespace ngb::pgraph {
 
 namespace {
 constexpr std::uint32_t kFlipIncrementWrite = 0x012C;
+
+// Render-thread CPU time (busy_cpu_us). 0 where the C library has no per-thread clock (newlib on the Switch).
+inline std::int64_t thread_cpu_us() {
+#ifdef CLOCK_THREAD_CPUTIME_ID
+    timespec ts{};
+    clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts);
+    return static_cast<std::int64_t>(ts.tv_sec) * 1000000 + ts.tv_nsec / 1000;
+#else
+    return 0;
+#endif
+}
 
 inline std::int64_t now_us() {
     return std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
@@ -113,9 +125,10 @@ void PgraphTap::run() {
         // Release the copied slots before decoding, except a flip: it must be fully processed (frame rendered)
         // before the producer, which waits for it, resumes.
         tail_.store(t + n - (flip ? 1 : 0), std::memory_order_release);
-        const std::int64_t t0 = now_us();
+        const std::int64_t t0 = now_us(), c0 = thread_cpu_us();
         consumer_->batch(buf.get(), n);
         busy_us_.fetch_add(static_cast<std::uint64_t>(now_us() - t0), std::memory_order_relaxed);
+        busy_cpu_us_.fetch_add(static_cast<std::uint64_t>(thread_cpu_us() - c0), std::memory_order_relaxed);
         batches_.fetch_add(1, std::memory_order_relaxed);
         if (flip) tail_.store(t + n, std::memory_order_release);
     }
@@ -132,6 +145,7 @@ PgraphTap::Counters PgraphTap::counters() const {
     c.full_wait_us = full_wait_us_.load(std::memory_order_relaxed);
     c.batches = batches_.load(std::memory_order_relaxed);
     c.busy_us = busy_us_.load(std::memory_order_relaxed);
+    c.busy_cpu_us = busy_cpu_us_.load(std::memory_order_relaxed);
     return c;
 }
 

@@ -33,6 +33,10 @@ public:
     bool resize(present::Extent e) override;
     bool submit(const present::Image& frame) override;
     bool clear_present(present::Color c) override;
+    // Zero-copy present (ADR 0025 amendment 6): the recorder writes the acquired swapchain image itself (a blit of the
+    // renderer's snapshot plus the overlay, src/pgraph/vk_compositor); no staging upload.
+    bool submit_gpu(const present::GpuRecorder& rec) override;
+    bool gpu_capable() const override { return dev_ != VK_NULL_HANDLE; }
     void close() override;
     // R-06: releases the swapchain and the surface (NWindow free for another backend) but keeps the device and its
     // queue for a renderer that may still use them; close() later destroys the rest.
@@ -56,6 +60,7 @@ public:
     VkPhysicalDevice physical_device() const { return phys_; }
     VkDevice device() const { return dev_; }
     VkQueue queue() const { return queue_; }
+    bool anisotropy_enabled() const { return dev_ != VK_NULL_HANDLE && info_.sampler_anisotropy; }
     static PFN_vkGetInstanceProcAddr instance_proc_addr();   // NXVK's static ICD entry (vk_icdGetInstanceProcAddr)
     // The lock every user of the shared queue holds around vkQueueSubmit / vkQueuePresentKHR / vkDeviceWaitIdle only
     // (R-06): fence waits and the acquire (the vsync wait) run without it, so the renderer never waits for vsync.
@@ -64,6 +69,9 @@ public:
     bool fatal() const {
         return rc_ == VK_ERROR_DEVICE_LOST || rc_ == VK_ERROR_OUT_OF_DEVICE_MEMORY || rc_ == VK_ERROR_OUT_OF_HOST_MEMORY;
     }
+    // The last frame returned false only because it was dropped for a recoverable reason (acquire timeout, or
+    // OUT_OF_DATE at present: the swapchain is recreated by the next frame). Not a failure of the present path.
+    bool frame_dropped() const { return dropped_; }
 
 private:
     static constexpr std::uint32_t kInFlight = 2;
@@ -80,7 +88,7 @@ private:
         bool staging_coherent = true;
     };
 
-    enum class Op : std::uint8_t { Clear, Upload };
+    enum class Op : std::uint8_t { Clear, Upload, Gpu };
 
     bool fail(const char* step, VkResult r);
     bool load_instance_fns();
@@ -96,7 +104,7 @@ private:
     bool ensure_staging(Slot& s, VkDeviceSize bytes);
     void free_staging(Slot& s);
     bool recreate(present::Extent e);
-    bool frame(Op op, present::Color c, const present::Image* img);
+    bool frame(Op op, present::Color c, const present::Image* img, const present::GpuRecorder* rec = nullptr);
 
     // Entry points, resolved at open().
 #define NGB_VK_INSTANCE_FNS(X)                                                                                         \
@@ -143,6 +151,8 @@ private:
     const char* fail_step_ = "";
     VkResult rc_ = VK_SUCCESS;
     std::mutex* qlock_ = nullptr;
+    bool rec_failed_ = false;
+    bool dropped_ = false;
     struct QueueGuard {
         std::mutex* m;
         explicit QueueGuard(std::mutex* mm) : m(mm) { if (m) m->lock(); }

@@ -64,7 +64,7 @@ NXVK_BUILD_HINT = "docker buildx build --platform linux/amd64 --load -t %s docke
 # glslang that compiles the renderer's shaders (R-07). Keep in step with GLSLANG_TAG in docker/Dockerfile and docs/ATTRIBUTION.md.
 PINNED_GLSLANG = "16.7.0"
 SPV_DIR = "spv"     # in the staged tree, so the same relative path works natively and in the container
-SPV_HEADERS = ("pgraph_frag_spv.h", "pgraph_vert_spv.h")
+SPV_HEADERS = ("pgraph_frag_spv.h", "pgraph_vert_spv.h", "overlay_vert_spv.h", "overlay_frag_spv.h")
 
 Runner = Callable[..., subprocess.CompletedProcess]
 

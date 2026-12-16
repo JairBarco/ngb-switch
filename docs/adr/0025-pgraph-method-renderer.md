@@ -147,3 +147,65 @@ Changes (standing policy: take the recommended option):
   render thread switches Kelvin to the CPU reference renderer (`GameFrames::gpu_lost`) and the main loop switches the
   display to the libnx framebuffer (`DisplayStack::fallback_to_framebuffer`), destroying the device only after the
   renderer released it. Host-tested with a renderer stand-in; console behaviour is **unverified**.
+
+## Amendment 6: zero-copy present, consumer side, and the overlay on the GPU (2026-12-16, standing policy)
+
+Closes GFX-13 and the F3 part of R-08 (overlay composited on the GPU, M6-4).
+- **Seam:** `present::Backend::submit_gpu(GpuRecorder)` / `Presenter::present_gpu()`. The backend acquires an image,
+  moves it to TRANSFER_DST, lets the recorder write it (Vulkan handles travel as integers, so `src/present` stays free
+  of Vulkan), then transitions from the layout and stage the recorder reports to PRESENT_SRC and presents. The CPU
+  `submit()` path is unchanged and remains the fallback.
+- **`src/pgraph/vk_compositor.*`:** blits the renderer's `GpuFrame` into the whole target (linear filter when scaled;
+  the CPU path's `present_over` stretches the same way), or clears it when there is no game frame yet, then draws the
+  overlay `DrawList` on the GPU: one quad per rectangle or glyph, the overlay's 8x16 font in an R8 atlas, and the same
+  straight-alpha blend as `raster.cpp`. Per-slot vertex and glyph staging buffers are reused once the backend's slot
+  fence is signalled.
+- **Hand-off:** same device and same queue, so the snapshot's submit precedes the blit in submission order, and a
+  pipeline barrier is enough (no fence wait, no semaphore). The image the presenter holds is passed to `snapshot()`
+  as `avoid` and is never overwritten (three present images). A fresh snapshot the presenter has not taken yet is
+  withdrawn while the next snapshot is taken (it may be the image rewritten), so `take_gpu()` never hands out an image
+  being copied into or destroyed. The queue lock is held only around submit, present and idle (amendment 5).
+- **Switch:** `VkBackend::submit_gpu`; the game NRO opens a `VkCompositor` on the shared device when the renderer is
+  on Vulkan (`PRESENT_PATH zero-copy`). It falls back to readback and CPU composition if the compositor does not open
+  or the compositor fails to record a frame without a device loss (`PRESENT_PATH readback reason=...`). OUT_OF_DATE at
+  present and an acquire timeout only drop that frame (`VkBackend::frame_dropped()`); the next frame recreates the
+  swapchain and the compositor drops its views of the old images (`GpuTarget::generation`). Device loss follows R-06
+  (amendment 5).
+- **Host:** `VkOffscreenBackend` stands in for the swapchain (MoltenVK, lavapipe). The host harness presents through
+  it at the handheld output size and reads back only the frames it writes as PNG.
+- **Goldens (synthetic):** `tests/pgraph/golden/present_overlay.pam` (the overlay over a renderer frame, RGBA and BGRA
+  targets) and `present_scaled.pam` (64x48 to 200x150 with a linear blit, plus the overlay). Each golden is the CPU
+  reference, and the test checks that reference against the stored file. Apple M1: max delta 0 for the overlay and
+  1 for the scaled output.
+- Console and emulator: **not run** (unverified).
+
+## Amendment 7: settings drive renderer quality (R-08 / F2) (2026-12-16, standing policy)
+
+`gfx::NvRenderer::set_quality(NvQuality)`, implemented by `VkNvRenderer` (the CPU reference renderer stays at 1x):
+- **Internal resolution:** every colour and depth target is the guest surface size times `scale` (0.5 to 3, clamped
+  to 4096). Scissors and depth clears are scaled edge by edge. Vertices are already in clip space, so the viewport
+  follows the target. The game NRO takes the scale from the active profile's render height over the title's 480 lines:
+  handheld 720p is 1.5 (960x720), docked 1080p is 2.25 (1440x1080). The presenter scales the result to the output
+  (zero-copy blit, linear filter). Limits: render-to-texture and surface readback into guest memory are not
+  implemented, so the scaled targets never have to be resampled for the title (RENDERER.md §9-10 still apply when
+  they arrive).
+- **Anisotropic filtering:** 2 to 16 on samplers the title made trilinear (linear minification, linear between mip
+  levels, more than one level), capped at the device limit. Other samplers (UI, point-sampled) keep the title's
+  settings. The Switch `VkBackend` enables `samplerAnisotropy` when the device offers it.
+- **MSAA 2x/4x** (the highest the device supports for colour and depth up to the request): draws go to a
+  multisampled colour and depth pair per target, resolved into the 1x target only at a flip (`snapshot`/`read`), so
+  presentation, readback and the zero-copy path are unchanged. Pipelines and render passes are keyed by sample count.
+  FXAA (a cheaper post-AA) is not implemented; it stays an M7 item.
+- **Apply classes (ADR 0002):** all three are LIVE and take effect at the next flip (`GameFrames::set_quality` is
+  applied by the render thread after the frame's snapshot), so no frame is drawn half at one setting. A scale or
+  sample-count change re-creates each target at its next use; its contents are lost until the title's next clear.
+  An anisotropy change only selects other samplers. The game NRO re-applies on every settings apply and on a
+  docked/handheld change (`RENDER_QUALITY` milestone). The overlay shows anisotropy and MSAA as "applies now"
+  (`overlay::Capabilities::aniso_live`/`msaa_live` default to true; goldens and docs/img/overlay re-blessed).
+- **Lower detail under load:** not a renderer setting. It is a game-side hook (ADR 0002 §4) that stays with the
+  recompilation work.
+- **Tests (synthetic):** every Kelvin stream at 2x, box-downscaled, against the 1x goldens; every stream with MSAA 4x
+  against the goldens (only edges differ); anisotropy 16 on the mipmapped stream; the GameFrames quality change
+  takes effect at the flip boundary. Host harness: `NGB_PGRAPH_SCALE`, `NGB_PGRAPH_ANISO`, `NGB_PGRAPH_MSAA`, and
+  `--overlay-chord-frame K` (holds Minus+R, runs the settings overlay and draws it on the GPU; counts only). Costs on
+  the Switch are **unmeasured** (SETTINGS_GFX_MATRIX.md §4).

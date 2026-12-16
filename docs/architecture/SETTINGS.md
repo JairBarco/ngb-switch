@@ -105,7 +105,7 @@ Implemented in `src/overlay/`: see [OVERLAY_MENU.md](OVERLAY_MENU.md) and [ADR 0
 - Pages: Graphics (profile being edited shown at top, with "editing: docked/handheld" switch; defaults to the active mode),
   Input, General, Info (resolved resolution, fps, frame time, warnings from loading).
 - Each row shows when a change applies: green = immediately, yellow = after restart or scene change, grey = read-only (adopted
-  from nfsmw-nx's colour scheme). Resolution, fps cap, vsync, overlay and layout apply immediately; shadow quality/anisotropic depend on the renderer.
+  from nfsmw-nx's colour scheme). Resolution, fps cap, vsync, overlay and layout apply immediately; anisotropic and MSAA apply at the next frame (F2); shadow quality depends on the renderer.
 - Edits go to a working copy. "Apply" keeps them for this session; "Save" writes the file. "Reset page" restores defaults.
   Changing resolution shows a 10 s "keep this setting?" confirmation that reverts automatically (prevents black-screen lockouts).
 - Operation-mode change while the game runs: re-resolve via `resolve()` and apply; no menu action needed.
