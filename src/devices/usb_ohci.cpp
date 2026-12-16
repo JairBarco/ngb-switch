@@ -49,8 +49,15 @@ void OhciController::wr(uint32_t off, uint32_t v) {
     case HcControl: R(HcControl) = v & 0x7FF; return;
     case HcCommandStatus:
         if (v & HCR) {
+            // A software reset leaves the controller in UsbSuspend, keeps HcControl.InterruptRouting and does not
+            // reset the root hub (section 7.1.2): its descriptor, status and port registers survive.
+            uint32_t keep[(HcRhPortStatus + 4 * kPorts - HcRhDescriptorA) / 4];
+            std::memcpy(keep, &r_[HcRhDescriptorA / 4], sizeof keep);
+            const uint32_t ir = R(HcControl) & IR;
             reset();
-            R(HcControl) = HCFS_SUSPEND;  // a software reset leaves the controller in UsbSuspend (section 7.1.2)
+            std::memcpy(&r_[HcRhDescriptorA / 4], keep, sizeof keep);
+            R(HcControl) = HCFS_SUSPEND | ir;
+            update_irq();
             return;
         }
         R(HcCommandStatus) |= v & (CLF | BLF | OCR);
@@ -390,13 +397,19 @@ bool OhciController::run_ed(uint32_t ed, unsigned& budget) {
             if ((cbp & ~0xFFFu) != (be & ~0xFFFu) && n >= 0x1000 - (cbp & 0xFFF))
                 new_cbp = (be & ~0xFFFu) + (n - (0x1000 - (cbp & 0xFFF)));
         }
-        // Retire: condition code, error count 0, data toggle taken from the TD (MSB set: toggle from the TD).
-        wr32(td, (t0 & ~((0xFu << 28) | (3u << 26))) | (cc << 28));
+        // Data toggle (section 4.3.1.3.4): the first packet uses T[0] when T[1] is set, else the ED's toggleCarry;
+        // each packet sent flips it. Devices here never check toggles, but the driver reads both back.
+        const uint32_t mps = (d0 >> 16) & 0x7FF;
+        const uint32_t packets = cc == CC_NOERROR ? (mps && n > mps ? (n + mps - 1) / mps : 1u) : 0u;
+        const uint32_t toggle = (((t0 >> 25) & 1u) ? (t0 >> 24) : (headp >> 1)) & 1u;
+        const uint32_t next_toggle = (toggle ^ packets) & 1u;
+        // Retire: condition code, error count 0, T = (from TD, next toggle).
+        wr32(td, (t0 & ~((0xFu << 28) | (3u << 26) | (3u << 24))) | (cc << 28) | (2u | next_toggle) << 24);
         wr32(td + 4, cc == CC_NOERROR || n < len ? new_cbp : cbp);
         wr32(td + 8, done_head_);
         done_head_ = td;
         R(HcDoneHead) = done_head_;
-        headp = (next & ~0xFu) | (headp & 2u) | (cc != CC_NOERROR ? 1u : 0u);
+        headp = (next & ~0xFu) | (next_toggle << 1) | (cc != CC_NOERROR ? 1u : 0u);
         wr32(ed + 8, headp);
         ++st_.tds;
         --budget;
@@ -405,7 +418,7 @@ bool OhciController::run_ed(uint32_t ed, unsigned& budget) {
     return retired;
 }
 
-unsigned OhciController::run_list(uint32_t head, bool, unsigned budget) {
+unsigned OhciController::run_list(uint32_t head, bool, unsigned& budget) {
     unsigned pending = 0;
     for (unsigned i = 0; head && i < kEdLimit && budget; ++i) {
         run_ed(head, budget);

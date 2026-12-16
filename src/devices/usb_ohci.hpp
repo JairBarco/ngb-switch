@@ -102,7 +102,7 @@ public:
         OC = 1u << 30, MIE = 1u << 31,
     };
     // HcControl.
-    enum : uint32_t { PLE = 1u << 2, IE = 1u << 3, CLE = 1u << 4, BLE = 1u << 5, HCFS_MASK = 3u << 6 };
+    enum : uint32_t { PLE = 1u << 2, IE = 1u << 3, CLE = 1u << 4, BLE = 1u << 5, HCFS_MASK = 3u << 6, IR = 1u << 8 };
     enum : uint32_t { HCFS_RESET = 0u << 6, HCFS_RESUME = 1u << 6, HCFS_OPERATIONAL = 2u << 6, HCFS_SUSPEND = 3u << 6 };
     // HcCommandStatus.
     enum : uint32_t { HCR = 1u << 0, CLF = 1u << 1, BLF = 1u << 2, OCR = 1u << 3 };
@@ -150,7 +150,7 @@ private:
     void raise(uint32_t bits);
     void update_irq();
     void frame();
-    unsigned run_list(uint32_t head, bool periodic, unsigned budget);
+    unsigned run_list(uint32_t head, bool periodic, unsigned& budget);  // budget: TDs left this frame
     bool run_ed(uint32_t ed, unsigned& budget);  // true if any TD was retired
     UsbDevice* device_at(uint8_t addr) const;
     uint32_t rd32(uint32_t pa) const;

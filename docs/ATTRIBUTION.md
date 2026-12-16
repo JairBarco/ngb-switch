@@ -145,3 +145,17 @@ the exact commit was not recorded (unverified). Working assumption, not legal ad
 | xboxdevwiki.net AC97 | https://xboxdevwiki.net/AC97 | read 2026-12-15 | wiki text (no code taken) | Read for facts | Bus-master block at window offset 0x100, S/PDIF channel at 0x170 (one source, unverified) |
 | ngbrecomp `xboxrecomp/src/apu/apu_dsp.c` | https://github.com/gamboozino/ngbrecomp/tree/7f884229d785780dc1ca5bd520352632ffe57b99 | `7f884229d785` (as listed above; unverified for this file) | MIT (`xboxrecomp/`) | Read for facts | That the GP DSP command doorbell can be acknowledged without emulating the DSP (`Apu::frame`) |
 | nxdk `lib/xboxkrnl/xboxkrnl.h`; Cxbx-Reloaded `src/core/kernel/exports/EmuKrnlOb.cpp` | https://github.com/XboxDev/nxdk/blob/848bc0e9b4cf/lib/xboxkrnl/xboxkrnl.h, https://github.com/Cxbx-Reloaded/Cxbx-Reloaded/tree/585c49a50af1 | `848bc0e9b4cf`; `585c49a50af1` (unverified for this file) | CC0-1.0; GPL-2.0-or-later | Read for facts | `ObDosDevicesDirectory()` = (HANDLE)-3, `ObWin32NamedObjectsDirectory()` = (HANDLE)-4 (`src/kshim/kernel.hpp`) |
+
+### USB OHCI host controller, hub and XID gamepad (M4 input, PR #68)
+
+Read for facts only; no code copied. Versions marked "not pinned" were read at the repository head on 2026-12-15 and
+the exact commit was not recorded (unverified). Working assumption, not legal advice, lawyer review owed.
+
+| Source | URL | Version read | Licence (as read) | Status | Facts used |
+|---|---|---|---|---|---|
+| Open Host Controller Interface Specification for USB, release 1.0a (Compaq, Microsoft, National Semiconductor, 1999) | specification PDF (URL not recorded, unverified) | 1.0a | specification text (no code taken) | Read for facts | Register offsets, reset values and write semantics, ED/TD/HCCA layouts, done queue and WritebackDoneHead, data toggle, root-hub port status (`src/devices/usb_ohci.*`) |
+| USB 2.0 specification, chapter 11 (hub class) | https://www.usb.org/document-library/usb-20-specification | 2.0 | specification text (no code taken) | Read for facts | Hub descriptor, port status/change bits, hub class requests (`UsbHub`) |
+| xboxdevwiki.net Xbox Input Devices, USB, Memory | https://xboxdevwiki.net/Xbox_Input_Devices, https://xboxdevwiki.net/USB, https://xboxdevwiki.net/Memory | read 2026-12-15 | wiki text (no code taken) | Read for facts | XID descriptor and capability layout, 20-byte input / 6-byte rumble reports, vendor/product ids, OHCI windows and root-port count (one source each, unverified) |
+| xemu `hw/xbox/xid-gamepad.c`, `ui/xemu-input.c` | https://github.com/xemu-project/xemu/tree/master/hw/xbox | not pinned (read 2026-12-15) | GPL-2.0-or-later / LGPL-2.1-or-later per file headers (unverified) | Read for facts | XID descriptor values; 3-port hub per controller port with the pad on hub port 1; player-to-root-port wiring (`xid_gamepad.*`, `rt_boot.cpp`) |
+| nxdk `lib/xid/` | https://github.com/XboxDev/nxdk | not pinned (as row above) | per-file SPDX (unverified) | Read for facts | Report layout cross-check |
+| ngbrecomp `xboxrecomp/src/usb/ohci.c`, `usb_gamepad.c` | https://github.com/gamboozino/ngbrecomp/tree/7f884229d785780dc1ca5bd520352632ffe57b99 | `7f884229d785` | MIT (`xboxrecomp/`) | Read for facts | Which OHCI registers the title's USB stack touches; gamepad descriptor values |

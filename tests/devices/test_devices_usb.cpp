@@ -164,6 +164,62 @@ TEST(enumerate_gamepad_and_poll_reports) {
     CHECK((r32(Rig::IED + 8) & ~0xFu) == tail + 0x10 && g.pad.reports() == 2);
 }
 
+TEST(malformed_guest_lists_are_bounded) {
+    // Untrusted guest pointers: a self-linked ED, a self-linked TD, a TD outside RAM, BE below CBP. tick() must
+    // return, stay inside RAM and retire at most the per-frame TD budget (64) across all lists.
+    Rig g;
+    g.w(O::HcHCCA, Rig::HCCA);
+    g.w(O::HcRhPortStatus, O::PRS);
+    w32(Rig::CED, 0 | (8u << 16));
+    w32(Rig::CED + 4, Rig::TDS + 0x100);  // tail never reached
+    w32(Rig::CED + 8, Rig::TDS);
+    w32(Rig::CED + 12, Rig::CED);         // ED cycle
+    g.td(0, 2, Rig::BUF, 8, Rig::TDS);    // TD cycle
+    w32(Rig::IED, 0 | (2u << 11) | (8u << 16));
+    w32(Rig::IED + 4, 0);
+    w32(Rig::IED + 8, 0xFFFFFF00u);       // TD outside RAM
+    w32(Rig::IED + 12, Rig::IED);
+    for (uint32_t i = 0; i < 32; ++i) w32(Rig::HCCA + 4 * i, Rig::IED);
+    g.w(O::HcControlHeadED, Rig::CED);
+    g.w(O::HcControl, O::HCFS_OPERATIONAL | O::CLE | O::PLE);
+    g.w(O::HcCommandStatus, O::CLF);
+    const unsigned retired = g.hc.tick(1);
+    CHECK(retired <= 64 && retired > 0);
+    CHECK(g.hc.tick(3) <= 3 * 64);
+    // BE below CBP on the same page: the length is clamped, the copy stays within the staging buffer and RAM.
+    Rig h;
+    h.w(O::HcHCCA, Rig::HCCA);
+    h.w(O::HcRhPortStatus, O::PRS);
+    const uint32_t t = h.td(0, 2, Rig::BUF + 0x80, 8, Rig::TDS + 0x10);
+    w32(t + 12, Rig::BUF);
+    w32(Rig::CED, 0 | (8u << 16));
+    w32(Rig::CED + 4, Rig::TDS + 0x10);
+    w32(Rig::CED + 8, Rig::TDS);
+    h.w(O::HcControlHeadED, Rig::CED);
+    h.w(O::HcControl, O::HCFS_OPERATIONAL | O::CLE);
+    h.w(O::HcCommandStatus, O::CLF);
+    CHECK(h.hc.tick(1) == 1);
+}
+
+TEST(toggle_carry_and_software_reset_keep_root_hub) {
+    Rig g;
+    g.w(O::HcHCCA, Rig::HCCA);
+    g.w(O::HcControlHeadED, Rig::CED);
+    g.w(O::HcRhPortStatus, O::PRS);
+    g.w(O::HcControl, O::HCFS_OPERATIONAL | O::CLE | O::IR);
+    const uint8_t get_dev[8] = {0x80, 6, 0, 1, 0, 0, 18, 0};
+    CHECK(g.control(0, get_dev, true, 18) == 18);
+    // Three TDs with toggle from the ED (T = 00): carry 0 -> SETUP 1 packet -> 1, IN 18 bytes / MPS 64 -> 0,
+    // status -> 1. Each retired TD records T[1] = 1 and the next toggle.
+    CHECK((r32(Rig::CED + 8) & 2u) == 2u);
+    CHECK(((r32(Rig::TDS) >> 24) & 3u) == 3u && ((r32(Rig::TDS + 0x10) >> 24) & 3u) == 2u);
+    const uint32_t ps = g.r(O::HcRhPortStatus);
+    CHECK(ps & O::PES);
+    g.w(O::HcCommandStatus, O::HCR);
+    CHECK(g.r(O::HcRhPortStatus) == ps && (g.r(O::HcControl) & O::IR));
+    CHECK((g.r(O::HcControl) & O::HCFS_MASK) == O::HCFS_SUSPEND);
+}
+
 TEST(rumble_output_report_reaches_the_source) {
     Rig g;
     const uint8_t setup_cfg[8] = {0x00, 9, 1, 0, 0, 0, 0, 0};

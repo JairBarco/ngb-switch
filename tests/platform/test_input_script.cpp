@@ -2,6 +2,9 @@
 // Scripted gamepad input (src/platform/input_script.*): parsing, timing, chords, repeats, ports. Synthetic scripts.
 #include "input_script.hpp"
 
+#include <cstdint>
+#include <string>
+
 #include "check.hpp"
 
 using namespace ngb::platform;
@@ -37,4 +40,25 @@ TEST(bad_lines_are_rejected) {
     CHECK(!s.parse("100 10 a 7", err));       // port out of range
     CHECK(!s.parse("repeat 0 10 a", err));    // repeat period must be positive
     CHECK(s.size() == 1);                     // a failed parse keeps the previous script
+}
+
+TEST(malformed_input_never_crashes) {
+    // Garbage, truncated lines, huge numbers and binary bytes: parse either loads or reports a line, never crashes.
+    InputScript s;
+    std::string err;
+    const char* bad[] = {"repeat", "repeat 10", "repeat 10 5 a 1 2 3", "1 2 a+", "1 2 +a", "1 2 lx", "1 2 lx++",
+                         "1 2 a 99999999999999999999999", "-1 2 a", "1 -2 a", "1 2 a -1", "1 2 \xff\xfe",
+                         "repeat -5 1 a", "1 2 a 4"};
+    for (const char* b : bad) {
+        s.parse(b, err);
+        (void)s.state(0, 1000);
+    }
+    CHECK(s.parse("99999999999999999999 99999999999999999999 a", err));  // saturates, no overflow in state()
+    (void)s.state(0, INT64_MAX);
+    CHECK(s.parse("repeat 1 9223372036854775807 a 0 3", err) && s.state(3, INT64_MAX).analog[XA_A] == 0xFF);
+    s.parse(std::string("1 2 a\0b", 7), err);
+    std::string noise;
+    for (int i = 0; i < 4096; ++i) noise += static_cast<char>((i * 131 + 7) & 0xFF);
+    s.parse(noise, err);
+    CHECK(true);
 }
