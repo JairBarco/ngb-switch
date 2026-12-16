@@ -63,5 +63,5 @@ jobs:
       - name: Configure, build and run the glue tests with ctest
         run: |
           cmake -S . -B build-cmake -DCMAKE_BUILD_TYPE=Debug
-          cmake --build build-cmake -j "$(nproc)" --target glue_exports_test glue_game_test glue_interrupts_test
+          cmake --build build-cmake -j "$(nproc)" --target glue_exports_test glue_game_test glue_interrupts_test glue_service_test
           ctest --test-dir build-cmake -R '^glue_' --output-on-failure
