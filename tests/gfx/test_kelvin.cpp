@@ -143,6 +143,21 @@ TEST(unimplemented_counted_and_logged_once) {
     CHECK_EQ(logs, 2);
 }
 
+// Guest-controlled index and range lists are capped per BEGIN/END (1 Mi vertices); the excess is counted, not stored.
+TEST(draw_batch_is_capped) {
+    NvCpuRenderer r;
+    Kelvin k(r, nullptr);
+    for (int i = 0; i < 4096; ++i) k.method(0x97, 0x1810, 0xFF000000u);  // DRAW_ARRAYS 256 vertices: exactly 1 Mi
+    CHECK_EQ(k.stats().unsupported_features, 0u);
+    k.method(0x97, 0x1810, 0x00000000u);  // one more vertex: refused
+    k.method(0x97, 0x1808, 7);            // ARRAY_ELEMENT32 has its own list: fits
+    CHECK_EQ(k.stats().unsupported_features, 1u);
+    k.method(0x97, 0x17FC, 0);            // END without BEGIN: no draw, lists reset
+    k.method(0x97, 0x1810, 0xFF000000u);  // room again
+    CHECK_EQ(k.stats().unsupported_features, 1u);
+    CHECK_EQ(k.stats().draws, 0u);
+}
+
 TEST(golden_streams_cpu_reference) {
     const bool bless = std::getenv("NGB_BLESS") != nullptr;
     for (ngbt_nv::Stream& s : ngbt_nv::all_scenes()) {

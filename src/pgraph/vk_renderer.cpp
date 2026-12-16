@@ -17,6 +17,7 @@ using gfx::NvSurface;
 using gfx::NvVertex;
 
 namespace {
+constexpr std::size_t kMaxTextures = 4096;
 constexpr VkFormat kFormat = VK_FORMAT_R8G8B8A8_UNORM;
 constexpr VkDeviceSize kVtxRing = 8u << 20, kUboRing = 4u << 20, kStaging = 32u << 20;
 constexpr std::uint32_t kMaxSets = 1024;
@@ -568,12 +569,6 @@ VkNvRenderer::Img* VkNvRenderer::texture(const gfx::NvTexture& t) {
     const VkDeviceSize bytes = t.rgba.size();
     if (bytes > staging_.size) return nullptr;
     if (staging_.used + bytes > staging_.size && !submit_and_wait()) return nullptr;
-    if (textures_.size() > 4096) {  // crude cap; a real cache evicts by age (RENDERER.md §8)
-        submit_and_wait();
-        vk_.DeviceWaitIdle(dev_);
-        for (auto& x : textures_) destroy_image(x.second);
-        textures_.clear();
-    }
     Img im;
     if (!create_image(t.w, t.h, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, &im)) return nullptr;
     if (!begin_cmd()) return nullptr;
@@ -629,6 +624,14 @@ void VkNvRenderer::draw_internal(const NvSurface& s, const NvDrawState& st, cons
     if (vbytes > vtx_.size) return;
     if (vtx_.used + vbytes > vtx_.size || ubo_.used + kUberBytes + ubo_align_ > ubo_.size || dsets_used_ >= kMaxSets)
         if (!submit_and_wait()) return;
+    // Texture cache cap (crude; a real cache evicts by age, RENDERER.md §8). Trimmed here, before this draw looks up
+    // its stages, so no Img* taken for an earlier stage of the same draw is destroyed under it.
+    if (textures_.size() + 4 > kMaxTextures) {
+        if (!submit_and_wait()) return;
+        vk_.DeviceWaitIdle(dev_);
+        for (auto& x : textures_) destroy_image(x.second);
+        textures_.clear();
+    }
     if (!begin_cmd()) return;
     Img* tgt = target(s);
     if (!tgt) return;

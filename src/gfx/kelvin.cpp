@@ -134,6 +134,7 @@ void Kelvin::reset() {
     inline_array_.clear();
     elements_.clear();
     ranges_.clear();
+    range_vertices_ = 0;
     immediate_.clear();
 }
 
@@ -342,17 +343,32 @@ void Kelvin::method(std::uint32_t grclass, std::uint32_t m, std::uint32_t p) {
         inline_array_.clear();
         elements_.clear();
         ranges_.clear();
+        range_vertices_ = 0;
         immediate_.clear();
         return;
+    // Batches are guest-controlled: each list is capped at kMaxBatch entries (vertices or words) per BEGIN/END.
     case M_ARRAY_ELEMENT16:
-        elements_.push_back(p & 0xFFFF);
-        elements_.push_back(p >> 16);
+        if (batch_room(elements_.size() + 2)) {
+            elements_.push_back(p & 0xFFFF);
+            elements_.push_back(p >> 16);
+        }
         return;
-    case M_ARRAY_ELEMENT32: elements_.push_back(p); return;
-    case M_DRAW_ARRAYS: ranges_.emplace_back(p & 0x00FFFFFF, (p >> 24) + 1); return;
-    case M_INLINE_ARRAY: inline_array_.push_back(p); return;
+    case M_ARRAY_ELEMENT32: if (batch_room(elements_.size() + 1)) elements_.push_back(p); return;
+    case M_DRAW_ARRAYS:
+        if (batch_room(range_vertices_ + (p >> 24) + 1)) {
+            ranges_.emplace_back(p & 0x00FFFFFF, (p >> 24) + 1);
+            range_vertices_ += (p >> 24) + 1;
+        }
+        return;
+    case M_INLINE_ARRAY: if (batch_room(inline_array_.size() + 1)) inline_array_.push_back(p); return;
     default: unhandled(0x970000u | m); return;
     }
+}
+
+bool Kelvin::batch_room(std::size_t after) {
+    if (after <= kMaxBatch) return true;
+    feature("draw batch over 1 Mi entries (truncated)");
+    return false;
 }
 
 void Kelvin::clear_surface(std::uint32_t p) {
@@ -509,7 +525,7 @@ NvDrawState Kelvin::draw_state() {
 void Kelvin::finish_immediate_vertex() {
     std::array<Vec4f, kVpInputs> v;
     for (int i = 0; i < kVpInputs; ++i) v[static_cast<std::size_t>(i)] = attr_[static_cast<std::size_t>(i)].inline_value;
-    if (immediate_.size() < (1u << 20)) immediate_.push_back(v);
+    if (batch_room(immediate_.size() + 1)) immediate_.push_back(v);
 }
 
 namespace {

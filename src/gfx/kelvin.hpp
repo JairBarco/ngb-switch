@@ -84,6 +84,7 @@ private:
     void draw_end();
     bool fetch_array_vertex(std::uint32_t index, std::array<Vec4f, kVpInputs>* in);
     void finish_immediate_vertex();
+    bool batch_room(std::size_t after);
     void transform(const std::array<Vec4f, kVpInputs>& in, NvVertex* out);
     NvDrawState draw_state();
     NvTexStage texture_stage(int i, unsigned mode);
@@ -123,6 +124,8 @@ private:
     unsigned prim_ = 0;  // 0 = outside begin/end
     std::vector<std::uint32_t> inline_array_, elements_;
     std::vector<std::pair<std::uint32_t, std::uint32_t>> ranges_;  // DRAW_ARRAYS start, count
+    std::size_t range_vertices_ = 0;                                // sum of the counts in ranges_
+    static constexpr std::size_t kMaxBatch = std::size_t(1) << 20;   // per list, per BEGIN/END (guest-controlled)
     std::vector<std::array<Vec4f, kVpInputs>> immediate_;
 };
 
