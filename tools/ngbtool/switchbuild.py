@@ -228,6 +228,38 @@ def plan_vulkan(tc: Toolchain, env: Dict[str, str], want: Optional[bool], run: R
     return VulkanPlan(False, None, "Vulkan off: a wrapper toolchain cannot be checked for NXVK (pass --vulkan)")
 
 
+def glslang_version(env: Dict[str, str], run: Runner = subprocess.run) -> Optional[str]:
+    """First line of `glslangValidator --version` (GLSLANG=<path> overrides), or None when it does not run. SPIR-V
+    output depends on the glslang release (not pinned: brew or apt), so the build records it and fingerprints it."""
+    try:
+        r = run([env.get("GLSLANG") or "glslangValidator", "--version"], capture_output=True, text=True, timeout=30,
+                env=env)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if r.returncode != 0:
+        return None
+    lines = (r.stdout or "").strip().splitlines()
+    return lines[0].strip() if lines else ""
+
+
+def vulkan_fingerprint(option: Optional[bool], env: Dict[str, str], which=shutil.which,
+                       run: Runner = subprocess.run) -> Dict:
+    """What decides the Vulkan outcome of stage switch-build, for its fingerprint: the choice, and unless it is off,
+    whether auto finds NXVK and which glslang compiles the shaders. Without this a build made in auto mode before the
+    NXVK image or glslang existed would be reused after they appear."""
+    want = want_vulkan(option, env)
+    fp = {"want": want}
+    if want is False:
+        return fp
+    if want is None:
+        try:
+            fp["auto"] = plan_vulkan(find_toolchain(env, which, run), env, None, run).on
+        except ToolchainMissing:
+            fp["auto"] = None
+    fp["glslang"] = glslang_version(env, run)
+    return fp
+
+
 def generate_spv(repo_root: str, tree: str, env: Dict[str, str], run: Runner = subprocess.run) -> Optional[str]:
     """Writes the renderer's SPIR-V headers into <tree>/spv with the host's glslangValidator (scripts/gen-pgraph-spv.sh).
     Returns the tree-relative directory, or None when glslang is missing or fails (the build then uses the CPU
@@ -292,10 +324,12 @@ def build(repo_root: str, out_build: str, gen: str, toolkit: str, jobs: int, env
     stage_tree(repo_root, tree)
     plan = plan_vulkan(tc, env, want_vulkan(vulkan, env), run)
     log(plan.note)
-    spv = None
+    spv = glslang = None
     if plan.on:
         spv = generate_spv(repo_root, tree, env, run)
-        log("Vulkan renderer: SPIR-V headers generated (NGB_SPV_DIR=%s)" % spv if spv else
+        glslang = glslang_version(env, run) if spv else None
+        log("Vulkan renderer: SPIR-V headers generated (NGB_SPV_DIR=%s, %s)" % (spv, glslang or "glslang version unknown")
+            if spv else
             "Vulkan renderer off: glslangValidator not found or failed (brew install glslang, or GLSLANG=<path>); "
             "the game NRO presents with Vulkan and renders on the CPU reference renderer")
     cmd = command(tc, tree, gen, toolkit, jobs, env, plan, spv)
@@ -315,4 +349,4 @@ def build(repo_root: str, out_build: str, gen: str, toolkit: str, jobs: int, env
     dest = os.path.join(out_build, NRO)
     shutil.copy2(nro, dest)
     return {"toolchain": tc.kind, "nro": dest, "nro_bytes": os.path.getsize(dest), "jobs": jobs,
-            "vulkan": plan.on, "renderer": "vulkan" if spv else "cpu"}
+            "vulkan": plan.on, "renderer": "vulkan" if spv else "cpu", "glslang": glslang if spv else None}

@@ -402,7 +402,7 @@ def fp_switch(ctx):
     return {**fp_chain(ctx), "apply": ctx.state["stages"].get("apply-annotations", {}).get("fingerprint"),
             "makefile": _lock_digest(os.path.join(ctx.o.switch_src, "Makefile")),
             "src": _tree_digest(os.path.join(ctx.o.switch_src, "src")),
-            "vulkan": switchbuild.want_vulkan(ctx.o.vulkan, ctx.o.env)}
+            "vulkan": switchbuild.vulkan_fingerprint(ctx.o.vulkan, ctx.o.env)}
 
 
 def _tree_digest(root: str) -> str:

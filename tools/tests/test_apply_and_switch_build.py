@@ -373,6 +373,9 @@ REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)
 
 FAKE_GLSLANG = r'''#!%s
 import sys
+if sys.argv[1:] == ["--version"]:
+    print("Glslang Version: synthetic")
+    sys.exit(0)
 out = sys.argv[sys.argv.index("-o") + 1]
 with open(out, "w") as fh:
     fh.write("// fake spv for " + sys.argv[-1] + "\n")
@@ -430,6 +433,7 @@ class SwitchBuildVulkan(unittest.TestCase):
         r, notes, line = self.run_build(self.env(FAKE_DOCKER_IMAGES=switchbuild.NXVK_IMAGE))
         self.assertTrue(r["vulkan"])
         self.assertEqual(r["renderer"], "vulkan")
+        self.assertEqual(r["glslang"], "Glslang Version: synthetic")
         self.assertIn(" %s make APP=ngb-switch " % switchbuild.NXVK_IMAGE, line)
         self.assertIn("NGB_VULKAN=1 NGB_SPV_DIR=spv -j2", line)
         for h in switchbuild.SPV_HEADERS:
@@ -489,6 +493,17 @@ class SwitchBuildVulkan(unittest.TestCase):
         r, notes, line = self.run_build(self.env(DEVKITPRO=dkp, GLSLANG="/nonexistent"))
         self.assertTrue(r["vulkan"])
         self.assertIn("NGB_VULKAN=1", line)
+
+    def test_fingerprint_follows_what_auto_finds(self):
+        off = switchbuild.vulkan_fingerprint(None, self.env())
+        on = switchbuild.vulkan_fingerprint(None, self.env(FAKE_DOCKER_IMAGES=switchbuild.NXVK_IMAGE,
+                                                           GLSLANG="/nonexistent/glslang"))
+        self.assertEqual((off["auto"], on["auto"]), (False, True))
+        self.assertEqual(switchbuild.vulkan_fingerprint(False, self.env()), {"want": False})
+        _exe(os.path.join(self.bin, "glslangValidator"), FAKE_GLSLANG)
+        with_glslang = switchbuild.vulkan_fingerprint(None, self.env(FAKE_DOCKER_IMAGES=switchbuild.NXVK_IMAGE))
+        self.assertEqual(with_glslang["glslang"], "Glslang Version: synthetic")
+        self.assertIsNone(on["glslang"])
 
     def test_cli_flags(self):
         p = cli.build_parser()
