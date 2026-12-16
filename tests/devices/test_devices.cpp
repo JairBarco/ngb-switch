@@ -5,6 +5,8 @@
 // are synthetic.
 #include "xbox_devices.hpp"
 
+#include <algorithm>
+#include <iterator>
 #include <string>
 #include <vector>
 
@@ -412,4 +414,145 @@ TEST(apu_gp_mailbox_ack) {
     ram[page + Apu::kGpMailbox + 3] = 0x80;
     r.st32(kApuBase + Apu::kGpRst, 1);  // DSP core held: not acknowledged
     CHECK(r.dev.apu.frame() == 0 && ram[page + Apu::kGpMailbox + 3] == 0x80);
+}
+
+// APU voice processor (apu.hpp): the NV1BA0 PIO methods build voice structures in guest RAM, VOICE_ON links voices
+// into a list, each 32-sample frame advances the play position (CBO) by 32 * 2^(pitch/4096), a buffer voice loops
+// or ends (voice off, notifier, interrupt), an idle voice traps the front end when asked, and a stream voice walks
+// its segment list. Synthetic RAM, voices and values.
+namespace {
+uint8_t g_vp_ram[0x10000];
+uint32_t vp_rd(uint32_t pa) {
+    return uint32_t(g_vp_ram[pa]) | uint32_t(g_vp_ram[pa + 1]) << 8 | uint32_t(g_vp_ram[pa + 2]) << 16 |
+           uint32_t(g_vp_ram[pa + 3]) << 24;
+}
+constexpr uint32_t kVoices = 0x2000, kNotes = 0x8000, kSsl = 0xA000;
+struct VpRig : Rig {
+    VpRig() {
+        std::fill(std::begin(g_vp_ram), std::end(g_vp_ram), 0);
+        dev.apu.set_ram(RamView{nullptr, [](void*, uint32_t phys, uint32_t len) -> uint8_t* {
+            return phys < sizeof g_vp_ram && len <= sizeof g_vp_ram - phys ? g_vp_ram + phys : nullptr;
+        }});
+        st32(kApuBase + Apu::kVpVAddr, kVoices);
+        st32(kApuBase + Apu::kVpSslAddr, kSsl);
+        st32(kApuBase + Apu::kFeNAddr, kNotes);
+        for (uint32_t top : {Apu::kTvl2d, Apu::kTvl3d, Apu::kTvlMp}) st32(kApuBase + top, Apu::kNoVoice);
+        st32(kApuBase + Apu::kSeCtl, 0x8);  // XCNTMODE on
+    }
+    void m(uint32_t method, uint32_t arg) { st32(kApuBase + Apu::kVpBase + method, arg); }
+    uint32_t field(uint32_t v, uint32_t off) { return vp_rd(kVoices + v * Apu::kVoiceSize + off); }
+    uint32_t cbo(uint32_t v) { return field(v, Apu::kVoOffset) & 0xFFFFFF; }
+    bool active(uint32_t v) { return field(v, Apu::kVoState) & Apu::kStateActive; }
+    uint8_t note_status(uint32_t v, unsigned n) { return g_vp_ram[kNotes + 16 * (2 + 4 * v + n) + 15]; }
+    // A buffer voice: format, base, loop start, end, pitch; then VOICE_ON into the 2D list.
+    void buffer_voice(uint32_t v, uint32_t fmt, uint32_t lbo, uint32_t ebo, int16_t pitch) {
+        m(Apu::kMCurrentVoice, v);
+        m(0x304, fmt);  // SET_VOICE_CFG_FMT
+        m(Apu::kMBufBase, 0x4000);
+        m(Apu::kMBufLbo, lbo);
+        m(Apu::kMBufEbo, ebo);
+        m(Apu::kMPitch, uint32_t(uint16_t(pitch)) << 16);
+        m(Apu::kMAntecedent, 1u << 16);  // list: 2D top
+        m(Apu::kMVoiceOn, v);
+    }
+};
+}  // namespace
+
+TEST(apu_vp_buffer_voice_position_loop_and_end) {
+    VpRig r;
+    r.buffer_voice(3, 0, 0, 1000, 0);  // 48 kHz: 32 samples per frame
+    CHECK(r.ld32(kApuBase + Apu::kTvl2d) == 3 && (r.field(3, Apu::kVoPitchLink) & 0xFFFF) == Apu::kNoVoice);
+    CHECK(r.active(3) && r.cbo(3) == 0 && r.dev.apu.vp_voices_on() == 1);
+    CHECK(r.ld32(kApuBase + Apu::kFeDecMeth) == Apu::kMVoiceOn && r.ld32(kApuBase + Apu::kFeDecParam) == 3);
+    CHECK(r.dev.apu.vp_run(10) == 10 && r.cbo(3) == 320);
+    // Half rate (pitch -4096): 16 samples per frame. Voice 4 goes to the head of the list.
+    r.buffer_voice(4, Apu::kFmtLoop, 100, 200, -4096);
+    CHECK(r.ld32(kApuBase + Apu::kTvl2d) == 4 && (r.field(4, Apu::kVoPitchLink) & 0xFFFF) == 3);
+    r.dev.apu.vp_run(6);
+    CHECK(r.cbo(4) == 96 && r.cbo(3) == 512);
+    r.dev.apu.vp_run(7);  // voice 4 reaches 208 >= EBO 200: loops to LBO 100
+    CHECK(r.cbo(4) == 100 && r.active(4));
+    // Voice 3 ends at EBO: off, SSLA notifier done, FE voice/notify interrupt bits; line raised once enabled.
+    r.dev.apu.vp_run(16);
+    CHECK(!r.active(3) && r.cbo(3) == 1000 && r.dev.apu.vp_voices_ended() == 1);
+    CHECK(r.note_status(3, 0) == 1 && r.dev.apu.vp_notifies() == 1);
+    CHECK((r.ld32(kApuBase + Apu::kIsts) & (Apu::kIstsFeVoice | Apu::kIstsFeNotify)) != 0);
+    CHECK(!r.irq.asserted(IrqSource::Apu));
+    r.st32(kApuBase + Apu::kIen, Apu::kIstsFeVoice);
+    CHECK(r.irq.asserted(IrqSource::Apu) && (r.ld32(kApuBase + Apu::kIsts) & Apu::kIstsGint));
+    r.st32(kApuBase + Apu::kIsts, Apu::kIstsFeVoice | Apu::kIstsFeNotify);
+    CHECK(!r.irq.asserted(IrqSource::Apu) && r.ld32(kApuBase + Apu::kIsts) == 0);
+    // Pause stops the position; a locked voice is not advanced either.
+    const uint32_t at = r.cbo(4);
+    r.m(Apu::kMVoicePause, 4 | 1u << 18);
+    r.dev.apu.vp_run(2);
+    CHECK(r.cbo(4) == at);
+    r.m(Apu::kMVoicePause, 4);
+    r.m(Apu::kMCurrentVoice, 4);
+    r.m(Apu::kMVoiceLock, 1);
+    r.dev.apu.vp_run(2);
+    CHECK(r.cbo(4) == at);
+    r.m(Apu::kMVoiceLock, 0);
+    r.dev.apu.vp_run(2);
+    CHECK(r.cbo(4) == at + 32);
+    // XCNTMODE off or the front end halted: no frames run.
+    r.st32(kApuBase + Apu::kSeCtl, 0);
+    CHECK(r.dev.apu.vp_run(5) == 0);
+    r.st32(kApuBase + Apu::kSeCtl, 0x8);
+    r.st32(kApuBase + Apu::kFeCtl, Apu::kFeCtlHalted);
+    CHECK(r.dev.apu.vp_run(5) == 0);
+}
+
+TEST(apu_vp_idle_voice_traps_the_front_end) {
+    VpRig r;
+    r.buffer_voice(7, 0, 0, 0x100000, 0);
+    r.m(Apu::kMVoiceOff, 7);  // off but still linked
+    CHECK(!r.active(7) && r.note_status(7, 0) == 1);
+    CHECK(r.dev.apu.vp_run(3) == 3 && r.dev.apu.vp_traps() == 0);  // idle-voice trap not requested
+    r.st32(kApuBase + Apu::kFeTForce1, Apu::kForceIdleVoice);
+    r.st32(kApuBase + Apu::kIen, Apu::kIstsFeTrap);
+    CHECK(r.dev.apu.vp_run(3) == 1 && r.dev.apu.vp_traps() == 1);
+    CHECK((r.ld32(kApuBase + Apu::kFeCtl) & Apu::kFeCtlModeMask) == Apu::kFeCtlTrapped);
+    CHECK(r.ld32(kApuBase + Apu::kFeDecMeth) == Apu::kMethIdleVoice && r.ld32(kApuBase + Apu::kFeDecParam) == 7);
+    CHECK(r.irq.asserted(IrqSource::Apu));
+    CHECK(r.dev.apu.vp_run(3) == 0);  // waits for the driver
+    // The driver unlinks the voice and frees the front end.
+    r.st32(kApuBase + Apu::kTvl2d, Apu::kNoVoice);
+    r.st32(kApuBase + Apu::kFeCtl, 0);
+    r.st32(kApuBase + Apu::kIsts, Apu::kIstsFeTrap);
+    CHECK(!r.irq.asserted(IrqSource::Apu));
+    CHECK(r.dev.apu.vp_run(3) == 3 && r.dev.apu.vp_traps() == 1);
+}
+
+TEST(apu_vp_stream_voice_walks_its_segment_list) {
+    VpRig r;
+    // Two segments of 64 samples in SSL A (pages 0-1), one in SSL B (page 2): (offset, length) pairs.
+    r.m(Apu::kMCurrentSsl, 0);
+    r.m(Apu::kMSslSegFirst + 0, 0x5000);
+    r.m(Apu::kMSslSegFirst + 4, 64);
+    r.m(Apu::kMSslSegFirst + 8, 0x5100);
+    r.m(Apu::kMSslSegFirst + 12, 64);
+    r.m(Apu::kMSslSegFirst + 16, 0x5200);
+    r.m(Apu::kMSslSegFirst + 20, 64);
+    CHECK(vp_rd(kSsl + 8) == 0x5100 && vp_rd(kSsl + 20) == 64);
+    r.m(Apu::kMCurrentVoice, 9);
+    r.m(0x304, Apu::kFmtStream | Apu::kFmtPersist);
+    r.m(Apu::kMSslA, 0u << 8 | 2);  // base page 0, 2 segments
+    r.m(Apu::kMSslB, 2u << 8 | 1);  // base page 2, 1 segment
+    r.m(Apu::kMAntecedent, 1u << 16);
+    r.m(Apu::kMVoiceOn, 9);
+    r.dev.apu.vp_run(1);
+    CHECK(r.cbo(9) == 32);
+    r.dev.apu.vp_run(1);  // 64 >= 63: next segment of A
+    CHECK(r.cbo(9) == 0 && r.note_status(9, 0) == 0);
+    r.dev.apu.vp_run(2);  // end of A: SSLA done, on to B
+    CHECK(r.note_status(9, 0) == 1 && r.note_status(9, 1) == 0);
+    r.dev.apu.vp_run(2);  // end of B: SSLB done, back to A
+    CHECK(r.note_status(9, 1) == 1 && r.active(9) && r.dev.apu.vp_notifies() == 2);
+    // A list with no packets left: a persistent stream stays on and reports done; position held at 0.
+    r.m(Apu::kMCurrentVoice, 9);
+    r.m(Apu::kMSslA, 0);
+    g_vp_ram[kNotes + 16 * (2 + 4 * 9) + 15] = 0;
+    r.dev.apu.vp_run(1);
+    CHECK(r.active(9) && r.cbo(9) == 0 && r.note_status(9, 0) == 1);
 }
