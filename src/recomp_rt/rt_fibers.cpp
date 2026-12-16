@@ -33,6 +33,13 @@ struct State {
     uint32_t tls_index_va = 0;                               // 0 = not resolved yet
     bool disabled = false;
     FiberStats stats;
+    // At exit, release every host fiber except one that may be the current stack (a running fiber of our own).
+    ~State() {
+        for (auto& kv : fibers) {
+            GuestFiber& f = *kv.second;
+            if (f.host && backend && !(f.running && f.owns_stack)) backend->destroy(f.host);
+        }
+    }
 };
 
 State& st() {
