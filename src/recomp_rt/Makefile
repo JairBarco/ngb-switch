@@ -26,7 +26,7 @@ BOOT_INC := $(INC) -I$(S) -I$(G) -I$(D) -I$(M)
 KSHIM_SRC := diag.cpp guest_mem.cpp mm.cpp pool.cpp ob.cpp vfs.cpp exports.cpp kernel.cpp file_io.cpp ke.cpp rtl.cpp \
              hal.cpp xcrypt.cpp dispatch.cpp binding.cpp io.cpp sched_stub.cpp
 BOOT_SRC := $(S)/fiber.cpp $(S)/scheduler.cpp $(S)/trace.cpp $(S)/ngb_sched_c.cpp $(G)/sched_adapter.cpp \
-            $(G)/guest_seh.cpp $(G)/vblank.cpp $(D)/nv2a.cpp $(D)/stub_device.cpp $(D)/xbox_devices.cpp \
+            $(G)/guest_seh.cpp $(G)/vblank.cpp $(D)/nv2a.cpp $(D)/ac97.cpp $(D)/apu.cpp $(D)/stub_device.cpp $(D)/xbox_devices.cpp \
             $(M)/a64_ldst.cpp $(M)/mmio_bus.cpp $(M)/mmio_fault.cpp $(M)/posix_fault_host.cpp $(M)/guest_space.cpp \
             $(K)/posix_vfs.cpp $(K)/xbe_image.cpp rt_boot.cpp
 BOOT_OBJ := $(patsubst %.cpp,$(BUILD)/obj/boot_%.o,$(notdir $(BOOT_SRC)))

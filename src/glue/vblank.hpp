@@ -33,6 +33,12 @@ public:
     void stop();  // cancels and closes the timer; safe to call twice and from the scheduler's dispatch context
     bool running() const { return timer_ != 0; }
 
+    // Called after each vblank is raised, in the scheduler's dispatch context (device service ticks).
+    void set_on_vblank(void (*fn)(void*), void* user) {
+        hook_ = fn;
+        hook_user_ = user;
+    }
+
     uint64_t count() const { return count_; }      // vblanks raised
     uint64_t skipped() const { return skipped_; }  // due times the clock passed without a vblank
     int64_t due_ns(uint64_t k) const;              // due time of vblank k (k >= 1)
@@ -47,6 +53,8 @@ private:
     dev::Nv2a& gpu_;
     VblankConfig cfg_;
     uint32_t timer_ = 0;
+    void (*hook_)(void*) = nullptr;
+    void* hook_user_ = nullptr;
     int64_t t0_ = 0, last_ns_ = -1;
     uint64_t next_ = 1, count_ = 0, skipped_ = 0;
 };

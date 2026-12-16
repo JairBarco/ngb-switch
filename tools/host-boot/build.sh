@@ -52,7 +52,7 @@ rt_src="recomp_rt/rt_runtime.cpp recomp_rt/rt_boot.cpp kshim/diag.cpp kshim/gues
 kshim/ob.cpp kshim/vfs.cpp kshim/exports.cpp kshim/kernel.cpp kshim/file_io.cpp kshim/ke.cpp kshim/rtl.cpp kshim/hal.cpp
 kshim/xcrypt.cpp kshim/dispatch.cpp kshim/binding.cpp kshim/io.cpp kshim/posix_vfs.cpp kshim/xbe_image.cpp sched/fiber.cpp
 sched/scheduler.cpp sched/trace.cpp sched/ngb_sched_c.cpp glue/sched_adapter.cpp glue/guest_seh.cpp glue/vblank.cpp
-devices/nv2a.cpp devices/stub_device.cpp devices/xbox_devices.cpp platform/path_map.cpp platform/mem/a64_ldst.cpp
+devices/nv2a.cpp devices/ac97.cpp devices/apu.cpp devices/stub_device.cpp devices/xbox_devices.cpp platform/path_map.cpp platform/mem/a64_ldst.cpp
 platform/mem/mmio_bus.cpp platform/mem/mmio_fault.cpp platform/mem/posix_fault_host.cpp platform/mem/guest_space.cpp"
 objs=""
 for s in $rt_src; do

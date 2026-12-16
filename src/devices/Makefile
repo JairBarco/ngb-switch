@@ -15,7 +15,7 @@ K := ../kshim
 P := ../platform
 INC := -I. -I$(M)
 
-DEV_SRC := nv2a.cpp stub_device.cpp xbox_devices.cpp
+DEV_SRC := ac97.cpp apu.cpp nv2a.cpp stub_device.cpp xbox_devices.cpp
 MEM_SRC := a64_ldst.cpp mmio_bus.cpp mmio_fault.cpp posix_fault_host.cpp
 KSHIM_SRC := diag.cpp guest_mem.cpp mm.cpp pool.cpp ob.cpp vfs.cpp exports.cpp kernel.cpp file_io.cpp ke.cpp rtl.cpp \
              hal.cpp xcrypt.cpp dispatch.cpp binding.cpp io.cpp sched_stub.cpp
