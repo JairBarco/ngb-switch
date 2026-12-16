@@ -52,4 +52,6 @@ int audio_core(const CorePlan& plan) {
     return plan.core[static_cast<int>(ThreadRole::Guest)];
 }
 
+int io_core(const CorePlan& plan) { return audio_core(plan); }
+
 }  // namespace ngb::platform

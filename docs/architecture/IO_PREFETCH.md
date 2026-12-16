@@ -1,0 +1,108 @@
+# File I/O: zpack read-ahead, decoded-block cache, overlapped reads
+
+Status: implemented on the host harness (ADR 0030 item (m), PR #108). Console: the code builds in the game NRO and the
+I/O worker is pinned there, but zpack itself is not enabled on the console yet (ADR 0020: compress stays opt-in, and
+the game NRO does not link libzstd). Console numbers are open (marked U below).
+
+## Problem
+
+ADR 0020 cut every game file into 128 KiB zstd blocks. A read decodes every block it touches, synchronously, on the
+guest thread, through a 1 MiB LRU. The title reads about 21 times per second in gameplay (ADR 0030 M1) and in bursts
+on load screens. A decode costs about 0.25 ms per block on the M1 host (P) and several times that on the A57 (E), so
+load screens and streaming reads turn into stalls of the one guest CPU.
+
+## Design
+
+```
+guest NtReadFile ──► Kernel (file_io.cpp) ──► ZpackVfs (game/ only) ──► backend (PosixVfs / libnx)
+        │  overlapped (event/APC, non-synchronous handle)     ▲  read-ahead tasks
+        └──► I/O worker (io_worker.hpp) ───────────────────────┘
+```
+
+**One I/O worker thread** (`src/kshim/io_worker.hpp`) runs two FIFO queues: *urgent* (the guest's overlapped reads;
+a guest thread may be waiting) before *background* (read-ahead decodes). It starts on first use. On the console it is
+pinned by `io_thread_start_hook` to the presenter's core (core 2 in the #75 layout) at priority **0x2D**, below audio
+(0x2B) and the presenter (0x2C) (`platform::io_core`, `kIoThreadPriority`; ADR 0030 (h)). On the host it is left to
+the OS.
+
+**Decoded-block cache** (`io::BlockCache`, `src/kshim/io_prefetch.hpp`): two LRU tiers with their own byte budgets.
+*General* (16 MiB) takes streamed blocks; *hot* (4 MiB) takes the blocks of containers whose original size is at most
+256 KiB, so a long stream never evicts the small, often re-read files. 20 MiB in total, inside the RENDERER.md §11
+memory budget. A block inserted by read-ahead is flagged until first use, so used and wasted read-ahead are counted.
+
+**Concurrent decodes without double work** (`ZpackVfs`): one mutex for the decorator's state, another around every
+call into the backend (the host backends are not thread-safe); decodes run outside both, with a pool of zstd contexts.
+Each block key is *absent*, *queued* (read-ahead waiting on the worker), *in flight* (some thread decoding it) or
+*cached*. A reader that finds its block in flight waits for that decode instead of starting another; a reader that
+finds it queued takes it over and decodes it itself (the worker later skips it). Read-ahead never changes the bytes a
+read returns.
+
+**Sequential detection** (`io::SeqDetector`, one per open handle): Idle → Candidate (one read seen) → Streaming (a
+read starts where the last ended, or skips forward by at most one block). Streaming asks for a window after the read's
+last block: 4 blocks (512 KiB), doubling per further sequential read up to 16 (2 MiB). A read that starts inside the
+last one and runs past it keeps the window; a backward or far seek drops back to Candidate. A first read at offset 0
+covering a whole block starts streaming at once (load screens read files from their start).
+
+**Recorded prefetch list** (`io::PatternList`, optional): the first-touch order of (file, block) pairs from the user's
+own scripted run. While the guest reads, the list follows it: a demand read found at list position *i* queues the next
+16 pairs, including files the guest has not opened yet (their headers are read on the worker; up to 16 such containers
+stay open). Made locally:
+
+```sh
+NGB_IO_TRACE=~/ngb-local/io/run.trace ngb-host-boot ... --input-script <your script>
+tools/ngb io-prefetch-list --trace ~/ngb-local/io/run.trace --out <SD root>/ngb-io-prefetch.txt
+```
+
+The trace and the list hold game file names and the game's access order: game-derived, local only, never committed,
+shipped or uploaded. Both commands refuse paths inside a git checkout.
+
+**Overlapped reads** (`Kernel::read_async`, file_io.cpp). `NtReadFile` on a read-only drive (the game files) through
+a handle opened without `FILE_SYNCHRONOUS_IO_*` that passes an event or an APC returns `STATUS_PENDING` (on a writable
+drive a write, truncation, rename or shadow commit could race the worker's read of the same fd, and saves are small,
+so the save path is untouched): the IOSB is set to pending, the event
+reset, the file and event objects referenced (a handle closed meanwhile is fine), and the read is queued on the
+worker into a host buffer. A deferred scheduler callback (`ISched::defer`, one per request, at least one clock unit
+later) completes the *oldest* outstanding request: if the worker is reading it, it waits; if the worker has not started
+it (busy, or not scheduled yet by the host OS), the callback reads it itself rather than wait for a thread wake-up.
+Then it copies the bytes into guest memory, writes the IOSB, sets the event and queues the APC (`ISched::queue_user_apc`,
+run at the issuing thread's next alertable wait as `ApcRoutine(ApcContext, IoStatusBlock, 0)`).
+
+Guarantees: completion order is issue order; every guest-visible effect happens on the scheduler's thread at a point
+fixed by guest time, so a run on the simulated clock still replays bit for bit (`tests/glue/test_glue_game.cpp`
+checks the trace across repeats and fiber backends with overlapped reads on). Synchronous handles, reads without an
+event or APC, and a scheduler without `defer` keep the old synchronous path.
+
+**Stopping**: `IoWorker::stop()` lets the running task finish, joins, and calls every queued task once with
+`cancelled = true`; an overlapped read cancelled this way completes with `STATUS_CANCELLED`. `~ZpackVfs` waits for its
+outstanding tasks (queued read-ahead becomes a no-op); tasks hold containers weakly, so no task outlives the decorator.
+
+## Configuration
+
+`KernelConfig::io_*` (defaults above). Host overrides for A/B runs: `NGB_IO_ZPACK`, `NGB_IO_ASYNC`, `NGB_IO_PREFETCH`,
+`NGB_IO_LEGACY` (zpack as before (m): 1 MiB cache, no worker), `NGB_IO_CACHE_MB`, `NGB_IO_HOT_MB`, `NGB_IO_READAHEAD`,
+`NGB_IO_LATENCY_US`, `NGB_IO_PREFETCH_LIST` (default `<root>/ngb-io-prefetch.txt` when present), `NGB_IO_TRACE`
+(absolute path outside any checkout). The harness prints an `io:` summary line at exit.
+
+Trace format (v1): `F <id> <path below the root>`, `R <guest_ns> <id> <offset> <length> <got> <blocked_ns> <S|A>`,
+`C <guest_ns> <id> <wait_ns> <worker_ns> <got>` (overlapped completion), and a `# summary` line.
+
+## Measurements
+
+See [docs/perf/FRAME_BUDGET.md](../perf/FRAME_BUDGET.md), section "zpack read-ahead and overlapped reads".
+
+## Tests (synthetic data only)
+
+- `tests/kshim/test_io_prefetch.cpp`: cache tiers and eviction, prefetch accounting, the detector's state machine, the
+  list, worker priorities and FIFO order, stopping while a task runs, the start hook.
+- `tests/kshim/test_io_async.cpp`: pending then completion with event and IOSB, issue-order completion with APCs,
+  synchronous handles, a handle closed before completion, a stopped worker (`STATUS_CANCELLED`), teardown with reads
+  outstanding, trace path refusal.
+- `tests/kshim/test_zpack_vfs.cpp`: read-ahead on the worker, no read-ahead for random reads, the list prefetching
+  unopened files, small files resident while streaming, readers waiting on in-flight blocks (four threads), stopping
+  or destroying with read-ahead queued. Also clean under ThreadSanitizer.
+- `tools/tests/test_ioprefetch.py`: trace to list, refusal inside the repository.
+
+## Open (console, U)
+
+Decode cost per block on the A57 at stock clocks; whether the worker on the presenter's core disturbs present
+pacing; SD card read throughput for random 128 KiB reads; enabling zpack in the game NRO (libzstd portlib link).

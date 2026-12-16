@@ -162,6 +162,8 @@ private:
     bool sniffed(const std::string& path) const;
     // Loads the container header of an open inner fd if the file is one; `c` stays null for plain files.
     VfsError load(const std::string& path, Fd inner_fd, std::shared_ptr<Container>& c);
+    std::string read_header(Fd inner_fd, bool& is_container, zpack::Header& h);  // I/O only, no mu_ needed
+    VfsError adopt(const std::string& path, zpack::Header&& h, std::shared_ptr<Container>& c);  // mu_ held
     // Header-only probe for stat/list_dir: original size of a container, or `is_container` false.
     VfsError probe_size(const std::string& path, bool& is_container, uint64_t& size);
     // Decodes block i of c into dst (no lock held). Returns "" or the reason; `raw` tells which counter to bump.
@@ -173,7 +175,7 @@ private:
     // Read-ahead (mu_ held): queue one block on the worker unless cached, queued or in flight.
     void queue_block(const std::shared_ptr<Container>& c, uint32_t i);
     void queue_path(const std::string& rel, std::vector<uint32_t> blocks);
-    void prefetch_task(const std::shared_ptr<Container>& c, uint32_t i, bool cancelled);
+    void prefetch_task(const std::weak_ptr<Container>& wc, uint64_t id, uint32_t i, bool cancelled);
     void after_read(Fd fd, const std::shared_ptr<Container>& c, uint64_t off, uint64_t end);
 
     IVfs& inner_;

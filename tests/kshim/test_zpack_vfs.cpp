@@ -7,6 +7,7 @@
 #include <thread>
 #include <vector>
 
+#include "io_worker.hpp"
 #include "kshim_test.hpp"
 #include "zpack_writer.hpp"
 
@@ -283,6 +284,169 @@ TEST(magic_without_valid_header_is_not_served_raw) {
     CHECK(err == VfsError::Io);
     e.mem.put_file("sd/game/short.bin", "NGB");  // shorter than the magic: a plain file
     CHECK(e.read("sd/game/short.bin", 0, 10) == "NGB");
+}
+
+// ---- read-ahead on the I/O worker (ADR 0030 (m)) ---------------------------------------------------------------
+namespace {
+struct PEnv {
+    MemVfs mem;
+    Diag diag;
+    IoWorker worker;
+    ZpackVfs z;
+    explicit PEnv(ZpackOptions o = ZpackOptions()) : z(mem, {"sd/game"}, o, &diag) {
+        diag.sink = [](Sev, const std::string&) {};
+        diag.keep = 64;
+        mem.capacity = 512ull << 20;
+        z.set_worker(&worker);
+    }
+    IVfs::Fd open(const std::string& p) {
+        IVfs::Fd fd = 0;
+        CHECK(z.open(p, false, false, false, fd) == VfsError::Ok);
+        return fd;
+    }
+    std::string read(IVfs::Fd fd, uint64_t off, uint32_t len) {
+        std::string out(len, '\0');
+        uint32_t got = 0;
+        if (z.read(fd, off, &out[0], len, got) != VfsError::Ok) return "<err>";
+        out.resize(got);
+        return out;
+    }
+};
+}  // namespace
+
+TEST(sequential_reads_are_decoded_ahead_on_the_worker) {
+    ZpackOptions o;
+    o.readahead_base = 2;
+    o.readahead_max = 4;
+    PEnv e(o);
+    const std::string data = zt::synth(12 * BS + 99, 'm', 31);
+    e.mem.put_file("sd/game/stream.bin", zt::pack(data, 3));
+    const IVfs::Fd fd = e.open("sd/game/stream.bin");
+    bool same = true;
+    for (uint64_t off = 0; off < data.size(); off += 48 * 1024) {
+        const uint32_t n = static_cast<uint32_t>(std::min<uint64_t>(48 * 1024, data.size() - off));
+        same &= e.read(fd, off, n) == data.substr(size_t(off), n);
+        e.worker.wait_idle();  // the guest reads slower than the worker decodes: read-ahead is ready in time
+    }
+    CHECK(same);
+    const ZpackStats s = e.z.stats();
+    CHECK(s.prefetch_decodes >= 8);
+    CHECK(s.demand_decodes <= 2);  // only the blocks read before the stream was detected
+    CHECK(s.prefetch_used >= 8);
+    CHECK(s.errors == 0);
+    CHECK(s.blocks_decoded + s.raw_blocks == s.demand_decodes + s.prefetch_decodes);
+    e.z.close(fd);
+}
+
+TEST(random_reads_do_not_trigger_read_ahead) {
+    PEnv e;
+    const std::string data = zt::synth(10 * BS, 'm', 32);
+    e.mem.put_file("sd/game/r.bin", zt::pack(data, 3));
+    const IVfs::Fd fd = e.open("sd/game/r.bin");
+    const uint64_t offs[] = {5 * BS + 7, 1 * BS + 3, 8 * BS + 11, 2 * BS + 900, 6 * BS};
+    for (uint64_t off : offs) CHECK(e.read(fd, off, 100) == data.substr(size_t(off), 100));
+    e.worker.wait_idle();
+    CHECK(e.z.stats().prefetch_queued == 0);
+    e.z.close(fd);
+}
+
+TEST(recorded_list_prefetches_files_not_yet_opened) {
+    PEnv e;
+    const std::string a = zt::synth(2 * BS, 'm', 33), b = zt::synth(3 * BS + 5, 't', 34);
+    e.mem.put_file("sd/game/a.bin", zt::pack(a, 3));
+    e.mem.put_file("sd/game/sub/b.bin", zt::pack(b, 3));
+    io::PatternList pl;
+    CHECK(pl.load("a.bin\t0\nsub/b.bin\t2\nsub/b.bin\t0\na.bin\t1\n") == 4);
+    e.z.set_pattern(std::move(pl), "sd/game/");
+    const IVfs::Fd fa = e.open("sd/game/a.bin");
+    CHECK(e.read(fa, 10, 20) == a.substr(10, 20));  // list position 0: queue the next pairs
+    e.worker.wait_idle();
+    ZpackStats s = e.z.stats();
+    CHECK(s.pattern_hits == 1);
+    CHECK(s.prefetch_decodes == 3);  // b.bin 2 and 0 (b.bin was never opened), a.bin 1
+    const IVfs::Fd fb = e.open("sd/game/sub/b.bin");
+    CHECK(e.read(fb, 2 * BS + 1, 50) == b.substr(2 * BS + 1, 50));
+    CHECK(e.read(fb, 0, 50) == b.substr(0, 50));
+    CHECK(e.read(fa, BS + 2, 10) == a.substr(BS + 2, 10));
+    s = e.z.stats();
+    CHECK(s.demand_decodes == 1);  // only the very first block
+    CHECK(s.prefetch_used == 3);
+    e.z.close(fa);
+    e.z.close(fb);
+}
+
+TEST(small_files_stay_resident_while_streaming) {
+    ZpackOptions o;
+    o.cache_bytes = 2 * BS;  // tiny general tier
+    o.hot_bytes = 2 * BS;
+    o.hot_file_max = BS;
+    PEnv e(o);
+    const std::string small = zt::synth(5000, 't', 35), big = zt::synth(16 * BS, 'm', 36);
+    e.mem.put_file("sd/game/small.cfg", zt::pack(small, 3));
+    e.mem.put_file("sd/game/big.bin", zt::pack(big, 3));
+    const IVfs::Fd fs = e.open("sd/game/small.cfg"), fb = e.open("sd/game/big.bin");
+    CHECK(e.read(fs, 0, 5000) == small);
+    for (uint64_t off = 0; off < big.size(); off += BS) CHECK(e.read(fb, off, BS) == big.substr(size_t(off), BS));
+    e.worker.wait_idle();
+    const uint64_t decodes = e.z.stats().demand_decodes;
+    CHECK(e.read(fs, 100, 200) == small.substr(100, 200));  // still cached: no decode
+    CHECK(e.z.stats().demand_decodes == decodes);
+    e.z.close(fs);
+    e.z.close(fb);
+}
+
+TEST(readers_wait_for_a_block_in_flight_instead_of_decoding_twice) {
+    // Four host threads stream the same file while the worker reads ahead: every block is decoded once per
+    // residency, never twice at the same time, and the bytes match.
+    ZpackOptions o;
+    o.readahead_base = 4;
+    o.readahead_max = 8;
+    PEnv e(o);
+    const std::string data = zt::synth(24 * BS, 'm', 37);
+    e.mem.put_file("sd/game/shared.bin", zt::pack(data, 19));
+    std::atomic<int> bad{0};
+    std::vector<std::thread> ts;
+    for (int t = 0; t < 4; ++t)
+        ts.emplace_back([&] {
+            IVfs::Fd fd = 0;
+            if (e.z.open("sd/game/shared.bin", false, false, false, fd) != VfsError::Ok) { ++bad; return; }
+            for (uint64_t off = 0; off < data.size(); off += 64 * 1024) {
+                std::string buf(64 * 1024, '\0');
+                uint32_t got = 0;
+                if (e.z.read(fd, off, &buf[0], 64 * 1024, got) != VfsError::Ok || got != 64 * 1024 ||
+                    buf != data.substr(size_t(off), 64 * 1024))
+                    ++bad;
+            }
+            e.z.close(fd);
+        });
+    for (auto& th : ts) th.join();
+    e.worker.wait_idle();
+    const ZpackStats s = e.z.stats();
+    CHECK(bad.load() == 0);
+    CHECK(s.errors == 0);
+    CHECK(s.demand_decodes + s.prefetch_decodes <= 24 + s.evictions);  // no duplicate decodes beyond re-residency
+}
+
+TEST(destroying_or_stopping_with_read_ahead_queued_is_clean) {
+    const std::string data = zt::synth(32 * BS, 'm', 38);
+    for (int mode = 0; mode < 2; ++mode) {
+        IoWorker* w = nullptr;
+        {
+            ZpackOptions o;
+            o.readahead_base = 16;
+            o.readahead_max = 16;
+            PEnv e(o);
+            w = &e.worker;
+            e.mem.put_file("sd/game/q.bin", zt::pack(data, 19));
+            const IVfs::Fd fd = e.open("sd/game/q.bin");
+            CHECK(e.read(fd, 0, BS) == data.substr(0, BS));  // queues 16 blocks of read-ahead
+            if (mode == 0) e.worker.stop();  // stop with work queued (and maybe one decode running)
+            CHECK(e.read(fd, 5 * BS + 3, 10) == data.substr(5 * BS + 3, 10));  // reads still work, inline
+            CHECK(e.z.stats().errors == 0);
+            // mode 1: ZpackVfs is destroyed first (members in reverse order), the worker still busy: it waits.
+        }
+        (void)w;
+    }
 }
 
 // ---- through the kernel file layer -------------------------------------------------------------------------------

@@ -121,7 +121,21 @@ TEST(synchronous_handles_and_plain_reads_stay_synchronous) {
     const uint32_t h2 = e.open("D:\\Media\\small.dat", 0);
     const auto r2 = e.issue(h2, 0, 0, 0, 3, 3, &s);  // no event, no APC: synchronous too
     CHECK(s == st::SUCCESS && e.bytes(r2) == "345");
-    AsyncEnv off(false);  // a scheduler without deferred work: everything synchronous, as before
+    // A writable drive (saves) keeps the synchronous path even for an overlapped read.
+    const uint32_t ph = e.buf(4), io = e.buf(8), wb = e.buf(8);
+    CHECK(e.k.NtCreateFile(ph, R, e.oa("\\Device\\Harddisk0\\Partition1\\TDATA"), io, 0, 0, 0, fa::OPEN_IF,
+                           fa::DIRECTORY_FILE) == st::SUCCESS);
+    e.k.NtClose(e.k.mem.rd32(ph));
+    CHECK(e.k.NtCreateFile(ph, fa::GENERIC_READ | fa::GENERIC_WRITE | fa::SYNCHRONIZE,
+                           e.oa("\\Device\\Harddisk0\\Partition1\\TDATA\\save.dat"), io, 0, 0, 0, fa::CREATE,
+                           0) == st::SUCCESS);
+    const uint32_t hw = e.k.mem.rd32(ph);
+    e.k.mem.write(wb, "SAVEDATA", 8);
+    CHECK(e.k.NtWriteFile(hw, 0, 0, 0, io, wb, 8, 0) == st::SUCCESS);
+    const auto rw = e.issue(hw, ev, 0, 0, 0, 8, &s);
+    CHECK(s == st::SUCCESS && e.bytes(rw) == "SAVEDATA" && e.sched.deferred.empty());
+    e.k.NtClose(hw);
+        AsyncEnv off(false);  // a scheduler without deferred work: everything synchronous, as before
     CHECK(!off.k.io_stats().async_enabled);
     const uint32_t h3 = off.open("D:\\Media\\small.dat", 0), ev3 = off.event();
     const auto r3 = off.issue(h3, ev3, 0, 0, 0, 4, &s);

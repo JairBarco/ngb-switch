@@ -201,39 +201,44 @@ VfsError ZpackVfs::fail(const std::string& path, const std::string& why) {
     return VfsError::Io;
 }
 
-VfsError ZpackVfs::load(const std::string& path, Fd ifd, std::shared_ptr<Container>& c) {
-    c.reset();
-    auto live = live_.find(path);
-    if (live != live_.end()) {
-        if ((c = live->second.lock())) return VfsError::Ok;
-        live_.erase(live);
-    }
+// The I/O half of opening a container: header and table of the open inner fd `ifd`, parsed. No ZpackVfs state is
+// touched, so it needs only inner_mu_ (taken here). `is_c` false: a plain file. Returns "" or the reason.
+std::string ZpackVfs::read_header(Fd ifd, bool& is_c, zpack::Header& h) {
+    is_c = false;
     std::lock_guard<std::mutex> ig(inner_mu_);
     uint64_t csize = 0;
-    if (inner_.size(ifd, csize) != VfsError::Ok) return fail(path, "cannot read the size");
+    if (inner_.size(ifd, csize) != VfsError::Ok) return "cannot read the size";
     uint8_t head[zpack::kHeaderSize];
     uint32_t got = 0;
     const uint32_t want_head = static_cast<uint32_t>(std::min<uint64_t>(csize, zpack::kHeaderSize));
     VfsError e = inner_.read(ifd, 0, head, want_head, got);
-    if (e != VfsError::Ok || got != want_head) return fail(path, "cannot read the header");
-    if (got < 4 || std::memcmp(head, "NGBZ", 4) != 0) return VfsError::Ok;  // a plain file
-    if (got < zpack::kHeaderSize) return fail(path, "truncated header");
+    if (e != VfsError::Ok || got != want_head) return "cannot read the header";
+    if (got < 4 || std::memcmp(head, "NGBZ", 4) != 0) return {};  // a plain file
+    is_c = true;
+    if (got < zpack::kHeaderSize) return "truncated header";
     const uint64_t table_bytes = static_cast<uint64_t>(zpack::block_count(head, got)) * zpack::kEntrySize;
-    if (table_bytes > csize - zpack::kHeaderSize) return fail(path, "truncated block table");
+    if (table_bytes > csize - zpack::kHeaderSize) return "truncated block table";
     std::vector<uint8_t> table(static_cast<size_t>(table_bytes));
     size_t done = 0;
     while (done < table.size()) {  // the table can exceed one read's 32-bit length only in theory; loop anyway
         const uint32_t n = static_cast<uint32_t>(std::min<size_t>(table.size() - done, 1u << 30));
         e = inner_.read(ifd, zpack::kHeaderSize + done, table.data() + done, n, got);
-        if (e != VfsError::Ok || got != n) return fail(path, "cannot read the block table");
+        if (e != VfsError::Ok || got != n) return "cannot read the block table";
         done += n;
     }
+    return zpack::parse(head, table.data(), table.size(), csize, h);
+}
+
+// The state half (mu_ held): a container object for a parsed header, with its own inner fd, registered by path.
+VfsError ZpackVfs::adopt(const std::string& path, zpack::Header&& h, std::shared_ptr<Container>& c) {
     auto ct = std::make_shared<Container>();
-    const std::string why = zpack::parse(head, table.data(), table.size(), csize, ct->h);
-    if (!why.empty()) return fail(path, why);
-    if (inner_.open(path, false, false, false, ct->fd) != VfsError::Ok) return fail(path, "cannot open for decoding");
+    {
+        std::lock_guard<std::mutex> ig(inner_mu_);
+        if (inner_.open(path, false, false, false, ct->fd) != VfsError::Ok) return fail(path, "cannot open for decoding");
+    }
     ct->owner = this;
     ct->path = path;
+    ct->h = std::move(h);
     ct->hot = ct->h.size <= opt_.hot_file_max;
     auto id = path_ids_.find(path);
     if (id == path_ids_.end()) id = path_ids_.emplace(path, next_id_++).first;
@@ -243,6 +248,21 @@ VfsError ZpackVfs::load(const std::string& path, Fd ifd, std::shared_ptr<Contain
     c = std::move(ct);
     ++st_.opens;
     return VfsError::Ok;
+}
+
+VfsError ZpackVfs::load(const std::string& path, Fd ifd, std::shared_ptr<Container>& c) {
+    c.reset();
+    auto live = live_.find(path);
+    if (live != live_.end()) {
+        if ((c = live->second.lock())) return VfsError::Ok;
+        live_.erase(live);
+    }
+    bool is_c = false;
+    zpack::Header h;
+    const std::string why = read_header(ifd, is_c, h);
+    if (!why.empty()) return fail(path, why);
+    if (!is_c) return VfsError::Ok;
+    return adopt(path, std::move(h), c);
 }
 
 VfsError ZpackVfs::probe_size(const std::string& path, bool& is_container, uint64_t& size) {
@@ -535,7 +555,11 @@ void ZpackVfs::queue_block(const std::shared_ptr<Container>& c, uint32_t i) {
     pending_[key] = Pend::Queued;
     ++outstanding_;
     ++st_.prefetch_queued;
-    if (!worker_->post([this, c, i](bool cancelled) { prefetch_task(c, i, cancelled); }, false)) {
+    // The task holds the container weakly: a file the guest closed is not decoded ahead any more, and no task can
+    // keep a container (whose destructor calls back into this object) alive past ~ZpackVfs.
+    std::weak_ptr<Container> wc = c;
+    const uint64_t id = c->id;
+    if (!worker_->post([this, wc, id, i](bool cancelled) { prefetch_task(wc, id, i, cancelled); }, false)) {
         pending_.erase(key);
         --outstanding_;
         ++st_.prefetch_dropped;
@@ -543,14 +567,15 @@ void ZpackVfs::queue_block(const std::shared_ptr<Container>& c, uint32_t i) {
 }
 
 void ZpackVfs::queue_path(const std::string& rel, std::vector<uint32_t> blocks) {
-    // The container may not be open: resolve it on the worker (header I/O stays off the guest thread).
+    // The container may not be open: resolve it on the worker, and read its header without holding mu_ (the guest
+    // must never wait on the worker's I/O for a lock).
     const std::string path = pattern_base_ + "/" + rel;
     ++outstanding_;
     const bool ok = worker_->post(
         [this, path, blocks](bool cancelled) {
-            std::lock_guard<std::mutex> g(mu_);
+            std::unique_lock<std::mutex> g(mu_);
+            std::shared_ptr<Container> c;
             if (!cancelled && !closing_) {
-                std::shared_ptr<Container> c;
                 for (auto& p : pinned_)
                     if (p.first == path) c = p.second;
                 if (!c) {
@@ -558,18 +583,25 @@ void ZpackVfs::queue_path(const std::string& rel, std::vector<uint32_t> blocks) 
                     if (lv != live_.end()) c = lv->second.lock();
                 }
                 if (!c && sniffed(path)) {
+                    g.unlock();
                     Fd ifd = 0;
-                    bool opened;
+                    bool opened, is_c = false;
+                    zpack::Header h;
+                    std::string why;
                     {
                         std::lock_guard<std::mutex> ig(inner_mu_);
                         opened = inner_.open(path, false, false, false, ifd) == VfsError::Ok;
                     }
                     if (opened) {
-                        load(path, ifd, c);
+                        why = read_header(ifd, is_c, h);
                         close_inner(ifd);
                     }
+                    g.lock();
+                    auto lv = live_.find(path);  // the guest may have opened it meanwhile
+                    if (lv != live_.end()) c = lv->second.lock();
+                    if (!c && opened && is_c && why.empty() && !closing_) adopt(path, std::move(h), c);
                 }
-                if (c) {
+                if (c && !closing_) {
                     bool pinned = false;
                     for (auto& p : pinned_) pinned |= p.first == path;
                     if (!pinned) {
@@ -580,6 +612,7 @@ void ZpackVfs::queue_path(const std::string& rel, std::vector<uint32_t> blocks) 
                         if (b < c->h.table.size()) queue_block(c, b);
                 }
             }
+            c.reset();
             --outstanding_;
             cv_.notify_all();
         },
@@ -587,12 +620,13 @@ void ZpackVfs::queue_path(const std::string& rel, std::vector<uint32_t> blocks) 
     if (!ok) --outstanding_;
 }
 
-void ZpackVfs::prefetch_task(const std::shared_ptr<Container>& c, uint32_t i, bool cancelled) {
-    const io::BlockKey key{c->id, i};
+void ZpackVfs::prefetch_task(const std::weak_ptr<Container>& wc, uint64_t id, uint32_t i, bool cancelled) {
+    const io::BlockKey key{id, i};
     std::unique_lock<std::mutex> g(mu_);
     auto p = pending_.find(key);
     const bool mine = p != pending_.end() && p->second == Pend::Queued;
-    if (cancelled || closing_ || !mine) {  // dropped, or a reader took the block over
+    std::shared_ptr<Container> c = mine && !cancelled && !closing_ ? wc.lock() : nullptr;
+    if (!c) {  // dropped, the file was closed, or a reader took the block over
         if (mine) pending_.erase(p), ++st_.prefetch_dropped;
         --outstanding_;
         cv_.notify_all();
@@ -614,6 +648,7 @@ void ZpackVfs::prefetch_task(const std::shared_ptr<Container>& c, uint32_t i, bo
     } else {
         fail(c->path, why);  // a later demand read of the block reports it again, on the guest side
     }
+    c.reset();  // before the count drops: the destructor may run here (it takes inner_mu_, after mu_)
     --outstanding_;
     cv_.notify_all();
 }

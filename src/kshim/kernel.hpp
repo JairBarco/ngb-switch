@@ -66,7 +66,8 @@ struct KernelConfig {
     // environment variables override these (file_io.cpp, apply_io_env).
     bool io_async = true;           // overlapped NtReadFile (event or APC, non-synchronous handle) completes from the
                                     // I/O worker; needs ISched::defer, else every read stays synchronous
-    uint32_t io_async_latency_us = 0;  // guest time from an overlapped read to its completion (0 = next service point)
+    uint32_t io_async_latency_us = 0;  // guest time from an overlapped read to its completion (0 = the next timer
+                                       // service point, or at once when the guest waits for it)
     bool io_zpack = true;           // serve zpack containers under game/ (builds with NGB_HAVE_ZSTD only)
     bool io_prefetch = true;        // zpack read-ahead on the I/O worker (sequential + recorded list)
     bool io_zpack_legacy = false;   // zpack as before (m): 1 MiB cache, no hot tier, no worker (A/B baseline)
@@ -158,6 +159,8 @@ public:
         uint64_t reads = 0, async_reads = 0, bytes = 0;
         uint64_t blocked_ns = 0;      // sync reads: inside the read; overlapped: completion waiting on the worker
         uint64_t max_blocked_ns = 0;  // worst single stall
+        uint64_t cpu_ns = 0, max_cpu_ns = 0;  // the calling thread's CPU time in those reads (load-independent)
+        uint64_t worker_waits = 0, worker_wait_ns = 0;  // completions that waited for a read the worker was doing
         uint64_t async_completed = 0, async_cancelled = 0;
         uint64_t async_stolen = 0;    // overlapped reads the completion point ran itself (the worker had not started)
         bool async_enabled = false, zpack_enabled = false, prefetch_enabled = false;
@@ -476,7 +479,9 @@ public:
     void io_shutdown_trace();  // writes the summary line and closes the trace (idempotent)
 
 private:
-    void io_record(FileState& f, uint64_t off, uint32_t len, uint32_t got, int64_t blocked_ns, char kind);
+    void io_record(FileState& f, uint64_t off, uint32_t len, uint32_t got, int64_t blocked_ns, int64_t cpu_ns,
+                   char kind);
+    static int64_t io_cpu_now();
     NTSTATUS read_async(uint32_t h, FileState* f, uint32_t event, uint32_t apc, uint32_t apc_ctx, uint32_t iosb_va,
                         uint32_t buf, uint32_t len, uint64_t off, uint64_t size);
     void complete_async_one();

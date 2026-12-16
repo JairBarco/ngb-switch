@@ -61,4 +61,7 @@ TEST(audio_thread_follows_the_presenter_core) {
     CHECK(parse_core_spec("0,1,-", &r));
     CHECK(audio_core(plan_cores(0x7, r)) == 0);                 // presenter unpinned: the guest's core
     CHECK(audio_core(plan_cores(0, CoreRequest{})) == -1);       // nothing pinned
+    CHECK(io_core(p) == 2 && kIoThreadPriority > kAudioThreadPriority && kIoThreadPriority > 0x2C);  // below both
+    CHECK(io_core(plan_cores(0x7, r)) == 0);
+    CHECK(io_core(plan_cores(0, CoreRequest{})) == -1);
 }

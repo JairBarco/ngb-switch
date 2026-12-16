@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // NT file I/O over IVfs: object name -> symbolic links -> Xbox device path -> platform path mapper -> case-resolved
-// host path -> IVfs. Synchronous, except NtReadFile on a handle opened without FILE_SYNCHRONOUS_IO_* that passes an
-// event or an APC: that read runs on the I/O worker and completes later (STATUS_PENDING; the IOSB, event and APC at
+// host path -> IVfs. Synchronous, except NtReadFile on a read-only drive (the game files) through a handle opened
+// without FILE_SYNCHRONOUS_IO_* that passes an event or an APC: that read runs on the I/O worker and completes later (STATUS_PENDING; the IOSB, event and APC at
 // completion, in issue order, at a guest-time point; see "Overlapped reads" at the end and docs/architecture/
 // IO_PREFETCH.md). Other requests complete before returning; a completion event is signalled; their APC completion
 // routines are not run (reported loudly).
 // Layouts: FILE_* information classes per nxdk lib/xboxkrnl/xboxkrnl.h (CC0-1.0) offsets, written out here.
 #include <sys/stat.h>
+#include <time.h>
 
 #include <algorithm>
 #include <chrono>
@@ -441,14 +442,17 @@ NTSTATUS Kernel::NtReadFile(uint32_t h, uint32_t event, uint32_t apc, uint32_t a
     NTSTATUS result = st::SUCCESS;
     if (len && off >= size) {
         result = st::END_OF_FILE;
-    } else if (len && (event || apc) && !f->synchronous && io_->async) {
+    } else if (len && (event || apc) && !f->synchronous && !f->writable_drive && io_->async) {
+        // Read-only drives only: on a writable drive a write, truncation, rename or shadow commit could race the
+        // worker's read of the same fd, and saves are small (the save path stays as it is).
         return read_async(h, f, event, apc, apc_ctx, iosb_va, buf, len, off, size);
     } else {
         const auto t0 = std::chrono::steady_clock::now();
+        const int64_t c0 = io_cpu_now();
         const VfsError e = vfs.read(f->fd, off, dst, len, got);
         io_record(*f, off, len, got,
                   std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count(),
-                  'S');
+                  io_cpu_now() - c0, 'S');
         if (e != VfsError::Ok) return from_vfs(e);
         f->pos = off + got;
     }
@@ -928,6 +932,16 @@ private:
     std::mutex mu_;
 };
 
+// CPU time of the calling thread (0 where the platform has no per-thread clock). Host stall numbers are wall time, and
+// a loaded host stretches them; the guest thread's CPU time spent in reads is the load-independent counterpart.
+int64_t thread_cpu_ns() {
+#if defined(CLOCK_THREAD_CPUTIME_ID)
+    struct timespec ts;
+    if (clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts) == 0) return int64_t(ts.tv_sec) * 1000000000 + ts.tv_nsec;
+#endif
+    return 0;
+}
+
 bool env_flag(const char* name, bool& out) {
     const char* v = std::getenv(name);
     if (!v || !*v) return false;
@@ -1066,8 +1080,8 @@ IVfs& Kernel::io_setup(IVfs& backend, ISched& s) {
         } else {
             std::fprintf(io_->trace,
                          "# ngb io trace v1 (local only: names game files). F <id> <path below root>; "
-                         "R <guest_ns> <id> <offset> <length> <got> <blocked_ns> <S|A>; "
-                         "C <guest_ns> <id> <wait_ns> <worker_ns> <got> (overlapped completion)\n");
+                         "R <guest_ns> <id> <offset> <length> <got> <blocked_ns> <S|A> <cpu_ns>; "
+                         "C <guest_ns> <id> <wait_ns> <worker_ns> <got> <cpu_ns> (overlapped completion)\n");
         }
     }
     return *top;
@@ -1095,14 +1109,15 @@ Kernel::IoStats Kernel::io_stats() const {
 
 std::string Kernel::io_summary() const {
     const IoStats s = io_stats();
-    char b[640];
+    char b[900];
     int n = std::snprintf(b, sizeof b,
-                          "reads=%llu async=%llu async_stolen=%llu bytes=%llu blocked_ms=%.3f max_stall_ms=%.3f async_mode=%d "
-                          "zpack=%d prefetch=%d",
+                          "reads=%llu async=%llu async_stolen=%llu bytes=%llu blocked_ms=%.3f max_stall_ms=%.3f cpu_ms=%.3f "
+                          "max_cpu_ms=%.3f worker_waits=%llu worker_wait_ms=%.3f async_mode=%d zpack=%d prefetch=%d",
                           (unsigned long long)s.reads, (unsigned long long)s.async_reads,
-                          (unsigned long long)s.async_stolen, (unsigned long long)s.bytes,
-                          s.blocked_ns / 1e6, s.max_blocked_ns / 1e6, s.async_enabled, s.zpack_enabled,
-                          s.prefetch_enabled);
+                          (unsigned long long)s.async_stolen, (unsigned long long)s.bytes, s.blocked_ns / 1e6,
+                          s.max_blocked_ns / 1e6, s.cpu_ns / 1e6, s.max_cpu_ns / 1e6,
+                          (unsigned long long)s.worker_waits, s.worker_wait_ns / 1e6, s.async_enabled,
+                          s.zpack_enabled, s.prefetch_enabled);
 #if defined(NGB_HAVE_ZSTD)
     if (io_->zpack && n > 0 && n < static_cast<int>(sizeof b)) {
         const ZpackStats z = io_->zpack->stats();
@@ -1124,7 +1139,10 @@ std::string Kernel::io_summary() const {
     return b;
 }
 
-void Kernel::io_record(FileState& f, uint64_t off, uint32_t len, uint32_t got, int64_t blocked_ns, char kind) {
+int64_t Kernel::io_cpu_now() { return thread_cpu_ns(); }
+
+void Kernel::io_record(FileState& f, uint64_t off, uint32_t len, uint32_t got, int64_t blocked_ns, int64_t cpu_ns,
+                       char kind) {
     {
         std::lock_guard<std::mutex> g(io_->mu);
         ++io_->st.reads;
@@ -1133,6 +1151,9 @@ void Kernel::io_record(FileState& f, uint64_t off, uint32_t len, uint32_t got, i
         const uint64_t ns = blocked_ns > 0 ? static_cast<uint64_t>(blocked_ns) : 0;
         io_->st.blocked_ns += ns;
         if (ns > io_->st.max_blocked_ns) io_->st.max_blocked_ns = ns;
+        const uint64_t c = cpu_ns > 0 ? static_cast<uint64_t>(cpu_ns) : 0;
+        io_->st.cpu_ns += c;
+        if (c > io_->st.max_cpu_ns) io_->st.max_cpu_ns = c;
     }
     if (!io_->trace) return;
     if (!f.trace_id) {
@@ -1141,13 +1162,14 @@ void Kernel::io_record(FileState& f, uint64_t off, uint32_t len, uint32_t got, i
         const std::string rel = p.compare(0, io_->root.size() + 1, io_->root + "/") == 0 ? p.substr(io_->root.size() + 1) : p;
         std::fprintf(io_->trace, "F %u %s\n", f.trace_id, rel.c_str());
     }
-    std::fprintf(io_->trace, "R %llu %u %llu %u %u %lld %c\n", (unsigned long long)(sched.interrupt_time() * 100),
-                 f.trace_id, (unsigned long long)off, len, got, (long long)blocked_ns, kind);
+    std::fprintf(io_->trace, "R %llu %u %llu %u %u %lld %c %lld\n", (unsigned long long)(sched.interrupt_time() * 100),
+                 f.trace_id, (unsigned long long)off, len, got, (long long)blocked_ns, kind, (long long)cpu_ns);
 }
 
 NTSTATUS Kernel::read_async(uint32_t h, FileState* f, uint32_t event, uint32_t apc, uint32_t apc_ctx, uint32_t iosb_va,
                             uint32_t buf, uint32_t len, uint64_t off, uint64_t size) {
     const auto t0 = std::chrono::steady_clock::now();
+    const int64_t c0 = io_cpu_now();
     Object* fo = ob.from_handle(h);
     if (!fo) return st::INVALID_HANDLE;
     uint32_t ev = 0;
@@ -1217,10 +1239,13 @@ NTSTATUS Kernel::read_async(uint32_t h, FileState* f, uint32_t event, uint32_t a
         std::lock_guard<std::mutex> g(io_->mu);
         r->started = r->cancelled = r->done = true;
     }
-    if (!sched.defer(static_cast<int64_t>(cfg.io_async_latency_us) * 10, &Kernel::async_done_cb, this))
+    // At least one clock unit: a zero delay would be a DPC, which can run inside this call (no overlap at all).
+    const int64_t delay = std::max<int64_t>(1, static_cast<int64_t>(cfg.io_async_latency_us) * 10);
+    if (!sched.defer(delay, &Kernel::async_done_cb, this))
         complete_async_one();  // cannot happen while io_->async holds; complete now rather than never
     io_record(*f, off, len, r->want,
-              std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count(), 'A');
+              std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count(),
+              io_cpu_now() - c0, 'A');
     r->trace_id = f->trace_id;
     return st::PENDING;
 }
@@ -1230,6 +1255,7 @@ void Kernel::async_done_cb(void* kernel) { static_cast<Kernel*>(kernel)->complet
 void Kernel::complete_async_one() {
     std::shared_ptr<IoState::Req> r;
     int64_t waited = 0;
+    const int64_t c0 = io_cpu_now();
     {
         std::unique_lock<std::mutex> g(io_->mu);
         if (io_->queue.empty()) return;
@@ -1250,16 +1276,26 @@ void Kernel::complete_async_one() {
             r->done = true;
         } else if (!r->done) {
             // The worker is reading it: the guest-time completion point waits for it (host time only).
+            ++io_->st.worker_waits;
+            const auto w0 = std::chrono::steady_clock::now();
             io_->cv.wait(g, [&] { return r->done; });
+            io_->st.worker_wait_ns += static_cast<uint64_t>(
+                std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - w0).count());
         }
         waited = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count();
         io_->st.blocked_ns += static_cast<uint64_t>(waited);
         if (static_cast<uint64_t>(waited) > io_->st.max_blocked_ns) io_->st.max_blocked_ns = static_cast<uint64_t>(waited);
         ++(r->cancelled ? io_->st.async_cancelled : io_->st.async_completed);
     }
+    const int64_t cpu = io_cpu_now() - c0;
+    {
+        std::lock_guard<std::mutex> g(io_->mu);
+        io_->st.cpu_ns += static_cast<uint64_t>(cpu > 0 ? cpu : 0);
+        if (cpu > 0 && static_cast<uint64_t>(cpu) > io_->st.max_cpu_ns) io_->st.max_cpu_ns = static_cast<uint64_t>(cpu);
+    }
     if (io_->trace)
-        std::fprintf(io_->trace, "C %llu %u %lld %lld %u\n", (unsigned long long)(sched.interrupt_time() * 100),
-                     r->trace_id, (long long)waited, (long long)r->work_ns, r->got);
+        std::fprintf(io_->trace, "C %llu %u %lld %lld %u %lld\n", (unsigned long long)(sched.interrupt_time() * 100),
+                     r->trace_id, (long long)waited, (long long)r->work_ns, r->got, (long long)cpu);
     NTSTATUS status = st::SUCCESS;
     uint32_t got = 0;
     if (r->cancelled) {
