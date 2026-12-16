@@ -4,6 +4,10 @@
 #include <chrono>
 #include <cstdio>
 #include <ctime>
+#if defined(__APPLE__)
+#include <libproc.h>
+#include <unistd.h>
+#endif
 #if defined(NGB_PERF) && NGB_PERF > 0
 #include <dlfcn.h>
 #endif
@@ -242,6 +246,14 @@ static std::string window_snapshot() {
                                                        std::chrono::steady_clock::now().time_since_epoch()).count()));
     put("guest_thread_cpu_ns", cpu_ns(CLOCK_THREAD_CPUTIME_ID));
     put("process_cpu_ns", cpu_ns(CLOCK_PROCESS_CPUTIME_ID));
+#if defined(__APPLE__)
+    // Retired instructions and core cycles of the process (macOS): a load-independent A/B measure on a shared host.
+    rusage_info_v4 ru{};
+    if (proc_pid_rusage(getpid(), RUSAGE_INFO_V4, reinterpret_cast<rusage_info_t*>(&ru)) == 0) {
+        put("process_instructions", ru.ri_instructions);
+        put("process_cycles", ru.ri_cycles);
+    }
+#endif
     const dev::Nv2aStats n = g->devices.nv2a.stats();
     put("flips", n.flips);
     put("vblanks", n.vblanks);
