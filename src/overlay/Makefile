@@ -11,12 +11,12 @@ T := ../../tests/overlay
 G := ../gfx
 S := ../settings
 
-LIB_SRC := font.cpp drawlist.cpp loc.cpp menu.cpp menu_view.cpp perf_overlay.cpp overlay.cpp raster.cpp png.cpp scenes.cpp pause.cpp session.cpp
+LIB_SRC := font.cpp drawlist.cpp loc.cpp menu.cpp menu_view.cpp perf_overlay.cpp overlay.cpp raster.cpp png.cpp scenes.cpp pause.cpp session.cpp frame_hud.cpp
 EXT_SRC := $(S)/settings.cpp $(S)/toml_lite.cpp $(G)/frame_stats.cpp $(G)/frame_pacer.cpp ../platform/input_map.cpp
 LIB_HDR := $(wildcard *.hpp) $(wildcard $(S)/*.hpp) $(wildcard $(G)/*.hpp) ../platform/input_map.hpp
 LIB_OBJ := $(patsubst %.cpp,$(BUILD)/obj/%.o,$(LIB_SRC))
 EXT_OBJ := $(BUILD)/obj/ext_settings.o $(BUILD)/obj/ext_toml_lite.o $(BUILD)/obj/ext_frame_stats.o $(BUILD)/obj/ext_frame_pacer.o $(BUILD)/obj/ext_input_map.o
-TESTS := test_font test_loc test_png test_menu test_overlay test_perf test_golden test_session
+TESTS := test_font test_loc test_png test_menu test_overlay test_perf test_golden test_session test_hud
 
 all: $(addprefix $(BUILD)/,$(TESTS)) $(BUILD)/ngb-menu-preview
 
@@ -44,7 +44,7 @@ $(BUILD)/libngboverlay.a: $(LIB_OBJ) $(EXT_OBJ)
 	ar rcs $@ $^
 
 $(BUILD)/test_%: $(T)/test_%.cpp $(BUILD)/libngboverlay.a $(LIB_HDR) $(T)/helpers.hpp
-	$(CXX) $(CXXFLAGS) $< $(BUILD)/libngboverlay.a -o $@
+	$(CXX) $(CXXFLAGS) -I$(S) $< $(BUILD)/libngboverlay.a -o $@
 
 $(BUILD)/ngb-menu-preview: ../../tools/ngb-menu-preview/main.cpp $(BUILD)/libngboverlay.a $(LIB_HDR)
 	$(CXX) $(CXXFLAGS) $< $(BUILD)/libngboverlay.a -o $@

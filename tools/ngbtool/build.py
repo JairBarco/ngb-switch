@@ -17,13 +17,14 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import subprocess
 import sys
 import time
 from dataclasses import dataclass, field
 from typing import Callable, Dict, List, Optional
 
-from . import (__version__, annotations, doctor, fetch, hooksplit, inputs, known_hashes, package, paths, switchbuild,
-               toolkit, xbe, xiso)
+from . import (__version__, annotations, doctor, fetch, hooksplit, inputs, known_hashes, mmioclassify, mmiosites,
+               package, paths, switchbuild, toolkit, xbe, xiso)
 
 STATE_FILE = "state.json"
 LOCK_FILE = ".ngb-build.lock"
@@ -413,18 +414,78 @@ def run_lift(ctx):
 
 # ---- local hook split and Switch build (RECOMP_PIPELINE.md stages 8 and 10) -------------------------------------
 
+def _mmio_options(ctx) -> mmioclassify.Options:
+    """NGB_MMIO_CLASSIFY (auto | off | const | all; default auto) and the local fault-site list. auto, the measured
+    policy of ADR 0021 PERF-11: `const` plus the site list when one is given, otherwise `all` (every non-stack access
+    range-guarded).
+
+    NGB_MMIO_SITES names the list. With NGB_MMIO_SITES_BINARY (the harness binary of that run, built with
+    GEN_OPT="-O2 -fno-inline") it is the file the run wrote through NGB_MMIO_SITES_OUT, mapped to lifted functions
+    here with the binary's symbol table (mmiosites.py); without it, a JSON list of "0x<VA>" strings. Both name game
+    code locations, so both must be outside this repository and any git work tree (e.g. under ~/ngb-local); this
+    stage is the only way to reach mmiosites.py (MMIO-CLI, standing policy)."""
+    cached = getattr(ctx, "_mmio_opts", None)
+    if cached is not None:
+        return cached
+    mode = (ctx.o.env.get("NGB_MMIO_CLASSIFY") or "auto").strip()
+    if mode not in mmioclassify.MODES + ("auto",):
+        raise StageFailed("NGB_MMIO_CLASSIFY must be one of auto, %s, got %r" % (", ".join(mmioclassify.MODES), mode))
+    vas = frozenset()
+    path, binary = ctx.o.env.get("NGB_MMIO_SITES"), ctx.o.env.get("NGB_MMIO_SITES_BINARY")
+    if binary and not path:
+        raise StageFailed("NGB_MMIO_SITES_BINARY is set without NGB_MMIO_SITES (the run's NGB_MMIO_SITES_OUT file)")
+    if path:
+        try:
+            path = paths.require_outside_repo(path, "NGB_MMIO_SITES")
+            if binary:
+                binary = paths.require_outside_repo(binary, "NGB_MMIO_SITES_BINARY")
+        except paths.OutsideRepoError as e:
+            raise Refused(str(e))
+        try:
+            with open(path, "r", encoding="utf-8") as fh:
+                text = fh.read()
+            if binary:
+                r = mmiosites.function_vas(text, mmiosites.read_symbols(binary))
+                vas = frozenset(r["functions"])
+                ctx._mmio_note = ("MMIO fault sites: %d lifted function(s); faults in lifted code %d, elsewhere %d"
+                                  % (len(vas), r["faults_in_lifted"], r["faults_elsewhere"]))
+            else:
+                lst = json.loads(text)
+                if not isinstance(lst, list):
+                    raise ValueError("not a list")
+                vas = frozenset(int(v, 16) for v in lst)
+        except (OSError, ValueError, TypeError, subprocess.CalledProcessError) as e:
+            raise StageFailed("NGB_MMIO_SITES=%s could not be read as %s (%s)"
+                              % (path, "a fault-site file of NGB_MMIO_SITES_BINARY" if binary
+                                 else "a JSON list of hex addresses", e))
+    if mode == "auto":
+        mode = "const" if vas else "all"
+    opts = mmioclassify.Options(mode=mode, site_vas=vas)
+    ctx._mmio_opts = opts
+    return opts
+
+
 def fp_apply(ctx):
+    m = _mmio_options(ctx)
+    # The site list enters the fingerprint as a hash: state.json keeps no game addresses.
+    sites = hashlib.sha256(",".join("%08X" % v for v in sorted(m.site_vas)).encode()).hexdigest()
     return {**fp_chain(ctx), "set": annotations.digest(ctx.outputs("lint-annotations").get("set")),
-            "version": hooksplit.VERSION}
+            "version": hooksplit.VERSION, "mmio": [mmioclassify.VERSION, m.mode, sites]}
 
 
 def run_apply(ctx):
     gen = ctx.outputs("lift").get("gen") or ctx.path("gen")
     ann = ctx.outputs("lint-annotations").get("set")
+    mmio = _mmio_options(ctx)
+    if getattr(ctx, "_mmio_note", None):
+        ctx.log("  " + ctx._mmio_note)
     try:
-        c = hooksplit.apply(gen, ann, ctx.path("analysis", "apply-annotations"), lambda m: ctx.log("  " + m))
+        c = hooksplit.apply(gen, ann, ctx.path("analysis", "apply-annotations"), lambda m: ctx.log("  " + m),
+                            mmio=mmio)
     except hooksplit.HookSplitError as e:
         raise StageFailed(str(e))
+    ctx.log("  MMIO: %(mmio_direct)d direct and %(mmio_guarded)d guarded accesses, %(mmio_skipped)d left to the fault "
+            "path; %(mmio_site_functions)d of %(mmio_site_list)d fault-site functions found" % c)
     ctx.log("  %(functions)d lifted functions in %(chunks)d chunks (%(failed_stubs)d failed stubs); %(hooks)d hooked "
             "(%(hooks_fallback)d with fallback), %(patched_entries)d entry patches, %(manual_listed)d hand-written "
             "(%(manual_removed)d bodies removed here); %(chunks_modified)d chunks edited, %(restored)d restored "
@@ -661,7 +722,10 @@ def run(opts: Options, out=None) -> int:
                 prev_fp = ctx.state["stages"].get(STAGE_NAMES[idx - 1], {}).get("fingerprint", "") if idx else ""
                 try:
                     fp = _sha_text({"own": s.fingerprint(ctx), "prev": prev_fp})
-                except (OSError, inputs.InputError, ValueError) as e:
+                except Refused as e:
+                    log("[%2d] %s: REFUSED: %s" % (i, s.name, e))
+                    return EXIT_REFUSED
+                except (StageFailed, OSError, inputs.InputError, ValueError) as e:
                     log("[%2d] %s: FAILED: %s" % (i, s.name, e))
                     return EXIT_FAILED
                 if rec.get("status") == "done" and rec.get("fingerprint") == fp and not forced:

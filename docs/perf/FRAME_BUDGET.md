@@ -94,7 +94,8 @@ So **G1 is not passed** for the guest thread. The measured items that close the 
    cost, more if Horizon's exception path is slower, MEM-1 (U)): 198 faults per frame from 76 lifted sites; 126 sites in
    the lift use constant APU/NV2A addresses (the APU's 59 per frame are among them), the rest go through a device base
    pointer. A write cannot be routed through a function from a prelude macro (`MEM32(a) = v` is an lvalue), so this
-   needs the lifter.
+   needs the lifter. **Done in PR #92 (PERF-11, ADR 0021)** as a post-lift rewrite: 198 → 0 faults per frame, 29.52 →
+   25.08 M instructions per frame (−15.0 %), guest thread 2.90 → 2.33 ms host, same guest-visible counts.
 3. **The lifted code itself** (52 %, ≈ 14 ms stock per tick, against ≈ 11.4 ms per tick in the G0 allocation): ADR 0009
    B1-B3 and B3a in the lifter (36,400 lifted calls per frame × 23.5 ns ≈ **0.85 ms** stock for B3a, (E)), PGO (ADR
    0026), then hot-function rewrites. Hot lifted functions are known locally (sample profile); none dominates (the
