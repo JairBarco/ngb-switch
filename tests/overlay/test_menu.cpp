@@ -55,8 +55,19 @@ TEST(toggle_applies_immediately_and_tracks_change) {
     CHECK(!find_item(m.items(), Field::Bloom)->changed);
 }
 
+TEST(anisotropy_and_msaa_apply_live_by_default) {
+    Menu m = make();
+    CHECK(focus_field(m, Field::Aniso));
+    CHECK(find_item(m.items(), Field::Aniso)->policy == ApplyPolicy::Immediate);
+    CHECK(focus_field(m, Field::Msaa));
+    CHECK(find_item(m.items(), Field::Msaa)->policy == ApplyPolicy::Immediate);
+    CHECK(focus_field(m, Field::Shadows));
+    CHECK(find_item(m.items(), Field::Shadows)->policy == ApplyPolicy::Later);
+}
+
 TEST(restart_needed_fields_wait_until_applied) {
     Menu m = make();
+    m.caps.aniso_live = false;   // a renderer that cannot change samplers live
     Recorder r;
     r.attach(m);
     CHECK(focus_field(m, Field::Aniso));

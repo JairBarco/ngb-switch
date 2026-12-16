@@ -197,7 +197,8 @@ Closes GFX-13 and the F3 part of R-08 (overlay composited on the GPU, M6-4).
   applied by the render thread after the frame's snapshot), so no frame is drawn half at one setting. A scale or
   sample-count change re-creates each target at its next use; its contents are lost until the title's next clear.
   An anisotropy change only selects other samplers. The game NRO re-applies on every settings apply and on a
-  docked/handheld change (`RENDER_QUALITY` milestone).
+  docked/handheld change (`RENDER_QUALITY` milestone). The overlay shows anisotropy and MSAA as "applies now"
+  (`overlay::Capabilities::aniso_live`/`msaa_live` default to true; goldens and docs/img/overlay re-blessed).
 - **Lower detail under load:** not a renderer setting. It is a game-side hook (ADR 0002 §4) that stays with the
   recompilation work.
 - **Tests (synthetic):** every Kelvin stream at 2x, box-downscaled, against the 1x goldens; every stream with MSAA 4x

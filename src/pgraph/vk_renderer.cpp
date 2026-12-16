@@ -80,12 +80,20 @@ void VkNvRenderer::set_quality(const gfx::NvQuality& q) {
     n.anisotropy = std::max(1, std::min(16, q.anisotropy));
     n.msaa = q.msaa >= 4 ? 4 : q.msaa >= 2 ? 2 : 1;
     quality_ = n;   // render targets follow at their next use (target()/zeta() compare sizes)
+    const VkSampleCountFlagBits before = samples_;
     samples_ = VK_SAMPLE_COUNT_1_BIT;
     for (VkSampleCountFlagBits c : {VK_SAMPLE_COUNT_4_BIT, VK_SAMPLE_COUNT_2_BIT})
         if (static_cast<int>(c) <= n.msaa && (ms_supported_ & c)) {
             samples_ = c;
             break;
         }
+    // MSAA off and on again at the same count would otherwise draw into multisampled targets that missed every frame
+    // drawn at 1x in between: drop them, so draw_target() starts from a cleared image like any other new target.
+    if (samples_ != before && !mstargets_.empty() && ok_) {
+        wait_idle();
+        for (auto& t : mstargets_) destroy_image(t.second);
+        mstargets_.clear();
+    }
 }
 
 // MSAA (F2): draws go to a multisampled image of the target's size; the 1x target receives a resolve at a flip
