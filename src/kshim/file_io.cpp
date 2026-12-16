@@ -12,6 +12,10 @@ namespace ngb::kshim {
 struct Kernel::FileState {
     std::string xbox_path;  // device path after link resolution (for relative opens and diagnostics)
     std::string host_path;
+    // Crash-safe overwrite (shadow): an existing file on a writable drive opened with truncation is written to
+    // host_path + kShadowSuffix and moved over host_path when the handle closes; until then the old bytes stay intact,
+    // so a run killed mid-save leaves the old file, never a torn one. Empty = writes go to host_path directly.
+    std::string shadow_path;
     bool is_dir = false, can_read = false, can_write = false, writable_drive = false, delete_on_close = false;
     bool dvd = false;
     IVfs::Fd fd = 0;
@@ -61,6 +65,42 @@ bool wild_match(const std::string& pat, const std::string& name) {
     }
     while (p < pat.size() && pat[p] == '*') ++p;
     return p == pat.size();
+}
+
+// Suffix of a shadow file (see FileState::shadow_path). Hidden from directory listings.
+const char kShadowSuffix[] = ".ngb-tmp";
+bool is_shadow_name(const std::string& n) {
+    const size_t k = sizeof kShadowSuffix - 1;
+    return n.size() > k && n.compare(n.size() - k, k, kShadowSuffix) == 0;
+}
+
+// Raw hard disk partitions (\Device\Harddisk0\PartitionN, the bare device): the retail layout, offsets and lengths
+// in bytes, per xboxdevwiki "Hard Drive" (https://xboxdevwiki.net/Hard_Drive, unverified against a console). 0 is
+// the config area, 1 E:, 2 C:, 3-5 the X/Y/Z title caches. XAPI asks a cache partition for its geometry before it
+// formats it (a fresh disk: the config area holds no cache table yet).
+struct HddPartition { uint64_t start, length; };
+constexpr HddPartition kHddPartitions[] = {
+    {0x00000000ull, 0x00080000ull}, {0xABE80000ull, 0x1312D6000ull}, {0x8CA80000ull, 0x1F400000ull},
+    {0x00080000ull, 0x2EE00000ull}, {0x2EE80000ull, 0x2EE00000ull}, {0x5DC80000ull, 0x2EE00000ull},
+};
+constexpr uint32_t kHddSector = 512;
+// CTL_CODE(IOCTL_DISK_BASE = 7, function, METHOD_BUFFERED, access), the public NT disk control codes (Microsoft
+// winioctl.h documentation, docs/ATTRIBUTION.md; the Xbox kernel is assumed to use the same values, unverified).
+constexpr uint32_t kIoctlDiskGetDriveGeometry = 0x00070000, kIoctlDiskGetPartitionInfo = 0x00074004;
+// CTL_CODE(FILE_DEVICE_FILE_SYSTEM = 9, 8, METHOD_BUFFERED, FILE_ANY_ACCESS).
+constexpr uint32_t kFsctlDismountVolume = 0x00090020;
+
+// Partition number of a bare "\Device\Harddisk0\PartitionN" device path (an optional trailing '\'), else -1.
+int hdd_partition(const std::string& path) {
+    static const char kPrefix[] = "\\device\\harddisk0\\partition";
+    const size_t n = sizeof kPrefix - 1;
+    if (path.size() <= n) return -1;
+    for (size_t i = 0; i < n; ++i)
+        if (lower(path[i]) != kPrefix[i]) return -1;
+    std::string rest = path.substr(n);
+    if (!rest.empty() && rest.back() == '\\') rest.pop_back();
+    if (rest.size() != 1 || rest[0] < '0' || rest[0] > '5') return -1;
+    return rest[0] - '0';
 }
 
 uint64_t alloc_size(uint64_t size) { return (size + 0x3FFF) & ~uint64_t(0x3FFF); }  // 16 KB clusters (FATX; unverified for DVD)
@@ -156,6 +196,40 @@ struct FileOps {
         }
     }
 
+    // A shadow file whose target is gone is a finished overwrite cut between "remove target" and "rename shadow"
+    // (commit_shadow removes the target only after the shadow is complete and flushed): finish the move. A shadow next
+    // to an existing target is an unfinished write and is ignored (the next shadowed open truncates it).
+    static void recover_shadow(Kernel& k, const std::string& host_path) {
+        VfsStat s;
+        const std::string tmp = host_path + kShadowSuffix;
+        if (k.vfs.stat(host_path, s) == VfsError::NotFound && k.vfs.stat(tmp, s) == VfsError::Ok && !s.is_dir &&
+            k.vfs.rename(tmp, host_path) == VfsError::Ok)
+            k.diag.warn("file: finished an interrupted save of '" + host_path + "'");
+    }
+
+    // Moves the finished shadow over its target: flush, close, rename (atomic where the host allows replacing an
+    // existing name), otherwise remove the target and rename (recover_shadow covers a stop in between).
+    static VfsError commit_shadow(IVfs& v, Kernel::FileState& f) {
+        if (f.fd) {
+            v.flush(f.fd);
+            v.close(f.fd);
+            f.fd = 0;
+        }
+        const std::string tmp = f.shadow_path;
+        f.shadow_path.clear();
+        if (v.rename(tmp, f.host_path) == VfsError::Ok) return VfsError::Ok;
+        VfsStat s;
+        if (v.stat(f.host_path, s) == VfsError::Ok) {
+            const VfsError re = v.remove(f.host_path);
+            if (re != VfsError::Ok) return re;
+        }
+        return v.rename(tmp, f.host_path);
+    }
+
+    // A stale shadow beside a name that is being deleted or renamed away must go first, or recover_shadow would bring a
+    // torn file back under that name. (Shadow first: a stop in between leaves the target, never a torn file.)
+    static void drop_stale_shadow(IVfs& v, const std::string& host_path) { v.remove(host_path + kShadowSuffix); }
+
     static void write_times(Kernel& k, uint32_t va, uint64_t t) {
         for (int i = 0; i < 4; ++i) k.mem.wr64(va + 8 * i, t);
     }
@@ -202,6 +276,7 @@ NTSTATUS Kernel::create_file(uint32_t handle_va, uint32_t access, uint32_t oa_va
     if (fs->delete_on_close && !r.writable) return st::CANNOT_DELETE;
 
     uint32_t info = fa::OPENED;
+    if (r.writable) FileOps::recover_shadow(*this, r.host_path);
     VfsStat s;
     const VfsError se = vfs.stat(r.host_path, s);
     if (se == VfsError::Ok) {
@@ -216,7 +291,9 @@ NTSTATUS Kernel::create_file(uint32_t handle_va, uint32_t access, uint32_t oa_va
             if (disposition == fa::CREATE) return st::OBJECT_NAME_COLLISION;
             const bool trunc = disposition == fa::OVERWRITE || disposition == fa::OVERWRITE_IF || disposition == fa::SUPERSEDE;
             if (trunc && !r.writable) return st::ACCESS_DENIED;
-            const VfsError oe = vfs.open(r.host_path, want_write || trunc, false, trunc, fs->fd);
+            if (trunc && !fs->delete_on_close) fs->shadow_path = r.host_path + kShadowSuffix;
+            const VfsError oe = fs->shadow_path.empty() ? vfs.open(r.host_path, want_write || trunc, false, trunc, fs->fd)
+                                                        : vfs.open(fs->shadow_path, true, true, true, fs->fd);
             if (oe != VfsError::Ok) return from_vfs(oe);
             info = disposition == fa::SUPERSEDE ? fa::SUPERSEDED : trunc ? fa::OVERWRITTEN : fa::OPENED;
         }
@@ -246,11 +323,20 @@ NTSTATUS Kernel::create_file(uint32_t handle_va, uint32_t access, uint32_t oa_va
     Object* o = ob.get(body);
     o->ext = fs;
     IVfs* v = &vfs;
-    o->on_delete = [v](Object& obj) {
+    Diag* dg = &diag;
+    o->on_delete = [v, dg](Object& obj) {
         auto* f = static_cast<FileState*>(obj.ext.get());
+        if (!f->shadow_path.empty() && !f->delete_on_close) {
+            const VfsError e = FileOps::commit_shadow(*v, *f);
+            if (e != VfsError::Ok) dg->error("file: could not replace '" + f->host_path + "' with its new contents (" + to_string(e) + ")");
+        }
         if (f->fd) v->close(f->fd);
         f->fd = 0;
-        if (f->delete_on_close) v->remove(f->host_path);
+        if (!f->shadow_path.empty()) v->remove(f->shadow_path);  // deleted before commit: drop the new bytes
+        if (f->delete_on_close) {
+            FileOps::drop_stale_shadow(*v, f->host_path);
+            v->remove(f->host_path);
+        }
     };
     s2 = ob.insert_handle(body, h);
     ob.dereference(body);  // the handle now holds the only reference
@@ -444,11 +530,17 @@ NTSTATUS Kernel::NtSetInformationFile(uint32_t h, uint32_t iosb_va, uint32_t inf
             if (vfs.stat(r.host_path, ts) == VfsError::Ok) {
                 if (!replace) return st::OBJECT_NAME_COLLISION;
                 if (ts.is_dir) return st::ACCESS_DENIED;
+                FileOps::drop_stale_shadow(vfs, r.host_path);
                 vfs.remove(r.host_path);
+            }
+            if (!f->shadow_path.empty()) {
+                const VfsError ce = FileOps::commit_shadow(vfs, *f);  // the renamed file carries the new contents
+                if (ce != VfsError::Ok) return from_vfs(ce);
             }
             const bool w = f->can_write;
             if (f->fd) vfs.close(f->fd);
             f->fd = 0;
+            FileOps::drop_stale_shadow(vfs, f->host_path);
             const VfsError e = vfs.rename(f->host_path, r.host_path);
             const std::string reopen = e == VfsError::Ok ? r.host_path : f->host_path;
             vfs.open(reopen, w, false, false, f->fd);
@@ -483,6 +575,21 @@ NTSTATUS Kernel::NtQueryDirectoryFile(uint32_t h, uint32_t event, uint32_t apc, 
         f->entries.clear();
         const VfsError e = vfs.list_dir(f->host_path, f->entries);
         if (e != VfsError::Ok && e != VfsError::NotFound) return from_vfs(e);
+        // Shadow files are ours: finish an interrupted save whose target is gone, then hide them all.
+        bool recovered = false;
+        for (const VfsEntry& en : f->entries)
+            if (is_shadow_name(en.name)) {
+                const std::string target = f->host_path + "/" + en.name.substr(0, en.name.size() - (sizeof kShadowSuffix - 1));
+                VfsStat ts;
+                if (vfs.stat(target, ts) == VfsError::NotFound) {
+                    FileOps::recover_shadow(*this, target);
+                    recovered = true;
+                }
+            }
+        if (recovered) vfs.list_dir(f->host_path, f->entries);
+        f->entries.erase(std::remove_if(f->entries.begin(), f->entries.end(),
+                                        [](const VfsEntry& en) { return is_shadow_name(en.name); }),
+                         f->entries.end());
         // Deterministic order (case-insensitive name). The real FATX/XDVDFS order is on-disk order: unverified.
         std::sort(f->entries.begin(), f->entries.end(), [](const VfsEntry& a, const VfsEntry& b) {
             return ObjectManager::fold(a.name) < ObjectManager::fold(b.name);
@@ -593,6 +700,7 @@ NTSTATUS Kernel::NtDeleteFile(uint32_t oa_va) {
     Resolved r = FileOps::resolve(*this, name, "NtDeleteFile");
     if (!nt_success(r.status)) return r.status;
     if (!r.writable) return st::CANNOT_DELETE;
+    FileOps::drop_stale_shadow(vfs, r.host_path);
     return from_vfs(vfs.remove(r.host_path));
 }
 
@@ -609,6 +717,82 @@ NTSTATUS Kernel::NtFlushBuffersFile(uint32_t h, uint32_t iosb_va) {
         mem.wr32(iosb_va + 4, 0);
     }
     return st::SUCCESS;
+}
+
+NTSTATUS Kernel::NtDeviceIoControlFile(uint32_t h, uint32_t event, uint32_t apc, uint32_t, uint32_t iosb_va,
+                                       uint32_t code, uint32_t, uint32_t, uint32_t out, uint32_t out_len) {
+    NTSTATUS err;
+    FileState* f = file_of(h, err);
+    if (!f) return err;
+    if (apc) diag.error("NtDeviceIoControlFile: APC completion routine " + hex32(apc) + " is not supported");
+    const int part = hdd_partition(f->xbox_path);
+    const HddPartition* p = part >= 0 ? &kHddPartitions[part] : nullptr;
+    uint32_t got = 0;
+    NTSTATUS result = st::SUCCESS;
+    switch (code) {
+        case kIoctlDiskGetDriveGeometry:
+            // DISK_GEOMETRY: Cylinders (i64), MediaType, TracksPerCylinder, SectorsPerTrack, BytesPerSector. A partition
+            // reports itself as one track per cylinder, one sector per track, so Cylinders is its sector count.
+            if (!p) { result = st::INVALID_DEVICE_REQUEST; break; }
+            if (out_len < 24) { result = st::BUFFER_TOO_SMALL; break; }
+            if (!mem.valid(out, 24)) return st::ACCESS_VIOLATION;
+            mem.wr64(out, p->length / kHddSector);
+            mem.wr32(out + 8, 12);  // FixedMedia
+            mem.wr32(out + 12, 1);
+            mem.wr32(out + 16, 1);
+            mem.wr32(out + 20, kHddSector);
+            got = 24;
+            break;
+        case kIoctlDiskGetPartitionInfo:
+            // PARTITION_INFORMATION: StartingOffset, PartitionLength (i64), HiddenSectors, PartitionNumber, then the
+            // PartitionType, BootIndicator, RecognizedPartition and RewritePartition bytes.
+            if (!p) { result = st::INVALID_DEVICE_REQUEST; break; }
+            if (out_len < 32) { result = st::BUFFER_TOO_SMALL; break; }
+            if (!mem.valid(out, 32)) return st::ACCESS_VIOLATION;
+            mem.wr64(out, p->start);
+            mem.wr64(out + 8, p->length);
+            mem.wr32(out + 16, 0);
+            mem.wr32(out + 20, static_cast<uint32_t>(part));
+            mem.wr32(out + 24, part ? 0x00000100u : 0);  // type 0, not bootable, recognized (data partitions), no rewrite
+            mem.wr32(out + 28, 0);
+            got = 32;
+            break;
+        default:
+            diag.warn("NtDeviceIoControlFile: control code " + hex32(code) + " on '" + f->xbox_path + "' is not supported");
+            result = st::INVALID_DEVICE_REQUEST;
+            break;
+    }
+    if (iosb_va && nt_success(result)) {
+        mem.wr32(iosb_va, result);
+        mem.wr32(iosb_va + 4, got);
+    }
+    if (event && nt_success(result)) NtSetEvent(event, 0);
+    return result;
+}
+
+NTSTATUS Kernel::NtFsControlFile(uint32_t h, uint32_t event, uint32_t apc, uint32_t, uint32_t iosb_va, uint32_t code,
+                                 uint32_t, uint32_t, uint32_t, uint32_t) {
+    NTSTATUS err;
+    FileState* f = file_of(h, err);
+    if (!f) return err;
+    if (apc) diag.error("NtFsControlFile: APC completion routine " + hex32(apc) + " is not supported");
+    NTSTATUS result = st::SUCCESS;
+    switch (code) {
+        case kFsctlDismountVolume:
+            // A host folder backs the volume: nothing is mounted to drop. Only the bare partition device takes it.
+            if (hdd_partition(f->xbox_path) < 0) result = st::INVALID_DEVICE_REQUEST;
+            break;
+        default:
+            diag.warn("NtFsControlFile: control code " + hex32(code) + " on '" + f->xbox_path + "' is not supported");
+            result = st::INVALID_DEVICE_REQUEST;
+            break;
+    }
+    if (iosb_va && nt_success(result)) {
+        mem.wr32(iosb_va, result);
+        mem.wr32(iosb_va + 4, 0);
+    }
+    if (event && nt_success(result)) NtSetEvent(event, 0);
+    return result;
 }
 
 NTSTATUS Kernel::IoCreateSymbolicLink(uint32_t link_va, uint32_t target_va) {

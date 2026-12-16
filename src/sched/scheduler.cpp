@@ -95,6 +95,7 @@ struct Scheduler::Object {
     int64_t period_ns = 0;
     ngb_sched_dpc_fn dpc = nullptr;
     void* dpc_ctx = nullptr;
+    bool timer_device = false;  // set_device_timer_ns: the callback runs at clock level, not as a DPC
     // thread object
     Thread* thread = nullptr;
 };
@@ -144,6 +145,7 @@ struct Scheduler::Thread {
     bool started = false;
     int64_t runtime = 0;
     void* user = nullptr;  // set_thread_user (Config::on_switch_in)
+    uint8_t irql = 0;      // the IRQL it runs at, saved while another thread has the CPU
 };
 
 struct Scheduler::IdleWait {
@@ -160,6 +162,7 @@ Scheduler::Scheduler(const Config& cfg) : cfg_(cfg), idle_(new IdleWait) {
     if (cfg_.quantum_ns < 1) cfg_.quantum_ns = 1;
     if (cfg_.default_stack < 64 * 1024) cfg_.default_stack = 64 * 1024;
     if (cfg_.max_threads == 0) cfg_.max_threads = 1;
+    for (uint8_t& v : vec_irql_) v = 255;
     backend_ = make_backend(cfg_.backend);
     trace_.enable(cfg_.trace);
     host_t0_ = host_now_ns();
@@ -204,7 +207,7 @@ RunResult Scheduler::run() {
         }
         // Idle: nothing ready.
         int64_t d = next_deadline();
-        const bool pending = irq_pending_.load() != 0 || !dpcs_.empty();
+        const bool pending = work_deliverable();
         if (pending) continue;
         if (cfg_.clock == ClockMode::Simulated) {
             if (d == kInf) { res = RunResult::Deadlock; break; }
@@ -220,11 +223,11 @@ RunResult Scheduler::run() {
         {
             std::unique_lock<std::mutex> lk(idle_->m);
             const auto until = std::chrono::steady_clock::time_point(std::chrono::nanoseconds(host_t0_ + wake));
-            idle_->cv.wait_until(lk, until, [this] { return irq_pending_.load() != 0 || stop_requested_.load(); });
+            idle_->cv.wait_until(lk, until, [this] { return deliverable_irqs() != 0 || stop_requested_.load(); });
         }
         now_ = std::max(now_, host_now_ns() - host_t0_);
         stats_.idle_ns += now_ - t_before;
-        if (no_deadline && irq_pending_.load() == 0 && !stop_requested_.load() && now_ >= wake) {
+        if (no_deadline && deliverable_irqs() == 0 && !stop_requested_.load() && now_ >= wake) {
             res = RunResult::Deadlock;
             break;
         }
@@ -382,8 +385,7 @@ void Scheduler::account() {
 }
 
 bool Scheduler::service_due() const {
-    return (!timers_.empty() && timers_.front().deadline <= now_) || irq_pending_.load(std::memory_order_relaxed) != 0 ||
-           !dpcs_.empty() || (cfg_.time_limit_ns >= 0 && now_ >= cfg_.time_limit_ns && !time_limit_hit_) ||
+    return (!timers_.empty() && timers_.front().deadline <= now_) || work_deliverable() || (cfg_.time_limit_ns >= 0 && now_ >= cfg_.time_limit_ns && !time_limit_hit_) ||
            stop_requested_.load(std::memory_order_relaxed);
 }
 
@@ -407,7 +409,9 @@ void Scheduler::service() {
     bool delivered = false;
     for (;;) {
         bool did = false;
-        uint64_t irq = irq_pending_.exchange(0);
+        // Only vectors whose IRQL is above the current one; masked vectors stay pending until set_irql lowers it.
+        const uint64_t mask = unmasked_;
+        uint64_t irq = irq_pending_.fetch_and(~mask) & mask;
         while (irq) {
             const int v = __builtin_ctzll(irq);
             irq &= irq - 1;
@@ -422,7 +426,17 @@ void Scheduler::service() {
             expire_timers();
             did = true;
         }
-        if (!dpcs_.empty()) {
+        if (!hw_callbacks_.empty()) {  // device timers (vblank): hardware, not held back by the IRQL
+            std::vector<Dpc> batch;
+            batch.swap(hw_callbacks_);
+            for (auto& d : batch) {
+                ++stats_.dpcs;
+                trace_add(TraceKind::Dpc, nullptr, 0, 0, 0, Reason::None, static_cast<int64_t>(dpc_seq_++));
+                d.fn(d.ctx);
+            }
+            did = true;
+        }
+        if (!dpcs_.empty() && dpc_ok()) {  // DPCs only below DISPATCH_LEVEL
             std::vector<Dpc> batch;
             batch.swap(dpcs_);
             for (auto& d : batch) {
@@ -536,6 +550,10 @@ void Scheduler::preempt_check() {
         switch_to(nullptr, Reason::Stop);
         return;
     }
+    if (irql_ >= kDispatchLevel) {  // NT: the dispatch is held until the IRQL drops below DISPATCH_LEVEL
+        if (need_resched_ || c->quantum_left <= 0) ++stats_.irql_deferred_switches;
+        return;
+    }
     if (c->quantum_left <= 0) {
         need_resched_ = false;
         quantum_end();
@@ -584,7 +602,15 @@ void Scheduler::switch_to(Thread* next, Reason r) {
     ++stats_.switches;
     ++stats_.switches_by_reason[static_cast<int>(r)];
     trace_add(TraceKind::Switch, next, tid(prev), next ? next->prio : 0, prev ? prev->prio : 0, r, lat);
+    if (prev) prev->irql = irql_;  // the IRQL belongs to the thread: it resumes at it
     current_ = next;
+    if (irql_ != (next ? next->irql : 0)) {
+        // A switch to a thread at a lower IRQL lowers the CPU's: what the old one held back is delivered as the
+        // incoming thread resumes (after_switch_in). The dispatcher's idle context runs at PASSIVE_LEVEL.
+        irql_dropped_ = next && next->irql < irql_;
+        irql_ = next ? next->irql : 0;
+        update_mask();
+    }
     Fiber* from = prev ? prev->fiber : backend_->main_fiber();
     Fiber* to = next ? next->fiber : backend_->main_fiber();
     if (prev && prev->state == ThreadState::Terminated) {
@@ -603,6 +629,13 @@ void Scheduler::after_switch_in() {
 #if NGB_SCHED_EXC
     if (t->killed) throw ThreadKill{};
 #endif
+    if (irql_dropped_) {
+        irql_dropped_ = false;
+        if (!in_service_ && work_deliverable()) {
+            ++stats_.irql_lower_services;
+            service();
+        }
+    }
     if (!t->kernel_apcs.empty()) deliver_kernel_apcs(t);
 }
 
@@ -726,7 +759,7 @@ void Scheduler::expire_timers() {
         } else {
             o->timer_set = false;
         }
-        if (o->dpc) dpcs_.push_back(Dpc{o->dpc, o->dpc_ctx, nullptr});
+        if (o->dpc) (o->timer_device ? hw_callbacks_ : dpcs_).push_back(Dpc{o->dpc, o->dpc_ctx, nullptr});
         signal_waiters(o, 0);
     }
 }
@@ -892,6 +925,7 @@ ngb_status Scheduler::do_wait(Object** objs, uint32_t n, bool wait_all, bool ale
         timer_push(deadline, t->slot, t->timeout_gen, true);
     }
     t->state = ThreadState::Waiting;
+    if (irql_ >= kDispatchLevel) ++stats_.raised_blocks;  // NT bug-checks; blocking beats a frozen guest
     trace_add(TraceKind::Block, t, 0, t->prio, 0, Reason::Block, n);
     block_current(Reason::Block);
     const ngb_status st = t->wait_status;
@@ -995,6 +1029,7 @@ ngb_status Scheduler::delay(bool alertable, int64_t interval) {
 
 ngb_status Scheduler::spin_wait(int64_t max_ns) {
     if (!current_ || in_service_) return NGB_STATUS_INVALID_STATE;
+    if (irql_ >= kDispatchLevel) return spin_raised(max_ns);
     const uint64_t seen = stats_.isrs + stats_.dpcs + stats_.timers_fired;
     enter();
     ++stats_.spin_waits;
@@ -1004,7 +1039,7 @@ ngb_status Scheduler::spin_wait(int64_t max_ns) {
         return NGB_STATUS_SUCCESS;
     }
     int64_t deadline = now_ + std::max<int64_t>(max_ns, 1);
-    if (!best_ready() && irq_pending_.load() == 0 && dpcs_.empty()) {
+    if (!best_ready() && !work_deliverable()) {
         const int64_t d = next_deadline();
         if (d != kInf && d > deadline) deadline = d;
     }
@@ -1012,6 +1047,37 @@ ngb_status Scheduler::spin_wait(int64_t max_ns) {
     const ngb_status st = do_wait(nullptr, 0, false, false, deadline, true);
     if (spin_waiter_ == current_) spin_waiter_ = nullptr;  // returned without blocking (deadline already passed)
     return st;
+}
+
+// spin_wait at DISPATCH_LEVEL or above: no other thread may run, so the caller spins in place. The guest clock moves
+// on to the next timer deadline (the clock interrupt is never masked) or by max_ns, whichever is first, and the
+// service pass delivers what the IRQL lets through (interrupts above it, device timers). Always returns: a guest
+// that spins at raised IRQL for a DPC or a lower thread spins on (as on the console), but never blocks the host.
+ngb_status Scheduler::spin_raised(int64_t max_ns) {
+    ++stats_.spin_waits;
+    ++stats_.spin_waits_raised;
+    const uint64_t seen = stats_.isrs + stats_.dpcs + stats_.timers_fired;
+    enter();
+    if (stats_.isrs + stats_.dpcs + stats_.timers_fired == seen) {
+        const int64_t span = std::max<int64_t>(max_ns, 1);
+        if (cfg_.clock == ClockMode::Simulated) {
+            int64_t until = now_ + span;
+            if (!timers_.empty()) until = std::min(until, std::max(now_, timers_.front().deadline));
+            if (cfg_.time_limit_ns >= 0) until = std::min(until, std::max(now_, cfg_.time_limit_ns));
+            current_->runtime += until - now_;
+            current_->quantum_left -= until - now_;
+            now_ = until;
+        } else {
+            std::unique_lock<std::mutex> lk(idle_->m);
+            const auto until = std::chrono::steady_clock::now() + std::chrono::nanoseconds(span);
+            idle_->cv.wait_until(lk, until, [this] { return deliverable_irqs() != 0 || stop_requested_.load(); });
+        }
+        account();
+        if (service_due()) service();
+    }
+    if (stats_.isrs + stats_.dpcs + stats_.timers_fired != seen) ++stats_.spin_wakes;
+    preempt_check();  // only a host stop or time limit switches here
+    return NGB_STATUS_SUCCESS;
 }
 
 ngb_status Scheduler::sleep_ns(int64_t ns) {
@@ -1022,6 +1088,11 @@ ngb_status Scheduler::sleep_ns(int64_t ns) {
 ngb_status Scheduler::yield() {
     if (!current_ || in_service_) return NGB_STATUS_INVALID_STATE;
     enter();
+    if (irql_ >= kDispatchLevel) {  // no switch at DISPATCH_LEVEL or above
+        ++stats_.irql_deferred_switches;
+        leave();
+        return kStatusNoYieldPerformed;
+    }
     Thread* c = current_;
     Thread* st = starved_ready();
     Thread* b = st ? st : best_ready();
@@ -1360,6 +1431,7 @@ ngb_status Scheduler::set_timer(ngb_handle h, int64_t due_100ns, int32_t period_
     o->period_ns = static_cast<int64_t>(period_ms) * 1000000;
     o->dpc = dpc;
     o->dpc_ctx = ctx;
+    o->timer_device = false;
     timer_push(deadline_from_100ns(&due_100ns), o->slot, o->timer_gen, false);
     leave();
     return NGB_STATUS_SUCCESS;
@@ -1367,6 +1439,16 @@ ngb_status Scheduler::set_timer(ngb_handle h, int64_t due_100ns, int32_t period_
 
 ngb_status Scheduler::set_timer_ns(ngb_handle h, int64_t due_ns_from_now, int64_t period_ns, ngb_sched_dpc_fn dpc,
                                    void* ctx) {
+    return arm_timer_ns(h, due_ns_from_now, period_ns, dpc, ctx, false);
+}
+
+ngb_status Scheduler::set_device_timer_ns(ngb_handle h, int64_t due_ns_from_now, int64_t period_ns,
+                                          ngb_sched_dpc_fn fn, void* ctx) {
+    return arm_timer_ns(h, due_ns_from_now, period_ns, fn, ctx, true);
+}
+
+ngb_status Scheduler::arm_timer_ns(ngb_handle h, int64_t due_ns_from_now, int64_t period_ns, ngb_sched_dpc_fn dpc,
+                                   void* ctx, bool device) {
     if (period_ns < 0 || due_ns_from_now < 0) return NGB_STATUS_INVALID_PARAMETER;
     ngb_status st;
     Object* o = lookup_type(h, OT_Timer, &st);
@@ -1378,6 +1460,7 @@ ngb_status Scheduler::set_timer_ns(ngb_handle h, int64_t due_ns_from_now, int64_
     o->period_ns = period_ns;
     o->dpc = dpc;
     o->dpc_ctx = ctx;
+    o->timer_device = device;
     timer_push(now_ + due_ns_from_now, o->slot, o->timer_gen, false);
     leave();
     return NGB_STATUS_SUCCESS;
@@ -1492,6 +1575,42 @@ ngb_status Scheduler::connect_interrupt(uint32_t vector, ngb_sched_isr_fn isr, v
     return NGB_STATUS_SUCCESS;
 }
 
+void Scheduler::set_interrupt_irql(uint32_t vector, uint8_t irql) {
+    if (vector >= 64) return;
+    vec_irql_[vector] = irql;
+    update_mask();
+}
+
+void Scheduler::update_mask() {
+    uint64_t m = 0;
+    for (int v = 0; v < 64; ++v)
+        if (vec_irql_[v] > irql_) m |= uint64_t(1) << v;
+    unmasked_ = m;
+}
+
+void Scheduler::set_irql(uint8_t irql) {
+    const uint8_t old = irql_;
+    if (irql == old) return;
+    irql_ = irql;
+    const uint64_t was_unmasked = unmasked_;
+    update_mask();
+    // A lowering inside a service pass (an ISR or DPC returning) is the pass's own business; the rest are a guest
+    // thread's, where held-back work is delivered now.
+    if (irql > old || in_service_ || !current_ || !running_ || g_active != this) return;
+    // Work the old IRQL held back and the new one lets through.
+    stats_.irql_deferred_isrs += static_cast<uint64_t>(
+        __builtin_popcountll(irq_pending_.load(std::memory_order_relaxed) & unmasked_ & ~was_unmasked));
+    if (old >= kDispatchLevel && irql < kDispatchLevel && !dpcs_.empty()) ++stats_.irql_deferred_dpcs;
+    // Lowering is a service point (NT KfLowerIrql): interrupts it unmasked, then (below DISPATCH_LEVEL) DPCs and the
+    // dispatch that was held back.
+    const bool work = work_deliverable();
+    const bool resched = irql < kDispatchLevel && (need_resched_ || current_->quantum_left <= 0);
+    if (!work && !resched) return;
+    ++stats_.irql_lower_services;
+    enter();
+    if (irql_ < kDispatchLevel) preempt_check();
+}
+
 void Scheduler::raise_interrupt(uint32_t vector) {
     if (vector >= 64) return;
     irq_pending_.fetch_or(uint64_t(1) << vector);
@@ -1523,7 +1642,7 @@ void Scheduler::consume(int64_t ns) {
     while (ns > 0) {
         int64_t step = ns;
         if (!timers_.empty()) step = std::min(step, std::max<int64_t>(0, timers_.front().deadline - now_));
-        step = std::min(step, std::max<int64_t>(0, current_->quantum_left));
+        if (dpc_ok()) step = std::min(step, std::max<int64_t>(0, current_->quantum_left));  // no quantum end when raised
         if (cfg_.time_limit_ns >= 0) step = std::min(step, std::max<int64_t>(0, cfg_.time_limit_ns - now_));
         now_ += step;
         current_->runtime += step;

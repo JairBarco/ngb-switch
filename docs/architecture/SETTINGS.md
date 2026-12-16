@@ -20,13 +20,15 @@ Facts from prior research (repos read, not run). Items marked unverified were no
 What we take: nfsmw-nx's commented TOML and auto docked/handheld resolution; ngbrecomp's menu option list; defjam-sw's
 button-layout request. Unverified: that the ngbrecomp Switch fork switches resolution automatically on dock change.
 
-## 3. Schema (config_version = 4)
+## 3. Schema (config_version = 5)
 Global: `config_version`.
 
 `[general]`: `language` (string, "auto" or code), `profile_select` (auto|handheld|docked), `performance_overlay` (bool),
 `overlay_large_text` (bool, false), `overlay_high_contrast` (bool, false), optional `overlay_chord` (string, 2-4 distinct button
 names from plus minus l r zl zr a b x y lstick rstick up down left right joined by `+`, case and spaces ignored; empty or absent =
 the default `minus+r`; written commented out while unset; invalid = default plus a warning), `hud` (bool, true; v4).
+
+v5 adds `[general]` `game_language` ("auto" default; see section 9). Migration 4 to 5 changes nothing in the document (new key has a default).
 
 v4 (M6) adds the rows of ADR 0002 section 4 that had no key: `[input]` `camera_sensitivity` (25-200 percent, 100) and `invert_camera_y` (bool),
 `[audio]` `master_volume` (0-100 percent, 100) and, per profile, `msaa` ("off", "2x", "4x"; off) and `lower_detail` (bool; true).
@@ -119,5 +121,24 @@ profile, atomic file save. Not covered: Switch filesystem behaviour, renderer in
 |---|---|---|
 | Default controller layout: xbox_position or nintendo_label? | xbox_position | |
 | Include a stock/boost clock setting? | no, stock clocks only | |
-| Which languages does the game offer (list for `language`)? Needs disc data | "auto" | |
+| Which languages does the NTSC-U disc actually contain? Needs disc data; until known, every Xbox language is offered and unsupported ones fall back to the game's own default (section 9) | "auto" | |
 | Is 30 fps cap worth shipping if CPU-bound? | ship, labelled "presentation cap" | |
+
+## 9. Game language (one all-languages NRO)
+The NRO is language-independent. `[general] game_language` (v5) selects the language the *game* runs in; `[general] language`
+stays the overlay's own text language (en/es). Choices: `auto` (default), `english`, `japanese`, `german`, `french`,
+`spanish`, `italian`, `korean`, `chinese_trad`, `portuguese`. These are the Xbox `XC_LANGUAGE` values 1..9 (nxdk
+`xboxkrnl.h`, [xboxdevwiki EEPROM](https://xboxdevwiki.net/EEPROM); the id list is also in KERNEL_SHIM.md).
+- Apply class: restart. The game reads the language once at boot through `ExQueryNonVolatileSetting(XC_LANGUAGE)`
+  (`XGetLanguage`); the overlay row is yellow and its help line says so.
+- Auto maps the Switch system language (libnx `setGetSystemLanguage` + `setMakeLanguage`; `settings::game_language_from_switch`):
+  Ja to Japanese, EnUS/EnGB to English, Fr/FrCA to French, De to German, It to Italian, Es/Es419 to Spanish, Ko to Korean,
+  Pt/PtBR to Portuguese, every Chinese variant (Zhcn, Zhtw, Zhhans, Zhhant) to Chinese (Trad.) because the Xbox has only that one,
+  and Dutch, Russian or anything unknown to English. Off the Switch (host harness) the locale is used: `LC_ALL`, `LC_MESSAGES`,
+  `LANG`, language part only, else English.
+- Wiring: `src/switch/boot/main.cpp` resolves the id before the boot thread starts and passes it through
+  `ngb_boot_set_xbox_language` to `BootOptions::xbox_language`, which sets `kshim::KernelConfig::language`; the host
+  harness takes `--xbox-language N`. The kernel shim returns it for `XC_LANGUAGE`. The game reading the EEPROM user-settings block directly is
+  not separately emulated (unverified whether the title does that; only the kernel call is observed in the boot log).
+- Unsupported choices: the disc may contain only some languages (unknown without the disc, an open question above). The port does not
+  check; the game decides what it supports and falls back to its own default for the rest. The overlay row help says exactly that.

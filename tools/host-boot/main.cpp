@@ -132,6 +132,9 @@ void install_crash_handler() {
 }  // namespace
 
 int main(int argc, char** argv) {
+    constexpr int kMaxRelaunch = 3;
+    const int relaunches = std::getenv("NGB_RELAUNCH") ? std::atoi(std::getenv("NGB_RELAUNCH")) : 0;
+    const auto open_mode = relaunches ? std::ios::app : std::ios::trunc;
     ngb::boot::BootOptions o;
     bool crash_handler = std::getenv("NGB_CRASH_HANDLER") && std::strcmp(std::getenv("NGB_CRASH_HANDLER"), "0") != 0;
     std::string log_path;
@@ -144,6 +147,7 @@ int main(int argc, char** argv) {
         else if (a == "--root" && v) o.root = argv[++i];
         else if (a == "--time-limit-ms" && v) o.time_limit_ns = std::atoll(argv[++i]) * 1000000ll;
         else if (a == "--log" && v) log_path = argv[++i];
+        else if (a == "--xbox-language" && v) o.xbox_language = static_cast<uint32_t>(std::atoi(argv[++i]));  // 1..9 (XC_LANGUAGE)
         else if (a == "--no-fault-handler") o.fault_handler = false;
         else if (a == "--input-script" && v) setenv("NGB_INPUT_SCRIPT", argv[++i], 1);
         else if (a == "--frames" && v) frames_every = static_cast<unsigned>(std::atoi(argv[++i]));
@@ -190,7 +194,8 @@ int main(int argc, char** argv) {
         else {
             std::fprintf(stderr, "usage: %s --xbe <default.xbe> --root <dir with game/> [--time-limit-ms N] "
                                  "[--log <file>] [--no-fault-handler] [--crash-handler] [--dump va,...] "
-                                 "[--frames N [--frames-dir <dir>]] [--sample-ms N] [--perf-window-ms N]\n", argv[0]);
+                                 "[--frames N [--frames-dir <dir>]] [--sample-ms N] [--input-script <file>] "
+                                 "[--perf-window-ms N]\n", argv[0]);
             return 2;
         }
     }
@@ -211,7 +216,7 @@ int main(int argc, char** argv) {
     if (crash_handler) install_crash_handler();
     static std::ofstream logf;
     if (!log_path.empty()) {
-        logf.open(log_path);
+        logf.open(log_path, open_mode);
         o.log = [](const std::string& m) {
             logf << m << '\n';
             logf.flush();
@@ -253,6 +258,18 @@ int main(int argc, char** argv) {
 #ifdef NGB_HOST_PGRAPH
     if (frames) std::printf("%s\n", frames->summary().c_str());
 #endif
+    // A quick reboot into the same title (an empty launch path: XAPI rebooting itself after it set up a fresh cache
+    // partition on first boot) starts this harness again with the same arguments, at most kMaxRelaunch times. The
+    // launch data page is not carried over yet (the relaunched boot sees a cold boot). The log appends.
+    if (r.end == "relaunch" && r.relaunch_path.empty() && relaunches < kMaxRelaunch) {
+        std::fprintf(stderr, "relaunch %d: starting the harness again\n", relaunches + 1);
+        std::fflush(stdout);
+        std::fflush(stderr);
+        const std::string n = std::to_string(relaunches + 1);
+        setenv("NGB_RELAUNCH", n.c_str(), 1);
+        execv(argv[0], argv);
+        std::fprintf(stderr, "relaunch: execv failed\n");
+    }
     // Final diagnostics (threads and their waits, device accesses, recent faults) to stderr: local only.
     std::fprintf(stderr, "final summary\n%s", ngb::boot::live_summary().c_str());
     std::fflush(stdout);

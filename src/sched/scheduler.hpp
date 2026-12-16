@@ -63,6 +63,13 @@ struct Stats {
     uint64_t services = 0;            // interrupt/timer/DPC service passes
     uint64_t dpcs = 0, isrs = 0, timers_fired = 0, apcs = 0;
     uint64_t spin_waits = 0, spin_wakes = 0;  // spin_wait() calls; of those, woken early by a delivery
+    // IRQL model (SCHEDULER.md section 4a): work held back by a raised IRQL and delivered when it was lowered.
+    uint64_t irql_deferred_isrs = 0;      // pending vectors a lowering unmasked (held back while raised)
+    uint64_t irql_deferred_dpcs = 0;      // lowerings below DISPATCH_LEVEL that found DPCs held back
+    uint64_t irql_deferred_switches = 0;  // preemption points that held a switch back at IRQL >= DISPATCH_LEVEL
+    uint64_t irql_lower_services = 0;     // set_irql() lowerings that ran a service pass or a held-back switch
+    uint64_t spin_waits_raised = 0;       // spin_wait() at IRQL >= DISPATCH_LEVEL (busy-waits in place)
+    uint64_t raised_blocks = 0;           // blocking waits at IRQL >= DISPATCH_LEVEL (a bug check on NT; switched)
     int64_t idle_ns = 0;
     int64_t max_ready_latency_ns = 0;     // readied -> running, any reason
     int64_t max_async_latency_ns = 0;     // readied by timer/DPC/ISR above the running thread -> running
@@ -163,6 +170,25 @@ public:
         if (vector < 64) irq_pending_.fetch_or(uint64_t(1) << vector, std::memory_order_release);
     }
 
+    // ---- IRQL (one virtual CPU; SCHEDULER.md section 4a, KINT-3) ----
+    // The CPU's current IRQL, saved per thread across switches (a thread resumes at the IRQL it blocked at; the
+    // dispatcher's idle context runs at PASSIVE_LEVEL). At a service point a pending vector is delivered only if
+    // its IRQL is above the current IRQL; DPCs and timer callbacks run only below DISPATCH_LEVEL; no thread switch
+    // happens at DISPATCH_LEVEL or above (except a blocking wait, which NT forbids, and a host stop). Timer expiry
+    // itself (the clock interrupt: wait timeouts, signalling timer objects) is not masked; device timers
+    // (set_device_timer_ns) run their callback at clock level too. Lowering the IRQL is a service point: work it
+    // unmasked is delivered inside set_irql, and below DISPATCH_LEVEL a held-back switch happens there.
+    static constexpr uint8_t kDispatchLevel = 2;
+    uint8_t irql() const { return irql_; }
+    void set_irql(uint8_t irql);
+    // IRQL of a vector's interrupt (default 255: never masked, the scheduler's behaviour before the IRQL model).
+    void set_interrupt_irql(uint32_t vector, uint8_t irql);
+    uint8_t interrupt_irql(uint32_t vector) const { return vector < 64 ? vec_irql_[vector] : 0; }
+    // A timer whose callback models hardware (vblank): it runs when the timer expires, whatever the IRQL, in the
+    // service pass (dispatch context, never guest code). Otherwise as set_timer_ns.
+    ngb_status set_device_timer_ns(ngb_handle t, int64_t due_ns_from_now, int64_t period_ns, ngb_sched_dpc_fn fn,
+                                   void* ctx);
+
     // ---- clock and preemption points ----
     int64_t now_ns() const { return now_; }
     void consume(int64_t ns);
@@ -232,11 +258,14 @@ private:
     void complete_wait(Thread* t, ngb_status status, int increment);
     void unlink_wait(Thread* t);
     ngb_status do_wait(Object** objs, uint32_t n, bool wait_all, bool alertable, int64_t deadline, bool is_delay);
+    ngb_status spin_raised(int64_t max_ns);
     void deliver_user_apcs(Thread* t);
     void deliver_kernel_apcs(Thread* t);
     int64_t deadline_from_100ns(const int64_t* timeout_100ns) const;  // -1 = infinite
 
     // timers
+    ngb_status arm_timer_ns(ngb_handle t, int64_t due_ns_from_now, int64_t period_ns, ngb_sched_dpc_fn fn, void* ctx,
+                            bool device);
     void timer_push(int64_t deadline, uint32_t index, uint32_t gen, bool is_wait_timeout);
     void expire_timers();
     int64_t next_deadline();
@@ -263,6 +292,15 @@ private:
     struct Isr { ngb_sched_isr_fn fn = nullptr; void* ctx = nullptr; };
     Isr isrs_[64];
     std::atomic<uint64_t> irq_pending_{0};
+    std::vector<Dpc> hw_callbacks_;  // device-timer callbacks: run in the service pass whatever the IRQL
+    uint8_t irql_ = 0;
+    bool irql_dropped_ = false;  // the last switch lowered the IRQL: after_switch_in delivers what it unmasked
+    uint8_t vec_irql_[64];
+    uint64_t unmasked_ = ~uint64_t(0);  // vectors whose IRQL is above irql_
+    void update_mask();
+    bool dpc_ok() const { return irql_ < kDispatchLevel; }
+    uint64_t deliverable_irqs() const { return irq_pending_.load(std::memory_order_relaxed) & unmasked_; }
+    bool work_deliverable() const { return deliverable_irqs() != 0 || !hw_callbacks_.empty() || (dpc_ok() && !dpcs_.empty()); }
     Thread* spin_waiter_ = nullptr;  // the thread blocked in spin_wait(), woken by the next delivery in service()
     std::atomic<bool> stop_requested_{false};
     int64_t now_ = 0;

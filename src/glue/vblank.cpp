@@ -36,7 +36,8 @@ void VblankSource::stop() {
 
 void VblankSource::arm() {
     const int64_t now = s_.now_ns(), due = due_ns(next_);
-    s_.set_timer_ns(timer_, due > now ? due - now : 0, 0, &VblankSource::fired, this);
+    // A device timer: the vblank is hardware, its line rises whatever the guest's IRQL (only its ISR is masked).
+    s_.set_device_timer_ns(timer_, due > now ? due - now : 0, 0, &VblankSource::fired, this);
 }
 
 void VblankSource::fired(void* self) { static_cast<VblankSource*>(self)->on_fire(); }

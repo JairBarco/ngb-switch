@@ -316,6 +316,7 @@ int run(const BootOptions& opt, BootReport& rep) {
     // 1. Guest space, kernel, scheduler.
     rep.stage = "reserve";
     rt->cfg.window = opt.window;
+    if (opt.xbox_language >= 1 && opt.xbox_language <= 9) rt->cfg.language = opt.xbox_language;
     if (rt->cfg.ram > rt->cfg.window) rt->cfg.ram = rt->cfg.window;
     rt->cfg.roots.root = opt.root;
     if (mem::GuestSpace::supported() && rt->space.reserve(rt->cfg.window, rt->cfg.ram)) {
@@ -375,6 +376,7 @@ int run(const BootOptions& opt, BootReport& rep) {
             g->relaunch_data.resize(3072);
             kk.mem.read(page + 0x400, g->relaunch_data.data(), 3072);
             g->rep->end = "relaunch";
+            g->rep->relaunch_path = g->relaunch_path;
             g->log("[boot] relaunch requested: " + g->relaunch_path);
         }
         g->sched->request_stop();

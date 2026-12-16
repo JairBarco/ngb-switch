@@ -2,7 +2,9 @@
 #include "settings.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
+#include <cstdlib>
 #include <cstdio>
 #include <fstream>
 #include <functional>
@@ -51,6 +53,63 @@ const char* to_string(ShadowQuality q) {
 const char* to_string(ControllerLayout l) {
     return l == ControllerLayout::XboxPosition ? "xbox_position" : "nintendo_label";
 }
+const char* to_string(GameLanguage l) {
+    static const char* const names[] = {"auto", "english", "japanese", "german", "french",
+                                        "spanish", "italian", "korean", "chinese_trad", "portuguese"};
+    const int i = static_cast<int>(l);
+    return i >= 0 && i < 10 ? names[i] : "auto";
+}
+
+GameLanguage game_language_from_switch(int c) {
+    switch (c) {
+        case 0: return GameLanguage::Japanese;
+        case 1: case 12: return GameLanguage::English;
+        case 2: case 13: return GameLanguage::French;
+        case 3: return GameLanguage::German;
+        case 4: return GameLanguage::Italian;
+        case 5: case 14: return GameLanguage::Spanish;
+        case 6: case 11: case 15: case 16: return GameLanguage::ChineseTrad;
+        case 7: return GameLanguage::Korean;
+        case 9: case 17: return GameLanguage::Portuguese;
+        default: return GameLanguage::English;  // 8 Dutch, 10 Russian (no Xbox equivalent), unknown
+    }
+}
+
+GameLanguage game_language_from_locale(const char* locale) {
+    if (!locale) return GameLanguage::English;
+    std::string l;
+    for (const char* p = locale; *p && *p != '.' && *p != '@'; ++p)
+        l += *p == '-' ? '_' : static_cast<char>(std::tolower(static_cast<unsigned char>(*p)));
+    const std::string lang = l.substr(0, l.find('_'));
+    if (lang == "ja") return GameLanguage::Japanese;
+    if (lang == "de") return GameLanguage::German;
+    if (lang == "fr") return GameLanguage::French;
+    if (lang == "es") return GameLanguage::Spanish;
+    if (lang == "it") return GameLanguage::Italian;
+    if (lang == "ko") return GameLanguage::Korean;
+    if (lang == "zh") return GameLanguage::ChineseTrad;
+    if (lang == "pt") return GameLanguage::Portuguese;
+    return GameLanguage::English;
+}
+
+GameLanguage host_game_language() {
+    for (const char* name : {"LC_ALL", "LC_MESSAGES", "LANG"}) {
+        const char* v = std::getenv(name);
+        if (v && *v) return game_language_from_locale(v);
+    }
+    return GameLanguage::English;
+}
+
+GameLanguage resolve_game_language(const General& g, int switch_language, const char* locale) {
+    if (g.game_language != GameLanguage::Auto) return g.game_language;
+    if (switch_language >= 0) return game_language_from_switch(switch_language);
+    return locale ? game_language_from_locale(locale) : host_game_language();
+}
+
+uint32_t xbox_language_id(const General& g, int switch_language, const char* locale) {
+    return static_cast<uint32_t>(resolve_game_language(g, switch_language, locale));
+}
+
 const char* to_string(MsaaMode m) {
     switch (m) {
         case MsaaMode::Off: return "off";
@@ -130,6 +189,9 @@ const ResolutionPreset kPresets[] = {ResolutionPreset::Auto, ResolutionPreset::P
                                      ResolutionPreset::P1080, ResolutionPreset::Scale};
 const ShadowQuality kShadows[] = {ShadowQuality::Off, ShadowQuality::Low, ShadowQuality::Medium, ShadowQuality::High};
 const ControllerLayout kLayouts[] = {ControllerLayout::XboxPosition, ControllerLayout::NintendoLabel};
+const GameLanguage kGameLanguages[] = {GameLanguage::Auto, GameLanguage::English, GameLanguage::Japanese, GameLanguage::German,
+                                       GameLanguage::French, GameLanguage::Spanish, GameLanguage::Italian, GameLanguage::Korean,
+                                       GameLanguage::ChineseTrad, GameLanguage::Portuguese};
 const ProfileSelect kSelects[] = {ProfileSelect::Auto, ProfileSelect::Handheld, ProfileSelect::Docked};
 const MsaaMode kMsaaModes[] = {MsaaMode::Off, MsaaMode::X2, MsaaMode::X4};
 const FpsMode kFpsModes[] = {FpsMode::Fps60, FpsMode::Present30, FpsMode::TwoTick30};
@@ -300,9 +362,11 @@ void migrate_2_to_3(Document& doc, Diagnostics& d) {
 // v4 adds keys only ([general] hud, [input] camera_sensitivity / invert_camera_y, [audio] master_volume, per-profile msaa /
 // lower_detail); every one has a default, so the step changes nothing in the document.
 void migrate_3_to_4(Document&, Diagnostics&) {}
+// v5 adds [general] game_language (default "auto"); nothing to rewrite.
+void migrate_4_to_5(Document&, Diagnostics&) {}
 
 using Migration = std::function<void(Document&, Diagnostics&)>;
-const Migration kMigrations[] = {nullptr /*0*/, migrate_1_to_2 /*1->2*/, migrate_2_to_3 /*2->3*/, migrate_3_to_4 /*3->4*/};
+const Migration kMigrations[] = {nullptr /*0*/, migrate_1_to_2 /*1->2*/, migrate_2_to_3 /*2->3*/, migrate_3_to_4 /*3->4*/, migrate_4_to_5 /*4->5*/};
 static_assert(sizeof(kMigrations) / sizeof(kMigrations[0]) == kConfigVersion, "one migration per version step");
 
 const char* kKnownTables[] = {"", "general", "input", "audio", "docked", "handheld"};
@@ -350,6 +414,7 @@ LoadResult load_from_string(const std::string& text) {
     Reader r{doc, d, {}};
     Settings& s = res.settings;
     r.string("general", "language", s.general.language);
+    r.enumeration("general", "game_language", s.general.game_language, kGameLanguages);
     r.enumeration("general", "profile_select", s.general.profile_select, kSelects);
     r.boolean("general", "performance_overlay", s.general.performance_overlay);
     r.boolean("general", "overlay_large_text", s.general.overlay_large_text);
@@ -500,6 +565,10 @@ std::string to_toml(const Settings& s) {
       << "[general]\n"
       << "# language: \"auto\" follows the console language\n"
       << "language = " << toml_lite::quote(s.general.language) << "\n"
+      << "# game_language: language the game runs in: auto (Switch system language), english, japanese, german, french,\n"
+      << "# spanish, italian, korean, chinese_trad, portuguese. Applies after a restart. If the disc lacks the language the\n"
+      << "# game uses its own default.\n"
+      << "game_language = " << toml_lite::quote(to_string(s.general.game_language)) << "\n"
       << "# profile_select: auto (follow docked/handheld), handheld or docked (force one profile)\n"
       << "profile_select = " << toml_lite::quote(to_string(s.general.profile_select)) << "\n"
       << "# performance_overlay: show fps / frame time on screen\n"

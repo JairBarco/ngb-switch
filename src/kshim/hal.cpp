@@ -197,7 +197,7 @@ uint32_t Kernel::KeConnectInterrupt(uint32_t intr) {
 // Xbox kernel exports the same function, xboxdevwiki "Kernel" export list, unverified beyond the signature).
 uint32_t Kernel::KeSynchronizeExecution(uint32_t intr, uint32_t routine, uint32_t context) {
     uint8_t irql = intr && mem.valid(intr + 0x0C, 4) ? static_cast<uint8_t>(mem.rd32(intr + 0x0C)) : 2;
-    if (irql < irql_) irql = irql_;
+    if (irql < KeGetCurrentIrql()) irql = KeGetCurrentIrql();
     const uint8_t old = KfRaiseIrql(irql);
     const uint32_t r = call_guest(routine, &context, 1, "KeSynchronizeExecution");
     KfLowerIrql(old);

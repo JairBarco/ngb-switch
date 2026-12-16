@@ -7,24 +7,33 @@ Line format: `ID | title | owner agent | model | branch/PR | blocker`. Check PR 
 - B-01 | M5 stable-fps work | perf-engineer | opus | none | needs M4 and hardware
 - B-02 | M6 settings menu on hardware | settings-ux-engineer | sonnet | none | needs M4
 
-## Ready
-- R-05 | Game NRO threads: pin boot/presenter/render threads to separate cores (equal-priority starvation risk on Horizon) | switch-platform-engineer | sonnet | none | from #66 review
-- R-06 | Renderer: switch to CPU renderer if Vulkan fails mid-run; decouple render-thread decode from present vsync wait | gpu-renderer-engineer | opus | none | from #66 review
-- R-07 | Pin glslang version for shader builds (or vendor-free deterministic SPIR-V) | build-ci-engineer | sonnet | none | from #66 review
-- R-08 | Settings drive renderer quality (F2), GPU-side overlay composite (F3) | settings-ux-engineer / gpu-renderer-engineer | sonnet | none | after renderer slice 2
+## Ready (end of project, founder 2026-12-16: do not start yet)
+- E-01 | Release: legal survey + ADR 0027 (release binary options), RECOMP-8/REL-1 update, AGENTS.md release rule update; compliant NRO (notices, source offer, checksums); DRAFT release only, publish on founder go | legal-steward, build-ci-engineer | opus | none | end of project
+- E-02 | Local test package + installer (`ngb install`, `--package-dir` to the founder's ISO folder, INSTALL.txt, switch-sd/ layout, zpack in boot path) | build-ci-engineer | opus | feat/package-installer, draft PR #82 | end of project; boot-path zpack needs compile check
 
-## In progress (max 3 implementers)
-- P-20 | M4 input: OHCI + hub + XID gamepad on IXboxPadSource, scripted input; fix enumeration stall; then title menu, new game, saves | recomp-engineer | opus | feat/m4-input, draft PR #68 | none
-- P-21 | Renderer slice 2: depth/stencil, cull, alpha test, clipping, FF T&L/fog/texgen, mipmaps/P8/YUV/cube/3D | gpu-renderer-engineer | opus | feat/renderer-2 | none
-- P-22 | M7: LTO / compiler flags for the game build (ADR 0026), PGO plumbing | perf-engineer | opus | feat/m7-lto | none
+## In progress (max 4 implementers)
+- P-31 | Renderer: draw-path hotspot, zero-copy present (#77), graphics options in overlay (F2: scale, filtering, AA) | gpu-renderer-engineer | opus | feat/present-zero-copy, draft PR #77 | none
+- P-32 | M4: scripted gameplay, movement, E:\ save written and loaded after restart | recomp-engineer | opus | feat/m4-play | none
+- P-33 | M6: language setting (auto from system), one all-languages NRO | settings-ux-engineer | sonnet | feat/language | none
+- P-34 | M5: real gameplay per-frame costs and runtime optimisations | perf-engineer | opus | feat/perf-gameplay | none
 
 ## In review
 (none)
 
 ## Waiting founder
 - W-02 | Console run: everything in [CONSOLE_TEST_CHECKLIST.md](CONSOLE_TEST_CHECKLIST.md) | founder | - | none | final install test
+- W-06 | REL-1 / RECOMP-8: publish the standalone NRO (founder position relayed 2026-12-16); publish only on founder go for the final version | founder | - | none | end of project
 
 ## Done
+- P-35 | M4: USB OHCI + XID gamepad, scripted input; title menu reached; T:\ saves | recomp-engineer | opus | PR #68 (merged) | none
+- P-36 | M4: APU voice processor; Chapter 1 reached | recomp-engineer | opus | PR #76 (merged) | none
+- P-37 | Renderer slice 2 (depth, FF, mips, P8/YUV, GPU snapshot) | gpu-renderer-engineer | opus | PRs #70 #71 #73 #74 (merged) | none
+- P-38 | Render throughput: 0 ring drops, lost-device fallback | gpu-renderer-engineer | opus | PR #79 (merged) | none
+- P-39 | IRQL enforcement in the scheduler | recomp-engineer | opus | PR #78 (merged) | none
+- P-40 | Crash-safe save writes | recomp-engineer | opus | PR #80 (merged) | none
+- P-41 | M7: LTO + build flags (ADR 0026) | perf-engineer | opus | PR #72 (merged) | none
+- P-42 | Core pinning + pinned glslang | switch-platform-engineer | sonnet | PR #75 (merged) | none
+- P-43 | REL-1 recorded | orchestrator | - | PR #81 (merged) | none
 - P-23 | Game NRO integration: Vulkan presenter, renderer, overlay, pause, pad bridge, `ngb build --vulkan` | switch-platform-engineer | opus | PR #66 (merged) | none
 - P-24 | Perf: inline entry checkpoint, blocking spin waits, fiber stack free/guard, opt-in crash handler | perf-engineer | opus | PR #67 (merged) | none
 - P-25 | AC97 status W1C at any width | recomp-engineer | opus | PR #65 (merged) | none
