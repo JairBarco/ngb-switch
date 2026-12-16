@@ -59,6 +59,7 @@ namespace {
 ngb::kshim::Kernel* g_kernel = nullptr;
 std::mutex g_mu;
 ngb_rt_stats g_stats{};
+uint64_t g_entry_checkpoints = 0;  // outside g_stats: bumped on the guest hot path without g_mu
 uint64_t g_hits[ngb::kshim::kLastOrdinal + 1] = {};
 
 // Log-once set: open addressing over (kind pointer hash, key); bounded so a flood cannot grow memory.
@@ -125,6 +126,7 @@ int ngb_rt_log_once(const char* kind, uint32_t key, const char* msg) {
 void ngb_rt_get_stats(ngb_rt_stats* out) {
     std::lock_guard<std::mutex> lk(g_mu);
     *out = g_stats;
+    out->entry_checkpoints = g_entry_checkpoints;
 }
 
 // ---- kernel binding ----
@@ -244,10 +246,7 @@ void ngb_rt_set_entry_hook(void (*hook)(uint32_t), uint32_t every) {
 int recomp_capture_entry(uint32_t va) {
     if (--g_entry_left > 0 || !g_entry_hook) return 0;
     g_entry_left = g_entry_every;
-    {
-        std::lock_guard<std::mutex> lk(g_mu);
-        ++g_stats.entry_checkpoints;
-    }
+    ++g_entry_checkpoints;  // plain: one guest CPU at a time (no lock on the guest hot path)
     alignas(16) unsigned char saved[1024];
     if (ngb_rt_regs_size() > sizeof saved) return 0;
     ngb_rt_regs_save(saved);
