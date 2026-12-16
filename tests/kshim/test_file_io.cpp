@@ -446,3 +446,150 @@ TEST(NtFlushBuffersFile_and_waits_on_files) {
     CHECK(e.k.ob.handle_count() == 0);
     CHECK(e.vfs.open_count() == 0);
 }
+
+namespace {
+// Names a directory listing returns, in order (one entry per call).
+std::vector<std::string> list_names(FileEnv& e, uint32_t d) {
+    const uint32_t iosb = e.buf(8), info = e.buf(0x200);
+    std::vector<std::string> names;
+    for (uint32_t restart = 1;; restart = 0) {
+        if (e.k.NtQueryDirectoryFile(d, 0, 0, 0, iosb, info, 0x200, 1, 0, restart) != st::SUCCESS) break;
+        const uint32_t n = e.k.mem.rd32(info + 0x3C);
+        std::string nm(n, '\0');
+        e.k.mem.read(info + 0x40, &nm[0], n);
+        names.push_back(nm);
+    }
+    return names;
+}
+const std::string kSaveDir = "\\Device\\Harddisk0\\Partition1\\TDATA";
+}  // namespace
+
+// Overwriting an existing save keeps the old bytes on disk until the handle closes, then replaces them in one step:
+// a run stopped mid-write (killed, power cut, time limit) leaves the old file, never a torn one.
+TEST(overwrite_of_existing_save_is_crash_safe) {
+    FileEnv e;
+    Kernel& k = e.k;
+    uint32_t d, h, r;
+    e.open(kSaveDir, R, fa::OPEN_IF, fa::DIRECTORY_FILE, d);
+    e.vfs.put_file("sd/saves/TDATA/sys.dat", "old-old-old");
+    const uint32_t iosb = e.buf(8), info = e.buf(64);
+    CHECK(e.open(kSaveDir + "\\sys.dat", W, fa::OVERWRITE_IF, 0, h) == st::SUCCESS);
+    CHECK(e.info() == fa::OVERWRITTEN);
+    CHECK(k.NtWriteFile(h, 0, 0, 0, iosb, e.cstr("NEW"), 3, 0) == st::SUCCESS);
+    CHECK(k.NtQueryInformationFile(h, iosb, info, 24, 5) == st::SUCCESS);
+    CHECK(k.mem.rd64(info + 8) == 3);  // the handle sees its own new contents
+    CHECK(e.read_all(h, 16) == "NEW");
+    std::string got;
+    CHECK(e.vfs.get_file("sd/saves/TDATA/sys.dat", got) && got == "old-old-old");  // old bytes intact while open
+    CHECK(e.vfs.get_file("sd/saves/TDATA/sys.dat.ngb-tmp", got) && got == "NEW");
+    CHECK(list_names(e, d) == std::vector<std::string>{"sys.dat"});  // the shadow is never listed
+    CHECK(e.open(kSaveDir + "\\sys.dat", R, fa::OPEN, 0, r) == st::SUCCESS);  // other handles: last committed bytes
+    CHECK(e.read_all(r, 16) == "old-old-old");
+    k.NtClose(r);
+    k.NtClose(h);
+    CHECK(e.vfs.get_file("sd/saves/TDATA/sys.dat", got) && got == "NEW");
+    CHECK(!e.vfs.get_file("sd/saves/TDATA/sys.dat.ngb-tmp", got));
+    CHECK(e.vfs.open_count() == 0);
+    // SUPERSEDE and OVERWRITE take the same path; an empty rewrite commits an empty file.
+    CHECK(e.open(kSaveDir + "\\sys.dat", W, fa::OVERWRITE, 0, h) == st::SUCCESS);
+    k.NtClose(h);
+    CHECK(e.vfs.get_file("sd/saves/TDATA/sys.dat", got) && got.empty());
+    k.NtClose(d);
+}
+
+// A run killed mid-save leaves a stale shadow beside the intact old file: the next run reads the old file, never
+// lists the shadow, and the next overwrite reuses (truncates) it.
+TEST(stale_shadow_from_a_killed_run_is_ignored) {
+    FileEnv e;
+    Kernel& k = e.k;
+    uint32_t d, h;
+    e.open(kSaveDir, R, fa::OPEN_IF, fa::DIRECTORY_FILE, d);
+    e.vfs.put_file("sd/saves/TDATA/sys.dat", "complete");
+    e.vfs.put_file("sd/saves/TDATA/sys.dat.ngb-tmp", "tor");  // torn write of a killed run
+    CHECK(list_names(e, d) == std::vector<std::string>{"sys.dat"});
+    CHECK(e.open(kSaveDir + "\\sys.dat", R, fa::OPEN, 0, h) == st::SUCCESS);
+    CHECK(e.read_all(h, 16) == "complete");
+    k.NtClose(h);
+    CHECK(e.open(kSaveDir + "\\sys.dat", W, fa::OVERWRITE_IF, 0, h) == st::SUCCESS);
+    k.NtWriteFile(h, 0, 0, 0, e.buf(8), e.cstr("second"), 6, 0);
+    k.NtClose(h);
+    std::string got;
+    CHECK(e.vfs.get_file("sd/saves/TDATA/sys.dat", got) && got == "second");
+    CHECK(!e.vfs.get_file("sd/saves/TDATA/sys.dat.ngb-tmp", got));
+    k.NtClose(d);
+}
+
+// A stop between "remove the old file" and "rename the shadow" (hosts that cannot rename over an existing name, like
+// the in-memory VFS and some SD backends) leaves only the complete shadow: open and listing both finish the move.
+TEST(interrupted_commit_is_finished_on_next_access) {
+    FileEnv e;
+    Kernel& k = e.k;
+    uint32_t d, h;
+    e.open(kSaveDir, R, fa::OPEN_IF, fa::DIRECTORY_FILE, d);
+    e.vfs.put_file("sd/saves/TDATA/a.dat.ngb-tmp", "A");
+    e.vfs.put_file("sd/saves/TDATA/b.dat.ngb-tmp", "B");
+    CHECK(list_names(e, d) == (std::vector<std::string>{"a.dat", "b.dat"}));
+    std::string got;
+    CHECK(e.vfs.get_file("sd/saves/TDATA/a.dat", got) && got == "A");
+    CHECK(!e.vfs.get_file("sd/saves/TDATA/a.dat.ngb-tmp", got));
+    e.vfs.put_file("sd/saves/TDATA/c.dat.ngb-tmp", "C");
+    CHECK(e.open(kSaveDir + "\\c.dat", R, fa::OPEN, 0, h) == st::SUCCESS);
+    CHECK(e.read_all(h, 4) == "C");
+    k.NtClose(h);
+    CHECK(e.saw("finished an interrupted save"));
+    k.NtClose(d);
+}
+
+// Delete-on-close and rename on a handle that is overwriting a save.
+TEST(shadowed_handle_delete_and_rename) {
+    FileEnv e;
+    Kernel& k = e.k;
+    uint32_t d, h;
+    e.open(kSaveDir, R, fa::OPEN_IF, fa::DIRECTORY_FILE, d);
+    e.vfs.put_file("sd/saves/TDATA/x.dat", "x-old");
+    const uint32_t iosb = e.buf(8), info = e.buf(32);
+    e.open(kSaveDir + "\\x.dat", W, fa::OVERWRITE_IF, 0, h);
+    k.NtWriteFile(h, 0, 0, 0, iosb, e.cstr("x-new"), 5, 0);
+    k.mem.wr8(info, 1);
+    CHECK(k.NtSetInformationFile(h, iosb, info, 1, 13) == st::SUCCESS);  // FileDispositionInformation
+    k.NtClose(h);
+    std::string got;
+    CHECK(!e.vfs.get_file("sd/saves/TDATA/x.dat", got));
+    CHECK(!e.vfs.get_file("sd/saves/TDATA/x.dat.ngb-tmp", got));
+
+    e.vfs.put_file("sd/saves/TDATA/y.dat", "y-old");
+    e.open(kSaveDir + "\\y.dat", W, fa::OVERWRITE_IF, 0, h);
+    k.NtWriteFile(h, 0, 0, 0, iosb, e.cstr("y-new"), 5, 0);
+    const uint32_t ren = e.buf(16), name = e.ansi("z.dat");
+    k.mem.wr8(ren, 0);
+    k.mem.wr32(ren + 4, d);
+    k.mem.write(ren + 8, k.mem.ptr(name, 8), 8);
+    CHECK(k.NtSetInformationFile(h, iosb, ren, 16, 10) == st::SUCCESS);
+    CHECK(e.vfs.get_file("sd/saves/TDATA/z.dat", got) && got == "y-new");  // the renamed file has the new bytes
+    CHECK(!e.vfs.get_file("sd/saves/TDATA/y.dat", got));
+    k.NtWriteFile(h, 0, 0, 0, iosb, e.cstr("!"), 1, 0);  // still writable after the rename
+    k.NtClose(h);
+    CHECK(e.vfs.get_file("sd/saves/TDATA/z.dat", got) && got == "y-new!");
+    CHECK(e.vfs.open_count() == 0);
+    k.NtClose(d);
+}
+
+// A torn shadow left by a killed run must not come back when the save is later deleted or renamed away.
+TEST(stale_shadow_does_not_resurrect_deleted_save) {
+    FileEnv e;
+    Kernel& k = e.k;
+    uint32_t d, h;
+    e.open(kSaveDir, R, fa::OPEN_IF, fa::DIRECTORY_FILE, d);
+    e.vfs.put_file("sd/saves/TDATA/g.dat", "good");
+    e.vfs.put_file("sd/saves/TDATA/g.dat.ngb-tmp", "to");
+    const uint32_t iosb = e.buf(8), info = e.buf(32);
+    CHECK(e.open(kSaveDir + "\\g.dat", W, fa::OPEN, 0, h) == st::SUCCESS);
+    k.mem.wr8(info, 1);
+    CHECK(k.NtSetInformationFile(h, iosb, info, 1, 13) == st::SUCCESS);
+    k.NtClose(h);
+    std::string got;
+    CHECK(!e.vfs.get_file("sd/saves/TDATA/g.dat", got));
+    CHECK(list_names(e, d).empty());
+    CHECK(!e.vfs.get_file("sd/saves/TDATA/g.dat", got));
+    k.NtClose(d);
+}

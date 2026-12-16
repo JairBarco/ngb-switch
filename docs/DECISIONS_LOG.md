@@ -10,6 +10,8 @@ ADR statuses moved from Proposed to Accepted on 2026-12-15: 0001-0008 (0001, 000
 
 Milestone M0 (Scaffold) closed by the founder, 2026-12-15 (relayed in chat).
 
+Release scope (2026-12-16, relayed founder request): nothing is published; a public release, if any, contains only the builder/installer tool, instructions and build recipe. Publishing a prebuilt NRO is open as REL-1 (recommended: No), awaiting the founder. A local test package for the founder's own console is written outside the repo.
+
 Emulator-based verification dropped by the founder, 2026-12-15 (relayed): the Mac cannot be kept unlocked, so no emulator jobs run. ADR 0019 option (a) is out of scope; options (b) host harness and (c) host tests and proxy benches remain. Existing emulator-verified results keep their label; all other on-device criteria are "awaiting console run".
 
 | Id | Decision | Source | Date |
@@ -139,5 +141,6 @@ Emulator-based verification dropped by the founder, 2026-12-15 (relayed): the Ma
 | GN-5 | Game NRO threads (R-05): guest/boot on core 0, render on core 1, presenter (main) on core 2, all still priority 0x2C; core 3 is never requested (applications get cores 0-2 in application mode, the system keeps core 3; unverified, read the mask from `svcGetInfo(InfoType_CoreMask)` and relocate by `platform::plan_cores`); override with `-DNGB_CORES_DEFAULT='"g,r,p"'` (`"off"` disables pinning); verify on console (CONSOLE_TEST_CHECKLIST item 9) (standing policy) [A] | [thread_cores.hpp](../src/platform/thread_cores.hpp) | 2026-12-15 |
 | GN-6 | Shader SPIR-V (R-07): glslang 16.7.0 pinned by tag and commit, built into the NXVK image, shaders compiled there; a host glslang must report exactly that version or the CPU renderer is used (`NGB_ALLOW_UNPINNED_GLSLANG=1` overrides); supersedes the host-glslang part of GN-3 (standing policy) [A] | [FINAL_BUILD.md §5](FINAL_BUILD.md), [docker/Dockerfile](../docker/Dockerfile) | 2026-12-15 |
 | GN-4 | Game input bridge F5: `platform::IXboxPadSource` (lock-free snapshot per port, rumble back) found through `pad_source()`; the XID report layout follows xboxdevwiki/nxdk, unverified against the XDK (standing policy) [A] | [xbox_pad_bridge.hpp](../src/platform/xbox_pad_bridge.hpp) | 2026-12-15 |
+| KINT-3 | Guest IRQL enforced at scheduler service points: ISR only above the current IRQL, DPCs and switches only below DISPATCH_LEVEL, delivery on lower; per-thread IRQL; raised spin waits never block (standing policy) | [OPEN_QUESTIONS](OPEN_QUESTIONS.md), [SCHEDULER.md §4a](architecture/SCHEDULER.md) | 2026-12-16 |
 
 2026-12-15: the founder asked to start the ISO usage pass and the port work; both were delegated to subagents (standing policy, AGENTS.md).

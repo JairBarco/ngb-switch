@@ -37,7 +37,7 @@ struct NvTexture {
     int w = 0, h = 0;
     std::vector<std::uint8_t> rgba;  // decoded level 0
     std::vector<std::vector<std::uint8_t>> mips;  // levels 1.. (each half the previous size, at least 1x1)
-    std::uint64_t hash = 0;          // of the decoded texels, all levels (cache key in GPU renderers)
+    std::uint64_t hash = 0;          // identity of the decoded texels, all levels (cache key in GPU renderers)
     int levels() const { return 1 + static_cast<int>(mips.size()); }
     int level_w(int l) const { return std::max(1, w >> l); }
     int level_h(int l) const { return std::max(1, h >> l); }

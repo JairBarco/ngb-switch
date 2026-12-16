@@ -391,3 +391,72 @@ TEST(asm_backend_adopts_a_foreign_context) {
     outer->destroy(c.outer_fiber);
     if (backend_available(BackendKind::Threads)) CHECK(make_backend(BackendKind::Threads)->adopt() == nullptr);
 }
+
+// IRQL model (SCHEDULER.md section 4a): a vector is delivered only above the current IRQL, DPCs and switches only
+// below DISPATCH_LEVEL (2), lowering delivers what was held back inside set_irql, and the IRQL is per thread.
+TEST(irql_masks_vectors_dpcs_and_switches_until_lowered) {
+    FOR_EACH_BACKEND(b) {
+        Scheduler s(cfg(b));
+        Log log;
+        s.connect_interrupt(5, [](void* p, uint32_t) { static_cast<Log*>(p)->add("isr5"); }, &log);
+        s.set_interrupt_irql(5, 22);
+        ngb_handle h, ev;
+        CHECK(s.create_event(false, false, &ev) == NGB_STATUS_SUCCESS);
+        s.create_thread([&] {
+            s.wait(ev, false, nullptr);
+            log.add("hi@" + std::to_string(s.irql()));
+        }, 12, &h, "H");
+        s.create_thread([&] {
+            s.set_irql(22);
+            s.post_interrupt(5);
+            s.consume(us(100));
+            log.add("raised");
+            s.set_irql(2);  // 22 > 2: delivered here
+            s.queue_dpc([&] { log.add("dpc"); });
+            s.set_event(ev, 0, nullptr);  // readies H (12 > 4): held at DISPATCH_LEVEL
+            s.consume(ms(30));            // past the quantum: still no switch
+            CHECK(s.yield() == 0x40000024);
+            const int64_t t = s.now_ns();
+            CHECK(s.spin_wait(us(100)) == NGB_STATUS_SUCCESS);  // returns in place, the clock moved on
+            CHECK(s.now_ns() == t + us(100));
+            log.add("dispatch");
+            s.set_irql(0);  // the DPC, then H, inside this call
+            log.add("passive");
+        }, 4, &h, "L");
+        CHECK(s.run() == RunResult::AllExited);
+        CHECK(log.str() == "raised isr5 dispatch dpc hi@0 passive");
+        CHECK(s.stats().irql_deferred_isrs == 1 && s.stats().irql_deferred_dpcs == 1);
+        CHECK(s.stats().irql_deferred_switches >= 1 && s.stats().spin_waits_raised == 1);
+        CHECK(s.irql() == 0);
+    }
+}
+
+TEST(irql_is_saved_per_thread_and_device_timers_ignore_it) {
+    FOR_EACH_BACKEND(b) {
+        Scheduler s(cfg(b));
+        Log log;
+        ngb_handle h, ev, tm, tm2;
+        CHECK(s.create_event(false, false, &ev) == NGB_STATUS_SUCCESS);
+        CHECK(s.create_timer(false, &tm) == NGB_STATUS_SUCCESS);
+        CHECK(s.create_timer(false, &tm2) == NGB_STATUS_SUCCESS);
+        s.create_thread([&] {
+            s.set_irql(2);
+            s.set_device_timer_ns(tm, us(50), 0, [](void* p) { static_cast<Log*>(p)->add("hw"); }, &log);
+            s.set_timer_ns(tm2, us(50), 0, [](void* p) { static_cast<Log*>(p)->add("timer-dpc"); }, &log);
+            for (int i = 0; i < 3; ++i) s.spin_wait(us(100));
+            log.add("spun");
+            s.wait(ev, false, nullptr);  // blocks at DISPATCH_LEVEL (counted); resumes at 2
+            log.add("A@" + std::to_string(s.irql()));
+            s.set_irql(0);
+        }, 8, &h, "A");
+        s.create_thread([&] {
+            log.add("B@" + std::to_string(s.irql()));
+            s.set_event(ev, 0, nullptr);
+        }, 8, &h, "B");
+        CHECK(s.run() == RunResult::AllExited);
+        // The device timer fires while A spins raised; the timer DPC waits until A blocks (B's context is PASSIVE).
+        CHECK(log.str() == "hw spun timer-dpc B@0 A@2");
+        if (log.str() != "hw spun timer-dpc B@0 A@2") std::printf("%s\n", log.str().c_str());
+        CHECK(s.stats().raised_blocks == 1);
+    }
+}
