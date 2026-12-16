@@ -76,6 +76,17 @@ class Rewrite(unittest.TestCase):
         out, st = rewrite([CALL_LINE], rows, max_arity=5)
         self.assertEqual(out[0].count("NGB_DV_ARM("), 5)
 
+    def test_poly_top_arms_the_hottest_targets_when_they_dominate(self):
+        rows = [(0x2000B, 0, CALLEES[0], 100, 1), (0x2000B, 0, CALLEES[1], 80, 1)] + \
+               [(0x2000B, 0, va, 1, 1) for va in CALLEES[2:7]]
+        out, st = rewrite([CALL_LINE], rows, poly_top=True, max_arity=2)
+        self.assertEqual(re.findall(r"NGB_DV_ARM\(_icall_target, 0x([0-9A-F]{8})u", out[0]), ["00010000", "00010010"])
+        self.assertEqual((st.poly, st.poly_armed), (0, 1))
+        flat = [(0x2000B, 0, va, 10, 1) for va in CALLEES[:8]]
+        out, st = rewrite([CALL_LINE], flat, poly_top=True, max_arity=2)
+        self.assertNotIn("NGB_DV_ARM", out[0], "2 of 8 equal targets is under half the calls")
+        self.assertEqual(st.poly, 1)
+
     def test_unknown_target_and_unseen_site(self):
         out, st = rewrite([CALL_LINE], [(0x2000B, 0, 0x10004, 10, 1)])
         self.assertNotIn("NGB_DV_ARM", out[0])
@@ -283,15 +294,17 @@ class Differential(unittest.TestCase):
                 self.assertGreater(len(sites), nfuncs)
                 # 2. with it: guarded arms
                 dvd = os.path.join(d, "dv")
-                st = dv.apply(gen, dvd, sites)
+                opts = dv.Options(poly_top=(seed == 2))
+                st = dv.apply(gen, dvd, sites, opts)
                 self.assertGreater(st["call_sites_armed"], 0)
                 self.assertGreater(st["tail_sites_armed"], 0)
-                self.assertGreater(st["poly"], 0, "the 8-slot sites stay generic")
+                if seed != 2:
+                    self.assertGreater(st["poly"], 0, "the 8-slot sites stay generic")
                 self.assertEqual(st["unmatched_sites"], 0)
                 # idempotent: once more on its own output, and again from the lift
                 again = os.path.join(d, "dv2")
-                dv.apply(dvd, again, sites)
-                dv.apply(gen, os.path.join(d, "dv3"), sites)
+                dv.apply(dvd, again, sites, opts)
+                dv.apply(gen, os.path.join(d, "dv3"), sites, opts)
                 for other in (again, os.path.join(d, "dv3")):
                     with open(os.path.join(dvd, "recomp_0000.c")) as a, open(os.path.join(other, "recomp_0000.c")) as b:
                         self.assertEqual(a.read(), b.read())

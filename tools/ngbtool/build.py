@@ -519,6 +519,15 @@ def _devirt_arity(ctx) -> int:
     return n
 
 
+def _devirt_poly(ctx) -> bool:
+    """NGB_DEVIRT_POLY: off (default: sites with more than NGB_DEVIRT_MAX_ARITY targets stay generic) or top (arm
+    their hottest targets when those carry at least half of the site's recorded calls)."""
+    v = (ctx.o.env.get("NGB_DEVIRT_POLY") or "off").strip()
+    if v not in ("off", "top"):
+        raise StageFailed("NGB_DEVIRT_POLY must be off or top, got %r" % v)
+    return v == "top"
+
+
 def _devirt_sites_path(ctx) -> Optional[str]:
     """NGB_ICALL_SITES: the target-set file `ngb icall-sites` wrote. It names game code addresses, so it must be
     outside this repository and any git work tree (e.g. under ~/ngb-local)."""
@@ -542,7 +551,8 @@ def fp_devirt(ctx):
             raise StageFailed("NGB_ICALL_SITES=%s could not be read: %s" % (path, e))
     # The target set enters the fingerprint as a hash only: state.json keeps no game addresses.
     return {**fp_chain(ctx), "apply": ctx.state["stages"].get("apply-annotations", {}).get("fingerprint"),
-            "version": devirt.VERSION, "mode": _devirt_mode(ctx), "max_arity": _devirt_arity(ctx), "sites": digest}
+            "version": devirt.VERSION, "mode": _devirt_mode(ctx), "max_arity": _devirt_arity(ctx),
+            "poly_top": _devirt_poly(ctx), "sites": digest}
 
 
 def run_devirt(ctx):
@@ -559,7 +569,7 @@ def run_devirt(ctx):
     if not path:
         ctx.log("  no NGB_ICALL_SITES: every site gets the recording hook only (record with `ngb icall-sites`)")
     try:
-        d = devirt.apply(gen, ctx.path("gen-devirt"), sites, devirt.Options(max_arity=_devirt_arity(ctx)),
+        d = devirt.apply(gen, ctx.path("gen-devirt"), sites, devirt.Options(max_arity=_devirt_arity(ctx), poly_top=_devirt_poly(ctx)),
                          lambda m: ctx.log("  " + m))
     except (devirt.DevirtError, OSError) as e:
         raise StageFailed(str(e))

@@ -19,7 +19,8 @@ they are translated functions that were inside the code range every time they we
 (0xFE000000 and up) and unknown addresses stay generic.
 
 Policy: a site gets arms when its recorded set has at most `max_arity` (default 4) distinct targets; they are tested
-hottest first. Sites with more targets, sites never reached in the recording and sites whose targets are all
+hottest first. With `poly_top` (NGB_DEVIRT_POLY=top) a site with more targets gets arms for its hottest `max_arity`
+translated targets when they carry at least half of its recorded calls. Other polymorphic sites, sites never reached in the recording and sites whose targets are all
 kernel thunks stay generic. Every site, armed or not, carries NGB_ICALL_SITE, so a build of this stage's output
 records (`ngb icall-sites`) without the target set: the first run records, the second devirtualises.
 
@@ -176,6 +177,10 @@ def symbol_map(gen: str) -> Dict[int, str]:
 @dataclass
 class Options:
     max_arity: int = MAX_ARITY
+    # Polymorphic sites (more than max_arity targets): arm their hottest max_arity translated targets when those
+    # carry at least poly_min_share of the site's recorded calls (NGB_DEVIRT_POLY=top); off keeps them generic.
+    poly_top: bool = False
+    poly_min_share: float = 0.5
 
 
 @dataclass
@@ -186,7 +191,8 @@ class Stats:
     tail_sites_armed: int = 0
     arms: int = 0
     unseen: int = 0              # sites with no recorded target
-    poly: int = 0                # more than max_arity recorded targets
+    poly: int = 0                # more than max_arity recorded targets, left generic
+    poly_armed: int = 0          # more than max_arity, hottest targets armed (poly_top)
     no_translated: int = 0       # every recorded target is a kernel thunk, outside code, or not in the dispatch table
     recorded_calls: int = 0      # calls in the recording on sites of this lift
     armed_calls: int = 0         # of those, calls whose target got an arm (static coverage estimate)
@@ -205,11 +211,14 @@ def _arms(sites: Sites, key: SiteKey, syms: Dict[int, str], opts: Options, st: S
         return []
     n = sum(t.count for t in targets.values())
     st.recorded_calls += n
-    if len(targets) > opts.max_arity:
-        st.poly += 1
-        return []
     arms = [(va, syms[va]) for va, t in sorted(targets.items(), key=lambda kv: (-kv[1].count, kv[0]))
             if va < KERNEL_BASE and t.code and va in syms]
+    if len(targets) > opts.max_arity:
+        arms = arms[:opts.max_arity]
+        if not opts.poly_top or sum(targets[va].count for va, _ in arms) < opts.poly_min_share * n:
+            st.poly += 1
+            return []
+        st.poly_armed += 1
     if not arms:
         st.no_translated += 1
         return []
@@ -331,9 +340,10 @@ def apply(gen: str, out: str, sites: Optional[Sites], opts: Optional[Options] = 
     d = st.as_dict()
     total = st.call_sites + st.tail_sites
     log("devirtualise: %d indirect-call and %d indirect tail-jump sites; %d + %d armed with %d direct arm(s) "
-        "(at most %d targets per site); %d unseen in the recording, %d with more targets, %d with no translated "
+        "(at most %d targets per site, %d polymorphic sites armed); %d unseen in the recording, %d with more targets, %d with no translated "
         "target; %s of recorded calls covered by arms; %d recorded sites not in this lift"
         % (st.call_sites, st.tail_sites, st.call_sites_armed, st.tail_sites_armed, st.arms, opts.max_arity,
+           st.poly_armed,
            st.unseen, st.poly, st.no_translated,
            ("%.1f %%" % (100.0 * st.armed_calls / st.recorded_calls)) if st.recorded_calls else "n/a",
            st.unmatched_sites))
