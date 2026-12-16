@@ -165,3 +165,4 @@ Emulator-based verification dropped by the founder, 2026-12-15 (relayed): the Ma
 2026-12-15: the founder asked to start the ISO usage pass and the port work; both were delegated to subagents (standing policy, AGENTS.md).
 | CTRL-Q1 | Classic = working assumption, adjust after the founder checks the game [A] | [ADR 0029](adr/0029-controls-layouts-and-quality-presets.md) | 2026-12-16 |
 | PRESET-Q1 | Keep the headroom thresholds until G2 [A] | [ADR 0029](adr/0029-controls-layouts-and-quality-presets.md) | 2026-12-16 |
+| ADR28-A1 | FF uber vertex shader: per-draw data in a dynamic UBO, not push constants (the 128-byte budget is used by the fragment stage); CPU transform kept as the reference and fallback (standing policy) [A] | [ADR 0028](adr/0028-gpu-transform-and-cheaper-combiner.md) | 2026-12-16 |
