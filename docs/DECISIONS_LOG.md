@@ -160,6 +160,7 @@ Emulator-based verification dropped by the founder, 2026-12-15 (relayed): the Ma
 | AUD-4 | AC97 PCM out not mixed (handshake only on the harness); envelopes, filters, HRTF and submix headroom not applied (standing policy) [A] | [ADR 0027](adr/0027-apu-audio-output.md) | 2026-12-16 |
 | PERF-12 | Function order from host-harness samples first; PGO from a console profile (standing policy) [A] | [ADR 0030](adr/0030-performance-strategy-v2.md) | 2026-12-16 |
 | PERF-13 | Register promotion as a post-lift pass; B3a and cross-call flags as lifter patches (standing policy) [A] | [ADR 0030](adr/0030-performance-strategy-v2.md) | 2026-12-16 |
+| PERF-14 | Packed SSE as NEON with x86-exact results; `-ffp-contract=off` for lifted C (standing policy) [A] | [ADR 0030](adr/0030-performance-strategy-v2.md) | 2026-12-16 |
 | ADR-0030 | Performance strategy v2: ranked queue, rules (no content loss, lossless default, no automatic quality switching, overclock opt-in and last) (standing policy) [A] | [ADR 0030](adr/0030-performance-strategy-v2.md) | 2026-12-16 |
 
 2026-12-15: the founder asked to start the ISO usage pass and the port work; both were delegated to subagents (standing policy, AGENTS.md).

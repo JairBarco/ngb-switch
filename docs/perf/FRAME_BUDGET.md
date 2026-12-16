@@ -162,6 +162,24 @@ CPU per frame (≈ 150 ms stock, E), FF transform 8.5 ms, 30 MB vertex upload, s
 With #92 the guest tick projects to ≈ 23 ms stock (E). The ranked plan that closes the rest is
 [ADR 0030](../adr/0030-performance-strategy-v2.md); details in [BENCH_RESULTS.md §12](../architecture/BENCH_RESULTS.md).
 
+### ADR 0030 items 4 and 5 (host, 2026-12-16, PERF-14/15)
+
+Method: a private copy of the gameplay lift (`~/ngb-local/build-regs`, toolkit `7f884229`, lifted before #92, so MMIO
+still faults), `tools/host-boot` with `GEN_OPT="-O2 -DNGB_PERF=1"`, fresh root per run, the PERF-7..13 input script and
+deterministic clock, renderer off, Apple M1 under a load average of 4-64 (other agents). Window 240-320 s of guest time
+(4,800 vblanks, Chapter 1 gameplay, as PERF-7..13); this harness build does not hit the 89.8 s crash on `main`, and
+the 30-88 s window before it was measured too. Instructions are stable to 0.1 % between runs; cycles and guest-thread
+CPU are the minimum of three runs (single runs vary up to 1.6x under load). All 134 guest-visible counters (flips,
+vblanks, push-buffer words and methods, kernel calls by export, indirect calls, MMIO by device, fiber switches, spin
+edges, entry checkpoints) are identical in every build. Per 16.7 ms frame:
+
+| Build | Instructions | Cycles | Guest-thread CPU (H) | Stock (E, ×10) |
+|---|---|---|---|---|
+| `main` (toolkit packed helpers as per-lane loops) | 29.89 M | 7.70 M | 2.54 ms | 25.4 ms |
+| item 4: packed SSE as NEON (#101, PERF-14) | 29.15 M (−2.5 %) | 7.49 M (−2.7 %) | 2.47 ms | 24.7 ms (−0.7) |
+
+30-88 s window (3,480 frames, single runs): 35.5 M → 34.2 M instructions (−3.6 %).
+
 ## G1: measured on the lifted title (host, 2026-12-15)
 
 > **Host numbers (H) and projections (E), not Switch measurements.** Measured on the founder's lift with the local
