@@ -53,18 +53,38 @@ struct FaultRecord {
     FaultResult result;
 };
 
+// One faulting instruction and how often it faulted (FaultLog::sites). The lifter feedback loop maps pc to the lifted
+// function that holds it and classifies that function's accesses after the lift (ADR 0021 PERF-11).
+struct FaultSite {
+    uint64_t pc;
+    uint64_t count;
+    uint32_t guest_addr;  // the most recent guest address at this pc
+    uint8_t write;
+};
+
 class FaultLog {
 public:
     static constexpr unsigned kEntries = 64;
+    static constexpr unsigned kSites = 1024;  // distinct pcs kept; further ones are counted in sites_dropped()
     void record(const FaultRecord& r);
     uint64_t total() const { return total_.load(std::memory_order_acquire); }
     // Copies up to n most recent records, newest first. Returns the number copied. Not for use while faults are
     // being recorded concurrently (entries may be torn); diagnostics call it after the fact.
     unsigned snapshot(FaultRecord* out, unsigned n) const;
+    // Copies up to n distinct faulting pcs with their counts (table order). Same concurrency rule as snapshot().
+    unsigned sites(FaultSite* out, unsigned n) const;
+    uint64_t sites_dropped() const { return sites_dropped_.load(std::memory_order_relaxed); }
 
 private:
     FaultRecord ring_[kEntries] = {};
     std::atomic<uint64_t> total_{0};
+    // Open-addressed pc table, lock-free (a slot is claimed by compare-exchange of its pc from 0), so the handler
+    // can update it without allocating.
+    std::atomic<uint64_t> site_pc_[kSites] = {};
+    std::atomic<uint64_t> site_n_[kSites] = {};
+    uint32_t site_addr_[kSites] = {};
+    uint8_t site_w_[kSites] = {};
+    std::atomic<uint64_t> sites_dropped_{0};
 };
 
 // fault_addr: the address the platform reported (FAR / si_addr), or 0 when unknown. log may be null.

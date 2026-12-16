@@ -61,6 +61,12 @@ void xbox_PortOut(uint32_t port, uint32_t value, int size);
 #define FX_PTR(va) ((uintptr_t)(uint32_t)(va) + g_xbox_mem_offset)
 #define FX_MEM32(va) (*(volatile uint32_t *)FX_PTR(va))
 #define FX_PUSH32(v) do { g_esp -= 4; FX_MEM32(g_esp) = (uint32_t)(v); } while (0)
+/* The generated header's guest-access macros, same shape (address masked to 32 bits, then the window offset); the
+ * prelude's classified-MMIO accessors are built on them (ngb_gen_prelude.h). */
+#define XBOX_PTR(addr) FX_PTR(addr)
+#define MEM8(addr) (*(volatile uint8_t *)XBOX_PTR(addr))
+#define MEM16(addr) (*(volatile uint16_t *)XBOX_PTR(addr))
+#define MEM32(addr) (*(volatile uint32_t *)XBOX_PTR(addr))
 
 /* Same tier order and failure handling as the real indirect-call macro: code-range check, manual, dispatch,
  * kernel; a miss pops the pushed return address and zeroes eax. */
@@ -92,6 +98,9 @@ void fx_switch_to_fiber(void);     /* a hooks_table.c-style wrapper: ngb_xapi_Sw
 void fx_fiber_start(void);         /* fiber start thunk for the fiber test (tests/recomp_rt/test_fibers.cpp) */
 #define FX_VA_SWITCH_TO_FIBER 0x00011180u
 #define FX_VA_FIBER_START 0x000111C0u
+void fx_mmio_direct(void);         /* constant device addresses as mmioclassify.py rewrites them (fixture_mmio.c) */
+void fx_mmio_guarded(void);        /* device base in esi plus offsets, guarded accessors */
+int fx_mmio_is(uint32_t a);         /* NGB_MMIO_IS of the prelude (window edges) */
 #define FX_VA_THUNKS 0x00012000u /* the boot test XBE's kernel thunk table (tests/recomp_rt/test_boot.cpp) */
 
 #endif

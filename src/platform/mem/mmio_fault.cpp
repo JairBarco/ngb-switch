@@ -115,6 +115,27 @@ FaultResult handle_mmio_fault(MmioBus& bus, const GuestWindow& window, FaultCont
 void FaultLog::record(const FaultRecord& r) {
     const uint64_t i = total_.fetch_add(1, std::memory_order_acq_rel);
     ring_[i % kEntries] = r;
+    if (r.pc == 0) return;
+    unsigned h = unsigned((r.pc >> 2) * 0x9E3779B97F4A7C15ull >> 54) % kSites;  // 10-bit Fibonacci hash
+    for (unsigned probe = 0; probe < kSites; ++probe, h = (h + 1) % kSites) {
+        uint64_t cur = site_pc_[h].load(std::memory_order_acquire);
+        if (cur == 0 && site_pc_[h].compare_exchange_strong(cur, r.pc, std::memory_order_acq_rel)) cur = r.pc;
+        if (cur != r.pc) continue;
+        site_addr_[h] = r.guest_addr;
+        site_w_[h] = r.write;
+        site_n_[h].fetch_add(1, std::memory_order_relaxed);
+        return;
+    }
+    sites_dropped_.fetch_add(1, std::memory_order_relaxed);
+}
+
+unsigned FaultLog::sites(FaultSite* out, unsigned n) const {
+    unsigned k = 0;
+    for (unsigned i = 0; i < kSites && k < n; ++i) {
+        const uint64_t pc = site_pc_[i].load(std::memory_order_acquire);
+        if (pc) out[k++] = FaultSite{pc, site_n_[i].load(std::memory_order_relaxed), site_addr_[i], site_w_[i]};
+    }
+    return k;
 }
 
 unsigned FaultLog::snapshot(FaultRecord* out, unsigned n) const {
