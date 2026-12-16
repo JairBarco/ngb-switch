@@ -378,7 +378,7 @@ void Kelvin::method(std::uint32_t grclass, std::uint32_t m, std::uint32_t p) {
         return;
     case M_FLIP_INCREMENT_WRITE:
         ++st_.flips;
-        if (present_) present_(surface());
+        if (present_ && !state_only_) present_(surface());
         return;
     case M_DMA_A: dma_a_ = p; return;
     case M_DMA_B: dma_b_ = p; return;
@@ -457,10 +457,10 @@ void Kelvin::method(std::uint32_t grclass, std::uint32_t m, std::uint32_t p) {
     case M_COLOR_CLEAR_VALUE: clear_color_ = p; return;
     case M_CLEAR_RECT_H: clear_rect_h_ = p; return;
     case M_CLEAR_RECT_V: clear_rect_v_ = p; return;
-    case M_CLEAR_SURFACE: clear_surface(p); return;
+    case M_CLEAR_SURFACE: if (!state_only_) clear_surface(p); return;
     case M_BEGIN_END:
         if (p == 0) {
-            if (prim_ != 0) draw_end();
+            if (prim_ != 0 && !state_only_) draw_end();
             prim_ = 0;
         } else {
             prim_ = p;

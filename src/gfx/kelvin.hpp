@@ -73,6 +73,10 @@ public:
     void set_present(Present p) { present_ = std::move(p); }
     // Logs a one-line summary of the first n draws (local triage; the lines describe guest state, keep them local).
     void set_trace_draws(int n) { trace_draws_ = n; }
+    // State only (local triage): methods keep the decoded state (DMA objects, programs, constants, textures set up
+    // early), but draws, clears and flips reach no renderer. Lets a harness start drawing late in a run without missing
+    // state set at boot.
+    void set_state_only(bool on) { state_only_ = on; }
 
     // One executed method. grclass is the class bound to the subchannel (0x97 = Kelvin); other classes are counted.
     void method(std::uint32_t grclass, std::uint32_t method, std::uint32_t param);
@@ -116,6 +120,7 @@ private:
     Log log_;
     Present present_;
     int trace_draws_ = 0;
+    bool state_only_ = false;
     KelvinStats st_;
     VpStats vps_;
     std::map<std::uint32_t, std::uint64_t> unimpl_;

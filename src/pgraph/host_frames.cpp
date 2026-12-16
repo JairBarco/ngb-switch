@@ -51,12 +51,21 @@ struct HostFrames::Impl final : PgraphTap::Consumer {
     mutable std::mutex mu;  // guards the counters read by summary() from another thread
     std::uint64_t present_failures = 0;
 
+    std::function<bool()> draw_from;   // Options::draw_from; cleared once it returned true
+    void check_draw_from() {
+        if (draw_from && draw_from()) {
+            draw_from = nullptr;
+            kelvin->set_state_only(false);
+        }
+    }
     void method(std::uint32_t cls, std::uint32_t m, std::uint32_t p) override {
         std::lock_guard<std::mutex> g(mu);
+        check_draw_from();
         kelvin->method(cls, m, p);
     }
     void batch(const Item* it, std::size_t n) override {   // one lock per batch, not per method
         std::lock_guard<std::mutex> g(mu);
+        check_draw_from();
         for (std::size_t i = 0; i < n; ++i) kelvin->method(it[i].cls, it[i].method, it[i].param);
     }
     // Readback-free flip (ADR 0025 amendment 4): the surface is copied on the GPU and submitted without a wait; only
@@ -151,6 +160,10 @@ std::unique_ptr<HostFrames> HostFrames::start(const Options& o, std::string* err
     impl->kelvin = std::make_unique<gfx::Kelvin>(impl->vk, &impl->tap->memory());
     impl->kelvin->set_log([](const std::string& l) { std::fprintf(stderr, "%s\n", l.c_str()); });
     impl->readback_all = std::getenv("NGB_PGRAPH_READBACK") != nullptr;
+    if (o.draw_from) {
+        impl->draw_from = o.draw_from;
+        impl->kelvin->set_state_only(true);
+    }
     if (o.overlay_chord_frame) {
         overlay::SessionConfig sc;
         sc.settings_path = o.dir + "/settings.toml";   // local, next to the frames (never in the repository)

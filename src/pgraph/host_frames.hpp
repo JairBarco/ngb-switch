@@ -5,6 +5,7 @@
 // stay local; default ~/ngb-local/host-boot/frames/, see frame_dir.hpp). Reports counts only.
 #pragma once
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <string>
 
@@ -45,6 +46,9 @@ public:
         // Minus+R for 20 frames, runs the in-game settings overlay (overlay::Session, settings file in `dir`) and draws
         // it on the GPU over the game frame. The summary counts the frames with the menu open.
         unsigned overlay_chord_frame = 0;
+        // Draw only once this returns true (checked at each flip; local triage of late scenes). Before it, the decoder
+        // keeps state but nothing is drawn or presented (gfx::Kelvin::set_state_only). Empty: draw from the start.
+        std::function<bool()> draw_from;
     };
     // Installs the process-wide NV2A method tap and starts the render thread. Returns null (with *err) on failure:
     // no Vulkan loader or device, or a refused directory.
