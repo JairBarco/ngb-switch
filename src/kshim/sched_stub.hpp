@@ -55,9 +55,71 @@ public:
     uint8_t irql() const override { return cur_irql; }
     void set_irql(uint8_t v) override { cur_irql = v; }
 
+    // Deferred work and user APCs (off unless a test turns `defer_supported` on). Nothing runs by itself: run_deferred()
+    // advances `now` to each due time in order and calls the callbacks; run_apcs() delivers the queued APCs of `tid`.
+    bool defer_supported = false, apc_supported = false;
+    struct Deferred {
+        uint64_t due;
+        uint64_t seq;
+        void (*fn)(void*);
+        void* ctx;
+    };
+    std::vector<Deferred> deferred;
+    struct UserApc {
+        uint32_t tid;
+        void (*fn)(void*);
+        void* ctx;
+    };
+    std::vector<UserApc> apcs;
+    bool supports_defer() const override { return defer_supported; }
+    bool defer(int64_t delay_100ns, void (*fn)(void*), void* ctx) override {
+        if (!defer_supported) return false;
+        deferred.push_back(Deferred{now + uint64_t(delay_100ns < 0 ? 0 : delay_100ns), defer_seq_++, fn, ctx});
+        return true;
+    }
+    bool queue_user_apc(uint32_t t, void (*fn)(void*), void* ctx) override {
+        if (!apc_supported) return false;
+        apcs.push_back(UserApc{t, fn, ctx});
+        return true;
+    }
+    // Runs every deferred callback (including ones queued by the callbacks), earliest due first, FIFO among equals.
+    size_t run_deferred() {
+        size_t n = 0;
+        while (run_next_deferred()) ++n;
+        return n;
+    }
+    // Runs the earliest deferred callback only; false when none is queued.
+    bool run_next_deferred() {
+        if (!deferred.empty()) {
+            size_t best = 0;
+            for (size_t i = 1; i < deferred.size(); ++i)
+                if (deferred[i].due < deferred[best].due ||
+                    (deferred[i].due == deferred[best].due && deferred[i].seq < deferred[best].seq))
+                    best = i;
+            const Deferred d = deferred[best];
+            deferred.erase(deferred.begin() + static_cast<long>(best));
+            if (d.due > now) now = d.due;
+            d.fn(d.ctx);
+            return true;
+        }
+        return false;
+    }
+    size_t run_apcs(uint32_t t) {
+        size_t n = 0;
+        for (size_t i = 0; i < apcs.size();) {
+            if (apcs[i].tid != t) { ++i; continue; }
+            const UserApc a = apcs[i];
+            apcs.erase(apcs.begin() + static_cast<long>(i));
+            a.fn(a.ctx);
+            ++n;
+        }
+        return n;
+    }
+
 private:
     NTSTATUS_ poll(IWaitTarget& t, const uint32_t* keys, uint32_t count, bool wait_all, bool& done);
     uint32_t next_tid_ = 0x100;
+    uint64_t defer_seq_ = 0;
 };
 
 }  // namespace ngb::kshim

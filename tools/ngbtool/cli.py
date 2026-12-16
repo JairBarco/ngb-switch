@@ -7,7 +7,7 @@ import os
 import sys
 from typing import List, Optional
 
-from . import annotations, bind_imports, build, doctor, fetch, inputs, known_hashes, package, paths, profile, xbe, xiso
+from . import annotations, bind_imports, build, doctor, fetch, inputs, ioprefetch, known_hashes, package, paths, profile, xbe, xiso
 
 REPO_ROOT = paths.REPO_ROOT
 DEFAULT_HASHES = os.path.join(REPO_ROOT, "docs", "known-hashes.md")
@@ -321,6 +321,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--game-files", choices=package.GAME_MODES, default="copy")
     s.set_defaults(func=cmd_package)
     bind_imports.register(sub)
+    ioprefetch.register(sub)
     profile.register(sub)
     return p
 

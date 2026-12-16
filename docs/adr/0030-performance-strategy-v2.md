@@ -314,6 +314,10 @@ thread. Move decode to the I/O worker (h), prefetch blocks from a recorded acces
 game-derived, never shipped) and keep a block LRU, so a guest read finds the block decoded. Gain: no load hitches
 (spikes, not mean); ADR 0020 estimates zstd 19 at ≤ 10 % of a core while streaming. Risk L-M (prefetch must not
 reorder guest-visible completion). Effort M. Owner `switch-platform-engineer`.
+*Status (PR #108, host):* implemented as designed in [IO_PREFETCH.md](../architecture/IO_PREFETCH.md): an I/O worker
+(core 2, 0x2D on the console), sequential read-ahead plus an optional recorded list, a two-tier 16 + 4 MiB decoded-block
+cache, and the title's overlapped reads (5,582 of 5,589 reads in the new-game run) completing from the worker in issue
+order at guest-time points. Host numbers in FRAME_BUDGET.md ("zpack read-ahead and overlapped reads"); console open.
 
 **(n) Memory budget under the application limit.** RENDERER.md §11 targets ≤ 1.2 GB of ≈ 3.2 GB. Additions:
 guest RAM and the NRO in big pages where Horizon maps them (fewer TLB misses for the 24 MB `.text` and 64 MB guest

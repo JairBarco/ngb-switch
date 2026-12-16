@@ -22,6 +22,7 @@
 #include <atomic>
 #include <cstdint>
 #include <map>
+#include <set>
 #include <memory>
 #include <string>
 #include <vector>
@@ -113,6 +114,11 @@ public:
     void interrupt_changed(uint32_t level) override;
     uint8_t irql() const override { return s_.irql(); }
     void set_irql(uint8_t irql) override;
+    // Overlapped file I/O completion (ADR 0030 (m)): a scheduler DPC (delay 0) or one-shot timer runs fn in dispatch
+    // context; user APCs go through the scheduler's alertable-wait delivery on the target thread.
+    bool supports_defer() const override { return true; }
+    bool defer(int64_t delay_100ns, void (*fn)(void* ctx), void* ctx) override;
+    bool queue_user_apc(uint32_t tid, void (*fn)(void* ctx), void* ctx) override;
 
     // ---- device interrupt lines (RENDERER.md section 18.4, KSHIM_SCHED_GLUE.md section 5a) ----
     // The sink the device models drive (XboxDevices::set_irq_sink). Maps each IrqSource to its Xbox bus interrupt
@@ -193,6 +199,13 @@ private:
     // Records retired while a service pass may still hold their callback (a timer DPC queued behind a guest DPC that
     // cancels it). Freed at the next call outside dispatch context, when no timer callback can be pending.
     std::vector<std::unique_ptr<TimerRec>> retired_;
+    struct DeferRec {
+        SchedAdapter* self;
+        uint32_t handle;
+        void (*fn)(void*);
+        void* ctx;
+    };
+    std::set<DeferRec*> defers_;  // armed defer() timers (each frees itself when it fires; detach frees the rest)
     std::map<uint32_t, uint64_t> dpcs_;                             // KDPC VA -> sequence of the live queueing
     uint64_t dpc_seq_ = 0, wait_serial_ = 0;
     std::unique_ptr<ngb_guest_ctx> dpc_ctx_;

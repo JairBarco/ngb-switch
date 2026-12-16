@@ -171,3 +171,7 @@ Emulator-based verification dropped by the founder, 2026-12-15 (relayed): the Ma
 | PACE-Q1 | "30_2tick" runs as the 30 lock until the game's mode can be forced [A] | [ADR 0031](adr/0031-frame-pacing-and-input-latency.md) | 2026-12-16 |
 | PACE-Q2 | FIFO, not IMMEDIATE + pacer, until the console histogram [H] | [ADR 0031](adr/0031-frame-pacing-and-input-latency.md) | 2026-12-16 |
 | PACE-Q3 | No guest/display phase alignment for now [H] | [ADR 0031](adr/0031-frame-pacing-and-input-latency.md) | 2026-12-16 |
+| IO-1 | Overlapped `NtReadFile` (non-synchronous handle with an event or APC) completes from the I/O worker at a deferred guest-time point, oldest first, so completion order is issue order and simulated-clock runs replay bit for bit; other reads stay synchronous (standing policy) [A] | [IO_PREFETCH.md](architecture/IO_PREFETCH.md) | 2026-12-16 |
+| IO-2 | One I/O worker on the presenter's core at priority 0x2D, below audio 0x2B and the presenter 0x2C (standing policy) [H] | [IO_PREFETCH.md](architecture/IO_PREFETCH.md) | 2026-12-16 |
+| IO-3 | Decoded-block cache 16 MiB general + 4 MiB hot (files ≤ 256 KiB); sequential read-ahead 4 blocks doubling to 16; recorded list optional, local, next to the game folder (standing policy) [A] | [IO_PREFETCH.md](architecture/IO_PREFETCH.md) | 2026-12-16 |
+| IO-4 | The kernel serves zpack containers under game/ whenever the build has libzstd (host harness today); enabling it in the game NRO stays with ADR 0020 (standing policy) [A] | [ADR 0020](adr/0020-install-size.md) | 2026-12-16 |

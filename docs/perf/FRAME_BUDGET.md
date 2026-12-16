@@ -345,6 +345,55 @@ in the same A64 object; ADR 0009 B4, U until measured on the console).
 > Hidden references: 1.15x on a lifted-shape arm64 microbenchmark (P). Steady idle loop unchanged (0.19 ms). Switch
 > build: +11 % wall time, 1.6 GB link, NRO +0.1 %. Details: [ADR 0026](../adr/0026-game-build-optimisation-profile.md).
 
+### zpack read-ahead and overlapped reads (ADR 0030 (m), host, 2026-12-16, PR #108)
+
+> Host (H) numbers on the M1 harness, not Switch measurements. Design: [IO_PREFETCH.md](../architecture/IO_PREFETCH.md).
+> Run: the scripted new game (menu, New Game, cutscenes skipped, into Chapter 1), 360 s of guest time, lifted code at
+> `-O2`, no renderer; the game folder as extracted (plain) or packed with zstd 19 / 128 KiB blocks from the same local
+> copy; fresh roots per run. Every run makes the same 5,589 reads (555 MB; 5,582 of them overlapped reads with an
+> event), so the guest side is identical. "Blocked" = host wall time the guest's thread of control spent in reads
+> (synchronous reads: inside the read; overlapped: issuing plus the completion point waiting or reading); "CPU" = that
+> thread's CPU time in the same places, which a loaded host does not stretch. The host was shared with other jobs:
+> load average 63 → 8 across the eight runs; the table is the second round (load ≤ 8), the first round is in brackets.
+
+| Run | Blocked total, ms | Worst single stall, ms | Guest-thread CPU in reads, ms | Block-cache hit rate | Blocks decoded on the guest side |
+|---|---|---|---|---|---|
+| Plain files (uncompressed baseline, today) | 340 (352) | 2.9 (2.6) | 245 (234) | — | — |
+| zpack before (m): synchronous, 1 MiB LRU | 1,107 (1,314) | 5.6 (25.1) | 1,024 (1,093) | 0.409 | 3,988 of 3,988 |
+| zpack after: worker read-ahead, 16 + 4 MiB cache, overlapped reads | **267** (297) | 3.7 (4.0) | **137** (151) | **0.957** | 282 of 4,166 |
+| zpack after + recorded list (from the plain run's trace) | **223** (149) | 4.8 (4.2) | **136** (104) | **0.994** | 25 of 5,359 |
+
+Per load (second round; a load = reads closer than 1 s of guest time, guest second it starts at, MB read), blocked ms /
+worst stall ms:
+
+| Load | Plain | zpack before | zpack after | after + list |
+|---|---|---|---|---|
+| boot, 0 s, 43 MB | 31 / 0.8 | 108 / 5.6 | 63 / 3.7 | 22 / 4.8 |
+| title and menus, 24 s, 141 MB | 73 / 1.5 | 286 / 2.2 | 32 / 0.9 | 28 / 0.3 |
+| new game, 117 s, 79 MB | 34 / 0.8 | 141 / 2.3 | 26 / 2.5 | 29 / 1.5 |
+| 179 s, 18 MB | 13 / 0.9 | 9 / 2.3 | 15 / 2.4 | 15 / 1.1 |
+| into Chapter 1, 183 s, 273 MB | 189 / 2.9 | 559 / 2.7 | 131 / 3.1 | 128 / 1.8 |
+
+Reading. Packing cost 3.3x the baseline's blocked time with synchronous decodes; read-ahead on the worker brings it
+under the uncompressed baseline (−76 % against zpack before, −21 % against plain files), because the guest side now
+mostly copies decoded blocks (CPU −87 %) while the worker decodes and reads ahead. The recorded list lifts the hit
+rate to 99 % and takes the first loads further down. The worst single stall stays in the 3-5 ms range, set by the
+first reads after boot (container headers and the first blocks before any stream is detected), not by load screens.
+Read-ahead wastes 344 decoded blocks (9 %) with the sequential detector alone and 1,524 (29 %) with the list, all inside the
+20 MiB cache. On the host the worker's wake-up is often slower than the read itself: 2,800-3,600 of the 5,582
+overlapped reads were run by the completion point instead (it reads a request the worker has not started), so the
+gain here comes from read-ahead, not from overlapping the guest's own reads.
+
+Console (U): the A57 decodes several times slower than the M1 (E), which makes the gain larger and the first-read
+stalls longer; SD card random reads, the worker on core 2 at 0x2D beside the presenter, and zpack in the game NRO
+(libzstd not linked yet) are open.
+
+Reproduce (local only; traces and lists hold game file names and stay under `~/ngb-local`): build the harness, then
+`NGB_IO_TRACE=<abs path> ngb-host-boot --xbe <xbe> --root <root> --time-limit-ms 360000 --input-script <script>` with
+`NGB_IO_ZPACK=0 NGB_IO_ASYNC=0` (plain), `NGB_IO_LEGACY=1 NGB_IO_ASYNC=0` (zpack before), nothing (after), or
+`NGB_IO_PREFETCH_LIST=<list>` (after + list, the list from `tools/ngb io-prefetch-list`). The `io:` line at exit has the
+totals.
+
 ## Frames
 
 - **30 fps (MVP, ADR 0004):** the game's 2-tick mode, one presented frame per **33.3 ms** = 2 logic ticks + 1 render.
