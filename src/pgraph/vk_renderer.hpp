@@ -21,6 +21,7 @@
 
 #include <cstdint>
 #include <map>
+#include <mutex>
 #include <string>
 #include <tuple>
 #include <unordered_map>
@@ -29,9 +30,11 @@
 namespace ngb::pgraph {
 
 // A presented colour surface kept on the GPU (readback-free present, slice 2d): a copy of the surface in an image the
-// renderer owns, left in TRANSFER_SRC_OPTIMAL with its work complete, for a consumer on the same device and queue to
-// blit into its swapchain (under the same external queue lock). R8G8B8A8_UNORM; alpha is the surface's alpha, which an
-// opaque display ignores. Valid until kPresentImages further snapshots have been taken.
+// renderer owns, left in TRANSFER_SRC_OPTIMAL. The copy is submitted (not waited for) on the shared queue before the
+// frame is handed out, so a consumer on the same queue orders after it with a pipeline barrier alone: no fence wait and
+// no semaphore (ADR 0025 amendment 5). R8G8B8A8_UNORM; alpha is the surface's alpha, which an opaque display ignores.
+// Valid until kPresentImages further snapshots have been taken; snapshot(..., avoid) never reuses the image a consumer
+// still holds.
 struct GpuFrame {
     VkImage image = VK_NULL_HANDLE;
     VkImageView view = VK_NULL_HANDLE;
@@ -49,6 +52,10 @@ struct VkShared {
     VkDevice device = VK_NULL_HANDLE;
     std::uint32_t queue_family = 0;
     VkQueue queue = VK_NULL_HANDLE;
+    // The queue is externally synchronised (Vulkan spec): every user of a shared queue passes the same mutex, held only
+    // around vkQueueSubmit / vkQueuePresentKHR / vkDeviceWaitIdle (never across a fence wait or an acquire).
+    std::mutex* queue_lock = nullptr;
+    bool anisotropy = false;   // samplerAnisotropy was enabled on the device
 };
 
 class VkNvRenderer final : public gfx::NvRenderer {
@@ -72,10 +79,22 @@ public:
 
     // Readback-free present: copies the surface into the next present image on the GPU and waits for the work
     // (no image-to-buffer copy, no CPU pixel copy). False if the surface was never drawn.
-    bool snapshot(const gfx::NvSurface& s, GpuFrame* out);
+    // Readback-free present: copies the surface into a present image on the GPU and submits it without waiting (no
+    // image-to-buffer copy, no CPU pixel copy). `avoid` is an image a consumer still holds (never reused). False if the
+    // surface was never drawn.
+    bool snapshot(const gfx::NvSurface& s, GpuFrame* out, VkImage avoid = VK_NULL_HANDLE);
     // Test/debug: reads a snapshot back to the CPU.
     bool read_snapshot(const GpuFrame& f, gfx::Image* out);
-    static constexpr int kPresentImages = 2;
+    static constexpr int kPresentImages = 3;
+
+    // The device (own or shared) for a presenter on the same queue (host: the offscreen backend).
+    VkShared shared() const;
+    // R-06: a VkResult that means the device cannot continue (DEVICE_LOST, OUT_OF_DEVICE_MEMORY, OUT_OF_HOST_MEMORY)
+    // was seen; the caller switches to the CPU renderer.
+    bool fatal() const override { return fatal_ != VK_SUCCESS; }
+    VkResult fatal_result() const { return fatal_; }
+    // Tests: the next submit fails with `r` as if the driver had returned it.
+    void inject_fault(VkResult r) { inject_ = r; }
 
     const std::string& error() const { return err_; }
     const std::string& device_name() const { return dev_name_; }
@@ -121,7 +140,13 @@ private:
     bool begin_cmd();
     void end_pass();
     void barrier(Img& im, VkImageLayout to);
-    bool submit_and_wait();
+    // Submit contexts (double-buffered): flush() submits the recording context and switches to the other one, waiting
+    // only for that one's previous submit; wait_idle() also waits for the one just submitted.
+    bool flush();
+    bool wait_idle();
+    void swap_ctx();
+    void reset_rings();
+    VkResult queue_submit(const VkSubmitInfo& si, VkFence f);
     void draw_internal(const gfx::NvSurface& s, const gfx::NvDrawState& st, const std::vector<gfx::NvVertex>& tris);
 
 #define NGB_PG_INSTANCE_FNS(X)                                                                                         \
@@ -161,6 +186,7 @@ private:
     VkCommandPool pool_ = VK_NULL_HANDLE;
     VkCommandBuffer cmd_ = VK_NULL_HANDLE;
     VkFence fence_ = VK_NULL_HANDLE;
+    bool pending_ = false;  // the current context's last submit has not been waited for
     bool recording_ = false;
     Img* pass_ = nullptr;  // target of the open render pass
     Img* pass_z_ = nullptr;  // its zeta attachment (null: colour-only pass)
@@ -174,6 +200,17 @@ private:
     std::uint32_t dsets_used_ = 0;
     VkShaderModule vs_ = VK_NULL_HANDLE, fs_ = VK_NULL_HANDLE;
     Buffer vtx_, ubo_, staging_, readback_;
+    struct Ctx {
+        VkCommandBuffer cmd = VK_NULL_HANDLE;
+        VkFence fence = VK_NULL_HANDLE;
+        Buffer vtx, ubo, staging;
+        VkDescriptorPool dpool = VK_NULL_HANDLE;
+        std::uint32_t dsets_used = 0;
+        bool pending = false;
+    } spare_;  // the other submit context (its resources swap with the current members in swap_ctx())
+    std::mutex* qlock_ = nullptr;
+    bool aniso_ = false;
+    VkResult fatal_ = VK_SUCCESS, inject_ = VK_SUCCESS;
     Img dummy_;
     std::map<std::uint32_t, Img> targets_;
     std::map<std::uint32_t, Img> zetas_;

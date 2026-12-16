@@ -13,6 +13,7 @@
 #include "vk_renderer.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -24,6 +25,7 @@ namespace ngb::pgraph {
 
 bool FrameDumpBackend::submit(const present::Image& f) {
     const std::uint64_t k = frames++;
+    ++inspected;
     bool any = false;
     for (std::size_t i = 4; i + 3 < f.rgba.size() && !any; i += 4)
         any = std::memcmp(&f.rgba[i], &f.rgba[0], 3) != 0;
@@ -49,17 +51,37 @@ struct HostFrames::Impl final : PgraphTap::Consumer {
         std::lock_guard<std::mutex> g(mu);
         kelvin->method(cls, m, p);
     }
+    void batch(const Item* it, std::size_t n) override {   // one lock per batch, not per method
+        std::lock_guard<std::mutex> g(mu);
+        for (std::size_t i = 0; i < n; ++i) kelvin->method(it[i].cls, it[i].method, it[i].param);
+    }
+    // Readback-free flip (ADR 0025 amendment 4): the surface is copied on the GPU and submitted without a wait; only
+    // the frames written as PNG (every Nth) are read back. NGB_PGRAPH_READBACK=1 restores a readback per flip.
+    bool readback_all = false;
+    std::uint64_t present_ns = 0, flips = 0;
     void present(const gfx::NvSurface& s) {
+        const auto t0 = std::chrono::steady_clock::now();
+        ++flips;
         gfx::Image img;
-        if (!vk.read(s, &img)) {
-            ++present_failures;
-            return;
+        bool ok;
+        if (readback_all || backend->wants(backend->frames)) {
+            ok = vk.read(s, &img);
+        } else {
+            GpuFrame f;
+            ok = vk.snapshot(s, &f);
         }
-        present::Image out;
-        out.w = img.w;
-        out.h = img.h;
-        out.rgba = std::move(img.rgba);
-        backend->submit(out);
+        if (!ok) ++present_failures;
+        else if (!img.rgba.empty()) {
+            present::Image out;
+            out.w = img.w;
+            out.h = img.h;
+            out.rgba = std::move(img.rgba);
+            backend->submit(out);
+        } else {
+            backend->skip();
+        }
+        present_ns += static_cast<std::uint64_t>(
+            std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count());
     }
 };
 
@@ -80,6 +102,7 @@ std::unique_ptr<HostFrames> HostFrames::start(const Options& o, std::string* err
     impl->tap = std::make_unique<PgraphTap>(PgraphTap::Options{20, o.flip_wait_ms});
     impl->kelvin = std::make_unique<gfx::Kelvin>(impl->vk, &impl->tap->memory());
     impl->kelvin->set_log([](const std::string& l) { std::fprintf(stderr, "%s\n", l.c_str()); });
+    impl->readback_all = std::getenv("NGB_PGRAPH_READBACK") != nullptr;
     if (const char* t = std::getenv("NGB_PGRAPH_TRACE_DRAWS")) impl->kelvin->set_trace_draws(std::atoi(t));  // local triage
     Impl* raw = impl.get();
     impl->kelvin->set_present([raw](const gfx::NvSurface& s) { raw->present(s); });
@@ -103,11 +126,12 @@ std::string HostFrames::summary() const {
     const FrameDumpBackend& b = *impl_->backend;
     char s[512];
     std::snprintf(s, sizeof s,
-                  "pgraph: frames=%llu written=%llu non_empty=%llu draws=%llu triangles=%llu clears=%llu "
+                  "pgraph: frames=%llu written=%llu non_empty=%llu/%llu draws=%llu triangles=%llu clears=%llu "
                   "unimplemented=%llu distinct_unimplemented=%zu unsupported_features=%llu texture_failures=%llu "
                   "vertex_fetch_failures=%llu ring_pushed=%llu dropped=%llu flip_timeouts=%llu vk_submits=%llu "
                   "pipelines=%llu textures=%llu",
                   (unsigned long long)b.frames, (unsigned long long)b.written, (unsigned long long)b.non_empty,
+                  (unsigned long long)b.inspected,
                   (unsigned long long)k.draws, (unsigned long long)k.triangles, (unsigned long long)k.clears,
                   (unsigned long long)k.unimplemented, impl_->kelvin->unimplemented().size(),
                   (unsigned long long)k.unsupported_features, (unsigned long long)k.texture_failures,
@@ -120,9 +144,16 @@ std::string HostFrames::summary() const {
     for (const auto& u : impl_->kelvin->unimplemented()) top.emplace_back(u.second, u.first);
     std::sort(top.rbegin(), top.rend());
     std::string out = s;
-    char t[160];
+    char t[320];
     std::snprintf(t, sizeof t, "\npgraph: render_thread_ms transform=%.1f state=%.1f renderer=%.1f vertices=%llu",
                   k.transform_ns / 1e6, k.state_ns / 1e6, k.renderer_ns / 1e6, (unsigned long long)k.vertices);
+    out += t;
+    std::snprintf(t, sizeof t,
+                  "\npgraph: render_thread busy_ms=%.1f batches=%llu present_ms=%.1f flips=%llu full_waits=%llu "
+                  "full_wait_ms=%.1f%s",
+                  c.busy_us / 1e3, (unsigned long long)c.batches, impl_->present_ns / 1e6,
+                  (unsigned long long)impl_->flips, (unsigned long long)c.full_waits, c.full_wait_us / 1e3,
+                  impl_->readback_all ? " readback=every-flip" : "");
     out += t;
     out += "\npgraph: top_unimplemented=";
     for (std::size_t i = 0; i < top.size() && i < 12; ++i) {

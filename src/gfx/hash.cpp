@@ -128,6 +128,33 @@ std::uint64_t fnv1a64(const void* data, std::size_t len, std::uint64_t seed) {
     return h;
 }
 
+namespace {
+inline std::uint64_t rotl64(std::uint64_t x, int r) { return (x << r) | (x >> (64 - r)); }
+inline std::uint64_t load64(const std::uint8_t* p) {
+    std::uint64_t v;
+    std::memcpy(&v, p, 8);
+    return v;
+}
+constexpr std::uint64_t kM1 = 0x9e3779b97f4a7c15ull, kM2 = 0xc2b2ae3d27d4eb4full, kM3 = 0x165667b19e3779f9ull;
+inline std::uint64_t lane(std::uint64_t acc, std::uint64_t v) { return rotl64(acc + v * kM2, 31) * kM1; }
+}  // namespace
+
+std::uint64_t hash64_fast(const void* data, std::size_t len, std::uint64_t seed) {
+    const auto* p = static_cast<const std::uint8_t*>(data);
+    std::uint64_t a = seed + kM1 + kM2, b = seed + kM2, c = seed, d = seed - kM1;
+    std::size_t i = 0;
+    for (; i + 32 <= len; i += 32) {
+        a = lane(a, load64(p + i));
+        b = lane(b, load64(p + i + 8));
+        c = lane(c, load64(p + i + 16));
+        d = lane(d, load64(p + i + 24));
+    }
+    std::uint64_t h = rotl64(a, 1) + rotl64(b, 7) + rotl64(c, 12) + rotl64(d, 18) + static_cast<std::uint64_t>(len) * kM3;
+    for (; i + 8 <= len; i += 8) h = rotl64(h ^ lane(0, load64(p + i)), 27) * kM1 + kM3;
+    for (; i < len; ++i) h = rotl64(h ^ (p[i] * kM3), 11) * kM1;
+    return mix64(h);
+}
+
 std::uint64_t mix64(std::uint64_t x) {
     x ^= x >> 30; x *= 0xbf58476d1ce4e5b9ull;
     x ^= x >> 27; x *= 0x94d049bb133111ebull;

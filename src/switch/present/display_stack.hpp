@@ -42,6 +42,12 @@ public:
     // The Vulkan backend when it is the active one (its device is shared with the game NRO's renderer), else nullptr.
     VkBackend* vulkan() { return active_ == &vk_p_ ? &vk_ : nullptr; }
 #endif
+    // R-06: Vulkan failed mid-run (device lost, out of memory). Releases the swapchain and surface (the NWindow is
+    // free again), keeps the device alive for a renderer that may still hold objects on it, and opens the framebuffer
+    // backend at `mode`. Returns the new presenter, or nullptr when the framebuffer does not open either.
+    present::Presenter* fallback_to_framebuffer(present::OutputMode mode, const Sink& sink);
+    // Destroys the Vulkan device once no renderer uses it (after GameFrames::release_lost_gpu()). Idempotent.
+    void release_vulkan();
 
 private:
     FbBackend fb_;
