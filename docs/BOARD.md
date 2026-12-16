@@ -4,48 +4,47 @@ Owned by `ngb-orchestrator`, formatted by `docs-steward`. Last updated 2026-12-1
 Line format: `ID | title | owner agent | model | branch/PR | blocker`. Check PR state with `gh pr list`. Models follow the [routing policy](../.claude/agents/ngb-orchestrator.md#model-routing-policy-founder-2026-12-16).
 
 ## Next 3 (resume here after a pause or usage limit)
-1. MEM-7: texture memory cap (Chapter 1 host process ~3.85 GiB, mostly GPU memory); hard blocker for the console package | gpu-renderer-engineer | opus | feat/mem7
-2. Console package for the founder: merge `ngb package --verify` + TEST-CHECKLIST (feat/package-verify, sonnet), then after MEM-7 build the package into the ISO folder and verify it | sonnet
-3. #112 devirtualisation: push the main merge, review, merge (gain ~0.13 ms/frame proxy) | sonnet
+1. Size-reduction study, measurement phase (lossless only; ADR draft, round-trip + harness verification plan) | perf-engineer | sonnet | in progress
+2. Diagnostics for the founder's report (boot.log: version/build id, memory peaks, frame-time histogram per preset, texture cache hits/evictions, crash reason; "how to report"), shipped in v0.9.0-rc2 built into a scratch dir, NOT the ISO folder until the founder confirms rc1 is transferred | switch-platform-engineer | sonnet
+3. Q-01 push-buffer parse off the guest thread | perf-engineer | opus spec, sonnet impl
+
+## Console package
+- rc1 (v0.9.0-rc1, build 9c23d206, NRO sha256 8274a8c7...) is in the founder's ISO folder, tree layout, verified (`--verify --deep --dry-run`). Do not change it. rc2 goes to a scratch dir until the founder confirms rc1 is on the card.
 
 ## Backlog
 - B-01 | M5 stable-fps work | perf-engineer | opus | none | needs hardware
 - B-02 | M6 settings menu on hardware | settings-ux-engineer | sonnet | none | needs the console run
 
 ## In progress (2 implementers, 3 only for an independent critical-path task)
-- P-48 | MEM-7: texture memory cap | gpu-renderer-engineer | opus | feat/mem7 | top priority
-- P-49 | ADR 0030 item d: devirtualise indirect calls | recomp-engineer | sonnet (remainder is mechanical) | feat/devirt, PR #112 | none
+- P-51 | Size study (measurement, ADR draft) | perf-engineer | sonnet | - | none
+- P-52 | vkprobe-nro CI: BuildKit mirror / drop buildx; Sonar S7636 | build-ci-engineer | sonnet | PR #117 | none
 
-## In review
-- P-50 | Package verify, host dry run, TEST-CHECKLIST.txt, plain INSTALL.txt | build-ci-engineer | sonnet | feat/package-verify | none
-- R-11 | Renderer: FF transform on the GPU (ADR 0028 item 1) | gpu-renderer-engineer | sonnet review | feat/adr0028, PR #100 | none
-- R-12 | Renderer: specialised combiner pipelines (ADR 0028 item 2) | gpu-renderer-engineer | sonnet review | feat/adr0028-combiner, PR #103 | after #100
-
-## Queued (ADR 0030 ranking, after the above)
+## Queued (after the above)
 - Q-01 | PERF-10: push-buffer parse off the guest thread | perf-engineer | opus spec, sonnet impl
-- Q-02 | Pipeline cache prewarm at install/first run (never shipped) | gpu-renderer-engineer | sonnet
+- Q-02 | Pipeline cache prewarm at first run (disk pipeline cache exists since #103) | gpu-renderer-engineer | sonnet
 - Q-03 | PGO from a console profile | perf-engineer | sonnet | needs the console run
-- Q-04 | DXT as native BC1-3, palette/YUV in shader | gpu-renderer-engineer | sonnet (spec in ADR 0028)
-- Q-05 | Renderer honours fps lock 30/60 pacing; shadows/bloom/post/lower-detail knobs (from #98 review) | settings-ux-engineer | sonnet
-- Q-06 | Renderer follow-ups: CPU-write detection, write-back on CPU read, tighter 2x test, two-sided colour, cube/3D textures, multi-rect window clips, FXAA | gpu-renderer-engineer | sonnet
+- Q-04 | Palette/YUV textures in shader (DXT as BC1-3 landed in #115) | gpu-renderer-engineer | sonnet
+- Q-05 | Renderer honours fps lock 30/60 pacing; shadows/bloom/post/lower-detail knobs | settings-ux-engineer | sonnet
+- Q-06 | Renderer follow-ups: CPU-write detection, write-back on CPU read, two-sided colour, cube/3D textures, multi-rect window clips, FXAA | gpu-renderer-engineer | sonnet
+- Q-07 | OC-1 "Remember overclock" auto-apply with safe mode and skip combo | owned by the main session's overclock agent (not this orchestrator)
 
 ## Usage ledger (delegations since 2026-12-16 routing policy; target >= 60% sonnet/haiku)
 | Model | Delegations | Share |
 |---|---|---|
-| opus | 1 | 25% |
-| sonnet | 3 | 75% |
+| opus | 1 | 7% |
+| sonnet | 14 | 93% |
 | haiku | 0 | 0% |
 
 ## Waiting founder
 - W-02 | Console run: everything in [CONSOLE_TEST_CHECKLIST.md](CONSOLE_TEST_CHECKLIST.md) | founder | - | none | final install test
 - W-06 | REL-1 / RECOMP-8: publish the standalone NRO; publish only on founder go | founder | - | none | end of project
-- W-07 | Overclock (optional, off by default): build it? AGENTS.md says anything that modifies the founder's hardware is never delegated; needs the founder's direct confirmation and an AGENTS.md update | founder | - | none | held
 
 ## Ready (end of project, founder 2026-12-16)
 - E-01 | Release: legal survey + release ADR (0027 is audio; use the next free number), RECOMP-8/REL-1, AGENTS.md release rule, compliant NRO, DRAFT release only | legal-steward, build-ci-engineer | opus | none | end of project
 - E-02 | Local test package + installer | build-ci-engineer | opus | draft PR #82 | end of project
 
 ## Done
+- D-2026-12-16 | #100 #103 #112 #113 #114 #115 #116 #118 #119 #120 #121 #122 #123 #124 merged; rc1 package delivered
 - D-107 | Memory budget: per-subsystem caps, lazy guest-window commit (ADR 0030 item n) | PR #107 merged 2026-12-16
 - D-82 | Console test package and installer | PR #82 merged 2026-12-16
 - #84 language, #85 fresh-root boot + Switch relaunch, #87 gameplay perf G1, #88 draw path + zero-copy + graphics settings, #89 audio output, #90 input scripts/movement, #91 FF lighting/skinning + render-to-texture (character draws), #93 movie audio, #94 renderer perf + ADR 0028, #95 ADR2-Q6 overclock decision, #96 renderer memory budget, #97 ADR 0030, #98 control layouts + quality presets (ADR 0029)
