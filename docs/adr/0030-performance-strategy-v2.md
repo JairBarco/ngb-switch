@@ -154,6 +154,28 @@ publish point is a silent wrong result; fibers switch inside kernel calls, so ev
 point. Effort L. **Post-lift** for intra-function promotion (the lifted C is regular: register macros, labelled
 blocks, call macros); **lifter** for B3a (it changes the function signature). Owner `recomp-engineer`.
 
+*MMIO and the register block (as built in #104, PERF-15).* The guarded MMIO accessors (`ngb_gld*`/`ngb_gst*`, every
+variable-address access under `NGB_MMIO_CLASSIFY=all`) are **not** sync points; direct ones (`ngb_mld*`/`ngb_mst*`)
+are. This is safe because nothing a device access runs can read or write the calling thread's register block
+(`g_regs`) before it returns (checked 2026-12-16 on `main` + #92):
+- the bus callbacks (`rt_boot.cpp` → `mem::MmioBus` → `src/devices`, the NV2A puller and its method sink, the APU,
+  AC97, USB) reference no register-block symbol and call no guest code: `src/devices`, `src/pgraph`, `src/gfx`,
+  `src/present`, `src/platform` and `src/core` contain no `g_regs`, `ngb_rt_regs_*`, `ngb_rt_gpr_*`,
+  `ngb_guest_cur`, `call_guest` or scheduler entry;
+- an IRQ raised by a store (`IrqSink::set_level` → `SchedAdapter::set_line` → `Scheduler::post_interrupt`) only sets
+  a pending bit; the ISR and its DPCs run at the next service point (entry checkpoint, spin pause, kernel call, IRQL
+  lowering), all of which are calls and therefore sync points, and `ngb_rt_enter` saves and restores the whole block
+  around guest code entered from the host anyway;
+- the ADR 0018 fault path (a classified access that misses, or any unclassified one) runs in a signal handler that
+  touches only the host `ucontext` and the bus, under the same rules;
+- guest SEH is an interface stub (`src/glue/guest_seh.h`): no hardware fault raises a guest exception yet. Wiring
+  one (ngb_seh_raise from the fault path) would read guest esp/fs from the block inside a plain statement, so that
+  change must make memory-faulting statements sync points or run with `NGB_REGPROMOTE=off`.
+Guard: `ngb_mmio_rd`/`ngb_mmio_wr` count their depth (`ngb_rt_mmio_depth`), and every runtime entry that reads or
+writes the block (`ngb_rt_regs_save/load`, `ngb_rt_gpr_get/set`, `ngb_rt_enter`, `ngb_rt_jump`, the kernel trampoline) reports a
+use inside a device access (`ngb_rt_mmio_reg_uses`, fatal unless a test turns it off); `tests/recomp_rt/test_rt.cpp`
+(`mmio_never_touches_registers`) checks both sides. `NGB_REGPROMOTE_MMIO_SYNC=all` restores the conservative form.
+
 **(c) Hot-function profiling feeding PGO, LTO and function order (ADR 0026).** LTO is on (−4.4 to −5.6 % host).
 M3: 121 functions hold 80 % of lifted time out of 11,557 and a 24 MB `.text`, so an order file that packs them
 (and their callees) into a few hundred KB matters on the A57 (48 KB L1I, 2 MB shared L2) far more than on the M1,

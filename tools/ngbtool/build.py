@@ -508,9 +508,19 @@ def _regpromote_mode(ctx) -> str:
     return mode
 
 
+def _regpromote_mmio_sync_all(ctx) -> bool:
+    """NGB_REGPROMOTE_MMIO_SYNC: guarded (default; the guarded MMIO accessors stay plain statements, ADR 0030 item 5)
+    or all (they are sync points too)."""
+    v = (ctx.o.env.get("NGB_REGPROMOTE_MMIO_SYNC") or "guarded").strip()
+    if v not in ("guarded", "all"):
+        raise StageFailed("NGB_REGPROMOTE_MMIO_SYNC must be guarded or all, got %r" % v)
+    return v == "all"
+
+
 def fp_promote(ctx):
     return {**fp_chain(ctx), "apply": ctx.state["stages"].get("apply-annotations", {}).get("fingerprint"),
-            "version": regpromote.VERSION, "mode": _regpromote_mode(ctx)}
+            "version": regpromote.VERSION, "mode": _regpromote_mode(ctx),
+            "mmio_sync_all": _regpromote_mmio_sync_all(ctx)}
 
 
 def run_promote(ctx):
@@ -520,7 +530,8 @@ def run_promote(ctx):
         ctx.log("  register promotion off (NGB_REGPROMOTE=off): switch-build compiles the lift as split")
         return {"gen": gen, "mode": mode}
     out = ctx.path("gen-promoted")
-    opts = regpromote.Options(xmm=mode in ("on", "all"), x87=mode == "all")
+    opts = regpromote.Options(xmm=mode in ("on", "all"), x87=mode == "all",
+                              mmio_sync_all=_regpromote_mmio_sync_all(ctx))
     if os.path.isdir(out):
         shutil.rmtree(out)
     try:

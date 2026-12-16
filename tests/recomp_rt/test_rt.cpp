@@ -315,3 +315,41 @@ TEST(mmio_classified_accessors) {
     CHECK(ngb_mmio_page[0xFFFFF] == 1);
     ngb_rt_mmio_unmap_all();
 }
+
+// Register promotion (ADR 0030 item 5) keeps guarded MMIO accesses out of its sync points, which is sound only while
+// no device access reads or writes the register block. The runtime guard sees a device callback that does, and stays
+// silent for one that does not.
+namespace {
+int dev_rd_touching(void* u, uint32_t a, unsigned n, uint64_t* v) {
+    uint32_t r[8];
+    ngb_rt_gpr_get(r);  // what a device must never do
+    return dev_rd(u, a, n, v);
+}
+int dev_wr_touching(void* u, uint32_t a, unsigned n, uint64_t v) {
+    alignas(16) unsigned char saved[1024];
+    if (ngb_rt_regs_size() <= sizeof saved) ngb_rt_regs_save(saved);
+    return dev_wr(u, a, n, v);
+}
+}  // namespace
+
+TEST(mmio_never_touches_registers) {
+    static uint8_t ram[0x3000];
+    std::memset(ram, 0, sizeof ram);
+    g_xbox_mem_offset = reinterpret_cast<ptrdiff_t>(ram) - ptrdiff_t(kRamBase);
+    const uint64_t uses0 = ngb_rt_mmio_reg_uses;
+    ngb_rt_set_mmio(dev_rd, dev_wr, &g_dev);
+    fx_mmio_direct();
+    g_esi = kDevBase;
+    fx_mmio_guarded();
+    CHECK(ngb_rt_mmio_reg_uses == uses0 && ngb_rt_mmio_depth == 0);
+    uint32_t r[8];
+    ngb_rt_gpr_get(r);  // outside a device access: fine
+    CHECK(ngb_rt_mmio_reg_uses == uses0);
+
+    ngb_rt_mmio_reg_use_fatal = 0;
+    ngb_rt_set_mmio(dev_rd_touching, dev_wr_touching, &g_dev);
+    fx_mmio_direct();
+    CHECK(ngb_rt_mmio_reg_uses - uses0 >= 5 && ngb_rt_mmio_depth == 0);  // every bus callback, served or not
+    ngb_rt_mmio_reg_use_fatal = 1;
+    ngb_rt_set_mmio(nullptr, nullptr, nullptr);
+}
