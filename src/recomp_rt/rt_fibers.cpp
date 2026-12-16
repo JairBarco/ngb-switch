@@ -22,6 +22,7 @@ struct GuestFiber {
     uint32_t record = 0;
     sched::Fiber* host = nullptr;  // save slot (adopted context) or a fiber of our own
     bool started = false;
+    uint32_t parked_e = 0;  // the frame address we stored at record +0xC when this context last switched away
 };
 
 struct State {
@@ -122,6 +123,8 @@ extern "C" int ngb_xapi_SwitchToFiber(void) {
     ngb_rt_gpr_get(gpr);
     const uint32_t esp = gpr[3], fs = ngb_rt_fs_base();
     const uint32_t target = k.mem.rd32(esp + 4);
+    alignas(16) unsigned char saved[1024];
+    if (ngb_rt_regs_size() > sizeof saved) return 0;  // before any guest-visible change: the lifted body runs clean
 
     // Guest-visible bookkeeping, as the lifted body does: push ebp, esi, edi, ebx, fs:[0]; current record +0xC =
     // esp; the thread's fiber data +8 (current fiber) = target.
@@ -135,6 +138,7 @@ extern "C" int ngb_xapi_SwitchToFiber(void) {
     k.mem.wr32(e + 16, gpr[7]);
     k.mem.wr32(cur + 0xC, e);
     k.mem.wr32(data + 8, target);
+    rt::fiber_of(cur).parked_e = e;
     ++s.stats.switches;
     if (target == cur) {  // switching to yourself: the pops undo the pushes
         gpr[3] = esp + 8;
@@ -151,6 +155,14 @@ extern "C" int ngb_xapi_SwitchToFiber(void) {
         ++s.stats.adopted;
     }
     rt::GuestFiber& t = rt::fiber_of(target);
+    if (t.started && k.mem.rd32(target + 0xC) != t.parked_e) {
+        // The record's saved frame is not the one we parked it with: the guest deleted that fiber and CreateFiber
+        // built a new one at the same address. Drop the stale host context (never resumed) and start afresh.
+        s.backend->destroy(t.host);
+        t.host = nullptr;
+        t.started = false;
+        ++s.stats.recycled;
+    }
     if (!t.started) {
         t.host = s.backend->create(&rt::fiber_main, &t, rt::kHostStack);
         t.started = true;
@@ -159,8 +171,6 @@ extern "C" int ngb_xapi_SwitchToFiber(void) {
         rt::log_line("[fibers] out of memory for a fiber host stack");
         return 0;
     }
-    alignas(16) unsigned char saved[1024];
-    if (ngb_rt_regs_size() > sizeof saved) return 0;
     ngb_rt_regs_save(saved);
     s.backend->switch_to(c.host, t.host);
     // Someone switched back to `cur`: its frame on our stack is the one we pushed. Pop it and `ret 4`.

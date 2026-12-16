@@ -68,8 +68,26 @@ TEST(switch_to_fiber_round_trips) {
         CHECK(k.mem.rd32(data + 8) == r0);     // current fiber: us again
         CHECK(k.mem.rd32(r1 + 0xC) != 0);      // the fiber's saved esp
     }
-    const ngb::rt::FiberStats st = ngb::rt::fiber_stats();
-    CHECK(st.switches == 6 && st.started == 1 && st.adopted == 1);
+    ngb::rt::FiberStats st = ngb::rt::fiber_stats();
+    CHECK(st.switches == 6 && st.started == 1 && st.adopted == 1 && st.recycled == 0);
+
+    // DeleteFiber then CreateFiber at the same record address: the new fiber starts at its start thunk instead of
+    // resuming the deleted one's host context.
+    const uint32_t param2 = mem + 0x700, e2 = fiber_stack - 0x80;
+    const uint32_t frame2[8] = {0xF2F20000u, 1, 2, 3, 4, FX_VA_FIBER_START, 0, param2};
+    for (uint32_t i = 0; i < 8; ++i) k.mem.wr32(e2 + 4 * i, frame2[i]);
+    k.mem.wr32(r1 + 0xC, e2);
+    k.mem.wr32(param2, 0);
+    k.mem.wr32(param2 + 4, r0);
+    g_fs_base = tib;
+    g_esp = root_stack;
+    FX_PUSH32(r1);
+    FX_PUSH32(0x9999u);
+    fx_switch_to_fiber();
+    CHECK(g_eax != 0xBADu && g_esp == root_stack);
+    CHECK(k.mem.rd32(param2) == 1 && k.mem.rd32(param) == 3);  // the new fiber ran; the old one did not
+    st = ngb::rt::fiber_stats();
+    CHECK(st.switches == 8 && st.started == 2 && st.recycled == 1);
     CHECK(lines.empty());
     ngb_rt_attach_kernel(nullptr);
 }

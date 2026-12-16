@@ -218,6 +218,12 @@ TEST(dos_devices_directory_pseudo_handle) {
     CHECK(e.open("t:\\missing.bin", R, fa::OPEN, 0, h, kObDosDevicesDirectory) == st::OBJECT_NAME_NOT_FOUND);
     CHECK(e.open("\\d:\\x", R, fa::OPEN, 0, h, kObDosDevicesDirectory) == st::OBJECT_NAME_INVALID);
     CHECK(e.open("x", R, fa::OPEN, 0, h, 0xFFFFFFFBu) == st::INVALID_HANDLE);  // other negative values: not handles
+    // No escape from the drive map: a name that climbs out of a drive with "..", that is not a drive or link under
+    // \?? , or that sits under \BaseNamedObjects never reaches a file.
+    CHECK(e.open("d:\\..\\..\\..\\media\\STAGE2.dat", R, fa::OPEN, 0, h, kObDosDevicesDirectory) != st::SUCCESS);
+    CHECK(e.open("x\\..\\d:\\media\\STAGE2.dat", R, fa::OPEN, 0, h, kObDosDevicesDirectory) != st::SUCCESS);
+    CHECK(e.open("..\\Device\\CdRom0\\media\\STAGE2.dat", R, fa::OPEN, 0, h, kObDosDevicesDirectory) != st::SUCCESS);
+    CHECK(e.open("..\\??\\d:\\media\\STAGE2.dat", R, fa::OPEN, 0, h, kObWin32NamedObjectsDirectory) != st::SUCCESS);
 }
 
 TEST(title_save_through_symbolic_link) {

@@ -597,7 +597,8 @@ void SchedAdapter::run_dpc(uint32_t dpc, uint64_t seq, uint32_t a1, uint32_t a2)
     const uint32_t routine = k_->mem.rd32(dpc + 0xC), context = k_->mem.rd32(dpc + 0x10);
     const uint8_t irql = k_->KeGetCurrentIrql();
     if (irql < 2) k_->KfRaiseIrql(2);
-    if (std::getenv("NGB_DPC_TRACE")) {  // local triage
+    static const bool dpc_trace = std::getenv("NGB_DPC_TRACE") != nullptr;  // local triage; read once
+    if (dpc_trace) {
         char b[128];
         std::snprintf(b, sizeof b, "glue: dpc %08x routine %08x context %08x args %08x %08x", dpc, routine, context, a1, a2);
         k_->diag.warn(b);
