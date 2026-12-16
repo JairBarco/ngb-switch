@@ -21,6 +21,7 @@
 
 #include <cstdint>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <tuple>
@@ -56,6 +57,7 @@ struct VkShared {
     // around vkQueueSubmit / vkQueuePresentKHR / vkDeviceWaitIdle (never across a fence wait or an acquire).
     std::mutex* queue_lock = nullptr;
     bool anisotropy = false;   // samplerAnisotropy was enabled on the device
+    bool texture_bc = false;   // textureCompressionBC was enabled (DXT sampled as BC1-3, MEM-7)
 };
 
 class VkNvRenderer final : public gfx::NvRenderer {
@@ -117,6 +119,10 @@ public:
         std::uint64_t passes = 0, barriers = 0, vertex_bytes = 0, ring_flushes = 0, draws = 0;
         double pipeline_ms = 0, pipeline_max_ms = 0, fence_wait_max_ms = 0;   // pipeline creation; longest fence wait
         std::uint64_t ring_grows = 0, targets_evicted = 0, target_peak_bytes = 0;
+        // Texture cache (MEM-7): bytes and peak, evictions, BC uploads, trimmed top mips, streamed top mips; device
+        // memory of every allocation the renderer made (rings, targets, textures) and its peak; staging shrinks.
+        std::uint64_t tex_peak_bytes = 0, textures_evicted = 0, tex_bc = 0, mips_trimmed = 0, mips_streamed = 0;
+        std::uint64_t device_peak_bytes = 0, staging_shrinks = 0;
     };
     // Memory (console budget, amendment 10): host-visible ring bytes of both submit contexts, and the bytes of render
     // targets, multisampled targets and zeta buffers.
@@ -125,6 +131,21 @@ public:
     // Render-target budget: at a flip, targets unused for two frames are evicted, least recently used first, while
     // the total is over the budget (and any target unused for 1800 frames). Default 192 MiB.
     void set_target_budget(std::uint64_t bytes) { target_budget_ = bytes; }
+    // Texture cache (MEM-7, the knob for the memory plan): at a flip, textures unused for two frames are evicted, least
+    // recently used first, while their bytes are over the budget (and any unused for 1800 frames); a texture sampled
+    // again is uploaded again. Default 256 MiB (MEMORY_BUDGET.md cap).
+    void set_texture_budget(std::uint64_t bytes) { tex_budget_ = bytes; }
+    std::uint64_t texture_budget() const { return tex_budget_; }
+    std::uint64_t texture_bytes() const { return tex_bytes_; }
+    // Lossy, off by default (ADR 0030: lossless default): drop the top mip of a mipmapped texture uploaded while the
+    // cache is over 90% of its budget.
+    void set_texture_mip_trim(bool on) { mip_trim_ = on; }
+    // Off by default: a mipmapped texture whose top level is 256 KiB or more uploads its lower levels first (sampled
+    // with minLod 1) and the top level at a following flip (at most 16 MiB of top levels per flip).
+    void set_texture_streaming(bool on) { stream_ = on; }
+    // Device memory the renderer allocated (all heaps) and whether DXT is kept compressed.
+    std::uint64_t device_bytes() const { return dev_bytes_; }
+    bool texture_bc() const override { return bc_ok_ && ok_; }
     const WorkCounters& work() const { return work_; }
 
 private:
@@ -133,6 +154,8 @@ private:
         VkDeviceMemory mem = VK_NULL_HANDLE;
         void* map = nullptr;
         VkDeviceSize size = 0, used = 0;
+        VkDeviceSize alloc = 0;   // device memory allocated
+        std::uint32_t low = 0;    // consecutive resets with less than a quarter used (staging shrink, MEM-7)
     };
     struct Img {
         VkImage img = VK_NULL_HANDLE;
@@ -145,7 +168,9 @@ private:
         VkFormat format = VK_FORMAT_R8G8B8A8_UNORM;
         VkSampleCountFlagBits samples = VK_SAMPLE_COUNT_1_BIT;
         bool ms_dirty = false;   // multisampled colour target drawn since its last resolve
-        std::uint64_t last_use = 0;   // flip count when last drawn or sampled (render targets, zeta buffers)
+        std::uint64_t last_use = 0;   // flip count when last drawn or sampled (render targets, zeta buffers, textures)
+        VkDeviceSize alloc = 0;       // device memory allocated
+        int levels = 1, resident_min = 0;   // mip levels; textures: the lowest level uploaded so far (streaming)
         std::map<VkImageView, VkFramebuffer> fbz;  // colour targets: framebuffers with a zeta view
     };
     // blend enable, sfactor, dfactor, equation, colour mask, depth/stencil/raster bits, zeta format (0 = none),
@@ -170,8 +195,20 @@ private:
     VkFormat zeta_vk_format(unsigned zeta_format) const;
     bool begin_pass(Img* tgt, Img* z);
     VkPipeline pipeline(const PipeKey& k);
-    VkSampler sampler(const gfx::NvTexStage& st, int levels);
-    Img* texture(const gfx::NvTexture& t);
+    VkSampler sampler(const gfx::NvTexStage& st, int levels, int min_lod = 0);
+    Img* texture(const std::shared_ptr<const gfx::NvTexture>& t);
+    // Uploads levels [from, to) of t (level `first` is the image's level 0) into im through the staging ring.
+    bool upload_levels(Img& im, const gfx::NvTexture& t, int first, int from, int to);
+    void stream_pending();
+    struct Pending {
+        std::uint64_t hash = 0;
+        VkImage img = VK_NULL_HANDLE;
+        std::shared_ptr<const gfx::NvTexture> tex;
+        int first = 0;
+    };
+    std::vector<Pending> pending_uploads_;
+    std::uint64_t tex_budget_ = 256ull << 20, tex_bytes_ = 0, dev_bytes_ = 0;
+    bool mip_trim_ = false, stream_ = false, bc_ok_ = false, bc_feature_ = false;
     Img* rt_source(const gfx::NvRtSource& rt);
     std::uint64_t rt_samples_ = 0;
     WorkCounters work_;
@@ -312,7 +349,7 @@ private:
     std::uint64_t present_seq_ = 0;
     bool copy_to_buffer(Img& im, gfx::Image* out);
     std::map<PipeKey, VkPipeline> pipes_;
-    std::map<std::uint32_t, VkSampler> samplers_;
+    std::map<std::uint64_t, VkSampler> samplers_;
     std::unordered_map<std::uint64_t, Img> textures_;
     std::uint64_t submits_ = 0;
 };

@@ -242,6 +242,118 @@ int main() {
         std::printf("  blend constant colour: %s\n", bc_ok ? "ok" : "FAIL");
         if (!bc_ok) ++failed;
     }
+    // MEM-7: DXT kept as BC1-3, the byte-budgeted texture cache, top-mip streaming and trimming, staging shrink.
+    {
+        ngb::pgraph::VkNvRenderer m;
+        bool ok = m.open(gipa);
+        // BC: the DXT scene samples blocks (it matched the CPU golden above) when the device has BC.
+        const std::uint64_t bc0 = m.work().tex_bc;
+        ngbt_nv::Stream dx = ngbt_nv::scene_dxt();
+        Image di;
+        ok = ok && ngbt_nv::run(dx, m, &di) && (!m.texture_bc() || m.work().tex_bc - bc0 == 3);
+        std::printf("  dxt as bc (device bc %s): %s (%llu bc textures)\n", m.texture_bc() ? "yes" : "no", ok ? "ok" : "FAIL",
+                    (unsigned long long)(m.work().tex_bc - bc0));
+        if (!ok) ++failed;
+        // Budget: with a 1-byte budget every texture unused for two flips goes; the scenes still match their goldens.
+        m.set_texture_budget(1);
+        bool bok = true;
+        for (int pass = 0; pass < 2; ++pass)
+            for (ngbt_nv::Stream s : {ngbt_nv::scene_mip_yuv(), ngbt_nv::scene_dxt(), ngbt_nv::scene_textured_quad()}) {
+                Image img, gold;
+                std::vector<std::uint8_t> bytes;
+                bok = bok && ngbt_nv::run(s, m, &img) && read_file_bytes("../gfx/golden/" + s.name + ".pam", &bytes) &&
+                      decode_pam(bytes, &gold) && compare_images(img, gold, nullptr, 2).over_tolerance <= 8;
+            }
+        const std::uint64_t dev_before = m.device_bytes();
+        NvSurface es;
+        es.color_offset = 0xB000;
+        es.w = es.h = 8;
+        Image ei;
+        for (int i = 0; i < 3; ++i) {
+            m.clear(es, IRect{0, 0, 8, 8}, Vec4{0, 0, 0, 1}, 0xF);
+            bok = bok && m.read(es, &ei);
+        }
+        bok = bok && m.work().textures_evicted > 0 && m.texture_bytes() == 0 && m.device_bytes() <= dev_before &&
+              m.work().tex_peak_bytes > 0;
+        std::printf("  texture budget: %s (evicted %llu, peak %llu bytes, now %llu, device %llu -> %llu bytes)\n", bok ? "ok" : "FAIL",
+                    (unsigned long long)m.work().textures_evicted, (unsigned long long)m.work().tex_peak_bytes,
+                    (unsigned long long)m.texture_bytes(), (unsigned long long)dev_before, (unsigned long long)m.device_bytes());
+        if (!bok) ++failed;
+        // Streaming and trimming: a 256x256 texture whose level 0 is red and level 1 green, magnified on a quad.
+        auto two_level = [](std::uint64_t id) {
+            auto t = std::make_shared<NvTexture>();
+            t->w = t->h = 256;
+            t->rgba.resize(256 * 256 * 4);
+            for (std::size_t i = 0; i < t->rgba.size(); i += 4) {
+                t->rgba[i] = 255;
+                t->rgba[i + 3] = 255;
+            }
+            t->mips.emplace_back(128 * 128 * 4, 0);
+            for (std::size_t i = 0; i < t->mips[0].size(); i += 4) {
+                t->mips[0][i + 1] = 255;
+                t->mips[0][i + 3] = 255;
+            }
+            t->hash = id;
+            return std::shared_ptr<const NvTexture>(t);
+        };
+        auto draw_tex = [&](const std::shared_ptr<const NvTexture>& t, Image* out) {
+            NvSurface s;
+            s.color_offset = 0xC000;
+            s.w = s.h = 16;
+            NvDrawState st;
+            st.stages[0].mode = NvTexMode::Project2D;
+            st.stages[0].tex = t;
+            st.stages[0].mip = 1;
+            st.combiner.fin.a = st.combiner.fin.b = st.combiner.fin.c = st.combiner.fin.e = st.combiner.fin.f = Input{};
+            st.combiner.fin.d = Input{Reg::T0, Map::UnsignedIdentity, Chan::Rgb};
+            st.combiner.fin.g = Input{Reg::T0, Map::UnsignedIdentity, Chan::Alpha};
+            auto v = [&](float x, float y) {
+                NvVertex n;
+                n.pos[0] = x;
+                n.pos[1] = y;
+                n.t[0][0] = (x + 1) / 64;   // 8 texels over 16 pixels: magnified (level 0 unless minLod)
+                n.t[0][1] = (y + 1) / 64;
+                n.t[0][3] = 1.0f;
+                return n;
+            };
+            m.draw(s, st, {v(-1, -1), v(1, -1), v(1, 1), v(-1, -1), v(1, 1), v(-1, 1)});
+            return m.read(s, out);
+        };
+        m.set_texture_budget(256ull << 20);
+        m.set_texture_streaming(true);
+        Image a1, a2;
+        bool sok = draw_tex(two_level(0x5717EA4ull), &a1);   // first frame: level 1 only (green)
+        sok = sok && draw_tex(two_level(0x5717EA4ull), &a2);  // after the flip: level 0 streamed in (red)
+        sok = sok && a1.px(8, 8)[1] > 200 && a1.px(8, 8)[0] < 50 && a2.px(8, 8)[0] > 200 && m.work().mips_streamed == 1;
+        std::printf("  top-mip streaming: %s (%d,%d / %d,%d, streamed %llu)\n", sok ? "ok" : "FAIL", a1.px(8, 8)[0], a1.px(8, 8)[1],
+                    a2.px(8, 8)[0], a2.px(8, 8)[1], (unsigned long long)m.work().mips_streamed);
+        if (!sok) ++failed;
+        m.set_texture_streaming(false);
+        m.set_texture_mip_trim(true);
+        m.set_texture_budget(1);   // under pressure: the next new texture drops its top level
+        Image t1;
+        bool tok = draw_tex(two_level(0x7219ull), &t1) && t1.px(8, 8)[1] > 200 && m.work().mips_trimmed == 1;
+        std::printf("  top-mip trim under pressure: %s\n", tok ? "ok" : "FAIL");
+        if (!tok) ++failed;
+        m.set_texture_mip_trim(false);
+        // Staging: a 2048x2048 upload grows the staging ring; 130 idle submits later it is back to its start size.
+        auto big = std::make_shared<NvTexture>();
+        big->w = big->h = 2048;
+        big->rgba.assign(2048 * 2048 * 4, 128);
+        big->hash = 0xB16ull;
+        Image bi;
+        const std::uint64_t rings0 = m.ring_bytes();
+        bool gok = draw_tex(big, &bi);
+        const std::uint64_t rings1 = m.ring_bytes();
+        for (int i = 0; i < 130 && gok; ++i) {
+            m.clear(es, IRect{0, 0, 8, 8}, Vec4{0, 0, 0, 1}, 0xF);
+            gok = m.read(es, &ei);
+        }
+        gok = gok && rings1 > rings0 && m.work().staging_shrinks > 0 && m.ring_bytes() < rings1;
+        std::printf("  staging shrinks after a burst: %s (rings %llu -> %llu -> %llu bytes)\n", gok ? "ok" : "FAIL",
+                    (unsigned long long)rings0, (unsigned long long)rings1, (unsigned long long)m.ring_bytes());
+        if (!gok) ++failed;
+    }
     // R-06: a lost device (injected) makes the renderer fatal and every later call a no-op.
     {
         ngb::pgraph::VkNvRenderer lost;
