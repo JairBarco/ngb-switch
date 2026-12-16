@@ -1,0 +1,167 @@
+# Console test checklist (final install test)
+
+Every item still marked "awaiting console run" across [M1-M6](ROADMAP.md) and the open console questions in
+[OPEN_QUESTIONS.md](OPEN_QUESTIONS.md), in the order to run them. Build and install first with
+[FINAL_BUILD.md](FINAL_BUILD.md). The Mac emulator is out of scope.
+
+**What you may share:** text logs (`diag.json`, `logs/*.log`, CSVs) and photos of the screen. **Never** attach a
+`.nro`, anything from `game/`, `gen/` or `dist/`, or `boot.log` (the M4 boot log can name game files and addresses;
+photograph the on-screen report instead). Run everything in **application mode** (open the homebrew menu through a
+game title), at **stock clocks**, battery above 50 % or on the charger, and do not change any clock setting.
+
+## 0. SD card layout
+
+```
+sdmc:/switch/ngb-switch/        game NRO from dist/sd/ (ngb-switch.nro, game/, saves/, cache/, logs/)
+sdmc:/switch/ngb-hello/         ngb-hello-fb.nro  and  ngb-hello-vk.nro   (renamed from ngb-switch.nro)
+sdmc:/switch/ngb-diag/          ngb-diag.nro
+sdmc:/switch/ngb-sched/         ngb-sched.nro
+sdmc:/switch/ngb-bench/         ngb-bench-nxref.nro, -o3, -lto, -recipe_v1 (CI artefact "ngb-bench")
+```
+
+Pass: all folders exist and each NRO appears in the homebrew menu. After each run, copy the named files off the SD
+card to the Mac before the next run overwrites them (`diag.json` and `diag.log` are rewritten on every run).
+
+## 1. ngb-diag, handheld: PC-6, BENCH-1, MEM-1 (run 1 of 2)
+
+- **Run:** undocked, launch `ngb-diag`. Wait for the summary screen (the spin and the guest-window probes take a
+  few seconds). Photograph the screen. Press `-` for the controller viewer and press every button once, then `Y`
+  for the audio test tone, then `+` to exit. Rename `diag.json` to `diag-handheld.json` and `logs/diag.log` to
+  `diag-handheld.log` on the Mac.
+- **Look for:**
+  - PC-6: `executable memory: type=... executed=1`. In `diag.json`: `executable_memory.executed_generated_code`
+    true, `rw_rx_alias_distinct` true, all five `syscall_hints` hinted.
+  - BENCH-1: `guest window: base=0x... backing=... b2=1`. In `diag.json`: `guest_window.reserved` true,
+    `range_free` true, `tail_unmapped` true, `rw_ok` true, `b2_load_ok` true.
+  - MEM-1: `mmio fault: resumed=1 load=1 store=1 <n> ns/fault, <m> ns direct`. In `diag.json`: `mmio_fault`
+    `handler_entered`, `resumed`, `load_ok`, `store_ok` true and `ns_per_fault` filled.
+  - Clocks: CPU 1020.0 MHz, GPU at most 768 MHz, EMC at most 1600 MHz (the bench's own "stock" rule). Cores mask
+    `0x7`.
+  - Saves path: `diag.json written (final): ok` in the log (atomic write to the SD card).
+- **Attach:** `diag-handheld.json`, `diag-handheld.log`, the summary photo.
+- **Pass:**
+  - PC-6 yes if the generated code ran. If `executed=0`, record "no runtime codegen" (that is the default answer,
+    nothing else changes).
+  - BENCH-1 yes if `reserved`, `range_free`, `rw_ok` and `b2_load_ok` are all true. Otherwise record which one
+    failed; the fallback is the page-checked path (ADR 0009 B2).
+  - MEM-1 yes if `resumed`, `load_ok` and `store_ok` are true. **If the console crashes or freezes at the fault**,
+    that is the answer "no": relaunch, `diag.json` ends at the note `checkpoint: about to fault on purpose`. Attach
+    that file. To get the other results anyway, create an empty file `sdmc:/switch/ngb-diag/nofault` and run again.
+  - Record `ns_per_fault` and `ns_per_direct_call` (stock-clock fault cost, MEM-1).
+
+## 2. ngb-diag, docked, and the dock switch (run 2 of 2)
+
+- **Run:** dock the console, launch `ngb-diag` from the dock. When the summary shows, **undock and redock once**
+  while the viewer is open. Press `+` to exit. Rename the files to `diag-docked.json` and `diag-docked.log`.
+- **Look for:** `operation_mode` and `performance_mode` differ from run 1 (console versus handheld). In the log,
+  lines `applet action ResolveSettings (handheld)` and `(docked)` after each switch, and `PauseGame`/`ResumeGame`
+  or `StopPresenting`/`ResumePresenting` pairs if the console sent them.
+- **Attach:** `diag-docked.json`, `diag-docked.log`.
+- **Pass:** the dock and undock each produced one `ResolveSettings` action with the right mode, nothing crashed,
+  and items 1's PC-6, BENCH-1 and MEM-1 answers are the same docked (note any difference). Also record
+  `performance_mode` docked clocks (read only).
+
+## 3. ngb-sched
+
+- **Run:** launch `ngb-sched` (handheld), wait for the end message, press `+`.
+- **Look for:** `All replays match` (not `REPLAY MISMATCH`) on screen.
+- **Attach:** `sdmc:/switch/ngb-sched/sched.csv` and, only if it says `REPLAY MISMATCH`, the `trace-*.csv` files, plus
+  a photo.
+- **Pass:** all scenario replays match the recorded traces on the console (ADR 0014). Record the timing columns.
+
+## 4. ngb-bench and G2 at stock clocks: handheld and docked, BENCH-2
+
+- **Run:** for each flag set `nxref`, `o3`, `lto`, `recipe_v1`, in the order A B B A (`nxref`, `o3`, `o3`,
+  `nxref`, then `lto`, `recipe_v1`, `recipe_v1`, `lto`), launch the NRO, press `A` and wait a few minutes (to run
+  unattended put `autostart=1` in `sdmc:/switch/ngb-bench/config.txt`). Do the whole set **handheld**, then
+  the whole set **docked**. Do not run anything else meanwhile. On the Mac:
+  `python3 bench/scripts/analyze.py --ref nxref <the CSVs under a folder in the repository clone>` (see
+  [bench/README.md](../bench/README.md)).
+- **Look for:** `clock_ok` true on every row (the app never changes clocks, so it flags rows at non-stock clocks);
+  the proxy-to-A57 factor against the assumed 10 (PERF-2); `armGetSystemTick` cost (decides poll 64 versus 256,
+  F4); TLS cost under `-mtp=soft` (ADR 0009 B4); the lever results for levers 2, 3, 4 and 7 (old G0 criterion,
+  at least 30 %).
+- **Attach:** the CSVs `sdmc:/switch/ngb-bench/<flagset>-<time>.csv` (both modes), the analysis tables as text.
+- **Pass (G2 proxy part):** every kept row has `clock_ok`; handheld and docked sets are both complete; the factor
+  and the lever table are recorded in [BENCH_RESULTS.md](architecture/BENCH_RESULTS.md) and
+  [FRAME_BUDGET.md](perf/FRAME_BUDGET.md). **Not measurable yet:** the game's own frame time at stock clocks in
+  handheld and docked. The game NRO has no presenter loop, and the `ngb-rt-bench` NRO is still to be written, so
+  the 30 fps and 60 fps gate numbers (ADR 0004 tables) stay open (G1/G2).
+
+## 5. Hello NRO, framebuffer: boot, display, dock switch, overlay combo (M1, M6)
+
+- **Run:** launch `ngb-hello-fb` handheld. You should see the hello screen. Press any button. Hold **Minus + R**
+  (the overlay combo, ADR 2-Q7): the settings overlay opens. Move through it (D-pad, `A`), change a value, switch
+  pages with `ZL`/`ZR`, close with `B` or the combo again. Dock, then undock. Press `+`. Photograph the hello
+  screen, the open overlay handheld and the open overlay docked.
+- **Look for:** `NGB_HELLO` lines in `sdmc:/switch/ngb-switch/logs/hello.log`: `START`, `VK_DEVICE_SKIPPED`,
+  `DISPLAY_OK backend=... mode=handheld 1280x720`, `CLEAR_OK`, `BUTTON_READ`, `MODE_CHANGE mode=docked 1920x1080`
+  then `mode=handheld 1280x720`, `EXIT_REQUESTED`, `EXIT_OK`. No `FAIL`.
+- **Attach:** `hello.log` (rename it `hello-fb.log`), the photos.
+- **Pass:** every milestone above appears once in order; the picture is the reviewed hello screen (compare with
+  `tests/present/golden/hello-handheld.png`, `hello-docked.png`, `hello-overlay-open.png`); the overlay opens and
+  closes with the combo, the game input is not leaked while it is open (nothing else reacts to the combo's buttons),
+  the screen is the right size after each dock change with no black frame longer than a second; `+` returns to the
+  homebrew menu. A launch with no input exits by itself after 30 s with `EXIT_REQUESTED`.
+
+## 6. Hello NRO, Vulkan on NXVK: "Vulkan hello" (M1)
+
+- **Run:** launch `ngb-hello-vk` handheld, then docked (dock it while it runs), then `+`. Rename the log
+  `hello-vk.log`.
+- **Look for:** `VK_DEVICE_OK` and one `VK_CAPS` line (dynamic rendering, synchronization2, push descriptors,
+  anisotropy), `DISPLAY_OK backend=vulkan ...`, `CLEAR_OK ... path=gpu-clear`, `MODE_CHANGE` at the dock with the
+  swapchain recreated.
+- **Attach:** `hello-vk.log`, a photo of the screen.
+- **Pass:** a Vulkan device and swapchain open on the console, the GPU clear shows (the clear colour fills the
+  screen), the capability line is recorded, and the dock change keeps rendering. `VK_DEVICE_FAIL` with a framebuffer
+  fallback is a **fail for NXVK** (the app still works): attach the log, the line says which step failed.
+
+## 7. Settings persistence (M6): not testable yet
+
+The hello NRO starts from default settings and does not read or write `ngb-switch.toml` (`src/switch/main.cpp`), and
+the game NRO has no overlay yet. Only the settings library and the overlay are host-tested. **Run only the
+negative check:** after item 5, confirm no `ngb-switch.toml` appeared next to the NRO and the overlay shows defaults
+again on relaunch. **Awaiting:** a build that loads and saves the store. Then check that values survive a restart,
+that a corrupt file is replaced with defaults plus a warning, and that docked and handheld sets switch on a mode
+change.
+
+## 8. Saves (M2/M4)
+
+- **Run:** the atomic SD write already ran in items 1 and 2 (`diag.json`). Power the console off and on, and open
+  the SD card on the Mac.
+- **Look for:** `diag.json` complete and valid JSON after a normal exit; no `.part` or temporary leftovers beside it.
+- **Attach:** nothing more.
+- **Pass:** the file is intact. **Awaiting:** a game save under `saves/TDATA/<title id>/` that loads after a restart
+  (M4 criterion); the game does not get that far yet.
+
+## 9. Game NRO, boot to title and in game (M3/M4)
+
+- **Run:** launch `sdmc:/switch/ngb-switch/ngb-switch.nro` from a game title, wait up to about 60 seconds (the boot has
+  a 60 s limit), photograph the screen, press `+`. Optional second run with a `--game-files compress` build for the
+  zpack decode (ZPACK-1), noting load time.
+- **Look for:** the version line `(game build)`, then a report that says how far the title ran and, if it stopped,
+  which kernel service was missing, then `(detailed log: .../boot.log)`. The target ladder (ROADMAP M4): warnings and
+  logo screens, opening movie with sound, title screen, main menu, new game into Chapter 1, no unimplemented-service
+  stop on that path.
+- **Attach:** photos of the report only (not `boot.log`). Say which rung of the ladder was reached.
+- **Pass today (M3):** the NRO starts, loads `game/default.xbe`, shows the report, exits on `+` to the homebrew menu
+  and the console did not crash. **Pass for M4:** the whole ladder, then a save and a restart. Anything short of
+  that is a result, not a failure: report the last rung and the missing service from the photo.
+
+## 10. Console questions this closes
+
+| Question | Item | Becomes |
+|---|---|---|
+| PC-6 executable memory | 1, 2 | confirmed on console (was emulator-verified only) |
+| BENCH-1 4 GB window | 1, 2 | confirmed on console |
+| MEM-1 fault resume and cost | 1 | answered; sets the cost for ADR 0018 |
+| BENCH-2 bench NROs at stock clocks | 4 | done |
+| PERF-2 factor 10 | 4 | measured factor |
+| GFX-2 vblank source, PC-5 HOME versus sleep | 2, 5 | observe `PauseGame` on HOME and on sleep in `diag.log` (press HOME once during item 2) |
+| ZPACK-1 compress as default | 9 | decide after the decode cost is measured |
+| M1 hello (framebuffer and Vulkan) | 5, 6 | console confirmed |
+| M6 combo, dock sets | 5; 7 (blocked) | combo confirmed; persistence awaiting a build |
+| M4 boot ladder, G1/G2 game frame time | 9 | awaiting the game reaching the title |
+
+Record results in a PR as text and photos; update the statuses in [OPEN_QUESTIONS.md](OPEN_QUESTIONS.md) and
+[ROADMAP.md](ROADMAP.md) from the answers (the owner decides; agents only record).
