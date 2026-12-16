@@ -12,6 +12,10 @@ namespace ngb::kshim {
 struct Kernel::FileState {
     std::string xbox_path;  // device path after link resolution (for relative opens and diagnostics)
     std::string host_path;
+    // Crash-safe overwrite (shadow): an existing file on a writable drive opened with truncation is written to
+    // host_path + kShadowSuffix and moved over host_path when the handle closes; until then the old bytes stay intact,
+    // so a run killed mid-save leaves the old file, never a torn one. Empty = writes go to host_path directly.
+    std::string shadow_path;
     bool is_dir = false, can_read = false, can_write = false, writable_drive = false, delete_on_close = false;
     bool dvd = false;
     IVfs::Fd fd = 0;
@@ -61,6 +65,13 @@ bool wild_match(const std::string& pat, const std::string& name) {
     }
     while (p < pat.size() && pat[p] == '*') ++p;
     return p == pat.size();
+}
+
+// Suffix of a shadow file (see FileState::shadow_path). Hidden from directory listings.
+const char kShadowSuffix[] = ".ngb-tmp";
+bool is_shadow_name(const std::string& n) {
+    const size_t k = sizeof kShadowSuffix - 1;
+    return n.size() > k && n.compare(n.size() - k, k, kShadowSuffix) == 0;
 }
 
 uint64_t alloc_size(uint64_t size) { return (size + 0x3FFF) & ~uint64_t(0x3FFF); }  // 16 KB clusters (FATX; unverified for DVD)
@@ -156,6 +167,36 @@ struct FileOps {
         }
     }
 
+    // A shadow file whose target is gone is a finished overwrite cut between "remove target" and "rename shadow"
+    // (commit_shadow removes the target only after the shadow is complete and flushed): finish the move. A shadow next
+    // to an existing target is an unfinished write and is ignored (the next shadowed open truncates it).
+    static void recover_shadow(Kernel& k, const std::string& host_path) {
+        VfsStat s;
+        const std::string tmp = host_path + kShadowSuffix;
+        if (k.vfs.stat(host_path, s) == VfsError::NotFound && k.vfs.stat(tmp, s) == VfsError::Ok && !s.is_dir &&
+            k.vfs.rename(tmp, host_path) == VfsError::Ok)
+            k.diag.warn("file: finished an interrupted save of '" + host_path + "'");
+    }
+
+    // Moves the finished shadow over its target: flush, close, rename (atomic where the host allows replacing an
+    // existing name), otherwise remove the target and rename (recover_shadow covers a stop in between).
+    static VfsError commit_shadow(IVfs& v, Kernel::FileState& f) {
+        if (f.fd) {
+            v.flush(f.fd);
+            v.close(f.fd);
+            f.fd = 0;
+        }
+        const std::string tmp = f.shadow_path;
+        f.shadow_path.clear();
+        if (v.rename(tmp, f.host_path) == VfsError::Ok) return VfsError::Ok;
+        VfsStat s;
+        if (v.stat(f.host_path, s) == VfsError::Ok) {
+            const VfsError re = v.remove(f.host_path);
+            if (re != VfsError::Ok) return re;
+        }
+        return v.rename(tmp, f.host_path);
+    }
+
     static void write_times(Kernel& k, uint32_t va, uint64_t t) {
         for (int i = 0; i < 4; ++i) k.mem.wr64(va + 8 * i, t);
     }
@@ -202,6 +243,7 @@ NTSTATUS Kernel::create_file(uint32_t handle_va, uint32_t access, uint32_t oa_va
     if (fs->delete_on_close && !r.writable) return st::CANNOT_DELETE;
 
     uint32_t info = fa::OPENED;
+    if (r.writable) FileOps::recover_shadow(*this, r.host_path);
     VfsStat s;
     const VfsError se = vfs.stat(r.host_path, s);
     if (se == VfsError::Ok) {
@@ -216,7 +258,9 @@ NTSTATUS Kernel::create_file(uint32_t handle_va, uint32_t access, uint32_t oa_va
             if (disposition == fa::CREATE) return st::OBJECT_NAME_COLLISION;
             const bool trunc = disposition == fa::OVERWRITE || disposition == fa::OVERWRITE_IF || disposition == fa::SUPERSEDE;
             if (trunc && !r.writable) return st::ACCESS_DENIED;
-            const VfsError oe = vfs.open(r.host_path, want_write || trunc, false, trunc, fs->fd);
+            if (trunc && !fs->delete_on_close) fs->shadow_path = r.host_path + kShadowSuffix;
+            const VfsError oe = fs->shadow_path.empty() ? vfs.open(r.host_path, want_write || trunc, false, trunc, fs->fd)
+                                                        : vfs.open(fs->shadow_path, true, true, true, fs->fd);
             if (oe != VfsError::Ok) return from_vfs(oe);
             info = disposition == fa::SUPERSEDE ? fa::SUPERSEDED : trunc ? fa::OVERWRITTEN : fa::OPENED;
         }
@@ -246,10 +290,16 @@ NTSTATUS Kernel::create_file(uint32_t handle_va, uint32_t access, uint32_t oa_va
     Object* o = ob.get(body);
     o->ext = fs;
     IVfs* v = &vfs;
-    o->on_delete = [v](Object& obj) {
+    Diag* dg = &diag;
+    o->on_delete = [v, dg](Object& obj) {
         auto* f = static_cast<FileState*>(obj.ext.get());
+        if (!f->shadow_path.empty() && !f->delete_on_close) {
+            const VfsError e = FileOps::commit_shadow(*v, *f);
+            if (e != VfsError::Ok) dg->error("file: could not replace '" + f->host_path + "' with its new contents (" + to_string(e) + ")");
+        }
         if (f->fd) v->close(f->fd);
         f->fd = 0;
+        if (!f->shadow_path.empty()) v->remove(f->shadow_path);  // deleted before commit: drop the new bytes
         if (f->delete_on_close) v->remove(f->host_path);
     };
     s2 = ob.insert_handle(body, h);
@@ -446,6 +496,10 @@ NTSTATUS Kernel::NtSetInformationFile(uint32_t h, uint32_t iosb_va, uint32_t inf
                 if (ts.is_dir) return st::ACCESS_DENIED;
                 vfs.remove(r.host_path);
             }
+            if (!f->shadow_path.empty()) {
+                const VfsError ce = FileOps::commit_shadow(vfs, *f);  // the renamed file carries the new contents
+                if (ce != VfsError::Ok) return from_vfs(ce);
+            }
             const bool w = f->can_write;
             if (f->fd) vfs.close(f->fd);
             f->fd = 0;
@@ -483,6 +537,21 @@ NTSTATUS Kernel::NtQueryDirectoryFile(uint32_t h, uint32_t event, uint32_t apc, 
         f->entries.clear();
         const VfsError e = vfs.list_dir(f->host_path, f->entries);
         if (e != VfsError::Ok && e != VfsError::NotFound) return from_vfs(e);
+        // Shadow files are ours: finish an interrupted save whose target is gone, then hide them all.
+        bool recovered = false;
+        for (const VfsEntry& en : f->entries)
+            if (is_shadow_name(en.name)) {
+                const std::string target = f->host_path + "/" + en.name.substr(0, en.name.size() - (sizeof kShadowSuffix - 1));
+                VfsStat ts;
+                if (vfs.stat(target, ts) == VfsError::NotFound) {
+                    FileOps::recover_shadow(*this, target);
+                    recovered = true;
+                }
+            }
+        if (recovered) vfs.list_dir(f->host_path, f->entries);
+        f->entries.erase(std::remove_if(f->entries.begin(), f->entries.end(),
+                                        [](const VfsEntry& en) { return is_shadow_name(en.name); }),
+                         f->entries.end());
         // Deterministic order (case-insensitive name). The real FATX/XDVDFS order is on-disk order: unverified.
         std::sort(f->entries.begin(), f->entries.end(), [](const VfsEntry& a, const VfsEntry& b) {
             return ObjectManager::fold(a.name) < ObjectManager::fold(b.name);
