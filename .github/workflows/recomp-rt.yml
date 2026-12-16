@@ -58,6 +58,7 @@ jobs:
         run: |
           test -s ngb-switch.nro
           ls -l ngb-switch.nro
-          for s in recomp_lookup_kernel recomp_lookup_manual g_regs g_xbox_mem_offset xbox_PortIn recomp_unimpl; do
+          for s in recomp_lookup_kernel recomp_lookup_manual g_regs g_xbox_mem_offset xbox_PortIn recomp_unimpl \
+                   ngb_boot_prepare_saves _ZN3ngb4boot10GameFrames9start_cpuERKNS1_7OptionsE; do
             /opt/devkitpro/devkitA64/bin/aarch64-none-elf-nm ngb-switch.elf | grep -qw "$s" || { echo "missing $s"; exit 1; }
           done

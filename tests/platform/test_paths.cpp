@@ -3,6 +3,8 @@
 #include "check.hpp"
 
 #include <cstdint>
+#include <cstring>
+#include <vector>
 #include <map>
 #include <set>
 #include <string>
@@ -248,4 +250,43 @@ TEST(root_from_argv0) {
     CHECK(root_from_argv0("x.nro") == kFallbackRoot);
     CHECK(root_from_argv0("/x.nro") == kFallbackRoot);
     CHECK(root_from_argv0("sdmc:/x.nro") == kFallbackRoot);  // NRO at the SD root: not an app folder
+}
+
+TEST(writable_dirs_cover_e_and_t_drives) {
+    const std::vector<std::string> d = writable_dirs(roots());
+    const std::set<std::string> have(d.begin(), d.end());
+    // Every writable drive's mapped directory is created, and parents come before children.
+    for (const char* x : {"E:\\", "T:\\", "U:\\", "Z:\\", "X:\\", "Y:\\", "C:\\"}) {
+        const MappedPath m = map_xbox_path(roots(), x);
+        CHECK(m.ok() && m.writable);
+        CHECK(have.count(m.host_dir_prefix) == 1);
+    }
+    for (size_t i = 0; i < d.size(); ++i) {
+        const size_t s = d[i].rfind('/');
+        if (s == std::string::npos) continue;
+        bool parent_first = false;
+        for (size_t k = 0; k < i; ++k) parent_first = parent_first || d[k] == d[i].substr(0, s);
+        CHECK(parent_first);
+    }
+    PathRoots bad = roots();
+    bad.title_id = "zz";
+    for (const std::string& x : writable_dirs(bad)) CHECK(x.find("TDATA/") == std::string::npos && x.find("UDATA/") == std::string::npos);
+}
+
+TEST(xbe_title_id_from_synthetic_headers) {
+    // Synthetic XBE header only: magic, base 0x10000, certificate at base + 0x180 with title id 0x4D530001.
+    std::vector<unsigned char> x(0x200, 0);
+    std::memcpy(x.data(), "XBEH", 4);
+    auto put = [&](size_t o, uint32_t v) { for (int i = 0; i < 4; ++i) x[o + i] = static_cast<unsigned char>(v >> (8 * i)); };
+    put(0x104, 0x10000);
+    put(0x118, 0x10180);
+    put(0x180 + 8, 0x4D530001);
+    std::string id;
+    CHECK(xbe_title_id(x.data(), x.size(), id) && id == "4D530001");
+    CHECK(!xbe_title_id(x.data(), 0x184, id));  // certificate cut off
+    put(0x118, 0x0FFF0);
+    CHECK(!xbe_title_id(x.data(), x.size(), id));  // certificate below the base
+    x[0] = 'Y';
+    CHECK(!xbe_title_id(x.data(), x.size(), id));
+    CHECK(!xbe_title_id(nullptr, 0, id));
 }

@@ -205,7 +205,7 @@ def cmd_build(a) -> int:
                          from_stage=a.from_stage, until=a.until, only=a.only, hashes=a.hashes, lock=a.lock,
                          source=a.source, cache=a.cache,
                          offline=a.offline or os.environ.get("NGB_OFFLINE") == "1", archive=a.archive,
-                         game_files_mode=a.game_files, nro=a.nro)
+                         game_files_mode=a.game_files, nro=a.nro, vulkan=a.vulkan)
     return build.run(opts)
 
 
@@ -306,6 +306,12 @@ def build_parser() -> argparse.ArgumentParser:
                    help="how package puts your disc files into the SD folder (default: copy; compress is opt-in, "
                         "ADR 0020)")
     s.add_argument("--nro", help="package this .nro instead of build/ngb-switch.nro (developers)")
+    v = s.add_mutually_exclusive_group()
+    v.add_argument("--vulkan", dest="vulkan", action="store_true", default=None,
+                   help="switch-build: Vulkan presenter and renderer on NXVK (needs the NXVK image, docker/README.md). "
+                        "Default: on when the NXVK image is present (also NGB_VULKAN=1/0)")
+    v.add_argument("--no-vulkan", dest="vulkan", action="store_false",
+                   help="switch-build: framebuffer presenter and CPU renderer, plain devkitA64 image")
     s.set_defaults(func=cmd_build)
 
     s = sub.add_parser("package", help="assemble the SD-card folder from the build outputs")

@@ -1,0 +1,18 @@
+#!/bin/sh
+# Compiles the first renderer slice's shaders (ADR 0025; our own GLSL in src/pgraph/shaders and src/gfx/shaders) into
+# the two SPIR-V headers src/pgraph/vk_renderer.cpp includes, for the Switch game build with Vulkan
+# (make APP=ngb-switch NGB_GEN_DIR=... NGB_VULKAN=1 NGB_SPV_DIR=<out>). Same steps as src/pgraph/Makefile. The devkitA64
+# and NXVK images have no glslang, so this runs on the host before the build (`tools/ngb build` and CI do it).
+# Usage: scripts/gen-pgraph-spv.sh <out-dir> [repo-or-staged-tree]     needs glslangValidator (or GLSLANG=<path>)
+# The output is generated, never committed.
+set -eu
+out=${1:?usage: gen-pgraph-spv.sh <out-dir> [tree]}
+tree=${2:-$(cd "$(dirname "$0")/.." && pwd)}
+glslang=${GLSLANG:-glslangValidator}
+command -v "$glslang" >/dev/null 2>&1 || { echo "gen-pgraph-spv: $glslang not found (macOS: brew install glslang; Debian/Ubuntu: apt install glslang-tools)" >&2; exit 3; }
+mkdir -p "$out"
+sh "$tree/src/pgraph/shaders/make_pgraph_frag.sh" "$tree/src/gfx/shaders/uber_combiner.frag" \
+  "$tree/src/pgraph/shaders/pgraph_tex.glsl" "$out/pgraph.frag"
+"$glslang" -V --quiet --vn kPgraphFragSpv -o "$out/pgraph_frag_spv.h" "$out/pgraph.frag"
+"$glslang" -V --quiet --vn kPgraphVertSpv -o "$out/pgraph_vert_spv.h" "$tree/src/pgraph/shaders/pgraph.vert"
+test -s "$out/pgraph_frag_spv.h" && test -s "$out/pgraph_vert_spv.h"

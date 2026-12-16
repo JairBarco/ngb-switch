@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "path_map.hpp"
 
+#include <cstdio>
+#include <cstring>
+
 #include <algorithm>
 #include <cstdint>
 
@@ -273,6 +276,32 @@ CaseResolved resolve_case(const std::string& base_dir, const std::vector<std::st
     out.path = cur;
     out.all_found = out.resolved == components.size();
     return out;
+}
+
+std::vector<std::string> writable_dirs(const PathRoots& roots) {
+    std::vector<std::string> d = {"saves", "saves/UDATA", "saves/TDATA"};
+    if (valid_title_id(roots.title_id)) {
+        d.push_back("saves/TDATA/" + roots.title_id);
+        d.push_back("saves/UDATA/" + roots.title_id);
+    }
+    for (const char* c : {"cache", "cache/X", "cache/Y", "cache/Z", "cache/C"}) d.push_back(c);
+    return d;
+}
+
+bool xbe_title_id(const unsigned char* x, size_t n, std::string& out) {
+    auto u32 = [x](size_t o) {
+        return static_cast<uint32_t>(x[o]) | static_cast<uint32_t>(x[o + 1]) << 8 | static_cast<uint32_t>(x[o + 2]) << 16 |
+               static_cast<uint32_t>(x[o + 3]) << 24;
+    };
+    if (!x || n < 0x11C || std::memcmp(x, "XBEH", 4) != 0) return false;
+    const uint32_t base = u32(0x104), cert = u32(0x118);
+    if (cert < base) return false;
+    const size_t off = static_cast<size_t>(cert - base);
+    if (off > n || n - off < 12) return false;
+    char t[9];
+    std::snprintf(t, sizeof t, "%08X", static_cast<unsigned>(u32(off + 8)));
+    out = t;
+    return true;
 }
 
 }  // namespace ngb::platform

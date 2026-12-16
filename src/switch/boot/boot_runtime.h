@@ -14,11 +14,15 @@ void ngb_boot_runtime_exit(void);
 
 // Pause hook for the settings overlay (M6, ADR 0002 section 3). ngb_boot_pause(1) asks the guest to stop at its next
 // service point, ngb_boot_pause(0) releases it; ngb_boot_parked() is 1 once the guest has really stopped. The gate is
-// ngb::overlay::PauseGate; the scheduler/glue call site that parks the guest (PauseGate::service_point) is not wired
-// yet (OVERLAY_MENU.md section 9, follow-up F1), so until then parked stays 0 and the overlay says "requested" only.
+// ngb::overlay::PauseGate, served every 1/60 s of guest time by glue::ServiceTick (OVERLAY_MENU.md section 9, F1).
 void ngb_boot_pause(int paused);
 int ngb_boot_parked(void);
 unsigned long long ngb_boot_pause_parks(void);
+
+// Save paths on the SD card (PLATFORM_CODE.md section 4): creates the folders the writable drives map to under the NRO's
+// folder, E:\ = <root>/saves and T:\ = <root>/saves/TDATA/<title id> (title id read from game/default.xbe's headers),
+// before the boot. summary gets one shareable line. 0 = every folder exists.
+int ngb_boot_prepare_saves(const char* argv0, char* summary, size_t size);
 
 #ifdef __cplusplus
 }
