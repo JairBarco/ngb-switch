@@ -573,3 +573,23 @@ TEST(shadowed_handle_delete_and_rename) {
     CHECK(e.vfs.open_count() == 0);
     k.NtClose(d);
 }
+
+// A torn shadow left by a killed run must not come back when the save is later deleted or renamed away.
+TEST(stale_shadow_does_not_resurrect_deleted_save) {
+    FileEnv e;
+    Kernel& k = e.k;
+    uint32_t d, h;
+    e.open(kSaveDir, R, fa::OPEN_IF, fa::DIRECTORY_FILE, d);
+    e.vfs.put_file("sd/saves/TDATA/g.dat", "good");
+    e.vfs.put_file("sd/saves/TDATA/g.dat.ngb-tmp", "to");
+    const uint32_t iosb = e.buf(8), info = e.buf(32);
+    CHECK(e.open(kSaveDir + "\\g.dat", W, fa::OPEN, 0, h) == st::SUCCESS);
+    k.mem.wr8(info, 1);
+    CHECK(k.NtSetInformationFile(h, iosb, info, 1, 13) == st::SUCCESS);
+    k.NtClose(h);
+    std::string got;
+    CHECK(!e.vfs.get_file("sd/saves/TDATA/g.dat", got));
+    CHECK(list_names(e, d).empty());
+    CHECK(!e.vfs.get_file("sd/saves/TDATA/g.dat", got));
+    k.NtClose(d);
+}

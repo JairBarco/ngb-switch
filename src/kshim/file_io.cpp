@@ -197,6 +197,10 @@ struct FileOps {
         return v.rename(tmp, f.host_path);
     }
 
+    // A stale shadow beside a name that is being deleted or renamed away must go first, or recover_shadow would bring a
+    // torn file back under that name. (Shadow first: a stop in between leaves the target, never a torn file.)
+    static void drop_stale_shadow(IVfs& v, const std::string& host_path) { v.remove(host_path + kShadowSuffix); }
+
     static void write_times(Kernel& k, uint32_t va, uint64_t t) {
         for (int i = 0; i < 4; ++i) k.mem.wr64(va + 8 * i, t);
     }
@@ -300,7 +304,10 @@ NTSTATUS Kernel::create_file(uint32_t handle_va, uint32_t access, uint32_t oa_va
         if (f->fd) v->close(f->fd);
         f->fd = 0;
         if (!f->shadow_path.empty()) v->remove(f->shadow_path);  // deleted before commit: drop the new bytes
-        if (f->delete_on_close) v->remove(f->host_path);
+        if (f->delete_on_close) {
+            FileOps::drop_stale_shadow(*v, f->host_path);
+            v->remove(f->host_path);
+        }
     };
     s2 = ob.insert_handle(body, h);
     ob.dereference(body);  // the handle now holds the only reference
@@ -494,6 +501,7 @@ NTSTATUS Kernel::NtSetInformationFile(uint32_t h, uint32_t iosb_va, uint32_t inf
             if (vfs.stat(r.host_path, ts) == VfsError::Ok) {
                 if (!replace) return st::OBJECT_NAME_COLLISION;
                 if (ts.is_dir) return st::ACCESS_DENIED;
+                FileOps::drop_stale_shadow(vfs, r.host_path);
                 vfs.remove(r.host_path);
             }
             if (!f->shadow_path.empty()) {
@@ -503,6 +511,7 @@ NTSTATUS Kernel::NtSetInformationFile(uint32_t h, uint32_t iosb_va, uint32_t inf
             const bool w = f->can_write;
             if (f->fd) vfs.close(f->fd);
             f->fd = 0;
+            FileOps::drop_stale_shadow(vfs, f->host_path);
             const VfsError e = vfs.rename(f->host_path, r.host_path);
             const std::string reopen = e == VfsError::Ok ? r.host_path : f->host_path;
             vfs.open(reopen, w, false, false, f->fd);
@@ -662,6 +671,7 @@ NTSTATUS Kernel::NtDeleteFile(uint32_t oa_va) {
     Resolved r = FileOps::resolve(*this, name, "NtDeleteFile");
     if (!nt_success(r.status)) return r.status;
     if (!r.writable) return st::CANNOT_DELETE;
+    FileOps::drop_stale_shadow(vfs, r.host_path);
     return from_vfs(vfs.remove(r.host_path));
 }
 
