@@ -85,7 +85,8 @@ void on_kernel_call(uint32_t ordinal, const ngb_rt_kregs* in, const ngb_rt_kregs
     static const bool trace = std::getenv("NGB_BOOT_TRACE") != nullptr;  // every call, local log only
     if (trace) {
         char b[160];
-        std::snprintf(b, sizeof b, "[trace] %s -> %08x", kshim::export_name(ordinal), out ? out->eax : 0u);
+        std::snprintf(b, sizeof b, "[trace] %s -> %08x ret %08x t%u", kshim::export_name(ordinal), out ? out->eax : 0u,
+                      in && g->kernel ? g->kernel->mem.rd32(in->esp) : 0u, g->sched ? g->sched->current_thread() : 0u);
         g->log(b);
     }
     if (ngb_rt_kernel_hits(ordinal) == 1) {
