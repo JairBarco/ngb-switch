@@ -135,6 +135,11 @@ void SchedAdapter::detach() {
     for (auto& kv : threads_) release_thread_memory(kv.second.get());
     for (auto& kv : timers_) s_.close(kv.second->handle);
     timers_.clear();
+    for (DeferRec* d : defers_) {
+        s_.close(d->handle);
+        delete d;
+    }
+    defers_.clear();
     retired_.clear();
     dpcs_.clear();
     for (uint32_t level = 0; level <= kshim::Kernel::kMaxBusLevel; ++level) {
@@ -619,6 +624,57 @@ bool SchedAdapter::queue_dpc(uint32_t dpc, uint32_t a1, uint32_t a2) {
     const uint64_t seq = ++dpc_seq_;
     dpcs_[dpc] = seq;
     s_.queue_dpc([this, dpc, seq, a1, a2] { run_dpc(dpc, seq, a1, a2); });
+    return true;
+}
+
+bool SchedAdapter::defer(int64_t delay_100ns, void (*fn)(void* ctx), void* ctx) {
+    if (!fn) return false;
+    if (delay_100ns <= 0) return s_.queue_dpc([fn, ctx] { fn(ctx); }) == NGB_STATUS_SUCCESS;
+    uint32_t h = 0;
+    if (s_.create_timer(false, &h) != NGB_STATUS_SUCCESS) return false;
+    DeferRec* d = new DeferRec{this, h, fn, ctx};
+    const ngb_status st = s_.set_timer_ns(
+        h, delay_100ns * 100, 0,
+        [](void* p) {
+            DeferRec* r = static_cast<DeferRec*>(p);
+            if (!r->self->defers_.erase(r)) return;  // freed by detach
+            void (*f)(void*) = r->fn;
+            void* c = r->ctx;
+            r->self->s_.close(r->handle);
+            delete r;
+            f(c);
+        },
+        d);
+    if (st != NGB_STATUS_SUCCESS) {
+        s_.close(h);
+        delete d;
+        return false;
+    }
+    defers_.insert(d);
+    return true;
+}
+
+bool SchedAdapter::queue_user_apc(uint32_t tid, void (*fn)(void* ctx), void* ctx) {
+    if (!fn || !rec_of(tid)) return false;
+    struct Box {
+        void (*fn)(void*);
+        void* ctx;
+    };
+    Box* b = new Box{fn, ctx};
+    const ngb_status st = s_.queue_apc(
+        tid,
+        [](void* p, void*, void*) {
+            Box* x = static_cast<Box*>(p);
+            void (*f)(void*) = x->fn;
+            void* c = x->ctx;
+            delete x;
+            f(c);
+        },
+        b, nullptr, nullptr, true);
+    if (st != NGB_STATUS_SUCCESS) {
+        delete b;
+        return false;
+    }
     return true;
 }
 

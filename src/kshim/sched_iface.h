@@ -99,6 +99,24 @@ public:
     // the table for `level` (KeConnectInterrupt, KeDisconnectInterrupt, HalEnable/DisableSystemInterrupt), so a line
     // that is already asserted is delivered once it becomes connected and enabled.
     virtual void interrupt_changed(uint32_t level) { (void)level; }
+
+    // Deferred host work (overlapped file I/O, ADR 0030 (m), docs/architecture/IO_PREFETCH.md). defer() runs fn(ctx)
+    // once on the scheduler's thread of control, in dispatch context (no guest thread runs meanwhile), when the guest
+    // clock has advanced by delay_100ns (0 = at the next service point). The moment is a function of guest time only,
+    // so a run that completes reads this way still replays bit for bit on the simulated clock; fn may block on host
+    // work (the I/O worker), which the simulated clock does not see. False when unsupported (the caller completes the
+    // work synchronously instead).
+    virtual bool supports_defer() const { return false; }
+    virtual bool defer(int64_t delay_100ns, void (*fn)(void* ctx), void* ctx) {
+        (void)delay_100ns, (void)fn, (void)ctx;
+        return false;
+    }
+    // Queues a user-mode APC to guest thread `tid`: fn(ctx) runs on that thread the next time it waits alertably
+    // (the wait then returns STATUS_USER_APC), and may call guest code there. False when unsupported.
+    virtual bool queue_user_apc(uint32_t tid, void (*fn)(void* ctx), void* ctx) {
+        (void)tid, (void)fn, (void)ctx;
+        return false;
+    }
 };
 
 }  // namespace ngb::kshim
