@@ -29,6 +29,7 @@ PURE, LVALUES = rp.pure_calls([HEADER])
 
 def transform(body: str, **kw) -> rp.FuncResult:
     lines = ["    RECOMP_ENTRY(0x1000u);"] + body.strip("\n").split("\n")
+    kw.setdefault("x87", True)
     return rp.transform_function("f", lines, PURE, LVALUES, rp.Options(min_ratio=0, **kw))
 
 
@@ -198,6 +199,7 @@ class Differential(unittest.TestCase):
             shutil.copy(os.path.join(FIX, "rp_types.h"), gen)
             with open(os.path.join(gen, "recomp_0000.c"), "w", encoding="utf-8") as fh:
                 fh.write(regpromote_fuzz.generate(seed, nfuncs))
+            kw.setdefault("x87", True)
             stats = rp.apply(gen, out, rp.Options(min_ratio=0, **kw))
             drv = os.path.join(d, "drv.o")
             subprocess.run([cc, "-std=gnu11", "-O1", "-w", "-I" + RT, "-I" + FIX, "-c",

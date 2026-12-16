@@ -109,7 +109,9 @@ class RegPromoteError(RuntimeError):
 class Options:
     gpr: bool = True
     xmm: bool = True
-    x87: bool = True
+    # The x87 stack as locals costs eight loads and stores per reload or publish; measured no better than leaving it
+    # in the block on the gameplay window (PERF-15), so off by default (NGB_REGPROMOTE=all, --x87).
+    x87: bool = False
     # Promote a register class in a function only when its references outside sync statements reach
     # min_ratio * (sync statements + 1): a function that is mostly calls only pays the publish and reload traffic.
     min_ratio: float = 1.0
@@ -861,13 +863,13 @@ def main(argv=None) -> int:
     p.add_argument("out")
     p.add_argument("--no-gpr", action="store_true")
     p.add_argument("--no-xmm", action="store_true")
-    p.add_argument("--no-x87", action="store_true")
+    p.add_argument("--x87", action="store_true", help="also the x87 stack (off by default, PERF-15)")
     p.add_argument("--min-ratio", type=float, default=Options.min_ratio)
     p.add_argument("--fault-drop-publish", action="store_true", help=argparse.SUPPRESS)
     p.add_argument("--fault-drop-reload", action="store_true", help=argparse.SUPPRESS)
     p.add_argument("--mmio-sync-all", action="store_true", help="guarded MMIO accessors are sync points too")
     a = p.parse_args(argv)
-    opts = Options(gpr=not a.no_gpr, xmm=not a.no_xmm, x87=not a.no_x87, min_ratio=a.min_ratio,
+    opts = Options(gpr=not a.no_gpr, xmm=not a.no_xmm, x87=a.x87, min_ratio=a.min_ratio,
                    fault_drop_publish=a.fault_drop_publish, fault_drop_reload=a.fault_drop_reload,
                    mmio_sync_all=a.mmio_sync_all)
     d = apply(a.gen, a.out, opts, log=print)

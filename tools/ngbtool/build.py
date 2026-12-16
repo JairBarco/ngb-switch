@@ -462,11 +462,12 @@ def run_apply(ctx):
 
 # ---- register promotion (ADR 0030 item 5, tools/ngbtool/regpromote.py) -----------------------------------------
 
-REGPROMOTE_MODES = ("on", "off", "gpr", "gpr-xmm")
+REGPROMOTE_MODES = ("on", "all", "gpr", "off")
 
 
 def _regpromote_mode(ctx) -> str:
-    """NGB_REGPROMOTE: on (GPRs, XMM as vectors, x87; default), gpr-xmm, gpr, off."""
+    """NGB_REGPROMOTE: on (GPRs and XMM as vector locals; default), all (also the x87 stack: measured no better in
+    gameplay, PERF-15), gpr, off."""
     mode = (ctx.o.env.get("NGB_REGPROMOTE") or "on").strip()
     if mode not in REGPROMOTE_MODES:
         raise StageFailed("NGB_REGPROMOTE must be one of %s, got %r" % (", ".join(REGPROMOTE_MODES), mode))
@@ -485,7 +486,7 @@ def run_promote(ctx):
         ctx.log("  register promotion off (NGB_REGPROMOTE=off): switch-build compiles the lift as split")
         return {"gen": gen, "mode": mode}
     out = ctx.path("gen-promoted")
-    opts = regpromote.Options(xmm=mode in ("on", "gpr-xmm"), x87=mode == "on")
+    opts = regpromote.Options(xmm=mode in ("on", "all"), x87=mode == "all")
     if os.path.isdir(out):
         shutil.rmtree(out)
     try:
@@ -570,7 +571,7 @@ STAGES: List[Stage] = [
     Stage("lift", "7", "toolkit lifter: x86 to C into gen/", run_lift, fp_lift),
     Stage("apply-annotations", "8", "local hook split of gen/ (hooks.json, manual_functions.json, patches.json)",
           run_apply, fp_apply),
-    Stage("promote-registers", "9", "register promotion of gen/ into gen-promoted/ (NGB_REGPROMOTE, ADR 0030)",
+    Stage("promote-registers", "8b", "register promotion of gen/ into gen-promoted/ (NGB_REGPROMOTE, ADR 0030)",
           run_promote, fp_promote),
     Stage("switch-build", "10", "devkitA64 build to build/ngb-switch.nro (devkitPro, wrapper or Docker)",
           run_switch, fp_switch),
