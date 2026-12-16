@@ -2,7 +2,13 @@
 #include "apu_mixer.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <cstring>
+
+#if defined(__aarch64__) && defined(__ARM_NEON)
+#include <arm_neon.h>
+#define NGB_APU_NEON 1
+#endif
 
 #include "adpcm_xbox.hpp"
 #include "audio_mixer.hpp"
@@ -81,6 +87,134 @@ void ApuMixer::bin_weights(unsigned bin, float* l, float* r) {
     }
 }
 
+// ---- kernels: scalar reference and NEON (same operations in the same order, so the same bits) ---------------------
+namespace {
+// n s16 sample frames (ch = 1 or 2, little-endian bytes) to float / 32768 (exact: a power of two) in L and R.
+void s16_to_float_scalar(const uint8_t* p, unsigned ch, uint32_t n, float* L, float* R) {
+    for (uint32_t j = 0; j < n; ++j) {
+        L[j] = int16_t(uint16_t(p[2 * j * ch] | p[2 * j * ch + 1] << 8)) / 32768.0f;
+        R[j] = ch == 2 ? int16_t(uint16_t(p[(2 * j + 1) * 2] | p[(2 * j + 1) * 2 + 1] << 8)) / 32768.0f : L[j];
+    }
+}
+void s16_to_float(const uint8_t* p, unsigned ch, uint32_t n, float* L, float* R, bool simd) {
+#ifdef NGB_APU_NEON
+    if (simd) {
+        uint32_t j = 0;
+        const float32x4_t k = vdupq_n_f32(1.0f / 32768.0f);
+        for (; j + 8 <= n; j += 8) {
+            int16x8_t a, b;
+            if (ch == 2) {
+                const int16x8x2_t v = vld2q_s16(reinterpret_cast<const int16_t*>(p + j * 4));
+                a = v.val[0]; b = v.val[1];
+            } else {
+                a = b = vld1q_s16(reinterpret_cast<const int16_t*>(p + j * 2));
+            }
+            vst1q_f32(L + j, vmulq_f32(vcvtq_f32_s32(vmovl_s16(vget_low_s16(a))), k));
+            vst1q_f32(L + j + 4, vmulq_f32(vcvtq_f32_s32(vmovl_high_s16(a)), k));
+            vst1q_f32(R + j, vmulq_f32(vcvtq_f32_s32(vmovl_s16(vget_low_s16(b))), k));
+            vst1q_f32(R + j + 4, vmulq_f32(vcvtq_f32_s32(vmovl_high_s16(b)), k));
+        }
+        s16_to_float_scalar(p + j * 2 * ch, ch, n - j, L + j, R + j);
+        return;
+    }
+#else
+    (void)simd;
+#endif
+    s16_to_float_scalar(p, ch, n, L, R);
+}
+}  // namespace
+
+bool ApuMixer::simd_available() {
+#ifdef NGB_APU_NEON
+    return true;
+#else
+    return false;
+#endif
+}
+
+uint32_t ApuMixer::emit_block(const float* acc, int16_t* out, bool simd) {
+    uint32_t loud = 0, k = 0;
+#ifdef NGB_APU_NEON
+    if (simd) {
+        const float32x4_t scale = vdupq_n_f32(32768.0f), lo = vdupq_n_f32(-32768.0f), hi = vdupq_n_f32(32767.0f);
+        uint16x4_t cnt = vdup_n_u16(0);
+        for (; k + 4 <= kFrame; k += 4) {
+            const float32x4x2_t v = vld2q_f32(acc + 2 * k);
+            const int32x4_t l = vcvtnq_s32_f32(vmaxq_f32(vminq_f32(vmulq_f32(v.val[0], scale), hi), lo));  // ties to even
+            const int32x4_t r = vcvtnq_s32_f32(vmaxq_f32(vminq_f32(vmulq_f32(v.val[1], scale), hi), lo));
+            int16x4x2_t o;
+            o.val[0] = vmovn_s32(l);
+            o.val[1] = vmovn_s32(r);
+            vst2_s16(out + 2 * k, o);
+            cnt = vadd_u16(cnt, vshr_n_u16(vtst_s16(vorr_s16(o.val[0], o.val[1]), vdup_n_s16(-1)), 15));
+        }
+        loud = vaddv_u16(cnt);
+    }
+#else
+    (void)simd;
+#endif
+    for (; k < kFrame; ++k) {
+        const float l = std::clamp(acc[2 * k] * 32768.0f, -32768.0f, 32767.0f);
+        const float r = std::clamp(acc[2 * k + 1] * 32768.0f, -32768.0f, 32767.0f);
+        out[2 * k] = static_cast<int16_t>(std::lrint(l));
+        out[2 * k + 1] = static_cast<int16_t>(std::lrint(r));
+        loud += (out[2 * k] | out[2 * k + 1]) != 0;
+    }
+    return loud;
+}
+
+// Resample (linear, 16.16 position), apply the side/channel gains and accumulate into the interleaved stereo acc.
+void ApuMixer::accumulate(const ApuVoiceFrame& f, const float g[2][2], uint32_t got, float* acc) const {
+    unsigned k = 0;
+#ifdef NGB_APU_NEON
+    if (simd_) {
+        const float32x4_t g00 = vdupq_n_f32(g[0][0]), g01 = vdupq_n_f32(g[0][1]), g10 = vdupq_n_f32(g[1][0]),
+                          g11 = vdupq_n_f32(g[1][1]);
+        // Four output samples at a time while the last one's look-ahead sample is still inside the fill.
+        while (k + 4 <= kFrame) {
+            const uint64_t pos3 = uint64_t(f.frac) + uint64_t(k + 3) * f.step;
+            if (uint32_t(pos3 >> 16) + 1 >= got) break;
+            float li[4], lj[4], ri[4], rj[4], t[4];
+            for (unsigned q = 0; q < 4; ++q) {
+                const uint64_t pos = uint64_t(f.frac) + uint64_t(k + q) * f.step;
+                const uint32_t i = static_cast<uint32_t>(pos >> 16);
+                li[q] = fill_l_[i]; lj[q] = fill_l_[i + 1]; ri[q] = fill_r_[i]; rj[q] = fill_r_[i + 1];
+                t[q] = static_cast<float>(pos & 0xFFFF) / 65536.0f;
+            }
+            const float32x4_t tv = vld1q_f32(t), a0 = vld1q_f32(li), b0 = vld1q_f32(ri);
+            const float32x4_t a = vaddq_f32(a0, vmulq_f32(vsubq_f32(vld1q_f32(lj), a0), tv));
+            const float32x4_t b = vaddq_f32(b0, vmulq_f32(vsubq_f32(vld1q_f32(rj), b0), tv));
+            float32x4x2_t o = vld2q_f32(acc + 2 * k);
+            o.val[0] = vaddq_f32(o.val[0], vaddq_f32(vmulq_f32(g00, a), vmulq_f32(g01, b)));
+            o.val[1] = vaddq_f32(o.val[1], vaddq_f32(vmulq_f32(g10, a), vmulq_f32(g11, b)));
+            vst2q_f32(acc + 2 * k, o);
+            k += 4;
+        }
+    }
+#endif
+    for (; k < kFrame; ++k) {  // the scalar reference (also the head and tail of the NEON path)
+        const uint64_t pos = uint64_t(f.frac) + uint64_t(k) * f.step;
+        uint32_t i = static_cast<uint32_t>(pos >> 16);
+        float t = static_cast<float>(pos & 0xFFFF) / 65536.0f;
+        if (i >= got) {
+            if (f.ended || got == 0) break;  // the voice ended in this frame: the rest is silence
+            i = got - 1;                     // past the reported samples: hold the last one
+            t = 0;
+        }
+        const uint32_t j = i + 1 < got ? i + 1 : i;
+        const float a = fill_l_[i] + (fill_l_[j] - fill_l_[i]) * t;
+        const float b = fill_r_[i] + (fill_r_[j] - fill_r_[i]) * t;
+        acc[2 * k] += g[0][0] * a + g[0][1] * b;
+        acc[2 * k + 1] += g[1][0] * a + g[1][1] * b;
+    }
+}
+
+float ApuMixer::gain_of(uint32_t att12) {
+    float& g = gain_cache_[att12 & 0xFFF];
+    if (g < 0) g = slot_gain(att12);
+    return g;
+}
+
 bool ApuMixer::sample(Fetch& c, uint32_t idx, float out[2]) {
     const ApuVoiceFrame& f = *c.f;
     unsigned ri = 0;
@@ -91,17 +225,31 @@ bool ApuMixer::sample(Fetch& c, uint32_t idx, float out[2]) {
     if (c.adpcm) {
         AdpcmCache& k = adpcm_[f.voice % kMaxVoices];
         const uint32_t block = pos / kAdpcmSamples;
-        if (k.block != block || k.base != r.base || k.stream != r.stream || k.channels != c.channels) {
+        const bool same = k.block == block && k.base == r.base && k.stream == r.stream && k.channels == c.channels;
+        if (!(same && k.epoch == epoch_)) {  // not yet verified in this mix_voice call
             uint8_t raw[kAdpcmBlockBytes * 2];
             const uint32_t bytes = kAdpcmBlockBytes * c.channels;
-            for (uint32_t w = 0; w < bytes; w += 4) {
-                const uint32_t v = rd32(data_pa(r, f.sge, block * c.stride + w));
-                raw[w] = uint8_t(v); raw[w + 1] = uint8_t(v >> 8); raw[w + 2] = uint8_t(v >> 16); raw[w + 3] = uint8_t(v >> 24);
+            const uint32_t pa0 = data_pa(r, f.sge, block * c.stride);
+            const uint8_t* src = (r.stream || pa0 % kPage + bytes <= kPage) ? ram_.map(ram_.user, pa0, bytes) : nullptr;
+            if (src) {
+                std::memcpy(raw, src, bytes);
+            } else {  // a block across a page boundary (or unmapped: zeros): word by word
+                for (uint32_t w = 0; w < bytes; w += 4) {
+                    const uint32_t v = rd32(data_pa(r, f.sge, block * c.stride + w));
+                    raw[w] = uint8_t(v); raw[w + 1] = uint8_t(v >> 8); raw[w + 2] = uint8_t(v >> 16); raw[w + 3] = uint8_t(v >> 24);
+                }
             }
-            platform::xadpcm_decode_block(raw, static_cast<int>(c.channels), k.pcm);
-            k.block = block; k.base = r.base; k.stream = static_cast<uint8_t>(r.stream);
-            k.channels = static_cast<uint8_t>(c.channels);
-            ++adpcm_blocks_;
+            if (same && std::memcmp(k.raw, raw, bytes) == 0) {
+                ++adpcm_hits_;
+            } else {
+                if (same) ++adpcm_rewrites_;  // decoded earlier, the title rewrote it in place
+                platform::xadpcm_decode_block(raw, static_cast<int>(c.channels), k.pcm);
+                std::memcpy(k.raw, raw, bytes);
+                k.block = block; k.base = r.base; k.stream = static_cast<uint8_t>(r.stream);
+                k.channels = static_cast<uint8_t>(c.channels);
+                ++adpcm_blocks_;
+            }
+            k.epoch = epoch_;
         }
         const uint32_t p = pos % kAdpcmSamples;
         out[0] = k.pcm[p * c.channels] / 32768.0f;
@@ -162,11 +310,9 @@ uint32_t ApuMixer::fill(Fetch& c, float* L, float* R) {
                 if (!sample(c, before + i, s)) return out;  // decodes (or finds) the block
                 const AdpcmCache& k = adpcm_[f.voice % kMaxVoices];
                 const uint32_t p0 = pos % kAdpcmSamples;
-                for (uint32_t j = 0; j < in_block; ++j) {
-                    L[out] = k.pcm[(p0 + j) * c.channels] / 32768.0f;
-                    R[out] = c.channels == 2 ? k.pcm[(p0 + j) * 2 + 1] / 32768.0f : L[out];
-                    ++out;
-                }
+                s16_to_float(reinterpret_cast<const uint8_t*>(k.pcm + p0 * c.channels), c.channels, in_block, L + out, R + out,
+                             simd_);
+                out += in_block;
                 i += in_block;
             }
             continue;
@@ -192,6 +338,9 @@ uint32_t ApuMixer::fill(Fetch& c, float* L, float* R) {
             const uint8_t* p = ram_.map(ram_.user, pa, k * c.stride);
             if (!p) {
                 for (uint32_t j = 0; j < k; ++j) { L[out] = R[out] = 0; ++out; }
+            } else if (c.size == kSizeS16 && c.container == 2 && c.stride == 2 * c.channels) {
+                s16_to_float(p, c.channels, k, L + out, R + out, simd_);
+                out += k;
             } else if (c.channels == 1) {
                 for (uint32_t j = 0; j < k; ++j, p += c.stride) { L[out] = R[out] = pcm_at(p, c.size); ++out; }
             } else {
@@ -210,6 +359,7 @@ uint32_t ApuMixer::fill(Fetch& c, float* L, float* R) {
 bool ApuMixer::mix_voice(const ApuVoiceFrame& f, float* acc) {
     if (!ram_ || f.nruns == 0) return false;
     Fetch c;
+    ++epoch_;
     c.f = &f;
     c.channels = (f.fmt & kFmtStereo) ? 2 : 1;
     const uint32_t container = f.fmt >> kFmtContainerShift, spb = 1 + ((f.fmt >> kFmtSpbShift) & kFmtSpbMask);
@@ -234,7 +384,7 @@ bool ApuMixer::mix_voice(const ApuVoiceFrame& f, float* acc) {
     float g[2][2] = {{0, 0}, {0, 0}};  // g[side][channel]
     float loudest = 0;
     for (int b = 0; b < 8; ++b) {
-        const float gain = slot_gain(att[b]);
+        const float gain = gain_of(att[b]);
         if (gain <= 0) continue;
         loudest = std::max(loudest, gain);
         float wl, wr;
@@ -256,21 +406,7 @@ bool ApuMixer::mix_voice(const ApuVoiceFrame& f, float* acc) {
     if (c.total <= kMaxFill) {
         // Fast path: decode every source sample of the frame once, page by page, then interpolate.
         const uint32_t got = fill(c, fill_l_, fill_r_);
-        for (unsigned k = 0; k < kFrame; ++k) {
-            const uint64_t pos = uint64_t(f.frac) + uint64_t(k) * f.step;
-            uint32_t i = static_cast<uint32_t>(pos >> 16);
-            float t = static_cast<float>(pos & 0xFFFF) / 65536.0f;
-            if (i >= got) {
-                if (f.ended || got == 0) break;  // the voice ended in this frame: the rest is silence
-                i = got - 1;                     // past the reported samples: hold the last one
-                t = 0;
-            }
-            const uint32_t j = i + 1 < got ? i + 1 : i;
-            const float a = fill_l_[i] + (fill_l_[j] - fill_l_[i]) * t;
-            const float b = fill_r_[i] + (fill_r_[j] - fill_r_[i]) * t;
-            acc[2 * k] += g[0][0] * a + g[0][1] * b;
-            acc[2 * k + 1] += g[1][0] * a + g[1][1] * b;
-        }
+        accumulate(f, g, got, acc);
         return true;
     }
     // Very high pitch: fetch only the samples the output points at.

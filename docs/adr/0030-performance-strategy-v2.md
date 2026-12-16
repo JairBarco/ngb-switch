@@ -326,6 +326,13 @@ textures (j) cutting the texture cache. Gain: TLB and hitch avoidance (E, consol
 (resample and mix four samples per step) and a decoded-ADPCM block cache keyed by guest address (invalidated on guest
 writes) would take it to ≈ 3-4 % (E). Gain on the audio core only; the guest thread is untouched. Risk L. Effort S.
 Owner `switch-platform-engineer` (audio). Low priority while the audio core has headroom.
+Done (feat/audio-neon): AArch64 NEON kernels for resample + volume + accumulate, s16 to float, clamp and stereo
+interleave (`apu_mixer.cpp`), bit-identical to the scalar path (same operations in the same order, no FMA; test
+`neon_and_scalar_mixers_give_the_same_bits_on_random_voices`), golden WAV checksum unchanged. The ADPCM block cache
+is now verified by content (raw 36/72 bytes compared once per voice per frame), so a block the title rewrites in place
+is re-decoded (fixes the #89 nit). Host (H, Apple M1, synthetic voices, per 5 ms block): 11 voices (the harness's
+title count) 0.0196 ms scalar to 0.0079 ms NEON, 32 voices 0.0301 to 0.0204 ms; x10 proxy (E): 0.20 to 0.08 ms and
+0.30 to 0.20 ms.
 
 ### Frame pacing, latency, thermals
 
