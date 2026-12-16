@@ -17,6 +17,7 @@
 
 #include <csignal>
 #include <execinfo.h>
+#include <unistd.h>
 #include <cstddef>
 #include <vector>
 #include <chrono>
@@ -27,38 +28,72 @@ extern "C" ptrdiff_t g_xbox_mem_offset;
 int main(int argc, char** argv);
 
 namespace {
-// --dump va,va,...: on a fatal SIGBUS/SIGSEGV, print the guest register block's first ten words (eax ecx edx esp
-// ebx esi edi ebp fs_base seh_ebp) and the dwords at the given guest VAs to stderr (local debugging only).
-std::vector<uint32_t> g_dump;
+// Crash report (opt-in: --crash-handler or NGB_CRASH_HANDLER=1; off by default, so a crash reaches the debugger or
+// the system crash reporter untouched). On a fatal SIGBUS/SIGSEGV it prints the guest register block's first ten
+// words (eax ecx edx esp ebx esi edi ebp fs_base seh_ebp), the dwords at the --dump guest VAs and the host backtrace
+// (lifted functions are named sub_<VA>) to stderr, then re-raises. No allocation and no stdio in the handler: fixed
+// buffers, write(2) and backtrace_symbols_fd. Local triage only.
+std::vector<uint32_t> g_dump;  // filled before the handler is installed, never resized after
+alignas(16) uint32_t g_crash_regs[256];
+
+void put(const char* s, size_t n) {
+    while (n) {
+        const ssize_t w = write(2, s, n);
+        if (w <= 0) return;
+        s += w;
+        n -= static_cast<size_t>(w);
+    }
+}
+void put(const char* s) { put(s, std::strlen(s)); }
+void put_hex(uint64_t v, int digits) {
+    char b[17];
+    for (int i = digits - 1; i >= 0; --i, v >>= 4) b[i] = "0123456789abcdef"[v & 15];
+    put(b, static_cast<size_t>(digits));
+}
+
 void on_crash(int sig) {
-    uint32_t r[256] = {};
-    if (ngb_rt_regs_size() <= sizeof r) ngb_rt_regs_save(r);
-    std::fprintf(stderr, "crash signal %d (main at %p) regs:", sig, reinterpret_cast<void*>(&main));
-    for (int i = 0; i < 10; ++i) std::fprintf(stderr, " %08x", r[i]);
-    std::fprintf(stderr, "\n");
+    put("crash signal 0x");
+    put_hex(static_cast<uint64_t>(sig), 2);
+    put(" (main at 0x");
+    put_hex(reinterpret_cast<uintptr_t>(&main), 16);
+    put(") regs:");
+    if (ngb_rt_regs_size() <= sizeof g_crash_regs) ngb_rt_regs_save(g_crash_regs);
+    for (int i = 0; i < 10; ++i) {
+        put(" ");
+        put_hex(g_crash_regs[i], 8);
+    }
+    put("\n");
     for (uint32_t va : g_dump) {
         uint32_t v = 0;
         std::memcpy(&v, reinterpret_cast<const void*>(g_xbox_mem_offset + va), 4);
-        std::fprintf(stderr, "  [%08x] = %08x\n", va, v);
+        put("  [");
+        put_hex(va, 8);
+        put("] = ");
+        put_hex(v, 8);
+        put("\n");
     }
-    // The ADR 0018 handler chains here for a fault it could not serve; the fault log's newest records show which
-    // guest address and why (not async-signal-safe, but the process is dying anyway; local triage only).
-    std::fprintf(stderr, "%s", ngb::boot::live_summary().c_str());
-    // Host backtrace of the faulting thread (lifted functions are named sub_<VA>): local triage.
     void* frames[48];
     const int nf = backtrace(frames, 48);
     backtrace_symbols_fd(frames, nf, 2);
-    std::fflush(stderr);
     std::signal(sig, SIG_DFL);
     std::raise(sig);
+}
+
+void install_crash_handler() {
+    void* warm[1];
+    (void)backtrace(warm, 1);  // the first call may load the unwinder (and allocate): do it outside the handler
+    struct sigaction sa;
+    std::memset(&sa, 0, sizeof sa);
+    sa.sa_handler = on_crash;
+    sigemptyset(&sa.sa_mask);
+    sigaction(SIGBUS, &sa, nullptr);
+    sigaction(SIGSEGV, &sa, nullptr);
 }
 }  // namespace
 
 int main(int argc, char** argv) {
-    // Installed before the boot installs the MMIO fault handler, so that handler chains to it for unserved faults.
-    std::signal(SIGBUS, on_crash);
-    std::signal(SIGSEGV, on_crash);
     ngb::boot::BootOptions o;
+    bool crash_handler = std::getenv("NGB_CRASH_HANDLER") && std::strcmp(std::getenv("NGB_CRASH_HANDLER"), "0") != 0;
     std::string log_path;
     unsigned frames_every = 0;  // --frames N: render through PGRAPH and write every Nth presented frame (local only)
     std::string frames_dir = std::string(std::getenv("HOME") ? std::getenv("HOME") : "") + "/ngb-local/host-boot/frames";
@@ -73,6 +108,7 @@ int main(int argc, char** argv) {
         else if (a == "--frames" && v) frames_every = static_cast<unsigned>(std::atoi(argv[++i]));
         else if (a == "--frames-dir" && v) frames_dir = argv[++i];
         else if (a == "--no-entry-checkpoints") o.entry_checkpoints = false;
+        else if (a == "--crash-handler") crash_handler = true;
         else if (a == "--wall-limit-s" && v) {
             // Watchdog: after N host seconds, log the live summary (recent MMIO faults) and exit (local triage).
             const int secs = std::atoi(argv[++i]);
@@ -93,7 +129,8 @@ int main(int argc, char** argv) {
         }
         else {
             std::fprintf(stderr, "usage: %s --xbe <default.xbe> --root <dir with game/> [--time-limit-ms N] "
-                                 "[--log <file>] [--no-fault-handler] [--frames N [--frames-dir <dir>]]\n", argv[0]);
+                                 "[--log <file>] [--no-fault-handler] [--crash-handler] [--dump va,...] "
+                                 "[--frames N [--frames-dir <dir>]]\n", argv[0]);
             return 2;
         }
     }
@@ -101,6 +138,8 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "--xbe and --root are required\n");
         return 2;
     }
+    // Installed before the boot installs the MMIO fault handler, so that handler chains to it for unserved faults.
+    if (crash_handler) install_crash_handler();
     static std::ofstream logf;
     if (!log_path.empty()) {
         logf.open(log_path);

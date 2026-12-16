@@ -18,6 +18,7 @@
 #include <mutex>
 #define NGB_SCHED_HAVE_THREADS 1
 #else
+#include <switch.h>  // virtmem + svcMapMemory: guarded fiber stacks (libnx threadCreate does the same)
 #include <malloc.h>
 #define NGB_SCHED_HAVE_THREADS 0
 #endif
@@ -151,6 +152,9 @@ __asm__(".text\n" NGB_FUNC_BEGIN(ngb_fiber_swap)
         "  ud2\n" NGB_FUNC_END(ngb_fiber_start));
 static constexpr std::size_t kFrameBytes = 64;
 #endif
+#if defined(__SWITCH__)
+static constexpr std::size_t kGuardBytes = 0x4000;  // unmapped space kept around a fiber stack (as libnx threads)
+#endif
 
 namespace ngb::sched {
 namespace {
@@ -161,18 +165,21 @@ class AsmBackend;
 
 struct Fiber {
     void* sp = nullptr;
-    void* mem = nullptr;        // allocation (includes the guard page on hosts)
+    void* mem = nullptr;        // allocation (includes the guard page on hosts; the heap backing on the Switch)
     std::size_t mem_size = 0;
+    void* mirror = nullptr;     // Switch: the stack's mapping in the stack region, with unmapped guard space around it
     void* stack_lo = nullptr;   // usable stack [stack_lo, stack_lo + stack_size)
     std::size_t stack_size = 0;
     void (*fn)(void*) = nullptr;
     void* arg = nullptr;
     void* owner = nullptr;      // AsmBackend*
     bool is_main = false;
+    bool adopted = false;       // adopt(): a record for a context this backend did not create (no stack of its own)
     // Sanitizer bookkeeping
     const void* asan_bottom = nullptr;
     std::size_t asan_size = 0;
-    void* tsan = nullptr;
+    void* tsan = nullptr;       // the TSan fiber this backend created (destroyed with the record)
+    void* tsan_resume = nullptr;  // the TSan fiber that was current when this context last switched away
 #if NGB_SCHED_HAVE_THREADS
     // Threads backend
     pthread_t th{};
@@ -205,11 +212,22 @@ public:
         if (!f) return nullptr;
         if (stack_size < 64 * 1024) stack_size = 64 * 1024;
 #if defined(__SWITCH__)
-        stack_size = (stack_size + 4095) & ~std::size_t(4095);
-        f->mem = memalign(4096, stack_size);  // newlib
+        // Heap pages mapped into the stack region with unmapped guard space on both sides (virtmemFindStack), so an
+        // overflow faults instead of corrupting the heap: the same steps as libnx's threadCreate.
+        stack_size = (stack_size + 0xFFF) & ~std::size_t(0xFFF);
+        f->mem = memalign(0x1000, stack_size);  // newlib
         if (!f->mem) { delete f; return nullptr; }
         f->mem_size = stack_size;
-        f->stack_lo = f->mem;
+        virtmemLock();
+        f->mirror = virtmemFindStack(stack_size, kGuardBytes);
+        const Result rc = f->mirror ? svcMapMemory(f->mirror, f->mem, stack_size) : MAKERESULT(Module_Libnx, LibnxError_OutOfMemory);
+        virtmemUnlock();
+        if (R_FAILED(rc)) {
+            std::free(f->mem);
+            delete f;
+            return nullptr;
+        }
+        f->stack_lo = f->mirror;
 #else
         const std::size_t page = static_cast<std::size_t>(sysconf(_SC_PAGESIZE));
         stack_size = (stack_size + page - 1) & ~(page - 1);
@@ -249,6 +267,10 @@ public:
         return f;
     }
 
+    // Sanitizer stacks. A context may leave on a stack other than the one this backend gave it (a guest thread that
+    // entered a guest fiber of another backend instance, rt_fibers.cpp), so every switch records what the sanitizers
+    // say the departing context really ran on: ASan's previous stack bounds (finish_switch_fiber, on arrival) and
+    // TSan's current fiber (before leaving). Switching back then names the right stack.
     void switch_to(Fiber* from, Fiber* to) override {
         last_from_ = from;
 #ifdef NGB_ASAN
@@ -256,14 +278,15 @@ public:
         __sanitizer_start_switch_fiber(&fake, to->asan_bottom, to->asan_size);
 #endif
 #ifdef NGB_TSAN
-        __tsan_switch_to_fiber(to->tsan, 0);
+        from->tsan_resume = __tsan_get_current_fiber();
+        __tsan_switch_to_fiber(to->tsan_resume ? to->tsan_resume : to->tsan, 0);
 #endif
         ngb_fiber_swap(&from->sp, to->sp);
 #ifdef NGB_ASAN
         const void* b = nullptr;
         std::size_t s = 0;
         __sanitizer_finish_switch_fiber(fake, &b, &s);
-        if (last_from_ && last_from_->asan_bottom == nullptr) { last_from_->asan_bottom = b; last_from_->asan_size = s; }
+        learn(b, s);
 #endif
     }
 
@@ -273,7 +296,7 @@ public:
         __sanitizer_start_switch_fiber(nullptr, to->asan_bottom, to->asan_size);
 #endif
 #ifdef NGB_TSAN
-        __tsan_switch_to_fiber(to->tsan, 0);
+        __tsan_switch_to_fiber(to->tsan_resume ? to->tsan_resume : to->tsan, 0);
 #endif
         // Save into the heap Fiber, never a local: start_switch_fiber(nullptr, ...) has just released this frame's
         // ASan fake stack (detect_stack_use_after_return), so a stack slot here may already be unmapped.
@@ -282,12 +305,28 @@ public:
         std::abort();
     }
 
+    Fiber* adopt() override {
+        Fiber* f = new (std::nothrow) Fiber;
+        if (!f) return nullptr;
+        f->owner = this;
+        f->adopted = true;  // asan_bottom stays null: switch_to learns the bounds when this context first leaves
+#ifdef NGB_TSAN
+        f->tsan_resume = __tsan_get_current_fiber();
+#endif
+        return f;
+    }
+
     void destroy(Fiber* f) override {
         if (!f || f->is_main) return;
 #ifdef NGB_TSAN
-        if (f->tsan) __tsan_destroy_fiber(f->tsan);
+        if (f->tsan && !f->adopted) __tsan_destroy_fiber(f->tsan);
 #endif
+        if (f->adopted) {  // nothing of ours but the record
+            delete f;
+            return;
+        }
 #if defined(__SWITCH__)
+        svcUnmapMemory(f->mirror, f->mem, f->mem_size);
         std::free(f->mem);
 #else
 #ifdef NGB_ASAN
@@ -305,12 +344,21 @@ public:
         const void* b = nullptr;
         std::size_t s = 0;
         __sanitizer_finish_switch_fiber(nullptr, &b, &s);
-        if (last_from_ && last_from_->asan_bottom == nullptr) { last_from_->asan_bottom = b; last_from_->asan_size = s; }
+        learn(b, s);
 #endif
         (void)self;
     }
 
 private:
+#ifdef NGB_ASAN
+    // The departed context ran on [b, b + s): ASan's previous stack, which is what we last told it on the way in or
+    // what another backend instance told it since (a nested fiber switch). Resuming the context names that stack.
+    void learn(const void* b, std::size_t s) {
+        if (!last_from_ || !b) return;
+        last_from_->asan_bottom = b;
+        last_from_->asan_size = s;
+    }
+#endif
     Fiber main_;
     Fiber* last_from_ = nullptr;
 };

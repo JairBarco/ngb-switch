@@ -34,8 +34,14 @@ public:
     // `from` (the caller's context) is finished for good; run `to`. Asm: never returns. Threads: returns, and the
     // caller must then return out of fn so the host thread ends.
     virtual void exit_to(Fiber* from, Fiber* to) = 0;
-    // Release a fiber that finished (exit_to), never started, or (Asm only) was abandoned while suspended.
+    // Release a fiber that finished (exit_to), never started, or (Asm only) was abandoned while suspended. For an
+    // adopted record only the record is freed.
     virtual void destroy(Fiber* f) = 0;
+    // A record for the calling context, which this backend did not create (a thread's own stack, or a fiber of
+    // another backend instance), so that it can be switch_to()'s `from` and later be switched back to. No stack is
+    // allocated. Sanitizer builds learn its real stack bounds (ASan) and fiber (TSan) when it first switches away.
+    // Asm only; nullptr on the Threads backend or when out of memory.
+    virtual Fiber* adopt() { return nullptr; }
 };
 
 std::unique_ptr<FiberBackend> make_backend(BackendKind k);

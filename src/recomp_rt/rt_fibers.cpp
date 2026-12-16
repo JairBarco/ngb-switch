@@ -22,6 +22,8 @@ struct GuestFiber {
     uint32_t record = 0;
     sched::Fiber* host = nullptr;  // save slot (adopted context) or a fiber of our own
     bool started = false;
+    bool running = false;   // some guest thread is executing this context (or is suspended inside it)
+    bool owns_stack = false;  // host is a fiber with a stack of its own (not an adopted context)
     uint32_t parked_e = 0;  // the frame address we stored at record +0xC when this context last switched away
 };
 
@@ -31,6 +33,13 @@ struct State {
     uint32_t tls_index_va = 0;                               // 0 = not resolved yet
     bool disabled = false;
     FiberStats stats;
+    // At exit, release every host fiber except one that may be the current stack (a running fiber of our own).
+    ~State() {
+        for (auto& kv : fibers) {
+            GuestFiber& f = *kv.second;
+            if (f.host && backend && !(f.running && f.owns_stack)) backend->destroy(f.host);
+        }
+    }
 };
 
 State& st() {
@@ -104,9 +113,36 @@ bool resolve(kshim::Kernel& k) {
     return true;
 }
 
+// Destroys a context's host fiber (never the running one) and leaves the record unstarted.
+void release(GuestFiber& f) {
+    State& s = st();
+    if (f.host && s.backend) s.backend->destroy(f.host);
+    if (f.owns_stack && s.stats.live) --s.stats.live;
+    f.host = nullptr;
+    f.started = false;
+    f.owns_stack = false;
+}
+
 }  // namespace
 
 FiberStats fiber_stats() { return st().stats; }
+
+int fibers_stack_freed(uint32_t lo, uint32_t hi) {
+    State& s = st();
+    int n = 0;
+    for (auto it = s.fibers.begin(); it != s.fibers.end();) {
+        GuestFiber& f = *it->second;
+        if (f.host && !f.running && f.parked_e >= lo && f.parked_e < hi) {
+            release(f);
+            ++s.stats.freed;
+            ++n;
+            it = s.fibers.erase(it);
+        } else {
+            ++it;
+        }
+    }
+    return n;
+}
 
 }  // namespace ngb::rt
 
@@ -148,30 +184,32 @@ extern "C" int ngb_xapi_SwitchToFiber(void) {
 
     rt::GuestFiber& c = rt::fiber_of(cur);
     if (!c.host) {
-        // The running context (a guest thread's own stack, or a fiber we started) becomes this record's: a save
-        // slot is enough. The slot is a minimal fiber whose stack is never run.
-        c.host = s.backend->create([](void*) {}, nullptr, 64 * 1024);
+        // The running context (a guest thread's own stack) becomes this record's: the backend adopts it, no stack.
+        c.host = s.backend->adopt();
         c.started = true;
+        c.owns_stack = false;
         ++s.stats.adopted;
     }
     rt::GuestFiber& t = rt::fiber_of(target);
-    if (t.started && k.mem.rd32(target + 0xC) != t.parked_e) {
+    if (t.started && !t.running && k.mem.rd32(target + 0xC) != t.parked_e) {
         // The record's saved frame is not the one we parked it with: the guest deleted that fiber and CreateFiber
         // built a new one at the same address. Drop the stale host context (never resumed) and start afresh.
-        s.backend->destroy(t.host);
-        t.host = nullptr;
-        t.started = false;
+        rt::release(t);
         ++s.stats.recycled;
     }
     if (!t.started) {
         t.host = s.backend->create(&rt::fiber_main, &t, rt::kHostStack);
         t.started = true;
+        t.owns_stack = t.host != nullptr;
+        if (t.owns_stack) ++s.stats.live;
     }
     if (!c.host || !t.host) {
         rt::log_line("[fibers] out of memory for a fiber host stack");
         return 0;
     }
     ngb_rt_regs_save(saved);
+    c.running = false;
+    t.running = true;
     s.backend->switch_to(c.host, t.host);
     // Someone switched back to `cur`: its frame on our stack is the one we pushed. Pop it and `ret 4`.
     ngb_rt_regs_load(saved);
