@@ -153,14 +153,16 @@ extern uint8_t ngb_mmio_page[1u << 20];
 #define NGB_MMIO_IS(a) ((uint32_t)((uint32_t)(a) - 0xFD000000u) < 0x02000000u)
 #endif
 #define NGB_MMIO_PLAIN64(a) (*(volatile uint64_t *)XBOX_PTR(a))
+/* Written as conditional expressions: a macro expands to one line, where an if/else trips -Wmisleading-indentation. */
 #define NGB_MMIO_ACCESSORS(N, T, PLAIN) \
-    static inline T ngb_mld##N(uint32_t a) { uint64_t v; \
-        if (ngb_mmio_rd(a, N / 8, &v)) return (T)v; return PLAIN(a); } \
-    static inline void ngb_mst##N(uint32_t a, T v) { if (!ngb_mmio_wr(a, N / 8, (uint64_t)v)) PLAIN(a) = v; } \
+    static inline T ngb_mld##N(uint32_t a) { uint64_t v = 0; \
+        return ngb_mmio_rd(a, N / 8, &v) ? (T)v : PLAIN(a); } \
+    static inline void ngb_mst##N(uint32_t a, T v) { \
+        (void)(ngb_mmio_wr(a, N / 8, (uint64_t)v) || ((PLAIN(a) = v), 0)); } \
     static inline T ngb_gld##N(uint32_t a) { \
-        if (__builtin_expect(NGB_MMIO_IS(a), 0)) return ngb_mld##N(a); return PLAIN(a); } \
+        return __builtin_expect(NGB_MMIO_IS(a), 0) ? ngb_mld##N(a) : PLAIN(a); } \
     static inline void ngb_gst##N(uint32_t a, T v) { \
-        if (__builtin_expect(NGB_MMIO_IS(a), 0)) ngb_mst##N(a, v); else PLAIN(a) = v; }
+        __builtin_expect(NGB_MMIO_IS(a), 0) ? ngb_mst##N(a, v) : (void)(PLAIN(a) = v); }
 NGB_MMIO_ACCESSORS(8, uint8_t, MEM8)
 NGB_MMIO_ACCESSORS(16, uint16_t, MEM16)
 NGB_MMIO_ACCESSORS(32, uint32_t, MEM32)

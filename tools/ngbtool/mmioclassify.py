@@ -22,6 +22,7 @@ Everything this module writes is derived from the game and stays in the local bu
 """
 from __future__ import annotations
 
+import ast
 import re
 from dataclasses import dataclass, field
 from typing import Dict, FrozenSet, List, Optional, Tuple
@@ -79,9 +80,22 @@ def const_value(expr: str) -> Optional[int]:
     if not re.fullmatch(r"[\d\s+\-()]+", e) or not re.search(r"\d", e):
         return None
     try:
-        return eval(e, {"__builtins__": {}}, {}) & 0xFFFFFFFF  # digits, spaces, + - and parentheses only
-    except Exception:
+        return _eval(ast.parse(e, mode="eval").body) & 0xFFFFFFFF
+    except (SyntaxError, ValueError):
         return None
+
+
+def _eval(n: ast.AST) -> int:
+    """Integer literals, unary and binary + and - only (no eval of lifted text)."""
+    if isinstance(n, ast.Constant) and isinstance(n.value, int):
+        return n.value
+    if isinstance(n, ast.UnaryOp) and isinstance(n.op, (ast.USub, ast.UAdd)):
+        v = _eval(n.operand)
+        return -v if isinstance(n.op, ast.USub) else v
+    if isinstance(n, ast.BinOp) and isinstance(n.op, (ast.Add, ast.Sub)):
+        a, b = _eval(n.left), _eval(n.right)
+        return a + b if isinstance(n.op, ast.Add) else a - b
+    raise ValueError("not a constant address")
 
 
 def _split_top(expr: str, op: str) -> List[str]:

@@ -15,6 +15,7 @@ Both files name game code locations: keep them in the local build folder, never 
 from __future__ import annotations
 
 import json
+import os
 import re
 import subprocess
 import sys
@@ -77,11 +78,20 @@ def main(argv: Sequence[str]) -> int:
     if len(argv) != 3:
         sys.stderr.write("usage: python3 -m ngbtool.mmiosites <sites file> <binary> <out.json>\n")
         return 2
-    with open(argv[0], "r", encoding="utf-8") as fh:
+    sites_path, binary, out_path = (os.path.realpath(a) for a in argv)
+    for p in (sites_path, binary):
+        if not os.path.isfile(p):
+            sys.stderr.write("mmiosites: %s is not a file\n" % p)
+            return 2
+    if not os.path.isdir(os.path.dirname(out_path)):
+        sys.stderr.write("mmiosites: the folder of %s does not exist\n" % out_path)
+        return 2
+    with open(sites_path, "r", encoding="utf-8") as fh:
         sites = parse_sites(fh.read())
-    nm = subprocess.run(["nm", "-n", argv[1]], check=True, capture_output=True, text=True).stdout
+    # An absolute path after "--": never read as an nm option.
+    nm = subprocess.run(["nm", "-n", "--", binary], check=True, capture_output=True, text=True).stdout
     r = resolve(sites, *parse_nm(nm))
-    with open(argv[2], "w", encoding="utf-8") as fh:
+    with open(out_path, "w", encoding="utf-8") as fh:
         json.dump(["0x%08X" % v for v in r["functions"]], fh, indent=1)
     print("%d site(s), %d lifted function(s); faults in lifted code %d, elsewhere %d"
           % (len(sites), len(r["functions"]), r["faults_in_lifted"], r["faults_elsewhere"]))

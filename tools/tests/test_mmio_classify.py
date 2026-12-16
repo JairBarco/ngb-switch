@@ -211,7 +211,8 @@ class SitesTest(unittest.TestCase):
             old = os.environ["PATH"]
             os.environ["PATH"] = d + os.pathsep + old
             try:
-                self.assertEqual(mmiosites.main([sites, "bin", out]), 0)
+                self.assertEqual(mmiosites.main([sites, os.path.join(d, "missing"), out]), 2)
+                self.assertEqual(mmiosites.main([sites, sites, out]), 0)  # any file: the fake nm ignores it
             finally:
                 os.environ["PATH"] = old
             with open(out) as fh:

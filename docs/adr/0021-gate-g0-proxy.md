@@ -110,7 +110,7 @@ in every run: flips, kernel calls, push-buffer words and methods):
 |---|---|---|---|---|---|
 | Base (plain lift) | 198.1 | 0 | 29.52 M | 8.61 M | 2.90 |
 | A, constant addresses only (370 direct + 24 guarded sites) | 176.7 | 21.4 | 29.02 M (−1.7 %) | 8.43 M | 2.84 |
-| **A, constant addresses + fault-site list** (86 functions, 2,428 guarded sites) | **0** | **198.1** | **25.08 M (−15.0 %)** | **6.94 M (−19 %)** | **2.33 (−20 %)** |
+| **A, constant addresses + fault-site list** (86 functions, ≈ 2,420 guarded sites) | **0** | **198.1** | **25.08 M (−15.0 %)** | **6.94 M (−19 %)** | **2.33 (−20 %)** |
 | B, every non-stack access checked, range compare (238k sites) | 0 | 198.1 | 28.12 M (−4.8 %) | 6.93 M (−20 %) | 2.31 |
 | B, every non-stack access checked, page-class table | 0 | 198.1 | 27.94 M (−5.4 %) | 7.43 M (−14 %) | 2.49 |
 
