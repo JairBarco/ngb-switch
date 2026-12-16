@@ -61,6 +61,69 @@ int main() {
         std::printf("  snapshot %s: %s\n", s.name.c_str(), ok ? "ok" : "FAIL");
         if (!ok) ++failed;
     }
+    // Draw-path caches (#86): descriptor sets keyed by (view, sampler) and the deduplicated combiner UBO slot must
+    // never hand a draw another draw's texture or state. Alternating textures and combiner states, a repeat that hits
+    // the cache, then a target resize (destroy_image: view handles may be reused) and the same draws again; every
+    // frame must match the CPU reference.
+    {
+        auto solid = [](std::uint8_t r, std::uint8_t g, std::uint8_t b, std::uint64_t id) {
+            auto t = std::make_shared<NvTexture>();
+            t->w = t->h = 4;
+            for (int i = 0; i < 16; ++i) t->rgba.insert(t->rgba.end(), {r, g, b, 255});
+            t->hash = id;
+            return std::shared_ptr<const NvTexture>(t);
+        };
+        const auto ta = solid(255, 0, 0, 0xA11CEull), tb = solid(0, 0, 255, 0xB0Bull);
+        auto quad = [](int sw, int sh, int x0, int y0, int x1, int y1) {
+            auto v = [&](int x, int y, float u, float t) {
+                NvVertex n;
+                n.pos[0] = 2.0f * x / sw - 1.0f;
+                n.pos[1] = 2.0f * y / sh - 1.0f;
+                n.v0[0] = 0.0f;
+                n.v0[1] = 1.0f;
+                n.v0[2] = 0.0f;
+                n.t[0][0] = u;
+                n.t[0][1] = t;
+                n.t[0][3] = 1.0f;
+                return n;
+            };
+            return std::vector<NvVertex>{v(x0, y0, 0, 0), v(x1, y0, 1, 0), v(x1, y1, 1, 1),
+                                         v(x0, y0, 0, 0), v(x1, y1, 1, 1), v(x0, y1, 0, 1)};
+        };
+        auto state = [](const std::shared_ptr<const NvTexture>& t, bool from_texture) {
+            NvDrawState st;
+            st.stages[0].mode = NvTexMode::Project2D;
+            st.stages[0].tex = t;
+            st.combiner.num_stages = 1;
+            st.combiner.fin.a = st.combiner.fin.b = st.combiner.fin.c = st.combiner.fin.e = st.combiner.fin.f = Input{};
+            st.combiner.fin.d = Input{from_texture ? Reg::T0 : Reg::V0, Map::UnsignedIdentity, Chan::Rgb};
+            st.combiner.fin.g = Input{Reg::V0, Map::UnsignedIdentity, Chan::Alpha};
+            return st;
+        };
+        NvCpuRenderer cpu;
+        bool ok = true;
+        for (int w : {32, 48}) {   // the second size recreates the target: destroy_image clears the set caches
+            NvSurface s;
+            s.color_offset = 0x7000;
+            s.w = w;
+            s.h = 16;
+            for (NvRenderer* r : {static_cast<NvRenderer*>(&vk), static_cast<NvRenderer*>(&cpu)}) {
+                r->clear(s, IRect{0, 0, s.w, s.h}, Vec4{0, 0, 0, 1}, 0xF);
+                r->draw(s, state(ta, true), quad(s.w, s.h, 0, 0, 8, 8));
+                r->draw(s, state(tb, true), quad(s.w, s.h, 8, 0, 16, 8));
+                r->draw(s, state(ta, false), quad(s.w, s.h, 16, 0, 24, 8));   // same set as draw 1, other UBO state
+                r->draw(s, state(ta, true), quad(s.w, s.h, 0, 8, 8, 16));     // set and state of draw 1 again
+                r->draw(s, state(tb, true), quad(s.w, s.h, 8, 8, 16, 16));
+            }
+            Image a, b;
+            const bool same = vk.read(s, &a) && cpu.read(s, &b) && compare_images(a, b, nullptr, 2).over_tolerance == 0;
+            if (!same) write_file_bytes("vk-draw-cache.png", encode_png(a));
+            ok = ok && same;
+        }
+        ok = ok && vk.descriptor_set_reuses() > 0;
+        std::printf("  draw-path caches (sets, combiner state, target resize): %s\n", ok ? "ok" : "FAIL");
+        if (!ok) ++failed;
+    }
     // R-06: a lost device (injected) makes the renderer fatal and every later call a no-op.
     {
         ngb::pgraph::VkNvRenderer lost;
