@@ -23,6 +23,8 @@ namespace {
 std::string g_log_path;
 unsigned g_xbox_language = 1;
 ngb::overlay::PauseGate g_gate;   // the overlay's pause request, served at the scheduler's service tick (F1)
+bool g_log_append = false;        // a same-title relaunch keeps the previous boot's log
+bool g_relaunch_same = false;     // the last run ended with a quick reboot into the same title
 
 void gate_service_point(void* gate) { static_cast<ngb::overlay::PauseGate*>(gate)->service_point(); }
 }
@@ -37,7 +39,7 @@ int ngb_boot_runtime_init(const char* argv0, char* status, size_t size) {
     o.service_user = &g_gate;
     g_log_path = o.root + "/boot.log";
     static FILE* logf = nullptr;
-    logf = std::fopen(g_log_path.c_str(), "w");
+    logf = std::fopen(g_log_path.c_str(), g_log_append ? "a" : "w");
     o.log = [](const std::string& m) {
         if (logf) {
             std::fputs(m.c_str(), logf);
@@ -47,6 +49,7 @@ int ngb_boot_runtime_init(const char* argv0, char* status, size_t size) {
     };
     ngb::boot::BootReport r;
     const int rc = ngb::boot::run(o, r);
+    g_relaunch_same = r.end == "relaunch" && r.relaunch_path.empty();
     std::snprintf(status, size, "%s\n(detailed log: %s)", ngb::boot::format_report(r).c_str(), g_log_path.c_str());
     return rc;
 }
@@ -56,6 +59,9 @@ void ngb_boot_set_xbox_language(unsigned id) { g_xbox_language = id; }
 void ngb_boot_runtime_exit(void) {
     // The boot runtime stays in place (parked guest threads); the process exits after this.
 }
+
+void ngb_boot_set_log_append(int append) { g_log_append = append != 0; }
+int ngb_boot_relaunch_requested(void) { return g_relaunch_same ? 1 : 0; }
 
 void ngb_boot_pause(int paused) { g_gate.set_paused(paused != 0); }
 int ngb_boot_parked(void) { return g_gate.parked() ? 1 : 0; }
