@@ -80,3 +80,4 @@ func_order.*
 ngb-io-prefetch*
 *.iotrace
 samples-*.txt
+tests/pgraph/vk-*.png

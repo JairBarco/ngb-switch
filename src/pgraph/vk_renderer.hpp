@@ -17,12 +17,20 @@
 #define VK_NO_PROTOTYPES
 #include <vulkan/vulkan.h>
 
+#include "../gfx/cache_fs.hpp"
+#include "../gfx/combiner_glsl.hpp"
 #include "../gfx/nv_renderer.hpp"
 
 #include <array>
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
 #include <cstdint>
+#include <deque>
 #include <map>
 #include <mutex>
+#include <set>
+#include <thread>
 #include <string>
 #include <tuple>
 #include <unordered_map>
@@ -57,8 +65,14 @@ struct VkShared {
     // around vkQueueSubmit / vkQueuePresentKHR / vkDeviceWaitIdle (never across a fence wait or an acquire).
     std::mutex* queue_lock = nullptr;
     bool anisotropy = false;   // samplerAnisotropy was enabled on the device
+    bool creation_feedback = false;   // VK_EXT_pipeline_creation_feedback was enabled (pipeline-cache hit counts)
     bool texture_bc = false;   // textureCompressionBC was enabled (DXT sampled as BC1-3, MEM-7)
 };
+
+// Specialised combiner pipelines (ADR 0028 option 4). Off: every draw uses the uber combiner (UBO interpreter).
+// Async: a draw whose specialised pipeline is not built yet uses the uber pipeline while a worker thread compiles it
+// (no hitch). Sync: compiled on first use on the render thread (tests).
+enum class SpecPipelines { Off, Async, Sync };
 
 class VkNvRenderer final : public gfx::NvRenderer {
 public:
@@ -87,6 +101,31 @@ public:
     void set_gpu_ff(bool on) { gpu_ff_ = on; }
     // Tests: false draws with the unspecialised FF shader (every flag read from the UBO) instead of a variant.
     void set_ff_specialise(bool on) { ff_specialise_ = on; }
+    void set_spec_pipelines(SpecPipelines m) { spec_mode_ = m; }
+    SpecPipelines spec_pipelines() const { return spec_mode_; }
+    // Waits until the worker has built every requested pipeline and makes them available (tests, prewarm).
+    void wait_pipelines();
+    // Persistent pipeline cache (ADR 0028; RENDERER.md §7): the VkPipelineCache blob (pipelines.bin, L2) and the
+    // recipes of the specialised pipelines this title needed (recipes.bin, L3) under `dir`, a directory in the user's
+    // local cache (host: NGB_PGRAPH_CACHE_DIR or ~/Library/Caches|$XDG_CACHE_HOME/ngb-switch; Switch: the SD card's
+    // cache directory). Runtime artifacts, game-derived: never committed or shipped. Call after open(), before drawing.
+    // The blob is only used when its header matches this driver; the files are saved at close() and by the worker.
+    // Files go to <root>/<epoch>/ (RENDERER.md §7.2: the epoch covers our shaders and the driver).
+    bool open_pipeline_cache(gfx::FileSystem& fs, const std::string& root);
+    bool save_pipeline_cache();
+    // Prewarm hook (ADR 0030 item i): queues every recipe on the worker so the specialised pipelines exist before first
+    // use. open_pipeline_cache() calls it; an install-time or first-run prebuild calls it and wait_pipelines().
+    // Returns the number queued.
+    std::size_t prewarm_recipes();
+    struct PipelineStats {
+        std::uint64_t spec_requested = 0, spec_built = 0, spec_failed = 0, prewarmed = 0;
+        std::uint64_t spec_draws = 0, uber_draws = 0;   // draws on a specialised / the uber combiner pipeline
+        std::uint64_t cache_hits = 0, cache_misses = 0;  // pipeline-cache hits per creation feedback (when available)
+        double spec_compile_ms = 0, spec_compile_max_ms = 0;   // worker time per specialised pipeline
+        std::uint64_t cache_loaded_bytes = 0, cache_saved_bytes = 0, recipes_loaded = 0;
+        bool feedback = false;
+    };
+    PipelineStats pipeline_stats() const;
     void draw_ff(const gfx::NvSurface& s, const gfx::NvDrawState& st, const gfx::NvFfDraw& d) override;
     // Internal resolution and anisotropic filtering (F2). A scale change re-creates each render target at its next use
     // (its contents are lost: the title's next clear repaints it); an anisotropy change only selects other samplers.
@@ -188,9 +227,10 @@ private:
         std::map<VkImageView, VkFramebuffer> fbz;  // colour targets: framebuffers with a zeta view
     };
     // blend enable, sfactor, dfactor, equation, colour mask, depth/stencil/raster bits, zeta format (0 = none),
-    // samples per pixel, vertex stage (0 = pre-transformed vertices, else NvFfVariant::key() of the FF shader).
+    // samples per pixel, vertex stage (0 = pre-transformed vertices, else NvFfVariant::key() of the FF shader),
+    // combiner (0 = the uber combiner, else the id of its specialisation constants in spec_tab_).
     using PipeKey = std::tuple<bool, std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t, std::uint64_t, unsigned,
-                               unsigned, std::uint32_t>;
+                               unsigned, std::uint32_t, std::uint32_t>;
 
     bool fail(const char* step, VkResult r);
     bool init_common();
@@ -209,6 +249,66 @@ private:
     VkFormat zeta_vk_format(unsigned zeta_format) const;
     bool begin_pass(Img* tgt, Img* z);
     VkPipeline pipeline(const PipeKey& k);
+    // Creates one pipeline; touches no renderer state but the pipeline cache (internally synchronised), so the worker
+    // thread may call it. spec: the combiner's specialisation constants (null for the uber combiner).
+    VkPipeline build_pipeline(const PipeKey& k, VkRenderPass rp, const std::int32_t* spec, double* took_ms, int* cache_hit) const;
+    VkRenderPass render_pass_of(const PipeKey& k);
+    // Specialised combiner pipelines.
+    struct SpecReq {
+        PipeKey key;
+        VkRenderPass rp = VK_NULL_HANDLE;
+        gfx::SpecConstants spec{};
+        bool prewarm = false;
+    };
+    struct SpecDone {
+        PipeKey key;
+        VkPipeline pipe = VK_NULL_HANDLE;
+        double ms = 0;
+        int hit = -1;
+        bool prewarm = false;
+    };
+    struct SpecHash {
+        std::size_t operator()(const gfx::SpecConstants& k) const;
+    };
+    SpecPipelines spec_mode_ = SpecPipelines::Async;
+    std::vector<gfx::SpecConstants> spec_tab_;   // id - 1 -> constants
+    std::unordered_map<gfx::SpecConstants, std::uint32_t, SpecHash> spec_ids_;
+    std::vector<std::uint32_t> spec_words_;      // uber words the cached id was computed from
+    std::uint32_t spec_id_ = 0;
+    std::uint32_t spec_id(const std::vector<std::uint32_t>& words);
+    std::uint32_t spec_id_of(const gfx::SpecConstants& k);
+    std::set<PipeKey> requested_;
+    std::thread worker_;
+    std::mutex wmu_;
+    std::condition_variable wcv_, widle_;
+    std::deque<SpecReq> wq_;
+    std::vector<SpecDone> wdone_;
+    std::atomic<bool> wdone_any_{false};
+    bool wstop_ = false;
+    int wbusy_ = 0;
+    void worker_main();
+    void start_worker();
+    void stop_worker();
+    void request(const PipeKey& k, const gfx::SpecConstants& spec, bool prewarm);
+    void drain_done();
+    PipelineStats pstats_;
+    VkPipelineCache pcache_ = VK_NULL_HANDLE;
+    bool feedback_ = false;
+    gfx::FileSystem* cache_fs_ = nullptr;
+    std::string cache_dir_;
+    std::map<std::vector<std::uint8_t>, std::uint32_t> recipes_;   // serialised request -> first-seen order
+    std::vector<std::vector<std::uint8_t>> recipes_loaded_;
+    // Saving: the render thread hands the recipes to the worker (every 64 new pipelines or 60 s, at a flip), which
+    // writes both files off the render thread (RENDERER.md §7.2 flush policy); close() saves synchronously.
+    std::vector<std::vector<std::uint8_t>> save_recipes_;
+    bool save_pending_ = false;
+    std::uint64_t built_at_save_ = 0;
+    std::chrono::steady_clock::time_point last_save_{};
+    void maybe_save();
+    std::uint64_t write_cache(const std::vector<std::vector<std::uint8_t>>& recipes) const;
+    std::vector<std::vector<std::uint8_t>> ordered_recipes() const;
+    static std::vector<std::uint8_t> encode_req(const PipeKey& k, const gfx::SpecConstants& spec);
+    static bool decode_req(const std::vector<std::uint8_t>& b, PipeKey* k, gfx::SpecConstants* spec);
     VkSampler sampler(const gfx::NvTexStage& st, int levels);
     Img* texture(const gfx::NvTexture& t);
     bool upload_levels(Img& im, const gfx::NvTexture& t);
@@ -262,7 +362,8 @@ private:
     X(CreatePipelineLayout) X(DestroyPipelineLayout) X(CreateGraphicsPipelines) X(DestroyPipeline)                      \
     X(CreateDescriptorSetLayout) X(DestroyDescriptorSetLayout) X(CreateDescriptorPool) X(DestroyDescriptorPool)         \
     X(ResetDescriptorPool) X(AllocateDescriptorSets) X(UpdateDescriptorSets) X(CreateQueryPool) X(DestroyQueryPool)    \
-    X(CmdResetQueryPool) X(CmdWriteTimestamp) X(GetQueryPoolResults)
+    X(CmdResetQueryPool) X(CmdWriteTimestamp) X(GetQueryPoolResults) X(CreatePipelineCache) X(DestroyPipelineCache) \
+    X(GetPipelineCacheData)
 #define NGB_PG_DECLARE(fn) PFN_vk##fn fn = nullptr;
     struct Fns {
         NGB_PG_INSTANCE_FNS(NGB_PG_DECLARE)
@@ -296,7 +397,7 @@ private:
     VkPipelineLayout pl_ = VK_NULL_HANDLE;
     VkDescriptorPool dpool_ = VK_NULL_HANDLE;
     std::uint32_t dsets_used_ = 0;
-    VkShaderModule vs_ = VK_NULL_HANDLE, fs_ = VK_NULL_HANDLE, ffvs_ = VK_NULL_HANDLE;
+    VkShaderModule vs_ = VK_NULL_HANDLE, fs_ = VK_NULL_HANDLE, ffvs_ = VK_NULL_HANDLE, specfs_ = VK_NULL_HANDLE;
     bool gpu_ff_ = true, ff_specialise_ = true;
     std::vector<gfx::NvVertex> no_verts_;
     VkDeviceSize last_ffoff_ = ~VkDeviceSize(0);   // FF state block last written in the current context's UBO ring

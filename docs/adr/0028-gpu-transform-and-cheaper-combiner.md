@@ -72,3 +72,30 @@ synthetic goldens as the oracle; every Kelvin stream runs on both paths in the V
 - **Measured:** see the PR (local harness, Chapter 1 gameplay, counts and timings only).
 - Console: **not run** (unverified); NXVK must accept a storage buffer read in the vertex stage (core Vulkan 1.0, no
   feature needed) and the specialisation constants.
+
+## Amendment 2: item 2 implemented, specialised combiner pipelines (2026-12-16, standing policy)
+
+- **Shader:** `src/pgraph/shaders/make_spec_combiner.sh` derives the specialised fragment shader from the uber combiner
+  at build time: stage count, mux select, final flags, every stage's input/output words and the final combiner's
+  inputs (138 constants) become specialisation constants, and the stage loop becomes a function called once per stage
+  with constant arguments, so the driver folds the register indices and drops inactive stages. Per-draw constants
+  (c0/c1, final c0/c1, fog colour) stay in the same UBO: one descriptor layout and one packing for both shaders.
+- **Selection:** pipelines are keyed by the render state, the FF vertex variant and the combiner's constants (stages
+  beyond the count zeroed). `SpecPipelines::Async` (default): a miss draws with the uber pipeline and queues the compile
+  on a worker thread; the next draw after it is built switches, so a new state never blocks the render thread. `Sync`
+  (tests) and `Off` (uber only) exist for comparison; they map to RENDERER.md §6.3's `shader_mode` hybrid/sync (the
+  settings wiring belongs to the settings owner: knob listed, not added here; async-skip is not implemented).
+- **Disk cache:** `<root>/<epoch>/pipelines.bin` (VkPipelineCache blob, used only when its header matches the driver)
+  and `recipes.bin` (the specialised pipelines a run needed, first-seen order), with the epoch over our shaders' SPIR-V
+  and the driver identity (RENDERER.md §7.2) and older epochs pruned. Root: host `NGB_PGRAPH_CACHE_DIR`, else
+  `~/Library/Caches/ngb-switch/pipelines` or `$XDG_CACHE_HOME`/`~/.cache`; Switch `sdmc:/switch/ngb-switch/cache/pipelines`.
+  Runtime, game-derived files: never committed or shipped. Saved by the worker every 64 new pipelines or 60 s and at
+  close. Opening the cache prewarms every recipe on the worker.
+- **Hook for ADR 0030 item (i):** `VkNvRenderer::prewarm_recipes()` plus `wait_pipelines()` build every recorded
+  pipeline before first use; an install-time or first-run prebuild calls them.
+- **Tests (synthetic):** golden `nv_combiner_grid` (48 random 1-8 stage configurations, CPU reference) drawn with the
+  specialised pipelines and with the uber combiner (max delta 1), every stream on both, the async fallback, and a disk
+  round trip on an in-memory file system that prewarms every recipe before the first draw.
+- **Measured:** see the PR. Cache hits come from VK_EXT_pipeline_creation_feedback where the driver reports them
+  (MoltenVK reports none; its warm compiles are about 2.6x faster).
+- Console: **not run** (unverified): NXVK spec-constant support and compile times are to be measured there.

@@ -2,10 +2,12 @@
 #include "vk_renderer.hpp"
 
 #include "../gfx/combiner_glsl.hpp"
+#include "../gfx/pipeline_cache.hpp"
 
 #include "pgraph_frag_spv.h"  // generated at build time from our shaders (src/pgraph/Makefile); never committed
 #include "pgraph_vert_spv.h"
 #include "pgraph_ff_vert_spv.h"
+#include "pgraph_spec_frag_spv.h"
 
 #include <algorithm>
 #include <chrono>
@@ -167,6 +169,7 @@ VkShared VkNvRenderer::shared() const {
     s.queue = queue_;
     s.queue_lock = qlock_;
     s.anisotropy = aniso_;
+    s.creation_feedback = feedback_;
     s.texture_bc = bc_feature_;
     return s;
 }
@@ -236,8 +239,13 @@ bool VkNvRenderer::open(PFN_vkGetInstanceProcAddr gipa) {
     std::vector<VkExtensionProperties> de(dn);
     vk_.EnumerateDeviceExtensionProperties(phys_, nullptr, &dn, de.data());
     std::vector<const char*> dexts;
-    for (const auto& e : de)
+    for (const auto& e : de) {
         if (!std::strcmp(e.extensionName, "VK_KHR_portability_subset")) dexts.push_back("VK_KHR_portability_subset");
+        if (!std::strcmp(e.extensionName, "VK_EXT_pipeline_creation_feedback")) {
+            dexts.push_back("VK_EXT_pipeline_creation_feedback");   // pipeline-cache hit counts (ADR 0028)
+            feedback_ = true;
+        }
+    }
     const float prio = 1.0f;
     VkDeviceQueueCreateInfo qci{VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO};
     qci.queueFamilyIndex = qfi_;
@@ -271,6 +279,7 @@ bool VkNvRenderer::open_shared(const VkShared& s) {
     queue_ = s.queue;
     qlock_ = s.queue_lock;
     aniso_ = s.anisotropy;
+    feedback_ = s.creation_feedback;
     bc_feature_ = s.texture_bc;
     own_ = false;
     if (!gipa_ || !inst_ || !phys_ || !dev_) return fail("shared device", VK_ERROR_INITIALIZATION_FAILED);
@@ -414,6 +423,15 @@ bool VkNvRenderer::init_common() {
     smi.codeSize = sizeof(kPgraphFfVertSpv);
     smi.pCode = kPgraphFfVertSpv;
     if ((r = vk_.CreateShaderModule(dev_, &smi, nullptr, &ffvs_)) != VK_SUCCESS) return fail("FF vertex shader", r);
+    smi.codeSize = sizeof(kPgraphSpecFragSpv);
+    smi.pCode = kPgraphSpecFragSpv;
+    if ((r = vk_.CreateShaderModule(dev_, &smi, nullptr, &specfs_)) != VK_SUCCESS) return fail("specialised combiner", r);
+    {   // An empty pipeline cache until open_pipeline_cache() replaces it with the one on disk.
+        VkPipelineCacheCreateInfo pci{VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO};
+        if (vk_.CreatePipelineCache(dev_, &pci, nullptr, &pcache_) != VK_SUCCESS) pcache_ = VK_NULL_HANDLE;
+    }
+    pstats_.feedback = feedback_;
+    start_worker();
 
     if (!create_buffer(kVtxRing, kVtxUsage, &vtx_) ||
         !create_buffer(kIdxRing, VK_BUFFER_USAGE_INDEX_BUFFER_BIT, &idx_) ||
@@ -441,6 +459,8 @@ bool VkNvRenderer::init_common() {
 }
 
 void VkNvRenderer::close() {
+    stop_worker();
+    if (dev_ && ok_ && cache_fs_) save_pipeline_cache();
     if (!dev_) {
         if (own_ && inst_ && vk_.DestroyInstance) vk_.DestroyInstance(inst_, nullptr);
         inst_ = VK_NULL_HANDLE;
@@ -480,6 +500,10 @@ void VkNvRenderer::close() {
         if (spare_.qpool) vk_.DestroyQueryPool(dev_, spare_.qpool, nullptr);
         if (vs_) vk_.DestroyShaderModule(dev_, vs_, nullptr);
         if (ffvs_) vk_.DestroyShaderModule(dev_, ffvs_, nullptr);
+        if (specfs_) vk_.DestroyShaderModule(dev_, specfs_, nullptr);
+        for (auto& d : wdone_)
+            if (d.pipe) vk_.DestroyPipeline(dev_, d.pipe, nullptr);
+        if (pcache_) vk_.DestroyPipelineCache(dev_, pcache_, nullptr);
         if (fs_) vk_.DestroyShaderModule(dev_, fs_, nullptr);
         if (dpool_) vk_.DestroyDescriptorPool(dev_, dpool_, nullptr);
         if (pl_) vk_.DestroyPipelineLayout(dev_, pl_, nullptr);
@@ -497,7 +521,17 @@ void VkNvRenderer::close() {
     textures_.clear();
     graveyard_.clear();
     tex_bytes_ = 0;
-    vs_ = fs_ = ffvs_ = VK_NULL_HANDLE;
+    vs_ = fs_ = ffvs_ = specfs_ = VK_NULL_HANDLE;
+    pcache_ = VK_NULL_HANDLE;
+    wdone_.clear();
+    wq_.clear();
+    requested_.clear();
+    spec_tab_.clear();
+    spec_ids_.clear();
+    spec_words_.clear();
+    spec_id_ = 0;
+    recipes_.clear();
+    cache_fs_ = nullptr;
     dpool_ = VK_NULL_HANDLE;
     pl_ = VK_NULL_HANDLE;
     dsl_ = VK_NULL_HANDLE;
@@ -1021,9 +1055,34 @@ VkNvRenderer::Img* VkNvRenderer::target(const NvSurface& s) {
     return &it->second;
 }
 
+VkRenderPass VkNvRenderer::render_pass_of(const PipeKey& k) {
+    const VkSampleCountFlagBits psamples = static_cast<VkSampleCountFlagBits>(std::get<7>(k));
+    const unsigned zfmt = std::get<6>(k);
+    return zfmt ? render_pass_for(zeta_vk_format(zfmt), psamples) : render_pass_for(VK_FORMAT_UNDEFINED, psamples);
+}
+
 VkPipeline VkNvRenderer::pipeline(const PipeKey& k) {
     auto it = pipes_.find(k);
     if (it != pipes_.end()) return it->second;
+    const VkRenderPass rp = render_pass_of(k);
+    if (!rp) return VK_NULL_HANDLE;
+    double took = 0;
+    int hit = -1;
+    VkPipeline p = build_pipeline(k, rp, nullptr, &took, &hit);
+    work_.pipeline_ms += took;
+    work_.pipeline_max_ms = std::max(work_.pipeline_max_ms, took);
+    if (hit > 0) ++pstats_.cache_hits;
+    else if (hit == 0) ++pstats_.cache_misses;
+    if (!p) {
+        fail("vkCreateGraphicsPipelines", VK_ERROR_INITIALIZATION_FAILED);
+        return VK_NULL_HANDLE;
+    }
+    pipes_.emplace(k, p);
+    return p;
+}
+
+VkPipeline VkNvRenderer::build_pipeline(const PipeKey& k, VkRenderPass rp, const std::int32_t* spec, double* took_ms,
+                                        int* cache_hit) const {
     VkPipelineShaderStageCreateInfo st[2]{};
     st[0].sType = st[1].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
     st[0].stage = VK_SHADER_STAGE_VERTEX_BIT;
@@ -1031,10 +1090,10 @@ VkPipeline VkNvRenderer::pipeline(const PipeKey& k) {
     st[0].pName = "main";
     // FF vertex shader (ADR 0028): specialised to the draw's variant; no vertex inputs (it reads the storage buffer).
     const std::uint32_t ffk = std::get<8>(k);
-    const std::int32_t spec[4] = {static_cast<std::int32_t>(ffk & 1), static_cast<std::int32_t>((ffk >> 1) & 7),
-                                  static_cast<std::int32_t>((ffk >> 4) & 1), static_cast<std::int32_t>((ffk >> 5) & 1)};
+    const std::int32_t vspec[4] = {static_cast<std::int32_t>(ffk & 1), static_cast<std::int32_t>((ffk >> 1) & 7),
+                                   static_cast<std::int32_t>((ffk >> 4) & 1), static_cast<std::int32_t>((ffk >> 5) & 1)};
     const VkSpecializationMapEntry sme[4] = {{0, 0, 4}, {1, 4, 4}, {2, 8, 4}, {3, 12, 4}};
-    VkSpecializationInfo si{4, sme, sizeof spec, spec};
+    VkSpecializationInfo si{4, sme, sizeof vspec, vspec};
     if (ffk) {
         st[0].module = ffvs_;
         if (!(ffk & (1u << 30))) st[0].pSpecializationInfo = &si;   // bit 30: the unspecialised uber FF shader
@@ -1042,6 +1101,14 @@ VkPipeline VkNvRenderer::pipeline(const PipeKey& k) {
     st[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT;
     st[1].module = fs_;
     st[1].pName = "main";
+    // Specialised combiner (ADR 0028 option 4): the stage configuration as specialisation constants.
+    VkSpecializationMapEntry fme[gfx::kSpecConstants];
+    for (std::uint32_t i = 0; i < gfx::kSpecConstants; ++i) fme[i] = {i, 4 * i, 4};
+    VkSpecializationInfo fsi{static_cast<std::uint32_t>(gfx::kSpecConstants), fme, 4 * gfx::kSpecConstants, spec};
+    if (spec) {
+        st[1].module = specfs_;
+        st[1].pSpecializationInfo = &fsi;
+    }
     VkVertexInputBindingDescription vb{0, sizeof(NvVertex), VK_VERTEX_INPUT_RATE_VERTEX};
     VkVertexInputAttributeDescription va[8];
     for (std::uint32_t i = 0; i < 7; ++i) va[i] = {i, 0, VK_FORMAT_R32G32B32A32_SFLOAT, 16 * i};
@@ -1114,24 +1181,343 @@ VkPipeline VkNvRenderer::pipeline(const PipeKey& k) {
     gi.pColorBlendState = &cb;
     gi.pDynamicState = &ds;
     gi.layout = pl_;
-    gi.renderPass = render_pass_for(VK_FORMAT_UNDEFINED, psamples);
-    if (zfmt) {
-        gi.pDepthStencilState = &dss;
-        gi.renderPass = render_pass_for(zeta_vk_format(zfmt), psamples);
-        if (!gi.renderPass) return VK_NULL_HANDLE;
-    }
+    gi.renderPass = rp;
+    if (zfmt) gi.pDepthStencilState = &dss;
+    // Pipeline-cache hit or miss (VK_EXT_pipeline_creation_feedback, when the device has it).
+    VkPipelineCreationFeedbackEXT fb{}, fbs[2]{};
+    VkPipelineCreationFeedbackCreateInfoEXT fci{VK_STRUCTURE_TYPE_PIPELINE_CREATION_FEEDBACK_CREATE_INFO_EXT};
+    fci.pPipelineCreationFeedback = &fb;
+    fci.pipelineStageCreationFeedbackCount = 2;
+    fci.pPipelineStageCreationFeedbacks = fbs;
+    if (feedback_) gi.pNext = &fci;
     VkPipeline p = VK_NULL_HANDLE;
     const auto t0 = std::chrono::steady_clock::now();
-    const VkResult r = vk_.CreateGraphicsPipelines(dev_, VK_NULL_HANDLE, 1, &gi, nullptr, &p);
-    const double took = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
-    work_.pipeline_ms += took;
-    work_.pipeline_max_ms = std::max(work_.pipeline_max_ms, took);
-    if (r != VK_SUCCESS) {
-        fail("vkCreateGraphicsPipelines", r);
-        return VK_NULL_HANDLE;
+    const VkResult r = vk_.CreateGraphicsPipelines(dev_, pcache_, 1, &gi, nullptr, &p);
+    *took_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    *cache_hit = -1;
+    if (feedback_ && (fb.flags & VK_PIPELINE_CREATION_FEEDBACK_VALID_BIT_EXT))
+        *cache_hit = (fb.flags & VK_PIPELINE_CREATION_FEEDBACK_APPLICATION_PIPELINE_CACHE_HIT_BIT_EXT) ? 1 : 0;
+    return r == VK_SUCCESS ? p : VK_NULL_HANDLE;
+}
+
+// ---- Specialised combiner pipelines: ids, the compile worker, the disk cache (ADR 0028 option 4) -----------------
+
+std::size_t VkNvRenderer::SpecHash::operator()(const gfx::SpecConstants& k) const {
+    return static_cast<std::size_t>(gfx::hash64_fast(k.data(), sizeof k));
+}
+
+std::uint32_t VkNvRenderer::spec_id_of(const gfx::SpecConstants& k) {
+    auto it = spec_ids_.find(k);
+    if (it == spec_ids_.end()) {
+        spec_tab_.push_back(k);
+        it = spec_ids_.emplace(k, static_cast<std::uint32_t>(spec_tab_.size())).first;
     }
-    pipes_.emplace(k, p);
-    return p;
+    return it->second;
+}
+
+std::uint32_t VkNvRenderer::spec_id(const std::vector<std::uint32_t>& words) {
+    if (spec_id_ && words == spec_words_) return spec_id_;   // consecutive draws usually share the combiner state
+    gfx::SpecConstants k;
+    gfx::pack_spec_constants(words, &k);
+    spec_words_ = words;
+    spec_id_ = spec_id_of(k);
+    return spec_id_;
+}
+
+void VkNvRenderer::start_worker() {
+    stop_worker();
+    wstop_ = false;
+    worker_ = std::thread([this] { worker_main(); });
+}
+
+void VkNvRenderer::stop_worker() {
+    if (!worker_.joinable()) return;
+    {
+        std::lock_guard<std::mutex> g(wmu_);
+        wstop_ = true;
+        wq_.clear();
+    }
+    wcv_.notify_all();
+    worker_.join();
+    drain_done();
+}
+
+// Builds queued pipelines one at a time, off the render thread. The pipeline cache is internally synchronised; the
+// render passes were created by the render thread before the request was queued.
+void VkNvRenderer::worker_main() {
+    for (;;) {
+        SpecReq q;
+        {
+            std::unique_lock<std::mutex> g(wmu_);
+            wcv_.wait(g, [&] { return wstop_ || !wq_.empty() || save_pending_; });
+            if (wstop_) return;
+            if (save_pending_) {
+                std::vector<std::vector<std::uint8_t>> r;
+                r.swap(save_recipes_);
+                save_pending_ = false;
+                ++wbusy_;
+                g.unlock();
+                write_cache(r);
+                g.lock();
+                --wbusy_;
+                widle_.notify_all();
+                continue;
+            }
+            q = wq_.front();
+            wq_.pop_front();
+            ++wbusy_;
+        }
+        SpecDone d;
+        d.key = q.key;
+        d.prewarm = q.prewarm;
+        d.pipe = build_pipeline(q.key, q.rp, q.spec.data(), &d.ms, &d.hit);
+        {
+            std::lock_guard<std::mutex> g(wmu_);
+            wdone_.push_back(d);
+            --wbusy_;
+            wdone_any_.store(true, std::memory_order_release);
+        }
+        widle_.notify_all();
+    }
+}
+
+void VkNvRenderer::request(const PipeKey& k, const gfx::SpecConstants& spec, bool prewarm) {
+    if (!requested_.insert(k).second) return;
+    SpecReq q;
+    q.key = k;
+    q.rp = render_pass_of(k);
+    q.spec = spec;
+    q.prewarm = prewarm;
+    if (!q.rp) return;
+    ++pstats_.spec_requested;
+    if (cache_fs_ && !prewarm) recipes_.emplace(encode_req(k, spec), static_cast<std::uint32_t>(recipes_.size()));
+    if (spec_mode_ == SpecPipelines::Sync || !worker_.joinable()) {
+        SpecDone d;
+        d.key = k;
+        d.pipe = build_pipeline(k, q.rp, spec.data(), &d.ms, &d.hit);
+        std::lock_guard<std::mutex> g(wmu_);
+        wdone_.push_back(d);
+        wdone_any_.store(true, std::memory_order_release);
+        return;
+    }
+    {
+        std::lock_guard<std::mutex> g(wmu_);
+        wq_.push_back(q);
+    }
+    wcv_.notify_one();
+}
+
+void VkNvRenderer::drain_done() {
+    if (!wdone_any_.load(std::memory_order_acquire)) return;
+    std::vector<SpecDone> done;
+    {
+        std::lock_guard<std::mutex> g(wmu_);
+        done.swap(wdone_);
+        wdone_any_.store(false, std::memory_order_relaxed);
+    }
+    for (const SpecDone& d : done) {
+        if (!d.pipe) {
+            ++pstats_.spec_failed;   // stays requested: the uber pipeline keeps drawing it
+            continue;
+        }
+        if (!pipes_.emplace(d.key, d.pipe).second) {
+            vk_.DestroyPipeline(dev_, d.pipe, nullptr);
+            continue;
+        }
+        ++pstats_.spec_built;
+        if (d.prewarm) ++pstats_.prewarmed;
+        pstats_.spec_compile_ms += d.ms;
+        pstats_.spec_compile_max_ms = std::max(pstats_.spec_compile_max_ms, d.ms);
+        if (d.hit > 0) ++pstats_.cache_hits;
+        else if (d.hit == 0) ++pstats_.cache_misses;
+    }
+}
+
+void VkNvRenderer::wait_pipelines() {
+    {
+        std::unique_lock<std::mutex> g(wmu_);
+        widle_.wait(g, [&] { return wq_.empty() && wbusy_ == 0 && !save_pending_; });
+    }
+    drain_done();
+}
+
+VkNvRenderer::PipelineStats VkNvRenderer::pipeline_stats() const { return pstats_; }
+
+// Request record (recipes.bin): version, the pipeline key's fields, the specialisation constants.
+std::vector<std::uint8_t> VkNvRenderer::encode_req(const PipeKey& k, const gfx::SpecConstants& spec) {
+    std::vector<std::uint8_t> b;
+    auto put = [&](std::uint64_t v, int n) {
+        for (int i = 0; i < n; ++i) b.push_back(static_cast<std::uint8_t>(v >> (8 * i)));
+    };
+    put(1, 4);
+    put(std::get<0>(k) ? 1 : 0, 4);
+    put(std::get<1>(k), 4);
+    put(std::get<2>(k), 4);
+    put(std::get<3>(k), 4);
+    put(std::get<4>(k), 4);
+    put(std::get<5>(k), 8);
+    put(std::get<6>(k), 4);
+    put(std::get<7>(k), 4);
+    put(std::get<8>(k), 4);
+    for (std::int32_t v : spec) put(static_cast<std::uint32_t>(v), 4);
+    return b;
+}
+
+bool VkNvRenderer::decode_req(const std::vector<std::uint8_t>& b, PipeKey* k, gfx::SpecConstants* spec) {
+    if (b.size() != 4 * 9 + 8 + 4 * gfx::kSpecConstants) return false;
+    std::size_t at = 0;
+    auto get = [&](int n) {
+        std::uint64_t v = 0;
+        for (int i = 0; i < n; ++i) v |= std::uint64_t(b[at + static_cast<std::size_t>(i)]) << (8 * i);
+        at += static_cast<std::size_t>(n);
+        return v;
+    };
+    if (get(4) != 1) return false;
+    const bool blend = get(4) != 0;
+    const auto sf = static_cast<std::uint32_t>(get(4)), df = static_cast<std::uint32_t>(get(4));
+    const auto eq = static_cast<std::uint32_t>(get(4)), mask = static_cast<std::uint32_t>(get(4));
+    const std::uint64_t zk = get(8);
+    const auto zf = static_cast<unsigned>(get(4)), samples = static_cast<unsigned>(get(4));
+    const auto ffk = static_cast<std::uint32_t>(get(4));
+    for (auto& v : *spec) v = static_cast<std::int32_t>(static_cast<std::uint32_t>(get(4)));
+    if (samples != 1 && samples != 2 && samples != 4) return false;
+    if (zf > 2) return false;
+    *k = PipeKey{blend, sf, df, eq, mask, zk, zf, samples, ffk, 0u};
+    return true;
+}
+
+namespace {
+gfx::Key128 blob_key() { return gfx::key128("vk-pipeline-cache", 17); }
+}  // namespace
+
+bool VkNvRenderer::open_pipeline_cache(gfx::FileSystem& fs, const std::string& root) {
+    if (!ok_) return false;
+    VkPhysicalDeviceProperties props;
+    vk_.GetPhysicalDeviceProperties(phys_, &props);
+    gfx::DriverIdentity drv;
+    drv.vendor_id = props.vendorID;
+    drv.device_id = props.deviceID;
+    drv.driver_version = props.driverVersion;
+    std::memcpy(drv.pipeline_cache_uuid.data(), props.pipelineCacheUUID, VK_UUID_SIZE);
+    // Epoch directory (RENDERER.md §7.2): our shaders' SPIR-V, the recipe format and the driver; any change starts an
+    // empty directory and the older ones are pruned.
+    gfx::CacheVersionInputs ver;
+    ver.translator_version = "ngb-pgraph recipes 1";
+    ver.backend_id = "vk";
+    ver.driver = drv;
+    {
+        std::uint64_t h = gfx::hash64_fast(kPgraphVertSpv, sizeof kPgraphVertSpv);
+        h = gfx::hash64_fast(kPgraphFfVertSpv, sizeof kPgraphFfVertSpv, h);
+        h = gfx::hash64_fast(kPgraphFragSpv, sizeof kPgraphFragSpv, h);
+        h = gfx::hash64_fast(kPgraphSpecFragSpv, sizeof kPgraphSpecFragSpv, h);
+        ver.uber_version = std::to_string(h);
+    }
+    const std::string epoch = gfx::cache_epoch(ver);
+    const std::string dir = gfx::epoch_dir(root, epoch);
+    cache_fs_ = &fs;
+    cache_dir_ = dir;
+    last_save_ = std::chrono::steady_clock::now();
+    fs.make_dirs(dir);
+    gfx::prune_old_epochs(fs, root, epoch);
+    // L2: the VkPipelineCache blob, used only when its header names this driver (vendor, device, cache UUID).
+    gfx::BlobCache l2(fs, gfx::join_path(dir, gfx::file_name_of(gfx::CacheKind::Pipelines)), gfx::CacheKind::Pipelines,
+                      gfx::kCacheReadCap);
+    l2.load();
+    const std::vector<std::uint8_t>* blob = l2.peek(blob_key());
+    if (blob && gfx::vk_pipeline_cache_header_matches(*blob, drv)) {
+        VkPipelineCacheCreateInfo pci{VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO};
+        pci.initialDataSize = blob->size();
+        pci.pInitialData = blob->data();
+        VkPipelineCache c = VK_NULL_HANDLE;
+        if (vk_.CreatePipelineCache(dev_, &pci, nullptr, &c) == VK_SUCCESS) {
+            // Pipelines already built went into the old cache; nothing reads it after this point on this thread, and
+            // the worker is idle (open_pipeline_cache runs before drawing).
+            wait_pipelines();
+            if (pcache_) vk_.DestroyPipelineCache(dev_, pcache_, nullptr);
+            pcache_ = c;
+            pstats_.cache_loaded_bytes = blob->size();
+        }
+    }
+    // L3: recipes of the specialised pipelines earlier runs needed.
+    gfx::BlobCache l3(fs, gfx::join_path(dir, gfx::file_name_of(gfx::CacheKind::Recipes)), gfx::CacheKind::Recipes,
+                      gfx::kCacheReadCap);
+    l3.load();
+    recipes_loaded_.clear();
+    for (const gfx::Key128& key : l3.keys_lru_first())
+        if (const auto* r = l3.peek(key)) recipes_loaded_.push_back(*r);
+    pstats_.recipes_loaded = recipes_loaded_.size();
+    for (const auto& r : recipes_loaded_) recipes_.emplace(r, static_cast<std::uint32_t>(recipes_.size()));
+    prewarm_recipes();
+    return true;
+}
+
+std::size_t VkNvRenderer::prewarm_recipes() {
+    if (!ok_ || spec_mode_ == SpecPipelines::Off) return 0;
+    std::size_t n = 0;
+    for (const auto& r : recipes_loaded_) {
+        PipeKey k;
+        gfx::SpecConstants spec;
+        if (!decode_req(r, &k, &spec)) continue;
+        std::get<9>(k) = spec_id_of(spec);
+        const std::size_t before = pstats_.spec_requested;
+        request(k, spec, true);
+        n += pstats_.spec_requested - before;
+    }
+    return n;
+}
+
+std::vector<std::vector<std::uint8_t>> VkNvRenderer::ordered_recipes() const {
+    std::vector<std::pair<std::uint32_t, const std::vector<std::uint8_t>*>> order;
+    for (const auto& r : recipes_) order.emplace_back(r.second, &r.first);
+    std::sort(order.begin(), order.end());
+    std::vector<std::vector<std::uint8_t>> out;
+    out.reserve(order.size());
+    for (const auto& o : order) out.push_back(*o.second);
+    return out;
+}
+
+// Writes pipelines.bin (the VkPipelineCache blob) and recipes.bin (first-seen order) atomically (BlobCache::flush).
+// Touches only the pipeline cache (internally synchronised) and the files: the worker may call it. Returns the blob size
+// (0 on failure).
+std::uint64_t VkNvRenderer::write_cache(const std::vector<std::vector<std::uint8_t>>& recipes) const {
+    if (!cache_fs_ || !dev_ || !pcache_) return 0;
+    std::size_t size = 0;
+    if (vk_.GetPipelineCacheData(dev_, pcache_, &size, nullptr) != VK_SUCCESS || size == 0) return 0;
+    std::vector<std::uint8_t> blob(size);
+    if (vk_.GetPipelineCacheData(dev_, pcache_, &size, blob.data()) != VK_SUCCESS) return 0;
+    blob.resize(size);
+    gfx::BlobCache l2(*cache_fs_, gfx::join_path(cache_dir_, gfx::file_name_of(gfx::CacheKind::Pipelines)),
+                      gfx::CacheKind::Pipelines, gfx::kCacheReadCap);
+    l2.put(blob_key(), blob);
+    bool ok = l2.flush();
+    gfx::BlobCache l3(*cache_fs_, gfx::join_path(cache_dir_, gfx::file_name_of(gfx::CacheKind::Recipes)),
+                      gfx::CacheKind::Recipes, gfx::kCacheReadCap);
+    for (const auto& r : recipes) l3.put(gfx::key128(r.data(), r.size()), r);
+    ok = l3.flush() && ok;
+    return ok ? size : 0;
+}
+
+bool VkNvRenderer::save_pipeline_cache() {
+    if (!cache_fs_) return false;
+    const std::uint64_t n = write_cache(ordered_recipes());
+    if (n) pstats_.cache_saved_bytes = n;
+    built_at_save_ = pstats_.spec_built;
+    last_save_ = std::chrono::steady_clock::now();
+    return n != 0;
+}
+
+void VkNvRenderer::maybe_save() {
+    if (!cache_fs_ || !worker_.joinable() || pstats_.spec_built == built_at_save_) return;
+    const auto now = std::chrono::steady_clock::now();
+    if (pstats_.spec_built - built_at_save_ < 64 && now - last_save_ < std::chrono::seconds(60)) return;
+    built_at_save_ = pstats_.spec_built;
+    last_save_ = now;
+    {
+        std::lock_guard<std::mutex> g(wmu_);
+        save_recipes_ = ordered_recipes();
+        save_pending_ = true;
+    }
+    wcv_.notify_one();
 }
 
 VkSampler VkNvRenderer::sampler(const gfx::NvTexStage& st, int levels) {
@@ -1477,8 +1863,26 @@ void VkNvRenderer::draw_internal(const NvSurface& s, const NvDrawState& st, cons
     }
     const PipeKey key{st.blend.enable, st.blend.sfactor, st.blend.dfactor, st.blend.equation, st.color_mask, zk,
                       zt ? s.zeta_format : 0u, static_cast<unsigned>(tgt->samples),
-                      ff ? (ff_specialise_ ? ff->variant.key() : 3u << 30) : 0u};
-    VkPipeline pipe = pipeline(key);
+                      ff ? (ff_specialise_ ? ff->variant.key() : 3u << 30) : 0u, 0u};
+    // Combiner: the specialised pipeline for this state when it is built, else the uber pipeline (UBO interpreter)
+    // while the worker compiles it (ADR 0028 option 4).
+    gfx::pack_uber_state(st.combiner, st.fog_color, &words_);
+    VkPipeline pipe = VK_NULL_HANDLE;
+    if (spec_mode_ != SpecPipelines::Off) {
+        drain_done();
+        PipeKey sk = key;
+        std::get<9>(sk) = spec_id(words_);
+        auto it = pipes_.find(sk);
+        if (it == pipes_.end()) {
+            request(sk, spec_tab_[std::get<9>(sk) - 1], false);
+            drain_done();   // Sync: built just now
+            it = pipes_.find(sk);
+        }
+        if (it != pipes_.end()) pipe = it->second;
+    }
+    if (pipe) ++pstats_.spec_draws;
+    else ++pstats_.uber_draws;
+    if (!pipe) pipe = pipeline(key);
     if (!pipe) return;
     // Scissor first: an empty one draws nothing, so nothing is written into the rings for it.
     IRect sc = st.scissor;
@@ -1551,8 +1955,7 @@ void VkNvRenderer::draw_internal(const NvSurface& s, const NvDrawState& st, cons
         vk_.UpdateDescriptorSets(dev_, 8, w, 0, nullptr);
         dcache_.emplace(dk, set);
     }
-    // Combiner state: written once per distinct state per context (consecutive draws usually share it).
-    gfx::pack_uber_state(st.combiner, st.fog_color, &words_);
+    // Combiner state (packed above): written once per distinct state per context (consecutive draws usually share it).
     VkDeviceSize uoff;
     if (last_uoff_ != kNoOffset && words_ == last_words_) {
         uoff = last_uoff_;
@@ -1698,6 +2101,8 @@ bool VkNvRenderer::snapshot(const NvSurface& s, GpuFrame* out, VkImage avoid) {
     }
     evict_targets();
     if (!resolve(s)) return false;
+    drain_done();
+    maybe_save();
     auto it = targets_.find(skey(s.color_offset, s.w, s.h));
     if (it == targets_.end()) return false;
     Img& src = it->second;

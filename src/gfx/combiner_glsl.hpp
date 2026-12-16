@@ -9,6 +9,7 @@
 #pragma once
 #include "combiner.hpp"
 
+#include <array>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -48,5 +49,13 @@ std::vector<std::uint32_t> pack_uber_state(const CombinerConfig& cfg, const Vec4
 // Same, into *out (cleared first; its capacity is reused: no allocation per draw).
 void pack_uber_state(const CombinerConfig& cfg, const Vec4& fog_color, std::vector<std::uint32_t>* out);
 std::uint32_t pack_input_word(const Input& in);
+
+// Specialisation constants of the specialised combiner shader (ADR 0028 option 4; ids in
+// src/pgraph/shaders/make_spec_combiner.sh): the configuration words of pack_uber_state without the per-draw constants
+// (c0/c1, fog colour), with the stages beyond num_stages zeroed so equivalent states share one pipeline.
+constexpr std::size_t kSpecConstants = 3 + 8 * 16 + 7;
+using SpecConstants = std::array<std::int32_t, kSpecConstants>;
+// From the words pack_uber_state wrote.
+void pack_spec_constants(const std::vector<std::uint32_t>& uber_words, SpecConstants* out);
 
 }  // namespace ngb::gfx

@@ -184,6 +184,24 @@ TEST(golden_streams_cpu_reference) {
     }
 }
 
+TEST(combiner_grid_cpu_reference) {
+    // ADR 0028: the golden the Vulkan test compares the specialised and the uber combiner pipelines with.
+    NvCpuRenderer r;
+    const NvSurface s = ngbt_nv::combiner_grid(r);
+    Image img;
+    CHECK(r.read(s, &img));
+    const std::string path = "golden/nv_combiner_grid.pam";
+    if (std::getenv("NGB_BLESS")) {
+        CHECK(write_file_bytes(path, encode_pam(img)));
+        return;
+    }
+    std::vector<std::uint8_t> bytes;
+    Image gold;
+    CHECK_MSG(read_file_bytes(path, &bytes) && decode_pam(bytes, &gold), path);
+    const CompareResult cr = compare_images(img, gold, nullptr, 1);
+    CHECK_MSG(cr.pass(1), "combiner grid max delta " + std::to_string(cr.max_delta));
+}
+
 TEST(render_to_texture) {
     // The target is sampled, not the green bytes in guest memory at its address.
     ngbt_nv::Stream t = ngbt_nv::scene_rtt();

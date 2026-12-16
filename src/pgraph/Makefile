@@ -17,7 +17,7 @@ VK_INC := $(shell pkg-config --cflags vulkan 2>/dev/null || (test -d /opt/homebr
 HAVE_VK := $(shell echo '\#include <vulkan/vulkan.h>' | $(CXX) $(VK_INC) -E -x c++ - >/dev/null 2>&1 && echo yes)
 INC := -I$(BUILD)/gen $(VK_INC) -I../platform/mem
 GFX_SRC := $(addprefix $(G)/,hash.cpp combiner.cpp combiner_glsl.cpp image.cpp render_scale.cpp nv_vertex_program.cpp \
-           nv_texture.cpp nv_renderer.cpp kelvin.cpp)
+           nv_texture.cpp nv_renderer.cpp kelvin.cpp cache_fs.cpp pipeline_cache.cpp)
 HDR := $(wildcard *.hpp) $(wildcard $(G)/*.hpp) $(D)/nv2a.hpp $(T)/../gfx/nv_streams.hpp
 
 O := ../overlay
@@ -34,6 +34,13 @@ $(BUILD)/gen/pgraph_frag_spv.h: $(BUILD)/gen/pgraph.frag
 $(BUILD)/gen/pgraph_vert_spv.h: shaders/pgraph.vert
 	@mkdir -p $(BUILD)/gen
 	$(GLSLANG) -V --quiet --vn kPgraphVertSpv -o $@ $<
+# Specialised combiner (ADR 0028 option 4): the uber combiner with its configuration as specialisation constants.
+$(BUILD)/gen/pgraph_spec.frag: shaders/make_spec_combiner.sh shaders/make_pgraph_frag.sh shaders/pgraph_tex.glsl $(G)/shaders/uber_combiner.frag
+	@mkdir -p $(BUILD)/gen
+	sh shaders/make_spec_combiner.sh $(G)/shaders/uber_combiner.frag $(BUILD)/gen/spec_combiner.frag
+	sh shaders/make_pgraph_frag.sh $(BUILD)/gen/spec_combiner.frag shaders/pgraph_tex.glsl $@
+$(BUILD)/gen/pgraph_spec_frag_spv.h: $(BUILD)/gen/pgraph_spec.frag
+	$(GLSLANG) -V --quiet --vn kPgraphSpecFragSpv -o $@ $<
 $(BUILD)/gen/pgraph_ff_vert_spv.h: shaders/pgraph_ff.vert
 	@mkdir -p $(BUILD)/gen
 	$(GLSLANG) -V --quiet --vn kPgraphFfVertSpv -o $@ $<
@@ -50,12 +57,12 @@ $(BUILD)/test_pgraph_tap: $(T)/test_pgraph_tap.cpp pgraph_tap.cpp frame_dir.cpp 
 	$(CXX) $(CXXFLAGS) $(INC) -I$(D) $(T)/test_pgraph_tap.cpp pgraph_tap.cpp frame_dir.cpp $(D)/nv2a.cpp $(GFX_SRC) -o $@ -lpthread
 
 # Plain flags for the GPU test: MoltenVK/lavapipe under ASan are slow and noisy.
-$(BUILD)/test_vk_renderer: $(T)/test_vk_renderer.cpp vk_renderer.cpp $(GFX_SRC) $(HDR) $(BUILD)/gen/pgraph_frag_spv.h $(BUILD)/gen/pgraph_vert_spv.h $(BUILD)/gen/pgraph_ff_vert_spv.h
-	$(CXX) -std=c++17 -O2 -g -Wall -Wextra -Werror -Wno-missing-field-initializers $(INC) $(T)/test_vk_renderer.cpp vk_renderer.cpp $(GFX_SRC) -o $@ -ldl
+$(BUILD)/test_vk_renderer: $(T)/test_vk_renderer.cpp vk_renderer.cpp $(GFX_SRC) $(HDR) $(BUILD)/gen/pgraph_frag_spv.h $(BUILD)/gen/pgraph_vert_spv.h $(BUILD)/gen/pgraph_ff_vert_spv.h $(BUILD)/gen/pgraph_spec_frag_spv.h
+	$(CXX) -std=c++17 -O2 -g -Wall -Wextra -Werror -Wno-missing-field-initializers $(INC) $(T)/test_vk_renderer.cpp vk_renderer.cpp $(GFX_SRC) -o $@ -ldl -lpthread
 
 # Zero-copy present (ADR 0025 amendment 5): snapshot -> blit -> GPU overlay on an offscreen "swapchain" image.
 $(BUILD)/test_vk_present: $(T)/test_vk_present.cpp vk_renderer.cpp $(PRESENT_SRC) $(GFX_SRC) $(HDR) $(wildcard $(O)/*.hpp) \
-		$(BUILD)/gen/pgraph_frag_spv.h $(BUILD)/gen/pgraph_vert_spv.h $(BUILD)/gen/pgraph_ff_vert_spv.h $(BUILD)/gen/overlay_vert_spv.h $(BUILD)/gen/overlay_frag_spv.h
+		$(BUILD)/gen/pgraph_frag_spv.h $(BUILD)/gen/pgraph_vert_spv.h $(BUILD)/gen/pgraph_ff_vert_spv.h $(BUILD)/gen/pgraph_spec_frag_spv.h $(BUILD)/gen/overlay_vert_spv.h $(BUILD)/gen/overlay_frag_spv.h
 	$(CXX) -std=c++17 -O2 -g -Wall -Wextra -Werror -Wno-missing-field-initializers $(INC) $(T)/test_vk_present.cpp \
 		vk_renderer.cpp $(PRESENT_SRC) $(GFX_SRC) -o $@ -ldl -lpthread
 
@@ -67,8 +74,8 @@ test: $(BUILD)/test_pgraph_tap
 	else echo "vk_renderer: SKIP (no Vulkan headers or glslangValidator)"; fi
 
 # Local draw-path benchmark (not in CI): ms per synthetic frame shaped like the Chapter 1 averages.
-$(BUILD)/bench_vk_draws: $(T)/bench_vk_draws.cpp vk_renderer.cpp $(GFX_SRC) $(HDR) $(BUILD)/gen/pgraph_frag_spv.h $(BUILD)/gen/pgraph_vert_spv.h $(BUILD)/gen/pgraph_ff_vert_spv.h
-	$(CXX) -std=c++17 -O2 -g -Wall -Wextra -Werror -Wno-missing-field-initializers $(INC) $(T)/bench_vk_draws.cpp vk_renderer.cpp $(GFX_SRC) -o $@ -ldl
+$(BUILD)/bench_vk_draws: $(T)/bench_vk_draws.cpp vk_renderer.cpp $(GFX_SRC) $(HDR) $(BUILD)/gen/pgraph_frag_spv.h $(BUILD)/gen/pgraph_vert_spv.h $(BUILD)/gen/pgraph_ff_vert_spv.h $(BUILD)/gen/pgraph_spec_frag_spv.h
+	$(CXX) -std=c++17 -O2 -g -Wall -Wextra -Werror -Wno-missing-field-initializers $(INC) $(T)/bench_vk_draws.cpp vk_renderer.cpp $(GFX_SRC) -o $@ -ldl -lpthread
 bench: $(BUILD)/bench_vk_draws
 	@"$(CURDIR)/$(BUILD)/bench_vk_draws"
 
