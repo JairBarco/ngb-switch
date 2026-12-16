@@ -37,5 +37,6 @@ Start from [`0000-template.md`](0000-template.md).
 | 0023 | [M4 boot sequence, reserved guest space, per-thread registers, host boot harness](0023-m4-boot-sequence.md) | Accepted (2026-12-15, standing policy) |
 | 0024 | [Switch presenter: backend seam, libnx framebuffer first, Vulkan on NXVK later](0024-switch-presenter-backend.md) | Accepted (2026-12-15, standing policy) |
 | 0025 | [First renderer slice: PGRAPH method decoder rendered off the MMIO path](0025-pgraph-method-renderer.md) | Accepted (2026-12-15, standing policy) |
+| 0026 | [Compile and link profile of the game NRO (LTO, hidden lifted references; PGO and ordering plumbing)](0026-game-build-optimisation-profile.md) | Accepted (2026-12-15, standing policy) |
 
 Add a row when you add an ADR (rows from parallel PRs are merged by the maintainer).

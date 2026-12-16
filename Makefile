@@ -163,22 +163,22 @@ LIBDIRS  := $(PORTLIBS) $(LIBNX)
 #
 # Optimisation profile of the game build (ADR 0026; measured there, host and proxy). Override any of these on the
 # make command line, e.g. `make APP=ngb-switch NGB_GEN_DIR=<gen> NGB_LTO=0`:
-#   NGB_GEN_OPT     optimisation level of the lifted C (default -O2; -O3 measured no better, ADR 0009 A1)
+#   NGB_GEN_OPT     optimisation level of the lifted C (default -O2; -O3 measured no better, ADR 0009 A1, 0026)
 #   NGB_GEN_HIDDEN  1 (default): lifted files see every external declaration as hidden, so runtime globals they
 #                   read on every access (g_xbox_mem_offset, the entry countdown) are PC-relative, not GOT loads.
 #                   Safe because the NRO is one static PIE. 0 turns it off.
-#   NGB_LTO         rt (default): link-time optimisation for our runtime only; all: runtime + lifted C (needs
-#                   more link memory than a 6 GB build VM has, ADR 0026); 0: none
+#   NGB_LTO         all (default): link-time optimisation of the runtime and the lifted C together (link peak
+#                   about 1.6 GB, about +4 min of link on the real lift, ADR 0026); rt: our runtime only; 0: none
 #   NGB_LTO_FLAGS   the -flto flags used when NGB_LTO is on (default -flto=<online CPUs>; the link runs without
 #                   make's jobserver, see LD below)
 #   NGB_PGO_GEN     1: instrument the lifted C for a console training run (-fprofile-generate). Awaiting console.
 #   NGB_PGO_USE     directory of .gcda files from that run: -fprofile-use=<dir> -fprofile-correction on the lifted C
 #                   (ADR 0009 A6). Awaiting console.
 #   NGB_FUNC_ORDER  section ordering file for the linker (--section-ordering-file, binutils >= 2.43), the hot
-#                   functions of a console profile first. Awaiting console.
+#                   functions of a console profile first; crt0 is kept ahead of it. Awaiting console.
 NGB_GEN_OPT    ?= -O2
 NGB_GEN_HIDDEN ?= 1
-NGB_LTO        ?= rt
+NGB_LTO        ?= all
 NGB_LTO_FLAGS  ?= -flto=$(shell getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)
 NGB_PGO_GEN    ?= 0
 NGB_PGO_USE    ?=
@@ -213,7 +213,9 @@ ifneq ($(strip $(NGB_PGO_USE_ABS)),)
 GEN_CFLAGS  += -fprofile-use=$(NGB_PGO_USE_ABS) -fprofile-correction -Wno-missing-profile
 endif
 ifneq ($(strip $(NGB_FUNC_ORDER_ABS)),)
-LDFLAGS     += -Wl,--section-ordering-file=$(NGB_FUNC_ORDER_ABS)
+# The listed sections would otherwise go before libnx's crt0, which must stay at offset 0 of .text (the NRO header and
+# _start; nfsmw-nx's "keep _start first"). The build directory gets a copy with crt0 pinned first (rule below).
+LDFLAGS     += -Wl,--section-ordering-file=func_order.ld
 endif
 endif
 
@@ -268,6 +270,11 @@ $(GEN_OFILES): CFLAGS := $(GEN_CFLAGS)
 # src/gfx/render_scale.cpp throws on an unknown preset id (a programming error); with -fexceptions that is a
 # terminate() instead of a compile error. Everything else keeps -fno-exceptions.
 render_scale.o: CXXFLAGS += -fexceptions
+endif
+ifneq ($(strip $(NGB_FUNC_ORDER_ABS)),)
+$(OUTPUT).elf: func_order.ld
+func_order.ld: $(NGB_FUNC_ORDER_ABS)
+	@{ echo '.text : { KEEP (*(.crt0)) }'; cat $<; } > $@
 endif
 -include $(DEPENDS)
 
