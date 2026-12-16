@@ -19,6 +19,7 @@
 #include "ngb_rt.h"
 #include "posix_fault_host.hpp"
 #include "posix_vfs.hpp"
+#include "rt_fibers.hpp"
 #include "sched_adapter.hpp"
 #include "vblank.hpp"
 #include "scheduler.hpp"
@@ -65,10 +66,16 @@ struct Runtime {
 
 Runtime* g = nullptr;  // one boot per process
 
-void on_kernel_call(uint32_t ordinal, const ngb_rt_kregs*, const ngb_rt_kregs* out) {
+void on_kernel_call(uint32_t ordinal, const ngb_rt_kregs* in, const ngb_rt_kregs* out) {
     if (!g) return;
     BootReport& r = *g->rep;
     ++r.kernel_calls;
+    if (ordinal == 170 && in && g->kernel) {
+        // MmDeleteKernelStack(StackBase, StackLimit): XAPI's DeleteFiber frees a fiber's stack this way; release the
+        // host stacks of guest fibers that lived on it (rt_fibers.hpp). The arguments are still on the guest stack.
+        kshim::Kernel& kk = *g->kernel;
+        if (kk.mem.valid(in->esp + 4, 8)) rt::fibers_stack_freed(kk.mem.rd32(in->esp + 8), kk.mem.rd32(in->esp + 4));
+    }
     static const bool trace = std::getenv("NGB_BOOT_TRACE") != nullptr;  // every call, local log only
     if (trace) {
         char b[160];
@@ -420,6 +427,11 @@ std::string live_summary() {
     std::snprintf(b, sizeof b, "kernel_calls=%llu mmio_faults=%llu nv2a_kicks=%llu vblanks=%llu\n",
                   (unsigned long long)g->rep->kernel_calls, (unsigned long long)g->fault_log.total(),
                   (unsigned long long)g->devices.nv2a.stats().kicks, (unsigned long long)g->devices.nv2a.stats().vblanks);
+    s += b;
+    const rt::FiberStats fs = rt::fiber_stats();
+    std::snprintf(b, sizeof b, "guest fibers: switches=%llu started=%llu adopted=%llu recycled=%llu freed=%llu live=%llu\n",
+                  (unsigned long long)fs.switches, (unsigned long long)fs.started, (unsigned long long)fs.adopted,
+                  (unsigned long long)fs.recycled, (unsigned long long)fs.freed, (unsigned long long)fs.live);
     s += b;
     s += nv2a_summary(g->devices.nv2a, g->nv2a_methods);
     {
