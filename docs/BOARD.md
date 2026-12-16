@@ -7,24 +7,34 @@ Line format: `ID | title | owner agent | model | branch/PR | blocker`. Check PR 
 - B-01 | M5 stable-fps work | perf-engineer | opus | none | needs M4 and hardware
 - B-02 | M6 settings menu on hardware | settings-ux-engineer | sonnet | none | needs M4
 
-## Ready (end of project, founder 2026-12-16: do not start yet)
-- E-01 | Release: legal survey + ADR 0027 (release binary options), RECOMP-8/REL-1 update, AGENTS.md release rule update; compliant NRO (notices, source offer, checksums); DRAFT release only, publish on founder go | legal-steward, build-ci-engineer | opus | none | end of project
-- E-02 | Local test package + installer (`ngb install`, `--package-dir` to the founder's ISO folder, INSTALL.txt, switch-sd/ layout, zpack in boot path) | build-ci-engineer | opus | feat/package-installer, draft PR #82 | end of project; boot-path zpack needs compile check
-
 ## In progress (max 4 implementers)
-- P-31 | Renderer: draw-path hotspot, zero-copy present (#77), graphics options in overlay (F2: scale, filtering, AA) | gpu-renderer-engineer | opus | feat/present-zero-copy, draft PR #77 | none
-- P-32 | M4: scripted gameplay, movement, E:\ save written and loaded after restart | recomp-engineer | opus | feat/m4-play | none
-- P-33 | M6: language setting (auto from system), one all-languages NRO | settings-ux-engineer | sonnet | feat/language | none
-- P-34 | M5: real gameplay per-frame costs and runtime optimisations | perf-engineer | opus | feat/perf-gameplay | none
+- P-44 | M4: SIGBUS at ~89.8 s guest time on main (regression), bisect + fix | recomp-engineer | opus | fix/sigbus-90s | blocks long gameplay runs
+- P-45 | M4: walk to save point, E:\\ save written and loaded after restart | recomp-engineer | opus | fix/save-path | needs the SIGBUS fix
+- P-46 | ADR 0028: FF uber vertex shader, then spec-constant combiner pipelines with async compile + disk cache | gpu-renderer-engineer | opus | feat/adr0028 | none
+- P-47 | ADR 0030 items 4+5: SSE as NEON in the prelude, post-lift register pass with differential tests | recomp-engineer | opus | feat/regs-neon | none
 
 ## In review
-(none)
+- R-09 | Lift-time MMIO classification (PERF-11) | recomp-engineer | opus | feat/mmio-classify, PR #92 | Sonar fix in progress
+
+## Queued (ADR 0030 ranking, after the above)
+- Q-01 | PERF-10: push-buffer parse off the guest thread
+- Q-02 | Pipeline cache prewarm at install/first run (never shipped)
+- Q-03 | Hot-function link order, then PGO from a console profile
+- Q-04 | DXT as native BC1-3, palette/YUV in shader
+- Q-05 | Renderer honours fps lock 30/60 pacing; shadows/bloom/post/lower-detail knobs (from #98 review)
+- Q-06 | Renderer follow-ups: CPU-write detection, write-back on CPU read, tighter 2x test, two-sided colour, cube/3D textures, multi-rect window clips, FXAA
 
 ## Waiting founder
 - W-02 | Console run: everything in [CONSOLE_TEST_CHECKLIST.md](CONSOLE_TEST_CHECKLIST.md) | founder | - | none | final install test
-- W-06 | REL-1 / RECOMP-8: publish the standalone NRO (founder position relayed 2026-12-16); publish only on founder go for the final version | founder | - | none | end of project
+- W-06 | REL-1 / RECOMP-8: publish the standalone NRO; publish only on founder go | founder | - | none | end of project
+- W-07 | Overclock (optional, off by default): build it? AGENTS.md says anything that modifies the founder's hardware is never delegated; needs the founder's direct confirmation and an AGENTS.md update | founder | - | none | held
+
+## Ready (end of project, founder 2026-12-16)
+- E-01 | Release: legal survey + release ADR (0027 is audio; use the next free number), RECOMP-8/REL-1, AGENTS.md release rule, compliant NRO, DRAFT release only | legal-steward, build-ci-engineer | opus | none | end of project
+- E-02 | Local test package + installer | build-ci-engineer | opus | draft PR #82 | end of project
 
 ## Done
+- #84 language, #85 fresh-root boot + Switch relaunch, #87 gameplay perf G1, #88 draw path + zero-copy + graphics settings, #89 audio output, #90 input scripts/movement, #91 FF lighting/skinning + render-to-texture (character draws), #93 movie audio, #94 renderer perf + ADR 0028, #95 ADR2-Q6 overclock decision, #96 renderer memory budget, #97 ADR 0030, #98 control layouts + quality presets (ADR 0029)
 - P-35 | M4: USB OHCI + XID gamepad, scripted input; title menu reached; T:\ saves | recomp-engineer | opus | PR #68 (merged) | none
 - P-36 | M4: APU voice processor; Chapter 1 reached | recomp-engineer | opus | PR #76 (merged) | none
 - P-37 | Renderer slice 2 (depth, FF, mips, P8/YUV, GPU snapshot) | gpu-renderer-engineer | opus | PRs #70 #71 #73 #74 (merged) | none
