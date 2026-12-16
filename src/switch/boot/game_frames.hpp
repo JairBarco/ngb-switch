@@ -1,0 +1,72 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// The game NRO's renderer hookup (ADR 0025 first renderer slice, ADR 0024 presenter): the NV2A puller's methods go
+// through the PGRAPH tap (src/pgraph/pgraph_tap) to the Kelvin decoder (src/gfx/kelvin) on a render thread, drawn by
+//   - VkNvRenderer (src/pgraph/vk_renderer) on the device VkBackend opened on NXVK, in builds with NGB_VULKAN=1 and the
+//     compiled shaders (NGB_HAVE_PGRAPH_VK), or
+//   - NvCpuRenderer (src/gfx/nv_renderer), the CPU reference, otherwise (framebuffer presenter, or no shaders).
+// Each flip reads the presented colour surface back into a frame slot; the presenter thread takes the newest frame and
+// composites the overlay over it (Presenter::present_over). Slow and simple, as ADR 0025 says: bring-up, not speed.
+//
+// Portable: no libnx, so the host test drives it with the synthetic Kelvin streams (tests/boot/test_game_frames.cpp).
+#pragma once
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <mutex>
+#include <string>
+
+#include "../../overlay/raster.hpp"
+
+namespace ngb::pgraph {
+class PgraphTap;
+struct VkShared;
+}  // namespace ngb::pgraph
+
+namespace ngb::boot {
+
+class GameFrames {
+public:
+    enum class Kind : std::uint8_t { Off, Cpu, Vulkan };
+    struct Options {
+        unsigned ring_log2 = 20;   // PgraphTap ring: 1 Mi method records
+        int flip_wait_ms = 50;     // a flip waits this long at most for the render thread
+        std::function<void(const std::string&)> log;  // Kelvin's log (unimplemented methods); local only
+    };
+
+    GameFrames();
+    ~GameFrames();
+    GameFrames(const GameFrames&) = delete;
+    GameFrames& operator=(const GameFrames&) = delete;
+
+    // Starts the render thread on the CPU reference renderer.
+    bool start_cpu(const Options& o);
+    // Starts it on Vulkan with a device someone else owns (the presenter's VkBackend). Builds without
+    // NGB_HAVE_PGRAPH_VK return false with *err saying why.
+    bool start_vulkan(const pgraph::VkShared* dev, const Options& o, std::string* err);
+    static bool vulkan_built();
+
+    // Hands the tap to the NV2A model (dev::set_method_tap). Call before the boot attaches guest RAM to the model.
+    void install();
+    void stop();   // uninstalls the tap, joins the render thread, releases the renderer; idempotent
+
+    // Presenter thread: copies the newest flipped frame not taken yet into `out` (alpha forced opaque). False if none.
+    bool take(overlay::Image& out);
+
+    Kind kind() const;
+    static const char* kind_name(Kind k);
+    std::uint64_t flips() const;      // frames the render thread produced
+    std::string summary() const;      // one line of counters for the milestone log (no guest data)
+
+    // The VkQueue is externally synchronised (Vulkan spec): when the renderer shares the presenter's device and queue,
+    // the render thread holds this lock while it decodes (and may submit), and the presenter holds it around every
+    // Presenter call that reaches VkBackend.
+    static std::mutex& queue_lock();
+
+    pgraph::PgraphTap* tap();   // tests: feed synthetic methods
+
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};
+
+}  // namespace ngb::boot

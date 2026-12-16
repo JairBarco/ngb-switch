@@ -6,8 +6,13 @@
 #                              -> the hello NRO with the Vulkan presenter backend on NXVK (src/switch/present_vk),
 #                                 framebuffer as runtime fallback. Needs the NXVK toolchain image (docker/Dockerfile)
 #   make APP=ngb-switch NGB_GEN_DIR=<gen> [NGB_TOOLKIT_DIR=<toolkit>] [NGB_GEN_TYPES_H=<hdr>] -j<n>
-#                              -> the game NRO: lifted C + our runtime (what `ngb build` stage switch-build runs;
-#                                 CI uses NGB_GEN_DIR=tests/fixtures/synthetic_lift NGB_GEN_TYPES_H=fixture_types.h)
+#                              -> the game NRO: lifted C + our runtime, presenter, renderer (CPU reference renderer),
+#                                 overlay, input bridge (what `ngb build` stage switch-build runs; CI uses
+#                                 NGB_GEN_DIR=tests/fixtures/synthetic_lift NGB_GEN_TYPES_H=fixture_types.h)
+#   make APP=ngb-switch NGB_GEN_DIR=<gen> NGB_VULKAN=1 [NGB_SPV_DIR=<dir>] -j<n>
+#                              -> the same with the Vulkan presenter on NXVK (NXVK image) and, with NGB_SPV_DIR (the
+#                                 headers scripts/gen-pgraph-spv.sh writes), the Vulkan renderer on the same device
+#                                 (`ngb build --vulkan` does both)
 #   make APP=ngb-diag          -> only the diagnostics NRO
 #   make APP=ngb-sched         -> only the scheduler self-test/bench NRO (src/switch/sched + src/sched, ADR 0014)
 #   make ngb-vkprobe           -> Vulkan capability probe (src/switch/vkprobe). Needs the NXVK toolchain image
@@ -72,12 +77,20 @@ RT_DIRS     := src/recomp_rt src/kshim src/sched src/glue src/devices src/platfo
                src/switch/backend src/gfx src/overlay
 # The game NRO presents through the same stack as the hello NRO (ADR 0024) and runs the settings overlay (M6).
 SOURCES     := src/switch/boot src/core $(RT_DIRS) src/settings src/present src/switch/present
-INCLUDES    := src/core/include $(RT_DIRS) src/settings src/present src/switch/present
+INCLUDES    := src/core/include $(RT_DIRS) src/settings src/present src/switch/present src/pgraph
+# Renderer hookup (ADR 0025): the PGRAPH method tap; the Kelvin decoder and the CPU reference renderer are in src/gfx.
+SOURCE_FILES := src/pgraph/pgraph_tap.cpp
 ifeq ($(NGB_VULKAN),1)
 SOURCES     += src/switch/present_vk
 INCLUDES    += src/switch/present_vk
 NGB_NXVK    := 1
 BUILD       := build-game-vk
+# The Vulkan renderer needs its SPIR-V headers, generated on the host (no glslang in the images).
+ifneq ($(strip $(NGB_SPV_DIR)),)
+NGB_SPV_ABS ?= $(abspath $(NGB_SPV_DIR))
+export NGB_SPV_ABS
+SOURCE_FILES += src/pgraph/vk_renderer.cpp
+endif
 endif
 # Resolved once in the top-level make (relative to the repo or staged tree) and inherited by the recursive make.
 NGB_GEN_ABS ?= $(abspath $(NGB_GEN_DIR))
@@ -135,6 +148,13 @@ ifeq ($(APP)$(NGB_NXVK),ngb-switch1)
 CFLAGS   += -DVK_USE_PLATFORM_VI_NN -DNGB_HAVE_VULKAN=1 -fdata-sections
 CXXFLAGS += -DVK_USE_PLATFORM_VI_NN -DNGB_HAVE_VULKAN=1 -fdata-sections
 endif
+ifneq ($(strip $(NGB_SPV_ABS)),)
+ifeq ($(wildcard $(NGB_SPV_ABS)/pgraph_frag_spv.h)$(filter clean,$(MAKECMDGOALS)),)
+$(error NGB_SPV_DIR=$(NGB_SPV_DIR) has no pgraph_frag_spv.h; run scripts/gen-pgraph-spv.sh <dir> first)
+endif
+CFLAGS   += -I$(NGB_SPV_ABS) -DNGB_HAVE_PGRAPH_VK=1
+CXXFLAGS += -I$(NGB_SPV_ABS) -DNGB_HAVE_PGRAPH_VK=1
+endif
 LIBDIRS  := $(PORTLIBS) $(LIBNX)
 
 # Lifted C (game build only). Flags follow ngbrecomp's own build of the same generated code (its CMakeLists.txt,
@@ -142,7 +162,11 @@ LIBDIRS  := $(PORTLIBS) $(LIBNX)
 # debug info for ~2.2M generated lines costs memory and time and is not useful without the guest addresses.
 ifneq ($(strip $(NGB_GEN_ABS)),)
 GEN_INCLUDE := -I$(NGB_GEN_ABS) $(if $(NGB_TOOLKIT_ABS),-I$(NGB_TOOLKIT_ABS)/include)
-GEN_CFLAGS  := -O2 -fno-strict-aliasing -fwrapv -w -ffunction-sections $(ARCH) -D__SWITCH__ $(GEN_INCLUDE)
+# Every lifted file gets src/recomp_rt/ngb_gen_prelude.h force-included: inline entry-checkpoint countdown and the
+# spin-pause interval (docs/perf/FRAME_BUDGET.md, G1). TOPDIR is the repo, exported to the recursive make.
+GEN_CFLAGS  := -O2 -fno-strict-aliasing -fwrapv -w -ffunction-sections $(ARCH) -D__SWITCH__ $(GEN_INCLUDE) \
+               $(if $(strip $(NGB_GEN_TYPES_H)),-DNGB_GEN_TYPES_H='"$(NGB_GEN_TYPES_H)"') \
+               -include $(TOPDIR)/src/recomp_rt/ngb_gen_prelude.h
 CFLAGS      += $(GEN_INCLUDE) -fno-strict-aliasing -fwrapv \
                $(if $(strip $(NGB_GEN_TYPES_H)),-DNGB_GEN_TYPES_H='"$(NGB_GEN_TYPES_H)"')
 endif

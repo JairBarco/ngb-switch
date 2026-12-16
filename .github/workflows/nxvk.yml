@@ -1,7 +1,8 @@
 # NXVK toolchain image (docker/Dockerfile, ROADMAP M1): builds the image with a GitHub Actions layer cache, then
-# compiles and links the Vulkan capability probe NRO (src/switch/vkprobe) and the hello NRO with the Vulkan presenter
-# backend (make APP=ngb-switch NGB_VULKAN=1, src/switch/present_vk; ADR 0024) against it, in the same job so the image
-# is loaded once. Compile and link only: the image is never pushed, and the NROs are neither uploaded nor released.
+# compiles and links the Vulkan capability probe NRO (src/switch/vkprobe), the hello NRO with the Vulkan presenter
+# backend (make APP=ngb-switch NGB_VULKAN=1, src/switch/present_vk; ADR 0024) and the integrated game NRO on the
+# synthetic lift fixture with the Vulkan presenter and renderer (NGB_VULKAN=1 NGB_SPV_DIR, ADR 0025) against it, in the
+# same job so the image is loaded once. Compile and link only: the image is never pushed, and the NROs are neither uploaded nor released.
 # Our code only, no game data.
 name: nxvk
 on:
@@ -12,6 +13,14 @@ on:
       - "src/switch/present_vk/**"
       - "src/switch/present/**"
       - "src/switch/main.cpp"
+      - "src/switch/boot/**"
+      - "src/pgraph/**"
+      - "src/gfx/**"
+      - "src/glue/**"
+      - "src/platform/**"
+      - "src/overlay/**"
+      - "tests/fixtures/synthetic_lift/**"
+      - "scripts/gen-pgraph-spv.sh"
       - "src/present/**"
       - "Makefile"
       - ".github/workflows/nxvk.yml"
@@ -23,6 +32,14 @@ on:
       - "src/switch/present_vk/**"
       - "src/switch/present/**"
       - "src/switch/main.cpp"
+      - "src/switch/boot/**"
+      - "src/pgraph/**"
+      - "src/gfx/**"
+      - "src/glue/**"
+      - "src/platform/**"
+      - "src/overlay/**"
+      - "tests/fixtures/synthetic_lift/**"
+      - "scripts/gen-pgraph-spv.sh"
       - "src/present/**"
       - "Makefile"
       - ".github/workflows/nxvk.yml"
@@ -62,3 +79,19 @@ jobs:
           docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/src" -w /src -e DEVKITPRO=/opt/devkitpro \
             ngb-switch-toolchain:ci make APP=ngb-switch NGB_VULKAN=1 -j4
           ls -l ngb-switch.nro
+      - name: Generate the renderer's SPIR-V headers on the runner (the images have no glslang)
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq glslang-tools
+          scripts/gen-pgraph-spv.sh "$PWD/spv"
+      - name: Compile and link the integrated game NRO on the synthetic lift (Vulkan presenter and renderer)
+        run: |
+          rm -f ngb-switch.nro ngb-switch.elf
+          docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/src" -w /src -e DEVKITPRO=/opt/devkitpro \
+            ngb-switch-toolchain:ci make APP=ngb-switch NGB_GEN_DIR=tests/fixtures/synthetic_lift \
+            NGB_GEN_TYPES_H=fixture_types.h NGB_VULKAN=1 NGB_SPV_DIR=spv -j4
+          ls -l ngb-switch.nro
+          for s in recomp_lookup_kernel ngb_boot_prepare_saves _ZN3ngb6pgraph12VkNvRenderer11open_sharedERKNS0_8VkSharedE \
+                   _ZN3ngb8platform13XboxPadBridge7publishEiRKNS0_14SwitchPadStateEbbRKNS0_11InputConfigE; do
+            docker run --rm -v "$PWD:/src" -w /src ngb-switch-toolchain:ci \
+              /opt/devkitpro/devkitA64/bin/aarch64-none-elf-nm ngb-switch.elf | grep -qw "$s" || { echo "missing $s"; exit 1; }
+          done

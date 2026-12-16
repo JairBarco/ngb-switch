@@ -26,7 +26,8 @@ CC=${CC:-cc}
 CXX=${CXX:-c++}
 JOBS=${JOBS:-8}
 GEN_OPT=${GEN_OPT:--O1}
-# Extra flags for our runtime objects only (local perf builds: NGB_RT_CFLAGS=-DNGB_PERF=1, docs/perf/FRAME_BUDGET.md).
+# Extra flags for our runtime objects only (local perf builds: NGB_RT_CFLAGS=-DNGB_PERF=1 with GEN_OPT="-O2 -DNGB_PERF=1",
+# docs/perf/FRAME_BUDGET.md).
 RT_CFLAGS=${NGB_RT_CFLAGS:-}
 # The repository path may contain spaces; reach it through a link in the output dir so flags need no quoting.
 ln -sfn "$repo" "$out/repo"
@@ -45,9 +46,13 @@ while IFS= read -r f; do
 done < "$out/gen.list" > "$out/gen.todo"
 n=$(wc -l < "$out/gen.todo" | tr -d ' ')
 echo "host-boot: compiling $n lifted file(s) with $GEN_OPT, $JOBS jobs"
-export CC GEN_OPT geninc out
+# Every lifted file gets the prelude (inline entry countdown, spin interval; perf counters under -DNGB_PERF):
+# src/recomp_rt/ngb_gen_prelude.h. The object cache keys on the lift's mtime only: after changing the prelude or
+# GEN_OPT, use a fresh NGB_HOST_OUT (or delete $out/obj/gen).
+prelude="-include $src/recomp_rt/ngb_gen_prelude.h"
+export CC GEN_OPT geninc out prelude
 tr '\n' '\0' < "$out/gen.todo" | xargs -0 -n1 -P "$JOBS" sh -c \
-  '$CC $GEN_OPT -g0 -fno-strict-aliasing -fwrapv -w $geninc -c "$1" -o "$out/obj/gen/$(basename "$1" .c).o"' sh
+  '$CC $GEN_OPT $prelude -g0 -fno-strict-aliasing -fwrapv -w $geninc -c "$1" -o "$out/obj/gen/$(basename "$1" .c).o"' sh
 
 # Our runtime (small; always rebuilt).
 rt_src="recomp_rt/rt_runtime.cpp recomp_rt/rt_boot.cpp recomp_rt/rt_fibers.cpp kshim/diag.cpp kshim/guest_mem.cpp kshim/mm.cpp kshim/pool.cpp

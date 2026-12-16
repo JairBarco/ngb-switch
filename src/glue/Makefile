@@ -27,8 +27,8 @@ HDR := $(wildcard *.h *.hpp $(S)/*.hpp $(S)/*.h $(K)/*.hpp $(K)/*.h $(D)/*.hpp) 
        $(P)/path_map.hpp
 OBJ := $(patsubst %.cpp,$(BUILD)/obj/sched_%.o,$(SCHED_SRC)) $(patsubst %.cpp,$(BUILD)/obj/kshim_%.o,$(KSHIM_SRC)) \
        $(patsubst %.cpp,$(BUILD)/obj/glue_%.o,$(GLUE_SRC)) $(patsubst %.cpp,$(BUILD)/obj/dev_%.o,$(DEV_SRC)) \
-       $(BUILD)/obj/path_map.o
-TESTS := test_glue_exports test_glue_game test_glue_interrupts
+       $(BUILD)/obj/path_map.o $(BUILD)/obj/pause.o
+TESTS := test_glue_exports test_glue_game test_glue_interrupts test_glue_service
 
 all: $(addprefix $(BUILD)/,$(TESTS))
 
@@ -45,6 +45,11 @@ $(BUILD)/obj/glue_%.o: %.cpp $(HDR)
 	@mkdir -p $(BUILD)/obj
 	$(CXX) $(CXXFLAGS) $(INC) -c $< -o $@
 $(BUILD)/obj/path_map.o: $(P)/path_map.cpp $(P)/path_map.hpp
+	@mkdir -p $(BUILD)/obj
+	$(CXX) $(CXXFLAGS) -c $< -o $@
+
+# The overlay's pause gate (test_glue_service parks a guest at the service tick with it).
+$(BUILD)/obj/pause.o: ../overlay/pause.cpp ../overlay/pause.hpp
 	@mkdir -p $(BUILD)/obj
 	$(CXX) $(CXXFLAGS) -c $< -o $@
 

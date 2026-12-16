@@ -38,6 +38,10 @@ public:
     present::Presenter* presenter() const { return active_; }
     const std::string& gpu_status() const { return gpu_status_; }
     int backend_rc() const;   // last backend result code, for FAIL milestones
+#if NGB_HAVE_VULKAN
+    // The Vulkan backend when it is the active one (its device is shared with the game NRO's renderer), else nullptr.
+    VkBackend* vulkan() { return active_ == &vk_p_ ? &vk_ : nullptr; }
+#endif
 
 private:
     FbBackend fb_;
