@@ -20,6 +20,7 @@
 #include "exports.hpp"
 #include "guest_space.hpp"
 #include "kernel.hpp"
+#include "mem_budget.hpp"
 #include "mmio_fault.hpp"
 #include "ngb_perf.h"
 #include "ngb_rt.h"
@@ -386,6 +387,9 @@ int run(const BootOptions& opt, BootReport& rep) {
     rt->adapter.reset(new glue::SchedAdapter(*rt->sched, rt->calls));
     rt->kernel.reset(new kshim::Kernel(rt->cfg, rt->vfs, *rt->adapter));
     kshim::Kernel& k = *rt->kernel;
+    // Memory budget (ADR 0030 item n): committed guest-window granules feed the process ledger.
+    mem::ledger().set(mem::Sub::GuestWindow, k.mem.committed_bytes());
+    k.mem.set_commit_hook([](void*, uint32_t, uint32_t len) { mem::ledger().add(mem::Sub::GuestWindow, len); }, nullptr);
     if (std::getenv("NGB_BOOT_DEBUG")) k.diag.min_sev = kshim::Sev::Debug;  // local triage: shim debug lines
     k.diag.sink = [](kshim::Sev s, const std::string& m) { g->log(std::string("[kshim ") + kshim::to_string(s) + "] " + m); };
     k.diag.on_fatal = [](const std::string& m) {

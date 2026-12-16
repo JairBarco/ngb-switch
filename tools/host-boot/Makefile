@@ -6,6 +6,8 @@
 #   (every lifted file gets src/recomp_rt/ngb_gen_prelude.h force-included; docs/perf/FRAME_BUDGET.md)
 #   gameplay window (G1): --perf-window-ms N snapshots the counters at guest time N and at the end (report lines
 #   window_start/window_end: guest-thread CPU, retired instructions, MMIO per device, kernel calls per export, NV2A)
+#   memory (ADR 0030 item n): --mem-sample-ms N samples footprint, malloc, guest-window residency and the renderer's
+#   rings/targets every N ms and prints the per-subsystem peaks (`mem:` / `mem_host:` lines, docs/perf/MEMORY_BUDGET.md)
 #   build-flag A/Bs (ADR 0026): GEN_OPT="-O2 -DNGB_GEN_HIDDEN=1", NGB_RT_CFLAGS=-flto=thin NGB_HOST_LDFLAGS=-flto=thin
 #   then: <out>/ngb-host-boot --xbe <default.xbe> --root <dir with game/> [--time-limit-ms N] [--log <file>]
 #         [--frames N [--frames-dir <dir>]]   render through PGRAPH (ADR 0025) and write every Nth presented frame as
