@@ -12,6 +12,11 @@ extern "C" {
 int ngb_boot_runtime_init(const char* argv0, char* status, size_t size);
 void ngb_boot_runtime_exit(void);
 
+// Same-title relaunch (relaunch.hpp): before init, 1 appends to boot.log instead of truncating it; after init returns,
+// ngb_boot_relaunch_requested() is 1 when the title asked for a quick reboot into itself (an empty launch path).
+void ngb_boot_set_log_append(int append);
+int ngb_boot_relaunch_requested(void);
+
 // Pause hook for the settings overlay (M6, ADR 0002 section 3). ngb_boot_pause(1) asks the guest to stop at its next
 // service point, ngb_boot_pause(0) releases it; ngb_boot_parked() is 1 once the guest has really stopped. The gate is
 // ngb::overlay::PauseGate, served every 1/60 s of guest time by glue::ServiceTick (OVERLAY_MENU.md section 9, F1).

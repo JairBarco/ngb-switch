@@ -598,8 +598,9 @@ OBJECT_ATTRIBUTES (RootDirectory + ANSI ObjectName)
   media), `IOCTL_DISK_GET_PARTITION_INFO` (0x74004) and `FSCTL_DISMOUNT_VOLUME` (0x90020, a no-op: a host folder
   backs the volume). Offsets and lengths are the retail layout per https://xboxdevwiki.net/Hard_Drive (unverified
   on a console). Other codes, or a handle below the partition root: warning + `STATUS_INVALID_DEVICE_REQUEST`.
-  The host harness follows that quick reboot (tools/host-boot, at most 3 relaunches), so a fresh root (game files
-  only) reaches the title.
+  The host harness (tools/host-boot) and the game NRO (src/switch/boot/relaunch.hpp: libnx `envSetNextLoad` on
+  itself, then exit; one boot per process) follow that quick reboot, at most 3 relaunches each, so a fresh root (game
+  files only) reaches the title. The launch data page is not carried over yet.
 - Not supported: classes beyond these (warning + `STATUS_INVALID_INFO_CLASS`), `NtReadFileScatter`/`NtWriteFileGather`
   and IRP-level `Io*` (TRACE).
 
