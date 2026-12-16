@@ -123,5 +123,9 @@ Emulator-based verification dropped by the founder, 2026-12-15 (relayed): the Ma
 | M6-3 | Pause hook: `IGamePause`/`PauseGate` in `src/overlay/pause.hpp`; the scheduler call site is a follow-up for the kshim/glue owner; the UI never claims "paused" until the guest is parked (standing policy) [A] | [OVERLAY_MENU.md §9](architecture/OVERLAY_MENU.md) | 2026-12-15 |
 | M6-4 | The overlay is composited on the CPU over the game frame before `Backend::submit`, identical on the framebuffer and Vulkan backends; GPU composite later (standing policy) [A] | [PRESENTER.md §5](architecture/PRESENTER.md) | 2026-12-15 |
 | GFX-7 | First renderer slice decodes PGRAPH (Kelvin) methods; the MMIO handler only records into a preallocated lock-free ring, decoding and Vulkan run on a render thread; flips wait (bounded) for the render thread (standing policy) [A] | [ADR 0025](adr/0025-pgraph-method-renderer.md) | 2026-12-15 |
+| GFX-8 | Z24S8 surfaces use D24S8 where renderable, else D32S8; Z16 uses D16 (standing policy) [A] | [ADR 0025 amendment 1](adr/0025-pgraph-method-renderer.md) | 2026-12-15 |
+| GFX-9 | Guest textures are decoded at most once per frame through a decoded-texture cache (standing policy) [A] | [ADR 0025 amendment 1](adr/0025-pgraph-method-renderer.md) | 2026-12-15 |
+| GFX-10 | Window clip: one inclusive rectangle narrows the scissor; other shapes are counted, not applied (standing policy) [A] | [ADR 0025 amendment 1](adr/0025-pgraph-method-renderer.md) | 2026-12-15 |
+| GFX-11 | Depth is clamped per vertex and triangles are clipped at w > 0, z in [0, w] (standing policy) [A] | [ADR 0025 amendment 1](adr/0025-pgraph-method-renderer.md) | 2026-12-15 |
 
 2026-12-15: the founder asked to start the ISO usage pass and the port work; both were delegated to subagents (standing policy, AGENTS.md).

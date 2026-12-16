@@ -106,8 +106,127 @@ void NvCpuRenderer::clear(const NvSurface& s, const IRect& r, const Vec4& c, uns
                 if (mask & (1u << k)) t.px[(static_cast<std::size_t>(y) * t.w + x) * 4 + k] = static_cast<float>(v[k]);
 }
 
+bool nv_compare(unsigned f, double a, double b) {
+    switch (f & 7) {
+    case kCmpNever: return false;
+    case kCmpLess: return a < b;
+    case kCmpEqual: return a == b;
+    case kCmpLequal: return a <= b;
+    case kCmpGreater: return a > b;
+    case kCmpNotEqual: return a != b;
+    case kCmpGequal: return a >= b;
+    default: return true;
+    }
+}
+
+std::uint8_t nv_stencil_op(unsigned op, std::uint8_t cur, std::uint8_t ref) {
+    switch (op & 7) {
+    case kStZero: return 0;
+    case kStReplace: return ref;
+    case kStIncrSat: return cur == 255 ? 255 : static_cast<std::uint8_t>(cur + 1);
+    case kStDecrSat: return cur == 0 ? 0 : static_cast<std::uint8_t>(cur - 1);
+    case kStInvert: return static_cast<std::uint8_t>(~cur);
+    case kStIncrWrap: return static_cast<std::uint8_t>(cur + 1);
+    case kStDecrWrap: return static_cast<std::uint8_t>(cur - 1);
+    default: return cur;
+    }
+}
+
+namespace {
+NvVertex lerp_vertex(const NvVertex& a, const NvVertex& b, float t) {
+    NvVertex r;
+    const float* pa = reinterpret_cast<const float*>(&a);
+    const float* pb = reinterpret_cast<const float*>(&b);
+    float* pr = reinterpret_cast<float*>(&r);
+    for (int i = 0; i < kNvVertexFloats; ++i) pr[i] = pa[i] + (pb[i] - pa[i]) * t;
+    return r;
+}
+}  // namespace
+
+int nv_clip_near(const NvVertex* in, NvVertex* out) {
+    // Sutherland-Hodgman against w >= kNvNearW, z >= 0 and z <= w (the planes a Vulkan rasteriser clips with that
+    // can change coverage; x and y fall into the guard band). Three planes on a triangle give at most 6 vertices.
+    NvVertex a[8], b[8];
+    int n = 3;
+    for (int i = 0; i < 3; ++i) a[i] = in[i];
+    auto dist = [](const NvVertex& v, int plane) {
+        return plane == 0 ? v.pos[3] - kNvNearW : plane == 1 ? v.pos[2] : v.pos[3] - v.pos[2];
+    };
+    NvVertex* src = a;
+    NvVertex* dst = b;
+    for (int plane = 0; plane < 3 && n > 0; ++plane) {
+        int m = 0;
+        for (int i = 0; i < n; ++i) {
+            const NvVertex& p = src[i];
+            const NvVertex& q = src[(i + 1) % n];
+            const float dp = dist(p, plane), dq = dist(q, plane);
+            if (dp >= 0) dst[m++] = p;
+            if ((dp >= 0) != (dq >= 0)) dst[m++] = lerp_vertex(p, q, dp / (dp - dq));
+        }
+        n = m;
+        std::swap(src, dst);
+    }
+    for (int i = 0; i < n; ++i) out[i] = src[i];
+    return n;
+}
+
+NvCpuRenderer::Zeta* NvCpuRenderer::zeta(const NvSurface& s) {
+    if (!s.has_zeta()) return nullptr;
+    Zeta& z = zetas_[s.zeta_offset];
+    if (z.w != s.w || z.h != s.h) {
+        z.w = s.w;
+        z.h = s.h;
+        const std::size_t n = static_cast<std::size_t>(std::max(0, s.w)) * std::max(0, s.h);
+        z.z.assign(n, 1.0f);
+        z.s.assign(n, 0);
+    }
+    return &z;
+}
+
+bool NvCpuRenderer::read_zs(const NvSurface& s, int x, int y, float* depth, std::uint8_t* stencil) const {
+    auto it = zetas_.find(s.zeta_offset);
+    if (!s.has_zeta() || it == zetas_.end() || x < 0 || y < 0 || x >= it->second.w || y >= it->second.h) return false;
+    const std::size_t i = static_cast<std::size_t>(y) * it->second.w + x;
+    if (depth) *depth = it->second.z[i];
+    if (stencil) *stencil = it->second.s[i];
+    return true;
+}
+
+void NvCpuRenderer::clear_zs(const NvSurface& s, const IRect& r, bool depth, float d, bool stencil, std::uint8_t sv) {
+    target(s);
+    Zeta* z = zeta(s);
+    if (!z) return;
+    const int x0 = std::max(0, r.x0), y0 = std::max(0, r.y0), x1 = std::min(z->w, r.x1), y1 = std::min(z->h, r.y1);
+    for (int y = y0; y < y1; ++y)
+        for (int x = x0; x < x1; ++x) {
+            const std::size_t i = static_cast<std::size_t>(y) * z->w + x;
+            if (depth) z->z[i] = d;
+            if (stencil && s.has_stencil()) z->s[i] = sv;
+        }
+}
+
 void NvCpuRenderer::draw(const NvSurface& s, const NvDrawState& st, const std::vector<NvVertex>& tris) {
+    target(s);
+    zeta(s);
+    for (std::size_t i = 0; i + 2 < tris.size(); i += 3) {
+        const NvVertex* v = &tris[i];
+        bool inside = true;
+        for (int k = 0; k < 3; ++k)
+            inside = inside && v[k].pos[3] >= kNvNearW && v[k].pos[2] >= 0 && v[k].pos[2] <= v[k].pos[3];
+        if (inside) {
+            raster_tri(s, st, &v[0], &v[1], &v[2]);
+            continue;
+        }
+        NvVertex poly[6];
+        const int n = nv_clip_near(v, poly);
+        for (int k = 1; k + 1 < n; ++k) raster_tri(s, st, &poly[0], &poly[k], &poly[k + 1]);
+    }
+}
+
+void NvCpuRenderer::raster_tri(const NvSurface& s, const NvDrawState& st, const NvVertex* v0, const NvVertex* v1,
+                               const NvVertex* v2) {
     Target& t = target(s);
+    Zeta* zb = zeta(s);
     const int W = t.w, H = t.h;
     IRect sc = st.scissor;
     if (sc.w() <= 0 || sc.h() <= 0) sc = IRect{0, 0, W, H};
@@ -116,17 +235,26 @@ void NvCpuRenderer::draw(const NvSurface& s, const NvDrawState& st, const std::v
                   (st.blend.color & 255) / 255.0, ((st.blend.color >> 24) & 255) / 255.0};
     const bool wmask[4] = {(st.color_mask & 0x00010000u) != 0, (st.color_mask & 0x00000100u) != 0,
                            (st.color_mask & 0x00000001u) != 0, (st.color_mask & 0x01000000u) != 0};
-    for (std::size_t i = 0; i + 2 < tris.size(); i += 3) {
-        const NvVertex* v[3] = {&tris[i], &tris[i + 1], &tris[i + 2]};
-        if (v[0]->pos[3] <= 0 || v[1]->pos[3] <= 0 || v[2]->pos[3] <= 0) continue;  // no near clipping yet
-        double sx[3], sy[3], iw[3];
+    const bool depth_test = zb && st.zs.depth_test;
+    const bool stencil_test = zb && s.has_stencil() && st.zs.stencil_test;
+    const double zscale = s.zeta_format == 1 ? 65535.0 : 16777215.0;
+    {
+        const NvVertex* v[3] = {v0, v1, v2};
+        if (v[0]->pos[3] <= 0 || v[1]->pos[3] <= 0 || v[2]->pos[3] <= 0) return;
+        double sx[3], sy[3], iw[3], zn[3];
         for (int k = 0; k < 3; ++k) {
             iw[k] = 1.0 / v[k]->pos[3];
             sx[k] = (v[k]->pos[0] * iw[k] + 1.0) * 0.5 * W;
             sy[k] = (v[k]->pos[1] * iw[k] + 1.0) * 0.5 * H;
+            zn[k] = clamp01(v[k]->pos[2] * iw[k]);
         }
         double area = (sx[1] - sx[0]) * (sy[2] - sy[0]) - (sy[1] - sy[0]) * (sx[2] - sx[0]);
-        if (area == 0 || !std::isfinite(area)) continue;
+        if (area == 0 || !std::isfinite(area)) return;
+        // Vulkan's signed area is -area / 2: counter-clockwise (positive there) means area < 0 here.
+        if (st.raster.cull) {
+            const bool front = st.raster.front_ccw ? area < 0 : area > 0;
+            if ((front && st.raster.cull_front) || (!front && st.raster.cull_back)) return;
+        }
         int o[3] = {0, 1, 2};
         if (area < 0) { std::swap(o[1], o[2]); area = -area; }
         const double minx = std::min({sx[0], sx[1], sx[2]}), maxx = std::max({sx[0], sx[1], sx[2]});
@@ -148,9 +276,13 @@ void NvCpuRenderer::draw(const NvSurface& s, const NvDrawState& st, const std::v
                     if (w[e] < 0 || (w[e] == 0 && !top_left)) inside = false;
                 }
                 if (!inside) continue;
-                // Perspective-correct barycentrics.
-                double l[3], sum = 0;
-                for (int e = 0; e < 3; ++e) { l[e] = w[e] / area * iw[o[e]]; sum += l[e]; }
+                // Perspective-correct barycentrics for attributes; screen-linear ones for depth (as Vulkan does).
+                double l[3], sum = 0, zf = 0;
+                for (int e = 0; e < 3; ++e) {
+                    zf += w[e] / area * zn[o[e]];
+                    l[e] = w[e] / area * iw[o[e]];
+                    sum += l[e];
+                }
                 for (double& le : l) le /= sum;
                 auto at = [&](auto field, int c) {
                     double r = 0;
@@ -170,7 +302,31 @@ void NvCpuRenderer::draw(const NvSurface& s, const NvDrawState& st, const std::v
                 in.fog_factor = fog;
                 in.fog_color = st.fog_color;
                 Vec4 c = evaluate(st.combiner, in);
-                float* d = &t.px[(static_cast<std::size_t>(y) * W + x) * 4];
+                if (st.alpha.enable &&
+                    !nv_compare(st.alpha.func, std::floor(clamp01(c.a) * 255.0 + 0.5), static_cast<double>(st.alpha.ref)))
+                    continue;
+                const std::size_t pi = static_cast<std::size_t>(y) * W + x;
+                if (stencil_test || depth_test) {
+                    std::uint8_t& sv = zb->s[pi];
+                    const NvDepthStencil& z = st.zs;
+                    auto apply = [&](unsigned op) {
+                        if (!stencil_test) return;
+                        const std::uint8_t nv = nv_stencil_op(op, sv, z.stencil_ref);
+                        sv = static_cast<std::uint8_t>((sv & ~z.stencil_write_mask) | (nv & z.stencil_write_mask));
+                    };
+                    if (stencil_test && !nv_compare(z.stencil_func, z.stencil_ref & z.stencil_read_mask, sv & z.stencil_read_mask)) {
+                        apply(z.op_fail);
+                        continue;
+                    }
+                    const double zq = std::floor(clamp01(zf) * zscale + 0.5) / zscale;
+                    if (depth_test && !nv_compare(z.depth_func, zq, zb->z[pi])) {
+                        apply(z.op_zfail);
+                        continue;
+                    }
+                    apply(z.op_zpass);
+                    if (depth_test && z.depth_write) zb->z[pi] = static_cast<float>(zq);
+                }
+                float* d = &t.px[pi * 4];
                 const Vec4 dst{d[0], d[1], d[2], d[3]};
                 double outc[4] = {c.r, c.g, c.b, c.a};
                 if (st.blend.enable) {

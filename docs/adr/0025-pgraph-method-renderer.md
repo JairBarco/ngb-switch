@@ -57,6 +57,25 @@ Option 3, as a bring-up path that lives next to the planned D3D capture (both fe
   goldens cover the clear, triangle and textured-quad paths on the CPU reference, MoltenVK and lavapipe.
 - Bad: CPU vertex processing and a synchronous readback per flip are slow paths, fine for bring-up only. Guest-RAM reads
   from the render thread can see data the title has already rewritten within a frame (bounded by the flip wait).
-- Not covered yet (counted as unimplemented when used): depth/stencil testing, alpha test, fog, lighting and texgen in
-  fixed function, texture shader modes other than none/2D projection/pass-through, cube and 3D textures, palettes,
+- Not covered yet (counted as unimplemented when used): fog, lighting and texgen in fixed function (depth/stencil and
+  alpha test: amendment 1), texture shader modes other than none/2D projection/pass-through, cube and 3D textures,
   anti-aliased surface scaling, swizzled render targets and surface readback into guest memory.
+
+## Amendment 1: slice 2 (2026-12-15, standing policy)
+
+Same architecture; the Kelvin decoder and both renderers gain (synthetic goldens `tests/gfx/golden/nv_*.pam`, CPU
+reference and Vulkan):
+- **Depth/stencil:** the zeta surface (`SET_SURFACE_FORMAT` bits 4-7: Z16, Z24S8; `SET_SURFACE_ZETA_OFFSET`), depth
+  test/function/mask, stencil test/function/reference/masks/operations, depth and stencil clears from
+  `SET_ZSTENCIL_CLEAR_VALUE`. Vulkan uses D16 for Z16 and D24S8 for Z24S8, or D32S8 where D24S8 is not renderable
+  (Apple GPUs) (GFX-8). The CPU reference quantises depth to the zeta format.
+- **Culling and front face:** mapped straight to `VkCullModeFlags`/`VkFrontFace`, as xemu's Vulkan renderer does.
+- **Alpha test:** `round(alpha * 255)` against the 8-bit reference after the combiners (xemu psh.c), appended to the
+  uber combiner shader by `make_pgraph_frag.sh`.
+- **Near-plane clipping:** the CPU reference clips against w > 0, z >= 0 and z <= w like a Vulkan rasteriser; depth is
+  still clamped to [0, 1] per vertex before clipping (GFX-11).
+- **Palettised textures** (`SZ_I8_A8R8G8B8` with `SET_TEXTURE_PALETTE`), the **window clip** (one inclusive
+  rectangle narrows the scissor; other shapes are counted, GFX-10) and a **decoded-texture cache** that re-hashes a
+  texture's source bytes at most once per frame (GFX-9).
+
+Measured on the local host harness (counts only; frames stay under `~/ngb-local`): see the PR for the numbers.

@@ -23,7 +23,13 @@ enum : std::uint32_t {
     M_SURFACE_CLIP_H = 0x0200, M_SURFACE_CLIP_V = 0x0204, M_SURFACE_FORMAT = 0x0208, M_SURFACE_PITCH = 0x020C,
     M_SURFACE_COLOR_OFFSET = 0x0210, M_SURFACE_ZETA_OFFSET = 0x0214,
     M_COMBINER_ALPHA_ICW = 0x0260, M_COMBINER_SPECULAR_FOG_CW0 = 0x0288, M_COMBINER_SPECULAR_FOG_CW1 = 0x028C,
-    M_FOG_COLOR = 0x02A8, M_BLEND_ENABLE = 0x0304, M_LIGHTING_ENABLE = 0x0314,
+    M_CONTROL0 = 0x0290, M_FOG_COLOR = 0x02A8, M_WINDOW_CLIP_TYPE = 0x02B4, M_WINDOW_CLIP_H = 0x02C0,
+    M_WINDOW_CLIP_V = 0x02E0, M_ALPHA_TEST_ENABLE = 0x0300, M_BLEND_ENABLE = 0x0304,
+    M_CULL_FACE_ENABLE = 0x0308, M_DEPTH_TEST_ENABLE = 0x030C, M_LIGHTING_ENABLE = 0x0314,
+    M_STENCIL_TEST_ENABLE = 0x032C, M_ALPHA_FUNC = 0x033C, M_ALPHA_REF = 0x0340, M_DEPTH_FUNC = 0x0354,
+    M_DEPTH_MASK = 0x035C, M_STENCIL_MASK = 0x0360, M_STENCIL_FUNC = 0x0364, M_STENCIL_FUNC_REF = 0x0368,
+    M_STENCIL_FUNC_MASK = 0x036C, M_STENCIL_OP_FAIL = 0x0370, M_STENCIL_OP_ZFAIL = 0x0374, M_STENCIL_OP_ZPASS = 0x0378,
+    M_CULL_FACE = 0x039C, M_FRONT_FACE = 0x03A0,
     M_BLEND_SFACTOR = 0x0344, M_BLEND_DFACTOR = 0x0348, M_BLEND_COLOR = 0x034C, M_BLEND_EQUATION = 0x0350,
     M_COLOR_MASK = 0x0358, M_CLIP_MIN = 0x0394, M_CLIP_MAX = 0x0398, M_SPECULAR_ENABLE = 0x03B8,
     M_TEXGEN_S = 0x03C0,  // 4 stages x 16 bytes (S, T, R, Q)
@@ -49,6 +55,20 @@ enum : std::uint32_t {
 
 // Primitive codes (SET_BEGIN_END).
 enum : unsigned { kPoints = 1, kLines, kLineLoop, kLineStrip, kTriangles, kTriStrip, kTriFan, kQuads, kQuadStrip, kPolygon };
+
+// GL stencil op codes (NV097_SET_STENCIL_OP_V_*, (1)) to NvStencilOp.
+std::uint8_t stencil_op(std::uint32_t p) {
+    switch (p) {
+    case 0x0000: return kStZero;
+    case 0x1E01: return kStReplace;
+    case 0x1E02: return kStIncrSat;
+    case 0x1E03: return kStDecrSat;
+    case 0x150A: return kStInvert;
+    case 0x8507: return kStIncrWrap;
+    case 0x8508: return kStDecrWrap;
+    default: return kStKeep;
+    }
+}
 
 inline float as_f(std::uint32_t v) { float f; std::memcpy(&f, &v, 4); return f; }
 inline void set_comp(Vec4f& v, unsigned i, float f) { (i == 0 ? v.x : i == 1 ? v.y : i == 2 ? v.z : v.w) = f; }
@@ -123,6 +143,13 @@ void Kelvin::reset() {
     tex_ = {};
     lighting_ = false;
     specular_ = false;
+    zs_ = NvDepthStencil{};
+    raster_ = NvRaster{};
+    alpha_ = NvAlphaTest{};
+    control0_ = 0;
+    window_clip_type_ = 0;
+    window_clip_h_ = window_clip_v_ = {};
+    tex_cache_.clear();
     texgen_ = 0;
     attr_ = {};
     program_ = {};
@@ -160,6 +187,8 @@ NvSurface Kelvin::surface() const {
     if (s.w <= 0) s.w = 640;
     if (s.h <= 0) s.h = 480;
     s.color_format = surf_format_ & 0xF;
+    s.zeta_format = (surf_format_ >> 4) & 0xF;
+    s.zeta_offset = zeta_offset_;
     return s;
 }
 
@@ -178,6 +207,15 @@ void Kelvin::method(std::uint32_t grclass, std::uint32_t m, std::uint32_t p) {
     if (m >= M_COMBINER_COLOR_ICW && m < M_COMBINER_COLOR_ICW + 32) { color_icw_[(m - M_COMBINER_COLOR_ICW) / 4] = p; return; }
     if (m >= M_COMBINER_COLOR_OCW && m < M_COMBINER_COLOR_OCW + 32) { color_ocw_[(m - M_COMBINER_COLOR_OCW) / 4] = p; return; }
     if (m >= M_SPECULAR_FOG_FACTOR && m < M_SPECULAR_FOG_FACTOR + 8) { spec_fog_factor_[(m - M_SPECULAR_FOG_FACTOR) / 4] = p; return; }
+    // Window clip rectangles: a write to slot i fills slots i..7 (pgraph.c, (1)).
+    if (m >= M_WINDOW_CLIP_H && m < M_WINDOW_CLIP_H + 32) {
+        for (unsigned i = (m - M_WINDOW_CLIP_H) / 4; i < 8; ++i) window_clip_h_[i] = p;
+        return;
+    }
+    if (m >= M_WINDOW_CLIP_V && m < M_WINDOW_CLIP_V + 32) {
+        for (unsigned i = (m - M_WINDOW_CLIP_V) / 4; i < 8; ++i) window_clip_v_[i] = p;
+        return;
+    }
     if (m >= M_TEXGEN_S && m < M_TEXGEN_S + 64) {
         const unsigned i = (m - M_TEXGEN_S) / 4;
         texgen_ = p ? (texgen_ | (1u << i)) : (texgen_ & ~(1u << i));
@@ -225,6 +263,7 @@ void Kelvin::method(std::uint32_t grclass, std::uint32_t m, std::uint32_t p) {
         case 0x10: t.control1 = p; return;
         case 0x14: t.filter = p; return;
         case 0x1C: t.rect = p; return;
+        case 0x20: t.palette = p; return;
         case 0x24: t.border = p; return;
         default: unhandled(0x970000u | m); return;
         }
@@ -319,6 +358,28 @@ void Kelvin::method(std::uint32_t grclass, std::uint32_t m, std::uint32_t p) {
     case M_BLEND_EQUATION: blend_.equation = p; return;
     case M_COLOR_MASK: color_mask_ = p; return;
     case M_LIGHTING_ENABLE: lighting_ = p != 0; return;
+    case M_CONTROL0: control0_ = p; return;
+    case M_WINDOW_CLIP_TYPE: window_clip_type_ = p & 1; return;
+    case M_ALPHA_TEST_ENABLE: alpha_.enable = p != 0; return;
+    case M_ALPHA_FUNC: alpha_.func = static_cast<std::uint8_t>(p & 7); return;
+    case M_ALPHA_REF: alpha_.ref = static_cast<std::uint8_t>(p & 0xFF); return;
+    case M_CULL_FACE_ENABLE: raster_.cull = p != 0; return;
+    case M_CULL_FACE:
+        raster_.cull_front = p == 0x404 || p == 0x408;
+        raster_.cull_back = p == 0x405 || p == 0x408;
+        return;
+    case M_FRONT_FACE: if (p == 0x900 || p == 0x901) raster_.front_ccw = p == 0x901; return;
+    case M_DEPTH_TEST_ENABLE: zs_.depth_test = p != 0; return;
+    case M_DEPTH_FUNC: zs_.depth_func = static_cast<std::uint8_t>(p & 7); return;
+    case M_DEPTH_MASK: zs_.depth_write = p != 0; return;
+    case M_STENCIL_TEST_ENABLE: zs_.stencil_test = p != 0; return;
+    case M_STENCIL_MASK: zs_.stencil_write_mask = static_cast<std::uint8_t>(p); return;
+    case M_STENCIL_FUNC: zs_.stencil_func = static_cast<std::uint8_t>(p & 7); return;
+    case M_STENCIL_FUNC_REF: zs_.stencil_ref = static_cast<std::uint8_t>(p); return;
+    case M_STENCIL_FUNC_MASK: zs_.stencil_read_mask = static_cast<std::uint8_t>(p); return;
+    case M_STENCIL_OP_FAIL: zs_.op_fail = stencil_op(p); return;
+    case M_STENCIL_OP_ZFAIL: zs_.op_zfail = stencil_op(p); return;
+    case M_STENCIL_OP_ZPASS: zs_.op_zpass = stencil_op(p); return;
     case M_SPECULAR_ENABLE: specular_ = p != 0; return;
     case M_CLIP_MIN: clip_min_ = as_f(p); return;
     case M_CLIP_MAX: clip_max_ = as_f(p); return;
@@ -378,7 +439,24 @@ void Kelvin::clear_surface(std::uint32_t p) {
     IRect r{static_cast<int>(clear_rect_h_ & 0xFFFF), static_cast<int>(clear_rect_v_ & 0xFFFF),
             static_cast<int>(clear_rect_h_ >> 16) + 1, static_cast<int>(clear_rect_v_ >> 16) + 1};
     if (clear_rect_h_ == 0 && clear_rect_v_ == 0) r = IRect{0, 0, s.w, s.h};
-    if (p & 0x03) feature("depth/stencil clear (no depth buffer yet)");
+    if ((p & 0x03) && s.has_zeta()) {
+        // Zeta clear value: Z16 in bits 0-15; Z24S8 depth in bits 8-31, stencil in 0-7 (pgraph.c, (1)).
+        const bool zfloat = (control0_ & (1u << 12)) != 0;
+        float d;
+        std::uint8_t sv = 0;
+        if (s.zeta_format == 1) {
+            const std::uint32_t z = clear_zs_ & 0xFFFF;
+            d = z / 65535.0f;
+            if (zfloat && z != 0xFFFF) feature("float depth clear value other than max");
+            if (zfloat) d = z == 0xFFFF ? 1.0f : d;
+        } else {
+            const std::uint32_t z = clear_zs_ >> 8;
+            d = z / 16777215.0f;
+            sv = static_cast<std::uint8_t>(clear_zs_ & 0xFF);
+            if (zfloat && z != 0xFFFFFF) feature("float depth clear value other than max");
+        }
+        r_.clear_zs(s, r, (p & 1) != 0, d, (p & 2) != 0, sv);
+    }
     const unsigned mask = (p >> 4) & 0xF;
     if (!mask) return;
     Vec4 c;
@@ -480,16 +558,48 @@ NvTexStage Kelvin::texture_stage(int i, unsigned mode) {
     const std::size_t bytes = nv_tex_bytes(fmt, w, h, pitch);
     const std::uint32_t dma = ((t.format & 3) == 2) ? dma_b_ : dma_a_;
     const std::uint8_t* src = (bytes && mem_) ? mem_->map(dma, t.offset, static_cast<std::uint32_t>(bytes)) : nullptr;
-    auto tex = std::make_shared<NvTexture>();
-    if (!src || !nv_tex_decode(fmt, src, bytes, w, h, pitch, &tex->rgba)) {
+    const std::uint8_t* pal = nullptr;
+    std::size_t pal_n = 0;
+    if (fmt == 0x0B && mem_) {
+        pal_n = 256u >> ((t.palette >> 2) & 3);
+        pal = mem_->map((t.palette & 1) ? dma_b_ : dma_a_, t.palette & 0xFFFFFFC0u, static_cast<std::uint32_t>(pal_n * 4));
+    }
+    // Decoded-texture cache: an entry validated during this frame is reused as is; from the next frame on its source
+    // (and palette) bytes are hashed again and it is decoded only if they changed. Guest writes to a texture within
+    // one frame after its first use are therefore not seen (bounded like the vertex data, ADR 0025).
+    const TexKey key{dma, t.offset, t.format, t.control1, t.rect, fmt == 0x0B ? t.palette : 0u};
+    std::shared_ptr<NvTexture> tex;
+    auto ce = tex_cache_.find(key);
+    if (ce != tex_cache_.end() && ce->second.frame == st_.flips) {
+        tex = ce->second.tex;
+    } else if (src) {
+        std::uint64_t sh = fnv1a64(src, bytes);
+        if (pal) sh ^= fnv1a64(pal, pal_n * 4) * 31;
+        if (ce != tex_cache_.end() && ce->second.src_hash == sh) {
+            ce->second.frame = st_.flips;
+            tex = ce->second.tex;
+        } else {
+            auto fresh = std::make_shared<NvTexture>();
+            if (nv_tex_decode(fmt, src, bytes, w, h, pitch, &fresh->rgba, pal, pal ? pal_n : 0)) {
+                fresh->w = w;
+                fresh->h = h;
+                fresh->hash = fnv1a64(fresh->rgba.data(), fresh->rgba.size()) ^ (static_cast<std::uint64_t>(w) << 48) ^
+                              (static_cast<std::uint64_t>(h) << 32);
+                if (tex_cache_.size() >= kTexCacheMax) tex_cache_.clear();
+                tex_cache_[key] = TexEntry{fresh, sh, st_.flips};
+                tex = fresh;
+            }
+        }
+    }
+    if (!tex) {
         ++st_.texture_failures;
-        if (!info.known) feature("texture format not decoded");
+        if (!info.known) {
+            char b[48];
+            std::snprintf(b, sizeof b, "texture format 0x%02x not decoded", fmt);
+            feature(b);
+        }
         return st;
     }
-    tex->w = w;
-    tex->h = h;
-    tex->hash = fnv1a64(tex->rgba.data(), tex->rgba.size()) ^ (static_cast<std::uint64_t>(w) << 48) ^
-                (static_cast<std::uint64_t>(h) << 32);
     st.tex = tex;
     st.unnormalized = info.linear;
     const unsigned mag = (t.filter >> 24) & 0xF, minf = (t.filter >> 16) & 0xFF;
@@ -512,12 +622,46 @@ NvTexStage Kelvin::texture_stage(int i, unsigned mode) {
 NvDrawState Kelvin::draw_state() {
     NvDrawState d;
     d.blend = blend_;
+    d.zs = zs_;
+    d.raster = raster_;
+    d.alpha = alpha_;
+    if (control0_ & (1u << 16)) feature("w-buffered depth (z perspective)");
     d.color_mask = color_mask_;
     d.combiner = combiner_config();
     d.fog_color = nv_argb(fog_color_);
     d.scissor = IRect{static_cast<int>(clip_h_ & 0xFFFF), static_cast<int>(clip_v_ & 0xFFFF),
                       static_cast<int>((clip_h_ & 0xFFFF) + (clip_h_ >> 16)),
                       static_cast<int>((clip_v_ & 0xFFFF) + (clip_v_ >> 16))};
+    // Window clip (xemu psh.c applies it per fragment, (1)): inclusive with one distinct rectangle narrows the
+    // scissor; other shapes are counted. Empty rectangles (max < min) in exclusive mode clip nothing.
+    {
+        auto rect = [&](int i) {
+            return IRect{static_cast<int>(window_clip_h_[i] & 0xFFF), static_cast<int>(window_clip_v_[i] & 0xFFF),
+                         static_cast<int>((window_clip_h_[i] >> 16) & 0xFFF) + 1,
+                         static_cast<int>((window_clip_v_[i] >> 16) & 0xFFF) + 1};
+        };
+        bool same = true, any = false;
+        for (int i = 0; i < 8; ++i) {
+            same = same && window_clip_h_[i] == window_clip_h_[0] && window_clip_v_[i] == window_clip_v_[0];
+            const IRect r = rect(i);
+            any = any || (r.w() > 0 && r.h() > 0);
+        }
+        if (window_clip_type_ == 0 && (window_clip_h_[0] | window_clip_v_[0])) {
+            if (!same) feature("window clip with several distinct rectangles");
+            const IRect r = rect(0);
+            if (d.scissor.w() <= 0 || d.scissor.h() <= 0) {
+                const NvSurface sf = surface();
+                d.scissor = IRect{0, 0, sf.w, sf.h};
+            }
+            d.scissor.x0 = std::max(d.scissor.x0, r.x0);
+            d.scissor.y0 = std::max(d.scissor.y0, r.y0);
+            d.scissor.x1 = std::min(d.scissor.x1, r.x1);
+            d.scissor.y1 = std::min(d.scissor.y1, r.y1);
+            if (d.scissor.w() <= 0 || d.scissor.h() <= 0) d.scissor = IRect{-2, -2, -1, -1};  // off-surface: nothing passes
+        } else if (window_clip_type_ == 1 && any) {
+            feature("exclusive window clip");
+        }
+    }
     for (int i = 0; i < 4; ++i) d.stages[static_cast<std::size_t>(i)] = texture_stage(i, (stage_program_ >> (5 * i)) & 0x1F);
     return d;
 }
