@@ -165,3 +165,7 @@ Emulator-based verification dropped by the founder, 2026-12-15 (relayed): the Ma
 2026-12-15: the founder asked to start the ISO usage pass and the port work; both were delegated to subagents (standing policy, AGENTS.md).
 | CTRL-Q1 | Classic = working assumption, adjust after the founder checks the game [A] | [ADR 0029](adr/0029-controls-layouts-and-quality-presets.md) | 2026-12-16 |
 | PRESET-Q1 | Keep the headroom thresholds until G2 [A] | [ADR 0029](adr/0029-controls-layouts-and-quality-presets.md) | 2026-12-16 |
+| ADR-0031 | Frame pacing: 30 lock = hold each frame two vblanks (FIFO swap interval 2) with the guest's vblank at 60, not the game's 2-tick mode (not forceable yet); FIFO interval on NXVK and the framebuffer; real-time guest vblank; pad sampled at the guest vblank; vsync lock for queue depth 1; CPU/GPU work for the readout (standing policy) [A] | [ADR 0031](adr/0031-frame-pacing-and-input-latency.md) | 2026-12-16 |
+| PACE-Q1 | "30_2tick" runs as the 30 lock until the game's mode can be forced [A] | [ADR 0031](adr/0031-frame-pacing-and-input-latency.md) | 2026-12-16 |
+| PACE-Q2 | FIFO, not IMMEDIATE + pacer, until the console histogram [H] | [ADR 0031](adr/0031-frame-pacing-and-input-latency.md) | 2026-12-16 |
+| PACE-Q3 | No guest/display phase alignment for now [H] | [ADR 0031](adr/0031-frame-pacing-and-input-latency.md) | 2026-12-16 |

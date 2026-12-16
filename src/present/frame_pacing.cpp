@@ -66,12 +66,22 @@ void PresentPacer::configure(int swap_interval, bool hw_interval, std::int64_t p
     period_ = period_ns > 0 ? period_ns : kVblankNs;
     state_ = state_ == State::Idle ? State::Idle : State::Rephase;
     slot_ = Slot::None;
+    vsyncs_ = 0;
 }
 
 std::int64_t PresentPacer::wait_before_present(std::int64_t now) const {
     if (hw_ || state_ == State::Idle) return 0;
     const std::int64_t target = last_present_ + cadence_ns() - kLatchMarginNs;
     return target > now ? target - now : 0;
+}
+
+bool PresentPacer::on_vsync(std::int64_t t) {
+    // The presenter sees every vsync while it waits. One that comes more than 1.5 periods after the previous means
+    // vsyncs passed while it was busy (a slow frame): restart the count so the next frame starts at once.
+    const bool gap = last_vsync_ >= 0 && t - last_vsync_ > period_ + period_ / 2;
+    last_vsync_ = t;
+    if (gap) vsyncs_ = 0;
+    return vsyncs_++ % static_cast<std::uint64_t>(interval_) == 0;
 }
 
 void PresentPacer::on_presented(std::int64_t now) {

@@ -172,6 +172,31 @@ std::int64_t thread_cpu_ns(Handle h) {
         return static_cast<std::int64_t>(armTicksToNs(t));
     return -1;
 }
+// The display's vsync event (vi service, libnx services/vi.h): the presenter starts each frame right after a vsync so at
+// most one frame waits in the FIFO queue (ADR 0031, vsync lock). Unverified on a console: whether an application may
+// take the default display's vsync event next to the applet's own layer. Without it the presenter blocks on the
+// swapchain's acquire as before (two frames queued, one display frame more latency).
+struct VsyncEvent {
+    ViDisplay disp{};
+    Event ev{};
+    bool vi = false, open = false, ok = false;
+    void init() {
+        vi = R_SUCCEEDED(viInitialize(ViServiceType_Default));
+        open = vi && R_SUCCEEDED(viOpenDefaultDisplay(&disp));
+        ok = open && R_SUCCEEDED(viGetDisplayVsyncEvent(&disp, &ev));
+    }
+    bool wait(u64 timeout_ns) {
+        if (!ok || R_FAILED(eventWait(&ev, timeout_ns))) return false;
+        eventClear(&ev);   // in case the event is not auto-clearing: one wake per vsync
+        return true;
+    }
+    void close() {
+        if (ok) eventClose(&ev);
+        if (open) viCloseDisplay(&disp);
+        if (vi) viExit();
+        ok = open = vi = false;
+    }
+};
 // GPU busy fraction from the GPU driver's PMU load (permille) on /dev/nvhost-ctrl-gpu, the counter system overlays read
 // (NVGPU_GPU_IOCTL_PMU_GET_GPU_LOAD = 0x80044715, as used by Status-Monitor-Overlay,
 // https://github.com/masagrator/Status-Monitor-Overlay, source/Utils.hpp; unverified here). It is the whole GPU's
@@ -391,6 +416,10 @@ int main(int argc, char** argv) {
     // Frame pacing (ADR 0031): the fps target of the active profile -> the display's swap interval and the pacer.
     present::PresentPacer pacer;
     present::PacingPlan plan;
+    VsyncEvent vsync;
+    vsync.init();
+    milestone("VSYNC_EVENT", vsync.ok ? "ok" : std::string("unavailable vi=") + (vsync.vi ? "1" : "0") +
+                                              " display=" + (vsync.open ? "1" : "0"));
     bool plan_set = false;
     auto apply_pacing = [&](const settings::ResolvedGraphics& g, bool force) {
         const present::PacingPlan p = present::plan_pacing(g.profile.fps_mode);
@@ -399,9 +428,11 @@ int main(int argc, char** argv) {
         plan_set = true;
         const bool hw = pres->set_swap_interval(p.swap_interval);
         pacer.configure(p.swap_interval, hw);
-        char b[160];
-        std::snprintf(b, sizeof b, "fps=%d label=%s swap_interval=%d hold=%s guest_vblank_hz=%d backend=%s", p.target_fps,
-                      p.label, p.swap_interval, hw ? "display" : "software", p.guest_hz, pres->backend_name());
+        pacer.set_vsync_locked(hw && vsync.ok);
+        char b[192];
+        std::snprintf(b, sizeof b, "fps=%d label=%s swap_interval=%d hold=%s vsync_lock=%d guest_vblank_hz=%d backend=%s",
+                      p.target_fps, p.label, p.swap_interval, hw ? "display" : "software", pacer.vsync_locked() ? 1 : 0,
+                      p.guest_hz, pres->backend_name());
         milestone("PACING", b);
     };
     apply_quality(settings::resolve(session.applied(), to_settings(mode)));
@@ -467,6 +498,12 @@ int main(int argc, char** argv) {
     uint64_t prev_game = 0;
     int rc = 0;
     while (appletMainLoop()) {
+        // Vsync lock (ADR 0031): start the frame right after a display vsync, on every swap-interval-th one, so the
+        // newest guest frame and the newest pad state go into a frame that waits at most one vsync in the queue.
+        // A timeout (no vsync for 50 ms) presents anyway.
+        if (pacer.vsync_locked())
+            while (vsync.wait(50'000'000ull) && !pacer.on_vsync(now_ns())) {
+            }
         const u64 t = now_ms();
         const int dt = static_cast<int>(t - last > 100 ? 100 : t - last);
         last = t;
@@ -669,6 +706,7 @@ int main(int argc, char** argv) {
         }
     }
     gpu_load.close();
+    vsync.close();
     ngb_boot_pause(0);   // never leave the guest parked at exit
     ngb_boot_set_vblank_pacing(0, nullptr, nullptr);   // the guest may still raise vblanks while the process exits
     pad.rumble_stop();

@@ -225,6 +225,31 @@ profiles with symbol names, the function order file or the pipeline cache.
 | Input-to-photon latency | high-speed phone camera on a button press, 20 presses | item 9 |
 | 30-minute handheld soak (Erista and Mariko if available) | clocks, temperature, battery % per hour, frame times | thermal notes; never an automatic quality change |
 
+## 12. Frame pacing, 30 lock, input latency, work counters (ADR 0031)
+
+Game NRO, any scene that reaches gameplay or the title loop. Results go into `boot-ui.log`; share its `PACING*`,
+`VSYNC_EVENT` and `WORK_METER` lines only. Details and the soak plan: [FRAME_PACING.md](perf/FRAME_PACING.md).
+
+- [ ] **Fallbacks taken.** `VSYNC_EVENT ok` (else the presenter blocks on the acquire: one frame more latency);
+      `WORK_METER gpu_load=nvhost-ctrl-gpu` (else the readout shows `GPU -` and Enhanced stays locked); the readout's
+      `CPU` value is not `-` (thread tick counts readable). Note each one: these are the three unverified calls.
+- [ ] **60.** Balanced, docked then handheld, 2 minutes: `PACING fps=60 swap_interval=1 hold=display`; every
+      `PACING_STATS` line: `vblanks_1..6` almost all in the first bucket, `late` small, `reanchors` 0 once booted.
+- [ ] **30 lock.** Performance (or `fps_mode = "30_present"`): `PACING fps=30 ... swap_interval=2`; `PACING_STATS` intervals
+      in the second bucket, `early=0` (no frame shown after one vblank), the game runs at normal speed (a cutscene
+      lasts as long as at 60), and motion has no judder by eye. Switch 60 -> 30 -> 60 in the menu without a restart.
+- [ ] **Dock switch at the 30 lock** (swapchain recreated): still `swap_interval=2` behaviour after the switch (no 60 fps
+      motion); NXVK resets the interval at creation and the backend re-applies it.
+- [ ] **Guest clock.** `guest_vblanks` grows by about 600 per 10 s line while not paused; `reanchors` grows only after a
+      menu pause or a load (the guest fell behind and resumed without a catch-up burst).
+- [ ] **Enhanced gate.** Frame-time readout on, Balanced, a calm scene for 10 s with the menu open: Enhanced becomes
+      selectable only if the readout shows CPU and GPU below about 13 ms; it stays locked otherwise.
+- [ ] **Input latency.** High-speed phone camera (240 fps) on a button whose effect is immediate on screen (menu
+      cursor), 20 presses at 60 and at the 30 lock: frames from the press to the first changed frame. Host harness
+      expectation: about 2-3 display frames plus the game's own reaction time.
+- [ ] **Soak.** FRAME_PACING.md section 3: 30 minutes handheld at Balanced (60) and Performance (30 lock): battery % per
+      hour, `late` and `reanchors` over time, temperatures if a tool shows them.
+
 ## Overclock (optional) setting
 
 - Launch with defaults: confirm clocks are stock (plus the official handheld boost only) and nothing changes on launch (ngb-diag reads clocks).

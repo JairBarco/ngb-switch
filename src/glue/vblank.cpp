@@ -23,21 +23,6 @@ int64_t steady_ns() {
 void sleep_for_ns(int64_t ns) { std::this_thread::sleep_for(std::chrono::nanoseconds(ns)); }
 }  // namespace
 
-int64_t RealtimeAnchor::wait_ns(int64_t guest_ns, int64_t wall_ns) {
-    if (!anchored_) {
-        offset_ = wall_ns - guest_ns;
-        anchored_ = true;
-        return 0;
-    }
-    const int64_t due = offset_ + guest_ns;
-    if (due >= wall_ns) return due - wall_ns;
-    if (wall_ns - due > max_lag_) {  // behind real time: run late from here on, never catch up in a burst
-        offset_ = wall_ns - guest_ns;
-        ++reanchors_;
-    }
-    return 0;
-}
-
 void set_vblank_hooks(const VblankHooks& h) {
     std::lock_guard<std::mutex> g(g_hooks_mu);
     g_hooks = h;

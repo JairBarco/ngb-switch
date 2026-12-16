@@ -180,3 +180,24 @@ TEST(presenter_sets_the_display_swap_interval) {
     pacer.on_presented(0);
     CHECK(pacer.wait_before_present(kVblankNs) == 2 * kVblankNs - PresentPacer::kLatchMarginNs - kVblankNs);
 }
+
+TEST(vsync_lock_builds_a_frame_on_every_nth_vsync_and_restarts_after_a_gap) {
+    PresentPacer p;
+    p.configure(1, true);
+    p.set_vsync_locked(true);
+    CHECK(p.vsync_locked());
+    std::int64_t t = 0;
+    for (int i = 0; i < 10; ++i) CHECK(p.on_vsync(t += kVblankNs));   // 60: every vsync
+    p.configure(2, true);                                              // 30 lock: every second vsync
+    int built = 0;
+    for (int i = 0; i < 10; ++i) built += p.on_vsync(t += kVblankNs) ? 1 : 0;
+    CHECK(built == 5);
+    CHECK(p.on_vsync(t += kVblankNs));       // phase: vsync 10 of the new cadence
+    CHECK(!p.on_vsync(t += kVblankNs));
+    // The presenter was busy for three vsyncs (a slow frame): the next vsync it sees starts a frame at once instead of
+    // waiting for the old phase, which would add a vsync of latency to an already late frame.
+    t += 3 * kVblankNs;
+    CHECK(p.on_vsync(t));
+    CHECK(!p.on_vsync(t += kVblankNs));
+    CHECK(p.on_vsync(t += kVblankNs));
+}

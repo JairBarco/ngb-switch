@@ -1,0 +1,87 @@
+# Frame pacing, input latency, thermals and battery
+
+Design and decisions: [ADR 0031](../adr/0031-frame-pacing-and-input-latency.md). Code: `src/present/frame_pacing.*`
+(swap-interval selection, `PresentPacer`, `FrameTimeStats`, `WorkMeter`), `src/glue/vblank*` (real-time anchor and the
+pre-vblank hook), `src/platform/input_pump.*` (late input), `src/switch/boot/main.cpp` (wiring), backends in
+`src/switch/present{,_vk}/`. Number labels as in [PERFORMANCE.md](../architecture/PERFORMANCE.md): **(H)** host
+measurement, **(E)** estimate, **(U)** unverified.
+
+## 1. How a frame is paced on the console
+
+| Step | 60 fps | 30 lock |
+|---|---|---|
+| Guest vblank (game logic clock) | 60 Hz, anchored to the wall clock | 60 Hz, unchanged |
+| Pad sampled | right before each guest vblank | right before each guest vblank |
+| Presenter starts a frame | after every display vsync (vsync lock) | after every second display vsync |
+| Frame shown | newest finished guest frame | newest finished guest frame (every second one) |
+| FIFO swap interval | 1 | 2: the display holds each frame two vblanks |
+| Frames queued in FIFO | 1 in steady state with the vsync lock (a late frame can make it 2 for a moment); 2 without the vsync event | same |
+
+Milestones in `boot-ui.log`: `PACING` (fps, label, swap interval, `hold=display|software`, `vsync_lock`), `VSYNC_EVENT`,
+`WORK_METER` (which counters read), and `PACING_STATS` every 10 s (mean, standard deviation, P99, max, late and early
+presents, the interval histogram in vblanks, guest vblanks, re-anchors, time the guest waited for the wall clock, where the
+pad was sampled).
+
+## 2. Host measurements (H)
+
+The game's host harness (`tools/host-boot`) runs the guest on the simulated clock and has no presenter, so it cannot
+measure input-to-present. What it does show (local lift copy, fresh root, 20 s guest time): `vblanks=1200 flips=1186` in
+**2.8 s of wall time**, i.e. on a fast host the guest runs about 7x faster than real time when nothing anchors it. The
+real-time anchor (ADR 0031 decision 3) is what keeps the console's guest at 60 Hz once it is fast enough.
+
+Latency and jitter come from the **host pacing harness** (`make -C src/present harness`,
+`src/present/build/pace_harness [seconds]`): real host threads and clock, the real `RealtimeAnchor`, `InputPump`,
+`XboxPadBridge` and `PresentPacer`, a model of Horizon's FIFO queue (3 images: one on screen, at most 2 queued, swap
+interval N, 60 Hz vsync from a host timer), fixed synthetic work (guest 6 ms, render 5 ms, compose 1 ms per frame) and
+an arbitrary phase between the guest's vblank and the display's vsync. Input: a button toggles every 180-260 ms; latency
+= from the toggle to the first displayed frame whose guest tick read the new state, in 16.67 ms display frames.
+
+Run 2026-12-16 on an Apple M1 (8 cores) shared with other jobs (load average 17), 20 s per case, about 90 input events
+per case (`src/present/build/pace_harness 20`). Latency in display frames (16.67 ms); present intervals in ms.
+
+| fps | Pad sampled | Presenter | Latency mean | P95 | max | Present mean | **SD (jitter)** | P99 | Repeats | Max queued |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 60 | guest vblank | **vsync lock (as built)** | **3.16** | 4.13 | 4.43 | 16.675 | **3.68** | 25.3 | 99 / 1200 | 2 |
+| 60 | guest vblank | FIFO block (no vsync event) | 4.84 | 5.49 | 5.58 | 16.685 | 3.71 | 24.5 | 252 / 1200 | 2 |
+| 60 | per present (before) | FIFO block (before) | 5.35 | 5.90 | 6.77 | 16.681 | 4.03 | 24.8 | 115 / 1200 | 2 |
+| 30 lock | guest vblank | **vsync lock (as built)** | **4.88** | 6.11 | 6.33 | 33.266 | **3.32** | 40.9 | 0 / 600 | 2 |
+| 30 lock | guest vblank | FIFO block (no vsync event) | 8.36 | 9.18 | 9.35 | 33.306 | 4.52 | 44.4 | 4 / 600 | 2 |
+| 30 lock | per present (before) | FIFO block (before) | 9.05 | 11.41 | 11.66 | 33.305 | 4.78 | 45.0 | 5 / 600 | 2 |
+
+Guest re-anchors were 0 in every case (the guest kept up with real time). The work stand-ins are timed waits, so on a
+loaded host each one also carries a wake-up delay. An earlier 4 s-per-case run with busy-loop work gave the same order:
+2.36 / 4.35 / 5.07 frames at 60 and 3.04 / 8.16 / 8.76 at the 30 lock (rows in the order above); not the reference.
+
+Reading:
+- **Latency.** Sampling at the guest vblank removes the wait for the next presenter pass (up to one presented frame);
+  the vsync lock removes the frame that otherwise always waits in the FIFO queue. At the 30 lock both matter twice as
+  much, since a presented frame lasts two vblanks.
+- **Jitter.** `sd_ms` is the standard deviation of the presenter's present-to-present intervals on this host. With FIFO
+  the display shows frames at exact vblank multiples whatever this number is; on the host it is set by macOS timer
+  wake-ups under load (load average in the run's header line), not by the pacer. The console figure comes from `PACING_STATS` (checklist 12).
+- **Repeats** are display vsyncs that re-showed the previous guest frame because the next one was not finished: the beat
+  between two 60 Hz clocks with an arbitrary phase (PACE-Q3).
+
+## 3. Thermal and battery notes: what to check on the console
+
+The 30 lock exists partly for battery and heat: the GPU composes and scans out half as many frames, but the guest and the
+render thread still run at 60 (no CPU saving, ADR 0031 decision 1). Nothing here is measured yet; every line is a check.
+
+- **What to log.** Handheld, battery only, brightness fixed at 50 %, Wi-Fi off, a 30-minute soak per case: Balanced at 60
+  and Performance (30 lock), on Erista (heats sooner) and on Mariko if available. Per case: battery % at start and end
+  (drain per hour), `PACING_STATS` every 10 s (late presents and re-anchors must stay near 0), and the SoC and skin
+  temperatures if the founder has a tool that shows them (for example a system overlay; homebrew only, no console
+  modification instructions here).
+- **What would be a problem.** Rising `late` or `reanchors` over the soak (throttling: the guest falls behind real time);
+  a docked run that is fine while the same profile handheld is not (GPU clock 768 vs 307.2/460.8 MHz, ADR 0030 item 19);
+  battery drain at the 30 lock no better than at 60 (would mean the CPU, not the GPU, dominates power).
+- **What the build does about it.** Nothing automatic: no setting changes because of temperature or battery (ADR 0030
+  rule 3, ADR 0004 Q3). The player picks the preset; the frame-time readout shows CPU and GPU work so the choice is informed.
+- **Docked.** The dock powers the console; check only that a 30-minute docked soak at Quality shows no late presents
+  growing over time (the fan curve keeps up).
+
+## 4. Console checks
+
+[CONSOLE_TEST_CHECKLIST.md section 12](../CONSOLE_TEST_CHECKLIST.md): which fallbacks the console takes (vsync event,
+thread ticks, GPU load), `PACING_STATS` at 60 and at the 30 lock docked and handheld, the Enhanced gate opening, input
+latency with a high-speed camera, and the soak above.
