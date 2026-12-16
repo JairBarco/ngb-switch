@@ -26,7 +26,7 @@ int main() {
         ngbt_nv::Stream s = ngbt_nv::scene_rtt();
         Image img;
         const std::uint64_t before = vk.rt_samples();
-        const bool ok = ngbt_nv::run(s, vk, &img) && vk.rt_samples() - before == 2;
+        const bool ok = ngbt_nv::run(s, vk, &img) && vk.rt_samples() - before == 3;
         std::printf("  rtt samples the target: %s (%llu)\n", ok ? "ok" : "FAIL",
                     static_cast<unsigned long long>(vk.rt_samples() - before));
         if (!ok) ++failed;

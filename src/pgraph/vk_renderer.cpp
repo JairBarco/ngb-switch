@@ -341,7 +341,8 @@ bool VkNvRenderer::init_common() {
     dli.bindingCount = 5;
     dli.pBindings = b;
     if ((r = vk_.CreateDescriptorSetLayout(dev_, &dli, nullptr, &dsl_)) != VK_SUCCESS) return fail("vkCreateDescriptorSetLayout", r);
-    VkPushConstantRange pcr{VK_SHADER_STAGE_FRAGMENT_BIT, 0, 80};  // texture info (64) + alpha test (16)
+    // texture info (64) + alpha test (16) + render-target regions (32): 112 bytes, inside the 128 every device offers.
+    VkPushConstantRange pcr{VK_SHADER_STAGE_FRAGMENT_BIT, 0, 112};
     VkPipelineLayoutCreateInfo pli{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
     pli.setLayoutCount = 1;
     pli.pSetLayouts = &dsl_;
@@ -1074,7 +1075,9 @@ void VkNvRenderer::draw_internal(const NvSurface& s, const NvDrawState& st, cons
     Img* zt = zeta(s);
     // Textures first (uploads end the render pass).
     Img* tex[4] = {&dummy_, &dummy_, &dummy_, &dummy_};
-    float info[20] = {};  // 4 x texture info, then alpha test: x = func (7 = always), y = reference (0-255)
+    // 4 x texture info, then alpha test (x = func, 7 = always; y = reference 0-255), then per stage the share of its
+    // render target a render-to-texture stage covers (x, y pairs).
+    float info[28] = {};
     info[16] = st.alpha.enable ? static_cast<float>(st.alpha.func & 7) : 7.0f;
     info[17] = static_cast<float>(st.alpha.ref);
     for (int i = 0; i < 4; ++i) {
@@ -1085,11 +1088,19 @@ void VkNvRenderer::draw_internal(const NvSurface& s, const NvDrawState& st, cons
         if (ts.mode == gfx::NvTexMode::Project2D && ts.rt.valid()) {
             // Render to texture: sample the target itself, at the internal resolution. Normalised coordinates span the
             // texture (tex_w of the surface's surf_w pixels); unnormalised ones are texels of the surface.
+            // The texture may cover only part of the surface: its wrap mode applies to its own region, so the
+            // shader wraps or clamps in texture space and then scales into the region (the sampler clamps).
             if (Img* im = rt_source(ts.rt)) {
                 tex[i] = im;
-                info[4 * i + 3] = ts.rt.opaque ? 2.0f : 1.0f;
-                info[4 * i + 1] = (ts.unnormalized ? 1.0f : static_cast<float>(ts.rt.tex_w)) / ts.rt.surf_w;
-                info[4 * i + 2] = (ts.unnormalized ? 1.0f : static_cast<float>(ts.rt.tex_h)) / ts.rt.surf_h;
+                auto wrap_bits = [](gfx::NvWrap w, int shift) {
+                    return w == gfx::NvWrap::Wrap ? 1 << shift : w == gfx::NvWrap::Mirror ? 4 << shift : 0;
+                };
+                const int flags = (ts.rt.opaque ? 1 : 0) | wrap_bits(ts.wrap_u, 1) | wrap_bits(ts.wrap_v, 2);
+                info[4 * i + 3] = 100.0f + static_cast<float>(flags);
+                info[4 * i + 1] = ts.unnormalized ? 1.0f / ts.rt.tex_w : 1.0f;
+                info[4 * i + 2] = ts.unnormalized ? 1.0f / ts.rt.tex_h : 1.0f;
+                info[20 + 2 * i] = static_cast<float>(ts.rt.tex_w) / ts.rt.surf_w;
+                info[21 + 2 * i] = static_cast<float>(ts.rt.tex_h) / ts.rt.surf_h;
             }
         } else if (ts.mode == gfx::NvTexMode::Project2D && ts.tex) {
             if (Img* im = texture(*ts.tex)) {
@@ -1139,7 +1150,13 @@ void VkNvRenderer::draw_internal(const NvSurface& s, const NvDrawState& st, cons
     for (int i = 0; i < 4; ++i) {
         const gfx::NvTexStage& sst = st.stages[static_cast<std::size_t>(i)];
         dk.view[i] = tex[i]->view;
-        dk.smp[i] = sampler(sst, tex[i] != &dummy_ && sst.tex ? sst.tex->levels() : 1);
+        if (sst.rt.valid() && tex[i] != &dummy_) {   // render target: the shader wraps within the region
+            gfx::NvTexStage c = sst;
+            c.wrap_u = c.wrap_v = gfx::NvWrap::Clamp;
+            dk.smp[i] = sampler(c, 1);
+        } else {
+            dk.smp[i] = sampler(sst, tex[i] != &dummy_ && sst.tex ? sst.tex->levels() : 1);
+        }
     }
     VkDescriptorSet set = VK_NULL_HANDLE;
     auto ds = dcache_.find(dk);

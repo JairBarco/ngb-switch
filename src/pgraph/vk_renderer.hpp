@@ -260,7 +260,7 @@ private:
     VkPipeline bound_pipe_ = VK_NULL_HANDLE;
     VkDescriptorSet bound_set_ = VK_NULL_HANDLE;
     std::uint32_t bound_uoff_ = ~0u;
-    float bound_info_[20] = {};
+    float bound_info_[28] = {};
     bool bound_info_ok_ = false, bound_vp_ = false, bound_sc_ok_ = false, bound_vtx_ = false, bound_idx_ = false, bound_bc_ok_ = false;
     std::uint32_t bound_bc_ = 0;   // NV097_SET_BLEND_COLOR (ARGB) last set as the blend constants
     VkRect2D bound_sc_{};
