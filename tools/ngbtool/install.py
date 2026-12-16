@@ -46,6 +46,9 @@ def write_package(out: str, package_dir: str, compress: bool, nro: Optional[str]
             provenance={"known_release": None if not v else not v.get("accepted_unknown"),
                         "toolkit_commit": state.get("fetch-recompiler", {}).get("outputs", {}).get("commit"),
                         "vulkan": state.get("switch-build", {}).get("outputs", {}).get("vulkan"),
+                        "toolchain": state.get("switch-build", {}).get("outputs", {}).get("toolchain"),
+                        "toolchain_image": state.get("switch-build", {}).get("outputs", {}).get("toolchain_image"),
+                        "toolchain_image_id": state.get("switch-build", {}).get("outputs", {}).get("toolchain_image_id"),
                         "ngbtool": __version__})
     except paths.OutsideRepoError as e:
         say("refused: %s" % e)

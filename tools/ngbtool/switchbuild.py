@@ -266,6 +266,19 @@ def _build_image(tc: Toolchain, plan: Optional[VulkanPlan], env: Dict[str, str])
         env.get("NGB_DEVKITA64_IMAGE") or DOCKER_IMAGE
 
 
+def _image_id(tc: Toolchain, image: Optional[str], env: Dict[str, str], run: Runner = subprocess.run) -> Optional[str]:
+    """The local Docker image id (sha256:...) of the build image, for the package manifest; None when unknown."""
+    if tc.kind != "docker" or not image:
+        return None
+    try:
+        r = run([tc.argv_prefix[0], "image", "inspect", "--format", "{{.Id}}", image], capture_output=True, text=True,
+                timeout=60, env=env)
+        out = (getattr(r, "stdout", "") or "").strip()
+        return out if getattr(r, "returncode", 1) == 0 and out.startswith("sha256:") else None
+    except (OSError, subprocess.SubprocessError, TypeError, IndexError):
+        return None
+
+
 def _user_args() -> List[str]:
     return ["--user", "%d:%d" % (os.getuid(), os.getgid())] if hasattr(os, "getuid") else []
 
@@ -415,6 +428,8 @@ def build(repo_root: str, out_build: str, gen: str, toolkit: str, jobs: int, env
         else:
             log("Vulkan renderer off: %s; the game NRO presents with Vulkan and renders on the CPU reference renderer"
                 % (choice.note or "glslang failed on the shaders"))
+    image = _build_image(tc, plan, env)
+    image_id = _image_id(tc, image, env, run)      # before the compile: the manifest records what the build ran in
     cmd = command(tc, tree, gen, toolkit, jobs, env, plan, spv)
     child_env = dict(tc.env)
     child_env.update(NGB_GEN_DIR=gen, NGB_TOOLKIT_DIR=toolkit, NGB_SWITCH_TREE=tree)
@@ -431,5 +446,5 @@ def build(repo_root: str, out_build: str, gen: str, toolkit: str, jobs: int, env
         raise BuildFailed("the build finished but wrote no %s in %s" % (NRO, tree))
     dest = os.path.join(out_build, NRO)
     shutil.copy2(nro, dest)
-    return {"toolchain": tc.kind, "nro": dest, "nro_bytes": os.path.getsize(dest), "jobs": jobs,
+    return {"toolchain": tc.kind, "toolchain_image": image, "toolchain_image_id": image_id, "nro": dest, "nro_bytes": os.path.getsize(dest), "jobs": jobs,
             "vulkan": plan.on, "renderer": "vulkan" if spv else "cpu", "glslang": glslang if spv else None}

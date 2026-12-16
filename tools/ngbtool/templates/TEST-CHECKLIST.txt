@@ -1,0 +1,30 @@
+ngb-switch console test checklist
+=================================
+
+NRO sha256 @NRO_SHA@
+NRO size   @NRO_BYTES@ bytes
+Package    @CREATED@, game files: @GAME_MODE@
+Write this sha256 on every report so we know which build you ran. Run in application mode (hold R while opening a
+game), at stock clocks, with the console charged or on the charger. Tick each line: PASS, FAIL or SKIP, plus a note.
+
+[ ] 1. Boot        launches from the homebrew menu; the boot screen reaches the game's logos and the title menu
+                   without a crash or a black screen. Note how long it took.
+[ ] 2. Video       picture is stable and not garbled; check the menu, one level and a cutscene. Try handheld and docked
+                   (dock and undock once while playing).
+[ ] 3. Audio       music, effects and voices play, without crackle or drift; master volume in Minus+R works.
+[ ] 4. Input       every button, both sticks, triggers and rumble do what you expect with layout "xbox"; try "switch"
+                   and "classic". Minus+R opens and closes the settings menu.
+[ ] 5. Save/load   start a game, save, quit to the title, load it; restart the program and load again.
+[ ] 6. FPS feel    for each graphics preset (Performance, Balanced, Quality, Enhanced), docked and handheld, play the
+                   same busy scene for a minute and write "smooth", "uneven" or "slow". Turn on the frame-time graph
+                   in the menu to see it. Also try the 30 lock.
+[ ] 7. Memory      play 20 minutes through several levels; note any crash or out-of-memory message, the scene it
+                   happened in, and whether you were docked.
+@OVERCLOCK_LINE@
+
+How to report
+-------------
+  - Look in /switch/ngb-switch/ on the SD card: boot-ui.log (start-up milestones) and logs/.
+  - Share boot-ui.log, the files in logs/, a photo of the screen, docked or handheld, the preset used, and the NRO
+    sha256 above.
+  - Never share boot.log, the .nro, anything from game/ or saves/, or this folder.

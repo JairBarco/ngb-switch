@@ -9,6 +9,9 @@ Every item still marked "awaiting console run" across [M1-M6](ROADMAP.md) and th
 photograph the on-screen report instead). Run everything in **application mode** (open the homebrew menu through a
 game title), at **stock clocks**, battery above 50 % or on the charger, and do not change any clock setting.
 
+The console package also carries a short `TEST-CHECKLIST.txt` for the first run (boot, video, audio, input, save/load,
+fps feel per preset, memory, how to report); the sections below are the full list.
+
 ## 0. SD card layout
 
 ```

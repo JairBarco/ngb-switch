@@ -1,0 +1,83 @@
+ngb-switch: install on your Switch
+==================================
+
+This folder was built on YOUR computer from YOUR OWN disc. It contains the game's files and code generated from
+them. Keep it to yourself: do not share, upload or post any of it, not even the .nro. The ngb-switch project
+distributes no game data. This is not legal advice.
+
+Built @CREATED@
+NRO @NRO_BYTES@ bytes, sha256 @NRO_SHA@
+Game files: @GAME_MODE@
+
+What is in this folder
+----------------------
+  ngb-switch.nro      the game program (the same file as switch-sd/switch/ngb-switch/ngb-switch.nro)
+  switch-sd/          everything that goes on the SD card, laid out like the card's root
+  TEST-CHECKLIST.txt  what to try on the console and how to report it
+  MANIFEST.json       sizes and hashes of every file (no game data)
+
+Step 1. Check the package (on your computer, before copying)
+-------------------------------------------------------------
+  tools/ngb package --verify --package-dir "<this folder>"
+It must print "package OK". Anything else: do not copy it, fix it first (rebuild with `tools/ngb package`).
+
+Step 2. Copy to the SD card
+---------------------------
+  a. Put the SD card in your computer. exFAT is recommended: FAT32 cannot hold files over 4 GiB.
+  b. Copy the CONTENTS of switch-sd/ to the ROOT of the card, merging with what is already there, so the card has
+       /switch/ngb-switch/ngb-switch.nro
+       /switch/ngb-switch/settings.toml
+       /switch/ngb-switch/game/default.xbe      (and the rest of your game files)
+       /switch/ngb-switch/saves/   cache/   logs/
+  c. macOS: do NOT drag the switch folder onto the card in Finder (Finder replaces the whole folder and removes your
+     other homebrew). With the card mounted as /Volumes/<CARD>, run in Terminal:
+       rsync -rtv --exclude '.DS_Store' "<this folder>/switch-sd/" /Volumes/<CARD>/
+       dot_clean /Volumes/<CARD> ; sync ; diskutil eject /Volumes/<CARD>
+     Windows: copy the switch folder from switch-sd onto the card's root and choose to merge and replace files.
+  d. Eject the card safely and put it back in the Switch.
+
+Updating later: copy only the new ngb-switch.nro to /switch/ngb-switch/ on the card. Copying all of switch-sd/ again
+also works, but it puts settings.toml back to the defaults. Saves are kept (nothing here deletes files on the card).
+
+Step 3. Launch (application mode)
+---------------------------------
+  a. On the HOME menu, hold R while you open any game (not an album, not a system applet).
+  b. The homebrew menu opens in application mode (full memory). Pick "ngb-switch".
+  Do NOT open the homebrew menu from the Album: that is applet mode and does not leave enough memory (the boot screen
+  says so). How your Switch runs homebrew is your own responsibility and is not covered here.
+
+Step 4. Controls and the settings menu
+--------------------------------------
+  Minus + R (hold both)  opens and closes the settings menu; the game pauses while it is open. The combo can be
+                         changed (overlay_chord in settings.toml) but it is read before any button mapping, so it can
+                         never be remapped away.
+  Control layouts (layout_preset in the menu or in settings.toml):
+    xbox     default: original Xbox positions (Switch B = Xbox A at the bottom, A = B, Y = X, X = Y)
+    switch   Nintendo labels (Switch A/B/X/Y act as the same-named Xbox buttons)
+    classic  Xbox positions, triggers on L/R and Black/White on ZL/ZR
+    custom   your own swap table ([controls] in settings.toml)
+  Also in the menu: stick dead zones, rumble strength, camera sensitivity and Y inversion.
+
+  Graphics presets, separate for docked (TV) and handheld: Performance, Balanced (default), Quality, Enhanced. The
+  menu shows Custom when you change single options.
+  Frame rate: 60 (default) or a 30 lock. Single options: resolution (auto = 720p handheld / 1080p docked, 480p, 720p,
+  1080p, scale), anisotropic filtering, shadow quality, bloom, post-processing, widescreen (16:9 or the original 4:3),
+  vsync, MSAA, lower detail under load.
+  Also: performance overlay, frame-time graph, HUD on/off, menu text size and contrast, master volume.
+  Language: game_language = auto follows the Switch system language (applies after a restart).
+  This is a bring-up build: not every graphics option changes the picture yet.
+
+Step 5. Where things are on the card
+------------------------------------
+  /switch/ngb-switch/settings.toml   settings (a commented text file; the menu rewrites it)
+  /switch/ngb-switch/saves/          game saves (TDATA and UDATA folders are made at start). Back this up.
+  /switch/ngb-switch/cache/          shader and scratch cache, safe to delete
+  /switch/ngb-switch/logs/           other logs
+  /switch/ngb-switch/boot-ui.log     start-up milestones (safe to share)
+  /switch/ngb-switch/boot.log        detailed boot log (local only: it can name game files)
+
+Step 6. Test it and report problems
+-----------------------------------
+Follow TEST-CHECKLIST.txt in this folder. To report a problem share ONLY: boot-ui.log, a photo of the screen, whether
+you were docked or handheld, and the NRO sha256 above. Never share boot.log, the .nro, anything from game/, or this
+folder.
