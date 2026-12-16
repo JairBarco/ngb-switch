@@ -300,7 +300,7 @@ mem::BudgetPlan plan_memory(std::string* how) {
                                                                          : mem::kAppletLimitDefault);
     mem::BudgetPlan p = mem::plan_budget(mem::default_budget(mode, code), limit, mode);
     *how = std::string("mode=") + mem::to_string(mode) + " total_reported=" + (total ? "1 " : "0 ") + p.summary() +
-           " applied=targets advisory=textures,rings,zpack";
+           " applied=targets,textures advisory=rings,zpack";
     return p;
 }
 void sample_memory() {
@@ -314,7 +314,7 @@ u64 used_memory() {
 
 // The renderer on the presenter's Vulkan device when there is one and the build has the shaders, else on the CPU.
 boot::GameFrames* start_renderer(sw::DisplayStack& display, const std::function<void(const char*, const std::string&)>& ms,
-                                 uint64_t target_budget) {
+                                 uint64_t target_budget, uint64_t texture_budget) {
     // Never destroyed: a guest thread may still be inside the tap when main returns (the process exits right after).
     boot::GameFrames* gf = new boot::GameFrames;
     boot::GameFrames::Options o;
@@ -323,6 +323,12 @@ boot::GameFrames* start_renderer(sw::DisplayStack& display, const std::function<
         g_render_thread.store(threadGetCurHandle(), std::memory_order_release);   // CPU time for the frame-time readout
     };
     o.target_budget = target_budget;
+    o.texture_budget = texture_budget;   // MEM-7: enforced by the texture cache
+    o.memory_sample = [](uint64_t rings, uint64_t targets, uint64_t textures) {
+        mem::ledger().set(mem::Sub::Rings, rings);
+        mem::ledger().set(mem::Sub::Targets, targets);
+        mem::ledger().set(mem::Sub::Textures, textures);
+    };
     std::string why = "presenter is not Vulkan";
 #if NGB_HAVE_VULKAN
     if (sw::VkBackend* vk = display.vulkan()) {
@@ -412,7 +418,7 @@ int main(int argc, char** argv) {
             budget_warning = budget.error + "\n\n";
         }
     }
-    boot::GameFrames& frames = *start_renderer(display, milestone, budget.caps.targets);
+    boot::GameFrames& frames = *start_renderer(display, milestone, budget.caps.targets, budget.caps.textures);
     static platform::XboxPadBridge pad_bridge;   // static: the guest may read it until the process exits
     platform::set_pad_source(&pad_bridge);
     // Late input (ADR 0031): the guest's vblank hook samples the pad right before each vblank; the vblank is anchored

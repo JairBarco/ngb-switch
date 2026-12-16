@@ -50,6 +50,12 @@ public:
         // Render-target budget for the Vulkan renderer (VkNvRenderer::set_target_budget), from the memory budget plan
         // (src/platform/mem/mem_budget.hpp); 0 keeps the renderer's default (192 MiB).
         std::uint64_t target_budget = 0;
+        // Texture-cache byte cap for the Vulkan renderer (VkNvRenderer::set_texture_budget, MEM-7), from the same plan;
+        // 0 keeps the renderer's default (256 MiB).
+        std::uint64_t texture_budget = 0;
+        // Vulkan renderer, render thread, after each flip: its memory in bytes (rings of both contexts, render
+        // targets, cached textures) for the memory ledger. Must be cheap and thread-safe.
+        std::function<void(std::uint64_t rings, std::uint64_t targets, std::uint64_t textures)> memory_sample;
     };
 
     GameFrames();

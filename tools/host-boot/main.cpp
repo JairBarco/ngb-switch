@@ -216,8 +216,8 @@ struct HostAudio {
 HostAudio g_audio;
 
 // Memory sampler (--mem-sample-ms N, ADR 0030 item n, docs/perf/MEMORY_BUDGET.md): every N host ms, the process
-// footprint, the malloc heap in use, the resident pages of the guest window and the renderer's rings and targets go to
-// the peaks; the allocation count is snapshotted at the perf window's start. Counters only; local runs.
+// footprint, the malloc heap in use, the resident pages of the guest window and the renderer's rings, targets and
+// textures go to the peaks; the allocation count is snapshotted at the perf window's start. Counters only; local runs.
 struct MemSampler {
     unsigned every_ms = 0;
     uint32_t window = 128u << 20;
@@ -271,6 +271,8 @@ struct MemSampler {
             const double rings = field(r, "rings_mb="), tgt = field(r, "targets_mb=");
             if (rings >= 0) ngb::mem::ledger().set(ngb::mem::Sub::Rings, static_cast<uint64_t>(rings * 1048576.0));
             if (tgt >= 0) ngb::mem::ledger().set(ngb::mem::Sub::Targets, static_cast<uint64_t>(tgt * 1048576.0));
+            const double tex = field(r, " tex_mb=");   // leading space: not vertex_mb=
+            if (tex >= 0) ngb::mem::ledger().set(ngb::mem::Sub::Textures, static_cast<uint64_t>(tex * 1048576.0));
         }
         if (news_at_start < 0 && window_start_ms >= 0 && ngb::boot::guest_ms() >= window_start_ms) {
             news_at_start = static_cast<int64_t>(g_news.load(std::memory_order_relaxed));

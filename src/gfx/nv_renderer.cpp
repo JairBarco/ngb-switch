@@ -68,7 +68,7 @@ bool nv_format_has_alpha(unsigned f) { return f == 0x08 || f == 0x06 || f == 0x0
 Vec4 nv_sample(const NvTexStage& st, double s, double t, double q, double lod) {
     if (st.mode == NvTexMode::None) return Vec4{0, 0, 0, 1};
     if (st.mode == NvTexMode::PassThru) return Vec4{clamp01(s), clamp01(t), 0, 1};  // (U) r,g = s,t
-    if (!st.tex || st.tex->w <= 0 || st.tex->h <= 0) return Vec4{0, 0, 0, 1};
+    if (!st.tex || st.tex->w <= 0 || st.tex->h <= 0 || st.tex->rgba.empty()) return Vec4{0, 0, 0, 1};
     if (q != 0) { s /= q; t /= q; }
     const NvTexture& tx = *st.tex;
     auto mix = [](const Vec4& p, const Vec4& q2, double f) {
