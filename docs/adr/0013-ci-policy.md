@@ -33,6 +33,19 @@ not enough: the recompiler pipeline emits huge C files, hex tables, resource blo
    `SHA256SUMS` and calls `gh release create --verify-tag`. Still for the owner (repo settings, not code): a tag ruleset
    for `v*`, "require actions to be pinned to a full-length commit SHA", and binding the `no-game-data` required check to
    GitHub Actions.
+   **Amended 2026-12-16 (standing policy): toolchain image mirrored to GHCR.** From about 14:30 UTC every `container:` job
+   failed at "Initialize containers" with "authentication required" from Docker Hub (anonymous pulls from shared runner
+   IPs are rate-limited, HTTP 429 on `auth.docker.io`). `.github/workflows/mirror-devkita64.yml` (manual, or on push to
+   that file) copies the pinned index with `docker buildx imagetools create` to
+   `ghcr.io/jairbarco/devkita64:20260219` using only `GITHUB_TOKEN` (`packages: write`), trying `mirror.gcr.io` (Google's
+   public Docker Hub cache, content-verified by digest) before Docker Hub, and fails unless the GHCR digest equals the
+   pinned one. Result: the index digest is unchanged, `sha256:1fc388c3a0d34bd2045a6dadcb1020e069d5f876a187fd705de14b4440c00282`
+   (source and GHCR identical), no `--annotation` is used because it would rewrite the index. Workflows (`build`, `bench`,
+   `release`, `recomp-rt`) use the GHCR path pinned by that digest with `credentials: github.actor / GITHUB_TOKEN` and
+   `packages: read`; `nxvk.yml` logs in to GHCR and passes it as `BASE_IMAGE` to `docker/Dockerfile`. Redistribution: the
+   devkitPro images are public Docker Hub images; a mirror of an unmodified public image is assumed fine (not legal
+   advice). `tools/ngbtool` `switchbuild` keeps Docker Hub as its local default (same digest). To bump the toolchain, change
+   the digest in the mirror workflow and every `image:`, run the mirror, then merge.
 7. **Release workflow** (`release.yml`): manual dispatch or `v*` tag; builds only our NROs and the tools bundle, runs the
    guard on the tree and then on `dist/` before checksums, publishes `SHA256SUMS`. See `docs/RELEASING.md`.
 8. **Paths with spaces:** a proper fix inside devkitPro's `switch_rules` is out of our hands. The Makefile fails early with a

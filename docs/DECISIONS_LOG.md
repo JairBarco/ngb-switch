@@ -95,6 +95,7 @@ Emulator-based verification dropped by the founder, 2026-12-15 (relayed): the Ma
 | PERF-3 | Yes: recipe amendment B3a behind a lifter option, A/B at G1; standing policy [A] | [ADR 0021](adr/0021-gate-g0-proxy.md) | 2026-12-15 |
 | PERF-4 | Yes: emulator runs labelled (EMU), never counted toward G0.3/G2; standing policy [H] | [ADR 0021](adr/0021-gate-g0-proxy.md) | 2026-12-15 |
 | PERF-5 | Yes: measured G1 idle-loop counts published beside the gameplay (E) counts, not replacing them; B3a estimated from counts (no lifter option in the pinned toolkit); standing policy [A] | [FRAME_BUDGET.md](perf/FRAME_BUDGET.md#g1-measured-on-the-lifted-title-host-2026-12-15) | 2026-12-15 |
+| CI-GHCR | CI toolchain container is mirrored to `ghcr.io/jairbarco/devkita64:20260219` (same digest) and pulled with `GITHUB_TOKEN`, replacing anonymous Docker Hub pulls (standing policy) [A] | [ADR 0013](adr/0013-ci-policy.md) | 2026-12-16 |
 | REV-1 | Yes (done: ADR 0013 amendment, `74fdbe1`) [A] | [2026-12-wave2-review.md §6](reviews/2026-12-wave2-review.md) | 2026-12-15 |
 | REV-2 | No; move those checks above the allow short-circuit. Done in `legal/m3-guard` [A] | [2026-12-wave2-review.md §6](reviews/2026-12-wave2-review.md) | 2026-12-15 |
 | REV-3 | Yes (done in #26) [A] | [2026-12-wave2-review.md §6](reviews/2026-12-wave2-review.md) | 2026-12-15 |

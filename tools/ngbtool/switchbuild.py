@@ -50,7 +50,7 @@ import subprocess
 from dataclasses import dataclass
 from typing import Callable, Dict, List, Optional
 
-# Same image and digest as .github/workflows/build.yml (ADR 0006); bump both together.
+# Same digest as the GHCR mirror used by .github/workflows/build.yml (ADR 0006, 0013); bump both together.
 DOCKER_IMAGE = ("devkitpro/devkita64:20260219"
                 "@sha256:1fc388c3a0d34bd2045a6dadcb1020e069d5f876a187fd705de14b4440c00282")
 APP = "ngb-switch"

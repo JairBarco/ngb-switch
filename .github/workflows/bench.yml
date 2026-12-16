@@ -15,6 +15,7 @@ on:
         default: false
 permissions:
   contents: read
+  packages: read
 jobs:
   host-bench:
     name: host-bench (linux arm64)
@@ -50,7 +51,10 @@ jobs:
     name: switch-bench (devkitA64 NRO)
     runs-on: ubuntu-latest
     container:
-      image: devkitpro/devkita64:20260219@sha256:1fc388c3a0d34bd2045a6dadcb1020e069d5f876a187fd705de14b4440c00282
+      image: ghcr.io/jairbarco/devkita64:20260219@sha256:1fc388c3a0d34bd2045a6dadcb1020e069d5f876a187fd705de14b4440c00282
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Build ngb-bench NROs (never changes clocks; read-back only)
