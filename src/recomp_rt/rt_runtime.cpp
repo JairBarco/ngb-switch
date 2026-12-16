@@ -8,6 +8,10 @@
 #include <cstdio>
 #include <cstring>
 #include <mutex>
+#include <cstdlib>
+#if defined(__APPLE__) || defined(__linux__)
+#include <execinfo.h>
+#endif
 #include <string>
 
 #include "../kshim/binding.hpp"
@@ -197,7 +201,25 @@ void recomp_icall_not_code_log(uint32_t va) {
         ++g_stats.icall_not_code;
     }
     std::string msg = "indirect call to " + hex32(va) + " outside the title's code range; skipped";
-    ngb_rt_log_once("icall-not-code", va, msg.c_str());
+    const int first = ngb_rt_log_once("icall-not-code", va, msg.c_str());
+#if defined(__APPLE__) || defined(__linux__)
+    if (first && std::getenv("NGB_ICALL_BACKTRACE")) {
+        // Local triage: the host call chain (lifted functions are named sub_<VA>) of the first miss per target.
+        uint32_t r[8];
+        ngb_rt_gpr_get(r);
+        char rb[128];
+        std::snprintf(rb, sizeof rb, "regs %08x %08x %08x %08x %08x %08x %08x %08x", r[0], r[1], r[2], r[3], r[4], r[5],
+                      r[6], r[7]);
+        ngb_rt_log_once("icall-regs", va, rb);
+        void* frames[32];
+        const int n = backtrace(frames, 32);
+        char** names = backtrace_symbols(frames, n);
+        for (int i = 1; names && i < n && i < 16; ++i) ngb_rt_log_once("icall-bt", static_cast<uint32_t>(i), names[i]);
+        std::free(names);
+    }
+#else
+    (void)first;
+#endif
 }
 
 void recomp_unimpl(const char* text, uint32_t va) {
