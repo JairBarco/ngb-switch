@@ -1,0 +1,172 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// XAPI fibers for lifted code (see rt_fibers.hpp).
+#include "rt_fibers.hpp"
+
+#include <cstdio>
+#include <cstring>
+#include <map>
+#include <memory>
+#include <string>
+
+#include "fiber.hpp"
+#include "kernel.hpp"
+#include "ngb_rt.h"
+
+namespace ngb::rt {
+
+namespace {
+
+constexpr std::size_t kHostStack = 4u << 20;  // lifted frames are large (as the guest threads' host stacks)
+
+struct GuestFiber {
+    uint32_t record = 0;
+    sched::Fiber* host = nullptr;  // save slot (adopted context) or a fiber of our own
+    bool started = false;
+};
+
+struct State {
+    std::unique_ptr<sched::FiberBackend> backend;
+    std::map<uint32_t, std::unique_ptr<GuestFiber>> fibers;  // by fiber record VA
+    uint32_t tls_index_va = 0;                               // 0 = not resolved yet
+    bool disabled = false;
+    FiberStats stats;
+};
+
+State& st() {
+    static State s;
+    return s;
+}
+
+void log_line(const std::string& m) {
+    if (ngb_rt_log_sink) ngb_rt_log_sink(m.c_str());
+    else std::fprintf(stderr, "%s\n", m.c_str());
+}
+
+std::string hex(uint32_t v) {
+    char b[16];
+    std::snprintf(b, sizeof b, "0x%08X", v);
+    return b;
+}
+
+GuestFiber& fiber_of(uint32_t record) {
+    auto& p = st().fibers[record];
+    if (!p) {
+        p.reset(new GuestFiber);
+        p->record = record;
+    }
+    return *p;
+}
+
+// First run of a fiber CreateFiber built: pop the frame SwitchToFiber would pop (fs:[0], ebx, edi, esi, ebp, then
+// `ret 4` to the start thunk) and continue there. The thunk calls the fiber routine and must never return.
+void fiber_main(void* arg) {
+    auto* f = static_cast<GuestFiber*>(arg);
+    kshim::Kernel& k = *ngb_rt_kernel();
+    const uint32_t fs = ngb_rt_fs_base();
+    const uint32_t e = k.mem.rd32(f->record + 0xC);
+    k.mem.wr32(fs, k.mem.rd32(e));
+    uint32_t gpr[8] = {};
+    gpr[4] = k.mem.rd32(e + 4);   // ebx
+    gpr[6] = k.mem.rd32(e + 8);   // edi
+    gpr[5] = k.mem.rd32(e + 12);  // esi
+    gpr[7] = k.mem.rd32(e + 16);  // ebp
+    const uint32_t start = k.mem.rd32(e + 20);
+    gpr[3] = e + 20 + 8;          // after `ret 4`
+    ++st().stats.started;
+    ngb_rt_jump(start, gpr, fs);
+    log_line("[fibers] fiber " + hex(f->record) + " returned from its start routine; parking it");
+    for (;;) ngb_rt_kernel()->sched.yield();  // never resumed by the guest again
+}
+
+// Resolves the fiber TLS index variable from the hooked function's first instruction, `mov edx, [disp32]`
+// (8B 15 disp32), as XAPI's SwitchToFiber starts on the harness; anything else disables the hook (loud).
+bool resolve(kshim::Kernel& k) {
+    State& s = st();
+    if (s.tls_index_va) return true;
+    if (s.disabled) return false;
+    uint32_t va = 0;
+    for (unsigned i = 0; i < ngb_hook_count; ++i)
+        if (ngb_hook_table[i].symbol && std::strcmp(ngb_hook_table[i].symbol, "SwitchToFiber") == 0) va = ngb_hook_table[i].va;
+    if (!va || !k.mem.valid(va, 6) || k.mem.rd8(va) != 0x8B || k.mem.rd8(va + 1) != 0x15) {
+        s.disabled = true;
+        log_line("[fibers] SwitchToFiber hook: no hook-table entry named SwitchToFiber, or it does not start with "
+                 "mov edx, [disp32]; falling back to the lifted body (fibers will not work)");
+        return false;
+    }
+    s.tls_index_va = k.mem.rd32(va + 2);
+    s.backend = sched::make_backend(sched::BackendKind::Asm);
+    if (!s.backend) {
+        s.disabled = true;
+        log_line("[fibers] no asm fiber backend on this host; falling back to the lifted body");
+        return false;
+    }
+    return true;
+}
+
+}  // namespace
+
+FiberStats fiber_stats() { return st().stats; }
+
+}  // namespace ngb::rt
+
+using namespace ngb;
+
+// hooks.json: {"symbol": "SwitchToFiber", "hook": "ngb_xapi_SwitchToFiber", "fallback": true}. Returns 1 when it
+// performed the switch (the wrapper then returns to the caller), 0 to run the lifted body.
+extern "C" int ngb_xapi_SwitchToFiber(void) {
+    kshim::Kernel* kp = ngb_rt_kernel();
+    if (!kp || !rt::resolve(*kp)) return 0;
+    kshim::Kernel& k = *kp;
+    rt::State& s = rt::st();
+    uint32_t gpr[8];
+    ngb_rt_gpr_get(gpr);
+    const uint32_t esp = gpr[3], fs = ngb_rt_fs_base();
+    const uint32_t target = k.mem.rd32(esp + 4);
+
+    // Guest-visible bookkeeping, as the lifted body does: push ebp, esi, edi, ebx, fs:[0]; current record +0xC =
+    // esp; the thread's fiber data +8 (current fiber) = target.
+    const uint32_t tls = k.mem.rd32(fs + 4), data = k.mem.rd32(tls + 4 * k.mem.rd32(s.tls_index_va));
+    const uint32_t cur = k.mem.rd32(data + 8);
+    const uint32_t e = esp - 20;
+    k.mem.wr32(e, k.mem.rd32(fs));
+    k.mem.wr32(e + 4, gpr[4]);
+    k.mem.wr32(e + 8, gpr[6]);
+    k.mem.wr32(e + 12, gpr[5]);
+    k.mem.wr32(e + 16, gpr[7]);
+    k.mem.wr32(cur + 0xC, e);
+    k.mem.wr32(data + 8, target);
+    ++s.stats.switches;
+    if (target == cur) {  // switching to yourself: the pops undo the pushes
+        gpr[3] = esp + 8;
+        ngb_rt_gpr_set(gpr);
+        return 1;
+    }
+
+    rt::GuestFiber& c = rt::fiber_of(cur);
+    if (!c.host) {
+        // The running context (a guest thread's own stack, or a fiber we started) becomes this record's: a save
+        // slot is enough. The slot is a minimal fiber whose stack is never run.
+        c.host = s.backend->create([](void*) {}, nullptr, 64 * 1024);
+        c.started = true;
+        ++s.stats.adopted;
+    }
+    rt::GuestFiber& t = rt::fiber_of(target);
+    if (!t.started) {
+        t.host = s.backend->create(&rt::fiber_main, &t, rt::kHostStack);
+        t.started = true;
+    }
+    if (!c.host || !t.host) {
+        rt::log_line("[fibers] out of memory for a fiber host stack");
+        return 0;
+    }
+    alignas(16) unsigned char saved[1024];
+    if (ngb_rt_regs_size() > sizeof saved) return 0;
+    ngb_rt_regs_save(saved);
+    s.backend->switch_to(c.host, t.host);
+    // Someone switched back to `cur`: its frame on our stack is the one we pushed. Pop it and `ret 4`.
+    ngb_rt_regs_load(saved);
+    k.mem.wr32(fs, k.mem.rd32(e));
+    gpr[3] = esp + 8;
+    ngb_rt_gpr_set(gpr);
+    return 1;
+}

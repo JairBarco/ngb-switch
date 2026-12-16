@@ -12,6 +12,7 @@
 #include "rt_boot.hpp"
 
 #include <csignal>
+#include <execinfo.h>
 #include <cstddef>
 #include <vector>
 #include <chrono>
@@ -39,6 +40,10 @@ void on_crash(int sig) {
     // The ADR 0018 handler chains here for a fault it could not serve; the fault log's newest records show which
     // guest address and why (not async-signal-safe, but the process is dying anyway; local triage only).
     std::fprintf(stderr, "%s", ngb::boot::live_summary().c_str());
+    // Host backtrace of the faulting thread (lifted functions are named sub_<VA>): local triage.
+    void* frames[48];
+    const int nf = backtrace(frames, 48);
+    backtrace_symbols_fd(frames, nf, 2);
     std::fflush(stderr);
     std::signal(sig, SIG_DFL);
     std::raise(sig);

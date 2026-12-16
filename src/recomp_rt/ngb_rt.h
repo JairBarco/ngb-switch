@@ -65,6 +65,14 @@ size_t ngb_rt_regs_size(void);
 void ngb_rt_regs_save(void *dst);
 void ngb_rt_regs_load(const void *src);
 
+/* General registers of the calling host thread's block, order eax ecx edx esp ebx esi edi ebp; and its fs: base. */
+void ngb_rt_gpr_get(uint32_t out[8]);
+void ngb_rt_gpr_set(const uint32_t in[8]);
+uint32_t ngb_rt_fs_base(void);
+/* Continues guest code at `routine` as a jump (or a `ret` into it) would: fresh state, the given general registers
+ * (nothing pushed), fs: base. Returns if the routine returns, with the caller's registers restored. */
+void ngb_rt_jump(uint32_t routine, const uint32_t gpr[8], uint32_t fs_base);
+
 /* Runs guest `routine` (stdcall, nargs arguments) on a fresh register state with esp/fs_base given, through the
  * manual then the generated dispatch tier, and restores the caller's registers. Returns eax (0 and a log line if
  * no translated function exists at routine). rt_gen_bridge.c. */

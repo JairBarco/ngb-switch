@@ -1,0 +1,31 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// XAPI fibers (CreateFiber / ConvertThreadToFiber / SwitchToFiber) for lifted code.
+//
+// SwitchToFiber is a stack switch: it pushes the callee-saved registers and the SEH head (fs:[0]) on the current
+// stack, stores esp in the current fiber record (+0xC), makes the target current (the thread's fiber data +8) and
+// pops the target's frame, so its `ret` continues where the target last called SwitchToFiber, or at the start
+// thunk CreateFiber placed on a new fiber's stack. Lifted code cannot do that on its own: the lifted `ret` returns
+// to the host caller in the current host frame. (Layout as the title's XAPI code does it on the host boot harness;
+// the fiber record is stored in TLS, TIMING_AND_THREADS.md section 1 row "Fibers", ngbrecomp-nx workers.inc.)
+//
+// ngb_xapi_SwitchToFiber (hooks.json, fallback: true) does the same guest bookkeeping and gives every guest fiber its
+// own host stack: the current host context is saved into the current record's slot and the target's host fiber is
+// resumed (or started at its start thunk the first time). The fiber TLS index variable is read from the hooked
+// function's first instruction (mov edx, [disp32]); the hook table entry must be named "SwitchToFiber". With no
+// such entry, or another first instruction, the hook declines and the lifted body runs (logged once).
+// Asm fiber backend only (src/sched/fiber.hpp); one guest CPU at a time, so no locking.
+#pragma once
+#include <cstdint>
+
+namespace ngb::rt {
+
+struct FiberStats {
+    uint64_t switches = 0;  // SwitchToFiber calls handled
+    uint64_t started = 0;   // fibers started at their start thunk
+    uint64_t adopted = 0;   // running contexts that became a fiber record's (threads converted to fibers)
+};
+FiberStats fiber_stats();
+
+}  // namespace ngb::rt
+
+extern "C" int ngb_xapi_SwitchToFiber(void);

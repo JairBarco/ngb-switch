@@ -14,6 +14,8 @@ static const fx_entry fx_table[] = {
     {FX_VA_KERNEL_CALL, fx_kernel_call},
     {FX_VA_TOUCH, fx_touch_services},
     {FX_VA_BOOT, fx_boot_entry},
+    {FX_VA_SWITCH_TO_FIBER, fx_switch_to_fiber},
+    {FX_VA_FIBER_START, fx_fiber_start},
 };
 
 recomp_func_t recomp_lookup(uint32_t va)
@@ -30,5 +32,6 @@ recomp_func_t recomp_lookup(uint32_t va)
 typedef struct { uint32_t va; const char *symbol; void (*fn)(void); } ngb_hook_entry;
 const ngb_hook_entry ngb_hook_table[] = {
     {FX_VA_HOOKED, "fx_hooked", fx_hooked},
+    {FX_VA_SWITCH_TO_FIBER, "SwitchToFiber", fx_switch_to_fiber},
 };
-const unsigned ngb_hook_count = 1u;
+const unsigned ngb_hook_count = 2u;

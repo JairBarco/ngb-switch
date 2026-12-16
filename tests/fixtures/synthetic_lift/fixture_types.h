@@ -18,12 +18,18 @@
 
 typedef struct RecompRegs {
     uint32_t r_eax, r_ecx, r_edx, r_esp, r_ebx, r_esi, r_edi, r_ebp;
+    uint32_t r_fs_base;
 } RecompRegs;
 extern RECOMP_TLS RecompRegs g_regs;
 #define g_eax (g_regs.r_eax)
 #define g_ecx (g_regs.r_ecx)
 #define g_edx (g_regs.r_edx)
 #define g_esp (g_regs.r_esp)
+#define g_ebx (g_regs.r_ebx)
+#define g_esi (g_regs.r_esi)
+#define g_edi (g_regs.r_edi)
+#define g_ebp (g_regs.r_ebp)
+#define g_fs_base (g_regs.r_fs_base)
 
 typedef void (*recomp_func_t)(void);
 recomp_func_t recomp_lookup(uint32_t va);
@@ -77,6 +83,10 @@ void fx_boot_entry(void);          /* boot test entry point: calls the kernel th
 #define FX_VA_KERNEL_CALL 0x000110C0u
 #define FX_VA_TOUCH 0x00011100u
 #define FX_VA_BOOT 0x00011140u
+void fx_switch_to_fiber(void);     /* a hooks_table.c-style wrapper: ngb_xapi_SwitchToFiber, else ret 4 */
+void fx_fiber_start(void);         /* fiber start thunk for the fiber test (tests/recomp_rt/test_fibers.cpp) */
+#define FX_VA_SWITCH_TO_FIBER 0x00011180u
+#define FX_VA_FIBER_START 0x000111C0u
 #define FX_VA_THUNKS 0x00012000u /* the boot test XBE's kernel thunk table (tests/recomp_rt/test_boot.cpp) */
 
 #endif
