@@ -10,7 +10,7 @@ T := ../../tests/kshim
 P := ../platform
 
 LIB_SRC := diag.cpp guest_mem.cpp mm.cpp pool.cpp ob.cpp vfs.cpp exports.cpp kernel.cpp file_io.cpp ke.cpp rtl.cpp \
-           hal.cpp xcrypt.cpp dispatch.cpp binding.cpp io.cpp sched_stub.cpp posix_vfs.cpp xbe_image.cpp
+           hal.cpp xcrypt.cpp dispatch.cpp binding.cpp io.cpp sched_stub.cpp posix_vfs.cpp archive_vfs.cpp xbe_image.cpp
 LIB_HDR := $(wildcard *.hpp) sched_iface.h exports.def $(P)/path_map.hpp
 LIB_OBJ := $(patsubst %.cpp,$(BUILD)/obj/%.o,$(LIB_SRC)) $(BUILD)/obj/path_map.o
 TESTS := test_exports test_mm test_pool test_ob test_file_io test_time_sync test_rtl test_hal_misc test_dispatch test_binding test_io \
@@ -22,7 +22,7 @@ ZSTD_PREFIX ?= $(firstword $(foreach d,/opt/homebrew /usr/local /usr,$(if $(wild
 ifneq ($(ZSTD_PREFIX),)
 ZSTD_CFLAGS := $(if $(filter /usr,$(ZSTD_PREFIX)),,-I$(ZSTD_PREFIX)/include)
 ZSTD_LIBS := $(if $(filter /usr,$(ZSTD_PREFIX)),,-L$(ZSTD_PREFIX)/lib) -lzstd
-ZTESTS := test_zpack_vfs
+ZTESTS := test_zpack_vfs test_archive_vfs
 endif
 
 all: $(addprefix $(BUILD)/,$(TESTS) $(ZTESTS))
@@ -34,6 +34,11 @@ $(BUILD)/obj/zpack_vfs.o: zpack_vfs.cpp $(LIB_HDR)
 $(BUILD)/test_zpack_vfs: $(T)/test_zpack_vfs.cpp $(T)/zpack_writer.hpp $(BUILD)/obj/zpack_vfs.o $(BUILD)/libngbkshim.a \
                          $(T)/kshim_test.hpp $(LIB_HDR)
 	$(CXX) $(CXXFLAGS) $(ZSTD_CFLAGS) -DNGB_TEST_NAME='"zpack_vfs"' -I. $< $(BUILD)/obj/zpack_vfs.o \
+	    $(BUILD)/libngbkshim.a $(ZSTD_LIBS) -pthread -o $@
+
+$(BUILD)/test_archive_vfs: $(T)/test_archive_vfs.cpp $(T)/zpack_writer.hpp $(BUILD)/obj/zpack_vfs.o $(BUILD)/libngbkshim.a \
+                           $(T)/kshim_test.hpp $(LIB_HDR)
+	$(CXX) $(CXXFLAGS) $(ZSTD_CFLAGS) -DNGB_TEST_NAME='"archive_vfs"' -I. $< $(BUILD)/obj/zpack_vfs.o \
 	    $(BUILD)/libngbkshim.a $(ZSTD_LIBS) -pthread -o $@
 
 # Host dry run of a console package (`ngb package --verify --dry-run`): the kernel's file layer over ZpackVfs over the

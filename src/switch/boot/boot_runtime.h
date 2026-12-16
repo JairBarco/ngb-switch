@@ -39,6 +39,11 @@ void ngb_boot_vblank_clock(unsigned long long* count, long long* last_wall_ns, l
 // Save paths on the SD card (PLATFORM_CODE.md section 4): creates the folders the writable drives map to under the NRO's
 // folder, E:\ = <root>/saves and T:\ = <root>/saves/TDATA/<title id> (title id read from game/default.xbe's headers),
 // before the boot. summary gets one shareable line. 0 = every folder exists.
+// First-boot check of the game files (NGBA archive layout: every game.zpk.NNN present with the expected size, header
+// and index valid). 0 = fine (or a game/ tree, or no game yet); 1 = msg holds one line naming the file, its size on
+// the card and the expected size ("... upload it again"). The caller must not start the game then.
+int ngb_boot_check_game(const char* argv0, char* msg, size_t size);
+
 int ngb_boot_prepare_saves(const char* argv0, char* summary, size_t size);
 
 #ifdef __cplusplus

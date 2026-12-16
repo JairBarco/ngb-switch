@@ -25,6 +25,9 @@ Meta meta_of(Field f) {
             return {ItemKind::Toggle, 0, 1, 1};
         case Field::Layout: return {ItemKind::Choice, 0, 3, 1};
         case Field::FrameHud: return {ItemKind::Toggle, 0, 1, 1};
+        case Field::Overclock: return {ItemKind::Choice, 0, 2, 1};
+        case Field::OverclockRemember: return {ItemKind::Toggle, 0, 1, 1};
+        case Field::OverclockStored: return {ItemKind::Info, 0, 2, 1};   // hidden: carries the remembered profile for change tracking
         case Field::Quality: return {ItemKind::Choice, 0, 4, 1};
         case Field::MapA: case Field::MapB: case Field::MapX: case Field::MapY: case Field::MapBlack: case Field::MapWhite:
         case Field::MapStart: case Field::MapBack: case Field::MapLT: case Field::MapRT: case Field::MapLThumb: case Field::MapRThumb:
@@ -63,6 +66,8 @@ Str label_of(Field f) {
         case Field::HighContrast: return Str::HighContrast;
         case Field::Layout: return Str::Layout;
         case Field::FrameHud: return Str::FrameHud;
+        case Field::Overclock: return Str::Overclock;
+        case Field::OverclockRemember: return Str::OcRemember;
         case Field::Quality: return Str::Quality;
         case Field::ActResetCustom: return Str::ActResetCustom;
         case Field::DeadzoneLeft: return Str::DeadzoneLeft;
@@ -109,7 +114,8 @@ const std::vector<Menu::Slot>& Menu::slots() {
         std::vector<Slot> r;
         for (Field f : {Field::Language, Field::GameLanguage, Field::ProfileSelect, Field::PerfOverlay, Field::LargeText, Field::HighContrast,
                         Field::Layout, Field::DeadzoneLeft, Field::DeadzoneRight, Field::Rumble, Field::Hud,
-                        Field::MasterVolume, Field::CameraSens, Field::InvertY, Field::FrameHud})
+                        Field::MasterVolume, Field::CameraSens, Field::InvertY, Field::FrameHud,
+                        Field::OverclockRemember, Field::OverclockStored})
             r.push_back({f, 0});
         for (int i = 0; i < kControlCount; ++i) r.push_back({static_cast<Field>(static_cast<int>(Field::MapA) + i), 0});
         for (int p = 0; p < 2; ++p)
@@ -151,6 +157,8 @@ int Menu::get(const Settings& s, Slot sl) const {
         case Field::HighContrast: return s.general.overlay_high_contrast;
         case Field::Layout: return static_cast<int>(s.input.layout_preset);
         case Field::FrameHud: return s.general.frame_time_hud;
+        case Field::OverclockRemember: return s.overclock.remember;
+        case Field::OverclockStored: return static_cast<int>(s.overclock.profile);
         case Field::DeadzoneLeft: return round100(s.input.deadzone_left);
         case Field::DeadzoneRight: return round100(s.input.deadzone_right);
         case Field::Rumble: return s.input.rumble_strength;
@@ -195,6 +203,8 @@ void Menu::put(Settings& s, Slot sl, int v) const {
             s.input.layout = s.input.layout_preset == ControllerPreset::Switch ? ControllerLayout::NintendoLabel : ControllerLayout::XboxPosition;
             break;
         case Field::FrameHud: s.general.frame_time_hud = v != 0; break;
+        case Field::OverclockRemember: s.overclock.remember = v != 0; if (!s.overclock.remember) s.overclock.profile = OverclockProfile::Off; break;
+        case Field::OverclockStored: s.overclock.profile = static_cast<OverclockProfile>(std::clamp(v, 0, 2)); break;
         case Field::MapA: case Field::MapB: case Field::MapX: case Field::MapY: case Field::MapBlack: case Field::MapWhite:
         case Field::MapStart: case Field::MapBack: case Field::MapLT: case Field::MapRT: case Field::MapLThumb: case Field::MapRThumb:
             assign_control(s.input.custom, map_input(sl.f), static_cast<SwitchButton>(std::clamp(v, 0, kControlCount - 1)));
@@ -295,6 +305,15 @@ void Menu::set_value(Field f, int v) {
         commit(before);
         return;
     }
+    if (f == Field::Overclock) { select_overclock(v); return; }
+    if (f == Field::OverclockRemember) {
+        // Remember on: the file keeps the profile in force now (Off if none); off: the file keeps nothing.
+        Snapshot before = snap();
+        working_.overclock.remember = v != 0;
+        working_.overclock.profile = v != 0 ? oc_active_ : OverclockProfile::Off;
+        commit(before);
+        return;
+    }
     if (f == Field::EditProfile) {
         editing_ = v ? 1 : 0;
         editing_follows_mode_ = false;
@@ -312,9 +331,39 @@ void Menu::set_value(Field f, int v) {
 }
 
 int Menu::value_of(Field f) const {
+    if (f == Field::Overclock) return static_cast<int>(oc_active_);
     if (f == Field::EditProfile) return editing_;
     if (f == Field::Quality) return static_cast<int>(quality_preset(editing_));
     return get(working_, Slot{f, is_profile_field(f) ? editing_ : 0});
+}
+
+void Menu::select_overclock(int v) {
+    const OverclockProfile p = static_cast<OverclockProfile>(std::clamp(v, 0, 2));
+    if (p == oc_active_) return;
+    if (!hooks.overclock) {
+        if (p == OverclockProfile::Off) { oc_active_ = p; return; }
+        say(Str::StatusUnavailable);
+        return;
+    }
+    std::string err;
+    if (!hooks.overclock(p, &err)) {
+        say(Str::StatusOcFailed, err);
+        return;
+    }
+    oc_active_ = p;
+    if (working_.overclock.remember) {
+        Snapshot before = snap();
+        working_.overclock.profile = p;
+        commit(before);
+    }
+    if (p == OverclockProfile::Off) say(Str::StatusOcOff);
+    else say(Str::StatusOcApplied, tr(lang(), p == OverclockProfile::Mild ? Str::OcMild : Str::OcBoosted));
+}
+
+void Menu::overclock_released() {
+    if (oc_active_ == OverclockProfile::Off) return;
+    oc_active_ = OverclockProfile::Off;
+    say(Str::StatusOcReleased);
 }
 
 FpsChoice Menu::fps_choice(int profile) const {
@@ -358,6 +407,7 @@ void Menu::step(Field f, int dir) {
 void Menu::reset_field(Field f) {
     if (f == Field::EditProfile) { editing_ = active_profile(); editing_follows_mode_ = true; return; }
     if (f == Field::Quality) { set_value(f, static_cast<int>(QualityPreset::Balanced)); return; }
+    if (f == Field::Overclock) { set_value(f, 0); return; }
     Meta m = meta_of(f);
     if (m.kind == ItemKind::Action || m.kind == ItemKind::Info) return;
     Settings d;
@@ -379,7 +429,12 @@ std::vector<Field> Menu::page_fields(Page p) const {
                 v.push_back(f);
             return v;
         }
-        case Page::Performance: return {Field::EditProfile, Field::FpsMode, Field::VSync, Field::PerfOverlay, Field::FrameHud};
+        case Page::Performance: {
+            std::vector<Field> v = {Field::EditProfile, Field::FpsMode, Field::VSync, Field::PerfOverlay, Field::FrameHud,
+                                    Field::Overclock, Field::OcWarn1, Field::OcWarn2, Field::OverclockRemember};
+            if (working_.overclock.remember && working_.overclock.profile != OverclockProfile::Off) v.push_back(Field::OcNote);
+            return v;
+        }
         case Page::Input: {
             std::vector<Field> v = {Field::Layout, Field::Diagram0, Field::Diagram1, Field::Diagram2};
             if (working_.input.layout_preset == ControllerPreset::Custom) {
@@ -401,7 +456,7 @@ std::vector<Field> Menu::page_fields(Page p) const {
 }
 
 bool Menu::field_changed(Field f) const {
-    if (f == Field::EditProfile || meta_of(f).kind == ItemKind::Action || meta_of(f).kind == ItemKind::Info) return false;
+    if (f == Field::EditProfile || f == Field::Overclock || meta_of(f).kind == ItemKind::Action || meta_of(f).kind == ItemKind::Info) return false;
     Slot sl{f, is_profile_field(f) ? editing_ : 0};
     return get(working_, sl) != get(saved_, sl);
 }
@@ -413,6 +468,7 @@ bool Menu::dirty() const {
 }
 
 bool Menu::page_dirty(Page p) const {
+    if (p == Page::Performance && get(working_, Slot{Field::OverclockStored, 0}) != get(saved_, Slot{Field::OverclockStored, 0})) return true;
     for (Field f : page_fields(p)) {
         Meta m = meta_of(f);
         if (m.kind == ItemKind::Action || m.kind == ItemKind::Info || f == Field::EditProfile) continue;
@@ -445,7 +501,8 @@ std::vector<ItemView> Menu::items(Page p) const {
         row(tr(L, Str::InfoMode), tr(L, mode_ == OperationMode::Docked ? Str::InfoDocked : Str::InfoHandheld));
         row(tr(L, Str::InfoRender), std::to_string(r.render_width) + "x" + std::to_string(r.render_height));
         row(tr(L, Str::InfoOutput), std::to_string(r.output_width) + "x" + std::to_string(r.output_height));
-        row(tr(L, Str::InfoClocks), tr(L, Str::InfoStock));
+        row(tr(L, Str::InfoClocks), oc_active_ == OverclockProfile::Off ? std::string(tr(L, Str::InfoStock))
+                                                                         : tr_fmt(L, Str::InfoOverclockOn, {to_string(oc_active_)}));
         row(tr(L, Str::InfoAudioOut), tr(L, Str::InfoStereo));
         row(tr(L, Str::InfoPending), std::to_string(pending_count()));
         row(tr(L, Str::InfoUnsaved), tr(L, dirty() ? Str::On : Str::Off));
@@ -516,6 +573,22 @@ std::vector<ItemView> Menu::items(Page p) const {
                 v.can_dec = v.can_inc = true;
                 break;
             }
+            case Field::Overclock: {
+                static const Str ids[3] = {Str::OcOff, Str::OcMild, Str::OcBoosted};
+                v.value = tr(L, ids[std::clamp(cur, 0, 2)]);
+                v.can_dec = v.can_inc = true;
+                v.policy = ApplyPolicy::Immediate;
+                v.changed = false;
+                break;
+            }
+            case Field::OcWarn1: case Field::OcWarn2:
+                v.label = tr(L, f == Field::OcWarn1 ? Str::OcWarn1 : Str::OcWarn2);
+                v.kind = ItemKind::Info; v.policy = ApplyPolicy::ReadOnly; v.focusable = false;
+                break;
+            case Field::OcNote:
+                v.label = tr_fmt(L, Str::OcRemembered, {to_string(working_.overclock.profile)});
+                v.kind = ItemKind::Info; v.policy = ApplyPolicy::ReadOnly; v.focusable = false;
+                break;
             case Field::QualityNote:
                 v.label = tr(L, quality_preset(editing_) == QualityPreset::Enhanced ? Str::NoteEnhanced : Str::NotePerf30);
                 v.kind = ItemKind::Info; v.policy = ApplyPolicy::ReadOnly; v.focusable = false;

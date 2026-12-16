@@ -216,6 +216,26 @@ an older `.nro` gets copies and a warning. From an existing build: `tools/ngb pa
 package folder is refused inside a git work tree, and only those four names are ever replaced in it. On macOS,
 copy to the card with `rsync -rtv` as above, not by dragging `switch/` in Finder (that replaces the whole folder).
 
+### Home-menu forwarder (optional)
+
+```sh
+tools/ngb package --package-dir "<folder>" --forwarder [--prod-keys ~/.switch/prod.keys] [--nsp-icon icon.jpg]
+```
+
+(also `tools/ngb install ... --forwarder`) writes `ngb-switch.nsp`, a forwarder title that starts
+`sdmc:/switch/ngb-switch/ngb-switch.nro` in application mode from the HOME menu. Sources are fetched at build time and
+pinned by commit and SHA-256 in `tools/ngbtool/forwarder.lock.json` (nro-forwarder v2.4.1, ISC, built in the same
+devkitA64 image as the game; hacBrewPack v3.05, GPL-2.0, built from source and run as a separate program). Title ID
+`0x05` + 11 hex digits of `sha256("ngb-switch-forwarder:v1")` + `000`. The NSP is encrypted with the keys of your own
+console (`--prod-keys`, `NGB_PROD_KEYS` or `~/.switch/prod.keys`, dumped with Lockpick_RCM); they are read in place and
+never copied into the package, the logs or the manifest. Without keys, `--forwarder` still builds and caches the
+unencrypted inputs (exefs, control, romfs) under `$NGB_CACHE/forwarder/`, prints one warning and skips the NSP; the
+package step does not fail (or create the forwarder on the console with Sphaira). `--nsp-icon` / `NGB_NSP_ICON`: a
+256x256 baseline JPEG without EXIF; default `assets/icon/ngb-icon.jpg` when present, else a plain dark icon.
+Risks: needs Atmosphere with signature patches; installed unsigned titles can be flagged online, so stay offline or
+use emuMMC; a firmware update can break the patches. Not legal advice; lawyer review owed. `--verify` checks the NSP's
+PFS0 and NCA entries and the unencrypted inputs (NACP fields, `nextNroPath`).
+
 ### Verify the package before it goes on the card
 
 ```sh

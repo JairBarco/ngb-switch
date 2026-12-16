@@ -52,13 +52,13 @@ include $(DEVKITPRO)/libnx/switch_rules
 
 ifeq ($(APP),ngb-switch)
 TARGET      := ngb-switch
-APP_TITLE   := ngb-switch
+APP_TITLE   := Ninja Gaiden Black
 ifeq ($(strip $(NGB_GEN_DIR)),)
 # No lift given: the hello-world NRO (CI's default build).
 BUILD       := build-switch
 # Hello NRO with the presenter (ADR 0024): src/present + the libnx framebuffer backend, the overlay menu and its deps.
 SOURCES     := src/switch src/switch/present src/present src/overlay src/settings src/core
-SOURCE_FILES := src/switch/backend/pad_backend.cpp src/platform/input_map.cpp src/gfx/frame_stats.cpp src/gfx/frame_pacer.cpp
+SOURCE_FILES := src/switch/backend/pad_backend.cpp src/switch/backend/clock_backend.cpp src/platform/overclock.cpp src/platform/input_map.cpp src/gfx/frame_stats.cpp src/gfx/frame_pacer.cpp
 INCLUDES    := src/core/include src/present src/overlay src/platform src/switch/backend src/switch/present
 ifeq ($(NGB_VULKAN),1)
 # Plus the Vulkan backend on NXVK (its own build dir, so objects never mix with the framebuffer-only build).
@@ -122,7 +122,18 @@ $(error Unknown APP '$(APP)': use ngb-switch, ngb-diag, ngb-sched or ngb-vkprobe
 endif
 
 APP_AUTHOR  := ngb-switch contributors
-APP_VERSION := 0.0.1
+# VERSION (repo root) is the single source of the version: NACP display version, -DNGB_VERSION_STR, the package.
+NGB_VERSION  ?= $(strip $(shell cat $(CURDIR)/VERSION 2>/dev/null))
+ifeq ($(NGB_VERSION),)
+NGB_VERSION  := 0.0.0-unknown
+endif
+NGB_GIT_HASH ?= $(strip $(shell cat $(CURDIR)/NGB_GIT_HASH 2>/dev/null || git -C $(CURDIR) rev-parse --short=8 HEAD 2>/dev/null))
+ifeq ($(NGB_GIT_HASH),)
+NGB_GIT_HASH := unknown
+endif
+export NGB_VERSION NGB_GIT_HASH
+APP_VERSION := $(NGB_VERSION)
+DEFINES     := -DNGB_VERSION_STR=\"$(NGB_VERSION)\" -DNGB_GIT_HASH=\"$(NGB_GIT_HASH)\"
 
 ARCH     := -march=armv8-a+crc+crypto -mtune=cortex-a57 -mtp=soft -fPIE
 CFLAGS   := -g -Wall -O2 -ffunction-sections $(ARCH) $(DEFINES)
@@ -264,7 +275,12 @@ export OFILES := $(CPPFILES:.cpp=.o) $(CFILES:.c=.o) $(GEN_OFILES)
 export INCLUDE := $(foreach dir,$(INCLUDES),-I$(CURDIR)/$(dir)) \
                   $(foreach dir,$(LIBDIRS),-I$(dir)/include) -I$(CURDIR)/$(BUILD)
 export LIBPATHS := $(foreach dir,$(LIBDIRS),-L$(dir)/lib)
+ifeq ($(APP),ngb-switch)
+# The original icon (tools/icon/make_icon.py); `ngb build --icon` replaces the staged copy. Not game art.
+export APP_ICON := $(TOPDIR)/assets/icon/ngb-icon.jpg
+else
 export APP_ICON := $(LIBNX)/default_icon.jpg
+endif
 export NROFLAGS += --icon=$(APP_ICON) --nacp=$(CURDIR)/$(TARGET).nacp
 
 .PHONY: $(BUILD) clean all

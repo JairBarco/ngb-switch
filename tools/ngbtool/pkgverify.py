@@ -5,7 +5,7 @@
 Checks, each problem reported as one line (exit 1 when there is any, 0 and "package OK" otherwise):
   - the paths the NRO resolves exist under switch-sd/ (package.REQUIRED_DIRS, settings.toml, ngb-switch.nro,
     game/default.xbe), and default.xbe is a plain file (the NRO reads it outside the VFS);
-  - the top-level ngb-switch.nro is byte-identical to the switch-sd copy and has the NRO0 magic;
+  - switch-sd/switch/ngb-switch/ngb-switch.nro (the only NRO) has the NRO0 magic and matches the manifest;
   - every file in MANIFEST.json's file_list exists with the listed size and SHA-256, and nothing else is in the package;
   - with zpack game files, each container's header and block table validate (zpack.parse, the checks ZpackVfs makes),
     the decoded size and SHA-256 recorded in its header match the manifest's original size and hash, and the NRO
@@ -24,7 +24,7 @@ import subprocess
 import zlib
 from typing import Callable, Dict, List, Optional
 
-from . import package, paths, zpack
+from . import forwarder, package, paths, zpack
 
 APP = "/".join(("switch-sd",) + package.APP_DIR)        # switch-sd/switch/ngb-switch
 GAME = APP + "/game"
@@ -72,7 +72,7 @@ def verify(package_dir: str, deep: bool = False, say: Callable[[str], None] = la
     for name in (package.NRO_NAME, package.SETTINGS_NAME):
         if not os.path.isfile(os.path.join(app, name)):
             problems.append("missing file %s/%s" % (APP, name))
-    for name in (package.NRO_NAME, "INSTALL.txt", "TEST-CHECKLIST.txt"):
+    for name in ("INSTALL.txt", "TEST-CHECKLIST.txt"):
         if not os.path.isfile(os.path.join(root, name)):
             problems.append("missing top-level file %s" % name)
     xbe = os.path.join(app, "game", *package.RAW_GAME_FILES[0].split("/"))
@@ -82,17 +82,17 @@ def verify(package_dir: str, deep: bool = False, say: Callable[[str], None] = la
         problems.append("%s/game/default.xbe is a zpack container; the NRO reads it raw" % APP)
 
     # 2. NRO
-    top, sd = os.path.join(root, package.NRO_NAME), os.path.join(app, package.NRO_NAME)
+    sd = os.path.join(app, package.NRO_NAME)
     nro_sha = None
-    if os.path.isfile(top) and os.path.isfile(sd):
-        nro_sha = package._sha256(top)
-        if package._sha256(sd) != nro_sha:
-            problems.append("top-level ngb-switch.nro differs from %s/ngb-switch.nro" % APP)
+    if os.path.lexists(os.path.join(root, package.NRO_NAME)):
+        problems.append("stale top-level ngb-switch.nro: the NRO lives only in %s/ (re-run `ngb package`)" % APP)
+    if os.path.isfile(sd):
+        nro_sha = package._sha256(sd)
         try:
-            package.check_nro(top)
+            package.check_nro(sd)
         except package.PackageError as e:
             problems.append(str(e))
-        if m.get("nro_sha256") != nro_sha or m.get("nro_bytes") != os.path.getsize(top):
+        if m.get("nro_sha256") != nro_sha or m.get("nro_bytes") != os.path.getsize(sd):
             problems.append("ngb-switch.nro does not match nro_sha256/nro_bytes in MANIFEST.json")
 
     # 3. every manifest file, and nothing else
@@ -117,6 +117,9 @@ def verify(package_dir: str, deep: bool = False, say: Callable[[str], None] = la
     for rel in sorted(present - listed):
         problems.append("not in the manifest: %s" % rel)
 
+    # 3b. optional home-menu forwarder
+    problems += verify_forwarder(root, m)
+
     # 4. settings
     sp = os.path.join(app, package.SETTINGS_NAME)
     if os.path.isfile(sp):
@@ -132,7 +135,7 @@ def verify(package_dir: str, deep: bool = False, say: Callable[[str], None] = la
 
     # 5. zpack containers
     if m.get("game_files") == "zpack":
-        if os.path.isfile(top) and not package.nro_reads_zpack(top):
+        if os.path.isfile(sd) and not package.nro_reads_zpack(sd):
             problems.append("game files are zpack but ngb-switch.nro has no %s marker"
                             % package.ZPACK_MARKER.decode())
         backend = None
@@ -168,6 +171,55 @@ def verify(package_dir: str, deep: bool = False, say: Callable[[str], None] = la
                 except (zpack.ZpackError, OSError) as ex:
                     problems.append("zpack %s: %s" % (rel, ex))
         say("zpack containers checked: %d%s" % (n, " (decoded in full)" if deep else " (headers and index)"))
+    return problems
+
+
+def verify_forwarder(root: str, m: dict) -> List[str]:
+    """ngb-switch.nsp, when there is one: PFS0 layout, NCA entries, title ID form, and the unencrypted inputs cached at
+    build time (NACP fields and nextNroPath). NCAs are encrypted with the owner's keys, so their contents are not read."""
+    problems: List[str] = []
+    fw = m.get("forwarder") or {}
+    nsp = os.path.join(root, package.NSP_NAME)
+    if not os.path.isfile(nsp):
+        if fw.get("nsp"):
+            problems.append("MANIFEST.json says ngb-switch.nsp was built but the file is missing")
+        return problems
+    tid = fw.get("title_id", "")
+    if not re.fullmatch(r"0x05[0-9a-f]{11}000", tid) or tid != "0x" + forwarder.title_id():
+        problems.append("ngb-switch.nsp: title id %r is not the forwarder's (0x05 + 11 hex + 000)" % (tid,))
+    try:
+        with open(nsp, "rb") as fh:
+            data = fh.read()
+        ents = forwarder.pfs0_parse(data)
+    except (OSError, forwarder.ForwarderError) as e:
+        return problems + ["ngb-switch.nsp: %s" % e]
+    names = [n for n, _, _ in ents]
+    if len(set(names)) != len(names):
+        problems.append("ngb-switch.nsp: duplicate entry names")
+    if sum(1 for n in names if n.endswith(".cnmt.nca")) != 1:
+        problems.append("ngb-switch.nsp: expected exactly one .cnmt.nca entry")
+    if sum(1 for n in names if n.endswith(".nca") and not n.endswith(".cnmt.nca")) < 2:
+        problems.append("ngb-switch.nsp: expected at least two other .nca entries (program, control)")
+    for n, off, size in ents:
+        if size == 0 or off + size > len(data):
+            problems.append("ngb-switch.nsp: entry %s has a bad size" % n)
+    if names and max(o + s for _, o, s in ents) != len(data):
+        problems.append("ngb-switch.nsp: entry sizes do not add up to the file size")
+    inp = fw.get("inputs_dir")
+    if inp and os.path.isdir(inp):
+        try:
+            with open(os.path.join(inp, "romfs", "nextNroPath"), "rb") as fh:
+                if fh.read() != forwarder.NRO_PATH.encode():
+                    problems.append("forwarder input romfs/nextNroPath is not exactly %s" % forwarder.NRO_PATH)
+            with open(os.path.join(inp, "romfs", "nextArgv"), "rb") as fh:
+                if fh.read() != forwarder.NRO_PATH.encode():
+                    problems.append("forwarder input romfs/nextArgv is not exactly %s" % forwarder.NRO_PATH)
+            with open(os.path.join(inp, "control", "control.nacp"), "rb") as fh:
+                nacp = forwarder.read_nacp(fh.read())
+            if nacp != {"name": forwarder.TITLE_NAME, "author": forwarder.AUTHOR, "version": fw.get("display_version")}:
+                problems.append("forwarder input control.nacp fields differ from the expected title/author/version")
+        except OSError as e:
+            problems.append("forwarder inputs unreadable: %s" % e)
     return problems
 
 

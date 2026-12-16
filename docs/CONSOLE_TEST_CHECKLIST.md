@@ -218,6 +218,7 @@ profiles with symbol names, the function order file or the pipeline cache.
 |---|---|---|
 | ×10 host-to-A57 factor (PERF-2) on the gameplay window | game NRO with `NGB_PERF=1`, the same scripted window; guest-thread ms per frame | the (E) column of ADR 0030 |
 | Register promotion and NEON A/Bs (b, f) | two NROs differing only in the option; guest ms per frame | keep or downgrade items 4-5 |
+| Devirtualised indirect calls (d, PERF-16) | two game NROs from the same lift, one built with `NGB_DEVIRT=off`, one with a target set recorded on your own harness run (`ngb icall-sites`); guest ms per frame on the same window; the host showed no change (-0.05 % instructions), the gain is expected through LTO inlining (item 7), so also compare with LTO on | keep the default on, and whether `NGB_DEVIRT_POLY=top` is worth fixing |
 | Function order and PGO A/Bs (c) | NRO with and without the order file (`tools/ngb profile --order` on your own harness run writes it under `~/ngb-local/profile`; build with `NGB_FUNC_ORDER=<func_order.ld>`); then a PGO build from a console profile | item 7 |
 | Horizon MMIO fault cost (MEM-1) | `ngb-diag` `probe_mmio_fault` and #92 on/off | how much #92 saves on the console |
 | 4 GiB window, big pages, lazy commit (BENCH-1, n) | `ngb-diag`; guest ms with and without big pages | item 16 |
@@ -260,6 +261,7 @@ Game NRO, any scene that reaches gameplay or the title loop. Results go into `bo
 
 ## Overclock (optional) setting
 
+- **Overclock: Off by default; test Mild then Boosted; confirm restore after exit** (the same line is item 8 of the package's `TEST-CHECKLIST.txt`).
 - Launch with defaults: confirm clocks are stock (plus the official handheld boost only) and nothing changes on launch (ngb-diag reads clocks).
 - With Overclock Off, confirm each preset default (Performance, Balanced, Quality) holds its target fps at stock clocks, handheld and docked.
 - Select Mild, then Boosted: the warning is shown before applying; clocks change as listed (log); clocks return to stock after a normal exit, HOME/close, sleep/wake and a forced crash. Without 'remember', the next launch starts at stock. Note temperature and battery drain over 20 minutes handheld per profile.

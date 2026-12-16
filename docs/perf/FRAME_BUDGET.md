@@ -199,6 +199,50 @@ target, above 13.3 ms for 60 fps. The console A/B is CONSOLE_TEST_CHECKLIST §11
 The first PERF-14/15 measurement (a lift without #92 and before the review fixes to the promotion flow graph) gave
 29.89 → 29.15 → 27.00 M instructions per frame; it is superseded by the table above.
 
+### ADR 0030 item d: devirtualised indirect calls (host, 2026-12-16, PERF-16)
+
+Method: the PERF-14/15 lift and harness (same input, annotations, toolkit `7f884229`, stages through `promote-registers`,
+`tools/host-boot` from the `feat/devirt` runtime of #112 with `GEN_OPT="-O2 -DNGB_PERF=1"`, no zpack, fresh root, the same
+input script and deterministic clock, renderer off, Apple M1, window 240-320 s = 4,800 frames, load average 3-5). One
+recording run (`ngb icall-sites`, the same 320 s scripted gameplay) fed all three builds: "before" is `NGB_DEVIRT=off`
+(no hooks, no arms), "poly off" is the default (`NGB_DEVIRT=on`, arms for sites with at most 4 targets), "poly top" is
+`NGB_DEVIRT_POLY=top`. Builds interleaved, three runs each; instructions are stable to 0.05 % between runs, cycles and
+guest-thread CPU vary up to 10 % under this load, so the minimum of three is shown with the median in brackets.
+
+Static (lift: 2,037 indirect-call sites and 1,160 indirect tail jumps; the recording reached 628 of them, 86.3 M calls,
+16.3 % of them to kernel thunks; 571 sites with one target carry 60.3 % of the calls, 34 sites with 2-4 targets 35.3 %,
+23 sites with more 4.4 %):
+
+| Mode | Sites armed (calls + tails) | Arms | Recorded calls covered |
+|---|---|---|---|
+| monomorphic only (`NGB_DEVIRT_MAX_ARITY=1`) | 283 + 7 | 290 | 46.0 % |
+| default, `NGB_DEVIRT_POLY=off` (at most 4 targets) | 317 + 7 | 392 | 80.0 % |
+| `NGB_DEVIRT_POLY=top` | 337 + 8 (21 polymorphic) | 476 | 83.1 % |
+
+Dynamic, per 16.7 ms frame (1,040 indirect calls and tail jumps, 311 of them kernel thunks, which are never armed):
+
+| Build | Direct arm hits (calls + tails) | Share of all indirect | Share of non-kernel | Instructions | Cycles | Guest-thread CPU (H) |
+|---|---|---|---|---|---|---|
+| before (`NGB_DEVIRT=off`) | 0 | 0 % | 0 % | 25.233 M | 4.63 M (4.68 M) | 1.48 ms (1.50) |
+| poly off (default) | 296.2 + 8.3 | 29.3 % | 41.8 % | 25.220 M (−0.05 %) | 4.72 M (4.73 M) | 1.53 ms (1.53) |
+| poly top | 603.5 + 8.3 | 58.8 % | 83.9 % | 25.217 M (−0.06 %) | 4.74 M (4.85 M) | 1.53 ms (1.60) |
+
+Reading it: the arms take 29 % of dynamic indirect calls direct by default (42 % of those that are not kernel thunks)
+and 59 % with `top`, but the host frame time does not move: instructions fall by 13 k of 25.2 M per frame (about
+40 instructions per arm hit, as the arm replaces the generic dispatch and its 64 KiB cache probe) and cycles and guest-thread CPU are inside the
+run-to-run spread (the default is 2 % above the baseline on the minimum and 1 % above on the median, `top` 2-4 %
+above; none is significant). The projection (E, x10) is therefore **0 +/- 0.3 ms** per tick against ADR 0030's "at most
+-0.2 ms"; the real gain item (d) was meant to unlock is inlining of the now-direct targets under LTO (item 7, counted
+there), which this non-LTO host build cannot show. The host build also keeps the recording hook (one predictable
+branch per site); the Switch build compiles it out. With `NGB_DEVIRT=on` and no target set the lift runs as before.
+
+Guest-visible counters: the default build matches the baseline in all 102 counters. **`NGB_DEVIRT_POLY=top` does not**:
+12 counters differ, deterministically across the three runs (kernel calls +0.3 %, spin edges +0.9 %, scheduler
+switches +0.4 %, `RtlNtStatusToDosError` 42 to 1,723 per window), so some polymorphic arm changes scheduling or
+control flow (the arms skip the generic path's bookkeeping; the cause is not found). It stays opt-in until that is
+explained. Limits: the recording and the measured window come from the same script, so the coverage is an in-sample
+upper bound; a recording from a different play-through, and the console A/B, are owed (CONSOLE_TEST_CHECKLIST §11).
+
 ### Memory (ADR 0030 item n, host, 2026-12-16)
 
 The whole-process memory budget, its planner (caps and fallback) and the host peaks in Chapter 1 gameplay are in

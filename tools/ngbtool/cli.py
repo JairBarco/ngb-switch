@@ -206,7 +206,7 @@ def _build_opts(a) -> "build.Options":
                          from_stage=a.from_stage, until=a.until, only=a.only, hashes=a.hashes, lock=a.lock,
                          source=a.source, cache=a.cache,
                          offline=a.offline or os.environ.get("NGB_OFFLINE") == "1", archive=a.archive,
-                         game_files_mode=getattr(a, "game_files", "copy"), nro=a.nro, vulkan=a.vulkan)
+                         game_files_mode=getattr(a, "game_files", "copy"), nro=a.nro, vulkan=a.vulkan, icon=getattr(a, "icon", None))
 
 
 def cmd_build(a) -> int:
@@ -218,7 +218,8 @@ def cmd_install(a) -> int:
     if not pdir:
         print("error: --package-dir (or NGB_PACKAGE_DIR) is required: a folder outside any repository", file=sys.stderr)
         return build.EXIT_USAGE
-    return install.run(_build_opts(a), pdir, compress=not a.no_compress)
+    return install.run(_build_opts(a), pdir, compress=not a.no_compress, forwarder=a.forwarder, prod_keys=a.prod_keys,
+                       nsp_icon=a.nsp_icon)
 
 
 def cmd_package(a) -> int:
@@ -234,7 +235,11 @@ def cmd_package(a) -> int:
         return build.EXIT_USAGE
     if pdir:
         return install.write_package(out, pdir, compress=not a.no_compress, nro=a.nro, game_files=a.game_files_dir,
-                                     offline=os.environ.get("NGB_OFFLINE") == "1")
+                                     offline=os.environ.get("NGB_OFFLINE") == "1", forwarder=a.forwarder,
+                                     prod_keys=a.prod_keys, nsp_icon=a.nsp_icon)
+    if a.forwarder:
+        print("error: --forwarder applies to --package-dir", file=sys.stderr)
+        return build.EXIT_USAGE
     if a.no_compress:
         print("error: --no-compress applies to --package-dir; for dist/ use --game-files", file=sys.stderr)
         return build.EXIT_USAGE
@@ -331,6 +336,9 @@ def build_parser() -> argparse.ArgumentParser:
         s.add_argument("--offline", action="store_true")
         s.add_argument("--archive", help="pre-downloaded toolkit tarball (verified against the lock)")
         s.add_argument("--nro", help="package this .nro instead of build/ngb-switch.nro (developers)")
+        s.add_argument("--icon", help="switch-build: embed this image (256x256 baseline JPEG; converted if not) as the "
+                                      "game NRO's icon instead of the original assets/icon/ngb-icon.jpg (also "
+                                      "NGB_ICON). Personal use only; never commit or distribute it")
         v = s.add_mutually_exclusive_group()
         v.add_argument("--vulkan", dest="vulkan", action="store_true", default=None,
                        help="switch-build: Vulkan presenter and renderer on NXVK (needs the NXVK image, "
@@ -348,6 +356,12 @@ def build_parser() -> argparse.ArgumentParser:
     add_build_args(s, stages=False)
     s.add_argument("--package-dir", help="where the console package goes (default: $NGB_PACKAGE_DIR)")
     s.add_argument("--no-compress", action="store_true", help="copy the game files as they are (no zpack)")
+    s.add_argument("--forwarder", action="store_true",
+                   help="also build the home-menu forwarder ngb-switch.nsp (needs your prod.keys; without them the "
+                        "inputs are cached, one warning is printed and the NSP is skipped)")
+    s.add_argument("--prod-keys", help="--forwarder: your prod.keys (default: $NGB_PROD_KEYS, then ~/.switch/prod.keys)")
+    s.add_argument("--nsp-icon", help="--forwarder: 256x256 baseline JPEG without EXIF (default: $NGB_NSP_ICON, then "
+                                      "assets/icon/ngb-icon.jpg, else a plain icon)")
     s.set_defaults(func=cmd_install)
 
     s = sub.add_parser("build", help="run the user build stages in order, resumably",
@@ -380,6 +394,12 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--nro", help="the .nro to package (default: <out>/build/ngb-switch.nro)")
     s.add_argument("--game-files-dir", help="extracted disc folder (default: <out>/game_files)")
     s.add_argument("--game-files", choices=package.GAME_MODES, default="copy")
+    s.add_argument("--forwarder", action="store_true",
+                   help="also build the home-menu forwarder ngb-switch.nsp (needs your prod.keys; without them the "
+                        "inputs are cached, one warning is printed and the NSP is skipped)")
+    s.add_argument("--prod-keys", help="--forwarder: your prod.keys (default: $NGB_PROD_KEYS, then ~/.switch/prod.keys)")
+    s.add_argument("--nsp-icon", help="--forwarder: 256x256 baseline JPEG without EXIF (default: $NGB_NSP_ICON, then "
+                                      "assets/icon/ngb-icon.jpg, else a plain icon)")
     s.set_defaults(func=cmd_package)
     bind_imports.register(sub)
     ioprefetch.register(sub)

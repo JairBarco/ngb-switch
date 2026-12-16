@@ -20,6 +20,7 @@
 //     asks the homebrew loader to start it again (relaunch.hpp, at most 3 times) and exits.
 // Without a display (no backend opens) it falls back to the console report.
 #include <switch.h>
+#include <sys/stat.h>
 
 #include <atomic>
 #include <functional>
@@ -34,6 +35,8 @@
 
 #include "boot_runtime.h"
 #include "boot_scene.hpp"
+#include "clock_backend.hpp"
+#include "clock_crash_guard.hpp"
 #include "display_stack.hpp"
 #include "game_frames.hpp"
 #include "apu_audio.hpp"
@@ -57,6 +60,8 @@
 #include "vk_compositor.hpp"
 #include "vk_renderer.hpp"
 #endif
+
+NGB_CLOCK_CRASH_GUARD()  // crash path: stock clocks back if the opt-in overclock was on
 
 namespace {
 
@@ -371,6 +376,11 @@ int main(int argc, char** argv) {
     const std::string argv0 = argc > 0 ? argv[0] : "";
     const std::string root = platform::root_from_argv0(argv0.c_str());
 
+    {   // First run on a flat layout: settings.toml is optional on the card, so write the defaults when absent.
+        struct stat sb;
+        const std::string sp = root + "/settings.toml";
+        if (::stat(sp.c_str(), &sb) != 0) settings::save_to_file(sp, settings::Settings());
+    }
     sw::MilestoneLog ml;
     ml.open((root + "/boot-ui.log").c_str());
     auto milestone = [&](const char* n, const std::string& d = std::string()) { ml.emit(n, d); };
@@ -445,10 +455,19 @@ int main(int argc, char** argv) {
     job.argv0 = argv0;
     Thread boot_thread;
     const int boot_core = g_cores.ideal(platform::ThreadRole::Guest);
-    const bool threaded = R_SUCCEEDED(threadCreate(&boot_thread, boot_thread_main, &job, nullptr, kBootStack, 0x2C,
+    char game_msg[512] = {};
+    const bool game_bad = ngb_boot_check_game(argv0.c_str(), game_msg, sizeof game_msg) != 0;
+    if (game_bad) {
+        // Missing or truncated part, bad header or index: say so on the boot screen and in boot-ui.log, no game start.
+        milestone("GAME_FILES_BAD", game_msg);
+        std::snprintf(job.status, sizeof job.status, "%s", game_msg);
+        job.rc = 2;
+        job.done.store(true, std::memory_order_release);
+    }
+    const bool threaded = !game_bad && R_SUCCEEDED(threadCreate(&boot_thread, boot_thread_main, &job, nullptr, kBootStack, 0x2C,
                                                    boot_core >= 0 ? boot_core : -2)) &&
                           R_SUCCEEDED(threadStart(&boot_thread));
-    if (!threaded) {
+    if (!threaded && !game_bad) {
         milestone(ms::kFail, "boot-thread");
         frames.stop();
         pres->close();
@@ -457,6 +476,7 @@ int main(int argc, char** argv) {
     }
 
     overlay::SessionConfig sc;
+    sc.build_id = version;
     sc.settings_path = root + "/settings.toml";
     sc.mode = to_settings(mode);
     sc.surface_w = pres->extent().w;
@@ -469,7 +489,10 @@ int main(int argc, char** argv) {
         bool parked() const override { return ngb_boot_parked() != 0; }
     } pause;
     sc.pause = &pause;
+    sw::LibnxClockBackend clocks;   // opt-in overclock (ADR2-Q6): nothing is changed until the user picks a profile in the menu
+    sc.clock_backend = clocks.ok() ? &clocks : nullptr;
     overlay::Session session(sc);
+    sw::ClockFocusGuard clock_guard;  // sleep / HOME / exit request: stock clocks
     session.on_saved = [&](const std::string& p) { milestone(ms::kSettingsSaved, "path=" + p); };
     // F2: the renderer's quality follows the active graphics profile (internal resolution as a scale of the title's
     // 480-line surface, anisotropic filtering). Applied by the render thread at the next flip.

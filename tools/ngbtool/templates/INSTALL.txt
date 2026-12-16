@@ -1,18 +1,19 @@
-ngb-switch: install on your Switch
-==================================
+ngb-switch @VERSION@: install on your Switch
+============================================
 
 This folder was built on YOUR computer from YOUR OWN disc. It contains the game's files and code generated from
 them. Keep it to yourself: do not share, upload or post any of it, not even the .nro. The ngb-switch project
 distributes no game data. This is not legal advice.
 
+Version @BUILD_ID@
 Built @CREATED@
 NRO @NRO_BYTES@ bytes, sha256 @NRO_SHA@
 Game files: @GAME_MODE@
 
 What is in this folder
 ----------------------
-  ngb-switch.nro      the game program (the same file as switch-sd/switch/ngb-switch/ngb-switch.nro)
-  switch-sd/          everything that goes on the SD card, laid out like the card's root
+  switch-sd/          everything that goes on the SD card, laid out like the card's root; the game program
+                      is switch-sd/switch/ngb-switch/ngb-switch.nro (sha256 above)
   TEST-CHECKLIST.txt  what to try on the console and how to report it
   MANIFEST.json       sizes and hashes of every file (no game data)
 
@@ -36,7 +37,7 @@ Step 2. Copy to the SD card
      Windows: copy the switch folder from switch-sd onto the card's root and choose to merge and replace files.
   d. Eject the card safely and put it back in the Switch.
 
-Updating later: copy only the new ngb-switch.nro to /switch/ngb-switch/ on the card. Copying all of switch-sd/ again
+Updating later: copy only the new switch-sd/switch/ngb-switch/ngb-switch.nro to /switch/ngb-switch/ on the card. Copying all of switch-sd/ again
 also works, but it puts settings.toml back to the defaults. Saves are kept (nothing here deletes files on the card).
 
 Step 3. Launch (application mode)
@@ -45,6 +46,16 @@ Step 3. Launch (application mode)
   b. The homebrew menu opens in application mode (full memory). Pick "ngb-switch".
   Do NOT open the homebrew menu from the Album: that is applet mode and does not leave enough memory (the boot screen
   says so). How your Switch runs homebrew is your own responsibility and is not covered here.
+
+Home-menu shortcut (optional)
+-----------------------------
+Launch from the homebrew menu in application mode (Step 3), or make your own HOME-menu shortcut with any forwarder
+app on the console (for example Sphaira's forwarder creator) pointing at:
+  sdmc:/switch/ngb-switch/ngb-switch.nro
+For the shortcut's icon, copy one of the images in this folder to the SD card if they are there: icon.jpg
+(256x256 JPEG) or ngb-switch-icon.png; ngb-switch-banner.png is 1280x720 for apps that ask for one.
+Forwarders need Atmosphere with signature patches; installed unsigned titles can be flagged online, so stay offline
+or use emuMMC. Your console, your risk. This package does not include a forwarder.
 
 Step 4. Controls and the settings menu
 --------------------------------------

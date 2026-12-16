@@ -49,7 +49,20 @@ namespace ngb::overlay {
     X(CameraSens, "Camera sensitivity", "Sensibilidad de cámara") \
     X(InvertY, "Invert camera Y", "Invertir cámara en Y") \
     X(InfoClocks, "Clocks", "Relojes") \
-    X(InfoStock, "stock (fixed)", "de fábrica (fijo)") \
+    X(InfoStock, "stock", "de fábrica") \
+    X(InfoOverclockOn, "overclock {0} (until exit)", "overclock {0} (hasta salir)") \
+    X(Overclock, "Overclock (optional)", "Overclock (opcional)") \
+    X(OcOff, "Off (stock)", "No (de fábrica)") \
+    X(OcMild, "Mild", "Suave") \
+    X(OcBoosted, "Boosted", "Alto") \
+    X(OcRemember, "Remember my overclock choice", "Recordar mi elección de overclock") \
+    X(OcWarn1, "Warning: more heat, shorter battery, may be unstable", "Aviso: más calor, menos batería, puede ser inestable") \
+    X(OcWarn2, "Starts only when you pick it. Stock on exit, crash, sleep", "Solo al elegirlo. De fábrica al salir, fallar o suspender") \
+    X(OcRemembered, "Remembered: {0} (not applied until you select it)", "Recordado: {0} (no se aplica hasta que lo elijas)") \
+    X(StatusOcApplied, "Overclock {0} applied", "Overclock {0} aplicado") \
+    X(StatusOcOff, "Overclock off: stock clocks", "Overclock apagado: reloj de fábrica") \
+    X(StatusOcFailed, "Overclock failed: {0}", "Overclock falló: {0}") \
+    X(StatusOcReleased, "Overclock off: stock clocks restored", "Overclock apagado: reloj de fábrica restaurado") \
     X(InfoAudioOut, "Audio output", "Salida de audio") \
     X(InfoStereo, "stereo (fixed)", "estéreo (fijo)") \
     X(PerfOverlay, "Performance overlay", "Panel de rendimiento") \

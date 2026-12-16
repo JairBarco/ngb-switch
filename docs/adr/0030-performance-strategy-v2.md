@@ -5,7 +5,9 @@
 - Progress: item 4 implemented in #101 (PERF-14), item 5 (GPR and XMM promotion) in #104 (PERF-15); measured in
   [FRAME_BUDGET.md](../perf/FRAME_BUDGET.md#adr-0030-items-4-and-5-host-2026-12-16-perf-1415); item 16 (memory, (n))
   in #107: budget table, planner with caps and fallback, lazy guest-window commit accounting, host peaks, in
-  [MEMORY_BUDGET.md](../perf/MEMORY_BUDGET.md) (Horizon lazy backing and big pages are console follow-ups)
+  [MEMORY_BUDGET.md](../perf/MEMORY_BUDGET.md) (Horizon lazy backing and big pages are console follow-ups); item 10 (devirtualisation, (d)) in #112 and measured in
+  [FRAME_BUDGET.md](../perf/FRAME_BUDGET.md#adr-0030-item-d-devirtualised-indirect-calls-host-2026-12-16-perf-16)
+  (PERF-16): 29 % of dynamic indirect calls direct by default, no host frame-time change
 - Date: 2026-12-16
 - Deciders: founder (accepts, standing policy); proposed by `perf-engineer` with the `recomp-engineer` and
   `gpu-renderer-engineer` perspectives
@@ -210,6 +212,12 @@ under `RECOMP_ICALL_FEEDBACK`, record from the scripted gameplay, feed the lift.
 by import binding. Direct tail calls: the compiler already emits sibling calls at `-O2`. **Post-lift input to the
 lifter's existing option** (no patch). Owner `recomp-engineer`.
 
+*Status (#112, PERF-16, measured 2026-12-16).* Built as our own post-lift stage `devirtualise` (`tools/ngbtool/devirt.py`)
+rather than the lifter option, fed by `ngb icall-sites`: 324 of 3,197 sites armed by default (392 arms, 80 % of recorded
+calls); per frame 29 % of the 1,040 indirect calls and tail jumps go direct (59 % with `NGB_DEVIRT_POLY=top`), the
+host frame time is unchanged within noise (25.233 to 25.220 M instructions, -0.05 %). The gain is expected from LTO
+inlining (item 7), not from the call itself; kernel thunks are not yet bound direct. Default: stage on, `POLY=off`.
+
 **(e) x87 to scalar double/float with precision-safe fast paths.** 7.5 % of hot instructions, 22 % of lifted time in
 x87-bearing functions (M4). The x87 stack lives in the register block (`fp_top()`), double-backed with precision
 control. Rename stack slots to locals where TOP is statically known (B8: 1.11x / 1.24x on x87 kernels, P) and
@@ -382,7 +390,7 @@ report them (CONSOLE_TEST_CHECKLIST.md §11).
 | 7 | Hot-function order file from host samples; console PGO run (c) | guest | −0.7 to −1.4 | L | M | 5 (profile after codegen changes) | `perf-engineer` + `build-ci-engineer` |
 | 8 | Native BC1-3, P8/YUV in shader, install-time unswizzle (j) | render, GPU | upload spikes, memory 4-8x on DXT | L-M | M | — | `gpu-renderer-engineer` |
 | 9 | Frame pacer: exact 30/60 cadence, S15 histogram, late input sampling (pacing) | presenter | P99 jitter | L | M | 2 | `gpu-renderer-engineer` + `switch-platform-engineer` |
-| 10 | Indirect-call feedback dump → guarded arms; kernel thunks bound direct (d) | guest | ≤ −0.2 (+ inlining in 7) | L | S-M | — | `recomp-engineer` |
+| 10 | Indirect-call feedback dump → guarded arms; kernel thunks bound direct (d). **Arms done: #112 (PERF-16)**, 29 % of dynamic indirect calls direct (42 % of non-kernel), 0 measurable host gain (P); kernel thunks still generic; `NGB_DEVIRT_POLY=top` opt-in (changes counters) | guest | ≤ −0.2 (+ inlining in 7) | L | S-M | — | `recomp-engineer` |
 | 11 | zpack decode on an I/O worker + recorded prefetch (m) and core plan v2 (h) | I/O | load hitches | L-M | M | 3 | `switch-platform-engineer` |
 | 12 | GPU hygiene: push constants, descriptor reuse, minimal barriers, safe state sorting, no readbacks (k) | render, GPU | per G2 profile | L-M | M | 2, 6 | `gpu-renderer-engineer` |
 | 13 | Hand-written NEON kernels via hooks for the top maths functions (f.3) | guest | −0.1 to −0.4 each | M | S each | 5, 7 | `recomp-engineer` + `test-author` |

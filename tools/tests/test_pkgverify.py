@@ -68,7 +68,9 @@ class Verify(Base):
         m = self.manifest()
         self.assertEqual(m["manifest_version"], 2)
         paths_ = [e["path"] for e in m["file_list"]]
-        self.assertIn("ngb-switch.nro", paths_)
+        self.assertNotIn("ngb-switch.nro", paths_)
+        self.assertIn("switch-sd/switch/ngb-switch/ngb-switch.nro", paths_)
+        self.assertFalse(os.path.exists(os.path.join(self.pdir, "ngb-switch.nro")))
         self.assertIn("TEST-CHECKLIST.txt", paths_)
         self.assertIn("switch-sd/switch/ngb-switch/game/Media/Stage.dat", paths_)
         by = {e["path"]: e for e in m["file_list"]}
@@ -115,10 +117,12 @@ class Verify(Base):
         with open(self.app("extra.bin"), "wb") as fh:
             fh.write(b"x")
         self.expect("not in the manifest: switch-sd/switch/ngb-switch/extra.bin")
-        with open(os.path.join(self.pdir, "ngb-switch.nro"), "ab") as fh:
+        with open(self.app("ngb-switch.nro"), "ab") as fh:
             fh.write(b"!")
-        self.expect("differs from switch-sd/switch/ngb-switch/ngb-switch.nro")
         self.expect("does not match nro_sha256")
+        with open(os.path.join(self.pdir, "ngb-switch.nro"), "wb") as fh:
+            fh.write(b"stale")
+        self.expect("stale top-level ngb-switch.nro")
 
     def test_settings_not_default(self):
         self.make()
@@ -148,7 +152,6 @@ class Verify(Base):
         self.make()
         m = self.manifest()
         fake_nro(self.nro, zpack_reader=False)
-        shutil.copyfile(self.nro, os.path.join(self.pdir, "ngb-switch.nro"))
         shutil.copyfile(self.nro, self.app("ngb-switch.nro"))
         m["nro_sha256"] = package._sha256(self.nro)
         m["nro_bytes"] = os.path.getsize(self.nro)
@@ -219,8 +222,11 @@ class Texts(Base):
             self.assertIn(needle, ins.replace("Hold R", "hold R"))
 
     def test_overclock_line_follows_the_settings_source(self):
-        # this build has no overclock setting; a settings dir that mentions one flips the line
-        self.assertFalse(package.overclock_in_build())
+        # this build has the opt-in overclock setting (src/settings); an empty settings dir does not, and one that mentions it does
+        self.assertTrue(package.overclock_in_build())
+        empty = os.path.join(self.tmp, "settings-empty")
+        os.makedirs(empty)
+        self.assertFalse(package.overclock_in_build(empty))
         d = os.path.join(self.tmp, "settings")
         os.makedirs(d)
         with open(os.path.join(d, "x.toml"), "w") as fh:
@@ -230,6 +236,7 @@ class Texts(Base):
         b = package.render_texts("t", 1, "ab", True, True)["TEST-CHECKLIST.txt"]
         self.assertIn("not in this build", a)
         self.assertIn("Off by default", b)
+        self.assertIn("test Mild then Boosted; confirm restore after exit", b)
 
     def test_required_layout_matches_the_runtime_source(self):
         """The directories verify demands are the ones the NRO resolves (path_map.cpp, boot main, main.cpp)."""
