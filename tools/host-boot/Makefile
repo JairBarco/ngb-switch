@@ -4,6 +4,8 @@
 #   make -C tools/host-boot NGB_GEN_DIR=<gen> [NGB_TOOLKIT_DIR=<toolkit>] [NGB_HOST_OUT=<dir>] [JOBS=<n>] [GEN_OPT=-O1]
 #   local perf counters (gate G1, off by default): NGB_RT_CFLAGS=-DNGB_PERF=1 and GEN_OPT="-O2 -DNGB_PERF=1"
 #   (every lifted file gets src/recomp_rt/ngb_gen_prelude.h force-included; docs/perf/FRAME_BUDGET.md)
+#   gameplay window (G1): --perf-window-ms N snapshots the counters at guest time N and at the end (report lines
+#   window_start/window_end: guest-thread CPU, retired instructions, MMIO per device, kernel calls per export, NV2A)
 #   build-flag A/Bs (ADR 0026): GEN_OPT="-O2 -DNGB_GEN_HIDDEN=1", NGB_RT_CFLAGS=-flto=thin NGB_HOST_LDFLAGS=-flto=thin
 #   then: <out>/ngb-host-boot --xbe <default.xbe> --root <dir with game/> [--time-limit-ms N] [--log <file>]
 #         [--frames N [--frames-dir <dir>]]   render through PGRAPH (ADR 0025) and write every Nth presented frame as
