@@ -494,7 +494,8 @@ std::string live_summary() {
     }
     // Newest register accesses of the audio and USB devices, with values (newest first).
     const std::pair<const char*, const dev::AccessLog*> logs[] = {{"apu", &g->devices.apu.regs().log()},
-                                                                    {"ac97", &g->devices.ac97.log()}};
+                                                                    {"ac97", &g->devices.ac97.log()},
+                                                                    {"usb0", &g->usb0.log()}};
     s += usb_summary() + "\n";
     for (const auto& p : g->pads) {
         if (!p) continue;
@@ -514,8 +515,8 @@ std::string live_summary() {
         s += b;
     }
     for (const auto& l : logs) {
-        dev::AccessRecord ar[12];
-        const unsigned m = l.second->snapshot(ar, 12);
+        dev::AccessRecord ar[64];
+        const unsigned m = l.second->snapshot(ar, l.second == &g->usb0.log() ? 64 : 12);
         std::snprintf(b, sizeof b, "  %s: %llu accesses\n", l.first, (unsigned long long)l.second->total());
         s += b;
         for (unsigned i = 0; i < m; ++i) {

@@ -73,6 +73,8 @@ struct SchedAdapter::TimerRec {
     uint32_t dpc;      // KDPC to queue on expiry (0 = none)
     bool periodic;
     bool dead = false; // retired: a pending callback must do nothing
+    int64_t due_ns = 0;   // absolute scheduler time of the next expiry (diagnostics)
+    int32_t period_ms = 0;
 };
 
 SchedAdapter::SchedAdapter(Scheduler& s, IGuestCalls& calls, const GlueConfig& cfg) : s_(s), calls_(calls), cfg_(cfg) {}
@@ -535,6 +537,8 @@ bool SchedAdapter::set_timer(uint32_t timer, int64_t due, int32_t period_ms, uin
     }
     t->dpc = dpc;
     t->periodic = period_ms > 0;
+    t->period_ms = period_ms;
+    t->due_ns = due < 0 ? s_.now_ns() - due * 100 : due * 100;
     int was = 0;
     s_.set_timer(t->handle, due, period_ms, &SchedAdapter::timer_fired, t, &was);
     return was != 0;
@@ -747,6 +751,13 @@ std::string SchedAdapter::wait_dump() const {
     std::snprintf(b, sizeof b, "  timers armed %zu, dpcs queued %zu, wait lists %zu\n", timers_.size(), dpcs_.size(),
                   lists_.size());
     s += b;
+    for (const auto& kv : timers_) {
+        const TimerRec& t = *kv.second;
+        std::snprintf(b, sizeof b, "    timer %08x due %lld ms (now %lld ms) period %d ms dpc %08x routine %08x\n", t.va,
+                      (long long)(t.due_ns / 1000000), (long long)(s_.now_ns() / 1000000), t.period_ms, t.dpc,
+                      t.dpc && k_ ? k_->mem.rd32(t.dpc + 0xC) : 0u);
+        s += b;
+    }
     const GlueStats& g = stats_;
     std::snprintf(b, sizeof b,
                   "  stats: waits %llu blocked %llu by-signal %llu timeouts %llu timers %llu dpcs %llu isrs %llu "

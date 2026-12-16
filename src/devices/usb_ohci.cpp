@@ -113,12 +113,14 @@ bool OhciController::mmio_read(void* user, uint32_t off, unsigned size, uint64_t
     ++c->st_.reads;
     const uint32_t v = c->rd(off & ~3u);
     value = size >= 4 ? v : (v >> (8 * (off & 3))) & ((1ull << (8 * size)) - 1);
+    c->log_.record(off, size, false, value);
     return true;
 }
 
 bool OhciController::mmio_write(void* user, uint32_t off, unsigned size, uint64_t value) {
     auto* c = static_cast<OhciController*>(user);
     ++c->st_.writes;
+    c->log_.record(off, size, true, value);
     if (size < 4) {
         // Narrow writes: merge into the current value (the driver uses 32-bit accesses; W1C registers get only the
         // written bits as ones).

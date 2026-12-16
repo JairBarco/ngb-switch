@@ -21,6 +21,7 @@
 #pragma once
 #include <cstdint>
 
+#include "access_log.hpp"
 #include "irq.hpp"
 #include "mmio_bus.hpp"
 #include "nv2a.hpp"  // RamView
@@ -137,6 +138,7 @@ public:
         uint64_t reads = 0, writes = 0, frames = 0, tds = 0, setups = 0, stalls = 0, naks = 0, writebacks = 0;
     };
     const Stats& stats() const { return st_; }
+    const AccessLog& log() const { return log_; }  // newest register accesses (diagnostics)
     uint32_t reg(uint32_t off) const { return off / 4 < kRegs ? r_[off / 4] : 0; }
 
 private:
@@ -162,6 +164,7 @@ private:
     UsbDevice* port_dev_[kPorts] = {};
     uint32_t done_head_ = 0;
     Stats st_;
+    AccessLog log_;
 };
 
 }  // namespace ngb::dev
