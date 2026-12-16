@@ -13,11 +13,26 @@ is in [USER_BUILD_FLOW.md](architecture/USER_BUILD_FLOW.md) and [ADR 0010](adr/0
 
 ## What you get today (December 2026)
 
-`tools/ngb build` ends with `dist/sd/switch/ngb-switch/ngb-switch.nro`. That game NRO is the **M4 boot build** (ADR
-0023): it boots `game/default.xbe` through the kernel shim, runs until the title ends or stops at the first kernel
-service that is not implemented, shows a text report on the console and writes `boot.log` next to the `.nro`.
-It has no video presenter or settings overlay yet. The presenter, the overlay menu and the Vulkan path live in the
-separate **hello NRO** (section 7), which the console checklist also uses.
+`tools/ngb build` ends with `dist/sd/switch/ngb-switch/ngb-switch.nro`, the **game NRO**. It boots
+`game/default.xbe` through the kernel shim (ADR 0023) on its own thread and runs until the title ends, stops at the
+first kernel service that is not implemented, or reaches the 60 s guest-time limit. Around it:
+
+- **Presenter** (ADR 0024): Vulkan on NXVK when built with `--vulkan` (section 5), the libnx framebuffer otherwise
+  or when the Vulkan device refuses. 1280x720 handheld, 1920x1080 docked.
+- **Renderer** (ADR 0025, first slice): the title's NV2A methods are decoded on a render thread and drawn by the
+  Vulkan renderer on the presenter's device (Vulkan builds with the compiled shaders) or by the CPU reference
+  renderer. Every flip is shown with the overlay on top. Until the first flip, the boot status screen stands in.
+  Slow bring-up code: expect low frame rates.
+- **Settings overlay** (M6): Minus+R opens it, `settings.toml` lives next to the `.nro`, and an open menu parks the
+  game at the scheduler's 60 Hz service tick (`GAME_PAUSE ... parked=1` in `boot-ui.log`).
+- **Input**: the pad, after the overlay, goes to the Xbox gamepad bridge (`src/platform/xbox_pad_bridge.hpp`). The
+  USB/XID device model that hands it to the game is still being built (M4 agent), so the title does not see the pad
+  yet; rumble is wired back to the pad.
+- **Save paths**: `saves/` (E:\), `saves/TDATA/<title id>` (T:\) and `saves/UDATA/<title id>` (U:\) are created
+  next to the `.nro` before the boot (PLATFORM_CODE.md section 4).
+- Logs next to the `.nro`: `boot-ui.log` (milestones, shareable) and `boot.log` (detailed, local only).
+
+The **hello NRO** (section 7) is still the simplest presenter and overlay check in the console checklist.
 
 ## 1. Prerequisites (once)
 
@@ -49,7 +64,7 @@ it on first use (about 1.4 GB). To pull it beforehand:
 docker pull --platform linux/amd64 devkitpro/devkita64:20260219@sha256:1fc388c3a0d34bd2045a6dadcb1020e069d5f876a187fd705de14b4440c00282
 ```
 
-### The NXVK image (only for the Vulkan hello NRO, section 7)
+### The NXVK image (for `--vulkan` and the Vulkan hello NRO)
 
 ```sh
 docker buildx build --platform linux/amd64 --load -t ngb-switch-toolchain:nxvk-c3abea1e docker/
@@ -57,7 +72,8 @@ docker buildx build --platform linux/amd64 --load -t ngb-switch-toolchain:nxvk-c
 
 It builds Mesa's NVK for Horizon at the pinned commit `c3abea1e` on top of the same pinned base
 ([docker/README.md](../docker/README.md), ADR 0024). Run it from the repository root. It takes a while and needs
-the network once.
+the network once. For the Vulkan renderer the build also needs `glslangValidator` on the Mac
+(`brew install glslang`): the images have no shader compiler, so `ngb build` compiles our shaders on the host.
 
 ## 2. Your disc dump
 
@@ -128,17 +144,23 @@ The log of each run is `~/ngb-local/build/logs/build-<time>.log` and the compile
 
 ### Vulkan and the NXVK image
 
-**Mismatch to know about (reported to the owner):** `tools/ngb build` cannot select Vulkan. The `switch-build` stage
-runs a fixed `make APP=ngb-switch NGB_GEN_DIR=... NGB_TOOLKIT_DIR=... -j<n>` (`tools/ngbtool/switchbuild.py`
-`make_args`), and in the `Makefile` the `NGB_VULKAN=1` switch exists only in the hello branch (no `NGB_GEN_DIR`).
-So `NGB_VULKAN=1` has no effect on the game NRO, and the game NRO links no NXVK. You may still point the stage at the
-NXVK image, which is accepted and harmless but changes nothing:
+`switch-build` picks Vulkan like this (`tools/ngb build --help`):
+
+| Option | Result |
+|---|---|
+| none (default) | Vulkan **on** when Docker has the NXVK image `ngb-switch-toolchain:nxvk-c3abea1e`; otherwise **off**, and the log says so and prints the command that builds the image. |
+| `--vulkan` (or `NGB_VULKAN=1`) | Vulkan on: `make ... NGB_VULKAN=1` in the NXVK image. Without the image it stops with `TOOLCHAIN MISSING` (exit 7) and the build command. |
+| `--no-vulkan` (or `NGB_VULKAN=0`) | Framebuffer presenter and CPU renderer, plain pinned devkitA64 image. |
+
+With Vulkan on, `ngb build` also compiles the renderer's shaders with the Mac's `glslangValidator`
+(`scripts/gen-pgraph-spv.sh`) and passes `NGB_SPV_DIR`. Without `glslang` the game NRO still presents with Vulkan but
+renders on the CPU; the log line `Vulkan renderer off: glslangValidator not found` says so. `NGB_NXVK_DOCKER_IMAGE`
+names another NXVK tag; an explicit `NGB_DEVKIT_DOCKER_IMAGE` is always used as given (auto then leaves Vulkan off
+unless it is the NXVK tag). To rebuild only the NRO with Vulkan:
 
 ```sh
-NGB_DEVKIT_DOCKER_IMAGE=ngb-switch-toolchain:nxvk-c3abea1e tools/ngb build --input ~/ngb-local/disc/NGB.iso --from switch-build
+NGB_LOCAL=~/ngb-local tools/ngb build --input ~/ngb-local/disc/NGB.iso --from switch-build --vulkan
 ```
-
-Use the default pinned image for the game build. Vulkan is exercised by the hello NRO (section 7).
 
 ### Expected time
 
@@ -155,7 +177,7 @@ later runs only redo what changed.
 ~/ngb-local/build/dist/sd/switch/ngb-switch/
   ngb-switch.nro
   game/        your disc files (default.xbe and the rest)
-  saves/       empty; the game fills it (T: maps to saves/TDATA/<title id>)
+  saves/       empty; the game NRO creates TDATA/<title id> (T:) and UDATA/<title id> (U:) at start
   cache/       empty
   logs/        empty; the game fills it
 ~/ngb-local/build/dist/MANIFEST.json   sizes, hashes, warnings (stays here)
@@ -172,8 +194,8 @@ sync && diskutil eject /Volumes/SWITCHSD
 - Format the card **exFAT** (files over 4 GiB cannot live on FAT32; the build warns).
 - To update later, rebuild and copy only `switch/ngb-switch/ngb-switch.nro`; keep `saves/`.
 - Launch from the homebrew menu opened **through a game title** (application mode), not from the Album (applet
-  mode has too little memory). Settings are stored next to the `.nro` when the settings store is wired (see the
-  checklist).
+  mode has too little memory). Settings are stored in `settings.toml` next to the `.nro` (created on the first save
+  from the overlay).
 - How your Switch runs homebrew is your own responsibility and is not covered here.
 
 ## 7. The test NROs for the console checklist
@@ -211,7 +233,10 @@ with `gh run list --workflow bench.yml --branch main --limit 1`).
 | "offline mode: ... not in the cache" | Run `tools/ngb fetch-recompiler` once online. |
 | Switch build error in `switch-build.log` | Share only the error lines (never `gen/` or the log's quoted code). Re-run `--from switch-build`. |
 | The NRO does not start from hbmenu | Launch through a game title (application mode). Check `switch/ngb-switch/game/default.xbe` exists on the card. |
-| `boot.log` or the console report shows an unimplemented kernel service | Expected at this stage (M4). Attach `boot.log` (text only) to the issue. |
+| `boot.log` or the console report shows an unimplemented kernel service | Expected at this stage (M4). Photograph the report; share `boot-ui.log`, not `boot.log` (it can name game files). |
+| `Vulkan off: the NXVK image ... is not present` in the build log | Build the NXVK image (section 1) or pass `--no-vulkan` to silence it. |
+| `Vulkan renderer off: glslangValidator not found` | `brew install glslang`, then `--from switch-build --vulkan` again. |
+| `RENDERER kind=cpu` in `boot-ui.log` on a Vulkan build | The Vulkan device did not open on the console (framebuffer fallback) or the shaders were missing at build time; the `reason=` says which. |
 
 Every other `ngb` message is in the [USER_GUIDE.md](USER_GUIDE.md) troubleshooting table.
 
