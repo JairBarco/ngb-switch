@@ -21,7 +21,9 @@ using gfx::NvVertex;
 namespace {
 constexpr std::size_t kMaxTextures = 4096;
 constexpr VkFormat kFormat = VK_FORMAT_R8G8B8A8_UNORM;
-constexpr VkDeviceSize kVtxRing = 8u << 20, kUboRing = 4u << 20, kStaging = 32u << 20;
+// Vertex ring per submit context: a gameplay frame on the local harness uploads 10-20 MB of transformed vertices even
+// indexed; a ring that fills forces a submit that waits for the other context (amendment 9).
+constexpr VkDeviceSize kVtxRing = 32u << 20, kIdxRing = 8u << 20, kUboRing = 4u << 20, kStaging = 32u << 20;
 constexpr std::uint32_t kMaxSets = 1024;
 constexpr std::size_t kUberBytes = gfx::kUberWords * 4;
 
@@ -102,7 +104,7 @@ void VkNvRenderer::set_quality(const gfx::NvQuality& q) {
 VkNvRenderer::Img* VkNvRenderer::draw_target(const NvSurface& s) {
     Img* one = target(s);
     if (!one || samples_ == VK_SAMPLE_COUNT_1_BIT) return one;
-    auto it = mstargets_.find(s.color_offset);
+    auto it = mstargets_.find(skey(s.color_offset, s.w, s.h));
     if (it != mstargets_.end() && (it->second.w != one->w || it->second.h != one->h || it->second.samples != samples_)) {
         wait_idle();
         destroy_image(it->second);
@@ -115,7 +117,7 @@ VkNvRenderer::Img* VkNvRenderer::draw_target(const NvSurface& s) {
                                               VK_IMAGE_USAGE_TRANSFER_DST_BIT,
                           &im, kFormat, 1, samples_))
             return nullptr;
-        it = mstargets_.emplace(s.color_offset, im).first;
+        it = mstargets_.emplace(skey(s.color_offset, s.w, s.h), im).first;
         if (!begin_cmd()) return nullptr;
         end_pass();
         barrier(it->second, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
@@ -128,8 +130,8 @@ VkNvRenderer::Img* VkNvRenderer::draw_target(const NvSurface& s) {
 }
 
 bool VkNvRenderer::resolve(const NvSurface& s) {
-    auto ms = mstargets_.find(s.color_offset);
-    auto one = targets_.find(s.color_offset);
+    auto ms = mstargets_.find(skey(s.color_offset, s.w, s.h));
+    auto one = targets_.find(skey(s.color_offset, s.w, s.h));
     if (ms == mstargets_.end() || one == targets_.end() || !ms->second.ms_dirty) return true;
     if (ms->second.w != one->second.w || ms->second.h != one->second.h) return true;
     if (!begin_cmd()) return false;
@@ -339,7 +341,8 @@ bool VkNvRenderer::init_common() {
     dli.bindingCount = 5;
     dli.pBindings = b;
     if ((r = vk_.CreateDescriptorSetLayout(dev_, &dli, nullptr, &dsl_)) != VK_SUCCESS) return fail("vkCreateDescriptorSetLayout", r);
-    VkPushConstantRange pcr{VK_SHADER_STAGE_FRAGMENT_BIT, 0, 80};  // texture info (64) + alpha test (16)
+    // texture info (64) + alpha test (16) + render-target regions (32): 112 bytes, inside the 128 every device offers.
+    VkPushConstantRange pcr{VK_SHADER_STAGE_FRAGMENT_BIT, 0, 112};
     VkPipelineLayoutCreateInfo pli{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
     pli.setLayoutCount = 1;
     pli.pSetLayouts = &dsl_;
@@ -365,6 +368,8 @@ bool VkNvRenderer::init_common() {
     if ((r = vk_.CreateShaderModule(dev_, &smi, nullptr, &fs_)) != VK_SUCCESS) return fail("fragment shader", r);
 
     if (!create_buffer(kVtxRing, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, &vtx_) ||
+        !create_buffer(kIdxRing, VK_BUFFER_USAGE_INDEX_BUFFER_BIT, &idx_) ||
+        !create_buffer(kIdxRing, VK_BUFFER_USAGE_INDEX_BUFFER_BIT, &spare_.idx) ||
         !create_buffer(kUboRing, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, &ubo_) ||
         !create_buffer(kStaging, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, &staging_) ||
         !create_buffer(kVtxRing, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, &spare_.vtx) ||
@@ -412,6 +417,8 @@ void VkNvRenderer::close() {
         for (auto& t : textures_) destroy_image(t.second);
         destroy_image(dummy_);
         destroy_buffer(vtx_);
+        destroy_buffer(idx_);
+        destroy_buffer(spare_.idx);
         destroy_buffer(ubo_);
         destroy_buffer(staging_);
         destroy_buffer(readback_);
@@ -584,7 +591,7 @@ void VkNvRenderer::forget_binds(bool command_buffer) {
     bound_set_ = VK_NULL_HANDLE;
     bound_uoff_ = ~0u;
     bound_info_ok_ = bound_vp_ = bound_sc_ok_ = bound_bc_ok_ = false;
-    if (command_buffer) bound_vtx_ = false;
+    if (command_buffer) bound_vtx_ = bound_idx_ = false;
 }
 
 void VkNvRenderer::end_pass() {
@@ -684,7 +691,7 @@ VkNvRenderer::Img* VkNvRenderer::zeta(const NvSurface& s) {
     if (!s.has_zeta()) return nullptr;
     const VkFormat f = zeta_vk_format(s.zeta_format);
     if (f == VK_FORMAT_UNDEFINED) return nullptr;
-    auto it = zetas_.find(s.zeta_offset);
+    auto it = zetas_.find(skey(s.zeta_offset, s.w, s.h));
     const int zw = scaled(s.w), zh = scaled(s.h);
     if (it != zetas_.end() &&
         (it->second.w != zw || it->second.h != zh || it->second.format != f || it->second.samples != samples_)) {
@@ -698,7 +705,7 @@ VkNvRenderer::Img* VkNvRenderer::zeta(const NvSurface& s) {
         if (!create_image(zw, zh, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, &im, f, 1,
                           samples_))
             return nullptr;
-        it = zetas_.emplace(s.zeta_offset, im).first;
+        it = zetas_.emplace(skey(s.zeta_offset, s.w, s.h), im).first;
         if (!begin_cmd()) return nullptr;
         end_pass();
         barrier(it->second, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
@@ -730,6 +737,7 @@ void VkNvRenderer::swap_ctx() {
     std::swap(cmd_, spare_.cmd);
     std::swap(fence_, spare_.fence);
     std::swap(vtx_, spare_.vtx);
+    std::swap(idx_, spare_.idx);
     std::swap(ubo_, spare_.ubo);
     std::swap(staging_, spare_.staging);
     std::swap(dpool_, spare_.dpool);
@@ -742,7 +750,7 @@ void VkNvRenderer::swap_ctx() {
 void VkNvRenderer::reset_rings() {
     dcache_.clear();
     last_uoff_ = kNoOffset;
-    vtx_.used = ubo_.used = staging_.used = 0;
+    vtx_.used = idx_.used = ubo_.used = staging_.used = 0;
     vk_.ResetDescriptorPool(dev_, dpool_, 0);
     dsets_used_ = 0;
 }
@@ -783,7 +791,7 @@ bool VkNvRenderer::wait_idle() {
         const VkResult r = vk_.WaitForFences(dev_, 1, &spare_.fence, VK_TRUE, 5000000000ull);
         if (r != VK_SUCCESS) return fail("vkWaitForFences", r == VK_TIMEOUT ? VK_ERROR_DEVICE_LOST : r);
         spare_.pending = false;
-        spare_.vtx.used = spare_.ubo.used = spare_.staging.used = 0;
+        spare_.vtx.used = spare_.idx.used = spare_.ubo.used = spare_.staging.used = 0;
         vk_.ResetDescriptorPool(dev_, spare_.dpool, 0);
         spare_.dsets_used = 0;
         spare_.dcache.clear();
@@ -792,7 +800,7 @@ bool VkNvRenderer::wait_idle() {
 }
 
 VkNvRenderer::Img* VkNvRenderer::target(const NvSurface& s) {
-    auto it = targets_.find(s.color_offset);
+    auto it = targets_.find(skey(s.color_offset, s.w, s.h));
     const int tw = scaled(s.w), th = scaled(s.h);
     if (it != targets_.end() && (it->second.w != tw || it->second.h != th)) {
         wait_idle();
@@ -805,7 +813,7 @@ VkNvRenderer::Img* VkNvRenderer::target(const NvSurface& s) {
         if (!create_image(tw, th, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
                                         VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, &im))
             return nullptr;
-        it = targets_.emplace(s.color_offset, im).first;
+        it = targets_.emplace(skey(s.color_offset, s.w, s.h), im).first;
         if (!begin_cmd()) return nullptr;
         end_pass();  // no layout transitions inside a render pass
         barrier(it->second, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
@@ -962,7 +970,7 @@ VkSampler VkNvRenderer::sampler(const gfx::NvTexStage& st, int levels) {
 // SHADER_READ_ONLY outside any render pass (begin_pass() moves it back when the title draws into it again). Null if
 // the surface was never drawn here.
 VkNvRenderer::Img* VkNvRenderer::rt_source(const gfx::NvRtSource& rt) {
-    auto it = targets_.find(rt.color_offset);
+    auto it = targets_.find(skey(rt.color_offset, rt.surf_w, rt.surf_h));
     if (it == targets_.end()) return nullptr;
     NvSurface s;
     s.color_offset = rt.color_offset;
@@ -1038,11 +1046,19 @@ void VkNvRenderer::draw(const NvSurface& s, const NvDrawState& st, const std::ve
     draw_internal(s, st, tris);
 }
 
-void VkNvRenderer::draw_internal(const NvSurface& s, const NvDrawState& st, const std::vector<NvVertex>& tris) {
-    if (!ok_ || tris.empty() || s.w <= 0 || s.h <= 0) return;
+void VkNvRenderer::draw_indexed(const NvSurface& s, const NvDrawState& st, const std::vector<NvVertex>& verts,
+                                const std::vector<std::uint32_t>& idx) {
+    draw_internal(s, st, verts, &idx);
+}
+
+void VkNvRenderer::draw_internal(const NvSurface& s, const NvDrawState& st, const std::vector<NvVertex>& tris,
+                                 const std::vector<std::uint32_t>* idx) {
+    if (!ok_ || tris.empty() || s.w <= 0 || s.h <= 0 || (idx && idx->empty())) return;
     const VkDeviceSize vbytes = tris.size() * sizeof(NvVertex);
-    if (vbytes > vtx_.size) return;
-    if (vtx_.used + vbytes > vtx_.size || ubo_.used + kUberBytes + ubo_align_ > ubo_.size || dsets_used_ >= kMaxSets) {
+    const VkDeviceSize ibytes = idx ? idx->size() * sizeof(std::uint32_t) : 0;
+    if (vbytes > vtx_.size || ibytes > idx_.size) return;
+    if (vtx_.used + vbytes > vtx_.size || idx_.used + ibytes > idx_.size || ubo_.used + kUberBytes + ubo_align_ > ubo_.size ||
+        dsets_used_ >= kMaxSets) {
         ++work_.ring_flushes;
         if (!flush()) return;
     }
@@ -1059,7 +1075,9 @@ void VkNvRenderer::draw_internal(const NvSurface& s, const NvDrawState& st, cons
     Img* zt = zeta(s);
     // Textures first (uploads end the render pass).
     Img* tex[4] = {&dummy_, &dummy_, &dummy_, &dummy_};
-    float info[20] = {};  // 4 x texture info, then alpha test: x = func (7 = always), y = reference (0-255)
+    // 4 x texture info, then alpha test (x = func, 7 = always; y = reference 0-255), then per stage the share of its
+    // render target a render-to-texture stage covers (x, y pairs).
+    float info[28] = {};
     info[16] = st.alpha.enable ? static_cast<float>(st.alpha.func & 7) : 7.0f;
     info[17] = static_cast<float>(st.alpha.ref);
     for (int i = 0; i < 4; ++i) {
@@ -1070,11 +1088,19 @@ void VkNvRenderer::draw_internal(const NvSurface& s, const NvDrawState& st, cons
         if (ts.mode == gfx::NvTexMode::Project2D && ts.rt.valid()) {
             // Render to texture: sample the target itself, at the internal resolution. Normalised coordinates span the
             // texture (tex_w of the surface's surf_w pixels); unnormalised ones are texels of the surface.
+            // The texture may cover only part of the surface: its wrap mode applies to its own region, so the
+            // shader wraps or clamps in texture space and then scales into the region (the sampler clamps).
             if (Img* im = rt_source(ts.rt)) {
                 tex[i] = im;
-                info[4 * i + 3] = ts.rt.opaque ? 2.0f : 1.0f;
-                info[4 * i + 1] = (ts.unnormalized ? 1.0f : static_cast<float>(ts.rt.tex_w)) / ts.rt.surf_w;
-                info[4 * i + 2] = (ts.unnormalized ? 1.0f : static_cast<float>(ts.rt.tex_h)) / ts.rt.surf_h;
+                auto wrap_bits = [](gfx::NvWrap w, int shift) {
+                    return w == gfx::NvWrap::Wrap ? 1 << shift : w == gfx::NvWrap::Mirror ? 4 << shift : 0;
+                };
+                const int flags = (ts.rt.opaque ? 1 : 0) | wrap_bits(ts.wrap_u, 1) | wrap_bits(ts.wrap_v, 2);
+                info[4 * i + 3] = 100.0f + static_cast<float>(flags);
+                info[4 * i + 1] = ts.unnormalized ? 1.0f / ts.rt.tex_w : 1.0f;
+                info[4 * i + 2] = ts.unnormalized ? 1.0f / ts.rt.tex_h : 1.0f;
+                info[20 + 2 * i] = static_cast<float>(ts.rt.tex_w) / ts.rt.surf_w;
+                info[21 + 2 * i] = static_cast<float>(ts.rt.tex_h) / ts.rt.surf_h;
             }
         } else if (ts.mode == gfx::NvTexMode::Project2D && ts.tex) {
             if (Img* im = texture(*ts.tex)) {
@@ -1124,7 +1150,13 @@ void VkNvRenderer::draw_internal(const NvSurface& s, const NvDrawState& st, cons
     for (int i = 0; i < 4; ++i) {
         const gfx::NvTexStage& sst = st.stages[static_cast<std::size_t>(i)];
         dk.view[i] = tex[i]->view;
-        dk.smp[i] = sampler(sst, tex[i] != &dummy_ && sst.tex ? sst.tex->levels() : 1);
+        if (sst.rt.valid() && tex[i] != &dummy_) {   // render target: the shader wraps within the region
+            gfx::NvTexStage c = sst;
+            c.wrap_u = c.wrap_v = gfx::NvWrap::Clamp;
+            dk.smp[i] = sampler(c, 1);
+        } else {
+            dk.smp[i] = sampler(sst, tex[i] != &dummy_ && sst.tex ? sst.tex->levels() : 1);
+        }
     }
     VkDescriptorSet set = VK_NULL_HANDLE;
     auto ds = dcache_.find(dk);
@@ -1174,6 +1206,11 @@ void VkNvRenderer::draw_internal(const NvSurface& s, const NvDrawState& st, cons
     const VkDeviceSize voff = vtx_.used;
     std::memcpy(static_cast<std::uint8_t*>(vtx_.map) + voff, tris.data(), vbytes);
     vtx_.used += vbytes;
+    const VkDeviceSize ioff = idx_.used;
+    if (idx) {
+        std::memcpy(static_cast<std::uint8_t*>(idx_.map) + ioff, idx->data(), ibytes);
+        idx_.used += ibytes;
+    }
     // Render pass on the target; state is only re-bound when it changes within the pass.
     if (!begin_pass(tgt, zt)) return;
     if (bound_pipe_ != pipe) {
@@ -1215,9 +1252,18 @@ void VkNvRenderer::draw_internal(const NvSurface& s, const NvDrawState& st, cons
         vk_.CmdBindVertexBuffers(cmd_, 0, 1, &vtx_.buf, &zero);
         bound_vtx_ = true;
     }
-    vk_.CmdDraw(cmd_, static_cast<std::uint32_t>(tris.size()), 1, static_cast<std::uint32_t>(voff / sizeof(NvVertex)), 0);
+    if (idx) {
+        if (!bound_idx_) {   // like the vertex ring: one binding per command buffer, draws use firstIndex/vertexOffset
+            vk_.CmdBindIndexBuffer(cmd_, idx_.buf, 0, VK_INDEX_TYPE_UINT32);
+            bound_idx_ = true;
+        }
+        vk_.CmdDrawIndexed(cmd_, static_cast<std::uint32_t>(idx->size()), 1, static_cast<std::uint32_t>(ioff / 4),
+                           static_cast<std::int32_t>(voff / sizeof(NvVertex)), 0);
+    } else {
+        vk_.CmdDraw(cmd_, static_cast<std::uint32_t>(tris.size()), 1, static_cast<std::uint32_t>(voff / sizeof(NvVertex)), 0);
+    }
     ++work_.draws;
-    work_.vertex_bytes += vbytes;
+    work_.vertex_bytes += vbytes + ibytes;
 }
 
 void VkNvRenderer::clear_zs(const NvSurface& s, const IRect& rect, bool depth, float d, bool stencil, std::uint8_t sv) {
@@ -1246,7 +1292,7 @@ void VkNvRenderer::clear_zs(const NvSurface& s, const IRect& rect, bool depth, f
 
 bool VkNvRenderer::snapshot(const NvSurface& s, GpuFrame* out, VkImage avoid) {
     if (!ok_ || !resolve(s)) return false;
-    auto it = targets_.find(s.color_offset);
+    auto it = targets_.find(skey(s.color_offset, s.w, s.h));
     if (it == targets_.end()) return false;
     Img& src = it->second;
     std::size_t pick = present_seq_ % kPresentImages;
@@ -1304,7 +1350,7 @@ bool VkNvRenderer::read_snapshot(const GpuFrame& f, gfx::Image* out) {
 
 bool VkNvRenderer::read(const NvSurface& s, gfx::Image* out) {
     if (!ok_ || !resolve(s)) return false;
-    auto it = targets_.find(s.color_offset);
+    auto it = targets_.find(skey(s.color_offset, s.w, s.h));
     if (it == targets_.end()) return false;
     if (!copy_to_buffer(it->second, out)) return false;
     if (!gfx::nv_format_has_alpha(s.color_format))

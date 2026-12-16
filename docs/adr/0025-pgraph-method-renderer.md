@@ -248,3 +248,36 @@ renderer never writes. Changes:
   and MSAA 4x.
 
 Measured on the local harness (counts only; frames stay under `~/ngb-local`): see the PR.
+
+## Amendment 9: render-thread cost: indexed draws, ring sizes, waits (2026-12-16, standing policy)
+
+Counters from amendment 8 on the local harness (Chapter 1 gameplay, counts only): the render thread uploaded about
+61 MB of transformed vertices per presented frame (every strip and fan expanded to a triangle list of 116-byte
+vertices) and forced about 8 ring-full submits per frame, each waiting for the other submit context; the guest thread
+yield-spun in the flip wait. Changes:
+- **Indexed draws:** `NvRenderer::draw_indexed` takes the transformed vertices once plus a 32-bit index list; Kelvin
+  emits strips, fans, quads and polygons that way. The Vulkan renderer copies both into per-context rings and draws
+  with `vkCmdDrawIndexed`; the CPU reference expands the list (goldens unchanged).
+- **Rings:** vertex ring 32 MiB (was 8) plus an 8 MiB index ring per submit context. With the 4 MiB UBO ring and the
+  32 MiB staging buffer each context holds 76 MiB, so the two contexts hold **152 MiB of host-visible memory** (was
+  88), before render targets and textures. SETTINGS_GFX_MATRIX has no memory budget for this; on the Switch it is
+  **unmeasured** and a large share of an application's memory. Follow-up before console runs: size the rings from
+  the measured per-frame peak (the counters above) with headroom, or grow them on demand from a smaller start.
+- **Stall rule (review):** the producer drops methods only when the render thread is dead, not slow: the consumer
+  beats a heartbeat per decoded method and a beat counts as progress like a released ring slot, and `stall_ms` is
+  6 s (above the 5 s fence timeout after which a lost device fails fast). A GPU-bound batch of 2.7 s no longer drops
+  methods (which produced wrong frames in gameplay); a deadlocked or wedged render thread still costs the guest one
+  bounded wait.
+- **Waits:** the producer's flip and full-ring waits spin 32 times, then sleep in 100 us steps (no lock, so still
+  legal in the MMIO handler).
+- **Render targets keyed by offset and size:** the title reuses one offset at several sizes within a frame; each size
+  change destroyed and re-created the image after waiting for the GPU. Zeta buffers likewise.
+- **Render-to-texture regions (review follow-up a):** a texture smaller than its target now wraps, mirrors or clamps
+  within its own region (shader-side, the sampler clamps; the filter stays half a texel inside); `nv_rtt` gains a
+  repeated corner.
+- **Counters:** longest render-thread batch, batches over 500 ms, and the batch count at the first dropped method.
+- Measured (local, Apple M1, synthetic `bench_vk_draws` 430 draws x 430 strip triangles): submits per frame halved;
+  frame time unchanged within noise (35-42 ms at 1x, about 90 ms at 1.5x): the frame is bound by the uber combiner
+  fragment shader, whose time scales with the pixel count. A cheaper fragment path (specialisation constants or
+  specialised shaders, RENDERER.md §6.3) and moving the fixed-function transform to the GPU are the next steps
+  (ADR 0028).
