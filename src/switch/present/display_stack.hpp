@@ -1,0 +1,53 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Backend choice shared by the hello NRO and the game NRO (ADR 0024): Vulkan on NXVK when the build has it
+// (make NGB_VULKAN=1), else, or when the device refuses, the libnx framebuffer. Owns both backends and presenters.
+// Emits the same NGB_HELLO milestones the hello NRO always did, through the sink. Compiled by ./Makefile only.
+#pragma once
+#include <stdio.h>
+
+#include <functional>
+#include <string>
+
+#include "fb_backend.hpp"
+#if NGB_HAVE_VULKAN
+#include "vk_backend.hpp"
+#endif
+#include "presenter.hpp"
+
+namespace ngb::sw {
+
+// "NGB_HELLO <NAME> <detail>" lines (docs/architecture/PRESENTER.md section 5) to stdout (nxlink), svcOutputDebugString
+// and an optional SD log file. Used by both NROs.
+class MilestoneLog {
+public:
+    ~MilestoneLog() { close(); }
+    void open(const char* path);   // optional; creates the file's directory chain is the caller's job
+    void close();
+    void emit(const char* name, const std::string& detail = std::string());
+    bool has_file() const { return f_ != nullptr; }
+private:
+    FILE* f_ = nullptr;
+};
+
+class DisplayStack {
+public:
+    using Sink = std::function<void(const char* milestone, const std::string& detail)>;
+
+    // Opens the display at `mode`. Returns the active presenter, or nullptr when no backend opened.
+    present::Presenter* open(present::OutputMode mode, const Sink& sink);
+    present::Presenter* presenter() const { return active_; }
+    const std::string& gpu_status() const { return gpu_status_; }
+    int backend_rc() const;   // last backend result code, for FAIL milestones
+
+private:
+    FbBackend fb_;
+    present::Presenter fb_p_{fb_};
+#if NGB_HAVE_VULKAN
+    VkBackend vk_;
+    present::Presenter vk_p_{vk_};
+#endif
+    present::Presenter* active_ = nullptr;
+    std::string gpu_status_;
+};
+
+}  // namespace ngb::sw
