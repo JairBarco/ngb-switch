@@ -29,6 +29,8 @@ GEN_OPT=${GEN_OPT:--O1}
 # Extra flags for our runtime objects only (local perf builds: NGB_RT_CFLAGS=-DNGB_PERF=1 with GEN_OPT="-O2 -DNGB_PERF=1",
 # docs/perf/FRAME_BUDGET.md).
 RT_CFLAGS=${NGB_RT_CFLAGS:-}
+# Extra link flags (ADR 0026 A/Bs, e.g. NGB_RT_CFLAGS=-flto=thin NGB_HOST_LDFLAGS=-flto=thin).
+HOST_LDFLAGS=${NGB_HOST_LDFLAGS:-}
 # The repository path may contain spaces; reach it through a link in the output dir so flags need no quoting.
 ln -sfn "$repo" "$out/repo"
 src="$out/repo/src"
@@ -91,5 +93,5 @@ $CC -O2 -g -fno-strict-aliasing -fwrapv -w $RT_CFLAGS $geninc $inc -c "$src/reco
 $CXX -std=c++17 -O2 -g $RT_CFLAGS $pg_def $inc -c "$out/repo/tools/host-boot/main.cpp" -o "$out/obj/rt/main.o" &
 wait
 # shellcheck disable=SC2086
-$CXX -o "$out/ngb-host-boot" $objs "$out/obj/rt/rt_gen_bridge.o" "$out/obj/rt/main.o" "$out"/obj/gen/*.o -lpthread
+$CXX $HOST_LDFLAGS -o "$out/ngb-host-boot" $objs "$out/obj/rt/rt_gen_bridge.o" "$out/obj/rt/main.o" "$out"/obj/gen/*.o -lpthread
 echo "host-boot: built $out/ngb-host-boot"

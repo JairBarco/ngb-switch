@@ -140,15 +140,61 @@ LIBDIRS  := $(PORTLIBS) $(LIBNX)
 # Lifted C (game build only). Flags follow ngbrecomp's own build of the same generated code (its CMakeLists.txt,
 # target ngb_gen, commit 7f884229: -O2 -fno-strict-aliasing -fwrapv; the guest memory model aliases freely). No -g:
 # debug info for ~2.2M generated lines costs memory and time and is not useful without the guest addresses.
+#
+# Optimisation profile of the game build (ADR 0026; measured there, host and proxy). Override any of these on the
+# make command line, e.g. `make APP=ngb-switch NGB_GEN_DIR=<gen> NGB_LTO=0`:
+#   NGB_GEN_OPT     optimisation level of the lifted C (default -O2; -O3 measured no better, ADR 0009 A1)
+#   NGB_GEN_HIDDEN  1 (default): lifted files see every external declaration as hidden, so runtime globals they
+#                   read on every access (g_xbox_mem_offset, the entry countdown) are PC-relative, not GOT loads.
+#                   Safe because the NRO is one static PIE. 0 turns it off.
+#   NGB_LTO         rt (default): link-time optimisation for our runtime only; all: runtime + lifted C (needs
+#                   more link memory than a 6 GB build VM has, ADR 0026); 0: none
+#   NGB_LTO_FLAGS   the -flto flags used when NGB_LTO is on (default -flto=<online CPUs>; the link runs without
+#                   make's jobserver, see LD below)
+#   NGB_PGO_GEN     1: instrument the lifted C for a console training run (-fprofile-generate). Awaiting console.
+#   NGB_PGO_USE     directory of .gcda files from that run: -fprofile-use=<dir> -fprofile-correction on the lifted C
+#                   (ADR 0009 A6). Awaiting console.
+#   NGB_FUNC_ORDER  section ordering file for the linker (--section-ordering-file, binutils >= 2.43), the hot
+#                   functions of a console profile first. Awaiting console.
+NGB_GEN_OPT    ?= -O2
+NGB_GEN_HIDDEN ?= 1
+NGB_LTO        ?= rt
+NGB_LTO_FLAGS  ?= -flto=$(shell getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)
+NGB_PGO_GEN    ?= 0
+NGB_PGO_USE    ?=
+NGB_FUNC_ORDER ?=
 ifneq ($(strip $(NGB_GEN_ABS)),)
 GEN_INCLUDE := -I$(NGB_GEN_ABS) $(if $(NGB_TOOLKIT_ABS),-I$(NGB_TOOLKIT_ABS)/include)
 # Every lifted file gets src/recomp_rt/ngb_gen_prelude.h force-included: inline entry-checkpoint countdown and the
 # spin-pause interval (docs/perf/FRAME_BUDGET.md, G1). TOPDIR is the repo, exported to the recursive make.
-GEN_CFLAGS  := -O2 -fno-strict-aliasing -fwrapv -w -ffunction-sections $(ARCH) -D__SWITCH__ $(GEN_INCLUDE) \
+GEN_CFLAGS  := $(NGB_GEN_OPT) -fno-strict-aliasing -fwrapv -w -ffunction-sections $(ARCH) -D__SWITCH__ $(GEN_INCLUDE) \
                $(if $(strip $(NGB_GEN_TYPES_H)),-DNGB_GEN_TYPES_H='"$(NGB_GEN_TYPES_H)"') \
+               $(if $(filter 1,$(NGB_GEN_HIDDEN)),-DNGB_GEN_HIDDEN=1) \
                -include $(TOPDIR)/src/recomp_rt/ngb_gen_prelude.h
 CFLAGS      += $(GEN_INCLUDE) -fno-strict-aliasing -fwrapv \
                $(if $(strip $(NGB_GEN_TYPES_H)),-DNGB_GEN_TYPES_H='"$(NGB_GEN_TYPES_H)"')
+ifneq ($(filter rt all,$(NGB_LTO)),)
+CFLAGS      += $(NGB_LTO_FLAGS)
+CXXFLAGS    += $(NGB_LTO_FLAGS)
+LDFLAGS     += $(NGB_LTO_FLAGS) -O2 -ffunction-sections
+endif
+ifeq ($(NGB_LTO),all)
+GEN_CFLAGS  += $(NGB_LTO_FLAGS)
+endif
+ifeq ($(NGB_PGO_GEN),1)
+GEN_CFLAGS  += -fprofile-generate -fno-profile-values -fprofile-update=single
+LDFLAGS     += -fprofile-generate
+endif
+# Paths resolved once in the top-level make (the recursive make runs in the build directory), like NGB_GEN_ABS.
+NGB_PGO_USE_ABS ?= $(if $(strip $(NGB_PGO_USE)),$(abspath $(NGB_PGO_USE)))
+NGB_FUNC_ORDER_ABS ?= $(if $(strip $(NGB_FUNC_ORDER)),$(abspath $(NGB_FUNC_ORDER)))
+export NGB_PGO_USE_ABS NGB_FUNC_ORDER_ABS
+ifneq ($(strip $(NGB_PGO_USE_ABS)),)
+GEN_CFLAGS  += -fprofile-use=$(NGB_PGO_USE_ABS) -fprofile-correction -Wno-missing-profile
+endif
+ifneq ($(strip $(NGB_FUNC_ORDER_ABS)),)
+LDFLAGS     += -Wl,--section-ordering-file=$(NGB_FUNC_ORDER_ABS)
+endif
 endif
 
 ifneq ($(BUILD),$(notdir $(CURDIR)))
@@ -167,6 +213,13 @@ $(error NGB_GEN_DIR=$(NGB_GEN_DIR) has no .c files)
 endif
 endif
 export LD := $(CXX)
+ifneq ($(strip $(NGB_GEN_ABS)),)
+ifneq ($(filter rt all,$(NGB_LTO)),)
+# The LTO link runs without make's jobserver: devkitA64 GCC 15.2's lto1 hits an internal compiler error
+# (return_token, opts-common.cc) when it inherits one from `make -j` (ADR 0026).
+export LD := env -u MAKEFLAGS -u MFLAGS $(CXX)
+endif
+endif
 export OFILES := $(CPPFILES:.cpp=.o) $(CFILES:.c=.o) $(GEN_OFILES)
 export INCLUDE := $(foreach dir,$(INCLUDES),-I$(CURDIR)/$(dir)) \
                   $(foreach dir,$(LIBDIRS),-I$(dir)/include) -I$(CURDIR)/$(BUILD)

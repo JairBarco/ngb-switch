@@ -25,6 +25,25 @@
 #ifndef NGB_GEN_PRELUDE_H
 #define NGB_GEN_PRELUDE_H
 
+/* NGB_GEN_HIDDEN=1 (the Switch Makefile's default, ADR 0026): every declaration in a lifted file, including the
+ * runtime globals read on each guest access (g_xbox_mem_offset, ngb_rt_entry_left, the register block), is hidden.
+ * Under -fPIE GCC otherwise reaches an extern variable through a GOT load that GNU ld does not relax; hidden makes it
+ * one PC-relative address (and the TLS register block local-exec). Valid only when the lifted code and the runtime
+ * are linked into one executable, which the NRO and the host harness are. -fvisibility=hidden alone does not do
+ * this: it changes definitions, not declarations. */
+#if defined(NGB_GEN_HIDDEN) && NGB_GEN_HIDDEN
+/* The C library comes first, outside the pragma: on a host with a shared libc (the macOS harness) its data symbols
+ * (stderr) must keep default visibility. These are the system headers the generated code includes. */
+#include <math.h>
+#include <setjmp.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#pragma GCC visibility push(hidden)
+#endif
+
 #include "ngb_perf.h"
 
 #if defined(NGB_PERF) && NGB_PERF > 0
