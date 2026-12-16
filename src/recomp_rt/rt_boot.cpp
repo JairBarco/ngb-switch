@@ -86,9 +86,13 @@ void on_kernel_call(uint32_t ordinal, const ngb_rt_kregs* in, const ngb_rt_kregs
     }
     static const bool trace = std::getenv("NGB_BOOT_TRACE") != nullptr;  // every call, local log only
     if (trace) {
-        char b[160];
-        std::snprintf(b, sizeof b, "[trace] %s -> %08x ret %08x t%u", kshim::export_name(ordinal), out ? out->eax : 0u,
-                      in && g->kernel ? g->kernel->mem.rd32(in->esp) : 0u, g->sched ? g->sched->current_thread() : 0u);
+        char b[192];
+        const bool args = in && g->kernel && g->kernel->mem.valid(in->esp, 12);
+        std::snprintf(b, sizeof b, "[trace] %s -> %08x ret %08x t%u @%lldms args %08x %08x", kshim::export_name(ordinal),
+                      out ? out->eax : 0u, args ? g->kernel->mem.rd32(in->esp) : 0u,
+                      g->sched ? g->sched->current_thread() : 0u,
+                      static_cast<long long>(g->sched ? g->sched->now_ns() / 1000000 : 0),
+                      args ? g->kernel->mem.rd32(in->esp + 4) : 0u, args ? g->kernel->mem.rd32(in->esp + 8) : 0u);
         g->log(b);
     }
     if (ngb_rt_kernel_hits(ordinal) == 1) {
@@ -252,6 +256,7 @@ int run(const BootOptions& opt, BootReport& rep) {
     rt->adapter.reset(new glue::SchedAdapter(*rt->sched, rt->calls));
     rt->kernel.reset(new kshim::Kernel(rt->cfg, rt->vfs, *rt->adapter));
     kshim::Kernel& k = *rt->kernel;
+    if (std::getenv("NGB_BOOT_DEBUG")) k.diag.min_sev = kshim::Sev::Debug;  // local triage: shim debug lines
     k.diag.sink = [](kshim::Sev s, const std::string& m) { g->log(std::string("[kshim ") + kshim::to_string(s) + "] " + m); };
     k.diag.on_fatal = [](const std::string& m) {
         if (!g || g->stopping) return;
@@ -520,6 +525,16 @@ std::string live_summary() {
             }
             s += "\n";
         }
+        const dev::Apu& ap = g->devices.apu;
+        char b2[320];
+        std::snprintf(b2, sizeof b2, "  apu vp: frames=%llu methods=%llu voices_on=%llu ended=%llu notifies=%llu traps=%llu "
+                      "fectl %08x sectl %08x ists %08x ien %08x\n",
+                      (unsigned long long)ap.vp_frames(), (unsigned long long)ap.vp_methods(),
+                      (unsigned long long)ap.vp_voices_on(), (unsigned long long)ap.vp_voices_ended(),
+                      (unsigned long long)ap.vp_notifies(), (unsigned long long)ap.vp_traps(),
+                      (unsigned)a.peek(dev::Apu::kFeCtl, 4), (unsigned)a.peek(dev::Apu::kSeCtl, 4),
+                      (unsigned)a.peek(dev::Apu::kIsts, 4), (unsigned)a.peek(dev::Apu::kIen, 4));
+        s += b2;
     }
     // Newest register accesses of the audio and USB devices, with values (newest first).
     const std::pair<const char*, const dev::AccessLog*> logs[] = {{"apu", &g->devices.apu.regs().log()},
