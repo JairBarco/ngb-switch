@@ -66,10 +66,12 @@ Option 2, with the GP/EP DSP bypassed:
   0.041 ms per 5 ms block; ×10 proxy (ADR 0021, (E)) ≈ 0.41 ms per 5 ms block, about 8 % of one core, ≈ 2.8 ms per
   33.3 ms frame (the R6 allocation in FRAME_BUDGET.md is 8 ms). On the host harness (the title, at most 11 voices) the
   mix costs 0.009-0.016 ms per 5 ms block, about 0.1-0.16 ms projected.
-- Harness (2026-12-16, counts only): the title's sound effects, music and voices play. The opening movie is silent
-  because the title never writes PCM into the movie's DirectSound buffer (voice 68, a looping stereo S16 buffer): its
-  pages stay zero for 120 s while the video plays and the VP advances the cursor. That is upstream of this mixer
-  (the movie player's audio path in the runtime) and a follow-up for the runtime owner.
+- Harness (2026-12-16, counts only): the title's sound effects, music and voices play. The opening movie was silent
+  at first: its DirectSound buffer (voice 68, a looping stereo S16 buffer) is a top-down allocation above 64 MiB of
+  the 128 MiB window, and the device view refused physical addresses at or above RAM, so the mixer read zeros while
+  the title decoded and wrote real PCM. The device view now covers the window (`GuestMemory::phys_ptr`, the same
+  physical space `MmGetPhysicalAddress` hands out); the movie is 95.7 % non-silent from 37 to 80 s of guest time
+  (1,974,344 / 2,063,232 output frames, renderer on).
 - Effects (reverb, I3DL2 rooms, crosstalk) are absent; music or voices routed only through effect bins still play,
   without the effect. LFE content is dropped. Submix headroom is ignored, so levels may differ from hardware.
 - Guest RAM is read on the audio thread a few ms after the guest frame; a title that rewrites a stream packet within
