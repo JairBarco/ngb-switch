@@ -66,7 +66,10 @@ struct HostFrames::Impl final : PgraphTap::Consumer {
     void batch(const Item* it, std::size_t n) override {   // one lock per batch, not per method
         std::lock_guard<std::mutex> g(mu);
         check_draw_from();
-        for (std::size_t i = 0; i < n; ++i) kelvin->method(it[i].cls, it[i].method, it[i].param);
+        for (std::size_t i = 0; i < n; ++i) {
+            kelvin->method(it[i].cls, it[i].method, it[i].param);
+            beat();   // a slow batch (GPU-bound draws) is progress, not a stall (pgraph_tap.hpp)
+        }
     }
     // Readback-free flip (ADR 0025 amendment 4): the surface is copied on the GPU and submitted without a wait; only
     // the frames written as PNG (every Nth) are read back. NGB_PGRAPH_READBACK=1 restores a readback per flip.

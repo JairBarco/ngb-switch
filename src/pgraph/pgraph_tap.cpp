@@ -42,11 +42,13 @@ void PgraphTap::method(const dev::Nv2aMethod& m) {
             dropped_.fetch_add(1, std::memory_order_relaxed);
             return;
         }
-        // Backpressure: wait while the render thread makes progress; give up only after stall_ms without any.
+        // Backpressure: wait while the render thread makes progress (slots released or heartbeats, i.e. it is still
+        // decoding, however slowly); give up only after stall_ms without any.
         full_waits_.fetch_add(1, std::memory_order_relaxed);
         const std::int64_t t0 = now_us(), stall = static_cast<std::int64_t>(opt_.stall_ms) * 1000;
         std::int64_t last_progress = t0;
         std::uint64_t seen = tail_.load(std::memory_order_acquire);
+        std::uint64_t beat = heartbeat_.load(std::memory_order_relaxed);
         unsigned spins = 0;
         while (h - seen > mask_) {
             const std::int64_t t = now_us();
@@ -66,8 +68,10 @@ void PgraphTap::method(const dev::Nv2aMethod& m) {
             if (++spins < 32) std::this_thread::yield();
             else std::this_thread::sleep_for(std::chrono::microseconds(100));
             const std::uint64_t now_tail = tail_.load(std::memory_order_acquire);
-            if (now_tail != seen) {
+            const std::uint64_t now_beat = heartbeat_.load(std::memory_order_relaxed);
+            if (now_tail != seen || now_beat != beat) {
                 seen = now_tail;
+                beat = now_beat;
                 last_progress = now_us();
             }
         }
@@ -97,6 +101,7 @@ void PgraphTap::method(const dev::Nv2aMethod& m) {
 void PgraphTap::start(Consumer* c) {
     stop();
     consumer_ = c;
+    if (c) c->heartbeat_ = &heartbeat_;
     running_.store(true, std::memory_order_release);
     thread_ = std::thread([this] { run(); });
 }
@@ -140,6 +145,7 @@ void PgraphTap::run() {
         if (took > 500000) slow_batches_.fetch_add(1, std::memory_order_relaxed);
         busy_cpu_us_.fetch_add(static_cast<std::uint64_t>(thread_cpu_us() - c0), std::memory_order_relaxed);
         batches_.fetch_add(1, std::memory_order_relaxed);
+        heartbeat_.fetch_add(1, std::memory_order_relaxed);
         if (flip) tail_.store(t + n, std::memory_order_release);
     }
 }

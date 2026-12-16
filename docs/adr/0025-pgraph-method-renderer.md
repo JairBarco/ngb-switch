@@ -258,8 +258,16 @@ yield-spun in the flip wait. Changes:
 - **Indexed draws:** `NvRenderer::draw_indexed` takes the transformed vertices once plus a 32-bit index list; Kelvin
   emits strips, fans, quads and polygons that way. The Vulkan renderer copies both into per-context rings and draws
   with `vkCmdDrawIndexed`; the CPU reference expands the list (goldens unchanged).
-- **Rings:** vertex ring 32 MiB (was 8) plus an 8 MiB index ring per submit context (two contexts: 80 MiB of
-  host-visible memory, inside the SETTINGS_GFX_MATRIX budget; on the Switch this is **unmeasured**).
+- **Rings:** vertex ring 32 MiB (was 8) plus an 8 MiB index ring per submit context. With the 4 MiB UBO ring and the
+  32 MiB staging buffer each context holds 76 MiB, so the two contexts hold **152 MiB of host-visible memory** (was
+  88), before render targets and textures. SETTINGS_GFX_MATRIX has no memory budget for this; on the Switch it is
+  **unmeasured** and a large share of an application's memory. Follow-up before console runs: size the rings from
+  the measured per-frame peak (the counters above) with headroom, or grow them on demand from a smaller start.
+- **Stall rule (review):** the producer drops methods only when the render thread is dead, not slow: the consumer
+  beats a heartbeat per decoded method and a beat counts as progress like a released ring slot, and `stall_ms` is
+  6 s (above the 5 s fence timeout after which a lost device fails fast). A GPU-bound batch of 2.7 s no longer drops
+  methods (which produced wrong frames in gameplay); a deadlocked or wedged render thread still costs the guest one
+  bounded wait.
 - **Waits:** the producer's flip and full-ring waits spin 32 times, then sleep in 100 us steps (no lock, so still
   legal in the MMIO handler).
 - **Render targets keyed by offset and size:** the title reuses one offset at several sizes within a frame; each size

@@ -8,7 +8,10 @@
 // Ring full: backpressure. The producer waits for the render thread as long as the render thread makes progress (the
 // guest runs at the renderer's speed, as a console's pusher stalls on a full FIFO); it drops (counted as
 // `dropped`) only when the render thread made no progress for Options::stall_ms, i.e. it is hung, and then drops
-// without waiting until the ring has room again, so a hung render thread costs the guest one bounded wait.
+// without waiting until the ring has room again, so a hung render thread costs the guest one bounded wait. Progress is
+// a slot released or a heartbeat: the consumer beats once per method it decodes, so a render thread that is slow (a
+// long batch waiting on the GPU) never counts as hung; only one that stops decoding does (a deadlock, a lost device
+// that never returns). stall_ms is above the renderer's 5 s fence timeout, after which a lost device fails fast.
 // The render thread pops methods in batches (Consumer::batch), copying up to kBatch records out of the ring before
 // it releases their slots, so the producer refills while the batch is decoded.
 // Flip (FLIP_INCREMENT_WRITE): the producer waits until the render thread has consumed everything up to it, bounded by
@@ -37,14 +40,26 @@ public:
             std::uint32_t method, param, cls;
         };
         virtual void batch(const Item* m, std::size_t n) {
-            for (std::size_t i = 0; i < n; ++i) method(m[i].cls, m[i].method, m[i].param);
+            for (std::size_t i = 0; i < n; ++i) {
+                method(m[i].cls, m[i].method, m[i].param);
+                beat();
+            }
         }
+        // Liveness for the producer's stall rule; consumers that override batch() call it per method (cheap: one
+        // relaxed increment the producer reads only while the ring is full).
+        void beat() {
+            if (heartbeat_) heartbeat_->fetch_add(1, std::memory_order_relaxed);
+        }
+
+    private:
+        friend class PgraphTap;
+        std::atomic<std::uint64_t>* heartbeat_ = nullptr;
     };
     static constexpr std::size_t kBatch = 1024;
     struct Options {
         unsigned ring_log2 = 20;  // 1 Mi records of 12 bytes
         int flip_wait_ms = 50;
-        int stall_ms = 2000;      // ring full and no render-thread progress for this long: the render thread is hung
+        int stall_ms = 6000;      // ring full, no slot released and no heartbeat for this long: the render thread is hung
     };
     struct Counters {
         std::uint64_t pushed = 0, consumed = 0, dropped = 0, flip_waits = 0, flip_timeouts = 0;
@@ -84,7 +99,7 @@ private:
     Options opt_;
     std::unique_ptr<Rec[]> ring_;
     std::uint64_t mask_;
-    std::atomic<std::uint64_t> head_{0}, tail_{0};
+    std::atomic<std::uint64_t> head_{0}, tail_{0}, heartbeat_{0};
     std::atomic<std::uint64_t> dropped_{0}, flip_waits_{0}, flip_timeouts_{0}, full_waits_{0}, full_wait_us_{0};
     std::atomic<std::uint64_t> batches_{0}, busy_us_{0}, busy_cpu_us_{0}, batch_max_us_{0}, slow_batches_{0};
     std::atomic<std::uint64_t> first_drop_batch_{0};
