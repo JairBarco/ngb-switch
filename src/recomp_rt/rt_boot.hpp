@@ -40,6 +40,7 @@ struct BootReport {
     std::string stage;               // last stage reached: reserve, load, bind, entry, run, stopped
     std::string end;                 // why the run ended (all-exited, deadlock, time-limit, unimplemented, error)
     std::string first_unimplemented; // our export name of the first unimplemented service called, if any
+    std::string relaunch_path;       // end == "relaunch": the launch data page's target (empty: the same title)
     bool guest_space = false;        // the reserved 4 GiB space was used (else kshim's own window)
     uint64_t kernel_calls = 0;
     uint32_t distinct_exports = 0;

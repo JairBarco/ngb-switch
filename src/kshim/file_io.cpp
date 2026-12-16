@@ -74,6 +74,34 @@ bool is_shadow_name(const std::string& n) {
     return n.size() > k && n.compare(n.size() - k, k, kShadowSuffix) == 0;
 }
 
+// Raw hard disk partitions (\Device\Harddisk0\PartitionN, the bare device): the retail layout, offsets and lengths
+// in bytes, per xboxdevwiki "Hard Drive" (https://xboxdevwiki.net/Hard_Drive, unverified against a console). 0 is
+// the config area, 1 E:, 2 C:, 3-5 the X/Y/Z title caches. XAPI asks a cache partition for its geometry before it
+// formats it (a fresh disk: the config area holds no cache table yet).
+struct HddPartition { uint64_t start, length; };
+constexpr HddPartition kHddPartitions[] = {
+    {0x00000000ull, 0x00080000ull}, {0xABE80000ull, 0x1312D6000ull}, {0x8CA80000ull, 0x1F400000ull},
+    {0x00080000ull, 0x2EE00000ull}, {0x2EE80000ull, 0x2EE00000ull}, {0x5DC80000ull, 0x2EE00000ull},
+};
+constexpr uint32_t kHddSector = 512;
+// CTL_CODE(IOCTL_DISK_BASE = 7, function, METHOD_BUFFERED, access), the public NT disk control codes.
+constexpr uint32_t kIoctlDiskGetDriveGeometry = 0x00070000, kIoctlDiskGetPartitionInfo = 0x00074004;
+// CTL_CODE(FILE_DEVICE_FILE_SYSTEM = 9, 8, METHOD_BUFFERED, FILE_ANY_ACCESS).
+constexpr uint32_t kFsctlDismountVolume = 0x00090020;
+
+// Partition number of a bare "\Device\Harddisk0\PartitionN" device path (an optional trailing '\'), else -1.
+int hdd_partition(const std::string& path) {
+    static const char kPrefix[] = "\\device\\harddisk0\\partition";
+    const size_t n = sizeof kPrefix - 1;
+    if (path.size() <= n) return -1;
+    for (size_t i = 0; i < n; ++i)
+        if (lower(path[i]) != kPrefix[i]) return -1;
+    std::string rest = path.substr(n);
+    if (!rest.empty() && rest.back() == '\\') rest.pop_back();
+    if (rest.size() != 1 || rest[0] < '0' || rest[0] > '5') return -1;
+    return rest[0] - '0';
+}
+
 uint64_t alloc_size(uint64_t size) { return (size + 0x3FFF) & ~uint64_t(0x3FFF); }  // 16 KB clusters (FATX; unverified for DVD)
 
 }  // namespace
@@ -688,6 +716,82 @@ NTSTATUS Kernel::NtFlushBuffersFile(uint32_t h, uint32_t iosb_va) {
         mem.wr32(iosb_va + 4, 0);
     }
     return st::SUCCESS;
+}
+
+NTSTATUS Kernel::NtDeviceIoControlFile(uint32_t h, uint32_t event, uint32_t apc, uint32_t, uint32_t iosb_va,
+                                       uint32_t code, uint32_t, uint32_t, uint32_t out, uint32_t out_len) {
+    NTSTATUS err;
+    FileState* f = file_of(h, err);
+    if (!f) return err;
+    if (apc) diag.error("NtDeviceIoControlFile: APC completion routine " + hex32(apc) + " is not supported");
+    const int part = hdd_partition(f->xbox_path);
+    const HddPartition* p = part >= 0 ? &kHddPartitions[part] : nullptr;
+    uint32_t got = 0;
+    NTSTATUS result = st::SUCCESS;
+    switch (code) {
+        case kIoctlDiskGetDriveGeometry:
+            // DISK_GEOMETRY: Cylinders (i64), MediaType, TracksPerCylinder, SectorsPerTrack, BytesPerSector. A partition
+            // reports itself as one track per cylinder, one sector per track, so Cylinders is its sector count.
+            if (!p) { result = st::INVALID_DEVICE_REQUEST; break; }
+            if (out_len < 24) { result = st::BUFFER_TOO_SMALL; break; }
+            if (!mem.valid(out, 24)) return st::ACCESS_VIOLATION;
+            mem.wr64(out, p->length / kHddSector);
+            mem.wr32(out + 8, 12);  // FixedMedia
+            mem.wr32(out + 12, 1);
+            mem.wr32(out + 16, 1);
+            mem.wr32(out + 20, kHddSector);
+            got = 24;
+            break;
+        case kIoctlDiskGetPartitionInfo:
+            // PARTITION_INFORMATION: StartingOffset, PartitionLength (i64), HiddenSectors, PartitionNumber, then the
+            // PartitionType, BootIndicator, RecognizedPartition and RewritePartition bytes.
+            if (!p) { result = st::INVALID_DEVICE_REQUEST; break; }
+            if (out_len < 32) { result = st::BUFFER_TOO_SMALL; break; }
+            if (!mem.valid(out, 32)) return st::ACCESS_VIOLATION;
+            mem.wr64(out, p->start);
+            mem.wr64(out + 8, p->length);
+            mem.wr32(out + 16, 0);
+            mem.wr32(out + 20, static_cast<uint32_t>(part));
+            mem.wr32(out + 24, part ? 0x00000100u : 0);  // type 0, not bootable, recognized (data partitions), no rewrite
+            mem.wr32(out + 28, 0);
+            got = 32;
+            break;
+        default:
+            diag.warn("NtDeviceIoControlFile: control code " + hex32(code) + " on '" + f->xbox_path + "' is not supported");
+            result = st::INVALID_DEVICE_REQUEST;
+            break;
+    }
+    if (iosb_va && nt_success(result)) {
+        mem.wr32(iosb_va, result);
+        mem.wr32(iosb_va + 4, got);
+    }
+    if (event && nt_success(result)) NtSetEvent(event, 0);
+    return result;
+}
+
+NTSTATUS Kernel::NtFsControlFile(uint32_t h, uint32_t event, uint32_t apc, uint32_t, uint32_t iosb_va, uint32_t code,
+                                 uint32_t, uint32_t, uint32_t, uint32_t) {
+    NTSTATUS err;
+    FileState* f = file_of(h, err);
+    if (!f) return err;
+    if (apc) diag.error("NtFsControlFile: APC completion routine " + hex32(apc) + " is not supported");
+    NTSTATUS result = st::SUCCESS;
+    switch (code) {
+        case kFsctlDismountVolume:
+            // A host folder backs the volume: nothing is mounted to drop. Only the bare partition device takes it.
+            if (hdd_partition(f->xbox_path) < 0) result = st::INVALID_DEVICE_REQUEST;
+            break;
+        default:
+            diag.warn("NtFsControlFile: control code " + hex32(code) + " on '" + f->xbox_path + "' is not supported");
+            result = st::INVALID_DEVICE_REQUEST;
+            break;
+    }
+    if (iosb_va && nt_success(result)) {
+        mem.wr32(iosb_va, result);
+        mem.wr32(iosb_va + 4, 0);
+    }
+    if (event && nt_success(result)) NtSetEvent(event, 0);
+    return result;
 }
 
 NTSTATUS Kernel::IoCreateSymbolicLink(uint32_t link_va, uint32_t target_va) {

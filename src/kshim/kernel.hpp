@@ -206,6 +206,10 @@ public:
     NTSTATUS NtQueryVolumeInformationFile(uint32_t h, uint32_t iosb_va, uint32_t info_va, uint32_t len, uint32_t cls);
     NTSTATUS NtDeleteFile(uint32_t oa_va);
     NTSTATUS NtFlushBuffersFile(uint32_t h, uint32_t iosb_va);
+    NTSTATUS NtDeviceIoControlFile(uint32_t h, uint32_t event, uint32_t apc, uint32_t apc_ctx, uint32_t iosb_va,
+                                   uint32_t code, uint32_t in, uint32_t in_len, uint32_t out, uint32_t out_len);
+    NTSTATUS NtFsControlFile(uint32_t h, uint32_t event, uint32_t apc, uint32_t apc_ctx, uint32_t iosb_va, uint32_t code,
+                             uint32_t in, uint32_t in_len, uint32_t out, uint32_t out_len);
     NTSTATUS IoCreateSymbolicLink(uint32_t link_va, uint32_t target_va);
     NTSTATUS IoDeleteSymbolicLink(uint32_t link_va);
     NTSTATUS NtOpenSymbolicLinkObject(uint32_t handle_va, uint32_t oa_va);

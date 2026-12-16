@@ -284,6 +284,7 @@ int run(const BootOptions& opt, BootReport& rep) {
             g->relaunch_data.resize(3072);
             kk.mem.read(page + 0x400, g->relaunch_data.data(), 3072);
             g->rep->end = "relaunch";
+            g->rep->relaunch_path = g->relaunch_path;
             g->log("[boot] relaunch requested: " + g->relaunch_path);
         }
         g->sched->request_stop();

@@ -160,7 +160,7 @@ TEST(every_unimplemented_export_fails_loudly_with_name_and_ordinal) {
         CHECK(r.esp == esp + 4 + x->argbytes);            // stack stays balanced if the handler returns
         ++n;
     }
-    CHECK(n == 87);  // TRACE rows in exports.def
+    CHECK(n == 85);  // TRACE rows in exports.def
 }
 
 TEST(data_exports_and_unknown_ordinals_are_not_callable) {
