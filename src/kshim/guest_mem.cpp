@@ -37,12 +37,23 @@ void GuestMemory::fault(uint32_t va, uint32_t len, const char* what) const {
                 " is outside guest memory");
 }
 
+#if defined(NGB_PERF) && NGB_PERF >= 2
+// Gate G1 counter (src/recomp_rt/ngb_perf.h): checked-accessor calls, the shim's slow path. Local perf builds only.
+extern "C" uint64_t ngb_perf_shim_mem;
+uint64_t ngb_perf_shim_mem = 0;
+#define NGB_PERF_SHIM_MEM() (++ngb_perf_shim_mem)
+#else
+#define NGB_PERF_SHIM_MEM() ((void)0)
+#endif
+
 uint8_t* GuestMemory::ptr(uint32_t va, uint32_t len) {
+    NGB_PERF_SHIM_MEM();
     uint32_t off;
     if (!resolve(va, len, off)) { fault(va, len, "access"); return nullptr; }
     return host(va, off);
 }
 const uint8_t* GuestMemory::ptr(uint32_t va, uint32_t len) const {
+    NGB_PERF_SHIM_MEM();
     uint32_t off;
     if (!resolve(va, len, off)) { fault(va, len, "access"); return nullptr; }
     return host(va, off);
