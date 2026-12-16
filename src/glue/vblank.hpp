@@ -9,10 +9,20 @@
 // period never drifts (60 Hz: 16666666 or 16666667 ns, exactly 60 per second). A vblank is never queued twice: if the
 // clock jumped past a due time (host clock, long stall), the missed ones are counted in skipped() and not raised,
 // as a display would not raise them either.
+//
+// Real-time anchor (frame pacing, ADR 0031): the runtime's scheduler runs on a simulated clock, so a guest that is
+// faster than the console would see its vblanks arrive faster than 60 per wall-clock second. With the process-wide
+// hooks below (set by the game NRO only; off for the host harness and every replay test) each vblank first waits until
+// the wall clock reaches the guest time it is due at, so the guest's vblank is exactly 60 Hz of wall time whenever the
+// guest keeps up, and simply later (never skipped, never in a catch-up burst) when it does not (TIMING_AND_THREADS.md
+// section 7.2). Guest time itself is never scaled. The `before` hook then runs right before the vblank is raised: the
+// game NRO samples the pad there, the latest point before the guest's frame reads it.
 #pragma once
+#include <atomic>
 #include <cstdint>
 
 #include "nv2a.hpp"
+#include "vblank_anchor.hpp"
 #include "scheduler.hpp"
 
 namespace ngb::glue {
@@ -20,6 +30,28 @@ namespace ngb::glue {
 struct VblankConfig {
     uint32_t rate_num = 60, rate_den = 1;  // Hz as a fraction: 60/1 (the default AV region is NTSC-M 60 Hz)
 };
+
+// Process-wide vblank hooks (game NRO). Set before the boot creates its VblankSource; read on every vblank.
+struct VblankHooks {
+    bool realtime = false;                    // wait for the wall clock (RealtimeAnchor) before raising each vblank
+    void (*before)(void* user) = nullptr;     // runs right before the vblank is raised (dispatch context, guest thread)
+    void* user = nullptr;
+    int64_t (*wall_now_ns)() = nullptr;       // nullptr: std::chrono::steady_clock
+    void (*sleep_ns)(int64_t ns) = nullptr;   // nullptr: std::this_thread::sleep_for
+};
+void set_vblank_hooks(const VblankHooks& h);
+VblankHooks vblank_hooks();
+
+// What the presenter side may read about the guest's vblank (any thread, lock-free).
+struct VblankClock {
+    uint64_t count = 0;           // vblanks raised by the running source
+    int64_t last_wall_ns = -1;    // wall clock when the last one was raised (-1: none yet)
+    int64_t next_wall_ns = -1;    // wall time the next one is due at (real-time anchor only, else -1)
+    int64_t period_ns = 16'666'667;
+    uint64_t reanchors = 0;       // the guest fell behind real time (RealtimeAnchor::reanchors)
+    int64_t waited_ns = 0;        // total time vblanks waited for the wall clock
+};
+VblankClock vblank_clock();
 
 class VblankSource {
 public:
@@ -57,6 +89,7 @@ private:
     void* hook_user_ = nullptr;
     int64_t t0_ = 0, last_ns_ = -1;
     uint64_t next_ = 1, count_ = 0, skipped_ = 0;
+    RealtimeAnchor anchor_;
 };
 
 }  // namespace ngb::glue

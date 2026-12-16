@@ -74,3 +74,7 @@ build-vkprobe/
 
 # Generated SPIR-V headers (scripts/gen-pgraph-spv.sh <dir>; CI writes spv/), never committed
 /spv/
+
+# ngb profile --order outputs (game function names)
+func_order.*
+samples-*.txt

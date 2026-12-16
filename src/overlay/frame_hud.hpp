@@ -15,6 +15,8 @@ namespace ngb::overlay {
 struct FrameSample {
     double frame_ms = 0;  // present-to-present interval
     double work_ms = 0;   // busiest of CPU and GPU time for the frame; 0 = not measured (headroom can then not be proven)
+    double cpu_ms = -1;   // busiest thread's CPU time (ADR 0031); negative = not measured
+    double gpu_ms = -1;   // GPU busy time over the frame; negative = not measured
 };
 
 enum class HudVerdict { NoData, Ok, Over, Spikes };
@@ -35,6 +37,9 @@ public:
 
     double mean(std::size_t last_n) const;            // frame ms
     double percentile(double p, std::size_t last_n) const;
+    // Mean CPU / GPU work of the last n samples that measured it; negative when none did.
+    double mean_cpu(std::size_t last_n) const;
+    double mean_gpu(std::size_t last_n) const;
     // Over: the mean of the last 30 frames is more than 5 % above the budget. Spikes: P99 of the last 120 is above twice the budget.
     HudVerdict verdict(double budget_ms) const;
     // True only after a full 10 s window in which every sample had a work time, the cadence held (mean within 3 % of the budget, P99

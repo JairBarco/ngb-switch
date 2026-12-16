@@ -24,6 +24,29 @@ double FrameHud::mean(std::size_t n) const {
     return sum / static_cast<double>(n);
 }
 
+static double mean_of(const std::vector<double>& v) {
+    if (v.empty()) return -1;
+    double s = 0;
+    for (double x : v) s += x;
+    return s / static_cast<double>(v.size());
+}
+
+double FrameHud::mean_cpu(std::size_t n) const {
+    n = std::min(n, ring_.size());
+    std::vector<double> v;
+    for (std::size_t i = ring_.size() - n; i < ring_.size(); ++i)
+        if (at(i).cpu_ms >= 0) v.push_back(at(i).cpu_ms);
+    return mean_of(v);
+}
+
+double FrameHud::mean_gpu(std::size_t n) const {
+    n = std::min(n, ring_.size());
+    std::vector<double> v;
+    for (std::size_t i = ring_.size() - n; i < ring_.size(); ++i)
+        if (at(i).gpu_ms >= 0) v.push_back(at(i).gpu_ms);
+    return mean_of(v);
+}
+
 static double nearest_rank(std::vector<double> v, double p) {
     if (v.empty()) return 0;
     std::sort(v.begin(), v.end());
@@ -73,7 +96,10 @@ void FrameHud::draw(DrawList& dl, int W, int H, Lang lang, bool hc, double budge
     const int gw = sw * static_cast<int>(kGraphSamples);
     const int pw = std::max(cols * cw, gw) + 2 * pad;
     const int graph_h = 28 * S;
-    const int ph = pad * 3 + ch * 3 + graph_h;
+    // A fourth line with the CPU and GPU work, only once the presenter measures them (ADR 0031).
+    const double cpu = ring_.empty() ? -1 : mean_cpu(kMeanWindow), gpu = ring_.empty() ? -1 : mean_gpu(kMeanWindow);
+    const bool work_line = cpu >= 0 || gpu >= 0;
+    const int ph = pad * 3 + ch * (work_line ? 4 : 3) + graph_h;
     const int x = std::max(0, W - pw - 8 * S), y = 8 * S;
     const Color panel = hc ? rgba(0, 0, 0, 255) : rgba(10, 12, 18, 215);
     const Color text = hc ? rgba(255, 255, 255) : rgba(235, 238, 245);
@@ -91,7 +117,13 @@ void FrameHud::draw(DrawList& dl, int W, int H, Lang lang, bool hc, double budge
     ty += ch;
     dl.text(tx, ty, S, dim, fit_text("P95 " + f1(percentile(95, kSpikeWindow)) + "  P99 " + f1(percentile(99, kSpikeWindow)) + "  " +
                                          tr(lang, Str::HudBudget) + " " + f1(budget), cols));
-    ty += ch + pad;
+    ty += ch;
+    if (work_line) {
+        dl.text(tx, ty, S, dim, fit_text("CPU " + (cpu >= 0 ? f1(cpu) : std::string("-")) + "  GPU " +
+                                             (gpu >= 0 ? f1(gpu) : std::string("-")) + " ms", cols));
+        ty += ch;
+    }
+    ty += pad;
     // Graph: bars scaled so twice the budget fills the height; the line marks the budget.
     const double kMax = budget * 2.0;
     dl.rect(tx, ty, gw, graph_h, hc ? rgba(30, 30, 30) : rgba(0, 0, 0, 120));

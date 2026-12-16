@@ -16,6 +16,9 @@ public:
     bool open(present::Extent e) override;
     bool resize(present::Extent e) override;
     bool submit(const present::Image& frame) override;
+    // The framebuffer's equivalent of the FIFO swap interval (ADR 0031): nwindowSetSwapInterval on the same NWindow,
+    // re-applied whenever the buffers are created again.
+    bool set_swap_interval(int n) override;
     void close() override;
     Result last_result() const { return rc_; }
 
@@ -24,6 +27,7 @@ private:
     bool open_ = false;
     present::Extent ext_;
     Result rc_ = 0;
+    int interval_ = 1;
 };
 
 }  // namespace ngb::sw

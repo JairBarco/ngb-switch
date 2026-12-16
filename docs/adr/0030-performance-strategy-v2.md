@@ -185,6 +185,20 @@ profile format), so the PGO profile comes from a console run (ADR 0009 A6) or a 
 M. **Build only** (link order and flags; the function list is a local, game-derived file, never committed). Owner
 `perf-engineer` with `build-ci-engineer`.
 
+*Status 2026-12-16 (host half done, #106).* `tools/ngb profile --order -- <harness command>` samples the player's
+own harness run (macOS `sample`, 1 ms, top of stack; C++ frames mapped back to mangled names with `--symbols`) and
+writes `func_order.ld` (for `NGB_FUNC_ORDER`), `func_order.ld64` (host A/B) and a TSV under `~/ngb-local/profile`
+(refused inside any repository). On the local lift, scripted gameplay (two runs, 20 s + 45 s of samples): 402
+functions, 80 % of samples in 103 of them. **Hot-set layout (H, static, nm):** the 80 % set spans 19.4 MB of `.text`
+on 193 4 KiB pages without the order and 474 KB on 120 pages with it (all 402: 20.1 MB / 553 pages → 1.27 MB / 318
+pages); the A57's L1 iTLB has 48 entries (U). **Host time (H):** gameplay window 240-320 s, 5 interleaved runs per
+arm on a shared M1: guest ms/frame 4.80 → 4.60 (median; per-run spread 3.5-5.2, noise), whole-run cycles and IPC
+identical (1.968e11 vs 1.967e11, IPC 2.622 vs 2.624), as expected on the M1. **Switch link (real lift, default LTO
+profile, pinned devkitA64):** `_start` stays at `.text` offset 0, 376 of the 402 listed functions keep a section
+(the rest inlined by LTO), placed in the listed order (374 of 375 pairs) within 1.4 MiB from offset 0x130; NRO
+24,578,245 bytes. The console A/B stays owed (CONSOLE_TEST_CHECKLIST.md §11); PGO still needs a console or Linux
+arm64 GCC profile.
+
 **(d) Devirtualised indirect calls, direct tail calls.** 1,026 indirect calls per frame, 309 of them kernel thunks;
 the 64 KiB cache (PERF-9) makes each cheap. The pinned lifter already emits guarded arms from recorded target sets
 (`RECOMP_ICALL_SAFE_AT`, `--icall-sites`), but our runtime does not write the feedback dump, so this lift has 0
@@ -312,6 +326,13 @@ textures (j) cutting the texture cache. Gain: TLB and hitch avoidance (E, consol
 (resample and mix four samples per step) and a decoded-ADPCM block cache keyed by guest address (invalidated on guest
 writes) would take it to ≈ 3-4 % (E). Gain on the audio core only; the guest thread is untouched. Risk L. Effort S.
 Owner `switch-platform-engineer` (audio). Low priority while the audio core has headroom.
+Done (feat/audio-neon): AArch64 NEON kernels for resample + volume + accumulate, s16 to float, clamp and stereo
+interleave (`apu_mixer.cpp`), bit-identical to the scalar path (same operations in the same order, no FMA; test
+`neon_and_scalar_mixers_give_the_same_bits_on_random_voices`), golden WAV checksum unchanged. The ADPCM block cache
+is now verified by content (raw 36/72 bytes compared once per voice per frame), so a block the title rewrites in place
+is re-decoded (fixes the #89 nit). Host (H, Apple M1, synthetic voices, per 5 ms block): 11 voices (the harness's
+title count) 0.0196 ms scalar to 0.0079 ms NEON, 32 voices 0.0301 to 0.0204 ms; x10 proxy (E): 0.20 to 0.08 ms and
+0.30 to 0.20 ms.
 
 ### Frame pacing, latency, thermals
 

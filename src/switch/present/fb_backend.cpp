@@ -22,7 +22,14 @@ bool FbBackend::open(present::Extent e) {
     }
     open_ = true;
     ext_ = e;
+    nwindowSetSwapInterval(win, static_cast<u32>(interval_));   // a failure leaves the default 1 (pacer measures it)
     return true;
+}
+
+bool FbBackend::set_swap_interval(int n) {
+    interval_ = n < 1 ? 1 : n;
+    NWindow* win = nwindowGetDefault();
+    return win && R_SUCCEEDED(nwindowSetSwapInterval(win, static_cast<u32>(interval_)));
 }
 
 // Swapchain recreation on a dock/undock: the buffers are tied to their size, so close and create again on the same
