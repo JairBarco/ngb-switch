@@ -12,7 +12,8 @@
 // formats/offsets, inline arrays, DRAW_ARRAYS, ARRAY_ELEMENT16/32, immediate SET_VERTEX_DATA* and the named
 // immediate attributes, transform program/constants/start/execution mode, composite matrix and viewport (fixed
 // function without lighting), texture stages 0-3, register combiners and their constants, blend, colour mask,
-// clip range, flips. Everything else is counted per method and logged once (unimplemented()).
+// clip range, flips; slice 2: zeta surface, depth/stencil tests, writes and clears, culling and front face, alpha
+// test, near-plane clipping (in the renderers). Everything else is counted per method and logged once (unimplemented()).
 #pragma once
 #include "combiner.hpp"
 #include "nv_renderer.hpp"
@@ -22,7 +23,9 @@
 #include <cstdint>
 #include <functional>
 #include <map>
+#include <memory>
 #include <string>
+#include <tuple>
 #include <vector>
 
 namespace ngb::gfx {
@@ -76,7 +79,7 @@ private:
         Vec4f inline_value{0, 0, 0, 1};
     };
     struct Tex {
-        std::uint32_t offset = 0, format = 0, address = 0, control0 = 0, control1 = 0, filter = 0, rect = 0, border = 0;
+        std::uint32_t offset = 0, format = 0, address = 0, control0 = 0, control1 = 0, filter = 0, rect = 0, border = 0, palette = 0;
     };
 
     void unhandled(std::uint32_t key);
@@ -112,7 +115,22 @@ private:
     std::array<std::uint32_t, 8> color_icw_{}, color_ocw_{}, alpha_icw_{}, alpha_ocw_{}, factor0_{}, factor1_{};
     std::uint32_t final_cw0_ = 0, final_cw1_ = 0, spec_fog_factor_[2] = {0, 0}, combiner_ctl_ = 1, stage_program_ = 0;
     std::array<Tex, 4> tex_{};
+    // dma, offset, format, control1 (pitch), rect, palette
+    using TexKey = std::tuple<std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t>;
+    struct TexEntry {
+        std::shared_ptr<NvTexture> tex;
+        std::uint64_t src_hash = 0, frame = 0;
+    };
+    static constexpr std::size_t kTexCacheMax = 2048;
+    std::map<TexKey, TexEntry> tex_cache_;
     bool lighting_ = false, specular_ = false;
+    // Depth/stencil, culling, alpha test (ADR 0025 slice 2).
+    NvDepthStencil zs_;
+    NvRaster raster_;
+    NvAlphaTest alpha_;
+    std::uint32_t control0_ = 0;
+    std::uint32_t window_clip_type_ = 0;
+    std::array<std::uint32_t, 8> window_clip_h_{}, window_clip_v_{};
     std::uint32_t texgen_ = 0;
     // Vertex pipeline.
     std::array<Attr, 16> attr_{};

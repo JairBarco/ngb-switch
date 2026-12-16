@@ -202,4 +202,132 @@ TEST(golden_streams_draw_counts) {
     CHECK_EQ(int(p[0]), 0x20);
 }
 
+TEST(depth_stencil_state_and_buffer) {
+    ngbt_nv::Stream t = ngbt_nv::scene_depth_stencil();
+    NvCpuRenderer r;
+    Image img;
+    KelvinStats st;
+    CHECK(ngbt_nv::run(t, r, &img, &st));
+    CHECK_EQ(st.unimplemented, 0u);
+    CHECK_EQ(st.unsupported_features, 0u);
+    NvSurface s;
+    s.w = ngbt_nv::kW; s.h = ngbt_nv::kH; s.zeta_format = 2; s.zeta_offset = 0x40000;
+    float d = 0;
+    std::uint8_t sv = 0;
+    CHECK(r.read_zs(s, 30, 15, &d, &sv));  // red over blue and green: nearest depth kept
+    CHECK_NEAR(d, 0.25, 1e-6);
+    CHECK(r.read_zs(s, 12, 15, &d, &sv));  // green over blue
+    CHECK_NEAR(d, 0.5, 1e-6);
+    CHECK(r.read_zs(s, 12, 25, &d, &sv));  // depth mask off: blue's depth stays
+    CHECK_NEAR(d, 0.75, 1e-6);
+    CHECK(r.read_zs(s, 1, 1, &d, &sv));    // cleared
+    CHECK_NEAR(d, 1.0, 1e-6);
+    CHECK(r.read_zs(s, 20, 40, nullptr, &sv));
+    CHECK_EQ(int(sv), 2);
+    CHECK(r.read_zs(s, 50, 40, nullptr, &sv));
+    CHECK_EQ(int(sv), 0);
+    const std::uint8_t* p = img.px(30, 15);
+    CHECK(p[0] == 0xE0 && p[1] == 0x30);     // red
+    p = img.px(12, 15);
+    CHECK(p[1] == 0xC0);                     // green
+    p = img.px(35, 42);
+    CHECK(p[0] == 0x80 && p[1] == 0x80);     // grey: stencil 2 and NOTEQUAL 0
+    p = img.px(45, 42);
+    CHECK(p[0] == 0 && p[1] == 0);           // stencil 0: untouched
+}
+
+TEST(cull_and_alpha_test) {
+    ngbt_nv::Stream t = ngbt_nv::scene_cull_alpha();
+    NvCpuRenderer r;
+    Image img;
+    KelvinStats st;
+    CHECK(ngbt_nv::run(t, r, &img, &st));
+    CHECK_EQ(st.unimplemented, 0u);
+    auto lit = [&](int x, int y) { return img.px(x, y)[0] > 0x20 || img.px(x, y)[2] > 0x40; };
+    CHECK(lit(2, 3) && lit(10, 3));    // no culling
+    CHECK(!lit(18, 3) && lit(26, 3));  // front CCW, cull back: the clockwise one goes
+    CHECK(lit(34, 3) && !lit(42, 3));  // cull front
+    CHECK(!lit(50, 3) && lit(58, 3));  // front CW, cull front
+    CHECK(!lit(2, 11));                // front and back
+    CHECK(!lit(31, 24) && lit(32, 24)); // GREATER 0x80
+    CHECK(lit(19, 38) && !lit(20, 38)); // LEQUAL 0x40
+}
+
+TEST(near_plane_clip) {
+    NvVertex v[3];
+    v[0].pos[3] = 1; v[0].pos[2] = 0.5f;
+    v[1].pos[3] = 1; v[1].pos[2] = 0.5f; v[1].pos[0] = 1;
+    v[2].pos[3] = -1; v[2].pos[2] = -0.5f;
+    NvVertex out[6];
+    const int n = nv_clip_near(v, out);
+    CHECK_EQ(n, 4);
+    for (int i = 0; i < n; ++i) CHECK(out[i].pos[3] >= kNvNearW * 0.99f && out[i].pos[2] >= -1e-6f);
+    v[0].pos[3] = v[1].pos[3] = -1;
+    CHECK_EQ(nv_clip_near(v, out), 0);
+    ngbt_nv::Stream t = ngbt_nv::scene_near_clip();
+    NvCpuRenderer r;
+    Image img;
+    KelvinStats st;
+    CHECK(ngbt_nv::run(t, r, &img, &st));
+    CHECK_EQ(st.triangles, 2u);
+    int lit = 0;
+    for (int y = 0; y < ngbt_nv::kH; ++y)
+        for (int x = 0; x < ngbt_nv::kW; ++x) lit += img.px(x, y)[0] + img.px(x, y)[1] + img.px(x, y)[2] > 0;
+    CHECK(lit > 400);  // the clipped triangle still covers a large part of the screen
+}
+
+TEST(palette_texture_and_window_clip) {
+    // Decoder: 2x2 swizzled indices into a 2-entry palette; an index past the palette reads as 0.
+    const std::uint8_t idx[4] = {0, 1, 1, 5};
+    const std::uint32_t pal[2] = {0xFF102030u, 0x80405060u};
+    std::vector<std::uint8_t> out;
+    CHECK(nv_tex_decode(0x0B, idx, 4, 2, 2, 0, &out, reinterpret_cast<const std::uint8_t*>(pal), 2));
+    CHECK(out[0] == 0x10 && out[1] == 0x20 && out[2] == 0x30 && out[3] == 0xFF);
+    CHECK(out[4] == 0x40 && out[7] == 0x80);
+    CHECK(out[12] == 0 && out[15] == 0);
+    CHECK(!nv_tex_decode(0x0B, idx, 4, 2, 2, 0, &out));  // no palette
+    ngbt_nv::Stream t = ngbt_nv::scene_palette();
+    NvCpuRenderer r;
+    Image img;
+    KelvinStats st;
+    CHECK(ngbt_nv::run(t, r, &img, &st));
+    CHECK_EQ(st.texture_failures, 0u);
+    CHECK_EQ(st.unimplemented, 0u);
+    CHECK_EQ(int(img.px(2, 10)[0]), 0x20);   // left of the window clip: clear colour
+    CHECK_EQ(int(img.px(10, 1)[0]), 0x20);   // above it
+    CHECK_EQ(int(img.px(4, 8)[0]), 0xE0);    // texel (0, 1): index (0 + 0) % 3 = 0 -> red
+    CHECK_EQ(int(img.px(6, 6)[3]), 0x80);    // texel (1, 1): diagonal, index 3 -> alpha 0x80
+    CHECK_EQ(int(img.px(14, 6)[1]), 0xE0);   // texel (2, 1): index 1 -> green
+    CHECK_EQ(int(img.px(50, 30)[0]), 0x20);  // right of the quad (x >= 48)
+}
+
+// The decoded-texture cache (GFX-9): reused within a frame, re-validated against the guest bytes on the next frame.
+TEST(texture_cache_revalidates_per_frame) {
+    ngbt_nv::Stream t = ngbt_nv::scene_palette();
+    NvCpuRenderer r;
+    Kelvin k(r, &t.ram);
+    Image img;
+    k.set_present([&](const NvSurface& surf) { r.read(surf, &img); });
+    for (const auto& mp : t.m) k.method(0x97, mp.first, mp.second);
+    CHECK_EQ(int(img.px(4, 8)[0]), 0xE0);
+    t.ram.put32(0x9000, 0xFF0000FFu);  // palette entry 0 becomes blue
+    for (const auto& mp : t.m) k.method(0x97, mp.first, mp.second);
+    CHECK_EQ(int(img.px(4, 8)[0]), 0x00);
+    CHECK_EQ(int(img.px(4, 8)[2]), 0xFF);
+    CHECK_EQ(k.stats().texture_failures, 0u);
+}
+
+// A texture whose size exceeds the decoder's limit (log2 width/height 15: 2^32 bytes as A8R8G8B8) is a counted
+// failure, never a truncated map() followed by a hash over the full length (ASan catches the over-read).
+TEST(oversized_texture_is_rejected_before_mapping) {
+    ngbt_nv::Stream t = ngbt_nv::scene_palette();
+    for (auto& mp : t.m)
+        if (mp.first == 0x1B04) mp.second = 1u | 2u << 4 | 0x06u << 8 | 1u << 16 | 15u << 20 | 15u << 24;
+    NvCpuRenderer r;
+    Image img;
+    KelvinStats st;
+    CHECK(ngbt_nv::run(t, r, &img, &st));
+    CHECK(st.texture_failures > 0u);
+}
+
 int main() { return ngbt::run_all("kelvin"); }

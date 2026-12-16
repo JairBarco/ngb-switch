@@ -186,7 +186,184 @@ inline Stream scene_textured_quad() {
     return s;
 }
 
-inline std::vector<Stream> all_scenes() { return {scene_clear(), scene_triangle(), scene_textured_quad()}; }
+// --- Slice 2: depth/stencil, culling, alpha test, near-plane clipping ------------------------------------------------
+
+constexpr float kZr = 16777215.0f;  // clip max for Z24
+
+// Fixed function with composite = identity and viewport offset 0: positions are pixels, z is depth * clip max.
+inline void ff_identity(Stream& s) {
+    for (int i = 0; i < 16; ++i) s.opf(0x0680 + 4 * i, (i % 5) == 0 ? 1.0f : 0.0f);
+    for (int i = 0; i < 4; ++i) s.opf(0x0A20 + 4 * i, 0.0f);
+    s.op(0x1E94, 0);
+}
+
+struct V { float x, y, z, w; std::uint32_t argb; };
+
+// One primitive from an inline array: position xyzw (float) + D3DCOLOR diffuse; out = v0, alpha = v0.a.
+inline void prim(Stream& s, unsigned type, const std::vector<V>& vs) {
+    attr_formats(s, 4, true, 0, 20);
+    s.op(0x17FC, type);
+    for (const V& v : vs) {
+        s.opf(0x1818, v.x); s.opf(0x1818, v.y); s.opf(0x1818, v.z); s.opf(0x1818, v.w);
+        s.op(0x1818, v.argb);
+    }
+    s.op(0x17FC, 0);
+}
+inline void rect(Stream& s, float x0, float y0, float x1, float y1, float z, std::uint32_t c) {
+    prim(s, 8, {{x0, y0, z, 1, c}, {x1, y0, z, 1, c}, {x1, y1, z, 1, c}, {x0, y1, z, 1, c}});
+}
+
+// Z24S8 surface; depth LESS overlap, depth mask off, stencil REPLACE then EQUAL, depth+stencil clear.
+inline Stream scene_depth_stencil() {
+    Stream s;
+    s.name = "nv_depth_stencil";
+    surface_setup(s, 0x0);
+    s.op(0x0198, 0x1000);                       // SET_CONTEXT_DMA_ZETA
+    s.op(0x0208, 0x08 | 2u << 4 | 1u << 8);     // A8R8G8B8, Z24S8, pitch
+    s.op(0x0214, 0x40000);                      // zeta offset
+    s.op(0x1D8C, 0xFFFFFF00u);                  // depth 1.0, stencil 0
+    clear(s, 0xFF000000u, 0, 0, kW - 1, kH - 1, 0xF3);
+    ff_identity(s);
+    combiner_final(s, 0x04, 0x14u << 8);
+    s.op(0x030C, 1);  // depth test
+    s.op(0x0354, 0x201);  // LESS
+    s.op(0x035C, 1);
+    rect(s, 2, 2, 42, 30, 0.75f * kZr, 0xFF2040E0u);   // far blue
+    rect(s, 22, 2, 62, 30, 0.25f * kZr, 0xFFE03020u);  // near red: covers blue where they overlap
+    rect(s, 8, 10, 56, 22, 0.5f * kZr, 0xFF20C040u);   // green: over blue, under red
+    s.op(0x035C, 0);                                    // depth mask off: this one draws but leaves depth alone
+    rect(s, 4, 24, 20, 28, 0.1f * kZr, 0xFFFFFF00u);
+    rect(s, 4, 26, 20, 30, 0.6f * kZr, 0xFF00FFFFu);    // still tested against blue (0.75): passes
+    s.op(0x035C, 1);
+    // Stencil: write 1 in a rectangle with colour writes off, then draw white where stencil == 1.
+    s.op(0x030C, 0);
+    s.op(0x032C, 1);
+    s.op(0x0364, 0x207);  // ALWAYS
+    s.op(0x0368, 1);
+    s.op(0x036C, 0xFF);
+    s.op(0x0360, 0xFF);
+    s.op(0x0370, 0x1E00); s.op(0x0374, 0x1E00); s.op(0x0378, 0x1E01);  // keep, keep, replace
+    s.op(0x0358, 0);      // colour mask off
+    rect(s, 10, 33, 40, 45, 0, 0xFFFFFFFFu);
+    s.op(0x0358, 0x01010101);
+    s.op(0x0364, 0x202);  // EQUAL
+    s.op(0x0378, 0x1E02); // incr-sat on pass (stencil becomes 2 there)
+    rect(s, 0, 32, 64, 48, 0, 0xFFFFFFFFu);
+    s.op(0x0364, 0x205);  // NOTEQUAL, ref 0: passes only where stencil was incremented to 2
+    s.op(0x0368, 0);
+    s.op(0x0378, 0x1E00);
+    rect(s, 30, 40, 60, 47, 0, 0xFF808080u);  // grey where stencil != 0 (the incremented area only)
+    s.op(0x032C, 0);
+    s.op(0x012C, 0);
+    return s;
+}
+
+// Culling (back, front, both; front face CW and CCW) and alpha test (GREATER, LEQUAL).
+inline Stream scene_cull_alpha() {
+    Stream s;
+    s.name = "nv_cull_alpha";
+    surface_setup(s, 0x0);
+    clear(s, 0xFF101820u, 0, 0, kW - 1, kH - 1, 0xF0);
+    ff_identity(s);
+    combiner_final(s, 0x04, 0x14u << 8);
+    // Screen-clockwise (y down) and screen-counter-clockwise triangles, side by side, in four columns.
+    auto pair = [&](float x, std::uint32_t c) {
+        prim(s, 5, {{x, 2, 0, 1, c}, {x + 7, 2, 0, 1, c}, {x, 9, 0, 1, c}});           // clockwise on screen
+        prim(s, 5, {{x + 8, 2, 0, 1, c}, {x + 8, 9, 0, 1, c}, {x + 15, 2, 0, 1, c}});  // counter-clockwise
+    };
+    pair(0, 0xFFFFFFFFu);                 // no culling: both
+    s.op(0x0308, 1);
+    s.op(0x03A0, 0x901);                  // front = CCW
+    s.op(0x039C, 0x405);                  // cull back
+    pair(16, 0xFFFF4040u);
+    s.op(0x039C, 0x404);                  // cull front
+    pair(32, 0xFF40FF40u);
+    s.op(0x03A0, 0x900);                  // front = CW, cull front
+    pair(48, 0xFF4080FFu);
+    s.op(0x039C, 0x408);                  // both: nothing
+    prim(s, 5, {{0, 10, 0, 1, 0xFFFFFFFFu}, {63, 10, 0, 1, 0xFFFFFFFFu}, {0, 14, 0, 1, 0xFFFFFFFFu}});
+    s.op(0x0308, 0);
+    // Alpha test on a horizontal alpha ramp (0 at x = 8, 1 at x = 56).
+    auto ramp = [&](float y0, float y1, std::uint32_t rgb) {
+        prim(s, 8, {{8, y0, 0, 1, rgb}, {56, y0, 0, 1, rgb | 0xFF000000u}, {56, y1, 0, 1, rgb | 0xFF000000u},
+                    {8, y1, 0, 1, rgb}});
+    };
+    s.op(0x0300, 1);
+    s.op(0x033C, 0x204);  // GREATER
+    s.op(0x0340, 0x80);
+    ramp(18, 30, 0x00FFC000u);
+    s.op(0x033C, 0x203);  // LEQUAL
+    s.op(0x0340, 0x40);
+    ramp(32, 44, 0x0000C0FFu);
+    s.op(0x0300, 0);
+    s.op(0x012C, 0);
+    return s;
+}
+
+// A perspective composite matrix and a triangle with one vertex behind the eye (w < 0): clipped at the near plane.
+inline Stream scene_near_clip() {
+    Stream s;
+    s.name = "nv_near_clip";
+    surface_setup(s, 0x0);
+    clear(s, 0xFF000000u, 0, 0, kW - 1, kH - 1, 0xF0);
+    // Rows: x' = 24x, y' = 24y, z' = kZr * (z - 0.5), w' = z; the viewport offset (32, 24) centres it.
+    const float m[16] = {24, 0, 0, 0, 0, 24, 0, 0, 0, 0, kZr, -0.5f * kZr, 0, 0, 1, 0};
+    for (int i = 0; i < 16; ++i) s.opf(0x0680 + 4 * i, m[i]);
+    s.opf(0x0A20, 32.0f); s.opf(0x0A24, 24.0f); s.opf(0x0A28, 0.0f); s.opf(0x0A2C, 0.0f);
+    s.op(0x1E94, 0);
+    combiner_final(s, 0x04, 0x14u << 8);
+    prim(s, 5, {{-1.0f, -0.8f, 2.0f, 1, 0xFFFF0000u}, {1.2f, -0.6f, 2.0f, 1, 0xFF00FF00u}, {0.1f, 0.9f, -1.0f, 1, 0xFF0000FFu}});
+    // A second one fully in front, for reference.
+    prim(s, 5, {{-1.2f, 0.4f, 3.0f, 1, 0xFFFFFF00u}, {-0.2f, 0.5f, 3.0f, 1, 0xFFFFFF00u}, {-0.8f, 0.9f, 1.5f, 1, 0xFF00FFFFu}});
+    s.op(0x012C, 0);
+    return s;
+}
+
+// Palettised (SZ_I8_A8R8G8B8) 8x8 texture with a 32-entry palette in DMA B, and an inclusive window clip.
+inline Stream scene_palette() {
+    Stream s;
+    s.name = "nv_palette";
+    surface_setup(s, 0x0);
+    clear(s, 0xFF202020u, 0, 0, kW - 1, kH - 1, 0xF0);
+    ff_identity(s);
+    const std::uint32_t pal[4] = {0xFFE02020u, 0xFF20E020u, 0xFF2020E0u, 0x80FFFFFFu};
+    for (int i = 0; i < 32; ++i) s.ram.put32(0x9000 + 4 * i, i < 4 ? pal[i] : 0xFFFF00FFu);
+    for (int y = 0; y < 8; ++y)
+        for (int x = 0; x < 8; ++x)
+            s.ram.bytes[0x8000 + ngb::gfx::nv_swizzle_offset(x, y, 8, 8)] =
+                static_cast<std::uint8_t>(x == y ? 3 : ((x / 2 + y / 2) % 3));
+    s.op(0x0184, 0x2000);                                 // DMA A (texture)
+    s.op(0x0188, 0x2100);                                 // DMA B (palette)
+    s.op(0x1B00, 0x8000);
+    s.op(0x1B04, 1u | 2u << 4 | 0x0Bu << 8 | 1u << 16 | 3u << 20 | 3u << 24);
+    s.op(0x1B08, 0x00030303);                             // clamp
+    s.op(0x1B0C, 1u << 30);
+    s.op(0x1B14, 0x01010000);
+    s.op(0x1B20, 0x9000 | 3u << 2 | 1u);                  // palette: offset 0x9000, 32 entries, DMA B
+    s.op(0x1E70, 1);
+    combiner_final(s, 0x08, 0x18u << 8);                  // out = t0, alpha = t0.a
+    s.op(0x02B4, 0);                                      // inclusive
+    s.op(0x02C0, 4u | 51u << 16);                         // x 4..51 (all eight slots)
+    s.op(0x02E0, 2u | 41u << 16);                         // y 2..41
+    attr_formats(s, 4, false, 4, 32);
+    s.op(0x019C, 0x3000);
+    s.op(0x1720 + 0, 0x1000);
+    s.op(0x1720 + 4 * 9, 0x1000 + 16);
+    const float quad[4][8] = {{0, 0, 0, 1, 0, 0, 0, 1}, {48, 0, 0, 1, 1, 0, 0, 1},
+                              {48, 48, 0, 1, 1, 1, 0, 1}, {0, 48, 0, 1, 0, 1, 0, 1}};
+    for (int v = 0; v < 4; ++v)
+        for (int k = 0; k < 8; ++k) s.ram.putf(0x1000 + 32 * v + 4 * k, quad[v][k]);
+    s.op(0x17FC, 8);
+    s.op(0x1810, 0 | 3u << 24);
+    s.op(0x17FC, 0);
+    s.op(0x012C, 0);
+    return s;
+}
+
+inline std::vector<Stream> all_scenes() {
+    return {scene_clear(), scene_triangle(), scene_textured_quad(), scene_depth_stencil(), scene_cull_alpha(),
+            scene_near_clip(), scene_palette()};
+}
 
 // Runs a stream through a Kelvin decoder bound to renderer `r`; returns the image presented by the last flip.
 inline bool run(Stream& s, ngb::gfx::NvRenderer& r, ngb::gfx::Image* out, ngb::gfx::KelvinStats* stats = nullptr) {

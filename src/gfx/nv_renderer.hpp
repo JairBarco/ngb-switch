@@ -51,6 +51,11 @@ struct NvSurface {
     std::uint32_t color_offset = 0;
     int w = 0, h = 0;          // surface clip size
     unsigned color_format = 0; // NV097_SET_SURFACE_FORMAT_COLOR_*
+    // Depth/stencil ("zeta") buffer: NV097_SET_SURFACE_FORMAT_ZETA (0 none, 1 Z16, 2 Z24S8), keyed by its offset.
+    unsigned zeta_format = 0;
+    std::uint32_t zeta_offset = 0;
+    bool has_zeta() const { return zeta_format == 1 || zeta_format == 2; }
+    bool has_stencil() const { return zeta_format == 2; }
     bool operator<(const NvSurface& o) const { return color_offset < o.color_offset; }
 };
 
@@ -60,8 +65,39 @@ struct NvBlend {
     std::uint32_t color = 0;                                    // ARGB
 };
 
+// Compare functions in the NV2A/GL low-nibble order, which is also VkCompareOp's: never, less, equal, lequal,
+// greater, notequal, gequal, always.
+enum NvCompare : std::uint8_t { kCmpNever, kCmpLess, kCmpEqual, kCmpLequal, kCmpGreater, kCmpNotEqual, kCmpGequal, kCmpAlways };
+// Stencil operations, in VkStencilOp order (mapped from the GL codes the methods carry).
+enum NvStencilOp : std::uint8_t { kStKeep, kStZero, kStReplace, kStIncrSat, kStDecrSat, kStInvert, kStIncrWrap, kStDecrWrap };
+
+struct NvDepthStencil {
+    bool depth_test = false, depth_write = true;
+    std::uint8_t depth_func = kCmpLess;
+    bool stencil_test = false;
+    std::uint8_t stencil_func = kCmpAlways, stencil_ref = 0, stencil_read_mask = 0xFF, stencil_write_mask = 0xFF;
+    std::uint8_t op_fail = kStKeep, op_zfail = kStKeep, op_zpass = kStKeep;
+};
+
+// Face culling in Vulkan terms: a triangle is front-facing when its framebuffer-space winding (y down) matches
+// front_ccw (xemu draw.c maps the NV2A front face straight to VkFrontFace, (1)).
+struct NvRaster {
+    bool cull = false;
+    bool cull_front = false, cull_back = true;
+    bool front_ccw = true;
+};
+
+struct NvAlphaTest {
+    bool enable = false;
+    std::uint8_t func = kCmpAlways;
+    std::uint8_t ref = 0;  // compared with round(alpha * 255) (xemu psh.c, (1))
+};
+
 struct NvDrawState {
     NvBlend blend;
+    NvDepthStencil zs;
+    NvRaster raster;
+    NvAlphaTest alpha;
     std::uint32_t color_mask = 0x01010101;  // NV097_SET_COLOR_MASK layout: A bit 24, R 16, G 8, B 0
     IRect scissor;                          // window clip; empty = whole surface
     CombinerConfig combiner;
@@ -74,31 +110,52 @@ public:
     virtual ~NvRenderer() = default;
     // Clears `rect` (clamped to the surface) to `rgba`; channel_mask bit 0 R, 1 G, 2 B, 3 A.
     virtual void clear(const NvSurface& s, const IRect& rect, const Vec4& rgba, unsigned channel_mask) = 0;
+    // Clears the surface's depth and/or stencil inside `rect` (no-op without a zeta buffer). depth in [0, 1].
+    virtual void clear_zs(const NvSurface& s, const IRect& rect, bool depth, float d, bool stencil, std::uint8_t st) = 0;
     // Draws a triangle list (3 vertices per triangle).
     virtual void draw(const NvSurface& s, const NvDrawState& st, const std::vector<NvVertex>& tris) = 0;
     // The surface's current pixels (RGBA8; alpha forced to 255 for formats without alpha). False if never touched.
     virtual bool read(const NvSurface& s, Image* out) = 0;
 };
 
-// Reference rasteriser: pixel centres, top-left rule, perspective-correct attributes, the combiner evaluator of
-// combiner.cpp, nearest or bilinear sampling with wrap/mirror/clamp/border, standard blend equations, colour mask.
+// Reference rasteriser: homogeneous clipping against w > 0 (near plane), pixel centres, top-left rule, culling,
+// perspective-correct attributes, the combiner evaluator of combiner.cpp, nearest or bilinear sampling with
+// wrap/mirror/clamp/border, alpha test, depth and stencil tests (depth quantised to the zeta format), standard blend
+// equations, colour mask.
 class NvCpuRenderer final : public NvRenderer {
 public:
     void clear(const NvSurface& s, const IRect& rect, const Vec4& rgba, unsigned channel_mask) override;
+    void clear_zs(const NvSurface& s, const IRect& rect, bool depth, float d, bool stencil, std::uint8_t st) override;
     void draw(const NvSurface& s, const NvDrawState& st, const std::vector<NvVertex>& tris) override;
     bool read(const NvSurface& s, Image* out) override;
+    // Depth (and stencil) of a pixel of the surface's zeta buffer, for tests. False without one.
+    bool read_zs(const NvSurface& s, int x, int y, float* depth, std::uint8_t* stencil) const;
 
 private:
     struct Target {
         int w = 0, h = 0;
         std::vector<float> px;  // RGBA float, so blending matches a UNORM8 target after rounding
     };
+    struct Zeta {
+        int w = 0, h = 0;
+        std::vector<float> z;
+        std::vector<std::uint8_t> s;
+    };
     Target& target(const NvSurface& s);
+    Zeta* zeta(const NvSurface& s);
+    void raster_tri(const NvSurface& s, const NvDrawState& st, const NvVertex* v0, const NvVertex* v1, const NvVertex* v2);
     std::map<std::uint32_t, Target> targets_;
+    std::map<std::uint32_t, Zeta> zetas_;
 };
 
 // Shared helpers (CPU renderer and tests).
 Vec4 nv_sample(const NvTexStage& st, double s, double t, double q);
+bool nv_compare(unsigned func, double a, double b);
+std::uint8_t nv_stencil_op(unsigned op, std::uint8_t cur, std::uint8_t ref);
+// Clips a triangle (clip space) against w >= kNvNearW, z >= 0 and z <= w; returns the polygon's vertex count
+// (0 or 3..6, fan order) written to out.
+constexpr float kNvNearW = 1e-5f;
+int nv_clip_near(const NvVertex* in3, NvVertex* out /* 6 */);
 bool nv_format_has_alpha(unsigned color_format);
 
 }  // namespace ngb::gfx

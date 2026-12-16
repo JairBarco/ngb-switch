@@ -159,6 +159,12 @@ bool VkNvRenderer::init_common() {
     dev_name_ = props.deviceName;
     ubo_align_ = std::max<VkDeviceSize>(props.limits.minUniformBufferOffsetAlignment, 16);
     vk_.GetPhysicalDeviceMemoryProperties(phys_, &memp_);
+    // Z24S8 surfaces: D24S8 where the device renders to it, else D32S8 (Apple GPUs have no D24S8).
+    for (VkFormat f : {VK_FORMAT_D24_UNORM_S8_UINT, VK_FORMAT_D32_SFLOAT_S8_UINT}) {
+        VkFormatProperties fp{};
+        vk_.GetPhysicalDeviceFormatProperties(phys_, f, &fp);
+        if (fp.optimalTilingFeatures & VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT) { fmt_z24s8_ = f; break; }
+    }
     if (!queue_) vk_.GetDeviceQueue(dev_, qfi_, 0, &queue_);
 
     VkCommandPoolCreateInfo cpi{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
@@ -212,7 +218,7 @@ bool VkNvRenderer::init_common() {
     dli.bindingCount = 5;
     dli.pBindings = b;
     if ((r = vk_.CreateDescriptorSetLayout(dev_, &dli, nullptr, &dsl_)) != VK_SUCCESS) return fail("vkCreateDescriptorSetLayout", r);
-    VkPushConstantRange pcr{VK_SHADER_STAGE_FRAGMENT_BIT, 0, 64};
+    VkPushConstantRange pcr{VK_SHADER_STAGE_FRAGMENT_BIT, 0, 80};  // texture info (64) + alpha test (16)
     VkPipelineLayoutCreateInfo pli{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
     pli.setLayoutCount = 1;
     pli.pSetLayouts = &dsl_;
@@ -266,6 +272,8 @@ void VkNvRenderer::close() {
         for (auto& p : pipes_) vk_.DestroyPipeline(dev_, p.second, nullptr);
         for (auto& s : samplers_) vk_.DestroySampler(dev_, s.second, nullptr);
         for (auto& t : targets_) destroy_image(t.second);
+        for (auto& t : zetas_) destroy_image(t.second);
+        for (auto& r : rpz_) vk_.DestroyRenderPass(dev_, r.second, nullptr);
         for (auto& t : textures_) destroy_image(t.second);
         destroy_image(dummy_);
         destroy_buffer(vtx_);
@@ -284,6 +292,8 @@ void VkNvRenderer::close() {
     pipes_.clear();
     samplers_.clear();
     targets_.clear();
+    zetas_.clear();
+    rpz_.clear();
     textures_.clear();
     vs_ = fs_ = VK_NULL_HANDLE;
     dpool_ = VK_NULL_HANDLE;
@@ -302,6 +312,7 @@ void VkNvRenderer::close() {
     queue_ = VK_NULL_HANDLE;
     ok_ = recording_ = false;
     pass_ = nullptr;
+    pass_z_ = nullptr;
 }
 
 std::uint32_t VkNvRenderer::memory_type(std::uint32_t bits, VkMemoryPropertyFlags want) {
@@ -337,10 +348,15 @@ void VkNvRenderer::destroy_buffer(Buffer& b) {
     b = Buffer{};
 }
 
-bool VkNvRenderer::create_image(int w, int h, VkImageUsageFlags usage, Img* im) {
+bool VkNvRenderer::create_image(int w, int h, VkImageUsageFlags usage, Img* im, VkFormat fmt) {
+    im->format = fmt;
+    im->aspect = VK_IMAGE_ASPECT_COLOR_BIT;
+    if (fmt == VK_FORMAT_D16_UNORM || fmt == VK_FORMAT_D32_SFLOAT) im->aspect = VK_IMAGE_ASPECT_DEPTH_BIT;
+    if (fmt == VK_FORMAT_D24_UNORM_S8_UINT || fmt == VK_FORMAT_D32_SFLOAT_S8_UINT)
+        im->aspect = VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT;
     VkImageCreateInfo ii{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
     ii.imageType = VK_IMAGE_TYPE_2D;
-    ii.format = kFormat;
+    ii.format = fmt;
     ii.extent = {static_cast<std::uint32_t>(w), static_cast<std::uint32_t>(h), 1};
     ii.mipLevels = 1;
     ii.arrayLayers = 1;
@@ -361,8 +377,8 @@ bool VkNvRenderer::create_image(int w, int h, VkImageUsageFlags usage, Img* im) 
     VkImageViewCreateInfo vi{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
     vi.image = im->img;
     vi.viewType = VK_IMAGE_VIEW_TYPE_2D;
-    vi.format = kFormat;
-    vi.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+    vi.format = fmt;
+    vi.subresourceRange = {im->aspect, 0, 1, 0, 1};
     if ((r = vk_.CreateImageView(dev_, &vi, nullptr, &im->view)) != VK_SUCCESS) return fail("vkCreateImageView", r);
     im->w = w;
     im->h = h;
@@ -381,6 +397,16 @@ bool VkNvRenderer::create_image(int w, int h, VkImageUsageFlags usage, Img* im) 
 }
 
 void VkNvRenderer::destroy_image(Img& im) {
+    for (auto& f : im.fbz) vk_.DestroyFramebuffer(dev_, f.second, nullptr);
+    // A zeta image going away: drop the colour targets' framebuffers that use it.
+    if (im.aspect != VK_IMAGE_ASPECT_COLOR_BIT && im.view)
+        for (auto& t : targets_) {
+            auto f = t.second.fbz.find(im.view);
+            if (f != t.second.fbz.end()) {
+                vk_.DestroyFramebuffer(dev_, f->second, nullptr);
+                t.second.fbz.erase(f);
+            }
+        }
     if (im.fb) vk_.DestroyFramebuffer(dev_, im.fb, nullptr);
     if (im.view) vk_.DestroyImageView(dev_, im.view, nullptr);
     if (im.img) vk_.DestroyImage(dev_, im.img, nullptr);
@@ -403,7 +429,114 @@ void VkNvRenderer::end_pass() {
     if (pass_) {
         vk_.CmdEndRenderPass(cmd_);
         pass_ = nullptr;
+        pass_z_ = nullptr;
     }
+}
+
+VkRenderPass VkNvRenderer::render_pass_for(VkFormat zf) {
+    auto it = rpz_.find(zf);
+    if (it != rpz_.end()) return it->second;
+    VkAttachmentDescription att[2]{};
+    att[0].format = kFormat;
+    att[0].samples = VK_SAMPLE_COUNT_1_BIT;
+    att[0].loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+    att[0].storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+    att[0].stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+    att[0].stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+    att[0].initialLayout = att[0].finalLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+    att[1] = att[0];
+    att[1].format = zf;
+    att[1].stencilLoadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+    att[1].stencilStoreOp = VK_ATTACHMENT_STORE_OP_STORE;
+    att[1].initialLayout = att[1].finalLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+    VkAttachmentReference cref{0, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL};
+    VkAttachmentReference zref{1, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL};
+    VkSubpassDescription sub{};
+    sub.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
+    sub.colorAttachmentCount = 1;
+    sub.pColorAttachments = &cref;
+    sub.pDepthStencilAttachment = &zref;
+    VkRenderPassCreateInfo rpi{VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO};
+    rpi.attachmentCount = 2;
+    rpi.pAttachments = att;
+    rpi.subpassCount = 1;
+    rpi.pSubpasses = &sub;
+    VkRenderPass rp = VK_NULL_HANDLE;
+    const VkResult r = vk_.CreateRenderPass(dev_, &rpi, nullptr, &rp);
+    if (r != VK_SUCCESS) {
+        fail("vkCreateRenderPass (depth)", r);
+        return VK_NULL_HANDLE;
+    }
+    rpz_.emplace(zf, rp);
+    return rp;
+}
+
+bool VkNvRenderer::begin_pass(Img* tgt, Img* z) {
+    if (pass_ == tgt && pass_z_ == z && pass_) return true;
+    end_pass();
+    barrier(*tgt, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+    VkRenderPassBeginInfo rb{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
+    rb.renderPass = rp_;
+    rb.framebuffer = tgt->fb;
+    if (z) {
+        barrier(*z, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
+        rb.renderPass = render_pass_for(z->format);
+        if (!rb.renderPass) return false;
+        VkFramebuffer& fb = tgt->fbz[z->view];
+        if (!fb) {
+            const VkImageView views[2] = {tgt->view, z->view};
+            VkFramebufferCreateInfo fi{VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO};
+            fi.renderPass = rb.renderPass;
+            fi.attachmentCount = 2;
+            fi.pAttachments = views;
+            fi.width = static_cast<std::uint32_t>(tgt->w);
+            fi.height = static_cast<std::uint32_t>(tgt->h);
+            fi.layers = 1;
+            const VkResult r = vk_.CreateFramebuffer(dev_, &fi, nullptr, &fb);
+            if (r != VK_SUCCESS) {
+                tgt->fbz.erase(z->view);
+                return fail("vkCreateFramebuffer (depth)", r);
+            }
+        }
+        rb.framebuffer = fb;
+    }
+    rb.renderArea = {{0, 0}, {static_cast<std::uint32_t>(tgt->w), static_cast<std::uint32_t>(tgt->h)}};
+    vk_.CmdBeginRenderPass(cmd_, &rb, VK_SUBPASS_CONTENTS_INLINE);
+    pass_ = tgt;
+    pass_z_ = z;
+    return true;
+}
+
+VkFormat VkNvRenderer::zeta_vk_format(unsigned zf) const {
+    return zf == 1 ? VK_FORMAT_D16_UNORM : zf == 2 ? fmt_z24s8_ : VK_FORMAT_UNDEFINED;
+}
+
+VkNvRenderer::Img* VkNvRenderer::zeta(const NvSurface& s) {
+    if (!s.has_zeta()) return nullptr;
+    const VkFormat f = zeta_vk_format(s.zeta_format);
+    if (f == VK_FORMAT_UNDEFINED) return nullptr;
+    auto it = zetas_.find(s.zeta_offset);
+    if (it != zetas_.end() && (it->second.w != s.w || it->second.h != s.h || it->second.format != f)) {
+        submit_and_wait();
+        vk_.DeviceWaitIdle(dev_);
+        destroy_image(it->second);
+        zetas_.erase(it);
+        it = zetas_.end();
+    }
+    if (it == zetas_.end()) {
+        Img im;
+        if (!create_image(s.w, s.h, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, &im, f))
+            return nullptr;
+        it = zetas_.emplace(s.zeta_offset, im).first;
+        if (!begin_cmd()) return nullptr;
+        end_pass();
+        barrier(it->second, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+        const VkClearDepthStencilValue v{1.0f, 0};
+        const VkImageSubresourceRange rng{it->second.aspect, 0, 1, 0, 1};
+        vk_.CmdClearDepthStencilImage(cmd_, it->second.img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &v, 1, &rng);
+        barrier(it->second, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
+    }
+    return &it->second;
 }
 
 void VkNvRenderer::barrier(Img& im, VkImageLayout to) {
@@ -415,7 +548,7 @@ void VkNvRenderer::barrier(Img& im, VkImageLayout to) {
     b.newLayout = to;
     b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
     b.image = im.img;
-    b.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+    b.subresourceRange = {im.aspect, 0, 1, 0, 1};
     vk_.CmdPipelineBarrier(cmd_, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, nullptr, 0,
                            nullptr, 1, &b);
     im.layout = to;
@@ -456,6 +589,7 @@ VkNvRenderer::Img* VkNvRenderer::target(const NvSurface& s) {
             return nullptr;
         it = targets_.emplace(s.color_offset, im).first;
         if (!begin_cmd()) return nullptr;
+        end_pass();  // no layout transitions inside a render pass
         barrier(it->second, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
         const VkClearColorValue black{{0.0f, 0.0f, 0.0f, 1.0f}};
         const VkImageSubresourceRange rng{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
@@ -492,8 +626,11 @@ VkPipeline VkNvRenderer::pipeline(const PipeKey& k) {
     vp.scissorCount = 1;
     VkPipelineRasterizationStateCreateInfo rs{VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO};
     rs.polygonMode = VK_POLYGON_MODE_FILL;
+    const std::uint64_t zk = std::get<5>(k);
     rs.cullMode = VK_CULL_MODE_NONE;
-    rs.frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE;
+    if (zk & (1ull << 42))
+        rs.cullMode = ((zk & (1ull << 43)) ? VK_CULL_MODE_FRONT_BIT : 0) | ((zk & (1ull << 44)) ? VK_CULL_MODE_BACK_BIT : 0);
+    rs.frontFace = (zk & (1ull << 45)) ? VK_FRONT_FACE_COUNTER_CLOCKWISE : VK_FRONT_FACE_CLOCKWISE;
     rs.lineWidth = 1.0f;
     VkPipelineMultisampleStateCreateInfo ms{VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
     ms.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
@@ -513,6 +650,24 @@ VkPipeline VkNvRenderer::pipeline(const PipeKey& k) {
     VkPipelineDynamicStateCreateInfo ds{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
     ds.dynamicStateCount = 2;
     ds.pDynamicStates = dyn;
+    // Depth/stencil (the key packs NvDepthStencil, see draw_internal; VkCompareOp/VkStencilOp share its order).
+    VkPipelineDepthStencilStateCreateInfo dss{VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
+    dss.depthTestEnable = (zk & 1) ? VK_TRUE : VK_FALSE;
+    dss.depthWriteEnable = (zk & 2) ? VK_TRUE : VK_FALSE;
+    dss.depthCompareOp = static_cast<VkCompareOp>((zk >> 2) & 7);
+    dss.stencilTestEnable = (zk & (1ull << 5)) ? VK_TRUE : VK_FALSE;
+    VkStencilOpState so{};
+    so.compareOp = static_cast<VkCompareOp>((zk >> 6) & 7);
+    so.reference = static_cast<std::uint32_t>((zk >> 9) & 0xFF);
+    so.compareMask = static_cast<std::uint32_t>((zk >> 17) & 0xFF);
+    so.writeMask = static_cast<std::uint32_t>((zk >> 25) & 0xFF);
+    so.failOp = static_cast<VkStencilOp>((zk >> 33) & 7);
+    so.depthFailOp = static_cast<VkStencilOp>((zk >> 36) & 7);
+    so.passOp = static_cast<VkStencilOp>((zk >> 39) & 7);
+    dss.front = dss.back = so;
+    dss.minDepthBounds = 0.0f;
+    dss.maxDepthBounds = 1.0f;
+    const unsigned zfmt = std::get<6>(k);
     VkGraphicsPipelineCreateInfo gi{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
     gi.stageCount = 2;
     gi.pStages = st;
@@ -525,6 +680,11 @@ VkPipeline VkNvRenderer::pipeline(const PipeKey& k) {
     gi.pDynamicState = &ds;
     gi.layout = pl_;
     gi.renderPass = rp_;
+    if (zfmt) {
+        gi.pDepthStencilState = &dss;
+        gi.renderPass = render_pass_for(zeta_vk_format(zfmt));
+        if (!gi.renderPass) return VK_NULL_HANDLE;
+    }
     VkPipeline p = VK_NULL_HANDLE;
     const VkResult r = vk_.CreateGraphicsPipelines(dev_, VK_NULL_HANDLE, 1, &gi, nullptr, &p);
     if (r != VK_SUCCESS) {
@@ -635,9 +795,12 @@ void VkNvRenderer::draw_internal(const NvSurface& s, const NvDrawState& st, cons
     if (!begin_cmd()) return;
     Img* tgt = target(s);
     if (!tgt) return;
+    Img* zt = zeta(s);
     // Textures first (uploads end the render pass).
     Img* tex[4] = {&dummy_, &dummy_, &dummy_, &dummy_};
-    float info[16] = {};
+    float info[20] = {};  // 4 x texture info, then alpha test: x = func (7 = always), y = reference (0-255)
+    info[16] = st.alpha.enable ? static_cast<float>(st.alpha.func & 7) : 7.0f;
+    info[17] = static_cast<float>(st.alpha.ref);
     for (int i = 0; i < 4; ++i) {
         const gfx::NvTexStage& ts = st.stages[static_cast<std::size_t>(i)];
         info[4 * i] = static_cast<float>(static_cast<int>(ts.mode));
@@ -654,7 +817,21 @@ void VkNvRenderer::draw_internal(const NvSurface& s, const NvDrawState& st, cons
             }
         }
     }
-    const PipeKey key{st.blend.enable, st.blend.sfactor, st.blend.dfactor, st.blend.equation, st.color_mask};
+    std::uint64_t zk = 0;
+    if (st.raster.cull)
+        zk |= 1ull << 42 | (st.raster.cull_front ? 1ull << 43 : 0) | (st.raster.cull_back ? 1ull << 44 : 0);
+    if (st.raster.front_ccw) zk |= 1ull << 45;
+    if (zt) {
+        const gfx::NvDepthStencil& z = st.zs;
+        if (z.depth_test) zk |= 1u | (z.depth_write ? 2u : 0u) | static_cast<std::uint64_t>(z.depth_func & 7) << 2;
+        if (z.stencil_test && s.has_stencil())
+            zk |= 1ull << 5 | static_cast<std::uint64_t>(z.stencil_func & 7) << 6 |
+                  static_cast<std::uint64_t>(z.stencil_ref) << 9 | static_cast<std::uint64_t>(z.stencil_read_mask) << 17 |
+                  static_cast<std::uint64_t>(z.stencil_write_mask) << 25 | static_cast<std::uint64_t>(z.op_fail & 7) << 33 |
+                  static_cast<std::uint64_t>(z.op_zfail & 7) << 36 | static_cast<std::uint64_t>(z.op_zpass & 7) << 39;
+    }
+    const PipeKey key{st.blend.enable, st.blend.sfactor, st.blend.dfactor, st.blend.equation, st.color_mask, zk,
+                      zt ? s.zeta_format : 0u};
     VkPipeline pipe = pipeline(key);
     if (!pipe) return;
     // Descriptor set.
@@ -694,16 +871,7 @@ void VkNvRenderer::draw_internal(const NvSurface& s, const NvDrawState& st, cons
     std::memcpy(static_cast<std::uint8_t*>(vtx_.map) + voff, tris.data(), vbytes);
     vtx_.used += vbytes;
     // Render pass on the target.
-    if (pass_ != tgt) {
-        end_pass();
-        barrier(*tgt, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
-        VkRenderPassBeginInfo rb{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
-        rb.renderPass = rp_;
-        rb.framebuffer = tgt->fb;
-        rb.renderArea = {{0, 0}, {static_cast<std::uint32_t>(tgt->w), static_cast<std::uint32_t>(tgt->h)}};
-        vk_.CmdBeginRenderPass(cmd_, &rb, VK_SUBPASS_CONTENTS_INLINE);
-        pass_ = tgt;
-    }
+    if (!begin_pass(tgt, zt)) return;
     vk_.CmdBindPipeline(cmd_, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
     const std::uint32_t dyn_off = static_cast<std::uint32_t>(uoff);
     vk_.CmdBindDescriptorSets(cmd_, VK_PIPELINE_BIND_POINT_GRAPHICS, pl_, 0, 1, &set, 1, &dyn_off);
@@ -721,6 +889,25 @@ void VkNvRenderer::draw_internal(const NvSurface& s, const NvDrawState& st, cons
     vk_.CmdSetScissor(cmd_, 0, 1, &r2);
     vk_.CmdBindVertexBuffers(cmd_, 0, 1, &vtx_.buf, &voff);
     vk_.CmdDraw(cmd_, static_cast<std::uint32_t>(tris.size()), 1, 0, 0);
+}
+
+void VkNvRenderer::clear_zs(const NvSurface& s, const IRect& rect, bool depth, float d, bool stencil, std::uint8_t sv) {
+    if (!ok_ || s.w <= 0 || s.h <= 0 || !s.has_zeta()) return;
+    const int x0 = std::max(0, rect.x0), y0 = std::max(0, rect.y0), x1 = std::min(s.w, rect.x1), y1 = std::min(s.h, rect.y1);
+    if (x0 >= x1 || y0 >= y1) return;
+    if (!begin_cmd()) return;
+    Img* tgt = target(s);
+    Img* zt = tgt ? zeta(s) : nullptr;
+    if (!zt || !begin_pass(tgt, zt)) return;
+    VkClearAttachment ca{};
+    if (depth) ca.aspectMask |= VK_IMAGE_ASPECT_DEPTH_BIT;
+    if (stencil && (zt->aspect & VK_IMAGE_ASPECT_STENCIL_BIT)) ca.aspectMask |= VK_IMAGE_ASPECT_STENCIL_BIT;
+    if (!ca.aspectMask) return;
+    ca.clearValue.depthStencil = {d, sv};
+    VkClearRect cr{};
+    cr.rect = {{x0, y0}, {static_cast<std::uint32_t>(x1 - x0), static_cast<std::uint32_t>(y1 - y0)}};
+    cr.layerCount = 1;
+    vk_.CmdClearAttachments(cmd_, 1, &ca, 1, &cr);
 }
 
 bool VkNvRenderer::read(const NvSurface& s, gfx::Image* out) {
