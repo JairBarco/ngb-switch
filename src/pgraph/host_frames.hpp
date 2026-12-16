@@ -1,0 +1,55 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Host harness renderer (ADR 0025, local only): PgraphTap -> Kelvin -> VkNvRenderer (Khronos loader + MoltenVK on
+// macOS, loaded with dlopen) -> FrameDumpBackend, a present::Backend that writes every Nth presented frame as PNG.
+// The output directory must be under ~/ngb-local and outside any git checkout (frames of the title are game-derived and
+// stay local; default ~/ngb-local/host-boot/frames/, see frame_dir.hpp). Reports counts only.
+#pragma once
+#include <cstdint>
+#include <memory>
+#include <string>
+
+#include "../present/presenter.hpp"
+
+namespace ngb::pgraph {
+
+// present::Backend that writes frame k when k % every == 0, as <dir>/frame_<k>.png. Counts non-empty frames (any pixel
+// different from the first one).
+class FrameDumpBackend final : public present::Backend {
+public:
+    FrameDumpBackend(std::string dir, unsigned every) : dir_(std::move(dir)), every_(every ? every : 1) {}
+    const char* name() const override { return "frame-dump"; }
+    bool open(present::Extent) override { return true; }
+    bool resize(present::Extent) override { return true; }
+    bool submit(const present::Image& frame) override;
+    void close() override {}
+
+    std::uint64_t frames = 0, written = 0, non_empty = 0, write_failures = 0;
+
+private:
+    std::string dir_;
+    unsigned every_;
+};
+
+
+class HostFrames {
+public:
+    struct Options {
+        std::string dir;         // frame directory (created; must be under ~/ngb-local, refused inside a checkout)
+        unsigned every = 60;     // write every Nth presented frame
+        int flip_wait_ms = 50;
+    };
+    // Installs the process-wide NV2A method tap and starts the render thread. Returns null (with *err) on failure:
+    // no Vulkan loader or device, or a refused directory.
+    static std::unique_ptr<HostFrames> start(const Options& o, std::string* err);
+    ~HostFrames();
+    // One line of counts (frames, written, non-empty, draws, unimplemented methods, ring counters).
+    std::string summary() const;
+    // Local log lines (unimplemented methods, first use) go here; default stderr.
+    struct Impl;
+
+private:
+    explicit HostFrames(std::unique_ptr<Impl> i);
+    std::unique_ptr<Impl> impl_;
+};
+
+}  // namespace ngb::pgraph
