@@ -574,7 +574,11 @@ OBJECT_ATTRIBUTES (RootDirectory + ANSI ObjectName)
   `path_map` follows it since ADR 0023 (open question K4, resolved).
 - `NtCreateFile`/`NtOpenFile`/`IoCreateFile`: the six dispositions with the NT `Information` values, directory and
   non-directory options, `FILE_DELETE_ON_CLOSE`; `D:` is read-only (`STATUS_ACCESS_DENIED`); a writable drive's
-  root directory is created on first use (a console always has it).
+  root directory is created on first use (a console always has it). Crash-safe overwrite: an existing file on a
+  writable drive opened with truncation (`SUPERSEDE`, `OVERWRITE`, `OVERWRITE_IF`) is written to `<file>.ngb-tmp` and
+  moved over `<file>` when the handle closes (rename over, else remove + rename). A run killed mid-save leaves the
+  old file; a shadow whose target is gone (stop between remove and rename) is finished on the next open or listing;
+  shadows are never listed. Other handles see the last committed bytes until the writer closes.
 - `NtReadFile`/`NtWriteFile`: explicit offsets, `FILE_USE_FILE_POINTER_POSITION`, `FILE_WRITE_TO_END_OF_FILE`,
   `STATUS_END_OF_FILE`, `STATUS_DISK_FULL`. Requests complete synchronously: a completion event is signalled, an APC
   routine is reported loudly (it would need a guest callback), and file handles are always signalled for waits.
