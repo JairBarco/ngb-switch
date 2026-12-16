@@ -2,6 +2,7 @@
 // Host test of the lifted-code runtime (src/recomp_rt) on the synthetic lift fixture (tests/fixtures/synthetic_lift):
 // indirect-call tiers, kernel import binding to the kernel shim (ADR 0015/0022), log-once stubs. No game data.
 #include <cstdio>
+#include <cstring>
 #include <string>
 #include <vector>
 
@@ -193,4 +194,89 @@ TEST(spin_pause_every_64) {
     fx_spin_loop();
     ngb_rt_get_stats(&b);
     CHECK(b.spin_pauses - a.spin_pauses == 5u);
+}
+
+// Classified MMIO (ngb_gen_prelude.h accessors, ngb_rt.h API; ADR 0021 PERF-11): fixture_mmio.c holds the calls the
+// post-lift stage emits. A fake device at 0xFD000000-0xFD0000FF stands in for the bus; the guest window maps
+// 0xFCFFF000-0xFD001FFF to plain memory, so an access the device does not serve lands there, as the plain access
+// (and, on a real window, the fault path) would.
+namespace {
+struct FakeDev {
+    uint8_t regs[0x100] = {};
+    int reads = 0, writes = 0;
+} g_dev;
+constexpr uint32_t kDevBase = 0xFD000000u, kRamBase = 0xFCFFF000u;
+int dev_rd(void* u, uint32_t a, unsigned n, uint64_t* v) {
+    auto* d = static_cast<FakeDev*>(u);
+    if (a < kDevBase || a + n > kDevBase + sizeof d->regs) return 0;
+    uint64_t x = 0;
+    std::memcpy(&x, d->regs + (a - kDevBase), n);
+    *v = x;
+    ++d->reads;
+    return 1;
+}
+int dev_wr(void* u, uint32_t a, unsigned n, uint64_t v) {
+    auto* d = static_cast<FakeDev*>(u);
+    if (a < kDevBase || a + n > kDevBase + sizeof d->regs) return 0;
+    std::memcpy(d->regs + (a - kDevBase), &v, n);
+    ++d->writes;
+    return 1;
+}
+uint32_t rd32(const uint8_t* p) { uint32_t v; std::memcpy(&v, p, 4); return v; }
+}  // namespace
+
+TEST(mmio_classified_accessors) {
+    static uint8_t ram[0x3000];
+    std::memset(ram, 0, sizeof ram);
+    g_xbox_mem_offset = reinterpret_cast<ptrdiff_t>(ram) - ptrdiff_t(kRamBase);
+    ngb_rt_set_mmio(dev_rd, dev_wr, &g_dev);
+    const uint32_t r14 = 0x12345678u;
+    std::memcpy(g_dev.regs + 0x14, &r14, 4);
+    g_dev.regs[0x20] = 0x01;
+    g_dev.regs[0x40] = 0xEF;
+    g_dev.regs[0x41] = 0xBE;
+    const uint64_t direct0 = ngb_rt_mmio_direct;
+
+    // Direct: every claimed access goes to the device, none touches the window; the unclaimed one falls through.
+    g_eax = 0xCAFEF00Du;
+    fx_mmio_direct();
+    CHECK(rd32(g_dev.regs + 0x10) == 0xCAFEF00Du);
+    CHECK(g_ecx == 0x12345678u);
+    CHECK(g_dev.regs[0x20] == 0x81);
+    CHECK(g_edx == 0xBEEFu);
+    CHECK(rd32(ram + (0xFD001000u - kRamBase)) == 0xCAFEF00Cu);  // -50327552 == 0xFD001000: no device there
+    CHECK(rd32(ram + (0xFD000010u - kRamBase)) == 0 && ram[0xFD000020u - kRamBase] == 0);
+    CHECK(g_dev.writes == 2 && g_dev.reads == 3);
+    CHECK(ngb_rt_mmio_direct - direct0 == 5);
+
+    // Guarded: a device base in esi reaches the device; a RAM base does not; base + register offset both ways.
+    g_esi = kDevBase;
+    g_eax = 0x55u;
+    g_edi = 0x30u;
+    g_dev.regs[0x08] = 0x99;
+    fx_mmio_guarded();
+    CHECK(g_dev.regs[0x04] == 0x55 && g_ebx == 0x99u && g_dev.regs[0x30] == 7);
+    const int dev_ops = g_dev.reads + g_dev.writes;
+    g_esi = 0xFCFFF800u;
+    g_edi = 0x1800u;  // 0xFD001800: in the device range, but no device: the plain access
+    ram[0x808] = 0x42;
+    fx_mmio_guarded();
+    CHECK(ram[0x804] == 0x55 && g_ebx == 0x42u && ram[0xFD001800u - kRamBase] == 7);
+    CHECK(g_dev.reads + g_dev.writes == dev_ops);
+
+    // No bus attached: everything is a plain access (what a build without the runtime hook would do).
+    ngb_rt_set_mmio(nullptr, nullptr, nullptr);
+    g_eax = 0x77u;
+    fx_mmio_direct();
+    CHECK(rd32(ram + (0xFD000010u - kRamBase)) == 0x77u && g_dev.reads + g_dev.writes == dev_ops);
+
+    // Page-class table (the guard of NGB_MMIO_GUARD_TABLE=1).
+    ngb_rt_mmio_unmap_all();
+    ngb_rt_mmio_map(kDevBase, 0x100);
+    ngb_rt_mmio_map(0xFED08000u, 0x1000);
+    CHECK(ngb_mmio_page[0xFD000] == 1 && ngb_mmio_page[0xFD001] == 0 && ngb_mmio_page[0xFCFFF] == 0);
+    CHECK(ngb_mmio_page[0xFED08] == 1 && ngb_mmio_page[0xFED07] == 0 && ngb_mmio_page[0xFED09] == 0);
+    ngb_rt_mmio_map(0xFFFFF000u, 0x1000);
+    CHECK(ngb_mmio_page[0xFFFFF] == 1);
+    ngb_rt_mmio_unmap_all();
 }

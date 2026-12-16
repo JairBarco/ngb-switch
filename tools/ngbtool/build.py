@@ -22,8 +22,8 @@ import time
 from dataclasses import dataclass, field
 from typing import Callable, Dict, List, Optional
 
-from . import (__version__, annotations, doctor, fetch, hooksplit, inputs, known_hashes, package, paths, switchbuild,
-               toolkit, xbe, xiso)
+from . import (__version__, annotations, doctor, fetch, hooksplit, inputs, known_hashes, mmioclassify, package, paths,
+               switchbuild, toolkit, xbe, xiso)
 
 STATE_FILE = "state.json"
 LOCK_FILE = ".ngb-build.lock"
@@ -379,18 +379,42 @@ def run_lift(ctx):
 
 # ---- local hook split and Switch build (RECOMP_PIPELINE.md stages 8 and 10) -------------------------------------
 
+def _mmio_options(ctx) -> mmioclassify.Options:
+    """NGB_MMIO_CLASSIFY (auto | off | const | all; default auto) and NGB_MMIO_SITES (a local JSON list of lifted
+    function VAs from tools/ngbtool/mmiosites.py). auto, the measured policy of ADR 0021 PERF-11: `const` plus the
+    site list when one is given, otherwise `all` (every non-stack access range-guarded)."""
+    mode = (ctx.o.env.get("NGB_MMIO_CLASSIFY") or "auto").strip()
+    if mode not in mmioclassify.MODES + ("auto",):
+        raise StageFailed("NGB_MMIO_CLASSIFY must be one of auto, %s, got %r" % (", ".join(mmioclassify.MODES), mode))
+    vas = frozenset()
+    path = ctx.o.env.get("NGB_MMIO_SITES")
+    if path:
+        try:
+            with open(path, "r", encoding="utf-8") as fh:
+                vas = frozenset(int(v, 16) for v in json.load(fh))
+        except (OSError, ValueError, TypeError) as e:
+            raise StageFailed("NGB_MMIO_SITES=%s is not a JSON list of hex addresses (%s)" % (path, e))
+    if mode == "auto":
+        mode = "const" if vas else "all"
+    return mmioclassify.Options(mode=mode, site_vas=vas)
+
+
 def fp_apply(ctx):
+    m = _mmio_options(ctx)
     return {**fp_chain(ctx), "set": annotations.digest(ctx.outputs("lint-annotations").get("set")),
-            "version": hooksplit.VERSION}
+            "version": hooksplit.VERSION, "mmio": [mmioclassify.VERSION, m.mode, sorted(m.site_vas)]}
 
 
 def run_apply(ctx):
     gen = ctx.outputs("lift").get("gen") or ctx.path("gen")
     ann = ctx.outputs("lint-annotations").get("set")
     try:
-        c = hooksplit.apply(gen, ann, ctx.path("analysis", "apply-annotations"), lambda m: ctx.log("  " + m))
+        c = hooksplit.apply(gen, ann, ctx.path("analysis", "apply-annotations"), lambda m: ctx.log("  " + m),
+                            mmio=_mmio_options(ctx))
     except hooksplit.HookSplitError as e:
         raise StageFailed(str(e))
+    ctx.log("  MMIO: %(mmio_direct)d direct and %(mmio_guarded)d guarded accesses, %(mmio_skipped)d left to the fault "
+            "path; %(mmio_site_functions)d of %(mmio_site_list)d fault-site functions found" % c)
     ctx.log("  %(functions)d lifted functions in %(chunks)d chunks (%(failed_stubs)d failed stubs); %(hooks)d hooked "
             "(%(hooks_fallback)d with fallback), %(patched_entries)d entry patches, %(manual_listed)d hand-written "
             "(%(manual_removed)d bodies removed here); %(chunks_modified)d chunks edited, %(restored)d restored "

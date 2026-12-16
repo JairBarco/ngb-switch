@@ -44,7 +44,9 @@ _LIT_RE = re.compile(r"\b(0[xX][0-9A-Fa-f]+|\d+)[uUlL]*\b")
 _CAST_RE = re.compile(r"\(\s*(?:u?int(?:8|16|32|64)_t|unsigned|int)\s*\)")
 _CALL_RE = re.compile(r"[A-Za-z_]\w*\s*\(")
 _STACK_RE = re.compile(r"^\s*\(?\s*(?:esp|g_esp)\b")
-_DEVICE_LIT_RE = re.compile(r"\b0[xX][Ff][DdEe][0-9A-Fa-f]{6}(?![0-9A-Fa-f])")
+# A device-range literal: hex 0xFDxxxxxx/0xFExxxxxx, or the negative decimal form the lifter also emits (-N with
+# 2**32 - N in range, so N has eight digits).
+_DEVICE_LIT_RE = re.compile(r"\b0[xX][Ff][DdEe][0-9A-Fa-f]{6}(?![0-9A-Fa-f])|-\s*\d{8}(?!\d)")
 
 
 @dataclass
