@@ -196,7 +196,9 @@ CFLAGS      += $(GEN_INCLUDE) -fno-strict-aliasing -fwrapv \
 ifneq ($(filter rt all,$(NGB_LTO)),)
 CFLAGS      += $(NGB_LTO_FLAGS)
 CXXFLAGS    += $(NGB_LTO_FLAGS)
-LDFLAGS     += $(NGB_LTO_FLAGS) -O2 -ffunction-sections
+# GCC LTO takes -fno-strict-aliasing / -fwrapv from the compile step; repeat them at link so the guest memory model
+# holds even if a unit lacks them.
+LDFLAGS     += $(NGB_LTO_FLAGS) -O2 -ffunction-sections -fno-strict-aliasing -fwrapv
 endif
 ifeq ($(NGB_LTO),all)
 GEN_CFLAGS  += $(NGB_LTO_FLAGS)
