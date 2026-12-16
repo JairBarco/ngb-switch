@@ -247,3 +247,9 @@ On 2026-12-15, in the repository at `origin/main` `59843bf`: `tools/ngb --help`,
 `tools/ngb build --dry-run --input ~/ngb-local/disc/NGB.iso` (passes, exit 0; plan shows `switch-build` and
 `package` would run). Not run: a real build, `verify-input` on the disc, the NXVK image build and the
 `scripts/switch-build-local.sh` builds.
+
+On 2026-12-15, on branch `feat/game-nro` (PR #66), on an Apple Silicon Mac with colima: `NGB_LOCAL=~/ngb-local tools/ngb
+build --input ~/ngb-local/disc/NGB.iso --from switch-build --vulkan` exited 0 in 859 s wall time (this run also
+redid `discover` and `lift` because the code had changed, then `switch-build` with `NGB_BUILD_JOBS` unset and
+`package`). The log said `Vulkan on: NXVK image ngb-switch-toolchain:nxvk-c3abea1e found` and `SPIR-V headers
+generated`. The game NRO was 39,131,333 bytes. It has not been run on a console.
