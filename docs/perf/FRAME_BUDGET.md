@@ -55,7 +55,7 @@ stops pressing Start at 199 s.
 | Entry checkpoints (every 64 entries) | 568 | — | — |
 | Interrupts / DPCs / timers | 3.0 / 4.0 / 1.0 | 2 / 3 / 1 | — |
 | Push-buffer words / methods / kicks | **70,972 / 65,615 / 15.5** | 249 / 194 / — | 60,000 words |
-| Draws / triangles / vertices (renderer run, see below) | 266 / 124,318 / 124,850 | — | — |
+| Draws / triangles / vertices (renderer run, 240-300 s, see below) | 234 / 90,521 / 90,990 (210-270 s: 266 / 124,318 / 124,850) | — | — |
 
 ### Guest thread: host time, projection, budgets
 
@@ -64,7 +64,8 @@ stops pressing Start at 199 s.
 | Before this PR (base + guest-clock TSC + window) | **2.92** | 32.32 M / 8.69 M | **29.2** |
 | This PR | **2.72** (−6.8 %) | 29.47 M (−8.8 %) / 8.06 M (−7.3 %) | **27.2** |
 
-Medians of 4 paired runs (each pair ran at the same time). Cross-check of the ×10 factor (E, U): 29.5 M A64
+Medians of 4 paired runs (each pair ran at the same time). Re-run after merging main `93e961c` (#85, scheduler and
+kernel-shim changes): same scene and counts (309 kernel calls per frame instead of 311), 29.53 M instructions per frame. Cross-check of the ×10 factor (E, U): 29.5 M A64
 instructions per frame on an A57 at 1020 MHz is 29 ms at an IPC of 1.0 (the M1 runs this code at an IPC of ≈ 3.7).
 
 **Where the guest thread's time goes** (macOS `sample`, 1 ms, 30 s inside the window, share of samples, this PR):
@@ -114,7 +115,40 @@ skipping the register-block copy around kernel calls (≈ 600 bytes copied per c
 
 ### Render thread (renderer on, host; report for the renderer owner, not edited here)
 
-RENDER_SECTION
+Same build (this PR), renderer on (`--frames 1200`), window 240-300 s of guest time (3,600 frames, every one
+presented; a frame read back locally shows the in-level HUD). Per frame (H): 234 draws, 90,990 vertices (90,521
+triangles), 65,706 methods through the PGRAPH ring, 8.0 Vulkan submits, 52,000 "unsupported feature" events
+(fixed-function lighting and skinning among them) and 5,190 methods without a handler (Kelvin 0x1000-0x113C).
+
+| Render thread, per frame (H) | ms |
+|---|---|
+| Busy (wall, decoding to submit) | **304.6** |
+| of which `VkNvRenderer` (draw path) | **232.2** |
+| of which vertex transform (CPU vertex-program interpreter) | 7.8 |
+| of which state | 0.5 |
+| present (snapshot) | 0.2 |
+| CPU of every thread but the guest's (render thread, MoltenVK) | **18.1** |
+| Guest thread: waiting for ring space (backpressure) / CPU while waiting | 250.0 / 62.4 |
+
+Reading. The render thread is mostly not on the CPU: 304.6 ms of wall time against ≈ 18 ms of CPU for all non-guest
+threads, so ≈ 1 ms of waiting per draw inside the draw path (synchronous GPU or queue work on a loaded M1 with
+MoltenVK; host-specific in part, U). The frame then runs at the renderer's pace (≈ 3 fps on this host), and the
+guest thread burns CPU in a yield loop while it waits (`PgraphTap` backpressure and flip waits). Projected to stock
+(×10, E) the renderer's CPU alone is ≈ **180 ms per frame** against a 25 ms renderer allocation (G0 table): the
+largest item on the page, ahead of the guest thread. An earlier run (2026-12-16, 270 s) presented nothing after
+≈ 3,800 frames (every snapshot failed, 0 submits in the level) while two 90 s runs did not show it: intermittent,
+for the renderer owner.
+
+Hotspots for the renderer owner (`gpu-renderer-engineer`; not edited here):
+1. Blocking in `VkNvRenderer`'s draw path (≈ 232 ms per frame, 8 submits per frame): find the waits (fences, uploads,
+   queue lock) and make draws record without a GPU round trip.
+2. Vertex transform on the CPU: 7.8-10.6 ms host per frame for 91,000-125,000 vertices (≈ 85 ns each), the trigger
+   GFX-12 set for moving vertex programs to the GPU.
+3. Block instead of yield-spinning in the tap's backpressure and flip waits (62 ms of guest-thread CPU per frame here;
+   on the Switch that core is the game's).
+4. Fixed-function lighting/skinning (52,000 unsupported events per frame) and the Kelvin 0x1000-0x113C methods
+   without a handler, for correctness.
+5. The intermittent loss of presentation above.
 
 ## G1: measured on the lifted title (host, 2026-12-15)
 
