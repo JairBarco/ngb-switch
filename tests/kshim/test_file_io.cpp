@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // File I/O over the in-memory VFS and the src/platform path mapper: NtCreateFile, NtOpenFile, IoCreateFile,
 // NtReadFile, NtWriteFile, NtQueryInformationFile, NtSetInformationFile, NtQueryDirectoryFile,
-// NtQueryFullAttributesFile, NtQueryVolumeInformationFile, NtDeleteFile, NtFlushBuffersFile. Synthetic files only.
+// NtQueryFullAttributesFile, NtQueryVolumeInformationFile, NtDeleteFile, NtFlushBuffersFile, NtDeviceIoControlFile,
+// NtFsControlFile. Synthetic files only.
 #include "kshim_test.hpp"
 
 using namespace kt;
@@ -592,4 +593,34 @@ TEST(stale_shadow_does_not_resurrect_deleted_save) {
     CHECK(list_names(e, d).empty());
     CHECK(!e.vfs.get_file("sd/saves/TDATA/g.dat", got));
     k.NtClose(d);
+}
+
+TEST(NtDeviceIoControlFile_partition_geometry_and_info) {
+    // XAPI asks a fresh cache partition for its geometry before formatting it (first boot, empty config area).
+    FileEnv e;
+    auto& k = e.k;
+    e.vfs.put_dir("sd/cache/Z");
+    e.vfs.put_dir("sd/saves/UDATA");
+    uint32_t h;
+    CHECK(e.open("\\Device\\Harddisk0\\Partition5", R, fa::OPEN, 0, h) == st::SUCCESS);
+    const uint32_t out = e.buf(64), iosb = e.buf(8);
+    CHECK(k.NtDeviceIoControlFile(h, 0, 0, 0, iosb, 0x00070000, 0, 0, out, 24) == st::SUCCESS);  // GET_DRIVE_GEOMETRY
+    CHECK(k.mem.rd64(out) == 0x2EE00000ull / 512 && k.mem.rd32(out + 8) == 12 && k.mem.rd32(out + 12) == 1 &&
+          k.mem.rd32(out + 16) == 1 && k.mem.rd32(out + 20) == 512);
+    CHECK(k.mem.rd32(iosb) == st::SUCCESS && k.mem.rd32(iosb + 4) == 24);
+    CHECK(k.NtDeviceIoControlFile(h, 0, 0, 0, iosb, 0x00074004, 0, 0, out, 32) == st::SUCCESS);  // GET_PARTITION_INFO
+    CHECK(k.mem.rd64(out) == 0x5DC80000ull && k.mem.rd64(out + 8) == 0x2EE00000ull && k.mem.rd32(out + 20) == 5);
+    CHECK(k.mem.rd32(iosb + 4) == 32);
+    CHECK(k.NtDeviceIoControlFile(h, 0, 0, 0, iosb, 0x00070000, 0, 0, out, 23) == st::BUFFER_TOO_SMALL);
+    CHECK(k.NtDeviceIoControlFile(h, 0, 0, 0, iosb, 0x0004D004, 0, 0, out, 64) == st::INVALID_DEVICE_REQUEST);
+    CHECK(k.NtFsControlFile(h, 0, 0, 0, iosb, 0x00090020, 0, 0, 0, 0) == st::SUCCESS);  // FSCTL_DISMOUNT_VOLUME
+    CHECK(k.NtFsControlFile(h, 0, 0, 0, iosb, 0x00090018, 0, 0, 0, 0) == st::INVALID_DEVICE_REQUEST);
+    k.NtClose(h);
+    // A file below the partition is not a disk: no geometry, no dismount.
+    CHECK(e.open("\\Device\\Harddisk0\\Partition1\\UDATA\\f.bin", W, fa::CREATE, 0, h) == st::SUCCESS);
+    CHECK(k.NtDeviceIoControlFile(h, 0, 0, 0, iosb, 0x00070000, 0, 0, out, 24) == st::INVALID_DEVICE_REQUEST);
+    CHECK(k.NtFsControlFile(h, 0, 0, 0, iosb, 0x00090020, 0, 0, 0, 0) == st::INVALID_DEVICE_REQUEST);
+    k.NtClose(h);
+    CHECK(k.NtDeviceIoControlFile(0x1234, 0, 0, 0, iosb, 0x00070000, 0, 0, out, 24) == st::INVALID_HANDLE);
+    CHECK(k.NtDeviceIoControlFile(h, 0, 0, 0, iosb, 0x00070000, 0, 0, out, 24) == st::INVALID_HANDLE);  // closed
 }

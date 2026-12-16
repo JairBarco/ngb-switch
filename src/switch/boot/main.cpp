@@ -11,7 +11,9 @@
 //     service tick (PauseGate, follow-up F1);
 //   - input (F5): the pad after the overlay goes to the Xbox gamepad bridge (platform/xbox_pad_bridge.hpp) the USB/XID
 //     model reads; its rumble comes back to the pad;
-//   - save paths: E:\ and T:\ folders on the SD card before the boot (PLATFORM_CODE.md section 4).
+//   - save paths: E:\ and T:\ folders on the SD card before the boot (PLATFORM_CODE.md section 4);
+//   - first boot on a fresh root: the title quick-reboots into itself once its cache partition is set up; the NRO
+//     asks the homebrew loader to start it again (relaunch.hpp, at most 3 times) and exits.
 // Without a display (no backend opens) it falls back to the console report.
 #include <switch.h>
 
@@ -30,6 +32,7 @@
 #include "ngb/version.h"
 #include "pad_backend.hpp"
 #include "path_map.hpp"
+#include "relaunch.hpp"
 #include "session.hpp"
 #include "settings_bridge.hpp"
 #include "thread_cores.hpp"
@@ -99,6 +102,14 @@ u64 now_ms() { return armTicksToNs(armGetSystemTick()) / 1000000ull; }
 
 constexpr size_t kBootStack = 8u << 20;   // the guest runs as fibers on this thread; size is a guess (unverified)
 
+// Same-title relaunch (relaunch.hpp): asks the homebrew loader to start this NRO again after it exits. False when the
+// loader cannot chain (no next-load support) or the path cannot be passed; the run's status stays on screen then.
+bool set_next_load_self(const std::string& nro, int count) {
+    if (!envHasNextLoad()) return false;
+    const std::string args = boot::next_load_argv(nro, count);
+    return !args.empty() && R_SUCCEEDED(envSetNextLoad(nro.c_str(), args.c_str()));
+}
+
 // Old behaviour, kept as the fallback when no display backend opens: console text, boot on this thread.
 int console_fallback(int argc, char** argv, const char* version) {
     consoleInit(NULL);
@@ -110,7 +121,14 @@ int console_fallback(int argc, char** argv, const char* version) {
     std::printf("%s (game build, console fallback)\nsave paths: %s\n\nBooting...\n", version, saves);
     consoleUpdate(NULL);
     char status[1024];
+    const int relaunches = boot::relaunch_count(argc, argv);
+    ngb_boot_set_log_append(relaunches > 0);
     ngb_boot_runtime_init(argc > 0 ? argv[0] : "", status, sizeof status);
+    if (boot::should_relaunch(ngb_boot_relaunch_requested() != 0, relaunches) &&
+        set_next_load_self(argc > 0 ? argv[0] : "", relaunches)) {
+        consoleExit(NULL);
+        return 0;
+    }
     std::printf("%s\n\nPress + to exit.\n", status);
     while (appletMainLoop()) {
         padUpdate(&pad);
@@ -173,7 +191,9 @@ int main(int argc, char** argv) {
     ml.open((root + "/boot-ui.log").c_str());
     auto milestone = [&](const char* n, const std::string& d = std::string()) { ml.emit(n, d); };
     namespace ms = present::milestone;
-    milestone(ms::kStart, std::string(version) + " game-build");
+    const int relaunches = boot::relaunch_count(argc, argv);
+    ngb_boot_set_log_append(relaunches > 0);   // boot.log keeps the boot that asked for the relaunch
+    milestone(ms::kStart, std::string(version) + " game-build relaunch=" + std::to_string(relaunches));
 
     // Core layout (R-05): this (main, presenter) thread goes on its core now; the render thread pins itself on its
     // first method, the boot thread is created on its core below.
@@ -356,6 +376,15 @@ int main(int argc, char** argv) {
         if (done && !was_done) {
             was_done = true;
             milestone("BOOT_DONE", "rc=" + std::to_string(job.rc));
+            if (ngb_boot_relaunch_requested()) {
+                // First boot on a fresh root: the title set up its cache partition and quick-reboots into itself.
+                if (boot::should_relaunch(true, relaunches) && set_next_load_self(argv0, relaunches)) {
+                    milestone("RELAUNCH", "count=" + std::to_string(relaunches + 1));
+                    break;
+                }
+                milestone("RELAUNCH_SKIPPED", "count=" + std::to_string(relaunches) +
+                                                  " next_load=" + (envHasNextLoad() ? "1" : "0"));
+            }
         }
         if (!session.menu().is_open() && (down & platform::SW_PLUS)) {
             milestone(ms::kExitRequested, "reason=button-plus");

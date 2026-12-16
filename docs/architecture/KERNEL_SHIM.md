@@ -269,11 +269,11 @@ Notes in the table say what the shim does when it is not obvious from the name.
 | 193 | `NtCreateSemaphore` | NT | std 16 | CORE | IMPL |  |
 | 194 | `NtCreateTimer` | NT | std 12 | RARE | TRACE |  |
 | 195 | `NtDeleteFile` | NT | std 4 | CORE | IMPL | writable drives only |
-| 196 | `NtDeviceIoControlFile` | NT | std 40 | COMMON | TRACE | first-boot triage candidate |
+| 196 | `NtDeviceIoControlFile` | NT | std 40 | COMMON | IMPL | disk geometry and partition info on a bare `PartitionN` device |
 | 197 | `NtDuplicateObject` | NT | std 12 | CORE | IMPL | DUPLICATE_CLOSE_SOURCE |
 | 198 | `NtFlushBuffersFile` | NT | std 8 | CORE | IMPL | IVfs flush |
 | 199 | `NtFreeVirtualMemory` | NT | std 12 | CORE | IMPL | DECOMMIT ranges, RELEASE whole reservations |
-| 200 | `NtFsControlFile` | NT | std 40 | COMMON | TRACE | first-boot triage candidate |
+| 200 | `NtFsControlFile` | NT | std 40 | COMMON | IMPL | dismount of a bare `PartitionN` device (no-op) |
 | 201 | `NtOpenDirectoryObject` | NT | std 8 | RARE | TRACE |  |
 | 202 | `NtOpenFile` | NT | std 24 | CORE | IMPL | FILE_OPEN |
 | 203 | `NtOpenSymbolicLinkObject` | NT | std 8 | CORE | IMPL |  |
@@ -592,9 +592,17 @@ OBJECT_ATTRIBUTES (RootDirectory + ANSI ObjectName)
   FATX/XDVDFS order is on-disk order (U).
 - `NtQueryVolumeInformationFile` classes 3, 4, 7: DVD 2048-byte sectors and no free space; HDD 512-byte sectors and
   16 KB clusters (FATX, (1)); sizes from `IVfs`.
-- Not supported: classes beyond these (warning + `STATUS_INVALID_INFO_CLASS`), `NtReadFileScatter`/`NtWriteFileGather`,
-  `NtDeviceIoControlFile`/`NtFsControlFile` and IRP-level `Io*` (TRACE: first-boot triage will tell which XAPI
-  device probes the title makes).
+- `NtDeviceIoControlFile` / `NtFsControlFile` on a bare `\Device\Harddisk0\PartitionN` (first boot: the config area
+  has no cache table, so XAPI checks the title's cache partition, dismounts it, writes the table and quick-reboots):
+  `IOCTL_DISK_GET_DRIVE_GEOMETRY` (0x70000; one sector per track and track per cylinder, 512-byte sectors, fixed
+  media), `IOCTL_DISK_GET_PARTITION_INFO` (0x74004) and `FSCTL_DISMOUNT_VOLUME` (0x90020, a no-op: a host folder
+  backs the volume). Offsets and lengths are the retail layout per https://xboxdevwiki.net/Hard_Drive (unverified
+  on a console). Other codes, or a handle below the partition root: warning + `STATUS_INVALID_DEVICE_REQUEST`.
+  The host harness (tools/host-boot) and the game NRO (src/switch/boot/relaunch.hpp: libnx `envSetNextLoad` on
+  itself, then exit; one boot per process) follow that quick reboot, at most 3 relaunches each, so a fresh root (game
+  files only) reaches the title. The launch data page is not carried over yet.
+- Not supported: classes beyond these (warning + `STATUS_INVALID_INFO_CLASS`), `NtReadFileScatter`/`NtWriteFileGather`
+  and IRP-level `Io*` (TRACE).
 
 ## 7. HAL, AV and settings
 
