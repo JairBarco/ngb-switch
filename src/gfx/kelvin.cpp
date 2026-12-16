@@ -628,6 +628,10 @@ NvTexStage Kelvin::texture_stage(int i, unsigned mode) {
         lev_off[static_cast<std::size_t>(l)] = bytes;
         bytes += nv_tex_bytes(fmt, lw, lh, pitch);
     }
+    // Larger than the decoder accepts (4096) or than a 32-bit DMA length (whole chain): never map or hash it. Without
+    // this the length passed to map() is truncated while the hash below reads `bytes` (log2 sizes reach 2^15, so a
+    // 32-bit 32768x32768 texture wraps to 0).
+    if (w > 4096 || h > 4096 || bytes > 0xFFFFFFFFull) bytes = 0;
     const std::uint32_t dma = ((t.format & 3) == 2) ? dma_b_ : dma_a_;
     const std::uint8_t* src = (bytes && mem_) ? mem_->map(dma, t.offset, static_cast<std::uint32_t>(bytes)) : nullptr;
     const std::uint8_t* pal = nullptr;
@@ -874,17 +878,19 @@ float dot4v(const Vec4f& a, const Vec4f& b) { return a.x * b.x + a.y * b.y + a.z
 }  // namespace
 
 // Fog factor from a fog distance, per NV097_SET_FOG_MODE (xemu vsh.c: linear f = p0 + d * p1 - 1; exp
-// f = 1.5 + 2^(d * p1 * 16) - 1.5; exp2 f = 2^(-d^2 * p1^2 * 32); the _ABS modes take |f|) (1).
+// f = p0 + 2^(d * p1 * 16) - 1.5; exp2 f = p0 + 2^(-d^2 * p1^2 * 32) - 1.5; the _ABS modes take |f|; an infinite
+// distance or a NaN factor gives 1 for LINEAR, LINEAR_ABS and EXP, else 0) (1).
 float Kelvin::fog_factor(float d) const {
-    if (std::isinf(d)) return (fog_mode_ == 0x2601 || fog_mode_ == 0x800) ? 1.0f : 0.0f;
+    const float fallback = (fog_mode_ == 0x2601 || fog_mode_ == 0x804 || fog_mode_ == 0x800) ? 1.0f : 0.0f;
+    if (std::isinf(d)) return fallback;
     float f;
     switch (fog_mode_) {
-    case 0x800: case 0x802: f = std::exp2(d * fog_params_[1] * 16.0f); break;
-    case 0x801: case 0x803: f = std::exp2(-d * d * fog_params_[1] * fog_params_[1] * 32.0f); break;
+    case 0x800: case 0x802: f = fog_params_[0] + std::exp2(d * fog_params_[1] * 16.0f) - 1.5f; break;
+    case 0x801: case 0x803: f = fog_params_[0] + std::exp2(-d * d * fog_params_[1] * fog_params_[1] * 32.0f) - 1.5f; break;
     default: f = fog_params_[0] + d * fog_params_[1] - 1.0f; break;
     }
     if (fog_mode_ == 0x802 || fog_mode_ == 0x803 || fog_mode_ == 0x804) f = std::fabs(f);
-    if (std::isnan(f)) f = (fog_mode_ == 0x2601 || fog_mode_ == 0x800) ? 1.0f : 0.0f;
+    if (std::isnan(f)) f = fallback;
     return f;
 }
 
