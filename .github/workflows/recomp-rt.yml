@@ -74,6 +74,7 @@ jobs:
           G="NGB_GEN_DIR=tests/fixtures/synthetic_lift NGB_GEN_TYPES_H=fixture_types.h"
           for p in "NGB_LTO=rt" "NGB_LTO=0 NGB_PGO_GEN=1" "NGB_FUNC_ORDER=tests/fixtures/func_order.ld"; do
             make APP=ngb-switch NGB_GEN_DIR=tests/fixtures/synthetic_lift clean
+            # shellcheck disable=SC2086  # $G and $p are lists of make variables, split on purpose
             make APP=ngb-switch $G $p -j"$(nproc)"
             test -s ngb-switch.nro && echo "$p: $(stat -c %s ngb-switch.nro) bytes"
             case "$p" in
