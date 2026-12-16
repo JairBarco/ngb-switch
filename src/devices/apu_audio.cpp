@@ -88,14 +88,7 @@ void ApuAudio::frame_end() {
 
 void ApuAudio::emit(const float* acc, int64_t guest_ns) {
     int16_t* out = block_.data() + block_fill_ * 2;
-    uint32_t loud = 0;
-    for (unsigned k = 0; k < ApuMixer::kFrame; ++k) {
-        const float l = std::clamp(acc[2 * k] * 32768.0f, -32768.0f, 32767.0f);
-        const float r = std::clamp(acc[2 * k + 1] * 32768.0f, -32768.0f, 32767.0f);
-        out[2 * k] = static_cast<int16_t>(std::lrint(l));
-        out[2 * k + 1] = static_cast<int16_t>(std::lrint(r));
-        loud += (out[2 * k] | out[2 * k + 1]) != 0;
-    }
+    const uint32_t loud = ApuMixer::emit_block(acc, out, mixer_->simd());
     nonsilent_.fetch_add(loud, std::memory_order_relaxed);
     out_frames_.fetch_add(ApuMixer::kFrame, std::memory_order_relaxed);
     if (guest_ns >= 0 && opt_.timeline_seconds) {

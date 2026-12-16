@@ -37,6 +37,7 @@ public:
     void set_ram(RamView ram) { ram_ = ram; }
     // Adds one voice's frame into acc (kFrame interleaved stereo floats, full scale 1.0). Returns false when nothing
     // could be read (no RAM, unsupported format).
+    ApuMixer() { for (float& g : gain_cache_) g = -1.0f; }
     bool mix_voice(const ApuVoiceFrame& f, float* acc);
 
     // 12-bit attenuation (1/64 dB) -> millibels (<= 0); 0xFFF -> platform::kVolumeMinMb (silent).
@@ -48,7 +49,19 @@ public:
     static void bin_weights(unsigned bin, float* l, float* r);
 
     uint64_t unsupported() const { return unsupported_; }
-    uint64_t adpcm_blocks() const { return adpcm_blocks_; }
+    uint64_t adpcm_blocks() const { return adpcm_blocks_; }    // blocks decoded
+    uint64_t adpcm_hits() const { return adpcm_hits_; }        // block fetches served from the per-voice cache
+    uint64_t adpcm_rewrites() const { return adpcm_rewrites_; }  // cached block found rewritten in place (re-decoded)
+
+    // SIMD (AArch64 NEON) kernels: resample + volume + accumulate, s16 to float, clamp + stereo interleave. The scalar
+    // kernels are the reference; the NEON ones give the same bits (same operations, same order, no fused multiply-add).
+    // simd_available() is false on other hosts; set_simd(true) is then ignored. Default: on where available.
+    static bool simd_available();
+    void set_simd(bool on) { simd_ = on && simd_available(); }
+    bool simd() const { return simd_; }
+    // acc (kFrame interleaved stereo floats, full scale 1.0) -> 16-bit stereo, round to nearest even; returns the number
+    // of output sample frames with a non-zero sample.
+    static uint32_t emit_block(const float* acc, int16_t* out, bool simd);
 
 private:
     struct Fetch;  // per-call source cursor (apu_mixer.cpp)
@@ -57,17 +70,26 @@ private:
     bool sample(Fetch& c, uint32_t idx, float out[2]);
     uint32_t fill(Fetch& c, float* l, float* r);  // all source samples of a record, in play order; returns the count
 
+    // Decoded block per voice. Kept valid by content: the raw block bytes are re-read once per mix_voice call (one
+    // mapped copy of 36 or 72 bytes) and compared with the bytes that were decoded, so a title that rewrites the block
+    // in place (streaming ring buffers) gets it re-decoded; an unchanged block costs a compare, not a decode.
     struct AdpcmCache {
-        uint32_t base = 0, block = ~0u;
+        uint32_t base = 0, block = ~0u, epoch = 0;
         uint8_t stream = 0xFF, channels = 0;
+        uint8_t raw[72] = {};
         int16_t pcm[65 * 2] = {};
     };
 
     static constexpr uint32_t kMaxFill = 2048;  // up to 64x pitch takes the fill path
     RamView ram_;
     float fill_l_[kMaxFill], fill_r_[kMaxFill];
+    void accumulate(const ApuVoiceFrame& f, const float g[2][2], uint32_t got, float* acc) const;
     AdpcmCache adpcm_[kMaxVoices];
-    uint64_t unsupported_ = 0, adpcm_blocks_ = 0;
+    uint64_t unsupported_ = 0, adpcm_blocks_ = 0, adpcm_hits_ = 0, adpcm_rewrites_ = 0;
+    uint32_t epoch_ = 0;  // one per mix_voice call: a cached block is verified once per call
+    bool simd_ = simd_available();
+    float gain_cache_[4096];  // slot_gain by 12-bit attenuation, filled on demand (negative: not yet)
+    float gain_of(uint32_t att12);
 };
 
 }  // namespace ngb::dev
