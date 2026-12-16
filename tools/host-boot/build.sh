@@ -67,7 +67,7 @@ if [ -n "$vkinc" ] && command -v glslangValidator >/dev/null 2>&1; then
   sh "$src/pgraph/shaders/make_pgraph_frag.sh" "$src/gfx/shaders/uber_combiner.frag" "$src/pgraph/shaders/pgraph_tex.glsl" "$gen_pg/pgraph.frag"
   glslangValidator -V --quiet --vn kPgraphFragSpv -o "$gen_pg/pgraph_frag_spv.h" "$gen_pg/pgraph.frag"
   glslangValidator -V --quiet --vn kPgraphVertSpv -o "$gen_pg/pgraph_vert_spv.h" "$src/pgraph/shaders/pgraph.vert"
-  rt_src="$rt_src pgraph/pgraph_tap.cpp pgraph/vk_renderer.cpp pgraph/host_frames.cpp gfx/hash.cpp gfx/combiner.cpp
+  rt_src="$rt_src pgraph/pgraph_tap.cpp pgraph/vk_renderer.cpp pgraph/host_frames.cpp pgraph/frame_dir.cpp gfx/hash.cpp gfx/combiner.cpp
 gfx/combiner_glsl.cpp gfx/image.cpp gfx/render_scale.cpp gfx/nv_vertex_program.cpp gfx/nv_texture.cpp gfx/nv_renderer.cpp
 gfx/kelvin.cpp overlay/png.cpp overlay/raster.cpp overlay/drawlist.cpp overlay/font.cpp"
   pg_def="-DNGB_HOST_PGRAPH" pg_inc="-I$src/pgraph -I$gen_pg $vkinc"

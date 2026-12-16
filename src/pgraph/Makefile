@@ -31,9 +31,9 @@ $(BUILD)/gen/pgraph_vert_spv.h: shaders/pgraph.vert
 	@mkdir -p $(BUILD)/gen
 	$(GLSLANG) -V --quiet --vn kPgraphVertSpv -o $@ $<
 
-$(BUILD)/test_pgraph_tap: $(T)/test_pgraph_tap.cpp pgraph_tap.cpp $(D)/nv2a.cpp $(GFX_SRC) $(HDR)
+$(BUILD)/test_pgraph_tap: $(T)/test_pgraph_tap.cpp pgraph_tap.cpp frame_dir.cpp $(D)/nv2a.cpp $(GFX_SRC) $(HDR)
 	@mkdir -p $(BUILD)
-	$(CXX) $(CXXFLAGS) $(INC) -I$(D) $(T)/test_pgraph_tap.cpp pgraph_tap.cpp $(D)/nv2a.cpp $(GFX_SRC) -o $@ -lpthread
+	$(CXX) $(CXXFLAGS) $(INC) -I$(D) $(T)/test_pgraph_tap.cpp pgraph_tap.cpp frame_dir.cpp $(D)/nv2a.cpp $(GFX_SRC) -o $@ -lpthread
 
 # Plain flags for the GPU test: MoltenVK/lavapipe under ASan are slow and noisy.
 $(BUILD)/test_vk_renderer: $(T)/test_vk_renderer.cpp vk_renderer.cpp $(GFX_SRC) $(HDR) $(BUILD)/gen/pgraph_frag_spv.h $(BUILD)/gen/pgraph_vert_spv.h
