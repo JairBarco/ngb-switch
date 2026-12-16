@@ -214,6 +214,41 @@ int main() {
         ok = ok && vk.descriptor_set_reuses() > 0;
         std::printf("  draw-path caches (sets, combiner state, target resize): %s\n", ok ? "ok" : "FAIL");
         if (!ok) ++failed;
+        // Memory (amendment 10): a draw larger than the initial vertex ring grows it and still matches the CPU
+        // reference; with a tiny budget, a target unused for two flips is evicted while the presented one stays.
+        {
+            NvSurface big;
+            big.color_offset = 0x9000;
+            big.w = 64;
+            big.h = 48;
+            std::vector<NvVertex> many;
+            for (int k = 0; k < 8000; ++k) {   // 8000 copies of one quad: 48k vertices, about 5.6 MB
+                const auto q = quad(big.w, big.h, 8, 8, 40, 30);
+                many.insert(many.end(), q.begin(), q.end());
+            }
+            const std::uint64_t grows0 = vk.work().ring_grows;
+            NvCpuRenderer ref;
+            for (NvRenderer* r : {static_cast<NvRenderer*>(&vk), static_cast<NvRenderer*>(&ref)}) {
+                r->clear(big, IRect{0, 0, big.w, big.h}, Vec4{0, 0, 0, 1}, 0xF);
+                r->draw(big, state(ta, true), many);
+            }
+            Image a, b;
+            bool mok = vk.read(big, &a) && ref.read(big, &b) && compare_images(a, b, nullptr, 2).over_tolerance == 0 &&
+                       vk.work().ring_grows > grows0;
+            vk.set_target_budget(1);
+            NvSurface other = big;
+            other.color_offset = 0xA000;
+            vk.clear(other, IRect{0, 0, other.w, other.h}, Vec4{0, 1, 0, 1}, 0xF);
+            const std::uint64_t ev0 = vk.work().targets_evicted;
+            Image c;
+            for (int f = 0; f < 3; ++f) mok = vk.read(other, &c) && mok;   // `big` unused for three flips
+            mok = mok && vk.work().targets_evicted > ev0 && c.w == other.w;
+            vk.set_target_budget(192ull << 20);
+            std::printf("  memory (ring growth, target eviction): %s (grows %llu, evicted %llu, rings %.1f MiB)\n",
+                        mok ? "ok" : "FAIL", static_cast<unsigned long long>(vk.work().ring_grows - grows0),
+                        static_cast<unsigned long long>(vk.work().targets_evicted - ev0), vk.ring_bytes() / 1048576.0);
+            if (!mok) ++failed;
+        }
         // NV097_SET_BLEND_COLOR is not in the pipeline key: it is dynamic state, set when it changes between draws.
         NvSurface s;
         s.color_offset = 0x9000;

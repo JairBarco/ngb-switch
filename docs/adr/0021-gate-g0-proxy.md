@@ -97,6 +97,48 @@ says nothing about the game's own tick cost.
 | F4 | At poll 64 the checkpoint cost is the clock read: +0.54 ns per back-edge with the host clock against +0.10 ns with the simulated clock on the runner | `ngb-sched-bench` B4 | Keep poll 64 (ADR 0014). At G2 measure `armGetSystemTick` on the A57; if it costs more than ≈ 20 cycles, re-check poll 256 |
 | F5 | The fast guest accessor (`src/perf/guest_mem_fast.hpp`) is 1.41x faster than the shim's on a push-buffer-shaped parse and 1.13x on a pointer walk, bit-identical; the unchecked 4 GB window adds 1.29x more on the parse | R1, R2 | Adopt for runtime paths that walk guest memory (HLE draw path, FIFO parser, shim list walks); owners `gpu-renderer-engineer`, `kernel-shim` |
 
+### PERF-11: MMIO classified after the lift (host, 2026-12-16, PR #92; standing policy)
+
+**Problem.** In Chapter 1 gameplay (the PR #87 scene: 240-320 s of guest time, 4,800 frames, deterministic guest
+clock) lifted code takes **198.1 MMIO faults per frame** (APU 58.9, NV2A 131.9, USB 7.0); the ADR 0018 fault path was
+15.5 % of the guest thread, ≈ 4 ms per frame projected stock (E). The lifter emits plain loads and stores for them.
+
+**Options measured** (same lift copy, `-O2`, M1 host, 3 interleaved runs each, medians; guest-visible counts identical
+in every run: flips, kernel calls, push-buffer words and methods):
+
+| Variant | Faults / frame | Direct bus calls / frame | Instructions / frame (H) | Cycles / frame (H) | Guest-thread CPU ms (H) |
+|---|---|---|---|---|---|
+| Base (plain lift) | 198.1 | 0 | 29.52 M | 8.61 M | 2.90 |
+| A, constant addresses only (370 direct + 24 guarded sites) | 176.7 | 21.4 | 29.02 M (−1.7 %) | 8.43 M | 2.84 |
+| **A, constant addresses + fault-site list** (86 functions, ≈ 2,420 guarded sites) | **0** | **198.1** | **25.08 M (−15.0 %)** | **6.94 M (−19 %)** | **2.33 (−20 %)** |
+| B, every non-stack access checked, range compare (238k sites) | 0 | 198.1 | 28.12 M (−4.8 %) | 6.93 M (−20 %) | 2.31 |
+| B, every non-stack access checked, page-class table | 0 | 198.1 | 27.94 M (−5.4 %) | 7.43 M (−14 %) | 2.49 |
+
+Reading. Constant addresses alone catch few faults: most device accesses go through a base pointer the title loads
+from memory, so the static pass cannot see them. The fault-site list (the harness's fault pcs mapped to lifted
+functions, ADR 0018's feedback loop) catches all of them in this scene. B also removes every fault, but its check on
+each of the 1.77 M accesses per frame costs ≈ 3.0 M instructions per frame more than A; the M1 hides that in cycles
+(wide core), an A57 at an IPC near 1 will not (E), so instructions decide. The table check is no better than the range
+compare (every device window lies in 0xFD000000-0xFEFFFFFF). Projected stock (×10, E): ≈ 29 → 23 ms per tick.
+
+**Decision (PERF-11, standing policy).** `ngb build` stage apply-annotations classifies MMIO
+(`tools/ngbtool/mmioclassify.py`), `NGB_MMIO_CLASSIFY=auto` by default:
+- with a fault-site list (`NGB_MMIO_SITES`: the file a harness run wrote through `NGB_MMIO_SITES_OUT`, with
+  `NGB_MMIO_SITES_BINARY` naming that run's binary, profiling build `GEN_OPT="-O2 -fno-inline"`; or a JSON list of
+  lifted-function VAs): **option A**, constant device addresses direct, every access in the listed functions
+  range-guarded. The stage maps the file to lifted functions itself (`tools/ngbtool/mmiosites.py`, a library with no
+  command line, MMIO-CLI) and refuses both paths inside the repository or any git work tree; a list naming a function
+  this lift lacks, or a generated header whose access macros have another shape, stops the stage;
+- without one: **option B with the range compare** (`all`), which still beats the fault path (−4.8 % instructions).
+- `const`, `all` and `off` stay selectable; `-DNGB_MMIO_GUARD_TABLE=1` selects the table check (measurement only).
+Correctness does not depend on the classification: a rewritten site that is not MMIO at run time performs the
+original access, and an unclassified one keeps the fault path (ADR 0018), which now also counts faults per pc
+(`FaultLog::sites`). The site list names game code locations and stays local, like the lift.
+
+**Follow-ups.** The site list covers the scenes that were profiled; a new scene's first faults show in
+`mmio_faults` and the per-pc table, and a re-run of the stage with a refreshed list removes them. Measure the
+Horizon fault cost (MEM-1) and both options on the A57 at G2.
+
 ## Consequences
 
 - Good: every PR that touches the kernel shim, scheduler, audio mixer or perf primitives runs the G0 job and cannot

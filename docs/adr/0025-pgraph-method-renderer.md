@@ -281,3 +281,26 @@ yield-spun in the flip wait. Changes:
   fragment shader, whose time scales with the pixel count. A cheaper fragment path (specialisation constants or
   specialised shaders, RENDERER.md §6.3) and moving the fixed-function transform to the GPU are the next steps
   (ADR 0028).
+
+## Amendment 10: renderer memory on the console budget (2026-12-16, standing policy)
+
+Review of amendment 9: the rings reserved 152 MiB of host-visible memory (two contexts x 76 MiB) and render targets
+keyed by offset and size were never freed, so scaling and MSAA could grow them without bound. Changes:
+- **Rings grow on demand:** each context starts at 10 MiB (vertex 4, index 1, combiner state 1, texture staging 4) and
+  a ring that fills within a frame doubles after the submit it forces, when that context is idle, up to 64 / 16 / 8 /
+  64 MiB. Growing the combiner-state ring drops that context's descriptor sets (they name the buffer).
+- **Render-target budget (SETTINGS_GFX_MATRIX §2.2 row):** colour, multisampled and zeta images carry the flip at
+  which they were last drawn or sampled. At each flip, while the total is over the budget (192 MiB by default,
+  `VkNvRenderer::set_target_budget`), images unused for two flips are evicted, least recently used first, after one
+  wait for the GPU; images unused for 1800 flips go regardless. The presented surface is always kept.
+- **Counters:** `pgraph: memory` (ring MiB, grows, target MiB and peak, evictions).
+- **Test (synthetic):** the Vulkan test grows the vertex ring with a 48k-vertex draw (compared with the CPU reference)
+  and evicts with a 1-byte budget. Console figures are **unmeasured**.
+- **Overshoot and total budget:** the 192 MiB target budget is soft. Targets used in this or the previous flip are never
+  evicted (they may be referenced by pending GPU work or a render-to-texture alias, which sets `last_use` when sampled),
+  so the working set can exceed it (local peak 225 MiB; settles at 160 after evictions). Eviction runs after a full
+  GPU wait (`wait_idle`), which also clears descriptor sets. Ring growth happens only on an idle context after
+  `flush()`, so no in-flight work references the replaced buffer; a failed grow keeps the old ring and, on OOM, is fatal
+  (CPU-renderer fallback). Switch application memory (about 3.2 GB, shared with the 128 MiB guest window, texture
+  cache 256 MB, and code/heap) leaves room for rings (at most 2 x 152 MiB) plus targets (about 225 MiB peak); this is
+  an estimate, **unmeasured on console**.

@@ -24,8 +24,17 @@ std::uint64_t OverlayController::chord_mask() {
     return chord_;
 }
 
+double OverlayController::budget_ms() const {
+    const ngb::settings::GraphicsProfile& g = menu.active_profile() == 0 ? menu.applied().docked : menu.applied().handheld;
+    return frame_budget_ms(g.fps_cap() == 60);
+}
+
 OverlayOutput OverlayController::update(int dt, const PadFrame& in) {
     menu.update(dt);
+    // Enhanced is offered only while the readout proves headroom. Computed while the menu is open (when it matters) and false
+    // otherwise; it only gates a choice and never changes a setting. The budget is always the 60 fps one: Enhanced runs at 60,
+    // so headroom shown at a 30 fps cadence (Performance) must not unlock it.
+    menu.set_headroom(menu.is_open() && hud.headroom_proven(frame_budget_ms(true)));
     const std::uint64_t cm = chord_mask();
     const bool chord = overlay_chord_held(in.buttons, cm);
     const bool rising = chord && !chord_prev_;
@@ -74,6 +83,7 @@ OverlayOutput OverlayController::update(int dt, const PadFrame& in) {
 }
 
 void OverlayController::draw(DrawList& dl, int w, int h) const {
+    if (hud_visible()) hud.draw(dl, w, h, menu.lang(), menu.high_contrast(), budget_ms());
     if (perf_visible()) perf.draw(dl, w, h, menu.lang(), menu.high_contrast());
     if (menu.is_open()) draw_menu(menu, dl, w, h);
 }

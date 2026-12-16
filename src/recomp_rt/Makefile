@@ -42,7 +42,7 @@ vpath %.cpp $(S) $(G) $(D) $(M) $(K) $(P)
 HDR := ngb_rt.h ngb_perf.h ngb_gen_prelude.h $(wildcard $(K)/*.hpp $(K)/*.h) $(K)/exports.def $(F)/fixture_types.h
 OBJ := $(patsubst %.cpp,$(BUILD)/obj/kshim_%.o,$(KSHIM_SRC)) $(BUILD)/obj/path_map.o $(BUILD)/obj/rt_runtime.o \
        $(BUILD)/obj/rt_gen_bridge.o $(BUILD)/obj/fixture_prog.o $(BUILD)/obj/fixture_tables.o \
-       $(BUILD)/obj/fixture_entry.o $(FIBER_OBJ)
+       $(BUILD)/obj/fixture_entry.o $(BUILD)/obj/fixture_mmio.o $(FIBER_OBJ)
 
 all: $(BUILD)/test_rt $(BUILD)/test_boot $(BUILD)/test_fibers
 

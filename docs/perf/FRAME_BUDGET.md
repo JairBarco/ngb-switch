@@ -94,7 +94,8 @@ So **G1 is not passed** for the guest thread. The measured items that close the 
    cost, more if Horizon's exception path is slower, MEM-1 (U)): 198 faults per frame from 76 lifted sites; 126 sites in
    the lift use constant APU/NV2A addresses (the APU's 59 per frame are among them), the rest go through a device base
    pointer. A write cannot be routed through a function from a prelude macro (`MEM32(a) = v` is an lvalue), so this
-   needs the lifter.
+   needs the lifter. **Done in PR #92 (PERF-11, ADR 0021)** as a post-lift rewrite: 198 → 0 faults per frame, 29.52 →
+   25.08 M instructions per frame (−15.0 %), guest thread 2.90 → 2.33 ms host, same guest-visible counts.
 3. **The lifted code itself** (52 %, ≈ 14 ms stock per tick, against ≈ 11.4 ms per tick in the G0 allocation): ADR 0009
    B1-B3 and B3a in the lifter (36,400 lifted calls per frame × 23.5 ns ≈ **0.85 ms** stock for B3a, (E)), PGO (ADR
    0026), then hot-function rewrites. Hot lifted functions are known locally (sample profile); none dominates (the
@@ -149,6 +150,17 @@ Hotspots for the renderer owner (`gpu-renderer-engineer`; not edited here):
 4. Fixed-function lighting/skinning (52,000 unsupported events per frame) and the Kelvin 0x1000-0x113C methods
    without a handler, for correctness.
 5. The intermittent loss of presentation above.
+
+### Re-measured for ADR 0030 (host, 2026-12-16, main `0e4bf69`)
+
+Same scene, script and window as above, `NGB_PERF=1` (H): counts identical to #87 within rounding (29.99 M
+instructions, 36,297 lifted calls, 1,026 indirect calls, 308.6 kernel calls, 198.1 MMIO faults, 70,970 push-buffer
+words per frame), plus **0.36 `NtReadFile` per frame** (the title streams in gameplay). Guest-thread busy split:
+lifted 55.5 %, push-buffer parse 22.6 %, MMIO 14.6 %, other 7 %. 121 of 11,557 lifted functions hold 80 % of lifted
+time; 53 % of it is in FP/SIMD-heavy functions. Render thread (renderer started at 250 s, so a lower bound): 15.0 ms
+CPU per frame (≈ 150 ms stock, E), FF transform 8.5 ms, 30 MB vertex upload, slowest pipeline compile 382 ms.
+With #92 the guest tick projects to ≈ 23 ms stock (E). The ranked plan that closes the rest is
+[ADR 0030](../adr/0030-performance-strategy-v2.md); details in [BENCH_RESULTS.md §12](../architecture/BENCH_RESULTS.md).
 
 ## G1: measured on the lifted title (host, 2026-12-15)
 

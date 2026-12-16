@@ -52,5 +52,6 @@ Option 3, implemented in `src/platform/mem/` ([GUEST_MEMORY_MMIO.md](../architec
   (ADR 0009 B2, open question BENCH-1). With the bounds-checked fallback layout the slow path must route out-of-range
   addresses to the bus instead (same bus, no fault).
 - Follow-ups: Horizon entry point and its cost per fault (needs hardware); wiring the backends that register NV2A/APU
-  with both `MmioBus` and kshim's `MemoryManager::register_device` (K5); lifter use of `FaultLog` records.
+  with both `MmioBus` and kshim's `MemoryManager::register_device` (K5); lifter use of `FaultLog` records (done:
+  per-pc fault sites feed the post-lift classification, [ADR 0021 PERF-11](0021-gate-g0-proxy.md)).
 - Open questions MEM-1..MEM-3 in [OPEN_QUESTIONS.md](../OPEN_QUESTIONS.md).

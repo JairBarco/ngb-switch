@@ -20,7 +20,7 @@ Facts from prior research (repos read, not run). Items marked unverified were no
 What we take: nfsmw-nx's commented TOML and auto docked/handheld resolution; ngbrecomp's menu option list; defjam-sw's
 button-layout request. Unverified: that the ngbrecomp Switch fork switches resolution automatically on dock change.
 
-## 3. Schema (config_version = 5)
+## 3. Schema (config_version = 6)
 Global: `config_version`.
 
 `[general]`: `language` (string, "auto" or code), `profile_select` (auto|handheld|docked), `performance_overlay` (bool),
@@ -34,7 +34,9 @@ v4 (M6) adds the rows of ADR 0002 section 4 that had no key: `[input]` `camera_s
 `[audio]` `master_volume` (0-100 percent, 100) and, per profile, `msaa` ("off", "2x", "4x"; off) and `lower_detail` (bool; true).
 Migration 3 to 4 changes nothing in the document (all new keys have defaults).
 
-`[input]`: `layout` (xbox_position|nintendo_label), `deadzone_left`, `deadzone_right` (0.0-0.9), `rumble_strength` (0-100).
+v6 ([ADR 0029](../adr/0029-controls-layouts-and-quality-presets.md)) adds `[input]` `layout_preset` (switch|xbox|classic|custom; xbox), the `[controls]` table (per Xbox input `a b x y black white start back lt rt lthumb rthumb`, the Switch button `a b x y l r zl zr plus minus lstick rstick` that drives it; must be a permutation, else the table is ignored with a warning) and `[general]` `frame_time_hud` (bool, false). Migration 5 to 6 turns `layout = "nintendo_label"` into `layout_preset = "switch"`; the legacy `layout` key is read but no longer written. Quality presets (Performance, Balanced, Quality, Enhanced) are not keys: the menu bundles existing per-profile keys and detects "Custom"; the file carries the detected name as a comment.
+
+`[input]`: `layout` (legacy, see v6), `deadzone_left`, `deadzone_right` (0.0-0.9), `rumble_strength` (0-100).
 
 `[docked]` and `[handheld]` (identical keys):
 

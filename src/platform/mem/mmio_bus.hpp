@@ -50,6 +50,7 @@ public:
     unsigned devices() const { return count_; }
     const char* name(unsigned i) const { return i < count_ ? dev_[i].name : ""; }
     uint32_t base(unsigned i) const { return i < count_ ? dev_[i].base : 0; }
+    uint32_t size(unsigned i) const { return i < count_ ? dev_[i].size : 0; }
     MmioStats stats(unsigned i) const;
     uint64_t unmapped() const { return unmapped_.load(std::memory_order_relaxed); }
 
