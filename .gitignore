@@ -27,6 +27,7 @@ shader-cache/
 shadercache/
 *.cache
 build/
+build-perf/
 out/
 # ngb build outputs (ADR 0010, RECOMP_PIPELINE.md): lifted code, analysis, extracted disc files, logs, manifests
 gen/
@@ -69,3 +70,6 @@ build-vkprobe/
 *.nacp
 *.elf
 *.map
+
+# Generated SPIR-V headers (scripts/gen-pgraph-spv.sh <dir>; CI writes spv/), never committed
+/spv/

@@ -252,28 +252,43 @@ void recomp_unimpl(const char* text, uint32_t va) {
 
 namespace {
 void (*g_entry_hook)(uint32_t) = nullptr;
-uint32_t g_entry_every = 1;
-uint32_t g_entry_left = 1;
+int32_t g_entry_every = 1;
+constexpr int32_t kEntryDisarmed = INT32_MAX;  // about 2^31 entries before a disarmed slow call; it just reloads
 }  // namespace
+
+// Entries left before the next checkpoint (ngb_gen_prelude.h decrements it inline in every lifted function). Plain:
+// one guest CPU at a time (one host thread runs guest code), and no TLS on the hot path (ADR 0009 B4).
+int32_t ngb_rt_entry_left = kEntryDisarmed;
 
 void ngb_rt_set_entry_hook(void (*hook)(uint32_t), uint32_t every) {
     g_entry_hook = hook;
-    g_entry_every = every ? every : 1;
-    g_entry_left = g_entry_every;
-    g_recomp_capture_va = hook ? 1u : 0u;  // differential capture itself is not supported: the flag only arms the call
+    g_entry_every = every ? static_cast<int32_t>(every < uint32_t(kEntryDisarmed) ? every : uint32_t(kEntryDisarmed)) : 1;
+    ngb_rt_entry_left = hook ? g_entry_every : kEntryDisarmed;
+    g_recomp_capture_va = hook ? 1u : 0u;  // arms the toolkit's own macro (builds without the prelude); no capture
 }
 
-// Reached from RECOMP_ENTRY while armed. One guest CPU at a time (one host thread runs guest code), so plain
-// globals are enough (ADR 0009 B4: no TLS on the hot path).
-int recomp_capture_entry(uint32_t va) {
-    if (--g_entry_left > 0 || !g_entry_hook) return 0;
-    g_entry_left = g_entry_every;
+// The checkpoint itself: reached once every `every` entries (from the prelude's inline countdown, or through
+// recomp_capture_entry from the toolkit's macro). The hook may switch guest threads: the caller's registers are kept
+// on this host stack around it.
+void ngb_rt_entry_slow(uint32_t va) {
+    if (!g_entry_hook) {
+        ngb_rt_entry_left = kEntryDisarmed;
+        return;
+    }
+    ngb_rt_entry_left = g_entry_every;
     ++g_entry_checkpoints;  // plain: one guest CPU at a time (no lock on the guest hot path)
     alignas(16) unsigned char saved[1024];
-    if (ngb_rt_regs_size() > sizeof saved) return 0;
+    if (ngb_rt_regs_size() > sizeof saved) return;
     ngb_rt_regs_save(saved);
+    NGB_PERF_MODE_SAVE(perf_mode, NGB_PERF_RUNTIME);
     g_entry_hook(va);
+    NGB_PERF_MODE_RESTORE(perf_mode);
     ngb_rt_regs_load(saved);
+}
+
+// Reached from the toolkit's RECOMP_ENTRY while armed (a lift compiled without ngb_gen_prelude.h): same countdown.
+int recomp_capture_entry(uint32_t va) {
+    if (--ngb_rt_entry_left <= 0) ngb_rt_entry_slow(va);
     return 0;  // always run the function
 }
 

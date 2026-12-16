@@ -553,4 +553,8 @@ void VkBackend::close() {
     recreate_pending_ = false;
 }
 
+PFN_vkGetInstanceProcAddr VkBackend::instance_proc_addr() {
+    return reinterpret_cast<PFN_vkGetInstanceProcAddr>(&vk_icdGetInstanceProcAddr);
+}
+
 }  // namespace ngb::sw

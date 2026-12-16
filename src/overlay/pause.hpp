@@ -4,8 +4,10 @@
 //
 // The overlay only talks to IGamePause. PauseGate is the real mechanism: the runtime calls service_point() where it is
 // safe to stop every guest thread (the scheduler's polling point, once per dispatch); it returns at once while the
-// game runs and blocks while paused. The call site in src/glue / src/sched belongs to the kshim/scheduler owner and is
-// NOT wired yet (docs/architecture/OVERLAY_MENU.md section 9, follow-up F1); until it is, the gate parks nothing and
+// game runs and blocks while paused. The game NRO calls it from glue::ServiceTick (src/glue/service_tick.hpp, follow-up
+// F1), a scheduler timer DPC run in service context: the current guest thread is stopped at a kernel entry/exit or
+// checkpoint and no other guest thread runs, so guest-level locks it holds cannot deadlock another guest thread. Host
+// threads must not wait on anything the guest thread holds while parked. Hosts without that call site never park, and
 // parked() stays false, so the overlay never claims the game is paused when it is not.
 #pragma once
 #include <condition_variable>
