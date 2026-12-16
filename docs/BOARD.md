@@ -8,21 +8,31 @@ Line format: `ID | title | owner agent | model | branch/PR | blocker`. Check PR 
 - B-02 | M6 settings menu on hardware | settings-ux-engineer | sonnet | none | needs M4
 
 ## Ready
-(Emulator verification dropped by the founder, 2026-12-15: no emulator jobs.)
+- R-05 | Game NRO threads: pin boot/presenter/render threads to separate cores (equal-priority starvation risk on Horizon) | switch-platform-engineer | sonnet | none | from #66 review
+- R-06 | Renderer: switch to CPU renderer if Vulkan fails mid-run; decouple render-thread decode from present vsync wait | gpu-renderer-engineer | opus | none | from #66 review
+- R-07 | Pin glslang version for shader builds (or vendor-free deterministic SPIR-V) | build-ci-engineer | sonnet | none | from #66 review
+- R-08 | Settings drive renderer quality (F2), GPU-side overlay composite (F3) | settings-ux-engineer / gpu-renderer-engineer | sonnet | none | after renderer slice 2
 
 ## In progress (max 3 implementers)
-- P-15 | M4: why the title's 60 Hz present loop does not advance (waits, audio, USB/XID input, timers) and fix | recomp-engineer | opus | feat/m4-advance | next: root cause, then the next stage
-- P-16 | Renderer slice: PGRAPH method sink (ring, outside the MMIO handler) to Vulkan on macOS (MoltenVK); local PNG frame dumps | gpu-renderer-engineer | opus | feat/pgraph-vk | next: first non-empty frames
+- P-20 | M4 input: OHCI + hub + XID gamepad on IXboxPadSource, scripted input; fix enumeration stall; then title menu, new game, saves | recomp-engineer | opus | feat/m4-input, draft PR #68 | none
+- P-21 | Renderer slice 2: depth/stencil, cull, alpha test, clipping, FF T&L/fog/texgen, mipmaps/P8/YUV/cube/3D | gpu-renderer-engineer | opus | feat/renderer-2 | none
+- P-22 | M7: LTO / compiler flags for the game build (ADR 0026), PGO plumbing | perf-engineer | opus | feat/m7-lto | none
 
 ## In review
 (none)
 
 ## Waiting founder
-- W-02 | Switch hardware run of `ngb-diag` (incl. MEM-1 fault probe: console-only) | switch-platform-engineer | sonnet | none | founder's console, at the end on the final build
-- W-03 | Switch hardware run of `ngb-bench` | perf-engineer | opus | none | founder's console, at the end on the final build
-- W-05 | Console run of the Vulkan hello NRO (M1: device, clear, button, exit) | gpu-renderer-engineer | - | none | founder's console; attach `hello.log`
+- W-02 | Console run: everything in [CONSOLE_TEST_CHECKLIST.md](CONSOLE_TEST_CHECKLIST.md) | founder | - | none | final install test
 
 ## Done
+- P-23 | Game NRO integration: Vulkan presenter, renderer, overlay, pause, pad bridge, `ngb build --vulkan` | switch-platform-engineer | opus | PR #66 (merged) | none
+- P-24 | Perf: inline entry checkpoint, blocking spin waits, fiber stack free/guard, opt-in crash handler | perf-engineer | opus | PR #67 (merged) | none
+- P-25 | AC97 status W1C at any width | recomp-engineer | opus | PR #65 (merged) | none
+- P-26 | Renderer slice 1: PGRAPH to Vulkan (ADR 0025) | gpu-renderer-engineer | opus | PR #57 (merged) | none
+- P-27 | M4 advance past the present loop (audio, pseudo-handles, fibers, DPC fix) | recomp-engineer | opus | PR #61 (merged) | none
+- P-28 | M6 overlay on the Switch path | settings-ux-engineer | sonnet | PR #62 (merged) | none
+- P-29 | Final build recipe + console checklist | docs-steward | sonnet | PR #63 (merged) | none
+- P-30 | Perf G1 counters on lifted code | perf-engineer | opus | PR #60 (merged) | none
 - P-12 | Install-size packaging: NGBZ zstd container + kshim read-through (ADR 0020): 6.34 GB to 5.28 GB | switch-platform-engineer | opus | PR #48 (merged) | none
 - P-13 | NXVK toolchain image + Vulkan probe NRO | build-ci-engineer | opus | PR #49 (merged) | none
 - P-14 | M4 boot: XBE loader, thunks, guest range, VFS, per-thread regs (ADR 0023) | recomp-engineer | opus | PR #51 (merged) | none
