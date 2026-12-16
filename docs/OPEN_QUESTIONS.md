@@ -191,3 +191,10 @@ Consolidated 2026-12-15 from the source docs, which keep their own tables as the
 | Id | Question | Context | Recommended default | Founder decision |
 |---|---|---|---|---|
 | REL-1 | (legal) Publish a prebuilt `ngb-switch.nro` in a public release? The founder asked for one (2026-12-16, relayed). | The game NRO contains code lifted from the game's `default.xbe`, which is the publisher's copyrighted code. Distributing it is distribution of a derivative of copyrighted code, whatever the licence of our own code. RECOMP-8 already answers "Never" as a working assumption. Some other ports do ship prebuilt binaries; that is their risk, not a safe harbour. | **No.** Publish only the builder/installer tool, the instructions and the all-languages build recipe; every player builds their own NRO locally from their own disc. A local test package for the founder's own console stays local and is fine. Working assumption, not legal advice; a lawyer review is owed before any change. | |
+
+## Controls and presets (ADR 0029, 2026-12-16)
+
+| Id | Question | Context | Recommended default | Founder decision |
+|---|---|---|---|---|
+| CTRL-Q1 | What is the original game's default control scheme, for the "Classic" layout? | Classic is a working assumption (Xbox positions, LT/RT on L/R, Black/White on ZL/ZR). The real default needs the founder's copy; nothing about the game is stated as fact. | Keep the assumption; adjust `preset_map(Classic)` once the founder checks. Standing policy, recorded 2026-12-16. | |
+| PRESET-Q1 | Are the Enhanced headroom thresholds right (10 s window, work under 80 % of budget, mean within 3 %, P99 within 15 %)? | Chosen without console data; the gate also needs the render thread to report work time. | Keep; revisit after G2 numbers. Standing policy, recorded 2026-12-16. | |

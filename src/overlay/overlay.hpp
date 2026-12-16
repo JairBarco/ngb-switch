@@ -7,6 +7,7 @@
 #include <cstdint>
 
 #include "menu.hpp"
+#include "frame_hud.hpp"
 #include "menu_view.hpp"
 #include "perf_overlay.hpp"
 
@@ -32,6 +33,12 @@ public:
 
     Menu menu;
     PerfOverlay perf;
+    FrameHud hud;   // frame-time readout (ADR 0029); the presenter pushes one sample per presented frame
+
+    void push_frame(double frame_ms, double work_ms = 0) { hud.push(FrameSample{frame_ms, work_ms}); }
+    // Frame budget of the profile in use: 16.7 ms for 60 fps, 33.3 ms for the 30 fps modes.
+    double budget_ms() const;
+    bool hud_visible() const { return menu.applied().general.frame_time_hud; }
 
     void set_surface(int w, int h) { w_ = w; h_ = h; }
     OverlayOutput update(int dt_ms, const PadFrame& in);

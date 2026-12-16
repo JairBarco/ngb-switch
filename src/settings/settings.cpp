@@ -170,7 +170,7 @@ void apply_quality_preset(GraphicsProfile& p, QualityPreset q, bool docked, bool
     if (q == QualityPreset::Custom) return;
     const Bundle& b = kBundles[static_cast<int>(q)][docked ? 1 : 0];
     p.resolution_preset = b.res;
-    if (b.res == ResolutionPreset::Scale) p.resolution_scale = b.scale;
+    p.resolution_scale = b.scale;   // the default 2.0 for non-scale bundles, so Balanced is exactly the defaults again
     p.anisotropic = b.aniso;
     p.shadow_quality = b.shadow;
     p.bloom = b.bloom;

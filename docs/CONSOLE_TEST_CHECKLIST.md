@@ -131,6 +131,22 @@ card to the Mac before the next run overwrites them (`diag.json` and `diag.log` 
 - **Pass:** the changed values are there after the restart; the docked and handheld profiles switch on the mode
   change; the corrupt file is kept as `.bad` and the app starts with defaults.
 
+## 7b. Controls layouts, quality presets, frame-time readout (ADR 0029)
+
+- **Run (each layout, on a Pro Controller and on handheld Joy-Cons):** open the overlay with Minus + R, Input page, pick Switch, then
+  Xbox, Classic, Custom (set Xbox Y to ZR and check the diagram). Close the overlay and press every face button, L, R, ZL, ZR, Plus,
+  Minus and both stick clicks in a game menu where the effect is visible. Reopen with Minus + R while Custom is active. Edit the
+  Custom table so Minus is Xbox A: the chord must still open and close the menu.
+- **Run (each preset, docked and handheld):** Graphics page, pick Performance, Balanced, Quality; for each turn the frame-time readout
+  on and play one minute in a busy area. Record the fps shown (average and P99) and whether it says "within budget". Try Enhanced:
+  it must refuse until the readout has shown headroom (expected: refuses while the build reports no work time).
+- **Look for:** the layout applies without a restart; the diagram matches what the buttons do; the preset row reads Custom after
+  you change one value; resolution presets show the 10 s keep-or-revert dialog; `settings.toml` has `layout_preset`, `[controls]`
+  and `frame_time_hud`.
+- **Attach:** `settings.toml`, `boot-ui.log`, a photo of the readout per preset (no game content beyond the screen photo you keep).
+- **Pass:** every layout matches its diagram on both controllers; the chord works under every layout; each preset's fps and P99 are
+  recorded; no preset changes by itself.
+
 ## 8. Saves (M2/M4)
 
 - **Run:** the atomic SD write already ran in items 1 and 2 (`diag.json`). Power the console off and on, and open

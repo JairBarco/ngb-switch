@@ -74,6 +74,36 @@ Graphics page at 1920x1080 (docked output)
 
 ![graphics-1080](graphics-1080.png)
 
+## input-custom-en
+
+Input page with the Custom layout: one row per Xbox input, the diagram follows the table
+
+![input-custom-en](input-custom-en.png)
+
+## graphics-quality-en
+
+Graphics page: quality preset row showing Custom after an override
+
+![graphics-quality-en](graphics-quality-en.png)
+
+## graphics-enhanced-es
+
+Graphics page in Spanish: Enhanced (experimental) with its note
+
+![graphics-enhanced-es](graphics-enhanced-es.png)
+
+## frame-hud-over
+
+Frame-time readout over a synthetic 60 fps budget: slow stretch, two hitches, warning
+
+![frame-hud-over](frame-hud-over.png)
+
+## frame-hud-ok-es-contrast
+
+Frame-time readout, Spanish, high contrast, steady 30 fps within budget
+
+![frame-hud-ok-es-contrast](frame-hud-ok-es-contrast.png)
+
 ## confirm
 
 Keep-or-revert dialog after a resolution change

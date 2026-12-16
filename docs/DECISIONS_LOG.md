@@ -155,3 +155,5 @@ Emulator-based verification dropped by the founder, 2026-12-15 (relayed): the Ma
 | AUD-4 | AC97 PCM out not mixed (handshake only on the harness); envelopes, filters, HRTF and submix headroom not applied (standing policy) [A] | [ADR 0027](adr/0027-apu-audio-output.md) | 2026-12-16 |
 
 2026-12-15: the founder asked to start the ISO usage pass and the port work; both were delegated to subagents (standing policy, AGENTS.md).
+| CTRL-Q1 | Classic = working assumption, adjust after the founder checks the game [A] | [ADR 0029](adr/0029-controls-layouts-and-quality-presets.md) | 2026-12-16 |
+| PRESET-Q1 | Keep the headroom thresholds until G2 [A] | [ADR 0029](adr/0029-controls-layouts-and-quality-presets.md) | 2026-12-16 |

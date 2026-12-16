@@ -617,7 +617,7 @@ TEST(v6_quality_presets_apply_and_detect) {
     Settings s;
     apply_quality_preset(s.docked, QualityPreset::Quality, true, true);
     const std::string t = to_toml(s);
-    CHECK(t.find("match): quality") != std::string::npos);
+    CHECK(t.find("none): quality") != std::string::npos);
     CHECK(load_from_string(t).settings.docked.msaa == MsaaMode::X2);
 }
 

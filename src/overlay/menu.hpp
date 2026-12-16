@@ -37,11 +37,13 @@ struct Capabilities {
 enum class Field : int {
     // global
     Language, GameLanguage, ProfileSelect, PerfOverlay, LargeText, HighContrast, Layout, DeadzoneLeft, DeadzoneRight, Rumble,
-    Hud, MasterVolume, CameraSens, InvertY,
+    Hud, MasterVolume, CameraSens, InvertY, FrameHud,
+    // custom controls: the Switch button that drives each Xbox input (settings::XboxInput order), shown only for layout Custom
+    MapA, MapB, MapX, MapY, MapBlack, MapWhite, MapStart, MapBack, MapLT, MapRT, MapLThumb, MapRThumb,
     // per profile
     ResPreset, ResScale, Aniso, Shadows, Bloom, PostProcessing, Widescreen, FpsMode, VSync, Msaa, LowerDetail,
     // view-only / actions / info
-    EditProfile, ActSave, ActApply, ActDiscard, ActResetPage, ActResetAll, ActOverwrite, Info,
+    EditProfile, Quality, QualityNote, Diagram0, Diagram1, Diagram2, ActResetCustom, ActSave, ActApply, ActDiscard, ActResetPage, ActResetAll, ActOverwrite, Info,
     Count
 };
 
@@ -86,6 +88,11 @@ public:
     void set_diagnostics(const ngb::settings::Diagnostics& d) { diag_ = d; }
     void set_console_mode(OperationMode m);  // docked <-> handheld change while running
     void set_system_lang(Lang l) { system_lang_ = l; }
+    // ADR 0029: Enhanced can be chosen only while the frame-time readout has proven headroom (OverlayController feeds this).
+    // Nothing here ever changes a setting by itself (ADR 0004 Q3).
+    void set_headroom(bool proven) { headroom_ = proven; }
+    bool headroom() const { return headroom_; }
+    ngb::settings::QualityPreset quality_preset(int profile) const;   // detected from the working copy
 
     // ---- open / close
     bool is_open() const { return open_; }
@@ -159,6 +166,7 @@ private:
     int editing_ = 0;
     bool editing_follows_mode_ = true;
     bool overwrite_newer_ = false;
+    bool headroom_ = false;
     bool confirm_active_ = false;
     int confirm_left_ms_ = 0;
     Snapshot confirm_before_;
