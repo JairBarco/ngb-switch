@@ -149,6 +149,23 @@ All costs are estimates until measured on a console. The port never switches pre
 **Frame-time readout** (Performance page, "Frame-time readout"): a small panel at the top right with the average frame time, P95 and P99,
 a graph against the budget (16.7 ms for 60 fps, 33.3 ms for 30 fps) and a warning, "! OVER BUDGET" or "! SPIKES", when the budget is missed.
 
+## Overclock (optional)
+
+Off by default, and the game never changes your Switch's clocks when it starts. If a busy scene cannot hold its frame rate at stock
+clocks, you can ask for a small boost: open the menu (**Minus + R**), go to the **Performance** page and set **Overclock (optional)**.
+
+| Profile | What it is |
+|---|---|
+| Off (default) | Stock clocks. |
+| Mild | A small step above stock for the CPU and GPU. |
+| Boosted | A bigger step, still inside the console's own documented clock steps. Handheld values are lower than docked ones. |
+
+It applies the moment you pick it and not before. **Warning:** more heat, shorter battery life, and the console may become unstable (a crash
+or a freeze). Clocks go back to stock when you quit, press HOME, put the console to sleep or the game crashes. After sleep or HOME the setting
+shows Off again; pick it again if you want it. "Remember my overclock choice" keeps your pick in `settings.toml` so the menu offers it next time,
+but it is still applied only when you select it. Stock clocks stay the target: the quality presets are tuned for them, and the port never turns
+the overclock on by itself. Not tested on a console yet.
+
 ## Troubleshooting
 
 | You see | What it means | What to do |

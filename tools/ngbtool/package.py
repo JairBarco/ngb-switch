@@ -291,8 +291,9 @@ def render_texts(created: str, nro_bytes: int, nro_sha: str, compressed: bool, o
         "@CREATED@": created, "@NRO_BYTES@": str(nro_bytes), "@NRO_SHA@": nro_sha,
         "@GAME_MODE@": "zpack containers (ADR 0020)" if compressed else "plain copies",
         "@OVERCLOCK_LINE@": (
-            "[ ] 8. Overclock   the menu has an overclock option. Check it is Off by default, then leave it Off for\n"
-            "                   every other step. Test it last, on its own, and say so in the report."
+            "[ ] 8. Overclock   Off by default; test Mild then Boosted; confirm restore after exit. Leave it Off for every\n"
+            "                   other step, test it last and on its own, and say so in the report. The menu shows a heat,\n"
+            "                   battery and stability warning; clocks must be stock again after quitting, HOME and sleep."
             if overclock else
             "[ ] 8. Overclock   not in this build (there is no overclock setting). Skip."),
     }

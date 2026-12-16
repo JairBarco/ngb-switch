@@ -278,6 +278,15 @@ const char* to_string(FpsMode m) {
     return "60";
 }
 
+const char* to_string(OverclockProfile p) {
+    switch (p) {
+        case OverclockProfile::Off: return "off";
+        case OverclockProfile::Mild: return "mild";
+        case OverclockProfile::Boosted: return "boosted";
+    }
+    return "off";
+}
+
 const std::vector<std::string>& chord_button_names() {
     // Canonical order: system buttons, shoulders, face buttons, sticks, d-pad (so the default reads "minus+r").
     static const std::vector<std::string> v = {"plus", "minus", "l",      "r",      "zl", "zr",   "a",    "b",
@@ -349,6 +358,7 @@ const GameLanguage kGameLanguages[] = {GameLanguage::Auto, GameLanguage::English
                                        GameLanguage::ChineseTrad, GameLanguage::Portuguese};
 const ProfileSelect kSelects[] = {ProfileSelect::Auto, ProfileSelect::Handheld, ProfileSelect::Docked};
 const MsaaMode kMsaaModes[] = {MsaaMode::Off, MsaaMode::X2, MsaaMode::X4};
+const OverclockProfile kOverclockProfiles[] = {OverclockProfile::Off, OverclockProfile::Mild, OverclockProfile::Boosted};
 const FpsMode kFpsModes[] = {FpsMode::Fps60, FpsMode::Present30, FpsMode::TwoTick30};
 
 // ---- reading with validation ------------------------------------------------------------------
@@ -534,11 +544,15 @@ void migrate_5_to_6(Document& doc, Diagnostics& d) {
     }
 }
 
+// v7 adds the [overclock] table (remember, profile). Both have defaults (off, off), so a v6 file loads with the overclock Off;
+// nothing to rewrite.
+void migrate_6_to_7(Document&, Diagnostics&) {}
+
 using Migration = std::function<void(Document&, Diagnostics&)>;
-const Migration kMigrations[] = {nullptr /*0*/, migrate_1_to_2 /*1->2*/, migrate_2_to_3 /*2->3*/, migrate_3_to_4 /*3->4*/, migrate_4_to_5 /*4->5*/, migrate_5_to_6 /*5->6*/};
+const Migration kMigrations[] = {nullptr /*0*/, migrate_1_to_2 /*1->2*/, migrate_2_to_3 /*2->3*/, migrate_3_to_4 /*3->4*/, migrate_4_to_5 /*4->5*/, migrate_5_to_6 /*5->6*/, migrate_6_to_7 /*6->7*/};
 static_assert(sizeof(kMigrations) / sizeof(kMigrations[0]) == kConfigVersion, "one migration per version step");
 
-const char* kKnownTables[] = {"", "general", "input", "controls", "audio", "docked", "handheld"};
+const char* kKnownTables[] = {"", "general", "input", "controls", "audio", "overclock", "docked", "handheld"};
 
 }  // namespace
 
@@ -634,6 +648,9 @@ LoadResult load_from_string(const std::string& text) {
     r.integer_in("input", "camera_sensitivity", s.input.camera_sensitivity, 25, 200);
     r.boolean("input", "invert_camera_y", s.input.invert_camera_y);
     r.integer_in("audio", "master_volume", s.audio.master_volume, 0, 100);
+    r.boolean("overclock", "remember", s.overclock.remember);
+    r.enumeration("overclock", "profile", s.overclock.profile, kOverclockProfiles);
+    if (!s.overclock.remember) s.overclock.profile = OverclockProfile::Off;  // a profile in the file without 'remember' is ignored
     read_profile(r, "docked", s.docked);
     read_profile(r, "handheld", s.handheld);
 
@@ -812,7 +829,14 @@ std::string to_toml(const Settings& s) {
     o << "\n"
       << "[audio]\n"
       << "# master_volume: percent (0 - 100) of the console volume; output is stereo (fixed, audout has no 5.1)\n"
-      << "master_volume = " << s.audio.master_volume << "\n\n";
+      << "master_volume = " << s.audio.master_volume << "\n\n"
+      << "[overclock]\n"
+      << "# Optional and OFF by default. The game never changes clocks when it starts. The in-game menu (Performance page) can\n"
+      << "# apply a small overclock, Mild or Boosted, only when you select it; it is restored to stock on exit, crash and sleep.\n"
+      << "# More heat, shorter battery life, possible instability. remember: keep your choice in this file (it is offered again\n"
+      << "# next time but still only applied when you select it). profile (off, mild, boosted) is read only when remember = true.\n"
+      << "remember = " << (s.overclock.remember ? "true" : "false") << "\n"
+      << "profile = " << toml_lite::quote(to_string(s.overclock.remember ? s.overclock.profile : OverclockProfile::Off)) << "\n\n";
     write_profile(o, "docked", s.docked, "Used when the console is docked (TV).", true);
     write_profile(o, "handheld", s.handheld, "Used in handheld / tabletop mode.", false);
     return o.str();

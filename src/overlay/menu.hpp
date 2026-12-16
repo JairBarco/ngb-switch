@@ -38,12 +38,14 @@ enum class Field : int {
     // global
     Language, GameLanguage, ProfileSelect, PerfOverlay, LargeText, HighContrast, Layout, DeadzoneLeft, DeadzoneRight, Rumble,
     Hud, MasterVolume, CameraSens, InvertY, FrameHud,
+    // optional overclock (ADR2-Q6): the profile for this session, whether the file remembers it, the remembered profile (hidden)
+    Overclock, OverclockRemember, OverclockStored,
     // custom controls: the Switch button that drives each Xbox input (settings::XboxInput order), shown only for layout Custom
     MapA, MapB, MapX, MapY, MapBlack, MapWhite, MapStart, MapBack, MapLT, MapRT, MapLThumb, MapRThumb,
     // per profile
     ResPreset, ResScale, Aniso, Shadows, Bloom, PostProcessing, Widescreen, FpsMode, VSync, Msaa, LowerDetail,
     // view-only / actions / info
-    EditProfile, Quality, QualityNote, Diagram0, Diagram1, Diagram2, ActResetCustom, ActSave, ActApply, ActDiscard, ActResetPage, ActResetAll, ActOverwrite, Info,
+    EditProfile, Quality, QualityNote, OcWarn1, OcWarn2, OcNote, Diagram0, Diagram1, Diagram2, ActResetCustom, ActSave, ActApply, ActDiscard, ActResetPage, ActResetAll, ActOverwrite, Info,
     Count
 };
 
@@ -71,6 +73,9 @@ struct Hooks {
     std::function<void(const Settings&)> apply;
     // Persist the working copy (e.g. ngb::settings::save_to_file). Fill *err on failure.
     std::function<bool(const Settings&, std::string* err)> save;
+    // The user picked an overclock profile (Off included). Return true when the clocks now match it; on false fill *err.
+    // Absent: the build has no clock backend and every profile except Off is refused. Never called on launch.
+    std::function<bool(ngb::settings::OverclockProfile, std::string* err)> overclock;
 };
 
 struct Snapshot {
@@ -93,6 +98,11 @@ public:
     void set_headroom(bool proven) { headroom_ = proven; }
     bool headroom() const { return headroom_; }
     ngb::settings::QualityPreset quality_preset(int profile) const;   // detected from the working copy
+    // Overclock profile in force right now. Always Off at launch; only a user choice (or the same choice remembered by the
+    // file, which is merely offered) changes it. The session calls overclock_released() when the clocks went back to stock
+    // on their own (sleep, HOME, exit, a failed dock-change re-apply).
+    ngb::settings::OverclockProfile overclock_active() const { return oc_active_; }
+    void overclock_released();
 
     // ---- open / close
     bool is_open() const { return open_; }
@@ -167,6 +177,8 @@ private:
     bool editing_follows_mode_ = true;
     bool overwrite_newer_ = false;
     bool headroom_ = false;
+    ngb::settings::OverclockProfile oc_active_ = ngb::settings::OverclockProfile::Off;
+    void select_overclock(int v);
     bool confirm_active_ = false;
     int confirm_left_ms_ = 0;
     Snapshot confirm_before_;

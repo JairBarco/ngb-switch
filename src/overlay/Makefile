@@ -12,10 +12,10 @@ G := ../gfx
 S := ../settings
 
 LIB_SRC := font.cpp drawlist.cpp loc.cpp menu.cpp menu_view.cpp perf_overlay.cpp overlay.cpp raster.cpp png.cpp scenes.cpp pause.cpp session.cpp frame_hud.cpp
-EXT_SRC := $(S)/settings.cpp $(S)/toml_lite.cpp $(G)/frame_stats.cpp $(G)/frame_pacer.cpp ../platform/input_map.cpp
-LIB_HDR := $(wildcard *.hpp) $(wildcard $(S)/*.hpp) $(wildcard $(G)/*.hpp) ../platform/input_map.hpp
+EXT_SRC := $(S)/settings.cpp $(S)/toml_lite.cpp $(G)/frame_stats.cpp $(G)/frame_pacer.cpp ../platform/input_map.cpp ../platform/overclock.cpp
+LIB_HDR := $(wildcard *.hpp) $(wildcard $(S)/*.hpp) $(wildcard $(G)/*.hpp) ../platform/input_map.hpp ../platform/overclock.hpp
 LIB_OBJ := $(patsubst %.cpp,$(BUILD)/obj/%.o,$(LIB_SRC))
-EXT_OBJ := $(BUILD)/obj/ext_settings.o $(BUILD)/obj/ext_toml_lite.o $(BUILD)/obj/ext_frame_stats.o $(BUILD)/obj/ext_frame_pacer.o $(BUILD)/obj/ext_input_map.o
+EXT_OBJ := $(BUILD)/obj/ext_settings.o $(BUILD)/obj/ext_toml_lite.o $(BUILD)/obj/ext_frame_stats.o $(BUILD)/obj/ext_frame_pacer.o $(BUILD)/obj/ext_input_map.o $(BUILD)/obj/ext_overclock.o
 TESTS := test_font test_loc test_png test_menu test_overlay test_perf test_golden test_session test_hud
 
 all: $(addprefix $(BUILD)/,$(TESTS)) $(BUILD)/ngb-menu-preview
@@ -36,6 +36,10 @@ $(BUILD)/obj/ext_frame_pacer.o: $(G)/frame_pacer.cpp $(LIB_HDR)
 	@mkdir -p $(BUILD)/obj
 	$(CXX) $(CXXFLAGS) -c $< -o $@
 $(BUILD)/obj/ext_input_map.o: ../platform/input_map.cpp $(LIB_HDR)
+	@mkdir -p $(BUILD)/obj
+	$(CXX) $(CXXFLAGS) -c $< -o $@
+
+$(BUILD)/obj/ext_overclock.o: ../platform/overclock.cpp $(LIB_HDR)
 	@mkdir -p $(BUILD)/obj
 	$(CXX) $(CXXFLAGS) -c $< -o $@
 

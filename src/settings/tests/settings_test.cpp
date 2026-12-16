@@ -71,7 +71,7 @@ TEST(roundtrip_modified) {
 
 TEST(output_has_comments_and_version) {
     std::string t = to_toml(Settings());
-    CHECK(t.find("config_version = 6") != std::string::npos);
+    CHECK(t.find("config_version = 7") != std::string::npos);
     CHECK(t.find("# anisotropic") != std::string::npos);
     CHECK(t.find("[docked]") != std::string::npos && t.find("[handheld]") != std::string::npos);
 }
@@ -357,7 +357,7 @@ TEST(load_recovers_interrupted_save_states) {
 
 TEST(v3_defaults) {
     Settings s;
-    CHECK(kConfigVersion == 6);
+    CHECK(kConfigVersion == 7);
     CHECK(!s.general.overlay_large_text && !s.general.overlay_high_contrast);
     CHECK(s.general.overlay_chord.empty());
     CHECK(std::string(kDefaultOverlayChord) == "minus+r");
@@ -553,11 +553,11 @@ TEST(v6_controls_roundtrip_and_bad_table) {
     CHECK(r.diag.warnings.empty());
     CHECK(r.settings.input.layout_preset == ControllerPreset::Custom && r.settings.input.custom == s.input.custom);
     // duplicate button: the whole table is dropped
-    LoadResult d = load_from_string("config_version = 6\n[input]\nlayout_preset = \"custom\"\n[controls]\na = \"b\"\nb = \"b\"\n");
+    LoadResult d = load_from_string("config_version = 7\n[input]\nlayout_preset = \"custom\"\n[controls]\na = \"b\"\nb = \"b\"\n");
     CHECK(d.settings.input.custom == ControlMap() && has_warning(d.diag, "both use"));
-    LoadResult u = load_from_string("config_version = 6\n[controls]\na = \"banana\"\nb = \"a\"\n");
+    LoadResult u = load_from_string("config_version = 7\n[controls]\na = \"banana\"\nb = \"a\"\n");
     CHECK(u.settings.input.custom == ControlMap() && has_warning(u.diag, "unknown Switch button") && !has_warning(u.diag, "unknown key"));
-    LoadResult p = load_from_string("config_version = 6\n[input]\nlayout_preset = \"gamepad\"\n");
+    LoadResult p = load_from_string("config_version = 7\n[input]\nlayout_preset = \"gamepad\"\n");
     CHECK(p.settings.input.layout_preset == ControllerPreset::Xbox && has_warning(p.diag, "layout_preset"));
 }
 
@@ -629,6 +629,50 @@ TEST(v6_quality_presets_apply_and_detect) {
     const std::string t = to_toml(s);
     CHECK(t.find("none): quality") != std::string::npos);
     CHECK(load_from_string(t).settings.docked.msaa == MsaaMode::X2);
+}
+
+// ---- schema v7: [overclock] (ADR2-Q6, founder 2026-12-16): off by default, written only when the user chose 'remember' ----
+
+TEST(overclock_defaults_and_not_persisted_without_remember) {
+    Settings s;
+    CHECK(!s.overclock.remember && s.overclock.profile == OverclockProfile::Off);
+    // A profile held in memory without 'remember' is never written.
+    s.overclock.profile = OverclockProfile::Boosted;
+    const std::string t = to_toml(s);
+    CHECK(t.find("remember = false") != std::string::npos);
+    CHECK(t.find("profile = \"off\"") != std::string::npos);
+    CHECK(t.find("boosted\"") == std::string::npos);
+    LoadResult r = load_from_string(t);
+    CHECK(r.diag.warnings.empty() && r.settings.overclock.profile == OverclockProfile::Off);
+}
+
+TEST(overclock_remember_roundtrip_and_hand_edit_rules) {
+    Settings s;
+    s.overclock.remember = true;
+    s.overclock.profile = OverclockProfile::Mild;
+    LoadResult r = load_from_string(to_toml(s));
+    CHECK(r.diag.warnings.empty() && r.settings.overclock.remember && r.settings.overclock.profile == OverclockProfile::Mild);
+    // A hand-edited profile without remember is ignored (Off): nothing is applied behind the user's back.
+    LoadResult n = load_from_string("config_version = 7\n[overclock]\nprofile = \"boosted\"\n");
+    CHECK(n.settings.overclock.profile == OverclockProfile::Off && !n.settings.overclock.remember);
+    // An unknown profile falls back to Off with a warning; wrong type for remember too.
+    LoadResult b = load_from_string("config_version = 7\n[overclock]\nremember = true\nprofile = \"ludicrous\"\n");
+    CHECK(b.settings.overclock.profile == OverclockProfile::Off && has_warning(b.diag, "unknown choice"));
+    LoadResult w = load_from_string("config_version = 7\n[overclock]\nremember = \"yes\"\n");
+    CHECK(!w.settings.overclock.remember && !w.diag.warnings.empty());
+}
+
+TEST(migrate_v6_to_v7_overclock_off) {
+    LoadResult r = load_from_string("config_version = 6\n[general]\nlanguage = \"es\"\n[docked]\nbloom = false\n");
+    CHECK(r.diag.ok() && r.diag.migrated && r.diag.file_version == 6 && r.diag.warnings.empty());
+    CHECK(r.settings.general.language == "es" && !r.settings.docked.bloom);
+    CHECK(!r.settings.overclock.remember && r.settings.overclock.profile == OverclockProfile::Off);
+    // Saving after migration writes v7 and reloads cleanly.
+    LoadResult again = load_from_string(to_toml(r.settings));
+    CHECK(again.diag.warnings.empty() && !again.diag.migrated && again.diag.file_version == kConfigVersion);
+    // A chain from an old version ends Off as well.
+    LoadResult old = load_from_string("config_version = 3\n[docked]\nfps_mode = \"60\"\n");
+    CHECK(old.diag.migrated && old.settings.overclock.profile == OverclockProfile::Off);
 }
 
 // default_settings.toml (next to settings.cpp) is the file `ngb package --package-dir` puts on the SD card. It must be
