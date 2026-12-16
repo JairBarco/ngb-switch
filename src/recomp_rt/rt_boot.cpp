@@ -37,6 +37,12 @@
 #include "xbox_pad_bridge.hpp"
 #include "xid_gamepad.hpp"
 
+// Build marker for the packager (`ngb package`, ADR 0020): only a game NRO built with the zpack reader (NGB_HAVE_ZSTD:
+// ZpackVfs over game/, src/kshim/file_io.cpp) may be given a compressed game/. Logged at boot, so the linker keeps it.
+#if defined(NGB_HAVE_ZSTD)
+extern "C" const char ngb_zpack_reader_marker[] = "NGB-ZPACK-READER v1";
+#endif
+
 extern "C" volatile uint64_t g_icall_count;  // rt_runtime.cpp: indirect calls made by lifted code
 
 namespace ngb::boot {
@@ -357,6 +363,9 @@ int run(const BootOptions& opt, BootReport& rep) {
                 "); out-of-window accesses are not caught");
     }
     rt->vfs.read_only_prefixes.push_back(opt.root + "/game");
+#if defined(NGB_HAVE_ZSTD)
+    rt->log(std::string("[boot] game files: ") + ngb_zpack_reader_marker + " (zpack containers in game/ decoded on read)");
+#endif
     // Writable drives (path_map.hpp layout): E:\ = saves/ (UDATA, TDATA), X/Y/Z/C = cache/<letter>. Existing is fine.
     for (const char* d : {"/saves", "/saves/UDATA", "/saves/TDATA", "/cache", "/cache/X", "/cache/Y", "/cache/Z", "/cache/C"})
         rt->vfs.mkdir(opt.root + d);

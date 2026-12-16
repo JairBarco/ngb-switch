@@ -215,7 +215,7 @@ profiles with symbol names, the function order file or the pipeline cache.
 |---|---|---|
 | ×10 host-to-A57 factor (PERF-2) on the gameplay window | game NRO with `NGB_PERF=1`, the same scripted window; guest-thread ms per frame | the (E) column of ADR 0030 |
 | Register promotion and NEON A/Bs (b, f) | two NROs differing only in the option; guest ms per frame | keep or downgrade items 4-5 |
-| Function order and PGO A/Bs (c) | NRO with and without the order file; then a PGO build from a console profile | item 7 |
+| Function order and PGO A/Bs (c) | NRO with and without the order file (`tools/ngb profile --order` on your own harness run writes it under `~/ngb-local/profile`; build with `NGB_FUNC_ORDER=<func_order.ld>`); then a PGO build from a console profile | item 7 |
 | Horizon MMIO fault cost (MEM-1) | `ngb-diag` `probe_mmio_fault` and #92 on/off | how much #92 saves on the console |
 | 4 GiB window, big pages, lazy commit (BENCH-1, n) | `ngb-diag`; guest ms with and without big pages | item 16 |
 | Memory available, application vs applet (n, MEM-6) | start the game NRO once from a game's title (application) and once from the album (applet); copy the `MEM_BUDGET` line (mode, `limit_mib`, caps, fallbacks) and, in applet mode, `MEM_BUDGET_OVER` and the boot-screen message from `boot-ui.log`; after 10 min of gameplay copy `MEM_STATS` (`used_peak_mib`, heap, code, guest window) | applet support, the planner's fixed figures ([MEMORY_BUDGET.md](perf/MEMORY_BUDGET.md)) |
@@ -227,6 +227,33 @@ profiles with symbol names, the function order file or the pipeline cache.
 | 30/60 pacing (P99, frames over 33.3 / 50 ms), IMMEDIATE + pacer vs FIFO interval 2 | 10 s rolling frame log | item 9 |
 | Input-to-photon latency | high-speed phone camera on a button press, 20 presses | item 9 |
 | 30-minute handheld soak (Erista and Mariko if available) | clocks, temperature, battery % per hour, frame times | thermal notes; never an automatic quality change |
+
+## 12. Frame pacing, 30 lock, input latency, work counters (ADR 0031)
+
+Game NRO, any scene that reaches gameplay or the title loop. Results go into `boot-ui.log`; share its `PACING*`,
+`VSYNC_EVENT` and `WORK_METER` lines only. Details and the soak plan: [FRAME_PACING.md](perf/FRAME_PACING.md).
+
+- [ ] **Fallbacks taken.** `VSYNC_EVENT ok` (else the presenter blocks on the acquire: one frame more latency);
+      `WORK_METER gpu_load=nvhost-ctrl-gpu` (else the readout shows `GPU -` and Enhanced stays locked); the readout's
+      `CPU` value is not `-` (thread tick counts readable). Note each one: these are the three unverified calls.
+- [ ] **60.** Balanced, docked then handheld, 2 minutes: `PACING fps=60 swap_interval=1 hold=display`; every
+      `PACING_STATS` line: `vblanks_1..6` almost all in the first bucket, `late` small. `reanchors` stays 0 only while the game keeps its full
+      rate; today's guest is slower than real time (ADR 0030), so it grows (the guest runs late, by design, never in a burst).
+- [ ] **30 lock.** Performance (or `fps_mode = "30_present"`): `PACING fps=30 ... swap_interval=2`; `PACING_STATS` intervals
+      in the second bucket, `early=0` (no frame shown after one vblank), the game runs at normal speed (a cutscene
+      lasts as long as at 60), and motion has no judder by eye. Switch 60 -> 30 -> 60 in the menu without a restart.
+- [ ] **Dock switch at the 30 lock** (swapchain recreated): still `swap_interval=2` behaviour after the switch (no 60 fps
+      motion); NXVK resets the interval at creation and the backend re-applies it.
+- [ ] **Guest clock.** Once the guest keeps up: `guest_vblanks` grows by about 600 per 10 s line while not paused,
+      `waited_ms` grows (the guest waits for the wall clock instead of running fast), and `reanchors` grows only after a
+      menu pause or a load. Before that it grows by less than 600 and `reanchors` keeps growing (slower than real time).
+- [ ] **Enhanced gate.** Frame-time readout on, Balanced, a calm scene for 10 s with the menu open: Enhanced becomes
+      selectable only if the readout shows CPU and GPU below about 13 ms; it stays locked otherwise.
+- [ ] **Input latency.** High-speed phone camera (240 fps) on a button whose effect is immediate on screen (menu
+      cursor), 20 presses at 60 and at the 30 lock: frames from the press to the first changed frame. Host harness
+      expectation: about 2-3 display frames plus the game's own reaction time.
+- [ ] **Soak.** FRAME_PACING.md section 3: 30 minutes handheld at Balanced (60) and Performance (30 lock): battery % per
+      hour, `late` and `reanchors` over time, temperatures if a tool shows them.
 
 ## Overclock (optional) setting
 

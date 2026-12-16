@@ -10,6 +10,7 @@
 #include <iterator>
 
 #include "ngb_rt.h"
+#include "kernel.hpp"
 #include "rt_boot.hpp"
 #include "input_script.hpp"
 #include "xbox_pad_bridge.hpp"
@@ -551,6 +552,9 @@ int main(int argc, char** argv) {
         execv(argv[0], argv);
         std::fprintf(stderr, "relaunch: execv failed\n");
     }
+    // File I/O counters (ADR 0030 (m)); also closes an NGB_IO_TRACE trace, which _Exit would leave unflushed.
+    const std::string io = ngb::kshim::io_finish();
+    if (!io.empty()) std::printf("io: %s\n", io.c_str());
     // Final diagnostics (threads and their waits, device accesses, recent faults) to stderr: local only.
     std::fprintf(stderr, "final summary\n%s", ngb::boot::live_summary().c_str());
     std::fflush(stdout);

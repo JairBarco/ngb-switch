@@ -20,6 +20,12 @@
 #         before T is missed, so early frames can lack textures).
 #         [--audio-wav <file>] [--audio-timeline <csv>] [--audio-out]   the APU mix (ADR 0027) as a WAV, per-guest-second
 #         non-silent counts, or live through CoreAudio; files refused inside a git checkout (game audio stays local).
+#   missed indirect calls: NGB_ICALL_STRICT=1 in the environment aborts on the first missed target (no translated
+#   function, or outside the title's code range) with the target, the recent-target ring and a host backtrace; use it
+#   for scripted and A/B runs so a miss cannot pass silently. Default: log once per target, count, skip (eax = 0).
+#   hot-function order (ADR 0030 item 7): `tools/ngb profile --order -- <your run command>` samples this binary
+#   and writes func_order.ld (Switch link, NGB_FUNC_ORDER) and func_order.ld64 (host A/B:
+#   NGB_HOST_LDFLAGS=-Wl,-order_file,<file>) under ~/ngb-local/profile; game-derived, never commit them.
 # The binary contains game-derived code: never commit, upload or share it (AGENTS.md).
 NGB_HOST_OUT ?= $(HOME)/ngb-local/host-boot
 JOBS ?= 8

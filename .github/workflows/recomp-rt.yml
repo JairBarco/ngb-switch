@@ -40,6 +40,10 @@ jobs:
     name: recomp_rt host tests (${{ matrix.cxx }}, asan+ubsan)
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    env:
+      # A missed indirect-call target aborts with a backtrace instead of being skipped (the tests that miss on
+      # purpose turn it off around that code), so a miss cannot pass silently (rt_runtime.cpp, #102 review).
+      NGB_ICALL_STRICT: "1"
     strategy:
       fail-fast: false
       matrix:

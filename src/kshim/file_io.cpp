@@ -1,11 +1,27 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // NT file I/O over IVfs: object name -> symbolic links -> Xbox device path -> platform path mapper -> case-resolved
-// host path -> IVfs. Synchronous: every request completes before returning (STATUS_SUCCESS, never STATUS_PENDING);
-// a completion event is signalled; APC completion routines are not run (reported loudly).
+// host path -> IVfs. Synchronous, except NtReadFile on a read-only drive (the game files) through a handle opened
+// without FILE_SYNCHRONOUS_IO_* that passes an event or an APC: that read runs on the I/O worker and completes later (STATUS_PENDING; the IOSB, event and APC at
+// completion, in issue order, at a guest-time point; see "Overlapped reads" at the end and docs/architecture/
+// IO_PREFETCH.md). Other requests complete before returning; a completion event is signalled; their APC completion
+// routines are not run (reported loudly).
 // Layouts: FILE_* information classes per nxdk lib/xboxkrnl/xboxkrnl.h (CC0-1.0) offsets, written out here.
+#include <sys/stat.h>
+#include <time.h>
+
 #include <algorithm>
+#include <chrono>
+#include <condition_variable>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <deque>
+#include <mutex>
 
 #include "kernel.hpp"
+#if defined(NGB_HAVE_ZSTD)
+#include "zpack_vfs.hpp"
+#endif
 
 namespace ngb::kshim {
 
@@ -18,6 +34,8 @@ struct Kernel::FileState {
     std::string shadow_path;
     bool is_dir = false, can_read = false, can_write = false, writable_drive = false, delete_on_close = false;
     bool dvd = false;
+    bool synchronous = true;  // opened with FILE_SYNCHRONOUS_IO_ALERT/NONALERT (or not by create_file)
+    uint32_t trace_id = 0;    // I/O trace file id (0 = not yet named in the trace)
     IVfs::Fd fd = 0;
     uint64_t pos = 0;
     bool listed = false;
@@ -26,6 +44,36 @@ struct Kernel::FileState {
     bool returned_any = false;
     std::string mask = "*";
 };
+
+// Overlapped reads and I/O statistics: see "File I/O stack" at the end of this file.
+struct Kernel::IoState {
+    struct Req {
+        uint64_t id = 0;
+        uint32_t file_body = 0, event_body = 0, apc = 0, apc_ctx = 0, iosb = 0, buf = 0, tid = 0;
+        IVfs::Fd fd = 0;
+        uint64_t off = 0;
+        uint32_t want = 0, got = 0;
+        std::vector<uint8_t> data;
+        VfsError err = VfsError::Ok;
+        bool started = false;  // the worker (or the completion point, see complete_async_one) took it
+        bool done = false, cancelled = false;
+        uint32_t trace_id = 0;
+        int64_t work_ns = 0;  // host time the worker spent in the read
+    };
+    std::mutex mu;  // queue state shared with the worker
+    std::condition_variable cv;
+    std::deque<std::shared_ptr<Req>> queue;  // issued and not yet completed, oldest first
+    uint64_t next_id = 0;
+    bool async = false, thread_safe = false, apc_warned = false;
+    IoStats st;
+    std::FILE* trace = nullptr;
+    uint32_t next_trace_id = 0;
+    std::string root;  // trace paths are relative to it
+#if defined(NGB_HAVE_ZSTD)
+    ZpackVfs* zpack = nullptr;
+#endif
+};
+
 
 namespace {
 
@@ -273,6 +321,7 @@ NTSTATUS Kernel::create_file(uint32_t handle_va, uint32_t access, uint32_t oa_va
     fs->can_read = true;
     fs->can_write = want_write;
     fs->delete_on_close = (options & fa::DELETE_ON_CLOSE) != 0;
+    fs->synchronous = (options & (fa::SYNCHRONOUS_IO_ALERT | fa::SYNCHRONOUS_IO_NONALERT)) != 0;
     if (fs->delete_on_close && !r.writable) return st::CANNOT_DELETE;
 
     uint32_t info = fa::OPENED;
@@ -373,7 +422,7 @@ NTSTATUS Kernel::NtOpenFile(uint32_t handle_va, uint32_t access, uint32_t oa_va,
     return create_file(handle_va, access, oa_va, iosb_va, fa::OPEN, options, "NtOpenFile");
 }
 
-NTSTATUS Kernel::NtReadFile(uint32_t h, uint32_t event, uint32_t apc, uint32_t, uint32_t iosb_va, uint32_t buf,
+NTSTATUS Kernel::NtReadFile(uint32_t h, uint32_t event, uint32_t apc, uint32_t apc_ctx, uint32_t iosb_va, uint32_t buf,
                             uint32_t len, uint32_t offset_va) {
     NTSTATUS err;
     FileState* f = file_of(h, err);
@@ -393,8 +442,17 @@ NTSTATUS Kernel::NtReadFile(uint32_t h, uint32_t event, uint32_t apc, uint32_t, 
     NTSTATUS result = st::SUCCESS;
     if (len && off >= size) {
         result = st::END_OF_FILE;
+    } else if (len && (event || apc) && !f->synchronous && !f->writable_drive && io_->async) {
+        // Read-only drives only: on a writable drive a write, truncation, rename or shadow commit could race the
+        // worker's read of the same fd, and saves are small (the save path stays as it is).
+        return read_async(h, f, event, apc, apc_ctx, iosb_va, buf, len, off, size);
     } else {
+        const auto t0 = std::chrono::steady_clock::now();
+        const int64_t c0 = io_cpu_now();
         const VfsError e = vfs.read(f->fd, off, dst, len, got);
+        io_record(*f, off, len, got,
+                  std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count(),
+                  io_cpu_now() - c0, 'S');
         if (e != VfsError::Ok) return from_vfs(e);
         f->pos = off + got;
     }
@@ -827,6 +885,480 @@ NTSTATUS Kernel::NtQuerySymbolicLinkObject(uint32_t h, uint32_t target_va, uint3
     mem.write(mem.rd32(target_va + 4), t.data(), static_cast<uint32_t>(t.size()));
     mem.wr16(target_va, static_cast<uint16_t>(t.size()));
     return st::SUCCESS;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// File I/O stack, overlapped reads and the I/O trace (ADR 0030 item (m), docs/architecture/IO_PREFETCH.md)
+//
+// Stack: backend IVfs -> [ZpackVfs over game/ (builds with NGB_HAVE_ZSTD), read-ahead on the I/O worker] -> Kernel.
+// Without zpack but with overlapped reads on, a LockedVfs serialises the backend so the worker may read through it.
+//
+// Overlapped read: the request is queued (IOSB.Status = STATUS_PENDING, the event reset, file and event objects
+// referenced), the worker reads into a host buffer, and a deferred scheduler callback (ISched::defer, a guest-time
+// point) completes the oldest outstanding request: it waits for the worker if the worker is reading it, reads it
+// itself if the worker has not started it (no waiting on a host thread wake-up), copies the bytes
+// into the guest buffer, writes the IOSB, sets the event and queues the APC. One callback per request, each
+// completing the oldest one, so requests always complete in the order the guest issued them, whatever the host timing.
+// Nothing guest-visible happens on the worker thread.
+// ---------------------------------------------------------------------------------------------------------------------
+namespace {
+
+class LockedVfs final : public IVfs {
+public:
+    explicit LockedVfs(IVfs& v) : v_(v) {}
+#define NGB_LOCKED(expr)                     \
+    std::lock_guard<std::mutex> g(mu_);      \
+    return expr
+    VfsError stat(const std::string& p, VfsStat& o) override { NGB_LOCKED(v_.stat(p, o)); }
+    VfsError open(const std::string& p, bool w, bool c, bool t, Fd& fd) override { NGB_LOCKED(v_.open(p, w, c, t, fd)); }
+    VfsError close(Fd fd) override { NGB_LOCKED(v_.close(fd)); }
+    VfsError read(Fd fd, uint64_t off, void* d, uint32_t n, uint32_t& got) override { NGB_LOCKED(v_.read(fd, off, d, n, got)); }
+    VfsError write(Fd fd, uint64_t off, const void* s, uint32_t n, uint32_t& put) override {
+        NGB_LOCKED(v_.write(fd, off, s, n, put));
+    }
+    VfsError size(Fd fd, uint64_t& o) override { NGB_LOCKED(v_.size(fd, o)); }
+    VfsError truncate(Fd fd, uint64_t n) override { NGB_LOCKED(v_.truncate(fd, n)); }
+    VfsError flush(Fd fd) override { NGB_LOCKED(v_.flush(fd)); }
+    VfsError mkdir(const std::string& p) override { NGB_LOCKED(v_.mkdir(p)); }
+    VfsError remove(const std::string& p) override { NGB_LOCKED(v_.remove(p)); }
+    VfsError rename(const std::string& a, const std::string& b) override { NGB_LOCKED(v_.rename(a, b)); }
+    VfsError list_dir(const std::string& p, std::vector<VfsEntry>& o) override { NGB_LOCKED(v_.list_dir(p, o)); }
+    uint64_t free_bytes(const std::string& p) override { NGB_LOCKED(v_.free_bytes(p)); }
+    uint64_t total_bytes(const std::string& p) override { NGB_LOCKED(v_.total_bytes(p)); }
+#undef NGB_LOCKED
+
+private:
+    IVfs& v_;
+    std::mutex mu_;
+};
+
+// CPU time of the calling thread (0 where the platform has no per-thread clock). Host stall numbers are wall time, and
+// a loaded host stretches them; the guest thread's CPU time spent in reads is the load-independent counterpart.
+int64_t thread_cpu_ns() {
+#if defined(CLOCK_THREAD_CPUTIME_ID)
+    struct timespec ts;
+    if (clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts) == 0) return int64_t(ts.tv_sec) * 1000000000 + ts.tv_nsec;
+#endif
+    return 0;
+}
+
+bool env_flag(const char* name, bool& out) {
+    const char* v = std::getenv(name);
+    if (!v || !*v) return false;
+    out = !(v[0] == '0' || v[0] == 'n' || v[0] == 'N' || v[0] == 'f' || v[0] == 'F');
+    return true;
+}
+void env_u32(const char* name, uint32_t& out) {
+    const char* v = std::getenv(name);
+    if (v && *v) out = static_cast<uint32_t>(std::strtoul(v, nullptr, 10));
+}
+void env_str(const char* name, std::string& out) {
+    const char* v = std::getenv(name);
+    if (v) out = v;
+}
+
+// Host overrides for A/B runs on the harness (the console has no environment; the defaults apply there).
+void apply_io_env(KernelConfig& c) {
+    env_flag("NGB_IO_ASYNC", c.io_async);
+    env_flag("NGB_IO_ZPACK", c.io_zpack);
+    env_flag("NGB_IO_PREFETCH", c.io_prefetch);
+    env_flag("NGB_IO_LEGACY", c.io_zpack_legacy);
+    env_u32("NGB_IO_LATENCY_US", c.io_async_latency_us);
+    env_u32("NGB_IO_CACHE_MB", c.io_cache_mb);
+    env_u32("NGB_IO_HOT_MB", c.io_hot_mb);
+    env_u32("NGB_IO_READAHEAD", c.io_readahead_blocks);
+    env_str("NGB_IO_PREFETCH_LIST", c.io_prefetch_list);
+    env_str("NGB_IO_TRACE", c.io_trace);
+}
+
+// A trace names game files: only an absolute path whose directories hold no git checkout (AGENTS.md).
+bool trace_path_ok(const std::string& path, std::string& why) {
+    if (path.empty() || path[0] != '/') {
+        why = "the trace path must be absolute";
+        return false;
+    }
+    std::string dir = path.substr(0, path.rfind('/'));
+    while (!dir.empty()) {
+        struct stat sb;
+        if (::stat((dir + "/.git").c_str(), &sb) == 0) {
+            why = "refusing a trace inside a git checkout (" + dir + ")";
+            return false;
+        }
+        dir = dir.substr(0, dir.rfind('/'));
+    }
+    return true;
+}
+
+}  // namespace
+
+void Kernel::IoStateDelete::operator()(IoState* p) const { delete p; }
+
+namespace {
+Kernel* g_io_kernel = nullptr;  // the kernel io_finish() reports on (one boot per process on the harness)
+}  // namespace
+
+std::string io_finish() {
+    if (!g_io_kernel) return {};
+    Kernel* k = g_io_kernel;
+    g_io_kernel = nullptr;
+    k->io_shutdown_trace();
+    return k->io_summary();
+}
+
+IVfs& Kernel::io_setup(IVfs& backend, ISched& s) {
+    io_.reset(new IoState);
+    apply_io_env(cfg);
+    io_worker = std::make_unique<IoWorker>();
+    std::string root = cfg.roots.root;
+    while (!root.empty() && root.back() == '/') root.pop_back();
+    io_->root = root;
+    IVfs* top = &backend;
+#if defined(NGB_HAVE_ZSTD)
+    if (cfg.io_zpack) {
+        ZpackOptions o;
+        const bool prefetch = cfg.io_prefetch && !cfg.io_zpack_legacy;
+        if (cfg.io_zpack_legacy) {
+            o.cache_bytes = 8u << 17;
+            o.hot_bytes = 0;
+            o.hot_file_max = 0;
+        } else {
+            o.cache_bytes = static_cast<size_t>(cfg.io_cache_mb) << 20;
+            o.hot_bytes = static_cast<size_t>(cfg.io_hot_mb) << 20;
+        }
+        o.readahead_base = prefetch ? cfg.io_readahead_blocks : 0;
+        o.readahead_max = o.readahead_base * 4;
+        o.pattern_lookahead = prefetch ? o.pattern_lookahead : 0;
+        const std::string game = root + "/game";
+        auto z = std::make_unique<ZpackVfs>(backend, std::vector<std::string>{game}, o, &diag);
+        if (prefetch) {
+            z->set_worker(io_worker.get());
+            // The recorded list (local, game-derived): next to the game folder unless configured.
+            const std::string list = cfg.io_prefetch_list.empty() ? root + "/ngb-io-prefetch.txt" : cfg.io_prefetch_list;
+            IVfs::Fd fd = 0;
+            if (backend.open(list, false, false, false, fd) == VfsError::Ok) {
+                uint64_t n = 0;
+                backend.size(fd, n);
+                std::string text(static_cast<size_t>(std::min<uint64_t>(n, 64u << 20)), '\0');
+                uint32_t got = 0;
+                if (!text.empty()) backend.read(fd, 0, &text[0], static_cast<uint32_t>(text.size()), got);
+                backend.close(fd);
+                text.resize(got);
+                io::PatternList pl;
+                std::string err;
+                const long items = pl.load(text, &err);
+                if (items < 0) {
+                    diag.error("io: prefetch list " + list + ": " + err + " (ignored)");
+                } else {
+                    diag.info("io: prefetch list " + list + ": " + std::to_string(items) + " blocks");
+                    z->set_pattern(std::move(pl), game);
+                }
+            } else if (!cfg.io_prefetch_list.empty()) {
+                diag.warn("io: prefetch list " + list + " not found");
+            }
+        }
+        io_->zpack = z.get();
+        io_->st.zpack_enabled = true;
+        io_->st.prefetch_enabled = prefetch;
+        io_vfs = std::move(z);
+        top = io_vfs.get();
+        io_->thread_safe = true;
+    }
+#endif
+    if (!io_->thread_safe && cfg.io_async && s.supports_defer()) {
+        io_vfs = std::make_unique<LockedVfs>(backend);
+        top = io_vfs.get();
+        io_->thread_safe = true;
+    }
+    io_->async = io_->st.async_enabled = cfg.io_async && s.supports_defer() && io_->thread_safe;
+    g_io_kernel = this;
+    if (!cfg.io_trace.empty()) {
+        std::string why;
+        if (!trace_path_ok(cfg.io_trace, why)) {
+            diag.error("io: " + why + "; no trace written");
+        } else if (!(io_->trace = std::fopen(cfg.io_trace.c_str(), std::getenv("NGB_RELAUNCH") ? "a" : "w"))) {
+            diag.error("io: cannot write the trace " + cfg.io_trace);
+        } else {
+            std::fprintf(io_->trace,
+                         "# ngb io trace v1 (local only: names game files). F <id> <path below root>; "
+                         "R <guest_ns> <id> <offset> <length> <got> <blocked_ns> <S|A> <cpu_ns>; "
+                         "C <guest_ns> <id> <wait_ns> <worker_ns> <got> <cpu_ns> (overlapped completion)\n");
+        }
+    }
+    return *top;
+}
+
+void Kernel::io_shutdown() {
+    if (!io_) return;
+    if (g_io_kernel == this) g_io_kernel = nullptr;
+    if (io_worker) io_worker->stop();  // the running task finishes; queued overlapped reads are marked cancelled
+    io_shutdown_trace();
+}
+
+void Kernel::io_shutdown_trace() {
+    if (io_->trace) {
+        std::fprintf(io_->trace, "# summary %s\n", io_summary().c_str());
+        std::fclose(io_->trace);
+        io_->trace = nullptr;
+    }
+}
+
+Kernel::IoStats Kernel::io_stats() const {
+    std::lock_guard<std::mutex> g(io_->mu);
+    return io_->st;
+}
+
+std::string Kernel::io_summary() const {
+    const IoStats s = io_stats();
+    char b[900];
+    int n = std::snprintf(b, sizeof b,
+                          "reads=%llu async=%llu async_stolen=%llu bytes=%llu blocked_ms=%.3f max_stall_ms=%.3f cpu_ms=%.3f "
+                          "max_cpu_ms=%.3f worker_waits=%llu worker_wait_ms=%.3f async_mode=%d zpack=%d prefetch=%d",
+                          (unsigned long long)s.reads, (unsigned long long)s.async_reads,
+                          (unsigned long long)s.async_stolen, (unsigned long long)s.bytes, s.blocked_ns / 1e6,
+                          s.max_blocked_ns / 1e6, s.cpu_ns / 1e6, s.max_cpu_ns / 1e6,
+                          (unsigned long long)s.worker_waits, s.worker_wait_ns / 1e6, s.async_enabled,
+                          s.zpack_enabled, s.prefetch_enabled);
+#if defined(NGB_HAVE_ZSTD)
+    if (io_->zpack && n > 0 && n < static_cast<int>(sizeof b)) {
+        const ZpackStats z = io_->zpack->stats();
+        const uint64_t look = z.cache_hits + z.cache_misses;
+        std::snprintf(b + n, sizeof b - static_cast<size_t>(n),
+                      " zpack_hits=%llu zpack_misses=%llu hit_rate=%.3f demand_decodes=%llu prefetch_decodes=%llu "
+                      "prefetch_used=%llu prefetch_wasted=%llu inflight_waits=%llu inflight_wait_ms=%.3f "
+                      "pattern_hits=%llu evictions=%llu errors=%llu",
+                      (unsigned long long)z.cache_hits, (unsigned long long)z.cache_misses,
+                      look ? double(z.cache_hits) / double(look) : 0.0, (unsigned long long)z.demand_decodes,
+                      (unsigned long long)z.prefetch_decodes, (unsigned long long)z.prefetch_used,
+                      (unsigned long long)z.prefetch_wasted, (unsigned long long)z.inflight_waits,
+                      z.inflight_wait_ns / 1e6, (unsigned long long)z.pattern_hits, (unsigned long long)z.evictions,
+                      (unsigned long long)z.errors);
+    }
+#else
+    (void)n;
+#endif
+    return b;
+}
+
+bool Kernel::io_set_cache_mb(uint32_t general_mb, uint32_t hot_mb) {
+#if defined(NGB_HAVE_ZSTD)
+    if (!io_->zpack || cfg.io_zpack_legacy) return false;
+    io_->zpack->set_cache_budget(static_cast<size_t>(general_mb) << 20, static_cast<size_t>(hot_mb) << 20);
+    cfg.io_cache_mb = general_mb;
+    cfg.io_hot_mb = hot_mb;
+    return true;
+#else
+    (void)general_mb, (void)hot_mb;
+    return false;
+#endif
+}
+
+int64_t Kernel::io_cpu_now() { return thread_cpu_ns(); }
+
+void Kernel::io_record(FileState& f, uint64_t off, uint32_t len, uint32_t got, int64_t blocked_ns, int64_t cpu_ns,
+                       char kind) {
+    {
+        std::lock_guard<std::mutex> g(io_->mu);
+        ++io_->st.reads;
+        if (kind == 'A') ++io_->st.async_reads;
+        io_->st.bytes += got;
+        const uint64_t ns = blocked_ns > 0 ? static_cast<uint64_t>(blocked_ns) : 0;
+        io_->st.blocked_ns += ns;
+        if (ns > io_->st.max_blocked_ns) io_->st.max_blocked_ns = ns;
+        const uint64_t c = cpu_ns > 0 ? static_cast<uint64_t>(cpu_ns) : 0;
+        io_->st.cpu_ns += c;
+        if (c > io_->st.max_cpu_ns) io_->st.max_cpu_ns = c;
+    }
+    if (!io_->trace) return;
+    if (!f.trace_id) {
+        f.trace_id = ++io_->next_trace_id;
+        const std::string& p = f.host_path;
+        const std::string rel = p.compare(0, io_->root.size() + 1, io_->root + "/") == 0 ? p.substr(io_->root.size() + 1) : p;
+        std::fprintf(io_->trace, "F %u %s\n", f.trace_id, rel.c_str());
+    }
+    std::fprintf(io_->trace, "R %llu %u %llu %u %u %lld %c %lld\n", (unsigned long long)(sched.interrupt_time() * 100),
+                 f.trace_id, (unsigned long long)off, len, got, (long long)blocked_ns, kind, (long long)cpu_ns);
+}
+
+NTSTATUS Kernel::read_async(uint32_t h, FileState* f, uint32_t event, uint32_t apc, uint32_t apc_ctx, uint32_t iosb_va,
+                            uint32_t buf, uint32_t len, uint64_t off, uint64_t size) {
+    const auto t0 = std::chrono::steady_clock::now();
+    const int64_t c0 = io_cpu_now();
+    Object* fo = ob.from_handle(h);
+    if (!fo) return st::INVALID_HANDLE;
+    uint32_t ev = 0;
+    if (event) {
+        Object* eo = ob.from_handle(event);
+        if (!eo) return st::INVALID_HANDLE;
+        if (eo->type != ObType::Event) return st::OBJECT_TYPE_MISMATCH;
+        ev = eo->body;
+    }
+    if (iosb_va && !mem.valid(iosb_va, 8)) return st::ACCESS_VIOLATION;
+    auto r = std::make_shared<IoState::Req>();
+    r->file_body = fo->body;
+    r->event_body = ev;
+    r->apc = apc;
+    r->apc_ctx = apc_ctx;
+    r->iosb = iosb_va;
+    r->buf = buf;
+    r->tid = sched.current_thread();
+    r->off = off;
+    r->fd = f->fd;
+    r->want = static_cast<uint32_t>(std::min<uint64_t>(len, size - off));
+    r->data.resize(r->want);
+    ob.reference(r->file_body);  // the handle may close before completion: keep the file (and its fd) alive
+    if (ev) {
+        ob.reference(ev);
+        KeResetEvent(ev);  // NT resets the event when the request is queued
+    }
+    if (iosb_va) {
+        mem.wr32(iosb_va, st::PENDING);
+        mem.wr32(iosb_va + 4, 0);
+    }
+    f->pos = off + r->want;
+    {
+        std::lock_guard<std::mutex> g(io_->mu);
+        r->id = ++io_->next_id;
+        io_->queue.push_back(r);
+    }
+    IVfs* v = &vfs;
+    const IVfs::Fd fd = f->fd;
+    IoState* io = io_.get();
+    const bool posted = io_worker->post(
+        [r, v, fd, io](bool cancelled) {
+            {
+                std::lock_guard<std::mutex> g(io->mu);
+                if (r->started) return;  // the completion point already took it over
+                r->started = true;
+                if (cancelled) {
+                    r->cancelled = r->done = true;
+                    io->cv.notify_all();
+                    return;
+                }
+            }
+            uint32_t got = 0;
+            const auto w0 = std::chrono::steady_clock::now();
+            const VfsError e = v->read(fd, r->off, r->data.data(), r->want, got);
+            const int64_t wns =
+                std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - w0).count();
+            std::lock_guard<std::mutex> g(io->mu);
+            r->work_ns = wns;
+            r->got = got;
+            r->err = e;
+            r->done = true;
+            io->cv.notify_all();
+        },
+        true);
+    if (!posted) {
+        std::lock_guard<std::mutex> g(io_->mu);
+        r->started = r->cancelled = r->done = true;
+    }
+    // At least one clock unit: a zero delay would be a DPC, which can run inside this call (no overlap at all).
+    const int64_t delay = std::max<int64_t>(1, static_cast<int64_t>(cfg.io_async_latency_us) * 10);
+    if (!sched.defer(delay, &Kernel::async_done_cb, this))
+        complete_async_one();  // cannot happen while io_->async holds; complete now rather than never
+    io_record(*f, off, len, r->want,
+              std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count(),
+              io_cpu_now() - c0, 'A');
+    r->trace_id = f->trace_id;
+    return st::PENDING;
+}
+
+void Kernel::async_done_cb(void* kernel) { static_cast<Kernel*>(kernel)->complete_async_one(); }
+
+void Kernel::complete_async_one() {
+    std::shared_ptr<IoState::Req> r;
+    int64_t waited = 0;
+    const int64_t c0 = io_cpu_now();
+    {
+        std::unique_lock<std::mutex> g(io_->mu);
+        if (io_->queue.empty()) return;
+        r = io_->queue.front();
+        io_->queue.pop_front();
+        const auto t0 = std::chrono::steady_clock::now();
+        if (!r->started) {
+            // The worker has not reached it (busy, or not scheduled yet by the host OS): read it here rather than
+            // wait for a thread wake-up. The bytes are the same either way.
+            r->started = true;
+            ++io_->st.async_stolen;
+            g.unlock();
+            uint32_t got = 0;
+            const VfsError e = vfs.read(r->fd, r->off, r->data.data(), r->want, got);
+            g.lock();
+            r->got = got;
+            r->err = e;
+            r->done = true;
+        } else if (!r->done) {
+            // The worker is reading it: the guest-time completion point waits for it (host time only).
+            ++io_->st.worker_waits;
+            const auto w0 = std::chrono::steady_clock::now();
+            io_->cv.wait(g, [&] { return r->done; });
+            io_->st.worker_wait_ns += static_cast<uint64_t>(
+                std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - w0).count());
+        }
+        waited = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count();
+        io_->st.blocked_ns += static_cast<uint64_t>(waited);
+        if (static_cast<uint64_t>(waited) > io_->st.max_blocked_ns) io_->st.max_blocked_ns = static_cast<uint64_t>(waited);
+        ++(r->cancelled ? io_->st.async_cancelled : io_->st.async_completed);
+    }
+    const int64_t cpu = io_cpu_now() - c0;
+    {
+        std::lock_guard<std::mutex> g(io_->mu);
+        io_->st.cpu_ns += static_cast<uint64_t>(cpu > 0 ? cpu : 0);
+        if (cpu > 0 && static_cast<uint64_t>(cpu) > io_->st.max_cpu_ns) io_->st.max_cpu_ns = static_cast<uint64_t>(cpu);
+    }
+    if (io_->trace)
+        std::fprintf(io_->trace, "C %llu %u %lld %lld %u %lld\n", (unsigned long long)(sched.interrupt_time() * 100),
+                     r->trace_id, (long long)waited, (long long)r->work_ns, r->got, (long long)cpu);
+    NTSTATUS status = st::SUCCESS;
+    uint32_t got = 0;
+    if (r->cancelled) {
+        status = st::CANCELLED;
+    } else if (r->err != VfsError::Ok) {
+        status = from_vfs(r->err);
+    } else {
+        got = r->got;
+        uint8_t* dst = got ? mem.ptr(r->buf, got) : nullptr;
+        if (got && !dst) status = st::ACCESS_VIOLATION, got = 0;
+        else if (got) std::memcpy(dst, r->data.data(), got);
+    }
+    if (r->iosb && mem.valid(r->iosb, 8)) {
+        mem.wr32(r->iosb, status);
+        mem.wr32(r->iosb + 4, got);
+    }
+    if (r->event_body) {
+        KeSetEvent(r->event_body, 0, 0);
+        ob.dereference(r->event_body);
+    }
+    if (r->apc) {
+        struct ApcCall {
+            Kernel* k;
+            uint32_t routine, ctx, iosb;
+        };
+        ApcCall* a = new ApcCall{this, r->apc, r->apc_ctx, r->iosb};
+        const bool queued = sched.queue_user_apc(
+            r->tid,
+            [](void* p) {
+                ApcCall* c = static_cast<ApcCall*>(p);
+                const uint32_t args[3] = {c->ctx, c->iosb, 0};  // PIO_APC_ROUTINE(ApcContext, IoStatusBlock, Reserved)
+                Kernel* k = c->k;
+                const uint32_t routine = c->routine;
+                delete c;
+                k->call_guest(routine, args, 3, "NtReadFile APC");
+            },
+            a);
+        if (!queued) {
+            delete a;
+            if (!io_->apc_warned) {
+                io_->apc_warned = true;
+                diag.error("NtReadFile: APC completion routine " + hex32(r->apc) +
+                           " could not be queued (the scheduler has no user APCs); the read completed without it");
+            }
+        }
+    }
+    ob.dereference(r->file_body);
+#if defined(NGB_HAVE_ZSTD)
+    if (io_->zpack) io_->zpack->flush_diag();
+#endif
 }
 
 }  // namespace ngb::kshim
