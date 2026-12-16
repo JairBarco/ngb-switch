@@ -82,7 +82,25 @@ int main() {
                         img.w, img.h, cr.max_delta, cr.over_tolerance);
             if (!ok) ++failed;
         }
+        // MSAA 4x: the same scenes, resolved at the flip; interiors unchanged, edges smoothed (pixel budget).
         q.scale = 1.0;
+        q.msaa = 4;
+        vk.set_quality(q);
+        for (ngbt_nv::Stream& s : ngbt_nv::all_scenes()) {
+            Image img, gold;
+            std::vector<std::uint8_t> bytes;
+            bool ok = ngbt_nv::run(s, vk, &img) && read_file_bytes("../gfx/golden/" + s.name + ".pam", &bytes) &&
+                      decode_pam(bytes, &gold);
+            CompareResult cr;
+            if (ok) {
+                cr = compare_images(img, gold, nullptr, 24);
+                ok = !cr.size_mismatch && cr.over_tolerance <= static_cast<std::size_t>(ngbt_nv::kW * ngbt_nv::kH / 20);
+            }
+            std::printf("  msaa %dx %s: %s (max delta %d, pixels over 24: %zu)\n", vk.samples(), s.name.c_str(),
+                        ok ? "ok" : "FAIL", cr.max_delta, cr.over_tolerance);
+            if (!ok) ++failed;
+        }
+        q.msaa = 1;
         q.anisotropy = 16;
         vk.set_quality(q);
         ngbt_nv::Stream s = ngbt_nv::scene_mip_yuv();

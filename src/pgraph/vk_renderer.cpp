@@ -78,7 +78,64 @@ void VkNvRenderer::set_quality(const gfx::NvQuality& q) {
     gfx::NvQuality n = q;
     n.scale = std::max(0.5, std::min(3.0, q.scale));
     n.anisotropy = std::max(1, std::min(16, q.anisotropy));
+    n.msaa = q.msaa >= 4 ? 4 : q.msaa >= 2 ? 2 : 1;
     quality_ = n;   // render targets follow at their next use (target()/zeta() compare sizes)
+    samples_ = VK_SAMPLE_COUNT_1_BIT;
+    for (VkSampleCountFlagBits c : {VK_SAMPLE_COUNT_4_BIT, VK_SAMPLE_COUNT_2_BIT})
+        if (static_cast<int>(c) <= n.msaa && (ms_supported_ & c)) {
+            samples_ = c;
+            break;
+        }
+}
+
+// MSAA (F2): draws go to a multisampled image of the target's size; the 1x target receives a resolve at a flip
+// (snapshot/read), so presentation and readback are unchanged. Off: the 1x target itself.
+VkNvRenderer::Img* VkNvRenderer::draw_target(const NvSurface& s) {
+    Img* one = target(s);
+    if (!one || samples_ == VK_SAMPLE_COUNT_1_BIT) return one;
+    auto it = mstargets_.find(s.color_offset);
+    if (it != mstargets_.end() && (it->second.w != one->w || it->second.h != one->h || it->second.samples != samples_)) {
+        wait_idle();
+        destroy_image(it->second);
+        mstargets_.erase(it);
+        it = mstargets_.end();
+    }
+    if (it == mstargets_.end()) {
+        Img im;
+        if (!create_image(one->w, one->h, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
+                                              VK_IMAGE_USAGE_TRANSFER_DST_BIT,
+                          &im, kFormat, 1, samples_))
+            return nullptr;
+        it = mstargets_.emplace(s.color_offset, im).first;
+        if (!begin_cmd()) return nullptr;
+        end_pass();
+        barrier(it->second, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+        const VkClearColorValue black{{0.0f, 0.0f, 0.0f, 1.0f}};
+        const VkImageSubresourceRange rng{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+        vk_.CmdClearColorImage(cmd_, it->second.img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &black, 1, &rng);
+        barrier(it->second, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+    }
+    return &it->second;
+}
+
+bool VkNvRenderer::resolve(const NvSurface& s) {
+    auto ms = mstargets_.find(s.color_offset);
+    auto one = targets_.find(s.color_offset);
+    if (ms == mstargets_.end() || one == targets_.end() || !ms->second.ms_dirty) return true;
+    if (ms->second.w != one->second.w || ms->second.h != one->second.h) return true;
+    if (!begin_cmd()) return false;
+    end_pass();
+    barrier(ms->second, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+    barrier(one->second, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+    VkImageResolve rs{};
+    rs.srcSubresource = rs.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+    rs.extent = {static_cast<std::uint32_t>(one->second.w), static_cast<std::uint32_t>(one->second.h), 1};
+    vk_.CmdResolveImage(cmd_, ms->second.img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, one->second.img,
+                        VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &rs);
+    barrier(ms->second, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+    barrier(one->second, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+    ms->second.ms_dirty = false;
+    return true;
 }
 
 VkShared VkNvRenderer::shared() const {
@@ -209,6 +266,7 @@ bool VkNvRenderer::init_common() {
     vk_.GetPhysicalDeviceProperties(phys_, &props);
     dev_name_ = props.deviceName;
     max_aniso_ = props.limits.maxSamplerAnisotropy;
+    ms_supported_ = props.limits.framebufferColorSampleCounts & props.limits.framebufferDepthSampleCounts;
     ubo_align_ = std::max<VkDeviceSize>(props.limits.minUniformBufferOffsetAlignment, 16);
     vk_.GetPhysicalDeviceMemoryProperties(phys_, &memp_);
     // Z24S8 surfaces: D24S8 where the device renders to it, else D32S8 (Apple GPUs have no D24S8).
@@ -338,6 +396,7 @@ void VkNvRenderer::close() {
         for (auto& p : pipes_) vk_.DestroyPipeline(dev_, p.second, nullptr);
         for (auto& s : samplers_) vk_.DestroySampler(dev_, s.second, nullptr);
         for (auto& t : targets_) destroy_image(t.second);
+        for (auto& t : mstargets_) destroy_image(t.second);
         for (auto& t : zetas_) destroy_image(t.second);
         for (auto& p : present_) destroy_image(p);
         for (auto& r : rpz_) vk_.DestroyRenderPass(dev_, r.second, nullptr);
@@ -364,6 +423,7 @@ void VkNvRenderer::close() {
     pipes_.clear();
     samplers_.clear();
     targets_.clear();
+    mstargets_.clear();
     zetas_.clear();
     rpz_.clear();
     textures_.clear();
@@ -424,7 +484,8 @@ void VkNvRenderer::destroy_buffer(Buffer& b) {
     b = Buffer{};
 }
 
-bool VkNvRenderer::create_image(int w, int h, VkImageUsageFlags usage, Img* im, VkFormat fmt, int levels) {
+bool VkNvRenderer::create_image(int w, int h, VkImageUsageFlags usage, Img* im, VkFormat fmt, int levels,
+                                VkSampleCountFlagBits samples) {
     im->format = fmt;
     im->aspect = VK_IMAGE_ASPECT_COLOR_BIT;
     if (fmt == VK_FORMAT_D16_UNORM || fmt == VK_FORMAT_D32_SFLOAT) im->aspect = VK_IMAGE_ASPECT_DEPTH_BIT;
@@ -436,7 +497,8 @@ bool VkNvRenderer::create_image(int w, int h, VkImageUsageFlags usage, Img* im, 
     ii.extent = {static_cast<std::uint32_t>(w), static_cast<std::uint32_t>(h), 1};
     ii.mipLevels = static_cast<std::uint32_t>(levels);
     ii.arrayLayers = 1;
-    ii.samples = VK_SAMPLE_COUNT_1_BIT;
+    ii.samples = samples;
+    im->samples = samples;
     ii.tiling = VK_IMAGE_TILING_OPTIMAL;
     ii.usage = usage;
     ii.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
@@ -461,7 +523,8 @@ bool VkNvRenderer::create_image(int w, int h, VkImageUsageFlags usage, Img* im, 
     im->layout = VK_IMAGE_LAYOUT_UNDEFINED;
     if (usage & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT) {
         VkFramebufferCreateInfo fi{VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO};
-        fi.renderPass = rp_;
+        fi.renderPass = render_pass_for(VK_FORMAT_UNDEFINED, samples);
+        if (!fi.renderPass) return false;
         fi.attachmentCount = 1;
         fi.pAttachments = &im->view;
         fi.width = static_cast<std::uint32_t>(w);
@@ -479,13 +542,14 @@ void VkNvRenderer::destroy_image(Img& im) {
     for (auto& f : im.fbz) vk_.DestroyFramebuffer(dev_, f.second, nullptr);
     // A zeta image going away: drop the colour targets' framebuffers that use it.
     if (im.aspect != VK_IMAGE_ASPECT_COLOR_BIT && im.view)
-        for (auto& t : targets_) {
-            auto f = t.second.fbz.find(im.view);
-            if (f != t.second.fbz.end()) {
-                vk_.DestroyFramebuffer(dev_, f->second, nullptr);
-                t.second.fbz.erase(f);
+        for (auto* m : {&targets_, &mstargets_})
+            for (auto& t : *m) {
+                auto f = t.second.fbz.find(im.view);
+                if (f != t.second.fbz.end()) {
+                    vk_.DestroyFramebuffer(dev_, f->second, nullptr);
+                    t.second.fbz.erase(f);
+                }
             }
-        }
     if (im.fb) vk_.DestroyFramebuffer(dev_, im.fb, nullptr);
     if (im.view) vk_.DestroyImageView(dev_, im.view, nullptr);
     if (im.img) vk_.DestroyImage(dev_, im.img, nullptr);
@@ -522,12 +586,14 @@ void VkNvRenderer::end_pass() {
     }
 }
 
-VkRenderPass VkNvRenderer::render_pass_for(VkFormat zf) {
-    auto it = rpz_.find(zf);
+VkRenderPass VkNvRenderer::render_pass_for(VkFormat zf, VkSampleCountFlagBits samples) {
+    if (zf == VK_FORMAT_UNDEFINED && samples == VK_SAMPLE_COUNT_1_BIT) return rp_;
+    const std::uint64_t key = static_cast<std::uint64_t>(zf) | static_cast<std::uint64_t>(samples) << 32;
+    auto it = rpz_.find(key);
     if (it != rpz_.end()) return it->second;
     VkAttachmentDescription att[2]{};
     att[0].format = kFormat;
-    att[0].samples = VK_SAMPLE_COUNT_1_BIT;
+    att[0].samples = samples;
     att[0].loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
     att[0].storeOp = VK_ATTACHMENT_STORE_OP_STORE;
     att[0].stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
@@ -544,9 +610,9 @@ VkRenderPass VkNvRenderer::render_pass_for(VkFormat zf) {
     sub.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
     sub.colorAttachmentCount = 1;
     sub.pColorAttachments = &cref;
-    sub.pDepthStencilAttachment = &zref;
+    sub.pDepthStencilAttachment = zf != VK_FORMAT_UNDEFINED ? &zref : nullptr;
     VkRenderPassCreateInfo rpi{VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO};
-    rpi.attachmentCount = 2;
+    rpi.attachmentCount = zf != VK_FORMAT_UNDEFINED ? 2 : 1;
     rpi.pAttachments = att;
     rpi.subpassCount = 1;
     rpi.pSubpasses = &sub;
@@ -556,7 +622,7 @@ VkRenderPass VkNvRenderer::render_pass_for(VkFormat zf) {
         fail("vkCreateRenderPass (depth)", r);
         return VK_NULL_HANDLE;
     }
-    rpz_.emplace(zf, rp);
+    rpz_.emplace(key, rp);
     return rp;
 }
 
@@ -565,11 +631,12 @@ bool VkNvRenderer::begin_pass(Img* tgt, Img* z) {
     end_pass();
     barrier(*tgt, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
     VkRenderPassBeginInfo rb{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
-    rb.renderPass = rp_;
+    rb.renderPass = render_pass_for(VK_FORMAT_UNDEFINED, tgt->samples);
     rb.framebuffer = tgt->fb;
+    if (tgt->samples != VK_SAMPLE_COUNT_1_BIT) tgt->ms_dirty = true;
     if (z) {
         barrier(*z, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
-        rb.renderPass = render_pass_for(z->format);
+        rb.renderPass = render_pass_for(z->format, tgt->samples);
         if (!rb.renderPass) return false;
         VkFramebuffer& fb = tgt->fbz[z->view];
         if (!fb) {
@@ -609,7 +676,8 @@ VkNvRenderer::Img* VkNvRenderer::zeta(const NvSurface& s) {
     if (f == VK_FORMAT_UNDEFINED) return nullptr;
     auto it = zetas_.find(s.zeta_offset);
     const int zw = scaled(s.w), zh = scaled(s.h);
-    if (it != zetas_.end() && (it->second.w != zw || it->second.h != zh || it->second.format != f)) {
+    if (it != zetas_.end() &&
+        (it->second.w != zw || it->second.h != zh || it->second.format != f || it->second.samples != samples_)) {
         wait_idle();
         destroy_image(it->second);
         zetas_.erase(it);
@@ -617,7 +685,8 @@ VkNvRenderer::Img* VkNvRenderer::zeta(const NvSurface& s) {
     }
     if (it == zetas_.end()) {
         Img im;
-        if (!create_image(zw, zh, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, &im, f))
+        if (!create_image(zw, zh, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, &im, f, 1,
+                          samples_))
             return nullptr;
         it = zetas_.emplace(s.zeta_offset, im).first;
         if (!begin_cmd()) return nullptr;
@@ -768,7 +837,8 @@ VkPipeline VkNvRenderer::pipeline(const PipeKey& k) {
     rs.frontFace = (zk & (1ull << 45)) ? VK_FRONT_FACE_COUNTER_CLOCKWISE : VK_FRONT_FACE_CLOCKWISE;
     rs.lineWidth = 1.0f;
     VkPipelineMultisampleStateCreateInfo ms{VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
-    ms.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
+    const VkSampleCountFlagBits psamples = static_cast<VkSampleCountFlagBits>(std::get<7>(k));
+    ms.rasterizationSamples = psamples;
     VkPipelineColorBlendAttachmentState ba{};
     ba.blendEnable = std::get<0>(k) ? VK_TRUE : VK_FALSE;
     ba.srcColorBlendFactor = ba.srcAlphaBlendFactor = blend_factor(std::get<1>(k));
@@ -814,10 +884,10 @@ VkPipeline VkNvRenderer::pipeline(const PipeKey& k) {
     gi.pColorBlendState = &cb;
     gi.pDynamicState = &ds;
     gi.layout = pl_;
-    gi.renderPass = rp_;
+    gi.renderPass = render_pass_for(VK_FORMAT_UNDEFINED, psamples);
     if (zfmt) {
         gi.pDepthStencilState = &dss;
-        gi.renderPass = render_pass_for(zeta_vk_format(zfmt));
+        gi.renderPass = render_pass_for(zeta_vk_format(zfmt), psamples);
         if (!gi.renderPass) return VK_NULL_HANDLE;
     }
     VkPipeline p = VK_NULL_HANDLE;
@@ -943,7 +1013,7 @@ void VkNvRenderer::draw_internal(const NvSurface& s, const NvDrawState& st, cons
         textures_.clear();
     }
     if (!begin_cmd()) return;
-    Img* tgt = target(s);
+    Img* tgt = draw_target(s);
     if (!tgt) return;
     Img* zt = zeta(s);
     // Textures first (uploads end the render pass).
@@ -981,7 +1051,7 @@ void VkNvRenderer::draw_internal(const NvSurface& s, const NvDrawState& st, cons
                   static_cast<std::uint64_t>(z.op_zfail & 7) << 36 | static_cast<std::uint64_t>(z.op_zpass & 7) << 39;
     }
     const PipeKey key{st.blend.enable, st.blend.sfactor, st.blend.dfactor, st.blend.equation, st.color_mask, zk,
-                      zt ? s.zeta_format : 0u};
+                      zt ? s.zeta_format : 0u, static_cast<unsigned>(tgt->samples)};
     VkPipeline pipe = pipeline(key);
     if (!pipe) return;
     // Scissor first: an empty one draws nothing, so nothing is written into the rings for it.
@@ -1095,7 +1165,7 @@ void VkNvRenderer::clear_zs(const NvSurface& s, const IRect& rect, bool depth, f
     const int x0 = std::max(0, rect.x0), y0 = std::max(0, rect.y0), x1 = std::min(s.w, rect.x1), y1 = std::min(s.h, rect.y1);
     if (x0 >= x1 || y0 >= y1) return;
     if (!begin_cmd()) return;
-    Img* tgt = target(s);
+    Img* tgt = draw_target(s);
     Img* zt = tgt ? zeta(s) : nullptr;
     if (!zt || !begin_pass(tgt, zt)) return;
     const double sx = static_cast<double>(tgt->w) / s.w, sy = static_cast<double>(tgt->h) / s.h;
@@ -1115,7 +1185,7 @@ void VkNvRenderer::clear_zs(const NvSurface& s, const IRect& rect, bool depth, f
 }
 
 bool VkNvRenderer::snapshot(const NvSurface& s, GpuFrame* out, VkImage avoid) {
-    if (!ok_) return false;
+    if (!ok_ || !resolve(s)) return false;
     auto it = targets_.find(s.color_offset);
     if (it == targets_.end()) return false;
     Img& src = it->second;
@@ -1173,7 +1243,7 @@ bool VkNvRenderer::read_snapshot(const GpuFrame& f, gfx::Image* out) {
 }
 
 bool VkNvRenderer::read(const NvSurface& s, gfx::Image* out) {
-    if (!ok_) return false;
+    if (!ok_ || !resolve(s)) return false;
     auto it = targets_.find(s.color_offset);
     if (it == targets_.end()) return false;
     if (!copy_to_buffer(it->second, out)) return false;

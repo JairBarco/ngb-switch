@@ -136,6 +136,7 @@ int main(int argc, char** argv) {
     bool crash_handler = std::getenv("NGB_CRASH_HANDLER") && std::strcmp(std::getenv("NGB_CRASH_HANDLER"), "0") != 0;
     std::string log_path;
     unsigned frames_every = 0;  // --frames N: render through PGRAPH and write every Nth presented frame (local only)
+    unsigned overlay_chord_frame = 0;  // --overlay-chord-frame K: hold Minus+R from presented frame K (overlay check)
     std::string frames_dir = std::string(std::getenv("HOME") ? std::getenv("HOME") : "") + "/ngb-local/host-boot/frames";
     for (int i = 1; i < argc; ++i) {
         const std::string a = argv[i];
@@ -148,6 +149,7 @@ int main(int argc, char** argv) {
         else if (a == "--no-fault-handler") o.fault_handler = false;
         else if (a == "--input-script" && v) setenv("NGB_INPUT_SCRIPT", argv[++i], 1);
         else if (a == "--frames" && v) frames_every = static_cast<unsigned>(std::atoi(argv[++i]));
+        else if (a == "--overlay-chord-frame" && v) overlay_chord_frame = static_cast<unsigned>(std::atoi(argv[++i]));
         else if (a == "--frames-dir" && v) frames_dir = argv[++i];
         else if (a == "--no-entry-checkpoints") o.entry_checkpoints = false;
         else if (a == "--crash-handler") crash_handler = true;
@@ -190,7 +192,7 @@ int main(int argc, char** argv) {
         else {
             std::fprintf(stderr, "usage: %s --xbe <default.xbe> --root <dir with game/> [--time-limit-ms N] "
                                  "[--log <file>] [--no-fault-handler] [--crash-handler] [--dump va,...] "
-                                 "[--frames N [--frames-dir <dir>]] [--sample-ms N]\n", argv[0]);
+                                 "[--frames N [--frames-dir <dir>] [--overlay-chord-frame K]] [--sample-ms N]\n", argv[0]);
             return 2;
         }
     }
@@ -221,7 +223,12 @@ int main(int argc, char** argv) {
     static std::unique_ptr<ngb::pgraph::HostFrames> frames;
     if (frames_every) {
         std::string err;
-        frames = ngb::pgraph::HostFrames::start({frames_dir, frames_every, 50}, &err);
+        ngb::pgraph::HostFrames::Options fo;
+        fo.dir = frames_dir;
+        fo.every = frames_every;
+        fo.flip_wait_ms = 50;
+        fo.overlay_chord_frame = overlay_chord_frame;
+        frames = ngb::pgraph::HostFrames::start(fo, &err);
         if (!frames) {
             std::fprintf(stderr, "--frames: %s\n", err.c_str());
             return 2;

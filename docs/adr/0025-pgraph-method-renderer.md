@@ -175,3 +175,33 @@ Closes GFX-13 and the F3 part of R-08 (overlay composited on the GPU, M6-4).
   reference, and the test checks that reference against the stored file. Apple M1: max delta 0 for the overlay and
   1 for the scaled output.
 - Console and emulator: **not run** (unverified).
+
+## Amendment 7: settings drive renderer quality (R-08 / F2) (2026-12-16, standing policy)
+
+`gfx::NvRenderer::set_quality(NvQuality)`, implemented by `VkNvRenderer` (the CPU reference renderer stays at 1x):
+- **Internal resolution:** every colour and depth target is the guest surface size times `scale` (0.5 to 3, clamped
+  to 4096). Scissors and depth clears are scaled edge by edge. Vertices are already in clip space, so the viewport
+  follows the target. The game NRO takes the scale from the active profile's render height over the title's 480 lines:
+  handheld 720p is 1.5 (960x720), docked 1080p is 2.25 (1440x1080). The presenter scales the result to the output
+  (zero-copy blit, linear filter). Limits: render-to-texture and surface readback into guest memory are not
+  implemented, so the scaled targets never have to be resampled for the title (RENDERER.md §9-10 still apply when
+  they arrive).
+- **Anisotropic filtering:** 2 to 16 on samplers the title made trilinear (linear minification, linear between mip
+  levels, more than one level), capped at the device limit. Other samplers (UI, point-sampled) keep the title's
+  settings. The Switch `VkBackend` enables `samplerAnisotropy` when the device offers it.
+- **MSAA 2x/4x** (the highest the device supports for colour and depth up to the request): draws go to a
+  multisampled colour and depth pair per target, resolved into the 1x target only at a flip (`snapshot`/`read`), so
+  presentation, readback and the zero-copy path are unchanged. Pipelines and render passes are keyed by sample count.
+  FXAA (a cheaper post-AA) is not implemented; it stays an M7 item.
+- **Apply classes (ADR 0002):** all three are LIVE and take effect at the next flip (`GameFrames::set_quality` is
+  applied by the render thread after the frame's snapshot), so no frame is drawn half at one setting. A scale or
+  sample-count change re-creates each target at its next use; its contents are lost until the title's next clear.
+  An anisotropy change only selects other samplers. The game NRO re-applies on every settings apply and on a
+  docked/handheld change (`RENDER_QUALITY` milestone).
+- **Lower detail under load:** not a renderer setting. It is a game-side hook (ADR 0002 §4) that stays with the
+  recompilation work.
+- **Tests (synthetic):** every Kelvin stream at 2x, box-downscaled, against the 1x goldens; every stream with MSAA 4x
+  against the goldens (only edges differ); anisotropy 16 on the mipmapped stream; the GameFrames quality change
+  takes effect at the flip boundary. Host harness: `NGB_PGRAPH_SCALE`, `NGB_PGRAPH_ANISO`, `NGB_PGRAPH_MSAA`, and
+  `--overlay-chord-frame K` (holds Minus+R, runs the settings overlay and draws it on the GPU; counts only). Costs on
+  the Switch are **unmeasured** (SETTINGS_GFX_MATRIX.md §4).

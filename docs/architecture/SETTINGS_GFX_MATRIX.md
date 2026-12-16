@@ -137,3 +137,16 @@ Column guide:
    - Publish the numbers with clocks in `docs/perf/` (owned by `perf-engineer`).
    - Logs, captures and screenshots of the game stay outside the repo.
 3. A setting's default changes only when there is a measured number, never from an estimate alone.
+
+## 5. Implementation status (2026-12-16)
+
+Implemented in the method renderer (ADR 0025 amendment 7), host-tested with synthetic streams, costs on the Switch
+**unmeasured**:
+- Render scale / internal resolution: the active profile's render height over 480 (720p handheld = 1.5, 1080p
+  docked = 2.25, higher where the profile asks). LIVE, next frame.
+- Anisotropic filtering 2x-16x on trilinear samplers. LIVE, next frame.
+- MSAA 2x/4x, resolved at the flip. LIVE, next frame (targets and pipelines re-created; expect a hitch on change).
+- Output and upscale: the zero-copy present blits the scene to the swapchain with a linear filter (amendment 6).
+
+Not yet: FXAA/SMAA, sharp bilinear/FSR upscale, LOD bias at scale, shadow resolution, bloom modes, aspect/HUD
+options, and dynamic resolution. These need the D3D-capture renderer or game-side hooks.

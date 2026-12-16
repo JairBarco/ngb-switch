@@ -80,6 +80,7 @@ public:
     // (its contents are lost: the title's next clear repaints it); an anisotropy change only selects other samplers.
     void set_quality(const gfx::NvQuality& q) override;
     const gfx::NvQuality& quality() const { return quality_; }
+    int samples() const { return static_cast<int>(samples_); }   // MSAA in effect (1 = off)
     float max_anisotropy() const { return max_aniso_; }
 
     // Readback-free present: copies the surface into the next present image on the GPU and waits for the work
@@ -124,16 +125,25 @@ private:
         VkImageLayout layout = VK_IMAGE_LAYOUT_UNDEFINED;
         VkImageAspectFlags aspect = VK_IMAGE_ASPECT_COLOR_BIT;
         VkFormat format = VK_FORMAT_R8G8B8A8_UNORM;
+        VkSampleCountFlagBits samples = VK_SAMPLE_COUNT_1_BIT;
+        bool ms_dirty = false;   // multisampled colour target drawn since its last resolve
         std::map<VkImageView, VkFramebuffer> fbz;  // colour targets: framebuffers with a zeta view
     };
-    // blend enable, sfactor, dfactor, equation, colour mask, depth/stencil/raster bits, zeta format (0 = none).
-    using PipeKey = std::tuple<bool, std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t, std::uint64_t, unsigned>;
+    // blend enable, sfactor, dfactor, equation, colour mask, depth/stencil/raster bits, zeta format (0 = none),
+    // samples per pixel.
+    using PipeKey =
+        std::tuple<bool, std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t, std::uint64_t, unsigned, unsigned>;
 
     bool fail(const char* step, VkResult r);
     bool init_common();
     bool create_buffer(VkDeviceSize size, VkBufferUsageFlags usage, Buffer* b);
     void destroy_buffer(Buffer& b);
-    bool create_image(int w, int h, VkImageUsageFlags usage, Img* im, VkFormat fmt = VK_FORMAT_R8G8B8A8_UNORM, int levels = 1);
+    bool create_image(int w, int h, VkImageUsageFlags usage, Img* im, VkFormat fmt = VK_FORMAT_R8G8B8A8_UNORM, int levels = 1,
+                      VkSampleCountFlagBits samples = VK_SAMPLE_COUNT_1_BIT);
+    // The image draws go to: the multisampled colour target when MSAA is on (resolved into target() at a flip), else
+    // target() itself.
+    Img* draw_target(const gfx::NvSurface& s);
+    bool resolve(const gfx::NvSurface& s);
     void destroy_image(Img& im);
     std::uint32_t memory_type(std::uint32_t bits, VkMemoryPropertyFlags want);
     Img* target(const gfx::NvSurface& s);
@@ -162,7 +172,7 @@ private:
 #define NGB_PG_DEVICE_FNS(X)                                                                                           \
     X(DestroyDevice) X(GetDeviceQueue) X(DeviceWaitIdle) X(QueueSubmit) X(QueueWaitIdle) X(CreateCommandPool)           \
     X(DestroyCommandPool) X(AllocateCommandBuffers) X(ResetCommandBuffer) X(BeginCommandBuffer) X(EndCommandBuffer)     \
-    X(CmdPipelineBarrier) X(CmdCopyBufferToImage) X(CmdCopyImageToBuffer) X(CmdCopyImage) X(CmdBeginRenderPass) X(CmdEndRenderPass)    \
+    X(CmdPipelineBarrier) X(CmdCopyBufferToImage) X(CmdCopyImageToBuffer) X(CmdCopyImage) X(CmdResolveImage) X(CmdBeginRenderPass) X(CmdEndRenderPass)    \
     X(CmdBindPipeline) X(CmdBindDescriptorSets) X(CmdBindVertexBuffers) X(CmdDraw) X(CmdSetViewport) X(CmdSetScissor)   \
     X(CmdPushConstants) X(CmdClearColorImage) X(CmdClearDepthStencilImage) X(CmdClearAttachments) X(CreateFence) X(DestroyFence) X(WaitForFences) X(ResetFences)            \
     X(CreateBuffer) X(DestroyBuffer) X(GetBufferMemoryRequirements) X(AllocateMemory) X(FreeMemory)                     \
@@ -198,8 +208,9 @@ private:
     Img* pass_z_ = nullptr;  // its zeta attachment (null: colour-only pass)
     VkRenderPass rp_ = VK_NULL_HANDLE;
     VkFormat fmt_z24s8_ = VK_FORMAT_UNDEFINED;
-    std::map<VkFormat, VkRenderPass> rpz_;  // colour + depth/stencil, per depth format
-    VkRenderPass render_pass_for(VkFormat zf);
+    std::map<std::uint64_t, VkRenderPass> rpz_;   // keyed by depth format | samples << 32
+    // Colour (+ depth/stencil when zf is not UNDEFINED) at `samples`; rp_ is the 1x colour-only pass.
+    VkRenderPass render_pass_for(VkFormat zf, VkSampleCountFlagBits samples = VK_SAMPLE_COUNT_1_BIT);
     VkDescriptorSetLayout dsl_ = VK_NULL_HANDLE;
     VkPipelineLayout pl_ = VK_NULL_HANDLE;
     VkDescriptorPool dpool_ = VK_NULL_HANDLE;
@@ -257,6 +268,9 @@ private:
     VkResult fatal_ = VK_SUCCESS, inject_ = VK_SUCCESS;
     Img dummy_;
     std::map<std::uint32_t, Img> targets_;
+    std::map<std::uint32_t, Img> mstargets_;   // multisampled colour, per colour offset (MSAA on)
+    VkSampleCountFlagBits samples_ = VK_SAMPLE_COUNT_1_BIT;   // from quality_.msaa and the device limits
+    VkSampleCountFlags ms_supported_ = VK_SAMPLE_COUNT_1_BIT;
     std::map<std::uint32_t, Img> zetas_;
     Img present_[kPresentImages];
     std::uint64_t present_seq_ = 0;

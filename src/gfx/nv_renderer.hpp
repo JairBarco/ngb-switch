@@ -116,7 +116,10 @@ struct NvDrawState {
 struct NvQuality {
     double scale = 1.0;   // internal resolution: render targets are the guest surface size times this (0.5..3)
     int anisotropy = 1;   // 1 = the game's sampler; 2..16 on linear-mipmapped samplers where the device supports it
-    bool operator==(const NvQuality& o) const { return scale == o.scale && anisotropy == o.anisotropy; }
+    int msaa = 1;         // samples per pixel: 1, 2 or 4 (the highest the device supports up to this)
+    bool operator==(const NvQuality& o) const {
+        return scale == o.scale && anisotropy == o.anisotropy && msaa == o.msaa;
+    }
     bool operator!=(const NvQuality& o) const { return !(*this == o); }
 };
 

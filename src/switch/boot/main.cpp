@@ -250,9 +250,10 @@ int main(int argc, char** argv) {
         gfx::NvQuality q;
         q.scale = g.render_height > 0 ? g.render_height / 480.0 : 1.0;
         q.anisotropy = g.profile.anisotropic;
+        q.msaa = g.profile.msaa == settings::MsaaMode::X4 ? 4 : g.profile.msaa == settings::MsaaMode::X2 ? 2 : 1;
         frames.set_quality(q);
-        char b[96];
-        std::snprintf(b, sizeof b, "scale=%.3f anisotropy=%d renderer=%s", q.scale, q.anisotropy,
+        char b[112];
+        std::snprintf(b, sizeof b, "scale=%.3f anisotropy=%d msaa=%d renderer=%s", q.scale, q.anisotropy, q.msaa,
                       boot::GameFrames::kind_name(frames.kind()));
         milestone("RENDER_QUALITY", b);
     };
