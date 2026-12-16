@@ -35,7 +35,7 @@ struct Capabilities {
 
 enum class Field : int {
     // global
-    Language, ProfileSelect, PerfOverlay, LargeText, HighContrast, Layout, DeadzoneLeft, DeadzoneRight, Rumble,
+    Language, GameLanguage, ProfileSelect, PerfOverlay, LargeText, HighContrast, Layout, DeadzoneLeft, DeadzoneRight, Rumble,
     Hud, MasterVolume, CameraSens, InvertY,
     // per profile
     ResPreset, ResScale, Aniso, Shadows, Bloom, PostProcessing, Widescreen, FpsMode, VSync, Msaa, LowerDetail,

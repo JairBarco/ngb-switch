@@ -64,6 +64,18 @@ namespace ngb::overlay {
     X(LangAuto, "Automatic", "Automático") \
     X(LangEn, "English", "English") \
     X(LangEs, "Español", "Español") \
+    X(GameLanguage, "Game language", "Idioma del juego") \
+    X(GameLangAuto, "Automatic (system)", "Automático (sistema)") \
+    X(GameLangEnglish, "English", "Inglés") \
+    X(GameLangJapanese, "Japanese", "Japonés") \
+    X(GameLangGerman, "German", "Alemán") \
+    X(GameLangFrench, "French", "Francés") \
+    X(GameLangSpanish, "Spanish", "Español") \
+    X(GameLangItalian, "Italian", "Italiano") \
+    X(GameLangKorean, "Korean", "Coreano") \
+    X(GameLangChinese, "Chinese (Trad.)", "Chino (trad.)") \
+    X(GameLangPortuguese, "Portuguese", "Portugués") \
+    X(GameLangHelp, "Applies after restart. If the disc lacks it, the game uses its own default.", "Se aplica al reiniciar. Si el disco no la incluye, el juego usa la suya por defecto.") \
     X(ProfileSelect, "Profile in use", "Perfil en uso") \
     X(ProfileAuto, "Automatic", "Automático") \
     X(LargeText, "Large text", "Texto grande") \
