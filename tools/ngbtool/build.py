@@ -75,6 +75,7 @@ class Options:
     switch_src: str = paths.REPO_ROOT
     game_files_mode: str = "copy"
     nro: Optional[str] = None
+    vulkan: Optional[bool] = None   # --vulkan / --no-vulkan; None = NGB_VULKAN or auto (switchbuild.plan_vulkan)
     env: Dict[str, str] = field(default_factory=lambda: dict(os.environ))
 
 
@@ -400,7 +401,8 @@ def run_apply(ctx):
 def fp_switch(ctx):
     return {**fp_chain(ctx), "apply": ctx.state["stages"].get("apply-annotations", {}).get("fingerprint"),
             "makefile": _lock_digest(os.path.join(ctx.o.switch_src, "Makefile")),
-            "src": _tree_digest(os.path.join(ctx.o.switch_src, "src"))}
+            "src": _tree_digest(os.path.join(ctx.o.switch_src, "src")),
+            "vulkan": switchbuild.want_vulkan(ctx.o.vulkan, ctx.o.env)}
 
 
 def _tree_digest(root: str) -> str:
@@ -426,7 +428,8 @@ def run_switch(ctx):
     kit = ctx.outputs("fetch-recompiler").get("toolkit") or ""
     try:
         return switchbuild.build(ctx.o.switch_src, ctx.path("build"), gen, kit, jobs, env,
-                                 ctx.path("logs", "switch-build.log"), lambda m: ctx.log("  " + m))
+                                 ctx.path("logs", "switch-build.log"), lambda m: ctx.log("  " + m),
+                                 vulkan=ctx.o.vulkan)
     except switchbuild.ToolchainMissing as e:
         raise ToolchainMissing(str(e))
     except switchbuild.NotWired as e:

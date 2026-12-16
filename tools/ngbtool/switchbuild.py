@@ -23,6 +23,16 @@ What it runs (ADR 0006 owns the toolchain, ADR 0010 the driver):
    NGB_GEN_DIR). Until it does, the stage stops with NotWired (exit 6), because a build without gen/ would only
    produce the hello-world NRO.
 4. `<tree>/ngb-switch.nro` is copied to `<out>/build/ngb-switch.nro`, where stage package looks for it.
+5. Vulkan (`ngb build --vulkan` / `--no-vulkan`, or NGB_VULKAN=1/0; default: auto). With Vulkan the make gets
+   NGB_VULKAN=1 (VkBackend presenter on NXVK, ADR 0024) and, when glslangValidator is on PATH (or GLSLANG=<path>),
+   NGB_SPV_DIR=spv with the renderer's SPIR-V headers generated into the staged tree by scripts/gen-pgraph-spv.sh
+   (the Vulkan renderer, ADR 0025; without them the game NRO renders on the CPU reference renderer). It needs NXVK:
+   - docker: the NXVK image NGB_NXVK_DOCKER_IMAGE (default NXVK_IMAGE below, built from docker/Dockerfile) replaces
+     the plain image, unless NGB_DEVKIT_DOCKER_IMAGE names an image explicitly (then that one is used as is);
+   - native: $DEVKITPRO/portlibs/switch/lib/pkgconfig/nxvk.pc;
+   - wrapper: cannot be checked; only an explicit --vulkan turns it on.
+   Auto turns Vulkan on when NXVK is found and says why when it is not; an explicit --vulkan without NXVK stops with
+   ToolchainMissing (exit 7) and the command that builds the image.
 
 Nothing is installed here. Tests run it against a fake devkitPro folder, a fake `make` and a fake `docker`.
 """
@@ -42,6 +52,11 @@ NRO = APP + ".nro"
 TOOLCHAINS = ("native", "wrapper", "docker")
 DOCKER_PLATFORM = "linux/amd64"     # the devkitPro image is amd64-only; arm64 hosts run it emulated
 GEN_MARKER = "NGB_GEN_DIR"
+# The NXVK toolchain image (docker/Dockerfile, docker/README.md); built locally, never pulled or pushed.
+NXVK_IMAGE = "ngb-switch-toolchain:nxvk-c3abea1e"
+NXVK_BUILD_HINT = "docker buildx build --platform linux/amd64 --load -t %s docker/" % NXVK_IMAGE
+SPV_DIR = "spv"     # in the staged tree, so the same relative path works natively and in the container
+SPV_HEADERS = ("pgraph_frag_spv.h", "pgraph_vert_spv.h")
 
 Runner = Callable[..., subprocess.CompletedProcess]
 
@@ -145,8 +160,91 @@ def makefile_wired(tree: str) -> bool:
         return False
 
 
-def make_args(gen: str, toolkit: str, jobs: int) -> List[str]:
-    return ["make", "APP=%s" % APP, "NGB_GEN_DIR=%s" % gen, "NGB_TOOLKIT_DIR=%s" % toolkit, "-j%d" % max(1, jobs)]
+def make_args(gen: str, toolkit: str, jobs: int, vulkan: bool = False, spv: Optional[str] = None) -> List[str]:
+    a = ["make", "APP=%s" % APP, "NGB_GEN_DIR=%s" % gen, "NGB_TOOLKIT_DIR=%s" % toolkit]
+    if vulkan:
+        a.append("NGB_VULKAN=1")
+        if spv:
+            a.append("NGB_SPV_DIR=%s" % spv)
+    return a + ["-j%d" % max(1, jobs)]
+
+
+def want_vulkan(option: Optional[bool], env: Dict[str, str]) -> Optional[bool]:
+    """The caller's choice: the --vulkan/--no-vulkan option, else NGB_VULKAN=1/0, else None (auto)."""
+    if option is not None:
+        return option
+    v = (env.get("NGB_VULKAN") or "").strip().lower()
+    if v in ("1", "yes", "on", "true"):
+        return True
+    if v in ("0", "no", "off", "false"):
+        return False
+    return None
+
+
+@dataclass
+class VulkanPlan:
+    on: bool
+    image: Optional[str]   # docker: the image to run (None = the default resolution)
+    note: str              # one line for the log: what was chosen and why
+
+
+def plan_vulkan(tc: Toolchain, env: Dict[str, str], want: Optional[bool], run: Runner = subprocess.run) -> VulkanPlan:
+    explicit_image = env.get("NGB_DEVKIT_DOCKER_IMAGE") or env.get("NGB_DEVKITA64_IMAGE")
+    if want is False:
+        return VulkanPlan(False, None, "Vulkan off (--no-vulkan or NGB_VULKAN=0): framebuffer presenter, CPU renderer")
+    if tc.kind == "docker":
+        nxvk = env.get("NGB_NXVK_DOCKER_IMAGE") or NXVK_IMAGE
+        if explicit_image and explicit_image != nxvk:
+            if want:
+                return VulkanPlan(True, explicit_image, "Vulkan on (--vulkan) with NGB_DEVKIT_DOCKER_IMAGE=%s; it must "
+                                  "be the NXVK image or the link fails" % explicit_image)
+            return VulkanPlan(False, None, "Vulkan off: NGB_DEVKIT_DOCKER_IMAGE=%s is set and is not the NXVK image "
+                              "%s (pass --vulkan to use it with Vulkan anyway)" % (explicit_image, nxvk))
+        docker = tc.argv_prefix[0]
+        try:
+            present = run([docker, "image", "inspect", nxvk], capture_output=True, text=True, timeout=60,
+                          env=env).returncode == 0
+        except (OSError, subprocess.SubprocessError):
+            present = False
+        if present:
+            return VulkanPlan(True, nxvk, "Vulkan on: NXVK image %s found%s" % (nxvk, " (--vulkan)" if want else ""))
+        if want:
+            raise ToolchainMissing("--vulkan needs the NXVK toolchain image %s, which Docker does not have. Build it "
+                                   "once from the repository root: %s (docker/README.md), or set "
+                                   "NGB_NXVK_DOCKER_IMAGE to the tag you built" % (nxvk, NXVK_BUILD_HINT))
+        return VulkanPlan(False, None, "Vulkan off: the NXVK image %s is not present, so the game NRO uses the "
+                          "framebuffer presenter and the CPU renderer. For Vulkan build it once: %s"
+                          % (nxvk, NXVK_BUILD_HINT))
+    if tc.kind == "native":
+        pc = os.path.join(env.get("DEVKITPRO", ""), "portlibs", "switch", "lib", "pkgconfig", "nxvk.pc")
+        if os.path.isfile(pc):
+            return VulkanPlan(True, None, "Vulkan on: NXVK found at %s" % pc)
+        if want:
+            raise ToolchainMissing("--vulkan needs NXVK in the devkitPro install (%s is missing); use the NXVK image "
+                                   "instead (NGB_SWITCH_TOOLCHAIN=docker, %s)" % (pc, NXVK_BUILD_HINT))
+        return VulkanPlan(False, None, "Vulkan off: no NXVK in %s (framebuffer presenter, CPU renderer)" % pc)
+    if want:
+        return VulkanPlan(True, None, "Vulkan on (--vulkan) through the wrapper; it must provide NXVK")
+    return VulkanPlan(False, None, "Vulkan off: a wrapper toolchain cannot be checked for NXVK (pass --vulkan)")
+
+
+def generate_spv(repo_root: str, tree: str, env: Dict[str, str], run: Runner = subprocess.run) -> Optional[str]:
+    """Writes the renderer's SPIR-V headers into <tree>/spv with the host's glslangValidator (scripts/gen-pgraph-spv.sh).
+    Returns the tree-relative directory, or None when glslang is missing or fails (the build then uses the CPU
+    renderer)."""
+    script = os.path.join(repo_root, "scripts", "gen-pgraph-spv.sh")
+    if not os.path.isfile(script):
+        return None
+    out = os.path.join(tree, SPV_DIR)
+    shutil.rmtree(out, ignore_errors=True)
+    try:
+        sh = shutil.which("sh", path=env.get("PATH")) or "/bin/sh"
+        r = run([sh, script, out, tree], capture_output=True, text=True, timeout=300, env=env)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if r.returncode != 0 or not all(os.path.isfile(os.path.join(out, h)) for h in SPV_HEADERS):
+        return None
+    return SPV_DIR
 
 
 def bind_mount(src: str, dst: str, readonly: bool = False) -> List[str]:
@@ -157,22 +255,25 @@ def bind_mount(src: str, dst: str, readonly: bool = False) -> List[str]:
     return ["--mount", "type=bind,src=%s,dst=%s%s" % (src, dst, ",readonly" if readonly else "")]
 
 
-def command(tc: Toolchain, tree: str, gen: str, toolkit: str, jobs: int, env: Dict[str, str]) -> List[str]:
+def command(tc: Toolchain, tree: str, gen: str, toolkit: str, jobs: int, env: Dict[str, str],
+            vulkan: Optional[VulkanPlan] = None, spv: Optional[str] = None) -> List[str]:
+    on = bool(vulkan and vulkan.on)
     if tc.kind == "docker":
-        image = env.get("NGB_DEVKIT_DOCKER_IMAGE") or env.get("NGB_DEVKITA64_IMAGE") or DOCKER_IMAGE
+        image = (vulkan.image if on and vulkan.image else None) or env.get("NGB_DEVKIT_DOCKER_IMAGE") or \
+            env.get("NGB_DEVKITA64_IMAGE") or DOCKER_IMAGE
         # Run as the caller's uid:gid so the container can write the bind-mounted tree whatever the image's default
         # user is (the NXVK toolchain image from docker/Dockerfile runs as uid 1000) and the objects stay owned by the
         # caller. Not on Windows, which has no POSIX uid.
         user = ["--user", "%d:%d" % (os.getuid(), os.getgid())] if hasattr(os, "getuid") else []
         return tc.argv_prefix + user + bind_mount(tree, "/work") + bind_mount(gen, "/gen", True) + \
             bind_mount(toolkit, "/toolkit", True) + ["-w", "/work", "-e", "DEVKITPRO=/opt/devkitpro", image] + \
-            make_args("/gen", "/toolkit", jobs)
-    return tc.argv_prefix + make_args(gen, toolkit, jobs)
+            make_args("/gen", "/toolkit", jobs, on, spv)
+    return tc.argv_prefix + make_args(gen, toolkit, jobs, on, spv)
 
 
 def build(repo_root: str, out_build: str, gen: str, toolkit: str, jobs: int, env: Dict[str, str],
           log_path: str, log: Callable[[str], None] = lambda m: None, which=shutil.which,
-          run: Runner = subprocess.run) -> Dict:
+          run: Runner = subprocess.run, vulkan: Optional[bool] = None) -> Dict:
     """Stage, check, compile, collect. Returns facts about the build (no game data)."""
     if not os.path.isdir(gen) or not any(f.endswith(".c") for f in os.listdir(gen)):
         raise BuildFailed("%s has no generated C; run stages lift and apply-annotations first" % gen)
@@ -189,7 +290,15 @@ def build(repo_root: str, out_build: str, gen: str, toolkit: str, jobs: int, env
         raise BuildFailed("devkitPro's make rules break on paths with spaces (%s); use an --out and cache path "
                           "without spaces, or the Docker toolchain (NGB_SWITCH_TOOLCHAIN=docker)" % tree)
     stage_tree(repo_root, tree)
-    cmd = command(tc, tree, gen, toolkit, jobs, env)
+    plan = plan_vulkan(tc, env, want_vulkan(vulkan, env), run)
+    log(plan.note)
+    spv = None
+    if plan.on:
+        spv = generate_spv(repo_root, tree, env, run)
+        log("Vulkan renderer: SPIR-V headers generated (NGB_SPV_DIR=%s)" % spv if spv else
+            "Vulkan renderer off: glslangValidator not found or failed (brew install glslang, or GLSLANG=<path>); "
+            "the game NRO presents with Vulkan and renders on the CPU reference renderer")
+    cmd = command(tc, tree, gen, toolkit, jobs, env, plan, spv)
     child_env = dict(tc.env)
     child_env.update(NGB_GEN_DIR=gen, NGB_TOOLKIT_DIR=toolkit, NGB_SWITCH_TREE=tree)
     os.makedirs(os.path.dirname(log_path), exist_ok=True)
@@ -205,4 +314,5 @@ def build(repo_root: str, out_build: str, gen: str, toolkit: str, jobs: int, env
         raise BuildFailed("the build finished but wrote no %s in %s" % (NRO, tree))
     dest = os.path.join(out_build, NRO)
     shutil.copy2(nro, dest)
-    return {"toolchain": tc.kind, "nro": dest, "nro_bytes": os.path.getsize(dest), "jobs": jobs}
+    return {"toolchain": tc.kind, "nro": dest, "nro_bytes": os.path.getsize(dest), "jobs": jobs,
+            "vulkan": plan.on, "renderer": "vulkan" if spv else "cpu"}
