@@ -19,6 +19,8 @@
 #   include/vulkan, include/vk_video     the Vulkan headers NXVK ships (Mesa's vendored Khronos headers)
 #   licenses/nxvk/                       NXVK's licence texts and Mesa's licence page
 #   share/nxvk/REVISION                  the pinned commit, read by CI and scripts
+#   /usr/local/bin/glslangValidator      glslang 16.7.0 (pinned tag and commit, built here); `ngb build` and CI compile the
+#                                        renderer's shaders with it. licenses/glslang/LICENSE.txt
 
 ARG BASE_IMAGE=devkitpro/devkita64:20260219@sha256:1fc388c3a0d34bd2045a6dadcb1020e069d5f876a187fd705de14b4440c00282
 
@@ -114,7 +116,34 @@ RUN make CONTAINER= install PORTLIB="${STAGE}" \
          "$(cat VERSION)" > "${STAGE}/share/nxvk/REVISION" \
     && ls -lR "${STAGE}/lib" "${STAGE}/share"
 
+# glslang, built from source at a pinned tag and commit (R-07): the one SPIR-V compiler for the renderer's shaders, so the
+# output does not depend on a host's brew or apt package. Own stage: it shares no layers with the NXVK build above, so
+# bumping it rebuilds only this stage. Bump GLSLANG_* together with PINNED_GLSLANG in tools/ngbtool/switchbuild.py.
+# ENABLE_OPT=OFF drops the SPIRV-Tools dependency (glslangValidator -V without -Os does not need it).
+FROM ${BASE_IMAGE} AS glslang
+ARG GLSLANG_TAG=16.7.0
+ARG GLSLANG_COMMIT=d1af4663be4afac702c852479b233a93272165b9
+ENV DEBIAN_FRONTEND=noninteractive
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        build-essential cmake ninja-build python3 git ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+RUN git init -q /glslang-src \
+    && git -C /glslang-src remote add origin https://github.com/KhronosGroup/glslang.git \
+    && git -C /glslang-src fetch -q --depth 1 origin "${GLSLANG_COMMIT}" \
+    && git -C /glslang-src checkout -q --detach FETCH_HEAD \
+    && test "$(git -C /glslang-src rev-parse HEAD)" = "${GLSLANG_COMMIT}" \
+    && cmake -S /glslang-src -B /glslang-build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF \
+         -DENABLE_OPT=OFF -DENABLE_SPVREMAPPER=OFF -DENABLE_GLSLANG_BINARIES=ON -DGLSLANG_TESTS=OFF \
+         -DBUILD_EXTERNAL=OFF -DCMAKE_EXE_LINKER_FLAGS="-static-libstdc++ -static-libgcc" \
+         -DCMAKE_INSTALL_PREFIX=/glslang-stage \
+    && cmake --build /glslang-build -j2 \
+    && install -D -m 755 "$(find /glslang-build/StandAlone -name glslangValidator -type f -o -name glslangValidator -type l | head -1)" /glslang-stage/bin/glslangValidator \
+    && install -D -m 644 /glslang-src/LICENSE.txt /glslang-stage/licenses/glslang/LICENSE.txt \
+    && /glslang-stage/bin/glslangValidator --version | tee /dev/stderr | grep -q "${GLSLANG_TAG}"
+
 FROM ${BASE_IMAGE}
+COPY --from=glslang /glslang-stage/bin/glslangValidator /usr/local/bin/glslangValidator
+COPY --from=glslang /glslang-stage/licenses/glslang/ /opt/devkitpro/portlibs/switch/licenses/glslang/
 COPY --from=builder /stage/opt/devkitpro/portlibs/switch/ /opt/devkitpro/portlibs/switch/
 ENV DEVKITPRO=/opt/devkitpro
 # Run as an unprivileged user by default. Callers that build in a bind mount owned by another uid, or GitHub
@@ -124,5 +153,5 @@ USER ngb
 WORKDIR /home/ngb
 LABEL org.opencontainers.image.title="ngb-switch toolchain (devkitA64 + NXVK)" \
       org.opencontainers.image.source="https://github.com/JairBarco/ngb-switch" \
-      org.opencontainers.image.licenses="GPL-3.0-or-later AND GPL-2.0-or-later AND MIT" \
+      org.opencontainers.image.licenses="GPL-3.0-or-later AND GPL-2.0-or-later AND MIT AND BSD-3-Clause" \
       ngb.nxvk.commit="c3abea1efde44027b7e3e20b48eb55beeecd5ab4"

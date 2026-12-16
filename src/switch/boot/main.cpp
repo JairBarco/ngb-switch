@@ -31,6 +31,7 @@
 #include "path_map.hpp"
 #include "session.hpp"
 #include "settings_bridge.hpp"
+#include "thread_cores.hpp"
 #include "xbox_pad_bridge.hpp"
 #if NGB_HAVE_PGRAPH_VK
 #include "vk_renderer.hpp"
@@ -39,6 +40,23 @@
 namespace {
 
 using namespace ngb;
+
+// R-05: one core per busy thread (src/platform/thread_cores.hpp). Chosen once at start, before the threads exist.
+platform::CorePlan g_cores;
+
+platform::CorePlan choose_cores() {
+    platform::CoreRequest want;
+    platform::parse_core_spec(NGB_CORES_DEFAULT, &want);   // a bad compile-time string keeps the 0,1,2 default
+    u64 avail = 0;
+    if (R_FAILED(svcGetInfo(&avail, InfoType_CoreMask, CUR_PROCESS_HANDLE, 0))) avail = 0;   // unknown: do not pin
+    return platform::plan_cores(avail, want);
+}
+
+// Pins the calling thread to its role's core (a no-op when the role is unpinned). Returns the libnx result.
+Result pin_current_thread(platform::ThreadRole r) {
+    if (g_cores.ideal(r) < 0) return 0;
+    return svcSetThreadCoreMask(CUR_THREAD_HANDLE, g_cores.ideal(r), (u32)g_cores.affinity(r));
+}
 
 struct BootJob {
     std::string argv0;
@@ -91,6 +109,7 @@ boot::GameFrames* start_renderer(sw::DisplayStack& display, const std::function<
     // Never destroyed: a guest thread may still be inside the tap when main returns (the process exits right after).
     boot::GameFrames* gf = new boot::GameFrames;
     boot::GameFrames::Options o;
+    o.on_render_thread = [] { pin_current_thread(platform::ThreadRole::Render); };
     std::string why = "presenter is not Vulkan";
 #if NGB_HAVE_VULKAN
     if (sw::VkBackend* vk = display.vulkan()) {
@@ -136,6 +155,17 @@ int main(int argc, char** argv) {
     namespace ms = present::milestone;
     milestone(ms::kStart, std::string(version) + " game-build");
 
+    // Core layout (R-05): this (main, presenter) thread goes on its core now; the render thread pins itself on its
+    // first method, the boot thread is created on its core below.
+    g_cores = choose_cores();
+    {
+        const Result pr = pin_current_thread(platform::ThreadRole::Presenter);
+        char b[128];
+        std::snprintf(b, sizeof b, "guest=%d render=%d presenter=%d relocated=%d shared=%d rc=0x%x",
+                      g_cores.core[0], g_cores.core[1], g_cores.core[2], g_cores.relocated, g_cores.shared, (unsigned)pr);
+        milestone("THREAD_CORES", b);
+    }
+
     sw::DisplayStack display;
     present::OutputMode mode = console_mode();
     present::Presenter* active = display.open(mode, [&](const char* n, const std::string& d) { milestone(n, d); });
@@ -164,7 +194,9 @@ int main(int argc, char** argv) {
     BootJob job;
     job.argv0 = argv0;
     Thread boot_thread;
-    const bool threaded = R_SUCCEEDED(threadCreate(&boot_thread, boot_thread_main, &job, nullptr, kBootStack, 0x2C, -2)) &&
+    const int boot_core = g_cores.ideal(platform::ThreadRole::Guest);
+    const bool threaded = R_SUCCEEDED(threadCreate(&boot_thread, boot_thread_main, &job, nullptr, kBootStack, 0x2C,
+                                                   boot_core >= 0 ? boot_core : -2)) &&
                           R_SUCCEEDED(threadStart(&boot_thread));
     if (!threaded) {
         milestone(ms::kFail, "boot-thread");

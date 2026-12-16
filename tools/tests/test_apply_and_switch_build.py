@@ -248,6 +248,19 @@ if sys.argv[1] == "info":
     sys.exit(0 if os.environ.get("FAKE_DOCKER_UP") else 1)
 if sys.argv[1] == "image":            # image inspect <ref>: present only when FAKE_DOCKER_IMAGES lists it
     sys.exit(0 if sys.argv[-1] in os.environ.get("FAKE_DOCKER_IMAGES", "").split(",") else 1)
+if "glslangValidator" in sys.argv and sys.argv[-1] == "--version":     # the image's pinned glslang
+    v = os.environ.get("FAKE_DOCKER_GLSLANG")
+    if v is None:
+        sys.exit(127)               # an older image without it
+    print(v)
+    sys.exit(0)
+if "/ngb-scripts/gen-pgraph-spv.sh" in sys.argv:                          # shader build inside the image
+    src = [a for a in sys.argv if a.startswith("type=bind,") and a.endswith(",dst=/work")][0].split(",")[1][4:]
+    os.makedirs(os.path.join(src, "spv"), exist_ok=True)
+    for h in ("pgraph_frag_spv.h", "pgraph_vert_spv.h"):
+        with open(os.path.join(src, "spv", h), "w") as fh:
+            fh.write("// fake spv from the image\n")
+    sys.exit(0)
 with open("ngb-switch.nro", "wb") as fh:
     fh.write(b"NRO0docker")
 '''
@@ -374,7 +387,7 @@ REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)
 FAKE_GLSLANG = r'''#!%s
 import sys
 if sys.argv[1:] == ["--version"]:
-    print("Glslang Version: synthetic")
+    print("Glslang Version: 11:" + __import__("os").environ.get("FAKE_GLSLANG_VERSION", "16.7.0"))
     sys.exit(0)
 out = sys.argv[sys.argv.index("-o") + 1]
 with open(out, "w") as fh:
@@ -433,7 +446,7 @@ class SwitchBuildVulkan(unittest.TestCase):
         r, notes, line = self.run_build(self.env(FAKE_DOCKER_IMAGES=switchbuild.NXVK_IMAGE))
         self.assertTrue(r["vulkan"])
         self.assertEqual(r["renderer"], "vulkan")
-        self.assertEqual(r["glslang"], "Glslang Version: synthetic")
+        self.assertEqual(r["glslang"], "Glslang Version: 11:16.7.0")
         self.assertIn(" %s make APP=ngb-switch " % switchbuild.NXVK_IMAGE, line)
         self.assertIn("NGB_VULKAN=1 NGB_SPV_DIR=spv -j2", line)
         for h in switchbuild.SPV_HEADERS:
@@ -470,6 +483,45 @@ class SwitchBuildVulkan(unittest.TestCase):
         self.assertNotIn("NGB_SPV_DIR", line)
         self.assertTrue(any("Vulkan renderer off" in n for n in notes))
 
+    def test_the_image_glslang_compiles_the_shaders_when_it_is_the_pinned_one(self):
+        r, notes, line = self.run_build(self.env(FAKE_DOCKER_IMAGES=switchbuild.NXVK_IMAGE, GLSLANG="/nonexistent",
+                                                 FAKE_DOCKER_GLSLANG="Glslang Version: 11:%s" % switchbuild.PINNED_GLSLANG))
+        self.assertEqual(r["renderer"], "vulkan")
+        self.assertEqual(r["glslang"], "Glslang Version: 11:16.7.0")
+        self.assertTrue(any("in the image" in n for n in notes))
+        self.assertIn("fake spv from the image", read(os.path.join(self.out, "tree", "spv", "pgraph_vert_spv.h")))
+
+    def test_an_image_with_another_glslang_falls_back_to_the_host_pin_check(self):
+        _exe(os.path.join(self.bin, "glslangValidator"), FAKE_GLSLANG)
+        r, notes, _ = self.run_build(self.env(FAKE_DOCKER_IMAGES=switchbuild.NXVK_IMAGE,
+                                              FAKE_DOCKER_GLSLANG="Glslang Version: 11:15.0.0"))
+        self.assertEqual(r["renderer"], "vulkan")
+        self.assertTrue(any("in the host" in n for n in notes))
+
+    def test_unpinned_host_glslang_is_refused_with_a_clear_message(self):
+        _exe(os.path.join(self.bin, "glslangValidator"), FAKE_GLSLANG)
+        r, notes, line = self.run_build(self.env(FAKE_DOCKER_IMAGES=switchbuild.NXVK_IMAGE,
+                                                 FAKE_GLSLANG_VERSION="15.9.1"))
+        self.assertEqual(r["renderer"], "cpu")
+        self.assertNotIn("NGB_SPV_DIR", line)
+        msg = " ".join(notes)
+        self.assertIn("only generated with the pinned %s" % switchbuild.PINNED_GLSLANG, msg)
+        self.assertIn("NGB_ALLOW_UNPINNED_GLSLANG=1", msg)
+        self.assertIn("rebuild it", msg)             # the image has none either
+        r, _, line = self.run_build(self.env(FAKE_DOCKER_IMAGES=switchbuild.NXVK_IMAGE, FAKE_GLSLANG_VERSION="15.9.1",
+                                             NGB_ALLOW_UNPINNED_GLSLANG="1"))
+        self.assertEqual(r["renderer"], "vulkan")
+        self.assertIn("NGB_SPV_DIR=spv", line)
+
+    def test_pin_match_is_exact(self):
+        for ok in ("Glslang Version: 11:16.7.0", "16.7.0"):
+            self.assertTrue(switchbuild.glslang_is_pinned(ok))
+        for bad in ("Glslang Version: 11:16.7.01", "Glslang Version: 11:116.7.0", "Glslang Version: 11:16.7.0.1",
+                    "Glslang Version: synthetic", "", None):
+            self.assertFalse(switchbuild.glslang_is_pinned(bad))
+        dockerfile = read(os.path.join(REPO, "docker", "Dockerfile"))
+        self.assertIn("ARG GLSLANG_TAG=%s" % switchbuild.PINNED_GLSLANG, dockerfile)   # the two pins move together
+
     def test_explicit_image_is_respected(self):
         r, notes, line = self.run_build(self.env(NGB_DEVKIT_DOCKER_IMAGE="example/devkita64:test",
                                                  FAKE_DOCKER_IMAGES=switchbuild.NXVK_IMAGE))
@@ -502,7 +554,7 @@ class SwitchBuildVulkan(unittest.TestCase):
         self.assertEqual(switchbuild.vulkan_fingerprint(False, self.env()), {"want": False})
         _exe(os.path.join(self.bin, "glslangValidator"), FAKE_GLSLANG)
         with_glslang = switchbuild.vulkan_fingerprint(None, self.env(FAKE_DOCKER_IMAGES=switchbuild.NXVK_IMAGE))
-        self.assertEqual(with_glslang["glslang"], "Glslang Version: synthetic")
+        self.assertEqual(with_glslang["glslang"], "Glslang Version: 11:16.7.0")
         self.assertIsNone(on["glslang"])
 
     def test_cli_flags(self):

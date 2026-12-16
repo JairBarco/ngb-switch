@@ -30,6 +30,7 @@ public:
     struct Options {
         unsigned ring_log2 = 20;   // PgraphTap ring: 1 Mi method records
         int flip_wait_ms = 50;     // a flip waits this long at most for the render thread
+        std::function<void()> on_render_thread;  // runs once on the render thread before its first method (core pinning)
         std::function<void(const std::string&)> log;  // Kelvin's log (unimplemented methods); local only
     };
 
