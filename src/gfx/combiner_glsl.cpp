@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "combiner_glsl.hpp"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
 #include <sstream>
@@ -256,6 +257,20 @@ void pack_uber_state(const CombinerConfig& c, const Vec4& fog, std::vector<std::
     vec(c.fin.c0);
     vec(c.fin.c1);
     vec(fog);
+}
+
+void pack_spec_constants(const std::vector<std::uint32_t>& w, SpecConstants* out) {
+    SpecConstants& k = *out;
+    k.fill(0);
+    if (w.size() < kUberWords) return;
+    const int n = static_cast<int>(std::min<std::uint32_t>(w[0], 8));
+    k[0] = n;
+    k[1] = static_cast<std::int32_t>(w[1]);
+    k[2] = static_cast<std::int32_t>(w[2]);
+    for (int s = 0; s < n; ++s)
+        for (int i = 0; i < 16; ++i)
+            k[static_cast<std::size_t>(3 + 16 * s + i)] = static_cast<std::int32_t>(w[static_cast<std::size_t>(4 + 24 * s + i)]);
+    for (int i = 0; i < 7; ++i) k[static_cast<std::size_t>(131 + i)] = static_cast<std::int32_t>(w[static_cast<std::size_t>(4 + 8 * 24 + i)]);
 }
 
 }  // namespace ngb::gfx

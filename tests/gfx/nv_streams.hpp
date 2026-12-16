@@ -3,6 +3,7 @@
 // a vertex-program triangle from an inline array, and textured quads from a vertex buffer and an index list. Used by
 // tests/gfx/test_kelvin.cpp (CPU reference, goldens) and tests/pgraph/test_vk_renderer.cpp (Vulkan vs goldens).
 #pragma once
+#include "../../src/gfx/hash.hpp"
 #include "../../src/gfx/kelvin.hpp"
 #include "../../src/gfx/nv_texture.hpp"
 #include "../../src/gfx/nv_vertex_program.hpp"
@@ -862,6 +863,48 @@ inline std::vector<Stream> all_scenes() {
     return {scene_clear(), scene_triangle(), scene_textured_quad(), scene_depth_stencil(), scene_cull_alpha(),
             scene_near_clip(), scene_palette(), scene_ff_fog_texgen(), scene_mip_yuv(), scene_rtt(), scene_ff_light(),
             scene_ff_gpu_light(), scene_ff_gpu_texgen(), scene_dxt()};
+}
+
+// ADR 0028 option 4: random register-combiner configurations (1-8 stages, mux, dot products, every final-combiner
+// input) drawn as 48 tiles of 8x8 straight through an NvRenderer, with varying v0/v1, pass-through texture
+// coordinates and fog. The CPU reference writes golden/nv_combiner_grid.pam; the Vulkan test draws the grid with the
+// specialised combiner pipelines and with the uber combiner.
+inline ngb::gfx::NvSurface combiner_grid(ngb::gfx::NvRenderer& r) {
+    using namespace ngb::gfx;
+    NvSurface s;
+    s.color_offset = 0xA000;
+    s.w = kW;
+    s.h = kH;
+    s.color_format = 0x08;
+    r.clear(s, IRect{0, 0, kW, kH}, Vec4{0, 0, 0, 1}, 0xF);
+    Rng rng(0xADB028ull);
+    for (int i = 0; i < 48; ++i) {
+        NvDrawState st;
+        st.combiner = random_config(rng, 1 + i % 8);
+        st.fog_color = Vec4{0.9, 0.3, 0.6, 1.0};
+        for (auto& t : st.stages) t.mode = NvTexMode::PassThru;
+        const float x0 = static_cast<float>(i % 8) * 8, y0 = static_cast<float>(i / 8) * 8;
+        auto vx = [&](float u, float v) {
+            NvVertex n;
+            n.pos[0] = 2.0f * (x0 + 8 * u) / kW - 1.0f;
+            n.pos[1] = 2.0f * (y0 + 8 * v) / kH - 1.0f;
+            n.pos[2] = 0.5f;
+            const float a = 0.1f + 0.8f * u, b = 0.1f + 0.8f * v;
+            const float v0[4] = {a, b, 1.0f - a, 0.3f + 0.6f * b}, v1[4] = {b, 1.0f - b, a, a};
+            std::memcpy(n.v0, v0, sizeof v0);
+            std::memcpy(n.v1, v1, sizeof v1);
+            for (int t = 0; t < 4; ++t) {
+                n.t[t][0] = t & 1 ? b : a;
+                n.t[t][1] = t & 2 ? 1.0f - a : b;
+                n.t[t][3] = 1.0f;
+            }
+            n.fog = 0.2f + 0.6f * a;
+            return n;
+        };
+        const NvVertex q[4] = {vx(0, 0), vx(1, 0), vx(1, 1), vx(0, 1)};
+        r.draw(s, st, {q[0], q[1], q[2], q[0], q[2], q[3]});
+    }
+    return s;
 }
 
 // Runs a stream through a Kelvin decoder bound to renderer `r`; returns the image presented by the last flip.

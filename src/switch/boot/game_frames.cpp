@@ -8,6 +8,7 @@
 #include "../../devices/nv2a.hpp"
 #include "../../gfx/kelvin.hpp"
 #include "../../gfx/nv_renderer.hpp"
+#include "../../gfx/pipeline_cache.hpp"
 #include "../../pgraph/pgraph_tap.hpp"
 #if NGB_HAVE_PGRAPH_VK
 #include "../../pgraph/vk_renderer.hpp"
@@ -187,6 +188,10 @@ bool GameFrames::start_vulkan(const pgraph::VkShared* dev, const Options& o, std
         if (err) *err = vk->error();
         vk.reset();   // its close() waits for the device under the same lock
         return false;
+    }
+    {   // Specialised combiner pipelines and their cache on the SD card (ADR 0028): runtime files, never shipped.
+        static gfx::PosixFileSystem cache_fs;   // stateless; outlives the renderer
+        vk->open_pipeline_cache(cache_fs, gfx::join_path(gfx::kSdCacheRoot, "pipelines"));
     }
     if (o.target_budget) vk->set_target_budget(o.target_budget);   // memory budget plan (ADR 0030 item n)
     if (o.texture_budget) vk->set_texture_budget(o.texture_budget);   // MEM-7
