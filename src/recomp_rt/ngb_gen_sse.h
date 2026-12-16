@@ -12,7 +12,7 @@
  *                       argument. tools/ngbtool/regpromote.py rewrites promoted functions to these, so guest XMM
  *                       registers live in host vector registers (ADR 0030 item 5).
  *
- * Exactness (guest-visible results are bit-exact x86 SSE results, ADR 0030 rule 4):
+ * Exactness (guest-visible results are bit-exact x86 SSE results, ADR 0030 rule 4, except RCPPS/RSQRTPS below):
  *   - + - * / and sqrt are IEEE 754 single precision, round to nearest even, with subnormals, on both ISAs when
  *     MXCSR is at its default (0x1F80) and the host runs with FPCR.FZ = 0 and FPCR.RMode = 0 (AArch64 reset value;
  *     checked by tests/recomp_rt/test_sse.c on the host, console unconfirmed). The NEON result is used as is unless a
@@ -22,8 +22,14 @@
  *     NaN lane sends the whole operation to the per-lane reference (ngb_sse_lane), one compare and branch per op.
  *   - MINPS/MAXPS return the second operand unless the first is strictly less/greater (NaN, equal or ±0 included):
  *     a compare and a bit select, never FMIN/FMAX. Compares are the ordered/unordered predicates as encoded.
- *   - RCPPS/RSQRTPS keep the toolkit's answer for this host (exact 1/x and 1/sqrt(x) of the input with subnormals
- *     read as zero), with the x86 NaN rule above.
+ *   - RCPPS/RSQRTPS are the one documented exception: NOT bit-exact. On x86 they are table-based estimates
+ *     (relative error up to 1.5 * 2^-12, Intel SDM vol. 2 RCPPS/RSQRTPS; the table is model-specific and is not
+ *     reproduced here), and RCPPS flushes tiny results to signed zero. These helpers keep the toolkit's answer on
+ *     non-x86 hosts instead (correctly rounded 1/x and 1/sqrt(x) with subnormal inputs read as signed zero, the same
+ *     answer as its scalar rcpss/rsqrtss, so packed and scalar agree), with the x86 NaN rule above. Divergences:
+ *     the low mantissa bits of every finite non-zero result (Newton-refined code converges to within an ulp or two
+ *     of the x86 value, unrefined code sees up to ~2^-12 relative difference), and RCPPS of |x| > 2^126, where x86
+ *     returns signed zero and this returns a subnormal. Recorded under PERF-14 in docs/OPEN_QUESTIONS.md.
  *   - No fused multiply-add: every operation is one intrinsic, and the lifted C is compiled with -ffp-contract=off
  *     (ADR 0009 A3; the Switch Makefile and tools/host-boot pass it).
  *   - MXCSR: the lifts we have never write MXCSR (0 ldmxcsr/fxrstor sites; the pinned lifter emits those
