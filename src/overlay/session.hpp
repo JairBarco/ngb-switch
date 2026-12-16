@@ -36,8 +36,7 @@ class Session {
 public:
     explicit Session(const SessionConfig& cfg);
     ~Session();
-    Session(const Session&) = delete;
-    Session& operator=(const Session&) = delete;
+    Session(Session&&) = default;  // returned by value from helpers (the hooks capture this: only moves that are elided are safe)
 
     OverlayController& ctl() { return *ctl_; }
     const OverlayController& ctl() const { return *ctl_; }
