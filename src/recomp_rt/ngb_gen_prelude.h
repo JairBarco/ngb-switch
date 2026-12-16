@@ -13,6 +13,10 @@
  *                 every 64 (NGB_SPIN_MASK), with a plain static per site (no TLS helper on the Switch's -mtp=soft).
  *                 Measured in docs/perf/FRAME_BUDGET.md (section G1).
  *
+ *   XMM_*         packed SSE helpers (addps, mulps, shufps, movaps loads and stores, ...). On AArch64 the generated
+ *                 header's per-lane loops are replaced by NEON with x86-exact results (ngb_gen_sse.h, ADR 0030 item
+ *                 4); NGB_SSE_NEON=0 keeps the toolkit's helpers.
+ *
  * A/B knobs (measurement only): -DNGB_ENTRY_TOOLKIT=1 keeps the toolkit's out-of-line RECOMP_ENTRY,
  * -DNGB_SPIN_MASK=1023u the toolkit's spin interval (NGB_PERF_SPIN_MASK is accepted as an alias).
  *
@@ -90,6 +94,47 @@ ptrdiff_t ngb_perf_mem_off(void);
 #ifndef RECOMP_GENERATED_CODE
 #define RECOMP_GENERATED_CODE
 #endif
+
+/* Packed SSE as NEON (ngb_gen_sse.h, ADR 0030 item 4): on AArch64 hosts the generated header's packed helpers are
+ * renamed out of the way while it is read (ngb_tk_<name>, defined and unused) and ngb_gen_sse.h defines the names
+ * again after it. NGB_SSE_NEON=0 keeps the toolkit's helpers. Other hosts keep them too (x86-64 has its own
+ * intrinsics there). */
+#ifndef NGB_SSE_NEON
+#if defined(__aarch64__)
+#define NGB_SSE_NEON 1
+#else
+#define NGB_SSE_NEON 0
+#endif
+#endif
+#if NGB_SSE_NEON
+#define XMM_ADD ngb_tk_XMM_ADD
+#define XMM_SUB ngb_tk_XMM_SUB
+#define XMM_MUL ngb_tk_XMM_MUL
+#define XMM_DIV ngb_tk_XMM_DIV
+#define XMM_MIN ngb_tk_XMM_MIN
+#define XMM_MAX ngb_tk_XMM_MAX
+#define XMM_SQRT ngb_tk_XMM_SQRT
+#define XMM_RCP ngb_tk_XMM_RCP
+#define XMM_RSQRT ngb_tk_XMM_RSQRT
+#define XMM_AND ngb_tk_XMM_AND
+#define XMM_OR ngb_tk_XMM_OR
+#define XMM_XOR ngb_tk_XMM_XOR
+#define XMM_ANDN ngb_tk_XMM_ANDN
+#define XMM_CMP_EQ ngb_tk_XMM_CMP_EQ
+#define XMM_CMP_LT ngb_tk_XMM_CMP_LT
+#define XMM_CMP_LE ngb_tk_XMM_CMP_LE
+#define XMM_CMP_NEQ ngb_tk_XMM_CMP_NEQ
+#define XMM_CMP_PRED ngb_tk_XMM_CMP_PRED
+#define XMM_MOVEMASK ngb_tk_XMM_MOVEMASK
+#define XMM_UNPACK_LOW ngb_tk_XMM_UNPACK_LOW
+#define XMM_UNPACK_HIGH ngb_tk_XMM_UNPACK_HIGH
+#define XMM_SHUFFLE ngb_tk_XMM_SHUFFLE
+#define XMM_MOVE_LOW_TO_HIGH ngb_tk_XMM_MOVE_LOW_TO_HIGH
+#define XMM_MOVE_HIGH_TO_LOW ngb_tk_XMM_MOVE_HIGH_TO_LOW
+#define XMM_MEM ngb_tk_XMM_MEM
+#define XMM_STORE ngb_tk_XMM_STORE
+#endif
+
 #if defined(NGB_GEN_TYPES_H)
 #include NGB_GEN_TYPES_H
 #define NGB_GEN_HAVE_TYPES 1
@@ -102,6 +147,40 @@ ptrdiff_t ngb_perf_mem_off(void);
 #if defined(NGB_GEN_UNDEF_THREAD)
 #undef __thread
 #undef NGB_GEN_UNDEF_THREAD
+#endif
+
+#if NGB_SSE_NEON
+#undef XMM_ADD
+#undef XMM_SUB
+#undef XMM_MUL
+#undef XMM_DIV
+#undef XMM_MIN
+#undef XMM_MAX
+#undef XMM_SQRT
+#undef XMM_RCP
+#undef XMM_RSQRT
+#undef XMM_AND
+#undef XMM_OR
+#undef XMM_XOR
+#undef XMM_ANDN
+#undef XMM_CMP_EQ
+#undef XMM_CMP_LT
+#undef XMM_CMP_LE
+#undef XMM_CMP_NEQ
+#undef XMM_CMP_PRED
+#undef XMM_MOVEMASK
+#undef XMM_UNPACK_LOW
+#undef XMM_UNPACK_HIGH
+#undef XMM_SHUFFLE
+#undef XMM_MOVE_LOW_TO_HIGH
+#undef XMM_MOVE_HIGH_TO_LOW
+#undef XMM_MEM
+#undef XMM_STORE
+#define NGB_SSE_DEFINE_XMM 1
+#endif
+/* The vector forms (NGB_V_*) on every GCC/Clang host, for promoted functions (tools/ngbtool/regpromote.py). */
+#if defined(RECOMP_XMM_DEFINED) && defined(XBOX_PTR) && defined(__GNUC__)
+#include "ngb_gen_sse.h"
 #endif
 
 #ifdef NGB_GEN_HAVE_TYPES
@@ -172,6 +251,32 @@ static inline float ngb_u2f(uint32_t u) { float f; __builtin_memcpy(&f, &u, 4); 
 static inline double ngb_u2d(uint64_t u) { double d; __builtin_memcpy(&d, &u, 8); return d; }
 static inline uint32_t ngb_f2u(float f) { uint32_t u; __builtin_memcpy(&u, &f, 4); return u; }
 static inline uint64_t ngb_d2u(double d) { uint64_t u; __builtin_memcpy(&u, &d, 8); return u; }
+#endif
+
+/* Register promotion (tools/ngbtool/regpromote.py, ADR 0030 item 5): the x87 stack of a promoted function as eight
+ * double locals, ngb_f_st[k] holding g_fp_stack[(ngb_f_top0 + k) & 7] where ngb_f_top0 is the stack top at the last
+ * reload, and ngb_f_d the top's offset from it. A balanced push/pop sequence then indexes the locals with constants,
+ * which the compiler keeps in registers. Same arithmetic as the lifter's per-function fp_* macros. */
+#if defined(g_fp_stack) && defined(g_fp_top)
+#define NGB_FP_LOAD8() \
+    ngb_f_st[0] = g_fp_stack[(ngb_f_top0 + 0u) & 7u]; ngb_f_st[1] = g_fp_stack[(ngb_f_top0 + 1u) & 7u]; \
+    ngb_f_st[2] = g_fp_stack[(ngb_f_top0 + 2u) & 7u]; ngb_f_st[3] = g_fp_stack[(ngb_f_top0 + 3u) & 7u]; \
+    ngb_f_st[4] = g_fp_stack[(ngb_f_top0 + 4u) & 7u]; ngb_f_st[5] = g_fp_stack[(ngb_f_top0 + 5u) & 7u]; \
+    ngb_f_st[6] = g_fp_stack[(ngb_f_top0 + 6u) & 7u]; ngb_f_st[7] = g_fp_stack[(ngb_f_top0 + 7u) & 7u]
+#define NGB_FP_DECL() uint32_t ngb_f_top0 = (uint32_t)g_fp_top & 7u, ngb_f_d = 0; double ngb_f_st[8]; NGB_FP_LOAD8()
+#define NGB_FP_RELOAD() do { ngb_f_top0 = (uint32_t)g_fp_top & 7u; ngb_f_d = 0; NGB_FP_LOAD8(); } while (0)
+#define NGB_FP_PUBLISH() do { g_fp_top = (int)((ngb_f_top0 + ngb_f_d) & 7u); \
+    g_fp_stack[(ngb_f_top0 + 0u) & 7u] = ngb_f_st[0]; g_fp_stack[(ngb_f_top0 + 1u) & 7u] = ngb_f_st[1]; \
+    g_fp_stack[(ngb_f_top0 + 2u) & 7u] = ngb_f_st[2]; g_fp_stack[(ngb_f_top0 + 3u) & 7u] = ngb_f_st[3]; \
+    g_fp_stack[(ngb_f_top0 + 4u) & 7u] = ngb_f_st[4]; g_fp_stack[(ngb_f_top0 + 5u) & 7u] = ngb_f_st[5]; \
+    g_fp_stack[(ngb_f_top0 + 6u) & 7u] = ngb_f_st[6]; g_fp_stack[(ngb_f_top0 + 7u) & 7u] = ngb_f_st[7]; } while (0)
+#define NGB_FP_TOP() ngb_f_st[ngb_f_d & 7u]
+#define NGB_FP_ST(i) ngb_f_st[(ngb_f_d + (uint32_t)(i)) & 7u]
+#define NGB_FP_ST1() NGB_FP_ST(1)
+#define NGB_FP_POP() (ngb_f_d = (ngb_f_d + 1u) & 7u)
+#define NGB_FP_PUSH(v) do { double _fp_value = (v); ngb_f_d = (ngb_f_d + 7u) & 7u; ngb_f_st[ngb_f_d] = _fp_value; } \
+    while (0)
+#define NGB_FP_TOPV ((int)((ngb_f_top0 + ngb_f_d) & 7u))
 #endif
 
 #endif /* NGB_GEN_HAVE_TYPES */

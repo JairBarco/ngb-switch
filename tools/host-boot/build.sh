@@ -48,13 +48,14 @@ while IFS= read -r f; do
 done < "$out/gen.list" > "$out/gen.todo"
 n=$(wc -l < "$out/gen.todo" | tr -d ' ')
 echo "host-boot: compiling $n lifted file(s) with $GEN_OPT, $JOBS jobs"
-# Every lifted file gets the prelude (inline entry countdown, spin interval; perf counters under -DNGB_PERF):
+# Every lifted file gets the prelude (inline entry countdown, spin interval, packed SSE as NEON; perf counters under
+# -DNGB_PERF), and -ffp-contract=off (no fused multiply-add in lifted code, ADR 0009 A3):
 # src/recomp_rt/ngb_gen_prelude.h. The object cache keys on the lift's mtime only: after changing the prelude or
 # GEN_OPT, use a fresh NGB_HOST_OUT (or delete $out/obj/gen).
 prelude="-include $src/recomp_rt/ngb_gen_prelude.h"
 export CC GEN_OPT geninc out prelude
 tr '\n' '\0' < "$out/gen.todo" | xargs -0 -n1 -P "$JOBS" sh -c \
-  '$CC $GEN_OPT $prelude -g0 -fno-strict-aliasing -fwrapv -w $geninc -c "$1" -o "$out/obj/gen/$(basename "$1" .c).o"' sh
+  '$CC $GEN_OPT $prelude -g0 -fno-strict-aliasing -fwrapv -ffp-contract=off -w $geninc -c "$1" -o "$out/obj/gen/$(basename "$1" .c).o"' sh
 
 # Our runtime (small; always rebuilt).
 rt_src="recomp_rt/rt_runtime.cpp recomp_rt/rt_boot.cpp recomp_rt/rt_fibers.cpp kshim/diag.cpp kshim/guest_mem.cpp kshim/mm.cpp kshim/pool.cpp

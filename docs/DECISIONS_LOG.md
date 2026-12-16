@@ -160,11 +160,17 @@ Emulator-based verification dropped by the founder, 2026-12-15 (relayed): the Ma
 | AUD-4 | AC97 PCM out not mixed (handshake only on the harness); envelopes, filters, HRTF and submix headroom not applied (standing policy) [A] | [ADR 0027](adr/0027-apu-audio-output.md) | 2026-12-16 |
 | PERF-12 | Function order from host-harness samples first; PGO from a console profile (standing policy) [A] | [ADR 0030](adr/0030-performance-strategy-v2.md) | 2026-12-16 |
 | PERF-13 | Register promotion as a post-lift pass; B3a and cross-call flags as lifter patches (standing policy) [A] | [ADR 0030](adr/0030-performance-strategy-v2.md) | 2026-12-16 |
+| PERF-14 | Packed SSE as NEON with x86-exact results; `-ffp-contract=off` for lifted C (standing policy) [A] | [ADR 0030](adr/0030-performance-strategy-v2.md) | 2026-12-16 |
+| PERF-15 | Register promotion stage on by default for GPRs and XMM, x87 opt-in; direct MMIO bus calls are sync points (standing policy) [A] | [ADR 0030](adr/0030-performance-strategy-v2.md) | 2026-12-16 |
 | ADR-0030 | Performance strategy v2: ranked queue, rules (no content loss, lossless default, no automatic quality switching, overclock opt-in and last) (standing policy) [A] | [ADR 0030](adr/0030-performance-strategy-v2.md) | 2026-12-16 |
 
 2026-12-15: the founder asked to start the ISO usage pass and the port work; both were delegated to subagents (standing policy, AGENTS.md).
 | CTRL-Q1 | Classic = working assumption, adjust after the founder checks the game [A] | [ADR 0029](adr/0029-controls-layouts-and-quality-presets.md) | 2026-12-16 |
 | PRESET-Q1 | Keep the headroom thresholds until G2 [A] | [ADR 0029](adr/0029-controls-layouts-and-quality-presets.md) | 2026-12-16 |
+| ADR-0031 | Frame pacing: 30 lock = hold each frame two vblanks (FIFO swap interval 2) with the guest's vblank at 60, not the game's 2-tick mode (not forceable yet); FIFO interval on NXVK and the framebuffer; real-time guest vblank; pad sampled at the guest vblank; vsync lock for queue depth 1; CPU/GPU work for the readout (standing policy) [A] | [ADR 0031](adr/0031-frame-pacing-and-input-latency.md) | 2026-12-16 |
+| PACE-Q1 | "30_2tick" runs as the 30 lock until the game's mode can be forced [A] | [ADR 0031](adr/0031-frame-pacing-and-input-latency.md) | 2026-12-16 |
+| PACE-Q2 | FIFO, not IMMEDIATE + pacer, until the console histogram [H] | [ADR 0031](adr/0031-frame-pacing-and-input-latency.md) | 2026-12-16 |
+| PACE-Q3 | No guest/display phase alignment for now [H] | [ADR 0031](adr/0031-frame-pacing-and-input-latency.md) | 2026-12-16 |
 | IO-1 | Overlapped `NtReadFile` (non-synchronous handle with an event or APC) completes from the I/O worker at a deferred guest-time point, oldest first, so completion order is issue order and simulated-clock runs replay bit for bit; other reads stay synchronous (standing policy) [A] | [IO_PREFETCH.md](architecture/IO_PREFETCH.md) | 2026-12-16 |
 | IO-2 | One I/O worker on the presenter's core at priority 0x2D, below audio 0x2B and the presenter 0x2C (standing policy) [H] | [IO_PREFETCH.md](architecture/IO_PREFETCH.md) | 2026-12-16 |
 | IO-3 | Decoded-block cache 16 MiB general + 4 MiB hot (files ≤ 256 KiB); sequential read-ahead 4 blocks doubling to 16; recorded list optional, local, next to the game folder (standing policy) [A] | [IO_PREFETCH.md](architecture/IO_PREFETCH.md) | 2026-12-16 |

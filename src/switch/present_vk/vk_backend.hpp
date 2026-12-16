@@ -37,6 +37,11 @@ public:
     // renderer's snapshot plus the overlay, src/pgraph/vk_compositor); no staging upload.
     bool submit_gpu(const present::GpuRecorder& rec) override;
     bool gpu_capable() const override { return dev_ != VK_NULL_HANDLE; }
+    // FIFO swap interval on the NWindow (ADR 0031). NXVK's vkCreateSwapchainKHR sets the window's interval itself (1 for
+    // FIFO, 0 for IMMEDIATE: wsi_switch_surface_create_swapchain calls nwindowSetSwapInterval), so the backend applies
+    // the chosen value again after every swapchain creation.
+    bool set_swap_interval(int n) override;
+    int swap_interval() const { return interval_; }
     void close() override;
     // R-06: releases the swapchain and the surface (NWindow free for another backend) but keeps the device and its
     // queue for a renderer that may still use them; close() later destroys the rest.
@@ -153,6 +158,8 @@ private:
     std::mutex* qlock_ = nullptr;
     bool rec_failed_ = false;
     bool dropped_ = false;
+    int interval_ = 1;
+    bool apply_swap_interval();
     struct QueueGuard {
         std::mutex* m;
         explicit QueueGuard(std::mutex* mm) : m(mm) { if (m) m->lock(); }
