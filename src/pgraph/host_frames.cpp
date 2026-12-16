@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "host_frames.hpp"
 
+#include "frame_dir.hpp"
+
 #include "../gfx/kelvin.hpp"
 #include "../overlay/png.hpp"
 #include "pgraph_tap.hpp"
@@ -12,7 +14,6 @@
 #include <cstring>
 #include <mutex>
 #include <string>
-#include <sys/stat.h>
 
 namespace ngb::pgraph {
 
@@ -30,31 +31,6 @@ bool FrameDumpBackend::submit(const present::Image& f) {
     else ++write_failures;
     return true;
 }
-
-bool inside_git_checkout(const std::string& dir) {
-    std::string p = dir;
-    while (!p.empty()) {
-        struct stat st;
-        if (stat((p + "/.git").c_str(), &st) == 0) return true;
-        const std::size_t s = p.find_last_of('/');
-        if (s == std::string::npos || p == "/") break;
-        p = s == 0 ? std::string("/") : p.substr(0, s);
-        if (p == "/") return stat("/.git", &st) == 0;
-    }
-    return false;
-}
-
-namespace {
-bool mkdirs(const std::string& d) {
-    for (std::size_t i = 1; i <= d.size(); ++i)
-        if (i == d.size() || d[i] == '/') {
-            const std::string p = d.substr(0, i);
-            struct stat st;
-            if (stat(p.c_str(), &st) != 0 && mkdir(p.c_str(), 0755) != 0) return false;
-        }
-    return true;
-}
-}  // namespace
 
 struct HostFrames::Impl final : PgraphTap::Consumer {
     VkNvRenderer vk;
@@ -83,18 +59,8 @@ struct HostFrames::Impl final : PgraphTap::Consumer {
 };
 
 std::unique_ptr<HostFrames> HostFrames::start(const Options& o, std::string* err) {
-    if (o.dir.empty() || o.dir[0] != '/') {
-        *err = "frame directory must be an absolute path";
-        return nullptr;
-    }
-    if (inside_git_checkout(o.dir)) {
-        *err = "refusing a frame directory inside a git checkout (frames stay under ~/ngb-local)";
-        return nullptr;
-    }
-    if (!mkdirs(o.dir)) {
-        *err = "cannot create " + o.dir;
-        return nullptr;
-    }
+    const char* home = std::getenv("HOME");
+    if (!prepare_frame_dir(o.dir, home ? home : "", err)) return nullptr;
     auto impl = std::make_unique<Impl>();
     PFN_vkGetInstanceProcAddr gipa = load_vulkan_loader();
     if (!gipa) {

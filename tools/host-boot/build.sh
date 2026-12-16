@@ -50,11 +50,11 @@ tr '\n' '\0' < "$out/gen.todo" | xargs -0 -n1 -P "$JOBS" sh -c \
   '$CC $GEN_OPT -g0 -fno-strict-aliasing -fwrapv -w $geninc -c "$1" -o "$out/obj/gen/$(basename "$1" .c).o"' sh
 
 # Our runtime (small; always rebuilt).
-rt_src="recomp_rt/rt_runtime.cpp recomp_rt/rt_boot.cpp kshim/diag.cpp kshim/guest_mem.cpp kshim/mm.cpp kshim/pool.cpp
+rt_src="recomp_rt/rt_runtime.cpp recomp_rt/rt_boot.cpp recomp_rt/rt_fibers.cpp kshim/diag.cpp kshim/guest_mem.cpp kshim/mm.cpp kshim/pool.cpp
 kshim/ob.cpp kshim/vfs.cpp kshim/exports.cpp kshim/kernel.cpp kshim/file_io.cpp kshim/ke.cpp kshim/rtl.cpp kshim/hal.cpp
 kshim/xcrypt.cpp kshim/dispatch.cpp kshim/binding.cpp kshim/io.cpp kshim/posix_vfs.cpp kshim/xbe_image.cpp sched/fiber.cpp
 sched/scheduler.cpp sched/trace.cpp sched/ngb_sched_c.cpp glue/sched_adapter.cpp glue/guest_seh.cpp glue/vblank.cpp
-devices/nv2a.cpp devices/stub_device.cpp devices/xbox_devices.cpp platform/path_map.cpp platform/mem/a64_ldst.cpp
+devices/nv2a.cpp devices/ac97.cpp devices/apu.cpp devices/stub_device.cpp devices/xbox_devices.cpp platform/path_map.cpp platform/mem/a64_ldst.cpp
 platform/mem/mmio_bus.cpp platform/mem/mmio_fault.cpp platform/mem/posix_fault_host.cpp platform/mem/guest_space.cpp"
 # Optional renderer (ADR 0025, --frames): needs Vulkan headers (brew install vulkan-headers molten-vk vulkan-loader) and
 # glslangValidator (brew install glslang); the loader is opened at run time, nothing is linked or vendored.
@@ -67,7 +67,7 @@ if [ -n "$vkinc" ] && command -v glslangValidator >/dev/null 2>&1; then
   sh "$src/pgraph/shaders/make_pgraph_frag.sh" "$src/gfx/shaders/uber_combiner.frag" "$src/pgraph/shaders/pgraph_tex.glsl" "$gen_pg/pgraph.frag"
   glslangValidator -V --quiet --vn kPgraphFragSpv -o "$gen_pg/pgraph_frag_spv.h" "$gen_pg/pgraph.frag"
   glslangValidator -V --quiet --vn kPgraphVertSpv -o "$gen_pg/pgraph_vert_spv.h" "$src/pgraph/shaders/pgraph.vert"
-  rt_src="$rt_src pgraph/pgraph_tap.cpp pgraph/vk_renderer.cpp pgraph/host_frames.cpp gfx/hash.cpp gfx/combiner.cpp
+  rt_src="$rt_src pgraph/pgraph_tap.cpp pgraph/vk_renderer.cpp pgraph/host_frames.cpp pgraph/frame_dir.cpp gfx/hash.cpp gfx/combiner.cpp
 gfx/combiner_glsl.cpp gfx/image.cpp gfx/render_scale.cpp gfx/nv_vertex_program.cpp gfx/nv_texture.cpp gfx/nv_renderer.cpp
 gfx/kelvin.cpp overlay/png.cpp overlay/raster.cpp overlay/drawlist.cpp overlay/font.cpp"
   pg_def="-DNGB_HOST_PGRAPH" pg_inc="-I$src/pgraph -I$gen_pg $vkinc"

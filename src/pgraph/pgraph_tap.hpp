@@ -5,7 +5,8 @@
 // Consumer (the Kelvin decoder plus a renderer). Guest memory for vertex arrays and textures is read on the render
 // thread through Nv2a::dma_map().
 //
-// Ring full: the producer waits for the render thread (bounded by kFullWaitUs) and then drops the method (counted).
+// Ring full: the producer waits for the render thread (bounded by kFullWaitUs) and then drops the method (counted);
+// after a timed-out wait it drops without waiting until the ring has room again.
 // Flip (FLIP_INCREMENT_WRITE): the producer waits until the render thread has consumed everything up to it, bounded by
 // Options::flip_wait_ms, so data read from guest RAM is at most one frame old.
 #pragma once
@@ -67,6 +68,7 @@ private:
     std::uint64_t mask_;
     std::atomic<std::uint64_t> head_{0}, tail_{0};
     std::atomic<std::uint64_t> dropped_{0}, flip_waits_{0}, flip_timeouts_{0};
+    bool overflowing_ = false;  // producer only: last full-ring wait timed out
     std::atomic<bool> running_{false};
     std::atomic<dev::Nv2a*> nv2a_{nullptr};
     Mem mem_;

@@ -4,7 +4,13 @@
 // before start(). Synthetic methods only; no GPU.
 #include "../gfx/test_util.hpp"
 
+#include "../../src/pgraph/frame_dir.hpp"
 #include "../../src/pgraph/pgraph_tap.hpp"
+
+#include <cstdlib>
+#include <string>
+#include <sys/stat.h>
+#include <unistd.h>
 
 #include <chrono>
 #include <thread>
@@ -55,9 +61,66 @@ TEST(flip_waits_for_the_render_thread) {
     CHECK_EQ(tap.counters().flip_timeouts, 0u);
 }
 
+namespace {
+struct Blocked final : PgraphTap::Consumer {
+    std::atomic<bool> release{false};
+    std::atomic<std::uint64_t> seen{0};
+    void method(std::uint32_t, std::uint32_t, std::uint32_t) override {
+        while (!release.load()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        seen.fetch_add(1);
+    }
+};
+}  // namespace
+
+// A stalled render thread costs the producer one bounded wait, then methods are dropped (counted) without waiting.
+TEST(full_ring_drops_without_waiting_again) {
+    PgraphTap tap(PgraphTap::Options{8, 0});  // 256 records
+    Blocked c;
+    tap.start(&c);
+    const auto t0 = std::chrono::steady_clock::now();
+    for (std::uint32_t i = 0; i < 2000; ++i) tap.method(meth(0x1818, i));
+    const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
+    CHECK(ms < 1000);  // without the overflow state: ~1700 waits of 20 ms
+    CHECK(tap.counters().dropped > 1000u);
+    c.release.store(true);
+    for (int spin = 0; spin < 2000 && tap.counters().consumed < tap.counters().pushed; ++spin)
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    tap.method(meth(0x1818, 1));  // room again: recorded
+    for (int spin = 0; spin < 2000 && tap.counters().consumed < tap.counters().pushed; ++spin)
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    tap.stop();
+    CHECK_EQ(tap.counters().pushed + tap.counters().dropped, 2001u);
+    CHECK_EQ(c.seen.load(), tap.counters().pushed);
+}
+
 TEST(memory_without_model_is_null) {
     PgraphTap tap(PgraphTap::Options{8, 0});
     CHECK(tap.memory().map(0, 0, 4) == nullptr);
+}
+
+// The frame dump writes only under <home>/ngb-local: other paths, ".." escapes and symlinks out are refused.
+TEST(frame_dir_only_under_ngb_local) {
+    char tmpl[] = "/tmp/ngb-framedir-XXXXXX";
+    const char* made = mkdtemp(tmpl);
+    CHECK(made != nullptr);
+    if (!made) return;
+    const std::string home = made, other = home + "/elsewhere";
+    std::string err;
+    CHECK(ngb::pgraph::prepare_frame_dir(home + "/ngb-local/host-boot/frames", home, &err));
+    CHECK(!ngb::pgraph::prepare_frame_dir(other, home, &err));
+    CHECK(!ngb::pgraph::prepare_frame_dir(home + "/ngb-local/../elsewhere", home, &err));
+    CHECK(!ngb::pgraph::prepare_frame_dir(home + "/ngb-local-x", home, &err));
+    CHECK(!ngb::pgraph::prepare_frame_dir("ngb-local/frames", home, &err));
+    CHECK(!ngb::pgraph::prepare_frame_dir(home + "/ngb-local/frames", "", &err));
+    CHECK(ngb::pgraph::prepare_frame_dir(home + "/ngb-local", home, &err));
+    // A symlink under ngb-local that points outside it.
+    CHECK(::mkdir(other.c_str(), 0755) == 0);
+    CHECK(::symlink(other.c_str(), (home + "/ngb-local/out").c_str()) == 0);
+    CHECK(!ngb::pgraph::prepare_frame_dir(home + "/ngb-local/out/frames", home, &err));
+    struct stat st;
+    CHECK(::stat((other + "/frames").c_str(), &st) != 0);  // nothing created through the symlink
+    const std::string cmd = "rm -rf '" + home + "'";
+    CHECK(std::system(cmd.c_str()) == 0);
 }
 
 int main() { return ngbt::run_all("pgraph_tap"); }

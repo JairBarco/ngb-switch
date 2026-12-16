@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Host harness renderer (ADR 0025, local only): PgraphTap -> Kelvin -> VkNvRenderer (Khronos loader + MoltenVK on
 // macOS, loaded with dlopen) -> FrameDumpBackend, a present::Backend that writes every Nth presented frame as PNG.
-// The output directory must be outside any git checkout (frames of the title are game-derived and stay local, by
-// default under ~/ngb-local/host-boot/frames/). Reports counts only.
+// The output directory must be under ~/ngb-local and outside any git checkout (frames of the title are game-derived and
+// stay local; default ~/ngb-local/host-boot/frames/, see frame_dir.hpp). Reports counts only.
 #pragma once
 #include <cstdint>
 #include <memory>
@@ -30,13 +30,11 @@ private:
     unsigned every_;
 };
 
-// True when `dir` (or its nearest existing ancestor) lies inside a directory holding ".git" (a checkout).
-bool inside_git_checkout(const std::string& dir);
 
 class HostFrames {
 public:
     struct Options {
-        std::string dir;         // frame directory (created; refused inside a checkout)
+        std::string dir;         // frame directory (created; must be under ~/ngb-local, refused inside a checkout)
         unsigned every = 60;     // write every Nth presented frame
         int flip_wait_ms = 50;
     };

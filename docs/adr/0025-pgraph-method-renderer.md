@@ -45,11 +45,11 @@ Option 3, as a bring-up path that lives next to the planned D3D capture (both fe
   `VkBackend` implements). On the host that backend writes PNGs; a readback-free path into the swapchain is a follow-up.
 - **Threading (reviewer note, recorded here):** the handler side (`pgraph::PgraphTap::method`) only writes 12-byte
   records into a preallocated ring (power-of-two size, atomics, no allocation, no Vulkan, no locks). If the ring is full
-  it waits briefly for the render thread and then drops and counts. At a flip it waits (bounded, 50 ms default) until the
+  it waits briefly for the render thread and then drops and counts; after a timed-out wait it drops without waiting until the ring has room again, so a stalled render thread costs the guest one bounded wait. At a flip it waits (bounded, 50 ms default) until the
   render thread has consumed the frame, so vertex and texture data the render thread reads from guest RAM are at most one
   frame old. The render thread does all decoding, allocation and Vulkan work.
 - Host harness (local only): `--frames N` writes every Nth presented frame as PNG under `~/ngb-local/host-boot/frames/`
-  (refused inside the repository). Frames, traces and textures from the title never enter the repository.
+  (`--frames-dir` must stay under `~/ngb-local` after resolving symlinks and outside any git checkout; anything else is refused, `src/pgraph/frame_dir.*`). Frames, traces and textures from the title never enter the repository.
 - Tests use synthetic method streams only; goldens are PAM (GFX-6).
 
 ## Consequences

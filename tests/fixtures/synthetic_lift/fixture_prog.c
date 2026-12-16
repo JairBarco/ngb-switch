@@ -65,3 +65,29 @@ void fx_boot_entry(void)
     FX_ICALL(FX_MEM32(FX_VA_THUNKS + 4u));
     g_esp += 4 + 8; /* our own return (stdcall, two arguments) */
 }
+
+/* Fiber test (tests/recomp_rt/test_fibers.cpp). The wrapper has the shape apply-annotations writes for a hook with
+ * fallback; the fallback here only pops `ret 4` and flags eax. */
+int ngb_xapi_SwitchToFiber(void);
+void fx_switch_to_fiber(void)
+{
+    if (!ngb_xapi_SwitchToFiber()) {
+        g_eax = 0xBADu;
+        g_esp += 8;
+    }
+}
+
+/* Started by a `ret` into it: [esp] is the parameter block {counter, record to switch back to}. Counts, clobbers the
+ * callee-saved registers, switches back, forever. */
+void fx_fiber_start(void)
+{
+    uint32_t param = FX_MEM32(g_esp);
+    for (;;) {
+        FX_MEM32(param) += 1u;
+        g_ebx = 0x5000u + FX_MEM32(param);
+        g_esi = g_edi = g_ebp = 0x77u;
+        FX_PUSH32(FX_MEM32(param + 4u));
+        FX_PUSH32(0x000111C4u);
+        fx_switch_to_fiber();
+    }
+}

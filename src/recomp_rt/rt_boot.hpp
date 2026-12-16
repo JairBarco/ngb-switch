@@ -23,6 +23,7 @@ struct BootOptions {
     int64_t time_limit_ns = 30'000'000'000;  // guest time; -1 = none
     uint32_t window = 128u << 20;            // guest RAM window (KernelConfig::window)
     bool fault_handler = true;               // install the ADR 0018 handler when the platform supports it
+    bool entry_checkpoints = true;           // guest time and preemption at lifted function entries (ngb_rt.h)
     std::function<void(const std::string&)> log;  // detailed local log (default: stderr)
     // Host service point (game NRO: the overlay's PauseGate, OVERLAY_MENU.md follow-up F1): called every
     // service_period_ns of guest time in the scheduler's dispatch context (glue::ServiceTick). It may block; the

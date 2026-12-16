@@ -279,6 +279,17 @@ TEST(software_method_nop_raises_pgraph_error_and_waits) {
     CHECK(g.drained() && g.rec.recent(0).method == 0x300 && !g.irq.asserted(IrqSource::Nv2a));
 }
 
+// The clear values land in their PGRAPH registers, so a software-method handler can read the values the pushbuffer
+// set just before the trapping NOP (synthetic values).
+TEST(clear_values_reach_pgraph_registers_before_a_software_method) {
+    Rig g;
+    g.push({hdr(0, M_SET_OBJECT, 1), kHandleKelvin, hdr(0, K_SET_ZSTENCIL_CLEAR_VALUE, 2), 0x00112233, 0x44556677,
+            hdr(0, K_NO_OPERATION, 1), 0x8});
+    g.put();
+    CHECK(g.r(PGRAPH_ZSTENCILCLEARVALUE) == 0x00112233 && g.r(PGRAPH_COLORCLEARVALUE) == 0x44556677);
+    CHECK(g.n.stats().sw_methods == 1 && g.r(PGRAPH_TRAPPED_DATA_LOW) == 0x8);
+}
+
 TEST(object_bind_raises_context_switch_until_the_guest_loads_the_channel) {
     Rig g(false);
     g.push({hdr(0, M_SET_OBJECT, 1), kHandleKelvin, hdr(0, 0x0300, 1), 1});

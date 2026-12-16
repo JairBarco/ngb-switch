@@ -8,6 +8,10 @@
 #include <cstdio>
 #include <cstring>
 #include <mutex>
+#include <cstdlib>
+#if defined(__APPLE__) || defined(__linux__)
+#include <execinfo.h>
+#endif
 #include <string>
 
 #include "../kshim/binding.hpp"
@@ -59,6 +63,7 @@ namespace {
 ngb::kshim::Kernel* g_kernel = nullptr;
 std::mutex g_mu;
 ngb_rt_stats g_stats{};
+uint64_t g_entry_checkpoints = 0;  // outside g_stats: bumped on the guest hot path without g_mu
 uint64_t g_hits[ngb::kshim::kLastOrdinal + 1] = {};
 
 // Log-once set: open addressing over (kind pointer hash, key); bounded so a flood cannot grow memory.
@@ -125,6 +130,7 @@ int ngb_rt_log_once(const char* kind, uint32_t key, const char* msg) {
 void ngb_rt_get_stats(ngb_rt_stats* out) {
     std::lock_guard<std::mutex> lk(g_mu);
     *out = g_stats;
+    out->entry_checkpoints = g_entry_checkpoints;
 }
 
 // ---- kernel binding ----
@@ -214,7 +220,25 @@ void recomp_icall_not_code_log(uint32_t va) {
         ++g_stats.icall_not_code;
     }
     std::string msg = "indirect call to " + hex32(va) + " outside the title's code range; skipped";
-    ngb_rt_log_once("icall-not-code", va, msg.c_str());
+    const int first = ngb_rt_log_once("icall-not-code", va, msg.c_str());
+#if defined(__APPLE__) || defined(__linux__)
+    if (first && std::getenv("NGB_ICALL_BACKTRACE")) {
+        // Local triage: the host call chain (lifted functions are named sub_<VA>) of the first miss per target.
+        uint32_t r[8];
+        ngb_rt_gpr_get(r);
+        char rb[128];
+        std::snprintf(rb, sizeof rb, "regs %08x %08x %08x %08x %08x %08x %08x %08x", r[0], r[1], r[2], r[3], r[4], r[5],
+                      r[6], r[7]);
+        ngb_rt_log_once("icall-regs", va, rb);
+        void* frames[32];
+        const int n = backtrace(frames, 32);
+        char** names = backtrace_symbols(frames, n);
+        for (int i = 1; names && i < n && i < 16; ++i) ngb_rt_log_once("icall-bt", static_cast<uint32_t>(i), names[i]);
+        std::free(names);
+    }
+#else
+    (void)first;
+#endif
 }
 
 void recomp_unimpl(const char* text, uint32_t va) {
@@ -226,9 +250,31 @@ void recomp_unimpl(const char* text, uint32_t va) {
     ngb_rt_log_once("unimpl", va, msg.c_str());
 }
 
+namespace {
+void (*g_entry_hook)(uint32_t) = nullptr;
+uint32_t g_entry_every = 1;
+uint32_t g_entry_left = 1;
+}  // namespace
+
+void ngb_rt_set_entry_hook(void (*hook)(uint32_t), uint32_t every) {
+    g_entry_hook = hook;
+    g_entry_every = every ? every : 1;
+    g_entry_left = g_entry_every;
+    g_recomp_capture_va = hook ? 1u : 0u;  // differential capture itself is not supported: the flag only arms the call
+}
+
+// Reached from RECOMP_ENTRY while armed. One guest CPU at a time (one host thread runs guest code), so plain
+// globals are enough (ADR 0009 B4: no TLS on the hot path).
 int recomp_capture_entry(uint32_t va) {
-    (void)va;
-    return 0;  // capture never armed (g_recomp_capture_va stays 0)
+    if (--g_entry_left > 0 || !g_entry_hook) return 0;
+    g_entry_left = g_entry_every;
+    ++g_entry_checkpoints;  // plain: one guest CPU at a time (no lock on the guest hot path)
+    alignas(16) unsigned char saved[1024];
+    if (ngb_rt_regs_size() > sizeof saved) return 0;
+    ngb_rt_regs_save(saved);
+    g_entry_hook(va);
+    ngb_rt_regs_load(saved);
+    return 0;  // always run the function
 }
 
 void recomp_spin_pause(uint32_t loop_va) {

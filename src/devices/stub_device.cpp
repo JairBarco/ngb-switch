@@ -15,6 +15,10 @@ uint64_t StubDevice::peek(uint32_t off, unsigned size) const {
     return v;
 }
 
+void StubDevice::poke(uint32_t off, unsigned size, uint64_t v) {
+    if (size <= 8 && uint64_t(off) + size <= size_) std::memcpy(mem_.get() + off, &v, size);
+}
+
 bool StubDevice::mmio_read(void* user, uint32_t off, unsigned size, uint64_t& value) {
     auto* d = static_cast<StubDevice*>(user);
     if (uint64_t(off) + size > d->size_) return false;  // the bus already checks; keep the device self-contained

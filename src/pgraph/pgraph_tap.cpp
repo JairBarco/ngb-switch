@@ -26,15 +26,23 @@ void PgraphTap::method(const dev::Nv2aMethod& m) {
     if (!running_.load(std::memory_order_acquire)) return;
     const std::uint64_t h = head_.load(std::memory_order_relaxed);
     if (h - tail_.load(std::memory_order_acquire) > mask_) {
+        // Overflowing (an earlier wait timed out and the ring has not drained since): drop at once, so a stalled
+        // render thread costs the guest one bounded wait, not kFullWaitUs per method.
+        if (overflowing_) {
+            dropped_.fetch_add(1, std::memory_order_relaxed);
+            return;
+        }
         const std::int64_t t0 = now_us();
         while (h - tail_.load(std::memory_order_acquire) > mask_) {
             if (now_us() - t0 > kFullWaitUs) {
+                overflowing_ = true;
                 dropped_.fetch_add(1, std::memory_order_relaxed);
                 return;
             }
             std::this_thread::yield();
         }
     }
+    overflowing_ = false;
     ring_[h & mask_] = Rec{m.method, m.param, m.grclass};
     head_.store(h + 1, std::memory_order_release);
     if (m.grclass == 0x97 && m.method == kFlipIncrementWrite && opt_.flip_wait_ms > 0) {

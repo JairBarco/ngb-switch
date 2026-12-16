@@ -27,6 +27,10 @@
 
 namespace ngb::kshim {
 
+// Well-known object-directory pseudo-handles (nxdk lib/xboxkrnl/xboxkrnl.h: ObDosDevicesDirectory() = (HANDLE)-3,
+// ObWin32NamedObjectsDirectory() = (HANDLE)-4), accepted as OBJECT_ATTRIBUTES.RootDirectory.
+constexpr uint32_t kObDosDevicesDirectory = 0xFFFFFFFDu, kObWin32NamedObjectsDirectory = 0xFFFFFFFCu;
+
 // EEPROM value indices for ExQueryNonVolatileSetting (nxdk xboxkrnl.h; Cxbx-Reloaded agrees).
 namespace xc {
 constexpr uint32_t TIMEZONE_BIAS = 0, LANGUAGE = 7, VIDEO = 8, AUDIO = 9, P_CONTROL_GAMES = 0xA,

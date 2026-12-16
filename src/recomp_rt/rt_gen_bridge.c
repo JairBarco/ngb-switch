@@ -106,6 +106,50 @@ uint32_t ngb_rt_enter(uint32_t routine, uint32_t esp, uint32_t fs_base, const ui
     return eax;
 }
 
+/* General registers in the order eax ecx edx esp ebx esi edi ebp (named fields, so independent of the block's
+ * layout). */
+void ngb_rt_gpr_get(uint32_t out[8])
+{
+    out[0] = g_eax; out[1] = g_ecx; out[2] = g_edx; out[3] = g_esp;
+    out[4] = g_ebx; out[5] = g_esi; out[6] = g_edi; out[7] = g_ebp;
+}
+void ngb_rt_gpr_set(const uint32_t in[8])
+{
+    g_eax = in[0]; g_ecx = in[1]; g_edx = in[2]; g_esp = in[3];
+    g_ebx = in[4]; g_esi = in[5]; g_edi = in[6]; g_ebp = in[7];
+}
+uint32_t ngb_rt_fs_base(void)
+{
+#ifdef g_fs_base
+    return g_fs_base;
+#else
+    return 0;
+#endif
+}
+
+/* Continues guest execution at `routine` as a jump would (a `ret` into it, for instance): fresh register state
+ * with the given general registers (esp included, nothing pushed) and fs: base, as ngb_rt_enter otherwise. Returns
+ * if the routine returns; the caller's registers are restored. */
+void ngb_rt_jump(uint32_t routine, const uint32_t gpr[8], uint32_t fs_base)
+{
+    RecompRegs saved = g_regs;
+    recomp_func_t fn = recomp_lookup_manual(routine);
+    if (!fn) fn = recomp_lookup(routine);
+    memset(&g_regs, 0, sizeof g_regs);
+#ifdef g_fs_base
+    g_fs_base = fs_base;
+#else
+    (void)fs_base;
+#endif
+#ifdef g_fp_control_word
+    g_fp_control_word = 0x037F;
+#endif
+    ngb_rt_gpr_set(gpr);
+    if (fn) fn();
+    else recomp_icall_fail_log(routine);
+    g_regs = saved;
+}
+
 /* ---- manual tier: the hook table apply-annotations writes (gen/hooks_table.c) ----
  * Small (hooks.json lists tens of entries), so a linear scan; the generated dispatch handles everything else. */
 recomp_func_t recomp_lookup_manual(uint32_t xbox_va)

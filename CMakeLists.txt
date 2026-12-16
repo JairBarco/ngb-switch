@@ -95,7 +95,7 @@ add_test(NAME perf_guest_mem_fast COMMAND perf_guest_mem_fast_test)
 
 # --- Xbox MMIO devices on the ADR 0018 bus: NV2A, APU and AC97 (docs/architecture/RENDERER.md section 18).
 #     `make -C src/devices test` runs the same tests under ASan/UBSan; devices_real takes real faults on arm64. ---
-add_library(ngb_devices STATIC src/devices/nv2a.cpp src/devices/stub_device.cpp src/devices/xbox_devices.cpp)
+add_library(ngb_devices STATIC src/devices/nv2a.cpp src/devices/ac97.cpp src/devices/apu.cpp src/devices/stub_device.cpp src/devices/xbox_devices.cpp)
 target_include_directories(ngb_devices PUBLIC src/devices)
 target_compile_options(ngb_devices PRIVATE -Wall -Wextra -Wpedantic)
 target_link_libraries(ngb_devices PUBLIC ngb_mem)
