@@ -47,6 +47,9 @@ public:
         int flip_wait_ms = 50;     // a flip waits this long at most for the render thread
         std::function<void()> on_render_thread;  // runs once on the render thread before its first method (core pinning)
         std::function<void(const std::string&)> log;  // Kelvin's log (unimplemented methods); local only
+        // Render-target budget for the Vulkan renderer (VkNvRenderer::set_target_budget), from the memory budget plan
+        // (src/platform/mem/mem_budget.hpp); 0 keeps the renderer's default (192 MiB).
+        std::uint64_t target_budget = 0;
     };
 
     GameFrames();

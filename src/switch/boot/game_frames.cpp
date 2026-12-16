@@ -181,6 +181,7 @@ bool GameFrames::start_vulkan(const pgraph::VkShared* dev, const Options& o, std
         vk.reset();   // its close() waits for the device under the same lock
         return false;
     }
+    if (o.target_budget) vk->set_target_budget(o.target_budget);   // memory budget plan (ADR 0030 item n)
     impl_->renderer = std::move(vk);
     impl_->renderer_error = [](const gfx::NvRenderer& r) {
         return static_cast<const pgraph::VkNvRenderer&>(r).error();

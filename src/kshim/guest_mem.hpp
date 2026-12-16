@@ -33,6 +33,9 @@ public:
     // `window` bytes to use instead of an owned buffer (the reserved 4 GiB guest space, platform/mem/guest_space.hpp,
     // so lifted code reaching host_base() + va for any 32-bit va lands in reserved address space).
     GuestMemory(uint32_t window, uint32_t ram, Diag& diag, uint8_t* external = nullptr);
+    ~GuestMemory();
+    GuestMemory(const GuestMemory&) = delete;
+    GuestMemory& operator=(const GuestMemory&) = delete;
 
     uint32_t window() const { return window_; }
     uint32_t ram() const { return ram_; }
@@ -72,13 +75,28 @@ public:
     // Host-side base for the backend/recompiler (host = base + offset). Not used by shim logic.
     uint8_t* host_base() { return base_; }
 
+    // Lazy commit (ADR 0030 item n, docs/perf/MEMORY_BUDGET.md). The memory manager reports every page it commits
+    // (MemoryManager::take); the window counts the kCommitGranule granules touched that way and calls the hook once
+    // per newly committed granule, so a backend can back the window on demand. An owned backing is already lazy on
+    // POSIX hosts (anonymous mapping, pages appear on first touch); on the Switch it is one 2 MiB-aligned heap block
+    // (block-mapping friendly; whether Horizon maps it with 2 MiB blocks is unverified, CONSOLE_TEST_CHECKLIST).
+    static constexpr uint32_t kCommitGranule = 0x10000;
+    using CommitHook = void (*)(void* user, uint32_t off, uint32_t len);
+    void set_commit_hook(CommitHook hook, void* user) { hook_ = hook; hook_user_ = user; }
+    void note_commit(uint32_t off, uint32_t len);   // canonical window offsets
+    uint64_t committed_bytes() const { return uint64_t(committed_granules_) * kCommitGranule; }
+
 private:
     void fault(uint32_t va, uint32_t len, const char* what) const;
     // Host address of a resolved access. With an external 4 GiB backing the alias has its own mapping of the same
     // pages and the window's first 64 KiB are unmapped, so alias accesses go through base_ + va (ADR 0023).
     uint8_t* host(uint32_t va, uint32_t off) const { return base_ + (kernel_image_ && va >= kKernelAlias ? va : off); }
     uint32_t window_, ram_;
-    std::vector<uint8_t> bytes_;  // owned backing (empty when external)
+    uint8_t* owned_ = nullptr;    // owned backing (null when external)
+    std::vector<uint8_t> granules_;  // 1 = committed granule (kCommitGranule)
+    uint32_t committed_granules_ = 0;
+    CommitHook hook_ = nullptr;
+    void* hook_user_ = nullptr;
     uint8_t* base_ = nullptr;
     bool kernel_image_ = false;  // external 4 GiB backing: [kKernelImage, +size) is its own memory
     Diag& diag_;
