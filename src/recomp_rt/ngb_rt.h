@@ -81,6 +81,14 @@ uint32_t ngb_rt_enter(uint32_t routine, uint32_t esp, uint32_t fs_base, const ui
 /* Log `msg` once per (kind, key) pair; returns nonzero the first time. Thread-safe, bounded (after 4096 distinct
  * pairs further ones are counted but not logged). */
 int ngb_rt_log_once(const char *kind, uint32_t key, const char *msg);
+/* Missed indirect calls (recomp_icall_fail_log: no translated function; recomp_icall_not_code_log: target outside
+ * the title's code range). Default: the call is skipped with eax = 0, logged once per target and counted
+ * (icall_fail, icall_not_code). With NGB_ICALL_STRICT=1 in the environment (opt-in; CI's synthetic-lift jobs and
+ * harness runs set it) the first miss aborts with the target, the recent-target ring and a host backtrace, so a
+ * miss cannot pass silently. ngb_rt_icall_strict() reads the variable once; ngb_rt_set_icall_strict() overrides it
+ * (0 off, 1 on, -1 re-read the environment), for tests that exercise the miss path on purpose. */
+int ngb_rt_icall_strict(void);
+void ngb_rt_set_icall_strict(int mode);
 /* Counters for diagnostics and tests. */
 typedef struct ngb_rt_stats {
     uint64_t kernel_calls, kernel_unattached, icall_fail, icall_not_code, unimpl, port_in, port_out, spin_pauses,

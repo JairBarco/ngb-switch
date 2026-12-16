@@ -1,10 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Host test of the lifted-code runtime (src/recomp_rt) on the synthetic lift fixture (tests/fixtures/synthetic_lift):
 // indirect-call tiers, kernel import binding to the kernel shim (ADR 0015/0022), log-once stubs. No game data.
+#include <csignal>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <string>
 #include <vector>
+
+#include <sys/wait.h>
+#include <unistd.h>
 
 #include "../platform/check.hpp"
 #include "binding.hpp"
@@ -117,7 +122,9 @@ TEST(runtime_on_synthetic_lift) {
         CHECK(g_esp == stack + 0x8000);
     }
 
-    // Services: every one returns, and repeated sites are logged once.
+    // Services: every one returns, and repeated sites are logged once. The misses here are deliberate, so strict mode
+    // (NGB_ICALL_STRICT=1, which CI sets for this job) is off for this block; icall_strict_aborts covers it.
+    ngb_rt_set_icall_strict(0);
     g_xbox_code_lo = 0x00011000u;
     g_xbox_code_hi = 0x00012000u;
     g_esp = stack + 0x8000;
@@ -133,6 +140,7 @@ TEST(runtime_on_synthetic_lift) {
     CHECK(st.icall_fail == 2 && count_lines("no translated function") == 1);
     CHECK(st.icall_not_code == 2 && count_lines("outside the title's code range") == 1);
     CHECK(count_lines("port-in") == 1 && count_lines("port-out") == 1);
+    ngb_rt_set_icall_strict(-1);  // back to the environment's setting
     CHECK(st.kernel_unattached == 2 && st.kernel_calls == 4);
     CHECK(fatals.empty());
 
@@ -314,4 +322,79 @@ TEST(mmio_classified_accessors) {
     ngb_rt_mmio_map(0xFFFFF000u, 0x1000);
     CHECK(ngb_mmio_page[0xFFFFF] == 1);
     ngb_rt_mmio_unmap_all();
+}
+
+// Strict mode (NGB_ICALL_STRICT): the variable is read once and can be overridden; with it on, the first missed
+// indirect call (either kind) aborts with the target and a backtrace on stderr instead of being skipped. Each abort
+// runs in a forked child; the parent checks the signal and the message.
+namespace {
+struct StrictRun {
+    int sig = 0;
+    std::string err;
+};
+StrictRun run_strict_child(void (*miss)(uint32_t), uint32_t va) {
+    StrictRun r;
+    int fds[2];
+    if (pipe(fds) != 0) return r;
+    std::fflush(stdout);
+    std::fflush(stderr);
+    const pid_t pid = fork();
+    if (pid == 0) {
+        dup2(fds[1], 2);
+        close(fds[0]);
+        close(fds[1]);
+        ngb_rt_log_sink = nullptr;
+        ngb_rt_set_icall_strict(1);
+        miss(va);
+        _exit(0);  // not reached when strict mode works
+    }
+    close(fds[1]);
+    char buf[4096];
+    ssize_t n;
+    while ((n = read(fds[0], buf, sizeof buf)) > 0) r.err.append(buf, static_cast<size_t>(n));
+    close(fds[0]);
+    int status = 0;
+    waitpid(pid, &status, 0);
+    r.sig = WIFSIGNALED(status) ? WTERMSIG(status) : 0;
+    return r;
+}
+}  // namespace
+
+TEST(icall_strict_aborts) {
+    const char* saved = std::getenv("NGB_ICALL_STRICT");
+    const std::string keep = saved ? saved : "";
+    setenv("NGB_ICALL_STRICT", "1", 1);
+    ngb_rt_set_icall_strict(-1);
+    CHECK(ngb_rt_icall_strict() == 1);
+    setenv("NGB_ICALL_STRICT", "0", 1);
+    CHECK(ngb_rt_icall_strict() == 1);  // read once: a later change needs the -1 reset
+    ngb_rt_set_icall_strict(-1);
+    CHECK(ngb_rt_icall_strict() == 0);
+    unsetenv("NGB_ICALL_STRICT");
+    ngb_rt_set_icall_strict(-1);
+    CHECK(ngb_rt_icall_strict() == 0);
+    ngb_rt_set_icall_strict(1);
+    CHECK(ngb_rt_icall_strict() == 1);
+
+    // Default (off): a miss is counted and skipped, the process goes on.
+    ngb_rt_set_icall_strict(0);
+    ngb_rt_stats a, b;
+    ngb_rt_get_stats(&a);
+    recomp_icall_fail_log(0x00011FF4u);
+    ngb_rt_get_stats(&b);
+    CHECK(b.icall_fail == a.icall_fail + 1);
+
+    // On: the first miss aborts, for both kinds of miss.
+    g_icall_trace[g_icall_trace_idx & 15u] = 0x00011FF8u;
+    ++g_icall_trace_idx;
+    const StrictRun miss = run_strict_child(recomp_icall_fail_log, 0x00011FF8u);
+    CHECK(miss.sig == SIGABRT);
+    CHECK(miss.err.find("NGB_ICALL_STRICT: no translated function at 0x00011FF8") != std::string::npos);
+    CHECK(miss.err.find("host backtrace") != std::string::npos);
+    const StrictRun not_code = run_strict_child(recomp_icall_not_code_log, 0x7FFF0000u);
+    CHECK(not_code.sig == SIGABRT);
+    CHECK(not_code.err.find("outside the title's code range to 0x7FFF0000") != std::string::npos);
+
+    if (saved) setenv("NGB_ICALL_STRICT", keep.c_str(), 1);
+    ngb_rt_set_icall_strict(-1);
 }
