@@ -496,7 +496,7 @@ void VkNvRenderer::forget_binds(bool command_buffer) {
     bound_pipe_ = VK_NULL_HANDLE;
     bound_set_ = VK_NULL_HANDLE;
     bound_uoff_ = ~0u;
-    bound_info_ok_ = bound_vp_ = bound_sc_ok_ = false;
+    bound_info_ok_ = bound_vp_ = bound_sc_ok_ = bound_bc_ok_ = false;
     if (command_buffer) bound_vtx_ = false;
 }
 
@@ -767,7 +767,7 @@ VkPipeline VkNvRenderer::pipeline(const PipeKey& k) {
     cb.pAttachments = &ba;
     const VkDynamicState dyn[3] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR, VK_DYNAMIC_STATE_BLEND_CONSTANTS};
     VkPipelineDynamicStateCreateInfo ds{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
-    ds.dynamicStateCount = 2;
+    ds.dynamicStateCount = 3;   // viewport, scissor and the blend constants (NV097_SET_BLEND_COLOR, set per draw)
     ds.pDynamicStates = dyn;
     // Depth/stencil (the key packs NvDepthStencil, see draw_internal; VkCompareOp/VkStencilOp share its order).
     VkPipelineDepthStencilStateCreateInfo dss{VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
@@ -1048,6 +1048,14 @@ void VkNvRenderer::draw_internal(const NvSurface& s, const NvDrawState& st, cons
         vk_.CmdSetScissor(cmd_, 0, 1, &r2);
         bound_sc_ = r2;
         bound_sc_ok_ = true;
+    }
+    if (!bound_bc_ok_ || bound_bc_ != st.blend.color) {   // CONSTANT_COLOR/ALPHA factors read it (ARGB, as the CPU reference)
+        const std::uint32_t c = st.blend.color;
+        const float bc[4] = {((c >> 16) & 255) / 255.0f, ((c >> 8) & 255) / 255.0f, (c & 255) / 255.0f,
+                             ((c >> 24) & 255) / 255.0f};
+        vk_.CmdSetBlendConstants(cmd_, bc);
+        bound_bc_ = c;
+        bound_bc_ok_ = true;
     }
     if (!bound_vtx_) {   // one binding at offset 0 per command buffer; draws index it with firstVertex
         const VkDeviceSize zero = 0;
