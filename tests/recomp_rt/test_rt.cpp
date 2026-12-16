@@ -145,6 +145,14 @@ TEST(runtime_on_synthetic_lift) {
     recomp_debug_service(1, s);
     CHECK(count_lines("[guest] hello from guest") == 1);
 
+    // RDTSC and the ACPI PM timer follow the guest clock (the scheduler's interrupt time, 100 ns units), as the
+    // kernel's clocks do: 733.33 MHz and 3.375 MHz (24 bit).
+    sched.now = 30000000;  // 3 s
+    CHECK(xbox_ReadTimeStampCounter() == 2200000000ull);
+    CHECK(xbox_PortIn(0x8008u, 4) == (10125000u & 0x00FFFFFFu));
+    sched.now += 3;  // 300 ns: 220 ticks
+    CHECK(xbox_ReadTimeStampCounter() == 2200000220ull);
+
     ngb_rt_attach_kernel(nullptr);
 }
 
