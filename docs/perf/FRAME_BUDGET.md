@@ -27,7 +27,7 @@ Method. Counters behind `NGB_PERF` (off by default, compiled out; `src/recomp_rt
 lifted-function entries (`RECOMP_ENTRY`), spin back edges, host-to-guest entries, and switches a two-state host timer
 (lifted vs runtime) at the kernel trampoline, `ngb_rt_enter` and the spin hook; level 2 also counts every lifted
 guest-memory access (through `XBOX_PTR`, 32-bit units) and every kernel-shim checked access (`GuestMemory::ptr`).
-Lifted chunks get the hooks through a force-included header (`ngb_perf_gen.h`), so generated code is not edited.
+Lifted chunks get the hooks through a force-included header (`ngb_gen_prelude.h`, formerly `ngb_perf_gen.h`), so generated code is not edited.
 Kernel calls, indirect calls, fiber switches, MMIO faults and push-buffer counts come from the existing runtime,
 scheduler, fault-log and NV2A counters. The guest clock is simulated (ADR 0014), so runs are deterministic and host
 time is pure work. **Steady state per frame = (run to 120 s guest − run to 30 s guest) / 5,400 frames**, which
@@ -35,7 +35,7 @@ removes boot; one frame = one 60 Hz vblank and one flip. Timings: medians of 5 r
 
 ```sh
 make -C tools/host-boot NGB_GEN_DIR=<lift> NGB_HOST_OUT=~/ngb-local/host-boot-perf1 NGB_RT_CFLAGS=-DNGB_PERF=1 \
-  GEN_OPT="-O2 -DNGB_PERF=1 -include ~/ngb-local/host-boot-perf1/repo/src/recomp_rt/ngb_perf_gen.h"
+  GEN_OPT="-O2 -DNGB_PERF=1"   # every lifted file gets src/recomp_rt/ngb_gen_prelude.h (since PR #67)
 ~/ngb-local/host-boot-perf1/ngb-host-boot --xbe <xbe> --root <root> --time-limit-ms 120000 --log /dev/null  # then 30000
 ```
 
@@ -99,6 +99,55 @@ as accepted (PERF-3) but moves behind the measured items below until a gameplay 
 
 Then, for gameplay once it runs: B3a (above), B4 (TLS on Switch, U) and B6 (flat table; the generated
 `recomp_dispatch_init` exists but our runtime never calls it, so title-code indirect calls use the binary search).
+
+**Status (PR #67):** items 1 and 3 are done (section below). Item 2 stays open (`recomp-engineer`).
+
+### Entry checkpoints and spin waits (host, 2026-12-15, PR #67)
+
+> Host numbers (H) on the same Apple M1, projections (E) ×10 as above, **proxy, not Switch measurements**. Lift: the
+> founder's local lift with the #61 fiber hook (a private copy, `~/ngb-local`); only counts and timings published.
+> Build hash: branch `feat/perf-entry` (main `9e76d91` + this PR). Since #61 the title gets past the old present loop:
+> it loads (≈ 260 files) during the first 30 s of guest time, then sits at its first interactive screen.
+
+**Why.** #61 armed the function-entry checkpoint (ADR 0023, TIMING_AND_THREADS option A). With the toolkit's
+`RECOMP_ENTRY` that makes **every** lifted entry an out-of-line call (`recomp_capture_entry`), which only counts down
+to the every-64th checkpoint: the review estimated ≈ 3.5 ms per frame at stock for 150,000 gameplay entries (E).
+
+**What changed.** (1) `src/recomp_rt/ngb_gen_prelude.h`, force-included into every lifted file (host-boot and the
+Switch Makefile), redefines `RECOMP_ENTRY` as an inline countdown of a plain global: one load, decrement, store and
+not-taken branch; only every 64th entry calls `ngb_rt_entry_slow()` (checked in the A64 object of the synthetic
+fixture: `ldr/sub/str/cmp/b.le`, no call on the fast path). (2) #60's item 1: the same prelude pauses a busy-wait every
+64 back edges instead of 1,024 (plain static counter, no TLS). (3) #60's items 1 and 3: the spin hook blocks in
+`Scheduler::spin_wait()` until the next delivered interrupt, timer or DPC (at most 100 µs while another thread is
+ready, up to the next deadline when none is) instead of a fixed 100 µs delay.
+
+Method as above (steady state = (120 s − 30 s) / 5,400 frames; "loading" = the first 30 s / 1,800 frames, which
+includes process start and XBE load), medians of 5 runs per variant, all variants in one batch on a shared machine.
+Guest-visible results are unchanged in every variant: 7,187 flips / 7,200 vblanks, 264 files opened, 3,829,160 kernel
+calls, 8 threads; MMIO faults 397,545 → 395,625 (a polled register is read fewer times).
+
+| Build (M1, lifted `-O2`, counters off) | Steady host ms/frame (H) | Loading host ms/frame (H) | Steady, projected stock ms (E, proxy ×10) |
+|---|---|---|---|
+| Before (main `9e76d91`) | **0.309** | 1.517 | **3.1** |
+| Inline entry countdown only (`-DNGB_SPIN_MASK=1023u`, `NGB_SPIN_TIMED=1`) | 0.307 | 1.478 (−0.039) | 3.1 |
+| All three (this PR) | **0.202** (−0.107) | **1.389** (−0.128) | **2.0** (−1.1) |
+
+Per-frame counts (`NGB_PERF=1`, steady / loading): lifted entries **2,253 / 36,410** (unchanged); spin back edges
+168,454 → **232**; spin pauses 164.5 → **3.6**; fiber switches 338 → **13.9**; entry checkpoints = entries / 64; kernel
+calls 78 / 1,894 (unchanged). With counters on: steady 0.343 → 0.204 ms, loading 1.589 → 1.439 ms (H).
+
+Reading. The inline countdown saves **≈ 1.0 ns host per lifted entry** (loading phase: −0.039 ms over 36,410 entries
+with counters off, −0.034 ms with them on), so **≈ 10 ns per entry at stock (E)**: ≈ −0.02 ms per frame in today's
+steady state, ≈ −0.36 ms in the loading phase and **≈ −1.5 ms per 16.7 ms frame at the 150,000-entry gameplay planning
+count (E)**, which is less than the review's 3.5 ms estimate (that used F3's 2.35 ns per call; the measured
+out-of-line call costs ≈ 1 ns on the M1). The spin changes save ≈ 0.1 ms host per frame in both phases
+(**≈ −1.0 ms stock, E**), matching #60's A/B. The lifted/runtime split of the `NGB_PERF` timer is not comparable across
+these builds (the entry hook and the blocked spinner now run in the runtime mode); use the wall rows. Not separated:
+pause-every-64 vs event blocking (#60 measured the first alone at −0.103 ms).
+
+What is left in the steady 0.20 ms (H): mostly lifted code, of which ≈ 0.11 ms is the ≈ 50 MMIO faults per frame (≈ 2.2 µs each)
+(item 2 above), and the Switch TLS helper (`__aarch64_read_tp` on every `g_regs` access under `-mtp=soft`, visible
+in the same A64 object; ADR 0009 B4, U until measured on the console).
 
 ## Frames
 
