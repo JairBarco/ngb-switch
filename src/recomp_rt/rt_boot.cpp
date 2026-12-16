@@ -2,7 +2,7 @@
 #include "rt_boot.hpp"
 
 #include <cstdio>
-#if defined(NGB_PERF) && NGB_PERF > 0
+#if (defined(NGB_PERF) && NGB_PERF > 0) || defined(__APPLE__) || defined(__linux__)
 #include <dlfcn.h>
 #endif
 #include <cstdlib>
@@ -214,6 +214,31 @@ static std::string perf_summary(const sched::Stats& ss, uint64_t wall_ns, int fl
 }
 #endif
 
+// NGB_MMIO_SITES_OUT=<file> (local lifter feedback, ADR 0018 / ADR 0021 PERF-11): every distinct faulting host pc,
+// as an offset from the executable's load address, with its fault count, the last guest address and 1 for a store.
+// tools/ngbtool/mmiosites.py maps the offsets to lifted functions with the binary's symbol table. The file names game
+// code locations: it belongs next to the local build, never in the repository.
+static void write_fault_sites(const mem::FaultLog& log) {
+    const char* path = std::getenv("NGB_MMIO_SITES_OUT");
+    if (!path || !*path) return;
+    static mem::FaultSite s[mem::FaultLog::kSites];
+    const unsigned n = log.sites(s, mem::FaultLog::kSites);
+    uintptr_t base = 0;
+#if defined(__APPLE__) || defined(__linux__)
+    Dl_info info{};
+    if (dladdr(reinterpret_cast<void*>(&write_fault_sites), &info) && info.dli_fbase)
+        base = reinterpret_cast<uintptr_t>(info.dli_fbase);
+#endif
+    std::FILE* f = std::fopen(path, "w");
+    if (!f) return;
+    std::fprintf(f, "# ngb mmio fault sites v1: offset count guest_addr write (dropped %llu)\n",
+                 (unsigned long long)log.sites_dropped());
+    for (unsigned i = 0; i < n; ++i)
+        std::fprintf(f, "%llx %llu %08x %u\n", (unsigned long long)(s[i].pc - base), (unsigned long long)s[i].count,
+                     s[i].guest_addr, unsigned(s[i].write));
+    std::fclose(f);
+}
+
 int run(const BootOptions& opt, BootReport& rep) {
     rep = BootReport{};
     auto rt = new Runtime();  // deliberately leaked: stopped fibers may still reference it
@@ -324,6 +349,20 @@ int run(const BootOptions& opt, BootReport& rep) {
         rt->log("[boot] USB stub windows not added");
     k.mm.register_device(0xFED00000u, 0x1000, "USB0");
     k.mm.register_device(0xFED08000u, 0x1000, "USB1");
+    // Classified MMIO sites (ngb_rt.h, PERF-11) reach the same bus without a fault. A miss (no device, or refused)
+    // returns 0 and the site falls back to the plain access, which takes the fault path as before.
+    ngb_rt_mmio_unmap_all();
+    for (unsigned i = 0; i < rt->bus.devices(); ++i) ngb_rt_mmio_map(rt->bus.base(i), rt->bus.size(i));
+    ngb_rt_set_mmio(
+        [](void* u, uint32_t a, unsigned n, uint64_t* v) -> int {
+            auto* bus = static_cast<mem::MmioBus*>(u);
+            return bus->find(a, n) >= 0 && bus->read(a, n, *v);
+        },
+        [](void* u, uint32_t a, unsigned n, uint64_t v) -> int {
+            auto* bus = static_cast<mem::MmioBus*>(u);
+            return bus->find(a, n) >= 0 && bus->write(a, n, v);
+        },
+        &rt->bus);
     rt->devices.set_irq_sink(&rt->adapter->irq_sink());  // device lines -> guest ISRs (KeConnectInterrupt)
     // NV2A DMA: guest physical RAM through the kernel's memory view (physical == VA above the NULL guard; the first
     // 64 KiB through the 0x80000000 alias). The pusher then consumes the pushbuffer (RENDERER.md section 18.3).
@@ -447,6 +486,8 @@ int run(const BootOptions& opt, BootReport& rep) {
     rep.nv2a_kicks = rt->devices.nv2a.stats().kicks;
     rep.nv2a = nv2a_summary(rt->devices.nv2a, rt->nv2a_methods);
     rep.mmio_faults = rt->fault_log.total();
+    rep.mmio_direct = ngb_rt_mmio_direct;
+    write_fault_sites(rt->fault_log);
     rep.usb_accesses = rt->usb0.stats().reads + rt->usb0.stats().writes + rt->usb1.stats().reads + rt->usb1.stats().writes;
     rep.usb = usb_summary();
     ngb_rt_stats st;
@@ -586,12 +627,13 @@ std::string format_report(const BootReport& r) {
     std::snprintf(b, sizeof b,
                   "stage=%s end=%s first_unimplemented=%s guest_space=%d bound_slots=%d kernel_calls=%llu "
                   "distinct_exports=%u threads=%llu/%llu exited files_opened=%llu nv2a_kicks=%llu mmio_faults=%llu "
-                  "usb_accesses=%llu icall_misses=%llu untranslated=%llu debug_prints=%llu guest_ms=%lld",
+                  "mmio_direct=%llu usb_accesses=%llu icall_misses=%llu untranslated=%llu debug_prints=%llu guest_ms=%lld",
                   r.stage.c_str(), r.end.c_str(), r.first_unimplemented.empty() ? "-" : r.first_unimplemented.c_str(),
                   r.guest_space ? 1 : 0, r.bound_slots, (unsigned long long)r.kernel_calls, r.distinct_exports,
                   (unsigned long long)r.threads_created, (unsigned long long)r.threads_exited,
                   (unsigned long long)r.files_opened, (unsigned long long)r.nv2a_kicks,
-                  (unsigned long long)r.mmio_faults, (unsigned long long)r.usb_accesses, (unsigned long long)r.icall_misses,
+                  (unsigned long long)r.mmio_faults, (unsigned long long)r.mmio_direct, (unsigned long long)r.usb_accesses,
+                  (unsigned long long)r.icall_misses,
                   (unsigned long long)r.untranslated, (unsigned long long)r.debug_prints,
                   (long long)(r.guest_ns / 1000000));
     std::string s = b;

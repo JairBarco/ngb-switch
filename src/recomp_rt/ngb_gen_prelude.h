@@ -106,6 +106,45 @@ void recomp_spin_pause(uint32_t loop_va);
 #define RECOMP_SPIN(va) do { static unsigned _spin; NGB_GEN_COUNT_SPIN(); \
     if ((++_spin & (NGB_SPIN_MASK)) == 0) recomp_spin_pause(va); } while (0)
 
+/* Classified MMIO (tools/ngbtool/mmioclassify.py, ADR 0021 PERF-11). The post-lift stage rewrites device-register
+ * accesses to these accessors so they reach the device bus without the ADR 0018 fault:
+ *   ngb_mldN / ngb_mstN  direct: a constant device address. The bus is asked first; a miss performs the plain
+ *                        access (MEMn), which faults exactly as an unclassified site would.
+ *   ngb_gldN / ngb_gstN  guarded: a variable address. NGB_MMIO_IS() picks the bus path for device addresses and the
+ *                        plain access for everything else. Default check: one range compare over 0xFD000000-
+ *                        0xFEFFFFFF, where every device window lies; NGB_MMIO_GUARD_TABLE=1 reads the runtime's
+ *                        page-class table instead (one byte per 4 KiB page; measured as option B in PERF-11).
+ * The plain access is the generated header's own MEMn macro, so a site rewritten by mistake still does exactly what
+ * the lifter emitted. Defined only when the generated header provides MEM32 (the fixture tests define their own). */
+#if defined(MEM32) && defined(MEM8) && defined(MEM16)
+int ngb_mmio_rd(uint32_t addr, unsigned size, uint64_t *value);
+int ngb_mmio_wr(uint32_t addr, unsigned size, uint64_t value);
+extern uint8_t ngb_mmio_page[1u << 20];
+#if defined(NGB_MMIO_GUARD_TABLE) && NGB_MMIO_GUARD_TABLE
+#define NGB_MMIO_IS(a) (ngb_mmio_page[(uint32_t)(a) >> 12] != 0)
+#else
+#define NGB_MMIO_IS(a) ((uint32_t)((uint32_t)(a) - 0xFD000000u) < 0x02000000u)
+#endif
+#define NGB_MMIO_PLAIN64(a) (*(volatile uint64_t *)XBOX_PTR(a))
+#define NGB_MMIO_ACCESSORS(N, T, PLAIN) \
+    static inline T ngb_mld##N(uint32_t a) { uint64_t v; \
+        if (ngb_mmio_rd(a, N / 8, &v)) return (T)v; return PLAIN(a); } \
+    static inline void ngb_mst##N(uint32_t a, T v) { if (!ngb_mmio_wr(a, N / 8, (uint64_t)v)) PLAIN(a) = v; } \
+    static inline T ngb_gld##N(uint32_t a) { \
+        if (__builtin_expect(NGB_MMIO_IS(a), 0)) return ngb_mld##N(a); return PLAIN(a); } \
+    static inline void ngb_gst##N(uint32_t a, T v) { \
+        if (__builtin_expect(NGB_MMIO_IS(a), 0)) ngb_mst##N(a, v); else PLAIN(a) = v; }
+NGB_MMIO_ACCESSORS(8, uint8_t, MEM8)
+NGB_MMIO_ACCESSORS(16, uint16_t, MEM16)
+NGB_MMIO_ACCESSORS(32, uint32_t, MEM32)
+NGB_MMIO_ACCESSORS(64, uint64_t, NGB_MMIO_PLAIN64)
+#undef NGB_MMIO_ACCESSORS
+static inline float ngb_u2f(uint32_t u) { float f; __builtin_memcpy(&f, &u, 4); return f; }
+static inline double ngb_u2d(uint64_t u) { double d; __builtin_memcpy(&d, &u, 8); return d; }
+static inline uint32_t ngb_f2u(float f) { uint32_t u; __builtin_memcpy(&u, &f, 4); return u; }
+static inline uint64_t ngb_d2u(double d) { uint64_t u; __builtin_memcpy(&u, &d, 8); return u; }
+#endif
+
 #endif /* NGB_GEN_HAVE_TYPES */
 
 #endif

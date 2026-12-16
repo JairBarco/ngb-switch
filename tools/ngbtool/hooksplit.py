@@ -12,6 +12,8 @@ machine instead of committing its output:
   `--manual-functions`, so their bodies should be absent; any body still present is removed (counted, never kept).
 - patches.json: op `call-hook-at-entry` inserts a call to `void <hook>(void)` at the top of the lifted body. The
   ops `replace-call` and `skip-function` are not applied yet and stop the stage with a clear message.
+- MMIO classification (mmioclassify.py, ADR 0021 PERF-11): device-register accesses with a constant address (and,
+  with a site list, every access in the functions that faulted) are rewritten to call the device bus directly.
 
 Everything written here is derived from the game: it stays under the build folder and is never committed.
 Re-running is safe: the chunks this stage edited are restored from pristine copies kept in `<state_dir>` first
@@ -27,9 +29,9 @@ import shutil
 from dataclasses import dataclass
 from typing import Callable, Dict, List, Optional, Tuple
 
-from . import annotations
+from . import annotations, mmioclassify
 
-VERSION = 1
+VERSION = 2
 CHUNK_RE = re.compile(r"^recomp_\d{4}\.c$")
 ORIGINAL_RE = re.compile(r"^ \* Original: 0x([0-9A-Fa-f]{8}) - 0x[0-9A-Fa-f]{8}\b")
 SIG_RE = re.compile(r"^void ([A-Za-z_][A-Za-z0-9_]*)\(void\)\s*$")
@@ -161,9 +163,23 @@ def _orig_name(va: int) -> str:
     return "ngb_orig_%08X" % va
 
 
+ORIG_NAME_RE = re.compile(r"^void ngb_orig_([0-9A-F]{8})\(void\)", re.M)
+
+
+def va_is_moved(edit: Tuple[int, List[str]]) -> bool:
+    """True for the one-line comment that replaces a hooked or hand-written body in its chunk."""
+    return len(edit[1]) == 1 and edit[1][0].startswith("/* ") and ("hooked (" in edit[1][0] or
+                                                                  "hand-written (" in edit[1][0])
+
+
 def apply(gen_dir: str, ann_dir: Optional[str], state_dir: str,
-          log: Callable[[str], None] = lambda m: None) -> Dict:
-    """Run the hook split. Returns counts only (no addresses or names), for the build log and state.json."""
+          log: Callable[[str], None] = lambda m: None, mmio: Optional[mmioclassify.Options] = None) -> Dict:
+    """Run the hook split and the MMIO classification. Returns counts only (no addresses or names), for the build
+    log and state.json. mmio=None means mmioclassify.Options() (constant device addresses only)."""
+    mmio = mmio if mmio is not None else mmioclassify.Options()
+    if mmio.mode not in mmioclassify.MODES:
+        raise HookSplitError("unknown MMIO classification mode %r (modes: %s)"
+                             % (mmio.mode, ", ".join(mmioclassify.MODES)))
     if not os.path.isdir(gen_dir):
         raise HookSplitError("%s does not exist; run stage lift first" % gen_dir)
     os.makedirs(state_dir, exist_ok=True)
@@ -266,6 +282,25 @@ def apply(gen_dir: str, ann_dir: Optional[str], state_dir: str,
                 % (b.name, h["hook"], TABLE_FILE, ORIG_FILE if fallback else "nothing (fallback: false)")])
         else:
             edits.setdefault(b.file, {})[b.start] = (b.end, body)
+
+    # MMIO classification of every lifted body (hooked bodies were renamed above; their VA is still the block's).
+    mc = mmioclassify.Counts()
+    if mmio.active():
+        for c in chunks:
+            for b in parse_chunk(c, texts[c]):
+                if b.failed:
+                    continue
+                cur = edits.get(c, {}).get(b.start)
+                if cur is not None and va_is_moved(cur):
+                    continue  # body moved to hooks_orig.c (rewritten below) or dropped
+                body = cur[1] if cur is not None else texts[c][b.start:b.end]
+                new = mmioclassify.rewrite_function("".join(body), b.va, mmio, mc)
+                if cur is not None or new != "".join(body):
+                    edits.setdefault(c, {})[b.start] = (b.end, [new])
+        orig_bodies = [mmioclassify.rewrite_function(t, int(m.group(1), 16) if m else None, mmio, mc)
+                       for t, m in ((t, ORIG_NAME_RE.search(t)) for t in orig_bodies)]
+    counts.update(mmio_direct=mc.direct, mmio_guarded=mc.guarded, mmio_skipped=mc.skipped,
+                  mmio_site_functions=mc.functions, mmio_site_list=len(mmio.site_vas))
 
     # Pristine copies and the manifest go first, so an interrupted run can always be undone.
     pristine_dir = os.path.join(state_dir, "pristine")

@@ -381,3 +381,40 @@ int ngb_rt_bind_kernel_imports(uint32_t thunk_va) {
     }
     return n;
 }
+
+// ---- classified MMIO (ngb_rt.h; ADR 0021 PERF-11) ----
+// One host thread runs guest code (ADR 0017/0023), so the counter is plain. The callbacks are the device bus's
+// (rt_boot.cpp): the same read()/write() the fault handler calls, so device behaviour is identical on both paths.
+uint8_t ngb_mmio_page[1u << 20];
+uint64_t ngb_rt_mmio_direct = 0;
+namespace {
+ngb_rt_mmio_read_fn g_mmio_rd = nullptr;
+ngb_rt_mmio_write_fn g_mmio_wr = nullptr;
+void* g_mmio_user = nullptr;
+}  // namespace
+
+extern "C" void ngb_rt_set_mmio(ngb_rt_mmio_read_fn rd, ngb_rt_mmio_write_fn wr, void* user) {
+    g_mmio_rd = rd;
+    g_mmio_wr = wr;
+    g_mmio_user = user;
+}
+
+extern "C" void ngb_rt_mmio_map(uint32_t base, uint32_t size) {
+    if (size == 0) return;
+    const uint64_t last = (uint64_t(base) + size - 1) >> 12;
+    for (uint64_t p = base >> 12; p <= last && p < (1u << 20); ++p) ngb_mmio_page[p] = 1;
+}
+
+extern "C" void ngb_rt_mmio_unmap_all(void) { std::memset(ngb_mmio_page, 0, sizeof ngb_mmio_page); }
+
+extern "C" int ngb_mmio_rd(uint32_t addr, unsigned size, uint64_t* value) {
+    if (!g_mmio_rd || !g_mmio_rd(g_mmio_user, addr, size, value)) return 0;
+    ++ngb_rt_mmio_direct;
+    return 1;
+}
+
+extern "C" int ngb_mmio_wr(uint32_t addr, unsigned size, uint64_t value) {
+    if (!g_mmio_wr || !g_mmio_wr(g_mmio_user, addr, size, value)) return 0;
+    ++ngb_rt_mmio_direct;
+    return 1;
+}
