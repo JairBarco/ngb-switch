@@ -265,3 +265,14 @@ Game NRO, any scene that reaches gameplay or the title loop. Results go into `bo
 - Launch with defaults: confirm clocks are stock (plus the official handheld boost only) and nothing changes on launch (ngb-diag reads clocks).
 - With Overclock Off, confirm each preset default (Performance, Balanced, Quality) holds its target fps at stock clocks, handheld and docked.
 - Select Mild, then Boosted: the warning is shown before applying; clocks change as listed (log); clocks return to stock after a normal exit, HOME/close, sleep/wake and a forced crash. Without 'remember', the next launch starts at stock. Note temperature and battery drain over 20 minutes handheld per profile.
+
+## Run diagnostics (0.9.0-rc2 and later)
+
+The game NRO writes `logs/diag-NNN.txt` (one file per run, the last 5 kept, rotated at 1 MiB into `diag-NNN.old.txt`).
+It is written on a 60 s tick, at exit and by the crash hooks, never per frame. Blocks: `BUILD`, `SYSTEM` (firmware,
+application/applet, dock, preset, overclock), `MEM_BUDGET`, then every minute `MEM` (heap, ledger peaks), `GPU` (texture
+cache bytes, peak, evictions, hit rate, device peak), `IO` (read stalls, zpack hit rate) and `FRAMES` per preset and dock
+state (n, mean, p95, p99, max, bands <16.7/<20/<25/<33.3/<40/<50/>=50 ms). `CRASH <reason> at <host pc> after <s>s` marks
+an abort, a CPU exception, an out-of-memory in `operator new`, a failed present, or a renderer loss. Share it with
+`boot-ui.log`; never `boot.log`, `saves/`, `game/` or the NRO. Counters only. Hardware status: unverified until the
+first console run (the exception and abort hooks have never fired on a console).

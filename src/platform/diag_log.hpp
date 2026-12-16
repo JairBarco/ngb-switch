@@ -1,0 +1,100 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Session diagnostics the NRO writes to the SD card (logs/diag-NNN.txt): frame-time histograms per preset and dock state,
+// periodic memory/texture-cache/I-O blocks and CRASH lines. Everything here is portable (no libnx) so the host tests cover
+// it; the console glue in src/switch/boot/main.cpp only supplies the numbers. Counters and labels only: no guest data, no
+// paths, no personal data. The file is written on a periodic tick and at exit/crash, never per frame, and is size-bounded.
+#pragma once
+#include <atomic>
+#include <cstdint>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace ngb::platform {
+
+// Frame-time histogram. Buckets (ms): <16.7, <20, <25, <33.3, <40, <50, >=50. Count, mean, max, and p95/p99 estimated by
+// linear interpolation inside the bucket that holds the rank (the last bucket is capped at the largest sample).
+class FrameHistogram {
+public:
+    static constexpr int kBuckets = 7;
+    static constexpr double kEdges[kBuckets - 1] = {16.7, 20.0, 25.0, 33.3, 40.0, 50.0};
+    void add(double ms);
+    uint64_t count() const { return n_; }
+    uint64_t bucket(int i) const { return b_[i]; }
+    double mean() const { return n_ ? sum_ / static_cast<double>(n_) : 0.0; }
+    double max() const { return max_; }
+    double percentile(double p) const;   // p in (0, 100]; 0 when empty
+    std::string format() const;          // "n=.. mean=.. p95=.. p99=.. max=.. b<16.7=.. b<20=.. ... b>=50=.."
+private:
+    uint64_t b_[kBuckets] = {};
+    uint64_t n_ = 0;
+    double sum_ = 0, max_ = 0;
+};
+
+// One histogram per (preset label, docked) pair. Labels are the literals of settings::to_string(QualityPreset).
+class FrameStatsTable {
+public:
+    void add(const char* preset, bool docked, double ms);
+    std::string format() const;          // one "FRAMES preset=.. mode=.. <histogram>" line per pair, empty when none
+    size_t pairs() const { return e_.size(); }
+    const FrameHistogram* find(const char* preset, bool docked) const;
+private:
+    struct Entry { std::string preset; bool docked; FrameHistogram h; };
+    std::vector<Entry> e_;
+    size_t last_ = 0;                    // the entry used by the previous add (frames repeat the same pair)
+};
+
+// "CRASH <reason> at <where> after <s>s". `pc_kind` is "guest pc", "host pc" or empty (unknown); the reason has control
+// characters replaced so the entry is exactly one line.
+std::string format_crash_line(std::string_view reason, std::string_view pc_kind, uint64_t pc, double seconds);
+
+// "hits=.. misses=.. hit_rate=0.xxx" (hit_rate 0 when there were no lookups).
+std::string format_hit_rate(uint64_t hits, uint64_t misses);
+
+// Which session file to use in logs/ and which old ones to delete. `existing` are file names in the folder; only
+// "diag-NNN.txt" and "diag-NNN.old.txt" are looked at. The new session is one above the highest number; sessions at or
+// below (new - keep) are listed in `prune`.
+std::string plan_session(const std::vector<std::string>& existing, int keep, std::vector<std::string>* prune);
+std::string session_old_name(const std::string& name);   // "diag-003.txt" -> "diag-003.old.txt"
+
+// A size-bounded append-only text file with an in-memory buffer. append() is memory only; flush() writes it. When the file
+// would exceed max_bytes the current file moves to the .old name (replacing an older one) and a fresh file starts, so at
+// most about 2 * max_bytes are kept. The buffer itself is capped at max_bytes (oldest text dropped).
+class DiagLog {
+public:
+    explicit DiagLog(size_t max_bytes = 1u << 20) : max_(max_bytes) {}
+    ~DiagLog() { close(); }
+    bool open(const std::string& path);          // truncates nothing: appends to an existing file
+    void close();                                // flush + close
+    void append(std::string_view text);          // memory only; a missing trailing newline is added
+    bool flush();
+    // Crash path: appends `line` and writes everything now. Safe to call from an exception or signal handler of this
+    // process: it never blocks on the buffer lock (when another thread holds it, only `line` is written, by itself).
+    void crash(std::string_view line);
+    size_t pending_bytes() const { return pending_.size(); }
+    uint64_t file_bytes() const { return file_bytes_; }
+    int rotations() const { return rotations_; }
+    const std::string& path() const { return path_; }
+private:
+    bool write_out(const std::string& s);        // under the lock
+    void rotate();
+    std::string path_;
+    size_t max_;
+    std::string pending_;
+    uint64_t file_bytes_ = 0;
+    int rotations_ = 0;
+    std::atomic_flag busy_ = ATOMIC_FLAG_INIT;
+};
+
+// Process-wide crash target: the console glue registers the session log once; fault/abort/out-of-memory hooks call
+// diag_crash() with whatever they know. Time since start comes from a steady clock read at diag_crash_register().
+void diag_crash_register(DiagLog* log);
+void diag_crash(std::string_view reason, std::string_view pc_kind = {}, uint64_t pc = 0);
+// Same, with the seconds supplied (host tests).
+void diag_crash_at(std::string_view reason, std::string_view pc_kind, uint64_t pc, double seconds);
+// Lists names in `dir` (no recursion). Empty when the folder cannot be read.
+std::vector<std::string> list_dir(const std::string& dir);
+// Creates logs/, picks the session name, prunes old sessions, opens it. Returns the file name ("" on failure).
+std::string diag_open_session(DiagLog& log, const std::string& dir, int keep = 5);
+
+}  // namespace ngb::platform

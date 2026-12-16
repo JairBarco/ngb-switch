@@ -36,6 +36,10 @@ void ngb_boot_set_vblank_pacing(int realtime, void (*before_vblank)(void*), void
 void ngb_boot_vblank_clock(unsigned long long* count, long long* last_wall_ns, long long* next_wall_ns,
                            unsigned long long* reanchors, long long* waited_ns);
 
+// Counters of the game's file I/O so far (reads, blocked_ms, max_stall_ms, zpack hit rate), one line, no names. Copies at
+// most size-1 bytes; returns 0 and an empty string when the kernel is not up. Safe to call from the presenter thread.
+int ngb_boot_io_summary(char* out, size_t size);
+
 // Save paths on the SD card (PLATFORM_CODE.md section 4): creates the folders the writable drives map to under the NRO's
 // folder, E:\ = <root>/saves and T:\ = <root>/saves/TDATA/<title id> (title id read from game/default.xbe's headers),
 // before the boot. summary gets one shareable line. 0 = every folder exists.

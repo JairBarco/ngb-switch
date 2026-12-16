@@ -83,6 +83,8 @@ class IoWorker;
 // At process exit without destructors (the host harness ends with _Exit): closes the I/O trace of the live kernel
 // with its summary line and returns that summary ("" when no kernel is live). file_io.cpp.
 std::string io_finish();
+// The live kernel's I/O counters (reads, blocked_ms, max_stall_ms, zpack hit rate) without ending anything; "" when none.
+std::string io_live_summary();
 
 struct CpuRegs {  // the recompiler's register model, as far as kernel calls need it
     uint32_t eax = 0, ecx = 0, edx = 0, esp = 0;
