@@ -292,8 +292,9 @@ Copying all of switch-sd/ again also works, but it puts settings.toml back to th
 
 2. Launch (application mode, not applet mode)
 ---------------------------------------------
-Open the homebrew menu through a game title (application mode, full memory), not from the Album: the Album starts
-homebrew in applet mode, which does not leave enough memory for this port. Then pick "ngb-switch".
+Hold R while you start any game from the HOME menu: the homebrew menu then opens in application mode (full memory).
+Do not open it from the Album: that starts homebrew in applet mode, which does not leave enough memory for this port
+(the boot screen says so). Then pick "ngb-switch".
 How your Switch runs homebrew is your own responsibility and is not covered here.
 
 3. In-game menu and settings
@@ -365,9 +366,10 @@ def _tree_totals(root: str):
 
 
 def _check_owned(package_dir: str) -> None:
-    """Refuse to replace a switch-sd/ this tool did not write (the folder is the player's own)."""
-    sd = os.path.join(package_dir, CONSOLE_SD)
-    if not os.path.exists(sd):
+    """Refuse to replace any of the four owned names unless a MANIFEST.json this tool wrote vouches for them (the folder
+    is the player's own: a stray INSTALL.txt or MANIFEST.json there is theirs too)."""
+    present = [n for n in CONSOLE_OWNED if os.path.lexists(os.path.join(package_dir, n))]
+    if not present:
         return
     try:
         with open(os.path.join(package_dir, "MANIFEST.json"), "r", encoding="utf-8") as fh:
@@ -376,7 +378,8 @@ def _check_owned(package_dir: str) -> None:
         ok = False
     if not ok:
         raise PackageError("%s exists but was not written by `ngb package` (no matching MANIFEST.json beside it); "
-                           "move it away or pick another --package-dir" % sd)
+                           "move it away or pick another --package-dir"
+                           % ", ".join(os.path.join(package_dir, n) for n in present))
 
 
 def assemble_console(package_dir: str, nro: str, game_files: str, compress: bool = True,
@@ -394,6 +397,10 @@ def assemble_console(package_dir: str, nro: str, game_files: str, compress: bool
     problems = [p for p in check_tree(game_files) if p.startswith("error")]
     if problems:
         raise PackageError("the game files cannot be copied to an SD card as they are:\n  " + "\n  ".join(problems))
+    src_real = os.path.realpath(game_files)
+    if paths.is_within(package_dir, src_real) or paths.is_within(src_real, os.path.join(package_dir, CONSOLE_SD)):
+        raise PackageError("--package-dir %s and the game files %s overlap; pick a separate folder"
+                           % (package_dir, game_files))
     if not os.path.isfile(settings_template):
         raise PackageError("the default settings file %s is missing from this checkout" % settings_template)
     warnings: List[str] = []

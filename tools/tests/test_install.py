@@ -78,6 +78,7 @@ class ConsolePackage(unittest.TestCase):
         for needle in ("Minus + R", "application mode", "game_language", "layout_preset", "Performance, Balanced",
                        "30 lock", "saves/", "boot-ui.log", "do not share"):
             self.assertIn(needle, text)
+        self.assertIn("Hold R", text)
         self.assertEqual([n for n in os.listdir(self.pdir) if n.startswith(".ngb-package")], [])
 
     @unittest.skipUnless(HAVE_ZSTD, "no zstd backend on this machine")
@@ -122,6 +123,24 @@ class ConsolePackage(unittest.TestCase):
             self.make()
         self.assertIn("not written by `ngb package`", str(cm.exception))
         self.assertTrue(os.path.isdir(os.path.join(self.pdir, "switch-sd", "switch")))
+
+    def test_foreign_owned_names_refused(self):
+        os.makedirs(self.pdir)
+        for name in ("INSTALL.txt", "MANIFEST.json", "ngb-switch.nro"):
+            with open(os.path.join(self.pdir, name), "w") as fh:
+                fh.write("the player's own file")
+            with self.assertRaises(package.PackageError):
+                self.make()
+            with open(os.path.join(self.pdir, name)) as fh:
+                self.assertEqual(fh.read(), "the player's own file")
+            os.remove(os.path.join(self.pdir, name))
+        self.make()
+
+    def test_package_dir_inside_game_files_refused(self):
+        self.pdir = os.path.join(self.game, "pkg")
+        with self.assertRaises(package.PackageError):
+            self.make()
+        self.assertFalse(os.path.exists(self.pdir))
 
     def test_inside_git_work_tree_refused(self):
         repo = os.path.join(self.tmp, "somerepo")
@@ -213,7 +232,9 @@ class Install(unittest.TestCase):
         self.assertTrue(os.path.isfile(os.path.join(self.pdir, "INSTALL.txt")))
         self.assertFalse(os.path.exists(os.path.join(self.tmp, "work", "dist")))   # dist/ is not made by install
         with open(os.path.join(self.pdir, "MANIFEST.json")) as fh:
-            self.assertIn(tk.COMMIT, json.dumps(json.load(fh)["provenance"]))
+            prov = json.load(fh)["provenance"]
+        self.assertIn(tk.COMMIT, json.dumps(prov))
+        self.assertNotIn("input_sha256", prov)   # the XBE hash stays out of the package
         code, text = self.run_install()
         self.assertEqual(code, 0, text)
         self.assertIn("switch-build: up to date, skipped", text)

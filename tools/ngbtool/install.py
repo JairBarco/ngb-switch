@@ -41,7 +41,9 @@ def write_package(out: str, package_dir: str, compress: bool, nro: Optional[str]
         rep = package.assemble_console(
             package_dir, nro, game, compress=compress, offline=offline,
             cache_dir=cache or paths.default_cache_dir(env), log=lambda m: say("  " + m),
-            provenance={"input_sha256": v.get("sha256"), "accepted_unknown": v.get("accepted_unknown"),
+            # No input hash here: the XBE SHA-256 identifies the player's disc, and a known one is already in
+            # docs/known-hashes.md; whether it matched is all the package needs to record.
+            provenance={"known_release": None if not v else not v.get("accepted_unknown"),
                         "toolkit_commit": state.get("fetch-recompiler", {}).get("outputs", {}).get("commit"),
                         "vulkan": state.get("switch-build", {}).get("outputs", {}).get("vulkan"),
                         "ngbtool": __version__})
