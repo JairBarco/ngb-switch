@@ -232,6 +232,11 @@ def apply(gen_dir: str, ann_dir: Optional[str], state_dir: str,
         raise HookSplitError("%d annotated address(es) have no lifted function in gen/, first 0x%08X: the "
                              "annotation set does not match this lift (wrong region, or discover missed it; add "
                              "it to functions.json)" % (len(missing), missing[0]))
+    stale = sorted(v for v in mmio.site_vas if v not in index)
+    if stale:
+        raise HookSplitError("%d function(s) in the MMIO fault-site list (NGB_MMIO_SITES) have no lifted function in "
+                             "gen/, first 0x%08X: the list was made from another lift; make it again from a run of "
+                             "this one" % (len(stale), stale[0]))
 
     # Per chunk: replacement text for blocks, keyed by start line.
     edits: Dict[str, Dict[int, Tuple[int, List[str]]]] = {}
@@ -299,6 +304,11 @@ def apply(gen_dir: str, ann_dir: Optional[str], state_dir: str,
                     edits.setdefault(c, {})[b.start] = (b.end, [new])
         orig_bodies = [mmioclassify.rewrite_function(t, int(m.group(1), 16) if m else None, mmio, mc)
                        for t, m in ((t, ORIG_NAME_RE.search(t)) for t in orig_bodies)]
+    if mc.direct or mc.guarded:
+        try:  # the accessors stand in for the generated header's macros: refuse a header of another shape
+            mmioclassify.check_types_header(gen_dir)
+        except ValueError as e:
+            raise HookSplitError(str(e))
     counts.update(mmio_direct=mc.direct, mmio_guarded=mc.guarded, mmio_skipped=mc.skipped,
                   mmio_site_functions=mc.functions, mmio_site_list=len(mmio.site_vas))
 

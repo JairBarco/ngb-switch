@@ -123,9 +123,12 @@ compare (every device window lies in 0xFD000000-0xFEFFFFFF). Projected stock (×
 
 **Decision (PERF-11, standing policy).** `ngb build` stage apply-annotations classifies MMIO
 (`tools/ngbtool/mmioclassify.py`), `NGB_MMIO_CLASSIFY=auto` by default:
-- with a fault-site list (`NGB_MMIO_SITES`, a local JSON list from `tools/ngbtool/mmiosites.py` over a harness run with
-  `NGB_MMIO_SITES_OUT`, profiling build `GEN_OPT="-O2 -fno-inline"`): **option A**, constant device addresses direct,
-  every access in the listed functions range-guarded;
+- with a fault-site list (`NGB_MMIO_SITES`: the file a harness run wrote through `NGB_MMIO_SITES_OUT`, with
+  `NGB_MMIO_SITES_BINARY` naming that run's binary, profiling build `GEN_OPT="-O2 -fno-inline"`; or a JSON list of
+  lifted-function VAs): **option A**, constant device addresses direct, every access in the listed functions
+  range-guarded. The stage maps the file to lifted functions itself (`tools/ngbtool/mmiosites.py`, a library with no
+  command line, MMIO-CLI) and refuses both paths inside the repository or any git work tree; a list naming a function
+  this lift lacks, or a generated header whose access macros have another shape, stops the stage;
 - without one: **option B with the range compare** (`all`), which still beats the fault path (−4.8 % instructions).
 - `const`, `all` and `off` stay selectable; `-DNGB_MMIO_GUARD_TABLE=1` selects the table check (measurement only).
 Correctness does not depend on the classification: a rewritten site that is not MMIO at run time performs the

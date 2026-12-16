@@ -21,3 +21,9 @@ void fx_mmio_guarded(void)
     g_ebx = ngb_gld32(g_esi + 8u);                                           /* g_ebx = MEM32(g_esi + 8u); */
     ngb_gst32(0xFD000000u + g_edi, (uint32_t)(7u));                          /* MEM32(0xFD000000u + g_edi) = 7u; */
 }
+
+/* The guard the guarded accessors use (range compare by default), for the window-edge test. */
+int fx_mmio_is(uint32_t a)
+{
+    return NGB_MMIO_IS(a) ? 1 : 0;
+}

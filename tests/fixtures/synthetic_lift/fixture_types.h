@@ -100,6 +100,7 @@ void fx_fiber_start(void);         /* fiber start thunk for the fiber test (test
 #define FX_VA_FIBER_START 0x000111C0u
 void fx_mmio_direct(void);         /* constant device addresses as mmioclassify.py rewrites them (fixture_mmio.c) */
 void fx_mmio_guarded(void);        /* device base in esi plus offsets, guarded accessors */
+int fx_mmio_is(uint32_t a);         /* NGB_MMIO_IS of the prelude (window edges) */
 #define FX_VA_THUNKS 0x00012000u /* the boot test XBE's kernel thunk table (tests/recomp_rt/test_boot.cpp) */
 
 #endif

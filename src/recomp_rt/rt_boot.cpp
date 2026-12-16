@@ -227,8 +227,9 @@ static std::string perf_summary(const sched::Stats& ss, uint64_t wall_ns, int fl
 
 // NGB_MMIO_SITES_OUT=<file> (local lifter feedback, ADR 0018 / ADR 0021 PERF-11): every distinct faulting host pc,
 // as an offset from the executable's load address, with its fault count, the last guest address and 1 for a store.
-// tools/ngbtool/mmiosites.py maps the offsets to lifted functions with the binary's symbol table. The file names game
-// code locations: it belongs next to the local build, never in the repository.
+// `ngb build` (NGB_MMIO_SITES + NGB_MMIO_SITES_BINARY, tools/ngbtool/mmiosites.py) maps the offsets to lifted
+// functions with the binary's symbol table. The file names game code locations: it belongs next to the local build
+// (e.g. ~/ngb-local), never in the repository; the stage refuses a path inside it.
 static void write_fault_sites(const mem::FaultLog& log) {
     const char* path = std::getenv("NGB_MMIO_SITES_OUT");
     if (!path || !*path) return;

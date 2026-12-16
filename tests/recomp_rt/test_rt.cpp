@@ -301,6 +301,10 @@ TEST(mmio_classified_accessors) {
     fx_mmio_direct();
     CHECK(rd32(ram + (0xFD000010u - kRamBase)) == 0x77u && g_dev.reads + g_dev.writes == dev_ops);
 
+    // The range guard at the window edges: 0xFD000000-0xFEFFFFFF inclusive, nothing on either side, no wrap.
+    CHECK(fx_mmio_is(0xFCFFFFFFu) == 0 && fx_mmio_is(0xFD000000u) == 1 && fx_mmio_is(0xFEFFFFFFu) == 1);
+    CHECK(fx_mmio_is(0xFF000000u) == 0 && fx_mmio_is(0u) == 0 && fx_mmio_is(0xFFFFFFFFu) == 0);
+
     // Page-class table (the guard of NGB_MMIO_GUARD_TABLE=1).
     ngb_rt_mmio_unmap_all();
     ngb_rt_mmio_map(kDevBase, 0x100);

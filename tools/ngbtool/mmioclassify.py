@@ -9,7 +9,8 @@ calls the device bus. This module rewrites the accesses it can classify so they 
 - **direct** (`ngb_m*`): the address is a constant inside the device range. The accessor asks the bus first; when no
   device serves it (or the device refuses), it performs the plain access, which faults exactly as before.
 - **guarded** (`ngb_g*`): the address is a device-range constant plus a variable offset, or the access is in a
-  function listed as a fault site (`sites`, from the harness's NGB_MMIO_SITES_OUT via tools/ngbtool/mmiosites.py),
+  function listed as a fault site (`sites`: the harness's NGB_MMIO_SITES_OUT file, mapped to lifted functions by
+  mmiosites.py inside this stage; NGB_MMIO_SITES and NGB_MMIO_SITES_BINARY in build.py),
   or `mode="all"`. A cheap check (`NGB_MMIO_IS` in the prelude: a range compare, or the page-class table with
   NGB_MMIO_GUARD_TABLE=1) sends device addresses to the direct accessor and everything else to the plain access.
 
@@ -18,11 +19,14 @@ access, and a site that is left alone keeps the fault path. So the rewriter is c
 does not fully understand (increments, address-of, assignments used as values, compound assignment on float memory or
 on an address with side effects, XMM/MMX accesses) and leaves comments and strings untouched.
 
-Everything this module writes is derived from the game and stays in the local build folder (hooksplit.py's rules).
+The accessors stand in for the generated header's MEMn macros, so the stage checks that header's shape first
+(check_types_header) and stops on anything else. Everything this module writes is derived from the game and stays
+in the local build folder (hooksplit.py's rules).
 """
 from __future__ import annotations
 
 import ast
+import os
 import re
 from dataclasses import dataclass, field
 from typing import Dict, FrozenSet, List, Optional, Tuple
@@ -44,10 +48,43 @@ COMPOUND_OPS = ("<<=", ">>=", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=")
 _LIT_RE = re.compile(r"\b(0[xX][0-9A-Fa-f]+|\d+)[uUlL]*\b")
 _CAST_RE = re.compile(r"\(\s*(?:u?int(?:8|16|32|64)_t|unsigned|int)\s*\)")
 _CALL_RE = re.compile(r"[A-Za-z_]\w*\s*\(")
-_STACK_RE = re.compile(r"^\s*\(?\s*(?:esp|g_esp)\b")
+_STACK_RE = re.compile(r"^[\s(]*(?:g_)?esp\b")
 # A device-range literal: hex 0xFDxxxxxx/0xFExxxxxx, or the negative decimal form the lifter also emits (-N with
 # 2**32 - N in range, so N has eight digits).
 _DEVICE_LIT_RE = re.compile(r"\b0[xX][Ff][DdEe][0-9A-Fa-f]{6}(?![0-9A-Fa-f])|-\s*\d{8}(?!\d)")
+
+
+# The generated header's guest-access macros that the accessors in ngb_gen_prelude.h stand in for, with the type
+# each must dereference. The rewrite is only equivalent while every one is `(*(volatile T *)XBOX_PTR(addr))` and
+# XBOX_PTR truncates to 32 bits (the accessors take a uint32_t address).
+TYPES_HEADER = "recomp_types.h"
+_MACRO_TYPE = {"MEM8": "uint8_t", "MEM16": "uint16_t", "MEM32": "uint32_t", "SMEM8": "int8_t", "SMEM16": "int16_t",
+               "SMEM32": "int32_t", "SMEM64": "int64_t", "MEMF": "float", "MEMD": "double"}
+_DEFINE_RE = re.compile(r"^[ \t]*#[ \t]*define[ \t]+(\w+)\([ \t]*(\w+)[ \t]*\)[ \t]*(.*?)[ \t]*$", re.M)
+
+
+def check_types_header(gen_dir: str) -> None:
+    """Raise ValueError unless gen/recomp_types.h defines the access macros in the shape the accessors assume."""
+    path = os.path.join(gen_dir, TYPES_HEADER)
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as fh:
+            text = fh.read()
+    except OSError as e:
+        raise ValueError("MMIO classification needs %s (%s); run stage lift again" % (path, e)) from None
+    defs = {m.group(1): (m.group(2), " ".join(m.group(3).split())) for m in _DEFINE_RE.finditer(text)}
+    bad = []
+    ptr = defs.get("XBOX_PTR")
+    if ptr is None or "(uint32_t)(%s)" % ptr[0] not in ptr[1].replace(" ", ""):
+        bad.append("XBOX_PTR")
+    for name, ctype in _MACRO_TYPE.items():
+        arg, body = defs.get(name, ("addr", ""))
+        if body.replace(" ", "") != "(*(volatile%s*)XBOX_PTR(%s))" % (ctype, arg):
+            bad.append(name)
+    if bad:
+        raise ValueError("%s: %s not defined as the MMIO accessors assume (`(*(volatile T *)XBOX_PTR(addr))`, "
+                         "XBOX_PTR truncating to 32 bits); the toolkit's header changed, so the classification "
+                         "stops instead of guessing (set NGB_MMIO_CLASSIFY=off to build without it)"
+                         % (path, ", ".join(bad)))
 
 
 @dataclass

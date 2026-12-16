@@ -19,6 +19,10 @@ from tests.test_apply_and_switch_build import BANNER, func, write_set  # noqa: E
 
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+# The generated header's access macros, in the toolkit's shape (made-up file, same text as fixture_types.h).
+TYPES_H = "#define XBOX_PTR(addr) ((uintptr_t)(uint32_t)(addr) + g_xbox_mem_offset)\n" + "".join(
+    "#define %s(addr) (*(volatile %s *)XBOX_PTR(addr))\n" % kv for kv in sorted(mc._MACRO_TYPE.items()))
+
 
 def rw(text, guard_all=False):
     c = mc.Counts()
@@ -113,6 +117,8 @@ class ApplyTest(unittest.TestCase):
         for n, t in self.chunks.items():
             with open(os.path.join(self.gen, n), "w") as fh:
                 fh.write(t)
+        with open(os.path.join(self.gen, mc.TYPES_HEADER), "w") as fh:
+            fh.write(TYPES_H)
         self.ann = os.path.join(self.tmp, "ann")
         write_set(self.ann, hooks=[{"va": "0x00010140", "symbol": "Synth_Hooked", "hook": "ngb_hook_synth"}])
         self.state = os.path.join(self.tmp, "state")
@@ -139,9 +145,29 @@ class ApplyTest(unittest.TestCase):
         self.assertEqual(self.read("recomp_0000.c"), self.chunks["recomp_0000.c"])  # off restores the plain lift
 
     def test_site_list_guards_whole_function(self):
-        c = hooksplit.apply(self.gen, self.ann, self.state, mmio=mc.Options(site_vas=frozenset({0x10080, 0x99999})))
-        self.assertEqual((c["mmio_guarded"], c["mmio_site_functions"], c["mmio_site_list"]), (1, 1, 2))
+        c = hooksplit.apply(self.gen, self.ann, self.state, mmio=mc.Options(site_vas=frozenset({0x10080, 0x10140})))
+        self.assertEqual((c["mmio_guarded"], c["mmio_site_functions"], c["mmio_site_list"]), (1, 2, 2))
         self.assertIn("ngb_gst32(esi + 0x100u, (uint32_t)(g_x));", self.read("recomp_0000.c"))
+
+    def test_stale_site_list_stops_before_writing(self):
+        with self.assertRaisesRegex(hooksplit.HookSplitError, "another lift"):
+            hooksplit.apply(self.gen, self.ann, self.state, mmio=mc.Options(site_vas=frozenset({0x10080, 0x99999})))
+        self.assertEqual(self.read("recomp_0000.c"), self.chunks["recomp_0000.c"])
+
+    def test_unexpected_header_stops_before_writing(self):
+        for bad in (TYPES_H.replace("volatile uint16_t", "uint16_t"),             # not volatile
+                    TYPES_H.replace("(uint32_t)(addr)", "(addr)"),                 # XBOX_PTR not truncating
+                    TYPES_H.replace("#define SMEM64", "#define SMEM64_OLD")):      # macro missing
+            with open(os.path.join(self.gen, mc.TYPES_HEADER), "w") as fh:
+                fh.write(bad)
+            with self.assertRaisesRegex(hooksplit.HookSplitError, "header changed"):
+                hooksplit.apply(self.gen, self.ann, self.state)
+            self.assertEqual(self.read("recomp_0000.c"), self.chunks["recomp_0000.c"])
+        os.unlink(os.path.join(self.gen, mc.TYPES_HEADER))
+        with self.assertRaisesRegex(hooksplit.HookSplitError, "needs"):
+            hooksplit.apply(self.gen, self.ann, self.state)
+        c = hooksplit.apply(self.gen, self.ann, self.state, mmio=mc.Options(mode="off"))  # off needs no header
+        self.assertEqual(c["mmio_direct"], 0)
 
     def test_bad_mode(self):
         with self.assertRaises(hooksplit.HookSplitError):
@@ -157,7 +183,54 @@ class BuildOptionsTest(unittest.TestCase):
         ctx = O()
         ctx.o = O()
         ctx.o.env = env
+        ctx.log = lambda m: None
         return build._mmio_options(ctx)
+
+    def test_site_files_inside_the_repo_are_refused(self):
+        inside = os.path.join(REPO, "tools", "tests", "sites.json")  # never created: refused before any read
+        with self.assertRaises(build.Refused):
+            self.opts({"NGB_MMIO_SITES": inside})
+        d = tempfile.mkdtemp()
+        try:
+            p = os.path.join(d, "sites.txt")
+            with open(p, "w") as fh:
+                fh.write("1010 5 fd000010 1\n")
+            with self.assertRaises(build.Refused):
+                self.opts({"NGB_MMIO_SITES": p, "NGB_MMIO_SITES_BINARY": os.path.join(REPO, "README.md")})
+        finally:
+            shutil.rmtree(d)
+        with self.assertRaises(build.StageFailed):
+            self.opts({"NGB_MMIO_SITES_BINARY": "/nonexistent/binary"})
+
+    def test_harness_file_and_binary(self):
+        d = tempfile.mkdtemp()
+        try:
+            sites = os.path.join(d, "s.txt")
+            with open(sites, "w") as fh:
+                fh.write("# ngb mmio fault sites v1\n1010 5 fd000010 1\n2004 7 fd000000 0\n")
+            binary = os.path.join(d, "-not-an-option")  # a name nm must never read as an option
+            with open(binary, "w") as fh:
+                fh.write("synthetic")
+            fake = os.path.join(d, "bin")
+            os.makedirs(fake)
+            with open(os.path.join(fake, "nm"), "w") as fh:
+                fh.write("#!/bin/sh\n[ \"$1 $2\" = \"-n --\" ] || exit 9\ncat <<'EOF'\n%sEOF\n" % SitesTest.NM)
+            os.chmod(os.path.join(fake, "nm"), 0o755)
+            old = os.environ["PATH"]
+            os.environ["PATH"] = fake + os.pathsep + old
+            try:
+                o = self.opts({"NGB_MMIO_SITES": sites, "NGB_MMIO_SITES_BINARY": binary})
+                self.assertEqual((o.mode, o.site_vas), ("const", frozenset({0x10000})))
+                with open(sites, "w") as fh:
+                    fh.write("zz\n")
+                with self.assertRaises(build.StageFailed):
+                    self.opts({"NGB_MMIO_SITES": sites, "NGB_MMIO_SITES_BINARY": binary})
+                with self.assertRaises(build.StageFailed):
+                    self.opts({"NGB_MMIO_SITES": sites, "NGB_MMIO_SITES_BINARY": os.path.join(d, "missing")})
+            finally:
+                os.environ["PATH"] = old
+        finally:
+            shutil.rmtree(d)
 
     def test_auto(self):
         self.assertEqual(self.opts({}).mode, "all")
@@ -197,29 +270,13 @@ class SitesTest(unittest.TestCase):
         self.assertEqual(base, 0)
         self.assertEqual(mmiosites.resolve([(0x401010, 2)], base, syms)["functions"], [0x10000])
 
-    def test_main_writes_json(self):
-        d = tempfile.mkdtemp()
-        try:
-            sites = os.path.join(d, "s.txt")
-            with open(sites, "w") as fh:
-                fh.write("1010 5 fd000010 1\n")
-            out = os.path.join(d, "o.json")
-            fake_nm = os.path.join(d, "nm")
-            with open(fake_nm, "w") as fh:
-                fh.write("#!/bin/sh\ncat <<'EOF'\n%sEOF\n" % self.NM)
-            os.chmod(fake_nm, 0o755)
-            old = os.environ["PATH"]
-            os.environ["PATH"] = d + os.pathsep + old
-            try:
-                self.assertEqual(mmiosites.main([sites, os.path.join(d, "missing"), out]), 2)
-                self.assertEqual(mmiosites.main([sites, sites, out]), 0)  # any file: the fake nm ignores it
-            finally:
-                os.environ["PATH"] = old
-            with open(out) as fh:
-                self.assertEqual(json.load(fh), ["0x00010000"])
-        finally:
-            shutil.rmtree(d)
-
+    def test_no_command_line(self):
+        # MMIO-CLI (standing policy): reached only through `ngb build`, which validates the paths first.
+        self.assertFalse(hasattr(mmiosites, "main"))
+        with self.assertRaises(ValueError):
+            mmiosites.read_symbols("relative/binary")
+        with self.assertRaises(ValueError):
+            mmiosites.parse_sites("1010\n")
 
 if __name__ == "__main__":
     unittest.main()
