@@ -108,7 +108,8 @@ struct BudgetPlan {
 };
 
 // Fits `want` under `limit` (process memory). Steps, each halving until its floor, in order: textures, rings,
-// targets, zpack; then everything at its floor. limit 0 = unknown: no reduction, fits.
+// targets, zpack; then everything at its floor. Caps below their floor are raised to it first. limit 0 = unknown:
+// no reduction, fits.
 BudgetPlan plan_budget(const BudgetConfig& want, uint64_t limit, LaunchMode mode,
                        const BudgetFloors& floors = BudgetFloors());
 

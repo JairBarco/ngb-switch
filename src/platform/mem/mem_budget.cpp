@@ -115,6 +115,12 @@ BudgetPlan plan_budget(const BudgetConfig& want, uint64_t limit, LaunchMode mode
     BudgetPlan p;
     p.caps = want;
     p.limit = limit;
+    // A cap under its floor (a hand-made config, or 0, which the renderer reads as "its own default") is raised to
+    // the floor: no plan ever hands a subsystem less than its working minimum.
+    if (p.caps.textures < floors.textures) p.caps.textures = floors.textures;
+    if (p.caps.rings < floors.rings) p.caps.rings = floors.rings;
+    if (p.caps.targets < floors.targets) p.caps.targets = floors.targets;
+    if (p.caps.zpack < floors.zpack) p.caps.zpack = floors.zpack;
     auto planned = [&] { return p.caps.total() + kHeadroom; };
     if (limit == 0) {
         p.planned = planned();

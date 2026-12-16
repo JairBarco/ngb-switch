@@ -112,3 +112,17 @@ TEST(applet_fits_when_the_console_reports_more) {
     const BudgetPlan p = plan_budget(c, 1024 * kMiB, LaunchMode::Applet);
     CHECK(p.fits && p.fallbacks.empty());
 }
+
+TEST(caps_below_the_floor_are_raised_to_it) {
+    BudgetConfig c = default_budget(LaunchMode::Application);
+    c.textures = 0;
+    c.targets = 0;                 // 0 would read as "renderer default" downstream
+    c.rings = 1 * kMiB;
+    c.zpack = 0;
+    const BudgetFloors f;
+    for (uint64_t limit : {uint64_t(0), kApplicationLimitDefault, uint64_t(1)}) {
+        const BudgetPlan p = plan_budget(c, limit, LaunchMode::Application);
+        CHECK(p.caps.textures == f.textures && p.caps.targets == f.targets);
+        CHECK(p.caps.rings == f.rings && p.caps.zpack == f.zpack);
+    }
+}
