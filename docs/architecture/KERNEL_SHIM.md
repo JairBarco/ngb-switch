@@ -598,8 +598,9 @@ OBJECT_ATTRIBUTES (RootDirectory + ANSI ObjectName)
   media), `IOCTL_DISK_GET_PARTITION_INFO` (0x74004) and `FSCTL_DISMOUNT_VOLUME` (0x90020, a no-op: a host folder
   backs the volume). Offsets and lengths are the retail layout per https://xboxdevwiki.net/Hard_Drive (unverified
   on a console). Other codes, or a handle below the partition root: warning + `STATUS_INVALID_DEVICE_REQUEST`.
-  The host harness follows that quick reboot (tools/host-boot, at most 3 relaunches), so a fresh root (game files
-  only) reaches the title.
+  The host harness (tools/host-boot) and the game NRO (src/switch/boot/relaunch.hpp: libnx `envSetNextLoad` on
+  itself, then exit; one boot per process) follow that quick reboot, at most 3 relaunches each, so a fresh root (game
+  files only) reaches the title. The launch data page is not carried over yet.
 - Not supported: classes beyond these (warning + `STATUS_INVALID_INFO_CLASS`), `NtReadFileScatter`/`NtWriteFileGather`
   and IRP-level `Io*` (TRACE).
 
@@ -613,7 +614,7 @@ OBJECT_ATTRIBUTES (RootDirectory + ANSI ObjectName)
 | `HalReturnToFirmware`, `HalInitiateShutdown` | call the backend hook (exit to the homebrew menu, or relaunch for `XLaunchNewImage`); fatal without a hook. Shutdown notifications are kept for the backend, which must call them through the recompiler |
 | `HalIsResetOrShutdownPending`, `HalEnableSecureTrayEject`, `HalWriteSMCScratchRegister` | flag / no-op / stored |
 | `Av*` | accepted and traced; the renderer owns the display mode ([RENDERER.md](RENDERER.md)) |
-| `ExQueryNonVolatileSetting` | EEPROM values from `KernelConfig`, which the settings bridge fills from the user's TOML: language (`XC_LANGUAGE` 7; 1 English ... 9 Portuguese), video flags (`XC_VIDEO` 8: 0x10000 widescreen, 0x20000 720p, 0x40000 1080i, 0x80000 480p), audio, AV region (`0x103`, default NTSC-M 60 Hz 0x00400100), game region (`0x104`, 1 = North America), parental controls. Indices (V: nxdk `xboxkrnl.h:4260-4288` and Cxbx-Reloaded); language ids and region values (1). Other indices (MAC address, serial, online key) warn and fail. Type is `REG_DWORD` (4). `ExSaveNonVolatileSetting` keeps user-section changes for the session only |
+| `ExQueryNonVolatileSetting` | EEPROM values from `KernelConfig`, which the settings bridge fills from the user's TOML: language (`XC_LANGUAGE` 7; 1 English ... 9 Portuguese; from `[general] game_language`, SETTINGS.md section 9), video flags (`XC_VIDEO` 8: 0x10000 widescreen, 0x20000 720p, 0x40000 1080i, 0x80000 480p), audio, AV region (`0x103`, default NTSC-M 60 Hz 0x00400100), game region (`0x104`, 1 = North America), parental controls. Indices (V: nxdk `xboxkrnl.h:4260-4288` and Cxbx-Reloaded); language ids and region values (1). Other indices (MAC address, serial, online key) warn and fail. Type is `REG_DWORD` (4). `ExSaveNonVolatileSetting` keeps user-section changes for the session only |
 | `KeQueryPerformanceFrequency` | 3,375,000 Hz, the value Cxbx-Reloaded returns (`EmuKrnlKe.cpp:546,1493-1496`, (1)). 733,333,333 Hz is the CPU clock (`rdtsc`), which titles that read the TSC compile in themselves (xboxrecomp `kernel_hal.c:1762-1775`) (U on hardware) |
 | IRQL (`KfRaiseIrql`, `KfLowerIrql`, `KeRaiseIrqlTo*`, `KeGetCurrentIrql`) | tracked; an inverted raise/lower is reported. An ISR runs at its KINTERRUPT's IRQL and a DPC at 2 (section 9a); the IRQL is the scheduler's (`ISched::irql`), per thread: a raised IRQL holds back interrupts at or below it and, from 2, DPCs and thread switches; `KfLowerIrql` delivers them (KINT-3, [SCHEDULER.md](SCHEDULER.md) section 4a) |
 | `Phy*` | link down, offline: Xbox Live and system link are out of scope |

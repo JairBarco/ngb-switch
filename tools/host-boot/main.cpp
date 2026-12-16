@@ -151,6 +151,7 @@ int main(int argc, char** argv) {
         else if (a == "--root" && v) o.root = argv[++i];
         else if (a == "--time-limit-ms" && v) o.time_limit_ns = std::atoll(argv[++i]) * 1000000ll;
         else if (a == "--log" && v) log_path = argv[++i];
+        else if (a == "--xbox-language" && v) o.xbox_language = static_cast<uint32_t>(std::atoi(argv[++i]));  // 1..9 (XC_LANGUAGE)
         else if (a == "--no-fault-handler") o.fault_handler = false;
         else if (a == "--input-script" && v) setenv("NGB_INPUT_SCRIPT", argv[++i], 1);
         else if (a == "--frames" && v) frames_every = static_cast<unsigned>(std::atoi(argv[++i]));

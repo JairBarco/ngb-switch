@@ -84,7 +84,8 @@ constexpr HddPartition kHddPartitions[] = {
     {0x00080000ull, 0x2EE00000ull}, {0x2EE80000ull, 0x2EE00000ull}, {0x5DC80000ull, 0x2EE00000ull},
 };
 constexpr uint32_t kHddSector = 512;
-// CTL_CODE(IOCTL_DISK_BASE = 7, function, METHOD_BUFFERED, access), the public NT disk control codes.
+// CTL_CODE(IOCTL_DISK_BASE = 7, function, METHOD_BUFFERED, access), the public NT disk control codes (Microsoft
+// winioctl.h documentation, docs/ATTRIBUTION.md; the Xbox kernel is assumed to use the same values, unverified).
 constexpr uint32_t kIoctlDiskGetDriveGeometry = 0x00070000, kIoctlDiskGetPartitionInfo = 0x00074004;
 // CTL_CODE(FILE_DEVICE_FILE_SYSTEM = 9, 8, METHOD_BUFFERED, FILE_ANY_ACCESS).
 constexpr uint32_t kFsctlDismountVolume = 0x00090020;

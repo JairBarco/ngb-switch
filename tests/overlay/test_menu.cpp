@@ -27,7 +27,7 @@ TEST(page_layout_and_defaults) {
     CHECK(find_item(g, Field::ResScale)->value == "2.00x (960p)");
     CHECK(m.items(Page::Performance).size() == 4);
     CHECK(m.items(Page::Input).size() == 6);
-    CHECK(m.items(Page::General).size() == 5);
+    CHECK(m.items(Page::General).size() == 6);
     CHECK(m.items(Page::Save).size() == 5);
     CHECK(find_item(m.items(Page::Input), Field::DeadzoneLeft)->value == "15%");
     CHECK(!m.dirty() && m.pending_count() == 0);
@@ -346,6 +346,23 @@ TEST(reset_item_page_and_all) {
     CHECK(!m.dirty() && m.working().general.language == "auto" && m.working().input.rumble_strength == 100);
 }
 
+TEST(game_language_row_is_a_restart_setting_with_help) {
+    Menu m = make();
+    m.set_page(Page::General);
+    CHECK(focus_field(m, Field::GameLanguage));
+    const auto items = m.items();
+    const ItemView* it = find_item(items, Field::GameLanguage);
+    CHECK(it->label == "Game language" && it->value == "Automatic (system)" && it->policy == ApplyPolicy::Later);
+    m.handle(Nav::Right);
+    CHECK(m.working().general.game_language == ngb::settings::GameLanguage::English && m.pending_count() == 1);
+    for (int i = 0; i < 8; ++i) m.handle(Nav::Right);
+    CHECK(m.working().general.game_language == ngb::settings::GameLanguage::Portuguese);
+    CHECK(find_item(m.items(), Field::GameLanguage)->value == "Portuguese");
+    m.handle(Nav::Right);  // wraps to auto
+    CHECK(m.working().general.game_language == ngb::settings::GameLanguage::Auto);
+    CHECK(m.working().general.language == "auto");  // the overlay's own language is a separate row
+}
+
 TEST(language_switch_is_immediate_for_the_overlay_only) {
     Menu m = make();
     Recorder r;
@@ -500,7 +517,7 @@ TEST(touch_taps_hit_tabs_rows_and_dialog) {
     // toggle on a row: any tap flips
     m.set_page(Page::General);
     l = compute_layout(m, 1280, 720);
-    CHECK(touch_menu(m, l, l.rows[3].r.x + 30, l.rows[3].r.y + 4));
+    CHECK(touch_menu(m, l, l.rows[4].r.x + 30, l.rows[4].r.y + 4));
     CHECK(m.large_text());
     l = compute_layout(m, 1280, 720);
     // dialog buttons
