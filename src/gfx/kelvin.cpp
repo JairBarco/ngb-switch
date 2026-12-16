@@ -618,7 +618,16 @@ NvTexStage Kelvin::texture_stage(int i, unsigned mode) {
         h = static_cast<int>(t.rect & 0xFFFF);
     }
     const int pitch = static_cast<int>(t.control1 >> 16);
-    const std::size_t bytes = nv_tex_bytes(fmt, w, h, pitch);
+    // Mipmap levels (SET_TEXTURE_FORMAT bits 16-19) follow level 0; linear images have one level.
+    int nlev = info.linear ? 1 : std::max(1, static_cast<int>((t.format >> 16) & 0xF));
+    std::size_t bytes = 0;
+    std::array<std::size_t, 16> lev_off{};
+    for (int l = 0; l < nlev; ++l) {
+        const int lw = std::max(1, w >> l), lh = std::max(1, h >> l);
+        if (lw == 1 && lh == 1 && l + 1 < nlev) nlev = l + 1;
+        lev_off[static_cast<std::size_t>(l)] = bytes;
+        bytes += nv_tex_bytes(fmt, lw, lh, pitch);
+    }
     const std::uint32_t dma = ((t.format & 3) == 2) ? dma_b_ : dma_a_;
     const std::uint8_t* src = (bytes && mem_) ? mem_->map(dma, t.offset, static_cast<std::uint32_t>(bytes)) : nullptr;
     const std::uint8_t* pal = nullptr;
@@ -643,11 +652,20 @@ NvTexStage Kelvin::texture_stage(int i, unsigned mode) {
             tex = ce->second.tex;
         } else {
             auto fresh = std::make_shared<NvTexture>();
-            if (nv_tex_decode(fmt, src, bytes, w, h, pitch, &fresh->rgba, pal, pal ? pal_n : 0)) {
+            bool ok = nv_tex_decode(fmt, src, bytes, w, h, pitch, &fresh->rgba, pal, pal ? pal_n : 0);
+            std::uint64_t hh = ok ? fnv1a64(fresh->rgba.data(), fresh->rgba.size()) : 0;
+            for (int l = 1; ok && l < nlev; ++l) {
+                fresh->mips.emplace_back();
+                const std::size_t o = lev_off[static_cast<std::size_t>(l)];
+                ok = nv_tex_decode(fmt, src + o, bytes - o, std::max(1, w >> l), std::max(1, h >> l), pitch,
+                                   &fresh->mips.back(), pal, pal ? pal_n : 0);
+                if (ok) hh = hh * 1099511628211ull ^ fnv1a64(fresh->mips.back().data(), fresh->mips.back().size());
+            }
+            if (ok) {
                 fresh->w = w;
                 fresh->h = h;
-                fresh->hash = fnv1a64(fresh->rgba.data(), fresh->rgba.size()) ^ (static_cast<std::uint64_t>(w) << 48) ^
-                              (static_cast<std::uint64_t>(h) << 32);
+                fresh->hash = hh ^ (static_cast<std::uint64_t>(w) << 48) ^ (static_cast<std::uint64_t>(h) << 32) ^
+                              (static_cast<std::uint64_t>(nlev) << 40);
                 if (tex_cache_.size() >= kTexCacheMax) tex_cache_.clear();
                 tex_cache_[key] = TexEntry{fresh, sh, st_.flips};
                 tex = fresh;
@@ -666,8 +684,11 @@ NvTexStage Kelvin::texture_stage(int i, unsigned mode) {
     st.tex = tex;
     st.unnormalized = info.linear;
     const unsigned mag = (t.filter >> 24) & 0xF, minf = (t.filter >> 16) & 0xFF;
+    // MIN: 1 nearest, 2 linear, 3/4 nearest/linear with the nearest level, 5/6 with linear between levels (1).
     st.mag_linear = mag == 2 || mag == 4;
     st.min_linear = minf == 2 || minf == 4 || minf == 6;
+    st.mip = (minf == 3 || minf == 4) ? 1 : (minf == 5 || minf == 6) ? 2 : 0;
+    if (minf == 7) feature("convolution texture filter");
     auto wrap = [](unsigned v) {
         switch (v & 7) {
         case 2: return NvWrap::Mirror;

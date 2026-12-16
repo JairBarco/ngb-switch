@@ -402,9 +402,62 @@ inline Stream scene_ff_fog_texgen() {
     return s;
 }
 
+// A 16x16 three-level mip chain (red, green, blue levels) drawn at 1:1, 1:2 and 1:4 with nearest-mipmap-nearest,
+// and a linear YUY2 (LC_IMAGE_CR8YB8CB8YA8) 4x2 image with unnormalised coordinates.
+inline void tex_quad(Stream& s, float x0, float y0, float x1, float y1, float s1, float t1, std::uint32_t at) {
+    const float q[4][8] = {{x0, y0, 0, 1, 0, 0, 0, 1}, {x1, y0, 0, 1, s1, 0, 0, 1},
+                           {x1, y1, 0, 1, s1, t1, 0, 1}, {x0, y1, 0, 1, 0, t1, 0, 1}};
+    for (int v = 0; v < 4; ++v)
+        for (int k = 0; k < 8; ++k) s.ram.putf(at + 32 * v + 4 * k, q[v][k]);
+    s.op(0x1720 + 0, at);
+    s.op(0x1720 + 4 * 9, at + 16);
+    s.op(0x17FC, 8);
+    s.op(0x1810, 0 | 3u << 24);
+    s.op(0x17FC, 0);
+}
+
+inline Stream scene_mip_yuv() {
+    Stream s;
+    s.name = "nv_mip_yuv";
+    surface_setup(s, 0x0);
+    clear(s, 0xFF101010u, 0, 0, kW - 1, kH - 1, 0xF0);
+    ff_identity(s);
+    const std::uint32_t lc[3] = {0xFFE02020u, 0xFF20E020u, 0xFF2020E0u};
+    std::uint32_t off = 0x8000;
+    for (int l = 0; l < 3; ++l) {
+        const int n = 16 >> l;
+        for (int i = 0; i < n * n; ++i) s.ram.put32(off + 4 * i, lc[l]);
+        off += static_cast<std::uint32_t>(n * n * 4);
+    }
+    s.op(0x0184, 0x2000);
+    s.op(0x1B00, 0x8000);
+    s.op(0x1B04, 1u | 2u << 4 | 0x06u << 8 | 3u << 16 | 4u << 20 | 4u << 24);  // 3 levels, 16x16
+    s.op(0x1B08, 0x00030303);
+    s.op(0x1B0C, 1u << 30);
+    s.op(0x1B14, 0x01030000);  // mag nearest, min nearest-mipmap-nearest
+    s.op(0x1E70, 1);
+    combiner_final(s, 0x08, 0x18u << 8);
+    s.op(0x019C, 0x3000);
+    attr_formats(s, 4, false, 4, 32);
+    tex_quad(s, 2, 2, 18, 18, 1, 1, 0x1000);    // 16 px: level 0
+    tex_quad(s, 22, 2, 30, 10, 1, 1, 0x1100);   // 8 px: level 1
+    tex_quad(s, 34, 2, 38, 6, 1, 1, 0x1200);    // 4 px: level 2
+    // YUY2 4x2: Y0 U Y1 V per pair, pitch 8.
+    const std::uint8_t yuv[16] = {82, 90, 145, 240, 41, 240, 210, 110, 170, 166, 35, 212, 120, 128, 235, 128};
+    for (int i = 0; i < 16; ++i) s.ram.bytes[0xA000 + static_cast<std::size_t>(i)] = yuv[i];
+    s.op(0x1B00, 0xA000);
+    s.op(0x1B04, 1u | 2u << 4 | 0x24u << 8 | 1u << 16);
+    s.op(0x1B10, 8u << 16);         // pitch
+    s.op(0x1B1C, 4u << 16 | 2u);    // 4 x 2
+    s.op(0x1B14, 0x01010000);
+    tex_quad(s, 2, 24, 18, 32, 4, 2, 0x1300);   // 4 px per texel, unnormalised coordinates
+    s.op(0x012C, 0);
+    return s;
+}
+
 inline std::vector<Stream> all_scenes() {
     return {scene_clear(), scene_triangle(), scene_textured_quad(), scene_depth_stencil(), scene_cull_alpha(),
-            scene_near_clip(), scene_palette(), scene_ff_fog_texgen()};
+            scene_near_clip(), scene_palette(), scene_ff_fog_texgen(), scene_mip_yuv()};
 }
 
 // Runs a stream through a Kelvin decoder bound to renderer `r`; returns the image presented by the last flip.

@@ -5,8 +5,10 @@
 // left; xemu swizzle.c, (1)); linear ("LU_IMAGE") ones use the pitch from SET_TEXTURE_CONTROL1; DXT blocks follow the
 // public S3TC/BC1-3 layout (https://registry.khronos.org/OpenGL/extensions/EXT/EXT_texture_compression_s3tc.txt).
 // Palettised SZ_I8_A8R8G8B8 indexes a palette of A8R8G8B8 words (SET_TEXTURE_PALETTE: DMA select bit 0, length
-// 256/128/64/32 in bits 2-3, offset in bits 6-31; xemu texture.c, (1)). YUV, depth and 16-bit luminance formats are
-// not decoded yet (reported as unsupported).
+// 256/128/64/32 in bits 2-3, offset in bits 6-31; xemu texture.c, (1)). The linear YUV formats decode as YUY2 and
+// UYVY with BT.601 limited-range maths (U). Depth, G8B8/R8B8/R6G5B5 and 16-bit luminance formats are not decoded yet
+// (reported as unsupported). Mipmap levels follow level 0 in memory, each half the size (at least 1x1, DXT at least
+// one block): decode them with nv_tex_bytes() as the stride.
 #pragma once
 #include <cstdint>
 #include <vector>

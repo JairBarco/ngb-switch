@@ -11,6 +11,7 @@
 #include "image.hpp"
 #include "render_scale.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <map>
@@ -35,7 +36,12 @@ enum class NvWrap : std::uint8_t { Wrap, Mirror, Clamp, Border };
 struct NvTexture {
     int w = 0, h = 0;
     std::vector<std::uint8_t> rgba;  // decoded level 0
-    std::uint64_t hash = 0;          // of the decoded texels (cache key in GPU renderers)
+    std::vector<std::vector<std::uint8_t>> mips;  // levels 1.. (each half the previous size, at least 1x1)
+    std::uint64_t hash = 0;          // of the decoded texels, all levels (cache key in GPU renderers)
+    int levels() const { return 1 + static_cast<int>(mips.size()); }
+    int level_w(int l) const { return std::max(1, w >> l); }
+    int level_h(int l) const { return std::max(1, h >> l); }
+    const std::vector<std::uint8_t>& level(int l) const { return l == 0 ? rgba : mips[static_cast<std::size_t>(l - 1)]; }
 };
 
 struct NvTexStage {
@@ -43,6 +49,7 @@ struct NvTexStage {
     std::shared_ptr<const NvTexture> tex;  // null: sampling returns (0, 0, 0, 1)
     bool unnormalized = false;             // linear (rectangle) textures address in texels
     bool mag_linear = false, min_linear = false;
+    std::uint8_t mip = 0;  // 0 = level 0 only, 1 = nearest level, 2 = linear between levels
     NvWrap wrap_u = NvWrap::Wrap, wrap_v = NvWrap::Wrap;
     Vec4 border;
 };
@@ -149,7 +156,8 @@ private:
 };
 
 // Shared helpers (CPU renderer and tests).
-Vec4 nv_sample(const NvTexStage& st, double s, double t, double q);
+// lod: log2 of the texel footprint per pixel (<= 0: magnification).
+Vec4 nv_sample(const NvTexStage& st, double s, double t, double q, double lod = 0.0);
 bool nv_compare(unsigned func, double a, double b);
 std::uint8_t nv_stencil_op(unsigned op, std::uint8_t cur, std::uint8_t ref);
 // Clips a triangle (clip space) against w >= kNvNearW, z >= 0 and z <= w; returns the polygon's vertex count
