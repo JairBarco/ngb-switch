@@ -40,6 +40,18 @@ namespace ngb::overlay {
     X(Fps30Cap, "30 (no CPU saving)", "30 (no ahorra CPU)") \
     X(Fps30TwoTick, "30 fps (2-tick)", "30 fps (2 ticks)") \
     X(VSync, "V-Sync", "Sincronía vertical") \
+    X(Msaa, "Anti-aliasing (MSAA)", "Antialiasing (MSAA)") \
+    X(Msaa2x, "MSAA 2x", "MSAA 2x") \
+    X(Msaa4x, "MSAA 4x", "MSAA 4x") \
+    X(LowerDetail, "Lower detail under load", "Menos detalle bajo carga") \
+    X(Hud, "HUD", "HUD") \
+    X(MasterVolume, "Master volume", "Volumen general") \
+    X(CameraSens, "Camera sensitivity", "Sensibilidad de cámara") \
+    X(InvertY, "Invert camera Y", "Invertir cámara en Y") \
+    X(InfoClocks, "Clocks", "Relojes") \
+    X(InfoStock, "stock (fixed)", "de fábrica (fijo)") \
+    X(InfoAudioOut, "Audio output", "Salida de audio") \
+    X(InfoStereo, "stereo (fixed)", "estéreo (fijo)") \
     X(PerfOverlay, "Performance overlay", "Panel de rendimiento") \
     X(Layout, "Controller layout", "Disposición del mando") \
     X(LayoutXbox, "Xbox positions", "Posiciones de Xbox") \

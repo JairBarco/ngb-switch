@@ -28,6 +28,9 @@ struct Extent {
 Extent extent_for(OutputMode m);   // handheld 1280x720, docked 1920x1080
 const char* mode_name(OutputMode m);
 
+// Nearest-neighbour scale of src into dst (dst keeps its size; integer maths only, deterministic).
+void scale_nearest(const Image& src, Image& dst);
+
 // Display backend: a window plus a swapchain of at least two buffers. All calls come from one thread (the presenter
 // thread). submit() receives a complete RGBA8 frame of the current extent and queues it for display; it may block
 // until a buffer is free (that is the vsync pacing on the framebuffer backend).
@@ -75,6 +78,10 @@ public:
     bool end_frame();
     // Convenience: begin_frame(clear), replay the draw list with the software rasteriser, end_frame().
     bool present(const DrawList& dl, Color clear);
+    // Composites over a game frame: `base` (nullptr = none) is copied into the cleared frame (same size: verbatim;
+    // other sizes: nearest-neighbour scaled to the output, as the Switch scales the internal target to the display),
+    // then the draw list is replayed on top. The base is not modified. Same submit path on every backend.
+    bool present_over(const Image* base, const DrawList& dl, Color clear);
     // A frame that is only the clear colour: the backend's GPU clear when it has one, else a composed cleared frame.
     // Outside a frame only (returns false inside begin_frame/end_frame).
     bool clear(Color c);

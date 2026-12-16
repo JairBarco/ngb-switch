@@ -51,6 +51,14 @@ const char* to_string(ShadowQuality q) {
 const char* to_string(ControllerLayout l) {
     return l == ControllerLayout::XboxPosition ? "xbox_position" : "nintendo_label";
 }
+const char* to_string(MsaaMode m) {
+    switch (m) {
+        case MsaaMode::Off: return "off";
+        case MsaaMode::X2: return "2x";
+        case MsaaMode::X4: return "4x";
+    }
+    return "off";
+}
 const char* to_string(FpsMode m) {
     switch (m) {
         case FpsMode::Fps60: return "60";
@@ -123,6 +131,7 @@ const ResolutionPreset kPresets[] = {ResolutionPreset::Auto, ResolutionPreset::P
 const ShadowQuality kShadows[] = {ShadowQuality::Off, ShadowQuality::Low, ShadowQuality::Medium, ShadowQuality::High};
 const ControllerLayout kLayouts[] = {ControllerLayout::XboxPosition, ControllerLayout::NintendoLabel};
 const ProfileSelect kSelects[] = {ProfileSelect::Auto, ProfileSelect::Handheld, ProfileSelect::Docked};
+const MsaaMode kMsaaModes[] = {MsaaMode::Off, MsaaMode::X2, MsaaMode::X4};
 const FpsMode kFpsModes[] = {FpsMode::Fps60, FpsMode::Present30, FpsMode::TwoTick30};
 
 // ---- reading with validation ------------------------------------------------------------------
@@ -220,6 +229,8 @@ void read_profile(Reader& r, const std::string& t, GraphicsProfile& p) {
         }
     }
     r.boolean(t, "vsync", p.vsync);
+    r.enumeration(t, "msaa", p.msaa, kMsaaModes);
+    r.boolean(t, "lower_detail", p.lower_detail);
 }
 
 // ---- migration ---------------------------------------------------------------------------------
@@ -286,11 +297,15 @@ void migrate_2_to_3(Document& doc, Diagnostics& d) {
     }
 }
 
+// v4 adds keys only ([general] hud, [input] camera_sensitivity / invert_camera_y, [audio] master_volume, per-profile msaa /
+// lower_detail); every one has a default, so the step changes nothing in the document.
+void migrate_3_to_4(Document&, Diagnostics&) {}
+
 using Migration = std::function<void(Document&, Diagnostics&)>;
-const Migration kMigrations[] = {nullptr /*0*/, migrate_1_to_2 /*1->2*/, migrate_2_to_3 /*2->3*/};
+const Migration kMigrations[] = {nullptr /*0*/, migrate_1_to_2 /*1->2*/, migrate_2_to_3 /*2->3*/, migrate_3_to_4 /*3->4*/};
 static_assert(sizeof(kMigrations) / sizeof(kMigrations[0]) == kConfigVersion, "one migration per version step");
 
-const char* kKnownTables[] = {"", "general", "input", "docked", "handheld"};
+const char* kKnownTables[] = {"", "general", "input", "audio", "docked", "handheld"};
 
 }  // namespace
 
@@ -347,10 +362,14 @@ LoadResult load_from_string(const std::string& text) {
         else r.warn("general", "overlay_chord", v->line,
                     "needs 2-4 different buttons from: plus minus l r zl zr a b x y lstick rstick up down left right; using default");
     }
+    r.boolean("general", "hud", s.general.hud);
     r.enumeration("input", "layout", s.input.layout, kLayouts);
     r.real_in("input", "deadzone_left", s.input.deadzone_left, 0.0, 0.9);
     r.real_in("input", "deadzone_right", s.input.deadzone_right, 0.0, 0.9);
     r.integer_in("input", "rumble_strength", s.input.rumble_strength, 0, 100);
+    r.integer_in("input", "camera_sensitivity", s.input.camera_sensitivity, 25, 200);
+    r.boolean("input", "invert_camera_y", s.input.invert_camera_y);
+    r.integer_in("audio", "master_volume", s.audio.master_volume, 0, 100);
     read_profile(r, "docked", s.docked);
     read_profile(r, "handheld", s.handheld);
 
@@ -465,7 +484,11 @@ void write_profile(std::ostringstream& o, const char* name, const GraphicsProfil
       << "#   frame while the game still runs 60 ticks per second, so it does NOT reduce CPU load or fix slowdown.\n"
       << "fps_mode = " << toml_lite::quote(to_string(p.fps_mode)) << "\n"
       << "# vsync: wait for the display refresh (recommended; off may tear)\n"
-      << "vsync = " << (p.vsync ? "true" : "false") << "\n\n";
+      << "vsync = " << (p.vsync ? "true" : "false") << "\n"
+      << "# msaa: anti-aliasing, \"off\", \"2x\" or \"4x\" (bandwidth heavy on the Switch GPU; the first change recompiles pipelines)\n"
+      << "msaa = " << toml_lite::quote(to_string(p.msaa)) << "\n"
+      << "# lower_detail: let the game swap shadow maps for blob shadows when the GPU is overloaded\n"
+      << "lower_detail = " << (p.lower_detail ? "true" : "false") << "\n\n";
 }
 }  // namespace
 
@@ -488,7 +511,9 @@ std::string to_toml(const Settings& s) {
       << "#   rstick up down left right, joined by +). Leave it commented out for the default, " << kDefaultOverlayChord << ".\n"
       << (s.general.overlay_chord.empty() ? "# overlay_chord = " + toml_lite::quote(kDefaultOverlayChord)
                                           : "overlay_chord = " + toml_lite::quote(s.general.overlay_chord))
-      << "\n\n"
+      << "\n"
+      << "# hud: show the game's HUD (off is cosmetic only)\n"
+      << "hud = " << (s.general.hud ? "true" : "false") << "\n\n"
       << "[input]\n"
       << "# layout: xbox_position (physical position kept: Switch B = Xbox A at the bottom, Switch A = Xbox B at the right,\n"
       << "#         Switch Y = Xbox X at the left, Switch X = Xbox Y at the top)\n"
@@ -498,7 +523,14 @@ std::string to_toml(const Settings& s) {
       << "deadzone_left = " << num(s.input.deadzone_left) << "\n"
       << "deadzone_right = " << num(s.input.deadzone_right) << "\n"
       << "# rumble_strength: 0 (off) to 100\n"
-      << "rumble_strength = " << s.input.rumble_strength << "\n\n";
+      << "rumble_strength = " << s.input.rumble_strength << "\n"
+      << "# camera_sensitivity: percent of the game's own camera speed (25 - 200)\n"
+      << "camera_sensitivity = " << s.input.camera_sensitivity << "\n"
+      << "# invert_camera_y: invert the vertical camera axis\n"
+      << "invert_camera_y = " << (s.input.invert_camera_y ? "true" : "false") << "\n\n"
+      << "[audio]\n"
+      << "# master_volume: percent (0 - 100) of the console volume; output is stereo (fixed, audout has no 5.1)\n"
+      << "master_volume = " << s.audio.master_volume << "\n\n";
     write_profile(o, "docked", s.docked, "Used when the console is docked (TV).");
     write_profile(o, "handheld", s.handheld, "Used in handheld / tabletop mode.");
     return o.str();

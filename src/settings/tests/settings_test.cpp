@@ -70,7 +70,7 @@ TEST(roundtrip_modified) {
 
 TEST(output_has_comments_and_version) {
     std::string t = to_toml(Settings());
-    CHECK(t.find("config_version = 3") != std::string::npos);
+    CHECK(t.find("config_version = 4") != std::string::npos);
     CHECK(t.find("# anisotropic") != std::string::npos);
     CHECK(t.find("[docked]") != std::string::npos && t.find("[handheld]") != std::string::npos);
 }
@@ -356,7 +356,7 @@ TEST(load_recovers_interrupted_save_states) {
 
 TEST(v3_defaults) {
     Settings s;
-    CHECK(kConfigVersion == 3);
+    CHECK(kConfigVersion == 4);
     CHECK(!s.general.overlay_large_text && !s.general.overlay_high_contrast);
     CHECK(s.general.overlay_chord.empty());
     CHECK(std::string(kDefaultOverlayChord) == "minus+r");
@@ -396,6 +396,35 @@ TEST(v3_fps_mode_validation) {
     CHECK(has_warning(both.diag, "replaced by fps_mode"));
 }
 
+TEST(v4_keys_roundtrip_validation_and_migration) {
+    Settings s;
+    CHECK(s.docked.msaa == MsaaMode::Off && s.handheld.lower_detail && s.general.hud);
+    CHECK(s.input.camera_sensitivity == 100 && !s.input.invert_camera_y && s.audio.master_volume == 100);
+    s.docked.msaa = MsaaMode::X4;
+    s.handheld.msaa = MsaaMode::X2;
+    s.handheld.lower_detail = false;
+    s.general.hud = false;
+    s.input.camera_sensitivity = 150;
+    s.input.invert_camera_y = true;
+    s.audio.master_volume = 35;
+    LoadResult r = load_from_string(to_toml(s));
+    CHECK(r.diag.ok() && r.diag.warnings.empty());
+    CHECK(r.settings.docked.msaa == MsaaMode::X4 && r.settings.handheld.msaa == MsaaMode::X2);
+    CHECK(!r.settings.handheld.lower_detail && r.settings.docked.lower_detail && !r.settings.general.hud);
+    CHECK(r.settings.input.camera_sensitivity == 150 && r.settings.input.invert_camera_y);
+    CHECK(r.settings.audio.master_volume == 35);
+    // Validation: unknown choice -> default + warning; out of range -> clamped + warning.
+    LoadResult bad = load_from_string(
+        "config_version = 4\n[docked]\nmsaa = \"8x\"\n[audio]\nmaster_volume = 250\n[input]\ncamera_sensitivity = 5\n");
+    CHECK(bad.settings.docked.msaa == MsaaMode::Off && bad.settings.audio.master_volume == 100);
+    CHECK(bad.settings.input.camera_sensitivity == 25);
+    CHECK(has_warning(bad.diag, "msaa") && has_warning(bad.diag, "master_volume") && has_warning(bad.diag, "camera_sensitivity"));
+    CHECK(!has_warning(bad.diag, "unknown table"));
+    // A v3 file migrates with the new keys at their defaults and no warning.
+    LoadResult v3 = load_from_string("config_version = 3\n[docked]\nbloom = false\n");
+    CHECK(v3.diag.migrated && v3.diag.warnings.empty() && !v3.settings.docked.bloom && v3.settings.docked.lower_detail);
+}
+
 TEST(v3_overlay_keys_validation) {
     LoadResult r = load_from_string(
         "config_version = 3\n[general]\noverlay_large_text = \"yes\"\noverlay_high_contrast = true\noverlay_chord = \" R + Minus \"\n");
@@ -428,7 +457,7 @@ TEST(migrate_v2_to_v3) {
     CHECK(!r.settings.docked.vsync && r.settings.general.performance_overlay);
     CHECK(!r.settings.general.overlay_large_text && r.settings.general.overlay_chord.empty());
     LoadResult again = load_from_string(to_toml(r.settings));
-    CHECK(again.diag.warnings.empty() && !again.diag.migrated && again.diag.file_version == 3);
+    CHECK(again.diag.warnings.empty() && !again.diag.migrated && again.diag.file_version == 4);
     CHECK(again.settings.docked.fps_mode == FpsMode::Present30);
     // Invalid old value: default plus one warning; the old key is not reported a second time as unknown.
     LoadResult bad = load_from_string("config_version = 2\n[docked]\nfps_cap = 45\n");
