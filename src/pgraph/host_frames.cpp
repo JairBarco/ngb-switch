@@ -149,9 +149,9 @@ std::string HostFrames::summary() const {
                   k.transform_ns / 1e6, k.state_ns / 1e6, k.renderer_ns / 1e6, (unsigned long long)k.vertices);
     out += t;
     std::snprintf(t, sizeof t,
-                  "\npgraph: render_thread busy_ms=%.1f batches=%llu present_ms=%.1f flips=%llu full_waits=%llu "
+                  "\npgraph: render_thread busy_ms=%.1f cpu_ms=%.1f batches=%llu present_ms=%.1f flips=%llu full_waits=%llu "
                   "full_wait_ms=%.1f%s",
-                  c.busy_us / 1e3, (unsigned long long)c.batches, impl_->present_ns / 1e6,
+                  c.busy_us / 1e3, c.busy_cpu_us / 1e3, (unsigned long long)c.batches, impl_->present_ns / 1e6,
                   (unsigned long long)impl_->flips, (unsigned long long)c.full_waits, c.full_wait_us / 1e3,
                   impl_->readback_all ? " readback=every-flip" : "");
     out += t;

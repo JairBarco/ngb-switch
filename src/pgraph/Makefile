@@ -45,7 +45,13 @@ test: $(BUILD)/test_pgraph_tap
 	  $(MAKE) --no-print-directory $(BUILD)/test_vk_renderer && cd $(T) && "$(CURDIR)/$(BUILD)/test_vk_renderer"; \
 	else echo "vk_renderer: SKIP (no Vulkan headers or glslangValidator)"; fi
 
+# Local draw-path benchmark (not in CI): ms per synthetic frame shaped like the Chapter 1 averages.
+$(BUILD)/bench_vk_draws: $(T)/bench_vk_draws.cpp vk_renderer.cpp $(GFX_SRC) $(HDR) $(BUILD)/gen/pgraph_frag_spv.h $(BUILD)/gen/pgraph_vert_spv.h
+	$(CXX) -std=c++17 -O2 -g -Wall -Wextra -Werror -Wno-missing-field-initializers $(INC) $(T)/bench_vk_draws.cpp vk_renderer.cpp $(GFX_SRC) -o $@ -ldl
+bench: $(BUILD)/bench_vk_draws
+	@"$(CURDIR)/$(BUILD)/bench_vk_draws"
+
 clean:
 	rm -rf $(BUILD)
 
-.PHONY: all test clean
+.PHONY: all test bench clean
