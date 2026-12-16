@@ -206,7 +206,7 @@ def _build_opts(a) -> "build.Options":
                          from_stage=a.from_stage, until=a.until, only=a.only, hashes=a.hashes, lock=a.lock,
                          source=a.source, cache=a.cache,
                          offline=a.offline or os.environ.get("NGB_OFFLINE") == "1", archive=a.archive,
-                         game_files_mode=getattr(a, "game_files", "copy"), nro=a.nro, vulkan=a.vulkan)
+                         game_files_mode=getattr(a, "game_files", "copy"), nro=a.nro, vulkan=a.vulkan, icon=getattr(a, "icon", None))
 
 
 def cmd_build(a) -> int:
@@ -336,6 +336,9 @@ def build_parser() -> argparse.ArgumentParser:
         s.add_argument("--offline", action="store_true")
         s.add_argument("--archive", help="pre-downloaded toolkit tarball (verified against the lock)")
         s.add_argument("--nro", help="package this .nro instead of build/ngb-switch.nro (developers)")
+        s.add_argument("--icon", help="switch-build: embed this image (256x256 baseline JPEG; converted if not) as the "
+                                      "game NRO's icon instead of the original assets/icon/ngb-icon.jpg (also "
+                                      "NGB_ICON). Personal use only; never commit or distribute it")
         v = s.add_mutually_exclusive_group()
         v.add_argument("--vulkan", dest="vulkan", action="store_true", default=None,
                        help="switch-build: Vulkan presenter and renderer on NXVK (needs the NXVK image, "

@@ -31,6 +31,7 @@ from dataclasses import dataclass, field
 from typing import Dict, List, Optional
 
 from . import paths, zpack
+from . import version as version_mod
 
 APP_DIR = ("switch", "ngb-switch")
 NRO_NAME = "ngb-switch.nro"
@@ -288,6 +289,7 @@ def overclock_in_build(settings_dir: Optional[str] = None) -> bool:
 def render_texts(created: str, nro_bytes: int, nro_sha: str, compressed: bool, overclock: bool) -> Dict[str, str]:
     """INSTALL.txt and TEST-CHECKLIST.txt from tools/ngbtool/templates/ (placeholders @NAME@)."""
     sub = {
+        "@VERSION@": version_mod.read_version(), "@BUILD_ID@": version_mod.build_id(),
         "@CREATED@": created, "@NRO_BYTES@": str(nro_bytes), "@NRO_SHA@": nro_sha,
         "@GAME_MODE@": "zpack containers (ADR 0020)" if compressed else "plain copies",
         "@OVERCLOCK_LINE@": (
@@ -465,6 +467,9 @@ def assemble_console(package_dir: str, nro: str, game_files: str, compress: bool
         prov = dict(provenance or {})
         manifest = {
             "kind": CONSOLE_KIND,
+            "name": "ngb-switch",
+            "version": version_mod.read_version(),
+            "git_hash": version_mod.git_short_hash(),
             "manifest_version": MANIFEST_VERSION,
             "layout": "switch-sd/switch/ngb-switch (copy the contents of switch-sd/ to the SD card root)",
             "created_at": created,

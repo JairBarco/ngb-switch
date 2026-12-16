@@ -20,7 +20,8 @@ firmware/
 disc/
 game/
 gamedata/
-assets/
+assets/*
+!assets/icon/
 generated/
 recomp-out/
 shader-cache/

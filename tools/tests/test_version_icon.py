@@ -1,0 +1,118 @@
+"""VERSION as single source, icon generation determinism, --icon override validation. Synthetic only."""
+import importlib.util
+import os
+import re
+import shutil
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))) + "/tools")
+
+from ngbtool import icon, package, paths, switchbuild, version  # noqa: E402
+
+ROOT = paths.REPO_ROOT
+
+
+def _make_icon_module():
+    spec = importlib.util.spec_from_file_location("make_icon", os.path.join(ROOT, "tools", "icon", "make_icon.py"))
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    return m
+
+
+class VersionTests(unittest.TestCase):
+    def test_reads_version_file(self):
+        v = version.read_version()
+        self.assertEqual(v, "0.9.0-rc1")
+        with open(os.path.join(ROOT, "VERSION")) as fh:
+            self.assertEqual(fh.read().strip(), v)
+
+    def test_rejects_malformed(self):
+        with tempfile.TemporaryDirectory() as d:
+            with open(os.path.join(d, "VERSION"), "w") as fh:
+                fh.write("banana\n")
+            with self.assertRaises(ValueError):
+                version.read_version(d)
+
+    def test_c_fallback_matches_version_file(self):
+        with open(os.path.join(ROOT, "src", "core", "include", "ngb", "build_id.h")) as fh:
+            m = re.search(r'#define NGB_VERSION_STR "([^"]+)"', fh.read())
+        self.assertEqual(m.group(1), version.read_version())
+
+    def test_hash_falls_back_to_unknown(self):
+        with tempfile.TemporaryDirectory() as d:
+            self.assertEqual(version.git_short_hash(d), "unknown")
+
+    def test_templates_carry_version(self):
+        texts = package.render_texts("now", 1, "ab" * 32, True, False)
+        for name in ("INSTALL.txt", "TEST-CHECKLIST.txt"):
+            self.assertIn(version.read_version(), texts[name])
+            self.assertNotIn("@VERSION@", texts[name])
+            self.assertNotIn("@BUILD_ID@", texts[name])
+
+
+
+class IconTests(unittest.TestCase):
+    def test_generator_is_deterministic(self):
+        mi = _make_icon_module()
+        with tempfile.TemporaryDirectory() as d:
+            a, b = os.path.join(d, "a.jpg"), os.path.join(d, "b.jpg")
+            mi.encode_jpeg(mi.render_ppm(), a)
+            mi.encode_jpeg(mi.render_ppm(), b)
+            self.assertEqual(open(a, "rb").read(), open(b, "rb").read())
+            self.assertTrue(icon.is_valid(open(a, "rb").read()))
+            self.assertNotIn(b"Exif", open(a, "rb").read(64))
+
+    def test_committed_icon_valid(self):
+        with open(icon.DEFAULT_ICON, "rb") as fh:
+            data = fh.read()
+        self.assertEqual(icon.jpeg_info(data), (256, 256, False))
+
+    def test_override_valid_is_copied(self):
+        with tempfile.TemporaryDirectory() as d:
+            dst = icon.prepare(icon.DEFAULT_ICON, os.path.join(d, "o", "i.jpg"))
+            self.assertEqual(open(dst, "rb").read(), open(icon.DEFAULT_ICON, "rb").read())
+
+    def test_override_rejects_garbage(self):
+        with tempfile.TemporaryDirectory() as d:
+            bad = os.path.join(d, "bad.jpg")
+            with open(bad, "wb") as fh:
+                fh.write(b"not an image at all")
+            with self.assertRaises(icon.IconError):
+                icon.prepare(bad, os.path.join(d, "out.jpg"))
+            with self.assertRaises(icon.IconError):
+                icon.prepare(os.path.join(d, "missing.jpg"), os.path.join(d, "out.jpg"))
+
+    @unittest.skipUnless(shutil.which("sips"), "sips (macOS) needed to make a wrong-size fixture")
+    def test_override_converts_wrong_size(self):
+        import subprocess
+        with tempfile.TemporaryDirectory() as d:
+            big = os.path.join(d, "big.jpg")
+            subprocess.run(["sips", "-z", "300", "512", icon.DEFAULT_ICON, "--out", big], check=True, capture_output=True)
+            self.assertFalse(icon.is_valid(open(big, "rb").read()))
+            out = icon.prepare(big, os.path.join(d, "out.jpg"))
+            self.assertTrue(icon.is_valid(open(out, "rb").read()))
+
+    def test_resolve_env(self):
+        self.assertIsNone(icon.resolve(None, {}))
+        self.assertEqual(icon.resolve(None, {"NGB_ICON": "/x/y.jpg"}), "/x/y.jpg")
+        self.assertEqual(icon.resolve("/a.jpg", {"NGB_ICON": "/x/y.jpg"}), "/a.jpg")
+
+    def test_stage_tree_embeds_default_and_override(self):
+        with tempfile.TemporaryDirectory() as d:
+            tree = os.path.join(d, "tree")
+            switchbuild.stage_tree(ROOT, tree)
+            self.assertTrue(os.path.isfile(os.path.join(tree, "VERSION")))
+            with open(os.path.join(tree, "NGB_GIT_HASH")) as fh:
+                self.assertRegex(fh.read().strip(), r"^([0-9a-f]{4,40}|unknown)$")
+            staged = os.path.join(tree, "assets", "icon", "ngb-icon.jpg")
+            self.assertEqual(open(staged, "rb").read(), open(icon.DEFAULT_ICON, "rb").read())
+            with self.assertRaises(icon.IconError):
+                bad = os.path.join(d, "bad.jpg")
+                open(bad, "wb").write(b"zzzz")
+                switchbuild.stage_tree(ROOT, tree, bad)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -27,6 +27,7 @@ Session::Session(const SessionConfig& cfg) : path_(cfg.settings_path), mode_(cfg
     }
     ctl_ = std::make_unique<OverlayController>(lr.settings, mode_, cfg.system_lang);
     ctl_->menu.caps = cfg.caps;
+    ctl_->menu.set_build_id(cfg.build_id);
     ctl_->menu.set_diagnostics(diag_);
     ctl_->set_surface(cfg.surface_w, cfg.surface_h);
     ctl_->menu.hooks.apply = [this](const Settings& s) {

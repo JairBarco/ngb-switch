@@ -24,8 +24,8 @@ import time
 from dataclasses import dataclass, field
 from typing import Callable, Dict, List, Optional
 
-from . import (__version__, annotations, devirt, doctor, fetch, hooksplit, inputs, known_hashes, mmioclassify, mmiosites,
-               package, paths, regpromote, switchbuild, toolkit, xbe, xiso)
+from . import (__version__, annotations, devirt, doctor, fetch, hooksplit, icon as icon_mod, inputs, known_hashes, mmioclassify, mmiosites,
+               package, paths, regpromote, switchbuild, toolkit, version as version_mod, xbe, xiso)
 
 STATE_FILE = "state.json"
 LOCK_FILE = ".ngb-build.lock"
@@ -77,6 +77,7 @@ class Options:
     switch_src: str = paths.REPO_ROOT
     game_files_mode: str = "copy"
     nro: Optional[str] = None
+    icon: Optional[str] = None      # --icon / NGB_ICON: local JPEG for the game NRO (default: assets/icon/ngb-icon.jpg)
     vulkan: Optional[bool] = None   # --vulkan / --no-vulkan; None = NGB_VULKAN or auto (switchbuild.plan_vulkan)
     env: Dict[str, str] = field(default_factory=lambda: dict(os.environ))
 
@@ -630,7 +631,10 @@ def fp_switch(ctx):
             "promote": ctx.state["stages"].get("promote-registers", {}).get("fingerprint"),
             "makefile": _lock_digest(os.path.join(ctx.o.switch_src, "Makefile")),
             "src": _tree_digest(os.path.join(ctx.o.switch_src, "src")),
-            "vulkan": switchbuild.vulkan_fingerprint(ctx.o.vulkan, ctx.o.env)}
+            "vulkan": switchbuild.vulkan_fingerprint(ctx.o.vulkan, ctx.o.env),
+            "version": _lock_digest(os.path.join(ctx.o.switch_src, "VERSION")),
+            "icon": _lock_digest(icon_mod.resolve(ctx.o.icon, ctx.o.env) or
+                                 os.path.join(ctx.o.switch_src, "assets", "icon", "ngb-icon.jpg"))}
 
 
 def _tree_digest(root: str) -> str:
@@ -658,7 +662,7 @@ def run_switch(ctx):
     try:
         return switchbuild.build(ctx.o.switch_src, ctx.path("build"), gen, kit, jobs, env,
                                  ctx.path("logs", "switch-build.log"), lambda m: ctx.log("  " + m),
-                                 vulkan=ctx.o.vulkan)
+                                 vulkan=ctx.o.vulkan, icon=icon_mod.resolve(ctx.o.icon, env))
     except switchbuild.ToolchainMissing as e:
         raise ToolchainMissing(str(e))
     except switchbuild.NotWired as e:

@@ -266,7 +266,14 @@ void draw_menu(const Menu& m, const Layout& l, DrawList& dl) {
     // footer, drawn bottom-up
     int fy = l.panel.y + l.panel.h - pad - lh;
     std::string st = status_line(m);
-    if (!st.empty()) dl.text(l.panel.x + pad, fy + ty, S, m.status().empty() ? th.warn : th.accent, fit_text(st, inner_chars));
+    // Build identity at the right of the status row (VERSION + git hash); the status text gives way to it.
+    const std::string& build_id = m.build_id();
+    const int id_chars = static_cast<int>(build_id.size());
+    const bool show_id = id_chars > 0 && inner_chars >= id_chars + 12;
+    if (show_id) dl.text(l.panel.x + l.panel.w - pad - id_chars * cw, fy + ty, S, th.text_dim, build_id);
+    if (!st.empty())
+        dl.text(l.panel.x + pad, fy + ty, S, m.status().empty() ? th.warn : th.accent,
+                fit_text(st, show_id ? inner_chars - id_chars - 2 : inner_chars));
     fy -= lh;
     auto hint_lines = wrap(hint_segments(tr(L, Str::HintMain), th.text_dim), inner_chars);
     for (int i = static_cast<int>(hint_lines.size()) - 1; i >= 0; --i) {

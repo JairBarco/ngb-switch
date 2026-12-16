@@ -115,6 +115,7 @@ int main(int argc, char** argv) {
         // pause; the pause hook is exercised by the game NRO (src/switch/boot).
         overlay::RecordingPause pause_stub;
         overlay::SessionConfig sc;
+        sc.build_id = version;
         sc.settings_path = kSettingsPath;
         sc.mode = to_settings(mode);
         sc.pause = &pause_stub;
