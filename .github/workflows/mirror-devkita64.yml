@@ -21,7 +21,7 @@ jobs:
             dst: ghcr.io/jairbarco/devkita64:20260219
           - name: buildkit
             src: moby/buildkit
-            digest: sha256:79cc6476ab1a3371c9afd8b44e7c55610057c43e18d9b39b68e2b0c2475cc1b6
+            digest: sha256:dccc69dd895968c4f21aa9e43e715f25f0cedfce4b17f1014c88c307928e22fc
             dst: ghcr.io/jairbarco/buildkit:v0.25.1
     runs-on: ubuntu-latest
     timeout-minutes: 30

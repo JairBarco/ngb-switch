@@ -48,7 +48,7 @@ not enough: the recompiler pipeline emits huge C files, hex tables, resource blo
    the digest in the mirror workflow and every `image:`, run the mirror, then merge.
    **Addendum 2026-12-16 (BuildKit, package access, Sonar):** `docker/setup-buildx-action` in `nxvk.yml` pulled
    `moby/buildkit` from Docker Hub and hit the same refusal. `nxvk` needs buildx (GHA layer cache, `load: true`), so
-   BuildKit is mirrored the same way (`ghcr.io/jairbarco/buildkit:v0.25.1`, digest-pinned, matrix in
+   BuildKit is mirrored the same way, linux/amd64 manifest only (the full index copy hit 429s; runners are amd64) (`ghcr.io/jairbarco/buildkit:v0.25.1`, digest-pinned, matrix in
    `mirror-devkita64.yml`) and passed as `driver-opts: image=...@sha256:...`. No other workflow or CI Dockerfile pulls from
    Docker Hub (the only other `FROM` is `BASE_IMAGE`, passed as the GHCR path). SonarCloud rule `githubactions:S7636`
    flagged `${{ secrets.GITHUB_TOKEN }}` expanded inside a `run:` block (real, medium); the token now goes through `env:`.
