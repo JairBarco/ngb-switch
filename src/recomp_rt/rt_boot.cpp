@@ -325,12 +325,11 @@ int run(const BootOptions& opt, BootReport& rep) {
     k.mm.register_device(0xFED00000u, 0x1000, "USB0");
     k.mm.register_device(0xFED08000u, 0x1000, "USB1");
     rt->devices.set_irq_sink(&rt->adapter->irq_sink());  // device lines -> guest ISRs (KeConnectInterrupt)
-    // NV2A DMA: guest physical RAM through the kernel's memory view (physical == VA above the NULL guard; the first
-    // 64 KiB through the 0x80000000 alias). The pusher then consumes the pushbuffer (RENDERER.md section 18.3).
+    // Device DMA (NV2A, APU): guest physical memory as MmGetPhysicalAddress hands it out (GuestMemory::phys_ptr:
+    // physical == VA above the NULL guard, including top-down pages above 64 MiB; the first 64 KiB through the
+    // 0x80000000 alias). The pusher then consumes the pushbuffer (RENDERER.md section 18.3).
     const dev::RamView ram{&k.mem, [](void* u, uint32_t phys, uint32_t len) -> uint8_t* {
-        auto* m = static_cast<kshim::GuestMemory*>(u);
-        if (phys >= m->ram() || len > m->ram() - phys) return nullptr;
-        return m->ptr(phys >= kshim::kNullGuard ? phys : kshim::kKernelAlias + phys, len);
+        return static_cast<kshim::GuestMemory*>(u)->phys_ptr(phys, len);
     }};
     rt->devices.nv2a.set_ram(ram, k.mem.ram());
     rt->devices.apu.set_ram(ram);  // the APU front end's notifier writes

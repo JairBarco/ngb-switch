@@ -372,3 +372,31 @@ TEST(leak_report_lists_live_allocations) {
     CHECK(e.saw("from MmAllocateSystemMemory"));
     CHECK(k.mm.check() == 0);
 }
+
+TEST(device_physical_view_matches_MmGetPhysicalAddress) {
+    // A top-down allocation lands above RAM in the identity window. Its physical address (what a title hands the APU
+    // or NV2A) must reach the same bytes through the device view; the low 64 KiB go through the alias.
+    Env e;
+    Kernel& k = e.k;
+    const uint32_t pbase = e.buf(4), psize = e.buf(4);
+    k.mem.wr32(pbase, 0);
+    k.mem.wr32(psize, 0x3000);
+    CHECK(k.NtAllocateVirtualMemory(pbase, 0, psize, mem::RESERVE | mem::COMMIT | mem::TOP_DOWN, prot::READWRITE) ==
+          st::SUCCESS);
+    const uint32_t va = k.mem.rd32(pbase);
+    CHECK(va >= k.mem.ram());
+    const uint32_t pa = k.MmGetPhysicalAddress(va + 0x1004);
+    CHECK(pa == va + 0x1004);
+    k.mem.wr32(va + 0x1004, 0x5EED1234);
+    const uint8_t* p = k.mem.phys_ptr(pa, 4);
+    CHECK(p && p[0] == 0x34 && p[3] == 0x5E);
+    k.mem.wr32(kKernelAlias + 0x3C4, 0x0BADF00D);  // low physical page: alias only
+    const uint8_t* q = k.mem.phys_ptr(0x3C4, 4);
+    CHECK(q && q[0] == 0x0D && q[3] == 0x0B);
+    const uint32_t f0 = k.mem.faults();
+    CHECK(k.mem.phys_ptr(k.mem.window(), 4) == nullptr);       // past the window
+    CHECK(k.mem.phys_ptr(k.mem.window() - 2, 4) == nullptr);   // straddles the end
+    CHECK(k.mem.phys_ptr(0xFFFE, 4) == nullptr);               // straddles the alias / window boundary
+    CHECK(k.mem.phys_ptr(0xFFFFFFF0u, 0x20) == nullptr);       // no wrap
+    CHECK(k.mem.faults() == f0);                               // device misses are not guest faults
+}
