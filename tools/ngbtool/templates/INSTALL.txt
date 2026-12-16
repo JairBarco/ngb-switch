@@ -46,6 +46,16 @@ Step 3. Launch (application mode)
   Do NOT open the homebrew menu from the Album: that is applet mode and does not leave enough memory (the boot screen
   says so). How your Switch runs homebrew is your own responsibility and is not covered here.
 
+Home-menu shortcut (optional)
+-----------------------------
+If this folder holds ngb-switch.nsp (made with `tools/ngb package --forwarder`, which needs YOUR prod.keys), install
+it like any other title with your usual installer (DBI, Tinfoil, Awoo, Sphaira), with signature patches on. A tile
+"Ninja Gaiden Black" then appears on the HOME menu and starts /switch/ngb-switch/ngb-switch.nro in application mode.
+Without the NSP: create a forwarder with Sphaira's forwarder creator, or keep using the homebrew menu (Step 3).
+Risks: this needs Atmosphere with signature patches; installed unsigned titles can be flagged online, so stay offline
+or use emuMMC; a firmware update can break the signature patches until they are updated. Your console, your risk.
+The NSP is not game data and contains no keys, but do not share it: it is built with your keys.
+
 Step 4. Controls and the settings menu
 --------------------------------------
   Minus + R (hold both)  opens and closes the settings menu; the game pauses while it is open. The combo can be

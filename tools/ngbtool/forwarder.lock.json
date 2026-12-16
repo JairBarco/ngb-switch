@@ -1,0 +1,25 @@
+{
+  "comment": "Pinned sources for `ngb package --forwarder` (tools/ngbtool/forwarder.py). Fetched at build time, never vendored.",
+  "forwarder": {
+    "name": "nro-forwarder",
+    "url": "https://github.com/R-YaTian/nro-forwarder/archive/7aefc7a31229a69c54da96e2b8f4940ecc0a9469.tar.gz",
+    "tag": "v2.4.1",
+    "commit": "7aefc7a31229a69c54da96e2b8f4940ecc0a9469",
+    "sha256": "2f6419d42f06b52718e7aa29f07b23ad4a72e9848a70df7043da06b5158483d0",
+    "license": "ISC (from nx-hbloader)",
+    "use": [
+      "source/",
+      "Makefile",
+      "hbl.json",
+      "LICENSE.md"
+    ]
+  },
+  "hacbrewpack": {
+    "name": "hacBrewPack",
+    "version": "v3.05",
+    "url": "https://github.com/rlaphoenix/hacBrewPack/archive/745b16ecfc9ce055743067d200572204cb2aac6c.tar.gz",
+    "commit": "745b16ecfc9ce055743067d200572204cb2aac6c",
+    "sha256": "73e1d7473ec7a744f2b39425392bad6de64d725f8bbbe6671f7c5ed2d1eb6817",
+    "license": "GPL-2.0 (run as a separate program, built from source on the user's machine, never distributed)"
+  }
+}
