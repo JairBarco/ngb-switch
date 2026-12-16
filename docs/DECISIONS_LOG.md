@@ -10,6 +10,8 @@ ADR statuses moved from Proposed to Accepted on 2026-12-15: 0001-0008 (0001, 000
 
 Milestone M0 (Scaffold) closed by the founder, 2026-12-15 (relayed in chat).
 
+Emulator-based verification dropped by the founder, 2026-12-15 (relayed): the Mac cannot be kept unlocked, so no emulator jobs run. ADR 0019 option (a) is out of scope; options (b) host harness and (c) host tests and proxy benches remain. Existing emulator-verified results keep their label; all other on-device criteria are "awaiting console run".
+
 | Id | Decision | Source | Date |
 |---|---|---|---|
 | Q1 | Own-copy, build locally, no binaries with game code [L] | [ADR 0008](adr/0008-legal-stance.md) / [OPEN_QUESTIONS](OPEN_QUESTIONS.md) | 2026-12-15 |
