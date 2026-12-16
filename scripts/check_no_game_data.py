@@ -39,6 +39,9 @@ BAD_NAME = re.compile(
     # embed the input hash.
     r"|recomp_[^/]*\.(c|h)|hooks_(orig|table)\.c|[^/]*_analysis\.json|xbe_summary\.json"
     r"|state\.json|MANIFEST\.json|SOURCE\.txt)$", re.I)
+# `ngb profile --order` outputs name the player's functions (ADR 0030 item 7): never in the repo, whatever their
+# content. The synthetic CI fixture under tests/fixtures/ is the one exception.
+BAD_ORDER = re.compile(r"^(?!tests/fixtures/)(?:.*/)?(?:func_order[^/]*\.(?:ld|ld64|tsv)|samples-\d{8}-\d{6}\.txt)$", re.I)
 SRC_EXT = re.compile(r"\.(c|cc|cpp|cxx|h|hh|hpp|inc|inl|s|asm)$", re.I)
 # Lifted-code markers. Written so this file does not match its own patterns.
 MARK_ENTRY = re.compile(rb"RECOMP_ENTRY\(0x")
@@ -117,7 +120,7 @@ def scan(rel, size, opener, cfg):
     allowed = any(fnmatch.fnmatch(rel, p) for p in cfg.allow)
     # Rules that an allow-list entry may NOT waive: game formats, names that are game-derived, deny-listed hashes,
     # and (repo mode) blocked extensions and folders (REV-2: an allow entry must never waive these).
-    if BAD_NAME.search(rel):
+    if BAD_NAME.search(rel) or BAD_ORDER.search(rel):
         why.append("game-derived filename")
     if not cfg.artifacts:
         if BAD_EXT.search(rel):
@@ -417,6 +420,8 @@ def self_test():
         }
         for rel, data in m3.items():
             put(t, rel, data)
+        for rel in ("x/func_order.tsv", "func_order.ld64", "samples-20260101-120000.txt", "tests/fixtures/func_order.ld"):
+            put(t, rel, b"1 plain_name\n")
         known = b"synthetic-denylist-content-not-game-data"
         put(t, "bad/denied.txt", known)
 
@@ -436,6 +441,9 @@ def self_test():
         expect("big elf ok with allow", not blocked("ok2/okelf.elf", allow=["ok2/*.elf"]))
         expect("allow cannot waive XBE", blocked("bad/xbe.dat", allow=["bad/*"]))
         expect("allow cannot waive game filename", blocked("bad/d3d_orig.c", allow=["bad/*"]))
+        expect("profile order file blocked", blocked("x/func_order.tsv") and blocked("func_order.ld64", allow=["*"]))
+        expect("profile sample file blocked", blocked("samples-20260101-120000.txt"))
+        expect("synthetic order fixture ok", not blocked("tests/fixtures/func_order.ld"))
         expect("allow waives hex table", not blocked("bad/hex.h", allow=["bad/hex.h"]))
         expect("allow cannot waive blocked extension (REV-2)", blocked("bad/xbe.nro", allow=["bad/*"]))
         expect("allow cannot waive blocked folder (REV-2)", blocked("m3/gen/small.c", allow=["m3/*"]))

@@ -215,7 +215,7 @@ profiles with symbol names, the function order file or the pipeline cache.
 |---|---|---|
 | ×10 host-to-A57 factor (PERF-2) on the gameplay window | game NRO with `NGB_PERF=1`, the same scripted window; guest-thread ms per frame | the (E) column of ADR 0030 |
 | Register promotion and NEON A/Bs (b, f) | two NROs differing only in the option; guest ms per frame | keep or downgrade items 4-5 |
-| Function order and PGO A/Bs (c) | NRO with and without the order file; then a PGO build from a console profile | item 7 |
+| Function order and PGO A/Bs (c) | NRO with and without the order file (`tools/ngb profile --order` on your own harness run writes it under `~/ngb-local/profile`; build with `NGB_FUNC_ORDER=<func_order.ld>`); then a PGO build from a console profile | item 7 |
 | Horizon MMIO fault cost (MEM-1) | `ngb-diag` `probe_mmio_fault` and #92 on/off | how much #92 saves on the console |
 | 4 GiB window, big pages, lazy commit (BENCH-1, n) | `ngb-diag`; guest ms with and without big pages | item 16 |
 | GPU ms per preset at 307.2 / 460.8 / 768 MHz (i, k, l) | renderer GPU timestamps (×1.627 ns) | preset defaults, item 19 |
