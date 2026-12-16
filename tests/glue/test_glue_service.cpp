@@ -2,6 +2,8 @@
 // ServiceTick (src/glue/service_tick.hpp, OVERLAY_MENU.md follow-up F1): the periodic host service point on the
 // scheduler's clock, and the overlay's PauseGate parked at it. Synthetic guest threads only; no game data.
 #include <atomic>
+#include <cstdlib>
+#include <cstring>
 #include <chrono>
 #include <thread>
 #include <vector>
@@ -18,10 +20,15 @@ using ngb::sched::Scheduler;
 
 namespace {
 
+// NGB_SCHED_BACKENDS ("asm", "threads") narrows the set, as in glue_test.hpp (the TSan job runs threads only).
 std::vector<BackendKind> backends() {
     std::vector<BackendKind> out;
-    for (BackendKind k : {BackendKind::Asm, BackendKind::Threads})
-        if (ngb::sched::backend_available(k)) out.push_back(k);
+    const char* env = std::getenv("NGB_SCHED_BACKENDS");
+    for (BackendKind k : {BackendKind::Asm, BackendKind::Threads}) {
+        if (!ngb::sched::backend_available(k)) continue;
+        if (env && !std::strstr(env, ngb::sched::to_string(k))) continue;
+        out.push_back(k);
+    }
     return out;
 }
 
