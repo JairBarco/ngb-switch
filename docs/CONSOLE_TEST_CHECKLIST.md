@@ -234,14 +234,16 @@ Game NRO, any scene that reaches gameplay or the title loop. Results go into `bo
       `WORK_METER gpu_load=nvhost-ctrl-gpu` (else the readout shows `GPU -` and Enhanced stays locked); the readout's
       `CPU` value is not `-` (thread tick counts readable). Note each one: these are the three unverified calls.
 - [ ] **60.** Balanced, docked then handheld, 2 minutes: `PACING fps=60 swap_interval=1 hold=display`; every
-      `PACING_STATS` line: `vblanks_1..6` almost all in the first bucket, `late` small, `reanchors` 0 once booted.
+      `PACING_STATS` line: `vblanks_1..6` almost all in the first bucket, `late` small. `reanchors` stays 0 only while the game keeps its full
+      rate; today's guest is slower than real time (ADR 0030), so it grows (the guest runs late, by design, never in a burst).
 - [ ] **30 lock.** Performance (or `fps_mode = "30_present"`): `PACING fps=30 ... swap_interval=2`; `PACING_STATS` intervals
       in the second bucket, `early=0` (no frame shown after one vblank), the game runs at normal speed (a cutscene
       lasts as long as at 60), and motion has no judder by eye. Switch 60 -> 30 -> 60 in the menu without a restart.
 - [ ] **Dock switch at the 30 lock** (swapchain recreated): still `swap_interval=2` behaviour after the switch (no 60 fps
       motion); NXVK resets the interval at creation and the backend re-applies it.
-- [ ] **Guest clock.** `guest_vblanks` grows by about 600 per 10 s line while not paused; `reanchors` grows only after a
-      menu pause or a load (the guest fell behind and resumed without a catch-up burst).
+- [ ] **Guest clock.** Once the guest keeps up: `guest_vblanks` grows by about 600 per 10 s line while not paused,
+      `waited_ms` grows (the guest waits for the wall clock instead of running fast), and `reanchors` grows only after a
+      menu pause or a load. Before that it grows by less than 600 and `reanchors` keeps growing (slower than real time).
 - [ ] **Enhanced gate.** Frame-time readout on, Balanced, a calm scene for 10 s with the menu open: Enhanced becomes
       selectable only if the readout shows CPU and GPU below about 13 ms; it stays locked otherwise.
 - [ ] **Input latency.** High-speed phone camera (240 fps) on a button whose effect is immediate on screen (menu
