@@ -237,12 +237,13 @@ def assemble(work_dir: str, nro: Optional[str] = None, game_files: Optional[str]
 #           game/              your disc files; zpack containers by default (ADR 0020), default.xbe kept as it is
 #           saves/ cache/ logs/  empty; filled on the console
 #
-# Only the five names above are ever replaced in <package-dir>; anything else there (your disc image, for example)
+# Only the names above (plus the optional ngb-switch.nsp) are ever replaced in <package-dir>; anything else there (your disc image, for example)
 # is left alone. An existing switch-sd/ is replaced only when the MANIFEST.json beside it says this tool wrote it.
 
 CONSOLE_KIND = "ngb-console-package"
 CONSOLE_SD = "switch-sd"
-CONSOLE_OWNED = (CONSOLE_SD, NRO_NAME, "INSTALL.txt", "TEST-CHECKLIST.txt", "MANIFEST.json")
+NSP_NAME = "ngb-switch.nsp"      # optional home-menu forwarder (forwarder.py); owned, so a stale one is never left behind
+CONSOLE_OWNED = (CONSOLE_SD, NRO_NAME, NSP_NAME, "INSTALL.txt", "TEST-CHECKLIST.txt", "MANIFEST.json")
 MANIFEST_VERSION = 2
 TEMPLATE_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "templates")
 SETTINGS_NAME = "settings.toml"
@@ -374,7 +375,7 @@ def _check_owned(package_dir: str) -> None:
 
 def assemble_console(package_dir: str, nro: str, game_files: str, compress: bool = True,
                      provenance: Optional[dict] = None, cache_dir: Optional[str] = None, offline: bool = False,
-                     settings_template: str = DEFAULT_SETTINGS, log=None) -> ConsoleReport:
+                     settings_template: str = DEFAULT_SETTINGS, log=None, forwarder=None) -> ConsoleReport:
     """Write the console package into package_dir (outside any git work tree). compress=True packs game/ with zpack
     when the NRO can read it; an NRO without the zpack reader gets plain copies and a warning."""
     log = log or (lambda m: None)
@@ -412,6 +413,9 @@ def assemble_console(package_dir: str, nro: str, game_files: str, compress: bool
         shutil.copyfile(nro, os.path.join(app, NRO_NAME))
         shutil.copyfile(nro, os.path.join(tmp, NRO_NAME))
         shutil.copyfile(settings_template, os.path.join(app, "settings.toml"))
+        has_nsp = bool(forwarder and forwarder.nsp)
+        if has_nsp:
+            shutil.copyfile(forwarder.nsp, os.path.join(tmp, NSP_NAME))
         for d in EMPTY_DIRS:
             os.makedirs(os.path.join(app, d))
         game_dst = os.path.join(app, "game")
@@ -450,7 +454,10 @@ def assemble_console(package_dir: str, nro: str, game_files: str, compress: bool
         for name, text in texts.items():
             with open(os.path.join(tmp, name), "w", encoding="utf-8", newline="\r\n") as fh:
                 fh.write(text)
-        listing = [NRO_NAME, "INSTALL.txt", "TEST-CHECKLIST.txt"]
+        listing = [NRO_NAME, "INSTALL.txt", "TEST-CHECKLIST.txt"] + ([NSP_NAME] if has_nsp else [])
+        if forwarder:
+            warnings += forwarder.warnings
+            rep.warnings = warnings
         for dirpath, _, files in os.walk(os.path.join(tmp, CONSOLE_SD)):
             for f in files:
                 listing.append(os.path.relpath(os.path.join(dirpath, f), tmp).replace(os.sep, "/"))
@@ -479,6 +486,7 @@ def assemble_console(package_dir: str, nro: str, game_files: str, compress: bool
                 "toolchain_image_id": prov.get("toolchain_image_id"),
             },
             "provenance": prov,
+            "forwarder": ({k: v for k, v in forwarder.info.items()} if forwarder else None),
             "warnings": warnings,
             # Hashes and sizes only (no game content); `ngb package --verify` checks every entry.
             "file_list": file_entries(tmp, sorted(listing)),
@@ -493,7 +501,8 @@ def assemble_console(package_dir: str, nro: str, game_files: str, compress: bool
                 shutil.rmtree(dst)
             elif os.path.lexists(dst):
                 os.unlink(dst)
-            os.replace(os.path.join(tmp, name), dst)
+            if os.path.lexists(os.path.join(tmp, name)):
+                os.replace(os.path.join(tmp, name), dst)
         os.rmdir(tmp)
     except BaseException:
         shutil.rmtree(tmp, ignore_errors=True)
