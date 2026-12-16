@@ -622,6 +622,9 @@ write, PGRAPH `INTR`, `FIFO`, `CTX_*` and `INCREMENT` writes), on the guest thre
   until the read counter differs from the write counter; `PGRAPH_INCREMENT` bit 1 advances the read counter); the
   back-end semaphore (`SET_CONTEXT_DMA_SEMAPHORE`, `SET_SEMAPHORE_OFFSET`, `BACK_END_WRITE_SEMAPHORE_RELEASE` writes
   guest RAM). Everything else is only recorded: nothing is drawn.
+  The first renderer slice ([ADR 0025](../adr/0025-pgraph-method-renderer.md)) decodes these methods off the MMIO
+  path: a process-wide `MethodTap` copies them into a ring, and a render thread draws them (`src/gfx/kelvin.*`,
+  `src/pgraph/*`); the host harness enables it with `--frames N`.
 - **Idle as the guest reads it.** `CACHE1_STATUS` bit 4 (empty) is set whenever no method waits; `DMA_PUSH` bit 4
   (busy) reads 1 only while `get != put` and the pusher is not suspended (envytools field, behaviour (U));
   `PGRAPH_STATUS` (0x400700) reads 0; `RUNOUT_STATUS` reads low-mark; `DMA_CTL` reads valid (xemu). PFIFO, PGRAPH

@@ -125,5 +125,6 @@ Emulator-based verification dropped by the founder, 2026-12-15 (relayed): the Ma
 | M6-2 | A config file that does not parse is moved to `settings.toml.bad`, defaults are used, the next save writes a fresh file (SETTINGS.md §4 rule, standing policy) [A] | [OVERLAY_MENU.md §9](architecture/OVERLAY_MENU.md) | 2026-12-15 |
 | M6-3 | Pause hook: `IGamePause`/`PauseGate` in `src/overlay/pause.hpp`; the scheduler call site is a follow-up for the kshim/glue owner; the UI never claims "paused" until the guest is parked (standing policy) [A] | [OVERLAY_MENU.md §9](architecture/OVERLAY_MENU.md) | 2026-12-15 |
 | M6-4 | The overlay is composited on the CPU over the game frame before `Backend::submit`, identical on the framebuffer and Vulkan backends; GPU composite later (standing policy) [A] | [PRESENTER.md §5](architecture/PRESENTER.md) | 2026-12-15 |
+| GFX-7 | First renderer slice decodes PGRAPH (Kelvin) methods; the MMIO handler only records into a preallocated lock-free ring, decoding and Vulkan run on a render thread; flips wait (bounded) for the render thread (standing policy) [A] | [ADR 0025](adr/0025-pgraph-method-renderer.md) | 2026-12-15 |
 
 2026-12-15: the founder asked to start the ISO usage pass and the port work; both were delegated to subagents (standing policy, AGENTS.md).

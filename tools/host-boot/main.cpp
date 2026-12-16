@@ -10,6 +10,10 @@
 
 #include "ngb_rt.h"
 #include "rt_boot.hpp"
+#ifdef NGB_HOST_PGRAPH
+#include "host_frames.hpp"  // src/pgraph (ADR 0025): --frames
+#include <memory>
+#endif
 
 #include <csignal>
 #include <execinfo.h>
@@ -91,6 +95,8 @@ int main(int argc, char** argv) {
     ngb::boot::BootOptions o;
     bool crash_handler = std::getenv("NGB_CRASH_HANDLER") && std::strcmp(std::getenv("NGB_CRASH_HANDLER"), "0") != 0;
     std::string log_path;
+    unsigned frames_every = 0;  // --frames N: render through PGRAPH and write every Nth presented frame (local only)
+    std::string frames_dir = std::string(std::getenv("HOME") ? std::getenv("HOME") : "") + "/ngb-local/host-boot/frames";
     for (int i = 1; i < argc; ++i) {
         const std::string a = argv[i];
         const char* v = i + 1 < argc ? argv[i + 1] : nullptr;
@@ -99,6 +105,8 @@ int main(int argc, char** argv) {
         else if (a == "--time-limit-ms" && v) o.time_limit_ns = std::atoll(argv[++i]) * 1000000ll;
         else if (a == "--log" && v) log_path = argv[++i];
         else if (a == "--no-fault-handler") o.fault_handler = false;
+        else if (a == "--frames" && v) frames_every = static_cast<unsigned>(std::atoi(argv[++i]));
+        else if (a == "--frames-dir" && v) frames_dir = argv[++i];
         else if (a == "--no-entry-checkpoints") o.entry_checkpoints = false;
         else if (a == "--crash-handler") crash_handler = true;
         else if (a == "--wall-limit-s" && v) {
@@ -121,7 +129,8 @@ int main(int argc, char** argv) {
         }
         else {
             std::fprintf(stderr, "usage: %s --xbe <default.xbe> --root <dir with game/> [--time-limit-ms N] "
-                                 "[--log <file>] [--no-fault-handler] [--crash-handler] [--dump va,...]\n", argv[0]);
+                                 "[--log <file>] [--no-fault-handler] [--crash-handler] [--dump va,...] "
+                                 "[--frames N [--frames-dir <dir>]]\n", argv[0]);
             return 2;
         }
     }
@@ -139,9 +148,28 @@ int main(int argc, char** argv) {
             logf.flush();
         };
     }
+#ifdef NGB_HOST_PGRAPH
+    static std::unique_ptr<ngb::pgraph::HostFrames> frames;
+    if (frames_every) {
+        std::string err;
+        frames = ngb::pgraph::HostFrames::start({frames_dir, frames_every, 50}, &err);
+        if (!frames) {
+            std::fprintf(stderr, "--frames: %s\n", err.c_str());
+            return 2;
+        }
+    }
+#else
+    if (frames_every) {
+        std::fprintf(stderr, "--frames: built without the renderer (needs Vulkan headers and glslangValidator)\n");
+        return 2;
+    }
+#endif
     ngb::boot::BootReport r;
     const int rc = ngb::boot::run(o, r);
     std::printf("%s\n", ngb::boot::format_report(r).c_str());
+#ifdef NGB_HOST_PGRAPH
+    if (frames) std::printf("%s\n", frames->summary().c_str());
+#endif
     // Final diagnostics (threads and their waits, device accesses, recent faults) to stderr: local only.
     std::fprintf(stderr, "final summary\n%s", ngb::boot::live_summary().c_str());
     std::fflush(stdout);

@@ -156,3 +156,9 @@ Consolidated 2026-12-15 from the source docs, which keep their own tables as the
 | ZPACK-1 | Make `--game-files compress` the default? Also: switch to 64 KiB blocks if hardware shows small random reads? | Opt-in, `copy` stays the default; 128 KiB blocks; revisit with the ngb-diag decode benchmark on the console (ADR 0020 F3) | | [ADR 0020](adr/0020-install-size.md#container-format-version-1) |
 | PRES-2 | How does the first `VkBackend` present, and when is it used? | Build flag `NGB_VULKAN=1` (NXVK image only; the plain build stays the default until the NXVK image is the CI default), framebuffer as runtime fallback; FIFO, R8G8B8A8_UNORM, 3 images; GPU clear for the first frame, then the software-composed frame uploaded through a staging buffer until the overlay draws on the GPU; no forced `__nx_applet_type` (in applet mode the device may not open and the fallback takes over) | | [ADR 0024 follow-up](adr/0024-switch-presenter-backend.md) |
 | M6-1 | ADR 0002 section 4 lists V-Sync as FIXED (shown) and a custom-bindings row; the schema has a V-Sync toggle and no bindings. Keep the toggle? Add a bindings page? | Keep the toggle (it predates the ADR, schema v1); bindings deferred (follow-up F4) | | [OVERLAY_MENU.md §9](architecture/OVERLAY_MENU.md) |
+
+## First renderer slice (ADR 0025)
+
+| ID | Question | Default | Founder decision | Source |
+|---|---|---|---|---|
+| GFX-7 | How does the first renderer slice get draws while the D3D hooks do not exist, and where does the work run? | Decode Kelvin methods from the NV2A puller; the MMIO handler only records into a preallocated lock-free ring; decoding, CPU vertex programs and Vulkan run on a render thread; flips wait up to 50 ms for the render thread | Default accepted (standing policy, 2026-12-15) | [ADR 0025](adr/0025-pgraph-method-renderer.md) |
