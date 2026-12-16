@@ -220,8 +220,9 @@ targets). Neither was implemented: lighting and skinning were counted, and textu
 renderer never writes. Changes:
 - **Render to texture (GFX-14):** Kelvin remembers every surface it draws or clears by the host address of its first
   byte, with a sparse hash of the guest bytes there (32 bytes per KiB). A texture stage whose first byte is such an
-  address, in a format with the same texel size and colour layout (A8R8G8B8/X8R8G8B8/R5G6B5/1555, linear or
-  swizzled), becomes an `NvRtSource`: the Vulkan renderer binds the target image itself, resolved first under MSAA and
+  address, in a format with the surface's colour layout (A8R8G8B8/X8R8G8B8, R5G6B5, 1555 each only with its own
+  surface layout; a linear texture over a linear surface also needs the surface's pitch, otherwise refused and
+  counted; the channel-reordered 32-bit formats are served unswapped and counted), becomes an `NvRtSource`: the Vulkan renderer binds the target image itself, resolved first under MSAA and
   moved to SHADER_READ_ONLY outside a render pass, with the coordinates scaled to the texture's share of the surface,
   so a target rendered at 1.5x or 2.25x is sampled at that resolution and never goes through guest memory. Formats
   without alpha read alpha 1. If the guest bytes change (the CPU or a DMA engine wrote that memory) the entry is

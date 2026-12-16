@@ -224,6 +224,25 @@ TEST(render_to_texture) {
     CHECK_EQ(int(out.px(3, 3)[0]), 0x00);
 }
 
+TEST(render_to_texture_refuses_other_layouts) {
+    // A linear texture with another pitch, or a texel layout other than the surface's, would read the target's bytes
+    // differently on the hardware: refused and counted, the stage decodes guest memory. The swizzled quad still hits.
+    for (int variant = 0; variant < 2; ++variant) {
+        ngbt_nv::Stream t = ngbt_nv::scene_rtt();
+        for (auto& mp : t.m) {
+            if (variant == 0 && mp.first == 0x1B10) mp.second = 256u << 16;          // pitch 256, surface 128
+            if (variant == 1 && mp.first == 0x1B04 && ((mp.second >> 8) & 0xFF) == 0x12)
+                mp.second = (mp.second & ~0xFF00u) | 0x11u << 8;                    // LU_IMAGE_R5G6B5 over A8R8G8B8
+        }
+        NvCpuRenderer r;
+        Image img;
+        KelvinStats st;
+        CHECK(ngbt_nv::run(t, r, &img, &st));
+        CHECK_EQ(st.rtt_hits, 1u);
+        CHECK_EQ(st.rtt_rejects, 1u);
+    }
+}
+
 TEST(ff_lighting_and_skinning) {
     ngbt_nv::Stream t = ngbt_nv::scene_ff_light();
     NvCpuRenderer r;

@@ -126,7 +126,9 @@ private:
     struct RtEntry {
         NvSurface s;
         std::uint32_t len = 0;         // pitch * height
-        int bpp = 4;
+        std::uint32_t pitch = 0;
+        int layout = 0;                // colour layout class of the surface format (kelvin.cpp)
+        bool swizzled = false;         // SET_SURFACE_FORMAT type 2
         std::uint64_t guest_hash = 0;  // sparse hash of the guest bytes when last drawn
         std::uint64_t drawn = 0, checked = 0;  // frame stamps (flips + 1)
         bool guest_dirty = false;      // drawn on the GPU since the guest bytes were last current
@@ -134,7 +136,8 @@ private:
     std::unordered_map<const std::uint8_t*, RtEntry> rts_;
     static constexpr std::size_t kRtMax = 64;
     void note_render_target();
-    bool rt_stage(std::uint32_t dma, std::uint32_t offset, unsigned fmt, int w, int h, NvTexStage* st);
+    bool rt_stage(std::uint32_t dma, std::uint32_t offset, unsigned fmt, bool linear, int pitch, int w, int h,
+                  NvTexStage* st);
 
     NvRenderer* r_;
     NvMemory* mem_;

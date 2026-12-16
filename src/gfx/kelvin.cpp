@@ -618,23 +618,33 @@ std::uint64_t sparse_hash(const std::uint8_t* p, std::size_t len) {
     for (std::size_t o = 0; o < len; o += 1024) h = hash64_fast(p + o, std::min<std::size_t>(32, len - o), h);
     return h;
 }
-int surface_bpp(unsigned color_format) {
+// Colour layout of a surface (SET_SURFACE_FORMAT bits 0-3) and of a texture format that reads it: render to texture
+// only serves a texture whose texels have the surface's layout (same size is not enough: R5G6B5 is not X1R5G5B5,
+// G8B8 is not 16-bit colour). 0 = no colour layout we model.
+enum RtLayout : int { kRtNone = 0, kRt1555 = 1, kRt565 = 2, kRt8888 = 3, kRtB8 = 4, kRtG8B8 = 5 };
+int surface_layout(unsigned color_format) {
     switch (color_format) {
-    case 0x01: case 0x02: case 0x03: case 0x0A: return 2;
-    case 0x09: return 1;
-    default: return 4;
+    case 0x01: case 0x02: return kRt1555;
+    case 0x03: return kRt565;
+    case 0x04: case 0x05: case 0x06: case 0x07: case 0x08: return kRt8888;
+    case 0x09: return kRtB8;
+    case 0x0A: return kRtG8B8;
+    default: return kRtNone;
     }
 }
-// Texture formats that read a render target's pixels as the same colour layout: bytes per texel, and whether alpha
-// reads as 1. 0 for every other format (luminance, palettised, compressed, YUV: a reinterpretation we do not model).
-int rt_texel_bytes(unsigned fmt, bool* opaque) {
-    *opaque = false;
+// Texture formats that read a render target's pixels: their layout, whether alpha reads as 1, and whether the channel
+// order differs from the surface's A8R8G8B8 (A8B8G8R8, B8G8R8A8, R8G8B8A8: served unswapped for now, counted).
+// kRtNone for every other format (luminance, palettised, compressed, YUV: a reinterpretation we do not model).
+int rt_texture_layout(unsigned fmt, bool* opaque, bool* reordered) {
+    *opaque = *reordered = false;
     switch (fmt) {
-    case 0x06: case 0x12: case 0x3A: case 0x3B: case 0x3C: case 0x3F: case 0x40: case 0x41: return 4;
-    case 0x07: case 0x1E: *opaque = true; return 4;
-    case 0x05: case 0x11: case 0x03: case 0x1C: *opaque = true; return 2;
-    case 0x02: case 0x10: return 2;
-    default: return 0;
+    case 0x06: case 0x12: return kRt8888;
+    case 0x3A: case 0x3B: case 0x3C: case 0x3F: case 0x40: case 0x41: *reordered = true; return kRt8888;
+    case 0x07: case 0x1E: *opaque = true; return kRt8888;
+    case 0x05: case 0x11: *opaque = true; return kRt565;
+    case 0x03: case 0x1C: *opaque = true; return kRt1555;
+    case 0x02: case 0x10: return kRt1555;
+    default: return kRtNone;
     }
 }
 }  // namespace
@@ -648,8 +658,9 @@ void Kelvin::note_render_target() {
     if (!p) return;
     const std::uint64_t now = st_.flips + 1;
     auto it = rts_.find(p);
-    if (it != rts_.end() && it->second.drawn == now && it->second.len == len && it->second.s.color_offset == s.color_offset)
-        return;   // already noted this frame
+    if (it != rts_.end() && it->second.drawn == now && it->second.len == len && it->second.pitch == pitch &&
+        it->second.s.color_offset == s.color_offset && it->second.s.color_format == s.color_format)
+        return;   // already noted this frame (a format or pitch change re-notes it)
     if (it == rts_.end()) {
         if (rts_.size() >= kRtMax) {   // drop the least recently drawn
             auto old = rts_.begin();
@@ -662,16 +673,20 @@ void Kelvin::note_render_target() {
     RtEntry& e = it->second;
     e.s = s;
     e.len = len;
-    e.bpp = surface_bpp(s.color_format);
+    e.pitch = pitch;
+    e.layout = surface_layout(s.color_format);
+    e.swizzled = ((surf_format_ >> 8) & 0xF) == 2;
     e.guest_hash = sparse_hash(p, len);
     e.drawn = e.checked = now;
     e.guest_dirty = true;
 }
 
-// A texture whose first byte is a render target's first byte samples that target (same pitch layout assumed: the
-// title points the texture at the surface it rendered). The surface being drawn is never sampled (a feedback loop the
+// A texture whose first byte is a render target's first byte samples that target if it reads the same colour layout
+// and, for a linear texture over a linear surface, the same pitch (otherwise the hardware would read the rows
+// differently: refused and counted). The surface being drawn is never sampled (a feedback loop the
 // hardware leaves undefined): such a stage falls back to guest memory.
-bool Kelvin::rt_stage(std::uint32_t dma, std::uint32_t offset, unsigned fmt, int w, int h, NvTexStage* st) {
+bool Kelvin::rt_stage(std::uint32_t dma, std::uint32_t offset, unsigned fmt, bool linear, int pitch, int w, int h,
+                      NvTexStage* st) {
     if (rts_.empty() || !mem_) return false;
     const std::uint8_t* p = mem_->map(dma, offset, 1);
     auto it = rts_.find(p);
@@ -687,14 +702,19 @@ bool Kelvin::rt_stage(std::uint32_t dma, std::uint32_t offset, unsigned fmt, int
         }
         e.checked = now;
     }
-    bool opaque = false;
-    const int tb = rt_texel_bytes(fmt, &opaque);
-    if (tb != e.bpp || e.s.color_offset == color_offset_) {
+    bool opaque = false, reordered = false;
+    const int layout = rt_texture_layout(fmt, &opaque, &reordered);
+    const char* refuse = nullptr;
+    if (layout == kRtNone || layout != e.layout) refuse = "texture reads a render target in another format";
+    else if (linear && !e.swizzled && static_cast<std::uint32_t>(pitch) != e.pitch)
+        refuse = "texture reads a render target with another pitch";
+    else if (e.s.color_offset == color_offset_) refuse = "texture samples the render target being drawn";
+    if (refuse) {
         ++st_.rtt_rejects;
-        feature(tb != e.bpp ? "texture reads a render target in another format"
-                            : "texture samples the render target being drawn");
+        feature(refuse);
         return false;
     }
+    if (reordered) feature("texture reads a render target with reordered channels (not swapped)");
     st->rt.color_offset = e.s.color_offset;
     st->rt.surf_w = e.s.w;
     st->rt.surf_h = e.s.h;
@@ -741,7 +761,7 @@ NvTexStage Kelvin::texture_stage(int i, unsigned mode) {
     // 32-bit 32768x32768 texture wraps to 0).
     if (w > 4096 || h > 4096 || bytes > 0xFFFFFFFFull) bytes = 0;
     const std::uint32_t dma = ((t.format & 3) == 2) ? dma_b_ : dma_a_;
-    if (rt_stage(dma, t.offset, fmt, w, h, &st)) {
+    if (rt_stage(dma, t.offset, fmt, info.linear, pitch, w, h, &st)) {
         st.unnormalized = info.linear;
         sampler_params(t, &st);
         return st;
