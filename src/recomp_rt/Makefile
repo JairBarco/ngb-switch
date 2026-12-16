@@ -39,9 +39,10 @@ BOOT_SRC := $(S)/fiber.cpp $(S)/scheduler.cpp $(S)/trace.cpp $(S)/ngb_sched_c.cp
 FIBER_OBJ := $(BUILD)/obj/boot_fiber.o $(BUILD)/obj/boot_rt_fibers.o
 BOOT_OBJ := $(filter-out $(FIBER_OBJ),$(patsubst %.cpp,$(BUILD)/obj/boot_%.o,$(notdir $(BOOT_SRC))))
 vpath %.cpp $(S) $(G) $(D) $(M) $(K)
-HDR := ngb_rt.h ngb_perf.h $(wildcard $(K)/*.hpp $(K)/*.h) $(K)/exports.def $(F)/fixture_types.h
+HDR := ngb_rt.h ngb_perf.h ngb_gen_prelude.h $(wildcard $(K)/*.hpp $(K)/*.h) $(K)/exports.def $(F)/fixture_types.h
 OBJ := $(patsubst %.cpp,$(BUILD)/obj/kshim_%.o,$(KSHIM_SRC)) $(BUILD)/obj/path_map.o $(BUILD)/obj/rt_runtime.o \
-       $(BUILD)/obj/rt_gen_bridge.o $(BUILD)/obj/fixture_prog.o $(BUILD)/obj/fixture_tables.o $(FIBER_OBJ)
+       $(BUILD)/obj/rt_gen_bridge.o $(BUILD)/obj/fixture_prog.o $(BUILD)/obj/fixture_tables.o \
+       $(BUILD)/obj/fixture_entry.o $(FIBER_OBJ)
 
 all: $(BUILD)/test_rt $(BUILD)/test_boot $(BUILD)/test_fibers
 
@@ -57,9 +58,10 @@ $(BUILD)/obj/rt_runtime.o: rt_runtime.cpp $(HDR)
 $(BUILD)/obj/rt_gen_bridge.o: rt_gen_bridge.c $(HDR)
 	@mkdir -p $(BUILD)/obj
 	$(CC) $(CFLAGS) $(INC) -DNGB_GEN_TYPES_H='"fixture_types.h"' -c $< -o $@
+# The fixture is compiled as the game builds compile a lift: with the prelude force-included (ngb_gen_prelude.h).
 $(BUILD)/obj/fixture_%.o: $(F)/fixture_%.c $(HDR)
 	@mkdir -p $(BUILD)/obj
-	$(CC) $(CFLAGS) -I$(F) -c $< -o $@
+	$(CC) $(CFLAGS) -I$(F) -DNGB_GEN_TYPES_H='"fixture_types.h"' -include ngb_gen_prelude.h -c $< -o $@
 
 $(BUILD)/obj/boot_%.o: %.cpp $(HDR) $(wildcard $(S)/*.hpp $(G)/*.hpp $(G)/*.h $(D)/*.hpp $(M)/*.hpp) rt_boot.hpp
 	@mkdir -p $(BUILD)/obj

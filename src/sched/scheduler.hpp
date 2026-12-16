@@ -62,6 +62,7 @@ struct Stats {
     uint64_t slow_polls = 0;          // checkpoint slow paths taken
     uint64_t services = 0;            // interrupt/timer/DPC service passes
     uint64_t dpcs = 0, isrs = 0, timers_fired = 0, apcs = 0;
+    uint64_t spin_waits = 0, spin_wakes = 0;  // spin_wait() calls; of those, woken early by a delivery
     int64_t idle_ns = 0;
     int64_t max_ready_latency_ns = 0;     // readied -> running, any reason
     int64_t max_async_latency_ns = 0;     // readied by timer/DPC/ISR above the running thread -> running
@@ -134,6 +135,11 @@ public:
     ngb_status delay(bool alertable, int64_t interval_100ns);
     ngb_status sleep_ns(int64_t ns);
     ngb_status yield();
+    // Busy-wait pause (a lifted RECOMP_SPIN back edge, ADR 0023): block the caller until something can change what it
+    // polls. It wakes at the next service pass that delivers an interrupt, a timer or a DPC, or after max_ns. When no
+    // other thread is ready, nothing in the guest can run before the next timer deadline or interrupt, so max_ns
+    // extends to that deadline (one hop instead of a chain of max_ns delays). Not alertable.
+    ngb_status spin_wait(int64_t max_ns);
 
     // ---- critical sections ----
     void cs_init(ngb_sched_critical_section* cs);
@@ -257,6 +263,7 @@ private:
     struct Isr { ngb_sched_isr_fn fn = nullptr; void* ctx = nullptr; };
     Isr isrs_[64];
     std::atomic<uint64_t> irq_pending_{0};
+    Thread* spin_waiter_ = nullptr;  // the thread blocked in spin_wait(), woken by the next delivery in service()
     std::atomic<bool> stop_requested_{false};
     int64_t now_ = 0;
     int64_t host_t0_ = 0;

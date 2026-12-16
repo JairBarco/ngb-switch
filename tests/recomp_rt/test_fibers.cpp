@@ -88,6 +88,26 @@ TEST(switch_to_fiber_round_trips) {
     CHECK(k.mem.rd32(param2) == 1 && k.mem.rd32(param) == 3);  // the new fiber ran; the old one did not
     st = ngb::rt::fiber_stats();
     CHECK(st.switches == 8 && st.started == 2 && st.recycled == 1);
+    CHECK(st.live == 1);  // the recycled fiber's host stack went with it; the converted thread has none (adopted)
+
+    // DeleteFiber frees the fiber's guest stack (MmDeleteKernelStack): its host stack goes too. Freeing a range that
+    // holds no parked fiber (the root context's stack) releases nothing.
+    CHECK(ngb::rt::fibers_stack_freed(root_stack - 0x8000, root_stack) == 0);
+    CHECK(ngb::rt::fibers_stack_freed(fiber_stack - 0x8000, fiber_stack) == 1);
+    st = ngb::rt::fiber_stats();
+    CHECK(st.freed == 1 && st.live == 0);
+    // A new fiber at the same record then starts at its start thunk.
+    for (uint32_t i = 0; i < 8; ++i) k.mem.wr32(e2 + 4 * i, frame2[i]);
+    k.mem.wr32(r1 + 0xC, e2);
+    k.mem.wr32(param2, 0);
+    g_fs_base = tib;
+    g_esp = root_stack;
+    FX_PUSH32(r1);
+    FX_PUSH32(0x9999u);
+    fx_switch_to_fiber();
+    CHECK(g_eax != 0xBADu && g_esp == root_stack && k.mem.rd32(param2) == 1);
+    st = ngb::rt::fiber_stats();
+    CHECK(st.started == 3 && st.live == 1 && st.recycled == 1);
     CHECK(lines.empty());
     ngb_rt_attach_kernel(nullptr);
 }
