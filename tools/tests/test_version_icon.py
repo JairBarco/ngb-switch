@@ -56,10 +56,15 @@ class VersionTests(unittest.TestCase):
 class IconTests(unittest.TestCase):
     def test_generator_is_deterministic(self):
         mi = _make_icon_module()
+        ppm = mi.render_ppm()
+        self.assertEqual(ppm, mi.render_ppm())          # the rasteriser alone is deterministic everywhere
         with tempfile.TemporaryDirectory() as d:
             a, b = os.path.join(d, "a.jpg"), os.path.join(d, "b.jpg")
-            mi.encode_jpeg(mi.render_ppm(), a)
-            mi.encode_jpeg(mi.render_ppm(), b)
+            try:
+                mi.encode_jpeg(ppm, a)
+            except SystemExit:
+                self.skipTest("no JPEG encoder (Pillow, sips or ImageMagick)")
+            mi.encode_jpeg(ppm, b)
             self.assertEqual(open(a, "rb").read(), open(b, "rb").read())
             self.assertTrue(icon.is_valid(open(a, "rb").read()))
             self.assertNotIn(b"Exif", open(a, "rb").read(64))
