@@ -42,16 +42,20 @@ void PgraphTap::method(const dev::Nv2aMethod& m) {
             dropped_.fetch_add(1, std::memory_order_relaxed);
             return;
         }
-        // Backpressure: wait while the render thread makes progress; give up only after stall_ms without any.
+        // Backpressure: wait while the render thread makes progress (slots released or heartbeats, i.e. it is still
+        // decoding, however slowly); give up only after stall_ms without any.
         full_waits_.fetch_add(1, std::memory_order_relaxed);
         const std::int64_t t0 = now_us(), stall = static_cast<std::int64_t>(opt_.stall_ms) * 1000;
         std::int64_t last_progress = t0;
         std::uint64_t seen = tail_.load(std::memory_order_acquire);
+        std::uint64_t beat = heartbeat_.load(std::memory_order_relaxed);
         unsigned spins = 0;
         while (h - seen > mask_) {
             const std::int64_t t = now_us();
             if (t - last_progress > stall) {
                 overflowing_ = true;
+                if (!first_drop_batch_.load(std::memory_order_relaxed))
+                    first_drop_batch_.store(batches_.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
                 full_wait_us_.fetch_add(static_cast<std::uint64_t>(t - t0), std::memory_order_relaxed);
                 dropped_.fetch_add(1, std::memory_order_relaxed);
                 return;
@@ -61,11 +65,13 @@ void PgraphTap::method(const dev::Nv2aMethod& m) {
                 dropped_.fetch_add(1, std::memory_order_relaxed);
                 return;
             }
-            if (++spins < 64) std::this_thread::yield();
-            else std::this_thread::sleep_for(std::chrono::microseconds(50));
+            if (++spins < 32) std::this_thread::yield();
+            else std::this_thread::sleep_for(std::chrono::microseconds(100));
             const std::uint64_t now_tail = tail_.load(std::memory_order_acquire);
-            if (now_tail != seen) {
+            const std::uint64_t now_beat = heartbeat_.load(std::memory_order_relaxed);
+            if (now_tail != seen || now_beat != beat) {
                 seen = now_tail;
+                beat = now_beat;
                 last_progress = now_us();
             }
         }
@@ -76,13 +82,18 @@ void PgraphTap::method(const dev::Nv2aMethod& m) {
     head_.store(h + 1, std::memory_order_release);
     if (m.grclass == 0x97 && m.method == kFlipIncrementWrite && opt_.flip_wait_ms > 0) {
         flip_waits_.fetch_add(1, std::memory_order_relaxed);
+        // A frame takes milliseconds to render: after a short spin the guest thread sleeps in 100 us steps instead of
+        // yielding in a loop (the yield loop cost the guest core about as much CPU as the frame took; perf report on
+        // #87). Sleeping takes no lock, so it stays legal in the MMIO handler (ADR 0025).
         const std::int64_t t0 = now_us(), limit = static_cast<std::int64_t>(opt_.flip_wait_ms) * 1000;
+        unsigned spins = 0;
         while (tail_.load(std::memory_order_acquire) <= h) {
             if (now_us() - t0 > limit) {
                 flip_timeouts_.fetch_add(1, std::memory_order_relaxed);
                 break;
             }
-            std::this_thread::yield();
+            if (++spins < 32) std::this_thread::yield();
+            else std::this_thread::sleep_for(std::chrono::microseconds(100));
         }
     }
 }
@@ -90,6 +101,7 @@ void PgraphTap::method(const dev::Nv2aMethod& m) {
 void PgraphTap::start(Consumer* c) {
     stop();
     consumer_ = c;
+    if (c) c->heartbeat_ = &heartbeat_;
     running_.store(true, std::memory_order_release);
     thread_ = std::thread([this] { run(); });
 }
@@ -127,9 +139,13 @@ void PgraphTap::run() {
         tail_.store(t + n - (flip ? 1 : 0), std::memory_order_release);
         const std::int64_t t0 = now_us(), c0 = thread_cpu_us();
         consumer_->batch(buf.get(), n);
-        busy_us_.fetch_add(static_cast<std::uint64_t>(now_us() - t0), std::memory_order_relaxed);
+        const std::uint64_t took = static_cast<std::uint64_t>(now_us() - t0);
+        busy_us_.fetch_add(took, std::memory_order_relaxed);
+        if (took > batch_max_us_.load(std::memory_order_relaxed)) batch_max_us_.store(took, std::memory_order_relaxed);
+        if (took > 500000) slow_batches_.fetch_add(1, std::memory_order_relaxed);
         busy_cpu_us_.fetch_add(static_cast<std::uint64_t>(thread_cpu_us() - c0), std::memory_order_relaxed);
         batches_.fetch_add(1, std::memory_order_relaxed);
+        heartbeat_.fetch_add(1, std::memory_order_relaxed);
         if (flip) tail_.store(t + n, std::memory_order_release);
     }
 }
@@ -146,6 +162,9 @@ PgraphTap::Counters PgraphTap::counters() const {
     c.batches = batches_.load(std::memory_order_relaxed);
     c.busy_us = busy_us_.load(std::memory_order_relaxed);
     c.busy_cpu_us = busy_cpu_us_.load(std::memory_order_relaxed);
+    c.batch_max_us = batch_max_us_.load(std::memory_order_relaxed);
+    c.slow_batches = slow_batches_.load(std::memory_order_relaxed);
+    c.first_drop_batch = first_drop_batch_.load(std::memory_order_relaxed);
     return c;
 }
 

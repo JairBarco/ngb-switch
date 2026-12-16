@@ -126,6 +126,38 @@ TEST(slow_render_thread_gets_backpressure_not_drops) {
     CHECK(k.batches == c.batches.load());
 }
 
+namespace {
+// One batch far longer than stall_ms (a GPU-bound frame), still decoding: it beats per method.
+struct LongBatch final : PgraphTap::Consumer {
+    std::atomic<std::uint64_t> seen{0};
+    void method(std::uint32_t, std::uint32_t, std::uint32_t) override {
+        std::this_thread::sleep_for(std::chrono::microseconds(500));
+        seen.fetch_add(1);
+    }
+    void batch(const Item* it, std::size_t n) override {
+        for (std::size_t i = 0; i < n; ++i) {
+            method(it[i].cls, it[i].method, it[i].param);
+            beat();
+        }
+    }
+};
+}  // namespace
+
+// A slow but live render thread (each 256-record batch takes about 130 ms, stall_ms is 30) is never treated as hung:
+// the heartbeat counts as progress although no ring slot is released during the batch.
+TEST(long_batch_with_heartbeat_is_not_a_stall) {
+    PgraphTap tap(PgraphTap::Options{8, 0, 30});
+    LongBatch c;
+    tap.start(&c);
+    for (std::uint32_t i = 0; i < 1200; ++i) tap.method(meth(0x1818, i));
+    for (int spin = 0; spin < 5000 && tap.counters().consumed < tap.counters().pushed; ++spin)
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    tap.stop();
+    CHECK_EQ(tap.counters().dropped, 0u);
+    CHECK_EQ(c.seen.load(), 1200u);
+    CHECK(tap.counters().batch_max_us > 30000u);
+}
+
 // A flip ends its batch, and the producer resumes only after it was handled.
 TEST(flip_ends_its_batch) {
     PgraphTap tap(PgraphTap::Options{10, 1000});
