@@ -92,10 +92,14 @@ tools/ngb install --input ~/ngb-local/disc/NGB.iso --package-dir ~/ngb-switch-pa
 ~/ngb-switch-package/
   ngb-switch.nro      the same NRO as on the card (to update, copy just this one)
   INSTALL.txt         copying, launching, the Minus+R menu, settings, where saves and logs live
-  MANIFEST.json       sizes and hashes (no game data)
+  TEST-CHECKLIST.txt  what to try on the console, how to report, the NRO sha256 and size
+  MANIFEST.json       sizes and SHA-256 of every file, toolkit commit, toolchain image (no game data)
   switch-sd/          copy its CONTENTS to the SD card root: switch/ngb-switch/{ngb-switch.nro, settings.toml,
                       game/, saves/, cache/, logs/}
 ```
+
+Check it before copying: `tools/ngb package --verify --package-dir ~/ngb-switch-package` (add `--dry-run` to also read
+files through the loader on this computer; [FINAL_BUILD.md](FINAL_BUILD.md) section 6 lists what is checked).
 
 The game files are stored compressed (zpack, about 17 % smaller, [ADR 0020](adr/0020-install-size.md)); pass
 `--no-compress` for plain copies. An `.nro` without the zpack reader always gets plain copies. `ngb package

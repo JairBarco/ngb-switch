@@ -216,6 +216,59 @@ an older `.nro` gets copies and a warning. From an existing build: `tools/ngb pa
 package folder is refused inside a git work tree, and only those four names are ever replaced in it. On macOS,
 copy to the card with `rsync -rtv` as above, not by dragging `switch/` in Finder (that replaces the whole folder).
 
+### Verify the package before it goes on the card
+
+```sh
+tools/ngb package --verify --package-dir "<the package folder>"             # about a minute for a full game
+tools/ngb package --verify --dry-run --package-dir "<the package folder>"   # also reads files through the loader
+tools/ngb package --verify --deep --package-dir "<the package folder>"      # also decodes every zpack block (slow)
+```
+
+Exit 0 and `package OK`, or exit 1 and a list of problems (nothing is copied or changed). `--verify` checks:
+
+- the paths the NRO resolves are there under `switch-sd/switch/ngb-switch/`: `ngb-switch.nro`, `settings.toml`,
+  `game/default.xbe` (a plain file: the NRO reads it outside the VFS) and the folders `game/`, `saves/`, `cache/`, `logs/`
+  (`src/platform/path_map.cpp`: D: is `game/`, E: `saves/`, X/Y/Z/C `cache/`; `tools/tests/test_pkgverify.py` pins them);
+- the top-level `ngb-switch.nro` is byte-identical to the `switch-sd` copy and to `nro_sha256` in `MANIFEST.json`;
+- every file in `MANIFEST.json`'s `file_list` exists with the listed size and SHA-256, and no other file is in
+  the package (the list holds paths, sizes and hashes only; zpack files also carry the original size and SHA-256);
+- every zpack container's header and block table validate (the checks `ZpackVfs` makes), its decoded size and hash
+  match the manifest, and the NRO carries the `NGB-ZPACK-READER v1` marker; `--deep` decodes every block as well;
+- `settings.toml` parses and equals `src/settings/default_settings.toml`.
+
+`--dry-run` is the host dry run of the loader. It compiles `tests/kshim/pkg_dryrun.cpp` (needs `make`, a C++17 compiler
+and libzstd with headers; built into `$NGB_CACHE`, default `~/ngb-local/cache/pkg-dryrun`, outside the repository) and
+runs it on `switch-sd/switch/ngb-switch`. For `default.xbe` plus a sample of game files (smallest, largest, evenly
+spread, 12 in all) it does what the game's file calls do: `NtCreateFile` on `\Device\CdRom0\<path>`, the drive and path
+mapper, case-insensitive lookup (the sample also asks for `DEFAULT.XBE`), `ZpackVfs` over the POSIX backend
+(every block's CRC checked), then reads the file to its end (large files: head, middle and tail). The sizes must equal the
+manifest's, and files stored as they are must read back byte-identical. It is not the console backend (libnx
+file calls), so a pass does not prove the SD card or memory behave. CI runs it on a synthetic package
+(`tools/tests/test_pkgverify.py`, job `package-dryrun`).
+
+The package also holds `TEST-CHECKLIST.txt` (what to try on the console, how to report, the NRO sha256 and size filled
+in) and a plain step-by-step `INSTALL.txt`. Both come from `tools/ngbtool/templates/` and are covered by tests.
+
+### Reproducible NRO
+
+The game NRO is built by the pinned devkitA64 image, from the generated C of your disc, with this command (the build
+log `~/ngb-local/build/logs/switch-build.log` shows the exact line after `$`):
+
+```sh
+docker run --rm --platform linux/amd64 -u "$(id -u):$(id -g)" \
+  --mount type=bind,src=<out>/build/tree,dst=/work --mount type=bind,src=<out>/gen,dst=/gen,readonly \
+  --mount type=bind,src=<toolkit>,dst=/toolkit,readonly -w /work -e DEVKITPRO=/opt/devkitpro \
+  devkitpro/devkita64:20260219@sha256:1fc388c3a0d34bd2045a6dadcb1020e069d5f876a187fd705de14b4440c00282 \
+  make APP=ngb-switch NGB_GEN_DIR=/gen NGB_TOOLKIT_DIR=/toolkit -j2
+```
+
+(with `--vulkan`, the NXVK image replaces the image and `NGB_VULKAN=1 NGB_SPV_DIR=...` is added). In practice run
+`tools/ngb build --input <disc> --from switch-build` and it does exactly this. `MANIFEST.json` of the package records
+`reproducibility`: the NRO sha256, this repository's commit, the toolkit commit, the toolchain kind, image name and
+local image id. Two builds can only be compared with the same disc, the same repository commit and the same image id.
+If their NRO hashes differ, compare the two `build/tree` folders and the `.nro` sections (`nacptool`/`elf` build ids)
+before suspecting the toolchain. See "Reproducibility finding" at the end of this file.
+
 ## 7. The test NROs for the console checklist
 
 These contain none of the game and come from this repository's code only. Build them with the repository script,
@@ -271,3 +324,15 @@ build --input ~/ngb-local/disc/NGB.iso --from switch-build --vulkan` exited 0 in
 redid `discover` and `lift` because the code had changed, then `switch-build` with `NGB_BUILD_JOBS` unset and
 `package`). The log said `Vulkan on: NXVK image ngb-switch-toolchain:nxvk-c3abea1e found` and `SPIR-V headers
 generated`. The game NRO was 39,131,333 bytes. It has not been run on a console.
+
+## Reproducibility finding
+
+On 2026-12-16, `scripts/switch-build-local.sh ngb-switch` (the repository's own hello NRO, the pinned devkitA64 image,
+same commit, built twice in a row) gave two different NRO hashes (`0f08fd30...` and `7a47dfb9...`, both 940,229
+bytes). `cmp` shows only 40 bytes differ: the 20-byte build id in the NRO header (offset 0x40) and the same 20 bytes in
+the embedded ELF build-id note. All code and data are identical. The build id is a hash the linker computes over the
+unstripped ELF, so something outside the loaded image changes between runs; the likely cause (not confirmed) is
+the script's `mktemp -d` source folder, whose random name ends up in the debug info. `tools/ngb build` compiles in a
+fixed `/work`, so its builds may be stable; that was not measured here (no disc). The game NRO was not rebuilt twice.
+Compare packages by the file hashes in `MANIFEST.json` and treat a differing NRO hash with identical sizes as
+this build-id effect before suspecting anything else.

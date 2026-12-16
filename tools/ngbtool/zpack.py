@@ -310,6 +310,18 @@ class Reader:
         return bytes(out)
 
 
+def read_header(path: str) -> Header:
+    """Parse and validate a container's header and block table (no decoding). Raises ZpackError."""
+    with open(path, "rb") as fh:
+        csize = os.fstat(fh.fileno()).st_size
+
+        def pread(off: int, n: int) -> bytes:
+            fh.seek(off)
+            return fh.read(n)
+
+        return parse(pread(0, HEADER_SIZE), pread, csize)
+
+
 def is_container(path: str) -> bool:
     try:
         with open(path, "rb") as fh:

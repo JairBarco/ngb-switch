@@ -7,7 +7,7 @@ import os
 import sys
 from typing import List, Optional
 
-from . import (annotations, bind_imports, build, doctor, fetch, inputs, install, ioprefetch, known_hashes, package, paths,
+from . import (annotations, bind_imports, build, doctor, fetch, inputs, install, ioprefetch, known_hashes, package, paths, pkgverify,
                profile, xbe, xiso)
 
 REPO_ROOT = paths.REPO_ROOT
@@ -224,6 +224,14 @@ def cmd_install(a) -> int:
 def cmd_package(a) -> int:
     out = a.out or os.path.join(paths.ngb_local(), "build")
     pdir = install.package_dir_from(a.package_dir)
+    if a.verify:
+        if not pdir:
+            print("error: --verify needs --package-dir (or NGB_PACKAGE_DIR)", file=sys.stderr)
+            return build.EXIT_USAGE
+        return pkgverify.run(pdir, deep=a.deep, dry=a.dry_run, cache_dir=a.cache)
+    if a.deep or a.dry_run:
+        print("error: --deep and --dry-run apply to --verify", file=sys.stderr)
+        return build.EXIT_USAGE
     if pdir:
         return install.write_package(out, pdir, compress=not a.no_compress, nro=a.nro, game_files=a.game_files_dir,
                                      offline=os.environ.get("NGB_OFFLINE") == "1")
@@ -360,6 +368,15 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--out", help="the work folder used by `ngb build` (default: $NGB_LOCAL/build)")
     s.add_argument("--package-dir", help="write the console package here (outside any repository)")
     s.add_argument("--no-compress", action="store_true", help="--package-dir: copy the game files as they are")
+    s.add_argument("--verify", action="store_true",
+                   help="check an existing console package (needs --package-dir): layout the NRO expects, NRO copies, "
+                        "every file's size and SHA-256 against MANIFEST.json, zpack headers, default settings; exit 1 "
+                        "with a list of problems")
+    s.add_argument("--deep", action="store_true", help="--verify: also decode every zpack block (slow, needs zstd)")
+    s.add_argument("--dry-run", action="store_true",
+                   help="--verify: also build the host loader harness and read a sample of game files through the "
+                        "kernel file layer, path mapper and zpack reader (needs make, a C++ compiler, libzstd)")
+    s.add_argument("--cache", help="--verify --dry-run: where the harness is built (default: $NGB_CACHE or ~/ngb-local/cache)")
     s.add_argument("--nro", help="the .nro to package (default: <out>/build/ngb-switch.nro)")
     s.add_argument("--game-files-dir", help="extracted disc folder (default: <out>/game_files)")
     s.add_argument("--game-files", choices=package.GAME_MODES, default="copy")

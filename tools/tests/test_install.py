@@ -58,7 +58,7 @@ class ConsolePackage(unittest.TestCase):
 
     def test_layout_uncompressed(self):
         rep = self.make()
-        self.assertEqual(sorted(os.listdir(self.pdir)), ["INSTALL.txt", "MANIFEST.json", "ngb-switch.nro", "switch-sd"])
+        self.assertEqual(sorted(os.listdir(self.pdir)), ["INSTALL.txt", "MANIFEST.json", "TEST-CHECKLIST.txt", "ngb-switch.nro", "switch-sd"])
         for d in ("saves", "cache", "logs"):
             self.assertEqual(os.listdir(self.app(d)), [])
         with open(self.app("settings.toml"), "rb") as a, open(package.DEFAULT_SETTINGS, "rb") as b:
@@ -67,7 +67,7 @@ class ConsolePackage(unittest.TestCase):
             self.assertEqual(fh.read(), b"synthetic block " * 20000)
         self.assertFalse(rep.compressed)
         self.assertEqual(rep.game_files, 3)
-        self.assertEqual(rep.files, 5)       # nro, settings.toml, three game files
+        self.assertEqual(rep.files, 5)       # nro, settings.toml, three game files (switch-sd/ only)
         with open(os.path.join(self.pdir, "MANIFEST.json")) as fh:
             m = json.load(fh)
         self.assertEqual(m["kind"], package.CONSOLE_KIND)
@@ -78,7 +78,7 @@ class ConsolePackage(unittest.TestCase):
         for needle in ("Minus + R", "application mode", "game_language", "layout_preset", "Performance, Balanced",
                        "30 lock", "saves/", "boot-ui.log", "do not share"):
             self.assertIn(needle, text)
-        self.assertIn("Hold R", text)
+        self.assertIn("hold R", text)
         self.assertEqual([n for n in os.listdir(self.pdir) if n.startswith(".ngb-package")], [])
 
     @unittest.skipUnless(HAVE_ZSTD, "no zstd backend on this machine")
@@ -126,7 +126,7 @@ class ConsolePackage(unittest.TestCase):
 
     def test_foreign_owned_names_refused(self):
         os.makedirs(self.pdir)
-        for name in ("INSTALL.txt", "MANIFEST.json", "ngb-switch.nro"):
+        for name in ("INSTALL.txt", "TEST-CHECKLIST.txt", "MANIFEST.json", "ngb-switch.nro"):
             with open(os.path.join(self.pdir, name), "w") as fh:
                 fh.write("the player's own file")
             with self.assertRaises(package.PackageError):

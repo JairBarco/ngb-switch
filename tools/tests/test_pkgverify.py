@@ -1,0 +1,327 @@
+"""`ngb package --verify`, the INSTALL.txt / TEST-CHECKLIST.txt templates and the host loader dry run. Synthetic data
+only: a made-up NRO, made-up game files, zlib frames for the format-only checks and real zstd (when present) for the
+dry run, which needs make, a C++17 compiler and libzstd (CI sets NGB_REQUIRE_DRYRUN=1 so it cannot silently skip)."""
+import contextlib
+import io
+import json
+import os
+import re
+import shutil
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from ngbtool import cli, package, paths, pkgverify, zpack  # noqa: E402
+from tests.test_install import fake_nro  # noqa: E402
+from tests.test_zpack import ZlibBackend  # noqa: E402
+
+REQUIRE_DRYRUN = os.environ.get("NGB_REQUIRE_DRYRUN") == "1"
+BIG = b"synthetic block of text for the loader " * 9000        # spans three 128 KiB blocks
+
+
+class Base(unittest.TestCase):
+    backend = ZlibBackend()
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="ngb-pkgv-")
+        self.nro = fake_nro(os.path.join(self.tmp, "work", "build", "ngb-switch.nro"))
+        self.game = os.path.join(self.tmp, "work", "game_files")
+        os.makedirs(os.path.join(self.game, "Media", "Deep"))
+        for rel, data in (("default.xbe", b"XBEH synthetic" * 50), ("Media/Stage.dat", BIG),
+                          ("Media/Deep/b.txt", b"tiny"), ("Media/empty.bin", b"")):
+            with open(os.path.join(self.game, rel), "wb") as fh:
+                fh.write(data)
+        self.pdir = os.path.join(self.tmp, "Test Package")
+        self.cache = os.path.join(self.tmp, "cache")
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp)
+
+    def make(self, compress=True, backend=None, **kw):
+        orig = zpack.find_backend
+        zpack.find_backend = lambda which=None: backend or self.backend
+        try:
+            return package.assemble_console(self.pdir, self.nro, self.game, compress=compress, cache_dir=self.cache, **kw)
+        finally:
+            zpack.find_backend = orig
+
+    def app(self, *rel):
+        return os.path.join(self.pdir, "switch-sd", "switch", "ngb-switch", *rel)
+
+    def manifest(self):
+        with open(os.path.join(self.pdir, "MANIFEST.json")) as fh:
+            return json.load(fh)
+
+
+class Verify(Base):
+    def test_good_packages_pass(self):
+        for compress in (True, False):
+            self.make(compress=compress)
+            self.assertEqual(pkgverify.verify(self.pdir), [])
+        self.make(compress=True)
+        self.assertEqual(pkgverify.verify(self.pdir), [])
+
+    def test_manifest_lists_every_file_with_hashes_only(self):
+        self.make()
+        m = self.manifest()
+        self.assertEqual(m["manifest_version"], 2)
+        paths_ = [e["path"] for e in m["file_list"]]
+        self.assertIn("ngb-switch.nro", paths_)
+        self.assertIn("TEST-CHECKLIST.txt", paths_)
+        self.assertIn("switch-sd/switch/ngb-switch/game/Media/Stage.dat", paths_)
+        by = {e["path"]: e for e in m["file_list"]}
+        st = by["switch-sd/switch/ngb-switch/game/Media/Stage.dat"]
+        self.assertEqual(st["original_size"], len(BIG))
+        self.assertEqual(set(st), {"path", "size", "sha256", "original_size", "original_sha256"})
+        self.assertNotIn("original_size", by["switch-sd/switch/ngb-switch/game/default.xbe"])
+        for k in ("nro_sha256", "repo_commit", "toolkit_commit", "toolchain", "toolchain_image", "toolchain_image_id"):
+            self.assertIn(k, m["reproducibility"])
+        self.assertNotIn(BIG[:40].decode(), json.dumps(m))
+
+    def test_reproducibility_provenance_recorded(self):
+        self.make(provenance={"toolkit_commit": "c0ffee", "toolchain": "docker", "toolchain_image": "img:1",
+                              "toolchain_image_id": "sha256:" + "ab" * 32})
+        r = self.manifest()["reproducibility"]
+        self.assertEqual((r["toolkit_commit"], r["toolchain_image"]), ("c0ffee", "img:1"))
+        self.assertTrue(r["toolchain_image_id"].startswith("sha256:"))
+
+    def expect(self, needle, **kw):
+        problems = pkgverify.verify(self.pdir, **kw)
+        self.assertTrue(any(needle in p for p in problems), "%r not in %r" % (needle, problems))
+        return problems
+
+    def test_missing_dirs_and_files(self):
+        self.make()
+        os.rmdir(self.app("logs"))
+        os.remove(self.app("settings.toml"))
+        self.expect("missing directory switch-sd/switch/ngb-switch/logs")
+        self.expect("missing file switch-sd/switch/ngb-switch/settings.toml")
+        self.expect("missing: switch-sd/switch/ngb-switch/settings.toml")
+
+    def test_tampered_file(self):
+        self.make()
+        with open(self.app("game", "Media", "Deep", "b.txt"), "r+b") as fh:
+            fh.write(b"X")
+        p = self.expect("sha256 differs: switch-sd/switch/ngb-switch/game/Media/Deep/b.txt")
+        self.assertTrue(all("b.txt" in x for x in p), p)
+        with open(self.app("game", "Media", "Deep", "b.txt"), "ab") as fh:
+            fh.write(b"more")
+        self.expect("size differs")
+
+    def test_extra_file_and_nro_mismatch(self):
+        self.make()
+        with open(self.app("extra.bin"), "wb") as fh:
+            fh.write(b"x")
+        self.expect("not in the manifest: switch-sd/switch/ngb-switch/extra.bin")
+        with open(os.path.join(self.pdir, "ngb-switch.nro"), "ab") as fh:
+            fh.write(b"!")
+        self.expect("differs from switch-sd/switch/ngb-switch/ngb-switch.nro")
+        self.expect("does not match nro_sha256")
+
+    def test_settings_not_default(self):
+        self.make()
+        with open(self.app("settings.toml"), "a") as fh:
+            fh.write("\n# edited\n")
+        self.expect("settings.toml is not the default")
+
+    def test_zpack_checks(self):
+        self.make()
+        fp = self.app("game", "Media", "Stage.dat")
+        with open(fp, "r+b") as fh:                     # break the header checksum
+            fh.seek(10)
+            fh.write(b"\xff")
+        self.expect("zpack switch-sd/switch/ngb-switch/game/Media/Stage.dat")
+
+    def test_zpack_size_vs_manifest(self):
+        self.make()
+        m = self.manifest()
+        for e in m["file_list"]:
+            if e["path"].endswith("Stage.dat"):
+                e["original_size"] += 1
+        with open(os.path.join(self.pdir, "MANIFEST.json"), "w") as fh:
+            json.dump(m, fh)
+        self.expect("decodes to %d bytes, the manifest says %d" % (len(BIG), len(BIG) + 1))
+
+    def test_default_xbe_must_be_raw_and_nro_needs_marker(self):
+        self.make()
+        m = self.manifest()
+        fake_nro(self.nro, zpack_reader=False)
+        shutil.copyfile(self.nro, os.path.join(self.pdir, "ngb-switch.nro"))
+        shutil.copyfile(self.nro, self.app("ngb-switch.nro"))
+        m["nro_sha256"] = package._sha256(self.nro)
+        m["nro_bytes"] = os.path.getsize(self.nro)
+        for e in m["file_list"]:
+            if e["path"].endswith("ngb-switch.nro"):
+                e["sha256"], e["size"] = m["nro_sha256"], m["nro_bytes"]
+        with open(os.path.join(self.pdir, "MANIFEST.json"), "w") as fh:
+            json.dump(m, fh)
+        self.expect("no NGB-ZPACK-READER v1 marker")
+
+    def test_deep_decodes_every_block(self):
+        self.make()
+        orig = zpack.find_backend
+        zpack.find_backend = lambda which=None: self.backend
+        try:
+            self.assertEqual(pkgverify.verify(self.pdir, deep=True), [])
+            # flip a byte inside the stored data of the big file: the header still validates, the deep check does not
+            fp = self.app("game", "Media", "Stage.dat")
+            with open(fp, "r+b") as fh:
+                fh.seek(os.path.getsize(fp) - 5)
+                b = fh.read(1)
+                fh.seek(os.path.getsize(fp) - 5)
+                fh.write(bytes([b[0] ^ 0xFF]))
+            self.assertEqual([p for p in pkgverify.verify(self.pdir) if "zpack" in p], [])
+            self.expect("zpack switch-sd/switch/ngb-switch/game/Media/Stage.dat", deep=True)
+        finally:
+            zpack.find_backend = orig
+
+    def test_cli_exit_codes(self):
+        self.make()
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(cli.main(["package", "--verify", "--package-dir", self.pdir]), 0)
+        self.assertIn("package OK", out.getvalue())
+        os.remove(self.app("settings.toml"))
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(cli.main(["package", "--verify", "--package-dir", self.pdir]), 1)
+        self.assertIn("problem(s)", out.getvalue())
+        self.assertIn("settings.toml", out.getvalue())
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertNotEqual(cli.main(["package", "--verify"]), 0)
+            self.assertNotEqual(cli.main(["package", "--deep"]), 0)
+
+    def test_not_a_package(self):
+        os.makedirs(self.pdir)
+        self.assertTrue(pkgverify.verify(self.pdir)[0].startswith("MANIFEST.json missing"))
+
+
+class Texts(Base):
+    def test_texts_come_from_templates_and_are_filled(self):
+        self.make()
+        with open(os.path.join(self.pdir, "TEST-CHECKLIST.txt"), newline="") as fh:
+            chk = fh.read()
+        with open(os.path.join(self.pdir, "INSTALL.txt"), newline="") as fh:
+            ins = fh.read()
+        m = self.manifest()
+        for t in (chk, ins):
+            self.assertIn(m["nro_sha256"], t)
+            self.assertIn(str(m["nro_bytes"]), t)
+            self.assertNotRegex(t, r"@[A-Z_]+@")
+        for needle in ("Boot", "Video", "Audio", "Input", "Save/load", "FPS feel", "Performance, Balanced, Quality",
+                       "out-of-memory", "boot-ui.log", "logs/", "Overclock", "Never share boot.log"):
+            self.assertIn(needle, chk)
+        for needle in ("rsync -rtv", "Finder", "hold R", "application mode", "Minus + R", "layout_preset", "xbox",
+                       "classic", "Graphics presets", "saves/", "logs/", "boot-ui.log", "package --verify",
+                       "TEST-CHECKLIST.txt", "Never share"):
+            self.assertIn(needle, ins.replace("Hold R", "hold R"))
+
+    def test_overclock_line_follows_the_settings_source(self):
+        # this build has no overclock setting; a settings dir that mentions one flips the line
+        self.assertFalse(package.overclock_in_build())
+        d = os.path.join(self.tmp, "settings")
+        os.makedirs(d)
+        with open(os.path.join(d, "x.toml"), "w") as fh:
+            fh.write("overclock = false\n")
+        self.assertTrue(package.overclock_in_build(d))
+        a = package.render_texts("t", 1, "ab", True, False)["TEST-CHECKLIST.txt"]
+        b = package.render_texts("t", 1, "ab", True, True)["TEST-CHECKLIST.txt"]
+        self.assertIn("not in this build", a)
+        self.assertIn("Off by default", b)
+
+    def test_required_layout_matches_the_runtime_source(self):
+        """The directories verify demands are the ones the NRO resolves (path_map.cpp, boot main, main.cpp)."""
+        with open(os.path.join(paths.REPO_ROOT, "src", "platform", "path_map.cpp"), encoding="utf-8") as fh:
+            pm = fh.read()
+        self.assertIn('prefix = "game"', pm)
+        self.assertIn('prefix = "saves"', pm)
+        self.assertIn('"cache/Z"', pm)
+        with open(os.path.join(paths.REPO_ROOT, "src", "platform", "path_map.hpp"), encoding="utf-8") as fh:
+            self.assertIn('"sdmc:/switch/ngb-switch"', fh.read())
+        with open(os.path.join(paths.REPO_ROOT, "src", "switch", "main.cpp"), encoding="utf-8") as fh:
+            mc = fh.read()
+        self.assertIn("sdmc:/switch/ngb-switch/settings.toml", mc)
+        self.assertIn("sdmc:/switch/ngb-switch/logs", mc)
+        self.assertEqual(package.REQUIRED_DIRS, ("game", "saves", "cache", "logs"))
+        self.assertEqual(package.APP_DIR, ("switch", "ngb-switch"))
+
+
+def _toolchain_ok():
+    import shutil as sh
+    return bool(sh.which("make") and (sh.which("c++") or sh.which("g++") or sh.which("clang++"))
+                and zpack.find_backend() is not None
+                and any(os.path.exists(d + "/include/zstd.h") for d in ("/opt/homebrew", "/usr/local", "/usr")))
+
+
+@unittest.skipUnless(_toolchain_ok() or REQUIRE_DRYRUN, "needs make, a C++ compiler, libzstd and a zstd encoder")
+class DryRun(Base):
+    backend = None
+
+    def setUp(self):
+        super().setUp()
+        self.backend = zpack.find_backend()
+        self.assertIsNotNone(self.backend)
+
+    def build_dir(self):
+        return os.path.join(self.tmp, "cache")
+
+    def test_dry_run_reads_the_layout_through_the_loader(self):
+        for compress in (True, False):
+            self.make(compress=compress, backend=self.backend)
+            out = []
+            problems = pkgverify.dry_run(self.pdir, self.build_dir(), say=out.append)
+            self.assertEqual(problems, [], problems)
+            self.assertTrue(any("files opened and read" in x for x in out))
+
+    def test_dry_run_fails_on_a_corrupt_block(self):
+        self.make(backend=self.backend)
+        fp = self.app("game", "Media", "Stage.dat")
+        with open(fp, "r+b") as fh:
+            fh.seek(os.path.getsize(fp) - 5)
+            b = fh.read(1)
+            fh.seek(os.path.getsize(fp) - 5)
+            fh.write(bytes([b[0] ^ 0xFF]))
+        problems = pkgverify.dry_run(self.pdir, self.build_dir())
+        self.assertTrue(any("Stage.dat" in p and "dry run" in p for p in problems), problems)
+
+    def test_cli_verify_dry_run(self):
+        self.make(backend=self.backend)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = cli.main(["package", "--verify", "--dry-run", "--package-dir", self.pdir, "--cache", self.build_dir()])
+        self.assertEqual(code, 0, out.getvalue())
+        self.assertIn("package OK", out.getvalue())
+
+
+class ImageId(unittest.TestCase):
+    def test_image_id_from_docker_inspect(self):
+        from types import SimpleNamespace as NS
+        from ngbtool import switchbuild
+        tc = switchbuild.Toolchain("docker", "x", ["docker", "run"], {})
+        calls = []
+
+        def run(cmd, **kw):
+            calls.append(cmd)
+            return NS(returncode=0, stdout="sha256:" + "cd" * 32 + "\n")
+
+        self.assertEqual(switchbuild._image_id(tc, "img:1", {}, run), "sha256:" + "cd" * 32)
+        self.assertEqual(calls[0], ["docker", "image", "inspect", "--format", "{{.Id}}", "img:1"])
+        self.assertIsNone(switchbuild._image_id(tc, "img:1", {}, lambda *a, **k: NS(returncode=1, stdout="")))
+        self.assertIsNone(switchbuild._image_id(switchbuild.Toolchain("native", "x", [], {}), None, {}, run))
+
+
+class Pick(unittest.TestCase):
+    def test_sample_has_xbe_smallest_largest(self):
+        files = [{"path": pkgverify.GAME + "/default.xbe", "size": 5}] + \
+                [{"path": pkgverify.GAME + "/f%02d.bin" % i, "size": 10 + i, "original_size": 100 + i} for i in range(40)]
+        s = [e["path"].rsplit("/", 1)[1] for e in pkgverify.pick_sample(files, 8)]
+        self.assertEqual(s[0], "default.xbe")
+        self.assertIn("f00.bin", s)
+        self.assertIn("f39.bin", s)
+        self.assertLessEqual(len(s), 8)
+
+
+if __name__ == "__main__":
+    unittest.main()
