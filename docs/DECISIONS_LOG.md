@@ -10,7 +10,7 @@ ADR statuses moved from Proposed to Accepted on 2026-12-15: 0001-0008 (0001, 000
 
 Milestone M0 (Scaffold) closed by the founder, 2026-12-15 (relayed in chat).
 
-Clocks (2026-12-16, founder, relayed): ADR2-Q6 superseded. An optional Overclock setting (Off by default) will be offered on top of a port that is stable at stock clocks for every preset default; it is implemented only after stock-clock stability is proven on the proxy, with warnings, libnx pcv/clkrst, and guaranteed restore on exit or crash.
+Clocks (2026-12-16, founder, relayed): ADR2-Q6 stands. No overclocking in this app: stock clocks plus only the official handheld boost mode. The deliverable is a port stable at stock clocks with the quality/performance presets and control layouts.
 
 Release scope (2026-12-16, relayed founder request): nothing is published; a public release, if any, contains only the builder/installer tool, instructions and build recipe. Publishing a prebuilt NRO is open as REL-1 (recommended: No), awaiting the founder. A local test package for the founder's own console is written outside the repo.
 

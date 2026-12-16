@@ -188,9 +188,3 @@ card to the Mac before the next run overwrites them (`diag.json` and `diag.log` 
 
 Record results in a PR as text and photos; update the statuses in [OPEN_QUESTIONS.md](OPEN_QUESTIONS.md) and
 [ROADMAP.md](ROADMAP.md) from the answers (the owner decides; agents only record).
-
-
-## Overclock setting (when implemented)
-
-- With Overclock Off, confirm each preset default (Performance, Balanced, Quality) holds its target fps at stock clocks, handheld and docked.
-- For each overclock profile: confirm the warning is shown, clocks change as listed (log), clocks are restored after a normal exit, after HOME/close, and after a forced crash (ngb-diag can read clocks back). Note temperature and battery drain over 20 minutes handheld.
