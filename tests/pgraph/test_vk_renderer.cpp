@@ -42,6 +42,25 @@ int main() {
             write_file_bytes("vk-" + s.name + ".png", encode_png(img));
         }
     }
+    // Readback-free present (slice 2d): snapshots of the presented surface, read back only here to check them.
+    for (ngbt_nv::Stream s : {ngbt_nv::scene_depth_stencil(), ngbt_nv::scene_mip_yuv()}) {
+        ngb::gfx::Kelvin k(vk, &s.ram);
+        Image img, gold;
+        bool got = false;
+        std::uint64_t seq = 0;
+        k.set_present([&](const NvSurface& surf) {
+            ngb::pgraph::GpuFrame f;
+            got = vk.snapshot(surf, &f) && f.layout == VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL && f.w == ngbt_nv::kW &&
+                  vk.read_snapshot(f, &img);
+            seq = f.seq;
+        });
+        for (const auto& mp : s.m) k.method(0x97, mp.first, mp.second);
+        std::vector<std::uint8_t> bytes;
+        const bool ok = got && seq > 0 && read_file_bytes("../gfx/golden/" + s.name + ".pam", &bytes) &&
+                        decode_pam(bytes, &gold) && compare_images(img, gold, nullptr, 2).over_tolerance == 0;
+        std::printf("  snapshot %s: %s\n", s.name.c_str(), ok ? "ok" : "FAIL");
+        if (!ok) ++failed;
+    }
     std::printf("vk_renderer: %d scenes failed (submits %llu, pipelines %llu, textures %llu)\n", failed,
                 (unsigned long long)vk.submits(), (unsigned long long)vk.pipelines(), (unsigned long long)vk.textures());
     return failed ? 1 : 0;

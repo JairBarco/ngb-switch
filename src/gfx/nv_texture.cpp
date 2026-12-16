@@ -8,7 +8,7 @@ namespace ngb::gfx {
 namespace {
 
 enum Kind : std::uint8_t { kNone, kY8, kAY8, kA8, kA8Y8, kA1R5G5B5, kX1R5G5B5, kA4R4G4B4, kR5G6B5, kA8R8G8B8, kX8R8G8B8,
-                           kA8B8G8R8, kB8G8R8A8, kR8G8B8A8, kDxt1, kDxt3, kDxt5 };
+                           kA8B8G8R8, kB8G8R8A8, kR8G8B8A8, kDxt1, kDxt3, kDxt5, kI8, kYuy2, kUyvy };
 
 struct Entry {
     Kind kind;
@@ -25,6 +25,7 @@ Entry entry(unsigned f) {
     case 0x05: return {kR5G6B5, true, false};
     case 0x06: return {kA8R8G8B8, true, false};
     case 0x07: return {kX8R8G8B8, true, false};
+    case 0x0B: return {kI8, true, false};  // SZ_I8_A8R8G8B8: 8-bit index into an A8R8G8B8 palette
     case 0x0C: return {kDxt1, false, false};
     case 0x0E: return {kDxt3, false, false};
     case 0x0F: return {kDxt5, false, false};
@@ -40,6 +41,8 @@ Entry entry(unsigned f) {
     case 0x1E: return {kX8R8G8B8, false, true};
     case 0x1F: return {kA8, false, true};
     case 0x20: return {kA8Y8, false, true};
+    case 0x24: return {kYuy2, false, true};  // LC_IMAGE_CR8YB8CB8YA8: Y0 U Y1 V per texel pair (xemu: YUY2, (1))
+    case 0x25: return {kUyvy, false, true};  // LC_IMAGE_YB8CR8YA8CB8: U Y0 V Y1 (UYVY, (1))
     case 0x3A: return {kA8B8G8R8, true, false};
     case 0x3B: return {kB8G8R8A8, true, false};
     case 0x3C: return {kR8G8B8A8, true, false};
@@ -52,8 +55,8 @@ Entry entry(unsigned f) {
 
 int texel_bytes(Kind k) {
     switch (k) {
-    case kY8: case kAY8: case kA8: return 1;
-    case kA8Y8: case kA1R5G5B5: case kX1R5G5B5: case kA4R4G4B4: case kR5G6B5: return 2;
+    case kY8: case kAY8: case kA8: case kI8: return 1;
+    case kA8Y8: case kA1R5G5B5: case kX1R5G5B5: case kA4R4G4B4: case kR5G6B5: case kYuy2: case kUyvy: return 2;
     case kDxt1: return 8;
     case kDxt3: case kDxt5: return 16;
     case kNone: return 0;
@@ -172,16 +175,21 @@ std::size_t nv_tex_bytes(unsigned f, int w, int h, int pitch) {
     const NvTexFormatInfo i = nv_tex_format_info(f);
     if (!i.known || w <= 0 || h <= 0) return 0;
     if (i.compressed) return static_cast<std::size_t>((w + 3) / 4) * static_cast<std::size_t>((h + 3) / 4) * i.bytes_per_texel;
-    if (i.linear) return static_cast<std::size_t>(pitch) * static_cast<std::size_t>(h - 1) +
-                         static_cast<std::size_t>(w) * i.bytes_per_texel;
+    if (i.linear) {
+        // YUY2/UYVY decode texels in pairs (4 bytes per pair): an odd width still reads its last pair whole.
+        const Kind k = entry(f).kind;
+        const std::size_t wb = (k == kYuy2 || k == kUyvy) ? static_cast<std::size_t>((w + 1) & ~1) : static_cast<std::size_t>(w);
+        return static_cast<std::size_t>(pitch) * static_cast<std::size_t>(h - 1) + wb * i.bytes_per_texel;
+    }
     return static_cast<std::size_t>(w) * static_cast<std::size_t>(h) * i.bytes_per_texel;
 }
 
 bool nv_tex_decode(unsigned f, const std::uint8_t* src, std::size_t len, int w, int h, int pitch,
-                   std::vector<std::uint8_t>* rgba) {
+                   std::vector<std::uint8_t>* rgba, const std::uint8_t* palette, std::size_t palette_entries) {
     const Entry e = entry(f);
     const NvTexFormatInfo info = nv_tex_format_info(f);
     if (!info.known || !src || w <= 0 || h <= 0 || w > 4096 || h > 4096) return false;
+    if (e.kind == kI8 && (!palette || palette_entries == 0)) return false;
     if (len < nv_tex_bytes(f, w, h, pitch)) return false;
     rgba->assign(static_cast<std::size_t>(w) * h * 4, 0);
     if (info.compressed) {
@@ -202,7 +210,26 @@ bool nv_tex_decode(unsigned f, const std::uint8_t* src, std::size_t len, int w, 
         for (int x = 0; x < w; ++x) {
             const std::size_t off = info.swizzled ? static_cast<std::size_t>(nv_swizzle_offset(x, y, w, h)) * bpt
                                                   : static_cast<std::size_t>(y) * pitch + static_cast<std::size_t>(x) * bpt;
-            texel(e.kind, src + off, &(*rgba)[(static_cast<std::size_t>(y) * w + x) * 4]);
+            std::uint8_t* o = &(*rgba)[(static_cast<std::size_t>(y) * w + x) * 4];
+            if (e.kind == kYuy2 || e.kind == kUyvy) {
+                // BT.601 limited range (U: the NV2A's exact conversion is not documented publicly).
+                const std::uint8_t* pr = src + static_cast<std::size_t>(y) * pitch + static_cast<std::size_t>(x & ~1) * 2;
+                const bool yuy2 = e.kind == kYuy2;
+                const double Y = (yuy2 ? pr[(x & 1) * 2] : pr[1 + (x & 1) * 2]) - 16.0;
+                const double U = (yuy2 ? pr[1] : pr[0]) - 128.0, V = (yuy2 ? pr[3] : pr[2]) - 128.0;
+                auto c8 = [](double v) { return static_cast<std::uint8_t>(v < 0 ? 0 : v > 255 ? 255 : v + 0.5); };
+                o[0] = c8(1.164 * Y + 1.596 * V);
+                o[1] = c8(1.164 * Y - 0.813 * V - 0.391 * U);
+                o[2] = c8(1.164 * Y + 2.018 * U);
+                o[3] = 255;
+                continue;
+            }
+            if (e.kind == kI8) {
+                const std::size_t i = src[off];
+                if (i < palette_entries) texel(kA8R8G8B8, palette + 4 * i, o);  // outside the palette: (0, 0, 0, 0) (U)
+                continue;
+            }
+            texel(e.kind, src + off, o);
         }
     return true;
 }
