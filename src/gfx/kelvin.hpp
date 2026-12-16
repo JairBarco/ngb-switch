@@ -1,0 +1,132 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// ngb-switch gfx: Kelvin (NV2A 3D class 0x97) method decoder, first renderer slice (ADR 0025). Consumes the methods
+// the NV2A puller executes (in order, on the render thread, never in the MMIO handler), keeps the PGRAPH state,
+// assembles primitives, runs the transform program on the CPU and draws through an NvRenderer. Flips call the
+// present callback with the current colour surface.
+//
+// Method numbers and field layouts: xemu hw/xbox/nv2a/nv2a_regs.h, pgraph/pgraph.c, pgraph/glsl/psh.c, psh_regs.h and
+// vsh*.c at 9896f073e739 (LGPL-2.1-or-later; read for facts only, no code copied; docs/ATTRIBUTION.md). Single
+// source (1); unverified on hardware (U).
+//
+// Handled: surface (DMA objects, format, pitch, colour/zeta offsets, clip), clears and clear rects, vertex attribute
+// formats/offsets, inline arrays, DRAW_ARRAYS, ARRAY_ELEMENT16/32, immediate SET_VERTEX_DATA* and the named
+// immediate attributes, transform program/constants/start/execution mode, composite matrix and viewport (fixed
+// function without lighting), texture stages 0-3, register combiners and their constants, blend, colour mask,
+// clip range, flips. Everything else is counted per method and logged once (unimplemented()).
+#pragma once
+#include "combiner.hpp"
+#include "nv_renderer.hpp"
+#include "nv_vertex_program.hpp"
+
+#include <array>
+#include <cstdint>
+#include <functional>
+#include <map>
+#include <string>
+#include <vector>
+
+namespace ngb::gfx {
+
+// Guest memory as the engine sees it: the DMA object at RAMIN offset `dma_inst`, bytes [offset, offset + len).
+class NvMemory {
+public:
+    virtual ~NvMemory() = default;
+    virtual const std::uint8_t* map(std::uint32_t dma_inst, std::uint32_t offset, std::uint32_t len) = 0;
+};
+
+struct KelvinStats {
+    std::uint64_t methods = 0, kelvin_methods = 0;
+    std::uint64_t draws = 0, vertices = 0, triangles = 0, clears = 0, flips = 0;
+    std::uint64_t unimplemented = 0;            // method executions without a handler
+    std::uint64_t skipped_prims = 0;            // points/lines (not drawn yet)
+    std::uint64_t vertex_fetch_failures = 0;    // array data outside its DMA object
+    std::uint64_t texture_failures = 0;         // unsupported format or unmapped data
+    std::uint64_t unsupported_features = 0;     // FF lighting/texgen, texture modes, invalid combiner settings
+};
+
+class Kelvin {
+public:
+    using Log = std::function<void(const std::string&)>;
+    using Present = std::function<void(const NvSurface&)>;
+
+    Kelvin(NvRenderer& r, NvMemory* mem) : r_(r), mem_(mem) { reset(); }
+    void reset();
+    void set_log(Log l) { log_ = std::move(l); }
+    void set_present(Present p) { present_ = std::move(p); }
+    // Logs a one-line summary of the first n draws (local triage; the lines describe guest state, keep them local).
+    void set_trace_draws(int n) { trace_draws_ = n; }
+
+    // One executed method. grclass is the class bound to the subchannel (0x97 = Kelvin); other classes are counted.
+    void method(std::uint32_t grclass, std::uint32_t method, std::uint32_t param);
+
+    const KelvinStats& stats() const { return st_; }
+    // Per (class << 16 | method) execution counts of methods without a handler.
+    const std::map<std::uint32_t, std::uint64_t>& unimplemented() const { return unimpl_; }
+    NvSurface surface() const;
+    const VpStats& vp_stats() const { return vps_; }
+
+    // Decoded register-combiner state (exposed for tests).
+    CombinerConfig combiner_config();
+
+private:
+    struct Attr {
+        unsigned type = 2, count = 0, stride = 0;
+        std::uint32_t offset = 0;
+        bool dma_b = false;
+        Vec4f inline_value{0, 0, 0, 1};
+    };
+    struct Tex {
+        std::uint32_t offset = 0, format = 0, address = 0, control0 = 0, control1 = 0, filter = 0, rect = 0, border = 0;
+    };
+
+    void unhandled(std::uint32_t key);
+    void feature(const char* what);
+    void draw_end();
+    bool fetch_array_vertex(std::uint32_t index, std::array<Vec4f, kVpInputs>* in);
+    void finish_immediate_vertex();
+    void transform(const std::array<Vec4f, kVpInputs>& in, NvVertex* out);
+    NvDrawState draw_state();
+    NvTexStage texture_stage(int i, unsigned mode);
+    void clear_surface(std::uint32_t param);
+
+    NvRenderer& r_;
+    NvMemory* mem_;
+    Log log_;
+    Present present_;
+    int trace_draws_ = 0;
+    KelvinStats st_;
+    VpStats vps_;
+    std::map<std::uint32_t, std::uint64_t> unimpl_;
+    std::map<std::string, std::uint64_t> features_;
+
+    // Context DMA objects (RAMIN instance offsets).
+    std::uint32_t dma_a_ = 0, dma_b_ = 0, dma_color_ = 0, dma_zeta_ = 0, dma_vtx_a_ = 0, dma_vtx_b_ = 0;
+    // Surface.
+    std::uint32_t clip_h_ = 0, clip_v_ = 0, surf_format_ = 0, surf_pitch_ = 0, color_offset_ = 0, zeta_offset_ = 0;
+    // Clear.
+    std::uint32_t clear_color_ = 0, clear_zs_ = 0, clear_rect_h_ = 0, clear_rect_v_ = 0;
+    // Pixel pipeline.
+    NvBlend blend_;
+    std::uint32_t color_mask_ = 0x01010101, fog_color_ = 0;
+    std::array<std::uint32_t, 8> color_icw_{}, color_ocw_{}, alpha_icw_{}, alpha_ocw_{}, factor0_{}, factor1_{};
+    std::uint32_t final_cw0_ = 0, final_cw1_ = 0, spec_fog_factor_[2] = {0, 0}, combiner_ctl_ = 1, stage_program_ = 0;
+    std::array<Tex, 4> tex_{};
+    bool lighting_ = false, specular_ = false;
+    std::uint32_t texgen_ = 0;
+    // Vertex pipeline.
+    std::array<Attr, 16> attr_{};
+    std::array<std::array<std::uint32_t, 4>, kVpMaxInstructions> program_{};
+    std::array<Vec4f, kVpConstants> consts_{};
+    unsigned prog_load_ = 0, const_load_ = 0, prog_start_ = 0, exec_mode_ = 0;
+    float clip_min_ = 0, clip_max_ = 16777215.0f;
+    // Primitive assembly.
+    unsigned prim_ = 0;  // 0 = outside begin/end
+    std::vector<std::uint32_t> inline_array_, elements_;
+    std::vector<std::pair<std::uint32_t, std::uint32_t>> ranges_;  // DRAW_ARRAYS start, count
+    std::vector<std::array<Vec4f, kVpInputs>> immediate_;
+};
+
+// Packs an ARGB8 word into a Vec4 (r, g, b, a in [0, 1]).
+Vec4 nv_argb(std::uint32_t c);
+
+}  // namespace ngb::gfx
