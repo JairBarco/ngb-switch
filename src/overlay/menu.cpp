@@ -20,10 +20,14 @@ Meta meta_of(Field f) {
         case Field::ProfileSelect: return {ItemKind::Choice, 0, 2, 1};
         case Field::PerfOverlay: case Field::LargeText: case Field::HighContrast:
         case Field::Bloom: case Field::PostProcessing: case Field::Widescreen: case Field::VSync:
+        case Field::Hud: case Field::InvertY: case Field::LowerDetail:
             return {ItemKind::Toggle, 0, 1, 1};
         case Field::Layout: return {ItemKind::Choice, 0, 1, 1};
         case Field::DeadzoneLeft: case Field::DeadzoneRight: return {ItemKind::Number, 0, 90, 5};   // schema 0.0-0.9
         case Field::Rumble: return {ItemKind::Number, 0, 100, 10};                                    // schema 0-100
+        case Field::MasterVolume: return {ItemKind::Number, 0, 100, 5};                               // schema 0-100
+        case Field::CameraSens: return {ItemKind::Number, 25, 200, 5};                                // schema 25-200
+        case Field::Msaa: return {ItemKind::Choice, 0, 2, 1};
         case Field::ResPreset: return {ItemKind::Choice, 0, 4, 1};
         case Field::ResScale: return {ItemKind::Number, 50, 450, 25};                                 // schema 0.5-4.5
         case Field::Aniso: return {ItemKind::Choice, 0, 4, 1};
@@ -36,7 +40,7 @@ Meta meta_of(Field f) {
     }
 }
 
-bool is_profile_field(Field f) { return f >= Field::ResPreset && f <= Field::VSync; }
+bool is_profile_field(Field f) { return f >= Field::ResPreset && f <= Field::LowerDetail; }
 
 Str label_of(Field f) {
     switch (f) {
@@ -58,6 +62,12 @@ Str label_of(Field f) {
         case Field::Widescreen: return Str::Widescreen;
         case Field::FpsMode: return Str::FpsMode;
         case Field::VSync: return Str::VSync;
+        case Field::Msaa: return Str::Msaa;
+        case Field::LowerDetail: return Str::LowerDetail;
+        case Field::Hud: return Str::Hud;
+        case Field::MasterVolume: return Str::MasterVolume;
+        case Field::CameraSens: return Str::CameraSens;
+        case Field::InvertY: return Str::InvertY;
         case Field::EditProfile: return Str::EditingProfile;
         case Field::ActSave: return Str::SaveFile;
         case Field::ActApply: return Str::ApplyPending;
@@ -83,11 +93,13 @@ const std::vector<Menu::Slot>& Menu::slots() {
     static const std::vector<Slot> v = [] {
         std::vector<Slot> r;
         for (Field f : {Field::Language, Field::ProfileSelect, Field::PerfOverlay, Field::LargeText, Field::HighContrast,
-                        Field::Layout, Field::DeadzoneLeft, Field::DeadzoneRight, Field::Rumble})
+                        Field::Layout, Field::DeadzoneLeft, Field::DeadzoneRight, Field::Rumble, Field::Hud,
+                        Field::MasterVolume, Field::CameraSens, Field::InvertY})
             r.push_back({f, 0});
         for (int p = 0; p < 2; ++p)
             for (Field f : {Field::ResPreset, Field::ResScale, Field::Aniso, Field::Shadows, Field::Bloom,
-                            Field::PostProcessing, Field::Widescreen, Field::FpsMode, Field::VSync})
+                            Field::PostProcessing, Field::Widescreen, Field::FpsMode, Field::VSync, Field::Msaa,
+                            Field::LowerDetail})
                 r.push_back({f, p});
         return r;
     }();
@@ -124,6 +136,10 @@ int Menu::get(const Settings& s, Slot sl) const {
         case Field::DeadzoneLeft: return round100(s.input.deadzone_left);
         case Field::DeadzoneRight: return round100(s.input.deadzone_right);
         case Field::Rumble: return s.input.rumble_strength;
+        case Field::Hud: return s.general.hud;
+        case Field::MasterVolume: return s.audio.master_volume;
+        case Field::CameraSens: return s.input.camera_sensitivity;
+        case Field::InvertY: return s.input.invert_camera_y;
         case Field::ResPreset: return static_cast<int>(g.resolution_preset);
         case Field::ResScale: return round100(g.resolution_scale);
         case Field::Aniso: {
@@ -136,6 +152,8 @@ int Menu::get(const Settings& s, Slot sl) const {
         case Field::Widescreen: return g.widescreen;
         case Field::FpsMode: return static_cast<int>(g.fps_mode);
         case Field::VSync: return g.vsync;
+        case Field::Msaa: return static_cast<int>(g.msaa);
+        case Field::LowerDetail: return g.lower_detail;
         default: return 0;
     }
 }
@@ -154,6 +172,10 @@ void Menu::put(Settings& s, Slot sl, int v) const {
         case Field::DeadzoneLeft: s.input.deadzone_left = v / 100.0; break;
         case Field::DeadzoneRight: s.input.deadzone_right = v / 100.0; break;
         case Field::Rumble: s.input.rumble_strength = v; break;
+        case Field::Hud: s.general.hud = v != 0; break;
+        case Field::MasterVolume: s.audio.master_volume = v; break;
+        case Field::CameraSens: s.input.camera_sensitivity = v; break;
+        case Field::InvertY: s.input.invert_camera_y = v != 0; break;
         case Field::ResPreset: g.resolution_preset = static_cast<ResolutionPreset>(v); break;
         case Field::ResScale: g.resolution_scale = v / 100.0; break;
         case Field::Aniso: g.anisotropic = kAniso[std::clamp(v, 0, 4)]; break;
@@ -163,6 +185,8 @@ void Menu::put(Settings& s, Slot sl, int v) const {
         case Field::Widescreen: g.widescreen = v != 0; break;
         case Field::FpsMode: g.fps_mode = static_cast<FpsMode>(std::clamp(v, 0, 2)); break;
         case Field::VSync: g.vsync = v != 0; break;
+        case Field::Msaa: g.msaa = static_cast<MsaaMode>(std::clamp(v, 0, 2)); break;
+        case Field::LowerDetail: g.lower_detail = v != 0; break;
         default: break;
     }
 }
@@ -174,6 +198,7 @@ ApplyPolicy Menu::policy_of(Slot sl) const {
         case Field::Aniso: return caps.aniso_live ? ApplyPolicy::Immediate : ApplyPolicy::Later;
         case Field::Shadows: return caps.shadows_live ? ApplyPolicy::Immediate : ApplyPolicy::Later;
         case Field::Widescreen: return caps.widescreen_live ? ApplyPolicy::Immediate : ApplyPolicy::Later;
+        case Field::Msaa: return caps.msaa_live ? ApplyPolicy::Immediate : ApplyPolicy::Later;
         default: return ApplyPolicy::Immediate;
     }
 }
@@ -290,10 +315,12 @@ std::vector<Field> Menu::page_fields(Page p) const {
     switch (p) {
         case Page::Graphics:
             return {Field::EditProfile, Field::ResPreset, Field::ResScale, Field::Aniso, Field::Shadows, Field::Bloom,
-                    Field::PostProcessing, Field::Widescreen};
+                    Field::PostProcessing, Field::Widescreen, Field::Msaa, Field::LowerDetail, Field::Hud};
         case Page::Performance: return {Field::EditProfile, Field::FpsMode, Field::VSync, Field::PerfOverlay};
-        case Page::Input: return {Field::Layout, Field::DeadzoneLeft, Field::DeadzoneRight, Field::Rumble};
-        case Page::General: return {Field::Language, Field::ProfileSelect, Field::LargeText, Field::HighContrast};
+        case Page::Input:
+            return {Field::Layout, Field::DeadzoneLeft, Field::DeadzoneRight, Field::Rumble, Field::CameraSens, Field::InvertY};
+        case Page::General:
+            return {Field::Language, Field::ProfileSelect, Field::MasterVolume, Field::LargeText, Field::HighContrast};
         case Page::Save: {
             std::vector<Field> v = {Field::ActSave, Field::ActApply, Field::ActDiscard, Field::ActResetPage, Field::ActResetAll};
             if (diag_.newer_than_supported) v.insert(v.begin() + 1, Field::ActOverwrite);
@@ -348,6 +375,8 @@ std::vector<ItemView> Menu::items(Page p) const {
         row(tr(L, Str::InfoMode), tr(L, mode_ == OperationMode::Docked ? Str::InfoDocked : Str::InfoHandheld));
         row(tr(L, Str::InfoRender), std::to_string(r.render_width) + "x" + std::to_string(r.render_height));
         row(tr(L, Str::InfoOutput), std::to_string(r.output_width) + "x" + std::to_string(r.output_height));
+        row(tr(L, Str::InfoClocks), tr(L, Str::InfoStock));
+        row(tr(L, Str::InfoAudioOut), tr(L, Str::InfoStereo));
         row(tr(L, Str::InfoPending), std::to_string(pending_count()));
         row(tr(L, Str::InfoUnsaved), tr(L, dirty() ? Str::On : Str::Off));
         if (!diag_.error.empty()) row(tr(L, Str::InfoError), diag_.error);
@@ -415,13 +444,20 @@ std::vector<ItemView> Menu::items(Page p) const {
                 v.can_dec = v.can_inc = true;
                 break;
             }
+            case Field::Msaa: {
+                static const Str ids[3] = {Str::Off, Str::Msaa2x, Str::Msaa4x};
+                v.value = tr(L, ids[cur]);
+                v.can_dec = v.can_inc = true;
+                break;
+            }
             case Field::FpsMode: {
                 static const Str ids[3] = {Str::Fps60, Str::Fps30Cap, Str::Fps30TwoTick};
                 v.value = tr(L, ids[cur]);
                 v.can_dec = v.can_inc = true;
                 break;
             }
-            case Field::DeadzoneLeft: case Field::DeadzoneRight: case Field::Rumble:
+            case Field::DeadzoneLeft: case Field::DeadzoneRight: case Field::Rumble: case Field::MasterVolume:
+            case Field::CameraSens:
                 v.value = tr_fmt(L, Str::Percent, {std::to_string(cur)});
                 v.can_dec = cur > m.min; v.can_inc = cur < m.max;
                 break;

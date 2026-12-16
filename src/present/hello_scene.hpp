@@ -41,6 +41,12 @@ constexpr const char* kButtonRead = "BUTTON_READ";
 constexpr const char* kModeChange = "MODE_CHANGE";
 constexpr const char* kExitRequested = "EXIT_REQUESTED";
 constexpr const char* kExitOk = "EXIT_OK";
+constexpr const char* kSettingsLoaded = "SETTINGS_LOADED";    // path, file warnings/error, corrupt file kept as .bad
+constexpr const char* kSettingsSaved = "SETTINGS_SAVED";
+constexpr const char* kSettingsApplied = "SETTINGS_APPLIED";  // resolved graphics now in effect (mode, render size)
+constexpr const char* kOverlayOpen = "OVERLAY_OPEN";
+constexpr const char* kOverlayClose = "OVERLAY_CLOSE";
+constexpr const char* kGamePause = "GAME_PAUSE";              // pause requested / released (game NRO; hello has no game)
 constexpr const char* kFail = "FAIL";
 }  // namespace milestone
 
