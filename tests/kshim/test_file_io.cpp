@@ -198,6 +198,28 @@ TEST(NtWriteFile_and_append) {
     k.NtClose(h);
 }
 
+// XAPI's CreateFile passes ObDosDevicesDirectory() = (HANDLE)-3 as the root with a name such as "d:\x"; the name
+// then resolves under \?? (drive letters and their symbolic links). Names must be relative there.
+TEST(dos_devices_directory_pseudo_handle) {
+    FileEnv e;
+    uint32_t h;
+    CHECK(e.open("d:\\media\\STAGE2.dat", R, fa::OPEN, 0, h, kObDosDevicesDirectory) == st::SUCCESS);
+    CHECK(e.read_all(h, 16) == "two");
+    e.k.NtClose(h);
+    e.k.IoCreateSymbolicLink(e.ansi("\\??\\T:"), e.ansi("\\Device\\Harddisk0\\Partition1\\TDATA\\4E470001"));
+    e.open("\\Device\\Harddisk0\\Partition1\\TDATA", R, fa::OPEN_IF, fa::DIRECTORY_FILE, h);
+    e.k.NtClose(h);
+    e.open("\\??\\T:", R, fa::OPEN_IF, fa::DIRECTORY_FILE, h);
+    e.k.NtClose(h);
+    CHECK(e.open("t:\\new.bin", W, fa::CREATE, 0, h, kObDosDevicesDirectory) == st::SUCCESS);
+    e.k.NtClose(h);
+    std::string got;
+    CHECK(e.vfs.get_file("sd/saves/TDATA/4E470001/new.bin", got));
+    CHECK(e.open("t:\\missing.bin", R, fa::OPEN, 0, h, kObDosDevicesDirectory) == st::OBJECT_NAME_NOT_FOUND);
+    CHECK(e.open("\\d:\\x", R, fa::OPEN, 0, h, kObDosDevicesDirectory) == st::OBJECT_NAME_INVALID);
+    CHECK(e.open("x", R, fa::OPEN, 0, h, 0xFFFFFFFBu) == st::INVALID_HANDLE);  // other negative values: not handles
+}
+
 TEST(title_save_through_symbolic_link) {
     FileEnv e;
     Kernel& k = e.k;

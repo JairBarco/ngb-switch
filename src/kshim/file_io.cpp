@@ -71,9 +71,22 @@ bool Kernel::object_name(uint32_t oa_va, std::string& out, NTSTATUS& err) {
     if (!oa_va || !mem.valid(oa_va, 12)) { err = st::INVALID_PARAMETER; return false; }
     const uint32_t root = mem.rd32(oa_va), name_va = mem.rd32(oa_va + 4);
     const std::string name = read_ansi(name_va);
+    // Pseudo-handles for the two well-known object directories: ObDosDevicesDirectory() = (HANDLE)-3 (\??) and
+    // ObWin32NamedObjectsDirectory() = (HANDLE)-4 (\BaseNamedObjects). XAPI's CreateFile passes -3 with a name such as
+    // "d:\x". Values from nxdk lib/xboxkrnl/xboxkrnl.h (MIT, read only) and Cxbx-Reloaded EmuKrnlOb.cpp (read only).
+    if (root == kObDosDevicesDirectory || root == kObWin32NamedObjectsDirectory) {
+        if (name.empty() || name[0] == '\\') { err = st::OBJECT_NAME_INVALID; return false; }
+        out = (root == kObDosDevicesDirectory ? "\\??\\" : "\\BaseNamedObjects\\") + name;
+        err = st::SUCCESS;
+        return true;
+    }
     if (root) {
         Object* r = ob.from_handle(root);
-        if (!r) { err = st::INVALID_HANDLE; return false; }
+        if (!r) {
+            diag.warn("object name: unknown root directory handle " + hex32(root) + " for '" + name + "'");
+            err = st::INVALID_HANDLE;
+            return false;
+        }
         std::string prefix = r->name;
         if (r->type == ObType::File && r->ext) prefix = static_cast<FileState*>(r->ext.get())->xbox_path;
         if (prefix.empty() || (!name.empty() && name[0] == '\\')) { err = st::OBJECT_NAME_INVALID; return false; }
