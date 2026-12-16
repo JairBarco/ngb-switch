@@ -41,6 +41,7 @@
 #include "frame_pacing.hpp"
 #include "hello_scene.hpp"
 #include "input_pump.hpp"
+#include "io_worker.hpp"
 #include "ngb/version.h"
 #include "pad_backend.hpp"
 #include "path_map.hpp"
@@ -73,6 +74,14 @@ platform::CorePlan choose_cores() {
 Result pin_current_thread(platform::ThreadRole r) {
     if (g_cores.ideal(r) < 0) return 0;
     return svcSetThreadCoreMask(CUR_THREAD_HANDLE, g_cores.ideal(r), (u32)g_cores.affinity(r));
+}
+
+// I/O worker (ADR 0030 (h)/(m), src/kshim/io_worker.hpp): overlapped reads and zpack read-ahead, on the presenter's
+// core below audio and the presenter (platform::io_core, kIoThreadPriority). The kernel starts it on first use.
+void pin_io_worker() {
+    const int core = platform::io_core(g_cores);
+    if (core >= 0) svcSetThreadCoreMask(CUR_THREAD_HANDLE, core, 1u << core);
+    svcSetThreadPriority(CUR_THREAD_HANDLE, platform::kIoThreadPriority);
 }
 
 // Audio (ADR 0027): the APU voice mixer on its own thread, on the presenter's core at priority 0x2B
@@ -370,6 +379,7 @@ int main(int argc, char** argv) {
         ngb_boot_set_xbox_language(game_xbox_language(root, &how));
         milestone("GAME_LANGUAGE", how);
     }
+    ngb::kshim::io_thread_start_hook = &pin_io_worker;  // before the kernel exists
     BootJob job;
     job.argv0 = argv0;
     Thread boot_thread;

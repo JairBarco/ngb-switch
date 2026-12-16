@@ -23,6 +23,7 @@
 #include "pool.hpp"
 #include "sched_iface.h"
 #include "status.hpp"
+#include "io_worker.hpp"
 #include "vfs.hpp"
 
 namespace ngb::kshim {
@@ -60,7 +61,28 @@ struct KernelConfig {
     uint32_t max_handles = 4096;
     // Host memory backing the guest window (GuestMemory's `external`); null = an owned buffer (tests).
     uint8_t* host_window = nullptr;
+
+    // File I/O (file_io.cpp, ADR 0030 item (m), docs/architecture/IO_PREFETCH.md). On the host harness the NGB_IO_*
+    // environment variables override these (file_io.cpp, apply_io_env).
+    bool io_async = true;           // overlapped NtReadFile (event or APC, non-synchronous handle) completes from the
+                                    // I/O worker; needs ISched::defer, else every read stays synchronous
+    uint32_t io_async_latency_us = 0;  // guest time from an overlapped read to its completion (0 = the next timer
+                                       // service point, or at once when the guest waits for it)
+    bool io_zpack = true;           // serve zpack containers under game/ (builds with NGB_HAVE_ZSTD only)
+    bool io_prefetch = true;        // zpack read-ahead on the I/O worker (sequential + recorded list)
+    bool io_zpack_legacy = false;   // zpack as before (m): 1 MiB cache, no hot tier, no worker (A/B baseline)
+    uint32_t io_cache_mb = 16, io_hot_mb = 4;  // decoded-block cache tiers (general, small files)
+    uint32_t io_readahead_blocks = 4;          // sequential read-ahead base window (doubles up to 4x)
+    std::string io_prefetch_list;   // recorded prefetch list; "" = <root>/ngb-io-prefetch.txt when present
+    std::string io_trace;           // local trace of guest file reads ("" = off). Holds game file names: absolute
+                                    // path outside any git checkout only (refused otherwise)
 };
+
+class IoWorker;
+
+// At process exit without destructors (the host harness ends with _Exit): closes the I/O trace of the live kernel
+// with its summary line and returns that summary ("" when no kernel is live). file_io.cpp.
+std::string io_finish();
 
 struct CpuRegs {  // the recompiler's register model, as far as kernel calls need it
     uint32_t eax = 0, ecx = 0, edx = 0, esp = 0;
@@ -79,6 +101,19 @@ public:
     MemoryManager mm;
     Pool pool;
     ObjectManager ob;
+
+private:
+    struct IoState;
+    struct IoStateDelete {
+        void operator()(IoState* p) const;  // file_io.cpp, where IoState is complete
+    };
+    std::unique_ptr<IoState, IoStateDelete> io_;  // before `vfs`: io_setup() fills it while choosing the stack
+
+public:
+    // File I/O stack (file_io.cpp): the I/O worker and, when the kernel wraps the backend (ZpackVfs, or a locking
+    // decorator so overlapped reads may run on the worker), the wrapper. Declared before `vfs`, which may be it.
+    std::unique_ptr<IoWorker> io_worker;
+    std::unique_ptr<IVfs> io_vfs;
     IVfs& vfs;
     ISched& sched;
 
@@ -118,6 +153,24 @@ public:
     std::function<void(uint32_t routine)> on_return_to_firmware;
     // Writes LaunchDataPage for a warm launch (title id, launch path, up to 3072 bytes of data).
     uint32_t set_launch_data(uint32_t title_id, const std::string& path, const std::vector<uint8_t>& data);
+
+    // ---- file I/O statistics (file_io.cpp): host time the calling guest thread spent blocked in reads ----
+    struct IoStats {
+        uint64_t reads = 0, async_reads = 0, bytes = 0;
+        uint64_t blocked_ns = 0;      // sync reads: inside the read; overlapped: completion waiting on the worker
+        uint64_t max_blocked_ns = 0;  // worst single stall
+        uint64_t cpu_ns = 0, max_cpu_ns = 0;  // the calling thread's CPU time in those reads (load-independent)
+        uint64_t worker_waits = 0, worker_wait_ns = 0;  // completions that waited for a read the worker was doing
+        uint64_t async_completed = 0, async_cancelled = 0;
+        uint64_t async_stolen = 0;    // overlapped reads the completion point ran itself (the worker had not started)
+        bool async_enabled = false, zpack_enabled = false, prefetch_enabled = false;
+    };
+    IoStats io_stats() const;
+    // One line with the I/O and zpack counters (the harness prints it at exit; also written to the trace).
+    std::string io_summary() const;
+    // Memory-budget knob: resizes the zpack decoded-block cache tiers (MiB) at run time; a smaller budget evicts at
+    // once. False when no zpack layer is active (builds without NGB_HAVE_ZSTD, io_zpack off) or in legacy mode.
+    bool io_set_cache_mb(uint32_t general_mb, uint32_t hot_mb);
 
     // ---- leak / health report at shutdown ----
     size_t report_leaks(Sev sev = Sev::Warn);  // pool + memory + handles; returns total
@@ -421,6 +474,21 @@ private:
     NTSTATUS create_file(uint32_t handle_va, uint32_t access, uint32_t oa_va, uint32_t iosb_va, uint32_t disposition,
                          uint32_t options, const char* who);
     FileState* file_of(uint32_t handle, NTSTATUS& err);
+    // File I/O stack and overlapped reads (file_io.cpp).
+    IVfs& io_setup(IVfs& backend, ISched& s);
+    void io_shutdown();
+
+public:
+    void io_shutdown_trace();  // writes the summary line and closes the trace (idempotent)
+
+private:
+    void io_record(FileState& f, uint64_t off, uint32_t len, uint32_t got, int64_t blocked_ns, int64_t cpu_ns,
+                   char kind);
+    static int64_t io_cpu_now();
+    NTSTATUS read_async(uint32_t h, FileState* f, uint32_t event, uint32_t apc, uint32_t apc_ctx, uint32_t iosb_va,
+                        uint32_t buf, uint32_t len, uint64_t off, uint64_t size);
+    void complete_async_one();
+    static void async_done_cb(void* kernel);
     NTSTATUS do_wait(const uint32_t* keys, uint32_t count, bool wait_all, bool alertable, uint32_t timeout_va, const char* who);
     NTSTATUS handle_key(uint32_t handle, uint32_t& key, const char* who);
     uint32_t thread_tid(uint32_t thread_va, const char* who);

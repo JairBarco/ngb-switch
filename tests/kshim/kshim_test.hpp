@@ -32,7 +32,13 @@ struct Env {
     uint32_t scratch = 0, used = 0;
     static constexpr uint32_t kScratch = 0x40000;
 
-    explicit Env(const KernelConfig& c = small_config()) : k(c, vfs, sched) {
+    // `async`: the scheduler stub supports deferred work and user APCs before the kernel is built, so overlapped
+    // reads run on the I/O worker (file_io.cpp).
+    static SchedStub& prep(SchedStub& s, bool async) {
+        s.defer_supported = s.apc_supported = async;
+        return s;
+    }
+    explicit Env(const KernelConfig& c = small_config(), bool async = false) : k(c, vfs, prep(sched, async)) {
         k.diag.sink = [](Sev, const std::string&) {};  // quiet; tests inspect k.diag.recent()
         k.diag.min_sev = Sev::Debug;
         k.diag.keep = 4096;
