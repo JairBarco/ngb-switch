@@ -69,3 +69,6 @@ build-vkprobe/
 *.nacp
 *.elf
 *.map
+
+# Generated SPIR-V headers (scripts/gen-pgraph-spv.sh <dir>; CI writes spv/), never committed
+/spv/
