@@ -104,7 +104,7 @@ void VkNvRenderer::set_quality(const gfx::NvQuality& q) {
 VkNvRenderer::Img* VkNvRenderer::draw_target(const NvSurface& s) {
     Img* one = target(s);
     if (!one || samples_ == VK_SAMPLE_COUNT_1_BIT) return one;
-    auto it = mstargets_.find(s.color_offset);
+    auto it = mstargets_.find(skey(s.color_offset, s.w, s.h));
     if (it != mstargets_.end() && (it->second.w != one->w || it->second.h != one->h || it->second.samples != samples_)) {
         wait_idle();
         destroy_image(it->second);
@@ -117,7 +117,7 @@ VkNvRenderer::Img* VkNvRenderer::draw_target(const NvSurface& s) {
                                               VK_IMAGE_USAGE_TRANSFER_DST_BIT,
                           &im, kFormat, 1, samples_))
             return nullptr;
-        it = mstargets_.emplace(s.color_offset, im).first;
+        it = mstargets_.emplace(skey(s.color_offset, s.w, s.h), im).first;
         if (!begin_cmd()) return nullptr;
         end_pass();
         barrier(it->second, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
@@ -130,8 +130,8 @@ VkNvRenderer::Img* VkNvRenderer::draw_target(const NvSurface& s) {
 }
 
 bool VkNvRenderer::resolve(const NvSurface& s) {
-    auto ms = mstargets_.find(s.color_offset);
-    auto one = targets_.find(s.color_offset);
+    auto ms = mstargets_.find(skey(s.color_offset, s.w, s.h));
+    auto one = targets_.find(skey(s.color_offset, s.w, s.h));
     if (ms == mstargets_.end() || one == targets_.end() || !ms->second.ms_dirty) return true;
     if (ms->second.w != one->second.w || ms->second.h != one->second.h) return true;
     if (!begin_cmd()) return false;
@@ -691,7 +691,7 @@ VkNvRenderer::Img* VkNvRenderer::zeta(const NvSurface& s) {
     if (!s.has_zeta()) return nullptr;
     const VkFormat f = zeta_vk_format(s.zeta_format);
     if (f == VK_FORMAT_UNDEFINED) return nullptr;
-    auto it = zetas_.find(s.zeta_offset);
+    auto it = zetas_.find(skey(s.zeta_offset, s.w, s.h));
     const int zw = scaled(s.w), zh = scaled(s.h);
     if (it != zetas_.end() &&
         (it->second.w != zw || it->second.h != zh || it->second.format != f || it->second.samples != samples_)) {
@@ -705,7 +705,7 @@ VkNvRenderer::Img* VkNvRenderer::zeta(const NvSurface& s) {
         if (!create_image(zw, zh, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, &im, f, 1,
                           samples_))
             return nullptr;
-        it = zetas_.emplace(s.zeta_offset, im).first;
+        it = zetas_.emplace(skey(s.zeta_offset, s.w, s.h), im).first;
         if (!begin_cmd()) return nullptr;
         end_pass();
         barrier(it->second, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
@@ -800,7 +800,7 @@ bool VkNvRenderer::wait_idle() {
 }
 
 VkNvRenderer::Img* VkNvRenderer::target(const NvSurface& s) {
-    auto it = targets_.find(s.color_offset);
+    auto it = targets_.find(skey(s.color_offset, s.w, s.h));
     const int tw = scaled(s.w), th = scaled(s.h);
     if (it != targets_.end() && (it->second.w != tw || it->second.h != th)) {
         wait_idle();
@@ -813,7 +813,7 @@ VkNvRenderer::Img* VkNvRenderer::target(const NvSurface& s) {
         if (!create_image(tw, th, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
                                         VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, &im))
             return nullptr;
-        it = targets_.emplace(s.color_offset, im).first;
+        it = targets_.emplace(skey(s.color_offset, s.w, s.h), im).first;
         if (!begin_cmd()) return nullptr;
         end_pass();  // no layout transitions inside a render pass
         barrier(it->second, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
@@ -970,7 +970,7 @@ VkSampler VkNvRenderer::sampler(const gfx::NvTexStage& st, int levels) {
 // SHADER_READ_ONLY outside any render pass (begin_pass() moves it back when the title draws into it again). Null if
 // the surface was never drawn here.
 VkNvRenderer::Img* VkNvRenderer::rt_source(const gfx::NvRtSource& rt) {
-    auto it = targets_.find(rt.color_offset);
+    auto it = targets_.find(skey(rt.color_offset, rt.surf_w, rt.surf_h));
     if (it == targets_.end()) return nullptr;
     NvSurface s;
     s.color_offset = rt.color_offset;
@@ -1292,7 +1292,7 @@ void VkNvRenderer::clear_zs(const NvSurface& s, const IRect& rect, bool depth, f
 
 bool VkNvRenderer::snapshot(const NvSurface& s, GpuFrame* out, VkImage avoid) {
     if (!ok_ || !resolve(s)) return false;
-    auto it = targets_.find(s.color_offset);
+    auto it = targets_.find(skey(s.color_offset, s.w, s.h));
     if (it == targets_.end()) return false;
     Img& src = it->second;
     std::size_t pick = present_seq_ % kPresentImages;
@@ -1350,7 +1350,7 @@ bool VkNvRenderer::read_snapshot(const GpuFrame& f, gfx::Image* out) {
 
 bool VkNvRenderer::read(const NvSurface& s, gfx::Image* out) {
     if (!ok_ || !resolve(s)) return false;
-    auto it = targets_.find(s.color_offset);
+    auto it = targets_.find(skey(s.color_offset, s.w, s.h));
     if (it == targets_.end()) return false;
     if (!copy_to_buffer(it->second, out)) return false;
     if (!gfx::nv_format_has_alpha(s.color_format))

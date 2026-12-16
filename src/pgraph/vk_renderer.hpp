@@ -283,11 +283,18 @@ private:
     int scaled(int guest) const;
     VkResult fatal_ = VK_SUCCESS, inject_ = VK_SUCCESS;
     Img dummy_;
-    std::map<std::uint32_t, Img> targets_;
-    std::map<std::uint32_t, Img> mstargets_;   // multisampled colour, per colour offset (MSAA on)
+    // Render targets and zeta buffers are keyed by guest offset and guest size: titles reuse one offset at several
+    // sizes within a frame (an effect chain), and re-creating the image on every size change waited for the GPU each
+    // time (amendment 9).
+    static std::uint64_t skey(std::uint32_t offset, int w, int h) {
+        return static_cast<std::uint64_t>(offset) << 26 ^ static_cast<std::uint64_t>(w & 0x1FFF) << 13 ^
+               static_cast<std::uint64_t>(h & 0x1FFF);
+    }
+    std::map<std::uint64_t, Img> targets_;
+    std::map<std::uint64_t, Img> mstargets_;   // multisampled colour, per colour offset (MSAA on)
     VkSampleCountFlagBits samples_ = VK_SAMPLE_COUNT_1_BIT;   // from quality_.msaa and the device limits
     VkSampleCountFlags ms_supported_ = VK_SAMPLE_COUNT_1_BIT;
-    std::map<std::uint32_t, Img> zetas_;
+    std::map<std::uint64_t, Img> zetas_;
     Img present_[kPresentImages];
     std::uint64_t present_seq_ = 0;
     bool copy_to_buffer(Img& im, gfx::Image* out);
