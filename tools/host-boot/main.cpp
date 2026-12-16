@@ -149,6 +149,7 @@ int main(int argc, char** argv) {
         else if (a == "--frames" && v) frames_every = static_cast<unsigned>(std::atoi(argv[++i]));
         else if (a == "--frames-dir" && v) frames_dir = argv[++i];
         else if (a == "--no-entry-checkpoints") o.entry_checkpoints = false;
+        else if (a == "--perf-window-ms" && v) o.perf_window_ns = std::atoll(argv[++i]) * 1000000ll;
         else if (a == "--crash-handler") crash_handler = true;
         else if (a == "--wall-limit-s" && v) {
             // Watchdog: after N host seconds, log the live summary (recent MMIO faults) and exit (local triage).
@@ -189,7 +190,7 @@ int main(int argc, char** argv) {
         else {
             std::fprintf(stderr, "usage: %s --xbe <default.xbe> --root <dir with game/> [--time-limit-ms N] "
                                  "[--log <file>] [--no-fault-handler] [--crash-handler] [--dump va,...] "
-                                 "[--frames N [--frames-dir <dir>]] [--sample-ms N]\n", argv[0]);
+                                 "[--frames N [--frames-dir <dir>]] [--sample-ms N] [--perf-window-ms N]\n", argv[0]);
             return 2;
         }
     }
@@ -225,6 +226,20 @@ int main(int argc, char** argv) {
             std::fprintf(stderr, "--frames: %s\n", err.c_str());
             return 2;
         }
+        // --perf-window-ms: the renderer's counters join the window snapshots, as pg_<key>=<value> tokens.
+        o.window_probe = []() {
+            std::string in = frames->summary(), out;
+            for (size_t p = 0; p < in.size();) {
+                size_t e = in.find_first_of(" \n", p);
+                if (e == std::string::npos) e = in.size();
+                const std::string t = in.substr(p, e - p);
+                const size_t eq = t.find('=');
+                if (eq != std::string::npos && eq > 0 && t.find(',') == std::string::npos && t.find('/') == std::string::npos)
+                    out += (out.empty() ? "pg_" : " pg_") + t;
+                p = e + 1;
+            }
+            return out;
+        };
     }
 #else
     if (frames_every) {

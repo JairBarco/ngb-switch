@@ -97,8 +97,24 @@ TEST(runtime_on_synthetic_lift) {
 
     // Manual tier (hook table) wins over dispatch.
     CHECK(recomp_lookup_manual(FX_VA_HOOKED) == fx_hooked);
-    CHECK(recomp_lookup_manual(FX_VA_ADD) == nullptr);
     CHECK(recomp_lookup_kernel(FX_VA_ADD) == nullptr);
+    // The manual tier's indirect-call cache answers what the later tiers would: the generated function (twice, the
+    // second time from the cache), the kernel trampoline for a kernel VA, nothing for an unknown VA.
+    CHECK(recomp_lookup_manual(FX_VA_ADD) == recomp_lookup(FX_VA_ADD));
+    CHECK(recomp_lookup_manual(FX_VA_ADD) == recomp_lookup(FX_VA_ADD) && recomp_lookup(FX_VA_ADD) != nullptr);
+    CHECK(recomp_lookup_manual(ngb_rt_kernel_va(127)) == recomp_lookup_kernel(ngb_rt_kernel_va(127)));
+    CHECK(recomp_lookup_manual(0x00011FFCu) == nullptr && recomp_lookup_manual(0x00011FFCu) == nullptr);
+    // A cached kernel target keeps its own ordinal: call 126 after resolving another kernel VA through the cache.
+    CHECK(recomp_lookup_manual(ngb_rt_kernel_va(127)) != nullptr);
+    CHECK(recomp_lookup_manual(ngb_rt_kernel_va(126)) != nullptr);  // KeQueryPerformanceCounter: last one resolved
+    {
+        recomp_func_t kf = recomp_lookup_manual(ngb_rt_kernel_va(127));  // KeQueryPerformanceFrequency, from cache
+        g_esp = stack + 0x8000;
+        FX_PUSH32(0x2u);
+        kf();
+        CHECK(g_eax == c.perf_frequency);
+        CHECK(g_esp == stack + 0x8000);
+    }
 
     // Services: every one returns, and repeated sites are logged once.
     g_xbox_code_lo = 0x00011000u;
@@ -116,7 +132,7 @@ TEST(runtime_on_synthetic_lift) {
     CHECK(st.icall_fail == 2 && count_lines("no translated function") == 1);
     CHECK(st.icall_not_code == 2 && count_lines("outside the title's code range") == 1);
     CHECK(count_lines("port-in") == 1 && count_lines("port-out") == 1);
-    CHECK(st.kernel_unattached == 2 && st.kernel_calls == 3);
+    CHECK(st.kernel_unattached == 2 && st.kernel_calls == 4);
     CHECK(fatals.empty());
 
     // Guest debug print (INT 2D service 1) goes to the log sink.

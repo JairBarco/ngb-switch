@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "nv2a.hpp"
 
+#include <algorithm>
+
 #include <cstring>
 
 namespace ngb::dev {
@@ -172,12 +174,34 @@ void Nv2a::run_pusher() {
     uint32_t& state = fifo(PFIFO_CACHE1_DMA_STATE);
     uint32_t& sub = fifo(PFIFO_CACHE1_DMA_SUBROUTINE);
     uint64_t n = 0;
+    // Host view of the pushbuffer page being read: one RAM-view lookup per 4 KiB page instead of one per word (the
+    // pusher runs on the guest thread; gameplay pushes ≈ 70,000 words per frame, docs/perf/FRAME_BUDGET.md). The page
+    // range is checked as a whole against the DMA limit and the RAM view; a word the range check refuses takes the
+    // per-word path, so every word reads the same memory with the same checks as before.
+    uint32_t seg_lo = 0, seg_hi = 0;  // [seg_lo, seg_hi) in pushbuffer offsets; empty
+    const uint8_t* seg = nullptr;
     while (n < kMaxWordsPerRun) {
         uint32_t get = dma_get();
         if (get == dma_put()) break;
         // The pusher stops while PGRAPH refuses FIFO access or a software method waits for the guest (xemu).
         if (!(gr(PGRAPH_FIFO) & PGRAPH_FIFO_ACCESS) || waiting_nop_) break;
-        const uint32_t* wp = dma_word(pb, get);
+        const uint32_t* wp = nullptr;
+        if (get - seg_lo < seg_hi - seg_lo) {
+            wp = reinterpret_cast<const uint32_t*>(seg + (get - seg_lo));
+        } else if (pb.ok && get <= pb.limit && !(get & 3)) {
+            const uint32_t phys = pb.base + get;
+            const uint64_t page_end = (uint64_t(phys) | 0xFFFu) + 1, lim_end = uint64_t(pb.limit) + 1;
+            const uint32_t len = static_cast<uint32_t>(std::min<uint64_t>(page_end - phys, lim_end - get));
+            if (len >= 4) {
+                if (uint8_t* h = ram_.map(ram_.user, phys, len & ~3u)) {
+                    seg = h;
+                    seg_lo = get;
+                    seg_hi = get + (len & ~3u);
+                    wp = reinterpret_cast<const uint32_t*>(h);
+                }
+            }
+            if (!wp) wp = dma_word(pb, get);
+        }
         if (!wp) {
             pusher_error(kErrProtection);
             break;
@@ -236,9 +260,12 @@ void Nv2a::run_pusher() {
             }
         }
         fifo(PFIFO_CACHE1_DMA_GET) = get;
-        words_.fetch_add(1, std::memory_order_relaxed);
         ++n;
     }
+    // Counters once per run, not one atomic add per word and method (readers on other threads see them at run end).
+    words_.fetch_add(n, std::memory_order_relaxed);
+    methods_.fetch_add(methods_run_, std::memory_order_relaxed);
+    methods_run_ = 0;
     running_ = false;
 }
 
@@ -340,7 +367,7 @@ bool Nv2a::pull(uint32_t subch, uint32_t method, uint32_t param, bool non_inc) {
         return false;
     }
     m.grclass = gr(PGRAPH_CTX_CACHE1 + 4 * subch) & 0xFF;
-    methods_.fetch_add(1, std::memory_order_relaxed);
+    ++methods_run_;  // added to methods_ when the pusher run ends
     if (ms_) ms_->method(m);
     if (MethodTap* t = method_tap()) t->method(m);
     fifo(PFIFO_CACHE1_STATUS) |= CACHE1_STATUS_LOW_MARK;
