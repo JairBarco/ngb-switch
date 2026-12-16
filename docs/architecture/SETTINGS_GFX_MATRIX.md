@@ -97,7 +97,7 @@ Column guide:
 
 | Setting | Values | Cost (estimate) | Risk | How to implement | Applies | Test plan |
 |---|---|---|---|---|---|---|
-| **Frame-rate cap (present cap)** | **60**; 30 (presents every other guest frame) | 30 halves GPU work; **no CPU saving**, because game logic and recording stay at 60 Hz | M. Must not change game speed; pacing | The pacer shows every second guest frame; the vblank clock is untouched | live | S15 pacing: 30 mode shows 33.3 ms ± 1 ms for P95 with no 50 ms frames under a steady load |
+| **Frame-rate cap (present cap)** | **60**; 30 (presents every other guest frame) | 30 halves GPU work; **no CPU saving**, because game logic and recording stay at 60 Hz | M. Must not change game speed; pacing | The pacer shows every second guest frame; the vblank clock is untouched. **Done (ADR 0031):** FIFO swap interval 2 on NXVK and the framebuffer | live | S15 pacing: 30 mode shows 33.3 ms ± 1 ms for P95 with no 50 ms frames under a steady load |
 | **30 fps full speed** (ADR 0004 MVP; owned by `perf-engineer`) | Off / On | Saves render-thread and draw-preparation CPU (the game draws once per 2 ticks). Size of the saving: see ADR 0004 | M. Game-side mode switch | The game's own 2-tick mode is forced; the renderer only paces at 33.3 ms (swap interval 2 vs Immediate + pacer, decided by S15) | scene | S15 cadence; game check under ADR 0004 |
 | **Present mode** | **Immediate + own pacer**; FIFO | Immediate removes the 6-8 ms GPU gap nfsmw measured with FIFO | M. Pacing jitter | `nwindowSetSwapInterval(0)`; the pacer never shows a frame before last flip + N × 16.67 ms; never drops rendered frames | restart | S15 frame-time histogram on the console: Immediate vs FIFO at 50/80/100 % GPU load |
 | **Keep 60 FPS** (upstream) | **Off** | Doubles CPU and GPU in the game's 30 fps scenes | M (upstream-proven on PC) | Upstream hook | scene | Game only |
@@ -148,6 +148,9 @@ Implemented in the method renderer (ADR 0025 amendment 7), host-tested with synt
 - Anisotropic filtering 2x-16x on trilinear samplers. LIVE, next frame.
 - MSAA 2x/4x, resolved at the flip. LIVE, next frame (targets and pipelines re-created; expect a hitch on change).
 - Output and upscale: the zero-copy present blits the scene to the swapchain with a linear filter (amendment 6).
+- Frame-rate target (ADR 0031, presenter): 60 = FIFO swap interval 1; both 30 modes = the 30 lock, swap interval 2 with the
+  guest's vblank at 60 (the "present cap" row; the "30 fps full speed" row is not forceable yet, PACE-Q1). LIVE, next
+  frame; re-applied after a dock switch. `vsync = false` is not honoured (FIFO always, PACE-Q2).
 
 Not yet: FXAA/SMAA, sharp bilinear/FSR upscale, LOD bias at scale, shadow resolution, bloom modes, aspect/HUD
 options, and dynamic resolution. These need the D3D-capture renderer or game-side hooks.

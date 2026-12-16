@@ -42,5 +42,6 @@ Start from [`0000-template.md`](0000-template.md).
 | 0028 | [Fixed-function transform on the GPU, combiner without dynamic register indexing](0028-gpu-transform-and-cheaper-combiner.md) | Accepted (2026-12-16, standing policy) |
 | 0029 | [Controls layouts, quality presets and the frame-time readout](0029-controls-layouts-and-quality-presets.md) | Accepted (2026-12-16, standing policy) |
 | 0030 | [Performance strategy v2 (a Switch-tuned build, ranked from gameplay measurements)](0030-performance-strategy-v2.md) | Accepted (2026-12-16, standing policy) |
+| 0031 | [Frame pacing, the 30 fps lock and input latency](0031-frame-pacing-and-input-latency.md) | Accepted (2026-12-16, standing policy) |
 
 Add a row when you add an ADR (rows from parallel PRs are merged by the maintainer).
