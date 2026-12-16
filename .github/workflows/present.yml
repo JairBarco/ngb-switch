@@ -13,6 +13,10 @@ on:
       - "src/gfx/frame_stats.*"
       - "src/gfx/frame_pacer.*"
       - "src/platform/input_map.*"
+      - "src/switch/boot/**"
+      - "src/pgraph/**"
+      - "src/gfx/**"
+      - "tests/boot/**"
       - ".github/workflows/present.yml"
   push:
     branches: [main]
@@ -32,3 +36,5 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Build and run src/present tests with golden comparison
         run: make -C src/present test CXX=g++
+      - name: Game NRO renderer hookup (GameFrames on the CPU renderer, synthetic Kelvin streams)
+        run: make -C src/switch/boot test CXX=g++

@@ -56,5 +56,5 @@ jobs:
       - name: Configure, build and run the device tests with ctest
         run: |
           cmake -S . -B build-cmake -DCMAKE_BUILD_TYPE=Debug
-          cmake --build build-cmake -j "$(nproc)" --target devices_test devices_pfifo_test devices_real_test devices_kshim_test
+          cmake --build build-cmake -j "$(nproc)" --target devices_test devices_pfifo_test devices_real_test devices_kshim_test devices_usb_test
           ctest --test-dir build-cmake -R '^devices' --output-on-failure

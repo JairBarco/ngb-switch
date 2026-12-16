@@ -175,8 +175,11 @@ to English. The list of choices is `Capabilities::languages` (default auto, en, 
 polling point; it blocks while the menu is open and returns at once otherwise; `parked()` becomes true only when the guest really stopped.
 The game NRO owns a gate (`ngb_boot_pause`, `ngb_boot_parked` in `src/switch/boot/boot_runtime.h`) and forwards the overlay's request to it.
 Host test: a thread standing in for the guest parks within 2 s of the chord, does not advance while parked and resumes after the chord.
-**The call to `service_point()` inside `src/glue` / `src/sched` is not wired** (those belong to the kshim/scheduler owner); until it is,
-the request is recorded and the Info/boot screen says "requested", never "paused".
+**Wired (F1, 2026-12-15):** `glue::ServiceTick` (`src/glue/service_tick.hpp`, header-only) is a scheduler timer that calls a host
+function every 1/60 s of guest time in dispatch context; `BootOptions::service_point` installs it (`src/recomp_rt/rt_boot.*`) and the
+game NRO points it at its gate (`src/switch/boot/boot_runtime.cpp`). Blocking there holds every guest thread; on the simulated clock
+(the boot default) the parked host time never reaches the guest clock, so there are no catch-up ticks. Host test: `test_glue_service`
+(a guest parks at the first tick, makes no progress while parked, resumes and finishes).
 
 ### ADR 0002 section 4 coverage
 | ADR row | Menu row (page) | Apply class shown | Note |
@@ -202,7 +205,7 @@ profile not in use is flagged "applies when that mode is active".
 ### M6 exit criteria, one by one (2026-12-15)
 | Criterion | Status | Evidence |
 |---|---|---|
-| Overlay opens with the reserved combo and pauses the game cleanly | Host: open/close and the pause request edge, `PauseGate` parking a stand-in guest thread. Awaiting console run: chord from real libnx input, a real guest parked at the scheduler. Blocked on follow-up F1 (glue call site) | `test_session` (script, pause gate), `test_overlay` |
+| Overlay opens with the reserved combo and pauses the game cleanly | Host: open/close and the pause request edge, `PauseGate` parking a stand-in guest thread. Awaiting console run: chord from real libnx input, a real guest parked at the scheduler (F1 wired: `glue::ServiceTick`) | `test_session` (script, pause gate), `test_overlay`, `test_glue_service` |
 | Edits every ADR 0002 section 4 row; each row shows its apply class | Host-verified (coverage table above; custom bindings excepted, F4) | `test_menu`, goldens `graphics-*`, `input-en`, `general-en`, `info-en` |
 | Settings persist to `settings.toml` and survive a corrupt file | Host-verified (open, edit, save, reload; corrupt, truncated, empty, binary and newer files). Awaiting console run: the SD card's FAT/exFAT driver (rename behaviour, `ngb-diag` can check it) | `test_session`, `src/settings/tests`, golden `session-script.txt` |
 | Handheld and docked sets switch on a mode change | Host-verified (profile in use, resolved sizes, forced profile, swapchain recreation). Awaiting console run: real dock events | `test_session`, `test_present` |
@@ -211,12 +214,14 @@ profile not in use is flagged "applies when that mode is active".
 | Each setting's cost is measured and noted in the docs | Needs M5 measurements (SETTINGS_GFX_MATRIX.md numbers are estimates; no row has a measured cost yet) | none |
 
 ### Follow-ups
-- **F1** Call `PauseGate::service_point()` from the scheduler's polling point and keep the vblank/simulated clock out of the parked time
-  (no catch-up ticks). Owner: the kshim/glue/scheduler agent; the interface is `src/overlay/pause.hpp`, the game NRO already owns a gate.
+- **F1** Done: `glue::ServiceTick` calls `PauseGate::service_point()` every 1/60 s of guest time (see Pause above).
 - **F2** Feed `Session::on_apply` (resolved graphics plus the v4 rows) to the renderer's quality input and the audio sink gain.
 - **F3** GPU-side composite of the overlay over the renderer's frame, replacing the CPU copy when the renderer produces GPU frames.
 - **F4** Custom button bindings row (ADR 0002 Controls); decision on keeping the V-Sync toggle (ADR says FIXED).
-- **F5** Game input bridge: `OverlayOutput::game_buttons` and neutral sticks into the input mapper in the game NRO.
+- **F5** Interface done: the game NRO publishes `OverlayOutput::game_buttons` (neutral while the menu is open) through
+  `platform::XboxPadBridge` (`src/platform/xbox_pad_bridge.hpp`): `IXboxPadSource::read(port)` / `rumble(port, l, r)`, found with
+  `platform::pad_source()`, lock-free; `xid_input_report()` packs the 20-byte XID report. Remaining: the USB OHCI/XID device model
+  (M4 agent) that reads it.
 
 ## 10. Tests (host, ASan + UBSan, `-Wall -Wextra -Wpedantic -Werror`)
 `make -C src/overlay test`: 79 test cases, 1456 checks, 0 failures (font and draw list 11, localisation 6, PNG 8, menu model 26,

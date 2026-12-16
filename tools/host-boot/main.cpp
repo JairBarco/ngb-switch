@@ -7,9 +7,12 @@
 #include <cstring>
 #include <fstream>
 #include <string>
+#include <iterator>
 
 #include "ngb_rt.h"
 #include "rt_boot.hpp"
+#include "input_script.hpp"
+#include "xbox_pad_bridge.hpp"
 #ifdef NGB_HOST_PGRAPH
 #include "host_frames.hpp"  // src/pgraph (ADR 0025): --frames
 #include <memory>
@@ -78,6 +81,22 @@ void on_crash(int sig) {
     std::signal(sig, SIG_DFL);
     std::raise(sig);
 }
+// Scripted gamepad input (--input-script, or NGB_INPUT_SCRIPT): the presses in the file, on the guest clock.
+class ScriptedPads final : public ngb::platform::IXboxPadSource {
+public:
+    ngb::platform::InputScript script;
+    uint64_t rumbles = 0;
+    ngb::platform::XboxPadSnapshot read(int port) const override {
+        ngb::platform::XboxPadSnapshot s;
+        if (port < 0 || port >= kPorts || !script.connected(static_cast<unsigned>(port))) return s;
+        s.connected = true;
+        s.pad = script.state(static_cast<unsigned>(port), ngb::boot::guest_ms());
+        return s;
+    }
+    void rumble(int, std::uint16_t, std::uint16_t) override { ++rumbles; }
+};
+ScriptedPads g_pads;
+
 
 void install_crash_handler() {
     void* warm[1];
@@ -105,6 +124,7 @@ int main(int argc, char** argv) {
         else if (a == "--time-limit-ms" && v) o.time_limit_ns = std::atoll(argv[++i]) * 1000000ll;
         else if (a == "--log" && v) log_path = argv[++i];
         else if (a == "--no-fault-handler") o.fault_handler = false;
+        else if (a == "--input-script" && v) setenv("NGB_INPUT_SCRIPT", argv[++i], 1);
         else if (a == "--frames" && v) frames_every = static_cast<unsigned>(std::atoi(argv[++i]));
         else if (a == "--frames-dir" && v) frames_dir = argv[++i];
         else if (a == "--no-entry-checkpoints") o.entry_checkpoints = false;
@@ -137,6 +157,15 @@ int main(int argc, char** argv) {
     if (o.xbe_path.empty() || o.root.empty()) {
         std::fprintf(stderr, "--xbe and --root are required\n");
         return 2;
+    }
+    if (const char* path = std::getenv("NGB_INPUT_SCRIPT")) {
+        std::ifstream f(path);
+        std::string text((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>()), err;
+        if (!f || !g_pads.script.parse(text, err)) {
+            std::fprintf(stderr, "input script %s: %s\n", path, f ? err.c_str() : "cannot read");
+            return 2;
+        }
+        o.pads = &g_pads;
     }
     // Installed before the boot installs the MMIO fault handler, so that handler chains to it for unserved faults.
     if (crash_handler) install_crash_handler();

@@ -52,6 +52,17 @@ bool fold_equal(std::string_view a, std::string_view b);
 std::string root_from_argv0(const char* argv0);
 constexpr const char* kFallbackRoot = "sdmc:/switch/ngb-switch";
 
+// Save paths on the SD card (PLATFORM_CODE.md section 4): the folders the writable drives map to, relative to
+// roots.root, parents first: saves/ (E:\), saves/UDATA, saves/TDATA, saves/TDATA/<title id> (T:\) and
+// saves/UDATA/<title id> (U:\) when the title id is valid, cache/ and cache/X|Y|Z|C. The game NRO creates them
+// before the boot, so the title finds T:\ and U:\ as it would on a console.
+std::vector<std::string> writable_dirs(const PathRoots& roots);
+
+// The title id ("%08X", as the kernel shim spells it) from an XBE's headers: magic "XBEH", base address at 0x104,
+// certificate address at 0x118, title id at certificate + 8 (xboxdevwiki "Xbe", https://xboxdevwiki.net/Xbe).
+// Reads only the bytes given; false when they are not an XBE or the certificate lies outside them.
+bool xbe_title_id(const unsigned char* xbe, size_t n, std::string& out);
+
 class IDirLister {
 public:
     virtual ~IDirLister() = default;

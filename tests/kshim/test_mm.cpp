@@ -335,6 +335,20 @@ TEST(MmLockUnlock_are_noops) {
     CHECK(k.diag.count(Sev::Error) == 0);
 }
 
+TEST(MmGetPhysicalAddress_alias_is_direct_physical_view) {
+    // Synthetic: a driver-owned page in the low physical range, never allocated through Mm (as a USB stack's private
+    // descriptor heap). Its alias address translates to the offset; the identity window keeps the commit check.
+    Env e;
+    Kernel& k = e.k;
+    CHECK(k.MmGetPhysicalAddress(kKernelAlias + 0x3C4) == 0x3C4);
+    CHECK(k.MmGetPhysicalAddress(kKernelAlias + k.mem.ram() - 4) == k.mem.ram() - 4);
+    CHECK(k.MmGetPhysicalAddress(0x00F00010) == 0);                     // identity view: not committed
+    CHECK(k.MmGetPhysicalAddress(kKernelAlias + k.mem.ram()) == 0);     // past the end of RAM
+    k.mem.wr32(kKernelAlias + 0x3C4, 0x12345678);
+    CHECK(k.mem.rd32(kKernelAlias + 0x3C4) == 0x12345678);
+    CHECK(k.diag.count(Sev::Error) == 0);
+}
+
 TEST(physical_budget_exhaustion) {
     Env e;
     Kernel& k = e.k;

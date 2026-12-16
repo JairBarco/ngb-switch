@@ -5,8 +5,14 @@
 // bound, entry point started as the first guest thread, run until it ends or hits the first unimplemented service.
 // Horizon differences for now: no reserved 4 GiB guest space and no MMIO fault entry yet (open question MEM-1), so
 // kernel-alias and MMIO accesses outside the RAM window are not caught.
+// The overlay's pause gate is the guest's service point (OVERLAY_MENU.md F1): rt_boot runs it every 1/60 s of guest
+// time through glue::ServiceTick, so an open menu parks the whole guest there.
+#include <sys/stat.h>
+
+#include <cerrno>
 #include <cstdio>
 #include <string>
+#include <vector>
 
 #include "boot_runtime.h"
 #include "pause.hpp"
@@ -15,7 +21,9 @@
 
 namespace {
 std::string g_log_path;
-ngb::overlay::PauseGate g_gate;   // the overlay's pause request; the glue's service point is the follow-up (F1)
+ngb::overlay::PauseGate g_gate;   // the overlay's pause request, served at the scheduler's service tick (F1)
+
+void gate_service_point(void* gate) { static_cast<ngb::overlay::PauseGate*>(gate)->service_point(); }
 }
 
 int ngb_boot_runtime_init(const char* argv0, char* status, size_t size) {
@@ -23,6 +31,8 @@ int ngb_boot_runtime_init(const char* argv0, char* status, size_t size) {
     o.root = ngb::platform::root_from_argv0(argv0);
     o.xbe_path = o.root + "/game/default.xbe";
     o.time_limit_ns = 60'000'000'000ll;
+    o.service_point = &gate_service_point;
+    o.service_user = &g_gate;
     g_log_path = o.root + "/boot.log";
     static FILE* logf = nullptr;
     logf = std::fopen(g_log_path.c_str(), "w");
@@ -46,3 +56,30 @@ void ngb_boot_runtime_exit(void) {
 void ngb_boot_pause(int paused) { g_gate.set_paused(paused != 0); }
 int ngb_boot_parked(void) { return g_gate.parked() ? 1 : 0; }
 unsigned long long ngb_boot_pause_parks(void) { return g_gate.parks(); }
+
+int ngb_boot_prepare_saves(const char* argv0, char* summary, size_t size) {
+    ngb::platform::PathRoots roots;
+    roots.root = ngb::platform::root_from_argv0(argv0);
+    // The title id from the XBE's headers (the certificate sits in the first pages); without it T:\ and U:\ wait
+    // for the kernel shim, which reads the same id at load time.
+    bool have_id = false;
+    if (FILE* f = std::fopen((roots.root + "/game/default.xbe").c_str(), "rb")) {
+        std::vector<unsigned char> head(64u * 1024u);
+        const size_t n = std::fread(head.data(), 1, head.size(), f);
+        std::fclose(f);
+        std::string id;
+        if (ngb::platform::xbe_title_id(head.data(), n, id)) {
+            roots.title_id = id;
+            have_id = true;
+        }
+    }
+    int failed = 0;
+    for (const std::string& d : ngb::platform::writable_dirs(roots)) {
+        const std::string p = roots.root + "/" + d;
+        if (::mkdir(p.c_str(), 0777) != 0 && errno != EEXIST) ++failed;
+    }
+    const std::string t = have_id ? "saves/TDATA/" + roots.title_id : "(title id unknown)";
+    const std::string u = have_id ? "saves/UDATA/" + roots.title_id : "(title id unknown)";
+    std::snprintf(summary, size, "E=%s/saves T=%s U=%s failed=%d", roots.root.c_str(), t.c_str(), u.c_str(), failed);
+    return failed ? 1 : 0;
+}

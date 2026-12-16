@@ -1,25 +1,40 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Entry point of the game NRO (Makefile: APP=ngb-switch with NGB_GEN_DIR). Built only on the player's machine from
-// their own lift; this source holds no game data. M4 (ADR 0023): boots the title from <root>/game/default.xbe and runs
-// it until it ends or stops at the first unimplemented kernel service. M6 (ADR 0002): the boot runs on its own thread
-// while this thread owns the display (Vulkan on NXVK when built with NGB_VULKAN=1, else the framebuffer), reads the pad
-// and runs the settings overlay: Minus+R opens it over the game frame, settings.toml lives next to the NRO, the game gets
-// a pause request while the menu is open. Until the renderer delivers frames the "game frame" is the boot status screen.
-// Without a display (no backend opens) it falls back to the old console report.
+// their own lift; this source holds no game data. M4 (ADR 0023): boots the title from <root>/game/default.xbe on its
+// own thread. This thread owns the display and is the product's main loop:
+//   - presenter (ADR 0024): Vulkan on NXVK when built with NGB_VULKAN=1, the libnx framebuffer otherwise or when the
+//     device refuses;
+//   - renderer (ADR 0025 first slice): NV2A methods -> PGRAPH tap -> Kelvin -> VkNvRenderer on the presenter's device
+//     (Vulkan builds with compiled shaders) or the CPU reference renderer; each flip is presented with the overlay on
+//     top. Until the first flip the boot status screen stands in for the game frame;
+//   - settings overlay (M6): Minus+R, settings.toml next to the NRO; an open menu parks the guest at the scheduler's
+//     service tick (PauseGate, follow-up F1);
+//   - input (F5): the pad after the overlay goes to the Xbox gamepad bridge (platform/xbox_pad_bridge.hpp) the USB/XID
+//     model reads; its rumble comes back to the pad;
+//   - save paths: E:\ and T:\ folders on the SD card before the boot (PLATFORM_CODE.md section 4).
+// Without a display (no backend opens) it falls back to the console report.
 #include <switch.h>
 
 #include <atomic>
+#include <functional>
+#include <mutex>
 #include <cstdio>
 #include <string>
 
 #include "boot_runtime.h"
 #include "boot_scene.hpp"
 #include "display_stack.hpp"
+#include "game_frames.hpp"
 #include "hello_scene.hpp"
 #include "ngb/version.h"
 #include "pad_backend.hpp"
 #include "path_map.hpp"
 #include "session.hpp"
+#include "settings_bridge.hpp"
+#include "xbox_pad_bridge.hpp"
+#if NGB_HAVE_PGRAPH_VK
+#include "vk_renderer.hpp"
+#endif
 
 namespace {
 
@@ -55,7 +70,9 @@ int console_fallback(int argc, char** argv, const char* version) {
     padConfigureInput(1, HidNpadStyleSet_NpadStandard);
     PadState pad;
     padInitializeDefault(&pad);
-    std::printf("%s (game build, console fallback)\n\nBooting...\n", version);
+    char saves[512];
+    ngb_boot_prepare_saves(argc > 0 ? argv[0] : "", saves, sizeof saves);
+    std::printf("%s (game build, console fallback)\nsave paths: %s\n\nBooting...\n", version, saves);
     consoleUpdate(NULL);
     char status[1024];
     ngb_boot_runtime_init(argc > 0 ? argv[0] : "", status, sizeof status);
@@ -67,6 +84,42 @@ int console_fallback(int argc, char** argv, const char* version) {
     }
     consoleExit(NULL);
     return 0;
+}
+
+// The renderer on the presenter's Vulkan device when there is one and the build has the shaders, else on the CPU.
+boot::GameFrames* start_renderer(sw::DisplayStack& display, const std::function<void(const char*, const std::string&)>& ms) {
+    // Never destroyed: a guest thread may still be inside the tap when main returns (the process exits right after).
+    boot::GameFrames* gf = new boot::GameFrames;
+    boot::GameFrames::Options o;
+    std::string why = "presenter is not Vulkan";
+#if NGB_HAVE_VULKAN
+    if (sw::VkBackend* vk = display.vulkan()) {
+#if NGB_HAVE_PGRAPH_VK
+        pgraph::VkShared d;
+        d.gipa = sw::VkBackend::instance_proc_addr();
+        d.instance = vk->instance();
+        d.phys = vk->physical_device();
+        d.device = vk->device();
+        d.queue_family = vk->queue_family();
+        d.queue = vk->queue();
+        if (gf->start_vulkan(&d, o, &why)) {
+            gf->install();
+            ms("RENDERER", "kind=vulkan shared-device=nxvk");
+            return gf;
+        }
+#else
+        (void)vk;
+        why = "built without the shader headers (NGB_SPV_DIR)";
+#endif
+    }
+#else
+    (void)display;
+    why = "built without NGB_VULKAN";
+#endif
+    gf->start_cpu(o);
+    gf->install();
+    ms("RENDERER", "kind=cpu reason=" + why);
+    return gf;
 }
 
 }  // namespace
@@ -93,6 +146,20 @@ int main(int argc, char** argv) {
     }
     present::Presenter& presenter = *active;
     milestone(ms::kDisplayOk, std::string("backend=") + presenter.backend_name());
+    {
+        char saves[512];
+        const int src = ngb_boot_prepare_saves(argv0.c_str(), saves, sizeof saves);
+        milestone(src == 0 ? "SAVE_PATHS" : "SAVE_PATHS_FAIL", saves);
+    }
+    // Renderer and input bridge go in before the boot thread: the NV2A model picks the tap up when the boot attaches
+    // guest RAM, and the USB/XID model looks the pad source up when it exists.
+    boot::GameFrames& frames = *start_renderer(display, milestone);
+    const bool gpu_shared = frames.kind() == boot::GameFrames::Kind::Vulkan;
+    auto queue_guard = [&]() {
+        return gpu_shared ? std::unique_lock<std::mutex>(boot::GameFrames::queue_lock()) : std::unique_lock<std::mutex>();
+    };
+    static platform::XboxPadBridge pad_bridge;   // static: the guest may read it until the process exits
+    platform::set_pad_source(&pad_bridge);
 
     BootJob job;
     job.argv0 = argv0;
@@ -101,6 +168,7 @@ int main(int argc, char** argv) {
                           R_SUCCEEDED(threadStart(&boot_thread));
     if (!threaded) {
         milestone(ms::kFail, "boot-thread");
+        frames.stop();
         presenter.close();
         ml.close();
         return console_fallback(argc, argv, version);
@@ -141,6 +209,8 @@ int main(int argc, char** argv) {
     present::BootInfo bi;
     bi.version = version;
     overlay::DrawList dl;
+    overlay::Image game_frame;
+    bool have_game_frame = false;
     bool was_open = false, was_done = false;
     u64 last = now_ms();
     uint64_t prev_game = 0;
@@ -152,7 +222,12 @@ int main(int argc, char** argv) {
 
         const present::OutputMode m = console_mode();
         if (m != presenter.mode()) {
-            if (!presenter.set_mode(m)) {
+            bool ok;
+            {
+                auto q = queue_guard();
+                ok = presenter.set_mode(m);
+            }
+            if (!ok) {
                 milestone(ms::kFail, "swapchain-recreate");
                 rc = 1;
                 break;
@@ -173,10 +248,18 @@ int main(int argc, char** argv) {
             was_open = session.menu().is_open();
             milestone(was_open ? ms::kOverlayOpen : ms::kOverlayClose, "");
             milestone(ms::kGamePause, std::string("requested=") + (session.pause_requested() ? "1" : "0") +
-                                          " parked=" + (ngb_boot_parked() ? "1" : "0") +
-                                          " (service point not wired yet, follow-up F1)");
+                                          " parked=" + (ngb_boot_parked() ? "1" : "0"));
         }
-        // Game input is not consumed yet (no renderer or pad bridge in this path); out.game_buttons feeds it later.
+        // Game input (F5): the buttons the overlay lets through, neutral while the menu is open, to the Xbox pad the
+        // USB/XID model reads; its rumble comes back to the pad.
+        {
+            platform::SwitchPadState gs = ps;
+            gs.buttons = out.game_buttons;
+            const platform::InputConfig icfg = platform::input_config_from(session.applied().input);
+            pad_bridge.publish(0, gs, pad.connected(), out.block_game_input, icfg);
+            platform::RumbleValue rv;
+            if (pad_bridge.take_rumble(0, icfg.rumble_strength, rv)) pad.rumble(rv);
+        }
         const uint64_t down = out.game_buttons & ~prev_game;
         prev_game = out.game_buttons;
         const bool done = job.done.load(std::memory_order_acquire);
@@ -189,23 +272,43 @@ int main(int argc, char** argv) {
             break;
         }
 
-        bi.running = !done;
-        bi.status = done ? job.status : std::string();
-        bi.mode = presenter.mode();
-        bi.pause_requested = session.pause_requested();
-        bi.paused = ngb_boot_parked() != 0;
-        bi.frame = presenter.stats().frames;
+        // The newest flipped game frame, if the renderer produced one; the last one is re-presented while the guest
+        // is parked or between flips.
+        if (frames.take(game_frame) && !have_game_frame) {
+            have_game_frame = true;
+            milestone("FIRST_GAME_FRAME", std::to_string(game_frame.w) + "x" + std::to_string(game_frame.h));
+        }
         dl.clear();
-        present::build_boot(dl, presenter.extent(), bi);
+        if (!have_game_frame) {
+            bi.running = !done;
+            bi.status = done ? job.status : std::string();
+            bi.mode = presenter.mode();
+            bi.pause_requested = session.pause_requested();
+            bi.paused = ngb_boot_parked() != 0;
+            bi.frame = presenter.stats().frames;
+            present::build_boot(dl, presenter.extent(), bi);
+        }
         session.draw(dl);
-        if (!presenter.present(dl, present::kBootClear)) {
+        bool presented;
+        {
+            auto q = queue_guard();
+            presented = have_game_frame ? presenter.present_over(&game_frame, dl, present::kBootClear)
+                                        : presenter.present(dl, present::kBootClear);
+        }
+        if (!presented) {
             milestone(ms::kFail, "present");
             rc = 1;
             break;
         }
     }
     ngb_boot_pause(0);   // never leave the guest parked at exit
-    presenter.close();
+    pad.rumble_stop();
+    milestone("RENDERER_STATS", frames.summary() + " pad_publishes=" + std::to_string(pad_bridge.publishes()));
+    frames.stop();       // joins the render thread; the shared device is idle after it
+    {
+        auto q = queue_guard();
+        presenter.close();
+    }
     ngb_boot_runtime_exit();
     milestone(rc == 0 ? ms::kExitOk : ms::kFail, "frames=" + std::to_string(presenter.stats().frames));
     ml.close();
