@@ -25,6 +25,7 @@
 #include "boot_scene.hpp"
 #include "display_stack.hpp"
 #include "game_frames.hpp"
+#include "nv_renderer.hpp"
 #include "hello_scene.hpp"
 #include "ngb/version.h"
 #include "pad_backend.hpp"
@@ -122,6 +123,7 @@ boot::GameFrames* start_renderer(sw::DisplayStack& display, const std::function<
         d.queue_family = vk->queue_family();
         d.queue = vk->queue();
         d.queue_lock = &boot::GameFrames::queue_lock();
+        d.anisotropy = vk->anisotropy_enabled();
         vk->set_queue_lock(d.queue_lock);   // both sides lock only around queue calls (R-06)
         if (gf->start_vulkan(&d, o, &why)) {
             gf->install();
@@ -221,12 +223,26 @@ int main(int argc, char** argv) {
     sc.pause = &pause;
     overlay::Session session(sc);
     session.on_saved = [&](const std::string& p) { milestone(ms::kSettingsSaved, "path=" + p); };
+    // F2: the renderer's quality follows the active graphics profile (internal resolution as a scale of the title's
+    // 480-line surface, anisotropic filtering). Applied by the render thread at the next flip.
+    auto apply_quality = [&](const settings::ResolvedGraphics& g) {
+        gfx::NvQuality q;
+        q.scale = g.render_height > 0 ? g.render_height / 480.0 : 1.0;
+        q.anisotropy = g.profile.anisotropic;
+        frames.set_quality(q);
+        char b[96];
+        std::snprintf(b, sizeof b, "scale=%.3f anisotropy=%d renderer=%s", q.scale, q.anisotropy,
+                      boot::GameFrames::kind_name(frames.kind()));
+        milestone("RENDER_QUALITY", b);
+    };
+    apply_quality(settings::resolve(session.applied(), to_settings(mode)));
     session.on_apply = [&](const settings::Settings&, const settings::ResolvedGraphics& g) {
+        apply_quality(g);
         char b[128];
         std::snprintf(b, sizeof b, "mode=%s render=%dx%d output=%dx%d",
                       g.mode == settings::OperationMode::Docked ? "docked" : "handheld", g.render_width, g.render_height,
                       g.output_width, g.output_height);
-        milestone(ms::kSettingsApplied, b);   // the renderer consumes this once it exists (follow-up F2)
+        milestone(ms::kSettingsApplied, b);
     };
     {
         char b[256];
@@ -258,6 +274,7 @@ int main(int argc, char** argv) {
                 break;
             }
             session.set_mode(to_settings(m));
+            apply_quality(settings::resolve(session.applied(), to_settings(m)));   // the profile follows the mode
             session.set_surface(pres->extent().w, pres->extent().h);
             milestone(ms::kModeChange, std::string("mode=") + present::mode_name(m));
         }

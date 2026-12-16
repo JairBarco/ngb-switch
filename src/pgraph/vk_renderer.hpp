@@ -76,6 +76,11 @@ public:
     void clear_zs(const gfx::NvSurface& s, const gfx::IRect& rect, bool depth, float d, bool stencil, std::uint8_t st) override;
     void draw(const gfx::NvSurface& s, const gfx::NvDrawState& st, const std::vector<gfx::NvVertex>& tris) override;
     bool read(const gfx::NvSurface& s, gfx::Image* out) override;
+    // Internal resolution and anisotropic filtering (F2). A scale change re-creates each render target at its next use
+    // (its contents are lost: the title's next clear repaints it); an anisotropy change only selects other samplers.
+    void set_quality(const gfx::NvQuality& q) override;
+    const gfx::NvQuality& quality() const { return quality_; }
+    float max_anisotropy() const { return max_aniso_; }
 
     // Readback-free present: copies the surface into the next present image on the GPU and waits for the work
     // (no image-to-buffer copy, no CPU pixel copy). False if the surface was never drawn.
@@ -245,6 +250,10 @@ private:
     } spare_;  // the other submit context (its resources swap with the current members in swap_ctx())
     std::mutex* qlock_ = nullptr;
     bool aniso_ = false;
+    float max_aniso_ = 1.0f;
+    gfx::NvQuality quality_;
+    // Render-target size for a guest surface at the current scale (clamped to 1..4096).
+    int scaled(int guest) const;
     VkResult fatal_ = VK_SUCCESS, inject_ = VK_SUCCESS;
     Img dummy_;
     std::map<std::uint32_t, Img> targets_;

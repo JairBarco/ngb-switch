@@ -112,9 +112,19 @@ struct NvDrawState {
     std::array<NvTexStage, 4> stages;
 };
 
+// Renderer quality from the settings (R-08 / F2, SETTINGS_GFX_MATRIX.md §2.1-2.3). Applied between frames.
+struct NvQuality {
+    double scale = 1.0;   // internal resolution: render targets are the guest surface size times this (0.5..3)
+    int anisotropy = 1;   // 1 = the game's sampler; 2..16 on linear-mipmapped samplers where the device supports it
+    bool operator==(const NvQuality& o) const { return scale == o.scale && anisotropy == o.anisotropy; }
+    bool operator!=(const NvQuality& o) const { return !(*this == o); }
+};
+
 class NvRenderer {
 public:
     virtual ~NvRenderer() = default;
+    // Quality for the frames after this call (the CPU reference renderer ignores it: it renders at 1x).
+    virtual void set_quality(const NvQuality& q) { (void)q; }
     // Clears `rect` (clamped to the surface) to `rgba`; channel_mask bit 0 R, 1 G, 2 B, 3 A.
     virtual void clear(const NvSurface& s, const IRect& rect, const Vec4& rgba, unsigned channel_mask) = 0;
     // Clears the surface's depth and/or stencil inside `rect` (no-op without a zeta buffer). depth in [0, 1].

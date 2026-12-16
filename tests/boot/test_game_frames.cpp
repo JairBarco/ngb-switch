@@ -134,4 +134,49 @@ TEST(on_render_thread_runs_once_before_decoding) {
     gf.stop();
 }
 
+namespace {
+struct QualityProbe final : ngb::gfx::NvRenderer {
+    ngb::gfx::NvCpuRenderer inner;
+    std::vector<double> scales;   // scale in force at each draw/clear call
+    ngb::gfx::NvQuality q;
+    void set_quality(const ngb::gfx::NvQuality& n) override { q = n; }
+    void clear(const ngb::gfx::NvSurface& s, const ngb::gfx::IRect& r, const ngb::gfx::Vec4& c, unsigned m) override {
+        scales.push_back(q.scale);
+        inner.clear(s, r, c, m);
+    }
+    void clear_zs(const ngb::gfx::NvSurface& s, const ngb::gfx::IRect& r, bool d, float z, bool st, std::uint8_t v) override {
+        inner.clear_zs(s, r, d, z, st, v);
+    }
+    void draw(const ngb::gfx::NvSurface& s, const ngb::gfx::NvDrawState& st, const std::vector<ngb::gfx::NvVertex>& t) override {
+        scales.push_back(q.scale);
+        inner.draw(s, st, t);
+    }
+    bool read(const ngb::gfx::NvSurface& s, ngb::gfx::Image* out) override { return inner.read(s, out); }
+};
+}  // namespace
+
+// F2: a quality change reaches the renderer at the next flip, never in the middle of a frame.
+TEST(quality_applies_at_the_next_flip) {
+    GameFrames gf;
+    GameFrames::Options o;
+    o.flip_wait_ms = 2000;
+    auto* probe = new QualityProbe;
+    CHECK(gf.start_custom(std::unique_ptr<ngb::gfx::NvRenderer>(probe), GameFrames::Kind::Cpu, o));
+    ngb::gfx::NvQuality q;
+    q.scale = 2.25;
+    q.anisotropy = 8;
+    gf.set_quality(q);   // between frames: the frame being decoded keeps its scale
+    ngbt_nv::Stream s = ngbt_nv::scene_triangle(), s2 = ngbt_nv::scene_triangle();
+    feed(gf, s);
+    const std::size_t first = probe->scales.size();
+    feed(gf, s2);
+    const std::vector<double> scales = probe->scales;   // the flips waited for the render thread
+    gf.stop();                                          // releases the probe
+    CHECK(first > 0u && scales.size() > first);
+    bool frame1 = true, frame2 = true;
+    for (std::size_t i = 0; i < first; ++i) frame1 = frame1 && scales[i] == 1.0;
+    for (std::size_t i = first; i < scales.size(); ++i) frame2 = frame2 && scales[i] == 2.25;
+    CHECK(frame1 && frame2);
+}
+
 int main() { return ngbt::run_all("game_frames"); }

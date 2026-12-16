@@ -65,8 +65,25 @@ struct GameFrames::Impl final : pgraph::PgraphTap::Consumer {
     std::unique_ptr<gfx::NvRenderer> old_renderer;
     std::function<std::string(const gfx::NvRenderer&)> renderer_error;
 
+    gfx::NvQuality quality_pending;   // under slot_mu
+    bool quality_dirty = false;
+    void apply_quality() {
+        gfx::NvQuality q;
+        {
+            std::lock_guard<std::mutex> g(slot_mu);
+            if (!quality_dirty) return;
+            quality_dirty = false;
+            q = quality_pending;
+        }
+        renderer->set_quality(q);
+    }
+
     // Render thread, from Kelvin's flip.
     void present(const gfx::NvSurface& s) {
+        struct AtEnd {
+            Impl* i;
+            ~AtEnd() { i->apply_quality(); }   // after this frame's snapshot or readback: the next frame uses it
+        } at_end{this};
         gfx::Image img;
         if (!renderer->read(s, &img) || img.w <= 0 || img.h <= 0) {
             std::lock_guard<std::mutex> g(slot_mu);
@@ -180,6 +197,12 @@ bool GameFrames::take(overlay::Image& out) {
     impl_->fresh = false;
     ++impl_->taken;
     return true;
+}
+
+void GameFrames::set_quality(const gfx::NvQuality& q) {
+    std::lock_guard<std::mutex> g(impl_->slot_mu);
+    impl_->quality_pending = q;
+    impl_->quality_dirty = true;
 }
 
 GameFrames::Kind GameFrames::kind() const { return impl_->kind_now.load(std::memory_order_acquire); }

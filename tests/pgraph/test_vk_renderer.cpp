@@ -61,6 +61,39 @@ int main() {
         std::printf("  snapshot %s: %s\n", s.name.c_str(), ok ? "ok" : "FAIL");
         if (!ok) ++failed;
     }
+    // F2 internal resolution: every scene at 2x, box-downscaled to 1x, against the 1x CPU goldens (edges may differ by a
+    // sub-pixel of coverage, so a looser tolerance and a pixel budget). Then anisotropy 16 on the mipmapped scene.
+    {
+        ngb::gfx::NvQuality q;
+        q.scale = 2.0;
+        vk.set_quality(q);
+        for (ngbt_nv::Stream& s : ngbt_nv::all_scenes()) {
+            Image img, gold;
+            std::vector<std::uint8_t> bytes;
+            const bool got = ngbt_nv::run(s, vk, &img);
+            bool ok = got && img.w == 2 * ngbt_nv::kW && img.h == 2 * ngbt_nv::kH &&
+                      read_file_bytes("../gfx/golden/" + s.name + ".pam", &bytes) && decode_pam(bytes, &gold);
+            CompareResult cr;
+            if (ok) {
+                cr = compare_images(box_downscale(img, 2), gold, nullptr, 24);
+                ok = !cr.size_mismatch && cr.over_tolerance <= static_cast<std::size_t>(ngbt_nv::kW * ngbt_nv::kH / 20);
+            }
+            std::printf("  2x %s: %s (%dx%d, max delta %d, pixels over 24: %zu)\n", s.name.c_str(), ok ? "ok" : "FAIL",
+                        img.w, img.h, cr.max_delta, cr.over_tolerance);
+            if (!ok) ++failed;
+        }
+        q.scale = 1.0;
+        q.anisotropy = 16;
+        vk.set_quality(q);
+        ngbt_nv::Stream s = ngbt_nv::scene_mip_yuv();
+        Image img, gold;
+        std::vector<std::uint8_t> bytes;
+        const bool ok = ngbt_nv::run(s, vk, &img) && read_file_bytes("../gfx/golden/" + s.name + ".pam", &bytes) &&
+                        decode_pam(bytes, &gold) && !compare_images(img, gold, nullptr, 2).size_mismatch;
+        std::printf("  anisotropy 16 (device max %.0f): %s\n", vk.max_anisotropy(), ok ? "ok" : "FAIL");
+        if (!ok) ++failed;
+        vk.set_quality(ngb::gfx::NvQuality());
+    }
     // R-06: a lost device (injected) makes the renderer fatal and every later call a no-op.
     {
         ngb::pgraph::VkNvRenderer lost;

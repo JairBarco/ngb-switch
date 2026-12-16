@@ -180,6 +180,10 @@ bool VkBackend::create_device() {
     dci.pQueueCreateInfos = &qci;
     dci.enabledExtensionCount = 1;
     dci.ppEnabledExtensionNames = exts;
+    // Anisotropic filtering for the renderer on this device (F2), when the GPU offers it (pick_physical_device()).
+    VkPhysicalDeviceFeatures feats{};
+    feats.samplerAnisotropy = info_.sampler_anisotropy ? VK_TRUE : VK_FALSE;
+    dci.pEnabledFeatures = &feats;
     const VkResult r = vk_.CreateDevice(phys_, &dci, nullptr, &dev_);
     if (r != VK_SUCCESS) {
         dev_ = VK_NULL_HANDLE;

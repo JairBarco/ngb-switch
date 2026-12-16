@@ -7,6 +7,7 @@
 #include "pgraph_vert_spv.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 
 namespace ngb::pgraph {
@@ -66,6 +67,18 @@ bool VkNvRenderer::fail(const char* step, VkResult r) {
         ok_ = false;  // every later call is a no-op; the owner switches to the CPU renderer (R-06)
     }
     return false;
+}
+
+int VkNvRenderer::scaled(int guest) const {
+    const long v = std::lround(guest * quality_.scale);
+    return static_cast<int>(std::max(1L, std::min(4096L, v)));
+}
+
+void VkNvRenderer::set_quality(const gfx::NvQuality& q) {
+    gfx::NvQuality n = q;
+    n.scale = std::max(0.5, std::min(3.0, q.scale));
+    n.anisotropy = std::max(1, std::min(16, q.anisotropy));
+    quality_ = n;   // render targets follow at their next use (target()/zeta() compare sizes)
 }
 
 VkShared VkNvRenderer::shared() const {
@@ -195,6 +208,7 @@ bool VkNvRenderer::init_common() {
     VkPhysicalDeviceProperties props;
     vk_.GetPhysicalDeviceProperties(phys_, &props);
     dev_name_ = props.deviceName;
+    max_aniso_ = props.limits.maxSamplerAnisotropy;
     ubo_align_ = std::max<VkDeviceSize>(props.limits.minUniformBufferOffsetAlignment, 16);
     vk_.GetPhysicalDeviceMemoryProperties(phys_, &memp_);
     // Z24S8 surfaces: D24S8 where the device renders to it, else D32S8 (Apple GPUs have no D24S8).
@@ -594,7 +608,8 @@ VkNvRenderer::Img* VkNvRenderer::zeta(const NvSurface& s) {
     const VkFormat f = zeta_vk_format(s.zeta_format);
     if (f == VK_FORMAT_UNDEFINED) return nullptr;
     auto it = zetas_.find(s.zeta_offset);
-    if (it != zetas_.end() && (it->second.w != s.w || it->second.h != s.h || it->second.format != f)) {
+    const int zw = scaled(s.w), zh = scaled(s.h);
+    if (it != zetas_.end() && (it->second.w != zw || it->second.h != zh || it->second.format != f)) {
         wait_idle();
         destroy_image(it->second);
         zetas_.erase(it);
@@ -602,7 +617,7 @@ VkNvRenderer::Img* VkNvRenderer::zeta(const NvSurface& s) {
     }
     if (it == zetas_.end()) {
         Img im;
-        if (!create_image(s.w, s.h, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, &im, f))
+        if (!create_image(zw, zh, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, &im, f))
             return nullptr;
         it = zetas_.emplace(s.zeta_offset, im).first;
         if (!begin_cmd()) return nullptr;
@@ -695,7 +710,8 @@ bool VkNvRenderer::wait_idle() {
 
 VkNvRenderer::Img* VkNvRenderer::target(const NvSurface& s) {
     auto it = targets_.find(s.color_offset);
-    if (it != targets_.end() && (it->second.w != s.w || it->second.h != s.h)) {
+    const int tw = scaled(s.w), th = scaled(s.h);
+    if (it != targets_.end() && (it->second.w != tw || it->second.h != th)) {
         wait_idle();
         destroy_image(it->second);
         targets_.erase(it);
@@ -703,7 +719,7 @@ VkNvRenderer::Img* VkNvRenderer::target(const NvSurface& s) {
     }
     if (it == targets_.end()) {
         Img im;
-        if (!create_image(s.w, s.h, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
+        if (!create_image(tw, th, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
                                         VK_IMAGE_USAGE_TRANSFER_DST_BIT, &im))
             return nullptr;
         it = targets_.emplace(s.color_offset, im).first;
@@ -816,7 +832,13 @@ VkPipeline VkNvRenderer::pipeline(const PipeKey& k) {
 
 VkSampler VkNvRenderer::sampler(const gfx::NvTexStage& st, int levels) {
     const int max_lod = st.mip ? levels - 1 : 0;
-    const std::uint32_t key = (st.mag_linear ? 1u : 0u) | (st.min_linear ? 2u : 0u) |
+    // Anisotropic filtering (F2) only where the game asked for trilinear minification: linear min filter, linear
+    // between mip levels, several levels. UI and point-sampled textures keep the game's sampler (SETTINGS_GFX_MATRIX
+    // §2.2).
+    int aniso = 1;
+    if (aniso_ && quality_.anisotropy > 1 && st.min_linear && st.mip == 2 && max_lod > 0)
+        aniso = std::min(quality_.anisotropy, static_cast<int>(max_aniso_));
+    const std::uint32_t key = (st.mag_linear ? 1u : 0u) | (st.min_linear ? 2u : 0u) | static_cast<std::uint32_t>(aniso) << 24 |
                               static_cast<std::uint32_t>(st.wrap_u) << 4 | static_cast<std::uint32_t>(st.wrap_v) << 8 |
                               static_cast<std::uint32_t>(st.mip) << 12 | static_cast<std::uint32_t>(max_lod) << 16;
     auto it = samplers_.find(key);
@@ -838,6 +860,10 @@ VkSampler VkNvRenderer::sampler(const gfx::NvTexStage& st, int levels) {
     si.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
     si.borderColor = VK_BORDER_COLOR_FLOAT_TRANSPARENT_BLACK;
     si.maxLod = static_cast<float>(max_lod);
+    if (aniso > 1) {
+        si.anisotropyEnable = VK_TRUE;
+        si.maxAnisotropy = static_cast<float>(aniso);
+    }
     VkSampler s = VK_NULL_HANDLE;
     if (vk_.CreateSampler(dev_, &si, nullptr, &s) != VK_SUCCESS) return VK_NULL_HANDLE;
     samplers_.emplace(key, s);
@@ -960,7 +986,14 @@ void VkNvRenderer::draw_internal(const NvSurface& s, const NvDrawState& st, cons
     if (!pipe) return;
     // Scissor first: an empty one draws nothing, so nothing is written into the rings for it.
     IRect sc = st.scissor;
-    if (sc.w() <= 0 || sc.h() <= 0) sc = IRect{0, 0, tgt->w, tgt->h};
+    if (sc.w() <= 0 || sc.h() <= 0) {
+        sc = IRect{0, 0, tgt->w, tgt->h};
+    } else if (tgt->w != s.w || tgt->h != s.h) {
+        // Guest pixels to target pixels, edge by edge (adjacent rectangles stay adjacent; RENDERER.md §9).
+        const double sx = static_cast<double>(tgt->w) / s.w, sy = static_cast<double>(tgt->h) / s.h;
+        sc = IRect{static_cast<int>(std::lround(sc.x0 * sx)), static_cast<int>(std::lround(sc.y0 * sy)),
+                   static_cast<int>(std::lround(sc.x1 * sx)), static_cast<int>(std::lround(sc.y1 * sy))};
+    }
     sc.x0 = std::max(0, sc.x0);
     sc.y0 = std::max(0, sc.y0);
     sc.x1 = std::min(tgt->w, sc.x1);
@@ -1065,13 +1098,18 @@ void VkNvRenderer::clear_zs(const NvSurface& s, const IRect& rect, bool depth, f
     Img* tgt = target(s);
     Img* zt = tgt ? zeta(s) : nullptr;
     if (!zt || !begin_pass(tgt, zt)) return;
+    const double sx = static_cast<double>(tgt->w) / s.w, sy = static_cast<double>(tgt->h) / s.h;
+    const int cx0 = static_cast<int>(std::lround(x0 * sx)), cy0 = static_cast<int>(std::lround(y0 * sy));
+    const int cx1 = std::min(tgt->w, static_cast<int>(std::lround(x1 * sx)));
+    const int cy1 = std::min(tgt->h, static_cast<int>(std::lround(y1 * sy)));
+    if (cx0 >= cx1 || cy0 >= cy1) return;
     VkClearAttachment ca{};
     if (depth) ca.aspectMask |= VK_IMAGE_ASPECT_DEPTH_BIT;
     if (stencil && (zt->aspect & VK_IMAGE_ASPECT_STENCIL_BIT)) ca.aspectMask |= VK_IMAGE_ASPECT_STENCIL_BIT;
     if (!ca.aspectMask) return;
     ca.clearValue.depthStencil = {d, sv};
     VkClearRect cr{};
-    cr.rect = {{x0, y0}, {static_cast<std::uint32_t>(x1 - x0), static_cast<std::uint32_t>(y1 - y0)}};
+    cr.rect = {{cx0, cy0}, {static_cast<std::uint32_t>(cx1 - cx0), static_cast<std::uint32_t>(cy1 - cy0)}};
     cr.layerCount = 1;
     vk_.CmdClearAttachments(cmd_, 1, &ca, 1, &cr);
 }

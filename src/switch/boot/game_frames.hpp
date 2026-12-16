@@ -19,6 +19,7 @@
 
 namespace ngb::gfx {
 class NvRenderer;
+struct NvQuality;
 }
 namespace ngb::pgraph {
 class PgraphTap;
@@ -55,6 +56,10 @@ public:
 
     // Presenter thread: copies the newest flipped frame not taken yet into `out` (alpha forced opaque). False if none.
     bool take(overlay::Image& out);
+
+    // Renderer quality from the settings (F2): applied by the render thread at the next flip, so a frame is never
+    // drawn half at one scale (ADR 0002 apply class LIVE, "next frame"). Any thread.
+    void set_quality(const gfx::NvQuality& q);
 
     Kind kind() const;   // Cpu after an R-06 fallback
     // R-06: the Vulkan renderer hit a fatal error (device lost, out of memory) and the render thread switched to the

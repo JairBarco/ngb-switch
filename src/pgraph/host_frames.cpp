@@ -103,6 +103,17 @@ std::unique_ptr<HostFrames> HostFrames::start(const Options& o, std::string* err
     impl->kelvin = std::make_unique<gfx::Kelvin>(impl->vk, &impl->tap->memory());
     impl->kelvin->set_log([](const std::string& l) { std::fprintf(stderr, "%s\n", l.c_str()); });
     impl->readback_all = std::getenv("NGB_PGRAPH_READBACK") != nullptr;
+    // F2 on the harness (local measurement): NGB_PGRAPH_SCALE=1.5 (handheld 720p) or 2.25 (docked 1080p),
+    // NGB_PGRAPH_ANISO=1..16.
+    {
+        gfx::NvQuality q;
+        if (const char* v = std::getenv("NGB_PGRAPH_SCALE")) q.scale = std::atof(v);
+        if (const char* v = std::getenv("NGB_PGRAPH_ANISO")) q.anisotropy = std::atoi(v);
+        impl->vk.set_quality(q);
+        if (q != gfx::NvQuality())
+            std::fprintf(stderr, "[pgraph] quality scale=%.3f anisotropy=%d\n", impl->vk.quality().scale,
+                         impl->vk.quality().anisotropy);
+    }
     if (const char* t = std::getenv("NGB_PGRAPH_TRACE_DRAWS")) impl->kelvin->set_trace_draws(std::atoi(t));  // local triage
     Impl* raw = impl.get();
     impl->kelvin->set_present([raw](const gfx::NvSurface& s) { raw->present(s); });
