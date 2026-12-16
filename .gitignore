@@ -77,4 +77,6 @@ build-vkprobe/
 
 # ngb profile --order outputs (game function names)
 func_order.*
+ngb-io-prefetch*
+*.iotrace
 samples-*.txt

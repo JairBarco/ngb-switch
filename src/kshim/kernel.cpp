@@ -12,7 +12,7 @@ constexpr uint32_t kKdataSize = 0x2000;
 }  // namespace
 
 Kernel::Kernel(const KernelConfig& c, IVfs& v, ISched& s)
-    : cfg(c), mem(c.window, c.ram, diag, c.host_window), mm(mem, diag), pool(mem, mm, diag), ob(pool, diag), vfs(v), sched(s) {
+    : cfg(c), mem(c.window, c.ram, diag, c.host_window), mm(mem, diag), pool(mem, mm, diag), ob(pool, diag), vfs(io_setup(v, s)), sched(s) {
     if (!cfg.boot_time) cfg.boot_time = kDefaultBoot;
     ob.max_handles = cfg.max_handles;
     setup_kernel_data();
@@ -20,7 +20,7 @@ Kernel::Kernel(const KernelConfig& c, IVfs& v, ISched& s)
     tick();
 }
 
-Kernel::~Kernel() = default;
+Kernel::~Kernel() { io_shutdown(); }
 
 // ---------------------------------------------------------------------------------------------------------------
 // Kernel data area. Every data export is laid out here; the thunk slot of a data import receives its address.
