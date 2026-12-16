@@ -1,7 +1,8 @@
 -- open the overlay with the reserved chord
 hold 100 minus+r           open=1 page=Graphics focus="Editing profile" pending=0 dirty=0 applies=0 saves=0 game=0x0 paused=1
 hold 100 -                 open=1 page=Graphics focus="Editing profile" pending=0 dirty=0 applies=0 saves=0 game=0x0 paused=1
--- Graphics page: Aniso 4x -> 8x (applied at once), Shadows medium -> low (waits for a scene change), Bloom off, MSAA 2x (applied at once)
+-- Graphics page (the quality preset row sits above Resolution): Aniso 4x -> 8x (applied at once), Shadows medium -> low (waits for a scene change), Bloom off, MSAA 2x (applied at once)
+tap down                   open=1 page=Graphics focus="Quality preset" pending=0 dirty=0 applies=0 saves=0 game=0x0 paused=1
 tap down                   open=1 page=Graphics focus="Resolution" pending=0 dirty=0 applies=0 saves=0 game=0x0 paused=1
 tap down                   open=1 page=Graphics focus="Anisotropic filtering" pending=0 dirty=0 applies=0 saves=0 game=0x0 paused=1
 tap right                  open=1 page=Graphics focus="Anisotropic filtering" pending=0 dirty=1 applies=1 saves=0 game=0x0 paused=1

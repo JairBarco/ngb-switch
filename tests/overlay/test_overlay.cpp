@@ -111,7 +111,7 @@ TEST(button_mapping_to_menu_events) {
     tap(o, SW_Y);
     CHECK(o.menu.editing_profile() == 1);
     tap(o, SW_Y);
-    for (int i = 0; i < 4; ++i) tap(o, SW_DOWN);   // focus Bloom (skips the greyed scale row)
+    for (int i = 0; i < 5; ++i) tap(o, SW_DOWN);   // focus Bloom (skips the greyed scale row and the preset row)
     CHECK(o.menu.items()[o.menu.focus()].field == Field::Bloom);
     tap(o, SW_A);
     CHECK(!o.menu.working().docked.bloom);
@@ -127,7 +127,7 @@ TEST(hold_repeats_after_a_delay) {
     OverlayController o(Settings(), OperationMode::Docked);
     open_menu(o);
     o.menu.set_page(Page::Input);
-    o.menu.set_focus(3);                    // rumble 100, step 10: held Left counts steps
+    o.menu.set_focus(6);                    // rumble 100, step 10: held Left counts steps
     o.update(16, pad(SW_LEFT));
     CHECK(o.menu.working().input.rumble_strength == 90);
     int t = 16;

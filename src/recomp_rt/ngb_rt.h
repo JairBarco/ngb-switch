@@ -113,6 +113,24 @@ typedef struct {
 extern const ngb_hook_entry ngb_hook_table[];
 extern const unsigned ngb_hook_count;
 
+/* MMIO accesses classified after the lift (tools/ngbtool/mmioclassify.py, ADR 0021 PERF-11): the rewritten sites
+ * call ngb_mmio_rd/ngb_mmio_wr (through the inline accessors in ngb_gen_prelude.h) instead of loading or storing
+ * through the guest window, so they reach the device bus without the ADR 0018 fault. Both return 1 when a device
+ * served the access and 0 otherwise (no bus attached, no device at that address, or the device refused it); the
+ * caller then performs the plain guest access, which takes the fault path exactly as an unclassified site does.
+ * The runtime attaches the bus with ngb_rt_set_mmio() (rt_boot.cpp) and marks every device window in
+ * ngb_mmio_page (one byte per 4 KiB guest page, nonzero = device page) with ngb_rt_mmio_map(). Not thread-safe to
+ * set up: attach and map before guest code runs. ngb_rt_mmio_direct counts the accesses served here. */
+typedef int (*ngb_rt_mmio_read_fn)(void *user, uint32_t addr, unsigned size, uint64_t *value);
+typedef int (*ngb_rt_mmio_write_fn)(void *user, uint32_t addr, unsigned size, uint64_t value);
+void ngb_rt_set_mmio(ngb_rt_mmio_read_fn rd, ngb_rt_mmio_write_fn wr, void *user);
+void ngb_rt_mmio_map(uint32_t base, uint32_t size);
+void ngb_rt_mmio_unmap_all(void);
+int ngb_mmio_rd(uint32_t addr, unsigned size, uint64_t *value);
+int ngb_mmio_wr(uint32_t addr, unsigned size, uint64_t value);
+extern uint8_t ngb_mmio_page[1u << 20];
+extern uint64_t ngb_rt_mmio_direct;
+
 #ifdef __cplusplus
 }
 

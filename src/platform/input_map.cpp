@@ -75,6 +75,18 @@ XboxPad map_pad(const SwitchPadState& in, const InputConfig& cfg) {
     switch (in.style) {
         case PadStyle::Full:
         case PadStyle::None: {
+            if (cfg.use_map) {
+                static const XboxAnalog kAn[8] = {XA_A, XA_B, XA_X, XA_Y, XA_BLACK, XA_WHITE, XA_LT, XA_RT};
+                // order of map_src: A B X Y Black White Start Back LT RT LThumb RThumb
+                set_analog(p, kAn[0], has(b, cfg.map_src[0])); set_analog(p, kAn[1], has(b, cfg.map_src[1]));
+                set_analog(p, kAn[2], has(b, cfg.map_src[2])); set_analog(p, kAn[3], has(b, cfg.map_src[3]));
+                set_analog(p, kAn[4], has(b, cfg.map_src[4])); set_analog(p, kAn[5], has(b, cfg.map_src[5]));
+                set_analog(p, kAn[6], has(b, cfg.map_src[8])); set_analog(p, kAn[7], has(b, cfg.map_src[9]));
+                if (has(b, cfg.map_src[6])) p.buttons |= XB_START;
+                if (has(b, cfg.map_src[7])) p.buttons |= XB_BACK;
+                if (has(b, cfg.map_src[10])) p.buttons |= XB_LEFT_THUMB;
+                if (has(b, cfg.map_src[11])) p.buttons |= XB_RIGHT_THUMB;
+            } else {
             face(has(b, SW_A), has(b, SW_B), has(b, SW_X), has(b, SW_Y));
             shoulders(has(b, SW_L), has(b, SW_R), has(b, SW_ZL), has(b, SW_ZR));
             if (has(b, SW_UP)) p.buttons |= XB_DPAD_UP;
@@ -85,6 +97,11 @@ XboxPad map_pad(const SwitchPadState& in, const InputConfig& cfg) {
             if (has(b, SW_MINUS)) p.buttons |= XB_BACK;
             if (has(b, SW_STICK_L)) p.buttons |= XB_LEFT_THUMB;
             if (has(b, SW_STICK_R)) p.buttons |= XB_RIGHT_THUMB;
+            }
+            if (has(b, SW_UP)) p.buttons |= XB_DPAD_UP;
+            if (has(b, SW_DOWN)) p.buttons |= XB_DPAD_DOWN;
+            if (has(b, SW_LEFT)) p.buttons |= XB_DPAD_LEFT;
+            if (has(b, SW_RIGHT)) p.buttons |= XB_DPAD_RIGHT;
             const StickOut l = map_stick(in.lx, in.ly, cfg.left);
             const StickOut r = map_stick(in.rx, in.ry, cfg.right);
             p.lx = l.x; p.ly = l.y; p.rx = r.x; p.ry = r.y;

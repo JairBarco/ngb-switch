@@ -131,6 +131,22 @@ card to the Mac before the next run overwrites them (`diag.json` and `diag.log` 
 - **Pass:** the changed values are there after the restart; the docked and handheld profiles switch on the mode
   change; the corrupt file is kept as `.bad` and the app starts with defaults.
 
+## 7b. Controls layouts, quality presets, frame-time readout (ADR 0029)
+
+- **Run (each layout, on a Pro Controller and on handheld Joy-Cons):** open the overlay with Minus + R, Input page, pick Switch, then
+  Xbox, Classic, Custom (set Xbox Y to ZR and check the diagram). Close the overlay and press every face button, L, R, ZL, ZR, Plus,
+  Minus and both stick clicks in a game menu where the effect is visible. Reopen with Minus + R while Custom is active. Edit the
+  Custom table so Minus is Xbox A: the chord must still open and close the menu.
+- **Run (each preset, docked and handheld):** Graphics page, pick Performance, Balanced, Quality; for each turn the frame-time readout
+  on and play one minute in a busy area. Record the fps shown (average and P99) and whether it says "within budget". Try Enhanced:
+  it must refuse until the readout has shown headroom (expected: refuses while the build reports no work time).
+- **Look for:** the layout applies without a restart; the diagram matches what the buttons do; the preset row reads Custom after
+  you change one value; resolution presets show the 10 s keep-or-revert dialog; `settings.toml` has `layout_preset`, `[controls]`
+  and `frame_time_hud`.
+- **Attach:** `settings.toml`, `boot-ui.log`, a photo of the readout per preset (no game content beyond the screen photo you keep).
+- **Pass:** every layout matches its diagram on both controllers; the chord works under every layout; each preset's fps and P99 are
+  recorded; no preset changes by itself.
+
 ## 8. Saves (M2/M4)
 
 - **Run:** the atomic SD write already ran in items 1 and 2 (`diag.json`). Power the console off and on, and open
@@ -189,6 +205,25 @@ card to the Mac before the next run overwrites them (`diag.json` and `diag.log` 
 Record results in a PR as text and photos; update the statuses in [OPEN_QUESTIONS.md](OPEN_QUESTIONS.md) and
 [ROADMAP.md](ROADMAP.md) from the answers (the owner decides; agents only record).
 
+## 11. Performance strategy v2: console-only measurements (ADR 0030)
+
+These need a game build that reaches gameplay; run them when item 9 passes M4. Stock clocks unless stated, both
+handheld and docked, overclock setting Off. Share only the CSV and text logs (frame times, counters, clocks), never
+profiles with symbol names, the function order file or the pipeline cache.
+
+| What | How | Decides |
+|---|---|---|
+| ×10 host-to-A57 factor (PERF-2) on the gameplay window | game NRO with `NGB_PERF=1`, the same scripted window; guest-thread ms per frame | the (E) column of ADR 0030 |
+| Register promotion and NEON A/Bs (b, f) | two NROs differing only in the option; guest ms per frame | keep or downgrade items 4-5 |
+| Function order and PGO A/Bs (c) | NRO with and without the order file; then a PGO build from a console profile | item 7 |
+| Horizon MMIO fault cost (MEM-1) | `ngb-diag` `probe_mmio_fault` and #92 on/off | how much #92 saves on the console |
+| 4 GiB window, big pages, lazy commit (BENCH-1, n) | `ngb-diag`; guest ms with and without big pages | item 16 |
+| GPU ms per preset at 307.2 / 460.8 / 768 MHz (i, k, l) | renderer GPU timestamps (×1.627 ns) | preset defaults, item 19 |
+| Pipeline prewarm time at first run, and in-frame compiles after it (i) | `RENDERER_STATS` pipeline counters | item 6 (target: 0 in-frame compiles) |
+| zpack decode cost while streaming (m, ZPACK-1) | I/O worker CPU % in gameplay | item 11 |
+| 30/60 pacing (P99, frames over 33.3 / 50 ms), IMMEDIATE + pacer vs FIFO interval 2 | 10 s rolling frame log | item 9 |
+| Input-to-photon latency | high-speed phone camera on a button press, 20 presses | item 9 |
+| 30-minute handheld soak (Erista and Mariko if available) | clocks, temperature, battery % per hour, frame times | thermal notes; never an automatic quality change |
 
 ## Overclock (optional) setting
 

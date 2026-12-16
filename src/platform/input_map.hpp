@@ -56,7 +56,13 @@ struct StickCurve {
     double exponent = 1.0;   // response: out = t^exponent after rescale; 1 linear, >1 softer near centre, clamped 0.5..3
 };
 
+// Table mapping (ADR 0029): the Switch button bits that drive each Xbox input, in the order A B X Y Black White Start Back
+// LT RT LThumb RThumb (settings::XboxInput). Applies to the full pad styles; a single Joy-Con keeps its reduced mapping.
+constexpr int kMapInputs = 12;
+
 struct InputConfig {
+    bool use_map = false;               // false: the legacy layout/shoulders fields decide (tests, ngb-diag)
+    uint64_t map_src[kMapInputs] = {};  // SwBtn bit per Xbox input when use_map
     FaceLayout layout = FaceLayout::XboxPosition;
     ShoulderMode shoulders = ShoulderMode::BlackWhiteOnShoulders;
     StickCurve left, right;

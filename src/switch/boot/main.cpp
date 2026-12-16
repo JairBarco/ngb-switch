@@ -20,6 +20,7 @@
 #include <atomic>
 #include <functional>
 #include <mutex>
+#include <chrono>
 #include <cstdio>
 #include <memory>
 #include <string>
@@ -390,6 +391,14 @@ int main(int argc, char** argv) {
         const u64 t = now_ms();
         const int dt = static_cast<int>(t - last > 100 ? 100 : t - last);
         last = t;
+        {
+            // Frame-time readout (ADR 0029): present-to-present interval at microsecond resolution. work_ms stays 0 until the
+            // render thread reports its CPU/GPU time, so the Enhanced preset's headroom gate cannot open yet (perf follow-up).
+            static auto prev_frame = std::chrono::steady_clock::now();
+            const auto now_f = std::chrono::steady_clock::now();
+            session.ctl().push_frame(std::chrono::duration<double, std::milli>(now_f - prev_frame).count());
+            prev_frame = now_f;
+        }
 
         const present::OutputMode m = console_mode();
         if (m != pres->mode()) {

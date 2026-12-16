@@ -339,3 +339,23 @@ On the M1 (local, heavily loaded machine, load average 57) the directions are th
 minima), ctx spill/args 2.08 on R4, TLS slower than the global on R4 (unlike the gcc runner, where Linux initial-exec TLS
 is as cheap as a global).
 
+
+## 12. Gameplay shape measurements for ADR 0030 (host and arm64 proxy, 2026-12-16)
+
+Method and rules: [ADR 0030](../adr/0030-performance-strategy-v2.md) "Measurements". **(H)** local host harness on the
+founder's lift (Chapter 1 gameplay, the #87 window, `NGB_PERF=1`, Apple M1 under load), **(P)** synthetic proxy. Only
+aggregate counts and shares; scripts, profiles and the lift stay in `~/ngb-local`.
+
+| Measure | Result |
+|---|---|
+| Guest-thread busy time (sample, 1 ms, 20 s) (H) | lifted 55.5 %, push-buffer parse 22.6 %, MMIO signal path 14.6 %, other 7 % |
+| Concentration of lifted self samples (H) | 38 functions = 50 %, 121 = 80 %, 200 = 92 % (of 11,557); hottest 3.8 % |
+| Sample-weighted instruction mix of hot lifted code (H) | integer 45 %, branch 13 %, call/ret 7 %, SSE scalar 15 %, SSE packed 12 %, x87 7.5 %; 1.0 guest memory operand per instruction |
+| Lifted time in FP/SIMD-heavy functions (> 20 % FP/SIMD) / x87-bearing (> 5 % x87) (H) | 53 % / 22 % |
+| Static census of the lift (H) | SSE scalar 26.8 %, SSE packed 8.7 %, x87 4.3 %, transcendental 0.4 % of tagged instructions; 2,037 indirect-call sites, 0 guarded arms |
+| A64 code of one lifted object, Apple clang `-O2` (H) | 54 % loads or stores; 3.9 per guest memory operand |
+| SSE shape, XMM in the register block with per-lane loops = 1.00x (P; gcc 13 arm64 VM / clang) | locals as unions 0.61-0.70x / 0.81-0.96x; live-out publish only 0.75x / 1.16x; **vector-typed locals 1.56-1.66x / 1.55x**; checksums identical |
+| Render thread, renderer on (H, lower bound: state before 250 s missing) | 15.0 ms CPU per frame, FF transform 8.5 ms, 220 of 234 draws fixed-function, 30 MB vertex upload, 8 submits; slowest pipeline compile 382 ms |
+
+Reading: register traffic, not guest memory, dominates the A64 code; vectors pay only as vector-typed locals, which
+gcc keeps in registers and per-lane unions it does not.

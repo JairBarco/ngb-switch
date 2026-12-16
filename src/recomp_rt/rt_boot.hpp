@@ -58,6 +58,7 @@ struct BootReport {
     std::string nv2a;                // NV2A pusher/puller counts (one line)
     std::string usb;                 // USB controller and gamepad counts (one line)
     uint64_t mmio_faults = 0;        // accesses served by the fault handler
+    uint64_t mmio_direct = 0;        // classified MMIO accesses served without a fault (ngb_rt.h, PERF-11)
     uint64_t usb_accesses = 0;       // register accesses to the USB controller stubs
     uint64_t icall_misses = 0, untranslated = 0, debug_prints = 0;
     int bound_slots = 0;
