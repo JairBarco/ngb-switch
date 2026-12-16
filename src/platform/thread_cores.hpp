@@ -38,4 +38,11 @@ struct CorePlan {
 // available core with the fewest roles on it (lowest id wins ties). An empty mask means no pinning.
 CorePlan plan_cores(std::uint64_t available_mask, const CoreRequest& want);
 
+// Audio thread (ADR 0027, decision AUD-3): it shares the presenter's core (PLATFORM_LAYER.md section 7 proposal: audio,
+// input and presenter on core 2), at a higher priority than the 0x2C threads so its 5 ms blocks preempt the presenter,
+// which mostly waits on vsync. Not a fourth ThreadRole: the three busy threads keep their own cores.
+constexpr int kAudioThreadPriority = 0x2B;
+// The audio thread's core: the presenter's, else the guest's, else -1 (unpinned).
+int audio_core(const CorePlan& plan);
+
 }  // namespace ngb::platform
