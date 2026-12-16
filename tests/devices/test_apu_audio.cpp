@@ -150,6 +150,33 @@ TEST(adpcm_buffer_voice_plays_through_the_vp) {
     CHECK(r.audio.mixer().adpcm_blocks() >= 2);
 }
 
+TEST(stereo_adpcm_interleaves_four_byte_groups_low_nibble_first) {
+    // Xbox ADPCM stereo (xboxdevwiki Xbox_ADPCM, MS IMA layout; PC-3 still unverified against a real stream):
+    // header L, header R, then 4-byte groups alternating L, R. Left carries nibbles 7, 7, F, 0; right stays at 500.
+    Rig r;
+    uint8_t* b = g_ram + kData;
+    std::memset(b, 0, 72);
+    b[4] = uint8_t(500); b[5] = uint8_t(500 >> 8);  // right header predictor 500, index 0
+    b[8] = 0x77; b[9] = 0x0F;                       // first left group
+    r.voice(71, Rig::fmt(2, 0, true, false, 2), 0, 0, 63, 0, kFront, kBoth);
+    r.run(1);
+    CHECK(r.cap.frames() == 32);
+    for (int i = 0; i < 5; ++i) CHECK(r.cap.l(i) == kAdpcmExpect[i] && r.cap.r(i) == 500);
+}
+
+TEST(voice_pages_outside_guest_ram_mix_as_silence) {
+    // An SGE entry pointing past guest RAM: every fetch misses the RamView, nothing is read out of bounds (ASan).
+    Rig r;
+    r.m(Apu::kMInbufSge, 0);
+    r.m(Apu::kMInbufSgeOffset, 0xFFFFF000u);
+    adpcm_block(g_ram + kData, 0, 0, {0x77, 0x0F});
+    r.voice(72, Rig::fmt(1, 1, false, true, 1), 0, 0, 2047, 0, kFront, kBoth);   // PCM16, page 0 unmapped
+    r.voice(73, Rig::fmt(2, 0, true, true, 2), 0, 0, 127, 0, kFront, kBoth);     // stereo ADPCM, same page
+    r.run(4);
+    CHECK(r.cap.frames() == 128);
+    for (size_t i = 0; i < r.cap.frames(); ++i) CHECK(r.cap.l(i) == 0 && r.cap.r(i) == 0);
+}
+
 TEST(pcm16_volume_in_millibels_and_mixbins) {
     CHECK(dev::ApuMixer::attenuation_to_mb(0) == 0);
     CHECK(dev::ApuMixer::attenuation_to_mb(64) == -100);     // 1 dB = 64 steps of 1/64 dB = 100 mB
