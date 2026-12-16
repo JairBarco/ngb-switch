@@ -70,7 +70,12 @@ recreation shows a stale frame and the upload cost (one 8 MB copy per docked fra
 ## 5. Milestones
 Lines `NGB_HELLO <NAME> <detail>` on stdout (nxlink), `svcOutputDebugString` and the SD log:
 `START`, `VK_DEVICE_OK` + `VK_CAPS` (Vulkan build), `VK_DEVICE_FAIL` (Vulkan build, fallback) or `VK_DEVICE_SKIPPED` (plain
-build), `DISPLAY_OK`, `CLEAR_OK`, `BUTTON_READ`, `MODE_CHANGE`, `EXIT_REQUESTED`, `EXIT_OK`, or `FAIL` with the failing step.
+build), `DISPLAY_OK`, `CLEAR_OK`, `BUTTON_READ`, `MODE_CHANGE`, `EXIT_REQUESTED`, `EXIT_OK`, or `FAIL` with the failing step. M6 adds `SETTINGS_LOADED` (path, ok,
+warnings, whether a corrupt file was kept as `.bad`), `SETTINGS_APPLIED` (mode and resolved sizes, after an edit or a dock change),
+`SETTINGS_SAVED`, `OVERLAY_OPEN`/`OVERLAY_CLOSE` and, in the game NRO only, `GAME_PAUSE` and `BOOT_DONE`. The game NRO writes the
+same lines to `<root>/boot-ui.log` and uses `src/switch/present/display_stack.*` (the backend choice above) like the hello NRO.
+Both Vulkan and framebuffer backends take the finished RGBA frame through `Backend::submit`, so the overlay is composited over the
+game frame on the CPU (`Presenter::present_over`) before either backend sees it; a GPU-side composite is follow-up F3.
 
 ## 6. Results
 - Host: `make -C src/present test`, golden images `tests/present/golden/hello-{handheld,docked,overlay-open}.png` and the
