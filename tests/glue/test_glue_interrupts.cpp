@@ -281,3 +281,233 @@ TEST(vblank_cadence_holds_under_replay) {
     }
     CHECK(runs >= 2);
 }
+
+// ---------------------------------------------------------------------------------------------------------------------
+// IRQL at service points (KINT-3, SCHEDULER.md section 4a): an interrupt is delivered only above the current IRQL,
+// DPCs and thread switches only below DISPATCH_LEVEL, and what was held back is delivered when the IRQL is lowered.
+// ---------------------------------------------------------------------------------------------------------------------
+namespace {
+constexpr uint8_t kDispatch = 2;
+
+std::string log_tail(const Env& e) {  // the log without the time column
+    std::string got;
+    for (const auto& l : e.log) got += l.substr(l.find(' ') + 1) + "\n";
+    return got;
+}
+}  // namespace
+
+TEST(irql_holds_an_isr_back_and_lowering_delivers_it) {
+    std::string first;
+    uint64_t first_hash = 0;
+    FOR_EACH_BACKEND(b) {
+        Env e(b);
+        Nv2a gpu;
+        gpu.set_irq_sink(&e.a.irq_sink());
+        Driver d(e, gpu);
+        const RunResult r = e.boot([&](ngb_guest_ctx& c, const uint32_t*, uint32_t) -> uint32_t {
+            d.init();
+            CHECK(e.k.KeConnectInterrupt(d.intr) == 1);
+            CHECK(e.s.interrupt_irql(kNv2aLevel) == d.irql);  // the vector masks at its KINTERRUPT's IRQL
+            // Raised to the ISR's own IRQL (24): its line rises, service points pass, nothing runs.
+            CHECK(e.k.KfRaiseIrql(d.irql) == 0);
+            CHECK(e.k.mem.rd8(c.fs_base + 0x24) == d.irql);  // the thread's KPCR.Irql follows
+            gpu.raise_vblank();
+            e.k.KeStallExecutionProcessor(500);
+            CHECK(e.s.yield() == 0x40000024);  // no yield at raised IRQL
+            e.k.KeQueryInterruptTime();
+            CHECK(d.isr_calls == 0 && e.a.line(kNv2aLevel));
+            e.note("lower to dispatch");
+            e.k.KfLowerIrql(kDispatch);  // 24 > 2: the ISR runs inside this call; its DPC does not
+            CHECK(d.isr_calls == 1 && d.dpc_calls == 0);
+            e.k.KeStallExecutionProcessor(500);
+            CHECK(d.dpc_calls == 0);
+            e.note("lower to passive");
+            e.k.KfLowerIrql(0);  // the DPC runs inside this call
+            CHECK(d.dpc_calls == 1);
+            CHECK(e.k.mem.rd8(c.fs_base + 0x24) == 0);
+            CHECK(d.wait() == st::WAIT_0);  // already set by the DPC
+            // At DISPATCH_LEVEL an interrupt above it is not held back (only its DPC is).
+            CHECK(e.k.KeRaiseIrqlToDpcLevel() == 0);
+            gpu.raise_vblank();
+            e.s.yield();
+            CHECK(d.isr_calls == 2 && d.dpc_calls == 1);
+            e.k.KfLowerIrql(0);
+            CHECK(d.dpc_calls == 2 && d.wait() == st::WAIT_0);
+            CHECK(e.k.KeDisconnectInterrupt(d.intr) == 1);
+            return 0;
+        });
+        CHECK(r == RunResult::AllExited);
+        const std::string expect = "lower to dispatch\nisr irql=24 in_dpc=0 pmc=0x01000000\nisr queued=1 dpcs_run=0\n"
+                                   "lower to passive\ndpc irql=2 in_dpc=1\n"
+                                   "isr irql=24 in_dpc=0 pmc=0x01000000\nisr queued=1 dpcs_run=1\ndpc irql=2 in_dpc=1\n";
+        const std::string got = log_tail(e);
+        CHECK(got == expect);
+        if (got != expect) std::printf("%s", e.joined().c_str());
+        const auto& ss = e.s.stats();
+        CHECK(ss.irql_deferred_isrs >= 1 && ss.irql_deferred_dpcs >= 1 && ss.irql_lower_services >= 3);
+        CHECK(e.k.KeGetCurrentIrql() == 0);
+        CHECK(e.g.ctx_mismatch == 0 && e.g.bad_calls == 0 && e.fatals.empty() && e.errors.empty());
+        const uint64_t h = ngb::sched::trace_hash(e.s.trace().records());
+        if (first.empty()) { first = e.joined(); first_hash = h; }
+        CHECK(e.joined() == first && h == first_hash);
+    }
+}
+
+TEST(irql_dispatch_holds_dpcs_and_thread_switches_until_lowered) {
+    std::string first;
+    uint64_t first_hash = 0;
+    FOR_EACH_BACKEND(b) {
+        Env e(b);
+        const uint32_t ready = e.buf(0x10), go = e.buf(0x10), dpc = e.buf(0x20);
+        const uint32_t dpc_va = e.g.add([&](ngb_guest_ctx&, const uint32_t*, uint32_t) -> uint32_t {
+            e.note("dpc irql=" + std::to_string(e.k.KeGetCurrentIrql()));
+            return 0;
+        });
+        const uint32_t hi_va = e.g.add([&](ngb_guest_ctx&, const uint32_t*, uint32_t) -> uint32_t {
+            e.k.KeSetPriorityThread(e.k.KeGetCurrentThread(), 20);
+            e.k.KeSetEvent(ready, 0, 0);
+            CHECK(e.k.KeWaitForSingleObject(go, 0, 0, 0, 0) == st::WAIT_0);
+            e.note("high thread irql=" + std::to_string(e.k.KeGetCurrentIrql()));
+            return 0;
+        });
+        const RunResult r = e.boot([&](ngb_guest_ctx&, const uint32_t*, uint32_t) -> uint32_t {
+            e.k.KeInitializeEvent(ready, 1, 0);
+            e.k.KeInitializeEvent(go, 1, 0);
+            e.k.KeInitializeDpc(dpc, dpc_va, 0);
+            uint32_t h = 0;
+            CHECK(e.a.start_thread(hi_va, 0, h) == st::SUCCESS);
+            CHECK(e.k.KeWaitForSingleObject(ready, 0, 0, 0, 0) == st::WAIT_0);  // the high thread now waits on go
+            CHECK(e.k.KeRaiseIrqlToDpcLevel() == 0);
+            e.note("raised");
+            CHECK(e.k.KeInsertQueueDpc(dpc, 1, 2) == 1);
+            e.k.KeSetEvent(go, 0, 0);  // readies a priority-20 thread: no switch at DISPATCH_LEVEL
+            e.k.KeStallExecutionProcessor(30'000);  // 30 ms: past a whole quantum
+            e.s.yield();
+            e.note("still here");
+            e.k.KfLowerIrql(0);  // DPC first, then the held-back switch, both inside this call
+            e.note("lowered");
+            CHECK(e.k.NtClose(h) == st::SUCCESS);
+            return 0;
+        });
+        CHECK(r == RunResult::AllExited);
+        const std::string expect = "raised\nstill here\ndpc irql=2\nhigh thread irql=0\nlowered\n";
+        const std::string got = log_tail(e);
+        CHECK(got == expect);
+        if (got != expect) std::printf("%s", e.joined().c_str());
+        CHECK(e.s.stats().irql_deferred_switches >= 1 && e.s.stats().irql_deferred_dpcs >= 1);
+        CHECK(e.fatals.empty() && e.errors.empty());
+        const uint64_t h = ngb::sched::trace_hash(e.s.trace().records());
+        if (first.empty()) { first = e.joined(); first_hash = h; }
+        CHECK(e.joined() == first && h == first_hash);
+    }
+}
+
+TEST(synchronize_execution_is_not_interrupted_by_its_own_isr) {
+    FOR_EACH_BACKEND(b) {
+        Env e(b);
+        Nv2a gpu;
+        gpu.set_irq_sink(&e.a.irq_sink());
+        Driver d(e, gpu);
+        e.k.guest_call = [&](uint32_t routine, const uint32_t* a, uint32_t n) {
+            return e.g.call(*ngb_guest_cur, routine, a, n);
+        };
+        uint32_t spins = 0;
+        const uint32_t sync_va = e.g.add([&](ngb_guest_ctx&, const uint32_t* a, uint32_t n) -> uint32_t {
+            CHECK(n == 1 && a[0] == 0x77);
+            CHECK(e.k.KeGetCurrentIrql() == d.irql);
+            gpu.raise_vblank();  // the device interrupts while the routine owns its state
+            e.k.KeStallExecutionProcessor(100);
+            e.s.yield();
+            // A spin at the ISR's IRQL waiting for that ISR would hang the console; here each pause returns.
+            for (spins = 0; spins < 20 && d.isr_calls == 0; ++spins) CHECK(e.s.spin_wait(100'000) == 0);
+            e.note("sync done isr=" + std::to_string(d.isr_calls));
+            return 1;
+        });
+        const RunResult r = e.boot([&](ngb_guest_ctx&, const uint32_t*, uint32_t) -> uint32_t {
+            d.init();
+            CHECK(e.k.KeConnectInterrupt(d.intr) == 1);
+            CHECK(e.k.KeSynchronizeExecution(d.intr, sync_va, 0x77) == 1);
+            e.note("returned isr=" + std::to_string(d.isr_calls));  // delivered on the way out
+            CHECK(d.wait() == st::WAIT_0);
+            CHECK(e.k.KeDisconnectInterrupt(d.intr) == 1);
+            return 0;
+        });
+        CHECK(r == RunResult::AllExited);
+        CHECK(spins == 20 && d.isr_calls == 1 && d.dpc_calls == 1);
+        CHECK(e.s.stats().spin_waits_raised == 20);
+        const std::string got = log_tail(e);
+        CHECK(got.find("sync done isr=0\nisr irql=24") == 0);
+        CHECK(got.find("returned isr=1\n") != std::string::npos);
+        CHECK(e.fatals.empty() && e.errors.empty());
+    }
+}
+
+// Busy-waits at raised IRQL (the #67 spin hook) never block forever: an ISR above the IRQL still ends the spin; a
+// spin for a DPC or a lower thread keeps returning (the console would spin too) until the IRQL drops; a blocking wait
+// at DISPATCH_LEVEL (a bug check on NT) is logged once and blocks, keeping the thread's IRQL across the switch.
+TEST(raised_spin_waits_and_waits_never_deadlock) {
+    std::string first;
+    uint64_t first_hash = 0;
+    FOR_EACH_BACKEND(b) {
+        Env e(b);
+        Nv2a gpu;
+        gpu.set_irq_sink(&e.a.irq_sink());
+        ngb::glue::VblankSource vbl(e.s, gpu);
+        Driver d(e, gpu);
+        const uint32_t dpc = e.buf(0x20), ev = e.buf(0x10);
+        uint32_t flag = 0;
+        const uint32_t dpc_va = e.g.add([&](ngb_guest_ctx&, const uint32_t*, uint32_t) -> uint32_t {
+            flag = 1;
+            return 0;
+        });
+        const uint32_t other_va = e.g.add([&](ngb_guest_ctx&, const uint32_t*, uint32_t) -> uint32_t {
+            e.note("other irql=" + std::to_string(e.k.KeGetCurrentIrql()));
+            e.k.KeSetEvent(ev, 0, 0);
+            return 0;
+        });
+        const RunResult r = e.boot([&](ngb_guest_ctx&, const uint32_t*, uint32_t) -> uint32_t {
+            d.init();
+            CHECK(e.k.KeConnectInterrupt(d.intr) == 1);
+            e.k.KeInitializeDpc(dpc, dpc_va, 0);
+            e.k.KeInitializeEvent(ev, 1, 0);
+            CHECK(vbl.start());
+            // 1. At DISPATCH_LEVEL, spinning for the vblank ISR (IRQL 24): the device timer still fires.
+            e.k.KeRaiseIrqlToDpcLevel();
+            uint32_t n = 0;
+            while (d.isr_calls == 0 && n < 1000) { e.s.spin_wait(100'000); ++n; }
+            e.note("isr while raised: " + std::to_string(d.isr_calls) + " dpc " + std::to_string(d.dpc_calls));
+            // 2. Spinning for a DPC at DISPATCH_LEVEL: bounded pauses, the DPC stays queued until the IRQL drops.
+            CHECK(e.k.KeInsertQueueDpc(dpc, 0, 0) == 1);
+            for (n = 0; n < 50 && !flag; ++n) e.s.spin_wait(100'000);
+            e.note("spun " + std::to_string(n) + " flag " + std::to_string(flag));
+            e.k.KfLowerIrql(0);
+            e.note("lowered flag " + std::to_string(flag) + " dpc " + std::to_string(d.dpc_calls));
+            vbl.stop();
+            // 3. A blocking wait at DISPATCH_LEVEL for another thread: logged, blocks, resumes at its IRQL.
+            uint32_t h = 0;
+            CHECK(e.a.start_thread(other_va, 0, h) == st::SUCCESS);
+            e.k.KeRaiseIrqlToDpcLevel();
+            CHECK(e.k.KeWaitForSingleObject(ev, 0, 0, 0, 0) == st::WAIT_0);
+            e.note("woke irql=" + std::to_string(e.k.KeGetCurrentIrql()));
+            e.k.KfLowerIrql(0);
+            CHECK(e.k.NtClose(h) == st::SUCCESS);
+            CHECK(e.k.KeDisconnectInterrupt(d.intr) == 1);
+            return 0;
+        });
+        CHECK(r == RunResult::AllExited);
+        const std::string expect = "isr irql=24 in_dpc=0 pmc=0x01000000\nisr queued=1 dpcs_run=0\n"
+                                   "isr while raised: 1 dpc 0\nspun 50 flag 0\n";
+        const std::string got = log_tail(e);
+        CHECK(got.find(expect) == 0);
+        if (got.find(expect) != 0) std::printf("%s", e.joined().c_str());
+        CHECK(got.find("lowered flag 1 dpc ") != std::string::npos);
+        CHECK(got.find("other irql=0\nwoke irql=2\n") != std::string::npos);
+        CHECK(e.a.stats().raised_waits == 1 && e.s.stats().raised_blocks == 1);
+        CHECK(e.errors.size() == 1 && e.saw_error("blocks at IRQL 2"));
+        CHECK(e.s.stats().spin_waits_raised >= 51);
+        CHECK(e.fatals.empty());
+        const uint64_t h = ngb::sched::trace_hash(e.s.trace().records());
+        if (first.empty()) { first = e.joined(); first_hash = h; }
+        CHECK(e.joined() == first && h == first_hash);
+    }
+}
