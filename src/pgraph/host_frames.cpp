@@ -246,6 +246,9 @@ std::string HostFrames::summary() const {
                   (unsigned long long)impl_->flips, (unsigned long long)c.full_waits, c.full_wait_us / 1e3,
                   impl_->readback_all ? " readback=every-flip" : impl_->gpu_presenter ? " present=zero-copy" : " present=snapshot");
     out += t;
+    std::snprintf(t, sizeof t, "\npgraph: tap batch_max_ms=%.1f slow_batches=%llu first_drop_batch=%llu",
+                  c.batch_max_us / 1e3, (unsigned long long)c.slow_batches, (unsigned long long)c.first_drop_batch);
+    out += t;
     std::snprintf(t, sizeof t, "\npgraph: overlay chord_frame=%u opened=%llu open_frames=%llu open_written=%llu",
                   impl_->chord_frame, (unsigned long long)impl_->overlay_opened,
                   (unsigned long long)impl_->overlay_open_frames, (unsigned long long)impl_->overlay_open_written);
