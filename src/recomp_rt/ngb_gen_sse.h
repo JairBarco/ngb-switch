@@ -419,9 +419,13 @@ static inline void ngb_v_store_half(uint32_t addr, ngb_v4f src, int high)
 #define NGB_V_FROM_REG(x) ngb_x2v(x)
 #define NGB_V_TO_REG(v) ngb_v2x(v)
 
+#endif /* NGB_GEN_SSE_H */
+
 /* ---- the generated code's names (item 4), RecompXmm in and out ---------------------------------------------- */
-/* Defined when the includer asks (the prelude does on AArch64, after renaming the generated header's own). */
-#if defined(NGB_SSE_DEFINE_XMM) && NGB_SSE_DEFINE_XMM
+/* Defined when the includer asks (the prelude does on AArch64, after renaming the generated header's own); outside
+ * the include guard, so a generated header that included this file first still gets them from the prelude. */
+#if defined(NGB_SSE_DEFINE_XMM) && NGB_SSE_DEFINE_XMM && !defined(NGB_GEN_SSE_XMM_DONE)
+#define NGB_GEN_SSE_XMM_DONE 1
 #define NGB_SSE_X(e) ngb_v2x(e)
 #define XMM_ADD(a, b) NGB_SSE_X(NGB_V_ADD(a, b))
 #define XMM_SUB(a, b) NGB_SSE_X(NGB_V_SUB(a, b))
@@ -449,6 +453,4 @@ static inline void ngb_v_store_half(uint32_t addr, ngb_v4f src, int high)
 #define XMM_MOVE_HIGH_TO_LOW(a, b) NGB_SSE_X(NGB_V_MOVE_HIGH_TO_LOW(a, b))
 #define XMM_MEM(addr) NGB_SSE_X(NGB_V_MEM(addr))
 #define XMM_STORE(addr, v) NGB_V_STORE(addr, v)
-#endif
-
 #endif
