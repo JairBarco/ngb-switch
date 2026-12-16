@@ -70,7 +70,7 @@ TEST(roundtrip_modified) {
 
 TEST(output_has_comments_and_version) {
     std::string t = to_toml(Settings());
-    CHECK(t.find("config_version = 4") != std::string::npos);
+    CHECK(t.find("config_version = 5") != std::string::npos);
     CHECK(t.find("# anisotropic") != std::string::npos);
     CHECK(t.find("[docked]") != std::string::npos && t.find("[handheld]") != std::string::npos);
 }
@@ -356,7 +356,7 @@ TEST(load_recovers_interrupted_save_states) {
 
 TEST(v3_defaults) {
     Settings s;
-    CHECK(kConfigVersion == 4);
+    CHECK(kConfigVersion == 5);
     CHECK(!s.general.overlay_large_text && !s.general.overlay_high_contrast);
     CHECK(s.general.overlay_chord.empty());
     CHECK(std::string(kDefaultOverlayChord) == "minus+r");
@@ -457,7 +457,7 @@ TEST(migrate_v2_to_v3) {
     CHECK(!r.settings.docked.vsync && r.settings.general.performance_overlay);
     CHECK(!r.settings.general.overlay_large_text && r.settings.general.overlay_chord.empty());
     LoadResult again = load_from_string(to_toml(r.settings));
-    CHECK(again.diag.warnings.empty() && !again.diag.migrated && again.diag.file_version == 4);
+    CHECK(again.diag.warnings.empty() && !again.diag.migrated && again.diag.file_version == kConfigVersion);
     CHECK(again.settings.docked.fps_mode == FpsMode::Present30);
     // Invalid old value: default plus one warning; the old key is not reported a second time as unknown.
     LoadResult bad = load_from_string("config_version = 2\n[docked]\nfps_cap = 45\n");
@@ -466,6 +466,42 @@ TEST(migrate_v2_to_v3) {
     // v1 goes through both steps: fps_limit -> fps_cap -> fps_mode.
     LoadResult v1 = load_from_string("config_version = 1\n[graphics]\nfps_limit = 60\n");
     CHECK(v1.diag.migrated && v1.settings.docked.fps_mode == FpsMode::Fps60 && !has_warning(v1.diag, "unknown key"));
+}
+
+TEST(game_language_setting_and_v4_migration) {
+    Settings d;
+    CHECK(d.general.game_language == GameLanguage::Auto);
+    CHECK(load_from_string(to_toml(d)).settings.general.game_language == GameLanguage::Auto);
+    // A v4 file has no key: default auto, migrated, no warning.
+    LoadResult v4 = load_from_string("config_version = 4\n[general]\nhud = false\n");
+    CHECK(v4.diag.ok() && v4.diag.migrated && v4.diag.warnings.empty());
+    CHECK(v4.settings.general.game_language == GameLanguage::Auto && !v4.settings.general.hud);
+    // Every choice round-trips; an unknown one falls back with a warning.
+    for (int i = 0; i <= 9; ++i) {
+        Settings s;
+        s.general.game_language = static_cast<GameLanguage>(i);
+        LoadResult r = load_from_string(to_toml(s));
+        CHECK(r.diag.warnings.empty() && r.settings.general.game_language == s.general.game_language);
+    }
+    LoadResult bad = load_from_string("config_version = 5\n[general]\ngame_language = \"klingon\"\n");
+    CHECK(bad.settings.general.game_language == GameLanguage::Auto && has_warning(bad.diag, "game_language"));
+}
+
+TEST(game_language_mapping_table) {
+    // libnx SetLanguage -> Xbox XC_LANGUAGE (1 English 2 Japanese 3 German 4 French 5 Spanish 6 Italian 7 Korean 8 Chinese 9 Portuguese)
+    const int expect[18] = {2, 1, 4, 3, 6, 5, 8, 7, 1, 9, 1, 8, 1, 4, 5, 8, 8, 9};
+    General g;
+    for (int c = 0; c < 18; ++c) CHECK(xbox_language_id(g, c) == static_cast<uint32_t>(expect[c]));
+    CHECK(xbox_language_id(g, 99) == 1 && xbox_language_id(g, -1, "C") == 1);
+    CHECK(xbox_language_id(g, -1, "ja_JP.UTF-8") == 2 && xbox_language_id(g, -1, "pt-BR") == 9 && xbox_language_id(g, -1, "zh_CN") == 8);
+    CHECK(xbox_language_id(g, -1, "DE_de@euro") == 3 && xbox_language_id(g, -1, nullptr) >= 1 && xbox_language_id(g, -1, "xx") == 1);
+    // An explicit choice beats the system language.
+    g.game_language = GameLanguage::Korean;
+    CHECK(xbox_language_id(g, 0) == 7 && resolve_game_language(g, 3) == GameLanguage::Korean);
+    for (int i = 1; i <= 9; ++i) {
+        g.game_language = static_cast<GameLanguage>(i);
+        CHECK(xbox_language_id(g, 1) == static_cast<uint32_t>(i));
+    }
 }
 
 int main() {

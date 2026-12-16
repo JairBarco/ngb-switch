@@ -86,6 +86,13 @@ public:
     // KeIsExecutingDpc: true while a guest DPC routine runs (the real adapter; the stub has no DPC context).
     virtual bool in_dpc() const { return false; }
 
+    // IRQL of the one guest CPU (KERNEL_SHIM.md section 9a, KINT-3). The scheduler side owns it: it is saved per
+    // thread across switches and gates delivery (an interrupt only above it, DPCs and thread switches only below
+    // DISPATCH_LEVEL). set_irql to a lower value is a service point: what the old IRQL held back is delivered inside
+    // the call (and, below DISPATCH_LEVEL, a held-back switch may happen there), as NT's KfLowerIrql.
+    virtual uint8_t irql() const = 0;
+    virtual void set_irql(uint8_t irql) = 0;
+
     // Interrupts (KERNEL_SHIM.md section 9a). The shim keeps the KINTERRUPT objects in guest memory and the
     // connected/enabled table per bus interrupt level (Kernel::interrupt_object); the scheduler side owns the device
     // line levels and calls the guest ISR at a scheduler service point. The shim calls this after any change to

@@ -225,6 +225,7 @@ int run(const BootOptions& opt, BootReport& rep) {
     // 1. Guest space, kernel, scheduler.
     rep.stage = "reserve";
     rt->cfg.window = opt.window;
+    if (opt.xbox_language >= 1 && opt.xbox_language <= 9) rt->cfg.language = opt.xbox_language;
     if (rt->cfg.ram > rt->cfg.window) rt->cfg.ram = rt->cfg.window;
     rt->cfg.roots.root = opt.root;
     if (mem::GuestSpace::supported() && rt->space.reserve(rt->cfg.window, rt->cfg.ram)) {

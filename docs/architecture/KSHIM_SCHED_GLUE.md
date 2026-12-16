@@ -225,9 +225,12 @@ because both halves changed. No existing check was renamed.
   boost waiters; the scheduler's own boost (off by default) is unused here.
 - `KeSetBasePriorityThread` sets the base and the current priority to the same level (NT moves the current priority
   by the same delta). Real-time levels are reachable only through `KeSetPriorityThread`.
-- DPCs and ISRs run at the next service point regardless of the guest's IRQL (one guest CPU; a thread at IRQL 2 or
-  above is not protected from a DPC or a device interrupt; KINT-3). The shim's IRQL is raised to 2 for a DPC and to
-  the KINTERRUPT's IRQL for an ISR, and restored.
+- IRQL is enforced at service points (KINT-3, [SCHEDULER.md](SCHEDULER.md) section 4a): an ISR is delivered only
+  above the current IRQL (each bus vector masks at its connected KINTERRUPT's IRQL, the one `KeSynchronizeExecution`
+  raises to, else `27 - level`), DPCs and thread switches only below DISPATCH_LEVEL, and what was held back runs
+  inside `KfLowerIrql`. The IRQL is per thread; the adapter mirrors it into the thread's KPCR.Irql (fs:[0x24]). A
+  blocking wait at IRQL >= 2 (a bug check on NT) is logged once, counted (`GlueStats::raised_waits`) and blocks.
+  An ISR still cannot preempt a running DPC (one service pass at a time).
 - Interrupt delivery is late by up to one poll interval (64 checkpoints) when the guest is running, like any
   asynchronous readiness (ADR 0014); when the guest CPU is idle it is exact.
 - Guest threads are not added to the Switch NRO yet (no title to run); `src/glue` builds on the host only today.
