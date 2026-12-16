@@ -455,6 +455,11 @@ bool MemoryManager::is_valid(uint32_t va) const {
 }
 
 uint32_t MemoryManager::physical(uint32_t va) const {
+    // The 0x80000000 alias is the direct physical view of RAM: its physical address is the offset, whether or not our
+    // allocator handed the page out. Guest drivers keep private data in physical pages they own by convention (a USB
+    // stack carving its descriptors and extensions out of 0x80000000-0x80000FFF was seen on the host harness) and
+    // hand those addresses to MmGetPhysicalAddress for DMA.
+    if (va >= kKernelAlias && uint64_t(va) - kKernelAlias < mem_.ram()) return va - kKernelAlias;
     uint32_t canon;
     if (!mem_.resolve(va, 1, canon) || !pages_[canon / kPageSize].committed) return 0;
     return canon;

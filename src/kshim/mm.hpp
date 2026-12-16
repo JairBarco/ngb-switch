@@ -73,7 +73,7 @@ public:
     uint32_t query_protect(uint32_t va) const;          // 0 if not committed
     bool set_protect(uint32_t va, uint32_t size, uint32_t protect);
     bool is_valid(uint32_t va) const;                   // committed (or image/kernel data)
-    uint32_t physical(uint32_t va) const;               // window offset, or 0 when not mapped
+    uint32_t physical(uint32_t va) const;               // window offset (0 when not mapped); alias: va - 0x80000000
     MemStats stats() const;
 
     // MMIO: devices are registered by the backends (gfx, audio); MmMapIoSpace maps only registered ranges and
