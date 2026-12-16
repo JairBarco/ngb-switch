@@ -971,6 +971,43 @@ void Kelvin::ff_transform(const std::array<Vec4f, kVpInputs>& in, VpOutputs* out
             o.o[static_cast<std::size_t>(kOutT0 + t)] = mul(o.o[static_cast<std::size_t>(kOutT0 + t)], tex_mat_[static_cast<std::size_t>(t)]);
 }
 
+void Kelvin::count_draw_kind(const std::vector<NvVertex>& v, const CombinerConfig& cfg) {
+    if (exec_mode_ == 2) {
+        ++st_.draws_vp;
+    } else {
+        ++st_.draws_ff;
+        if (lighting_) ++st_.draws_ff_lit;
+    }
+    for (const Attr& a : attr_)
+        if (a.count && attr_bytes(a.type, a.count) == 0) {
+            ++st_.draws_bad_attr;
+            break;
+        }
+    if (!fog_enable_) return;
+    ++st_.draws_fog;
+    unsigned mi = 6;
+    switch (fog_mode_) {
+    case 0x2601: mi = 0; break;
+    case 0x800: mi = 1; break;
+    case 0x801: mi = 2; break;
+    case 0x802: mi = 3; break;
+    case 0x803: mi = 4; break;
+    case 0x804: mi = 5; break;
+    default: break;
+    }
+    ++st_.fog_mode_draws[mi];
+    ++st_.fog_gen_draws[fog_gen_ < 7 ? fog_gen_ : 7];
+    bool out = true;
+    for (const NvVertex& x : v) out = out && x.fog < 1.0f / 64;
+    if (out) ++st_.draws_fogged_out;
+    const FinalStage& f = cfg.fin;
+    for (const Input* in : {&f.a, &f.b, &f.c, &f.d, &f.e, &f.f, &f.g})
+        if (in->reg == Reg::Fog) {
+            ++st_.draws_fog_final;
+            break;
+        }
+}
+
 void Kelvin::draw_end() {
     using clk = std::chrono::steady_clock;
     const auto t0 = clk::now();
@@ -1039,6 +1076,7 @@ void Kelvin::draw_end() {
     st_.triangles += tris.size() / 3;
     const auto t2 = clk::now();
     const NvDrawState ds = draw_state();
+    count_draw_kind(v, ds.combiner);
     const auto t3 = clk::now();
     st_.state_ns += static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(t3 - t2).count());
     if (trace_draws_ > 0 && log_) {

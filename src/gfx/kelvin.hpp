@@ -49,6 +49,14 @@ struct KelvinStats {
     // Render-thread time (steady clock): vertex fetch + CPU transform, draw-state build (textures, combiners), and
     // the renderer's draw call. Measures whether moving vertex programs to the GPU pays (slice 2 item 7).
     std::uint64_t transform_ns = 0, state_ns = 0, renderer_ns = 0;
+    // Draw kinds (local triage, counts only): transform program vs fixed function, FF with lighting, fog.
+    std::uint64_t draws_vp = 0, draws_ff = 0, draws_ff_lit = 0;
+    std::uint64_t draws_fog = 0;            // fog enabled
+    std::uint64_t draws_fog_final = 0;      // the final combiner reads the fog register
+    std::uint64_t draws_fogged_out = 0;     // fog enabled and every vertex's fog factor below 1/64 (all fog colour)
+    std::uint64_t draws_bad_attr = 0;       // an enabled vertex attribute of a type that is not decoded
+    std::array<std::uint64_t, 8> fog_mode_draws{};  // linear, exp, exp2, exp_abs, exp2_abs, linear_abs, other
+    std::array<std::uint64_t, 8> fog_gen_draws{};   // SET_FOG_GEN_MODE 0..6, 7 = other
 };
 
 class Kelvin {
@@ -72,6 +80,8 @@ public:
     const KelvinStats& stats() const { return st_; }
     // Per (class << 16 | method) execution counts of methods without a handler.
     const std::map<std::uint32_t, std::uint64_t>& unimplemented() const { return unimpl_; }
+    // Per unsupported feature (string literal) the number of uses.
+    const std::unordered_map<const char*, std::uint64_t>& features() const { return features_; }
     NvSurface surface() const;
     const VpStats& vp_stats() const { return vps_; }
 
@@ -92,6 +102,7 @@ private:
     void unhandled(std::uint32_t key);
     void feature(const char* what);
     void draw_end();
+    void count_draw_kind(const std::vector<NvVertex>& v, const CombinerConfig& cfg);
     bool fetch_array_vertex(std::uint32_t index, std::array<Vec4f, kVpInputs>* in);
     void finish_immediate_vertex();
     bool batch_room(std::size_t after);

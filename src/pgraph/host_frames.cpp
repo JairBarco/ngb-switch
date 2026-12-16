@@ -237,6 +237,35 @@ std::string HostFrames::summary() const {
                   impl_->chord_frame, (unsigned long long)impl_->overlay_opened,
                   (unsigned long long)impl_->overlay_open_frames, (unsigned long long)impl_->overlay_open_written);
     out += t;
+    std::snprintf(t, sizeof t,
+                  "\npgraph: draw_kinds vp=%llu ff=%llu ff_lit=%llu fog=%llu fog_final=%llu fogged_out=%llu bad_attr=%llu "
+                  "fog_mode=%llu/%llu/%llu/%llu/%llu/%llu/%llu fog_gen=%llu/%llu/%llu/%llu/%llu/%llu/%llu/%llu",
+                  (unsigned long long)k.draws_vp, (unsigned long long)k.draws_ff, (unsigned long long)k.draws_ff_lit,
+                  (unsigned long long)k.draws_fog, (unsigned long long)k.draws_fog_final,
+                  (unsigned long long)k.draws_fogged_out, (unsigned long long)k.draws_bad_attr,
+                  (unsigned long long)k.fog_mode_draws[0], (unsigned long long)k.fog_mode_draws[1],
+                  (unsigned long long)k.fog_mode_draws[2], (unsigned long long)k.fog_mode_draws[3],
+                  (unsigned long long)k.fog_mode_draws[4], (unsigned long long)k.fog_mode_draws[5],
+                  (unsigned long long)k.fog_mode_draws[6], (unsigned long long)k.fog_gen_draws[0],
+                  (unsigned long long)k.fog_gen_draws[1], (unsigned long long)k.fog_gen_draws[2],
+                  (unsigned long long)k.fog_gen_draws[3], (unsigned long long)k.fog_gen_draws[4],
+                  (unsigned long long)k.fog_gen_draws[5], (unsigned long long)k.fog_gen_draws[6],
+                  (unsigned long long)k.fog_gen_draws[7]);
+    out += t;
+    {
+        const gfx::VpStats& vp = impl_->kelvin->vp_stats();
+        std::snprintf(t, sizeof t, "\npgraph: vp vertices=%llu instructions=%llu const_writes=%llu no_final=%llu",
+                      (unsigned long long)vp.vertices, (unsigned long long)vp.instructions,
+                      (unsigned long long)vp.const_writes, (unsigned long long)vp.no_final);
+        out += t;
+    }
+    out += "\npgraph: features=";
+    {
+        std::vector<std::pair<std::uint64_t, std::string>> fs;
+        for (const auto& f : impl_->kelvin->features()) fs.emplace_back(f.second, f.first);
+        std::sort(fs.rbegin(), fs.rend());
+        for (std::size_t i = 0; i < fs.size(); ++i) out += (i ? "; " : "") + fs[i].second + "*" + std::to_string(fs[i].first);
+    }
     out += "\npgraph: top_unimplemented=";
     for (std::size_t i = 0; i < top.size() && i < 12; ++i) {
         char b[48];
