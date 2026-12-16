@@ -56,6 +56,7 @@ struct VkShared {
     // around vkQueueSubmit / vkQueuePresentKHR / vkDeviceWaitIdle (never across a fence wait or an acquire).
     std::mutex* queue_lock = nullptr;
     bool anisotropy = false;   // samplerAnisotropy was enabled on the device
+    bool texture_bc = false;   // textureCompressionBC was enabled (DXT sampled as BC1-3, MEM-7)
 };
 
 class VkNvRenderer final : public gfx::NvRenderer {
@@ -117,6 +118,10 @@ public:
         std::uint64_t passes = 0, barriers = 0, vertex_bytes = 0, ring_flushes = 0, draws = 0;
         double pipeline_ms = 0, pipeline_max_ms = 0, fence_wait_max_ms = 0;   // pipeline creation; longest fence wait
         std::uint64_t ring_grows = 0, targets_evicted = 0, target_peak_bytes = 0;
+        // Texture cache (MEM-7): peak bytes, evictions, textures uploaded as BC1-3, uploads; device memory of every allocation
+        // the renderer made (rings, targets, textures) and its peak; staging rings shrunk back after a burst.
+        std::uint64_t tex_peak_bytes = 0, textures_evicted = 0, tex_bc = 0, tex_uploads = 0;
+        std::uint64_t device_peak_bytes = 0, staging_shrinks = 0;
     };
     // Memory (console budget, amendment 10): host-visible ring bytes of both submit contexts, and the bytes of render
     // targets, multisampled targets and zeta buffers.
@@ -125,6 +130,20 @@ public:
     // Render-target budget: at a flip, targets unused for two frames are evicted, least recently used first, while
     // the total is over the budget (and any target unused for 1800 frames). Default 192 MiB.
     void set_target_budget(std::uint64_t bytes) { target_budget_ = bytes; }
+    // Texture cache (MEM-7, the knob for the memory plan): device bytes of cached textures are kept under the budget.
+    // Textures not used in this or the previous frame are evicted least recently used first, when a new texture would
+    // go over the budget and at each flip (any unused for 1800 frames goes regardless); a texture sampled again is
+    // uploaded again. Only a frame whose own textures exceed the budget can go over it (soft for that frame). Evicted
+    // images a submitted batch may still read are destroyed once its fence has signalled, without waiting.
+    // Default 256 MiB (MEMORY_BUDGET.md application cap).
+    void set_texture_budget(std::uint64_t bytes) { tex_budget_ = bytes; }
+    std::uint64_t texture_budget() const { return tex_budget_; }
+    std::uint64_t texture_bytes() const { return tex_bytes_; }
+    // Evicted textures whose memory is not freed yet (their last batch is still on the GPU).
+    std::uint64_t texture_retired_bytes() const { return graveyard_bytes_; }
+    // Device memory the renderer allocated (all heaps) and whether DXT is kept compressed.
+    std::uint64_t device_bytes() const { return dev_bytes_; }
+    bool texture_bc() const override { return bc_ok_ && ok_; }
     const WorkCounters& work() const { return work_; }
 
 private:
@@ -133,6 +152,8 @@ private:
         VkDeviceMemory mem = VK_NULL_HANDLE;
         void* map = nullptr;
         VkDeviceSize size = 0, used = 0;
+        VkDeviceSize alloc = 0;   // device memory allocated
+        std::uint32_t low = 0;    // consecutive resets with less than a quarter used (staging shrink, MEM-7)
     };
     struct Img {
         VkImage img = VK_NULL_HANDLE;
@@ -145,7 +166,10 @@ private:
         VkFormat format = VK_FORMAT_R8G8B8A8_UNORM;
         VkSampleCountFlagBits samples = VK_SAMPLE_COUNT_1_BIT;
         bool ms_dirty = false;   // multisampled colour target drawn since its last resolve
-        std::uint64_t last_use = 0;   // flip count when last drawn or sampled (render targets, zeta buffers)
+        std::uint64_t last_use = 0;   // flip count when last drawn or sampled (render targets, zeta buffers, textures)
+        VkDeviceSize alloc = 0;       // device memory allocated
+        int levels = 1;               // mip levels
+        std::uint64_t serial = 0;     // textures: the submit (1-based count) of the last batch that used it
         std::map<VkImageView, VkFramebuffer> fbz;  // colour targets: framebuffers with a zeta view
     };
     // blend enable, sfactor, dfactor, equation, colour mask, depth/stencil/raster bits, zeta format (0 = none),
@@ -172,6 +196,19 @@ private:
     VkPipeline pipeline(const PipeKey& k);
     VkSampler sampler(const gfx::NvTexStage& st, int levels);
     Img* texture(const gfx::NvTexture& t);
+    bool upload_levels(Img& im, const gfx::NvTexture& t);
+    void evict_textures(std::uint64_t need);
+    void retire(Img& im);
+    void reap_graveyard();
+    void shrink_staging(Buffer& b);
+    struct Dead {
+        Img im;
+        std::uint64_t serial = 0;
+    };
+    std::vector<Dead> graveyard_;   // evicted textures waiting for their last batch
+    std::uint64_t completed_ = 0;   // every submit up to this count has completed
+    std::uint64_t tex_budget_ = 256ull << 20, tex_bytes_ = 0, dev_bytes_ = 0, graveyard_bytes_ = 0;
+    bool bc_ok_ = false, bc_feature_ = false;
     Img* rt_source(const gfx::NvRtSource& rt);
     std::uint64_t rt_samples_ = 0;
     WorkCounters work_;

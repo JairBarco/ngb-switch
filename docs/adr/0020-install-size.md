@@ -208,6 +208,17 @@ dropped bytes). Options 5 and 6 are rejected for now. Option 7's video part wait
 - **F4, optional drops, on the disc.** Verify which files the game opens under each language setting before
   offering the non-essential video drop. Record the result as aggregates only.
 
+## Console package (2026-12-16)
+
+Founder request, recorded as PKG-1 (DECISIONS_LOG.md): the console package written by `ngb install` and
+`ngb package --package-dir` (tools/ngbtool/install.py, `package.assemble_console`) packs `game/` with zpack **by
+default**; `--no-compress` copies. The build's own `dist/` keeps `copy` as its default (ZPACK-1 is unchanged there).
+Two guards: the packer compresses only when the `.nro` carries the marker `NGB-ZPACK-READER v1` (the game build links
+ZpackVfs and switch-libzstd, PR #111), and falls back to plain copies with a warning otherwise; and `default.xbe` is
+always stored as it is, because the boot loader and the save-path setup read it outside the VFS. The console decode
+cost (F3) is still unmeasured; the package states it uses zpack in `INSTALL.txt` and `MANIFEST.json`, so a console
+report can tell the two cases apart.
+
 ## Container format (version 1)
 Implemented in R-01. The writer is `tools/ngbtool/zpack.py`. The runtime reader is `ZpackVfs`
 (`src/kshim/zpack_vfs.{hpp,cpp}`). A test-only writer lives in `tests/kshim/zpack_writer.hpp`. Each game file becomes

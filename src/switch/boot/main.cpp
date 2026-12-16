@@ -27,7 +27,9 @@
 #include <chrono>
 #include <cstdio>
 #include <memory>
+#include <algorithm>
 #include <string>
+#include <malloc.h>
 #include <vector>
 
 #include "boot_runtime.h"
@@ -40,6 +42,7 @@
 #include "nv_renderer.hpp"
 #include "frame_pacing.hpp"
 #include "hello_scene.hpp"
+#include "mem_budget.hpp"
 #include "input_pump.hpp"
 #include "io_worker.hpp"
 #include "ngb/version.h"
@@ -270,14 +273,61 @@ int console_fallback(int argc, char** argv, const char* version) {
     return 0;
 }
 
+// Memory budget (ADR 0030 item n, docs/perf/MEMORY_BUDGET.md): launch mode (an application, i.e. started from a
+// game's title, gets about 3.2 GB; a library applet about 400 MB), the process's memory (svcGetInfo
+// TotalMemorySize) and the size of our own code (svcQueryMemory on the region holding main), planned per subsystem.
+// Over the limit the plan lowers the reducible caps; if even the floors do not fit, the message goes to the boot
+// screen and the log and the game still starts at the floors (the figures are estimates; it may fit).
+mem::LaunchMode launch_mode() {
+    const AppletType t = appletGetAppletType();
+    return t == AppletType_Application || t == AppletType_SystemApplication ? mem::LaunchMode::Application
+                                                                          : mem::LaunchMode::Applet;
+}
+uint64_t own_code_bytes() {
+    MemoryInfo mi;
+    u32 pi = 0;
+    if (R_FAILED(svcQueryMemory(&mi, &pi, reinterpret_cast<u64>(&launch_mode)))) return 0;
+    return mi.size;
+}
+mem::BudgetPlan plan_memory(std::string* how) {
+    const mem::LaunchMode mode = launch_mode();
+    u64 total = 0;
+    if (R_FAILED(svcGetInfo(&total, InfoType_TotalMemorySize, CUR_PROCESS_HANDLE, 0))) total = 0;
+    const uint64_t code = own_code_bytes();
+    mem::ledger().set(mem::Sub::Code, code);
+    const uint64_t limit = total ? total
+                                 : (mode == mem::LaunchMode::Application ? mem::kApplicationLimitDefault
+                                                                         : mem::kAppletLimitDefault);
+    mem::BudgetPlan p = mem::plan_budget(mem::default_budget(mode, code), limit, mode);
+    *how = std::string("mode=") + mem::to_string(mode) + " total_reported=" + (total ? "1 " : "0 ") + p.summary() +
+           " applied=targets,textures advisory=rings,zpack";
+    return p;
+}
+void sample_memory() {
+    const struct mallinfo mi = mallinfo();
+    mem::ledger().set(mem::Sub::Heap, static_cast<uint64_t>(mi.uordblks));
+}
+u64 used_memory() {
+    u64 used = 0;
+    return R_SUCCEEDED(svcGetInfo(&used, InfoType_UsedMemorySize, CUR_PROCESS_HANDLE, 0)) ? used : 0;
+}
+
 // The renderer on the presenter's Vulkan device when there is one and the build has the shaders, else on the CPU.
-boot::GameFrames* start_renderer(sw::DisplayStack& display, const std::function<void(const char*, const std::string&)>& ms) {
+boot::GameFrames* start_renderer(sw::DisplayStack& display, const std::function<void(const char*, const std::string&)>& ms,
+                                 uint64_t target_budget, uint64_t texture_budget) {
     // Never destroyed: a guest thread may still be inside the tap when main returns (the process exits right after).
     boot::GameFrames* gf = new boot::GameFrames;
     boot::GameFrames::Options o;
     o.on_render_thread = [] {
         pin_current_thread(platform::ThreadRole::Render);
         g_render_thread.store(threadGetCurHandle(), std::memory_order_release);   // CPU time for the frame-time readout
+    };
+    o.target_budget = target_budget;
+    o.texture_budget = texture_budget;   // MEM-7: enforced by the texture cache
+    o.memory_sample = [](uint64_t rings, uint64_t targets, uint64_t textures) {
+        mem::ledger().set(mem::Sub::Rings, rings);
+        mem::ledger().set(mem::Sub::Targets, targets);
+        mem::ledger().set(mem::Sub::Textures, textures);
     };
     std::string why = "presenter is not Vulkan";
 #if NGB_HAVE_VULKAN
@@ -357,7 +407,18 @@ int main(int argc, char** argv) {
     }
     // Renderer and input bridge go in before the boot thread: the NV2A model picks the tap up when the boot attaches
     // guest RAM, and the USB/XID model looks the pad source up when it exists.
-    boot::GameFrames& frames = *start_renderer(display, milestone);
+    std::string budget_warning;
+    mem::BudgetPlan budget;
+    {
+        std::string how;
+        budget = plan_memory(&how);
+        milestone("MEM_BUDGET", how);
+        if (!budget.fits) {
+            milestone("MEM_BUDGET_OVER", budget.error);
+            budget_warning = budget.error + "\n\n";
+        }
+    }
+    boot::GameFrames& frames = *start_renderer(display, milestone, budget.caps.targets, budget.caps.textures);
     static platform::XboxPadBridge pad_bridge;   // static: the guest may read it until the process exits
     platform::set_pad_source(&pad_bridge);
     // Late input (ADR 0031): the guest's vblank hook samples the pad right before each vblank; the vblank is anchored
@@ -504,6 +565,7 @@ int main(int argc, char** argv) {
     std::vector<std::int64_t> cpu_now(3);
     std::uint64_t stats_mark = 0;
     bool was_open = false, was_done = false;
+    u64 used_peak = 0;
     u64 last = now_ms();
     uint64_t prev_game = 0;
     int rc = 0;
@@ -525,6 +587,14 @@ int main(int argc, char** argv) {
             }
         }
         const u64 t = now_ms();
+        {
+            // Memory peaks (ADR 0030 item n): the process's used memory and the heap, about once a second.
+            static unsigned n = 0;
+            if (n++ % 60 == 0) {
+                sample_memory();
+                used_peak = std::max<u64>(used_peak, used_memory());
+            }
+        }
         const int dt = static_cast<int>(t - last > 100 ? 100 : t - last);
         last = t;
         {
@@ -623,7 +693,7 @@ int main(int argc, char** argv) {
         dl.clear();
         if (!have_game_frame) {
             bi.running = !done;
-            bi.status = done ? job.status : std::string();
+            bi.status = budget_warning + (done ? job.status : std::string());
             bi.mode = pres->mode();
             bi.pause_requested = session.pause_requested();
             bi.paused = ngb_boot_parked() != 0;
@@ -736,6 +806,11 @@ int main(int argc, char** argv) {
     compositor.close();
 #endif
     milestone("AUDIO_STATS", audio.summary());
+    {
+        char b[96];
+        std::snprintf(b, sizeof b, " used_peak_mib=%.1f", used_peak / 1048576.0);
+        milestone("MEM_STATS", mem::ledger().report() + b);
+    }
     audio.stop();
     pres->close();
     ngb_boot_runtime_exit();

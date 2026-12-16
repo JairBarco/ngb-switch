@@ -199,6 +199,12 @@ target, above 13.3 ms for 60 fps. The console A/B is CONSOLE_TEST_CHECKLIST §11
 The first PERF-14/15 measurement (a lift without #92 and before the review fixes to the promotion flow graph) gave
 29.89 → 29.15 → 27.00 M instructions per frame; it is superseded by the table above.
 
+### Memory (ADR 0030 item n, host, 2026-12-16)
+
+The whole-process memory budget, its planner (caps and fallback) and the host peaks in Chapter 1 gameplay are in
+[MEMORY_BUDGET.md](MEMORY_BUDGET.md). Allocation churn in the same window: 672 (1x) and 823 (2.25x + 4x MSAA) `operator new`
+calls per frame across the process (renderer included); guest fibers do not churn (121 started in 320 s, 16 live).
+
 ## G1: measured on the lifted title (host, 2026-12-15)
 
 > **Host numbers (H) and projections (E), not Switch measurements.** Measured on the founder's lift with the local

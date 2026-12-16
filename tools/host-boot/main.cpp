@@ -25,6 +25,8 @@
 #ifdef NGB_HOST_PGRAPH
 #include "host_frames.hpp"  // src/pgraph (ADR 0025): --frames
 #include <atomic>
+#include <algorithm>
+#include <functional>
 #include <memory>
 #endif
 
@@ -36,8 +38,32 @@
 #include <vector>
 #include <chrono>
 #include <thread>
+#include <atomic>
+#include <algorithm>
+#include <functional>
+#include <new>
+#include <sys/mman.h>
+#include "mem_budget.hpp"  // ADR 0030 item n: per-subsystem peaks (--mem-sample-ms)
+#ifdef __APPLE__
+#include <malloc/malloc.h>
+#include <mach/mach.h>
+#endif
 
 extern "C" ptrdiff_t g_xbox_mem_offset;
+
+// Allocation churn (ADR 0030 item n, local only): every operator new in the process, counted. Cheap (one relaxed
+// atomic add), always on in the harness; reported with --mem-sample-ms.
+static std::atomic<uint64_t> g_news{0};
+void* operator new(std::size_t n) {
+    g_news.fetch_add(1, std::memory_order_relaxed);
+    if (void* p = std::malloc(n ? n : 1)) return p;
+    throw std::bad_alloc();
+}
+void* operator new[](std::size_t n) { return operator new(n); }
+void operator delete(void* p) noexcept { std::free(p); }
+void operator delete[](void* p) noexcept { std::free(p); }
+void operator delete(void* p, std::size_t) noexcept { std::free(p); }
+void operator delete[](void* p, std::size_t) noexcept { std::free(p); }
 
 int main(int argc, char** argv);
 
@@ -189,6 +215,95 @@ struct HostAudio {
 };
 HostAudio g_audio;
 
+// Memory sampler (--mem-sample-ms N, ADR 0030 item n, docs/perf/MEMORY_BUDGET.md): every N host ms, the process
+// footprint, the malloc heap in use, the resident pages of the guest window and the renderer's rings, targets and
+// textures go to the peaks; the allocation count is snapshotted at the perf window's start. Counters only; local runs.
+struct MemSampler {
+    unsigned every_ms = 0;
+    uint32_t window = 128u << 20;
+    int64_t window_start_ms = -1;
+    std::atomic<bool> stop{false};
+    uint64_t footprint_peak = 0, malloc_peak = 0, resident_peak = 0;
+    int64_t news_at_start = -1, guest_ms_at_start = 0;
+    std::function<std::string()> renderer;  // frames->summary(), when the renderer runs
+    std::thread th;
+    static uint64_t footprint() {
+#ifdef __APPLE__
+        task_vm_info_data_t vi;
+        mach_msg_type_number_t n = TASK_VM_INFO_COUNT;
+        if (task_info(mach_task_self(), TASK_VM_INFO, reinterpret_cast<task_info_t>(&vi), &n) == KERN_SUCCESS)
+            return vi.phys_footprint;
+#endif
+        return 0;
+    }
+    static uint64_t malloc_in_use() {
+#ifdef __APPLE__
+        malloc_statistics_t st;
+        malloc_zone_statistics(nullptr, &st);
+        return st.size_in_use;
+#else
+        return 0;
+#endif
+    }
+    uint64_t resident() const {
+        if (!g_xbox_mem_offset) return 0;
+        const long page = sysconf(_SC_PAGESIZE);
+        uint8_t* lo = reinterpret_cast<uint8_t*>(g_xbox_mem_offset) + 0x10000;
+        const size_t len = window - 0x10000;
+        std::vector<char> v((len + page - 1) / page);
+        if (mincore(reinterpret_cast<caddr_t>(lo), len, v.data()) != 0) return 0;
+        uint64_t n = 0;
+        for (char c : v) n += (c & 1) ? 1 : 0;
+        return n * static_cast<uint64_t>(page);
+    }
+    static double field(const std::string& s, const char* key) {
+        const size_t p = s.find(key);
+        return p == std::string::npos ? -1 : std::atof(s.c_str() + p + std::strlen(key));
+    }
+    void sample() {
+        footprint_peak = std::max(footprint_peak, footprint());
+        const uint64_t m = malloc_in_use();
+        malloc_peak = std::max(malloc_peak, m);
+        ngb::mem::ledger().set(ngb::mem::Sub::Heap, m);
+        resident_peak = std::max(resident_peak, resident());
+        if (renderer) {
+            const std::string r = renderer();
+            const double rings = field(r, "rings_mb="), tgt = field(r, "targets_mb=");
+            if (rings >= 0) ngb::mem::ledger().set(ngb::mem::Sub::Rings, static_cast<uint64_t>(rings * 1048576.0));
+            if (tgt >= 0) ngb::mem::ledger().set(ngb::mem::Sub::Targets, static_cast<uint64_t>(tgt * 1048576.0));
+            const double tex = field(r, " tex_mb=");   // leading space: not vertex_mb=
+            if (tex >= 0) ngb::mem::ledger().set(ngb::mem::Sub::Textures, static_cast<uint64_t>(tex * 1048576.0));
+        }
+        if (news_at_start < 0 && window_start_ms >= 0 && ngb::boot::guest_ms() >= window_start_ms) {
+            news_at_start = static_cast<int64_t>(g_news.load(std::memory_order_relaxed));
+            guest_ms_at_start = ngb::boot::guest_ms();
+        }
+    }
+    void start() {
+        th = std::thread([this] {
+            while (!stop.load()) {
+                sample();
+                std::this_thread::sleep_for(std::chrono::milliseconds(every_ms));
+            }
+        });
+    }
+    void finish() {
+        if (!every_ms) return;
+        stop = true;
+        if (th.joinable()) th.join();
+        sample();
+        const uint64_t news = g_news.load(std::memory_order_relaxed);
+        const int64_t gms = ngb::boot::guest_ms();
+        const double frames = news_at_start >= 0 ? (gms - guest_ms_at_start) / (1000.0 / 60.0) : 0;
+        std::printf("%s\nmem_host: footprint_peak_mib=%.1f malloc_peak_mib=%.1f window_resident_peak_mib=%.1f "
+                    "news_total=%llu news_per_frame_window=%.1f window_frames=%.0f\n",
+                    ngb::mem::ledger().report().c_str(), footprint_peak / 1048576.0, malloc_peak / 1048576.0,
+                    resident_peak / 1048576.0, (unsigned long long)news,
+                    frames > 0 ? (news - static_cast<uint64_t>(news_at_start)) / frames : 0.0, frames);
+    }
+};
+MemSampler g_mem;
+
 void install_crash_handler() {
     void* warm[1];
     (void)backtrace(warm, 1);  // the first call may load the unwinder (and allocate): do it outside the handler
@@ -235,6 +350,7 @@ int main(int argc, char** argv) {
         else if (a == "--crash-handler") crash_handler = true;
         else if (a == "--audio-wav" && v) audio_wav = argv[++i];
         else if (a == "--audio-out") audio_out = true;
+        else if (a == "--mem-sample-ms" && v) g_mem.every_ms = static_cast<unsigned>(std::atoi(argv[++i]));
         else if (a == "--audio-timeline" && v) g_audio.timeline_path = argv[++i];
         else if (a == "--wall-limit-s" && v) {
             // Watchdog: after N host seconds, log the live summary (recent MMIO faults) and exit (local triage).
@@ -410,8 +526,17 @@ int main(int argc, char** argv) {
         ngb::dev::set_apu_voice_tap(g_audio.engine.get());
         g_audio.engine->start();
     }
+    if (g_mem.every_ms) {
+        g_mem.window = o.window;
+        g_mem.window_start_ms = o.perf_window_ns >= 0 ? o.perf_window_ns / 1000000 : -1;
+#ifdef NGB_HOST_PGRAPH
+        if (frames_every) g_mem.renderer = []() { return frames_ready && frames ? frames->summary() : std::string(); };
+#endif
+        g_mem.start();
+    }
     ngb::boot::BootReport r;
     const int rc = ngb::boot::run(o, r);
+    g_mem.finish();
     g_audio.finish();
     std::printf("%s\n", ngb::boot::format_report(r).c_str());
 #ifdef NGB_HOST_PGRAPH

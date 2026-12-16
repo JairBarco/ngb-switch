@@ -789,8 +789,22 @@ NvTexStage Kelvin::texture_stage(int i, unsigned mode) {
             tex = ce->second.tex;
         } else {
             auto fresh = std::make_shared<NvTexture>();
-            bool ok = nv_tex_decode(fmt, src, bytes, w, h, pitch, &fresh->rgba, pal, pal ? pal_n : 0);
-            for (int l = 1; ok && l < nlev; ++l) {
+            bool ok;
+            const bool bc = info.compressed && r_->texture_bc();
+            if (bc) {
+                // Kept as BC1-3 blocks for the GPU (MEM-7): a quarter (DXT1: an eighth) of the decoded bytes.
+                fresh->bc = static_cast<std::uint8_t>(fmt == 0x0C ? 1 : fmt == 0x0E ? 2 : 3);
+                ok = true;
+                for (int l = 0; ok && l < nlev; ++l) {
+                    const std::size_t o = lev_off[static_cast<std::size_t>(l)];
+                    const std::size_t n = nv_tex_bytes(fmt, std::max(1, w >> l), std::max(1, h >> l), pitch);
+                    ok = o + n <= bytes;
+                    if (ok) fresh->blocks.emplace_back(src + o, src + o + n);
+                }
+            } else {
+                ok = nv_tex_decode(fmt, src, bytes, w, h, pitch, &fresh->rgba, pal, pal ? pal_n : 0);
+            }
+            for (int l = 1; ok && !bc && l < nlev; ++l) {
                 fresh->mips.emplace_back();
                 const std::size_t o = lev_off[static_cast<std::size_t>(l)];
                 ok = nv_tex_decode(fmt, src + o, bytes - o, std::max(1, w >> l), std::max(1, h >> l), pitch,
@@ -803,7 +817,7 @@ NvTexStage Kelvin::texture_stage(int i, unsigned mode) {
                 // size, pitch and level count give the same texels, so no hash over the decoded pixels is needed.
                 fresh->hash = mix64(sh ^ mix64(static_cast<std::uint64_t>(fmt) << 56 ^ static_cast<std::uint64_t>(w) << 40 ^
                                                static_cast<std::uint64_t>(h) << 24 ^ static_cast<std::uint64_t>(nlev) << 16 ^
-                                               static_cast<std::uint64_t>(pitch)));
+                                               static_cast<std::uint64_t>(pitch) ^ static_cast<std::uint64_t>(fresh->bc) << 8));
                 if (tex_cache_.size() >= kTexCacheMax) tex_cache_.clear();
                 tex_cache_[key] = TexEntry{fresh, sh, st_.flips};
                 tex = fresh;

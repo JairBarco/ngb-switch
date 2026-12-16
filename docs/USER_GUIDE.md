@@ -79,6 +79,34 @@ Launch it from the homebrew menu opened **through a game title** (application mo
 Xbox-era ports report that applet mode does not leave enough memory. Settings (resolution, graphics, frame rate)
 are stored in `ngb-switch.toml` next to the `.nro`, created on first run.
 
+### One step: build and make the console package
+
+`ngb install` runs the same build (stages that are already done are skipped, so a built `.nro` is reused) and then
+writes a folder ready for the SD card, with step-by-step instructions inside:
+
+```sh
+tools/ngb install --input ~/ngb-local/disc/NGB.iso --package-dir ~/ngb-switch-package    # add --vulkan if you have the NXVK image
+```
+
+```
+~/ngb-switch-package/
+  ngb-switch.nro      the same NRO as on the card (to update, copy just this one)
+  INSTALL.txt         copying, launching, the Minus+R menu, settings, where saves and logs live
+  TEST-CHECKLIST.txt  what to try on the console, how to report, the NRO sha256 and size
+  MANIFEST.json       sizes and SHA-256 of every file, toolkit commit, toolchain image (no game data)
+  switch-sd/          copy its CONTENTS to the SD card root: switch/ngb-switch/{ngb-switch.nro, settings.toml,
+                      game/, saves/, cache/, logs/}
+```
+
+Check it before copying: `tools/ngb package --verify --package-dir ~/ngb-switch-package` (add `--dry-run` to also read
+files through the loader on this computer; [FINAL_BUILD.md](FINAL_BUILD.md) section 6 lists what is checked).
+
+The game files are stored compressed (zpack, about 17 % smaller, [ADR 0020](adr/0020-install-size.md)); pass
+`--no-compress` for plain copies. An `.nro` without the zpack reader always gets plain copies. `ngb package
+--package-dir <dir>` writes the same folder from an existing build without running any stage. `NGB_PACKAGE_DIR`
+can stand in for `--package-dir`. The folder must be outside every git repository; other files in it (your disc
+image, for example) are left alone. Keep it to yourself, like everything built from your disc.
+
 Handy extras:
 
 ```sh

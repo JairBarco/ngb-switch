@@ -1,0 +1,94 @@
+"""`ngb install` and `ngb package --package-dir`: the console-ready folder for one person's Switch.
+
+    tools/ngb install --input <your .iso or extracted folder> --package-dir <folder outside any repository>
+
+runs `ngb build` up to switch-build (doctor, verify, extract, fetch-recompiler, parse, lint-annotations, discover,
+lift, apply-annotations, switch-build; every stage whose inputs did not change is skipped, so a built NRO is reused)
+and then writes the console package (package.assemble_console): the NRO and INSTALL.txt at the top, switch-sd/
+mirroring the SD card root, game files as zpack containers unless --no-compress (ADR 0020).
+
+`ngb package --package-dir <dir>` writes the same package from an existing build folder without running any stage.
+The package folder must be outside every git work tree (paths.require_outside_repo); it may hold other files (your
+disc image, for example), which are left alone. NGB_PACKAGE_DIR gives the folder when --package-dir is not passed.
+"""
+from __future__ import annotations
+
+import os
+import sys
+from typing import Optional
+
+from . import __version__, build, package, paths
+
+ENV_PACKAGE_DIR = "NGB_PACKAGE_DIR"
+
+
+def package_dir_from(arg: Optional[str], env=None) -> Optional[str]:
+    env = os.environ if env is None else env
+    return arg or env.get(ENV_PACKAGE_DIR) or None
+
+
+def write_package(out: str, package_dir: str, compress: bool, nro: Optional[str] = None,
+                  game_files: Optional[str] = None, offline: bool = False, cache: Optional[str] = None,
+                  env=None, say=print) -> int:
+    """Console package from the build folder `out` (its state.json names the game files and the NRO)."""
+    env = os.environ if env is None else env
+    try:
+        out = paths.require_outside_repo(out, "--out")
+        state = build._load_state(os.path.join(out, build.STATE_FILE))["stages"]
+        game = game_files or state.get("extract", {}).get("outputs", {}).get("game_files") or os.path.join(out, "game_files")
+        nro = nro or state.get("switch-build", {}).get("outputs", {}).get("nro") or os.path.join(out, "build", package.NRO_NAME)
+        v = state.get("verify", {}).get("outputs", {})
+        rep = package.assemble_console(
+            package_dir, nro, game, compress=compress, offline=offline,
+            cache_dir=cache or paths.default_cache_dir(env), log=lambda m: say("  " + m),
+            # No input hash here: the XBE SHA-256 identifies the player's disc, and a known one is already in
+            # docs/known-hashes.md; whether it matched is all the package needs to record.
+            provenance={"known_release": None if not v else not v.get("accepted_unknown"),
+                        "toolkit_commit": state.get("fetch-recompiler", {}).get("outputs", {}).get("commit"),
+                        "vulkan": state.get("switch-build", {}).get("outputs", {}).get("vulkan"),
+                        "toolchain": state.get("switch-build", {}).get("outputs", {}).get("toolchain"),
+                        "toolchain_image": state.get("switch-build", {}).get("outputs", {}).get("toolchain_image"),
+                        "toolchain_image_id": state.get("switch-build", {}).get("outputs", {}).get("toolchain_image_id"),
+                        "ngbtool": __version__})
+    except paths.OutsideRepoError as e:
+        say("refused: %s" % e)
+        return build.EXIT_REFUSED
+    except (OSError, package.PackageError) as e:
+        say("error: %s" % e)
+        return build.EXIT_FAILED
+    for w in rep.warnings:
+        say(w)
+    gb = 1e9
+    say("package   %s" % rep.package_dir)
+    say("  NRO       %d bytes" % rep.nro_bytes)
+    say("  game      %d files, %.2f GB on disc -> %.2f GB on the card (%s)"
+        % (rep.game_files, rep.game_original_bytes / gb, rep.game_stored_bytes / gb,
+           "zpack" if rep.compressed else "plain copies"))
+    say("  switch-sd %d files, %.2f GB" % (rep.files, rep.sd_bytes / gb))
+    say("Copy the contents of %s to the root of your SD card; INSTALL.txt has the steps." % rep.sd_root)
+    return build.EXIT_OK
+
+
+def run(opts: build.Options, package_dir: str, compress: bool, out=None) -> int:
+    """verify -> extract -> ... -> switch-build (resumable, cached), then the console package."""
+    out = out or sys.stdout
+
+    def say(msg: str):
+        print(msg, file=out)
+
+    try:
+        paths.require_outside_repo(package_dir, "--package-dir")
+    except paths.OutsideRepoError as e:
+        say("refused: %s" % e)
+        return build.EXIT_REFUSED
+    opts.until = "switch-build"   # the build's own package stage (dist/) is not needed here
+    if opts.dry_run:
+        code = build.run(opts, out=out)
+        say("then: console package -> %s (game files %s)" % (os.path.abspath(os.path.expanduser(package_dir)),
+                                                           "zpack" if compress else "plain copies"))
+        return code
+    code = build.run(opts, out=out)
+    if code != build.EXIT_OK:
+        return code
+    return write_package(opts.out, package_dir, compress, nro=opts.nro, offline=opts.offline, cache=opts.cache,
+                         env=opts.env, say=say)

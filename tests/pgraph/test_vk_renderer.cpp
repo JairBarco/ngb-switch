@@ -242,6 +242,145 @@ int main() {
         std::printf("  blend constant colour: %s\n", bc_ok ? "ok" : "FAIL");
         if (!bc_ok) ++failed;
     }
+    // MEM-7: DXT kept as BC1-3, the byte-budgeted texture cache (cap, LRU, deferred free), staging shrink.
+    {
+        ngb::pgraph::VkNvRenderer m;
+        bool ok = m.open(gipa);
+        // BC: the DXT scene samples blocks (it matched the CPU golden above) when the device has BC.
+        const std::uint64_t bc0 = m.work().tex_bc;
+        ngbt_nv::Stream dx = ngbt_nv::scene_dxt();
+        Image di;
+        ok = ok && ngbt_nv::run(dx, m, &di) && (!m.texture_bc() || m.work().tex_bc - bc0 == 3);
+        std::printf("  dxt as bc (device bc %s): %s (%llu bc textures)\n", m.texture_bc() ? "yes" : "no", ok ? "ok" : "FAIL",
+                    (unsigned long long)(m.work().tex_bc - bc0));
+        if (!ok) ++failed;
+        // Budget: with a 1-byte budget every texture unused for two flips goes; the scenes still match their goldens.
+        m.set_texture_budget(1);
+        bool bok = true;
+        for (int pass = 0; pass < 2; ++pass)
+            for (ngbt_nv::Stream s : {ngbt_nv::scene_mip_yuv(), ngbt_nv::scene_dxt(), ngbt_nv::scene_textured_quad()}) {
+                Image img, gold;
+                std::vector<std::uint8_t> bytes;
+                bok = bok && ngbt_nv::run(s, m, &img) && read_file_bytes("../gfx/golden/" + s.name + ".pam", &bytes) &&
+                      decode_pam(bytes, &gold) && compare_images(img, gold, nullptr, 2).over_tolerance <= 8;
+            }
+        const std::uint64_t dev_before = m.device_bytes();
+        NvSurface es;
+        es.color_offset = 0xB000;
+        es.w = es.h = 8;
+        Image ei;
+        for (int i = 0; i < 3; ++i) {
+            m.clear(es, IRect{0, 0, 8, 8}, Vec4{0, 0, 0, 1}, 0xF);
+            bok = bok && m.read(es, &ei);
+        }
+        bok = bok && m.work().textures_evicted > 0 && m.texture_bytes() == 0 && m.device_bytes() <= dev_before &&
+              m.work().tex_peak_bytes > 0;
+        std::printf("  texture budget: %s (evicted %llu, peak %llu bytes, now %llu, device %llu -> %llu bytes)\n", bok ? "ok" : "FAIL",
+                    (unsigned long long)m.work().textures_evicted, (unsigned long long)m.work().tex_peak_bytes,
+                    (unsigned long long)m.texture_bytes(), (unsigned long long)dev_before, (unsigned long long)m.device_bytes());
+        if (!bok) ++failed;
+        // Cap enforcement and LRU order (synthetic 64x64 RGBA8 textures, one colour each, magnified on a quad).
+        auto solid = [](std::uint64_t id, int w, std::uint8_t r) {
+            auto t = std::make_shared<NvTexture>();
+            t->w = t->h = w;
+            t->rgba.assign(static_cast<std::size_t>(w) * w * 4, 255);
+            for (std::size_t i = 0; i < t->rgba.size(); i += 4) t->rgba[i] = r;
+            t->hash = id;
+            return std::shared_ptr<const NvTexture>(t);
+        };
+        auto draw_tex = [&](const std::shared_ptr<const NvTexture>& t, Image* out) {
+            NvSurface s;
+            s.color_offset = 0xC000;
+            s.w = s.h = 16;
+            NvDrawState st;
+            st.stages[0].mode = NvTexMode::Project2D;
+            st.stages[0].tex = t;
+            st.combiner.fin.a = st.combiner.fin.b = st.combiner.fin.c = st.combiner.fin.e = st.combiner.fin.f = Input{};
+            st.combiner.fin.d = Input{Reg::T0, Map::UnsignedIdentity, Chan::Rgb};
+            st.combiner.fin.g = Input{Reg::T0, Map::UnsignedIdentity, Chan::Alpha};
+            auto v = [&](float x, float y) {
+                NvVertex n;
+                n.pos[0] = x;
+                n.pos[1] = y;
+                n.t[0][0] = (x + 1) / 2;
+                n.t[0][1] = (y + 1) / 2;
+                n.t[0][3] = 1.0f;
+                return n;
+            };
+            m.draw(s, st, {v(-1, -1), v(1, -1), v(1, 1), v(-1, -1), v(1, 1), v(-1, 1)});
+            return m.read(s, out);   // a read is a flip for the caches
+        };
+        {
+            m.set_texture_budget(256ull << 20);
+            Image o;
+            for (int i = 0; i < 4; ++i) draw_tex(solid(0x1000 + i, 8, 1), &o);   // settle: nothing evicted at this budget
+            m.set_texture_budget(1);
+            for (int i = 0; i < 3; ++i) draw_tex(solid(0x1000, 8, 1), &o);        // everything else goes
+            const std::uint64_t one = m.texture_bytes();   // device bytes of one 64x64 texture (driver alignment)
+            m.set_texture_budget(256ull << 20);
+            Image ia, ib, ic;
+            auto A = solid(0xA0A0, 64, 200), B = solid(0xB0B0, 64, 100), C = solid(0xC0C0, 64, 50);
+            bool cok = draw_tex(A, &ia) && draw_tex(B, &ib);
+            const std::uint64_t each = m.texture_bytes() > one ? (m.texture_bytes() - one) / 2 : 0;
+            m.set_texture_budget(one + 2 * each);   // room for exactly A and B next to the settled one
+            draw_tex(solid(0x1000, 8, 1), &o);
+            cok = cok && draw_tex(A, &ia);           // A used again: B is now the least recently used
+            for (int i = 0; i < 2; ++i) cok = cok && draw_tex(solid(0x1000, 8, 1), &o);
+            const std::uint64_t ev0 = m.work().textures_evicted, up0 = m.work().tex_uploads;
+            cok = cok && draw_tex(C, &ic);           // C needs room: B goes, mid-frame, before the upload
+            const bool c_evicted_b = m.work().textures_evicted == ev0 + 1 && m.texture_bytes() <= m.texture_budget();
+            cok = cok && draw_tex(A, &ia);           // A still cached: no upload
+            const bool a_kept = m.work().tex_uploads == up0 + 1;
+            cok = cok && draw_tex(B, &ib);           // B uploaded again, with the right texels
+            const bool b_back = m.work().tex_uploads == up0 + 2 && ib.px(8, 8)[0] == 100 && ic.px(8, 8)[0] == 50;
+            cok = cok && c_evicted_b && a_kept && b_back && each > 0;
+            std::printf("  texture cap + lru: %s (one %llu, each %llu bytes, budget %llu, now %llu; b evicted %d, a kept %d, b back %d)\n",
+                        cok ? "ok" : "FAIL", (unsigned long long)one, (unsigned long long)each,
+                        (unsigned long long)m.texture_budget(), (unsigned long long)m.texture_bytes(), c_evicted_b, a_kept, b_back);
+            if (!cok) ++failed;
+            // A frame whose own textures exceed the budget keeps them (soft for that frame); the next frames reclaim.
+            m.set_texture_budget(1);
+            Image x;
+            NvSurface s2;
+            s2.color_offset = 0xC000;
+            s2.w = s2.h = 16;
+            NvDrawState st;
+            st.stages[0].mode = NvTexMode::Project2D;
+            st.stages[0].tex = solid(0xD1, 32, 10);
+            st.stages[1].mode = NvTexMode::Project2D;
+            st.stages[1].tex = solid(0xD2, 32, 20);
+            NvVertex v0;
+            v0.t[0][3] = v0.t[1][3] = 1.0f;
+            NvVertex v1 = v0, v2 = v0;
+            v1.pos[0] = 1;
+            v2.pos[1] = 1;
+            m.draw(s2, st, {v0, v1, v2});
+            const bool both = m.textures() >= 2 && m.texture_bytes() > 1;
+            for (int i = 0; i < 3; ++i) m.read(s2, &x);
+            // Retired images are freed once their batch completed (a read waits for the GPU).
+            const bool sok = both && m.texture_bytes() == 0 && m.texture_retired_bytes() == 0 && m.work().tex_peak_bytes > 0;
+            std::printf("  texture cap soft within a frame, freed after: %s\n", sok ? "ok" : "FAIL");
+            if (!sok) ++failed;
+            m.set_texture_budget(256ull << 20);
+        }
+        // Staging: a 2048x2048 upload grows the staging ring; 130 idle submits later it is back to its start size.
+        auto big = std::make_shared<NvTexture>();
+        big->w = big->h = 2048;
+        big->rgba.assign(2048 * 2048 * 4, 128);
+        big->hash = 0xB16ull;
+        Image bi;
+        const std::uint64_t rings0 = m.ring_bytes();
+        bool gok = draw_tex(big, &bi);
+        const std::uint64_t rings1 = m.ring_bytes();
+        for (int i = 0; i < 130 && gok; ++i) {
+            m.clear(es, IRect{0, 0, 8, 8}, Vec4{0, 0, 0, 1}, 0xF);
+            gok = m.read(es, &ei);
+        }
+        gok = gok && rings1 > rings0 && m.work().staging_shrinks > 0 && m.ring_bytes() < rings1;
+        std::printf("  staging shrinks after a burst: %s (rings %llu -> %llu -> %llu bytes)\n", gok ? "ok" : "FAIL",
+                    (unsigned long long)rings0, (unsigned long long)rings1, (unsigned long long)m.ring_bytes());
+        if (!gok) ++failed;
+    }
     // R-06: a lost device (injected) makes the renderer fatal and every later call a no-op.
     {
         ngb::pgraph::VkNvRenderer lost;
