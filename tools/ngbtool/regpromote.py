@@ -27,6 +27,10 @@ when its definition names no guest register and calls only pure helpers or the C
 point. Nothing here edits the lift in place: the output is a separate directory, and the input stays the lift's own
 (RECOMP-3: a local, mechanical pass that runs on the player's machine, like the lift).
 
+The only entry point is the `ngb build` stage `promote-registers` (tools/ngbtool/build.py), which keeps every path
+under the build folder: the output is game-derived code and must never land in a repository (as for mmiosites.py).
+NGB_REGPROMOTE selects the classes (on: GPRs and XMM; all: also the x87 stack; gpr; off).
+
 The vector and x87 helpers the rewritten code uses (`NGB_V_*`, `NGB_FP_*`) are defined in
 src/recomp_rt/ngb_gen_sse.h and src/recomp_rt/ngb_gen_prelude.h, which every lifted file includes.
 """
@@ -853,29 +857,3 @@ def apply(gen_dir: str, out_dir: str, opts: Optional[Options] = None, log=lambda
     for k, v in d["skipped"].items():
         log("  unchanged: %d (%s)" % (v, k))
     return d
-
-
-def main(argv=None) -> int:
-    import argparse
-    import json
-    p = argparse.ArgumentParser(prog="regpromote", description=__doc__.split("\n")[0])
-    p.add_argument("gen")
-    p.add_argument("out")
-    p.add_argument("--no-gpr", action="store_true")
-    p.add_argument("--no-xmm", action="store_true")
-    p.add_argument("--x87", action="store_true", help="also the x87 stack (off by default, PERF-15)")
-    p.add_argument("--min-ratio", type=float, default=Options.min_ratio)
-    p.add_argument("--fault-drop-publish", action="store_true", help=argparse.SUPPRESS)
-    p.add_argument("--fault-drop-reload", action="store_true", help=argparse.SUPPRESS)
-    p.add_argument("--mmio-sync-all", action="store_true", help="guarded MMIO accessors are sync points too")
-    a = p.parse_args(argv)
-    opts = Options(gpr=not a.no_gpr, xmm=not a.no_xmm, x87=a.x87, min_ratio=a.min_ratio,
-                   fault_drop_publish=a.fault_drop_publish, fault_drop_reload=a.fault_drop_reload,
-                   mmio_sync_all=a.mmio_sync_all)
-    d = apply(a.gen, a.out, opts, log=print)
-    print(json.dumps(d))
-    return 0
-
-
-if __name__ == "__main__":
-    raise SystemExit(main())
