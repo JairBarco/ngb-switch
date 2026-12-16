@@ -103,6 +103,9 @@ bool GameFrames::start_vulkan(const pgraph::VkShared* dev, const Options& o, std
     }
     if (!ok) {
         if (err) *err = vk->error();
+        // Its partial objects are destroyed on the shared device (vkDeviceWaitIdle included): under the queue lock too.
+        std::lock_guard<std::mutex> q(queue_lock());
+        vk.reset();
         return false;
     }
     impl_->renderer = std::move(vk);

@@ -6,6 +6,9 @@
 namespace ngb::platform {
 
 namespace {
+static_assert(std::atomic<std::uint32_t>::is_always_lock_free && std::atomic<std::uint64_t>::is_always_lock_free &&
+                  std::atomic<bool>::is_always_lock_free && std::atomic<IXboxPadSource*>::is_always_lock_free,
+              "the consumer side must stay lock-free (MMIO fault handler)");
 std::atomic<IXboxPadSource*> g_source{nullptr};
 
 void pack(const XboxPad& p, std::uint32_t w[5]) {
@@ -69,7 +72,8 @@ XboxPadBridge::XboxPadBridge() {
     std::uint32_t w[kWords];
     pack(neutral, w);
     for (Port& p : ports_)
-        for (int i = 0; i < kWords; ++i) p.words[i].store(w[i], std::memory_order_relaxed);
+        for (Slot& sl : p.slot)
+            for (int i = 0; i < kWords; ++i) sl.words[i].store(w[i], std::memory_order_relaxed);
 }
 
 void XboxPadBridge::publish(int port, const SwitchPadState& in, bool connected, bool block, const InputConfig& cfg) {
@@ -80,16 +84,21 @@ void XboxPadBridge::publish(int port, const SwitchPadState& in, bool connected, 
     std::uint32_t w[kWords];
     pack(pad, w);
     Port& p = ports_[port];
-    bool same = p.connected.load(std::memory_order_relaxed) == (connected ? 1u : 0u);
-    for (int i = 0; i < kWords && same; ++i) same = p.words[i].load(std::memory_order_relaxed) == w[i];
+    const std::uint32_t c = p.cur.load(std::memory_order_relaxed);
+    const Slot& live = p.slot[c];
+    bool same = live.connected.load(std::memory_order_relaxed) == (connected ? 1u : 0u);
+    for (int i = 0; i < kWords && same; ++i) same = live.words[i].load(std::memory_order_relaxed) == w[i];
     if (same) return;
-    const std::uint64_t s = p.seq.load(std::memory_order_relaxed);
-    p.seq.store(s + 1, std::memory_order_relaxed);
+    // Write the slot no reader is directed to, then point readers at it.
+    Slot& s = p.slot[c ^ 1u];
+    const std::uint32_t q = s.seq.load(std::memory_order_relaxed);
+    s.seq.store(q + 1, std::memory_order_relaxed);
     std::atomic_thread_fence(std::memory_order_release);
-    for (int i = 0; i < kWords; ++i) p.words[i].store(w[i], std::memory_order_relaxed);
-    p.connected.store(connected ? 1u : 0u, std::memory_order_relaxed);
-    p.changes.fetch_add(1, std::memory_order_relaxed);
-    p.seq.store(s + 2, std::memory_order_release);
+    for (int i = 0; i < kWords; ++i) s.words[i].store(w[i], std::memory_order_relaxed);
+    s.connected.store(connected ? 1u : 0u, std::memory_order_relaxed);
+    s.changes.store(live.changes.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
+    s.seq.store(q + 2, std::memory_order_release);
+    p.cur.store(c ^ 1u, std::memory_order_release);
 }
 
 XboxPadSnapshot XboxPadBridge::read(int port) const {
@@ -99,14 +108,17 @@ XboxPadSnapshot XboxPadBridge::read(int port) const {
     std::uint32_t w[kWords];
     std::uint32_t conn = 0;
     std::uint64_t changes = 0;
+    // Retries only when the producer has flipped twice during this read (it then rewrites the slot being read); a
+    // producer stalled mid-write leaves `cur` on a complete slot, so this never waits for it.
     for (;;) {
-        const std::uint64_t s0 = p.seq.load(std::memory_order_acquire);
-        if (s0 & 1) continue;  // the producer is mid-write (a few stores): retry
-        for (int i = 0; i < kWords; ++i) w[i] = p.words[i].load(std::memory_order_relaxed);
-        conn = p.connected.load(std::memory_order_relaxed);
-        changes = p.changes.load(std::memory_order_relaxed);
+        const Slot& s = p.slot[p.cur.load(std::memory_order_acquire)];
+        const std::uint32_t s0 = s.seq.load(std::memory_order_acquire);
+        if (s0 & 1u) continue;
+        for (int i = 0; i < kWords; ++i) w[i] = s.words[i].load(std::memory_order_relaxed);
+        conn = s.connected.load(std::memory_order_relaxed);
+        changes = s.changes.load(std::memory_order_relaxed);
         std::atomic_thread_fence(std::memory_order_acquire);
-        if (p.seq.load(std::memory_order_relaxed) == s0) break;
+        if (s.seq.load(std::memory_order_relaxed) == s0) break;
     }
     out.connected = conn != 0;
     out.pad = out.connected ? unpack(w) : XboxPad();
