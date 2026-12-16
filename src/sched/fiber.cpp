@@ -366,7 +366,8 @@ private:
 }  // namespace
 }  // namespace ngb::sched
 
-extern "C" void ngb_fiber_entry_c(void* p) {
+// used: only the asm trampolines above call it, which link-time optimisation cannot see (ADR 0026).
+extern "C" __attribute__((used)) void ngb_fiber_entry_c(void* p) {
     auto* f = static_cast<ngb::sched::Fiber*>(p);
     static_cast<ngb::sched::AsmBackend*>(f->owner)->entered(f);
     f->fn(f->arg);

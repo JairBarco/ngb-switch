@@ -149,6 +149,15 @@ What is left in the steady 0.20 ms (H): mostly lifted code, of which ≈ 0.11 ms
 (item 2 above), and the Switch TLS helper (`__aarch64_read_tp` on every `g_regs` access under `-mtp=soft`, visible
 in the same A64 object; ADR 0009 B4, U until measured on the console).
 
+### Build profile (ADR 0026, host, 2026-12-15)
+
+> Host (H) and proxy (P) numbers, not Switch measurements. The game NRO now links the runtime and the lifted C with
+> LTO and compiles lifted references to runtime globals as hidden (no GOT loads). Loading phase on the M1 host:
+> 1.400 → 1.339 ms/frame with thin LTO of everything (−4.4 %), 1.322 with full LTO (−5.6 %); `-O3`, runtime-only
+> LTO and hidden references alone were inside the noise on the host.
+> Hidden references: 1.15x on a lifted-shape arm64 microbenchmark (P). Steady idle loop unchanged (0.19 ms). Switch
+> build: +11 % wall time, 1.6 GB link, NRO +0.1 %. Details: [ADR 0026](../adr/0026-game-build-optimisation-profile.md).
+
 ## Frames
 
 - **30 fps (MVP, ADR 0004):** the game's 2-tick mode, one presented frame per **33.3 ms** = 2 logic ticks + 1 render.
