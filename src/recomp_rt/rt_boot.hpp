@@ -75,6 +75,13 @@ int run(const BootOptions& opt, BootReport& rep);
 
 std::string format_report(const BootReport& rep);
 
+// First-boot check of the game files in `root` (NGBA archive spec, src/kshim/archive_vfs.hpp). `layout` is set to
+// "tree", "archive" or "none". Returns "" when the layout is usable (or absent: the XBE load then reports it), else one
+// line naming the bad part file with its size on the card and the expected size.
+std::string check_game_layout(const std::string& root, std::string& layout);
+// Reads up to `max` bytes of <root>/game/<rel> from whichever layout is present (tree file or archive entry).
+bool read_game_file_head(const std::string& root, const std::string& rel, std::vector<uint8_t>& out, size_t max);
+
 // Live diagnostics for a watchdog (local logs only: holds guest addresses): the counters so far plus the most
 // recent MMIO faults (guest address, size, read/write) and kernel calls. Safe to call from another host thread
 // while the guest runs (reads are racy but bounded).

@@ -66,7 +66,7 @@ add_library(ngb_kshim STATIC
   src/kshim/binding.cpp src/kshim/diag.cpp src/kshim/dispatch.cpp src/kshim/exports.cpp src/kshim/file_io.cpp
   src/kshim/guest_mem.cpp src/kshim/hal.cpp src/kshim/io.cpp src/kshim/ke.cpp src/kshim/kernel.cpp src/kshim/mm.cpp src/kshim/ob.cpp
   src/kshim/pool.cpp src/kshim/rtl.cpp src/kshim/sched_stub.cpp src/kshim/vfs.cpp src/kshim/xcrypt.cpp
-  src/kshim/posix_vfs.cpp src/kshim/xbe_image.cpp)
+  src/kshim/posix_vfs.cpp src/kshim/archive_vfs.cpp src/kshim/xbe_image.cpp)
 target_include_directories(ngb_kshim PUBLIC src/kshim)
 target_compile_options(ngb_kshim PRIVATE -Wall -Wextra -Wpedantic)
 target_link_libraries(ngb_kshim PUBLIC ngb_platform Threads::Threads)
@@ -89,6 +89,10 @@ if(ZSTD_INCLUDE_DIR AND ZSTD_LIBRARY)
   target_compile_definitions(kshim_zpack_vfs_test PRIVATE NGB_TEST_NAME="zpack_vfs")
   target_link_libraries(kshim_zpack_vfs_test PRIVATE ngb_kshim_zpack Threads::Threads)
   add_test(NAME kshim_zpack_vfs COMMAND kshim_zpack_vfs_test)
+  add_executable(kshim_archive_vfs_test tests/kshim/test_archive_vfs.cpp)
+  target_compile_definitions(kshim_archive_vfs_test PRIVATE NGB_TEST_NAME="archive_vfs")
+  target_link_libraries(kshim_archive_vfs_test PRIVATE ngb_kshim_zpack Threads::Threads)
+  add_test(NAME kshim_archive_vfs COMMAND kshim_archive_vfs_test)
   add_executable(bench_zpack tests/kshim/bench_zpack.cpp)
   target_link_libraries(bench_zpack PRIVATE ngb_kshim_zpack)
 else()

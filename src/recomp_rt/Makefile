@@ -34,7 +34,7 @@ KSHIM_SRC := diag.cpp guest_mem.cpp mm.cpp pool.cpp ob.cpp vfs.cpp exports.cpp k
 BOOT_SRC := $(S)/fiber.cpp $(S)/scheduler.cpp $(S)/trace.cpp $(S)/ngb_sched_c.cpp $(G)/sched_adapter.cpp \
             $(G)/guest_seh.cpp $(G)/vblank.cpp $(D)/nv2a.cpp $(D)/ac97.cpp $(D)/apu.cpp $(D)/stub_device.cpp $(P)/xbox_pad_bridge.cpp $(P)/input_map.cpp $(D)/usb_ohci.cpp $(D)/xid_gamepad.cpp $(D)/xbox_devices.cpp \
             $(M)/a64_ldst.cpp $(M)/mmio_bus.cpp $(M)/mmio_fault.cpp $(M)/posix_fault_host.cpp $(M)/guest_space.cpp \
-            $(M)/mem_budget.cpp $(K)/posix_vfs.cpp $(K)/xbe_image.cpp rt_fibers.cpp rt_boot.cpp
+            $(M)/mem_budget.cpp $(K)/posix_vfs.cpp $(K)/archive_vfs.cpp $(K)/xbe_image.cpp rt_fibers.cpp rt_boot.cpp
 # The fiber backend and the XAPI fiber runtime are part of every test (the fixture's SwitchToFiber wrapper calls it).
 FIBER_OBJ := $(BUILD)/obj/boot_fiber.o $(BUILD)/obj/boot_rt_fibers.o
 BOOT_OBJ := $(filter-out $(FIBER_OBJ),$(patsubst %.cpp,$(BUILD)/obj/boot_%.o,$(notdir $(BOOT_SRC))))
