@@ -235,7 +235,8 @@ void Apu::vp_voice(uint32_t v) {
 }
 
 bool Apu::vp_frame() {
-    for (const uint32_t top : {kTvl2d, kTvl3d, kTvlMp}) {
+    static constexpr uint32_t kTops[3] = {kTvl2d, kTvl3d, kTvlMp};
+    for (const uint32_t top : kTops) {
         uint32_t v = reg(top) & 0xFFFF;
         for (unsigned guard = 0; v != kNoVoice && v < kMaxVoices && guard < kMaxVoices; ++guard) {
             const uint32_t next = voice_rd(v, kVoPitchLink) & 0xFFFF;
