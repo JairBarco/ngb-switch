@@ -271,7 +271,7 @@ struct MemSampler {
             const double rings = field(r, "rings_mb="), tgt = field(r, "targets_mb=");
             if (rings >= 0) ngb::mem::ledger().set(ngb::mem::Sub::Rings, static_cast<uint64_t>(rings * 1048576.0));
             if (tgt >= 0) ngb::mem::ledger().set(ngb::mem::Sub::Targets, static_cast<uint64_t>(tgt * 1048576.0));
-            const double tex = field(r, "tex_mb=");
+            const double tex = field(r, " tex_mb=");   // leading space: not vertex_mb=
             if (tex >= 0) ngb::mem::ledger().set(ngb::mem::Sub::Textures, static_cast<uint64_t>(tex * 1048576.0));
         }
         if (news_at_start < 0 && window_start_ms >= 0 && ngb::boot::guest_ms() >= window_start_ms) {
