@@ -304,7 +304,7 @@ def _toolkit_run(ctx, py: str, module: str, args, log_name: str) -> None:
 
 def fp_discover(ctx):
     return {**fp_chain(ctx), "requirements": list(toolkit.REQUIREMENTS),
-            "python": ctx.o.env.get("NGB_TOOLKIT_PYTHON")}
+            "python": ctx.o.env.get("NGB_TOOLKIT_PYTHON"), "vtable_padding_seeds": 1}
 
 
 def run_discover(ctx):
@@ -324,11 +324,25 @@ def run_discover(ctx):
     seed_args = []
     for s in seeds:
         seed_args += ["--seed-functions", s]
-    _toolkit_run(ctx, py, "disasm", [xbe_path, "--force", "--analysis-json", analysis_json, "-o", d_disasm]
-                 + seed_args, logn)
-    _toolkit_run(ctx, py, "func_id", [xbe_path, "--functions", os.path.join(d_disasm, "functions.json"),
-                                      "--strings", os.path.join(d_disasm, "strings.json"),
-                                      "--xrefs", os.path.join(d_disasm, "xrefs.json"), "-o", d_func], logn)
+
+    def disasm_and_identify(extra):
+        _toolkit_run(ctx, py, "disasm", [xbe_path, "--force", "--analysis-json", analysis_json, "-o", d_disasm]
+                     + seed_args + extra, logn)
+        _toolkit_run(ctx, py, "func_id", [xbe_path, "--functions", os.path.join(d_disasm, "functions.json"),
+                                          "--strings", os.path.join(d_disasm, "strings.json"),
+                                          "--xrefs", os.path.join(d_disasm, "xrefs.json"), "-o", d_func], logn)
+
+    disasm_and_identify([])
+    # Second pass: vtable methods disasm folded into padding (toolkit.vtable_padding_seeds), so the lift has a body
+    # for every such slot instead of an icall miss that returns 0.
+    vt = _vtable_seeds(xbe_path, d_disasm, d_func)
+    if vt:
+        p = os.path.join(a, "seeds", "seeds_vtable_padding.json")
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        with open(p, "w", encoding="utf-8") as fh:
+            json.dump(vt, fh, indent=1)
+        ctx.log("  %d vtable start(s) after int3 padding added as seeds; discovering again" % len(vt))
+        disasm_and_identify(["--seed-functions", p])
     _toolkit_run(ctx, py, "abi_analysis", [xbe_path, "--disasm-dir", d_disasm, "--func-id-dir", d_func,
                                            "--output-dir", d_abi], logn)
     counts = {"functions": toolkit.count_json_list(os.path.join(d_disasm, "functions.json")),
@@ -339,7 +353,27 @@ def run_discover(ctx):
                           % ctx.path("logs", logn))
     ctx.log("  found %(functions)d functions, %(identified)d classified, %(abi_entries)d ABI entries" % counts)
     return {"xbe": xbe_path, "python": py, "disasm": d_disasm, "func_id": d_func, "abi": d_abi,
-            "seed_files": len(seeds), **counts}
+            "seed_files": len(seeds), "vtable_seeds": len(vt), **counts}
+
+
+def _vtable_seeds(xbe_path: str, d_disasm: str, d_func: str) -> List[Dict]:
+    try:
+        with open(xbe_path, "rb") as fh:
+            data = fh.read()
+        image = xbe.parse(data)
+        identified = toolkit._load_list(os.path.join(d_func, "identified_functions.json"))
+        functions = toolkit._load_list(os.path.join(d_disasm, "functions.json"))
+    except (OSError, ValueError, xbe.XbeError, toolkit.ToolkitError):
+        return []
+    code = [s for s in image.sections if s.executable]
+
+    def byte_at(va: int) -> Optional[int]:
+        for s in code:
+            if s.virtual_addr <= va < s.virtual_addr + min(s.raw_size, s.virtual_size):
+                return data[s.raw_addr + va - s.virtual_addr]
+        return None
+
+    return toolkit.vtable_padding_seeds(identified, functions, byte_at)
 
 
 def fp_lift(ctx):

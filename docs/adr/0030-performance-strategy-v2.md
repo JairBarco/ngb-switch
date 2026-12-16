@@ -186,6 +186,10 @@ functions hold 53 % of lifted time (M4). Two steps:
    (B10: 2.8x / 13x on per-lane kernels, P), keeping IEEE single precision, no FMA contraction (A3), and checking
    NaN and denormal behaviour against the differential vectors (AArch64 default-NaN and SSE QNaN propagation differ:
    use the bit-exact path where a test shows a difference). Gain −0.5 to −1 ms guest (E).
+   Exception, as built in #101: RCPPS/RSQRTPS are x86 table estimates (≤ 1.5 × 2^-12 relative error, tiny RCPPS
+   results flushed to zero) and are not reproduced; the NEON helpers keep the toolkit's non-x86 answer (correctly
+   rounded 1/x, 1/√x, subnormal inputs as zero), the same as its scalar `rcpss`/`rsqrtss` on this host. This is a
+   documented divergence from rule 4, not a bit-exact result (PERF-14, `src/recomp_rt/ngb_gen_sse.h`).
 2. **Vector-typed register promotion** with (b) (M6: 1.55-1.66x on a matrix shape, P). Gain inside (b).
 3. **Hand-written kernels** for the top maths functions (matrix multiply, skinning, vector normalise, collision
    tests) once (b) has landed and the profile still names them: we write a behaviour note in our own words (inputs,
