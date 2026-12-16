@@ -28,6 +28,7 @@ Emulator-based verification dropped by the founder, 2026-12-15 (relayed): the Ma
 | Q10 | Publish personally as individual maintainer; no assumptions about law [L] | [ADR 0008](adr/0008-legal-stance.md) / [OPEN_QUESTIONS](OPEN_QUESTIONS.md) | 2026-12-15 |
 | Q11 | Yes, one-line disclaimer only [L] | [ADR 0008](adr/0008-legal-stance.md) / [OPEN_QUESTIONS](OPEN_QUESTIONS.md) | 2026-12-15 |
 | Q12 | Accept as proposed [L] | [ADR 0008](adr/0008-legal-stance.md) / [OPEN_QUESTIONS](OPEN_QUESTIONS.md) | 2026-12-15 |
+| Q13 | Keep the NV2A rational specular/spot approximation (patent US6417851B1 assumed expired, unverified); facts only [L] | [OPEN_QUESTIONS](OPEN_QUESTIONS.md) / [ATTRIBUTION](ATTRIBUTION.md) | 2026-12-16 |
 | RECOMP-1 | Yes: function-level and variable-level facts only, reviewed; no per-instruction detail, no bytes [L] | [RECOMP_PIPELINE](architecture/RECOMP_PIPELINE.md) / [ADR 0005](adr/0005-recompiler-reuse.md) | 2026-12-15 |
 | RECOMP-2 | Names plus addresses: yes. Byte signatures: no; use XbSymbolDatabase fetched at build time under its own licence [L] | [RECOMP_PIPELINE](architecture/RECOMP_PIPELINE.md) / [ADR 0005](adr/0005-recompiler-reuse.md) | 2026-12-15 |
 | RECOMP-3 | From behaviour notes in our own words, never by editing lifted output. Small changes are `patches.json` address ops applied locally [L] | [RECOMP_PIPELINE](architecture/RECOMP_PIPELINE.md) / [ADR 0005](adr/0005-recompiler-reuse.md) | 2026-12-15 |
