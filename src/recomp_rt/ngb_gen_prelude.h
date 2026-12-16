@@ -1,0 +1,92 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later
+ * Prelude force-included (-include) into every lifted C file of a game build: tools/host-boot/build.sh and the
+ * Switch Makefile's GEN_CFLAGS. It includes the generated types header first (include-guarded, so the generated
+ * file's own #include is a no-op) and then redefines two of the toolkit's hooks. Nothing from the toolkit is copied
+ * and the generated code is not edited (ADR 0022).
+ *
+ *   RECOMP_ENTRY  every lifted function's first statement. The toolkit's macro calls recomp_capture_entry() out of
+ *                 line on every entry while the entry checkpoint is armed (ADR 0023). Here the countdown is inline:
+ *                 one global decrement and a not-taken branch, and only every Nth entry (N = 64 in the boot) calls
+ *                 ngb_rt_entry_slow(). Disarmed, the counter starts at INT32_MAX and the call is never reached in
+ *                 practice. A plain global, not TLS: one host thread runs guest code at a time (ADR 0009 B4).
+ *   RECOMP_SPIN   busy-wait back edge. The toolkit pauses every 1024 iterations through a __thread counter; here
+ *                 every 64 (NGB_SPIN_MASK), with a plain static per site (no TLS helper on the Switch's -mtp=soft).
+ *                 Measured in docs/perf/FRAME_BUDGET.md (section G1).
+ *
+ * A/B knobs (measurement only): -DNGB_ENTRY_TOOLKIT=1 keeps the toolkit's out-of-line RECOMP_ENTRY,
+ * -DNGB_SPIN_MASK=1023u the toolkit's spin interval (NGB_PERF_SPIN_MASK is accepted as an alias).
+ *
+ * Local perf counters (NGB_PERF, ngb_perf.h; off by default and compiled out):
+ *   level 1  RECOMP_ENTRY counts lifted calls, RECOMP_SPIN every back edge.
+ *   level 2  g_xbox_mem_offset becomes a counting call, so every MEMn/PUSH32/POP32/XMM access through XBOX_PTR is
+ *            counted, in 32-bit units for XMM (four per 16-byte access) and one per MMX 8-byte access.
+ *   NGB_PERF_GLOBAL_REGS=1 makes the register block a plain global instead of __thread (ADR 0009 B4 A/B);
+ *   rt_gen_bridge.c must be built with the same define (NGB_RT_CFLAGS). */
+#ifndef NGB_GEN_PRELUDE_H
+#define NGB_GEN_PRELUDE_H
+
+#include "ngb_perf.h"
+
+#if defined(NGB_PERF) && NGB_PERF > 0
+#if defined(NGB_PERF_GLOBAL_REGS) && NGB_PERF_GLOBAL_REGS
+#define __thread /* plain global: guest threads are fibers on one host thread (ADR 0023) */
+#endif
+#if NGB_PERF >= 2
+ptrdiff_t ngb_perf_mem_off(void);
+#define g_xbox_mem_offset ngb_perf_mem_off()
+#endif
+#define NGB_GEN_COUNT_ENTRY() (ngb_perf.lifted_calls++)
+#define NGB_GEN_COUNT_SPIN() (ngb_perf.spin_edges++)
+#else
+#define NGB_GEN_COUNT_ENTRY() ((void)0)
+#define NGB_GEN_COUNT_SPIN() ((void)0)
+#endif
+
+/* The generated files define RECOMP_GENERATED_CODE before their include; it must be set before the guarded header
+ * is first seen, or the register-name aliases are skipped. recomp_dispatch.c does not set it and uses no register
+ * names, so setting it for every file is harmless. */
+#ifndef RECOMP_GENERATED_CODE
+#define RECOMP_GENERATED_CODE
+#endif
+#if defined(NGB_GEN_TYPES_H)
+#include NGB_GEN_TYPES_H
+#define NGB_GEN_HAVE_TYPES 1
+#elif defined(__has_include)
+#if __has_include("recomp_types.h")
+#include "recomp_types.h"
+#define NGB_GEN_HAVE_TYPES 1
+#endif
+#endif
+
+#ifdef NGB_GEN_HAVE_TYPES
+
+/* rt_runtime.cpp. ngb_rt_entry_left counts down to the next checkpoint; ngb_rt_entry_slow() runs it and reloads. */
+extern int32_t ngb_rt_entry_left;
+void ngb_rt_entry_slow(uint32_t va);
+int recomp_capture_entry(uint32_t va);
+extern uint32_t g_recomp_capture_va;
+void recomp_spin_pause(uint32_t loop_va);
+
+#undef RECOMP_ENTRY
+#if defined(NGB_ENTRY_TOOLKIT) && NGB_ENTRY_TOOLKIT
+/* The toolkit's shape (an out-of-line call per entry while armed), for A/B only. */
+#define RECOMP_ENTRY(va) do { NGB_GEN_COUNT_ENTRY(); \
+        if (__builtin_expect(g_recomp_capture_va != 0, 0) && recomp_capture_entry(va)) return; } while (0)
+#else
+#define RECOMP_ENTRY(va) do { NGB_GEN_COUNT_ENTRY(); \
+        if (__builtin_expect(--ngb_rt_entry_left <= 0, 0)) ngb_rt_entry_slow(va); } while (0)
+#endif
+
+#if !defined(NGB_SPIN_MASK) && defined(NGB_PERF_SPIN_MASK)
+#define NGB_SPIN_MASK NGB_PERF_SPIN_MASK
+#endif
+#ifndef NGB_SPIN_MASK
+#define NGB_SPIN_MASK 63u
+#endif
+#undef RECOMP_SPIN
+#define RECOMP_SPIN(va) do { static unsigned _spin; NGB_GEN_COUNT_SPIN(); \
+    if ((++_spin & (NGB_SPIN_MASK)) == 0) recomp_spin_pause(va); } while (0)
+
+#endif /* NGB_GEN_HAVE_TYPES */
+
+#endif

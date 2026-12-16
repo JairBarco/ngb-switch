@@ -404,6 +404,7 @@ void Scheduler::service() {
     if (in_service_) return;
     ++in_service_;
     ++stats_.services;
+    bool delivered = false;
     for (;;) {
         bool did = false;
         uint64_t irq = irq_pending_.exchange(0);
@@ -432,6 +433,12 @@ void Scheduler::service() {
             did = true;
         }
         if (!did) break;
+        delivered = true;
+    }
+    // A busy-waiting thread polls memory an ISR, DPC or timer may just have changed: let it look again.
+    if (delivered && spin_waiter_ && spin_waiter_->in_wait) {
+        ++stats_.spin_wakes;
+        complete_wait(spin_waiter_, NGB_STATUS_SUCCESS, 0);
     }
     if (cfg_.time_limit_ns >= 0 && now_ >= cfg_.time_limit_ns && !time_limit_hit_) {
         time_limit_hit_ = true;
@@ -789,6 +796,7 @@ void Scheduler::signal_waiters(Object* o, int increment) {
 }
 
 void Scheduler::unlink_wait(Thread* t) {
+    if (t == spin_waiter_) spin_waiter_ = nullptr;
     for (uint32_t i = 0; i < t->wait_n; ++i) {
         WaitBlock& w = t->wb[i];
         Object* o = w.obj;
@@ -983,6 +991,27 @@ ngb_status Scheduler::delay(bool alertable, int64_t interval) {
     }
     enter();
     return do_wait(nullptr, 0, false, alertable, deadline_from_100ns(&interval), true);
+}
+
+ngb_status Scheduler::spin_wait(int64_t max_ns) {
+    if (!current_ || in_service_) return NGB_STATUS_INVALID_STATE;
+    const uint64_t seen = stats_.isrs + stats_.dpcs + stats_.timers_fired;
+    enter();
+    ++stats_.spin_waits;
+    if (stats_.isrs + stats_.dpcs + stats_.timers_fired != seen) {  // enter() just delivered something: look again
+        ++stats_.spin_wakes;
+        leave();
+        return NGB_STATUS_SUCCESS;
+    }
+    int64_t deadline = now_ + std::max<int64_t>(max_ns, 1);
+    if (!best_ready() && irq_pending_.load() == 0 && dpcs_.empty()) {
+        const int64_t d = next_deadline();
+        if (d != kInf && d > deadline) deadline = d;
+    }
+    spin_waiter_ = current_;
+    const ngb_status st = do_wait(nullptr, 0, false, false, deadline, true);
+    if (spin_waiter_ == current_) spin_waiter_ = nullptr;  // returned without blocking (deadline already passed)
+    return st;
 }
 
 ngb_status Scheduler::sleep_ns(int64_t ns) {

@@ -62,6 +62,13 @@ says nothing about the game's own tick cost.
   per frame here). Still open: the same counts in gameplay (needs the title to advance, M4), the lifted tick cost and
   hot functions, the 2-tick mode, the lifter A/B builds. Details and the top three optimisations:
   [FRAME_BUDGET.md, section G1](../perf/FRAME_BUDGET.md#g1-measured-on-the-lifted-title-host-2026-12-15).
+  **Update (PR #67, host only):** the #61 entry checkpoint made every lifted entry an out-of-line call; it is now an
+  inline countdown in a prelude force-included into every lifted file (`src/recomp_rt/ngb_gen_prelude.h`), and #60's
+  items 1 and 3 are in (spin pause every 64 back edges; spin waits block until the next interrupt, timer or DPC).
+  Steady state after the title's loading: 0.309 → 0.202 ms host per frame, ≈ 3.1 → 2.0 ms projected stock (×10, E,
+  proxy); loading phase 1.517 → 1.389 ms host. The inline countdown measured ≈ 1 ns host per entry, ≈ 1.5 ms stock
+  per frame at the 150,000-entry gameplay planning count (E). Guest-visible results unchanged. Details:
+  [FRAME_BUDGET.md, "Entry checkpoints and spin waits"](../perf/FRAME_BUDGET.md#entry-checkpoints-and-spin-waits-host-2026-12-15-pr-67).
 - **G2 (final build, on the console at stock clocks, once):** the ADR 0004 hardware criterion (levers 2, 3, 4, 7 on the
   A57, the old G0 text) becomes part of G2, run with the same NROs (`ngb-bench-*.nro`, `ngb-sched.nro`, and an
   `ngb-rt-bench` NRO to be added); the proxy-to-A57 factor (10, E) is replaced by the measured ratio; then ADR 0004's

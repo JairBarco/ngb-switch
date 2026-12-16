@@ -348,3 +348,46 @@ TEST(switch_hook_sees_every_incoming_thread) {
         CHECK(g_calls >= 10);  // 240 ms of work in 10 ms quanta, two threads
     }
 }
+
+// FiberBackend::adopt (asm): a record for a context the backend did not create, here a fiber of a second backend
+// instance (as src/recomp_rt/rt_fibers.cpp does inside a scheduler thread). Switching away from it and back must
+// resume it, under ASan/TSan too (the record learns its real stack when it first leaves). The threads backend has
+// no adopt.
+TEST(asm_backend_adopts_a_foreign_context) {
+    if (!backend_available(BackendKind::Asm)) return;
+    struct Ctx {
+        FiberBackend* outer;
+        FiberBackend* inner;
+        Fiber* outer_fiber;
+        Fiber* adopted = nullptr;
+        Fiber* worker = nullptr;
+        int hops = 0;
+        bool done = false;
+    };
+    auto outer = make_backend(BackendKind::Asm);
+    auto inner = make_backend(BackendKind::Asm);
+    Ctx c{outer.get(), inner.get(), nullptr};
+    c.worker = inner->create([](void* p) {
+        auto* x = static_cast<Ctx*>(p);
+        for (;;) {
+            ++x->hops;
+            x->inner->switch_to(x->worker, x->adopted);
+        }
+    }, &c, 64 * 1024);
+    c.outer_fiber = outer->create([](void* p) {
+        auto* x = static_cast<Ctx*>(p);
+        x->adopted = x->inner->adopt();  // this context, owned by the outer backend
+        volatile int on_stack = 7;
+        for (int i = 0; i < 3; ++i) x->inner->switch_to(x->adopted, x->worker);
+        x->done = on_stack == 7 && x->hops == 3;
+        x->outer->exit_to(x->outer_fiber, x->outer->main_fiber());
+    }, &c, 64 * 1024);
+    CHECK(c.worker != nullptr && c.outer_fiber != nullptr);
+    outer->switch_to(outer->main_fiber(), c.outer_fiber);
+    CHECK(c.done);
+    CHECK(c.adopted != nullptr);
+    inner->destroy(c.adopted);  // frees only the record
+    inner->destroy(c.worker);
+    outer->destroy(c.outer_fiber);
+    if (backend_available(BackendKind::Threads)) CHECK(make_backend(BackendKind::Threads)->adopt() == nullptr);
+}

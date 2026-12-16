@@ -159,3 +159,38 @@ TEST(entry_checkpoint_hook) {
     CHECK(g_recomp_capture_va == 0u);
     CHECK(recomp_capture_entry(0x00011000u) == 0 && g_entry_calls == 2);
 }
+
+// The same checkpoint through ngb_gen_prelude.h's inline RECOMP_ENTRY (a fixture function compiled as a lift is):
+// only every `every`-th entry leaves the function, and a disarmed hook never runs.
+extern "C" void fx_entry_fn(void);
+extern "C" void fx_spin_loop(void);
+TEST(entry_checkpoint_inline_countdown) {
+    g_entry_calls = 0;
+    ngb_rt_set_entry_hook(nullptr, 0);
+    CHECK(ngb_rt_entry_left == INT32_MAX);  // disarmed
+    ngb_rt_set_entry_hook(entry_hook, 4);
+    CHECK(ngb_rt_entry_left == 4);
+    g_esp = 0x00012340u;
+    g_eax = 0;
+    for (int i = 0; i < 10; ++i) fx_entry_fn();
+    CHECK(g_eax == 10u);  // every body ran
+    CHECK(g_entry_calls == 2 && g_entry_va == 0x00011300u);
+    CHECK(g_esp == 0x00012340u);
+    CHECK(ngb_rt_entry_left == 2);
+    ngb_rt_set_entry_hook(nullptr, 0);
+    for (int i = 0; i < 10; ++i) fx_entry_fn();
+    CHECK(g_entry_calls == 2 && ngb_rt_entry_left == INT32_MAX - 10);
+    ngb_rt_entry_left = 1;  // a disarmed slow call only reloads the counter
+    fx_entry_fn();
+    CHECK(g_entry_calls == 2 && ngb_rt_entry_left == INT32_MAX);
+}
+
+// ngb_gen_prelude.h's RECOMP_SPIN pauses every 64 back edges (the toolkit's macro: every 1024).
+TEST(spin_pause_every_64) {
+    ngb_rt_stats a, b;
+    ngb_rt_get_stats(&a);
+    g_ecx = 64u * 5u + 10u;
+    fx_spin_loop();
+    ngb_rt_get_stats(&b);
+    CHECK(b.spin_pauses - a.spin_pauses == 5u);
+}
