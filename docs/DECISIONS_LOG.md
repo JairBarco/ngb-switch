@@ -156,5 +156,8 @@ Emulator-based verification dropped by the founder, 2026-12-15 (relayed): the Ma
 | AUD-2 | VP ADPCM play offsets address 64 samples per block, header sample first (xemu) (standing policy) [H] | [ADR 0027](adr/0027-apu-audio-output.md) | 2026-12-16 |
 | AUD-3 | Audio thread on the presenter's core (2), priority 0x2B; audout 3 x 1024 frames drains a 4800-frame ring (standing policy) [H] | [thread_cores.hpp](../src/platform/thread_cores.hpp) | 2026-12-16 |
 | AUD-4 | AC97 PCM out not mixed (handshake only on the harness); envelopes, filters, HRTF and submix headroom not applied (standing policy) [A] | [ADR 0027](adr/0027-apu-audio-output.md) | 2026-12-16 |
+| PERF-12 | Function order from host-harness samples first; PGO from a console profile (standing policy) [A] | [ADR 0030](adr/0030-performance-strategy-v2.md) | 2026-12-16 |
+| PERF-13 | Register promotion as a post-lift pass; B3a and cross-call flags as lifter patches (standing policy) [A] | [ADR 0030](adr/0030-performance-strategy-v2.md) | 2026-12-16 |
+| ADR-0030 | Performance strategy v2: ranked queue, rules (no content loss, lossless default, no automatic quality switching, overclock opt-in and last) (standing policy) [A] | [ADR 0030](adr/0030-performance-strategy-v2.md) | 2026-12-16 |
 
 2026-12-15: the founder asked to start the ISO usage pass and the port work; both were delegated to subagents (standing policy, AGENTS.md).
