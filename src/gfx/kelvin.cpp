@@ -5,6 +5,7 @@
 #include "nv_texture.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -33,6 +34,16 @@ enum : std::uint32_t {
     M_BLEND_SFACTOR = 0x0344, M_BLEND_DFACTOR = 0x0348, M_BLEND_COLOR = 0x034C, M_BLEND_EQUATION = 0x0350,
     M_COLOR_MASK = 0x0358, M_CLIP_MIN = 0x0394, M_CLIP_MAX = 0x0398, M_SPECULAR_ENABLE = 0x03B8,
     M_TEXGEN_S = 0x03C0,  // 4 stages x 16 bytes (S, T, R, Q)
+    M_FOG_MODE = 0x029C, M_FOG_GEN_MODE = 0x02A0, M_FOG_ENABLE = 0x02A4, M_LIGHT_CONTROL = 0x0294,
+    M_DITHER_ENABLE = 0x0310, M_POINT_PARAMS_ENABLE = 0x0318, M_POINT_SMOOTH_ENABLE = 0x031C,
+    M_LINE_SMOOTH_ENABLE = 0x0320, M_POLY_SMOOTH_ENABLE = 0x0324, M_SKIN_MODE = 0x0328,
+    M_POLY_OFFSET_POINT_ENABLE = 0x0330, M_POLY_OFFSET_LINE_ENABLE = 0x0334, M_POLY_OFFSET_FILL_ENABLE = 0x0338,
+    M_SHADE_MODE = 0x037C, M_LINE_WIDTH = 0x0380, M_POLY_OFFSET_SCALE = 0x0384, M_POLY_OFFSET_BIAS = 0x0388,
+    M_FRONT_POLYGON_MODE = 0x038C, M_BACK_POLYGON_MODE = 0x0390, M_NORMALIZATION_ENABLE = 0x03A4,
+    M_LIGHT_ENABLE_MASK = 0x03BC, M_TEXTURE_MATRIX_ENABLE = 0x0420, M_POINT_SIZE = 0x043C,
+    M_MODEL_VIEW_MATRIX = 0x0480, M_INVERSE_MODEL_VIEW_MATRIX = 0x0580, M_TEXTURE_MATRIX = 0x06C0,
+    M_TEXGEN_PLANE = 0x0840, M_FOG_PARAMS = 0x09C0, M_FOG_PLANE = 0x09D0, M_PROVOKING_VERTEX = 0x09FC,
+    M_LOGIC_OP_ENABLE = 0x17BC, M_ZMIN_MAX_CONTROL = 0x1D78, M_ANTI_ALIASING_CONTROL = 0x1D7C,
     M_COMPOSITE_MATRIX = 0x0680, M_VIEWPORT_OFFSET = 0x0A20, M_COMBINER_FACTOR0 = 0x0A60,
     M_COMBINER_FACTOR1 = 0x0A80, M_COMBINER_ALPHA_OCW = 0x0AA0, M_COMBINER_COLOR_ICW = 0x0AC0,
     M_VIEWPORT_SCALE = 0x0AF0, M_TRANSFORM_PROGRAM = 0x0B00, M_TRANSFORM_CONSTANT = 0x0B80,
@@ -143,6 +154,15 @@ void Kelvin::reset() {
     tex_ = {};
     lighting_ = false;
     specular_ = false;
+    mv_ = inv_mv_ = tex_mat_ = {};
+    tex_mat_enable_ = {};
+    texgen_mode_ = {};
+    tex_plane_ = {};
+    fog_enable_ = normalization_ = flat_shade_ = false;
+    fog_mode_ = 0x2601;
+    fog_gen_ = light_control_ = skin_mode_ = 0;
+    fog_params_ = {};
+    fog_plane_ = Vec4f{};
     zs_ = NvDepthStencil{};
     raster_ = NvRaster{};
     alpha_ = NvAlphaTest{};
@@ -150,7 +170,6 @@ void Kelvin::reset() {
     window_clip_type_ = 0;
     window_clip_h_ = window_clip_v_ = {};
     tex_cache_.clear();
-    texgen_ = 0;
     attr_ = {};
     program_ = {};
     consts_ = {};
@@ -218,9 +237,35 @@ void Kelvin::method(std::uint32_t grclass, std::uint32_t m, std::uint32_t p) {
     }
     if (m >= M_TEXGEN_S && m < M_TEXGEN_S + 64) {
         const unsigned i = (m - M_TEXGEN_S) / 4;
-        texgen_ = p ? (texgen_ | (1u << i)) : (texgen_ & ~(1u << i));
+        texgen_mode_[i / 4][i % 4] = p;
         return;
     }
+    if (m >= M_TEXGEN_PLANE && m < M_TEXGEN_PLANE + 256) {
+        const unsigned i = (m - M_TEXGEN_PLANE) / 4;  // stage * 16 + component * 4 + element
+        set_comp(tex_plane_[i / 16][(i / 4) % 4], i % 4, as_f(p));
+        return;
+    }
+    if (m >= M_MODEL_VIEW_MATRIX && m < M_MODEL_VIEW_MATRIX + 256) {
+        const unsigned i = (m - M_MODEL_VIEW_MATRIX) / 4;
+        mv_[i / 16][i % 16] = as_f(p);
+        return;
+    }
+    if (m >= M_INVERSE_MODEL_VIEW_MATRIX && m < M_INVERSE_MODEL_VIEW_MATRIX + 256) {
+        const unsigned i = (m - M_INVERSE_MODEL_VIEW_MATRIX) / 4;
+        inv_mv_[i / 16][i % 16] = as_f(p);
+        return;
+    }
+    if (m >= M_TEXTURE_MATRIX && m < M_TEXTURE_MATRIX + 256) {
+        const unsigned i = (m - M_TEXTURE_MATRIX) / 4;
+        tex_mat_[i / 16][i % 16] = as_f(p);
+        return;
+    }
+    if (m >= M_TEXTURE_MATRIX_ENABLE && m < M_TEXTURE_MATRIX_ENABLE + 16) {
+        tex_mat_enable_[(m - M_TEXTURE_MATRIX_ENABLE) / 4] = p != 0;
+        return;
+    }
+    if (m >= M_FOG_PARAMS && m < M_FOG_PARAMS + 12) { fog_params_[(m - M_FOG_PARAMS) / 4] = as_f(p); return; }
+    if (m >= M_FOG_PLANE && m < M_FOG_PLANE + 16) { set_comp(fog_plane_, (m - M_FOG_PLANE) / 4, as_f(p)); return; }
     if (m >= M_COMPOSITE_MATRIX && m < M_COMPOSITE_MATRIX + 64) {
         const unsigned s = (m - M_COMPOSITE_MATRIX) / 4;
         set_comp(consts_[s / 4], s % 4, as_f(p));
@@ -359,6 +404,24 @@ void Kelvin::method(std::uint32_t grclass, std::uint32_t m, std::uint32_t p) {
     case M_COLOR_MASK: color_mask_ = p; return;
     case M_LIGHTING_ENABLE: lighting_ = p != 0; return;
     case M_CONTROL0: control0_ = p; return;
+    case M_FOG_ENABLE: fog_enable_ = p != 0; return;
+    case M_FOG_MODE: fog_mode_ = p; return;
+    case M_FOG_GEN_MODE: fog_gen_ = p; return;
+    case M_NORMALIZATION_ENABLE: normalization_ = p != 0; return;
+    case M_LIGHT_CONTROL: light_control_ = p; return;
+    case M_SKIN_MODE: skin_mode_ = p; return;
+    case M_SHADE_MODE: flat_shade_ = p == 0x1D00; return;
+    // Accepted without a visible effect in this renderer (1x, no points or lines drawn, no dithering of an 8-bit
+    // target); smoothing hints are anti-aliasing requests the NV2A honours only with AA surfaces (U).
+    case M_DITHER_ENABLE: case M_POINT_PARAMS_ENABLE: case M_POINT_SMOOTH_ENABLE: case M_LINE_SMOOTH_ENABLE:
+    case M_POLY_SMOOTH_ENABLE: case M_LINE_WIDTH: case M_POINT_SIZE: case M_POLY_OFFSET_POINT_ENABLE:
+    case M_POLY_OFFSET_LINE_ENABLE: case M_POLY_OFFSET_SCALE: case M_POLY_OFFSET_BIAS: case M_PROVOKING_VERTEX:
+    case M_LIGHT_ENABLE_MASK: case M_ZMIN_MAX_CONTROL:
+        return;
+    case M_POLY_OFFSET_FILL_ENABLE: if (p) feature("polygon offset (depth bias)"); return;
+    case M_FRONT_POLYGON_MODE: case M_BACK_POLYGON_MODE: if (p != 0x1B02) feature("point or line polygon mode"); return;
+    case M_LOGIC_OP_ENABLE: if (p) feature("logic op"); return;
+    case M_ANTI_ALIASING_CONTROL: if (p & 1) feature("multisample anti-aliasing"); return;
     case M_WINDOW_CLIP_TYPE: window_clip_type_ = p & 1; return;
     case M_ALPHA_TEST_ENABLE: alpha_.enable = p != 0; return;
     case M_ALPHA_FUNC: alpha_.func = static_cast<std::uint8_t>(p & 7); return;
@@ -628,7 +691,8 @@ NvDrawState Kelvin::draw_state() {
     if (control0_ & (1u << 16)) feature("w-buffered depth (z perspective)");
     d.color_mask = color_mask_;
     d.combiner = combiner_config();
-    d.fog_color = nv_argb(fog_color_);
+    // SET_FOG_COLOR carries ABGR (red in bits 0-7; xemu pgraph.c, (1)).
+    d.fog_color = nv_argb((fog_color_ & 0xFF00FF00u) | ((fog_color_ & 0xFFu) << 16) | ((fog_color_ >> 16) & 0xFFu));
     d.scissor = IRect{static_cast<int>(clip_h_ & 0xFFFF), static_cast<int>(clip_v_ & 0xFFFF),
                       static_cast<int>((clip_h_ & 0xFFFF) + (clip_h_ >> 16)),
                       static_cast<int>((clip_v_ & 0xFFFF) + (clip_v_ >> 16))};
@@ -747,14 +811,10 @@ void Kelvin::transform(const std::array<Vec4f, kVpInputs>& in, NvVertex* out) {
     VpOutputs o;
     if (exec_mode_ == 2) {
         vp_run(program_, static_cast<int>(prog_start_), consts_, in, &o, &vps_);
+        // Fog: the program's oFog.x is the fog distance (xemu vsh.c, (1)).
+        o.o[kOutFog].x = fog_enable_ ? fog_factor(o.o[kOutFog].x) : 1.0f;
     } else {
-        if (lighting_) feature("fixed-function lighting");
-        if (texgen_) feature("fixed-function texgen");
-        o.o[kOutPos] = ff_position(consts_, in[kAttrPosition]);
-        o.o[kOutD0] = in[kAttrDiffuse];
-        o.o[kOutD1] = in[kAttrSpecular];
-        o.o[kOutFog] = in[kAttrFog];
-        for (int t = 0; t < 4; ++t) o.o[static_cast<std::size_t>(kOutT0 + t)] = in[static_cast<std::size_t>(kAttrTex0 + t)];
+        ff_transform(in, &o);
     }
     const NvSurface s = surface();
     Vec4f p = o.o[kOutPos];
@@ -781,10 +841,107 @@ void Kelvin::transform(const std::array<Vec4f, kVpInputs>& in, NvVertex* out) {
         out->t[t][2] = tc.z;
         out->t[t][3] = tc.w;
     }
-    out->fog = c01(o.o[kOutFog].x);
+    out->fog = c01(o.o[kOutFog].x);  // fog factor, evaluated per vertex as xemu does (1)
+}
+
+namespace {
+float dot4(const Vec4f& a, const float* m) { return a.x * m[0] + a.y * m[1] + a.z * m[2] + a.w * m[3]; }
+Vec4f mul(const Vec4f& v, const std::array<float, 16>& m) {
+    return Vec4f{dot4(v, &m[0]), dot4(v, &m[4]), dot4(v, &m[8]), dot4(v, &m[12])};
+}
+float dot4v(const Vec4f& a, const Vec4f& b) { return a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w; }
+}  // namespace
+
+// Fog factor from a fog distance, per NV097_SET_FOG_MODE (xemu vsh.c: linear f = p0 + d * p1 - 1; exp
+// f = 1.5 + 2^(d * p1 * 16) - 1.5; exp2 f = 2^(-d^2 * p1^2 * 32); the _ABS modes take |f|) (1).
+float Kelvin::fog_factor(float d) const {
+    if (std::isinf(d)) return (fog_mode_ == 0x2601 || fog_mode_ == 0x800) ? 1.0f : 0.0f;
+    float f;
+    switch (fog_mode_) {
+    case 0x800: case 0x802: f = std::exp2(d * fog_params_[1] * 16.0f); break;
+    case 0x801: case 0x803: f = std::exp2(-d * d * fog_params_[1] * fog_params_[1] * 32.0f); break;
+    default: f = fog_params_[0] + d * fog_params_[1] - 1.0f; break;
+    }
+    if (fog_mode_ == 0x802 || fog_mode_ == 0x803 || fog_mode_ == 0x804) f = std::fabs(f);
+    if (std::isnan(f)) f = (fog_mode_ == 0x2601 || fog_mode_ == 0x800) ? 1.0f : 0.0f;
+    return f;
+}
+
+// Fixed-function transform without lighting (xemu vsh-ff.c, (1)): eye-space position and normal from model-view 0
+// and its inverse (skinning off), texgen (eye/object linear, sphere, reflection, normal map), texture matrices, fog
+// distance by NV097_SET_FOG_GEN_MODE, then the composite matrix for the position.
+void Kelvin::ff_transform(const std::array<Vec4f, kVpInputs>& in, VpOutputs* out) {
+    VpOutputs& o = *out;
+    if (lighting_) feature("fixed-function lighting");
+    if (skin_mode_) feature("fixed-function skinning");
+    const Vec4f& pos = in[kAttrPosition];
+    o.o[kOutPos] = ff_position(consts_, pos);
+    o.o[kOutD0] = in[kAttrDiffuse];
+    o.o[kOutD1] = in[kAttrSpecular];
+    for (int t = 0; t < 4; ++t) o.o[static_cast<std::size_t>(kOutT0 + t)] = in[static_cast<std::size_t>(kAttrTex0 + t)];
+    bool need_eye = fog_enable_ && (fog_gen_ == 1 || fog_gen_ == 2 || fog_gen_ == 3);
+    for (const auto& st : texgen_mode_)
+        for (std::uint32_t g : st) need_eye = need_eye || g != 0;
+    if (need_eye) {
+        const Vec4f tp = mul(pos, mv_[0]);
+        const Vec4f& nrm = in[kAttrNormal];
+        const Vec4f n4{nrm.x, nrm.y, nrm.z, 0.0f};
+        Vec4f tn = mul(n4, inv_mv_[0]);
+        tn.w = 0;
+        if (normalization_) {
+            const float l = std::sqrt(tn.x * tn.x + tn.y * tn.y + tn.z * tn.z);
+            if (l > 0) { tn.x /= l; tn.y /= l; tn.z /= l; }
+        }
+        // Reflection of the eye vector; the infinite viewer looks down +z (light control without LOCALEYE, (U)).
+        Vec4f u{0, 0, 1, 0};
+        if (light_control_ & (1u << 16)) {
+            const float l = std::sqrt(tp.x * tp.x + tp.y * tp.y + tp.z * tp.z);
+            if (l > 0) u = Vec4f{tp.x / l, tp.y / l, tp.z / l, 0};
+        }
+        const float ud = u.x * tn.x + u.y * tn.y + u.z * tn.z;
+        const Vec4f r{u.x - 2 * ud * tn.x, u.y - 2 * ud * tn.y, u.z - 2 * ud * tn.z, 0};
+        const float rm = std::sqrt(r.x * r.x + r.y * r.y + (r.z + 1) * (r.z + 1));
+        const float inv_m = rm > 0 ? 1.0f / (2.0f * rm) : 0.0f;
+        for (int t = 0; t < 4; ++t) {
+            Vec4f& oc = o.o[static_cast<std::size_t>(kOutT0 + t)];
+            for (int c = 0; c < 4; ++c) {
+                const float rc = c == 0 ? r.x : c == 1 ? r.y : r.z, nc = c == 0 ? tn.x : c == 1 ? tn.y : tn.z;
+                switch (texgen_mode_[static_cast<std::size_t>(t)][static_cast<std::size_t>(c)]) {
+                case 0x2400: set_comp(oc, static_cast<unsigned>(c), dot4v(tex_plane_[t][c], tp)); break;
+                case 0x2401: set_comp(oc, static_cast<unsigned>(c), dot4v(tex_plane_[t][c], pos)); break;
+                case 0x2402: if (c < 2) set_comp(oc, static_cast<unsigned>(c), rc * inv_m + 0.5f); break;
+                case 0x8512: if (c < 3) set_comp(oc, static_cast<unsigned>(c), rc); break;
+                case 0x8511: if (c < 3) set_comp(oc, static_cast<unsigned>(c), nc); break;
+                default: break;
+                }
+            }
+        }
+        if (fog_enable_) {
+            float d = 0;
+            switch (fog_gen_) {
+            case 1: d = std::sqrt(tp.x * tp.x + tp.y * tp.y + tp.z * tp.z); break;
+            case 2: d = fog_plane_.x * tp.x + fog_plane_.y * tp.y + fog_plane_.z * tp.z + fog_plane_.w; break;
+            case 3: d = std::fabs(fog_plane_.x * tp.x + fog_plane_.y * tp.y + fog_plane_.z * tp.z + fog_plane_.w); break;
+            default: break;
+            }
+            o.o[kOutFog].x = fog_factor(d);
+        }
+    }
+    if (fog_enable_ && !(fog_gen_ == 1 || fog_gen_ == 2 || fog_gen_ == 3)) {
+        // Specular alpha (0) or the fog coordinate attribute (6).
+        const float d = fog_gen_ == 0 ? std::min(std::max(in[kAttrSpecular].w, 0.0f), 1.0f) : in[kAttrFog].x;
+        o.o[kOutFog].x = fog_factor(d);
+    } else if (!fog_enable_) {
+        o.o[kOutFog].x = 1.0f;
+    }
+    for (int t = 0; t < 4; ++t)
+        if (tex_mat_enable_[static_cast<std::size_t>(t)])
+            o.o[static_cast<std::size_t>(kOutT0 + t)] = mul(o.o[static_cast<std::size_t>(kOutT0 + t)], tex_mat_[static_cast<std::size_t>(t)]);
 }
 
 void Kelvin::draw_end() {
+    using clk = std::chrono::steady_clock;
+    const auto t0 = clk::now();
     std::vector<std::array<Vec4f, kVpInputs>> in;
     if (!inline_array_.empty()) {
         // Inline array: enabled attributes packed in slot order, tightly (pgraph renderers, (U)).
@@ -825,7 +982,10 @@ void Kelvin::draw_end() {
     std::vector<NvVertex> v(in.size());
     for (std::size_t i = 0; i < in.size(); ++i) transform(in[i], &v[i]);
     st_.vertices += v.size();
+    const auto t1 = clk::now();
+    st_.transform_ns += static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(t1 - t0).count());
     std::vector<NvVertex> tris;
+    if (flat_shade_) feature("flat shading (drawn smooth)");
     auto tri = [&](std::size_t a, std::size_t b, std::size_t c) {
         tris.push_back(v[a]);
         tris.push_back(v[b]);
@@ -843,7 +1003,10 @@ void Kelvin::draw_end() {
     if (tris.empty()) return;
     ++st_.draws;
     st_.triangles += tris.size() / 3;
+    const auto t2 = clk::now();
     const NvDrawState ds = draw_state();
+    const auto t3 = clk::now();
+    st_.state_ns += static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(t3 - t2).count());
     if (trace_draws_ > 0 && log_) {
         --trace_draws_;
         const NvSurface s = surface();
@@ -861,6 +1024,7 @@ void Kelvin::draw_end() {
         log_("[pgraph] combiner: " + to_text(ds.combiner));
     }
     r_.draw(surface(), ds, tris);
+    st_.renderer_ns += static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(clk::now() - t3).count());
 }
 
 }  // namespace ngb::gfx

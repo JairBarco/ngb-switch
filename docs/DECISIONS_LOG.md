@@ -127,5 +127,6 @@ Emulator-based verification dropped by the founder, 2026-12-15 (relayed): the Ma
 | GFX-9 | Guest textures are decoded at most once per frame through a decoded-texture cache (standing policy) [A] | [ADR 0025 amendment 1](adr/0025-pgraph-method-renderer.md) | 2026-12-15 |
 | GFX-10 | Window clip: one inclusive rectangle narrows the scissor; other shapes are counted, not applied (standing policy) [A] | [ADR 0025 amendment 1](adr/0025-pgraph-method-renderer.md) | 2026-12-15 |
 | GFX-11 | Depth is clamped per vertex and triangles are clipped at w > 0, z in [0, w] (standing policy) [A] | [ADR 0025 amendment 1](adr/0025-pgraph-method-renderer.md) | 2026-12-15 |
+| GFX-12 | Vertex programs stay on the CPU interpreter until a measured scene shows the transform dominating (standing policy) [A] | [ADR 0025 amendment 2](adr/0025-pgraph-method-renderer.md) | 2026-12-15 |
 
 2026-12-15: the founder asked to start the ISO usage pass and the port work; both were delegated to subagents (standing policy, AGENTS.md).

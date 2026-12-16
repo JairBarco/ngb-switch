@@ -45,6 +45,9 @@ struct KelvinStats {
     std::uint64_t vertex_fetch_failures = 0;    // array data outside its DMA object
     std::uint64_t texture_failures = 0;         // unsupported format or unmapped data
     std::uint64_t unsupported_features = 0;     // FF lighting/texgen, texture modes, invalid combiner settings
+    // Render-thread time (steady clock): vertex fetch + CPU transform, draw-state build (textures, combiners), and
+    // the renderer's draw call. Measures whether moving vertex programs to the GPU pays (slice 2 item 7).
+    std::uint64_t transform_ns = 0, state_ns = 0, renderer_ns = 0;
 };
 
 class Kelvin {
@@ -130,8 +133,19 @@ private:
     NvAlphaTest alpha_;
     std::uint32_t control0_ = 0;
     std::uint32_t window_clip_type_ = 0;
+    // Fixed-function transform state (slice 2b): matrices as the methods send them (16 floats, the output component
+    // j is dot(input, m[4j..4j+3]), as for the composite matrix), texgen, texture matrices, fog.
+    std::array<std::array<float, 16>, 4> mv_{}, inv_mv_{}, tex_mat_{};
+    std::array<bool, 4> tex_mat_enable_{};
+    std::array<std::array<std::uint32_t, 4>, 4> texgen_mode_{};   // [stage][S, T, R, Q] method values
+    std::array<std::array<Vec4f, 4>, 4> tex_plane_{};             // [stage][S, T, R, Q]
+    bool fog_enable_ = false, normalization_ = false, flat_shade_ = false;
+    std::uint32_t fog_mode_ = 0x2601, fog_gen_ = 0, light_control_ = 0, skin_mode_ = 0;
+    std::array<float, 3> fog_params_{};
+    Vec4f fog_plane_{};
+    void ff_transform(const std::array<Vec4f, kVpInputs>& in, VpOutputs* o);
+    float fog_factor(float distance) const;
     std::array<std::uint32_t, 8> window_clip_h_{}, window_clip_v_{};
-    std::uint32_t texgen_ = 0;
     // Vertex pipeline.
     std::array<Attr, 16> attr_{};
     std::array<std::array<std::uint32_t, 4>, kVpMaxInstructions> program_{};

@@ -8,6 +8,7 @@
 #include "../../src/gfx/image.hpp"
 
 #include <cstdlib>
+#include <cmath>
 
 using namespace ngb::gfx;
 
@@ -134,12 +135,12 @@ TEST(unimplemented_counted_and_logged_once) {
     Kelvin k(r, nullptr);
     int logs = 0;
     k.set_log([&](const std::string&) { ++logs; });
-    for (int i = 0; i < 5; ++i) k.method(0x97, 0x0310, 1);  // SET_DITHER_ENABLE: not handled
+    for (int i = 0; i < 5; ++i) k.method(0x97, 0x17C4, 1);  // SET_LIGHT_TWO_SIDE_ENABLE: not handled
     k.method(0x44, 0x0310, 1);                              // another class
     k.method(0x97, 0x0304, 1);                              // handled
     CHECK_EQ(k.stats().unimplemented, 6u);
     CHECK_EQ(k.unimplemented().size(), 2u);
-    CHECK_EQ(k.unimplemented().at(0x970310u), 5u);
+    CHECK_EQ(k.unimplemented().at(0x9717C4u), 5u);
     CHECK_EQ(logs, 2);
 }
 
@@ -315,6 +316,28 @@ TEST(texture_cache_revalidates_per_frame) {
     CHECK_EQ(int(img.px(4, 8)[0]), 0x00);
     CHECK_EQ(int(img.px(4, 8)[2]), 0xFF);
     CHECK_EQ(k.stats().texture_failures, 0u);
+}
+
+TEST(ff_fog_and_texgen) {
+    ngbt_nv::Stream t = ngbt_nv::scene_ff_fog_texgen();
+    NvCpuRenderer r;
+    Image img;
+    KelvinStats st;
+    CHECK(ngbt_nv::run(t, r, &img, &st));
+    CHECK_EQ(st.unimplemented, 0u);
+    CHECK_EQ(st.unsupported_features, 0u);
+    // Fog: x = 0 keeps the vertex colour, x -> 64 approaches the fog colour (r 0xFF, g 0xC0, b 0x20).
+    const std::uint8_t* p = img.px(0, 10);
+    CHECK(std::abs(int(p[0]) - 0x22) <= 2 && std::abs(int(p[2]) - 0xA0) <= 2);
+    p = img.px(63, 10);
+    CHECK(std::abs(int(p[0]) - 0xFC) <= 3 && std::abs(int(p[1]) - 0xBF) <= 3 && std::abs(int(p[2]) - 0x21) <= 3);
+    // Texgen: s = 2x / 64 over an 8-texel texture: texel column 0 at x = 1, 4 (blue-ish quadrant row 3) ...
+    p = img.px(1, 25);    // s = 0.03, t = 0.39: texel (0, 3): x < 4, y < 4 -> 0xE04030 unless diagonal
+    CHECK_EQ(int(p[0]), 0xE0);
+    p = img.px(20, 25);   // s = 0.63 -> texel 5, t -> texel 3: 0x3050E0
+    CHECK_EQ(int(p[2]), 0xE0);
+    p = img.px(33, 25);   // s = 1.03 wraps -> texel 0
+    CHECK_EQ(int(p[0]), 0xE0);
 }
 
 int main() { return ngbt::run_all("kelvin"); }
