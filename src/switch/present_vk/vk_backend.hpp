@@ -12,6 +12,7 @@
 #pragma once
 #define VK_NO_PROTOTYPES
 #include <switch.h>
+#include <mutex>
 #include <vulkan/vulkan.h>
 
 #include "presenter.hpp"
@@ -33,6 +34,9 @@ public:
     bool submit(const present::Image& frame) override;
     bool clear_present(present::Color c) override;
     void close() override;
+    // R-06: releases the swapchain and the surface (NWindow free for another backend) but keeps the device and its
+    // queue for a renderer that may still use them; close() later destroys the rest.
+    void drop_display();
 
     // Diagnostics for the milestone log: the step that failed last and its VkResult.
     const char* fail_step() const { return fail_step_; }
@@ -53,6 +57,13 @@ public:
     VkDevice device() const { return dev_; }
     VkQueue queue() const { return queue_; }
     static PFN_vkGetInstanceProcAddr instance_proc_addr();   // NXVK's static ICD entry (vk_icdGetInstanceProcAddr)
+    // The lock every user of the shared queue holds around vkQueueSubmit / vkQueuePresentKHR / vkDeviceWaitIdle only
+    // (R-06): fence waits and the acquire (the vsync wait) run without it, so the renderer never waits for vsync.
+    void set_queue_lock(std::mutex* m) { qlock_ = m; }
+    // R-06: the last failure means the device cannot continue (DEVICE_LOST, OUT_OF_*_MEMORY).
+    bool fatal() const {
+        return rc_ == VK_ERROR_DEVICE_LOST || rc_ == VK_ERROR_OUT_OF_DEVICE_MEMORY || rc_ == VK_ERROR_OUT_OF_HOST_MEMORY;
+    }
 
 private:
     static constexpr std::uint32_t kInFlight = 2;
@@ -131,6 +142,12 @@ private:
     present::VkDeviceInfo info_;
     const char* fail_step_ = "";
     VkResult rc_ = VK_SUCCESS;
+    std::mutex* qlock_ = nullptr;
+    struct QueueGuard {
+        std::mutex* m;
+        explicit QueueGuard(std::mutex* mm) : m(mm) { if (m) m->lock(); }
+        ~QueueGuard() { if (m) m->unlock(); }
+    };
 };
 
 }  // namespace ngb::sw

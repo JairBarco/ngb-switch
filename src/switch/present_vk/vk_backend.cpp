@@ -363,7 +363,10 @@ void VkBackend::destroy_swapchain() {
 }
 
 bool VkBackend::recreate(present::Extent e) {
-    vk_.DeviceWaitIdle(dev_);
+    {
+        QueueGuard q(qlock_);
+        vk_.DeviceWaitIdle(dev_);
+    }
     // Acquire semaphores may be left signalled by a frame dropped after its acquire; start them fresh.
     for (Slot& s : slots_) {
         if (s.acquired) vk_.DestroySemaphore(dev_, s.acquired, nullptr);
@@ -497,7 +500,11 @@ bool VkBackend::frame(Op op, present::Color c, const present::Image* img) {
     si.pCommandBuffers = &s.cmd;
     si.signalSemaphoreCount = 1;
     si.pSignalSemaphores = &rendered_[idx];
-    if ((r = vk_.QueueSubmit(queue_, 1, &si, s.fence)) != VK_SUCCESS) return fail("vkQueueSubmit", r);
+    {
+        QueueGuard q(qlock_);
+        r = vk_.QueueSubmit(queue_, 1, &si, s.fence);
+    }
+    if (r != VK_SUCCESS) return fail("vkQueueSubmit", r);
 
     VkPresentInfoKHR pi{};
     pi.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR;
@@ -506,7 +513,10 @@ bool VkBackend::frame(Op op, present::Color c, const present::Image* img) {
     pi.swapchainCount = 1;
     pi.pSwapchains = &swapchain_;
     pi.pImageIndices = &idx;
-    r = vk_.QueuePresentKHR(queue_, &pi);
+    {
+        QueueGuard q(qlock_);
+        r = vk_.QueuePresentKHR(queue_, &pi);
+    }
     ++frame_no_;
     switch (wsi::after_present(r)) {
     case wsi::Step::Continue: return true;
@@ -521,10 +531,24 @@ bool VkBackend::submit(const present::Image& img) { return frame(Op::Upload, pre
 
 bool VkBackend::clear_present(present::Color c) { return frame(Op::Clear, c, nullptr); }
 
+void VkBackend::drop_display() {
+    if (!dev_ || !dev_fns_) return;
+    {
+        QueueGuard q(qlock_);
+        vk_.DeviceWaitIdle(dev_);   // may report DEVICE_LOST; the objects are destroyed either way
+    }
+    destroy_swapchain();
+    if (surface_ && vk_.DestroySurfaceKHR) vk_.DestroySurfaceKHR(inst_, surface_, nullptr);
+    surface_ = VK_NULL_HANDLE;
+}
+
 void VkBackend::close() {
     if (dev_) {
         if (dev_fns_) {
-            vk_.DeviceWaitIdle(dev_);
+            {
+                QueueGuard q(qlock_);
+                vk_.DeviceWaitIdle(dev_);
+            }
             destroy_frame_objects();
             destroy_swapchain();
         }

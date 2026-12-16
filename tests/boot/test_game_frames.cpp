@@ -2,6 +2,8 @@
 // GameFrames (src/switch/boot/game_frames.hpp): the game NRO's renderer hookup on the CPU reference renderer, fed the
 // synthetic Kelvin streams through the PGRAPH tap as the NV2A puller would. The frame the presenter takes must equal
 // the CPU renderer's own output for the same stream. Synthetic methods only; no GPU, no game data.
+#include <atomic>
+
 #include "../gfx/nv_streams.hpp"
 #include "../gfx/test_util.hpp"
 
@@ -65,6 +67,71 @@ TEST(vulkan_needs_the_build_flag) {
     }
     CHECK(gf.kind() == GameFrames::Kind::Off);
     CHECK(std::string(GameFrames::kind_name(GameFrames::Kind::Vulkan)) == "vulkan");
+}
+
+namespace {
+// A GPU renderer stand-in whose device is "lost" after `budget` calls: every later call is a no-op, as on Vulkan.
+struct LosingRenderer final : ngb::gfx::NvRenderer {
+    ngb::gfx::NvCpuRenderer inner;
+    int budget;
+    explicit LosingRenderer(int b) : budget(b) {}
+    bool alive() { return budget-- > 0; }
+    void clear(const ngb::gfx::NvSurface& s, const ngb::gfx::IRect& r, const ngb::gfx::Vec4& c, unsigned m) override {
+        if (alive()) inner.clear(s, r, c, m);
+    }
+    void clear_zs(const ngb::gfx::NvSurface& s, const ngb::gfx::IRect& r, bool d, float z, bool st, std::uint8_t v) override {
+        if (alive()) inner.clear_zs(s, r, d, z, st, v);
+    }
+    void draw(const ngb::gfx::NvSurface& s, const ngb::gfx::NvDrawState& st, const std::vector<ngb::gfx::NvVertex>& t) override {
+        if (alive()) inner.draw(s, st, t);
+    }
+    bool read(const ngb::gfx::NvSurface& s, ngb::gfx::Image* out) override { return budget > 0 && inner.read(s, out); }
+    bool fatal() const override { return budget <= 0; }
+};
+}  // namespace
+
+// R-06: a GPU renderer that loses its device mid-run is replaced by the CPU renderer; frames keep coming and match it.
+TEST(fatal_gpu_renderer_falls_back_to_cpu) {
+    GameFrames gf;
+    GameFrames::Options o;
+    o.flip_wait_ms = 2000;
+    CHECK(gf.start_custom(std::unique_ptr<ngb::gfx::NvRenderer>(new LosingRenderer(1)), GameFrames::Kind::Vulkan, o));
+    CHECK(gf.kind() == GameFrames::Kind::Vulkan);
+    CHECK(!gf.gpu_lost());
+    ngbt_nv::Stream s = ngbt_nv::scene_triangle();
+    feed(gf, s);   // the clear uses the budget; the draw finds the device lost
+    CHECK(gf.gpu_lost());
+    CHECK(gf.kind() == GameFrames::Kind::Cpu);
+    gf.release_lost_gpu();
+    ngbt_nv::Stream s2 = ngbt_nv::scene_triangle();
+    feed(gf, s2);  // a full frame on the CPU renderer
+    ngb::overlay::Image out;
+    CHECK(gf.take(out));
+    ngb::gfx::NvCpuRenderer ref;
+    ngb::gfx::Image want;
+    ngbt_nv::Stream s3 = ngbt_nv::scene_triangle();
+    CHECK(ngbt_nv::run(s3, ref, &want));
+    bool same = out.w == want.w && out.rgba.size() == want.rgba.size();
+    for (std::size_t i = 0; same && i < want.rgba.size(); ++i)
+        same = (i % 4 == 3) || out.rgba[i] == want.rgba[i];
+    CHECK(same);
+    CHECK(gf.summary().find("renderer=cpu") != std::string::npos);
+    gf.stop();
+}
+
+// Options::on_render_thread (core pinning) runs once, on the render thread, before the first batch is decoded.
+TEST(on_render_thread_runs_once_before_decoding) {
+    GameFrames gf;
+    GameFrames::Options o;
+    o.flip_wait_ms = 2000;
+    std::atomic<int> calls{0};
+    o.on_render_thread = [&calls] { calls.fetch_add(1); };
+    CHECK(gf.start_cpu(o));
+    ngbt_nv::Stream s = ngbt_nv::scene_clear(), s2 = ngbt_nv::scene_clear();
+    feed(gf, s);
+    feed(gf, s2);
+    CHECK_EQ(calls.load(), 1);
+    gf.stop();
 }
 
 int main() { return ngbt::run_all("game_frames"); }
