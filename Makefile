@@ -89,7 +89,7 @@ BUILD       := build-game-vk
 ifneq ($(strip $(NGB_SPV_DIR)),)
 NGB_SPV_ABS ?= $(abspath $(NGB_SPV_DIR))
 export NGB_SPV_ABS
-SOURCE_FILES += src/pgraph/vk_renderer.cpp
+SOURCE_FILES += src/pgraph/vk_renderer.cpp src/pgraph/vk_compositor.cpp
 endif
 endif
 # Resolved once in the top-level make (relative to the repo or staged tree) and inherited by the recursive make.
@@ -149,8 +149,8 @@ CFLAGS   += -DVK_USE_PLATFORM_VI_NN -DNGB_HAVE_VULKAN=1 -fdata-sections
 CXXFLAGS += -DVK_USE_PLATFORM_VI_NN -DNGB_HAVE_VULKAN=1 -fdata-sections
 endif
 ifneq ($(strip $(NGB_SPV_ABS)),)
-ifeq ($(wildcard $(NGB_SPV_ABS)/pgraph_frag_spv.h)$(filter clean,$(MAKECMDGOALS)),)
-$(error NGB_SPV_DIR=$(NGB_SPV_DIR) has no pgraph_frag_spv.h; run scripts/gen-pgraph-spv.sh <dir> first)
+ifeq ($(wildcard $(NGB_SPV_ABS)/overlay_frag_spv.h)$(filter clean,$(MAKECMDGOALS)),)
+$(error NGB_SPV_DIR=$(NGB_SPV_DIR) has no overlay_frag_spv.h (or pgraph_*); run scripts/gen-pgraph-spv.sh <dir> first)
 endif
 CFLAGS   += -I$(NGB_SPV_ABS) -DNGB_HAVE_PGRAPH_VK=1
 CXXFLAGS += -I$(NGB_SPV_ABS) -DNGB_HAVE_PGRAPH_VK=1

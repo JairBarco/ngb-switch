@@ -19,6 +19,8 @@
 
 namespace ngb::gfx {
 class NvRenderer;
+struct NvQuality;
+struct NvSurface;
 }
 namespace ngb::pgraph {
 class PgraphTap;
@@ -26,6 +28,16 @@ struct VkShared;
 }  // namespace ngb::pgraph
 
 namespace ngb::boot {
+
+// A flipped frame kept on the GPU (zero-copy present, ADR 0025 amendment 6): pgraph::GpuFrame with its Vulkan handles
+// as integers, so this header stays free of Vulkan. The presenter blits it into the swapchain on the same queue.
+struct GpuFrameRef {
+    std::uint64_t image = 0, view = 0;
+    std::uint32_t format = 0, layout = 0;
+    int w = 0, h = 0;
+    std::uint64_t seq = 0;
+    bool has_alpha = false;
+};
 
 class GameFrames {
 public:
@@ -54,7 +66,21 @@ public:
     void stop();   // uninstalls the tap, joins the render thread, releases the renderer; idempotent
 
     // Presenter thread: copies the newest flipped frame not taken yet into `out` (alpha forced opaque). False if none.
+    // The CPU path: used by the CPU renderer, and on Vulkan while the GPU path is off (set_gpu_present(false)).
     bool take(overlay::Image& out);
+    // Zero-copy path (Vulkan renderer, on by default): each flip is a GPU snapshot instead of a readback. take_gpu()
+    // hands out the newest one not taken yet; it stays "held" (the renderer never overwrites it) until a newer one is
+    // taken, so the presenter can show it again between flips. False if none.
+    bool take_gpu(GpuFrameRef* out);
+    bool gpu_present() const;
+    void set_gpu_present(bool on);   // off: back to readback per flip (the presenter's GPU path failed)
+    // Tests: the snapshot function used on the GPU path (start_vulkan sets VkNvRenderer::snapshot).
+    using SnapshotFn = std::function<bool(const gfx::NvSurface&, std::uint64_t avoid_image, GpuFrameRef*)>;
+    void set_snapshot_fn(SnapshotFn f);
+
+    // Renderer quality from the settings (F2): applied by the render thread at the next flip, so a frame is never
+    // drawn half at one scale (ADR 0002 apply class LIVE, "next frame"). Any thread.
+    void set_quality(const gfx::NvQuality& q);
 
     Kind kind() const;   // Cpu after an R-06 fallback
     // R-06: the Vulkan renderer hit a fatal error (device lost, out of memory) and the render thread switched to the

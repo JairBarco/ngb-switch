@@ -10,6 +10,10 @@
 #include "../overlay/png.hpp"
 #include "pgraph_tap.hpp"
 #include "vk_loader.hpp"
+#include "../overlay/session.hpp"
+#include "../platform/input_map.hpp"
+#include "vk_compositor.hpp"
+#include "vk_offscreen.hpp"
 #include "vk_renderer.hpp"
 
 #include <algorithm>
@@ -58,13 +62,57 @@ struct HostFrames::Impl final : PgraphTap::Consumer {
     // Readback-free flip (ADR 0025 amendment 4): the surface is copied on the GPU and submitted without a wait; only
     // the frames written as PNG (every Nth) are read back. NGB_PGRAPH_READBACK=1 restores a readback per flip.
     bool readback_all = false;
+    VkCompositor compositor;
+    std::unique_ptr<VkOffscreenBackend> offscreen;
+    std::unique_ptr<present::Presenter> gpu_presenter;
+    overlay::DrawList overlay_dl;   // the overlay session's draw list (empty without --overlay-chord)
+    std::unique_ptr<overlay::Session> session;
+    unsigned chord_frame = 0;
+    std::uint64_t overlay_open_frames = 0, overlay_open_written = 0, overlay_opened = 0;
+    bool was_open = false;
+    // Runs the settings overlay for this presented frame: the chord is held for 20 frames from chord_frame.
+    void step_overlay() {
+        overlay_dl.clear();
+        if (!session) return;
+        overlay::PadFrame pf;
+        const std::uint64_t k = backend->frames;
+        if (k >= chord_frame && k < chord_frame + 20) pf.buttons = platform::kOverlayChord;
+        session->update(16, pf);
+        const bool open = session->menu().is_open();
+        if (open && !was_open) ++overlay_opened;
+        was_open = open;
+        if (open) {
+            ++overlay_open_frames;
+            if (backend->wants(k)) ++overlay_open_written;
+        }
+        session->draw(overlay_dl);
+    }
     std::uint64_t present_ns = 0, flips = 0;
     void present(const gfx::NvSurface& s) {
         const auto t0 = std::chrono::steady_clock::now();
         ++flips;
         gfx::Image img;
         bool ok;
-        if (readback_all || backend->wants(backend->frames)) {
+        if (readback_all) {
+            ok = vk.read(s, &img);
+        } else if (gpu_presenter) {
+            step_overlay();
+            // The Switch path on the host (ADR 0025 amendment 6): snapshot, blit into the "swapchain" image (output
+            // size, linear scaling), nothing on the CPU; the frames written as PNG are read back from that image.
+            GpuFrame f;
+            ok = vk.snapshot(s, &f) &&
+                 gpu_presenter->present_gpu([&](const present::GpuTarget& t, present::GpuTargetState* st) {
+                     return compositor.record(t, &f, overlay_dl, overlay::Color{0, 0, 0, 255},
+                                              VkCompositor::Filter::Linear, st);
+                 });
+            if (ok && backend->wants(backend->frames)) {
+                present::Image shown;
+                ok = offscreen->read_last(&shown);
+                img.w = shown.w;
+                img.h = shown.h;
+                img.rgba = std::move(shown.rgba);
+            }
+        } else if (backend->wants(backend->frames)) {
             ok = vk.read(s, &img);
         } else {
             GpuFrame f;
@@ -103,6 +151,36 @@ std::unique_ptr<HostFrames> HostFrames::start(const Options& o, std::string* err
     impl->kelvin = std::make_unique<gfx::Kelvin>(impl->vk, &impl->tap->memory());
     impl->kelvin->set_log([](const std::string& l) { std::fprintf(stderr, "%s\n", l.c_str()); });
     impl->readback_all = std::getenv("NGB_PGRAPH_READBACK") != nullptr;
+    if (o.overlay_chord_frame) {
+        overlay::SessionConfig sc;
+        sc.settings_path = o.dir + "/settings.toml";   // local, next to the frames (never in the repository)
+        sc.surface_w = 1280;
+        sc.surface_h = 720;
+        impl->session = std::make_unique<overlay::Session>(sc);
+        impl->chord_frame = o.overlay_chord_frame;
+    }
+    // F2 on the harness (local measurement): NGB_PGRAPH_SCALE=1.5 (handheld 720p) or 2.25 (docked 1080p),
+    // NGB_PGRAPH_ANISO=1..16.
+    {
+        gfx::NvQuality q;
+        if (const char* v = std::getenv("NGB_PGRAPH_SCALE")) q.scale = std::atof(v);
+        if (const char* v = std::getenv("NGB_PGRAPH_ANISO")) q.anisotropy = std::atoi(v);
+        if (const char* v = std::getenv("NGB_PGRAPH_MSAA")) q.msaa = std::atoi(v);
+        impl->vk.set_quality(q);
+        if (q != gfx::NvQuality())
+            std::fprintf(stderr, "[pgraph] quality scale=%.3f anisotropy=%d msaa=%d\n", impl->vk.quality().scale,
+                         impl->vk.quality().anisotropy, impl->vk.samples());
+    }
+    // Zero-copy presenter at the handheld output size, like the Switch (NGB_PGRAPH_NO_GPU_PRESENT=1: snapshot only).
+    if (!impl->readback_all && !std::getenv("NGB_PGRAPH_NO_GPU_PRESENT") && impl->compositor.open(impl->vk.shared())) {
+        impl->offscreen = std::make_unique<VkOffscreenBackend>(impl->vk.shared(), VK_FORMAT_R8G8B8A8_UNORM);
+        impl->gpu_presenter = std::make_unique<present::Presenter>(*impl->offscreen);
+        if (!impl->gpu_presenter->open(present::OutputMode::Handheld)) {
+            std::fprintf(stderr, "[pgraph] zero-copy presenter: %s; snapshot only\n", impl->offscreen->error().c_str());
+            impl->gpu_presenter.reset();
+            impl->offscreen.reset();
+        }
+    }
     if (const char* t = std::getenv("NGB_PGRAPH_TRACE_DRAWS")) impl->kelvin->set_trace_draws(std::atoi(t));  // local triage
     Impl* raw = impl.get();
     impl->kelvin->set_present([raw](const gfx::NvSurface& s) { raw->present(s); });
@@ -149,11 +227,15 @@ std::string HostFrames::summary() const {
                   k.transform_ns / 1e6, k.state_ns / 1e6, k.renderer_ns / 1e6, (unsigned long long)k.vertices);
     out += t;
     std::snprintf(t, sizeof t,
-                  "\npgraph: render_thread busy_ms=%.1f batches=%llu present_ms=%.1f flips=%llu full_waits=%llu "
+                  "\npgraph: render_thread busy_ms=%.1f cpu_ms=%.1f batches=%llu present_ms=%.1f flips=%llu full_waits=%llu "
                   "full_wait_ms=%.1f%s",
-                  c.busy_us / 1e3, (unsigned long long)c.batches, impl_->present_ns / 1e6,
+                  c.busy_us / 1e3, c.busy_cpu_us / 1e3, (unsigned long long)c.batches, impl_->present_ns / 1e6,
                   (unsigned long long)impl_->flips, (unsigned long long)c.full_waits, c.full_wait_us / 1e3,
-                  impl_->readback_all ? " readback=every-flip" : "");
+                  impl_->readback_all ? " readback=every-flip" : impl_->gpu_presenter ? " present=zero-copy" : " present=snapshot");
+    out += t;
+    std::snprintf(t, sizeof t, "\npgraph: overlay chord_frame=%u opened=%llu open_frames=%llu open_written=%llu",
+                  impl_->chord_frame, (unsigned long long)impl_->overlay_opened,
+                  (unsigned long long)impl_->overlay_open_frames, (unsigned long long)impl_->overlay_open_written);
     out += t;
     out += "\npgraph: top_unimplemented=";
     for (std::size_t i = 0; i < top.size() && i < 12; ++i) {

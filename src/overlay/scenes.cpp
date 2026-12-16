@@ -22,7 +22,7 @@ void make_menu(Menu& m, Page p, int focus) {
     m.caps.two_tick = true;
     m.open();
     m.set_value(Field::Bloom, 0);
-    m.set_value(Field::Aniso, 3);       // 8x, waits for a scene change
+    m.set_value(Field::Aniso, 3);       // 8x, applied at the next frame
     m.set_value(Field::Layout, 1);
     m.set_page(p);
     m.set_focus(focus);
