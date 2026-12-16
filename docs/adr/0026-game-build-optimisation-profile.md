@@ -68,6 +68,9 @@ Steady idle loop after loading (7 runs): 0.187-0.196 ms/frame for every configur
 | s2 | LTO runtime only + hidden (`NGB_LTO=rt`) | 325 s | 14 s | 0.80 GB | 24,840,389 (−0.9 %) | 23.75 MB |
 | s3 | **LTO runtime + lifted C + hidden (new default)** | **348 s (+11 %)** | 257 s | **1.61 GB** (2.51 GB whole build) | **25,086,149 (+0.1 %)** | 24.00 MB |
 
+Re-checked after merging `main` with #66 (renderer, presenter and input in the game NRO): the default profile
+builds the real lift in 389 s with a 1.62 GB link peak; NRO 25,172,165 bytes.
+
 GCC partitions the LTO link (`-flto=<CPUs>`, balanced partitions, 4 LTRANS jobs here), so the 2.2M-line lift links in
 about four minutes in a 6 GiB VM; the fear in PERFORMANCE.md lever 4 (LTO memory on a generated codebase) does not
 materialise at this size.
