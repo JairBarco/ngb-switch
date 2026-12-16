@@ -512,8 +512,15 @@ bool VkNvRenderer::grow_ring(Buffer& b, VkDeviceSize need, VkDeviceSize cap, VkB
     while (n < need && n < cap) n *= 2;
     n = std::min(n, cap);
     if (n <= b.size) return true;
+    // Allocate the larger buffer first: on failure (OOM is fatal via fail(): the owner falls back to the CPU renderer)
+    // the old ring stays valid, never a zero-size ring that a later grow would double forever.
+    Buffer nb;
+    if (!create_buffer(n, usage, &nb)) {
+        destroy_buffer(nb);
+        return false;
+    }
     destroy_buffer(b);
-    if (!create_buffer(n, usage, &b)) return false;
+    b = nb;
     if (usage & VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT) {
         dcache_.clear();
         vk_.ResetDescriptorPool(dev_, dpool_, 0);

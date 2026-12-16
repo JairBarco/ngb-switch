@@ -296,3 +296,11 @@ keyed by offset and size were never freed, so scaling and MSAA could grow them w
 - **Counters:** `pgraph: memory` (ring MiB, grows, target MiB and peak, evictions).
 - **Test (synthetic):** the Vulkan test grows the vertex ring with a 48k-vertex draw (compared with the CPU reference)
   and evicts with a 1-byte budget. Console figures are **unmeasured**.
+- **Overshoot and total budget:** the 192 MiB target budget is soft. Targets used in this or the previous flip are never
+  evicted (they may be referenced by pending GPU work or a render-to-texture alias, which sets `last_use` when sampled),
+  so the working set can exceed it (local peak 225 MiB; settles at 160 after evictions). Eviction runs after a full
+  GPU wait (`wait_idle`), which also clears descriptor sets. Ring growth happens only on an idle context after
+  `flush()`, so no in-flight work references the replaced buffer; a failed grow keeps the old ring and, on OOM, is fatal
+  (CPU-renderer fallback). Switch application memory (about 3.2 GB, shared with the 128 MiB guest window, texture
+  cache 256 MB, and code/heap) leaves room for rings (at most 2 x 152 MiB) plus targets (about 225 MiB peak); this is
+  an estimate, **unmeasured on console**.
