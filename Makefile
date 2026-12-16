@@ -142,7 +142,11 @@ LIBDIRS  := $(PORTLIBS) $(LIBNX)
 # debug info for ~2.2M generated lines costs memory and time and is not useful without the guest addresses.
 ifneq ($(strip $(NGB_GEN_ABS)),)
 GEN_INCLUDE := -I$(NGB_GEN_ABS) $(if $(NGB_TOOLKIT_ABS),-I$(NGB_TOOLKIT_ABS)/include)
-GEN_CFLAGS  := -O2 -fno-strict-aliasing -fwrapv -w -ffunction-sections $(ARCH) -D__SWITCH__ $(GEN_INCLUDE)
+# Every lifted file gets src/recomp_rt/ngb_gen_prelude.h force-included: inline entry-checkpoint countdown and the
+# spin-pause interval (docs/perf/FRAME_BUDGET.md, G1). TOPDIR is the repo, exported to the recursive make.
+GEN_CFLAGS  := -O2 -fno-strict-aliasing -fwrapv -w -ffunction-sections $(ARCH) -D__SWITCH__ $(GEN_INCLUDE) \
+               $(if $(strip $(NGB_GEN_TYPES_H)),-DNGB_GEN_TYPES_H='"$(NGB_GEN_TYPES_H)"') \
+               -include $(TOPDIR)/src/recomp_rt/ngb_gen_prelude.h
 CFLAGS      += $(GEN_INCLUDE) -fno-strict-aliasing -fwrapv \
                $(if $(strip $(NGB_GEN_TYPES_H)),-DNGB_GEN_TYPES_H='"$(NGB_GEN_TYPES_H)"')
 endif

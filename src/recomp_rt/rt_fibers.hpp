@@ -24,8 +24,17 @@ struct FiberStats {
     uint64_t started = 0;   // fibers started at their start thunk
     uint64_t adopted = 0;   // running contexts that became a fiber record's (threads converted to fibers)
     uint64_t recycled = 0;  // stale host fibers dropped because their record address was reused for a new fiber
+    uint64_t freed = 0;     // host fibers released because the guest freed their stack (fibers_stack_freed)
+    uint64_t live = 0;      // host fibers with a stack of their own now
 };
 FiberStats fiber_stats();
+
+// The guest freed the stack [lo, hi) (the boot calls this after MmDeleteKernelStack(base = hi, limit = lo), which is
+// how the title's XAPI DeleteFiber releases a fiber's stack on the host harness; unverified on other titles). Every
+// host fiber that is not running and last parked a frame inside that range is destroyed with its host stack and
+// record. Returns how many were released. A thread that exits while inside a guest fiber leaves that fiber marked
+// running; it is released only when its guest stack is freed after that, never while the dead context is current.
+int fibers_stack_freed(uint32_t lo, uint32_t hi);
 
 }  // namespace ngb::rt
 
