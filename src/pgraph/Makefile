@@ -1,0 +1,50 @@
+# First renderer slice (ADR 0025): PGRAPH tap, Vulkan NvRenderer, host frame dump.
+#   make -C src/pgraph test        ring/tap tests (ASan + UBSan, no GPU) and, when a Vulkan loader and device exist
+#                                  (macOS: brew install molten-vk vulkan-loader vulkan-headers glslang; Linux:
+#                                  libvulkan-dev + lavapipe + glslang-tools), the synthetic streams rendered on Vulkan
+#                                  and compared with tests/gfx/golden/nv_*.pam. Without Vulkan the GPU test is skipped.
+# Shaders are compiled from our sources into build/gen (never committed).
+CXX ?= c++
+SAN ?= -fsanitize=address,undefined -fno-sanitize-recover=undefined
+CXXFLAGS ?= -std=c++17 -O1 -g -Wall -Wextra -Wpedantic -Werror $(SAN)
+BUILD ?= build
+GLSLANG ?= glslangValidator
+# Relative paths on purpose: the checkout may live under a directory with spaces.
+T := ../../tests/pgraph
+G := ../gfx
+D := ../devices
+VK_INC := $(shell pkg-config --cflags vulkan 2>/dev/null || (test -d /opt/homebrew/include/vulkan && echo -I/opt/homebrew/include))
+INC := -I$(BUILD)/gen $(VK_INC) -I../platform/mem
+GFX_SRC := $(addprefix $(G)/,hash.cpp combiner.cpp combiner_glsl.cpp image.cpp render_scale.cpp nv_vertex_program.cpp \
+           nv_texture.cpp nv_renderer.cpp kelvin.cpp)
+HDR := $(wildcard *.hpp) $(wildcard $(G)/*.hpp) $(D)/nv2a.hpp $(T)/../gfx/nv_streams.hpp
+
+all: $(BUILD)/test_pgraph_tap $(BUILD)/test_vk_renderer
+
+$(BUILD)/gen/pgraph.frag: shaders/make_pgraph_frag.sh shaders/pgraph_tex.glsl $(G)/shaders/uber_combiner.frag
+	@mkdir -p $(BUILD)/gen
+	sh shaders/make_pgraph_frag.sh $(G)/shaders/uber_combiner.frag shaders/pgraph_tex.glsl $@
+$(BUILD)/gen/pgraph_frag_spv.h: $(BUILD)/gen/pgraph.frag
+	$(GLSLANG) -V --quiet --vn kPgraphFragSpv -o $@ $<
+$(BUILD)/gen/pgraph_vert_spv.h: shaders/pgraph.vert
+	@mkdir -p $(BUILD)/gen
+	$(GLSLANG) -V --quiet --vn kPgraphVertSpv -o $@ $<
+
+$(BUILD)/test_pgraph_tap: $(T)/test_pgraph_tap.cpp pgraph_tap.cpp $(D)/nv2a.cpp $(GFX_SRC) $(HDR)
+	@mkdir -p $(BUILD)
+	$(CXX) $(CXXFLAGS) $(INC) -I$(D) $(T)/test_pgraph_tap.cpp pgraph_tap.cpp $(D)/nv2a.cpp $(GFX_SRC) -o $@ -lpthread
+
+# Plain flags for the GPU test: MoltenVK/lavapipe under ASan are slow and noisy.
+$(BUILD)/test_vk_renderer: $(T)/test_vk_renderer.cpp vk_renderer.cpp $(GFX_SRC) $(HDR) $(BUILD)/gen/pgraph_frag_spv.h $(BUILD)/gen/pgraph_vert_spv.h
+	$(CXX) -std=c++17 -O2 -g -Wall -Wextra -Werror -Wno-missing-field-initializers $(INC) $(T)/test_vk_renderer.cpp vk_renderer.cpp $(GFX_SRC) -o $@ -ldl
+
+test: $(BUILD)/test_pgraph_tap
+	@cd $(T) && "$(CURDIR)/$(BUILD)/test_pgraph_tap"
+	@if [ -n "$(VK_INC)" ] && command -v $(GLSLANG) >/dev/null 2>&1; then \
+	  $(MAKE) --no-print-directory $(BUILD)/test_vk_renderer && cd $(T) && "$(CURDIR)/$(BUILD)/test_vk_renderer"; \
+	else echo "vk_renderer: SKIP (no Vulkan headers or glslangValidator)"; fi
+
+clean:
+	rm -rf $(BUILD)
+
+.PHONY: all test clean

@@ -1,0 +1,48 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// The synthetic Kelvin streams of tests/gfx/nv_streams.hpp rendered by VkNvRenderer (MoltenVK on macOS, lavapipe in
+// CI) and compared with the CPU-reference goldens tests/gfx/golden/nv_*.pam (ADR 0025). Prints SKIP and passes when
+// no Vulkan loader or device exists. Synthetic data only.
+#include "../gfx/nv_streams.hpp"
+#include "../gfx/test_util.hpp"
+
+#include "../../src/gfx/image.hpp"
+#include "../../src/pgraph/vk_loader.hpp"
+#include "../../src/pgraph/vk_renderer.hpp"
+
+#include <cstdio>
+
+using namespace ngb::gfx;
+
+int main() {
+    PFN_vkGetInstanceProcAddr gipa = ngb::pgraph::load_vulkan_loader();
+    ngb::pgraph::VkNvRenderer vk;
+    if (!gipa || !vk.open(gipa)) {
+        std::printf("vk_renderer: SKIP (%s)\n", gipa ? vk.error().c_str() : "no Vulkan loader");
+        return 0;
+    }
+    std::printf("vk_renderer: device %s\n", vk.device_name().c_str());
+    int failed = 0;
+    for (ngbt_nv::Stream& s : ngbt_nv::all_scenes()) {
+        Image img, gold;
+        std::vector<std::uint8_t> bytes;
+        if (!ngbt_nv::run(s, vk, &img) || !read_file_bytes("../gfx/golden/" + s.name + ".pam", &bytes) ||
+            !decode_pam(bytes, &gold)) {
+            std::printf("  %s: FAIL (no image or golden)\n", s.name.c_str());
+            ++failed;
+            continue;
+        }
+        // Tolerance 2/255 per channel; a few pixels on triangle edges may differ in coverage between rasterisers.
+        const CompareResult cr = compare_images(img, gold, nullptr, 2);
+        const bool ok = !cr.size_mismatch && cr.over_tolerance <= 8;
+        std::printf("  %s: %s (max delta %d, pixels over tolerance %zu)\n", s.name.c_str(), ok ? "ok" : "FAIL", cr.max_delta,
+                    cr.over_tolerance);
+        if (!ok) {
+            ++failed;
+            write_file_bytes("vk-" + s.name + "-diff.png", encode_png(diff_image(img, gold, nullptr, 2)));
+            write_file_bytes("vk-" + s.name + ".png", encode_png(img));
+        }
+    }
+    std::printf("vk_renderer: %d scenes failed (submits %llu, pipelines %llu, textures %llu)\n", failed,
+                (unsigned long long)vk.submits(), (unsigned long long)vk.pipelines(), (unsigned long long)vk.textures());
+    return failed ? 1 : 0;
+}

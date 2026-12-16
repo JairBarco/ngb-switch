@@ -158,16 +158,17 @@ inline Stream scene_textured_quad() {
     attr_formats(s, 4, false, 4, 32);
     s.op(0x1720 + 0, 0x1000);
     s.op(0x1720 + 4 * 9, 0x1000 + 16);
-    const float quad[4][8] = {{6, 6, 0, 1, 0, 0, 0, 1}, {42, 6, 0, 1, 1, 0, 0, 1},
-                              {42, 38, 0, 1, 1, 1, 0, 1}, {6, 38, 0, 1, 0, 1, 0, 1}};
+    // Whole pixels per texel, so no pixel centre falls on a texel boundary (nearest-sampling ties differ by GPU).
+    const float quad[4][8] = {{6, 6, 0, 1, 0, 0, 0, 1}, {38, 6, 0, 1, 1, 0, 0, 1},
+                              {38, 38, 0, 1, 1, 1, 0, 1}, {6, 38, 0, 1, 0, 1, 0, 1}};
     for (int v = 0; v < 4; ++v)
         for (int k = 0; k < 8; ++k) s.ram.putf(0x1000 + 32 * v + 4 * k, quad[v][k]);
     s.op(0x17FC, 8);              // quads
     s.op(0x1810, 0 | 3u << 24);   // DRAW_ARRAYS start 0, count 4
     s.op(0x17FC, 0);
     // Second quad, half transparent, through an index list (ARRAY_ELEMENT16), with texture coordinates x2 (wrap).
-    const float quad2[4][8] = {{30, 20, 0, 1, 0, 0, 0, 1}, {60, 20, 0, 1, 2, 0, 0, 1},
-                               {60, 44, 0, 1, 2, 2, 0, 1}, {30, 44, 0, 1, 0, 2, 0, 1}};
+    const float quad2[4][8] = {{28, 14, 0, 1, 0, 0, 0, 1}, {60, 14, 0, 1, 2, 0, 0, 1},
+                               {60, 46, 0, 1, 2, 2, 0, 1}, {28, 46, 0, 1, 0, 2, 0, 1}};
     for (int v = 0; v < 4; ++v)
         for (int k = 0; k < 8; ++k) s.ram.putf(0x1000 + 32 * (4 + v) + 4 * k, quad2[v][k]);
     s.op(0x156C, 0x80FFFFFFu);
