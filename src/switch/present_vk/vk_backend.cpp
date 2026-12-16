@@ -407,7 +407,7 @@ bool VkBackend::resize(present::Extent e) {
 }
 
 // One frame: wait for the slot, acquire, record (clear or upload) with the layout transitions, submit, present.
-bool VkBackend::frame(Op op, present::Color c, const present::Image* img) {
+bool VkBackend::frame(Op op, present::Color c, const present::Image* img, const present::GpuRecorder* rec) {
     if (!swapchain_) return fail("no-swapchain", VK_ERROR_INITIALIZATION_FAILED);
     if (recreate_pending_ && !recreate(ext_)) return false;
     Slot& s = slots_[frame_no_ % kInFlight];
@@ -446,7 +446,7 @@ bool VkBackend::frame(Op op, present::Color c, const present::Image* img) {
     bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
     vk_.BeginCommandBuffer(s.cmd, &bi);
 
-    // The whole image is rewritten, so the old contents are discarded (UNDEFINED). The source stage is the stage the
+    // The whole image is rewritten (blit, clear or upload): the old contents are discarded (UNDEFINED). The source stage is the stage the
     // acquire semaphore is waited at, which orders the transition after the presentation engine let go of the image.
     VkImageMemoryBarrier to_dst{};
     to_dst.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
@@ -461,7 +461,30 @@ bool VkBackend::frame(Op op, present::Color c, const present::Image* img) {
     vk_.CmdPipelineBarrier(s.cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0,
                            nullptr, 1, &to_dst);
 
-    if (op == Op::Clear) {
+    present::GpuTargetState st;
+    st.layout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+    st.stage = VK_PIPELINE_STAGE_TRANSFER_BIT;
+    st.access = VK_ACCESS_TRANSFER_WRITE_BIT;
+    if (op == Op::Gpu) {
+        present::GpuTarget t;
+        t.cmd = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(s.cmd));
+        t.image = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(images_[idx]));
+        t.format = static_cast<std::uint32_t>(format_);
+        t.extent = ext_;
+        t.slot = static_cast<std::uint32_t>(frame_no_ % kInFlight);
+        t.generation = recreations_;
+        if (!(*rec)(t, &st)) {
+            // An acquired image can only be returned by presenting it: present it black (the acquire semaphore and
+            // the image are consumed) and report the frame as failed.
+            VkClearColorValue cv{};
+            cv.float32[3] = 1.0f;
+            vk_.CmdClearColorImage(s.cmd, images_[idx], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &cv, 1, &kColorRange);
+            st.layout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+            st.stage = VK_PIPELINE_STAGE_TRANSFER_BIT;
+            st.access = VK_ACCESS_TRANSFER_WRITE_BIT;
+            rec_failed_ = true;
+        }
+    } else if (op == Op::Clear) {
         VkClearColorValue cv{};
         cv.float32[0] = c.r / 255.0f;
         cv.float32[1] = c.g / 255.0f;
@@ -480,12 +503,12 @@ bool VkBackend::frame(Op op, present::Color c, const present::Image* img) {
     }
 
     VkImageMemoryBarrier to_present = to_dst;
-    to_present.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+    to_present.srcAccessMask = st.access;
     to_present.dstAccessMask = 0;
-    to_present.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+    to_present.oldLayout = static_cast<VkImageLayout>(st.layout);
     to_present.newLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
-    vk_.CmdPipelineBarrier(s.cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 0, 0, nullptr, 0,
-                           nullptr, 1, &to_present);
+    vk_.CmdPipelineBarrier(s.cmd, st.stage, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 0, 0, nullptr, 0, nullptr, 1,
+                           &to_present);
     if ((r = vk_.EndCommandBuffer(s.cmd)) != VK_SUCCESS) return fail("vkEndCommandBuffer", r);
 
     // Reset only now: an earlier failure must not leave the slot's fence unsignalled (the next wait would time out).
@@ -530,6 +553,14 @@ bool VkBackend::frame(Op op, present::Color c, const present::Image* img) {
 bool VkBackend::submit(const present::Image& img) { return frame(Op::Upload, present::Color{}, &img); }
 
 bool VkBackend::clear_present(present::Color c) { return frame(Op::Clear, c, nullptr); }
+
+bool VkBackend::submit_gpu(const present::GpuRecorder& rec) {
+    rec_failed_ = false;
+    const bool ok = frame(Op::Gpu, present::Color{}, nullptr, &rec);
+    // A recorder failure still presented (a black frame) but is reported as a failed GPU frame.
+    if (rec_failed_) fail("gpu-recorder", VK_ERROR_UNKNOWN);
+    return ok && !rec_failed_;
+}
 
 void VkBackend::drop_display() {
     if (!dev_ || !dev_fns_) return;

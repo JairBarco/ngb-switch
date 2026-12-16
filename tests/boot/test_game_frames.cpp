@@ -9,6 +9,8 @@
 #include "../../src/pgraph/pgraph_tap.hpp"
 #include "../../src/switch/boot/game_frames.hpp"
 
+#include <vector>
+
 using ngb::boot::GameFrames;
 
 namespace {
@@ -40,7 +42,7 @@ TEST(cpu_frames_match_the_reference) {
     for (std::size_t i = 0; same && i < want.rgba.size(); ++i)
         same = (i % 4 == 3) ? out.rgba[i] == 255 : out.rgba[i] == want.rgba[i];
     CHECK(same);
-    CHECK(gf.summary().find("renderer=cpu flips=1 taken=1") != std::string::npos);
+    CHECK(gf.summary().find("renderer=cpu present=readback flips=1 taken=1") != std::string::npos);
     gf.stop();
     gf.stop();
 }
@@ -114,6 +116,41 @@ TEST(fatal_gpu_renderer_falls_back_to_cpu) {
         same = (i % 4 == 3) || out.rgba[i] == want.rgba[i];
     CHECK(same);
     CHECK(gf.summary().find("renderer=cpu") != std::string::npos);
+    gf.stop();
+}
+
+// Zero-copy path: each flip is a snapshot; the image the presenter holds is passed as "avoid" until a newer one is taken.
+TEST(gpu_path_hands_out_snapshots_and_protects_the_held_image) {
+    GameFrames gf;
+    GameFrames::Options o;
+    o.flip_wait_ms = 2000;
+    CHECK(gf.start_custom(std::unique_ptr<ngb::gfx::NvRenderer>(new ngb::gfx::NvCpuRenderer), GameFrames::Kind::Vulkan, o));
+    std::vector<std::uint64_t> avoided;
+    std::uint64_t next = 100;
+    gf.set_snapshot_fn([&](const ngb::gfx::NvSurface& s, std::uint64_t avoid, ngb::boot::GpuFrameRef* f) {
+        avoided.push_back(avoid);
+        f->image = next++;
+        f->w = s.w;
+        f->h = s.h;
+        return true;
+    });
+    CHECK(gf.gpu_present());
+    ngb::boot::GpuFrameRef f;
+    CHECK(!gf.take_gpu(&f));
+    ngbt_nv::Stream s = ngbt_nv::scene_clear();
+    feed(gf, s);
+    CHECK(gf.take_gpu(&f) && f.image == 100u && f.w == ngbt_nv::kW);
+    CHECK(!gf.take_gpu(&f));                     // taken once
+    ngb::overlay::Image cpu;
+    CHECK(!gf.take(cpu));                        // no readback on the GPU path
+    ngbt_nv::Stream s2 = ngbt_nv::scene_clear();
+    feed(gf, s2);
+    CHECK(avoided.size() == 2u && avoided[0] == 0u && avoided[1] == 100u);   // the held image is protected
+    CHECK(gf.summary().find("present=gpu") != std::string::npos);
+    gf.set_gpu_present(false);                   // the presenter's GPU path failed: back to readback
+    ngbt_nv::Stream s3 = ngbt_nv::scene_clear();
+    feed(gf, s3);
+    CHECK(gf.take(cpu) && cpu.w == ngbt_nv::kW);
     gf.stop();
 }
 

@@ -140,6 +140,7 @@ void Kelvin::reset() {
     vps_ = VpStats{};
     unimpl_.clear();
     features_.clear();
+    unknown_tex_fmt_.fill(0);
     dma_a_ = dma_b_ = dma_color_ = dma_zeta_ = dma_vtx_a_ = dma_vtx_b_ = 0;
     clip_h_ = clip_v_ = surf_format_ = surf_pitch_ = color_offset_ = zeta_offset_ = 0;
     clear_color_ = clear_zs_ = clear_rect_h_ = clear_rect_v_ = 0;
