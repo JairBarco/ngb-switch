@@ -171,9 +171,175 @@ bool OhciController::copy(uint32_t cbp, uint32_t be, uint8_t* buf, uint32_t len,
 UsbDevice* OhciController::device_at(uint8_t addr) const {
     for (unsigned p = 0; p < kPorts; ++p) {
         UsbDevice* d = port_dev_[p];
-        if (d && (r_[(HcRhPortStatus + 4 * p) / 4] & PES) && d->address() == addr) return d;
+        if (!d || !(r_[(HcRhPortStatus + 4 * p) / 4] & PES)) continue;
+        if (UsbDevice* f = d->find(addr)) return f;
     }
     return nullptr;
+}
+
+// ---- hub ----
+
+namespace {
+enum : uint16_t { P_CONNECTION = 1, P_ENABLE = 2, P_SUSPEND = 4, P_OVERCURRENT = 8, P_RESET = 0x10, P_POWER = 0x100 };
+enum : uint16_t { F_PORT_ENABLE = 1, F_PORT_SUSPEND = 2, F_PORT_RESET = 4, F_PORT_POWER = 8, F_C_CONNECTION = 16,
+                  F_C_ENABLE = 17, F_C_SUSPEND = 18, F_C_OVERCURRENT = 19, F_C_RESET = 20 };
+// Device and configuration descriptors of a full-speed hub. Vendor/product: Microsoft 0x045E / 0x0288, the
+// controller's internal hub as commonly listed (unverified, one source); a title does not check them.
+const uint8_t kHubDevice[18] = {18, 0x01, 0x10, 0x01, 0x09, 0x00, 0x00, 0x08, 0x5E, 0x04, 0x88, 0x02,
+                                0x00, 0x01, 0x00, 0x00, 0x00, 0x01};
+const uint8_t kHubConfig[25] = {9, 0x02, 25, 0, 1, 1, 0, 0xE0, 0,          // self-powered
+                                9, 0x04, 0, 0, 1, 0x09, 0, 0, 0,            // interface: hub class, 1 endpoint
+                                7, 0x05, 0x81, 0x03, 0x01, 0x00, 0xFF};      // status change: EP1 IN, 1 byte
+}  // namespace
+
+void UsbHub::attach(unsigned p, UsbDevice* dev) {
+    if (p >= nports_) return;
+    child_[p] = dev;
+    if (status_[p] & P_POWER) {
+        status_[p] = static_cast<uint16_t>((status_[p] & ~(P_CONNECTION | P_ENABLE)) | (dev ? P_CONNECTION : 0));
+        change_[p] |= P_CONNECTION;
+    }
+}
+
+void UsbHub::bus_reset() {
+    address_ = pending_address_ = config_ = 0;
+    has_req_ = stalled_ = false;
+    resp_len_ = resp_pos_ = 0;
+    for (unsigned p = 0; p < nports_; ++p) status_[p] = change_[p] = 0;  // ports unpowered until the driver asks
+}
+
+UsbDevice* UsbHub::find(uint8_t addr) {
+    if (address_ == addr) return this;
+    for (unsigned p = 0; p < nports_; ++p)
+        if (child_[p] && (status_[p] & P_ENABLE))
+            if (UsbDevice* f = child_[p]->find(addr)) return f;
+    return nullptr;
+}
+
+int UsbHub::setup(const uint8_t pkt[8]) {
+    std::memcpy(req_, pkt, 8);
+    has_req_ = true;
+    stalled_ = false;
+    resp_len_ = resp_pos_ = 0;
+    if (req_[0] & 0x80) {
+        const int n = prepare_in();
+        if (n == kStall) stalled_ = true;
+        else resp_len_ = n;
+    } else if ((req_[6] | req_[7] << 8) == 0) {
+        no_data_request();
+    }
+    return 0;
+}
+
+int UsbHub::prepare_in() {
+    const uint8_t type = req_[0], request = req_[1];
+    const uint16_t value = static_cast<uint16_t>(req_[2] | req_[3] << 8), index = static_cast<uint16_t>(req_[4] | req_[5] << 8);
+    const uint16_t length = static_cast<uint16_t>(req_[6] | req_[7] << 8);
+    uint8_t tmp[16] = {};
+    const uint8_t* src = tmp;
+    int n = 0;
+    if (type == 0x80 && request == 6 && (value >> 8) == 1) { src = kHubDevice; n = sizeof kHubDevice; }
+    else if (type == 0x80 && request == 6 && (value >> 8) == 2) { src = kHubConfig; n = sizeof kHubConfig; }
+    else if (type == 0x80 && request == 0) { n = 2; tmp[0] = 1; }                      // self powered
+    else if (type == 0x80 && request == 8) { n = 1; tmp[0] = config_; }
+    else if (type == 0xA0 && request == 6 && ((value >> 8) == 0x29 || (value >> 8) == 0)) {  // hub descriptor
+        tmp[0] = 9; tmp[1] = 0x29; tmp[2] = static_cast<uint8_t>(nports_);
+        tmp[3] = 0x00; tmp[4] = 0x00;  // wHubCharacteristics: ganged power, global over-current
+        tmp[5] = 50;                   // bPwrOn2PwrGood: 100 ms
+        tmp[6] = 0; tmp[7] = 0x00;     // no hub controller current; all ports removable
+        tmp[8] = 0xFF;                 // PortPwrCtrlMask (USB 1.x compatibility byte)
+        n = 9;
+    } else if (type == 0xA0 && request == 0) { n = 4; }                                 // hub status: all clear
+    else if (type == 0xA3 && request == 0 && index >= 1 && index <= nports_) {        // port status
+        const unsigned p = index - 1u;
+        tmp[0] = static_cast<uint8_t>(status_[p]); tmp[1] = static_cast<uint8_t>(status_[p] >> 8);
+        tmp[2] = static_cast<uint8_t>(change_[p]); tmp[3] = static_cast<uint8_t>(change_[p] >> 8);
+        n = 4;
+    } else {
+        return kStall;
+    }
+    if (n > length) n = length;
+    std::memcpy(resp_, src, static_cast<size_t>(n));
+    return n;
+}
+
+void UsbHub::no_data_request() {
+    const uint8_t type = req_[0], request = req_[1];
+    const uint16_t value = static_cast<uint16_t>(req_[2] | req_[3] << 8), index = static_cast<uint16_t>(req_[4] | req_[5] << 8);
+    if (type == 0x00 && request == 5) { pending_address_ = value & 0x7F; return; }
+    if (type == 0x00 && request == 9) { config_ = value & 0xFF; return; }
+    if (type == 0x00 || type == 0x20) return;  // device/hub features: nothing to do
+    if (type != 0x23 || index < 1 || index > nports_ || (request != 1 && request != 3)) { stalled_ = true; return; }
+    const unsigned p = index - 1u;
+    uint16_t& st = status_[p];
+    uint16_t& ch = change_[p];
+    if (request == 3) {  // SET_FEATURE
+        switch (value) {
+        case F_PORT_POWER:
+            if (!(st & P_POWER)) {
+                st |= P_POWER;
+                if (child_[p]) st |= P_CONNECTION, ch |= P_CONNECTION;
+            }
+            break;
+        case F_PORT_RESET:
+            if (st & P_CONNECTION) {
+                child_[p]->bus_reset();
+                st = static_cast<uint16_t>((st & ~(P_RESET | P_SUSPEND)) | P_ENABLE);
+                ch |= P_RESET;
+            }
+            break;
+        case F_PORT_SUSPEND: if (st & P_ENABLE) st |= P_SUSPEND; break;
+        case F_PORT_ENABLE: if (st & P_CONNECTION) st |= P_ENABLE; break;
+        default: break;
+        }
+    } else {  // CLEAR_FEATURE
+        switch (value) {
+        case F_PORT_ENABLE: st &= ~P_ENABLE; break;
+        case F_PORT_SUSPEND: st &= ~P_SUSPEND; break;
+        case F_PORT_POWER: st = 0; break;
+        case F_C_CONNECTION: ch &= ~P_CONNECTION; break;
+        case F_C_ENABLE: ch &= ~P_ENABLE; break;
+        case F_C_SUSPEND: ch &= ~P_SUSPEND; break;
+        case F_C_OVERCURRENT: ch &= ~P_OVERCURRENT; break;
+        case F_C_RESET: ch &= ~P_RESET; break;
+        default: break;
+        }
+    }
+}
+
+int UsbHub::control_in(uint8_t* buf, int max) {
+    if (!has_req_) return kStall;
+    if (!(req_[0] & 0x80)) {
+        if (stalled_) return kStall;
+        if (pending_address_) address_ = pending_address_, pending_address_ = 0;
+        has_req_ = false;
+        return 0;
+    }
+    if (stalled_) return kStall;
+    int n = resp_len_ - resp_pos_;
+    if (n > max) n = max;
+    std::memcpy(buf, resp_ + resp_pos_, static_cast<size_t>(n));
+    resp_pos_ += n;
+    return n;
+}
+
+int UsbHub::control_out(const uint8_t*, int len) {
+    if (!has_req_) return kStall;
+    if (req_[0] & 0x80) {
+        has_req_ = false;
+        return stalled_ ? kStall : 0;
+    }
+    return len;
+}
+
+int UsbHub::data_in(uint8_t ep, uint8_t* buf, int max) {
+    if (ep != 1 || !config_ || max < 1) return kStall;
+    uint8_t bits = 0;
+    for (unsigned p = 0; p < nports_; ++p)
+        if (change_[p]) bits = static_cast<uint8_t>(bits | (1u << (p + 1)));
+    if (!bits) return kNak;
+    buf[0] = bits;
+    return 1;
 }
 
 bool OhciController::run_ed(uint32_t ed, unsigned& budget) {

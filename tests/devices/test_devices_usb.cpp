@@ -175,3 +175,45 @@ TEST(rumble_output_report_reaches_the_source) {
     CHECK(g.pad.data_out(2, rep, 6) == 6 && g_src.left == 0x1234 && g_src.right == 0x5678);
     CHECK(g.pad.data_out(1, rep, 6) == UsbDevice::kStall);
 }
+
+// The controller's internal hub: power and reset its port 1 through class requests, then the gamepad behind it
+// answers at address 0 and takes its own address; the status-change endpoint reports the port.
+TEST(hub_exposes_the_gamepad_after_power_and_reset) {
+    UsbHub hub(3);
+    XidGamepad pad(0, &g_src);
+    hub.attach(0, &pad);
+    auto req = [&](const uint8_t s[8], uint8_t* in, int n) {
+        hub.setup(s);
+        int got = 0;
+        if (s[0] & 0x80) { got = hub.control_in(in, n); hub.control_out(nullptr, 0); }
+        else hub.control_in(in, 0);
+        return got;
+    };
+    uint8_t buf[32];
+    const uint8_t set_addr[8] = {0x00, 5, 2, 0, 0, 0, 0, 0}, set_cfg[8] = {0x00, 9, 1, 0, 0, 0, 0, 0};
+    req(set_addr, buf, 0);
+    req(set_cfg, buf, 0);
+    CHECK(hub.address() == 2 && hub.configured() && hub.find(0) == nullptr);
+    const uint8_t hub_desc[8] = {0xA0, 6, 0, 0x29, 0, 0, 9, 0};
+    CHECK(req(hub_desc, buf, 9) == 9 && buf[1] == 0x29 && buf[2] == 3);
+    CHECK(hub.data_in(1, buf, 1) == UsbDevice::kNak);
+    const uint8_t power1[8] = {0x23, 3, 8, 0, 1, 0, 0, 0}, reset1[8] = {0x23, 3, 4, 0, 1, 0, 0, 0};
+    req(power1, buf, 0);
+    CHECK((hub.port_status(0) & 0x101) == 0x101 && (hub.port_change(0) & 1));
+    CHECK(hub.data_in(1, buf, 1) == 1 && buf[0] == 0x02);  // bit 1: port 1 changed
+    const uint8_t clr_c_conn[8] = {0x23, 1, 16, 0, 1, 0, 0, 0}, clr_c_reset[8] = {0x23, 1, 20, 0, 1, 0, 0, 0};
+    req(clr_c_conn, buf, 0);
+    req(reset1, buf, 0);
+    CHECK((hub.port_status(0) & 2) && (hub.port_change(0) & 0x10));
+    const uint8_t get_ps[8] = {0xA3, 0, 0, 0, 1, 0, 4, 0};
+    CHECK(req(get_ps, buf, 4) == 4 && (buf[0] & 3) == 3 && buf[2] == 0x10);
+    req(clr_c_reset, buf, 0);
+    CHECK(hub.port_change(0) == 0 && hub.find(0) == &pad);  // the gamepad answers at the default address
+    const uint8_t pad_addr[8] = {0x00, 5, 3, 0, 0, 0, 0, 0};
+    pad.setup(pad_addr);
+    pad.control_in(buf, 0);
+    CHECK(hub.find(3) == &pad && hub.find(2) == &hub);
+    const uint8_t bad[8] = {0x23, 3, 4, 0, 9, 0, 0, 0};  // port 9 does not exist
+    hub.setup(bad);
+    CHECK(hub.control_in(buf, 0) == UsbDevice::kStall);
+}

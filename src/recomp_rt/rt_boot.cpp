@@ -54,6 +54,7 @@ struct Runtime {
     // XID gamepads on USB0's root ports (usb_ohci.hpp, xid_gamepad.hpp).
     dev::OhciController usb0{dev::IrqSource::Usb0}, usb1{dev::IrqSource::Usb1};
     std::unique_ptr<dev::XidGamepad> pads[4];
+    std::unique_ptr<dev::UsbHub> hubs[4];  // each controller's internal hub (gamepad on its port 1)
     int64_t usb_last_ns = 0;
     std::unique_ptr<mem::ExceptionSlotPool> pool;
     mem::FaultLog fault_log;
@@ -311,7 +312,7 @@ int run(const BootOptions& opt, BootReport& rep) {
     }});
     rt->devices.nv2a.set_method_sink(&rt->nv2a_methods);
     rt->vblank.reset(new glue::VblankSource(*rt->sched, rt->devices.nv2a));
-    // Gamepads: controller port p on USB0 root port kPadRootPort[p] (xemu's default xbox machine wiring: players 1-4
+    // Gamepads: controller port p on USB0 root port kPadRootPort[p], behind the controller's own 3-port hub (xemu's default xbox machine wiring: players 1-4
     // on root ports 3, 4, 1, 2; one source, unverified). Port 1 always has a pad (neutral without a source); ports
     // 2-4 only when the source reports them connected at boot.
     {
@@ -320,7 +321,9 @@ int run(const BootOptions& opt, BootReport& rep) {
         for (unsigned p = 0; p < 4; ++p) {
             if (p > 0 && !(src && src->read(static_cast<int>(p)).connected)) continue;
             rt->pads[p].reset(new dev::XidGamepad(p, src));
-            rt->usb0.attach(kPadRootPort[p], rt->pads[p].get());
+            rt->hubs[p].reset(new dev::UsbHub(3));
+            rt->hubs[p]->attach(0, rt->pads[p].get());
+            rt->usb0.attach(kPadRootPort[p], rt->hubs[p].get());
         }
         rt->usb0.set_ram(ram);
         rt->usb1.set_ram(ram);

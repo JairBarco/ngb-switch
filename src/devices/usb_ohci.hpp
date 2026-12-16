@@ -41,6 +41,45 @@ public:
     virtual int control_out(const uint8_t* buf, int len) = 0;     // data or status stage (host to device)
     virtual int data_in(uint8_t ep, uint8_t* buf, int max) = 0;   // interrupt/bulk IN
     virtual int data_out(uint8_t ep, const uint8_t* buf, int len) = 0;
+    // The device answering at `addr` in this device's subtree (a hub forwards to its enabled downstream ports).
+    virtual UsbDevice* find(uint8_t addr) { return address() == addr ? this : nullptr; }
+};
+
+// A USB 1.1 hub (class 9) with up to 4 downstream ports, as inside the Xbox controller (its gamepad on port 1, the
+// memory-unit slots on ports 2 and 3). USB 2.0 specification chapter 11 (hub descriptor 11.23.2.1, port status
+// and change bits 11.24.2.7, class requests 11.24.2); xemu builds the same topology (ui/xemu-input.c: a 3-port
+// usb-hub per controller port, the XID device on its port 1; read only). Ports power up on SET_FEATURE(PORT_POWER);
+// a reset enables the port at once.
+class UsbHub final : public UsbDevice {
+public:
+    static constexpr unsigned kMaxPorts = 4;
+    explicit UsbHub(unsigned ports = 3) : nports_(ports > kMaxPorts ? kMaxPorts : ports) {}
+    void attach(unsigned port, UsbDevice* dev);  // 0-based downstream port
+
+    void bus_reset() override;
+    uint8_t address() const override { return address_; }
+    int setup(const uint8_t pkt[8]) override;
+    int control_in(uint8_t* buf, int max) override;
+    int control_out(const uint8_t* buf, int len) override;
+    int data_in(uint8_t ep, uint8_t* buf, int max) override;
+    int data_out(uint8_t, const uint8_t*, int) override { return kStall; }
+    UsbDevice* find(uint8_t addr) override;
+
+    uint16_t port_status(unsigned p) const { return p < nports_ ? status_[p] : 0; }
+    uint16_t port_change(unsigned p) const { return p < nports_ ? change_[p] : 0; }
+    bool configured() const { return config_ != 0; }
+
+private:
+    int prepare_in();
+    void no_data_request();
+    unsigned nports_;
+    UsbDevice* child_[kMaxPorts] = {};
+    uint16_t status_[kMaxPorts] = {}, change_[kMaxPorts] = {};
+    uint8_t address_ = 0, pending_address_ = 0, config_ = 0;
+    uint8_t req_[8] = {};
+    bool has_req_ = false, stalled_ = false;
+    uint8_t resp_[32] = {};
+    int resp_len_ = 0, resp_pos_ = 0;
 };
 
 class OhciController {
