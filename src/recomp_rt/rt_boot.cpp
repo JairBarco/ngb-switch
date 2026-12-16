@@ -1,7 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "rt_boot.hpp"
 
+#include <chrono>
 #include <cstdio>
+#include <ctime>
+#if defined(__APPLE__)
+#include <libproc.h>
+#include <unistd.h>
+#endif
 #if (defined(NGB_PERF) && NGB_PERF > 0) || defined(__APPLE__) || defined(__linux__)
 #include <dlfcn.h>
 #endif
@@ -29,6 +35,8 @@
 #include "xbox_devices.hpp"
 #include "xbox_pad_bridge.hpp"
 #include "xid_gamepad.hpp"
+
+extern "C" volatile uint64_t g_icall_count;  // rt_runtime.cpp: indirect calls made by lifted code
 
 namespace ngb::boot {
 
@@ -70,6 +78,10 @@ struct Runtime {
     std::string relaunch_path;
     uint32_t relaunch_title = 0, relaunch_type = 0;
     std::vector<uint8_t> relaunch_data;
+    int64_t window_ns = -1;                    // BootOptions::perf_window_ns, cleared once taken
+    bool window_timeline = false;              // perf_window_ns was set: one log line per guest second
+    uint64_t tl_words = 0;
+    std::function<std::string()> window_probe;
 };
 
 Runtime* g = nullptr;  // one boot per process
@@ -185,7 +197,6 @@ static int perf_flat_dispatch() {
     auto init = reinterpret_cast<Init>(dlsym(RTLD_DEFAULT, "recomp_dispatch_init"));
     return init ? init() : -1;
 }
-extern "C" volatile uint64_t g_icall_count;
 // Gate G1 counters (ngb_perf.h): totals for the run, counts and host ns only.
 static std::string perf_summary(const sched::Stats& ss, uint64_t wall_ns, int flat) {
     ngb_rt_stats st;
@@ -239,12 +250,95 @@ static void write_fault_sites(const mem::FaultLog& log) {
     std::fclose(f);
 }
 
+// Counter snapshot for BootOptions::perf_window_ns, one line of key=value pairs: guest time, host wall and CPU time
+// (the calling thread is the one host thread that runs every guest fiber; the process figure adds the renderer and
+// other host threads), the NV2A, MMIO per device, kernel calls per export (our names), scheduler and runtime counts
+// and, in NGB_PERF builds, the lifted-code counters. Counts and host ns only, no guest addresses.
+static std::string window_snapshot() {
+    std::string s;
+    char b[256];
+    auto put = [&](const char* k, unsigned long long v) {
+        std::snprintf(b, sizeof b, "%s%s=%llu", s.empty() ? "" : " ", k, v);
+        s += b;
+    };
+    put("guest_ns", static_cast<unsigned long long>(g->sched->now_ns()));
+    put("wall_ns", static_cast<unsigned long long>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                                       std::chrono::steady_clock::now().time_since_epoch()).count()));
+#if defined(CLOCK_THREAD_CPUTIME_ID) && defined(CLOCK_PROCESS_CPUTIME_ID)  // POSIX hosts; not in the Switch's newlib
+    auto cpu_ns = [](clockid_t c) {
+        timespec ts{};
+        clock_gettime(c, &ts);
+        return static_cast<unsigned long long>(ts.tv_sec) * 1000000000ull + static_cast<unsigned long long>(ts.tv_nsec);
+    };
+    put("guest_thread_cpu_ns", cpu_ns(CLOCK_THREAD_CPUTIME_ID));
+    put("process_cpu_ns", cpu_ns(CLOCK_PROCESS_CPUTIME_ID));
+#endif
+#if defined(__APPLE__)
+    // Retired instructions and core cycles of the process (macOS): a load-independent A/B measure on a shared host.
+    rusage_info_v4 ru{};
+    if (proc_pid_rusage(getpid(), RUSAGE_INFO_V4, reinterpret_cast<rusage_info_t*>(&ru)) == 0) {
+        put("process_instructions", ru.ri_instructions);
+        put("process_cycles", ru.ri_cycles);
+    }
+#endif
+    const dev::Nv2aStats n = g->devices.nv2a.stats();
+    put("flips", n.flips);
+    put("vblanks", n.vblanks);
+    put("pb_words", n.words);
+    put("pb_methods", n.methods);
+    put("pb_kicks", n.kicks);
+    put("mmio_faults", g->fault_log.total());
+    put("mmio_direct", ngb_rt_mmio_direct);
+    for (unsigned i = 0; i < g->bus.devices(); ++i) {
+        const mem::MmioStats ms = g->bus.stats(i);
+        std::snprintf(b, sizeof b, " mmio_r_%s=%llu mmio_w_%s=%llu", g->bus.name(i), (unsigned long long)ms.reads,
+                      g->bus.name(i), (unsigned long long)ms.writes);
+        s += b;
+    }
+    ngb_rt_stats st;
+    ngb_rt_get_stats(&st);
+    put("kernel_calls", st.kernel_calls);
+    put("icalls", g_icall_count);
+    put("entry_checkpoints", st.entry_checkpoints);
+    put("spin_pauses", st.spin_pauses);
+    put("port_io", st.port_in + st.port_out);
+    const sched::Stats& ss = g->sched->stats();
+    put("sched_switches", ss.switches);
+    put("isrs", ss.isrs);
+    put("dpcs", ss.dpcs);
+    put("timers", ss.timers_fired);
+    put("spin_waits", ss.spin_waits);
+    put("guest_fiber_switches", rt::fiber_stats().switches);
+#if defined(NGB_PERF) && NGB_PERF > 0
+    ngb_perf_mode(ngb_perf.mode);  // charge the time up to now
+    put("lifted_ns", ngb_perf.ns[NGB_PERF_LIFTED]);
+    put("runtime_ns", ngb_perf.ns[NGB_PERF_RUNTIME]);
+    put("lifted_calls", ngb_perf.lifted_calls);
+    put("enters", ngb_perf.enters);
+    put("spin_edges", ngb_perf.spin_edges);
+    put("mem_lifted", ngb_perf.mem_lifted);
+#if NGB_PERF >= 2
+    put("shim_mem", ngb_perf_shim_mem);
+#endif
+#endif
+    for (uint32_t o = kshim::kFirstOrdinal; o <= kshim::kLastOrdinal; ++o)
+        if (const uint64_t h = ngb_rt_kernel_hits(o)) {
+            std::snprintf(b, sizeof b, " k_%s=%llu", kshim::export_name(o), (unsigned long long)h);
+            s += b;
+        }
+    if (g->window_probe) s += " " + g->window_probe();
+    return s;
+}
+
 int run(const BootOptions& opt, BootReport& rep) {
     rep = BootReport{};
     auto rt = new Runtime();  // deliberately leaked: stopped fibers may still reference it
     g = rt;
     rt->rep = &rep;
     rt->log = opt.log ? opt.log : [](const std::string& m) { std::fprintf(stderr, "%s\n", m.c_str()); };
+    rt->window_ns = opt.perf_window_ns;
+    rt->window_timeline = opt.perf_window_ns >= 0;
+    rt->window_probe = opt.window_probe;
     ngb_rt_log_sink = [](const char* l) { g->log(l); };
 
     // 1. Guest space, kernel, scheduler.
@@ -398,6 +492,19 @@ int run(const BootOptions& opt, BootReport& rep) {
     }
     // Per-vblank device service: the APU mailbox, and the USB frames (1 ms each) since the last vblank.
     rt->vblank->set_on_vblank([](void*) {
+        if (g->window_ns >= 0 && g->sched->now_ns() >= g->window_ns) {
+            g->window_ns = -1;
+            g->rep->window_start = window_snapshot();
+        }
+        if (g->window_timeline && g->devices.nv2a.stats().vblanks % 60 == 0) {
+            // Local log: push-buffer words per guest second, to find a steady segment (menus vs a level).
+            const uint64_t w = g->devices.nv2a.stats().words;
+            char b[96];
+            std::snprintf(b, sizeof b, "[perf] guest_s=%lld pb_words=%llu", (long long)(g->sched->now_ns() / 1000000000),
+                          (unsigned long long)(w - g->tl_words));
+            g->tl_words = w;
+            g->log(b);
+        }
         g->devices.apu.frame();
         const int64_t now = g->sched->now_ns();
         int64_t frames = (now - g->usb_last_ns) / 1000000;
@@ -477,6 +584,7 @@ int run(const BootOptions& opt, BootReport& rep) {
     ngb_perf_mode(NGB_PERF_RUNTIME);
     rep.perf = perf_summary(rt->sched->stats(), ngb_perf.t_last - perf_t0, perf_flat);
 #endif
+    if (!rep.window_start.empty()) rep.window_end = window_snapshot();
     rep.stage = "stopped";
     if (rep.end.empty()) rep.end = end_name(rr);
     const glue::GlueStats& gs = rt->adapter->stats();
@@ -640,6 +748,7 @@ std::string format_report(const BootReport& r) {
     if (!r.nv2a.empty()) s += "\n" + r.nv2a.substr(0, r.nv2a.size() - 1);
     if (!r.usb.empty()) s += "\n" + r.usb;
     if (!r.perf.empty()) s += "\n" + r.perf;
+    if (!r.window_start.empty()) s += "\nwindow_start: " + r.window_start + "\nwindow_end: " + r.window_end;
     s += "\nexports reached:";
     for (const auto& n : r.exports_reached) s += " " + n;
     return s;

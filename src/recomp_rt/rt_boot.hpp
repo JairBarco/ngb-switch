@@ -35,6 +35,12 @@ struct BootOptions {
     void (*service_point)(void* user) = nullptr;
     void* service_user = nullptr;
     int64_t service_period_ns = 16'666'667;
+    // Measurement window (local perf runs, docs/perf/FRAME_BUDGET.md): at the first vblank at or after this guest
+    // time, snapshot the counters into BootReport::window_start (the end-of-run values go to window_end), so a
+    // steady-state segment such as gameplay is measured in one run without the boot. -1 = off. window_probe, if set,
+    // adds caller counters (the host renderer's) to both snapshots; it runs on the guest host thread.
+    int64_t perf_window_ns = -1;
+    std::function<std::string()> window_probe;
 };
 
 struct BootReport {
@@ -58,6 +64,8 @@ struct BootReport {
     int bound_slots = 0;
     int64_t guest_ns = 0;
     std::string perf;                // NGB_PERF builds only: per-run counters and host ns (ngb_perf.h); else empty
+    // BootOptions::perf_window_ns: key=value counter snapshots (counts, host ns and our export names only).
+    std::string window_start, window_end;
 };
 
 // Runs the whole sequence. Returns 0 when the entry point was reached (whatever happened after), nonzero when a

@@ -22,6 +22,15 @@ int main() {
     }
     std::printf("vk_renderer: device %s\n", vk.device_name().c_str());
     int failed = 0;
+    {   // Render to texture: both textured quads of nv_rtt sample the target image (no guest bytes).
+        ngbt_nv::Stream s = ngbt_nv::scene_rtt();
+        Image img;
+        const std::uint64_t before = vk.rt_samples();
+        const bool ok = ngbt_nv::run(s, vk, &img) && vk.rt_samples() - before == 2;
+        std::printf("  rtt samples the target: %s (%llu)\n", ok ? "ok" : "FAIL",
+                    static_cast<unsigned long long>(vk.rt_samples() - before));
+        if (!ok) ++failed;
+    }
     for (ngbt_nv::Stream& s : ngbt_nv::all_scenes()) {
         Image img, gold;
         std::vector<std::uint8_t> bytes;

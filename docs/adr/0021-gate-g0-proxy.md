@@ -69,6 +69,16 @@ says nothing about the game's own tick cost.
   proxy); loading phase 1.517 → 1.389 ms host. The inline countdown measured ≈ 1 ns host per entry, ≈ 1.5 ms stock
   per frame at the 150,000-entry gameplay planning count (E). Guest-visible results unchanged. Details:
   [FRAME_BUDGET.md, "Entry checkpoints and spin waits"](../perf/FRAME_BUDGET.md#entry-checkpoints-and-spin-waits-host-2026-12-15-pr-67).
+  **Update (PR #87, host only): G1 is now measured in gameplay**, and it is **not passed**. Chapter 1, in the level,
+  scripted input, 4,800 frames (the title presents every vblank there): per 16.7 ms frame 36,367 lifted calls, 1,028
+  indirect calls, 311 kernel calls, 1.77 M fast-path guest accesses, 5,110 slow-path accesses, 198 MMIO faults,
+  45 fiber switches, 70,972 push-buffer words (65,615 methods), 234 draws. Guest thread 2.72 ms host per frame after
+  this PR's runtime changes (−8.8 % instructions), **≈ 27 ms projected stock per tick (×10, E)** against 16.7 ms (60 fps)
+  and, in the 2-tick mode, 27-54 ms against 33.3 ms (≤ 26.7 ms for 20 % headroom). The renderer thread is larger still: ≈ 18 ms
+  host CPU per frame (≈ 180 ms stock, E) and 305 ms of wall time, mostly waiting in the draw path (FRAME_BUDGET.md). The idle-loop numbers above remain as the floor. Gameplay replaces them as the G1
+  reference; what closes the gap (push-buffer parse off the guest thread, MMIO at lift time, the lifter items) is in
+  [FRAME_BUDGET.md, "G1 from gameplay"](../perf/FRAME_BUDGET.md#g1-from-gameplay-host-2026-12-16-pr-87). Runs are
+  deterministic since RDTSC and the PM timer read the guest clock (PERF-7).
 - **G2 (final build, on the console at stock clocks, once):** the ADR 0004 hardware criterion (levers 2, 3, 4, 7 on the
   A57, the old G0 text) becomes part of G2, run with the same NROs (`ngb-bench-*.nro`, `ngb-sched.nro`, and an
   `ngb-rt-bench` NRO to be added); the proxy-to-A57 factor (10, E) is replaced by the measured ratio; then ADR 0004's

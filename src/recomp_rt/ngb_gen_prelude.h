@@ -20,8 +20,14 @@
  *   level 1  RECOMP_ENTRY counts lifted calls, RECOMP_SPIN every back edge.
  *   level 2  g_xbox_mem_offset becomes a counting call, so every MEMn/PUSH32/POP32/XMM access through XBOX_PTR is
  *            counted, in 32-bit units for XMM (four per 16-byte access) and one per MMX 8-byte access.
- *   NGB_PERF_GLOBAL_REGS=1 makes the register block a plain global instead of __thread (ADR 0009 B4 A/B);
- *   rt_gen_bridge.c must be built with the same define (NGB_RT_CFLAGS). */
+ *
+ * NGB_GLOBAL_REGS (default 1, ADR 0009 B4): the lifter's register block (g_regs, RECOMP_TLS = __thread in the
+ * generated header) is a plain global. One host thread runs guest code at a time (fibers, ADR 0017/0023) and the
+ * runtime keeps each guest thread's registers across switches itself (rt_gen_bridge.c), so the thread-local copy only
+ * cost an indirection per access: a _tlv_get_addr call on macOS, the __aarch64_read_tp helper under the Switch's
+ * -mtp=soft. Measured in gameplay in docs/perf/FRAME_BUDGET.md ("Gameplay"). rt_gen_bridge.c reads the same knob;
+ * a mismatch fails at link time (TLS and non-TLS definitions of one symbol). NGB_GLOBAL_REGS=0 restores __thread
+ * (the older measurement-only spelling NGB_PERF_GLOBAL_REGS=1 is still accepted). */
 #ifndef NGB_GEN_PRELUDE_H
 #define NGB_GEN_PRELUDE_H
 
@@ -46,10 +52,27 @@
 
 #include "ngb_perf.h"
 
-#if defined(NGB_PERF) && NGB_PERF > 0
-#if defined(NGB_PERF_GLOBAL_REGS) && NGB_PERF_GLOBAL_REGS
-#define __thread /* plain global: guest threads are fibers on one host thread (ADR 0023) */
+#if !defined(NGB_GLOBAL_REGS) && defined(NGB_PERF_GLOBAL_REGS)
+#define NGB_GLOBAL_REGS NGB_PERF_GLOBAL_REGS
 #endif
+#ifndef NGB_GLOBAL_REGS
+#define NGB_GLOBAL_REGS 1
+#endif
+#if NGB_GLOBAL_REGS
+/* The system headers the generated code includes come first, so that only the generated header's RECOMP_TLS
+ * declarations see the empty __thread below (it is undefined again after them). */
+#include <math.h>
+#include <setjmp.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#define __thread /* plain global: one host thread runs guest code (ADR 0009 B4, ADR 0017) */
+#define NGB_GEN_UNDEF_THREAD 1
+#endif
+
+#if defined(NGB_PERF) && NGB_PERF > 0
 #if NGB_PERF >= 2
 ptrdiff_t ngb_perf_mem_off(void);
 #define g_xbox_mem_offset ngb_perf_mem_off()
@@ -75,6 +98,10 @@ ptrdiff_t ngb_perf_mem_off(void);
 #include "recomp_types.h"
 #define NGB_GEN_HAVE_TYPES 1
 #endif
+#endif
+#if defined(NGB_GEN_UNDEF_THREAD)
+#undef __thread
+#undef NGB_GEN_UNDEF_THREAD
 #endif
 
 #ifdef NGB_GEN_HAVE_TYPES

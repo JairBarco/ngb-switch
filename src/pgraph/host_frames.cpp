@@ -51,12 +51,21 @@ struct HostFrames::Impl final : PgraphTap::Consumer {
     mutable std::mutex mu;  // guards the counters read by summary() from another thread
     std::uint64_t present_failures = 0;
 
+    std::function<bool()> draw_from;   // Options::draw_from; cleared once it returned true
+    void check_draw_from() {
+        if (draw_from && draw_from()) {
+            draw_from = nullptr;
+            kelvin->set_state_only(false);
+        }
+    }
     void method(std::uint32_t cls, std::uint32_t m, std::uint32_t p) override {
         std::lock_guard<std::mutex> g(mu);
+        check_draw_from();
         kelvin->method(cls, m, p);
     }
     void batch(const Item* it, std::size_t n) override {   // one lock per batch, not per method
         std::lock_guard<std::mutex> g(mu);
+        check_draw_from();
         for (std::size_t i = 0; i < n; ++i) kelvin->method(it[i].cls, it[i].method, it[i].param);
     }
     // Readback-free flip (ADR 0025 amendment 4): the surface is copied on the GPU and submitted without a wait; only
@@ -151,6 +160,10 @@ std::unique_ptr<HostFrames> HostFrames::start(const Options& o, std::string* err
     impl->kelvin = std::make_unique<gfx::Kelvin>(impl->vk, &impl->tap->memory());
     impl->kelvin->set_log([](const std::string& l) { std::fprintf(stderr, "%s\n", l.c_str()); });
     impl->readback_all = std::getenv("NGB_PGRAPH_READBACK") != nullptr;
+    if (o.draw_from) {
+        impl->draw_from = o.draw_from;
+        impl->kelvin->set_state_only(true);
+    }
     if (o.overlay_chord_frame) {
         overlay::SessionConfig sc;
         sc.settings_path = o.dir + "/settings.toml";   // local, next to the frames (never in the repository)
@@ -237,6 +250,49 @@ std::string HostFrames::summary() const {
                   impl_->chord_frame, (unsigned long long)impl_->overlay_opened,
                   (unsigned long long)impl_->overlay_open_frames, (unsigned long long)impl_->overlay_open_written);
     out += t;
+    std::snprintf(t, sizeof t,
+                  "\npgraph: draw_kinds vp=%llu ff=%llu ff_lit=%llu fog=%llu fog_final=%llu fogged_out=%llu bad_attr=%llu "
+                  "fog_mode=%llu/%llu/%llu/%llu/%llu/%llu/%llu fog_gen=%llu/%llu/%llu/%llu/%llu/%llu/%llu/%llu",
+                  (unsigned long long)k.draws_vp, (unsigned long long)k.draws_ff, (unsigned long long)k.draws_ff_lit,
+                  (unsigned long long)k.draws_fog, (unsigned long long)k.draws_fog_final,
+                  (unsigned long long)k.draws_fogged_out, (unsigned long long)k.draws_bad_attr,
+                  (unsigned long long)k.fog_mode_draws[0], (unsigned long long)k.fog_mode_draws[1],
+                  (unsigned long long)k.fog_mode_draws[2], (unsigned long long)k.fog_mode_draws[3],
+                  (unsigned long long)k.fog_mode_draws[4], (unsigned long long)k.fog_mode_draws[5],
+                  (unsigned long long)k.fog_mode_draws[6], (unsigned long long)k.fog_gen_draws[0],
+                  (unsigned long long)k.fog_gen_draws[1], (unsigned long long)k.fog_gen_draws[2],
+                  (unsigned long long)k.fog_gen_draws[3], (unsigned long long)k.fog_gen_draws[4],
+                  (unsigned long long)k.fog_gen_draws[5], (unsigned long long)k.fog_gen_draws[6],
+                  (unsigned long long)k.fog_gen_draws[7]);
+    out += t;
+    {
+        const gfx::VpStats& vp = impl_->kelvin->vp_stats();
+        std::snprintf(t, sizeof t, "\npgraph: vp vertices=%llu instructions=%llu const_writes=%llu no_final=%llu",
+                      (unsigned long long)vp.vertices, (unsigned long long)vp.instructions,
+                      (unsigned long long)vp.const_writes, (unsigned long long)vp.no_final);
+        out += t;
+    }
+    std::snprintf(t, sizeof t, "\npgraph: rtt hits=%llu cpu_writes=%llu rejects=%llu gpu_samples=%llu",
+                  (unsigned long long)k.rtt_hits, (unsigned long long)k.rtt_cpu_writes, (unsigned long long)k.rtt_rejects,
+                  (unsigned long long)impl_->vk.rt_samples());
+    out += t;
+    {
+        const auto& w = impl_->vk.work();
+        std::snprintf(t, sizeof t,
+                      "\npgraph: gpu_work passes=%llu barriers=%llu draws=%llu vertex_mb=%.1f ring_flushes=%llu "
+                      "pipeline_ms=%.1f pipeline_max_ms=%.1f fence_wait_max_ms=%.1f",
+                      (unsigned long long)w.passes, (unsigned long long)w.barriers, (unsigned long long)w.draws,
+                      w.vertex_bytes / 1048576.0, (unsigned long long)w.ring_flushes, w.pipeline_ms, w.pipeline_max_ms,
+                      w.fence_wait_max_ms);
+        out += t;
+    }
+    out += "\npgraph: features=";
+    {
+        std::vector<std::pair<std::uint64_t, std::string>> fs;
+        for (const auto& f : impl_->kelvin->features()) fs.emplace_back(f.second, f.first);
+        std::sort(fs.rbegin(), fs.rend());
+        for (std::size_t i = 0; i < fs.size(); ++i) out += (i ? "; " : "") + fs[i].second + "*" + std::to_string(fs[i].first);
+    }
     out += "\npgraph: top_unimplemented=";
     for (std::size_t i = 0; i < top.size() && i < 12; ++i) {
         char b[48];

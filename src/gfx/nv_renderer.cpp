@@ -217,9 +217,44 @@ void NvCpuRenderer::clear_zs(const NvSurface& s, const IRect& r, bool depth, flo
         }
 }
 
-void NvCpuRenderer::draw(const NvSurface& s, const NvDrawState& st, const std::vector<NvVertex>& tris) {
+// Render to texture on the reference renderer: the stage's texture is the target's pixels as RGBA8 (quantised as
+// read() does), tex_w x tex_h from the surface's top-left corner (texels outside the surface read black).
+std::shared_ptr<const NvTexture> NvCpuRenderer::rt_texture(const NvRtSource& rt) const {
+    auto it = targets_.find(rt.color_offset);
+    if (it == targets_.end() || !rt.valid()) return nullptr;
+    const Target& t = it->second;
+    auto tex = std::make_shared<NvTexture>();
+    tex->w = rt.tex_w;
+    tex->h = rt.tex_h;
+    tex->rgba.assign(static_cast<std::size_t>(rt.tex_w) * rt.tex_h * 4, 0);
+    for (int y = 0; y < rt.tex_h; ++y)
+        for (int x = 0; x < rt.tex_w; ++x) {
+            std::uint8_t* d = &tex->rgba[(static_cast<std::size_t>(y) * rt.tex_w + x) * 4];
+            if (x >= t.w || y >= t.h) {
+                d[3] = 255;
+                continue;
+            }
+            const float* p = &t.px[(static_cast<std::size_t>(y) * t.w + x) * 4];
+            for (int c = 0; c < 4; ++c) d[c] = static_cast<std::uint8_t>(std::floor(clamp01(p[c]) * 255.0 + 0.5));
+            if (rt.opaque) d[3] = 255;
+        }
+    return tex;
+}
+
+void NvCpuRenderer::draw(const NvSurface& s, const NvDrawState& st_in, const std::vector<NvVertex>& tris) {
     target(s);
     zeta(s);
+    const NvDrawState* stp = &st_in;
+    NvDrawState rt_state;
+    for (std::size_t i = 0; i < st_in.stages.size(); ++i)
+        if (st_in.stages[i].rt.valid()) {
+            if (stp == &st_in) {
+                rt_state = st_in;
+                stp = &rt_state;
+            }
+            rt_state.stages[i].tex = rt_texture(st_in.stages[i].rt);
+        }
+    const NvDrawState& st = *stp;
     for (std::size_t i = 0; i + 2 < tris.size(); i += 3) {
         const NvVertex* v = &tris[i];
         bool inside = true;

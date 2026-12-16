@@ -7,10 +7,149 @@ checked by `bench/scripts/check_budgets.py` in the CI job **perf g0 (proxy, arm6
 > **No number on this page is a Switch measurement.** "Proxy" = measured by us on the GitHub `ubuntu-24.04-arm` runner
 > (gcc 13, `-O2`, pinned to one core, 7 rounds, medians; workflow `perf-g0`, run 49630683731, PR #38), label (P).
 > "Projected stock" = proxy × 10, our estimate (E) for a Cortex-A57 at 1020 MHz (PERFORMANCE.md §5: NX measured an 8-9x
-> host-to-Switch gap; rounded up). Per-frame counts in the tables below are planning estimates (E) for gameplay; the
-> counts measured so far (section G1 below) are from the title's idle present loop and are far lower, so they do not
-> replace the gameplay estimates yet.
+> host-to-Switch gap; rounded up). Per-frame counts in the G0 tables below are planning estimates (E); since PR #87 the
+> measured **gameplay** counts (section "G1 from gameplay") stand beside them and decide G1. The older G1 sections
+> below are the idle present loop and the loading phase.
 > Not fps: nothing here says how fast the game will run, only how much of the frame the runtime around it takes.
+
+## G1 from gameplay (host, 2026-12-16, PR #87)
+
+> **Host numbers (H) and projections (E), not Switch measurements.** Apple M1 (8 cores, macOS, Apple clang), shared
+> with other jobs (load average 20-40 during the runs, hence CPU time and retired instructions rather than wall time).
+> Lifted code `-O2` (ADR 0009 A1), runtime `-O2`, counters off unless stated. Lift: a private copy of the founder's
+> gameplay lift (`~/ngb-local`, toolkit `7f884229`); base build `8fdbc3e` (main with #79) + this PR. Only counts and
+> timings are published; logs, scripts, frames, binaries and the lift stay local (AGENTS.md).
+
+**Scene.** Chapter 1, in the level: the M4 input script (local) taken through the menus and the intro, then the
+player walking forward and turning (stick input) from 210 s of guest time. Measured window: **240-320 s of guest time,
+4,800 vblanks and 4,801 guest flips**, so the title presents at the vblank rate here: one tick and one render list per
+16.7 ms. Every per-frame number below is per vblank = per presented frame; the 33.3 ms column is two of them.
+
+**Method.** `ngb-host-boot --perf-window-ms 240000` snapshots every counter at the first vblank at or after 240 s and
+again at the end (`BootReport::window_start/window_end`), so one run measures the segment without the boot. Host
+cost = CPU time of the one host thread that runs every guest fiber (`CLOCK_THREAD_CPUTIME_ID`), plus the process's
+retired instructions and cycles (`proc_pid_rusage`), which do not depend on the machine's load; the renderer is off
+in these runs (no `--frames`), so the process is the guest thread. Render-thread numbers come from a separate run with
+the renderer on (below). A/Bs: same lifted objects, runtime rebuilt; 2-4 runs per variant, medians.
+
+**Determinism first.** Two identical runs of the same build diverged (one reached the level, one did not): RDTSC and
+the ACPI PM timer read the host clock, while the kernel's clocks follow the simulated guest clock (ADR 0014), so host
+speed and load changed what the title did. Both now read the guest clock (`rt_runtime.cpp`; `NGB_HOST_TSC=1` restores
+the old behaviour). Since then every run and every build variant in this section gives identical guest-visible counts
+(flips, kernel calls, push-buffer words, MMIO faults), which is what makes the A/Bs below exact. The title reaches the
+level earlier on the guest clock (about 184 s instead of 262 s with this script), so the local copy of the script
+stops pressing Start at 199 s.
+
+### Per-frame counts in gameplay (per 16.7 ms frame, H; `NGB_PERF=1` and `=2` builds, identical counts)
+
+| Count | Gameplay per 16.7 ms frame (H) | Idle loop (H, PR #60) | Planning value per 16.7 ms (E) |
+|---|---|---|---|
+| Lifted function calls (entries) | **36,367** (6.2 of them host-to-guest entries) | 88 | 150,000 |
+| Indirect calls (`RECOMP_ICALL*`) | **1,028** (311 of them kernel thunks) | 4 | — |
+| Kernel calls | **311**: `RtlEnterCriticalSection` / `RtlLeaveCriticalSection` 135 each, `KfLowerIrql` 9.3, `KfRaiseIrql` 6.3, `MmSetAddressProtect` 6.0, the rest ≤ 3.1 each | 4 | 500 |
+| Guest memory, fast path (lifted code through the direct window; 32-bit units) | **1,773,857** | 174,152 | — |
+| Guest memory, slow path (kernel-shim checked accessor) | **5,110** (before this PR also one per push-buffer word, ≈ 71,000) | 309 | 75,000 |
+| Guest memory, MMIO faults (ADR 0018 handler) | **197.9**: APU 58.9, NV2A 131.9 (PFB write-back flush register 46.5, PGRAPH interrupt service 44.0, USER DMA_PUT/GET 22.4, PMC 14.0, other 5.0), USB 7.0 | 35 | — |
+| Fiber switches | **44.6**: 14.6 scheduler switches + 30.0 XAPI fiber switches | 333 | 200 |
+| Spin back edges / spin pauses | 234 / 3.7 | 170,667 / 167 | 250,000 back edges |
+| Entry checkpoints (every 64 entries) | 568 | — | — |
+| Interrupts / DPCs / timers | 3.0 / 4.0 / 1.0 | 2 / 3 / 1 | — |
+| Push-buffer words / methods / kicks | **70,972 / 65,615 / 15.5** | 249 / 194 / — | 60,000 words |
+| Draws / triangles / vertices (renderer run, 240-300 s, see below) | 234 / 90,521 / 90,990 (210-270 s: 266 / 124,318 / 124,850) | — | — |
+
+### Guest thread: host time, projection, budgets
+
+| Build (M1, lifted `-O2`, counters off) | Guest-thread CPU ms/frame (H) | Retired instructions / cycles per frame (H) | Projected stock ms per 16.7 ms frame (E, ×10) |
+|---|---|---|---|
+| Before this PR (base + guest-clock TSC + window) | **2.92** | 32.32 M / 8.69 M | **29.2** |
+| This PR | **2.72** (−6.8 %) | 29.47 M (−8.8 %) / 8.06 M (−7.3 %) | **27.2** |
+
+Medians of 4 paired runs (each pair ran at the same time). Re-run after merging main `93e961c` (#85, scheduler and
+kernel-shim changes): same scene and counts (309 kernel calls per frame instead of 311), 29.53 M instructions per frame. Cross-check of the ×10 factor (E, U): 29.5 M A64
+instructions per frame on an A57 at 1020 MHz is 29 ms at an IPC of 1.0 (the M1 runs this code at an IPC of ≈ 3.7).
+
+**Where the guest thread's time goes** (macOS `sample`, 1 ms, 30 s inside the window, share of samples, this PR):
+lifted code **52 %**; the NV2A push-buffer parse and PGRAPH method stub, which run on the guest thread inside the
+DMA_PUT fault (`Nv2a::run_pusher`, `pull`, `pgraph_method`, `MethodRecorder`) **27 %**; the MMIO fault path (signal
+delivery and return, `_sigtramp`) **15.5 %**; the rest (kernel shim, scheduler, file I/O, libm) ≈ 6 %. Before this PR
+the pusher's per-word guest lookups (`GuestMemory::ptr` and the RAM-view call) and the TLS register-block helper
+(`_tlv_get_addr`) were another 3 % and 2 %.
+
+**Against the budgets (stock, E).** One tick plus its render list costs ≈ **27 ms** at stock:
+
+| Mode | Guest thread need (E) | Budget | Target with ≥ 20 % headroom | Verdict |
+|---|---|---|---|---|
+| 60 fps stretch (one tick per 16.7 ms) | ≈ 27 ms | 16.7 ms (P99 ≤ 15.5, ADR 0004) | ≤ 13.3 ms | **fail, 1.6x over the budget, 2.0x over the target** |
+| 30 fps MVP, 2-tick mode (two ticks + one render list per 33.3 ms) | between ≈ 27 ms (if the render list dominated) and ≈ 54 ms (if logic did); the split inside lifted code is not measured | 33.3 ms | ≤ 26.7 ms | **fail at the target; budget met only in the render-heavy bound** |
+| 30 fps, the title's own loop at half rate (one tick per 33.3 ms, game runs at half speed) | ≈ 27 ms | 33.3 ms | ≤ 26.7 ms | at the target (≈ 19 % headroom), not a valid mode (gameplay slows down) |
+
+So **G1 is not passed** for the guest thread. The measured items that close the gap, in order of stock ms per tick (E):
+
+1. **Push-buffer parse off the guest thread** (≈ 27 % of the tick, **≈ 7 ms stock**): the real NV2A consumes the push
+   buffer asynchronously; here the DMA_PUT write runs the whole pusher, puller and PGRAPH stub inside the guest's MMIO
+   fault. Moving it to the render core (or a device thread) with the guest seeing only DMA_GET/REF/semaphore updates
+   is a device-model design change (owners: `gpu-renderer-engineer` with the device model; ADR needed). This PR
+   only made the parse cheaper (−6.9 % of the tick's instructions).
+2. **MMIO at lift time** (ADR 0009 B1, `recomp-engineer`; ≈ 15.5 % of the tick, **≈ 4 ms stock** at the macOS signal
+   cost, more if Horizon's exception path is slower, MEM-1 (U)): 198 faults per frame from 76 lifted sites; 126 sites in
+   the lift use constant APU/NV2A addresses (the APU's 59 per frame are among them), the rest go through a device base
+   pointer. A write cannot be routed through a function from a prelude macro (`MEM32(a) = v` is an lvalue), so this
+   needs the lifter. **Done in PR #92 (PERF-11, ADR 0021)** as a post-lift rewrite: 198 → 0 faults per frame, 29.52 →
+   25.08 M instructions per frame (−15.0 %), guest thread 2.90 → 2.33 ms host, same guest-visible counts.
+3. **The lifted code itself** (52 %, ≈ 14 ms stock per tick, against ≈ 11.4 ms per tick in the G0 allocation): ADR 0009
+   B1-B3 and B3a in the lifter (36,400 lifted calls per frame × 23.5 ns ≈ **0.85 ms** stock for B3a, (E)), PGO (ADR
+   0026), then hot-function rewrites. Hot lifted functions are known locally (sample profile); none dominates (the
+   top one is 2 % of the tick).
+
+### Runtime optimisations in this PR (A/B, same lifted objects, identical guest-visible counts)
+
+| Change | Retired instructions per frame (H) | Note |
+|---|---|---|
+| Kernel calls without a mutex (counts and per-export hits are plain: one host thread runs guest code), 2 lock round trips per call before | 32.30 → 32.23 M (−0.2 %) | 311 calls per frame |
+| Indirect-call cache: 4,096-entry direct-mapped cache in the manual tier (64 KiB), also for kernel thunks, which used to pay a failed binary search first | 32.23 → 32.14 M (−0.3 %) | instead of the lift's flat table (`recomp_dispatch_init`, ≈ 115 MB for this title: too much on the Switch). `NGB_RT_ICALL_CACHE=0` turns it off |
+| NV2A pusher: one RAM-view lookup per 4 KiB push-buffer page instead of one checked lookup per word; word and method counters added once per run instead of one atomic add each | 32.14 → 29.94 M (**−6.9 %**) | synthetic test: pages, jumps back into a rewritten page, a DMA limit inside a page |
+| Register block a plain global (ADR 0009 B4, now the default; `NGB_GLOBAL_REGS=0` restores `__thread`) | 29.94 → 29.51 M (−1.4 %) | on macOS every access went through `_tlv_get_addr`; on the Switch (`-mtp=soft`) through `__aarch64_read_tp` (U, larger) |
+| **All four** | 32.32 → 29.47 M (**−8.8 %**), cycles −7.3 %, guest-thread CPU 2.92 → 2.72 ms | ≈ −2 ms per tick at stock (E) |
+
+Not done, and why: a flat indirect-call table (memory, above); per-site MMIO avoidance in the prelude (lvalue, above);
+skipping the register-block copy around kernel calls (≈ 600 bytes copied per call, ≈ 0.2 MB per frame: below 0.1 %).
+
+### Render thread (renderer on, host; report for the renderer owner, not edited here)
+
+Same build (this PR), renderer on (`--frames 1200`), window 240-300 s of guest time (3,600 frames, every one
+presented; a frame read back locally shows the in-level HUD). Per frame (H): 234 draws, 90,990 vertices (90,521
+triangles), 65,706 methods through the PGRAPH ring, 8.0 Vulkan submits, 52,000 "unsupported feature" events
+(fixed-function lighting and skinning among them) and 5,190 methods without a handler (Kelvin 0x1000-0x113C).
+
+| Render thread, per frame (H) | ms |
+|---|---|
+| Busy (wall, decoding to submit) | **304.6** |
+| of which `VkNvRenderer` (draw path) | **232.2** |
+| of which vertex transform (CPU vertex-program interpreter) | 7.8 |
+| of which state | 0.5 |
+| present (snapshot) | 0.2 |
+| CPU of every thread but the guest's (render thread, MoltenVK) | **18.1** |
+| Guest thread: waiting for ring space (backpressure) / CPU while waiting | 250.0 / 62.4 |
+
+Reading. The render thread is mostly not on the CPU: 304.6 ms of wall time against ≈ 18 ms of CPU for all non-guest
+threads, so ≈ 1 ms of waiting per draw inside the draw path (synchronous GPU or queue work on a loaded M1 with
+MoltenVK; host-specific in part, U). The frame then runs at the renderer's pace (≈ 3 fps on this host), and the
+guest thread burns CPU in a yield loop while it waits (`PgraphTap` backpressure and flip waits). Projected to stock
+(×10, E) the renderer's CPU alone is ≈ **180 ms per frame** against a 25 ms renderer allocation (G0 table): the
+largest item on the page, ahead of the guest thread. An earlier run (2026-12-16, 270 s) presented nothing after
+≈ 3,800 frames (every snapshot failed, 0 submits in the level) while two 90 s runs did not show it: intermittent,
+for the renderer owner.
+
+Hotspots for the renderer owner (`gpu-renderer-engineer`; not edited here):
+1. Blocking in `VkNvRenderer`'s draw path (≈ 232 ms per frame, 8 submits per frame): find the waits (fences, uploads,
+   queue lock) and make draws record without a GPU round trip.
+2. Vertex transform on the CPU: 7.8-10.6 ms host per frame for 91,000-125,000 vertices (≈ 85 ns each), the trigger
+   GFX-12 set for moving vertex programs to the GPU.
+3. Block instead of yield-spinning in the tap's backpressure and flip waits (62 ms of guest-thread CPU per frame here;
+   on the Switch that core is the game's).
+4. Fixed-function lighting/skinning (52,000 unsupported events per frame) and the Kelvin 0x1000-0x113C methods
+   without a handler, for correctness.
+5. The intermittent loss of presentation above.
 
 ## G1: measured on the lifted title (host, 2026-12-15)
 
@@ -213,11 +352,10 @@ labelled "emulator-verified, console unconfirmed" (EMU) and never replace a row 
 
 ## Open items
 
-**G1 (needs the disc, on PC and host):** the counters exist (`NGB_PERF`, section G1 above) and have measured the
-idle present loop; gameplay per-frame counts (kernel calls, switches, back-edges, push-buffer words, guest-memory
-accesses) still have to replace every (E) count once the title advances (M4); the lifted code's
-tick cost and its hot functions; B3a and the other recipe items as lifter A/B builds; the renderer-CPU row from a
-recorded (local, never committed) draw stream; the 2-tick mode (ADR 0004 G1).
+**G1 (needs the disc, on PC and host):** measured in gameplay since PR #87 (section "G1 from gameplay"): not passed.
+Open: the push-buffer parse off the guest thread (PERF-10), MMIO at lift time (B1), the lifter items B1-B3/B3a and PGO,
+the renderer thread's CPU cost (transform on the GPU), the 2-tick mode (ADR 0004 G1) and the logic/render-list split
+inside the lifted tick (needs per-function attribution in a perf build).
 
 **G2 (final build, on the console at stock clocks, once):** the proxy-to-A57 factor (10, E) measured with the same
 benches as NROs (`ngb-bench-*.nro`, `ngb-sched.nro`, and an `ngb-rt-bench` NRO, still to be written); `armGetSystemTick`
