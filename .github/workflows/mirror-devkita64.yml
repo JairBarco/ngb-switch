@@ -1,6 +1,6 @@
 name: mirror-devkita64
-# Mirrors the pinned devkitPro toolchain image from Docker Hub to GHCR (ADR 0013), so CI containers pull with
-# GITHUB_TOKEN and never depend on anonymous Docker Hub pulls. Runs on demand, and on pushes that touch this file.
+# Mirrors the pinned Docker Hub images CI needs (devkitPro toolchain, BuildKit for setup-buildx-action) to GHCR
+# (ADR 0013), so CI pulls with GITHUB_TOKEN and never depends on anonymous Docker Hub pulls. Runs on demand, and on pushes that touch this file.
 on:
   workflow_dispatch:
   push:
@@ -10,18 +10,33 @@ permissions:
   contents: read
 jobs:
   mirror:
-    name: mirror devkita64 to GHCR
+    name: mirror ${{ matrix.name }} to GHCR
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: devkita64
+            src: devkitpro/devkita64
+            digest: sha256:1fc388c3a0d34bd2045a6dadcb1020e069d5f876a187fd705de14b4440c00282
+            dst: ghcr.io/jairbarco/devkita64:20260219
+          - name: buildkit
+            src: moby/buildkit
+            digest: sha256:79cc6476ab1a3371c9afd8b44e7c55610057c43e18d9b39b68e2b0c2475cc1b6
+            dst: ghcr.io/jairbarco/buildkit:v0.25.1
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
       contents: read
       packages: write
     env:
-      DIGEST: sha256:1fc388c3a0d34bd2045a6dadcb1020e069d5f876a187fd705de14b4440c00282
-      DST: ghcr.io/jairbarco/devkita64:20260219
+      DIGEST: ${{ matrix.digest }}
+      DST: ${{ matrix.dst }}
+      SRC_REPO: ${{ matrix.src }}
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      GH_ACTOR: ${{ github.actor }}
     steps:
       - name: Log in to GHCR with the workflow token
-        run: echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+        run: echo "$GH_TOKEN" | docker login ghcr.io -u "$GH_ACTOR" --password-stdin
       - name: Copy the image by digest (all platforms, same manifest), with retries
         # Docker Hub rate-limits shared runner IPs (HTTP 429 on the token endpoint), so try Google's public Docker Hub
         # cache first and Docker Hub second. The manifest is addressed by digest, so either source is content-verified.
@@ -29,7 +44,7 @@ jobs:
         run: |
           for i in 1 2 3 4; do
             for src in mirror.gcr.io docker.io; do
-              if docker buildx imagetools create -t "$DST" "$src/devkitpro/devkita64@$DIGEST"; then ok=1; echo "source: $src" >> "$GITHUB_STEP_SUMMARY"; break 2; fi
+              if docker buildx imagetools create -t "$DST" "$src/$SRC_REPO@$DIGEST"; then ok=1; echo "source: $src" >> "$GITHUB_STEP_SUMMARY"; break 2; fi
             done
             echo "attempt $i failed; backing off"; sleep $((i * 30))
           done

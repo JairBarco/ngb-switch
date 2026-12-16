@@ -46,6 +46,17 @@ not enough: the recompiler pipeline emits huge C files, hex tables, resource blo
    devkitPro images are public Docker Hub images; a mirror of an unmodified public image is assumed fine (not legal
    advice). `tools/ngbtool` `switchbuild` keeps Docker Hub as its local default (same digest). To bump the toolchain, change
    the digest in the mirror workflow and every `image:`, run the mirror, then merge.
+   **Addendum 2026-12-16 (BuildKit, package access, Sonar):** `docker/setup-buildx-action` in `nxvk.yml` pulled
+   `moby/buildkit` from Docker Hub and hit the same refusal. `nxvk` needs buildx (GHA layer cache, `load: true`), so
+   BuildKit is mirrored the same way (`ghcr.io/jairbarco/buildkit:v0.25.1`, digest-pinned, matrix in
+   `mirror-devkita64.yml`) and passed as `driver-opts: image=...@sha256:...`. No other workflow or CI Dockerfile pulls from
+   Docker Hub (the only other `FROM` is `BASE_IMAGE`, passed as the GHCR path). SonarCloud rule `githubactions:S7636`
+   flagged `${{ secrets.GITHUB_TOKEN }}` expanded inside a `run:` block (real, medium); the token now goes through `env:`.
+   Access: the packages are created by this repo's own workflow with `GITHUB_TOKEN`, and jobs here read them with
+   `packages: read` through the repo link (inherited access). `imagetools create` cannot add the
+   `org.opencontainers.image.source` label without rewriting the digest, so the link is the Actions-created one; the check
+   and its result are in the PR. Making the packages public is an optional, one-click founder action at
+   https://github.com/users/JairBarco/packages/container/devkita64/settings (and `/buildkit/settings`); CI does not need it.
 7. **Release workflow** (`release.yml`): manual dispatch or `v*` tag; builds only our NROs and the tools bundle, runs the
    guard on the tree and then on `dist/` before checksums, publishes `SHA256SUMS`. See `docs/RELEASING.md`.
 8. **Paths with spaces:** a proper fix inside devkitPro's `switch_rules` is out of our hands. The Makefile fails early with a
