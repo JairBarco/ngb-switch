@@ -9,6 +9,11 @@
 #         [--frames N [--frames-dir <dir>]]   render through PGRAPH (ADR 0025) and write every Nth presented frame as
 #         PNG (default ~/ngb-local/host-boot/frames; refused inside a git checkout). Needs brew molten-vk,
 #         vulkan-loader, vulkan-headers and glslang; frames are game-derived: keep them local.
+#         [--input-script <file>] (or NGB_INPUT_SCRIPT) scripted pad presses on the guest clock, format in
+#         src/platform/input_script.hpp; [--timeline <file>] writes "<host epoch ms> <guest ms>" every 100 ms, so a
+#         dumped frame's mtime maps to the guest time a script needs. Scripts and timelines stay under ~/ngb-local.
+#         [--frames-from-ms T] starts the renderer only at guest time T (faster to reach late scenes; state set
+#         before T is missed, so early frames can lack textures).
 #         [--audio-wav <file>] [--audio-timeline <csv>] [--audio-out]   the APU mix (ADR 0027) as a WAV, per-guest-second
 #         non-silent counts, or live through CoreAudio; files refused inside a git checkout (game audio stays local).
 # The binary contains game-derived code: never commit, upload or share it (AGENTS.md).
