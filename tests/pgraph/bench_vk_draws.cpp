@@ -31,6 +31,9 @@ int main(int argc, char** argv) {
     if (argc > 4) q.scale = std::atof(argv[4]);
     if (argc > 5) q.msaa = std::atoi(argv[5]);
     if (argc > 6) q.anisotropy = std::atoi(argv[6]);
+    // 7th argument: 1 = draw each mesh as an indexed strip (draw_indexed, as Kelvin does since amendment 9), 0 = the
+    // same strip expanded to a triangle list (draw).
+    const bool indexed = argc > 7 && std::atoi(argv[7]) != 0;
     vk.set_quality(q);
     NvSurface s;
     s.color_offset = 0x1000;
@@ -67,6 +70,18 @@ int main(int argc, char** argv) {
         x.pos[3] = 1;
         for (int c = 0; c < 4; ++c) x.v0[c] = rnd();
     }
+    // Strip topology over the same vertices: tris + 2 strip vertices, expanded or indexed.
+    std::vector<NvVertex> strip(v.begin(), v.begin() + std::min<std::size_t>(v.size(), static_cast<std::size_t>(tris) + 2));
+    std::vector<std::uint32_t> idx;
+    std::vector<NvVertex> list;
+    for (std::size_t i = 0; i + 2 < strip.size(); ++i) {
+        const std::uint32_t a = static_cast<std::uint32_t>(i), b = a + 1, c = a + 2;
+        const std::uint32_t t[3] = {(i & 1) ? b : a, (i & 1) ? a : b, c};
+        for (std::uint32_t k : t) {
+            idx.push_back(k);
+            list.push_back(strip[k]);
+        }
+    }
     NvDrawState st[8];
     for (int i = 0; i < 8; ++i) {
         st[i].stages[0].mode = NvTexMode::Project2D;
@@ -87,7 +102,10 @@ int main(int argc, char** argv) {
         const auto t0 = std::chrono::steady_clock::now();
         vk.clear(s, IRect{0, 0, s.w, s.h}, Vec4{0.1, 0.1, 0.1, 1}, 0xF);
         vk.clear_zs(s, IRect{0, 0, s.w, s.h}, true, 1.0f, true, 0);
-        for (int d = 0; d < draws; ++d) vk.draw(s, st[(d / 3) % 8], v);   // state changes every few draws
+        for (int d = 0; d < draws; ++d) {   // state changes every few draws
+            if (indexed) vk.draw_indexed(s, st[(d / 3) % 8], strip, idx);
+            else vk.draw(s, st[(d / 3) % 8], list);
+        }
         ngb::pgraph::GpuFrame g;
         if (!vk.snapshot(s, &g)) {
             std::printf("bench_vk_draws: snapshot failed: %s\n", vk.error().c_str());
@@ -103,7 +121,8 @@ int main(int argc, char** argv) {
     const int n = frames > 10 ? frames - 10 : 1;
     std::sort(times.begin(), times.end());
     const double median = times.empty() ? 0 : times[times.size() / 2];
-    std::printf("bench_vk_draws: scale %.2f msaa %d aniso %d: ", vk.quality().scale, vk.samples(), vk.quality().anisotropy);
+    std::printf("bench_vk_draws: %s scale %.2f msaa %d aniso %d: ", indexed ? "indexed" : "list", vk.quality().scale,
+                vk.samples(), vk.quality().anisotropy);
     std::printf("%s, %d frames x %d draws x %d triangles: median %.3f ms/frame (best %.3f, mean %.3f), "
                 "median %.2f us/draw, submits %llu\n",
                 vk.device_name().c_str(), n, draws, tris, median, best, total / n, 1000.0 * median / draws,

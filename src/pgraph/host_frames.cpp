@@ -66,7 +66,10 @@ struct HostFrames::Impl final : PgraphTap::Consumer {
     void batch(const Item* it, std::size_t n) override {   // one lock per batch, not per method
         std::lock_guard<std::mutex> g(mu);
         check_draw_from();
-        for (std::size_t i = 0; i < n; ++i) kelvin->method(it[i].cls, it[i].method, it[i].param);
+        for (std::size_t i = 0; i < n; ++i) {
+            kelvin->method(it[i].cls, it[i].method, it[i].param);
+            beat();   // a slow batch (GPU-bound draws) is progress, not a stall (pgraph_tap.hpp)
+        }
     }
     // Readback-free flip (ADR 0025 amendment 4): the surface is copied on the GPU and submitted without a wait; only
     // the frames written as PNG (every Nth) are read back. NGB_PGRAPH_READBACK=1 restores a readback per flip.
@@ -245,6 +248,9 @@ std::string HostFrames::summary() const {
                   c.busy_us / 1e3, c.busy_cpu_us / 1e3, (unsigned long long)c.batches, impl_->present_ns / 1e6,
                   (unsigned long long)impl_->flips, (unsigned long long)c.full_waits, c.full_wait_us / 1e3,
                   impl_->readback_all ? " readback=every-flip" : impl_->gpu_presenter ? " present=zero-copy" : " present=snapshot");
+    out += t;
+    std::snprintf(t, sizeof t, "\npgraph: tap batch_max_ms=%.1f slow_batches=%llu first_drop_batch=%llu",
+                  c.batch_max_us / 1e3, (unsigned long long)c.slow_batches, (unsigned long long)c.first_drop_batch);
     out += t;
     std::snprintf(t, sizeof t, "\npgraph: overlay chord_frame=%u opened=%llu open_frames=%llu open_written=%llu",
                   impl_->chord_frame, (unsigned long long)impl_->overlay_opened,

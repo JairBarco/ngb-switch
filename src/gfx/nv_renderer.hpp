@@ -147,6 +147,15 @@ public:
     virtual void clear_zs(const NvSurface& s, const IRect& rect, bool depth, float d, bool stencil, std::uint8_t st) = 0;
     // Draws a triangle list (3 vertices per triangle).
     virtual void draw(const NvSurface& s, const NvDrawState& st, const std::vector<NvVertex>& tris) = 0;
+    // Draws indexed triangles (3 indices per triangle into `verts`): strips and fans share their vertices, so a GPU
+    // renderer uploads each transformed vertex once. The default expands into a triangle list.
+    virtual void draw_indexed(const NvSurface& s, const NvDrawState& st, const std::vector<NvVertex>& verts,
+                              const std::vector<std::uint32_t>& idx) {
+        std::vector<NvVertex> tris;
+        tris.reserve(idx.size());
+        for (std::uint32_t i : idx) tris.push_back(verts[i]);
+        draw(s, st, tris);
+    }
     // The surface's current pixels (RGBA8; alpha forced to 255 for formats without alpha). False if never touched.
     virtual bool read(const NvSurface& s, Image* out) = 0;
     // True once the renderer cannot continue (a GPU renderer whose device was lost or ran out of memory, R-06): the
