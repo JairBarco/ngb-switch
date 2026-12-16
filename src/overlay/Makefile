@@ -5,18 +5,18 @@
 #   make -C src/overlay samples    refresh the committed review images in docs/img/overlay
 CXX ?= c++
 SAN ?= -fsanitize=address,undefined
-CXXFLAGS ?= -std=c++17 -O1 -g -Wall -Wextra -Wpedantic -Werror $(SAN)
+CXXFLAGS ?= -pthread -std=c++17 -O1 -g -Wall -Wextra -Wpedantic -Werror $(SAN)
 BUILD ?= build
 T := ../../tests/overlay
 G := ../gfx
 S := ../settings
 
-LIB_SRC := font.cpp drawlist.cpp loc.cpp menu.cpp menu_view.cpp perf_overlay.cpp overlay.cpp raster.cpp png.cpp scenes.cpp
+LIB_SRC := font.cpp drawlist.cpp loc.cpp menu.cpp menu_view.cpp perf_overlay.cpp overlay.cpp raster.cpp png.cpp scenes.cpp pause.cpp session.cpp
 EXT_SRC := $(S)/settings.cpp $(S)/toml_lite.cpp $(G)/frame_stats.cpp $(G)/frame_pacer.cpp ../platform/input_map.cpp
 LIB_HDR := $(wildcard *.hpp) $(wildcard $(S)/*.hpp) $(wildcard $(G)/*.hpp) ../platform/input_map.hpp
 LIB_OBJ := $(patsubst %.cpp,$(BUILD)/obj/%.o,$(LIB_SRC))
 EXT_OBJ := $(BUILD)/obj/ext_settings.o $(BUILD)/obj/ext_toml_lite.o $(BUILD)/obj/ext_frame_stats.o $(BUILD)/obj/ext_frame_pacer.o $(BUILD)/obj/ext_input_map.o
-TESTS := test_font test_loc test_png test_menu test_overlay test_perf test_golden
+TESTS := test_font test_loc test_png test_menu test_overlay test_perf test_golden test_session
 
 all: $(addprefix $(BUILD)/,$(TESTS)) $(BUILD)/ngb-menu-preview
 

@@ -29,14 +29,16 @@ struct Capabilities {
     bool shadows_live = false;      // shadow quality changes apply without a scene change
     bool aniso_live = false;
     bool widescreen_live = false;
+    bool msaa_live = false;         // sample-count changes apply without a scene change
     std::vector<std::string> languages = {"auto", "en", "es"};  // values accepted by general.language
 };
 
 enum class Field : int {
     // global
     Language, ProfileSelect, PerfOverlay, LargeText, HighContrast, Layout, DeadzoneLeft, DeadzoneRight, Rumble,
+    Hud, MasterVolume, CameraSens, InvertY,
     // per profile
-    ResPreset, ResScale, Aniso, Shadows, Bloom, PostProcessing, Widescreen, FpsMode, VSync,
+    ResPreset, ResScale, Aniso, Shadows, Bloom, PostProcessing, Widescreen, FpsMode, VSync, Msaa, LowerDetail,
     // view-only / actions / info
     EditProfile, ActSave, ActApply, ActDiscard, ActResetPage, ActResetAll, ActOverwrite, Info,
     Count

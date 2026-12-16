@@ -31,7 +31,7 @@ Status as of 2026-12-15 (agents report; the founder closes milestones):
 | M3 Recompile pipeline against the user's disc | **Yes** | In progress: founder's disc verified locally (known-hashes MATCH, #31); `discover` and `lift` implemented and run locally (#37, 0 lift failures, output only in `~/ngb-local`); `apply-annotations` and `switch-build` in progress; local devkitA64 toolchain (#42) |
 | M4 Boots | Yes | Groundwork: kshim on the real scheduler (#28, #35), MMIO fault path (ADR 0018, #33), NV2A/APU/AC97 on the device bus (#40); interrupts/vblank in progress |
 | M5 Playable at stable fps | Yes | Not started; proxy evidence and optimisation recipe v1 in [BENCH_RESULTS.md](architecture/BENCH_RESULTS.md) / ADR 0009; gate G0 redefined as a proxy gate and passed on host and arm64 proxy ([ADR 0021](adr/0021-gate-g0-proxy.md), [FRAME_BUDGET.md](perf/FRAME_BUDGET.md)); G1/G2 open |
-| M6 Settings menu | Partly (UI and store no; tuning yes) | In progress: settings library v3 and the overlay menu model with goldens (ADR 0016); Switch presenter (libnx framebuffer backend, ADR 0024) replays it in the hello NRO, handheld/docked recreation host-tested; console unconfirmed |
+| M6 Settings menu | Partly (UI and store no; tuning yes) | In progress: settings library v4 (every ADR 0002 section 4 row has a key) and the overlay menu with goldens (ADR 0016); the overlay session (settings.toml load/save, corrupt file kept as `.bad`, handheld/docked profile switch, pause hook) runs in the hello NRO and the game boot path, composited over the game frame through the presenter (both backends); host-verified, console unconfirmed; criteria table in [OVERLAY_MENU.md section 9](architecture/OVERLAY_MENU.md) |
 | M7 Enhancements | Yes | Not started |
 
 ---
