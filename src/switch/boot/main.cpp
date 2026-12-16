@@ -420,6 +420,7 @@ int main(int argc, char** argv) {
         session.draw(dl);
         bool presented = false;
 #if NGB_HAVE_PGRAPH_VK
+        bool recorded = true;   // false only when the compositor itself failed (not a dropped or out-of-date frame)
         if (gpu_path) {
             presented = pres->present_gpu([&](const present::GpuTarget& t, present::GpuTargetState* st) {
                 pgraph::GpuFrame f;
@@ -429,10 +430,11 @@ int main(int argc, char** argv) {
                 f.layout = static_cast<VkImageLayout>(gpu_frame.layout);
                 f.w = gpu_frame.w;
                 f.h = gpu_frame.h;
-                return compositor.record(t, have_gpu_frame ? &f : nullptr, dl, present::kBootClear,
-                                         pgraph::VkCompositor::Filter::Linear, st);
+                recorded = compositor.record(t, have_gpu_frame ? &f : nullptr, dl, present::kBootClear,
+                                             pgraph::VkCompositor::Filter::Linear, st);
+                return recorded;
             });
-            if (!presented && !(display.vulkan() && display.vulkan()->fatal())) {
+            if (!presented && !recorded && !(display.vulkan() && display.vulkan()->fatal())) {
                 // Not a device loss: the GPU path itself failed. Back to readback per flip, CPU composition.
                 milestone("PRESENT_PATH", "readback reason=gpu-present-failed " + compositor.error());
                 frames.set_gpu_present(false);
@@ -472,6 +474,10 @@ int main(int argc, char** argv) {
 #endif
             display.release_vulkan();
         }
+#if NGB_HAVE_VULKAN
+        // Acquire timeout or OUT_OF_DATE at present: the frame was dropped and the next one recreates the swapchain.
+        if (!presented && !lost && display.vulkan() && display.vulkan()->frame_dropped()) continue;
+#endif
         if (!presented) {
             milestone(ms::kFail, "present");
             rc = 1;

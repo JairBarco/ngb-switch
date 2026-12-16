@@ -69,6 +69,9 @@ public:
     bool fatal() const {
         return rc_ == VK_ERROR_DEVICE_LOST || rc_ == VK_ERROR_OUT_OF_DEVICE_MEMORY || rc_ == VK_ERROR_OUT_OF_HOST_MEMORY;
     }
+    // The last frame returned false only because it was dropped for a recoverable reason (acquire timeout, or
+    // OUT_OF_DATE at present: the swapchain is recreated by the next frame). Not a failure of the present path.
+    bool frame_dropped() const { return dropped_; }
 
 private:
     static constexpr std::uint32_t kInFlight = 2;
@@ -149,6 +152,7 @@ private:
     VkResult rc_ = VK_SUCCESS;
     std::mutex* qlock_ = nullptr;
     bool rec_failed_ = false;
+    bool dropped_ = false;
     struct QueueGuard {
         std::mutex* m;
         explicit QueueGuard(std::mutex* mm) : m(mm) { if (m) m->lock(); }
