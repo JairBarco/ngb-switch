@@ -1139,6 +1139,19 @@ std::string Kernel::io_summary() const {
     return b;
 }
 
+bool Kernel::io_set_cache_mb(uint32_t general_mb, uint32_t hot_mb) {
+#if defined(NGB_HAVE_ZSTD)
+    if (!io_->zpack || cfg.io_zpack_legacy) return false;
+    io_->zpack->set_cache_budget(static_cast<size_t>(general_mb) << 20, static_cast<size_t>(hot_mb) << 20);
+    cfg.io_cache_mb = general_mb;
+    cfg.io_hot_mb = hot_mb;
+    return true;
+#else
+    (void)general_mb, (void)hot_mb;
+    return false;
+#endif
+}
+
 int64_t Kernel::io_cpu_now() { return thread_cpu_ns(); }
 
 void Kernel::io_record(FileState& f, uint64_t off, uint32_t len, uint32_t got, int64_t blocked_ns, int64_t cpu_ns,

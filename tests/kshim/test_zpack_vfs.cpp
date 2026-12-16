@@ -395,6 +395,29 @@ TEST(small_files_stay_resident_while_streaming) {
     e.z.close(fb);
 }
 
+TEST(cache_budget_shrinks_at_run_time) {
+    ZpackOptions o;
+    o.cache_bytes = 8 * BS;
+    o.hot_bytes = 2 * BS;
+    o.readahead_base = 0;  // demand decodes only
+    PEnv e(o);
+    const std::string big = zt::synth(8 * BS, 'k', 41);
+    e.mem.put_file("sd/game/big.bin", zt::pack(big, 3));
+    const IVfs::Fd fb = e.open("sd/game/big.bin");
+    for (uint64_t off = 0; off < big.size(); off += BS) CHECK(e.read(fb, off + 1, 100) == big.substr(size_t(off) + 1, 100));
+    CHECK(e.z.cache_budget(0) == 8 * BS);
+    const uint64_t ev = e.z.stats().evictions;
+    e.z.set_cache_budget(2 * BS, 0);  // the memory-budget owner shrinks it: the oldest blocks go at once
+    CHECK(e.z.cache_budget(0) == 2 * BS && e.z.cache_budget(1) == 0);
+    CHECK(e.z.stats().evictions >= ev + 6);
+    const uint64_t decodes = e.z.stats().demand_decodes;
+    CHECK(e.read(fb, 7 * BS + 5, 10) == big.substr(7 * BS + 5, 10));  // most recent block kept
+    CHECK(e.z.stats().demand_decodes == decodes);
+    CHECK(e.read(fb, 5, 10) == big.substr(5, 10));  // evicted: decoded again, same bytes
+    CHECK(e.z.stats().demand_decodes == decodes + 1);
+    e.z.close(fb);
+}
+
 TEST(readers_wait_for_a_block_in_flight_instead_of_decoding_twice) {
     // Four host threads stream the same file while the worker reads ahead: every block is decoded once per
     // residency, never twice at the same time, and the bytes match.

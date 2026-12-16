@@ -114,6 +114,10 @@ public:
     ~ZpackVfs() override;
 
     ZpackStats stats() const;
+    // Resizes the decoded-block cache tiers at run time (the memory-budget owner's knob, RENDERER.md section 11):
+    // a smaller budget evicts the least recent blocks at once. Any thread. 0 disables a tier.
+    void set_cache_budget(size_t general_bytes, size_t hot_bytes);
+    size_t cache_budget(int tier) const;
     bool is_container_fd(Fd fd) const;
     // Read-ahead runs on `w` (null = none). Must be set before reads start; `w` must outlive this object or be
     // stopped first (queued read-ahead is then dropped).

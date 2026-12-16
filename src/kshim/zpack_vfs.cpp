@@ -161,6 +161,16 @@ ZpackStats ZpackVfs::stats() const {
     return s;
 }
 
+void ZpackVfs::set_cache_budget(size_t general_bytes, size_t hot_bytes) {
+    std::lock_guard<std::mutex> g(mu_);
+    cache_.set_budget(general_bytes, hot_bytes);
+}
+
+size_t ZpackVfs::cache_budget(int tier) const {
+    std::lock_guard<std::mutex> g(mu_);
+    return cache_.budget(tier);
+}
+
 bool ZpackVfs::is_container_fd(Fd fd) const {
     std::lock_guard<std::mutex> g(mu_);
     auto it = fds_.find(fd);

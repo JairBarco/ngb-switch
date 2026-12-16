@@ -83,6 +83,10 @@ outstanding tasks (queued read-ahead becomes a no-op); tasks hold containers wea
 `NGB_IO_LATENCY_US`, `NGB_IO_PREFETCH_LIST` (default `<root>/ngb-io-prefetch.txt` when present), `NGB_IO_TRACE`
 (absolute path outside any checkout). The harness prints an `io:` summary line at exit.
 
+Memory budget: `Kernel::io_set_cache_mb(general, hot)` resizes the two cache tiers at run time (any thread; a smaller budget evicts the least recent blocks at once; false without an active zpack layer). The memory-budget owner uses it under pressure instead of a rebuild.
+
+Guard: `scripts/check-no-game-data.sh` blocks `ngb-io-prefetch*` by name and any file whose first line is the trace or list header, whatever its name; `.gitignore` lists `ngb-io-prefetch*` and `*.iotrace`.
+
 Trace format (v1): `F <id> <path below the root>`, `R <guest_ns> <id> <offset> <length> <got> <blocked_ns> <S|A>`,
 `C <guest_ns> <id> <wait_ns> <worker_ns> <got>` (overlapped completion), and a `# summary` line.
 
