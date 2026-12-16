@@ -147,3 +147,31 @@ Changes (standing policy: take the recommended option):
   render thread switches Kelvin to the CPU reference renderer (`GameFrames::gpu_lost`) and the main loop switches the
   display to the libnx framebuffer (`DisplayStack::fallback_to_framebuffer`), destroying the device only after the
   renderer released it. Host-tested with a renderer stand-in; console behaviour is **unverified**.
+
+## Amendment 6: zero-copy present, consumer side, and the overlay on the GPU (2026-12-16, standing policy)
+
+Closes GFX-13 and the F3 part of R-08 (overlay composited on the GPU, M6-4).
+- **Seam:** `present::Backend::submit_gpu(GpuRecorder)` / `Presenter::present_gpu()`. The backend acquires an image,
+  moves it to TRANSFER_DST, lets the recorder write it (Vulkan handles travel as integers, so `src/present` stays free
+  of Vulkan), then transitions from the layout and stage the recorder reports to PRESENT_SRC and presents. The CPU
+  `submit()` path is unchanged and remains the fallback.
+- **`src/pgraph/vk_compositor.*`:** blits the renderer's `GpuFrame` into the whole target (linear filter when scaled;
+  the CPU path's `present_over` stretches the same way), or clears it when there is no game frame yet, then draws the
+  overlay `DrawList` on the GPU: one quad per rectangle or glyph, the overlay's 8x16 font in an R8 atlas, and the same
+  straight-alpha blend as `raster.cpp`. Per-slot vertex and glyph staging buffers are reused once the backend's slot
+  fence is signalled.
+- **Hand-off:** same device and same queue, so the snapshot's submit precedes the blit in submission order, and a
+  pipeline barrier is enough (no fence wait, no semaphore). The image the presenter holds is passed to `snapshot()`
+  as `avoid` and is never overwritten (three present images). The queue lock is held only around submit, present
+  and idle (amendment 5).
+- **Switch:** `VkBackend::submit_gpu`; the game NRO opens a `VkCompositor` on the shared device when the renderer is
+  on Vulkan (`PRESENT_PATH zero-copy`). It falls back to readback and CPU composition if the compositor does not open
+  or a GPU frame fails without a device loss (`PRESENT_PATH readback reason=...`). Device loss follows R-06
+  (amendment 5).
+- **Host:** `VkOffscreenBackend` stands in for the swapchain (MoltenVK, lavapipe). The host harness presents through
+  it at the handheld output size and reads back only the frames it writes as PNG.
+- **Goldens (synthetic):** `tests/pgraph/golden/present_overlay.pam` (the overlay over a renderer frame, RGBA and BGRA
+  targets) and `present_scaled.pam` (64x48 to 200x150 with a linear blit, plus the overlay). Each golden is the CPU
+  reference, and the test checks that reference against the stored file. Apple M1: max delta 0 for the overlay and
+  1 for the scaled output.
+- Console and emulator: **not run** (unverified).
