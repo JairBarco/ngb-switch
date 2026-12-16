@@ -14,6 +14,7 @@ T := ../../tests/pgraph
 G := ../gfx
 D := ../devices
 VK_INC := $(shell pkg-config --cflags vulkan 2>/dev/null || (test -d /opt/homebrew/include/vulkan && echo -I/opt/homebrew/include))
+HAVE_VK := $(shell echo '\#include <vulkan/vulkan.h>' | $(CXX) $(VK_INC) -E -x c++ - >/dev/null 2>&1 && echo yes)
 INC := -I$(BUILD)/gen $(VK_INC) -I../platform/mem
 GFX_SRC := $(addprefix $(G)/,hash.cpp combiner.cpp combiner_glsl.cpp image.cpp render_scale.cpp nv_vertex_program.cpp \
            nv_texture.cpp nv_renderer.cpp kelvin.cpp)
@@ -40,7 +41,7 @@ $(BUILD)/test_vk_renderer: $(T)/test_vk_renderer.cpp vk_renderer.cpp $(GFX_SRC) 
 
 test: $(BUILD)/test_pgraph_tap
 	@cd $(T) && "$(CURDIR)/$(BUILD)/test_pgraph_tap"
-	@if [ -n "$(VK_INC)" ] && command -v $(GLSLANG) >/dev/null 2>&1; then \
+	@if [ -n "$(HAVE_VK)" ] && command -v $(GLSLANG) >/dev/null 2>&1; then \
 	  $(MAKE) --no-print-directory $(BUILD)/test_vk_renderer && cd $(T) && "$(CURDIR)/$(BUILD)/test_vk_renderer"; \
 	else echo "vk_renderer: SKIP (no Vulkan headers or glslangValidator)"; fi
 
