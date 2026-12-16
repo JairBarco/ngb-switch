@@ -10,6 +10,8 @@ ADR statuses moved from Proposed to Accepted on 2026-12-15: 0001-0008 (0001, 000
 
 Milestone M0 (Scaffold) closed by the founder, 2026-12-15 (relayed in chat).
 
+Clocks (2026-12-16, founder, final; supersedes earlier same-day messages): ADR2-Q6 is now 'optional, off by default, user-chosen'. Default is stock clocks plus the official handheld boost only; the game never changes clocks on launch. An opt-in `Overclock (optional)` setting (Off / Mild / Boosted) with a heat/battery/stability warning, applied via libnx clock APIs only on user selection, always restored to stock on exit, crash and sleep, persisted only on 'remember'. Optimisation for stock-clock stability stays the priority.
+
 Release scope (2026-12-16, relayed founder request): nothing is published; a public release, if any, contains only the builder/installer tool, instructions and build recipe. Publishing a prebuilt NRO is open as REL-1 (recommended: No), awaiting the founder. A local test package for the founder's own console is written outside the repo.
 
 Emulator-based verification dropped by the founder, 2026-12-15 (relayed): the Mac cannot be kept unlocked, so no emulator jobs run. ADR 0019 option (a) is out of scope; options (b) host harness and (c) host tests and proxy benches remain. Existing emulator-verified results keep their label; all other on-device criteria are "awaiting console run".
@@ -137,6 +139,7 @@ Emulator-based verification dropped by the founder, 2026-12-15 (relayed): the Ma
 | GFX-13 | Readback-free present: renderer exports GPU snapshots; presenter wiring is a follow-up for the #66 owner (standing policy) [A] | [ADR 0025 amendment 4](adr/0025-pgraph-method-renderer.md) | 2026-12-15 |
 | GFX-14 | Render to texture by address match with a sparse guest-byte hash; targets sampled at internal resolution, no guest write-back yet (standing policy) [A] | [ADR 0025 amendment 8](adr/0025-pgraph-method-renderer.md) | 2026-12-16 |
 | GFX-15 | Fixed-function lighting and skinning per vertex on the CPU after xemu vsh-ff.c; two-sided back colours counted (standing policy) [A] | [ADR 0025 amendment 8](adr/0025-pgraph-method-renderer.md) | 2026-12-16 |
+| GFX-16 | FF transform to a GPU uber vertex shader, then spec-constant combiner pipelines; recorded as ADR 0028 because 0027 is the audio ADR (standing policy) [A] | [ADR 0028](adr/0028-gpu-transform-and-cheaper-combiner.md) | 2026-12-16 |
 | PERF-6 | Game NRO build profile: LTO of runtime + lifted C, hidden lifted references, `-O2`; PGO and function ordering wired as variables, awaiting a console profile (standing policy) [H] | [ADR 0026](adr/0026-game-build-optimisation-profile.md) | 2026-12-15 |
 | PERF-7 | RDTSC and the PM timer read the guest clock (deterministic harness runs); `NGB_HOST_TSC=1` for A/Bs (standing policy) [A] | [FRAME_BUDGET.md](perf/FRAME_BUDGET.md#g1-from-gameplay-host-2026-12-16-pr-87) | 2026-12-16 |
 | PERF-8 | Register block a plain global by default (ADR 0009 B4); `NGB_GLOBAL_REGS=0` restores `__thread`; console A/B at G2 (standing policy) [A] | [FRAME_BUDGET.md](perf/FRAME_BUDGET.md#g1-from-gameplay-host-2026-12-16-pr-87) | 2026-12-16 |

@@ -39,5 +39,6 @@ Start from [`0000-template.md`](0000-template.md).
 | 0025 | [First renderer slice: PGRAPH method decoder rendered off the MMIO path](0025-pgraph-method-renderer.md) | Accepted (2026-12-15, standing policy) |
 | 0026 | [Compile and link profile of the game NRO (LTO, hidden lifted references; PGO and ordering plumbing)](0026-game-build-optimisation-profile.md) | Accepted (2026-12-15, standing policy) |
 | 0027 | [APU audio output (voice mixer on its own thread, GP/EP DSP bypassed)](0027-apu-audio-output.md) | Accepted (2026-12-16, standing policy) |
+| 0028 | [Fixed-function transform on the GPU, combiner without dynamic register indexing](0028-gpu-transform-and-cheaper-combiner.md) | Accepted (2026-12-16, standing policy) |
 
 Add a row when you add an ADR (rows from parallel PRs are merged by the maintainer).

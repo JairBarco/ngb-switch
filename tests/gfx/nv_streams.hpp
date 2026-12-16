@@ -457,7 +457,8 @@ inline Stream scene_mip_yuv() {
 
 // Render to texture (ADR 0025 amendment 8): a 32x16 target at 0x4000 (pitch 128) gets two clears and a Gouraud
 // triangle, then the main surface samples it as a linear A8R8G8B8 texture (unnormalised, 1:1) and as a swizzled one
-// (normalised, magnified 2x). The guest bytes at 0x4000 hold green, which shows wherever the target is not used.
+// (normalised, magnified 2x), and a 12x12 corner of it repeated (wrap within that region). The guest bytes at 0x4000
+// hold green, which shows wherever the target is not used.
 constexpr std::uint32_t kRtOffset = 0x4000;
 inline Stream scene_rtt() {
     Stream s;
@@ -503,6 +504,11 @@ inline Stream scene_rtt() {
     tex_quad(s, 2, 2, 34, 18, 32, 16, 0x1000);              // 1:1, texel coordinates
     s.op(0x1B04, 1u | 2u << 4 | 0x06u << 8 | 1u << 16 | 5u << 20 | 4u << 24);   // SZ_A8R8G8B8 32 x 16
     tex_quad(s, 0, 22, 64, 46, 1, 0.75f, 0x1100);           // 2x magnified, normalised
+    // A 12x12 linear texture over the target's top-left corner, repeated: it wraps within its own 12x12 region.
+    s.op(0x1B04, 1u | 2u << 4 | 0x12u << 8 | 1u << 16);
+    s.op(0x1B08, 0x00010101);                               // wrap
+    s.op(0x1B1C, 12u << 16 | 12u);
+    tex_quad(s, 40, 2, 64, 20, 24, 18, 0x1200);             // 1:1, two repeats across, 1.5 down
     s.op(0x012C, 0);
     return s;
 }
