@@ -42,6 +42,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Build and run the runtime test on the synthetic lift
         run: make -C src/recomp_rt test CC=${{ matrix.cc }} CXX=${{ matrix.cxx }}
+      - name: Same with the gate G1 perf counters built in (NGB_PERF=2, off in every other build)
+        run: make -C src/recomp_rt perf-test CC=${{ matrix.cc }} CXX=${{ matrix.cxx }}
   switch-game-link:
     name: game-build rules on the synthetic lift (devkitA64)
     runs-on: ubuntu-latest
