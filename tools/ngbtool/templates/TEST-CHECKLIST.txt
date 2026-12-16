@@ -22,7 +22,7 @@ game), at stock clocks, with the console charged or on the charger. Tick each li
 [ ] 7. Memory      play 20 minutes through several levels; note any crash or out-of-memory message, the scene it
                    happened in, and whether you were docked.
 @OVERCLOCK_LINE@
-[ ] 9. Home tile   only if you installed ngb-switch.nsp (INSTALL.txt, Home-menu shortcut): the tile and icon show on
+[ ] 9. Home tile   only if you made a forwarder with your own app (INSTALL.txt, Home-menu shortcut): the tile and icon show on
                    the HOME menu; title "Ninja Gaiden Black", author "ngb-switch contributors" and the version are
                    right; it launches the game in application mode; quitting returns to the HOME menu. Risks: needs
                    Atmosphere with signature patches; installed unsigned titles can be flagged online (stay offline or
