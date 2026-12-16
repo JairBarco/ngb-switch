@@ -595,42 +595,122 @@ def transform_function(name: str, body: List[str], pure: FrozenSet[str], lvalues
     gprs = [g for g in GPRS if do_gpr and gpr_refs[g]]
     xmms = [x for x in XMMS if do_xmm and xmm_refs[x]]
     x87_state = [s for s in ("g_fp_cmp", "g_fp_cc") if do_x87 and re.search(r"\b%s\b" % s, plain_code)]
-    w = _written(plain_code, gprs + xmms, lvalues)
-    w |= set(x for x in xmms if re.search(r"\bXMM_LOAD_(?:LOW|HIGH)\s*\(\s*%s\b" % x, plain_code))
-    pub_gprs = [g for g in gprs if g in w]
-    pub_xmms = [x for x in xmms if x in w]
-    x87_written = do_x87 and bool(
-        re.search(r"\bfp_(?:push|pop)\s*\(", plain_code)
-        or re.search(r"\bfp_(?:top|st1)\s*\(\s*\)%s" % _ASSIGN_OP, plain_code)
-        or re.search(r"\bfp_st\s*\([^()]*\)%s" % _ASSIGN_OP, plain_code))
-    pub_x87_state = [s for s in x87_state if re.search(r"\b%s\b%s" % (s, _ASSIGN_OP), plain_code)]
+    regs = gprs + xmms + (["x87"] if do_x87 else []) + x87_state
+    order = {r: k for k, r in enumerate(regs)}
 
-    # publish / reload statements
-    pub, rel, decl = [], [], []
+    def writes_of(code: str) -> Set[str]:
+        w = _written(code, gprs + xmms, lvalues)
+        w |= set(x for x in xmms if re.search(r"\bXMM_LOAD_(?:LOW|HIGH)\s*\(\s*%s\b" % x, code))
+        if do_x87 and (re.search(r"\bfp_(?:push|pop)\s*\(", code)
+                       or re.search(r"\bfp_(?:top|st1)\s*\(\s*\)%s" % _ASSIGN_OP, code)
+                       or re.search(r"\bfp_st\s*\([^()]*\)%s" % _ASSIGN_OP, code)):
+            w.add("x87")
+        w |= set(st for st in x87_state if re.search(r"\b%s\b%s" % (st, _ASSIGN_OP), code))
+        return w
+
+    def mentions_of(code: str) -> Set[str]:
+        toks = set(re.findall(r"\b[A-Za-z_]\w*\b", code))
+        m = set(r for r in gprs + xmms + x87_state if r in toks)
+        if do_x87 and (_X87_CALL_RE.search(code) or "g_fp_top" in toks):
+            m.add("x87")
+        return m
+
+    # Statement graph over the code units after the entry: fall-through plus gotos.
+    flow = [u for u in code_units if u is not entry_unit]
+    n = len(flow)
+    label_at = {}
+    for k, u in enumerate(flow):
+        m = LABEL_RE.match(u.codes[0])
+        if m and len(u.codes) == 1:
+            label_at[m.group(1)] = k
+    succ, writes, reads, mdef, has_ret = [], [], [], [], []
+    for k, u in enumerate(flow):
+        code = " ".join(u.codes)
+        targets = _GOTO_RE.findall(code)
+        if any(t not in label_at for t in targets):
+            return unchanged("goto to an unknown label")
+        succ.append(sorted(set(([k + 1] if k + 1 < n else []) + [label_at[t] for t in targets])))
+        has_ret.append(bool(_RETURN_ANY_RE.search(code)))
+        if u.sync:
+            writes.append(set()); reads.append(set()); mdef.append(set())
+            continue
+        writes.append(writes_of(code))
+        ment = mentions_of(code)
+        md = set()
+        if len(u.codes) == 1:
+            m = re.match(r"^\s*([A-Za-z_]\w*)\s*=(?!=)\s*([^;]*);\s*$", u.codes[0])
+            if m and m.group(1) in gprs + xmms and not re.search(r"\b%s\b" % m.group(1), m.group(2)):
+                md = {m.group(1)}
+        mdef.append(md)
+        reads.append(ment - md)
+    # May-dirty (forward): written since the last reload; a sync statement leaves nothing dirty.
+    dirty_in = [set() for _ in range(n)]
+    changed = True
+    while changed:
+        changed = False
+        for k in range(n):
+            dout = set() if flow[k].sync else dirty_in[k] | writes[k]
+            for t in succ[k]:
+                if not dout <= dirty_in[t]:
+                    dirty_in[t] |= dout
+                    changed = True
+    end_dirty = (set() if flow[-1].sync else dirty_in[-1] | writes[-1]) if n else set()
+    ret_pub = [dirty_in[k] | writes[k] if has_ret[k] and not flow[k].sync else set() for k in range(n)]
+    # May-live (backward): a local read before it is written, publishes counted as reads, so a register not
+    # reloaded after a call is never published stale.
+    live_in = [set() for _ in range(n)]
+    live_out = [set() for _ in range(n)]
+    changed = True
+    while changed:
+        changed = False
+        for k in range(n - 1, -1, -1):
+            lout = set().union(*[live_in[t] for t in succ[k]]) if succ[k] else set()
+            if k == n - 1:
+                lout |= end_dirty
+            if flow[k].sync:
+                lin = set(dirty_in[k])
+            else:
+                lin = (lout - mdef[k]) | reads[k] | ret_pub[k]
+            if lout != live_out[k] or lin != live_in[k]:
+                live_out[k], live_in[k] = lout, lin
+                changed = True
+
+    def pub_stmt(rs: Set[str]) -> str:
+        out_ = []
+        for r in sorted(rs, key=order.get):
+            if r in gprs:
+                out_.append("g_%s = ngb_r_%s;" % (r, r))
+            elif r in xmms:
+                out_.append("g_%s = NGB_V_TO_REG(ngb_x_%s);" % (r, r[3:]))
+            elif r == "x87":
+                out_.append("NGB_FP_PUBLISH();")
+            else:
+                out_.append("%s = ngb_f_%s;" % (r, r[5:]))
+        return " ".join(out_)
+
+    def rel_stmt(rs: Set[str]) -> str:
+        out_ = []
+        for r in sorted(rs, key=order.get):
+            if r in gprs:
+                out_.append("ngb_r_%s = g_%s;" % (r, r))
+            elif r in xmms:
+                out_.append("ngb_x_%s = NGB_V_FROM_REG(g_%s);" % (r[3:], r))
+            elif r == "x87":
+                out_.append("NGB_FP_RELOAD();")
+            else:
+                out_.append("ngb_f_%s = %s;" % (r[5:], r))
+        return " ".join(out_)
+
+    decl = []
     for g in gprs:
         decl.append("uint32_t ngb_r_%s = g_%s;" % (g, g))
-        rel.append("ngb_r_%s = g_%s;" % (g, g))
-    for g in pub_gprs:
-        pub.append("g_%s = ngb_r_%s;" % (g, g))
     for x in xmms:
         decl.append("ngb_v4f ngb_x_%s = NGB_V_FROM_REG(g_%s);" % (x[3:], x))
-        rel.append("ngb_x_%s = NGB_V_FROM_REG(g_%s);" % (x[3:], x))
-    for x in pub_xmms:
-        pub.append("g_%s = NGB_V_TO_REG(ngb_x_%s);" % (x, x[3:]))
     if do_x87:
         decl.append("NGB_FP_DECL();")
-        rel.append("NGB_FP_RELOAD();")
-        if x87_written:
-            pub.append("NGB_FP_PUBLISH();")
-        for s in x87_state:
-            decl.append("int ngb_f_%s = %s;" % (s[5:], s))
-            rel.append("ngb_f_%s = %s;" % (s[5:], s))
-        for s in pub_x87_state:
-            pub.append("%s = ngb_f_%s;" % (s, s[5:]))
-    pub_s = " ".join(pub)
-    rel_s = " ".join(rel)
-    pub_s_sync = "" if opts.fault_drop_publish else pub_s
-    rel_s_sync = "" if opts.fault_drop_reload else rel_s
+        for st in x87_state:
+            decl.append("int ngb_f_%s = %s;" % (st[5:], st))
+    index_of = {id(u): k for k, u in enumerate(flow)}
 
     gpr_re = re.compile(r"\b(%s)\b" % "|".join(gprs)) if gprs else None
     xmm_lane_re = re.compile(r"\bxmm([%s])\s*\.\s*f\s*\[" % "".join(x[3:] for x in xmms)) if xmms else None
@@ -638,7 +718,7 @@ def transform_function(name: str, body: List[str], pure: FrozenSet[str], lvalues
     x87_map = {"fp_push": "NGB_FP_PUSH(", "fp_pop": "NGB_FP_POP(", "fp_top": "NGB_FP_TOP(", "fp_st1": "NGB_FP_ST1(",
                "fp_st": "NGB_FP_ST("}
 
-    def rewrite_plain(line: str, code: str) -> str:
+    def rewrite_plain(line: str, code: str, ret_s: str) -> str:
         if gpr_re:
             line, code = sub_code(line, code, gpr_re, lambda m: "ngb_r_" + m.group(1))
         if xmm_lane_re:
@@ -651,13 +731,13 @@ def transform_function(name: str, body: List[str], pure: FrozenSet[str], lvalues
             line, code = sub_code(line, code, re.compile(r"\bg_fp_top\b"), "NGB_FP_TOPV")
             for s in x87_state:
                 line, code = sub_code(line, code, re.compile(r"\b%s\b" % s), "ngb_f_" + s[5:])
-        if pub_s:
-            line, code = sub_code(line, code, _RETURN_RE, "{ %s return; }" % pub_s)
+        if ret_s:
+            line, code = sub_code(line, code, _RETURN_RE, "{ %s return; }" % ret_s)
         return line
 
-    def rewrite_sync(line: str, code: str) -> str:
-        if rel_s_sync:
-            line, code = sub_code(line, code, _GOTO_RE, lambda m: "{ %s goto %s; }" % (rel_s_sync, m.group(1)))
+    def rewrite_sync(line: str, code: str, rel_s: str) -> str:
+        if rel_s:
+            line, code = sub_code(line, code, _GOTO_RE, lambda m: "{ %s goto %s; }" % (rel_s, m.group(1)))
         return line
 
     out: List[str] = []
@@ -670,19 +750,23 @@ def transform_function(name: str, body: List[str], pure: FrozenSet[str], lvalues
             out.extend(u.lines)
             out.append(indent + " ".join(decl) + " /* ngb regpromote */")
             continue
+        k = index_of[id(u)]
         if u.sync:
             ind = re.match(r"\s*", u.lines[0]).group(0)
-            if pub_s_sync:
-                out.append(ind + pub_s_sync)
-            out.extend(rewrite_sync(ln, c) for ln, c in zip(u.lines, u.codes))
-            if rel_s_sync:
-                out.append(ind + rel_s_sync)
+            pub_s = "" if opts.fault_drop_publish else pub_stmt(dirty_in[k])
+            rel_s = "" if opts.fault_drop_reload else rel_stmt(live_out[k])
+            if pub_s:
+                out.append(ind + pub_s)
+            out.extend(rewrite_sync(ln, c, rel_s) for ln, c in zip(u.lines, u.codes))
+            if rel_s:
+                out.append(ind + rel_s)
         else:
-            out.extend(rewrite_plain(ln, c) for ln, c in zip(u.lines, u.codes))
+            ret_s = pub_stmt(ret_pub[k])
+            out.extend(rewrite_plain(ln, c, ret_s) for ln, c in zip(u.lines, u.codes))
     if entry_unit is None:
         out.insert(0, indent + " ".join(decl) + " /* ngb regpromote */")
-    if pub_s:
-        out.append(indent + pub_s)
+    if end_dirty:
+        out.append(indent + pub_stmt(end_dirty))
     return FuncResult(out, True, (bool(gprs), bool(xmms), do_x87), len(sync_units))
 
 

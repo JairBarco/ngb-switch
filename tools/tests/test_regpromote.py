@@ -77,9 +77,10 @@ loc_1: ;
     { uint32_t _jt = eax & 1u;
     if (_jt == 0u) goto loc_2;
     if (_jt == 1u) { RECOMP_SPIN(1u); goto loc_2; }
+    eax = eax + 1;
     g_seh_ebp = ebp; RECOMP_ITAIL(_jt); return; }
 loc_2: ;
-    eax = 1;
+    ecx = eax;
 """)
         self.assertTrue(r.promoted, r.reason)
         plain, spin = [l for l in r.text if "goto loc_2" in l]
@@ -95,8 +96,28 @@ loc_2: ;
     ecx = 2;
 """)
         ret = [l for l in r.text if "return" in l][0]
-        self.assertIn("{ g_eax = ngb_r_eax; g_ecx = ngb_r_ecx; return; }", ret)
-        self.assertIn("g_eax = ngb_r_eax;", r.text[-1], "falling off the end publishes")
+        self.assertIn("{ g_eax = ngb_r_eax; return; }", ret, "only what was written is published")
+        self.assertIn("g_eax = ngb_r_eax; g_ecx = ngb_r_ecx;", r.text[-1], "falling off the end publishes")
+
+    def test_dead_register_is_not_reloaded_and_never_published_stale(self):
+        r = transform("""
+    eax = 1;
+    RECOMP_SPIN(1u);
+    if (CMP_EQ(ecx, 0u)) goto loc_3;
+    eax = 2;
+loc_3: ;
+    ecx = 3;
+""")
+        spin = [i for i, l in enumerate(r.text) if "RECOMP_SPIN" in l][0]
+        # eax is live after the call along the path that skips `eax = 2` (the exit publishes it), so it is reloaded
+        self.assertIn("ngb_r_eax = g_eax;", r.text[spin + 1])
+        r = transform("""
+    eax = 1;
+    RECOMP_SPIN(1u);
+    eax = 2;
+""")
+        spin = [i for i, l in enumerate(r.text) if "RECOMP_SPIN" in l][0]
+        self.assertNotIn("= g_eax", r.text[spin + 1], "overwritten before any read: no reload")
 
     def test_read_only_register_is_not_published(self):
         r = transform("""
