@@ -123,6 +123,9 @@ public:
     virtual void draw(const NvSurface& s, const NvDrawState& st, const std::vector<NvVertex>& tris) = 0;
     // The surface's current pixels (RGBA8; alpha forced to 255 for formats without alpha). False if never touched.
     virtual bool read(const NvSurface& s, Image* out) = 0;
+    // True once the renderer cannot continue (a GPU renderer whose device was lost or ran out of memory, R-06): the
+    // owner replaces it with the CPU reference renderer (Kelvin::set_renderer).
+    virtual bool fatal() const { return false; }
 };
 
 // Reference rasteriser: homogeneous clipping against w > 0 (near plane), pixel centres, top-left rule, culling,

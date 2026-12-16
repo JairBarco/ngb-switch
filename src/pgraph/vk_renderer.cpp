@@ -61,7 +61,37 @@ VkBlendOp blend_op(std::uint32_t e) {
 
 bool VkNvRenderer::fail(const char* step, VkResult r) {
     err_ = std::string(step) + " failed (VkResult " + std::to_string(static_cast<int>(r)) + ")";
+    if (r == VK_ERROR_DEVICE_LOST || r == VK_ERROR_OUT_OF_DEVICE_MEMORY || r == VK_ERROR_OUT_OF_HOST_MEMORY) {
+        if (fatal_ == VK_SUCCESS) fatal_ = r;
+        ok_ = false;  // every later call is a no-op; the owner switches to the CPU renderer (R-06)
+    }
     return false;
+}
+
+VkShared VkNvRenderer::shared() const {
+    VkShared s;
+    s.gipa = gipa_;
+    s.instance = inst_;
+    s.phys = phys_;
+    s.device = dev_;
+    s.queue_family = qfi_;
+    s.queue = queue_;
+    s.queue_lock = qlock_;
+    s.anisotropy = aniso_;
+    return s;
+}
+
+VkResult VkNvRenderer::queue_submit(const VkSubmitInfo& si, VkFence f) {
+    if (inject_ != VK_SUCCESS) {
+        const VkResult r = inject_;
+        inject_ = VK_SUCCESS;
+        return r;
+    }
+    if (qlock_) {
+        std::lock_guard<std::mutex> g(*qlock_);
+        return vk_.QueueSubmit(queue_, 1, &si, f);
+    }
+    return vk_.QueueSubmit(queue_, 1, &si, f);
 }
 
 bool VkNvRenderer::open(PFN_vkGetInstanceProcAddr gipa) {
@@ -123,7 +153,13 @@ bool VkNvRenderer::open(PFN_vkGetInstanceProcAddr gipa) {
     qci.queueFamilyIndex = qfi_;
     qci.queueCount = 1;
     qci.pQueuePriorities = &prio;
+    auto get_features = reinterpret_cast<PFN_vkGetPhysicalDeviceFeatures>(gipa_(inst_, "vkGetPhysicalDeviceFeatures"));
+    VkPhysicalDeviceFeatures have{}, want{};
+    if (get_features) get_features(phys_, &have);
+    want.samplerAnisotropy = have.samplerAnisotropy;
+    aniso_ = have.samplerAnisotropy == VK_TRUE;
     VkDeviceCreateInfo dci{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
+    dci.pEnabledFeatures = &want;
     dci.queueCreateInfoCount = 1;
     dci.pQueueCreateInfos = &qci;
     dci.enabledExtensionCount = static_cast<std::uint32_t>(dexts.size());
@@ -141,6 +177,8 @@ bool VkNvRenderer::open_shared(const VkShared& s) {
     dev_ = s.device;
     qfi_ = s.queue_family;
     queue_ = s.queue;
+    qlock_ = s.queue_lock;
+    aniso_ = s.anisotropy;
     own_ = false;
     if (!gipa_ || !inst_ || !phys_ || !dev_) return fail("shared device", VK_ERROR_INITIALIZATION_FAILED);
 #define NGB_PG_LOAD_I(fn) vk_.fn = reinterpret_cast<PFN_vk##fn>(gipa_(inst_, "vk" #fn));
@@ -177,8 +215,10 @@ bool VkNvRenderer::init_common() {
     cai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
     cai.commandBufferCount = 1;
     if ((r = vk_.AllocateCommandBuffers(dev_, &cai, &cmd_)) != VK_SUCCESS) return fail("vkAllocateCommandBuffers", r);
+    if ((r = vk_.AllocateCommandBuffers(dev_, &cai, &spare_.cmd)) != VK_SUCCESS) return fail("vkAllocateCommandBuffers", r);
     VkFenceCreateInfo fci{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
     if ((r = vk_.CreateFence(dev_, &fci, nullptr, &fence_)) != VK_SUCCESS) return fail("vkCreateFence", r);
+    if ((r = vk_.CreateFence(dev_, &fci, nullptr, &spare_.fence)) != VK_SUCCESS) return fail("vkCreateFence", r);
 
     // Render pass: one RGBA8 colour attachment, load and store, kept in COLOR_ATTACHMENT_OPTIMAL.
     VkAttachmentDescription att{};
@@ -232,6 +272,8 @@ bool VkNvRenderer::init_common() {
     dpi.poolSizeCount = 2;
     dpi.pPoolSizes = ps;
     if ((r = vk_.CreateDescriptorPool(dev_, &dpi, nullptr, &dpool_)) != VK_SUCCESS) return fail("vkCreateDescriptorPool", r);
+    if ((r = vk_.CreateDescriptorPool(dev_, &dpi, nullptr, &spare_.dpool)) != VK_SUCCESS)
+        return fail("vkCreateDescriptorPool", r);
 
     VkShaderModuleCreateInfo smi{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
     smi.codeSize = sizeof(kPgraphVertSpv);
@@ -243,7 +285,10 @@ bool VkNvRenderer::init_common() {
 
     if (!create_buffer(kVtxRing, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, &vtx_) ||
         !create_buffer(kUboRing, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, &ubo_) ||
-        !create_buffer(kStaging, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, &staging_))
+        !create_buffer(kStaging, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, &staging_) ||
+        !create_buffer(kVtxRing, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, &spare_.vtx) ||
+        !create_buffer(kUboRing, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, &spare_.ubo) ||
+        !create_buffer(kStaging, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, &spare_.staging))
         return false;
     // 1x1 texture bound to unused sampler slots.
     if (!create_image(1, 1, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, &dummy_)) return false;
@@ -258,7 +303,7 @@ bool VkNvRenderer::init_common() {
     cp.imageExtent = {1, 1, 1};
     vk_.CmdCopyBufferToImage(cmd_, staging_.buf, dummy_.img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &cp);
     barrier(dummy_, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-    return submit_and_wait();
+    return wait_idle();
 }
 
 void VkNvRenderer::close() {
@@ -267,7 +312,14 @@ void VkNvRenderer::close() {
         inst_ = VK_NULL_HANDLE;
         return;
     }
-    if (vk_.DeviceWaitIdle) vk_.DeviceWaitIdle(dev_);
+    if (vk_.DeviceWaitIdle) {
+        if (qlock_) {
+            std::lock_guard<std::mutex> g(*qlock_);
+            vk_.DeviceWaitIdle(dev_);
+        } else {
+            vk_.DeviceWaitIdle(dev_);
+        }
+    }
     if (vk_.DestroyPipeline) {
         for (auto& p : pipes_) vk_.DestroyPipeline(dev_, p.second, nullptr);
         for (auto& s : samplers_) vk_.DestroySampler(dev_, s.second, nullptr);
@@ -281,6 +333,11 @@ void VkNvRenderer::close() {
         destroy_buffer(ubo_);
         destroy_buffer(staging_);
         destroy_buffer(readback_);
+        destroy_buffer(spare_.vtx);
+        destroy_buffer(spare_.ubo);
+        destroy_buffer(spare_.staging);
+        if (spare_.dpool) vk_.DestroyDescriptorPool(dev_, spare_.dpool, nullptr);
+        if (spare_.fence) vk_.DestroyFence(dev_, spare_.fence, nullptr);
         if (vs_) vk_.DestroyShaderModule(dev_, vs_, nullptr);
         if (fs_) vk_.DestroyShaderModule(dev_, fs_, nullptr);
         if (dpool_) vk_.DestroyDescriptorPool(dev_, dpool_, nullptr);
@@ -304,6 +361,8 @@ void VkNvRenderer::close() {
     fence_ = VK_NULL_HANDLE;
     pool_ = VK_NULL_HANDLE;
     cmd_ = VK_NULL_HANDLE;
+    spare_ = Ctx{};
+    pending_ = false;
     if (own_) {
         if (vk_.DestroyDevice) vk_.DestroyDevice(dev_, nullptr);
         if (vk_.DestroyInstance) vk_.DestroyInstance(inst_, nullptr);
@@ -312,6 +371,8 @@ void VkNvRenderer::close() {
     inst_ = VK_NULL_HANDLE;
     queue_ = VK_NULL_HANDLE;
     ok_ = recording_ = false;
+    qlock_ = nullptr;
+    fatal_ = inject_ = VK_SUCCESS;
     pass_ = nullptr;
     pass_z_ = nullptr;
 }
@@ -417,6 +478,7 @@ void VkNvRenderer::destroy_image(Img& im) {
 
 bool VkNvRenderer::begin_cmd() {
     if (recording_) return true;
+    if (fatal_ != VK_SUCCESS) return false;
     VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
     bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
     vk_.ResetCommandBuffer(cmd_, 0);
@@ -518,8 +580,7 @@ VkNvRenderer::Img* VkNvRenderer::zeta(const NvSurface& s) {
     if (f == VK_FORMAT_UNDEFINED) return nullptr;
     auto it = zetas_.find(s.zeta_offset);
     if (it != zetas_.end() && (it->second.w != s.w || it->second.h != s.h || it->second.format != f)) {
-        submit_and_wait();
-        vk_.DeviceWaitIdle(dev_);
+        wait_idle();
         destroy_image(it->second);
         zetas_.erase(it);
         it = zetas_.end();
@@ -555,30 +616,67 @@ void VkNvRenderer::barrier(Img& im, VkImageLayout to) {
     im.layout = to;
 }
 
-bool VkNvRenderer::submit_and_wait() {
-    if (!recording_) return true;
-    end_pass();
-    VkResult r = vk_.EndCommandBuffer(cmd_);
-    recording_ = false;
-    if (r != VK_SUCCESS) return fail("vkEndCommandBuffer", r);
-    VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
-    si.commandBufferCount = 1;
-    si.pCommandBuffers = &cmd_;
-    vk_.ResetFences(dev_, 1, &fence_);
-    if ((r = vk_.QueueSubmit(queue_, 1, &si, fence_)) != VK_SUCCESS) return fail("vkQueueSubmit", r);
-    if ((r = vk_.WaitForFences(dev_, 1, &fence_, VK_TRUE, 5000000000ull)) != VK_SUCCESS) return fail("vkWaitForFences", r);
-    ++submits_;
+void VkNvRenderer::swap_ctx() {
+    std::swap(cmd_, spare_.cmd);
+    std::swap(fence_, spare_.fence);
+    std::swap(vtx_, spare_.vtx);
+    std::swap(ubo_, spare_.ubo);
+    std::swap(staging_, spare_.staging);
+    std::swap(dpool_, spare_.dpool);
+    std::swap(dsets_used_, spare_.dsets_used);
+    std::swap(pending_, spare_.pending);
+}
+
+void VkNvRenderer::reset_rings() {
     vtx_.used = ubo_.used = staging_.used = 0;
     vk_.ResetDescriptorPool(dev_, dpool_, 0);
     dsets_used_ = 0;
+}
+
+// Submits the recording context without waiting for it, then makes the other context current. Only that context's
+// previous submit is waited for (it is one submit older), so the CPU records the next batch while the GPU runs this one.
+bool VkNvRenderer::flush() {
+    if (recording_) {
+        end_pass();
+        VkResult r = vk_.EndCommandBuffer(cmd_);
+        recording_ = false;
+        if (r != VK_SUCCESS) return fail("vkEndCommandBuffer", r);
+        VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+        si.commandBufferCount = 1;
+        si.pCommandBuffers = &cmd_;
+        vk_.ResetFences(dev_, 1, &fence_);
+        if ((r = queue_submit(si, fence_)) != VK_SUCCESS) return fail("vkQueueSubmit", r);
+        pending_ = true;
+        ++submits_;
+        swap_ctx();
+    }
+    if (pending_) {
+        const VkResult r = vk_.WaitForFences(dev_, 1, &fence_, VK_TRUE, 5000000000ull);
+        if (r != VK_SUCCESS) return fail("vkWaitForFences", r == VK_TIMEOUT ? VK_ERROR_DEVICE_LOST : r);
+        pending_ = false;
+        reset_rings();
+    }
+    return true;
+}
+
+// Everything submitted so far is complete (before a readback or destroying an object the GPU may still use).
+bool VkNvRenderer::wait_idle() {
+    if (!flush()) return false;
+    if (spare_.pending) {
+        const VkResult r = vk_.WaitForFences(dev_, 1, &spare_.fence, VK_TRUE, 5000000000ull);
+        if (r != VK_SUCCESS) return fail("vkWaitForFences", r == VK_TIMEOUT ? VK_ERROR_DEVICE_LOST : r);
+        spare_.pending = false;
+        spare_.vtx.used = spare_.ubo.used = spare_.staging.used = 0;
+        vk_.ResetDescriptorPool(dev_, spare_.dpool, 0);
+        spare_.dsets_used = 0;
+    }
     return true;
 }
 
 VkNvRenderer::Img* VkNvRenderer::target(const NvSurface& s) {
     auto it = targets_.find(s.color_offset);
     if (it != targets_.end() && (it->second.w != s.w || it->second.h != s.h)) {
-        submit_and_wait();
-        vk_.DeviceWaitIdle(dev_);
+        wait_idle();
         destroy_image(it->second);
         targets_.erase(it);
         it = targets_.end();
@@ -732,7 +830,7 @@ VkNvRenderer::Img* VkNvRenderer::texture(const gfx::NvTexture& t) {
     VkDeviceSize bytes = 0;
     for (int l = 0; l < t.levels(); ++l) bytes += (t.level(l).size() + 15) & ~std::size_t(15);
     if (bytes > staging_.size) return nullptr;
-    if (staging_.used + bytes > staging_.size && !submit_and_wait()) return nullptr;
+    if (staging_.used + bytes > staging_.size && !flush()) return nullptr;
     Img im;
     if (!create_image(t.w, t.h, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, &im, kFormat, t.levels()))
         return nullptr;
@@ -790,12 +888,11 @@ void VkNvRenderer::draw_internal(const NvSurface& s, const NvDrawState& st, cons
     const VkDeviceSize vbytes = tris.size() * sizeof(NvVertex);
     if (vbytes > vtx_.size) return;
     if (vtx_.used + vbytes > vtx_.size || ubo_.used + kUberBytes + ubo_align_ > ubo_.size || dsets_used_ >= kMaxSets)
-        if (!submit_and_wait()) return;
+        if (!flush()) return;
     // Texture cache cap (crude; a real cache evicts by age, RENDERER.md §8). Trimmed here, before this draw looks up
     // its stages, so no Img* taken for an earlier stage of the same draw is destroyed under it.
     if (textures_.size() + 4 > kMaxTextures) {
-        if (!submit_and_wait()) return;
-        vk_.DeviceWaitIdle(dev_);
+        if (!wait_idle()) return;
         for (auto& x : textures_) destroy_image(x.second);
         textures_.clear();
     }
@@ -918,15 +1015,23 @@ void VkNvRenderer::clear_zs(const NvSurface& s, const IRect& rect, bool depth, f
     vk_.CmdClearAttachments(cmd_, 1, &ca, 1, &cr);
 }
 
-bool VkNvRenderer::snapshot(const NvSurface& s, GpuFrame* out) {
+bool VkNvRenderer::snapshot(const NvSurface& s, GpuFrame* out, VkImage avoid) {
     if (!ok_) return false;
     auto it = targets_.find(s.color_offset);
     if (it == targets_.end()) return false;
     Img& src = it->second;
-    Img& dst = present_[present_seq_ % kPresentImages];
+    std::size_t pick = present_seq_ % kPresentImages;
+    if (avoid && present_[pick].img == avoid) pick = (pick + 1) % kPresentImages;
+    Img& dst = present_[pick];
     if (dst.img && (dst.w != src.w || dst.h != src.h)) {
-        submit_and_wait();
-        vk_.DeviceWaitIdle(dev_);
+        // A consumer on the shared queue may still read the old image: the whole device goes idle first.
+        wait_idle();
+        if (qlock_) {
+            std::lock_guard<std::mutex> g(*qlock_);
+            vk_.DeviceWaitIdle(dev_);
+        } else {
+            vk_.DeviceWaitIdle(dev_);
+        }
         destroy_image(dst);
     }
     if (!dst.img && !create_image(src.w, src.h, VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT |
@@ -942,7 +1047,8 @@ bool VkNvRenderer::snapshot(const NvSurface& s, GpuFrame* out) {
     vk_.CmdCopyImage(cmd_, src.img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, dst.img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &cp);
     barrier(dst, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
     barrier(src, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
-    if (!submit_and_wait()) return false;
+    // Submitted, not waited for: the consumer's barrier on the same queue orders its blit after this copy.
+    if (!flush()) return false;
     out->image = dst.img;
     out->view = dst.view;
     out->format = dst.format;
@@ -980,7 +1086,7 @@ bool VkNvRenderer::read(const NvSurface& s, gfx::Image* out) {
 bool VkNvRenderer::copy_to_buffer(Img& im, gfx::Image* out) {
     const VkDeviceSize bytes = static_cast<VkDeviceSize>(im.w) * im.h * 4;
     if (readback_.size < bytes) {
-        submit_and_wait();
+        if (!wait_idle()) return false;
         if (readback_.buf) destroy_buffer(readback_);
         if (!create_buffer(bytes, VK_BUFFER_USAGE_TRANSFER_DST_BIT, &readback_)) return false;
     }
@@ -992,7 +1098,7 @@ bool VkNvRenderer::copy_to_buffer(Img& im, gfx::Image* out) {
     cp.imageExtent = {static_cast<std::uint32_t>(im.w), static_cast<std::uint32_t>(im.h), 1};
     vk_.CmdCopyImageToBuffer(cmd_, im.img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, readback_.buf, 1, &cp);
     if (im.fb) barrier(im, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);  // colour targets go back to rendering
-    if (!submit_and_wait()) return false;
+    if (!wait_idle()) return false;
     *out = gfx::Image(im.w, im.h);
     std::memcpy(out->rgba.data(), readback_.map, static_cast<std::size_t>(bytes));
     return true;
