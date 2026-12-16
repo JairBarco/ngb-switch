@@ -20,6 +20,18 @@ Performance page: frame-rate mode, V-Sync, performance overlay
 
 ![performance-en](performance-en.png)
 
+## overclock-en
+
+Performance page: opt-in Overclock (Mild chosen, remembered), heat/battery/stability warning
+
+![overclock-en](overclock-en.png)
+
+## overclock-es
+
+Performance page in Spanish: Overclock Mild chosen, not remembered
+
+![overclock-es](overclock-es.png)
+
 ## input-en
 
 Input page

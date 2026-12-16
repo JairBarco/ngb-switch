@@ -63,7 +63,7 @@ kshim/ob.cpp kshim/vfs.cpp kshim/exports.cpp kshim/kernel.cpp kshim/file_io.cpp 
 kshim/xcrypt.cpp kshim/dispatch.cpp kshim/binding.cpp kshim/io.cpp kshim/posix_vfs.cpp kshim/xbe_image.cpp sched/fiber.cpp
 sched/scheduler.cpp sched/trace.cpp sched/ngb_sched_c.cpp glue/sched_adapter.cpp glue/guest_seh.cpp glue/vblank.cpp
 devices/nv2a.cpp devices/ac97.cpp devices/apu.cpp devices/apu_mixer.cpp devices/apu_audio.cpp platform/adpcm_xbox.cpp
-platform/audio_mixer.cpp platform/audio_resample.cpp platform/audio_ring.cpp platform/audio_sink.cpp devices/stub_device.cpp devices/usb_ohci.cpp devices/xid_gamepad.cpp devices/xbox_devices.cpp platform/path_map.cpp platform/xbox_pad_bridge.cpp platform/input_map.cpp platform/input_script.cpp platform/mem/a64_ldst.cpp
+platform/audio_mixer.cpp platform/audio_resample.cpp platform/audio_ring.cpp platform/audio_sink.cpp devices/stub_device.cpp devices/usb_ohci.cpp devices/xid_gamepad.cpp devices/xbox_devices.cpp platform/path_map.cpp platform/xbox_pad_bridge.cpp platform/input_map.cpp platform/overclock.cpp platform/input_script.cpp platform/mem/a64_ldst.cpp
 platform/mem/mmio_bus.cpp platform/mem/mmio_fault.cpp platform/mem/posix_fault_host.cpp platform/mem/guest_space.cpp platform/mem/mem_budget.cpp"
 # zpack containers under game/ (ADR 0020, ADR 0030 (m)): ZpackVfs and its read-ahead when libzstd is found.
 zdef="" zlib=""

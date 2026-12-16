@@ -25,7 +25,7 @@ TEST(page_layout_and_defaults) {
     CHECK(find_item(g, Field::Aniso)->value == "4x");
     CHECK(find_item(g, Field::Shadows)->value == "Medium");
     CHECK(find_item(g, Field::ResScale)->value == "2.00x (960p)");
-    CHECK(m.items(Page::Performance).size() == 5);
+    CHECK(m.items(Page::Performance).size() == 9);
     CHECK(m.items(Page::Input).size() == 9);
     CHECK(m.items(Page::General).size() == 6);
     CHECK(m.items(Page::Save).size() == 5);
@@ -725,4 +725,110 @@ TEST(frame_hud_toggle_row_and_edit_profile_target) {
     m.set_value(Field::Quality, 2);
     CHECK(m.working().handheld.msaa == ngb::settings::MsaaMode::X2 && m.working().docked.msaa == ngb::settings::MsaaMode::Off);
     { auto r = m.items(); CHECK(find_item(r, Field::Quality)->policy == ApplyPolicy::Inactive); }
+}
+
+// ---- opt-in overclock (ADR2-Q6, founder 2026-12-16) -----------------------------------------------------------
+
+namespace {
+struct OcRig {
+    int calls = 0;
+    ngb::settings::OverclockProfile last = ngb::settings::OverclockProfile::Off;
+    bool ok = true;
+    void attach(Menu& m) {
+        m.hooks.overclock = [this](ngb::settings::OverclockProfile p, std::string* err) {
+            ++calls;
+            if (!ok) { *err = "refused"; return false; }
+            last = p;
+            return true;
+        };
+    }
+};
+}  // namespace
+
+TEST(overclock_row_is_off_and_untouched_on_open) {
+    OcRig rig;
+    Menu m = make();
+    rig.attach(m);
+    m.set_page(Page::Performance);
+    auto rows = m.items();
+    auto oc = find_item(rows, Field::Overclock);
+    CHECK(oc && oc->value == "Off (stock)" && oc->label == "Overclock (optional)");
+    CHECK(find_item(rows, Field::OcWarn1) && find_item(rows, Field::OcWarn1)->label.find("heat") != std::string::npos);
+    CHECK(find_item(rows, Field::OcWarn1)->label.find("battery") != std::string::npos);
+    CHECK(find_item(rows, Field::OcWarn1)->label.find("unstable") != std::string::npos);
+    CHECK(find_item(rows, Field::OcWarn2)->label.find("exit") != std::string::npos);
+    CHECK(rig.calls == 0 && m.overclock_active() == ngb::settings::OverclockProfile::Off);  // opening the menu applies nothing
+    CHECK(!m.dirty());
+}
+
+TEST(overclock_applies_only_on_selection_and_steps_through_profiles) {
+    OcRig rig;
+    Menu m = make();
+    rig.attach(m);
+    m.set_page(Page::Performance);
+    ovt::focus_field(m, Field::Overclock);
+    m.handle(Nav::Right);
+    CHECK(rig.calls == 1 && rig.last == ngb::settings::OverclockProfile::Mild);
+    CHECK(find_item(m.items(), Field::Overclock)->value == "Mild");
+    m.handle(Nav::Right);
+    CHECK(rig.last == ngb::settings::OverclockProfile::Boosted);
+    CHECK(m.status().find("Boosted") != std::string::npos);
+    m.handle(Nav::Reset);   // X: back to Off, stock clocks
+    CHECK(rig.last == ngb::settings::OverclockProfile::Off && m.overclock_active() == ngb::settings::OverclockProfile::Off);
+    CHECK(!m.dirty());      // not remembered: nothing to save
+    m.set_value(Field::Overclock, 1);
+    m.set_page(Page::Info);
+    bool shown = false;
+    for (const ItemView& r : m.items()) if (r.label == "Clocks" && r.value.find("overclock mild") != std::string::npos) shown = true;
+    CHECK(shown);
+}
+
+TEST(overclock_without_a_backend_is_refused_and_a_failure_keeps_off) {
+    Menu m = make();    // no hook
+    m.set_value(Field::Overclock, 2);
+    CHECK(m.overclock_active() == ngb::settings::OverclockProfile::Off && m.status() == "Not available in this build");
+    OcRig rig;
+    rig.ok = false;
+    rig.attach(m);
+    m.set_value(Field::Overclock, 1);
+    CHECK(rig.calls == 1 && m.overclock_active() == ngb::settings::OverclockProfile::Off);
+    CHECK(m.status() == "Overclock failed: refused");
+}
+
+TEST(overclock_is_persisted_only_when_remember_is_on) {
+    OcRig rig;
+    Recorder rec;
+    Menu m = make();
+    rig.attach(m);
+    rec.attach(m);
+    m.set_value(Field::Overclock, 1);
+    CHECK(!m.dirty() && m.working().overclock.profile == ngb::settings::OverclockProfile::Off);
+    m.set_value(Field::OverclockRemember, 1);   // now the choice in force is remembered
+    CHECK(m.dirty() && m.working().overclock.remember && m.working().overclock.profile == ngb::settings::OverclockProfile::Mild);
+    m.set_value(Field::Overclock, 2);
+    CHECK(m.working().overclock.profile == ngb::settings::OverclockProfile::Boosted);
+    m.set_page(Page::Save);
+    ovt::focus_field(m, Field::ActSave);
+    m.handle(Nav::Accept);
+    CHECK(rec.saves == 1 && rec.last_saved.overclock.remember && rec.last_saved.overclock.profile == ngb::settings::OverclockProfile::Boosted);
+    // The remembered profile is shown as a note and is not applied: a fresh menu starts Off with no hook call.
+    OcRig rig2;
+    Menu m2 = make(rec.last_saved);
+    rig2.attach(m2);
+    m2.set_page(Page::Performance);
+    CHECK(m2.overclock_active() == ngb::settings::OverclockProfile::Off && rig2.calls == 0);
+    auto rows = m2.items();
+    auto note = find_item(rows, Field::OcNote);
+    CHECK(note && note->label.find("boosted") != std::string::npos && note->label.find("not applied") != std::string::npos);
+    m2.set_value(Field::OverclockRemember, 0);   // turning remember off forgets it again
+    CHECK(m2.working().overclock.profile == ngb::settings::OverclockProfile::Off && !find_item(m2.items(), Field::OcNote));
+}
+
+TEST(overclock_released_by_the_session_updates_the_menu) {
+    OcRig rig;
+    Menu m = make();
+    rig.attach(m);
+    m.set_value(Field::Overclock, 1);
+    m.overclock_released();
+    CHECK(m.overclock_active() == ngb::settings::OverclockProfile::Off && m.status().find("restored") != std::string::npos);
 }
