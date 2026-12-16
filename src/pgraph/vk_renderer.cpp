@@ -348,7 +348,7 @@ void VkNvRenderer::destroy_buffer(Buffer& b) {
     b = Buffer{};
 }
 
-bool VkNvRenderer::create_image(int w, int h, VkImageUsageFlags usage, Img* im, VkFormat fmt) {
+bool VkNvRenderer::create_image(int w, int h, VkImageUsageFlags usage, Img* im, VkFormat fmt, int levels) {
     im->format = fmt;
     im->aspect = VK_IMAGE_ASPECT_COLOR_BIT;
     if (fmt == VK_FORMAT_D16_UNORM || fmt == VK_FORMAT_D32_SFLOAT) im->aspect = VK_IMAGE_ASPECT_DEPTH_BIT;
@@ -358,7 +358,7 @@ bool VkNvRenderer::create_image(int w, int h, VkImageUsageFlags usage, Img* im, 
     ii.imageType = VK_IMAGE_TYPE_2D;
     ii.format = fmt;
     ii.extent = {static_cast<std::uint32_t>(w), static_cast<std::uint32_t>(h), 1};
-    ii.mipLevels = 1;
+    ii.mipLevels = static_cast<std::uint32_t>(levels);
     ii.arrayLayers = 1;
     ii.samples = VK_SAMPLE_COUNT_1_BIT;
     ii.tiling = VK_IMAGE_TILING_OPTIMAL;
@@ -378,7 +378,7 @@ bool VkNvRenderer::create_image(int w, int h, VkImageUsageFlags usage, Img* im, 
     vi.image = im->img;
     vi.viewType = VK_IMAGE_VIEW_TYPE_2D;
     vi.format = fmt;
-    vi.subresourceRange = {im->aspect, 0, 1, 0, 1};
+    vi.subresourceRange = {im->aspect, 0, static_cast<std::uint32_t>(levels), 0, 1};
     if ((r = vk_.CreateImageView(dev_, &vi, nullptr, &im->view)) != VK_SUCCESS) return fail("vkCreateImageView", r);
     im->w = w;
     im->h = h;
@@ -548,7 +548,7 @@ void VkNvRenderer::barrier(Img& im, VkImageLayout to) {
     b.newLayout = to;
     b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
     b.image = im.img;
-    b.subresourceRange = {im.aspect, 0, 1, 0, 1};
+    b.subresourceRange = {im.aspect, 0, VK_REMAINING_MIP_LEVELS, 0, 1};
     vk_.CmdPipelineBarrier(cmd_, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, nullptr, 0,
                            nullptr, 1, &b);
     im.layout = to;
@@ -695,9 +695,11 @@ VkPipeline VkNvRenderer::pipeline(const PipeKey& k) {
     return p;
 }
 
-VkSampler VkNvRenderer::sampler(const gfx::NvTexStage& st) {
+VkSampler VkNvRenderer::sampler(const gfx::NvTexStage& st, int levels) {
+    const int max_lod = st.mip ? levels - 1 : 0;
     const std::uint32_t key = (st.mag_linear ? 1u : 0u) | (st.min_linear ? 2u : 0u) |
-                              static_cast<std::uint32_t>(st.wrap_u) << 4 | static_cast<std::uint32_t>(st.wrap_v) << 8;
+                              static_cast<std::uint32_t>(st.wrap_u) << 4 | static_cast<std::uint32_t>(st.wrap_v) << 8 |
+                              static_cast<std::uint32_t>(st.mip) << 12 | static_cast<std::uint32_t>(max_lod) << 16;
     auto it = samplers_.find(key);
     if (it != samplers_.end()) return it->second;
     auto mode = [](gfx::NvWrap w) {
@@ -709,14 +711,14 @@ VkSampler VkNvRenderer::sampler(const gfx::NvTexStage& st) {
         }
     };
     VkSamplerCreateInfo si{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
-    // The CPU reference uses the magnification filter everywhere; match it.
-    si.magFilter = si.minFilter = st.mag_linear ? VK_FILTER_LINEAR : VK_FILTER_NEAREST;
-    si.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
+    si.magFilter = st.mag_linear ? VK_FILTER_LINEAR : VK_FILTER_NEAREST;
+    si.minFilter = st.min_linear ? VK_FILTER_LINEAR : VK_FILTER_NEAREST;
+    si.mipmapMode = st.mip == 2 ? VK_SAMPLER_MIPMAP_MODE_LINEAR : VK_SAMPLER_MIPMAP_MODE_NEAREST;
     si.addressModeU = mode(st.wrap_u);
     si.addressModeV = mode(st.wrap_v);
     si.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
     si.borderColor = VK_BORDER_COLOR_FLOAT_TRANSPARENT_BLACK;
-    si.maxLod = 0.0f;
+    si.maxLod = static_cast<float>(max_lod);
     VkSampler s = VK_NULL_HANDLE;
     if (vk_.CreateSampler(dev_, &si, nullptr, &s) != VK_SUCCESS) return VK_NULL_HANDLE;
     samplers_.emplace(key, s);
@@ -726,22 +728,26 @@ VkSampler VkNvRenderer::sampler(const gfx::NvTexStage& st) {
 VkNvRenderer::Img* VkNvRenderer::texture(const gfx::NvTexture& t) {
     auto it = textures_.find(t.hash);
     if (it != textures_.end()) return &it->second;
-    const VkDeviceSize bytes = t.rgba.size();
+    VkDeviceSize bytes = 0;
+    for (int l = 0; l < t.levels(); ++l) bytes += (t.level(l).size() + 15) & ~std::size_t(15);
     if (bytes > staging_.size) return nullptr;
     if (staging_.used + bytes > staging_.size && !submit_and_wait()) return nullptr;
     Img im;
-    if (!create_image(t.w, t.h, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, &im)) return nullptr;
+    if (!create_image(t.w, t.h, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, &im, kFormat, t.levels()))
+        return nullptr;
     if (!begin_cmd()) return nullptr;
     end_pass();
-    const VkDeviceSize off = staging_.used;
-    std::memcpy(static_cast<std::uint8_t*>(staging_.map) + off, t.rgba.data(), bytes);
-    staging_.used = (off + bytes + 15) & ~VkDeviceSize(15);
     barrier(im, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
-    VkBufferImageCopy cp{};
-    cp.bufferOffset = off;
-    cp.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-    cp.imageExtent = {static_cast<std::uint32_t>(t.w), static_cast<std::uint32_t>(t.h), 1};
-    vk_.CmdCopyBufferToImage(cmd_, staging_.buf, im.img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &cp);
+    for (int l = 0; l < t.levels(); ++l) {
+        const VkDeviceSize off = staging_.used, n = t.level(l).size();
+        std::memcpy(static_cast<std::uint8_t*>(staging_.map) + off, t.level(l).data(), static_cast<std::size_t>(n));
+        staging_.used = (off + n + 15) & ~VkDeviceSize(15);
+        VkBufferImageCopy cp{};
+        cp.bufferOffset = off;
+        cp.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, static_cast<std::uint32_t>(l), 0, 1};
+        cp.imageExtent = {static_cast<std::uint32_t>(t.level_w(l)), static_cast<std::uint32_t>(t.level_h(l)), 1};
+        vk_.CmdCopyBufferToImage(cmd_, staging_.buf, im.img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &cp);
+    }
     barrier(im, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     return &textures_.emplace(t.hash, im).first->second;
 }
@@ -852,7 +858,8 @@ void VkNvRenderer::draw_internal(const NvSurface& s, const NvDrawState& st, cons
     w[0].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC;
     w[0].pBufferInfo = &ubi;
     for (int i = 0; i < 4; ++i) {
-        VkSampler smp = sampler(st.stages[static_cast<std::size_t>(i)]);
+        const gfx::NvTexStage& sst = st.stages[static_cast<std::size_t>(i)];
+        VkSampler smp = sampler(sst, tex[i] != &dummy_ && sst.tex ? sst.tex->levels() : 1);
         ii[i] = VkDescriptorImageInfo{smp, tex[i]->view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
         w[i + 1].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
         w[i + 1].dstSet = set;

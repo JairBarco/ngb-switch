@@ -371,4 +371,34 @@ TEST(oversized_texture_is_rejected_before_mapping) {
     CHECK(st.texture_failures > 0u);
 }
 
+TEST(mipmaps_and_yuv) {
+    ngbt_nv::Stream t = ngbt_nv::scene_mip_yuv();
+    NvCpuRenderer r;
+    Image img;
+    KelvinStats st;
+    CHECK(ngbt_nv::run(t, r, &img, &st));
+    CHECK_EQ(st.texture_failures, 0u);
+    CHECK_EQ(st.unsupported_features, 0u);
+    CHECK_EQ(int(img.px(9, 9)[0]), 0xE0);    // 1:1 -> level 0 (red)
+    CHECK_EQ(int(img.px(25, 5)[1]), 0xE0);   // 1:2 -> level 1 (green)
+    CHECK_EQ(int(img.px(35, 3)[2]), 0xE0);   // 1:4 -> level 2 (blue)
+    // YUY2 texel (0, 0): Y 82, U 90, V 240 -> BT.601: r = 1.164 * 66 + 1.596 * 112 = 255 (clamped), b = 0.
+    const std::uint8_t* p = img.px(3, 25);
+    CHECK_EQ(int(p[0]), 255);
+    CHECK_EQ(int(p[2]), 0);
+    p = img.px(15, 29);  // texel (3, 1): Y 235, U 128, V 128 -> white
+    CHECK(p[0] >= 254 && p[1] >= 254 && p[2] >= 254);
+}
+
+// YUY2 decodes texel pairs: an odd-width image needs its last pair whole, so the size covers it and a buffer one pair
+// short is refused (ASan would catch the 2-byte over-read otherwise).
+TEST(yuv_odd_width_reads_whole_pairs) {
+    CHECK_EQ(nv_tex_bytes(0x24, 3, 1, 8), std::size_t(8));
+    std::vector<std::uint8_t> exact(6, 128), out;  // 3 texels * 2 bytes: one pair short
+    CHECK(!nv_tex_decode(0x24, exact.data(), exact.size(), 3, 1, 8, &out));
+    std::vector<std::uint8_t> full(8, 128);
+    CHECK(nv_tex_decode(0x24, full.data(), full.size(), 3, 1, 8, &out));
+    CHECK_EQ(out.size(), std::size_t(12));
+}
+
 int main() { return ngbt::run_all("kelvin"); }

@@ -27,14 +27,15 @@ double wrap_coord(NvWrap w, double c, int n, bool* border) {
     return c;
 }
 
-Vec4 texel(const NvTexStage& st, int x, int y) {
+Vec4 texel(const NvTexStage& st, int lv, int x, int y) {
     const NvTexture& t = *st.tex;
+    const int tw = t.level_w(lv), th = t.level_h(lv);
     bool bx = false, by = false;
-    double cx = wrap_coord(st.wrap_u, x + 0.5, t.w, &bx), cy = wrap_coord(st.wrap_v, y + 0.5, t.h, &by);
+    double cx = wrap_coord(st.wrap_u, x + 0.5, tw, &bx), cy = wrap_coord(st.wrap_v, y + 0.5, th, &by);
     if (bx || by) return st.border;
-    const int ix = std::min(t.w - 1, std::max(0, static_cast<int>(std::floor(cx))));
-    const int iy = std::min(t.h - 1, std::max(0, static_cast<int>(std::floor(cy))));
-    const std::uint8_t* p = &t.rgba[(static_cast<std::size_t>(iy) * t.w + ix) * 4];
+    const int ix = std::min(tw - 1, std::max(0, static_cast<int>(std::floor(cx))));
+    const int iy = std::min(th - 1, std::max(0, static_cast<int>(std::floor(cy))));
+    const std::uint8_t* p = &t.level(lv)[(static_cast<std::size_t>(iy) * tw + ix) * 4];
     return Vec4{p[0] / 255.0, p[1] / 255.0, p[2] / 255.0, p[3] / 255.0};
 }
 
@@ -64,25 +65,36 @@ double factor(std::uint32_t f, const Vec4& s, const Vec4& d, const Vec4& k, int 
 
 bool nv_format_has_alpha(unsigned f) { return f == 0x08 || f == 0x06 || f == 0x07; }
 
-Vec4 nv_sample(const NvTexStage& st, double s, double t, double q) {
+Vec4 nv_sample(const NvTexStage& st, double s, double t, double q, double lod) {
     if (st.mode == NvTexMode::None) return Vec4{0, 0, 0, 1};
     if (st.mode == NvTexMode::PassThru) return Vec4{clamp01(s), clamp01(t), 0, 1};  // (U) r,g = s,t
     if (!st.tex || st.tex->w <= 0 || st.tex->h <= 0) return Vec4{0, 0, 0, 1};
     if (q != 0) { s /= q; t /= q; }
     const NvTexture& tx = *st.tex;
-    double u = st.unnormalized ? s : s * tx.w;
-    double v = st.unnormalized ? t : t * tx.h;
-    // Magnification vs minification is not tracked per pixel here: use the magnification filter.
-    if (!st.mag_linear) return texel(st, static_cast<int>(std::floor(u)), static_cast<int>(std::floor(v)));
-    u -= 0.5;
-    v -= 0.5;
-    const int x0 = static_cast<int>(std::floor(u)), y0 = static_cast<int>(std::floor(v));
-    const double fx = u - x0, fy = v - y0;
-    const Vec4 a = texel(st, x0, y0), b = texel(st, x0 + 1, y0), c = texel(st, x0, y0 + 1), d = texel(st, x0 + 1, y0 + 1);
     auto mix = [](const Vec4& p, const Vec4& q2, double f) {
         return Vec4{p.r + (q2.r - p.r) * f, p.g + (q2.g - p.g) * f, p.b + (q2.b - p.b) * f, p.a + (q2.a - p.a) * f};
     };
-    return mix(mix(a, b, fx), mix(c, d, fx), fy);
+    // Vulkan's selection: lod <= 0 magnifies (level 0, mag filter); above, the min filter on level round(lod)
+    // (nearest) or between floor and floor + 1 (linear), clamped to the chain.
+    auto at_level = [&](int lv, bool linear) {
+        const double su = st.unnormalized ? s / tx.w : s, sv = st.unnormalized ? t / tx.h : t;
+        double u = su * tx.level_w(lv), v = sv * tx.level_h(lv);
+        if (!linear) return texel(st, lv, static_cast<int>(std::floor(u)), static_cast<int>(std::floor(v)));
+        u -= 0.5;
+        v -= 0.5;
+        const int x0 = static_cast<int>(std::floor(u)), y0 = static_cast<int>(std::floor(v));
+        const double fx = u - x0, fy = v - y0;
+        const Vec4 a = texel(st, lv, x0, y0), b = texel(st, lv, x0 + 1, y0), c = texel(st, lv, x0, y0 + 1),
+                   d = texel(st, lv, x0 + 1, y0 + 1);
+        return mix(mix(a, b, fx), mix(c, d, fx), fy);
+    };
+    const int top = st.mip ? tx.levels() - 1 : 0;
+    if (lod <= 0 || !std::isfinite(lod)) return at_level(0, st.mag_linear);
+    if (st.mip == 0 || top == 0) return at_level(0, st.min_linear);
+    const double l = std::min(lod, static_cast<double>(top));
+    if (st.mip == 1) return at_level(std::min(top, static_cast<int>(std::floor(l + 0.5))), st.min_linear);
+    const int l0 = static_cast<int>(std::floor(l)), l1 = std::min(top, l0 + 1);
+    return mix(at_level(l0, st.min_linear), at_level(l1, st.min_linear), l - l0);
 }
 
 NvCpuRenderer::Target& NvCpuRenderer::target(const NvSurface& s) {
@@ -293,9 +305,45 @@ void NvCpuRenderer::raster_tri(const NvSurface& s, const NvDrawState& st, const 
                 CombinerInputs in;
                 in.v0 = vec([](const NvVertex& q) { return q.v0; });
                 in.v1 = vec([](const NvVertex& q) { return q.v1; });
+                // Texture LOD from the texel footprint of a one-pixel step in x and y (perspective-correct
+                // coordinates evaluated at the neighbouring pixel centres; a GPU uses 2x2 quads, so the LOD can
+                // differ slightly: goldens keep sampling away from level transitions).
+                auto tc_at = [&](double qx, double qy, int k) {
+                    double ww[3], ll[3], sm = 0;
+                    for (int e = 0; e < 3; ++e) {
+                        const int a = o[(e + 1) % 3], b = o[(e + 2) % 3];
+                        ww[e] = (sx[b] - sx[a]) * (qy - sy[a]) - (sy[b] - sy[a]) * (qx - sx[a]);
+                        ll[e] = ww[e] / area * iw[o[e]];
+                        sm += ll[e];
+                    }
+                    Vec4 r;
+                    double* rr[4] = {&r.r, &r.g, &r.b, &r.a};
+                    for (int c = 0; c < 4; ++c) {
+                        double acc = 0;
+                        for (int e = 0; e < 3; ++e) acc += ll[e] / sm * v[o[e]]->t[k][c];
+                        *rr[c] = acc;
+                    }
+                    return r;
+                };
                 for (int k = 0; k < 4; ++k) {
+                    const NvTexStage& ts = st.stages[static_cast<std::size_t>(k)];
                     const Vec4 tc = vec([k](const NvVertex& q) { return q.t[k]; });
-                    in.t[k] = nv_sample(st.stages[static_cast<std::size_t>(k)], tc.r, tc.g, tc.a);
+                    double lod = 0;
+                    if (ts.tex && ts.mode == NvTexMode::Project2D) {
+                        const Vec4 tx1 = tc_at(px + 1, py, k), ty1 = tc_at(px, py + 1, k);
+                        auto uv = [&](const Vec4& c) {
+                            const double qq = c.a != 0 ? c.a : 1.0;
+                            const double su = c.r / qq, sv = c.g / qq;
+                            return std::pair<double, double>{ts.unnormalized ? su : su * ts.tex->w,
+                                                             ts.unnormalized ? sv : sv * ts.tex->h};
+                        };
+                        const auto p0 = uv(tc), px1 = uv(tx1), py1 = uv(ty1);
+                        const double dx = std::hypot(px1.first - p0.first, px1.second - p0.second);
+                        const double dy = std::hypot(py1.first - p0.first, py1.second - p0.second);
+                        const double m = std::max(dx, dy);
+                        lod = m > 0 ? std::log2(m) : -1.0;
+                    }
+                    in.t[k] = nv_sample(ts, tc.r, tc.g, tc.a, lod);
                 }
                 double fog = 0;
                 for (int e = 0; e < 3; ++e) fog += l[e] * v[o[e]]->fog;

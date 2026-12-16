@@ -93,3 +93,14 @@ Measured on the local host harness (counts only; frames stay under `~/ngb-local`
 - **Vertex programs stay on the CPU for now (GFX-12):** the host summary times the render thread; on the local run the
   transform (vertex fetch + interpreter) was about 20% of the draw path, behind draw-state building. Revisit when a
   3D scene shows the transform dominating.
+
+## Amendment 3: slice 2c (2026-12-15, standing policy)
+
+- **Mipmaps and filtering:** the level count in `SET_TEXTURE_FORMAT` bits 16-19 decodes the whole chain (levels follow
+  level 0, each half the size); the min filter's mip modes (nearest level, linear between levels) and the separate
+  min/mag filters reach the Vulkan sampler. The CPU reference computes the LOD from the texel footprint of one-pixel
+  steps and selects levels as Vulkan does (lod <= 0 magnifies). LOD bias and the LOD clamps are not applied yet.
+- **YUV:** linear `CR8YB8CB8YA8` and `YB8CR8YA8CB8` decode as YUY2 and UYVY with BT.601 limited-range maths
+  (unverified against the hardware).
+- Still unsupported and counted: cube maps, 3D textures, G8B8/R8B8/R6G5B5, depth and 16-bit luminance textures,
+  custom border colours (Vulkan border is transparent black), the convolution filter, FF lighting.

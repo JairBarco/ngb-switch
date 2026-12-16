@@ -12,7 +12,7 @@
 // Slice 2: one depth/stencil image per zeta surface (keyed by zeta offset; D16 for Z16, D24S8 or D32S8 for Z24S8,
 // whichever the device supports), a second render pass with the depth attachment, depth/stencil/cull state in the
 // pipeline key, the alpha test in the fragment shader (push constants). Not implemented yet: custom border colours,
-// MSAA, mipmaps.
+// MSAA. Mipmapped textures upload their whole chain; the sampler takes the stage's min/mag/mip filters.
 #pragma once
 #define VK_NO_PROTOTYPES
 #include <vulkan/vulkan.h>
@@ -87,7 +87,7 @@ private:
     bool init_common();
     bool create_buffer(VkDeviceSize size, VkBufferUsageFlags usage, Buffer* b);
     void destroy_buffer(Buffer& b);
-    bool create_image(int w, int h, VkImageUsageFlags usage, Img* im, VkFormat fmt = VK_FORMAT_R8G8B8A8_UNORM);
+    bool create_image(int w, int h, VkImageUsageFlags usage, Img* im, VkFormat fmt = VK_FORMAT_R8G8B8A8_UNORM, int levels = 1);
     void destroy_image(Img& im);
     std::uint32_t memory_type(std::uint32_t bits, VkMemoryPropertyFlags want);
     Img* target(const gfx::NvSurface& s);
@@ -95,7 +95,7 @@ private:
     VkFormat zeta_vk_format(unsigned zeta_format) const;
     bool begin_pass(Img* tgt, Img* z);
     VkPipeline pipeline(const PipeKey& k);
-    VkSampler sampler(const gfx::NvTexStage& st);
+    VkSampler sampler(const gfx::NvTexStage& st, int levels);
     Img* texture(const gfx::NvTexture& t);
     bool begin_cmd();
     void end_pass();
