@@ -22,11 +22,13 @@ add_library(ngb_platform STATIC
   src/platform/adpcm_xbox.cpp src/platform/applet_state.cpp src/platform/atomic_save.cpp
   src/platform/audio_mixer.cpp src/platform/audio_resample.cpp src/platform/audio_ring.cpp
   src/platform/diag_report.cpp src/platform/input_map.cpp src/platform/json_writer.cpp
-  src/platform/log_format.cpp src/platform/path_map.cpp src/platform/spin.cpp)
+  src/platform/log_format.cpp src/platform/path_map.cpp src/platform/spin.cpp
+  src/platform/xbox_pad_bridge.cpp)
+target_sources(ngb_platform PRIVATE src/platform/input_script.cpp)
 target_include_directories(ngb_platform PUBLIC src/platform)
 target_compile_options(ngb_platform PRIVATE -Wall -Wextra -Wpedantic)
 target_link_libraries(ngb_platform PUBLIC ngb_settings)
-foreach(t input audio adpcm paths save applet diag)
+foreach(t input audio adpcm paths save applet diag input_script)
   add_executable(platform_${t}_test tests/platform/test_${t}.cpp)
   target_link_libraries(platform_${t}_test PRIVATE ngb_platform Threads::Threads)
   target_compile_options(platform_${t}_test PRIVATE -Wall -Wextra)
@@ -94,11 +96,12 @@ add_test(NAME perf_guest_mem_fast COMMAND perf_guest_mem_fast_test)
 
 # --- Xbox MMIO devices on the ADR 0018 bus: NV2A, APU and AC97 (docs/architecture/RENDERER.md section 18).
 #     `make -C src/devices test` runs the same tests under ASan/UBSan; devices_real takes real faults on arm64. ---
-add_library(ngb_devices STATIC src/devices/nv2a.cpp src/devices/ac97.cpp src/devices/apu.cpp src/devices/stub_device.cpp src/devices/xbox_devices.cpp)
-target_include_directories(ngb_devices PUBLIC src/devices)
+add_library(ngb_devices STATIC src/devices/nv2a.cpp src/devices/ac97.cpp src/devices/apu.cpp src/devices/stub_device.cpp src/devices/usb_ohci.cpp src/devices/xid_gamepad.cpp src/devices/xbox_devices.cpp)
+target_include_directories(ngb_devices PUBLIC src/devices src/platform)
+target_link_libraries(ngb_devices PUBLIC ngb_platform)
 target_compile_options(ngb_devices PRIVATE -Wall -Wextra -Wpedantic)
 target_link_libraries(ngb_devices PUBLIC ngb_mem)
-foreach(t devices devices_pfifo devices_real devices_kshim)
+foreach(t devices devices_pfifo devices_real devices_kshim devices_usb)
   add_executable(${t}_test tests/devices/test_${t}.cpp)
   target_compile_definitions(${t}_test PRIVATE NGB_TEST_NAME="${t}")
   target_link_libraries(${t}_test PRIVATE ngb_devices Threads::Threads)

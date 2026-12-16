@@ -622,6 +622,8 @@ uint32_t SchedAdapter::bus_level(dev::IrqSource src) {
         case dev::IrqSource::Nv2a: return 3;  // "GPU", IRQ 3
         case dev::IrqSource::Apu: return 5;   // "APU", IRQ 5
         case dev::IrqSource::Ac97: return 6;  // "ACI", IRQ 6
+        case dev::IrqSource::Usb0: return 1;  // "USB0", IRQ 1 (same table; HalGetInterruptVector(1) on the harness)
+        case dev::IrqSource::Usb1: return 9;  // "USB1", IRQ 9 (same table, (1); unverified)
         default: return kshim::Kernel::kMaxBusLevel + 1;  // no line
     }
 }

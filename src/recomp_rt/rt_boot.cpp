@@ -23,7 +23,10 @@
 #include "vblank.hpp"
 #include "scheduler.hpp"
 #include "xbe_image.hpp"
+#include "usb_ohci.hpp"
 #include "xbox_devices.hpp"
+#include "xbox_pad_bridge.hpp"
+#include "xid_gamepad.hpp"
 
 namespace ngb::boot {
 
@@ -47,9 +50,11 @@ struct Runtime {
     std::unique_ptr<kshim::Kernel> kernel;
     mem::MmioBus bus;
     dev::XboxDevices devices;
-    // USB host controllers (OHCI): 0xFED00000 and 0xFED08000, 4 KiB each (xboxdevwiki "Memory", unverified). Not
-    // modelled: register storage only, so XAPI's USB start-up is served and logged instead of faulting.
-    dev::StubDevice usb0{dev::IrqSource::Count, 0x1000}, usb1{dev::IrqSource::Count, 0x1000};
+    // USB host controllers (OHCI): 0xFED00000 and 0xFED08000, 4 KiB each (xboxdevwiki "Memory", unverified), with
+    // XID gamepads on USB0's root ports (usb_ohci.hpp, xid_gamepad.hpp).
+    dev::OhciController usb0{dev::IrqSource::Usb0}, usb1{dev::IrqSource::Usb1};
+    std::unique_ptr<dev::XidGamepad> pads[4];
+    int64_t usb_last_ns = 0;
     std::unique_ptr<mem::ExceptionSlotPool> pool;
     mem::FaultLog fault_log;
     std::unique_ptr<glue::VblankSource> vblank;
@@ -131,6 +136,23 @@ std::string end_name(sched::RunResult r) {
 }  // namespace
 
 static std::string nv2a_summary(const dev::Nv2a& n, const dev::MethodRecorder& m);
+
+// USB counts (shareable): controller activity, enumeration and gamepad reports.
+static std::string usb_summary() {
+    const dev::OhciController::Stats& a = g->usb0.stats();
+    uint64_t reports = 0, configured = 0;
+    for (const auto& p : g->pads)
+        if (p) reports += p->reports(), configured += p->configured() ? 1 : 0;
+    char b[256];
+    std::snprintf(b, sizeof b,
+                  "usb: frames=%llu tds=%llu setups=%llu stalls=%llu naks=%llu writebacks=%llu pads_configured=%llu "
+                  "pad_reports=%llu hcfs=%u",
+                  (unsigned long long)a.frames, (unsigned long long)a.tds, (unsigned long long)a.setups,
+                  (unsigned long long)a.stalls, (unsigned long long)a.naks, (unsigned long long)a.writebacks,
+                  (unsigned long long)configured, (unsigned long long)reports,
+                  (g->usb0.reg(dev::OhciController::HcControl) >> 6) & 3);
+    return b;
+}
 
 #if defined(NGB_PERF) && NGB_PERF > 0
 // NGB_PERF_FLAT=1 (measurement only): build the generated flat indirect-call table (recomp_dispatch_init in the
@@ -289,7 +311,33 @@ int run(const BootOptions& opt, BootReport& rep) {
     }});
     rt->devices.nv2a.set_method_sink(&rt->nv2a_methods);
     rt->vblank.reset(new glue::VblankSource(*rt->sched, rt->devices.nv2a));
-    rt->vblank->set_on_vblank([](void* d) { static_cast<dev::XboxDevices*>(d)->apu.frame(); }, &rt->devices);
+    // Gamepads: controller port p on USB0 root port kPadRootPort[p] (xemu's default xbox machine wiring: players 1-4
+    // on root ports 3, 4, 1, 2; one source, unverified). Port 1 always has a pad (neutral without a source); ports
+    // 2-4 only when the source reports them connected at boot.
+    {
+        static const unsigned kPadRootPort[4] = {2, 3, 0, 1};
+        platform::IXboxPadSource* src = opt.pads ? opt.pads : platform::pad_source();
+        for (unsigned p = 0; p < 4; ++p) {
+            if (p > 0 && !(src && src->read(static_cast<int>(p)).connected)) continue;
+            rt->pads[p].reset(new dev::XidGamepad(p, src));
+            rt->usb0.attach(kPadRootPort[p], rt->pads[p].get());
+        }
+        rt->usb0.set_ram(ram);
+        rt->usb1.set_ram(ram);
+        rt->usb0.set_irq_sink(&rt->adapter->irq_sink());
+        rt->usb1.set_irq_sink(&rt->adapter->irq_sink());
+    }
+    // Per-vblank device service: the APU mailbox, and the USB frames (1 ms each) since the last vblank.
+    rt->vblank->set_on_vblank([](void*) {
+        g->devices.apu.frame();
+        const int64_t now = g->sched->now_ns();
+        int64_t frames = (now - g->usb_last_ns) / 1000000;
+        if (frames <= 0) return;
+        g->usb_last_ns += frames * 1000000;
+        if (frames > 64) frames = 64;  // after a long stall, do not replay seconds of frames at once
+        g->usb0.tick(static_cast<unsigned>(frames));
+        g->usb1.tick(static_cast<unsigned>(frames));
+    }, nullptr);
     if (opt.fault_handler && rep.guest_space && mem::posix::supported()) {
         rt->pool.reset(new mem::ExceptionSlotPool(8, 16 * 1024));
         mem::GuestWindow w;
@@ -365,7 +413,8 @@ int run(const BootOptions& opt, BootReport& rep) {
     rep.nv2a_kicks = rt->devices.nv2a.stats().kicks;
     rep.nv2a = nv2a_summary(rt->devices.nv2a, rt->nv2a_methods);
     rep.mmio_faults = rt->fault_log.total();
-    rep.usb_accesses = rt->usb0.reads() + rt->usb0.writes() + rt->usb1.reads() + rt->usb1.writes();
+    rep.usb_accesses = rt->usb0.stats().reads + rt->usb0.stats().writes + rt->usb1.stats().reads + rt->usb1.stats().writes;
+    rep.usb = usb_summary();
     ngb_rt_stats st;
     ngb_rt_get_stats(&st);
     rep.icall_misses = st.icall_fail + st.icall_not_code;
@@ -391,6 +440,8 @@ static std::string nv2a_summary(const dev::Nv2a& n, const dev::MethodRecorder& m
                   (unsigned long long)st.unmodelled);
     return b;
 }
+
+int64_t guest_ms() { return g && g->sched ? g->sched->now_ns() / 1000000 : 0; }
 
 std::string live_summary() {
     if (!g) return "no boot running";
@@ -440,9 +491,25 @@ std::string live_summary() {
     }
     // Newest register accesses of the audio and USB devices, with values (newest first).
     const std::pair<const char*, const dev::AccessLog*> logs[] = {{"apu", &g->devices.apu.regs().log()},
-                                                                    {"ac97", &g->devices.ac97.log()},
-                                                                    {"usb0", &g->usb0.log()},
-                                                                    {"usb1", &g->usb1.log()}};
+                                                                    {"ac97", &g->devices.ac97.log()}};
+    s += usb_summary() + "\n";
+    for (const auto& p : g->pads) {
+        if (!p) continue;
+        uint8_t su[16][8];
+        const unsigned m = p->setups(su);
+        for (unsigned i = 0; i < m; ++i) {
+            std::snprintf(b, sizeof b, "  pad setup %02x %02x %02x%02x %02x%02x %02x%02x\n", su[i][0], su[i][1], su[i][3],
+                          su[i][2], su[i][5], su[i][4], su[i][7], su[i][6]);
+            s += b;
+        }
+    }
+    {
+        const dev::OhciController& u = g->usb0;
+        std::snprintf(b, sizeof b, "  usb0 control %08x status %08x enable %08x ports %08x %08x %08x %08x\n",
+                      u.reg(dev::OhciController::HcControl), u.reg(dev::OhciController::HcInterruptStatus),
+                      u.reg(dev::OhciController::HcInterruptEnable), u.reg(0x54), u.reg(0x58), u.reg(0x5C), u.reg(0x60));
+        s += b;
+    }
     for (const auto& l : logs) {
         dev::AccessRecord ar[12];
         const unsigned m = l.second->snapshot(ar, 12);
@@ -479,6 +546,7 @@ std::string format_report(const BootReport& r) {
                   (long long)(r.guest_ns / 1000000));
     std::string s = b;
     if (!r.nv2a.empty()) s += "\n" + r.nv2a.substr(0, r.nv2a.size() - 1);
+    if (!r.usb.empty()) s += "\n" + r.usb;
     if (!r.perf.empty()) s += "\n" + r.perf;
     s += "\nexports reached:";
     for (const auto& n : r.exports_reached) s += " " + n;

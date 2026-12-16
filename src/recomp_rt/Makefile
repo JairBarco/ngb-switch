@@ -27,18 +27,18 @@ G := ../glue
 D := ../devices
 M := ../platform/mem
 INC := -I. -I$(K) -I$(F) -I../../tests
-BOOT_INC := $(INC) -I$(S) -I$(G) -I$(D) -I$(M)
+BOOT_INC := $(INC) -I$(S) -I$(G) -I$(D) -I$(M) -I$(P)
 
 KSHIM_SRC := diag.cpp guest_mem.cpp mm.cpp pool.cpp ob.cpp vfs.cpp exports.cpp kernel.cpp file_io.cpp ke.cpp rtl.cpp \
              hal.cpp xcrypt.cpp dispatch.cpp binding.cpp io.cpp sched_stub.cpp
 BOOT_SRC := $(S)/fiber.cpp $(S)/scheduler.cpp $(S)/trace.cpp $(S)/ngb_sched_c.cpp $(G)/sched_adapter.cpp \
-            $(G)/guest_seh.cpp $(G)/vblank.cpp $(D)/nv2a.cpp $(D)/ac97.cpp $(D)/apu.cpp $(D)/stub_device.cpp $(D)/xbox_devices.cpp \
+            $(G)/guest_seh.cpp $(G)/vblank.cpp $(D)/nv2a.cpp $(D)/ac97.cpp $(D)/apu.cpp $(D)/stub_device.cpp $(P)/xbox_pad_bridge.cpp $(P)/input_map.cpp $(D)/usb_ohci.cpp $(D)/xid_gamepad.cpp $(D)/xbox_devices.cpp \
             $(M)/a64_ldst.cpp $(M)/mmio_bus.cpp $(M)/mmio_fault.cpp $(M)/posix_fault_host.cpp $(M)/guest_space.cpp \
             $(K)/posix_vfs.cpp $(K)/xbe_image.cpp rt_fibers.cpp rt_boot.cpp
 # The fiber backend and the XAPI fiber runtime are part of every test (the fixture's SwitchToFiber wrapper calls it).
 FIBER_OBJ := $(BUILD)/obj/boot_fiber.o $(BUILD)/obj/boot_rt_fibers.o
 BOOT_OBJ := $(filter-out $(FIBER_OBJ),$(patsubst %.cpp,$(BUILD)/obj/boot_%.o,$(notdir $(BOOT_SRC))))
-vpath %.cpp $(S) $(G) $(D) $(M) $(K)
+vpath %.cpp $(S) $(G) $(D) $(M) $(K) $(P)
 HDR := ngb_rt.h ngb_perf.h $(wildcard $(K)/*.hpp $(K)/*.h) $(K)/exports.def $(F)/fixture_types.h
 OBJ := $(patsubst %.cpp,$(BUILD)/obj/kshim_%.o,$(KSHIM_SRC)) $(BUILD)/obj/path_map.o $(BUILD)/obj/rt_runtime.o \
        $(BUILD)/obj/rt_gen_bridge.o $(BUILD)/obj/fixture_prog.o $(BUILD)/obj/fixture_tables.o $(FIBER_OBJ)
