@@ -23,7 +23,13 @@ Meta meta_of(Field f) {
         case Field::Bloom: case Field::PostProcessing: case Field::Widescreen: case Field::VSync:
         case Field::Hud: case Field::InvertY: case Field::LowerDetail:
             return {ItemKind::Toggle, 0, 1, 1};
-        case Field::Layout: return {ItemKind::Choice, 0, 1, 1};
+        case Field::Layout: return {ItemKind::Choice, 0, 3, 1};
+        case Field::FrameHud: return {ItemKind::Toggle, 0, 1, 1};
+        case Field::Quality: return {ItemKind::Choice, 0, 4, 1};
+        case Field::MapA: case Field::MapB: case Field::MapX: case Field::MapY: case Field::MapBlack: case Field::MapWhite:
+        case Field::MapStart: case Field::MapBack: case Field::MapLT: case Field::MapRT: case Field::MapLThumb: case Field::MapRThumb:
+            return {ItemKind::Choice, 0, 11, 1};
+        case Field::ActResetCustom: return {ItemKind::Action, 0, 0, 1};
         case Field::DeadzoneLeft: case Field::DeadzoneRight: return {ItemKind::Number, 0, 90, 5};   // schema 0.0-0.9
         case Field::Rumble: return {ItemKind::Number, 0, 100, 10};                                    // schema 0-100
         case Field::MasterVolume: return {ItemKind::Number, 0, 100, 5};                               // schema 0-100
@@ -41,6 +47,10 @@ Meta meta_of(Field f) {
     }
 }
 
+XboxInput map_input(Field f) { return static_cast<XboxInput>(static_cast<int>(f) - static_cast<int>(Field::MapA)); }
+const char* const kXboxLabel[kControlCount] = {"Xbox A", "Xbox B", "Xbox X", "Xbox Y", "Black", "White", "Start", "Back", "LT", "RT", "L3 (stick)", "R3 (stick)"};
+const char* const kSwitchLabel[kControlCount] = {"A", "B", "X", "Y", "L", "R", "ZL", "ZR", "+", "-", "L stick", "R stick"};
+
 bool is_profile_field(Field f) { return f >= Field::ResPreset && f <= Field::LowerDetail; }
 
 Str label_of(Field f) {
@@ -52,6 +62,9 @@ Str label_of(Field f) {
         case Field::LargeText: return Str::LargeText;
         case Field::HighContrast: return Str::HighContrast;
         case Field::Layout: return Str::Layout;
+        case Field::FrameHud: return Str::FrameHud;
+        case Field::Quality: return Str::Quality;
+        case Field::ActResetCustom: return Str::ActResetCustom;
         case Field::DeadzoneLeft: return Str::DeadzoneLeft;
         case Field::DeadzoneRight: return Str::DeadzoneRight;
         case Field::Rumble: return Str::Rumble;
@@ -96,8 +109,9 @@ const std::vector<Menu::Slot>& Menu::slots() {
         std::vector<Slot> r;
         for (Field f : {Field::Language, Field::GameLanguage, Field::ProfileSelect, Field::PerfOverlay, Field::LargeText, Field::HighContrast,
                         Field::Layout, Field::DeadzoneLeft, Field::DeadzoneRight, Field::Rumble, Field::Hud,
-                        Field::MasterVolume, Field::CameraSens, Field::InvertY})
+                        Field::MasterVolume, Field::CameraSens, Field::InvertY, Field::FrameHud})
             r.push_back({f, 0});
+        for (int i = 0; i < kControlCount; ++i) r.push_back({static_cast<Field>(static_cast<int>(Field::MapA) + i), 0});
         for (int p = 0; p < 2; ++p)
             for (Field f : {Field::ResPreset, Field::ResScale, Field::Aniso, Field::Shadows, Field::Bloom,
                             Field::PostProcessing, Field::Widescreen, Field::FpsMode, Field::VSync, Field::Msaa,
@@ -135,7 +149,8 @@ int Menu::get(const Settings& s, Slot sl) const {
         case Field::PerfOverlay: return s.general.performance_overlay;
         case Field::LargeText: return s.general.overlay_large_text;
         case Field::HighContrast: return s.general.overlay_high_contrast;
-        case Field::Layout: return static_cast<int>(s.input.layout);
+        case Field::Layout: return static_cast<int>(s.input.layout_preset);
+        case Field::FrameHud: return s.general.frame_time_hud;
         case Field::DeadzoneLeft: return round100(s.input.deadzone_left);
         case Field::DeadzoneRight: return round100(s.input.deadzone_right);
         case Field::Rumble: return s.input.rumble_strength;
@@ -143,6 +158,9 @@ int Menu::get(const Settings& s, Slot sl) const {
         case Field::MasterVolume: return s.audio.master_volume;
         case Field::CameraSens: return s.input.camera_sensitivity;
         case Field::InvertY: return s.input.invert_camera_y;
+        case Field::MapA: case Field::MapB: case Field::MapX: case Field::MapY: case Field::MapBlack: case Field::MapWhite:
+        case Field::MapStart: case Field::MapBack: case Field::MapLT: case Field::MapRT: case Field::MapLThumb: case Field::MapRThumb:
+            return static_cast<int>(s.input.custom[map_input(sl.f)]);
         case Field::ResPreset: return static_cast<int>(g.resolution_preset);
         case Field::ResScale: return round100(g.resolution_scale);
         case Field::Aniso: {
@@ -172,7 +190,15 @@ void Menu::put(Settings& s, Slot sl, int v) const {
         case Field::PerfOverlay: s.general.performance_overlay = v != 0; break;
         case Field::LargeText: s.general.overlay_large_text = v != 0; break;
         case Field::HighContrast: s.general.overlay_high_contrast = v != 0; break;
-        case Field::Layout: s.input.layout = static_cast<ControllerLayout>(v); break;
+        case Field::Layout:
+            s.input.layout_preset = static_cast<ControllerPreset>(std::clamp(v, 0, 3));
+            s.input.layout = s.input.layout_preset == ControllerPreset::Switch ? ControllerLayout::NintendoLabel : ControllerLayout::XboxPosition;
+            break;
+        case Field::FrameHud: s.general.frame_time_hud = v != 0; break;
+        case Field::MapA: case Field::MapB: case Field::MapX: case Field::MapY: case Field::MapBlack: case Field::MapWhite:
+        case Field::MapStart: case Field::MapBack: case Field::MapLT: case Field::MapRT: case Field::MapLThumb: case Field::MapRThumb:
+            assign_control(s.input.custom, map_input(sl.f), static_cast<SwitchButton>(std::clamp(v, 0, kControlCount - 1)));
+            break;
         case Field::DeadzoneLeft: s.input.deadzone_left = v / 100.0; break;
         case Field::DeadzoneRight: s.input.deadzone_right = v / 100.0; break;
         case Field::Rumble: s.input.rumble_strength = v; break;
@@ -254,9 +280,21 @@ void Menu::revert_confirm() {
     say(Str::StatusReverted);
 }
 
+QualityPreset Menu::quality_preset(int profile) const {
+    return detect_quality_preset(profile == 0 ? working_.docked : working_.handheld, profile == 0, caps.two_tick);
+}
+
 void Menu::set_value(Field f, int v) {
     Meta m = meta_of(f);
     if (m.kind == ItemKind::Action || m.kind == ItemKind::Info) return;
+    if (f == Field::Quality) {
+        if (v < 0 || v >= kQualityPresetCount - 1) return;   // Custom is only ever detected, never chosen
+        if (v == static_cast<int>(QualityPreset::Enhanced) && !headroom_) { say(Str::StatusEnhancedLocked); return; }
+        Snapshot before = snap();
+        apply_quality_preset(editing_ == 0 ? working_.docked : working_.handheld, static_cast<QualityPreset>(v), editing_ == 0, caps.two_tick);
+        commit(before);
+        return;
+    }
     if (f == Field::EditProfile) {
         editing_ = v ? 1 : 0;
         editing_follows_mode_ = false;
@@ -275,6 +313,7 @@ void Menu::set_value(Field f, int v) {
 
 int Menu::value_of(Field f) const {
     if (f == Field::EditProfile) return editing_;
+    if (f == Field::Quality) return static_cast<int>(quality_preset(editing_));
     return get(working_, Slot{f, is_profile_field(f) ? editing_ : 0});
 }
 
@@ -287,6 +326,17 @@ bool Menu::fps_choice_available(int c) const { return c != static_cast<int>(FpsC
 void Menu::step(Field f, int dir) {
     Meta m = meta_of(f);
     int cur = value_of(f);
+    if (f == Field::Quality) {
+        // Performance..Enhanced in a ring; Custom is skipped, Enhanced is skipped (with a note) until headroom is proven.
+        int v = cur == static_cast<int>(QualityPreset::Custom) ? (dir > 0 ? -1 : 4) : cur;
+        for (int tries = 0; tries < 4; ++tries) {
+            v = ((v + dir) % 4 + 4) % 4;
+            if (v != static_cast<int>(QualityPreset::Enhanced) || headroom_) break;
+        }
+        if (v == static_cast<int>(QualityPreset::Enhanced) && !headroom_) { say(Str::StatusEnhancedLocked); return; }
+        set_value(f, v);
+        return;
+    }
     if (m.kind == ItemKind::Toggle) {
         set_value(f, cur ? 0 : 1);
     } else if (m.kind == ItemKind::Choice) {
@@ -307,6 +357,7 @@ void Menu::step(Field f, int dir) {
 
 void Menu::reset_field(Field f) {
     if (f == Field::EditProfile) { editing_ = active_profile(); editing_follows_mode_ = true; return; }
+    if (f == Field::Quality) { set_value(f, static_cast<int>(QualityPreset::Balanced)); return; }
     Meta m = meta_of(f);
     if (m.kind == ItemKind::Action || m.kind == ItemKind::Info) return;
     Settings d;
@@ -319,11 +370,25 @@ void Menu::reset_field(Field f) {
 std::vector<Field> Menu::page_fields(Page p) const {
     switch (p) {
         case Page::Graphics:
-            return {Field::EditProfile, Field::ResPreset, Field::ResScale, Field::Aniso, Field::Shadows, Field::Bloom,
-                    Field::PostProcessing, Field::Widescreen, Field::Msaa, Field::LowerDetail, Field::Hud};
-        case Page::Performance: return {Field::EditProfile, Field::FpsMode, Field::VSync, Field::PerfOverlay};
-        case Page::Input:
-            return {Field::Layout, Field::DeadzoneLeft, Field::DeadzoneRight, Field::Rumble, Field::CameraSens, Field::InvertY};
+        {
+            std::vector<Field> v = {Field::EditProfile, Field::Quality};
+            const QualityPreset q = quality_preset(editing_);
+            if (q == QualityPreset::Enhanced || (q == QualityPreset::Performance && !caps.two_tick)) v.push_back(Field::QualityNote);
+            for (Field f : {Field::ResPreset, Field::ResScale, Field::Aniso, Field::Shadows, Field::Bloom, Field::PostProcessing,
+                            Field::Widescreen, Field::Msaa, Field::LowerDetail, Field::Hud})
+                v.push_back(f);
+            return v;
+        }
+        case Page::Performance: return {Field::EditProfile, Field::FpsMode, Field::VSync, Field::PerfOverlay, Field::FrameHud};
+        case Page::Input: {
+            std::vector<Field> v = {Field::Layout, Field::Diagram0, Field::Diagram1, Field::Diagram2};
+            if (working_.input.layout_preset == ControllerPreset::Custom) {
+                for (int i = 0; i < kControlCount; ++i) v.push_back(static_cast<Field>(static_cast<int>(Field::MapA) + i));
+                v.push_back(Field::ActResetCustom);
+            }
+            for (Field f : {Field::DeadzoneLeft, Field::DeadzoneRight, Field::Rumble, Field::CameraSens, Field::InvertY}) v.push_back(f);
+            return v;
+        }
         case Page::General:
             return {Field::Language, Field::GameLanguage, Field::ProfileSelect, Field::MasterVolume, Field::LargeText, Field::HighContrast};
         case Page::Save: {
@@ -400,6 +465,7 @@ std::vector<ItemView> Menu::items(Page p) const {
         const bool pf = is_profile_field(f);
         Slot sl{f, pf ? editing_ : 0};
         v.policy = (m.kind == ItemKind::Action || f == Field::EditProfile) ? ApplyPolicy::Local : policy_of(sl);
+        if (f == Field::Quality) v.policy = editing_ != active_profile() ? ApplyPolicy::Inactive : ApplyPolicy::Immediate;
         v.changed = field_changed(f);
         const int cur = value_of(f);
         auto onoff = [&](int x) { return std::string(tr(L, x ? Str::On : Str::Off)); };
@@ -423,9 +489,36 @@ std::vector<ItemView> Menu::items(Page p) const {
                 v.value = cur == 0 ? tr(L, Str::ProfileAuto) : cur == 1 ? tr(L, Str::ProfileHandheld) : tr(L, Str::ProfileDocked);
                 v.can_dec = v.can_inc = true;
                 break;
-            case Field::Layout:
-                v.value = tr(L, cur == 0 ? Str::LayoutXbox : Str::LayoutNintendo);
+            case Field::Layout: {
+                static const Str ids[4] = {Str::LayoutNintendo, Str::LayoutXbox, Str::LayoutClassic, Str::LayoutCustom};
+                v.value = tr(L, ids[std::clamp(cur, 0, 3)]);
                 v.can_dec = v.can_inc = true;
+                break;
+            }
+            case Field::Diagram0: case Field::Diagram1: case Field::Diagram2: {
+                const int k = static_cast<int>(f) - static_cast<int>(Field::Diagram0);
+                static const Str ids[3] = {Str::DiagFace, Str::DiagShoulder, Str::DiagSystem};
+                v.label = tr(L, ids[k]);
+                v.value = control_diagram(effective_control_map(working_.input))[static_cast<std::size_t>(k)];
+                v.kind = ItemKind::Info; v.policy = ApplyPolicy::ReadOnly; v.focusable = false;
+                break;
+            }
+            case Field::MapA: case Field::MapB: case Field::MapX: case Field::MapY: case Field::MapBlack: case Field::MapWhite:
+            case Field::MapStart: case Field::MapBack: case Field::MapLT: case Field::MapRT: case Field::MapLThumb: case Field::MapRThumb: {
+                v.label = tr_fmt(L, Str::MapLabel, {kXboxLabel[static_cast<int>(map_input(f))]});
+                v.value = kSwitchLabel[std::clamp(cur, 0, kControlCount - 1)];
+                v.can_dec = v.can_inc = true;
+                break;
+            }
+            case Field::Quality: {
+                static const Str ids[5] = {Str::QualityPerformance, Str::QualityBalanced, Str::QualityQuality, Str::QualityEnhanced, Str::QualityCustom};
+                v.value = tr(L, ids[std::clamp(cur, 0, 4)]);
+                v.can_dec = v.can_inc = true;
+                break;
+            }
+            case Field::QualityNote:
+                v.label = tr(L, quality_preset(editing_) == QualityPreset::Enhanced ? Str::NoteEnhanced : Str::NotePerf30);
+                v.kind = ItemKind::Info; v.policy = ApplyPolicy::ReadOnly; v.focusable = false;
                 break;
             case Field::ResPreset: {
                 static const Str ids[5] = {Str::ResAuto, Str::Res480, Str::Res720, Str::Res1080, Str::ResScaleMode};
@@ -577,6 +670,13 @@ void Menu::do_action(Field f) {
             working_ = saved_;
             commit(before);
             say(Str::StatusDiscarded);
+            break;
+        }
+        case Field::ActResetCustom: {
+            Snapshot before = snap();
+            working_.input.custom = ControlMap();
+            commit(before);
+            say(Str::StatusCustomReset);
             break;
         }
         case Field::ActResetPage: {

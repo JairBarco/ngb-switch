@@ -28,7 +28,7 @@ LT RT, 0 or 255) and four s16 stick axes. The bit values come from the nxdk head
 game used).
 
 - Face buttons: `layout = xbox_position` (default) swaps A/B and X/Y so physical position matches the Xbox pad;
-  `nintendo_label` keeps the labels.
+  `nintendo_label` keeps the labels. Since settings v6 the Full pad styles use a table mapping (`InputConfig::use_map`, built by `input_config_from` from the layout preset or the validated `[controls]` table, [ADR 0029](../adr/0029-controls-layouts-and-quality-presets.md)); the legacy layout fields remain for tests and ngb-diag.
 - Black/white: on L/R (default, decision PLATFORM-Q1 in [DECISIONS_LOG](../DECISIONS_LOG.md)); `ShoulderMode` also
   supports black/white on ZL/ZR with L/R as triggers. Not in the TOML schema yet; the code is ready if the founder flips it.
 - Sticks: radial deadzone, rescale `(m-dz)/(outer-dz)`, optional exponent curve, magnitude clamp 1.0, symmetric

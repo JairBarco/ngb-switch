@@ -9,6 +9,7 @@
 #include <thread>
 
 #include "../../src/platform/xbox_pad_bridge.hpp"
+#include "../../src/platform/settings_bridge.hpp"
 
 using namespace ngb::platform;
 
@@ -97,4 +98,17 @@ TEST(concurrent_reader_never_sees_a_torn_pad) {
     reader.join();
     CHECK(torn.load() == 0);
     CHECK(reads.load() > 0);
+}
+
+TEST(layout_change_applies_to_the_next_publish_without_restart) {
+    using namespace ngb::platform;
+    XboxPadBridge b;
+    ngb::settings::Input in;
+    SwitchPadState sp;
+    sp.buttons = SW_A;
+    b.publish(0, sp, true, false, input_config_from(in));                    // Xbox preset: Switch A = Xbox B
+    CHECK(b.read(0).pad.analog[XA_B] == 255 && b.read(0).pad.analog[XA_A] == 0);
+    in.layout_preset = ngb::settings::ControllerPreset::Switch;
+    b.publish(0, sp, true, false, input_config_from(in));                    // same held button, new layout, next frame
+    CHECK(b.read(0).pad.analog[XA_A] == 255 && b.read(0).pad.analog[XA_B] == 0);
 }

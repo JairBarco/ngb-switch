@@ -151,6 +151,17 @@ Hotspots for the renderer owner (`gpu-renderer-engineer`; not edited here):
    without a handler, for correctness.
 5. The intermittent loss of presentation above.
 
+### Re-measured for ADR 0030 (host, 2026-12-16, main `0e4bf69`)
+
+Same scene, script and window as above, `NGB_PERF=1` (H): counts identical to #87 within rounding (29.99 M
+instructions, 36,297 lifted calls, 1,026 indirect calls, 308.6 kernel calls, 198.1 MMIO faults, 70,970 push-buffer
+words per frame), plus **0.36 `NtReadFile` per frame** (the title streams in gameplay). Guest-thread busy split:
+lifted 55.5 %, push-buffer parse 22.6 %, MMIO 14.6 %, other 7 %. 121 of 11,557 lifted functions hold 80 % of lifted
+time; 53 % of it is in FP/SIMD-heavy functions. Render thread (renderer started at 250 s, so a lower bound): 15.0 ms
+CPU per frame (≈ 150 ms stock, E), FF transform 8.5 ms, 30 MB vertex upload, slowest pipeline compile 382 ms.
+With #92 the guest tick projects to ≈ 23 ms stock (E). The ranked plan that closes the rest is
+[ADR 0030](../adr/0030-performance-strategy-v2.md); details in [BENCH_RESULTS.md §12](../architecture/BENCH_RESULTS.md).
+
 ## G1: measured on the lifted title (host, 2026-12-15)
 
 > **Host numbers (H) and projections (E), not Switch measurements.** Measured on the founder's lift with the local
