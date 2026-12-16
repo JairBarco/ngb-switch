@@ -101,7 +101,7 @@ default;
 - touch: a tap on a tab changes page; a tap on a row focuses it, on the left/right half of a number or choice value steps it, elsewhere
   activates it. Only the press edge counts.
 
-UI buttons are Switch labels; the face-button layout setting (`xbox_position` / `nintendo_label`) only changes the game's mapping.
+UI buttons are Switch labels; the controls layout (Switch, Xbox, Classic, Custom; [ADR 0029](../adr/0029-controls-layouts-and-quality-presets.md)) only changes the game's mapping. The chord and menu navigation read raw Switch buttons before any mapping, so no layout (including Custom) can remap them away.
 
 ## 4. Layout and themes
 Pixel based, any surface size. Text scale is 2 from 600 px height (16x32 pixel cells, 80 characters across 1280 px), 1 below, +1 for
@@ -146,6 +146,14 @@ the over-budget counts from `gfx::FrameTimeHistory::stats()`, the pacer's late-f
 16.7 and 33.3 ms) and two meters scaled to 33.3 ms. Feed it once per presented frame with `push(PerfSample{frame_ms, cpu_ms,
 gpu_ms})` and `set_pacer(pacer)`; `gpu_ms` may be 0 if timestamp queries are not available. It is drawn when
 `general.performance_overlay` is on, with or without the menu.
+
+### Controls layout, quality preset, frame-time readout (ADR 0029)
+- Input page: "Controller layout" (Switch, Xbox, Classic, Custom) with three read-only diagram rows; Custom adds one row per Xbox input
+  (editing swaps with the button that held the choice, so the table stays a permutation) and "Reset custom layout". Applies live.
+- Graphics page: "Quality preset" above Resolution acts on the edited profile (Performance, Balanced, Quality, Enhanced; "Custom" is
+  shown, not chosen). Enhanced is skipped until `FrameHud::headroom_proven` (a full 10 s window with work time under 80 % of the budget).
+- Performance page: "Frame-time readout" toggles the top-right `FrameHud` (src/overlay/frame_hud.*). The presenter pushes one sample per
+  presented frame (`OverlayController::push_frame`). It never changes a setting.
 
 ## 8. Localisation
 `loc.cpp` has 90+ strings in English and Spanish in one table, so a missing translation does not compile. Tests check that no string

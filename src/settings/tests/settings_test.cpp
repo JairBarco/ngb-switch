@@ -47,7 +47,7 @@ TEST(roundtrip_modified) {
     s.docked.anisotropic = 16;
     s.handheld.fps_mode = FpsMode::TwoTick30;
     s.handheld.widescreen = false;
-    s.input.layout = ControllerLayout::NintendoLabel;
+    s.input.layout_preset = ControllerPreset::Switch;
     s.input.deadzone_left = 0.25;
     s.input.rumble_strength = 40;
     s.general.language = "ja";
@@ -70,7 +70,7 @@ TEST(roundtrip_modified) {
 
 TEST(output_has_comments_and_version) {
     std::string t = to_toml(Settings());
-    CHECK(t.find("config_version = 5") != std::string::npos);
+    CHECK(t.find("config_version = 6") != std::string::npos);
     CHECK(t.find("# anisotropic") != std::string::npos);
     CHECK(t.find("[docked]") != std::string::npos && t.find("[handheld]") != std::string::npos);
 }
@@ -356,7 +356,7 @@ TEST(load_recovers_interrupted_save_states) {
 
 TEST(v3_defaults) {
     Settings s;
-    CHECK(kConfigVersion == 5);
+    CHECK(kConfigVersion == 6);
     CHECK(!s.general.overlay_large_text && !s.general.overlay_high_contrast);
     CHECK(s.general.overlay_chord.empty());
     CHECK(std::string(kDefaultOverlayChord) == "minus+r");
@@ -502,6 +502,132 @@ TEST(game_language_mapping_table) {
         g.game_language = static_cast<GameLanguage>(i);
         CHECK(xbox_language_id(g, 1) == static_cast<uint32_t>(i));
     }
+}
+
+// ---- schema v6: controls layouts, custom map, quality presets, frame-time HUD (ADR 0029) ---------------------------------
+
+TEST(v6_layout_presets_and_diagram) {
+    CHECK(Settings().input.layout_preset == ControllerPreset::Xbox);
+    CHECK(preset_map(ControllerPreset::Switch)[XboxInput::A] == SwitchButton::A);
+    CHECK(preset_map(ControllerPreset::Xbox)[XboxInput::A] == SwitchButton::B);
+    CHECK(preset_map(ControllerPreset::Xbox)[XboxInput::Black] == SwitchButton::L);   // PLATFORM-Q1
+    CHECK(preset_map(ControllerPreset::Switch)[XboxInput::White] == SwitchButton::R);
+    CHECK(preset_map(ControllerPreset::Classic)[XboxInput::LT] == SwitchButton::L);
+    for (ControllerPreset p : {ControllerPreset::Switch, ControllerPreset::Xbox, ControllerPreset::Classic, ControllerPreset::Custom})
+        CHECK(control_map_valid(preset_map(p)));
+    const auto x = control_diagram(preset_map(ControllerPreset::Xbox));
+    CHECK(x[0] == "X=Y Y=X A=B B=A");
+    CHECK(x[1] == "L=Black R=White ZL=LT ZR=RT");
+    CHECK(x[2] == "+=Start -=Back LS=L3 RS=R3");
+    const auto sw = control_diagram(preset_map(ControllerPreset::Switch));
+    CHECK(sw[0] == "X=X Y=Y A=A B=B");
+    const auto cl = control_diagram(preset_map(ControllerPreset::Classic));
+    CHECK(cl[1] == "L=LT R=RT ZL=Black ZR=White");
+}
+
+TEST(v6_custom_map_validation_and_swap) {
+    ControlMap m;
+    std::string why;
+    m[XboxInput::A] = SwitchButton::B;  // B already drives Xbox A... make a duplicate: Xbox B also uses B
+    m[XboxInput::B] = SwitchButton::B;
+    CHECK(!control_map_valid(m, &why) && why.find("both use") != std::string::npos);
+    ControlMap n;
+    assign_control(n, XboxInput::Start, SwitchButton::A);  // A was Xbox B's: they swap
+    CHECK(n[XboxInput::Start] == SwitchButton::A && n[XboxInput::B] == SwitchButton::Plus && control_map_valid(n));
+    // every sequence of assignments keeps a valid permutation
+    uint32_t r = 7;
+    ControlMap f;
+    for (int i = 0; i < 2000; ++i) {
+        r = r * 1664525u + 1013904223u;
+        assign_control(f, static_cast<XboxInput>((r >> 8) % 12), static_cast<SwitchButton>((r >> 16) % 12));
+        CHECK(control_map_valid(f));
+    }
+}
+
+TEST(v6_controls_roundtrip_and_bad_table) {
+    Settings s;
+    s.input.layout_preset = ControllerPreset::Custom;
+    assign_control(s.input.custom, XboxInput::Y, SwitchButton::ZR);
+    LoadResult r = load_from_string(to_toml(s));
+    CHECK(r.diag.warnings.empty());
+    CHECK(r.settings.input.layout_preset == ControllerPreset::Custom && r.settings.input.custom == s.input.custom);
+    // duplicate button: the whole table is dropped
+    LoadResult d = load_from_string("config_version = 6\n[input]\nlayout_preset = \"custom\"\n[controls]\na = \"b\"\nb = \"b\"\n");
+    CHECK(d.settings.input.custom == ControlMap() && has_warning(d.diag, "both use"));
+    LoadResult u = load_from_string("config_version = 6\n[controls]\na = \"banana\"\nb = \"a\"\n");
+    CHECK(u.settings.input.custom == ControlMap() && has_warning(u.diag, "unknown Switch button") && !has_warning(u.diag, "unknown key"));
+    LoadResult p = load_from_string("config_version = 6\n[input]\nlayout_preset = \"gamepad\"\n");
+    CHECK(p.settings.input.layout_preset == ControllerPreset::Xbox && has_warning(p.diag, "layout_preset"));
+}
+
+TEST(v6_migration_from_v5_layout) {
+    LoadResult a = load_from_string("config_version = 5\n[input]\nlayout = \"nintendo_label\"\n");
+    CHECK(a.diag.migrated && a.settings.input.layout_preset == ControllerPreset::Switch);
+    CHECK(a.settings.input.layout == ControllerLayout::NintendoLabel);
+    CHECK(!has_warning(a.diag, "unknown key"));
+    LoadResult b = load_from_string("config_version = 5\n[input]\nlayout = \"xbox_position\"\n");
+    CHECK(b.settings.input.layout_preset == ControllerPreset::Xbox);
+    LoadResult c = load_from_string("config_version = 4\n[input]\nlayout = \"nintendo_label\"\n[general]\nhud = false\n");
+    CHECK(c.settings.input.layout_preset == ControllerPreset::Switch && !c.settings.general.hud && !c.settings.general.frame_time_hud);
+    // every older version reaches v6 with the label layout kept and the default otherwise
+    for (int v = 1; v <= 5; ++v) {
+        const std::string head = "config_version = " + std::to_string(v) + "\n[input]\n";
+        LoadResult n = load_from_string(head + "layout = \"nintendo_label\"\n");
+        CHECK(n.diag.migrated && n.settings.input.layout_preset == ControllerPreset::Switch);
+        LoadResult x = load_from_string(head + "deadzone_left = 0.2\n");
+        CHECK(x.diag.migrated && x.settings.input.layout_preset == ControllerPreset::Xbox);
+        CHECK(x.settings.input.custom == ControlMap());
+    }
+    // the rewritten file no longer carries the legacy key and is stable on a second round trip
+    const std::string t = to_toml(a.settings);
+    CHECK(t.find("layout = ") == std::string::npos && t.find("layout_preset = \"switch\"") != std::string::npos);
+    CHECK(to_toml(load_from_string(t).settings) == t);
+}
+
+TEST(v6_frame_time_hud_key) {
+    Settings s;
+    CHECK(!s.general.frame_time_hud);
+    s.general.frame_time_hud = true;
+    CHECK(load_from_string(to_toml(s)).settings.general.frame_time_hud);
+}
+
+TEST(v6_quality_presets_apply_and_detect) {
+    CHECK(kQualityPresetCount == 5);
+    const Settings d;
+    // Balanced is exactly the defaults, per profile.
+    CHECK(detect_quality_preset(d.docked, true, true) == QualityPreset::Balanced);
+    CHECK(detect_quality_preset(d.handheld, false, true) == QualityPreset::Balanced);
+    for (bool docked : {true, false})
+        for (bool two_tick : {true, false})
+            for (int q = 0; q < 4; ++q) {
+                GraphicsProfile p = docked ? d.docked : d.handheld;
+                apply_quality_preset(p, static_cast<QualityPreset>(q), docked, two_tick);
+                CHECK(detect_quality_preset(p, docked, two_tick) == static_cast<QualityPreset>(q));
+                // a file written by a 2-tick build still reads as Performance on a build without it
+                CHECK(detect_quality_preset(p, docked, !two_tick) == static_cast<QualityPreset>(q));
+                p.anisotropic = p.anisotropic == 16 ? 8 : 16;  // any later edit
+                CHECK(detect_quality_preset(p, docked, two_tick) == QualityPreset::Custom);
+            }
+    GraphicsProfile perf = d.docked;
+    apply_quality_preset(perf, QualityPreset::Performance, true, true);
+    CHECK(perf.fps_mode == FpsMode::TwoTick30 && perf.anisotropic == 1 && perf.msaa == MsaaMode::Off);
+    apply_quality_preset(perf, QualityPreset::Performance, true, false);
+    CHECK(perf.fps_mode == FpsMode::Present30);
+    GraphicsProfile q = d.docked;
+    apply_quality_preset(q, QualityPreset::Quality, true, true);
+    CHECK(q.msaa != MsaaMode::Off && q.anisotropic > 4 && q.fps_mode == FpsMode::Fps60);
+    CHECK(resolve(Settings(), OperationMode::Docked).render_height < 1440);
+    // vsync and widescreen are not part of a bundle
+    GraphicsProfile w = d.docked;
+    w.vsync = false; w.widescreen = false;
+    apply_quality_preset(w, QualityPreset::Enhanced, true, true);
+    CHECK(!w.vsync && !w.widescreen);
+    // the file notes the detected preset in a comment and still loads
+    Settings s;
+    apply_quality_preset(s.docked, QualityPreset::Quality, true, true);
+    const std::string t = to_toml(s);
+    CHECK(t.find("none): quality") != std::string::npos);
+    CHECK(load_from_string(t).settings.docked.msaa == MsaaMode::X2);
 }
 
 int main() {
