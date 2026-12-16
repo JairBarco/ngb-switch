@@ -160,6 +160,7 @@ private:
     void retire_timer(uint32_t va);  // close + forget an armed KTIMER (deferred free in dispatch context)
     void purge_timers();
     void run_dpc(uint32_t dpc, uint64_t seq, uint32_t a1, uint32_t a2);
+    void enter_service_ctx(const ngb_guest_ctx* interrupted);
     static void isr_entry(void* ctx, uint32_t vector);
     void run_isr(uint32_t level);
     struct LineSink final : dev::IrqSink {
