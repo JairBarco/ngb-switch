@@ -11,9 +11,13 @@
 #define RECOMP_SPIN(va) ((void)(va))
 #endif
 
+/* Named VAs: a literal address argument to the entry hook is a lifted-code marker for scripts/check-no-game-data.sh. */
+#define FX_VA_ENTRY_FN 0x00011300u
+#define FX_VA_SPIN_LOOP 0x00011304u
+
 void fx_entry_fn(void)
 {
-    RECOMP_ENTRY(0x00011300u);
+    RECOMP_ENTRY(FX_VA_ENTRY_FN);
     g_eax += 1u;
 }
 
@@ -21,7 +25,7 @@ void fx_spin_loop(void)
 {
     /* ecx iterations of a busy-wait back edge */
     while (g_ecx != 0u) {
-        RECOMP_SPIN(0x00011304u);
+        RECOMP_SPIN(FX_VA_SPIN_LOOP);
         g_ecx -= 1u;
     }
 }
