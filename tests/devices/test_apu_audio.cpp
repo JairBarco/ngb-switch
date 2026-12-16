@@ -401,3 +401,155 @@ TEST(audio_thread_mixes_off_the_guest_thread_and_reports_cost) {
                 (unsigned long long)st.blocks, per_block, st.max_block_ns / 1e6,
                 std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
 }
+
+namespace {
+dev::RamView test_ram() {
+    return dev::RamView{nullptr, [](void*, uint32_t pa, uint32_t len) -> uint8_t* {
+        return pa < kRam && len <= kRam - pa ? g_ram + pa : nullptr;
+    }};
+}
+uint32_t g_rng = 12345;
+uint32_t rnd() { g_rng = g_rng * 1664525u + 1013904223u; return g_rng >> 8; }
+// A random voice over generated data: buffer voice (stream runs: physical addresses), any pitch, any format.
+dev::ApuVoiceFrame random_voice(uint16_t id) {
+    dev::ApuVoiceFrame f;
+    f.voice = id;
+    const uint32_t kind = rnd() % 4;  // 0 PCM16, 1 PCM8, 2 ADPCM, 3 PCM32
+    const bool stereo = rnd() & 1;
+    const uint32_t container = kind == 0 ? 1 : kind == 1 ? 0 : kind == 2 ? 2 : 3;
+    const uint32_t size = kind == 0 ? 1 : kind == 1 ? 0 : kind == 2 ? 1 : 3;
+    f.fmt = Rig::fmt(container, size, stereo, true, 1);
+    f.vbin = 0 | 1u << 5 | 2u << 10 | 3u << 16 | 4u << 21 | 5u << 26;
+    uint16_t att[8];
+    for (auto& a : att) a = (rnd() % 4 == 0) ? 0xFFF : uint16_t(rnd() % 400);
+    Rig::vols(att, f.vol);
+    f.step = (rnd() % 8 == 0) ? 0x10000u * (1 + rnd() % 70) : rnd() % 0x50000;  // up to 70x: the sparse path too
+    f.frac = rnd() & 0xFFFF;
+    f.ended = rnd() % 5 == 0;
+    f.nruns = uint8_t(1 + rnd() % 3);
+    for (unsigned i = 0; i < f.nruns; ++i) {
+        f.runs[i].stream = 1;
+        f.runs[i].base = kData + 0x1000 * (rnd() % 8);
+        f.runs[i].start = rnd() % 200;
+        f.runs[i].count = 1 + rnd() % (kind == 2 ? 130 : 90);
+    }
+    return f;
+}
+}  // namespace
+
+TEST(neon_and_scalar_mixers_give_the_same_bits_on_random_voices) {
+    std::printf("  simd available: %s\n", dev::ApuMixer::simd_available() ? "yes (NEON)" : "no (scalar only)");
+    for (size_t i = 0; i < 0x10000; ++i) g_ram[kData + i] = uint8_t(rnd());
+    dev::ApuMixer a, b;
+    a.set_ram(test_ram());
+    b.set_ram(test_ram());
+    a.set_simd(true);
+    b.set_simd(false);
+    size_t bad = 0, voices = 0;
+    for (int it = 0; it < 4000; ++it) {
+        const dev::ApuVoiceFrame f = random_voice(uint16_t(it % 200));
+        float xa[64], xb[64];
+        for (int k = 0; k < 64; ++k) xa[k] = xb[k] = (rnd() & 0xFFFF) / 65536.0f - 0.5f;
+        const bool ra = a.mix_voice(f, xa), rb = b.mix_voice(f, xb);
+        ++voices;
+        bad += ra != rb || std::memcmp(xa, xb, sizeof xa) != 0;
+    }
+    CHECK(bad == 0);
+    // Clamp + interleave: out-of-range, ties and tiny values; non-silent counts agree too.
+    size_t bad_emit = 0;
+    for (int it = 0; it < 2000; ++it) {
+        float acc[64];
+        for (int k = 0; k < 64; ++k) {
+            const uint32_t m = rnd() % 6;
+            acc[k] = m == 0 ? float(int(rnd() % 6) - 3) : m == 1 ? (int(rnd() % 65536) - 32768 + 0.5f) / 32768.0f
+                   : m == 2 ? (rnd() & 1 ? 1e-6f : 0.0f) : (rnd() / 8388608.0f - 1.0f) * 1.5f;
+        }
+        int16_t oa[64], ob[64];
+        const uint32_t la = dev::ApuMixer::emit_block(acc, oa, true), lb = dev::ApuMixer::emit_block(acc, ob, false);
+        bad_emit += la != lb || std::memcmp(oa, ob, sizeof oa) != 0;
+    }
+    CHECK(bad_emit == 0);
+    std::printf("  equivalence: %zu random voices and 2000 emit blocks, %zu + %zu mismatches\n", voices, bad, bad_emit);
+}
+
+TEST(adpcm_block_cache_hits_and_refreshes_when_the_title_rewrites_a_block) {
+    std::fill(std::begin(g_ram), std::end(g_ram), 0);
+    std::vector<uint8_t> d(32, 0x31);
+    adpcm_block(g_ram + kData, 100, 5, d);
+    dev::ApuMixer m;
+    m.set_ram(test_ram());
+    dev::ApuVoiceFrame f;
+    f.voice = 7;
+    f.fmt = Rig::fmt(2, 0, false, true, 1);
+    f.vbin = 0 | 1u << 5;
+    const uint16_t att[8] = {0, 0, kMute, kMute, kMute, kMute, kMute, kMute};
+    Rig::vols(att, f.vol);
+    f.step = 0x10000;
+    f.nruns = 1;
+    f.runs[0] = {kData, 0, 33, 1};
+    auto mix = [&] { float a[64] = {}; m.mix_voice(f, a); return std::vector<float>(a, a + 64); };
+    const auto v1 = mix();
+    CHECK(m.adpcm_blocks() == 1 && m.adpcm_hits() == 0);
+    const auto v2 = mix();  // unchanged: served from the cache
+    CHECK(m.adpcm_blocks() == 1 && m.adpcm_hits() == 1 && v1 == v2);
+    // Rewrite one data byte in place (the header is unchanged): must be re-decoded.
+    g_ram[kData + 4 + 10] ^= 0x55;
+    const auto v3 = mix();
+    CHECK(m.adpcm_blocks() == 2 && m.adpcm_rewrites() == 1 && v3 != v2);
+    // Rewrite the header (predictor): re-decoded again; the old pre-fix behaviour kept the stale block.
+    g_ram[kData] = 0x80;
+    const auto v4 = mix();
+    CHECK(m.adpcm_blocks() == 3 && m.adpcm_rewrites() == 2 && v4 != v3);
+    // The refreshed block equals a cold decode of the current bytes.
+    dev::ApuMixer cold;
+    cold.set_ram(test_ram());
+    float c[64] = {};
+    cold.mix_voice(f, c);
+    CHECK(std::vector<float>(c, c + 64) == v4);
+    // Two voices at the same address keep their own entries.
+    dev::ApuVoiceFrame g = f;
+    g.voice = 8;
+    float e[64] = {};
+    m.mix_voice(g, e);
+    CHECK(m.adpcm_blocks() == 4 && std::vector<float>(e, e + 64) == v4);
+}
+
+TEST(mixer_cost_neon_vs_scalar_for_the_title_voice_count_and_32_voices) {
+    for (size_t i = 0; i < 0x10000; ++i) g_ram[kData + i] = uint8_t(rnd());
+    for (unsigned nv : {11u, 32u}) {
+        std::vector<dev::ApuVoiceFrame> vs;
+        for (unsigned v = 0; v < nv; ++v) {
+            dev::ApuVoiceFrame f;
+            f.voice = uint16_t(64 + v);
+            const bool adpcm = v % 2 == 0;
+            f.fmt = adpcm ? Rig::fmt(2, 0, false, true, 1) : Rig::fmt(1, 1, false, true, 1);
+            f.vbin = 0 | 1u << 5 | 2u << 10 | 3u << 16 | 4u << 21 | 5u << 26;
+            const uint16_t att[8] = {uint16_t(v * 8), uint16_t(v * 8 + 4), kMute, kMute, kMute, kMute, kMute, kMute};
+            Rig::vols(att, f.vol);
+            f.step = uint32_t(0x10000 + int(v) * 3000 - 40000);
+            f.nruns = 1;
+            f.runs[0] = {kData + 0x1000 * (v % 8), 0, 40 + v % 5, 1};
+            vs.push_back(f);
+        }
+        double ms[2];
+        for (int simd = 0; simd < 2; ++simd) {
+            dev::ApuMixer m;
+            m.set_ram(test_ram());
+            m.set_simd(simd);
+            int16_t out[64];
+            const int frames = 7500;  // 5 s of VP frames, so 40 blocks of 7.5 frames... timed per frame below
+            const auto t0 = std::chrono::steady_clock::now();
+            uint32_t sink = 0;
+            for (int n = 0; n < frames; ++n) {
+                float acc[64] = {};
+                for (auto& f : vs) { f.frac = (f.frac + 0x3333) & 0xFFFF; m.mix_voice(f, acc); }
+                sink += dev::ApuMixer::emit_block(acc, out, m.simd());
+            }
+            const double total = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+            ms[simd] = total / frames * 7.5;  // 7.5 VP frames of 32 samples fill a 5 ms block (240 samples)
+            CHECK(sink > 0);
+        }
+        std::printf("  mixer %u voices: scalar %.4f ms, NEON %.4f ms per 5 ms block (host); x10 proxy: %.3f -> %.3f ms\n", nv,
+                    ms[0], ms[1], ms[0] * 10, ms[1] * 10);
+    }
+}
