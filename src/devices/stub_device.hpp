@@ -33,7 +33,8 @@ public:
     const AccessLog& log() const { return log_; }
     uint64_t reads() const { return reads_.load(std::memory_order_relaxed); }
     uint64_t writes() const { return writes_.load(std::memory_order_relaxed); }
-    uint64_t peek(uint32_t off, unsigned size) const;  // test helper: current storage contents
+    uint64_t peek(uint32_t off, unsigned size) const;  // current storage contents (no log, no count)
+    void poke(uint32_t off, unsigned size, uint64_t v);  // device-side store (no log, no count)
 
     static bool mmio_read(void* user, uint32_t off, unsigned size, uint64_t& value);
     static bool mmio_write(void* user, uint32_t off, unsigned size, uint64_t value);

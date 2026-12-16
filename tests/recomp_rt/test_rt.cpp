@@ -131,3 +131,31 @@ TEST(runtime_on_synthetic_lift) {
 
     ngb_rt_attach_kernel(nullptr);
 }
+
+// Function-entry checkpoints (ngb_rt_set_entry_hook): arming sets the capture flag RECOMP_ENTRY tests, the hook runs
+// every `every` entries with the caller's registers restored afterwards, and disarming clears the flag.
+namespace {
+unsigned g_entry_calls = 0;
+uint32_t g_entry_va = 0;
+void entry_hook(uint32_t va) {
+    ++g_entry_calls;
+    g_entry_va = va;
+    g_esp = 0xDEAD0000u;  // a hook may run other guest threads: the caller's block must come back
+}
+}  // namespace
+
+TEST(entry_checkpoint_hook) {
+    CHECK(g_recomp_capture_va == 0u);
+    ngb_rt_set_entry_hook(entry_hook, 3);
+    CHECK(g_recomp_capture_va != 0u);
+    g_esp = 0x00012340u;
+    for (uint32_t i = 0; i < 7; ++i) CHECK(recomp_capture_entry(0x00011000u + i) == 0);  // never skips the body
+    CHECK(g_entry_calls == 2 && g_entry_va == 0x00011005u);
+    CHECK(g_esp == 0x00012340u);
+    ngb_rt_stats st;
+    ngb_rt_get_stats(&st);
+    CHECK(st.entry_checkpoints == 2);
+    ngb_rt_set_entry_hook(nullptr, 0);
+    CHECK(g_recomp_capture_va == 0u);
+    CHECK(recomp_capture_entry(0x00011000u) == 0 && g_entry_calls == 2);
+}

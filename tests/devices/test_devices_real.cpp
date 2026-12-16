@@ -112,7 +112,7 @@ TEST(real_apu_ac97_stubs) {
     uint32_t back = 0;
     asm volatile("ldrh %w0, [%1]" : "=r"(back) : "r"(w.at(kAc97Base + 0x2C)) : "memory");
     CHECK(back == 0x3C);
-    CHECK(w.dev.apu.log().total() == 2 && w.dev.ac97.log().total() == 2);
+    CHECK(w.dev.apu.regs().log().total() == 2 && w.dev.ac97.log().total() == 2);
     AccessRecord rec[2];
     CHECK(w.dev.ac97.log().snapshot(rec, 2) == 2 && rec[0].size == 2 && rec[1].size == 1 && rec[1].write);
 }

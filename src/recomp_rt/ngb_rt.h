@@ -65,6 +65,14 @@ size_t ngb_rt_regs_size(void);
 void ngb_rt_regs_save(void *dst);
 void ngb_rt_regs_load(const void *src);
 
+/* General registers of the calling host thread's block, order eax ecx edx esp ebx esi edi ebp; and its fs: base. */
+void ngb_rt_gpr_get(uint32_t out[8]);
+void ngb_rt_gpr_set(const uint32_t in[8]);
+uint32_t ngb_rt_fs_base(void);
+/* Continues guest code at `routine` as a jump (or a `ret` into it) would: fresh state, the given general registers
+ * (nothing pushed), fs: base. Returns if the routine returns, with the caller's registers restored. */
+void ngb_rt_jump(uint32_t routine, const uint32_t gpr[8], uint32_t fs_base);
+
 /* Runs guest `routine` (stdcall, nargs arguments) on a fresh register state with esp/fs_base given, through the
  * manual then the generated dispatch tier, and restores the caller's registers. Returns eax (0 and a log line if
  * no translated function exists at routine). rt_gen_bridge.c. */
@@ -76,12 +84,19 @@ int ngb_rt_log_once(const char *kind, uint32_t key, const char *msg);
 /* Counters for diagnostics and tests. */
 typedef struct ngb_rt_stats {
     uint64_t kernel_calls, kernel_unattached, icall_fail, icall_not_code, unimpl, port_in, port_out, spin_pauses,
-        debug_prints;
+        debug_prints, entry_checkpoints;
 } ngb_rt_stats;
 void ngb_rt_get_stats(ngb_rt_stats *out);
 
 /* Optional hook the scheduler glue installs: called on a busy-wait back edge (RECOMP_SPIN). Default: nothing. */
 extern void (*ngb_rt_spin_hook)(uint32_t loop_va);
+/* Function-entry checkpoints (TIMING_AND_THREADS.md option A, as ngbrecomp-nx's ngb_checkpoint at function entries):
+ * every lifted function starts with RECOMP_ENTRY, which calls recomp_capture_entry() only while g_recomp_capture_va
+ * is nonzero. Installing a hook arms that call; every `every` entries the hook runs with the caller's registers
+ * saved around it (it may switch guest threads, as the spin hook). The glue charges guest time there and lets the
+ * scheduler deliver timers, interrupts and preemption, so guest code that computes or polls without kernel calls
+ * still advances the guest clock. nullptr disarms (one load and compare per entry left). */
+void ngb_rt_set_entry_hook(void (*hook)(uint32_t va), uint32_t every);
 /* Optional log sink (default: stderr). */
 extern void (*ngb_rt_log_sink)(const char *line);
 

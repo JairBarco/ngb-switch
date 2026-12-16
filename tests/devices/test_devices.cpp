@@ -271,7 +271,7 @@ TEST(apu_and_ac97_stubs_log_accesses) {
     CHECK(r.dev.apu.reads() == 2 && r.dev.apu.writes() == 1);
     CHECK(r.dev.ac97.reads() == 1 && r.dev.ac97.writes() == 2);
     AccessRecord rec[8];
-    CHECK(r.dev.apu.log().snapshot(rec, 8) == 3);
+    CHECK(r.dev.apu.regs().log().snapshot(rec, 8) == 3);
     CHECK(rec[2].off == 0x2040 && rec[2].write && rec[2].size == 4 && rec[2].value == 0x12345678);
     CHECK(rec[0].off == 0x7FFFC && !rec[0].write);
     CHECK(r.dev.ac97.log().snapshot(rec, 8) == 3);
@@ -307,4 +307,90 @@ TEST(late_sink_learns_current_level) {
     IrqLatch latch;
     d.set_irq_sink(&latch);
     CHECK(latch.asserted(IrqSource::Nv2a));
+}
+
+// APU minimal model (apu.hpp): PIO FIFO always free, ISTS write-1-to-clear driving the line, the front end's notifier
+// write to guest RAM, and the 48 kHz sample counter. Synthetic values only.
+TEST(apu_pio_free_notifier_ists_and_sample_counter) {
+    Rig r;
+    CHECK(r.ld32(kApuBase + Apu::kVpPioFree) == Apu::kPioFreeValue);
+    CHECK(r.ld32(kApuBase + Apu::kVpPioFree) == Apu::kPioFreeValue);  // still free after a read
+    CHECK(r.dev.apu.pio_free_reads() == 2);
+
+    // ISTS: a raised bit with IEN clear keeps the line low; enabling raises it; writing 1 clears it.
+    r.dev.apu.raise(0x10);
+    CHECK(r.ld32(kApuBase + Apu::kIsts) == 0x10 && !r.irq.asserted(IrqSource::Apu));
+    r.st32(kApuBase + Apu::kIen, 0x10);
+    CHECK(r.irq.asserted(IrqSource::Apu));
+    r.dev.apu.raise(0x20);
+    r.st32(kApuBase + Apu::kIsts, 0x10);
+    CHECK(r.ld32(kApuBase + Apu::kIsts) == 0x20 && !r.irq.asserted(IrqSource::Apu));
+
+    // FEMEMDATA stores its value at the physical address in FEMEMADDR.
+    static uint8_t ram[0x1000];
+    r.dev.apu.set_ram(RamView{nullptr, [](void*, uint32_t phys, uint32_t len) -> uint8_t* {
+        return phys < sizeof ram && len <= sizeof ram - phys ? ram + phys : nullptr;
+    }});
+    r.st32(kApuBase + Apu::kFeMemAddr, 0x100);
+    r.st32(kApuBase + Apu::kFeMemData, 0xA1B2C3D4);
+    CHECK(ram[0x100] == 0xD4 && ram[0x101] == 0xC3 && ram[0x102] == 0xB2 && ram[0x103] == 0xA1);
+    CHECK(r.dev.apu.notifier_writes() == 1);
+    r.st32(kApuBase + Apu::kFeMemAddr, 0x2000);  // outside RAM: ignored, no write
+    r.st32(kApuBase + Apu::kFeMemData, 1);
+    CHECK(r.dev.apu.notifier_writes() == 1);
+
+    // XGSCNT: 48 kHz samples, whole 32-sample frames. 1 s -> 48000; 1 ms + 0.5 frame -> 48 rounded down to 32.
+    static int64_t now = 1000000000;
+    r.dev.apu.set_clock(Apu::Clock{nullptr, [](void*) { return now; }});
+    CHECK(r.ld32(kApuBase + Apu::kXgsCnt) == 48000);
+    now = 1000000 + 333333;
+    CHECK(r.ld32(kApuBase + Apu::kXgsCnt) == 32);
+}
+
+// AC97 minimal model (ac97.hpp): the primary codec reads ready in the global status, the bus-master channels start
+// halted, and other registers stay plain storage. Synthetic values only.
+TEST(ac97_codec_ready_and_halted_channels) {
+    Rig r;
+    CHECK((r.ld32(kAc97Base + Ac97::kGlobSta) & Ac97::kGlobStaPrimaryReady) != 0);
+    r.st32(kAc97Base + Ac97::kGlobSta, 0);  // a guest write cannot make the codec disappear
+    CHECK((r.ld32(kAc97Base + Ac97::kGlobSta) & Ac97::kGlobStaPrimaryReady) != 0);
+    CHECK((r.ld32(kAc97Base + 0x114) >> 16 & 0xFFFF) == Ac97::kSrDmaHalted);  // PCM out SR at 0x116
+    r.st32(kAc97Base + Ac97::kGlobCnt, 0x2);
+    CHECK(r.ld32(kAc97Base + Ac97::kGlobCnt) == 0x2);
+    // RR on the PCM out channel resets it and self-clears; other channels keep their registers.
+    r.st32(kAc97Base + 0x110, 0x01234560);  // BDBAR
+    r.st32(kAc97Base + 0x100, 0x07654320);
+    r.ctx.x[0] = Ac97::kCrResetRegs;
+    CHECK(r.run(STRB_W0_X1, kAc97Base + 0x11B) == FaultResult::Handled);
+    CHECK(r.run(LDRB_W0_X1, kAc97Base + 0x11B) == FaultResult::Handled && r.ctx.x[0] == 0);
+    CHECK(r.ld32(kAc97Base + 0x110) == 0 && r.ld32(kAc97Base + 0x100) == 0x07654320);
+    CHECK(r.dev.ac97.peek(Ac97::kPoSr, 2) == Ac97::kSrDmaHalted && r.dev.ac97.channel_resets() == 1);
+    r.ctx.x[0] = 0x1;  // run bit alone: stored, no reset
+    CHECK(r.run(STRB_W0_X1, kAc97Base + 0x17B) == FaultResult::Handled && r.dev.ac97.peek(0x17B, 1) == 1);
+    CHECK(r.dev.ac97.channel_resets() == 1);
+    r.dev.reset();
+    CHECK(r.dev.ac97.peek(Ac97::kGlobCnt, 4) == 0 && r.dev.ac97.peek(Ac97::kMcSr, 2) == Ac97::kSrDmaHalted);
+}
+
+// APU GP mailbox acknowledgement (apu.hpp): only while the GP runs and its scratch table is set; the word at the
+// mailbox offset, reached through the scatter-gather table, is consumed. Synthetic RAM and values.
+TEST(apu_gp_mailbox_ack) {
+    Rig r;
+    static uint8_t ram[0x4000];
+    r.dev.apu.set_ram(RamView{nullptr, [](void*, uint32_t phys, uint32_t len) -> uint8_t* {
+        return phys < sizeof ram && len <= sizeof ram - phys ? ram + phys : nullptr;
+    }});
+    const uint32_t table = 0x1000, page = 0x3000;
+    ram[table + 0] = 0x00; ram[table + 1] = 0x30;  // entry 0 -> physical page 0x3000
+    ram[page + Apu::kGpMailbox] = 3;
+    CHECK(r.dev.apu.frame() == 0);  // GP held in reset
+    r.st32(kApuBase + Apu::kGpRst, Apu::kRstRunning);
+    CHECK(r.dev.apu.frame() == 0);  // no scratch table yet
+    r.st32(kApuBase + Apu::kGpSAddr, table);
+    r.st32(kApuBase + Apu::kGpSMaxSge, 4);
+    CHECK(r.dev.apu.frame() == 1 && ram[page + Apu::kGpMailbox] == 0 && r.dev.apu.gp_commands() == 1);
+    CHECK(r.dev.apu.frame() == 0);  // nothing pending
+    ram[page + Apu::kGpMailbox + 3] = 0x80;
+    r.st32(kApuBase + Apu::kGpRst, 1);  // DSP core held: not acknowledged
+    CHECK(r.dev.apu.frame() == 0 && ram[page + Apu::kGpMailbox + 3] == 0x80);
 }
