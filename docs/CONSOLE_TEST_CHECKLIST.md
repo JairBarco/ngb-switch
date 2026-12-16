@@ -261,6 +261,7 @@ Game NRO, any scene that reaches gameplay or the title loop. Results go into `bo
 
 ## Overclock (optional) setting
 
+- **Overclock: Off by default; test Mild then Boosted; confirm restore after exit** (the same line is item 8 of the package's `TEST-CHECKLIST.txt`).
 - Launch with defaults: confirm clocks are stock (plus the official handheld boost only) and nothing changes on launch (ngb-diag reads clocks).
 - With Overclock Off, confirm each preset default (Performance, Balanced, Quality) holds its target fps at stock clocks, handheld and docked.
 - Select Mild, then Boosted: the warning is shown before applying; clocks change as listed (log); clocks return to stock after a normal exit, HOME/close, sleep/wake and a forced crash. Without 'remember', the next launch starts at stock. Note temperature and battery drain over 20 minutes handheld per profile.

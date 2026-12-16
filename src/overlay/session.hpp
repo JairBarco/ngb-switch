@@ -11,6 +11,7 @@
 #include <memory>
 #include <string>
 
+#include "../platform/overclock.hpp"
 #include "overlay.hpp"
 #include "pause.hpp"
 #include "raster.hpp"
@@ -25,12 +26,17 @@ struct SessionConfig {
     Lang system_lang = Lang::En;
     Capabilities caps;                           // what this build can honour
     IGamePause* pause = nullptr;                 // optional
+    // Clock access for the opt-in overclock (ADR2-Q6). Null = this build cannot change clocks; the menu then refuses every
+    // profile except Off. Nothing is applied until the user picks a profile; the session restores stock on destruction.
+    ngb::platform::IClockBackend* clock_backend = nullptr;
     int surface_w = 1280, surface_h = 720;
 };
 
 class Session {
 public:
     explicit Session(const SessionConfig& cfg);
+    ~Session();
+    Session(Session&&) = default;  // returned by value from helpers (the hooks capture this: only moves that are elided are safe)
 
     OverlayController& ctl() { return *ctl_; }
     const OverlayController& ctl() const { return *ctl_; }
@@ -51,6 +57,9 @@ public:
     void compose(Image& frame) const;
     void draw(DrawList& dl) const { ctl_->draw(dl); }
 
+    // The console is leaving the foreground (sleep, HOME, exit request): clocks go back to stock and the menu shows Off.
+    // Call it from the applet handling; the destructor does the same, and platform::overclock_emergency_restore covers crashes.
+    void clocks_to_stock();
     OperationMode mode() const { return mode_; }
     const Settings& applied() const { return ctl_->menu.applied(); }
     ResolvedGraphics resolved() const { return ngb::settings::resolve(applied(), mode_); }
@@ -67,6 +76,7 @@ private:
     ngb::settings::Diagnostics diag_;
     bool bad_kept_ = false;
     bool pause_state_ = false;
+    std::unique_ptr<ngb::platform::OverclockController> oc_;  // before ctl_: the menu hook calls it
     std::unique_ptr<OverlayController> ctl_;
 };
 
