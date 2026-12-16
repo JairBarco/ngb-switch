@@ -89,11 +89,15 @@ if [ -n "$vkinc" ] && command -v glslangValidator >/dev/null 2>&1; then
   sh "$src/pgraph/shaders/make_pgraph_frag.sh" "$src/gfx/shaders/uber_combiner.frag" "$src/pgraph/shaders/pgraph_tex.glsl" "$gen_pg/pgraph.frag"
   glslangValidator -V --quiet --vn kPgraphFragSpv -o "$gen_pg/pgraph_frag_spv.h" "$gen_pg/pgraph.frag"
   glslangValidator -V --quiet --vn kPgraphVertSpv -o "$gen_pg/pgraph_vert_spv.h" "$src/pgraph/shaders/pgraph.vert"
+  glslangValidator -V --quiet --vn kPgraphFfVertSpv -o "$gen_pg/pgraph_ff_vert_spv.h" "$src/pgraph/shaders/pgraph_ff.vert"
+  sh "$src/pgraph/shaders/make_spec_combiner.sh" "$src/gfx/shaders/uber_combiner.frag" "$gen_pg/spec_combiner.frag"
+  sh "$src/pgraph/shaders/make_pgraph_frag.sh" "$gen_pg/spec_combiner.frag" "$src/pgraph/shaders/pgraph_tex.glsl" "$gen_pg/pgraph_spec.frag"
+  glslangValidator -V --quiet --vn kPgraphSpecFragSpv -o "$gen_pg/pgraph_spec_frag_spv.h" "$gen_pg/pgraph_spec.frag"
   glslangValidator -V --quiet --vn kOverlayVertSpv -o "$gen_pg/overlay_vert_spv.h" "$src/pgraph/shaders/overlay.vert"
   glslangValidator -V --quiet --vn kOverlayFragSpv -o "$gen_pg/overlay_frag_spv.h" "$src/pgraph/shaders/overlay.frag"
   rt_src="$rt_src pgraph/pgraph_tap.cpp pgraph/vk_renderer.cpp pgraph/vk_compositor.cpp pgraph/vk_offscreen.cpp present/presenter.cpp pgraph/host_frames.cpp pgraph/frame_dir.cpp gfx/hash.cpp gfx/combiner.cpp
 gfx/combiner_glsl.cpp gfx/image.cpp gfx/render_scale.cpp gfx/nv_vertex_program.cpp gfx/nv_texture.cpp gfx/nv_renderer.cpp
-gfx/kelvin.cpp overlay/png.cpp overlay/raster.cpp overlay/drawlist.cpp overlay/font.cpp overlay/session.cpp
+gfx/kelvin.cpp gfx/cache_fs.cpp gfx/pipeline_cache.cpp overlay/png.cpp overlay/raster.cpp overlay/drawlist.cpp overlay/font.cpp overlay/session.cpp
 overlay/menu.cpp overlay/menu_view.cpp overlay/overlay.cpp overlay/loc.cpp overlay/pause.cpp overlay/perf_overlay.cpp overlay/frame_hud.cpp
 settings/settings.cpp settings/toml_lite.cpp gfx/frame_stats.cpp gfx/frame_pacer.cpp"
   pg_def="-DNGB_HOST_PGRAPH" pg_inc="-I$src/pgraph -I$gen_pg $vkinc"

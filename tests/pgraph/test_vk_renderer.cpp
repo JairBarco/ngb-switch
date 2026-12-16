@@ -13,6 +13,11 @@
 
 using namespace ngb::gfx;
 
+static bool read_scene_golden(const std::string& name, ngb::gfx::Image* g) {
+    std::vector<std::uint8_t> b;
+    return read_file_bytes("../gfx/golden/" + name + ".pam", &b) && decode_pam(b, g);
+}
+
 int main() {
     PFN_vkGetInstanceProcAddr gipa = ngb::pgraph::load_vulkan_loader();
     ngb::pgraph::VkNvRenderer vk;
@@ -51,6 +56,158 @@ int main() {
             write_file_bytes("vk-" + s.name + ".png", encode_png(img));
         }
     }
+    // ADR 0028: every stream on both vertex paths. The loop above drew fixed-function streams with the FF vertex
+    // shader (specialised per draw); here the CPU transform and the unspecialised (uber) FF shader draw them again,
+    // and the FF scenes must have reached the GPU path.
+    for (int mode = 0; mode < 3; ++mode) {
+        static const char* kMode[3] = {"gpu-ff specialised", "cpu transform", "gpu-ff uber"};
+        vk.set_gpu_ff(mode != 1);
+        vk.set_ff_specialise(mode != 2);
+        for (ngbt_nv::Stream& s : ngbt_nv::all_scenes()) {
+            Image img, gold;
+            std::vector<std::uint8_t> bytes;
+            const std::uint64_t ff0 = vk.work().ff_draws;
+            ngb::gfx::KelvinStats ks;
+            bool ok = ngbt_nv::run(s, vk, &img, &ks) && read_file_bytes("../gfx/golden/" + s.name + ".pam", &bytes) &&
+                      decode_pam(bytes, &gold);
+            const CompareResult cr = ok ? compare_images(img, gold, nullptr, 2) : CompareResult{};
+            ok = ok && !cr.size_mismatch && cr.over_tolerance <= 8;
+            const std::uint64_t ff = vk.work().ff_draws - ff0;
+            // FF draws from arrays reach the shader when it is on, never when it is off.
+            if (mode != 1 && ks.draws_ff_gpu != ff) ok = false;
+            if (mode == 1 && ff != 0) ok = false;
+            if (mode != 1 && s.name.rfind("nv_ff_", 0) == 0 && ff == 0) ok = false;
+            if (!ok || s.name.rfind("nv_ff_", 0) == 0)
+                std::printf("  %s %s: %s (max delta %d, over %zu, ff draws %llu)\n", kMode[mode], s.name.c_str(),
+                            ok ? "ok" : "FAIL", cr.max_delta, cr.over_tolerance, (unsigned long long)ff);
+            if (!ok) ++failed;
+        }
+    }
+    vk.set_gpu_ff(true);
+    vk.set_ff_specialise(true);
+    // ADR 0028 option 4: the specialised combiner pipelines against the uber combiner and the CPU reference. The
+    // combiner grid (48 random configurations) and every stream, with specialised pipelines built on first use (Sync)
+    // and with the uber combiner only (Off).
+    {
+        Image gold;
+        std::vector<std::uint8_t> bytes;
+        const bool have = read_file_bytes("../gfx/golden/nv_combiner_grid.pam", &bytes) && decode_pam(bytes, &gold);
+        for (auto mode : {ngb::pgraph::SpecPipelines::Sync, ngb::pgraph::SpecPipelines::Off}) {
+            vk.set_spec_pipelines(mode);
+            const char* name = mode == ngb::pgraph::SpecPipelines::Sync ? "specialised" : "uber";
+            const auto p0 = vk.pipeline_stats();
+            Image img;
+            const NvSurface gs = ngbt_nv::combiner_grid(vk);
+            bool ok = have && vk.read(gs, &img);
+            CompareResult cr = ok ? compare_images(img, gold, nullptr, 2) : CompareResult{};
+            ok = ok && !cr.size_mismatch && cr.over_tolerance <= 8;
+            const auto p1 = vk.pipeline_stats();
+            const bool path_ok = mode == ngb::pgraph::SpecPipelines::Sync
+                                     ? p1.spec_draws - p0.spec_draws >= 48 && p1.uber_draws == p0.uber_draws
+                                     : p1.spec_draws == p0.spec_draws && p1.uber_draws - p0.uber_draws >= 48;
+            std::printf("  combiner grid %s: %s (max delta %d, over %zu, %llu specialised pipelines, draws %llu/%llu)\n",
+                        name, ok && path_ok ? "ok" : "FAIL", cr.max_delta, cr.over_tolerance,
+                        (unsigned long long)(p1.spec_built - p0.spec_built),
+                        (unsigned long long)(p1.spec_draws - p0.spec_draws),
+                        (unsigned long long)(p1.uber_draws - p0.uber_draws));
+            if (!ok || !path_ok) {
+                ++failed;
+                write_file_bytes(std::string("vk-combiner-grid-") + name + ".png", encode_png(img));
+            }
+            for (ngbt_nv::Stream& s : ngbt_nv::all_scenes()) {
+                Image si, sg;
+                std::vector<std::uint8_t> sb;
+                bool sok = ngbt_nv::run(s, vk, &si) && read_file_bytes("../gfx/golden/" + s.name + ".pam", &sb) &&
+                           decode_pam(sb, &sg);
+                const CompareResult sc = sok ? compare_images(si, sg, nullptr, 2) : CompareResult{};
+                sok = sok && !sc.size_mismatch && sc.over_tolerance <= 8;
+                if (!sok) {
+                    std::printf("  %s %s: FAIL (max delta %d, over %zu)\n", name, s.name.c_str(), sc.max_delta,
+                                sc.over_tolerance);
+                    ++failed;
+                }
+            }
+        }
+        // Async: the first frame draws with the uber pipeline while the worker compiles; once it is done the same
+        // stream draws only with specialised pipelines, and the image is the same.
+        ngb::pgraph::VkNvRenderer av;
+        bool ok = av.open(gipa);
+        av.set_spec_pipelines(ngb::pgraph::SpecPipelines::Async);
+        Image a1, a2;
+        ngbt_nv::Stream s1 = ngbt_nv::scene_ff_gpu_light(), s2 = ngbt_nv::scene_ff_gpu_light();
+        ok = ok && ngbt_nv::run(s1, av, &a1);
+        const auto q0 = av.pipeline_stats();
+        av.wait_pipelines();
+        ok = ok && ngbt_nv::run(s2, av, &a2);
+        const auto q1 = av.pipeline_stats();
+        ok = ok && q0.uber_draws > 0 && q1.spec_draws - q0.spec_draws > 0 && q1.uber_draws == q0.uber_draws &&
+             q1.spec_requested == q0.spec_requested && compare_images(a1, a2, nullptr, 2).over_tolerance == 0;
+        std::printf("  async specialised pipelines: %s (first frame uber draws %llu, then specialised %llu)\n",
+                    ok ? "ok" : "FAIL", (unsigned long long)q0.uber_draws,
+                    (unsigned long long)(q1.spec_draws - q0.spec_draws));
+        if (!ok) ++failed;
+        // Disk cache (synthetic, in memory): a second renderer loads the blob and the recipes and prewarms every
+        // specialised pipeline before its first draw.
+        ngb::gfx::MemFileSystem fs;
+        std::uint64_t built = 0;
+        double cold_ms = 0;
+        {
+            ngb::pgraph::VkNvRenderer c1;
+            ok = c1.open(gipa) && c1.open_pipeline_cache(fs, "cache/pipelines");
+            c1.set_spec_pipelines(ngb::pgraph::SpecPipelines::Sync);
+            for (ngbt_nv::Stream& s : ngbt_nv::all_scenes()) {
+                Image i;
+                ok = ok && ngbt_nv::run(s, c1, &i);
+            }
+            built = c1.pipeline_stats().spec_built;
+            cold_ms = c1.pipeline_stats().spec_compile_ms;
+        }   // close() saves pipelines.bin and recipes.bin
+        ngb::pgraph::VkNvRenderer c2;
+        ok = ok && built > 0 && c2.open(gipa) && c2.open_pipeline_cache(fs, "cache/pipelines");
+        c2.wait_pipelines();
+        const auto w0 = c2.pipeline_stats();
+        for (ngbt_nv::Stream& s : ngbt_nv::all_scenes()) {
+            Image i;
+            ok = ok && ngbt_nv::run(s, c2, &i);
+        }
+        const auto w1 = c2.pipeline_stats();
+        ok = ok && w0.recipes_loaded == built && w0.prewarmed == built &&
+             w1.spec_requested == w0.spec_requested && w1.uber_draws == 0;
+        // The blob's contents (lavapipe keeps none) and cache hits (creation feedback) are driver-dependent: printed,
+        // not required.
+        std::printf("  pipeline cache on disk: %s (recipes %llu, prewarmed %llu, blob %llu bytes, cache hits %llu%s, "
+                    "compile %.1f ms cold, %.1f ms warm)\n",
+                    ok ? "ok" : "FAIL", (unsigned long long)w0.recipes_loaded, (unsigned long long)w0.prewarmed,
+                    (unsigned long long)w0.cache_loaded_bytes, (unsigned long long)w0.cache_hits,
+                    w0.feedback ? "" : ", no creation feedback", cold_ms, w0.spec_compile_ms);
+        if (!ok) ++failed;
+        // Damaged cache files (truncated, flipped bytes, garbage, version header changed): the renderer must open,
+        // ignore them and still draw correctly.
+        for (int mode = 0; mode < 3; ++mode) {
+            std::vector<std::string> files;
+            for (const std::string& e : fs.list_dir("cache/pipelines"))
+                for (const std::string& f : fs.list_dir("cache/pipelines/" + e)) files.push_back("cache/pipelines/" + e + "/" + f);
+            for (const std::string& f : files) {
+                std::vector<std::uint8_t> d;
+                if (!fs.read_file(f, &d, 1u << 30) || d.empty()) continue;
+                if (mode == 0) d.resize(d.size() / 2 + 1);
+                else if (mode == 1) for (std::size_t i = 0; i < d.size(); i += 7) d[i] ^= 0xA5;
+                else for (std::size_t i = 0; i < 16 && i < d.size(); ++i) d[i] = static_cast<std::uint8_t>(0xFF - i);   // header
+                fs.write_file(f, d);
+            }
+            ngb::pgraph::VkNvRenderer c3;
+            bool dok = !files.empty() && c3.open(gipa) && c3.open_pipeline_cache(fs, "cache/pipelines");
+            c3.wait_pipelines();
+            Image di, dg;
+            ngbt_nv::Stream ds = ngbt_nv::scene_ff_light();
+            dok = dok && ngbt_nv::run(ds, c3, &di) && read_scene_golden(ds.name, &dg) && compare_images(di, dg, nullptr, 2).over_tolerance == 0;
+            std::printf("  damaged pipeline cache (%s): %s (recipes loaded %llu)\n",
+                        mode == 0 ? "truncated" : mode == 1 ? "flipped bytes" : "bad header", dok ? "ok" : "FAIL",
+                        (unsigned long long)c3.pipeline_stats().recipes_loaded);
+            if (!dok) ++failed;
+        }
+    }
+    vk.set_spec_pipelines(ngb::pgraph::SpecPipelines::Async);
     // Readback-free present (slice 2d): snapshots of the presented surface, read back only here to check them.
     for (ngbt_nv::Stream s : {ngbt_nv::scene_depth_stencil(), ngbt_nv::scene_mip_yuv()}) {
         ngb::gfx::Kelvin k(vk, &s.ram);
@@ -77,6 +234,7 @@ int main() {
         q.scale = 2.0;
         vk.set_quality(q);
         for (ngbt_nv::Stream& s : ngbt_nv::all_scenes()) {
+            if (!s.scale_check) continue;
             Image img, gold;
             std::vector<std::uint8_t> bytes;
             const bool got = ngbt_nv::run(s, vk, &img);
@@ -96,6 +254,7 @@ int main() {
         q.msaa = 4;
         vk.set_quality(q);
         for (ngbt_nv::Stream& s : ngbt_nv::all_scenes()) {
+            if (!s.scale_check) continue;
             Image img, gold;
             std::vector<std::uint8_t> bytes;
             bool ok = ngbt_nv::run(s, vk, &img) && read_file_bytes("../gfx/golden/" + s.name + ".pam", &bytes) &&

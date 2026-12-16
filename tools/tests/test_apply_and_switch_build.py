@@ -257,7 +257,7 @@ if "glslangValidator" in sys.argv and sys.argv[-1] == "--version":     # the ima
 if "/ngb-scripts/gen-pgraph-spv.sh" in sys.argv:                          # shader build inside the image
     src = [a for a in sys.argv if a.startswith("type=bind,") and a.endswith(",dst=/work")][0].split(",")[1][4:]
     os.makedirs(os.path.join(src, "spv"), exist_ok=True)
-    for h in ("pgraph_frag_spv.h", "pgraph_vert_spv.h", "overlay_vert_spv.h", "overlay_frag_spv.h"):
+    for h in ("pgraph_frag_spv.h", "pgraph_vert_spv.h", "pgraph_ff_vert_spv.h", "pgraph_spec_frag_spv.h", "overlay_vert_spv.h", "overlay_frag_spv.h"):
         with open(os.path.join(src, "spv", h), "w") as fh:
             fh.write("// fake spv from the image\n")
     sys.exit(0)
@@ -407,9 +407,13 @@ class SwitchBuildVulkan(unittest.TestCase):
         files = {
             "Makefile": "# synthetic: compiles $(NGB_GEN_DIR)/*.c\n",
             "src/switch/main.c": "int main(void) { return 0; }\n",
-            "src/gfx/shaders/uber_combiner.frag": "#version 450\nin vec4 ngb_in_t0;\nvoid main() {}\n",
+            # The stage loop's shape is what make_spec_combiner.sh rewrites (ADR 0028).
+            "src/gfx/shaders/uber_combiner.frag": "#version 450\nin vec4 ngb_in_t0;\nvoid main() {\n"
+                                                  "    for (int s = 0; s < 8; ++s) {\n        if (s >= hdr.x) break;\n"
+                                                  "        R[1] = stages[s].c0;\n    }\n}\n",
             "src/pgraph/shaders/pgraph_tex.glsl": "vec4 ngb_sample(int i) { return vec4(0); }\n",
             "src/pgraph/shaders/pgraph.vert": "#version 450\nvoid main() {}\n",
+            "src/pgraph/shaders/pgraph_ff.vert": "#version 450\nvoid main() {}\n",
             "src/pgraph/shaders/overlay.vert": "#version 450\nvoid main() {}\n",
             "src/pgraph/shaders/overlay.frag": "#version 450\nvoid main() {}\n",
         }
@@ -419,7 +423,8 @@ class SwitchBuildVulkan(unittest.TestCase):
             with open(p, "w") as fh:
                 fh.write(text)
         os.makedirs(os.path.join(self.src, "scripts"))
-        for rel in ("scripts/gen-pgraph-spv.sh", "src/pgraph/shaders/make_pgraph_frag.sh"):
+        for rel in ("scripts/gen-pgraph-spv.sh", "src/pgraph/shaders/make_pgraph_frag.sh",
+                    "src/pgraph/shaders/make_spec_combiner.sh"):
             shutil.copy2(os.path.join(REPO, rel), os.path.join(self.src, rel))
         self.gen = os.path.join(self.tmp, "gen")
         write_gen(self.gen)
