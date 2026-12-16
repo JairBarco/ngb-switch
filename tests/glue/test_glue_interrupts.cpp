@@ -47,6 +47,10 @@ struct Driver {
             isr_ns.push_back(e.s.now_ns());
             CHECK(n == 2 && a[0] == intr && a[1] == 0x1234);  // (Interrupt, ServiceContext)
             CHECK(ctx.kind == 1 && &ctx == e.a.dpc_context());
+            // Its own KPCR block (fs), with KPCR.Irql = the ISR's IRQL, below the stack top and above esp.
+            CHECK(ctx.fs_base && ctx.fs_base < ctx.stack_base && ctx.esp <= ctx.fs_base);
+            CHECK(e.k.mem.rd32(ctx.fs_base + 0x1C) == ctx.fs_base && e.k.mem.rd32(ctx.fs_base) == 0xFFFFFFFFu);
+            CHECK(e.k.mem.rd8(ctx.fs_base + 0x24) == e.k.KeGetCurrentIrql());
             e.note("isr irql=" + std::to_string(e.k.KeGetCurrentIrql()) + " in_dpc=" +
                    std::to_string(e.k.KeIsExecutingDpc()) + " pmc=" + ngb::kshim::hex32(mmio_rd(gpu, nv::PMC_INTR_0)));
             if (!(mmio_rd(gpu, nv::PMC_INTR_0) & nv::PMC_INTR_PCRTC)) return 0;  // not ours
@@ -55,8 +59,9 @@ struct Driver {
                    std::to_string(dpc_calls));
             return 1;
         });
-        dpc_va = e.g.add([this](ngb_guest_ctx&, const uint32_t* a, uint32_t n) -> uint32_t {
+        dpc_va = e.g.add([this](ngb_guest_ctx& ctx, const uint32_t* a, uint32_t n) -> uint32_t {
             ++dpc_calls;
+            CHECK(ctx.fs_base && e.k.mem.rd8(ctx.fs_base + 0x24) == 2);  // KPCR.Irql: DISPATCH_LEVEL
             CHECK(n == 4 && a[0] == dpc && a[1] == 0x55 && a[2] == 7 && a[3] == 8);
             e.note("dpc irql=" + std::to_string(e.k.KeGetCurrentIrql()) + " in_dpc=" +
                    std::to_string(e.k.KeIsExecutingDpc()));

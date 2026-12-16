@@ -24,7 +24,8 @@ constexpr uint32_t kPage = 0x1000;
 // KPCR-like block at the very top of each guest stack: NT_TIB, SelfPcr @0x1C, Prcb @0x20, Irql @0x24, PrcbData
 // (KPRCB) @0x28. 0x300 bytes: the title reads KPRCB fields up to +0x250 (host boot harness, ADR 0023;
 // KPCR/KPRCB layout per Cxbx-Reloaded src/core/kernel/common/types.h @585c49a50af1: KPRCB 0x258 bytes, KPCR 0x280;
-// nxdk's xboxkrnl.h has no KPCR. KPCR.Irql @0x24 is not kept in sync: the shim's IRQL is host-side.)
+// nxdk's xboxkrnl.h has no KPCR. KPCR.Irql @0x24 is written only for the DPC/ISR context, at entry: a thread's
+// copy stays 0, the shim's IRQL is host-side.)
 constexpr uint32_t kTibSize = 0x300;
 constexpr NTSTATUS_ kInvalidDeviceState = 0xC0000184;  // a blocking wait with no guest thread (DPC context, set-up)
 constexpr uint32_t kMaxWait = 64;
@@ -105,7 +106,17 @@ bool SchedAdapter::attach(kshim::Kernel& k) {
     dpc_ctx_->kind = 1;
     dpc_ctx_->stack_base = dpc_stack_top_;
     dpc_ctx_->stack_limit = dpc_stack_limit_;
-    dpc_ctx_->esp = dpc_stack_top_;
+    // DPCs and ISRs get a KPCR block of their own at the top of their stack, as guest threads do: the audio
+    // library's DPC reads KPCR.Irql through fs:[0x24] (host boot harness), so fs must point at guest memory.
+    dpc_ctx_->fs_base = dpc_stack_top_ - kTibSize;
+    dpc_ctx_->esp = dpc_ctx_->fs_base;
+    k.mem.fill(dpc_ctx_->fs_base, 0, kTibSize);
+    k.mem.wr32(dpc_ctx_->fs_base + 0x00, 0xFFFFFFFFu);  // NT_TIB.ExceptionList: end of the SEH chain
+    k.mem.wr32(dpc_ctx_->fs_base + 0x04, dpc_ctx_->fs_base);
+    k.mem.wr32(dpc_ctx_->fs_base + 0x08, dpc_stack_limit_);
+    k.mem.wr32(dpc_ctx_->fs_base + 0x18, dpc_ctx_->fs_base);         // Self
+    k.mem.wr32(dpc_ctx_->fs_base + 0x1C, dpc_ctx_->fs_base);         // KPCR.SelfPcr
+    k.mem.wr32(dpc_ctx_->fs_base + 0x20, dpc_ctx_->fs_base + 0x28);  // KPCR.Prcb -> PrcbData
     // One scheduler vector per bus interrupt level; the ISR entry looks the KINTERRUPT up in the shim each time.
     for (uint32_t level = 0; level <= kshim::Kernel::kMaxBusLevel; ++level) s_.connect_interrupt(level, &isr_entry, this);
     return true;
@@ -592,6 +603,14 @@ bool SchedAdapter::remove_dpc(uint32_t dpc) {
     return true;
 }
 
+// Prepares the DPC/ISR context for one call: fresh stack below its KPCR block, KPCR.Irql = the IRQL it runs at,
+// PrcbData.CurrentThread = the interrupted guest thread (0 outside one).
+void SchedAdapter::enter_service_ctx(const ngb_guest_ctx* interrupted) {
+    dpc_ctx_->esp = dpc_ctx_->fs_base;
+    k_->mem.wr8(dpc_ctx_->fs_base + 0x24, k_->KeGetCurrentIrql());
+    k_->mem.wr32(dpc_ctx_->fs_base + 0x28, interrupted ? interrupted->thread_object : 0u);
+}
+
 void SchedAdapter::run_dpc(uint32_t dpc, uint64_t seq, uint32_t a1, uint32_t a2) {
     auto it = dpcs_.find(dpc);
     if (it == dpcs_.end() || it->second != seq || !k_) return;  // removed (KeRemoveQueueDpc) or re-queued since
@@ -609,7 +628,7 @@ void SchedAdapter::run_dpc(uint32_t dpc, uint64_t seq, uint32_t a1, uint32_t a2)
     }
     {
         CtxScope scope(dpc_ctx_.get());
-        dpc_ctx_->esp = dpc_stack_top_;
+        enter_service_ctx(scope.prev);
         in_dpc_ = true;
         const uint32_t args[4] = {dpc, context, a1, a2};  // PKDEFERRED_ROUTINE(Dpc, DeferredContext, Arg1, Arg2)
         if (routine) call_guest(*dpc_ctx_, routine, args, 4);
@@ -675,7 +694,7 @@ void SchedAdapter::run_isr(uint32_t level) {
     uint32_t claimed = 0;
     {
         CtxScope scope(dpc_ctx_.get());  // ISRs and DPCs never nest (one service pass at a time): one stack
-        dpc_ctx_->esp = dpc_stack_top_;
+        enter_service_ctx(scope.prev);
         const uint32_t args[2] = {intr, context};  // PKSERVICE_ROUTINE(Interrupt, ServiceContext), stdcall
         if (routine) claimed = call_guest(*dpc_ctx_, routine, args, 2);
     }
