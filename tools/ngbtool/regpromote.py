@@ -42,7 +42,7 @@ import shutil
 from dataclasses import dataclass, field
 from typing import Dict, FrozenSet, Iterable, List, Optional, Set, Tuple
 
-VERSION = 1
+VERSION = 2  # 2: structured-flow edges (blocks skipped, loops, break/continue)
 
 GPRS = ("eax", "ecx", "edx", "ebx", "esp", "ebp_unused", "esi", "edi")
 GPRS = tuple(g for g in GPRS if g != "ebp_unused")  # ebp is a lifter local already
@@ -72,7 +72,8 @@ LIBC_PURE = frozenset((
 # every non-stack access in NGB_MMIO_CLASSIFY=all) stay plain statements: they are guest RAM accesses except for
 # device addresses, where they reach the same bus a plain access reaches through the fault path (ADR 0018), and the
 # bus never reads or writes the guest register block (only src/recomp_rt/rt_gen_bridge.c does, from kernel calls
-# and entry checkpoints). NGB_REGPROMOTE_MMIO_SYNC=all (Options.mmio_sync_all) makes those sync points too.
+# and entry checkpoints). NGB_REGPROMOTE_MMIO_SYNC=all (Options.mmio_sync_all, read by
+# the build stage) makes those sync points too. Why this is safe: ADR 0030 item 5, "MMIO and the register block".
 PRELUDE_PURE = frozenset(("ngb_gld8", "ngb_gld16", "ngb_gld32", "ngb_gld64", "ngb_gst8", "ngb_gst16", "ngb_gst32",
                           "ngb_gst64", "ngb_u2f", "ngb_u2d", "ngb_f2u", "ngb_d2u", "NGB_MMIO_IS"))
 GUARDED_MMIO = frozenset(n for n in PRELUDE_PURE if n.startswith(("ngb_gld", "ngb_gst")))
@@ -125,6 +126,8 @@ class Options:
     fault_drop_publish: bool = False
     # Test hook: drop the reload after sync statements, which must be caught too.
     fault_drop_reload: bool = False
+    # Test hook: with fault_drop_publish/fault_drop_reload, drop only this register (e.g. "eax", "xmm1").
+    fault_only: Optional[str] = None
 
 
 @dataclass
@@ -533,6 +536,8 @@ def transform_function(name: str, body: List[str], pure: FrozenSet[str], lvalues
         return unchanged("address of a register")
     if re.search(r"\breturn\s+[^;\s]", all_code):
         return unchanged("return with a value")
+    if re.search(r"\b(switch|case)\b", all_code):
+        return unchanged("switch")  # case labels are jump targets the statement graph does not model
 
     # x87: only the canonical per-function macros, no direct stack access outside them.
     pp_x87 = {}
@@ -649,6 +654,30 @@ def transform_function(name: str, body: List[str], pure: FrozenSet[str], lvalues
                 md = {m.group(1)}
         mdef.append(md)
         reads.append(ment - md)
+    # Structured control flow: a braced block that spans statements may be skipped (an `if` without `else`, a loop
+    # that runs zero times), entered again (a loop's back edge) or left early (`break`, `continue`), and an `else`
+    # block is reached from its `if`. The opener of each block gets an edge to the statement that closes it and back,
+    # and a break/continue gets edges to the opener and closer of every block around it. Some of these paths are
+    # infeasible, which only adds publishes and reloads; a missing one would publish a stale local or skip one.
+    blocks = []
+    for k, u in enumerate(flow):
+        low = u.depth_before + u.min_rel
+        if u.depth_before + u.net > low:
+            for j in range(k + 1, n):
+                if flow[j].depth_before + flow[j].min_rel <= low:
+                    blocks.append((k, j))
+                    break
+    extra: Dict[int, Set[int]] = {}
+    for o, c in blocks:
+        extra.setdefault(o, set()).add(c)
+        extra.setdefault(c, set()).add(o)
+    for k, u in enumerate(flow):
+        if re.search(r"\b(break|continue)\b", " ".join(u.codes)):
+            for o, c in blocks:
+                if o <= k <= c:
+                    extra.setdefault(k, set()).update((o, c))
+    for k, ts in extra.items():
+        succ[k] = sorted(set(succ[k]) | ts)
     # May-dirty (forward): written since the last reload; a sync statement leaves nothing dirty.
     dirty_in = [set() for _ in range(n)]
     changed = True
@@ -759,8 +788,9 @@ def transform_function(name: str, body: List[str], pure: FrozenSet[str], lvalues
         k = index_of[id(u)]
         if u.sync:
             ind = re.match(r"\s*", u.lines[0]).group(0)
-            pub_s = "" if opts.fault_drop_publish else pub_stmt(dirty_in[k])
-            rel_s = "" if opts.fault_drop_reload else rel_stmt(live_out[k])
+            drop = {opts.fault_only} if opts.fault_only else set(regs)
+            pub_s = pub_stmt(dirty_in[k] - drop) if opts.fault_drop_publish else pub_stmt(dirty_in[k])
+            rel_s = rel_stmt(live_out[k] - drop) if opts.fault_drop_reload else rel_stmt(live_out[k])
             if pub_s:
                 out.append(ind + pub_s)
             out.extend(rewrite_sync(ln, c, rel_s) for ln, c in zip(u.lines, u.codes))

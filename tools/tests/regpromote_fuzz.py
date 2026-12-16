@@ -47,7 +47,7 @@ class Gen:
     def stmt(self, fi: int, b: int, nblocks: int, x87: bool) -> List[str]:
         r = self.r
         kinds = ["arith"] * 8 + ["mem"] * 5 + ["stack"] * 2 + ["branch"] * 2 + ["loop"] + ["xmm"] * 6 + \
-                ["call"] * 2 + ["icall", "tail", "jt", "spin", "unimpl", "ret", "rep"] + (["x87"] * 5 if x87 else [])
+                ["call"] * 2 + ["block"] * 3 + ["icall", "tail", "jt", "spin", "unimpl", "ret", "rep"] + (["x87"] * 5 if x87 else [])
         kind = r.choice(kinds)
         g, h, d = self.g(), self.g(), self.g()
         later = lambda: "loc_%08X" % r.randrange(b + 1, nblocks)  # noqa: E731
@@ -139,6 +139,29 @@ class Gen:
                     "if (_jt == 0u) goto %s;" % later(),
                     "if (_jt == 1u) goto %s;" % later(),
                     "g_seh_ebp = ebp; RECOMP_ITAIL(_jt + 0x10u); return; }"]
+        if kind == "block":
+            # Braced blocks over several lines (the lifter's string-instruction loops, bsf/bsr, if/else bodies):
+            # skipped, run more than once or left by break, with plain writes and calls inside.
+            def inner() -> List[str]:
+                out = []
+                for _ in range(r.randrange(1, 4)):
+                    d2, g2 = self.g(), self.g()
+                    out.append(r.choice([
+                        "%s = %s + %s;" % (d2, g2, self.k()) if d2 != g2 else "%s = %s;" % (d2, self.k()),
+                        "%s = %s;" % (d2, self.k()),
+                        "%s++;" % d2,
+                        "PUSH32(esp, 0x%08Xu); RECOMP_ABI_CALL(0x%08Xu, cb_%d); /* call */"
+                        % (0x38000 + b, 0x48000 + b, r.randrange(8)),
+                        "RECOMP_SPIN(0x%08Xu);" % (0x68000 + b),
+                    ]))
+                return ["    " + s for s in out]
+            shape = r.randrange(3)
+            if shape == 0:
+                return ["if (CMP_EQ(%s & 1u, 0u)) {" % g] + inner() + ["}"]
+            if shape == 1:
+                return ["if (CMP_EQ(%s & 2u, 0u)) {" % g] + inner() + ["} else {"] + inner() + ["}"]
+            return ["{ int _w = (int)(%s & 3u);" % g, "while (_w-- > 0) {"] + inner() + \
+                   ["    if (CMP_EQ(%s & 4u, 4u)) break;" % h] + inner() + ["} }"]
         if kind == "spin":
             return ["RECOMP_SPIN(0x%08Xu);" % (0x60000 + b)]
         if kind == "unimpl":

@@ -176,6 +176,28 @@ loc_3: ;
         self.assertFalse(r.classes[1])
         self.assertIn("xmm0.u[1] = ngb_r_eax;", "\n".join(r.text))
 
+    def test_skipped_block_with_a_call_still_publishes(self):
+        r = transform("""
+    eax = ecx + 1;
+    if (CMP_EQ(edx, 0u)) {
+    PUSH32(esp, 0x10u); RECOMP_ABI_CALL(0x20u, cb_0); /* call */
+    }
+    ebx = eax;
+    return;
+""")
+        ret = [l for l in r.text if "return" in l][0]
+        self.assertIn("g_eax = ngb_r_eax;", ret, "the path that skips the call still has eax dirty")
+        r = transform("""
+    RECOMP_SPIN(1u);
+    if (CMP_EQ(edx, 0u)) {
+    eax = 5;
+    }
+    RECOMP_SPIN(2u);
+""")
+        spin = [i for i, l in enumerate(r.text) if "RECOMP_SPIN(1u)" in l][0]
+        self.assertIn("ngb_r_eax = g_eax;", r.text[spin + 1], "eax is published on the path that skips the write")
+        self.assertFalse(transform("    switch (eax) { case 0: ecx = 1; break; }\n    eax = 2;\n").promoted)
+
     def test_apply_refuses_to_write_over_the_lift(self):
         with tempfile.TemporaryDirectory() as d:
             with self.assertRaises(rp.RegPromoteError):
@@ -229,6 +251,20 @@ class Differential(unittest.TestCase):
             a, b, _ = self.run_pair(21, 20, "-O1", **kw)
             diff = sum(1 for x, y in zip(a.split(b"\n"), b.split(b"\n")) if x != y)
             self.assertGreater(diff, 20 * 16 // 4, kw)
+
+    def test_one_register_dropped_is_detected(self):
+        # Finer than dropping every publish or reload: a single register class member, one at a time.
+        for kw in ({"fault_drop_publish": True, "fault_only": "eax"}, {"fault_drop_reload": True, "fault_only": "esi"},
+                   {"fault_drop_publish": True, "fault_only": "xmm1"}, {"fault_drop_reload": True, "fault_only": "esp"}):
+            a, b, _ = self.run_pair(22, 20, "-O1", **kw)
+            self.assertNotEqual(a, b, kw)
+
+    def test_blocks_are_skipped_looped_and_left(self):
+        # Multi-line braced blocks around plain writes and calls (if, if/else, while with break): the statement
+        # graph must include the paths that skip, repeat or leave them.
+        for seed in (31, 32, 33):
+            a, b, _ = self.run_pair(seed, 30, "-O1")
+            self.assertEqual(a, b, "seed %d" % seed)
 
 
 if __name__ == "__main__":
