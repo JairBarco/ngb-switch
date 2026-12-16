@@ -74,6 +74,10 @@ constexpr uint32_t PGRAPH_CTX_CACHE1 = kPgraph + 0x160;   // CACHE1..5 at +0x160
 constexpr uint32_t PGRAPH_STATUS = kPgraph + 0x700;       // envytools nv10 PGRAPH STATUS; 0 = idle (U)
 constexpr uint32_t PGRAPH_TRAPPED_ADDR = kPgraph + 0x704;
 constexpr uint32_t PGRAPH_TRAPPED_DATA_LOW = kPgraph + 0x708;
+// Clear values: kept in PGRAPH registers, where the guest's software-method handler reads them back (the XDK uses
+// them to pass a callback and its context with a software-method NOP). xemu nv2a_regs.h / pgraph.c, (1).
+constexpr uint32_t PGRAPH_COLORCLEARVALUE = kPgraph + 0x186C;
+constexpr uint32_t PGRAPH_ZSTENCILCLEARVALUE = kPgraph + 0x1A88;
 constexpr uint32_t PGRAPH_SURFACE = kPgraph + 0x710;
 constexpr uint32_t PGRAPH_INCREMENT = kPgraph + 0x71C;
 constexpr uint32_t PGRAPH_FIFO = kPgraph + 0x720;
@@ -140,6 +144,8 @@ constexpr uint32_t K_FLIP_STALL = 0x0130;
 constexpr uint32_t K_SET_CONTEXT_DMA_SEMAPHORE = 0x01A4;
 constexpr uint32_t K_SET_SEMAPHORE_OFFSET = 0x1D6C;
 constexpr uint32_t K_BACK_END_WRITE_SEMAPHORE_RELEASE = 0x1D70;
+constexpr uint32_t K_SET_ZSTENCIL_CLEAR_VALUE = 0x1D8C;
+constexpr uint32_t K_SET_COLOR_CLEAR_VALUE = 0x1D90;
 
 // PMC_BOOT_0 reset value: "chipset and stepping: NV2A, A03, Rev 0" (xemu pmc.c, (1)).
 constexpr uint32_t kBoot0 = 0x02A000A3;

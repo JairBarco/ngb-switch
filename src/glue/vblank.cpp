@@ -47,6 +47,7 @@ void VblankSource::on_fire() {
     ++count_;
     last_ns_ = now;
     gpu_.raise_vblank();  // PCRTC vblank pending; the line goes to SchedAdapter::set_line (posted, ISR this pass)
+    if (hook_) hook_(hook_user_);
     ++next_;
     while (due_ns(next_) <= now) {  // the clock jumped over whole periods: do not queue a burst
         ++skipped_;

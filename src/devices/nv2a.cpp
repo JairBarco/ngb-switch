@@ -371,6 +371,8 @@ bool Nv2a::pgraph_method(uint32_t subch, uint32_t method, uint32_t param, bool) 
         sw_.fetch_add(1, std::memory_order_relaxed);
         raise_pgraph(PGRAPH_INTR_ERROR);
         break;
+    case K_SET_ZSTENCIL_CLEAR_VALUE: gr(PGRAPH_ZSTENCILCLEARVALUE) = param; break;
+    case K_SET_COLOR_CLEAR_VALUE: gr(PGRAPH_COLORCLEARVALUE) = param; break;
     case K_SET_FLIP_READ: surf = (surf & ~0x07000000u) | ((param & 7) << 24); break;
     case K_SET_FLIP_WRITE: surf = (surf & ~0x00700000u) | ((param & 7) << 20); break;
     case K_SET_FLIP_MODULO: surf = (surf & ~0x70000000u) | ((param & 7) << 28); break;

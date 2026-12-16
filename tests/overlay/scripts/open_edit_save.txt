@@ -1,0 +1,45 @@
+# Input script for tests/overlay/test_session.cpp. One command per line:
+#   hold <ms> <buttons|->   hold the buttons (joined by +) for that long, 16 ms frames
+#   tap <buttons>           press for one frame, release for one frame
+# Console mode is docked, profile "docked" is edited. Button names: a b x y l r zl zr plus minus up down left right.
+note open the overlay with the reserved chord
+hold 100 minus+r
+hold 100 -
+note Graphics page: Aniso 4x -> 8x (waits for a scene change), Shadows medium -> low, Bloom off, MSAA 2x
+tap down
+tap down
+tap right
+tap down
+tap left
+tap down
+tap a
+tap down
+tap down
+tap down
+tap right
+note Performance page: frame-rate mode stays, V-Sync off, then keep it in the 10 s dialog
+tap zr
+tap down
+tap down
+tap a
+tap a
+note Input page: camera sensitivity 105, invert Y
+tap zr
+tap down
+tap down
+tap down
+tap down
+tap right
+tap down
+tap a
+note General page: master volume 95
+tap zr
+tap down
+tap down
+tap left
+note Save page: Save to file
+tap zr
+tap zr
+tap a
+note close with B, the game sees nothing of it
+tap b

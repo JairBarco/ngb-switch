@@ -50,11 +50,11 @@ tr '\n' '\0' < "$out/gen.todo" | xargs -0 -n1 -P "$JOBS" sh -c \
   '$CC $GEN_OPT -g0 -fno-strict-aliasing -fwrapv -w $geninc -c "$1" -o "$out/obj/gen/$(basename "$1" .c).o"' sh
 
 # Our runtime (small; always rebuilt).
-rt_src="recomp_rt/rt_runtime.cpp recomp_rt/rt_boot.cpp kshim/diag.cpp kshim/guest_mem.cpp kshim/mm.cpp kshim/pool.cpp
+rt_src="recomp_rt/rt_runtime.cpp recomp_rt/rt_boot.cpp recomp_rt/rt_fibers.cpp kshim/diag.cpp kshim/guest_mem.cpp kshim/mm.cpp kshim/pool.cpp
 kshim/ob.cpp kshim/vfs.cpp kshim/exports.cpp kshim/kernel.cpp kshim/file_io.cpp kshim/ke.cpp kshim/rtl.cpp kshim/hal.cpp
 kshim/xcrypt.cpp kshim/dispatch.cpp kshim/binding.cpp kshim/io.cpp kshim/posix_vfs.cpp kshim/xbe_image.cpp sched/fiber.cpp
 sched/scheduler.cpp sched/trace.cpp sched/ngb_sched_c.cpp glue/sched_adapter.cpp glue/guest_seh.cpp glue/vblank.cpp
-devices/nv2a.cpp devices/stub_device.cpp devices/xbox_devices.cpp platform/path_map.cpp platform/mem/a64_ldst.cpp
+devices/nv2a.cpp devices/ac97.cpp devices/apu.cpp devices/stub_device.cpp devices/xbox_devices.cpp platform/path_map.cpp platform/mem/a64_ldst.cpp
 platform/mem/mmio_bus.cpp platform/mem/mmio_fault.cpp platform/mem/posix_fault_host.cpp platform/mem/guest_space.cpp"
 # Optional renderer (ADR 0025, --frames): needs Vulkan headers (brew install vulkan-headers molten-vk vulkan-loader) and
 # glslangValidator (brew install glslang); the loader is opened at run time, nothing is linked or vendored.

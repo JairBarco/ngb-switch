@@ -32,16 +32,18 @@ BOOT_INC := $(INC) -I$(S) -I$(G) -I$(D) -I$(M)
 KSHIM_SRC := diag.cpp guest_mem.cpp mm.cpp pool.cpp ob.cpp vfs.cpp exports.cpp kernel.cpp file_io.cpp ke.cpp rtl.cpp \
              hal.cpp xcrypt.cpp dispatch.cpp binding.cpp io.cpp sched_stub.cpp
 BOOT_SRC := $(S)/fiber.cpp $(S)/scheduler.cpp $(S)/trace.cpp $(S)/ngb_sched_c.cpp $(G)/sched_adapter.cpp \
-            $(G)/guest_seh.cpp $(G)/vblank.cpp $(D)/nv2a.cpp $(D)/stub_device.cpp $(D)/xbox_devices.cpp \
+            $(G)/guest_seh.cpp $(G)/vblank.cpp $(D)/nv2a.cpp $(D)/ac97.cpp $(D)/apu.cpp $(D)/stub_device.cpp $(D)/xbox_devices.cpp \
             $(M)/a64_ldst.cpp $(M)/mmio_bus.cpp $(M)/mmio_fault.cpp $(M)/posix_fault_host.cpp $(M)/guest_space.cpp \
-            $(K)/posix_vfs.cpp $(K)/xbe_image.cpp rt_boot.cpp
-BOOT_OBJ := $(patsubst %.cpp,$(BUILD)/obj/boot_%.o,$(notdir $(BOOT_SRC)))
+            $(K)/posix_vfs.cpp $(K)/xbe_image.cpp rt_fibers.cpp rt_boot.cpp
+# The fiber backend and the XAPI fiber runtime are part of every test (the fixture's SwitchToFiber wrapper calls it).
+FIBER_OBJ := $(BUILD)/obj/boot_fiber.o $(BUILD)/obj/boot_rt_fibers.o
+BOOT_OBJ := $(filter-out $(FIBER_OBJ),$(patsubst %.cpp,$(BUILD)/obj/boot_%.o,$(notdir $(BOOT_SRC))))
 vpath %.cpp $(S) $(G) $(D) $(M) $(K)
 HDR := ngb_rt.h ngb_perf.h $(wildcard $(K)/*.hpp $(K)/*.h) $(K)/exports.def $(F)/fixture_types.h
 OBJ := $(patsubst %.cpp,$(BUILD)/obj/kshim_%.o,$(KSHIM_SRC)) $(BUILD)/obj/path_map.o $(BUILD)/obj/rt_runtime.o \
-       $(BUILD)/obj/rt_gen_bridge.o $(BUILD)/obj/fixture_prog.o $(BUILD)/obj/fixture_tables.o
+       $(BUILD)/obj/rt_gen_bridge.o $(BUILD)/obj/fixture_prog.o $(BUILD)/obj/fixture_tables.o $(FIBER_OBJ)
 
-all: $(BUILD)/test_rt $(BUILD)/test_boot
+all: $(BUILD)/test_rt $(BUILD)/test_boot $(BUILD)/test_fibers
 
 $(BUILD)/obj/kshim_%.o: $(K)/%.cpp $(HDR)
 	@mkdir -p $(BUILD)/obj
@@ -69,8 +71,12 @@ $(BUILD)/test_boot: $(T)/test_boot.cpp $(OBJ) $(BOOT_OBJ) $(HDR)
 $(BUILD)/test_rt: $(T)/test_rt.cpp $(OBJ) $(HDR)
 	$(CXX) $(CXXFLAGS) -DNGB_TEST_NAME='"test_rt"' $(INC) $< $(OBJ) -o $@ $(LDLIBS)
 
+$(BUILD)/test_fibers: $(T)/test_fibers.cpp $(OBJ) $(HDR) rt_fibers.hpp
+	$(CXX) $(CXXFLAGS) -DNGB_TEST_NAME='"test_fibers"' $(BOOT_INC) $< $(OBJ) -o $@ $(LDLIBS)
+
 test: all
-	"$(CURDIR)/$(BUILD)/test_rt"
+	ASAN_OPTIONS="detect_stack_use_after_return=0:$$ASAN_OPTIONS" "$(CURDIR)/$(BUILD)/test_rt"
+	ASAN_OPTIONS="detect_stack_use_after_return=0:$$ASAN_OPTIONS" "$(CURDIR)/$(BUILD)/test_fibers"
 	ASAN_OPTIONS="detect_stack_use_after_return=0:$$ASAN_OPTIONS" \
 	  LSAN_OPTIONS="suppressions=$(T)/lsan.supp:$$LSAN_OPTIONS" "$(CURDIR)/$(BUILD)/test_boot"
 

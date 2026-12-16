@@ -16,6 +16,7 @@
 #endif
 
 #include <csignal>
+#include <execinfo.h>
 #include <cstddef>
 #include <vector>
 #include <chrono>
@@ -23,14 +24,16 @@
 
 extern "C" ptrdiff_t g_xbox_mem_offset;
 
+int main(int argc, char** argv);
+
 namespace {
 // --dump va,va,...: on a fatal SIGBUS/SIGSEGV, print the guest register block's first ten words (eax ecx edx esp
 // ebx esi edi ebp fs_base seh_ebp) and the dwords at the given guest VAs to stderr (local debugging only).
 std::vector<uint32_t> g_dump;
 void on_crash(int sig) {
-    uint32_t r[64] = {};
+    uint32_t r[256] = {};
     if (ngb_rt_regs_size() <= sizeof r) ngb_rt_regs_save(r);
-    std::fprintf(stderr, "crash signal %d regs:", sig);
+    std::fprintf(stderr, "crash signal %d (main at %p) regs:", sig, reinterpret_cast<void*>(&main));
     for (int i = 0; i < 10; ++i) std::fprintf(stderr, " %08x", r[i]);
     std::fprintf(stderr, "\n");
     for (uint32_t va : g_dump) {
@@ -38,12 +41,23 @@ void on_crash(int sig) {
         std::memcpy(&v, reinterpret_cast<const void*>(g_xbox_mem_offset + va), 4);
         std::fprintf(stderr, "  [%08x] = %08x\n", va, v);
     }
+    // The ADR 0018 handler chains here for a fault it could not serve; the fault log's newest records show which
+    // guest address and why (not async-signal-safe, but the process is dying anyway; local triage only).
+    std::fprintf(stderr, "%s", ngb::boot::live_summary().c_str());
+    // Host backtrace of the faulting thread (lifted functions are named sub_<VA>): local triage.
+    void* frames[48];
+    const int nf = backtrace(frames, 48);
+    backtrace_symbols_fd(frames, nf, 2);
+    std::fflush(stderr);
     std::signal(sig, SIG_DFL);
     std::raise(sig);
 }
 }  // namespace
 
 int main(int argc, char** argv) {
+    // Installed before the boot installs the MMIO fault handler, so that handler chains to it for unserved faults.
+    std::signal(SIGBUS, on_crash);
+    std::signal(SIGSEGV, on_crash);
     ngb::boot::BootOptions o;
     std::string log_path;
     unsigned frames_every = 0;  // --frames N: render through PGRAPH and write every Nth presented frame (local only)
@@ -58,6 +72,7 @@ int main(int argc, char** argv) {
         else if (a == "--no-fault-handler") o.fault_handler = false;
         else if (a == "--frames" && v) frames_every = static_cast<unsigned>(std::atoi(argv[++i]));
         else if (a == "--frames-dir" && v) frames_dir = argv[++i];
+        else if (a == "--no-entry-checkpoints") o.entry_checkpoints = false;
         else if (a == "--wall-limit-s" && v) {
             // Watchdog: after N host seconds, log the live summary (recent MMIO faults) and exit (local triage).
             const int secs = std::atoi(argv[++i]);
@@ -75,8 +90,6 @@ int main(int argc, char** argv) {
                 g_dump.push_back(static_cast<uint32_t>(std::strtoul(l.substr(p, c - p).c_str(), nullptr, 16)));
                 p = c == std::string::npos ? l.size() : c + 1;
             }
-            std::signal(SIGBUS, on_crash);
-            std::signal(SIGSEGV, on_crash);
         }
         else {
             std::fprintf(stderr, "usage: %s --xbe <default.xbe> --root <dir with game/> [--time-limit-ms N] "
@@ -118,6 +131,8 @@ int main(int argc, char** argv) {
 #ifdef NGB_HOST_PGRAPH
     if (frames) std::printf("%s\n", frames->summary().c_str());
 #endif
+    // Final diagnostics (threads and their waits, device accesses, recent faults) to stderr: local only.
+    std::fprintf(stderr, "final summary\n%s", ngb::boot::live_summary().c_str());
     std::fflush(stdout);
     std::_Exit(rc);  // guest fibers may be parked mid-call: skip destructors
 }

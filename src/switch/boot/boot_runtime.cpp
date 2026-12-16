@@ -9,11 +9,13 @@
 #include <string>
 
 #include "boot_runtime.h"
+#include "pause.hpp"
 #include "path_map.hpp"
 #include "rt_boot.hpp"
 
 namespace {
 std::string g_log_path;
+ngb::overlay::PauseGate g_gate;   // the overlay's pause request; the glue's service point is the follow-up (F1)
 }
 
 int ngb_boot_runtime_init(const char* argv0, char* status, size_t size) {
@@ -40,3 +42,7 @@ int ngb_boot_runtime_init(const char* argv0, char* status, size_t size) {
 void ngb_boot_runtime_exit(void) {
     // The boot runtime stays in place (parked guest threads); the process exits after this.
 }
+
+void ngb_boot_pause(int paused) { g_gate.set_paused(paused != 0); }
+int ngb_boot_parked(void) { return g_gate.parked() ? 1 : 0; }
+unsigned long long ngb_boot_pause_parks(void) { return g_gate.parks(); }

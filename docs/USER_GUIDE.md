@@ -3,6 +3,9 @@
 This guide takes you from your own *Ninja Gaiden Black* disc dump to a folder you copy to your Switch's SD card.
 Design details: [USER_BUILD_FLOW.md](architecture/USER_BUILD_FLOW.md) and [ADR 0010](adr/0010-user-build-driver.md).
 
+The exact local build recipe for the final install is [FINAL_BUILD.md](FINAL_BUILD.md); what to run on the console
+afterwards is [CONSOLE_TEST_CHECKLIST.md](CONSOLE_TEST_CHECKLIST.md).
+
 > **Status, December 2026.** The build stops partway with "not implemented yet: needs real game analysis on the
 > founder's own disc" (exit code 6). That is expected until the recompilation stages are wired. Everything before
 > that point already works: checking your dump, unpacking it, and fetching the recompiler. This guide will not

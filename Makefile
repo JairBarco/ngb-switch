@@ -70,8 +70,15 @@ else
 BUILD       := build-game
 RT_DIRS     := src/recomp_rt src/kshim src/sched src/glue src/devices src/platform src/platform/mem \
                src/switch/backend src/gfx src/overlay
-SOURCES     := src/switch/boot src/core $(RT_DIRS)
-INCLUDES    := src/core/include $(RT_DIRS)
+# The game NRO presents through the same stack as the hello NRO (ADR 0024) and runs the settings overlay (M6).
+SOURCES     := src/switch/boot src/core $(RT_DIRS) src/settings src/present src/switch/present
+INCLUDES    := src/core/include $(RT_DIRS) src/settings src/present src/switch/present
+ifeq ($(NGB_VULKAN),1)
+SOURCES     += src/switch/present_vk
+INCLUDES    += src/switch/present_vk
+NGB_NXVK    := 1
+BUILD       := build-game-vk
+endif
 # Resolved once in the top-level make (relative to the repo or staged tree) and inherited by the recursive make.
 NGB_GEN_ABS ?= $(abspath $(NGB_GEN_DIR))
 NGB_TOOLKIT_ABS ?= $(if $(strip $(NGB_TOOLKIT_DIR)),$(abspath $(NGB_TOOLKIT_DIR)))

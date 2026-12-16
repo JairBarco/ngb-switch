@@ -4,7 +4,7 @@ Implementation: `src/overlay/` (portable C++17), tests: `tests/overlay/` (`make 
 [docs/img/overlay](../img/overlay/index.md), preview tool: `tools/ngb-menu-preview` (`make -C src/overlay preview`).
 Decision record: [ADR 0016](../adr/0016-overlay-menu.md). Design source: [SETTINGS.md](SETTINGS.md) section 6.
 Status: library, software rasteriser and tests exist and pass on the host. The Switch presenter ([PRESENTER.md](PRESENTER.md),
-ADR 0024) replays the draw list in the hello NRO; console unconfirmed. Every number in the images is synthetic.
+ADR 0024) replays the draw list in the hello NRO and the game NRO (section 9); console unconfirmed. Every number in the images is synthetic.
 
 ## 1. What it is
 The in-game settings menu in the style of nfsmw-nx's overlay ([repo](https://github.com/StevensND/nfsmw-nx), read, not run):
@@ -24,6 +24,7 @@ It is split so that nothing in it depends on the console, the renderer or the ga
 | `menu_view.*` | layout and drawing into a draw list, touch hit-testing, themes |
 | `perf_overlay.*` | frame-time graph, CPU/GPU meters, percentiles; fed by `src/gfx` stats |
 | `overlay.*` | glue: chord, pad to events with hold-to-repeat, input blocking |
+| `session.*`, `pause.*` | per-process glue (settings file, hooks, mode change, composite) and the pause hook (section 9) |
 | `raster.*`, `png.*` | software rasteriser and our own PNG codec (tests and preview only) |
 | `scenes.*` | the demo scenes shared by the goldens and the preview tool |
 
@@ -152,19 +153,75 @@ language follows `general.language`; `auto` uses the language the caller passes 
 to English. The list of choices is `Capabilities::languages` (default auto, en, es); the game's own language list needs the disc
 (SETTINGS.md section 8, open). The Spanish text was written for this project and has not been reviewed by a native speaker (unverified).
 
-## 9. Integration (not written yet)
-1. Create one `OverlayController` with the loaded `Settings`, the current `OperationMode`, the system language; set `Hooks::apply` to push
-   the applied settings into the renderer and runtime and `Hooks::save` to `save_to_file`; fill `Capabilities`.
-2. Each frame on the presenter thread: build a `PadFrame` from the pad (the same `SwitchPadState` the input mapper reads), call
-   `update`, feed the game `game_buttons` (and neutral sticks when `block_game_input`), push a `PerfSample`, call `draw`, replay the draw
-   list over the finished frame.
-3. On dock changes call `menu.set_console_mode`. Pass the loader's `Diagnostics` with `set_diagnostics`.
-Open points: the Switch font-atlas backend, the touch coordinate transform (surface vs. 1280x720), and where `update` runs relative to the
-game's pad read.
+## 9. Integration (M6, Switch path)
+`session.*` (portable, host-tested) is the glue both NROs use. One `Session` per process:
+1. It loads `settings.toml` (hello NRO: `sdmc:/switch/ngb-switch/`; game NRO: next to the NRO, `root_from_argv0`). A file that does not parse
+   is moved to `settings.toml.bad` (an older `.bad` is replaced), defaults are used, and the error and a note appear on the Info page.
+   A file from a newer version is read but never overwritten (the existing Save-page rule). Recoverable `.tmp`/`.bak` leftovers of an
+   interrupted save are repaired by `load_from_file`.
+2. It owns the `OverlayController` and sets `Hooks::save` to `save_to_file` (atomic, one `.bak`) and `Hooks::apply` to `Session::on_apply`
+   (applied settings plus `resolve()` result). The renderer consumes `on_apply` once it exists (follow-up F2); both mains log it as
+   `SETTINGS_APPLIED`.
+3. Each frame on the presenter thread: pad (`sw::PadBackend`, libnx) -> `PadFrame` -> `Session::update`, which also turns the menu's
+   open/close edge into `IGamePause::set_paused`. The chord comes from `[general] overlay_chord` (default Minus+R) through the platform
+   input layer (`platform::overlay_chord_mask`), so it is the same bits the game's input mapper strips.
+4. Dock/undock: `Presenter::set_mode` recreates the swapchain, `Session::set_mode` makes the other profile the one in use and fires
+   `on_apply` with the new resolved sizes (1280x720 handheld, 1920x1080 docked output). Tested on the host through `NullBackend`.
+5. Drawing: `Presenter::present_over(game_frame, draw_list)` copies (or nearest-scales) the game frame, then the software rasteriser
+   replays the draw list on top; the frame goes through `Backend::submit`, so the framebuffer and Vulkan backends are identical here.
+   In the game NRO the "game frame" is the boot status screen (`present/boot_scene.*`) until the renderer delivers frames.
+
+**Pause.** `pause.hpp` holds the interface (`IGamePause`) and `PauseGate`: the runtime calls `PauseGate::service_point()` at the scheduler's
+polling point; it blocks while the menu is open and returns at once otherwise; `parked()` becomes true only when the guest really stopped.
+The game NRO owns a gate (`ngb_boot_pause`, `ngb_boot_parked` in `src/switch/boot/boot_runtime.h`) and forwards the overlay's request to it.
+Host test: a thread standing in for the guest parks within 2 s of the chord, does not advance while parked and resumes after the chord.
+**The call to `service_point()` inside `src/glue` / `src/sched` is not wired** (those belong to the kshim/scheduler owner); until it is,
+the request is recorded and the Info/boot screen says "requested", never "paused".
+
+### ADR 0002 section 4 coverage
+| ADR row | Menu row (page) | Apply class shown | Note |
+|---|---|---|---|
+| Internal resolution | Resolution, Resolution scale (Graphics) | now (risky: 10 s keep dialog) | 900p is a custom scale of 1.875, which is off the 0.25 grid; use 720p/1080p/custom |
+| Output resolution | Info: Output resolution | read-only | follows the console mode, as the ADR says |
+| Texture filtering | Anisotropic filtering (Graphics) | scene change until the renderer reports it live | 1-16x; "Original/Trilinear" are 1x here |
+| Shadow quality | Shadows (Graphics) | scene change until live | off/low/medium/high |
+| Lower detail under load | Lower detail under load (Graphics), new in v4 | now | hook value for the game-side logic, not wired |
+| Anti-aliasing | Anti-aliasing (MSAA) (Graphics), new in v4 | scene change until live (pipeline recompile) | off/2x/4x; FXAA is M7 |
+| Aspect ratio | Widescreen 16:9 (Graphics) | scene change until live | |
+| Frame-rate mode | Frame rate mode (Performance) | now (risky) | 60 / 30 present cap / 30 2-tick (only when the build can force it) |
+| V-Sync / pacing | V-Sync (Performance) | now (risky) | ADR says FIXED; the toggle predates it (schema v1) and stays, flagged as a decision below |
+| Performance profile (clocks) | Info: Clocks "stock (fixed)", new | read-only | not offered: founder question Q6 default is stock only |
+| FPS counter | Performance overlay (Performance) | now | |
+| HUD | HUD (Graphics), new in v4 | now | cosmetic; the consumer is a game-side value (not wired) |
+| Controls | Layout, dead zones, rumble, Camera sensitivity, Invert camera Y (Input) | now | custom button bindings are not offered yet (follow-up F4) |
+| Audio | Master volume (General), Info: Audio output "stereo (fixed)" | now / read-only | scales the audout sink gain |
+
+Rows are also marked per profile where the schema keeps separate docked and handheld values (the Editing profile row, Y), and a row for the
+profile not in use is flagged "applies when that mode is active".
+
+### M6 exit criteria, one by one (2026-12-15)
+| Criterion | Status | Evidence |
+|---|---|---|
+| Overlay opens with the reserved combo and pauses the game cleanly | Host: open/close and the pause request edge, `PauseGate` parking a stand-in guest thread. Awaiting console run: chord from real libnx input, a real guest parked at the scheduler. Blocked on follow-up F1 (glue call site) | `test_session` (script, pause gate), `test_overlay` |
+| Edits every ADR 0002 section 4 row; each row shows its apply class | Host-verified (coverage table above; custom bindings excepted, F4) | `test_menu`, goldens `graphics-*`, `input-en`, `general-en`, `info-en` |
+| Settings persist to `settings.toml` and survive a corrupt file | Host-verified (open, edit, save, reload; corrupt, truncated, empty, binary and newer files). Awaiting console run: the SD card's FAT/exFAT driver (rename behaviour, `ngb-diag` can check it) | `test_session`, `src/settings/tests`, golden `session-script.txt` |
+| Handheld and docked sets switch on a mode change | Host-verified (profile in use, resolved sizes, forced profile, swapchain recreation). Awaiting console run: real dock events | `test_session`, `test_present` |
+| The overlay draws through both presenter backends, over the game frame | Host-verified for the shared path (`Presenter::present_over`, goldens `composite-*`); both NRO images build (plain and NXVK, hello and game). Awaiting console run: on-screen result and frame cost | `test_present`, local NRO builds |
+| Presets are tuned from the M5 measurements | Needs M5 measurements (ADR 0002 section 5 values stay proposals; the defaults in `Settings()` are unmeasured) | none |
+| Each setting's cost is measured and noted in the docs | Needs M5 measurements (SETTINGS_GFX_MATRIX.md numbers are estimates; no row has a measured cost yet) | none |
+
+### Follow-ups
+- **F1** Call `PauseGate::service_point()` from the scheduler's polling point and keep the vblank/simulated clock out of the parked time
+  (no catch-up ticks). Owner: the kshim/glue/scheduler agent; the interface is `src/overlay/pause.hpp`, the game NRO already owns a gate.
+- **F2** Feed `Session::on_apply` (resolved graphics plus the v4 rows) to the renderer's quality input and the audio sink gain.
+- **F3** GPU-side composite of the overlay over the renderer's frame, replacing the CPU copy when the renderer produces GPU frames.
+- **F4** Custom button bindings row (ADR 0002 Controls); decision on keeping the V-Sync toggle (ADR says FIXED).
+- **F5** Game input bridge: `OverlayOutput::game_buttons` and neutral sticks into the input mapper in the game NRO.
 
 ## 10. Tests (host, ASan + UBSan, `-Wall -Wextra -Wpedantic -Werror`)
-`make -C src/overlay test`: 72 test cases, 1359 checks, 0 failures (font and draw list 11, localisation 6, PNG 8, menu model 26,
-controller 11, performance overlay 6, golden images 4). Not covered: any console behaviour, the real renderer, real controllers, hand-feel
+`make -C src/overlay test`: 79 test cases, 1456 checks, 0 failures (font and draw list 11, localisation 6, PNG 8, menu model 26,
+controller 12, performance overlay 6, golden images 4, session and input-script 6). `make -C src/present test` adds the composited
+overlay goldens (`composite-handheld-graphics`, `composite-docked-perf`, `composite-boot-handheld`). Not covered: any console behaviour, the real renderer, real controllers, hand-feel
 of the repeat timing.
 
 ## 11. What is unverified
