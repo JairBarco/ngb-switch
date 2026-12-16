@@ -104,5 +104,5 @@ Send these (they hold counters and timings only, no game data, no personal data)
   /switch/ngb-switch/boot-ui.log         start-up milestones (what started, in what order, and where it stopped).
 Also send: a photo of the screen if something looked wrong, whether you were docked or handheld, which preset, and the NRO
 sha256 above.
-NEVER send: saves/ (your save games), game/ (your disc files), the .nro, boot.log (it can name game files), or this folder.
+Never share boot.log (it can name game files), saves/ (your save games), game/ (your disc files), the .nro, or this folder.
 These instructions are for 0.9.0-rc2 and later; the rc1 build wrote only boot-ui.log.

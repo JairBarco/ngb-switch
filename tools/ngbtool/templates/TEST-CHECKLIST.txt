@@ -47,4 +47,4 @@ How to report
   - Send: logs/diag-NNN.txt (run diagnostics: build, mode, preset, memory peaks, frame times, CRASH line), any
     logs/diag-NNN.old.txt, and boot-ui.log (start-up milestones). They contain counters only.
   - Also send a photo of the screen, docked or handheld, the preset used, and the NRO sha256 above.
-  - Never send saves/, game/, the .nro, boot.log, or this folder.
+  - Never share boot.log (it can name game files), saves/, game/, the .nro, or this folder.
