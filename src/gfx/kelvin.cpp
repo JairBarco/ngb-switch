@@ -1,0 +1,689 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "kelvin.hpp"
+
+#include "hash.hpp"
+#include "nv_texture.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+
+namespace ngb::gfx {
+
+namespace {
+
+// Kelvin methods (nv2a_regs.h, (1)).
+enum : std::uint32_t {
+    M_SET_OBJECT = 0x0000, M_NOP = 0x0100, M_WAIT_FOR_IDLE = 0x0110, M_FLIP_READ = 0x0120, M_FLIP_WRITE = 0x0124,
+    M_FLIP_MODULO = 0x0128, M_FLIP_INCREMENT_WRITE = 0x012C, M_FLIP_STALL = 0x0130,
+    M_DMA_NOTIFIES = 0x0180, M_DMA_A = 0x0184, M_DMA_B = 0x0188, M_DMA_STATE = 0x0190, M_DMA_COLOR = 0x0194,
+    M_DMA_ZETA = 0x0198, M_DMA_VERTEX_A = 0x019C, M_DMA_VERTEX_B = 0x01A0, M_DMA_SEMAPHORE = 0x01A4,
+    M_DMA_REPORT = 0x01A8,
+    M_SURFACE_CLIP_H = 0x0200, M_SURFACE_CLIP_V = 0x0204, M_SURFACE_FORMAT = 0x0208, M_SURFACE_PITCH = 0x020C,
+    M_SURFACE_COLOR_OFFSET = 0x0210, M_SURFACE_ZETA_OFFSET = 0x0214,
+    M_COMBINER_ALPHA_ICW = 0x0260, M_COMBINER_SPECULAR_FOG_CW0 = 0x0288, M_COMBINER_SPECULAR_FOG_CW1 = 0x028C,
+    M_FOG_COLOR = 0x02A8, M_BLEND_ENABLE = 0x0304, M_LIGHTING_ENABLE = 0x0314,
+    M_BLEND_SFACTOR = 0x0344, M_BLEND_DFACTOR = 0x0348, M_BLEND_COLOR = 0x034C, M_BLEND_EQUATION = 0x0350,
+    M_COLOR_MASK = 0x0358, M_CLIP_MIN = 0x0394, M_CLIP_MAX = 0x0398, M_SPECULAR_ENABLE = 0x03B8,
+    M_TEXGEN_S = 0x03C0,  // 4 stages x 16 bytes (S, T, R, Q)
+    M_COMPOSITE_MATRIX = 0x0680, M_VIEWPORT_OFFSET = 0x0A20, M_COMBINER_FACTOR0 = 0x0A60,
+    M_COMBINER_FACTOR1 = 0x0A80, M_COMBINER_ALPHA_OCW = 0x0AA0, M_COMBINER_COLOR_ICW = 0x0AC0,
+    M_VIEWPORT_SCALE = 0x0AF0, M_TRANSFORM_PROGRAM = 0x0B00, M_TRANSFORM_CONSTANT = 0x0B80,
+    M_VERTEX3F = 0x1500, M_VERTEX4F = 0x1518, M_NORMAL3F = 0x1530, M_DIFFUSE4F = 0x1550, M_DIFFUSE3F = 0x1560,
+    M_DIFFUSE4UB = 0x156C, M_SPECULAR4F = 0x1570, M_SPECULAR3F = 0x1580, M_SPECULAR4UB = 0x158C,
+    M_TEXCOORD0_2F = 0x1590, M_TEXCOORD0_4F = 0x15A0, M_TEXCOORD1_2F = 0x15B8, M_TEXCOORD1_4F = 0x15C8,
+    M_TEXCOORD2_2F = 0x15E0, M_TEXCOORD2_4F = 0x15F0, M_TEXCOORD3_2F = 0x1608, M_TEXCOORD3_4F = 0x1620,
+    M_FOG_COORD = 0x1698,
+    M_VERTEX_ARRAY_OFFSET = 0x1720, M_VERTEX_ARRAY_FORMAT = 0x1760, M_BEGIN_END = 0x17FC,
+    M_ARRAY_ELEMENT16 = 0x1800, M_ARRAY_ELEMENT32 = 0x1808, M_DRAW_ARRAYS = 0x1810, M_INLINE_ARRAY = 0x1818,
+    M_VERTEX_DATA2F = 0x1880, M_VERTEX_DATA2S = 0x1900, M_VERTEX_DATA4UB = 0x1940, M_VERTEX_DATA4S = 0x1980,
+    M_VERTEX_DATA4F = 0x1A00,
+    M_TEXTURE = 0x1B00,  // 4 stages x 64 bytes
+    M_SEMAPHORE_OFFSET = 0x1D6C, M_SEMAPHORE_RELEASE = 0x1D70, M_ZSTENCIL_CLEAR_VALUE = 0x1D8C,
+    M_COLOR_CLEAR_VALUE = 0x1D90, M_CLEAR_SURFACE = 0x1D94, M_CLEAR_RECT_H = 0x1D98, M_CLEAR_RECT_V = 0x1D9C,
+    M_SPECULAR_FOG_FACTOR = 0x1E20, M_COMBINER_COLOR_OCW = 0x1E40, M_COMBINER_CONTROL = 0x1E60,
+    M_SHADER_STAGE_PROGRAM = 0x1E70, M_TRANSFORM_EXECUTION_MODE = 0x1E94, M_TRANSFORM_PROGRAM_CXT_WRITE_EN = 0x1E98,
+    M_TRANSFORM_PROGRAM_LOAD = 0x1E9C, M_TRANSFORM_PROGRAM_START = 0x1EA0, M_TRANSFORM_CONSTANT_LOAD = 0x1EA4,
+};
+
+// Primitive codes (SET_BEGIN_END).
+enum : unsigned { kPoints = 1, kLines, kLineLoop, kLineStrip, kTriangles, kTriStrip, kTriFan, kQuads, kQuadStrip, kPolygon };
+
+inline float as_f(std::uint32_t v) { float f; std::memcpy(&f, &v, 4); return f; }
+inline void set_comp(Vec4f& v, unsigned i, float f) { (i == 0 ? v.x : i == 1 ? v.y : i == 2 ? v.z : v.w) = f; }
+
+Vec4f ub4(std::uint32_t p) {
+    return Vec4f{(p & 0xFF) / 255.0f, ((p >> 8) & 0xFF) / 255.0f, ((p >> 16) & 0xFF) / 255.0f, ((p >> 24) & 0xFF) / 255.0f};
+}
+
+Reg reg_of(unsigned code, bool output) {
+    switch (code & 15) {
+    case 0: return output ? Reg::Discard : Reg::Zero;
+    case 1: return Reg::C0;
+    case 2: return Reg::C1;
+    case 3: return Reg::Fog;
+    case 4: return Reg::V0;
+    case 5: return Reg::V1;
+    case 8: return Reg::T0;
+    case 9: return Reg::T1;
+    case 10: return Reg::T2;
+    case 11: return Reg::T3;
+    case 12: return Reg::R0;
+    case 13: return Reg::R1;
+    case 14: return Reg::V1R0;
+    case 15: return Reg::EF;
+    default: return output ? Reg::Discard : Reg::Zero;
+    }
+}
+
+Input input_of(unsigned byte, bool alpha_portion) {
+    Input in;
+    in.reg = reg_of(byte & 15, false);
+    in.map = static_cast<Map>((byte >> 5) & 7);
+    const bool alpha = (byte & 0x10) != 0;
+    in.chan = alpha ? Chan::Alpha : (alpha_portion ? Chan::Blue : Chan::Rgb);
+    return in;
+}
+
+OutMap outmap_of(unsigned m, bool* ok) {
+    switch (m) {
+    case 0: return OutMap::Identity;
+    case 1: return OutMap::Bias;
+    case 2: return OutMap::Shl1;
+    case 3: return OutMap::Shl1Bias;
+    case 4: return OutMap::Shl2;
+    case 6: return OutMap::Shr1;
+    default: *ok = false; return OutMap::Identity;
+    }
+}
+
+}  // namespace
+
+Vec4 nv_argb(std::uint32_t c) {
+    return Vec4{((c >> 16) & 255) / 255.0, ((c >> 8) & 255) / 255.0, (c & 255) / 255.0, ((c >> 24) & 255) / 255.0};
+}
+
+void Kelvin::reset() {
+    st_ = KelvinStats{};
+    vps_ = VpStats{};
+    unimpl_.clear();
+    features_.clear();
+    dma_a_ = dma_b_ = dma_color_ = dma_zeta_ = dma_vtx_a_ = dma_vtx_b_ = 0;
+    clip_h_ = clip_v_ = surf_format_ = surf_pitch_ = color_offset_ = zeta_offset_ = 0;
+    clear_color_ = clear_zs_ = clear_rect_h_ = clear_rect_v_ = 0;
+    blend_ = NvBlend{};
+    color_mask_ = 0x01010101;
+    fog_color_ = 0;
+    color_icw_ = color_ocw_ = alpha_icw_ = alpha_ocw_ = factor0_ = factor1_ = {};
+    final_cw0_ = final_cw1_ = 0;
+    spec_fog_factor_[0] = spec_fog_factor_[1] = 0;
+    combiner_ctl_ = 1;
+    stage_program_ = 0;
+    tex_ = {};
+    lighting_ = false;
+    specular_ = false;
+    texgen_ = 0;
+    attr_ = {};
+    program_ = {};
+    consts_ = {};
+    prog_load_ = const_load_ = prog_start_ = exec_mode_ = 0;
+    clip_min_ = 0;
+    clip_max_ = 16777215.0f;
+    prim_ = 0;
+    inline_array_.clear();
+    elements_.clear();
+    ranges_.clear();
+    immediate_.clear();
+}
+
+void Kelvin::unhandled(std::uint32_t key) {
+    ++st_.unimplemented;
+    if (++unimpl_[key] == 1 && log_) {
+        char b[96];
+        std::snprintf(b, sizeof b, "[pgraph] unimplemented method class=%02x method=%04x (first use)", key >> 16, key & 0xFFFF);
+        log_(b);
+    }
+}
+
+void Kelvin::feature(const char* what) {
+    ++st_.unsupported_features;
+    if (++features_[what] == 1 && log_) log_(std::string("[pgraph] unsupported feature: ") + what + " (first use)");
+}
+
+NvSurface Kelvin::surface() const {
+    NvSurface s;
+    s.color_offset = color_offset_;
+    s.w = static_cast<int>(clip_h_ >> 16);
+    s.h = static_cast<int>(clip_v_ >> 16);
+    if (s.w <= 0) s.w = 640;
+    if (s.h <= 0) s.h = 480;
+    s.color_format = surf_format_ & 0xF;
+    return s;
+}
+
+void Kelvin::method(std::uint32_t grclass, std::uint32_t m, std::uint32_t p) {
+    ++st_.methods;
+    if (grclass != 0x97) {
+        if (m != M_SET_OBJECT) unhandled((grclass & 0xFF) << 16 | m);
+        return;
+    }
+    ++st_.kelvin_methods;
+    // Ranged methods first.
+    if (m >= M_COMBINER_ALPHA_ICW && m < M_COMBINER_ALPHA_ICW + 32) { alpha_icw_[(m - M_COMBINER_ALPHA_ICW) / 4] = p; return; }
+    if (m >= M_COMBINER_FACTOR0 && m < M_COMBINER_FACTOR0 + 32) { factor0_[(m - M_COMBINER_FACTOR0) / 4] = p; return; }
+    if (m >= M_COMBINER_FACTOR1 && m < M_COMBINER_FACTOR1 + 32) { factor1_[(m - M_COMBINER_FACTOR1) / 4] = p; return; }
+    if (m >= M_COMBINER_ALPHA_OCW && m < M_COMBINER_ALPHA_OCW + 32) { alpha_ocw_[(m - M_COMBINER_ALPHA_OCW) / 4] = p; return; }
+    if (m >= M_COMBINER_COLOR_ICW && m < M_COMBINER_COLOR_ICW + 32) { color_icw_[(m - M_COMBINER_COLOR_ICW) / 4] = p; return; }
+    if (m >= M_COMBINER_COLOR_OCW && m < M_COMBINER_COLOR_OCW + 32) { color_ocw_[(m - M_COMBINER_COLOR_OCW) / 4] = p; return; }
+    if (m >= M_SPECULAR_FOG_FACTOR && m < M_SPECULAR_FOG_FACTOR + 8) { spec_fog_factor_[(m - M_SPECULAR_FOG_FACTOR) / 4] = p; return; }
+    if (m >= M_TEXGEN_S && m < M_TEXGEN_S + 64) {
+        const unsigned i = (m - M_TEXGEN_S) / 4;
+        texgen_ = p ? (texgen_ | (1u << i)) : (texgen_ & ~(1u << i));
+        return;
+    }
+    if (m >= M_COMPOSITE_MATRIX && m < M_COMPOSITE_MATRIX + 64) {
+        const unsigned s = (m - M_COMPOSITE_MATRIX) / 4;
+        set_comp(consts_[s / 4], s % 4, as_f(p));
+        return;
+    }
+    if (m >= M_VIEWPORT_OFFSET && m < M_VIEWPORT_OFFSET + 16) { set_comp(consts_[59], (m - M_VIEWPORT_OFFSET) / 4, as_f(p)); return; }
+    if (m >= M_VIEWPORT_SCALE && m < M_VIEWPORT_SCALE + 16) { set_comp(consts_[58], (m - M_VIEWPORT_SCALE) / 4, as_f(p)); return; }
+    if (m >= M_TRANSFORM_PROGRAM && m < M_TRANSFORM_PROGRAM + 128) {
+        const unsigned s = (m - M_TRANSFORM_PROGRAM) / 4;
+        if (prog_load_ < kVpMaxInstructions) program_[prog_load_][s % 4] = p;
+        if (s % 4 == 3) ++prog_load_;
+        return;
+    }
+    if (m >= M_TRANSFORM_CONSTANT && m < M_TRANSFORM_CONSTANT + 128) {
+        const unsigned s = (m - M_TRANSFORM_CONSTANT) / 4;
+        if (const_load_ < kVpConstants) set_comp(consts_[const_load_], s % 4, as_f(p));
+        if (s % 4 == 3) ++const_load_;
+        return;
+    }
+    if (m >= M_VERTEX_ARRAY_OFFSET && m < M_VERTEX_ARRAY_OFFSET + 64) {
+        Attr& a = attr_[(m - M_VERTEX_ARRAY_OFFSET) / 4];
+        a.dma_b = (p & 0x80000000u) != 0;
+        a.offset = p & 0x7FFFFFFFu;
+        return;
+    }
+    if (m >= M_VERTEX_ARRAY_FORMAT && m < M_VERTEX_ARRAY_FORMAT + 64) {
+        Attr& a = attr_[(m - M_VERTEX_ARRAY_FORMAT) / 4];
+        a.type = p & 0xF;
+        a.count = (p >> 4) & 0xF;
+        a.stride = p >> 8;
+        return;
+    }
+    if (m >= M_TEXTURE && m < M_TEXTURE + 256) {
+        Tex& t = tex_[(m - M_TEXTURE) / 64];
+        switch ((m - M_TEXTURE) % 64) {
+        case 0x00: t.offset = p; return;
+        case 0x04: t.format = p; return;
+        case 0x08: t.address = p; return;
+        case 0x0C: t.control0 = p; return;
+        case 0x10: t.control1 = p; return;
+        case 0x14: t.filter = p; return;
+        case 0x1C: t.rect = p; return;
+        case 0x24: t.border = p; return;
+        default: unhandled(0x970000u | m); return;
+        }
+    }
+    // Immediate vertex data: slot 0 (position) completes a vertex (pgraph.c, (1)).
+    auto imm = [&](unsigned slot) -> Vec4f& { return attr_[slot & 15].inline_value; };
+    if (m >= M_VERTEX_DATA4F && m < M_VERTEX_DATA4F + 256) {
+        const unsigned s = (m - M_VERTEX_DATA4F) / 4, slot = s / 4;
+        set_comp(imm(slot), s % 4, as_f(p));
+        if (slot == 0 && s % 4 == 3) finish_immediate_vertex();
+        return;
+    }
+    if (m >= M_VERTEX_DATA2F && m < M_VERTEX_DATA2F + 128) {
+        const unsigned s = (m - M_VERTEX_DATA2F) / 4, slot = s / 2;
+        Vec4f& v = imm(slot);
+        set_comp(v, s % 2, as_f(p));
+        v.z = 0;
+        v.w = 1;
+        if (slot == 0 && s % 2 == 1) finish_immediate_vertex();
+        return;
+    }
+    if (m >= M_VERTEX_DATA4UB && m < M_VERTEX_DATA4UB + 64) {
+        const unsigned slot = (m - M_VERTEX_DATA4UB) / 4;
+        imm(slot) = ub4(p);
+        if (slot == 0) finish_immediate_vertex();
+        return;
+    }
+    if (m >= M_VERTEX_DATA2S && m < M_VERTEX_DATA2S + 64) {
+        const unsigned slot = (m - M_VERTEX_DATA2S) / 4;
+        imm(slot) = Vec4f{float(std::int16_t(p & 0xFFFF)), float(std::int16_t(p >> 16)), 0, 1};
+        if (slot == 0) finish_immediate_vertex();
+        return;
+    }
+    if (m >= M_VERTEX_DATA4S && m < M_VERTEX_DATA4S + 128) {
+        const unsigned s = (m - M_VERTEX_DATA4S) / 4, slot = s / 2;
+        Vec4f& v = imm(slot);
+        set_comp(v, (s % 2) * 2, float(std::int16_t(p & 0xFFFF)));
+        set_comp(v, (s % 2) * 2 + 1, float(std::int16_t(p >> 16)));
+        if (slot == 0 && s % 2 == 1) finish_immediate_vertex();
+        return;
+    }
+    auto named_f = [&](std::uint32_t base, unsigned n, unsigned slot, bool finishes) -> bool {
+        if (m < base || m >= base + 4 * n) return false;
+        const unsigned c = (m - base) / 4;
+        Vec4f& v = attr_[slot].inline_value;
+        if (c == 0 && n < 4) v = Vec4f{0, 0, 0, 1};
+        set_comp(v, c, as_f(p));
+        if (finishes && c == n - 1) finish_immediate_vertex();
+        return true;
+    };
+    if (named_f(M_VERTEX3F, 3, kAttrPosition, true) || named_f(M_VERTEX4F, 4, kAttrPosition, true) ||
+        named_f(M_NORMAL3F, 3, kAttrNormal, false) || named_f(M_DIFFUSE4F, 4, kAttrDiffuse, false) ||
+        named_f(M_DIFFUSE3F, 3, kAttrDiffuse, false) || named_f(M_SPECULAR4F, 4, kAttrSpecular, false) ||
+        named_f(M_SPECULAR3F, 3, kAttrSpecular, false) || named_f(M_TEXCOORD0_2F, 2, kAttrTex0, false) ||
+        named_f(M_TEXCOORD0_4F, 4, kAttrTex0, false) || named_f(M_TEXCOORD1_2F, 2, kAttrTex1, false) ||
+        named_f(M_TEXCOORD1_4F, 4, kAttrTex1, false) || named_f(M_TEXCOORD2_2F, 2, kAttrTex2, false) ||
+        named_f(M_TEXCOORD2_4F, 4, kAttrTex2, false) || named_f(M_TEXCOORD3_2F, 2, kAttrTex3, false) ||
+        named_f(M_TEXCOORD3_4F, 4, kAttrTex3, false) || named_f(M_FOG_COORD, 1, kAttrFog, false))
+        return;
+
+    switch (m) {
+    // Synchronisation and objects: acted on by the NV2A model itself.
+    case M_SET_OBJECT: case M_NOP: case M_WAIT_FOR_IDLE: case M_FLIP_READ: case M_FLIP_WRITE: case M_FLIP_MODULO:
+    case M_FLIP_STALL: case M_DMA_NOTIFIES: case M_DMA_STATE: case M_DMA_SEMAPHORE: case M_DMA_REPORT:
+    case M_SEMAPHORE_OFFSET: case M_SEMAPHORE_RELEASE: case M_TRANSFORM_PROGRAM_CXT_WRITE_EN:
+        return;
+    case M_FLIP_INCREMENT_WRITE:
+        ++st_.flips;
+        if (present_) present_(surface());
+        return;
+    case M_DMA_A: dma_a_ = p; return;
+    case M_DMA_B: dma_b_ = p; return;
+    case M_DMA_COLOR: dma_color_ = p; return;
+    case M_DMA_ZETA: dma_zeta_ = p; return;
+    case M_DMA_VERTEX_A: dma_vtx_a_ = p; return;
+    case M_DMA_VERTEX_B: dma_vtx_b_ = p; return;
+    case M_SURFACE_CLIP_H: clip_h_ = p; return;
+    case M_SURFACE_CLIP_V: clip_v_ = p; return;
+    case M_SURFACE_FORMAT: surf_format_ = p; return;
+    case M_SURFACE_PITCH: surf_pitch_ = p; return;
+    case M_SURFACE_COLOR_OFFSET: color_offset_ = p; return;
+    case M_SURFACE_ZETA_OFFSET: zeta_offset_ = p; return;
+    case M_COMBINER_SPECULAR_FOG_CW0: final_cw0_ = p; return;
+    case M_COMBINER_SPECULAR_FOG_CW1: final_cw1_ = p; return;
+    case M_COMBINER_CONTROL: combiner_ctl_ = p; return;
+    case M_SHADER_STAGE_PROGRAM: stage_program_ = p; return;
+    case M_FOG_COLOR: fog_color_ = p; return;
+    case M_BLEND_ENABLE: blend_.enable = p != 0; return;
+    case M_BLEND_SFACTOR: blend_.sfactor = p; return;
+    case M_BLEND_DFACTOR: blend_.dfactor = p; return;
+    case M_BLEND_COLOR: blend_.color = p; return;
+    case M_BLEND_EQUATION: blend_.equation = p; return;
+    case M_COLOR_MASK: color_mask_ = p; return;
+    case M_LIGHTING_ENABLE: lighting_ = p != 0; return;
+    case M_SPECULAR_ENABLE: specular_ = p != 0; return;
+    case M_CLIP_MIN: clip_min_ = as_f(p); return;
+    case M_CLIP_MAX: clip_max_ = as_f(p); return;
+    case M_TRANSFORM_EXECUTION_MODE: exec_mode_ = p & 3; return;
+    case M_TRANSFORM_PROGRAM_LOAD: prog_load_ = p; return;
+    case M_TRANSFORM_PROGRAM_START: prog_start_ = p; return;
+    case M_TRANSFORM_CONSTANT_LOAD: const_load_ = p; return;
+    case M_DIFFUSE4UB: attr_[kAttrDiffuse].inline_value = ub4(p); return;
+    case M_SPECULAR4UB: attr_[kAttrSpecular].inline_value = ub4(p); return;
+    case M_ZSTENCIL_CLEAR_VALUE: clear_zs_ = p; return;
+    case M_COLOR_CLEAR_VALUE: clear_color_ = p; return;
+    case M_CLEAR_RECT_H: clear_rect_h_ = p; return;
+    case M_CLEAR_RECT_V: clear_rect_v_ = p; return;
+    case M_CLEAR_SURFACE: clear_surface(p); return;
+    case M_BEGIN_END:
+        if (p == 0) {
+            if (prim_ != 0) draw_end();
+            prim_ = 0;
+        } else {
+            prim_ = p;
+        }
+        inline_array_.clear();
+        elements_.clear();
+        ranges_.clear();
+        immediate_.clear();
+        return;
+    case M_ARRAY_ELEMENT16:
+        elements_.push_back(p & 0xFFFF);
+        elements_.push_back(p >> 16);
+        return;
+    case M_ARRAY_ELEMENT32: elements_.push_back(p); return;
+    case M_DRAW_ARRAYS: ranges_.emplace_back(p & 0x00FFFFFF, (p >> 24) + 1); return;
+    case M_INLINE_ARRAY: inline_array_.push_back(p); return;
+    default: unhandled(0x970000u | m); return;
+    }
+}
+
+void Kelvin::clear_surface(std::uint32_t p) {
+    ++st_.clears;
+    const NvSurface s = surface();
+    // Clear rect: x/y min in bits 0-15, inclusive max in bits 16-31 (pgraph.c, (1)).
+    IRect r{static_cast<int>(clear_rect_h_ & 0xFFFF), static_cast<int>(clear_rect_v_ & 0xFFFF),
+            static_cast<int>(clear_rect_h_ >> 16) + 1, static_cast<int>(clear_rect_v_ >> 16) + 1};
+    if (clear_rect_h_ == 0 && clear_rect_v_ == 0) r = IRect{0, 0, s.w, s.h};
+    if (p & 0x03) feature("depth/stencil clear (no depth buffer yet)");
+    const unsigned mask = (p >> 4) & 0xF;
+    if (!mask) return;
+    Vec4 c;
+    const std::uint32_t v = clear_color_;
+    switch (s.color_format) {
+    case 0x01: case 0x02: c = Vec4{((v >> 10) & 31) / 31.0, ((v >> 5) & 31) / 31.0, (v & 31) / 31.0, 1}; break;
+    case 0x03: c = Vec4{((v >> 11) & 31) / 31.0, ((v >> 5) & 63) / 63.0, (v & 31) / 31.0, 1}; break;
+    default: c = nv_argb(v); break;
+    }
+    r_.clear(s, r, c, mask);
+}
+
+CombinerConfig Kelvin::combiner_config() {
+    CombinerConfig cfg;
+    bool ok = true;
+    int n = static_cast<int>(combiner_ctl_ & 0xFF);
+    if (n < 1) n = 1;
+    if (n > kMaxCombinerStages) { n = kMaxCombinerStages; ok = false; }
+    cfg.num_stages = n;
+    cfg.mux_msb = (combiner_ctl_ & 0x100) != 0;
+    const bool unique_c0 = (combiner_ctl_ & 0x1000) != 0, unique_c1 = (combiner_ctl_ & 0x10000) != 0;
+    for (int i = 0; i < n; ++i) {
+        Stage& st = cfg.stages[static_cast<std::size_t>(i)];
+        auto inputs = [](std::uint32_t w, Portion* pt, bool alpha) {
+            pt->a = input_of((w >> 24) & 0xFF, alpha);
+            pt->b = input_of((w >> 16) & 0xFF, alpha);
+            pt->c = input_of((w >> 8) & 0xFF, alpha);
+            pt->d = input_of(w & 0xFF, alpha);
+        };
+        auto output = [&ok](std::uint32_t w, Portion* pt, bool alpha) {
+            pt->out.cd = reg_of(w & 15, true);
+            pt->out.ab = reg_of((w >> 4) & 15, true);
+            pt->out.sum = reg_of((w >> 8) & 15, true);
+            const std::uint32_t f = w >> 12;
+            pt->out.cd_dot = !alpha && (f & 1);
+            pt->out.ab_dot = !alpha && (f & 2);
+            pt->out.mux = (f & 4) != 0;
+            pt->out.map = outmap_of((f >> 3) & 7, &ok);
+            pt->out.cd_blue_to_alpha = !alpha && (f & 0x40);
+            pt->out.ab_blue_to_alpha = !alpha && (f & 0x80);
+        };
+        inputs(color_icw_[static_cast<std::size_t>(i)], &st.rgb, false);
+        inputs(alpha_icw_[static_cast<std::size_t>(i)], &st.alpha, true);
+        output(color_ocw_[static_cast<std::size_t>(i)], &st.rgb, false);
+        output(alpha_ocw_[static_cast<std::size_t>(i)], &st.alpha, true);
+        st.c0 = nv_argb(factor0_[unique_c0 ? static_cast<std::size_t>(i) : 0]);
+        st.c1 = nv_argb(factor1_[unique_c1 ? static_cast<std::size_t>(i) : 0]);
+    }
+    FinalStage& f = cfg.fin;
+    if (final_cw0_ == 0 && final_cw1_ == 0) {
+        // Final combiner disabled: the output is r0 (psh.c, (1)).
+        f.a = Input{};
+        f.b = Input{};
+        f.c = Input{};
+        f.d = Input{Reg::R0, Map::UnsignedIdentity, Chan::Rgb};
+        f.e = Input{};
+        f.f = Input{};
+        f.g = Input{Reg::R0, Map::UnsignedIdentity, Chan::Alpha};
+        f.clamp_sum = true;
+    } else {
+        f.a = input_of((final_cw0_ >> 24) & 0xFF, false);
+        f.b = input_of((final_cw0_ >> 16) & 0xFF, false);
+        f.c = input_of((final_cw0_ >> 8) & 0xFF, false);
+        f.d = input_of(final_cw0_ & 0xFF, false);
+        f.e = input_of((final_cw1_ >> 24) & 0xFF, false);
+        f.f = input_of((final_cw1_ >> 16) & 0xFF, false);
+        f.g = input_of((final_cw1_ >> 8) & 0xFF, true);
+        f.clamp_sum = (final_cw1_ & 0x80) != 0;
+        f.inv_v1 = (final_cw1_ & 0x40) != 0;
+        f.inv_r0 = (final_cw1_ & 0x20) != 0;
+    }
+    f.c0 = nv_argb(spec_fog_factor_[0]);
+    f.c1 = nv_argb(spec_fog_factor_[1]);
+    if (!ok) feature("combiner output mapping or stage count out of range");
+    return cfg;
+}
+
+NvTexStage Kelvin::texture_stage(int i, unsigned mode) {
+    NvTexStage st;
+    switch (mode) {
+    case 0: st.mode = NvTexMode::None; return st;
+    case 1: st.mode = NvTexMode::Project2D; break;
+    case 4: st.mode = NvTexMode::PassThru; return st;
+    default: feature("texture shader mode other than none/project2d/passthru"); st.mode = NvTexMode::Project2D; break;
+    }
+    const Tex& t = tex_[static_cast<std::size_t>(i)];
+    if (!(t.control0 & (1u << 30))) return st;  // stage disabled: (0, 0, 0, 1)
+    const unsigned fmt = (t.format >> 8) & 0xFF;
+    const unsigned dims = (t.format >> 4) & 0xF;
+    if (t.format & 0x4) feature("cube map");
+    if (dims == 3) feature("3D texture");
+    const NvTexFormatInfo info = nv_tex_format_info(fmt);
+    int w = 1 << ((t.format >> 20) & 0xF), h = 1 << ((t.format >> 24) & 0xF);
+    if (info.linear) {
+        w = static_cast<int>(t.rect >> 16);
+        h = static_cast<int>(t.rect & 0xFFFF);
+    }
+    const int pitch = static_cast<int>(t.control1 >> 16);
+    const std::size_t bytes = nv_tex_bytes(fmt, w, h, pitch);
+    const std::uint32_t dma = ((t.format & 3) == 2) ? dma_b_ : dma_a_;
+    const std::uint8_t* src = (bytes && mem_) ? mem_->map(dma, t.offset, static_cast<std::uint32_t>(bytes)) : nullptr;
+    auto tex = std::make_shared<NvTexture>();
+    if (!src || !nv_tex_decode(fmt, src, bytes, w, h, pitch, &tex->rgba)) {
+        ++st_.texture_failures;
+        if (!info.known) feature("texture format not decoded");
+        return st;
+    }
+    tex->w = w;
+    tex->h = h;
+    tex->hash = fnv1a64(tex->rgba.data(), tex->rgba.size()) ^ (static_cast<std::uint64_t>(w) << 48) ^
+                (static_cast<std::uint64_t>(h) << 32);
+    st.tex = tex;
+    st.unnormalized = info.linear;
+    const unsigned mag = (t.filter >> 24) & 0xF, minf = (t.filter >> 16) & 0xFF;
+    st.mag_linear = mag == 2 || mag == 4;
+    st.min_linear = minf == 2 || minf == 4 || minf == 6;
+    auto wrap = [](unsigned v) {
+        switch (v & 7) {
+        case 2: return NvWrap::Mirror;
+        case 3: case 5: return NvWrap::Clamp;
+        case 4: return NvWrap::Border;
+        default: return NvWrap::Wrap;
+        }
+    };
+    st.wrap_u = wrap(t.address);
+    st.wrap_v = wrap(t.address >> 8);
+    st.border = nv_argb(t.border);
+    return st;
+}
+
+NvDrawState Kelvin::draw_state() {
+    NvDrawState d;
+    d.blend = blend_;
+    d.color_mask = color_mask_;
+    d.combiner = combiner_config();
+    d.fog_color = nv_argb(fog_color_);
+    d.scissor = IRect{static_cast<int>(clip_h_ & 0xFFFF), static_cast<int>(clip_v_ & 0xFFFF),
+                      static_cast<int>((clip_h_ & 0xFFFF) + (clip_h_ >> 16)),
+                      static_cast<int>((clip_v_ & 0xFFFF) + (clip_v_ >> 16))};
+    for (int i = 0; i < 4; ++i) d.stages[static_cast<std::size_t>(i)] = texture_stage(i, (stage_program_ >> (5 * i)) & 0x1F);
+    return d;
+}
+
+void Kelvin::finish_immediate_vertex() {
+    std::array<Vec4f, kVpInputs> v;
+    for (int i = 0; i < kVpInputs; ++i) v[static_cast<std::size_t>(i)] = attr_[static_cast<std::size_t>(i)].inline_value;
+    if (immediate_.size() < (1u << 20)) immediate_.push_back(v);
+}
+
+namespace {
+// Reads one attribute value of `count` components of `type` at p (xemu SET_VERTEX_DATA_ARRAY_FORMAT types, (1)).
+Vec4f decode_attr(unsigned type, unsigned count, const std::uint8_t* p) {
+    Vec4f v{0, 0, 0, 1};
+    switch (type) {
+    case 0:  // UB_D3D: D3DCOLOR bytes B, G, R, A
+        v = Vec4f{p[2] / 255.0f, p[1] / 255.0f, p[0] / 255.0f, p[3] / 255.0f};
+        break;
+    case 4:  // UB_OGL
+        for (unsigned i = 0; i < count && i < 4; ++i) set_comp(v, i, p[i] / 255.0f);
+        break;
+    case 1:  // S1: normalised signed short (U)
+    case 5:  // S32K: signed short, not normalised
+        for (unsigned i = 0; i < count && i < 4; ++i) {
+            std::int16_t s;
+            std::memcpy(&s, p + 2 * i, 2);
+            set_comp(v, i, type == 1 ? std::max(-1.0f, s / 32767.0f) : float(s));
+        }
+        break;
+    case 2:  // F
+        for (unsigned i = 0; i < count && i < 4; ++i) {
+            float f;
+            std::memcpy(&f, p + 4 * i, 4);
+            set_comp(v, i, f);
+        }
+        break;
+    case 6: {  // CMP: 11, 11, 10 signed normalised
+        std::uint32_t w;
+        std::memcpy(&w, p, 4);
+        auto sx = [](std::uint32_t x, int bits) {
+            const std::int32_t s = static_cast<std::int32_t>(x << (32 - bits)) >> (32 - bits);
+            return std::max(-1.0f, s / float((1 << (bits - 1)) - 1));
+        };
+        v = Vec4f{sx(w & 0x7FF, 11), sx((w >> 11) & 0x7FF, 11), sx(w >> 22, 10), 1};
+        break;
+    }
+    default: break;
+    }
+    return v;
+}
+unsigned attr_bytes(unsigned type, unsigned count) {
+    switch (type) {
+    case 0: case 4: return count;
+    case 1: case 5: return 2 * count;
+    case 2: return 4 * count;
+    case 6: return 4;
+    default: return 0;
+    }
+}
+}  // namespace
+
+bool Kelvin::fetch_array_vertex(std::uint32_t index, std::array<Vec4f, kVpInputs>* in) {
+    bool ok = true;
+    for (int i = 0; i < kVpInputs; ++i) {
+        const Attr& a = attr_[static_cast<std::size_t>(i)];
+        if (a.count == 0) {
+            (*in)[static_cast<std::size_t>(i)] = a.inline_value;
+            continue;
+        }
+        const unsigned n = attr_bytes(a.type, a.count);
+        const std::uint8_t* p = mem_ ? mem_->map(a.dma_b ? dma_vtx_b_ : dma_vtx_a_, a.offset + index * a.stride, n) : nullptr;
+        if (!p) {
+            ok = false;
+            (*in)[static_cast<std::size_t>(i)] = Vec4f{0, 0, 0, 1};
+            continue;
+        }
+        (*in)[static_cast<std::size_t>(i)] = decode_attr(a.type, a.count, p);
+    }
+    return ok;
+}
+
+void Kelvin::transform(const std::array<Vec4f, kVpInputs>& in, NvVertex* out) {
+    VpOutputs o;
+    if (exec_mode_ == 2) {
+        vp_run(program_, static_cast<int>(prog_start_), consts_, in, &o, &vps_);
+    } else {
+        if (lighting_) feature("fixed-function lighting");
+        if (texgen_) feature("fixed-function texgen");
+        o.o[kOutPos] = ff_position(consts_, in[kAttrPosition]);
+        o.o[kOutD0] = in[kAttrDiffuse];
+        o.o[kOutD1] = in[kAttrSpecular];
+        o.o[kOutFog] = in[kAttrFog];
+        for (int t = 0; t < 4; ++t) o.o[static_cast<std::size_t>(kOutT0 + t)] = in[static_cast<std::size_t>(kAttrTex0 + t)];
+    }
+    const NvSurface s = surface();
+    Vec4f p = o.o[kOutPos];
+    // Screen space -> Vulkan clip space (xemu vsh.c epilogue: 1/16-pixel truncation, w kept away from 0, (1)).
+    p.x = std::trunc(p.x * 16.0f) / 16.0f;
+    p.y = std::trunc(p.y * 16.0f) / 16.0f;
+    if (!(std::fabs(p.w) >= 1e-20f)) p.w = p.w < 0 ? -1e-20f : 1e-20f;
+    if (std::isinf(p.w)) p.w = p.w < 0 ? -3.4e38f : 3.4e38f;
+    const float zr = clip_max_ > 0 ? clip_max_ : 1.0f;
+    out->pos[0] = (2.0f * p.x - s.w) / s.w * p.w;
+    out->pos[1] = (2.0f * p.y - s.h) / s.h * p.w;
+    out->pos[2] = std::min(std::max(p.z / zr, 0.0f), 1.0f) * p.w;
+    out->pos[3] = p.w;
+    auto c01 = [](float f) { return std::isnan(f) ? 1.0f : std::min(std::max(f, 0.0f), 1.0f); };
+    const Vec4f d0 = o.o[kOutD0];
+    const Vec4f d1 = specular_ ? o.o[kOutD1] : Vec4f{0, 0, 0, 1};
+    const float v0[4] = {c01(d0.x), c01(d0.y), c01(d0.z), c01(d0.w)}, v1[4] = {c01(d1.x), c01(d1.y), c01(d1.z), c01(d1.w)};
+    std::memcpy(out->v0, v0, sizeof v0);
+    std::memcpy(out->v1, v1, sizeof v1);
+    for (int t = 0; t < 4; ++t) {
+        const Vec4f& tc = o.o[static_cast<std::size_t>(kOutT0 + t)];
+        out->t[t][0] = tc.x;
+        out->t[t][1] = tc.y;
+        out->t[t][2] = tc.z;
+        out->t[t][3] = tc.w;
+    }
+    out->fog = c01(o.o[kOutFog].x);
+}
+
+void Kelvin::draw_end() {
+    std::vector<std::array<Vec4f, kVpInputs>> in;
+    if (!inline_array_.empty()) {
+        // Inline array: enabled attributes packed in slot order, tightly (pgraph renderers, (U)).
+        unsigned vsize = 0;
+        for (const Attr& a : attr_) vsize += a.count ? attr_bytes(a.type, a.count) : 0;
+        vsize = (vsize + 3) / 4;  // words
+        if (vsize) {
+            const std::uint8_t* base = reinterpret_cast<const std::uint8_t*>(inline_array_.data());
+            for (std::size_t w = 0; w + vsize <= inline_array_.size(); w += vsize) {
+                std::array<Vec4f, kVpInputs> v;
+                unsigned off = 0;
+                for (int i = 0; i < kVpInputs; ++i) {
+                    const Attr& a = attr_[static_cast<std::size_t>(i)];
+                    if (!a.count) { v[static_cast<std::size_t>(i)] = a.inline_value; continue; }
+                    v[static_cast<std::size_t>(i)] = decode_attr(a.type, a.count, base + w * 4 + off);
+                    off += attr_bytes(a.type, a.count);
+                }
+                in.push_back(v);
+            }
+        }
+    } else if (!elements_.empty() || !ranges_.empty()) {
+        std::vector<std::uint32_t> idx = elements_;
+        if (idx.empty())
+            for (const auto& r : ranges_)
+                for (std::uint32_t i = 0; i < r.second; ++i) idx.push_back(r.first + i);
+        in.resize(idx.size());
+        for (std::size_t i = 0; i < idx.size(); ++i)
+            if (!fetch_array_vertex(idx[i], &in[i])) ++st_.vertex_fetch_failures;
+    } else {
+        in = immediate_;
+    }
+    if (in.empty()) return;
+    if (prim_ < kTriangles || prim_ > kPolygon) {
+        ++st_.skipped_prims;
+        feature("points and lines");
+        return;
+    }
+    std::vector<NvVertex> v(in.size());
+    for (std::size_t i = 0; i < in.size(); ++i) transform(in[i], &v[i]);
+    st_.vertices += v.size();
+    std::vector<NvVertex> tris;
+    auto tri = [&](std::size_t a, std::size_t b, std::size_t c) {
+        tris.push_back(v[a]);
+        tris.push_back(v[b]);
+        tris.push_back(v[c]);
+    };
+    const std::size_t n = v.size();
+    switch (prim_) {
+    case kTriangles: for (std::size_t i = 0; i + 2 < n; i += 3) tri(i, i + 1, i + 2); break;
+    case kTriStrip: for (std::size_t i = 0; i + 2 < n; ++i) (i & 1) ? tri(i + 1, i, i + 2) : tri(i, i + 1, i + 2); break;
+    case kTriFan: case kPolygon: for (std::size_t i = 1; i + 1 < n; ++i) tri(0, i, i + 1); break;
+    case kQuads: for (std::size_t i = 0; i + 3 < n; i += 4) { tri(i, i + 1, i + 2); tri(i, i + 2, i + 3); } break;
+    case kQuadStrip: for (std::size_t i = 0; i + 3 < n; i += 2) { tri(i, i + 1, i + 3); tri(i, i + 3, i + 2); } break;
+    default: break;
+    }
+    if (tris.empty()) return;
+    ++st_.draws;
+    st_.triangles += tris.size() / 3;
+    r_.draw(surface(), draw_state(), tris);
+}
+
+}  // namespace ngb::gfx

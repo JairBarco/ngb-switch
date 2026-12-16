@@ -11,10 +11,11 @@ BUILD ?= build
 T := ../../tests/gfx
 
 LIB_SRC := hash.cpp render_scale.cpp frame_stats.cpp frame_pacer.cpp rate_selector.cpp pacer_sim.cpp cache_fs.cpp pipeline_cache.cpp \
-           combiner.cpp combiner_glsl.cpp ff_combiner.cpp image.cpp scene.cpp
+           combiner.cpp combiner_glsl.cpp ff_combiner.cpp image.cpp scene.cpp \
+           nv_vertex_program.cpp nv_texture.cpp nv_renderer.cpp kelvin.cpp
 LIB_HDR := $(wildcard *.hpp)
 LIB_OBJ := $(patsubst %.cpp,$(BUILD)/obj/%.o,$(LIB_SRC))
-TESTS := test_render_scale test_frame_pacer test_pipeline_cache test_combiner test_scene
+TESTS := test_render_scale test_frame_pacer test_pipeline_cache test_combiner test_scene test_kelvin
 
 all: $(addprefix $(BUILD)/,$(TESTS)) $(BUILD)/ngb-scene-tool
 
@@ -33,6 +34,9 @@ $(BUILD)/obj/glsl_mini.o: $(T)/glsl_mini.cpp $(T)/glsl_mini.hpp
 $(BUILD)/test_combiner: $(T)/test_combiner.cpp $(BUILD)/obj/glsl_mini.o $(BUILD)/libngbgfx.a $(T)/test_util.hpp $(LIB_HDR)
 	$(CXX) $(CXXFLAGS) $< $(BUILD)/obj/glsl_mini.o $(BUILD)/libngbgfx.a -o $@
 
+$(BUILD)/test_kelvin: $(T)/test_kelvin.cpp $(T)/nv_streams.hpp $(BUILD)/libngbgfx.a $(T)/test_util.hpp $(LIB_HDR)
+	$(CXX) $(CXXFLAGS) $< $(BUILD)/libngbgfx.a -o $@
+
 $(BUILD)/test_%: $(T)/test_%.cpp $(BUILD)/libngbgfx.a $(T)/test_util.hpp $(LIB_HDR)
 	$(CXX) $(CXXFLAGS) $< $(BUILD)/libngbgfx.a -o $@
 
@@ -46,8 +50,9 @@ test: all
 scenes: $(BUILD)/ngb-scene-tool
 	$(BUILD)/ngb-scene-tool check --scenes $(T)/scenes --golden $(T)/golden --out $(BUILD)/scene-out
 
-bless: $(BUILD)/ngb-scene-tool
+bless: $(BUILD)/ngb-scene-tool $(BUILD)/test_kelvin
 	$(BUILD)/ngb-scene-tool bless --scenes $(T)/scenes --golden $(T)/golden
+	cd $(T) && NGB_BLESS=1 "$(CURDIR)/$(BUILD)/test_kelvin"
 
 # Vulkan runner: CI (gfx.yml) only. Plain flags: lavapipe + ASan together is slow and noisy.
 vk-runner: $(BUILD)/ngb-vk-scene-runner
