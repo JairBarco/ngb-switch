@@ -164,32 +164,40 @@ With #92 the guest tick projects to ≈ 23 ms stock (E). The ranked plan that cl
 
 ### ADR 0030 items 4 and 5 (host, 2026-12-16, PERF-14/15)
 
-Method: a private copy of the gameplay lift (`~/ngb-local/build-regs`, toolkit `7f884229`, lifted before #92, so MMIO
-still faults), `tools/host-boot` with `GEN_OPT="-O2 -DNGB_PERF=1"`, fresh root per run, the PERF-7..13 input script and
-deterministic clock, renderer off, Apple M1 under a load average of 4-64 (other agents). Window 240-320 s of guest time
-(4,800 vblanks, Chapter 1 gameplay, as PERF-7..13); this harness build does not hit the 89.8 s crash on `main`, and
-the 30-88 s window before it was measured too. Instructions are stable to 0.1 % between runs; cycles and guest-thread
-CPU are the minimum of three runs (single runs vary up to 1.6x under load). All 134 guest-visible counters (flips,
-vblanks, push-buffer words and methods, kernel calls by export, indirect calls, MMIO by device, fiber switches, spin
-edges, entry checkpoints) are identical in every build. Per 16.7 ms frame:
+Method: a private copy of the current lift (`~/ngb-local/build-regs2`: the build-fx2 input and annotation set, stages
+`lint-annotations` to `promote-registers` re-run with `main` at `1a9b9e3`, so it includes #92's MMIO rewrite (370
+direct and 238,410 guarded accesses, 74 left to the fault path, `NGB_MMIO_CLASSIFY=auto` without a site list), #102's
+discover fix and #104 with the review fixes), toolkit `7f884229`, `tools/host-boot` from that `main` with
+`GEN_OPT="-O2 -DNGB_PERF=1"`; "before" is the same lift with `-DNGB_SSE_NEON=0` and without the promotion stage.
+Fresh root per run, the PERF-7..13 input script and deterministic clock, renderer off, Apple M1 under a load average of
+50-125 (other agents). Window 240-320 s of guest time (4,800 vblanks, Chapter 1 gameplay, as PERF-7..13); this
+harness build does not hit the 89.8 s crash, and the 30-88 s window before it was measured too. Instructions are
+stable to 0.2 % between runs; cycles and guest-thread CPU are the minimum of three runs, with the median in brackets
+(single runs vary up to 2.5x under this load). All 136 guest-visible counters (flips, vblanks, push-buffer words and
+methods, kernel calls by export, indirect calls, MMIO by device, fiber switches, spin edges, entry checkpoints) are
+identical in every build. Per 16.7 ms frame:
 
 | Build | Instructions | Cycles | Guest-thread CPU (H) | Stock (E, ×10) |
 |---|---|---|---|---|
-| `main` (toolkit packed helpers as per-lane loops) | 29.89 M | 7.70 M | 2.54 ms | 25.4 ms |
-| item 4: packed SSE as NEON (#101, PERF-14) | 29.15 M (−2.5 %) | 7.49 M (−2.7 %) | 2.47 ms | 24.7 ms (−0.7) |
-| items 4 + 5: GPR and XMM promotion (#104, PERF-15, default) | 27.00 M (−9.7 %) | 6.04 M (−21.5 %) | 2.01 ms | 20.1 ms (−5.3) |
-| items 4 + 5 with the x87 stack promoted too (`NGB_REGPROMOTE=all`, single run) | 27.29 M | 6.16 M | 2.04 ms | — |
+| before (#92 lift, toolkit packed helpers, no promotion) | 28.53 M | 7.22 M (7.65 M) | 2.40 ms (2.56) | 24.0 ms (25.6) |
+| item 4: packed SSE as NEON (#101, PERF-14) | 27.79 M (−2.6 %) | 6.93 M (7.02 M) | 2.30 ms (2.33) | 23.0 ms (23.3) |
+| items 4 + 5: GPR and XMM promotion (#104, PERF-15, default) | 25.28 M (−11.4 %) | 4.93 M (6.22 M) | 1.63 ms (2.09) | 16.3 ms (20.9) |
 
-30-88 s window (3,480 frames, single runs): 35.5 M → 34.2 M (item 4) → 28.0 M (items 4 + 5) instructions per frame,
-guest-thread CPU 5.23 → 4.96 → 2.42 ms.
+30-88 s window (3,480 frames, single runs): 43.5 M → 42.0 M (item 4) → 36.3 M (items 4 + 5) instructions per frame,
+guest-thread CPU 3.46 → 3.39 → 2.70 ms.
 
-Static code (one lifted object, A64, Apple clang `-O2`): 248 k instructions, 56.1 % loads or stores on `main`; 213 k
-and 45.0 % with items 4 + 5 (281 k and 50.5 % before the publish/reload sets were narrowed by dataflow). Promotion
-covers 11,347 of 11,558 functions (GPRs in all of them, XMM in 3,423); the other 211 have too little register work
-outside calls to pay for the copies; 58,679 sync statements. Projection (E, labelled proxy): item 4 −0.7 ms and item
-5 −4.6 ms stock per tick against ADR 0030's −0.5 to −1 and −2 to −4; with #92 (≈ −4 ms) the guest tick goes from
-≈ 27 to ≈ 18 ms stock, under the 26.7 ms per two ticks of the 30 fps target and still above 13.3 ms for 60 fps. The
-console A/B is CONSOLE_TEST_CHECKLIST §11 (register promotion and NEON).
+Promotion covers 11,349 of 11,561 functions (GPRs in all of them, XMM in 3,425; 59,045 sync statements); the other
+212 have too little register work outside calls to pay for the copies, and none is skipped for a `switch` (the lift
+has none). Static code (one lifted object, A64, Apple clang `-O2`): 433 k instructions, 37.1 % loads or stores before;
+508 k and 35.5 % with items 4 + 5 (the guarded MMIO accessors of #92 make every object larger; the publish and reload
+copies at sync points add 17 %). Projection (E, labelled proxy, ×10 of guest-thread CPU): item 4 −1.0 ms (−2.3 by the
+median) and item 5 −6.7 ms (−2.4 by the median) per tick, against ADR 0030's −0.5 to −1 and −2 to −4; the host
+timing under this load cannot separate them better, the instruction counts (−2.6 % and a further −9.0 %) are the
+stable figure. The guest tick goes from ≈ 24-26 to ≈ 16-21 ms stock: under the 26.7 ms per two ticks of the 30 fps
+target, above 13.3 ms for 60 fps. The console A/B is CONSOLE_TEST_CHECKLIST §11 (register promotion and NEON).
+
+The first PERF-14/15 measurement (a lift without #92 and before the review fixes to the promotion flow graph) gave
+29.89 → 29.15 → 27.00 M instructions per frame; it is superseded by the table above.
 
 ## G1: measured on the lifted title (host, 2026-12-15)
 
