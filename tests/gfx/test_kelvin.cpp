@@ -390,4 +390,15 @@ TEST(mipmaps_and_yuv) {
     CHECK(p[0] >= 254 && p[1] >= 254 && p[2] >= 254);
 }
 
+// YUY2 decodes texel pairs: an odd-width image needs its last pair whole, so the size covers it and a buffer one pair
+// short is refused (ASan would catch the 2-byte over-read otherwise).
+TEST(yuv_odd_width_reads_whole_pairs) {
+    CHECK_EQ(nv_tex_bytes(0x24, 3, 1, 8), std::size_t(8));
+    std::vector<std::uint8_t> exact(6, 128), out;  // 3 texels * 2 bytes: one pair short
+    CHECK(!nv_tex_decode(0x24, exact.data(), exact.size(), 3, 1, 8, &out));
+    std::vector<std::uint8_t> full(8, 128);
+    CHECK(nv_tex_decode(0x24, full.data(), full.size(), 3, 1, 8, &out));
+    CHECK_EQ(out.size(), std::size_t(12));
+}
+
 int main() { return ngbt::run_all("kelvin"); }

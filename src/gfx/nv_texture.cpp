@@ -175,8 +175,12 @@ std::size_t nv_tex_bytes(unsigned f, int w, int h, int pitch) {
     const NvTexFormatInfo i = nv_tex_format_info(f);
     if (!i.known || w <= 0 || h <= 0) return 0;
     if (i.compressed) return static_cast<std::size_t>((w + 3) / 4) * static_cast<std::size_t>((h + 3) / 4) * i.bytes_per_texel;
-    if (i.linear) return static_cast<std::size_t>(pitch) * static_cast<std::size_t>(h - 1) +
-                         static_cast<std::size_t>(w) * i.bytes_per_texel;
+    if (i.linear) {
+        // YUY2/UYVY decode texels in pairs (4 bytes per pair): an odd width still reads its last pair whole.
+        const Kind k = entry(f).kind;
+        const std::size_t wb = (k == kYuy2 || k == kUyvy) ? static_cast<std::size_t>((w + 1) & ~1) : static_cast<std::size_t>(w);
+        return static_cast<std::size_t>(pitch) * static_cast<std::size_t>(h - 1) + wb * i.bytes_per_texel;
+    }
     return static_cast<std::size_t>(w) * static_cast<std::size_t>(h) * i.bytes_per_texel;
 }
 
