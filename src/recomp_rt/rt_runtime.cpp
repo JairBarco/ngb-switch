@@ -12,9 +12,26 @@
 
 #include "../kshim/binding.hpp"
 #include "../kshim/kernel.hpp"
+#include "ngb_perf.h"
 #include "ngb_rt.h"
 
 using ngb::kshim::Kernel;
+
+#if defined(NGB_PERF) && NGB_PERF > 0
+// Per-frame counters for gate G1 (ngb_perf.h). Only in local perf builds.
+extern "C" {
+ngb_perf_counters ngb_perf = {};
+uint64_t ngb_perf_now_ns(void) {
+    return static_cast<uint64_t>(
+        std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
+}
+extern ptrdiff_t g_xbox_mem_offset;
+ptrdiff_t ngb_perf_mem_off(void) {
+    ++ngb_perf.mem_lifted;
+    return g_xbox_mem_offset;
+}
+}
+#endif
 
 extern "C" {
 
@@ -227,7 +244,9 @@ void recomp_spin_pause(uint32_t loop_va) {
         return;
     }
     ngb_rt_regs_save(saved);
+    NGB_PERF_MODE_SAVE(perf_mode, NGB_PERF_RUNTIME);
     ngb_rt_spin_hook(loop_va);
+    NGB_PERF_MODE_RESTORE(perf_mode);
     ngb_rt_regs_load(saved);
 }
 

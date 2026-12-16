@@ -10,6 +10,12 @@ WARN := -Wall -Wextra -Werror
 CXXFLAGS ?= -std=c++17 -O1 -g $(WARN) -Wpedantic $(SAN)
 CFLAGS ?= -std=gnu11 -O1 -g $(WARN) -fno-strict-aliasing -fwrapv $(SAN)
 LDLIBS := -lpthread
+# PERF=1|2 builds the gate G1 counters in (ngb_perf.h); off by default. `make perf-test` = PERF=2 in build-perf.
+PERF ?=
+ifneq ($(PERF),)
+CXXFLAGS += -DNGB_PERF=$(PERF)
+CFLAGS += -DNGB_PERF=$(PERF)
+endif
 BUILD ?= build
 # Relative paths on purpose: the checkout may live under a directory with spaces, which make cannot quote.
 T := ../../tests/recomp_rt
@@ -31,7 +37,7 @@ BOOT_SRC := $(S)/fiber.cpp $(S)/scheduler.cpp $(S)/trace.cpp $(S)/ngb_sched_c.cp
             $(K)/posix_vfs.cpp $(K)/xbe_image.cpp rt_boot.cpp
 BOOT_OBJ := $(patsubst %.cpp,$(BUILD)/obj/boot_%.o,$(notdir $(BOOT_SRC)))
 vpath %.cpp $(S) $(G) $(D) $(M) $(K)
-HDR := ngb_rt.h $(wildcard $(K)/*.hpp $(K)/*.h) $(K)/exports.def $(F)/fixture_types.h
+HDR := ngb_rt.h ngb_perf.h $(wildcard $(K)/*.hpp $(K)/*.h) $(K)/exports.def $(F)/fixture_types.h
 OBJ := $(patsubst %.cpp,$(BUILD)/obj/kshim_%.o,$(KSHIM_SRC)) $(BUILD)/obj/path_map.o $(BUILD)/obj/rt_runtime.o \
        $(BUILD)/obj/rt_gen_bridge.o $(BUILD)/obj/fixture_prog.o $(BUILD)/obj/fixture_tables.o
 
@@ -68,7 +74,10 @@ test: all
 	ASAN_OPTIONS="detect_stack_use_after_return=0:$$ASAN_OPTIONS" \
 	  LSAN_OPTIONS="suppressions=$(T)/lsan.supp:$$LSAN_OPTIONS" "$(CURDIR)/$(BUILD)/test_boot"
 
-clean:
-	rm -rf $(BUILD)
+perf-test:
+	$(MAKE) PERF=2 BUILD=build-perf test
 
-.PHONY: all test clean
+clean:
+	rm -rf $(BUILD) build-perf
+
+.PHONY: all test perf-test clean
