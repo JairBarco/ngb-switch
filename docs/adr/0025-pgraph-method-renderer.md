@@ -79,3 +79,17 @@ reference and Vulkan):
   texture's source bytes at most once per frame (GFX-9).
 
 Measured on the local host harness (counts only; frames stay under `~/ngb-local`): see the PR for the numbers.
+
+## Amendment 2: slice 2b (2026-12-15, standing policy)
+
+- **Fixed-function transform without lighting:** eye-space position and normal from model-view 0 and its inverse,
+  texgen (eye linear, object linear, sphere map, reflection map, normal map), texture matrices, fog distance by
+  `SET_FOG_GEN_MODE` (specular alpha, radial, planar, abs planar, fog coordinate) and the fog factor by `SET_FOG_MODE`
+  (linear, exp, exp2 and their _ABS forms), per vertex as xemu's vsh.c does. With a transform program the program's
+  `oFog.x` is the fog distance. Fog disabled gives a factor of 1. `SET_FOG_COLOR` is read as ABGR.
+- Still counted as unsupported: FF lighting, skinning, flat shading (drawn smooth), polygon offset, point/line polygon
+  modes, logic op, multisample anti-aliasing. Accepted without a visible effect at 1x: dither, smoothing hints, point
+  and line sizes, provoking vertex, z-min/max control, light enable mask.
+- **Vertex programs stay on the CPU for now (GFX-12):** the host summary times the render thread; on the local run the
+  transform (vertex fetch + interpreter) was about 20% of the draw path, behind draw-state building. Revisit when a
+  3D scene shows the transform dominating.

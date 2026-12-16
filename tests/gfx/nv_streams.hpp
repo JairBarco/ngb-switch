@@ -360,9 +360,51 @@ inline Stream scene_palette() {
     return s;
 }
 
+// Fixed function: linear planar fog (distance = x / 64 in eye space), fog colour mixed in by the final combiner;
+// object-linear texgen on stage 0 with a texture matrix that scales s by 2 (wrap).
+inline Stream scene_ff_fog_texgen() {
+    Stream s;
+    s.name = "nv_ff_fog_texgen";
+    surface_setup(s, 0x0);
+    clear(s, 0xFF000000u, 0, 0, kW - 1, kH - 1, 0xF0);
+    ff_identity(s);
+    for (int i = 0; i < 16; ++i) s.opf(0x0480 + 4 * i, (i % 5) == 0 ? 1.0f : 0.0f);  // model-view 0 = identity
+    s.op(0x02A4, 1);                       // fog on
+    s.op(0x029C, 0x2601);                  // linear
+    s.op(0x02A0, 2);                       // planar
+    s.opf(0x09C0, 2.0f); s.opf(0x09C4, -1.0f); s.opf(0x09C8, 0.0f);  // f = 2 - d - 1 = 1 - d
+    s.opf(0x09D0, 1.0f / 64); s.opf(0x09D4, 0); s.opf(0x09D8, 0); s.opf(0x09DC, 0);
+    s.op(0x02A8, 0xFF20C0FFu);             // fog colour ABGR: r = 0xFF, g = 0xC0, b = 0x20
+    // final: A = fog.a, B = v0, C = fog.rgb, D = 0 -> fog * v0 + (1 - fog) * fogcolour; G = v0.a
+    combiner_final(s, 0x13u << 24 | 0x04u << 16 | 0x03u << 8, 0x14u << 8);
+    rect(s, 0, 0, 64, 20, 0, 0xFF2040A0u);
+    // Texgen: s = x / 16, t = y / 16 (object linear), texture matrix doubles s; texture = 8x8 quadrants, wrap.
+    s.op(0x02A4, 0);
+    put_texture(s.ram, 0x8000);
+    s.op(0x0184, 0x2000);
+    s.op(0x1B00, 0x8000);
+    s.op(0x1B04, 1u | 2u << 4 | 0x06u << 8 | 1u << 16 | 3u << 20 | 3u << 24);
+    s.op(0x1B08, 0x00010101);
+    s.op(0x1B0C, 1u << 30);
+    s.op(0x1B14, 0x01010000);
+    s.op(0x1E70, 1);
+    s.op(0x03C0, 0x2401); s.op(0x03C4, 0x2401);  // S, T object linear
+    s.opf(0x0840, 1.0f / 64); s.opf(0x0844, 0); s.opf(0x0848, 0); s.opf(0x084C, 0);
+    s.opf(0x0850, 0); s.opf(0x0854, 1.0f / 64); s.opf(0x0858, 0); s.opf(0x085C, 0);
+    const float tm[16] = {2, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+    for (int i = 0; i < 16; ++i) s.opf(0x06C0 + 4 * i, tm[i]);
+    s.op(0x0420, 1);
+    combiner_final(s, 0x08, 0x18u << 8);
+    rect(s, 0, 24, 64, 48, 0, 0xFFFFFFFFu);
+    s.op(0x0420, 0);
+    s.op(0x03C0, 0); s.op(0x03C4, 0);
+    s.op(0x012C, 0);
+    return s;
+}
+
 inline std::vector<Stream> all_scenes() {
     return {scene_clear(), scene_triangle(), scene_textured_quad(), scene_depth_stencil(), scene_cull_alpha(),
-            scene_near_clip(), scene_palette()};
+            scene_near_clip(), scene_palette(), scene_ff_fog_texgen()};
 }
 
 // Runs a stream through a Kelvin decoder bound to renderer `r`; returns the image presented by the last flip.

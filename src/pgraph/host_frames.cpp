@@ -120,6 +120,10 @@ std::string HostFrames::summary() const {
     for (const auto& u : impl_->kelvin->unimplemented()) top.emplace_back(u.second, u.first);
     std::sort(top.rbegin(), top.rend());
     std::string out = s;
+    char t[160];
+    std::snprintf(t, sizeof t, "\npgraph: render_thread_ms transform=%.1f state=%.1f renderer=%.1f vertices=%llu",
+                  k.transform_ns / 1e6, k.state_ns / 1e6, k.renderer_ns / 1e6, (unsigned long long)k.vertices);
+    out += t;
     out += "\npgraph: top_unimplemented=";
     for (std::size_t i = 0; i < top.size() && i < 12; ++i) {
         char b[48];
