@@ -64,6 +64,10 @@ struct GameFrames::Impl final : pgraph::PgraphTap::Consumer {
     }
     std::unique_ptr<gfx::NvRenderer> old_renderer;
     std::function<std::string(const gfx::NvRenderer&)> renderer_error;
+    // Vulkan renderer memory after each flip (render thread writes, summary() reads): texture bytes, their peak,
+    // evictions, textures kept as BC1-3, and the renderer's device memory peak (MEM-7).
+    std::function<void()> sample_memory;
+    std::atomic<std::uint64_t> tex_bytes{0}, tex_peak{0}, tex_evicted{0}, tex_bc{0}, tex_budget{0}, device_peak{0};
 
     gfx::NvQuality quality_pending;   // under slot_mu
     bool quality_dirty = false;
@@ -89,7 +93,10 @@ struct GameFrames::Impl final : pgraph::PgraphTap::Consumer {
     void present(const gfx::NvSurface& s) {
         struct AtEnd {
             Impl* i;
-            ~AtEnd() { i->apply_quality(); }   // after this frame's snapshot or readback: the next frame uses it
+            ~AtEnd() {
+                i->apply_quality();   // after this frame's snapshot or readback: the next frame uses it
+                if (i->sample_memory) i->sample_memory();
+            }
         } at_end{this};
         if (gpu_on.load(std::memory_order_acquire) && snap && kind_now.load(std::memory_order_relaxed) == Kind::Vulkan) {
             std::uint64_t avoid;
@@ -182,7 +189,24 @@ bool GameFrames::start_vulkan(const pgraph::VkShared* dev, const Options& o, std
         return false;
     }
     if (o.target_budget) vk->set_target_budget(o.target_budget);   // memory budget plan (ADR 0030 item n)
+    if (o.texture_budget) vk->set_texture_budget(o.texture_budget);   // MEM-7
     impl_->renderer = std::move(vk);
+    {
+        pgraph::VkNvRenderer* raw = static_cast<pgraph::VkNvRenderer*>(impl_->renderer.get());
+        Impl* im = impl_.get();
+        auto cb = o.memory_sample;
+        im->sample_memory = [raw, im, cb] {
+            if (im->kind_now.load(std::memory_order_relaxed) != Kind::Vulkan) return;   // after an R-06 fallback
+            const auto& w = raw->work();
+            im->tex_bytes.store(raw->texture_bytes(), std::memory_order_relaxed);
+            im->tex_peak.store(w.tex_peak_bytes, std::memory_order_relaxed);
+            im->tex_evicted.store(w.textures_evicted, std::memory_order_relaxed);
+            im->tex_bc.store(w.tex_bc, std::memory_order_relaxed);
+            im->tex_budget.store(raw->texture_budget(), std::memory_order_relaxed);
+            im->device_peak.store(w.device_peak_bytes, std::memory_order_relaxed);
+            if (cb) cb(raw->ring_bytes(), raw->target_bytes(), raw->texture_bytes());
+        };
+    }
     impl_->renderer_error = [](const gfx::NvRenderer& r) {
         return static_cast<const pgraph::VkNvRenderer&>(r).error();
     };
@@ -327,7 +351,16 @@ std::string GameFrames::summary() const {
                   kind_name(kind()), gpu_present() ? "gpu" : "readback", static_cast<unsigned long long>(flips), static_cast<unsigned long long>(taken),
                   static_cast<unsigned long long>(rf), static_cast<unsigned long long>(c.consumed),
                   static_cast<unsigned long long>(c.dropped), static_cast<unsigned long long>(c.flip_timeouts));
-    return b;
+    std::string out = b;
+    if (impl_->sample_memory) {
+        auto mib = [](const std::atomic<std::uint64_t>& v) { return v.load(std::memory_order_relaxed) / 1048576.0; };
+        std::snprintf(b, sizeof b, " tex_mb=%.1f tex_peak_mb=%.1f tex_budget_mb=%.1f tex_evicted=%llu tex_bc=%llu device_peak_mb=%.1f",
+                      mib(impl_->tex_bytes), mib(impl_->tex_peak), mib(impl_->tex_budget),
+                      static_cast<unsigned long long>(impl_->tex_evicted.load(std::memory_order_relaxed)),
+                      static_cast<unsigned long long>(impl_->tex_bc.load(std::memory_order_relaxed)), mib(impl_->device_peak));
+        out += b;
+    }
+    return out;
 }
 
 pgraph::PgraphTap* GameFrames::tap() { return impl_->tap.get(); }

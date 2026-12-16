@@ -432,6 +432,7 @@ void VkNvRenderer::close() {
         for (auto& p : present_) destroy_image(p);
         for (auto& r : rpz_) vk_.DestroyRenderPass(dev_, r.second, nullptr);
         for (auto& t : textures_) destroy_image(t.second);
+        for (auto& g : graveyard_) destroy_image(g.im);
         destroy_image(dummy_);
         destroy_buffer(vtx_);
         destroy_buffer(idx_);
@@ -460,7 +461,7 @@ void VkNvRenderer::close() {
     zetas_.clear();
     rpz_.clear();
     textures_.clear();
-    pending_uploads_.clear();
+    graveyard_.clear();
     tex_bytes_ = 0;
     vs_ = fs_ = VK_NULL_HANDLE;
     dpool_ = VK_NULL_HANDLE;
@@ -572,29 +573,9 @@ std::uint64_t VkNvRenderer::target_bytes() const {
 // draws into an evicted surface again gets a fresh (black) one, as after a scale change.
 void VkNvRenderer::evict_targets() {
     ++flips_;
-    if (!pending_uploads_.empty()) stream_pending();
-    // Textures (MEM-7): those unused for two frames, least recently used first, while over the budget; any unused for
-    // 1800 frames regardless.
-    {
-        work_.tex_peak_bytes = std::max(work_.tex_peak_bytes, tex_bytes_);
-        std::vector<std::pair<std::uint64_t, std::uint64_t>> tc;   // last use, hash
-        for (const auto& t : textures_)
-            if (t.second.last_use + 2 <= flips_ && (tex_bytes_ > tex_budget_ || t.second.last_use + 1800 <= flips_))
-                tc.emplace_back(t.second.last_use, t.first);
-        if (!tc.empty()) {
-            std::sort(tc.begin(), tc.end());
-            if (!wait_idle()) return;
-            for (const auto& x : tc) {
-                auto it = textures_.find(x.second);
-                if (it == textures_.end()) continue;
-                if (tex_bytes_ <= tex_budget_ && it->second.last_use + 1800 > flips_) continue;
-                tex_bytes_ -= std::min(tex_bytes_, static_cast<std::uint64_t>(it->second.alloc));
-                destroy_image(it->second);
-                textures_.erase(it);
-                ++work_.textures_evicted;
-            }
-        }
-    }
+    // Textures (MEM-7): over the budget, least recently used first; any unused for 1800 frames regardless.
+    evict_textures(0);
+    reap_graveyard();
     std::uint64_t total = target_bytes();
     work_.target_peak_bytes = std::max(work_.target_peak_bytes, total);
     struct Cand { std::uint64_t last; std::map<std::uint64_t, Img>* m; std::uint64_t key; };
@@ -870,24 +851,28 @@ void VkNvRenderer::swap_ctx() {
     last_uoff_ = kNoOffset;   // the combiner state of the other context's ring is not in this one
 }
 
-void VkNvRenderer::reset_rings() {
-    // Staging (MEM-7): a staging ring that grew for a burst of uploads goes back to its start size once 120 submits
-    // in a row used under a quarter of it (the context is idle here).
-    if (staging_.size > kStaging && staging_.used < staging_.size / 4) {
-        if (++staging_.low >= 120) {
-            const VkDeviceSize n = std::max<VkDeviceSize>(kStaging, staging_.used * 2);
+// Staging (MEM-7): a staging ring that grew for a burst of uploads goes back to its start size once 60 of its
+// context's resets in a row (about 120 submits) used under a quarter of it. Called only while its context is idle.
+void VkNvRenderer::shrink_staging(Buffer& b) {
+    if (b.size > kStaging && b.used < b.size / 4) {
+        if (++b.low >= 60) {
+            const VkDeviceSize n = std::max<VkDeviceSize>(kStaging, b.used * 2);
             Buffer nb;
             if (create_buffer(n, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, &nb)) {
-                destroy_buffer(staging_);
-                staging_ = nb;
+                destroy_buffer(b);
+                b = nb;
                 ++work_.staging_shrinks;
             } else {
                 destroy_buffer(nb);
             }
         }
     } else {
-        staging_.low = 0;
+        b.low = 0;
     }
+}
+
+void VkNvRenderer::reset_rings() {
+    shrink_staging(staging_);
     dcache_.clear();
     last_uoff_ = kNoOffset;
     vtx_.used = idx_.used = ubo_.used = staging_.used = 0;
@@ -919,8 +904,11 @@ bool VkNvRenderer::flush() {
             work_.fence_wait_max_ms, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
         if (r != VK_SUCCESS) return fail("vkWaitForFences", r == VK_TIMEOUT ? VK_ERROR_DEVICE_LOST : r);
         pending_ = false;
+        // This context holds the submit before the newest one (one queue: earlier submits are complete too).
+        completed_ = std::max(completed_, submits_ - 1);
         reset_rings();
     }
+    if (!spare_.pending) completed_ = submits_;
     return true;
 }
 
@@ -931,11 +919,14 @@ bool VkNvRenderer::wait_idle() {
         const VkResult r = vk_.WaitForFences(dev_, 1, &spare_.fence, VK_TRUE, 5000000000ull);
         if (r != VK_SUCCESS) return fail("vkWaitForFences", r == VK_TIMEOUT ? VK_ERROR_DEVICE_LOST : r);
         spare_.pending = false;
+        shrink_staging(spare_.staging);
         spare_.vtx.used = spare_.idx.used = spare_.ubo.used = spare_.staging.used = 0;
         vk_.ResetDescriptorPool(dev_, spare_.dpool, 0);
         spare_.dsets_used = 0;
         spare_.dcache.clear();
     }
+    completed_ = submits_;
+    reap_graveyard();
     return true;
 }
 
@@ -1067,7 +1058,7 @@ VkPipeline VkNvRenderer::pipeline(const PipeKey& k) {
     return p;
 }
 
-VkSampler VkNvRenderer::sampler(const gfx::NvTexStage& st, int levels, int min_lod) {
+VkSampler VkNvRenderer::sampler(const gfx::NvTexStage& st, int levels) {
     const int max_lod = st.mip ? levels - 1 : 0;
     // Anisotropic filtering (F2) only where the game asked for trilinear minification: linear min filter, linear
     // between mip levels, several levels. UI and point-sampled textures keep the game's sampler (SETTINGS_GFX_MATRIX
@@ -1075,11 +1066,9 @@ VkSampler VkNvRenderer::sampler(const gfx::NvTexStage& st, int levels, int min_l
     int aniso = 1;
     if (aniso_ && quality_.anisotropy > 1 && st.min_linear && st.mip == 2 && max_lod > 0)
         aniso = std::min(quality_.anisotropy, static_cast<int>(max_aniso_));
-    min_lod = std::min(min_lod, max_lod);
-    const std::uint64_t key = (st.mag_linear ? 1u : 0u) | (st.min_linear ? 2u : 0u) | static_cast<std::uint64_t>(aniso) << 24 |
-                              static_cast<std::uint64_t>(st.wrap_u) << 4 | static_cast<std::uint64_t>(st.wrap_v) << 8 |
-                              static_cast<std::uint64_t>(st.mip) << 12 | static_cast<std::uint64_t>(max_lod) << 16 |
-                              static_cast<std::uint64_t>(min_lod) << 32;
+    const std::uint32_t key = (st.mag_linear ? 1u : 0u) | (st.min_linear ? 2u : 0u) | static_cast<std::uint32_t>(aniso) << 24 |
+                              static_cast<std::uint32_t>(st.wrap_u) << 4 | static_cast<std::uint32_t>(st.wrap_v) << 8 |
+                              static_cast<std::uint32_t>(st.mip) << 12 | static_cast<std::uint32_t>(max_lod) << 16;
     auto it = samplers_.find(key);
     if (it != samplers_.end()) return it->second;
     auto mode = [](gfx::NvWrap w) {
@@ -1099,7 +1088,6 @@ VkSampler VkNvRenderer::sampler(const gfx::NvTexStage& st, int levels, int min_l
     si.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
     si.borderColor = VK_BORDER_COLOR_FLOAT_TRANSPARENT_BLACK;
     si.maxLod = static_cast<float>(max_lod);
-    si.minLod = static_cast<float>(min_lod);   // streaming: levels below it are not uploaded yet
     if (aniso > 1) {
         si.anisotropyEnable = VK_TRUE;
         si.maxAnisotropy = static_cast<float>(aniso);
@@ -1132,14 +1120,13 @@ VkNvRenderer::Img* VkNvRenderer::rt_source(const gfx::NvRtSource& rt) {
     return &im;
 }
 
-// Uploads levels [from, to) of t into im (t's level `first` is the image's level 0) through the staging ring, flushing
-// or growing it as needed.
-bool VkNvRenderer::upload_levels(Img& im, const gfx::NvTexture& t, int first, int from, int to) {
+// Uploads every level of t into im through the staging ring, flushing or growing it as needed.
+bool VkNvRenderer::upload_levels(Img& im, const gfx::NvTexture& t) {
     auto data = [&](int l) -> const std::vector<std::uint8_t>& {
         return t.bc ? t.blocks[static_cast<std::size_t>(l)] : t.level(l);
     };
     VkDeviceSize bytes = 0;
-    for (int l = from; l < to; ++l) bytes += (data(first + l).size() + 15) & ~std::size_t(15);
+    for (int l = 0; l < t.levels(); ++l) bytes += (data(l).size() + 15) & ~std::size_t(15);
     if (staging_.used + bytes > staging_.size) {
         if (!flush()) return false;
         if (bytes > staging_.size || staging_.used + bytes > staging_.size)
@@ -1150,80 +1137,103 @@ bool VkNvRenderer::upload_levels(Img& im, const gfx::NvTexture& t, int first, in
     if (!begin_cmd()) return false;
     end_pass();
     barrier(im, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
-    for (int l = from; l < to; ++l) {
-        const std::vector<std::uint8_t>& d = data(first + l);
+    for (int l = 0; l < t.levels(); ++l) {
+        const std::vector<std::uint8_t>& d = data(l);
         const VkDeviceSize off = staging_.used, n = d.size();
         std::memcpy(static_cast<std::uint8_t*>(staging_.map) + off, d.data(), static_cast<std::size_t>(n));
         staging_.used = (off + n + 15) & ~VkDeviceSize(15);
         VkBufferImageCopy cp{};
         cp.bufferOffset = off;
         cp.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, static_cast<std::uint32_t>(l), 0, 1};
-        cp.imageExtent = {static_cast<std::uint32_t>(t.level_w(first + l)), static_cast<std::uint32_t>(t.level_h(first + l)), 1};
+        cp.imageExtent = {static_cast<std::uint32_t>(t.level_w(l)), static_cast<std::uint32_t>(t.level_h(l)), 1};
         vk_.CmdCopyBufferToImage(cmd_, staging_.buf, im.img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &cp);
     }
     barrier(im, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     return true;
 }
 
-// Texture cache (MEM-7): one image per content hash, its bytes counted against the budget (evicted at flips,
-// evict_targets()). DXT stays BC1-3 when the device samples it; optional lossy top-mip trim under pressure and optional
-// streaming of the top level.
-VkNvRenderer::Img* VkNvRenderer::texture(const std::shared_ptr<const gfx::NvTexture>& tp) {
-    const gfx::NvTexture& t = *tp;
+// Texture cache (MEM-7): one image per content hash, its device bytes counted against the budget. DXT stays BC1-3
+// when the device samples it (a quarter of RGBA8, DXT1 an eighth).
+VkNvRenderer::Img* VkNvRenderer::texture(const gfx::NvTexture& t) {
     auto it = textures_.find(t.hash);
     if (it != textures_.end()) {
         it->second.last_use = flips_;
+        it->second.serial = submits_ + 1;   // the batch being recorded
         return &it->second;
     }
     if (t.bc && !bc_ok_) return nullptr;   // Kelvin keeps blocks only when texture_bc() is true
     const int levels = t.levels();
     if (levels < 1) return nullptr;
-    int first = 0;
-    if (mip_trim_ && levels > 1 && tex_bytes_ > tex_budget_ / 10 * 9) {
-        first = 1;
-        ++work_.mips_trimmed;
-    }
-    const int n = levels - first;
-    const std::size_t top = t.bc ? t.blocks[static_cast<std::size_t>(first)].size() : t.level(first).size();
-    const int from = stream_ && n > 1 && top >= (256u << 10) ? 1 : 0;
     const VkFormat fmt = t.bc == 1 ? VK_FORMAT_BC1_RGBA_UNORM_BLOCK
                          : t.bc == 2 ? VK_FORMAT_BC2_UNORM_BLOCK
                          : t.bc == 3 ? VK_FORMAT_BC3_UNORM_BLOCK
                                      : kFormat;
     Img im;
-    if (!create_image(t.level_w(first), t.level_h(first), VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
-                      &im, fmt, n))
+    if (!create_image(t.w, t.h, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, &im, fmt, levels))
         return nullptr;
-    if (!upload_levels(im, t, first, from, n)) {
-        destroy_image(im);
+    // Over the budget with this one: make room now (textures not used this or the previous frame), so the cap holds
+    // inside a frame too, not only at flips.
+    if (tex_bytes_ + im.alloc > tex_budget_) evict_textures(im.alloc);
+    if (!upload_levels(im, t)) {
+        retire(im);
         return nullptr;
     }
-    im.resident_min = from;
     im.last_use = flips_;
+    im.serial = submits_ + 1;
     if (t.bc) ++work_.tex_bc;
-    if (from) {
-        pending_uploads_.push_back(Pending{t.hash, im.img, tp, first});
-        ++work_.mips_streamed;
-    }
+    ++work_.tex_uploads;
     tex_bytes_ += im.alloc;
     work_.tex_peak_bytes = std::max(work_.tex_peak_bytes, tex_bytes_);
     return &textures_.emplace(t.hash, im).first->second;
 }
 
-// Streaming: the top levels of textures uploaded lower levels first, at most 16 MiB per flip.
-void VkNvRenderer::stream_pending() {
-    std::uint64_t budget = 16ull << 20;
-    std::size_t done = 0;
-    for (; done < pending_uploads_.size() && budget > 0; ++done) {
-        const Pending& p = pending_uploads_[done];
-        auto it = textures_.find(p.hash);
-        if (it == textures_.end() || it->second.img != p.img) continue;   // evicted meanwhile
-        if (!upload_levels(it->second, *p.tex, p.first, 0, 1)) break;
-        it->second.resident_min = 0;
-        const std::size_t n = p.tex->bc ? p.tex->blocks[static_cast<std::size_t>(p.first)].size() : p.tex->level(p.first).size();
-        budget = n >= budget ? 0 : budget - n;
+// Evicts textures not used in this or the previous frame, least recently used first, until `need` more bytes fit
+// under the budget; at a flip (need 0) also any unused for 1800 frames. An evicted image the GPU may still read (its
+// last batch has not completed) is destroyed later (reap_graveyard), so eviction never waits for the GPU.
+void VkNvRenderer::evict_textures(std::uint64_t need) {
+    const std::uint64_t limit = need >= tex_budget_ ? 0 : tex_budget_ - need;
+    std::vector<std::pair<std::uint64_t, std::uint64_t>> tc;   // last use, hash
+    for (const auto& t : textures_)
+        if (t.second.last_use + 2 <= flips_ && (tex_bytes_ > limit || (need == 0 && t.second.last_use + 1800 <= flips_)))
+            tc.emplace_back(t.second.last_use, t.first);
+    if (tc.empty()) return;
+    std::sort(tc.begin(), tc.end());
+    for (const auto& x : tc) {
+        auto it = textures_.find(x.second);
+        if (it == textures_.end()) continue;
+        if (tex_bytes_ <= limit && (need != 0 || it->second.last_use + 1800 > flips_)) {
+            if (need != 0) break;
+            continue;
+        }
+        tex_bytes_ -= std::min(tex_bytes_, static_cast<std::uint64_t>(it->second.alloc));
+        retire(it->second);
+        textures_.erase(it);
+        ++work_.textures_evicted;
     }
-    pending_uploads_.erase(pending_uploads_.begin(), pending_uploads_.begin() + static_cast<std::ptrdiff_t>(done));
+}
+
+// Destroys an image now if no batch that used it can still be running, else when that batch has completed.
+void VkNvRenderer::retire(Img& im) {
+    if (im.serial <= completed_) {
+        destroy_image(im);
+        return;
+    }
+    graveyard_.push_back(Dead{im, im.serial});
+    graveyard_bytes_ += im.alloc;
+    im = Img{};
+}
+
+void VkNvRenderer::reap_graveyard() {
+    std::size_t keep = 0;
+    for (std::size_t i = 0; i < graveyard_.size(); ++i) {
+        if (graveyard_[i].serial <= completed_) {
+            graveyard_bytes_ -= std::min(graveyard_bytes_, static_cast<std::uint64_t>(graveyard_[i].im.alloc));
+            destroy_image(graveyard_[i].im);
+        } else {
+            graveyard_[keep++] = graveyard_[i];
+        }
+    }
+    graveyard_.resize(keep);
 }
 
 void VkNvRenderer::clear(const NvSurface& s, const IRect& rect, const gfx::Vec4& c, unsigned channel_mask) {
@@ -1286,7 +1296,6 @@ void VkNvRenderer::draw_internal(const NvSurface& s, const NvDrawState& st, cons
         for (auto& x : textures_) destroy_image(x.second);
         textures_.clear();
         tex_bytes_ = 0;
-        pending_uploads_.clear();
     }
     if (!begin_cmd()) return;
     Img* tgt = draw_target(s);
@@ -1322,7 +1331,7 @@ void VkNvRenderer::draw_internal(const NvSurface& s, const NvDrawState& st, cons
                 info[21 + 2 * i] = static_cast<float>(ts.rt.tex_h) / ts.rt.surf_h;
             }
         } else if (ts.mode == gfx::NvTexMode::Project2D && ts.tex) {
-            if (Img* im = texture(ts.tex)) {
+            if (Img* im = texture(*ts.tex)) {
                 tex[i] = im;
                 info[4 * i + 3] = 1.0f;
                 if (ts.unnormalized) {
@@ -1374,7 +1383,7 @@ void VkNvRenderer::draw_internal(const NvSurface& s, const NvDrawState& st, cons
             c.wrap_u = c.wrap_v = gfx::NvWrap::Clamp;
             dk.smp[i] = sampler(c, 1);
         } else {
-            dk.smp[i] = tex[i] != &dummy_ && sst.tex ? sampler(sst, tex[i]->levels, tex[i]->resident_min) : sampler(sst, 1);
+            dk.smp[i] = sampler(sst, tex[i] != &dummy_ && sst.tex ? tex[i]->levels : 1);
         }
     }
     VkDescriptorSet set = VK_NULL_HANDLE;
