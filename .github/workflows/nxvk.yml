@@ -90,6 +90,12 @@ jobs:
             ngb-switch-toolchain:ci make APP=ngb-switch NGB_GEN_DIR=tests/fixtures/synthetic_lift \
             NGB_GEN_TYPES_H=fixture_types.h NGB_VULKAN=1 NGB_SPV_DIR=spv -j4
           ls -l ngb-switch.nro
+          # The default profile links runtime and lifted C with LTO (ADR 0026), which inlines and drops the symbols
+          # checked below; check them on a build without LTO.
+          docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/src" -w /src -e DEVKITPRO=/opt/devkitpro \
+            ngb-switch-toolchain:ci sh -c "make APP=ngb-switch NGB_GEN_DIR=tests/fixtures/synthetic_lift NGB_VULKAN=1 clean && \
+            make APP=ngb-switch NGB_GEN_DIR=tests/fixtures/synthetic_lift NGB_GEN_TYPES_H=fixture_types.h NGB_VULKAN=1 \
+            NGB_SPV_DIR=spv NGB_LTO=0 -j4"
           for s in recomp_lookup_kernel ngb_boot_prepare_saves _ZN3ngb6pgraph12VkNvRenderer11open_sharedERKNS0_8VkSharedE \
                    _ZN3ngb8platform13XboxPadBridge7publishEiRKNS0_14SwitchPadStateEbbRKNS0_11InputConfigE; do
             docker run --rm -v "$PWD:/src" -w /src ngb-switch-toolchain:ci \
