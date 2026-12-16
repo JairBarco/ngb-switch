@@ -354,6 +354,54 @@ TEST(vblank_realtime_anchor_waits_for_the_wall_clock_and_samples_before_the_line
     }
 }
 
+// Determinism (#87): without the game NRO's pacing hooks (host harness, host-boot, every replay test) a vblank never
+// reads the wall clock or sleeps, so two runs give the same trace. A wall clock left in the hooks without `realtime`
+// or `before` is not consulted either.
+namespace {
+int g_wall_reads = 0;
+int64_t trap_wall_now() { ++g_wall_reads; return 0; }
+void trap_sleep(int64_t) { ++g_wall_reads; }
+}  // namespace
+
+TEST(vblank_without_pacing_hooks_never_reads_the_wall_clock) {
+    uint64_t first_hash = 0;
+    int runs = 0;
+    for (int rep = 0; rep < 2; ++rep) {
+        FOR_EACH_BACKEND(b) {
+            Env e(b);
+            Nv2a gpu;
+            gpu.set_irq_sink(&e.a.irq_sink());
+            ngb::glue::VblankHooks h;   // realtime off, no before hook: the deterministic default
+            h.wall_now_ns = &trap_wall_now;
+            h.sleep_ns = &trap_sleep;
+            ngb::glue::set_vblank_hooks(h);
+            g_wall_reads = 0;
+            ngb::glue::VblankSource vbl(e.s, gpu);
+            Driver d(e, gpu);
+            const RunResult r = e.boot([&](ngb_guest_ctx&, const uint32_t*, uint32_t) -> uint32_t {
+                d.init();
+                CHECK(e.k.KeConnectInterrupt(d.intr) == 1);
+                CHECK(vbl.start());
+                for (int f = 0; f < 30; ++f) {
+                    CHECK(d.wait() == st::WAIT_0);
+                    e.s.consume(3'000'000);
+                }
+                vbl.stop();
+                CHECK(e.k.KeDisconnectInterrupt(d.intr) == 1);
+                return 0;
+            });
+            ngb::glue::set_vblank_hooks(ngb::glue::VblankHooks());
+            CHECK(r == RunResult::AllExited);
+            CHECK(g_wall_reads == 0);
+            CHECK(ngb::glue::vblank_clock().last_wall_ns == -1 && ngb::glue::vblank_clock().next_wall_ns == -1);
+            const uint64_t hash = ngb::sched::trace_hash(e.s.trace().records());
+            if (!runs++) first_hash = hash;
+            CHECK(hash == first_hash);
+        }
+    }
+    CHECK(runs >= 2);
+}
+
 TEST(realtime_anchor_waits_ahead_runs_late_behind_and_never_bursts) {
     ngb::glue::RealtimeAnchor a(33'000'000);
     CHECK(a.wait_ns(0, 1'000) == 0 && a.anchored());               // anchors: guest 0 = wall 1000

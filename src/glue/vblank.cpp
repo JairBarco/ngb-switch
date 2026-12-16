@@ -89,7 +89,7 @@ void VblankSource::fired(void* self) { static_cast<VblankSource*>(self)->on_fire
 void VblankSource::on_fire() {
     if (!timer_) return;  // stopped after this expiry was queued
     const int64_t now = s_.now_ns();
-    int64_t wall = -1;
+    int64_t wall = -1, next_wall = -1;   // both stay -1 without the hooks (deterministic runs never read a wall clock)
     if (g_hooks_set.load(std::memory_order_acquire)) {
         VblankHooks h;
         {
@@ -98,8 +98,9 @@ void VblankSource::on_fire() {
         }
         int64_t (*wall_now)() = h.wall_now_ns ? h.wall_now_ns : &steady_ns;
         if (h.realtime) {
-            // Wait until the wall clock reaches this vblank's guest time (guest ahead of real time), in short steps so
-            // a long wait stays responsive. The guest's own clock is not touched.
+            // Wait until the wall clock reaches this vblank's guest time (guest ahead of real time), in one sleep: the
+            // wait is at most how far the guest ran ahead since the previous vblank. The guest's own clock (scheduler
+            // time, hence KeTickCount, RDTSC and the PM timer) is not touched: it stays simulated and monotonic.
             const uint64_t before = anchor_.reanchors();
             int64_t w = anchor_.wait_ns(now, wall_now());
             if (w > 0) {
@@ -110,8 +111,9 @@ void VblankSource::on_fire() {
         }
         if (h.before) h.before(h.user);  // the pad is sampled here: the latest point before the guest's frame
         wall = wall_now();
-        g_clock.next_wall.store(h.realtime ? anchor_.wall_for(due_ns(next_ + 1)) : -1, std::memory_order_relaxed);
+        if (h.realtime) next_wall = anchor_.wall_for(due_ns(next_ + 1));
     }
+    g_clock.next_wall.store(next_wall, std::memory_order_relaxed);
     ++count_;
     last_ns_ = now;
     g_clock.last_wall.store(wall, std::memory_order_relaxed);

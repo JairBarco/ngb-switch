@@ -152,17 +152,25 @@ TEST(frame_time_stats_report_jitter_and_p99) {
 TEST(work_meter_keeps_cpu_and_gpu_apart) {
     WorkMeter m;
     // First frame: no previous CPU reading, so no CPU time yet; GPU from the busy fraction.
-    WorkSample w = m.on_frame({1'000'000, 5'000'000, -1}, 0.5, 16.0);
+    WorkSample w = m.on_frame({1'000'000, 5'000'000, 2'000'000}, 0.5, 16.0);
     CHECK(w.cpu_ms < 0 && near(w.gpu_ms, 8.0));
-    // Guest thread +9 ms, render +4 ms, presenter unreadable: CPU is the busiest thread.
-    w = m.on_frame({10'000'000, 9'000'000, -1}, 0.25, 16.0);
+    // Guest thread +9 ms, render +4 ms, presenter +1 ms: CPU is the busiest thread.
+    w = m.on_frame({10'000'000, 9'000'000, 3'000'000}, 0.25, 16.0);
     CHECK(near(w.cpu_ms, 9.0) && near(w.gpu_ms, 4.0));
     // GPU unknown stays unknown (never 0: an unmeasured frame must not open the Enhanced gate).
-    w = m.on_frame({11'000'000, 9'500'000, -1}, -1, 16.0);
+    w = m.on_frame({11'000'000, 9'500'000, 3'100'000}, -1, 16.0);
     CHECK(near(w.cpu_ms, 1.0) && w.gpu_ms < 0);
-    // A thread whose counter went backwards (handle reused) is skipped.
-    w = m.on_frame({500, 9'600'000, -1}, 1.5, 10.0);
-    CHECK(near(w.cpu_ms, 0.1) && near(w.gpu_ms, 10.0));
+    // One thread unreadable (render thread not started, SVC refused): it could be the busiest, so the CPU time is
+    // "not measured" this frame and the next (no previous reading), never the other threads' smaller time.
+    w = m.on_frame({12'000'000, -1, 3'200'000}, 0.5, 16.0);
+    CHECK(w.cpu_ms < 0 && near(w.gpu_ms, 8.0));
+    w = m.on_frame({13'000'000, 9'600'000, 3'300'000}, 0.5, 16.0);
+    CHECK(w.cpu_ms < 0);
+    // A counter that went backwards (handle reused) is not a reading either.
+    w = m.on_frame({500, 9'700'000, 3'400'000}, 1.5, 10.0);
+    CHECK(w.cpu_ms < 0 && near(w.gpu_ms, 10.0));
+    w = m.on_frame({1'500, 9'800'000, 3'500'000}, 0.1, 10.0);
+    CHECK(near(w.cpu_ms, 0.1));
 }
 
 TEST(presenter_sets_the_display_swap_interval) {
@@ -200,4 +208,22 @@ TEST(vsync_lock_builds_a_frame_on_every_nth_vsync_and_restarts_after_a_gap) {
     CHECK(p.on_vsync(t));
     CHECK(!p.on_vsync(t += kVblankNs));
     CHECK(p.on_vsync(t += kVblankNs));
+}
+
+TEST(vsync_lock_turns_off_when_the_event_never_fires) {
+    PresentPacer p;
+    p.configure(2, true);
+    p.set_vsync_locked(true);
+    // Timeouts with a vsync in between: the count restarts, the lock stays.
+    for (int i = 1; i < PresentPacer::kVsyncSilentLimit; ++i) CHECK(!p.on_vsync_timeout());
+    p.on_vsync(0);
+    for (int i = 1; i < PresentPacer::kVsyncSilentLimit; ++i) CHECK(!p.on_vsync_timeout());
+    CHECK(p.vsync_locked());
+    // The limit in a row: the lock turns off once (the presenter then blocks on the acquire, never on a dead event).
+    CHECK(p.on_vsync_timeout());
+    CHECK(!p.vsync_locked());
+    CHECK(!p.on_vsync_timeout());
+    // A new plan may lock again (the caller only does so when the event is still open).
+    p.set_vsync_locked(true);
+    CHECK(p.vsync_locked() && !p.on_vsync_timeout());
 }

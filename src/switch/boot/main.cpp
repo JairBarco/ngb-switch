@@ -500,10 +500,20 @@ int main(int argc, char** argv) {
     while (appletMainLoop()) {
         // Vsync lock (ADR 0031): start the frame right after a display vsync, on every swap-interval-th one, so the
         // newest guest frame and the newest pad state go into a frame that waits at most one vsync in the queue.
-        // A timeout (no vsync for 50 ms) presents anyway.
-        if (pacer.vsync_locked())
-            while (vsync.wait(50'000'000ull) && !pacer.on_vsync(now_ns())) {
+        // A timeout (no vsync for 50 ms) presents anyway; PresentPacer::kVsyncSilentLimit timeouts in a row mean the
+        // event never fires for us: the lock turns off for good (queue depth 2, blocking on the acquire as before).
+        if (pacer.vsync_locked()) {
+            for (;;) {
+                if (!vsync.wait(50'000'000ull)) {
+                    if (pacer.on_vsync_timeout()) {
+                        vsync.close();   // apply_pacing locks again only while the event is open
+                        milestone("VSYNC_EVENT", "silent: lock off, queue depth 2");
+                    }
+                    break;
+                }
+                if (pacer.on_vsync(now_ns())) break;
             }
+        }
         const u64 t = now_ms();
         const int dt = static_cast<int>(t - last > 100 ? 100 : t - last);
         last = t;

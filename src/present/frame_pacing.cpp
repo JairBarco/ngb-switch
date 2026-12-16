@@ -80,8 +80,17 @@ bool PresentPacer::on_vsync(std::int64_t t) {
     // vsyncs passed while it was busy (a slow frame): restart the count so the next frame starts at once.
     const bool gap = last_vsync_ >= 0 && t - last_vsync_ > period_ + period_ / 2;
     last_vsync_ = t;
+    vsync_timeouts_ = 0;
     if (gap) vsyncs_ = 0;
     return vsyncs_++ % static_cast<std::uint64_t>(interval_) == 0;
+}
+
+bool PresentPacer::on_vsync_timeout() {
+    if (!vsync_locked_) return false;
+    if (++vsync_timeouts_ < kVsyncSilentLimit) return false;
+    vsync_locked_ = false;
+    vsyncs_ = 0;
+    return true;
 }
 
 void PresentPacer::on_presented(std::int64_t now) {
@@ -106,11 +115,14 @@ void PresentPacer::on_presented(std::int64_t now) {
 
 WorkSample WorkMeter::on_frame(const std::vector<std::int64_t>& cpu, double gpu_busy, double frame_ms) {
     WorkSample s;
-    if (prev_.size() == cpu.size()) {
-        for (std::size_t i = 0; i < cpu.size(); ++i) {
-            if (cpu[i] < 0 || prev_[i] < 0 || cpu[i] < prev_[i]) continue;
-            s.cpu_ms = std::max(s.cpu_ms, static_cast<double>(cpu[i] - prev_[i]) / 1e6);
+    if (!cpu.empty() && prev_.size() == cpu.size()) {
+        double busiest = 0;
+        bool all = true;
+        for (std::size_t i = 0; i < cpu.size() && all; ++i) {
+            all = cpu[i] >= 0 && prev_[i] >= 0 && cpu[i] >= prev_[i];   // unreadable, or went backwards (handle reused)
+            if (all) busiest = std::max(busiest, static_cast<double>(cpu[i] - prev_[i]) / 1e6);
         }
+        if (all) s.cpu_ms = busiest;
     }
     prev_ = cpu;
     if (gpu_busy >= 0 && frame_ms > 0) s.gpu_ms = std::min(gpu_busy, 1.0) * frame_ms;

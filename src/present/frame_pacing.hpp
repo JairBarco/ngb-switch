@@ -82,9 +82,14 @@ public:
 
     // Vsync lock: the presenter waits for the display's vsync event and calls on_vsync() for each; true means "build and
     // present the next frame now" (every swap-interval-th vsync). Without the event the pacer never asks for it.
-    void set_vsync_locked(bool on) { vsync_locked_ = on; vsyncs_ = 0; }
+    void set_vsync_locked(bool on) { vsync_locked_ = on; vsyncs_ = 0; vsync_timeouts_ = 0; }
     bool vsync_locked() const { return vsync_locked_; }
     bool on_vsync(std::int64_t t);
+    // A vsync wait timed out (the presenter presents anyway). After kVsyncSilentLimit timeouts in a row the event is
+    // treated as dead: the lock turns off (the presenter falls back to blocking on the acquire, queue depth 2) and this
+    // returns true once, so the caller can log it and release the event. A vsync in between resets the count.
+    bool on_vsync_timeout();
+    static constexpr int kVsyncSilentLimit = 3;
     std::uint64_t vsyncs() const { return vsyncs_; }
 
     // How long to sleep before presenting at `now`. 0 with a hardware interval (the display holds the frame) or before
@@ -112,10 +117,12 @@ private:
     bool vsync_locked_ = false;
     std::uint64_t vsyncs_ = 0;
     std::int64_t last_vsync_ = -1;
+    int vsync_timeouts_ = 0;
 };
 
 // CPU and GPU work per presented frame. CPU: the largest CPU-time delta among the measured threads (guest, render,
-// presenter) since the previous frame; GPU: the GPU's busy fraction over the frame times its length. -1 = not measured.
+// presenter) since the previous frame, and only when every listed thread was read this frame and the previous one (a
+// missing thread could be the busiest one, so a partial reading is "not measured", never an understated time); GPU: the GPU's busy fraction over the frame times its length. -1 = not measured.
 struct WorkSample {
     double cpu_ms = -1, gpu_ms = -1;
 };
