@@ -32,6 +32,7 @@ out/
 # ngb build outputs (ADR 0010, RECOMP_PIPELINE.md): lifted code, analysis, extracted disc files, logs, manifests
 gen/
 gen-raw/
+gen-promoted/
 analysis/
 game_files/
 lifted/

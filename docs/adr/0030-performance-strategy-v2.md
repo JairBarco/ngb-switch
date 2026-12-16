@@ -2,6 +2,8 @@
 
 - Status: Accepted (2026-12-16, standing policy); a plan: every gain below is a host (H), proxy (P) or estimated (E)
   figure, none is a Switch measurement
+- Progress: item 4 implemented in #101 (PERF-14), item 5 (GPR and XMM promotion) in #104 (PERF-15); measured in
+  [FRAME_BUDGET.md](../perf/FRAME_BUDGET.md#adr-0030-items-4-and-5-host-2026-12-16-perf-1415)
 - Date: 2026-12-16
 - Deciders: founder (accepts, standing policy); proposed by `perf-engineer` with the `recomp-engineer` and
   `gpu-renderer-engineer` perspectives
@@ -152,6 +154,28 @@ publish point is a silent wrong result; fibers switch inside kernel calls, so ev
 point. Effort L. **Post-lift** for intra-function promotion (the lifted C is regular: register macros, labelled
 blocks, call macros); **lifter** for B3a (it changes the function signature). Owner `recomp-engineer`.
 
+*MMIO and the register block (as built in #104, PERF-15).* The guarded MMIO accessors (`ngb_gld*`/`ngb_gst*`, every
+variable-address access under `NGB_MMIO_CLASSIFY=all`) are **not** sync points; direct ones (`ngb_mld*`/`ngb_mst*`)
+are. This is safe because nothing a device access runs can read or write the calling thread's register block
+(`g_regs`) before it returns (checked 2026-12-16 on `main` + #92):
+- the bus callbacks (`rt_boot.cpp` → `mem::MmioBus` → `src/devices`, the NV2A puller and its method sink, the APU,
+  AC97, USB) reference no register-block symbol and call no guest code: `src/devices`, `src/pgraph`, `src/gfx`,
+  `src/present`, `src/platform` and `src/core` contain no `g_regs`, `ngb_rt_regs_*`, `ngb_rt_gpr_*`,
+  `ngb_guest_cur`, `call_guest` or scheduler entry;
+- an IRQ raised by a store (`IrqSink::set_level` → `SchedAdapter::set_line` → `Scheduler::post_interrupt`) only sets
+  a pending bit; the ISR and its DPCs run at the next service point (entry checkpoint, spin pause, kernel call, IRQL
+  lowering), all of which are calls and therefore sync points, and `ngb_rt_enter` saves and restores the whole block
+  around guest code entered from the host anyway;
+- the ADR 0018 fault path (a classified access that misses, or any unclassified one) runs in a signal handler that
+  touches only the host `ucontext` and the bus, under the same rules;
+- guest SEH is an interface stub (`src/glue/guest_seh.h`): no hardware fault raises a guest exception yet. Wiring
+  one (ngb_seh_raise from the fault path) would read guest esp/fs from the block inside a plain statement, so that
+  change must make memory-faulting statements sync points or run with `NGB_REGPROMOTE=off`.
+Guard: `ngb_mmio_rd`/`ngb_mmio_wr` count their depth (`ngb_rt_mmio_depth`), and every runtime entry that reads or
+writes the block (`ngb_rt_regs_save/load`, `ngb_rt_gpr_get/set`, `ngb_rt_enter`, `ngb_rt_jump`, the kernel trampoline) reports a
+use inside a device access (`ngb_rt_mmio_reg_uses`, fatal unless a test turns it off); `tests/recomp_rt/test_rt.cpp`
+(`mmio_never_touches_registers`) checks both sides. `NGB_REGPROMOTE_MMIO_SYNC=all` restores the conservative form.
+
 **(c) Hot-function profiling feeding PGO, LTO and function order (ADR 0026).** LTO is on (−4.4 to −5.6 % host).
 M3: 121 functions hold 80 % of lifted time out of 11,557 and a 24 MB `.text`, so an order file that packs them
 (and their callees) into a few hundred KB matters on the A57 (48 KB L1I, 2 MB shared L2) far more than on the M1,
@@ -184,6 +208,10 @@ functions hold 53 % of lifted time (M4). Two steps:
    (B10: 2.8x / 13x on per-lane kernels, P), keeping IEEE single precision, no FMA contraction (A3), and checking
    NaN and denormal behaviour against the differential vectors (AArch64 default-NaN and SSE QNaN propagation differ:
    use the bit-exact path where a test shows a difference). Gain −0.5 to −1 ms guest (E).
+   Exception, as built in #101: RCPPS/RSQRTPS are x86 table estimates (≤ 1.5 × 2^-12 relative error, tiny RCPPS
+   results flushed to zero) and are not reproduced; the NEON helpers keep the toolkit's non-x86 answer (correctly
+   rounded 1/x, 1/√x, subnormal inputs as zero), the same as its scalar `rcpss`/`rsqrtss` on this host. This is a
+   documented divergence from rule 4, not a bit-exact result (PERF-14, `src/recomp_rt/ngb_gen_sse.h`).
 2. **Vector-typed register promotion** with (b) (M6: 1.55-1.66x on a matrix shape, P). Gain inside (b).
 3. **Hand-written kernels** for the top maths functions (matrix multiply, skinning, vector normalise, collision
    tests) once (b) has landed and the profile still names them: we write a behaviour note in our own words (inputs,
@@ -321,8 +349,8 @@ report them (CONSOLE_TEST_CHECKLIST.md §11).
 | 1 | Merge #92: MMIO classification at lift time (g, PERF-11) | guest | **−4** (−15 % instructions, H) | L | done, in review | — | `recomp-engineer` |
 | 2 | FF uber vertex shader (i, ADR 0028 step 1) | render | **−85 to −200** | M | L | — | `gpu-renderer-engineer` |
 | 3 | Asynchronous pusher on the render core (h, PERF-10): ADR, then implementation | guest | **−6** (moved to render) | M | L | 2 (render headroom) | `gpu-renderer-engineer` + device model |
-| 4 | Prelude NEON for packed SSE (f.1) | guest | −0.5 to −1 | L | S | — | `recomp-engineer` |
-| 5 | Register promotion pass: GPRs, vector-typed XMM, x87 known-TOP slots, non-volatile RAM (b, e, g, f.2) | guest | **−2 to −4** | M-H | L (3 PRs: GPR, XMM, x87) | 4 | `recomp-engineer` |
+| 4 | Prelude NEON for packed SSE (f.1). **Done: #101 (PERF-14)**, −0.7 stock (P from H) | guest | −0.5 to −1 | L | S | — | `recomp-engineer` |
+| 5 | Register promotion pass: GPRs, vector-typed XMM, x87 known-TOP slots, non-volatile RAM (b, e, g, f.2). **GPR + XMM done: #104 (PERF-15)**, −4.6 stock (P from H); x87 slots built but off (no gain); non-volatile RAM not done | guest | **−2 to −4** | M-H | L (3 PRs: GPR, XMM, x87) | 4 | `recomp-engineer` |
 | 6 | Specialised combiner pipelines + background prewarm + on-SD pipeline cache (i, ADR 0028 step 2) | GPU, render | GPU fragment time (G2); 0 stutter | M | M | 2 | `gpu-renderer-engineer` |
 | 7 | Hot-function order file from host samples; console PGO run (c) | guest | −0.7 to −1.4 | L | M | 5 (profile after codegen changes) | `perf-engineer` + `build-ci-engineer` |
 | 8 | Native BC1-3, P8/YUV in shader, install-time unswizzle (j) | render, GPU | upload spikes, memory 4-8x on DXT | L-M | M | — | `gpu-renderer-engineer` |

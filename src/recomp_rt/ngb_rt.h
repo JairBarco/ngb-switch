@@ -131,6 +131,16 @@ int ngb_mmio_wr(uint32_t addr, unsigned size, uint64_t value);
 extern uint8_t ngb_mmio_page[1u << 20];
 extern uint64_t ngb_rt_mmio_direct;
 
+/* Register promotion guard (ADR 0030 item 5, "MMIO and the register block"): the guarded MMIO accessors are not sync
+ * points of tools/ngbtool/regpromote.py, so a device access must never read or write the guest register block. While
+ * a bus callback runs, ngb_rt_mmio_depth is nonzero; every runtime entry that touches the block (ngb_rt_regs_*,
+ * ngb_rt_gpr_*, ngb_rt_enter, ngb_rt_jump, the kernel trampoline) then calls ngb_rt_mmio_reg_use(), which counts the use in
+ * ngb_rt_mmio_reg_uses and aborts unless ngb_rt_mmio_reg_use_fatal is 0 (tests only). */
+extern unsigned ngb_rt_mmio_depth;
+extern uint64_t ngb_rt_mmio_reg_uses;
+extern int ngb_rt_mmio_reg_use_fatal;
+void ngb_rt_mmio_reg_use(const char *who);
+
 #ifdef __cplusplus
 }
 
