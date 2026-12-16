@@ -61,6 +61,24 @@ class Canvas:
                 for x in range(max(0, int(math.ceil(a - 0.5))), min(W, int(math.ceil(b - 0.5)))):
                     row[x] = color
 
+    def fill_rings(self, rings, color):
+        """Even-odd fill of several rings at once (outline plus holes)."""
+        ps = [[(x * SS, y * SS) for x, y in r] for r in rings]
+        ys = [q[1] for r in ps for q in r]
+        for y in range(max(0, int(math.floor(min(ys)))), min(W - 1, int(math.ceil(max(ys)))) + 1):
+            yc = y + 0.5
+            xs = []
+            for p in ps:
+                for i in range(len(p)):
+                    (x0, y0), (x1, y1) = p[i], p[(i + 1) % len(p)]
+                    if (y0 <= yc < y1) or (y1 <= yc < y0):
+                        xs.append(x0 + (yc - y0) * (x1 - x0) / (y1 - y0))
+            xs.sort()
+            row = self.px[y]
+            for a, b in zip(xs[0::2], xs[1::2]):
+                for x in range(max(0, int(math.ceil(a - 0.5))), min(W, int(math.ceil(b - 0.5)))):
+                    row[x] = color
+
     def rect(self, x0, y0, x1, y1, color):
         self.fill([(x0, y0), (x1, y0), (x1, y1), (x0, y1)], color)
 
@@ -114,13 +132,20 @@ def letters(cv, x, y, h, t, color):
     cv.rect(gx, y + h - t, gx + w, y + h, color)
     cv.rect(gx + w - t, y + h * 0.5, gx + w, y + h, color)
     cv.rect(gx + w * 0.5, y + h * 0.5, gx + w, y + h * 0.5 + t, color)
-    # B
+    # B: continuous straight stem, two bevelled bowls on the right (the upper one a little narrower), a waist between
     bx = gx + w + gap
+    ym = y + h * 0.5
     cv.rect(bx, y, bx + t, y + h, color)
-    for yy in (y, y + h * 0.5 - t / 2, y + h - t):
-        cv.rect(bx, yy, bx + w, yy + t, color)
-    cv.rect(bx + w - t, y, bx + w, y + h * 0.5, color)
-    cv.rect(bx + w - t, y + h * 0.5, bx + w, y + h, color)
+    for top, bot, xr in ((y, ym + t / 2, bx + w * 0.92), (ym - t / 2, y + h, bx + w)):
+        co, ci = t * 0.9, t * 0.3
+        outer = [(bx, top), (xr - co, top), (xr, top + co), (xr, bot - co), (xr - co, bot), (bx, bot)]
+        hy0, hy1 = top + t, bot - t
+        if top > y:
+            hy0 = top + t
+        if bot < y + h:
+            hy1 = bot - t
+        hole = [(bx + t, hy0), (xr - t - ci, hy0), (xr - t, hy0 + ci), (xr - t, hy1 - ci), (xr - t - ci, hy1), (bx + t, hy1)]
+        cv.fill_rings([outer, hole], color)
 
 
 def render_ppm() -> bytes:
