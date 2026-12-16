@@ -25,6 +25,7 @@ constexpr uint32_t LDR_X0_X1 = 0xf9400020;       // ldr  x0, [x1]
 constexpr uint32_t STR_X0_X1 = 0xf9000020;       // str  x0, [x1]
 constexpr uint32_t LDRB_W0_X1 = 0x39400020;      // ldrb w0, [x1]
 constexpr uint32_t STRB_W0_X1 = 0x39000020;      // strb w0, [x1]
+constexpr uint32_t STRH_W0_X1 = 0x79000020;      // strh w0, [x1]
 constexpr uint32_t STP_W2_W3_X1 = 0x29000c22;    // stp  w2, w3, [x1]
 constexpr uint32_t LDR_W0_X2_W1 = 0xb8614840;    // ldr  w0, [x2, w1, uxtw]   (ADR 0009 B2 form)
 constexpr uint32_t STR_W0_X2_W1 = 0xb8214840;    // str  w0, [x2, w1, uxtw]
@@ -349,6 +350,24 @@ TEST(apu_pio_free_notifier_ists_and_sample_counter) {
 
 // AC97 minimal model (ac97.hpp): the primary codec reads ready in the global status, the bus-master channels start
 // halted, and other registers stay plain storage. Synthetic values only.
+// AC97 status registers: write 1 to clear at 8-, 16- and 32-bit width; read-only bits survive (synthetic values).
+TEST(ac97_status_write_one_to_clear) {
+    Rig r;
+    r.dev.ac97.set_status(Ac97::kPoSr, 0x1D);  // halted + LVBCI + BCIS + FIFOE
+    r.ctx.x[0] = 0x08;                           // 8-bit write: clear BCIS only
+    CHECK(r.run(STRB_W0_X1, kAc97Base + Ac97::kPoSr) == FaultResult::Handled);
+    CHECK(r.dev.ac97.peek(Ac97::kPoSr, 2) == 0x15);
+    r.ctx.x[0] = 0xFFFF;                         // 16-bit write of all ones: W1C bits clear, DCH stays
+    CHECK(r.run(STRH_W0_X1, kAc97Base + Ac97::kPoSr) == FaultResult::Handled);
+    CHECK(r.dev.ac97.peek(Ac97::kPoSr, 2) == Ac97::kSrDmaHalted);
+    r.dev.ac97.set_status(Ac97::kPiSr, 0x1C);
+    r.st32(kAc97Base + 0x104, 0x00100000);       // 32-bit write over CIV/LVI/SR: bit 4 of SR
+    CHECK(r.dev.ac97.peek(Ac97::kPiSr, 2) == 0x0C && r.dev.ac97.peek(0x104, 2) == 0);
+    r.dev.ac97.set_status(Ac97::kGlobSta, 0x8001 | 0x100);
+    r.st32(kAc97Base + Ac97::kGlobSta, 0x8000);
+    CHECK((r.dev.ac97.peek(Ac97::kGlobSta, 4) & 0x8001) == 0x0001);
+}
+
 TEST(ac97_codec_ready_and_halted_channels) {
     Rig r;
     CHECK((r.ld32(kAc97Base + Ac97::kGlobSta) & Ac97::kGlobStaPrimaryReady) != 0);
