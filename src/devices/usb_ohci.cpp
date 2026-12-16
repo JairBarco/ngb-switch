@@ -31,7 +31,7 @@ void OhciController::attach(unsigned port, UsbDevice* dev) {
     if (port >= kPorts) return;
     port_dev_[port] = dev;
     uint32_t& ps = R(HcRhPortStatus + 4 * port);
-    ps = (ps & ~(CCS | PES | PSS | PRS | LSDA)) | CSC | (dev ? CCS : 0) | (dev && !dev->full_speed() ? LSDA : 0);
+    ps = (ps & ~(CCS | PES | PSS | PRS | LSDA)) | CSC | (dev ? uint32_t{CCS} : 0u) | (dev && !dev->full_speed() ? uint32_t{LSDA} : 0u);
     raise(RHSC);
 }
 
@@ -205,7 +205,7 @@ void UsbHub::attach(unsigned p, UsbDevice* dev) {
     if (p >= nports_) return;
     child_[p] = dev;
     if (status_[p] & P_POWER) {
-        status_[p] = static_cast<uint16_t>((status_[p] & ~(P_CONNECTION | P_ENABLE)) | (dev ? P_CONNECTION : 0));
+        status_[p] = static_cast<uint16_t>((status_[p] & ~(P_CONNECTION | P_ENABLE)) | (dev ? uint16_t{P_CONNECTION} : uint16_t{0}));
         change_[p] |= P_CONNECTION;
     }
 }
