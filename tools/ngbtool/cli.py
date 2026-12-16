@@ -211,7 +211,8 @@ def cmd_build(a) -> int:
 
 def cmd_package(a) -> int:
     try:
-        rep = package.assemble(a.out, nro=a.nro, game_files=a.game_files_dir, game_mode=a.game_files)
+        rep = package.assemble(a.out, nro=a.nro, game_files=a.game_files_dir, game_mode=a.game_files,
+                               offline=os.environ.get("NGB_OFFLINE") == "1", log=print)
     except paths.OutsideRepoError as e:
         print("refused: %s" % e, file=sys.stderr)
         return build.EXIT_REFUSED
@@ -301,8 +302,9 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--cache", help="recompiler cache folder")
     s.add_argument("--offline", action="store_true")
     s.add_argument("--archive", help="pre-downloaded toolkit tarball (verified against the lock)")
-    s.add_argument("--game-files", choices=("copy", "link", "skip"), default="copy",
-                   help="how package puts your disc files into the SD folder (default: copy)")
+    s.add_argument("--game-files", choices=package.GAME_MODES, default="copy",
+                   help="how package puts your disc files into the SD folder (default: copy; compress is opt-in, "
+                        "ADR 0020)")
     s.add_argument("--nro", help="package this .nro instead of build/ngb-switch.nro (developers)")
     s.set_defaults(func=cmd_build)
 
@@ -310,7 +312,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--out", required=True, help="the work folder used by `ngb build`")
     s.add_argument("--nro", help="the .nro to package (default: <out>/build/ngb-switch.nro)")
     s.add_argument("--game-files-dir", help="extracted disc folder (default: <out>/game_files)")
-    s.add_argument("--game-files", choices=("copy", "link", "skip"), default="copy")
+    s.add_argument("--game-files", choices=package.GAME_MODES, default="copy")
     s.set_defaults(func=cmd_package)
     bind_imports.register(sub)
     return p

@@ -28,6 +28,7 @@ The shim is portable C++17 with no platform includes. It owns:
 | Pool | `pool.*` | `ExAllocatePool*` blocks with headers and canaries in guest memory |
 | Object manager | `ob.*` | objects with guest bodies, reference counts, handle table, names, symbolic links |
 | VFS | `vfs.*` | abstract host filesystem (`IVfs`) + `MemVfs` for tests |
+| Compressed game files | `zpack_vfs.*` | `ZpackVfs`, an `IVfs` decorator serving zpack containers as their original bytes (ADR 0020; needs libzstd) |
 | Kernel | `kernel.*`, `file_io.cpp`, `ke.cpp`, `rtl.cpp`, `hal.cpp`, `xcrypt.cpp` | one typed C++ method per export, named after it |
 | Thunk ABI | `dispatch.cpp` | `Kernel::call(ordinal, regs)`: reads arguments from the guest stack, runs the export, pops the stack |
 | Binding | `binding.*` | thunk table -> binding table -> patched slots; call tokens for the recompiler's indirect-call resolver |
@@ -561,6 +562,8 @@ OBJECT_ATTRIBUTES (RootDirectory + ANSI ObjectName)
   -> platform::map_xbox_path        (src/platform/path_map: drive table, traversal and character rules)
   -> platform::resolve_case         (case-insensitive lookup through IVfs, ambiguity warning)
   -> IVfs                           (MemVfs in tests; POSIX/libnx backend later)
+       ZpackVfs (optional)          decorator over the backend for the game tree: containers written by
+                                    `--game-files compress` read back as the original bytes (ADR 0020)
 ```
 
 - Symbolic links are objects created by `IoCreateSymbolicLink` (XAPI creates `D:`, `T:`, `U:`, `Z:` itself at start-up;
@@ -727,6 +730,7 @@ All host tests are synthetic (no game bytes) and run under AddressSanitizer + Un
 | `test_hal_misc` | 14 | 743 | HAL, SMBus, PCI, shutdown, AV, EEPROM, XBE sections, SHA-1/RC4/HMAC vectors, data exports, `KINTERRUPT` layout, connect/disconnect, enable mask, `HalGetInterruptVector` |
 | `test_dispatch` | 12 | 684 | thunk ABI (stdcall/fastcall/cdecl, 64-bit returns, LARGE_INTEGER by value), every STUB, every TRACE fails loudly, STUB path logged once with no allocation |
 | `test_binding` | 5 | 32 | thunk table read, binding, unknown/duplicate detection, slot patching, call tokens |
+| `test_zpack_vfs` (only with libzstd) | 10 | 171 | zpack containers over `MemVfs`: sizes 0 to 3 blocks + 77, raw/zero/mixed blocks, random access, LRU cache, read-only, 13 corruption and truncation cases, NtReadFile through the kernel |
 | **total** | **129** | **5736** | |
 | `check_coverage.py` | - | - | every IMPL/FWD/STUB/DATA export is named in a test |
 | `tools/tests/test_bind_imports.py` | 7 | - | `ngb bind-imports` on synthetic XBEs, table parsing, token base shared with C++ |
