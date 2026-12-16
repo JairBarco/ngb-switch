@@ -163,6 +163,7 @@ Emulator-based verification dropped by the founder, 2026-12-15 (relayed): the Ma
 | PERF-13 | Register promotion as a post-lift pass; B3a and cross-call flags as lifter patches (standing policy) [A] | [ADR 0030](adr/0030-performance-strategy-v2.md) | 2026-12-16 |
 | PERF-14 | Packed SSE as NEON with x86-exact results; `-ffp-contract=off` for lifted C (standing policy) [A] | [ADR 0030](adr/0030-performance-strategy-v2.md) | 2026-12-16 |
 | PERF-15 | Register promotion stage on by default for GPRs and XMM, x87 opt-in; direct MMIO bus calls are sync points (standing policy) [A] | [ADR 0030](adr/0030-performance-strategy-v2.md) | 2026-12-16 |
+| PERF-16 | Devirtualisation stage on by default (hook only until a recorded target set is supplied), arms for sites with at most 4 targets, `NGB_DEVIRT_POLY=off` by default; `top` opt-in because it changed guest-visible counters (standing policy) [A] | [ADR 0030](adr/0030-performance-strategy-v2.md) | 2026-12-16 |
 | ADR-0030 | Performance strategy v2: ranked queue, rules (no content loss, lossless default, no automatic quality switching, overclock opt-in and last) (standing policy) [A] | [ADR 0030](adr/0030-performance-strategy-v2.md) | 2026-12-16 |
 
 2026-12-15: the founder asked to start the ISO usage pass and the port work; both were delegated to subagents (standing policy, AGENTS.md).

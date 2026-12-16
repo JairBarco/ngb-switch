@@ -130,6 +130,26 @@ regions never mix.
 | 11 | Package | `ngb package` | `.nro`, user's `game_files/` | `<out>/dist/sd/switch/ngb-switch/` folder to copy to SD | **implemented** |
 | 12 | Feedback (developers) | instrumented build | runtime ICALL dump | new addresses for `annotations/<id>/icall_targets.json`, reviewed and then committed | planned; the player-side half (per-site target sets for stage 8a, never committed) is `ngb icall-sites` |
 
+**Devirtualisation (stage 8a) in practice (ADR 0030 item d, PERF-16).** The stage is on by default (`NGB_DEVIRT=on`) and is
+safe to leave on without any recording: every indirect call and indirect tail jump then only gets the recording hook
+`NGB_ICALL_SITE` (one predictable branch on the host harness, compiled out of the Switch build), so output and speed match
+the plain lift. To get direct arms, record once and feed the file back, all local (the table names game addresses and is
+refused inside any git work tree):
+
+1. `tools/ngb build --input <disc> --out <work dir>` (stage 8a writes `gen-devirt/` with hooks only), then build the host
+   harness from it (`tools/host-boot`, ADR 0023).
+2. `tools/ngb icall-sites -- <harness command with your scripted gameplay>` writes `$NGB_LOCAL/icall/icall_sites.txt`
+   (`--merge` folds in an earlier run; more coverage means more armed sites).
+3. `NGB_ICALL_SITES=<that file> tools/ngb build --input <disc> --out <work dir> --from devirtualise` re-runs 8a onward
+   with arms, then the Switch build as usual.
+
+Knobs: `NGB_DEVIRT=on|off`; `NGB_DEVIRT_MAX_ARITY=1..16` (default 4: a site gets arms when it has at most that many
+translated targets); `NGB_DEVIRT_POLY=off|top` (default `off`; `top` also arms the hottest `NGB_DEVIRT_MAX_ARITY` targets
+of a site with more targets when they carry at least half its recorded calls, but it changed guest-visible counters in
+the PERF-16 measurement, so keep it off until that is explained). An unseen target always takes the unchanged
+generic dispatch, so a thin recording costs speed, never correctness. Measured effect:
+[FRAME_BUDGET.md](../perf/FRAME_BUDGET.md#adr-0030-item-d-devirtualised-indirect-calls-host-2026-12-16-perf-16).
+
 All stages are driven in order, resumably, by `tools/ngb build` ([ADR 0010](../adr/0010-user-build-driver.md)).
 
 Stage-gate rules:
