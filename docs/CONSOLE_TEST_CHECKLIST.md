@@ -218,6 +218,9 @@ profiles with symbol names, the function order file or the pipeline cache.
 | Function order and PGO A/Bs (c) | NRO with and without the order file; then a PGO build from a console profile | item 7 |
 | Horizon MMIO fault cost (MEM-1) | `ngb-diag` `probe_mmio_fault` and #92 on/off | how much #92 saves on the console |
 | 4 GiB window, big pages, lazy commit (BENCH-1, n) | `ngb-diag`; guest ms with and without big pages | item 16 |
+| Memory available, application vs applet (n, MEM-6) | start the game NRO once from a game's title (application) and once from the album (applet); copy the `MEM_BUDGET` line (mode, `limit_mib`, caps, fallbacks) and, in applet mode, `MEM_BUDGET_OVER` and the boot-screen message from `boot-ui.log`; after 10 min of gameplay copy `MEM_STATS` (`used_peak_mib`, heap, code, guest window) | applet support, the planner's fixed figures ([MEMORY_BUDGET.md](perf/MEMORY_BUDGET.md)) |
+| Big pages for the guest window (n, MEM-5) | two game NROs, one with the owned window 2 MiB aligned (default) and one with it deliberately 4 KiB-offset; guest ms per frame on the same window | whether alignment buys block mappings on Horizon (no libnx API exposes the page size) |
+| Guest window committed vs reserved (n, MEM-4) | `MEM_STATS` `guest_window=cur/peak` after the gameplay window | the size of the Horizon lazy-backing follow-up |
 | GPU ms per preset at 307.2 / 460.8 / 768 MHz (i, k, l) | renderer GPU timestamps (×1.627 ns) | preset defaults, item 19 |
 | Pipeline prewarm time at first run, and in-frame compiles after it (i) | `RENDERER_STATS` pipeline counters | item 6 (target: 0 in-frame compiles) |
 | zpack decode cost while streaming (m, ZPACK-1) | I/O worker CPU % in gameplay | item 11 |

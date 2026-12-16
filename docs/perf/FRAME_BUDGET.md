@@ -191,6 +191,12 @@ outside calls to pay for the copies; 58,679 sync statements. Projection (E, labe
 ≈ 27 to ≈ 18 ms stock, under the 26.7 ms per two ticks of the 30 fps target and still above 13.3 ms for 60 fps. The
 console A/B is CONSOLE_TEST_CHECKLIST §11 (register promotion and NEON).
 
+### Memory (ADR 0030 item n, host, 2026-12-16)
+
+The whole-process memory budget, its planner (caps and fallback) and the host peaks in Chapter 1 gameplay are in
+[MEMORY_BUDGET.md](MEMORY_BUDGET.md). Allocation churn in the same window: 672 (1x) and 823 (2.25x + 4x MSAA) `operator new`
+calls per frame across the process (renderer included); guest fibers do not churn (121 started in 320 s, 16 live).
+
 ## G1: measured on the lifted title (host, 2026-12-15)
 
 > **Host numbers (H) and projections (E), not Switch measurements.** Measured on the founder's lift with the local

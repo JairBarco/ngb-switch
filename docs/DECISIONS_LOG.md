@@ -167,3 +167,7 @@ Emulator-based verification dropped by the founder, 2026-12-15 (relayed): the Ma
 2026-12-15: the founder asked to start the ISO usage pass and the port work; both were delegated to subagents (standing policy, AGENTS.md).
 | CTRL-Q1 | Classic = working assumption, adjust after the founder checks the game [A] | [ADR 0029](adr/0029-controls-layouts-and-quality-presets.md) | 2026-12-16 |
 | PRESET-Q1 | Keep the headroom thresholds until G2 [A] | [ADR 0029](adr/0029-controls-layouts-and-quality-presets.md) | 2026-12-16 |
+| MEM-4 | Commit hook + accounting; POSIX lazy; Horizon chunked code-memory backing after BENCH-1/MEM-1 (standing policy) [A] | [MEMORY_BUDGET.md](perf/MEMORY_BUDGET.md) | 2026-12-16 |
+| MEM-5 | 2 MiB alignment, no libnx page-size API; console A/B (standing policy) [A] | [MEMORY_BUDGET.md](perf/MEMORY_BUDGET.md) | 2026-12-16 |
+| MEM-6 | Applet mode unsupported: boot-screen message, start at floors (standing policy) [A] | [MEMORY_BUDGET.md](perf/MEMORY_BUDGET.md) | 2026-12-16 |
+| MEM-7 | Texture and ring caps advisory until the renderer exposes knobs (standing policy) [A] | [MEMORY_BUDGET.md](perf/MEMORY_BUDGET.md) | 2026-12-16 |

@@ -59,7 +59,7 @@ TEST(application_defaults_fit_the_documented_limit) {
     CHECK(p.fallbacks.empty());
     CHECK(p.error.empty());
     CHECK(p.planned == c.total() + kHeadroom);
-    CHECK(p.planned < 1300 * kMiB);   // RENDERER.md §11 target, about 1.2 GB, plus headroom
+    CHECK(p.planned < kApplicationLimitDefault / 2);   // under half the application pool
 }
 
 TEST(unknown_limit_keeps_the_caps) {

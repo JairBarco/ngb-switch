@@ -65,9 +65,10 @@ struct BudgetConfig {
     // Fixed.
     uint64_t guest_window = 128 * kMiB;  // KernelConfig::window; committed lazily, see GuestMemory
     uint64_t code = 24 * kMiB;           // NRO image (lifted .text dominates; MEMORY_BUDGET.md measures it)
-    uint64_t heap = 64 * kMiB;           // runtime heap (kernel objects, Kelvin state, settings, I/O staging)
+    uint64_t heap = 128 * kMiB;          // runtime heap; host gameplay peak 121 MiB with the renderer (MEMORY_BUDGET.md)
     uint64_t audio = 2 * kMiB;
-    uint64_t stacks = 48 * kMiB;         // 8 MiB boot thread + guest threads and fibers at 4 MiB (lazy on POSIX)
+    uint64_t stacks = 128 * kMiB;        // 8 MiB boot thread + guest threads and fibers at 4 MiB each (host gameplay:
+                                         // 6 threads + 16 fibers live = 96 MiB); committed up front on Horizon
     uint64_t overlay = 16 * kMiB;
     uint64_t system = 160 * kMiB;        // libnx + NXVK/Mesa internals (BO cache 128 MiB default) + swapchain
     // Reducible (knob, floor).

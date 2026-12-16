@@ -3,7 +3,9 @@
 - Status: Accepted (2026-12-16, standing policy); a plan: every gain below is a host (H), proxy (P) or estimated (E)
   figure, none is a Switch measurement
 - Progress: item 4 implemented in #101 (PERF-14), item 5 (GPR and XMM promotion) in #104 (PERF-15); measured in
-  [FRAME_BUDGET.md](../perf/FRAME_BUDGET.md#adr-0030-items-4-and-5-host-2026-12-16-perf-1415)
+  [FRAME_BUDGET.md](../perf/FRAME_BUDGET.md#adr-0030-items-4-and-5-host-2026-12-16-perf-1415); item 16 (memory, (n))
+  in #107: budget table, planner with caps and fallback, lazy guest-window commit accounting, host peaks, in
+  [MEMORY_BUDGET.md](../perf/MEMORY_BUDGET.md) (Horizon lazy backing and big pages are console follow-ups)
 - Date: 2026-12-16
 - Deciders: founder (accepts, standing policy); proposed by `perf-engineer` with the `recomp-engineer` and
   `gpu-renderer-engineer` perspectives
