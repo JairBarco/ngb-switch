@@ -101,6 +101,7 @@ public:
     std::uint64_t submits() const { return submits_; }
     std::uint64_t pipelines() const { return pipes_.size(); }
     std::uint64_t textures() const { return textures_.size(); }
+    std::uint64_t descriptor_set_reuses() const { return dset_hits_; }
 
 private:
     struct Buffer {
@@ -200,6 +201,39 @@ private:
     std::uint32_t dsets_used_ = 0;
     VkShaderModule vs_ = VK_NULL_HANDLE, fs_ = VK_NULL_HANDLE;
     Buffer vtx_, ubo_, staging_, readback_;
+    struct DescKey {
+        VkImageView view[4] = {};
+        VkSampler smp[4] = {};
+        bool operator==(const DescKey& o) const {
+            for (int i = 0; i < 4; ++i)
+                if (view[i] != o.view[i] || smp[i] != o.smp[i]) return false;
+            return true;
+        }
+    };
+    struct DescKeyHash {
+        std::size_t operator()(const DescKey& k) const {
+            std::uint64_t h = 0x9e3779b97f4a7c15ull;
+            for (int i = 0; i < 4; ++i) {
+                h = (h ^ reinterpret_cast<std::uintptr_t>(k.view[i])) * 0x100000001b3ull;
+                h = (h ^ reinterpret_cast<std::uintptr_t>(k.smp[i])) * 0x100000001b3ull;
+            }
+            return static_cast<std::size_t>(h ^ (h >> 29));
+        }
+    };
+    using DescCache = std::unordered_map<DescKey, VkDescriptorSet, DescKeyHash>;
+    DescCache dcache_;   // sets of the current context's pool (cleared with it)
+    std::vector<std::uint32_t> words_, last_words_;
+    static constexpr VkDeviceSize kNoOffset = ~VkDeviceSize(0);
+    VkDeviceSize last_uoff_ = kNoOffset;
+    // What the current command buffer / pass has bound (skips redundant binds).
+    VkPipeline bound_pipe_ = VK_NULL_HANDLE;
+    VkDescriptorSet bound_set_ = VK_NULL_HANDLE;
+    std::uint32_t bound_uoff_ = ~0u;
+    float bound_info_[20] = {};
+    bool bound_info_ok_ = false, bound_vp_ = false, bound_sc_ok_ = false, bound_vtx_ = false;
+    VkRect2D bound_sc_{};
+    std::uint64_t dset_hits_ = 0;
+    void forget_binds(bool command_buffer);
     struct Ctx {
         VkCommandBuffer cmd = VK_NULL_HANDLE;
         VkFence fence = VK_NULL_HANDLE;
@@ -207,6 +241,7 @@ private:
         VkDescriptorPool dpool = VK_NULL_HANDLE;
         std::uint32_t dsets_used = 0;
         bool pending = false;
+        DescCache dcache;
     } spare_;  // the other submit context (its resources swap with the current members in swap_ctx())
     std::mutex* qlock_ = nullptr;
     bool aniso_ = false;

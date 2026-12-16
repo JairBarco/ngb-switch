@@ -140,6 +140,7 @@ void Kelvin::reset() {
     vps_ = VpStats{};
     unimpl_.clear();
     features_.clear();
+    unknown_tex_fmt_.fill(0);
     dma_a_ = dma_b_ = dma_color_ = dma_zeta_ = dma_vtx_a_ = dma_vtx_b_ = 0;
     clip_h_ = clip_v_ = surf_format_ = surf_pitch_ = color_offset_ = zeta_offset_ = 0;
     clear_color_ = clear_zs_ = clear_rect_h_ = clear_rect_v_ = 0;
@@ -1010,12 +1011,14 @@ void Kelvin::draw_end() {
         feature("points and lines");
         return;
     }
-    std::vector<NvVertex> v(in.size());
+    std::vector<NvVertex>& v = v_scratch_;   // reused across draws: no allocation per draw once warmed up
+    v.resize(in.size());
     for (std::size_t i = 0; i < in.size(); ++i) transform(in[i], &v[i]);
     st_.vertices += v.size();
     const auto t1 = clk::now();
     st_.transform_ns += static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(t1 - t0).count());
-    std::vector<NvVertex> tris;
+    std::vector<NvVertex>& tris = tris_scratch_;
+    tris.clear();
     if (flat_shade_) feature("flat shading (drawn smooth)");
     auto tri = [&](std::size_t a, std::size_t b, std::size_t c) {
         tris.push_back(v[a]);

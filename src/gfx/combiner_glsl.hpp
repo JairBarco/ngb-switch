@@ -45,6 +45,8 @@ std::vector<float> pack_constants(const CombinerConfig& cfg, const Vec4& fog_col
 // w = outmap | ab_dot << 4 | cd_dot << 5 | mux << 6 | ab_b2a << 7 | cd_b2a << 8.
 constexpr std::size_t kUberWords = 4 + 8 * 6 * 4 + 5 * 4;
 std::vector<std::uint32_t> pack_uber_state(const CombinerConfig& cfg, const Vec4& fog_color);
+// Same, into *out (cleared first; its capacity is reused: no allocation per draw).
+void pack_uber_state(const CombinerConfig& cfg, const Vec4& fog_color, std::vector<std::uint32_t>* out);
 std::uint32_t pack_input_word(const Input& in);
 
 }  // namespace ngb::gfx

@@ -459,6 +459,9 @@ bool VkNvRenderer::create_image(int w, int h, VkImageUsageFlags usage, Img* im, 
 }
 
 void VkNvRenderer::destroy_image(Img& im) {
+    // A cached descriptor set may name this image's view, and a new view can reuse the handle value.
+    dcache_.clear();
+    spare_.dcache.clear();
     for (auto& f : im.fbz) vk_.DestroyFramebuffer(dev_, f.second, nullptr);
     // A zeta image going away: drop the colour targets' framebuffers that use it.
     if (im.aspect != VK_IMAGE_ASPECT_COLOR_BIT && im.view)
@@ -485,7 +488,16 @@ bool VkNvRenderer::begin_cmd() {
     const VkResult r = vk_.BeginCommandBuffer(cmd_, &bi);
     if (r != VK_SUCCESS) return fail("vkBeginCommandBuffer", r);
     recording_ = true;
+    forget_binds(true);
     return true;
+}
+
+void VkNvRenderer::forget_binds(bool command_buffer) {
+    bound_pipe_ = VK_NULL_HANDLE;
+    bound_set_ = VK_NULL_HANDLE;
+    bound_uoff_ = ~0u;
+    bound_info_ok_ = bound_vp_ = bound_sc_ok_ = false;
+    if (command_buffer) bound_vtx_ = false;
 }
 
 void VkNvRenderer::end_pass() {
@@ -565,6 +577,9 @@ bool VkNvRenderer::begin_pass(Img* tgt, Img* z) {
     }
     rb.renderArea = {{0, 0}, {static_cast<std::uint32_t>(tgt->w), static_cast<std::uint32_t>(tgt->h)}};
     vk_.CmdBeginRenderPass(cmd_, &rb, VK_SUBPASS_CONTENTS_INLINE);
+    // Dynamic state and bindings persist across render passes in a command buffer, but a new target needs its own
+    // viewport and the pipeline's render pass may differ: start the pass with nothing assumed.
+    forget_binds(false);
     pass_ = tgt;
     pass_z_ = z;
     return true;
@@ -625,9 +640,13 @@ void VkNvRenderer::swap_ctx() {
     std::swap(dpool_, spare_.dpool);
     std::swap(dsets_used_, spare_.dsets_used);
     std::swap(pending_, spare_.pending);
+    std::swap(dcache_, spare_.dcache);
+    last_uoff_ = kNoOffset;   // the combiner state of the other context's ring is not in this one
 }
 
 void VkNvRenderer::reset_rings() {
+    dcache_.clear();
+    last_uoff_ = kNoOffset;
     vtx_.used = ubo_.used = staging_.used = 0;
     vk_.ResetDescriptorPool(dev_, dpool_, 0);
     dsets_used_ = 0;
@@ -669,6 +688,7 @@ bool VkNvRenderer::wait_idle() {
         spare_.vtx.used = spare_.ubo.used = spare_.staging.used = 0;
         vk_.ResetDescriptorPool(dev_, spare_.dpool, 0);
         spare_.dsets_used = 0;
+        spare_.dcache.clear();
     }
     return true;
 }
@@ -938,51 +958,7 @@ void VkNvRenderer::draw_internal(const NvSurface& s, const NvDrawState& st, cons
                       zt ? s.zeta_format : 0u};
     VkPipeline pipe = pipeline(key);
     if (!pipe) return;
-    // Descriptor set.
-    VkDescriptorSet set = VK_NULL_HANDLE;
-    VkDescriptorSetAllocateInfo dai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
-    dai.descriptorPool = dpool_;
-    dai.descriptorSetCount = 1;
-    dai.pSetLayouts = &dsl_;
-    if (vk_.AllocateDescriptorSets(dev_, &dai, &set) != VK_SUCCESS) return;
-    ++dsets_used_;
-    VkDescriptorBufferInfo ubi{ubo_.buf, 0, kUberBytes};
-    VkDescriptorImageInfo ii[4];
-    VkWriteDescriptorSet w[5]{};
-    w[0].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-    w[0].dstSet = set;
-    w[0].dstBinding = 0;
-    w[0].descriptorCount = 1;
-    w[0].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC;
-    w[0].pBufferInfo = &ubi;
-    for (int i = 0; i < 4; ++i) {
-        const gfx::NvTexStage& sst = st.stages[static_cast<std::size_t>(i)];
-        VkSampler smp = sampler(sst, tex[i] != &dummy_ && sst.tex ? sst.tex->levels() : 1);
-        ii[i] = VkDescriptorImageInfo{smp, tex[i]->view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
-        w[i + 1].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-        w[i + 1].dstSet = set;
-        w[i + 1].dstBinding = static_cast<std::uint32_t>(i + 1);
-        w[i + 1].descriptorCount = 1;
-        w[i + 1].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-        w[i + 1].pImageInfo = &ii[i];
-    }
-    vk_.UpdateDescriptorSets(dev_, 5, w, 0, nullptr);
-    // Combiner state and vertices into the rings.
-    const VkDeviceSize uoff = (ubo_.used + ubo_align_ - 1) / ubo_align_ * ubo_align_;
-    const std::vector<std::uint32_t> words = gfx::pack_uber_state(st.combiner, st.fog_color);
-    std::memcpy(static_cast<std::uint8_t*>(ubo_.map) + uoff, words.data(), std::min(kUberBytes, words.size() * 4));
-    ubo_.used = uoff + kUberBytes;
-    const VkDeviceSize voff = vtx_.used;
-    std::memcpy(static_cast<std::uint8_t*>(vtx_.map) + voff, tris.data(), vbytes);
-    vtx_.used += vbytes;
-    // Render pass on the target.
-    if (!begin_pass(tgt, zt)) return;
-    vk_.CmdBindPipeline(cmd_, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
-    const std::uint32_t dyn_off = static_cast<std::uint32_t>(uoff);
-    vk_.CmdBindDescriptorSets(cmd_, VK_PIPELINE_BIND_POINT_GRAPHICS, pl_, 0, 1, &set, 1, &dyn_off);
-    vk_.CmdPushConstants(cmd_, pl_, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof info, info);
-    VkViewport vpt{0.0f, 0.0f, static_cast<float>(tgt->w), static_cast<float>(tgt->h), 0.0f, 1.0f};
-    vk_.CmdSetViewport(cmd_, 0, 1, &vpt);
+    // Scissor first: an empty one draws nothing, so nothing is written into the rings for it.
     IRect sc = st.scissor;
     if (sc.w() <= 0 || sc.h() <= 0) sc = IRect{0, 0, tgt->w, tgt->h};
     sc.x0 = std::max(0, sc.x0);
@@ -990,10 +966,95 @@ void VkNvRenderer::draw_internal(const NvSurface& s, const NvDrawState& st, cons
     sc.x1 = std::min(tgt->w, sc.x1);
     sc.y1 = std::min(tgt->h, sc.y1);
     if (sc.x1 <= sc.x0 || sc.y1 <= sc.y0) return;
-    VkRect2D r2{{sc.x0, sc.y0}, {static_cast<std::uint32_t>(sc.w()), static_cast<std::uint32_t>(sc.h())}};
-    vk_.CmdSetScissor(cmd_, 0, 1, &r2);
-    vk_.CmdBindVertexBuffers(cmd_, 0, 1, &vtx_.buf, &voff);
-    vk_.CmdDraw(cmd_, static_cast<std::uint32_t>(tris.size()), 1, 0, 0);
+    // Descriptor set: one per distinct (views, samplers) per submit context; the combiner state is a dynamic offset.
+    DescKey dk;
+    for (int i = 0; i < 4; ++i) {
+        const gfx::NvTexStage& sst = st.stages[static_cast<std::size_t>(i)];
+        dk.view[i] = tex[i]->view;
+        dk.smp[i] = sampler(sst, tex[i] != &dummy_ && sst.tex ? sst.tex->levels() : 1);
+    }
+    VkDescriptorSet set = VK_NULL_HANDLE;
+    auto ds = dcache_.find(dk);
+    if (ds != dcache_.end()) {
+        set = ds->second;
+        ++dset_hits_;
+    } else {
+        VkDescriptorSetAllocateInfo dai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+        dai.descriptorPool = dpool_;
+        dai.descriptorSetCount = 1;
+        dai.pSetLayouts = &dsl_;
+        if (vk_.AllocateDescriptorSets(dev_, &dai, &set) != VK_SUCCESS) return;
+        ++dsets_used_;
+        VkDescriptorBufferInfo ubi{ubo_.buf, 0, kUberBytes};
+        VkDescriptorImageInfo ii[4];
+        VkWriteDescriptorSet w[5]{};
+        w[0].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+        w[0].dstSet = set;
+        w[0].dstBinding = 0;
+        w[0].descriptorCount = 1;
+        w[0].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC;
+        w[0].pBufferInfo = &ubi;
+        for (int i = 0; i < 4; ++i) {
+            ii[i] = VkDescriptorImageInfo{dk.smp[i], dk.view[i], VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+            w[i + 1].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+            w[i + 1].dstSet = set;
+            w[i + 1].dstBinding = static_cast<std::uint32_t>(i + 1);
+            w[i + 1].descriptorCount = 1;
+            w[i + 1].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+            w[i + 1].pImageInfo = &ii[i];
+        }
+        vk_.UpdateDescriptorSets(dev_, 5, w, 0, nullptr);
+        dcache_.emplace(dk, set);
+    }
+    // Combiner state: written once per distinct state per context (consecutive draws usually share it).
+    gfx::pack_uber_state(st.combiner, st.fog_color, &words_);
+    VkDeviceSize uoff;
+    if (last_uoff_ != kNoOffset && words_ == last_words_) {
+        uoff = last_uoff_;
+    } else {
+        uoff = (ubo_.used + ubo_align_ - 1) / ubo_align_ * ubo_align_;
+        std::memcpy(static_cast<std::uint8_t*>(ubo_.map) + uoff, words_.data(), std::min(kUberBytes, words_.size() * 4));
+        ubo_.used = uoff + kUberBytes;
+        last_words_.swap(words_);
+        last_uoff_ = uoff;
+    }
+    const VkDeviceSize voff = vtx_.used;
+    std::memcpy(static_cast<std::uint8_t*>(vtx_.map) + voff, tris.data(), vbytes);
+    vtx_.used += vbytes;
+    // Render pass on the target; state is only re-bound when it changes within the pass.
+    if (!begin_pass(tgt, zt)) return;
+    if (bound_pipe_ != pipe) {
+        vk_.CmdBindPipeline(cmd_, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
+        bound_pipe_ = pipe;
+    }
+    const std::uint32_t dyn_off = static_cast<std::uint32_t>(uoff);
+    if (bound_set_ != set || bound_uoff_ != dyn_off) {
+        vk_.CmdBindDescriptorSets(cmd_, VK_PIPELINE_BIND_POINT_GRAPHICS, pl_, 0, 1, &set, 1, &dyn_off);
+        bound_set_ = set;
+        bound_uoff_ = dyn_off;
+    }
+    if (!bound_info_ok_ || std::memcmp(bound_info_, info, sizeof info) != 0) {
+        vk_.CmdPushConstants(cmd_, pl_, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof info, info);
+        std::memcpy(bound_info_, info, sizeof info);
+        bound_info_ok_ = true;
+    }
+    if (!bound_vp_) {   // the viewport is the whole target, fixed for the pass
+        VkViewport vpt{0.0f, 0.0f, static_cast<float>(tgt->w), static_cast<float>(tgt->h), 0.0f, 1.0f};
+        vk_.CmdSetViewport(cmd_, 0, 1, &vpt);
+        bound_vp_ = true;
+    }
+    const VkRect2D r2{{sc.x0, sc.y0}, {static_cast<std::uint32_t>(sc.w()), static_cast<std::uint32_t>(sc.h())}};
+    if (!bound_sc_ok_ || std::memcmp(&bound_sc_, &r2, sizeof r2) != 0) {
+        vk_.CmdSetScissor(cmd_, 0, 1, &r2);
+        bound_sc_ = r2;
+        bound_sc_ok_ = true;
+    }
+    if (!bound_vtx_) {   // one binding at offset 0 per command buffer; draws index it with firstVertex
+        const VkDeviceSize zero = 0;
+        vk_.CmdBindVertexBuffers(cmd_, 0, 1, &vtx_.buf, &zero);
+        bound_vtx_ = true;
+    }
+    vk_.CmdDraw(cmd_, static_cast<std::uint32_t>(tris.size()), 1, static_cast<std::uint32_t>(voff / sizeof(NvVertex)), 0);
 }
 
 void VkNvRenderer::clear_zs(const NvSurface& s, const IRect& rect, bool depth, float d, bool stencil, std::uint8_t sv) {
