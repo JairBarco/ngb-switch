@@ -24,6 +24,8 @@ CorePlan plan_cores(std::uint64_t avail, const CoreRequest& want) {
     CorePlan plan;
     avail &= 0xFFull;
     if (avail == 0) return plan;
+    // Fallback never lands on core 3 (the system's) while cores 0-2 exist.
+    const std::uint64_t pool = (avail & 0x7ull) ? (avail & 0x7ull) : avail;
     int load[8] = {0};
     bool placed[kThreadRoles] = {false, false, false};
     // First pass: roles whose requested core is available keep it.
@@ -36,7 +38,7 @@ CorePlan plan_cores(std::uint64_t avail, const CoreRequest& want) {
         if (placed[i] || want.core[i] < 0) continue;
         int best = -1;
         for (int c = 0; c < 8; ++c)
-            if ((avail >> c & 1) && (best < 0 || load[c] < load[best])) best = c;
+            if ((pool >> c & 1) && (best < 0 || load[c] < load[best])) best = c;
         plan.core[i] = best;
         ++load[best];
         plan.relocated = true;

@@ -13,21 +13,26 @@ T := ../../tests/devices
 M := ../platform/mem
 K := ../kshim
 P := ../platform
-INC := -I. -I$(M)
+INC := -I. -I$(M) -I$(P)
 
-DEV_SRC := ac97.cpp apu.cpp nv2a.cpp stub_device.cpp xbox_devices.cpp
+DEV_SRC := ac97.cpp apu.cpp nv2a.cpp stub_device.cpp usb_ohci.cpp xid_gamepad.cpp xbox_devices.cpp
 MEM_SRC := a64_ldst.cpp mmio_bus.cpp mmio_fault.cpp posix_fault_host.cpp
+PLAT_SRC := xbox_pad_bridge.cpp input_map.cpp
 KSHIM_SRC := diag.cpp guest_mem.cpp mm.cpp pool.cpp ob.cpp vfs.cpp exports.cpp kernel.cpp file_io.cpp ke.cpp rtl.cpp \
              hal.cpp xcrypt.cpp dispatch.cpp binding.cpp io.cpp sched_stub.cpp
 HDR := $(wildcard *.hpp $(M)/*.hpp)
 KHDR := $(wildcard $(K)/*.hpp) $(K)/sched_iface.h $(K)/exports.def $(P)/path_map.hpp
-OBJ := $(patsubst %.cpp,$(BUILD)/obj/dev_%.o,$(DEV_SRC)) $(patsubst %.cpp,$(BUILD)/obj/mem_%.o,$(MEM_SRC))
+OBJ := $(patsubst %.cpp,$(BUILD)/obj/dev_%.o,$(DEV_SRC)) $(patsubst %.cpp,$(BUILD)/obj/mem_%.o,$(MEM_SRC)) \
+       $(patsubst %.cpp,$(BUILD)/obj/plat_%.o,$(PLAT_SRC))
 KOBJ := $(patsubst %.cpp,$(BUILD)/obj/kshim_%.o,$(KSHIM_SRC)) $(BUILD)/obj/path_map.o
-TESTS := test_devices test_devices_pfifo test_devices_real test_devices_kshim
+TESTS := test_devices test_devices_pfifo test_devices_real test_devices_kshim test_devices_usb
 
 all: $(addprefix $(BUILD)/,$(TESTS))
 
 $(BUILD)/obj/dev_%.o: %.cpp $(HDR)
+	@mkdir -p $(BUILD)/obj
+	$(CXX) $(CXXFLAGS) $(INC) -c $< -o $@
+$(BUILD)/obj/plat_%.o: $(P)/%.cpp $(HDR)
 	@mkdir -p $(BUILD)/obj
 	$(CXX) $(CXXFLAGS) $(INC) -c $< -o $@
 $(BUILD)/obj/mem_%.o: $(M)/%.cpp $(HDR)

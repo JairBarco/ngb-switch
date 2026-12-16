@@ -49,3 +49,8 @@ TEST(parse_rejects_garbage_and_keeps_output) {
     CHECK(r.core[0] == 5);
     CHECK(!parse_core_spec(nullptr, &r));
 }
+TEST(fallback_avoids_core3_even_when_available) {
+    CoreRequest r; r.core[1] = 5;                  // not in the mask
+    CorePlan p = plan_cores(0xF, r);               // cores 0-3 available
+    CHECK(p.relocated && p.ideal(ThreadRole::Render) != 3);
+}
