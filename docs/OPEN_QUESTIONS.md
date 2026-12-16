@@ -63,7 +63,7 @@ Ids are prefixed by source because ADR 0001, 0002 and 0004 each number their own
 | ADR4-Q3 | Allow an automatic 60/30 mode switch based on load? | No: user-chosen only | Default accepted (founder, 2026-12-15, chat) | [ADR 0004](adr/0004-performance-strategy.md) |
 | ADR4-Q4 | May benchmarks use saves and input recordings from the founder's own copy, kept outside the repo (only hashes in the repo)? | Yes, kept local | accepted, blocked on disc/hardware | [ADR 0004](adr/0004-performance-strategy.md) |
 | SETTINGS-Q1 | Default controller layout: xbox_position or nintendo_label? | xbox_position | Default accepted (founder, 2026-12-15, chat) | [SETTINGS.md](architecture/SETTINGS.md) |
-| SETTINGS-Q3 | Which languages does the game offer (list for `language`)? | "auto"; list needs disc data | accepted, blocked on disc/hardware | [SETTINGS.md](architecture/SETTINGS.md) |
+| SETTINGS-Q3 | Which languages does the game offer (list for `language`)? | "auto"; all nine Xbox languages are offered (`game_language`, v5), which ones the disc has needs disc data; unsupported fall back to the game default | accepted, blocked on disc/hardware | [SETTINGS.md](architecture/SETTINGS.md) |
 | SETTINGS-Q4 | Is a 30 fps cap worth shipping if CPU-bound? | Ship, labelled "presentation cap" | accepted, blocked on disc/hardware | [SETTINGS.md](architecture/SETTINGS.md) |
 | PLATFORM-Q1 | Black/white buttons on L/R or on triggers? | L/R | Default accepted (founder, 2026-12-15, chat) | [PLATFORM_LAYER.md](architecture/PLATFORM_LAYER.md) |
 | PLATFORM-Q2 | audout vs audren for the first implementation | audout | Default accepted (founder, 2026-12-15, chat) | [PLATFORM_LAYER.md](architecture/PLATFORM_LAYER.md) |

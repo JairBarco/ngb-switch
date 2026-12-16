@@ -93,6 +93,9 @@ Color policy_color(const Theme& t, ApplyPolicy p) {
 std::string status_line(const Menu& m) {
     const Lang L = m.lang();
     if (!m.status().empty()) return m.status();
+    const auto& items = m.items();
+    if (m.focus() >= 0 && m.focus() < static_cast<int>(items.size()) && items[m.focus()].field == Field::GameLanguage)
+        return tr(L, Str::GameLangHelp);  // row help: restart needed, unsupported disc languages fall back
     if (m.pending_count() > 0) return tr_fmt(L, Str::PendingBanner, {std::to_string(m.pending_count())});
     if (m.dirty()) return tr(L, Str::UnsavedBanner);
     return std::string();
