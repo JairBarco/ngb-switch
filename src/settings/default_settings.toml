@@ -1,6 +1,6 @@
 # ngb-switch settings. Edit freely; the in-game menu rewrites this file.
 # Invalid values are ignored with a warning in the log and replaced by defaults.
-config_version = 6
+config_version = 7
 
 [general]
 # language: "auto" follows the console language
@@ -62,6 +62,14 @@ rthumb = "rstick"
 [audio]
 # master_volume: percent (0 - 100) of the console volume; output is stereo (fixed, audout has no 5.1)
 master_volume = 100
+
+[overclock]
+# Optional and OFF by default. The game never changes clocks when it starts. The in-game menu (Performance page) can
+# apply a small overclock, Mild or Boosted, only when you select it; it is restored to stock on exit, crash and sleep.
+# More heat, shorter battery life, possible instability. remember: keep your choice in this file (it is offered again
+# next time but still only applied when you select it). profile (off, mild, boosted) is read only when remember = true.
+remember = false
+profile = "off"
 
 [docked]
 # Used when the console is docked (TV).

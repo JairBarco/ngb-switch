@@ -254,3 +254,10 @@ Schema requests, all done in settings v3 (2026-12-15, review follow-up F10/F11):
 Questions: do we want a "Info" row for build id and GPU driver; is the 10 s timeout acceptable for people with slower reaction; should
 Save also be offered automatically when leaving the menu with unsaved changes; do we add a second overlay language later (the list is
 data, `Capabilities::languages`).
+
+## Overclock row (optional)
+The Performance page ends with `Overclock (optional)` (Off / Mild / Boosted), two warning lines (heat, battery, stability; stock on exit, crash,
+sleep), `Remember my overclock choice`, and, when a profile is remembered, a note that it is not applied until selected. Selecting a profile calls
+`Hooks::overclock` (the session's `OverclockController`); the row never changes anything at open. It is not part of the working/applied copy
+(`Menu::overclock_active()` is session state); only `remember` and the remembered profile are settings. The session tells the menu when clocks
+went back to stock by themselves (`overclock_released`). See [SETTINGS.md](SETTINGS.md) section 10.

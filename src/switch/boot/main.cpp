@@ -34,6 +34,8 @@
 
 #include "boot_runtime.h"
 #include "boot_scene.hpp"
+#include "clock_backend.hpp"
+#include "clock_crash_guard.hpp"
 #include "display_stack.hpp"
 #include "game_frames.hpp"
 #include "apu_audio.hpp"
@@ -57,6 +59,8 @@
 #include "vk_compositor.hpp"
 #include "vk_renderer.hpp"
 #endif
+
+NGB_CLOCK_CRASH_GUARD()  // crash path: stock clocks back if the opt-in overclock was on
 
 namespace {
 
@@ -469,7 +473,10 @@ int main(int argc, char** argv) {
         bool parked() const override { return ngb_boot_parked() != 0; }
     } pause;
     sc.pause = &pause;
+    sw::LibnxClockBackend clocks;   // opt-in overclock (ADR2-Q6): nothing is changed until the user picks a profile in the menu
+    sc.clock_backend = clocks.ok() ? &clocks : nullptr;
     overlay::Session session(sc);
+    sw::ClockFocusGuard clock_guard;  // sleep / HOME / exit request: stock clocks
     session.on_saved = [&](const std::string& p) { milestone(ms::kSettingsSaved, "path=" + p); };
     // F2: the renderer's quality follows the active graphics profile (internal resolution as a scale of the title's
     // 480-line surface, anisotropic filtering). Applied by the render thread at the next flip.

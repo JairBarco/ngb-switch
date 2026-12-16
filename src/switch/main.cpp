@@ -17,12 +17,16 @@
 
 #include <string>
 
+#include "clock_backend.hpp"
+#include "clock_crash_guard.hpp"
 #include "display_stack.hpp"
 #include "hello_scene.hpp"
 #include "ngb/version.h"
 #include "pad_backend.hpp"
 #include "presenter.hpp"
 #include "session.hpp"
+
+NGB_CLOCK_CRASH_GUARD()  // crash path: stock clocks back if the opt-in overclock was on
 
 namespace {
 
@@ -114,9 +118,12 @@ int main(int argc, char** argv) {
         sc.settings_path = kSettingsPath;
         sc.mode = to_settings(mode);
         sc.pause = &pause_stub;
+        sw::LibnxClockBackend clocks;   // opt-in overclock (ADR2-Q6): nothing is changed until the user picks a profile in the menu
+        sc.clock_backend = clocks.ok() ? &clocks : nullptr;
         sc.surface_w = e.w;
         sc.surface_h = e.h;
         overlay::Session session(sc);
+        sw::ClockFocusGuard clock_guard;  // sleep / HOME / exit request: stock clocks
         session.on_apply = [](const settings::Settings&, const settings::ResolvedGraphics& g) {
             milestone(present::milestone::kSettingsApplied,
                       fmt("mode=%s render=%dx%d output=%dx%d", g.mode == settings::OperationMode::Docked ? "docked" : "handheld",

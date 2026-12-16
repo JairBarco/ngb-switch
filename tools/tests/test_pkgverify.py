@@ -219,8 +219,11 @@ class Texts(Base):
             self.assertIn(needle, ins.replace("Hold R", "hold R"))
 
     def test_overclock_line_follows_the_settings_source(self):
-        # this build has no overclock setting; a settings dir that mentions one flips the line
-        self.assertFalse(package.overclock_in_build())
+        # this build has the opt-in overclock setting (src/settings); an empty settings dir does not, and one that mentions it does
+        self.assertTrue(package.overclock_in_build())
+        empty = os.path.join(self.tmp, "settings-empty")
+        os.makedirs(empty)
+        self.assertFalse(package.overclock_in_build(empty))
         d = os.path.join(self.tmp, "settings")
         os.makedirs(d)
         with open(os.path.join(d, "x.toml"), "w") as fh:
@@ -230,6 +233,7 @@ class Texts(Base):
         b = package.render_texts("t", 1, "ab", True, True)["TEST-CHECKLIST.txt"]
         self.assertIn("not in this build", a)
         self.assertIn("Off by default", b)
+        self.assertIn("test Mild then Boosted; confirm restore after exit", b)
 
     def test_required_layout_matches_the_runtime_source(self):
         """The directories verify demands are the ones the NRO resolves (path_map.cpp, boot main, main.cpp)."""

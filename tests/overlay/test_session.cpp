@@ -20,6 +20,7 @@
 #include "../../src/overlay/png.hpp"
 #include "../../src/overlay/session.hpp"
 #include "../../src/platform/input_map.hpp"
+#include "../../src/platform/overclock.hpp"
 
 using namespace ovt;
 using namespace ngb::platform;
@@ -126,6 +127,98 @@ static bool golden_text(const std::string& name, const std::string& text) {
     return want == text;
 }
 
+// ---- opt-in overclock through the session (ADR2-Q6): never on launch, restored on every exit path ----------------
+
+static std::unique_ptr<ngb::overlay::Session> oc_session(const std::string& path, FakeClockBackend* fake, OperationMode mode = OperationMode::Docked) {
+    ngb::overlay::SessionConfig c;
+    c.settings_path = path;
+    c.mode = mode;
+    c.clock_backend = fake;
+    return std::make_unique<ngb::overlay::Session>(c);
+}
+
+TEST(overclock_is_never_applied_on_launch_even_when_remembered) {
+    const std::string path = temp_dir("oc-launch") + "/settings.toml";
+    std::remove(path.c_str());
+    FakeClockBackend fake;
+    {
+        auto s = oc_session(path, &fake);
+        CHECK(fake.calls.empty());                       // a fresh launch touches no clock
+        s->menu().set_value(Field::Overclock, 2);        // the user picks Boosted ...
+        s->menu().set_value(Field::OverclockRemember, 1);  // ... and asks to remember it
+        CHECK(!fake.calls.empty() && fake.cpu_hz > 1020000000u);
+        CHECK(s->menu().hooks.save(s->menu().working(), nullptr));
+    }
+    CHECK(fake.cpu_hz == 1020000000u && fake.gpu_hz == 768000000u);   // destroying the session (exit) restored stock
+    CHECK(slurp(path).find("profile = \"boosted\"") != std::string::npos);
+    fake.calls.clear();
+    {
+        auto s = oc_session(path, &fake);                // next launch
+        CHECK(s->menu().working().overclock.remember && s->menu().working().overclock.profile == st::OverclockProfile::Boosted);
+        CHECK(s->menu().overclock_active() == st::OverclockProfile::Off);
+        for (int i = 0; i < 20; ++i) s->update(16, PadFrame());
+        CHECK(fake.calls.empty() && fake.cpu_hz == 1020000000u);   // remembered, offered, not applied
+    }
+    CHECK(fake.calls.empty());
+}
+
+TEST(overclock_not_remembered_leaves_no_trace_in_the_file) {
+    const std::string path = temp_dir("oc-forget") + "/settings.toml";
+    std::remove(path.c_str());
+    FakeClockBackend fake;
+    auto s = oc_session(path, &fake);
+    s->menu().set_value(Field::Overclock, 1);
+    CHECK(s->menu().hooks.save(s->menu().working(), nullptr));
+    s.reset();
+    const std::string text = slurp(path);
+    CHECK(text.find("remember = false") != std::string::npos && text.find("profile = \"off\"") != std::string::npos);
+    CHECK(text.find("mild\"") == std::string::npos);
+}
+
+TEST(overclock_restored_on_sleep_exit_crash_and_dock_change) {
+    const std::string path = temp_dir("oc-paths") + "/settings.toml";
+    std::remove(path.c_str());
+    {   // sleep / HOME: the session is told, the menu follows
+        FakeClockBackend fake;
+        auto s = oc_session(path, &fake);
+        s->menu().set_value(Field::Overclock, 1);
+        CHECK(fake.cpu_hz != 1020000000u);
+        s->clocks_to_stock();
+        CHECK(fake.cpu_hz == 1020000000u && fake.gpu_hz == 768000000u && s->menu().overclock_active() == st::OverclockProfile::Off);
+    }
+    {   // crash: only the emergency hook runs
+        FakeClockBackend fake;
+        auto s = oc_session(path, &fake);
+        s->menu().set_value(Field::Overclock, 2);
+        CHECK(fake.cpu_hz != 1020000000u);
+        overclock_emergency_restore();
+        CHECK(fake.cpu_hz == 1020000000u && fake.gpu_hz == 768000000u);
+    }
+    {   // exit: destruction
+        FakeClockBackend fake;
+        { auto s = oc_session(path, &fake); s->menu().set_value(Field::Overclock, 2); CHECK(fake.cpu_hz != 1020000000u); }
+        CHECK(fake.cpu_hz == 1020000000u && fake.gpu_hz == 768000000u);
+        overclock_emergency_restore();   // the session unregistered itself: nothing dangling
+    }
+    {   // dock change: re-applied with the handheld values, which are lower
+        FakeClockBackend fake;
+        auto s = oc_session(path, &fake);
+        s->menu().set_value(Field::Overclock, 2);
+        const std::uint32_t docked_cpu = fake.cpu_hz;
+        fake.gpu_hz = 307200000u;   // the system's own handheld clocks after undocking
+        fake.cpu_hz = 1020000000u;
+        s->set_mode(OperationMode::Handheld);
+        CHECK(fake.cpu_hz < docked_cpu && fake.cpu_hz > 1020000000u && s->menu().overclock_active() == st::OverclockProfile::Boosted);
+        s->clocks_to_stock();
+        CHECK(fake.cpu_hz == 1020000000u && fake.gpu_hz == 307200000u);
+    }
+    {   // a build without a clock backend refuses every profile except Off
+        auto s = oc_session(path, nullptr);
+        s->menu().set_value(Field::Overclock, 1);
+        CHECK(s->menu().overclock_active() == st::OverclockProfile::Off);
+    }
+}
+
 TEST(script_opens_edits_saves_and_the_file_reloads) {
     Rig r("script");
     const std::string transcript = run_script(r, "scripts/open_edit_save.txt");
@@ -137,7 +230,7 @@ TEST(script_opens_edits_saves_and_the_file_reloads) {
     CHECK(r.pause.requests == (std::vector<bool>{true, false}));
     // What was edited is what was saved.
     const std::string text = slurp(r.path);
-    CHECK(text.find("config_version = 6") != std::string::npos);
+    CHECK(text.find("config_version = 7") != std::string::npos);
     st::LoadResult lr = st::load_from_file(r.path);
     CHECK(lr.diag.ok() && lr.diag.warnings.empty());
     CHECK(lr.settings.docked.anisotropic == 8 && lr.settings.docked.shadow_quality == st::ShadowQuality::Low);
