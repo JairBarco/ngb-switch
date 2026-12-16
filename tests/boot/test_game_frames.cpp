@@ -156,6 +156,32 @@ TEST(gpu_path_hands_out_snapshots_and_protects_the_held_image) {
     gf.stop();
 }
 
+// A fresh snapshot the presenter has not taken is the image the next snapshot rewrites: it is withdrawn before the
+// renderer writes it, so a take_gpu() racing with the snapshot never hands out an image being rewritten.
+TEST(gpu_path_withdraws_the_fresh_image_while_it_is_rewritten) {
+    GameFrames gf;
+    GameFrames::Options o;
+    o.flip_wait_ms = 2000;
+    CHECK(gf.start_custom(std::unique_ptr<ngb::gfx::NvRenderer>(new ngb::gfx::NvCpuRenderer), GameFrames::Kind::Vulkan, o));
+    std::uint64_t next = 100;
+    int racing_takes = 0;
+    gf.set_snapshot_fn([&](const ngb::gfx::NvSurface& s, std::uint64_t, ngb::boot::GpuFrameRef* f) {
+        ngb::boot::GpuFrameRef raced;
+        if (gf.take_gpu(&raced)) ++racing_takes;   // the presenter's take in the middle of a snapshot
+        f->image = next++;
+        f->w = s.w;
+        f->h = s.h;
+        return true;
+    });
+    ngbt_nv::Stream s = ngbt_nv::scene_clear(), s2 = ngbt_nv::scene_clear();
+    feed(gf, s);    // 100 fresh, not taken
+    feed(gf, s2);   // rewrites it: the take inside the snapshot must not get 100
+    CHECK_EQ(racing_takes, 0);
+    ngb::boot::GpuFrameRef f;
+    CHECK(gf.take_gpu(&f) && f.image == 101u);
+    gf.stop();
+}
+
 // Options::on_render_thread (core pinning) runs once, on the render thread, before the first batch is decoded.
 TEST(on_render_thread_runs_once_before_decoding) {
     GameFrames gf;

@@ -408,6 +408,7 @@ bool VkBackend::resize(present::Extent e) {
 
 // One frame: wait for the slot, acquire, record (clear or upload) with the layout transitions, submit, present.
 bool VkBackend::frame(Op op, present::Color c, const present::Image* img, const present::GpuRecorder* rec) {
+    dropped_ = false;
     if (!swapchain_) return fail("no-swapchain", VK_ERROR_INITIALIZATION_FAILED);
     if (recreate_pending_ && !recreate(ext_)) return false;
     Slot& s = slots_[frame_no_ % kInFlight];
@@ -434,7 +435,11 @@ bool VkBackend::frame(Op op, present::Color c, const present::Image* img, const 
         r = vk_.AcquireNextImageKHR(dev_, swapchain_, kWaitNs, s.acquired, VK_NULL_HANDLE, &idx);
         const wsi::Step st = wsi::after_acquire(r);
         if (st == wsi::Step::Continue) break;
-        if (st == wsi::Step::Skip) return fail("acquire-timeout", r);   // frame dropped, swapchain kept
+        if (st == wsi::Step::Skip) {                                    // frame dropped, swapchain kept
+            fail("acquire-timeout", r);
+            dropped_ = true;
+            return false;
+        }
         if (st == wsi::Step::Fail || attempt > 0) return fail("vkAcquireNextImageKHR", r);
         if (!recreate(ext_)) return false;                              // OUT_OF_DATE: once, then retry
     }
@@ -545,7 +550,8 @@ bool VkBackend::frame(Op op, present::Color c, const present::Image* img, const 
     case wsi::Step::Continue: return true;
     case wsi::Step::Recreate:
         recreate_pending_ = true;           // next frame recreates at ext_
-        return r == VK_SUBOPTIMAL_KHR;      // SUBOPTIMAL was shown; OUT_OF_DATE was not
+        dropped_ = r != VK_SUBOPTIMAL_KHR;  // SUBOPTIMAL was shown; OUT_OF_DATE was not (dropped, not failed)
+        return r == VK_SUBOPTIMAL_KHR;
     default: return fail("vkQueuePresentKHR", r);
     }
 }

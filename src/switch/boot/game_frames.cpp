@@ -79,6 +79,10 @@ struct GameFrames::Impl final : pgraph::PgraphTap::Consumer {
             {
                 std::lock_guard<std::mutex> g(slot_mu);
                 avoid = held;
+                // The snapshot goes into the present image that is not held, which is the fresh one if a fresh one
+                // exists. Withdraw it first, so the presenter cannot take an image while the renderer rewrites (or,
+                // on a size change, destroys) it; until the new snapshot is published it re-shows the held one.
+                gpu_fresh = false;
             }
             GpuFrameRef f;
             const bool ok = snap(s, avoid, &f);
