@@ -60,6 +60,7 @@ struct GlueStats {
     uint64_t irqs_spurious = 0;   // the line dropped again before the service point (level semantics: nothing to do)
     uint64_t irqs_masked = 0;     // asserted while no ISR was connected and enabled (delivered once one is)
     uint64_t irq_storms = 0;      // a level-sensitive ISR left its line asserted kStormLimit times in a row
+    uint64_t raised_waits = 0;    // blocking waits/delays at IRQL >= DISPATCH_LEVEL (NT bug-checks; blocked anyway)
 };
 
 class SchedAdapter final : public kshim::ISched {
@@ -110,6 +111,8 @@ public:
     bool remove_dpc(uint32_t dpc) override;
     bool in_dpc() const override { return in_dpc_; }
     void interrupt_changed(uint32_t level) override;
+    uint8_t irql() const override { return s_.irql(); }
+    void set_irql(uint8_t irql) override;
 
     // ---- device interrupt lines (RENDERER.md section 18.4, KSHIM_SCHED_GLUE.md section 5a) ----
     // The sink the device models drive (XboxDevices::set_irq_sink). Maps each IrqSource to its Xbox bus interrupt
@@ -196,6 +199,7 @@ private:
     uint32_t dpc_stack_top_ = 0, dpc_stack_limit_ = 0;
     const ThreadRec* acting_for_ = nullptr;  // satisfy() runs try_satisfy in the waiter's identity
     bool in_dpc_ = false;                    // a guest DPC routine is running (KeIsExecutingDpc)
+    void note_raised_wait(const char* what);
     LineSink sink_{this};
     std::atomic<uint32_t> lines_{0};         // asserted bus lines, bit per level (written from any context)
     uint32_t redelivery_ = 0;                // levels re-posted by run_isr (dispatch context only)

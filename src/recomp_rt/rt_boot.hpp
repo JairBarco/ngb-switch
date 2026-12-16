@@ -22,6 +22,7 @@ namespace ngb::boot {
 struct BootOptions {
     std::string xbe_path;   // the title's default.xbe (read into host memory)
     std::string root;       // host directory holding game/ (D:\) and the writable drives (path_map.hpp layout)
+    uint32_t xbox_language = 1;  // XC_LANGUAGE the game reads via ExQueryNonVolatileSetting (1 English .. 9 Portuguese)
     int64_t time_limit_ns = 30'000'000'000;  // guest time; -1 = none
     uint32_t window = 128u << 20;            // guest RAM window (KernelConfig::window)
     ngb::platform::IXboxPadSource* pads = nullptr;  // gamepad input; null = platform::pad_source() (may be null)
@@ -40,6 +41,7 @@ struct BootReport {
     std::string stage;               // last stage reached: reserve, load, bind, entry, run, stopped
     std::string end;                 // why the run ended (all-exited, deadlock, time-limit, unimplemented, error)
     std::string first_unimplemented; // our export name of the first unimplemented service called, if any
+    std::string relaunch_path;       // end == "relaunch": the launch data page's target (empty: the same title)
     bool guest_space = false;        // the reserved 4 GiB space was used (else kshim's own window)
     uint64_t kernel_calls = 0;
     uint32_t distinct_exports = 0;

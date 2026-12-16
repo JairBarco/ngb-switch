@@ -24,8 +24,8 @@ constexpr uint32_t kPage = 0x1000;
 // KPCR-like block at the very top of each guest stack: NT_TIB, SelfPcr @0x1C, Prcb @0x20, Irql @0x24, PrcbData
 // (KPRCB) @0x28. 0x300 bytes: the title reads KPRCB fields up to +0x250 (host boot harness, ADR 0023;
 // KPCR/KPRCB layout per Cxbx-Reloaded src/core/kernel/common/types.h @585c49a50af1: KPRCB 0x258 bytes, KPCR 0x280;
-// nxdk's xboxkrnl.h has no KPCR. KPCR.Irql @0x24 is written only for the DPC/ISR context, at entry: a thread's
-// copy stays 0, the shim's IRQL is host-side.)
+// nxdk's xboxkrnl.h has no KPCR. KPCR.Irql @0x24: the DPC/ISR context's at entry, a thread's on every IRQL change
+// it makes (set_irql); the IRQL itself is the scheduler's, saved per thread.)
 constexpr uint32_t kTibSize = 0x300;
 constexpr NTSTATUS_ kInvalidDeviceState = 0xC0000184;  // a blocking wait with no guest thread (DPC context, set-up)
 constexpr uint32_t kMaxWait = 64;
@@ -118,7 +118,11 @@ bool SchedAdapter::attach(kshim::Kernel& k) {
     k.mem.wr32(dpc_ctx_->fs_base + 0x1C, dpc_ctx_->fs_base);         // KPCR.SelfPcr
     k.mem.wr32(dpc_ctx_->fs_base + 0x20, dpc_ctx_->fs_base + 0x28);  // KPCR.Prcb -> PrcbData
     // One scheduler vector per bus interrupt level; the ISR entry looks the KINTERRUPT up in the shim each time.
-    for (uint32_t level = 0; level <= kshim::Kernel::kMaxBusLevel; ++level) s_.connect_interrupt(level, &isr_entry, this);
+    // Each vector masks at its bus level's IRQL (HalGetInterruptVector's 27 - level) until a KINTERRUPT is connected.
+    for (uint32_t level = 0; level <= kshim::Kernel::kMaxBusLevel; ++level) {
+        s_.connect_interrupt(level, &isr_entry, this);
+        s_.set_interrupt_irql(level, static_cast<uint8_t>(kshim::Kernel::kMaxBusLevel - level));
+    }
     return true;
 }
 
@@ -133,7 +137,10 @@ void SchedAdapter::detach() {
     timers_.clear();
     retired_.clear();
     dpcs_.clear();
-    for (uint32_t level = 0; level <= kshim::Kernel::kMaxBusLevel; ++level) s_.connect_interrupt(level, nullptr, nullptr);
+    for (uint32_t level = 0; level <= kshim::Kernel::kMaxBusLevel; ++level) {
+        s_.connect_interrupt(level, nullptr, nullptr);
+        s_.set_interrupt_irql(level, 255);
+    }
     lines_.store(0);
     redelivery_ = 0;
     if (dpc_stack_top_) k_->mm.delete_stack(dpc_stack_top_, dpc_stack_limit_);
@@ -375,6 +382,8 @@ NTSTATUS_ SchedAdapter::yield_execution() {
 }
 
 NTSTATUS_ SchedAdapter::delay(int64_t interval, bool alertable) {
+    if (interval != 0 && s_.irql() >= sched::Scheduler::kDispatchLevel && !s_.in_dispatch_context())
+        note_raised_wait("KeDelayExecutionThread");
     return static_cast<NTSTATUS_>(s_.delay(alertable, interval));
 }
 
@@ -450,6 +459,7 @@ NTSTATUS_ SchedAdapter::wait(kshim::IWaitTarget& target, const uint32_t* keys, u
         error("a blocking wait outside a guest thread (DPC context or before the scheduler runs)");
         return kInvalidDeviceState;
     }
+    if (s_.irql() >= sched::Scheduler::kDispatchLevel) note_raised_wait("KeWaitFor*Object(s)");
 
     Waiter w(r, &target, keys, count, wait_all, ++wait_serial_);
     for (uint32_t i = 0; i < count; ++i) {
@@ -483,6 +493,21 @@ NTSTATUS_ SchedAdapter::wait(kshim::IWaitTarget& target, const uint32_t* keys, u
         if (s == NGB_STATUS_TIMEOUT) ++stats_.waits_timed_out;
         return static_cast<NTSTATUS_>(s);
     }
+}
+
+// NT bug-checks a blocking wait at DISPATCH_LEVEL or above. The thread blocks anyway (it keeps its IRQL and resumes
+// at it; other threads run at theirs): a frozen guest would hide the bug, a log line shows it.
+void SchedAdapter::note_raised_wait(const char* what) {
+    if (stats_.raised_waits++ == 0)
+        error(std::string(what) + " blocks at IRQL " + std::to_string(s_.irql()) +
+              " (a bug check on the console): blocked anyway; further ones are only counted");
+}
+
+void SchedAdapter::set_irql(uint8_t irql) {
+    // Mirror into the running thread's KPCR.Irql (fs:[0x24]) before the scheduler may switch away inside the call.
+    ngb_guest_ctx* c = ngb_guest_cur;
+    if (k_ && c && c->kind == 0 && c->fs_base && k_->mem.valid(c->fs_base + 0x24, 1)) k_->mem.wr8(c->fs_base + 0x24, irql);
+    s_.set_irql(irql);
 }
 
 void SchedAdapter::signalled(uint32_t key) {
@@ -664,7 +689,13 @@ void SchedAdapter::set_line(uint32_t level, bool asserted) {
 void SchedAdapter::interrupt_changed(uint32_t level) {
     // Connected, disconnected, enabled or masked. A line that is already asserted is delivered once an ISR can take
     // it (a level-triggered line keeps interrupting until its device is acknowledged).
-    if (!k_ || level > kshim::Kernel::kMaxBusLevel || !line(level) || !k_->interrupt_object(level)) return;
+    if (!k_ || level > kshim::Kernel::kMaxBusLevel) return;
+    // The vector masks at its connected KINTERRUPT's IRQL (the one KeSynchronizeExecution raises to), else at the
+    // bus level's default.
+    const uint32_t obj = k_->interrupt_object(level);
+    s_.set_interrupt_irql(level, obj ? static_cast<uint8_t>(k_->mem.rd32(obj + 0x0C))
+                                     : static_cast<uint8_t>(kshim::Kernel::kMaxBusLevel - level));
+    if (!line(level) || !obj) return;
     redelivery_ &= ~(1u << level);
     s_.post_interrupt(level);
 }
@@ -786,6 +817,15 @@ std::string SchedAdapter::wait_dump() const {
                   (unsigned long long)g.timers_fired, (unsigned long long)g.dpcs_run, (unsigned long long)g.isrs_run,
                   (unsigned long long)g.isrs_unclaimed, (unsigned long long)g.irqs_masked,
                   (unsigned long long)g.irq_storms);
+    s += b;
+    const sched::Stats& ss = s_.stats();  // IRQL model (KINT-3): what a raised IRQL held back
+    std::snprintf(b, sizeof b,
+                  "  irql: now %u deferred isrs %llu dpcs %llu switches %llu lowerings-serviced %llu raised spins %llu "
+                  "raised blocks %llu\n",
+                  unsigned(s_.irql()), (unsigned long long)ss.irql_deferred_isrs,
+                  (unsigned long long)ss.irql_deferred_dpcs, (unsigned long long)ss.irql_deferred_switches,
+                  (unsigned long long)ss.irql_lower_services, (unsigned long long)ss.spin_waits_raised,
+                  (unsigned long long)ss.raised_blocks);
     s += b;
     if (trace_signals_) {
         // Objects signalled but nobody waits on now (most signalled first, up to 8): the "who signals what" side.

@@ -17,6 +17,7 @@ struct Meta { ItemKind kind; int min, max, step; };
 Meta meta_of(Field f) {
     switch (f) {
         case Field::Language: return {ItemKind::Choice, 0, 0, 1};
+        case Field::GameLanguage: return {ItemKind::Choice, 0, 9, 1};
         case Field::ProfileSelect: return {ItemKind::Choice, 0, 2, 1};
         case Field::PerfOverlay: case Field::LargeText: case Field::HighContrast:
         case Field::Bloom: case Field::PostProcessing: case Field::Widescreen: case Field::VSync:
@@ -45,6 +46,7 @@ bool is_profile_field(Field f) { return f >= Field::ResPreset && f <= Field::Low
 Str label_of(Field f) {
     switch (f) {
         case Field::Language: return Str::Language;
+        case Field::GameLanguage: return Str::GameLanguage;
         case Field::ProfileSelect: return Str::ProfileSelect;
         case Field::PerfOverlay: return Str::PerfOverlay;
         case Field::LargeText: return Str::LargeText;
@@ -92,7 +94,7 @@ const char* page_name(Lang l, Page p) {
 const std::vector<Menu::Slot>& Menu::slots() {
     static const std::vector<Slot> v = [] {
         std::vector<Slot> r;
-        for (Field f : {Field::Language, Field::ProfileSelect, Field::PerfOverlay, Field::LargeText, Field::HighContrast,
+        for (Field f : {Field::Language, Field::GameLanguage, Field::ProfileSelect, Field::PerfOverlay, Field::LargeText, Field::HighContrast,
                         Field::Layout, Field::DeadzoneLeft, Field::DeadzoneRight, Field::Rumble, Field::Hud,
                         Field::MasterVolume, Field::CameraSens, Field::InvertY})
             r.push_back({f, 0});
@@ -128,6 +130,7 @@ int Menu::get(const Settings& s, Slot sl) const {
                 if (caps.languages[i] == s.general.language) return static_cast<int>(i);
             return -1;
         }
+        case Field::GameLanguage: return static_cast<int>(s.general.game_language);
         case Field::ProfileSelect: return static_cast<int>(s.general.profile_select);
         case Field::PerfOverlay: return s.general.performance_overlay;
         case Field::LargeText: return s.general.overlay_large_text;
@@ -164,6 +167,7 @@ void Menu::put(Settings& s, Slot sl, int v) const {
         case Field::Language:
             if (v >= 0 && v < static_cast<int>(caps.languages.size())) s.general.language = caps.languages[v];
             break;
+        case Field::GameLanguage: s.general.game_language = static_cast<ngb::settings::GameLanguage>(v); break;
         case Field::ProfileSelect: s.general.profile_select = static_cast<ProfileSelect>(v); break;
         case Field::PerfOverlay: s.general.performance_overlay = v != 0; break;
         case Field::LargeText: s.general.overlay_large_text = v != 0; break;
@@ -194,6 +198,7 @@ void Menu::put(Settings& s, Slot sl, int v) const {
 ApplyPolicy Menu::policy_of(Slot sl) const {
     if (is_profile_field(sl.f) && sl.prof != active_profile()) return ApplyPolicy::Inactive;
     switch (sl.f) {
+        case Field::GameLanguage: return ApplyPolicy::Later;  // the game reads XC_LANGUAGE once at boot
         case Field::Language: return ApplyPolicy::Later;  // the game's own text; the overlay itself follows at once
         case Field::Aniso: return caps.aniso_live ? ApplyPolicy::Immediate : ApplyPolicy::Later;
         case Field::Shadows: return caps.shadows_live ? ApplyPolicy::Immediate : ApplyPolicy::Later;
@@ -320,7 +325,7 @@ std::vector<Field> Menu::page_fields(Page p) const {
         case Page::Input:
             return {Field::Layout, Field::DeadzoneLeft, Field::DeadzoneRight, Field::Rumble, Field::CameraSens, Field::InvertY};
         case Page::General:
-            return {Field::Language, Field::ProfileSelect, Field::MasterVolume, Field::LargeText, Field::HighContrast};
+            return {Field::Language, Field::GameLanguage, Field::ProfileSelect, Field::MasterVolume, Field::LargeText, Field::HighContrast};
         case Page::Save: {
             std::vector<Field> v = {Field::ActSave, Field::ActApply, Field::ActDiscard, Field::ActResetPage, Field::ActResetAll};
             if (diag_.newer_than_supported) v.insert(v.begin() + 1, Field::ActOverwrite);
@@ -410,6 +415,10 @@ std::vector<ItemView> Menu::items(Page p) const {
                 v.can_dec = v.can_inc = caps.languages.size() > 1;
                 break;
             }
+            case Field::GameLanguage:
+                v.value = tr(L, static_cast<Str>(static_cast<int>(Str::GameLangAuto) + cur));
+                v.can_dec = v.can_inc = true;
+                break;
             case Field::ProfileSelect:
                 v.value = cur == 0 ? tr(L, Str::ProfileAuto) : cur == 1 ? tr(L, Str::ProfileHandheld) : tr(L, Str::ProfileDocked);
                 v.can_dec = v.can_inc = true;

@@ -120,6 +120,19 @@ TEST(ExQueryNonVolatileSetting_and_ExSaveNonVolatileSetting) {
     CHECK(k.ExSaveNonVolatileSetting(xc::LANGUAGE, 4, val, 2) == st::INVALID_PARAMETER);
 }
 
+TEST(ExQueryNonVolatileSetting_returns_every_configured_xbox_language) {
+    // KernelConfig::language is filled from [general] game_language (settings::xbox_language_id): 1 English .. 9 Portuguese.
+    for (uint32_t lang = 1; lang <= 9; ++lang) {
+        KernelConfig c = small_config();
+        c.language = lang;
+        Env e(c);
+        const uint32_t type = e.buf(4), val = e.buf(4), len = e.buf(4);
+        CHECK(e.k.ExQueryNonVolatileSetting(xc::LANGUAGE, type, val, 4, len) == st::SUCCESS && e.k.mem.rd32(val) == lang);
+    }
+    KernelConfig d = small_config();  // default stays English
+    CHECK(d.language == 1);
+}
+
 TEST(XeLoadSection_and_XeUnloadSection) {
     Env e;
     Kernel& k = e.k;

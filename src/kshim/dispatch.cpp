@@ -173,8 +173,11 @@ std::array<Bridge, kLastOrdinal + 1> make_table() {
     BR(192, x.ret(k.NtCreateMutant(x.a(0), x.a(1), x.a(2))));
     BR(193, x.ret(k.NtCreateSemaphore(x.a(0), x.a(1), static_cast<int32_t>(x.a(2)), static_cast<int32_t>(x.a(3)))));
     BR(195, x.ret(k.NtDeleteFile(x.a(0))));
+    BR(196, x.ret(k.NtDeviceIoControlFile(x.a(0), x.a(1), x.a(2), x.a(3), x.a(4), x.a(5), x.a(6), x.a(7), x.a(8),
+                                          x.a(9))));
     BR(197, x.ret(k.NtDuplicateObject(x.a(0), x.a(1), x.a(2))));
     BR(198, x.ret(k.NtFlushBuffersFile(x.a(0), x.a(1))));
+    BR(200, x.ret(k.NtFsControlFile(x.a(0), x.a(1), x.a(2), x.a(3), x.a(4), x.a(5), x.a(6), x.a(7), x.a(8), x.a(9))));
     BR(199, x.ret(k.NtFreeVirtualMemory(x.a(0), x.a(1), x.a(2))));
     BR(202, x.ret(k.NtOpenFile(x.a(0), x.a(1), x.a(2), x.a(3), x.a(4), x.a(5))));
     BR(203, x.ret(k.NtOpenSymbolicLinkObject(x.a(0), x.a(1))));
