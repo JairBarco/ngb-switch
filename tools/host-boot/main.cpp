@@ -13,8 +13,17 @@
 #include "rt_boot.hpp"
 #include "input_script.hpp"
 #include "xbox_pad_bridge.hpp"
+#include "apu_audio.hpp"   // ADR 0027: --audio-wav / --audio-out / --audio-timeline
+#include "audio_sink.hpp"
+#ifdef NGB_HOST_COREAUDIO
+#include "coreaudio_sink.hpp"
+#endif
+#include <memory>
+#include <climits>
+#include <sys/stat.h>
 #ifdef NGB_HOST_PGRAPH
 #include "host_frames.hpp"  // src/pgraph (ADR 0025): --frames
+#include <atomic>
 #include <memory>
 #endif
 
@@ -119,6 +128,66 @@ void on_sample(int) {
     put("end sample\n");
 }
 
+// Audio (ADR 0027). Game audio is game-derived: the WAV and the timeline stay under ~/ngb-local, never in a checkout.
+bool inside_git_checkout(const std::string& path) {
+    const size_t slash = path.rfind('/');
+    const std::string dir = slash == std::string::npos ? std::string(".") : path.substr(0, slash ? slash : 1);
+    char real[PATH_MAX];
+    if (!realpath(dir.c_str(), real)) return true;  // the folder must exist
+    std::string p = real;
+    for (;;) {
+        struct stat st;
+        if (::stat((p == "/" ? std::string("/.git") : p + "/.git").c_str(), &st) == 0) return true;
+        if (p == "/") return false;
+        const size_t s2 = p.rfind('/');
+        p = s2 ? p.substr(0, s2) : "/";
+    }
+}
+std::string relaunch_suffixed(const std::string& path, int relaunches) {
+    if (!relaunches || path.empty()) return path;
+    const size_t dot = path.rfind('.');
+    const std::string tag = ".r" + std::to_string(relaunches);
+    return dot == std::string::npos || dot < path.rfind('/') + 1 ? path + tag : path.substr(0, dot) + tag + path.substr(dot);
+}
+struct HostAudio {
+    ngb::platform::WavSink wav;
+    std::unique_ptr<ngb::platform::AudioRing> ring;
+    std::unique_ptr<ngb::platform::RingSink> ring_sink;
+    std::unique_ptr<ngb::platform::TeeSink> tee;
+    std::unique_ptr<ngb::dev::ApuAudio> engine;
+#ifdef NGB_HOST_COREAUDIO
+    ngb::hostaudio::CoreAudioOut out;
+#endif
+    std::string timeline_path;
+    void finish() {
+        if (!engine) return;
+        engine->stop();
+        ngb::dev::set_apu_voice_tap(nullptr);
+#ifdef NGB_HOST_COREAUDIO
+        out.stop();
+#endif
+        wav.close();
+        const auto st = engine->stats();
+        std::printf("audio: vp_frames=%llu dropped=%llu voice_records=%llu max_voices=%llu out_frames=%llu "
+                    "nonsilent_frames=%llu mix_ms_per_5ms_block=%.4f max_block_ms=%.4f blocks=%llu unsupported=%llu\n",
+                    (unsigned long long)st.frames_in, (unsigned long long)st.frames_dropped,
+                    (unsigned long long)st.voice_records, (unsigned long long)st.max_voices,
+                    (unsigned long long)st.out_frames, (unsigned long long)st.nonsilent_frames,
+                    st.blocks ? st.mix_ns / 1e6 / st.blocks : 0.0, st.max_block_ns / 1e6,
+                    (unsigned long long)st.blocks, (unsigned long long)engine->mixer().unsupported());
+        if (!timeline_path.empty()) {
+            if (std::FILE* f = std::fopen(timeline_path.c_str(), "w")) {
+                std::fprintf(f, "guest_s,frames,nonsilent\n");
+                const auto& t = engine->timeline();
+                for (size_t i = 0; i < t.size(); ++i) std::fprintf(f, "%zu,%u,%u\n", i, t[i].frames, t[i].nonsilent);
+                std::fclose(f);
+            }
+        }
+        engine.reset();
+    }
+};
+HostAudio g_audio;
+
 void install_crash_handler() {
     void* warm[1];
     (void)backtrace(warm, 1);  // the first call may load the unwinder (and allocate): do it outside the handler
@@ -138,7 +207,12 @@ int main(int argc, char** argv) {
     ngb::boot::BootOptions o;
     bool crash_handler = std::getenv("NGB_CRASH_HANDLER") && std::strcmp(std::getenv("NGB_CRASH_HANDLER"), "0") != 0;
     std::string log_path;
+    std::string audio_wav;      // --audio-wav <file>: the mixed output as a WAV (local only, ADR 0027)
+    bool audio_out = false;     // --audio-out: play through CoreAudio (macOS)
     unsigned frames_every = 0;  // --frames N: render through PGRAPH and write every Nth presented frame (local only)
+    // --frames-from-ms T: start that renderer only at guest time T (the run before it is several times faster; state
+    // set before T is not seen, so the first frames after it can be incomplete). Local triage.
+    int64_t frames_from_ms = 0;
     unsigned overlay_chord_frame = 0;  // --overlay-chord-frame K: hold Minus+R from presented frame K (overlay check)
     std::string frames_dir = std::string(std::getenv("HOME") ? std::getenv("HOME") : "") + "/ngb-local/host-boot/frames";
     for (int i = 1; i < argc; ++i) {
@@ -152,10 +226,14 @@ int main(int argc, char** argv) {
         else if (a == "--no-fault-handler") o.fault_handler = false;
         else if (a == "--input-script" && v) setenv("NGB_INPUT_SCRIPT", argv[++i], 1);
         else if (a == "--frames" && v) frames_every = static_cast<unsigned>(std::atoi(argv[++i]));
+        else if (a == "--frames-from-ms" && v) frames_from_ms = std::atoll(argv[++i]);
         else if (a == "--overlay-chord-frame" && v) overlay_chord_frame = static_cast<unsigned>(std::atoi(argv[++i]));
         else if (a == "--frames-dir" && v) frames_dir = argv[++i];
         else if (a == "--no-entry-checkpoints") o.entry_checkpoints = false;
         else if (a == "--crash-handler") crash_handler = true;
+        else if (a == "--audio-wav" && v) audio_wav = argv[++i];
+        else if (a == "--audio-out") audio_out = true;
+        else if (a == "--audio-timeline" && v) g_audio.timeline_path = argv[++i];
         else if (a == "--wall-limit-s" && v) {
             // Watchdog: after N host seconds, log the live summary (recent MMIO faults) and exit (local triage).
             const int secs = std::atoi(argv[++i]);
@@ -184,6 +262,25 @@ int main(int argc, char** argv) {
                 }
             }).detach();
         }
+        else if (a == "--timeline" && v) {
+            // Every 100 host ms, one line "<host epoch ms> <guest ms>" to the file: maps a dumped frame's mtime to guest
+            // time when writing input scripts (local triage; the file stays under ~/ngb-local).
+            static std::ofstream tl;
+            tl.open(argv[++i], open_mode);
+            if (!tl) {
+                std::fprintf(stderr, "--timeline: cannot open %s\n", argv[i]);
+                return 2;
+            }
+            std::thread([]() {
+                for (;;) {
+                    const auto now = std::chrono::system_clock::now().time_since_epoch();
+                    tl << std::chrono::duration_cast<std::chrono::milliseconds>(now).count() << ' '
+                       << ngb::boot::guest_ms() << '\n';
+                    tl.flush();
+                    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+                }
+            }).detach();
+        }
         else if (a == "--dump" && v) {
             std::string l = argv[++i];
             for (size_t p = 0; p < l.size();) {
@@ -195,8 +292,9 @@ int main(int argc, char** argv) {
         else {
             std::fprintf(stderr, "usage: %s --xbe <default.xbe> --root <dir with game/> [--time-limit-ms N] "
                                  "[--log <file>] [--no-fault-handler] [--crash-handler] [--dump va,...] "
-                                 "[--frames N [--frames-dir <dir>] [--overlay-chord-frame K]] [--sample-ms N] "
-                                 "[--input-script <file>]\n", argv[0]);
+                                 "[--frames N [--frames-dir <dir>] [--frames-from-ms T] [--overlay-chord-frame K]] [--sample-ms N] "
+                                 "[--input-script <file>] [--timeline <file>] [--audio-wav <file>] [--audio-out] "
+                                 "[--audio-timeline <csv>]\n", argv[0]);
             return 2;
         }
     }
@@ -225,7 +323,8 @@ int main(int argc, char** argv) {
     }
 #ifdef NGB_HOST_PGRAPH
     static std::unique_ptr<ngb::pgraph::HostFrames> frames;
-    if (frames_every) {
+    static std::atomic<bool> frames_ready{false};
+    if (frames_every && frames_from_ms <= 0) {
         std::string err;
         ngb::pgraph::HostFrames::Options fo;
         fo.dir = frames_dir;
@@ -237,6 +336,15 @@ int main(int argc, char** argv) {
             std::fprintf(stderr, "--frames: %s\n", err.c_str());
             return 2;
         }
+        frames_ready = true;
+    } else if (frames_every) {
+        std::thread([frames_dir, frames_every, frames_from_ms]() {
+            while (ngb::boot::guest_ms() < frames_from_ms) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            std::string err;
+            frames = ngb::pgraph::HostFrames::start({frames_dir, frames_every, 50}, &err);
+            if (!frames) std::fprintf(stderr, "--frames: %s\n", err.c_str());
+            else frames_ready = true;
+        }).detach();
     }
 #else
     if (frames_every) {
@@ -244,15 +352,56 @@ int main(int argc, char** argv) {
         return 2;
     }
 #endif
+    // Audio (ADR 0027): the APU voice tap and the audio thread, before the boot attaches guest RAM.
+    if (!audio_wav.empty() || audio_out || !g_audio.timeline_path.empty()) {
+        audio_wav = relaunch_suffixed(audio_wav, relaunches);
+        g_audio.timeline_path = relaunch_suffixed(g_audio.timeline_path, relaunches);
+        for (const std::string* p : {&audio_wav, &g_audio.timeline_path}) {
+            if (!p->empty() && inside_git_checkout(*p)) {
+                std::fprintf(stderr, "audio: refusing %s (inside a git checkout or a missing folder; game audio stays "
+                                     "under ~/ngb-local)\n", p->c_str());
+                return 2;
+            }
+        }
+        ngb::platform::AudioSink* sink = nullptr;
+        if (!audio_wav.empty()) {
+            if (!g_audio.wav.open(audio_wav)) {
+                std::fprintf(stderr, "audio: cannot write %s\n", audio_wav.c_str());
+                return 2;
+            }
+            sink = &g_audio.wav;
+        }
+        if (audio_out) {
+#ifdef NGB_HOST_COREAUDIO
+            g_audio.ring.reset(new ngb::platform::AudioRing(4800));
+            g_audio.ring_sink.reset(new ngb::platform::RingSink(*g_audio.ring));
+            std::string err;
+            if (!g_audio.out.start(g_audio.ring.get(), &err)) {
+                std::fprintf(stderr, "--audio-out: %s\n", err.c_str());
+                return 2;
+            }
+            g_audio.tee.reset(new ngb::platform::TeeSink(sink, g_audio.ring_sink.get()));
+            sink = g_audio.tee.get();
+#else
+            std::fprintf(stderr, "--audio-out: built without CoreAudio\n");
+            return 2;
+#endif
+        }
+        static ngb::platform::NullSink null_sink;
+        g_audio.engine.reset(new ngb::dev::ApuAudio(sink ? sink : &null_sink));
+        ngb::dev::set_apu_voice_tap(g_audio.engine.get());
+        g_audio.engine->start();
+    }
     ngb::boot::BootReport r;
     const int rc = ngb::boot::run(o, r);
+    g_audio.finish();
     std::printf("%s\n", ngb::boot::format_report(r).c_str());
 #ifdef NGB_HOST_PGRAPH
-    if (frames) std::printf("%s\n", frames->summary().c_str());
+    if (frames_ready && frames) std::printf("%s\n", frames->summary().c_str());
 #endif
     // A quick reboot into the same title (an empty launch path: XAPI rebooting itself after it set up a fresh cache
     // partition on first boot) starts this harness again with the same arguments, at most kMaxRelaunch times. The
-    // launch data page is not carried over yet (the relaunched boot sees a cold boot). The log appends.
+    // launch data page is not carried over yet (the relaunched boot sees a cold boot). The log and the timeline append.
     if (r.end == "relaunch" && r.relaunch_path.empty() && relaunches < kMaxRelaunch) {
         std::fprintf(stderr, "relaunch %d: starting the harness again\n", relaunches + 1);
         std::fflush(stdout);

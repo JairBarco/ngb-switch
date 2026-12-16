@@ -1,14 +1,29 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "apu.hpp"
 
+#include <algorithm>
+#include <atomic>
 #include <cmath>
 
 namespace ngb::dev {
+
+namespace {
+std::atomic<ApuVoiceTap*> g_voice_tap{nullptr};
+}  // namespace
+void set_apu_voice_tap(ApuVoiceTap* t) { g_voice_tap.store(t, std::memory_order_release); }
+ApuVoiceTap* apu_voice_tap() { return g_voice_tap.load(std::memory_order_acquire); }
+
+void Apu::set_ram(RamView ram) {
+    ram_ = ram;
+    if (ApuVoiceTap* t = apu_voice_tap()) t->attach(ram);
+}
 
 void Apu::reset() {
     regs_.reset();
     for (VoiceState& v : voices_) v = VoiceState{};
     ssl_base_page_ = 0;
+    inbuf_sge_handle_ = 0;
+    for (uint8_t i = 0; i < 4; ++i) hrtf_submix_[i] = i;
     vp_last_ns_ = -1;
     notifier_writes_ = pio_free_reads_ = gp_commands_ = 0;
     vp_frames_ = vp_methods_ = voices_on_ = voices_ended_ = notifies_ = traps_ = 0;
@@ -139,6 +154,14 @@ void Apu::fe_method(uint32_t m, uint32_t arg) {
             if ((arg & 0xFFFF) < kMaxVoices) voice_wr(arg & 0xFFFF, kVoState, kStatePaused, (arg & (1u << 18)) ? kStatePaused : 0);
             return;
         case kMCurrentSsl: ssl_base_page_ = arg; return;
+        case kMInbufSge: inbuf_sge_handle_ = arg; return;
+        case kMInbufSgeOffset:
+            // One page of the table buffer voices are read through (xemu fe_method: VPSGEADDR + handle * 8).
+            phys_wr32(reg(kVpSgeAddr) + inbuf_sge_handle_ * 8, arg & 0xFFFFF000u);
+            return;
+        case kMHrtfSubmixes:
+            for (int i = 0; i < 4; ++i) hrtf_submix_[i] = static_cast<uint8_t>((arg >> (8 * i)) & 0x1F);
+            return;
         case kMSslA: case kMSslB:
             if (cur_ok) {
                 const int i = m == kMSslB;
@@ -183,6 +206,8 @@ void Apu::vp_voice(uint32_t v) {
     // Samples consumed this frame: 32 * 2^(pitch / 4096), pitch a signed 16-bit field.
     const int16_t pitch = static_cast<int16_t>(voice_rd(v, kVoPitchLink) >> 16);
     const double step = kSamplesPerFrame * std::exp2(pitch / 4096.0) * 65536.0;
+    const uint32_t frac0 = s.frac;
+    ApuVoiceTap* const tap = apu_voice_tap();
     const uint64_t acc = uint64_t(s.frac) + uint64_t(step < 0 ? 0 : step);
     s.frac = static_cast<uint32_t>(acc & 0xFFFF);
     const uint32_t n = static_cast<uint32_t>(acc >> 16);
@@ -209,9 +234,27 @@ void Apu::vp_voice(uint32_t v) {
         const uint32_t page = s.ssl_base[i] + s.ssl_seg;
         const uint32_t seg_len = phys_rd32(reg(kVpSslAddr) + page * 8 + 4) & 0xFFFF;
         const uint32_t ebo = seg_len ? seg_len - 1 : 0;
+        if (tap) {
+            // The frame's samples (and one look-ahead) from this segment, then from the next one in play order.
+            ApuVoiceFrame f = tap_frame(v, fmt, frac0, step);
+            uint32_t need = n + 1;
+            const auto seg = [&](uint32_t pg, uint32_t from) {
+                const uint32_t len = phys_rd32(reg(kVpSslAddr) + pg * 8 + 4) & 0xFFFF;
+                if (from >= len || !need || f.nruns >= ApuVoiceFrame::kMaxRuns) return;
+                const uint32_t c = std::min(need, len - from);
+                f.runs[f.nruns++] = ApuRun{phys_rd32(reg(kVpSslAddr) + pg * 8), from, c, 1};
+                need -= c;
+            };
+            seg(page, cbo);
+            if (s.ssl_seg + 1u < s.ssl_count[i]) seg(page + 1, 0);
+            else if (s.ssl_count[i ^ 1]) seg(s.ssl_base[i ^ 1], 0);
+            tap->voice(f);
+        }
+        // Samples 0..len-1 of the segment play; what the frame consumed past its end carries into the next segment
+        // (xemu plays on from the next segment within the same frame).
         cbo += n;
-        if (cbo >= ebo) {
-            cbo = 0;
+        if (cbo > ebo || seg_len == 0) {
+            cbo = seg_len ? cbo - seg_len : 0;
             if (++s.ssl_seg >= s.ssl_count[i]) {
                 s.ssl_seg = 0;
                 s.ssl_index = static_cast<uint8_t>(i ^ 1);
@@ -220,10 +263,29 @@ void Apu::vp_voice(uint32_t v) {
         }
     } else {
         const uint32_t ebo = voice_rd(v, kVoNext) & 0x00FFFFFF;
+        if (tap) {
+            // Samples cbo..EBO (inclusive, xemu voice_get_samples), then from LBO again for a looping voice.
+            ApuVoiceFrame f = tap_frame(v, fmt, frac0, step);
+            const uint32_t ba = voice_rd(v, kVoPslStart) & 0x00FFFFFF;
+            const uint32_t lbo = voice_rd(v, kVoPshSample) & 0x00FFFFFF;
+            uint32_t need = n + 1, from = cbo;
+            while (need && f.nruns < ApuVoiceFrame::kMaxRuns && from <= ebo) {
+                const uint32_t c = std::min(need, ebo + 1 - from);
+                f.runs[f.nruns++] = ApuRun{ba, from, c, 0};
+                need -= c;
+                if (!(fmt & kFmtLoop)) break;
+                from = lbo;
+            }
+            f.ended = need > 1 && !(fmt & kFmtLoop);
+            tap->voice(f);
+        }
+        // A looping voice plays through EBO (inclusive) and on from LBO; the overshoot carries into the loop.
         cbo += n;
-        if (cbo >= ebo) {
+        if ((fmt & kFmtLoop) ? cbo > ebo : cbo >= ebo) {
             if (fmt & kFmtLoop) {
-                cbo = voice_rd(v, kVoPshSample) & 0x00FFFFFF;
+                const uint32_t lbo = voice_rd(v, kVoPshSample) & 0x00FFFFFF;
+                const uint32_t len = ebo >= lbo ? ebo + 1 - lbo : 0;
+                cbo = len ? lbo + (cbo - ebo - 1) % len : lbo;
             } else {
                 cbo = ebo;
                 voice_off(v);
@@ -234,7 +296,28 @@ void Apu::vp_voice(uint32_t v) {
     voice_wr(v, kVoOffset, 0x00FFFFFF, cbo);
 }
 
+ApuVoiceFrame Apu::tap_frame(uint32_t v, uint32_t fmt, uint32_t frac, double step_per_frame) const {
+    ApuVoiceFrame f;
+    f.voice = static_cast<uint16_t>(v);
+    f.fmt = fmt;
+    f.vbin = voice_rd(v, kVoVbin);
+    for (int i = 0; i < 3; ++i) f.vol[i] = voice_rd(v, kVoTarVolA + 4 * i);
+    f.sge = reg(kVpSgeAddr);
+    f.frac = frac;
+    f.step = static_cast<uint32_t>(step_per_frame / kSamplesPerFrame + 0.5);
+    for (int i = 0; i < 4; ++i) f.hrtf_bins[i] = hrtf_submix_[i];
+    return f;
+}
+
 bool Apu::vp_frame() {
+    ApuVoiceTap* const tap = apu_voice_tap();
+    if (tap) tap->frame_begin(clock_.now_ns ? clock_.now_ns(clock_.user) : -1);
+    const bool ok = vp_frame_lists();
+    if (tap) tap->frame_end();
+    return ok;
+}
+
+bool Apu::vp_frame_lists() {
     static constexpr uint32_t kTops[3] = {kTvl2d, kTvl3d, kTvlMp};
     // Each voice is processed at most once per frame: a cyclic or cross-linked list in guest RAM (a VOICE_ON of a
     // voice that is already the list head links it to itself) stops at the first voice already seen.

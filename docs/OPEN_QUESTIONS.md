@@ -172,6 +172,15 @@ Consolidated 2026-12-15 from the source docs, which keep their own tables as the
 | GFX-15 | Fixed-function lighting and skinning: CPU per vertex or GPU? | CPU per vertex, after xemu vsh-ff.c, like the rest of the transform (GFX-12); back colours of two-sided lighting not produced (counted) | Default accepted (standing policy, 2026-12-16) | [ADR 0025 amendment 8](adr/0025-pgraph-method-renderer.md#amendment-8-gameplay-correctness-render-to-texture-fixed-function-lighting-and-skinning-2026-12-16-standing-policy) |
 | GFX-13 | How does a game frame reach the swapchain without a CPU readback? | The renderer exports a GPU copy (`VkNvRenderer::snapshot`, two present images, TRANSFER_SRC_OPTIMAL, work complete); the #66 presenter owner wires `GameFrames` and `VkBackend` to blit it while the overlay is closed; CPU path kept for the open overlay until GPU compositing (M6-4) | Default accepted (standing policy, 2026-12-15) | [ADR 0025 amendment 4](adr/0025-pgraph-method-renderer.md#amendment-4-readback-free-present-renderer-side-2026-12-15-standing-policy) |
 
+## APU audio output (ADR 0027)
+
+| ID | Question | Default | Founder decision | Source |
+|---|---|---|---|---|
+| AUD-1 | Mixbin numbering: are hardware bins 0-5 front L/R, centre, LFE, rear L/R, 6-9 crosstalk, 10+ effect sends (the XDK DSMIXBIN order)? One source (xemu's VP model and its comments), unverified | Map 0/4/6/8 left, 1/5/7/9 right, 2 centre at -3 dB, drop 3 and 10+; a voice audible only on dropped bins plays at its loudest slot on both sides | Default accepted (standing policy, 2026-12-16), blocked on hardware | [ADR 0027](adr/0027-apu-audio-output.md) |
+| AUD-2 | Does a VP play offset address 64 or 65 samples per ADPCM block (xemu uses 64 with a FIXME; xboxdevwiki's format gives 65 decoded samples)? | 64, the block's header sample first (xemu) | Default accepted (standing policy, 2026-12-16), blocked on hardware | [ADR 0027](adr/0027-apu-audio-output.md), PC-3 |
+| AUD-3 | Audio thread placement on the Switch: own core, or with the presenter? | With the presenter (core 2 by default), priority 0x2B above the 0x2C game threads; verify for underruns on the console | Default accepted (standing policy, 2026-12-16), blocked on hardware | [thread_cores.hpp](../src/platform/thread_cores.hpp) |
+| AUD-4 | GP/EP DSP (effects, speaker mapping) and AC97 PCM out: emulate? | No: GP/EP bypassed (mixbins mapped straight to stereo), AC97 not mixed (the title only does the codec handshake on the harness); revisit if a title needs either | Default accepted (standing policy, 2026-12-16) | [ADR 0027](adr/0027-apu-audio-output.md) |
+
 ## Release (founder request, 2026-12-16)
 
 | Id | Question | Context | Recommended default | Founder decision |

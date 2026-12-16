@@ -29,15 +29,21 @@
 //   VP voice processing: once per 32-sample frame at 48 kHz on the guest clock (run from frame(), while SECTL
 //                      XCNTMODE is on and the front end is neither halted nor trapped), every active, unpaused,
 //                      unlocked voice in the three lists advances its current buffer offset (PAR_OFFSET CBO) by
-//                      32 * 2^(pitch/4096) samples. A buffer voice loops to LBO or ends at EBO (voice off); a stream
-//                      voice walks its segment list and posts the SSL A/B done notifiers. No samples are fetched or
-//                      mixed: only the playback position, which is what the audio library polls (play cursors, voice
-//                      stop, stream packet completion). A listed voice that is no longer active traps the front end
+//                      32 * 2^(pitch/4096) samples. A buffer voice plays through EBO and loops to LBO (the
+//                      overshoot carried) or ends at EBO (voice off); a stream voice walks its segment list (the
+//                      overshoot carried into the next segment) and posts the SSL A/B done notifiers. The VP itself
+//                      fetches no samples: it keeps the playback position, which is what the audio library polls
+//                      (play cursors, voice stop, stream packet completion). A listed voice that is no longer active traps the front end
 //                      (FECTL TRAPPED, FEDECMETH = SE2FE_IDLE_VOICE, ISTS FETINTSTS) when FETFORCE1 bit 15 asks for
 //                      it, so the driver's interrupt handler can unlink it; processing waits until FECTL is rewritten.
 //                      Notifier: status byte 0x01 (done) at FENADDR + 16 * (2 + 4 * voice + n) + 15, with ISTS
 //                      FEVINTSTS | FENINTSTS. Envelopes are not stepped (pitch scale ignored). GINTSTS (ISTS bit 0)
 //                      mirrors "an enabled source is pending".
+//   VP sample output:  the VP still mixes nothing itself. Each frame, every voice it advances is reported to the
+//                      process-wide ApuVoiceTap (apu_voice_tap.hpp) as source-sample runs, so the audio thread can
+//                      fetch, decode and mix them (apu_audio.hpp, ADR 0027). The inbuf SGE methods (0x804/0x808: the
+//                      page table buffer voices are read through, xemu fe_method and get_data_ptr) and the HRTF
+//                      submixes (0x2C0) are applied for that.
 // Behaviour taken from xemu hw/xbox/mcpx/apu/apu.c (mcpx_apu_read/mcpx_apu_write), apu_regs.h and vp/vp.c (vp_read),
 // https://github.com/xemu-project/xemu, read 2026-12-15 for facts only (LGPL-2.1+); no code copied. VP facts from
 // hw/xbox/mcpx/apu/vp/vp.c (fe_method, voice_get_samples, mcpx_apu_vp_frame) and apu.c (update_irq, frame gating),
@@ -48,6 +54,7 @@
 #pragma once
 #include <cstdint>
 
+#include "apu_voice_tap.hpp"
 #include "irq.hpp"
 #include "mmio_bus.hpp"
 #include "nv2a.hpp"  // RamView
@@ -89,7 +96,9 @@ public:
                               kMVoicePause = 0x140, kMCurrentSsl = 0x190, kMCurrentVoice = 0x2F8,
                               kMVoiceLock = 0x2FC, kMSslA = 0x320, kMSslB = 0x35C, kMPitch = 0x37C,
                               kMBufBase = 0x3A0, kMBufLbo = 0x3A4, kMBufCbo = 0x3D8, kMBufEbo = 0x3DC,
-                              kMSslSegFirst = 0x600, kMSslSegLast = 0x7FF;
+                              kMSslSegFirst = 0x600, kMSslSegLast = 0x7FF,
+                              kMInbufSge = 0x804, kMInbufSgeOffset = 0x808, kMHrtfSubmixes = 0x2C0;
+    static constexpr uint32_t kVpSgeAddr = 0x2030, kVoVbin = 0x00, kVoTarVolA = 0x60;
 
     // Guest time source for XGSCNT, in nanoseconds (the scheduler's clock in the runtime). Must be signal-safe.
     struct Clock {
@@ -102,7 +111,7 @@ public:
     Apu& operator=(const Apu&) = delete;
 
     void reset();
-    void set_ram(RamView ram) { ram_ = ram; }
+    void set_ram(RamView ram);
     void set_clock(Clock c) { clock_ = c; }
     void set_irq_sink(IrqSink* s) { irq_ = s; }
 
@@ -148,6 +157,8 @@ private:
     void notify(uint32_t v, unsigned notifier);
     bool vp_runnable() const;
     bool vp_frame();  // false: the front end trapped
+    bool vp_frame_lists();
+    ApuVoiceFrame tap_frame(uint32_t v, uint32_t fmt, uint32_t frac, double step_per_frame) const;
     void vp_voice(uint32_t v);
 
     struct VoiceState {
@@ -161,6 +172,8 @@ private:
     StubDevice regs_;
     VoiceState voices_[kMaxVoices];
     uint32_t ssl_base_page_ = 0;
+    uint32_t inbuf_sge_handle_ = 0;
+    uint8_t hrtf_submix_[4] = {0, 1, 2, 3};
     int64_t vp_last_ns_ = -1;
     uint64_t vp_frames_ = 0, vp_methods_ = 0, voices_on_ = 0, voices_ended_ = 0, notifies_ = 0, traps_ = 0;
     RamView ram_;

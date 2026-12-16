@@ -47,4 +47,9 @@ CorePlan plan_cores(std::uint64_t avail, const CoreRequest& want) {
     return plan;
 }
 
+int audio_core(const CorePlan& plan) {
+    if (plan.core[static_cast<int>(ThreadRole::Presenter)] >= 0) return plan.core[static_cast<int>(ThreadRole::Presenter)];
+    return plan.core[static_cast<int>(ThreadRole::Guest)];
+}
+
 }  // namespace ngb::platform
