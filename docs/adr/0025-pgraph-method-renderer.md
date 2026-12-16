@@ -262,6 +262,11 @@ yield-spun in the flip wait. Changes:
   host-visible memory, inside the SETTINGS_GFX_MATRIX budget; on the Switch this is **unmeasured**).
 - **Waits:** the producer's flip and full-ring waits spin 32 times, then sleep in 100 us steps (no lock, so still
   legal in the MMIO handler).
+- **Render targets keyed by offset and size:** the title reuses one offset at several sizes within a frame; each size
+  change destroyed and re-created the image after waiting for the GPU. Zeta buffers likewise.
+- **Render-to-texture regions (review follow-up a):** a texture smaller than its target now wraps, mirrors or clamps
+  within its own region (shader-side, the sampler clamps; the filter stays half a texel inside); `nv_rtt` gains a
+  repeated corner.
 - **Counters:** longest render-thread batch, batches over 500 ms, and the batch count at the first dropped method.
 - Measured (local, Apple M1, synthetic `bench_vk_draws` 430 draws x 430 strip triangles): submits per frame halved;
   frame time unchanged within noise (35-42 ms at 1x, about 90 ms at 1.5x): the frame is bound by the uber combiner
