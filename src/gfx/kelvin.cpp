@@ -683,7 +683,24 @@ void Kelvin::draw_end() {
     if (tris.empty()) return;
     ++st_.draws;
     st_.triangles += tris.size() / 3;
-    r_.draw(surface(), draw_state(), tris);
+    const NvDrawState ds = draw_state();
+    if (trace_draws_ > 0 && log_) {
+        --trace_draws_;
+        const NvSurface s = surface();
+        char b[512];
+        const NvVertex& v = tris[0];
+        std::snprintf(b, sizeof b,
+                      "[pgraph] draw %llu: prim=%u verts=%zu mode=%u surf=%dx%d fmt=%u off=%08x v0.pos=(%g,%g,%g,%g) "
+                      "v0.d0=(%g,%g,%g,%g) t0=(%g,%g,%g,%g) blend=%d %x/%x mask=%08x stages=%08x tex0=%dx%d fmt=%02x ctl=%08x",
+                      (unsigned long long)st_.draws, prim_, in.size(), exec_mode_, s.w, s.h, s.color_format, s.color_offset,
+                      v.pos[0], v.pos[1], v.pos[2], v.pos[3], v.v0[0], v.v0[1], v.v0[2], v.v0[3], v.t[0][0], v.t[0][1],
+                      v.t[0][2], v.t[0][3], ds.blend.enable ? 1 : 0, ds.blend.sfactor, ds.blend.dfactor, ds.color_mask,
+                      stage_program_, ds.stages[0].tex ? ds.stages[0].tex->w : 0, ds.stages[0].tex ? ds.stages[0].tex->h : 0,
+                      (tex_[0].format >> 8) & 0xFF, combiner_ctl_);
+        log_(b);
+        log_("[pgraph] combiner: " + to_text(ds.combiner));
+    }
+    r_.draw(surface(), ds, tris);
 }
 
 }  // namespace ngb::gfx

@@ -3,6 +3,9 @@
 # only under NGB_HOST_OUT (default ~/ngb-local/host-boot, refused inside the repository), and is never built in CI.
 #   make -C tools/host-boot NGB_GEN_DIR=<gen> [NGB_TOOLKIT_DIR=<toolkit>] [NGB_HOST_OUT=<dir>] [JOBS=<n>] [GEN_OPT=-O1]
 #   then: <out>/ngb-host-boot --xbe <default.xbe> --root <dir with game/> [--time-limit-ms N] [--log <file>]
+#         [--frames N [--frames-dir <dir>]]   render through PGRAPH (ADR 0025) and write every Nth presented frame as
+#         PNG (default ~/ngb-local/host-boot/frames; refused inside a git checkout). Needs brew molten-vk,
+#         vulkan-loader, vulkan-headers and glslang; frames are game-derived: keep them local.
 # The binary contains game-derived code: never commit, upload or share it (AGENTS.md).
 NGB_HOST_OUT ?= $(HOME)/ngb-local/host-boot
 JOBS ?= 8

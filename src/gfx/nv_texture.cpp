@@ -71,7 +71,7 @@ void texel(Kind k, const std::uint8_t* p, std::uint8_t* o) {
     switch (k) {
     case kY8: o[0] = o[1] = o[2] = p[0]; o[3] = 255; break;
     case kAY8: o[0] = o[1] = o[2] = o[3] = p[0]; break;
-    case kA8: o[0] = o[1] = o[2] = 0; o[3] = p[0]; break;  // D3D A8 semantics (U)
+    case kA8: o[0] = o[1] = o[2] = 255; o[3] = p[0]; break;  // rgb = 1 (xemu gl/constants.h swizzle)
     case kA8Y8: o[0] = o[1] = o[2] = p[0]; o[3] = p[1]; break;
     case kA1R5G5B5: o[0] = ex5((v >> 10) & 31); o[1] = ex5((v >> 5) & 31); o[2] = ex5(v & 31); o[3] = (v & 0x8000) ? 255 : 0; break;
     case kX1R5G5B5: o[0] = ex5((v >> 10) & 31); o[1] = ex5((v >> 5) & 31); o[2] = ex5(v & 31); o[3] = 255; break;

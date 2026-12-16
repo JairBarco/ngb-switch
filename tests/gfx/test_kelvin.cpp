@@ -98,6 +98,10 @@ TEST(texture_swizzle_and_dxt1) {
     CHECK_EQ(int(out[2 * 4 + 0]), 200);
     CHECK_EQ(int(out[2 * 4 + 3]), 255);
     CHECK(!nv_tex_decode(0x0B, lin, sizeof lin, 2, 2, 16, &out));  // palettised: not yet
+    // A8: alpha only, rgb reads as 1 (xemu's swizzle).
+    const std::uint8_t a8[4] = {10, 20, 30, 40};
+    CHECK(nv_tex_decode(0x19, a8, sizeof a8, 2, 2, 0, &out));
+    CHECK(out[0] == 255 && out[3] == 10 && out[7] == 20);
 }
 
 TEST(combiner_registers_decode) {

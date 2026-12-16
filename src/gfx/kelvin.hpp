@@ -53,6 +53,8 @@ public:
     void reset();
     void set_log(Log l) { log_ = std::move(l); }
     void set_present(Present p) { present_ = std::move(p); }
+    // Logs a one-line summary of the first n draws (local triage; the lines describe guest state, keep them local).
+    void set_trace_draws(int n) { trace_draws_ = n; }
 
     // One executed method. grclass is the class bound to the subchannel (0x97 = Kelvin); other classes are counted.
     void method(std::uint32_t grclass, std::uint32_t method, std::uint32_t param);
@@ -91,6 +93,7 @@ private:
     NvMemory* mem_;
     Log log_;
     Present present_;
+    int trace_draws_ = 0;
     KelvinStats st_;
     VpStats vps_;
     std::map<std::uint32_t, std::uint64_t> unimpl_;

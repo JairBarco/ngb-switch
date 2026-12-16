@@ -121,6 +121,34 @@ TEST(increasing_and_non_increasing_methods_reach_the_sink) {
     CHECK(!g.irq.asserted(IrqSource::Nv2a));
 }
 
+TEST(method_tap_sees_methods_and_maps_dma_objects) {
+    // The process-wide tap (ADR 0025, host harness) is attached when RAM is attached and sees every method after the
+    // model's own sink; dma_map resolves a DMA object and refuses ranges past its limit.
+    struct Tap final : MethodTap {
+        Nv2a* attached = nullptr;
+        unsigned n = 0;
+        void attach(Nv2a& m) override { attached = &m; }
+        void method(const Nv2aMethod&) override { ++n; }
+    } tap;
+    set_method_tap(&tap);
+    {
+        Rig g;
+        CHECK(tap.attached == &g.n);
+        g.push({hdr(0, M_SET_OBJECT, 1), kHandleKelvin, hdr(0, 0x0300, 2), 1, 2});
+        g.put();
+        CHECK(g.drained() && tap.n == 3 && g.rec.total() == 3);
+        g.set_ram32(kSemPhys + 8, 0xC0FFEE);
+        const uint8_t* p = g.n.dma_map(kDmaSem, 8, 4);
+        uint32_t v = 0;
+        if (p) std::memcpy(&v, p, 4);
+        CHECK(p != nullptr && v == 0xC0FFEE);
+        CHECK(g.n.dma_map(kDmaSem, 0xFFE, 4) == nullptr);  // crosses the 0xFFF limit
+        CHECK(g.n.dma_map(kDmaSem, 0, 0) == nullptr);
+    }
+    set_method_tap(nullptr);
+    CHECK(method_tap() == nullptr);
+}
+
 TEST(methods_split_across_kicks_and_subchannels) {
     Rig g;
     g.push({hdr(0, M_SET_OBJECT, 1), kHandleKelvin, hdr(3, M_SET_OBJECT, 1), kHandleOther, hdr(3, 0x0304, 2), 7});
