@@ -470,8 +470,8 @@ TEST(apu_vp_buffer_voice_position_loop_and_end) {
     CHECK(r.ld32(kApuBase + Apu::kTvl2d) == 4 && (r.field(4, Apu::kVoPitchLink) & 0xFFFF) == 3);
     r.dev.apu.vp_run(6);
     CHECK(r.cbo(4) == 96 && r.cbo(3) == 512);
-    r.dev.apu.vp_run(7);  // voice 4 reaches 208 >= EBO 200: loops to LBO 100
-    CHECK(r.cbo(4) == 100 && r.active(4));
+    r.dev.apu.vp_run(7);  // voice 4 reaches 208 > EBO 200: plays through 200, loops, carries 7 past LBO 100
+    CHECK(r.cbo(4) == 107 && r.active(4));
     // Voice 3 ends at EBO: off, SSLA notifier done, FE voice/notify interrupt bits; line raised once enabled.
     r.dev.apu.vp_run(16);
     CHECK(!r.active(3) && r.cbo(3) == 1000 && r.dev.apu.vp_voices_ended() == 1);
@@ -560,7 +560,7 @@ TEST(apu_vp_stream_voice_walks_its_segment_list) {
     r.m(Apu::kMVoiceOn, 9);
     r.dev.apu.vp_run(1);
     CHECK(r.cbo(9) == 32);
-    r.dev.apu.vp_run(1);  // 64 >= 63: next segment of A
+    r.dev.apu.vp_run(1);  // 64 > 63 (last sample): next segment of A at 0
     CHECK(r.cbo(9) == 0 && r.note_status(9, 0) == 0);
     r.dev.apu.vp_run(2);  // end of A: SSLA done, on to B
     CHECK(r.note_status(9, 0) == 1 && r.note_status(9, 1) == 0);
