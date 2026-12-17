@@ -173,6 +173,23 @@ int main() {
         rmdir((dir + "/b2").c_str());
     }
 
+    // Background stages (BOOT_TIME.md section 11): display, renderer and audio come up while the guest boots, so they may
+    // set Graphics and Audio only while the boot is before the kernel; once the guest is further on the text is a tick
+    // and the stage never goes back (the first-draw detection reads Kernel and GuestStart).
+    {
+        boot_progress_test_reset(&fake_clock);
+        boot_progress_set(BootStage::Files, "checking the game files");
+        boot_progress_set_background(BootStage::Graphics, "opening the display");
+        CHECK(boot_progress_get().stage == BootStage::Graphics);
+        boot_progress_set(BootStage::Kernel, "kernel services");           // the guest thread got ahead
+        boot_progress_set_background(BootStage::Audio, "starting audio");
+        CHECK(boot_progress_get().stage == BootStage::Kernel);              // not moved back
+        CHECK(std::strcmp(boot_progress_get().detail, "starting audio") == 0);   // but reported
+        boot_progress_set(BootStage::GuestStart, "entry thread started");
+        boot_progress_set_background(BootStage::Graphics, "late display");
+        CHECK(boot_progress_get().stage == BootStage::GuestStart);
+    }
+
     // The real watchdog thread starts and stops cleanly.
     boot_progress_test_reset(nullptr);
     boot_progress_start_watchdog();

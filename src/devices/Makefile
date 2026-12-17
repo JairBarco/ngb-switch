@@ -28,9 +28,9 @@ OBJ := $(patsubst %.cpp,$(BUILD)/obj/dev_%.o,$(DEV_SRC)) $(patsubst %.cpp,$(BUIL
        $(patsubst %.cpp,$(BUILD)/obj/plat_%.o,$(PLAT_SRC))
 KOBJ := $(patsubst %.cpp,$(BUILD)/obj/kshim_%.o,$(KSHIM_SRC)) $(BUILD)/obj/path_map.o
 TESTS := test_devices test_devices_pfifo test_devices_real test_devices_kshim test_devices_usb test_apu_audio \
-         test_devices_pusher_async
+         test_devices_pusher_async test_devices_ready_gate
 # Threaded tests TSan checks (the real-fault test is left out: TSan and the SIGSEGV handler do not mix).
-TSAN_TESTS := test_devices_pfifo test_devices_pusher_async
+TSAN_TESTS := test_devices_pfifo test_devices_pusher_async test_devices_ready_gate
 
 all: $(addprefix $(BUILD)/,$(TESTS))
 

@@ -156,9 +156,8 @@ uint64_t boot_progress_now_ms() {
     return s.clock();
 }
 
-void boot_progress_set(BootStage stage, const char* detail) {
-    State& s = st();
-    std::lock_guard<std::mutex> g(s.mu);
+namespace {
+void set_locked(State& s, BootStage stage, const char* detail) {
     const uint64_t now = s.clock();
     ensure_started(s, now);
     flush_tick(s);   // keep the order: the sub-progress of the stage before comes first
@@ -177,6 +176,26 @@ void boot_progress_set(BootStage stage, const char* detail) {
         if (urgent) ++s.syncs;
         s.sync_stage = !urgent;
     }
+}
+}  // namespace
+
+void boot_progress_set(BootStage stage, const char* detail) {
+    State& s = st();
+    std::lock_guard<std::mutex> g(s.mu);
+    set_locked(s, stage, detail);
+}
+
+void boot_progress_set_background(BootStage stage, const char* detail) {
+    {
+        State& s = st();
+        std::lock_guard<std::mutex> g(s.mu);
+        const BootStage cur = s.stage;
+        if (cur == BootStage::Start || cur == BootStage::Files || cur == BootStage::Graphics || cur == BootStage::Audio) {
+            set_locked(s, stage, detail);
+            return;
+        }
+    }
+    boot_progress_tick(detail);   // the guest is further on: a stage never goes back, the news is a tick
 }
 
 BootProgress boot_progress_get() {

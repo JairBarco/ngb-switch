@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "nv2a.hpp"
 
+#include "ready_gate.hpp"
+
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
@@ -45,7 +47,21 @@ MethodTap* method_tap() { return g_tap.load(std::memory_order_acquire); }
 void Nv2a::set_ram(RamView r, uint32_t ram_size) {
     ram_ = r;
     ram_size_ = ram_size;
-    if (MethodTap* t = method_tap()) t->attach(*this);
+    if (MethodTap* t = method_tap()) {
+        attached_tap_.store(t, std::memory_order_release);
+        t->attach(*this);
+    }
+}
+
+// First push-buffer kick (ready gate Id::Gpu, ready_gate.hpp): the renderer may still be coming up on the presenter
+// thread. Waits for it (bounded), then hands the tap the model if it was installed after set_ram(). Runs on the
+// thread that writes the put pointer, outside the device lock.
+void Nv2a::await_gpu_gate() {
+    gate::await(gate::Id::Gpu, "the first push-buffer kick");
+    if (MethodTap* t = method_tap()) {
+        if (attached_tap_.exchange(t, std::memory_order_acq_rel) != t) t->attach(*this);
+    }
+    gpu_gate_passed_.store(true, std::memory_order_release);
 }
 
 uint8_t* Nv2a::dma_map(uint32_t inst, uint32_t offset, uint32_t len) const {
@@ -691,6 +707,10 @@ bool Nv2a::mmio_write(void* user, uint32_t off, unsigned size, uint64_t value) {
     auto* d = static_cast<Nv2a*>(user);
     if (off & (size - 1)) return false;
     if (size != 1 && size != 2 && size != 4 && size != 8) return false;
+    if (!d->gpu_gate_passed_.load(std::memory_order_acquire)) {
+        const uint32_t reg = off & ~3u;
+        if (reg == USER_DMA_PUT || reg == PFIFO_CACHE1_DMA_PUT) d->await_gpu_gate();
+    }
     bool kicked;
     {
         SpinGuard lock(d->mu_);
