@@ -63,42 +63,160 @@ uint32_t Header::block_len(size_t i) const {
 
 uint32_t block_count(const uint8_t* head, size_t head_len) { return head_len >= 16 ? le32(head + 12) : 0; }
 
+uint64_t table_extent(const uint8_t* head, size_t head_len) {
+    if (head_len < kHeaderSize) return 0;
+    const uint64_t n = le32(head + 12);
+    return le16(head + 4) == kVersion2 ? n * kEntrySize2 + le32(head + 68) : n * kEntrySize;
+}
+
+namespace {
+bool utf8_ok(const uint8_t* p, size_t n) {  // structural check (lead byte and continuation bytes)
+    for (size_t i = 0; i < n;) {
+        const uint8_t c = p[i];
+        const size_t k = c < 0x80 ? 0 : (c >= 0xC2 && c <= 0xDF) ? 1 : (c >> 4) == 14 ? 2 : (c >= 0xF0 && c <= 0xF4) ? 3 : 99;
+        if (k == 99 || i + k >= n) return false;
+        for (size_t j = 1; j <= k; ++j)
+            if ((p[i + j] & 0xC0) != 0x80) return false;
+        i += k + 1;
+    }
+    return true;
+}
+
+// ADR 0034 2.3: relative, '/'-separated, 1..1024 bytes, no empty, "." or ".." component, no backslash.
+std::string base_path_problem(const std::string& p) {
+    if (p.empty() || p.size() > 1024) return "length outside 1..1024";
+    if (p[0] == '/' || p.find('\\') != std::string::npos) return "not a relative '/'-separated path";
+    size_t a = 0;
+    for (;;) {
+        const size_t b = p.find('/', a);
+        const std::string c = p.substr(a, b == std::string::npos ? std::string::npos : b - a);
+        if (c.empty() || c == "." || c == "..") return "empty, '.' or '..' component";
+        if (b == std::string::npos) break;
+        a = b + 1;
+    }
+    return {};
+}
+}  // namespace
+
 std::string parse(const uint8_t* head, const uint8_t* table, size_t table_len, uint64_t container_size, Header& out) {
     if (container_size < kHeaderSize) return "truncated header";
     if (std::memcmp(head, "NGBZ", 4) != 0) return "bad magic";
     if (crc32(head, 92) != le32(head + 92)) return "header checksum mismatch";
-    if (le16(head + 4) != kVersion || le16(head + 6) != kHeaderSize) return "unsupported version or header size";
-    if (head[8] != kCodecZstd || le16(head + 10) != 0) return "unsupported codec or flags";
-    for (int i = 68; i < 92; ++i)
-        if (head[i]) return "reserved header bytes are not zero";
+    const uint16_t ver = le16(head + 4);
+    if ((ver != kVersion && ver != kVersion2) || le16(head + 6) != kHeaderSize) return "unsupported version or header size";
+    const uint16_t flags = le16(head + 10);
+    uint32_t bt_len = 0, bt_crc = 0, esize = kEntrySize;
+    uint16_t bt_count = 0;
+    if (ver == kVersion) {
+        if (head[8] != kCodecZstd || flags != 0) return "unsupported codec or flags";
+        for (int i = 68; i < 92; ++i)
+            if (head[i]) return "reserved header bytes are not zero";
+    } else {
+        if (head[8] != kCodecZstd || (flags & ~1u)) return "unsupported codec or flags";
+        bt_len = le32(head + 68), bt_crc = le32(head + 72), bt_count = le16(head + 76);
+        if (le16(head + 78) != kEntrySize2) return "unsupported block entry size";
+        esize = kEntrySize2;
+        for (int i = 80; i < 92; ++i)
+            if (head[i]) return "reserved header bytes are not zero";
+    }
     const uint8_t shift = head[9];
     if (shift < kMinShift || shift > kMaxShift) return "bad block shift";
     const uint32_t count = le32(head + 12);
     const uint64_t size = le64(head + 16), data_off = le64(head + 24);
     const uint64_t bs = 1ull << shift;
     if (size > (1ull << 48) || count != (size + bs - 1) / bs) return "block count does not match the size";
-    const uint64_t table_bytes = static_cast<uint64_t>(count) * kEntrySize;
-    if (data_off < kHeaderSize + table_bytes || data_off > container_size) return "bad data offset";
-    if (table_len < table_bytes) return "truncated block table";
+    const uint64_t table_bytes = static_cast<uint64_t>(count) * esize;
+    if (data_off < kHeaderSize + table_bytes + bt_len || data_off > container_size) return "bad data offset";
+    if (table_len < table_bytes + bt_len) return "truncated block table";
     if (crc32(table, static_cast<size_t>(table_bytes)) != le32(head + 64)) return "block table checksum mismatch";
+    out.version = ver;
     out.shift = shift;
     out.size = size;
     out.data_off = data_off;
     std::memcpy(out.sha256, head + 32, 32);
+    out.bases.clear();
+    if (ver == kVersion2) {
+        if ((bt_len == 0) != (bt_count == 0) || bt_len % 8 || (bt_len == 0 && bt_crc != 0)) return "bad base table length or count";
+        if (bt_len) {
+            const uint8_t* bt = table + table_bytes;
+            if (crc32(bt, bt_len) != bt_crc) return "base table checksum mismatch";
+            size_t pos = 0;
+            std::string last;
+            for (uint16_t i = 0; i < bt_count; ++i) {
+                const std::string row = "base table row " + std::to_string(i);
+                if (pos + 44 > bt_len) return row + " is truncated";
+                BaseRef r;
+                r.size = le64(bt + pos);
+                std::memcpy(r.sha256, bt + pos + 8, 32);
+                r.shift = bt[pos + 40];
+                const size_t n = le16(bt + pos + 42);
+                const size_t end = pos + 44 + n, padded = (end + 7) & ~size_t(7);
+                if (bt[pos + 41] || n < 1 || n > 1024 || padded > bt_len) return row + " is malformed";
+                for (size_t k = end; k < padded; ++k)
+                    if (bt[k]) return row + " is malformed";
+                if (!utf8_ok(bt + pos + 44, n)) return row + ": path is not UTF-8";
+                r.path.assign(reinterpret_cast<const char*>(bt + pos + 44), n);
+                const std::string why = base_path_problem(r.path);
+                if (!why.empty()) return row + ": bad path (" + why + ")";
+                if (i && r.path <= last) return "base table rows are not sorted by path";
+                if (r.shift != shift) return "base " + r.path + " has a different block shift";
+                last = r.path;
+                out.bases.push_back(std::move(r));
+                pos = padded;
+            }
+            if (pos != bt_len) return "base table has stray bytes";
+        }
+    }
     out.table.assign(count, Entry{});
+    bool has_ref = false;
     for (uint32_t i = 0; i < count; ++i) {
-        const uint8_t* e = table + static_cast<size_t>(i) * kEntrySize;
+        const uint8_t* e = table + static_cast<size_t>(i) * esize;
         Entry& x = out.table[i];
         x.offset = le64(e);
-        const uint32_t word = le32(e + 8);
-        x.raw = (word & kRawFlag) != 0;
-        x.stored = word & ~kRawFlag;
-        x.crc = le32(e + 12);
         const uint32_t want = out.block_len(i);
+        const std::string at = "block " + std::to_string(i);
+        if (ver == kVersion) {
+            const uint32_t word = le32(e + 8);
+            x.raw = (word & kRawFlag) != 0;
+            x.stored = word & ~kRawFlag;
+            x.crc = le32(e + 12);
+            x.kind = x.raw ? kKindRaw : kKindZstd;
+        } else {
+            x.stored = le32(e + 8);
+            x.crc = le32(e + 12);
+            x.kind = e[16];
+            const uint8_t span = e[17];
+            x.slot = le16(e + 18);
+            x.base_block = le32(e + 20);
+            x.raw = x.kind == kKindRaw;
+            if (x.kind > kKindDup) return at + " has an unknown kind";
+            if (x.kind <= kKindZstd) {
+                if (span || x.slot || x.base_block) return at + ": reference fields set on a plain block";
+            } else {
+                has_ref = true;
+                if (span != (x.kind == kKindRef ? 1 : 0)) return at + " has a bad span";
+                if (x.slot != kSelfSlot && x.slot >= out.bases.size()) return at + " names a base slot past the base table";
+                if (x.slot == kSelfSlot && x.base_block >= count) return at + ": self reference past the block count";
+            }
+            if (x.kind == kKindDup) {
+                if (x.offset || x.stored) return at + " is a duplicate but has stored bytes";
+                continue;
+            }
+        }
         if (x.offset < data_off || x.offset > container_size || x.stored > container_size - x.offset)
-            return "block " + std::to_string(i) + " lies outside the container";
-        if (x.raw ? x.stored != want : (x.stored == 0 || x.stored >= want))
-            return "block " + std::to_string(i) + " has a bad stored length";
+            return at + " lies outside the container";
+        if (x.raw ? x.stored != want : (x.stored == 0 || x.stored >= want)) return at + " has a bad stored length";
+    }
+    if (ver == kVersion2) {
+        if (((flags & 1) != 0) != has_ref) return "flags do not match the reference blocks";
+        for (uint32_t i = 0; i < count; ++i) {
+            const Entry& x = out.table[i];
+            if (x.kind < kKindRef || x.slot != kSelfSlot) continue;
+            const Entry& t = out.table[x.base_block];
+            if (t.kind >= kKindRef) return "block " + std::to_string(i) + ": reference to a reference";
+            if (x.kind == kKindDup && (out.block_len(x.base_block) != out.block_len(i) || t.crc != x.crc))
+                return "block " + std::to_string(i) + ": duplicate differs from its target in length or CRC-32";
+        }
     }
     return {};
 }
@@ -226,7 +344,7 @@ std::string ZpackVfs::read_header(Fd ifd, bool& is_c, zpack::Header& h) {
     if (got < 4 || std::memcmp(head, "NGBZ", 4) != 0) return {};  // a plain file
     is_c = true;
     if (got < zpack::kHeaderSize) return "truncated header";
-    const uint64_t table_bytes = static_cast<uint64_t>(zpack::block_count(head, got)) * zpack::kEntrySize;
+    const uint64_t table_bytes = zpack::table_extent(head, got);
     if (table_bytes > csize - zpack::kHeaderSize) return "truncated block table";
     std::vector<uint8_t> table(static_cast<size_t>(table_bytes));
     size_t done = 0;
@@ -250,6 +368,14 @@ VfsError ZpackVfs::adopt(const std::string& path, zpack::Header&& h, std::shared
     ct->path = path;
     ct->h = std::move(h);
     ct->hot = ct->h.size <= opt_.hot_file_max;
+    ct->base_slots.resize(ct->h.bases.size());
+    for (const auto& p : prefixes_)
+        if (path.size() >= p.size() && path.compare(0, p.size(), p) == 0 &&
+            (path.size() == p.size() || path[p.size()] == '/' || p.empty() || p.back() == '/')) {
+            ct->game_root = p;
+            while (!ct->game_root.empty() && ct->game_root.back() == '/') ct->game_root.pop_back();
+            break;
+        }
     auto id = path_ids_.find(path);
     if (id == path_ids_.end()) id = path_ids_.emplace(path, next_id_++).first;
     ct->id = id->second;
@@ -419,7 +545,7 @@ ZpackVfs::DecodeCtx* ZpackVfs::take_ctx() {
 
 void ZpackVfs::give_ctx(DecodeCtx* d) { ctx_pool_.push_back(d); }
 
-std::string ZpackVfs::decode_block(const Container& c, uint32_t i, uint8_t* dst, DecodeCtx& dc, bool& raw) {
+std::string ZpackVfs::decode_plain(const Container& c, uint32_t i, uint8_t* dst, DecodeCtx& dc, bool& raw) {
     const zpack::Entry& e = c.h.table[i];
     const uint32_t want = c.h.block_len(i);
     raw = e.raw;
@@ -443,6 +569,150 @@ std::string ZpackVfs::decode_block(const Container& c, uint32_t i, uint8_t* dst,
         if (n != want) return "block " + std::to_string(i) + " decodes to the wrong size";
     }
     if (zpack::crc32(dst, want) != e.crc) return "block " + std::to_string(i) + " CRC-32 mismatch";
+    return {};
+}
+
+// v2 (ADR 0034 3.2): the container a reference or duplicate names. Called with no lock held.
+std::string ZpackVfs::resolve_base(const Container& c, uint16_t slot, std::shared_ptr<Container>& out) {
+    const zpack::BaseRef& row = c.h.bases[slot];
+    const std::string path = c.game_root.empty() ? row.path : c.game_root + "/" + row.path;
+    const std::string what = "base " + row.path;
+    std::unique_lock<std::mutex> g(mu_);
+    if ((out = c.base_slots[slot].lock())) return {};
+    auto adopt_found = [&](const std::shared_ptr<Container>& b) {
+        out = b;
+        c.base_slots[slot] = b;
+        for (auto it = bases_.begin(); it != bases_.end(); ++it)
+            if (*it == b) {
+                bases_.splice(bases_.begin(), bases_, it);
+                return;
+            }
+        bases_.push_front(b);
+        while (bases_.size() > opt_.base_containers) bases_.pop_back();  // may close a base: inner_mu_ after mu_
+    };
+    if (path == c.path) return what + " is the container itself";
+    auto lv = live_.find(path);
+    if (lv != live_.end())
+        if (auto b = lv->second.lock()) {
+            adopt_found(b);
+            return {};
+        }
+    g.unlock();
+    Fd ifd = 0;
+    VfsError oe;
+    {
+        std::lock_guard<std::mutex> ig(inner_mu_);
+        oe = inner_.open(path, false, false, false, ifd);
+    }
+    if (oe != VfsError::Ok) return what + " cannot be opened (" + path + ")";
+    bool is_c = false;
+    zpack::Header h;
+    const std::string why = read_header(ifd, is_c, h);
+    close_inner(ifd);
+    if (!why.empty()) return what + " is not a usable container: " + why;
+    if (!is_c) return what + " is not a zpack container";
+    if (h.size != row.size || h.shift != row.shift || std::memcmp(h.sha256, row.sha256, 32) != 0)
+        return what + " does not match what " + c.path + " was packed against (size, SHA-256 or block shift)";
+    g.lock();
+    lv = live_.find(path);
+    std::shared_ptr<Container> b;
+    if (lv != live_.end()) b = lv->second.lock();
+    if (!b) {
+        const VfsError ae = adopt(path, std::move(h), b);
+        if (ae != VfsError::Ok) return what + " cannot be opened for decoding (" + path + ")";
+    }
+    adopt_found(b);
+    return {};
+}
+
+std::string ZpackVfs::base_block(const Container& b, uint32_t blk, DecodeCtx& dc, uint8_t* into) {
+    if (blk >= b.h.table.size()) return "base block " + std::to_string(blk) + " is past the end of " + b.path;
+    if (b.h.table[blk].kind >= zpack::kKindRef)
+        return "reference to a reference (block " + std::to_string(blk) + " of " + b.path + ")";
+    const uint32_t len = b.h.block_len(blk);
+    if (!into) {  // a prefix for a reference frame
+        if (dc.prefix.size() < len) dc.prefix.resize(len);
+        into = dc.prefix.data();
+    }
+    const io::BlockKey key{b.id, blk};
+    std::unique_lock<std::mutex> g(mu_);
+    for (;;) {
+        if (cache_.contains(key)) {
+            std::memcpy(into, cache_.get(key)->data(), len);
+            ++st_.ref_base_hits;
+            return {};
+        }
+        auto p = pending_.find(key);
+        if (p == pending_.end() || p->second != Pend::InFlight) break;
+        cv_.wait(g, [&] {
+            auto q = pending_.find(key);
+            return q == pending_.end() || q->second != Pend::InFlight;
+        });
+    }
+    pending_[key] = Pend::InFlight;  // a base block waits on nothing, so the wait graph stays two levels deep
+    g.unlock();
+    bool raw = false;
+    const std::string why = decode_plain(b, blk, into, dc, raw);
+    g.lock();
+    pending_.erase(key);
+    cv_.notify_all();
+    if (!why.empty()) return "base " + b.path + ": " + why;
+    ++st_.ref_base_decodes;
+    if (opt_.cache_ref_bases && cache_.budget(b.hot ? 1 : 0))
+        cache_.put(key, std::vector<uint8_t>(into, into + len), b.hot, false);
+    return {};
+}
+
+std::string ZpackVfs::decode_block(const Container& c, uint32_t i, uint8_t* dst, DecodeCtx& dc, bool& raw) {
+    const zpack::Entry& e = c.h.table[i];
+    if (e.kind <= zpack::kKindZstd) return decode_plain(c, i, dst, dc, raw);
+    raw = false;
+    const uint32_t want = c.h.block_len(i);
+    std::shared_ptr<Container> keep;
+    const Container* b = &c;
+    if (e.slot != zpack::kSelfSlot) {
+        const std::string why = resolve_base(c, e.slot, keep);
+        if (!why.empty()) return "block " + std::to_string(i) + ": " + why;
+        b = keep.get();
+    }
+    if (e.base_block >= b->h.table.size())
+        return "block " + std::to_string(i) + ": base block " + std::to_string(e.base_block) + " is past the end of " + b->path;
+    const uint32_t blen = b->h.block_len(e.base_block);
+    if (e.kind == zpack::kKindDup) {
+        if (blen != want || b->h.table[e.base_block].crc != e.crc)
+            return "block " + std::to_string(i) + ": duplicate differs from its base block";
+        const std::string why = base_block(*b, e.base_block, dc, dst);  // the base block decodes straight into dst
+        if (!why.empty()) return "block " + std::to_string(i) + ": " + why;
+        std::lock_guard<std::mutex> g(mu_);
+        ++st_.dup_blocks;
+        return {};
+    }
+    const std::string why = base_block(*b, e.base_block, dc, nullptr);
+    if (!why.empty()) return "block " + std::to_string(i) + ": " + why;
+    {
+        std::lock_guard<std::mutex> g(mu_);
+        if (blen > st_.max_prefix_bytes) st_.max_prefix_bytes = blen;
+    }
+    if (dc.scratch.size() < e.stored) dc.scratch.resize(e.stored);
+    uint32_t got = 0;
+    VfsError re;
+    {
+        std::lock_guard<std::mutex> ig(inner_mu_);
+        re = inner_.read(c.fd, e.offset, dc.scratch.data(), e.stored, got);
+    }
+    if (re != VfsError::Ok || got != e.stored)
+        return "block " + std::to_string(i) + " is truncated (" + std::to_string(got) + " of " +
+               std::to_string(e.stored) + " bytes)";
+    ZSTD_DCtx* dctx = static_cast<ZSTD_DCtx*>(dc.dctx);
+    ZSTD_DCtx_reset(dctx, ZSTD_reset_session_only);
+    size_t n = ZSTD_DCtx_refPrefix(dctx, dc.prefix.data(), blen);
+    if (!ZSTD_isError(n)) n = ZSTD_decompressDCtx(dctx, dst, want, dc.scratch.data(), e.stored);
+    ZSTD_DCtx_reset(dctx, ZSTD_reset_session_and_parameters);  // drop the prefix reference
+    if (ZSTD_isError(n)) return "block " + std::to_string(i) + ": zstd: " + ZSTD_getErrorName(n);
+    if (n != want) return "block " + std::to_string(i) + " decodes to the wrong size";
+    if (zpack::crc32(dst, want) != e.crc) return "block " + std::to_string(i) + " CRC-32 mismatch";
+    std::lock_guard<std::mutex> g(mu_);
+    ++st_.ref_decodes;
     return {};
 }
 
@@ -494,7 +764,8 @@ VfsError ZpackVfs::read(Fd fd, uint64_t off, void* dst, uint32_t len, uint32_t& 
                 // The other decode failed or its block was not kept (direct, or too big for a tier): decode here.
             }
             pending_[key] = Pend::InFlight;  // a queued read-ahead of this block now skips it
-            const bool direct = in == 0 && n == blen && !c.hot;
+            // A reference block is always cached under its own key (ADR 0034 3.4); plain and duplicate blocks decode direct.
+            const bool direct = in == 0 && n == blen && !c.hot && c.h.table[i].kind != zpack::kKindRef;
             std::vector<uint8_t> buf;
             if (!direct) buf.resize(blen);
             DecodeCtx* dc = take_ctx();

@@ -9,7 +9,9 @@ Checks, each problem reported as one line (exit 1 when there is any, 0 and "pack
   - every file in MANIFEST.json's file_list exists with the listed size and SHA-256, and nothing else is in the package;
   - with zpack game files, each container's header and block table validate (zpack.parse, the checks ZpackVfs makes),
     the decoded size and SHA-256 recorded in its header match the manifest's original size and hash, and the NRO
-    carries the `NGB-ZPACK-READER v1` marker; --deep also decodes every block and checks the whole-file SHA-256;
+    carries the `NGB-ZPACK-READER v1` marker (`v2` for a v2 package, ADR 0034); a v2 container's base files must exist
+    and match the size, SHA-256 and block shift it recorded, and every reference must land on a plain block of the base;
+    --deep also decodes every block (with its bases) and checks the whole-file SHA-256;
   - settings.toml parses and equals the default (src/settings/default_settings.toml);
   - --dry-run: builds tests/kshim/pkg_dryrun (host compiler and libzstd needed) and opens a sample of game files through
     the kernel shim's file layer, path mapper and ZpackVfs, reading them to the end, including default.xbe raw.
@@ -135,9 +137,15 @@ def verify(package_dir: str, deep: bool = False, say: Callable[[str], None] = la
 
     # 5. zpack containers
     if m.get("game_files") == "zpack":
-        if os.path.isfile(sd) and not package.nro_reads_zpack(sd):
-            problems.append("game files are zpack but ngb-switch.nro has no %s marker"
-                            % package.ZPACK_MARKER.decode())
+        zver = m.get("zpack_version") or 1
+        if zver not in package.ZPACK_MARKERS:
+            problems.append("MANIFEST.json names zpack version %r, which this tool does not know" % (zver,))
+            zver = 1
+        if os.path.isfile(sd) and not package.nro_reads_zpack(sd, zver):
+            problems.append("game files are zpack (version %d) but ngb-switch.nro has no %s marker"
+                            % (zver, package.ZPACK_MARKERS[zver].decode()))
+        game_root = _p(root, GAME)
+        headers: Dict[str, object] = {}
         backend = None
         if deep:
             backend = zpack.find_backend()
@@ -160,18 +168,68 @@ def verify(package_dir: str, deep: bool = False, say: Callable[[str], None] = la
             except (zpack.ZpackError, OSError) as ex:
                 problems.append("zpack %s: %s" % (rel, ex))
                 continue
+            if h.version != zver:
+                problems.append("zpack %s: container version %d, the package is version %d" % (rel, h.version, zver))
+            problems += _check_bases(rel, sub, h, game_root, headers)
             if e.get("original_size") != h.size:
                 problems.append("zpack %s: decodes to %d bytes, the manifest says %s" % (rel, h.size, e.get("original_size")))
             if e.get("original_sha256") != h.sha256.hex():
                 problems.append("zpack %s: header hash differs from the manifest's original_sha256" % rel)
             if deep and backend is not None:
                 try:
-                    if zpack.verify_file(fp, backend) != e.get("original_sha256"):
+                    if zpack.verify_file(fp, backend, root=game_root) != e.get("original_sha256"):
                         problems.append("zpack %s: decoded content differs from the manifest hash" % rel)
                 except (zpack.ZpackError, OSError) as ex:
                     problems.append("zpack %s: %s" % (rel, ex))
         say("zpack containers checked: %d%s" % (n, " (decoded in full)" if deep else " (headers and index)"))
     return problems
+
+
+def _check_bases(rel: str, sub: str, h, game_root: str, headers: Dict[str, object]) -> List[str]:
+    """Static checks of a v2 container's references (ADR 0034 3.5): every base exists, is a container and matches the
+    size, SHA-256 and block shift recorded; every reference names an existing plain block of its base (kinds 0 or 1);
+    every duplicate has its base block's length and CRC-32. Reads headers only."""
+    out: List[str] = []
+    if not h.bases and h.version == 1:
+        return out
+
+    def hdr(path: str):
+        if path not in headers:
+            try:
+                headers[path] = zpack.read_header(os.path.join(game_root, *path.split("/")))
+            except (zpack.ZpackError, OSError) as ex:
+                headers[path] = ex
+        return headers[path]
+
+    bs = 1 << h.shift
+    base_hdrs = []
+    for path, size, sha, shift in h.bases:
+        bh = hdr(path)
+        if isinstance(bh, Exception):
+            out.append("zpack %s: base %s: %s" % (rel, path, bh))
+            base_hdrs.append(None)
+        elif (bh.size, bh.sha256, bh.shift) != (size, sha, shift):
+            out.append("zpack %s: base %s does not match the size, SHA-256 or block shift it was packed against"
+                       % (rel, path))
+            base_hdrs.append(None)
+        else:
+            base_hdrs.append(bh)
+        if path == sub:
+            out.append("zpack %s: names itself as a base" % rel)
+    bad = 0
+    for i, (off, n, crc, kind, span, slot, blk) in enumerate(h.table):
+        if kind < zpack.KIND_REF:
+            continue
+        bh = h if slot == zpack.SELF_SLOT else base_hdrs[slot]
+        if bh is None:
+            continue
+        if blk >= bh.count or bh.table[blk][3] >= zpack.KIND_REF:
+            bad += 1
+        elif kind == zpack.KIND_DUP and (bh.table[blk][2] != crc or min(bs, bh.size - blk * bs) != min(bs, h.size - i * bs)):
+            bad += 1
+    if bad:
+        out.append("zpack %s: %d reference(s) name a missing block or a block that is itself a reference" % (rel, bad))
+    return out
 
 
 def verify_forwarder(root: str, m: dict) -> List[str]:

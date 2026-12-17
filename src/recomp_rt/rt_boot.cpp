@@ -39,10 +39,10 @@
 #include "xbox_pad_bridge.hpp"
 #include "xid_gamepad.hpp"
 
-// Build marker for the packager (`ngb package`, ADR 0020): only a game NRO built with the zpack reader (NGB_HAVE_ZSTD:
+// Build marker for the packager (`ngb package`, ADR 0020; v2 = reads zpack containers of version 1 and 2, ADR 0034): only a game NRO built with the zpack reader (NGB_HAVE_ZSTD:
 // ZpackVfs over game/, src/kshim/file_io.cpp) may be given a compressed game/. Logged at boot, so the linker keeps it.
 #if defined(NGB_HAVE_ZSTD)
-extern "C" const char ngb_zpack_reader_marker[] = "NGB-ZPACK-READER v1";
+extern "C" const char ngb_zpack_reader_marker[] = "NGB-ZPACK-READER v2";
 #endif
 
 extern "C" volatile uint64_t g_icall_count;  // rt_runtime.cpp: indirect calls made by lifted code

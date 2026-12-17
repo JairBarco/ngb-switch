@@ -13,6 +13,11 @@
 // not decode to exactly the block size, or whose CRC-32 differs, fails the read with VfsError::Io. Nothing is ever
 // read past the end of the container or written past the caller's buffer. Containers are read-only.
 //
+// Version 2 (ADR 0034, docs/adr/0034-zpack-v2-reference-blocks.md): a block may be stored as a zstd frame coded against
+// a block of another container (or of its own), or be an exact duplicate of one. The container names the other
+// containers by path relative to the game root (its "base table"); they are resolved through the same inner IVfs, so
+// the tree layout and an NGBA archive behave alike. v1 containers read exactly as before.
+//
 // Decoder: libzstd (BSD-3-Clause), from devkitPro's switch-libzstd portlib on the console and the host's libzstd in
 // tests (docs/ATTRIBUTION.md). Thread-safe: one mutex around the decorator's state, another around every call into the
 // backend; decodes run outside both, so the guest thread and the I/O worker decode in parallel, and a reader that
@@ -40,8 +45,12 @@ namespace ngb::kshim {
 
 namespace zpack {
 constexpr uint32_t kHeaderSize = 96;
-constexpr uint32_t kEntrySize = 16;
+constexpr uint32_t kEntrySize = 16;     // v1 table entry
+constexpr uint32_t kEntrySize2 = 24;    // v2 table entry
 constexpr uint16_t kVersion = 1;
+constexpr uint16_t kVersion2 = 2;
+constexpr uint16_t kSelfSlot = 0xFFFF;  // v2: the base is this container
+constexpr uint8_t kKindRaw = 0, kKindZstd = 1, kKindRef = 2, kKindDup = 3;
 constexpr uint8_t kCodecZstd = 1;
 constexpr uint8_t kMinShift = 12, kMaxShift = 24;
 constexpr uint32_t kRawFlag = 0x80000000u;
@@ -50,26 +59,41 @@ uint32_t crc32(const void* data, size_t len, uint32_t crc = 0);  // IEEE 802.3 /
 
 struct Entry {
     uint64_t offset;
-    uint32_t stored;  // length in the container
-    bool raw;
+    uint32_t stored;  // length in the container (0 for a duplicate)
+    bool raw;         // kind 0
     uint32_t crc;     // of the decoded block
+    uint8_t kind = 0;         // 0 raw, 1 zstd, 2 zstd against a base block (prefix), 3 duplicate of a base block
+    uint16_t slot = 0;        // kinds 2, 3: index into Header::bases, or kSelfSlot
+    uint32_t base_block = 0;  // kinds 2, 3: block index in the base
+};
+
+struct BaseRef {
+    std::string path;  // below the game root, '/'-separated
+    uint64_t size = 0;
+    uint8_t sha256[32] = {};
+    uint8_t shift = 17;
 };
 
 struct Header {
+    uint16_t version = 1;
     uint8_t shift = 17;
     uint64_t size = 0;      // original size
     uint64_t data_off = 0;
     uint8_t sha256[32] = {};
     std::vector<Entry> table;
+    std::vector<BaseRef> bases;
     uint32_t block_size() const { return 1u << shift; }
     uint32_t block_len(size_t i) const;  // the last block may be short
 };
 
 // Validate a header + table read from a container of `container_size` bytes. `head` holds kHeaderSize bytes,
-// `table` the bytes that follow (at least block_count * kEntrySize). Returns an empty string or the reason.
+// `table` the bytes that follow (at least table_extent(head): the block table, and for v2 the base table).
+// Returns an empty string or the reason.
 std::string parse(const uint8_t* head, const uint8_t* table, size_t table_len, uint64_t container_size, Header& out);
 // Block count a header claims (0 if the header is too short); used to size the table read.
 uint32_t block_count(const uint8_t* head, size_t head_len);
+// Bytes that follow the header and must be read before parse: block table plus (v2) base table; 0 if unknown.
+uint64_t table_extent(const uint8_t* head, size_t head_len);
 }  // namespace zpack
 
 struct ZpackStats {
@@ -88,6 +112,12 @@ struct ZpackStats {
     uint64_t evictions = 0;
     uint64_t bytes_out = 0;
     uint64_t errors = 0;
+    // zpack v2 (ADR 0034)
+    uint64_t ref_decodes = 0;       // reference blocks (kind 2) decoded
+    uint64_t ref_base_decodes = 0;  // base blocks decoded for a reference or duplicate
+    uint64_t ref_base_hits = 0;     // base block found in the decoded-block cache
+    uint64_t dup_blocks = 0;        // duplicate blocks (kind 3) served
+    uint64_t max_prefix_bytes = 0;  // largest base block used as a prefix
 };
 
 // Read-ahead and cache configuration (docs/architecture/IO_PREFETCH.md). The defaults fit the memory budget of
@@ -100,6 +130,8 @@ struct ZpackOptions {
     uint32_t readahead_max = 16;         // sequential read up to this many
     size_t pattern_lookahead = 16;       // recorded-list pairs queued ahead of a matching demand read
     size_t pinned_containers = 16;       // containers kept open for list prefetches of files the guest has not opened
+    size_t base_containers = 16;         // v2: base containers kept open while their referrers stream (ADR 0034 3.1)
+    bool cache_ref_bases = false;        // v2: keep the base blocks a reference decoded in the cache (ADR 0034 3.4)
 };
 
 class IoWorker;
@@ -151,6 +183,8 @@ private:
         zpack::Header h;
         bool hot = false;  // small file: its blocks go to the hot tier
         Fd fd = 0;         // own inner fd for decodes (any thread); closed with the container
+        std::string game_root;  // the sniffed prefix the path matched: a base path is game_root + "/" + row.path
+        mutable std::vector<std::weak_ptr<Container>> base_slots;  // v2: resolved bases (mu_)
         ~Container();
     };
     struct Open {
@@ -160,6 +194,7 @@ private:
     struct DecodeCtx {
         void* dctx = nullptr;  // ZSTD_DCtx
         std::vector<uint8_t> scratch;
+        std::vector<uint8_t> prefix;  // v2: the decoded base block (one block, never more: span 1)
     };
     enum class Pend : uint8_t { Queued, InFlight };
 
@@ -172,6 +207,12 @@ private:
     VfsError probe_size(const std::string& path, bool& is_container, uint64_t& size);
     // Decodes block i of c into dst (no lock held). Returns "" or the reason; `raw` tells which counter to bump.
     std::string decode_block(const Container& c, uint32_t i, uint8_t* dst, DecodeCtx& dc, bool& raw);
+    // Kinds 0 and 1: the stored bytes of block i, decoded on their own and CRC-checked.
+    std::string decode_plain(const Container& c, uint32_t i, uint8_t* dst, DecodeCtx& dc, bool& raw);
+    // v2: the container a base slot names (resolved on first use, mu_ not held on entry), or the reason.
+    std::string resolve_base(const Container& c, uint16_t slot, std::shared_ptr<Container>& out);
+    // v2: decoded base block `blk` of `b` into `into` (null: dc.prefix): cache hit, wait for an in-flight decode, or decode.
+    std::string base_block(const Container& b, uint32_t blk, DecodeCtx& dc, uint8_t* into);
     DecodeCtx* take_ctx();
     void give_ctx(DecodeCtx* d);
     VfsError fail(const std::string& path, const std::string& why);
@@ -192,6 +233,7 @@ private:
     std::condition_variable cv_;  // pending_ changed or outstanding_ dropped
     std::map<Fd, Open> fds_;
     std::map<std::string, std::weak_ptr<Container>> live_;  // path -> shared header while open
+    std::list<std::shared_ptr<Container>> bases_;           // v2: base containers kept open (LRU, front = newest)
     std::map<std::string, uint64_t> path_ids_;
     uint64_t next_id_ = 1;
     std::map<std::string, uint64_t> sizes_;                  // container path -> original size (stat cache)
