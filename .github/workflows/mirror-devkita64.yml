@@ -54,5 +54,5 @@ jobs:
           dst=$(docker buildx imagetools inspect "$DST" | sed -n 's/^Digest: *//p' | head -1)
           echo "pinned: $DIGEST  ghcr: $dst" | tee -a "$GITHUB_STEP_SUMMARY"
           docker buildx imagetools inspect "$DST" >> "$GITHUB_STEP_SUMMARY"
-          # A single-platform source manifest is wrapped in a new index (different digest), so also accept an index that lists the pinned manifest.
-          test "$dst" = "$DIGEST" || docker buildx imagetools inspect "$DST" | grep -q "Digest: *$DIGEST"
+          # A single-platform source manifest is wrapped in a new index (different digest), so also accept it when the pinned manifest itself resolves in GHCR.
+          test "$dst" = "$DIGEST" || docker buildx imagetools inspect "${DST%%:*}@$DIGEST" >/dev/null
