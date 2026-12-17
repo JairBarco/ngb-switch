@@ -1,22 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // zpack v2 reference blocks (ADR 0034) through ZpackVfs: acceptance skeletons. Synthetic data only.
 //
-// PENDING: the bodies below compile only with -DNGB_ZPACK_V2_TESTS=1, which the implementer turns on (CMakeLists.txt
-// and src/kshim/Makefile) in the PR of ADR 0034 step 4, together with `zt::pack_v2` in zpack_writer.hpp. Until then
-// this binary runs one test that lists the pending cases, so ctest and `make -C src/kshim test` stay green and the list
-// stays visible in the logs. A case may change only if the ADR is amended.
-//
-// The test writer the implementer adds (tests/kshim/zpack_writer.hpp), mirroring tools/ngbtool/zpack.py:
-//   struct zt::V2File { std::string path; std::string data; };       // path below the game root
-//   std::map<std::string, std::string> zt::pack_v2(const std::vector<V2File>& files, int level = 3,
-//                                                  uint8_t shift = 17);  // path -> container bytes, same packer rules
-//   void zt::reseal_v2(std::string& container);                      // recompute table, base table and header CRCs
-//   void zt::retarget_base_v2(std::string& container, uint16_t slot, const std::string& path,
-//                             const std::string& base_container);    // rewrite one base-table row (path, size,
-//                                                                    // SHA-256, shift from base_container), reseal
-// and in ZpackStats: ref_decodes, ref_base_decodes, ref_base_hits, dup_blocks, max_prefix_bytes; in ZpackOptions:
-// cache_ref_bases (default false), base_containers (default 16).
+// Built with -DNGB_ZPACK_V2_TESTS=1 (CMakeLists.txt and src/kshim/Makefile). The test writer is `zt::pack_v2`,
+// `zt::reseal_v2` and `zt::retarget_base_v2` in zpack_writer.hpp (mirroring tools/ngbtool/zpack.py); the counters are
+// ZpackStats::ref_decodes, ref_base_decodes, ref_base_hits, dup_blocks, max_prefix_bytes and the options
+// ZpackOptions::cache_ref_bases and base_containers. `archive_vfs_serves_v2_with_base_in_archive` is in
+// test_archive_vfs.cpp. A case may change only if the ADR is amended.
 #include <cstdio>
+#include <memory>
 #include <map>
 #include <string>
 #include <thread>
@@ -29,30 +20,10 @@
 using namespace ngb::kshim;
 
 #if !NGB_ZPACK_V2_TESTS
+#error "test_zpack_v2.cpp needs -DNGB_ZPACK_V2_TESTS=1"
+#endif
 
-TEST(pending_adr0034) {
-    static const char* const kCases[] = {
-        "v1_container_still_reads_after_v2_parser",
-        "v2_parse_rejects_bad_fields (kind, span, slot, block index, dup with stored bytes, base path, CRCs)",
-        "ref_block_roundtrip_every_offset",
-        "dup_block_roundtrip_and_zero_stored_bytes",
-        "self_reference_inside_one_container",
-        "missing_base_fails_open_with_diag",
-        "replaced_base_fails_on_size_sha_or_shift",
-        "corrupt_base_block_fails_the_read_never_serves_bytes",
-        "reference_to_a_reference_rejected",
-        "base_block_cached_and_counted",
-        "readahead_decodes_ref_blocks_on_worker",
-        "concurrent_base_and_variant_readers_no_deadlock",
-        "archive_vfs_serves_v2_with_base_in_archive",
-        "decode_scratch_bounded_by_span_times_block",
-    };
-    std::printf("  pending (ADR 0034, enable with -DNGB_ZPACK_V2_TESTS=1):\n");
-    for (const char* c : kCases) std::printf("    %s\n", c);
-    CHECK(sizeof(kCases) / sizeof(kCases[0]) == 14);
-}
 
-#else  // NGB_ZPACK_V2_TESTS
 
 namespace {
 
@@ -198,7 +169,7 @@ TEST(missing_base_fails_open_with_diag) {
     VfsError err = VfsError::Ok;
     e.read_all("movie/b.sfd", &err);
     CHECK(err == VfsError::Io);
-    CHECK(!e.diag.recent().empty() && e.diag.recent().back().find("movie/a.sfd") != std::string::npos);
+    CHECK(e.diag.saw("movie/a.sfd"));  // the Diag error names the base
 }
 
 TEST(replaced_base_fails_on_size_sha_or_shift) {
@@ -311,4 +282,3 @@ TEST(decode_scratch_bounded_by_span_times_block) {
 // file's archive builder): a v2 variant and its base stored as two NGBA entries read back through
 // PosixVfs -> ArchiveVfs -> ZpackVfs; the v1 cases there stay unchanged.
 
-#endif  // NGB_ZPACK_V2_TESTS

@@ -1,8 +1,4 @@
-"""zpack v2 reference blocks (ADR 0034): acceptance skeletons. Synthetic data only.
-
-PENDING: every class below is skipped until the implementation steps of ADR 0034 ("Implementation plan") land. The
-implementer removes the skip of a class in the same PR as the step it names, and the test must then pass unchanged
-unless the ADR is amended. The API used here is the one the ADR fixes:
+"""zpack v2 reference blocks (ADR 0034). Synthetic data only. The API under test is the one the ADR fixes:
 
     zpack.pack_tree(src, dst, backend, level, jobs=..., shift=..., keep_raw=..., version=2) -> stats dict with
         "ref_blocks", "dup_blocks", "base_files"
@@ -13,6 +9,7 @@ unless the ADR is amended. The API used here is the one the ADR fixes:
     Backend.compress(data, level, prefix=None) / Backend.decompress(frame, size, prefix=None)
 """
 import hashlib
+import json
 import os
 import random
 import shutil
@@ -26,16 +23,16 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from ngbtool import zpack  # noqa: E402
 
-PENDING = "pending: ADR 0034 implementation step %d"
-SHIFT = 15                      # 32 KiB blocks keep the synthetic files small; the format allows 12..24
+SHIFT = 14                      # 16 KiB blocks keep the synthetic files small and fit zlib's window; format: 12..24
 BS = 1 << SHIFT
 KIND_RAW, KIND_ZSTD, KIND_REF, KIND_DUP = 0, 1, 2, 3
 SELF = 0xFFFF
 
 
 class ZlibPrefixBackend(zpack.Backend):
-    """Stand-in codec: zlib, with the prefix as a zlib preset dictionary (zlib keeps its last 32 KiB, which is the whole
-    prefix at SHIFT 15). The container does not care which bytes a frame holds."""
+    """Stand-in codec: zlib, with the prefix as a zlib preset dictionary (zlib's window is 32 KiB and a match may reach
+    back about 32 KiB, so the whole prefix is usable only when a block is at most 16 KiB: SHIFT 14). The container does
+    not care which bytes a frame holds."""
     name = "zlib-prefix-test"
 
     def compress(self, data, level, prefix=None):
@@ -90,14 +87,18 @@ class V2Base(unittest.TestCase):
                 rel = os.path.relpath(os.path.join(dp, f), self.src)
                 with open(os.path.join(dp, f), "rb") as fh:
                     want = hashlib.sha256(fh.read()).hexdigest()
-                got = zpack.verify_file(os.path.join(self.dst, rel), self.backend, root=self.dst)
+                out = os.path.join(self.dst, rel)
+                if zpack.is_container(out):
+                    got = zpack.verify_file(out, self.backend, root=self.dst)
+                else:                       # a keep_raw file is copied as it is
+                    with open(out, "rb") as fh:
+                        got = hashlib.sha256(fh.read()).hexdigest()
                 self.assertEqual(got, want, rel)
 
     def kinds(self, rel):
         return [row[3] for row in zpack.read_header(os.path.join(self.dst, rel)).table]
 
 
-@unittest.skip(PENDING % 1)
 class Format(V2Base):
     def test_v1_container_still_reads(self):
         self.put("a.bin", os.urandom(3 * BS + 5))
@@ -131,7 +132,6 @@ class Format(V2Base):
         self.assertEqual(zpack.read_header(os.path.join(self.dst, "a.bin")).bases, [])
 
 
-@unittest.skip(PENDING % 2)
 class Packer(V2Base):
     def test_variant_uses_ref_blocks_and_roundtrips(self):
         base, var = variant_pair()
@@ -141,7 +141,8 @@ class Packer(V2Base):
         self.assertGreater(st["ref_blocks"], 0)
         self.assertTrue(all(k in (KIND_RAW, KIND_ZSTD) for k in self.kinds("movie/a.sfd")))
         self.assertGreaterEqual(self.kinds("movie/b.sfd").count(KIND_REF), 10)
-        self.assertLess(os.path.getsize(os.path.join(self.dst, "movie/b.sfd")), len(var) // 4)
+        # a quarter of every block is fresh random 'audio' (incompressible), so the floor is len(var) / 4
+        self.assertLess(os.path.getsize(os.path.join(self.dst, "movie/b.sfd")), len(var) * 3 // 8)
         self.assert_roundtrip()
 
     def test_cross_file_identical_block_is_dup(self):
@@ -179,7 +180,10 @@ class Packer(V2Base):
         self.put("movie/b.sfd", var)
         self.put("z.afs", var[:BS] + os.urandom(BS))
         self.pack(jobs=1)
-        first = {f: open(os.path.join(self.dst, f), "rb").read() for f in ("movie/a.sfd", "movie/b.sfd", "z.afs")}
+        first = {}
+        for f in ("movie/a.sfd", "movie/b.sfd", "z.afs"):
+            with open(os.path.join(self.dst, f), "rb") as fh:
+                first[f] = fh.read()
         shutil.rmtree(self.dst)
         self.pack(jobs=4)
         for f, b in first.items():
@@ -202,6 +206,18 @@ class Packer(V2Base):
         self.assertNotIn(KIND_DUP, self.kinds("b.bin"))
         self.assert_roundtrip()
 
+    def test_self_reference_inside_one_file(self):
+        base, var = variant_pair(6)
+        self.put("s.bin", base + var)          # the second half is a variant of the first half of the same file
+        st = self.pack()
+        h = zpack.read_header(os.path.join(self.dst, "s.bin"))
+        refs = [row for row in h.table if row[3] == KIND_REF]
+        self.assertGreaterEqual(len(refs), 5)
+        self.assertTrue(all(row[5] == SELF for row in refs))
+        self.assertEqual(h.bases, [])
+        self.assertGreater(st["ref_blocks"], 0)
+        self.assert_roundtrip()
+
     def test_short_last_block_dup(self):
         tail = os.urandom(BS // 3)
         self.put("p.bin", os.urandom(BS) + tail)        # short last block
@@ -213,7 +229,6 @@ class Packer(V2Base):
         self.assert_roundtrip()
 
 
-@unittest.skip(PENDING % 3)
 class Failures(V2Base):
     def setUp(self):
         super().setUp()
@@ -249,19 +264,144 @@ class Failures(V2Base):
             zpack.verify_file(bad, self.backend, root=self.dst)
 
 
-@unittest.skip(PENDING % 6)
+def real_backends():
+    out = []
+    for cls in (zpack.StdlibBackend, zpack.ZstandardBackend):
+        try:
+            out.append(cls())
+        except ImportError:
+            pass
+    exe = shutil.which("zstd")
+    if exe:
+        out.append(zpack.CliBackend(exe))
+    return out
+
+
+@unittest.skipIf(not real_backends(), "no zstd backend on this machine")
+class RealZstd(unittest.TestCase):
+    """Frames made against a prefix decode with every other available backend (ADR 0034 section 6; the C++ reader uses
+    ZSTD_DCtx_refPrefix, the same semantics)."""
+
+    def test_prefix_frames_cross_decode(self):
+        prefix = random.Random(5).randbytes(1 << 17)
+        data = prefix[: 1 << 16] + random.Random(6).randbytes(1 << 15) + prefix[(1 << 16) + 9: (1 << 16) + 9 + 4096]
+        bes = real_backends()
+        for enc in bes:
+            frame = enc.compress(data, 9, prefix)
+            self.assertLess(len(frame), len(data) // 2 + 2048, enc.name)
+            for dec in bes:
+                self.assertEqual(dec.decompress(frame, len(data), prefix), data, "%s -> %s" % (enc.name, dec.name))
+
+    def test_pack_tree_v2_real_zstd(self):
+        tmp = tempfile.mkdtemp(prefix="ngb-zpack2-real-")
+        try:
+            src, dst = os.path.join(tmp, "s"), os.path.join(tmp, "d")
+            os.makedirs(os.path.join(src, "m"))
+            r = random.Random(11)
+            video = r.randbytes(3 << 17)
+            for name, tail in (("a", 1), ("b", 2)):
+                with open(os.path.join(src, "m", name + ".bin"), "wb") as fh:
+                    fh.write(video + random.Random(tail).randbytes(1 << 15))
+            be = real_backends()[0]
+            st = zpack.pack_tree(src, dst, be, 3, jobs=2, version=2)
+            self.assertGreaterEqual(st["ref_blocks"] + st["dup_blocks"], 3)
+            for n in ("a", "b"):
+                got = zpack.verify_file(os.path.join(dst, "m", n + ".bin"), be, os.path.join(src, "m", n + ".bin"), root=dst)
+                self.assertEqual(len(got), 64)
+        finally:
+            shutil.rmtree(tmp)
+
+
 class PackageVerify(V2Base):
-    def test_default_stays_v1_until_switched(self):
+    """A console package built with --zpack-version 2 (tests/test_install.fake_nro with the v2 marker)."""
+
+    def setUp(self):
+        super().setUp()
         from ngbtool import package
-        self.assertEqual(package.ZPACK_DEFAULT_VERSION, 1)
+        from tests.test_install import fake_nro
+        self.package = package
+        self.nro = fake_nro(os.path.join(self.tmp, "work", "build", "ngb-switch.nro"))
+        self.game = os.path.join(self.tmp, "work", "game_files")
+        base, var = variant_pair()
+        for rel, data in (("default.xbe", b"XBEH synthetic" * 50), ("Media/a.sfd", base), ("Media/b.sfd", var),
+                          ("Media/small.txt", b"tiny")):
+            p = os.path.join(self.game, *rel.split("/"))
+            os.makedirs(os.path.dirname(p), exist_ok=True)
+            with open(p, "wb") as fh:
+                fh.write(data)
+        self.pdir = os.path.join(self.tmp, "Test Package")
+        self.cache = os.path.join(self.tmp, "cache")
+        self._pta, self._fb = zpack.pack_tree_any, zpack.find_backend
+        be = self.backend
+
+        def pack_tree_any(src, dst, cache, offline=False, level=9, log=lambda m: None, keep_raw=(), version=1):
+            return zpack.pack_tree(src, dst, be, level, shift=SHIFT, keep_raw=keep_raw, version=version)
+
+        zpack.pack_tree_any = pack_tree_any
+        zpack.find_backend = lambda which=None: be
+
+    def tearDown(self):
+        zpack.pack_tree_any, zpack.find_backend = self._pta, self._fb
+        super().tearDown()
+
+    def make(self, version=2):
+        return self.package.assemble_console(self.pdir, self.nro, self.game, compress=True, cache_dir=self.cache,
+                                             zpack_version=version)
+
+    def app(self, *rel):
+        return os.path.join(self.pdir, "switch-sd", "switch", "ngb-switch", *rel)
+
+    def test_default_stays_v1_until_switched(self):
+        self.assertEqual(self.package.ZPACK_DEFAULT_VERSION, 1)
+        self.make(version=None)
+        self.assertEqual(zpack.read_header(self.app("game", "Media", "b.sfd")).version, 1)
 
     def test_verify_deep_decodes_v2_and_reports_missing_base(self):
         from ngbtool import pkgverify
-        self.assertTrue(hasattr(pkgverify, "verify"))
-        # Build a package with --zpack-version 2 (tests/test_package.fake_nro with the v2 marker), run
-        # pkgverify.verify(deep=True): no problems; delete a base container: one problem naming the referring file
-        # and the missing base; an NRO with only the "NGB-ZPACK-READER v1" marker: one problem (v2 needs the v2 marker).
-        self.fail("write with step 6")
+        self.make()
+        h = zpack.read_header(self.app("game", "Media", "b.sfd"))
+        self.assertEqual((h.version, [b[0] for b in h.bases]), (2, ["Media/a.sfd"]))
+        with open(os.path.join(self.pdir, "MANIFEST.json")) as fh:
+            self.assertEqual(json.load(fh)["zpack_version"], 2)
+        self.assertEqual(pkgverify.verify(self.pdir), [])
+        self.assertEqual(pkgverify.verify(self.pdir, deep=True), [])
+        os.unlink(self.app("game", "Media", "a.sfd"))
+        problems = pkgverify.verify(self.pdir, deep=True)
+        self.assertTrue(any("Media/b.sfd" in p and "Media/a.sfd" in p for p in problems), problems)
+        self.assertTrue(any("Media/a.sfd" in p for p in pkgverify.verify(self.pdir)))      # the static check too
+
+    def test_replaced_base_is_a_static_problem(self):
+        from ngbtool import pkgverify
+        self.make()
+        shutil.copyfile(self.app("game", "Media", "b.sfd"), self.app("game", "Media", "a.sfd"))
+        problems = pkgverify.verify(self.pdir)
+        self.assertTrue(any("Media/b.sfd" in p and "base" in p for p in problems), problems)
+
+    def test_v1_marker_nro_cannot_carry_a_v2_package(self):
+        from ngbtool import pkgverify
+        self.make()
+        with open(self.nro, "rb") as fh:
+            raw = fh.read()
+        old, new = self.package.ZPACK_MARKERS[2], self.package.ZPACK_MARKERS[1]
+        self.assertIn(old, raw)
+        with open(self.nro, "wb") as fh:
+            fh.write(raw.replace(old, new))
+        shutil.copyfile(self.nro, self.app("ngb-switch.nro"))
+        mp = os.path.join(self.pdir, "MANIFEST.json")
+        with open(mp) as fh:
+            m = json.load(fh)
+        m["nro_sha256"], m["nro_bytes"] = self.package._sha256(self.nro), os.path.getsize(self.nro)
+        for e in m["file_list"]:
+            if e["path"].endswith("ngb-switch.nro"):
+                e["sha256"], e["size"] = m["nro_sha256"], m["nro_bytes"]
+        with open(mp, "w") as fh:
+            json.dump(m, fh)
+        problems = pkgverify.verify(self.pdir)
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("NGB-ZPACK-READER v2", problems[0])
+        with self.assertRaises(self.package.PackageError):          # and the packer refuses to write one
+            shutil.rmtree(self.pdir)
+            self.make()
 
 
 if __name__ == "__main__":

@@ -93,9 +93,9 @@ if(ZSTD_INCLUDE_DIR AND ZSTD_LIBRARY)
   target_compile_definitions(kshim_archive_vfs_test PRIVATE NGB_TEST_NAME="archive_vfs")
   target_link_libraries(kshim_archive_vfs_test PRIVATE ngb_kshim_zpack Threads::Threads)
   add_test(NAME kshim_archive_vfs COMMAND kshim_archive_vfs_test)
-  # ADR 0034 (zpack v2) acceptance skeleton: lists its pending cases until step 4 adds -DNGB_ZPACK_V2_TESTS=1.
+  # ADR 0034 (zpack v2) reference and duplicate blocks.
   add_executable(kshim_zpack_v2_test tests/kshim/test_zpack_v2.cpp)
-  target_compile_definitions(kshim_zpack_v2_test PRIVATE NGB_TEST_NAME="zpack_v2")
+  target_compile_definitions(kshim_zpack_v2_test PRIVATE NGB_TEST_NAME="zpack_v2" NGB_ZPACK_V2_TESTS=1)
   target_link_libraries(kshim_zpack_v2_test PRIVATE ngb_kshim_zpack Threads::Threads)
   add_test(NAME kshim_zpack_v2 COMMAND kshim_zpack_v2_test)
   add_executable(bench_zpack tests/kshim/bench_zpack.cpp)

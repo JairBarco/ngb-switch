@@ -43,6 +43,9 @@ BAD_CHARS = set('<>:"|?*\\') | {chr(c) for c in range(32)}
 # copy (default), link (hard links), skip, compress (opt-in: one zpack container per file, ADR 0020; the default
 # stays copy until the decoder is measured on the console).
 GAME_MODES = ("copy", "link", "skip", "compress")
+# zpack container version `--game-files compress` writes (ADR 0034). 1 until every gate of the ADR has passed.
+ZPACK_DEFAULT_VERSION = 1
+ZPACK_VERSIONS = (1, 2)
 
 
 class PackageError(RuntimeError):
@@ -139,13 +142,14 @@ See docs/USER_GUIDE.md in the ngb-switch repository for troubleshooting.
 
 def assemble(work_dir: str, nro: Optional[str] = None, game_files: Optional[str] = None,
              game_mode: str = "copy", provenance: Optional[dict] = None, cache_dir: Optional[str] = None,
-             offline: bool = False, log=None) -> Report:
+             offline: bool = False, log=None, zpack_version: Optional[int] = None) -> Report:
     """Build `<work_dir>/dist/` atomically from stage outputs. game_mode: one of GAME_MODES.
 
     compress writes each game file as a zpack container under the same name (tools/ngbtool/zpack.py); cache_dir and
     offline only matter when no zstd encoder is installed and zpack has to make its hash-locked virtualenv."""
     if game_mode not in GAME_MODES:
         raise PackageError("game_mode must be one of %s" % ", ".join(GAME_MODES))
+    zpack_version = check_zpack_version(zpack_version)
     work_dir = paths.require_outside_repo(work_dir, "the package output")
     if game_mode == "compress":  # the zpack virtualenv, if one is needed, must not land in a git work tree
         cache_dir = paths.require_outside_repo(cache_dir or paths.default_cache_dir(), "the zpack cache")
@@ -154,6 +158,9 @@ def assemble(work_dir: str, nro: Optional[str] = None, game_files: Optional[str]
     if not os.path.isfile(nro):
         raise PackageError("no %s at %s: the Switch build (stage switch-build) has not produced it yet" % (NRO_NAME, nro))
     check_nro(nro)
+    if game_mode == "compress" and zpack_version > 1 and not nro_reads_zpack(nro, zpack_version):
+        raise PackageError("this %s has no %s marker: its reader cannot read zpack version %d; rebuild it"
+                           % (NRO_NAME, ZPACK_MARKERS[zpack_version].decode(), zpack_version))
     if game_mode != "skip":
         if not os.path.isfile(os.path.join(game_files, "default.xbe")):
             raise PackageError("no default.xbe in %s: run the extract stage first, or pass --game-files skip and "
@@ -180,7 +187,7 @@ def assemble(work_dir: str, nro: Optional[str] = None, game_files: Optional[str]
         if game_mode == "compress":
             try:
                 packed = zpack.pack_tree_any(game_files, game_dst, cache_dir,
-                                             offline=offline, log=log or (lambda m: None))
+                                             offline=offline, log=log or (lambda m: None), version=zpack_version)
             except zpack.ZpackError as e:
                 raise PackageError("compressing the game files failed: %s" % e)
             rep.files += packed["files"]
@@ -205,6 +212,7 @@ def assemble(work_dir: str, nro: Optional[str] = None, game_files: Optional[str]
             "nro_sha256": _sha256(nro),
             "nro_bytes": os.path.getsize(nro),
             "game_files": game_mode,
+            "zpack_version": zpack_version if game_mode == "compress" else None,
             "game_compression": packed,
             "files": rep.files,
             "bytes": rep.bytes,
@@ -251,19 +259,33 @@ SETTINGS_NAME = "settings.toml"
 # Paths below switch-sd/switch/ngb-switch that the NRO resolves (src/platform/path_map.cpp: D: -> game, E: -> saves,
 # X/Y/Z/C and P0 -> cache; src/switch/main.cpp and boot: settings.toml and logs/ next to the NRO). tools/tests pins them.
 REQUIRED_DIRS = ("game", "saves", "cache", "logs")
-ZPACK_MARKER = b"NGB-ZPACK-READER v1"   # src/recomp_rt/rt_boot.cpp, game NRO built with NGB_HAVE_ZPACK=1
+# src/recomp_rt/rt_boot.cpp, game NRO built with NGB_HAVE_ZSTD. A v2 reader reads v1 containers too, so a v1 package
+# accepts either marker; a v2 package needs the v2 one (ADR 0034 section 4).
+ZPACK_MARKERS = {1: b"NGB-ZPACK-READER v1", 2: b"NGB-ZPACK-READER v2"}
+ZPACK_MARKER = ZPACK_MARKERS[2]         # what the current rt_boot.cpp carries
 DEFAULT_SETTINGS = os.path.join(paths.REPO_ROOT, "src", "settings", "default_settings.toml")
 RAW_GAME_FILES = ("default.xbe",)        # read outside the VFS on the console: never packed
 
 
-def nro_reads_zpack(path: str) -> bool:
-    """True when the .nro carries the zpack reader (the marker string), so a compressed game/ will load."""
+def check_zpack_version(version: Optional[int]) -> int:
+    v = ZPACK_DEFAULT_VERSION if version is None else version
+    if v not in ZPACK_VERSIONS:
+        raise PackageError("zpack version must be one of %s, not %r" % (", ".join(map(str, ZPACK_VERSIONS)), version))
+    return v
+
+
+def nro_reads_zpack(path: str, version: int = 1) -> bool:
+    """True when the .nro carries a zpack reader that reads containers of `version` (the marker string), so a
+    compressed game/ will load."""
+    wanted = [m for v, m in ZPACK_MARKERS.items() if v >= version]
+    keep = max(len(m) for m in wanted) - 1
     tail = b""
     with open(path, "rb") as fh:
         for chunk in iter(lambda: fh.read(1 << 20), b""):
-            if ZPACK_MARKER in tail + chunk:
+            window = tail + chunk
+            if any(m in window for m in wanted):
                 return True
-            tail = chunk[-(len(ZPACK_MARKER) - 1):]
+            tail = chunk[-keep:]
     return False
 
 
@@ -378,10 +400,12 @@ def _check_owned(package_dir: str) -> None:
 
 def assemble_console(package_dir: str, nro: str, game_files: str, compress: bool = True,
                      provenance: Optional[dict] = None, cache_dir: Optional[str] = None, offline: bool = False,
-                     settings_template: str = DEFAULT_SETTINGS, log=None, forwarder=None) -> ConsoleReport:
+                     settings_template: str = DEFAULT_SETTINGS, log=None, forwarder=None,
+                     zpack_version: Optional[int] = None) -> ConsoleReport:
     """Write the console package into package_dir (outside any git work tree). compress=True packs game/ with zpack
     when the NRO can read it; an NRO without the zpack reader gets plain copies and a warning."""
     log = log or (lambda m: None)
+    zpack_version = check_zpack_version(zpack_version)
     package_dir = paths.require_outside_repo(package_dir, "--package-dir")
     if not os.path.isfile(nro):
         raise PackageError("no %s at %s: build it first (`ngb build`, stage switch-build)" % (NRO_NAME, nro))
@@ -398,6 +422,9 @@ def assemble_console(package_dir: str, nro: str, game_files: str, compress: bool
     if not os.path.isfile(settings_template):
         raise PackageError("the default settings file %s is missing from this checkout" % settings_template)
     warnings: List[str] = []
+    if compress and zpack_version > 1 and not nro_reads_zpack(nro, zpack_version):
+        raise PackageError("this %s has no %s marker: its reader cannot read zpack version %d; rebuild it with "
+                           "`ngb build --from switch-build`" % (NRO_NAME, ZPACK_MARKERS[zpack_version].decode(), zpack_version))
     if compress and not nro_reads_zpack(nro):
         warnings.append("warning: this ngb-switch.nro has no zpack reader (built before it, or not a game build), so "
                         "game/ is copied uncompressed; rebuild with `ngb build --from switch-build` to compress")
@@ -425,7 +452,7 @@ def assemble_console(package_dir: str, nro: str, game_files: str, compress: bool
         if compress:
             try:
                 packed = zpack.pack_tree_any(game_files, game_dst, cache_dir, offline=offline, log=log,
-                                             keep_raw=RAW_GAME_FILES)
+                                             keep_raw=RAW_GAME_FILES, version=zpack_version)
             except zpack.ZpackError as e:
                 raise PackageError("compressing the game files failed: %s" % e)
             rep.game_files = packed["files"]
@@ -475,6 +502,7 @@ def assemble_console(package_dir: str, nro: str, game_files: str, compress: bool
             "nro_sha256": nro_sha,
             "nro_bytes": rep.nro_bytes,
             "game_files": "zpack" if compress else "copy",
+            "zpack_version": zpack_version if compress else None,
             "game_compression": packed,
             "game_file_count": rep.game_files,
             "game_original_bytes": rep.game_original_bytes,

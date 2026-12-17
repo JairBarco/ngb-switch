@@ -41,10 +41,10 @@ $(BUILD)/test_archive_vfs: $(T)/test_archive_vfs.cpp $(T)/zpack_writer.hpp $(BUI
 	$(CXX) $(CXXFLAGS) $(ZSTD_CFLAGS) -DNGB_TEST_NAME='"archive_vfs"' -I. $< $(BUILD)/obj/zpack_vfs.o \
 	    $(BUILD)/libngbkshim.a $(ZSTD_LIBS) -pthread -o $@
 
-# ADR 0034 (zpack v2) acceptance skeleton: lists its pending cases until step 4 adds -DNGB_ZPACK_V2_TESTS=1.
+# ADR 0034 (zpack v2): reference and duplicate blocks.
 $(BUILD)/test_zpack_v2: $(T)/test_zpack_v2.cpp $(T)/zpack_writer.hpp $(BUILD)/obj/zpack_vfs.o $(BUILD)/libngbkshim.a \
                         $(T)/kshim_test.hpp $(LIB_HDR)
-	$(CXX) $(CXXFLAGS) $(ZSTD_CFLAGS) -DNGB_TEST_NAME='"zpack_v2"' -I. $< $(BUILD)/obj/zpack_vfs.o \
+	$(CXX) $(CXXFLAGS) $(ZSTD_CFLAGS) -DNGB_TEST_NAME='"zpack_v2"' -DNGB_ZPACK_V2_TESTS=1 -I. $< $(BUILD)/obj/zpack_vfs.o \
 	    $(BUILD)/libngbkshim.a $(ZSTD_LIBS) -pthread -o $@
 
 # Host dry run of a console package (`ngb package --verify --dry-run`): the kernel's file layer over ZpackVfs over the

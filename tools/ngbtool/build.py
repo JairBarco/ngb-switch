@@ -76,6 +76,7 @@ class Options:
     annotations_root: str = os.environ.get("NGB_ANNOTATIONS_ROOT") or os.path.join(paths.REPO_ROOT, "annotations")
     switch_src: str = paths.REPO_ROOT
     game_files_mode: str = "copy"
+    zpack_version: Optional[int] = None   # --zpack-version; None = package.ZPACK_DEFAULT_VERSION
     nro: Optional[str] = None
     icon: Optional[str] = None      # --icon / NGB_ICON: local JPEG for the game NRO (default: assets/icon/ngb-icon.jpg)
     vulkan: Optional[bool] = None   # --vulkan / --no-vulkan; None = NGB_VULKAN or auto (switchbuild.plan_vulkan)
@@ -676,12 +677,14 @@ def run_switch(ctx):
 def fp_package(ctx):
     nro = ctx.o.nro or ctx.path("build", package.NRO_NAME)
     return {"nro": _file_id(nro) if os.path.isfile(nro) else None, "mode": ctx.o.game_files_mode,
+            "zpack_version": ctx.o.zpack_version,
             "game_files": ctx.outputs("extract").get("game_files")}
 
 
 def run_package(ctx):
     rep = package.assemble(ctx.out, nro=ctx.o.nro, game_files=ctx.outputs("extract").get("game_files"),
                            game_mode=ctx.o.game_files_mode, offline=ctx.o.offline, log=lambda m: ctx.log("  " + m),
+                           zpack_version=ctx.o.zpack_version,
                            cache_dir=ctx.o.cache or paths.default_cache_dir(ctx.o.env),
                            provenance={"input_sha256": ctx.outputs("verify").get("sha256"),
                                        "accepted_unknown": ctx.outputs("verify").get("accepted_unknown"),

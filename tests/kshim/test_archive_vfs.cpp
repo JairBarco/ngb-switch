@@ -180,6 +180,36 @@ TEST(zpack_container_inside_archive) {
     CHECK(read_all(z, p, 131000, 3000) == data.substr(131000, 3000));
 }
 
+// ADR 0034 3.7: a v2 variant and its base stored as two NGBA entries; the base path in the variant's base table is
+// resolved through the archive index (case-insensitively), PosixVfs -> ArchiveVfs -> ZpackVfs.
+TEST(archive_vfs_serves_v2_with_base_in_archive) {
+    Dir d;
+    std::string base, var;
+    for (uint32_t k = 0; k < 4 * 64; ++k) {  // a "movie" and its variant: every 4th 2 KiB pack differs
+        const std::string v = zt::synth(2048, 'r', 1000 + k);
+        base += k % 4 == 3 ? zt::synth(2048, 'r', 5000 + k) : v;
+        var += k % 4 == 3 ? zt::synth(2048, 'r', 9000 + k) : v;
+    }
+    const auto c = zt::pack_v2({{"movie/a.sfd", base}, {"movie/b.sfd", var}});
+    std::vector<Item> items = {{"default.xbe", "XBEH-synthetic", false},
+                               {"Movie/A.SFD", c.at("movie/a.sfd"), true},
+                               {"Movie/b.sfd", c.at("movie/b.sfd"), true}};
+    d.put_parts(build_stream(items, 4096), 4096);
+    PosixVfs posix;
+    ArchiveVfs a(posix, d.path + "/game");
+    CHECK(a.open_archive(d.path).empty());
+    Diag diag;
+    diag.sink = [](Sev, const std::string&) {};
+    ZpackVfs z(a, {d.path + "/game"}, 8, &diag);
+    const std::string g = d.path + "/game/";
+    VfsStat st;
+    CHECK(z.stat(g + "movie/b.sfd", st) == VfsError::Ok && st.size == var.size());
+    CHECK(read_all(z, g + "movie/b.sfd", 0, uint32_t(var.size())) == var);
+    CHECK(read_all(z, g + "movie/a.sfd", 0, uint32_t(base.size())) == base);
+    CHECK(z.stats().ref_decodes > 0);
+    CHECK(z.stats().errors == 0);
+}
+
 TEST(kernel_file_layer_reads_archive) {
     Dir d;
     const auto items = sample();

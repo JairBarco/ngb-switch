@@ -206,7 +206,8 @@ def _build_opts(a) -> "build.Options":
                          from_stage=a.from_stage, until=a.until, only=a.only, hashes=a.hashes, lock=a.lock,
                          source=a.source, cache=a.cache,
                          offline=a.offline or os.environ.get("NGB_OFFLINE") == "1", archive=a.archive,
-                         game_files_mode=getattr(a, "game_files", "copy"), nro=a.nro, vulkan=a.vulkan, icon=getattr(a, "icon", None))
+                         game_files_mode=getattr(a, "game_files", "copy"),
+                         zpack_version=getattr(a, "zpack_version", None), nro=a.nro, vulkan=a.vulkan, icon=getattr(a, "icon", None))
 
 
 def cmd_build(a) -> int:
@@ -219,7 +220,7 @@ def cmd_install(a) -> int:
         print("error: --package-dir (or NGB_PACKAGE_DIR) is required: a folder outside any repository", file=sys.stderr)
         return build.EXIT_USAGE
     return install.run(_build_opts(a), pdir, compress=not a.no_compress, forwarder=a.forwarder, prod_keys=a.prod_keys,
-                       nsp_icon=a.nsp_icon)
+                       nsp_icon=a.nsp_icon, zpack_version=getattr(a, "zpack_version", None))
 
 
 def cmd_package(a) -> int:
@@ -236,7 +237,7 @@ def cmd_package(a) -> int:
     if pdir:
         return install.write_package(out, pdir, compress=not a.no_compress, nro=a.nro, game_files=a.game_files_dir,
                                      offline=os.environ.get("NGB_OFFLINE") == "1", forwarder=a.forwarder,
-                                     prod_keys=a.prod_keys, nsp_icon=a.nsp_icon)
+                                     prod_keys=a.prod_keys, nsp_icon=a.nsp_icon, zpack_version=a.zpack_version)
     if a.forwarder:
         print("error: --forwarder applies to --package-dir", file=sys.stderr)
         return build.EXIT_USAGE
@@ -246,7 +247,7 @@ def cmd_package(a) -> int:
     a.out = out
     try:
         rep = package.assemble(a.out, nro=a.nro, game_files=a.game_files_dir, game_mode=a.game_files,
-                               offline=os.environ.get("NGB_OFFLINE") == "1", log=print)
+                               offline=os.environ.get("NGB_OFFLINE") == "1", log=print, zpack_version=a.zpack_version)
     except paths.OutsideRepoError as e:
         print("refused: %s" % e, file=sys.stderr)
         return build.EXIT_REFUSED
@@ -356,6 +357,10 @@ def build_parser() -> argparse.ArgumentParser:
     add_build_args(s, stages=False)
     s.add_argument("--package-dir", help="where the console package goes (default: $NGB_PACKAGE_DIR)")
     s.add_argument("--no-compress", action="store_true", help="copy the game files as they are (no zpack)")
+    s.add_argument("--zpack-version", type=int, choices=package.ZPACK_VERSIONS, default=None,
+                   help="zpack container version written by --game-files compress (default: %d; 2 = reference "
+                        "blocks that name blocks of other files, ADR 0034, needs an NRO with the v2 reader)"
+                        % package.ZPACK_DEFAULT_VERSION)
     s.add_argument("--forwarder", action="store_true",
                    help="also build the home-menu forwarder ngb-switch.nsp (needs your prod.keys; without them the "
                         "inputs are cached, one warning is printed and the NSP is skipped)")
@@ -373,6 +378,10 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--game-files", choices=package.GAME_MODES, default="copy",
                    help="how package puts your disc files into the SD folder (default: copy; compress is opt-in, "
                         "ADR 0020)")
+    s.add_argument("--zpack-version", type=int, choices=package.ZPACK_VERSIONS, default=None,
+                   help="zpack container version written by --game-files compress (default: %d; 2 = reference "
+                        "blocks that name blocks of other files, ADR 0034, needs an NRO with the v2 reader)"
+                        % package.ZPACK_DEFAULT_VERSION)
     s.set_defaults(func=cmd_build)
 
     s = sub.add_parser("package", help="assemble the SD-card folder from the build outputs",
@@ -394,6 +403,10 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--nro", help="the .nro to package (default: <out>/build/ngb-switch.nro)")
     s.add_argument("--game-files-dir", help="extracted disc folder (default: <out>/game_files)")
     s.add_argument("--game-files", choices=package.GAME_MODES, default="copy")
+    s.add_argument("--zpack-version", type=int, choices=package.ZPACK_VERSIONS, default=None,
+                   help="zpack container version written by --game-files compress (default: %d; 2 = reference "
+                        "blocks that name blocks of other files, ADR 0034, needs an NRO with the v2 reader)"
+                        % package.ZPACK_DEFAULT_VERSION)
     s.add_argument("--forwarder", action="store_true",
                    help="also build the home-menu forwarder ngb-switch.nsp (needs your prod.keys; without them the "
                         "inputs are cached, one warning is printed and the NSP is skipped)")
