@@ -11,6 +11,9 @@ extern "C" {
 // Blocks: the game NRO runs it on its own thread while the main thread presents (src/switch/boot/main.cpp).
 int ngb_boot_runtime_init(const char* argv0, char* status, size_t size);
 void ngb_boot_runtime_exit(void);
+// Asks the running guest to stop at its next dispatch (user quit during or after the boot); safe from any thread, a no-op
+// when no run is active. The caller still bounds its wait for the boot thread: a guest stuck inside a service ignores it.
+void ngb_boot_request_stop(void);
 // XC_LANGUAGE (1..9) the game reads at boot; call before ngb_boot_runtime_init. Default 1 (English).
 void ngb_boot_set_xbox_language(unsigned id);
 
