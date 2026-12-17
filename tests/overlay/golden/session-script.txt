@@ -1,43 +1,43 @@
 -- open the overlay with the reserved chord
-hold 100 minus+r           open=1 page=Graphics focus="Editing profile" pending=0 dirty=0 applies=0 saves=0 game=0x0 paused=1
-hold 100 -                 open=1 page=Graphics focus="Editing profile" pending=0 dirty=0 applies=0 saves=0 game=0x0 paused=1
+hold 640 minus+r           open=1 page=Graphics focus="Editing profile" pending=0 dirty=0 applies=0 saves=0 game=0x880 paused=1
+hold 100 -                 open=1 page=Graphics focus="Editing profile" pending=0 dirty=0 applies=0 saves=0 game=0x880 paused=1
 -- Graphics page (the quality preset row sits above Resolution): Aniso 4x -> 8x (applied at once), Shadows medium -> low (waits for a scene change), Bloom off, MSAA 2x (applied at once)
-tap down                   open=1 page=Graphics focus="Quality preset" pending=0 dirty=0 applies=0 saves=0 game=0x0 paused=1
-tap down                   open=1 page=Graphics focus="Resolution" pending=0 dirty=0 applies=0 saves=0 game=0x0 paused=1
-tap down                   open=1 page=Graphics focus="Anisotropic filtering" pending=0 dirty=0 applies=0 saves=0 game=0x0 paused=1
-tap right                  open=1 page=Graphics focus="Anisotropic filtering" pending=0 dirty=1 applies=1 saves=0 game=0x0 paused=1
-tap down                   open=1 page=Graphics focus="Shadows" pending=0 dirty=1 applies=1 saves=0 game=0x0 paused=1
-tap left                   open=1 page=Graphics focus="Shadows" pending=1 dirty=1 applies=1 saves=0 game=0x0 paused=1
-tap down                   open=1 page=Graphics focus="Bloom" pending=1 dirty=1 applies=1 saves=0 game=0x0 paused=1
-tap a                      open=1 page=Graphics focus="Bloom" pending=1 dirty=1 applies=2 saves=0 game=0x0 paused=1
-tap down                   open=1 page=Graphics focus="Post-processing" pending=1 dirty=1 applies=2 saves=0 game=0x0 paused=1
-tap down                   open=1 page=Graphics focus="Widescreen 16:9" pending=1 dirty=1 applies=2 saves=0 game=0x0 paused=1
-tap down                   open=1 page=Graphics focus="Anti-aliasing (MSAA)" pending=1 dirty=1 applies=2 saves=0 game=0x0 paused=1
-tap right                  open=1 page=Graphics focus="Anti-aliasing (MSAA)" pending=1 dirty=1 applies=3 saves=0 game=0x0 paused=1
+tap down                   open=1 page=Graphics focus="Quality preset" pending=0 dirty=0 applies=0 saves=0 game=0x880 paused=1
+tap down                   open=1 page=Graphics focus="Resolution" pending=0 dirty=0 applies=0 saves=0 game=0x880 paused=1
+tap down                   open=1 page=Graphics focus="Anisotropic filtering" pending=0 dirty=0 applies=0 saves=0 game=0x880 paused=1
+tap right                  open=1 page=Graphics focus="Anisotropic filtering" pending=0 dirty=1 applies=1 saves=0 game=0x880 paused=1
+tap down                   open=1 page=Graphics focus="Shadows" pending=0 dirty=1 applies=1 saves=0 game=0x880 paused=1
+tap left                   open=1 page=Graphics focus="Shadows" pending=1 dirty=1 applies=1 saves=0 game=0x880 paused=1
+tap down                   open=1 page=Graphics focus="Bloom" pending=1 dirty=1 applies=1 saves=0 game=0x880 paused=1
+tap a                      open=1 page=Graphics focus="Bloom" pending=1 dirty=1 applies=2 saves=0 game=0x880 paused=1
+tap down                   open=1 page=Graphics focus="Post-processing" pending=1 dirty=1 applies=2 saves=0 game=0x880 paused=1
+tap down                   open=1 page=Graphics focus="Widescreen 16:9" pending=1 dirty=1 applies=2 saves=0 game=0x880 paused=1
+tap down                   open=1 page=Graphics focus="Anti-aliasing (MSAA)" pending=1 dirty=1 applies=2 saves=0 game=0x880 paused=1
+tap right                  open=1 page=Graphics focus="Anti-aliasing (MSAA)" pending=1 dirty=1 applies=3 saves=0 game=0x880 paused=1
 -- Performance page: frame-rate mode stays, V-Sync off, then keep it in the 10 s dialog
-tap zr                     open=1 page=Performance focus="Editing profile" pending=1 dirty=1 applies=3 saves=0 game=0x0 paused=1
-tap down                   open=1 page=Performance focus="Frame rate mode" pending=1 dirty=1 applies=3 saves=0 game=0x0 paused=1
-tap down                   open=1 page=Performance focus="V-Sync" pending=1 dirty=1 applies=3 saves=0 game=0x0 paused=1
-tap a                      open=1 page=Performance focus="V-Sync" pending=1 dirty=1 applies=4 saves=0 game=0x0 paused=1
-tap a                      open=1 page=Performance focus="V-Sync" pending=1 dirty=1 applies=4 saves=0 game=0x0 paused=1
+tap zr                     open=1 page=Performance focus="Editing profile" pending=1 dirty=1 applies=3 saves=0 game=0x880 paused=1
+tap down                   open=1 page=Performance focus="Frame rate mode" pending=1 dirty=1 applies=3 saves=0 game=0x880 paused=1
+tap down                   open=1 page=Performance focus="V-Sync" pending=1 dirty=1 applies=3 saves=0 game=0x880 paused=1
+tap a                      open=1 page=Performance focus="V-Sync" pending=1 dirty=1 applies=4 saves=0 game=0x880 paused=1
+tap a                      open=1 page=Performance focus="V-Sync" pending=1 dirty=1 applies=4 saves=0 game=0x880 paused=1
 -- Input page: camera sensitivity 105, invert Y
-tap zr                     open=1 page=Input focus="Controller layout" pending=1 dirty=1 applies=4 saves=0 game=0x0 paused=1
-tap down                   open=1 page=Input focus="Left stick dead zone" pending=1 dirty=1 applies=4 saves=0 game=0x0 paused=1
-tap down                   open=1 page=Input focus="Right stick dead zone" pending=1 dirty=1 applies=4 saves=0 game=0x0 paused=1
-tap down                   open=1 page=Input focus="Rumble strength" pending=1 dirty=1 applies=4 saves=0 game=0x0 paused=1
-tap down                   open=1 page=Input focus="Camera sensitivity" pending=1 dirty=1 applies=4 saves=0 game=0x0 paused=1
-tap right                  open=1 page=Input focus="Camera sensitivity" pending=1 dirty=1 applies=5 saves=0 game=0x0 paused=1
-tap down                   open=1 page=Input focus="Invert camera Y" pending=1 dirty=1 applies=5 saves=0 game=0x0 paused=1
-tap a                      open=1 page=Input focus="Invert camera Y" pending=1 dirty=1 applies=6 saves=0 game=0x0 paused=1
+tap zr                     open=1 page=Input focus="Controller layout" pending=1 dirty=1 applies=4 saves=0 game=0x880 paused=1
+tap down                   open=1 page=Input focus="Left stick dead zone" pending=1 dirty=1 applies=4 saves=0 game=0x880 paused=1
+tap down                   open=1 page=Input focus="Right stick dead zone" pending=1 dirty=1 applies=4 saves=0 game=0x880 paused=1
+tap down                   open=1 page=Input focus="Rumble strength" pending=1 dirty=1 applies=4 saves=0 game=0x880 paused=1
+tap down                   open=1 page=Input focus="Camera sensitivity" pending=1 dirty=1 applies=4 saves=0 game=0x880 paused=1
+tap right                  open=1 page=Input focus="Camera sensitivity" pending=1 dirty=1 applies=5 saves=0 game=0x880 paused=1
+tap down                   open=1 page=Input focus="Invert camera Y" pending=1 dirty=1 applies=5 saves=0 game=0x880 paused=1
+tap a                      open=1 page=Input focus="Invert camera Y" pending=1 dirty=1 applies=6 saves=0 game=0x880 paused=1
 -- General page: master volume 95
-tap zr                     open=1 page=General focus="Language" pending=1 dirty=1 applies=6 saves=0 game=0x0 paused=1
-tap down                   open=1 page=General focus="Game language" pending=1 dirty=1 applies=6 saves=0 game=0x0 paused=1
-tap down                   open=1 page=General focus="Profile in use" pending=1 dirty=1 applies=6 saves=0 game=0x0 paused=1
-tap down                   open=1 page=General focus="Master volume" pending=1 dirty=1 applies=6 saves=0 game=0x0 paused=1
-tap left                   open=1 page=General focus="Master volume" pending=1 dirty=1 applies=7 saves=0 game=0x0 paused=1
+tap zr                     open=1 page=General focus="Language" pending=1 dirty=1 applies=6 saves=0 game=0x880 paused=1
+tap down                   open=1 page=General focus="Game language" pending=1 dirty=1 applies=6 saves=0 game=0x880 paused=1
+tap down                   open=1 page=General focus="Profile in use" pending=1 dirty=1 applies=6 saves=0 game=0x880 paused=1
+tap down                   open=1 page=General focus="Master volume" pending=1 dirty=1 applies=6 saves=0 game=0x880 paused=1
+tap left                   open=1 page=General focus="Master volume" pending=1 dirty=1 applies=7 saves=0 game=0x880 paused=1
 -- Save page: Save to file
-tap zr                     open=1 page=Info focus="Console mode" pending=1 dirty=1 applies=7 saves=0 game=0x0 paused=1
-tap zr                     open=1 page=Save focus="Save to file" pending=1 dirty=1 applies=7 saves=0 game=0x0 paused=1
-tap a                      open=1 page=Save focus="Save to file" pending=1 dirty=0 applies=7 saves=1 game=0x0 paused=1
+tap zr                     open=1 page=Info focus="Console mode" pending=1 dirty=1 applies=7 saves=0 game=0x880 paused=1
+tap zr                     open=1 page=Save focus="Save to file" pending=1 dirty=1 applies=7 saves=0 game=0x880 paused=1
+tap a                      open=1 page=Save focus="Save to file" pending=1 dirty=0 applies=7 saves=1 game=0x880 paused=1
 -- close with B, the game sees nothing of it
-tap b                      open=0 page=Save focus="-" pending=1 dirty=0 applies=7 saves=1 game=0x0 paused=0
+tap b                      open=0 page=Save focus="-" pending=1 dirty=0 applies=7 saves=1 game=0x880 paused=0

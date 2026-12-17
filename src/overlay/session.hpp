@@ -12,6 +12,7 @@
 #include <string>
 
 #include "../platform/overclock.hpp"
+#include "../platform/quit_policy.hpp"
 #include "overlay.hpp"
 #include "pause.hpp"
 #include "raster.hpp"
@@ -30,6 +31,7 @@ struct SessionConfig {
     // profile except Off. Nothing is applied until the user picks a profile; the session restores stock on destruction.
     ngb::platform::IClockBackend* clock_backend = nullptr;
     int surface_w = 1280, surface_h = 720;
+    bool allow_exit = false;                     // the front end can quit: the menu offers "Exit to homebrew menu" and the quit holds work
     std::string build_id;                        // shown at the right of the menu footer ("ngb-switch 0.9.0-rc1 (abc1234)"); empty = none
 };
 
@@ -53,10 +55,14 @@ public:
     OverlayOutput update(int dt_ms, const PadFrame& in);
     // Console operation mode changed (dock/undock): the matching profile becomes the one in use.
     void set_mode(OperationMode m);
-    void set_surface(int w, int h) { ctl_->set_surface(w, h); }
+    void set_surface(int w, int h) { sw_ = w; sh_ = h; ctl_->set_surface(w, h); }
+    // Quitting (src/platform/quit_policy.hpp): never by a short '+'. The front end refreshes the boot context every pass and
+    // leaves its main loop once quit_reason() is not None. Always None when allow_exit is false.
+    void set_boot_context(const ngb::platform::BootContext& c) { boot_ctx_ = c; }
+    ngb::platform::QuitReason quit_reason() const { return quit_.reason(); }
     // Draws the overlay (performance meter + menu) over `frame`, in place.
     void compose(Image& frame) const;
-    void draw(DrawList& dl) const { ctl_->draw(dl); }
+    void draw(DrawList& dl) const { ctl_->draw(dl); draw_quit(dl, sw_, sh_); }
 
     // The console is leaving the foreground (sleep, HOME, exit request): clocks go back to stock and the menu shows Off.
     // Call it from the applet handling; the destructor does the same, and platform::overclock_emergency_restore covers crashes.
@@ -83,6 +89,11 @@ public:
 
 private:
     void sync_pause(bool want);
+    void draw_quit(DrawList& dl, int w, int h) const;
+    bool allow_exit_ = false;
+    int sw_ = 1280, sh_ = 720;
+    ngb::platform::QuitPolicy quit_;
+    ngb::platform::BootContext boot_ctx_;
     void sync_marker();
     std::string path_;
     OperationMode mode_;

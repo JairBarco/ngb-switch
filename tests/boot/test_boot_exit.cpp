@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// '+' quits at any time (rc3): the exit state machine with a mock pad and a mock clock, and the bounded waits that keep the
+// The exit state machine (rc3; rc4: '+' alone no longer quits, see tests/overlay/test_quit.cpp) with a mock pad and a mock clock, and the bounded waits that keep the
 // shutdown from hanging. Synthetic only.
 #define NGB_TEST_NAME "boot_exit"
 #include "../platform/check.hpp"
@@ -22,37 +22,34 @@ struct MockPad {
         return e;
     }
 };
-constexpr std::uint64_t kPlus = 1ull << 10, kA = 1;
+constexpr std::uint64_t kPlus = 1ull << 10;
 }  // namespace
 
-TEST(plus_requests_exit_once_in_any_boot_stage) {
+TEST(a_quit_request_starts_the_shutdown_once_in_any_boot_stage) {
     for (const char* stage : {"Start", "Files", "Kernel", "Graphics", "Audio", "GuestStart", "Done", "Failed"}) {
         ExitMachine m;
-        MockPad pad;
-        CHECK(!m.update(pad.edge(kA, kPlus), false, 100));
+        CHECK(!m.update(false, 100));
         CHECK(!m.requested());
-        CHECK(m.update(pad.edge(kPlus, kPlus), false, 200));
+        CHECK(m.update(true, 200));
         CHECK(m.requested() && m.phase() == ExitPhase::Requested);
-        CHECK(!m.update(true, false, 300));   // only once
-        CHECK(ExitMachine::log_detail(stage) == std::string("user + during ") + stage);
+        CHECK(!m.update(true, 300));   // only once
+        CHECK(ExitMachine::log_detail("hold-plus-minus", stage) == std::string("user quit (hold-plus-minus) during ") + stage);
     }
 }
 
-TEST(a_held_plus_is_one_press_and_the_open_menu_ignores_it) {
+TEST(a_plain_plus_press_never_asks_to_quit) {
+    // The loop feeds the machine QuitPolicy's verdict, never the raw button: a short '+' leaves it untouched.
     ExitMachine m;
     MockPad pad;
-    // Menu open: + is not a quit.
-    CHECK(!m.update(pad.edge(kPlus, kPlus), true, 10));
-    CHECK(!m.update(pad.edge(kPlus, kPlus), true, 20));   // still held, no new edge
-    CHECK(!m.requested());
-    CHECK(!m.update(pad.edge(0, kPlus), false, 30));
-    CHECK(m.update(pad.edge(kPlus, kPlus), false, 40));   // a new press with the menu closed
+    for (int i = 0; i < 100; ++i) CHECK(!m.update(false, 10u * i));
+    (void)pad.edge(kPlus, kPlus);
+    CHECK(!m.requested() && m.phase() == ExitPhase::Running);
 }
 
 TEST(the_hard_deadline_arms_only_after_a_request) {
     ExitMachine m;
     CHECK(!m.deadline_passed(1'000'000));
-    CHECK(m.update(true, false, 1000));
+    CHECK(m.update(true, 1000));
     CHECK(!m.deadline_passed(1000 + kHardDeadlineMs - 1));
     CHECK(m.deadline_passed(1000 + kHardDeadlineMs));
     m.finished();

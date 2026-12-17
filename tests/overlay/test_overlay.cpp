@@ -16,8 +16,15 @@ static void tap(OverlayController& o, std::uint64_t b, int dt = 16) {
     o.update(dt, pad(0));
 }
 
+// The chord opens the menu only after kChordHoldMs: hold it 640 ms (40 frames), returning the last verdict.
+static OverlayOutput hold_chord(OverlayController& o, std::uint64_t b) {
+    OverlayOutput out;
+    for (int i = 0; i < 40; ++i) out = o.update(16, pad(b));
+    return out;
+}
+
 static void open_menu(OverlayController& o) {
-    o.update(16, pad(kOverlayChord));
+    hold_chord(o, kOverlayChord);
     o.update(16, pad(0));
 }
 
@@ -26,6 +33,8 @@ TEST(chord_opens_and_closes_and_never_reaches_the_game) {
     OverlayOutput out = o.update(16, pad(SW_A));
     CHECK(!out.block_game_input && out.game_buttons == SW_A);
     out = o.update(16, pad(kOverlayChord | SW_A));
+    CHECK(!o.menu.is_open() && out.game_buttons == (kOverlayChord | SW_A));   // a brief chord is plain game input
+    out = hold_chord(o, kOverlayChord | SW_A);
     CHECK(o.menu.is_open());
     CHECK(out.block_game_input && out.game_buttons == 0 && out.want_pause);
     out = o.update(16, pad(kOverlayChord));
@@ -65,7 +74,7 @@ TEST(buttons_held_at_close_are_swallowed_until_released) {
 
 TEST(buttons_held_at_open_do_not_navigate) {
     OverlayController o(Settings(), OperationMode::Docked);
-    o.update(16, pad(kOverlayChord | SW_RIGHT));  // Right held with the chord: must not step the focused row
+    hold_chord(o, kOverlayChord | SW_RIGHT);      // Right held with the chord: must not step the focused row
     o.update(16, pad(SW_R | SW_RIGHT));           // Minus released first
     o.update(16, pad(SW_RIGHT));
     CHECK(o.menu.focus() == 0 && !o.menu.dirty());
@@ -82,7 +91,7 @@ TEST(chord_is_configurable_from_settings) {
     OverlayOutput out = o.update(16, pad(SW_MINUS | SW_R));  // the default no longer opens it
     CHECK(!o.menu.is_open() && out.game_buttons == (SW_MINUS | SW_R));
     o.update(16, pad(0));
-    out = o.update(16, pad(SW_L | SW_R | SW_RIGHT));
+    out = hold_chord(o, SW_L | SW_R | SW_RIGHT);
     CHECK(o.menu.is_open() && out.game_buttons == 0);
     // An invalid value falls back to the default instead of disabling the menu.
     Settings bad;

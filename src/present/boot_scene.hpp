@@ -56,7 +56,7 @@ bool splash_stalled(const BootInfo& info);
 float splash_progress(SplashStage s);                            // 0..1 for the bar
 // The splash goes away when the game has presented its first frame.
 bool splash_visible(SplashStage s, bool have_game_frame);
-constexpr const char* kSplashHint = "Minus+R: settings   +: quit";
+constexpr const char* kSplashHint = "Hold Minus+R: settings   Hold +: stop the boot";
 constexpr const char* kSplashTitle = "Ninja Gaiden Black (ngb-switch)";
 
 void build_boot(DrawList& dl, Extent e, const BootInfo& info);   // the full screen (steps, bar, elapsed, stall lines)

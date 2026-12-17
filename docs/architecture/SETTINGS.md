@@ -25,7 +25,7 @@ Global: `config_version`.
 
 `[general]`: `language` (string, "auto" or code), `profile_select` (auto|handheld|docked), `performance_overlay` (bool),
 `overlay_large_text` (bool, false), `overlay_high_contrast` (bool, false), optional `overlay_chord` (string, 2-4 distinct button
-names from plus minus l r zl zr a b x y lstick rstick up down left right joined by `+`, case and spaces ignored; empty or absent =
+names from plus minus l r zl zr a b x y lstick rstick up down left right joined by `+`, never `plus` and `minus` together (that pair is the hold-to-quit combo), case and spaces ignored; empty or absent =
 the default `minus+r`; written commented out while unset; invalid = default plus a warning), `hud` (bool, true; v4).
 
 v10 adds `[general]` `skip_intro` (bool, false): the game NRO presses Start twice at fixed guest times during the notice screens and the intro movie (src/platform/skip_intro.hpp, OPEN_QUESTIONS BOOT-SKIP). Migration 9 to 10 changes nothing (new key has a default).
@@ -106,7 +106,12 @@ settings will mostly not buy fps (feasibility research, unverified). Re-tune aft
 ## 6. In-game overlay menu (design)
 Implemented in `src/overlay/`: see [OVERLAY_MENU.md](OVERLAY_MENU.md) and [ADR 0016](../adr/0016-overlay-menu.md).
 - Opened with a chord (default Minus+R per decision ADR2-Q7; nfsmw-nx uses L+R+Right, which collides with Black/White on
-  L/R here; configurable with `[general] overlay_chord`), closed with B or the same chord. While open,
+  L/R here; configurable with `[general] overlay_chord`), closed with B or the same chord. Opening needs the chord held for
+  0.5 s (`kChordHoldMs`): with the default layouts Minus+R is Back+White, so a brief press stays game input and cannot pause
+  the game by accident; closing with the chord is immediate. Quitting is separate and deliberate (`src/platform/quit_policy.hpp`):
+  '+' alone is the game's Start and never quits; hold + and - for 3 s (countdown, release cancels); the menu's Save page has
+  "Exit to homebrew menu" (second A confirms); during the boot only, '+' held 2 s while the boot is stalled or the details
+  view is on and no game frame has been presented. The chord list is in docs/USER_GUIDE.md. While open,
   game input is blocked and the game is paused if the recompiled game exposes a pause hook (otherwise it keeps running).
 - Drawn by the platform presenter on top of the finished frame (not through the game renderer), using a bitmap font, so it
   works in menus, videos and loading screens. Touch input supported in handheld. Language: follows `general.language`.

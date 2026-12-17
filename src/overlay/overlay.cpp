@@ -39,7 +39,17 @@ OverlayOutput OverlayController::update(int dt, const PadFrame& in) {
     menu.set_headroom(menu.is_open() && hud.headroom_proven(frame_budget_ms(true)));
     const std::uint64_t cm = chord_mask();
     const bool chord = overlay_chord_held(in.buttons, cm);
-    const bool rising = chord && !chord_prev_;
+    // Closing is immediate (the menu already owns the pad); opening needs the chord held chord_hold_ms.
+    bool rising = false;
+    if (!chord) {
+        chord_held_ms_ = 0;
+        chord_fired_ = false;
+    } else {
+        chord_held_ms_ += dt;
+        if (menu.is_open()) rising = !chord_prev_;
+        else if (!chord_fired_ && chord_held_ms_ >= chord_hold_ms) rising = true;
+        if (rising) chord_fired_ = true;
+    }
     chord_prev_ = chord;
 
     if (rising) {
@@ -80,8 +90,10 @@ OverlayOutput OverlayController::update(int dt, const PadFrame& in) {
     OverlayOutput out;
     out.block_game_input = menu.is_open();
     out.want_pause = menu.is_open();
-    out.game_buttons = menu.is_open() ? 0 : (strip_overlay_chord(in.buttons, cm) & ~swallow_);
-    out.chord = cm;
+    // The chord is stripped from the game only once it is acting (menu open, or the hold completed and not yet released);
+    // before that a brief Minus+R is ordinary game input.
+    out.chord = (chord && (menu.is_open() || chord_fired_)) ? cm : 0;
+    out.game_buttons = menu.is_open() ? 0 : (strip_overlay_chord(in.buttons, out.chord) & ~swallow_);
     out.swallow = swallow_;
     return out;
 }

@@ -17,7 +17,8 @@ performance_overlay = false
 overlay_large_text = false
 overlay_high_contrast = false
 # overlay_chord: buttons held together to open the in-game menu (2-4 of: plus minus l r zl zr a b x y lstick
-#   rstick up down left right, joined by +). Leave it commented out for the default, minus+r.
+#   rstick up down left right, joined by +; not plus and minus together, that pair is the hold-to-quit combo). Holding it for
+#   0.5 s opens the menu. Leave it commented out for the default, minus+r.
 # overlay_chord = "minus+r"
 # hud: show the game's HUD (off is cosmetic only)
 hud = true

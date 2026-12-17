@@ -10,7 +10,7 @@ namespace ngb::overlay {
 
 static constexpr std::uint64_t kSkipChord = ngb::platform::SW_L | ngb::platform::SW_R | ngb::platform::SW_MINUS;
 
-Session::Session(const SessionConfig& cfg) : path_(cfg.settings_path), mode_(cfg.mode), pause_(cfg.pause) {
+Session::Session(const SessionConfig& cfg) : allow_exit_(cfg.allow_exit), sw_(cfg.surface_w), sh_(cfg.surface_h), path_(cfg.settings_path), mode_(cfg.mode), pause_(cfg.pause) {
     ngb::settings::LoadResult lr = ngb::settings::load_from_file(path_);
     diag_ = lr.diag;
     if (!lr.diag.ok()) {
@@ -62,6 +62,7 @@ Session::Session(const SessionConfig& cfg) : path_(cfg.settings_path), mode_(cfg
         sync_marker();
         return ok;
     };
+    if (allow_exit_) ctl_->menu.hooks.exit_request = [this] { quit_.request_menu_exit(); };
     ctl_->menu.hooks.save = [this](const Settings& s, std::string* err) {
         const bool ok = ngb::settings::save_to_file(path_, s, err);
         if (ok && on_saved) on_saved(path_);
@@ -120,6 +121,7 @@ void Session::sync_pause(bool want) {
 OverlayOutput Session::update(int dt_ms, const PadFrame& in) {
     if (!boot_done_ && (in.buttons & kSkipChord) == kSkipChord) boot_skip_ = true;   // held at boot: skip once
     OverlayOutput out = ctl_->update(dt_ms, in);
+    if (allow_exit_) quit_.update(in.buttons, dt_ms, boot_ctx_);
     // The controller can drop to Off by itself (a dock-change re-apply the console refused): the menu follows.
     if (oc_ && oc_->active() == ngb::settings::OverclockProfile::Off) ctl_->menu.overclock_released();
     sync_marker();
@@ -136,9 +138,24 @@ void Session::set_mode(OperationMode m) {
     if (on_apply) on_apply(applied(), resolved());
 }
 
+// The countdown for the two holds: a strip at the top centre, over everything else.
+void Session::draw_quit(DrawList& dl, int w, int h) const {
+    const ngb::platform::QuitCountdown q = quit_.countdown();
+    if (!q.show) return;
+    const Lang L = ctl_->menu.lang();
+    const std::string t = tr_fmt(L, q.boot_abort ? Str::BootAbort : Str::QuitCombo, {std::to_string(q.seconds)});
+    const int S = h >= 1000 ? 3 : 2;
+    const int pad = 4 * S;
+    const int bw = text_width(t, S) + 2 * pad, bh = kGlyphH * S + 2 * pad;
+    const int x = (w - bw) / 2, y = 12 * S;
+    dl.rect(x, y, bw, bh, ctl_->menu.high_contrast() ? rgba(0, 0, 0, 255) : rgba(10, 12, 18, 235));
+    dl.text(x + pad, y + pad, S, rgba(255, 220, 120), t);
+}
+
 void Session::compose(Image& frame) const {
     DrawList dl;
     ctl_->draw(dl, frame.w, frame.h);
+    draw_quit(dl, frame.w, frame.h);
     render(dl, frame);
 }
 

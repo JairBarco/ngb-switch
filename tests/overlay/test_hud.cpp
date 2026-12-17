@@ -102,6 +102,7 @@ TEST(enhanced_unlocks_in_the_menu_only_through_measured_headroom_and_never_by_it
     OverlayController o(s, st::OperationMode::Docked);
     o.menu.caps.two_tick = true;
     PadFrame p;
+    o.chord_hold_ms = 0;                                          // the hold is covered in test_quit.cpp
     p.buttons = ngb::platform::kOverlayChord;
     o.update(16, p);                                              // opens
     CHECK(o.menu.is_open() && !o.menu.headroom());
@@ -124,6 +125,7 @@ TEST(enhanced_gate_uses_the_60_fps_budget_even_when_the_profile_runs_at_30) {
     OverlayController o(s, st::OperationMode::Docked);
     o.menu.caps.two_tick = true;
     PadFrame p;
+    o.chord_hold_ms = 0;
     p.buttons = ngb::platform::kOverlayChord;
     o.update(16, p);
     p.buttons = 0;
@@ -150,7 +152,8 @@ TEST(reserved_chord_opens_the_menu_and_stays_hidden_for_every_layout) {
         const InputConfig cfg = input_config_from(o.menu.applied().input);
         PadFrame p;
         p.buttons = kOverlayChord | SW_A | SW_ZL;
-        OverlayOutput out = o.update(16, p);
+        OverlayOutput out;
+        for (int k = 0; k < 40; ++k) out = o.update(16, p);   // held 640 ms: the menu opens
         CHECK(o.menu.is_open() && out.block_game_input && out.game_buttons == 0);
         SwitchPadState sp;
         sp.buttons = out.game_buttons;

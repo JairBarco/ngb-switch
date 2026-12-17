@@ -658,18 +658,6 @@ int main(int argc, char** argv) {
         return console_fallback(argc, argv, version);
     }
     if (threaded) milestone("BOOT_THREAD", "started before display, renderer and audio");
-    // '+' during the overlap: the main loop below only runs once the services are up, so the pad is read between the
-    // steps. A quit seen here skips the steps still to come where it can and ends the first loop pass.
-    bool early_quit = false;
-    auto poll_early_quit = [&](const char* where) {
-        if (early_quit) return;
-        bool c = false;
-        const platform::SwitchPadState ps0 = pump.latest(20'000'000, &c);
-        if (ps0.buttons & platform::SW_PLUS) {
-            early_quit = true;
-            milestone("EXIT_EARLY", std::string("user + before ") + where + " guest_ms=" + std::to_string(ngb_boot_guest_ms()));
-        }
-    };
     auto services_failed = [&](const char* why) {   // the guest must never wait for a service that will not come
         ngb_boot_gate_unavailable(NGB_GATE_RENDERER);
         ngb_boot_gate_unavailable(NGB_GATE_AUDIO);
@@ -702,7 +690,6 @@ int main(int argc, char** argv) {
         boot_progress_stop();
         return 0;
     }
-    poll_early_quit("the renderer");
     // The renderer: its tap goes to the NV2A model; the guest picks it up at its first kick (ready gate), not when it
     // attaches guest RAM. A guest that already gave up waiting (30 s budget) is not handed a half-ready tap.
     boot_progress_tick("starting the renderer");
@@ -715,13 +702,9 @@ int main(int argc, char** argv) {
     } else {
         milestone("GATE_LATE", "renderer ready after the guest gave up waiting: not installed, the guest runs without it");
     }
-    poll_early_quit("audio");
     // Audio: the APU picks the voice tap up at its first voice-processor frame (ready gate).
     static GameAudio audio;   // static: the guest may report voices until the process exits
-    if (early_quit) {
-        ngb_boot_gate_unavailable(NGB_GATE_AUDIO);
-        milestone("AUDIO_SKIPPED", "user quit during the boot");
-    } else {
+    {
         boot_progress_set_background(BootStage::Audio, "starting audio");
         std::string how;
         const bool ok = audio.start(&how);
@@ -739,6 +722,7 @@ int main(int argc, char** argv) {
     sc.build_id = version;
     sc.settings_path = root + "/settings.toml";
     sc.mode = to_settings(mode);
+    sc.allow_exit = true;   // Exit entry in the menu, '+'+'-' hold, boot abort (src/platform/quit_policy.hpp); a short '+' never quits
     sc.surface_w = pres->extent().w;
     sc.surface_h = pres->extent().h;
     // The pause gate lives in boot_runtime.cpp; this adapter forwards to it through the C interface.
@@ -928,9 +912,10 @@ int main(int argc, char** argv) {
         diag_note(f.empty() ? std::string("FRAMES none yet") : f.substr(0, f.size() - 1));
         diag_log.flush();
     };
-    std::uint64_t prev_raw = 0;
+    bool game_frame_ever = false;   // latches on the first game frame; unlike have_game_frame it never resets (a path switch clears that one)
     boot::ExitMachine exit_sm;
     present::SplashStage exit_stage = present::SplashStage::Start;
+    platform::QuitReason exit_reason = platform::QuitReason::None;
     int rc = 0;
     // Boot progress from the presenter (boot_progress.h): guest counters polled once a second become ticks when they
     // move (files, threads, flips, pipelines; not kernel calls or vblanks, which move even in a wait loop); the first
@@ -1071,6 +1056,14 @@ int main(int argc, char** argv) {
         pf.buttons = ps.buttons;
         pf.lx = ps.lx;
         pf.ly = ps.ly;
+        {
+            // Quit policy: the boot context as of the previous pass (stalled watchdog, details view, first game frame).
+            platform::BootContext bc;
+            bc.have_game_frame = game_frame_ever;
+            bc.stalled = present::splash_stalled(bi);
+            bc.details_on = boot_ui.view() == present::BootView::Full;
+            session.set_boot_context(bc);
+        }
         const overlay::OverlayOutput out = session.update(dt, pf);
         if (session.menu().is_open() != was_open) {
             was_open = session.menu().is_open();
@@ -1128,13 +1121,13 @@ int main(int argc, char** argv) {
             milestone("EXIT", "reason=first-boot-setup-done");
             break;
         }
-        // '+' quits at any time, also during the boot: the raw pad (the game filter does not apply) and not while the menu is open.
-        const bool plus_down = early_quit || ((ps.buttons & platform::SW_PLUS) && !(prev_raw & platform::SW_PLUS));
-        prev_raw = ps.buttons;
-        if (exit_sm.update(plus_down, session.menu().is_open(), now_ms())) {
+        // Quitting is deliberate (quit_policy.hpp): the menu's Exit entry, '+' and '-' held 3 s, or '+' held 2 s on a stalled or
+        // detailed boot before the first game frame. A short '+' is the game's Start and never gets here.
+        if (exit_sm.update(session.quit_reason() != platform::QuitReason::None, now_ms())) {
             exit_stage = bi.stage;
-            milestone(ms::kExitRequested, "reason=button-plus");
-            milestone("EXIT", boot::ExitMachine::log_detail(present::splash_stage_name(exit_stage)));
+            exit_reason = session.quit_reason();
+            milestone(ms::kExitRequested, std::string("reason=") + platform::quit_reason_name(exit_reason));
+            milestone("EXIT", boot::ExitMachine::log_detail(platform::quit_reason_name(exit_reason), present::splash_stage_name(exit_stage)));
             break;
         }
 
@@ -1148,10 +1141,10 @@ int main(int argc, char** argv) {
             have_gpu_frame = true;
             milestone("FIRST_GAME_FRAME", std::to_string(gpu_frame.w) + "x" + std::to_string(gpu_frame.h) + " gpu");
         }
-        if (have_gpu_frame) have_game_frame = true;
+        if (have_gpu_frame) have_game_frame = game_frame_ever = true;
 #endif
         if (!gpu_path && frames.take(game_frame) && !have_game_frame) {
-            have_game_frame = true;
+            have_game_frame = game_frame_ever = true;
             milestone("FIRST_GAME_FRAME", std::to_string(game_frame.w) + "x" + std::to_string(game_frame.h));
         }
         if (have_game_frame && !oc_boot_done) {
@@ -1319,7 +1312,7 @@ int main(int argc, char** argv) {
     }
     diag_block("exit");
     diag_note("EXIT rc=" + std::to_string(rc) + " frames=" + std::to_string(pres->stats().frames) +
-              (exit_sm.requested() ? std::string(" ") + boot::ExitMachine::log_detail(present::splash_stage_name(exit_stage)) : std::string()));
+              (exit_sm.requested() ? std::string(" ") + boot::ExitMachine::log_detail(platform::quit_reason_name(exit_reason), present::splash_stage_name(exit_stage)) : std::string()));
     diag_log.flush();
     milestone("READY_GATES", "gpu_wait_ms=" + std::to_string(ngb_boot_gate_waited_ms(NGB_GATE_RENDERER)) + " audio_wait_ms=" +
                                  std::to_string(ngb_boot_gate_waited_ms(NGB_GATE_AUDIO)) + " gpu_gate=" +

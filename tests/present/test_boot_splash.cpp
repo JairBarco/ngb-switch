@@ -81,7 +81,7 @@ TEST(the_main_screen_has_no_debug_jargon) {
         CHECK(!any_contains(dl, "Booting"));
         CHECK(has(dl, kSplashTitle) && has(dl, "ngb-switch 0.9.0-rc3 (test)") && has(dl, kSplashHint));
         CHECK(has(dl, "Elapsed 1:23"));
-        CHECK(std::string(kSplashHint) == "Minus+R: settings   +: quit");
+        CHECK(std::string(kSplashHint) == "Hold Minus+R: settings   Hold +: stop the boot");
     }
 }
 

@@ -378,7 +378,7 @@ TEST(script_opens_edits_saves_and_the_file_reloads) {
     Menu& m = r.s->menu();
     CHECK(!m.is_open());
     CHECK(r.saves == 1 && exists(r.path));
-    CHECK(r.game_seen == 0);  // neither the chord, nor menu navigation, nor the B that closed it reached the game
+    CHECK(r.game_seen == (SW_MINUS | SW_R));  // only the chord itself, during its 0.5 s open hold (a brief press is game input); neither the chord (once open), nor menu navigation, nor the B that closed it reached the game
     CHECK(r.pause.requests == (std::vector<bool>{true, false}));
     // What was edited is what was saved.
     const std::string text = slurp(r.path);
@@ -410,7 +410,7 @@ TEST(a_corrupt_file_is_kept_aside_and_defaults_are_used) {
     for (const ItemView& i : r.s->menu().items(Page::Info)) shown |= i.label == "Config error";
     CHECK(shown);
     // Saving from here writes a fresh, valid file and leaves the .bad alone.
-    r.hold(48, SW_MINUS | SW_R); r.frame(0);
+    r.hold(640, SW_MINUS | SW_R); r.frame(0);
     r.s->menu().set_value(Field::Bloom, 0);
     r.s->menu().set_page(Page::Save);
     r.s->menu().set_focus(0);
@@ -474,7 +474,7 @@ TEST(pause_gate_parks_the_guest_thread_until_the_menu_closes) {
     std::thread guest([&] { while (!stop) { gate.service_point(); ++ticks; std::this_thread::yield(); } });
     PadFrame p;
     p.buttons = SW_MINUS | SW_R;
-    s.update(16, p);                       // chord: menu opens, pause requested
+    for (int i = 0; i < 40; ++i) s.update(16, p);   // chord held 640 ms: menu opens, pause requested
     CHECK(gate.paused() && gate.wait_parked(2000));
     const int frozen = ticks.load();
     std::this_thread::sleep_for(std::chrono::milliseconds(30));
@@ -493,7 +493,7 @@ TEST(pause_gate_parks_the_guest_thread_until_the_menu_closes) {
 
 TEST(a_closing_menu_with_a_pending_keep_dialog_stays_paused) {
     Rig r("keep");
-    r.hold(48, SW_MINUS | SW_R); r.frame(0);
+    r.hold(640, SW_MINUS | SW_R); r.frame(0);
     CHECK(r.s->menu().is_open() && r.s->pause_requested());
     r.s->menu().set_value(Field::ResPreset, 3);   // 1080p: risky, keep-or-revert dialog
     CHECK(r.s->menu().confirming());
