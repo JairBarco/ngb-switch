@@ -373,6 +373,27 @@ TEST(producer_drops_whole_frames_when_the_ring_is_full) {
     CHECK(cap.frames() == 128);
 }
 
+TEST(synchronous_mode_mixes_at_frame_end_with_no_thread) {
+    // Options::synchronous (the harness's --deterministic-capture): each frame is mixed on the producer at
+    // frame_end, so what reaches the sink is fixed by the time the producer returns; start() starts no thread.
+    Capture cap;
+    dev::ApuAudio::Options o;
+    o.synchronous = true;
+    o.block_frames = 64;
+    dev::ApuAudio a(&cap, o);
+    CHECK(a.start());
+    dev::ApuVoiceFrame f;
+    for (int i = 0; i < 3; ++i) {
+        a.frame_begin(-1);
+        a.voice(f);
+        a.frame_end();
+        CHECK(a.stats().frames_mixed == uint64_t(i + 1));
+    }
+    CHECK(cap.frames() == 64);  // one full 64-frame block flushed; the third frame waits for stop()
+    a.stop();
+    CHECK(cap.frames() == 96 && a.stats().frames_in == 3);
+}
+
 TEST(audio_thread_mixes_off_the_guest_thread_and_reports_cost) {
     // 32 voices (16 ADPCM, 16 PCM16) at assorted pitches through the real thread; reports ms per 5 ms block.
     platform::NullSink sink;

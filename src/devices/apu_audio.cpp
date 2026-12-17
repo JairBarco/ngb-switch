@@ -82,6 +82,7 @@ void ApuAudio::frame_end() {
     ring_[w_ & mask_].count = pending_;
     head_.store(w_ + 1 + pending_, std::memory_order_release);
     frames_in_.fetch_add(1, std::memory_order_relaxed);
+    if (opt_.synchronous) drain();
 }
 
 // ---- consumer (audio thread) -------------------------------------------------------------------------------------
@@ -149,6 +150,7 @@ void ApuAudio::run() {
 }
 
 bool ApuAudio::start() {
+    if (opt_.synchronous) return true;  // mixed in frame_end
     if (running_.load()) return true;
     running_.store(true, std::memory_order_release);
     thread_ = std::thread([this] { run(); });

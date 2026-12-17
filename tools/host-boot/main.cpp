@@ -331,6 +331,11 @@ int main(int argc, char** argv) {
     int64_t frames_from_ms = 0;
     std::string prewarm_from;  // --prewarm-from <recipes file>: pipeline recipes merged into the startup prewarm (local, game-derived)
     bool boot_times = false;  // --boot-times: stderr "[bt]" lines with the host epoch ms of the first vblank, flip and every 100th flip
+    // --deterministic-capture: the frame and audio captures become a function of the guest alone (equality A/Bs of
+    // codegen changes, e.g. the intro movie): the audio is mixed on the guest thread at each APU frame (it otherwise
+    // reads guest RAM from the audio thread whenever that runs) and a flip waits for the render thread without the
+    // 50 ms bound (it otherwise lets the guest overwrite texture memory the render thread has not read yet).
+    bool det_capture = false;
     unsigned overlay_chord_frame = 0;  // --overlay-chord-frame K: hold Minus+R from presented frame K (overlay check)
     std::string frames_dir = std::string(std::getenv("HOME") ? std::getenv("HOME") : "") + "/ngb-local/host-boot/frames";
     for (int i = 1; i < argc; ++i) {
@@ -358,6 +363,7 @@ int main(int argc, char** argv) {
         else if (a == "--frames-from-ms" && v) frames_from_ms = std::atoll(argv[++i]);
         else if (a == "--overlay-chord-frame" && v) overlay_chord_frame = static_cast<unsigned>(std::atoi(argv[++i]));
         else if (a == "--boot-times") boot_times = true;
+        else if (a == "--deterministic-capture") det_capture = true;
         else if (a == "--prewarm-from" && v) prewarm_from = argv[++i];
         else if (a == "--frames-dir" && v) frames_dir = argv[++i];
         else if (a == "--no-entry-checkpoints") o.entry_checkpoints = false;
@@ -427,7 +433,8 @@ int main(int argc, char** argv) {
                                  "[--log <file>] [--no-fault-handler] [--console-memory] [--crash-handler] [--dump va,...] "
                                  "[--frames N [--frames-dir <dir>] [--frames-from-ms T] [--overlay-chord-frame K]] [--sample-ms N] "
                                  "[--input-script <file>] [--timeline <file>] [--audio-wav <file>] [--audio-out] "
-                                 "[--audio-timeline <csv>] [--perf-window-ms N] [--pusher sync|async] [--prewarm-from <recipes file>]\n", argv[0]);
+                                 "[--audio-timeline <csv>] [--perf-window-ms N] [--pusher sync|async] [--prewarm-from <recipes file>] "
+                                 "[--deterministic-capture]\n", argv[0]);
             return 2;
         }
     }
@@ -462,7 +469,7 @@ int main(int argc, char** argv) {
         ngb::pgraph::HostFrames::Options fo;
         fo.dir = frames_dir;
         fo.every = frames_every;
-        fo.flip_wait_ms = 50;
+        fo.flip_wait_ms = det_capture ? 600000 : 50;
         fo.overlay_chord_frame = overlay_chord_frame;
         fo.prewarm_from = prewarm_from;
         frames = ngb::pgraph::HostFrames::start(fo, &err);
@@ -538,7 +545,9 @@ int main(int argc, char** argv) {
 #endif
         }
         static ngb::platform::NullSink null_sink;
-        g_audio.engine.reset(new ngb::dev::ApuAudio(sink ? sink : &null_sink));
+        ngb::dev::ApuAudio::Options ao;
+        ao.synchronous = det_capture && !audio_out;
+        g_audio.engine.reset(new ngb::dev::ApuAudio(sink ? sink : &null_sink, ao));
         ngb::dev::set_apu_voice_tap(g_audio.engine.get());
         g_audio.engine->start();
     }
