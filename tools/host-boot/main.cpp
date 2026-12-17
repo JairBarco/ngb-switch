@@ -330,6 +330,7 @@ int main(int argc, char** argv) {
     // set before T is not seen, so the first frames after it can be incomplete). Local triage.
     int64_t frames_from_ms = 0;
     std::string prewarm_from;  // --prewarm-from <recipes file>: pipeline recipes merged into the startup prewarm (local, game-derived)
+    bool boot_times = false;  // --boot-times: stderr "[bt]" lines with the host epoch ms of the first vblank, flip and every 100th flip
     unsigned overlay_chord_frame = 0;  // --overlay-chord-frame K: hold Minus+R from presented frame K (overlay check)
     std::string frames_dir = std::string(std::getenv("HOME") ? std::getenv("HOME") : "") + "/ngb-local/host-boot/frames";
     for (int i = 1; i < argc; ++i) {
@@ -354,6 +355,7 @@ int main(int argc, char** argv) {
         else if (a == "--frames" && v) frames_every = static_cast<unsigned>(std::atoi(argv[++i]));
         else if (a == "--frames-from-ms" && v) frames_from_ms = std::atoll(argv[++i]);
         else if (a == "--overlay-chord-frame" && v) overlay_chord_frame = static_cast<unsigned>(std::atoi(argv[++i]));
+        else if (a == "--boot-times") boot_times = true;
         else if (a == "--prewarm-from" && v) prewarm_from = argv[++i];
         else if (a == "--frames-dir" && v) frames_dir = argv[++i];
         else if (a == "--no-entry-checkpoints") o.entry_checkpoints = false;
@@ -545,6 +547,26 @@ int main(int argc, char** argv) {
         if (frames_every) g_mem.renderer = []() { return frames_ready && frames ? frames->summary() : std::string(); };
 #endif
         g_mem.start();
+    }
+    if (boot_times) {
+        // Wall-clock stamps (host epoch ms, steady) for docs/perf/BOOT_TIME.md; a wrapper subtracts its own start time.
+        std::thread([]() {
+            auto epoch_ms = []() {
+                return std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::system_clock::now().time_since_epoch()).count() / 1000.0;
+            };
+            std::fprintf(stderr, "[bt] main epoch_ms=%.3f\n", epoch_ms());
+            uint64_t next_flip = 1, vb_seen = 0;
+            for (;;) {
+                uint64_t f = 0, v = 0;
+                ngb::boot::nv2a_progress(&f, &v);
+                if (!vb_seen && v) { vb_seen = v; std::fprintf(stderr, "[bt] first_vblank epoch_ms=%.3f guest_ms=%lld\n", epoch_ms(), (long long)ngb::boot::guest_ms()); }
+                if (f >= next_flip) {
+                    std::fprintf(stderr, "[bt] flip %llu epoch_ms=%.3f guest_ms=%lld\n", (unsigned long long)f, epoch_ms(), (long long)ngb::boot::guest_ms());
+                    next_flip = next_flip == 1 ? 10 : f + 90;
+                }
+                std::this_thread::sleep_for(std::chrono::microseconds(500));
+            }
+        }).detach();
     }
     ngb::boot::BootReport r;
     const int rc = ngb::boot::run(o, r);

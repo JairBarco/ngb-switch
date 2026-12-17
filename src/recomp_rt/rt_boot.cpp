@@ -355,6 +355,17 @@ int run(const BootOptions& opt, BootReport& rep) {
     rt->window_probe = opt.window_probe;
     ngb_rt_log_sink = [](const char* l) { g->log(l); };
 
+    // Stage wall times (host ms) for docs/perf/BOOT_TIME.md: one "[boot] stage_ms" line when the entry thread is about to start.
+    auto stage_last = std::chrono::steady_clock::now();
+    std::string stage_ms;
+    auto stage_mark = [&](const char* name) {
+        const auto now = std::chrono::steady_clock::now();
+        char b[64];
+        std::snprintf(b, sizeof b, "%s%s=%.2f", stage_ms.empty() ? "" : " ", name,
+                      std::chrono::duration<double, std::milli>(now - stage_last).count());
+        stage_ms += b;
+        stage_last = now;
+    };
     // 1. Guest space, kernel, scheduler.
     rep.stage = "reserve";
     rt->cfg.window = opt.window;
@@ -368,6 +379,7 @@ int run(const BootOptions& opt, BootReport& rep) {
         rt->log(std::string("[boot] no reserved 4 GiB guest space (") + rt->space.error() +
                 "); out-of-window accesses are not caught");
     }
+    stage_mark("reserve");
     rt->vfs.read_only_prefixes.push_back(opt.root + "/game");
     if (kshim::ngba::detect_layout(opt.root) == kshim::ngba::Layout::Archive) {
         rt->archive.reset(new kshim::ArchiveVfs(rt->vfs, opt.root + "/game"));
@@ -417,6 +429,7 @@ int run(const BootOptions& opt, BootReport& rep) {
     }
     rt->sched.reset(new sched::Scheduler(sc));
     rt->adapter.reset(new glue::SchedAdapter(*rt->sched, rt->calls));
+    stage_mark("vfs_dirs");
     kshim::IVfs& game_vfs = rt->archive ? static_cast<kshim::IVfs&>(*rt->archive) : static_cast<kshim::IVfs&>(rt->vfs);
     rt->kernel.reset(new kshim::Kernel(rt->cfg, game_vfs, *rt->adapter));
     kshim::Kernel& k = *rt->kernel;
@@ -483,6 +496,7 @@ int run(const BootOptions& opt, BootReport& rep) {
     ngb_rt_spin_hook = on_spin;
     if (opt.entry_checkpoints) ngb_rt_set_entry_hook(on_entry, kEntryEvery);
 
+    stage_mark("kernel_sched");
     // 2. Devices and the MMIO fault path.
     if (!rt->devices.attach(rt->bus)) rt->log("[boot] device bus attach failed");
     rt->devices.register_with(k.mm);
@@ -568,6 +582,7 @@ int run(const BootOptions& opt, BootReport& rep) {
             rt->log("[boot] MMIO fault handler not installed");
     }
 
+    stage_mark("devices_mmio");
     // The kernel's PE header at 0x80010000 (only with the reserved space; see guest_mem.hpp kKernelImage): MZ,
     // e_lfanew 0x80, PE signature, i386, one section named ".text" with no INIT section (PE/COFF layout, Microsoft
     // PE format spec). Titles that look for the kernel's INIT section to reclaim it find none and move on.
@@ -610,12 +625,14 @@ int run(const BootOptions& opt, BootReport& rep) {
             rt->xbe.assign(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
         }
     }
+    stage_mark("xbe_read");
     kshim::XbeInfo info;
     std::string err;
     if (!kshim::load_xbe(k, rt->xbe, info, err)) {
         rt->log("[boot] XBE load failed: " + err);
         return 3;
     }
+    stage_mark("xbe_load");
     ngb_rt_set_code_range(info.code_lo, info.code_hi);
     rep.stage = "bind";
     rep.bound_slots = ngb_rt_bind_kernel_imports(info.thunk);
@@ -624,6 +641,8 @@ int run(const BootOptions& opt, BootReport& rep) {
         return 4;
     }
 
+    stage_mark("bind");
+    rt->log("[boot] stage_ms " + stage_ms);
     // 4. Entry point as the first guest thread.
     rep.stage = "entry";
     uint32_t handle = 0;
@@ -718,6 +737,12 @@ static std::string nv2a_summary(const dev::Nv2a& n, const dev::MethodRecorder& m
 }
 
 int64_t guest_ms() { return g && g->sched ? g->sched->now_ns() / 1000000 : 0; }
+
+void nv2a_progress(uint64_t* flips, uint64_t* vblanks) {
+    const dev::Nv2aStats n = g ? g->devices.nv2a.stats() : dev::Nv2aStats{};
+    if (flips) *flips = n.flips;
+    if (vblanks) *vblanks = n.vblanks;
+}
 
 std::string live_summary() {
     if (!g) return "no boot running";
