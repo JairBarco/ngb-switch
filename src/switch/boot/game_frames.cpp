@@ -160,13 +160,15 @@ std::mutex& GameFrames::queue_lock() {
 // Renderer marker, in the translation unit that holds (or lacks) the Vulkan renderer, so it says what really runs:
 // switch-build, `ngb package` and `--verify` read it from the NRO. A --vulkan build must never carry the cpu one.
 #if NGB_HAVE_PGRAPH_VK
-extern "C" const char ngb_renderer_marker[] = "NGB-RENDERER:vulkan";
+extern "C" const char ngb_renderer_marker[] __attribute__((used)) = "NGB-RENDERER:vulkan";
 #else
-extern "C" const char ngb_renderer_marker[] = "NGB-RENDERER:cpu";
+extern "C" const char ngb_renderer_marker[] __attribute__((used)) = "NGB-RENDERER:cpu";
 #endif
 
 bool GameFrames::vulkan_built() {
-    return ngb_renderer_marker[13] == 'v';       // also keeps the marker linked in
+    // A volatile read: the compiler cannot fold the constant, so the marker stays in the NRO.
+    const volatile char* m = ngb_renderer_marker;
+    return m[13] == 'v';
 }
 
 bool GameFrames::start_cpu(const Options& o) {

@@ -505,7 +505,7 @@ boot::GameFrames* start_renderer(sw::DisplayStack& display, const std::function<
     why = "built without NGB_VULKAN";
 #endif
     gf->start_cpu(o);
-    ms("RENDERER", "kind=cpu reason=" + why + (GameFrames::vulkan_built() ? " build=vulkan" : " build=cpu"));
+    ms("RENDERER", "kind=cpu reason=" + why + (boot::GameFrames::vulkan_built() ? " build=vulkan" : " build=cpu"));
     return gf;
 }
 
