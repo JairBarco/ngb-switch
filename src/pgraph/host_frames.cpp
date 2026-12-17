@@ -48,6 +48,7 @@ struct HostFrames::Impl final : PgraphTap::Consumer {
     std::unique_ptr<FrameDumpBackend> backend;
     std::unique_ptr<gfx::Kelvin> kelvin;
     std::unique_ptr<PgraphTap> tap;
+    bool finished = false;
     mutable std::mutex mu;  // guards the counters read by summary() from another thread
     std::uint64_t present_failures = 0;
 
@@ -204,6 +205,13 @@ std::unique_ptr<HostFrames> HostFrames::start(const Options& o, std::string* err
             const auto ps = impl->vk.pipeline_stats();
             std::fprintf(stderr, "[pgraph] pipeline cache %s: blob %llu bytes, %llu recipes prewarming\n", dir.c_str(),
                          (unsigned long long)ps.cache_loaded_bytes, (unsigned long long)ps.recipes_loaded);
+            std::string from = o.prewarm_from;
+            if (from.empty())
+                if (const char* f = std::getenv("NGB_PGRAPH_PREWARM_FROM")) from = f;
+            if (!from.empty()) {
+                const std::size_t n = impl->vk.add_prewarm_recipes(impl->cache_fs, from);
+                std::fprintf(stderr, "[pgraph] --prewarm-from: %llu recipes added to the prewarm list\n", (unsigned long long)n);
+            }
         }
     }
     if (const char* f = std::getenv("NGB_PGRAPH_FRAME_LOG")) {
@@ -264,6 +272,14 @@ HostFrames::~HostFrames() {
     dev::set_method_tap(nullptr);
     if (impl_ && impl_->tap) impl_->tap->stop();
     if (impl_ && impl_->frame_log) std::fclose(impl_->frame_log);
+}
+
+void HostFrames::finish() {
+    if (!impl_ || impl_->finished) return;
+    impl_->finished = true;
+    if (impl_->tap) impl_->tap->stop();
+    impl_->vk.wait_pipelines();
+    impl_->vk.save_pipeline_cache();
 }
 
 std::string HostFrames::summary() const {
@@ -368,13 +384,18 @@ std::string HostFrames::summary() const {
         std::snprintf(t, sizeof t,
                       "\npgraph: pipelines spec_requested=%llu spec_built=%llu spec_failed=%llu prewarmed=%llu "
                       "spec_draws=%llu uber_draws=%llu compile_ms=%.1f compile_max_ms=%.1f cache_hits=%llu "
-                      "cache_misses=%llu%s cache_loaded=%llu cache_saved=%llu recipes_loaded=%llu",
+                      "cache_misses=%llu%s cache_loaded=%llu cache_saved=%llu recipes_loaded=%llu recipes_skipped=%llu "
+                      "ondemand_compiles=%llu prewarm_ms=%.1f prewarm_released=%llu prewarm_max_batch=%llu "
+                      "fallback_frames=%llu recipes=%s",
                       (unsigned long long)ps.spec_requested, (unsigned long long)ps.spec_built,
                       (unsigned long long)ps.spec_failed, (unsigned long long)ps.prewarmed,
                       (unsigned long long)ps.spec_draws, (unsigned long long)ps.uber_draws, ps.spec_compile_ms,
                       ps.spec_compile_max_ms, (unsigned long long)ps.cache_hits, (unsigned long long)ps.cache_misses,
                       ps.feedback ? "" : "(no feedback)", (unsigned long long)ps.cache_loaded_bytes,
-                      (unsigned long long)ps.cache_saved_bytes, (unsigned long long)ps.recipes_loaded);
+                      (unsigned long long)ps.cache_saved_bytes, (unsigned long long)ps.recipes_loaded,
+                      (unsigned long long)ps.recipes_skipped, (unsigned long long)ps.ondemand_compiles, ps.prewarm_ms,
+                      (unsigned long long)ps.prewarm_released, (unsigned long long)ps.prewarm_max_batch,
+                      (unsigned long long)ps.fallback_frames, ps.recipes_status);
         out += t;
     }
     out += "\npgraph: features=";

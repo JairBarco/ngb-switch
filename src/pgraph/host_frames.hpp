@@ -49,6 +49,10 @@ public:
         // Draw only once this returns true (checked at each flip; local triage of late scenes). Before it, the decoder
         // keeps state but nothing is drawn or presented (gfx::Kelvin::set_state_only). Empty: draw from the start.
         std::function<bool()> draw_from;
+        // Q-02: a recipes file (recipes.bin format) merged into the pipeline prewarm list at startup (host-boot
+        // --prewarm-from, or NGB_PGRAPH_PREWARM_FROM). Recipes are derived from a game's draw state: local files only,
+        // never committed or packaged.
+        std::string prewarm_from;
     };
     // Installs the process-wide NV2A method tap and starts the render thread. Returns null (with *err) on failure:
     // no Vulkan loader or device, or a refused directory.
@@ -56,6 +60,8 @@ public:
     ~HostFrames();
     // One line of counts (frames, written, non-empty, draws, unimplemented methods, ring counters).
     std::string summary() const;
+    // Stops the render thread and saves the pipeline cache (host-boot ends with _Exit, which skips destructors). Idempotent.
+    void finish();
     // Local log lines (unimplemented methods, first use) go here; default stderr.
     struct Impl;
 

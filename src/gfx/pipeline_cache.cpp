@@ -365,6 +365,69 @@ double Prewarmer::progress() const {
     return order_.empty() ? 1.0 : static_cast<double>(next_) / static_cast<double>(order_.size());
 }
 
+std::size_t PrewarmScheduler::add(std::vector<PrewarmItem> items) {
+    items_.erase(items_.begin(), items_.begin() + static_cast<std::ptrdiff_t>(next_));
+    next_ = 0;
+    const std::size_t before = items_.size();
+    for (auto& i : items) items_.push_back(std::move(i));
+    std::stable_sort(items_.begin(), items_.end(), [](const PrewarmItem& a, const PrewarmItem& b) {
+        return a.uses != b.uses ? a.uses > b.uses : a.order < b.order;
+    });
+    if (items_.size() > lim_.max_recipes) {
+        dropped_ += items_.size() - lim_.max_recipes;
+        items_.resize(lim_.max_recipes);
+    }
+    return items_.size() > before ? items_.size() - before : 0;
+}
+
+std::vector<PrewarmItem> PrewarmScheduler::tick(double avg_ms, std::size_t inflight, double elapsed_ms) {
+    std::vector<PrewarmItem> out;
+    if (done()) return out;
+    if (elapsed_ms > lim_.max_total_ms) {
+        dropped_ += pending();
+        next_ = items_.size();
+        timed_out_ = true;
+        return out;
+    }
+    std::size_t slots = inflight >= lim_.max_inflight ? 0 : lim_.max_inflight - inflight;
+    slots = std::min(slots, lim_.max_per_frame);
+    if (inflight == 0 && slots == 0) slots = 1;
+    double est = 0;
+    while (slots-- > 0 && !done()) {
+        if (!out.empty() && est + avg_ms > lim_.budget_ms) break;
+        out.push_back(std::move(items_[next_++]));
+        est += avg_ms;
+    }
+    return out;
+}
+
+std::vector<PrewarmItem> PrewarmScheduler::release_all() {
+    std::vector<PrewarmItem> out;
+    while (!done()) out.push_back(std::move(items_[next_++]));
+    return out;
+}
+
+std::vector<std::uint8_t> recipe_with_uses(const std::vector<std::uint8_t>& req, std::uint32_t uses) {
+    std::vector<std::uint8_t> b = req;
+    for (int i = 0; i < 4; ++i) b.push_back(static_cast<std::uint8_t>(uses >> (8 * i)));
+    return b;
+}
+
+bool split_recipe_uses(const std::vector<std::uint8_t>& rec, std::size_t req_bytes, std::vector<std::uint8_t>* req,
+                       std::uint32_t* uses) {
+    if (rec.size() == req_bytes) {
+        *req = rec;
+        *uses = 0;
+        return true;
+    }
+    if (rec.size() != req_bytes + 4) return false;
+    req->assign(rec.begin(), rec.begin() + static_cast<std::ptrdiff_t>(req_bytes));
+    std::uint32_t u = 0;
+    for (int i = 0; i < 4; ++i) u |= static_cast<std::uint32_t>(rec[req_bytes + static_cast<std::size_t>(i)]) << (8 * i);
+    *uses = u;
+    return true;
+}
+
 std::size_t prune_old_epochs(FileSystem& fs, const std::string& root, const std::string& keep) {
     std::size_t removed = 0;
     for (const std::string& name : fs.list_dir(root)) {

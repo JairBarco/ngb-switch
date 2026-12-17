@@ -102,6 +102,18 @@ std::string format_hit_rate(uint64_t hits, uint64_t misses) {
     return b;
 }
 
+std::string format_pipeline_counters(const PipelineCounters& c) {
+    if (!c.valid) return "PIPELINES unavailable (CPU renderer or no specialised pipelines)";
+    char b[256];
+    std::snprintf(b, sizeof b,
+                  "PIPELINES recipes=%llu skipped=%llu prewarmed=%llu prewarm_ms=%.1f ondemand=%llu built=%llu spec_draws=%llu "
+                  "uber_draws=%llu fallback_frames=%llu",
+                  (unsigned long long)c.recipes_loaded, (unsigned long long)c.recipes_skipped, (unsigned long long)c.prewarmed,
+                  c.prewarm_ms, (unsigned long long)c.ondemand, (unsigned long long)c.built, (unsigned long long)c.spec_draws,
+                  (unsigned long long)c.uber_draws, (unsigned long long)c.fallback_frames);
+    return b;
+}
+
 namespace {
 bool parse_session(const std::string& name, int* n) {
     if (name.size() < 9 || name.compare(0, 5, "diag-") != 0) return false;

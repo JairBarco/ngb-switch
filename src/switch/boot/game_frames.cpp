@@ -69,6 +69,8 @@ struct GameFrames::Impl final : pgraph::PgraphTap::Consumer {
     // evictions, textures kept as BC1-3, and the renderer's device memory peak (MEM-7).
     std::function<void()> sample_memory;
     std::atomic<std::uint64_t> tex_bytes{0}, tex_peak{0}, tex_evicted{0}, tex_bc{0}, tex_budget{0}, device_peak{0}, tex_hits{0}, tex_uploads{0};
+    std::atomic<std::uint64_t> pc_recipes{0}, pc_skipped{0}, pc_prewarmed{0}, pc_ondemand{0}, pc_built{0}, pc_spec{0}, pc_uber{0}, pc_fallback{0}, pc_prewarm_us{0};
+    std::atomic<bool> pc_valid{false};
 
     gfx::NvQuality quality_pending;   // under slot_mu
     bool quality_dirty = false;
@@ -211,6 +213,17 @@ bool GameFrames::start_vulkan(const pgraph::VkShared* dev, const Options& o, std
             im->device_peak.store(w.device_peak_bytes, std::memory_order_relaxed);
             im->tex_hits.store(w.tex_hits, std::memory_order_relaxed);
             im->tex_uploads.store(w.tex_uploads, std::memory_order_relaxed);
+            const auto ps = raw->pipeline_stats_published();
+            im->pc_recipes.store(ps.recipes_loaded, std::memory_order_relaxed);
+            im->pc_skipped.store(ps.recipes_skipped, std::memory_order_relaxed);
+            im->pc_prewarmed.store(ps.prewarmed, std::memory_order_relaxed);
+            im->pc_ondemand.store(ps.ondemand_compiles, std::memory_order_relaxed);
+            im->pc_built.store(ps.spec_built, std::memory_order_relaxed);
+            im->pc_spec.store(ps.spec_draws, std::memory_order_relaxed);
+            im->pc_uber.store(ps.uber_draws, std::memory_order_relaxed);
+            im->pc_fallback.store(ps.fallback_frames, std::memory_order_relaxed);
+            im->pc_prewarm_us.store(static_cast<std::uint64_t>(ps.prewarm_ms * 1000.0), std::memory_order_relaxed);
+            im->pc_valid.store(true, std::memory_order_relaxed);
             if (cb) cb(raw->ring_bytes(), raw->target_bytes(), raw->texture_bytes());
         };
     }
@@ -354,6 +367,22 @@ GameFrames::TexCounters GameFrames::tex_counters() const {
     t.misses = ld(impl_->tex_uploads);
     t.device_peak = ld(impl_->device_peak);
     return t;
+}
+
+GameFrames::PipeCounters GameFrames::pipe_counters() const {
+    auto ld = [](const std::atomic<std::uint64_t>& v) { return v.load(std::memory_order_relaxed); };
+    PipeCounters c;
+    c.valid = impl_->pc_valid.load(std::memory_order_relaxed) && kind() == Kind::Vulkan;
+    c.recipes_loaded = ld(impl_->pc_recipes);
+    c.recipes_skipped = ld(impl_->pc_skipped);
+    c.prewarmed = ld(impl_->pc_prewarmed);
+    c.ondemand = ld(impl_->pc_ondemand);
+    c.built = ld(impl_->pc_built);
+    c.spec_draws = ld(impl_->pc_spec);
+    c.uber_draws = ld(impl_->pc_uber);
+    c.fallback_frames = ld(impl_->pc_fallback);
+    c.prewarm_ms = static_cast<double>(ld(impl_->pc_prewarm_us)) / 1000.0;
+    return c;
 }
 
 std::string GameFrames::summary() const {
