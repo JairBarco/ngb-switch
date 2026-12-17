@@ -144,3 +144,17 @@ Console estimates (E) from section 1; none is a Switch measurement. Ranked by se
    stderr through a line timestamper; `NGB_IO_TRACE=<abs path>` for the file reads; `taskpolicy -b` in front for the E-cores.
 5. Title time: `--frames 120 --frames-dir <dir>` with a 150 s guest run, frames viewed locally and deleted afterwards.
 6. `[boot] stage_ms ...` (one line per boot) gives table 1.1 rows 2 to 8 on any harness run and on the console `boot.log`.
+
+## 6. Status of ranks 1, 3 and 4 (2026-12-17)
+
+- **Rank 1 done.** `ngb_boot_runtime_init` no longer sets a guest time limit (`game_time_limit_ns`: -1 unless the test/diag
+  env var `NGB_TIME_LIMIT_MS` holds a positive number of milliseconds). Checked the other stops on the console path: the
+  scheduler time limit was the only one; `main.cpp` has no frame or time cap, and the stall watchdog only logs.
+- **Rank 4 done.** The XBE is read with `read_file_bytes` (size query, one `fread`) in `rt_boot.cpp`.
+- **Rank 3 not done, on purpose.** The reboot is the title's own: after formatting its cache partition it calls
+  `HalReturnToFirmware(2)` with a LaunchDataPage. What it writes to `cache/partition0.img` and the config area is game
+  logic, known only by running the title (or reading game code, which the repo must not contain), so pre-seeding bytes from
+  here would be a guess that can corrupt the title's state. An in-process restart needs a second guest lifetime (scheduler,
+  kernel shim, guest window, rt globals reset), which the runtime does not support safely (many process-wide statics), and
+  would touch the fault and lift paths. Decision: keep the relaunch (`envSetNextLoad`, capped at 3), once per fresh root.
+  Safe follow-up for the founder's dump: after the first boot, diff `partition0.img` and bake that image into `ngb install`.

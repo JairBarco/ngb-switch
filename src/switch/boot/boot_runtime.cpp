@@ -11,6 +11,7 @@
 
 #include <cerrno>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <string>
 #include <vector>
@@ -53,7 +54,7 @@ int ngb_boot_runtime_init(const char* argv0, char* status, size_t size) {
     o.root = ngb::platform::root_from_argv0(argv0);
     o.xbe_path = o.root + "/game/default.xbe";
     o.xbox_language = g_xbox_language;
-    o.time_limit_ns = 60'000'000'000ll;
+    o.time_limit_ns = ngb::boot::game_time_limit_ns(std::getenv("NGB_TIME_LIMIT_MS"));  // none: run until the user quits
     o.service_point = &gate_service_point;
     o.service_user = &g_gate;
     o.pusher.on_thread_start = g_pusher_on_start;  // the mode itself stays NGB_PUSHER (sync unless it says "async")
