@@ -655,6 +655,38 @@ inline Stream scene_two_sided() {
     return s;
 }
 
+// Multi-rectangle window clips (Q-06): a half-transparent white quad drawn through three overlapping inclusive rectangles
+// and, below it, through two overlapping exclusive ones. Blending makes a pixel drawn twice visible.
+constexpr int kClipInc[3][4] = {{2, 1, 30, 12}, {20, 6, 50, 18}, {40, 2, 61, 9}};      // x0, y0, x1, y1 (inclusive)
+constexpr int kClipExc[2][4] = {{10, 28, 40, 40}, {30, 34, 55, 45}};
+inline Stream scene_window_clip() {
+    Stream s;
+    s.name = "nv_window_clip";
+    surface_setup(s, 0x0);
+    clear(s, 0xFF202020u, 0, 0, kW - 1, kH - 1, 0xF0);
+    ff_identity(s);
+    combiner_final(s, 0x04, 0x14u << 8);   // out = v0, alpha = v0.a
+    s.op(0x0304, 1);
+    s.op(0x0344, 0x0302);
+    s.op(0x0348, 0x0303);
+    s.op(0x0350, 0x8006);
+    auto rects = [&](const int (*r)[4], int n) {   // slot i fills slots i..7
+        for (int i = 0; i < n; ++i) {
+            s.op(0x02C0 + 4 * i, static_cast<std::uint32_t>(r[i][0]) | static_cast<std::uint32_t>(r[i][2]) << 16);
+            s.op(0x02E0 + 4 * i, static_cast<std::uint32_t>(r[i][1]) | static_cast<std::uint32_t>(r[i][3]) << 16);
+        }
+    };
+    s.op(0x02B4, 0);
+    rects(kClipInc, 3);
+    prim(s, 8, {{0, 0, 0, 1, 0x80FFFFFFu}, {64, 0, 0, 1, 0x80FFFFFFu}, {64, 22, 0, 1, 0x80FFFFFFu}, {0, 22, 0, 1, 0x80FFFFFFu}});
+    s.op(0x02B4, 1);
+    rects(kClipExc, 2);
+    prim(s, 8, {{0, 24, 0, 1, 0x80FFFFFFu}, {64, 24, 0, 1, 0x80FFFFFFu}, {64, 47, 0, 1, 0x80FFFFFFu}, {0, 47, 0, 1, 0x80FFFFFFu}});
+    s.op(0x0304, 0);
+    s.op(0x012C, 0);
+    return s;
+}
+
 // --- ADR 0028: scenes for the GPU fixed-function vertex shader (also drawn by the CPU reference for the goldens) -----
 
 // Little-endian vertex-buffer writer into the fake RAM (unaligned on purpose where a layout says so).
@@ -931,7 +963,7 @@ inline Stream scene_dxt() {
 inline std::vector<Stream> all_scenes() {
     return {scene_clear(), scene_triangle(), scene_textured_quad(), scene_depth_stencil(), scene_cull_alpha(),
             scene_near_clip(), scene_palette(), scene_ff_fog_texgen(), scene_mip_yuv(), scene_rtt(), scene_ff_light(),
-            scene_ff_gpu_light(), scene_ff_gpu_texgen(), scene_dxt(), scene_two_sided()};
+            scene_ff_gpu_light(), scene_ff_gpu_texgen(), scene_dxt(), scene_two_sided(), scene_window_clip()};
 }
 
 // ADR 0028 option 4: random register-combiner configurations (1-8 stages, mux, dot products, every final-combiner

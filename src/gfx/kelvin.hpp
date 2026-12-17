@@ -45,6 +45,7 @@ struct KelvinStats {
     std::uint64_t skipped_prims = 0;            // points/lines (not drawn yet)
     std::uint64_t vertex_fetch_failures = 0;    // array data outside its DMA object
     std::uint64_t texture_failures = 0;         // unsupported format or unmapped data
+    std::uint64_t window_clip_splits = 0;       // extra per-rectangle draws issued for multi-rectangle or exclusive window clips
     std::uint64_t unsupported_features = 0;     // FF lighting/texgen, texture modes, invalid combiner settings
     // Render-thread time (steady clock): vertex fetch + CPU transform, draw-state build (textures, combiners), and
     // the renderer's draw call. Measures whether moving vertex programs to the GPU pays (slice 2 item 7).
@@ -127,6 +128,8 @@ private:
     bool batch_room(std::size_t after);
     void transform(const std::array<Vec4f, kVpInputs>& in, NvVertex* out);
     NvDrawState draw_state();
+    static void window_clip_regions(const IRect& base, const std::vector<IRect>& rs, bool exclusive, std::vector<IRect>* out);
+    std::vector<IRect> clip_regions_;   // disjoint window-clip rectangles of the draw being built (empty: d.scissor alone)
     NvTexStage texture_stage(int i, unsigned mode);
     void sampler_params(const Tex& t, NvTexStage* st);
     void clear_surface(std::uint32_t param);
