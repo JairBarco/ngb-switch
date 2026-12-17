@@ -572,8 +572,11 @@ void migrate_6_to_7(Document&, Diagnostics&) {}
 // v8 adds the per-profile key texture_detail (default "standard", no LOD bias); nothing to rewrite.
 void migrate_7_to_8(Document&, Diagnostics&) {}
 
+// v9 adds [general] show_boot_details (default false) and boot_text_after_s (default 8); nothing to rewrite.
+void migrate_8_to_9(Document&, Diagnostics&) {}
+
 using Migration = std::function<void(Document&, Diagnostics&)>;
-const Migration kMigrations[] = {nullptr /*0*/, migrate_1_to_2 /*1->2*/, migrate_2_to_3 /*2->3*/, migrate_3_to_4 /*3->4*/, migrate_4_to_5 /*4->5*/, migrate_5_to_6 /*5->6*/, migrate_6_to_7 /*6->7*/, migrate_7_to_8 /*7->8*/};
+const Migration kMigrations[] = {nullptr /*0*/, migrate_1_to_2 /*1->2*/, migrate_2_to_3 /*2->3*/, migrate_3_to_4 /*3->4*/, migrate_4_to_5 /*4->5*/, migrate_5_to_6 /*5->6*/, migrate_6_to_7 /*6->7*/, migrate_7_to_8 /*7->8*/, migrate_8_to_9 /*8->9*/};
 static_assert(sizeof(kMigrations) / sizeof(kMigrations[0]) == kConfigVersion, "one migration per version step");
 
 const char* kKnownTables[] = {"", "general", "input", "controls", "audio", "overclock", "docked", "handheld"};
@@ -636,6 +639,8 @@ LoadResult load_from_string(const std::string& text) {
     }
     r.boolean("general", "hud", s.general.hud);
     r.boolean("general", "frame_time_hud", s.general.frame_time_hud);
+    r.boolean("general", "show_boot_details", s.general.show_boot_details);
+    r.integer_in("general", "boot_text_after_s", s.general.boot_text_after_s, 1, 120);
     r.enumeration("input", "layout", s.input.layout, kLayouts);  // legacy: read so old files raise no warning
     s.input.layout_preset = s.input.layout == ControllerLayout::NintendoLabel ? ControllerPreset::Switch : ControllerPreset::Xbox;
     r.enumeration("input", "layout_preset", s.input.layout_preset, kControllerPresets);
@@ -830,7 +835,12 @@ std::string to_toml(const Settings& s) {
       << "hud = " << (s.general.hud ? "true" : "false") << "\n"
       << "# frame_time_hud: small on-screen frame-time graph with the average and an over-budget warning. It only shows; it never\n"
       << "#   changes a setting (no automatic switching).\n"
-      << "frame_time_hud = " << (s.general.frame_time_hud ? "true" : "false") << "\n\n"
+      << "frame_time_hud = " << (s.general.frame_time_hud ? "true" : "false") << "\n"
+      << "# show_boot_details: the start shows a plain black screen. true draws the full boot screen (steps, progress, elapsed\n"
+      << "#   time) from the start; you can also hold Y while the game starts. boot_text_after_s (1 - 120): seconds without a\n"
+      << "#   game picture before one small line (\"Loading game data...\") appears at the bottom.\n"
+      << "show_boot_details = " << (s.general.show_boot_details ? "true" : "false") << "\n"
+      << "boot_text_after_s = " << s.general.boot_text_after_s << "\n\n"
       << "[input]\n"
       << "# layout_preset: switch (Nintendo labels: Switch A/B/X/Y act as the same-named Xbox buttons), xbox (original Xbox\n"
       << "#   positions, the default: Switch B = Xbox A at the bottom, A = B at the right, Y = X at the left, X = Y at the top),\n"

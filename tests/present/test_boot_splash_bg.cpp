@@ -64,7 +64,7 @@ TEST(override_draws_cells_scaled_and_a_translucent_panel) {
         CHECK(cell_runs == kSplashBgH);
 
         // Rendered over a pure-white background, the text area is dark (readable), the margins stay bright.
-        ngb::overlay::Image img(e.w, e.h, kBootClear);
+        ngb::overlay::Image img(e.w, e.h, kBootPanel);
         ngb::overlay::render(dl, img);
         const auto centre = img.at(e.w / 2, e.h / 2);
         CHECK(centre.r < 80 && centre.g < 80 && centre.b < 90);
@@ -85,7 +85,7 @@ TEST(stalled_log_lines_get_their_own_band) {
     i.last_lines[0] = "STAGE Files t=1000 opening";
     DrawList dl;
     build_boot(dl, Extent{1280, 720}, i);
-    ngb::overlay::Image img(1280, 720, kBootClear);
+    ngb::overlay::Image img(1280, 720, kBootPanel);
     ngb::overlay::render(dl, img);
     // The log line sits above the hint; its left edge pixel row must be inside the dark band.
     CHECK(img.at(4, 670).r < 80);

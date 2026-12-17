@@ -8,12 +8,13 @@ Package    @CREATED@, game files: @GAME_MODE@
 Write this sha256 on every report so we know which build you ran. Run in application mode (hold R while opening a
 game), at stock clocks, with the console charged or on the charger. Tick each line: PASS, FAIL or SKIP, plus a note.
 
-[ ] 1. Boot        launches from the homebrew menu. The boot screen shows the icon, the steps (Loading game data,
-                   Starting graphics, Starting audio, Starting the game, Almost there), a progress bar and the elapsed
-                   time, then goes away when the game's first picture appears and reaches the logos and the title menu
-                   without a crash or a black screen. Note how long it took and any step that looked slow. If it stays
-                   on one step for more than 60 seconds, send boot-ui.log (and note the step and the "Still loading" line).
-[ ] 1b. Quit      press + during the boot (try it at a few different steps): it quits to the homebrew menu within a few
+[ ] 1. Boot        launches from the homebrew menu. A plain black screen for a few seconds is normal. If text appears
+                   ("Loading game data... N s") it is still loading. Hold Y at the start to see the full boot details
+                   (steps, progress, elapsed time). The game's own notice screens and the intro movie (about a minute)
+                   come before the title menu; it then reaches the title without a crash. Note how long the black
+                   screen lasted and how long until the title. If it stays on one step for more than 60 seconds, send
+                   boot-ui.log (and note the step and any "Still loading" line).
+[ ] 1b. Quit      press + during the boot (try it on the black screen and at a few different steps): it quits to the homebrew menu within a few
                    seconds, never hangs. boot-ui.log ends with "EXIT user + during <step>". Also try + in the game.
 [ ] 2. Video       picture is stable and not garbled; check the menu, one level and a cutscene. Try handheld and docked
                    (dock and undock once while playing).
@@ -33,7 +34,7 @@ game), at stock clocks, with the console charged or on the charger. Tick each li
                    Atmosphere with signature patches; installed unsigned titles can be flagged online (stay offline or
                    use emuMMC); a firmware update can break the signature patches.
 
-v0.9.0-rc3 note (new boot screen, + quits at any time): this build writes /switch/ngb-switch/logs/diag-NNN.txt (frame-time histograms, memory peaks, crash
+v0.9.0-rc4 note (plain black boot, + quits at any time): this build writes /switch/ngb-switch/logs/diag-NNN.txt (frame-time histograms, memory peaks, crash
 reason). Please run each numbered test in one session without restarting where you can, so the file covers the whole
 test; note the time (or the "t=" of the block) when something went wrong.
 

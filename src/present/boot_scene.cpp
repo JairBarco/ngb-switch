@@ -94,7 +94,30 @@ bool splash_visible(SplashStage s, bool have_game_frame) {
     return !have_game_frame && s != SplashStage::FirstDraw && s != SplashStage::TitleFrame;
 }
 
+BootView BootUi::update(const BootUiInput& in) {
+    if (view_ == BootView::Hidden) return view_;
+    if (in.have_game_frame || !splash_visible(in.stage, false)) return view_ = BootView::Hidden;
+    if (in.y_held) y_latched_ = true;
+    if (show_details_ || y_latched_ || in.stalled || in.notice || in.stage == SplashStage::Failed) return view_ = BootView::Full;
+    return view_ = in.elapsed_ms >= text_after_ms_ ? BootView::Line : BootView::Black;
+}
+
+std::string boot_line_text(SplashStage s, std::uint64_t elapsed_ms) {
+    return std::string(splash_stage_text(s)) + "... " + std::to_string(elapsed_ms / 1000) + " s";
+}
+
+void build_boot_view(DrawList& dl, Extent e, const BootInfo& info, BootView v) {
+    if (v == BootView::Full) {
+        build_boot(dl, e, info);
+    } else if (v == BootView::Line) {
+        const int sm = hello_text_scale(e) - 1;
+        const std::string t = boot_line_text(info.stage, info.elapsed_ms);
+        dl.text(e.w / 2 - overlay::text_width(t, sm) / 2, e.h - 8 * (sm + 1) - overlay::text_height(sm), sm, Color{120, 130, 152, 255}, t);
+    }
+}
+
 void build_boot(DrawList& dl, Extent e, const BootInfo& info) {
+    dl.rect(0, 0, e.w, e.h, kBootPanel);
     const int s = hello_text_scale(e);   // 2 at 720p, 3 at 1080p
     const int sm = s - 1;                // the small text
     const Color white{235, 238, 245, 255}, dim{120, 130, 152, 255}, accent{120, 200, 255, 255}, warn{240, 200, 80, 255},
@@ -111,7 +134,7 @@ void build_boot(DrawList& dl, Extent e, const BootInfo& info) {
         // readable on any image: one behind the name, stage list, bar and report, one band behind the footer.
         const int cw = e.w / kSplashBgW, ch = e.h / kSplashBgH;
         const int ox = (e.w - cw * kSplashBgW) / 2, oy = (e.h - ch * kSplashBgH) / 2;
-        dl.rect(0, 0, e.w, e.h, kBootClear);
+        dl.rect(0, 0, e.w, e.h, kBootPanel);
         for (std::size_t i = 0; i < bg->count; ++i) {
             const SplashBgRun& r = bg->runs[i];
             dl.rect(ox + r.x * cw, oy + r.y * ch, r.w * cw, ch, Color{r.r, r.g, r.b, 255});

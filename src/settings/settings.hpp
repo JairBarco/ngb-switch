@@ -10,7 +10,7 @@
 
 namespace ngb::settings {
 
-constexpr int kConfigVersion = 8;
+constexpr int kConfigVersion = 9;
 
 enum class OperationMode { Handheld, Docked };
 enum class ProfileSelect { Auto, Handheld, Docked };  // Auto follows the console's operation mode
@@ -103,6 +103,10 @@ struct General {
     // v5: language the game itself runs in (file key game_language). Auto follows the Switch system language. Needs a
     // restart: the game reads XC_LANGUAGE once at boot. `language` above is only the overlay's own text language.
     GameLanguage game_language = GameLanguage::Auto;
+    // v9 (rc4): the boot shows a plain black screen. show_boot_details draws the full boot screen (steps, bar, elapsed) from
+    // the start; boot_text_after_s is how long to wait for the first game frame before a one-line "Loading game data" shows.
+    bool show_boot_details = false;
+    int boot_text_after_s = 8;           // 1..120
 };
 
 constexpr const char* kDefaultOverlayChord = "minus+r";  // decision ADR2-Q7 (DECISIONS_LOG.md)
