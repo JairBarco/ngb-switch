@@ -23,9 +23,6 @@ on:
       - "scripts/gen-pgraph-spv.sh"
       - "src/present/**"
       - "Makefile"
-      - "src/pgraph/**"
-      - "src/gfx/**"
-      - "scripts/gen-pgraph-spv.sh"
       - "tools/ngbtool/switchbuild.py"
       - ".github/workflows/nxvk.yml"
   push:
