@@ -55,6 +55,32 @@ TEST(NtCreateFile_open_dvd_file_case_insensitive) {
     e.k.NtClose(h);
 }
 
+// The game tree is read-only for the whole run, so each of its folders is listed once for name resolution (every
+// NtCreateFile used to list every folder on its path: about 1 s of a boot on an M1). Case rules are unchanged on a hit;
+// writable drives are never cached.
+TEST(game_tree_listings_are_cached_but_writable_drives_are_not) {
+    FileEnv e;
+    uint32_t h;
+    CHECK(e.open("\\Device\\CdRom0\\media\\title.xpr", R, fa::OPEN, fa::NON_DIRECTORY_FILE, h) == st::SUCCESS);   // lists \ and Media
+    e.k.NtClose(h);
+    CHECK(e.open("\\Device\\CdRom0\\MEDIA\\Stage2.DAT", R, fa::OPEN, 0, h) == st::SUCCESS);   // a cache hit still folds case
+    CHECK(e.read_all(h, 8) == "two");
+    e.k.NtClose(h);
+    e.vfs.put_file("sd/game/Media/late.bin", "late");   // behind the cache's back: the game tree cannot change at run time
+    CHECK(e.open("\\Device\\CdRom0\\Media\\late.bin", R, fa::OPEN, 0, h) == st::SUCCESS);   // exact spelling needs no listing
+    e.k.NtClose(h);
+    CHECK(e.open("\\Device\\CdRom0\\Media\\LATE.BIN", R, fa::OPEN, 0, h) == st::OBJECT_NAME_NOT_FOUND);   // the stale listing cannot fold it
+    // A writable drive lists afresh every time: a file created behind a lookup is found at once.
+    const std::string dir = "\\Device\\Harddisk0\\Partition1\\TDATA";
+    CHECK(e.open(dir, R, fa::OPEN_IF, fa::DIRECTORY_FILE, h) == st::SUCCESS);
+    e.k.NtClose(h);
+    CHECK(e.open(dir + "\\a.sav", R, fa::OPEN, 0, h) == st::OBJECT_NAME_NOT_FOUND);
+    CHECK(e.open(dir + "\\A.SAV", W, fa::CREATE, 0, h) == st::SUCCESS);
+    e.k.NtClose(h);
+    CHECK(e.open(dir + "\\a.sav", R, fa::OPEN, 0, h) == st::SUCCESS);   // found case-insensitively
+    e.k.NtClose(h);
+}
+
 TEST(NtCreateFile_dispositions) {
     FileEnv e;
     uint32_t h;

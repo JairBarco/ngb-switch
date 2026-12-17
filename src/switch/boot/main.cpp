@@ -53,6 +53,7 @@
 #include <cstring>
 #include "mem_budget.hpp"
 #include "input_pump.hpp"
+#include "skip_intro.hpp"
 #include "io_worker.hpp"
 #include "ngb/version.h"
 #include "pad_backend.hpp"
@@ -595,6 +596,15 @@ int main(int argc, char** argv) {
         svcSetThreadPriority(CUR_THREAD_HANDLE, platform::kPusherThreadPriority);
     }, nullptr);
     ngb_boot_set_vblank_pacing(1, [](void* u) { static_cast<platform::InputPump*>(u)->on_guest_vblank(); }, &pump);
+    // Optional skip_intro (default off, OPEN_QUESTIONS BOOT-SKIP): Start is held twice at fixed guest times, the two
+    // presses a player makes to get past the game's notice screens and intro movie. Controller input only.
+    if (settings::load_from_file(root + "/settings.toml").settings.general.skip_intro) {
+        pad_bridge.set_start_inject([](void*) {
+            return platform::SkipIntro::start_down(static_cast<std::int64_t>(ngb_boot_guest_ms()));
+        }, nullptr);
+        milestone("SKIP_INTRO", "on first_ms=" + std::to_string(platform::SkipIntro::kFirstMs) +
+                                    " second_ms=" + std::to_string(platform::SkipIntro::kSecondMs));
+    }
     // Audio before the boot thread too: the APU picks the voice tap up when the boot attaches guest RAM.
     static GameAudio audio;   // static: the guest may report voices until the process exits
     {

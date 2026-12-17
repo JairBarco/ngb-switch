@@ -63,6 +63,10 @@ public:
     // Producer: a pending rumble change since the last call, scaled by the settings' strength (0..100).
     bool take_rumble(int port, int strength_percent, RumbleValue& out);
     std::uint64_t publishes() const { return publishes_.load(std::memory_order_relaxed); }
+    // Optional: while `fn(user)` says true, Start is held on port 0 as well as whatever the pad does (skip_intro, see
+    // skip_intro.hpp). Not applied while the menu is open (`block`) or without a connected pad. Set once before the boot.
+    using StartInjectFn = bool (*)(void* user);
+    void set_start_inject(StartInjectFn fn, void* user) { inject_ = fn; inject_user_ = user; }
 
     // Consumer side (any thread, lock-free).
     XboxPadSnapshot read(int port) const override;
@@ -84,6 +88,8 @@ private:
     };
     Port ports_[kPorts];
     std::atomic<std::uint64_t> publishes_{0};
+    StartInjectFn inject_ = nullptr;
+    void* inject_user_ = nullptr;
 };
 
 }  // namespace ngb::platform

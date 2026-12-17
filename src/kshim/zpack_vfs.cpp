@@ -410,6 +410,7 @@ VfsError ZpackVfs::probe_size(const std::string& path, bool& is_container, uint6
         size = s->second;
         return VfsError::Ok;
     }
+    if (plain_.count(path)) return VfsError::Ok;   // read before: a plain file
     Fd ifd = 0;
     {
         std::lock_guard<std::mutex> ig(inner_mu_);
@@ -422,6 +423,8 @@ VfsError ZpackVfs::probe_size(const std::string& path, bool& is_container, uint6
     if (c) {
         is_container = true;
         size = c->h.size;
+    } else {
+        plain_.insert(path);
     }
     return VfsError::Ok;
 }
@@ -476,6 +479,14 @@ VfsError ZpackVfs::open(const std::string& path, bool write, bool create, bool t
     // Under a sniffed prefix: look before allowing a write, so a container is never opened for writing.
     Fd ifd = 0;
     VfsError e;
+    if (!write && !create && !truncate && plain_.count(path)) {   // known plain file: no header read
+        {
+            std::lock_guard<std::mutex> ig(inner_mu_);
+            e = inner_.open(path, false, false, false, ifd);
+        }
+        if (e == VfsError::Ok) fds_[ifd] = Open{}, fd = ifd;
+        return e;
+    }
     {
         std::lock_guard<std::mutex> ig(inner_mu_);
         e = inner_.open(path, false, false, false, ifd);
@@ -500,6 +511,7 @@ VfsError ZpackVfs::open(const std::string& path, bool write, bool create, bool t
             return VfsError::Ok;
         }
         if (!write && !truncate) {
+            plain_.insert(path);
             fds_[ifd] = Open{};
             fd = ifd;
             return VfsError::Ok;
@@ -514,6 +526,7 @@ VfsError ZpackVfs::open(const std::string& path, bool write, bool create, bool t
     }
     if (e == VfsError::Ok) {
         sizes_.erase(path);
+        plain_.erase(path);
         path_ids_.erase(path);
         live_.erase(path);
         fds_[ifd] = Open{};
@@ -1004,7 +1017,7 @@ VfsError ZpackVfs::remove(const std::string& path) {
         std::lock_guard<std::mutex> ig(inner_mu_);
         e = inner_.remove(path);
     }
-    if (e == VfsError::Ok) sizes_.erase(path), path_ids_.erase(path), live_.erase(path);
+    if (e == VfsError::Ok) sizes_.erase(path), plain_.erase(path), path_ids_.erase(path), live_.erase(path);
     return e;
 }
 
@@ -1016,7 +1029,7 @@ VfsError ZpackVfs::rename(const std::string& from, const std::string& to) {
         e = inner_.rename(from, to);
     }
     if (e == VfsError::Ok) {
-        for (const auto* p : {&from, &to}) sizes_.erase(*p), path_ids_.erase(*p), live_.erase(*p);
+        for (const auto* p : {&from, &to}) sizes_.erase(*p), plain_.erase(*p), path_ids_.erase(*p), live_.erase(*p);
     }
     return e;
 }

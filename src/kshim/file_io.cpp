@@ -18,6 +18,7 @@
 #include <cstring>
 #include <deque>
 #include <mutex>
+#include <unordered_map>
 
 #include "kernel.hpp"
 #include "wait_watch.hpp"
@@ -71,6 +72,12 @@ struct Kernel::IoState {
     std::FILE* trace = nullptr;
     uint32_t next_trace_id = 0;
     std::string root;  // trace paths are relative to it
+    // Folder listings of the read-only game tree (D:\), names only, for case-insensitive name resolution: every
+    // NtCreateFile listed each folder on its path (a readdir and a stat per entry, plus a header probe per entry on a
+    // zpack layer), about 1 s of the first second of a boot on an M1 and far more on the console's SD card. The game
+    // tree cannot change while the game runs, so a listing is read once. Guest side only, but locked anyway.
+    std::mutex dir_mu;
+    std::unordered_map<std::string, std::vector<std::string>> game_dirs;
 #if defined(NGB_HAVE_ZSTD)
     ZpackVfs* zpack = nullptr;
 #endif
@@ -220,7 +227,24 @@ struct FileOps {
         std::string root = k.cfg.roots.root;
         while (!root.empty() && root.back() == '/') root.pop_back();
         r.drive_root = root + "/" + m.host_dir_prefix;
-        const platform::CaseResolved cr = platform::resolve_case(r.drive_root, m.components, k.vfs);
+        // The game tree (read-only drive) goes through the listing cache; writable drives always list afresh.
+        struct CachedLister final : platform::IDirLister {
+            Kernel& k;
+            explicit CachedLister(Kernel& kk) : k(kk) {}
+            bool list(const std::string& dir, std::vector<std::string>& names) override {
+                {
+                    std::lock_guard<std::mutex> g(k.io_->dir_mu);
+                    auto it = k.io_->game_dirs.find(dir);
+                    if (it != k.io_->game_dirs.end()) return names = it->second, true;
+                }
+                if (!k.vfs.list(dir, names)) return false;
+                std::lock_guard<std::mutex> g(k.io_->dir_mu);
+                k.io_->game_dirs.emplace(dir, names);
+                return true;
+            }
+        } cached(k);
+        platform::IDirLister& lister = m.writable ? static_cast<platform::IDirLister&>(k.vfs) : cached;
+        const platform::CaseResolved cr = platform::resolve_case(r.drive_root, m.components, lister);
         if (cr.ambiguous) k.diag.warn(std::string(who) + ": several case variants of '" + name + "'; using " + cr.path);
         r.host_path = cr.path;
         r.writable = m.writable;

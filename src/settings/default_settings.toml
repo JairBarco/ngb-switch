@@ -1,6 +1,6 @@
 # ngb-switch settings. Edit freely; the in-game menu rewrites this file.
 # Invalid values are ignored with a warning in the log and replaced by defaults.
-config_version = 9
+config_version = 10
 
 [general]
 # language: "auto" follows the console language
@@ -29,6 +29,9 @@ frame_time_hud = false
 #   game picture before one small line ("Loading game data...") appears at the bottom.
 show_boot_details = false
 boot_text_after_s = 8
+# skip_intro: press Start for you twice during the game's notice screens and intro movie, so the title screen comes
+#   in about 13 s instead of about 58 s. It only sends controller input; the game is not changed. Off by default.
+skip_intro = false
 
 [input]
 # layout_preset: switch (Nintendo labels: Switch A/B/X/Y act as the same-named Xbox buttons), xbox (original Xbox

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Boot progress and stall watchdog of the game NRO (src/switch/boot/boot_progress.h): stage lines, tick rate limit,
 // stall detection and re-logging, resume, terminal stages, append-mode log. Fake clock, temporary file, no game data.
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include <cstdio>
@@ -133,6 +134,44 @@ int main() {
     CHECK(log.find("RESUME Graphics after 21 s: guest threads 3\n") != std::string::npos);
     CHECK(log.find("STAGE Done ") != std::string::npos);
     CHECK(slurp(dir + "/boot-stage.txt").rfind("Done t=", 0) == 0);
+
+    // fsync policy (rc4 boot time): routine lines are only closed (the data is in the file at once), urgent lines are
+    // fsynced at once, and the watchdog's poll fsyncs what is waiting, in one batch per file.
+    {
+        const std::string p2 = dir + "/b2/boot-ui.log";
+        CHECK(mkdir((dir + "/b2").c_str(), 0777) == 0);
+        boot_progress_test_reset(&fake_clock);
+        CHECK(boot_progress_open_log(p2.c_str()));
+        uint64_t a0 = 0, s0 = 0, a1 = 0, s1 = 0;
+        boot_progress_sync_stats(&a0, &s0);
+        for (int i = 0; i < 20; ++i) boot_progress_log_line("DISPLAY_OK backend=test");
+        boot_progress_set(BootStage::Graphics, "opening the display");
+        boot_progress_sync_stats(&a1, &s1);
+        CHECK(a1 - a0 == 22);   // 20 lines, the STAGE line and the boot-stage.txt rewrite
+        CHECK(s1 == s0);        // none fsynced yet
+        CHECK(count(slurp(p2), "DISPLAY_OK backend=test\n") == 20);   // but all are in the file
+        CHECK(slurp(dir + "/b2/boot-stage.txt").rfind("Graphics t=", 0) == 0);
+        boot_progress_watchdog_poll();
+        boot_progress_sync_stats(&a1, &s1);
+        CHECK(s1 == s0 + 2);    // one batch for the log, one for the stage file
+        boot_progress_watchdog_poll();
+        boot_progress_sync_stats(&a1, &s1);
+        CHECK(s1 == s0 + 2);    // nothing pending: no more fsync
+        boot_progress_log_line("FAIL display-open");
+        boot_progress_sync_stats(&a1, &s1);
+        CHECK(s1 == s0 + 3);    // urgent: at once
+        boot_progress_log_line("RELAUNCH count=1");
+        boot_progress_sync_stats(&a1, &s1);
+        CHECK(s1 == s0 + 4);
+        boot_progress_log_line("SAVE_PATHS failed=0");
+        boot_progress_stop();   // the end of the run syncs the tail
+        boot_progress_sync_stats(&a1, &s1);
+        CHECK(s1 == s0 + 5);
+        CHECK(count(slurp(p2), "\n") == 1 + 1 + 20 + 1 + 1 + 1 + 1);   // separator, LOG OK, lines, STAGE, FAIL, RELAUNCH, SAVE_PATHS
+        std::remove(p2.c_str());
+        std::remove((dir + "/b2/boot-stage.txt").c_str());
+        rmdir((dir + "/b2").c_str());
+    }
 
     // The real watchdog thread starts and stops cleanly.
     boot_progress_test_reset(nullptr);

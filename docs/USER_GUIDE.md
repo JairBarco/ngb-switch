@@ -157,6 +157,11 @@ the game's own notice screens and the intro movie (about a minute), then the tit
 (steps, progress, elapsed time), or set `show_boot_details = true` in `settings.toml` (`boot_text_after_s` changes the
 8 seconds). The full screen also shows by itself if start-up stalls. + quits at any time, also on the black screen.
 
+To go straight to the title, set `skip_intro = true` in `[general]` of `settings.toml` (off by default). The game then gets
+two Start presses from us, at about 10.5 s and 11.5 s after it starts, which is what you would press to skip its notice
+screens and the intro movie: the title comes in about 13 s instead of about a minute. It only sends controller input; nothing
+in the game is changed. Pressing Start yourself in the first 10 seconds does nothing, the game ignores it that early.
+
 ## Overclock (optional)
 
 Off by default, and the game never changes your Switch's clocks unless you chose a profile and ticked Remember (see below). If a busy scene cannot hold its frame rate at stock

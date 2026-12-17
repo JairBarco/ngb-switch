@@ -71,7 +71,7 @@ TEST(roundtrip_modified) {
 
 TEST(output_has_comments_and_version) {
     std::string t = to_toml(Settings());
-    CHECK(t.find("config_version = 9") != std::string::npos);
+    CHECK(t.find("config_version = 10") != std::string::npos);
     CHECK(t.find("# anisotropic") != std::string::npos);
     CHECK(t.find("[docked]") != std::string::npos && t.find("[handheld]") != std::string::npos);
 }
@@ -357,7 +357,7 @@ TEST(load_recovers_interrupted_save_states) {
 
 TEST(v3_defaults) {
     Settings s;
-    CHECK(kConfigVersion == 9);
+    CHECK(kConfigVersion == 10);
     CHECK(!s.general.overlay_large_text && !s.general.overlay_high_contrast);
     CHECK(s.general.overlay_chord.empty());
     CHECK(std::string(kDefaultOverlayChord) == "minus+r");
@@ -583,6 +583,21 @@ TEST(v6_migration_from_v5_layout) {
     const std::string t = to_toml(a.settings);
     CHECK(t.find("layout = ") == std::string::npos && t.find("layout_preset = \"switch\"") != std::string::npos);
     CHECK(to_toml(load_from_string(t).settings) == t);
+}
+
+TEST(v10_skip_intro_is_off_by_default_and_round_trips) {
+    Settings s;
+    CHECK(!s.general.skip_intro);
+    CHECK(!load_from_string("").settings.general.skip_intro);
+    CHECK(!load_from_string(to_toml(s)).settings.general.skip_intro);
+    s.general.skip_intro = true;
+    const LoadResult a = load_from_string(to_toml(s));
+    CHECK(a.settings.general.skip_intro && a.diag.warnings.empty());
+    CHECK(to_toml(a.settings) == to_toml(s));
+    const LoadResult bad = load_from_string("config_version = 10\n[general]\nskip_intro = \"yes\"\n");
+    CHECK(!bad.settings.general.skip_intro && !bad.diag.warnings.empty());   // not a bool: default, one warning
+    const LoadResult old = load_from_string("config_version = 9\n[general]\nhud = false\n");   // v9 file: the key defaults to off
+    CHECK(!old.settings.general.skip_intro && old.diag.migrated);
 }
 
 TEST(v9_boot_details_keys_round_trip) {

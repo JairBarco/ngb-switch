@@ -148,6 +148,66 @@ TEST(cache_hits_and_lru_eviction) {
     CHECK(e.z.stats().direct == 1);
 }
 
+namespace {
+// Forwards to a MemVfs and counts the calls a header probe makes.
+struct CountingVfs final : IVfs {
+    MemVfs mem;
+    uint64_t opens = 0, reads = 0;
+    VfsError stat(const std::string& p, VfsStat& o) override { return mem.stat(p, o); }
+    VfsError open(const std::string& p, bool w, bool c, bool t, Fd& fd) override { ++opens; return mem.open(p, w, c, t, fd); }
+    VfsError close(Fd fd) override { return mem.close(fd); }
+    VfsError read(Fd fd, uint64_t off, void* d, uint32_t n, uint32_t& got) override { ++reads; return mem.read(fd, off, d, n, got); }
+    VfsError write(Fd fd, uint64_t off, const void* s, uint32_t n, uint32_t& put) override { return mem.write(fd, off, s, n, put); }
+    VfsError size(Fd fd, uint64_t& o) override { return mem.size(fd, o); }
+    VfsError truncate(Fd fd, uint64_t n) override { return mem.truncate(fd, n); }
+    VfsError flush(Fd fd) override { return mem.flush(fd); }
+    VfsError mkdir(const std::string& p) override { return mem.mkdir(p); }
+    VfsError remove(const std::string& p) override { return mem.remove(p); }
+    VfsError rename(const std::string& a, const std::string& b) override { return mem.rename(a, b); }
+    VfsError list_dir(const std::string& p, std::vector<VfsEntry>& o) override { return mem.list_dir(p, o); }
+    uint64_t free_bytes(const std::string& p) override { return mem.free_bytes(p); }
+    uint64_t total_bytes(const std::string& p) override { return mem.total_bytes(p); }
+};
+}  // namespace
+
+// Name resolution lists a folder for every NtCreateFile; each listing used to open and read the header of every plain
+// file in it again (about 1 s of the first second of a boot). Plain files are probed once.
+TEST(plain_files_are_probed_once_not_on_every_listing) {
+    CountingVfs inner;
+    Diag diag;
+    diag.sink = [](Sev, const std::string&) {};
+    ZpackVfs z(inner, {"sd/game"}, 8, &diag);
+    const std::string data = zt::synth(5000, 'q');
+    for (int i = 0; i < 40; ++i) inner.mem.put_file("sd/game/dir/plain" + std::to_string(i) + ".bin", "plain bytes " + std::to_string(i));
+    inner.mem.put_file("sd/game/dir/real.bin", zt::pack(data, 3));
+    std::vector<VfsEntry> ls;
+    CHECK(z.list_dir("sd/game/dir", ls) == VfsError::Ok);
+    CHECK(ls.size() == 41);
+    const uint64_t opens1 = inner.opens, reads1 = inner.reads;
+    CHECK(opens1 >= 41 && reads1 >= 41);   // the first listing probes every file once
+    for (int i = 0; i < 20; ++i) CHECK(z.list_dir("sd/game/dir", ls) == VfsError::Ok);
+    CHECK(inner.opens == opens1 && inner.reads == reads1);   // repeat listings: containers cached, plain files remembered
+    uint64_t container_size = 0;
+    for (const auto& e : ls) if (e.name == "real.bin") container_size = e.st.size;
+    CHECK(container_size == 5000);          // a container still shows its original size
+    IVfs::Fd fd = 0;
+    const uint64_t r0 = inner.reads;
+    CHECK(z.open("sd/game/dir/plain7.bin", false, false, false, fd) == VfsError::Ok);   // a known plain file: no header read
+    CHECK(inner.reads == r0);
+    uint32_t got = 0;
+    char buf[32] = {};
+    CHECK(z.read(fd, 0, buf, 12, got) == VfsError::Ok && got == 12 && std::string(buf, 12) == "plain bytes ");
+    z.close(fd);
+    // Rewriting a plain file through this layer forgets it: it may now be a container.
+    CHECK(z.open("sd/game/dir/plain7.bin", true, true, true, fd) == VfsError::Ok);
+    uint32_t put = 0;
+    const std::string c = zt::pack(data, 3);
+    CHECK(z.write(fd, 0, c.data(), uint32_t(c.size()), put) == VfsError::Ok);
+    z.close(fd);
+    VfsStat st;
+    CHECK(z.stat("sd/game/dir/plain7.bin", st) == VfsError::Ok && st.size == 5000);
+}
+
 TEST(read_only_and_pass_through) {
     ZEnv e;
     const std::string data = zt::synth(5000, 't');

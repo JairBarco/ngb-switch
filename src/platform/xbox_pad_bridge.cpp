@@ -80,7 +80,10 @@ void XboxPadBridge::publish(int port, const SwitchPadState& in, bool connected, 
     publishes_.fetch_add(1, std::memory_order_relaxed);
     if (!valid(port)) return;
     XboxPad pad;
-    if (connected && !block) pad = map_pad(in, cfg);
+    if (connected && !block) {
+        pad = map_pad(in, cfg);
+        if (port == 0 && inject_ && inject_(inject_user_)) pad.buttons |= XB_START;
+    }
     std::uint32_t w[kWords];
     pack(pad, w);
     Port& p = ports_[port];

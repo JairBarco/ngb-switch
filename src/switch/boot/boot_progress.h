@@ -2,8 +2,10 @@
 // Boot progress for the game NRO (src/switch/boot/main.cpp): which start-up stage the boot is in, when it got there,
 // the latest sub-progress (files opened, pipelines built, guest milestones), and a watchdog that notices a stall.
 // The boot screen draws from boot_progress_get(); every stage, stall and (at most once a second) tick also goes to
-// boot-ui.log. Each line is written by opening the file in append mode, writing, flushing, fsyncing and closing it
-// (the pattern diag-NNN.txt uses), so the line survives a crash or a killed process: rc2 kept one handle open with
+// boot-ui.log. Each line is written by opening the file in append mode, writing, flushing and closing it (the pattern
+// diag-NNN.txt uses), so the line survives a crash or a killed process; the fsync, milliseconds per call on an SD card,
+// is done at once only for failure, stall, end-of-run and relaunch lines and otherwise as one batch by the watchdog
+// thread within a second (rc4 boot time, docs/perf/BOOT_TIME.md): rc2 kept one handle open with
 // only fflush, and the founder's card had no boot-ui.log after a crash and a killed run (HOS commits the size of a
 // file still open for writing only on flush or close; assumption, unverified). Ticks are written by the watchdog
 // thread, never on the caller's (guest) thread. boot-stage.txt next to it holds one line, the current stage,
@@ -65,5 +67,7 @@ void boot_progress_stop();
 
 // Tests: resets all state (closes the log, stops the watchdog) and replaces the clock (nullptr = steady clock).
 void boot_progress_test_reset(uint64_t (*clock_ms)());
-// One watchdog check, as the thread runs it every second (pending tick first).
+// File appends and fsyncs so far (tests, boot-time table): most lines are only closed, the watchdog's batch and urgent lines fsync.
+void boot_progress_sync_stats(uint64_t* appends, uint64_t* syncs);
+// One watchdog check, as the thread runs it every second (pending tick first, then the batched fsync).
 void boot_progress_watchdog_poll();

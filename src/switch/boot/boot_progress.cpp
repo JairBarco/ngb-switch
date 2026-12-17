@@ -34,6 +34,8 @@ struct State {
     char last[3][96] = {};         // newest log lines, oldest first
     std::string path, stage_path, status = "not opened";
     bool log_ok = false;
+    bool sync_log = false, sync_stage = false;   // lines written but not yet fsynced (the watchdog does it, off the boot path)
+    uint64_t appends = 0, syncs = 0;             // counters for tests and the boot-time table
     BootStallProbe probe = nullptr;
 
     std::mutex wd_mu;   // watchdog thread lifetime
@@ -58,16 +60,28 @@ void ensure_started(State& s, uint64_t now) {
     s.boot_start = s.stage_start = s.last_progress = now;
 }
 
-// Appends `text` (one or more lines) to `path`: open, write, flush, fsync, close. Returns errno, 0 on success.
-int append_durable(const std::string& path, const std::string& text, const char* mode = "ab") {
+// Appends `text` (one or more lines) to `path`: open, write, flush, [fsync], close. Returns errno, 0 on success.
+// The close commits the data and the size to the file system (the rc2 lesson: a handle held open lost the log), so a
+// crash or a killed process keeps the line without the fsync. The fsync, which on an SD card costs milliseconds per
+// call, is only for the lines that matter before a freeze (urgent) and is otherwise done in a batch by the watchdog
+// thread at most a second later (boot_progress_watchdog_poll), so a hard power-off loses at most that second.
+int append_durable(const std::string& path, const std::string& text, const char* mode = "ab", bool sync = true) {
     std::FILE* f = std::fopen(path.c_str(), mode);
     if (!f) return errno ? errno : EIO;
     const bool w = std::fwrite(text.data(), 1, text.size(), f) == text.size();
     const int e = w ? 0 : (errno ? errno : EIO);
     std::fflush(f);
-    ::fsync(fileno(f));
+    if (sync) ::fsync(fileno(f));
     std::fclose(f);
     return e;
+}
+
+// Lines to fsync at once: failures, stalls, the end of a run and the relaunch (the card may lose power or the console
+// freeze right after them). Everything else waits for the watchdog's batch.
+bool urgent_line(const std::string& l) {
+    for (const char* k : {"FAIL", "Failed", "STALL", "RESUME", "BOOT_DONE", "RELAUNCH", "EXIT", "SHUTDOWN", "GUEST_STOPPED", "CRASH"})
+        if (l.find(k) != std::string::npos) return true;
+    return false;
 }
 
 // Caller holds mu. One line to boot-ui.log (durable) and to the screen's last-lines ring.
@@ -76,7 +90,12 @@ void write_line(State& s, const char* line) {
     while (!l.empty() && l.back() == '\n') l.pop_back();
     std::memmove(s.last[0], s.last[1], sizeof s.last[0] * 2);
     std::snprintf(s.last[2], sizeof s.last[2], "%s", l.c_str());
-    if (s.log_ok) append_durable(s.path, l + "\n");
+    if (!s.log_ok) return;
+    const bool urgent = urgent_line(l);
+    append_durable(s.path, l + "\n", "ab", urgent);
+    ++s.appends;
+    if (urgent) ++s.syncs;
+    s.sync_log = !urgent;   // an urgent fsync covers the earlier lines of the same file
 }
 
 // Caller holds mu: progress after a logged stall says how long it lasted.
@@ -96,6 +115,21 @@ void flush_tick(State& s) {
     if (!s.tick_pending[0]) return;
     write_line(s, s.tick_pending);
     s.tick_pending[0] = 0;
+}
+
+// Takes what is waiting for an fsync (under the lock) and does it without the lock, so the boot's own calls never wait
+// on the card. fsync of a second descriptor covers the data the earlier appends wrote.
+void sync_pending_files(State& s) {
+    std::string a, b;
+    {
+        std::lock_guard<std::mutex> g(s.mu);
+        if (s.sync_log) a = s.path;
+        if (s.sync_stage) b = s.stage_path;
+        s.sync_log = s.sync_stage = false;
+        s.syncs += (a.empty() ? 0 : 1) + (b.empty() ? 0 : 1);
+    }
+    if (!a.empty()) append_durable(a, std::string(), "ab", true);
+    if (!b.empty()) append_durable(b, std::string(), "ab", true);
 }
 
 }  // namespace
@@ -136,7 +170,13 @@ void boot_progress_set(BootStage stage, const char* detail) {
     std::snprintf(b, sizeof b, "STAGE %s t=%llu %s", boot_stage_name(stage), (unsigned long long)(now - s.boot_start),
                   detail ? detail : "");
     write_line(s, b);
-    if (s.log_ok && !s.stage_path.empty()) append_durable(s.stage_path, std::string(b + 6) + "\n", "wb");
+    if (s.log_ok && !s.stage_path.empty()) {
+        const bool urgent = stage == BootStage::Failed || stage == BootStage::Done;
+        append_durable(s.stage_path, std::string(b + 6) + "\n", "wb", urgent);
+        ++s.appends;
+        if (urgent) ++s.syncs;
+        s.sync_stage = !urgent;
+    }
 }
 
 BootProgress boot_progress_get() {
@@ -234,12 +274,23 @@ void boot_progress_set_stall_probe(BootStallProbe p) {
     s.probe = p;
 }
 
+void boot_progress_sync_stats(uint64_t* appends, uint64_t* syncs) {
+    State& s = st();
+    std::lock_guard<std::mutex> g(s.mu);
+    if (appends) *appends = s.appends;
+    if (syncs) *syncs = s.syncs;
+}
+
 void boot_progress_watchdog_poll() {
     State& s = st();
     BootStallProbe probe;
     {
         std::lock_guard<std::mutex> g(s.mu);
         flush_tick(s);
+    }
+    sync_pending_files(s);
+    {
+        std::lock_guard<std::mutex> g(s.mu);
         const uint64_t now = s.clock();
         if (!s.started || terminal(s.stage)) return;
         const uint64_t quiet = now - s.last_progress;
@@ -291,8 +342,11 @@ void boot_progress_stop() {
     }
     s.wd_cv.notify_all();
     if (s.wd.joinable()) s.wd.join();
-    std::lock_guard<std::mutex> g(s.mu);
-    flush_tick(s);
+    {
+        std::lock_guard<std::mutex> g(s.mu);
+        flush_tick(s);
+    }
+    sync_pending_files(s);
 }
 
 void boot_progress_test_reset(uint64_t (*clock_ms)()) {
@@ -311,5 +365,7 @@ void boot_progress_test_reset(uint64_t (*clock_ms)()) {
     s.stage_path.clear();
     s.status = "not opened";
     s.log_ok = false;
+    s.sync_log = s.sync_stage = false;
+    s.appends = s.syncs = 0;
     s.probe = nullptr;
 }
