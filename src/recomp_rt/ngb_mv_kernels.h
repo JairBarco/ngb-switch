@@ -93,6 +93,7 @@ int ngb_mv_inter_block(ngb_mv_bits *bits, const ngb_mv_block_in *in, ngb_mv_bloc
  * Pass 2 (i = 0, 1): x_k = tmp[4i + 8k .. +3]; lane j of y_m -> out[8m + 4i + j] as int32 by round to nearest even
  * (NaN or outside the int32 range: 0x80000000, as x86 converts), saturated to int16. */
 void ngb_mv_idct(const float *in, int16_t *out, float *tmp, const float *consts);
+/* tmp may be NULL: the first pass is then not stored. */
 
 /* ---- Motion compensation and block reconstruction: six 8x8 blocks of a macroblock ----
  * tab is a byte table addressed with signed offsets (tab[i] for i in -32768..32767 + 255); dst[b] / stride[b] the

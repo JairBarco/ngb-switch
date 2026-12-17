@@ -444,14 +444,18 @@ void coeff_commit(Call& c, CoeffJob& j, uint32_t& ecx, uint32_t& edx, int& last_
     wr(bf, 0x24, rd(s, kQScale));
 
     // The IDCT stage.
+    // Each IDCT rewrites the whole scratch: only the last block's first pass is left there, so only it is stored.
     float* scratch = reinterpret_cast<float*>(c.ptr(j.scratch, 256));
+    int last_idct_block = -1;
+    for (int i = 0; i < 6; ++i)
+        if (((j.mask << i) & 0x80000000u) && j.out.flag[i]) last_idct_block = i;
     for (int i = 0; i < 6; ++i) {
         if (!((j.mask << i) & 0x80000000u)) continue;
         int16_t* o = reinterpret_cast<int16_t*>(c.ptr(j.outs[i], 128));
         last_idct = j.out.flag[i] ? 1 : 0;
         const float* f = reinterpret_cast<const float*>(s + kBlocks + 0x100 * i);
         if (j.out.flag[i]) {
-            ngb_mv_idct(f, o, scratch, j.consts);
+            ngb_mv_idct(f, o, i == last_idct_block ? scratch : nullptr, j.consts);
             ecx = 0;
         } else {
             const int16_t v = ngb_mv_dc_value(f[0], j.zero, j.half);
