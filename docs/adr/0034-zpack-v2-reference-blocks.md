@@ -413,9 +413,37 @@ duplicate block decodes its base straight into the caller's buffer and is not ca
 |---|---|
 | G1 round trip | 249 of 249 files: SHA-256 of every decoded file equals the original (248 containers, 1 raw copy); moving a base away is reported by name. v1 package 5.29 GB, **v2 package 4.70 GB (-11.2 %)**, 164 containers hold reference blocks, 5 188 reference blocks |
 | G2 deep verify | `--verify --deep --dry-run`: 0 problems, 248 containers decoded in full, 13 sampled files read through the C++ stack. The NRO was a stand-in carrying the v2 marker (no Switch build was made) |
-| G3 A/B | Gameplay script (360 s guest): 720 frames and the WAV equal v1 vs v2 (and v1 vs a second v1); `R` lines of the I/O traces equal. Movie runs, languages 1 to 6 (180 s): the lift used aborts with `NGB_ICALL_STRICT` at one untranslated address in v1 and v2 alike; I/O traces equal in all six, frame and audio hashes equal in 3 of 6 (the others differ near the abort). Containers with reference blocks opened across all runs: 49 of 164 (681 of 5 188 reference blocks); the variant movies were **not** reached. **G3 is incomplete** |
+| G3 A/B | Gameplay script (360 s guest): 720 frames and the WAV equal v1 vs v2 (and v1 vs a second v1); `R` lines of the I/O traces equal. Movie runs, languages 1 to 6 (180 s): first attempt aborted with `NGB_ICALL_STRICT` (stale lift, see the re-run below). Re-run: no abort, `R` lines equal in all six, frame and audio hashes differ in all six, but by no more than v1 against a second v1 (the movie section is not deterministic on the host). The variant movies are not reachable from the attract sequence; a full read of all 168 reference containers through the C++ stack matches v1 and the originals. **G3 is not passed as written** |
 | G4 bench (64 MiB, level 19) | P-core MB/s / worst ms: plain 1166 / 0.18, ref cold 835 / 0.24 (72 %), ref cached 4235 / 0.05, dup 977 / 0.23 vs plain 969. E-core: plain 506 / 0.67, ref cold 391 / 0.82 (77 %), cached 1994 / 0.18, dup 451 vs plain 452 (equal within noise). A57 estimate (0.3 x E-core): ref cold 117 MB/s, cached 598, dup 135 |
 | G5 read-ahead | gameplay run v1 vs v2: demand_decodes 281 vs 281, prefetch_used 3511 vs 3511, prefetch_wasted 347 vs 349, errors 0. `test_zpack_v2` clean under ASan/UBSan and ThreadSanitizer |
 
-Step 8 (default switch) is **not** done: G3's movie coverage is missing. It needs a lift that plays the variant movies
-(or a guest-independent read of them) and a re-run of the movie part.
+### G3 movie runs, re-run (2026-12-16)
+- **Cause of the first attempt's abort.** That lift predated PR #102. In it, a script interpreter's opcode handler
+  had no lifted body: the handler is reached only through an indexed call into a table of 95 handlers, and disasm had
+  folded 2 of them into the int3 padding after the function before. The interpreter reaches the missing handler about
+  89 s into the no-input attract sequence, whatever the language. Without strict mode, the same lift skips the call
+  (eax = 0) and the host dies with SIGBUS at 89.7 s: the #102 failure mode. Current lifts have both handlers through
+  #102's vtable padding pass; PR #136 also seeds indexed call-table entries directly. On the current lift that pass
+  adds 0 seeds over 49 tables (1 409 entries); on the old one it finds exactly the 2 handlers. It was not a zpack
+  problem.
+- **Re-run.** This used a lift with #102, the local annotation set and the harness at `main` after #134. There were 12
+  runs (v1 and v2, languages 1 to 6, `none.txt`, 180 s, `NGB_ICALL_STRICT=1`). Every run ended at the time limit
+  with no icall miss and 360 frames. The `R` lines of the I/O traces were equal v1 vs v2 in all six (763 to 771
+  reads). The `io:` lines were within 5 % (demand_decodes, prefetch_used and prefetch_wasted; errors 0).
+- **Frames and audio.** They differ v1 vs v2 in all six, from about 84 to 93 s of guest time, while the attract movie
+  plays. The difference is not zpack: v1 against a second v1 run differs in 73 of 360 frames with default I/O. With
+  synchronous reads and no read-ahead (`NGB_IO_ASYNC=0 NGB_IO_PREFETCH=0`), it differs in 8 frames (v1 vs v2 in that
+  mode: 5). The WAVs differ in every pair too. The host harness is not deterministic during movie playback, so the
+  rule "every frame and the WAV equal" cannot be met by any pair of runs, v1 against v1 included.
+- **Coverage.** In 180 s, every language opens only the attract movie. The three variant movies are story cutscenes
+  and are not reachable from the attract sequence in any language. The traces open 21 of the 164 containers with
+  reference blocks (478 of 5 188 reference blocks). As a guest-independent read, `pkg_dryrun` (kernel file layer,
+  path mapper, ZpackVfs, POSIX) read every one of the 168 containers that hold reference or duplicate blocks in full,
+  including the three variant movies, from both packages: 168 of 168 OK. The CRC-32 of each file equals v1's and the
+  original file's.
+
+Step 8 (default switch) is **not** done. G3's movie rule (equal frame and WAV hashes, with every reference container
+opened by the guest) is not met. The data path is shown equal by the `R` lines, by G1 and G2, and by the full C++
+read above, but the gate as written needs one of two things: a harness that is deterministic during movie playback,
+or a decision to amend the movie part of G3 (for example, equal `R` lines plus frame and audio differences no larger
+than a v1 against v1 control, with the full C++ read for coverage).
