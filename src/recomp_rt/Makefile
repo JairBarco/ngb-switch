@@ -90,9 +90,10 @@ test-sse: $(BUILD)/test_sse $(BUILD)/test_sse_dyn
 	"$(CURDIR)/$(BUILD)/test_sse_dyn" 50000
 
 # Console memory layout of the prelude (NGB_CONSOLE_MEM), with a small window and RAM so the test allocates little.
+# Without the perf counters (PERF=2 turns g_xbox_mem_offset into a call; the test sets it).
 $(BUILD)/test_console_mem: $(T)/test_console_mem.c $(T)/console_mem_types.h ngb_gen_prelude.h ngb_perf.h
 	@mkdir -p $(BUILD)
-	$(CC) $(CFLAGS) -I. -I$(T) -DNGB_CONSOLE_MEM=1 -DNGB_CONSOLE_WINDOW=0x00100000u -DNGB_CONSOLE_RAM=0x00080000u \
+	$(CC) $(filter-out -DNGB_PERF=%,$(CFLAGS)) -I. -I$(T) -DNGB_CONSOLE_MEM=1 -DNGB_CONSOLE_WINDOW=0x00100000u -DNGB_CONSOLE_RAM=0x00080000u \
 	  -DNGB_GEN_TYPES_H='"console_mem_types.h"' -include ngb_gen_prelude.h $< -o $@
 
 test: all
