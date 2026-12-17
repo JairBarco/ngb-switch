@@ -11,6 +11,7 @@
 
 #include <chrono>
 #include <cstdio>
+#include <cstring>
 #include <thread>
 
 using namespace ngb::gfx;
@@ -358,6 +359,92 @@ int main() {
                         decode_pam(bytes, &gold) && !compare_images(img, gold, nullptr, 2).size_mismatch;
         std::printf("  anisotropy 16 (device max %.0f): %s\n", vk.max_anisotropy(), ok ? "ok" : "FAIL");
         if (!ok) ++failed;
+        vk.set_quality(ngb::gfx::NvQuality());
+    }
+    // Every renderer-facing knob changes its pipeline state or pass (Q-05): internal resolution -> the target image size,
+    // MSAA -> the sample count of the targets, anisotropy -> a different sampler on linear-mipmapped textures only, texture
+    // detail -> the image (next case). Bloom, shadows and post-processing are not renderer knobs (docs/perf/QUALITY_KNOBS.md).
+    {
+        auto linear_mip = []() {
+            ngbt_nv::Stream s = ngbt_nv::scene_mip_yuv();
+            for (auto& mp : s.m)
+                if (mp.first == 0x1B14 && mp.second == 0x01030000) mp.second = 0x02060000;   // linear min, linear between levels
+            return s;
+        };
+        ngb::gfx::NvQuality q;
+        vk.set_quality(q);
+        Image a;
+        ngbt_nv::Stream s0 = linear_mip();
+        const bool r0 = ngbt_nv::run(s0, vk, &a);
+        const std::uint64_t base_samplers = vk.sampler_variants();
+        q.anisotropy = 8;
+        vk.set_quality(q);
+        Image b;
+        ngbt_nv::Stream s1 = linear_mip();
+        const bool r1 = ngbt_nv::run(s1, vk, &b);
+        const bool aniso_ok = r0 && r1 && vk.max_anisotropy() >= 8.0f && vk.sampler_variants() > base_samplers;
+        q.anisotropy = 1;
+        q.scale = 2.0;
+        vk.set_quality(q);
+        Image c;
+        ngbt_nv::Stream s2 = ngbt_nv::scene_mip_yuv();
+        const bool scale_ok = ngbt_nv::run(s2, vk, &c) && c.w == 2 * a.w && c.h == 2 * a.h;
+        q.scale = 1.0;
+        q.msaa = 4;
+        vk.set_quality(q);
+        const bool msaa_ok = vk.samples() == 4 || vk.samples() == 2;   // the highest count the device offers up to 4
+        q.msaa = 1;
+        vk.set_quality(q);
+        const bool msaa_off = vk.samples() == 1;
+        std::printf("  knobs change state (aniso sampler %s, scale %s, msaa %s, off %s): %s\n", aniso_ok ? "yes" : "NO",
+                    scale_ok ? "yes" : "NO", msaa_ok ? "yes" : "NO", msaa_off ? "yes" : "NO",
+                    aniso_ok && scale_ok && msaa_ok && msaa_off ? "ok" : "FAIL");
+        if (!(aniso_ok && scale_ok && msaa_ok && msaa_off)) ++failed;
+        vk.set_quality(ngb::gfx::NvQuality());
+    }
+    // Texture-detail knob (Q-05): a positive mip LOD bias changes the sampler, so the 1:1 quad of nv_mip_yuv (level 0, red)
+    // reads level 1 (green), the 2:1 quad (level 1) reads level 2 (blue); the unmipmapped YUV quad does not move; bias 0 is
+    // the default image. A device or portability layer without a mip LOD bias keeps the bias at zero and the case says so.
+    {
+        auto run_bias = [&](float bias, Image* img) {
+            ngb::gfx::NvQuality q;
+            q.lod_bias = bias;
+            vk.set_quality(q);
+            ngbt_nv::Stream s = ngbt_nv::scene_mip_yuv();
+            return ngbt_nv::run(s, vk, img);
+        };
+        Image base, b1, b2, b0;
+        const bool ran = run_bias(0.0f, &base) && run_bias(1.0f, &b1) && run_bias(2.0f, &b2) && run_bias(0.0f, &b0);
+        auto same = [](const Image& a, const Image& b, int x, int y) {
+            return std::memcmp(a.px(x, y), b.px(x, y), 4) == 0;
+        };
+        auto same_at = [](const Image& a, int ax, int ay, const Image& b, int bx, int by) {
+            return std::memcmp(a.px(ax, ay), b.px(bx, by), 4) == 0;
+        };
+        const bool conds[] = {
+            ran && b0.rgba == base.rgba,                                  // back to zero: the same image
+            !same(base, b1, 10, 10) && same_at(b1, 10, 10, base, 26, 6),         // 1:1 quad: level 0 -> level 1 (the 2:1 quad's colour)
+            !same(base, b1, 26, 6) && same_at(b1, 26, 6, base, 36, 4),         // 2:1 quad: level 1 -> level 2
+            same(base, b1, 10, 28) && same(base, b2, 10, 28),            // the unmipmapped quad never moves
+            same_at(b2, 26, 6, base, 36, 4) && same_at(b2, 10, 10, base, 36, 4) && !same(b2, base, 10, 10)};   // bias 2 clamps at the last level
+        bool ok = true;
+        for (std::size_t i = 0; i < sizeof conds / sizeof conds[0]; ++i)
+            if (!conds[i]) {
+                ok = false;
+                std::printf("    texture detail condition %zu failed\n", i);
+            }
+        std::printf("  texture detail (lod bias, supported %s): %s\n", vk.lod_bias_supported() ? "yes" : "no", ok ? "ok" : "FAIL");
+        if (!ok) ++failed;
+        // The setting is clamped: a negative request is no bias, and it is stored as the renderer will apply it.
+        ngb::gfx::NvQuality q;
+        q.lod_bias = -3.0f;
+        vk.set_quality(q);
+        const bool clamp_ok = vk.quality().lod_bias == 0.0f;
+        q.lod_bias = 9.0f;
+        vk.set_quality(q);
+        const bool clamp_hi = vk.quality().lod_bias <= 2.0f;
+        std::printf("  texture detail clamps: %s\n", clamp_ok && clamp_hi ? "ok" : "FAIL");
+        if (!(clamp_ok && clamp_hi)) ++failed;
         vk.set_quality(ngb::gfx::NvQuality());
     }
     // Draw-path caches (#86): descriptor sets keyed by (view, sampler) and the deduplicated combiner UBO slot must

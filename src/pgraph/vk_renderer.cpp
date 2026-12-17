@@ -91,6 +91,10 @@ void VkNvRenderer::set_quality(const gfx::NvQuality& q) {
     n.scale = std::max(0.5, std::min(3.0, q.scale));
     n.anisotropy = std::max(1, std::min(16, q.anisotropy));
     n.msaa = q.msaa >= 4 ? 4 : q.msaa >= 2 ? 2 : 1;
+    // Texture detail (Q-05): positive bias only (a negative one shimmers), at most two levels. It is applied in the fragment
+    // shader (texture(s, uv, bias)), not in the sampler: a sampler bias needs a feature that portability layers (MoltenVK)
+    // do not offer, the shader bias works everywhere and costs one add.
+    n.lod_bias = std::max(0.0f, std::min(q.lod_bias, 2.0f));
     quality_ = n;   // render targets follow at their next use (target()/zeta() compare sizes)
     const VkSampleCountFlagBits before = samples_;
     samples_ = VK_SAMPLE_COUNT_1_BIT;
@@ -1927,6 +1931,10 @@ void VkNvRenderer::draw_internal(const NvSurface& s, const NvDrawState& st, cons
     float info[28] = {};
     info[16] = st.alpha.enable ? static_cast<float>(st.alpha.func & 7) : 7.0f;
     info[17] = static_cast<float>(st.alpha.ref);
+    // z = bit i set when stage i samples a texture that has mip levels to choose from (the only stages the texture-detail
+    // bias applies to: HUD, fonts and render targets have one level), w = the bias in mip levels.
+    int mip_stages = 0;
+    info[19] = quality_.lod_bias;
     for (int i = 0; i < 4; ++i) {
         const gfx::NvTexStage& ts = st.stages[static_cast<std::size_t>(i)];
         info[4 * i] = static_cast<float>(static_cast<int>(ts.mode));
@@ -1953,6 +1961,7 @@ void VkNvRenderer::draw_internal(const NvSurface& s, const NvDrawState& st, cons
             if (Img* im = texture(*ts.tex)) {
                 tex[i] = im;
                 info[4 * i + 3] = 1.0f;
+                if (ts.mip != 0 && im->levels > 1) mip_stages |= 1 << i;
                 if (ts.unnormalized) {
                     info[4 * i + 1] = 1.0f / ts.tex->w;
                     info[4 * i + 2] = 1.0f / ts.tex->h;
@@ -1960,6 +1969,7 @@ void VkNvRenderer::draw_internal(const NvSurface& s, const NvDrawState& st, cons
             }
         }
     }
+    info[18] = static_cast<float>(mip_stages);
     std::uint64_t zk = 0;
     if (st.raster.cull)
         zk |= 1ull << 42 | (st.raster.cull_front ? 1ull << 43 : 0) | (st.raster.cull_back ? 1ull << 44 : 0);

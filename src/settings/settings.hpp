@@ -10,12 +10,17 @@
 
 namespace ngb::settings {
 
-constexpr int kConfigVersion = 7;
+constexpr int kConfigVersion = 8;
 
 enum class OperationMode { Handheld, Docked };
 enum class ProfileSelect { Auto, Handheld, Docked };  // Auto follows the console's operation mode
 enum class ResolutionPreset { Auto, P480, P720, P1080, Scale };
 enum class ShadowQuality { Off, Low, Medium, High };
+// v8: texture detail = a positive mip LOD bias on mipmapped textures (Standard 0, Reduced +0.5, Low +1.0 mip levels). Smaller mips
+// mean fewer texels fetched (less texture bandwidth, fewer cache misses) for a softer image; never applied to textures without mips
+// (HUD, fonts, render targets). File-only: no preset sets it. Numeric values are stable.
+enum class TextureDetail { Standard = 0, Reduced = 1, Low = 2 };
+float texture_lod_bias(TextureDetail d);
 enum class MsaaMode { Off = 0, X2 = 1, X4 = 2 };  // ADR 0002 section 4 "Anti-aliasing"; numeric values are menu choice indices
 // The Xbox XC_LANGUAGE set the game reads at boot (ExQueryNonVolatileSetting index 7; nxdk xboxkrnl.h, xboxdevwiki
 // "EEPROM"). Values after Auto equal the Xbox ids (1 English .. 9 Portuguese). The disc may offer only some of them; the game
@@ -79,6 +84,7 @@ struct GraphicsProfile {
     FpsMode fps_mode = FpsMode::Fps60;  // file key fps_mode: "60", "30_present", "30_2tick" (v2 had fps_cap 30/60)
     bool vsync = true;
     MsaaMode msaa = MsaaMode::Off;   // v4; applies by recompiling pipelines (hitch on change); bandwidth heavy, unmeasured
+    TextureDetail texture_detail = TextureDetail::Standard;   // v8: LOD bias on mipmapped textures (renderer sampler)
     bool lower_detail = true;        // v4; "lower detail under load": the game swaps shadow maps for blobs above ~94 % GPU load
     int fps_cap() const { return fps_mode == FpsMode::Fps60 ? 60 : 30; }  // presented frames per second
 };
@@ -205,6 +211,7 @@ ResolvedGraphics resolve(const Settings& s, OperationMode console_mode);
 // Enum <-> string, used by the file format and the overlay.
 const char* to_string(ResolutionPreset);
 const char* to_string(ShadowQuality);
+const char* to_string(TextureDetail);   // "standard", "reduced", "low"
 const char* to_string(ControllerLayout);
 const char* to_string(ProfileSelect);
 const char* to_string(GameLanguage);  // "auto", "english", ..., "chinese_trad", "portuguese"

@@ -154,6 +154,8 @@ public:
     const gfx::NvQuality& quality() const { return quality_; }
     int samples() const { return static_cast<int>(samples_); }   // MSAA in effect (1 = off)
     float max_anisotropy() const { return max_aniso_; }
+    bool lod_bias_supported() const { return true; }   // shader-side: every device
+
 
     // Readback-free present: copies the surface into the next present image on the GPU and waits for the work
     // (no image-to-buffer copy, no CPU pixel copy). False if the surface was never drawn.
@@ -179,6 +181,7 @@ public:
     std::uint64_t submits() const { return submits_; }
     std::uint64_t pipelines() const { return pipes_.size(); }
     std::uint64_t textures() const { return textures_.size(); }
+    std::uint64_t sampler_variants() const { return samplers_.size(); }   // distinct VkSamplers made so far (tests: a knob that changes sampler state adds some)
     std::uint64_t descriptor_set_reuses() const { return dset_hits_; }
     std::uint64_t rt_samples() const { return rt_samples_; }   // texture stages served by a render target
     // GPU-side work counters (item 5 triage): render passes begun, image barriers, vertex bytes uploaded, submits

@@ -44,6 +44,7 @@
 #include "audio_sink.hpp"
 #include "audout_sink.hpp"
 #include "nv_renderer.hpp"
+#include "quality_map.hpp"
 #include "frame_pacing.hpp"
 #include "hello_scene.hpp"
 #include <cstring>
@@ -522,14 +523,11 @@ int main(int argc, char** argv) {
     // F2: the renderer's quality follows the active graphics profile (internal resolution as a scale of the title's
     // 480-line surface, anisotropic filtering). Applied by the render thread at the next flip.
     auto apply_quality = [&](const settings::ResolvedGraphics& g) {
-        gfx::NvQuality q;
-        q.scale = g.render_height > 0 ? g.render_height / 480.0 : 1.0;
-        q.anisotropy = g.profile.anisotropic;
-        q.msaa = g.profile.msaa == settings::MsaaMode::X4 ? 4 : g.profile.msaa == settings::MsaaMode::X2 ? 2 : 1;
+        const gfx::NvQuality q = gfx::nv_quality_for(g);
         frames.set_quality(q);
-        char b[112];
-        std::snprintf(b, sizeof b, "scale=%.3f anisotropy=%d msaa=%d renderer=%s", q.scale, q.anisotropy, q.msaa,
-                      boot::GameFrames::kind_name(frames.kind()));
+        char b[128];
+        std::snprintf(b, sizeof b, "scale=%.3f anisotropy=%d msaa=%d lod_bias=%.1f renderer=%s", q.scale, q.anisotropy, q.msaa,
+                      static_cast<double>(q.lod_bias), boot::GameFrames::kind_name(frames.kind()));
         milestone("RENDER_QUALITY", b);
     };
     // Frame pacing (ADR 0031): the fps target of the active profile -> the display's swap interval and the pacer.
@@ -724,18 +722,19 @@ int main(int argc, char** argv) {
         const int dt = static_cast<int>(t - last > 100 ? 100 : t - last);
         last = t;
         {
-            // Frame-time readout (ADR 0029, 0031): present-to-present interval, plus the busiest thread's CPU time (guest,
-            // render, presenter) and the GPU's busy time over the same interval, kept apart.
-            static auto prev_frame = std::chrono::steady_clock::now();
-            const auto now_f = std::chrono::steady_clock::now();
-            const double frame_ms = std::chrono::duration<double, std::milli>(now_f - prev_frame).count();
-            prev_frame = now_f;
-            cpu_now[0] = thread_cpu_ns(boot_thread.handle);
-            cpu_now[1] = thread_cpu_ns(g_render_thread.load(std::memory_order_acquire));
-            cpu_now[2] = thread_cpu_ns(main_thread);
-            const present::WorkSample ws = work.on_frame(cpu_now, gpu_load.busy(), frame_ms);
-            session.ctl().push_frame_split(frame_ms, ws.cpu_ms, ws.gpu_ms);
-            if (have_game_frame) frame_stats.add(preset_label, pres->mode() == present::OutputMode::Docked, frame_ms);
+            // Frame-time readout (ADR 0029, 0031): the pacer's present-to-present interval (the same number PACING_STATS
+            // reports, so the HUD and the log agree), one sample per presented frame, plus the busiest thread's CPU time
+            // (guest, render, presenter) and the GPU's busy time over the same interval, kept apart. A loop pass that did
+            // not present (a dropped frame, a mode change) adds no sample.
+            double frame_ms = 0;
+            if (pacer.take_interval_ms(&frame_ms)) {
+                cpu_now[0] = thread_cpu_ns(boot_thread.handle);
+                cpu_now[1] = thread_cpu_ns(g_render_thread.load(std::memory_order_acquire));
+                cpu_now[2] = thread_cpu_ns(main_thread);
+                const present::WorkSample ws = work.on_frame(cpu_now, gpu_load.busy(), frame_ms);
+                session.ctl().push_frame_split(frame_ms, ws.cpu_ms, ws.gpu_ms);
+                if (have_game_frame) frame_stats.add(preset_label, pres->mode() == present::OutputMode::Docked, frame_ms);
+            }
         }
 
         const present::OutputMode m = console_mode();

@@ -80,7 +80,49 @@ render thread still run at 60 (no CPU saving, ADR 0031 decision 1). Nothing here
 - **Docked.** The dock powers the console; check only that a 30-minute docked soak at Quality shows no late presents
   growing over time (the fan curve keeps up).
 
-## 4. Console checks
+## 4. Q-05 audit: the fps lock end to end, on synthetic timings
+
+Test: `tests/present/test_render_pacing.cpp` (`make -C src/present test`). The real `PresentPacer` (swap interval, vsync
+lock, late frames) drives a model of the console's FIFO swapchain (60 Hz vsync with an arbitrary phase, swap interval N,
+three images: one on screen, at most two queued, `present` blocks when two are queued), and the frame-time readout
+(`FrameHud`) takes its samples from the pacer as `src/switch/boot/main.cpp` now does. Synthetic numbers (H, model), not a
+console measurement; the console figures come from `PACING_STATS` (checklist 12).
+
+| Case | Result |
+|---|---|
+| 60, vsync lock, 9 ms of work, 600 frames | 600 presents, 600 flips, every flip exactly one vblank after the last, 0 late, 0 early, at most one frame queued, mean 16.667 ms, SD under 0.001 ms |
+| 30 lock, vsync lock, 14 ms of work | 600 flips, every gap exactly 2 vblanks (never closer: no frame is shown twice within a hold), mean 33.333 ms, at most one frame queued |
+| Any vsync phase (0, 1, 8.3, 16 ms) at 60, 30 and 30-2tick | the cadence is the swap interval, no late frames |
+| One frame in 50 takes 21 ms at 60 | all 500 shown (none dropped), exactly 10 late, each recovers on the next frame |
+| One frame in 40 takes 36 ms at the 30 lock | 400 of 400 shown, exactly 10 late (a 3-vblank interval), no flip sooner than 2 vblanks, at most one frame queued |
+| No vsync event (FIFO block) at 60 and 30 | flips still exactly N vblanks apart; the queue runs two deep (one more frame of latency, the section 2 figures) |
+| GPU-bound 60 (21 ms every frame) | readout 21.0 ms, verdict Over, queue never beyond its two slots, nothing dropped |
+
+**Tearing.** The presenter always uses FIFO (`VK_PRESENT_MODE_FIFO_KHR`, `src/switch/present_vk/vk_backend.cpp`) and the
+framebuffer path blocks on the display's vsync, so a frame changes only on a vblank; the model flips only on vblanks by
+construction. The profile key `vsync` (off may tear) is stored and shown but not honoured: nothing selects IMMEDIATE
+(ADR 0031 decision 2).
+
+**Defect found and fixed.** After a late frame the vsync lock restarted the count and started the next frame **at once**
+on the stale vsync signal (the event is auto-clearing, so a vsync that passed while the presenter was busy wakes it
+immediately, at no vsync). At the 30 lock that second frame was presented about 14 ms after the late one, waited a whole
+hold behind it in the FIFO, and because the presenter then ran at the display's rate the queue stayed two deep: two
+vblanks (33 ms) of extra input latency for good, until the next hiccup. `PresentPacer::on_vsync` now returns false on a
+gap at the 30 lock and lets the next real vsync restart the count. At 60 the catch-up frame still starts at once (waiting
+would drop a run that just misses 60 to 30 fps) and one vblank of queue stays after a late frame; the model shows it
+(`max_queued <= 2`), the fix for that would trade fps for latency, so it is left as designed. Console check: `PACING_STATS`
+`vblanks_` histogram at the 30 lock after a heavy scene; the 3-vblank bucket must not be followed by a run of 1-vblank
+intervals.
+
+**Frame-time readout.** It used to time loop passes with its own clock, including passes that did not present (dropped
+frame, mode change) and with the sample taken at the top of the loop rather than at the present. It now takes the pacer's
+present-to-present interval (`PresentPacer::take_interval_ms`, one sample per present, none for the first present of a
+cadence), the same number `PACING_STATS` counts. The test shows the HUD's mean, maximum and P99 over a window equal
+`FrameTimeStats`' (to 1e-9), the verdict follows the profile's fps target (Ok at a steady 30 lock against the 33.3 ms
+budget, Over if it were judged against 16.7), and that each preset maps to its lock (Performance: swap interval 2, the rest 1,
+guest vblank always 60). The presenter-side numbers on the console still need the checklist 12 run.
+
+## 5. Console checks
 
 [CONSOLE_TEST_CHECKLIST.md section 12](../CONSOLE_TEST_CHECKLIST.md): which fallbacks the console takes (vsync event,
 thread ticks, GPU load), `PACING_STATS` at 60 and at the 30 lock docked and handheld, the Enhanced gate opening, input

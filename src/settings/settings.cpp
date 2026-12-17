@@ -146,23 +146,24 @@ const char* to_string(SwitchButton b) { return kSwitchNames[static_cast<int>(b)]
 
 namespace {
 struct Bundle {
-    ResolutionPreset res; double scale; int aniso; ShadowQuality shadow; bool bloom, post; FpsMode fps; MsaaMode msaa; bool lower;
+    ResolutionPreset res; double scale; int aniso; ShadowQuality shadow; bool bloom, post; FpsMode fps; MsaaMode msaa; bool lower; TextureDetail tex;
 };
-// [preset][docked]. Balanced equals the Settings() defaults (a test checks it). Costs: docs/architecture/SETTINGS_GFX_MATRIX.md
+// [preset][docked]. texture_detail is Standard in every bundle: its saving is not measured on a console (docs/perf/QUALITY_KNOBS.md).
+// Balanced equals the Settings() defaults (a test checks it). Costs: docs/architecture/SETTINGS_GFX_MATRIX.md
 // and docs/adr/0029; every number is an estimate, nothing is measured on a console.
 const Bundle kBundles[kQualityPresetCount - 1][2] = {
     // Performance: lower resolution, no AF, no MSAA, locked 30 (2-tick when the build can).
-    {{ResolutionPreset::P480, 2.0, 1, ShadowQuality::Off, false, false, FpsMode::TwoTick30, MsaaMode::Off, true},
-     {ResolutionPreset::P720, 2.0, 1, ShadowQuality::Low, false, false, FpsMode::TwoTick30, MsaaMode::Off, true}},
+    {{ResolutionPreset::P480, 2.0, 1, ShadowQuality::Off, false, false, FpsMode::TwoTick30, MsaaMode::Off, true, TextureDetail::Standard},
+     {ResolutionPreset::P720, 2.0, 1, ShadowQuality::Low, false, false, FpsMode::TwoTick30, MsaaMode::Off, true, TextureDetail::Standard}},
     // Balanced: the defaults.
-    {{ResolutionPreset::Auto, 2.0, 2, ShadowQuality::Low, true, false, FpsMode::Fps60, MsaaMode::Off, true},
-     {ResolutionPreset::Auto, 2.0, 4, ShadowQuality::Medium, true, true, FpsMode::Fps60, MsaaMode::Off, true}},
+    {{ResolutionPreset::Auto, 2.0, 2, ShadowQuality::Low, true, false, FpsMode::Fps60, MsaaMode::Off, true, TextureDetail::Standard},
+     {ResolutionPreset::Auto, 2.0, 4, ShadowQuality::Medium, true, true, FpsMode::Fps60, MsaaMode::Off, true, TextureDetail::Standard}},
     // Quality: higher internal resolution, AF 8x, MSAA 2x.
-    {{ResolutionPreset::P1080, 2.0, 8, ShadowQuality::Medium, true, true, FpsMode::Fps60, MsaaMode::X2, true},
-     {ResolutionPreset::Scale, 2.5, 8, ShadowQuality::High, true, true, FpsMode::Fps60, MsaaMode::X2, true}},
+    {{ResolutionPreset::P1080, 2.0, 8, ShadowQuality::Medium, true, true, FpsMode::Fps60, MsaaMode::X2, true, TextureDetail::Standard},
+     {ResolutionPreset::Scale, 2.5, 8, ShadowQuality::High, true, true, FpsMode::Fps60, MsaaMode::X2, true, TextureDetail::Standard}},
     // Enhanced (experimental): the heaviest bundle of the existing keys.
-    {{ResolutionPreset::Scale, 2.5, 16, ShadowQuality::High, true, true, FpsMode::Fps60, MsaaMode::X2, true},
-     {ResolutionPreset::Scale, 3.0, 16, ShadowQuality::High, true, true, FpsMode::Fps60, MsaaMode::X4, true}},
+    {{ResolutionPreset::Scale, 2.5, 16, ShadowQuality::High, true, true, FpsMode::Fps60, MsaaMode::X2, true, TextureDetail::Standard},
+     {ResolutionPreset::Scale, 3.0, 16, ShadowQuality::High, true, true, FpsMode::Fps60, MsaaMode::X4, true, TextureDetail::Standard}},
 };
 }  // namespace
 
@@ -178,6 +179,7 @@ void apply_quality_preset(GraphicsProfile& p, QualityPreset q, bool docked, bool
     p.fps_mode = (b.fps == FpsMode::TwoTick30 && !two_tick) ? FpsMode::Present30 : b.fps;
     p.msaa = b.msaa;
     p.lower_detail = b.lower;
+    p.texture_detail = b.tex;
 }
 
 QualityPreset detect_quality_preset(const GraphicsProfile& p, bool docked, bool two_tick) {
@@ -192,7 +194,8 @@ QualityPreset detect_quality_preset(const GraphicsProfile& p, bool docked, bool 
                              p.fps_mode != FpsMode::Fps60 && t.fps_mode != FpsMode::Fps60);
         if (!fps_ok) continue;
         if (t.anisotropic == p.anisotropic && t.shadow_quality == p.shadow_quality && t.bloom == p.bloom &&
-            t.post_processing == p.post_processing && t.msaa == p.msaa && t.lower_detail == p.lower_detail)
+            t.post_processing == p.post_processing && t.msaa == p.msaa && t.lower_detail == p.lower_detail &&
+            t.texture_detail == p.texture_detail)
             return static_cast<QualityPreset>(q);
     }
     return QualityPreset::Custom;
@@ -259,6 +262,22 @@ GameLanguage resolve_game_language(const General& g, int switch_language, const 
 
 uint32_t xbox_language_id(const General& g, int switch_language, const char* locale) {
     return static_cast<uint32_t>(resolve_game_language(g, switch_language, locale));
+}
+
+float texture_lod_bias(TextureDetail d) {
+    switch (d) {
+        case TextureDetail::Reduced: return 0.5f;
+        case TextureDetail::Low: return 1.0f;
+        default: return 0.0f;
+    }
+}
+
+const char* to_string(TextureDetail d) {
+    switch (d) {
+        case TextureDetail::Reduced: return "reduced";
+        case TextureDetail::Low: return "low";
+        default: return "standard";
+    }
 }
 
 const char* to_string(MsaaMode m) {
@@ -358,6 +377,7 @@ const GameLanguage kGameLanguages[] = {GameLanguage::Auto, GameLanguage::English
                                        GameLanguage::ChineseTrad, GameLanguage::Portuguese};
 const ProfileSelect kSelects[] = {ProfileSelect::Auto, ProfileSelect::Handheld, ProfileSelect::Docked};
 const MsaaMode kMsaaModes[] = {MsaaMode::Off, MsaaMode::X2, MsaaMode::X4};
+const TextureDetail kTextureDetails[] = {TextureDetail::Standard, TextureDetail::Reduced, TextureDetail::Low};
 const OverclockProfile kOverclockProfiles[] = {OverclockProfile::Off, OverclockProfile::Mild, OverclockProfile::Boosted};
 const FpsMode kFpsModes[] = {FpsMode::Fps60, FpsMode::Present30, FpsMode::TwoTick30};
 
@@ -458,6 +478,7 @@ void read_profile(Reader& r, const std::string& t, GraphicsProfile& p) {
     r.boolean(t, "vsync", p.vsync);
     r.enumeration(t, "msaa", p.msaa, kMsaaModes);
     r.boolean(t, "lower_detail", p.lower_detail);
+    r.enumeration(t, "texture_detail", p.texture_detail, kTextureDetails);
 }
 
 // ---- migration ---------------------------------------------------------------------------------
@@ -548,8 +569,11 @@ void migrate_5_to_6(Document& doc, Diagnostics& d) {
 // nothing to rewrite.
 void migrate_6_to_7(Document&, Diagnostics&) {}
 
+// v8 adds the per-profile key texture_detail (default "standard", no LOD bias); nothing to rewrite.
+void migrate_7_to_8(Document&, Diagnostics&) {}
+
 using Migration = std::function<void(Document&, Diagnostics&)>;
-const Migration kMigrations[] = {nullptr /*0*/, migrate_1_to_2 /*1->2*/, migrate_2_to_3 /*2->3*/, migrate_3_to_4 /*3->4*/, migrate_4_to_5 /*4->5*/, migrate_5_to_6 /*5->6*/, migrate_6_to_7 /*6->7*/};
+const Migration kMigrations[] = {nullptr /*0*/, migrate_1_to_2 /*1->2*/, migrate_2_to_3 /*2->3*/, migrate_3_to_4 /*3->4*/, migrate_4_to_5 /*4->5*/, migrate_5_to_6 /*5->6*/, migrate_6_to_7 /*6->7*/, migrate_7_to_8 /*7->8*/};
 static_assert(sizeof(kMigrations) / sizeof(kMigrations[0]) == kConfigVersion, "one migration per version step");
 
 const char* kKnownTables[] = {"", "general", "input", "controls", "audio", "overclock", "docked", "handheld"};
@@ -771,7 +795,10 @@ void write_profile(std::ostringstream& o, const char* name, const GraphicsProfil
       << "# msaa: anti-aliasing, \"off\", \"2x\" or \"4x\" (bandwidth heavy on the Switch GPU; the first change recompiles pipelines)\n"
       << "msaa = " << toml_lite::quote(to_string(p.msaa)) << "\n"
       << "# lower_detail: let the game swap shadow maps for blob shadows when the GPU is overloaded\n"
-      << "lower_detail = " << (p.lower_detail ? "true" : "false") << "\n\n";
+      << "lower_detail = " << (p.lower_detail ? "true" : "false") << "\n"
+      << "# texture_detail: standard, reduced (+0.5 mip level) or low (+1 mip level) on mipmapped textures; less texture bandwidth,\n"
+      << "#   softer distant detail. No preset sets it (the saving is not measured on a console yet); it is a file-only knob.\n"
+      << "texture_detail = " << toml_lite::quote(to_string(p.texture_detail)) << "\n\n";
 }
 }  // namespace
 

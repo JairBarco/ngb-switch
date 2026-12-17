@@ -71,7 +71,7 @@ TEST(roundtrip_modified) {
 
 TEST(output_has_comments_and_version) {
     std::string t = to_toml(Settings());
-    CHECK(t.find("config_version = 7") != std::string::npos);
+    CHECK(t.find("config_version = 8") != std::string::npos);
     CHECK(t.find("# anisotropic") != std::string::npos);
     CHECK(t.find("[docked]") != std::string::npos && t.find("[handheld]") != std::string::npos);
 }
@@ -357,7 +357,7 @@ TEST(load_recovers_interrupted_save_states) {
 
 TEST(v3_defaults) {
     Settings s;
-    CHECK(kConfigVersion == 7);
+    CHECK(kConfigVersion == 8);
     CHECK(!s.general.overlay_large_text && !s.general.overlay_high_contrast);
     CHECK(s.general.overlay_chord.empty());
     CHECK(std::string(kDefaultOverlayChord) == "minus+r");
@@ -673,6 +673,84 @@ TEST(migrate_v6_to_v7_overclock_off) {
     // A chain from an old version ends Off as well.
     LoadResult old = load_from_string("config_version = 3\n[docked]\nfps_mode = \"60\"\n");
     CHECK(old.diag.migrated && old.settings.overclock.profile == OverclockProfile::Off);
+}
+
+// ---- schema v8 (Q-05): texture_detail, and the preset -> renderer-knob table --------------------------------------------
+
+TEST(v8_texture_detail_roundtrip_default_and_bad_value) {
+    CHECK(Settings().docked.texture_detail == TextureDetail::Standard && Settings().handheld.texture_detail == TextureDetail::Standard);
+    CHECK(texture_lod_bias(TextureDetail::Standard) == 0.0f && texture_lod_bias(TextureDetail::Reduced) == 0.5f &&
+          texture_lod_bias(TextureDetail::Low) == 1.0f);
+    for (TextureDetail d : {TextureDetail::Standard, TextureDetail::Reduced, TextureDetail::Low}) {
+        Settings s;
+        s.handheld.texture_detail = d;
+        s.docked.texture_detail = d == TextureDetail::Low ? TextureDetail::Standard : TextureDetail::Low;
+        const std::string t = to_toml(s);
+        CHECK(t.find(std::string("texture_detail = \"") + to_string(d) + "\"") != std::string::npos);
+        LoadResult r = load_from_string(t);
+        CHECK(r.diag.ok() && r.diag.warnings.empty());
+        CHECK(r.settings.handheld.texture_detail == d && r.settings.docked.texture_detail == s.docked.texture_detail);
+    }
+    LoadResult bad = load_from_string("config_version = 8\n[handheld]\ntexture_detail = \"ultra\"\n");
+    CHECK(bad.settings.handheld.texture_detail == TextureDetail::Standard && bad.diag.warnings.size() == 1);
+    LoadResult num = load_from_string("config_version = 8\n[docked]\ntexture_detail = 2\n");
+    CHECK(num.settings.docked.texture_detail == TextureDetail::Standard && num.diag.warnings.size() == 1);
+    // A v7 file (no key) loads with the standard detail and migrates silently.
+    LoadResult v7 = load_from_string("config_version = 7\n[handheld]\nanisotropic = 8\n");
+    CHECK(v7.diag.ok() && v7.diag.migrated && v7.diag.warnings.empty() && v7.settings.handheld.anisotropic == 8 &&
+          v7.settings.handheld.texture_detail == TextureDetail::Standard);
+    // A hand edit of the key alone turns the preset into Custom.
+    GraphicsProfile p = Settings().handheld;
+    CHECK(detect_quality_preset(p, false, true) == QualityPreset::Balanced);
+    p.texture_detail = TextureDetail::Low;
+    CHECK(detect_quality_preset(p, false, true) == QualityPreset::Custom);
+}
+
+// The whole preset table, every renderer-facing knob, per profile family (the numbers in docs/perf/QUALITY_KNOBS.md).
+TEST(v8_preset_table_maps_every_renderer_knob) {
+    struct Row {
+        QualityPreset q; bool docked; int aniso; MsaaMode msaa; TextureDetail tex; ShadowQuality shadow; bool bloom, post;
+        ResolutionPreset res; double scale;
+    };
+    const Row rows[] = {
+        {QualityPreset::Performance, false, 1, MsaaMode::Off, TextureDetail::Standard, ShadowQuality::Off, false, false, ResolutionPreset::P480, 2.0},
+        {QualityPreset::Performance, true, 1, MsaaMode::Off, TextureDetail::Standard, ShadowQuality::Low, false, false, ResolutionPreset::P720, 2.0},
+        {QualityPreset::Balanced, false, 2, MsaaMode::Off, TextureDetail::Standard, ShadowQuality::Low, true, false, ResolutionPreset::Auto, 2.0},
+        {QualityPreset::Balanced, true, 4, MsaaMode::Off, TextureDetail::Standard, ShadowQuality::Medium, true, true, ResolutionPreset::Auto, 2.0},
+        {QualityPreset::Quality, false, 8, MsaaMode::X2, TextureDetail::Standard, ShadowQuality::Medium, true, true, ResolutionPreset::P1080, 2.0},
+        {QualityPreset::Quality, true, 8, MsaaMode::X2, TextureDetail::Standard, ShadowQuality::High, true, true, ResolutionPreset::Scale, 2.5},
+        {QualityPreset::Enhanced, false, 16, MsaaMode::X2, TextureDetail::Standard, ShadowQuality::High, true, true, ResolutionPreset::Scale, 2.5},
+        {QualityPreset::Enhanced, true, 16, MsaaMode::X4, TextureDetail::Standard, ShadowQuality::High, true, true, ResolutionPreset::Scale, 3.0},
+    };
+    for (const Row& r : rows) {
+        GraphicsProfile p;
+        apply_quality_preset(p, r.q, r.docked, true);
+        CHECK(p.anisotropic == r.aniso && p.msaa == r.msaa && p.texture_detail == r.tex && p.shadow_quality == r.shadow);
+        CHECK(p.bloom == r.bloom && p.post_processing == r.post && p.resolution_preset == r.res && p.resolution_scale == r.scale);
+        // the preset survives a save and a load, and is still the preset afterwards
+        Settings s;
+        (r.docked ? s.docked : s.handheld) = p;
+        LoadResult l = load_from_string(to_toml(s));
+        CHECK(l.diag.warnings.empty());
+        CHECK(detect_quality_preset(r.docked ? l.settings.docked : l.settings.handheld, r.docked, true) == r.q);
+    }
+    // Cost never goes down from Performance to Enhanced on any renderer knob that the GPU pays for.
+    for (bool docked : {false, true}) {
+        GraphicsProfile prev;
+        for (int q = 0; q < 4; ++q) {
+            GraphicsProfile p;
+            apply_quality_preset(p, static_cast<QualityPreset>(q), docked, true);
+            if (q > 0) {
+                CHECK(p.anisotropic >= prev.anisotropic && static_cast<int>(p.msaa) >= static_cast<int>(prev.msaa));
+                CHECK(texture_lod_bias(p.texture_detail) <= texture_lod_bias(prev.texture_detail));
+            }
+            prev = p;
+        }
+    }
+    // The resolved renderer height follows the preset (480 * scale) and the fps mode follows Performance.
+    Settings s;
+    apply_quality_preset(s.handheld, QualityPreset::Performance, false, true);
+    CHECK(resolve(s, OperationMode::Handheld).render_height == 480 && resolve(s, OperationMode::Handheld).profile.fps_cap() == 30);
 }
 
 // default_settings.toml (next to settings.cpp) is the file `ngb package --package-dir` puts on the SD card. It must be
