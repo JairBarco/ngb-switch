@@ -71,10 +71,15 @@ inline uint32_t pack(unsigned run, unsigned level, unsigned len) { return run | 
 // run (bits 0-5), level (6-11), bits taken with the sign (12-15), sign (16), kind (17: coefficient, 18: end of
 // block); 0 sends the decoder to the slower path (long codes, escapes, invalid).
 constexpr uint32_t kFastCoef = 1u << 17, kFastEob = 1u << 18;
+// The two-symbol table: up to two short codes, each 12 bits (run 0-3, level 4-6, sign 7, bits with the sign 8-11),
+// then the number of codes (24-25), an end of block after them (26) and the bits the entry takes (27-31); 0 sends
+// the decoder to the one-code path (long codes, escapes, invalid).
+constexpr uint32_t kTwoEob = 1u << 26;
 struct Tables {
     uint32_t shrt[256] = {};
     uint32_t lng[12][16] = {};
     uint32_t fast[1024] = {};
+    uint32_t two[4096] = {};
     Tables() {
         for (const Code& c : kCodes) {
             const unsigned len = unsigned(std::strlen(c.bits));
@@ -100,40 +105,32 @@ struct Tables {
             }
         }
         for (unsigned i = 0; i < 256; ++i) fast[(2u << 8) | i] = 2u << 12 | kFastEob;  // '10'
+        // The two-symbol table, by the window's top 12 bits: the short codes (at most 9 bits with sign) and the end
+        // of block that lie whole in those bits, at most two coefficients, an end of block only last.
+        for (uint32_t x = 0; x < 4096; ++x) {
+            uint32_t e = 0, at = 0, nc = 0;
+            for (;;) {
+                const uint32_t left = 12 - at;
+                const uint32_t f = fast[((x << at) & 0xFFFu) >> 2];
+                const uint32_t nb = (f >> 12) & 15u;
+                if (!(f & (kFastCoef | kFastEob)) || nb > left) break;
+                if (f & kFastEob) {
+                    e |= kTwoEob;
+                    at += 2;
+                    break;
+                }
+                e |= ((f & 63u) | ((f >> 6) & 7u) << 4 | ((f >> 16) & 1u) << 7 | nb << 8) << (12 * nc);
+                at += nb;
+                if (++nc == 2) break;
+            }
+            two[x] = (e || nc) ? e | nc << 24 | at << 27 : 0;
+        }
     }
 };
 const Tables& tables() {
     static const Tables t;
     return t;
 }
-
-// The guest's bit reader, as described in ngb_mv_kernels.h.
-struct Reader {
-    uint32_t cur, next, pos;
-    const uint8_t* p;
-    const uint8_t* end;
-    bool ok = true;
-    uint32_t peek() const { return pos ? cur | next >> (32 - pos) : cur; }
-    void skip(uint32_t n) {
-        pos += n;
-        if (__builtin_expect(pos >= 32, 0)) {
-            pos -= 32;
-            cur = next << pos;
-            if (p + 4 > end) {
-                ok = false;
-                next = 0;
-                return;
-            }
-            next = uint32_t(p[0]) << 24 | uint32_t(p[1]) << 16 | uint32_t(p[2]) << 8 | p[3];
-            p += 4;
-        } else {
-            cur <<= n;
-        }
-    }
-};
-
-inline int32_t sar(uint32_t v, unsigned n) { return int32_t(v) >> n; }  // arithmetic, as the guest's sar
-
 
 }  // namespace
 
@@ -184,40 +181,110 @@ bool code(const Tables& t, uint32_t x, bool first, Sym& s) {
     return true;
 }
 
+// Lambdas inlined whatever the compiler's budget: a closure left out of line keeps every captured local in memory.
+#if defined(__GNUC__) || defined(__clang__)
+#define NGB_MV_INLINE __attribute__((always_inline))
+#else
+#define NGB_MV_INLINE
+#endif
+
+inline uint32_t be32(const uint8_t* p) {
+    uint32_t v;
+    std::memcpy(&v, p, 4);
+    return __builtin_bswap32(v);
+}
+
+// The bit reader. The guest's reader (ngb_mv_kernels.h) is a function of the bits consumed: the stream is the
+// current word's unconsumed bits, the next word, then the words in memory. This one keeps a 64-bit window over that
+// stream, refilled a word at a time, and rebuilds the guest's state (cur, next, pos, ptr) where it
+// is needed. Words past the end of the given memory read as the last word: a decode that ends inside the memory never
+// looked at them (a peek of 32 bits never reaches past the word after the current one, which the guest has loaded),
+// and one that ends past it is rejected, as the guest's reader would have read past `end`.
+struct Reader {
+    uint64_t buf;    // left-aligned; the bits past nb are zero
+    uint32_t nb;     // valid bits in buf
+    uint32_t used;   // bits consumed
+    uint32_t load;   // the next memory word to load
+    uint32_t last;   // the last memory word that may be loaded (words - 1, or 0 with no memory)
+    const uint8_t* mem;
+    uint32_t cur0, next0, pos0;
+
+    // A word when 32 bits or fewer are left. A branch: the branch-free form measured slower on the M1 E-core (the
+    // console proxy).
+    void refill() {
+        if (nb <= 32) {
+            const uint32_t j = load < last ? load : last;
+            buf |= uint64_t(be32(mem + 4 * size_t(j))) << (32 - nb);
+            ++load;
+            nb += 32;
+        }
+    }
+    void skip(uint32_t n) {
+        buf <<= n;
+        nb -= n;
+        used += n;
+    }
+    // Word k of the stream (k >= 1: the next word, then memory) and the guest's bit window after u bits.
+    uint32_t word(uint32_t k) const { return k == 1 ? next0 : be32(mem + 4 * size_t(k - 2)); }
+    uint32_t cur_at(uint32_t u) const {
+        const uint32_t a = pos0 + u;
+        return a >> 5 ? word(a >> 5) << (a & 31u) : cur0 << u;
+    }
+};
+
+inline int32_t sar(uint32_t v, unsigned n) { return int32_t(v) >> n; }  // arithmetic, as the guest's sar
+
 // The block decode both hooks share. Intra: the DC first, AC from dct_coeff_next, factor 2 * level. Inter (non-intra):
 // the first code from dct_coeff_first at zigzag position run, factor 2 * level + 1.
 template <bool kInter>
 int decode_block(ngb_mv_bits* bits, const ngb_mv_block_in* in, ngb_mv_block_out* out) {
     const Tables& t = tables();
-    Reader r{bits->cur, bits->next, bits->pos, bits->ptr, bits->end};
-    if (r.pos >= 32) return 0;
+    const uint32_t pos0 = bits->pos, cur0 = bits->cur;
+    if (pos0 >= 32) return 0;
+    // Bits below the window: not a state the guest's own reader leaves (it only shifts zeros in).
+    if (pos0 && (cur0 << (32 - pos0))) return 0;
+    static const uint8_t kNoMemory[4] = {};
+    const size_t avail = bits->end > bits->ptr ? size_t(bits->end - bits->ptr) : 0;
+    const uint32_t words = avail / 4 > 0xFFFFu ? 0xFFFFu : uint32_t(avail / 4);
+    Reader r;
+    r.buf = uint64_t(cur0) << 32 | uint64_t(bits->next) << pos0;
+    r.nb = 64 - pos0;
+    r.used = 0;
+    r.load = 0;
+    r.last = words ? words - 1 : 0;
+    r.mem = words ? bits->ptr : kNoMemory;
+    r.cur0 = cur0;
+    r.next0 = bits->next;
+    r.pos0 = pos0;
+
     uint32_t count = 0;
     out->has_long = 0;
     const int8_t* scan = in->scan;
     const uint8_t* qmat = in->qmat;
     const uint32_t q = uint32_t(in->qscale);
-    uint32_t used = 0;  // bits consumed so far (inter: the 9-bit windows)
+    const uint8_t* pres = in->prescale;
     unsigned zz = 0;
     int32_t last = 0, last_v = 0;
-    // One coefficient at zigzag position z: dequantise, prescale, keep (stream order).
-    auto apply = [&](unsigned run_level_neg_z_level, unsigned level, bool neg) -> bool {
-        const unsigned z = run_level_neg_z_level;
-        if (z > 63) return false;
-        const int32_t n = scan[z];
+    uint8_t* __restrict kn = out->n;
+    float* __restrict kv = out->v;
+    // One coefficient at zigzag position zz: dequantise, prescale, keep (stream order).
+    auto apply = [&](uint32_t level, uint32_t neg) NGB_MV_INLINE -> bool {
+        if (zz > 63) return false;
+        const int32_t n = scan[zz];
         if (uint32_t(n) > 63u) return false;
         const uint32_t f = kInter ? 2u * level + 1u : 2u * level;
         const uint32_t v = (uint32_t(sar(f * qmat[n] * q, 4)) - 1u) | 1u;
-        const int32_t sv = neg ? -int32_t(v) : int32_t(v);
+        const int32_t sv = int32_t((v ^ (0u - neg)) + neg);
         float s;
-        std::memcpy(&s, in->prescale + 4 * n, 4);
-        out->n[count] = uint8_t(n);
-        out->v[count] = float(sv) * s;  // |sv| < 2^24: exact as a float; one rounding, as the x87's double product
+        std::memcpy(&s, pres + 4 * n, 4);
+        kn[count & 63u] = uint8_t(n);
+        kv[count & 63u] = float(sv) * s;  // |sv| < 2^24: exact as a float; one rounding, as the x87's double product
         ++count;
         last = n;
         last_v = sv;
         return true;
     };
-    auto record = [&](const Sym& s) {
+    auto record = [&](const Sym& s) NGB_MV_INLINE {
         out->has_long = 1;
         out->long_run = s.run;
         out->long_level = s.level;
@@ -225,87 +292,106 @@ int decode_block(ngb_mv_bits* bits, const ngb_mv_block_in* in, ngb_mv_block_out*
         out->long_len = s.bits;
     };
     if (!kInter) {
-        // DC differential: the caller's dct_dc_size lookup, then the size bits (2.4.3.7).
-        const uint32_t w = r.peek();
-        const unsigned tdc = in->dc_size[w >> 22], size = tdc >> 4, len = tdc & 15u;
+        // DC differential: the caller's dct_dc_size lookup, then the size bits (2.4.3.7). At most 30 bits, and the
+        // window holds 64 - pos0 >= 33.
+        const unsigned tdc = in->dc_size[r.buf >> 54], size = tdc >> 4, len = tdc & 15u;
         int32_t diff = 0;
         if (size) {
-            const uint32_t d = (w << len) >> (32 - size);
+            const uint32_t d = uint32_t((r.buf << len) >> (64 - size));
             diff = (d >> (size - 1)) ? int32_t(d) : int32_t(d) - int32_t((1u << size) - 1);
         }
         r.skip(len + size);
-        used += len + size;
         out->pred = int32_t(uint32_t(in->pred) + uint32_t(diff));
         out->scratch = out->pred;
         out->dc = float(double(out->pred) * double(in->dc_scale));
     } else {
         Sym s;
-        if (!code(t, r.peek(), true, s)) return 0;
+        if (!code(t, uint32_t(r.buf >> 32), true, s)) return 0;
         r.skip(s.bits);
-        used += s.bits;
         zz = s.run;
-        if (!apply(zz, s.level, s.neg)) return 0;
+        if (!apply(s.level, s.neg)) return 0;
         record(s);  // the first code's fields are recorded whatever its length
         out->first_n = uint32_t(last);
     }
     // AC codes to end of block. Inter only: the guest's 9-bit windows (a window decodes every code with sign and
-    // an end of block that fit whole in its 9 bits; a longer code or an escape takes a window of its own).
-    uint32_t win = used, win_cur = r.cur;
+    // an end of block that fit whole in its 9 bits; a longer code or an escape takes a window of its own); `win` is
+    // where the last window started, in bits consumed.
+    uint32_t win = r.used;
     unsigned in_win = 0;
     bool last_long = false;
     for (;;) {
-        const uint32_t x = r.peek();
-        const uint32_t e = t.fast[x >> 22];
-        if (e & kFastCoef) {
-            const unsigned nb = (e >> 12) & 15u;
-            if (kInter && in_win && used + nb - win > 9) {
-                win = used;
-                win_cur = r.cur;
-                in_win = 0;
+        r.refill();  // at least 33 bits: a whole code of up to 28 bits, or the 12 bits of a two-symbol lookup
+        const uint32_t e = t.two[r.buf >> 52];
+        if (__builtin_expect(e != 0, 1)) {
+            // One or two short codes (bits 0-11, 12-23), then possibly the end of block.
+            const uint32_t nc = (e >> 24) & 3u;
+            uint32_t u = r.used, bad = 0;
+            auto slot = [&](uint32_t sym) NGB_MV_INLINE {
+                const uint32_t nb = (sym >> 8) & 15u;
+                if (kInter) {
+                    if (in_win && u + nb - win > 9) {
+                        win = u;
+                        in_win = 0;
+                    }
+                    ++in_win;
+                }
+                u += nb;
+                zz += (sym & 15u) + 1;
+                bad |= uint32_t(zz > 63);
+                const uint32_t n = uint8_t(scan[zz & 63u]);
+                bad |= uint32_t(n > 63);
+                const uint32_t level = (sym >> 4) & 7u, neg = (sym >> 7) & 1u;
+                const uint32_t f = kInter ? 2u * level + 1u : 2u * level;
+                const uint32_t v = (uint32_t(sar(f * qmat[n & 63u] * q, 4)) - 1u) | 1u;
+                const int32_t sv = int32_t((v ^ (0u - neg)) + neg);
+                float sc;
+                std::memcpy(&sc, pres + 4 * (n & 63u), 4);
+                kn[count & 63u] = uint8_t(n);
+                kv[count & 63u] = float(sv) * sc;  // as in apply
+                ++count;
+                last = int32_t(n);
+                last_v = sv;
+            };
+            if (nc) {
+                slot(e & 0xFFFu);
+                if (nc == 2) slot((e >> 12) & 0xFFFu);
+                if (bad) return 0;
+                last_long = false;
             }
-            r.skip(nb);
-            used += nb;
-            zz += (e & 63u) + 1;
-            if (!apply(zz, (e >> 6) & 63u, (e >> 16) & 1u)) return 0;
-            last_long = false;
-            if (kInter) ++in_win;
+            r.skip(e >> 27);
+            if (e & kTwoEob) {
+                if (kInter && u + 2 - win > 9) {
+                    win = u;
+                    in_win = 0;
+                }
+                break;
+            }
             continue;
         }
-        if (e & kFastEob) {
-            if (kInter && used + 2 - win > 9) {
-                win = used;
-                win_cur = r.cur;
-                in_win = 0;
-            }
-            r.skip(2);
-            used += 2;
-            break;
-        }
         Sym s;
-        if (!code(t, x, false, s)) return 0;
+        if (!code(t, uint32_t(r.buf >> 32), false, s)) return 0;
         r.skip(s.bits);
-        used += s.bits;
         zz += s.run + 1;
-        if (!apply(zz, s.level, s.neg)) return 0;
+        if (!apply(s.level, s.neg)) return 0;
         record(s);
         last_long = true;
         if (kInter) {
-            win = used;
-            win_cur = r.cur;
+            win = r.used;
             in_win = 0;
         }
-        if (!r.ok) return 0;
     }
-    if (!r.ok) return 0;
-    if (kInter) out->scratch = in_win == 1 ? last_v : int32_t(win_cur);
+    // The guest loaded one word per 32 bits crossed: all of them must lie in the given memory.
+    const uint32_t a = pos0 + r.used, k = a >> 5;
+    if (k > words) return 0;
+    if (kInter) out->scratch = in_win == 1 ? last_v : int32_t(r.cur_at(win));
     else if (count) out->scratch = last_long ? last : last_v;
     out->count = count;
     out->last = last;
     out->last_v = last_v;
-    bits->cur = r.cur;
-    bits->next = r.next;
-    bits->pos = r.pos;
-    bits->ptr = r.p;
+    bits->cur = r.cur_at(r.used);
+    bits->next = r.word(k + 1);
+    bits->pos = a & 31u;
+    bits->ptr += 4 * size_t(k);
     return 1;
 }
 

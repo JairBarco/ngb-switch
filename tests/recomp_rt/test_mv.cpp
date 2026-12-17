@@ -380,6 +380,28 @@ void test_block_case(bool inter, int max_syms, bool force_escape) {
     CHECK(bits.next == w.word(k + 1), "intra: next");
     CHECK(bits.ptr == mem.data() + 4 * (k + 2 - 2), "intra: ptr advanced %td words, want %zu",
           (bits.ptr - mem.data()) / 4, k);
+    // The memory the guest's reader loads is exactly k words: the same result with exactly those, a rejection
+    // with one fewer (whatever lies past them).
+    std::vector<uint8_t> cut(mem.begin(), mem.begin() + long(4 * k));
+    for (int extra = 0; extra < 8; ++extra) cut.push_back(uint8_t(rnd()));
+    ngb_mv_bits b2{w0 << pos0, w.word(1), pos0, cut.data(), cut.data() + 4 * k};
+    ngb_mv_block_out o2;
+    const int ok2 = inter ? ngb_mv_inter_block(&b2, &in, &o2) : ngb_mv_intra_block(&b2, &in, &o2);
+    CHECK(ok2 == 1 && b2.cur == bits.cur && b2.next == bits.next && b2.pos == bits.pos &&
+              b2.ptr == cut.data() + 4 * k && o2.count == out.count && o2.scratch == out.scratch &&
+              std::memcmp(o2.v, out.v, 4 * out.count) == 0,
+          "block: decode with exactly the %zu words it loads differs", k);
+    if (k) {
+        ngb_mv_bits b3{w0 << pos0, w.word(1), pos0, cut.data(), cut.data() + 4 * (k - 1)};
+        const int ok3 = inter ? ngb_mv_inter_block(&b3, &in, &o2) : ngb_mv_intra_block(&b3, &in, &o2);
+        CHECK(ok3 == 0, "block: decode with %zu of the %zu words it loads accepted", k - 1, k);
+    }
+    // Bits below the window (a state the guest's reader never leaves): declined.
+    if (pos0) {
+        ngb_mv_bits b4{(w0 << pos0) | 1u, w.word(1), pos0, mem.data(), mem.data() + mem.size()};
+        const int ok4 = inter ? ngb_mv_inter_block(&b4, &in, &o2) : ngb_mv_intra_block(&b4, &in, &o2);
+        CHECK(ok4 == 0, "block: bits below the window accepted");
+    }
 }
 
 void test_intra_invalid() {
