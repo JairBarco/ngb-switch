@@ -33,6 +33,10 @@ public:
         unsigned block_frames = 240;     // 5 ms at 48 kHz
         std::function<void()> on_thread_start;  // pin / prioritise the audio thread (Switch: core and priority)
         unsigned timeline_seconds = 4096;       // per-guest-second counters kept (0: none)
+        // Mix on the producer (the guest thread) at frame_end and start no thread: the mixer then reads guest RAM at a
+        // fixed guest point, so a capture (--audio-wav) is a function of the guest alone (host harness A/B and
+        // equality runs). Off by default: the live path keeps the mix off the guest thread.
+        bool synchronous = false;
     };
 
     explicit ApuAudio(platform::AudioSink* sink) : ApuAudio(sink, Options()) {}
