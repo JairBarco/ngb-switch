@@ -89,7 +89,7 @@ void __libnx_exception_handler(ThreadExceptionDump* d) {
         g_first_desc = d->error_desc;
         g_first_far = d->far.x;
     }
-    if (!g_armed) return;
+    if (!g_armed || ngb::mem::thread_not_guest()) return;  // a non-guest thread's fault is a host bug (ADR 0033 section 8)
     ngb::mem::FaultContext& c = g_ctx;
     for (int i = 0; i < 29; ++i) c.x[i] = d->cpu_gprs[i].x;
     c.x[29] = d->fp.x;

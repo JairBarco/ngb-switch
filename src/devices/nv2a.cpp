@@ -2,8 +2,11 @@
 #include "nv2a.hpp"
 
 #include <algorithm>
-
+#include <chrono>
+#include <cstdio>
 #include <cstring>
+
+#include "mmio_fault.hpp"
 
 namespace ngb::dev {
 
@@ -15,8 +18,26 @@ namespace {
 constexpr uint64_t kMaxWordsPerRun = 1u << 22;
 inline uint32_t ld32(const uint8_t* p) { uint32_t v; std::memcpy(&v, p, 4); return v; }  // little-endian hosts
 inline void st32(uint8_t* p, uint32_t v) { std::memcpy(p, &v, 4); }
+// Guest RAM words the device shares with the guest (semaphores): release stores and acquire loads (ADR 0033 section 4,
+// R2). dma_word() guarantees a 4-byte aligned offset; the base is page aligned plus the adjust bits, so check the host
+// pointer too and fall back to a plain copy for the odd unaligned object.
+inline void st32_release(uint32_t* p, uint32_t v) {
+    if (reinterpret_cast<uintptr_t>(p) & 3) st32(reinterpret_cast<uint8_t*>(p), v);
+    else __atomic_store_n(p, v, __ATOMIC_RELEASE);
+}
+inline uint32_t ld32_acquire(const uint32_t* p) {
+    if (reinterpret_cast<uintptr_t>(p) & 3) return ld32(reinterpret_cast<const uint8_t*>(p));
+    return __atomic_load_n(p, __ATOMIC_ACQUIRE);
+}
+inline int64_t steady_ns() {
+    return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
 std::atomic<MethodTap*> g_tap{nullptr};
 }  // namespace
+
+PusherMode parse_pusher_mode(const char* s) {
+    return s && std::strcmp(s, "async") == 0 ? PusherMode::Async : PusherMode::Sync;
+}
 
 void set_method_tap(MethodTap* t) { g_tap.store(t, std::memory_order_release); }
 MethodTap* method_tap() { return g_tap.load(std::memory_order_acquire); }
@@ -28,14 +49,32 @@ void Nv2a::set_ram(RamView r, uint32_t ram_size) {
 }
 
 uint8_t* Nv2a::dma_map(uint32_t inst, uint32_t offset, uint32_t len) const {
+    // Async: the render thread reads RAMIN consistently (ADR 0033 section 2). Sync keeps the unsynchronised read of
+    // before the ADR: there the guest thread holds the lock while PgraphTap::method waits for the render thread (ring
+    // full, flip), and that thread's own dma_map must not wait for the lock.
+    if (async_.load(std::memory_order_acquire)) {
+        SpinGuard g(mu_);
+        return dma_map_l(inst, offset, len);
+    }
+    return dma_map_l(inst, offset, len);
+}
+
+uint8_t* Nv2a::dma_map_l(uint32_t inst, uint32_t offset, uint32_t len) const {
     const Dma d = dma_object(inst);
     if (!d.ok || !ram_ || len == 0 || offset > d.limit || len - 1 > d.limit - offset) return nullptr;
     return ram_.map(ram_.user, d.base + offset, len);
 }
 
-Nv2a::Nv2a() : ramin_(new uint8_t[kRaminSize]) { reset(); }
+Nv2a::Nv2a() : ramin_(new uint8_t[kRaminSize]) { reset_l(); }
+
+Nv2a::~Nv2a() { stop_pusher(); }
 
 void Nv2a::reset() {
+    SpinGuard g(mu_);
+    reset_l();
+}
+
+void Nv2a::reset_l() {
     // Modelled registers reset to 0 except PMC_BOOT_0 (constant) and CACHE1_STATUS, which reads "empty" (an idle
     // FIFO; the console's power-on values are (U), xemu starts from zeroed state).
     pmc_en_ = pcrtc_intr_ = pcrtc_en_ = pcrtc_start_ = raster_ = 0;
@@ -46,10 +85,18 @@ void Nv2a::reset() {
     fifo(PFIFO_CACHE1_STATUS) = CACHE1_STATUS_LOW_MARK;
     sem_dma_ = sem_offset_ = kelvin_sem_dma_ = 0;
     waiting_nop_ = waiting_ctx_ = waiting_flip_ = running_ = false;
+    parked_ = false;
+    run_total_ = 0;
+    runnable_.store(false, std::memory_order_release);
     update_irq();
 }
 
 uint32_t Nv2a::pmc_pending() const {
+    SpinGuard g(mu_);
+    return pmc_pending_l();
+}
+
+uint32_t Nv2a::pmc_pending_l() const {
     // A block's PMC bit is set while it has an interrupt that is both pending and enabled (xemu nv2a_update_irq, (1)).
     uint32_t p = 0;
     if (fifo(PFIFO_INTR_0) & fifo(PFIFO_INTR_EN_0)) p |= PMC_INTR_PFIFO;
@@ -61,34 +108,58 @@ uint32_t Nv2a::pmc_pending() const {
 void Nv2a::update_irq() {
     // Line asserted while some block is pending and PMC_INTR_EN_0 is non-zero (xemu: logical AND of the two words,
     // (1); envytools describes bit 0 as the hardware enable and bit 1 as software, which this model does not split).
-    const bool level = pmc_pending() != 0 && pmc_en_ != 0;
+    const bool level = pmc_pending_l() != 0 && pmc_en_ != 0;
     const bool old = line_.exchange(level, std::memory_order_acq_rel);
+    if (old != level) irq_changed_ = true;
     if (irq_ && old != level) irq_->set_level(IrqSource::Nv2a, level);
 }
 
 void Nv2a::set_irq_sink(IrqSink* s) {
+    SpinGuard g(mu_);
     irq_ = s;
     update_irq();
     if (irq_) irq_->set_level(IrqSource::Nv2a, line_.load());  // a new sink learns the current level
 }
 
 void Nv2a::raise_vblank() {
+    SpinGuard g(mu_);
     vblanks_.fetch_add(1, std::memory_order_relaxed);
     pcrtc_intr_ |= PCRTC_INTR_VBLANK;
     update_irq();
 }
 
 void Nv2a::raise_pfifo(uint32_t bits) {
+    SpinGuard g(mu_);
+    raise_pfifo_l(bits);
+}
+
+void Nv2a::raise_pgraph(uint32_t bits) {
+    SpinGuard g(mu_);
+    raise_pgraph_l(bits);
+}
+
+void Nv2a::raise_pfifo_l(uint32_t bits) {
     fifo(PFIFO_INTR_0) |= bits;
     update_irq();
 }
 
-void Nv2a::raise_pgraph(uint32_t bits) {
+void Nv2a::raise_pgraph_l(uint32_t bits) {
     gr(PGRAPH_INTR) |= bits;
     update_irq();
 }
 
+uint32_t Nv2a::dma_put() const {
+    SpinGuard g(mu_);
+    return put_();
+}
+
+uint32_t Nv2a::dma_get() const {
+    SpinGuard g(mu_);
+    return get_();
+}
+
 uint32_t Nv2a::reg(uint32_t off) const {
+    SpinGuard g(mu_);
     if (off >= kPfifo && off < kPfifo + kPfifoSize) return fifo(off & ~3u);
     if (off >= kPgraph && off < kPgraph + kPgraphSize) return gr(off & ~3u);
     if (off >= kPramin && off < kPramin + kRaminSize) return ramin32((off - kPramin) & ~3u);
@@ -100,7 +171,7 @@ uint32_t Nv2a::ramin32(uint32_t off) const { return off + 4 <= kRaminSize ? ld32
 // ---- Legacy path (no RamView): drain or hand [get, put) to a PushbufferSink (RENDERER.md section 18.3). ----
 
 void Nv2a::legacy_kick() {
-    const uint32_t g = dma_get(), p = dma_put();
+    const uint32_t g = get_(), p = put_();
     if (pb_) {
         fifo(PFIFO_CACHE1_DMA_GET) = pb_->kick(g, p);
         return;
@@ -157,19 +228,51 @@ void Nv2a::pusher_error(uint32_t code) {
     fifo(PFIFO_CACHE1_DMA_PUSH) |= DMA_PUSH_STATUS_SUSPENDED;
     errors_.fetch_add(1, std::memory_order_relaxed);
     // envytools: a pusher error raises the DMA_PUSHER interrupt (xemu leaves it commented out).
-    raise_pfifo(PFIFO_INTR_DMA_PUSHER);
+    raise_pfifo_l(PFIFO_INTR_DMA_PUSHER);
 }
 
 bool Nv2a::idle() const {
-    return dma_get() == dma_put() && (fifo(PFIFO_CACHE1_STATUS) & CACHE1_STATUS_LOW_MARK);
+    SpinGuard g(mu_);
+    return get_() == put_() && (fifo(PFIFO_CACHE1_STATUS) & CACHE1_STATUS_LOW_MARK);
 }
 
 void Nv2a::run_pusher() {
-    if (!ram_ || running_) return;  // re-entry: a sink or IRQ callback writing a register
+    bool kicked;
+    {
+        SpinGuard g(mu_);
+        resume();
+        kicked = kicked_;
+        kicked_ = false;
+    }
+    if (kicked) wake_pusher();
+}
+
+void Nv2a::resume() {
+    if (!ram_) return;
+    if (!async_.load(std::memory_order_relaxed)) {
+        run_pusher_l(kMaxWordsPerRun, false, nullptr);
+        return;
+    }
+    // Async: the guest never parses. A write that could unblock the pusher un-parks it and rings the doorbell; with
+    // nothing between get and put there is nothing to wake (a stalled word stays at get, so get == put means idle).
+    if (get_() == put_()) return;
+    parked_ = false;
+    run_total_ = 0;
+    runnable_.store(true, std::memory_order_release);
+    doorbell_.fetch_add(1, std::memory_order_seq_cst);
+    kicked_ = true;
+}
+
+Nv2a::RunEnd Nv2a::run_pusher_l(uint64_t budget, bool chunked, uint64_t* words) {
+    if (words) *words = 0;
+    if (!ram_ || running_) return RunEnd::Blocked;  // re-entry: a sink or IRQ callback writing a register
     const uint32_t push = fifo(PFIFO_CACHE1_DMA_PUSH);
     if (!(fifo(PFIFO_CACHE1_PUSH0) & PUSH0_ACCESS) || !(push & DMA_PUSH_ACCESS) || (push & DMA_PUSH_STATUS_SUSPENDED))
-        return;
+        return RunEnd::Blocked;
     running_ = true;
+    flip_hit_ = false;
+    stall_acquire_ = false;
+    RunEnd end = RunEnd::Budget;
     const Dma pb = dma_object((fifo(PFIFO_CACHE1_DMA_INSTANCE) & 0xFFFF) << 4);
     uint32_t& state = fifo(PFIFO_CACHE1_DMA_STATE);
     uint32_t& sub = fifo(PFIFO_CACHE1_DMA_SUBROUTINE);
@@ -180,11 +283,11 @@ void Nv2a::run_pusher() {
     // per-word path, so every word reads the same memory with the same checks as before.
     uint32_t seg_lo = 0, seg_hi = 0;  // [seg_lo, seg_hi) in pushbuffer offsets; empty
     const uint8_t* seg = nullptr;
-    while (n < kMaxWordsPerRun) {
-        uint32_t get = dma_get();
-        if (get == dma_put()) break;
+    while (n < budget) {
+        uint32_t get = get_();
+        if (get == put_()) { end = RunEnd::Done; break; }
         // The pusher stops while PGRAPH refuses FIFO access or a software method waits for the guest (xemu).
-        if (!(gr(PGRAPH_FIFO) & PGRAPH_FIFO_ACCESS) || waiting_nop_) break;
+        if (!(gr(PGRAPH_FIFO) & PGRAPH_FIFO_ACCESS) || waiting_nop_) { end = RunEnd::Blocked; break; }
         const uint32_t* wp = nullptr;
         if (get - seg_lo < seg_hi - seg_lo) {
             wp = reinterpret_cast<const uint32_t*>(seg + (get - seg_lo));
@@ -204,6 +307,7 @@ void Nv2a::run_pusher() {
         }
         if (!wp) {
             pusher_error(kErrProtection);
+            end = RunEnd::Blocked;
             break;
         }
         const uint32_t word = *wp;
@@ -214,7 +318,8 @@ void Nv2a::run_pusher() {
             const uint32_t method = state & 0x1FFC, subch = (state >> 13) & 7;
             const bool non_inc = state & DMA_STATE_NON_INC;
             if (!pull(subch, method, word, non_inc)) {
-                stalls_.fetch_add(1, std::memory_order_relaxed);
+                if (!polling_) stalls_.fetch_add(1, std::memory_order_relaxed);
+                end = RunEnd::Blocked;
                 break;  // the word stays at get; a later register write retries it
             }
             const uint32_t next = non_inc ? method : ((method + 4) & 0x1FFC);
@@ -235,6 +340,7 @@ void Nv2a::run_pusher() {
             } else if ((word & 3) == 2) {  // call: one level, return address in DMA_SUBROUTINE
                 if (sub & 1) {
                     pusher_error(kErrCall);
+                    end = RunEnd::Blocked;
                     break;
                 }
                 sub = get | 1;
@@ -243,6 +349,7 @@ void Nv2a::run_pusher() {
             } else if (word == 0x00020000u) {  // return
                 if (!(sub & 1)) {
                     pusher_error(kErrReturn);
+                    end = RunEnd::Blocked;
                     break;
                 }
                 get = sub & 0xFFFFFFFCu;
@@ -256,17 +363,38 @@ void Nv2a::run_pusher() {
                 fifo(PFIFO_CACHE1_DMA_DCOUNT) = 0;
             } else {
                 pusher_error(kErrReservedCmd);
+                end = RunEnd::Blocked;
                 break;
             }
         }
         fifo(PFIFO_CACHE1_DMA_GET) = get;
         ++n;
+        if (chunked && flip_hit_) { end = RunEnd::Flip; break; }  // the chunk ends right after a flip (ADR 0033 section 2)
     }
     // Counters once per run, not one atomic add per word and method (readers on other threads see them at run end).
     words_.fetch_add(n, std::memory_order_relaxed);
     methods_.fetch_add(methods_run_, std::memory_order_relaxed);
     methods_run_ = 0;
     running_ = false;
+    if (words) *words = n;
+    if (end == RunEnd::Budget && get_() == put_()) end = RunEnd::Done;
+    if (end == RunEnd::Budget) {
+        // Ran out of budget with words left. Sync: the budget is the per-run cap, so this is a runaway (a jump cycle).
+        // Async: chunks add up; at the cap the pusher parks until the next guest register write.
+        if (!chunked) {
+            runaways_.fetch_add(1, std::memory_order_relaxed);
+        } else {
+            run_total_ += n;
+            if (run_total_ >= kMaxWordsPerRun) {
+                parked_ = true;
+                runaways_.fetch_add(1, std::memory_order_relaxed);
+                end = RunEnd::Runaway;
+            }
+        }
+    } else if (chunked) {
+        run_total_ += n;
+    }
+    return end;
 }
 
 // ---- Puller (envytools puller.rst; xemu pfifo.c pfifo_run_puller). ----
@@ -297,7 +425,7 @@ bool Nv2a::pull(uint32_t subch, uint32_t method, uint32_t param, bool non_inc) {
     if (method == M_SET_OBJECT) {
         uint32_t inst = 0, engine = 0, chid = 0;
         if (!ramht_lookup(param, inst, engine, &chid)) {
-            raise_pfifo(PFIFO_INTR_CACHE_ERROR);  // unknown handle: report and drop the method
+            raise_pfifo_l(PFIFO_INTR_CACHE_ERROR);  // unknown handle: report and drop the method
             fifo(PFIFO_CACHE1_STATUS) |= CACHE1_STATUS_LOW_MARK;
             return true;
         } else {
@@ -313,7 +441,7 @@ bool Nv2a::pull(uint32_t subch, uint32_t method, uint32_t param, bool non_inc) {
                 waiting_ctx_ = true;
                 ctxsw_.fetch_add(1, std::memory_order_relaxed);
                 fifo(PFIFO_CACHE1_STATUS) &= ~CACHE1_STATUS_LOW_MARK;
-                raise_pgraph(PGRAPH_INTR_CONTEXT_SWITCH);
+                raise_pgraph_l(PGRAPH_INTR_CONTEXT_SWITCH);
                 return false;
             }
             done = pgraph_method(subch, M_SET_OBJECT, inst, non_inc);
@@ -336,15 +464,16 @@ bool Nv2a::pull(uint32_t subch, uint32_t method, uint32_t param, bool non_inc) {
         case M_SEMAPHORE_RELEASE: {
             uint32_t* p = dma_word(dma_object(sem_dma_), sem_offset_);
             if (!sem_dma_ || !p) {
-                raise_pfifo(PFIFO_INTR_SEMAPHORE);
+                raise_pfifo_l(PFIFO_INTR_SEMAPHORE);
                 break;
             }
             if (method == M_SEMAPHORE_RELEASE) {
-                st32(reinterpret_cast<uint8_t*>(p), param);
+                st32_release(p, param);
                 sems_.fetch_add(1, std::memory_order_relaxed);
-            } else if (ld32(reinterpret_cast<const uint8_t*>(p)) != param) {
+            } else if (ld32_acquire(p) != param) {
                 fifo(PFIFO_CACHE1_DMA_PUSH) |= DMA_PUSH_ACQUIRE;  // wait until the value appears
                 fifo(PFIFO_CACHE1_STATUS) &= ~CACHE1_STATUS_LOW_MARK;
+                stall_acquire_ = true;
                 return false;
             } else {
                 fifo(PFIFO_CACHE1_DMA_PUSH) &= ~DMA_PUSH_ACQUIRE;
@@ -396,7 +525,7 @@ bool Nv2a::pgraph_method(uint32_t subch, uint32_t method, uint32_t param, bool) 
         gr(PGRAPH_NSOURCE) = PGRAPH_NSOURCE_NOTIFICATION;
         waiting_nop_ = true;
         sw_.fetch_add(1, std::memory_order_relaxed);
-        raise_pgraph(PGRAPH_INTR_ERROR);
+        raise_pgraph_l(PGRAPH_INTR_ERROR);
         break;
     case K_SET_ZSTENCIL_CLEAR_VALUE: gr(PGRAPH_ZSTENCILCLEARVALUE) = param; break;
     case K_SET_COLOR_CLEAR_VALUE: gr(PGRAPH_COLORCLEARVALUE) = param; break;
@@ -407,6 +536,7 @@ bool Nv2a::pgraph_method(uint32_t subch, uint32_t method, uint32_t param, bool) 
         const uint32_t mod = (surf >> 28) & 7, w = (surf >> 20) & 7;
         surf = (surf & ~0x00700000u) | ((mod ? (w + 1) % mod : 0) << 20);
         flips_.fetch_add(1, std::memory_order_relaxed);
+        flip_hit_ = true;
         break;
     }
     case K_FLIP_STALL: waiting_flip_ = true; break;
@@ -414,7 +544,7 @@ bool Nv2a::pgraph_method(uint32_t subch, uint32_t method, uint32_t param, bool) 
     case K_SET_SEMAPHORE_OFFSET: gr(PGRAPH_SEMAPHOREOFFSET) = param; break;
     case K_BACK_END_WRITE_SEMAPHORE_RELEASE: {
         if (uint32_t* p = dma_word(dma_object(kelvin_sem_dma_), gr(PGRAPH_SEMAPHOREOFFSET))) {
-            st32(reinterpret_cast<uint8_t*>(p), param);
+            st32_release(p, param);
             sems_.fetch_add(1, std::memory_order_relaxed);
         }
         break;
@@ -433,21 +563,25 @@ bool Nv2a::read32(uint32_t off, uint32_t& v) {
     }
     switch (off) {
     case PMC_BOOT_0: v = kBoot0; return true;
-    case PMC_INTR_0: v = pmc_pending(); return true;
+    case PMC_INTR_0: v = pmc_pending_l(); return true;
     case PMC_INTR_EN_0: v = pmc_en_; return true;
     case PCRTC_INTR_0: v = pcrtc_intr_; return true;
     case PCRTC_INTR_EN_0: v = pcrtc_en_; return true;
-    case USER_DMA_PUT: v = dma_put(); return true;
-    case USER_DMA_GET: v = dma_get(); return true;
+    case USER_DMA_PUT: v = put_(); return true;
+    case USER_DMA_GET: v = get_(); return true;
     case USER_REF: v = fifo(PFIFO_CACHE1_REF); return true;
     case PFIFO_RUNOUT_STATUS: v = RUNOUT_LOW_MARK; return true;  // runout FIFO empty (xemu)
     case PFIFO_CACHE1_DMA_CTL: v = fifo(off) | DMA_CTL_VALID; return true;  // translation always valid (xemu)
     case PFIFO_CACHE1_DMA_PUSH:
         // STATE (bit 4) = pusher busy (envytools); busy while it has words left and is not suspended (U).
         v = fifo(off) & ~DMA_PUSH_STATE_BUSY;
-        if (ram_ && dma_get() != dma_put() && !(v & DMA_PUSH_STATUS_SUSPENDED)) v |= DMA_PUSH_STATE_BUSY;
+        if (ram_ && get_() != put_() && !(v & DMA_PUSH_STATUS_SUSPENDED)) v |= DMA_PUSH_STATE_BUSY;
         return true;
-    case PGRAPH_STATUS: v = 0; return true;  // the stub engine is always idle (U)
+    case PGRAPH_STATUS:
+        // The stub engine is idle (U), except in async mode while the pusher has runnable work (ADR 0033 G4): a sync
+        // guest read can never see runnable work.
+        v = async_.load(std::memory_order_relaxed) && runnable_.load(std::memory_order_relaxed) ? 1 : 0;
+        return true;
     case PFB_CSTATUS: v = ram_size_; return true;  // xemu pfb.c: the memory size
     case PFB_WBC: v = 0; return true;              // no flush pending (xemu)
     case PCRTC_START: v = pcrtc_start_; return true;
@@ -478,17 +612,17 @@ void Nv2a::write32(uint32_t off, uint32_t v) {
     case PFIFO_CACHE1_DMA_PUT:
         fifo(PFIFO_CACHE1_DMA_PUT) = v;
         kicks_.fetch_add(1, std::memory_order_relaxed);
-        if (ram_) run_pusher();
+        if (ram_) resume();
         else legacy_kick();
         return;
-    case USER_DMA_GET: fifo(PFIFO_CACHE1_DMA_GET) = v; run_pusher(); return;  // legacy: position only
+    case USER_DMA_GET: fifo(PFIFO_CACHE1_DMA_GET) = v; resume(); return;  // legacy: position only
     case USER_REF: fifo(PFIFO_CACHE1_REF) = v; return;
     case PGRAPH_INTR:
         gr(PGRAPH_INTR) &= ~v;  // W1C; clearing ERROR / CONTEXT_SWITCH releases a waiting puller (xemu)
         if (!(gr(PGRAPH_INTR) & PGRAPH_INTR_ERROR)) waiting_nop_ = false;
         if (!(gr(PGRAPH_INTR) & PGRAPH_INTR_CONTEXT_SWITCH)) waiting_ctx_ = false;
         update_irq();
-        run_pusher();
+        resume();
         return;
     case PGRAPH_INTR_EN: gr(off) = v; update_irq(); return;
     case PGRAPH_INCREMENT:
@@ -498,9 +632,9 @@ void Nv2a::write32(uint32_t off, uint32_t v) {
             const uint32_t mod = (s >> 28) & 7, r = (s >> 24) & 7;
             s = (s & ~0x07000000u) | ((mod ? (r + 1) % mod : 0) << 24);
         }
-        run_pusher();
+        resume();
         return;
-    case PFIFO_INTR_0: fifo(off) &= ~v; update_irq(); run_pusher(); return;  // W1C
+    case PFIFO_INTR_0: fifo(off) &= ~v; update_irq(); resume(); return;  // W1C
     case PFIFO_INTR_EN_0: fifo(off) = v; update_irq(); return;
     default: break;
     }
@@ -511,12 +645,12 @@ void Nv2a::write32(uint32_t off, uint32_t v) {
     if (off >= kPfifo && off < kPfifo + kPfifoSize) {
         if (off == PFIFO_CACHE1_STATUS) return;  // derived by the model
         fifo(off) = v;
-        run_pusher();  // xemu kicks the pusher after every PFIFO write (an ACCESS bit may have been set)
+        resume();  // xemu kicks the pusher after every PFIFO write (an ACCESS bit may have been set)
         return;
     }
     if (off >= kPgraph && off < kPgraph + kPgraphSize) {
         gr(off) = v;
-        if (off == PGRAPH_FIFO || off == PGRAPH_CTX_CONTROL || off == PGRAPH_CTX_USER) run_pusher();
+        if (off == PGRAPH_FIFO || off == PGRAPH_CTX_CONTROL || off == PGRAPH_CTX_USER) resume();
         return;
     }
     unknown_.record(off, 4, true, v);
@@ -524,6 +658,7 @@ void Nv2a::write32(uint32_t off, uint32_t v) {
 
 bool Nv2a::mmio_read(void* user, uint32_t off, unsigned size, uint64_t& value) {
     auto* d = static_cast<Nv2a*>(user);
+    SpinGuard lock(d->mu_);
     // Registers are 32 bits wide. 4- and 8-byte aligned accesses are served (8 = two registers, low first, as a
     // pair or 64-bit access would split). 1- and 2-byte naturally aligned accesses address part of one register
     // (the title's driver does byte accesses in the PRAMDAC/VGA ranges, seen on the host boot harness, ADR 0023):
@@ -549,6 +684,20 @@ bool Nv2a::mmio_read(void* user, uint32_t off, unsigned size, uint64_t& value) {
 bool Nv2a::mmio_write(void* user, uint32_t off, unsigned size, uint64_t value) {
     auto* d = static_cast<Nv2a*>(user);
     if (off & (size - 1)) return false;
+    if (size != 1 && size != 2 && size != 4 && size != 8) return false;
+    bool kicked;
+    {
+        SpinGuard lock(d->mu_);
+        d->write_access(off, size, value);
+        kicked = d->kicked_;
+        d->kicked_ = false;
+    }
+    if (kicked) d->wake_pusher();  // after the unlock: the pusher's first act is to take the lock
+    return true;
+}
+
+void Nv2a::write_access(uint32_t off, unsigned size, uint64_t value) {
+    Nv2a* d = this;
     if (size == 1 || size == 2) {  // part of one register: read-modify-write (see mmio_read)
         const uint32_t reg = off & ~3u;
         uint32_t v = 0;
@@ -559,14 +708,12 @@ bool Nv2a::mmio_write(void* user, uint32_t off, unsigned size, uint64_t value) {
         const unsigned sh = 8 * (off & 3);
         const uint32_t mask = (size == 1 ? 0xFFu : 0xFFFFu) << sh;
         d->write32(reg, (v & ~mask) | ((uint32_t(value) << sh) & mask));
-        return true;
+        return;
     }
-    if (size != 4 && size != 8) return false;
     for (unsigned i = 0; i < size / 4; ++i) d->write32(off + 4 * i, uint32_t(value >> (32 * i)));
-    return true;
 }
 
-Nv2aStats Nv2a::stats() const {
+Nv2aStats Nv2a::stats() const {  // atomics only: no lock
     const auto r = [](const std::atomic<uint64_t>& a) { return a.load(std::memory_order_relaxed); };
     Nv2aStats s;
     s.kicks = r(kicks_);
@@ -585,7 +732,166 @@ Nv2aStats Nv2a::stats() const {
     s.ref_writes = r(refs_);
     s.semaphore_releases = r(sems_);
     s.flips = r(flips_);
+    s.runaways = r(runaways_);
     return s;
+}
+
+// ---- ADR 0033: the pusher thread ----
+
+void Nv2a::set_pusher(const PusherOptions& o) {
+    stop_pusher();
+    popt_ = o;
+    if (popt_.chunk_words < 1) popt_.chunk_words = 1;
+    if (o.mode != PusherMode::Async) return;
+    stop_.store(false, std::memory_order_release);
+    last_progress_ns_.store(uint64_t(steady_ns()), std::memory_order_relaxed);
+    {
+        SpinGuard g(mu_);
+        parked_ = false;
+        run_total_ = 0;
+        runnable_.store(ram_ && get_() != put_(), std::memory_order_release);
+        async_.store(true, std::memory_order_release);
+        doorbell_.fetch_add(1, std::memory_order_seq_cst);  // words already pending are parsed by the thread
+    }
+    thread_ = std::thread([this] { pusher_main(); });
+}
+
+void Nv2a::stop_pusher() {
+    if (!thread_.joinable()) {
+        async_.store(false, std::memory_order_release);
+        return;
+    }
+    stop_.store(true, std::memory_order_release);
+    doorbell_.fetch_add(1, std::memory_order_seq_cst);
+    wake_pusher();
+    thread_.join();
+    if (MethodTap* tap = method_tap()) tap->set_deferred_flip(false);  // sync again: method() waits for the flip itself
+    {
+        SpinGuard g(mu_);
+        async_.store(false, std::memory_order_release);
+        runnable_.store(false, std::memory_order_release);
+    }
+    std::lock_guard<std::mutex> lk(prog_mu_);
+    prog_cv_.notify_all();
+}
+
+void Nv2a::wake_pusher() {
+    // seq_cst pairs with the pusher's sleeping_/doorbell_ handshake: either it sees the bell, or we see it asleep.
+    if (!sleeping_.load(std::memory_order_seq_cst)) return;
+    // A condition-variable notify is not async-signal-safe: from the MMIO fault handler the doorbell bump alone is
+    // enough, because the pusher's idle wait is bounded (PusherOptions::idle_sleep_us).
+    if (mem::in_mmio_fault()) return;
+    { std::lock_guard<std::mutex> lk(wake_mu_); }
+    wake_cv_.notify_one();
+}
+
+bool Nv2a::quiescent() const {
+    if (!async_.load(std::memory_order_acquire)) return true;
+    return !runnable_.load(std::memory_order_acquire);
+}
+
+bool Nv2a::wait_quiescent(int64_t max_wall_ns) {
+    if (quiescent()) return true;
+    if (max_wall_ns <= 0) return false;
+    const int64_t end = steady_ns() + max_wall_ns;
+    waiters_.fetch_add(1, std::memory_order_seq_cst);
+    bool ok = false;
+    for (unsigned spins = 0;; ++spins) {
+        if (quiescent()) { ok = true; break; }
+        const int64_t now = steady_ns();
+        if (now >= end) break;
+        if (spins < 64) {
+            std::this_thread::yield();
+            continue;
+        }
+        std::unique_lock<std::mutex> lk(prog_mu_);
+        prog_cv_.wait_for(lk, std::chrono::nanoseconds(std::min<int64_t>(end - now, 100'000)));
+    }
+    waiters_.fetch_sub(1, std::memory_order_seq_cst);
+    return ok;
+}
+
+bool Nv2a::idle_racy() const {  // diagnostics (crash log, live summary): never takes the lock
+    return get_() == put_() && (fifo(PFIFO_CACHE1_STATUS) & CACHE1_STATUS_LOW_MARK);
+}
+
+int Nv2a::pusher_summary(char* buf, std::size_t n) const {
+    const bool a = async_.load(std::memory_order_relaxed);
+    const int64_t since = a ? (steady_ns() - int64_t(last_progress_ns_.load(std::memory_order_relaxed))) / 1'000'000 : 0;
+    // Racy reads of the register file, as live_summary always did.
+    return std::snprintf(buf, n, "pusher=%s get=0x%x put=0x%x runnable=%d nop=%d ctx=%d flip=%d acq=%d parked=%d ms_since_progress=%lld",
+                         a ? "async" : "sync", unsigned(get_()), unsigned(put_()), runnable_.load(std::memory_order_relaxed) ? 1 : 0,
+                         waiting_nop_ ? 1 : 0, waiting_ctx_ ? 1 : 0, waiting_flip_ ? 1 : 0,
+                         (fifo(PFIFO_CACHE1_DMA_PUSH) & DMA_PUSH_ACQUIRE) ? 1 : 0, parked_ ? 1 : 0, (long long)since);
+}
+
+void Nv2a::pusher_main() {
+    mem::mark_thread_not_guest();  // a fault on this thread is a host bug: the MMIO fault handlers do not decode it
+    if (popt_.on_thread_start) popt_.on_thread_start(popt_.user);
+    const uint32_t chunk = popt_.chunk_words;
+    uint64_t seen = 0;
+    bool more = false, acq = false;
+    unsigned idle = 0, sleeps = 0;
+    while (!stop_.load(std::memory_order_acquire)) {
+        const uint64_t bell = doorbell_.load(std::memory_order_seq_cst);
+        if (bell == seen && !more) {
+            // Quiet: yields first, then bounded sleeps on the wake condition variable. An acquire stall re-checks the
+            // guest RAM word every acquire_poll_us (the guest satisfies it with a plain store, no register write).
+            if (!acq && idle < popt_.idle_spins) {
+                ++idle;
+                std::this_thread::yield();
+                continue;
+            }
+            const uint64_t us = acq ? popt_.acquire_poll_us : (sleeps++ < 64 ? popt_.idle_sleep_us : popt_.idle_sleep_us * 16u);
+            {
+                std::unique_lock<std::mutex> lk(wake_mu_);
+                sleeping_.store(true, std::memory_order_seq_cst);
+                if (doorbell_.load(std::memory_order_seq_cst) == seen && !stop_.load(std::memory_order_acquire))
+                    wake_cv_.wait_for(lk, std::chrono::microseconds(us ? us : 1));
+                sleeping_.store(false, std::memory_order_seq_cst);
+            }
+            if (!acq) continue;
+            // An acquire poll: fall through to one re-run even though the bell did not ring.
+        }
+        polling_ = acq && bell == seen && !more;
+        seen = bell;
+        idle = sleeps = 0;
+        // Room in the tap's ring for a whole chunk, outside the device lock (a full ring or a hung render thread blocks
+        // only this thread). false = cancelled or dropping; the chunk still runs (method() drops by itself).
+        if (MethodTap* tap = method_tap()) {
+            tap->set_deferred_flip(true);  // the flip wait moves to after_flip(): outside the lock, off the guest thread
+            (void)tap->reserve(chunk, stop_);
+        }
+        if (stop_.load(std::memory_order_acquire)) break;
+        RunEnd end;
+        uint64_t words = 0;
+        bool flip, irq_changed, was_runnable;
+        {
+            SpinGuard g(mu_);
+            was_runnable = runnable_.load(std::memory_order_relaxed);
+            irq_changed_ = false;
+            end = run_pusher_l(chunk, true, &words);
+            flip = flip_hit_;
+            irq_changed = irq_changed_;
+            irq_changed_ = false;
+            more = end == RunEnd::Budget || end == RunEnd::Flip;
+            acq = end == RunEnd::Blocked && stall_acquire_;
+            runnable_.store(more, std::memory_order_release);
+        }
+        polling_ = false;
+        if (irq_changed && popt_.on_irq_changed) popt_.on_irq_changed(popt_.irq_user);
+        if (words || was_runnable != more) {
+            progress_.fetch_add(1, std::memory_order_release);
+            last_progress_ns_.store(uint64_t(steady_ns()), std::memory_order_relaxed);
+        }
+        if (waiters_.load(std::memory_order_seq_cst) > 0) {
+            std::lock_guard<std::mutex> lk(prog_mu_);
+            prog_cv_.notify_all();
+        }
+        if (flip) {
+            if (MethodTap* tap = method_tap()) tap->after_flip(stop_);
+        }
+    }
 }
 
 }  // namespace ngb::dev

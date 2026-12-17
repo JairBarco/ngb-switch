@@ -169,6 +169,48 @@ TEST(flip_ends_its_batch) {
     tap.stop();
 }
 
+// ADR 0033: the async pusher reserves room before a chunk and waits for a flip after it, both outside the device lock.
+TEST(deferred_flip_returns_at_once_and_after_flip_waits) {
+    PgraphTap tap(PgraphTap::Options{10, 1000});
+    Collect c;
+    tap.start(&c);
+    tap.set_deferred_flip(true);
+    std::atomic<bool> cancel{false};
+    tap.method(meth(0x1818, 1));
+    const auto t0 = std::chrono::steady_clock::now();
+    tap.method(meth(0x012C, 0));  // deferred: method() does not wait for the 5 ms "render"
+    CHECK(std::chrono::steady_clock::now() - t0 < std::chrono::milliseconds(4));
+    tap.after_flip(cancel);  // this one waits until the consumer handled the flip
+    CHECK_EQ(c.flips.load(), 1);
+    tap.after_flip(cancel);  // nothing pending: returns at once
+    tap.stop();
+    CHECK_EQ(tap.counters().flip_waits, 1u);
+    CHECK_EQ(tap.counters().flip_timeouts, 0u);
+}
+
+TEST(reserve_makes_room_and_honours_cancel) {
+    PgraphTap tap(PgraphTap::Options{8, 0});  // 256 records
+    Blocked c;
+    std::atomic<bool> cancel{false};
+    tap.start(&c);
+    CHECK(tap.reserve(100, cancel));  // room in an empty ring
+    tap.method(meth(0x1818, 0));  // the consumer takes this one and sticks on it
+    for (int spin = 0; spin < 2000 && tap.counters().consumed < 1; ++spin) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    CHECK_EQ(tap.counters().consumed, 1u);
+    for (std::uint32_t i = 0; i < 256; ++i) tap.method(meth(0x1818, i));  // fills the ring: nobody drains it
+    std::thread t([&] {
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        cancel.store(true);
+    });
+    const auto t0 = std::chrono::steady_clock::now();
+    CHECK(!tap.reserve(10, cancel));  // no room, nobody drains: waits until cancelled, then reports it
+    CHECK(std::chrono::steady_clock::now() - t0 < std::chrono::seconds(2));
+    t.join();
+    c.release.store(true);
+    tap.stop();
+    CHECK_EQ(tap.counters().dropped, 0u);
+}
+
 TEST(memory_without_model_is_null) {
     PgraphTap tap(PgraphTap::Options{8, 0});
     CHECK(tap.memory().map(0, 0, 4) == nullptr);

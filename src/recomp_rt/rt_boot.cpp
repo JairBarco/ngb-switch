@@ -400,6 +400,21 @@ int run(const BootOptions& opt, BootReport& rep) {
     sched::Config sc = glue::SchedAdapter::configure(sched::Config());
     sc.default_stack = 4u << 20;  // host stack per guest thread: lifted frames are large
     sc.time_limit_ns = opt.time_limit_ns;
+    // ADR 0033: where the NV2A push-buffer parse runs. async = the model's pusher thread + the scheduler's device hooks.
+    dev::PusherOptions pusher = opt.pusher;
+    if (!opt.pusher_set) {
+        const char* env = std::getenv("NGB_PUSHER");
+        pusher.mode = dev::parse_pusher_mode(env);
+        if (env && *env && std::strcmp(env, "sync") != 0 && std::strcmp(env, "async") != 0)
+            rt->log(std::string("[boot] NGB_PUSHER=") + env + " is not \"sync\" or \"async\"; using sync");
+    }
+    if (pusher.mode == dev::PusherMode::Async) {
+        // Hooks only in async mode: with them null the scheduler is the deterministic one, bit for bit.
+        sc.device_user = &rt->devices.nv2a;
+        sc.device_busy = [](void* u) { return !static_cast<dev::Nv2a*>(u)->quiescent(); };
+        sc.device_wait = [](void* u, int64_t ns) { static_cast<dev::Nv2a*>(u)->wait_quiescent(ns); };
+        sc.device_progress = [](void* u) { return static_cast<dev::Nv2a*>(u)->progress(); };
+    }
     rt->sched.reset(new sched::Scheduler(sc));
     rt->adapter.reset(new glue::SchedAdapter(*rt->sched, rt->calls));
     kshim::IVfs& game_vfs = rt->archive ? static_cast<kshim::IVfs&>(*rt->archive) : static_cast<kshim::IVfs&>(rt->vfs);
@@ -627,7 +642,20 @@ int run(const BootOptions& opt, BootReport& rep) {
     ngb_perf.t_last = ngb_perf_now_ns();
     const uint64_t perf_t0 = ngb_perf.t_last;
 #endif
+    if (pusher.mode == dev::PusherMode::Async) {
+        // After the unlock the pusher wakes a host-clock dispatcher that may sleep (src/devices does not know the scheduler).
+        pusher.on_irq_changed = [](void* s) { static_cast<sched::Scheduler*>(s)->wake_idle(); };
+        pusher.irq_user = rt->sched.get();
+        if (dev::MethodTap* t = dev::method_tap()) t->set_deferred_flip(true);
+        rt->devices.nv2a.set_pusher(pusher);
+        rt->log("[boot] NV2A pusher: async (ADR 0033), chunk " + std::to_string(pusher.chunk_words) + " words");
+    }
     const sched::RunResult rr = rt->sched->run();
+    // ADR 0033 section 8 order: the scheduler run has returned; stop the vblank, then join the pusher (it writes guest
+    // RAM and calls the tap and the sinks), before the report reads the pusher-written counters. The tap and renderer
+    // belong to the caller and stop after this function returns.
+    rt->vblank->stop();
+    rt->devices.nv2a.stop_pusher();
 #if defined(NGB_PERF) && NGB_PERF > 0
     ngb_perf_mode(NGB_PERF_RUNTIME);
     rep.perf = perf_summary(rt->sched->stats(), ngb_perf.t_last - perf_t0, perf_flat);
@@ -641,6 +669,12 @@ int run(const BootOptions& opt, BootReport& rep) {
     rep.files_opened = rt->vfs.opens();
     rep.nv2a_kicks = rt->devices.nv2a.stats().kicks;
     rep.nv2a = nv2a_summary(rt->devices.nv2a, rt->nv2a_methods);
+    if (pusher.mode == dev::PusherMode::Async) {  // how often the scheduler waited for the pusher, and gave up (ADR 0033)
+        const sched::Stats& ss = rt->sched->stats();
+        if (!rep.nv2a.empty() && rep.nv2a.back() == '\n') rep.nv2a.pop_back();
+        rep.nv2a += " device_waits=" + std::to_string(ss.device_waits) +
+                    " device_wait_timeouts=" + std::to_string(ss.device_wait_timeouts) + "\n";
+    }
     rep.mmio_faults = rt->fault_log.total();
     rep.mmio_direct = ngb_rt_mmio_direct;
     write_fault_sites(rt->fault_log);
@@ -662,7 +696,7 @@ int run(const BootOptions& opt, BootReport& rep) {
 
 static std::string nv2a_summary(const dev::Nv2a& n, const dev::MethodRecorder& m) {
     const dev::Nv2aStats st = n.stats();
-    char b[512];
+    char b[640];
     std::snprintf(b, sizeof b,
                   "nv2a: words=%llu methods=%llu kelvin=%llu distinct=%u jumps=%llu calls=%llu returns=%llu "
                   "errors=%llu stalls=%llu sw_methods=%llu ctx_switches=%llu ref_writes=%llu sem_releases=%llu "
@@ -672,9 +706,15 @@ static std::string nv2a_summary(const dev::Nv2a& n, const dev::MethodRecorder& m
                   (unsigned long long)st.returns, (unsigned long long)st.pusher_errors, (unsigned long long)st.stalls,
                   (unsigned long long)st.sw_methods, (unsigned long long)st.ctx_switches,
                   (unsigned long long)st.ref_writes, (unsigned long long)st.semaphore_releases,
-                  (unsigned long long)st.flips, (unsigned long long)st.vblanks, n.idle() ? 1 : 0, n.dma_get() == n.dma_put() ? 1 : 0,
+                  (unsigned long long)st.flips, (unsigned long long)st.vblanks, n.idle_racy() ? 1 : 0, n.drained_racy() ? 1 : 0,
                   (unsigned long long)st.unmodelled);
-    return b;
+    // ADR 0033: the pusher mode in the NV2A line; async adds its stall and runaway counts. Racy reads, no lock.
+    char p[256];
+    n.pusher_summary(p, sizeof p);
+    std::string line = b;
+    if (!line.empty() && line.back() == '\n') line.pop_back();
+    line += std::string(" ") + p + " runaways=" + std::to_string(st.runaways) + "\n";
+    return line;
 }
 
 int64_t guest_ms() { return g && g->sched ? g->sched->now_ns() / 1000000 : 0; }

@@ -20,7 +20,7 @@ Line format: `ID | title | owner agent | model | branch/PR | blocker`. Check PR 
 - P-52 | vkprobe-nro CI: BuildKit mirror / drop buildx; Sonar S7636 | build-ci-engineer | sonnet | PR #117 | none
 
 ## Queued (after the above)
-- Q-01 | PERF-10: push-buffer parse off the guest thread | perf-engineer | opus spec, sonnet impl
+- Q-01 | PERF-10: push-buffer parse off the guest thread | perf-engineer | opus spec, sonnet impl | ADR 0033 implemented behind `NGB_PUSHER=async` (default `sync`); opus review, then the game NRO default flip as a separate one-liner after a console run
 - Q-02 | Pipeline cache prewarm at first run (disk pipeline cache exists since #103) | gpu-renderer-engineer | sonnet
 - Q-03 | PGO from a console profile | perf-engineer | sonnet | needs the console run
 - Q-04 | Palette/YUV textures in shader (DXT as BC1-3 landed in #115) | gpu-renderer-engineer | sonnet

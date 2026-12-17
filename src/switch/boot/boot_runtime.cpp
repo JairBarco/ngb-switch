@@ -28,6 +28,9 @@ ngb::overlay::PauseGate g_gate;   // the overlay's pause request, served at the 
 bool g_log_append = false;        // a same-title relaunch keeps the previous boot's log
 bool g_relaunch_same = false;     // the last run ended with a quick reboot into the same title
 
+void (*g_pusher_on_start)(void*) = nullptr;  // ADR 0033: placement of the NV2A pusher thread (async only)
+void* g_pusher_user = nullptr;
+
 void gate_service_point(void* gate) { static_cast<ngb::overlay::PauseGate*>(gate)->service_point(); }
 }
 
@@ -39,6 +42,8 @@ int ngb_boot_runtime_init(const char* argv0, char* status, size_t size) {
     o.time_limit_ns = 60'000'000'000ll;
     o.service_point = &gate_service_point;
     o.service_user = &g_gate;
+    o.pusher.on_thread_start = g_pusher_on_start;  // the mode itself stays NGB_PUSHER (sync unless it says "async")
+    o.pusher.user = g_pusher_user;
     g_log_path = o.root + "/boot.log";
     static FILE* logf = nullptr;
     logf = std::fopen(g_log_path.c_str(), g_log_append ? "a" : "w");
@@ -54,6 +59,11 @@ int ngb_boot_runtime_init(const char* argv0, char* status, size_t size) {
     g_relaunch_same = r.end == "relaunch" && r.relaunch_path.empty();
     std::snprintf(status, size, "%s\n(detailed log: %s)", ngb::boot::format_report(r).c_str(), g_log_path.c_str());
     return rc;
+}
+
+void ngb_boot_set_pusher_thread_hook(void (*on_start)(void*), void* user) {
+    g_pusher_on_start = on_start;
+    g_pusher_user = user;
 }
 
 void ngb_boot_set_xbox_language(unsigned id) { g_xbox_language = id; }

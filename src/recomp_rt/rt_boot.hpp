@@ -15,6 +15,7 @@
 #include <string>
 #include <vector>
 
+#include "nv2a.hpp"
 #include "xbox_pad_bridge.hpp"
 
 namespace ngb::boot {
@@ -41,6 +42,12 @@ struct BootOptions {
     // adds caller counters (the host renderer's) to both snapshots; it runs on the guest host thread.
     int64_t perf_window_ns = -1;
     std::function<std::string()> window_probe;
+    // Where the NV2A push-buffer parse runs (ADR 0033). Unless pusher_set, the boot reads NGB_PUSHER (exactly "sync" or
+    // "async"; unset, empty or anything else is sync, with one log line for an unknown value). Sync is deterministic
+    // and the default everywhere; async starts the NV2A pusher thread and installs the scheduler's device-wait hooks.
+    // pusher.on_thread_start lets the game NRO place the thread (core 1, priority 0x2C).
+    ngb::dev::PusherOptions pusher;
+    bool pusher_set = false;
 };
 
 struct BootReport {

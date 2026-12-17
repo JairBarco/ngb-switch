@@ -78,7 +78,9 @@ void store(const FaultContext& c, ucontext_t* uc) {
 void handler(int sig, siginfo_t* si, void* raw) {
     auto* uc = static_cast<ucontext_t*>(raw);
     FaultResult r = FaultResult::Undecodable;
-    if (ExceptionSlotPool::Slot* slot = g_pool->acquire()) {
+    // Only threads that run guest code decode MMIO faults; a fault on the NV2A pusher thread is a host bug (ADR 0033).
+    ExceptionSlotPool::Slot* slot = thread_not_guest() ? nullptr : g_pool->acquire();
+    if (slot) {
         load(slot->ctx, uc);
         uint32_t insn;
         // Reading *pc is safe here: the fault came from a data access, so the faulting instruction itself was

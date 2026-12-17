@@ -91,6 +91,21 @@ private:
 FaultResult handle_mmio_fault(MmioBus& bus, const GuestWindow& window, FaultContext& ctx, uint32_t insn,
                               uint64_t fault_addr, FaultLog* log = nullptr);
 
+// True on a thread that is inside handle_mmio_fault() (device code then runs in signal-handler context: no locks that
+// are not async-signal-safe, no condition-variable notify). Per thread. Header-only, so a build that links a device
+// model without this file's object still links.
+namespace detail {
+inline thread_local bool t_in_fault = false;
+inline thread_local bool t_not_guest = false;
+}
+inline bool in_mmio_fault() { return detail::t_in_fault; }
+
+// A host thread that never runs guest code (the NV2A pusher, ADR 0033 section 8) marks itself, and the platform fault
+// handlers then do not decode a fault taken on it: it is a host bug, not MMIO, so the handler chains to the previous
+// handler and the process dies with the original signal. Per thread, header-only.
+inline void mark_thread_not_guest() { detail::t_not_guest = true; }
+inline bool thread_not_guest() { return detail::t_not_guest; }
+
 // Effective address of a decoded access before any writeback (post-index uses the unmodified base).
 uint64_t effective_address(const LdSt& d, const FaultContext& ctx);
 

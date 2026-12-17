@@ -3,10 +3,9 @@
 // dispatcher, or a spin_wait() that would sleep to the next timer, waits for it in host time instead of jumping the
 // simulated clock; device progress wakes a spin waiter; a device that never progresses is given up after a budget.
 //
-// Status: SKELETON. The bodies use the Config fields of ADR 0033 section "Interfaces" (device_busy, device_wait,
-// device_user, device_wait_budget_ns) and Stats::device_waits / device_wait_timeouts. Until scheduler.hpp defines
-// NGB_SCHED_HAS_DEVICE_WAIT each test reports "PENDING(PERF-10)" and passes. The implementer keeps the names and
-// makes them pass on both fiber backends, under ASan+UBSan (`make -C src/sched test`) and TSan (`make -C src/sched tsan`).
+// The tests use the Config fields device_busy, device_wait, device_user, device_wait_budget_ns and Stats::device_waits /
+// device_wait_timeouts; they run on both fiber backends, under ASan+UBSan (`make -C src/sched test`) and TSan
+// (`make -C src/sched tsan`).
 #define NGB_TEST_NAME "test_sched_device_wait"
 #include <atomic>
 #include <chrono>
@@ -17,17 +16,6 @@
 
 using namespace schedtest;
 
-#ifndef NGB_SCHED_HAS_DEVICE_WAIT
-
-#define PENDING(name) \
-    TEST(name) { std::printf("  PENDING(PERF-10) %s: ADR 0033 not implemented yet\n", #name); }
-PENDING(spin_wait_does_not_jump_the_clock_while_a_device_is_busy)
-PENDING(idle_dispatcher_waits_for_a_busy_device)
-PENDING(idle_device_hook_changes_nothing)
-PENDING(device_that_never_progresses_is_given_up)
-PENDING(raised_irql_spin_waits_for_the_device)
-
-#else
 
 namespace {
 // A fake device on its own host thread: busy until `release` is set, then done (one unit of progress).
@@ -184,4 +172,3 @@ TEST(raised_irql_spin_waits_for_the_device) {
     }
 }
 
-#endif  // NGB_SCHED_HAS_DEVICE_WAIT

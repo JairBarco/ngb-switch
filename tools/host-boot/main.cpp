@@ -341,6 +341,15 @@ int main(int argc, char** argv) {
         else if (a == "--xbox-language" && v) o.xbox_language = static_cast<uint32_t>(std::atoi(argv[++i]));  // 1..9 (XC_LANGUAGE)
         else if (a == "--no-fault-handler") o.fault_handler = false;
         else if (a == "--input-script" && v) setenv("NGB_INPUT_SCRIPT", argv[++i], 1);
+        else if (a == "--pusher" && v) {  // ADR 0033: where the NV2A push-buffer parse runs; overrides NGB_PUSHER
+            const std::string m = argv[++i];
+            if (m != "sync" && m != "async") {
+                std::fprintf(stderr, "--pusher: expected sync or async, got %s\n", m.c_str());
+                return 2;
+            }
+            o.pusher.mode = ngb::dev::parse_pusher_mode(m.c_str());
+            o.pusher_set = true;
+        }
         else if (a == "--frames" && v) frames_every = static_cast<unsigned>(std::atoi(argv[++i]));
         else if (a == "--frames-from-ms" && v) frames_from_ms = std::atoll(argv[++i]);
         else if (a == "--overlay-chord-frame" && v) overlay_chord_frame = static_cast<unsigned>(std::atoi(argv[++i]));
@@ -412,7 +421,7 @@ int main(int argc, char** argv) {
                                  "[--log <file>] [--no-fault-handler] [--crash-handler] [--dump va,...] "
                                  "[--frames N [--frames-dir <dir>] [--frames-from-ms T] [--overlay-chord-frame K]] [--sample-ms N] "
                                  "[--input-script <file>] [--timeline <file>] [--audio-wav <file>] [--audio-out] "
-                                 "[--audio-timeline <csv>] [--perf-window-ms N]\n", argv[0]);
+                                 "[--audio-timeline <csv>] [--perf-window-ms N] [--pusher sync|async]\n", argv[0]);
             return 2;
         }
     }

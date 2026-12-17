@@ -20,6 +20,8 @@
 #         before T is missed, so early frames can lack textures).
 #         [--audio-wav <file>] [--audio-timeline <csv>] [--audio-out]   the APU mix (ADR 0027) as a WAV, per-guest-second
 #         non-silent counts, or live through CoreAudio; files refused inside a git checkout (game audio stays local).
+#         [--pusher sync|async] where the NV2A push-buffer parse runs (ADR 0033, PERF-10). sync (default, also NGB_PUSHER
+#         unset) is deterministic; async parses on the model's own thread (not reproducible: A/B on medians, not hashes).
 #   missed indirect calls: NGB_ICALL_STRICT=1 in the environment aborts on the first missed target (no translated
 #   function, or outside the title's code range) with the target, the recent-target ring and a host backtrace; use it
 #   for scripted and A/B runs so a miss cannot pass silently. Default: log once per target, count, skip (eax = 0).
