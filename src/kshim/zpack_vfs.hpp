@@ -31,6 +31,7 @@
 #include <deque>
 #include <list>
 #include <map>
+#include <set>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -237,6 +238,12 @@ private:
     std::map<std::string, uint64_t> path_ids_;
     uint64_t next_id_ = 1;
     std::map<std::string, uint64_t> sizes_;                  // container path -> original size (stat cache)
+    // Paths under a sniffed prefix whose first bytes were read once and are not a container (the game's plain files):
+    // directory listings and name resolution probe every entry of a folder on every NtCreateFile, which on a "copy"
+    // install meant opening and reading every file's header again each time (about 1 s on an M1 P-core in the first
+    // second after the first flip, docs/perf/BOOT_TIME.md section 8). Dropped when the path is opened for writing,
+    // removed or renamed through this layer.
+    std::set<std::string> plain_;
     io::BlockCache cache_;
     std::unordered_map<io::BlockKey, Pend, io::BlockKeyHash> pending_;
     std::vector<DecodeCtx*> ctx_pool_;

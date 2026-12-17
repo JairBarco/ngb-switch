@@ -1,7 +1,7 @@
 # Boot time: where it goes, and what to change
 
-Owner: `perf-engineer`. Measurement and research only (2026-12-17); no behaviour change except two local diagnostics
-(`[boot] stage_ms` log line, `tools/host-boot --boot-times`). Number labels as in [PERFORMANCE.md](../architecture/PERFORMANCE.md):
+Owner: `perf-engineer`. Sections 1 to 6: measurement and research (2026-12-17, first pass). Sections 7 to 10: the rc4 pass
+(console memory layout, our overhead re-measured, what was cut, the game's own content, the skip-intro option). Number labels as in [PERFORMANCE.md](../architecture/PERFORMANCE.md):
 **(H)** host measurement, **(E)** estimate, **(U)** unverified. Aggregate numbers only; no game data.
 
 ## 1. Stage table
@@ -158,3 +158,153 @@ Console estimates (E) from section 1; none is a Switch measurement. Ranked by se
   kernel shim, guest window, rt globals reset), which the runtime does not support safely (many process-wide statics), and
   would touch the fault and lift paths. Decision: keep the relaunch (`envSetNextLoad`, capped at 3), once per fresh root.
   Safe follow-up for the founder's dump: after the first boot, diff `partition0.img` and bake that image into `ngb install`.
+
+## 7. rc4 pass: the game's own content, and the skip-intro option (BOOT-SKIP)
+
+Setup (H): the rc4 lift (`NGB_ANNOTATIONS_ROOT=~/ngb-local/annotations`, rebuilt), harness built with `NGB_CONSOLE_MEM=1` and run
+with `--console-memory` (ADR 0036 bounds checks, no reserved space), game files in the `copy` layout (the default), fresh root,
+no input, frames dumped every 0.5 s of guest time and read locally (no frame is kept; aggregate times only). Guest time is
+console wall time while the guest keeps up (ADR 0031).
+
+### 7.1 What the game shows between boot and the title (no input)
+
+| Guest time | What | Length | Ours or game |
+|---|---|---:|---|
+| 0.0 to about 1.0 s | black (first flip at 33 ms, first text about 1 s) | 1 s | game (plus our overhead, section 9) |
+| about 1.0 to about 37 s | the "Warnings" legal notice, scrolling pages | about 36 s | game: fixed length; Start is ignored before about 10 s |
+| about 37.5 to about 54.5 s | intro movie (a film-grain card, then the opening footage) | about 17 s | game: decode runs in the lifted code |
+| about 55 to about 58 s | black, then the title art fades in | about 3.5 s | game |
+| about 58.5 s | title screen, "PRESS START BUTTON" | | |
+
+So the game's own content is about 58 s of the 58.5 s to the title; our fixed overhead is the 0.3 to 0.5 s in 9.1 plus the
+console-only items in 9.3. Whether the console reaches the title at 58.5 s depends on the guest keeping up with 60 Hz
+(next paragraph); that is the part that "waits on our side".
+
+Headroom per phase, no renderer (H = M1 as measured; E-core = `taskpolicy -b`; the A57 estimate follows the proxy used in
+section 1, A57 = E x 3.3, (E)):
+
+| Guest phase | M1 P-core | M1 E-core | A57 estimate | Verdict |
+|---|---:|---:|---:|---|
+| notices (7 to 37 s) | 14 to 24x real time | 3 to 9.5x | 0.9 to 2.9x | keeps up |
+| intro movie (37 to 55 s) | 2.5 to 2.9x | 0.44 to 0.52x | **0.13 to 0.16x** | **does not keep up**: the movie decode (software, in the lifted code) is about 6x slower than real time on the proxy, so the 17 s of movie would take about 2 minutes, the 60 Hz anchor re-anchors, and the title comes late |
+| title idle | 8x | 2.6x | 0.8x | borderline |
+
+The A57 row is the section-1 proxy, not a measurement (U): the movie decode is the one place where the guest is clearly the
+bottleneck, which is the strongest reason for the skip option below, and the thing to read first in the founder's
+`PACING_STATS` (re-anchors) after the movie.
+
+### 7.2 Skip intro: the game lets a player skip, so the option only presses Start
+
+Experiment (H, scripted pad on the guest clock, no game change): Start pressed once, at different times.
+
+| Press at (guest) | Result |
+|---|---|
+| 3.0, 6.0, 9.0 s | nothing: the notices ignore Start for about the first 10 s |
+| 10.0 s and later | the notices end at once and the movie starts |
+| a second press 0.5 to 2 s after the first | the movie ends at once, the title fades in; it is fully up about 2.5 s later |
+| 10.5 s then 11.5 s (the shipped schedule, 200 ms holds) | title art fading in from 11.5 s, "PRESS START" fully visible by about 13.5 s, idle title from there (no-input run: 58.5 s) |
+
+A third press would land on the title and open its menu, so the schedule is exactly two presses and never repeats
+(`src/platform/skip_intro.hpp`, tested: two edges in 120 s of guest time).
+
+Outcome: **feasible and safe, implemented behind `[general] skip_intro = false` (default off, `config_version` 10).** It is the
+controller input the game itself accepts, injected into the Xbox pad bridge on port 0 (not while the menu is open, not
+without a connected pad, the player's own Start still works), keyed on the guest clock so it is the same on a slow or fast
+host and frozen while the game is paused. Nothing in the game is patched, no screen is skipped by us. Saves: about 45 s of
+game time on the host, more on the console where the movie does not keep up (7.1). When the game does not react to a press
+(for example the first one lands inside the ignore window if the console runs the guest clock late) it just plays on, so the
+failure mode is "no skip", never a wrong state. Recorded as BOOT-SKIP in OPEN_QUESTIONS (default unchanged). Not yet seen on
+a console: check `SKIP_INTRO on` in `boot-ui.log` and the title time.
+
+## 8. rc4 pass: what was cut
+
+Found by sampling the guest thread (`--sample-ms`, local triage) while a console-layout boot sat at guest 0.26 s: 19 of 24
+samples were inside **our** file-name resolution. Every `NtCreateFile` lists each folder on its path to fold the case of
+the name (`resolve_case`), and the listing of the zpack layer opened and read the header of every file in the folder to tell
+containers from plain files, again for every call; with 274 opens and 249 files that was the first second of the game after
+its first flip (not in the 33 ms before it). Cuts (all in our code, none changes what the game sees):
+
+| Change | Where | Effect (H, console layout, median of 3, process start to guest 1.9 s) |
+|---|---|---|
+| Plain files are probed once, not on every listing | `ZpackVfs::plain_` (`src/kshim/zpack_vfs.*`) | P 1.11 s to 0.27 s (with the next row: 0.13 s), E 4.4 s to 1.5 s |
+| The read-only game tree is listed once per folder for name resolution (names only; writable drives always list afresh) | `Kernel::IoState::game_dirs` (`src/kshim/file_io.cpp`) | P 0.27 s to 0.13 s, E 1.5 s to 0.7 s |
+| `boot-ui.log` and `boot-stage.txt`: no fsync per line; urgent lines (failure, stall, run end, relaunch) sync at once, the rest in one batch by the watchdog thread within a second | `src/switch/boot/boot_progress.cpp` | about 50 appends before the first frame, each with an fsync, now 2 syncs per second at most; SD cost per fsync U (5 to 20 ms: 0.25 to 1 s), not measurable on the host |
+
+Checked and left alone:
+
+- **Pipeline precompile does not block the first frame.** `open_pipeline_cache` runs on the main thread before the boot
+  thread starts (one SD read of the blob and recipes, `vkCreatePipelineCache`); `wait_pipelines()` inside it runs with an idle
+  worker and an empty prewarm queue, and `prewarm_tick` only releases batches to the worker. It is on the path before the
+  guest starts, not after: keep the blob under the read cap (`kCacheReadCap`).
+- **Prefetch of the boot working set.** Reads before the first flip: 1 (512 B, `cache/partition0.img`). By 50 ms of guest
+  time: 3 reads, 53 KB, 2 game files (the title's config files). By 1 s: 21 reads, 1.5 MB, 8 game files. By 10 s: 188 reads,
+  14.1 MB, 8 game files (the notices' fonts and the movie's start). By 60 s: 307 reads, 63.9 MB, 14 files (the movie and
+  the title). With the `copy` layout there is no read-ahead and the cost is the SD read only (14 MB in 10 s is 1.4 MB/s,
+  nowhere near the card's speed, so nothing waits on it); with `compress` the recorded list
+  (`ngb io-prefetch-list` from `NGB_IO_TRACE`, `ngb-io-prefetch.txt` next to `game/`) already prefetches these on the I/O
+  worker (hit rate 0.84 on the host, 3 ms blocked in 58 s). The list holds game file names, so it is built on the user's
+  machine, never shipped.
+- **Lazy init of the rest**: audio, settings, language, renderer are all before the boot thread and cost SD and service
+  calls the host cannot show (9.3). Moving them behind the guest start is the next step (rank 1 in section 10), and it
+  touches `main.cpp`, which the boot-screen work was changing; not done here.
+
+## 9. rc4 pass: our overhead, console layout, before and after
+
+Stages as in table 1.1, with the ADR 0036 build (`--console-memory`), medians of 3, host-measured; **A57 est.** = E x 3.3 as in
+section 1 (E), console-only parts marked U.
+
+### 9.1 Second launch (partition already formatted): process start to first guest flip
+
+| Stage | P ms | E ms | A57 est. ms |
+|---|---:|---:|---:|
+| exec to `main` (dyld, static init) | 8.5 | 41 | 135 |
+| guest window, zpack reader, dirs, `partition0.img`, kernel, scheduler, devices, XBE read (one `fread`) and load, import binding | 2.4 | 10.5 | 35 |
+| entry thread to the first NV2A flip (game code on our lift) | 8.4 | 41 | 135 |
+| **Sum to the first flip** | **17** | **88** | **about 290** |
+
+### 9.2 Fresh card (first launch: cache partition format, `HalReturnToFirmware(2)`, second process)
+
+The first process runs to the reboot request about 7 ms after its guest start (P), then restarts itself: the host `execv` costs
+nothing visible, so the sum to the first flip is 29 ms (P), 130 ms (E), about 430 ms A57 est., against the second-launch 290 ms.
+On the console the restart is a whole second NRO start (9.3).
+
+### 9.3 Before and after, to the first picture of the game's own content
+
+The first flip is a black frame; the first notice text is at guest 1 s. Time from process start to guest 1.9 s, the first
+second after the first flip included (before: this PR's base, `main` at `4a147ea`; after: this branch):
+
+| Case | P before | P after | E before | E after | A57 est. before | A57 est. after |
+|---|---:|---:|---:|---:|---:|---:|
+| second launch, to the first flip | 17 ms | 17 ms | 82 ms | 92 ms | 0.27 s | 0.30 s |
+| second launch, to guest 1.9 s | 1.11 s | 0.13 s | 4.39 s | 0.70 s | 14.5 s | 2.3 s |
+| fresh card, to the first flip | 30 ms | 29 ms | 92 ms | 131 ms | 0.30 s | 0.43 s |
+| fresh card, to guest 1.9 s | 1.11 s | 0.15 s | 4.36 s | 0.74 s | 14.4 s | 2.4 s |
+
+Over the guest's own 1.9 s clock, our overhead before was therefore about 12.5 s on the A57 estimate (the guest was not at
+60 Hz yet and the anchor had nothing to hold) and is now about 0.4 s (second launch) to 0.5 s (fresh card), measured parts
+only. (The "to the first flip" rows move by run noise, 10 to 40 ms E; nothing on that path changed.)
+
+Console-only parts, not measured, each an estimate (U) to be replaced from `boot-ui.log` times (`START` to `DISPLAY_OK` to
+`FIRST_GAME_FRAME`):
+
+| Part | Estimate | Cut here |
+|---|---|---|
+| NRO read from the SD card (42.5 MB at 60 to 90 MB/s) | 0.5 to 0.7 s per start, twice on a fresh card | no |
+| libnx, display, NXVK device, swapchain | 0.3 to 1 s per start | no |
+| renderer, pipeline cache blob, audio, settings, language, save folders | 0.2 to 0.6 s per start | no |
+| boot log fsyncs before the first frame (about 50) | 0.25 to 1 s per start | **yes** (about 0.1 s left) |
+
+So on the console, to the first flip: second launch about 0.3 s measured-scaled plus 1.0 to 2.3 s console-only = 1.3 to 2.6 s,
+fresh card about 0.4 s plus two starts of 1.0 to 2.3 s = 2.4 to 5.0 s (before: add the log fsyncs, 0.25 to 1 s per start). That is
+inside the 5 s target for our overhead, with the fresh card the one to watch (it is the founder's first look, and the second NRO
+start is the biggest single item). The 12.5 s that the name resolution cost between the first flip and the first text is gone.
+
+## 10. Ranked next steps
+
+| Rank | Step | Expected (E/U) |
+|---|---|---|
+| 1 | Fresh card: start the guest before display, renderer and audio come up, so the first process (which is about to reboot at 7 ms of guest time) skips them; they run only in the process that stays | one display+renderer+audio init less on a fresh card, 0.5 to 2 s (U); touches `src/switch/boot/main.cpp` |
+| 2 | Read the console `boot-ui.log`: fill the console-only rows of 9.3, `PACING_STATS` re-anchors after the movie (7.1), `SKIP_INTRO` with the option on | replaces the U numbers |
+| 3 | Movie decode on the A57: profile the lifted decode (7.1); skip-intro is the user-side answer, a faster decode the engineering one | the 17 s movie is the only phase below real time on the proxy |
+| 4 | Ship the first-boot `cache/partition0.img` baked at install (still needs the founder's dump, section 6) | the second NRO start on a fresh card |
+

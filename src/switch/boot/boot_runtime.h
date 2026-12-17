@@ -52,6 +52,8 @@ int ngb_boot_io_summary(char* out, size_t size);
 // of them). Returns 1 while a boot runs, 0 before (zeros).
 enum { NGB_BOOT_LIVE_COUNTERS = 9 };
 int ngb_boot_live_counters(unsigned long long* out, size_t n);
+// The guest clock in ms (0 before the boot runs): cheap, lock-free, for the skip_intro schedule on the guest's vblank hook.
+long long ngb_boot_guest_ms(void);
 // The guest scheduler's state for a stall report (threads, which one runs, what each waits on; spin loops; NV2A and
 // fibre counters), several lines. Holds guest addresses, no game bytes. Racy: call it only when the guest looks stuck.
 int ngb_boot_live_summary(char* out, size_t size);

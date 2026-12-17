@@ -10,7 +10,7 @@
 
 namespace ngb::settings {
 
-constexpr int kConfigVersion = 9;
+constexpr int kConfigVersion = 10;
 
 enum class OperationMode { Handheld, Docked };
 enum class ProfileSelect { Auto, Handheld, Docked };  // Auto follows the console's operation mode
@@ -107,6 +107,10 @@ struct General {
     // the start; boot_text_after_s is how long to wait for the first game frame before a one-line "Loading game data" shows.
     bool show_boot_details = false;
     int boot_text_after_s = 8;           // 1..120
+    // v10 (rc4 boot time): skip_intro presses Start twice for you during the game's notice screens and intro movie (the
+    // two presses a player would make), so the title comes in about 13 s instead of about 58 s. Off by default; it only
+    // sends controller input, nothing in the game is patched (docs/perf/BOOT_TIME.md, OPEN_QUESTIONS BOOT-SKIP).
+    bool skip_intro = false;
 };
 
 constexpr const char* kDefaultOverlayChord = "minus+r";  // decision ADR2-Q7 (DECISIONS_LOG.md)

@@ -141,6 +141,8 @@ int ngb_boot_live_counters(unsigned long long* out, size_t n) {
     return c.running ? 1 : 0;
 }
 
+long long ngb_boot_guest_ms(void) { return static_cast<long long>(ngb::boot::guest_ms()); }
+
 int ngb_boot_guest_position(unsigned* thread, char* last_call, size_t size) {
     const ngb::boot::LiveCounters c = ngb::boot::live_counters();
     if (thread) *thread = c.current_thread;
