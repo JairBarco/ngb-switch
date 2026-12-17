@@ -305,6 +305,36 @@ TEST(two_sided_colour) {
     CHECK_EQ(st.unimplemented, 0u);
 }
 
+TEST(window_clip_multi_rect_and_exclusive) {
+    ngbt_nv::Stream t = ngbt_nv::scene_window_clip();
+    NvCpuRenderer r;
+    Image img;
+    KelvinStats st;
+    CHECK(ngbt_nv::run(t, r, &img, &st));
+    CHECK_EQ(st.unsupported_features, 0u);
+    CHECK_EQ(st.unimplemented, 0u);
+    CHECK(st.window_clip_splits >= 2);
+    // Reference: a pixel is drawn once when it passes the clip (0x20 blended with white at alpha 0x80), never twice.
+    const int drawn = int(std::lround(0x20 * (1.0 - 128.0 / 255.0) + 255.0 * (128.0 / 255.0)));
+    int bad = 0, in_inc = 0, in_exc = 0;
+    for (int y = 0; y < ngbt_nv::kH; ++y)
+        for (int x = 0; x < ngbt_nv::kW; ++x) {
+            bool expect = false;
+            auto inside = [&](const int (&q)[4]) { return x >= q[0] && x <= q[2] && y >= q[1] && y <= q[3]; };
+            if (y < 22) {
+                for (const auto& q : ngbt_nv::kClipInc) expect = expect || inside(q);
+                in_inc += expect;
+            } else if (y >= 24 && y < 47) {
+                expect = !inside(ngbt_nv::kClipExc[0]) && !inside(ngbt_nv::kClipExc[1]);
+                in_exc += expect;
+            }
+            const int got = img.px(x, y)[0];
+            if (std::abs(got - (expect ? drawn : 0x20)) > 2) ++bad;
+        }
+    CHECK_EQ(bad, 0);
+    CHECK(in_inc > 300 && in_exc > 500);
+}
+
 TEST(golden_streams_draw_counts) {
     ngbt_nv::Stream t = ngbt_nv::scene_textured_quad();
     NvCpuRenderer r;

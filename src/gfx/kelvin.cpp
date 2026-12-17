@@ -866,6 +866,48 @@ void Kelvin::sampler_params(const Tex& t, NvTexStage* out) {
     st.border = nv_argb(t.border);
 }
 
+// Disjoint rectangles covering base intersected with the union of rs (inclusive) or with its complement (exclusive):
+// the rectangle edges cut base into a grid of at most 17 x 17 cells; covered cells merge into row spans and equal spans
+// of adjacent rows merge into taller rectangles.
+void Kelvin::window_clip_regions(const IRect& base, const std::vector<IRect>& rs, bool exclusive, std::vector<IRect>* out) {
+    std::vector<int> xs{base.x0, base.x1}, ys{base.y0, base.y1};
+    for (const IRect& r : rs) {
+        for (int x : {r.x0, r.x1}) if (x > base.x0 && x < base.x1) xs.push_back(x);
+        for (int y : {r.y0, r.y1}) if (y > base.y0 && y < base.y1) ys.push_back(y);
+    }
+    std::sort(xs.begin(), xs.end());
+    xs.erase(std::unique(xs.begin(), xs.end()), xs.end());
+    std::sort(ys.begin(), ys.end());
+    ys.erase(std::unique(ys.begin(), ys.end()), ys.end());
+    std::vector<IRect> open;   // spans of the previous band that may still grow downwards
+    auto flush = [&](std::vector<IRect>& v) { for (const IRect& r : v) out->push_back(r); v.clear(); };
+    for (std::size_t j = 0; j + 1 < ys.size(); ++j) {
+        std::vector<IRect> row;
+        for (std::size_t i = 0; i + 1 < xs.size(); ++i) {
+            bool in = false;
+            for (const IRect& r : rs)
+                in = in || (xs[i] >= r.x0 && xs[i + 1] <= r.x1 && ys[j] >= r.y0 && ys[j + 1] <= r.y1);
+            if (in == exclusive) continue;
+            if (!row.empty() && row.back().x1 == xs[i]) row.back().x1 = xs[i + 1];
+            else row.push_back(IRect{xs[i], ys[j], xs[i + 1], ys[j + 1]});
+        }
+        std::vector<IRect> next, closed;
+        for (const IRect& o : open) {
+            bool grown = false;
+            for (IRect& r : row)
+                if (r.x0 == o.x0 && r.x1 == o.x1 && r.y0 == ys[j] && o.y1 == ys[j]) {
+                    r.y0 = o.y0;
+                    grown = true;
+                    break;
+                }
+            if (!grown) closed.push_back(o);
+        }
+        flush(closed);
+        open = row;
+    }
+    flush(open);
+}
+
 NvDrawState Kelvin::draw_state() {
     NvDrawState d;
     d.blend = blend_;
@@ -880,34 +922,39 @@ NvDrawState Kelvin::draw_state() {
     d.scissor = IRect{static_cast<int>(clip_h_ & 0xFFFF), static_cast<int>(clip_v_ & 0xFFFF),
                       static_cast<int>((clip_h_ & 0xFFFF) + (clip_h_ >> 16)),
                       static_cast<int>((clip_v_ & 0xFFFF) + (clip_v_ >> 16))};
-    // Window clip (xemu psh.c applies it per fragment, (1)): inclusive with one distinct rectangle narrows the
-    // scissor; other shapes are counted. Empty rectangles (max < min) in exclusive mode clip nothing.
-    {
-        auto rect = [&](int i) {
-            return IRect{static_cast<int>(window_clip_h_[i] & 0xFFF), static_cast<int>(window_clip_v_[i] & 0xFFF),
-                         static_cast<int>((window_clip_h_[i] >> 16) & 0xFFF) + 1,
-                         static_cast<int>((window_clip_v_[i] >> 16) & 0xFFF) + 1};
-        };
-        bool same = true, any = false;
+    // Window clip (xemu psh.c applies it per fragment, (1)): up to eight rectangles, inclusive (a pixel passes inside any
+    // of them) or exclusive (it passes outside all of them). One rectangle in inclusive mode narrows the scissor; any
+    // other shape becomes a set of disjoint rectangles inside the scissor and the draw is issued once per rectangle
+    // (Q-06), so blending and stencil see each pixel once and the renderers need no per-fragment test.
+    clip_regions_.clear();
+    if (window_clip_h_ != std::array<std::uint32_t, 8>{} || window_clip_v_ != std::array<std::uint32_t, 8>{}) {
+        IRect base = d.scissor;
+        const NvSurface sf = surface();
+        if (base.w() <= 0 || base.h() <= 0) base = IRect{0, 0, sf.w, sf.h};
+        std::vector<IRect> rs;   // distinct non-empty rectangles
         for (int i = 0; i < 8; ++i) {
-            same = same && window_clip_h_[i] == window_clip_h_[0] && window_clip_v_[i] == window_clip_v_[0];
-            const IRect r = rect(i);
-            any = any || (r.w() > 0 && r.h() > 0);
+            const IRect r{static_cast<int>(window_clip_h_[i] & 0xFFF), static_cast<int>(window_clip_v_[i] & 0xFFF),
+                          static_cast<int>((window_clip_h_[i] >> 16) & 0xFFF) + 1,
+                          static_cast<int>((window_clip_v_[i] >> 16) & 0xFFF) + 1};
+            if (r.w() <= 0 || r.h() <= 0) continue;
+            bool dup = false;
+            for (const IRect& q : rs) dup = dup || (q.x0 == r.x0 && q.y0 == r.y0 && q.x1 == r.x1 && q.y1 == r.y1);
+            if (!dup) rs.push_back(r);
         }
-        if (window_clip_type_ == 0 && (window_clip_h_[0] | window_clip_v_[0])) {
-            if (!same) feature("window clip with several distinct rectangles");
-            const IRect r = rect(0);
-            if (d.scissor.w() <= 0 || d.scissor.h() <= 0) {
-                const NvSurface sf = surface();
-                d.scissor = IRect{0, 0, sf.w, sf.h};
-            }
-            d.scissor.x0 = std::max(d.scissor.x0, r.x0);
-            d.scissor.y0 = std::max(d.scissor.y0, r.y0);
-            d.scissor.x1 = std::min(d.scissor.x1, r.x1);
-            d.scissor.y1 = std::min(d.scissor.y1, r.y1);
-            if (d.scissor.w() <= 0 || d.scissor.h() <= 0) d.scissor = IRect{-2, -2, -1, -1};  // off-surface: nothing passes
-        } else if (window_clip_type_ == 1 && any) {
-            feature("exclusive window clip");
+        const bool exclusive = window_clip_type_ == 1;
+        if (!exclusive && rs.size() == 1) {
+            d.scissor = base;
+            d.scissor.x0 = std::max(base.x0, rs[0].x0);
+            d.scissor.y0 = std::max(base.y0, rs[0].y0);
+            d.scissor.x1 = std::min(base.x1, rs[0].x1);
+            d.scissor.y1 = std::min(base.y1, rs[0].y1);
+            if (d.scissor.w() <= 0 || d.scissor.h() <= 0) d.scissor = IRect{-2, -2, -1, -1};   // nothing passes
+        } else if (exclusive && rs.empty()) {
+            // nothing excluded
+        } else {
+            window_clip_regions(base, rs, exclusive, &clip_regions_);
+            if (clip_regions_.empty()) d.scissor = IRect{-2, -2, -1, -1};   // nothing passes
+            else d.scissor = base;
         }
     }
     for (int i = 0; i < 4; ++i) d.stages[static_cast<std::size_t>(i)] = texture_stage(i, (stage_program_ >> (5 * i)) & 0x1F);
@@ -1657,9 +1704,20 @@ void Kelvin::draw_end() {
         ++st_.draws_ff_gpu;
         for (const NvFfAttr& a : ffd.attr) st_.ff_gpu_attr_bytes += a.count ? a.bytes : 0;
         ffd.idx = &idx;
-        r_->draw_ff(surface(), ds, ffd);
-    } else {
+        if (clip_regions_.empty()) {
+            r_->draw_ff(surface(), ds, ffd);
+        } else {
+            NvDrawState part = ds;
+            for (const IRect& rg : clip_regions_) { part.scissor = rg; r_->draw_ff(surface(), part, ffd); }
+            st_.window_clip_splits += clip_regions_.size();
+            st_.draws_ff_gpu += clip_regions_.size() - 1;   // one counted above; each renderer call is one FF draw
+        }
+    } else if (clip_regions_.empty()) {
         r_->draw_indexed(surface(), ds, v, idx);
+    } else {
+        NvDrawState part = ds;
+        for (const IRect& rg : clip_regions_) { part.scissor = rg; r_->draw_indexed(surface(), part, v, idx); }
+        st_.window_clip_splits += clip_regions_.size();
     }
     st_.renderer_ns += static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(clk::now() - t3).count());
 }
