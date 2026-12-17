@@ -1,8 +1,7 @@
 # ADR 0034: zpack v2: reference blocks (delta and dedupe)
 
-- Status: Accepted (2026-12-16, standing policy). Design only. The implementation follows the numbered plan in section 8,
-  in its own PRs. `ngb package --game-files compress` keeps writing **v1** until every gate in section 7 has passed
-  (step 8).
+- Status: Accepted (2026-12-16, standing policy). Implemented behind `--zpack-version 2` (steps 1 to 7, see Results).
+  `ngb package --game-files compress` keeps writing **v1** until every gate in section 7 has passed (step 8).
 - Date: 2026-12-16
 - Deciders: founder (standing policy, AGENTS.md); proposed by `switch-platform-engineer`.
 - Builds on: [ADR 0020](0020-install-size.md) (zpack v1, "Container format (version 1)"),
@@ -402,3 +401,21 @@ Measured on an M1; A57 numbers are the ADR 0020/0032 proxy (0.3 x E-core), not h
 rules in Python with `compression.zstd`; the real packer's output may differ by a few MB if a different libzstd version
 or backend is used. Not legal advice: packing and verification run on the player's own dump on the player's own
 machine, as in ADR 0020 (lawyer review owed).
+
+## Results (steps 1 to 7, 2026-12-16; local disc, aggregates only)
+Implemented as designed. Amendments to the skeleton tests (arithmetic, not design): the Python tests use 16 KiB blocks
+(zlib's 32 KiB window cannot reach a same-index prefix at 32 KiB) and a size bound of 3/8 (a quarter of every variant
+block is fresh random data, so 1/4 is unreachable); `keep_raw` files are compared as plain copies; the Diag check uses
+`Diag::saw`. Two runtime choices: a reference block is always cached under its own key (never decoded direct); a
+duplicate block decodes its base straight into the caller's buffer and is not cached, like a plain block.
+
+| Gate | Result |
+|---|---|
+| G1 round trip | 249 of 249 files: SHA-256 of every decoded file equals the original (248 containers, 1 raw copy); moving a base away is reported by name. v1 package 5.29 GB, **v2 package 4.70 GB (-11.2 %)**, 164 containers hold reference blocks, 5 188 reference blocks |
+| G2 deep verify | `--verify --deep --dry-run`: 0 problems, 248 containers decoded in full, 13 sampled files read through the C++ stack. The NRO was a stand-in carrying the v2 marker (no Switch build was made) |
+| G3 A/B | Gameplay script (360 s guest): 720 frames and the WAV equal v1 vs v2 (and v1 vs a second v1); `R` lines of the I/O traces equal. Movie runs, languages 1 to 6 (180 s): the lift used aborts with `NGB_ICALL_STRICT` at one untranslated address in v1 and v2 alike; I/O traces equal in all six, frame and audio hashes equal in 3 of 6 (the others differ near the abort). Containers with reference blocks opened across all runs: 49 of 164 (681 of 5 188 reference blocks); the variant movies were **not** reached. **G3 is incomplete** |
+| G4 bench (64 MiB, level 19) | P-core MB/s / worst ms: plain 1166 / 0.18, ref cold 835 / 0.24 (72 %), ref cached 4235 / 0.05, dup 977 / 0.23 vs plain 969. E-core: plain 506 / 0.67, ref cold 391 / 0.82 (77 %), cached 1994 / 0.18, dup 451 vs plain 452 (equal within noise). A57 estimate (0.3 x E-core): ref cold 117 MB/s, cached 598, dup 135 |
+| G5 read-ahead | gameplay run v1 vs v2: demand_decodes 281 vs 281, prefetch_used 3511 vs 3511, prefetch_wasted 347 vs 349, errors 0. `test_zpack_v2` clean under ASan/UBSan and ThreadSanitizer |
+
+Step 8 (default switch) is **not** done: G3's movie coverage is missing. It needs a lift that plays the variant movies
+(or a guest-independent read of them) and a re-run of the movie part.

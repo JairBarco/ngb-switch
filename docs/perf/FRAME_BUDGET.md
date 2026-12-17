@@ -555,3 +555,12 @@ inside the lifted tick (needs per-function attribution in a perf build).
 benches as NROs (`ngb-bench-*.nro`, `ngb-sched.nro`, and an `ngb-rt-bench` NRO, still to be written); `armGetSystemTick`
 cost (F4, decides poll 64 vs 256); TLS cost under `-mtp=soft` (ADR 0009 B4); the 4 GB window (BENCH-1); the old G0
 criterion (levers 2, 3, 4, 7 ≥ 30 % on the A57); GPU time; then ADR 0004's MVP and stretch tables.
+
+## zpack v2 decode rows (ADR 0034 G4, 2026-12-16, `make -C src/kshim bench SAN= CXXFLAGS='-std=c++17 -O2'`, 64 MiB synthetic)
+| Row | P-core MB/s (worst ms) | E-core MB/s (worst ms) | A57 est. MB/s (0.3 x E, proxy) |
+|---|---:|---:|---:|
+| plain block, variant (v1) | 1166 (0.18) | 506 (0.67) | 152 |
+| v2 ref block, base cold | 835 (0.24) | 391 (0.82) | 117 |
+| v2 ref block, base cached | 4235 (0.05) | 1994 (0.18) | 598 |
+| plain block, base (v1) | 969 (0.22) | 452 (0.71) | 136 |
+| v2 dup block | 977 (0.23) | 451 (0.77) | 135 |

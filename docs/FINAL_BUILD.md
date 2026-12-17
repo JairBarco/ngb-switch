@@ -212,7 +212,8 @@ It runs the stages up to `switch-build` (reusing what is done) and writes `ngb-s
 `MANIFEST.json` and `switch-sd/` (copy its contents to the SD card root) into the package folder, with the default
 `settings.toml` and the game files as zpack containers (`--no-compress` for copies; `default.xbe` always stays as
 it is). The packer compresses only when the `.nro` has the zpack reader (marker `NGB-ZPACK-READER v1`, PR #111);
-an older `.nro` gets copies and a warning. From an existing build: `tools/ngb package --package-dir <dir>`. The
+an older `.nro` gets copies and a warning. `--zpack-version 2` (ADR 0034, opt-in) writes reference blocks that
+name blocks of other files (about 11 % smaller) and needs an `.nro` with the `NGB-ZPACK-READER v2` marker. From an existing build: `tools/ngb package --package-dir <dir>`. The
 package folder is refused inside a git work tree, and only those four names are ever replaced in it. On macOS,
 copy to the card with `rsync -rtv` as above, not by dragging `switch/` in Finder (that replaces the whole folder).
 
@@ -253,7 +254,8 @@ Exit 0 and `package OK`, or exit 1 and a list of problems (nothing is copied or 
 - every file in `MANIFEST.json`'s `file_list` exists with the listed size and SHA-256, and no other file is in
   the package (the list holds paths, sizes and hashes only; zpack files also carry the original size and SHA-256);
 - every zpack container's header and block table validate (the checks `ZpackVfs` makes), its decoded size and hash
-  match the manifest, and the NRO carries the `NGB-ZPACK-READER v1` marker; `--deep` decodes every block as well;
+  match the manifest, and the NRO carries the `NGB-ZPACK-READER v1` marker (`v2` for a v2 package; a v2 container's base files must exist and
+  match); `--deep` decodes every block (with its bases) as well;
 - `settings.toml` parses and equals `src/settings/default_settings.toml`.
 
 `--dry-run` is the host dry run of the loader. It compiles `tests/kshim/pkg_dryrun.cpp` (needs `make`, a C++17 compiler
