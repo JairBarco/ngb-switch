@@ -30,14 +30,14 @@ add_subdirectory(src/settings)  # provides ngb_settings (and its own tests) for 
 add_library(ngb_platform STATIC
   src/platform/adpcm_xbox.cpp src/platform/applet_state.cpp src/platform/atomic_save.cpp
   src/platform/audio_mixer.cpp src/platform/audio_resample.cpp src/platform/audio_ring.cpp src/platform/audio_sink.cpp
-  src/platform/diag_report.cpp src/platform/input_map.cpp src/platform/json_writer.cpp
+  src/platform/diag_log.cpp src/platform/diag_report.cpp src/platform/input_map.cpp src/platform/json_writer.cpp
   src/platform/log_format.cpp src/platform/overclock.cpp src/platform/path_map.cpp src/platform/spin.cpp src/platform/thread_cores.cpp
   src/platform/xbox_pad_bridge.cpp src/platform/input_pump.cpp)
 target_sources(ngb_platform PRIVATE src/platform/input_script.cpp)
 target_include_directories(ngb_platform PUBLIC src/platform)
 target_compile_options(ngb_platform PRIVATE -Wall -Wextra -Wpedantic)
 target_link_libraries(ngb_platform PUBLIC ngb_settings)
-foreach(t input audio adpcm paths save applet diag pad_bridge input_script thread_cores input_pump overclock)
+foreach(t input audio adpcm paths save applet diag pad_bridge input_script thread_cores input_pump overclock diag_log)
   add_executable(platform_${t}_test tests/platform/test_${t}.cpp)
   target_link_libraries(platform_${t}_test PRIVATE ngb_platform Threads::Threads)
   target_compile_options(platform_${t}_test PRIVATE -Wall -Wextra)
@@ -114,7 +114,7 @@ target_include_directories(ngb_devices PUBLIC src/devices src/platform)
 target_link_libraries(ngb_devices PUBLIC ngb_platform)
 target_compile_options(ngb_devices PRIVATE -Wall -Wextra -Wpedantic)
 target_link_libraries(ngb_devices PUBLIC ngb_mem)
-foreach(t devices devices_pfifo devices_real devices_kshim devices_usb apu_audio)
+foreach(t devices devices_pfifo devices_real devices_kshim devices_usb apu_audio devices_pusher_async)
   add_executable(${t}_test tests/devices/test_${t}.cpp)
   target_compile_definitions(${t}_test PRIVATE NGB_TEST_NAME="${t}")
   target_link_libraries(${t}_test PRIVATE ngb_devices Threads::Threads)

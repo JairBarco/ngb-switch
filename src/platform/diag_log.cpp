@@ -1,0 +1,260 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "diag_log.hpp"
+
+#include <dirent.h>
+#include <sys/stat.h>
+
+#include <algorithm>
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+
+namespace ngb::platform {
+
+constexpr double FrameHistogram::kEdges[];
+
+void FrameHistogram::add(double ms) {
+    if (!(ms >= 0)) ms = 0;   // NaN and negatives count as the fastest bucket
+    int i = 0;
+    while (i < kBuckets - 1 && ms >= kEdges[i]) ++i;
+    ++b_[i];
+    ++n_;
+    sum_ += ms;
+    if (ms > max_) max_ = ms;
+}
+
+double FrameHistogram::percentile(double p) const {
+    if (!n_) return 0.0;
+    const double rank = std::min(std::max(p, 0.0), 100.0) / 100.0 * static_cast<double>(n_);
+    uint64_t cum = 0;
+    for (int i = 0; i < kBuckets; ++i) {
+        if (!b_[i]) continue;
+        if (static_cast<double>(cum + b_[i]) >= rank) {
+            const double lo = i == 0 ? 0.0 : kEdges[i - 1];
+            double hi = i == kBuckets - 1 ? std::max(max_, lo) : kEdges[i];
+            if (hi > max_) hi = std::max(max_, lo);   // never report more than the slowest frame seen
+            const double f = (rank - static_cast<double>(cum)) / static_cast<double>(b_[i]);
+            return lo + (hi - lo) * std::min(std::max(f, 0.0), 1.0);
+        }
+        cum += b_[i];
+    }
+    return max_;
+}
+
+std::string FrameHistogram::format() const {
+    char b[320];
+    std::snprintf(b, sizeof b,
+                  "n=%llu mean=%.2f p95=%.2f p99=%.2f max=%.2f b<16.7=%llu b<20=%llu b<25=%llu b<33.3=%llu b<40=%llu "
+                  "b<50=%llu b>=50=%llu",
+                  (unsigned long long)n_, mean(), percentile(95), percentile(99), max_, (unsigned long long)b_[0],
+                  (unsigned long long)b_[1], (unsigned long long)b_[2], (unsigned long long)b_[3],
+                  (unsigned long long)b_[4], (unsigned long long)b_[5], (unsigned long long)b_[6]);
+    return b;
+}
+
+void FrameStatsTable::add(const char* preset, bool docked, double ms) {
+    if (!preset) preset = "?";
+    if (last_ < e_.size() && e_[last_].docked == docked && e_[last_].preset == preset) {
+        e_[last_].h.add(ms);
+        return;
+    }
+    for (size_t i = 0; i < e_.size(); ++i)
+        if (e_[i].docked == docked && e_[i].preset == preset) {
+            last_ = i;
+            e_[i].h.add(ms);
+            return;
+        }
+    if (e_.size() >= 32) return;   // bounded: a handful of presets x 2 modes in practice
+    e_.push_back({preset, docked, {}});
+    last_ = e_.size() - 1;
+    e_.back().h.add(ms);
+}
+
+const FrameHistogram* FrameStatsTable::find(const char* preset, bool docked) const {
+    for (const Entry& e : e_)
+        if (e.docked == docked && e.preset == preset) return &e.h;
+    return nullptr;
+}
+
+std::string FrameStatsTable::format() const {
+    std::string out;
+    for (const Entry& e : e_)
+        out += "FRAMES preset=" + e.preset + " mode=" + (e.docked ? "docked" : "handheld") + " " + e.h.format() + "\n";
+    return out;
+}
+
+std::string format_crash_line(std::string_view reason, std::string_view pc_kind, uint64_t pc, double seconds) {
+    std::string r;
+    for (char c : reason) r += (static_cast<unsigned char>(c) < 0x20 || c == 0x7f) ? '?' : c;
+    char b[96];
+    if (pc_kind.empty()) std::snprintf(b, sizeof b, " at unknown pc after %.1fs", seconds);
+    else std::snprintf(b, sizeof b, " at %.*s 0x%llx after %.1fs", static_cast<int>(pc_kind.size()), pc_kind.data(),
+                       (unsigned long long)pc, seconds);
+    return "CRASH " + r + b;
+}
+
+std::string format_hit_rate(uint64_t hits, uint64_t misses) {
+    const uint64_t n = hits + misses;
+    char b[96];
+    std::snprintf(b, sizeof b, "hits=%llu misses=%llu hit_rate=%.3f", (unsigned long long)hits, (unsigned long long)misses,
+                  n ? static_cast<double>(hits) / static_cast<double>(n) : 0.0);
+    return b;
+}
+
+namespace {
+bool parse_session(const std::string& name, int* n) {
+    if (name.size() < 9 || name.compare(0, 5, "diag-") != 0) return false;
+    size_t i = 5;
+    int v = 0, digits = 0;
+    while (i < name.size() && name[i] >= '0' && name[i] <= '9' && digits < 6) v = v * 10 + (name[i++] - '0'), ++digits;
+    if (!digits) return false;
+    const std::string rest = name.substr(i);
+    if (rest != ".txt" && rest != ".old.txt") return false;
+    *n = v;
+    return true;
+}
+}  // namespace
+
+std::string plan_session(const std::vector<std::string>& existing, int keep, std::vector<std::string>* prune) {
+    int top = 0;
+    for (const std::string& f : existing) {
+        int n;
+        if (parse_session(f, &n)) top = std::max(top, n);
+    }
+    const int next = top + 1;
+    if (prune)
+        for (const std::string& f : existing) {
+            int n;
+            if (parse_session(f, &n) && n <= next - keep) prune->push_back(f);
+        }
+    char b[32];
+    std::snprintf(b, sizeof b, "diag-%03d.txt", next);
+    return b;
+}
+
+std::string session_old_name(const std::string& name) {
+    const size_t dot = name.rfind(".txt");
+    return dot == std::string::npos ? name + ".old" : name.substr(0, dot) + ".old.txt";
+}
+
+bool DiagLog::open(const std::string& path) {
+    close();
+    path_ = path;
+    struct stat sb;
+    file_bytes_ = ::stat(path.c_str(), &sb) == 0 ? static_cast<uint64_t>(sb.st_size) : 0;
+    FILE* f = std::fopen(path.c_str(), "ab");   // create now so a missing SD or folder shows up at start
+    if (!f) {
+        path_.clear();
+        return false;
+    }
+    std::fclose(f);
+    return true;
+}
+
+void DiagLog::close() {
+    flush();
+    path_.clear();
+}
+
+void DiagLog::append(std::string_view text) {
+    if (path_.empty() || text.empty()) return;
+    while (busy_.test_and_set(std::memory_order_acquire)) {}
+    pending_.append(text);
+    if (text.back() != '\n') pending_ += '\n';
+    if (pending_.size() > max_) {   // never grow without bound if flushing keeps failing: drop the oldest text
+        const size_t cut = pending_.size() - max_;
+        const size_t nl = pending_.find('\n', cut);
+        pending_.erase(0, nl == std::string::npos ? cut : nl + 1);
+    }
+    busy_.clear(std::memory_order_release);
+}
+
+void DiagLog::rotate() {
+    const std::string old = session_old_name(path_);
+    std::remove(old.c_str());
+    std::rename(path_.c_str(), old.c_str());
+    file_bytes_ = 0;
+    ++rotations_;
+}
+
+bool DiagLog::write_out(const std::string& s) {
+    if (path_.empty() || s.empty()) return true;
+    if (file_bytes_ + s.size() > max_ && file_bytes_ > 0) rotate();
+    FILE* f = std::fopen(path_.c_str(), "ab");
+    if (!f) return false;
+    const size_t w = std::fwrite(s.data(), 1, s.size(), f);
+    std::fflush(f);
+    std::fclose(f);
+    file_bytes_ += w;
+    return w == s.size();
+}
+
+bool DiagLog::flush() {
+    if (busy_.test_and_set(std::memory_order_acquire)) return false;   // someone else is in; the next tick retries
+    bool ok = true;
+    if (!pending_.empty()) {
+        ok = write_out(pending_);
+        if (ok) pending_.clear();
+    }
+    busy_.clear(std::memory_order_release);
+    return ok;
+}
+
+void DiagLog::crash(std::string_view line) {
+    if (path_.empty()) return;
+    std::string s(line);
+    if (s.empty() || s.back() != '\n') s += '\n';
+    if (!busy_.test_and_set(std::memory_order_acquire)) {
+        pending_ += s;
+        const bool ok = write_out(pending_);
+        if (ok) pending_.clear();
+        busy_.clear(std::memory_order_release);
+        return;
+    }
+    // The buffer is in use (possibly by the faulting thread itself): write the line alone, straight to the file.
+    FILE* f = std::fopen(path_.c_str(), "ab");
+    if (!f) return;
+    std::fwrite(s.data(), 1, s.size(), f);
+    std::fflush(f);
+    std::fclose(f);
+}
+
+namespace {
+std::atomic<DiagLog*> g_crash_log{nullptr};
+std::chrono::steady_clock::time_point g_start;
+}  // namespace
+
+void diag_crash_register(DiagLog* log) {
+    g_start = std::chrono::steady_clock::now();
+    g_crash_log.store(log, std::memory_order_release);
+}
+
+void diag_crash_at(std::string_view reason, std::string_view pc_kind, uint64_t pc, double seconds) {
+    DiagLog* l = g_crash_log.load(std::memory_order_acquire);
+    if (l) l->crash(format_crash_line(reason, pc_kind, pc, seconds));
+}
+
+void diag_crash(std::string_view reason, std::string_view pc_kind, uint64_t pc) {
+    const double s = std::chrono::duration<double>(std::chrono::steady_clock::now() - g_start).count();
+    diag_crash_at(reason, pc_kind, pc, s);
+}
+
+std::vector<std::string> list_dir(const std::string& dir) {
+    std::vector<std::string> out;
+    if (DIR* d = ::opendir(dir.c_str())) {
+        while (const dirent* e = ::readdir(d)) out.emplace_back(e->d_name);
+        ::closedir(d);
+    }
+    return out;
+}
+
+std::string diag_open_session(DiagLog& log, const std::string& dir, int keep) {
+    ::mkdir(dir.c_str(), 0777);
+    std::vector<std::string> prune;
+    const std::string name = plan_session(list_dir(dir), keep, &prune);
+    for (const std::string& f : prune) std::remove((dir + "/" + f).c_str());
+    return log.open(dir + "/" + name) ? name : std::string();
+}
+
+}  // namespace ngb::platform

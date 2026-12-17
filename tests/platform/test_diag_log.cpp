@@ -1,0 +1,169 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Frame-time histogram math, session naming, size-bounded rotation and CRASH line formatting (host, synthetic numbers).
+#include <sys/stat.h>
+#include <unistd.h>
+
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <fstream>
+#include <sstream>
+
+#include "check.hpp"
+#include "diag_log.hpp"
+
+using namespace ngb::platform;
+
+namespace {
+std::string tmpdir() {
+    char t[] = "/tmp/ngb-diaglog-XXXXXX";
+    return mkdtemp(t);
+}
+std::string slurp(const std::string& p) {
+    std::ifstream f(p, std::ios::binary);
+    std::stringstream s;
+    s << f.rdbuf();
+    return s.str();
+}
+}  // namespace
+
+TEST(histogram_buckets_and_mean) {
+    FrameHistogram h;
+    const double v[] = {16.6, 16.7, 19.9, 20.0, 24.9, 33.2, 39.0, 49.9, 50.0, 120.0};
+    for (double x : v) h.add(x);
+    CHECK(h.count() == 10);
+    CHECK(h.bucket(0) == 1);   // 16.6
+    CHECK(h.bucket(1) == 2);   // 16.7, 19.9
+    CHECK(h.bucket(2) == 2);   // 20.0, 24.9
+    CHECK(h.bucket(3) == 1);   // 33.2
+    CHECK(h.bucket(4) == 1);   // 39.0
+    CHECK(h.bucket(5) == 1);   // 49.9
+    CHECK(h.bucket(6) == 2);   // 50.0, 120.0
+    CHECK(h.max() == 120.0);
+    CHECK(std::abs(h.mean() - 39.02) < 0.01);
+}
+
+TEST(histogram_percentiles) {
+    FrameHistogram e;
+    CHECK(e.percentile(95) == 0.0 && e.mean() == 0.0);
+    FrameHistogram h;
+    for (int i = 0; i < 100; ++i) h.add(16.0);   // all in the first bucket
+    CHECK(h.percentile(95) <= 16.0 + 1e-9);      // never above the slowest frame seen
+    CHECK(h.percentile(95) > 0);
+    FrameHistogram m;
+    for (int i = 0; i < 95; ++i) m.add(16.0);
+    for (int i = 0; i < 5; ++i) m.add(100.0);
+    CHECK(m.percentile(95) <= 16.7 + 1e-9);   // rank 95 is still inside the fast bucket
+    CHECK(m.percentile(99) > 50.0 && m.percentile(99) <= 100.0);
+    CHECK(m.percentile(100) == 100.0);
+    FrameHistogram bad;
+    bad.add(-3);
+    bad.add(0.0 / 0.0);
+    CHECK(bad.bucket(0) == 2);
+}
+
+TEST(table_pairs_and_format) {
+    FrameStatsTable t;
+    for (int i = 0; i < 3; ++i) t.add("Balanced", true, 16.0);
+    t.add("Balanced", false, 40.0);
+    t.add("Performance", false, 18.0);
+    t.add("Balanced", true, 17.0);
+    CHECK(t.pairs() == 3);
+    CHECK(t.find("Balanced", true) && t.find("Balanced", true)->count() == 4);
+    CHECK(t.find("Balanced", false)->count() == 1);
+    CHECK(!t.find("Quality", true));
+    const std::string s = t.format();
+    CHECK(s.find("FRAMES preset=Balanced mode=docked n=4 ") != std::string::npos);
+    CHECK(s.find("FRAMES preset=Performance mode=handheld n=1 ") != std::string::npos);
+    CHECK(s.find("b>=50=0") != std::string::npos);
+}
+
+TEST(crash_line_format) {
+    CHECK(format_crash_line("SIGABRT", "host pc", 0x7100123456, 12.34) == "CRASH SIGABRT at host pc 0x7100123456 after 12.3s");
+    CHECK(format_crash_line("vulkan device lost", "", 0, 3) == "CRASH vulkan device lost at unknown pc after 3.0s");
+    CHECK(format_crash_line("a\nb\tc", "guest pc", 0x1f000, 0).find('\n') == std::string::npos);
+    CHECK(format_crash_line("a\nb", "guest pc", 0x1f000, 0) == "CRASH a?b at guest pc 0x1f000 after 0.0s");
+}
+
+TEST(hit_rate) {
+    CHECK(format_hit_rate(0, 0) == "hits=0 misses=0 hit_rate=0.000");
+    CHECK(format_hit_rate(75, 25) == "hits=75 misses=25 hit_rate=0.750");
+}
+
+TEST(session_naming_and_pruning) {
+    std::vector<std::string> prune;
+    CHECK(plan_session({}, 5, &prune) == "diag-001.txt" && prune.empty());
+    const std::vector<std::string> ex = {"diag-001.txt", "diag-002.txt", "diag-002.old.txt", "diag-007.txt", "other.log",
+                                         "diag-x.txt", "diag-.txt"};
+    prune.clear();
+    CHECK(plan_session(ex, 3, &prune) == "diag-008.txt");
+    // keep 3 -> sessions <= 5 go
+    CHECK(prune.size() == 3);
+    CHECK(session_old_name("diag-003.txt") == "diag-003.old.txt");
+}
+
+TEST(rotation_is_size_bounded) {
+    const std::string d = tmpdir();
+    DiagLog log(1024);
+    CHECK(diag_open_session(log, d + "/logs", 5) == "diag-001.txt");
+    const std::string line(99, 'x');
+    for (int i = 0; i < 100; ++i) {
+        log.append(line);
+        if (i % 7 == 0) log.flush();
+    }
+    log.flush();
+    CHECK(log.rotations() >= 5);
+    CHECK(log.file_bytes() <= 1024);
+    CHECK(slurp(d + "/logs/diag-001.txt").size() <= 1024);
+    CHECK(slurp(d + "/logs/diag-001.old.txt").size() <= 1024);
+    CHECK(log.pending_bytes() == 0);
+    log.close();
+    // next session picks 002 and prunes by keep
+    DiagLog l2;
+    CHECK(diag_open_session(l2, d + "/logs", 1) == "diag-002.txt");
+    struct stat sb;
+    CHECK(::stat((d + "/logs/diag-001.txt").c_str(), &sb) != 0);
+    CHECK(::stat((d + "/logs/diag-001.old.txt").c_str(), &sb) != 0);   // keep 1: only the new session stays
+    std::system(("rm -rf " + d).c_str());
+}
+
+TEST(pending_buffer_is_capped) {
+    const std::string d = tmpdir();
+    DiagLog log(256);
+    CHECK(log.open(d + "/diag-001.txt"));
+    for (int i = 0; i < 100; ++i) log.append("line " + std::to_string(i));
+    CHECK(log.pending_bytes() <= 256);
+    log.flush();
+    CHECK(slurp(d + "/diag-001.txt").find("line 99\n") != std::string::npos);
+    CHECK(slurp(d + "/diag-001.txt").find("line 0\n") == std::string::npos);
+    std::system(("rm -rf " + d).c_str());
+}
+
+TEST(crash_flushes_pending_and_registers) {
+    const std::string d = tmpdir();
+    DiagLog log;
+    CHECK(log.open(d + "/diag-001.txt"));
+    log.append("START ok");
+    diag_crash_register(&log);
+    diag_crash_at("out of memory", "host pc", 0xabc, 61.25);
+    const std::string s = slurp(d + "/diag-001.txt");
+    CHECK(s == "START ok\nCRASH out of memory at host pc 0xabc after 61.2s\n" ||
+          s == "START ok\nCRASH out of memory at host pc 0xabc after 61.3s\n");
+    CHECK(log.pending_bytes() == 0);
+    diag_crash("later", "", 0);   // uses the steady clock; must just append
+    CHECK(slurp(d + "/diag-001.txt").find("CRASH later at unknown pc after ") != std::string::npos);
+    diag_crash_register(nullptr);
+    diag_crash("ignored", "", 0);   // no target: no-op
+    CHECK(slurp(d + "/diag-001.txt").find("ignored") == std::string::npos);
+    std::system(("rm -rf " + d).c_str());
+}
+
+TEST(unopened_log_is_inert) {
+    DiagLog log;
+    log.append("x");
+    CHECK(log.pending_bytes() == 0);
+    CHECK(log.flush());
+    log.crash("CRASH nothing");
+    DiagLog bad;
+    CHECK(!bad.open("/nonexistent-dir-ngb/diag-001.txt"));
+}

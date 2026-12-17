@@ -68,6 +68,10 @@ public:
     bool corrupt_file_kept() const { return bad_kept_; }
     const std::string& path() const { return path_; }
     bool pause_requested() const { return pause_state_; }
+    // The overclock profile in force (Off when the build or console cannot change clocks). Read-only, for the diag log.
+    ngb::settings::OverclockProfile overclock_profile() const {
+        return oc_ ? oc_->active() : ngb::settings::OverclockProfile::Off;
+    }
 
 private:
     void sync_pause(bool want);

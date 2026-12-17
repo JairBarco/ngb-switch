@@ -37,6 +37,7 @@
 #include "boot_scene.hpp"
 #include "clock_backend.hpp"
 #include "clock_crash_guard.hpp"
+#include "diag_log.hpp"
 #include "display_stack.hpp"
 #include "game_frames.hpp"
 #include "apu_audio.hpp"
@@ -45,6 +46,7 @@
 #include "nv_renderer.hpp"
 #include "frame_pacing.hpp"
 #include "hello_scene.hpp"
+#include <cstring>
 #include "mem_budget.hpp"
 #include "input_pump.hpp"
 #include "io_worker.hpp"
@@ -383,11 +385,28 @@ int main(int argc, char** argv) {
     }
     sw::MilestoneLog ml;
     ml.open((root + "/boot-ui.log").c_str());
-    auto milestone = [&](const char* n, const std::string& d = std::string()) { ml.emit(n, d); };
+    static platform::DiagLog diag_log;   // logs/diag-NNN.txt, opened below
+    auto milestone = [&](const char* n, const std::string& d = std::string()) {
+        ml.emit(n, d);
+        // Failure milestones double as crash lines in the diag log (no-ops until the log is registered below).
+        if (!std::strcmp(n, "FAIL")) platform::diag_crash("FAIL " + d);
+        else if (!std::strcmp(n, "RENDERER_FALLBACK")) platform::diag_crash("renderer lost, recovered on CPU/framebuffer: " + d);
+        else if (!std::strcmp(n, "MEM_BUDGET_OVER")) diag_log.append("EVENT MEM_BUDGET_OVER " + d);
+        else if (!std::strcmp(n, "GAME_FILES_BAD")) diag_log.append("EVENT GAME_FILES_BAD (see the boot screen)");
+    };
     namespace ms = present::milestone;
     const int relaunches = boot::relaunch_count(argc, argv);
     ngb_boot_set_log_append(relaunches > 0);   // boot.log keeps the boot that asked for the relaunch
     milestone(ms::kStart, std::string(version) + " game-build relaunch=" + std::to_string(relaunches));
+
+    // Session diagnostics (logs/diag-NNN.txt): aggregated in memory, written on a ~60 s tick, at exit and by the crash
+    // hooks (abort, CPU exception, out of memory, device lost). Static: the exception handler may run until the process ends.
+    const std::string diag_name = platform::diag_open_session(diag_log, root + "/logs");
+    platform::diag_crash_register(&diag_log);
+    platform::install_crash_hooks();
+    platform::FrameStatsTable frame_stats;
+    auto diag_note = [&](const std::string& s) { diag_log.append(s); };
+    milestone("DIAG_LOG", diag_name.empty() ? "unavailable" : "logs/" + diag_name);
 
     // Core layout (R-05): this (main, presenter) thread goes on its core now; the render thread pins itself on its
     // first method, the boot thread is created on its core below.
@@ -417,11 +436,12 @@ int main(int argc, char** argv) {
     }
     // Renderer and input bridge go in before the boot thread: the NV2A model picks the tap up when the boot attaches
     // guest RAM, and the USB/XID model looks the pad source up when it exists.
-    std::string budget_warning;
+    std::string budget_warning, budget_how;
     mem::BudgetPlan budget;
     {
         std::string how;
         budget = plan_memory(&how);
+        budget_how = how;
         milestone("MEM_BUDGET", how);
         if (!budget.fits) {
             milestone("MEM_BUDGET_OVER", budget.error);
@@ -531,9 +551,40 @@ int main(int argc, char** argv) {
     };
     apply_quality(settings::resolve(session.applied(), to_settings(mode)));
     apply_pacing(settings::resolve(session.applied(), to_settings(mode)), true);
+    // The preset the player is on (detected from the active profile; "Custom" after single-option changes), for the
+    // frame-time histograms. Refreshed whenever settings apply or the dock state changes, not per frame.
+    const char* preset_label = "Custom";
+    auto refresh_preset = [&] {
+        const settings::ResolvedGraphics r = settings::resolve(session.applied(), to_settings(pres->mode()));
+        preset_label = settings::to_string(
+            settings::detect_quality_preset(r.profile, r.mode == settings::OperationMode::Docked, false));
+    };
+    refresh_preset();
+    const char* const oc_names[] = {"off", "mild", "boosted"};
+    auto oc_name = [&] {
+        const int o = static_cast<int>(session.overclock_profile());
+        return oc_names[o >= 0 && o < 3 ? o : 0];
+    };
+    {
+        char fw[32];
+        const u32 hv = hosversionGet();
+        std::snprintf(fw, sizeof fw, "%u.%u.%u", (unsigned)HOSVER_MAJOR(hv), (unsigned)HOSVER_MINOR(hv),
+                      (unsigned)HOSVER_MICRO(hv));
+        diag_note("DIAG ngb-switch diagnostics, one file per run; counters only, no game data");
+        diag_note(std::string("BUILD ") + version);
+        diag_note(std::string("SYSTEM firmware=") + fw + " launch=" + mem::to_string(launch_mode()) +
+                  " dock=" + present::mode_name(pres->mode()) + " preset=" + preset_label + " overclock=" + oc_name() +
+                  " relaunch=" + std::to_string(relaunches));
+        diag_note("MEM_BUDGET " + budget_how);
+        diag_note(std::string("RENDERER ") + boot::GameFrames::kind_name(frames.kind()) + " backend=" + pres->backend_name());
+        diag_log.flush();
+    }
     session.on_apply = [&](const settings::Settings&, const settings::ResolvedGraphics& g) {
         apply_quality(g);
         apply_pacing(g, false);
+        refresh_preset();
+        diag_note(std::string("SETTINGS_APPLIED preset=") + preset_label + " mode=" +
+                  (g.mode == settings::OperationMode::Docked ? "docked" : "handheld") + " overclock=" + oc_name());
         char b[128];
         std::snprintf(b, sizeof b, "mode=%s render=%dx%d output=%dx%d",
                       g.mode == settings::OperationMode::Docked ? "docked" : "handheld", g.render_width, g.render_height,
@@ -590,6 +641,34 @@ int main(int argc, char** argv) {
     bool was_open = false, was_done = false;
     u64 used_peak = 0;
     u64 last = now_ms();
+    const u64 diag_t0 = last;
+    u64 diag_next = last + 60000;   // periodic block every 60 s
+    // One memory/texture-cache/I-O block. Counters only; the same block is written at the periodic tick and at exit.
+    auto diag_block = [&](const char* tag) {
+        sample_memory();
+        used_peak = std::max<u64>(used_peak, used_memory());
+        char b[512];
+        std::snprintf(b, sizeof b, "== %s t=%llus dock=%s preset=%s overclock=%s ==", tag,
+                      (unsigned long long)((now_ms() - diag_t0) / 1000), present::mode_name(pres->mode()), preset_label, oc_name());
+        diag_note(b);
+        std::snprintf(b, sizeof b, " used_mib=%.1f", used_memory() / 1048576.0);
+        diag_note("MEM " + mem::ledger().report() + b + " used_peak_mib=" + std::to_string(used_peak / 1048576));
+        const boot::GameFrames::TexCounters tc = frames.tex_counters();
+        if (tc.valid) {
+            std::snprintf(b, sizeof b,
+                          "GPU tex_mb=%.1f tex_peak_mb=%.1f tex_budget_mb=%.1f tex_evicted=%llu device_peak_mb=%.1f ",
+                          tc.bytes / 1048576.0, tc.peak / 1048576.0, tc.budget / 1048576.0, (unsigned long long)tc.evicted,
+                          tc.device_peak / 1048576.0);
+            diag_note(b + platform::format_hit_rate(tc.hits, tc.misses));
+        } else {
+            diag_note("GPU texture counters unavailable (CPU renderer or none sampled yet)");
+        }
+        char io[512] = {};
+        diag_note(ngb_boot_io_summary(io, sizeof io) ? std::string("IO ") + io : std::string("IO not counted yet"));
+        const std::string f = frame_stats.format();
+        diag_note(f.empty() ? std::string("FRAMES none yet") : f.substr(0, f.size() - 1));
+        diag_log.flush();
+    };
     uint64_t prev_game = 0;
     int rc = 0;
     while (appletMainLoop()) {
@@ -618,6 +697,10 @@ int main(int argc, char** argv) {
                 used_peak = std::max<u64>(used_peak, used_memory());
             }
         }
+        if (t >= diag_next) {
+            diag_next = t + 60000;
+            diag_block("periodic");
+        }
         const int dt = static_cast<int>(t - last > 100 ? 100 : t - last);
         last = t;
         {
@@ -632,6 +715,7 @@ int main(int argc, char** argv) {
             cpu_now[2] = thread_cpu_ns(main_thread);
             const present::WorkSample ws = work.on_frame(cpu_now, gpu_load.busy(), frame_ms);
             session.ctl().push_frame_split(frame_ms, ws.cpu_ms, ws.gpu_ms);
+            if (have_game_frame) frame_stats.add(preset_label, pres->mode() == present::OutputMode::Docked, frame_ms);
         }
 
         const present::OutputMode m = console_mode();
@@ -643,6 +727,8 @@ int main(int argc, char** argv) {
             }
             session.set_mode(to_settings(m));
             apply_quality(settings::resolve(session.applied(), to_settings(m)));   // the profile follows the mode
+            refresh_preset();
+            diag_note(std::string("DOCK_CHANGE mode=") + present::mode_name(m) + " preset=" + preset_label);
             session.set_surface(pres->extent().w, pres->extent().h);
             milestone(ms::kModeChange, std::string("mode=") + present::mode_name(m));
         }
@@ -823,6 +909,9 @@ int main(int argc, char** argv) {
     ngb_boot_pause(0);   // never leave the guest parked at exit
     ngb_boot_set_vblank_pacing(0, nullptr, nullptr);   // the guest may still raise vblanks while the process exits
     pad.rumble_stop();
+    diag_block("exit");
+    diag_note("EXIT rc=" + std::to_string(rc) + " frames=" + std::to_string(pres->stats().frames));
+    diag_log.flush();
     milestone("RENDERER_STATS", frames.summary() + " pad_publishes=" + std::to_string(pad_bridge.publishes()));
     frames.stop();       // joins the render thread; the shared device is idle after it
 #if NGB_HAVE_PGRAPH_VK
@@ -838,6 +927,7 @@ int main(int argc, char** argv) {
     pres->close();
     ngb_boot_runtime_exit();
     milestone(rc == 0 ? ms::kExitOk : ms::kFail, "frames=" + std::to_string(pres->stats().frames));
+    diag_log.close();
     ml.close();
     return rc;   // the boot thread (if still running) dies with the process
 }

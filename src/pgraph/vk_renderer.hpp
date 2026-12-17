@@ -174,7 +174,7 @@ public:
         std::uint64_t ring_grows = 0, targets_evicted = 0, target_peak_bytes = 0;
         // Texture cache (MEM-7): peak bytes, evictions, textures uploaded as BC1-3, uploads; device memory of every allocation
         // the renderer made (rings, targets, textures) and its peak; staging rings shrunk back after a burst.
-        std::uint64_t tex_peak_bytes = 0, textures_evicted = 0, tex_bc = 0, tex_uploads = 0;
+        std::uint64_t tex_peak_bytes = 0, textures_evicted = 0, tex_bc = 0, tex_uploads = 0, tex_hits = 0;
         std::uint64_t device_peak_bytes = 0, staging_shrinks = 0;
     };
     // Memory (console budget, amendment 10): host-visible ring bytes of both submit contexts, and the bytes of render

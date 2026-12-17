@@ -102,6 +102,12 @@ public:
     bool start_custom(std::unique_ptr<gfx::NvRenderer> r, Kind k, const Options& o);
     static const char* kind_name(Kind k);
     std::uint64_t flips() const;      // frames the render thread produced
+    // Texture cache and device memory as last sampled by the render thread (diag log). misses = uploads.
+    struct TexCounters {
+        bool valid = false;   // false on the CPU renderer or before the first sample
+        std::uint64_t bytes = 0, peak = 0, budget = 0, evicted = 0, hits = 0, misses = 0, device_peak = 0;
+    };
+    TexCounters tex_counters() const;
     std::string summary() const;      // one line of counters for the milestone log (no guest data)
 
     // The VkQueue is externally synchronised (Vulkan spec): when the renderer shares the presenter's device and queue,

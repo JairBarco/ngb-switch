@@ -43,5 +43,7 @@ Start from [`0000-template.md`](0000-template.md).
 | 0029 | [Controls layouts, quality presets and the frame-time readout](0029-controls-layouts-and-quality-presets.md) | Accepted (2026-12-16, standing policy) |
 | 0030 | [Performance strategy v2 (a Switch-tuned build, ranked from gameplay measurements)](0030-performance-strategy-v2.md) | Accepted (2026-12-16, standing policy) |
 | 0031 | [Frame pacing, the 30 fps lock and input latency](0031-frame-pacing-and-input-latency.md) | Accepted (2026-12-16, standing policy) |
+| 0032 | [Installed size study, round 2 (measurements only)](0032-size-study.md) | Proposed (2026-12-16) |
+| 0033 | [Push-buffer parsing off the guest thread](0033-push-buffer-parse-off-guest-thread.md) | Accepted (2026-12-16, standing policy); implementation owed (Q-01) |
 
 Add a row when you add an ADR (rows from parallel PRs are merged by the maintainer).

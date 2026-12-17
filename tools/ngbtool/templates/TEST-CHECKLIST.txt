@@ -28,9 +28,23 @@ game), at stock clocks, with the console charged or on the charger. Tick each li
                    Atmosphere with signature patches; installed unsigned titles can be flagged online (stay offline or
                    use emuMMC); a firmware update can break the signature patches.
 
+v0.9.0-rc2 note: this build writes /switch/ngb-switch/logs/diag-NNN.txt (frame-time histograms, memory peaks, crash
+reason). Please run each numbered test in one session without restarting where you can, so the file covers the whole
+test; note the time (or the "t=" of the block) when something went wrong.
+
+Report template (copy it into your message)
+-------------------------------------------
+  Build / NRO sha256:   @BUILD_ID@ / @NRO_SHA@
+  Mode and preset:      docked or handheld; Performance / Balanced / Quality / Enhanced; 30 lock yes/no
+  Launch:               application mode (held R)? yes/no
+  Tests 1-9:            PASS / FAIL / SKIP with a note each
+  Crash or freeze:      what you saw, in which scene, how many minutes in (the CRASH line in diag-NNN.txt says it too)
+  Files attached:       logs/diag-NNN.txt (newest, and the one before after a crash), boot-ui.log, photo of the screen
+
 How to report
 -------------
-  - Look in /switch/ngb-switch/ on the SD card: boot-ui.log (start-up milestones) and logs/.
-  - Share boot-ui.log, the files in logs/, a photo of the screen, docked or handheld, the preset used, and the NRO
-    sha256 above.
-  - Never share boot.log, the .nro, anything from game/ or saves/, or this folder.
+  - Look in /switch/ngb-switch/ on the SD card.
+  - Send: logs/diag-NNN.txt (run diagnostics: build, mode, preset, memory peaks, frame times, CRASH line), any
+    logs/diag-NNN.old.txt, and boot-ui.log (start-up milestones). They contain counters only.
+  - Also send a photo of the screen, docked or handheld, the preset used, and the NRO sha256 above.
+  - Never share boot.log (it can name game files), saves/, game/, the .nro, or this folder.
