@@ -26,12 +26,18 @@ enum Kernel : unsigned {
     kColour = 0,
     kCoeffIntra,
     kCoeffInter,
-    kMc,
     kIdct,
+    kMcIntra,   // block reconstruction, intra (clamp table)
+    kMcInter,   // block reconstruction, one prediction plus residual
+    kMcBidir,   // block reconstruction, two predictions averaged plus residual
+    kMcHalfHV,  // half-pel prediction in both directions
+    kMcCopy,    // full-pel prediction (copy)
+    kMcHalfH,   // half-pel prediction, horizontal
+    kMcHalfV,   // half-pel prediction, vertical (two rows averaged)
     kKernelCount
 };
 
-// Short names used by NGB_MV_OFF and the statistics.
+// Short names used by NGB_MV_OFF and the statistics; NGB_MV_OFF also takes the groups "coeff" and "mc".
 const char* kernel_name(Kernel k);
 
 // One hooked call: the guest's general registers at entry (eax ecx edx esp ebx esi edi ebp; esp points at the
@@ -43,13 +49,37 @@ public:
 
     // Host pointer to the guest range [va, va+len) when every byte is plain guest RAM (the window, or the 0x80000000
     // alias that folds onto it), else nullptr. No fault is reported: a kernel that gets nullptr declines.
-    uint8_t* ptr(uint32_t va, uint32_t len) const;
+    uint8_t* ptr(uint32_t va, uint32_t len) const {
+        uint32_t off;
+        return canon(va, len, off) ? base_ + off : nullptr;
+    }
     // The canonical window offset of [va, va+len) (the alias folded), for overlap checks; false as ptr() nullptr.
-    bool canon(uint32_t va, uint32_t len, uint32_t& off) const;
+    // The alias's first 0x60000 bytes (kernel image page and below) are not plain RAM for lifted code: refused.
+    bool canon(uint32_t va, uint32_t len, uint32_t& off) const {
+        const uint64_t end = uint64_t(va) + len;
+        if (va >= 0x10000u && end <= window_) {
+            off = va;
+            return true;
+        }
+        if (va >= 0x80060000u && end <= 0x80000000ull + ram_) {
+            off = va - 0x80000000u;
+            return true;
+        }
+        return false;
+    }
     // 32-bit guest load at va (the range must have been checked with ptr()).
-    uint32_t rd32(uint32_t va) const;
+    uint32_t rd32(uint32_t va) const {
+        uint32_t v;
+        __builtin_memcpy(&v, base_ + (va >= 0x80000000u ? va - 0x80000000u : va), 4);
+        return v;
+    }
     // Reads a dword the kernel has not checked yet: false when it is not plain RAM.
-    bool get32(uint32_t va, uint32_t& v) const;
+    bool get32(uint32_t va, uint32_t& v) const {
+        const uint8_t* p = ptr(va, 4);
+        if (!p) return false;
+        __builtin_memcpy(&v, p, 4);
+        return true;
+    }
     // Stack argument i (0-based) of a cdecl/stdcall call: esp+4+4i.
     bool arg(unsigned i, uint32_t& v) const { return get32(gpr[ESP] + 4 + 4 * i, v); }
 
@@ -60,12 +90,15 @@ public:
     void charge(uint32_t entries);
     // Every guest range a kernel writes is announced first (the differential mode saves its old bytes, to undo the
     // kernel and run the lifted function on the same state). Cheap when not diffing.
-    void will_write(uint32_t va, uint32_t len);
+    void will_write(uint32_t va, uint32_t len) {
+        if (journal_) save(va, len);
+    }
 
     // Declines the call: returns false, and counts `why` (a fixed string) for the statistics.
     bool no(const char* why);
 
-    // Data names of the local annotation set (data.json), cached per name slot.
+    // Data names of the local annotation set (data.json). Look them up once (the binding does not change while
+    // the game runs) and keep the result.
     static bool data(const char* name, uint32_t& va);
 
 private:
@@ -74,6 +107,9 @@ private:
     bool charged_ = false;
     uint32_t entries_ = 0;
     unsigned kernel_ = 0;
+    uint8_t* base_ = nullptr;
+    uint32_t window_ = 0, ram_ = 0;
+    void save(uint32_t va, uint32_t len);
     void* journal_ = nullptr;
 };
 

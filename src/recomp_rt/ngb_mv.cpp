@@ -21,7 +21,9 @@ extern "C" ptrdiff_t g_xbox_mem_offset;
 namespace ngb::mv {
 namespace {
 
-constexpr const char* kNames[kKernelCount] = {"colour", "coeff_intra", "coeff_inter", "mc", "idct"};
+constexpr const char* kNames[kKernelCount] = {"colour", "coeff_intra", "coeff_inter", "idct",
+                                              "mc_intra", "mc_inter", "mc_bidir", "mc_hv", "mc_copy", "mc_h",
+                                              "mc_v"};
 
 constexpr unsigned kSeconds = 4096;  // guest seconds tracked for the "active" ranges in the statistics
 
@@ -31,6 +33,7 @@ struct Stats {
     const char* why[4] = {};  // the first distinct decline reasons, and how often each came up
     uint64_t why_n[4] = {};
     uint64_t diff_calls = 0, diff_full = 0, diff_mem = 0, diff_regs = 0, diff_outside = 0, diff_entries = 0;
+    uint64_t diff_preempted = 0;  // the lifted run reached a checkpoint: other guest threads' entries count too
 };
 
 struct Global {
@@ -79,10 +82,11 @@ void print_stats() {
         for (int w = 0; w < 4 && s.why[w]; ++w) std::fprintf(out, " declined_%s=%llu", s.why[w], (unsigned long long)s.why_n[w]);
         if (g.diff)
             std::fprintf(out, " diff: compared=%llu full_ram=%llu mem_mismatch=%llu reg_mismatch=%llu "
-                                 "outside_mismatch=%llu entry_mismatch=%llu",
+                                 "outside_mismatch=%llu entry_mismatch=%llu preempted=%llu",
                          (unsigned long long)s.diff_calls, (unsigned long long)s.diff_full,
                          (unsigned long long)s.diff_mem, (unsigned long long)s.diff_regs,
-                         (unsigned long long)s.diff_outside, (unsigned long long)s.diff_entries);
+                         (unsigned long long)s.diff_outside, (unsigned long long)s.diff_entries,
+                         (unsigned long long)s.diff_preempted);
         std::fputc('\n', out);
     }
     std::fflush(out);
@@ -94,7 +98,11 @@ void init_once() {
     const char* all = std::getenv("NGB_MOVIE_KERNELS");
     const bool off_all = !NGB_MOVIE_KERNELS || (all && (std::strcmp(all, "off") == 0 || std::strcmp(all, "0") == 0));
     const char* off = std::getenv("NGB_MV_OFF");
-    for (unsigned k = 0; k < kKernelCount; ++k) g.on[k] = !off_all && !list_has(off, kNames[k]);
+    for (unsigned k = 0; k < kKernelCount; ++k) {
+        const bool group = (std::strncmp(kNames[k], "coeff_", 6) == 0 && list_has(off, "coeff")) ||
+                           (std::strncmp(kNames[k], "mc_", 3) == 0 && list_has(off, "mc"));
+        g.on[k] = !off_all && !group && !list_has(off, kNames[k]);
+    }
     const char* d = std::getenv("NGB_MV_DIFF");
     g.diff = d && *d && *d != '0';
     const char* f = std::getenv("NGB_MV_DIFF_FULL");
@@ -153,40 +161,6 @@ bool enabled(Kernel k) {
     return k < kKernelCount && g.on[k];
 }
 
-// Guest RAM is reached two ways, as lifted code reaches it: the window itself, and the 0x80000000 alias of its first
-// `ram` bytes (contiguous memory: textures, the push buffer). Both lead to the same bytes: the canonical offset.
-// The alias's first 0x60000 bytes (kernel image page and below) are not plain RAM for lifted code: refused.
-bool Call::canon(uint32_t va, uint32_t len, uint32_t& off) const {
-    const uint64_t end = uint64_t(va) + len;
-    if (va >= kshim::kNullGuard && end <= window()) {
-        off = va;
-        return true;
-    }
-    if (va >= 0x80060000u && end <= 0x80000000ull + g.ram) {
-        off = va - 0x80000000u;
-        return true;
-    }
-    return false;
-}
-
-uint8_t* Call::ptr(uint32_t va, uint32_t len) const {
-    uint32_t off;
-    return canon(va, len, off) ? host(off) : nullptr;
-}
-
-uint32_t Call::rd32(uint32_t va) const {
-    uint32_t v, off = va;
-    if (va >= 0x80000000u) off = va - 0x80000000u;
-    std::memcpy(&v, host(off), 4);
-    return v;
-}
-
-bool Call::get32(uint32_t va, uint32_t& v) const {
-    if (!ptr(va, 4)) return false;
-    v = rd32(va);
-    return true;
-}
-
 void Call::charge(uint32_t entries) {
     charged_ = true;
     entries_ += entries;
@@ -195,9 +169,9 @@ void Call::charge(uint32_t entries) {
         if (--ngb_rt_entry_left <= 0) ngb_rt_entry_slow(0);
 }
 
-void Call::will_write(uint32_t va, uint32_t len) {
+void Call::save(uint32_t va, uint32_t len) {
     uint32_t off;
-    if (journal_ && canon(va, len, off)) static_cast<Journal*>(journal_)->save(off, len);
+    if (canon(va, len, off)) static_cast<Journal*>(journal_)->save(off, len);
 }
 
 bool Call::no(const char* why) {
@@ -212,7 +186,28 @@ bool Call::no(const char* why) {
     return false;
 }
 
-bool Call::data(const char* name, uint32_t& va) { return ngb_rt_data_va(name, &va) != 0; }
+bool Call::data(const char* name, uint32_t& va) {
+    // Kernels pass string literals: the pointer is the key (one guest thread runs guest code, ADR 0009 B4).
+    static const char* keys[16];
+    static uint32_t vals[16];
+    static bool found[16];
+    static unsigned n = 0;
+    for (unsigned i = 0; i < n; ++i)
+        if (keys[i] == name) {
+            va = vals[i];
+            return found[i];
+        }
+    uint32_t v = 0;
+    const bool f = ngb_rt_data_va(name, &v) != 0;
+    if (n < 16) {
+        keys[n] = name;
+        vals[n] = v;
+        found[n] = f;
+        ++n;
+    }
+    va = v;
+    return f;
+}
 
 int run(Kernel k, const char* symbol, bool (*fn)(Call&), int* reentry) {
     init_once();
@@ -225,6 +220,9 @@ int run(Kernel k, const char* symbol, bool (*fn)(Call&), int* reentry) {
     }
     Call c;
     c.kernel_ = k;
+    c.base_ = host(0);
+    c.window_ = window();
+    c.ram_ = g.ram;
     ngb_rt_gpr_get(c.gpr);
     if (!g.diff) {
         if (!fn(c)) {
@@ -262,9 +260,15 @@ int run(Kernel k, const char* symbol, bool (*fn)(Call&), int* reentry) {
     }
     ngb_rt_regs_load(regs0);
     *reentry = 1;
+    ngb_rt_stats rs0, rs1;
+    ngb_rt_get_stats(&rs0);
     const uint64_t e0 = ngb_rt_entry_count();
     h->fn();
     const uint64_t lifted_entries = ngb_rt_entry_count() - e0;
+    ngb_rt_get_stats(&rs1);
+    // A checkpoint inside the lifted run may switch guest threads, whose entries then count as well: such a call
+    // is not an entry mismatch (counted apart; memory and registers are still compared).
+    const bool preempted = rs1.entry_checkpoints != rs0.entry_checkpoints;
     *reentry = 0;
     if (!ok) {
         ++st.declined;
@@ -272,7 +276,8 @@ int run(Kernel k, const char* symbol, bool (*fn)(Call&), int* reentry) {
     }
     ++st.done;
     ++st.diff_calls;
-    if (c.entries_ != lifted_entries) {
+    if (preempted) ++st.diff_preempted;
+    if (c.entries_ != lifted_entries && !preempted) {
         ++st.diff_entries;
         if (log_budget > 0) {
             --log_budget;
