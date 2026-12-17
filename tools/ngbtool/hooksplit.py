@@ -10,6 +10,9 @@ machine instead of committing its output:
   lifter chose, so direct calls and the dispatch table (`recomp_dispatch.c`) reach the hook unchanged.
 - manual_functions.json: hand-written replacements. stage lift already passed them to the toolkit as
   `--manual-functions`, so their bodies should be absent; any body still present is removed (counted, never kept).
+- data.json: every entry becomes a row of `ngb_data_table` in `gen/hooks_table.c` (VA and name), so our own code
+  (src/) can find a game variable or object by the name the annotation set gives it (`ngb_rt_data_va`), and declines
+  its fast path when the name is absent. The VA stays in the local annotation set and the generated file.
 - patches.json: op `call-hook-at-entry` inserts a call to `void <hook>(void)` at the top of the lifted body. The
   ops `replace-call` and `skip-function` are not applied yet and stop the stage with a clear message.
 - MMIO classification (mmioclassify.py, ADR 0021 PERF-11): device-register accesses with a constant address (and,
@@ -31,7 +34,7 @@ from typing import Callable, Dict, List, Optional, Tuple
 
 from . import annotations, mmioclassify
 
-VERSION = 2
+VERSION = 3
 CHUNK_RE = re.compile(r"^recomp_\d{4}\.c$")
 ORIGINAL_RE = re.compile(r"^ \* Original: 0x([0-9A-Fa-f]{8}) - 0x[0-9A-Fa-f]{8}\b")
 SIG_RE = re.compile(r"^void ([A-Za-z_][A-Za-z0-9_]*)\(void\)\s*$")
@@ -188,6 +191,11 @@ def apply(gen_dir: str, ann_dir: Optional[str], state_dir: str,
     hooks = _load(ann_dir, "hooks.json")
     manual = _load(ann_dir, "manual_functions.json")
     patches = _load(ann_dir, "patches.json")
+    data = [(int(d["va"], 16), d["name"]) for d in _load(ann_dir, "data.json")]
+    names = [n for _, n in data]
+    dup = sorted({n for n in names if names.count(n) > 1})
+    if dup:
+        raise HookSplitError("data.json names %r more than once; keep one entry per name" % dup[0])
     bad_ops = sorted({p["op"] for p in patches if p["op"] not in SUPPORTED_PATCH_OPS})
     if bad_ops:
         raise HookSplitError("patches.json uses op(s) %s, which apply-annotations does not apply yet (supported: "
@@ -335,7 +343,8 @@ def apply(gen_dir: str, ann_dir: Optional[str], state_dir: str,
         _write(os.path.join(gen_dir, c), t)
 
     _write(os.path.join(gen_dir, ORIG_FILE), _orig_file(orig_bodies))
-    _write(os.path.join(gen_dir, TABLE_FILE), _table_file(table))
+    _write(os.path.join(gen_dir, TABLE_FILE), _table_file(table, data))
+    counts.update(data=len(data))
     counts.update(chunks=len(chunks), functions=len(index), failed_stubs=failed, chunks_modified=len(new_texts),
                   restored=restored, manual_listed=len(manual_vas),
                   manual_absent=len(manual_vas - set(index)))
@@ -356,7 +365,7 @@ def _orig_file(bodies: List[str]) -> str:
     return "".join(out)
 
 
-def _table_file(table: List[Tuple[int, str, str, str, bool]]) -> str:
+def _table_file(table: List[Tuple[int, str, str, str, bool]], data: List[Tuple[int, str]] = ()) -> str:
     out = [_BANNER, "/* hooks.json wrappers: each keeps the lifted symbol so direct calls and recomp_dispatch.c reach "
                     "the hook. */\n",
            "#define RECOMP_GENERATED_CODE\n", '#include "recomp_funcs.h"\n', "#include <stdint.h>\n", "\n",
@@ -373,4 +382,10 @@ def _table_file(table: List[Tuple[int, str, str, str, bool]]) -> str:
     for va, name, symbol, _, _ in table:
         out.append('    { 0x%08Xu, "%s", %s },\n' % (va, symbol, name))
     out.append("    { 0u, 0, 0 }\n};\nconst unsigned ngb_hook_count = %du;\n" % len(table))
+    # data.json: names our code looks up at run time (ngb_rt_data_va); the runtime has an empty weak default.
+    out.append("\ntypedef struct { uint32_t va; const char *name; } ngb_data_entry;\n"
+               "const ngb_data_entry ngb_data_table[] = {\n")
+    for va, name in sorted(data, key=lambda d: d[1]):
+        out.append('    { 0x%08Xu, "%s" },\n' % (va, name))
+    out.append("    { 0u, 0 }\n};\nconst unsigned ngb_data_count = %du;\n" % len(data))
     return "".join(out)

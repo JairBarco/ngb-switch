@@ -73,6 +73,8 @@ jobs:
         run: make -C src/recomp_rt test-sse CC=${{ matrix.cc }}
       - name: MMX as NEON against the scalar model (ngb_gen_mmx.h; ASan+UBSan)
         run: make -C src/recomp_rt test-mmx CC=${{ matrix.cc }}
+      - name: Movie decoder kernels, NEON bodies against their references (ADR 0037 G1; ASan+UBSan)
+        run: make -C src/recomp_rt test-mv CC=${{ matrix.cc }} CXX=${{ matrix.cc == 'gcc' && 'g++' || 'clang++' }}
       - name: Register promotion differential test on AArch64 (NEON vector locals; tools/tests/test_regpromote.py)
         working-directory: tools
         run: CC=${{ matrix.cc }} python3 -m unittest tests.test_regpromote -v

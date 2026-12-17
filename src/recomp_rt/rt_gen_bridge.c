@@ -237,6 +237,21 @@ recomp_func_t recomp_lookup_manual(uint32_t xbox_va)
 #endif
 }
 
+/* ---- data.json names (gen/hooks_table.c since hooksplit VERSION 3; weak empty table otherwise) ---- */
+__attribute__((weak)) const ngb_data_entry ngb_data_table[1] = {{0u, 0}};
+__attribute__((weak)) const unsigned ngb_data_count = 0u;
+
+int ngb_rt_data_va(const char *name, uint32_t *va)
+{
+    const unsigned n = *(const volatile unsigned *)&ngb_data_count; /* weak: never folded to the default */
+    for (unsigned i = 0; name && i < n; ++i)
+        if (ngb_data_table[i].name && strcmp(ngb_data_table[i].name, name) == 0) {
+            if (va) *va = ngb_data_table[i].va;
+            return 1;
+        }
+    return 0;
+}
+
 /* Guest register snapshot for logs (eax, ecx, edx, esp of the calling thread). */
 void ngb_rt_regs_snapshot(uint32_t out[4])
 {

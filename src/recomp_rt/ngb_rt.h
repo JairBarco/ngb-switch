@@ -121,6 +121,8 @@ extern void (*ngb_rt_spin_hook)(uint32_t loop_va);
 void ngb_rt_set_entry_hook(void (*hook)(uint32_t va), uint32_t every);
 extern int32_t ngb_rt_entry_left;
 void ngb_rt_entry_slow(uint32_t va);
+/* Entries passed so far while armed (for differences only; rt_runtime.cpp). */
+uint64_t ngb_rt_entry_count(void);
 /* Optional log sink (default: stderr). */
 extern void (*ngb_rt_log_sink)(const char *line);
 
@@ -132,6 +134,16 @@ typedef struct {
 } ngb_hook_entry;
 extern const ngb_hook_entry ngb_hook_table[];
 extern const unsigned ngb_hook_count;
+/* data.json names (the same file, tools/ngbtool/hooksplit.py VERSION 3): game variables and objects our code refers
+ * to by name. The runtime has an empty weak default, for lifts made before VERSION 3 and for test fixtures. */
+typedef struct {
+    uint32_t va;
+    const char *name;
+} ngb_data_entry;
+extern const ngb_data_entry ngb_data_table[];
+extern const unsigned ngb_data_count;
+/* The VA data.json gives `name`: nonzero and *va set when the local annotation set names it. */
+int ngb_rt_data_va(const char *name, uint32_t *va);
 
 /* MMIO accesses classified after the lift (tools/ngbtool/mmioclassify.py, ADR 0021 PERF-11): the rewritten sites
  * call ngb_mmio_rd/ngb_mmio_wr (through the inline accessors in ngb_gen_prelude.h) instead of loading or storing

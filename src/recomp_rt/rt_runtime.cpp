@@ -447,6 +447,12 @@ void ngb_rt_entry_slow(uint32_t va) {
     ngb_rt_regs_load(saved);
 }
 
+// Function entries passed so far while armed (checkpoints times the interval, plus the current interval's share):
+// the movie kernels' differential mode compares the lifted path's entries with what a kernel charges (ngb_mv.cpp).
+uint64_t ngb_rt_entry_count(void) {
+    return g_entry_checkpoints * uint64_t(g_entry_every) + uint64_t(int64_t(g_entry_every) - ngb_rt_entry_left);
+}
+
 // Reached from the toolkit's RECOMP_ENTRY while armed (a lift compiled without ngb_gen_prelude.h): same countdown.
 int recomp_capture_entry(uint32_t va) {
     if (--ngb_rt_entry_left <= 0) ngb_rt_entry_slow(va);
