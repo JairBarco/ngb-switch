@@ -48,6 +48,10 @@ struct BootOptions {
     // pusher.on_thread_start lets the game NRO place the thread (core 1, priority 0x2C).
     ngb::dev::PusherOptions pusher;
     bool pusher_set = false;
+    // Boot progress (game NRO boot screen and watchdog, src/switch/boot/boot_progress.h): called on the boot thread at
+    // each setup step. stage is "files", "kernel" or "guest-start" when a stage begins, nullptr for sub-progress.
+    // Counts and our own names only. nullptr = none (the host harness).
+    void (*progress)(const char* stage, const char* detail) = nullptr;
 };
 
 struct BootReport {
@@ -93,6 +97,16 @@ bool read_game_file_head(const std::string& root, const std::string& rel, std::v
 // recent MMIO faults (guest address, size, read/write) and kernel calls. Safe to call from another host thread
 // while the guest runs (reads are racy but bounded).
 std::string live_summary();
+
+// Counters of the running boot for a progress poll from another host thread (racy reads, no lock; zero before it
+// starts). Counts only, shareable.
+struct LiveCounters {
+    bool running = false;
+    uint64_t kernel_calls = 0, distinct_exports = 0, threads_created = 0, threads_exited = 0, files_opened = 0;
+    uint64_t nv2a_kicks = 0, nv2a_flips = 0, vblanks = 0;
+    int64_t guest_ms = 0;
+};
+LiveCounters live_counters();
 
 // Guest clock of the running boot in milliseconds (0 before it starts): for input scripts and other time sources.
 int64_t guest_ms();

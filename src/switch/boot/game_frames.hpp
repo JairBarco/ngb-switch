@@ -113,6 +113,7 @@ public:
         bool valid = false;
         std::uint64_t recipes_loaded = 0, recipes_skipped = 0, prewarmed = 0, ondemand = 0, built = 0, spec_draws = 0,
                       uber_draws = 0, fallback_frames = 0;
+        std::uint64_t queued = 0;   // compile queue depth: requested - built - failed (on-demand and prewarm)
         double prewarm_ms = 0;
     };
     PipeCounters pipe_counters() const;

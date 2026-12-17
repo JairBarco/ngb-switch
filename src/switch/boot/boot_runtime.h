@@ -44,6 +44,15 @@ void ngb_boot_set_pusher_thread_hook(void (*on_start)(void*), void* user);
 // most size-1 bytes; returns 0 and an empty string when the kernel is not up. Safe to call from the presenter thread.
 int ngb_boot_io_summary(char* out, size_t size);
 
+// Live counters of the running boot (racy reads; boot screen and stall watchdog). out[] gets, in order: kernel_calls,
+// distinct_exports, threads_created, threads_exited, files_opened, nv2a_kicks, nv2a_flips, vblanks, guest_ms (at most n
+// of them). Returns 1 while a boot runs, 0 before (zeros).
+enum { NGB_BOOT_LIVE_COUNTERS = 9 };
+int ngb_boot_live_counters(unsigned long long* out, size_t n);
+// The guest scheduler's state for a stall report (threads, which one runs, what each waits on; spin loops; NV2A and
+// fibre counters), several lines. Holds guest addresses, no game bytes. Racy: call it only when the guest looks stuck.
+int ngb_boot_live_summary(char* out, size_t size);
+
 // Save paths on the SD card (PLATFORM_CODE.md section 4): creates the folders the writable drives map to under the NRO's
 // folder, E:\ = <root>/saves and T:\ = <root>/saves/TDATA/<title id> (title id read from game/default.xbe's headers),
 // before the boot. summary gets one shareable line. 0 = every folder exists.
