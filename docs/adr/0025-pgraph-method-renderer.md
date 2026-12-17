@@ -232,7 +232,7 @@ renderer never writes. Changes:
 - **Fixed-function lighting (GFX-15)** per vertex on the CPU, after xemu `vsh-ff.c`: colour material sources, scene
   ambient and material emission, infinite, local and spot lights (range, attenuation, the rational spot and specular
   approximations of US6417851B1 as xemu implements them), local eye, separate specular and the specular-alpha rule.
-  Back colours of two-sided lighting are counted, not produced. **Skinning** blends position and normal over 2 to 4
+  Back colours of two-sided lighting are produced since Q-06 (back-facing triangles take oB0/oB1; xemu vsh-ff.c and psh.c). **Skinning** blends position and normal over 2 to 4
   model-view matrices and their inverses, with the per-vertex weights or the sum-to-one form; oPos then comes from the
   eye position through the composite (projection) matrix.
 - **Texgen eye vector (item 4):** sphere and reflection maps take the viewer from `SET_TEXGEN_VIEW_MODEL` (infinite:

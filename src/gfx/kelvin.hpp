@@ -206,6 +206,7 @@ private:
     // Fixed-function lighting (xemu vsh-ff.c, (1)): material and light state as the methods carry it (floats).
     struct Light {
         std::array<float, 3> amb{}, dif{}, spc{}, half{}, dir{}, pos{}, atten{};
+        std::array<float, 3> bamb{}, bdif{}, bspc{};   // back-face colours (two-sided lighting)
         std::array<float, 3> falloff{0.0f, -0.494592f, 1.494592f};   // xemu's reset values (U)
         std::array<float, 4> spot_dir{};
         float range = 0;
@@ -217,6 +218,13 @@ private:
     float material_alpha_ = 0;
     std::array<float, 4> eye_position_{};
     std::array<float, 7> specular_params_{0.0f, -0.494592f, 1.494592f, 0, 0, 0, 0};
+    // Two-sided lighting (Q-06): back scene ambient, back material, back specular parameters (SET_SPECULAR_PARAMS_BACK).
+    std::array<float, 3> back_material_emission_{}, back_scene_ambient_{};
+    float back_material_alpha_ = 0;
+    std::array<float, 3> specular_params_back_{0.0f, -0.494592f, 1.494592f};
+    Vec4f last_b0_{0, 0, 0, 1}, last_b1_{0, 0, 0, 1};   // back colours of the vertex transform() produced last
+    std::vector<std::array<float, 8>> back_scratch_;     // per vertex of a draw: back v0 then v1 (two-sided only)
+    std::vector<std::int32_t> back_dup_;                 // vertex -> its back-coloured copy, or -1
     bool light_method(std::uint32_t m, std::uint32_t p);
     void ff_lighting(const std::array<Vec4f, kVpInputs>& in, const Vec4f& tp, const Vec4f& tn, VpOutputs* o);
     void ff_transform(const std::array<Vec4f, kVpInputs>& in, VpOutputs* o);

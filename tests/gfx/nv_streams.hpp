@@ -586,6 +586,75 @@ inline Stream scene_ff_light() {
     return s;
 }
 
+// Two-sided colour (Q-06): quads with the same normal facing away from the light. Front-wound quads are lit with the
+// front colours (ambient only), back-wound ones with the back colours (back scene ambient + back light ambient + back
+// light diffuse x 1, with the normal negated); unlit back-wound quads are black; with two-sided lighting off the
+// back-wound quad shows the front colours.
+inline Stream scene_two_sided() {
+    Stream s;
+    s.name = "nv_two_sided";
+    surface_setup(s, 0x0);
+    clear(s, 0xFF202020u, 0, 0, kW - 1, kH - 1, 0xF0);
+    ff_identity(s);
+    for (int i = 0; i < 16; ++i) {
+        s.opf(0x0480 + 4 * i, (i % 5) == 0 ? 1.0f : 0.0f);      // model-view 0, inverse
+        s.opf(0x0580 + 4 * i, (i % 5) == 0 ? 1.0f : 0.0f);
+    }
+    s.op(0x03A0, 0x901);                    // front = counter-clockwise
+    s.op(0x0314, 1);                        // lighting
+    s.op(0x17C4, 1);                        // two-sided
+    s.op(0x0298, 1u << 4);                  // front diffuse from the vertex colour; back sources: material
+    s.opf(0x0A10, 0.05f); s.opf(0x0A14, 0.05f); s.opf(0x0A18, 0.05f);   // front scene ambient
+    s.opf(0x17A0, 0.1f); s.opf(0x17A4, 0.0f); s.opf(0x17A8, 0.2f);      // back scene ambient
+    s.op(0x03BC, 1);                        // light 0 infinite
+    s.opf(0x1000, 0.1f); s.opf(0x1004, 0.1f); s.opf(0x1008, 0.1f);      // front light ambient
+    s.opf(0x100C, 0.8f); s.opf(0x1010, 0.6f); s.opf(0x1014, 0.4f);      // front light diffuse
+    s.opf(0x0C00, 0.0f); s.opf(0x0C04, 0.1f); s.opf(0x0C08, 0.0f);      // back light ambient
+    s.opf(0x0C0C, 0.6f); s.opf(0x0C10, 0.2f); s.opf(0x0C14, 0.1f);      // back light diffuse
+    s.opf(0x1034, 0.0f); s.opf(0x1038, 0.0f); s.opf(0x103C, -1.0f);     // direction (towards the light)
+    combiner_final(s, 0x04, 0x14u << 8);   // out = v0
+    s.op(0x019C, 0x3000);
+    for (unsigned i = 0; i < 16; ++i) {
+        std::uint32_t f = 2;
+        if (i == 0) f = 2 | 4u << 4 | 32u << 8;
+        if (i == 2) f = 2 | 3u << 4 | 32u << 8;
+        if (i == 3) f = 0 | 4u << 4 | 32u << 8;
+        s.op(0x1760 + 4 * i, f);
+    }
+    // Normal (0, 0, 1) is turned away from the light for the front, towards it for the back.
+    auto quad = [&](float x0, float x1, float y0, float y1, bool back_wound, std::uint32_t at) {
+        const float px[4][2] = {{x0, y0}, {x1, y0}, {x1, y1}, {x0, y1}};   // clockwise on screen (y down): back
+        for (int k = 0; k < 4; ++k) {
+            const int j = back_wound ? k : 3 - k;
+            s.ram.putf(at + 32 * k + 0, px[j][0]);
+            s.ram.putf(at + 32 * k + 4, px[j][1]);
+            s.ram.putf(at + 32 * k + 8, 0);
+            s.ram.putf(at + 32 * k + 12, 1);
+            s.ram.putf(at + 32 * k + 16, 0);
+            s.ram.putf(at + 32 * k + 20, 0);
+            s.ram.putf(at + 32 * k + 24, 1);
+            s.ram.put32(at + 32 * k + 28, 0xFFFFFFFFu);
+        }
+        s.op(0x1720 + 0, at);
+        s.op(0x1720 + 8, at + 16);
+        s.op(0x1720 + 12, at + 28);
+        s.op(0x17FC, 8);
+        s.op(0x1810, 0 | 3u << 24);
+        s.op(0x17FC, 0);
+    };
+    quad(4, 12, 4, 20, true, 0x1000);       // back-wound, lit: back colours
+    quad(20, 28, 4, 20, false, 0x1100);     // front-wound, lit: front colours
+    s.op(0x0314, 0);
+    quad(36, 44, 4, 20, true, 0x1200);      // back-wound, unlit: black
+    quad(52, 60, 4, 20, false, 0x1300);     // front-wound, unlit: the vertex colour
+    s.op(0x0314, 1);
+    s.op(0x17C4, 0);
+    quad(4, 12, 28, 44, true, 0x1400);      // two-sided off: back-wound shows the front colours
+    s.op(0x17C4, 1);
+    s.op(0x012C, 0);
+    return s;
+}
+
 // --- ADR 0028: scenes for the GPU fixed-function vertex shader (also drawn by the CPU reference for the goldens) -----
 
 // Little-endian vertex-buffer writer into the fake RAM (unaligned on purpose where a layout says so).
@@ -862,7 +931,7 @@ inline Stream scene_dxt() {
 inline std::vector<Stream> all_scenes() {
     return {scene_clear(), scene_triangle(), scene_textured_quad(), scene_depth_stencil(), scene_cull_alpha(),
             scene_near_clip(), scene_palette(), scene_ff_fog_texgen(), scene_mip_yuv(), scene_rtt(), scene_ff_light(),
-            scene_ff_gpu_light(), scene_ff_gpu_texgen(), scene_dxt()};
+            scene_ff_gpu_light(), scene_ff_gpu_texgen(), scene_dxt(), scene_two_sided()};
 }
 
 // ADR 0028 option 4: random register-combiner configurations (1-8 stages, mux, dot products, every final-combiner
