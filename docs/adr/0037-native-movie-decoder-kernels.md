@@ -1,6 +1,6 @@
 # ADR 0037: Native kernels for the game's movie decoder, attached as hooks with the lifted code as fallback
 
-- Status: Proposed (2026-12-17); **awaiting review: not implemented**
+- Status: Accepted (2026-12-17) by the orchestrator under the founder's standing policy (take the recommended option); the founder's direction for the full version with the movie speedup was relayed by the main session. Implementation follows the gates below; default-on only after G1–G3.
 - Date: 2026-12-17
 - Deciders: founder (accepts); proposed by the movie-decode performance pass
 - Related: [MOVIE_DECODE.md](../perf/MOVIE_DECODE.md) (profile and measurements),
@@ -52,9 +52,9 @@ with margin. The lifted code pays costs that native code does not:
 6. **Opt-in frame skip** (a setting, off by default). This changes what the player sees, so it is acceptable only as
    a fallback setting. Not part of this decision.
 
-## Decision (proposed)
+## Decision
 
-Option 3, gated, and only after this ADR is reviewed:
+Option 3, gated:
 
 1. **Where the code lives.** The kernels live in `src/` (GPL-3.0-or-later), named by role (`ngb_mv_colour`,
    `ngb_mv_coeffs`, `ngb_mv_mc_*`, `ngb_mv_idct`). They are written from behaviour notes in our own words:
@@ -87,3 +87,8 @@ Option 3, gated, and only after this ADR is reviewed:
   [OPEN_QUESTIONS.md](../OPEN_QUESTIONS.md). Not legal advice; lawyer review owed for the "behaviour notes in our own
   words" process applied to a codec stage.
 - Until this is accepted and built, the player-side answer stays `[general] skip_intro` (off by default).
+
+
+## Review (2026-12-17, orchestrator)
+
+Reviewed: the four stages are standard MPEG-1 stages, written from the public standard and our own behaviour notes; the game's tables are read from guest memory at run time, so nothing game-derived is committed; the lifted functions stay as the fallback; G1–G3 gate default-on and G4 is owed to the console run. The clean-room aspect stays a working assumption (MOVIE-1; not legal advice, lawyer review owed).
