@@ -22,6 +22,23 @@ void ngb_boot_set_xbox_language(unsigned id);
 void ngb_boot_set_log_append(int append);
 int ngb_boot_relaunch_requested(void);
 
+// Ready gates (docs/perf/BOOT_TIME.md section 11, src/devices/ready_gate.hpp): the guest boot thread starts before the
+// renderer and the audio engine are up and waits (bounded, logged as "WAIT ready-gate ..." lines) at the first push-buffer
+// kick (gate 0, the renderer) and the first audio frame (gate 1, the audio engine). Arm both before the boot thread is
+// created; open each once its service is up (the renderer's tap installed, the voice tap set); mark it unavailable when
+// the service will not come (init failed, display failed): the guest then goes on without it. ngb_boot_request_stop
+// releases every gate that is still pending, so a user quit never leaves the guest waiting.
+enum { NGB_GATE_RENDERER = 0, NGB_GATE_AUDIO = 1 };
+void ngb_boot_gates_arm(void);
+// 1 when the guest was still waiting or had not reached the gate; 0 when it already gave up (timeout, quit), which means
+// the caller must not install the service any more.
+int ngb_boot_gate_open(int gate);
+void ngb_boot_gate_unavailable(int gate);
+// 0 never armed, 1 pending (the guest would wait at it), 2 ready, 3 unavailable (failed, quit or the guest gave up).
+int ngb_boot_gate_state(int gate);
+// Milliseconds the guest spent waiting at the gate (0: it never waited).
+long long ngb_boot_gate_waited_ms(int gate);
+
 // Pause hook for the settings overlay (M6, ADR 0002 section 3). ngb_boot_pause(1) asks the guest to stop at its next
 // service point, ngb_boot_pause(0) releases it; ngb_boot_parked() is 1 once the guest has really stopped. The gate is
 // ngb::overlay::PauseGate, served every 1/60 s of guest time by glue::ServiceTick (OVERLAY_MENU.md section 9, F1).

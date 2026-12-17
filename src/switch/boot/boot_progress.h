@@ -11,8 +11,10 @@
 // thread, never on the caller's (guest) thread. boot-stage.txt next to it holds one line, the current stage,
 // rewritten at every stage change.
 //
-// Stages are set in execution order on the console, which is not the enum order:
-//   Start -> Graphics (display, renderer) -> Audio -> Files (game-file check, archive open, XBE read)
+// Stages are set in execution order on the console, which is not the enum order. Since BOOT_TIME.md section 11 the
+// guest boot thread (Files, Kernel, GuestStart) runs in parallel with Graphics (display, renderer) and Audio, which
+// report through boot_progress_set_background and never move the stage back:
+//   Start -> Files (game-file check, archive open, XBE read) [Graphics, Audio in parallel]
 //   -> Kernel (kernel shim, scheduler, devices) -> GuestStart (entry thread started) -> FirstDraw (first guest flip)
 //   -> TitleFrame (kTitleFlips frames of real content presented) -> Done; Failed at any point.
 // No libnx types here: the same file builds in the host test (tests/boot/test_boot_progress.cpp).
@@ -24,6 +26,11 @@ enum class BootStage { Start, Files, Kernel, Graphics, Audio, GuestStart, FirstD
 
 // Thread-safe. Moves to stage s (timestamped), sets the detail and logs "STAGE <name> t=<ms> <detail>" (flush + fsync).
 void boot_progress_set(BootStage s, const char* detail);
+
+// For the services that now come up while the guest boots (display, renderer, audio; BOOT_TIME.md section 11): sets the
+// stage only while the boot is still in Start, Files, Graphics or Audio; once the guest is in Kernel or later the same
+// text is a tick instead, so the stage never goes back (the splash and the first-draw detection read it).
+void boot_progress_set_background(BootStage s, const char* detail);
 
 struct BootProgress {
     BootStage stage;

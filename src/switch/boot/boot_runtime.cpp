@@ -21,6 +21,7 @@
 #include "boot_runtime.h"
 #include "kernel.hpp"
 #include "pause.hpp"
+#include "ready_gate.hpp"
 #include "path_map.hpp"
 #include "wait_watch.hpp"
 #include "rt_boot.hpp"
@@ -93,7 +94,24 @@ void ngb_boot_set_pusher_thread_hook(void (*on_start)(void*), void* user) {
 
 void ngb_boot_set_xbox_language(unsigned id) { g_xbox_language = id; }
 
+namespace {
+ngb::dev::gate::Id gate_id(int g) { return g == NGB_GATE_AUDIO ? ngb::dev::gate::Id::Audio : ngb::dev::gate::Id::Gpu; }
+void gate_log(const char* line) { boot_progress_log_line(line); }
+}
+
+void ngb_boot_gates_arm(void) {
+    ngb::dev::gate::reset();
+    ngb::dev::gate::set_log(&gate_log);
+    ngb::dev::gate::arm(ngb::dev::gate::Id::Gpu);
+    ngb::dev::gate::arm(ngb::dev::gate::Id::Audio);
+}
+int ngb_boot_gate_open(int gate) { return ngb::dev::gate::open(gate_id(gate)) ? 1 : 0; }
+void ngb_boot_gate_unavailable(int gate) { ngb::dev::gate::fail(gate_id(gate)); }
+int ngb_boot_gate_state(int gate) { return static_cast<int>(ngb::dev::gate::state(gate_id(gate))); }
+long long ngb_boot_gate_waited_ms(int gate) { return ngb::dev::gate::waited_ms(gate_id(gate)); }
+
 void ngb_boot_request_stop(void) {
+    ngb::dev::gate::release_all();   // a guest waiting for a service that will not come is released first
     if (ngb::sched::Scheduler* s = ngb::sched::Scheduler::active()) s->request_stop();
 }
 

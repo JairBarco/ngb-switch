@@ -177,6 +177,8 @@ private:
     int64_t vp_last_ns_ = -1;
     uint64_t vp_frames_ = 0, vp_methods_ = 0, voices_on_ = 0, voices_ended_ = 0, notifies_ = 0, traps_ = 0;
     RamView ram_;
+    ApuVoiceTap* attached_tap_ = nullptr;   // the tap attach() was last called on
+    bool audio_gate_passed_ = false;
     Clock clock_;
     IrqSink* irq_ = nullptr;
     uint64_t notifier_writes_ = 0, pio_free_reads_ = 0, gp_commands_ = 0;
