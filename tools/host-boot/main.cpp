@@ -329,6 +329,7 @@ int main(int argc, char** argv) {
     // --frames-from-ms T: start that renderer only at guest time T (the run before it is several times faster; state
     // set before T is not seen, so the first frames after it can be incomplete). Local triage.
     int64_t frames_from_ms = 0;
+    std::string prewarm_from;  // --prewarm-from <recipes file>: pipeline recipes merged into the startup prewarm (local, game-derived)
     unsigned overlay_chord_frame = 0;  // --overlay-chord-frame K: hold Minus+R from presented frame K (overlay check)
     std::string frames_dir = std::string(std::getenv("HOME") ? std::getenv("HOME") : "") + "/ngb-local/host-boot/frames";
     for (int i = 1; i < argc; ++i) {
@@ -353,6 +354,7 @@ int main(int argc, char** argv) {
         else if (a == "--frames" && v) frames_every = static_cast<unsigned>(std::atoi(argv[++i]));
         else if (a == "--frames-from-ms" && v) frames_from_ms = std::atoll(argv[++i]);
         else if (a == "--overlay-chord-frame" && v) overlay_chord_frame = static_cast<unsigned>(std::atoi(argv[++i]));
+        else if (a == "--prewarm-from" && v) prewarm_from = argv[++i];
         else if (a == "--frames-dir" && v) frames_dir = argv[++i];
         else if (a == "--no-entry-checkpoints") o.entry_checkpoints = false;
         else if (a == "--perf-window-ms" && v) o.perf_window_ns = std::atoll(argv[++i]) * 1000000ll;
@@ -421,7 +423,7 @@ int main(int argc, char** argv) {
                                  "[--log <file>] [--no-fault-handler] [--crash-handler] [--dump va,...] "
                                  "[--frames N [--frames-dir <dir>] [--frames-from-ms T] [--overlay-chord-frame K]] [--sample-ms N] "
                                  "[--input-script <file>] [--timeline <file>] [--audio-wav <file>] [--audio-out] "
-                                 "[--audio-timeline <csv>] [--perf-window-ms N] [--pusher sync|async]\n", argv[0]);
+                                 "[--audio-timeline <csv>] [--perf-window-ms N] [--pusher sync|async] [--prewarm-from <recipes file>]\n", argv[0]);
             return 2;
         }
     }
@@ -458,6 +460,7 @@ int main(int argc, char** argv) {
         fo.every = frames_every;
         fo.flip_wait_ms = 50;
         fo.overlay_chord_frame = overlay_chord_frame;
+        fo.prewarm_from = prewarm_from;
         frames = ngb::pgraph::HostFrames::start(fo, &err);
         if (!frames) {
             std::fprintf(stderr, "--frames: %s\n", err.c_str());
@@ -549,7 +552,10 @@ int main(int argc, char** argv) {
     g_audio.finish();
     std::printf("%s\n", ngb::boot::format_report(r).c_str());
 #ifdef NGB_HOST_PGRAPH
-    if (frames_ready && frames) std::printf("%s\n", frames->summary().c_str());
+    if (frames_ready && frames) {
+        frames->finish();   // _Exit below skips destructors: stop the render thread and save the pipeline cache
+        std::printf("%s\n", frames->summary().c_str());
+    }
 #endif
     // A quick reboot into the same title (an empty launch path: XAPI rebooting itself after it set up a fresh cache
     // partition on first boot) starts this harness again with the same arguments, at most kMaxRelaunch times. The

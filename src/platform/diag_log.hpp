@@ -51,6 +51,16 @@ std::string format_crash_line(std::string_view reason, std::string_view pc_kind,
 // "hits=.. misses=.. hit_rate=0.xxx" (hit_rate 0 when there were no lookups).
 std::string format_hit_rate(uint64_t hits, uint64_t misses);
 
+// Specialised-pipeline counters (ADR 0028 amendment 3, Q-02): "PIPELINES recipes=.. skipped=.. prewarmed=.. prewarm_ms=..
+// ondemand=.. built=.. spec_draws=.. uber_draws=.. fallback_frames=..". `ondemand` is what the startup prewarm should drive down.
+struct PipelineCounters {
+    bool valid = false;
+    uint64_t recipes_loaded = 0, recipes_skipped = 0, prewarmed = 0, ondemand = 0, built = 0, spec_draws = 0, uber_draws = 0,
+             fallback_frames = 0;
+    double prewarm_ms = 0;
+};
+std::string format_pipeline_counters(const PipelineCounters& c);
+
 // Which session file to use in logs/ and which old ones to delete. `existing` are file names in the folder; only
 // "diag-NNN.txt" and "diag-NNN.old.txt" are looked at. The new session is one above the highest number; sessions at or
 // below (new - keep) are listed in `prune`.

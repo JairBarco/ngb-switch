@@ -20,6 +20,7 @@
 #include "../gfx/cache_fs.hpp"
 #include "../gfx/combiner_glsl.hpp"
 #include "../gfx/nv_renderer.hpp"
+#include "../gfx/pipeline_cache.hpp"
 
 #include <array>
 #include <atomic>
@@ -117,8 +118,26 @@ public:
     // use. open_pipeline_cache() calls it; an install-time or first-run prebuild calls it and wait_pipelines().
     // Returns the number queued.
     std::size_t prewarm_recipes();
+    // Startup prewarm (Q-02): open_pipeline_cache() loads the recipes and hands them to the worker most-used first, a
+    // bounded batch per presented frame (prewarm_tick(), called from snapshot()); on-demand compiles always go first. The
+    // limits bound count, estimated compile time and memory per frame; wait_pipelines()/prewarm_recipes() finish the
+    // rest at once. Runtime files, game-derived: never in the repository or the public package.
+    void set_prewarm_limits(const gfx::PrewarmLimits& l) { prewarm_.set_limits(l); }
+    // Merges a recipes file (recipes.bin format, NGBR) into the prewarm list and the cache's recipe set: how a future
+    // install step can ship a recipe list (host: --prewarm-from). A missing or corrupt file adds nothing.
+    std::size_t add_prewarm_recipes(gfx::FileSystem& fs, const std::string& path);
+    void prewarm_tick();   // one frame of the schedule
+    std::size_t prewarm_pending() const { return prewarm_.pending(); }
     struct PipelineStats {
         std::uint64_t spec_requested = 0, spec_built = 0, spec_failed = 0, prewarmed = 0;
+        std::uint64_t ondemand_compiles = 0;   // specialised pipelines a draw had to request (what prewarm drives down)
+        std::uint64_t recipes_skipped = 0;     // recipes dropped as corrupt or over the cap
+        std::uint64_t prewarm_released = 0;    // recipes handed to the worker so far
+        std::uint64_t prewarm_max_batch = 0;   // the largest batch released in one frame
+        std::uint64_t fallback_frames = 0;     // presented frames with at least one draw on the uber fallback
+        double prewarm_ms = 0;                 // worker compile time spent on prewarm
+        bool prewarm_timed_out = false;
+        const char* recipes_status = "none";   // recipes.bin: missing / ok / corrupt ...
         std::uint64_t spec_draws = 0, uber_draws = 0;   // draws on a specialised / the uber combiner pipeline
         std::uint64_t cache_hits = 0, cache_misses = 0;  // pipeline-cache hits per creation feedback (when available)
         double spec_compile_ms = 0, spec_compile_max_ms = 0;   // worker time per specialised pipeline
@@ -126,6 +145,8 @@ public:
         bool feedback = false;
     };
     PipelineStats pipeline_stats() const;
+    // A copy refreshed once per presented frame under a lock: safe to read from another thread (diagnostics).
+    PipelineStats pipeline_stats_published() const;
     void draw_ff(const gfx::NvSurface& s, const gfx::NvDrawState& st, const gfx::NvFfDraw& d) override;
     // Internal resolution and anisotropic filtering (F2). A scale change re-creates each render target at its next use
     // (its contents are lost: the title's next clear repaints it); an anisotropy change only selects other samplers.
@@ -281,7 +302,8 @@ private:
     std::thread worker_;
     std::mutex wmu_;
     std::condition_variable wcv_, widle_;
-    std::deque<SpecReq> wq_;
+    std::deque<SpecReq> wq_;      // on-demand requests: always built first
+    std::deque<SpecReq> wq_pre_;  // prewarm requests: built only while wq_ is empty
     std::vector<SpecDone> wdone_;
     std::atomic<bool> wdone_any_{false};
     bool wstop_ = false;
@@ -296,8 +318,23 @@ private:
     bool feedback_ = false;
     gfx::FileSystem* cache_fs_ = nullptr;
     std::string cache_dir_;
-    std::map<std::vector<std::uint8_t>, std::uint32_t> recipes_;   // serialised request -> first-seen order
-    std::vector<std::vector<std::uint8_t>> recipes_loaded_;
+    struct RecipeInfo {
+        std::uint32_t order = 0, uses = 0;   // first-seen order, draws that used it (accumulated across runs)
+    };
+    std::map<std::vector<std::uint8_t>, RecipeInfo> recipes_;   // serialised request -> info
+    std::map<PipeKey, RecipeInfo*> recipe_by_key_;              // requested pipelines (node-stable pointers)
+    RecipeInfo* last_use_ = nullptr;
+    PipeKey last_use_copy_{};
+    void note_use(const PipeKey& k);
+    gfx::PrewarmScheduler prewarm_;
+    std::chrono::steady_clock::time_point prewarm_t0_{};
+    bool prewarm_started_ = false;
+    std::size_t prewarm_inflight_ = 0;   // released to the worker, not yet drained
+    std::uint64_t uber_at_tick_ = 0;
+    std::size_t merge_recipes(gfx::BlobCache& store);
+    void release_prewarm(std::vector<gfx::PrewarmItem> items);
+    mutable std::mutex pub_mu_;
+    PipelineStats pub_;
     // Saving: the render thread hands the recipes to the worker (every 64 new pipelines or 60 s, at a flip), which
     // writes both files off the render thread (RENDERER.md §7.2 flush policy); close() saves synchronously.
     std::vector<std::vector<std::uint8_t>> save_recipes_;

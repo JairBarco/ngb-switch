@@ -88,6 +88,22 @@ TEST(crash_line_format) {
 TEST(hit_rate) {
     CHECK(format_hit_rate(0, 0) == "hits=0 misses=0 hit_rate=0.000");
     CHECK(format_hit_rate(75, 25) == "hits=75 misses=25 hit_rate=0.750");
+    {
+        PipelineCounters pc;
+        CHECK(format_pipeline_counters(pc).rfind("PIPELINES unavailable", 0) == 0);
+        pc.valid = true;
+        pc.recipes_loaded = 120;
+        pc.recipes_skipped = 2;
+        pc.prewarmed = 118;
+        pc.prewarm_ms = 2345.6;
+        pc.ondemand = 4;
+        pc.built = 122;
+        pc.spec_draws = 900;
+        pc.uber_draws = 12;
+        pc.fallback_frames = 3;
+        CHECK(format_pipeline_counters(pc) == "PIPELINES recipes=120 skipped=2 prewarmed=118 prewarm_ms=2345.6 ondemand=4 "
+                                              "built=122 spec_draws=900 uber_draws=12 fallback_frames=3");
+    }
 }
 
 TEST(session_naming_and_pruning) {

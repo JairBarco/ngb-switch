@@ -173,6 +173,54 @@ private:
 constexpr std::size_t kStaleGuardMinItems = 8;
 constexpr double kStaleGuardAvgMs = 20.0;
 
+
+// ---- Startup prewarm schedule (Q-02) ---------------------------------------------------------------------
+// The recipes a title needed in earlier runs are rebuilt on the existing async worker at startup, most-used first,
+// without ever blocking the guest or the presenter: each presented frame releases a bounded number of them to the
+// worker (a count per frame, an estimated compile-time budget per frame, a cap on what is in flight), so the work
+// resumes across frames; a total wall-clock cap and a recipe cap bound time and memory. Pure logic (no Vulkan).
+struct PrewarmLimits {
+    std::size_t max_per_frame = 4;     // recipes released to the worker per frame
+    double budget_ms = 12.0;           // estimated worker compile time released per frame (avg ms x count)
+    std::size_t max_inflight = 8;      // recipes queued or compiling on the worker at once
+    std::size_t max_recipes = 8192;    // recipes kept in memory for prewarm (the rest is dropped)
+    double max_total_ms = 120000.0;    // wall clock since the first frame; after it the remaining recipes are dropped
+};
+struct PrewarmItem {
+    std::vector<std::uint8_t> bytes;   // the recipe's request bytes (game-derived: runtime only)
+    std::uint32_t uses = 0;            // draws that used it in earlier runs (accumulated)
+    std::uint32_t order = 0;           // first-seen order, the tie break
+};
+class PrewarmScheduler {
+public:
+    explicit PrewarmScheduler(PrewarmLimits l = PrewarmLimits()) : lim_(l) {}
+    void set_limits(const PrewarmLimits& l) { lim_ = l; }
+    const PrewarmLimits& limits() const { return lim_; }
+    // Adds recipes (most used first, then first seen); the unreleased ones stay sorted. Returns how many were kept
+    // (the recipe cap drops the least used).
+    std::size_t add(std::vector<PrewarmItem> items);
+    // One frame. avg_ms: mean worker compile time so far (0 before any), inflight: recipes queued or compiling,
+    // elapsed_ms: wall clock since the prewarm began. Returns the recipes to hand to the worker (at least one when
+    // nothing is in flight, so progress is always made).
+    std::vector<PrewarmItem> tick(double avg_ms, std::size_t inflight, double elapsed_ms);
+    std::vector<PrewarmItem> release_all();   // install-time prebuild, tests: no per-frame bound
+    std::size_t pending() const { return items_.size() - next_; }
+    std::size_t dropped() const { return dropped_; }
+    bool timed_out() const { return timed_out_; }
+    bool done() const { return next_ >= items_.size(); }
+private:
+    PrewarmLimits lim_;
+    std::vector<PrewarmItem> items_;   // [next_, end) unreleased, most used first
+    std::size_t next_ = 0, dropped_ = 0;
+    bool timed_out_ = false;
+};
+
+// Recipe record = request bytes + u32 use count (little endian). Old records (no count) read as 0 uses; a record of any
+// other length is corrupt.
+std::vector<std::uint8_t> recipe_with_uses(const std::vector<std::uint8_t>& req, std::uint32_t uses);
+bool split_recipe_uses(const std::vector<std::uint8_t>& rec, std::size_t req_bytes, std::vector<std::uint8_t>* req,
+                       std::uint32_t* uses);
+
 // Removes every epoch directory under root except `keep` (after a successful prewarm). Returns dirs removed.
 std::size_t prune_old_epochs(FileSystem& fs, const std::string& root, const std::string& keep);
 

@@ -7,6 +7,7 @@
 #include "../../src/gfx/pipeline_cache.hpp"
 #include "test_util.hpp"
 
+#include <algorithm>
 #include <cstdlib>
 #include <cstring>
 #include <string>
@@ -460,6 +461,91 @@ TEST(prune_old_epochs_in_memory) {
     CHECK(!fs.exists("/r/" + a + "/modules.bin"));
     CHECK(fs.exists("/r/" + b + "/modules.bin"));
     CHECK(fs.exists("/r/settings.toml"));
+}
+
+static std::vector<PrewarmItem> synth_items(std::size_t n) {
+    std::vector<PrewarmItem> v;
+    for (std::size_t i = 0; i < n; ++i) {
+        PrewarmItem it;
+        it.bytes = blob(8, static_cast<std::uint8_t>(i));
+        it.uses = static_cast<std::uint32_t>((i * 5) % 9);
+        it.order = static_cast<std::uint32_t>(i);
+        v.push_back(it);
+    }
+    return v;
+}
+
+TEST(prewarm_scheduler_order_and_bounds) {
+    PrewarmLimits lim;
+    lim.max_per_frame = 4;
+    lim.budget_ms = 12;
+    lim.max_inflight = 8;
+    PrewarmScheduler sc(lim);
+    CHECK_EQ(sc.add(synth_items(50)), 50u);
+    // Most used first, ties in first-seen order.
+    std::vector<PrewarmItem> all;
+    std::size_t frames = 0, max_batch = 0;
+    while (!sc.done()) {
+        auto b = sc.tick(0.0, 0, 0.0);   // unknown compile time: the count bound applies
+        CHECK(!b.empty());
+        max_batch = std::max(max_batch, b.size());
+        for (auto& i : b) all.push_back(i);
+        ++frames;
+    }
+    CHECK_EQ(all.size(), 50u);
+    CHECK(max_batch <= 4);
+    CHECK(frames >= 13);   // resumed across frames
+    for (std::size_t i = 1; i < all.size(); ++i)
+        CHECK(all[i - 1].uses > all[i].uses || (all[i - 1].uses == all[i].uses && all[i - 1].order < all[i].order));
+    // Time bound: 5 ms per compile and a 12 ms budget release 2 per frame (10 ms estimated; a third would be 15).
+    PrewarmScheduler t(lim);
+    t.add(synth_items(20));
+    CHECK_EQ(t.tick(5.0, 0, 0).size(), 2u);
+    // Slow compiles (50 ms each) still make progress: one per frame when nothing is in flight.
+    CHECK_EQ(t.tick(50.0, 0, 0).size(), 1u);
+    // In-flight cap: 8 in flight release nothing, 6 release 2, and an empty worker always gets one.
+    CHECK_EQ(t.tick(0.0, 8, 0).size(), 0u);
+    CHECK_EQ(t.tick(0.0, 6, 0).size(), 2u);
+    lim.max_inflight = 0;
+    PrewarmScheduler z(lim);
+    z.add(synth_items(3));
+    CHECK_EQ(z.tick(0.0, 0, 0).size(), 1u);
+}
+
+TEST(prewarm_scheduler_memory_and_total_time_caps) {
+    PrewarmLimits lim;
+    lim.max_recipes = 10;
+    lim.max_total_ms = 1000;
+    PrewarmScheduler sc(lim);
+    sc.add(synth_items(30));
+    CHECK_EQ(sc.pending(), 10u);
+    CHECK_EQ(sc.dropped(), 20u);
+    // The kept ones are the most used.
+    auto first = sc.tick(0.0, 0, 0.0);
+    CHECK(first[0].uses == 8);
+    // Past the wall-clock cap the rest is dropped, never released.
+    CHECK(sc.tick(0.0, 0, 1000.5).empty());
+    CHECK(sc.timed_out());
+    CHECK(sc.done());
+    CHECK_EQ(sc.dropped(), 20u + 10u - first.size());
+    // release_all (install-time prebuild) ignores the per-frame bounds.
+    PrewarmScheduler r;
+    r.add(synth_items(40));
+    CHECK_EQ(r.release_all().size(), 40u);
+}
+
+TEST(recipe_use_count_record) {
+    const auto req = blob(20, 3);
+    const auto rec = recipe_with_uses(req, 0x01020304u);
+    std::vector<std::uint8_t> r2;
+    std::uint32_t u = 0;
+    CHECK(split_recipe_uses(rec, 20, &r2, &u));
+    CHECK(r2 == req);
+    CHECK_EQ(u, 0x01020304u);
+    CHECK(split_recipe_uses(req, 20, &r2, &u));   // an old record without a count
+    CHECK_EQ(u, 0u);
+    CHECK(!split_recipe_uses(blob(21, 1), 20, &r2, &u));
+    CHECK(!split_recipe_uses(blob(5, 1), 20, &r2, &u));
 }
 
 TEST_MAIN("pipeline_cache")

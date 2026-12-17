@@ -99,3 +99,43 @@ synthetic goldens as the oracle; every Kelvin stream runs on both paths in the V
 - **Measured:** see the PR. Cache hits come from VK_EXT_pipeline_creation_feedback where the driver reports them
   (MoltenVK reports none; its warm compiles are about 2.6x faster).
 - Console: **not run** (unverified): NXVK spec-constant support and compile times are to be measured there.
+
+## Amendment 3: startup prewarm of the disk recipes (Q-02, 2026-12-16, standing policy)
+
+- **What:** `open_pipeline_cache()` loads `recipes.bin` and hands the recipes to the existing compile worker at startup,
+  most used first, a bounded batch per presented frame. Nothing new runs on the guest or the presenter thread: the worker
+  is the one from amendment 2, and `snapshot()` (the render thread's per-frame hook) only releases the next batch.
+- **Use counter:** each recipe record is the request bytes plus a little-endian `u32` draw count (the record key is still
+  the hash of the request bytes only, so the count updates in place). The count is bumped per draw on the specialised path
+  (one cached-key compare, a map lookup on a change), saturates, and accumulates across runs. Old records without a count
+  read as 0; any other length, or impossible field values, is a corrupt record and is skipped and counted.
+- **Order:** uses descending, ties in first-seen order (`gfx::PrewarmScheduler`, pure logic in `src/gfx/pipeline_cache.*`).
+- **Bounds (defaults, `gfx::PrewarmLimits`):** 4 recipes released per frame; at most 12 ms of estimated worker compile time
+  released per frame (mean prewarm compile ms so far times the batch, at least one when the worker is idle so slow
+  drivers still progress); 8 recipes in flight; 8192 recipes kept in memory (the least used are dropped); 120 s wall clock
+  from the first frame, after which the remainder is dropped. On-demand compiles use a separate queue the worker always
+  serves first, so a draw never waits behind prewarm. `wait_pipelines()` / `prewarm_recipes()` finish everything at once
+  (tests, an install-time prebuild).
+- **Fresh install:** no cache means no recipes, so prewarm does nothing and the first run compiles on demand as before
+  (the uber fallback hides it). Optional input: `--prewarm-from <recipes file>` (host-boot; `NGB_PGRAPH_PREWARM_FROM`; the
+  `recipes.bin` format) merges a recipe list into the prewarm list and into the cache's recipe set. A missing or corrupt
+  list adds nothing. **Recipes are derived from the game's draw state, so they are game-derived like `recipes.bin` itself:
+  never committed to the repository, never in the public package or a release, never uploaded.** A future install step
+  would produce the list on the player's own device from their own run; this repository ships no list.
+- **Counters (diag log, `logs/diag-NNN.txt`, in each `==` block):** `PIPELINES recipes=<loaded> skipped=<bad>
+  prewarmed=<built by prewarm> prewarm_ms=<worker compile ms> ondemand=<specialised pipelines a draw had to request>
+  built=<all> spec_draws uber_draws fallback_frames=<frames with at least one draw on the uber fallback>`. `ondemand` and
+  `fallback_frames` are what prewarm should drive down. The host summary line carries the same plus the loader status.
+- **Tests (synthetic):** `PrewarmScheduler` order, per-frame count, time and in-flight bounds, recipe cap and total-time
+  cap; the record format; on the renderer, a recipe list built from the scenes' saved recipes with three bad records
+  (prewarm compiles them all, at most 2 per frame, bad ones skipped, no on-demand compile or uber draw afterwards), a
+  corrupt list skipped, a cold run versus a warm run (28 vs 0 on-demand compiles, no uber draws), and the existing
+  damaged-cache cases.
+- **Measured (local host harness, Apple M1/MoltenVK, Chapter 1 menu to gameplay, 285 s guest time, counts only):** cold
+  cache vs second and third runs on the same cache directory. Cold: 100 specialised pipelines, **100 on-demand
+  compiles**, 837 draws on the uber fallback, 26 frames with a fallback draw. Warm: 100 recipes loaded, 99 prewarmed
+  (66 ms of worker compile time, at most 4 released per frame), **1 on-demand compile**, 1 uber draw, 1 fallback frame
+  (the third run is the same). Render-thread busy time per flip over 33 ms: 60 cold, 57-58 warm (those frames are not
+  pipeline compiles, so the other hitches are untouched). The host exit now saves the cache (`HostFrames::finish()`),
+  because `_Exit` skipped the final save and the last recipes were lost between runs.
+- Console: **not run** (unverified); the bounds are defaults to tune there.

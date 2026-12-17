@@ -530,7 +530,13 @@ void VkNvRenderer::close() {
     spec_ids_.clear();
     spec_words_.clear();
     spec_id_ = 0;
+    wq_pre_.clear();
     recipes_.clear();
+    recipe_by_key_.clear();
+    last_use_ = nullptr;
+    prewarm_ = gfx::PrewarmScheduler(prewarm_.limits());
+    prewarm_started_ = false;
+    prewarm_inflight_ = 0;
     cache_fs_ = nullptr;
     dpool_ = VK_NULL_HANDLE;
     pl_ = VK_NULL_HANDLE;
@@ -1236,6 +1242,7 @@ void VkNvRenderer::stop_worker() {
         std::lock_guard<std::mutex> g(wmu_);
         wstop_ = true;
         wq_.clear();
+        wq_pre_.clear();
     }
     wcv_.notify_all();
     worker_.join();
@@ -1249,7 +1256,7 @@ void VkNvRenderer::worker_main() {
         SpecReq q;
         {
             std::unique_lock<std::mutex> g(wmu_);
-            wcv_.wait(g, [&] { return wstop_ || !wq_.empty() || save_pending_; });
+            wcv_.wait(g, [&] { return wstop_ || !wq_.empty() || !wq_pre_.empty() || save_pending_; });
             if (wstop_) return;
             if (save_pending_) {
                 std::vector<std::vector<std::uint8_t>> r;
@@ -1263,8 +1270,10 @@ void VkNvRenderer::worker_main() {
                 widle_.notify_all();
                 continue;
             }
-            q = wq_.front();
-            wq_.pop_front();
+            // On-demand compiles first: a draw is waiting on them; prewarm only fills the gaps.
+            std::deque<SpecReq>& src = wq_.empty() ? wq_pre_ : wq_;
+            q = src.front();
+            src.pop_front();
             ++wbusy_;
         }
         SpecDone d;
@@ -1290,10 +1299,15 @@ void VkNvRenderer::request(const PipeKey& k, const gfx::SpecConstants& spec, boo
     q.prewarm = prewarm;
     if (!q.rp) return;
     ++pstats_.spec_requested;
-    if (cache_fs_ && !prewarm) recipes_.emplace(encode_req(k, spec), static_cast<std::uint32_t>(recipes_.size()));
+    if (!prewarm) ++pstats_.ondemand_compiles;
+    if (cache_fs_) {
+        auto ins = recipes_.emplace(encode_req(k, spec), RecipeInfo{static_cast<std::uint32_t>(recipes_.size()), 0});
+        recipe_by_key_[k] = &ins.first->second;
+    }
     if (spec_mode_ == SpecPipelines::Sync || !worker_.joinable()) {
         SpecDone d;
         d.key = k;
+        d.prewarm = prewarm;
         d.pipe = build_pipeline(k, q.rp, spec.data(), &d.ms, &d.hit);
         std::lock_guard<std::mutex> g(wmu_);
         wdone_.push_back(d);
@@ -1302,7 +1316,7 @@ void VkNvRenderer::request(const PipeKey& k, const gfx::SpecConstants& spec, boo
     }
     {
         std::lock_guard<std::mutex> g(wmu_);
-        wq_.push_back(q);
+        (prewarm ? wq_pre_ : wq_).push_back(q);
     }
     wcv_.notify_one();
 }
@@ -1316,6 +1330,7 @@ void VkNvRenderer::drain_done() {
         wdone_any_.store(false, std::memory_order_relaxed);
     }
     for (const SpecDone& d : done) {
+        if (d.prewarm && prewarm_inflight_ > 0) --prewarm_inflight_;
         if (!d.pipe) {
             ++pstats_.spec_failed;   // stays requested: the uber pipeline keeps drawing it
             continue;
@@ -1325,7 +1340,10 @@ void VkNvRenderer::drain_done() {
             continue;
         }
         ++pstats_.spec_built;
-        if (d.prewarm) ++pstats_.prewarmed;
+        if (d.prewarm) {
+            ++pstats_.prewarmed;
+            pstats_.prewarm_ms += d.ms;
+        }
         pstats_.spec_compile_ms += d.ms;
         pstats_.spec_compile_max_ms = std::max(pstats_.spec_compile_max_ms, d.ms);
         if (d.hit > 0) ++pstats_.cache_hits;
@@ -1334,9 +1352,10 @@ void VkNvRenderer::drain_done() {
 }
 
 void VkNvRenderer::wait_pipelines() {
+    if (!prewarm_.done()) prewarm_recipes();   // "wait for everything" includes the rest of the prewarm
     {
         std::unique_lock<std::mutex> g(wmu_);
-        widle_.wait(g, [&] { return wq_.empty() && wbusy_ == 0 && !save_pending_; });
+        widle_.wait(g, [&] { return wq_.empty() && wq_pre_.empty() && wbusy_ == 0 && !save_pending_; });
     }
     drain_done();
 }
@@ -1387,6 +1406,7 @@ bool VkNvRenderer::decode_req(const std::vector<std::uint8_t>& b, PipeKey* k, gf
 }
 
 namespace {
+constexpr std::size_t kReqBytes = 4 * 9 + 8 + 4 * gfx::kSpecConstants;
 gfx::Key128 blob_key() { return gfx::key128("vk-pipeline-cache", 17); }
 }  // namespace
 
@@ -1438,41 +1458,132 @@ bool VkNvRenderer::open_pipeline_cache(gfx::FileSystem& fs, const std::string& r
             pstats_.cache_loaded_bytes = blob->size();
         }
     }
-    // L3: recipes of the specialised pipelines earlier runs needed.
+    // L3: recipes of the specialised pipelines earlier runs needed. A missing or corrupt file adds nothing (a damaged
+    // one is quarantined by BlobCache::load); a record of the wrong size or with impossible values is skipped.
     gfx::BlobCache l3(fs, gfx::join_path(dir, gfx::file_name_of(gfx::CacheKind::Recipes)), gfx::CacheKind::Recipes,
                       gfx::kCacheReadCap);
-    l3.load();
-    recipes_loaded_.clear();
-    for (const gfx::Key128& key : l3.keys_lru_first())
-        if (const auto* r = l3.peek(key)) recipes_loaded_.push_back(*r);
-    pstats_.recipes_loaded = recipes_loaded_.size();
-    for (const auto& r : recipes_loaded_) recipes_.emplace(r, static_cast<std::uint32_t>(recipes_.size()));
-    prewarm_recipes();
+    const gfx::LoadReport lr = l3.load();
+    pstats_.recipes_status = gfx::to_string(lr.status);
+    prewarm_ = gfx::PrewarmScheduler(prewarm_.limits());
+    prewarm_started_ = false;
+    prewarm_inflight_ = 0;
+    merge_recipes(l3);
+    if (spec_mode_ != SpecPipelines::Off) prewarm_tick();   // start now: the first batch is on the worker before frame 1
     return true;
 }
 
-std::size_t VkNvRenderer::prewarm_recipes() {
-    if (!ok_ || spec_mode_ == SpecPipelines::Off) return 0;
-    std::size_t n = 0;
-    for (const auto& r : recipes_loaded_) {
+// Takes the records of a recipes store into recipes_ and the prewarm list; skips bad ones.
+std::size_t VkNvRenderer::merge_recipes(gfx::BlobCache& store) {
+    std::vector<gfx::PrewarmItem> items;
+    for (const gfx::Key128& key : store.keys_lru_first()) {
+        const auto* rec = store.peek(key);
+        if (!rec) continue;
+        std::vector<std::uint8_t> req;
+        std::uint32_t uses = 0;
         PipeKey k;
         gfx::SpecConstants spec;
-        if (!decode_req(r, &k, &spec)) continue;
-        std::get<9>(k) = spec_id_of(spec);
-        const std::size_t before = pstats_.spec_requested;
-        request(k, spec, true);
-        n += pstats_.spec_requested - before;
+        if (!gfx::split_recipe_uses(*rec, kReqBytes, &req, &uses) || !decode_req(req, &k, &spec)) {
+            ++pstats_.recipes_skipped;
+            continue;
+        }
+        auto ins = recipes_.emplace(req, RecipeInfo{static_cast<std::uint32_t>(recipes_.size()), uses});
+        if (!ins.second) continue;   // already known (a recipes file merged twice)
+        gfx::PrewarmItem it;
+        it.bytes = std::move(req);
+        it.uses = uses;
+        it.order = ins.first->second.order;
+        items.push_back(std::move(it));
     }
+    const std::size_t n = items.size();
+    pstats_.recipes_loaded += n;
+    const std::size_t kept = prewarm_.add(std::move(items));
+    pstats_.recipes_skipped += n - kept;
+    return kept;
+}
+
+std::size_t VkNvRenderer::add_prewarm_recipes(gfx::FileSystem& fs, const std::string& path) {
+    if (!ok_) return 0;
+    gfx::BlobCache store(fs, path, gfx::CacheKind::Recipes, gfx::kCacheReadCap);
+    const gfx::LoadReport lr = store.load();
+    if (lr.status != gfx::LoadReport::Status::Ok) {
+        ++pstats_.recipes_skipped;   // a bad recipe list is skipped as a whole
+        return 0;
+    }
+    const std::size_t n = merge_recipes(store);
+    if (spec_mode_ != SpecPipelines::Off) prewarm_tick();
     return n;
 }
 
+void VkNvRenderer::release_prewarm(std::vector<gfx::PrewarmItem> items) {
+    if (items.empty()) return;
+    pstats_.prewarm_max_batch = std::max<std::uint64_t>(pstats_.prewarm_max_batch, items.size());
+    for (const gfx::PrewarmItem& it : items) {
+        PipeKey k;
+        gfx::SpecConstants spec;
+        if (!decode_req(it.bytes, &k, &spec)) continue;
+        std::get<9>(k) = spec_id_of(spec);
+        const std::size_t before = pstats_.spec_requested;
+        request(k, spec, true);
+        if (pstats_.spec_requested != before) {
+            ++pstats_.prewarm_released;
+            if (worker_.joinable() && spec_mode_ != SpecPipelines::Sync) ++prewarm_inflight_;
+        }
+    }
+}
+
+// One presented frame of the prewarm schedule (render thread, from snapshot()).
+void VkNvRenderer::prewarm_tick() {
+    if (!ok_) return;
+    drain_done();
+    if (!prewarm_.done()) {
+        const auto now = std::chrono::steady_clock::now();
+        if (!prewarm_started_) {
+            prewarm_started_ = true;
+            prewarm_t0_ = now;
+        }
+        const double elapsed = std::chrono::duration<double, std::milli>(now - prewarm_t0_).count();
+        const double avg = pstats_.prewarmed ? pstats_.prewarm_ms / static_cast<double>(pstats_.prewarmed) : 0.0;
+        release_prewarm(prewarm_.tick(avg, prewarm_inflight_, elapsed));
+        pstats_.prewarm_timed_out = prewarm_.timed_out();
+    }
+    if (pstats_.uber_draws != uber_at_tick_) ++pstats_.fallback_frames;
+    uber_at_tick_ = pstats_.uber_draws;
+    std::lock_guard<std::mutex> g(pub_mu_);
+    pub_ = pstats_;
+}
+
+VkNvRenderer::PipelineStats VkNvRenderer::pipeline_stats_published() const {
+    std::lock_guard<std::mutex> g(pub_mu_);
+    return pub_;
+}
+
+void VkNvRenderer::note_use(const PipeKey& k) {
+    if (last_use_ && last_use_copy_ == k) {
+        if (last_use_->uses != UINT32_MAX) ++last_use_->uses;
+        return;
+    }
+    auto it = recipe_by_key_.find(k);
+    if (it == recipe_by_key_.end()) return;
+    last_use_ = it->second;
+    last_use_copy_ = k;
+    if (last_use_->uses != UINT32_MAX) ++last_use_->uses;
+}
+
+// Everything still pending goes to the worker now (install-time prebuild, tests); returns the number queued.
+std::size_t VkNvRenderer::prewarm_recipes() {
+    if (!ok_ || spec_mode_ == SpecPipelines::Off) return 0;
+    const std::uint64_t before = pstats_.prewarm_released;
+    release_prewarm(prewarm_.release_all());
+    return static_cast<std::size_t>(pstats_.prewarm_released - before);
+}
+
 std::vector<std::vector<std::uint8_t>> VkNvRenderer::ordered_recipes() const {
-    std::vector<std::pair<std::uint32_t, const std::vector<std::uint8_t>*>> order;
-    for (const auto& r : recipes_) order.emplace_back(r.second, &r.first);
-    std::sort(order.begin(), order.end());
+    std::vector<std::pair<std::uint32_t, const std::pair<const std::vector<std::uint8_t>, RecipeInfo>*>> order;
+    for (const auto& r : recipes_) order.emplace_back(r.second.order, &r);
+    std::sort(order.begin(), order.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
     std::vector<std::vector<std::uint8_t>> out;
     out.reserve(order.size());
-    for (const auto& o : order) out.push_back(*o.second);
+    for (const auto& o : order) out.push_back(gfx::recipe_with_uses(o.second->first, o.second->second.uses));
     return out;
 }
 
@@ -1492,7 +1603,7 @@ std::uint64_t VkNvRenderer::write_cache(const std::vector<std::vector<std::uint8
     bool ok = l2.flush();
     gfx::BlobCache l3(*cache_fs_, gfx::join_path(cache_dir_, gfx::file_name_of(gfx::CacheKind::Recipes)),
                       gfx::CacheKind::Recipes, gfx::kCacheReadCap);
-    for (const auto& r : recipes) l3.put(gfx::key128(r.data(), r.size()), r);
+    for (const auto& r : recipes) l3.put(gfx::key128(r.data(), kReqBytes), r);   // keyed by the request, not its count
     ok = l3.flush() && ok;
     return ok ? size : 0;
 }
@@ -1869,9 +1980,9 @@ void VkNvRenderer::draw_internal(const NvSurface& s, const NvDrawState& st, cons
     // while the worker compiles it (ADR 0028 option 4).
     gfx::pack_uber_state(st.combiner, st.fog_color, &words_);
     VkPipeline pipe = VK_NULL_HANDLE;
+    PipeKey sk = key;
     if (spec_mode_ != SpecPipelines::Off) {
         drain_done();
-        PipeKey sk = key;
         std::get<9>(sk) = spec_id(words_);
         auto it = pipes_.find(sk);
         if (it == pipes_.end()) {
@@ -1881,6 +1992,7 @@ void VkNvRenderer::draw_internal(const NvSurface& s, const NvDrawState& st, cons
         }
         if (it != pipes_.end()) pipe = it->second;
     }
+    if (cache_fs_ && spec_mode_ != SpecPipelines::Off) note_use(sk);
     if (pipe) ++pstats_.spec_draws;
     else ++pstats_.uber_draws;
     if (!pipe) pipe = pipeline(key);
@@ -2102,7 +2214,7 @@ bool VkNvRenderer::snapshot(const NvSurface& s, GpuFrame* out, VkImage avoid) {
     }
     evict_targets();
     if (!resolve(s)) return false;
-    drain_done();
+    prewarm_tick();
     maybe_save();
     auto it = targets_.find(skey(s.color_offset, s.w, s.h));
     if (it == targets_.end()) return false;

@@ -668,6 +668,21 @@ int main(int argc, char** argv) {
         } else {
             diag_note("GPU texture counters unavailable (CPU renderer or none sampled yet)");
         }
+        {
+            const boot::GameFrames::PipeCounters pc = frames.pipe_counters();
+            platform::PipelineCounters d;
+            d.valid = pc.valid;
+            d.recipes_loaded = pc.recipes_loaded;
+            d.recipes_skipped = pc.recipes_skipped;
+            d.prewarmed = pc.prewarmed;
+            d.prewarm_ms = pc.prewarm_ms;
+            d.ondemand = pc.ondemand;
+            d.built = pc.built;
+            d.spec_draws = pc.spec_draws;
+            d.uber_draws = pc.uber_draws;
+            d.fallback_frames = pc.fallback_frames;
+            diag_note(platform::format_pipeline_counters(d));
+        }
         char io[512] = {};
         diag_note(ngb_boot_io_summary(io, sizeof io) ? std::string("IO ") + io : std::string("IO not counted yet"));
         const std::string f = frame_stats.format();

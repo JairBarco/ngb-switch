@@ -9,7 +9,9 @@
 #include "../../src/pgraph/vk_loader.hpp"
 #include "../../src/pgraph/vk_renderer.hpp"
 
+#include <chrono>
 #include <cstdio>
+#include <thread>
 
 using namespace ngb::gfx;
 
@@ -172,7 +174,8 @@ int main() {
         }
         const auto w1 = c2.pipeline_stats();
         ok = ok && w0.recipes_loaded == built && w0.prewarmed == built &&
-             w1.spec_requested == w0.spec_requested && w1.uber_draws == 0;
+             w1.spec_requested == w0.spec_requested && w1.uber_draws == 0 && w1.ondemand_compiles == 0 &&
+             w1.fallback_frames == 0;
         // The blob's contents (lavapipe keeps none) and cache hits (creation feedback) are driver-dependent: printed,
         // not required.
         std::printf("  pipeline cache on disk: %s (recipes %llu, prewarmed %llu, blob %llu bytes, cache hits %llu%s, "
@@ -181,6 +184,83 @@ int main() {
                     (unsigned long long)w0.cache_loaded_bytes, (unsigned long long)w0.cache_hits,
                     w0.feedback ? "" : ", no creation feedback", cold_ms, w0.spec_compile_ms);
         if (!ok) ++failed;
+        std::printf("  prewarm A/B (synthetic scenes): cold run %llu on-demand compiles, warm run %llu (uber draws 0, prewarm %.1f ms)\n",
+                    (unsigned long long)built, (unsigned long long)w1.ondemand_compiles, w0.prewarm_ms);
+        // Prewarm schedule (Q-02): synthetic recipe files built from the recipes the scenes saved. Most-used first, a bounded
+        // batch per frame, bad records and bad files skipped, on-demand compiles of a prewarmed pipeline gone.
+        {
+            std::vector<std::vector<std::uint8_t>> good;   // request bytes of the saved recipes
+            std::size_t req_bytes = 0;
+            for (const std::string& e : fs.list_dir("cache/pipelines")) {
+                ngb::gfx::BlobCache st(fs, "cache/pipelines/" + e + "/recipes.bin", ngb::gfx::CacheKind::Recipes, 1u << 28);
+                if (st.load().status != ngb::gfx::LoadReport::Status::Ok) continue;
+                std::uint32_t uses_seen = 0;
+                for (const auto& k : st.keys_lru_first()) {
+                    const auto* r = st.peek(k);
+                    std::vector<std::uint8_t> req;
+                    std::uint32_t u = 0;
+                    req_bytes = r->size() - 4;
+                    if (ngb::gfx::split_recipe_uses(*r, req_bytes, &req, &u)) { good.push_back(req); uses_seen += u; }
+                }
+                ok = ok && uses_seen > 0;   // the cold run counted draws per recipe
+            }
+            std::vector<std::pair<ngb::gfx::Key128, std::vector<std::uint8_t>>> recs;
+            for (std::size_t i = 0; i < good.size(); ++i) {
+                auto rec = ngb::gfx::recipe_with_uses(good[i], static_cast<std::uint32_t>(i * 3 % 7));
+                recs.emplace_back(ngb::gfx::key128(good[i].data(), good[i].size()), rec);
+            }
+            const std::size_t nbad = 3;
+            std::vector<std::uint8_t> shortrec(req_bytes / 2, 7), junk(req_bytes, 0xFF), longrec(req_bytes + 9, 1);
+            recs.emplace_back(ngb::gfx::key128("bad1", 4), shortrec);
+            recs.emplace_back(ngb::gfx::key128("bad2", 4), junk);
+            recs.emplace_back(ngb::gfx::key128("bad3", 4), longrec);
+            fs.write_file("ship/recipes.bin", ngb::gfx::encode_cache_file(ngb::gfx::CacheKind::Recipes, recs));
+            ngb::gfx::PrewarmLimits lim;
+            lim.max_per_frame = 2;
+            lim.max_inflight = 3;
+            lim.budget_ms = 1e9;
+            ngb::pgraph::VkNvRenderer p;
+            bool pok = !good.empty() && p.open(gipa);
+            p.set_prewarm_limits(lim);
+            pok = pok && p.add_prewarm_recipes(fs, "ship/recipes.bin") == good.size();
+            std::uint64_t frames = 0, prev = p.pipeline_stats().prewarm_released, max_step = 0;
+            while (pok && p.prewarm_pending() > 0 && frames < 10000) {
+                p.prewarm_tick();
+                const auto st = p.pipeline_stats();
+                max_step = std::max(max_step, st.prewarm_released - prev);
+                prev = st.prewarm_released;
+                ++frames;
+                std::this_thread::sleep_for(std::chrono::milliseconds(3));   // a frame: the worker compiles meanwhile
+            }
+            p.wait_pipelines();
+            const auto ps = p.pipeline_stats();
+            pok = pok && ps.prewarmed == good.size() && ps.recipes_skipped == nbad && max_step <= lim.max_per_frame &&
+                  ps.prewarm_max_batch <= lim.max_per_frame && frames > 1 && ps.ondemand_compiles == 0;
+            // A draw after the prewarm: no on-demand compile for what the list covered.
+            std::uint64_t od = 0;
+            for (ngbt_nv::Stream& sc : ngbt_nv::all_scenes()) {
+                Image i;
+                pok = pok && ngbt_nv::run(sc, p, &i);
+            }
+            od = p.pipeline_stats().ondemand_compiles;
+            pok = pok && od == 0 && p.pipeline_stats().uber_draws == 0;
+            std::printf("  prewarm from a recipe list: %s (%llu recipes in %llu frames, max %llu per frame, %llu bad skipped, "
+                        "on-demand after %llu)\n", pok ? "ok" : "FAIL", (unsigned long long)ps.prewarmed,
+                        (unsigned long long)frames, (unsigned long long)max_step, (unsigned long long)ps.recipes_skipped,
+                        (unsigned long long)od);
+            if (!pok) ++failed;
+            // A corrupt recipe list is skipped as a whole and the renderer keeps working.
+            std::vector<std::uint8_t> raw;
+            fs.read_file("ship/recipes.bin", &raw, 1u << 30);
+            for (std::size_t i = 40; i < raw.size(); i += 5) raw[i] ^= 0x5A;
+            fs.write_file("ship/bad.bin", raw);
+            ngb::pgraph::VkNvRenderer q;
+            bool qok = q.open(gipa) && q.add_prewarm_recipes(fs, "ship/bad.bin") == 0 &&
+                       q.add_prewarm_recipes(fs, "ship/missing.bin") == 0 && q.pipeline_stats().prewarmed == 0;
+            q.wait_pipelines();
+            std::printf("  corrupt recipe list skipped: %s\n", qok ? "ok" : "FAIL");
+            if (!qok) ++failed;
+        }
         // Damaged cache files (truncated, flipped bytes, garbage, version header changed): the renderer must open,
         // ignore them and still draw correctly.
         for (int mode = 0; mode < 3; ++mode) {

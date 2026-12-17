@@ -108,6 +108,14 @@ public:
         std::uint64_t bytes = 0, peak = 0, budget = 0, evicted = 0, hits = 0, misses = 0, device_peak = 0;
     };
     TexCounters tex_counters() const;
+    // Specialised-pipeline and prewarm counters as last published by the render thread (once per presented frame).
+    struct PipeCounters {
+        bool valid = false;
+        std::uint64_t recipes_loaded = 0, recipes_skipped = 0, prewarmed = 0, ondemand = 0, built = 0, spec_draws = 0,
+                      uber_draws = 0, fallback_frames = 0;
+        double prewarm_ms = 0;
+    };
+    PipeCounters pipe_counters() const;
     std::string summary() const;      // one line of counters for the milestone log (no guest data)
 
     // The VkQueue is externally synchronised (Vulkan spec): when the renderer shares the presenter's device and queue,
