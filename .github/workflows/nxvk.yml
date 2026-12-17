@@ -111,3 +111,5 @@ jobs:
           done
           # The Vulkan build must carry the GPU renderer marker, never the CPU one (the console-package guard reads it).
           grep -q "NGB-RENDERER:vulkan" ngb-switch.nro || { echo "NRO has no vulkan renderer marker"; exit 1; }
+          ! grep -q "NGB-RENDERER:cpu" ngb-switch.nro || { echo "NRO has the cpu renderer marker"; exit 1; }
+          ! grep -q "built without the Vulkan renderer" ngb-switch.nro || { echo "NRO was built without the Vulkan renderer"; exit 1; }

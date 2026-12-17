@@ -84,12 +84,16 @@ ifeq ($(NGB_VULKAN),1)
 SOURCES     += src/switch/present_vk
 INCLUDES    += src/switch/present_vk
 NGB_NXVK    := 1
-BUILD       := build-game-vk
+# The object directory is keyed by the renderer mode: -DNGB_HAVE_PGRAPH_VK and -I<spv> are not part of the objects'
+# dependencies, so one directory shared by the CPU-renderer and the GPU-renderer build reused stale objects (a package
+# that said "Vulkan renderer" ran on the CPU reference renderer). Shader header changes are tracked by the .d files.
+BUILD       := build-game-vk-cpu
 # The Vulkan renderer needs its SPIR-V headers, generated on the host (no glslang in the images).
 ifneq ($(strip $(NGB_SPV_DIR)),)
 NGB_SPV_ABS ?= $(abspath $(NGB_SPV_DIR))
 export NGB_SPV_ABS
 SOURCE_FILES += src/pgraph/vk_renderer.cpp src/pgraph/vk_compositor.cpp
+BUILD       := build-game-vk-gpu
 endif
 endif
 # Resolved once in the top-level make (relative to the repo or staged tree) and inherited by the recursive make.
@@ -290,7 +294,7 @@ $(BUILD):
 	@$(MAKE) --no-print-directory -C $(BUILD) -f $(CURDIR)/Makefile
 clean:
 	@echo clean ...
-	@rm -fr $(BUILD) $(TARGET).nro $(TARGET).nacp $(TARGET).elf
+	@rm -fr $(BUILD) build-game-vk-cpu build-game-vk-gpu $(TARGET).nro $(TARGET).nacp $(TARGET).elf
 
 else
 

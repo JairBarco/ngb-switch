@@ -85,3 +85,5 @@ tests/pgraph/vk-*.png
 
 # Private boot splash override, generated into staged build trees only (ngb --splash); never committed
 splash_bg.inc
+build-game-vk-cpu/
+build-game-vk-gpu/
