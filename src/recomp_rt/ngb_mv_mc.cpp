@@ -28,18 +28,54 @@
 #define NGB_MV_NEON 1
 #endif
 
+#if NGB_MV_NEON
+namespace {
+// The clamp table's plain shape over the indices a pixel sum usually takes: tab[i] = 0 for i in -256..-1, i for
+// 0..255, 255 for 256..511. When the game's table has it (compared on every call), a row whose eight indices all
+// lie in -256..511 is the saturating narrow of the indices; any other row (or table) takes the lookups.
+struct ClampShape {
+    uint8_t b[768];
+    ClampShape() {
+        for (int i = 0; i < 768; ++i) b[i] = uint8_t(i < 256 ? 0 : i < 512 ? i - 256 : 255);
+    }
+};
+bool clamp_shape(const uint8_t* tab) {
+    static const ClampShape k;
+    return std::memcmp(tab - 256, k.b, 768) == 0;
+}
+inline bool in_shape(int16x8_t v) {
+    return vminvq_s16(v) >= -256 && vmaxvq_s16(v) <= 511;
+}
+}  // namespace
+#endif
+
 extern "C" void ngb_mv_recon_intra(const int16_t* blocks, const uint8_t* tab, uint8_t* const* dst,
                                    const ptrdiff_t* stride) {
+#if NGB_MV_NEON
+    const bool shape = clamp_shape(tab);
+#endif
     for (int b = 0; b < 6; ++b)
         for (int r = 0; r < 8; ++r) {
             const int16_t* s = blocks + 64 * b + 8 * r;
             uint8_t* o = dst[b] + r * stride[b];
+#if NGB_MV_NEON
+            if (shape) {
+                const int16x8_t v = vld1q_s16(s);
+                if (in_shape(v)) {
+                    vst1_u8(o, vqmovun_s16(v));
+                    continue;
+                }
+            }
+#endif
             for (int x = 0; x < 8; ++x) o[x] = tab[s[x]];
         }
 }
 
 extern "C" void ngb_mv_recon_inter(const uint8_t* tab, const int16_t* res, const uint8_t* pa, const uint8_t* pb,
                                    uint32_t coded, uint8_t* const* dst, const ptrdiff_t* stride) {
+#if NGB_MV_NEON
+    const bool shape = clamp_shape(tab);
+#endif
     for (int b = 0; b < 6; ++b, coded <<= 1) {
         const uint8_t* a = pa + 64 * b;
         const uint8_t* c = pb ? pb + 64 * b : nullptr;
@@ -49,7 +85,16 @@ extern "C" void ngb_mv_recon_inter(const uint8_t* tab, const int16_t* res, const
             uint8_t p[8];
 #if NGB_MV_NEON
             const uint8x8_t va = vld1_u8(a + 8 * r);
-            vst1_u8(p, c ? vrhadd_u8(va, vld1_u8(c + 8 * r)) : va);  // (a + b + 1) >> 1 without overflow
+            const uint8x8_t vp = c ? vrhadd_u8(va, vld1_u8(c + 8 * r)) : va;  // (a + b + 1) >> 1 without overflow
+            vst1_u8(p, vp);
+            if (shape && (coded & 0x80000000u)) {
+                // p + res, saturated to 16 bits: a saturated sum is outside -256..511 and takes the lookups.
+                const int16x8_t sum = vqaddq_s16(vreinterpretq_s16_u16(vmovl_u8(vp)), vld1q_s16(s + 8 * r));
+                if (in_shape(sum)) {
+                    vst1_u8(o, vqmovun_s16(sum));
+                    continue;
+                }
+            }
 #else
             for (int x = 0; x < 8; ++x) p[x] = c ? uint8_t((a[8 * r + x] + c[8 * r + x] + 1) >> 1) : a[8 * r + x];
 #endif
@@ -302,25 +347,25 @@ int s_copy_reentry = 0, s_h_reentry = 0, s_v_reentry = 0;
 }  // namespace
 
 extern "C" int ngb_mv_pred_copy_hook(void) {
-    return ngb::mv::run(ngb::mv::kMcCopy, "MoviePredCopy", pred_try<Pred::copy>, &s_copy_reentry);
+    return ngb::mv::run<pred_try<Pred::copy>>(ngb::mv::kMcCopy, "MoviePredCopy", &s_copy_reentry);
 }
 extern "C" int ngb_mv_pred_h_hook(void) {
-    return ngb::mv::run(ngb::mv::kMcHalfH, "MoviePredHalfH", pred_try<Pred::h>, &s_h_reentry);
+    return ngb::mv::run<pred_try<Pred::h>>(ngb::mv::kMcHalfH, "MoviePredHalfH", &s_h_reentry);
 }
 extern "C" int ngb_mv_pred_v_hook(void) {
-    return ngb::mv::run(ngb::mv::kMcHalfV, "MoviePredHalfV", pred_try<Pred::v>, &s_v_reentry);
+    return ngb::mv::run<pred_try<Pred::v>>(ngb::mv::kMcHalfV, "MoviePredHalfV", &s_v_reentry);
 }
 
 extern "C" int ngb_mv_recon_intra_hook(void) {
-    return ngb::mv::run(ngb::mv::kMcIntra, "MovieReconIntra", intra_try, &s_intra_reentry);
+    return ngb::mv::run<intra_try>(ngb::mv::kMcIntra, "MovieReconIntra", &s_intra_reentry);
 }
 extern "C" int ngb_mv_recon_inter_hook(void) {
-    return ngb::mv::run(ngb::mv::kMcInter, "MovieReconInter", inter_try, &s_inter_reentry);
+    return ngb::mv::run<inter_try>(ngb::mv::kMcInter, "MovieReconInter", &s_inter_reentry);
 }
 extern "C" int ngb_mv_recon_bidir_hook(void) {
-    return ngb::mv::run(ngb::mv::kMcBidir, "MovieReconBidir", bidir_try, &s_bidir_reentry);
+    return ngb::mv::run<bidir_try>(ngb::mv::kMcBidir, "MovieReconBidir", &s_bidir_reentry);
 }
 extern "C" int ngb_mv_pred_hv_hook(void) {
-    return ngb::mv::run(ngb::mv::kMcHalfHV, "MoviePredHalfHV", hv_try, &s_hv_reentry);
+    return ngb::mv::run<hv_try>(ngb::mv::kMcHalfHV, "MoviePredHalfHV", &s_hv_reentry);
 }
 #endif

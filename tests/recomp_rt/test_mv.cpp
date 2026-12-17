@@ -496,7 +496,18 @@ void test_idct() {
 void test_mc_case() {
     std::vector<uint8_t> tabmem(0x10000 + 256 + 64);
     for (auto& v : tabmem) v = uint8_t(rnd());
+    // Table kinds: random; a clamp table (the shape the reconstructions recognise); a clamp table with one byte in
+    // -256..511 changed (must not be taken for the shape).
+    const int tkind = int(rnd() % 3);
+    if (tkind) {
+        for (size_t i = 0; i < tabmem.size(); ++i) {
+            const long v = long(i) - 0x8000;
+            tabmem[i] = uint8_t(v < 0 ? 0 : v > 255 ? 255 : v);
+        }
+        if (tkind == 2) tabmem[0x8000 - 256 + rnd() % 768] ^= uint8_t(1 + rnd() % 255);
+    }
     const uint8_t* tab = tabmem.data() + 0x8000;
+    const bool narrow = rnd() & 1;  // samples mostly inside -256..511 (whole rows take the shape's path)
     std::vector<uint8_t> frame(16 * 1024, 0x5A), want(frame.size(), 0x5A);
     uint8_t* dst[6];
     uint8_t* wdst[6];
@@ -508,7 +519,9 @@ void test_mc_case() {
         wdst[b] = want.data() + off;
     }
     int16_t blocks[384];
-    for (auto& v : blocks) v = int16_t(rnd() % 4 ? int(rnd() % 1024) - 512 : int(int16_t(rnd())));
+    for (auto& v : blocks)
+        v = narrow ? int16_t(rnd() % 64 ? int(rnd() % 1024) - 384 : int(int16_t(rnd())))
+                   : int16_t(rnd() % 4 ? int(rnd() % 1024) - 512 : int(int16_t(rnd())));
     uint8_t pa[384], pb[384];
     for (int i = 0; i < 384; ++i) pa[i] = uint8_t(rnd()), pb[i] = uint8_t(rnd());
     const uint32_t coded = rnd();
@@ -528,7 +541,7 @@ void test_mc_case() {
             }
     if (kind == 0) ngb_mv_recon_intra(blocks, tab, dst, stride);
     else ngb_mv_recon_inter(tab, blocks, pa, kind == 2 ? pb : nullptr, coded, dst, stride);
-    CHECK(frame == want, "reconstruction kind %d differs", kind);
+    CHECK(frame == want, "reconstruction kind %d (table %d) differs", kind, tkind);
 }
 
 void test_pred_hv() {
@@ -563,9 +576,172 @@ void test_pred_small() {
 }
 
 void test_mc() {
-    for (int i = 0; i < 3000; ++i) test_mc_case();
+    for (int i = 0; i < 6000; ++i) test_mc_case();
     for (int i = 0; i < 500; ++i) test_pred_hv();
     for (int i = 0; i < 500; ++i) test_pred_small();
+}
+
+// ---------------------------------------------------------------- macroblock level
+// dct_dc_size_chrominance: size -> code (the luminance one is kDcSize).
+const char* const kDcSizeC[] = {"00", "01", "10", "110", "1110", "11110", "111110", "1111110", "11111110"};
+
+std::vector<uint8_t> dc_table(const char* const* codes) {
+    std::vector<uint8_t> t(1024);
+    for (unsigned i = 0; i < 1024; ++i)
+        for (unsigned sz = 0; sz < 9; ++sz) {
+            const unsigned len = unsigned(std::strlen(codes[sz]));
+            unsigned code = 0;
+            for (unsigned k = 0; k < len; ++k) code = code << 1 | unsigned(codes[sz][k] == '1');
+            if ((i >> (10 - len)) == code) t[i] = uint8_t(sz << 4 | len);
+        }
+    return t;
+}
+
+// One macroblock of short codes: intra (six blocks, DC predictors per component) or non-intra (random pattern).
+// The reference is computed from the symbols, not by the block decoder.
+void test_mb_coeffs_case(bool intra) {
+    BitWriter w;
+    const unsigned pos0 = rnd() % 32;
+    w.put(rnd(), pos0);
+    const std::vector<uint8_t> dl = dc_table(kDcSize), dcc = dc_table(kDcSizeC);
+    int8_t scan[64];
+    for (int i = 0; i < 64; ++i) scan[i] = int8_t(i);
+    for (int i = 63; i > 0; --i) std::swap(scan[i], scan[rnd() % unsigned(i + 1)]);
+    uint8_t qmat[64];
+    for (auto& q : qmat) q = uint8_t(1 + rnd() % 255);
+    std::vector<uint8_t> pres(256);
+    float fp[64];
+    for (int i = 0; i < 64; ++i) {
+        fp[i] = float(int(rnd() % 20000) - 10000) / 4096.0f;
+        std::memcpy(&pres[4 * size_t(i)], &fp[i], 4);
+    }
+    ngb_mv_mb_coeffs_in in{};
+    in.intra = intra;
+    in.mask = intra ? 0u : (rnd() & 0x3Fu) << 26;
+    in.dc_size[0] = dl.data();
+    in.dc_size[1] = dcc.data();
+    in.scan = scan;
+    in.qmat = qmat;
+    in.qscale = int32_t(1 + rnd() % 31);
+    in.prescale = pres.data();
+    in.dc_scale = 0.125f * float(1 + rnd() % 64);
+    int32_t pred[3];
+    for (int c = 0; c < 3; ++c) pred[c] = in.pred[c] = int32_t(rnd() % 2048) - 1024;
+    float want[6][64];
+    uint8_t want_flag[6];
+    for (int b = 0; b < 6; ++b) {
+        if (!intra && !((in.mask << b) & 0x80000000u)) continue;
+        float* f = want[b];
+        std::memset(f, 0, 256);
+        const int comp = b < 4 ? 0 : b - 3;
+        if (intra) {
+            const unsigned size = rnd() % 9;
+            w.put((b < 4 ? kDcSize : kDcSizeC)[size]);
+            int diff = 0;
+            if (size) {
+                const uint32_t mag = (1u << (size - 1)) + rnd() % (1u << (size - 1));
+                if (rnd() & 1) {
+                    diff = int(mag);
+                    w.put(mag, size);
+                } else {
+                    diff = -int(mag);
+                    w.put(uint32_t(-int(mag) + int((1u << size) - 1)), size);
+                }
+            }
+            pred[comp] += diff;
+            f[0] = float(double(pred[comp]) * double(in.dc_scale));
+        }
+        int zz = intra ? 0 : -1, last = 0, first = -1;
+        const int nsyms = intra ? int(rnd() % 6) : 1 + int(rnd() % 5);
+        for (int i = 0; i < nsyms; ++i) {
+            const Vlc& v = kVlc[rnd() % 23];  // codes of at most 8 bits
+            if (zz + v.run + 1 > 63) break;
+            const bool neg = rnd() & 1;
+            if (!intra && i == 0 && v.run == 0 && v.level == 1) w.put("1");  // dct_coeff_first's own code
+            else w.put(v.code);
+            w.put(neg ? 1u : 0u, 1);
+            zz += v.run + 1;
+            const int n = scan[zz];
+            int32_t q = int32_t(uint32_t(2 * v.level + (intra ? 0 : 1)) * qmat[n] * uint32_t(in.qscale)) >> 4;
+            q = (q - 1) | 1;
+            f[n] = float(double(neg ? -q : q) * double(fp[n]));
+            last = n;
+            if (first < 0) first = n;
+        }
+        w.put("10");
+        const uint32_t ret = intra ? uint32_t(-last) : (last == first ? uint32_t(last) : uint32_t(-last));
+        want_flag[b] = uint8_t(ret);
+    }
+    std::vector<uint8_t> mem;
+    for (size_t i = 2; i < w.bits.size() / 32 + 4; ++i) {
+        const uint32_t x = w.word(i);
+        for (int k = 3; k >= 0; --k) mem.push_back(uint8_t(x >> (8 * k)));
+    }
+    ngb_mv_bits bits{w.word(0) << pos0, w.word(1), pos0, mem.data(), mem.data() + mem.size()};
+    ngb_mv_mb_coeffs_out out;
+    const int ok = ngb_mv_mb_coeffs(&bits, &in, &out);
+    CHECK(ok == 1, "mb: decode failed");
+    if (!ok) return;
+    for (int b = 0; b < 6; ++b) {
+        if (!intra && !((in.mask << b) & 0x80000000u)) continue;
+        CHECK(std::memcmp(out.coef[b], want[b], 256) == 0, "mb %s: block %d floats differ", intra ? "intra" : "inter", b);
+        CHECK(out.flag[b] == want_flag[b], "mb: block %d flag %02x, want %02x", b, out.flag[b], want_flag[b]);
+    }
+    for (int c = 0; c < 3; ++c) CHECK(out.pred[c] == pred[c], "mb: predictor %d is %d, want %d", c, out.pred[c], pred[c]);
+    const size_t abs = w.bits.size(), k = abs / 32;
+    CHECK(bits.pos == abs % 32 && bits.cur == (w.word(k) << (abs % 32)) && bits.next == w.word(k + 1),
+          "mb: reader state");
+}
+
+// DC fill: round half away from zero, from the description with integers.
+void test_dc_value() {
+    const float edge[] = {0.0f, -0.0f, 0.5f, -0.5f, 1.5f, -1.5f, 2.5f, -2.5f, 0.49999997f, -0.49999997f,
+                          1023.5f, -1024.5f, 32767.5f, -32768.5f, 40000.25f, -40000.75f, 1048575.5f, -1048575.5f};
+    for (int i = 0; i < 20000 + int(sizeof edge / sizeof edge[0]); ++i) {
+        float f;
+        if (i < int(sizeof edge / sizeof edge[0])) f = edge[i];
+        else f = float(int(rnd() % 4194304) - 2097152) / float(1u << (rnd() % 4));  // multiples of 1/8, |f| < 2^21
+        if (!(std::fabs(f) < 1048576.0f)) continue;
+        // f * 8 is an integer: compare on integers.
+        const int64_t e = int64_t(double(f) * 8.0);
+        const int64_t mag = (e < 0 ? -e : e) + 4;  // + 0.5
+        const int64_t r = (e < 0 ? -1 : 1) * (mag / 8);
+        const int16_t want = int16_t(uint16_t(uint64_t(r)));
+        const int16_t got = ngb_mv_dc_value(f, 0.0, 0.5f);
+        CHECK(got == want, "dc: %.4f gives %d, want %d", double(f), got, want);
+    }
+}
+
+// The motion compensation plan against ISO/IEC 11172-2 2.4.4.2: full-pel part floor(v / 2), half flag v - 2 floor,
+// chroma vector v / 2 truncated toward zero.
+void test_mb_plan() {
+    for (int i = 0; i < 20000; ++i) {
+        const int32_t row = int32_t(rnd() % 40), col = int32_t(rnd() % 60);
+        const int32_t cs = int32_t(8 + rnd() % 600), ls = (rnd() & 1) ? 2 * cs : int32_t(16 + rnd() % 1200);
+        const int32_t vx = int32_t(rnd() % 2049) - 1024, vy = int32_t(rnd() % 2049) - 1024;
+        const uint32_t q = rnd() & 1;
+        ngb_mv_mb_plan p;
+        ngb_mv_mb_plan_of(row, col, cs, ls, vx, vy, q, &p);
+        const int64_t lfx = int64_t(std::floor(vx / 2.0)), lfy = int64_t(std::floor(vy / 2.0));
+        const int64_t lhx = vx - 2 * lfx, lhy = vy - 2 * lfy;
+        const int64_t cvx = vx / 2, cvy = vy / 2;
+        const int64_t cfx = int64_t(std::floor(double(cvx) / 2.0)), cfy = int64_t(std::floor(double(cvy) / 2.0));
+        const int64_t chx = cvx - 2 * cfx, chy = cvy - 2 * cfy;
+        const int64_t coff = int64_t(row) * 8 * cs + col * 8, loff = int64_t(row) * 16 * ls + col * 16;
+        CHECK(p.chroma_off == uint32_t(coff) && p.luma_off == uint32_t(loff), "plan: offsets");
+        CHECK(p.luma_src == uint32_t(lfx + lfy * ls + loff), "plan: luma source (%d, %d)", vx, vy);
+        CHECK(p.chroma_src == uint32_t(cfx + cfy * cs + coff), "plan: chroma source (%d, %d)", vx, vy);
+        CHECK(p.luma_fn == uint32_t(lhx + 2 * lhy + 4 * q) && p.chroma_fn == uint32_t(chx + 2 * chy + 4 * q),
+              "plan: function index");
+        CHECK(p.luma_extra == uint32_t(lhx & q) && p.chroma_extra == uint32_t(chx & q), "plan: second source");
+    }
+}
+
+void test_mb() {
+    for (int i = 0; i < 3000; ++i) test_mb_coeffs_case(true);
+    for (int i = 0; i < 3000; ++i) test_mb_coeffs_case(false);
+    test_dc_value();
+    test_mb_plan();
 }
 
 }  // namespace
@@ -575,6 +751,7 @@ int main() {
     test_intra();
     test_idct();
     test_mc();
+    test_mb();
     std::printf("test_mv: %llu checks, %d failure(s)\n", (unsigned long long)g_checks, g_fail);
     return g_fail ? 1 : 0;
 }

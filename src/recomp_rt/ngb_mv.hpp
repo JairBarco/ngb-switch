@@ -36,18 +36,47 @@ enum Kernel : unsigned {
     kMcCopy,    // full-pel prediction (copy)
     kMcHalfH,   // half-pel prediction, horizontal
     kMcHalfV,   // half-pel prediction, vertical (two rows averaged)
+    // Macroblock level (one call per macroblock; ngb_mv_mb.cpp): each does what the stages above do for a whole
+    // macroblock, plus the player's own glue around them, and falls back to the lifted function (which then calls
+    // the block-level hooks) when it declines.
+    kMbIntra,       // six intra blocks: coefficients, then the IDCT stage (full IDCT or DC fill per block)
+    kMbInter,       // the coded non-intra blocks: coefficients, then the IDCT stage
+    kMbReconIntra,  // intra reconstruction with the macroblock's destinations
+    kMbFwd,         // one-direction prediction (forward reference) and reconstruction
+    kMbBwd,         // one-direction prediction (backward reference) and reconstruction
+    kMbBidir,       // both predictions, averaged, and reconstruction
     kKernelCount
 };
 
-// Short names used by NGB_MV_OFF and the statistics; NGB_MV_OFF also takes the groups "coeff" and "mc".
+// Short names used by NGB_MV_OFF and the statistics; NGB_MV_OFF also takes the groups "coeff", "mc" and "mb".
 const char* kernel_name(Kernel k);
 
+class Call;
+
+// The hooks' inline path (run below): set once the shared state is known, and only when neither the differential
+// mode nor the statistics are on.
+struct Fast {
+    bool ready = false;
+    bool on[kKernelCount] = {};
+    uint8_t* base = nullptr;
+    uint32_t window = 0, ram = 0;
+    // The calling thread's eight general registers in the lifter's register block, in the order of Call::gpr; a
+    // kernel reads and writes them in place (nullptr: the block is not laid out that way, or is per host thread).
+    uint32_t* gpr = nullptr;
+};
+extern Fast g_fast;
+
 // One hooked call: the guest's general registers at entry (eax ecx edx esp ebx esi edi ebp; esp points at the
-// return address), the guest window, and the journal the differential mode keeps.
+// return address), the guest window, and the journal the differential mode keeps. A kernel changes gpr only after
+// it has decided to do the call (after charge()); what it leaves there is what the guest sees on return.
 class Call {
 public:
     enum { EAX, ECX, EDX, ESP, EBX, ESI, EDI, EBP };
-    uint32_t gpr[8];
+    uint32_t* gpr;
+
+    // The inline path: registers in place.
+    Call(unsigned kernel, uint32_t* regs)
+        : gpr(regs), kernel_(kernel), base_(g_fast.base), window_(g_fast.window), ram_(g_fast.ram) {}
 
     // Host pointer to the guest range [va, va+len) when every byte is plain guest RAM (the window, or the 0x80000000
     // alias that folds onto it), else nullptr. No fault is reported: a kernel that gets nullptr declines.
@@ -110,7 +139,9 @@ public:
     static bool data(const char* name, uint32_t& va);
 
 private:
-    friend int run(Kernel, const char*, bool (*)(Call&), int*);
+    friend int run_slow(Kernel, const char*, bool (*)(Call&), int*);
+    Call() : gpr(own_) {}
+    uint32_t own_[8] = {};
     bool diff_ = false;
     bool charged_ = false;
     uint32_t entries_ = 0;
@@ -122,15 +153,30 @@ private:
     void* journal_ = nullptr;
 };
 
-// The body of every hook: run `fn` for kernel k. `symbol` is the hooks.json symbol of the hooked function (the
+// The body of every hook: run `Fn` for kernel k. `symbol` is the hooks.json symbol of the hooked function (the
 // differential mode calls the lifted function through its wrapper). `reentry` is the hook's own re-entry flag.
 // Returns what the hooks.json wrapper expects: 1 when the call is done, 0 to run the lifted body.
-int run(Kernel k, const char* symbol, bool (*fn)(Call&), int* reentry);
+// The common case is inline (one flag test, the kernel inlined, the registers in place, nothing copied or
+// counted); the first call, the differential mode and the statistics take run_slow.
+int run_slow(Kernel k, const char* symbol, bool (*fn)(Call&), int* reentry);
+template <bool (*Fn)(Call&)>
+inline int run(Kernel k, const char* symbol, int* reentry) {
+    if (__builtin_expect(g_fast.ready, 1)) {
+        if (!g_fast.on[k]) return 0;
+        Call c(k, g_fast.gpr);
+        return Fn(c) ? 1 : 0;
+    }
+    return run_slow(k, symbol, Fn, reentry);
+}
 
 // Prints the per-kernel counters to stdout when NGB_MV_STATS or NGB_MV_DIFF is set (hosts that leave with _Exit).
 void report();
 
 // Whether kernel k may run (build switch, NGB_MOVIE_KERNELS, NGB_MV_OFF). Read once.
 bool enabled(Kernel k);
+
+// The guest address of a hooked function by its hooks.json symbol (0 when the local annotation set has no such
+// hook). The macroblock kernels use it to recognise the player's function pointers. Looked up once per symbol.
+uint32_t hook_va(const char* symbol);
 
 }  // namespace ngb::mv
