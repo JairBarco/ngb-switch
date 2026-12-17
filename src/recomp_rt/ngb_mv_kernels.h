@@ -81,6 +81,19 @@ int ngb_mv_intra_block(ngb_mv_bits *bits, const ngb_mv_block_in *in, ngb_mv_bloc
  * run, level, sign and length are always recorded (has_long = 1); factor 2 * |level| + 1 in place of 2 * |level|. */
 int ngb_mv_inter_block(ngb_mv_bits *bits, const ngb_mv_block_in *in, ngb_mv_block_out *out);
 
+/* ---- IDCT: the player's single-precision 8x8 butterfly ----
+ * in: 64 floats seen as 16 four-lane vectors; consts: K0 at +0, K1 at +4, K3 at +12, K4 at +16 floats (four lanes
+ * each). One 8-point butterfly on vectors x0..x7, lane by lane, single precision, in this order:
+ *   s26 = x6 + x2; e = (x2 - x6) * K0 - s26; s04 = x4 + x0; d04 = x0 - x4;
+ *   a = s04 - s26; b = s26 + s04; c = d04 - e; d = e + d04;
+ *   s35 = x3 + x5; d53 = x5 - x3; s17 = x7 + x1; d17 = x1 - x7; q = s35 + s17; m = (d53 - d17) * K4;
+ *   u = (d17 * K3 - m) - q; w = (s17 - s35) * K0 - u; z = (d53 * K1 - m) - w;
+ *   y0 = q + b; y7 = b - q; y1 = u + d; y6 = d - u; y2 = w + c; y5 = c - w; y3 = z + a; y4 = a - z.
+ * Pass 1 (i = 0, 1): x_k = in[32i + 4k .. +3]; lane j of y_m -> tmp[32i + 8j + m].
+ * Pass 2 (i = 0, 1): x_k = tmp[4i + 8k .. +3]; lane j of y_m -> out[8m + 4i + j] as int32 by round to nearest even
+ * (NaN or outside the int32 range: 0x80000000, as x86 converts), saturated to int16. */
+void ngb_mv_idct(const float *in, int16_t *out, float *tmp, const float *consts);
+
 #ifdef __cplusplus
 }
 #endif

@@ -420,11 +420,84 @@ void test_intra() {
     test_intra_invalid();
 }
 
+// ---------------------------------------------------------------- IDCT
+// Reference: the description, one lane and one output at a time, plain floats.
+void butterfly_ref(const float* x, float* y, float k0, float k1, float k3, float k4) {
+    const float s26 = x[6] + x[2];
+    const float e = (x[2] - x[6]) * k0 - s26;
+    const float s04 = x[4] + x[0], d04 = x[0] - x[4];
+    const float a = s04 - s26, b = s26 + s04, c = d04 - e, d = e + d04;
+    const float s35 = x[3] + x[5], d53 = x[5] - x[3], s17 = x[7] + x[1], d17 = x[1] - x[7];
+    const float q = s35 + s17, m = (d53 - d17) * k4;
+    const float u = (d17 * k3 - m) - q;
+    const float w = (s17 - s35) * k0 - u;
+    const float z = (d53 * k1 - m) - w;
+    y[0] = q + b, y[7] = b - q, y[1] = u + d, y[6] = d - u, y[2] = w + c, y[5] = c - w, y[3] = z + a, y[4] = a - z;
+}
+int16_t x86_s16(float f) {
+    int32_t i;
+    if (f != f || f >= 2147483648.0f || f < -2147483648.0f) i = int32_t(0x80000000u);
+    else i = int32_t(std::nearbyint(f));
+    return int16_t(i < -32768 ? -32768 : i > 32767 ? 32767 : i);
+}
+void idct_ref(const float* in, int16_t* out, float* tmp, const float* k) {
+    for (int i = 0; i < 2; ++i)
+        for (int j = 0; j < 4; ++j) {
+            float x[8], y[8];
+            for (int kk = 0; kk < 8; ++kk) x[kk] = in[32 * i + 4 * kk + j];
+            butterfly_ref(x, y, k[0 + j], k[4 + j], k[12 + j], k[16 + j]);
+            for (int m = 0; m < 8; ++m) tmp[32 * i + 8 * j + m] = y[m];
+        }
+    for (int i = 0; i < 2; ++i)
+        for (int j = 0; j < 4; ++j) {
+            float x[8], y[8];
+            for (int kk = 0; kk < 8; ++kk) x[kk] = tmp[4 * i + 8 * kk + j];
+            butterfly_ref(x, y, k[0 + j], k[4 + j], k[12 + j], k[16 + j]);
+            for (int m = 0; m < 8; ++m) out[8 * m + 4 * i + j] = x86_s16(y[m]);
+        }
+}
+
+void test_idct_case(int kind) {
+    float in[64], k[20], tmp_a[64], tmp_b[64];
+    int16_t out_a[64], out_b[64];
+    for (int i = 0; i < 20; ++i) k[i] = 0.25f + float(rnd() % 4096) / 2048.0f;
+    if (kind == 0)  // AAN-like constants, the same in every lane
+        for (int j = 0; j < 4; ++j) k[j] = 1.41421356f, k[4 + j] = 2.61312593f, k[12 + j] = 1.08239220f,
+                                     k[16 + j] = 1.84775907f;
+    for (int i = 0; i < 64; ++i) {
+        switch (kind) {
+            case 0: in[i] = (rnd() % 3 == 0) ? float(int(rnd() % 4096) - 2048) / 8.0f : 0.0f; break;
+            case 1: in[i] = float(int(rnd() % 2001) - 1000) + 0.5f; break;         // ties after scaling are rare;
+            case 2: in[i] = float(int(rnd() % 200001) - 100000) * 7.0f; break;     // saturation both ways
+            case 3: in[i] = (rnd() & 1) ? 3.0e9f : -3.0e9f; break;                 // outside int32: 0x80000000
+            default: in[i] = float(int(rnd() % 65536) - 32768) / float(1 + rnd() % 64); break;
+        }
+    }
+    if (kind == 4) in[rnd() % 64] = std::nanf("");
+    idct_ref(in, out_a, tmp_a, k);
+    ngb_mv_idct(in, out_b, tmp_b, k);
+    CHECK(std::memcmp(tmp_a, tmp_b, sizeof tmp_a) == 0 || kind == 4, "idct kind %d: pass 1 differs", kind);
+    CHECK(std::memcmp(out_a, out_b, sizeof out_a) == 0 || kind == 4, "idct kind %d: output differs", kind);
+}
+
+void test_idct() {
+    for (int kind = 0; kind < 5; ++kind)
+        for (int i = 0; i < 2000; ++i) test_idct_case(kind);
+    // round half to even at the conversion: a DC-only block whose outputs land on .5
+    float in[64] = {}, k[20], tmp[64];
+    int16_t out[64];
+    for (float& f : k) f = 1.0f;
+    in[0] = 2.5f;  // every output is in[0] after both passes with these constants
+    ngb_mv_idct(in, out, tmp, k);
+    CHECK(out[0] == 2, "idct: 2.5 rounds to %d, want 2 (half to even)", out[0]);
+}
+
 }  // namespace
 
 int main() {
     test_colour();
     test_intra();
+    test_idct();
     std::printf("test_mv: %llu checks, %d failure(s)\n", (unsigned long long)g_checks, g_fail);
     return g_fail ? 1 : 0;
 }

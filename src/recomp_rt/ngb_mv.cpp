@@ -92,8 +92,7 @@ void print_stats() {
     std::fflush(out);
 }
 
-void init_once() {
-    if (g.init) return;
+void init_slow() {
     g.init = true;
     const char* all = std::getenv("NGB_MOVIE_KERNELS");
     const bool off_all = !NGB_MOVIE_KERNELS || (all && (std::strcmp(all, "off") == 0 || std::strcmp(all, "0") == 0));
@@ -112,8 +111,12 @@ void init_once() {
     std::atexit(print_stats);  // hosts that exit normally; the boot harness calls report() before _Exit
 }
 
-uint32_t window() {
-    if (!g.window) {
+inline void init_once() {
+    if (__builtin_expect(!g.init, 0)) init_slow();
+}
+
+inline uint32_t window() {
+    if (__builtin_expect(!g.window, 0)) {
         kshim::Kernel* k = ngb_rt_kernel();
         g.window = k ? k->mem.window() : 0;
         g.ram = k ? k->mem.ram() : 0;
@@ -161,10 +164,7 @@ bool enabled(Kernel k) {
     return k < kKernelCount && g.on[k];
 }
 
-void Call::charge(uint32_t entries) {
-    charged_ = true;
-    entries_ += entries;
-    if (diff_) return;  // the lifted run that follows charges them
+void Call::charge_slow(uint32_t entries) {
     for (uint32_t i = 0; i < entries; ++i)
         if (--ngb_rt_entry_left <= 0) ngb_rt_entry_slow(0);
 }
