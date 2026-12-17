@@ -354,6 +354,9 @@ int run(const BootOptions& opt, BootReport& rep) {
     rt->window_timeline = opt.perf_window_ns >= 0;
     rt->window_probe = opt.window_probe;
     ngb_rt_log_sink = [](const char* l) { g->log(l); };
+    auto progress = [&opt](const char* stage, const std::string& d) {
+        if (opt.progress) opt.progress(stage, d.c_str());
+    };
 
     // 1. Guest space, kernel, scheduler.
     rep.stage = "reserve";
@@ -369,6 +372,7 @@ int run(const BootOptions& opt, BootReport& rep) {
                 "); out-of-window accesses are not caught");
     }
     rt->vfs.read_only_prefixes.push_back(opt.root + "/game");
+    progress("files", "opening the game files");
     if (kshim::ngba::detect_layout(opt.root) == kshim::ngba::Layout::Archive) {
         rt->archive.reset(new kshim::ArchiveVfs(rt->vfs, opt.root + "/game"));
         const std::string why = rt->archive->open_archive(opt.root);
@@ -379,6 +383,7 @@ int run(const BootOptions& opt, BootReport& rep) {
             return 6;
         }
         rt->log("[boot] game layout: archive, " + std::to_string(rt->archive->entry_count()) + " files");
+        progress(nullptr, "game archive open, " + std::to_string(rt->archive->entry_count()) + " files");
     }
 #if defined(NGB_HAVE_ZSTD)
     rt->log(std::string("[boot] game files: ") + ngb_zpack_reader_marker + " (zpack containers in game/ decoded on read)");
@@ -397,6 +402,7 @@ int run(const BootOptions& opt, BootReport& rep) {
             rt->vfs.close(fd);
         }
     }
+    progress("kernel", "kernel services and scheduler");
     sched::Config sc = glue::SchedAdapter::configure(sched::Config());
     sc.default_stack = 4u << 20;  // host stack per guest thread: lifted frames are large
     sc.time_limit_ns = opt.time_limit_ns;
@@ -585,6 +591,7 @@ int run(const BootOptions& opt, BootReport& rep) {
 
     // 3. XBE.
     rep.stage = "load";
+    progress(nullptr, "reading default.xbe");
     {
         if (rt->archive) {
             kshim::IVfs::Fd fd = 0;
@@ -617,6 +624,7 @@ int run(const BootOptions& opt, BootReport& rep) {
         return 3;
     }
     ngb_rt_set_code_range(info.code_lo, info.code_hi);
+    progress(nullptr, "default.xbe loaded, " + std::to_string(rt->xbe.size() / 1024) + " KiB");
     rep.stage = "bind";
     rep.bound_slots = ngb_rt_bind_kernel_imports(info.thunk);
     if (rep.bound_slots < 0) {
@@ -632,6 +640,7 @@ int run(const BootOptions& opt, BootReport& rep) {
         return 5;
     }
     rep.stage = "run";
+    progress("guest-start", "entry thread started, " + std::to_string(rep.bound_slots) + " kernel imports bound");
     if (!rt->vblank->start()) rt->log("[boot] vblank timer not started");
     if (opt.service_point) {
         rt->service.reset(new glue::ServiceTick(*rt->sched, opt.service_period_ns, opt.service_point, opt.service_user));
@@ -715,6 +724,24 @@ static std::string nv2a_summary(const dev::Nv2a& n, const dev::MethodRecorder& m
     if (!line.empty() && line.back() == '\n') line.pop_back();
     line += std::string(" ") + p + " runaways=" + std::to_string(st.runaways) + "\n";
     return line;
+}
+
+LiveCounters live_counters() {
+    LiveCounters c;
+    if (!g || !g->sched || !g->adapter) return c;
+    c.running = true;
+    c.kernel_calls = g->rep->kernel_calls;
+    c.distinct_exports = g->rep->distinct_exports;
+    const glue::GlueStats& gs = g->adapter->stats();
+    c.threads_created = gs.threads_created;
+    c.threads_exited = gs.threads_exited;
+    c.files_opened = g->vfs.opens();
+    const dev::Nv2aStats ns = g->devices.nv2a.stats();
+    c.nv2a_kicks = ns.kicks;
+    c.nv2a_flips = ns.flips;
+    c.vblanks = ns.vblanks;
+    c.guest_ms = g->sched->now_ns() / 1000000;
+    return c;
 }
 
 int64_t guest_ms() { return g && g->sched ? g->sched->now_ns() / 1000000 : 0; }

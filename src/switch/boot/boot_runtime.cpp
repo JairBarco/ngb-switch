@@ -11,9 +11,11 @@
 
 #include <cerrno>
 #include <cstdio>
+#include <cstring>
 #include <string>
 #include <vector>
 
+#include "boot_progress.h"
 #include "boot_runtime.h"
 #include "kernel.hpp"
 #include "pause.hpp"
@@ -32,6 +34,17 @@ void (*g_pusher_on_start)(void*) = nullptr;  // ADR 0033: placement of the NV2A 
 void* g_pusher_user = nullptr;
 
 void gate_service_point(void* gate) { static_cast<ngb::overlay::PauseGate*>(gate)->service_point(); }
+
+// rt_boot's setup steps -> the boot screen's stages (boot_progress.h). A step inside the current stage is a tick.
+void on_boot_progress(const char* stage, const char* detail) {
+    BootStage s = BootStage::Start;
+    if (!stage) s = boot_progress_get().stage;
+    else if (!std::strcmp(stage, "files")) s = BootStage::Files;
+    else if (!std::strcmp(stage, "kernel")) s = BootStage::Kernel;
+    else if (!std::strcmp(stage, "guest-start")) s = BootStage::GuestStart;
+    if (!stage || s == boot_progress_get().stage) boot_progress_tick(detail);
+    else boot_progress_set(s, detail);
+}
 }
 
 int ngb_boot_runtime_init(const char* argv0, char* status, size_t size) {
@@ -44,6 +57,7 @@ int ngb_boot_runtime_init(const char* argv0, char* status, size_t size) {
     o.service_user = &g_gate;
     o.pusher.on_thread_start = g_pusher_on_start;  // the mode itself stays NGB_PUSHER (sync unless it says "async")
     o.pusher.user = g_pusher_user;
+    o.progress = &on_boot_progress;
     g_log_path = o.root + "/boot.log";
     static FILE* logf = nullptr;
     logf = std::fopen(g_log_path.c_str(), g_log_append ? "a" : "w");
@@ -53,6 +67,9 @@ int ngb_boot_runtime_init(const char* argv0, char* status, size_t size) {
             std::fputc('\n', logf);
             std::fflush(logf);
         }
+        // Guest milestones for the boot screen: each kernel service the title calls for the first time, by our name.
+        static const char kFirst[] = "[boot] first call: xboxkrnl!";
+        if (m.compare(0, sizeof kFirst - 1, kFirst) == 0) boot_progress_tick(("kernel " + m.substr(sizeof kFirst - 1)).c_str());
     };
     ngb::boot::BootReport r;
     const int rc = ngb::boot::run(o, r);
@@ -102,6 +119,21 @@ int ngb_boot_io_summary(char* out, size_t size) {
     const std::string s = ngb::kshim::io_live_summary();
     std::snprintf(out, size, "%s", s.c_str());
     return s.empty() ? 0 : 1;
+}
+
+int ngb_boot_live_counters(unsigned long long* out, size_t n) {
+    const ngb::boot::LiveCounters c = ngb::boot::live_counters();
+    const unsigned long long v[] = {c.kernel_calls, c.distinct_exports, c.threads_created, c.threads_exited, c.files_opened,
+                                    c.nv2a_kicks, c.nv2a_flips, c.vblanks, (unsigned long long)(c.guest_ms < 0 ? 0 : c.guest_ms)};
+    for (size_t i = 0; i < n && i < sizeof v / sizeof v[0]; ++i) out[i] = v[i];
+    return c.running ? 1 : 0;
+}
+
+int ngb_boot_live_summary(char* out, size_t size) {
+    if (!out || !size) return 0;
+    const std::string s = ngb::boot::live_summary();
+    std::snprintf(out, size, "%s", s.c_str());
+    return 1;
 }
 
 int ngb_boot_check_game(const char* argv0, char* msg, size_t size) {

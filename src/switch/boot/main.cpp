@@ -33,6 +33,7 @@
 #include <malloc.h>
 #include <vector>
 
+#include "boot_progress.h"
 #include "boot_runtime.h"
 #include "boot_scene.hpp"
 #include "clock_backend.hpp"
@@ -242,6 +243,49 @@ struct GpuLoad {
     }
 };
 
+// Boot progress (boot_progress.h): what the stall watchdog appends under a STALL line in boot-ui.log. Set by main().
+std::atomic<boot::GameFrames*> g_frames{nullptr};
+std::atomic<u64> g_used_peak{0};
+u64 used_memory();
+
+std::string stall_probe() {
+    std::string s;
+    char b[512];
+    unsigned long long c[NGB_BOOT_LIVE_COUNTERS] = {};
+    const bool running = ngb_boot_live_counters(c, NGB_BOOT_LIVE_COUNTERS) != 0;
+    std::snprintf(b, sizeof b,
+                  "guest running=%d kernel_calls=%llu exports=%llu threads=%llu/%llu exited files_opened=%llu nv2a_kicks=%llu "
+                  "nv2a_flips=%llu vblanks=%llu guest_ms=%llu parked=%d\n",
+                  running ? 1 : 0, c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7], c[8], ngb_boot_parked());
+    s += b;
+    char io[512] = {};
+    s += ngb_boot_io_summary(io, sizeof io) ? std::string("io ") + io + "\n" : std::string("io not counted yet\n");
+    if (boot::GameFrames* f = g_frames.load(std::memory_order_acquire)) {
+        const boot::GameFrames::PipeCounters pc = f->pipe_counters();
+        if (pc.valid)
+            std::snprintf(b, sizeof b, "pipelines queue=%llu built=%llu ondemand=%llu prewarmed=%llu prewarm_ms=%.1f\n",
+                          (unsigned long long)pc.queued, (unsigned long long)pc.built, (unsigned long long)pc.ondemand,
+                          (unsigned long long)pc.prewarmed, pc.prewarm_ms);
+        else
+            std::snprintf(b, sizeof b, "pipelines not sampled yet (no frame rendered)\n");
+        s += b;
+        s += "renderer " + f->summary() + "\n";
+    }
+    const u64 used = used_memory();
+    u64 peak = g_used_peak.load(std::memory_order_relaxed);
+    if (used > peak) g_used_peak.store(peak = used, std::memory_order_relaxed);
+    std::snprintf(b, sizeof b, "mem used_mib=%.1f used_peak_mib=%.1f\n", used / 1048576.0, peak / 1048576.0);
+    s += b + mem::ledger().report() + "\n";
+    if (running) {
+        // Scheduler state: every guest thread, which one runs, what each waits on (racy; only read when stuck).
+        static char dump[16384];
+        ngb_boot_live_summary(dump, sizeof dump);
+        s += "scheduler:\n";
+        s += dump;
+    }
+    return s;
+}
+
 constexpr size_t kBootStack = 8u << 20;   // the guest runs as fibers on this thread; size is a guess (unverified)
 
 // Same-title relaunch (relaunch.hpp): asks the homebrew loader to start this NRO again after it exits. False when the
@@ -384,13 +428,22 @@ int main(int argc, char** argv) {
         const std::string sp = root + "/settings.toml";
         if (::stat(sp.c_str(), &sb) != 0) settings::save_to_file(sp, settings::Settings());
     }
+    // boot-ui.log: append mode, one handle (boot_progress.cpp) for the milestones and the boot stages, each line
+    // flushed and fsynced, so a hang can be read from the SD card. MilestoneLog keeps stdout and the debug output.
     sw::MilestoneLog ml;
-    ml.open((root + "/boot-ui.log").c_str());
+    boot_progress_open_log((root + "/boot-ui.log").c_str());
+    boot_progress_set_stall_probe(&stall_probe);
+    boot_progress_set(BootStage::Start, version);
+    boot_progress_start_watchdog();
     static platform::DiagLog diag_log;   // logs/diag-NNN.txt, opened below
     auto milestone = [&](const char* n, const std::string& d = std::string()) {
         ml.emit(n, d);
+        boot_progress_log_line(present::milestone_line(n, d).c_str());
         // Failure milestones double as crash lines in the diag log (no-ops until the log is registered below).
-        if (!std::strcmp(n, "FAIL")) platform::diag_crash("FAIL " + d);
+        if (!std::strcmp(n, "FAIL")) {
+            platform::diag_crash("FAIL " + d);
+            boot_progress_set(BootStage::Failed, d.c_str());
+        }
         else if (!std::strcmp(n, "RENDERER_FALLBACK")) platform::diag_crash("renderer lost, recovered on CPU/framebuffer: " + d);
         else if (!std::strcmp(n, "MEM_BUDGET_OVER")) diag_log.append("EVENT MEM_BUDGET_OVER " + d);
         else if (!std::strcmp(n, "GAME_FILES_BAD")) diag_log.append("EVENT GAME_FILES_BAD (see the boot screen)");
@@ -420,6 +473,7 @@ int main(int argc, char** argv) {
         milestone("THREAD_CORES", b);
     }
 
+    boot_progress_set(BootStage::Graphics, "opening the display");
     sw::DisplayStack display;
     present::OutputMode mode = console_mode();
     present::Presenter* active = display.open(mode, [&](const char* n, const std::string& d) { milestone(n, d); });
@@ -434,6 +488,7 @@ int main(int argc, char** argv) {
         char saves[512];
         const int src = ngb_boot_prepare_saves(argv0.c_str(), saves, sizeof saves);
         milestone(src == 0 ? "SAVE_PATHS" : "SAVE_PATHS_FAIL", saves);
+        boot_progress_tick(src == 0 ? "save folders ready" : "save folders failed");
     }
     // Renderer and input bridge go in before the boot thread: the NV2A model picks the tap up when the boot attaches
     // guest RAM, and the USB/XID model looks the pad source up when it exists.
@@ -449,7 +504,10 @@ int main(int argc, char** argv) {
             budget_warning = budget.error + "\n\n";
         }
     }
+    boot_progress_tick("starting the renderer");
     boot::GameFrames& frames = *start_renderer(display, milestone, budget.caps.targets, budget.caps.textures);
+    g_frames.store(&frames, std::memory_order_release);
+    boot_progress_tick((std::string("renderer ") + boot::GameFrames::kind_name(frames.kind())).c_str());
     static platform::XboxPadBridge pad_bridge;   // static: the guest may read it until the process exits
     platform::set_pad_source(&pad_bridge);
     // Late input (ADR 0031): the guest's vblank hook samples the pad right before each vblank; the vblank is anchored
@@ -467,8 +525,11 @@ int main(int argc, char** argv) {
     // Audio before the boot thread too: the APU picks the voice tap up when the boot attaches guest RAM.
     static GameAudio audio;   // static: the guest may report voices until the process exits
     {
+        boot_progress_set(BootStage::Audio, "starting audio");
         std::string how;
-        milestone(audio.start(&how) ? "AUDIO" : "AUDIO_FAIL", how);
+        const bool ok = audio.start(&how);
+        milestone(ok ? "AUDIO" : "AUDIO_FAIL", how);
+        boot_progress_tick(ok ? "audio running" : "audio failed, continuing without sound");
     }
 
     {
@@ -482,10 +543,12 @@ int main(int argc, char** argv) {
     Thread boot_thread;
     const int boot_core = g_cores.ideal(platform::ThreadRole::Guest);
     char game_msg[512] = {};
+    boot_progress_set(BootStage::Files, "checking the game files");
     const bool game_bad = ngb_boot_check_game(argv0.c_str(), game_msg, sizeof game_msg) != 0;
     if (game_bad) {
         // Missing or truncated part, bad header or index: say so on the boot screen and in boot-ui.log, no game start.
         milestone("GAME_FILES_BAD", game_msg);
+        boot_progress_set(BootStage::Failed, game_msg);
         std::snprintf(job.status, sizeof job.status, "%s", game_msg);
         job.rc = 2;
         job.done.store(true, std::memory_order_release);
@@ -690,6 +753,52 @@ int main(int argc, char** argv) {
     };
     uint64_t prev_game = 0;
     int rc = 0;
+    // Boot progress from the presenter (boot_progress.h): guest counters polled once a second become ticks when they
+    // move (files, threads, flips, pipelines; not kernel calls or vblanks, which move even in a wait loop); the first
+    // guest or renderer flip is FirstDraw, kTitleFlips presented renderer flips are TitleFrame, 5 s more is Done.
+    struct {
+        unsigned long long c[NGB_BOOT_LIVE_COUNTERS] = {};
+        u64 next_ms = 0, title_ms = 0, pipes = 0, rflips = 0;
+    } bp;
+    auto poll_progress = [&](u64 t) {
+        if (t < bp.next_ms) return;
+        bp.next_ms = t + 1000;
+        unsigned long long c[NGB_BOOT_LIVE_COUNTERS] = {};
+        if (ngb_boot_live_counters(c, NGB_BOOT_LIVE_COUNTERS)) {
+            char b[96];
+            if (c[4] != bp.c[4]) { std::snprintf(b, sizeof b, "files opened %llu", c[4]); boot_progress_tick(b); }
+            if (c[2] != bp.c[2]) { std::snprintf(b, sizeof b, "guest threads %llu", c[2]); boot_progress_tick(b); }
+            if (c[6] != bp.c[6]) { std::snprintf(b, sizeof b, "guest flips %llu", c[6]); boot_progress_tick(b); }
+            std::memcpy(bp.c, c, sizeof c);
+        }
+        const u64 rf = frames.flips();
+        const boot::GameFrames::PipeCounters pc = frames.pipe_counters();
+        if (pc.valid && pc.built != bp.pipes) {
+            bp.pipes = pc.built;
+            char b[96];
+            std::snprintf(b, sizeof b, "pipelines built %llu queue %llu", (unsigned long long)pc.built, (unsigned long long)pc.queued);
+            boot_progress_tick(b);
+        }
+        const BootStage st = boot_progress_get().stage;
+        if (st == BootStage::Done || st == BootStage::Failed) return;
+        char b[96];
+        if ((c[6] > 0 || rf > 0) && (st == BootStage::GuestStart || st == BootStage::Kernel)) {
+            std::snprintf(b, sizeof b, "guest flips %llu renderer flips %llu", c[6], (unsigned long long)rf);
+            boot_progress_set(BootStage::FirstDraw, b);
+        } else if (rf != bp.rflips && st == BootStage::FirstDraw) {
+            std::snprintf(b, sizeof b, "renderer flips %llu presented=%d", (unsigned long long)rf, have_game_frame ? 1 : 0);
+            boot_progress_tick(b);
+        }
+        bp.rflips = rf;
+        if (have_game_frame && rf >= kTitleFlips && boot_progress_get().stage == BootStage::FirstDraw) {
+            std::snprintf(b, sizeof b, "renderer flips %llu", (unsigned long long)rf);
+            boot_progress_set(BootStage::TitleFrame, b);
+            bp.title_ms = t;
+        } else if (bp.title_ms && t >= bp.title_ms + 5000 && boot_progress_get().stage == BootStage::TitleFrame) {
+            std::snprintf(b, sizeof b, "renderer flips %llu", (unsigned long long)rf);
+            boot_progress_set(BootStage::Done, b);
+        }
+    };
     while (appletMainLoop()) {
         // Vsync lock (ADR 0031): start the frame right after a display vsync, on every swap-interval-th one, so the
         // newest guest frame and the newest pad state go into a frame that waits at most one vsync in the queue.
@@ -708,12 +817,14 @@ int main(int argc, char** argv) {
             }
         }
         const u64 t = now_ms();
+        poll_progress(t);
         {
             // Memory peaks (ADR 0030 item n): the process's used memory and the heap, about once a second.
             static unsigned n = 0;
             if (n++ % 60 == 0) {
                 sample_memory();
                 used_peak = std::max<u64>(used_peak, used_memory());
+                if (used_peak > g_used_peak.load(std::memory_order_relaxed)) g_used_peak.store(used_peak, std::memory_order_relaxed);
             }
         }
         if (t >= diag_next) {
@@ -788,6 +899,18 @@ int main(int argc, char** argv) {
         if (done && !was_done) {
             was_done = true;
             milestone("BOOT_DONE", "rc=" + std::to_string(job.rc));
+            {
+                // The guest run ended (time limit, error, relaunch, unimplemented service): before a title frame that is a
+                // failed boot; the status's first line says why.
+                const BootStage st = boot_progress_get().stage;
+                if (ngb_boot_relaunch_requested()) {
+                    boot_progress_tick("the title asked to restart itself (first boot)");
+                } else if (st != BootStage::Done && st != BootStage::Failed) {
+                    std::string first(job.status);
+                    first = "run ended rc=" + std::to_string(job.rc) + ": " + first.substr(0, first.find('\n'));
+                    boot_progress_set(have_game_frame ? BootStage::Done : BootStage::Failed, first.c_str());
+                }
+            }
             if (ngb_boot_relaunch_requested()) {
                 // First boot on a fresh root: the title set up its cache partition and quick-reboots into itself.
                 if (boot::should_relaunch(true, relaunches) && set_next_load_self(argv0, relaunches)) {
@@ -958,5 +1081,6 @@ int main(int argc, char** argv) {
     milestone(rc == 0 ? ms::kExitOk : ms::kFail, "frames=" + std::to_string(pres->stats().frames));
     diag_log.close();
     ml.close();
+    boot_progress_stop();
     return rc;   // the boot thread (if still running) dies with the process
 }

@@ -22,9 +22,14 @@ $(BUILD)/test_relaunch: $(T)/test_relaunch.cpp relaunch.hpp
 	@mkdir -p $(BUILD)
 	$(CXX) $(CXXFLAGS) -I. $(T)/test_relaunch.cpp -o $@
 
-test: $(BUILD)/test_game_frames $(BUILD)/test_relaunch
+$(BUILD)/test_boot_progress: $(T)/test_boot_progress.cpp boot_progress.cpp boot_progress.h
+	@mkdir -p $(BUILD)
+	$(CXX) $(CXXFLAGS) -I. $(T)/test_boot_progress.cpp boot_progress.cpp -o $@ -lpthread
+
+test: $(BUILD)/test_game_frames $(BUILD)/test_relaunch $(BUILD)/test_boot_progress
 	@cd $(T) && "$(CURDIR)/$(BUILD)/test_game_frames"
 	@"$(CURDIR)/$(BUILD)/test_relaunch"
+	@"$(CURDIR)/$(BUILD)/test_boot_progress"
 
 clean:
 	rm -rf $(BUILD)

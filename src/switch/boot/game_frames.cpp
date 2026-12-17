@@ -69,7 +69,7 @@ struct GameFrames::Impl final : pgraph::PgraphTap::Consumer {
     // evictions, textures kept as BC1-3, and the renderer's device memory peak (MEM-7).
     std::function<void()> sample_memory;
     std::atomic<std::uint64_t> tex_bytes{0}, tex_peak{0}, tex_evicted{0}, tex_bc{0}, tex_budget{0}, device_peak{0}, tex_hits{0}, tex_uploads{0};
-    std::atomic<std::uint64_t> pc_recipes{0}, pc_skipped{0}, pc_prewarmed{0}, pc_ondemand{0}, pc_built{0}, pc_spec{0}, pc_uber{0}, pc_fallback{0}, pc_prewarm_us{0};
+    std::atomic<std::uint64_t> pc_recipes{0}, pc_skipped{0}, pc_prewarmed{0}, pc_ondemand{0}, pc_built{0}, pc_spec{0}, pc_uber{0}, pc_fallback{0}, pc_prewarm_us{0}, pc_queue{0};
     std::atomic<bool> pc_valid{false};
 
     gfx::NvQuality quality_pending;   // under slot_mu
@@ -223,6 +223,8 @@ bool GameFrames::start_vulkan(const pgraph::VkShared* dev, const Options& o, std
             im->pc_uber.store(ps.uber_draws, std::memory_order_relaxed);
             im->pc_fallback.store(ps.fallback_frames, std::memory_order_relaxed);
             im->pc_prewarm_us.store(static_cast<std::uint64_t>(ps.prewarm_ms * 1000.0), std::memory_order_relaxed);
+            const std::uint64_t done = ps.spec_built + ps.spec_failed;
+            im->pc_queue.store(ps.spec_requested > done ? ps.spec_requested - done : 0, std::memory_order_relaxed);
             im->pc_valid.store(true, std::memory_order_relaxed);
             if (cb) cb(raw->ring_bytes(), raw->target_bytes(), raw->texture_bytes());
         };
@@ -381,6 +383,7 @@ GameFrames::PipeCounters GameFrames::pipe_counters() const {
     c.spec_draws = ld(impl_->pc_spec);
     c.uber_draws = ld(impl_->pc_uber);
     c.fallback_frames = ld(impl_->pc_fallback);
+    c.queued = ld(impl_->pc_queue);
     c.prewarm_ms = static_cast<double>(ld(impl_->pc_prewarm_us)) / 1000.0;
     return c;
 }
