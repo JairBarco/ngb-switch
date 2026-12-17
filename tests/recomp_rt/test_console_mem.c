@@ -110,6 +110,22 @@ int main(void) {
     RecompMmx m = MMX_MEM(0x80061000u);
     CHECK(m.ud[0] == 0x55667788u);
 
+    /* Packed SSE accesses (ngb_gen_sse.h): in-window and alias addresses reach the window without the slow path. */
+    unsigned x0 = slow_calls;
+    for (unsigned i = 0; i < 4; ++i) *(uint32_t *)(window + 0x3000 + 4 * i) = 0x10203040u + i;
+    for (unsigned i = 0; i < 4; ++i) *(uint32_t *)(window + 0x63000 + 4 * i) = 0x10203040u + i;
+    RecompXmm v = ngb_v2x(NGB_V_MEM(0x3000u));  /* the vector forms exist on every GCC/Clang host */
+    CHECK(v.u[0] == 0x10203040u && v.u[3] == 0x10203043u);
+    v = ngb_v2x(NGB_V_MEM(0x80063000u));  /* the RAM alias: window + 0x63000 */
+    CHECK(v.u[1] == 0x10203041u);
+    NGB_V_STORE(0x3100u, v);
+    CHECK(*(uint32_t *)(window + 0x3104) == 0x10203041u);
+    NGB_V_STORE(0x80063200u, v);
+    CHECK(*(uint32_t *)(window + 0x63208) == 0x10203042u);
+    CHECK(slow_calls == x0);
+    NGB_V_STORE(NGB_CONSOLE_WINDOW - 16u, v);  /* the window's last 16 bytes: still the fast path */
+    CHECK(*(uint32_t *)(window + NGB_CONSOLE_WINDOW - 4u) == 0x10203043u && slow_calls == x0);
+
     free(window);
     if (failures) return 1;
     printf("test_console_mem: all checks passed\n");

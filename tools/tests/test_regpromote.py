@@ -49,6 +49,41 @@ class PurityScan(unittest.TestCase):
         self.assertTrue(rp.calls_through_expression("(fn)();"))
         self.assertTrue(rp.calls_through_expression("x = fn(a);", ["fn"]))
 
+    def test_macro_generated_helpers_and_intrinsics_are_pure(self):
+        # The toolkit defines most MMX helpers through a macro invocation per name, and their x86-64 variant calls
+        # SSE2 intrinsics: both must be known, or every MMX statement is a sync point.
+        hdr = """
+#define DEF2(NAME, OP) \\
+    static inline T NAME(T a, T b) { return FROM(OP(A(a), A(b))); }
+#define DEFL(NAME, N, EXPR) \\
+    static inline T NAME(T a, T b) { T r; int i; \\
+        for (i = 0; i < (N); i++) r.w[i] = (EXPR); return r; }
+#define FROM(x) (x)
+#define A(x) (x)
+#if X86
+DEF2(H_ADD, _mm_add_epi16)
+#else
+DEFL(H_ADD, 4, (int16_t)(a.w[i] + b.w[i]))
+#endif
+DEFL(H_SAT, 4,
+     sat((int32_t)a.w[i] + b.w[i]))
+DEFL(H_REG, 4, (int16_t)(a.w[i] + g_eax))
+static inline int sat(int v) { return v; }
+static inline int H_PICK(int v) {
+#if defined(X86) || defined(__x86_64__)
+    return _mm_cvtsi128_si32(_mm_set1_epi32(v));
+#else
+    return v;
+#endif
+}
+"""
+        pure, _ = rp.pure_calls([hdr])
+        for name in ("H_ADD", "H_SAT", "H_PICK", "_mm_add_epi16"):
+            self.assertIn(name, pure, name)
+        self.assertNotIn("H_REG", pure, "a generated helper that names a register stays a sync point")
+        self.assertIn("MMX_PADDW", PURE)
+        self.assertIn("MMX_PSRAW", PURE)
+
     def test_direct_mmio_is_a_sync_point_guarded_is_not(self):
         self.assertNotIn("ngb_mst32", PURE)
         self.assertIn("ngb_gst32", PURE)
@@ -141,6 +176,25 @@ loc_3: ;
         self.assertIn("ngb_v4f ngb_x_2 = NGB_V_FROM_REG(g_xmm2);", text)
         self.assertIn("g_xmm1 = NGB_V_TO_REG(ngb_x_1);", text)
         self.assertNotIn("g_xmm2 = ", text, "xmm2 is only read")
+
+    def test_mmx_becomes_locals(self):
+        r = transform("""
+    mm1 = MMX_PADDW(mm1, MMX_MEM(eax + 8)); /* paddw */
+    mm2 = MMX_PACKUSWB(mm1, mm1); /* packuswb */
+    MEM32(ecx) = (uint32_t)(mm2.ud[0]); /* movd */
+    eax = MMX_PEXTRW(mm3, 0u); /* pextrw */
+""")
+        self.assertTrue(r.classes[3])
+        self.assertEqual(r.sync_units, 0, "MMX helpers are not sync points")
+        text = "\n".join(r.text)
+        self.assertIn("ngb_m_1 = MMX_PADDW(ngb_m_1, MMX_MEM(ngb_r_eax + 8)); /* paddw */", text)
+        self.assertIn("MEM32(ngb_r_ecx) = (uint32_t)(ngb_m_2.ud[0]);", text)
+        self.assertIn("RecompMmx ngb_m_3 = g_mm3;", text)
+        self.assertIn("g_mm1 = ngb_m_1;", text)
+        self.assertNotIn("g_mm3 = ", text, "mm3 is only read")
+        r = transform("    mm0.uw[2] = (uint16_t)eax;\n    eax = ecx;\n")
+        self.assertIn("g_mm0 = ngb_m_0;", "\n".join(r.text), "a lane write publishes")
+        self.assertFalse(transform("    mm0 = MMX_PADDW(mm0, mm1);\n", mmx=False).classes[3])
 
     def test_x87_needs_the_canonical_macros(self):
         body = regpromote_fuzz.X87_DEFINES + """
@@ -242,6 +296,7 @@ class Differential(unittest.TestCase):
             a, b, stats = self.run_pair(seed, 30, opt)
             self.assertEqual(stats["promoted"], 30)
             self.assertGreater(stats["xmm"], 0)
+            self.assertGreater(stats["mmx"], 0)
             self.assertGreater(stats["x87"], 0)
             self.assertEqual(a.count(b"\n"), 30 * 16)
             self.assertEqual(a, b, "seed %d %s: promoted run differs from the original" % (seed, opt))
@@ -255,7 +310,8 @@ class Differential(unittest.TestCase):
     def test_one_register_dropped_is_detected(self):
         # Finer than dropping every publish or reload: a single register class member, one at a time.
         for kw in ({"fault_drop_publish": True, "fault_only": "eax"}, {"fault_drop_reload": True, "fault_only": "esi"},
-                   {"fault_drop_publish": True, "fault_only": "xmm1"}, {"fault_drop_reload": True, "fault_only": "esp"}):
+                   {"fault_drop_publish": True, "fault_only": "xmm1"}, {"fault_drop_reload": True, "fault_only": "esp"},
+                   {"fault_drop_publish": True, "fault_only": "mm2"}, {"fault_drop_reload": True, "fault_only": "mm6"}):
             a, b, _ = self.run_pair(22, 20, "-O1", **kw)
             self.assertNotEqual(a, b, kw)
 
