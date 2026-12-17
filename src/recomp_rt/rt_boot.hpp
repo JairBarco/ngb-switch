@@ -111,4 +111,7 @@ LiveCounters live_counters();
 // Guest clock of the running boot in milliseconds (0 before it starts): for input scripts and other time sources.
 int64_t guest_ms();
 
+// NV2A flips and vblanks so far (0 before the boot starts); cheap and racy-safe: for boot-time stamps (tools/host-boot --boot-times).
+void nv2a_progress(uint64_t* flips, uint64_t* vblanks);
+
 }  // namespace ngb::boot
