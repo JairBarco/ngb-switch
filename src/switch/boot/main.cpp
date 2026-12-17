@@ -18,6 +18,9 @@
 //   - save paths: E:\ and T:\ folders on the SD card before the boot (PLATFORM_CODE.md section 4);
 //   - first boot on a fresh root: the title quick-reboots into itself once its cache partition is set up; the NRO
 //     asks the homebrew loader to start it again (relaunch.hpp, at most 3 times) and exits.
+//   - boot order (docs/perf/BOOT_TIME.md section 11): the guest boot thread starts right after the cheap prerequisites,
+//     in parallel with the display, renderer and audio; the guest waits only at the ready gates (first push-buffer kick,
+//     first audio frame).
 // Without a display (no backend opens) it falls back to the console report.
 #include <switch.h>
 #include <sys/stat.h>
@@ -359,8 +362,10 @@ bool set_next_load_self(const std::string& nro, int count) {
     return !args.empty() && R_SUCCEEDED(envSetNextLoad(nro.c_str(), args.c_str()));
 }
 
-// Old behaviour, kept as the fallback when no display backend opens: console text, boot on this thread.
-int console_fallback(int argc, char** argv, const char* version) {
+// Old behaviour, kept as the fallback when no display backend opens: console text. Without `running` the boot runs on
+// this thread; with it (the guest boot thread already started in parallel with the display, BOOT_TIME.md section 11) the
+// guest is waited for here instead, never booted a second time: it runs headless, its gates released by the caller.
+int console_fallback(int argc, char** argv, const char* version, BootJob* running = nullptr) {
     consoleInit(NULL);
     padConfigureInput(1, HidNpadStyleSet_NpadStandard);
     PadState pad;
@@ -371,8 +376,30 @@ int console_fallback(int argc, char** argv, const char* version) {
     consoleUpdate(NULL);
     char status[1024];
     const int relaunches = boot::relaunch_count(argc, argv);
-    ngb_boot_set_log_append(relaunches > 0);
-    ngb_boot_runtime_init(argc > 0 ? argv[0] : "", status, sizeof status);
+    if (running) {
+        // The display failed while the guest was booting: wait for it (bounded when the user quits with '+').
+        bool quit = false;
+        while (appletMainLoop() && !running->done.load(std::memory_order_acquire)) {
+            padUpdate(&pad);
+            if (padGetButtonsDown(&pad) & HidNpadButton_Plus) {
+                quit = true;
+                break;
+            }
+            consoleUpdate(NULL);
+            svcSleepThread(16'000'000);
+        }
+        if (quit || !running->done.load(std::memory_order_acquire)) {
+            ngb_boot_request_stop();
+            boot::bounded_wait([&] { return running->done.load(std::memory_order_acquire); }, boot::kJoinBudgetMs,
+                               [] { return now_ms(); }, [](std::uint64_t ms) { svcSleepThread(static_cast<s64>(ms) * 1000000); });
+            consoleExit(NULL);
+            return 0;
+        }
+        std::snprintf(status, sizeof status, "%s", running->status);
+    } else {
+        ngb_boot_set_log_append(relaunches > 0);
+        ngb_boot_runtime_init(argc > 0 ? argv[0] : "", status, sizeof status);
+    }
     if (boot::should_relaunch(ngb_boot_relaunch_requested() != 0, relaunches) &&
         set_next_load_self(argc > 0 ? argv[0] : "", relaunches)) {
         consoleExit(NULL);
@@ -427,7 +454,8 @@ u64 used_memory() {
     return R_SUCCEEDED(svcGetInfo(&used, InfoType_UsedMemorySize, CUR_PROCESS_HANDLE, 0)) ? used : 0;
 }
 
-// The renderer on the presenter's Vulkan device when there is one and the build has the shaders, else on the CPU.
+// The renderer on the presenter's Vulkan device when there is one and the build has the shaders, else on the CPU. The
+// caller installs its tap (GameFrames::install) and opens the renderer gate.
 boot::GameFrames* start_renderer(sw::DisplayStack& display, const std::function<void(const char*, const std::string&)>& ms,
                                  uint64_t target_budget, uint64_t texture_budget) {
     // Never destroyed: a guest thread may still be inside the tap when main returns (the process exits right after).
@@ -461,7 +489,6 @@ boot::GameFrames* start_renderer(sw::DisplayStack& display, const std::function<
         d.anisotropy = vk->anisotropy_enabled();
         vk->set_queue_lock(d.queue_lock);   // both sides lock only around queue calls (R-06)
         if (gf->start_vulkan(&d, o, &why)) {
-            gf->install();
             ms("RENDERER", "kind=vulkan shared-device=nxvk");
             return gf;
         }
@@ -475,7 +502,6 @@ boot::GameFrames* start_renderer(sw::DisplayStack& display, const std::function<
     why = "built without NGB_VULKAN";
 #endif
     gf->start_cpu(o);
-    gf->install();
     ms("RENDERER", "kind=cpu reason=" + why);
     return gf;
 }
@@ -547,25 +573,15 @@ int main(int argc, char** argv) {
         milestone("THREAD_CORES", b);
     }
 
-    boot_progress_set(BootStage::Graphics, "opening the display");
-    sw::DisplayStack display;
-    present::OutputMode mode = console_mode();
-    present::Presenter* active = display.open(mode, [&](const char* n, const std::string& d) { milestone(n, d); });
-    if (!active) {
-        milestone(ms::kFail, "display-open, console fallback");
-        ml.close();
-        return console_fallback(argc, argv, version);
-    }
-    present::Presenter* pres = active;   // R-06 may switch it to the framebuffer presenter mid-run
-    milestone(ms::kDisplayOk, std::string("backend=") + pres->backend_name());
+    // ---- What the guest needs at boot, all cheap and all before its thread exists: save folders, the memory plan, the
+    // input bridge (the guest's vblank hook samples the pad), the game's language, the I/O worker's placement, the game
+    // file check. Display, renderer and audio are not here: they come up in parallel with the guest (below).
     {
         char saves[512];
         const int src = ngb_boot_prepare_saves(argv0.c_str(), saves, sizeof saves);
         milestone(src == 0 ? "SAVE_PATHS" : "SAVE_PATHS_FAIL", saves);
         boot_progress_tick(src == 0 ? "save folders ready" : "save folders failed");
     }
-    // Renderer and input bridge go in before the boot thread: the NV2A model picks the tap up when the boot attaches
-    // guest RAM, and the USB/XID model looks the pad source up when it exists.
     std::string budget_warning, budget_how;
     mem::BudgetPlan budget;
     {
@@ -578,10 +594,6 @@ int main(int argc, char** argv) {
             budget_warning = budget.error + "\n\n";
         }
     }
-    boot_progress_tick("starting the renderer");
-    boot::GameFrames& frames = *start_renderer(display, milestone, budget.caps.targets, budget.caps.textures);
-    g_frames.store(&frames, std::memory_order_release);
-    boot_progress_tick((std::string("renderer ") + boot::GameFrames::kind_name(frames.kind())).c_str());
     static platform::XboxPadBridge pad_bridge;   // static: the guest may read it until the process exits
     platform::set_pad_source(&pad_bridge);
     // Late input (ADR 0031): the guest's vblank hook samples the pad right before each vblank; the vblank is anchored
@@ -605,16 +617,6 @@ int main(int argc, char** argv) {
         milestone("SKIP_INTRO", "on first_ms=" + std::to_string(platform::SkipIntro::kFirstMs) +
                                     " second_ms=" + std::to_string(platform::SkipIntro::kSecondMs));
     }
-    // Audio before the boot thread too: the APU picks the voice tap up when the boot attaches guest RAM.
-    static GameAudio audio;   // static: the guest may report voices until the process exits
-    {
-        boot_progress_set(BootStage::Audio, "starting audio");
-        std::string how;
-        const bool ok = audio.start(&how);
-        milestone(ok ? "AUDIO" : "AUDIO_FAIL", how);
-        boot_progress_tick(ok ? "audio running" : "audio failed, continuing without sound");
-    }
-
     {
         std::string how;
         ngb_boot_set_xbox_language(game_xbox_language(root, &how));
@@ -636,16 +638,99 @@ int main(int argc, char** argv) {
         job.rc = 2;
         job.done.store(true, std::memory_order_release);
     }
+    // ---- The guest boot thread starts now, before the display, the renderer and the audio engine (BOOT_TIME.md section
+    // 11). Their cost on the console (libnx, the NXVK device, the pipeline-cache load, audout) overlaps the guest's XBE
+    // load, kernel, scheduler and first code. The guest waits (bounded, logged "WAIT ready-gate") only where it first
+    // needs a service: the renderer at the first push-buffer kick, the audio engine at the first audio frame.
+    if (!game_bad) ngb_boot_gates_arm();
+    const u64 overlap_t0 = now_ms();
     const bool threaded = !game_bad && R_SUCCEEDED(threadCreate(&boot_thread, boot_thread_main, &job, nullptr, kBootStack, 0x2C,
                                                    boot_core >= 0 ? boot_core : -2)) &&
                           R_SUCCEEDED(threadStart(&boot_thread));
     if (!threaded && !game_bad) {
         milestone(ms::kFail, "boot-thread");
-        frames.stop();
-        pres->close();
+        ngb_boot_gate_unavailable(NGB_GATE_RENDERER);
+        ngb_boot_gate_unavailable(NGB_GATE_AUDIO);
         ml.close();
         return console_fallback(argc, argv, version);
     }
+    if (threaded) milestone("BOOT_THREAD", "started before display, renderer and audio");
+    // '+' during the overlap: the main loop below only runs once the services are up, so the pad is read between the
+    // steps. A quit seen here skips the steps still to come where it can and ends the first loop pass.
+    bool early_quit = false;
+    auto poll_early_quit = [&](const char* where) {
+        if (early_quit) return;
+        bool c = false;
+        const platform::SwitchPadState ps0 = pump.latest(20'000'000, &c);
+        if (ps0.buttons & platform::SW_PLUS) {
+            early_quit = true;
+            milestone("EXIT_EARLY", std::string("user + before ") + where + " guest_ms=" + std::to_string(ngb_boot_guest_ms()));
+        }
+    };
+    auto services_failed = [&](const char* why) {   // the guest must never wait for a service that will not come
+        ngb_boot_gate_unavailable(NGB_GATE_RENDERER);
+        ngb_boot_gate_unavailable(NGB_GATE_AUDIO);
+        milestone("GATES_RELEASED", why);
+    };
+
+    boot_progress_set_background(BootStage::Graphics, "opening the display");
+    sw::DisplayStack display;
+    present::OutputMode mode = console_mode();
+    present::Presenter* active = display.open(mode, [&](const char* n, const std::string& d) { milestone(n, d); });
+    if (!active) {
+        milestone(ms::kFail, "display-open, console fallback");
+        services_failed("display-open failed");
+        ml.close();
+        return console_fallback(argc, argv, version, threaded ? &job : nullptr);
+    }
+    present::Presenter* pres = active;   // R-06 may switch it to the framebuffer presenter mid-run
+    milestone(ms::kDisplayOk, std::string("backend=") + pres->backend_name() + " guest_ms=" + std::to_string(ngb_boot_guest_ms()));
+    // Fresh card: the first process only formats the title's cache partition and asks to reboot into itself (about 7 ms
+    // of guest time in). The guest is long done by now (the display took far longer), so the renderer and audio would be
+    // set up for nothing: relaunch from here (BOOT_TIME.md section 10 rank 1, now free with the overlap).
+    if (threaded && job.done.load(std::memory_order_acquire) && ngb_boot_relaunch_requested() &&
+        boot::should_relaunch(true, relaunches) && set_next_load_self(argv0, relaunches)) {
+        milestone("BOOT_DONE", "rc=" + std::to_string(job.rc));
+        milestone("RELAUNCH", "count=" + std::to_string(relaunches + 1) + " early=1 renderer and audio skipped");
+        run_bounded([&] { pres->close(); }, boot::kJoinBudgetMs);
+        ngb_boot_runtime_exit();
+        diag_log.close();
+        ml.close();
+        boot_progress_stop();
+        return 0;
+    }
+    poll_early_quit("the renderer");
+    // The renderer: its tap goes to the NV2A model; the guest picks it up at its first kick (ready gate), not when it
+    // attaches guest RAM. A guest that already gave up waiting (30 s budget) is not handed a half-ready tap.
+    boot_progress_tick("starting the renderer");
+    boot::GameFrames& frames = *start_renderer(display, milestone, budget.caps.targets, budget.caps.textures);
+    g_frames.store(&frames, std::memory_order_release);
+    boot_progress_tick((std::string("renderer ") + boot::GameFrames::kind_name(frames.kind())).c_str());
+    if (ngb_boot_gate_state(NGB_GATE_RENDERER) != 3) {
+        frames.install();
+        ngb_boot_gate_open(NGB_GATE_RENDERER);
+    } else {
+        milestone("GATE_LATE", "renderer ready after the guest gave up waiting: not installed, the guest runs without it");
+    }
+    poll_early_quit("audio");
+    // Audio: the APU picks the voice tap up at its first voice-processor frame (ready gate).
+    static GameAudio audio;   // static: the guest may report voices until the process exits
+    if (early_quit) {
+        ngb_boot_gate_unavailable(NGB_GATE_AUDIO);
+        milestone("AUDIO_SKIPPED", "user quit during the boot");
+    } else {
+        boot_progress_set_background(BootStage::Audio, "starting audio");
+        std::string how;
+        const bool ok = audio.start(&how);
+        milestone(ok ? "AUDIO" : "AUDIO_FAIL", how);
+        boot_progress_tick(ok ? "audio running" : "audio failed, continuing without sound");
+        if (ok) ngb_boot_gate_open(NGB_GATE_AUDIO);
+        else ngb_boot_gate_unavailable(NGB_GATE_AUDIO);
+    }
+    milestone("SERVICES_UP", "display+renderer+audio ready " + std::to_string(now_ms() - overlap_t0) +
+                                 " ms after the guest thread started, guest_ms=" + std::to_string(ngb_boot_guest_ms()) +
+                                 " gpu_gate=" + std::to_string(ngb_boot_gate_state(NGB_GATE_RENDERER)) +
+                                 " audio_gate=" + std::to_string(ngb_boot_gate_state(NGB_GATE_AUDIO)));
 
     overlay::SessionConfig sc;
     sc.build_id = version;
@@ -1027,7 +1112,7 @@ int main(int argc, char** argv) {
             }
         }
         // '+' quits at any time, also during the boot: the raw pad (the game filter does not apply) and not while the menu is open.
-        const bool plus_down = (ps.buttons & platform::SW_PLUS) && !(prev_raw & platform::SW_PLUS);
+        const bool plus_down = early_quit || ((ps.buttons & platform::SW_PLUS) && !(prev_raw & platform::SW_PLUS));
         prev_raw = ps.buttons;
         if (exit_sm.update(plus_down, session.menu().is_open(), now_ms())) {
             exit_stage = bi.stage;
@@ -1219,6 +1304,10 @@ int main(int argc, char** argv) {
     diag_note("EXIT rc=" + std::to_string(rc) + " frames=" + std::to_string(pres->stats().frames) +
               (exit_sm.requested() ? std::string(" ") + boot::ExitMachine::log_detail(present::splash_stage_name(exit_stage)) : std::string()));
     diag_log.flush();
+    milestone("READY_GATES", "gpu_wait_ms=" + std::to_string(ngb_boot_gate_waited_ms(NGB_GATE_RENDERER)) + " audio_wait_ms=" +
+                                 std::to_string(ngb_boot_gate_waited_ms(NGB_GATE_AUDIO)) + " gpu_gate=" +
+                                 std::to_string(ngb_boot_gate_state(NGB_GATE_RENDERER)) + " audio_gate=" +
+                                 std::to_string(ngb_boot_gate_state(NGB_GATE_AUDIO)));
     milestone("RENDERER_STATS", frames.summary() + " pad_publishes=" + std::to_string(pad_bridge.publishes()));
     const bool renderer_down = step("renderer", [&] { frames.stop(); });   // joins the render thread; the shared device is idle after it
 #if NGB_HAVE_PGRAPH_VK
