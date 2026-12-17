@@ -179,6 +179,6 @@ bool colour_try(Call& c) {
 }  // namespace
 
 extern "C" int ngb_mv_colour_hook(void) {
-    return ngb::mv::run(ngb::mv::kColour, "MovieColourConvert", colour_try, &s_reentry);
+    return ngb::mv::run<colour_try>(ngb::mv::kColour, "MovieColourConvert", &s_reentry);
 }
 #endif

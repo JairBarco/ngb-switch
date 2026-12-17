@@ -504,10 +504,10 @@ bool inter_try(Call& c) {
 }  // namespace
 
 extern "C" int ngb_mv_intra_hook(void) {
-    return ngb::mv::run(ngb::mv::kCoeffIntra, "MovieIntraBlock", intra_try, &s_intra_reentry);
+    return ngb::mv::run<intra_try>(ngb::mv::kCoeffIntra, "MovieIntraBlock", &s_intra_reentry);
 }
 
 extern "C" int ngb_mv_inter_hook(void) {
-    return ngb::mv::run(ngb::mv::kCoeffInter, "MovieInterBlock", inter_try, &s_inter_reentry);
+    return ngb::mv::run<inter_try>(ngb::mv::kCoeffInter, "MovieInterBlock", &s_inter_reentry);
 }
 #endif

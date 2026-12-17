@@ -69,6 +69,11 @@ void ngb_rt_regs_load(const void *src);
 void ngb_rt_gpr_get(uint32_t out[8]);
 void ngb_rt_gpr_set(const uint32_t in[8]);
 uint32_t ngb_rt_fs_base(void);
+/* The eight general registers in place (same order), or 0 when the block does not hold them that way; *stable = 1
+ * when the block is a plain global, so the pointer stays valid (rt_gen_bridge.c). */
+uint32_t *ngb_rt_gpr_block(int *stable);
+/* The calling thread's x87 control word (rounding and precision control; 0x037F when the block has none). */
+uint32_t ngb_rt_fp_control_word(void);
 /* Continues guest code at `routine` as a jump (or a `ret` into it) would: fresh state, the given general registers
  * (nothing pushed), fs: base. Returns if the routine returns, with the caller's registers restored. */
 void ngb_rt_jump(uint32_t routine, const uint32_t gpr[8], uint32_t fs_base);
