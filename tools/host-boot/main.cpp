@@ -12,6 +12,7 @@
 #include "ngb_rt.h"
 #include "kernel.hpp"
 #include "rt_boot.hpp"
+#include "ngb_mv.hpp"      // ADR 0037: movie kernel counters (NGB_MV_STATS, NGB_MV_DIFF)
 #include "input_script.hpp"
 #include "xbox_pad_bridge.hpp"
 #include "apu_audio.hpp"   // ADR 0027: --audio-wav / --audio-out / --audio-timeline
@@ -605,6 +606,7 @@ int main(int argc, char** argv) {
     // File I/O counters (ADR 0030 (m)); also closes an NGB_IO_TRACE trace, which _Exit would leave unflushed.
     const std::string io = ngb::kshim::io_finish();
     if (!io.empty()) std::printf("io: %s\n", io.c_str());
+    ngb::mv::report();
     // Final diagnostics (threads and their waits, device accesses, recent faults) to stderr: local only.
     std::fprintf(stderr, "final summary\n%s", ngb::boot::live_summary().c_str());
     std::fflush(stdout);

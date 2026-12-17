@@ -100,7 +100,7 @@ The movie needs about 3x more than the generic wins above deliver; the remaining
 
 | Rank | Option | Expected | Risk | Note |
 |---|---|---|---|---|
-| 1 | **(c) Native decoder kernels through the hook mechanism**: host implementations of the four hot roles (colour conversion, coefficient decode, motion compensation, IDCT) that reproduce the game's results bit for bit, written from behaviour notes in our own words, attached through the local `hooks.json`, the lifted functions kept as the fallback | 3 to 6x on 96 % of the movie (E): about 1.0 to 1.5x on the A57 | M: bit-exactness to the game's own float IDCT and rounding; RECOMP-3 process | Needs an ADR first: ADR 0037 (proposed in a separate PR, awaiting review) |
+| 1 | **(c) Native decoder kernels through the hook mechanism**: host implementations of the four hot roles (colour conversion, coefficient decode, motion compensation, IDCT) that reproduce the game's results bit for bit, written from behaviour notes in our own words, attached through the local `hooks.json`, the lifted functions kept as the fallback | 3 to 6x on 96 % of the movie (E): about 1.0 to 1.5x on the A57 | M: bit-exactness to the game's own float IDCT and rounding; RECOMP-3 process | ADR 0037, accepted; being built: section 6 |
 | 2 | Jump tables as `switch` on the index at lift time: the coefficient decode's indexed jump is a 166-way compare chain (a binary search after the compiler) per coefficient; reading the table from the XBE at post-lift time turns it into one bounded indexed jump. Generic: every jump table in the game | up to 1.1x (E) | M | post-lift pass like `devirt.py`; needs the table bytes, which the lift already trusts |
 | 3 | (b) Bounds checks: hoist or prove ranges at lift time (ADR 0036) | at most 1.15x (H, measured upper bound) | M | a guest base reloaded after every volatile store is part of it |
 | 4 | Cheaper x86 NaN check per packed float op (branch-free fix-up instead of compare, reduce and branch) | about 1.05x (E) | L | IDCT only |
@@ -109,3 +109,49 @@ The movie needs about 3x more than the generic wins above deliver; the remaining
 
 Until then the player-side answer stays `[general] skip_intro` (BOOT_TIME.md §7.2), and cutscenes that use the same
 player are affected the same way (U: not profiled).
+
+## 6. Native kernels (ADR 0037), one per PR
+
+Each kernel replaces one hot stage of the game's player through the local annotation set (`hooks.json`, `fallback:
+true`; `data.json` names the game variables a stage touches, `gen/hooks_table.c` turns them into `ngb_data_table`
+for `ngb_rt_data_va`, hooksplit VERSION 3). The kernels are in `src/recomp_rt/ngb_mv_*.cpp`, the shared host side
+(switches, guest pointers, entry charges, the differential mode) in `src/recomp_rt/ngb_mv.cpp`. A kernel checks the
+call's arguments and buffers first; anything it does not recognise (sizes, overlapping buffers, memory outside plain
+RAM, a stream it cannot decode) declines before any guest-visible write and the lifted body runs. Each call charges
+the guest clock the same function entries the lifted path would pass (100 ns each, rt_boot.cpp), so the guest's
+timing and the scheduler's preemption points do not move.
+
+Switches: `-DNGB_MOVIE_KERNELS=0` (build) compiles every hook to decline; `NGB_MOVIE_KERNELS=off` (environment)
+forces the lifted path for all, `NGB_MV_OFF=colour,...` for some; `NGB_MV_STATS=1` prints per-kernel counters.
+
+Gates, per kernel (ADR 0037):
+- **G1** `tests/recomp_rt/test_mv.cpp` (`make -C src/recomp_rt test-mv`; NEON bodies on the arm64 CI job, the
+  portable bodies on x86-64), synthetic inputs against references written from each stage's description.
+- **G2** `NGB_MV_DIFF=1` (local, nothing saved): every call runs the kernel, records what it wrote and the registers
+  it left, undoes it, runs the lifted function on the same state and compares the bytes, the eight general registers
+  and the number of function entries; `NGB_MV_DIFF_FULL=<n>` also compares all of guest RAM (except the dead stack
+  below the call) on the first 4 calls and every n-th.
+- **G3** `--deterministic-capture`, kernels on against `NGB_MOVIE_KERNELS=off` on the same binary: frames
+  (`--frames 6`) and WAV.
+
+Movies reached by the local input scripts (names of game files stay local): the intro (no input, guest 38 to 54 s),
+and the New Game opening cinematic (the scripted new game: menu presses, then guest 13 to 108 s, about 95 s, played to
+the end; the presses do not skip it). The chapter cutscene movies need story progress no script from a fresh root
+reaches (a 300 s scripted new game reads no other movie file; U: they use the same player).
+
+| Kernel | G1 | G2 (intro, opening; calls compared) | G3 intro | G3 opening cinematic |
+|---|---|---|---|---|
+| Colour conversion (`ngb_mv_colour`) | 76 cases, 0 failures | 546 + 1,420, 0 mismatches (memory, registers, entries; 57 full-RAM compares) | 557 / 557 frames, WAV equal | 1,147 / 1,147 frames, WAV equal |
+
+Measurement as section 1 (console layout, `-O2`, devirtualised and register-promoted lift as the Switch build; guest
+38 to 54 s; one binary, `NGB_MOVIE_KERNELS=off` for the baseline). Decode time per movie frame = guest-thread CPU
+over the window / 480 frames (16 s at 30 fps); the A57 estimate is the E-core figure times 3.3 (RTF / 3.3), (E).
+
+| Build | Cycles (E-core) | P-core ms/frame, RTF | E-core ms/frame, RTF | A57 estimate ms/frame, RTF |
+|---|---:|---:|---:|---:|
+| Lifted (this lift, kernels off) | 14.15 G | 5.44, 6.13x | 28.4, 1.17x | 93.6, **0.36x** |
+| + colour conversion | 12.45 G | 4.98, 6.70x | 25.2, 1.32x | 83.2, **0.40x** |
+
+The profile after #157 (section 3) is not section 2's: coefficient decode 29.6 %, motion compensation 26.8 %, IDCT
+23.4 %, colour conversion 15.5 % (E-core sample of the A3 build). The order of the kernels follows ADR 0037 and
+section 2 (colour first: smallest, it carries the shared host side); the rest go by the current profile.

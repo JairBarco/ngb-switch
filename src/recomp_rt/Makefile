@@ -44,7 +44,7 @@ OBJ := $(patsubst %.cpp,$(BUILD)/obj/kshim_%.o,$(KSHIM_SRC)) $(BUILD)/obj/path_m
        $(BUILD)/obj/rt_gen_bridge.o $(BUILD)/obj/fixture_prog.o $(BUILD)/obj/fixture_tables.o \
        $(BUILD)/obj/fixture_entry.o $(BUILD)/obj/fixture_mmio.o $(FIBER_OBJ)
 
-all: $(BUILD)/test_rt $(BUILD)/test_boot $(BUILD)/test_fibers $(BUILD)/test_sse $(BUILD)/test_sse_dyn $(BUILD)/test_mmx $(BUILD)/test_console_mem
+all: $(BUILD)/test_rt $(BUILD)/test_boot $(BUILD)/test_fibers $(BUILD)/test_sse $(BUILD)/test_sse_dyn $(BUILD)/test_mmx $(BUILD)/test_console_mem $(BUILD)/test_mv
 
 $(BUILD)/obj/kshim_%.o: $(K)/%.cpp $(HDR)
 	@mkdir -p $(BUILD)/obj
@@ -90,6 +90,16 @@ $(BUILD)/test_mmx: $(T)/test_mmx.c ngb_gen_mmx.h
 	@mkdir -p $(BUILD)
 	$(CC) $(CFLAGS) -I. $< -o $@
 
+# Movie decoder kernels (ADR 0037 gate G1): each stage alone (NGB_MV_KERNEL_ONLY: no hook, no runtime) against
+# its reference; the NEON bodies on AArch64, the portable bodies elsewhere.
+MV_SRC := ngb_mv_colour.cpp
+$(BUILD)/test_mv: $(T)/test_mv.cpp $(MV_SRC) ngb_mv_kernels.h
+	@mkdir -p $(BUILD)
+	$(CXX) $(CXXFLAGS) -ffp-contract=off -DNGB_MV_KERNEL_ONLY=1 -I. $< $(MV_SRC) -o $@
+
+test-mv: $(BUILD)/test_mv
+	"$(CURDIR)/$(BUILD)/test_mv"
+
 test-mmx: $(BUILD)/test_mmx
 	"$(CURDIR)/$(BUILD)/test_mmx"
 
@@ -109,6 +119,7 @@ test: all
 	"$(CURDIR)/$(BUILD)/test_sse"
 	"$(CURDIR)/$(BUILD)/test_sse_dyn" 50000
 	"$(CURDIR)/$(BUILD)/test_mmx"
+	"$(CURDIR)/$(BUILD)/test_mv"
 	ASAN_OPTIONS="detect_stack_use_after_return=0:$$ASAN_OPTIONS" "$(CURDIR)/$(BUILD)/test_rt"
 	ASAN_OPTIONS="detect_stack_use_after_return=0:$$ASAN_OPTIONS" "$(CURDIR)/$(BUILD)/test_fibers"
 	ASAN_OPTIONS="detect_stack_use_after_return=0:$$ASAN_OPTIONS" \
@@ -120,4 +131,4 @@ perf-test:
 clean:
 	rm -rf $(BUILD) build-perf
 
-.PHONY: all test test-sse test-mmx perf-test clean
+.PHONY: all test test-sse test-mmx test-mv perf-test clean

@@ -50,11 +50,12 @@ def write_gen(gen):
     return chunks
 
 
-def write_set(d, hooks=(), manual=(), patches=()):
+def write_set(d, hooks=(), manual=(), patches=(), data=()):
     os.makedirs(d, exist_ok=True)
     with open(os.path.join(d, "target.json"), "w") as fh:
         json.dump({"region": "NTSC-U", "version": "1", "sha256_row": "TODO"}, fh)
-    for name, doc in (("hooks.json", hooks), ("manual_functions.json", manual), ("patches.json", patches)):
+    for name, doc in (("hooks.json", hooks), ("manual_functions.json", manual), ("patches.json", patches),
+                      ("data.json", data)):
         if doc:
             with open(os.path.join(d, name), "w") as fh:
                 json.dump(list(doc), fh)
@@ -129,6 +130,21 @@ class HookSplit(unittest.TestCase):
         # every brace still balances in the edited chunks
         for t in (c0, c1, orig, table):
             self.assertEqual(t.count("{"), t.count("}"))
+
+    def test_data_names_become_a_lookup_table(self):
+        write_set(self.ann, data=[{"va": "0x00020010", "type": "u32", "name": "synth_slot"},
+                                  {"va": "0x00020000", "type": "struct", "name": "synth_obj", "note": "x"}])
+        c = self.apply()
+        self.assertEqual(c["data"], 2)
+        table = read(os.path.join(self.gen, hooksplit.TABLE_FILE))
+        # sorted by name, zero-terminated, with a count
+        self.assertIn('{ 0x00020000u, "synth_obj" },\n    { 0x00020010u, "synth_slot" },\n    { 0u, 0 }', table)
+        self.assertIn("ngb_data_count = 2u", table)
+        self.assertEqual(c["chunks_modified"], 0)
+        # no data.json: an empty table, still defined
+        os.unlink(os.path.join(self.ann, "data.json"))
+        self.apply()
+        self.assertIn("ngb_data_count = 0u", read(os.path.join(self.gen, hooksplit.TABLE_FILE)))
 
     def test_rerun_is_idempotent_and_follows_annotation_changes(self):
         write_set(self.ann, hooks=[{"va": "0x00010040", "symbol": "S", "hook": "ngb_h"}])

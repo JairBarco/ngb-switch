@@ -186,7 +186,7 @@ known-hashes row. Each file records **what is at an address**, never the bytes t
 | `manual_functions.json` | `[{va, replaced_by: "src/…:symbol", reason}]` | stage 7 `--manual-functions` |
 | `hooks.json` | `[{va, symbol: "D3DDevice_SetRenderState_FogColor", hook: "ngb_d3d_set_fog_color", fallback: true}]` | stage 8 |
 | `patches.json` | address-level edits: `{va, op: "call-hook-at-entry" \| "replace-call", target, hook}` | stage 8 |
-| `data.json` | `[{va, type, name, note}]` addresses of game variables our code reads (e.g. a frame-rate flag) | our `src/` |
+| `data.json` | `[{va, type, name, note}]` addresses of game variables our code reads (e.g. a frame-rate flag) | stage 8 writes them into `gen/hooks_table.c` as `ngb_data_table`; our `src/` looks a name up with `ngb_rt_data_va` (ADR 0037) |
 
 Our hand-written C references the game only through these names and VAs, using the guest-memory accessors.
 Schema validation is `tools/ngb lint-annotations` (`tools/ngbtool/annotations.py`; closed schemas, addresses as

@@ -293,3 +293,17 @@ with `NGB_PUSHER=async` in the environment (a sidecar launcher or a build-time d
       async must not be worse. Watch the render core: it carries the parse now.
 - [ ] **Pause and relaunch.** Open and close the overlay menu during play and take a same-title relaunch: the pusher stops
       and restarts cleanly (no stuck pause, no crash log).
+
+## Movie decoder kernels (ADR 0037, gate G4 owed)
+
+Each kernel is on by default once it passed G1 to G3 on the host ([MOVIE_DECODE.md](perf/MOVIE_DECODE.md) section
+6). G4 is this console measurement. Game NRO built from a lift with the local annotation set's movie hooks; the intro
+and the New Game opening cinematic.
+
+- [ ] **Real-time factor.** With `NGB_PERF=1`, guest-thread ms per movie frame over the intro (guest 38 to 54 s) and
+      over 30 s of the opening cinematic, kernels on, then a second NRO (or `NGB_MOVIE_KERNELS=off`) for the lifted
+      path. Expected (E, host E-core x 3.3): see the latest row of MOVIE_DECODE.md section 6.
+- [ ] **Pacing.** `PACING_STATS` during the movie: `reanchors` stops growing once the decode keeps up (the guest no
+      longer runs late), and the movie lasts its real length with sound in sync.
+- [ ] **Same picture.** By eye: no blocks, colour shifts or tearing in the movie with the kernels on; the host G3
+      equality is the proof, this is the console sanity check.
