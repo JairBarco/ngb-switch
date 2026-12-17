@@ -16,6 +16,8 @@
  *   XMM_*         packed SSE helpers (addps, mulps, shufps, movaps loads and stores, ...). On AArch64 the generated
  *                 header's per-lane loops are replaced by NEON with x86-exact results (ngb_gen_sse.h, ADR 0030 item
  *                 4); NGB_SSE_NEON=0 keeps the toolkit's helpers.
+ *   MMX_*         MMX integer helpers (paddw, packuswb, pavgb, psraw, ...): NEON on AArch64, bit-exact
+ *                 (ngb_gen_mmx.h); NGB_MMX_NEON=0 keeps the toolkit's lane loops.
  *
  * A/B knobs (measurement only): -DNGB_ENTRY_TOOLKIT=1 keeps the toolkit's out-of-line RECOMP_ENTRY,
  * -DNGB_SPIN_MASK=1023u the toolkit's spin interval (NGB_PERF_SPIN_MASK is accepted as an alias).
@@ -133,6 +135,62 @@ ptrdiff_t ngb_perf_mem_off(void);
 #define XMM_MOVE_HIGH_TO_LOW ngb_tk_XMM_MOVE_HIGH_TO_LOW
 #define XMM_MEM ngb_tk_XMM_MEM
 #define XMM_STORE ngb_tk_XMM_STORE
+#endif
+
+/* MMX as NEON (ngb_gen_mmx.h): on AArch64 the generated header's lane-at-a-time MMX helpers are renamed out of the
+ * way while it is read (ngb_tk_MMX_<name>, defined and unused) and ngb_gen_mmx.h defines the names again after it, one
+ * NEON instruction each, bit-exact. NGB_MMX_NEON=0 keeps the toolkit's helpers. */
+#ifndef NGB_MMX_NEON
+#if defined(__aarch64__)
+#define NGB_MMX_NEON 1
+#else
+#define NGB_MMX_NEON 0
+#endif
+#endif
+#if NGB_MMX_NEON
+#define MMX_PADDB ngb_tk_MMX_PADDB
+#define MMX_PADDW ngb_tk_MMX_PADDW
+#define MMX_PADDD ngb_tk_MMX_PADDD
+#define MMX_PSUBB ngb_tk_MMX_PSUBB
+#define MMX_PSUBW ngb_tk_MMX_PSUBW
+#define MMX_PSUBD ngb_tk_MMX_PSUBD
+#define MMX_PADDSB ngb_tk_MMX_PADDSB
+#define MMX_PADDSW ngb_tk_MMX_PADDSW
+#define MMX_PSUBSB ngb_tk_MMX_PSUBSB
+#define MMX_PSUBSW ngb_tk_MMX_PSUBSW
+#define MMX_PADDUSB ngb_tk_MMX_PADDUSB
+#define MMX_PADDUSW ngb_tk_MMX_PADDUSW
+#define MMX_PSUBUSB ngb_tk_MMX_PSUBUSB
+#define MMX_PSUBUSW ngb_tk_MMX_PSUBUSW
+#define MMX_PMULLW ngb_tk_MMX_PMULLW
+#define MMX_PMULHW ngb_tk_MMX_PMULHW
+#define MMX_PAVGB ngb_tk_MMX_PAVGB
+#define MMX_PAVGW ngb_tk_MMX_PAVGW
+#define MMX_PMINSW ngb_tk_MMX_PMINSW
+#define MMX_PMAXSW ngb_tk_MMX_PMAXSW
+#define MMX_PCMPEQB ngb_tk_MMX_PCMPEQB
+#define MMX_PCMPEQW ngb_tk_MMX_PCMPEQW
+#define MMX_PCMPEQD ngb_tk_MMX_PCMPEQD
+#define MMX_PCMPGTB ngb_tk_MMX_PCMPGTB
+#define MMX_PCMPGTW ngb_tk_MMX_PCMPGTW
+#define MMX_PCMPGTD ngb_tk_MMX_PCMPGTD
+#define MMX_PMADDWD ngb_tk_MMX_PMADDWD
+#define MMX_PUNPCKLBW ngb_tk_MMX_PUNPCKLBW
+#define MMX_PUNPCKHBW ngb_tk_MMX_PUNPCKHBW
+#define MMX_PUNPCKLWD ngb_tk_MMX_PUNPCKLWD
+#define MMX_PUNPCKHWD ngb_tk_MMX_PUNPCKHWD
+#define MMX_PUNPCKLDQ ngb_tk_MMX_PUNPCKLDQ
+#define MMX_PUNPCKHDQ ngb_tk_MMX_PUNPCKHDQ
+#define MMX_PACKSSWB ngb_tk_MMX_PACKSSWB
+#define MMX_PACKUSWB ngb_tk_MMX_PACKUSWB
+#define MMX_PACKSSDW ngb_tk_MMX_PACKSSDW
+#define MMX_PSADBW ngb_tk_MMX_PSADBW
+#define MMX_PSLLW ngb_tk_MMX_PSLLW
+#define MMX_PSRLW ngb_tk_MMX_PSRLW
+#define MMX_PSRAW ngb_tk_MMX_PSRAW
+#define MMX_PSLLD ngb_tk_MMX_PSLLD
+#define MMX_PSRLD ngb_tk_MMX_PSRLD
+#define MMX_PSRAD ngb_tk_MMX_PSRAD
 #endif
 
 /* Console memory layout (NGB_CONSOLE_MEM; default on under __SWITCH__, -DNGB_CONSOLE_MEM=1 for the host harness's
@@ -260,6 +318,55 @@ static inline void MMX_STORE(uint32_t addr, RecompMmx v) { memcpy((void *)XBOX_P
 #undef XMM_MEM
 #undef XMM_STORE
 #define NGB_SSE_DEFINE_XMM 1
+#endif
+#if NGB_MMX_NEON
+#undef MMX_PADDB
+#undef MMX_PADDW
+#undef MMX_PADDD
+#undef MMX_PSUBB
+#undef MMX_PSUBW
+#undef MMX_PSUBD
+#undef MMX_PADDSB
+#undef MMX_PADDSW
+#undef MMX_PSUBSB
+#undef MMX_PSUBSW
+#undef MMX_PADDUSB
+#undef MMX_PADDUSW
+#undef MMX_PSUBUSB
+#undef MMX_PSUBUSW
+#undef MMX_PMULLW
+#undef MMX_PMULHW
+#undef MMX_PAVGB
+#undef MMX_PAVGW
+#undef MMX_PMINSW
+#undef MMX_PMAXSW
+#undef MMX_PCMPEQB
+#undef MMX_PCMPEQW
+#undef MMX_PCMPEQD
+#undef MMX_PCMPGTB
+#undef MMX_PCMPGTW
+#undef MMX_PCMPGTD
+#undef MMX_PMADDWD
+#undef MMX_PUNPCKLBW
+#undef MMX_PUNPCKHBW
+#undef MMX_PUNPCKLWD
+#undef MMX_PUNPCKHWD
+#undef MMX_PUNPCKLDQ
+#undef MMX_PUNPCKHDQ
+#undef MMX_PACKSSWB
+#undef MMX_PACKUSWB
+#undef MMX_PACKSSDW
+#undef MMX_PSADBW
+#undef MMX_PSLLW
+#undef MMX_PSRLW
+#undef MMX_PSRAW
+#undef MMX_PSLLD
+#undef MMX_PSRLD
+#undef MMX_PSRAD
+#if defined(RECOMP_MMX_DEFINED)
+#define NGB_MMX_DEFINE 1
+#include "ngb_gen_mmx.h"
+#endif
 #endif
 /* The vector forms (NGB_V_*) on every GCC/Clang host, for promoted functions (tools/ngbtool/regpromote.py). */
 #if defined(RECOMP_XMM_DEFINED) && defined(XBOX_PTR) && defined(__GNUC__)

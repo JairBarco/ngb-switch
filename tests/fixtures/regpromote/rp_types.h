@@ -19,6 +19,16 @@ typedef union RecompXmm {
     uint64_t q[2];
 } RecompXmm;
 #define RECOMP_XMM_DEFINED
+typedef union RecompMmx {
+    int8_t b[8];
+    uint8_t ub[8];
+    int16_t w[4];
+    uint16_t uw[4];
+    int32_t d[2];
+    uint32_t ud[2];
+    uint64_t q;
+} RecompMmx;
+#define RECOMP_MMX_DEFINED
 typedef struct RecompRegs {
     uint32_t r_eax, r_ecx, r_edx, r_esp, r_ebx, r_esi, r_edi, r_ebp;
     uint32_t r_seh_ebp;
@@ -27,6 +37,7 @@ typedef struct RecompRegs {
     uint16_t r_fp_control_word, r_fp_cc;
     double r_fp_stack[8];
     RecompXmm r_xmm0, r_xmm1, r_xmm2, r_xmm3, r_xmm4, r_xmm5, r_xmm6, r_xmm7;
+    RecompMmx r_mm0, r_mm1, r_mm2, r_mm3, r_mm4, r_mm5, r_mm6, r_mm7;
 } RecompRegs;
 extern RecompRegs g_regs;
 #define RECOMP_REGS g_regs
@@ -53,6 +64,14 @@ extern RecompRegs g_regs;
 #define g_xmm5 (RECOMP_REGS.r_xmm5)
 #define g_xmm6 (RECOMP_REGS.r_xmm6)
 #define g_xmm7 (RECOMP_REGS.r_xmm7)
+#define g_mm0 (RECOMP_REGS.r_mm0)
+#define g_mm1 (RECOMP_REGS.r_mm1)
+#define g_mm2 (RECOMP_REGS.r_mm2)
+#define g_mm3 (RECOMP_REGS.r_mm3)
+#define g_mm4 (RECOMP_REGS.r_mm4)
+#define g_mm5 (RECOMP_REGS.r_mm5)
+#define g_mm6 (RECOMP_REGS.r_mm6)
+#define g_mm7 (RECOMP_REGS.r_mm7)
 
 typedef void (*recomp_func_t)(void);
 extern ptrdiff_t g_xbox_mem_offset;
@@ -107,6 +126,34 @@ static inline void recomp_xmm_load_half(RecompXmm *dst, uint32_t addr, int high)
 #define XMM_LOAD_LOW(dst, addr) recomp_xmm_load_half(&(dst), (addr), 0)
 #define XMM_LOAD_HIGH(dst, addr) recomp_xmm_load_half(&(dst), (addr), 1)
 
+/* MMX: value-in, value-out lane loops (the shape of the generated header's portable helpers, written here). On
+ * AArch64 the prelude renames the ones ngb_gen_mmx.h provides and uses its NEON forms instead. */
+static inline RecompMmx MMX_MEM(uint32_t a) { RecompMmx r; memcpy(&r, (const void *)XBOX_PTR(a), 8); return r; }
+static inline void MMX_STORE(uint32_t a, RecompMmx v) { memcpy((void *)XBOX_PTR(a), &v, 8); }
+static inline RecompMmx MMX_FROM32(uint32_t v) { RecompMmx r; r.q = v; return r; }
+static inline uint32_t MMX_PEXTRW(RecompMmx a, uint32_t i) { return a.uw[i & 3u]; }
+#define RP_MMX2(NAME, N, F, EXPR) \
+    static inline RecompMmx NAME(RecompMmx a, RecompMmx b) { RecompMmx r; int i; \
+        for (i = 0; i < (N); i++) r.F[i] = (EXPR); return r; }
+RP_MMX2(MMX_PADDW, 4, uw, (uint16_t)(a.uw[i] + b.uw[i]))
+RP_MMX2(MMX_PAVGB, 8, ub, (uint8_t)((a.ub[i] + b.ub[i] + 1) >> 1))
+RP_MMX2(MMX_PADDUSW, 4, uw, (uint16_t)(a.uw[i] + b.uw[i] > 0xFFFF ? 0xFFFF : a.uw[i] + b.uw[i]))
+RP_MMX2(MMX_PMULLW, 4, w, (int16_t)(a.w[i] * b.w[i]))
+RP_MMX2(MMX_PUNPCKLBW, 8, ub, (i & 1) ? b.ub[i >> 1] : a.ub[i >> 1])
+static inline RecompMmx MMX_PACKUSWB(RecompMmx a, RecompMmx b)
+{
+    RecompMmx r; int i;
+    for (i = 0; i < 4; i++) r.ub[i] = (uint8_t)(a.w[i] < 0 ? 0 : a.w[i] > 255 ? 255 : a.w[i]);
+    for (i = 0; i < 4; i++) r.ub[i + 4] = (uint8_t)(b.w[i] < 0 ? 0 : b.w[i] > 255 ? 255 : b.w[i]);
+    return r;
+}
+static inline RecompMmx MMX_PSRAW(RecompMmx a, uint64_t c)
+{
+    RecompMmx r; int i;
+    for (i = 0; i < 4; i++) r.w[i] = (int16_t)(a.w[i] >> (c > 15 ? 15 : c));
+    return r;
+}
+
 /* Calls: the callee runs with the register block, so the caller must have published, and must reload after. */
 recomp_func_t rp_lookup(uint32_t va);
 void recomp_unimpl(const char *text, uint32_t va);
@@ -135,5 +182,13 @@ void recomp_spin_pause(uint32_t va);
 #define xmm5 g_xmm5
 #define xmm6 g_xmm6
 #define xmm7 g_xmm7
+#define mm0 g_mm0
+#define mm1 g_mm1
+#define mm2 g_mm2
+#define mm3 g_mm3
+#define mm4 g_mm4
+#define mm5 g_mm5
+#define mm6 g_mm6
+#define mm7 g_mm7
 #endif
 #endif

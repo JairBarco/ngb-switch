@@ -305,7 +305,7 @@ start is the biggest single item). The 12.5 s that the name resolution cost betw
 |---|---|---|
 | 1 | **Done in section 11.** Start the guest before display, renderer and audio come up; the fresh card's first process skips the renderer and audio | estimate 0.15 to 0.4 s per start that stays, 0.2 to 0.6 s more on a fresh card (U) |
 | 2 | Read the console `boot-ui.log`: fill the console-only rows of 9.3, `PACING_STATS` re-anchors after the movie (7.1), `SKIP_INTRO` with the option on | replaces the U numbers |
-| 3 | Movie decode on the A57: profile the lifted decode (7.1); skip-intro is the user-side answer, a faster decode the engineering one | the 17 s movie is the only phase below real time on the proxy |
+| 3 | Movie decode on the A57: profiled and the generic codegen wins taken in [MOVIE_DECODE.md](MOVIE_DECODE.md) (1.31x, A57 est. 0.26x to 0.34x on the console-faithful build); native decoder kernels (ADR 0037, proposed) are what reaches real time; skip-intro stays the user-side answer | the 17 s movie is the only phase below real time on the proxy |
 | 4 | Ship the first-boot `cache/partition0.img` baked at install (still needs the founder's dump, section 6) | the second NRO start on a fresh card |
 
 

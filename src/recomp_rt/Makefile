@@ -39,12 +39,12 @@ BOOT_SRC := $(S)/fiber.cpp $(S)/scheduler.cpp $(S)/trace.cpp $(S)/ngb_sched_c.cp
 FIBER_OBJ := $(BUILD)/obj/boot_fiber.o $(BUILD)/obj/boot_rt_fibers.o
 BOOT_OBJ := $(filter-out $(FIBER_OBJ),$(patsubst %.cpp,$(BUILD)/obj/boot_%.o,$(notdir $(BOOT_SRC))))
 vpath %.cpp $(S) $(G) $(D) $(M) $(K) $(P)
-HDR := ngb_rt.h ngb_perf.h ngb_gen_prelude.h ngb_gen_sse.h $(wildcard $(K)/*.hpp $(K)/*.h) $(K)/exports.def $(F)/fixture_types.h
+HDR := ngb_rt.h ngb_perf.h ngb_gen_prelude.h ngb_gen_sse.h ngb_gen_mmx.h $(wildcard $(K)/*.hpp $(K)/*.h) $(K)/exports.def $(F)/fixture_types.h
 OBJ := $(patsubst %.cpp,$(BUILD)/obj/kshim_%.o,$(KSHIM_SRC)) $(BUILD)/obj/path_map.o $(BUILD)/obj/rt_runtime.o \
        $(BUILD)/obj/rt_gen_bridge.o $(BUILD)/obj/fixture_prog.o $(BUILD)/obj/fixture_tables.o \
        $(BUILD)/obj/fixture_entry.o $(BUILD)/obj/fixture_mmio.o $(FIBER_OBJ)
 
-all: $(BUILD)/test_rt $(BUILD)/test_boot $(BUILD)/test_fibers $(BUILD)/test_sse $(BUILD)/test_sse_dyn $(BUILD)/test_console_mem
+all: $(BUILD)/test_rt $(BUILD)/test_boot $(BUILD)/test_fibers $(BUILD)/test_sse $(BUILD)/test_sse_dyn $(BUILD)/test_mmx $(BUILD)/test_console_mem
 
 $(BUILD)/obj/kshim_%.o: $(K)/%.cpp $(HDR)
 	@mkdir -p $(BUILD)/obj
@@ -85,6 +85,14 @@ $(BUILD)/test_sse_dyn: $(T)/test_sse.c ngb_gen_sse.h
 	@mkdir -p $(BUILD)
 	$(CC) $(CFLAGS) -ffp-contract=off -DNGB_SSE_MXCSR_DYNAMIC=1 -I. $< -o $@ -lm
 
+# MMX helpers (ngb_gen_mmx.h): NEON against the scalar model on AArch64, the model against the processor on x86-64.
+$(BUILD)/test_mmx: $(T)/test_mmx.c ngb_gen_mmx.h
+	@mkdir -p $(BUILD)
+	$(CC) $(CFLAGS) -I. $< -o $@
+
+test-mmx: $(BUILD)/test_mmx
+	"$(CURDIR)/$(BUILD)/test_mmx"
+
 test-sse: $(BUILD)/test_sse $(BUILD)/test_sse_dyn
 	"$(CURDIR)/$(BUILD)/test_sse"
 	"$(CURDIR)/$(BUILD)/test_sse_dyn" 50000
@@ -100,6 +108,7 @@ test: all
 	"$(CURDIR)/$(BUILD)/test_console_mem"
 	"$(CURDIR)/$(BUILD)/test_sse"
 	"$(CURDIR)/$(BUILD)/test_sse_dyn" 50000
+	"$(CURDIR)/$(BUILD)/test_mmx"
 	ASAN_OPTIONS="detect_stack_use_after_return=0:$$ASAN_OPTIONS" "$(CURDIR)/$(BUILD)/test_rt"
 	ASAN_OPTIONS="detect_stack_use_after_return=0:$$ASAN_OPTIONS" "$(CURDIR)/$(BUILD)/test_fibers"
 	ASAN_OPTIONS="detect_stack_use_after_return=0:$$ASAN_OPTIONS" \
@@ -111,4 +120,4 @@ perf-test:
 clean:
 	rm -rf $(BUILD) build-perf
 
-.PHONY: all test test-sse perf-test clean
+.PHONY: all test test-sse test-mmx perf-test clean

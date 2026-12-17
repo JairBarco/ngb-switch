@@ -12,6 +12,7 @@ from typing import List
 
 GPR = ("eax", "ecx", "edx", "ebx", "esi", "edi")
 XMM = tuple("xmm%d" % i for i in range(8))
+MMX = tuple("mm%d" % i for i in range(8))
 X87_DEFINES = """    #define fp_push(v) do { double _fp_value = (v); \\
         g_fp_top = (g_fp_top + 7u) & 7u; \\
         g_fp_stack[g_fp_top] = _fp_value; } while (0)
@@ -46,7 +47,7 @@ class Gen:
 
     def stmt(self, fi: int, b: int, nblocks: int, x87: bool) -> List[str]:
         r = self.r
-        kinds = ["arith"] * 8 + ["mem"] * 5 + ["stack"] * 2 + ["branch"] * 2 + ["loop"] + ["xmm"] * 6 + \
+        kinds = ["arith"] * 8 + ["mem"] * 5 + ["stack"] * 2 + ["branch"] * 2 + ["loop"] + ["xmm"] * 6 + ["mmx"] * 4 + \
                 ["call"] * 2 + ["block"] * 3 + ["icall", "tail", "jt", "spin", "unimpl", "ret", "rep"] + (["x87"] * 5 if x87 else [])
         kind = r.choice(kinds)
         g, h, d = self.g(), self.g(), self.g()
@@ -101,6 +102,24 @@ class Gen:
                 "%s = XMM_MOVEMASK(%s); /* movmskps */" % (d, x),
                 "XMM_LOAD_LOW(%s, %s); /* movlps */" % (x, self.a64()),
                 "_fca = %s.f[0]; _fcb = %s.f[0]; /* comiss */ if (_fca < _fcb) %s = %s;" % (x, y, d, g),
+            ])]
+        if kind == "mmx":
+            m, n2 = self.r.choice(MMX), self.r.choice(MMX)
+            return [r.choice([
+                "%s = MMX_MEM(%s); /* movq */" % (m, self.a64()),
+                "MMX_STORE(%s, %s); /* movq */" % (self.a64(), m),
+                "%s = MMX_PADDW(%s, MMX_MEM(%s)); /* paddw */" % (m, m, self.a64()),
+                "%s = MMX_PADDUSW(%s, %s); /* paddusw */" % (m, m, n2),
+                "%s = MMX_PAVGB(%s, %s); /* pavgb */" % (m, m, n2),
+                "%s = MMX_PMULLW(%s, %s); /* pmullw */" % (m, n2, m),
+                "%s = MMX_PUNPCKLBW(%s, %s); /* punpcklbw */" % (m, m, n2),
+                "%s = MMX_PSRAW(%s, %du); /* psraw */" % (m, m, r.randrange(18)),
+                "%s = MMX_PACKUSWB(%s, %s); /* packuswb */" % (m, m, n2),
+                "%s = %s; /* movq */" % (m, n2),
+                "%s = MMX_PEXTRW(%s, %du); /* pextrw */" % (d, m, r.randrange(4)),
+                "%s = MMX_FROM32(%s); /* movd */" % (m, g),
+                "MEM32(%s) = (uint32_t)(%s.ud[0]); /* movd */" % (self.a32(), m),
+                "%s.uw[%d] = (uint16_t)%s; /* pinsrw */" % (m, r.randrange(4), g),
             ])]
         if kind == "x87":
             return [r.choice([

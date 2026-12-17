@@ -655,7 +655,7 @@ REGPROMOTE_MODES = ("on", "all", "gpr", "off")
 
 
 def _regpromote_mode(ctx) -> str:
-    """NGB_REGPROMOTE: on (GPRs and XMM as vector locals; default), all (also the x87 stack: measured no better in
+    """NGB_REGPROMOTE: on (GPRs, XMM as vector locals, MMX; default), all (also the x87 stack: measured no better in
     gameplay, PERF-15), gpr, off."""
     mode = (ctx.o.env.get("NGB_REGPROMOTE") or "on").strip()
     if mode not in REGPROMOTE_MODES:
@@ -687,7 +687,7 @@ def run_promote(ctx):
         ctx.log("  register promotion off (NGB_REGPROMOTE=off): switch-build compiles the lift as split")
         return {"gen": gen, "mode": mode}
     out = ctx.path("gen-promoted")
-    opts = regpromote.Options(xmm=mode in ("on", "all"), x87=mode == "all",
+    opts = regpromote.Options(xmm=mode in ("on", "all"), mmx=mode in ("on", "all"), x87=mode == "all",
                               mmio_sync_all=_regpromote_mmio_sync_all(ctx))
     if os.path.isdir(out):
         shutil.rmtree(out)

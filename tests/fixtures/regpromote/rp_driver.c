@@ -55,6 +55,10 @@ static uint64_t hash_regs(void)
     for (i = 0; i < 8; ++i) h = mix(h, fold64(g_regs.r_fp_stack[i]));
     for (i = 0; i < 8; ++i)
         for (k = 0; k < 4; ++k) h = mix(h, fold32(x[i].u[k]));
+    for (i = 0; i < 8; ++i) {
+        h = mix(h, (&g_regs.r_mm0)[i].ud[0]);
+        h = mix(h, (&g_regs.r_mm0)[i].ud[1]);
+    }
     return h;
 }
 static uint64_t hash_mem(void)
@@ -91,6 +95,7 @@ static void scramble(void)
     g_regs.r_fp_cc = (uint16_t)(rnd() & 0x4700u);
     for (i = 0; i < 8; ++i)
         for (k = 0; k < 4; ++k) x[i].f[k] = rnd_float();
+    for (i = 0; i < 8; ++i) (&g_regs.r_mm0)[i].q = (uint64_t)rnd() << 32 | rnd();
 }
 
 /* What every callee does: record the block it was handed, switch fibers, then change state the caller must see. */
@@ -109,6 +114,8 @@ static void callee(uint32_t tag, int pops)
     g_regs.r_xmm0.f[(tag >> 1) & 3u] += 1.5f;
     g_regs.r_xmm1.u[tag & 3u] ^= 0x00400000u;
     g_regs.r_xmm5.f[2] = (float)tag;
+    g_regs.r_mm2.uw[tag & 3u] ^= (uint16_t)(0x1111u * tag);
+    g_regs.r_mm6.q += tag;
     g_regs.r_fp_stack[(g_regs.r_fp_top + (int)(tag & 3u)) & 7] *= 0.5;
     if (tag & 1u) g_regs.r_fp_top = (g_regs.r_fp_top + 1) & 7;
     g_regs.r_fp_cmp = (int)(tag % 3u) - 1;

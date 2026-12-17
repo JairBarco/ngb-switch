@@ -7,7 +7,8 @@ registers after each one (ADR 0030 M5: 54 % of A64 instructions are loads or sto
 function local copies, which the compiler keeps in host registers:
 
 - GPRs as `uint32_t` locals, XMM registers as vector locals (`ngb_v4f`: NEON on AArch64, ADR 0030 M6 measured
-  1.55-1.66x for vector-typed locals against 0.61-0.70x for union locals on GCC), the x87 stack as eight `double`
+  1.55-1.66x for vector-typed locals against 0.61-0.70x for union locals on GCC), MMX registers as 8-byte
+  `RecompMmx` locals (one host register; the MMX helpers are value in, value out), the x87 stack as eight `double`
   locals indexed relative to the stack top at the last reload (so a balanced push/pop sequence has constant
   indices the compiler can keep in registers), and the x87 compare result and condition codes as `int` locals.
 - The locals are written back to the block ("publish") and read again ("reload") around every sync point: any
@@ -29,7 +30,12 @@ point. Nothing here edits the lift in place: the output is a separate directory,
 
 The only entry point is the `ngb build` stage `promote-registers` (tools/ngbtool/build.py), which keeps every path
 under the build folder: the output is game-derived code and must never land in a repository (as for mmiosites.py).
-NGB_REGPROMOTE selects the classes (on: GPRs and XMM; all: also the x87 stack; gpr; off).
+NGB_REGPROMOTE selects the classes (on: GPRs, XMM and MMX; all: also the x87 stack; gpr; off).
+
+Which helpers are register-free also covers helpers the generated header defines through a macro invocation per name
+(`DEFINE_OP(NAME, ...)`, the toolkit's MMX helpers) and the x86 SIMD intrinsics (`_mm_*`) their x86-64 variant calls:
+before VERSION 4 neither was known, so every MMX statement was a sync point that published and reloaded every GPR
+(the intro movie's colour conversion and IDCT: docs/perf/MOVIE_DECODE.md).
 
 The vector and x87 helpers the rewritten code uses (`NGB_V_*`, `NGB_FP_*`) are defined in
 src/recomp_rt/ngb_gen_sse.h and src/recomp_rt/ngb_gen_prelude.h, which every lifted file includes.
@@ -42,17 +48,21 @@ import shutil
 from dataclasses import dataclass, field
 from typing import Dict, FrozenSet, Iterable, List, Optional, Set, Tuple
 
-VERSION = 3  # 2: structured-flow edges (blocks skipped, loops, break/continue); 3: console-layout prelude helpers pure
+VERSION = 4  # 2: structured-flow edges (blocks skipped, loops, break/continue); 3: console-layout prelude helpers pure;
+#             4: macro-generated helpers and x86 intrinsics in helper bodies are known (MMX helpers pure),
+#                MMX registers promoted
 
 GPRS = ("eax", "ecx", "edx", "ebx", "esp", "ebp_unused", "esi", "edi")
 GPRS = tuple(g for g in GPRS if g != "ebp_unused")  # ebp is a lifter local already
 XMMS = tuple("xmm%d" % i for i in range(8))
+MMXS = tuple("mm%d" % i for i in range(8))
 CHUNK_RE = re.compile(r"^(recomp_\d{4}|hooks_orig)\.c$")
 SIG_RE = re.compile(r"^(?:static\s+)?void\s+([A-Za-z_]\w*)\s*\(\s*void\s*\)\s*$")
 IDENT_CALL_RE = re.compile(r"\b([A-Za-z_]\w*)\s*\(")
 LABEL_RE = re.compile(r"^\s*([A-Za-z_]\w*)\s*:(?!:)")
 C_KEYWORDS = frozenset(("if", "for", "while", "switch", "return", "sizeof", "do", "else", "goto", "case", "default",
-                        "break", "continue", "_Generic", "_Alignof", "__alignof__", "typeof", "__typeof__"))
+                        "break", "continue", "_Generic", "_Alignof", "__alignof__", "typeof", "__typeof__",
+                        "defined"))  # `defined(X)` inside an #if in a helper body is not a call
 # The C library and compiler builtins lifted code calls; none of them can see the guest register block.
 LIBC_PURE = frozenset((
     "memcpy", "memset", "memmove", "memcmp", "strlen", "abs", "labs",
@@ -105,8 +115,8 @@ X87_DEFINES = {
 X87_NAMES = ("fp_push", "fp_pop", "fp_top", "fp_st1", "fp_st")
 # Names that make a statement touch the register block itself.
 BLOCK_NAMES = frozenset(["g_regs", "RECOMP_REGS", "g_fp_stack"] + ["g_" + g for g in GPRS] +
-                        ["g_" + x for x in XMMS])
-REG_TOKENS = frozenset(GPRS + XMMS)
+                        ["g_" + x for x in XMMS] + ["g_" + m for m in MMXS])
+REG_TOKENS = frozenset(GPRS + XMMS + MMXS)
 X87_STATE = ("g_fp_top", "g_fp_cmp", "g_fp_cc")
 
 
@@ -118,6 +128,8 @@ class RegPromoteError(RuntimeError):
 class Options:
     gpr: bool = True
     xmm: bool = True
+    # MMX registers as RecompMmx locals (8 bytes: one host register); the MMX helpers are value in, value out.
+    mmx: bool = True
     # The x87 stack as locals costs eight loads and stores per reload or publish; measured no better than leaving it
     # in the block on the gameplay window (PERF-15), so off by default (NGB_REGPROMOTE=all, --x87).
     x87: bool = False
@@ -140,6 +152,7 @@ class Stats:
     promoted: int = 0
     gpr: int = 0
     xmm: int = 0
+    mmx: int = 0
     x87: int = 0
     sync_units: int = 0
     skipped: Dict[str, int] = field(default_factory=dict)
@@ -150,7 +163,7 @@ class Stats:
 
     def as_dict(self) -> dict:
         return {"functions": self.functions, "promoted": self.promoted, "gpr": self.gpr, "xmm": self.xmm,
-                "x87": self.x87, "sync_units": self.sync_units, "skipped": dict(sorted(self.skipped.items())),
+                "mmx": self.mmx, "x87": self.x87, "sync_units": self.sync_units, "skipped": dict(sorted(self.skipped.items())),
                 "mxcsr_sites": self.mxcsr_sites}
 
 
@@ -322,12 +335,58 @@ def _mentions_registers(body: str) -> bool:
     return bool(toks & (BLOCK_NAMES | REG_TOKENS | frozenset(X87_STATE)))
 
 
+# x86 SIMD compiler intrinsics (`_mm_add_epi16`, ...): value in, value out, no guest state. The toolkit's MMX helpers
+# call them in their x86-64 variant, and every #if variant of a helper must be pure for the helper to be pure.
+INTRINSIC_RE = re.compile(r"^_mm_\w+$")
+_INVOKE_RE = re.compile(r"^[ \t]*([A-Za-z_]\w*)[ \t]*\(", re.M)
+
+
+def macro_generated_definitions(header_texts: Iterable[str],
+                                defs: Dict[str, Tuple[List[str], str]]) -> Dict[str, Tuple[List[str], str]]:
+    """Functions defined by a macro invocation at file scope, e.g. `RECOMP_MMX_BINOP(MMX_PADDW, 4, w, ...)` where the
+    macro's body is `static inline RecompMmx NAME(RecompMmx a, RecompMmx b) { ... }`: name -> (parameters, the macro
+    body with the invocation's arguments substituted). Without this the generated names are unknown, so every
+    statement using one was a sync point."""
+    out: Dict[str, Tuple[List[str], str]] = {}
+    for text in header_texts:
+        in_c = False
+        codes = []
+        for ln in text.split("\n"):
+            c, in_c = blank(ln, in_c)
+            codes.append(c)
+        code_all = "\n".join(codes)
+        for m in _INVOKE_RE.finditer(code_all):
+            if m.group(1) not in defs:
+                continue
+            params, body = defs[m.group(1)]
+            if not params or not re.search(r"\bstatic\b", body):
+                continue
+            # Arguments may hold parentheses and span lines: split the argument list at depth 0.
+            args, end = call_args(code_all, m.end() - 1)
+            if len(args) != len(params) or code_all[end:].split("\n", 1)[0].strip() not in ("", ";"):
+                continue
+            sub = body
+            for p, a in zip(params, args):
+                sub = re.sub(r"(?<![\w#])##\s*%s\b|\b%s\s*##|\b%s\b" % ((re.escape(p),) * 3), a.strip(), sub)
+            fm = re.search(r"\bstatic\s+(?:inline\s+)?[A-Za-z_][\w\s\*]*?\b([A-Za-z_]\w*)\s*\(([^)]*)\)\s*\{", sub)
+            if not fm:
+                continue
+            inner = [re.split(r"[\s\*]+", p.strip())[-1] for p in fm.group(2).split(",") if p.strip()]
+            _add_def(out, fm.group(1), inner, sub[fm.end() - 1:])
+    return out
+
+
 def pure_calls(header_texts: Iterable[str]) -> Tuple[FrozenSet[str], Dict[str, FrozenSet[int]]]:
     """The helpers a promoted statement may call, and the lvalue arguments of macros. A helper is pure when its body
-    names no guest register and calls only pure helpers or the C library (fixed point)."""
+    names no guest register and calls only pure helpers, compiler intrinsics or the C library (fixed point)."""
+    header_texts = list(header_texts)
     defs = header_definitions(header_texts)
+    for n, (params, body) in macro_generated_definitions(header_texts, defs).items():
+        _add_def(defs, n, params, body)
     pure = set(n for n, (_, body) in defs.items() if not _mentions_registers(body))
     pure |= LIBC_PURE
+    for _, body in defs.values():
+        pure |= set(c for c in IDENT_CALL_RE.findall(body) if INTRINSIC_RE.match(c))
     # XMM helpers with a vector form: in a promoted function they become NGB_V_* (ngb_gen_sse.h, ours); elsewhere
     # they are ours too on AArch64 and the toolkit's value-in, value-out helpers on other hosts.
     changed = True
@@ -454,7 +513,7 @@ def split_units(body: List[str]) -> List[Unit]:
 class FuncResult:
     text: List[str]
     promoted: bool
-    classes: Tuple[bool, bool, bool]
+    classes: Tuple[bool, bool, bool, bool]  # GPR, XMM, x87, MMX
     sync_units: int
     reason: Optional[str] = None
 
@@ -467,6 +526,7 @@ _XMM_LANE_RE = re.compile(r"\bxmm([0-7])\s*\.\s*f\s*\[")
 _XMM_MEMBER_RE = re.compile(r"\bxmm[0-7]\s*\.\s*(\w+)")
 _XMM_RE = re.compile(r"\bxmm([0-7])\b")
 _XMM_HELPER_RE = re.compile(r"\bXMM_([A-Z_]+)\s*\(")
+_MMX_RE = re.compile(r"\bmm([0-7])\b")
 _X87_CALL_RE = re.compile(r"\b(fp_push|fp_pop|fp_top|fp_st1|fp_st)\s*\(")
 _ASSIGN_OP = r"\s*(?:[-+*/%&|^]|<<|>>)?=(?!=)"
 
@@ -479,6 +539,8 @@ def _written(code: str, names: Iterable[str], lvalues: Dict[str, FrozenSet[int]]
         elif r.startswith("xmm") and re.search(r"\b%s\s*\.\s*f\s*\[[^\]]*\]%s|\b%s\s*\.\s*f\s*\[[^\]]*\]\s*(?:\+\+|--)"
                                                % (r, _ASSIGN_OP, r), code):
             out.add(r)
+        elif r.startswith("mm") and re.search(r"\b%s\s*\.\s*\w+\s*(?:\[[^\]]*\])?\s*(?:%s|\+\+|--)" % (r, _ASSIGN_OP), code):
+            out.add(r)  # a lane or whole-value view written (mm0.ud[0] = ..., mm0.q = ...)
     for m in IDENT_CALL_RE.finditer(code):
         idx = lvalues.get(m.group(1))
         if not idx:
@@ -525,7 +587,7 @@ def _takes_address(code: str, names: Iterable[str]) -> bool:
 def transform_function(name: str, body: List[str], pure: FrozenSet[str], lvalues: Dict[str, FrozenSet[int]],
                        opts: Options) -> FuncResult:
     """body: the lines between the opening '{' line and the closing '}' line."""
-    unchanged = lambda why: FuncResult(body, False, (False, False, False), 0, why)  # noqa: E731
+    unchanged = lambda why: FuncResult(body, False, (False, False, False, False), 0, why)  # noqa: E731
     try:
         units = split_units(body)
     except RegPromoteError as e:
@@ -536,7 +598,8 @@ def transform_function(name: str, body: List[str], pure: FrozenSet[str], lvalues
     all_code = "\n".join(" ".join(u.codes) for u in code_units)
     if re.search(r"\b(setjmp|longjmp|_setjmp|__builtin_setjmp|asm|__asm__)\b", all_code):
         return unchanged("setjmp or asm")
-    if _takes_address(all_code, GPRS + XMMS + ("g_regs", "RECOMP_REGS") + tuple("g_" + r for r in GPRS + XMMS)):
+    if _takes_address(all_code, GPRS + XMMS + MMXS + ("g_regs", "RECOMP_REGS") +
+                      tuple("g_" + r for r in GPRS + XMMS + MMXS)):
         return unchanged("address of a register")
     if re.search(r"\breturn\s+[^;\s]", all_code):
         return unchanged("return with a value")
@@ -587,11 +650,13 @@ def transform_function(name: str, body: List[str], pure: FrozenSet[str], lvalues
     # register classes and their references outside sync statements
     gpr_refs = {g: len(re.findall(r"\b%s\b" % g, plain_code)) for g in GPRS}
     xmm_refs = {x: len(re.findall(r"\b%s\b" % x, plain_code)) for x in XMMS}
+    mmx_refs = {x: len(re.findall(r"\b%s\b" % x, plain_code)) for x in MMXS}
     x87_refs = len(_X87_CALL_RE.findall(plain_code)) + sum(len(re.findall(r"\b%s\b" % s, plain_code))
                                                            for s in X87_STATE)
     budget = opts.min_ratio * (len(sync_units) + 1)
     do_gpr = opts.gpr and sum(gpr_refs.values()) >= budget and sum(gpr_refs.values()) > 0
     do_xmm = opts.xmm and sum(xmm_refs.values()) >= budget and sum(xmm_refs.values()) > 0
+    do_mmx = opts.mmx and sum(mmx_refs.values()) >= budget and sum(mmx_refs.values()) > 0
     reason_parts = []
     if do_xmm:
         bad_member = [m for m in _XMM_MEMBER_RE.findall(all_code) if m != "f"]
@@ -604,17 +669,18 @@ def transform_function(name: str, body: List[str], pure: FrozenSet[str], lvalues
                    or re.search(r"\bg_fp_stack\b", plain_code)):
         do_x87 = False
         reason_parts.append("x87: direct stack access")
-    if not (do_gpr or do_xmm or do_x87):
+    if not (do_gpr or do_xmm or do_x87 or do_mmx):
         return unchanged("; ".join(reason_parts) or "not worth it")
 
     gprs = [g for g in GPRS if do_gpr and gpr_refs[g]]
     xmms = [x for x in XMMS if do_xmm and xmm_refs[x]]
+    mmxs = [x for x in MMXS if do_mmx and mmx_refs[x]]
     x87_state = [s for s in ("g_fp_cmp", "g_fp_cc") if do_x87 and re.search(r"\b%s\b" % s, plain_code)]
-    regs = gprs + xmms + (["x87"] if do_x87 else []) + x87_state
+    regs = gprs + xmms + mmxs + (["x87"] if do_x87 else []) + x87_state
     order = {r: k for k, r in enumerate(regs)}
 
     def writes_of(code: str) -> Set[str]:
-        w = _written(code, gprs + xmms, lvalues)
+        w = _written(code, gprs + xmms + mmxs, lvalues)
         w |= set(x for x in xmms if re.search(r"\bXMM_LOAD_(?:LOW|HIGH)\s*\(\s*%s\b" % x, code))
         if do_x87 and (re.search(r"\bfp_(?:push|pop)\s*\(", code)
                        or re.search(r"\bfp_(?:top|st1)\s*\(\s*\)%s" % _ASSIGN_OP, code)
@@ -625,7 +691,7 @@ def transform_function(name: str, body: List[str], pure: FrozenSet[str], lvalues
 
     def mentions_of(code: str) -> Set[str]:
         toks = set(re.findall(r"\b[A-Za-z_]\w*\b", code))
-        m = set(r for r in gprs + xmms + x87_state if r in toks)
+        m = set(r for r in gprs + xmms + mmxs + x87_state if r in toks)
         if do_x87 and (_X87_CALL_RE.search(code) or "g_fp_top" in toks):
             m.add("x87")
         return m
@@ -654,7 +720,7 @@ def transform_function(name: str, body: List[str], pure: FrozenSet[str], lvalues
         md = set()
         if len(u.codes) == 1:
             m = re.match(r"^\s*([A-Za-z_]\w*)\s*=(?!=)\s*([^;]*);\s*$", u.codes[0])
-            if m and m.group(1) in gprs + xmms and not re.search(r"\b%s\b" % m.group(1), m.group(2)):
+            if m and m.group(1) in gprs + xmms + mmxs and not re.search(r"\b%s\b" % m.group(1), m.group(2)):
                 md = {m.group(1)}
         mdef.append(md)
         reads.append(ment - md)
@@ -721,6 +787,8 @@ def transform_function(name: str, body: List[str], pure: FrozenSet[str], lvalues
                 out_.append("g_%s = ngb_r_%s;" % (r, r))
             elif r in xmms:
                 out_.append("g_%s = NGB_V_TO_REG(ngb_x_%s);" % (r, r[3:]))
+            elif r in mmxs:
+                out_.append("g_%s = ngb_m_%s;" % (r, r[2:]))
             elif r == "x87":
                 out_.append("NGB_FP_PUBLISH();")
             else:
@@ -734,6 +802,8 @@ def transform_function(name: str, body: List[str], pure: FrozenSet[str], lvalues
                 out_.append("ngb_r_%s = g_%s;" % (r, r))
             elif r in xmms:
                 out_.append("ngb_x_%s = NGB_V_FROM_REG(g_%s);" % (r[3:], r))
+            elif r in mmxs:
+                out_.append("ngb_m_%s = g_%s;" % (r[2:], r))
             elif r == "x87":
                 out_.append("NGB_FP_RELOAD();")
             else:
@@ -745,6 +815,8 @@ def transform_function(name: str, body: List[str], pure: FrozenSet[str], lvalues
         decl.append("uint32_t ngb_r_%s = g_%s;" % (g, g))
     for x in xmms:
         decl.append("ngb_v4f ngb_x_%s = NGB_V_FROM_REG(g_%s);" % (x[3:], x))
+    for x in mmxs:
+        decl.append("RecompMmx ngb_m_%s = g_%s;" % (x[2:], x))
     if do_x87:
         decl.append("NGB_FP_DECL();")
         for st in x87_state:
@@ -754,6 +826,7 @@ def transform_function(name: str, body: List[str], pure: FrozenSet[str], lvalues
     gpr_re = re.compile(r"\b(%s)\b" % "|".join(gprs)) if gprs else None
     xmm_lane_re = re.compile(r"\bxmm([%s])\s*\.\s*f\s*\[" % "".join(x[3:] for x in xmms)) if xmms else None
     xmm_re = re.compile(r"\bxmm([%s])\b" % "".join(x[3:] for x in xmms)) if xmms else None
+    mmx_re = re.compile(r"\bmm([%s])\b" % "".join(x[2:] for x in mmxs)) if mmxs else None
     x87_map = {"fp_push": "NGB_FP_PUSH(", "fp_pop": "NGB_FP_POP(", "fp_top": "NGB_FP_TOP(", "fp_st1": "NGB_FP_ST1(",
                "fp_st": "NGB_FP_ST("}
 
@@ -765,6 +838,8 @@ def transform_function(name: str, body: List[str], pure: FrozenSet[str], lvalues
             line, code = sub_code(line, code, xmm_re, lambda m: "ngb_x_" + m.group(1))
         if do_xmm:
             line, code = sub_code(line, code, _XMM_HELPER_RE, lambda m: "NGB_V_%s(" % m.group(1))
+        if mmx_re:
+            line, code = sub_code(line, code, mmx_re, lambda m: "ngb_m_" + m.group(1))
         if do_x87:
             line, code = sub_code(line, code, _X87_CALL_RE, lambda m: x87_map[m.group(1)])
             line, code = sub_code(line, code, re.compile(r"\bg_fp_top\b"), "NGB_FP_TOPV")
@@ -807,7 +882,7 @@ def transform_function(name: str, body: List[str], pure: FrozenSet[str], lvalues
         out.insert(0, indent + " ".join(decl) + " /* ngb regpromote */")
     if end_dirty:
         out.append(indent + pub_stmt(end_dirty))
-    return FuncResult(out, True, (bool(gprs), bool(xmms), do_x87), len(sync_units))
+    return FuncResult(out, True, (bool(gprs), bool(xmms), do_x87, bool(mmxs)), len(sync_units))
 
 
 # ---- files ----------------------------------------------------------------------------------------------------
@@ -842,6 +917,7 @@ def transform_text(text: str, pure: FrozenSet[str], lvalues: Dict[str, FrozenSet
             stats.gpr += r.classes[0]
             stats.xmm += r.classes[1]
             stats.x87 += r.classes[2]
+            stats.mmx += r.classes[3]
             stats.sync_units += r.sync_units
         else:
             stats.skip(r.reason or "unknown")
@@ -886,7 +962,7 @@ def apply(gen_dir: str, out_dir: str, opts: Optional[Options] = None, log=lambda
         else:
             shutil.copy2(src, dst)
     d = stats.as_dict()
-    log("regpromote: %(promoted)d of %(functions)d functions promoted (GPR %(gpr)d, XMM %(xmm)d, x87 %(x87)d), "
+    log("regpromote: %(promoted)d of %(functions)d functions promoted (GPR %(gpr)d, XMM %(xmm)d, MMX %(mmx)d, x87 %(x87)d), "
         "%(sync_units)d sync statements; MXCSR writes in the lift: %(mxcsr_sites)d" % d)
     for k, v in d["skipped"].items():
         log("  unchanged: %d (%s)" % (v, k))
