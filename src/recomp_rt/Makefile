@@ -92,7 +92,7 @@ $(BUILD)/test_mmx: $(T)/test_mmx.c ngb_gen_mmx.h
 
 # Movie decoder kernels (ADR 0037 gate G1): each stage alone (NGB_MV_KERNEL_ONLY: no hook, no runtime) against
 # its reference; the NEON bodies on AArch64, the portable bodies elsewhere.
-MV_SRC := ngb_mv_colour.cpp
+MV_SRC := ngb_mv_colour.cpp ngb_mv_coeffs.cpp ngb_mv_idct.cpp ngb_mv_mc.cpp
 $(BUILD)/test_mv: $(T)/test_mv.cpp $(MV_SRC) ngb_mv_kernels.h
 	@mkdir -p $(BUILD)
 	$(CXX) $(CXXFLAGS) -ffp-contract=off -DNGB_MV_KERNEL_ONLY=1 -I. $< $(MV_SRC) -o $@
