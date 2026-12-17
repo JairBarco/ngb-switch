@@ -258,6 +258,52 @@ def vtable_padding_seeds(identified: Iterable[Dict], functions: Iterable[Dict],
     return [out[k] for k in sorted(out)]
 
 
+# `call dword ptr [reg*4 + 0x<table>]` in the toolkit's disasm listing: a call through a table of function pointers
+# indexed by a number (an opcode handler table, a callback array). Only `call`: an indexed `jmp` is a switch whose
+# table points at labels inside one function, not at function starts.
+CALL_TABLE_RE = re.compile(r"\bcall\s+dword ptr \[e[a-z]{2}\*4 \+ 0x([0-9a-fA-F]+)\]")
+CALL_TABLE_MAX = 1024   # entries walked per table at most
+
+
+def call_tables(asm_lines: Iterable[str]) -> List[int]:
+    """Table addresses of every indexed indirect call (`call dword ptr [reg*4 + 0xT]`) in disasm listing lines."""
+    out = set()
+    for line in asm_lines:
+        m = CALL_TABLE_RE.search(line)
+        if m:
+            out.add(int(m.group(1), 16))
+    return sorted(out)
+
+
+def call_table_seeds(tables: Iterable[int], functions: Iterable[Dict], read32: Callable[[int], Optional[int]],
+                     byte_at: Callable[[int], Optional[int]], max_entries: int = CALL_TABLE_MAX) -> List[Dict]:
+    """Entries of indexed call tables that disasm did not discover, as `--seed-functions` entries.
+
+    A handler that is only ever reached as `call [reg*4 + table]` has no direct call, so disasm can fold it into the
+    int3 padding after the function before it (the same gap as vtable_padding_seeds, without relying on func_id to
+    classify the table as a vtable). Each table is walked from its first entry while the dword points into an
+    executable section (`byte_at` not None), at most max_entries; the same padding rule as vtable_padding_seeds keeps
+    only real function starts. `read32(va)` reads a dword from any section's file bytes, or None.
+    """
+    known = set()
+    for f in functions:
+        try:
+            known.add(int(f["start"], 16))
+        except (KeyError, TypeError, ValueError):
+            continue
+    out: Dict[int, Dict] = {}
+    for t in tables:
+        for i in range(max_entries):
+            va = read32(t + 4 * i)
+            if va is None or byte_at(va) is None:
+                break
+            if va in known or va in out:
+                continue
+            if byte_at(va - 1) == PAD_BYTE and byte_at(va) != PAD_BYTE:
+                out[va] = {"start": "0x%08X" % va, "note": "ngb discover: indexed call-table entry after int3 padding"}
+    return [out[k] for k in sorted(out)]
+
+
 def count_json_list(path: str) -> int:
     try:
         with open(path, "r", encoding="utf-8") as fh:

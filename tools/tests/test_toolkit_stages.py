@@ -59,6 +59,7 @@ class ToolkitStages(unittest.TestCase):
         self.assertEqual(st["discover"]["status"], "done", text)
         self.assertEqual(st["discover"]["outputs"]["functions"], 2)
         self.assertEqual(st["discover"]["outputs"]["vtable_seeds"], 0)
+        self.assertEqual(st["discover"]["outputs"]["table_seeds"], 0)
         self.assertEqual(st["lift"]["status"], "done", text)
         self.assertEqual(st["lift"]["outputs"]["translated"], 2)
         self.assertEqual(st["lift"]["outputs"]["c_files"], 1)
@@ -166,6 +167,68 @@ class VtablePaddingSeeds(unittest.TestCase):
                            {"start": "0x00012004", "method": "vtable_thunk"}], fh)   # .rdata: not code
             self.assertEqual([s["start"] for s in build._vtable_seeds(x, d, f)], ["0x00011008"])
             self.assertEqual(build._vtable_seeds(os.path.join(tmp, "missing.xbe"), d, f), [])
+        finally:
+            shutil.rmtree(tmp)
+
+
+class CallTableSeeds(unittest.TestCase):
+    """An opcode handler reached only as `call [reg*4 + table]` and folded into int3 padding (synthetic bytes).
+
+    The pattern behind the zpack v2 G3 movie-run abort: a script interpreter calls its handlers through a table of
+    function pointers indexed by the opcode; a handler with no direct call had no lifted body, the icall miss
+    returned 0 and the interpreter went off the rails. func_id need not classify the table as a vtable.
+    """
+
+    # 0x11000: ret (known function) | int3 | 0x11002 handler A: ret | 0x11003 (after a code byte, not padding): ret |
+    # int3 | 0x11005 handler D: ret | int3 x2 | 0x11008: the table {A, 0x11000, 0x11003, A} then a non-code dword
+    # (end of the table) and D, which is therefore never read
+    TABLE_VA = sxbe.TEXT_VA + 8
+    TEXT = bytes([0xC3, 0xCC, 0xC3, 0xC3, 0xCC, 0xC3, 0xCC, 0xCC]) + b"".join(
+        v.to_bytes(4, "little") for v in (0x11002, 0x11000, 0x11003, 0x11002, 0x00400000, 0x11005))
+    ASM = [
+        "  0x00011100  ff1495%s          call     dword ptr [edx*4 + 0x%x]   \n" % ("00" * 4, TABLE_VA),
+        "  0x00011110  ff2485%s          jmp      dword ptr [eax*4 + 0x11040]   \n" % ("00" * 4),   # switch: ignored
+        "  0x00011120  ff94aca0000000          call     dword ptr [esp + ebp*4 + 0xa0] \n",          # stack: ignored
+    ]
+
+    def byte_at(self, va):
+        off = va - sxbe.TEXT_VA
+        return self.TEXT[off] if 0 <= off < len(self.TEXT) else None
+
+    def read32(self, va):
+        off = va - sxbe.TEXT_VA
+        return int.from_bytes(self.TEXT[off:off + 4], "little") if 0 <= off and off + 4 <= len(self.TEXT) else None
+
+    def test_tables_from_the_listing(self):
+        self.assertEqual(toolkit.call_tables(self.ASM), [self.TABLE_VA])
+
+    def test_unknown_entries_after_padding_up_to_the_first_non_code_dword(self):
+        seeds = toolkit.call_table_seeds([self.TABLE_VA], [{"start": "0x00011000"}], self.read32, self.byte_at)
+        self.assertEqual(seeds, [{"start": "0x00011002",
+                                  "note": "ngb discover: indexed call-table entry after int3 padding"}])
+        known = [{"start": "0x00011000"}, {"start": "0x00011002"}]
+        self.assertEqual(toolkit.call_table_seeds([self.TABLE_VA], known, self.read32, self.byte_at), [])
+        # The walk starts at the table address the call names; D sits past the end marker but is reachable here.
+        self.assertEqual([s["start"] for s in toolkit.call_table_seeds([self.TABLE_VA + 20], [], self.read32,
+                                                                        self.byte_at)], ["0x00011005"])
+        self.assertEqual(toolkit.call_table_seeds([self.TABLE_VA + 4], known, self.read32, self.byte_at,
+                                                  max_entries=1), [])
+
+    def test_reads_the_xbe_and_the_disasm_listing(self):
+        tmp = tempfile.mkdtemp(prefix="ngb-ct-")
+        try:
+            x = os.path.join(tmp, "default.xbe")
+            with open(x, "wb") as fh:
+                fh.write(sxbe.build(text=self.TEXT))
+            d = os.path.join(tmp, "disasm")
+            os.makedirs(os.path.join(d, "asm"))
+            with open(os.path.join(d, "functions.json"), "w") as fh:
+                json.dump([{"start": "0x00011000"}], fh)
+            self.assertEqual(build._call_table_seeds(x, d), [])          # no listing: nothing
+            with open(os.path.join(d, "asm", ".text.asm"), "w") as fh:
+                fh.writelines(self.ASM)
+            self.assertEqual([s["start"] for s in build._call_table_seeds(x, d)], ["0x00011002"])
+            self.assertEqual(build._call_table_seeds(os.path.join(tmp, "missing.xbe"), d), [])
         finally:
             shutil.rmtree(tmp)
 

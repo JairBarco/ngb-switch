@@ -306,7 +306,7 @@ def _toolkit_run(ctx, py: str, module: str, args, log_name: str) -> None:
 
 def fp_discover(ctx):
     return {**fp_chain(ctx), "requirements": list(toolkit.REQUIREMENTS),
-            "python": ctx.o.env.get("NGB_TOOLKIT_PYTHON"), "vtable_padding_seeds": 1}
+            "python": ctx.o.env.get("NGB_TOOLKIT_PYTHON"), "vtable_padding_seeds": 1, "call_table_seeds": 1}
 
 
 def run_discover(ctx):
@@ -335,16 +335,24 @@ def run_discover(ctx):
                                           "--xrefs", os.path.join(d_disasm, "xrefs.json"), "-o", d_func], logn)
 
     disasm_and_identify([])
-    # Second pass: vtable methods disasm folded into padding (toolkit.vtable_padding_seeds), so the lift has a body
-    # for every such slot instead of an icall miss that returns 0.
+    # Second pass: vtable methods (toolkit.vtable_padding_seeds) and indexed call-table entries
+    # (toolkit.call_table_seeds) that disasm folded into padding, so the lift has a body for every such slot instead
+    # of an icall miss that returns 0.
     vt = _vtable_seeds(xbe_path, d_disasm, d_func)
-    if vt:
-        p = os.path.join(a, "seeds", "seeds_vtable_padding.json")
-        os.makedirs(os.path.dirname(p), exist_ok=True)
-        with open(p, "w", encoding="utf-8") as fh:
-            json.dump(vt, fh, indent=1)
-        ctx.log("  %d vtable start(s) after int3 padding added as seeds; discovering again" % len(vt))
-        disasm_and_identify(["--seed-functions", p])
+    vt_starts = {s["start"] for s in vt}
+    ct = [s for s in _call_table_seeds(xbe_path, d_disasm) if s["start"] not in vt_starts]
+    extra = []
+    for name, seeds_list in (("seeds_vtable_padding.json", vt), ("seeds_call_tables.json", ct)):
+        if seeds_list:
+            p = os.path.join(a, "seeds", name)
+            os.makedirs(os.path.dirname(p), exist_ok=True)
+            with open(p, "w", encoding="utf-8") as fh:
+                json.dump(seeds_list, fh, indent=1)
+            extra += ["--seed-functions", p]
+    if extra:
+        ctx.log("  %d vtable start(s) and %d call-table entr(ies) after int3 padding added as seeds; discovering "
+                "again" % (len(vt), len(ct)))
+        disasm_and_identify(extra)
     _toolkit_run(ctx, py, "abi_analysis", [xbe_path, "--disasm-dir", d_disasm, "--func-id-dir", d_func,
                                            "--output-dir", d_abi], logn)
     counts = {"functions": toolkit.count_json_list(os.path.join(d_disasm, "functions.json")),
@@ -355,7 +363,46 @@ def run_discover(ctx):
                           % ctx.path("logs", logn))
     ctx.log("  found %(functions)d functions, %(identified)d classified, %(abi_entries)d ABI entries" % counts)
     return {"xbe": xbe_path, "python": py, "disasm": d_disasm, "func_id": d_func, "abi": d_abi,
-            "seed_files": len(seeds), "vtable_seeds": len(vt), **counts}
+            "seed_files": len(seeds), "vtable_seeds": len(vt), "table_seeds": len(ct), **counts}
+
+
+def _call_table_seeds(xbe_path: str, d_disasm: str) -> List[Dict]:
+    try:
+        with open(xbe_path, "rb") as fh:
+            data = fh.read()
+        image = xbe.parse(data)
+        functions = toolkit._load_list(os.path.join(d_disasm, "functions.json"))
+    except (OSError, ValueError, xbe.XbeError, toolkit.ToolkitError):
+        return []
+    lines: List[str] = []
+    asm_dir = os.path.join(d_disasm, "asm")
+    if os.path.isdir(asm_dir):
+        for n in sorted(os.listdir(asm_dir)):
+            if n.endswith(".asm"):
+                with open(os.path.join(asm_dir, n), "r", encoding="utf-8", errors="replace") as fh:
+                    lines.extend(fh)
+    tables = toolkit.call_tables(lines)
+    if not tables:
+        return []
+
+    def section_bytes(va: int, n: int, executable: bool) -> Optional[bytes]:
+        for s in image.sections:
+            if executable and not s.executable:
+                continue
+            if s.virtual_addr <= va and va + n <= s.virtual_addr + min(s.raw_size, s.virtual_size):
+                o = s.raw_addr + va - s.virtual_addr
+                return data[o:o + n]
+        return None
+
+    def read32(va: int) -> Optional[int]:
+        b = section_bytes(va, 4, False)
+        return int.from_bytes(b, "little") if b is not None else None
+
+    def byte_at(va: int) -> Optional[int]:
+        b = section_bytes(va, 1, True)
+        return b[0] if b is not None else None
+
+    return toolkit.call_table_seeds(tables, functions, read32, byte_at)
 
 
 def _vtable_seeds(xbe_path: str, d_disasm: str, d_func: str) -> List[Dict]:
