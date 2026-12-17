@@ -422,19 +422,27 @@ def spv_sha256(tree: str) -> Optional[str]:
     return h.hexdigest()
 
 
+CPU_RENDERER_TEXT = b"built without the Vulkan renderer"      # game_frames.cpp's message, compiled in only without it
+
+
 def nro_renderer(path: str) -> Optional[str]:
-    """The renderer the NRO was compiled for, from its marker string ("vulkan" or "cpu"); None for an NRO without one."""
+    """The renderer the NRO was compiled for: "cpu" when it carries the cpu marker or the "built without the Vulkan
+    renderer" text (either one wins), "vulkan" for the vulkan marker alone, None for an NRO without a marker."""
     found = set()
-    keep = max(len(m) for m in RENDERER_MARKER.values()) - 1
+    needles = {"vulkan": RENDERER_MARKER["vulkan"], "cpu": RENDERER_MARKER["cpu"]}
+    cpu_text = CPU_RENDERER_TEXT
+    keep = max(len(m) for m in list(needles.values()) + [cpu_text]) - 1
     tail = b""
     with open(path, "rb") as fh:
         for chunk in iter(lambda: fh.read(1 << 20), b""):
             window = tail + chunk
-            for k, m in RENDERER_MARKER.items():
+            for k, m in needles.items():
                 if m in window:
                     found.add(k)
+            if cpu_text in window:
+                found.add("cpu")
             tail = chunk[-keep:]
-    return "vulkan" if "vulkan" in found else ("cpu" if found else None)
+    return "cpu" if "cpu" in found else ("vulkan" if "vulkan" in found else None)
 
 
 def bind_mount(src: str, dst: str, readonly: bool = False) -> List[str]:

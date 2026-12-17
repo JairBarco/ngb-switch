@@ -73,14 +73,6 @@
 
 NGB_CLOCK_CRASH_GUARD()  // crash path: stock clocks back if the opt-in overclock was on
 
-// Renderer marker: `ngb package --verify` and switch-build read it from the NRO to prove which renderer was built
-// (the Vulkan renderer needs the SPIR-V headers; without them the NRO renders on the CPU reference renderer).
-#if NGB_HAVE_PGRAPH_VK
-extern "C" const char ngb_renderer_marker[] __attribute__((used)) = "NGB-RENDERER:vulkan";
-#else
-extern "C" const char ngb_renderer_marker[] __attribute__((used)) = "NGB-RENDERER:cpu";
-#endif
-
 namespace {
 
 using namespace ngb;
@@ -500,7 +492,7 @@ boot::GameFrames* start_renderer(sw::DisplayStack& display, const std::function<
         d.anisotropy = vk->anisotropy_enabled();
         vk->set_queue_lock(d.queue_lock);   // both sides lock only around queue calls (R-06)
         if (gf->start_vulkan(&d, o, &why)) {
-            ms("RENDERER", "kind=vulkan shared-device=nxvk build=" + std::string(ngb_renderer_marker + 13));
+            ms("RENDERER", "kind=vulkan shared-device=nxvk");
             return gf;
         }
 #else
@@ -513,7 +505,7 @@ boot::GameFrames* start_renderer(sw::DisplayStack& display, const std::function<
     why = "built without NGB_VULKAN";
 #endif
     gf->start_cpu(o);
-    ms("RENDERER", "kind=cpu reason=" + why + " build=" + std::string(ngb_renderer_marker + 13));
+    ms("RENDERER", "kind=cpu reason=" + why + (GameFrames::vulkan_built() ? " build=vulkan" : " build=cpu"));
     return gf;
 }
 
