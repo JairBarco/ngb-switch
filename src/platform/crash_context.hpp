@@ -47,7 +47,7 @@ inline const char* fault_status_name(uint32_t esr) {
     if (fsc >= 0x0D && fsc <= 0x0F) return "permission fault";
     if (fsc == 0x21) return "alignment fault";
     if (fsc == 0x10) return "external abort";
-    if (fsc >= 0x00 && fsc <= 0x03) return "address size fault";
+    if (fsc <= 0x03) return "address size fault";
     return "other fault";
 }
 
