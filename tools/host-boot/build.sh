@@ -53,6 +53,14 @@ echo "host-boot: compiling $n lifted file(s) with $GEN_OPT, $JOBS jobs"
 # src/recomp_rt/ngb_gen_prelude.h. The object cache keys on the lift's mtime only: after changing the prelude or
 # GEN_OPT, use a fresh NGB_HOST_OUT (or delete $out/obj/gen).
 prelude="-include $src/recomp_rt/ngb_gen_prelude.h"
+# NGB_CONSOLE_MEM=1: the console's memory layout (ngb_gen_prelude.h): every guest access is bounds-checked against
+# kshim's window and the runtime never reserves the 4 GiB space, as on Horizon. Lifted objects and the runtime must
+# agree, so it applies to both (use a separate NGB_HOST_OUT: the object cache does not key on it).
+if [ "${NGB_CONSOLE_MEM:-0}" = 1 ]; then
+  prelude="$prelude -DNGB_CONSOLE_MEM=1"
+  RT_CFLAGS="$RT_CFLAGS -DNGB_CONSOLE_MEM=1"
+  echo "host-boot: console memory layout (NGB_CONSOLE_MEM=1)"
+fi
 export CC GEN_OPT geninc out prelude
 tr '\n' '\0' < "$out/gen.todo" | xargs -0 -n1 -P "$JOBS" sh -c \
   '$CC $GEN_OPT $prelude -g0 -fno-strict-aliasing -fwrapv -ffp-contract=off -w $geninc -c "$1" -o "$out/obj/gen/$(basename "$1" .c).o"' sh

@@ -69,6 +69,37 @@ class RewriteTest(unittest.TestCase):
         self.assertEqual(out, src)
         self.assertEqual((c.direct, c.skipped), (0, 4))
 
+    def test_binary_and_is_a_load_not_address_of(self):
+        out, c = rw("    eax = eax & MEM32(0xFD000000u + ecx);\n    SET_LO8(eax, LO8(eax) & MEM8(ebx + 0x84));\n"
+                    "    p = (&MEM32(eax));\n    q = x && &MEM8(ebx);\n", guard_all=True)
+        self.assertEqual(out, "    eax = eax & ngb_gld32(0xFD000000u + ecx);\n"
+                              "    SET_LO8(eax, LO8(eax) & ngb_gld8(ebx + 0x84));\n"
+                              "    p = (&MEM32(eax));\n    q = x && &MEM8(ebx);\n")
+        self.assertEqual((c.guarded, c.skipped), (2, 2))
+
+    def test_block_string_operations(self):
+        body = ("void sub_00011000(void)\n{\n"
+                "    if (!g_df) { uint8_t *_d = (uint8_t*)XBOX_PTR(edi), *_s = (uint8_t*)XBOX_PTR(esi); uint32_t _n = ecx * 4;\n"
+                "      if (_d + _n <= _s || _s + _n <= _d) memcpy(_d, _s, _n);\n"
+                "      else { uint32_t _i; for (_i = 0; _i < ecx; _i++) MEM32(edi + _i*4) = MEM32(esi + _i*4); }\n"
+                "      esi += ecx * 4; edi += ecx * 4; }\n"
+                "    if (!g_df) { memset((void*)XBOX_PTR(edi), (uint8_t)eax, ecx); edi += ecx; }\n"
+                "    { uint32_t _old = RECOMP_ATOMIC_ADD32(XBOX_PTR(ecx), eax); }\n}\n")
+        c = mc.Counts()
+        out = mc.rewrite_function(body, 0x11000, mc.Options(mode="all"), c)
+        self.assertIn("if (NGB_BLOCK_PLAIN(_d, _s, _n) && (_d + _n <= _s || _s + _n <= _d)) memcpy(_d, _s, _n);", out)
+        self.assertIn("ngb_memset8(edi, (uint8_t)eax, ecx); edi += ecx;", out)
+        self.assertIn("uint8_t *_d = (uint8_t*)NGB_BLOCK_PTR(edi), *_s = (uint8_t*)NGB_BLOCK_PTR(esi);", out)
+        self.assertIn("ngb_gst32(edi + _i*4, (uint32_t)(ngb_gld32(esi + _i*4)));", out)
+        self.assertEqual((c.blocks, c.skipped), (2, 0))
+        # an unknown raw use is counted as left to the fault path; const mode leaves blocks alone
+        c = mc.Counts()
+        mc.rewrite_function(body + "    x = *(uint32_t*)XBOX_PTR(ebx);\n", 0x11000, mc.Options(mode="all"), c)
+        self.assertEqual(c.skipped, 1)
+        c = mc.Counts()
+        self.assertNotIn("NGB_BLOCK_PLAIN", mc.rewrite_function(body.replace("MEM32", "MEM32"), 0x11000,
+                                                                 mc.Options(mode="const"), c))
+
     def test_comments_and_strings_untouched(self):
         src = '    /* test MEM32(eax), 0xFD000100u: MEM32(0xFD000100u) */ s = "MEM32(0xFD000000u)";\n'
         self.assertEqual(rw(src)[0], src)
@@ -81,8 +112,10 @@ class RewriteTest(unittest.TestCase):
 
     def test_guard_all_skips_stack(self):
         out, c = rw("    MEM32(esp + 4) = MEM32(eax);\n    ecx = MEM32(esi + 8u);\n", guard_all=True)
-        self.assertEqual(out, "    MEM32(esp + 4) = ngb_gld32(eax);\n    ecx = ngb_gld32(esi + 8u);\n")
-        self.assertEqual(c.guarded, 2)
+        self.assertEqual(out, "    NGB_STK_MEM32(esp + 4) = ngb_gld32(eax);\n    ecx = ngb_gld32(esi + 8u);\n")
+        self.assertEqual((c.guarded, c.stack), (2, 1))
+        out, c = rw("    MEM32(esp + 4) = 1;\n")  # const mode: stack accesses keep the generated macro
+        self.assertEqual((out, c.stack), ("    MEM32(esp + 4) = 1;\n", 0))
 
     def test_fixture_matches_rewriter(self):
         """Every call in fixture_mmio.c is what the rewriter emits for the plain form quoted next to it."""
@@ -280,3 +313,26 @@ class SitesTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ConsoleGuardTest(unittest.TestCase):
+    """switch-build refuses a lift that leaves any access to the fault path (the Switch has no fault handler)."""
+
+    def ctx(self, outputs, env=None):
+        class O:
+            pass
+        c = O()
+        c.o = O()
+        c.o.env = env or {}
+        c.outputs = lambda name: outputs if name == "apply-annotations" else {}
+        return c
+
+    def test_guard(self):
+        ok = {"mmio_skipped": 0, "mmio_guarded": 10, "mmio_direct": 1}
+        build._guard_console_mmio(self.ctx(ok))
+        with self.assertRaisesRegex(build.StageFailed, "2 access.*fault path"):
+            build._guard_console_mmio(self.ctx(dict(ok, mmio_skipped=2)))
+        with self.assertRaisesRegex(build.StageFailed, "resolves to 'const'"):
+            build._guard_console_mmio(self.ctx(ok, {"NGB_MMIO_CLASSIFY": "const"}))
+        with self.assertRaisesRegex(build.StageFailed, "no MMIO counts"):
+            build._guard_console_mmio(self.ctx({}))

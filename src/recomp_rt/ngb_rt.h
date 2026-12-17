@@ -151,6 +151,18 @@ int ngb_mmio_wr(uint32_t addr, unsigned size, uint64_t value);
 extern uint8_t ngb_mmio_page[1u << 20];
 extern uint64_t ngb_rt_mmio_direct;
 
+/* Console memory layout (NGB_CONSOLE_MEM in ngb_gen_prelude.h; on by default under __SWITCH__): the out-of-window
+ * path of every lifted guest access. Returns the host address for va: the kernel PE header page (its own buffer,
+ * ngb_rt_console_kernel_image(), filled by rt_boot), the 0x80000000 alias of RAM, or a scratch page for anything
+ * else (counted in ngb_rt_console_stray and logged once per 64 KiB). ngb_rt_console_alias counts the alias accesses
+ * served here (the alias above the kernel header page is folded inline by the prelude and not counted). */
+uint8_t *ngb_xslow(uint32_t va);
+uint8_t *ngb_rt_console_kernel_image(void);
+extern uint64_t ngb_rt_console_alias, ngb_rt_console_stray;
+#if !defined(NGB_CONSOLE_MEM) && defined(__SWITCH__)
+#define NGB_CONSOLE_MEM 1
+#endif
+
 /* Register promotion guard (ADR 0030 item 5, "MMIO and the register block"): the guarded MMIO accessors are not sync
  * points of tools/ngbtool/regpromote.py, so a device access must never read or write the guest register block. While
  * a bus callback runs, ngb_rt_mmio_depth is nonzero; every runtime entry that touches the block (ngb_rt_regs_*,

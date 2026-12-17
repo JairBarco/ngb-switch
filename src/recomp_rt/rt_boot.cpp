@@ -401,17 +401,34 @@ int run(const BootOptions& opt, BootReport& rep) {
     // 1. Guest space, kernel, scheduler.
     rep.stage = "reserve";
     rt->cfg.window = opt.window;
+#if defined(NGB_CONSOLE_MEM) && NGB_CONSOLE_MEM
+    // A console-layout build (ngb_gen_prelude.h): the lifted code was compiled for kshim's window only, with
+    // 0x08000000 as its in-window bound, so the reserved space and the fault handler are never used here.
+    const bool reserve_space = false;
+    if (opt.window < 0x08000000u) {
+        rt->log("[boot] console memory layout needs a guest window of at least 128 MiB");
+        rep.end = "error";
+        return 2;
+    }
+#else
+    const bool reserve_space = opt.guest_space;
+#endif
     if (opt.xbox_language >= 1 && opt.xbox_language <= 9) rt->cfg.language = opt.xbox_language;
     if (rt->cfg.ram > rt->cfg.window) rt->cfg.ram = rt->cfg.window;
     rt->cfg.roots.root = opt.root;
-    if (mem::GuestSpace::supported() && rt->space.reserve(rt->cfg.window, rt->cfg.ram)) {
+    if (reserve_space && mem::GuestSpace::supported() && rt->space.reserve(rt->cfg.window, rt->cfg.ram)) {
         rt->cfg.host_window = rt->space.base();
         rep.guest_space = true;
     } else {
-        const std::string why = !mem::GuestSpace::supported() ? std::string("not supported on this platform")
+        const std::string why = !reserve_space ? std::string("console memory layout")
+                                : !mem::GuestSpace::supported() ? std::string("not supported on this platform")
                                 : (!rt->space.error() || !*rt->space.error()) ? std::string("reserve failed, no reason given")
                                                                               : std::string(rt->space.error());
+#if defined(NGB_CONSOLE_MEM) && NGB_CONSOLE_MEM
+        rt->log("[boot] no reserved 4 GiB guest space (" + why + "); lifted accesses are bounds-checked (ADR 0036)");
+#else
         rt->log("[boot] no reserved 4 GiB guest space (" + why + "); out-of-window accesses are not caught");
+#endif
     }
     stage_mark("reserve");
     rt->vfs.read_only_prefixes.push_back(opt.root + "/game");
@@ -626,16 +643,22 @@ int run(const BootOptions& opt, BootReport& rep) {
     // The kernel's PE header at 0x80010000 (only with the reserved space; see guest_mem.hpp kKernelImage): MZ,
     // e_lfanew 0x80, PE signature, i386, one section named ".text" with no INIT section (PE/COFF layout, Microsoft
     // PE format spec). Titles that look for the kernel's INIT section to reclaim it find none and move on.
-    if (rep.guest_space) {
+    // Without the reserved space (the console layout) the same header goes into the runtime's own page, which the
+    // lifted code reaches through ngb_xslow (ngb_gen_prelude.h NGB_CONSOLE_MEM); kshim's alias there is the window.
+    {
         const uint32_t h = kshim::kKernelImage, pe = h + 0x80, opt_size = 0xE0, sect = pe + 0x18 + opt_size;
-        k.mem.wr16(h, 0x5A4D);
-        k.mem.wr32(h + 0x3C, 0x80);
-        k.mem.wr32(pe, 0x00004550);
-        k.mem.wr16(pe + 4, 0x014C);
-        k.mem.wr16(pe + 6, 1);
-        k.mem.wr16(pe + 0x14, opt_size);
-        k.mem.wr16(pe + 0x18, 0x010B);  // PE32 optional header magic
-        k.mem.write(sect, ".text\0\0\0", 8);
+        uint8_t* own = rep.guest_space ? nullptr : ngb_rt_console_kernel_image();
+        auto w16 = [&](uint32_t va, uint16_t v) { own ? (void)std::memcpy(own + (va - h), &v, 2) : k.mem.wr16(va, v); };
+        auto w32 = [&](uint32_t va, uint32_t v) { own ? (void)std::memcpy(own + (va - h), &v, 4) : k.mem.wr32(va, v); };
+        w16(h, 0x5A4D);
+        w32(h + 0x3C, 0x80);
+        w32(pe, 0x00004550);
+        w16(pe + 4, 0x014C);
+        w16(pe + 6, 1);
+        w16(pe + 0x14, opt_size);
+        w16(pe + 0x18, 0x010B);  // PE32 optional header magic
+        if (own) std::memcpy(own + (sect - h), ".text\0\0\0", 8);
+        else k.mem.write(sect, ".text\0\0\0", 8);
     }
 
     // 3. XBE.
@@ -737,6 +760,8 @@ int run(const BootOptions& opt, BootReport& rep) {
     }
     rep.mmio_faults = rt->fault_log.total();
     rep.mmio_direct = ngb_rt_mmio_direct;
+    rep.console_alias = ngb_rt_console_alias;
+    rep.console_stray = ngb_rt_console_stray;
     write_fault_sites(rt->fault_log);
     if (ngb_rt_icall_recording) {
         const int rows = ngb_rt_icall_sites_flush();
@@ -948,11 +973,12 @@ bool read_game_file_head(const std::string& root, const std::string& rel, std::v
 }
 
 std::string format_report(const BootReport& r) {
-    char b[512];
+    char b[640];
     std::snprintf(b, sizeof b,
                   "stage=%s end=%s first_unimplemented=%s guest_space=%d bound_slots=%d kernel_calls=%llu "
                   "distinct_exports=%u threads=%llu/%llu exited files_opened=%llu nv2a_kicks=%llu mmio_faults=%llu "
-                  "mmio_direct=%llu usb_accesses=%llu icall_misses=%llu untranslated=%llu debug_prints=%llu guest_ms=%lld",
+                  "mmio_direct=%llu usb_accesses=%llu icall_misses=%llu untranslated=%llu debug_prints=%llu guest_ms=%lld "
+                  "console_alias=%llu console_stray=%llu",
                   r.stage.c_str(), r.end.c_str(), r.first_unimplemented.empty() ? "-" : r.first_unimplemented.c_str(),
                   r.guest_space ? 1 : 0, r.bound_slots, (unsigned long long)r.kernel_calls, r.distinct_exports,
                   (unsigned long long)r.threads_created, (unsigned long long)r.threads_exited,
@@ -960,7 +986,8 @@ std::string format_report(const BootReport& r) {
                   (unsigned long long)r.mmio_faults, (unsigned long long)r.mmio_direct, (unsigned long long)r.usb_accesses,
                   (unsigned long long)r.icall_misses,
                   (unsigned long long)r.untranslated, (unsigned long long)r.debug_prints,
-                  (long long)(r.guest_ns / 1000000));
+                  (long long)(r.guest_ns / 1000000), (unsigned long long)r.console_alias,
+                  (unsigned long long)r.console_stray);
     std::string s = b;
     if (!r.nv2a.empty()) s += "\n" + r.nv2a.substr(0, r.nv2a.size() - 1);
     if (!r.usb.empty()) s += "\n" + r.usb;

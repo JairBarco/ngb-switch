@@ -47,5 +47,6 @@ Start from [`0000-template.md`](0000-template.md).
 | 0033 | [Push-buffer parsing off the guest thread](0033-push-buffer-parse-off-guest-thread.md) | Accepted (2026-12-16, standing policy); implemented behind `NGB_PUSHER=async`, default `sync` (Q-01) |
 | 0034 | [zpack v2: reference blocks (delta and dedupe)](0034-zpack-v2-reference-blocks.md) | Accepted (2026-12-16, standing policy); design only, v1 stays the default until gates G1-G5 pass |
 | 0035 | [Guest CPU writes and reads of GPU-resident memory](0035-guest-cpu-writes-and-reads-of-gpu-resident-memory.md) | Accepted (2026-12-17, standing policy); both items parked (measured 0), designs behind `NGB_GPU_MEM_TRACK` / `NGB_GPU_WRITEBACK`, defaults `rehash` / `off` |
+| 0036 | [Console memory layout: every guest access bounds-checked, no fault path](0036-console-memory-layout.md) | Accepted (2026-12-17, standing policy); `NGB_CONSOLE_MEM` (on under `__SWITCH__`), switch-build guard, smoke run in the console layout; console fault handler a follow-up (CMEM-1) |
 
 Add a row when you add an ADR (rows from parallel PRs are merged by the maintainer).

@@ -217,6 +217,13 @@ class SmokeJudgement(unittest.TestCase):
         self.assertTrue(smoke.evaluate(report(vblanks=6500, flips=2400), "", 0, 120).ok)    # at the limits
         self.assertTrue(smoke.evaluate(report(ms=60000, vblanks=3600, flips=1200), "", 0, 60).ok)
 
+    def test_console_stray_access_is_a_failure(self):
+        line = report().replace("guest_ms=120000", "guest_ms=120000 console_alias=5 console_stray=3")
+        res = smoke.evaluate(line, "", 0, 120)
+        self.assertFalse(res.ok)
+        self.assertTrue(any("outside the window" in p for p in res.problems))
+        self.assertTrue(smoke.evaluate(line.replace("console_stray=3", "console_stray=0"), "", 0, 120).ok)
+
     def test_no_report(self):
         res = smoke.evaluate("", "", 0, 120)
         self.assertFalse(res.ok)
@@ -232,20 +239,34 @@ class SmokeRun(test_install.Install):
         self.assertEqual(code, 0, text)
         self.work = os.path.join(self.tmp, "work")
 
-    def run_smoke(self, stdout, rc=0, stderr=""):
+    def run_smoke(self, stdout, rc=0, stderr="", env=None, memory="console"):
         built = []
         say = io.StringIO()
 
-        def fake_build(gen, toolkit, out, env, log):
+        def fake_build(gen, toolkit, out, env, log, memory="console"):
             built.append(gen)
+            self.assertEqual(memory, want)
+            self.assertEqual(out.endswith("-console"), memory == "console")
             return "/fake/ngb-host-boot"
 
-        def fake_run(exe, app, seconds, env, scratch_dir=None):
+        def fake_run(exe, app, seconds, env, scratch_dir=None, memory="console"):
             self.assertTrue(os.path.isfile(os.path.join(app, "game", "default.xbe")))
+            self.assertEqual(memory, want)
             return stdout, stderr, rc
-        code = smoke.run_smoke(self.pdir, self.work, 120, cache_dir=os.path.join(self.tmp, "cache"), env={}, say=lambda m: say.write(m + "\n"),
-                               build_fn=fake_build, run_fn=fake_run)
+        want = memory
+        code = smoke.run_smoke(self.pdir, self.work, 120, cache_dir=os.path.join(self.tmp, "cache"), env=env or {},
+                               say=lambda m: say.write(m + "\n"), build_fn=fake_build, run_fn=fake_run)
         return code, say.getvalue(), built
+
+    def test_console_memory_layout_is_the_default_and_host_is_opt_in(self):
+        code, text, _ = self.run_smoke(report())
+        self.assertEqual(code, 0, text)
+        self.assertEqual(self.manifest()["smoke"]["memory"], "console")
+        code, text, _ = self.run_smoke(report(), env={"NGB_SMOKE_MEMORY": "host"}, memory="host")
+        self.assertEqual(code, 0, text)
+        self.assertEqual(self.manifest()["smoke"]["memory"], "host")
+        code, text, _ = self.run_smoke(report(), env={"NGB_SMOKE_MEMORY": "mac"})
+        self.assertEqual(code, 2, text)
 
     def manifest(self):
         with open(os.path.join(self.pdir, "MANIFEST.json")) as fh:
@@ -281,6 +302,7 @@ class SmokeRun(test_install.Install):
         def fake_exec(cmd, **kw):
             root = cmd[cmd.index("--root") + 1]
             seen["root"] = root
+            seen["console"] = "--console-memory" in cmd
             self.assertFalse(root.startswith(self.pdir))
             self.assertTrue(os.path.isfile(os.path.join(root, "game", "default.xbe")))
             for d in ("saves", "cache", "logs"):         # what the game does: writes saves, caches, logs
@@ -292,6 +314,7 @@ class SmokeRun(test_install.Install):
         out, err, rc = smoke.run_harness("/fake/exe", os.path.join(self.pdir, "switch-sd", "switch", "ngb-switch"),
                                          120, {}, run=fake_exec, scratch_dir=scratch)
         self.assertEqual(rc, 0)
+        self.assertTrue(seen["console"])
         self.assertEqual(self.snapshot(), before)
         self.assertFalse(os.path.exists(seen["root"]))      # the throwaway root is deleted
         self.assertEqual(os.listdir(scratch), [])

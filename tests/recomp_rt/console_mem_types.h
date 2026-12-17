@@ -1,0 +1,22 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later
+ * Minimal synthetic stand-in for the generated types header (ours, no lifted code), in the toolkit's macro shape, for
+ * test_console_mem.c: the console memory layout of ngb_gen_prelude.h (NGB_CONSOLE_MEM). */
+#ifndef NGB_CONSOLE_MEM_TYPES_H
+#define NGB_CONSOLE_MEM_TYPES_H
+#include <stddef.h>
+#include <stdint.h>
+#include <string.h>
+extern ptrdiff_t g_xbox_mem_offset;
+#define XBOX_PTR(addr) ((uintptr_t)(uint32_t)(addr) + g_xbox_mem_offset)
+#define MEM8(addr)   (*(volatile uint8_t  *)XBOX_PTR(addr))
+#define MEM16(addr)  (*(volatile uint16_t *)XBOX_PTR(addr))
+#define MEM32(addr)  (*(volatile uint32_t *)XBOX_PTR(addr))
+#define PUSH32(sp, val) do { uint32_t _pv = (uint32_t)(val); (sp) -= 4; MEM32(sp) = _pv; } while (0)
+#define POP32(sp, dst) do { (dst) = MEM32(sp); (sp) += 4; } while (0)
+#ifndef RECOMP_MMX_DEFINED
+#define RECOMP_MMX_DEFINED
+typedef union RecompMmx { uint32_t ud[2]; uint64_t q; } RecompMmx;
+#endif
+static inline RecompMmx MMX_MEM(uint32_t addr) { RecompMmx r; memcpy(&r, (const void *)XBOX_PTR(addr), 8); return r; }
+static inline void MMX_STORE(uint32_t addr, RecompMmx v) { memcpy((void *)XBOX_PTR(addr), &v, 8); }
+#endif
