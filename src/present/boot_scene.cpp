@@ -149,6 +149,19 @@ void build_boot(DrawList& dl, Extent e, const BootInfo& info) {
         }
     }
 
+    // While stalled, the last log lines at the bottom (small, dim) so a photo of the screen says where it is.
+    if (splash_stalled(info)) {
+        int n = 0;
+        for (const std::string& l : info.last_lines) n += l.empty() ? 0 : 1;
+        int ly = hint_y - sl - n * sl;
+        const int lchars = (e.w - 4 * s) / (overlay::kGlyphW * sm);
+        for (const std::string& l : info.last_lines) {
+            if (l.empty()) continue;
+            dl.text(2 * s, ly, sm, Color{90, 100, 122, 255}, overlay::fit_text(l, lchars));
+            ly += sl;
+        }
+    }
+
     const std::string hint = kSplashHint;
     dl.text(cx - overlay::text_width(hint, sm) / 2, hint_y, sm, dim, hint);
 }

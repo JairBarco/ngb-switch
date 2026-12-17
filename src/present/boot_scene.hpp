@@ -25,6 +25,7 @@ struct BootInfo {
     SplashStage stage = SplashStage::Start;
     std::uint64_t elapsed_ms = 0;       // since the boot started
     std::uint64_t stall_ms = 0;         // since the last progress
+    std::string last_lines[3];          // the last boot-ui.log lines, drawn small and dim only while stalled
     bool stalled = false;               // the progress source says so; 10 s without progress counts too
 };
 

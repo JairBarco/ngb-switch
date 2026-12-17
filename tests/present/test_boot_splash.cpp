@@ -108,6 +108,23 @@ TEST(the_stall_line_shows_after_ten_seconds_without_progress) {
     }
 }
 
+TEST(the_last_log_lines_show_only_while_stalled) {
+    for (Extent e : kSizes) {
+        BootInfo b = info(SplashStage::Audio, 30000, 2000);
+        b.last_lines[0] = "AUDIO audout 48000 Hz";
+        b.last_lines[1] = "GAME_LANGUAGE auto";
+        DrawList quiet, stalled;
+        build_boot(quiet, e, b);
+        CHECK(!has(quiet, "AUDIO audout 48000 Hz"));
+        b.stall_ms = 12000;
+        build_boot(stalled, e, b);
+        CHECK(has(stalled, "AUDIO audout 48000 Hz") && has(stalled, "GAME_LANGUAGE auto"));
+        std::string tmp;
+        for (const auto& c : stalled.cmds)
+            if (c.type == CmdType::Text) CHECK(c.y + ngb::overlay::text_height(c.scale) <= e.h);
+    }
+}
+
 TEST(the_splash_hides_on_the_games_first_frame) {
     for (SplashStage s : {SplashStage::Start, SplashStage::Files, SplashStage::Kernel, SplashStage::Graphics, SplashStage::Audio,
                           SplashStage::GuestStart, SplashStage::Done, SplashStage::Failed})
