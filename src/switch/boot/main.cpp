@@ -602,6 +602,7 @@ int main(int argc, char** argv) {
         milestone(ms::kSettingsLoaded, b);
     }
 
+    bool oc_boot_done = false;
     present::BootInfo bi;
     bi.version = version;
     overlay::DrawList dl;
@@ -817,6 +818,15 @@ int main(int argc, char** argv) {
         if (!gpu_path && frames.take(game_frame) && !have_game_frame) {
             have_game_frame = true;
             milestone("FIRST_GAME_FRAME", std::to_string(game_frame.w) + "x" + std::to_string(game_frame.h));
+        }
+        if (have_game_frame && !oc_boot_done) {
+            // OC-1 (founder 2026-12-17): the title is up; apply the overclock profile the player chose and remembered earlier
+            // (not when L+R+Minus was held at boot, nor after an unclean last session; the footer says which).
+            oc_boot_done = true;
+            session.apply_remembered_overclock();
+            diag_note(std::string("OC_BOOT remembered_applied=") + (session.overclock_profile() != settings::OverclockProfile::Off ? "1" : "0") +
+                      " skipped=" + (session.overclock_skipped() ? "1" : "0") + " safe_mode=" + (session.overclock_safe_mode() ? "1" : "0") +
+                      " overclock=" + oc_name());
         }
         dl.clear();
         if (!have_game_frame) {

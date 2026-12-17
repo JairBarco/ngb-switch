@@ -151,7 +151,7 @@ a graph against the budget (16.7 ms for 60 fps, 33.3 ms for 30 fps) and a warnin
 
 ## Overclock (optional)
 
-Off by default, and the game never changes your Switch's clocks when it starts. If a busy scene cannot hold its frame rate at stock
+Off by default, and the game never changes your Switch's clocks unless you chose a profile and ticked Remember (see below). If a busy scene cannot hold its frame rate at stock
 clocks, you can ask for a small boost: open the menu (**Minus + R**), go to the **Performance** page and set **Overclock (optional)**.
 
 | Profile | What it is |
@@ -162,9 +162,17 @@ clocks, you can ask for a small boost: open the menu (**Minus + R**), go to the 
 
 It applies the moment you pick it and not before. **Warning:** more heat, shorter battery life, and the console may become unstable (a crash
 or a freeze). Clocks go back to stock when you quit, press HOME, put the console to sleep or the game crashes. After sleep or HOME the setting
-shows Off again; pick it again if you want it. "Remember my overclock choice" keeps your pick in `settings.toml` so the menu offers it next time,
-but it is still applied only when you select it. Stock clocks stay the target: the quality presets are tuned for them, and the port never turns
-the overclock on by itself. Not tested on a console yet.
+shows Off again; pick it again if you want it. 
+**Remember my overclock choice:** if you pick Mild or Boosted and tick this, the same profile is applied automatically the next time you
+start the game, once the title is up, and the bottom of the screen says "Overclock: Mild (remembered)" for a few seconds. Nothing is ever
+applied if you left Overclock Off, or picked a profile without ticking Remember.
+- **Skip it once:** hold **L + R + Minus** while the game starts. That launch runs at stock clocks and your choice stays remembered.
+- **Safe mode:** if the game did not close cleanly (a crash, a freeze you had to power off) while an overclock was on, the next start does
+  not apply it, forgets the remembered choice and tells you so. Pick and remember it again if you still want it.
+- It still goes back to stock on quit, HOME, sleep and crash; after sleep or HOME it stays off until you pick it again. Untick Remember to
+  stop it for good.
+
+Stock clocks stay the target: the quality presets are tuned for them. Not tested on a console yet.
 
 ## Troubleshooting
 

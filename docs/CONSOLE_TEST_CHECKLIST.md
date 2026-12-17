@@ -264,7 +264,8 @@ Game NRO, any scene that reaches gameplay or the title loop. Results go into `bo
 - **Overclock: Off by default; test Mild then Boosted; confirm restore after exit** (the same line is item 8 of the package's `TEST-CHECKLIST.txt`).
 - Launch with defaults: confirm clocks are stock (plus the official handheld boost only) and nothing changes on launch (ngb-diag reads clocks).
 - With Overclock Off, confirm each preset default (Performance, Balanced, Quality) holds its target fps at stock clocks, handheld and docked.
-- Select Mild, then Boosted: the warning is shown before applying; clocks change as listed (log); clocks return to stock after a normal exit, HOME/close, sleep/wake and a forced crash. Without 'remember', the next launch starts at stock. Note temperature and battery drain over 20 minutes handheld per profile.
+- Select Mild, then Boosted: the warning is shown before applying; clocks change as listed (log); clocks return to stock after a normal exit, HOME/close, sleep/wake and a forced crash. Without 'remember', the next launch starts at stock.
+- **Remembered overclock (OC-1):** choose Mild, tick Remember, Save, quit. Relaunch: after the title is up the footer shows "Overclock: Mild (remembered)" and the clocks are raised (log `OC_BOOT remembered_applied=1`). Relaunch holding L+R+Minus: stock clocks, "skipped" notice, `OC_BOOT skipped=1`, choice still remembered. Relaunch normally: applied again. Force a crash (or power off) with it on, relaunch: not applied, remember cleared (`settings.toml` shows `remember = false`), notice shown, `OC_BOOT safe_mode=1`; the launch after that is stock with no notice. With Remember off or Overclock Off: nothing applied at launch. Note temperature and battery drain over 20 minutes handheld per profile.
 
 ## Run diagnostics (0.9.0-rc2 and later)
 

@@ -137,6 +137,10 @@ public:
     int confirm_remaining_ms() const { return confirm_left_ms_; }
     // ---- status line
     const std::string& status() const { return status_; }
+    // A notice that outlives the status line (about 8 s): shown in the menu footer and, with the menu closed, as a strip at the
+    // bottom of the screen. Used for the remembered-overclock messages at launch (OC-1).
+    void notice(Str id, const std::string& arg = std::string());
+    const std::string& notice_text() const { return notice_; }
     // ---- footer build identity (empty = not drawn; the Switch front ends pass NGB_BUILD_ID)
     void set_build_id(const std::string& s) { build_id_ = s; }
     const std::string& build_id() const { return build_id_; }
@@ -186,6 +190,8 @@ private:
     int confirm_left_ms_ = 0;
     Snapshot confirm_before_;
     std::string status_;
+    std::string notice_;
+    int notice_left_ms_ = 0;
     std::string build_id_;
     int status_left_ms_ = 0;
 };

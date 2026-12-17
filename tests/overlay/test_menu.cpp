@@ -811,7 +811,7 @@ TEST(overclock_is_persisted_only_when_remember_is_on) {
     ovt::focus_field(m, Field::ActSave);
     m.handle(Nav::Accept);
     CHECK(rec.saves == 1 && rec.last_saved.overclock.remember && rec.last_saved.overclock.profile == ngb::settings::OverclockProfile::Boosted);
-    // The remembered profile is shown as a note and is not applied: a fresh menu starts Off with no hook call.
+    // The remembered profile is shown as a note; the menu itself never applies it (the Session does, OC-1): a fresh menu starts Off with no hook call.
     OcRig rig2;
     Menu m2 = make(rec.last_saved);
     rig2.attach(m2);
@@ -819,7 +819,7 @@ TEST(overclock_is_persisted_only_when_remember_is_on) {
     CHECK(m2.overclock_active() == ngb::settings::OverclockProfile::Off && rig2.calls == 0);
     auto rows = m2.items();
     auto note = find_item(rows, Field::OcNote);
-    CHECK(note && note->label.find("boosted") != std::string::npos && note->label.find("not applied") != std::string::npos);
+    CHECK(note && note->label.find("boosted") != std::string::npos && note->label.find("applied at launch") != std::string::npos);
     m2.set_value(Field::OverclockRemember, 0);   // turning remember off forgets it again
     CHECK(m2.working().overclock.profile == ngb::settings::OverclockProfile::Off && !find_item(m2.items(), Field::OcNote));
 }

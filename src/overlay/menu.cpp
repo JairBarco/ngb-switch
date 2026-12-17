@@ -700,8 +700,17 @@ void Menu::set_console_mode(OperationMode m) {
     if (editing_follows_mode_) editing_ = active_profile();
 }
 
+void Menu::notice(Str id, const std::string& arg) {
+    notice_ = tr_fmt(lang(), id, {arg});
+    notice_left_ms_ = 8000;
+}
+
 void Menu::update(int dt) {
     if (dt < 0) dt = 0;
+    if (notice_left_ms_ > 0) {
+        notice_left_ms_ -= dt;
+        if (notice_left_ms_ <= 0) { notice_left_ms_ = 0; notice_.clear(); }
+    }
     if (confirm_active_) {
         confirm_left_ms_ -= dt;
         if (confirm_left_ms_ <= 0) { confirm_left_ms_ = 0; revert_confirm(); }
