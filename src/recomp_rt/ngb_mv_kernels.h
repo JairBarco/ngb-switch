@@ -94,6 +94,23 @@ int ngb_mv_inter_block(ngb_mv_bits *bits, const ngb_mv_block_in *in, ngb_mv_bloc
  * (NaN or outside the int32 range: 0x80000000, as x86 converts), saturated to int16. */
 void ngb_mv_idct(const float *in, int16_t *out, float *tmp, const float *consts);
 
+/* ---- Motion compensation and block reconstruction: six 8x8 blocks of a macroblock ----
+ * tab is a byte table addressed with signed offsets (tab[i] for i in -32768..32767 + 255); dst[b] / stride[b] the
+ * six destinations. Intra: out = tab[block[b][r][x]] (int16 samples). Inter: p = pa (one prediction) or
+ * (pa + pb + 1) >> 1 (two); block b is coded when bit 31 of (coded << b) is set: out = tab[p + res], else out = p.
+ * Predictions are 64 bytes per block, residuals 64 int16 per block, all contiguous. */
+void ngb_mv_recon_intra(const int16_t *blocks, const uint8_t *tab, uint8_t *const *dst, const ptrdiff_t *stride);
+void ngb_mv_recon_inter(const uint8_t *tab, const int16_t *res, const uint8_t *pa, const uint8_t *pb, uint32_t coded,
+                        uint8_t *const *dst, const ptrdiff_t *stride);
+/* Half-pel prediction in both directions, 8x8: dst[8r + x] = (a[x] + a[x+1] + b[x] + b[x+1] + 2) >> 2 with the rows
+ * of a and b advancing by stride. */
+void ngb_mv_pred_hv(uint8_t *dst, const uint8_t *a, const uint8_t *b, ptrdiff_t stride);
+/* 8x8 predictions into 64 contiguous bytes, source rows advancing by stride: a copy; the rounded-up average of each
+ * pixel and its right neighbour ((p + q + 1) >> 1); the rounded-up average of two sources a and b. */
+void ngb_mv_pred_copy(uint8_t *dst, const uint8_t *src, ptrdiff_t stride);
+void ngb_mv_pred_h(uint8_t *dst, const uint8_t *src, ptrdiff_t stride);
+void ngb_mv_pred_v(uint8_t *dst, const uint8_t *a, const uint8_t *b, ptrdiff_t stride);
+
 #ifdef __cplusplus
 }
 #endif

@@ -492,12 +492,89 @@ void test_idct() {
     CHECK(out[0] == 2, "idct: 2.5 rounds to %d, want 2 (half to even)", out[0]);
 }
 
+// ---------------------------------------------------------------- reconstruction and prediction
+void test_mc_case() {
+    std::vector<uint8_t> tabmem(0x10000 + 256 + 64);
+    for (auto& v : tabmem) v = uint8_t(rnd());
+    const uint8_t* tab = tabmem.data() + 0x8000;
+    std::vector<uint8_t> frame(16 * 1024, 0x5A), want(frame.size(), 0x5A);
+    uint8_t* dst[6];
+    uint8_t* wdst[6];
+    ptrdiff_t stride[6];
+    for (int b = 0; b < 6; ++b) {
+        stride[b] = 8 + ptrdiff_t(rnd() % 8) * 8;
+        const size_t off = size_t(b) * 2048 + rnd() % 64;
+        dst[b] = frame.data() + off;
+        wdst[b] = want.data() + off;
+    }
+    int16_t blocks[384];
+    for (auto& v : blocks) v = int16_t(rnd() % 4 ? int(rnd() % 1024) - 512 : int(int16_t(rnd())));
+    uint8_t pa[384], pb[384];
+    for (int i = 0; i < 384; ++i) pa[i] = uint8_t(rnd()), pb[i] = uint8_t(rnd());
+    const uint32_t coded = rnd();
+    const int kind = int(rnd() % 3);
+    for (int b = 0; b < 6; ++b)
+        for (int r = 0; r < 8; ++r)
+            for (int x = 0; x < 8; ++x) {
+                const int i = 64 * b + 8 * r + x;
+                int v;
+                if (kind == 0) {
+                    v = tab[blocks[i]];
+                } else {
+                    const int p = kind == 1 ? pa[i] : (pa[i] + pb[i] + 1) >> 1;
+                    v = ((coded << b) & 0x80000000u) ? tab[p + blocks[i]] : p;
+                }
+                wdst[b][r * stride[b] + x] = uint8_t(v);
+            }
+    if (kind == 0) ngb_mv_recon_intra(blocks, tab, dst, stride);
+    else ngb_mv_recon_inter(tab, blocks, pa, kind == 2 ? pb : nullptr, coded, dst, stride);
+    CHECK(frame == want, "reconstruction kind %d differs", kind);
+}
+
+void test_pred_hv() {
+    uint8_t src[24 * 12], out[64];
+    for (auto& v : src) v = uint8_t(rnd());
+    if (rnd() & 1) std::memset(src, 255, sizeof src);  // the top of the range: sums need 10 bits
+    const ptrdiff_t s = 24;
+    ngb_mv_pred_hv(out, src + 1, src + 1 + s, s);
+    for (int r = 0; r < 8; ++r)
+        for (int x = 0; x < 8; ++x) {
+            const uint8_t* a = src + 1 + r * s;
+            const int want = (a[x] + a[x + 1] + a[x + s] + a[x + s + 1] + 2) >> 2;
+            CHECK(out[8 * r + x] == want, "pred_hv (%d,%d) is %u, want %d", r, x, out[8 * r + x], want);
+        }
+}
+
+void test_pred_small() {
+    uint8_t src[24 * 12], src2[24 * 12], o[64];
+    for (auto& v : src) v = uint8_t(rnd());
+    for (auto& v : src2) v = uint8_t(rnd());
+    const ptrdiff_t s = 24;
+    ngb_mv_pred_copy(o, src + 3, s);
+    for (int r = 0; r < 8; ++r) CHECK(std::memcmp(o + 8 * r, src + 3 + r * s, 8) == 0, "pred_copy row %d", r);
+    ngb_mv_pred_h(o, src + 3, s);
+    for (int r = 0; r < 8; ++r)
+        for (int x = 0; x < 8; ++x)
+            CHECK(o[8 * r + x] == ((src[3 + r * s + x] + src[3 + r * s + x + 1] + 1) >> 1), "pred_h (%d,%d)", r, x);
+    ngb_mv_pred_v(o, src + 2, src2 + 5, s);
+    for (int r = 0; r < 8; ++r)
+        for (int x = 0; x < 8; ++x)
+            CHECK(o[8 * r + x] == ((src[2 + r * s + x] + src2[5 + r * s + x] + 1) >> 1), "pred_v (%d,%d)", r, x);
+}
+
+void test_mc() {
+    for (int i = 0; i < 3000; ++i) test_mc_case();
+    for (int i = 0; i < 500; ++i) test_pred_hv();
+    for (int i = 0; i < 500; ++i) test_pred_small();
+}
+
 }  // namespace
 
 int main() {
     test_colour();
     test_intra();
     test_idct();
+    test_mc();
     std::printf("test_mv: %llu checks, %d failure(s)\n", (unsigned long long)g_checks, g_fail);
     return g_fail ? 1 : 0;
 }
