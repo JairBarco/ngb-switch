@@ -50,6 +50,9 @@ struct KelvinStats {
     // Render-thread time (steady clock): vertex fetch + CPU transform, draw-state build (textures, combiners), and
     // the renderer's draw call. Measures whether moving vertex programs to the GPU pays (slice 2 item 7).
     std::uint64_t transform_ns = 0, state_ns = 0, renderer_ns = 0;
+    // Texture re-hash (PERF-17): source bytes actually hashed, hash calls, bytes a same-frame repeat of the same guest
+    // range did not hash again (a second key, e.g. another sampler format, over the same bytes), and render-thread time.
+    std::uint64_t tex_hash_bytes = 0, tex_hash_calls = 0, tex_hash_dup_bytes = 0, tex_hash_ns = 0;
     // Draw kinds (local triage, counts only): transform program vs fixed function, FF with lighting, fog.
     std::uint64_t draws_vp = 0, draws_ff = 0, draws_ff_lit = 0;
     std::uint64_t draws_ff_gpu = 0;         // fixed-function draws transformed by the renderer's FF vertex shader (ADR 0028)
@@ -189,6 +192,11 @@ private:
     };
     static constexpr std::size_t kTexCacheMax = 2048;
     std::map<TexKey, TexEntry> tex_cache_;
+    // Hashes taken in the current frame by guest range (source, bytes, palette): a second key over the same bytes in
+    // the same frame reuses it, which is the frame contract above (a write within a frame is seen from the next one).
+    struct RangeHash { const std::uint8_t* src; std::size_t bytes; const std::uint8_t* pal; std::size_t pal_n; std::uint64_t h; };
+    std::vector<RangeHash> frame_hashes_;
+    std::uint64_t frame_hashes_flip_ = 0;
     bool lighting_ = false, specular_ = false;
     // Depth/stencil, culling, alpha test (ADR 0025 slice 2).
     NvDepthStencil zs_;

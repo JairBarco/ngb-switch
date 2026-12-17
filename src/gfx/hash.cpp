@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "hash.hpp"
+#if defined(__aarch64__) && defined(__ARM_FEATURE_AES) && defined(__ARM_NEON)
+#include <arm_neon.h>
+#endif
 
 #include <cmath>
 #include <cstring>
@@ -154,6 +157,34 @@ std::uint64_t hash64_fast(const void* data, std::size_t len, std::uint64_t seed)
     for (; i < len; ++i) h = rotl64(h ^ (p[i] * kM3), 11) * kM1;
     return mix64(h);
 }
+
+#if defined(__aarch64__) && defined(__ARM_FEATURE_AES) && defined(__ARM_NEON)
+std::uint64_t hash64_wide(const void* data, std::size_t len, std::uint64_t seed) {
+    const auto* p = static_cast<const std::uint8_t*>(data);
+    uint8x16_t acc[8];
+    for (int i = 0; i < 8; ++i)
+        acc[i] = vreinterpretq_u8_u64(vcombine_u64(vcreate_u64(seed + kM1 * static_cast<std::uint64_t>(2 * i + 1)),
+                                                   vcreate_u64(kM2 ^ kM3 * static_cast<std::uint64_t>(i + 1))));
+    std::size_t i = 0;
+    for (; i + 128 <= len; i += 128) {
+        for (int j = 0; j < 8; ++j) acc[j] = vaesmcq_u8(vaeseq_u8(acc[j], vld1q_u8(p + i + 16 * j)));
+    }
+    for (int j = 0; i + 16 <= len; i += 16, j = (j + 1) & 7) acc[j] = vaesmcq_u8(vaeseq_u8(acc[j], vld1q_u8(p + i)));
+    if (i < len) {
+        std::uint8_t tail[16] = {0};
+        std::memcpy(tail, p + i, len - i);
+        acc[7] = vaesmcq_u8(vaeseq_u8(acc[7], vld1q_u8(tail)));
+    }
+    uint8x16_t f = vreinterpretq_u8_u64(vcombine_u64(vcreate_u64(static_cast<std::uint64_t>(len)), vcreate_u64(kM3)));
+    for (int j = 0; j < 8; ++j) f = vaesmcq_u8(vaeseq_u8(f, acc[j]));
+    f = vaesmcq_u8(vaeseq_u8(f, vreinterpretq_u8_u64(vdupq_n_u64(kM1))));
+    f = vaeseq_u8(f, vreinterpretq_u8_u64(vdupq_n_u64(kM2)));
+    const uint64x2_t v = vreinterpretq_u64_u8(f);
+    return mix64(vgetq_lane_u64(v, 0) ^ rotl64(vgetq_lane_u64(v, 1), 32));
+}
+#else
+std::uint64_t hash64_wide(const void* data, std::size_t len, std::uint64_t seed) { return hash64_fast(data, len, seed); }
+#endif
 
 std::uint64_t mix64(std::uint64_t x) {
     x ^= x >> 30; x *= 0xbf58476d1ce4e5b9ull;

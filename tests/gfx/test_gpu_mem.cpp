@@ -11,7 +11,10 @@
 #include "nv_streams.hpp"
 #include "test_util.hpp"
 
+#include "../../src/gfx/hash.hpp"
 #include "../../src/gfx/image.hpp"
+
+#include <vector>
 
 #include <cstdio>
 
@@ -41,6 +44,54 @@ TEST(rehash_default_sees_a_write_on_the_next_frame_only) {
     feed(k, t, true);                  // frame 2: re-hashed, decoded again
     CHECK_EQ(int(img.px(4, 8)[0]), 0x00);
     CHECK_EQ(int(img.px(4, 8)[2]), 0xFF);
+    CHECK_EQ(k.stats().texture_failures, 0u);
+}
+
+
+// PERF-17: the cheaper re-hash must still see every change. hash64_wide over a buffer: any single-byte change at any
+// offset (every block position, the tail, the first and last byte) changes it, for lengths around the 16 and 128 byte
+// block sizes; the length and the seed are part of the value; it is deterministic.
+TEST(hash64_wide_sees_every_single_byte_change) {
+    ngb::gfx::Rng rng(0x17);
+    const std::size_t lens[] = {0, 1, 7, 15, 16, 17, 31, 127, 128, 129, 255, 256, 1000, 4096, 4097};
+    for (std::size_t n : lens) {
+        std::vector<std::uint8_t> v(n);
+        for (auto& b : v) b = static_cast<std::uint8_t>(rng.next());
+        const std::uint64_t h0 = hash64_wide(v.data(), n);
+        CHECK(hash64_wide(v.data(), n) == h0);
+        for (std::size_t i = 0; i < n; ++i) {
+            const std::uint8_t keep = v[i];
+            v[i] = static_cast<std::uint8_t>(keep ^ (1u << (i & 7)));
+            CHECK(hash64_wide(v.data(), n) != h0);
+            v[i] = static_cast<std::uint8_t>(keep + 1);
+            CHECK(hash64_wide(v.data(), n) != h0);
+            v[i] = keep;
+        }
+        CHECK(hash64_wide(v.data(), n, 31) != h0);
+    }
+    std::vector<std::uint8_t> z(4096, 0);
+    CHECK(hash64_wide(z.data(), 4096) != hash64_wide(z.data(), 4095));  // length is mixed in (all-zero data)
+    // Two blocks swapped (same multiset of bytes) is a different texture.
+    std::vector<std::uint8_t> a(512), b;
+    for (std::size_t i = 0; i < a.size(); ++i) a[i] = static_cast<std::uint8_t>(i * 7 + (i >> 4));
+    b = a;
+    std::swap_ranges(b.begin(), b.begin() + 16, b.begin() + 16);
+    CHECK(hash64_wide(a.data(), a.size()) != hash64_wide(b.data(), b.size()));
+}
+
+// PERF-17: a second key over the same guest bytes in one frame is not hashed again (counted), a texture is hashed
+// once per frame however often it is drawn, and a write between frames is still seen (the active test above).
+TEST(rehash_hashes_a_texture_once_per_frame) {
+    ngbt_nv::Stream t = ngbt_nv::scene_palette();
+    NvCpuRenderer r;
+    Kelvin k(r, &t.ram);
+    feed(k, t, false);
+    const std::uint64_t calls1 = k.stats().tex_hash_calls;
+    CHECK(calls1 >= 1u);
+    feed(k, t, true);  // same frame again: no new hash
+    CHECK_EQ(k.stats().tex_hash_calls, calls1);
+    feed(k, t, true);  // next frame: one re-hash of the same texture (and palette)
+    CHECK_EQ(k.stats().tex_hash_calls, 2 * calls1);
     CHECK_EQ(k.stats().texture_failures, 0u);
 }
 
