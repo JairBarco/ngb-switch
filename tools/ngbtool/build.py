@@ -25,7 +25,7 @@ from dataclasses import dataclass, field
 from typing import Callable, Dict, List, Optional
 
 from . import (__version__, annotations, devirt, doctor, fetch, hooksplit, icon as icon_mod, inputs, known_hashes, mmioclassify, mmiosites,
-               package, paths, regpromote, switchbuild, toolkit, version as version_mod, xbe, xiso)
+               package, paths, regpromote, smoke as smoke_mod, switchbuild, toolkit, version as version_mod, xbe, xiso)
 
 STATE_FILE = "state.json"
 LOCK_FILE = ".ngb-build.lock"
@@ -80,6 +80,10 @@ class Options:
     nro: Optional[str] = None
     icon: Optional[str] = None      # --icon / NGB_ICON: local JPEG for the game NRO (default: assets/icon/ngb-icon.jpg)
     vulkan: Optional[bool] = None   # --vulkan / --no-vulkan; None = NGB_VULKAN or auto (switchbuild.plan_vulkan)
+    # PKG-6: a game NRO needs an annotation set for the input. --allow-no-annotations is a developer escape for
+    # builds on the synthetic lift; it is never accepted for a console package (install.write_package).
+    allow_no_annotations: bool = False
+    annotation_set: Optional[str] = None   # --annotation-set: set folder name when verify cannot name it (--accept-unknown)
     env: Dict[str, str] = field(default_factory=lambda: dict(os.environ))
 
 
@@ -221,8 +225,20 @@ def run_fetch(ctx):
 
 
 def _annotation_dir(ctx) -> Optional[str]:
-    name = ctx.outputs("verify").get("annotation_set")
+    name = ctx.o.annotation_set or ctx.outputs("verify").get("annotation_set")
     return os.path.join(ctx.o.annotations_root, name) if name else None
+
+
+def _guard_annotations(ctx) -> None:
+    """PKG-6: refuse to go on towards a game NRO when no annotation set applies to the input."""
+    try:
+        annotations.describe(_annotation_dir(ctx))
+    except annotations.AnnotationsRequired as e:
+        if ctx.o.allow_no_annotations:
+            ctx.log("  WARNING: no annotation set applies; continuing because of --allow-no-annotations (developer "
+                    "builds only: the result is never packaged for a console)")
+            return
+        raise Refused(str(e))
 
 
 def fp_lint(ctx):
@@ -234,14 +250,20 @@ def run_lint(ctx):
     if not d or not os.path.isdir(d):
         ctx.log("  no annotation set for this input yet (%s); later stages will run on the toolkit's own "
                 "discovery only" % (d or "the input matched no known-hashes row"))
-        return {"set": None}
+        return {"set": None, "allowed_none": bool(ctx.o.allow_no_annotations)}
     sets, files, problems = annotations.lint([d])
     for p in problems:
         ctx.log("  " + str(p))
     if problems:
         raise StageFailed("%d problem(s) in the annotation set %s" % (len(problems), d))
     ctx.log("  annotation set %s: %d file(s) ok" % (d, files))
-    return {"set": d}
+    out = {"set": d}
+    try:
+        out.update(annotation_name=os.path.basename(os.path.normpath(d)), annotation_files=annotations.set_files(d),
+                   annotation_sha256=annotations.digest(d))
+    except OSError:
+        pass
+    return out
 
 
 def fp_parse(ctx):
@@ -696,7 +718,15 @@ def _tree_digest(root: str) -> str:
     return h.hexdigest()
 
 
+def lift_dir(stages: Dict) -> Optional[str]:
+    """The generated-C folder the NRO is built from, from a state's `stages` (None when no lift is recorded)."""
+    def o(n):
+        return stages.get(n, {}).get("outputs", {})
+    return o("promote-registers").get("gen") or o("devirtualise").get("gen") or o("apply-annotations").get("gen")
+
+
 def run_switch(ctx):
+    _guard_annotations(ctx)
     env = ctx.o.env
     try:
         jobs = int(env.get("NGB_BUILD_JOBS") or 0)
@@ -708,9 +738,17 @@ def run_switch(ctx):
            or ctx.outputs("apply-annotations").get("gen") or ctx.path("gen"))
     kit = ctx.outputs("fetch-recompiler").get("toolkit") or ""
     try:
-        return switchbuild.build(ctx.o.switch_src, ctx.path("build"), gen, kit, jobs, env,
-                                 ctx.path("logs", "switch-build.log"), lambda m: ctx.log("  " + m),
-                                 vulkan=ctx.o.vulkan, icon=icon_mod.resolve(ctx.o.icon, env))
+        res = switchbuild.build(ctx.o.switch_src, ctx.path("build"), gen, kit, jobs, env,
+                                ctx.path("logs", "switch-build.log"), lambda m: ctx.log("  " + m),
+                                vulkan=ctx.o.vulkan, icon=icon_mod.resolve(ctx.o.icon, env))
+        # Provenance for the package smoke run: which lift this NRO came from (PKG-6).
+        res["gen"] = gen
+        res["gen_sha256"] = smoke_mod.tree_sha256(gen)
+        try:
+            res["annotations"] = annotations.describe(_annotation_dir(ctx))
+        except annotations.AnnotationsRequired:
+            res["annotations"] = None
+        return res
     except switchbuild.ToolchainMissing as e:
         raise ToolchainMissing(str(e))
     except switchbuild.NotWired as e:
@@ -907,6 +945,13 @@ def run(opts: Options, out=None) -> int:
             forced = opts.force or bool(opts.only)
             for i, s in enumerate(stages, 1):
                 ctx.current = s.name
+                if s.name == "lint-annotations" and any(x.name == "switch-build" for x in stages):
+                    # Before the hours of discover and lift, not after them (PKG-6).
+                    try:
+                        _guard_annotations(ctx)
+                    except Refused as e:
+                        log("[%2d] %s: REFUSED: %s" % (i, s.name, e))
+                        return EXIT_REFUSED
                 if opts.from_stage == s.name:
                     forced = True
                 rec = ctx.state["stages"].get(s.name, {})

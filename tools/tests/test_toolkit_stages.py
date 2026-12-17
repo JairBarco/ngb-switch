@@ -43,7 +43,7 @@ class ToolkitStages(unittest.TestCase):
              "PATH": os.environ.get("PATH", "")}
         e.update(env or {})
         base = dict(input=self.iso, out=self.out, hashes=self.hashes, lock=self.lock, cache=self.cache,
-                    annotations_root=self.ann, accept_unknown=True, env=e)
+                    annotations_root=self.ann, allow_no_annotations=True, accept_unknown=True, env=e)
         base.update(kw)
         out = io.StringIO()
         return build.run(build.Options(**base), out=out), out.getvalue()

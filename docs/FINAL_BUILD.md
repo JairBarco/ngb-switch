@@ -112,8 +112,15 @@ machine**, in `~/ngb-local/annotations/<set>/` (for the NTSC-U v5 disc, `ntsc-u-
 export NGB_ANNOTATIONS_ROOT="$HOME/ngb-local/annotations"
 ```
 
-Without it the build looks in the repository's `annotations/`, finds no set and continues without the hook; the
-result will not boot. The `lint-annotations` stage prints `annotation set ...: N file(s) ok` when it is picked up.
+Without it the build looks in the repository's `annotations/`. A game NRO or console package is **never** produced
+without an annotation set for the input (PKG-6): `ngb install`, `ngb package --package-dir` and the `switch-build`
+stage exit non-zero (5, "refused") when `NGB_ANNOTATIONS_ROOT` is unset, or the set is missing or empty. The console
+package rc1 was built that way, the lift ran on the toolkit's own discovery and crashed with SIGBUS 0.26 s after boot.
+The check runs at the `lint-annotations` stage, before the hours of discover and lift. The set's name and a hash of its
+files (never their contents) go into `state.json` and into `MANIFEST.json` (`provenance.annotation_set`).
+`ngb build --allow-no-annotations` is a developer escape for the synthetic lift; a console package is refused whatever
+flag was used. `--annotation-set <name>` names the set when the input is not in `known-hashes.md`
+(with `--accept-unknown`). The `lint-annotations` stage prints `annotation set ...: N file(s) ok` when it is picked up.
 These files hold addresses only; still keep them out of the repository.
 
 ## 5. Build
@@ -216,6 +223,24 @@ an older `.nro` gets copies and a warning. `--zpack-version 2` (ADR 0034, opt-in
 name blocks of other files (about 11 % smaller) and needs an `.nro` with the `NGB-ZPACK-READER v2` marker. From an existing build: `tools/ngb package --package-dir <dir>`. The
 package folder is refused inside a git work tree, and only those four names are ever replaced in it. On macOS,
 copy to the card with `rsync -rtv` as above, not by dragging `switch/` in Finder (that replaces the whole folder).
+
+### Smoke run (part of the package verify)
+
+```sh
+tools/ngb package --verify --smoke --out <the build folder> --package-dir "<the package folder>" [--smoke-seconds 120]
+```
+
+`tools/ngb install` runs it by default after packaging (`--no-smoke` skips it; `--smoke-seconds N`). It checks that
+`MANIFEST.json` records the annotation set and the lift hash, that the build state's lift folder (`gen-promoted/` etc.)
+hashes to the same value and that the state's NRO is the package's NRO. Then it builds the host harness
+(`tools/host-boot/build.sh`, cached under `$NGB_CACHE/smoke-host-boot/<lift hash>`, never in `~/ngb-local/build`) from
+that lift and runs it on the package's own `game/` for N seconds of guest time (default 120) with no input and
+`NGB_ICALL_STRICT=1`. It passes only if: the harness exits 0 (no signal, no abort, no strict icall miss), `end=time-limit`,
+guest time is within 2 % of N, `icall_misses=0`, vblanks are at least 90 % of 60 x N, flips (frames presented) at least
+20 x N and at least one game file was opened (the boot logos and the attract sequence; ADR 0034's runs reach the attract
+movie at about 85 to 90 s; a real 120 s no-input run measured 7,181 flips, 7,200 vblanks, 271 files opened). It prints `smoke PASS: guest_s=... frames=... vblanks=... flips=... faults=0` and stores
+the numbers under `smoke` in `MANIFEST.json`. `frames` is the renderer's frame count when the run had one, else the flips.
+It is local only (the harness is never built in CI) and a lift change after packaging fails the provenance check.
 
 ### Home-menu forwarder (optional)
 

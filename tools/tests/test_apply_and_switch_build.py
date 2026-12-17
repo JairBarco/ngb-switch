@@ -604,7 +604,7 @@ class DriverEndToEnd(unittest.TestCase):
              "PATH": self.bin + os.pathsep + os.path.dirname(sys.executable), "NGB_BUILD_JOBS": "2"}
         e.update(env)
         o = build.Options(input=self.iso, out=self.out, hashes=self.hashes, lock=self.lock,
-                          cache=os.path.join(self.tmp, "cache"), annotations_root=os.path.join(self.tmp, "ann"),
+                          cache=os.path.join(self.tmp, "cache"), annotations_root=os.path.join(self.tmp, "ann"), allow_no_annotations=True,
                           accept_unknown=True, switch_src=self.src, env=e, until="switch-build")
         buf = io.StringIO()
         return build.run(o, out=buf), buf.getvalue()

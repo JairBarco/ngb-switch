@@ -142,7 +142,7 @@ class RealRun(Base):
         lock = tk.write_lock(os.path.join(self.tmp, "recompiler.lock"), tk.lock_doc(archive, sha))
         out = os.path.join(self.tmp, "work-" + os.path.basename(os.path.dirname(path)))
         opts = build.Options(input=path, out=out, hashes=self.hashes, lock=lock, cache=os.path.join(self.tmp, "c"),
-                             annotations_root=os.path.join(self.tmp, "ann"), accept_unknown=True,
+                             annotations_root=os.path.join(self.tmp, "ann"), allow_no_annotations=True, accept_unknown=True,
                              env={"NGB_LOCAL": os.path.join(self.tmp, "local"), "NGB_TOOLKIT_PYTHON": sys.executable, "NGB_SWITCH_TOOLCHAIN": "wrapper",
                                   "PATH": os.environ.get("PATH", "")})
         buf = io.StringIO()
