@@ -544,6 +544,45 @@ The absolute budgets are calibrated to the CI runner. On another host (a Mac, an
 projection; absolute rows may fail there for reasons unrelated to the change. Emulator runs, when they exist, are
 labelled "emulator-verified, console unconfirmed" (EMU) and never replace a row on this page.
 
+## PERF-17: texture re-hash (2026-12-17, host M1)
+
+> Host numbers (H), projections (E, x10 proxy), not Switch measurements.
+
+The decoded-texture cache (GFX-9, ADR 0035) already hashed a texture only when a draw bound it, once per frame per
+cache key; entries not bound in a frame cost nothing. Two changes keep that contract and make it cheaper:
+
+1. `gfx::hash64_wide` (`src/gfx/hash.cpp`), used for the texture source and palette bytes. On AArch64 with the AES
+   extension (the Switch build is `-march=armv8-a+crc+crypto`; Apple cores) it runs eight independent 128-bit lanes of
+   one AESE+AESMC per 16 bytes; elsewhere it is `hash64_fast`. Own code, nothing vendored (no ATTRIBUTION entry; XXH3
+   was not needed). A change confined to one 16-byte block always changes its lane (each round is a bijection of the
+   lane for a fixed block); several changed blocks collide with probability about 2^-64. Test:
+   `hash64_wide_sees_every_single_byte_change`. Micro-benchmark (M1, 16 KiB to 3.7 MiB, warm): `hash64_fast` 14.6 GB/s,
+   `hash64_wide` 86-103 GB/s.
+2. A same-frame memo of hashes by guest range (source pointer, bytes, palette): a second cache key over the same
+   bytes (another sampler format) reuses the hash. It is the same contract as before (a write within a frame is seen
+   from the next frame; `rehash_default_sees_a_write_on_the_next_frame_only` is unchanged). It saved only 0.5 MB in
+   320 s (0.0026 %), so the duplicates were not the cost.
+
+Rejected: amortising over several frames (a change would be seen late, not exact); a "cannot have been written"
+signal (none exists without page protection, which stays parked in ADR 0035).
+
+Host A/B, same lift (`~/ngb-local/build/gen`), same input script (`gameplay.txt`), renderer on, `sync`, fresh root,
+`--frames 20`, 320 s guest time, one run per variant (the counts are deterministic). Window = flips 14,377 to 19,173
+(4,796 flips, runs to 240 s subtracted from runs to 320 s; time is the render thread's steady clock around the hash).
+
+| | Before (`hash64_fast`) | After (`hash64_wide` + memo) |
+|---|---|---|
+| Texture bytes hashed per flip, window | 0.952 MiB | 0.952 MiB (same: every bound texture, once per frame) |
+| Hash time per flip, window (H) | 0.0755 ms | 0.0212 ms (3.6x less) |
+| Hash time per flip, whole run, 19,173 flips (H) | 0.0841 ms | 0.0228 ms |
+| Projected stock per flip (E, x10 proxy) | 0.76 ms | 0.21 ms |
+| Frames written (959 PNGs, every 20th flip) | SHA-256 over all identical | identical |
+
+The measured volume is lower than ADR 0035's 3.69 MiB per flip (that probe counted distinct ranges at binds with its
+own lift of 2026-12-16 and may have included ranges that a cache hit did not hash). If a later chapter binds more, the
+cost scales with it; the page-protection route (ADR 0035 `pages`) would remove it. A57 note (E): the AES path needs
+one AESE+AESMC pair per 16 bytes, which a Cortex-A57 issues at about one per cycle; only the x10 proxy is stated here.
+
 ## Open items
 
 **G1 (needs the disc, on PC and host):** measured in gameplay since PR #87 (section "G1 from gameplay"): not passed.

@@ -41,6 +41,13 @@ std::uint64_t fnv1a64(const void* data, std::size_t len, std::uint64_t seed = 0x
 // byte at a time. Not cryptographic; 64-bit identity for caches only.
 std::uint64_t hash64_fast(const void* data, std::size_t len, std::uint64_t seed = 0);
 std::uint64_t mix64(std::uint64_t x);
+// Content hash for the per-frame texture re-hash (PERF-17): on AArch64 with the AES extension (Cortex-A57 and Apple
+// cores) eight independent 128-bit AES-round lanes over 128-byte blocks (one AESE+AESMC per 16 bytes), folded and
+// mixed; elsewhere it is hash64_fast. Each round is a bijection of the lane state for a fixed input block, so any
+// change confined to one block always changes its lane; two or more changed blocks collide with probability ~2^-64.
+// Values differ between the two paths and between hosts: use it as an in-process identity only, never persist it.
+// Not cryptographic.
+std::uint64_t hash64_wide(const void* data, std::size_t len, std::uint64_t seed = 0);
 
 // 128-bit persistent key (first 16 bytes of SHA-256). Used for on-disk cache records.
 struct Key128 {

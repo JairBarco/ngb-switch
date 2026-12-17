@@ -232,5 +232,8 @@ Phase B (only after the evidence trigger; one PR per item, item 3 first since it
   write-back.
 - Bad: the within-frame staleness and the race stay possible in principle (measured 0); today's re-hash keeps costing
   ≈ 3.7 MiB of hashing per flip (PERF-17).
+- Update 2026-12-17 (PERF-17): the re-hash now uses `hash64_wide` and one hash per guest range per frame, ≈ 3.6x
+  cheaper on the M1 with every between-frame change still detected (FRAME_BUDGET.md "PERF-17"); the 3.69 MiB figure
+  above did not reproduce (0.95 MiB per flip with the counters).
 - Follow-ups: PERF-17 (console profile of the re-hash; if it matters, `pages` becomes a performance feature, or a
   cheaper revalidation); re-run the check on later chapters once input scripts reach them.

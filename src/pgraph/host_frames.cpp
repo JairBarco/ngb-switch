@@ -331,6 +331,10 @@ std::string HostFrames::summary() const {
     std::snprintf(t, sizeof t, "\npgraph: render_thread_ms transform=%.1f state=%.1f renderer=%.1f vertices=%llu",
                   k.transform_ns / 1e6, k.state_ns / 1e6, k.renderer_ns / 1e6, (unsigned long long)k.vertices);
     out += t;
+    std::snprintf(t, sizeof t, "\npgraph: tex_hash bytes=%llu calls=%llu dup_bytes=%llu ms=%.1f flips=%llu",
+                  (unsigned long long)k.tex_hash_bytes, (unsigned long long)k.tex_hash_calls,
+                  (unsigned long long)k.tex_hash_dup_bytes, k.tex_hash_ns / 1e6, (unsigned long long)k.flips);
+    out += t;
     std::snprintf(t, sizeof t,
                   "\npgraph: render_thread busy_ms=%.1f cpu_ms=%.1f batches=%llu present_ms=%.1f flips=%llu full_waits=%llu "
                   "full_wait_ms=%.1f%s",

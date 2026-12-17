@@ -785,8 +785,29 @@ NvTexStage Kelvin::texture_stage(int i, unsigned mode) {
     if (ce != tex_cache_.end() && ce->second.frame == st_.flips) {
         tex = ce->second.tex;
     } else if (src) {
-        std::uint64_t sh = hash64_fast(src, bytes);
-        if (pal) sh ^= hash64_fast(pal, pal_n * 4, 31);
+        if (frame_hashes_flip_ != st_.flips) {
+            frame_hashes_.clear();
+            frame_hashes_flip_ = st_.flips;
+        }
+        std::uint64_t sh = 0;
+        bool have = false;
+        for (const RangeHash& r : frame_hashes_)
+            if (r.src == src && r.bytes == bytes && r.pal == pal && r.pal_n == pal_n) {
+                sh = r.h;
+                have = true;
+                st_.tex_hash_dup_bytes += bytes;
+                break;
+            }
+        if (!have) {
+            const auto t0 = std::chrono::steady_clock::now();
+            sh = hash64_wide(src, bytes);
+            if (pal) sh ^= hash64_wide(pal, pal_n * 4, 31);
+            st_.tex_hash_ns += static_cast<std::uint64_t>(
+                std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count());
+            st_.tex_hash_bytes += bytes + pal_n * 4;
+            ++st_.tex_hash_calls;
+            frame_hashes_.push_back(RangeHash{src, bytes, pal, pal_n, sh});
+        }
         if (ce != tex_cache_.end() && ce->second.src_hash == sh) {
             ce->second.frame = st_.flips;
             tex = ce->second.tex;
