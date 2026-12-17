@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Same-title relaunch helpers of the game NRO (src/switch/boot/relaunch.hpp). Synthetic arguments only.
 #include <cstdio>
+#include <cstring>
 #include <string>
 
 #include "relaunch.hpp"
@@ -44,6 +45,16 @@ int main() {
     int boots = 1, c = 0;
     while (should_relaunch(true, c)) { ++boots; ++c; }
     CHECK(boots == 1 + kMaxRelaunch);
+    CHECK(!gpu_load_meter_off(false, 18));   // console: meter on
+    CHECK(gpu_load_meter_off(true, 18));     // flag file
+    CHECK(gpu_load_meter_off(false, 3));     // emulator without firmware reports 3.0.0
+    CHECK(!gpu_load_meter_off(false, 6));
+    CHECK(relaunch_action(false, true) == RelaunchAction::None);
+    CHECK(relaunch_action(false, false) == RelaunchAction::None);
+    CHECK(relaunch_action(true, true) == RelaunchAction::Relaunch);
+    CHECK(relaunch_action(true, false) == RelaunchAction::ExitWithMessage);   // never waits forever
+    CHECK(std::strstr(kSetupDoneMessage, "start Ninja Gaiden Black again") != nullptr);
+    CHECK(kSetupDoneShowMs >= 3000 && kSetupDoneShowMs <= 10000);
     if (failures) return 1;
     std::printf("test_relaunch: ok\n");
     return 0;
