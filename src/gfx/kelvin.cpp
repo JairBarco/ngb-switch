@@ -171,6 +171,9 @@ void Kelvin::reset() {
     material_alpha_ = 0;
     eye_position_ = {};
     specular_params_ = {0.0f, -0.494592f, 1.494592f, 0, 0, 0, 0};
+    back_material_emission_ = back_scene_ambient_ = {};
+    back_material_alpha_ = 0;
+    specular_params_back_ = {0.0f, -0.494592f, 1.494592f};
     fog_plane_ = Vec4f{};
     zs_ = NvDepthStencil{};
     raster_ = NvRaster{};
@@ -1015,6 +1018,12 @@ void Kelvin::transform(const std::array<Vec4f, kVpInputs>& in, NvVertex* out) {
     const float v0[4] = {c01(d0.x), c01(d0.y), c01(d0.z), c01(d0.w)}, v1[4] = {c01(d1.x), c01(d1.y), c01(d1.z), c01(d1.w)};
     std::memcpy(out->v0, v0, sizeof v0);
     std::memcpy(out->v1, v1, sizeof v1);
+    if (two_side_) {   // back colours for back-facing triangles (draw_arrays swaps them in)
+        const Vec4f b0 = o.o[kOutB0];
+        const Vec4f b1 = specular_ ? o.o[kOutB1] : Vec4f{0, 0, 0, 1};
+        last_b0_ = Vec4f{c01(b0.x), c01(b0.y), c01(b0.z), c01(b0.w)};
+        last_b1_ = Vec4f{c01(b1.x), c01(b1.y), c01(b1.z), c01(b1.w)};
+    }
     for (int t = 0; t < 4; ++t) {
         const Vec4f& tc = o.o[static_cast<std::size_t>(kOutT0 + t)];
         out->t[t][0] = tc.x;
@@ -1065,6 +1074,18 @@ bool Kelvin::light_method(std::uint32_t m, std::uint32_t p) {
     if (in(0x0A10, 3)) { scene_ambient_[(m - 0x0A10) / 4] = f; return true; }
     if (in(0x0A50, 4)) { eye_position_[(m - 0x0A50) / 4] = f; return true; }
     if (m == 0x17C4) { two_side_ = p != 0; return true; }
+    if (in(0x17A0, 3)) { back_scene_ambient_[(m - 0x17A0) / 4] = f; return true; }
+    if (m == 0x17AC) { back_material_alpha_ = f; return true; }
+    if (in(0x17B0, 3)) { back_material_emission_[(m - 0x17B0) / 4] = f; return true; }
+    if (in(0x1E28, 3)) { specular_params_back_[(m - 0x1E28) / 4] = f; return true; }
+    if (m >= 0x0C00 && m < 0x0E00) {   // back light colours: 0x40 per light, ambient +0, diffuse +0x0C, specular +0x18
+        Light& BL = lights_[(m - 0x0C00) / 0x40];
+        const std::uint32_t bo = (m - 0x0C00) % 0x40;
+        if (bo < 0x0C) { BL.bamb[bo / 4] = f; return true; }
+        if (bo >= 0x0C && bo < 0x18) { BL.bdif[(bo - 0x0C) / 4] = f; return true; }
+        if (bo >= 0x18 && bo < 0x24) { BL.bspc[(bo - 0x18) / 4] = f; return true; }
+        return false;
+    }
     if (m < 0x1000 || m >= 0x1400) return false;
     Light& L = lights_[(m - 0x1000) / 0x80];
     const std::uint32_t o = (m - 0x1000) % 0x80;
@@ -1097,29 +1118,15 @@ float specular_factor(const float* lmn, float n_dot_vp, float n_dot_hv) {
 }
 }  // namespace
 
-// Front-face fixed-function lighting, per vertex (xemu vsh-ff.c, (1)): colour material sources 0 material, 1 vertex
+// Fixed-function lighting, per vertex (xemu vsh-ff.c, (1)): colour material sources 0 material, 1 vertex
 // diffuse, 2 vertex specular; lights infinite (1), local (2) and spot (3) from SET_LIGHT_ENABLE_MASK; specular per
-// SET_LIGHT_CONTROL (separate specular, local eye, alpha from material specular) and SET_SPECULAR_ENABLE. Back-face
-// colours (two-sided lighting) are not produced: this renderer has no back colours yet (counted).
+// SET_LIGHT_CONTROL (separate specular, local eye, alpha from material specular) and SET_SPECULAR_ENABLE. With
+// two-sided lighting (SET_LIGHT_TWO_SIDE_ENABLE) the back colours oB0/oB1 are lit the same way with the negated normal,
+// the back light colours, back scene ambient, back material and the back colour-material sources (Q-06).
 void Kelvin::ff_lighting(const std::array<Vec4f, kVpInputs>& in, const Vec4f& tp, const Vec4f& tn, VpOutputs* out) {
     VpOutputs& o = *out;
     const Vec4f& dif = in[kAttrDiffuse];
     const Vec4f& spc = in[kAttrSpecular];
-    const unsigned emission_src = color_material_ & 3, ambient_src = (color_material_ >> 2) & 3,
-                   diffuse_src = (color_material_ >> 4) & 3, specular_src = (color_material_ >> 6) & 3;
-    auto vcol = [&](unsigned src, int c) { return src == 1 ? comp(dif, c) : src == 2 ? comp(spc, c) : 1.0f; };
-    const float alpha = diffuse_src == 0 ? material_alpha_ : diffuse_src == 2 ? spc.w : dif.w;
-    float d0[3], d1[3] = {0, 0, 0};
-    for (int c = 0; c < 3; ++c) {
-        if (emission_src == 0 || ambient_src == 0) {
-            d0[c] = scene_ambient_[static_cast<std::size_t>(c)];
-            const unsigned added = emission_src != 0 ? emission_src : ambient_src;
-            if (added != 0) d0[c] += vcol(added, c) * material_emission_[static_cast<std::size_t>(c)];
-        } else {
-            d0[c] = vcol(emission_src, c) + vcol(ambient_src, c) * material_emission_[static_cast<std::size_t>(c)];
-        }
-    }
-    const float n[3] = {tn.x, tn.y, tn.z};
     const bool local_eye = (light_control_ & (1u << 16)) != 0;
     float vpeye[3] = {0, 0, 0};
     if (local_eye) {
@@ -1129,62 +1136,88 @@ void Kelvin::ff_lighting(const std::array<Vec4f, kVpInputs>& in, const Vec4f& tp
         vpeye[2] = eye_position_[2] / ew - tp.z / pw;
         norm3(vpeye);
     }
-    for (int i = 0; i < 8; ++i) {
-        const unsigned type = (light_mask_ >> (2 * i)) & 3;
-        if (!type) continue;
-        const Light& L = lights_[static_cast<std::size_t>(i)];
-        float atten = 1.0f, vp[3], hv[3];
-        if (type == 1) {
-            vp[0] = L.dir[0]; vp[1] = L.dir[1]; vp[2] = L.dir[2];
-            norm3(vp);
-            if (local_eye) {
+    for (int side = 0; side < (two_side_ ? 2 : 1); ++side) {
+        const bool back = side == 1;
+        const unsigned shift = back ? 8 : 0;
+        const unsigned emission_src = (color_material_ >> shift) & 3, ambient_src = (color_material_ >> (shift + 2)) & 3,
+                       diffuse_src = (color_material_ >> (shift + 4)) & 3, specular_src = (color_material_ >> (shift + 6)) & 3;
+        const std::array<float, 3>& scene = back ? back_scene_ambient_ : scene_ambient_;
+        const std::array<float, 3>& memis = back ? back_material_emission_ : material_emission_;
+        const float* lmn = back ? specular_params_back_.data() : specular_params_.data();
+        auto vcol = [&](unsigned src, int c) { return src == 1 ? comp(dif, c) : src == 2 ? comp(spc, c) : 1.0f; };
+        const float alpha = diffuse_src == 0 ? (back ? back_material_alpha_ : material_alpha_) : diffuse_src == 2 ? spc.w : dif.w;
+        float d0[3], d1[3] = {0, 0, 0};
+        for (int c = 0; c < 3; ++c) {
+            if (emission_src == 0 || ambient_src == 0) {
+                d0[c] = scene[static_cast<std::size_t>(c)];
+                const unsigned added = emission_src != 0 ? emission_src : ambient_src;
+                if (added != 0) d0[c] += vcol(added, c) * memis[static_cast<std::size_t>(c)];
+            } else {
+                d0[c] = vcol(emission_src, c) + vcol(ambient_src, c) * memis[static_cast<std::size_t>(c)];
+            }
+        }
+        const float sgn = back ? -1.0f : 1.0f;
+        const float n[3] = {sgn * tn.x, sgn * tn.y, sgn * tn.z};
+        for (int i = 0; i < 8; ++i) {
+            const unsigned type = (light_mask_ >> (2 * i)) & 3;
+            if (!type) continue;
+            const Light& L = lights_[static_cast<std::size_t>(i)];
+            const std::array<float, 3>& lamb = back ? L.bamb : L.amb;
+            const std::array<float, 3>& ldif = back ? L.bdif : L.dif;
+            const std::array<float, 3>& lspc = back ? L.bspc : L.spc;
+            float atten = 1.0f, vp[3], hv[3];
+            if (type == 1) {
+                vp[0] = L.dir[0]; vp[1] = L.dir[1]; vp[2] = L.dir[2];
+                norm3(vp);
+                if (local_eye) {
+                    hv[0] = vp[0] + vpeye[0]; hv[1] = vp[1] + vpeye[1]; hv[2] = vp[2] + vpeye[2];
+                    norm3(hv);
+                } else {
+                    hv[0] = L.half[0]; hv[1] = L.half[1]; hv[2] = L.half[2];
+                }
+            } else {
+                const float pw = tp.w != 0 ? tp.w : 1.0f;
+                vp[0] = L.pos[0] - tp.x / pw; vp[1] = L.pos[1] - tp.y / pw; vp[2] = L.pos[2] - tp.z / pw;
+                const float d = std::sqrt(dot3(vp, vp));
+                if (!(d <= L.range)) continue;
+                norm3(vp);
+                atten = 1.0f / (L.atten[0] + L.atten[1] * d + L.atten[2] * d * d);
                 hv[0] = vp[0] + vpeye[0]; hv[1] = vp[1] + vpeye[1]; hv[2] = vp[2] + vpeye[2];
                 norm3(hv);
-            } else {
-                hv[0] = L.half[0]; hv[1] = L.half[1]; hv[2] = L.half[2];
-            }
-        } else {
-            const float pw = tp.w != 0 ? tp.w : 1.0f;
-            vp[0] = L.pos[0] - tp.x / pw; vp[1] = L.pos[1] - tp.y / pw; vp[2] = L.pos[2] - tp.z / pw;
-            const float d = std::sqrt(dot3(vp, vp));
-            if (!(d <= L.range)) continue;
-            norm3(vp);
-            atten = 1.0f / (L.atten[0] + L.atten[1] * d + L.atten[2] * d * d);
-            hv[0] = vp[0] + vpeye[0]; hv[1] = vp[1] + vpeye[1]; hv[2] = vp[2] + vpeye[2];
-            norm3(hv);
-            if (type == 3) {
-                const float s = dot3(L.spot_dir.data(), vp) + L.spot_dir[3];
-                if (s <= 0.0f) {
-                    atten = 0.0f;
-                } else if (s < 1.0f) {
-                    float sf = 0.0f;
-                    if (s > -L.falloff[0]) {
-                        const float den = L.falloff[1] * s + L.falloff[2];
-                        if (den == 0.0f) sf = 1.0f;
-                        else if (den > 0.0f) sf = std::min(std::max((s + L.falloff[0]) / den, 0.0f), 1.0f);
+                if (type == 3) {
+                    const float s = dot3(L.spot_dir.data(), vp) + L.spot_dir[3];
+                    if (s <= 0.0f) {
+                        atten = 0.0f;
+                    } else if (s < 1.0f) {
+                        float sf = 0.0f;
+                        if (s > -L.falloff[0]) {
+                            const float den = L.falloff[1] * s + L.falloff[2];
+                            if (den == 0.0f) sf = 1.0f;
+                            else if (den > 0.0f) sf = std::min(std::max((s + L.falloff[0]) / den, 0.0f), 1.0f);
+                        }
+                        atten *= sf;
                     }
-                    atten *= sf;
                 }
             }
+            const float ndvp = std::max(0.0f, dot3(n, vp)), ndhv = std::max(0.0f, dot3(n, hv));
+            const float pf = specular_factor(lmn, ndvp, ndhv);
+            for (int c = 0; c < 3; ++c) {
+                const std::size_t k = static_cast<std::size_t>(c);
+                d0[c] += vcol(ambient_src, c) * lamb[k] * atten;
+                d0[c] += vcol(diffuse_src, c) * ldif[k] * atten * ndvp;
+                d1[c] += vcol(specular_src, c) * lspc[k] * atten * pf;
+            }
         }
-        const float ndvp = std::max(0.0f, dot3(n, vp)), ndhv = std::max(0.0f, dot3(n, hv));
-        const float pf = specular_factor(specular_params_.data(), ndvp, ndhv);
-        for (int c = 0; c < 3; ++c) {
-            const std::size_t k = static_cast<std::size_t>(c);
-            d0[c] += vcol(ambient_src, c) * L.amb[k] * atten;
-            d0[c] += vcol(diffuse_src, c) * L.dif[k] * atten * ndvp;
-            d1[c] += vcol(specular_src, c) * L.spc[k] * atten * pf;
+        Vec4f od0{d0[0], d0[1], d0[2], alpha};
+        Vec4f od1{d1[0], d1[1], d1[2], spc.w};
+        if (specular_ && !(light_control_ & 1u)) {   // not separate: specular folds into diffuse, D1 passes through
+            od0.x += od1.x; od0.y += od1.y; od0.z += od1.z;
+            od1 = spc;
         }
+        if (specular_ && !(light_control_ & (1u << 17))) od1.w = 1.0f;   // alpha not from material specular
+        o.o[back ? kOutB0 : kOutD0] = od0;
+        o.o[back ? kOutB1 : kOutD1] = od1;
     }
-    Vec4f od0{d0[0], d0[1], d0[2], alpha};
-    Vec4f od1{d1[0], d1[1], d1[2], spc.w};
-    if (specular_ && !(light_control_ & 1u)) {   // not separate: specular folds into diffuse, D1 passes through
-        od0.x += od1.x; od0.y += od1.y; od0.z += od1.z;
-        od1 = spc;
-    }
-    if (specular_ && !(light_control_ & (1u << 17))) od1.w = 1.0f;   // alpha not from material specular
-    o.o[kOutD0] = od0;
-    o.o[kOutD1] = od1;
 }
 
 // Fixed-function transform (xemu vsh-ff.c, (1)): eye-space position and normal from model-view 0
@@ -1192,10 +1225,11 @@ void Kelvin::ff_lighting(const std::array<Vec4f, kVpInputs>& in, const Vec4f& tp
 // distance by NV097_SET_FOG_GEN_MODE, then the composite matrix for the position.
 void Kelvin::ff_transform(const std::array<Vec4f, kVpInputs>& in, VpOutputs* out) {
     VpOutputs& o = *out;
-    if (lighting_ && two_side_) feature("two-sided lighting (back colours)");
     const Vec4f& pos = in[kAttrPosition];
     o.o[kOutD0] = in[kAttrDiffuse];
     o.o[kOutD1] = in[kAttrSpecular];
+    // Unlit two-sided: the back colours are black (xemu vsh-ff.c: "not passed through when lighting is disabled").
+    o.o[kOutB0] = o.o[kOutB1] = Vec4f{0, 0, 0, 1};
     for (int t = 0; t < 4; ++t) o.o[static_cast<std::size_t>(kOutT0 + t)] = in[static_cast<std::size_t>(kAttrTex0 + t)];
     bool need_eye = lighting_ || skin_mode_ != 0 || (fog_enable_ && (fog_gen_ == 1 || fog_gen_ == 2 || fog_gen_ == 3));
     for (const auto& st : texgen_mode_)
@@ -1503,12 +1537,11 @@ void Kelvin::draw_end() {
     // traced draws, whose log line shows a transformed vertex).
     NvFfDraw& ffd = ff_scratch_;
     std::vector<std::uint32_t>& vid = vid_scratch_;
-    const bool gpu = src != kImmediate && exec_mode_ != 2 && trace_draws_ == 0 && r_->gpu_ff() &&
+    const bool gpu = src != kImmediate && exec_mode_ != 2 && trace_draws_ == 0 && !two_side_ && r_->gpu_ff() &&
                      ff_gpu_prepare(n, src == kArrays ? &gidx : nullptr, &vid, &ffd);
     std::vector<NvVertex>& v = v_scratch_;   // reused across draws: no allocation per draw once warmed up
     if (gpu) {
         v.clear();
-        if (lighting_ && two_side_) feature("two-sided lighting (back colours)");
         ff_gpu_state(&ffd);
     } else {
         std::vector<std::array<Vec4f, kVpInputs>> in;
@@ -1533,7 +1566,15 @@ void Kelvin::draw_end() {
             in = immediate_;
         }
         v.resize(n);
-        for (std::size_t i = 0; i < n; ++i) transform(in[i], &v[i]);
+        if (two_side_) back_scratch_.resize(n);
+        for (std::size_t i = 0; i < n; ++i) {
+            transform(in[i], &v[i]);
+            if (two_side_) {
+                const Vec4f& b0 = last_b0_;
+                const Vec4f& b1 = last_b1_;
+                back_scratch_[i] = {b0.x, b0.y, b0.z, b0.w, b1.x, b1.y, b1.z, b1.w};
+            }
+        }
     }
     st_.vertices += n;
     const auto t1 = clk::now();
@@ -1555,6 +1596,35 @@ void Kelvin::draw_end() {
     default: break;
     }
     if (idx.empty()) return;
+    if (two_side_ && !gpu) {
+        // Two-sided colour (xemu psh.c: gl_FrontFacing ? vtxD : vtxB): back-facing triangles take the back colours. A
+        // vertex shared with front-facing triangles is copied once with its back colours. Facing is the sign of the
+        // homogeneous determinant, which survives clipping and matches the renderers' winding test.
+        back_dup_.assign(v.size(), -1);
+        for (std::size_t t = 0; t + 2 < idx.size(); t += 3) {
+            const NvVertex& a = v[idx[t]];
+            const NvVertex& b = v[idx[t + 1]];
+            const NvVertex& c = v[idx[t + 2]];
+            const double det = double(a.pos[0]) * (double(b.pos[1]) * c.pos[3] - double(b.pos[3]) * c.pos[1]) -
+                               double(a.pos[1]) * (double(b.pos[0]) * c.pos[3] - double(b.pos[3]) * c.pos[0]) +
+                               double(a.pos[3]) * (double(b.pos[0]) * c.pos[1] - double(b.pos[1]) * c.pos[0]);
+            if (det == 0 || !std::isfinite(det)) continue;
+            const bool front = raster_.front_ccw ? det < 0 : det > 0;
+            if (front) continue;
+            for (int k = 0; k < 3; ++k) {
+                std::uint32_t& vi = idx[t + static_cast<std::size_t>(k)];
+                if (back_dup_[vi] < 0) {
+                    back_dup_[vi] = static_cast<std::int32_t>(v.size());
+                    NvVertex nv = v[vi];
+                    const std::array<float, 8>& bk = back_scratch_[vi];
+                    std::memcpy(nv.v0, bk.data(), sizeof nv.v0);
+                    std::memcpy(nv.v1, bk.data() + 4, sizeof nv.v1);
+                    v.push_back(nv);
+                }
+                vi = static_cast<std::uint32_t>(back_dup_[vi]);
+            }
+        }
+    }
     if (gpu && !vid.empty())
         for (std::uint32_t& i : idx) i = vid[i];   // positions -> vertices of the uploaded span
     ++st_.draws;

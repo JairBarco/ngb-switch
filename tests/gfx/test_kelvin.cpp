@@ -282,6 +282,29 @@ TEST(ff_lighting_and_skinning) {
     CHECK(std::abs(int(p[0]) - 38) <= 10);
 }
 
+TEST(two_sided_colour) {
+    ngbt_nv::Stream t = ngbt_nv::scene_two_sided();
+    NvCpuRenderer r;
+    Image img;
+    KelvinStats st;
+    CHECK(ngbt_nv::run(t, r, &img, &st));
+    auto near = [&](int x, int y, int rr, int g, int b) {
+        const std::uint8_t* p = img.px(x, y);
+        return std::abs(int(p[0]) - rr) <= 4 && std::abs(int(p[1]) - g) <= 4 && std::abs(int(p[2]) - b) <= 4;
+    };
+    // Back colours: scene 0.1/0/0.2 + light ambient 0/0.1/0 + diffuse 0.6/0.2/0.1 x 1 (negated normal faces the light).
+    CHECK(near(8, 12, 179, 77, 77));
+    // Front colours: ambient only (the normal faces away from the light): 0.05 + 0.1.
+    CHECK(near(24, 12, 38, 38, 38));
+    // Unlit: back colours are black, front the vertex colour.
+    CHECK(near(40, 12, 0, 0, 0));
+    CHECK(near(56, 12, 255, 255, 255));
+    // Two-sided off: the back-wound quad shows the front colours.
+    CHECK(near(8, 36, 38, 38, 38));
+    CHECK_EQ(st.unsupported_features, 0u);
+    CHECK_EQ(st.unimplemented, 0u);
+}
+
 TEST(golden_streams_draw_counts) {
     ngbt_nv::Stream t = ngbt_nv::scene_textured_quad();
     NvCpuRenderer r;
