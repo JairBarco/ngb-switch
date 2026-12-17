@@ -26,7 +26,7 @@ Line format: `ID | title | owner agent | model | branch/PR | blocker`. Check PR 
 - Q-03 | PGO from a console profile | perf-engineer | sonnet | needs the console run
 - Q-04 | Palette/YUV textures in shader (DXT as BC1-3 landed in #115) | gpu-renderer-engineer | sonnet
 - Q-05 | Renderer honours fps lock 30/60 pacing; shadows/bloom/post/lower-detail knobs | settings-ux-engineer | sonnet
-- Q-06 | Renderer follow-ups: two-sided colour (done, #133), multi-rect window clips (done); left: CPU-write detection within a frame and write-back on CPU read (the render thread reads guest memory asynchronously from the method ring, so both need a snapshot/sync design first, ADR-sized), cube/3D textures (sampler type through the CPU reference, uber combiner and glsl_mini), FXAA (settings schema bump plus a post pass) | gpu-renderer-engineer | sonnet
+- Q-06 | Renderer follow-ups: two-sided colour (done, #133), multi-rect window clips (done); CPU-write detection within a frame and write-back on CPU read designed and parked in ADR 0035 (measured 0 in gameplay; phase A diagnostic optional); left: cube/3D textures (sampler type through the CPU reference, uber combiner and glsl_mini), FXAA (settings schema bump plus a post pass) | gpu-renderer-engineer | sonnet
 - Q-07 | OC-1 "Remember overclock" auto-apply with safe mode and skip combo | owned by the main session's overclock agent (not this orchestrator)
 
 ## Usage ledger (delegations since 2026-12-16 routing policy; target >= 60% sonnet/haiku)
