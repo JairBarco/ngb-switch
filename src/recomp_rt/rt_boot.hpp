@@ -45,6 +45,9 @@ struct BootOptions {
     // adds caller counters (the host renderer's) to both snapshots; it runs on the guest host thread.
     int64_t perf_window_ns = -1;
     std::function<std::string()> window_probe;
+    // Called on the guest host thread at every vblank, after the device service (ADR 0038 frame log, local runs). It
+    // gets the guest time in ns; the caller reads whatever clocks it needs. Empty: none.
+    std::function<void(int64_t guest_ns)> vblank_probe;
     // Where the NV2A push-buffer parse runs (ADR 0033). Unless pusher_set, the boot reads NGB_PUSHER (exactly "sync" or
     // "async"; unset, empty or anything else is sync, with one log line for an unknown value). Sync is deterministic
     // and the default everywhere; async starts the NV2A pusher thread and installs the scheduler's device-wait hooks.

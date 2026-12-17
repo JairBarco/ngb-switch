@@ -3,6 +3,7 @@
 // ngb::boot::run() and prints the shareable report (counts and our export names) on stdout; the detailed log, which
 // can hold guest addresses and the title's own debug strings, goes to --log (keep it under ~/ngb-local).
 #include <cstdio>
+#include <ctime>
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
@@ -337,6 +338,11 @@ int main(int argc, char** argv) {
     // reads guest RAM from the audio thread whenever that runs) and a flip waits for the render thread without the
     // 50 ms bound (it otherwise lets the guest overwrite texture memory the render thread has not read yet).
     bool det_capture = false;
+    // --frame-log <csv> (ADR 0038, local): one row per vblank from --frame-log-from-ms: guest ms, CPU ns of the guest
+    // thread since the previous row, CPU ns of the whole process since the previous row (the difference is the render,
+    // audio and pusher threads). The stability suite turns these into estimated frame times; no game data in the file.
+    std::string frame_log_path;
+    int64_t frame_log_from_ms = 0;
     unsigned overlay_chord_frame = 0;  // --overlay-chord-frame K: hold Minus+R from presented frame K (overlay check)
     std::string frames_dir = std::string(std::getenv("HOME") ? std::getenv("HOME") : "") + "/ngb-local/host-boot/frames";
     for (int i = 1; i < argc; ++i) {
@@ -365,6 +371,8 @@ int main(int argc, char** argv) {
         else if (a == "--overlay-chord-frame" && v) overlay_chord_frame = static_cast<unsigned>(std::atoi(argv[++i]));
         else if (a == "--boot-times") boot_times = true;
         else if (a == "--deterministic-capture") det_capture = true;
+        else if (a == "--frame-log" && v) frame_log_path = argv[++i];
+        else if (a == "--frame-log-from-ms" && v) frame_log_from_ms = std::atoll(argv[++i]);
         else if (a == "--prewarm-from" && v) prewarm_from = argv[++i];
         else if (a == "--frames-dir" && v) frames_dir = argv[++i];
         else if (a == "--no-entry-checkpoints") o.entry_checkpoints = false;
@@ -435,7 +443,7 @@ int main(int argc, char** argv) {
                                  "[--frames N [--frames-dir <dir>] [--frames-from-ms T] [--overlay-chord-frame K]] [--sample-ms N] "
                                  "[--input-script <file>] [--timeline <file>] [--audio-wav <file>] [--audio-out] "
                                  "[--audio-timeline <csv>] [--perf-window-ms N] [--pusher sync|async] [--prewarm-from <recipes file>] "
-                                 "[--deterministic-capture]\n", argv[0]);
+                                 "[--deterministic-capture] [--frame-log <csv> [--frame-log-from-ms N]]\n", argv[0]);
             return 2;
         }
     }
@@ -451,6 +459,30 @@ int main(int argc, char** argv) {
             return 2;
         }
         o.pads = &g_pads;
+    }
+    if (!frame_log_path.empty()) {
+        static std::FILE* fl = std::fopen(frame_log_path.c_str(), "w");
+        if (!fl) {
+            std::fprintf(stderr, "--frame-log: cannot open %s\n", frame_log_path.c_str());
+            return 2;
+        }
+        std::fputs("guest_ms,guest_cpu_ns,process_cpu_ns\n", fl);
+        static int64_t from_ms = frame_log_from_ms;
+        o.vblank_probe = [](int64_t guest_ns) {
+            static uint64_t last_g = 0, last_p = 0, rows = 0;
+            if (guest_ns / 1000000 < from_ms) return;
+            auto cpu = [](clockid_t c) {
+                timespec ts{};
+                clock_gettime(c, &ts);
+                return static_cast<uint64_t>(ts.tv_sec) * 1000000000ull + static_cast<uint64_t>(ts.tv_nsec);
+            };
+            const uint64_t g = cpu(CLOCK_THREAD_CPUTIME_ID), p = cpu(CLOCK_PROCESS_CPUTIME_ID);
+            if (rows++) std::fprintf(fl, "%lld,%llu,%llu\n", (long long)(guest_ns / 1000000),
+                                     (unsigned long long)(g - last_g), (unsigned long long)(p - last_p));
+            last_g = g;
+            last_p = p;
+            if (rows % 120 == 0) std::fflush(fl);
+        };
     }
     // Installed before the boot installs the MMIO fault handler, so that handler chains to it for unserved faults.
     if (crash_handler) install_crash_handler();

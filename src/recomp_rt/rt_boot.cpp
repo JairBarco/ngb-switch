@@ -94,6 +94,7 @@ struct Runtime {
     bool window_timeline = false;              // perf_window_ns was set: one log line per guest second
     uint64_t tl_words = 0;
     std::function<std::string()> window_probe;
+    std::function<void(int64_t)> vblank_probe;  // BootOptions::vblank_probe
 };
 
 Runtime* g = nullptr;  // one boot per process
@@ -382,6 +383,7 @@ int run(const BootOptions& opt, BootReport& rep) {
     rt->window_ns = opt.perf_window_ns;
     rt->window_timeline = opt.perf_window_ns >= 0;
     rt->window_probe = opt.window_probe;
+    rt->vblank_probe = opt.vblank_probe;
     ngb_rt_log_sink = [](const char* l) { g->log(l); };
     auto progress = [&opt](const char* stage, const std::string& d) {
         if (opt.progress) opt.progress(stage, d.c_str());
@@ -624,6 +626,7 @@ int run(const BootOptions& opt, BootReport& rep) {
         }
         g->devices.apu.frame();
         const int64_t now = g->sched->now_ns();
+        if (g->vblank_probe) g->vblank_probe(now);
         int64_t frames = (now - g->usb_last_ns) / 1000000;
         if (frames <= 0) return;
         g->usb_last_ns += frames * 1000000;
