@@ -13,6 +13,8 @@
 
 namespace ngb::overlay {
 
+constexpr int kChordHoldMs = 500;   // hold Minus+R (or the configured chord) this long to open the menu
+
 struct PadFrame {
     std::uint64_t buttons = 0;       // platform::SwBtn bits, as read from the pad this frame
     std::int32_t lx = 0, ly = 0;     // left stick, libnx range, y up positive
@@ -54,6 +56,10 @@ public:
     double budget_ms() const;
     bool hud_visible() const { return menu.applied().general.frame_time_hud; }
 
+    // Opening needs the chord held this long (default kChordHoldMs), so a brief Back+White (Minus+R in the default layouts)
+    // pressed in play never pops the menu or pauses the game. Closing with the chord is immediate. 0 = open on the first frame.
+    int chord_hold_ms = kChordHoldMs;
+
     void set_surface(int w, int h) { w_ = w; h_ = h; }
     OverlayOutput update(int dt_ms, const PadFrame& in);
     void draw(DrawList& dl) const { draw(dl, w_, h_); }
@@ -70,6 +76,8 @@ private:
     };
     int w_ = 1280, h_ = 720;
     bool chord_prev_ = false;
+    int chord_held_ms_ = 0;
+    bool chord_fired_ = false;        // the hold completed (or the chord closed the menu): ignore the chord until it is released
     std::string chord_src_;            // applied().general.overlay_chord the mask was built from
     std::uint64_t chord_ = 0;          // 0 until the first update
     std::uint64_t prev_buttons_ = 0, swallow_ = 0;

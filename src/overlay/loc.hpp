@@ -128,6 +128,10 @@ namespace ngb::overlay {
     X(ResetPage, "Reset this page to defaults", "Restablecer esta página") \
     X(ResetAll, "Reset everything to defaults", "Restablecer todo") \
     X(OverwriteNewer, "Overwrite file from newer version", "Sobrescribir archivo de versión nueva") \
+    X(ExitHomebrew, "Exit to homebrew menu", "Salir al menú homebrew") \
+    X(ExitConfirm, "Exit? Press A again, or any other button to stay", "¿Salir? Pulsa A otra vez, u otro botón para quedarte") \
+    X(QuitCombo, "Hold + and - to exit: {0}", "Mantén + y - para salir: {0}") \
+    X(BootAbort, "Keep holding + to stop the boot: {0}", "Sigue manteniendo + para detener el arranque: {0}") \
     X(FlagNow, "applies now", "se aplica al instante") \
     X(FlagLater, "needs scene change or restart", "requiere cambiar de escena o reiniciar") \
     X(FlagInactive, "applies when that mode is active", "se aplica cuando ese modo esté activo") \

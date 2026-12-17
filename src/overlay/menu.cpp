@@ -45,7 +45,7 @@ Meta meta_of(Field f) {
         case Field::FpsMode: return {ItemKind::Choice, 0, 2, 1};
         case Field::EditProfile: return {ItemKind::Choice, 0, 1, 1};
         case Field::ActSave: case Field::ActApply: case Field::ActDiscard: case Field::ActResetPage:
-        case Field::ActResetAll: case Field::ActOverwrite: return {ItemKind::Action, 0, 0, 1};
+        case Field::ActResetAll: case Field::ActOverwrite: case Field::ActExit: return {ItemKind::Action, 0, 0, 1};
         default: return {ItemKind::Info, 0, 0, 1};
     }
 }
@@ -95,6 +95,7 @@ Str label_of(Field f) {
         case Field::ActResetPage: return Str::ResetPage;
         case Field::ActResetAll: return Str::ResetAll;
         case Field::ActOverwrite: return Str::OverwriteNewer;
+        case Field::ActExit: return Str::ExitHomebrew;
         default: return Str::Title;
     }
 }
@@ -449,6 +450,7 @@ std::vector<Field> Menu::page_fields(Page p) const {
         case Page::Save: {
             std::vector<Field> v = {Field::ActSave, Field::ActApply, Field::ActDiscard, Field::ActResetPage, Field::ActResetAll};
             if (diag_.newer_than_supported) v.insert(v.begin() + 1, Field::ActOverwrite);
+            if (hooks.exit_request) v.push_back(Field::ActExit);
             return v;
         }
         default: return {};
@@ -518,7 +520,7 @@ std::vector<ItemView> Menu::items(Page p) const {
         ItemView v;
         Meta m = meta_of(f);
         v.field = f; v.kind = m.kind;
-        v.label = tr(L, label_of(f));
+        v.label = tr(L, f == Field::ActExit && exit_armed_ ? Str::ExitConfirm : label_of(f));
         const bool pf = is_profile_field(f);
         Slot sl{f, pf ? editing_ : 0};
         v.policy = (m.kind == ItemKind::Action || f == Field::EditProfile) ? ApplyPolicy::Local : policy_of(sl);
@@ -686,12 +688,14 @@ int Menu::first_visible(int visible) const {
 
 void Menu::open() {
     open_ = true;
+    exit_armed_ = false;
     set_focus(focus());
 }
 
 bool Menu::close() {
     if (confirm_active_) return false;
     open_ = false;
+    exit_armed_ = false;
     return true;
 }
 
@@ -773,6 +777,12 @@ void Menu::do_action(Field f) {
             say(Str::StatusReset);
             break;
         }
+        case Field::ActExit:
+            if (!hooks.exit_request) break;
+            if (!exit_armed_) { exit_armed_ = true; break; }   // first A: the row asks for a second one
+            exit_armed_ = false;
+            hooks.exit_request();
+            break;
         case Field::ActResetAll: {
             Snapshot before = snap();
             const std::string chord = working_.general.overlay_chord;  // not a menu row: Reset all keeps it
@@ -802,6 +812,7 @@ void Menu::handle(Nav n) {
             if (it[j].focusable) { fo = j; return; }
         }
     };
+    if (exit_armed_ && !(n == Nav::Accept && fo < cnt && it[fo].field == Field::ActExit)) exit_armed_ = false;
     switch (n) {
         case Nav::Up: if (cnt) move(-1); break;
         case Nav::Down: if (cnt) move(1); break;

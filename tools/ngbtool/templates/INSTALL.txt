@@ -71,16 +71,26 @@ it is still loading, give it time. The first start can take a while.
 If a step stops making progress for 10 seconds the full boot screen appears by itself (steps, progress bar, elapsed time
 and the last log lines). You can also see it any time: hold Y while the game starts, or set show_boot_details = true in
 settings.toml (boot_text_after_s sets the 8 seconds). The screen disappears the moment the game draws its first picture.
-Hold Y while the game starts for the boot details. Press + at any time, also during the black screen, to quit back to the homebrew menu. Quitting during the boot is
-safe: it stops the game, puts the console clocks back and writes "EXIT user + during <step>" to boot-ui.log.
-If it stays on one step for more than 60 seconds, press + and send boot-ui.log (see "How to report").
+Hold Y while the game starts for the boot details. To stop a stuck boot, show the details (hold Y) and hold + for 2 seconds
+(it also works once the screen says "Still loading"); a short + press does nothing, because + is the game's Start. Quitting
+during the boot is safe: it stops the game, puts the console clocks back and writes "EXIT user quit (boot-abort-plus)
+during <step>" to boot-ui.log. Once the game has drawn its first picture, use the settings menu's Exit entry or hold + and -
+for 3 seconds instead.
+If it stays on one step for more than 60 seconds, hold + for 2 seconds and send boot-ui.log (see "How to report").
 
 Step 4. Controls and the settings menu
 --------------------------------------
-  + (Plus)               quits to the homebrew menu at any time, also during the boot.
-  Minus + R (hold both)  opens and closes the settings menu; the game pauses while it is open. The combo can be
-                         changed (overlay_chord in settings.toml) but it is read before any button mapping, so it can
-                         never be remapped away.
+  + (Plus)               is the game's Start button: it goes to the game and never quits the program.
+  Minus + R (hold 0.5 s) opens the settings menu (press it again to close); the game pauses while it is open. A brief
+                         press is ordinary game input (Back + White in the default layouts), so it cannot open the menu
+                         by accident. The combo can be changed (overlay_chord in settings.toml, 2-4 buttons, never
+                         + and - together) but it is read before any button mapping, so it can never be remapped away.
+  Leaving the program, on purpose only (none of these is a short + press):
+    - settings menu > Save page > "Exit to homebrew menu", then A again to confirm;
+    - hold + and - together for 3 seconds (a countdown shows on screen; letting go cancels it);
+    - during the boot only, before the game has drawn its first picture: if the boot is stuck (stalled) or the boot
+      details screen is showing, hold + for 2 seconds (countdown on screen).
+    HOME and the system menu still close the program cleanly, as for any application.
   Control layouts (layout_preset in the menu or in settings.toml):
     xbox     default: original Xbox positions (Switch B = Xbox A at the bottom, A = B, Y = X, X = Y)
     switch   Nintendo labels (Switch A/B/X/Y act as the same-named Xbox buttons)

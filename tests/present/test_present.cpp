@@ -241,7 +241,7 @@ TEST(hello_with_overlay_menu_opened_by_chord) {
     CHECK(p.present(dl, kHelloClear));
     const Image closed = nb.last;
     pad.buttons = ctl.chord_mask();
-    out = ctl.update(16, pad);
+    for (int i = 0; i < 40; ++i) out = ctl.update(16, pad);   // held past the open delay
     CHECK(ctl.menu.is_open());
     CHECK(out.block_game_input && out.game_buttons == 0);
     dl.clear();
@@ -274,7 +274,7 @@ static Image game_frame(int w, int h) {
 static void press_chord(ngb::overlay::Session& s) {
     ngb::overlay::PadFrame p;
     p.buttons = ngb::platform::kOverlayChord;
-    s.update(16, p);
+    for (int i = 0; i < 40; ++i) s.update(16, p);   // held past the open delay
     p.buttons = 0;
     s.update(16, p);
 }

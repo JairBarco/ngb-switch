@@ -17,8 +17,12 @@ ngb-switch from the homebrew menu), at stock clocks, with the console charged or
                    come before the title menu; it then reaches the title without a crash. Note how long the black
                    screen lasted and how long until the title. If it stays on one step for more than 60 seconds, send
                    boot-ui.log (and note the step and any "Still loading" line).
-[ ] 1b. Quit      press + during the boot (try it on the black screen and at a few different steps): it quits to the homebrew menu within a few
-                   seconds, never hangs. boot-ui.log ends with "EXIT user + during <step>". Also try + in the game.
+[ ] 1b. Quit      + is the game's Start and must NEVER quit by itself: press and hold + on the black screen, during the intro and in play;
+                   nothing exits (the game takes it as Start). Then check the deliberate ways out, each quits to the homebrew menu within a
+                   few seconds and never hangs: (a) Minus+R held 0.5 s, Save page, "Exit to homebrew menu", A twice; (b) hold + and - for
+                   3 s (countdown shows, letting go at 2 s cancels it); (c) on a stuck boot or with the boot details showing (hold Y)
+                   and before the first game picture, hold + for 2 s. boot-ui.log ends with "EXIT user quit (<reason>) during <step>".
+                   Also: a quick Minus+R tap in play does NOT open the menu.
 [ ] 2. Video       picture is stable and not garbled; check the menu, one level and a cutscene. Try handheld and docked
                    (dock and undock once while playing).
 [ ] 3. Audio       music, effects and voices play, without crackle or drift; master volume in Minus+R works.
@@ -37,7 +41,7 @@ ngb-switch from the homebrew menu), at stock clocks, with the console charged or
                    Atmosphere with signature patches; installed unsigned titles can be flagged online (stay offline or
                    use emuMMC); a firmware update can break the signature patches.
 
-v0.9.0-rc4 note (plain black boot, + quits at any time): this build writes /switch/ngb-switch/logs/diag-NNN.txt (frame-time histograms, memory peaks, crash
+v0.9.0-rc4 note (plain black boot; + is Start and never quits, hold + and - for 3 s to leave): this build writes /switch/ngb-switch/logs/diag-NNN.txt (frame-time histograms, memory peaks, crash
 reason). Please run each numbered test in one session without restarting where you can, so the file covers the whole
 test; note the time (or the "t=" of the block) when something went wrong.
 

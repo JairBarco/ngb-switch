@@ -340,6 +340,7 @@ bool normalize_chord(const std::string& text, std::string* canonical) {
         if (tok.size() > 8) return false;
     }
     if (!take() || count < 2 || count > 4) return false;
+    if (used[0] && used[1]) return false;   // plus+minus is the hold-to-quit combo (src/platform/quit_policy.hpp), never a menu chord
     std::string out;
     for (std::size_t i = 0; i < names.size(); ++i)
         if (used[i]) out += (out.empty() ? "" : "+") + names[i];
@@ -638,7 +639,7 @@ LoadResult load_from_string(const std::string& text) {
         else if (v->s.empty()) s.general.overlay_chord.clear();
         else if (normalize_chord(v->s, &c)) s.general.overlay_chord = c;
         else r.warn("general", "overlay_chord", v->line,
-                    "needs 2-4 different buttons from: plus minus l r zl zr a b x y lstick rstick up down left right; using default");
+                    "needs 2-4 different buttons from: plus minus l r zl zr a b x y lstick rstick up down left right (not plus and minus together: that is the quit hold); using default");
     }
     r.boolean("general", "hud", s.general.hud);
     r.boolean("general", "frame_time_hud", s.general.frame_time_hud);
@@ -831,7 +832,8 @@ std::string to_toml(const Settings& s) {
       << "overlay_large_text = " << (s.general.overlay_large_text ? "true" : "false") << "\n"
       << "overlay_high_contrast = " << (s.general.overlay_high_contrast ? "true" : "false") << "\n"
       << "# overlay_chord: buttons held together to open the in-game menu (2-4 of: plus minus l r zl zr a b x y lstick\n"
-      << "#   rstick up down left right, joined by +). Leave it commented out for the default, " << kDefaultOverlayChord << ".\n"
+      << "#   rstick up down left right, joined by +; not plus and minus together, that pair is the hold-to-quit combo). Holding it for\n"
+      << "#   0.5 s opens the menu. Leave it commented out for the default, " << kDefaultOverlayChord << ".\n"
       << (s.general.overlay_chord.empty() ? "# overlay_chord = " + toml_lite::quote(kDefaultOverlayChord)
                                           : "overlay_chord = " + toml_lite::quote(s.general.overlay_chord))
       << "\n"

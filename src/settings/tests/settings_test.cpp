@@ -432,7 +432,7 @@ TEST(v3_overlay_keys_validation) {
     CHECK(!r.settings.general.overlay_large_text && r.settings.general.overlay_high_contrast);
     CHECK(r.settings.general.overlay_chord == "minus+r");  // normalised: case, spaces, canonical order
     CHECK(r.diag.warnings.size() == 1 && has_warning(r.diag, "overlay_large_text"));
-    for (const char* bad : {"r", "minus+minus", "minus+r+l+zl+zr", "minus+home", "minus++r", "+r", "\""}) {
+    for (const char* bad : {"r", "minus+minus", "minus+r+l+zl+zr", "minus+home", "minus++r", "+r", "\"", "plus+minus", "l+minus+plus"}) {
         LoadResult b = load_from_string(std::string("config_version = 3\n[general]\noverlay_chord = '") + bad + "'\n");
         CHECK(b.settings.general.overlay_chord.empty());
         CHECK(has_warning(b.diag, "overlay_chord"));

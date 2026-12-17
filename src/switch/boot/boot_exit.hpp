@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// '+' quits at any time, also during the boot (rc3). The decision and the bounded waits live here, free of libnx, so the host
+// The exit state machine (rc3; rc4 fix: '+' no longer quits by itself, see src/platform/quit_policy.hpp for what asks to quit). The decision and the bounded waits live here, free of libnx, so the host
 // tests drive them with a mock pad and a mock clock. The shutdown itself (restore clocks, stop the renderer and audio, leave
 // to hbmenu) is the caller's list of steps; each step has a time budget, and a hard deadline ends the process anyway.
 #pragma once
@@ -17,10 +17,10 @@ enum class ExitPhase : std::uint8_t { Running, Requested, Done };
 
 class ExitMachine {
 public:
-    // Feed one loop pass. `plus_down` is the rising edge of '+' (raw pad, before the game filter), `menu_open` the settings menu.
-    // Returns true exactly once: on the pass that starts the shutdown. '+' pressed while the menu is open is ignored.
-    bool update(bool plus_down, bool menu_open, std::uint64_t now_ms) {
-        if (phase_ != ExitPhase::Running || !plus_down || menu_open) return false;
+    // Feed one loop pass. `quit_requested` is QuitPolicy's verdict (menu Exit entry, hold combo, boot abort); a short '+' never is.
+    // Returns true exactly once: on the pass that starts the shutdown.
+    bool update(bool quit_requested, std::uint64_t now_ms) {
+        if (phase_ != ExitPhase::Running || !quit_requested) return false;
         phase_ = ExitPhase::Requested;
         requested_ms_ = now_ms;
         return true;
@@ -32,8 +32,10 @@ public:
     bool deadline_passed(std::uint64_t now_ms) const {
         return phase_ == ExitPhase::Requested && now_ms - requested_ms_ >= kHardDeadlineMs;
     }
-    // The boot-ui.log detail: milestone "EXIT", text "user + during <stage>".
-    static std::string log_detail(const char* stage_name) { return std::string("user + during ") + stage_name; }
+    // The boot-ui.log detail: milestone "EXIT", text "user quit (<reason>) during <stage>".
+    static std::string log_detail(const char* reason, const char* stage_name) {
+        return std::string("user quit (") + reason + ") during " + stage_name;
+    }
 
 private:
     ExitPhase phase_ = ExitPhase::Running;

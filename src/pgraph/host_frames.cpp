@@ -84,13 +84,13 @@ struct HostFrames::Impl final : PgraphTap::Consumer {
     unsigned chord_frame = 0;
     std::uint64_t overlay_open_frames = 0, overlay_open_written = 0, overlay_opened = 0;
     bool was_open = false;
-    // Runs the settings overlay for this presented frame: the chord is held for 20 frames from chord_frame.
+    // Runs the settings overlay for this presented frame: the chord is held for 40 frames (past the open hold) from chord_frame.
     void step_overlay() {
         overlay_dl.clear();
         if (!session) return;
         overlay::PadFrame pf;
         const std::uint64_t k = backend->frames;
-        if (k >= chord_frame && k < chord_frame + 20) pf.buttons = platform::kOverlayChord;
+        if (k >= chord_frame && k < chord_frame + 40) pf.buttons = platform::kOverlayChord;
         session->update(16, pf);
         const bool open = session->menu().is_open();
         if (open && !was_open) ++overlay_opened;

@@ -181,6 +181,8 @@ uint64_t overlay_chord_mask(const std::string& names) {
     const uint64_t m = names.empty() ? 0 : chord_bits(names);
     int n = 0;
     for (uint64_t b = m; b; b &= b - 1) ++n;
+    // Plus+Minus together is the hold-to-quit combo (quit_policy.hpp): never also the menu chord.
+    if ((m & (SW_PLUS | SW_MINUS)) == (SW_PLUS | SW_MINUS)) return kOverlayChord;
     return (n >= 2 && n <= 4) ? m : kOverlayChord;
 }
 

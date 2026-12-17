@@ -16,7 +16,7 @@ EXT_SRC := $(S)/settings.cpp $(S)/toml_lite.cpp $(G)/frame_stats.cpp $(G)/frame_
 LIB_HDR := $(wildcard *.hpp) $(wildcard $(S)/*.hpp) $(wildcard $(G)/*.hpp) ../platform/input_map.hpp ../platform/overclock.hpp
 LIB_OBJ := $(patsubst %.cpp,$(BUILD)/obj/%.o,$(LIB_SRC))
 EXT_OBJ := $(BUILD)/obj/ext_settings.o $(BUILD)/obj/ext_toml_lite.o $(BUILD)/obj/ext_frame_stats.o $(BUILD)/obj/ext_frame_pacer.o $(BUILD)/obj/ext_input_map.o $(BUILD)/obj/ext_overclock.o
-TESTS := test_font test_loc test_png test_menu test_overlay test_perf test_golden test_session test_hud
+TESTS := test_font test_loc test_png test_menu test_overlay test_perf test_golden test_session test_hud test_quit
 
 all: $(addprefix $(BUILD)/,$(TESTS)) $(BUILD)/ngb-menu-preview
 

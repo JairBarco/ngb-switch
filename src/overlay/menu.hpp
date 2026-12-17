@@ -45,7 +45,7 @@ enum class Field : int {
     // per profile
     ResPreset, ResScale, Aniso, Shadows, Bloom, PostProcessing, Widescreen, FpsMode, VSync, Msaa, LowerDetail,
     // view-only / actions / info
-    EditProfile, Quality, QualityNote, OcWarn1, OcWarn2, OcNote, Diagram0, Diagram1, Diagram2, ActResetCustom, ActSave, ActApply, ActDiscard, ActResetPage, ActResetAll, ActOverwrite, Info,
+    EditProfile, Quality, QualityNote, OcWarn1, OcWarn2, OcNote, Diagram0, Diagram1, Diagram2, ActResetCustom, ActSave, ActApply, ActDiscard, ActResetPage, ActResetAll, ActOverwrite, ActExit, Info,
     Count
 };
 
@@ -76,6 +76,8 @@ struct Hooks {
     // The user picked an overclock profile (Off included). Return true when the clocks now match it; on false fill *err.
     // Absent: the build has no clock backend and every profile except Off is refused. Never called on launch.
     std::function<bool(ngb::settings::OverclockProfile, std::string* err)> overclock;
+    // The user confirmed "Exit to homebrew menu". Absent: the entry is not shown (hosts without a way to quit).
+    std::function<void()> exit_request;
 };
 
 struct Snapshot {
@@ -187,6 +189,7 @@ private:
     ngb::settings::OverclockProfile oc_active_ = ngb::settings::OverclockProfile::Off;
     void select_overclock(int v);
     bool confirm_active_ = false;
+    bool exit_armed_ = false;   // the Exit entry was pressed once; the next A confirms, anything else cancels
     int confirm_left_ms_ = 0;
     Snapshot confirm_before_;
     std::string status_;

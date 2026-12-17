@@ -155,12 +155,29 @@ The game starts on a plain black screen for a few seconds, like other ports. Tha
 the game's own notice screens and the intro movie (about a minute), then the title. If the black screen lasts more than
 8 seconds, one small line at the bottom says it is still loading. Hold Y while the game starts to see the full details
 (steps, progress, elapsed time), or set `show_boot_details = true` in `settings.toml` (`boot_text_after_s` changes the
-8 seconds). The full screen also shows by itself if start-up stalls. + quits at any time, also on the black screen.
+8 seconds). The full screen also shows by itself if start-up stalls. + is the game's Start button and never quits the program by itself.
+Only while the boot is stuck or the details screen is showing, and before the game has drawn its first picture, holding + for 2 seconds
+stops the boot (a countdown shows).
 
 To go straight to the title, set `skip_intro = true` in `[general]` of `settings.toml` (off by default). The game then gets
 two Start presses from us, at about 10.5 s and 11.5 s after it starts, which is what you would press to skip its notice
 screens and the intro movie: the title comes in about 13 s instead of about a minute. It only sends controller input; nothing
 in the game is changed. Pressing Start yourself in the first 10 seconds does nothing, the game ignores it that early.
+
+## Button combinations (every chord)
+
+| Buttons | What it does | Guard against accidents |
+|---|---|---|
+| + (Plus) alone | The game's Start. Never quits. | none needed |
+| Minus + R, held 0.5 s | Opens the settings menu (pauses the game); the same combo closes it at once | In the default layouts this is Back + White (Black/White on L/R). A brief press is plain game input, only a 0.5 s hold opens the menu. Change it with `overlay_chord` (never + and - together). |
+| L + R + Minus held while the game starts | Skips the remembered overclock profile once | only read at start-up |
+| Hold Y while the game starts | Shows the boot details | start-up only |
+| + and - together, held 3 s | Leaves to the homebrew menu; a countdown shows, letting go cancels it | needs both buttons for 3 s |
+| + alone, held 2 s | Stops a boot that is stuck or showing the details screen, before the game has drawn its first picture; a countdown shows | does nothing once a game picture was shown, and nothing on a normal black boot |
+| Menu > Save page > "Exit to homebrew menu", A, A | Leaves to the homebrew menu | confirm: a second A, any other button cancels |
+| HOME / system menu | Pauses or closes the program cleanly, as for any application | system behaviour |
+
+The in-menu buttons (A, B, X, Y, ZL, ZR, d-pad) only act while the menu is open and are never sent to the game then.
 
 ## Overclock (optional)
 
