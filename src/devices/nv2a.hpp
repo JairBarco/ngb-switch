@@ -422,6 +422,10 @@ private:
     mutable SpinLock mu_;
     PusherOptions popt_;
     std::thread thread_;
+    // Ready gate Id::Gpu (ready_gate.hpp): the first put-pointer write waits until the renderer's tap is installed.
+    void await_gpu_gate();
+    std::atomic<bool> gpu_gate_passed_{false};
+    std::atomic<MethodTap*> attached_tap_{nullptr};   // the tap attach() was last called on
     std::atomic<bool> async_{false};     // the pusher thread owns the parse (set by set_pusher, cleared by stop_pusher)
     std::atomic<bool> stop_{false};      // stop request; also the cancel flag the tap's reserve()/after_flip() watch
     std::atomic<bool> runnable_{false};  // async: the pusher has (or may have) work; written under mu_

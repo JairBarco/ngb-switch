@@ -303,8 +303,84 @@ start is the biggest single item). The 12.5 s that the name resolution cost betw
 
 | Rank | Step | Expected (E/U) |
 |---|---|---|
-| 1 | Fresh card: start the guest before display, renderer and audio come up, so the first process (which is about to reboot at 7 ms of guest time) skips them; they run only in the process that stays | one display+renderer+audio init less on a fresh card, 0.5 to 2 s (U); touches `src/switch/boot/main.cpp` |
+| 1 | **Done in section 11.** Start the guest before display, renderer and audio come up; the fresh card's first process skips the renderer and audio | estimate 0.15 to 0.4 s per start that stays, 0.2 to 0.6 s more on a fresh card (U) |
 | 2 | Read the console `boot-ui.log`: fill the console-only rows of 9.3, `PACING_STATS` re-anchors after the movie (7.1), `SKIP_INTRO` with the option on | replaces the U numbers |
 | 3 | Movie decode on the A57: profile the lifted decode (7.1); skip-intro is the user-side answer, a faster decode the engineering one | the 17 s movie is the only phase below real time on the proxy |
 | 4 | Ship the first-boot `cache/partition0.img` baked at install (still needs the founder's dump, section 6) | the second NRO start on a fresh card |
 
+
+## 11. Guest boot in parallel with display, renderer and audio (rank 1 of section 10)
+
+Before: `main` opened the display, started the renderer (NXVK device, pipeline-cache blob) and the audio engine, and only then
+created the guest boot thread. Now the guest-side prerequisites that are cheap (save folders, memory plan, input bridge,
+game language, game-file check) run first and the boot thread starts right after them; display, renderer and audio come up on
+the main thread while the guest loads the XBE, builds the kernel and the scheduler and runs its first code.
+
+### 11.1 Where the guest waits (ready gates, `src/devices/ready_gate.hpp`)
+
+The guest touches a service in exactly two places before the first frame; each is a gate, armed before the guest thread
+exists, opened by the main thread once the service is installed:
+
+| Gate | The guest first needs it at | Waits for | Where |
+|---|---|---|---|
+| renderer (`NGB_GATE_RENDERER`) | the first write of the NV2A put pointer (the first push-buffer kick: first method, hence first draw and flip) | the renderer's tap installed (`GameFrames::install`) | `Nv2a::mmio_write` before the device lock (`await_gpu_gate`); the tap, installed after `set_ram`, is attached there |
+| audio (`NGB_GATE_AUDIO`) | the first voice-processor frame (the first audio buffer) | the voice tap set (`audio.start`) | `Apu::vp_frame` (`attached_tap_`, attached late) |
+
+Not gated, on purpose: the guest's 60 Hz vblank is a timer of the runtime, not of the presenter (its pad hook uses the input
+bridge, which is set up before the guest thread); the presenter only consumes finished frames, which exist only after the
+first kick. So the display itself needs no gate.
+
+Rules: a never-armed gate (host harness, tests) costs one atomic load and changes nothing. A Pending gate blocks only the
+thread that needs it, polling at 1 ms with no lock or condition variable (the model's callbacks may run in a fault handler on
+the host), bounded by 30 s (`kBudgetMs`). Every wait writes `WAIT ready-gate <gpu|audio>: guest blocked at <where>` and
+`... released at <where>, N ms, ready|unavailable` to `boot-ui.log` (through `boot_progress_log_line`); the first kick's
+milliseconds are in `READY_GATES gpu_wait_ms=... audio_wait_ms=...` at exit, and `SERVICES_UP` says how long after the guest
+thread start the three services were up. Gates end in one of three ways:
+
+- ready: the guest goes on with the service;
+- unavailable (the service failed: `AUDIO_FAIL`; display open failed; the guest thread could not start; user quit, via
+  `ngb_boot_request_stop`; or the 30 s budget ran out): the guest goes on without it and a service that arrives late is not
+  installed (`GATE_LATE`). Display failure ends in the console fallback, which now waits for the already running guest instead
+  of booting a second time (`console_fallback(..., &job)`), shows the status and keeps '+' working;
+- never armed: unchanged behaviour.
+
+### 11.2 What stays correct
+
+- **'+' during the overlap.** The pad is read between the three steps (`poll_early_quit`): a '+' skips audio start and ends
+  the first loop pass into the existing bounded shutdown (guest stop request, which also releases every pending gate).
+  Blocking driver calls (`viInitialize`, `vkCreateDevice`) cannot be interrupted, as before.
+- **#153 black screen.** Unchanged: the boot UI is hidden until a trigger (8 s without a game frame, stall, Y, details option);
+  the stage clock starts at `Start`, and the display shows black from its first present.
+- **Stages never go back.** `boot_progress_set_background` sets Graphics and Audio only while the boot is before the kernel;
+  later it is a tick, so the first-draw detection (Kernel or GuestStart to FirstDraw) is not broken by a late audio start.
+- **#152 memory layout.** Untouched (bounds-checked accesses, no reserved space). The memory plan runs before the guest thread,
+  so both threads allocate against the same plan; the order of the Vulkan device and the guest RAM allocations is now
+  concurrent, which the host cannot show (U, to read from `MEM_STATS` on the console).
+- **Fresh card.** The first process reaches `HalReturnToFirmware(2)` about 7 ms (P) after its guest start, long before the
+  display is open. `main` checks this right after the display opens and relaunches from there (`RELAUNCH ... early=1`):
+  renderer and audio are never started in that process.
+
+### 11.3 Expected console saving (an estimate, not measured on a console)
+
+What the host can show (section 9.1, A57 est. = E x 3.3): the guest needs about 10.5 ms (E) from `main` to the entry and
+at most 41 ms more until its first flip, so the first kick is at most about 52 ms E, 170 ms on the A57 estimate. The gate
+then holds the guest until the services are up; the console-only init is 0.5 to 1.6 s (9.3: display, NXVK 0.3 to 1 s, renderer,
+cache blob, audio 0.2 to 0.6 s). So the overlap hides the guest's own pre-kick work, not the whole init:
+
+| Case | Saving (estimate, U) | Why |
+|---|---|---|
+| second launch (title menu path) | **0.15 to 0.4 s** | the guest's pre-kick work (about 0.17 s A57 est. plus its SD reads: XBE, archive index, `partition0.img`, not measurable here) now runs inside the init instead of after it |
+| fresh card, first process | **0.2 to 0.6 s** more | renderer and audio never start in the process that only reboots (the display open still runs) |
+| fresh card, total | **0.35 to 1.0 s** | both of the above |
+
+The 0.3 to 1 s range first asked for is therefore only reachable on a fresh card; on a second launch the guest reaches its first
+kick too early to hide more than its own start-up. The next lever is making the init itself shorter (rank 2, read the real
+`SERVICES_UP` and `READY_GATES` lines from a console `boot-ui.log`: `gpu_wait_ms` is the part of the init the guest still
+waits for, and `SERVICES_UP` minus `gpu_wait_ms` is what the overlap has hidden). Host cost of the gates: one acquire load
+per NV2A put write and per VP frame until the first one passes; nothing measurable.
+
+Tests: `tests/devices/test_devices_ready_gate.cpp` (the gate: never armed, opened late, failed, budget, quit; NV2A: the guest blocks
+at the first kick until the tap is installed, then the tap is attached and sees every method; a failed or hung renderer
+releases the guest; APU: the same for the first audio frame), also under TSan (`make -C src/devices tsan`), and
+`tests/boot/test_boot_progress.cpp` (background stages never move the stage back). `main.cpp` itself builds only in the
+switch-nro job (CI).
