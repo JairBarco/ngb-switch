@@ -37,4 +37,21 @@ inline std::string next_load_argv(const std::string& nro_path, int count) {
     return "\"" + nro_path + "\" " + kRelaunchArg + std::to_string(count + 1);
 }
 
+// What a finished guest run that asked for the first-boot restart does. Relaunch when the loader can chain (hbmenu
+// envSetNextLoad). Otherwise (a forwarder, an emulator, the relaunch limit) it must never sit on the boot screen forever:
+// show kSetupDoneMessage for kSetupDoneShowMs, then exit to the launcher. There is no in-process restart: the runtime
+// boots one guest per process (rt_boot.cpp).
+enum class RelaunchAction { None, Relaunch, ExitWithMessage };
+constexpr const char kSetupDoneMessage[] = "First-time setup finished: start Ninja Gaiden Black again";
+constexpr unsigned kSetupDoneShowMs = 6000;
+inline RelaunchAction relaunch_action(bool restart_requested, bool can_relaunch) {
+    if (!restart_requested) return RelaunchAction::None;
+    return can_relaunch ? RelaunchAction::Relaunch : RelaunchAction::ExitWithMessage;
+}
+
+// Whether the GPU-load meter (ioctl on /dev/nvhost-ctrl-gpu) stays off. Emulators without that ioctl end the whole process
+// on it, so a failed first read cannot be probed. Off when the flag file `no-gpu-load` exists, or when the reported HOS
+// major version is below 6: libnx reports 3.0.0 under an emulator with no firmware, and the game needs a newer console.
+inline bool gpu_load_meter_off(bool flag_file, int hos_major) { return flag_file || hos_major < 6; }
+
 }  // namespace ngb::boot
