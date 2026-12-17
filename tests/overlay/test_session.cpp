@@ -162,6 +162,158 @@ TEST(overclock_is_never_applied_on_launch_even_when_remembered) {
     CHECK(fake.calls.empty());
 }
 
+// ---- OC-1 (founder 2026-12-17): a remembered profile is applied after the title is up ---------------------------
+
+static void remember_profile(const std::string& path, int profile) {
+    FakeClockBackend fake;
+    auto s = oc_session(path, &fake);
+    s->menu().set_value(Field::Overclock, profile);
+    s->menu().set_value(Field::OverclockRemember, 1);
+    CHECK(s->menu().hooks.save(s->menu().working(), nullptr));
+}
+
+TEST(oc1_remembered_profile_is_applied_after_the_title_is_up_with_a_footer_notice) {
+    const std::string path = temp_dir("oc1-apply") + "/settings.toml";
+    std::remove(path.c_str());
+    std::remove((path + ".oc-active").c_str());
+    remember_profile(path, 2);
+    CHECK(!exists(path + ".oc-active"));                 // a clean exit leaves no marker
+    FakeClockBackend fake;
+    {
+        auto s = oc_session(path, &fake);
+        for (int i = 0; i < 10; ++i) s->update(16, PadFrame());
+        CHECK(fake.calls.empty());                       // not before the title is up
+        s->apply_remembered_overclock();
+        CHECK(s->menu().overclock_active() == st::OverclockProfile::Boosted && fake.cpu_hz > 1020000000u);
+        CHECK(s->menu().notice_text() == "Overclock: Boosted (remembered)");
+        CHECK(exists(path + ".oc-active"));              // a profile is active: marker present
+        CHECK(!s->menu().dirty());                       // applying does not touch the file
+        DrawList dl;
+        s->draw(dl);                                     // menu closed: the notice is drawn as a strip
+        CHECK(!dl.cmds.empty());
+        const auto calls = fake.calls.size();
+        s->apply_remembered_overclock();
+        CHECK(fake.calls.size() == calls);               // once only
+        for (int i = 0; i < 600; ++i) s->update(16, PadFrame());
+        CHECK(s->menu().notice_text().empty());          // the notice fades
+        CHECK(s->menu().overclock_active() == st::OverclockProfile::Boosted);
+        s->clocks_to_stock();                            // sleep: stock, marker gone, not re-applied
+        CHECK(fake.cpu_hz == 1020000000u && !exists(path + ".oc-active"));
+    }
+    CHECK(fake.cpu_hz == 1020000000u && fake.gpu_hz == 768000000u);
+    CHECK(slurp(path).find("profile = \"boosted\"") != std::string::npos);   // still remembered
+}
+
+TEST(oc1_nothing_applied_unless_chosen_and_remembered) {
+    const std::string path = temp_dir("oc1-default") + "/settings.toml";
+    std::remove(path.c_str());
+    std::remove((path + ".oc-active").c_str());
+    {   // default file: Off
+        FakeClockBackend fake;
+        auto s = oc_session(path, &fake);
+        s->apply_remembered_overclock();
+        CHECK(fake.calls.empty() && s->menu().notice_text().empty() && !exists(path + ".oc-active"));
+    }
+    {   // chose a profile but did not tick Remember: nothing next launch
+        FakeClockBackend fake;
+        { auto s = oc_session(path, &fake); s->menu().set_value(Field::Overclock, 1); s->menu().hooks.save(s->menu().working(), nullptr); }
+        fake.calls.clear();
+        auto s = oc_session(path, &fake);
+        s->apply_remembered_overclock();
+        CHECK(fake.calls.empty() && s->menu().overclock_active() == st::OverclockProfile::Off);
+    }
+    {   // remember ticked with Off: nothing
+        FakeClockBackend fake;
+        { auto s = oc_session(path, &fake); s->menu().set_value(Field::OverclockRemember, 1); s->menu().hooks.save(s->menu().working(), nullptr); }
+        auto s = oc_session(path, &fake);
+        s->apply_remembered_overclock();
+        CHECK(fake.calls.empty());
+    }
+    {   // a build without clock access keeps the remembered profile and applies nothing
+        remember_profile(path, 1);
+        auto s = oc_session(path, nullptr);
+        s->apply_remembered_overclock();
+        CHECK(s->menu().overclock_active() == st::OverclockProfile::Off && s->menu().working().overclock.remember);
+    }
+}
+
+TEST(oc1_skip_combo_at_boot_skips_once_and_keeps_the_choice) {
+    const std::string path = temp_dir("oc1-skip") + "/settings.toml";
+    std::remove(path.c_str());
+    std::remove((path + ".oc-active").c_str());
+    remember_profile(path, 1);
+    FakeClockBackend fake;
+    {
+        auto s = oc_session(path, &fake);
+        PadFrame held;
+        held.buttons = SW_L | SW_R | SW_MINUS;
+        s->update(16, held);
+        s->update(16, PadFrame());                       // released before the title is up: still skipped
+        s->apply_remembered_overclock();
+        CHECK(s->overclock_skipped() && fake.calls.empty() && s->menu().overclock_active() == st::OverclockProfile::Off);
+        CHECK(s->menu().notice_text().find("skipped") != std::string::npos);
+        CHECK(s->menu().working().overclock.remember && s->menu().working().overclock.profile == st::OverclockProfile::Mild);
+    }
+    CHECK(slurp(path).find("profile = \"mild\"") != std::string::npos);   // the file is unchanged
+    {   // only L+R+Minus counts: Minus+R (the menu chord) does not skip
+        auto s = oc_session(path, &fake);
+        PadFrame chord;
+        chord.buttons = SW_R | SW_MINUS;
+        s->update(16, chord);
+        s->update(16, PadFrame());
+        s->apply_remembered_overclock();
+        CHECK(!s->overclock_skipped() && s->menu().overclock_active() == st::OverclockProfile::Mild);
+    }
+    {   // next launch without the combo applies again
+        auto s = oc_session(path, &fake);
+        s->apply_remembered_overclock();
+        CHECK(s->menu().overclock_active() == st::OverclockProfile::Mild);
+    }
+}
+
+TEST(oc1_safe_mode_after_an_unclean_session_clears_the_remember_flag) {
+    const std::string path = temp_dir("oc1-safe") + "/settings.toml";
+    std::remove(path.c_str());
+    std::remove((path + ".oc-active").c_str());
+    remember_profile(path, 2);
+    {   // session 2 applies the profile and then "crashes": only the emergency hook runs, the marker stays
+        FakeClockBackend fake;
+        auto s = oc_session(path, &fake);
+        s->apply_remembered_overclock();
+        CHECK(s->menu().overclock_active() == st::OverclockProfile::Boosted && exists(path + ".oc-active"));
+        overclock_emergency_restore();
+        CHECK(fake.cpu_hz == 1020000000u);
+    }
+    spit(path + ".oc-active", "overclock active\n");   // a real crash never runs the destructor: the marker is left behind
+    FakeClockBackend fake;
+    {
+        auto s = oc_session(path, &fake);
+        CHECK(s->overclock_safe_mode() && !exists(path + ".oc-active"));
+        s->apply_remembered_overclock();
+        CHECK(fake.calls.empty() && s->menu().overclock_active() == st::OverclockProfile::Off);
+        CHECK(s->menu().notice_text().find("ended unexpectedly") != std::string::npos);
+        CHECK(!s->menu().working().overclock.remember && s->menu().working().overclock.profile == st::OverclockProfile::Off);
+    }
+    const std::string text = slurp(path);
+    CHECK(text.find("remember = false") != std::string::npos && text.find("profile = \"off\"") != std::string::npos);
+    {   // the launch after that is a normal stock launch, no notice
+        auto s = oc_session(path, &fake);
+        s->apply_remembered_overclock();
+        CHECK(!s->overclock_safe_mode() && fake.calls.empty() && s->menu().notice_text().empty());
+    }
+}
+
+TEST(oc1_marker_without_a_remembered_profile_changes_nothing_but_is_cleared) {
+    const std::string path = temp_dir("oc1-marker") + "/settings.toml";
+    std::remove(path.c_str());
+    spit(path + ".oc-active", "overclock active\n");
+    FakeClockBackend fake;
+    auto s = oc_session(path, &fake);
+    CHECK(!s->overclock_safe_mode() && !exists(path + ".oc-active"));
+    s->apply_remembered_overclock();
+    CHECK(fake.calls.empty() && s->menu().notice_text().empty());
+}
+
 TEST(overclock_not_remembered_leaves_no_trace_in_the_file) {
     const std::string path = temp_dir("oc-forget") + "/settings.toml";
     std::remove(path.c_str());

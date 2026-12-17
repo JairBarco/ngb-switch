@@ -26,6 +26,12 @@ Performance page: opt-in Overclock (Mild chosen, remembered), heat/battery/stabi
 
 ![overclock-en](overclock-en.png)
 
+## overclock-notice-en
+
+Menu closed: footer notice 'Overclock: Mild (remembered)' after a remembered profile was applied at launch
+
+![overclock-notice-en](overclock-notice-en.png)
+
 ## overclock-es
 
 Performance page in Spanish: Overclock Mild chosen, not remembered

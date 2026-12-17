@@ -139,8 +139,8 @@ struct Audio {
     int master_volume = 100;       // v4: percent, 0..100; scales the audout sink gain (the console volume still applies)
 };
 
-// What the file remembers about the overclock choice. The profile in force is never stored: it is chosen in the menu each
-// session and applied only then (never on launch). `profile` is the profile to offer again and is written only when
+// What the file remembers about the overclock choice. Only a profile the user chose AND ticked `remember` for is stored; the
+// Session applies it after the title is up at the next launch (OC-1, founder 2026-12-17). `profile` is written only when
 // `remember` is true; without `remember` it is always Off.
 struct Overclock {
     bool remember = false;

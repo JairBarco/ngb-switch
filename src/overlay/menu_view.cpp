@@ -93,6 +93,7 @@ Color policy_color(const Theme& t, ApplyPolicy p) {
 std::string status_line(const Menu& m) {
     const Lang L = m.lang();
     if (!m.status().empty()) return m.status();
+    if (!m.notice_text().empty()) return m.notice_text();
     const auto& items = m.items();
     if (m.focus() >= 0 && m.focus() < static_cast<int>(items.size()) && items[m.focus()].field == Field::GameLanguage)
         return tr(L, Str::GameLangHelp);  // row help: restart needed, unsupported disc languages fall back
@@ -272,7 +273,7 @@ void draw_menu(const Menu& m, const Layout& l, DrawList& dl) {
     const bool show_id = id_chars > 0 && inner_chars >= id_chars + 12;
     if (show_id) dl.text(l.panel.x + l.panel.w - pad - id_chars * cw, fy + ty, S, th.text_dim, build_id);
     if (!st.empty())
-        dl.text(l.panel.x + pad, fy + ty, S, m.status().empty() ? th.warn : th.accent,
+        dl.text(l.panel.x + pad, fy + ty, S, m.status().empty() && m.notice_text().empty() ? th.warn : th.accent,
                 fit_text(st, show_id ? inner_chars - id_chars - 2 : inner_chars));
     fy -= lh;
     auto hint_lines = wrap(hint_segments(tr(L, Str::HintMain), th.text_dim), inner_chars);

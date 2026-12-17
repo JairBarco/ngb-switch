@@ -85,6 +85,13 @@ void overclock_scene(DrawList& d, const char* lang, bool remembered) {
     m.set_focus(5);
     draw_menu(m, d, 1280, 720);
 }
+// OC-1: menu closed, the remembered profile was just applied at launch; the footer notice is a strip at the bottom edge.
+void b_overclock_notice_en(DrawList& d) {
+    Settings s;
+    OverlayController c(s, ngb::settings::OperationMode::Docked);
+    c.menu.notice(Str::NoticeOcRemembered, "Mild");
+    c.draw(d, 1280, 720);
+}
 void b_overclock_en(DrawList& d) { overclock_scene(d, "en", true); }
 void b_overclock_es(DrawList& d) { overclock_scene(d, "es", false); }
 
@@ -174,6 +181,7 @@ const std::vector<Scene>& scenes() {
         {"graphics-handheld-en", 1280, 720, "Graphics page, handheld console mode, resolution scale row greyed", b_graphics_handheld},
         {"performance-en", 1280, 720, "Performance page: frame-rate mode, V-Sync, performance overlay", b_performance},
         {"overclock-en", 1280, 720, "Performance page: opt-in Overclock (Mild chosen, remembered), heat/battery/stability warning", b_overclock_en},
+        {"overclock-notice-en", 1280, 720, "Menu closed: footer notice 'Overclock: Mild (remembered)' after a remembered profile was applied at launch", b_overclock_notice_en},
         {"overclock-es", 1280, 720, "Performance page in Spanish: Overclock Mild chosen, not remembered", b_overclock_es},
         {"input-en", 1280, 720, "Input page", b_input},
         {"general-en", 1280, 720, "General page", b_general},

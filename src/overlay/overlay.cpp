@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "overlay.hpp"
 
+#include <algorithm>
+
 #include "../platform/input_map.hpp"
 
 namespace ngb::overlay {
@@ -88,6 +90,18 @@ void OverlayController::draw(DrawList& dl, int w, int h) const {
     if (hud_visible()) hud.draw(dl, w, h, menu.lang(), menu.high_contrast(), budget_ms());
     if (perf_visible()) perf.draw(dl, w, h, menu.lang(), menu.high_contrast());
     if (menu.is_open()) draw_menu(menu, dl, w, h);
+    else if (!menu.notice_text().empty()) {
+        // Footer notice with the menu closed (remembered overclock at launch): a strip along the bottom edge.
+        const int S = h >= 1000 ? 2 : 1;
+        const int cw = kGlyphW * S, ch = kGlyphH * S, pad = 3 * S;
+        const bool hc = menu.high_contrast();
+        const int chars = std::max(1, (w - 2 * pad - 16 * S) / cw);
+        const std::string t = fit_text(menu.notice_text(), chars);
+        const int bw = text_width(t, S) + 2 * pad, bh = ch + 2 * pad;
+        const int x = 8 * S, y = h - bh - 8 * S;
+        dl.rect(x, y, bw, bh, hc ? rgba(0, 0, 0, 255) : rgba(10, 12, 18, 215));
+        dl.text(x + pad, y + pad, S, hc ? rgba(255, 255, 255) : rgba(235, 238, 245), t);
+    }
 }
 
 }  // namespace ngb::overlay

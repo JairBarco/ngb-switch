@@ -858,10 +858,10 @@ std::string to_toml(const Settings& s) {
       << "# master_volume: percent (0 - 100) of the console volume; output is stereo (fixed, audout has no 5.1)\n"
       << "master_volume = " << s.audio.master_volume << "\n\n"
       << "[overclock]\n"
-      << "# Optional and OFF by default. The game never changes clocks when it starts. The in-game menu (Performance page) can\n"
-      << "# apply a small overclock, Mild or Boosted, only when you select it; it is restored to stock on exit, crash and sleep.\n"
-      << "# More heat, shorter battery life, possible instability. remember: keep your choice in this file (it is offered again\n"
-      << "# next time but still only applied when you select it). profile (off, mild, boosted) is read only when remember = true.\n"
+      << "# Optional and OFF by default. The game never changes clocks unless you chose a profile and ticked remember. The in-game menu (Performance page) can\n"
+      << "# apply a small overclock, Mild or Boosted, when you select it; it is restored to stock on exit, crash and sleep.\n"
+      << "# More heat, shorter battery life, possible instability. remember: keep your choice in this file (it is kept\n"
+      << "# and applied the next time the game starts; hold L+R+Minus at launch to skip once). profile (off, mild, boosted) is read only when remember = true.\n"
       << "remember = " << (s.overclock.remember ? "true" : "false") << "\n"
       << "profile = " << toml_lite::quote(to_string(s.overclock.remember ? s.overclock.profile : OverclockProfile::Off)) << "\n\n";
     write_profile(o, "docked", s.docked, "Used when the console is docked (TV).", true);

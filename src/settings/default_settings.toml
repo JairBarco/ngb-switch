@@ -64,10 +64,10 @@ rthumb = "rstick"
 master_volume = 100
 
 [overclock]
-# Optional and OFF by default. The game never changes clocks when it starts. The in-game menu (Performance page) can
-# apply a small overclock, Mild or Boosted, only when you select it; it is restored to stock on exit, crash and sleep.
-# More heat, shorter battery life, possible instability. remember: keep your choice in this file (it is offered again
-# next time but still only applied when you select it). profile (off, mild, boosted) is read only when remember = true.
+# Optional and OFF by default. The game never changes clocks unless you chose a profile and ticked remember. The in-game menu (Performance page) can
+# apply a small overclock, Mild or Boosted, when you select it; it is restored to stock on exit, crash and sleep.
+# More heat, shorter battery life, possible instability. remember: keep your choice in this file (it is kept
+# and applied the next time the game starts; hold L+R+Minus at launch to skip once). profile (off, mild, boosted) is read only when remember = true.
 remember = false
 profile = "off"
 

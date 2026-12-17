@@ -165,17 +165,27 @@ game starts. Optimising for a stable 30-60 fps at stock clocks stays the priorit
   handheld rows are below docked, and the controller enforces hard ceilings whatever the table says: docked CPU 1428 / GPU 921.6,
   handheld CPU 1224 / GPU 614.4 MHz (the SoC's documented maximum is CPU 1785, GPU 921.6). A target below what the system already
   runs is ignored; a clock is never lowered.
-- **When it applies:** only when the user selects Mild or Boosted in the Performance page (`Overclock (optional)`), under a visible
-  warning (more heat, shorter battery, may be unstable; stock again on exit, crash, sleep). Never at launch, and never by a preset,
-  the frame-time readout or any automatic rule.
-- **Remember:** `[overclock] remember = true` stores the profile in the file (`profile` is written, and read, only with `remember`).
-  A remembered profile is offered again (a note under the row) but is still applied only when selected in that session.
+- **When it applies:** when the user selects Mild or Boosted in the Performance page (`Overclock (optional)`), under a visible
+  warning (more heat, shorter battery, may be unstable; stock again on exit, crash, sleep), or at the next launch if that choice was
+  remembered (below). Never by a preset, the frame-time readout or any other automatic rule; with Off, or a profile chosen without
+  Remember, nothing is ever applied.
+- **Remember (OC-1, founder 2026-12-17: "Yes let's remember it"):** `[overclock] remember = true` stores the profile in the file
+  (`profile` is written, and read, only with `remember`). At the next launch, once the title is up (first game frame; the host
+  front end calls `Session::apply_remembered_overclock()`), that profile is applied and the overlay footer says
+  `Overclock: <profile> (remembered)` (a strip at the bottom edge with the menu closed, the status row with it open; about 8 s).
+  - **Skip once:** hold **L+R+Minus** while the game starts. The profile is not applied, a notice says so, and the file keeps the
+    choice for the launch after. Minus+R alone is the menu chord and does not skip.
+  - **Safe mode:** while a profile is applied a marker file `<settings file>.oc-active` exists; every clean restore (exit, sleep,
+    HOME, failed apply, Off) removes it. If it is still there at launch, the last session crashed or was killed with a profile
+    active: nothing is applied, `remember` is cleared and saved (`remember = false`, `profile = "off"`), and the notice
+    `Overclock: last session ended unexpectedly, remembered profile cleared` shows. The user can choose and remember again.
+  - Sleep/HOME restore stock and do not re-apply (unchanged).
 - **Restore to stock:** on a normal exit (the session's destructor), the applet exit request and focus loss (HOME, sleep) through an
   applet hook, the libnx exception handler (crash), and after a failed apply. Dock or undock re-applies the profile with the other
   mode's row (the system moves its own clocks then; the stock reading is taken again and the old one is never written back over it).
 - **Code:** `platform::OverclockController` over the `IClockBackend` interface; `sw::LibnxClockBackend` (clkrst on firmware 8.0.0 and
   later, pcv before; `src/switch/backend/clock_backend.cpp`) is not built or run on a console yet (unverified); `FakeClockBackend`
-  drives the host tests (`tests/platform/test_overclock.cpp`, `tests/overlay/test_menu.cpp`, `test_session.cpp`, goldens
-  `overclock-en`, `overclock-es`).
+  drives the host tests (`tests/platform/test_overclock.cpp`, `tests/overlay/test_menu.cpp`, `test_session.cpp` with the `oc1_*` cases, goldens
+  `overclock-en`, `overclock-es`, `overclock-notice-en`).
 - **Not known yet:** whether the clocks stay where we put them while the game runs (apm may reassert its own configuration), the
   temperature and battery cost, and whether Mild is enough. Console test: `docs/CONSOLE_TEST_CHECKLIST.md`, "Overclock (optional) setting".

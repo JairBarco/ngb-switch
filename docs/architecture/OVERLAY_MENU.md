@@ -257,7 +257,7 @@ data, `Capabilities::languages`).
 
 ## Overclock row (optional)
 The Performance page ends with `Overclock (optional)` (Off / Mild / Boosted), two warning lines (heat, battery, stability; stock on exit, crash,
-sleep), `Remember my overclock choice`, and, when a profile is remembered, a note that it is not applied until selected. Selecting a profile calls
+sleep), `Remember my overclock choice`, and, when a profile is remembered, a note that it is applied at launch (hold L+R+Minus to skip once; OC-1). The Session applies it after the title is up; the menu itself never does. Selecting a profile calls
 `Hooks::overclock` (the session's `OverclockController`); the row never changes anything at open. It is not part of the working/applied copy
 (`Menu::overclock_active()` is session state); only `remember` and the remembered profile are settings. The session tells the menu when clocks
 went back to stock by themselves (`overclock_released`). See [SETTINGS.md](SETTINGS.md) section 10.

@@ -68,6 +68,14 @@ public:
     bool corrupt_file_kept() const { return bad_kept_; }
     const std::string& path() const { return path_; }
     bool pause_requested() const { return pause_state_; }
+    // OC-1 (founder 2026-12-17: "Yes let's remember it"): call once, after the title is up. When the user chose a profile AND
+    // ticked Remember in an earlier session, that profile is applied now and the footer says "Overclock: <profile> (remembered)".
+    // Not applied (a notice says why) when L+R+Minus was held at boot (skip once; the remember flag is kept) or when the
+    // previous session ended uncleanly with a profile active (safe mode: the remember flag was already cleared and saved).
+    // Without a remembered profile it does nothing. Later calls do nothing.
+    void apply_remembered_overclock();
+    bool overclock_skipped() const { return boot_skip_; }
+    bool overclock_safe_mode() const { return safe_mode_; }
     // The overclock profile in force (Off when the build or console cannot change clocks). Read-only, for the diag log.
     ngb::settings::OverclockProfile overclock_profile() const {
         return oc_ ? oc_->active() : ngb::settings::OverclockProfile::Off;
@@ -75,12 +83,20 @@ public:
 
 private:
     void sync_pause(bool want);
+    void sync_marker();
     std::string path_;
     OperationMode mode_;
     IGamePause* pause_;
     ngb::settings::Diagnostics diag_;
     bool bad_kept_ = false;
     bool pause_state_ = false;
+    // OC-1: a small file next to settings.toml that exists while a profile is applied and is removed on every clean restore. If
+    // it is still there at the next launch the previous session crashed or was killed with the profile active.
+    std::string marker_path_;
+    bool marker_on_ = false;
+    bool safe_mode_ = false;      // previous session ended uncleanly with a profile active
+    bool boot_skip_ = false;      // L+R+Minus seen before the remembered profile was applied
+    bool boot_done_ = false;      // apply_remembered_overclock already ran
     std::unique_ptr<ngb::platform::OverclockController> oc_;  // before ctl_: the menu hook calls it
     std::unique_ptr<OverlayController> ctl_;
 };
