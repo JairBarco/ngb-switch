@@ -20,6 +20,8 @@
 #include <cstddef>
 #include <cstdint>
 
+extern "C" int32_t ngb_rt_entry_left;  // ngb_rt.h: the entry checkpoint countdown
+
 namespace ngb::mv {
 
 enum Kernel : unsigned {
@@ -87,7 +89,13 @@ public:
     // (the lifted body and the lifted functions it calls each pass one RECOMP_ENTRY checkpoint), so the guest clock
     // and the scheduler's preemption points are the same with the kernel as without. Call it once, after the
     // decision to do the call and before writing.
-    void charge(uint32_t entries);
+    void charge(uint32_t entries) {
+        charged_ = true;
+        entries_ += entries;
+        if (diff_) return;  // the lifted run that follows charges them
+        if (__builtin_expect(ngb_rt_entry_left > int32_t(entries), 1)) ngb_rt_entry_left -= int32_t(entries);
+        else charge_slow(entries);
+    }
     // Every guest range a kernel writes is announced first (the differential mode saves its old bytes, to undo the
     // kernel and run the lifted function on the same state). Cheap when not diffing.
     void will_write(uint32_t va, uint32_t len) {
@@ -110,6 +118,7 @@ private:
     uint8_t* base_ = nullptr;
     uint32_t window_ = 0, ram_ = 0;
     void save(uint32_t va, uint32_t len);
+    void charge_slow(uint32_t entries);
     void* journal_ = nullptr;
 };
 

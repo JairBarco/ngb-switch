@@ -67,7 +67,7 @@ tr '\n' '\0' < "$out/gen.todo" | xargs -0 -n1 -P "$JOBS" sh -c \
 
 # Our runtime (small; always rebuilt).
 rt_src="recomp_rt/rt_runtime.cpp recomp_rt/rt_boot.cpp recomp_rt/rt_fibers.cpp recomp_rt/ngb_mv.cpp
-recomp_rt/ngb_mv_colour.cpp recomp_rt/ngb_mv_coeffs.cpp kshim/diag.cpp kshim/guest_mem.cpp kshim/mm.cpp kshim/pool.cpp
+recomp_rt/ngb_mv_colour.cpp recomp_rt/ngb_mv_coeffs.cpp recomp_rt/ngb_mv_idct.cpp kshim/diag.cpp kshim/guest_mem.cpp kshim/mm.cpp kshim/pool.cpp
 kshim/ob.cpp kshim/vfs.cpp kshim/exports.cpp kshim/kernel.cpp kshim/file_io.cpp kshim/ke.cpp kshim/rtl.cpp kshim/hal.cpp
 kshim/xcrypt.cpp kshim/dispatch.cpp kshim/binding.cpp kshim/io.cpp kshim/posix_vfs.cpp kshim/archive_vfs.cpp kshim/xbe_image.cpp sched/fiber.cpp
 sched/scheduler.cpp sched/trace.cpp sched/ngb_sched_c.cpp glue/sched_adapter.cpp glue/guest_seh.cpp glue/vblank.cpp

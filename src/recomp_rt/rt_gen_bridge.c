@@ -215,14 +215,25 @@ static struct {
 
 recomp_func_t recomp_lookup_manual(uint32_t xbox_va)
 {
-    for (unsigned i = 0; i < ngb_hook_count; ++i)
-        if (ngb_hook_table[i].va == xbox_va) return ngb_hook_table[i].fn;
 #if NGB_RT_ICALL_CACHE
+    /* The cache first: it only ever holds what the tiers below returned for that VA (a hooked VA's entry is the hook
+     * table's wrapper), so the answer is the same and a hooked target no longer pays the table scan per call. */
     const uint32_t slot = (xbox_va * 0x9E3779B1u) >> (32u - NGB_ICACHE_BITS);
     if (s_icache[slot].va == xbox_va && s_icache[slot].fn) {
         if (s_icache[slot].kernel_ordinal) s_kernel_ordinal = s_icache[slot].kernel_ordinal;
         return s_icache[slot].fn;
     }
+#endif
+    for (unsigned i = 0; i < ngb_hook_count; ++i)
+        if (ngb_hook_table[i].va == xbox_va) {
+#if NGB_RT_ICALL_CACHE
+            s_icache[slot].va = xbox_va;
+            s_icache[slot].kernel_ordinal = 0;
+            s_icache[slot].fn = ngb_hook_table[i].fn;
+#endif
+            return ngb_hook_table[i].fn;
+        }
+#if NGB_RT_ICALL_CACHE
     recomp_func_t fn = recomp_lookup(xbox_va);
     uint32_t ordinal = 0;
     if (!fn && ngb_rt_kernel_ordinal(xbox_va, &ordinal) && ordinal) fn = recomp_lookup_kernel(xbox_va);

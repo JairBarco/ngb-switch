@@ -143,6 +143,7 @@ reaches (a 300 s scripted new game reads no other movie file; U: they use the sa
 |---|---|---|---|---|
 | Colour conversion (`ngb_mv_colour`) | 76 cases, 0 failures | 546 + 2,955, 0 mismatches (memory, registers, entries; 57 full-RAM compares) | 557 / 557 frames, WAV equal | 1,147 / 1,147 frames, WAV equal |
 | Coefficient decode, intra and non-intra blocks (`ngb_mv_coeffs`) | 9,700 synthetic blocks (both kinds, escapes, invalid streams), 0 failures | 4,764,078 intra + 13,119,603 non-intra, 0 mismatches (plus sampled full-RAM compares) | with colour: 557 / 557, WAV equal | with colour: 1,147 / 1,147, WAV equal |
+| IDCT (`ngb_mv_idct`) | 10,000 synthetic blocks (AAN-like and random constants, saturation, out of int32 range, NaN, round half to even), 0 failures | 16,159,656 real calls, 0 mismatches | with the above: 557 / 557, WAV equal | with the above: 1,147 / 1,147, WAV equal |
 
 The G3 rows compare each stage's kernels on (the earlier stages on too) against all of them off, on one binary.
 The coefficient kernels keep what the game's code leaves in its own argument slots and in the block structure's
@@ -159,6 +160,7 @@ over the window / 480 frames (16 s at 30 fps); the A57 estimate is the E-core fi
 | Lifted (this lift, kernels off) | 14.27 G | 5.44, 6.12x | 27.9, 1.20x | 92.0, **0.36x** |
 | + colour conversion | 12.62 G | 4.96, 6.72x | 25.1, 1.33x | 82.9, **0.40x** |
 | + coefficient decode | 10.22 G | 3.77, 8.82x | 18.8, 1.77x | 62.0, **0.54x** |
+| + IDCT | 8.21 G | 3.19, 10.49x | 16.1, 2.07x | 53.2, **0.63x** |
 
 The profile after #157 (section 3) is not section 2's: coefficient decode 29.6 %, motion compensation 26.8 %, IDCT
 23.4 %, colour conversion 15.5 % (E-core sample of the A3 build). The order of the kernels follows ADR 0037 and
