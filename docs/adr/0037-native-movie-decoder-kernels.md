@@ -57,7 +57,8 @@ with margin. The lifted code pays costs that native code does not:
 Option 3, gated:
 
 1. **Where the code lives.** The kernels live in `src/` (GPL-3.0-or-later), named by role (`ngb_mv_colour`,
-   `ngb_mv_coeffs`, `ngb_mv_mc_*`, `ngb_mv_idct`). They are written from behaviour notes in our own words:
+   `ngb_mv_coeffs`, `ngb_mv_mc_*`, `ngb_mv_idct`), plus `ngb_mv_mb` for the player's per-macroblock functions that
+   chain them (same gates and switches; MOVIE_DECODE.md section 6.2). They are written from behaviour notes in our own words:
    - what each stage computes on which guest buffers, in terms of the MPEG-1 standard (ISO/IEC 11172-2) and the
      instruction semantics;
    - never by copying, translating or paraphrasing lifted C or disassembly (RECOMP-3).

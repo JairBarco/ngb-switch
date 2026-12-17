@@ -111,6 +111,59 @@ void ngb_mv_pred_copy(uint8_t *dst, const uint8_t *src, ptrdiff_t stride);
 void ngb_mv_pred_h(uint8_t *dst, const uint8_t *src, ptrdiff_t stride);
 void ngb_mv_pred_v(uint8_t *dst, const uint8_t *a, const uint8_t *b, ptrdiff_t stride);
 
+/* ---- Macroblock level: the stages above for a whole macroblock (six 8x8 blocks) ---- */
+
+/* Coefficients of one macroblock, in stream order (four luma blocks, then the two chroma blocks).
+ * Intra: all six blocks, the DC predictor chained per component (pred[0] luma, pred[1] and pred[2] chroma), the
+ * dct_dc_size lookup dc_size[0] for luma and dc_size[1] for chroma. Non-intra: block i only when bit 31 of
+ * (mask << i) is set. Every decoded block's float block is cleared and gets its coefficients (coef), and its flag
+ * byte is the low byte of the block function's result (intra: minus the last natural index; non-intra: the last
+ * natural index, negated unless it is the first coefficient's), so 0 exactly when the last coefficient written is
+ * at natural index 0 (an intra block with only its DC). Returns 0, with nothing usable, when a block's stream is
+ * not decodable (as the block functions). */
+typedef struct ngb_mv_mb_coeffs_in {
+    int intra;
+    uint32_t mask;
+    const uint8_t *dc_size[2];
+    const int8_t *scan;
+    const uint8_t *qmat;
+    int32_t qscale;
+    const uint8_t *prescale;
+    float dc_scale;
+    int32_t pred[3];
+    int skip_coef;            /* nonzero: coef is not filled (the caller builds the blocks from blk) */
+} ngb_mv_mb_coeffs_in;
+typedef struct ngb_mv_mb_coeffs_out {
+    ngb_mv_block_out blk[6]; /* decoded blocks only */
+    float coef[6][64];       /* decoded blocks only */
+    uint8_t flag[6];         /* decoded blocks only */
+    int32_t pred[3];         /* intra: the predictors after the macroblock */
+} ngb_mv_mb_coeffs_out;
+int ngb_mv_mb_coeffs(ngb_mv_bits *bits, const ngb_mv_mb_coeffs_in *in, ngb_mv_mb_coeffs_out *out);
+
+/* A block whose only coefficient is the DC: every sample is the DC rounded half away from zero (the float plus or
+ * minus `half` chosen by comparing it with `zero`, then truncated toward zero), as a 16-bit value (low 16 bits of
+ * the 32-bit integer). Valid for finite |f| < 2^20 with half = 0.5, where the sum is exact in single and double
+ * precision; the caller checks that. */
+int16_t ngb_mv_dc_value(float f, double zero, float half);
+
+/* The player's motion compensation plan for one direction (ISO/IEC 11172-2 2.4.4.2 and 2.4.4.3, in this player's
+ * arithmetic): the macroblock at (row, col), the reference picture's strides, the luma vector (vx, vy) in half-pel
+ * units and the player's flag q.
+ *   chroma_off = cstride * (row * 8) + col * 8,  luma_off = (row * 16) * lstride + col * 16   (32-bit wrap)
+ *   luma source = (vx >> 1) + (vy >> 1) * lstride + luma_off   (arithmetic shifts: floor)
+ *   luma function index = (vx & 1) + 2 (vy & 1) + 4 q; the second source adds lstride + ((vx & 1) & q)
+ *   chroma vector = (vx / 2, vy / 2) truncated toward zero, then the same with cstride and chroma_off.
+ * Function index bit 0: horizontal half-pel, bit 1: vertical half-pel. */
+typedef struct ngb_mv_mb_plan {
+    uint32_t chroma_off, luma_off;     /* the macroblock's offsets in the reference planes */
+    uint32_t chroma_src, luma_src;     /* first source, relative to the plane base */
+    uint32_t chroma_extra, luma_extra; /* second source = first + stride + extra */
+    uint32_t chroma_fn, luma_fn;       /* 0..7 */
+} ngb_mv_mb_plan;
+void ngb_mv_mb_plan_of(int32_t row, int32_t col, int32_t cstride, int32_t lstride, int32_t vx, int32_t vy, uint32_t q,
+                       ngb_mv_mb_plan *out);
+
 #ifdef __cplusplus
 }
 #endif

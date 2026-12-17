@@ -15,15 +15,22 @@
 #ifndef NGB_MOVIE_KERNELS
 #define NGB_MOVIE_KERNELS 1
 #endif
+#ifndef NGB_MV_INLINE_HOOKS
+#define NGB_MV_INLINE_HOOKS 1
+#endif
 
 extern "C" ptrdiff_t g_xbox_mem_offset;
 
 namespace ngb::mv {
+
+Fast g_fast;
+
 namespace {
 
 constexpr const char* kNames[kKernelCount] = {"colour", "coeff_intra", "coeff_inter", "idct",
                                               "mc_intra", "mc_inter", "mc_bidir", "mc_hv", "mc_copy", "mc_h",
-                                              "mc_v"};
+                                              "mc_v", "mb_intra", "mb_inter", "mb_recon_intra", "mb_fwd", "mb_bwd",
+                                              "mb_bidir"};
 
 constexpr unsigned kSeconds = 4096;  // guest seconds tracked for the "active" ranges in the statistics
 
@@ -34,6 +41,7 @@ struct Stats {
     uint64_t why_n[4] = {};
     uint64_t diff_calls = 0, diff_full = 0, diff_mem = 0, diff_regs = 0, diff_outside = 0, diff_entries = 0;
     uint64_t diff_preempted = 0;  // the lifted run reached a checkpoint: other guest threads' entries count too
+    uint64_t diff_ext = 0;        // the rest of the register block (x87, SSE, MMX, frame bridges) differs: reported
 };
 
 struct Global {
@@ -43,6 +51,9 @@ struct Global {
     bool stats = false;
     uint32_t full_every = 0;
     uint32_t window = 0, ram = 0;
+    // Differential mode: inside the lifted run of an outer kernel's comparison, inner hooks decline (the outer
+    // kernel is compared against the plain lifted code, and the comparison's buffers are not shared).
+    unsigned lifted_depth = 0;
     Stats st[kKernelCount];
 };
 Global g;
@@ -82,11 +93,11 @@ void print_stats() {
         for (int w = 0; w < 4 && s.why[w]; ++w) std::fprintf(out, " declined_%s=%llu", s.why[w], (unsigned long long)s.why_n[w]);
         if (g.diff)
             std::fprintf(out, " diff: compared=%llu full_ram=%llu mem_mismatch=%llu reg_mismatch=%llu "
-                                 "outside_mismatch=%llu entry_mismatch=%llu preempted=%llu",
+                                 "outside_mismatch=%llu entry_mismatch=%llu preempted=%llu other_regs=%llu",
                          (unsigned long long)s.diff_calls, (unsigned long long)s.diff_full,
                          (unsigned long long)s.diff_mem, (unsigned long long)s.diff_regs,
                          (unsigned long long)s.diff_outside, (unsigned long long)s.diff_entries,
-                         (unsigned long long)s.diff_preempted);
+                         (unsigned long long)s.diff_preempted, (unsigned long long)s.diff_ext);
         std::fputc('\n', out);
     }
     std::fflush(out);
@@ -99,7 +110,8 @@ void init_slow() {
     const char* off = std::getenv("NGB_MV_OFF");
     for (unsigned k = 0; k < kKernelCount; ++k) {
         const bool group = (std::strncmp(kNames[k], "coeff_", 6) == 0 && list_has(off, "coeff")) ||
-                           (std::strncmp(kNames[k], "mc_", 3) == 0 && list_has(off, "mc"));
+                           (std::strncmp(kNames[k], "mc_", 3) == 0 && list_has(off, "mc")) ||
+                           (std::strncmp(kNames[k], "mb_", 3) == 0 && list_has(off, "mb"));
         g.on[k] = !off_all && !group && !list_has(off, kNames[k]);
     }
     const char* d = std::getenv("NGB_MV_DIFF");
@@ -164,6 +176,11 @@ bool enabled(Kernel k) {
     return k < kKernelCount && g.on[k];
 }
 
+uint32_t hook_va(const char* symbol) {
+    const ngb_hook_entry* h = find_hook(symbol);
+    return h ? h->va : 0;
+}
+
 void Call::charge_slow(uint32_t entries) {
     for (uint32_t i = 0; i < entries; ++i)
         if (--ngb_rt_entry_left <= 0) ngb_rt_entry_slow(0);
@@ -209,9 +226,23 @@ bool Call::data(const char* name, uint32_t& va) {
     return f;
 }
 
-int run(Kernel k, const char* symbol, bool (*fn)(Call&), int* reentry) {
+int run_slow(Kernel k, const char* symbol, bool (*fn)(Call&), int* reentry) {
     init_once();
-    if (*reentry || !g.on[k]) return 0;
+    // -DNGB_MV_INLINE_HOOKS=0 (local A/B builds) keeps every call on this path, as before the inline path.
+    if (NGB_MV_INLINE_HOOKS && !g_fast.ready && !g.diff && !g.stats && window()) {
+        // From now on hooks take the inline path (ngb_mv.hpp): the registers in place when the block allows it.
+        int stable = 0;
+        uint32_t* regs = ngb_rt_gpr_block(&stable);
+        if (regs && stable) {
+            for (unsigned i = 0; i < kKernelCount; ++i) g_fast.on[i] = g.on[i];
+            g_fast.base = host(0);
+            g_fast.window = g.window;
+            g_fast.ram = g.ram;
+            g_fast.gpr = regs;
+            g_fast.ready = true;
+        }
+    }
+    if (*reentry || !g.on[k] || g.lifted_depth) return 0;
     Stats& st = g.st[k];
     ++st.calls;
     if (kshim::Kernel* kp = (g.stats || g.diff) ? ngb_rt_kernel() : nullptr) {
@@ -258,14 +289,24 @@ int run(Kernel k, const char* symbol, bool (*fn)(Call&), int* reentry) {
         j.undo();
         if (full) std::memcpy(host(0), ram0.data(), win);
     }
+    // The whole register block the kernel leaves (its general registers over the entry block), for the report.
+    alignas(16) static unsigned char regsk[1024], regsl[1024];
+    const size_t rsz = ngb_rt_regs_size();
+    if (ok) {
+        ngb_rt_regs_load(regs0);
+        ngb_rt_gpr_set(gk);
+        ngb_rt_regs_save(regsk);
+    }
     ngb_rt_regs_load(regs0);
     *reentry = 1;
+    ++g.lifted_depth;
     ngb_rt_stats rs0, rs1;
     ngb_rt_get_stats(&rs0);
     const uint64_t e0 = ngb_rt_entry_count();
     h->fn();
     const uint64_t lifted_entries = ngb_rt_entry_count() - e0;
     ngb_rt_get_stats(&rs1);
+    --g.lifted_depth;
     // A checkpoint inside the lifted run may switch guest threads, whose entries then count as well: such a call
     // is not an entry mismatch (counted apart; memory and registers are still compared).
     const bool preempted = rs1.entry_checkpoints != rs0.entry_checkpoints;
@@ -287,6 +328,17 @@ int run(Kernel k, const char* symbol, bool (*fn)(Call&), int* reentry) {
     }
     uint32_t gl[8];
     ngb_rt_gpr_get(gl);
+    ngb_rt_regs_save(regsl);
+    if (std::memcmp(regsk, regsl, rsz) != 0) {
+        // Reported apart (three lines per kernel): the eight general registers are the gate, the rest of the block
+        // (frame bridges, x87, SSE, MMX) is informative.
+        if (st.diff_ext++ < 3) {
+            size_t o = 0;
+            while (o < rsz && regsk[o] == regsl[o]) ++o;
+            std::fprintf(stderr, "[mv-diff] %s call %llu: register block differs from byte %zu (kernel %02x, lifted %02x)\n",
+                         kNames[k], (unsigned long long)st.diff_calls, o, regsk[o], regsl[o]);
+        }
+    }
     // Registers: all eight (the callers are compiled code, but the kernels match the scratch registers too).
     bool regs_bad = false;
     for (int i = 0; i < 8; ++i) regs_bad |= gl[i] != gk[i];

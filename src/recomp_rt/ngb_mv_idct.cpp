@@ -199,6 +199,6 @@ bool idct_try(Call& c) {
 }  // namespace
 
 extern "C" int ngb_mv_idct_hook(void) {
-    return ngb::mv::run(ngb::mv::kIdct, "MovieIdct", idct_try, &s_reentry);
+    return ngb::mv::run<idct_try>(ngb::mv::kIdct, "MovieIdct", &s_reentry);
 }
 #endif

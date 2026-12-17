@@ -155,6 +155,25 @@ void ngb_rt_gpr_set(const uint32_t in[8])
     g_eax = in[0]; g_ecx = in[1]; g_edx = in[2]; g_esp = in[3];
     g_ebx = in[4]; g_esi = in[5]; g_edi = in[6]; g_ebp = in[7];
 }
+/* The eight general registers in place, for callers that would otherwise copy them in and out around every call
+ * (the movie kernels' hooks, ngb_mv.hpp): a pointer to eax when the block holds them contiguously in the order above
+ * (else 0). *stable is 1 when the block is a plain global (NGB_GLOBAL_REGS), so the pointer may be kept. */
+uint32_t *ngb_rt_gpr_block(int *stable)
+{
+    uint32_t *b = &g_eax;
+    const int ok = &g_ecx == b + 1 && &g_edx == b + 2 && &g_esp == b + 3 && &g_ebx == b + 4 && &g_esi == b + 5 &&
+                   &g_edi == b + 6 && &g_ebp == b + 7;
+    if (stable) *stable = NGB_GLOBAL_REGS ? 1 : 0;
+    return ok ? b : 0;
+}
+uint32_t ngb_rt_fp_control_word(void)
+{
+#ifdef g_fp_control_word
+    return g_fp_control_word;
+#else
+    return 0x037Fu; /* a register block without an x87 control word: the reset default */
+#endif
+}
 uint32_t ngb_rt_fs_base(void)
 {
 #ifdef g_fs_base

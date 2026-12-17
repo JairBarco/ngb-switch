@@ -122,7 +122,9 @@ the guest clock the same function entries the lifted path would pass (100 ns eac
 timing and the scheduler's preemption points do not move.
 
 Switches: `-DNGB_MOVIE_KERNELS=0` (build) compiles every hook to decline; `NGB_MOVIE_KERNELS=off` (environment)
-forces the lifted path for all, `NGB_MV_OFF=colour,...` for some; `NGB_MV_STATS=1` prints per-kernel counters.
+forces the lifted path for all, `NGB_MV_OFF=colour,...` for some (groups `coeff`, `mc`, `mb`); `NGB_MV_STATS=1` prints
+per-kernel counters. `-DNGB_MV_INLINE_HOOKS=0` (build, local A/B) keeps every hooked call on the out-of-line path of
+#164 (section 6.2).
 
 Gates, per kernel (ADR 0037):
 - **G1** `tests/recomp_rt/test_mv.cpp` (`make -C src/recomp_rt test-mv`; NEON bodies on the arm64 CI job, the
@@ -145,6 +147,7 @@ reaches (a 300 s scripted new game reads no other movie file; U: they use the sa
 | Coefficient decode, intra and non-intra blocks (`ngb_mv_coeffs`) | 9,700 synthetic blocks (both kinds, escapes, invalid streams), 0 failures | 4,764,078 intra + 13,119,603 non-intra, 0 mismatches (plus sampled full-RAM compares) | with colour: 557 / 557, WAV equal | with colour: 1,147 / 1,147, WAV equal |
 | Motion compensation and block reconstruction (`ngb_mv_mc`: intra and inter reconstruction, bidirectional, full-pel copy, half-pel h, v, hv) | 4,000 synthetic macroblocks and predictions (full-range clamp indices, coded masks, both averages), 0 failures | 33,593,010 real calls over 7 functions, 0 mismatches | all kernels: 557 / 557, WAV equal | all kernels: 1,147 / 1,147, WAV equal |
 | IDCT (`ngb_mv_idct`) | 10,000 synthetic blocks (AAN-like and random constants, saturation, out of int32 range, NaN, round half to even), 0 failures | 16,159,656 real calls, 0 mismatches | with the above: 557 / 557, WAV equal | with the above: 1,147 / 1,147, WAV equal |
+| Macroblock level (`ngb_mv_mb`: intra and non-intra coefficients with the IDCT stage and its DC fill; intra reconstruction with its destinations; forward, backward and bidirectional prediction with reconstruction), section 6.2 | 6,000 synthetic macroblocks (both kinds, DC predictor chains, coded patterns), 20,000 DC roundings, 20,000 prediction plans against ISO/IEC 11172-2 2.4.4, 6,000 reconstructions with clamp-shaped and altered tables, 0 failures | 1,323,429 (intro) + 6,338,818 (opening) real calls over 6 functions, 0 mismatches (memory, the eight general registers, entries; 285 + 1,289 full-RAM compares) | all kernels: 557 / 557, WAV equal | all kernels: 1,147 / 1,147, WAV equal |
 
 The G3 rows compare each stage's kernels on (the earlier stages on too) against all of them off, on one binary.
 The coefficient kernels keep what the game's code leaves in its own argument slots and in the block structure's
@@ -164,28 +167,69 @@ over the window / 480 frames (16 s at 30 fps); the A57 estimate is the E-core fi
 | + IDCT | 8.21 G | 3.19, 10.49x | 16.1, 2.07x | 53.2, **0.63x** |
 | + motion compensation (all four kernels) | 6.45 G | 2.63, 12.73x | 12.9, 2.58x | 42.6, **0.78x** |
 | all four, after the IDCT PR's runtime changes (a second off/on pair, same session) | 6.18 G | | 2.28x faster than off | **about 0.82x** (E) |
+| macroblock level (section 6.2; another session: lifted 15.38 G, block level 6.22 G) | 4.43 to 4.70 G | | 8.7 to 8.9, 3.74 to 3.82x | 28.8 to 29.4, **1.13 to 1.16x** |
+
+The E-core's clock moves with the host's load (one binary gave 1.05 to 2 GHz between sessions), and so do its cycles
+a little (memory stalls cost fewer cycles at a lower clock): compare rows within one session. In the session of the
+last row, the cycle ratio against the lifted build (3.36x) applied to the lifted row above gives about **1.2x** on
+the A57 estimate; the measured E-core time gives 1.13 to 1.16x.
+
+New Game opening cinematic, guest 13 to 108 s (95 s, 2,850 movie frames at 30 fps), same method:
+
+| Build | Cycles (E-core) | E-core ms/frame, RTF | A57 estimate ms/frame, RTF |
+|---|---:|---:|---:|
+| Lifted (kernels off) | 59.69 G | 18.2, 1.83x | 60.1, **0.56x** |
+| Block-level kernels (`NGB_MV_OFF=mb`) | 26.89 G | 8.4, 3.96x | 27.8, **1.20x** |
+| Macroblock level (two runs) | 21.61 to 21.93 G | 6.1 to 6.9, 4.80 to 5.43x | 20.2 to 22.9, **1.45 to 1.65x** |
 
 The profile after #157 (section 3) is not section 2's: coefficient decode 29.6 %, motion compensation 26.8 %, IDCT
 23.4 %, colour conversion 15.5 % (E-core sample of the A3 build). The order of the kernels follows ADR 0037 and
 section 2 (colour first: smallest, it carries the shared host side); the rest go by the current profile.
 
-### 6.1 Where the movie stands, and what limits it
+### 6.1 Where the movie stood after the four kernels (#164)
 
-With all four kernels the intro decodes at about 2.3 to 2.6x real time on the M1 E-core, **about 0.8x on the A57
-estimate** (H for the host, E for the console): short of 1.0x. The New Game opening cinematic uses the same seven
-MC paths and both coefficient kernels; its call mix is heavier in non-intra blocks (13 M of 18 M coefficient calls).
-An E-core profile of the all-kernels build (6 s inside the window) shows where the rest goes:
-- the kernels' own work, about a third (coefficient decode, IDCT, colour conversion);
-- **per-call cost, about a third**: about 11 M hooked calls in the intro's 18 s and 59 M in the opening cinematic (one per 8x8 block and stage: decode,
-  IDCT, prediction, reconstruction), each paying the hook wrapper, the register block copy in and out, the
-  argument checks and the entry charge;
-- the lifted per-macroblock glue that calls the kernels (block clears, the six-block loops, the per-block IDCT and
-  DC fill loop), and the rest of the guest thread (audio decode, scheduler).
+With the four block-level kernels the intro decoded at about 2.3 to 2.6x real time on the M1 E-core, **about 0.8x on
+the A57 estimate**. An E-core profile put a third of the time in the kernels' own work, a third in per-call cost
+(about 11 M hooked calls in the intro, 59 M in the opening cinematic: one per 8x8 block and stage, each paying the
+hook wrapper, the register copies, the argument checks and the entry charge), and the rest in the lifted
+per-macroblock glue around the kernels. Section 6.2 takes the first two steps that profile suggested.
 
-Next steps, ranked: (1) hooks one level up, per macroblock (the six-block IDCT loop with its DC-only fill, the intra
-and inter macroblock functions), so one call does six blocks with one argument check; (2) a cheaper hook entry
-(registers passed in place of the block copy); (3) splitting the frame's colour conversion across a second host core
-(ADR 0037 allows it; about 3 %).
+### 6.2 Macroblock-level hooks and a cheaper hook entry
+
+**Hooks one level up.** Six of the player's per-macroblock functions are hooked (`src/recomp_rt/ngb_mv_mb.cpp`;
+local notes in our own words, bindings in the local `hooks.json` and `data.json`). Each does in one call what the
+lifted function does through 6 to 16 calls of the block-level stages, and leaves the same guest memory, the same
+eight general registers (the published frame pointer included) and the same function-entry charge:
+- intra macroblock: clear the six float blocks, decode six intra blocks (DC predictors chained per component), the
+  flag bytes, then the IDCT stage (IDCT, or every sample = the DC rounded half away from zero for a DC-only block);
+- non-intra macroblock: the coded blocks, the stage mask, the IDCT stage on the coded blocks;
+- intra reconstruction with the macroblock's six destinations;
+- forward, backward and bidirectional reconstruction: the player's six-prediction plan (full- and half-pel parts of
+  the luma vector, the chroma vector halved toward zero, the prediction function from the player's own table, read
+  at run time), the prediction job's fields as the last prediction leaves them, the destinations, the reconstruction.
+
+Each checks the player's function pointers against the bound ones and checks ranges once per set of pointer values
+(memoised); per call only the stream, the reference areas and the destinations are checked. Anything else declines
+before a write and the lifted function runs, reaching the block-level hooks as before. In the intro the macroblock
+hooks replace all block-level calls: **1.32 M hooked calls instead of 10.2 M** (6.3 M instead of about 59 M in the
+opening cinematic).
+
+The reconstructions also take a NEON path when the game's clamp table has the plain clamp shape over -256..511
+(compared on every call) and a row's indices lie in that range; other rows and tables take the lookups.
+
+**Cheaper hook entry (generic, every movie hook).** The common case of `ngb::mv::run` is now inline: one flag test,
+the kernel inlined (a template argument instead of a function pointer), and the guest's eight general registers read
+and written in place in the register block (`ngb_rt_gpr_block`) instead of copied in and out through two calls. The
+first call, the differential mode and the statistics keep the out-of-line path. At block level (10.2 M calls in the
+intro) it saves 1.1 G of 15.7 G instructions and 4 to 9 % of the cycles (A/B with `-DNGB_MV_INLINE_HOOKS=0`, same
+session); at macroblock level the difference is within noise (1.3 M calls).
+
+**What limits it now.** An E-core profile of the macroblock build (intro, 2 s inside the movie) is the kernels' own
+work: intra coefficient decode 23 %, the IDCT 15 %, intra reconstruction 11 % (before its NEON path), colour
+conversion 8 %, macroblock assembly and checks about 10 %; the lifted player code (slice and macroblock header
+parsing, motion vectors) and the hook entries are a few percent each. Further gains are inside the kernels: a faster
+VLC decode (two codes per table step), the IDCT on two blocks at a time, and (ADR 0037) splitting the colour
+conversion of a frame across a second host core.
 
 **Multithreaded decode** cannot go further: the player is one guest thread that decodes, predicts and
 reconstructs block by block in stream order, and all guest code runs on one host thread (ADR 0017). Slice or frame
