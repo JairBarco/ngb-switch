@@ -47,6 +47,15 @@ jobs:
         run: ${{ matrix.cxx }} --version
       - name: Build and run the device tests
         run: make -C src/devices test CXX=${{ matrix.cxx }}
+  devices-tsan:
+    # ADR 0033 (PERF-10): the NV2A pusher tests under ThreadSanitizer. Pending tests pass until the async pusher lands.
+    name: devices x86_64 clang tsan (nv2a pusher)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Build and run the pusher tests under TSan
+        run: make -C src/devices tsan CXX=clang++
   devices-cmake:
     name: devices cmake (ctest)
     runs-on: ubuntu-24.04-arm
@@ -56,5 +65,5 @@ jobs:
       - name: Configure, build and run the device tests with ctest
         run: |
           cmake -S . -B build-cmake -DCMAKE_BUILD_TYPE=Debug
-          cmake --build build-cmake -j "$(nproc)" --target devices_test devices_pfifo_test devices_real_test devices_kshim_test devices_usb_test
+          cmake --build build-cmake -j "$(nproc)" --target devices_test devices_pfifo_test devices_real_test devices_kshim_test devices_usb_test devices_pusher_async_test
           ctest --test-dir build-cmake -R '^devices' --output-on-failure

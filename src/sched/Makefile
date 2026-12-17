@@ -16,7 +16,7 @@ T := ../../tests/sched
 LIB_SRC := fiber.cpp scheduler.cpp trace.cpp ngb_sched_c.cpp scenarios.cpp
 LIB_HDR := $(wildcard *.hpp) ngb_sched.h
 LIB_OBJ := $(patsubst %.cpp,$(BUILD)/obj/%.o,$(LIB_SRC))
-TESTS := test_sched_core test_sched_waits test_sched_determinism test_sched_trace
+TESTS := test_sched_core test_sched_waits test_sched_determinism test_sched_trace test_sched_device_wait
 
 all: $(addprefix $(BUILD)/,$(TESTS)) $(BUILD)/ngb-sched-trace
 

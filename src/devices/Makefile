@@ -1,6 +1,8 @@
 # Host build and tests for the Xbox MMIO device models on the ADR 0018 bus (NV2A, APU, AC97). No Switch toolchain.
 #   make -C src/devices test     build and run the tests under ASan + UBSan
 #   make -C src/devices SAN=     same without sanitizers
+#   make -C src/devices tsan     the NV2A pusher tests under ThreadSanitizer (ADR 0033: required for the async pusher)
+#   make -C src/devices bench    NV2A push-buffer parse cost per gameplay-shaped frame, -O2 (ADR 0033 host proxy)
 # test_devices_real takes real CPU faults on arm64 Linux/macOS and reports a skip elsewhere. test_devices_kshim links
 # the kernel shim to check the device table (MmMapIoSpace). Design: docs/architecture/RENDERER.md section 18.
 CXX ?= c++
@@ -25,7 +27,10 @@ KHDR := $(wildcard $(K)/*.hpp) $(K)/sched_iface.h $(K)/exports.def $(P)/path_map
 OBJ := $(patsubst %.cpp,$(BUILD)/obj/dev_%.o,$(DEV_SRC)) $(patsubst %.cpp,$(BUILD)/obj/mem_%.o,$(MEM_SRC)) \
        $(patsubst %.cpp,$(BUILD)/obj/plat_%.o,$(PLAT_SRC))
 KOBJ := $(patsubst %.cpp,$(BUILD)/obj/kshim_%.o,$(KSHIM_SRC)) $(BUILD)/obj/path_map.o
-TESTS := test_devices test_devices_pfifo test_devices_real test_devices_kshim test_devices_usb test_apu_audio
+TESTS := test_devices test_devices_pfifo test_devices_real test_devices_kshim test_devices_usb test_apu_audio \
+         test_devices_pusher_async
+# Threaded tests TSan checks (the real-fault test is left out: TSan and the SIGSEGV handler do not mix).
+TSAN_TESTS := test_devices_pfifo test_devices_pusher_async
 
 all: $(addprefix $(BUILD)/,$(TESTS))
 
@@ -60,7 +65,18 @@ $(BUILD)/test_%: $(T)/test_%.cpp $(BUILD)/libngbdev.a $(T)/../platform/check.hpp
 test: all
 	@set -e; for t in $(TESTS); do "$(CURDIR)/$(BUILD)/$$t"; done
 
+tsan:
+	$(MAKE) --no-print-directory BUILD=build/tsan SAN="-fsanitize=thread" $(addprefix build/tsan/,$(TSAN_TESTS))
+	@set -e; for t in $(TSAN_TESTS); do TSAN_OPTIONS="halt_on_error=1:$$TSAN_OPTIONS" "$(CURDIR)/build/tsan/$$t"; done
+
+bench:
+	$(MAKE) --no-print-directory BUILD=build/bench SAN= CXXFLAGS="-std=c++17 -O2 -g -Wall -Wextra -Werror" \
+		build/bench/libngbdev.a
+	$(CXX) -std=c++17 -O2 -g -Wall -Wextra -Werror $(INC) $(T)/bench_nv2a_pusher.cpp build/bench/libngbdev.a \
+		-o build/bench/bench_nv2a_pusher $(LDLIBS)
+	"$(CURDIR)/build/bench/bench_nv2a_pusher"
+
 clean:
 	rm -rf $(BUILD)
 
-.PHONY: all test clean
+.PHONY: all test tsan bench clean
