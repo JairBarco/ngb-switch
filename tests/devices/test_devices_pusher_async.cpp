@@ -244,6 +244,23 @@ TEST(pusher_mode_from_env_defaults_to_sync) {
     CHECK(g.n.pusher_mode() == PusherMode::Sync);  // a new model is synchronous until set_pusher() says otherwise
 }
 
+// The pattern object's SET_COLOR0 lands in PGRAPH PATT_COLOR0, in both modes: the title polls it as a progress marker, and
+// with the async pusher a wait on it is taken while GET lags PUT (found on the host gameplay A/B, docs/perf/FRAME_BUDGET.md).
+TEST(pattern_set_color0_stores_patt_color0_in_both_modes) {
+    for (bool async : {false, true}) {
+        Rig g;
+        if (async) g.n.set_pusher(async_opts());
+        constexpr uint32_t kObjPat = 0x20200, kHandlePat = 0x63;
+        g.w(kPramin + kObjPat, kPattern);
+        g.ramht(kHandlePat, kObjPat, 1);
+        g.push({hdr(2, M_SET_OBJECT, 1), kHandlePat, hdr(2, PAT_SET_COLOR0, 1), 0xA5A50001});
+        g.put();
+        CHECK(g.n.wait_quiescent(kSec));
+        CHECK(g.r(PGRAPH_PATT_COLOR0) == 0xA5A50001);
+        CHECK(g.hash.n == 2);
+    }
+}
+
 TEST(async_trace_hash_equals_sync) {
     Rig g;
     g.n.set_pusher(async_opts());

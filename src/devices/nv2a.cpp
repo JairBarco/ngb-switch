@@ -513,6 +513,12 @@ bool Nv2a::pgraph_method(uint32_t subch, uint32_t method, uint32_t param, bool) 
     }
     for (uint32_t i = 0; i < 5; ++i) gr(PGRAPH_CTX_SWITCH1 + 4 * i) = gr(PGRAPH_CTX_CACHE1 + 0x20 * i + 4 * subch);
     const uint32_t cls = gr(PGRAPH_CTX_SWITCH1) & 0xFF;
+    // NV04_PATTERN SET_COLOR0 stores its parameter in PGRAPH PATT_COLOR0 (xemu pgraph.c, (1)). The title writes a progress
+    // marker this way (one per semaphore release in gameplay) and polls the register through MMIO. Without the store
+    // the register reads 0 and a wait for the marker ends only if the pusher position happens to line up: it never
+    // mattered while the parse was synchronous (the wait was never taken), but with the async pusher the guest can see
+    // GET lag PUT, take that wait, and spin forever. Guest-visible counts of the synchronous gameplay run are unchanged.
+    if (cls == kPattern && method == PAT_SET_COLOR0) gr(PGRAPH_PATT_COLOR0) = param;
     if (cls != kKelvin) return true;
     uint32_t& surf = gr(PGRAPH_SURFACE);
     switch (method) {

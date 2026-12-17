@@ -92,6 +92,7 @@ constexpr uint32_t PGRAPH_TRAPPED_DATA_LOW = kPgraph + 0x708;
 constexpr uint32_t PGRAPH_COLORCLEARVALUE = kPgraph + 0x186C;
 constexpr uint32_t PGRAPH_ZSTENCILCLEARVALUE = kPgraph + 0x1A88;
 constexpr uint32_t PGRAPH_SURFACE = kPgraph + 0x710;
+constexpr uint32_t PGRAPH_PATT_COLOR0 = kPgraph + 0xB10;  // NV04 pattern colour 0 (xemu nv2a_regs.h NV_PGRAPH_PATT_COLOR0, (1))
 constexpr uint32_t PGRAPH_INCREMENT = kPgraph + 0x71C;
 constexpr uint32_t PGRAPH_FIFO = kPgraph + 0x720;
 constexpr uint32_t PGRAPH_SEMAPHOREOFFSET = kPgraph + 0x19A0;
@@ -146,6 +147,8 @@ constexpr uint32_t M_SEMAPHORE_ACQUIRE = 0x0068;
 constexpr uint32_t M_SEMAPHORE_RELEASE = 0x006C;
 
 // Kelvin (class 0x97) methods the stub PGRAPH acts on (nv2a_regs.h).
+constexpr uint32_t kPattern = 0x44;        // NV04 pattern; SET_COLOR0 (0x310) is the one method the stub PGRAPH acts on
+constexpr uint32_t PAT_SET_COLOR0 = 0x0310;
 constexpr uint32_t kKelvin = 0x97;
 constexpr uint32_t K_NO_OPERATION = 0x0100;
 constexpr uint32_t K_WAIT_FOR_IDLE = 0x0110;
