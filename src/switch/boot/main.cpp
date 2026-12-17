@@ -38,6 +38,7 @@
 #include "boot_scene.hpp"
 #include "clock_backend.hpp"
 #include "clock_crash_guard.hpp"
+#include "crash_context.hpp"
 #include "diag_log.hpp"
 #include "display_stack.hpp"
 #include "game_frames.hpp"
@@ -152,6 +153,8 @@ struct BootJob {
 
 void boot_thread_main(void* arg) {
     BootJob* j = static_cast<BootJob*>(arg);
+    u64 tid = 0;
+    if (R_SUCCEEDED(svcGetThreadId(&tid, CUR_THREAD_HANDLE))) platform::crash_context().guest_tid.store(tid);
     j->rc = ngb_boot_runtime_init(j->argv0.c_str(), j->status, sizeof j->status);
     j->done.store(true, std::memory_order_release);
 }
@@ -373,6 +376,8 @@ boot::GameFrames* start_renderer(sw::DisplayStack& display, const std::function<
     o.on_render_thread = [] {
         pin_current_thread(platform::ThreadRole::Render);
         g_render_thread.store(threadGetCurHandle(), std::memory_order_release);   // CPU time for the frame-time readout
+        u64 tid = 0;
+        if (R_SUCCEEDED(svcGetThreadId(&tid, CUR_THREAD_HANDLE))) platform::crash_context().render_tid.store(tid);
     };
     o.target_budget = target_budget;
     o.texture_budget = texture_budget;   // MEM-7: enforced by the texture cache
@@ -430,8 +435,15 @@ int main(int argc, char** argv) {
     }
     // boot-ui.log: append mode, one handle (boot_progress.cpp) for the milestones and the boot stages, each line
     // flushed and fsynced, so a hang can be read from the SD card. MilestoneLog keeps stdout and the debug output.
+    platform::crash_context_set_build(version);
+    {
+        u64 tid = 0;
+        if (R_SUCCEEDED(svcGetThreadId(&tid, CUR_THREAD_HANDLE))) platform::crash_context().main_tid.store(tid);
+    }
     sw::MilestoneLog ml;
-    boot_progress_open_log((root + "/boot-ui.log").c_str());
+    // The NRO's folder first, the documented absolute path as the fallback (INSTALL.txt); the status goes to the diag
+    // log below, so a card without boot-ui.log still says why.
+    boot_progress_open_log((root + "/boot-ui.log").c_str(), (std::string(platform::kFallbackRoot) + "/boot-ui.log").c_str());
     boot_progress_set_stall_probe(&stall_probe);
     boot_progress_set(BootStage::Start, version);
     boot_progress_start_watchdog();
@@ -461,6 +473,8 @@ int main(int argc, char** argv) {
     platform::FrameStatsTable frame_stats;
     auto diag_note = [&](const std::string& s) { diag_log.append(s); };
     milestone("DIAG_LOG", diag_name.empty() ? "unavailable" : "logs/" + diag_name);
+    diag_log.append("BOOT_UI_LOG " + boot_progress_log_status());
+    diag_log.flush();
 
     // Core layout (R-05): this (main, presenter) thread goes on its core now; the render thread pins itself on its
     // first method, the boot thread is created on its core below.

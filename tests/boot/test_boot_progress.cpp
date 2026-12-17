@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Boot progress and stall watchdog of the game NRO (src/switch/boot/boot_progress.h): stage lines, tick rate limit,
 // stall detection and re-logging, resume, terminal stages, append-mode log. Fake clock, temporary file, no game data.
+#include <unistd.h>
+
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -39,16 +41,19 @@ size_t count(const std::string& s, const std::string& what) {
 
 int main() {
     char tmpl[] = "/tmp/ngb_boot_progress_XXXXXX";
-    const int fd = mkstemp(tmpl);
-    CHECK(fd >= 0);
-    const std::string path = tmpl;
+    CHECK(mkdtemp(tmpl) != nullptr);
+    const std::string dir = tmpl;
+    const std::string path = dir + "/boot-ui.log";
     {
         std::FILE* f = std::fopen(path.c_str(), "w");
         std::fputs("previous run\n", f);
         std::fclose(f);
     }
     boot_progress_test_reset(&fake_clock);
-    boot_progress_open_log(path.c_str());
+    // The first path cannot be written (no such folder): the fallback is used and the status says both.
+    CHECK(boot_progress_open_log((dir + "/missing/boot-ui.log").c_str(), path.c_str()));
+    CHECK(boot_progress_log_status().find("failed path=" + dir + "/missing/boot-ui.log errno=") == 0);
+    CHECK(boot_progress_log_status().find("ok path=" + path) != std::string::npos);
     boot_progress_set_stall_probe(&probe);
 
     boot_progress_set(BootStage::Start, "v0.9.0-test");
@@ -70,9 +75,16 @@ int main() {
     p = boot_progress_get();
     CHECK(std::strcmp(p.detail, "files opened 4") == 0);
     CHECK(p.last_progress_ms == g_now && p.stage == BootStage::Graphics);
+    CHECK(slurp(path).find("TICK") == std::string::npos);   // ticks wait for the watchdog thread
+    boot_progress_flush_ticks();
     g_now += 1000;
     boot_progress_tick("files opened 5");
-    boot_progress_log_line("NGB_HELLO AUDIO ok");
+    boot_progress_log_line("NGB_HELLO AUDIO ok");   // writes the pending tick first
+    p = boot_progress_get();
+    CHECK(std::strcmp(p.last_lines[0], "TICK t=350 files opened 0") == 0);
+    CHECK(std::strstr(p.last_lines[1], "files opened 5 (+4)") != nullptr);
+    CHECK(std::strcmp(p.last_lines[2], "NGB_HELLO AUDIO ok") == 0);
+    CHECK(slurp(dir + "/boot-stage.txt") == "Graphics t=250 opening the display\n");
 
     // Stall: nothing for 9.9 s is not a stall; 10 s is, logged once with the probe, again after 10 s more.
     const uint64_t quiet_from = g_now;
@@ -107,7 +119,7 @@ int main() {
     boot_progress_stop();
 
     const std::string log = slurp(path);
-    CHECK(log.rfind("previous run\n----\n", 0) == 0);   // append mode, then the separator
+    CHECK(log.rfind("previous run\n----\nLOG OK path=" + path + "\n", 0) == 0);   // append mode, separator, self-test
     CHECK(log.find("STAGE Start t=0 v0.9.0-test\n") != std::string::npos);
     CHECK(log.find("STAGE Graphics t=250 opening the display\n") != std::string::npos);
     CHECK(count(log, "TICK ") == 3);   // files 0, files 5 (+4 suppressed), guest threads 3
@@ -120,6 +132,7 @@ int main() {
     CHECK(count(log, "  scheduler: t1 waits on 1 object\n  io reads=3\n") == 2);
     CHECK(log.find("RESUME Graphics after 21 s: guest threads 3\n") != std::string::npos);
     CHECK(log.find("STAGE Done ") != std::string::npos);
+    CHECK(slurp(dir + "/boot-stage.txt").rfind("Done t=", 0) == 0);
 
     // The real watchdog thread starts and stops cleanly.
     boot_progress_test_reset(nullptr);
@@ -129,6 +142,8 @@ int main() {
     boot_progress_stop();
 
     std::remove(path.c_str());
+    std::remove((dir + "/boot-stage.txt").c_str());
+    rmdir(dir.c_str());
     if (failures) return 1;
     std::printf("test_boot_progress: ok\n");
     return 0;

@@ -5,7 +5,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-#include <atomic>
+#include <cerrno>
 #include <chrono>
 #include <condition_variable>
 #include <cstdio>
@@ -22,15 +22,18 @@ uint64_t steady_ms() {
 }
 
 struct State {
-    std::mutex mu;   // everything below, the file included
+    std::mutex mu;   // everything below, the files included
     uint64_t (*clock)() = &steady_ms;
     bool started = false;
     BootStage stage = BootStage::Start;
     uint64_t boot_start = 0, stage_start = 0, last_progress = 0;
     uint64_t last_tick_log = 0, ticks_unlogged = 0;
+    char tick_pending[192] = {};   // a TICK line waiting for the watchdog ("" = none)
     uint64_t last_stall_log = 0;   // 0: no STALL logged since the last progress
     char detail[96] = {};
-    FILE* f = nullptr;
+    char last[3][96] = {};         // newest log lines, oldest first
+    std::string path, stage_path, status = "not opened";
+    bool log_ok = false;
     BootStallProbe probe = nullptr;
 
     std::mutex wd_mu;   // watchdog thread lifetime
@@ -55,14 +58,25 @@ void ensure_started(State& s, uint64_t now) {
     s.boot_start = s.stage_start = s.last_progress = now;
 }
 
-// Caller holds mu. One line to the file; sync = fsync after the flush (stages, stalls, milestones).
-void write_line(State& s, const char* line, bool sync) {
-    if (!s.f) return;
-    std::fputs(line, s.f);
-    const size_t n = std::strlen(line);
-    if (!n || line[n - 1] != '\n') std::fputc('\n', s.f);
-    std::fflush(s.f);
-    if (sync) ::fsync(fileno(s.f));
+// Appends `text` (one or more lines) to `path`: open, write, flush, fsync, close. Returns errno, 0 on success.
+int append_durable(const std::string& path, const std::string& text, const char* mode = "ab") {
+    std::FILE* f = std::fopen(path.c_str(), mode);
+    if (!f) return errno ? errno : EIO;
+    const bool w = std::fwrite(text.data(), 1, text.size(), f) == text.size();
+    const int e = w ? 0 : (errno ? errno : EIO);
+    std::fflush(f);
+    ::fsync(fileno(f));
+    std::fclose(f);
+    return e;
+}
+
+// Caller holds mu. One line to boot-ui.log (durable) and to the screen's last-lines ring.
+void write_line(State& s, const char* line) {
+    std::string l = line ? line : "";
+    while (!l.empty() && l.back() == '\n') l.pop_back();
+    std::memmove(s.last[0], s.last[1], sizeof s.last[0] * 2);
+    std::snprintf(s.last[2], sizeof s.last[2], "%s", l.c_str());
+    if (s.log_ok) append_durable(s.path, l + "\n");
 }
 
 // Caller holds mu: progress after a logged stall says how long it lasted.
@@ -71,10 +85,17 @@ void note_progress(State& s, uint64_t now, const char* what) {
         char b[192];
         std::snprintf(b, sizeof b, "RESUME %s after %llu s: %s", boot_stage_name(s.stage),
                       (unsigned long long)((now - s.last_progress) / 1000), what ? what : "");
-        write_line(s, b, true);
+        write_line(s, b);
         s.last_stall_log = 0;
     }
     s.last_progress = now;
+}
+
+// Caller holds mu.
+void flush_tick(State& s) {
+    if (!s.tick_pending[0]) return;
+    write_line(s, s.tick_pending);
+    s.tick_pending[0] = 0;
 }
 
 }  // namespace
@@ -106,6 +127,7 @@ void boot_progress_set(BootStage stage, const char* detail) {
     std::lock_guard<std::mutex> g(s.mu);
     const uint64_t now = s.clock();
     ensure_started(s, now);
+    flush_tick(s);   // keep the order: the sub-progress of the stage before comes first
     note_progress(s, now, detail);
     s.stage = stage;
     s.stage_start = now;
@@ -113,7 +135,8 @@ void boot_progress_set(BootStage stage, const char* detail) {
     char b[192];
     std::snprintf(b, sizeof b, "STAGE %s t=%llu %s", boot_stage_name(stage), (unsigned long long)(now - s.boot_start),
                   detail ? detail : "");
-    write_line(s, b, true);
+    write_line(s, b);
+    if (s.log_ok && !s.stage_path.empty()) append_durable(s.stage_path, std::string(b + 6) + "\n", "wb");
 }
 
 BootProgress boot_progress_get() {
@@ -128,6 +151,7 @@ BootProgress boot_progress_get() {
     p.last_progress_ms = s.last_progress;
     std::memcpy(p.detail, s.detail, sizeof p.detail);
     p.stalled = !terminal(s.stage) && now - s.last_progress >= kBootStallMs;
+    std::memcpy(p.last_lines, s.last, sizeof p.last_lines);
     return p;
 }
 
@@ -138,41 +162,70 @@ void boot_progress_tick(const char* what) {
     ensure_started(s, now);
     note_progress(s, now, what);
     copy_detail(s, what);
-    if (s.last_tick_log && now - s.last_tick_log < 1000) {
+    if (s.tick_pending[0] || (s.last_tick_log && now - s.last_tick_log < 1000)) {
         ++s.ticks_unlogged;
         return;
     }
-    char b[192];
-    if (s.ticks_unlogged)
-        std::snprintf(b, sizeof b, "TICK t=%llu %s (+%llu)", (unsigned long long)(now - s.boot_start), what ? what : "",
-                      (unsigned long long)s.ticks_unlogged);
-    else
-        std::snprintf(b, sizeof b, "TICK t=%llu %s", (unsigned long long)(now - s.boot_start), what ? what : "");
+    std::snprintf(s.tick_pending, sizeof s.tick_pending, "TICK t=%llu %s", (unsigned long long)(now - s.boot_start),
+                  what ? what : "");
+    if (s.ticks_unlogged) {
+        const size_t n = std::strlen(s.tick_pending);
+        std::snprintf(s.tick_pending + n, sizeof s.tick_pending - n, " (+%llu)", (unsigned long long)s.ticks_unlogged);
+    }
     s.last_tick_log = now;
     s.ticks_unlogged = 0;
-    write_line(s, b, false);
 }
 
-void boot_progress_open_log(const char* path) {
+void boot_progress_flush_ticks() {
     State& s = st();
     std::lock_guard<std::mutex> g(s.mu);
-    if (s.f) std::fclose(s.f);
-    s.f = nullptr;
-    if (!path) return;
-    struct stat sb;
-    if (::stat(path, &sb) == 0 && sb.st_size > (512 << 10)) {
-        const std::string old = std::string(path) + ".old";
-        std::remove(old.c_str());
-        std::rename(path, old.c_str());
+    flush_tick(s);
+}
+
+bool boot_progress_open_log(const char* path, const char* fallback) {
+    State& s = st();
+    std::lock_guard<std::mutex> g(s.mu);
+    s.log_ok = false;
+    s.status = "not opened";
+    for (const char* p : {path, fallback}) {
+        if (!p || !*p) continue;
+        struct stat sb;
+        if (::stat(p, &sb) == 0 && sb.st_size > (512 << 10)) {
+            const std::string old = std::string(p) + ".old";
+            std::remove(old.c_str());
+            std::rename(p, old.c_str());
+        }
+        const int e = append_durable(p, std::string("----\nLOG OK path=") + p + "\n");
+        if (e) {
+            char b[256];
+            std::snprintf(b, sizeof b, "%sfailed path=%s errno=%d (%s)", s.status == "not opened" ? "" : (s.status + "; ").c_str(),
+                          p, e, std::strerror(e));
+            s.status = b;
+            continue;
+        }
+        s.path = p;
+        const size_t slash = s.path.find_last_of('/');
+        s.stage_path = slash == std::string::npos ? std::string("boot-stage.txt") : s.path.substr(0, slash + 1) + "boot-stage.txt";
+        s.log_ok = true;
+        s.status = (s.status == "not opened" ? std::string() : s.status + "; ") + "ok path=" + s.path;
+        std::memmove(s.last[0], s.last[1], sizeof s.last[0] * 2);
+        std::snprintf(s.last[2], sizeof s.last[2], "LOG OK path=%s", p);
+        return true;
     }
-    s.f = std::fopen(path, "a");
-    write_line(s, "----", true);
+    return false;
+}
+
+std::string boot_progress_log_status() {
+    State& s = st();
+    std::lock_guard<std::mutex> g(s.mu);
+    return s.status;
 }
 
 void boot_progress_log_line(const char* line) {
     State& s = st();
     std::lock_guard<std::mutex> g(s.mu);
-    write_line(s, line ? line : "", true);
+    flush_tick(s);
+    write_line(s, line ? line : "");
 }
 
 void boot_progress_set_stall_probe(BootStallProbe p) {
@@ -186,6 +239,7 @@ void boot_progress_watchdog_poll() {
     BootStallProbe probe;
     {
         std::lock_guard<std::mutex> g(s.mu);
+        flush_tick(s);
         const uint64_t now = s.clock();
         if (!s.started || terminal(s.stage)) return;
         const uint64_t quiet = now - s.last_progress;
@@ -195,26 +249,21 @@ void boot_progress_watchdog_poll() {
         char b[192];
         std::snprintf(b, sizeof b, "STALL %s %llu s, last: %s", boot_stage_name(s.stage),
                       (unsigned long long)(quiet / 1000), s.detail);
-        write_line(s, b, true);   // on the card before the probe runs (it reads racy guest state)
+        write_line(s, b);   // on the card before the probe runs (it reads racy guest state)
         probe = s.probe;
     }
     if (!probe) return;
     const std::string snap = probe();
-    std::lock_guard<std::mutex> g(s.mu);
-    if (!s.f) return;
+    std::string out;
     size_t a = 0;
     while (a < snap.size()) {
         size_t e = snap.find('\n', a);
         if (e == std::string::npos) e = snap.size();
-        if (e > a) {
-            std::fputs("  ", s.f);
-            std::fwrite(snap.data() + a, 1, e - a, s.f);
-            std::fputc('\n', s.f);
-        }
+        if (e > a) out += "  " + snap.substr(a, e - a) + "\n";
         a = e + 1;
     }
-    std::fflush(s.f);
-    ::fsync(fileno(s.f));
+    std::lock_guard<std::mutex> g(s.mu);
+    if (s.log_ok && !out.empty()) append_durable(s.path, out);
 }
 
 void boot_progress_start_watchdog() {
@@ -243,8 +292,7 @@ void boot_progress_stop() {
     s.wd_cv.notify_all();
     if (s.wd.joinable()) s.wd.join();
     std::lock_guard<std::mutex> g(s.mu);
-    if (s.f) std::fclose(s.f);
-    s.f = nullptr;
+    flush_tick(s);
 }
 
 void boot_progress_test_reset(uint64_t (*clock_ms)()) {
@@ -256,6 +304,12 @@ void boot_progress_test_reset(uint64_t (*clock_ms)()) {
     s.stage = BootStage::Start;
     s.boot_start = s.stage_start = s.last_progress = 0;
     s.last_tick_log = s.ticks_unlogged = s.last_stall_log = 0;
+    s.tick_pending[0] = 0;
     s.detail[0] = 0;
+    std::memset(s.last, 0, sizeof s.last);
+    s.path.clear();
+    s.stage_path.clear();
+    s.status = "not opened";
+    s.log_ok = false;
     s.probe = nullptr;
 }
