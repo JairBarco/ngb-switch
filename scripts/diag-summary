@@ -1,0 +1,229 @@
+#!/usr/bin/env python3
+"""One-screen summary of console diagnostics logs (logs/diag-NNN.txt), standard library only.
+
+    python3 -I scripts/diag-summary logs/diag-007.txt [more.txt ...]
+
+Reads the format written by src/platform/diag_log (BUILD, SYSTEM, MEM_BUDGET, RENDERER, "== tag t=.. ==" blocks with
+MEM / GPU / IO / FRAMES lines, CRASH, EXIT) and the boot-ui.log style lines that also land in a report (STAGE, STALL,
+WAIT, RELAUNCH, SETUP_DONE, EXIT, movie kernel lines). Unknown lines are ignored, so it keeps working when the log
+grows. Counters only: nothing here reads game data. Exit code 0, or 2 when a file cannot be read."""
+import re
+import sys
+
+BLOCK_RE = re.compile(r"^==\s*(\S+)\s+t=(\d+)s\s+dock=(\S+)\s+preset=(\S+)\s+overclock=(\S+)\s*==")
+KV_RE = re.compile(r"([A-Za-z_][\w.<>=-]*?)=(\S+)")
+SUB_RE = re.compile(r"\b([a-z_]+)=([\d.]+)/([\d.]+)\b")
+CRASH_RE = re.compile(r"^CRASH\s+(?P<body>.*?)(?:\s+at\s+(?P<pckind>host pc|unknown pc)(?:\s+0x(?P<pc>[0-9a-fA-F]+))?)?"
+                      r"(?:\s+after\s+(?P<secs>[\d.]+)s)?\s*$")
+MOVIE_RE = re.compile(r"movie[ _-]?kernels?\b[^\n]*?\b(on|off|enabled|disabled|true|false|1|0)\b", re.I)
+WAIT_RE = re.compile(r"^(?:\[[^\]]*\]\s*)?WAIT\b")
+HEAP_KEYS = ("heap", "textures", "targets", "rings", "guest_window", "code", "zpack", "audio", "stacks")
+
+
+def num(s, default=0.0):
+    try:
+        return float(s)
+    except (TypeError, ValueError):
+        return default
+
+
+def kv(line):
+    return {k: v for k, v in KV_RE.findall(line)}
+
+
+class Run:
+    def __init__(self, name):
+        self.name = name
+        self.build = None
+        self.system = {}
+        self.budget = None
+        self.renderer = None
+        self.frames = {}        # (preset, dock) -> last (cumulative) counters
+        self.mem_peaks = {}     # sub -> max peak MiB over the whole run
+        self.mem_total_peak = 0.0
+        self.used_peak = 0.0
+        self.gpu = {}           # max of each GPU counter
+        self.gpu_budget = None
+        self.io = None
+        self.stalls = []
+        self.waits = []
+        self.crash = None
+        self.exit = None
+        self.relaunch = []
+        self.movie = None
+        self.blocks = 0
+        self.last_t = 0
+        self.events = []
+        self.stages = []
+
+
+def parse(name, text):
+    r = Run(name)
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line:
+            continue
+        # boot-ui.log lines may carry a "[ 12.3s]" or "12345 ms" prefix: look at the first keyword after it
+        body = re.sub(r"^\[[^\]]*\]\s*", "", line)
+        m = BLOCK_RE.match(body)
+        if m:
+            r.blocks += 1
+            r.last_t = int(m.group(2))
+            continue
+        word = body.split(None, 1)[0] if body else ""
+        rest = body[len(word):].strip()
+        if word == "BUILD":
+            r.build = rest
+        elif word == "SYSTEM":
+            r.system = kv(rest)
+        elif word == "MEM_BUDGET":
+            r.budget = rest
+        elif word == "RENDERER":
+            r.renderer = rest
+        elif word == "MEM":
+            for sub, cur, peak in SUB_RE.findall(rest):
+                r.mem_peaks[sub] = max(r.mem_peaks.get(sub, 0.0), num(peak))
+            d = kv(rest)
+            r.mem_total_peak = max(r.mem_total_peak, num(d.get("total_peak_mib")))
+            r.used_peak = max(r.used_peak, num(d.get("used_peak_mib")))
+        elif word == "GPU":
+            d = kv(rest)
+            for k in ("tex_mb", "tex_peak_mb", "tex_evicted", "device_peak_mb", "hit_rate"):
+                if k in d:
+                    r.gpu[k] = max(r.gpu.get(k, 0.0), num(d[k]))
+            if "tex_budget_mb" in d:
+                r.gpu_budget = num(d["tex_budget_mb"])
+        elif word == "IO":
+            r.io = rest
+        elif word == "FRAMES":
+            d = kv(rest)
+            if "preset" in d and "n" in d:
+                r.frames[(d["preset"], d.get("mode", "?"))] = d
+        elif word == "CRASH":
+            r.crash = line
+        elif word == "EXIT":
+            r.exit = rest
+            if "first-boot" in rest or "setup" in rest.lower():
+                r.relaunch.append(line)
+        elif word == "EVENT":
+            r.events.append(rest)
+        elif word == "STALL":
+            r.stalls.append(rest)
+        elif WAIT_RE.match(body):
+            r.waits.append(re.sub(r"^WAIT\s*", "", body))
+        elif word in ("RELAUNCH", "RELAUNCH_SKIPPED", "SETUP_DONE"):
+            r.relaunch.append("%s %s" % (word, rest))
+        elif word == "STAGE":
+            r.stages.append(rest)
+        if r.movie is None:
+            mm = MOVIE_RE.search(body)
+            if mm and ("movie" in body.lower()):
+                r.movie = mm.group(1).lower() in ("on", "enabled", "true", "1")
+    return r
+
+
+def fnum(d, k):
+    return "%.2f" % num(d.get(k)) if k in d else "-"
+
+
+def crash_detail(line):
+    """Fields of a CRASH line: reason, fault class, module base, pc/lr offsets, seconds (missing ones are None)."""
+    m = CRASH_RE.match(line)
+    body = m.group("body") if m else line[6:]
+    out = {"reason": body, "class": None, "module": None, "pc": None, "lr": None, "secs": None, "pckind": None}
+    if m:
+        out["secs"] = m.group("secs")
+        out["pckind"] = m.group("pckind")
+    c = re.match(r"^(.*?)\s*\(desc 0x[0-9a-fA-F]+\)\s*(.*?)(?:\s+esr\b|\s+addr\b|$)", body)
+    if c:
+        out["reason"] = c.group(1)
+        out["class"] = c.group(2).strip() or None
+    for key, pat in (("module", r"\bmodule\s+0x([0-9a-fA-F]+)"), ("pc", r"\bpc\+0x([0-9a-fA-F]+)"),
+                     ("lr", r"\(lr\+0x([0-9a-fA-F]+)\)")):
+        mm = re.search(pat, body)
+        if mm:
+            out[key] = "0x" + mm.group(1)
+    if out["pc"] is None and m and m.group("pc"):
+        out["pc"] = "0x" + m.group("pc")
+    am = re.search(r"\b(read|write)\b", body)
+    if am and out["class"] and am.group(1) not in out["class"]:
+        out["class"] += " " + am.group(1)
+    return out
+
+
+def render(r):
+    out = []
+    p = out.append
+    s = r.system
+    p("=== %s ===" % r.name)
+    p("build %s | firmware %s | launch %s | dock %s | preset %s | overclock %s | relaunch %s" % (
+        r.build or "?", s.get("firmware", "?"), s.get("launch", "?"), s.get("dock", "?"), s.get("preset", "?"),
+        s.get("overclock", "?"), s.get("relaunch", "?")))
+    p("renderer %s" % (r.renderer or "not logged") + ("" if r.movie is None else
+      " | movie kernels %s" % ("ON" if r.movie else "OFF")) + (" | movie kernels not logged" if r.movie is None else ""))
+    if r.frames:
+        p("frame times (ms) by preset and dock    n        mean   p95    p99    max")
+        for (preset, dock), d in sorted(r.frames.items()):
+            p("  %-12s %-9s %12s %8s %6s %6s %7s" % (preset, dock, d.get("n", "-"), fnum(d, "mean"), fnum(d, "p95"),
+                                                       fnum(d, "p99"), fnum(d, "max")))
+    else:
+        p("frame times: none logged")
+    peaks = ["%s %.0f" % (k, r.mem_peaks[k]) for k in HEAP_KEYS if k in r.mem_peaks]
+    p("memory peaks MiB: %s%s" % (", ".join(peaks) or "none", " | total %.0f" % r.mem_total_peak if r.mem_total_peak else ""))
+    if r.used_peak:
+        p("  process used peak %.0f MiB" % r.used_peak)
+    if r.gpu or r.gpu_budget is not None:
+        g = r.gpu
+        line = "GPU textures: peak %.1f MB" % g.get("tex_peak_mb", 0.0)
+        if r.gpu_budget:
+            line += " of budget %.1f MB (%.0f%%)" % (r.gpu_budget, 100.0 * g.get("tex_peak_mb", 0.0) / r.gpu_budget)
+            if g.get("tex_peak_mb", 0.0) > r.gpu_budget:
+                line += " OVER BUDGET"
+        line += ", device peak %.1f MB, evicted %d" % (g.get("device_peak_mb", 0.0), int(g.get("tex_evicted", 0)))
+        p(line)
+    if r.budget:
+        p("memory budget: %s" % r.budget[:150])
+    for e in r.events:
+        p("event: %s" % e[:150])
+    if r.io:
+        p("io: %s" % r.io[:150])
+    p("stalls: %d%s" % (len(r.stalls), "" if not r.stalls else " (last: %s)" % r.stalls[-1][:110]))
+    p("WAIT lines: %d%s" % (len(r.waits), "" if not r.waits else " (last: %s)" % r.waits[-1][:110]))
+    if r.relaunch:
+        p("first-boot / relaunch: %s" % "; ".join(x[:80] for x in r.relaunch[:3]))
+    else:
+        p("first-boot / relaunch: none")
+    if r.crash:
+        c = crash_detail(r.crash)
+        p("CRASH: %s | class %s | module %s | pc %s | lr %s | after %ss" % (
+            c["reason"][:70], c["class"] or "?", c["module"] or "?", c["pc"] or "?", c["lr"] or "?", c["secs"] or "?"))
+        if c["pc"] and c["module"]:
+            p("  symbolize: addr2line -e <ngb-switch.elf of this build> %s %s" % (c["pc"], c["lr"] or ""))
+    else:
+        p("CRASH: none")
+    p("end: %s | blocks %d, last t=%ds" % (("EXIT " + r.exit) if r.exit else "no EXIT line (killed or still running)",
+                                         r.blocks, r.last_t))
+    return "\n".join(out)
+
+
+def main(argv):
+    if not argv or argv[0] in ("-h", "--help"):
+        print(__doc__)
+        return 0 if argv else 2
+    rc = 0
+    for i, path in enumerate(argv):
+        try:
+            with open(path, "r", encoding="utf-8", errors="replace") as fh:
+                text = fh.read()
+        except OSError as e:
+            print("diag-summary: cannot read %s: %s" % (path, e), file=sys.stderr)
+            rc = 2
+            continue
+        if i:
+            print()
+        print(render(parse(path, text)))
+    return rc
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

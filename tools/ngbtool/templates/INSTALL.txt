@@ -35,6 +35,8 @@ Step 2. Copy to the SD card
        rsync -rtv --exclude '.DS_Store' "<this folder>/switch-sd/" /Volumes/<CARD>/
        dot_clean /Volumes/<CARD> ; sync ; diskutil eject /Volumes/<CARD>
      Windows: copy the switch folder from switch-sd onto the card's root and choose to merge and replace files.
+     Zip instead: if you were given ngb-switch-<version>.zip, unzip it at the ROOT of the card, so the card gets
+     /switch/ngb-switch/... (on macOS: cd /Volumes/<CARD> && unzip -o /path/to/ngb-switch-<version>.zip, not a Finder drag).
   d. Eject the card safely and put it back in the Switch.
 
 Updating later: copy only the new switch-sd/switch/ngb-switch/ngb-switch.nro to /switch/ngb-switch/ on the card. Copying all of switch-sd/ again
@@ -44,6 +46,9 @@ Step 3. Launch (application mode)
 ---------------------------------
   a. On the HOME menu, hold R while you open any game (not an album, not a system applet).
   b. The homebrew menu opens in application mode (full memory). Pick "ngb-switch".
+  c. FIRST launch on a fresh card only: the game sets itself up, then the screen says "First-time setup finished: start
+     Ninja Gaiden Black again" and the program exits to the homebrew menu. That is expected, not an error: start
+     ngb-switch again (same way, application mode). From then on it goes straight to the game.
   Do NOT open the homebrew menu from the Album: that is applet mode and does not leave enough memory (the boot screen
   says so). How your Switch runs homebrew is your own responsibility and is not covered here.
 
@@ -66,7 +71,7 @@ it is still loading, give it time. The first start can take a while.
 If a step stops making progress for 10 seconds the full boot screen appears by itself (steps, progress bar, elapsed time
 and the last log lines). You can also see it any time: hold Y while the game starts, or set show_boot_details = true in
 settings.toml (boot_text_after_s sets the 8 seconds). The screen disappears the moment the game draws its first picture.
-Press + at any time, also during the black screen, to quit back to the homebrew menu. Quitting during the boot is
+Hold Y while the game starts for the boot details. Press + at any time, also during the black screen, to quit back to the homebrew menu. Quitting during the boot is
 safe: it stops the game, puts the console clocks back and writes "EXIT user + during <step>" to boot-ui.log.
 If it stays on one step for more than 60 seconds, press + and send boot-ui.log (see "How to report").
 
@@ -81,6 +86,9 @@ Step 4. Controls and the settings menu
     switch   Nintendo labels (Switch A/B/X/Y act as the same-named Xbox buttons)
     classic  Xbox positions, triggers on L/R and Black/White on ZL/ZR
     custom   your own swap table ([controls] in settings.toml)
+  Overclock is Off by default; leave it Off unless you are asked to test it (Settings menu, heat and battery warning).
+  skip_intro (settings.toml, [general]) is off by default: the notice screens and intro movie play in full; set it to
+  true to have them skipped for you.
   Also in the menu: stick dead zones, rumble strength, camera sensitivity and Y inversion.
 
   Graphics presets, separate for docked (TV) and handheld: Performance, Balanced (default), Quality, Enhanced. The
@@ -99,7 +107,8 @@ Step 5. Where things are on the card
   /switch/ngb-switch/cache/          shader and scratch cache, safe to delete
   /switch/ngb-switch/logs/           diag-NNN.txt: one file per run (the last 5 runs are kept), see "How to report"
   /switch/ngb-switch/boot-ui.log     start-up milestones (safe to share)
-  /switch/ngb-switch/boot.log        detailed boot log (local only: it can name game files)
+  /switch/ngb-switch/boot-stage.txt  one line: the boot stage reached (safe to share)
+  /switch/ngb-switch/boot.log        detailed boot log (names of files only, no game data; it can name game files)
 
 Step 6. Test it and report problems
 -----------------------------------
@@ -107,7 +116,8 @@ Follow TEST-CHECKLIST.txt in this folder, then see "How to report" below.
 
 How to report
 -------------
-Send these (they hold counters and timings only, no game data, no personal data):
+Send these four, all in /switch/ngb-switch/ on the card (counters, timings and file names only, no game data):
+  boot-ui.log, boot-stage.txt, boot.log and logs/diag-NNN.txt (details below).
   /switch/ngb-switch/logs/diag-NNN.txt   the run's diagnostics; send the newest one, plus the one before it after a crash.
         What it shows: the build, firmware, application or applet mode, dock state, graphics preset and overclock
         profile at the start; the memory budget; every 60 seconds and at exit the memory peaks (heap, GPU, texture
@@ -115,9 +125,10 @@ Send these (they hold counters and timings only, no game data, no personal data)
         docked/handheld (n, mean, p95, p99, max and how many frames fell in each band: under 16.7, 20, 25, 33.3, 40,
         50 ms and 50 ms or more). A line starting with CRASH says why the run ended and after how many seconds.
         Files named diag-NNN.old.txt are the older half of a run that went past 1 MiB; send those too.
+  /switch/ngb-switch/boot-stage.txt, boot.log   the stage reached, and the detailed boot log: send them with boot-ui.log.
   /switch/ngb-switch/boot-ui.log         start-up milestones (what started, in what order, and where it stopped). Send it
         whenever the boot screen stays on one step for more than 60 seconds, and say which step it was.
 Also send: a photo of the screen if something looked wrong, whether you were docked or handheld, which preset, and the NRO
 sha256 above.
-Never share boot.log (it can name game files), saves/ (your save games), game/ (your disc files), the .nro, or this folder.
+NEVER send saves/ (your save games), game/ (your disc files), the .nro, or this folder.
 These instructions are for 0.9.0-rc4 and later (rc3 showed a splash and a step list from the start; rc2 and earlier had a different boot screen and + worked only after the boot); the rc1 build wrote only boot-ui.log.
