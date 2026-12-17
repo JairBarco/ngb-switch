@@ -9,6 +9,7 @@ Line format: `ID | title | owner agent | model | branch/PR | blocker`. Check PR 
 3. Q-01 push-buffer parse off the guest thread | perf-engineer | opus spec, sonnet impl
 
 ## Console package
+- PKG-6 | annotation guard + package smoke run (root cause of the rc1 SIGBUS: built without NGB_ANNOTATIONS_ROOT); rc2 must be built with the set and pass `--smoke` | in PR
 - rc1 (v0.9.0-rc1, build 9c23d206, NRO sha256 8274a8c7...) is in the founder's ISO folder, tree layout, verified (`--verify --deep --dry-run`). Do not change it. rc2 goes to a scratch dir until the founder confirms rc1 is on the card.
 
 ## Backlog
@@ -44,6 +45,7 @@ Line format: `ID | title | owner agent | model | branch/PR | blocker`. Check PR 
 - E-02 | Local test package + installer | build-ci-engineer | opus | draft PR #82 | end of project
 
 ## Done
+- D-PKG-6 | `ngb install`/`package`/switch-build refuse without an annotation set; `package --verify --smoke` (default after install) | PR (see DECISIONS_LOG PKG-6)
 - D-2026-12-16 | #100 #103 #112 #113 #114 #115 #116 #118 #119 #120 #121 #122 #123 #124 merged; rc1 package delivered
 - D-107 | Memory budget: per-subsystem caps, lazy guest-window commit (ADR 0030 item n) | PR #107 merged 2026-12-16
 - D-82 | Console test package and installer | PR #82 merged 2026-12-16

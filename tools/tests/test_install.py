@@ -153,6 +153,12 @@ class ConsolePackage(unittest.TestCase):
 
     def test_package_cli_with_env_dir(self):
         work = os.path.join(self.tmp, "work")
+        ann = os.path.join(self.tmp, "ann", "synthetic-1")
+        os.makedirs(ann)
+        with open(os.path.join(ann, "functions.json"), "w") as fh:
+            fh.write("[]")
+        with open(os.path.join(work, "state.json"), "w") as fh:
+            json.dump({"schema": build.STATE_SCHEMA, "stages": {"lint-annotations": {"outputs": {"set": ann}}}}, fh)
         env = dict(os.environ, NGB_PACKAGE_DIR=self.pdir, NGB_CACHE=self.cache)
         out = io.StringIO()
         with unittest.mock.patch.dict(os.environ, env, clear=True), contextlib.redirect_stdout(out):
@@ -202,6 +208,12 @@ class Install(unittest.TestCase):
         os.chmod(self.wrapper, os.stat(self.wrapper).st_mode | stat.S_IXUSR)
         self.count = os.path.join(self.tmp, "builds.txt")
         self.pdir = os.path.join(self.tmp, "package")
+        self.ann = os.path.join(self.tmp, "annotations")
+        os.makedirs(os.path.join(self.ann, "synthetic-1"))
+        with open(os.path.join(self.ann, "synthetic-1", "functions.json"), "w") as fh:
+            fh.write('[{"va": "0x00011000", "name": "entry", "source": "manual"}]')
+        with open(os.path.join(self.ann, "synthetic-1", "target.json"), "w") as fh:
+            fh.write('{"region": "NTSC-U", "version": "v1", "sha256_row": "TODO"}')
 
     def tearDown(self):
         shutil.rmtree(self.tmp)
@@ -209,7 +221,7 @@ class Install(unittest.TestCase):
     def opts(self, **kw):
         base = dict(input=os.path.join(self.tmp, "disc.iso"), out=os.path.join(self.tmp, "work"), hashes=self.hashes,
                     lock=self.lock, cache=os.path.join(self.tmp, "cache"), accept_unknown=True, vulkan=False,
-                    annotations_root=os.path.join(self.tmp, "annotations"), switch_src=self.src,
+                    annotations_root=os.path.join(self.tmp, "annotations"), annotation_set="synthetic-1", switch_src=self.src,
                     env={"NGB_LOCAL": os.path.join(self.tmp, "local"), "NGB_TOOLKIT_PYTHON": sys.executable,
                          "NGB_SWITCH_TOOLCHAIN": "wrapper", "NGB_SWITCH_BUILD_WRAPPER": self.wrapper,
                          "FAKE_COUNT": self.count, "PATH": os.environ.get("PATH", "")})
@@ -219,7 +231,7 @@ class Install(unittest.TestCase):
     def run_install(self, compress=False, **kw):
         out = io.StringIO()
         with unittest.mock.patch.dict(os.environ, {"FAKE_COUNT": self.count}):
-            code = install.run(self.opts(**kw), self.pdir, compress=compress, out=out)
+            code = install.run(self.opts(**kw), self.pdir, compress=compress, out=out, smoke_seconds=0)
         return code, out.getvalue()
 
     def test_install_end_to_end_then_reuses_the_build(self):

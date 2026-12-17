@@ -17,7 +17,7 @@ import os
 import sys
 from typing import Optional
 
-from . import __version__, build, package, paths
+from . import __version__, annotations, build, package, paths, smoke
 from . import forwarder as forwarder_mod
 
 ENV_PACKAGE_DIR = "NGB_PACKAGE_DIR"
@@ -26,6 +26,28 @@ ENV_PACKAGE_DIR = "NGB_PACKAGE_DIR"
 def package_dir_from(arg: Optional[str], env=None) -> Optional[str]:
     env = os.environ if env is None else env
     return arg or env.get(ENV_PACKAGE_DIR) or None
+
+
+def annotation_provenance(state: dict):
+    """(annotation set record, lift record) for MANIFEST.json from a build state's `stages`; names and hashes only.
+    Raises AnnotationsRequired when the build did not use a (still present, unchanged) annotation set: there is no
+    escape for a console package (PKG-6)."""
+    lint = state.get("lint-annotations", {}).get("outputs", {})
+    d = lint.get("set")
+    if not d:
+        raise annotations.AnnotationsRequired(annotations.guard_message(
+            None, "this build ran without an annotation set for the input (the console package rc1 failure)"))
+    ann = annotations.describe(d)
+    recorded = lint.get("annotation_sha256")
+    if recorded and recorded != ann["sha256"]:
+        raise annotations.AnnotationsRequired(annotations.guard_message(
+            d, "the annotation set changed after the lift was built (hash differs); rebuild"))
+    gen = build.lift_dir(state)
+    sw = state.get("switch-build", {}).get("outputs", {})
+    lift = None
+    if gen and os.path.isdir(gen):
+        lift = {"dir": os.path.basename(os.path.normpath(gen)), "sha256": sw.get("gen_sha256") or smoke.tree_sha256(gen)}
+    return ann, lift
 
 
 def write_package(out: str, package_dir: str, compress: bool, nro: Optional[str] = None,
@@ -40,6 +62,7 @@ def write_package(out: str, package_dir: str, compress: bool, nro: Optional[str]
         game = game_files or state.get("extract", {}).get("outputs", {}).get("game_files") or os.path.join(out, "game_files")
         nro = nro or state.get("switch-build", {}).get("outputs", {}).get("nro") or os.path.join(out, "build", package.NRO_NAME)
         v = state.get("verify", {}).get("outputs", {})
+        ann, lift = annotation_provenance(state)
         fwd = None
         if forwarder:
             fwd = forwarder_mod.build(cache or paths.default_cache_dir(env), prod_keys, nsp_icon, env=env,
@@ -55,7 +78,11 @@ def write_package(out: str, package_dir: str, compress: bool, nro: Optional[str]
                         "toolchain": state.get("switch-build", {}).get("outputs", {}).get("toolchain"),
                         "toolchain_image": state.get("switch-build", {}).get("outputs", {}).get("toolchain_image"),
                         "toolchain_image_id": state.get("switch-build", {}).get("outputs", {}).get("toolchain_image_id"),
+                        "annotation_set": ann, "lift": lift,
                         "ngbtool": __version__})
+    except annotations.AnnotationsRequired as e:
+        say("refused: %s" % e)
+        return build.EXIT_REFUSED
     except paths.OutsideRepoError as e:
         say("refused: %s" % e)
         return build.EXIT_REFUSED
@@ -78,7 +105,8 @@ def write_package(out: str, package_dir: str, compress: bool, nro: Optional[str]
 
 
 def run(opts: build.Options, package_dir: str, compress: bool, out=None, forwarder: bool = False,
-        prod_keys: Optional[str] = None, nsp_icon: Optional[str] = None, zpack_version: Optional[int] = None) -> int:
+        prod_keys: Optional[str] = None, nsp_icon: Optional[str] = None, zpack_version: Optional[int] = None,
+        smoke_seconds: Optional[int] = smoke.DEFAULT_SECONDS) -> int:
     """verify -> extract -> ... -> switch-build (resumable, cached), then the console package."""
     out = out or sys.stdout
 
@@ -99,6 +127,11 @@ def run(opts: build.Options, package_dir: str, compress: bool, out=None, forward
     code = build.run(opts, out=out)
     if code != build.EXIT_OK:
         return code
-    return write_package(opts.out, package_dir, compress, nro=opts.nro, offline=opts.offline, cache=opts.cache,
+    code = write_package(opts.out, package_dir, compress, nro=opts.nro, offline=opts.offline, cache=opts.cache,
                          env=opts.env, say=say, forwarder=forwarder, prod_keys=prod_keys, nsp_icon=nsp_icon,
                          zpack_version=zpack_version)
+    if code != build.EXIT_OK or not smoke_seconds:
+        return code
+    say("smoke run (ngb install runs it by default; --no-smoke skips it, never for a package you will use):")
+    rc = smoke.run_smoke(package_dir, opts.out, smoke_seconds, cache_dir=opts.cache, env=opts.env, say=say)
+    return build.EXIT_OK if rc == 0 else build.EXIT_FAILED

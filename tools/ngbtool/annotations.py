@@ -364,3 +364,38 @@ def digest(set_dir: Optional[str]) -> str:
                 with open(p, "rb") as fh:
                     h.update(fh.read())
     return h.hexdigest()
+
+
+# ---- the annotation guard (PKG-6) --------------------------------------------------------------------------------
+# The console package rc1 was built without NGB_ANNOTATIONS_ROOT: lint-annotations only printed "no annotation set",
+# the lift ran on the toolkit's own discovery and crashed with SIGBUS 0.26 s after boot. A game NRO or a console
+# package is therefore only produced when an annotation set applies to the input.
+
+class AnnotationsRequired(Exception):
+    """No (non-empty) annotation set applies to the input."""
+
+
+def guard_message(set_dir: Optional[str], why: str) -> str:
+    return ("%s. A game NRO or console package built without the annotation set for this input does not boot (the "
+            "lift crashes with SIGBUS shortly after start). Point NGB_ANNOTATIONS_ROOT at the folder that holds the "
+            "set%s (docs/FINAL_BUILD.md section 4: export NGB_ANNOTATIONS_ROOT=\"$HOME/ngb-local/annotations\"). "
+            "Developers working on the synthetic lift can pass --allow-no-annotations to `ngb build`; "
+            "it is never accepted for a console package." % (why, " (%s)" % set_dir if set_dir else ""))
+
+
+def set_files(set_dir: Optional[str]) -> List[str]:
+    """The annotation files of a set (names only), sorted; [] when the folder is missing or has none."""
+    if not set_dir or not os.path.isdir(set_dir):
+        return []
+    return sorted(f for f in os.listdir(set_dir) if f in FILES and os.path.isfile(os.path.join(set_dir, f)))
+
+
+def describe(set_dir: Optional[str]) -> Dict[str, Any]:
+    """Name, file names and content hash of an annotation set (never its contents). Raises AnnotationsRequired when
+    the set is missing or has no annotation file."""
+    files = set_files(set_dir)
+    if not files:
+        raise AnnotationsRequired(guard_message(
+            set_dir, "no annotation set applies to this input" if not set_dir or not os.path.isdir(set_dir)
+            else "the annotation set %s is empty (none of %s)" % (set_dir, ", ".join(FILES))))
+    return {"name": os.path.basename(os.path.normpath(set_dir)), "files": files, "sha256": digest(set_dir)}

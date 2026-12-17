@@ -8,7 +8,7 @@ import sys
 from typing import List, Optional
 
 from . import (annotations, bind_imports, build, doctor, fetch, icallsites, inputs, install, ioprefetch, known_hashes,
-               package, paths, pkgverify, profile, xbe, xiso)
+               package, paths, pkgverify, profile, smoke, xbe, xiso)
 
 REPO_ROOT = paths.REPO_ROOT
 DEFAULT_HASHES = os.path.join(REPO_ROOT, "docs", "known-hashes.md")
@@ -207,7 +207,9 @@ def _build_opts(a) -> "build.Options":
                          source=a.source, cache=a.cache,
                          offline=a.offline or os.environ.get("NGB_OFFLINE") == "1", archive=a.archive,
                          game_files_mode=getattr(a, "game_files", "copy"),
-                         zpack_version=getattr(a, "zpack_version", None), nro=a.nro, vulkan=a.vulkan, icon=getattr(a, "icon", None))
+                         zpack_version=getattr(a, "zpack_version", None), nro=a.nro, vulkan=a.vulkan, icon=getattr(a, "icon", None),
+                         allow_no_annotations=getattr(a, "allow_no_annotations", False),
+                         annotation_set=getattr(a, "annotation_set", None))
 
 
 def cmd_build(a) -> int:
@@ -220,7 +222,8 @@ def cmd_install(a) -> int:
         print("error: --package-dir (or NGB_PACKAGE_DIR) is required: a folder outside any repository", file=sys.stderr)
         return build.EXIT_USAGE
     return install.run(_build_opts(a), pdir, compress=not a.no_compress, forwarder=a.forwarder, prod_keys=a.prod_keys,
-                       nsp_icon=a.nsp_icon, zpack_version=getattr(a, "zpack_version", None))
+                       nsp_icon=a.nsp_icon, zpack_version=getattr(a, "zpack_version", None),
+                       smoke_seconds=0 if a.no_smoke else a.smoke_seconds)
 
 
 def cmd_package(a) -> int:
@@ -230,7 +233,14 @@ def cmd_package(a) -> int:
         if not pdir:
             print("error: --verify needs --package-dir (or NGB_PACKAGE_DIR)", file=sys.stderr)
             return build.EXIT_USAGE
-        return pkgverify.run(pdir, deep=a.deep, dry=a.dry_run, cache_dir=a.cache)
+        code = pkgverify.run(pdir, deep=a.deep, dry=a.dry_run, cache_dir=a.cache)
+        if code == 0 and a.smoke:
+            rc = smoke.run_smoke(pdir, out, a.smoke_seconds, cache_dir=a.cache)
+            return {0: 0, 1: 1}.get(rc, 2)
+        return code
+    if a.smoke:
+        print("error: --smoke applies to --verify", file=sys.stderr)
+        return build.EXIT_USAGE
     if a.deep or a.dry_run:
         print("error: --deep and --dry-run apply to --verify", file=sys.stderr)
         return build.EXIT_USAGE
@@ -324,6 +334,8 @@ def build_parser() -> argparse.ArgumentParser:
         s.add_argument("--accept-unknown", "--unverified-input", dest="accept_unknown", action="store_true",
                        help="continue with an XBE that is not in docs/known-hashes.md, at your own risk")
         s.add_argument("--force", action="store_true", help="re-run every stage")
+        s.add_argument("--annotation-set", help="annotation set folder name under $NGB_ANNOTATIONS_ROOT when the "
+                                                "input is not in docs/known-hashes.md (default: from the match)")
         if stages:
             s.add_argument("--from", dest="from_stage", choices=build.STAGE_NAMES, help="re-run from this stage")
             s.add_argument("--until", choices=build.STAGE_NAMES, help="stop after this stage")
@@ -357,6 +369,10 @@ def build_parser() -> argparse.ArgumentParser:
     add_build_args(s, stages=False)
     s.add_argument("--package-dir", help="where the console package goes (default: $NGB_PACKAGE_DIR)")
     s.add_argument("--no-compress", action="store_true", help="copy the game files as they are (no zpack)")
+    s.add_argument("--no-smoke", action="store_true",
+                   help="skip the smoke run after packaging (default: run it, `package --verify --smoke`)")
+    s.add_argument("--smoke-seconds", type=int, default=smoke.DEFAULT_SECONDS,
+                   help="guest seconds of the smoke run (default: %(default)s)")
     s.add_argument("--zpack-version", type=int, choices=package.ZPACK_VERSIONS, default=None,
                    help="zpack container version written by --game-files compress (default: %d; 2 = reference "
                         "blocks that name blocks of other files, ADR 0034, needs an NRO with the v2 reader)"
@@ -382,6 +398,9 @@ def build_parser() -> argparse.ArgumentParser:
                    help="zpack container version written by --game-files compress (default: %d; 2 = reference "
                         "blocks that name blocks of other files, ADR 0034, needs an NRO with the v2 reader)"
                         % package.ZPACK_DEFAULT_VERSION)
+    s.add_argument("--allow-no-annotations", action="store_true",
+                   help="developers only (synthetic lift): build a game NRO although no annotation set applies; "
+                        "the result can never be packaged for a console")
     s.set_defaults(func=cmd_build)
 
     s = sub.add_parser("package", help="assemble the SD-card folder from the build outputs",
@@ -399,6 +418,12 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--dry-run", action="store_true",
                    help="--verify: also build the host loader harness and read a sample of game files through the "
                         "kernel file layer, path mapper and zpack reader (needs make, a C++ compiler, libzstd)")
+    s.add_argument("--smoke", action="store_true",
+                   help="--verify: also run the package's game files on the host harness built from the same lift "
+                        "(see --smoke-seconds), no SIGBUS/abort/icall miss, frame and vblank counts above thresholds; "
+                        "needs --out (the build folder) for the provenance check; the result goes into MANIFEST.json")
+    s.add_argument("--smoke-seconds", type=int, default=smoke.DEFAULT_SECONDS,
+                   help="guest seconds for --smoke (default: %(default)s)")
     s.add_argument("--cache", help="--verify --dry-run: where the harness is built (default: $NGB_CACHE or ~/ngb-local/cache)")
     s.add_argument("--nro", help="the .nro to package (default: <out>/build/ngb-switch.nro)")
     s.add_argument("--game-files-dir", help="extracted disc folder (default: <out>/game_files)")

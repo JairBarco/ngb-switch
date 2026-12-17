@@ -39,7 +39,7 @@ class Driver(unittest.TestCase):
 
     def opts(self, **kw):
         base = dict(input=self.iso, out=self.out, hashes=self.hashes, lock=self.lock,
-                    cache=os.path.join(self.tmp, "cache"), annotations_root=self.ann, accept_unknown=True,
+                    cache=os.path.join(self.tmp, "cache"), annotations_root=self.ann, allow_no_annotations=True, accept_unknown=True,
                     env={"NGB_LOCAL": os.path.join(self.tmp, "local"),
                          "NGB_TOOLKIT_PYTHON": sys.executable, "NGB_SWITCH_TOOLCHAIN": "wrapper", "PATH": os.environ.get("PATH", "")})
         base.update(kw)
