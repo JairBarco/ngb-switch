@@ -22,7 +22,7 @@ ZSTD_PREFIX ?= $(firstword $(foreach d,/opt/homebrew /usr/local /usr,$(if $(wild
 ifneq ($(ZSTD_PREFIX),)
 ZSTD_CFLAGS := $(if $(filter /usr,$(ZSTD_PREFIX)),,-I$(ZSTD_PREFIX)/include)
 ZSTD_LIBS := $(if $(filter /usr,$(ZSTD_PREFIX)),,-L$(ZSTD_PREFIX)/lib) -lzstd
-ZTESTS := test_zpack_vfs test_archive_vfs
+ZTESTS := test_zpack_vfs test_archive_vfs test_zpack_v2
 endif
 
 all: $(addprefix $(BUILD)/,$(TESTS) $(ZTESTS))
@@ -39,6 +39,12 @@ $(BUILD)/test_zpack_vfs: $(T)/test_zpack_vfs.cpp $(T)/zpack_writer.hpp $(BUILD)/
 $(BUILD)/test_archive_vfs: $(T)/test_archive_vfs.cpp $(T)/zpack_writer.hpp $(BUILD)/obj/zpack_vfs.o $(BUILD)/libngbkshim.a \
                            $(T)/kshim_test.hpp $(LIB_HDR)
 	$(CXX) $(CXXFLAGS) $(ZSTD_CFLAGS) -DNGB_TEST_NAME='"archive_vfs"' -I. $< $(BUILD)/obj/zpack_vfs.o \
+	    $(BUILD)/libngbkshim.a $(ZSTD_LIBS) -pthread -o $@
+
+# ADR 0034 (zpack v2) acceptance skeleton: lists its pending cases until step 4 adds -DNGB_ZPACK_V2_TESTS=1.
+$(BUILD)/test_zpack_v2: $(T)/test_zpack_v2.cpp $(T)/zpack_writer.hpp $(BUILD)/obj/zpack_vfs.o $(BUILD)/libngbkshim.a \
+                        $(T)/kshim_test.hpp $(LIB_HDR)
+	$(CXX) $(CXXFLAGS) $(ZSTD_CFLAGS) -DNGB_TEST_NAME='"zpack_v2"' -I. $< $(BUILD)/obj/zpack_vfs.o \
 	    $(BUILD)/libngbkshim.a $(ZSTD_LIBS) -pthread -o $@
 
 # Host dry run of a console package (`ngb package --verify --dry-run`): the kernel's file layer over ZpackVfs over the
