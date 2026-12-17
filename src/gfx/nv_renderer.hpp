@@ -134,8 +134,11 @@ struct NvQuality {
     double scale = 1.0;   // internal resolution: render targets are the guest surface size times this (0.5..3)
     int anisotropy = 1;   // 1 = the game's sampler; 2..16 on linear-mipmapped samplers where the device supports it
     int msaa = 1;         // samples per pixel: 1, 2 or 4 (the highest the device supports up to this)
+    // Mip LOD bias added to every mipmapped sampler (0 = the game's own LOD; +1 samples one level smaller, fewer texels
+    // fetched). Textures without mips (HUD, fonts, render targets) are never touched. Clamped to 0..2 and to the device limit.
+    float lod_bias = 0.0f;
     bool operator==(const NvQuality& o) const {
-        return scale == o.scale && anisotropy == o.anisotropy && msaa == o.msaa;
+        return scale == o.scale && anisotropy == o.anisotropy && msaa == o.msaa && lod_bias == o.lod_bias;
     }
     bool operator!=(const NvQuality& o) const { return !(*this == o); }
 };

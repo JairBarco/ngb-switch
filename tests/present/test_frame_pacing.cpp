@@ -189,7 +189,7 @@ TEST(presenter_sets_the_display_swap_interval) {
     CHECK(pacer.wait_before_present(kVblankNs) == 2 * kVblankNs - PresentPacer::kLatchMarginNs - kVblankNs);
 }
 
-TEST(vsync_lock_builds_a_frame_on_every_nth_vsync_and_restarts_after_a_gap) {
+TEST(vsync_lock_builds_a_frame_on_every_nth_vsync_and_waits_for_a_fresh_vsync_after_a_gap) {
     PresentPacer p;
     p.configure(1, true);
     p.set_vsync_locked(true);
@@ -202,11 +202,19 @@ TEST(vsync_lock_builds_a_frame_on_every_nth_vsync_and_restarts_after_a_gap) {
     CHECK(built == 5);
     CHECK(p.on_vsync(t += kVblankNs));       // phase: vsync 10 of the new cadence
     CHECK(!p.on_vsync(t += kVblankNs));
-    // The presenter was busy for three vsyncs (a slow frame): the next vsync it sees starts a frame at once instead of
-    // waiting for the old phase, which would add a vsync of latency to an already late frame.
+    // The presenter was busy for three vsyncs (a slow frame). At a 30 lock the signal it sees is stale (not on a vsync), so
+    // it does not start a frame there (that frame would queue behind the late one for good); the next real vsync restarts
+    // the count and starts it, then every second one as before.
+    t += 3 * kVblankNs;
+    CHECK(!p.on_vsync(t));
+    CHECK(p.on_vsync(t += kVblankNs));
+    CHECK(!p.on_vsync(t += kVblankNs));
+    CHECK(p.on_vsync(t += kVblankNs));
+    // At 60 the stale wake starts the frame at once: it catches up, and nothing about the phase can be wrong.
+    p.configure(1, true);
+    CHECK(p.on_vsync(t += kVblankNs));
     t += 3 * kVblankNs;
     CHECK(p.on_vsync(t));
-    CHECK(!p.on_vsync(t += kVblankNs));
     CHECK(p.on_vsync(t += kVblankNs));
 }
 

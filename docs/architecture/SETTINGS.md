@@ -20,7 +20,7 @@ Facts from prior research (repos read, not run). Items marked unverified were no
 What we take: nfsmw-nx's commented TOML and auto docked/handheld resolution; ngbrecomp's menu option list; defjam-sw's
 button-layout request. Unverified: that the ngbrecomp Switch fork switches resolution automatically on dock change.
 
-## 3. Schema (config_version = 7)
+## 3. Schema (config_version = 8)
 Global: `config_version`.
 
 `[general]`: `language` (string, "auto" or code), `profile_select` (auto|handheld|docked), `performance_overlay` (bool),
@@ -35,6 +35,8 @@ v4 (M6) adds the rows of ADR 0002 section 4 that had no key: `[input]` `camera_s
 Migration 3 to 4 changes nothing in the document (all new keys have defaults).
 
 v6 ([ADR 0029](../adr/0029-controls-layouts-and-quality-presets.md)) adds `[input]` `layout_preset` (switch|xbox|classic|custom; xbox), the `[controls]` table (per Xbox input `a b x y black white start back lt rt lthumb rthumb`, the Switch button `a b x y l r zl zr plus minus lstick rstick` that drives it; must be a permutation, else the table is ignored with a warning) and `[general]` `frame_time_hud` (bool, false). Migration 5 to 6 turns `layout = "nintendo_label"` into `layout_preset = "switch"`; the legacy `layout` key is read but no longer written. Quality presets (Performance, Balanced, Quality, Enhanced) are not keys: the menu bundles existing per-profile keys and detects "Custom"; the file carries the detected name as a comment.
+
+v8 (Q-05) adds the per-profile key `texture_detail` ("standard", "reduced", "low"; standard): a positive mip LOD bias on mipmapped textures (0, +0.5, +1.0 level) that the renderer applies in its fragment shader. No preset sets it (every bundle is standard: the saving is unmeasured on a console) and preset detection includes it, so a hand edit shows as Custom. Migration 7 to 8 changes nothing in the document. What each renderer knob does and costs, and which keys the renderer does not honour yet, is in [docs/perf/QUALITY_KNOBS.md](../perf/QUALITY_KNOBS.md).
 
 v7 (ADR2-Q6, founder 2026-12-16) adds `[overclock]` `remember` (bool, false) and `profile` ("off", "mild", "boosted"; off); see section 10. Migration 6 to 7 changes nothing in the document: a v6 file loads with the overclock Off.
 

@@ -100,6 +100,16 @@ public:
     Slot last_slot() const { return slot_; }
     int last_vblanks() const { return last_vblanks_; }   // last interval in display vblanks (rounded)
     std::int64_t last_interval_ns() const { return last_interval_; }
+    // The frame-time readout (HUD, work meter, per-preset histograms) takes its sample from here, not from a clock of its
+    // own: the present-to-present interval of the latest present, handed out once. False when no present has finished since
+    // the last call, and for the first present of a cadence (start, mode change, backend change), which has no interval.
+    // This is the same number FrameTimeStats counts, so the readout and PACING_STATS cannot disagree (Q-05).
+    bool take_interval_ms(double* ms) {
+        if (!fresh_) return false;
+        fresh_ = false;
+        *ms = static_cast<double>(last_interval_) / 1e6;
+        return true;
+    }
     const FrameTimeStats& stats() const { return stats_; }
     void reset_stats() { stats_.reset(); }
 
@@ -113,6 +123,7 @@ private:
     Slot slot_ = Slot::None;
     std::int64_t last_present_ = 0, last_interval_ = 0;
     int last_vblanks_ = 0;
+    bool fresh_ = false;   // an interval was recorded and not yet taken by take_interval_ms()
     FrameTimeStats stats_;
     bool vsync_locked_ = false;
     std::uint64_t vsyncs_ = 0;

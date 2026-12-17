@@ -66,6 +66,7 @@ void PresentPacer::configure(int swap_interval, bool hw_interval, std::int64_t p
     period_ = period_ns > 0 ? period_ns : kVblankNs;
     state_ = state_ == State::Idle ? State::Idle : State::Rephase;
     slot_ = Slot::None;
+    fresh_ = false;
     vsyncs_ = 0;
 }
 
@@ -77,11 +78,21 @@ std::int64_t PresentPacer::wait_before_present(std::int64_t now) const {
 
 bool PresentPacer::on_vsync(std::int64_t t) {
     // The presenter sees every vsync while it waits. One that comes more than 1.5 periods after the previous means
-    // vsyncs passed while it was busy (a slow frame): restart the count so the next frame starts at once.
+    // vsyncs passed while it was busy (a slow frame). The event is auto-clearing, so what the presenter then sees is the
+    // stale signal, at an arbitrary time and not on a vsync.
     const bool gap = last_vsync_ >= 0 && t - last_vsync_ > period_ + period_ / 2;
     last_vsync_ = t;
     vsync_timeouts_ = 0;
-    if (gap) vsyncs_ = 0;
+    if (gap) {
+        vsyncs_ = 0;
+        // 60: start a frame at once (the FIFO shows it at the next vsync). One vblank of queue depth stays after a late frame
+        // (the catch-up frame queues behind it); the alternative, waiting for the next vsync, would drop a run that just
+        // misses 60 to 30 fps. A 30 lock must not start at once: a frame presented at a random phase right after the late
+        // one waits a whole hold behind it, and the presenter then keeps the display's rate, so those two vblanks of extra
+        // latency never drain (host model, tests/present/test_render_pacing.cpp). It waits for the next real vsync, which
+        // restarts the count there.
+        return interval_ <= 1;
+    }
     return vsyncs_++ % static_cast<std::uint64_t>(interval_) == 0;
 }
 
@@ -101,6 +112,7 @@ void PresentPacer::on_presented(std::int64_t now) {
         last_present_ = now;
         last_interval_ = 0;
         last_vblanks_ = 0;
+        fresh_ = false;
         return;
     }
     last_interval_ = now - last_present_;
@@ -109,6 +121,7 @@ void PresentPacer::on_presented(std::int64_t now) {
     const std::int64_t cad = cadence_ns();
     slot_ = last_interval_ > cad + period_ / 2 ? Slot::Late : last_interval_ < cad - period_ / 2 ? Slot::Early : Slot::OnTime;
     stats_.add(static_cast<double>(last_interval_) / 1e6, static_cast<double>(cad) / 1e6);
+    fresh_ = true;
 }
 
 // ---- WorkMeter ----

@@ -1,6 +1,6 @@
 # ngb-switch settings. Edit freely; the in-game menu rewrites this file.
 # Invalid values are ignored with a warning in the log and replaced by defaults.
-config_version = 7
+config_version = 8
 
 [general]
 # language: "auto" follows the console language
@@ -98,6 +98,9 @@ vsync = true
 msaa = "off"
 # lower_detail: let the game swap shadow maps for blob shadows when the GPU is overloaded
 lower_detail = true
+# texture_detail: standard, reduced (+0.5 mip level) or low (+1 mip level) on mipmapped textures; less texture bandwidth,
+#   softer distant detail. No preset sets it (the saving is not measured on a console yet); it is a file-only knob.
+texture_detail = "standard"
 
 [handheld]
 # Used in handheld / tabletop mode.
@@ -126,4 +129,7 @@ vsync = true
 msaa = "off"
 # lower_detail: let the game swap shadow maps for blob shadows when the GPU is overloaded
 lower_detail = true
+# texture_detail: standard, reduced (+0.5 mip level) or low (+1 mip level) on mipmapped textures; less texture bandwidth,
+#   softer distant detail. No preset sets it (the saving is not measured on a console yet); it is a file-only knob.
+texture_detail = "standard"
 
