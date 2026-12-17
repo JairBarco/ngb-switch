@@ -26,11 +26,13 @@
 namespace {
 
 #if NGB_MV_NEON
+// Lanes are added as unsigned 16-bit (wrapping; GCC's signed vector add is C signed arithmetic, so UBSan would
+// flag the wraps the guest relies on) and read back as signed for the shift.
+inline uint16x4_t entry(const uint8_t* tab, unsigned i) { return vld1_u16(reinterpret_cast<const uint16_t*>(tab + 8u * i)); }
 // Two pixels (luma l0, l1) sharing one chroma sum: 8 output bytes.
-inline uint8x8_t two_pixels(int16x4_t base, const uint8_t* tab, uint8_t l0, uint8_t l1) {
-    const int16x4_t p0 = vadd_s16(base, vld1_s16(reinterpret_cast<const int16_t*>(tab + 8u * l0)));
-    const int16x4_t p1 = vadd_s16(base, vld1_s16(reinterpret_cast<const int16_t*>(tab + 8u * l1)));
-    return vqshrun_n_s16(vcombine_s16(p0, p1), 6);
+inline uint8x8_t two_pixels(uint16x4_t base, const uint8_t* tab, uint8_t l0, uint8_t l1) {
+    const uint16x8_t p = vcombine_u16(vadd_u16(base, entry(tab, l0)), vadd_u16(base, entry(tab, l1)));
+    return vqshrun_n_s16(vreinterpretq_s16_u16(p), 6);
 }
 #else
 inline int16_t lane(const uint8_t* e, unsigned i) {
@@ -61,8 +63,7 @@ extern "C" void ngb_mv_colour(const ngb_mv_colour_job* j) {
         uint8_t* d1 = d0 + j->dst_row1;
         for (uint32_t c = 0; c < n; ++c) {
 #if NGB_MV_NEON
-            const int16x4_t base = vadd_s16(vld1_s16(reinterpret_cast<const int16_t*>(t1 + 8u * ca[c])),
-                                            vld1_s16(reinterpret_cast<const int16_t*>(t2 + 8u * cb[c])));
+            const uint16x4_t base = vadd_u16(entry(t1, ca[c]), entry(t2, cb[c]));
             vst1_u8(d0 + 8 * c, two_pixels(base, t0, y0[2 * c], y0[2 * c + 1]));
             vst1_u8(d1 + 8 * c, two_pixels(base, t0, y1[2 * c], y1[2 * c + 1]));
 #else
