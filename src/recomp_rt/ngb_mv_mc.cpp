@@ -28,6 +28,7 @@
 #define NGB_MV_NEON 1
 #endif
 
+#if NGB_MV_NEON
 namespace {
 // The clamp table's plain shape over the indices a pixel sum usually takes: tab[i] = 0 for i in -256..-1, i for
 // 0..255, 255 for 256..511. When the game's table has it (compared on every call), a row whose eight indices all
@@ -42,12 +43,11 @@ bool clamp_shape(const uint8_t* tab) {
     static const ClampShape k;
     return std::memcmp(tab - 256, k.b, 768) == 0;
 }
-#if NGB_MV_NEON
 inline bool in_shape(int16x8_t v) {
     return vminvq_s16(v) >= -256 && vmaxvq_s16(v) <= 511;
 }
-#endif
 }  // namespace
+#endif
 
 extern "C" void ngb_mv_recon_intra(const int16_t* blocks, const uint8_t* tab, uint8_t* const* dst,
                                    const ptrdiff_t* stride) {
