@@ -3,7 +3,7 @@
 #pragma once
 
 #ifndef NGB_VERSION_STR
-#define NGB_VERSION_STR "0.9.0-rc1"   // keep equal to VERSION (tools/tests/test_version_icon.py checks)
+#define NGB_VERSION_STR "0.9.0-rc2"   // keep equal to VERSION (tools/tests/test_version_icon.py checks)
 #endif
 #ifndef NGB_GIT_HASH
 #define NGB_GIT_HASH "unknown"
