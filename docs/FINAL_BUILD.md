@@ -296,6 +296,18 @@ file calls), so a pass does not prove the SD card or memory behave. CI runs it o
 The package also holds `TEST-CHECKLIST.txt` (what to try on the console, how to report, the NRO sha256 and size filled
 in) and a plain step-by-step `INSTALL.txt`. Both come from `tools/ngbtool/templates/` and are covered by tests.
 
+### Deliver the package in one command
+
+`scripts/deliver-package.sh [--dry-run] [--skip-deep] <package-dir> <iso-folder> <version>` refuses unless the package
+passes `ngb package --verify` (and `--deep`) and its MANIFEST has `smoke.ok`, `renderer=vulkan` and an `annotation_set`;
+builds `ngb-switch-<version>.zip` (stored, `unzip -t` checked) in a scratch dir next to the package, keeps more than 15 GB
+free at every step, then replaces only `switch-sd/`, `ngb-switch-*.zip`, `INSTALL.txt`, `TEST-CHECKLIST.txt` and
+`MANIFEST.json` in the folder (the disc image, icons and photos are never touched), verifies in place and prints the NRO and
+zip sha256, sizes and version. `--dry-run` runs the checks and lists what it would delete and move.
+
+To read what a console run wrote: `python3 -I scripts/diag-summary logs/diag-007.txt [more ...]` prints build, mode, dock,
+preset, per-preset frame times, memory peaks against the budget, stalls, WAIT lines, the CRASH line and the first-boot restart.
+
 ### Reproducible NRO
 
 The game NRO is built by the pinned devkitA64 image, from the generated C of your disc, with this command (the build

@@ -267,11 +267,15 @@ class Texts(Base):
             self.assertIn(str(m["nro_bytes"]), t)
             self.assertNotRegex(t, r"@[A-Z_]+@")
         for needle in ("Boot", "Video", "Audio", "Input", "Save/load", "FPS feel", "Performance, Balanced, Quality",
-                       "out-of-memory", "boot-ui.log", "logs/", "Overclock", "Never share boot.log"):
+                       "out-of-memory", "boot-ui.log", "boot-stage.txt", "boot.log", "diag-NNN.txt", "logs/", "Overclock",
+                       "NEVER send saves/", "First-time setup finished", "start Ninja Gaiden Black again", "rsync -rtv",
+                       "application mode", "Minus+R", "skip_intro"):
             self.assertIn(needle, chk)
         for needle in ("rsync -rtv", "Finder", "hold R", "application mode", "Minus + R", "layout_preset", "xbox",
                        "classic", "Graphics presets", "saves/", "logs/", "boot-ui.log", "package --verify",
-                       "TEST-CHECKLIST.txt", "Never share"):
+                       "TEST-CHECKLIST.txt", "NEVER send", "First-time setup finished", "Ninja Gaiden Black again",
+                       "unzip", "Hold Y", "Overclock is Off by default", "skip_intro", "boot-stage.txt", "boot.log",
+                       "diag-NNN.txt", "game/"):
             self.assertIn(needle, ins.replace("Hold R", "hold R"))
 
     def test_overclock_line_follows_the_settings_source(self):

@@ -5,9 +5,12 @@ Build      @BUILD_ID@
 NRO sha256 @NRO_SHA@
 NRO size   @NRO_BYTES@ bytes
 Package    @CREATED@, game files: @GAME_MODE@
-Write this sha256 on every report so we know which build you ran. Run in application mode (hold R while opening a
-game), at stock clocks, with the console charged or on the charger. Tick each line: PASS, FAIL or SKIP, plus a note.
+Write this sha256 on every report so we know which build you ran. Copy switch-sd/ (or unzip the zip) to the SD root as
+INSTALL.txt says (rsync -rtv, not a Finder drag). Run in application mode (hold R while opening a game, then start
+ngb-switch from the homebrew menu), at stock clocks, with the console charged or on the charger. Tick each line: PASS, FAIL or SKIP, plus a note.
 
+[ ] 0. First start on a fresh card: the screen says "First-time setup finished: start Ninja Gaiden Black again" and
+                   exits. Start it again. Note PASS if it then boots; plus quits at any time.
 [ ] 1. Boot        launches from the homebrew menu. A plain black screen for a few seconds is normal. If text appears
                    ("Loading game data... N s") it is still loading. Hold Y at the start to see the full boot details
                    (steps, progress, elapsed time). The game's own notice screens and the intro movie (about a minute)
@@ -20,7 +23,7 @@ game), at stock clocks, with the console charged or on the charger. Tick each li
                    (dock and undock once while playing).
 [ ] 3. Audio       music, effects and voices play, without crackle or drift; master volume in Minus+R works.
 [ ] 4. Input       every button, both sticks, triggers and rumble do what you expect with layout "xbox"; try "switch"
-                   and "classic". Minus+R opens and closes the settings menu.
+                   and "classic". Minus+R opens and closes the settings menu (check Overclock reads Off and skip_intro is off by default).
 [ ] 5. Save/load   start a game, save, quit to the title, load it; restart the program and load again.
 [ ] 6. FPS feel    for each graphics preset (Performance, Balanced, Quality, Enhanced), docked and handheld, play the
                    same busy scene for a minute and write "smooth", "uneven" or "slow". Turn on the frame-time graph
@@ -45,12 +48,13 @@ Report template (copy it into your message)
   Launch:               application mode (held R)? yes/no
   Tests 1, 1b, 2-9:     PASS / FAIL / SKIP with a note each
   Crash or freeze:      what you saw, in which scene, how many minutes in (the CRASH line in diag-NNN.txt says it too)
-  Files attached:       logs/diag-NNN.txt (newest, and the one before after a crash), boot-ui.log, photo of the screen
+  Files attached:       logs/diag-NNN.txt (newest, and the one before after a crash), boot-ui.log, boot-stage.txt, boot.log, photo of the screen
 
 How to report
 -------------
   - Look in /switch/ngb-switch/ on the SD card.
-  - Send: logs/diag-NNN.txt (run diagnostics: build, mode, preset, memory peaks, frame times, CRASH line), any
-    logs/diag-NNN.old.txt, and boot-ui.log (start-up milestones). They contain counters only.
+  - Send, all from /switch/ngb-switch/: boot-ui.log, boot-stage.txt, boot.log and logs/diag-NNN.txt (run diagnostics:
+    build, mode, preset, memory peaks, frame times, CRASH line), plus any logs/diag-NNN.old.txt. They contain counters,
+    timings and file names only, no game data.
   - Also send a photo of the screen, docked or handheld, the preset used, and the NRO sha256 above.
-  - Never share boot.log (it can name game files), saves/, game/, the .nro, or this folder.
+  - NEVER send saves/, game/, the .nro, or this folder.
