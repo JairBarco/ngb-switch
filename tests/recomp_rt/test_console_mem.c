@@ -1,0 +1,117 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later
+ * Console memory layout of ngb_gen_prelude.h (NGB_CONSOLE_MEM): with no reserved 4 GiB guest space (Horizon), every
+ * guest access is bounds-checked against kshim's window. In-window and RAM-alias addresses reach the window; the kernel
+ * PE header page, device addresses and anything else never touch host memory outside it. Synthetic addresses and
+ * values only. Built with a 1 MiB window and 512 KiB of RAM (NGB_CONSOLE_WINDOW / NGB_CONSOLE_RAM) so the test
+ * allocates little. Build and run: make -C src/recomp_rt test (also part of `make test`). */
+#include <stdio.h>
+#include <stdlib.h>
+
+ptrdiff_t g_xbox_mem_offset;
+uint8_t ngb_mmio_page[1u << 20];
+static uint8_t *window;
+static uint8_t kimage[0x50000 + 16], scratch[64];
+static unsigned slow_calls, bus_reads, bus_writes;
+static uint32_t last_bus_addr;
+static uint64_t last_bus_value;
+
+uint8_t *ngb_xslow(uint32_t va) {
+    ++slow_calls;
+    if (va - 0x80010000u < 0x50000u) return kimage + (va - 0x80010000u);
+    if (va - 0x80000000u < 0x10000u) return window + (va - 0x80000000u);  /* as rt_runtime.cpp: the alias's first 64 KiB */
+    memset(scratch, 0, sizeof scratch);
+    return scratch;
+}
+int ngb_mmio_rd(uint32_t addr, unsigned size, uint64_t *value) {
+    ++bus_reads;
+    last_bus_addr = addr;
+    *value = 0xA5A5A5A5u & ((size == 4) ? 0xFFFFFFFFu : 0xFFu);
+    return 1;
+}
+int ngb_mmio_wr(uint32_t addr, unsigned size, uint64_t value) {
+    (void)size;
+    ++bus_writes;
+    last_bus_addr = addr;
+    last_bus_value = value;
+    return 1;
+}
+
+static int failures;
+#define CHECK(c) do { if (!(c)) { fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); ++failures; } } while (0)
+
+int main(void) {
+    window = calloc(1, NGB_CONSOLE_WINDOW);
+    if (!window) return 2;
+    g_xbox_mem_offset = (ptrdiff_t)window;
+
+    /* In-window plain and guarded accesses: the window itself, no slow path. */
+    MEM32(0x1000u) = 0x11223344u;
+    CHECK(*(uint32_t *)(window + 0x1000) == 0x11223344u);
+    CHECK(ngb_gld32(0x1000u) == 0x11223344u);
+    ngb_gst16(0x2000u, 0xBEEF);
+    CHECK(*(uint16_t *)(window + 0x2000) == 0xBEEF);
+    CHECK(slow_calls == 0);
+
+    /* The RAM alias above the kernel header page folds onto the window inline (contiguous memory); guarded too. */
+    MEM32(0x80061000u) = 0x55667788u;
+    CHECK(*(uint32_t *)(window + 0x61000) == 0x55667788u);
+    *(uint16_t *)(window + 0x62000) = 0xBEEF;
+    CHECK(ngb_gld32(0x80062000u) == 0xBEEFu);
+    ngb_gst8(0x80070000u, 0x42);
+    CHECK(window[0x70000] == 0x42);
+    CHECK(slow_calls == 0);
+    /* The alias's first 64 KiB is served out of line (rare: physical pages below the XBE base). */
+    CHECK(MEM16(0x80002000u) == 0xBEEF && slow_calls == 1);
+
+    /* The kernel PE header page is its own memory, not the window. */
+    kimage[0x3C] = 0x80;
+    CHECK(MEM8(0x8001003Cu) == 0x80);
+    CHECK(window[0x1003C] == 0);
+    CHECK(slow_calls == 2);
+
+    /* Devices: guarded accesses reach the bus, never memory. */
+    CHECK(ngb_gld32(0xFD000100u) == 0xA5A5A5A5u && bus_reads == 1 && last_bus_addr == 0xFD000100u);
+    ngb_gst32(0xFE820010u, 7u);
+    CHECK(bus_writes == 1 && last_bus_addr == 0xFE820010u && last_bus_value == 7u);
+
+    /* Past the window and the alias: the slow path (scratch), never base + va. */
+    unsigned before = slow_calls;
+    CHECK(MEM32(NGB_CONSOLE_WINDOW + 0x10u) == 0);
+    CHECK(MEM32(0x80000000u + NGB_CONSOLE_RAM) == 0);
+    CHECK(ngb_gld32(0x40000000u) == 0);
+    CHECK(slow_calls == before + 3);
+
+    /* Block string operations: plain window/alias ranges are plain; device or out-of-window ranges are not. */
+    uint8_t *d = (uint8_t *)XBOX_PTR(0x3000u), *s = (uint8_t *)XBOX_PTR(0x80064000u);
+    CHECK(NGB_BLOCK_PLAIN(d, s, 256u));
+    CHECK(!NGB_BLOCK_PLAIN(d, s, NGB_CONSOLE_WINDOW));
+    uint8_t *dev = (uint8_t *)XBOX_PTR(0xFE830000u);
+    CHECK(!NGB_BLOCK_PLAIN(d, dev, 4u));
+    CHECK(!NGB_BLOCK_PLAIN(window + NGB_CONSOLE_WINDOW - 8, s, 16u));
+    ngb_memset8(0x5000u, 0x7F, 32u);
+    CHECK(window[0x5000] == 0x7F && window[0x501F] == 0x7F && window[0x5020] == 0);
+    unsigned w0 = bus_writes;
+    ngb_memset8(0xFD000200u, 0x01, 4u);
+    CHECK(bus_writes == w0 + 4);
+
+    /* Stack accesses (PUSH32/POP32, NGB_STK_*) are window accesses without the check. */
+    unsigned s0 = slow_calls;
+    uint32_t sp = 0x9000u, got = 0;
+    PUSH32(sp, 0xCAFEF00Du);
+    CHECK(sp == 0x8FFCu && *(uint32_t *)(window + 0x8FFC) == 0xCAFEF00Du);
+    NGB_STK_MEM16(sp + 2) = 0x1234;
+    POP32(sp, got);
+    CHECK(sp == 0x9000u && got == 0x1234F00Du && slow_calls == s0);
+    CHECK(NGB_BLOCK_PTR(0xFE830000u) == 0 && NGB_BLOCK_PTR(0x80001000u) == (uintptr_t)(window + 0x1000));
+    CHECK(NGB_BLOCK_PTR(0x80020000u) == 0);  /* kernel header page: element loop */
+    CHECK(slow_calls == s0);
+
+    /* The MMX helpers are bound to the checked XBOX_PTR too. */
+    RecompMmx m = MMX_MEM(0x80061000u);
+    CHECK(m.ud[0] == 0x55667788u);
+
+    free(window);
+    if (failures) return 1;
+    printf("test_console_mem: all checks passed\n");
+    return 0;
+}

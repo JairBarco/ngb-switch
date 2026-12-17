@@ -304,12 +304,12 @@ def apply(gen_dir: str, ann_dir: Optional[str], state_dir: str,
                     edits.setdefault(c, {})[b.start] = (b.end, [new])
         orig_bodies = [mmioclassify.rewrite_function(t, int(m.group(1), 16) if m else None, mmio, mc)
                        for t, m in ((t, ORIG_NAME_RE.search(t)) for t in orig_bodies)]
-    if mc.direct or mc.guarded:
+    if mc.direct or mc.guarded or mc.blocks:
         try:  # the accessors stand in for the generated header's macros: refuse a header of another shape
             mmioclassify.check_types_header(gen_dir)
         except ValueError as e:
             raise HookSplitError(str(e))
-    counts.update(mmio_direct=mc.direct, mmio_guarded=mc.guarded, mmio_skipped=mc.skipped,
+    counts.update(mmio_direct=mc.direct, mmio_guarded=mc.guarded, mmio_skipped=mc.skipped, mmio_blocks=mc.blocks, mmio_stack=mc.stack,
                   mmio_site_functions=mc.functions, mmio_site_list=len(mmio.site_vas))
 
     # Pristine copies and the manifest go first, so an interrupted run can always be undone.

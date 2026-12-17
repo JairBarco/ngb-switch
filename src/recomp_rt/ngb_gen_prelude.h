@@ -135,6 +135,21 @@ ptrdiff_t ngb_perf_mem_off(void);
 #define XMM_STORE ngb_tk_XMM_STORE
 #endif
 
+/* Console memory layout (NGB_CONSOLE_MEM; default on under __SWITCH__, -DNGB_CONSOLE_MEM=1 for the host harness's
+ * console-faithful build). Horizon has no reserved 4 GiB guest space and no fault handler: the guest window is
+ * kshim's own allocation, so host = base + va is only memory for va inside it. Every guest access then goes through
+ * ngb_xptr (below): one compare against NGB_CONSOLE_WINDOW, and out-of-window addresses take ngb_xslow
+ * (rt_runtime.cpp), which serves the kernel alias at 0x80000000 (contiguous memory), the kernel's PE header page
+ * and, for anything else, a scratch page with a log line, never a wild host address. The generated header's two
+ * inline MMX helpers bind XBOX_PTR when it is read, so they are renamed out of the way and defined again after. */
+#if !defined(NGB_CONSOLE_MEM) && defined(__SWITCH__)
+#define NGB_CONSOLE_MEM 1
+#endif
+#if defined(NGB_CONSOLE_MEM) && NGB_CONSOLE_MEM
+#define MMX_MEM ngb_tk_MMX_MEM
+#define MMX_STORE ngb_tk_MMX_STORE
+#endif
+
 #if defined(NGB_GEN_TYPES_H)
 #include NGB_GEN_TYPES_H
 #define NGB_GEN_HAVE_TYPES 1
@@ -148,6 +163,74 @@ ptrdiff_t ngb_perf_mem_off(void);
 #undef __thread
 #undef NGB_GEN_UNDEF_THREAD
 #endif
+
+#if defined(NGB_CONSOLE_MEM) && NGB_CONSOLE_MEM
+#undef MMX_MEM
+#undef MMX_STORE
+#if defined(XBOX_PTR)
+#ifndef NGB_CONSOLE_WINDOW
+#define NGB_CONSOLE_WINDOW 0x08000000u /* BootOptions::window; rt_boot refuses a smaller window in this build */
+#endif
+#ifndef NGB_CONSOLE_RAM
+#define NGB_CONSOLE_RAM 0x04000000u /* KernelConfig::ram; a larger RAM's alias tail is served by ngb_xslow */
+#endif
+uint8_t *ngb_xslow(uint32_t va);
+/* Contiguous memory (MmAllocateContiguousMemory, the NV2A push buffer and textures) is addressed through the
+ * 0x80000000 alias: hot (about 14 million accesses per guest second in gameplay), so the alias above the kernel PE
+ * header page is folded inline with one compare (NGB_ALIAS_FAST). The first 64 KiB of the alias, the header page
+ * [0x80010000, +0x50000) (its own memory, guest_mem.hpp kKernelImage) and the rest go to ngb_xslow. */
+#define NGB_ALIAS_FAST(a) ((uint32_t)(a) - 0x80060000u < NGB_CONSOLE_RAM - 0x60000u)
+static inline uintptr_t ngb_xptr(uint32_t a) {
+    if (__builtin_expect(a < NGB_CONSOLE_WINDOW, 1)) return (uintptr_t)a + g_xbox_mem_offset;
+    if (__builtin_expect(NGB_ALIAS_FAST(a), 1)) return (uintptr_t)(a - 0x80000000u) + g_xbox_mem_offset;
+    return (uintptr_t)ngb_xslow(a);
+}
+#undef XBOX_PTR
+#define XBOX_PTR(addr) ngb_xptr((uint32_t)(addr))
+/* Stack accesses (esp-relative, NGB_STK_* from mmioclassify.py, and PUSH32/POP32) skip the check: guest stacks come
+ * from MemoryManager::create_stack, which hands out window VAs (never the alias), and they are about half of all
+ * accesses. Same text as the generated header's PUSH32/POP32 otherwise. */
+#define NGB_STACK_PTR(addr) ((uintptr_t)(uint32_t)(addr) + g_xbox_mem_offset)
+#if defined(PUSH32)
+#undef PUSH32
+#define PUSH32(sp, val) do { uint32_t _pv = (uint32_t)(val); (sp) -= 4; *(volatile uint32_t *)NGB_STACK_PTR(sp) = _pv; \
+    } while (0)
+#endif
+#if defined(POP32)
+#undef POP32
+#define POP32(sp, dst) do { (dst) = *(volatile uint32_t *)NGB_STACK_PTR(sp); (sp) += 4; } while (0)
+#endif
+/* Block string operations (mmioclassify.rewrite_blocks): no pointer (0) outside the window and the folded alias, so
+ * NGB_BLOCK_PLAIN fails and the guarded element loop runs; no slow-path call for merely computing the pointer. */
+static inline uintptr_t ngb_block_ptr(uint32_t a) {
+    if (__builtin_expect(a < NGB_CONSOLE_WINDOW, 1)) return (uintptr_t)a + g_xbox_mem_offset;
+    if (a - 0x80000000u < 0x10000u || NGB_ALIAS_FAST(a)) return (uintptr_t)(a - 0x80000000u) + g_xbox_mem_offset;
+    return 0;
+}
+#define NGB_BLOCK_PTR(addr) ngb_block_ptr((uint32_t)(addr))
+#if defined(RECOMP_MMX_DEFINED)
+static inline RecompMmx MMX_MEM(uint32_t addr) { RecompMmx r; memcpy(&r, (const void *)XBOX_PTR(addr), 8); return r; }
+static inline void MMX_STORE(uint32_t addr, RecompMmx v) { memcpy((void *)XBOX_PTR(addr), &v, 8); }
+#endif
+#endif
+#endif
+
+#ifndef NGB_STACK_PTR
+#define NGB_STACK_PTR(addr) XBOX_PTR(addr)
+#endif
+#ifndef NGB_BLOCK_PTR
+#define NGB_BLOCK_PTR(addr) XBOX_PTR(addr)
+#endif
+/* esp-relative accesses as renamed by mmioclassify.py (mode all): the generated macros' shape over NGB_STACK_PTR. */
+#define NGB_STK_MEM8(addr) (*(volatile uint8_t *)NGB_STACK_PTR(addr))
+#define NGB_STK_MEM16(addr) (*(volatile uint16_t *)NGB_STACK_PTR(addr))
+#define NGB_STK_MEM32(addr) (*(volatile uint32_t *)NGB_STACK_PTR(addr))
+#define NGB_STK_SMEM8(addr) (*(volatile int8_t *)NGB_STACK_PTR(addr))
+#define NGB_STK_SMEM16(addr) (*(volatile int16_t *)NGB_STACK_PTR(addr))
+#define NGB_STK_SMEM32(addr) (*(volatile int32_t *)NGB_STACK_PTR(addr))
+#define NGB_STK_SMEM64(addr) (*(volatile int64_t *)NGB_STACK_PTR(addr))
+#define NGB_STK_MEMF(addr) (*(volatile float *)NGB_STACK_PTR(addr))
+#define NGB_STK_MEMD(addr) (*(volatile double *)NGB_STACK_PTR(addr))
 
 #if NGB_SSE_NEON
 #undef XMM_ADD
@@ -233,20 +316,56 @@ extern uint8_t ngb_mmio_page[1u << 20];
 #endif
 #define NGB_MMIO_PLAIN64(a) (*(volatile uint64_t *)XBOX_PTR(a))
 /* Written as conditional expressions: a macro expands to one line, where an if/else trips -Wmisleading-indentation. */
+#if defined(NGB_CONSOLE_MEM) && NGB_CONSOLE_MEM && defined(NGB_CONSOLE_WINDOW)
+/* Console layout: the in-window test is the one compare on the hot path (it excludes the device range too); device
+ * addresses go to the bus and every other out-of-window address to ngb_xslow through PLAIN. */
+#define NGB_MMIO_GUARD(N, T, a, BUS, MISS) \
+    (__builtin_expect((uint32_t)(a) < NGB_CONSOLE_WINDOW, 1) \
+         ? (*(volatile T *)((uintptr_t)(uint32_t)(a) + g_xbox_mem_offset)) \
+         : NGB_ALIAS_FAST(a) ? (*(volatile T *)((uintptr_t)((uint32_t)(a) - 0x80000000u) + g_xbox_mem_offset)) \
+         : (NGB_MMIO_IS(a) ? BUS : MISS))
+#define NGB_MMIO_GUARD_ST(N, T, a, v, PLAIN) \
+    __builtin_expect((uint32_t)(a) < NGB_CONSOLE_WINDOW, 1) \
+        ? (void)(*(volatile T *)((uintptr_t)(uint32_t)(a) + g_xbox_mem_offset) = v) \
+        : NGB_ALIAS_FAST(a) ? (void)(*(volatile T *)((uintptr_t)((uint32_t)(a) - 0x80000000u) + g_xbox_mem_offset) = v) \
+        : NGB_MMIO_IS(a) ? ngb_mst##N(a, v) : (void)(PLAIN(a) = v);
+#else
+#define NGB_MMIO_GUARD(N, T, a, BUS, MISS) (__builtin_expect(NGB_MMIO_IS(a), 0) ? BUS : MISS)
+#define NGB_MMIO_GUARD_ST(N, T, a, v, PLAIN) \
+    __builtin_expect(NGB_MMIO_IS(a), 0) ? ngb_mst##N(a, v) : (void)(PLAIN(a) = v);
+#endif
 #define NGB_MMIO_ACCESSORS(N, T, PLAIN) \
     static inline T ngb_mld##N(uint32_t a) { uint64_t v = 0; \
         return ngb_mmio_rd(a, N / 8, &v) ? (T)v : PLAIN(a); } \
     static inline void ngb_mst##N(uint32_t a, T v) { \
         (void)(ngb_mmio_wr(a, N / 8, (uint64_t)v) || ((PLAIN(a) = v), 0)); } \
     static inline T ngb_gld##N(uint32_t a) { \
-        return __builtin_expect(NGB_MMIO_IS(a), 0) ? ngb_mld##N(a) : PLAIN(a); } \
-    static inline void ngb_gst##N(uint32_t a, T v) { \
-        __builtin_expect(NGB_MMIO_IS(a), 0) ? ngb_mst##N(a, v) : (void)(PLAIN(a) = v); }
+        return NGB_MMIO_GUARD(N, T, a, ngb_mld##N(a), PLAIN(a)); } \
+    static inline void ngb_gst##N(uint32_t a, T v) { NGB_MMIO_GUARD_ST(N, T, a, v, PLAIN) }
 NGB_MMIO_ACCESSORS(8, uint8_t, MEM8)
 NGB_MMIO_ACCESSORS(16, uint16_t, MEM16)
 NGB_MMIO_ACCESSORS(32, uint32_t, MEM32)
 NGB_MMIO_ACCESSORS(64, uint64_t, NGB_MMIO_PLAIN64)
 #undef NGB_MMIO_ACCESSORS
+#undef NGB_MMIO_GUARD
+#undef NGB_MMIO_GUARD_ST
+/* Block string operations (mmioclassify.rewrite_blocks): rep movs copies with memcpy only when NGB_BLOCK_PLAIN holds
+ * for both host ranges, else through the lifter's guarded element loop; rep stosb is ngb_memset8. Host builds keep
+ * the lifter's code (a device range there faults into the ADR 0018 handler). In the console layout a range is plain
+ * when its host pointer lies in kshim's window (window or folded alias); a device or stray address is not. */
+#if defined(NGB_CONSOLE_MEM) && NGB_CONSOLE_MEM && defined(NGB_CONSOLE_WINDOW)
+#define NGB_HOST_PLAIN(p, n) ((uintptr_t)(p) - (uintptr_t)g_xbox_mem_offset <= (uintptr_t)NGB_CONSOLE_WINDOW - (n) && \
+                              (n) <= NGB_CONSOLE_WINDOW)
+#define NGB_BLOCK_PLAIN(d, s, n) (NGB_HOST_PLAIN(d, n) && NGB_HOST_PLAIN(s, n))
+static inline void ngb_memset8(uint32_t a, uint8_t v, uint32_t n) {
+    uint8_t *p = (uint8_t *)NGB_BLOCK_PTR(a);
+    if (__builtin_expect(NGB_HOST_PLAIN(p, n), 1)) { memset(p, v, n); return; }
+    for (uint32_t i = 0; i < n; i++) ngb_gst8(a + i, v);
+}
+#else
+#define NGB_BLOCK_PLAIN(d, s, n) 1
+static inline void ngb_memset8(uint32_t a, uint8_t v, uint32_t n) { memset((void *)XBOX_PTR(a), v, n); }
+#endif
 static inline float ngb_u2f(uint32_t u) { float f; __builtin_memcpy(&f, &u, 4); return f; }
 static inline double ngb_u2d(uint64_t u) { double d; __builtin_memcpy(&d, &u, 8); return d; }
 static inline uint32_t ngb_f2u(float f) { uint32_t u; __builtin_memcpy(&u, &f, 4); return u; }

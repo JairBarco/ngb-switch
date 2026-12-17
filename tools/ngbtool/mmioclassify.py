@@ -14,8 +14,14 @@ calls the device bus. This module rewrites the accesses it can classify so they 
   or `mode="all"`. A cheap check (`NGB_MMIO_IS` in the prelude: a range compare, or the page-class table with
   NGB_MMIO_GUARD_TABLE=1) sends device addresses to the direct accessor and everything else to the plain access.
 
+In `mode="all"` two more rewrites serve the console layout (NGB_CONSOLE_MEM in the prelude; ADR 0036), where no fault
+handler exists: esp-relative accesses are renamed `NGB_STK_<macro>` (an unchecked window access there: guest stacks are
+window memory) and the lifter's block string operations (rep movs, rep stosb) are routed through NGB_BLOCK_PTR /
+NGB_BLOCK_PLAIN / ngb_memset8 (rewrite_blocks). On a host build every one of them is the original code.
+
 Correctness never depends on the classification: a rewritten site that turns out not to be MMIO performs the original
-access, and a site that is left alone keeps the fault path. So the rewriter is conservative: it skips anything it
+access, and a site that is left alone keeps the fault path (on the host; the Switch has none, so switch-build refuses
+a lift with any skipped access: build.py `_guard_console_mmio`). So the rewriter is conservative: it skips anything it
 does not fully understand (increments, address-of, assignments used as values, compound assignment on float memory or
 on an address with side effects, XMM/MMX accesses) and leaves comments and strings untouched.
 
@@ -31,7 +37,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Dict, FrozenSet, List, Optional, Tuple
 
-VERSION = 1
+VERSION = 4  # 2: binary `x & MEMn(a)` is a load, not address-of; 3: block string operations; 4: NGB_STK_*, NGB_BLOCK_PTR
 MODES = ("off", "const", "all")
 DEVICE_LO, DEVICE_HI = 0xFD000000, 0xFF000000  # every device window (NV2A, APU, AC97, USB) lies inside
 
@@ -93,12 +99,56 @@ class Counts:
     guarded: int = 0
     skipped: int = 0  # accesses in scope that were left to the fault path (shape not understood)
     functions: int = 0  # site-list functions found in the text
+    blocks: int = 0  # rep movs / rep stosb blocks routed through the block checks (mode all, see rewrite_blocks)
+    stack: int = 0  # esp-relative accesses renamed NGB_STK_* (mode all): unchecked in the console layout
 
     def add(self, o: "Counts") -> None:
         self.direct += o.direct
         self.guarded += o.guarded
         self.skipped += o.skipped
         self.functions += o.functions
+        self.blocks += o.blocks
+        self.stack += o.stack
+
+
+# The lifter's block string operations (rep movs, rep stosb) take host pointers from XBOX_PTR and call memcpy/memset,
+# outside the MEMn macros, so a device range there (a rep movsd from APU memory, seen in one real lift) was served by
+# the fault handler only. rewrite_blocks gates them on NGB_BLOCK_PLAIN / routes them to ngb_memset8 (both in
+# ngb_gen_prelude.h): on a host build they are the original code; in the console layout a block that is not plain
+# window memory takes the element loop the lifter already emits for overlapping copies, which is guarded.
+_MOVS_RE = re.compile(r"if \(_d \+ _n <= _s \|\| _s \+ _n <= _d\) memcpy\(_d, _s, _n\);")
+_MOVS_PTR_RE = re.compile(r"uint8_t \*_d = \(uint8_t\*\)XBOX_PTR\((\w+)\), \*_s = \(uint8_t\*\)XBOX_PTR\((\w+)\);")
+_STOSB_RE = re.compile(r"memset\(\(void\*\)XBOX_PTR\((\w+)\), \(uint8_t\)(\w+), (\w+)\);")
+_RAW_PTR_RE = re.compile(r"\bXBOX_PTR\(")
+_ATOMIC_RE = re.compile(r"RECOMP_ATOMIC_\w+\(\s*XBOX_PTR\(")
+
+
+def rewrite_blocks(text: str, counts: Counts) -> str:
+    """Route the lifter's block string operations through the prelude's checks (the copy's two host pointers become
+    NGB_BLOCK_PTR, which in the console layout yields no pointer for an address outside the window and the alias, so
+    the guarded element loop runs); count raw XBOX_PTR uses left (other than locked read-modify-writes) as skipped."""
+    def movs(m):
+        counts.blocks += 1
+        return "if (NGB_BLOCK_PLAIN(_d, _s, _n) && (_d + _n <= _s || _s + _n <= _d)) memcpy(_d, _s, _n);"
+
+    def ptrs(m):
+        return "uint8_t *_d = (uint8_t*)NGB_BLOCK_PTR(%s), *_s = (uint8_t*)NGB_BLOCK_PTR(%s);" % m.groups()
+
+    def stosb(m):
+        counts.blocks += 1
+        return "ngb_memset8(%s, (uint8_t)%s, %s);" % m.groups()
+    text = _MOVS_RE.sub(movs, text)
+    if "NGB_BLOCK_PLAIN(_d, _s, _n)" in text:
+        text = _MOVS_PTR_RE.sub(ptrs, text)
+    text = _STOSB_RE.sub(stosb, text)
+    raw = len(_RAW_PTR_RE.findall(_strip_comments(text)))
+    atomics = len(_ATOMIC_RE.findall(text))
+    counts.skipped += max(raw - atomics, 0)
+    return text
+
+
+def _strip_comments(text: str) -> str:
+    return re.sub(r"/\*.*?\*/|//[^\n]*", "", text, flags=re.S)
 
 
 @dataclass
@@ -245,6 +295,17 @@ def _statement_start(s: str, i: int) -> bool:
     return bool(re.search(r"\belse\s*$", s[max(j - 63, 0):j + 1]))
 
 
+def _address_of(before: str) -> bool:
+    """True when the text right before a MEMn( (whitespace already stripped on the right) ends in the unary
+    address-of `&`, not the binary `&` of `x & MEM32(a)` (the lifter's `and reg, [mem]`) and not `&&`. VERSION 1
+    read every `&` as address-of and left those reads to the fault path (74 sites in one real lift)."""
+    if not before.endswith("&") or before.endswith("&&"):
+        return False
+    prev = before[:-1].rstrip()
+    # Binary when the `&` follows an operand: an identifier or literal character, or a closing bracket.
+    return not prev or not (prev[-1].isalnum() or prev[-1] in "_)]")
+
+
 def _ld(cls: str, width: int, kind: str, addr: str) -> str:
     f = "ngb_%sld%d(%s)" % ("m" if cls == "direct" else "g", width, addr)
     if kind == "s":
@@ -306,6 +367,9 @@ def rewrite(text: str, guard_all: bool, counts: Counts, enabled: bool = True) ->
         addr = rewrite(raw_addr, guard_all, counts, enabled)
         width, kind = KINDS[name]
         cls = classify(raw_addr, guard_all) if enabled else None
+        if enabled and guard_all and cls is None and _STACK_RE.match(raw_addr):
+            name = "NGB_STK_" + name  # same lvalue shape; in the console layout an unchecked window access
+            counts.stack += 1
         after = _skip_ws(text, close_p + 1)
         before = text[max(i - 64, 0):i].rstrip()
         orig = "%s(%s)" % (name, addr)
@@ -334,7 +398,7 @@ def rewrite(text: str, guard_all: bool, counts: Counts, enabled: bool = True) ->
             i = rhs_end
             continue
 
-        unary = before.endswith("&") and not before.endswith("&&")
+        unary = _address_of(before)
         incdec = text.startswith("++", after) or text.startswith("--", after) or before.endswith(("++", "--"))
         if cls is not None and not unary and not incdec and not before.endswith("sizeof"):
             out.append(_ld(cls, width, kind, addr))
@@ -360,4 +424,5 @@ def rewrite_function(body: str, va: Optional[int], opts: Options, counts: Counts
         return body
     if not guard_all and not _DEVICE_LIT_RE.search(body):
         return body  # fast path: no device-range literal, nothing to classify
-    return rewrite(body, guard_all, counts)
+    out = rewrite(body, guard_all, counts)
+    return rewrite_blocks(out, counts) if guard_all else out

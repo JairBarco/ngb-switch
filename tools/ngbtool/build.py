@@ -557,8 +557,9 @@ def run_apply(ctx):
                             mmio=mmio)
     except hooksplit.HookSplitError as e:
         raise StageFailed(str(e))
-    ctx.log("  MMIO: %(mmio_direct)d direct and %(mmio_guarded)d guarded accesses, %(mmio_skipped)d left to the fault "
-            "path; %(mmio_site_functions)d of %(mmio_site_list)d fault-site functions found" % c)
+    ctx.log("  MMIO: %(mmio_direct)d direct and %(mmio_guarded)d guarded accesses, %(mmio_blocks)d block string "
+            "operations checked, %(mmio_skipped)d left to the fault path; %(mmio_site_functions)d of %(mmio_site_list)d "
+            "fault-site functions found (a site list is optional: without one every access is guarded)" % c)
     ctx.log("  %(functions)d lifted functions in %(chunks)d chunks (%(failed_stubs)d failed stubs); %(hooks)d hooked "
             "(%(hooks_fallback)d with fallback), %(patched_entries)d entry patches, %(manual_listed)d hand-written "
             "(%(manual_removed)d bodies removed here); %(chunks_modified)d chunks edited, %(restored)d restored "
@@ -735,8 +736,31 @@ def lift_dir(stages: Dict) -> Optional[str]:
     return o("promote-registers").get("gen") or o("devirtualise").get("gen") or o("apply-annotations").get("gen")
 
 
+def _guard_console_mmio(ctx) -> None:
+    """The Switch has no reserved guest space and no MMIO fault handler (ADR 0018 is host only): an access the
+    classifier left to the fault path reaches no device there. So the NRO is built only from a lift where every
+    non-stack access is guarded (NGB_MMIO_CLASSIFY auto without a site list, or all) and none was skipped; plain
+    in-window RAM and the 0x80000000 alias are then served by the console layout of ngb_gen_prelude.h."""
+    out = ctx.outputs("apply-annotations")
+    mode = _mmio_options(ctx).mode
+    skipped = out.get("mmio_skipped")
+    problems = []
+    if mode != "all":
+        problems.append("NGB_MMIO_CLASSIFY resolves to %r, not 'all': unclassified accesses would rely on the fault "
+                        "path" % mode)
+    if skipped is None:
+        problems.append("stage apply-annotations recorded no MMIO counts (run it again)")
+    elif skipped:
+        problems.append("%d access(es) were left to the fault path (shapes the classifier does not rewrite; see "
+                        "tools/ngbtool/mmioclassify.py)" % skipped)
+    if problems:
+        raise StageFailed("the Switch has no MMIO fault handler, so the game NRO is not built from this lift: "
+                          + "; ".join(problems))
+
+
 def run_switch(ctx):
     _guard_annotations(ctx)
+    _guard_console_mmio(ctx)
     env = ctx.o.env
     try:
         jobs = int(env.get("NGB_BUILD_JOBS") or 0)

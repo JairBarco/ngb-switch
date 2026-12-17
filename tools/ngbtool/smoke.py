@@ -11,8 +11,13 @@ The console package rc1 was built from a lift without the annotation set; it cra
    NGB_ICALL_STRICT=1 so a missed indirect call aborts instead of being skipped;
 4. judges the harness report (`evaluate`) and stores the evidence under `smoke` in MANIFEST.json.
 
+Console-faithful by default (MEMORY_MODES): the harness is built with NGB_CONSOLE_MEM=1 and run with --console-memory,
+so it has the Switch's memory layout (kshim's window only, no reserved 4 GiB space, no MMIO fault handler; every guest
+access bounds-checked as in the NRO, src/recomp_rt/ngb_gen_prelude.h). A lift that needs the host's fault handler
+then fails here instead of on the console. `memory="host"` (NGB_SMOKE_MEMORY=host) runs the host layout instead.
+
 Pass criteria (all must hold): the process exits 0 (no signal, no abort), `end=time-limit`, guest time within 2 % of
-the requested seconds, `icall_misses=0`, no strict-miss abort text, at least 90 % of the nominal 60 Hz vblanks, at
+the requested seconds, `icall_misses=0`, `console_stray=0` (no guest access outside the window and the RAM alias), no strict-miss abort text, at least 90 % of the nominal 60 Hz vblanks, at
 least MIN_FLIPS_PER_S flips per guest second (the title is presenting, not stalled), and at least one game file
 opened. Only counts are recorded (no game data). Local only: the harness never runs in CI (tools/host-boot/build.sh).
 """
@@ -37,6 +42,7 @@ MIN_VBLANK_FRACTION = 0.90      # of seconds * 60
 MIN_FLIPS_PER_S = 20.0          # a 120 s no-input run on a real lift measured 7,181 flips (about 60/s) and 7,200 vblanks
 GUEST_TOLERANCE = 0.02
 NO_INPUT_SCRIPT = "# no input\n"
+MEMORY_MODES = ("console", "host")
 
 
 class SmokeError(Exception):
@@ -54,6 +60,7 @@ class SmokeResult:
     files_opened: int = 0
     end: str = ""
     seconds_requested: int = 0
+    memory: str = ""  # memory layout of the run (MEMORY_MODES)
     problems: List[str] = field(default_factory=list)
 
     def evidence(self) -> str:
@@ -64,7 +71,8 @@ class SmokeResult:
     def to_json(self) -> Dict:
         return {"ok": self.ok, "seconds_requested": self.seconds_requested, "guest_s": round(self.guest_s, 1),
                 "frames": self.frames, "vblanks": self.vblanks, "flips": self.flips, "faults": self.faults,
-                "files_opened": self.files_opened, "end": self.end, "problems": list(self.problems),
+                "files_opened": self.files_opened, "end": self.end, "memory": self.memory,
+                "problems": list(self.problems),
                 "evidence": self.evidence(), "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
 
 
@@ -94,13 +102,14 @@ def _kv(line: str) -> Dict[str, int]:
 def parse_report(stdout: str) -> Dict:
     """Pull the counts out of the harness's stdout (rt_boot format_report + nv2a line + optional pgraph line)."""
     rep: Dict = {"found": False, "end": "", "guest_ms": 0, "icall_misses": 0, "files_opened": 0, "flips": 0,
-                 "vblanks": 0, "frames": None}
+                 "vblanks": 0, "frames": None, "console_stray": 0}
     for line in stdout.splitlines():
         if line.startswith("stage=") and "guest_ms=" in line:
             kv = _kv(line)
             m = re.search(r"\bend=(\S+)", line)
             rep.update(found=True, end=m.group(1) if m else "", guest_ms=kv.get("guest_ms", 0),
-                       icall_misses=kv.get("icall_misses", 0), files_opened=kv.get("files_opened", 0))
+                       icall_misses=kv.get("icall_misses", 0), files_opened=kv.get("files_opened", 0),
+                       console_stray=kv.get("console_stray", 0))
         elif line.startswith("nv2a:"):
             kv = _kv(line)
             rep["flips"], rep["vblanks"] = kv.get("flips", 0), kv.get("vblanks", 0)
@@ -139,6 +148,9 @@ def evaluate(stdout: str, stderr: str, returncode: int, seconds: int) -> SmokeRe
             p.append("only %.1f s of guest time ran, %d s were requested" % (res.guest_s, seconds))
         if rep["icall_misses"]:
             p.append("%d missed indirect call(s)" % rep["icall_misses"])
+        if rep["console_stray"]:
+            p.append("%d guest access(es) outside the window and the RAM alias (console layout; see the "
+                     "console-mem log lines)" % rep["console_stray"])
         if res.vblanks < seconds * VBLANK_HZ * MIN_VBLANK_FRACTION:
             p.append("%d vblanks, need at least %d" % (res.vblanks, int(seconds * VBLANK_HZ * MIN_VBLANK_FRACTION)))
         if res.flips < seconds * MIN_FLIPS_PER_S:
@@ -184,12 +196,19 @@ def check_provenance(manifest: Dict, state_stages: Dict, hash_tree: Callable[[st
 
 # ---- harness -----------------------------------------------------------------------------------------------------
 
-def harness_dir(cache_dir: str, lift_sha: str) -> str:
-    return os.path.join(cache_dir, "smoke-host-boot", lift_sha[:16])
+def harness_dir(cache_dir: str, lift_sha: str, memory: str = "console") -> str:
+    return os.path.join(cache_dir, "smoke-host-boot", lift_sha[:16] + ("-console" if memory == "console" else ""))
+
+
+def memory_mode(env: Dict[str, str]) -> str:
+    m = (env.get("NGB_SMOKE_MEMORY") or "console").strip()
+    if m not in MEMORY_MODES:
+        raise SmokeError("NGB_SMOKE_MEMORY must be one of %s, got %r" % (", ".join(MEMORY_MODES), m))
+    return m
 
 
 def build_harness(gen: str, toolkit: Optional[str], out: str, env: Dict[str, str], log: Callable[[str], None],
-                  run=subprocess.run, repo: str = paths.REPO_ROOT) -> str:
+                  run=subprocess.run, repo: str = paths.REPO_ROOT, memory: str = "console") -> str:
     script = os.path.join(repo, "tools", "host-boot", "build.sh")
     if not os.path.isfile(script):
         raise SmokeError("%s is missing" % script)
@@ -202,6 +221,7 @@ def build_harness(gen: str, toolkit: Optional[str], out: str, env: Dict[str, str
         e["NGB_TOOLKIT_DIR"] = toolkit
     e.pop("CI", None)
     e.pop("GITHUB_ACTIONS", None)
+    e["NGB_CONSOLE_MEM"] = "1" if memory == "console" else "0"
     log("building the host harness from the package's lift (cached in %s; the first build takes a while)" % out)
     r = run(["sh", script], env=e, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     if r.returncode != 0:
@@ -214,7 +234,7 @@ def build_harness(gen: str, toolkit: Optional[str], out: str, env: Dict[str, str
 
 
 def run_harness(exe: str, app_dir: str, seconds: int, env: Dict[str, str], run=subprocess.run,
-                scratch_dir: Optional[str] = None):
+                scratch_dir: Optional[str] = None, memory: str = "console"):
     """Runs the harness on a throwaway root: `game/` is a symlink to the package's game files (read only use), while
     saves/, cache/ and logs/ live in a temp folder under `scratch_dir` ($NGB_CACHE) that is deleted afterwards. Nothing
     is ever written inside the package. Returns (stdout, stderr, returncode)."""
@@ -235,6 +255,8 @@ def run_harness(exe: str, app_dir: str, seconds: int, env: Dict[str, str], run=s
         cmd = [exe, "--xbe", os.path.join(root, "game", "default.xbe"), "--root", root,
                "--time-limit-ms", str(seconds * 1000), "--input-script", script,
                "--wall-limit-s", str(max(900, seconds * 20))]
+        if memory == "console":
+            cmd.append("--console-memory")
         r = run(cmd, env=e, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, errors="replace")
         return r.stdout or "", r.stderr or "", r.returncode
 
@@ -253,8 +275,9 @@ def run_smoke(package_dir: str, out: str, seconds: int = DEFAULT_SECONDS, cache_
         gen = check_provenance(manifest, stages)
         cache = cache_dir or paths.default_cache_dir(env)
         toolkit = stages.get("fetch-recompiler", {}).get("outputs", {}).get("toolkit")
-        exe = build_fn(gen, toolkit, harness_dir(cache, manifest["provenance"]["lift"]["sha256"]), env,
-                       lambda m: say("  " + m))
+        memory = memory_mode(env)
+        exe = build_fn(gen, toolkit, harness_dir(cache, manifest["provenance"]["lift"]["sha256"], memory), env,
+                       lambda m: say("  " + m), memory=memory)
     except (OSError, ValueError) as e:
         say("smoke: cannot run: %s" % e)
         return 2
@@ -262,10 +285,12 @@ def run_smoke(package_dir: str, out: str, seconds: int = DEFAULT_SECONDS, cache_
         say("smoke: cannot run: %s" % e)
         return 2
     app = os.path.join(package_dir, "switch-sd", "switch", "ngb-switch")
-    say("  running the package's game files for %d s of guest time (no input, NGB_ICALL_STRICT=1)" % seconds)
+    say("  running the package's game files for %d s of guest time (no input, NGB_ICALL_STRICT=1, %s memory layout)"
+        % (seconds, memory))
     t0 = time.time()
-    stdout, stderr, rc = run_fn(exe, app, seconds, env, scratch_dir=os.path.join(cache, "smoke-run"))
+    stdout, stderr, rc = run_fn(exe, app, seconds, env, scratch_dir=os.path.join(cache, "smoke-run"), memory=memory)
     res = evaluate(stdout, stderr, rc, seconds)
+    res.memory = memory
     say("%s (%.0f s wall)" % (res.evidence(), time.time() - t0))
     for p in res.problems:
         say("  - %s" % p)

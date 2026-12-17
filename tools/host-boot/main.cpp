@@ -342,6 +342,8 @@ int main(int argc, char** argv) {
         else if (a == "--log" && v) log_path = argv[++i];
         else if (a == "--xbox-language" && v) o.xbox_language = static_cast<uint32_t>(std::atoi(argv[++i]));  // 1..9 (XC_LANGUAGE)
         else if (a == "--no-fault-handler") o.fault_handler = false;
+        // The console's memory layout (Horizon): no reserved 4 GiB guest space and no fault handler, kshim's window only.
+        else if (a == "--console-memory") o.guest_space = o.fault_handler = false;
         else if (a == "--input-script" && v) setenv("NGB_INPUT_SCRIPT", argv[++i], 1);
         else if (a == "--pusher" && v) {  // ADR 0033: where the NV2A push-buffer parse runs; overrides NGB_PUSHER
             const std::string m = argv[++i];
@@ -422,7 +424,7 @@ int main(int argc, char** argv) {
         }
         else {
             std::fprintf(stderr, "usage: %s --xbe <default.xbe> --root <dir with game/> [--time-limit-ms N] "
-                                 "[--log <file>] [--no-fault-handler] [--crash-handler] [--dump va,...] "
+                                 "[--log <file>] [--no-fault-handler] [--console-memory] [--crash-handler] [--dump va,...] "
                                  "[--frames N [--frames-dir <dir>] [--frames-from-ms T] [--overlay-chord-frame K]] [--sample-ms N] "
                                  "[--input-script <file>] [--timeline <file>] [--audio-wav <file>] [--audio-out] "
                                  "[--audio-timeline <csv>] [--perf-window-ms N] [--pusher sync|async] [--prewarm-from <recipes file>]\n", argv[0]);

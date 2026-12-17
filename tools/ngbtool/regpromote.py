@@ -42,7 +42,7 @@ import shutil
 from dataclasses import dataclass, field
 from typing import Dict, FrozenSet, Iterable, List, Optional, Set, Tuple
 
-VERSION = 2  # 2: structured-flow edges (blocks skipped, loops, break/continue)
+VERSION = 3  # 2: structured-flow edges (blocks skipped, loops, break/continue); 3: console-layout prelude helpers pure
 
 GPRS = ("eax", "ecx", "edx", "ebx", "esp", "ebp_unused", "esi", "edi")
 GPRS = tuple(g for g in GPRS if g != "ebp_unused")  # ebp is a lifter local already
@@ -75,8 +75,12 @@ LIBC_PURE = frozenset((
 # and entry checkpoints). NGB_REGPROMOTE_MMIO_SYNC=all (Options.mmio_sync_all, read by
 # the build stage) makes those sync points too. Why this is safe: ADR 0030 item 5, "MMIO and the register block".
 PRELUDE_PURE = frozenset(("ngb_gld8", "ngb_gld16", "ngb_gld32", "ngb_gld64", "ngb_gst8", "ngb_gst16", "ngb_gst32",
-                          "ngb_gst64", "ngb_u2f", "ngb_u2d", "ngb_f2u", "ngb_d2u", "NGB_MMIO_IS"))
-GUARDED_MMIO = frozenset(n for n in PRELUDE_PURE if n.startswith(("ngb_gld", "ngb_gst")))
+                          "ngb_gst64", "ngb_u2f", "ngb_u2d", "ngb_f2u", "ngb_d2u", "NGB_MMIO_IS",
+                          # Console layout (mmioclassify.py VERSION 3): stack accesses, block string operations.
+                          "NGB_STK_MEM8", "NGB_STK_MEM16", "NGB_STK_MEM32", "NGB_STK_SMEM8", "NGB_STK_SMEM16",
+                          "NGB_STK_SMEM32", "NGB_STK_SMEM64", "NGB_STK_MEMF", "NGB_STK_MEMD", "NGB_BLOCK_PLAIN",
+                          "NGB_BLOCK_PTR", "ngb_memset8"))
+GUARDED_MMIO = frozenset(n for n in PRELUDE_PURE if n.startswith(("ngb_gld", "ngb_gst", "ngb_memset8")))
 # Helpers that take a register as an lvalue (argument index), on top of what the header scan finds.
 LVALUE_ARGS: Dict[str, FrozenSet[int]] = {
     "PUSH32": frozenset((0,)), "POP32": frozenset((0, 1)), "SET_LO8": frozenset((0,)), "SET_LO16": frozenset((0,)),

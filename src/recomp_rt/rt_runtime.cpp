@@ -533,6 +533,44 @@ void xbox_PortOut(uint32_t port, uint32_t value, int size) {
 
 }  // extern "C"
 
+// Console memory layout (NGB_CONSOLE_MEM, ngb_gen_prelude.h): the out-of-line path of a guest access outside the
+// window and the inline-folded alias (the alias's first 64 KiB, the kernel header page, the alias tail, strays).
+// Kernel image page first (it lies inside the alias range), then the alias of RAM, then a window larger than the
+// prelude's NGB_CONSOLE_WINDOW; anything else (a device the classifier did not route, an unmapped address) gets a
+// scratch page and one log line per 64 KiB, so a stray access is visible and never reaches unrelated host memory.
+namespace {
+alignas(16) uint8_t g_console_kimage[ngb::kshim::kKernelImageSize + 16];
+alignas(16) uint8_t g_console_scratch[0x2000];
+}  // namespace
+
+extern "C" {
+uint64_t ngb_rt_console_alias = 0, ngb_rt_console_stray = 0;
+
+uint8_t* ngb_rt_console_kernel_image() { return g_console_kimage; }
+
+uint8_t* ngb_xslow(uint32_t va) {
+    using ngb::kshim::kKernelAlias;
+    using ngb::kshim::kKernelImage;
+    using ngb::kshim::kKernelImageSize;
+    if (va - kKernelImage < kKernelImageSize) return g_console_kimage + (va - kKernelImage);
+    if (g_kernel) {
+        ngb::kshim::GuestMemory& m = g_kernel->mem;
+        if (va - kKernelAlias < m.ram()) {
+            ++ngb_rt_console_alias;
+            return m.host_base() + (va - kKernelAlias);
+        }
+        if (va < m.window()) return m.host_base() + va;
+    }
+    ++ngb_rt_console_stray;
+    char msg[160];
+    std::snprintf(msg, sizeof msg, "guest access at %s is outside the window and the RAM alias%s; served from a "
+                  "scratch page", hex32(va).c_str(), (va - 0xFD000000u) < 0x02000000u ? " (device range)" : "");
+    ngb_rt_log_once("console-mem", va >> 16, msg);
+    std::memset(g_console_scratch, 0, 64);  // a read sees zeros (a write of up to 64 bytes lands here)
+    return g_console_scratch + 16;
+}
+}  // extern "C"
+
 void ngb_rt_attach_kernel(ngb::kshim::Kernel* k) {
     g_kernel = k;
     g_tsc_last = g_pm_last = 0;
