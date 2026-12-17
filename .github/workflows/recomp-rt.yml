@@ -71,6 +71,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: NEON against the reference, static and dynamic MXCSR (ASan+UBSan)
         run: make -C src/recomp_rt test-sse CC=${{ matrix.cc }}
+      - name: MMX as NEON against the scalar model (ngb_gen_mmx.h; ASan+UBSan)
+        run: make -C src/recomp_rt test-mmx CC=${{ matrix.cc }}
       - name: Register promotion differential test on AArch64 (NEON vector locals; tools/tests/test_regpromote.py)
         working-directory: tools
         run: CC=${{ matrix.cc }} python3 -m unittest tests.test_regpromote -v

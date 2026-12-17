@@ -343,9 +343,25 @@ static inline ngb_v4f ngb_v_scalar_bits(uint32_t u) { return ngb_v_from_u(u, 0, 
 
 /* ---- guest memory ----------------------------------------------------------------------------------------- */
 #define NGB_SSE_LD32(a) (*(volatile uint32_t *)XBOX_PTR(a))
+/* Console memory layout (ngb_gen_prelude.h, ADR 0036): a 16-byte access wholly inside kshim's window is one compare
+ * and one host access at base + va; XBOX_PTR's own window test would follow the RAM test below, so without this every
+ * packed load or store paid two compares. Anything else (the alias, devices, the window's last 15 bytes) takes the
+ * path below unchanged. */
+#if defined(NGB_CONSOLE_MEM) && NGB_CONSOLE_MEM && defined(NGB_CONSOLE_WINDOW)
+#define NGB_SSE_IN_WINDOW(a, n) __builtin_expect((uint32_t)(a) <= NGB_CONSOLE_WINDOW - (n), 1)
+#define NGB_SSE_WINDOW_PTR(a) ((uintptr_t)(uint32_t)(a) + g_xbox_mem_offset)
+#else
+#define NGB_SSE_IN_WINDOW(a, n) 0
+#define NGB_SSE_WINDOW_PTR(a) XBOX_PTR(a)
+#endif
 static inline ngb_v4f ngb_v_mem(uint32_t addr)
 {
 #if NGB_SSE_MEM128
+    if (NGB_SSE_IN_WINDOW(addr, 16u)) {
+        ngb_v4f v;
+        memcpy(&v, (const void *)NGB_SSE_WINDOW_PTR(addr), 16);
+        return v;
+    }
     if (__builtin_expect(addr < 0xFD000000u, 1)) {
         ngb_v4f v;
         memcpy(&v, (const void *)XBOX_PTR(addr), 16);
@@ -360,6 +376,10 @@ static inline ngb_v4f ngb_v_mem(uint32_t addr)
 static inline void ngb_v_store(uint32_t addr, ngb_v4f v)
 {
 #if NGB_SSE_MEM128
+    if (NGB_SSE_IN_WINDOW(addr, 16u)) {
+        memcpy((void *)NGB_SSE_WINDOW_PTR(addr), &v, 16);
+        return;
+    }
     if (__builtin_expect(addr < 0xFD000000u, 1)) {
         memcpy((void *)XBOX_PTR(addr), &v, 16);
         return;

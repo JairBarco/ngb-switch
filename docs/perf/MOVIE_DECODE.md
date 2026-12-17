@@ -1,0 +1,111 @@
+# Intro movie decode: profile, codegen wins, and what is left
+
+Follow-up of [BOOT_TIME.md](BOOT_TIME.md) §7.1 and §10 rank 3: the game's intro movie (MPEG-1 video and ADX audio,
+decoded by the game's own player in the lifted code) ran at 0.44 to 0.52x real time on the M1 E-core in #154, about
+0.15x on the A57 estimate. Target: at least 1.0x on the console proxy with margin, content unchanged.
+
+Labels as in ADR 0021: **(H)** measured on the macOS host harness (Apple M1), **(E)** estimate, **(U)** unverified. No
+number here is a Switch measurement. Aggregate figures only: no function names, guest addresses, frames or audio from
+the game are recorded here (AGENTS.md).
+
+## 1. Method (local only)
+
+- Lift: the rc4 lift with the local annotation set, then the console build's own post-lift stages on the player's
+  machine (devirtualise with no recorded target set, `promote-registers` in its default mode), harness built with
+  `NGB_CONSOLE_MEM=1 GEN_OPT=-O2` and run with `--console-memory` (ADR 0036), as the Switch build compiles the lift
+  (`-O2`, register promotion on). #154 measured an `-O1` build without devirtualisation or register promotion; both are
+  reported below.
+- Determinism: fresh root per run with a pre-formatted cache partition (no relaunch), no input, `NGB_IO_ASYNC=0
+  NGB_IO_PREFETCH=0`, `--pusher sync`; the guest clock is simulated, so the guest's work per guest second is fixed and
+  the instruction counts repeat exactly between runs of one build.
+- Window: guest 38 to 54 s (the movie), `--perf-window-ms 38000 --time-limit-ms 54000`: guest-thread CPU, process
+  retired instructions and cycles over the window. **Cycles** are the A/B measure (independent of the host's load;
+  four other agents shared the machine). Real-time factor (RTF) = 16 guest s / guest-thread CPU s on the E-core
+  (`taskpolicy -b`); the A57 estimate is E-core RTF / 3.3 as in BOOT_TIME.md §1 (E).
+- Profile: macOS `sample` (1 ms) of the E-core run for 12 to 14 s inside the window, top-of-stack counts on the
+  harness binary, grouped by role from each hot function's instruction mix (local scripts, not committed). The
+  in-process sampler (`--sample-ms`) cannot be used on a register-promoted build: it reads the guest register block
+  from a signal handler, which the promotion's debug check forbids.
+
+## 2. Where the time goes (H, console-faithful baseline, E-core, 8,374 busy samples)
+
+| Role (lifted code) | Functions | Share | Shape |
+|---|---:|---:|---|
+| Colour conversion (YUV to RGB through lookup tables) | 1 | 29.6 % | MMX `paddw`/`psraw`/`packuswb`/`pextrw`, table loads |
+| Coefficient decode and dequantisation (VLC through a 166/174-entry jump table, prescale through the x87 stack) | 2 | 25.2 % (16.7 + 8.5) | integer, `imul`/`sar`/`or`, `fild`/`fmul`/`fstp`, an indexed jump per coefficient |
+| Motion compensation (half-pel averages, block copies) | about 14 | 23.8 % (largest 7.1 %) | integer byte loads and stores, MMX `pavgb` |
+| IDCT (float, 8x8) | 1 | 17.5 % | packed SSE `addps`/`subps`/`mulps`/`shufps`, `cvtps2pi` + `packssdw` |
+| Everything else | | 3.9 % | ADX audio decode, memcpy (0.4 %), file reads (0.2 %), kernel calls, icall lookups (0.8 %): each under 1 % |
+
+- **Scheduler**: the guest thread is saturated through the movie (guest-thread CPU = wall time); it never waits.
+  All guest threads run as fibers on one host thread (ADR 0017), so the decoder is not starved by another guest
+  thread, and there is no idle time to recover.
+- **I/O**: 264 reads, 7.8 ms blocked in 58 s with synchronous reads: not a factor.
+- **GPU upload**: not on the guest thread's path in these runs (renderer off; with `--frames` the flip waits at most
+  50 ms for the render thread, ADR 0025).
+- **Bounds checks** (ADR 0036): the same promoted lift in the host layout (no checks, fault handler) takes 13.20 G
+  cycles against 15.16 G in the console layout: the checks cost **1.15x** in the movie (5.6 % in gameplay).
+- **SSE to NEON**: the IDCT's packed float ops are vector locals as intended; each op carries the x86 NaN check
+  (compare, reduce, branch: five A64 instructions next to the one that computes), and each 16-byte access paid two
+  compares (RAM range, then the console window).
+
+## 3. Changes (generic: the lifter's output is not edited, RECOMP-3)
+
+| # | Change | Where | Cycles in the window (H, E-core) | Speedup |
+|---|---|---|---:|---:|
+| 0 | #154's build (`-O1`, no devirtualisation, no register promotion) | | 39.36 G | (0.50x of 1) |
+| 1 | Console-faithful baseline (`-O2`, devirtualise, register promotion as the Switch build) | | 19.76 to 20.14 G | 1.00x |
+| A1 | **MMX helpers are register-free**: the promotion's purity scan now knows helpers defined by a macro invocation per name and the x86 intrinsics their x86-64 variant calls; before, every MMX statement was a sync point that published and reloaded all GPRs | `tools/ngbtool/regpromote.py` VERSION 4 | 15.41 to 15.51 G | **1.30x** |
+| A2 | **MMX as NEON**: one NEON instruction per MMX instruction instead of the generated header's lane loops, bit-exact | `src/recomp_rt/ngb_gen_mmx.h`, prelude | 15.29 G | 1.01x |
+| A3 | **MMX registers promoted** to function locals (13 functions in this lift) | `regpromote.py` | 15.21 G | 1.005x |
+| B1 | **One compare per packed SSE access** in the console layout (window test first) | `src/recomp_rt/ngb_gen_sse.h` | 15.07 G | 1.004x |
+| | **All (A1 to B1) against the baseline** | | 19.76 G to 15.07 G | **1.31x** |
+
+Real-time factor over the movie (H for the M1, E for the A57):
+
+| Build | M1 E-core RTF | A57 estimate |
+|---|---:|---:|
+| #154's build | 0.47x | 0.14x |
+| Console-faithful baseline | 0.84 to 0.92x | 0.26 to 0.28x |
+| This change (A1 to B1) | 1.13 to 1.17x | **0.34 to 0.35x** |
+| Host layout, no bounds checks (upper bound for option (b)) | 1.30x | 0.40x |
+
+Instructions retired in the window: 47.1 G to 38.0 G. A2 and A3 are kept although their gain is small on the M1: the
+lane loops were already partly vectorised by clang, and they are the same NEON shape GCC (the console's compiler) is
+given; their gain on GCC is not measured (U).
+
+## 4. Equality proof (H)
+
+The harness was not deterministic during the movie (ADR 0034 G3): two runs of one binary differed in 39 of 557 frames
+and in the WAV from guest 38.5 s, with synchronous reads. Both captures, not the guest, were the cause: the audio
+thread mixed voices from guest RAM whenever it ran, and a flip waited at most 50 ms for the render thread, which then
+read texture memory the guest was already rewriting. `--deterministic-capture` (new, host harness) mixes audio on the
+guest thread at each APU frame (`ApuAudio::Options::synchronous`) and lets a flip wait for the render thread without
+that bound. With it:
+
+| Pair (0 to 56 s guest: notices, the whole movie, the title fade; `--frames 6`, `--audio-wav`) | Frames equal | WAV |
+|---|---:|---|
+| baseline against baseline | 557 / 557 | equal |
+| this change (A1 to B1) against baseline | **557 / 557** | **equal** |
+
+Unit level: `tests/recomp_rt/test_mmx.c` (NEON against a scalar model of each MMX instruction, 8.6 M checks; the
+model against the processor's own instructions on x86-64), the register-promotion differential test with MMX
+statements and a dropped MMX publish or reload detected (`tools/tests/test_regpromote.py`), and the console-layout
+test for packed SSE accesses (`tests/recomp_rt/test_console_mem.c`).
+
+## 5. What is left, ranked (gain on the A57 estimate)
+
+The movie needs about 3x more than the generic wins above deliver; the remaining generic items together reach about
+0.45x (E):
+
+| Rank | Option | Expected | Risk | Note |
+|---|---|---|---|---|
+| 1 | **(c) Native decoder kernels through the hook mechanism**: host implementations of the four hot roles (colour conversion, coefficient decode, motion compensation, IDCT) that reproduce the game's results bit for bit, written from behaviour notes in our own words, attached through the local `hooks.json`, the lifted functions kept as the fallback | 3 to 6x on 96 % of the movie (E): about 1.0 to 1.5x on the A57 | M: bit-exactness to the game's own float IDCT and rounding; RECOMP-3 process | Needs an ADR first: ADR 0037 (proposed in a separate PR, awaiting review) |
+| 2 | Jump tables as `switch` on the index at lift time: the coefficient decode's indexed jump is a 166-way compare chain (a binary search after the compiler) per coefficient; reading the table from the XBE at post-lift time turns it into one bounded indexed jump. Generic: every jump table in the game | up to 1.1x (E) | M | post-lift pass like `devirt.py`; needs the table bytes, which the lift already trusts |
+| 3 | (b) Bounds checks: hoist or prove ranges at lift time (ADR 0036) | at most 1.15x (H, measured upper bound) | M | a guest base reloaded after every volatile store is part of it |
+| 4 | Cheaper x86 NaN check per packed float op (branch-free fix-up instead of compare, reduce and branch) | about 1.05x (E) | L | IDCT only |
+| 5 | (d) Another core | none without (c) | | all guest code runs on one host thread (ADR 0017); a native kernel could split a frame's colour conversion across two cores |
+| 6 | (e) Frame skip | opt-in fallback only, off by default (ADR 0030 rule 2) | | changes what the player sees; not implemented |
+
+Until then the player-side answer stays `[general] skip_intro` (BOOT_TIME.md §7.2), and cutscenes that use the same
+player are affected the same way (U: not profiled).
