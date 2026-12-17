@@ -1,0 +1,108 @@
+{
+ "_comment": "Coverage list for scripts/stability.sh (ADR 0038). Routes name local input scripts under ~/ngb-local/input*/ (never in the repo). Windows are guest seconds from boot. status ready = a local route exists; needs-route = a gap the report lists until someone records a route or a save profile. Windows marked provisional come from the notes in docs/perf/BOOT_TIME.md (movie 37 to 55 s of guest time) and FRAME_BUDGET.md (chapter 1 from 240 s) and must be confirmed by the first run's report. est_wall_s are guesses from BOOT_TIME.md (host about 3 to 10x real time) until the first run calibrates them.",
+ "categories": [
+  "chapter",
+  "boss",
+  "cutscene",
+  "movie",
+  "menu",
+  "pause-options",
+  "save-load"
+ ],
+ "scenes": [
+  {
+   "id": "movie-intro",
+   "category": "movie",
+   "status": "ready",
+   "route": "none.txt",
+   "start_s": 38,
+   "dur_s": 16,
+   "est_wall_s": 60,
+   "provisional": true
+  },
+  {
+   "id": "menu-title",
+   "category": "menu",
+   "status": "ready",
+   "route": "none.txt",
+   "start_s": 62,
+   "dur_s": 20,
+   "est_wall_s": 60,
+   "provisional": true
+  },
+  {
+   "id": "chapter1-walk",
+   "category": "chapter",
+   "status": "ready",
+   "route": "gameplay.txt",
+   "start_s": 240,
+   "dur_s": 60,
+   "est_wall_s": 200,
+   "provisional": false
+  },
+  {
+   "id": "chapter1-probes-a",
+   "category": "chapter",
+   "status": "ready",
+   "route": "play1.txt",
+   "start_s": 228,
+   "dur_s": 40,
+   "est_wall_s": 200,
+   "provisional": false
+  },
+  {
+   "id": "chapter1-probes-b",
+   "category": "chapter",
+   "status": "ready",
+   "route": "play2.txt",
+   "start_s": 211,
+   "dur_s": 60,
+   "est_wall_s": 200,
+   "provisional": false
+  },
+  {
+   "id": "chapter2",
+   "category": "chapter",
+   "status": "needs-route"
+  },
+  {
+   "id": "chapter3",
+   "category": "chapter",
+   "status": "needs-route"
+  },
+  {
+   "id": "boss-1",
+   "category": "boss",
+   "status": "needs-route"
+  },
+  {
+   "id": "cutscene-ch1",
+   "category": "cutscene",
+   "status": "needs-route"
+  },
+  {
+   "id": "pause-menu",
+   "category": "pause-options",
+   "status": "needs-route",
+   "fuzz_extra": [
+    "start",
+    "back"
+   ]
+  },
+  {
+   "id": "options-menu",
+   "category": "pause-options",
+   "status": "needs-route",
+   "fuzz_extra": [
+    "start",
+    "back"
+   ]
+  },
+  {
+   "id": "save-then-load",
+   "category": "save-load",
+   "status": "needs-route",
+   "save": null
+  }
+ ]
+}
