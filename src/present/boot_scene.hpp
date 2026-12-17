@@ -39,7 +39,9 @@ struct BootInfo {
     bool stalled = false;               // the progress source says so; 10 s without progress counts too
 };
 
-constexpr Color kBootClear{12, 16, 28, 255};
+// rc4: the boot is a plain black screen (like other ports); the full screen paints its own dark panel over it.
+constexpr Color kBootClear{0, 0, 0, 255};
+constexpr Color kBootPanel{12, 16, 28, 255};
 constexpr std::uint64_t kStallShowMs = 10000;
 constexpr int kSplashRows = 5;
 
@@ -57,6 +59,38 @@ bool splash_visible(SplashStage s, bool have_game_frame);
 constexpr const char* kSplashHint = "Minus+R: settings   +: quit";
 constexpr const char* kSplashTitle = "Ninja Gaiden Black (ngb-switch)";
 
-void build_boot(DrawList& dl, Extent e, const BootInfo& info);
+void build_boot(DrawList& dl, Extent e, const BootInfo& info);   // the full screen (steps, bar, elapsed, stall lines)
+
+// What the boot shows (rc4). Black by default; Line and Full appear only on a trigger; Hidden once the game has a frame.
+enum class BootView : std::uint8_t { Black, Line, Full, Hidden };
+constexpr std::uint64_t kBootTextAfterMs = 8000;   // settings general.boot_text_after_s default
+
+struct BootUiInput {
+    std::uint64_t elapsed_ms = 0;
+    SplashStage stage = SplashStage::Start;
+    bool stalled = false;           // splash_stalled(info): the watchdog or 10 s without progress
+    bool y_held = false;            // the raw pad, polled every loop pass, also on the black screen
+    bool have_game_frame = false;
+    bool notice = false;            // a warning the user must see (for example not enough memory): Full
+};
+
+// The view state machine. Triggers: elapsed >= text_after_ms with no game frame -> Line; stalled, a failed start, Y held
+// (latched for the rest of the boot), a notice or show_details -> Full. The first game frame -> Hidden, for good: no fade, no leftover.
+class BootUi {
+public:
+    BootUi(bool show_details, std::uint64_t text_after_ms) : show_details_(show_details), text_after_ms_(text_after_ms) {}
+    BootView update(const BootUiInput& in);
+    BootView view() const { return view_; }
+private:
+    bool show_details_;
+    std::uint64_t text_after_ms_;
+    bool y_latched_ = false;
+    BootView view_ = BootView::Black;
+};
+
+// "Loading game data... 9 s": the single small line at the bottom of the Line view.
+std::string boot_line_text(SplashStage s, std::uint64_t elapsed_ms);
+// Draws the view: nothing for Black and Hidden (the clear is black), one dim line for Line, build_boot for Full.
+void build_boot_view(DrawList& dl, Extent e, const BootInfo& info, BootView v);
 
 }  // namespace ngb::present

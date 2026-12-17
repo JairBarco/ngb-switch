@@ -149,6 +149,14 @@ All costs are estimates until measured on a console. The port never switches pre
 **Frame-time readout** (Performance page, "Frame-time readout"): a small panel at the top right with the average frame time, P95 and P99,
 a graph against the budget (16.7 ms for 60 fps, 33.3 ms for 30 fps) and a warning, "! OVER BUDGET" or "! SPIKES", when the budget is missed.
 
+## The start-up screen
+
+The game starts on a plain black screen for a few seconds, like other ports. That is normal. After the black screen come
+the game's own notice screens and the intro movie (about a minute), then the title. If the black screen lasts more than
+8 seconds, one small line at the bottom says it is still loading. Hold Y while the game starts to see the full details
+(steps, progress, elapsed time), or set `show_boot_details = true` in `settings.toml` (`boot_text_after_s` changes the
+8 seconds). The full screen also shows by itself if start-up stalls. + quits at any time, also on the black screen.
+
 ## Overclock (optional)
 
 Off by default, and the game never changes your Switch's clocks unless you chose a profile and ticked Remember (see below). If a busy scene cannot hold its frame rate at stock

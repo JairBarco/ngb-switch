@@ -193,7 +193,7 @@ TEST(render_pngs_when_asked) {
     for (const Shot& s : shots) {
         DrawList dl;
         build_boot(dl, s.e, info(s.st, s.el, s.stall));
-        ngb::overlay::Image img(s.e.w, s.e.h, kBootClear);
+        ngb::overlay::Image img(s.e.w, s.e.h, kBootPanel);
         ngb::overlay::render(dl, img);
         const auto png = ngb::overlay::encode_png(img);
         std::ofstream(std::string(dir) + "/splash-" + s.name + ".png", std::ios::binary).write(reinterpret_cast<const char*>(png.data()), static_cast<std::streamsize>(png.size()));

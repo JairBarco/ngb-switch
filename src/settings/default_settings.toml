@@ -1,6 +1,6 @@
 # ngb-switch settings. Edit freely; the in-game menu rewrites this file.
 # Invalid values are ignored with a warning in the log and replaced by defaults.
-config_version = 8
+config_version = 9
 
 [general]
 # language: "auto" follows the console language
@@ -24,6 +24,11 @@ hud = true
 # frame_time_hud: small on-screen frame-time graph with the average and an over-budget warning. It only shows; it never
 #   changes a setting (no automatic switching).
 frame_time_hud = false
+# show_boot_details: the start shows a plain black screen. true draws the full boot screen (steps, progress, elapsed
+#   time) from the start; you can also hold Y while the game starts. boot_text_after_s (1 - 120): seconds without a
+#   game picture before one small line ("Loading game data...") appears at the bottom.
+show_boot_details = false
+boot_text_after_s = 8
 
 [input]
 # layout_preset: switch (Nintendo labels: Switch A/B/X/Y act as the same-named Xbox buttons), xbox (original Xbox

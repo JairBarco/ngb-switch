@@ -740,6 +740,8 @@ int main(int argc, char** argv) {
 
     bool oc_boot_done = false;
     present::BootInfo bi;
+    present::BootUi boot_ui(session.applied().general.show_boot_details,
+                            static_cast<std::uint64_t>(session.applied().general.boot_text_after_s) * 1000u);
     bi.version = version;
     overlay::DrawList dl;
     overlay::Image game_frame;
@@ -1061,14 +1063,23 @@ int main(int argc, char** argv) {
             copy_last_lines(bi, bp, 0);
             const bool failed = done && job.rc != 0;
             if (failed) bi.stage = present::SplashStage::Failed;
-            if (present::splash_visible(bi.stage, have_game_frame)) {
+            // rc4: black unless a trigger fires (8 s without a game frame, stall, Y held, show_boot_details); the pad is polled above on every pass.
+            present::BootUiInput ui_in;
+            ui_in.elapsed_ms = bi.elapsed_ms;
+            ui_in.stage = bi.stage;
+            ui_in.stalled = present::splash_stalled(bi);
+            ui_in.y_held = (ps.buttons & platform::SW_Y) != 0;
+            ui_in.have_game_frame = have_game_frame;
+            ui_in.notice = !budget_warning.empty();
+            const present::BootView bview = boot_ui.update(ui_in);
+            if (bview != present::BootView::Hidden) {
                 bi.running = !done;
                 bi.status = budget_warning + (failed ? std::string(job.status) : bi.stage == present::SplashStage::Failed ? std::string(bp.detail) : std::string());
                 bi.mode = pres->mode();
                 bi.pause_requested = session.pause_requested();
                 bi.paused = ngb_boot_parked() != 0;
                 bi.frame = pres->stats().frames;   // not drawn on the splash; kept for the diagnostics
-                present::build_boot(dl, pres->extent(), bi);
+                present::build_boot_view(dl, pres->extent(), bi, bview);
             }
         }
         session.draw(dl);

@@ -1,0 +1,106 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// The rc4 boot view state machine with mock time and input: black, then one small line after N s, then the full screen
+// (stall, Y held, show_boot_details, failure, notice), and hidden for good on the first game frame. Synthetic only.
+#define NGB_TEST_NAME "boot_ui"
+#include "../platform/check.hpp"
+
+#include <string>
+
+#include "../../src/overlay/drawlist.hpp"
+#include "../../src/present/boot_scene.hpp"
+
+using namespace ngb::present;
+using ngb::overlay::DrawList;
+
+namespace {
+BootUiInput at(std::uint64_t ms, SplashStage st = SplashStage::Files) {
+    BootUiInput i;
+    i.elapsed_ms = ms;
+    i.stage = st;
+    return i;
+}
+BootInfo info(SplashStage st, std::uint64_t ms) {
+    BootInfo b;
+    b.stage = st;
+    b.elapsed_ms = ms;
+    return b;
+}
+}  // namespace
+
+TEST(black_then_line_after_n_seconds) {
+    BootUi ui(false, 8000);
+    CHECK(ui.update(at(0, SplashStage::Start)) == BootView::Black);
+    CHECK(ui.update(at(7999)) == BootView::Black);
+    CHECK(ui.update(at(8000)) == BootView::Line);
+    CHECK(ui.update(at(30000)) == BootView::Line);
+    BootUi slow(false, 20000);   // configurable
+    CHECK(slow.update(at(19999)) == BootView::Black);
+    CHECK(slow.update(at(20000)) == BootView::Line);
+}
+
+TEST(stall_goes_full_and_back_when_progress_resumes) {
+    BootUi ui(false, 8000);
+    BootUiInput i = at(3000);
+    i.stalled = true;
+    CHECK(ui.update(i) == BootView::Full);
+    i.stalled = false;
+    CHECK(ui.update(i) == BootView::Black);
+}
+
+TEST(y_held_is_full_and_stays_for_the_boot) {
+    BootUi ui(false, 8000);
+    BootUiInput i = at(100);
+    i.y_held = true;
+    CHECK(ui.update(i) == BootView::Full);
+    i.y_held = false;
+    i.elapsed_ms = 200;
+    CHECK(ui.update(i) == BootView::Full);
+}
+
+TEST(setting_shows_full_from_the_first_frame) {
+    BootUi ui(true, 8000);
+    CHECK(ui.update(at(0, SplashStage::Start)) == BootView::Full);
+}
+
+TEST(failure_and_notice_are_full) {
+    BootUi a(false, 8000);
+    CHECK(a.update(at(100, SplashStage::Failed)) == BootView::Full);
+    BootUi b(false, 8000);
+    BootUiInput i = at(100);
+    i.notice = true;
+    CHECK(b.update(i) == BootView::Full);
+}
+
+TEST(first_game_frame_hides_for_good_from_every_view) {
+    for (int mode = 0; mode < 3; ++mode) {
+        BootUi ui(mode == 2, 8000);
+        BootUiInput i = at(mode == 1 ? 9000 : 1000);
+        CHECK(ui.update(i) == (mode == 0 ? BootView::Black : mode == 1 ? BootView::Line : BootView::Full));
+        i.have_game_frame = true;
+        CHECK(ui.update(i) == BootView::Hidden);
+        i.have_game_frame = false;   // never comes back, not even with a stall or Y
+        i.stalled = i.y_held = true;
+        CHECK(ui.update(i) == BootView::Hidden);
+    }
+    BootUi t(true, 8000);   // the guest's own first draw also ends it
+    CHECK(t.update(at(500, SplashStage::FirstDraw)) == BootView::Hidden);
+}
+
+TEST(draw_black_is_empty_line_is_one_text_full_is_the_screen) {
+    const Extent e{1280, 720};
+    for (BootView v : {BootView::Black, BootView::Hidden}) {
+        DrawList dl;
+        build_boot_view(dl, e, info(SplashStage::Files, 9000), v);
+        CHECK(dl.cmds.empty());
+    }
+    DrawList line;
+    build_boot_view(line, e, info(SplashStage::Files, 9500), BootView::Line);
+    CHECK(line.cmds.size() == 1);
+    std::string tmp;
+    CHECK(line.string_of(line.cmds[0], &tmp) == "Loading game data... 9 s");
+    CHECK(line.cmds[0].y > e.h * 3 / 4);   // at the bottom
+    DrawList full;
+    build_boot_view(full, e, info(SplashStage::Files, 9500), BootView::Full);
+    CHECK(full.cmds.size() > 10);
+    CHECK(kBootClear.r == 0 && kBootClear.g == 0 && kBootClear.b == 0);
+}

@@ -71,7 +71,7 @@ TEST(roundtrip_modified) {
 
 TEST(output_has_comments_and_version) {
     std::string t = to_toml(Settings());
-    CHECK(t.find("config_version = 8") != std::string::npos);
+    CHECK(t.find("config_version = 9") != std::string::npos);
     CHECK(t.find("# anisotropic") != std::string::npos);
     CHECK(t.find("[docked]") != std::string::npos && t.find("[handheld]") != std::string::npos);
 }
@@ -357,7 +357,7 @@ TEST(load_recovers_interrupted_save_states) {
 
 TEST(v3_defaults) {
     Settings s;
-    CHECK(kConfigVersion == 8);
+    CHECK(kConfigVersion == 9);
     CHECK(!s.general.overlay_large_text && !s.general.overlay_high_contrast);
     CHECK(s.general.overlay_chord.empty());
     CHECK(std::string(kDefaultOverlayChord) == "minus+r");
@@ -583,6 +583,20 @@ TEST(v6_migration_from_v5_layout) {
     const std::string t = to_toml(a.settings);
     CHECK(t.find("layout = ") == std::string::npos && t.find("layout_preset = \"switch\"") != std::string::npos);
     CHECK(to_toml(load_from_string(t).settings) == t);
+}
+
+TEST(v9_boot_details_keys_round_trip) {
+    Settings s;
+    CHECK(!s.general.show_boot_details && s.general.boot_text_after_s == 8);
+    s.general.show_boot_details = true;
+    s.general.boot_text_after_s = 15;
+    const LoadResult a = load_from_string(to_toml(s));
+    CHECK(a.settings.general.show_boot_details && a.settings.general.boot_text_after_s == 15 && a.diag.warnings.empty());
+    CHECK(to_toml(a.settings) == to_toml(s));
+    const LoadResult bad = load_from_string("config_version = 9\n[general]\nboot_text_after_s = 0\nshow_boot_details = 3\n");
+    CHECK(bad.settings.general.boot_text_after_s == 1 && !bad.settings.general.show_boot_details && !bad.diag.warnings.empty());
+    const LoadResult old = load_from_string("config_version = 8\n[general]\nhud = false\n");   // v8 file: new keys default
+    CHECK(!old.settings.general.show_boot_details && old.settings.general.boot_text_after_s == 8);
 }
 
 TEST(v6_frame_time_hud_key) {
