@@ -240,7 +240,7 @@ class SmokeRun(test_install.Install):
             built.append(gen)
             return "/fake/ngb-host-boot"
 
-        def fake_run(exe, app, seconds, env):
+        def fake_run(exe, app, seconds, env, scratch_dir=None):
             self.assertTrue(os.path.isfile(os.path.join(app, "game", "default.xbe")))
             return stdout, stderr, rc
         code = smoke.run_smoke(self.pdir, self.work, 120, cache_dir=os.path.join(self.tmp, "cache"), env={}, say=lambda m: say.write(m + "\n"),
@@ -259,6 +259,54 @@ class SmokeRun(test_install.Install):
         self.assertTrue(m["ok"])
         self.assertEqual(m["faults"], 0)
         self.assertIn("smoke PASS", text)
+
+    def snapshot(self):
+        import hashlib
+        snap = {}
+        for d, _, files in os.walk(self.pdir):
+            for f in files:
+                p = os.path.join(d, f)
+                if f == "MANIFEST.json":
+                    continue            # gains the `smoke` record
+                with open(p, "rb") as fh:
+                    snap[os.path.relpath(p, self.pdir)] = hashlib.sha256(fh.read()).hexdigest()
+        dirs = sorted(os.path.relpath(os.path.join(d, x), self.pdir) for d, ds, _f in os.walk(self.pdir) for x in ds)
+        return snap, dirs
+
+    def test_real_harness_root_is_isolated_and_package_is_untouched(self):
+        import subprocess
+        before = self.snapshot()
+        seen = {}
+
+        def fake_exec(cmd, **kw):
+            root = cmd[cmd.index("--root") + 1]
+            seen["root"] = root
+            self.assertFalse(root.startswith(self.pdir))
+            self.assertTrue(os.path.isfile(os.path.join(root, "game", "default.xbe")))
+            for d in ("saves", "cache", "logs"):         # what the game does: writes saves, caches, logs
+                with open(os.path.join(root, d, "x.bin"), "wb") as fh:
+                    fh.write(b"w")
+            os.makedirs(os.path.join(root, "saves", "UDATA", "5443000D"))
+            return subprocess.CompletedProcess(cmd, 0, report(), "")
+        scratch = os.path.join(self.tmp, "cache", "smoke-run")
+        out, err, rc = smoke.run_harness("/fake/exe", os.path.join(self.pdir, "switch-sd", "switch", "ngb-switch"),
+                                         120, {}, run=fake_exec, scratch_dir=scratch)
+        self.assertEqual(rc, 0)
+        self.assertEqual(self.snapshot(), before)
+        self.assertFalse(os.path.exists(seen["root"]))      # the throwaway root is deleted
+        self.assertEqual(os.listdir(scratch), [])
+        from ngbtool import pkgverify
+        self.assertEqual(pkgverify.verify(self.pdir), [])
+
+    def test_verify_fails_loudly_on_a_dirty_saves_folder(self):
+        from ngbtool import pkgverify
+        app = os.path.join(self.pdir, "switch-sd", "switch", "ngb-switch")
+        for d in ("saves", "cache", "logs"):
+            with open(os.path.join(app, d, "stray.xbx"), "w") as fh:
+                fh.write("x")
+        text = "\n".join(pkgverify.verify(self.pdir))
+        for d in ("saves", "cache", "logs"):
+            self.assertIn("ngb-switch/%s is not empty" % d, text)
 
     def test_failure_is_recorded(self):
         code, text, _ = self.run_smoke("", rc=-10, stderr="Bus error")

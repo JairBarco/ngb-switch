@@ -240,7 +240,7 @@ guest time is within 2 % of N, `icall_misses=0`, vblanks are at least 90 % of 60
 20 x N and at least one game file was opened (the boot logos and the attract sequence; ADR 0034's runs reach the attract
 movie at about 85 to 90 s; a real 120 s no-input run measured 7,181 flips, 7,200 vblanks, 271 files opened). It prints `smoke PASS: guest_s=... frames=... vblanks=... flips=... faults=0` and stores
 the numbers under `smoke` in `MANIFEST.json`. `frames` is the renderer's frame count when the run had one, else the flips.
-It is local only (the harness is never built in CI) and a lift change after packaging fails the provenance check.
+The harness runs on a throwaway root under `$NGB_CACHE/smoke-run/` (`game/` a symlink to the package's game files, `saves/`, `cache/`, `logs/` fresh and deleted afterwards): nothing is written inside the package, and `--verify` fails if the package's `saves/`, `cache/` or `logs/` are not empty. It is local only (the harness is never built in CI) and a lift change after packaging fails the provenance check.
 
 ### Home-menu forwarder (optional)
 

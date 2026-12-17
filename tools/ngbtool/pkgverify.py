@@ -71,6 +71,12 @@ def verify(package_dir: str, deep: bool = False, say: Callable[[str], None] = la
     for d in package.REQUIRED_DIRS:
         if not os.path.isdir(os.path.join(app, d)):
             problems.append("missing directory %s/%s" % (APP, d))
+    for d in ("saves", "cache", "logs"):
+        dd = os.path.join(app, d)
+        if os.path.isdir(dd) and os.listdir(dd):
+            problems.append("%s/%s is not empty (%d entr%s): a package ships with empty saves/, cache/ and logs/; a "
+                            "run wrote into it, remove those files and never run anything on the package folder itself"
+                            % (APP, d, len(os.listdir(dd)), "y" if len(os.listdir(dd)) == 1 else "ies"))
     for name in (package.NRO_NAME, package.SETTINGS_NAME):
         if not os.path.isfile(os.path.join(app, name)):
             problems.append("missing file %s/%s" % (APP, name))
