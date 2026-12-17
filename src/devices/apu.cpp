@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "apu.hpp"
 
+#include "ready_gate.hpp"
+
 #include <algorithm>
 #include <atomic>
 #include <cmath>
@@ -15,7 +17,10 @@ ApuVoiceTap* apu_voice_tap() { return g_voice_tap.load(std::memory_order_acquire
 
 void Apu::set_ram(RamView ram) {
     ram_ = ram;
-    if (ApuVoiceTap* t = apu_voice_tap()) t->attach(ram);
+    if (ApuVoiceTap* t = apu_voice_tap()) {
+        attached_tap_ = t;
+        t->attach(ram);
+    }
 }
 
 void Apu::reset() {
@@ -310,7 +315,17 @@ ApuVoiceFrame Apu::tap_frame(uint32_t v, uint32_t fmt, uint32_t frac, double ste
 }
 
 bool Apu::vp_frame() {
+    // Ready gate Id::Audio (ready_gate.hpp): the first voice-processor frame is the first audio buffer. The engine may
+    // still be starting on the presenter thread; wait for it (bounded), then attach it if it came after set_ram().
+    if (!audio_gate_passed_) {
+        gate::await(gate::Id::Audio, "the first audio frame");
+        audio_gate_passed_ = true;
+    }
     ApuVoiceTap* const tap = apu_voice_tap();
+    if (tap && tap != attached_tap_ && ram_) {
+        attached_tap_ = tap;
+        tap->attach(ram_);
+    }
     if (tap) tap->frame_begin(clock_.now_ns ? clock_.now_ns(clock_.user) : -1);
     const bool ok = vp_frame_lists();
     if (tap) tap->frame_end();
