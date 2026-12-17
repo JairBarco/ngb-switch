@@ -21,6 +21,7 @@
 #include "pause.hpp"
 #include "path_map.hpp"
 #include "rt_boot.hpp"
+#include "scheduler.hpp"
 #include "vblank.hpp"
 
 namespace {
@@ -84,6 +85,10 @@ void ngb_boot_set_pusher_thread_hook(void (*on_start)(void*), void* user) {
 }
 
 void ngb_boot_set_xbox_language(unsigned id) { g_xbox_language = id; }
+
+void ngb_boot_request_stop(void) {
+    if (ngb::sched::Scheduler* s = ngb::sched::Scheduler::active()) s->request_stop();
+}
 
 void ngb_boot_runtime_exit(void) {
     // The boot runtime stays in place (parked guest threads); the process exits after this.

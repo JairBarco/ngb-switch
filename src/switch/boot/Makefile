@@ -26,10 +26,15 @@ $(BUILD)/test_boot_progress: $(T)/test_boot_progress.cpp boot_progress.cpp boot_
 	@mkdir -p $(BUILD)
 	$(CXX) $(CXXFLAGS) -I. $(T)/test_boot_progress.cpp boot_progress.cpp -o $@ -lpthread
 
-test: $(BUILD)/test_game_frames $(BUILD)/test_relaunch $(BUILD)/test_boot_progress
+$(BUILD)/test_boot_exit: $(T)/test_boot_exit.cpp boot_exit.hpp
+	@mkdir -p $(BUILD)
+	$(CXX) $(CXXFLAGS) -I. $(T)/test_boot_exit.cpp -o $@
+
+test: $(BUILD)/test_game_frames $(BUILD)/test_relaunch $(BUILD)/test_boot_progress $(BUILD)/test_boot_exit
 	@cd $(T) && "$(CURDIR)/$(BUILD)/test_game_frames"
 	@"$(CURDIR)/$(BUILD)/test_relaunch"
 	@"$(CURDIR)/$(BUILD)/test_boot_progress"
+	@"$(CURDIR)/$(BUILD)/test_boot_exit"
 
 clean:
 	rm -rf $(BUILD)

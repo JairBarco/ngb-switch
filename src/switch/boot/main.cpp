@@ -35,6 +35,7 @@
 
 #include "boot_progress.h"
 #include "boot_runtime.h"
+#include "boot_exit.hpp"
 #include "boot_scene.hpp"
 #include "clock_backend.hpp"
 #include "clock_crash_guard.hpp"
@@ -284,6 +285,60 @@ std::string stall_probe() {
         s += dump;
     }
     return s;
+}
+
+// The splash's view of the boot instrumentation (boot_progress.h).
+present::SplashStage splash_stage(BootStage s) {
+    switch (s) {
+        case BootStage::Start: return present::SplashStage::Start;
+        case BootStage::Files: return present::SplashStage::Files;
+        case BootStage::Kernel: return present::SplashStage::Kernel;
+        case BootStage::Graphics: return present::SplashStage::Graphics;
+        case BootStage::Audio: return present::SplashStage::Audio;
+        case BootStage::GuestStart: return present::SplashStage::GuestStart;
+        case BootStage::FirstDraw: return present::SplashStage::FirstDraw;
+        case BootStage::TitleFrame: return present::SplashStage::TitleFrame;
+        case BootStage::Done: return present::SplashStage::Done;
+        case BootStage::Failed: return present::SplashStage::Failed;
+    }
+    return present::SplashStage::Start;
+}
+
+// BootProgress::last_lines (the newest boot-ui.log lines) shows on the splash while stalled; older headers lack it.
+template <class P>
+auto copy_last_lines(present::BootInfo& bi, const P& p, int) -> decltype((void)p.last_lines, void()) {
+    for (int i = 0; i < 3; ++i) bi.last_lines[i] = p.last_lines[i];
+}
+template <class P>
+void copy_last_lines(present::BootInfo&, const P&, long) {}
+
+// Runs fn on its own thread and waits for it at most `budget_ms`: a teardown step that hangs (a join on a stuck thread)
+// is left behind, and the process exit reaps it. True when fn finished in time.
+struct StepJob {
+    std::function<void()> fn;
+    std::atomic<bool> done{false};
+};
+void step_main(void* a) {
+    StepJob* j = static_cast<StepJob*>(a);
+    j->fn();
+    j->done.store(true, std::memory_order_release);
+}
+bool run_bounded(const std::function<void()>& fn, u64 budget_ms) {
+    StepJob* j = new StepJob{fn};   // leaked on timeout on purpose: the stuck thread may still use it
+    Thread t;
+    if (R_FAILED(threadCreate(&t, step_main, j, nullptr, 128u << 10, 0x2C, -2)) || R_FAILED(threadStart(&t))) {
+        fn();   // no thread to bound it with: run it here
+        delete j;
+        return true;
+    }
+    const bool ok = boot::bounded_wait([j] { return j->done.load(std::memory_order_acquire); }, budget_ms, [] { return now_ms(); },
+                                       [](std::uint64_t ms) { svcSleepThread(static_cast<s64>(ms) * 1000000); });
+    if (ok) {
+        threadWaitForExit(&t);
+        threadClose(&t);
+        delete j;
+    }
+    return ok;
 }
 
 constexpr size_t kBootStack = 8u << 20;   // the guest runs as fibers on this thread; size is a guess (unverified)
@@ -751,7 +806,9 @@ int main(int argc, char** argv) {
         diag_note(f.empty() ? std::string("FRAMES none yet") : f.substr(0, f.size() - 1));
         diag_log.flush();
     };
-    uint64_t prev_game = 0;
+    std::uint64_t prev_raw = 0;
+    boot::ExitMachine exit_sm;
+    present::SplashStage exit_stage = present::SplashStage::Start;
     int rc = 0;
     // Boot progress from the presenter (boot_progress.h): guest counters polled once a second become ticks when they
     // move (files, threads, flips, pipelines; not kernel calls or vblanks, which move even in a wait loop); the first
@@ -893,8 +950,6 @@ int main(int argc, char** argv) {
             pump.take_rumble(f.cfg.rumble_strength, rv, [](const platform::RumbleValue& v) { pad.rumble(v); });
         }
         (void)pad_connected;
-        const uint64_t down = out.game_buttons & ~prev_game;
-        prev_game = out.game_buttons;
         const bool done = job.done.load(std::memory_order_acquire);
         if (done && !was_done) {
             was_done = true;
@@ -921,8 +976,13 @@ int main(int argc, char** argv) {
                                                   " next_load=" + (envHasNextLoad() ? "1" : "0"));
             }
         }
-        if (!session.menu().is_open() && (down & platform::SW_PLUS)) {
+        // '+' quits at any time, also during the boot: the raw pad (the game filter does not apply) and not while the menu is open.
+        const bool plus_down = (ps.buttons & platform::SW_PLUS) && !(prev_raw & platform::SW_PLUS);
+        prev_raw = ps.buttons;
+        if (exit_sm.update(plus_down, session.menu().is_open(), now_ms())) {
+            exit_stage = bi.stage;
             milestone(ms::kExitRequested, "reason=button-plus");
+            milestone("EXIT", boot::ExitMachine::log_detail(present::splash_stage_name(exit_stage)));
             break;
         }
 
@@ -952,14 +1012,26 @@ int main(int argc, char** argv) {
                       " overclock=" + oc_name());
         }
         dl.clear();
-        if (!have_game_frame) {
-            bi.running = !done;
-            bi.status = budget_warning + (done ? job.status : std::string());
-            bi.mode = pres->mode();
-            bi.pause_requested = session.pause_requested();
-            bi.paused = ngb_boot_parked() != 0;
-            bi.frame = pres->stats().frames;
-            present::build_boot(dl, pres->extent(), bi);
+        {
+            // The splash: stage, elapsed and stall from the boot instrumentation; gone once the game's first frame is up.
+            const u64 tn = boot_progress_now_ms();   // the clock BootProgress's times use
+            const BootProgress bp = boot_progress_get();
+            bi.stage = splash_stage(bp.stage);
+            bi.elapsed_ms = tn > bp.boot_start_ms ? tn - bp.boot_start_ms : 0;
+            bi.stall_ms = tn > bp.last_progress_ms ? tn - bp.last_progress_ms : 0;
+            bi.stalled = bp.stalled;
+            copy_last_lines(bi, bp, 0);
+            const bool failed = done && job.rc != 0;
+            if (failed) bi.stage = present::SplashStage::Failed;
+            if (present::splash_visible(bi.stage, have_game_frame)) {
+                bi.running = !done;
+                bi.status = budget_warning + (failed ? std::string(job.status) : bi.stage == present::SplashStage::Failed ? std::string(bp.detail) : std::string());
+                bi.mode = pres->mode();
+                bi.pause_requested = session.pause_requested();
+                bi.paused = ngb_boot_parked() != 0;
+                bi.frame = pres->stats().frames;   // not drawn on the splash; kept for the diagnostics
+                present::build_boot(dl, pres->extent(), bi);
+            }
         }
         session.draw(dl);
         // Software hold only when the display cannot hold frames itself (no swap interval): never present earlier than
@@ -1056,18 +1128,42 @@ int main(int argc, char** argv) {
             milestone("PACING_STATS", b);
         }
     }
+    // Shutdown (also the '+' path during the boot): restore what we changed first, then stop the threads, each join with a
+    // time budget; a step that does not finish is logged and left behind (the process exit reaps it), and after the hard
+    // deadline the remaining joins are skipped. Nothing here waits without a limit.
+    const u64 shutdown_t0 = now_ms();
+    auto over_deadline = [&] { return now_ms() - shutdown_t0 >= boot::kHardDeadlineMs; };
+    auto step = [&](const char* name, const std::function<void()>& fn) -> bool {
+        if (over_deadline()) {
+            milestone("SHUTDOWN_SKIPPED", name);
+            return false;
+        }
+        const bool ok = run_bounded(fn, boot::kJoinBudgetMs);
+        if (!ok) milestone("SHUTDOWN_TIMEOUT", std::string(name) + " budget_ms=" + std::to_string(boot::kJoinBudgetMs));
+        return ok;
+    };
+    session.clocks_to_stock();                         // overclock back to stock, whatever the menu left on
+    ngb_boot_set_vblank_pacing(0, nullptr, nullptr);   // the guest may still raise vblanks while the process exits
+    pad.rumble_stop();
     gpu_load.close();
     vsync.close();
     ngb_boot_pause(0);   // never leave the guest parked at exit
-    ngb_boot_set_vblank_pacing(0, nullptr, nullptr);   // the guest may still raise vblanks while the process exits
-    pad.rumble_stop();
+    if (threaded && !job.done.load(std::memory_order_acquire)) {
+        // The guest is still running (user quit during the boot, or the loop ended early): ask it to stop, wait a little.
+        ngb_boot_request_stop();
+        const bool stopped = boot::bounded_wait([&] { return job.done.load(std::memory_order_acquire); }, boot::kJoinBudgetMs,
+                                                [] { return now_ms(); },
+                                                [](std::uint64_t ms) { svcSleepThread(static_cast<s64>(ms) * 1000000); });
+        milestone(stopped ? "GUEST_STOPPED" : "SHUTDOWN_TIMEOUT", stopped ? "" : "guest budget_ms=" + std::to_string(boot::kJoinBudgetMs));
+    }
     diag_block("exit");
-    diag_note("EXIT rc=" + std::to_string(rc) + " frames=" + std::to_string(pres->stats().frames));
+    diag_note("EXIT rc=" + std::to_string(rc) + " frames=" + std::to_string(pres->stats().frames) +
+              (exit_sm.requested() ? std::string(" ") + boot::ExitMachine::log_detail(present::splash_stage_name(exit_stage)) : std::string()));
     diag_log.flush();
     milestone("RENDERER_STATS", frames.summary() + " pad_publishes=" + std::to_string(pad_bridge.publishes()));
-    frames.stop();       // joins the render thread; the shared device is idle after it
+    const bool renderer_down = step("renderer", [&] { frames.stop(); });   // joins the render thread; the shared device is idle after it
 #if NGB_HAVE_PGRAPH_VK
-    compositor.close();
+    if (renderer_down) compositor.close();
 #endif
     milestone("AUDIO_STATS", audio.summary());
     {
@@ -1075,9 +1171,10 @@ int main(int argc, char** argv) {
         std::snprintf(b, sizeof b, " used_peak_mib=%.1f", used_peak / 1048576.0);
         milestone("MEM_STATS", mem::ledger().report() + b);
     }
-    audio.stop();
-    pres->close();
+    step("audio", [&] { audio.stop(); });
+    if (renderer_down) step("display", [&] { pres->close(); });   // with a stuck renderer the shared device is still in use: leave it to the exit
     ngb_boot_runtime_exit();
+    exit_sm.finished();
     milestone(rc == 0 ? ms::kExitOk : ms::kFail, "frames=" + std::to_string(pres->stats().frames));
     diag_log.close();
     ml.close();
