@@ -48,7 +48,7 @@ jobs:
       - name: Build and run the device tests
         run: make -C src/devices test CXX=${{ matrix.cxx }}
   devices-tsan:
-    # ADR 0033 (PERF-10): the NV2A pusher tests under ThreadSanitizer. Pending tests pass until the async pusher lands.
+    # ADR 0033 (PERF-10): the NV2A pusher tests under ThreadSanitizer (no suppressions).
     name: devices x86_64 clang tsan (nv2a pusher)
     runs-on: ubuntu-24.04
     timeout-minutes: 15

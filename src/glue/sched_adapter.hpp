@@ -126,7 +126,10 @@ public:
     dev::IrqSink& irq_sink() { return sink_; }
     static uint32_t bus_level(dev::IrqSource src);
     // Level of bus line `level` (0..Kernel::kMaxBusLevel). A rising edge posts the scheduler interrupt; the guest ISR
-    // runs at the next service point, never inside this call. Lock-free, allocation-free, async-signal-safe.
+    // runs at the next service point, never inside this call. Lock-free, allocation-free, async-signal-safe, and callable
+    // from any host thread (ADR 0033: the NV2A pusher thread raises its interrupts through it; the device lock
+    // serialises the calls, so levels are never reordered). After the pusher unlocks, the boot calls
+    // Scheduler::wake_idle() (PusherOptions::on_irq_changed) so a host-clock dispatcher notices.
     void set_line(uint32_t level, bool asserted);
     bool line(uint32_t level) const { return level < 32 && (lines_.load(std::memory_order_acquire) >> level) & 1; }
     // A level-sensitive ISR that returns with its line still asserted is called again in the same service pass, as

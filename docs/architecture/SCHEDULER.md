@@ -254,6 +254,21 @@ address; that table is the shim's job, not the scheduler's.
 6. Run the founder's B1-B4 scenes with the trace on, on PC (NG `vcpu`) and on Switch, and answer T3 of
    TIMING_AND_THREADS (does deferring asynchronous readiness ever matter?).
 
+### 7a. A device on its own host thread (ADR 0033, PERF-10)
+
+`Config::device_busy / device_wait / device_progress / device_user / device_wait_budget_ns` (all null / 2 s by default
+= the scheduler as before, bit for bit) let a device that runs on its own host thread, the async NV2A pusher, hold the
+simulated clock still while it works. Where the dispatcher would jump the clock (idle with nothing deliverable, also
+when no timer exists, instead of reporting a deadlock) and in `spin_raised`'s simulated branch, it first calls
+`device_wait(user, 1 ms)` while `device_busy(user)` is true, counts `Stats::device_waits`, and services again without
+advancing guest time. A `spin_wait()` blocked meanwhile completes (like a delivery) when the device progressed or went
+idle, so a guest polling GET waits for the device in host time instead of sleeping to the next vblank. After
+`device_wait_budget_ns` of wall time without progress (`device_progress`, an optional counter; without it a change of the
+delivery counters) it counts `device_wait_timeouts` and proceeds as if the device were idle until it progresses again,
+so a hung render thread cannot hang the guest. `wake_idle()` is the notify half of `raise_interrupt` for a device thread
+that changed state after it unlocked. Pinned by `tests/sched/test_sched_device_wait.cpp` (both backends, TSan).
+`rt_boot` installs the hooks only with `NGB_PUSHER=async`; deterministic runs and replays never have them.
+
 ## 8. Limits (what is not done or not exact)
 
 - Kernel queue objects (`KQUEUE`, I/O completion) are not implemented (U whether the title uses them).

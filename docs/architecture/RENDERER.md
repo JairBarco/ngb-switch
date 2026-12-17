@@ -635,6 +635,18 @@ write, PGRAPH `INTR`, `FIFO`, `CTX_*` and `INCREMENT` writes), on the guest thre
   RAM size, `PFB_WBC` = 0, `PCRTC_START` stored and `PCRTC_RASTER` advancing per read. RAMIN (1 MiB at `0x700000`)
   is device storage, as in xemu, not the top of guest RAM (DEV-4).
 
+**Async pusher (ADR 0033, opt-in, default off).** `NGB_PUSHER=async` (or `tools/host-boot --pusher async`) moves the
+parse to the model's own thread: one device lock (`SpinLock`, `src/devices/spin_lock.hpp`) guards all model state; a
+guest write that could unblock the pusher rings a doorbell instead of parsing; the pusher parses in chunks of 512
+words under the lock, cuts a chunk after `FLIP_INCREMENT_WRITE`, and asks the tap for ring room (`MethodTap::reserve`)
+before a chunk and for the flip wait (`after_flip`) after it, both outside the lock. The guest sees the rules G1-G4 of
+the ADR (GET implies effects, stream order, chunk granularity, `PGRAPH_STATUS` busy while work is runnable); semaphore
+words in guest RAM use release stores and acquire loads; interrupts are raised under the lock, from whichever thread
+changed the state. Not deterministic: tooling that needs identical counts runs `sync`. In `sync` the only change is the
+uncontended lock; the render thread's `dma_map` reads RAMIN without it there, because the guest thread holds the lock
+while the tap waits for the render thread. Tests: `tests/devices/test_devices_pusher_async.cpp`
+(ASan, `make -C src/devices tsan`).
+
 **Without guest RAM** (device tests that predate the pusher) the older path stays: a `DMA_PUT` write hands
 `[get, put)` to a `PushbufferSink` if one is attached, or **drains** (`get = put`, bytes counted).
 

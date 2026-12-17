@@ -16,6 +16,9 @@
 // it releases their slots, so the producer refills while the batch is decoded.
 // Flip (FLIP_INCREMENT_WRITE): the producer waits until the render thread has consumed everything up to it, bounded by
 // Options::flip_wait_ms, so data read from guest RAM is at most one frame old.
+// Async pusher (ADR 0033): the producer is the NV2A pusher thread. It calls reserve() before each chunk, outside the
+// device lock, so method() finds room and never blocks while the lock is held; with set_deferred_flip(true) the flip
+// wait moves out of method() into after_flip(), also outside the lock. Both watch the pusher's cancel flag.
 #pragma once
 #include <atomic>
 #include <cstddef>
@@ -76,6 +79,9 @@ public:
     // Producer side (MMIO handler).
     void attach(dev::Nv2a& n) override { nv2a_.store(&n, std::memory_order_release); }
     void method(const dev::Nv2aMethod& m) override;
+    bool reserve(std::size_t n, const std::atomic<bool>& cancel) override;
+    void after_flip(const std::atomic<bool>& cancel) override;
+    void set_deferred_flip(bool deferred) override { deferred_flip_.store(deferred, std::memory_order_release); }
 
     // Render thread. The consumer is called on that thread only.
     void start(Consumer* c);
@@ -95,6 +101,10 @@ private:
         }
     };
     void run();
+    // Waits until the ring has `need` free slots under the stall rule. true: room. false: dropping (hung render
+    // thread, overflowing_ set), or stopped / cancelled.
+    bool wait_room(std::uint64_t h, std::size_t need, const std::atomic<bool>* cancel);
+    void wait_flip(std::uint64_t h, const std::atomic<bool>* cancel);
 
     Options opt_;
     std::unique_ptr<Rec[]> ring_;
@@ -104,6 +114,9 @@ private:
     std::atomic<std::uint64_t> batches_{0}, busy_us_{0}, busy_cpu_us_{0}, batch_max_us_{0}, slow_batches_{0};
     std::atomic<std::uint64_t> first_drop_batch_{0};
     bool overflowing_ = false;  // producer only: last full-ring wait timed out
+    std::atomic<bool> deferred_flip_{false};
+    std::uint64_t flip_head_ = 0;   // producer only: ring position of the last flip whose wait was deferred
+    bool flip_pending_ = false;
     std::atomic<bool> running_{false};
     std::atomic<dev::Nv2a*> nv2a_{nullptr};
     Mem mem_;

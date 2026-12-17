@@ -48,6 +48,11 @@ uint64_t effective_address(const LdSt& d, const FaultContext& ctx) {
 
 FaultResult handle_mmio_fault(MmioBus& bus, const GuestWindow& window, FaultContext& ctx, uint32_t insn,
                               uint64_t fault_addr, FaultLog* log) {
+    struct Scope {  // the devices called below run in fault-handler context (async-signal rules, ADR 0033 section 2)
+        bool prev = detail::t_in_fault;
+        Scope() { detail::t_in_fault = true; }
+        ~Scope() { detail::t_in_fault = prev; }
+    } scope;
     LdSt d;
     FaultRecord rec{ctx.pc, 0, insn, 0, 0, FaultResult::Undecodable};
     auto done = [&](FaultResult r) {

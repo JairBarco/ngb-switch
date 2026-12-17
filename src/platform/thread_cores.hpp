@@ -45,6 +45,11 @@ constexpr int kAudioThreadPriority = 0x2B;
 // The audio thread's core: the presenter's, else the guest's, else -1 (unpinned).
 int audio_core(const CorePlan& plan);
 
+// NV2A pusher thread (ADR 0033, opt-in NGB_PUSHER=async): on the render thread's core at 0x2C, one above the renderer's
+// 0x2D, so the renderer never preempts it while it holds the device lock; it sleeps when the push buffer is drained.
+// Core 0 keeps the guest alone.
+constexpr int kPusherThreadPriority = 0x2C;
+
 // I/O worker (ADR 0030 items (h) and (m), docs/architecture/IO_PREFETCH.md): overlapped guest reads and zpack
 // read-ahead decodes. It shares the presenter's core with audio, below both: audio 0x2B and the presenter 0x2C stay
 // ahead of it, and it is the only thread at 0x2D there (TIMING_AND_THREADS section 6: no two busy threads at one

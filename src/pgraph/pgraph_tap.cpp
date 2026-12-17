@@ -33,67 +33,97 @@ PgraphTap::PgraphTap(Options o) : opt_(o) {
     mem_.n = &nv2a_;
 }
 
+bool PgraphTap::wait_room(std::uint64_t h, std::size_t need, const std::atomic<bool>* cancel) {
+    if (h - tail_.load(std::memory_order_acquire) + need <= mask_ + 1) return true;
+    // Hung render thread (an earlier wait saw no progress and the ring has not drained since): drop at once.
+    if (overflowing_) return false;
+    // Backpressure: wait while the render thread makes progress (slots released or heartbeats, i.e. it is still
+    // decoding, however slowly); give up only after stall_ms without any.
+    full_waits_.fetch_add(1, std::memory_order_relaxed);
+    const std::int64_t t0 = now_us(), stall = static_cast<std::int64_t>(opt_.stall_ms) * 1000;
+    std::int64_t last_progress = t0;
+    std::uint64_t seen = tail_.load(std::memory_order_acquire);
+    std::uint64_t beat = heartbeat_.load(std::memory_order_relaxed);
+    unsigned spins = 0;
+    while (h - seen + need > mask_ + 1) {
+        const std::int64_t t = now_us();
+        if (t - last_progress > stall) {
+            overflowing_ = true;
+            if (!first_drop_batch_.load(std::memory_order_relaxed))
+                first_drop_batch_.store(batches_.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
+            full_wait_us_.fetch_add(static_cast<std::uint64_t>(t - t0), std::memory_order_relaxed);
+            return false;
+        }
+        if (!running_.load(std::memory_order_acquire) || (cancel && cancel->load(std::memory_order_acquire))) {
+            // stop() or a cancel while waiting: the ring never drains again (or nobody wants the room any more)
+            full_wait_us_.fetch_add(static_cast<std::uint64_t>(t - t0), std::memory_order_relaxed);
+            return false;
+        }
+        if (++spins < 32) std::this_thread::yield();
+        else std::this_thread::sleep_for(std::chrono::microseconds(100));
+        const std::uint64_t now_tail = tail_.load(std::memory_order_acquire);
+        const std::uint64_t now_beat = heartbeat_.load(std::memory_order_relaxed);
+        if (now_tail != seen || now_beat != beat) {
+            seen = now_tail;
+            beat = now_beat;
+            last_progress = now_us();
+        }
+    }
+    full_wait_us_.fetch_add(static_cast<std::uint64_t>(now_us() - t0), std::memory_order_relaxed);
+    overflowing_ = false;
+    return true;
+}
+
+void PgraphTap::wait_flip(std::uint64_t h, const std::atomic<bool>* cancel) {
+    flip_waits_.fetch_add(1, std::memory_order_relaxed);
+    // A frame takes milliseconds to render: after a short spin the waiting thread sleeps in 100 us steps instead of
+    // yielding in a loop (the yield loop cost the guest core about as much CPU as the frame took; perf report on
+    // #87). Sleeping takes no lock, so it stays legal in the MMIO handler (ADR 0025).
+    const std::int64_t t0 = now_us(), limit = static_cast<std::int64_t>(opt_.flip_wait_ms) * 1000;
+    unsigned spins = 0;
+    while (tail_.load(std::memory_order_acquire) <= h) {
+        if (cancel && cancel->load(std::memory_order_acquire)) break;
+        if (now_us() - t0 > limit) {
+            flip_timeouts_.fetch_add(1, std::memory_order_relaxed);
+            break;
+        }
+        if (++spins < 32) std::this_thread::yield();
+        else std::this_thread::sleep_for(std::chrono::microseconds(100));
+    }
+}
+
+bool PgraphTap::reserve(std::size_t n, const std::atomic<bool>& cancel) {
+    if (!running_.load(std::memory_order_acquire)) return true;  // method() drops everything anyway
+    if (n > mask_ + 1) n = static_cast<std::size_t>(mask_ + 1);
+    return wait_room(head_.load(std::memory_order_relaxed), n, &cancel);
+}
+
+void PgraphTap::after_flip(const std::atomic<bool>& cancel) {
+    if (!flip_pending_) return;
+    flip_pending_ = false;
+    if (!running_.load(std::memory_order_acquire) || opt_.flip_wait_ms <= 0) return;
+    wait_flip(flip_head_, &cancel);
+}
+
 void PgraphTap::method(const dev::Nv2aMethod& m) {
     if (!running_.load(std::memory_order_acquire)) return;
     const std::uint64_t h = head_.load(std::memory_order_relaxed);
     if (h - tail_.load(std::memory_order_acquire) > mask_) {
-        // Hung render thread (an earlier wait saw no progress and the ring has not drained since): drop at once.
-        if (overflowing_) {
+        // Sync path (or an async chunk whose reserve() found no room): the wait or the drop happens here.
+        if (!wait_room(h, 1, nullptr)) {
             dropped_.fetch_add(1, std::memory_order_relaxed);
             return;
         }
-        // Backpressure: wait while the render thread makes progress (slots released or heartbeats, i.e. it is still
-        // decoding, however slowly); give up only after stall_ms without any.
-        full_waits_.fetch_add(1, std::memory_order_relaxed);
-        const std::int64_t t0 = now_us(), stall = static_cast<std::int64_t>(opt_.stall_ms) * 1000;
-        std::int64_t last_progress = t0;
-        std::uint64_t seen = tail_.load(std::memory_order_acquire);
-        std::uint64_t beat = heartbeat_.load(std::memory_order_relaxed);
-        unsigned spins = 0;
-        while (h - seen > mask_) {
-            const std::int64_t t = now_us();
-            if (t - last_progress > stall) {
-                overflowing_ = true;
-                if (!first_drop_batch_.load(std::memory_order_relaxed))
-                    first_drop_batch_.store(batches_.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
-                full_wait_us_.fetch_add(static_cast<std::uint64_t>(t - t0), std::memory_order_relaxed);
-                dropped_.fetch_add(1, std::memory_order_relaxed);
-                return;
-            }
-            if (!running_.load(std::memory_order_acquire)) {   // stop() while waiting: the ring never drains again
-                full_wait_us_.fetch_add(static_cast<std::uint64_t>(t - t0), std::memory_order_relaxed);
-                dropped_.fetch_add(1, std::memory_order_relaxed);
-                return;
-            }
-            if (++spins < 32) std::this_thread::yield();
-            else std::this_thread::sleep_for(std::chrono::microseconds(100));
-            const std::uint64_t now_tail = tail_.load(std::memory_order_acquire);
-            const std::uint64_t now_beat = heartbeat_.load(std::memory_order_relaxed);
-            if (now_tail != seen || now_beat != beat) {
-                seen = now_tail;
-                beat = now_beat;
-                last_progress = now_us();
-            }
-        }
-        full_wait_us_.fetch_add(static_cast<std::uint64_t>(now_us() - t0), std::memory_order_relaxed);
     }
     overflowing_ = false;
     ring_[h & mask_] = Rec{m.method, m.param, m.grclass};
     head_.store(h + 1, std::memory_order_release);
     if (m.grclass == 0x97 && m.method == kFlipIncrementWrite && opt_.flip_wait_ms > 0) {
-        flip_waits_.fetch_add(1, std::memory_order_relaxed);
-        // A frame takes milliseconds to render: after a short spin the guest thread sleeps in 100 us steps instead of
-        // yielding in a loop (the yield loop cost the guest core about as much CPU as the frame took; perf report on
-        // #87). Sleeping takes no lock, so it stays legal in the MMIO handler (ADR 0025).
-        const std::int64_t t0 = now_us(), limit = static_cast<std::int64_t>(opt_.flip_wait_ms) * 1000;
-        unsigned spins = 0;
-        while (tail_.load(std::memory_order_acquire) <= h) {
-            if (now_us() - t0 > limit) {
-                flip_timeouts_.fetch_add(1, std::memory_order_relaxed);
-                break;
-            }
-            if (++spins < 32) std::this_thread::yield();
-            else std::this_thread::sleep_for(std::chrono::microseconds(100));
+        if (deferred_flip_.load(std::memory_order_acquire)) {
+            flip_head_ = h;  // the pusher waits in after_flip(), outside the device lock
+            flip_pending_ = true;
+        } else {
+            wait_flip(h, nullptr);
         }
     }
 }

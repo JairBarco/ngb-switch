@@ -36,6 +36,10 @@ void ngb_boot_set_vblank_pacing(int realtime, void (*before_vblank)(void*), void
 void ngb_boot_vblank_clock(unsigned long long* count, long long* last_wall_ns, long long* next_wall_ns,
                            unsigned long long* reanchors, long long* waited_ns);
 
+// NV2A pusher thread placement (ADR 0033), before ngb_boot_runtime_init: on_start runs first on the pusher thread (the game
+// NRO pins it to the render core at priority 0x2C). The pusher itself stays off unless NGB_PUSHER=async; sync is the default.
+void ngb_boot_set_pusher_thread_hook(void (*on_start)(void*), void* user);
+
 // Counters of the game's file I/O so far (reads, blocked_ms, max_stall_ms, zpack hit rate), one line, no names. Copies at
 // most size-1 bytes; returns 0 and an empty string when the kernel is not up. Safe to call from the presenter thread.
 int ngb_boot_io_summary(char* out, size_t size);

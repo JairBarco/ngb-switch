@@ -113,7 +113,7 @@ add_library(ngb_devices STATIC src/devices/nv2a.cpp src/devices/ac97.cpp src/dev
 target_include_directories(ngb_devices PUBLIC src/devices src/platform)
 target_link_libraries(ngb_devices PUBLIC ngb_platform)
 target_compile_options(ngb_devices PRIVATE -Wall -Wextra -Wpedantic)
-target_link_libraries(ngb_devices PUBLIC ngb_mem)
+target_link_libraries(ngb_devices PUBLIC ngb_mem Threads::Threads)  # the async NV2A pusher thread (ADR 0033)
 foreach(t devices devices_pfifo devices_real devices_kshim devices_usb apu_audio devices_pusher_async)
   add_executable(${t}_test tests/devices/test_${t}.cpp)
   target_compile_definitions(${t}_test PRIVATE NGB_TEST_NAME="${t}")

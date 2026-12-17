@@ -48,7 +48,22 @@ struct Config {
     // with the pointer set by set_thread_user(). The kernel-shim glue uses it to swap the guest register-state pointer
     // (ADR 0017, SCHEDULER.md section 9 S1). Must not call back into the scheduler. nullptr = no hook.
     void (*on_switch_in)(void* thread_user) = nullptr;
+    // A device that runs on its own host thread (the async NV2A pusher, ADR 0033). While device_busy(device_user) is
+    // true, the places that would jump the simulated clock (the idle dispatcher, and spin_raised's simulated branch)
+    // call device_wait(device_user, <= 1 ms of wall time) first and re-service without advancing guest time; a
+    // spin_wait() blocked meanwhile is woken when the device progressed or went idle, like a delivery. After
+    // device_wait_budget_ns of wall time without progress (device_progress, or a change of the delivery counters
+    // when it is null) the scheduler counts a timeout and proceeds as if the device were idle, until the device
+    // progresses again. Both hooks null (the default) = the scheduler as before, bit for bit. The hooks run on the
+    // dispatcher host thread; they must not call back into the scheduler.
+    bool (*device_busy)(void* device_user) = nullptr;
+    void (*device_wait)(void* device_user, int64_t max_wall_ns) = nullptr;
+    uint64_t (*device_progress)(void* device_user) = nullptr;  // optional: a counter that changes on device progress
+    void* device_user = nullptr;
+    int64_t device_wait_budget_ns = 2'000'000'000;
 };
+
+#define NGB_SCHED_HAS_DEVICE_WAIT 1
 
 enum class RunResult { AllExited, Deadlock, TimeLimit, Stopped, Error };
 const char* to_string(RunResult r);
@@ -70,6 +85,8 @@ struct Stats {
     uint64_t irql_lower_services = 0;     // set_irql() lowerings that ran a service pass or a held-back switch
     uint64_t spin_waits_raised = 0;       // spin_wait() at IRQL >= DISPATCH_LEVEL (busy-waits in place)
     uint64_t raised_blocks = 0;           // blocking waits at IRQL >= DISPATCH_LEVEL (a bug check on NT; switched)
+    uint64_t device_waits = 0;          // device_wait() calls (ADR 0033)
+    uint64_t device_wait_timeouts = 0;  // times the device was given up for lack of progress
     int64_t idle_ns = 0;
     int64_t max_ready_latency_ns = 0;     // readied -> running, any reason
     int64_t max_async_latency_ns = 0;     // readied by timer/DPC/ISR above the running thread -> running
@@ -170,6 +187,11 @@ public:
         if (vector < 64) irq_pending_.fetch_or(uint64_t(1) << vector, std::memory_order_release);
     }
 
+    // The notify half of raise_interrupt: wakes a host-clock dispatcher that sleeps while idle so it re-evaluates what is
+    // deliverable. For a device thread that changed state a dispatcher should notice (ADR 0033: the pusher, after it
+    // unlocks). Any host thread; takes the idle mutex, so not for a fault handler.
+    void wake_idle();
+
     // ---- IRQL (one virtual CPU; SCHEDULER.md section 4a, KINT-3) ----
     // The CPU's current IRQL, saved per thread across switches (a thread resumes at the IRQL it blocked at; the
     // dispatcher's idle context runs at PASSIVE_LEVEL). At a service point a pending vector is delivered only if
@@ -259,6 +281,7 @@ private:
     void unlink_wait(Thread* t);
     ngb_status do_wait(Object** objs, uint32_t n, bool wait_all, bool alertable, int64_t deadline, bool is_delay);
     ngb_status spin_raised(int64_t max_ns);
+    bool device_wait_step();  // ADR 0033: true if it waited for the busy device instead of letting the clock move
     void deliver_user_apcs(Thread* t);
     void deliver_kernel_apcs(Thread* t);
     int64_t deadline_from_100ns(const int64_t* timeout_100ns) const;  // -1 = infinite
@@ -301,6 +324,9 @@ private:
     bool dpc_ok() const { return irql_ < kDispatchLevel; }
     uint64_t deliverable_irqs() const { return irq_pending_.load(std::memory_order_relaxed) & unmasked_; }
     bool work_deliverable() const { return deliverable_irqs() != 0 || !hw_callbacks_.empty() || (dpc_ok() && !dpcs_.empty()); }
+    int64_t dev_stall_since_ = 0;  // wall ns when the busy device last made progress (or was first waited for)
+    uint64_t dev_last_progress_ = 0;
+    bool dev_tracking_ = false, dev_gave_up_ = false;
     Thread* spin_waiter_ = nullptr;  // the thread blocked in spin_wait(), woken by the next delivery in service()
     std::atomic<bool> stop_requested_{false};
     int64_t now_ = 0;

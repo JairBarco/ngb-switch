@@ -457,6 +457,11 @@ int main(int argc, char** argv) {
     pad.init();
     static platform::InputPump pump(
         pad_bridge, [](platform::SwitchPadState& s) { pad.poll(s); return pad.connected(); }, &now_ns);
+    // NV2A pusher thread (ADR 0033, only if NGB_PUSHER=async): the render core, priority 0x2C, one above the renderer.
+    ngb_boot_set_pusher_thread_hook([](void*) {
+        pin_current_thread(platform::ThreadRole::Render);
+        svcSetThreadPriority(CUR_THREAD_HANDLE, platform::kPusherThreadPriority);
+    }, nullptr);
     ngb_boot_set_vblank_pacing(1, [](void* u) { static_cast<platform::InputPump*>(u)->on_guest_vblank(); }, &pump);
     // Audio before the boot thread too: the APU picks the voice tap up when the boot attaches guest RAM.
     static GameAudio audio;   // static: the guest may report voices until the process exits

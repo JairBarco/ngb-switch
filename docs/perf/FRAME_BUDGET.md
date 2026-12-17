@@ -243,6 +243,53 @@ control flow (the arms skip the generic path's bookkeeping; the cause is not fou
 explained. Limits: the recording and the measured window come from the same script, so the coverage is an in-sample
 upper bound; a recording from a different play-through, and the console A/B, are owed (CONSOLE_TEST_CHECKLIST §11).
 
+### ADR 0033: the push-buffer parse on its own thread (host, 2026-12-16, PERF-10)
+
+Opt-in (`NGB_PUSHER=async`, `tools/host-boot --pusher async`); `sync` stays the default everywhere. Apple M1, load average 2-4.
+
+**Bench** (`make -C src/devices bench`, `bench_nv2a_pusher.cpp`: the gameplay-shaped synthetic stream of ADR 0033, 70,752
+words and 16 kicks per frame, `MethodRecorder` sink, no render tap; 3 runs). Guest-side = time inside the `DMA_PUT` writes:
+
+| Row | Guest-side per frame (H) | Pusher thread CPU per frame (H) |
+|---|---|---|
+| `sync` (parse inside the write) | **0.65-0.71 ms** (9.2-10.0 ns per word, x10 stock 6.5-7.1 ms, E) | - |
+| `async paced` (the guest waits for the pusher between kicks, untimed) | **0.001 ms** | 0.74-0.76 ms (includes its idle yields) |
+| `async polled` (the guest polls `DMA_GET` until it reaches `DMA_PUT`, contending for the device lock) | **0.002 ms** | 0.74-0.91 ms |
+
+The bound of ADR 0033 is at most 0.05 ms per frame guest-side; the bench exits non-zero above it.
+
+**Host-boot gameplay A/B** (`--perf-window-ms 240000`, window 240-320 s = 4,800 vblanks, `NGB_PERF=1`, renderer off, the
+PERF-14/15 lift, `gameplay.txt` input script, fresh root each run, `NGB_ICALL_STRICT=1`; runs interleaved, medians):
+
+| Mode | Runs | Vblanks / flips in the window | Guest-thread CPU per frame (H) | Push-buffer words per frame |
+|---|---|---|---|---|
+| `sync` | 3 | 4,800 / 4,797 (identical every run) | **0.902 ms** (0.901-0.903) | 26,228 |
+| `async` | 4 | 4,800 / 4,796 (every run) | **0.792 ms** (0.791-0.794) | 28,312 |
+
+Counts are within 0.03 % of `sync` (limit 1 %). `async` is not reproducible run to run (host timing decides what the guest
+sees of `DMA_GET`; the title takes some extra waits, hence 8 % more push-buffer words per frame), so only counts and medians
+are compared. The guest thread saves about 0.11 ms per frame here: the parse of this build's 26,000 words per frame is
+smaller than the bench's 70,000, and the guest now spends part of that time polling `DMA_GET` through the device lock. With
+the renderer on (`--frames`, one `sync`, two `async` runs): `sync` 1.242 ms, `async` 1.012-1.015 ms per frame (the flip
+and ring-full waits no longer block the guest), 4,797 vs 4,796 flips. The async runs report
+`errors=0 runaways=0 device_wait_timeouts=0`; `device_waits` is 22 k (renderer off) and 72 k (renderer on) over 320 s.
+Process-wide instructions per frame rise (15.1 M against 12.0 M, renderer off; 62.7 M against 34.5 M, renderer on) because
+the guest and the pusher spin on the lock and the guest polls `DMA_GET` in MMIO loops: on the console that is the guest
+core polling while the pusher core works, as on the hardware.
+
+**What the A/B found.** The first async runs (before the fix below) completed 6 of 7 times; the seventh, and the one
+renderer-on run, stopped flipping at about 190-200 s and the title spun forever in a wait loop on PGRAPH `0x400B10`
+(`NV_PGRAPH_PATT_COLOR0`) and `DMA_GET`. The title stores a progress marker there with NV04 pattern `SET_COLOR0` (class
+0x44, method 0x310, one per semaphore release: 106,402 in the `sync` run), which the stub PGRAPH only recorded, so the
+register read 0 and the wait ended only if the pusher position happened to be 32-byte aligned. In `sync` the guest never
+sees `DMA_GET` behind `DMA_PUT`, so it never takes that wait; with `async` it can. The stub PGRAPH now stores the
+parameter (`PGRAPH_PATT_COLOR0`, own commit and test); with it every async run (18 of 18, both renderer settings, three builds of the fix) completed,
+and the `sync` run's guest-visible counts (kernel calls, MMIO faults, push-buffer words, indirect calls, ISRs) were
+identical with and without it. The device lock is a ticket lock (`src/devices/spin_lock.hpp`), not the ADR's plain exchange: with the exchange a guest
+polling in a tight loop re-took the lock before the pusher saw it free, and the software-method round-trip test needed
+seconds instead of milliseconds in an optimised build. The wait was found only through async timing, so other unmodelled PGRAPH registers could
+still hide behind it: keep `sync` the default until a console run.
+
 ### Memory (ADR 0030 item n, host, 2026-12-16)
 
 The whole-process memory budget, its planner (caps and fallback) and the host peaks in Chapter 1 gameplay are in
@@ -500,7 +547,7 @@ labelled "emulator-verified, console unconfirmed" (EMU) and never replace a row 
 ## Open items
 
 **G1 (needs the disc, on PC and host):** measured in gameplay since PR #87 (section "G1 from gameplay"): not passed.
-Open: the push-buffer parse off the guest thread (PERF-10), MMIO at lift time (B1), the lifter items B1-B3/B3a and PGO,
+Open: the push-buffer parse off the guest thread (PERF-10: implemented behind `NGB_PUSHER=async`, default `sync`; flip the game NRO default after a console run), MMIO at lift time (B1), the lifter items B1-B3/B3a and PGO,
 the renderer thread's CPU cost (transform on the GPU), the 2-tick mode (ADR 0004 G1) and the logic/render-list split
 inside the lifted tick (needs per-function attribution in a perf build).
 

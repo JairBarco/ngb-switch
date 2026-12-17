@@ -10,19 +10,32 @@
 // 9896f073e739; LGPL-2.1-or-later, read for facts only, no code copied) and envytools (docs/hw/fifo/dma-pusher.rst,
 // puller.rst; MIT). docs/ATTRIBUTION.md. Labels in comments: (1) single source, (U) unverified.
 //
-// Threading: the MMIO callbacks run on the thread executing guest code (lift-time slow path or fault handler) and
-// the pusher runs synchronously inside them. raise_*() run on that same thread too (the vblank comes from a
-// scheduler device timer, KSHIM_SCHED_GLUE.md sections 5 and 8), so the IRQ level reported to the sink is never
-// reordered. Counters are atomic so diagnostics may read them from elsewhere. No locks; the only allocation is the
-// 1 MiB RAMIN store, in the constructor.
+// Threading (ADR 0033). One device lock (SpinLock mu_) guards all model state; every public entry point takes it
+// (MMIO reads and writes for the whole access, raise_*, reg, idle, dma_get/put, dma_map in async mode) and private
+// helpers assume the caller holds it. Two pusher modes:
+//   sync  (default, deterministic): the push-buffer parse runs inside the guest's DMA_PUT (or other unblocking)
+//         register write, on the thread executing guest code, exactly as before ADR 0033. The lock is uncontended.
+//   async (set_pusher, opt-in, not deterministic): the guest write only rings a doorbell; the model's own pusher thread
+//         parses in chunks under the lock. Guest-visible effects follow the rules of ADR 0033 section 3 (GET implies
+//         effects, stream order, chunk granularity) and the acquire/release points of section 4.
+// raise_*() run on the guest thread (the vblank is a scheduler device timer, KSHIM_SCHED_GLUE.md sections 5 and 8) or
+// the pusher thread; update_irq() runs under the lock, so IRQ levels reported to the sink are never reordered.
+// IrqSink::set_level, MethodSink::method and MethodTap::method run with the lock held and must not call back into the
+// model. Counters are atomic so diagnostics may read them without the lock. The only allocation after construction is
+// the pusher thread's own stack.
 #pragma once
 #include <atomic>
+#include <condition_variable>
+#include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <mutex>
+#include <thread>
 
 #include "access_log.hpp"
 #include "irq.hpp"
 #include "mmio_bus.hpp"
+#include "spin_lock.hpp"
 
 namespace ngb::dev {
 
@@ -79,6 +92,7 @@ constexpr uint32_t PGRAPH_TRAPPED_DATA_LOW = kPgraph + 0x708;
 constexpr uint32_t PGRAPH_COLORCLEARVALUE = kPgraph + 0x186C;
 constexpr uint32_t PGRAPH_ZSTENCILCLEARVALUE = kPgraph + 0x1A88;
 constexpr uint32_t PGRAPH_SURFACE = kPgraph + 0x710;
+constexpr uint32_t PGRAPH_PATT_COLOR0 = kPgraph + 0xB10;  // NV04 pattern colour 0 (xemu nv2a_regs.h NV_PGRAPH_PATT_COLOR0, (1))
 constexpr uint32_t PGRAPH_INCREMENT = kPgraph + 0x71C;
 constexpr uint32_t PGRAPH_FIFO = kPgraph + 0x720;
 constexpr uint32_t PGRAPH_SEMAPHOREOFFSET = kPgraph + 0x19A0;
@@ -133,6 +147,8 @@ constexpr uint32_t M_SEMAPHORE_ACQUIRE = 0x0068;
 constexpr uint32_t M_SEMAPHORE_RELEASE = 0x006C;
 
 // Kelvin (class 0x97) methods the stub PGRAPH acts on (nv2a_regs.h).
+constexpr uint32_t kPattern = 0x44;        // NV04 pattern; SET_COLOR0 (0x310) is the one method the stub PGRAPH acts on
+constexpr uint32_t PAT_SET_COLOR0 = 0x0310;
 constexpr uint32_t kKelvin = 0x97;
 constexpr uint32_t K_NO_OPERATION = 0x0100;
 constexpr uint32_t K_WAIT_FOR_IDLE = 0x0110;
@@ -219,9 +235,23 @@ class Nv2a;
 // each executed method to the tap, after its own sink. attach() runs inside set_ram(), so the tap can read guest
 // memory through the model's DMA objects (Nv2a::dma_map). Set before the model is used; null removes it. Same
 // thread and allocation rules as MethodSink.
+//
+// ADR 0033, async pusher: the pusher thread calls reserve() before each chunk (outside the device lock), so method()
+// never blocks while the lock is held, and after_flip() after a chunk that executed FLIP_INCREMENT_WRITE (also outside
+// the lock). set_deferred_flip(true) moves the flip wait from method() to after_flip(). The defaults do nothing, so a
+// tap that predates the async pusher keeps working in sync mode.
 class MethodTap : public MethodSink {
 public:
     virtual void attach(Nv2a& n) { (void)n; }
+    // Make room for `n` more methods. true: there is room; false: cancelled, or the consumer is hung and method() will
+    // drop. Must return promptly once `cancel` is set.
+    virtual bool reserve(std::size_t n, const std::atomic<bool>& cancel) {
+        (void)n;
+        (void)cancel;
+        return true;
+    }
+    virtual void after_flip(const std::atomic<bool>& cancel) { (void)cancel; }
+    virtual void set_deferred_flip(bool deferred) { (void)deferred; }
 };
 void set_method_tap(MethodTap* t);
 MethodTap* method_tap();
@@ -240,6 +270,30 @@ struct Nv2aStats {
     uint64_t sw_methods = 0;     // NOP with a parameter: PGRAPH ERROR interrupt (software method)
     uint64_t ctx_switches = 0;   // PGRAPH CONTEXT_SWITCH interrupts
     uint64_t ref_writes = 0, semaphore_releases = 0, flips = 0;
+    uint64_t runaways = 0;       // runs that hit the per-run word cap without a stall (a jump cycle); async parks
+};
+
+#define NGB_HAVE_ASYNC_PUSHER 1  // the pusher thread API below exists (tests/devices/test_devices_pusher_async.cpp)
+
+// ADR 0033 (PERF-10): where the push-buffer parse runs. Sync is deterministic and the default everywhere.
+enum class PusherMode : uint8_t { Sync, Async };
+// Exactly "sync" or "async"; nullptr, empty or anything else is Sync (the caller logs an unknown value).
+PusherMode parse_pusher_mode(const char* s);
+
+struct PusherOptions {
+    PusherMode mode = PusherMode::Sync;
+    uint32_t chunk_words = 512;      // words parsed per lock hold (the guest waits at most one chunk)
+    uint32_t acquire_poll_us = 200;  // re-check period of a SEMAPHORE_ACQUIRE the guest satisfies with a RAM store
+    uint32_t idle_spins = 256;       // yields before the pusher sleeps
+    uint32_t idle_sleep_us = 100;    // length of an idle sleep (also bounds the wait for a doorbell from a fault handler)
+    // Runs first on the pusher thread (the game NRO pins it to core 1, priority 0x2C). null = nothing.
+    void (*on_thread_start)(void* user) = nullptr;
+    // Called on the pusher thread after the device lock is released, when the chunk changed the interrupt line: the
+    // boot points it at Scheduler::wake_idle so a host-clock dispatcher notices (src/devices does not depend on the
+    // scheduler). null = nothing.
+    void (*on_irq_changed)(void* irq_user) = nullptr;
+    void* user = nullptr;      // argument of on_thread_start
+    void* irq_user = nullptr;  // argument of on_irq_changed
 };
 
 class Nv2a {
@@ -247,6 +301,7 @@ public:
     static constexpr uint32_t kWindowSize = 0x1000000;  // 16 MiB BAR0 (xemu nv2a.c; xboxdevwiki Memory)
 
     Nv2a();
+    ~Nv2a();
     Nv2a(const Nv2a&) = delete;
     Nv2a& operator=(const Nv2a&) = delete;
 
@@ -264,16 +319,41 @@ public:
     void raise_pfifo(uint32_t bits);
     void raise_pgraph(uint32_t bits);
 
-    // Runs the pusher until get == put or it stalls (also run after every register write that can unblock it).
+    // Runs the pusher until get == put or it stalls (also run after every register write that can unblock it). In
+    // async mode this rings the doorbell instead.
     void run_pusher();
     // True when the pusher has nothing left (get == put) and the cache is empty.
     bool idle() const;
+    // Same, without the device lock (racy): for crash logs and live summaries, which may run on another thread or in a
+    // signal handler while the lock is held.
+    bool idle_racy() const;
+    bool drained_racy() const { return get_() == put_(); }
+
+    // ---- ADR 0033: the pusher thread ----
+    // Selects the mode. Async starts the pusher thread (joined by stop_pusher and the destructor); Sync stops it.
+    // Call it with the model quiet (boot, tests), not from inside a sink.
+    void set_pusher(const PusherOptions& o);
+    // Cancels tap waits, joins the pusher thread and leaves the model in Sync mode with any unparsed words pending (a
+    // later register write parses them synchronously). Idempotent.
+    void stop_pusher();
+    PusherMode pusher_mode() const { return async_.load(std::memory_order_acquire) ? PusherMode::Async : PusherMode::Sync; }
+    // True when the pusher has no runnable work: get == put, or it is stopped on something only the guest or the vblank
+    // can change (software-method or context-switch interrupt, FLIP_STALL, an unsatisfied SEMAPHORE_ACQUIRE, FIFO
+    // access off, suspended, parked after a runaway). Always true in sync mode.
+    bool quiescent() const;
+    // Waits up to max_wall_ns of wall time for quiescent(); acquire ordering on success (every sink call and RAM store
+    // of the work done happens-before the return). max_wall_ns <= 0 only probes.
+    bool wait_quiescent(int64_t max_wall_ns);
+    // Chunk epoch: changes whenever the pusher consumed words or changed its runnable state.
+    uint64_t progress() const { return progress_.load(std::memory_order_acquire); }
+    // One line (mode, GET/PUT, flags, ms since the last progress) for live_summary and crash logs; racy, no lock.
+    int pusher_summary(char* buf, std::size_t n) const;
 
     // Register state for tests and diagnostics.
     uint32_t pmc_pending() const;  // the value PMC_INTR_0 reads as
     bool irq_line() const { return line_.load(std::memory_order_acquire); }
-    uint32_t dma_put() const { return fifo(nv2a::PFIFO_CACHE1_DMA_PUT); }
-    uint32_t dma_get() const { return fifo(nv2a::PFIFO_CACHE1_DMA_GET); }
+    uint32_t dma_put() const;
+    uint32_t dma_get() const;
     uint32_t reg(uint32_t off) const;  // raw PFIFO/PGRAPH register file or RAMIN word
     // Guest RAM behind the DMA object at RAMIN offset `inst`: host pointer to [offset, offset + len) or nullptr when
     // the object, the range (past its limit) or the RAM view is missing. For engine consumers (PGRAPH sinks).
@@ -285,6 +365,13 @@ public:
     static bool mmio_write(void* user, uint32_t off, unsigned size, uint64_t value);
 
 private:
+    // Everything below assumes the caller holds mu_ unless it says otherwise.
+    uint32_t get_() const { return fifo(nv2a::PFIFO_CACHE1_DMA_GET); }
+    uint32_t put_() const { return fifo(nv2a::PFIFO_CACHE1_DMA_PUT); }
+    uint32_t pmc_pending_l() const;
+    void reset_l();
+    void raise_pfifo_l(uint32_t bits);
+    void raise_pgraph_l(uint32_t bits);
     uint32_t& fifo(uint32_t off) { return pfifo_[(off - nv2a::kPfifo) >> 2]; }
     uint32_t fifo(uint32_t off) const { return pfifo_[(off - nv2a::kPfifo) >> 2]; }
     uint32_t& gr(uint32_t off) { return pgraph_[(off - nv2a::kPgraph) >> 2]; }
@@ -292,6 +379,8 @@ private:
     uint32_t ramin32(uint32_t off) const;
     bool read32(uint32_t off, uint32_t& v);
     void write32(uint32_t off, uint32_t v);
+    void write_access(uint32_t off, unsigned size, uint64_t value);  // a write of size 1, 2, 4 or 8 (mmio_write, locked)
+    uint8_t* dma_map_l(uint32_t inst, uint32_t offset, uint32_t len) const;
     void legacy_kick();
     void update_irq();
 
@@ -304,6 +393,15 @@ private:
     bool pull(uint32_t subch, uint32_t method, uint32_t param, bool non_inc);  // false: stall, retry the word
     bool pgraph_method(uint32_t subch, uint32_t method, uint32_t param, bool non_inc);
     void pusher_error(uint32_t code);
+    // How a run of the pusher ended.
+    enum class RunEnd : uint8_t { Done, Blocked, Budget, Flip, Runaway };
+    // Parses up to `budget` words. chunked (async): ends right after a FLIP_INCREMENT_WRITE, parks on a runaway.
+    RunEnd run_pusher_l(uint64_t budget, bool chunked, uint64_t* words);
+    // Replaces the old run_pusher() call of every write that can unblock the pusher: sync parses here, async rings.
+    void resume();
+    void pusher_main();
+    void wake_pusher();
+    bool pusher_runnable_l() const;
 
     IrqSink* irq_ = nullptr;
     PushbufferSink* pb_ = nullptr;
@@ -320,6 +418,25 @@ private:
     uint32_t kelvin_sem_dma_ = 0;            // NV097_SET_CONTEXT_DMA_SEMAPHORE (instance offset)
     bool waiting_nop_ = false, waiting_ctx_ = false, waiting_flip_ = false, running_ = false;
     uint64_t methods_run_ = 0;  // methods pulled in the current pusher run (added to methods_ at its end)
+    // ADR 0033. mu_ guards the model; the atomics below are readable without it.
+    mutable SpinLock mu_;
+    PusherOptions popt_;
+    std::thread thread_;
+    std::atomic<bool> async_{false};     // the pusher thread owns the parse (set by set_pusher, cleared by stop_pusher)
+    std::atomic<bool> stop_{false};      // stop request; also the cancel flag the tap's reserve()/after_flip() watch
+    std::atomic<bool> runnable_{false};  // async: the pusher has (or may have) work; written under mu_
+    std::atomic<bool> sleeping_{false};  // the pusher waits on wake_cv_
+    std::atomic<uint64_t> doorbell_{0}, progress_{0}, runaways_{0}, last_progress_ns_{0};
+    std::atomic<int> waiters_{0};
+    std::mutex wake_mu_, prog_mu_;
+    std::condition_variable wake_cv_, prog_cv_;
+    bool kicked_ = false;         // a guest write rang the doorbell (mu_): the writer wakes the pusher after unlocking
+    bool parked_ = false;         // async: a runaway parked the pusher until the next guest register write
+    bool flip_hit_ = false;       // the run executed FLIP_INCREMENT_WRITE
+    bool stall_acquire_ = false;  // the run stopped on an unsatisfied SEMAPHORE_ACQUIRE
+    bool polling_ = false;        // the run is an acquire re-check (a stall is not counted again)
+    bool irq_changed_ = false;    // update_irq() changed the line since the pusher last looked
+    uint64_t run_total_ = 0;      // async: words parsed since the last guest kick (runaway cap)
     std::atomic<bool> line_{false};
     std::atomic<uint64_t> kicks_{0}, drained_{0}, vblanks_{0}, words_{0}, methods_{0}, jumps_{0}, calls_{0},
         returns_{0}, errors_{0}, stalls_{0}, sw_{0}, ctxsw_{0}, refs_{0}, sems_{0}, flips_{0};

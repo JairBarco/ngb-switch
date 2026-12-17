@@ -210,6 +210,7 @@ RunResult Scheduler::run() {
         const bool pending = work_deliverable();
         if (pending) continue;
         if (cfg_.clock == ClockMode::Simulated) {
+            if (device_wait_step()) continue;  // a busy device on its own thread: wait in host time, guest time stays
             if (d == kInf) { res = RunResult::Deadlock; break; }
             if (cfg_.time_limit_ns >= 0) d = std::min(d, cfg_.time_limit_ns);
             if (d > now_) { stats_.idle_ns += d - now_; now_ = d; }
@@ -1060,7 +1061,9 @@ ngb_status Scheduler::spin_raised(int64_t max_ns) {
     enter();
     if (stats_.isrs + stats_.dpcs + stats_.timers_fired == seen) {
         const int64_t span = std::max<int64_t>(max_ns, 1);
-        if (cfg_.clock == ClockMode::Simulated) {
+        if (cfg_.clock == ClockMode::Simulated && device_wait_step()) {
+            // waited for the device in host time; the guest clock did not move
+        } else if (cfg_.clock == ClockMode::Simulated) {
             int64_t until = now_ + span;
             if (!timers_.empty()) until = std::min(until, std::max(now_, timers_.front().deadline));
             if (cfg_.time_limit_ns >= 0) until = std::min(until, std::max(now_, cfg_.time_limit_ns));
@@ -1609,6 +1612,47 @@ void Scheduler::set_irql(uint8_t irql) {
     ++stats_.irql_lower_services;
     enter();
     if (irql_ < kDispatchLevel) preempt_check();
+}
+
+void Scheduler::wake_idle() {
+    { std::lock_guard<std::mutex> lk(idle_->m); }
+    idle_->cv.notify_one();
+}
+
+// ADR 0033. Called where the clock would jump. Returns true when it waited (<= 1 ms of wall time) for a busy device,
+// in which case the caller re-services instead of advancing guest time.
+bool Scheduler::device_wait_step() {
+    if (!cfg_.device_busy || !cfg_.device_wait) return false;
+    if (!cfg_.device_busy(cfg_.device_user)) {
+        dev_tracking_ = dev_gave_up_ = false;
+        return false;
+    }
+    const int64_t now = host_now_ns();
+    const uint64_t prog = cfg_.device_progress ? cfg_.device_progress(cfg_.device_user)
+                                               : stats_.isrs + stats_.dpcs + stats_.timers_fired;
+    if (!dev_tracking_ || prog != dev_last_progress_) {
+        dev_tracking_ = true;
+        dev_gave_up_ = false;
+        dev_last_progress_ = prog;
+        dev_stall_since_ = now;
+    }
+    if (dev_gave_up_) return false;
+    if (now - dev_stall_since_ >= cfg_.device_wait_budget_ns) {  // hung: the guest must not hang with it
+        ++stats_.device_wait_timeouts;
+        dev_gave_up_ = true;
+        return false;
+    }
+    ++stats_.device_waits;
+    cfg_.device_wait(cfg_.device_user, 1'000'000);
+    const bool still_busy = cfg_.device_busy(cfg_.device_user);
+    const uint64_t after = cfg_.device_progress ? cfg_.device_progress(cfg_.device_user)
+                                                : stats_.isrs + stats_.dpcs + stats_.timers_fired;
+    // Device progress completes a pending spin waiter like a delivery: it polls what the device changed.
+    if ((!still_busy || after != prog) && spin_waiter_ && spin_waiter_->in_wait) {
+        ++stats_.spin_wakes;
+        complete_wait(spin_waiter_, NGB_STATUS_SUCCESS, 0);
+    }
+    return true;
 }
 
 void Scheduler::raise_interrupt(uint32_t vector) {

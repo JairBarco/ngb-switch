@@ -3,12 +3,10 @@
 // in a synthetic guest RAM; the test's main thread plays the guest (MMIO reads and writes, RAM stores), the model's
 // pusher thread parses. All values are synthetic.
 //
-// Status: SKELETON. Only `sync_trace_hash_matches_golden` runs today: it pins the method trace and final state of the
-// synchronous path, which deterministic mode (NGB_PUSHER=sync, the default) must keep bit for bit. Every other test is
-// compiled only when nv2a.hpp defines NGB_HAVE_ASYNC_PUSHER (the implementer adds that define with the API of ADR 0033
-// section "Interfaces"); until then each one reports "PENDING(PERF-10)" and passes. The implementer removes the
-// pending branches, keeps the test names, and makes every CHECK pass under ASan+UBSan (`make -C src/devices test`)
-// and TSan (`make -C src/devices tsan`). A test may be tightened, never weakened (ADR 0033 "Acceptance").
+// `sync_trace_hash_matches_golden` pins the method trace and final state of the synchronous path, which deterministic
+// mode (NGB_PUSHER=sync, the default) must keep bit for bit; the async tests hold the pusher thread to the same
+// results and to the guest-visible rules of ADR 0033. They run under ASan+UBSan (`make -C src/devices test`) and TSan
+// (`make -C src/devices tsan`). A test may be tightened, never weakened (ADR 0033 "Acceptance").
 #include "nv2a.hpp"
 
 #include <atomic>
@@ -213,27 +211,6 @@ TEST(sync_trace_hash_matches_golden) {
     CHECK(sh == kS1StateHash);
 }
 
-#ifndef NGB_HAVE_ASYNC_PUSHER
-
-#define PENDING(name) \
-    TEST(name) { std::printf("  PENDING(PERF-10) %s: ADR 0033 not implemented yet\n", #name); }
-PENDING(pusher_mode_from_env_defaults_to_sync)
-PENDING(async_trace_hash_equals_sync)
-PENDING(async_trace_hash_equals_sync_for_every_chunk_size)
-PENDING(async_ref_before_semaphore_as_the_guest_reads_them)
-PENDING(async_get_progresses_monotonically_under_polling)
-PENDING(async_put_moves_while_parsing_and_ring_wrap)
-PENDING(async_software_method_interrupt_round_trip)
-PENDING(async_semaphore_acquire_sees_a_guest_ram_write)
-PENDING(async_flip_stall_is_quiescent_until_increment)
-PENDING(async_context_switch_waits_for_the_guest)
-PENDING(async_runaway_jump_loop_parks)
-PENDING(async_irq_levels_never_reorder_with_vblank)
-PENDING(async_teardown_under_load)
-PENDING(async_teardown_with_a_blocked_tap)
-PENDING(async_destructor_joins_the_pusher)
-
-#else  // NGB_HAVE_ASYNC_PUSHER: the bodies below use the API of ADR 0033 section "Interfaces".
 
 namespace {
 using clk = std::chrono::steady_clock;
@@ -265,6 +242,23 @@ TEST(pusher_mode_from_env_defaults_to_sync) {
     CHECK(parse_pusher_mode("1") == PusherMode::Sync);
     Rig g;
     CHECK(g.n.pusher_mode() == PusherMode::Sync);  // a new model is synchronous until set_pusher() says otherwise
+}
+
+// The pattern object's SET_COLOR0 lands in PGRAPH PATT_COLOR0, in both modes: the title polls it as a progress marker, and
+// with the async pusher a wait on it is taken while GET lags PUT (found on the host gameplay A/B, docs/perf/FRAME_BUDGET.md).
+TEST(pattern_set_color0_stores_patt_color0_in_both_modes) {
+    for (bool async : {false, true}) {
+        Rig g;
+        if (async) g.n.set_pusher(async_opts());
+        constexpr uint32_t kObjPat = 0x20200, kHandlePat = 0x63;
+        g.w(kPramin + kObjPat, kPattern);
+        g.ramht(kHandlePat, kObjPat, 1);
+        g.push({hdr(2, M_SET_OBJECT, 1), kHandlePat, hdr(2, PAT_SET_COLOR0, 1), 0xA5A50001});
+        g.put();
+        CHECK(g.n.wait_quiescent(kSec));
+        CHECK(g.r(PGRAPH_PATT_COLOR0) == 0xA5A50001);
+        CHECK(g.hash.n == 2);
+    }
 }
 
 TEST(async_trace_hash_equals_sync) {
@@ -562,4 +556,4 @@ TEST(async_destructor_joins_the_pusher) {
     CHECK(true);
 }
 
-#endif  // NGB_HAVE_ASYNC_PUSHER
+

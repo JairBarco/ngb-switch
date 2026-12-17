@@ -276,3 +276,19 @@ state (n, mean, p95, p99, max, bands <16.7/<20/<25/<33.3/<40/<50/>=50 ms). `CRAS
 an abort, a CPU exception, an out-of-memory in `operator new`, a failed present, or a renderer loss. Share it with
 `boot-ui.log`; never `boot.log`, `saves/`, `game/` or the NRO. Counters only. Hardware status: unverified until the
 first console run (the exception and abort hooks have never fired on a console).
+
+## Async NV2A pusher (ADR 0033, PERF-10; opt-in, default sync)
+
+The game NRO still defaults to `sync`; the flip to `async` is a separate one-line PR after this run. The build must start
+with `NGB_PUSHER=async` in the environment (a sidecar launcher or a build-time default for the test NRO).
+
+- [ ] **Starts and plays.** Boot, reach gameplay, play 10 minutes docked and handheld: no hang, no stuck vblank
+      (`guest_vblanks` in the 10 s lines keeps growing), `boot.log` has `NV2A pusher: async`.
+- [ ] **Counters.** The report's NV2A line shows `pusher=async`, `runaways=0`, `errors=0`; `device_wait_timeouts` stays 0
+      (a timeout means the guest gave up waiting for a hung render thread).
+- [ ] **Core placement.** The pusher thread sits on the render core at priority 0x2C (thread dump or `ngb-diag`); core 0 shows
+      the guest alone. Compare the guest thread's CPU per frame with `sync` (expected: about 6 ms stock lower, E).
+- [ ] **Frame time A/B.** Same scene, `sync` vs `async`: frame-time readout p95/p99 at Balanced (60) and Performance (30);
+      async must not be worse. Watch the render core: it carries the parse now.
+- [ ] **Pause and relaunch.** Open and close the overlay menu during play and take a same-title relaunch: the pusher stops
+      and restarts cleanly (no stuck pause, no crash log).
