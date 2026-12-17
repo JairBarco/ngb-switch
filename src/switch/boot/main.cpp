@@ -73,6 +73,14 @@
 
 NGB_CLOCK_CRASH_GUARD()  // crash path: stock clocks back if the opt-in overclock was on
 
+// Renderer marker: `ngb package --verify` and switch-build read it from the NRO to prove which renderer was built
+// (the Vulkan renderer needs the SPIR-V headers; without them the NRO renders on the CPU reference renderer).
+#if NGB_HAVE_PGRAPH_VK
+extern "C" const char ngb_renderer_marker[] __attribute__((used)) = "NGB-RENDERER:vulkan";
+#else
+extern "C" const char ngb_renderer_marker[] __attribute__((used)) = "NGB-RENDERER:cpu";
+#endif
+
 namespace {
 
 using namespace ngb;
@@ -234,7 +242,10 @@ struct VsyncEvent {
 struct GpuLoad {
     u32 fd = 0;
     bool ok = false, nv = false;
-    void open() {
+    // `skip`: leave the meter off. Emulators without this ioctl abort the whole process on it (Ryubing 1.4.0:
+    // NvIoctlNotImplementedException), so `<app folder>/no-gpu-load` turns it off for emulator test runs (ADR 0019).
+    void open(bool skip = false) {
+        if (skip) return;
         nv = R_SUCCEEDED(nvInitialize());
         ok = nv && R_SUCCEEDED(nvOpen(&fd, "/dev/nvhost-ctrl-gpu"));
     }
@@ -489,7 +500,7 @@ boot::GameFrames* start_renderer(sw::DisplayStack& display, const std::function<
         d.anisotropy = vk->anisotropy_enabled();
         vk->set_queue_lock(d.queue_lock);   // both sides lock only around queue calls (R-06)
         if (gf->start_vulkan(&d, o, &why)) {
-            ms("RENDERER", "kind=vulkan shared-device=nxvk");
+            ms("RENDERER", "kind=vulkan shared-device=nxvk build=" + std::string(ngb_renderer_marker + 13));
             return gf;
         }
 #else
@@ -502,7 +513,7 @@ boot::GameFrames* start_renderer(sw::DisplayStack& display, const std::function<
     why = "built without NGB_VULKAN";
 #endif
     gf->start_cpu(o);
-    ms("RENDERER", "kind=cpu reason=" + why);
+    ms("RENDERER", "kind=cpu reason=" + why + " build=" + std::string(ngb_renderer_marker + 13));
     return gf;
 }
 
@@ -868,14 +879,18 @@ int main(int argc, char** argv) {
     }
 #endif
     GpuLoad gpu_load;
-    gpu_load.open();
-    milestone("WORK_METER", std::string("gpu_load=") + (gpu_load.ok ? "nvhost-ctrl-gpu" : "unavailable") +
+    struct stat gl_sb;
+    const bool gpu_load_off = boot::gpu_load_meter_off(::stat((root + "/no-gpu-load").c_str(), &gl_sb) == 0,
+                                                       (int)hosversionGet() >> 16);
+    gpu_load.open(gpu_load_off);
+    milestone("WORK_METER", std::string("gpu_load=") + (gpu_load.ok ? "nvhost-ctrl-gpu" : gpu_load_off ? "off(no-gpu-load)" : "unavailable") +
                                 " cpu=thread-ticks");
     present::WorkMeter work;
     const Handle main_thread = threadGetCurHandle();
     std::vector<std::int64_t> cpu_now(3);
     std::uint64_t stats_mark = 0;
     bool was_open = false, was_done = false;
+    std::uint64_t setup_exit_at = 0;   // set when the first-boot restart cannot chain: exit then (relaunch.hpp)
     u64 used_peak = 0;
     u64 last = now_ms();
     const u64 diag_t0 = last;
@@ -1109,7 +1124,17 @@ int main(int argc, char** argv) {
                 }
                 milestone("RELAUNCH_SKIPPED", "count=" + std::to_string(relaunches) +
                                                   " next_load=" + (envHasNextLoad() ? "1" : "0"));
+                // No chained start (forwarder, emulator, limit reached): say so and exit instead of waiting forever.
+                if (boot::relaunch_action(true, false) == boot::RelaunchAction::ExitWithMessage) {
+                    milestone("SETUP_DONE", boot::kSetupDoneMessage);
+                    boot_progress_set(BootStage::Failed, boot::kSetupDoneMessage);
+                    setup_exit_at = now_ms() + boot::kSetupDoneShowMs;
+                }
             }
+        }
+        if (setup_exit_at && now_ms() >= setup_exit_at) {
+            milestone("EXIT", "reason=first-boot-setup-done");
+            break;
         }
         // '+' quits at any time, also during the boot: the raw pad (the game filter does not apply) and not while the menu is open.
         const bool plus_down = early_quit || ((ps.buttons & platform::SW_PLUS) && !(prev_raw & platform::SW_PLUS));

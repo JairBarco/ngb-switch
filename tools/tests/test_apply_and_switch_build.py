@@ -270,7 +270,10 @@ if "glslangValidator" in sys.argv and sys.argv[-1] == "--version":     # the ima
         sys.exit(127)               # an older image without it
     print(v)
     sys.exit(0)
-if "/ngb-scripts/gen-pgraph-spv.sh" in sys.argv:                          # shader build inside the image
+if "/work/scripts/gen-pgraph-spv.sh" in sys.argv:                          # shader build inside the image
+    if os.environ.get("FAKE_DOCKER_SPV_FAIL"):
+        sys.stderr.write(os.environ["FAKE_DOCKER_SPV_FAIL"] + "\n")
+        sys.exit(1)
     src = [a for a in sys.argv if a.startswith("type=bind,") and a.endswith(",dst=/work")][0].split(",")[1][4:]
     os.makedirs(os.path.join(src, "spv"), exist_ok=True)
     for h in ("pgraph_frag_spv.h", "pgraph_vert_spv.h", "pgraph_ff_vert_spv.h", "pgraph_spec_frag_spv.h", "overlay_vert_spv.h", "overlay_frag_spv.h"):
@@ -498,8 +501,28 @@ class SwitchBuildVulkan(unittest.TestCase):
         self.assertFalse(r["vulkan"])
         self.assertNotIn("NGB_VULKAN", line)
 
-    def test_without_glslang_vulkan_presents_and_renders_on_the_cpu(self):
-        r, notes, line = self.run_build(self.env(FAKE_DOCKER_IMAGES=switchbuild.NXVK_IMAGE, GLSLANG="/nonexistent/glslang"))
+    def test_without_glslang_a_vulkan_build_fails_instead_of_using_the_cpu(self):
+        with self.assertRaises(switchbuild.BuildFailed) as cm:
+            self.run_build(self.env(FAKE_DOCKER_IMAGES=switchbuild.NXVK_IMAGE, GLSLANG="/nonexistent/glslang"))
+        self.assertIn("never falls back to the CPU renderer silently", str(cm.exception))
+
+    def test_a_shader_build_failure_carries_the_tools_own_output(self):
+        with self.assertRaises(switchbuild.BuildFailed) as cm:
+            self.run_build(self.env(FAKE_DOCKER_IMAGES=switchbuild.NXVK_IMAGE, FAKE_DOCKER_GLSLANG="Glslang Version: 11:16.7.0",
+                                    FAKE_DOCKER_SPV_FAIL="ERROR: pgraph.frag:12: syntax error"))
+        self.assertIn("syntax error", str(cm.exception))
+
+    def test_the_shader_script_is_staged_so_the_container_mounts_only_the_tree(self):
+        _, _, line = self.run_build(self.env(FAKE_DOCKER_IMAGES=switchbuild.NXVK_IMAGE,
+                                             FAKE_DOCKER_GLSLANG="Glslang Version: 11:16.7.0"))
+        self.assertTrue(os.path.isfile(os.path.join(self.out, "tree", "scripts", "gen-pgraph-spv.sh")))
+        spv_calls = [l for l in read(self.log).splitlines() if "gen-pgraph-spv.sh" in l]
+        self.assertTrue(spv_calls)
+        self.assertNotIn(os.path.join(self.src, "scripts"), " ".join(spv_calls))
+
+    def test_the_cpu_renderer_is_only_built_on_purpose(self):
+        r, notes, line = self.run_build(self.env(FAKE_DOCKER_IMAGES=switchbuild.NXVK_IMAGE, GLSLANG="/nonexistent/glslang",
+                                                 NGB_ALLOW_CPU_RENDERER="1"))
         self.assertTrue(r["vulkan"])
         self.assertEqual(r["renderer"], "cpu")
         self.assertIn("NGB_VULKAN=1 -j2", line)
@@ -524,7 +547,7 @@ class SwitchBuildVulkan(unittest.TestCase):
     def test_unpinned_host_glslang_is_refused_with_a_clear_message(self):
         _exe(os.path.join(self.bin, "glslangValidator"), FAKE_GLSLANG)
         r, notes, line = self.run_build(self.env(FAKE_DOCKER_IMAGES=switchbuild.NXVK_IMAGE,
-                                                 FAKE_GLSLANG_VERSION="15.9.1"))
+                                                 FAKE_GLSLANG_VERSION="15.9.1", NGB_ALLOW_CPU_RENDERER="1"))
         self.assertEqual(r["renderer"], "cpu")
         self.assertNotIn("NGB_SPV_DIR", line)
         msg = " ".join(notes)
@@ -550,7 +573,7 @@ class SwitchBuildVulkan(unittest.TestCase):
                                                  FAKE_DOCKER_IMAGES=switchbuild.NXVK_IMAGE))
         self.assertFalse(r["vulkan"])
         self.assertIn("example/devkita64:test make", line)
-        r, _, line = self.run_build(self.env(NGB_DEVKIT_DOCKER_IMAGE="my/nxvk:1"), vulkan=True)
+        r, _, line = self.run_build(self.env(NGB_DEVKIT_DOCKER_IMAGE="my/nxvk:1", NGB_ALLOW_CPU_RENDERER="1"), vulkan=True)
         self.assertTrue(r["vulkan"])
         self.assertIn("my/nxvk:1 make", line)
 
@@ -565,7 +588,7 @@ class SwitchBuildVulkan(unittest.TestCase):
         pc = os.path.join(dkp, "portlibs/switch/lib/pkgconfig/nxvk.pc")
         os.makedirs(os.path.dirname(pc))
         open(pc, "w").close()
-        r, notes, line = self.run_build(self.env(DEVKITPRO=dkp, GLSLANG="/nonexistent"))
+        r, notes, line = self.run_build(self.env(DEVKITPRO=dkp, GLSLANG="/nonexistent", NGB_ALLOW_CPU_RENDERER="1"))
         self.assertTrue(r["vulkan"])
         self.assertIn("NGB_VULKAN=1", line)
 
