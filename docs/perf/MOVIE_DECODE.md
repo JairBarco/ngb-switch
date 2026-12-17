@@ -143,6 +143,7 @@ reaches (a 300 s scripted new game reads no other movie file; U: they use the sa
 |---|---|---|---|---|
 | Colour conversion (`ngb_mv_colour`) | 76 cases, 0 failures | 546 + 2,955, 0 mismatches (memory, registers, entries; 57 full-RAM compares) | 557 / 557 frames, WAV equal | 1,147 / 1,147 frames, WAV equal |
 | Coefficient decode, intra and non-intra blocks (`ngb_mv_coeffs`) | 9,700 synthetic blocks (both kinds, escapes, invalid streams), 0 failures | 4,764,078 intra + 13,119,603 non-intra, 0 mismatches (plus sampled full-RAM compares) | with colour: 557 / 557, WAV equal | with colour: 1,147 / 1,147, WAV equal |
+| Motion compensation and block reconstruction (`ngb_mv_mc`: intra and inter reconstruction, bidirectional, full-pel copy, half-pel h, v, hv) | 4,000 synthetic macroblocks and predictions (full-range clamp indices, coded masks, both averages), 0 failures | 33,593,010 real calls over 7 functions, 0 mismatches | all kernels: 557 / 557, WAV equal | all kernels: 1,147 / 1,147, WAV equal |
 | IDCT (`ngb_mv_idct`) | 10,000 synthetic blocks (AAN-like and random constants, saturation, out of int32 range, NaN, round half to even), 0 failures | 16,159,656 real calls, 0 mismatches | with the above: 557 / 557, WAV equal | with the above: 1,147 / 1,147, WAV equal |
 
 The G3 rows compare each stage's kernels on (the earlier stages on too) against all of them off, on one binary.
@@ -161,7 +162,37 @@ over the window / 480 frames (16 s at 30 fps); the A57 estimate is the E-core fi
 | + colour conversion | 12.62 G | 4.96, 6.72x | 25.1, 1.33x | 82.9, **0.40x** |
 | + coefficient decode | 10.22 G | 3.77, 8.82x | 18.8, 1.77x | 62.0, **0.54x** |
 | + IDCT | 8.21 G | 3.19, 10.49x | 16.1, 2.07x | 53.2, **0.63x** |
+| + motion compensation (all four kernels) | 6.45 G | 2.63, 12.73x | 12.9, 2.58x | 42.6, **0.78x** |
+| all four, after the IDCT PR's runtime changes (a second off/on pair, same session) | 6.18 G | | 2.28x faster than off | **about 0.82x** (E) |
 
 The profile after #157 (section 3) is not section 2's: coefficient decode 29.6 %, motion compensation 26.8 %, IDCT
 23.4 %, colour conversion 15.5 % (E-core sample of the A3 build). The order of the kernels follows ADR 0037 and
 section 2 (colour first: smallest, it carries the shared host side); the rest go by the current profile.
+
+### 6.1 Where the movie stands, and what limits it
+
+With all four kernels the intro decodes at about 2.3 to 2.6x real time on the M1 E-core, **about 0.8x on the A57
+estimate** (H for the host, E for the console): short of 1.0x. The New Game opening cinematic uses the same seven
+MC paths and both coefficient kernels; its call mix is heavier in non-intra blocks (13 M of 18 M coefficient calls).
+An E-core profile of the all-kernels build (6 s inside the window) shows where the rest goes:
+- the kernels' own work, about a third (coefficient decode, IDCT, colour conversion);
+- **per-call cost, about a third**: about 11 M hooked calls in the intro's 18 s and 59 M in the opening cinematic (one per 8x8 block and stage: decode,
+  IDCT, prediction, reconstruction), each paying the hook wrapper, the register block copy in and out, the
+  argument checks and the entry charge;
+- the lifted per-macroblock glue that calls the kernels (block clears, the six-block loops, the per-block IDCT and
+  DC fill loop), and the rest of the guest thread (audio decode, scheduler).
+
+Next steps, ranked: (1) hooks one level up, per macroblock (the six-block IDCT loop with its DC-only fill, the intra
+and inter macroblock functions), so one call does six blocks with one argument check; (2) a cheaper hook entry
+(registers passed in place of the block copy); (3) splitting the frame's colour conversion across a second host core
+(ADR 0037 allows it; about 3 %).
+
+**Multithreaded decode** cannot go further: the player is one guest thread that decodes, predicts and
+reconstructs block by block in stream order, and all guest code runs on one host thread (ADR 0017). Slice or frame
+pipelining would need the player's own control flow to run out of order, which changes the guest's call order and
+memory writes; only work inside one kernel call can move to another core, and the only call large enough is the
+colour conversion (item 3).
+
+The chapter cutscene movies need story progress no script from a fresh root reaches (a 300 s scripted new game reads
+no other movie file; a no-input run stays on the intro and the title until it stalls at about 237 s guest), so they
+are not covered by G3 (U: they use the same player and the same kernels).
