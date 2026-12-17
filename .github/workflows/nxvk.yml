@@ -23,6 +23,10 @@ on:
       - "scripts/gen-pgraph-spv.sh"
       - "src/present/**"
       - "Makefile"
+      - "src/pgraph/**"
+      - "src/gfx/**"
+      - "scripts/gen-pgraph-spv.sh"
+      - "tools/ngbtool/switchbuild.py"
       - ".github/workflows/nxvk.yml"
   push:
     branches: [main]
@@ -104,7 +108,9 @@ jobs:
             NGB_SPV_DIR=spv NGB_LTO=0 -j4"
           for s in recomp_lookup_kernel ngb_boot_prepare_saves _ZN3ngb6pgraph12VkNvRenderer11open_sharedERKNS0_8VkSharedE \
                    _ZN3ngb8platform13XboxPadBridge7publishEiRKNS0_14SwitchPadStateEbbRKNS0_11InputConfigE \
-                   ZSTD_decompressDCtx ngb_zpack_reader_marker; do
+                   ZSTD_decompressDCtx ngb_zpack_reader_marker ngb_renderer_marker; do
             docker run --rm -v "$PWD:/src" -w /src ngb-switch-toolchain:ci \
               /opt/devkitpro/devkitA64/bin/aarch64-none-elf-nm ngb-switch.elf | grep -qw "$s" || { echo "missing $s"; exit 1; }
           done
+          # The Vulkan build must carry the GPU renderer marker, never the CPU one (the console-package guard reads it).
+          grep -q "NGB-RENDERER:vulkan" ngb-switch.nro || { echo "NRO has no vulkan renderer marker"; exit 1; }

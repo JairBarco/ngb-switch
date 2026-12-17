@@ -43,6 +43,7 @@ Nothing is installed here. Tests run it against a fake devkitPro folder, a fake 
 """
 from __future__ import annotations
 
+import hashlib
 import os
 import re
 import shutil
@@ -68,6 +69,8 @@ NXVK_BUILD_HINT = "docker buildx build --platform linux/amd64 --load -t %s docke
 # glslang that compiles the renderer's shaders (R-07). Keep in step with GLSLANG_TAG in docker/Dockerfile and docs/ATTRIBUTION.md.
 PINNED_GLSLANG = "16.7.0"
 SPV_DIR = "spv"     # in the staged tree, so the same relative path works natively and in the container
+SPV_SCRIPT = "gen-pgraph-spv.sh"
+RENDERER_MARKER = {"vulkan": b"NGB-RENDERER:vulkan", "cpu": b"NGB-RENDERER:cpu"}
 SPV_HEADERS = ("pgraph_frag_spv.h", "pgraph_vert_spv.h", "pgraph_ff_vert_spv.h", "pgraph_spec_frag_spv.h", "overlay_vert_spv.h", "overlay_frag_spv.h")
 
 Runner = Callable[..., subprocess.CompletedProcess]
@@ -173,6 +176,13 @@ def stage_tree(repo_root: str, tree: str, icon: Optional[str] = None, splash: Op
     elif os.path.isfile(default_icon):
         os.makedirs(os.path.dirname(icon_dst), exist_ok=True)
         shutil.copy2(default_icon, icon_dst)
+    # The shader script rides in the staged tree: the container then needs only the tree mount. A bind mount of the
+    # repo's scripts/ failed when the repo sits where the Docker VM does not share it (colima shares only $HOME, so a
+    # repo on /Volumes/... made every shader build fail and the package silently fell back to the CPU renderer).
+    gsrc = os.path.join(repo_root, "scripts", SPV_SCRIPT)
+    if os.path.isfile(gsrc):
+        os.makedirs(os.path.join(tree, "scripts"), exist_ok=True)
+        shutil.copy2(gsrc, os.path.join(tree, "scripts", SPV_SCRIPT))
     dst = os.path.join(tree, "src")
     shutil.rmtree(dst, ignore_errors=True)
     shutil.copytree(src, dst, ignore=shutil.ignore_patterns(".git", "__pycache__", splash_mod.INC_NAME))
@@ -365,14 +375,19 @@ def vulkan_fingerprint(option: Optional[bool], env: Dict[str, str], which=shutil
 
 def generate_spv(repo_root: str, tree: str, env: Dict[str, str], run: Runner = subprocess.run,
                  choice: Optional[GlslangChoice] = None, tc: Optional[Toolchain] = None,
-                 plan: Optional[VulkanPlan] = None) -> Optional[str]:
-    """Writes the renderer's SPIR-V headers into <tree>/spv with scripts/gen-pgraph-spv.sh: inside the NXVK image when
-    `choice.where` is "image", else on the host. Returns the tree-relative directory, or None when there is no usable
-    glslang or it fails (the build then uses the CPU renderer)."""
-    script = os.path.join(repo_root, "scripts", "gen-pgraph-spv.sh")
+                 plan: Optional[VulkanPlan] = None, why: Optional[List[str]] = None) -> Optional[str]:
+    """Writes the renderer's SPIR-V headers into <tree>/spv with scripts/gen-pgraph-spv.sh (the staged copy): inside the
+    NXVK image when `choice.where` is "image", else on the host. Returns the tree-relative directory, or None when there
+    is no usable glslang or it fails; the reason (glslang's own output) is appended to `why`."""
+    why = why if why is not None else []
+    script = os.path.join(tree, "scripts", SPV_SCRIPT)
     if not os.path.isfile(script):
+        script = os.path.join(repo_root, "scripts", SPV_SCRIPT)
+    if not os.path.isfile(script):
+        why.append("scripts/%s is missing" % SPV_SCRIPT)
         return None
     if choice is not None and choice.where is None:
+        why.append(choice.note or "no usable glslang")
         return None
     out = os.path.join(tree, SPV_DIR)
     shutil.rmtree(out, ignore_errors=True)
@@ -380,18 +395,46 @@ def generate_spv(repo_root: str, tree: str, env: Dict[str, str], run: Runner = s
         if choice is not None and choice.where == "image" and tc is not None:
             image = _build_image(tc, plan, env)
             cmd = tc.argv_prefix + _user_args() + bind_mount(tree, "/work") + \
-                bind_mount(os.path.dirname(script), "/ngb-scripts", True) + ["-w", "/work", image, "sh",
-                                                                              "/ngb-scripts/gen-pgraph-spv.sh",
-                                                                              "/work/" + SPV_DIR, "/work"]
+                ["-w", "/work", image, "sh", "/work/scripts/" + SPV_SCRIPT, "/work/" + SPV_DIR, "/work"]
         else:
             sh = shutil.which("sh", path=env.get("PATH")) or "/bin/sh"
             cmd = [sh, script, out, tree]
         r = run(cmd, capture_output=True, text=True, timeout=300, env=env)
-    except (OSError, subprocess.SubprocessError):
+    except (OSError, subprocess.SubprocessError) as e:
+        why.append("%s: %s" % (type(e).__name__, e))
         return None
     if r.returncode != 0 or not all(os.path.isfile(os.path.join(out, h)) for h in SPV_HEADERS):
+        tail = ((getattr(r, "stderr", "") or "") + (getattr(r, "stdout", "") or "")).strip()[-1500:]
+        why.append("shader build exit %s: %s" % (r.returncode, tail or "no headers written"))
         return None
     return SPV_DIR
+
+
+def spv_sha256(tree: str) -> Optional[str]:
+    """SHA-256 over the generated SPIR-V headers (names and bytes, sorted): identifies the shaders the NRO embeds."""
+    h = hashlib.sha256()
+    for name in sorted(SPV_HEADERS):
+        try:
+            with open(os.path.join(tree, SPV_DIR, name), "rb") as fh:
+                h.update(name.encode() + b"\0" + fh.read())
+        except OSError:
+            return None
+    return h.hexdigest()
+
+
+def nro_renderer(path: str) -> Optional[str]:
+    """The renderer the NRO was compiled for, from its marker string ("vulkan" or "cpu"); None for an NRO without one."""
+    found = set()
+    keep = max(len(m) for m in RENDERER_MARKER.values()) - 1
+    tail = b""
+    with open(path, "rb") as fh:
+        for chunk in iter(lambda: fh.read(1 << 20), b""):
+            window = tail + chunk
+            for k, m in RENDERER_MARKER.items():
+                if m in window:
+                    found.add(k)
+            tail = chunk[-keep:]
+    return "vulkan" if "vulkan" in found else ("cpu" if found else None)
 
 
 def bind_mount(src: str, dst: str, readonly: bool = False) -> List[str]:
@@ -447,13 +490,19 @@ def build(repo_root: str, out_build: str, gen: str, toolkit: str, jobs: int, env
     spv = glslang = None
     if plan.on:
         choice = choose_glslang(tc, plan, env, run)
-        spv = generate_spv(repo_root, tree, env, run, choice, tc, plan)
+        why: List[str] = []
+        spv = generate_spv(repo_root, tree, env, run, choice, tc, plan, why)
         glslang = choice.version if spv else None
         if spv:
             log("Vulkan renderer: SPIR-V headers generated in the %s (NGB_SPV_DIR=%s, %s)" % (choice.where, spv, glslang))
         else:
+            reason = "; ".join(w for w in why or [choice.note] if w) or "glslang failed on the shaders"
+            if env.get("NGB_ALLOW_CPU_RENDERER") != "1":
+                raise BuildFailed("Vulkan renderer off: %s. A Vulkan build never falls back to the CPU renderer silently; "
+                                  "fix the cause, or set NGB_ALLOW_CPU_RENDERER=1 to build for the CPU renderer on purpose "
+                                  "(or pass --no-vulkan)." % reason)
             log("Vulkan renderer off: %s; the game NRO presents with Vulkan and renders on the CPU reference renderer"
-                % (choice.note or "glslang failed on the shaders"))
+                % reason)
     image = _build_image(tc, plan, env)
     image_id = _image_id(tc, image, env, run)      # before the compile: the manifest records what the build ran in
     cmd = command(tc, tree, gen, toolkit, jobs, env, plan, spv)
@@ -470,7 +519,12 @@ def build(repo_root: str, out_build: str, gen: str, toolkit: str, jobs: int, env
     nro = os.path.join(tree, NRO)
     if not os.path.isfile(nro):
         raise BuildFailed("the build finished but wrote no %s in %s" % (NRO, tree))
+    kind = "vulkan" if spv else "cpu"
+    marker = nro_renderer(nro)
+    if plan.on and spv and marker == "cpu":
+        raise BuildFailed("the NRO was built with the SPIR-V headers but carries the CPU renderer marker; refusing it")
     dest = os.path.join(out_build, NRO)
     shutil.copy2(nro, dest)
     return {"toolchain": tc.kind, "toolchain_image": image, "toolchain_image_id": image_id, "nro": dest, "nro_bytes": os.path.getsize(dest), "jobs": jobs,
-            "splash": splash_rec, "vulkan": plan.on, "renderer": "vulkan" if spv else "cpu", "glslang": glslang if spv else None}
+            "splash": splash_rec, "vulkan": plan.on, "renderer": kind, "glslang": glslang if spv else None,
+            "spv_sha256": spv_sha256(tree) if spv else None, "nro_renderer_marker": marker}

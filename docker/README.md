@@ -38,3 +38,8 @@ NGB_DEVKIT_DOCKER_IMAGE=ngb-switch-toolchain:nxvk-c3abea1e scripts/switch-build-
 
 CI: `.github/workflows/nxvk.yml` builds the image with a GitHub Actions layer cache and links `ngb-vkprobe.nro` and the
 Vulkan `ngb-switch.nro` (`NGB_VULKAN=1`). It compiles and links only. Nothing is pushed or uploaded.
+
+Docker VM shares: colima (and Docker Desktop) share only some host folders (colima: `$HOME`). `ngb build` bind-mounts only
+the build tree, the lift and the toolkit cache into the image, so keep `--out` and `--cache` under your home folder; the
+repo itself may live elsewhere (the shader script is staged into the tree). A Vulkan build whose shaders fail now stops
+with glslang's own output instead of silently using the CPU renderer (`NGB_ALLOW_CPU_RENDERER=1` builds it on purpose).

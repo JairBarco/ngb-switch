@@ -102,6 +102,10 @@ def verify(package_dir: str, deep: bool = False, say: Callable[[str], None] = la
             problems.append(str(e))
         if m.get("nro_sha256") != nro_sha or m.get("nro_bytes") != os.path.getsize(sd):
             problems.append("ngb-switch.nro does not match nro_sha256/nro_bytes in MANIFEST.json")
+        # A --vulkan package must have the GPU renderer (manifest and NRO marker), never the CPU fallback.
+        rp = package.renderer_check(m.get("provenance"), sd)
+        if rp:
+            problems.append(rp)
 
     # 3. every manifest file, and nothing else
     listed = set()

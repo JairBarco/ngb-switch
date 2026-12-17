@@ -56,6 +56,59 @@ class Base(unittest.TestCase):
 
 
 class Verify(Base):
+    def _with_marker(self, kind):
+        with open(self.nro, "ab") as fh:
+            fh.write(b"\0NGB-RENDERER:" + kind.encode() + b"\0")
+
+    def test_vulkan_package_on_the_cpu_renderer_is_refused(self):
+        with self.assertRaises(package.PackageError) as cm:
+            self.make(provenance={"vulkan": True, "renderer": "cpu"})
+        self.assertIn("CPU reference renderer", str(cm.exception))
+        with self.assertRaises(package.PackageError):
+            self.make(provenance={"vulkan": True, "renderer": None})      # an rc3 style build
+
+    def test_vulkan_package_needs_marker_and_spv_hash(self):
+        with self.assertRaises(package.PackageError) as cm:
+            self.make(provenance={"vulkan": True, "renderer": "vulkan", "spv_sha256": "ab" * 32})
+        self.assertIn("marker", str(cm.exception))
+        self._with_marker("vulkan")
+        with self.assertRaises(package.PackageError) as cm:
+            self.make(provenance={"vulkan": True, "renderer": "vulkan"})
+        self.assertIn("spv_sha256", str(cm.exception))
+        self.make(provenance={"vulkan": True, "renderer": "vulkan", "spv_sha256": "ab" * 32})
+        m = self.manifest()
+        self.assertEqual(m["reproducibility"]["renderer"], "vulkan")
+        self.assertEqual(m["reproducibility"]["spv_sha256"], "ab" * 32)
+        self.assertEqual(pkgverify.verify(self.pdir), [])
+
+    def test_verify_flags_a_cpu_package_and_the_override_builds_it(self):
+        old = os.environ.get("NGB_ALLOW_CPU_RENDERER")
+        os.environ["NGB_ALLOW_CPU_RENDERER"] = "1"
+        try:
+            self.make(provenance={"vulkan": True, "renderer": "cpu"})
+        finally:
+            if old is None:
+                del os.environ["NGB_ALLOW_CPU_RENDERER"]
+            else:
+                os.environ["NGB_ALLOW_CPU_RENDERER"] = old
+        self.assertTrue(any("CPU reference renderer" in p for p in pkgverify.verify(self.pdir)))
+
+    def test_smoke_fails_a_cpu_package_before_building_anything(self):
+        from ngbtool import smoke
+        old = os.environ.pop("NGB_ALLOW_CPU_RENDERER", None)
+        os.environ["NGB_ALLOW_CPU_RENDERER"] = "1"
+        try:
+            self.make(provenance={"vulkan": True, "renderer": "cpu"})
+        finally:
+            del os.environ["NGB_ALLOW_CPU_RENDERER"]
+            if old is not None:
+                os.environ["NGB_ALLOW_CPU_RENDERER"] = old
+        out = []
+        rc = smoke.run_smoke(self.pdir, self.tmp, 1, env={}, say=out.append,
+                             build_fn=lambda *a, **k: self.fail("harness built"))
+        self.assertEqual(rc, 1)
+        self.assertIn("smoke FAIL", out[0])
+
     def test_good_packages_pass(self):
         for compress in (True, False):
             self.make(compress=compress)

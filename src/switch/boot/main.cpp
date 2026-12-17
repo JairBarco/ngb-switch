@@ -73,6 +73,14 @@
 
 NGB_CLOCK_CRASH_GUARD()  // crash path: stock clocks back if the opt-in overclock was on
 
+// Renderer marker: `ngb package --verify` and switch-build read it from the NRO to prove which renderer was built
+// (the Vulkan renderer needs the SPIR-V headers; without them the NRO renders on the CPU reference renderer).
+#if NGB_HAVE_PGRAPH_VK
+extern "C" const char ngb_renderer_marker[] __attribute__((used)) = "NGB-RENDERER:vulkan";
+#else
+extern "C" const char ngb_renderer_marker[] __attribute__((used)) = "NGB-RENDERER:cpu";
+#endif
+
 namespace {
 
 using namespace ngb;

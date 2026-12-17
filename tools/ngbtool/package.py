@@ -30,7 +30,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional
 
-from . import paths, zpack
+from . import paths, switchbuild, zpack
 from . import version as version_mod
 
 APP_DIR = ("switch", "ngb-switch")
@@ -289,6 +289,23 @@ def nro_reads_zpack(path: str, version: int = 1) -> bool:
     return False
 
 
+def renderer_check(prov: Optional[dict], nro: str) -> Optional[str]:
+    """None when a Vulkan build really has the GPU renderer, else why not. `prov` is the build's provenance (vulkan,
+    renderer, spv_sha256); `nro` the file, whose marker string is the second witness. Used by assemble_console and
+    `ngb package --verify`."""
+    prov = prov or {}
+    marker = switchbuild.nro_renderer(nro) if os.path.isfile(nro) else None
+    if prov.get("vulkan") and prov.get("renderer") != "vulkan":
+        return ("this NRO was built with --vulkan but the Vulkan renderer was off (renderer=%r): it would render on the "
+                "CPU reference renderer. Rebuild after fixing the shader build (`ngb build` prints why), or set "
+                "NGB_ALLOW_CPU_RENDERER=1 to package it anyway" % prov.get("renderer"))
+    if prov.get("renderer") == "vulkan" and marker != "vulkan":
+        return "the manifest says the Vulkan renderer but the NRO carries marker %r" % marker
+    if prov.get("vulkan") and prov.get("renderer") == "vulkan" and not prov.get("spv_sha256"):
+        return "a Vulkan renderer build must record the SPIR-V hash (spv_sha256); rebuild it"
+    return None
+
+
 def read_template(name: str) -> str:
     with open(os.path.join(TEMPLATE_DIR, name), "r", encoding="utf-8") as fh:
         return fh.read()
@@ -410,6 +427,9 @@ def assemble_console(package_dir: str, nro: str, game_files: str, compress: bool
     if not os.path.isfile(nro):
         raise PackageError("no %s at %s: build it first (`ngb build`, stage switch-build)" % (NRO_NAME, nro))
     check_nro(nro)
+    renderer_problem = renderer_check(provenance, nro)
+    if renderer_problem and os.environ.get("NGB_ALLOW_CPU_RENDERER") != "1":
+        raise PackageError(renderer_problem)
     if not os.path.isfile(os.path.join(game_files, "default.xbe")):
         raise PackageError("no default.xbe in %s: run the extract stage first" % game_files)
     problems = [p for p in check_tree(game_files) if p.startswith("error")]
@@ -517,6 +537,8 @@ def assemble_console(package_dir: str, nro: str, game_files: str, compress: bool
                 "toolchain": prov.get("toolchain"),
                 "toolchain_image": prov.get("toolchain_image"),
                 "toolchain_image_id": prov.get("toolchain_image_id"),
+                "renderer": prov.get("renderer"),
+                "spv_sha256": prov.get("spv_sha256"),
             },
             "provenance": prov,
             "forwarder": ({k: v for k, v in forwarder.info.items()} if forwarder else None),
