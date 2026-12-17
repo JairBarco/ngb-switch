@@ -75,6 +75,8 @@ def write_package(out: str, package_dir: str, compress: bool, nro: Optional[str]
             provenance={"known_release": None if not v else not v.get("accepted_unknown"),
                         "toolkit_commit": state.get("fetch-recompiler", {}).get("outputs", {}).get("commit"),
                         "vulkan": state.get("switch-build", {}).get("outputs", {}).get("vulkan"),
+                        "renderer": state.get("switch-build", {}).get("outputs", {}).get("renderer"),
+                        "spv_sha256": state.get("switch-build", {}).get("outputs", {}).get("spv_sha256"),
                         "splash_override": state.get("switch-build", {}).get("outputs", {}).get("splash"),
                         "toolchain": state.get("switch-build", {}).get("outputs", {}).get("toolchain"),
                         "toolchain_image": state.get("switch-build", {}).get("outputs", {}).get("toolchain_image"),
