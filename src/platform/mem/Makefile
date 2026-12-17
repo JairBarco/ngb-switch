@@ -13,7 +13,7 @@ T := ../../../tests/platform/mem
 LIB_SRC := a64_ldst.cpp mmio_bus.cpp mmio_fault.cpp posix_fault_host.cpp guest_space.cpp mem_budget.cpp
 LIB_HDR := $(wildcard *.hpp)
 LIB_OBJ := $(patsubst %.cpp,$(BUILD)/obj/%.o,$(LIB_SRC))
-TESTS := test_a64_ldst test_mmio_fault test_posix_fault test_mem_budget
+TESTS := test_a64_ldst test_mmio_fault test_posix_fault test_mem_budget test_page_track
 
 all: $(addprefix $(BUILD)/,$(TESTS))
 
