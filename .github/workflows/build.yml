@@ -32,7 +32,7 @@ jobs:
         run: |
           mv ngb-switch.nro hello-ngb-switch.nro
           make APP=ngb-switch NGB_GEN_DIR=tests/fixtures/synthetic_lift NGB_GEN_TYPES_H=fixture_types.h NGB_LTO=0 -j4
-          grep -c "NGB-ZPACK-READER v1" ngb-switch.nro
+          grep -c "NGB-ZPACK-READER v2" ngb-switch.nro
           for s in ZSTD_decompressDCtx ngb_zpack_reader_marker; do
             /opt/devkitpro/devkitA64/bin/aarch64-none-elf-nm ngb-switch.elf | grep -qw "$s" || { echo "missing $s"; exit 1; }
           done
