@@ -2,6 +2,7 @@
 #include "rt_boot.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <ctime>
@@ -97,8 +98,11 @@ struct Runtime {
 
 Runtime* g = nullptr;  // one boot per process
 
+std::atomic<uint32_t> g_last_ordinal{0};   // last kernel call that returned (stall reports)
+
 void on_kernel_call(uint32_t ordinal, const ngb_rt_kregs* in, const ngb_rt_kregs* out) {
     if (!g) return;
+    g_last_ordinal.store(ordinal, std::memory_order_relaxed);
     BootReport& r = *g->rep;
     ++r.kernel_calls;
     if (ordinal == 170 && in && g->kernel) {
@@ -788,6 +792,9 @@ LiveCounters live_counters() {
     c.nv2a_flips = ns.flips;
     c.vblanks = ns.vblanks;
     c.guest_ms = g->sched->now_ns() / 1000000;
+    c.current_thread = g->sched->current_thread();
+    const uint32_t o = g_last_ordinal.load(std::memory_order_relaxed);
+    c.last_kernel_call = o ? kshim::export_name(o) : "none";
     return c;
 }
 

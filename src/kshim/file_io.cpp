@@ -20,6 +20,7 @@
 #include <mutex>
 
 #include "kernel.hpp"
+#include "wait_watch.hpp"
 #if defined(NGB_HAVE_ZSTD)
 #include "zpack_vfs.hpp"
 #endif
@@ -1297,6 +1298,9 @@ void Kernel::complete_async_one() {
             // The worker is reading it: the guest-time completion point waits for it (host time only).
             ++io_->st.worker_waits;
             const auto w0 = std::chrono::steady_clock::now();
+            char what[64];
+            std::snprintf(what, sizeof what, "read %u bytes", static_cast<unsigned>(r->want));
+            ngb::kshim::waitwatch::Scope watch("io-completion", "the I/O worker thread finishing the read (SD card)", what);
             io_->cv.wait(g, [&] { return r->done; });
             io_->st.worker_wait_ns += static_cast<uint64_t>(
                 std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - w0).count());

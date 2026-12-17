@@ -105,6 +105,8 @@ struct LiveCounters {
     uint64_t kernel_calls = 0, distinct_exports = 0, threads_created = 0, threads_exited = 0, files_opened = 0;
     uint64_t nv2a_kicks = 0, nv2a_flips = 0, vblanks = 0;
     int64_t guest_ms = 0;
+    uint32_t current_thread = 0;            // the guest thread the scheduler runs now
+    const char* last_kernel_call = "none";  // our name of the last kernel export that returned
 };
 LiveCounters live_counters();
 

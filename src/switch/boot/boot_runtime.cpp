@@ -22,6 +22,7 @@
 #include "kernel.hpp"
 #include "pause.hpp"
 #include "path_map.hpp"
+#include "wait_watch.hpp"
 #include "rt_boot.hpp"
 #include "scheduler.hpp"
 #include "vblank.hpp"
@@ -138,6 +139,26 @@ int ngb_boot_live_counters(unsigned long long* out, size_t n) {
                                     c.nv2a_kicks, c.nv2a_flips, c.vblanks, (unsigned long long)(c.guest_ms < 0 ? 0 : c.guest_ms)};
     for (size_t i = 0; i < n && i < sizeof v / sizeof v[0]; ++i) out[i] = v[i];
     return c.running ? 1 : 0;
+}
+
+int ngb_boot_guest_position(unsigned* thread, char* last_call, size_t size) {
+    const ngb::boot::LiveCounters c = ngb::boot::live_counters();
+    if (thread) *thread = c.current_thread;
+    if (last_call && size) std::snprintf(last_call, size, "%s", c.last_kernel_call);
+    return c.running ? 1 : 0;
+}
+
+int ngb_boot_wait_report(long long first_ms, long long repeat_ms, void (*line)(const char*)) {
+    const std::vector<std::string> v = ngb::kshim::waitwatch::report(first_ms * 1000000ll, repeat_ms * 1000000ll);
+    for (const std::string& l : v) line(l.c_str());
+    return static_cast<int>(v.size());
+}
+
+int ngb_boot_wait_dump(char* out, size_t size) {
+    if (!out || !size) return 0;
+    const std::string s = ngb::kshim::waitwatch::dump();
+    std::snprintf(out, size, "%s", s.c_str());
+    return s.empty() ? 0 : 1;
 }
 
 int ngb_boot_live_summary(char* out, size_t size) {
