@@ -247,11 +247,33 @@ class Install(unittest.TestCase):
             prov = json.load(fh)["provenance"]
         self.assertIn(tk.COMMIT, json.dumps(prov))
         self.assertNotIn("input_sha256", prov)   # the XBE hash stays out of the package
+        self.assertIsNone(prov["splash_override"])   # default build: the original art
         code, text = self.run_install()
         self.assertEqual(code, 0, text)
         self.assertIn("switch-build: up to date, skipped", text)
         with open(self.count) as fh:
             self.assertEqual(fh.read().count("build"), 1)
+
+    def test_install_records_the_splash_override_by_name_and_hash_only(self):
+        import hashlib
+        import shutil as _sh
+        try:
+            import PIL  # noqa: F401
+        except ImportError:
+            if not _sh.which("sips"):
+                self.skipTest("neither Pillow nor sips")
+        from tests.test_splash import make_png
+        img = os.path.join(self.tmp, "private", "mine.png")
+        os.makedirs(os.path.dirname(img))
+        make_png(img, 640, 360, lambda x, y: (30, 60, 90))
+        code, text = self.run_install(splash=img)
+        self.assertEqual(code, 0, text)
+        with open(os.path.join(self.pdir, "MANIFEST.json")) as fh:
+            raw = fh.read()
+        rec = json.loads(raw)["provenance"]["splash_override"]
+        self.assertEqual(rec["name"], "mine.png")
+        self.assertEqual(rec["sha256"], hashlib.sha256(open(img, "rb").read()).hexdigest())
+        self.assertNotIn(os.path.dirname(img), raw)   # the path stays out, only the basename
 
     @unittest.skipUnless(HAVE_ZSTD, "no zstd backend on this machine")
     def test_install_compresses_by_request(self):
