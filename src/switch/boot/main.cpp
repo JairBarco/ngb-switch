@@ -497,7 +497,7 @@ boot::GameFrames* start_renderer(sw::DisplayStack& display, const std::function<
         d.anisotropy = vk->anisotropy_enabled();
         vk->set_queue_lock(d.queue_lock);   // both sides lock only around queue calls (R-06)
         if (gf->start_vulkan(&d, o, &why)) {
-            ms("RENDERER", "kind=vulkan shared-device=nxvk");
+            ms("RENDERER", "kind=vulkan shared-device=nxvk build=" + std::string(ngb_renderer_marker + 13));
             return gf;
         }
 #else
@@ -510,7 +510,7 @@ boot::GameFrames* start_renderer(sw::DisplayStack& display, const std::function<
     why = "built without NGB_VULKAN";
 #endif
     gf->start_cpu(o);
-    ms("RENDERER", "kind=cpu reason=" + why);
+    ms("RENDERER", "kind=cpu reason=" + why + " build=" + std::string(ngb_renderer_marker + 13));
     return gf;
 }
 
