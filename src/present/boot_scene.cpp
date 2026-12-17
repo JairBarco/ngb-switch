@@ -16,9 +16,29 @@ constexpr IconRect kIcon[] = {
 #include "splash_icon.inc"
 };
 
+#if defined(__has_include)
+#if __has_include("splash_bg.inc")
+#define NGB_HAVE_SPLASH_BG 1
+#endif
+#endif
+#ifdef NGB_HAVE_SPLASH_BG
+constexpr SplashBgRun kBgRuns[] = {
+#include "splash_bg.inc"
+};
+constexpr SplashBg kBg{kBgRuns, sizeof kBgRuns / sizeof kBgRuns[0]};
+#endif
+
 const char* const kRowText[kSplashRows] = {"Starting graphics", "Starting audio", "Loading game data", "Starting the game",
                                             "Almost there"};
 }  // namespace
+
+const SplashBg* splash_embedded_bg() {
+#ifdef NGB_HAVE_SPLASH_BG
+    return &kBg;
+#else
+    return nullptr;
+#endif
+}
 
 int splash_row(SplashStage s) {
     switch (s) {
@@ -81,6 +101,32 @@ void build_boot(DrawList& dl, Extent e, const BootInfo& info) {
         track{34, 42, 62, 255};
     const int cx = e.w / 2;
     int y = 8 * s;
+    const SplashBg* bg = info.background ? info.background : splash_embedded_bg();
+    const int bw = e.w / 2;
+    const int bx = cx - bw / 2;
+    const int hint_y = e.h - 8 * s - overlay::text_height(sm);
+
+    if (bg) {
+        // A private background: cells scale with the output (8 px / 12 px), then dark translucent panels keep the text
+        // readable on any image: one behind the name, stage list, bar and report, one band behind the footer.
+        const int cw = e.w / kSplashBgW, ch = e.h / kSplashBgH;
+        const int ox = (e.w - cw * kSplashBgW) / 2, oy = (e.h - ch * kSplashBgH) / 2;
+        dl.rect(0, 0, e.w, e.h, kBootClear);
+        for (std::size_t i = 0; i < bg->count; ++i) {
+            const SplashBgRun& r = bg->runs[i];
+            dl.rect(ox + r.x * cw, oy + r.y * ch, r.w * cw, ch, Color{r.r, r.g, r.b, 255});
+        }
+        const Color panel{6, 8, 16, 200};
+        const int top = y + kIconGrid * s + 2 * s;
+        dl.rect(bx - 10 * s, top, bw + 20 * s, hint_y - 4 * s - top, panel);
+        int band_top = hint_y - 4 * s;
+        if (splash_stalled(info)) {   // the dim log lines drawn at the bottom while stalled sit on the footer band too
+            int n = 0;
+            for (const std::string& l : info.last_lines) n += l.empty() ? 0 : 1;
+            band_top -= n * (overlay::text_height(sm) + 4 * s);
+        }
+        dl.rect(0, band_top, e.w, e.h - band_top, panel);
+    }
 
     // Icon, centred.
     const int ix = cx - kIconGrid * s / 2;
@@ -96,8 +142,6 @@ void build_boot(DrawList& dl, Extent e, const BootInfo& info) {
     y += overlay::text_height(sm) + 10 * s;
 
     // Stage list: a block per row (filled = done, bright = now, outline = later) and the words.
-    const int bw = e.w / 2;
-    const int bx = cx - bw / 2;
     const int cur = splash_row(info.stage);
     const int line = overlay::text_height(s) + 4 * s;
     for (int i = 0; i < kSplashRows; ++i) {
@@ -135,7 +179,6 @@ void build_boot(DrawList& dl, Extent e, const BootInfo& info) {
     }
 
     // The boot report, when there is one (a start-up failure): dim lines, clipped above the hint.
-    const int hint_y = e.h - 8 * s - overlay::text_height(sm);
     std::string cur_line;
     const int max_chars = (e.w - 2 * bx > 0 ? e.w - 2 * bx : e.w) / (overlay::kGlyphW * sm);
     for (std::size_t i = 0; i <= info.status.size(); ++i) {

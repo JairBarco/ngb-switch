@@ -51,6 +51,7 @@ from dataclasses import dataclass
 from typing import Callable, Dict, List, Optional
 
 from . import icon as icon_mod
+from . import splash as splash_mod
 from . import version as version_mod
 
 # Same digest as the GHCR mirror used by .github/workflows/build.yml (ADR 0006, 0013); bump both together.
@@ -150,7 +151,7 @@ def find_toolchain(env: Dict[str, str], which=shutil.which, run: Runner = subpro
         % ("; ".join(tried), DOCKER_IMAGE))
 
 
-def stage_tree(repo_root: str, tree: str, icon: Optional[str] = None) -> None:
+def stage_tree(repo_root: str, tree: str, icon: Optional[str] = None, splash: Optional[str] = None) -> Optional[Dict]:
     """Copy the Makefile, VERSION, the NRO icon and src/ into tree, replacing what an earlier run put there (objects
     are rebuilt). `icon` is a local override (validated/converted to a 256x256 JPEG); default assets/icon/ngb-icon.jpg."""
     src = os.path.join(repo_root, "src")
@@ -174,7 +175,9 @@ def stage_tree(repo_root: str, tree: str, icon: Optional[str] = None) -> None:
         shutil.copy2(default_icon, icon_dst)
     dst = os.path.join(tree, "src")
     shutil.rmtree(dst, ignore_errors=True)
-    shutil.copytree(src, dst, ignore=shutil.ignore_patterns(".git", "__pycache__"))
+    shutil.copytree(src, dst, ignore=shutil.ignore_patterns(".git", "__pycache__", splash_mod.INC_NAME))
+    # The optional boot splash background (generated into the staged copy only; none = the original art).
+    return splash_mod.prepare(splash, tree) if splash else None
 
 
 def makefile_wired(tree: str) -> bool:
@@ -416,7 +419,8 @@ def command(tc: Toolchain, tree: str, gen: str, toolkit: str, jobs: int, env: Di
 
 def build(repo_root: str, out_build: str, gen: str, toolkit: str, jobs: int, env: Dict[str, str],
           log_path: str, log: Callable[[str], None] = lambda m: None, which=shutil.which,
-          run: Runner = subprocess.run, vulkan: Optional[bool] = None, icon: Optional[str] = None) -> Dict:
+          run: Runner = subprocess.run, vulkan: Optional[bool] = None, icon: Optional[str] = None,
+          splash: Optional[str] = None) -> Dict:
     """Stage, check, compile, collect. Returns facts about the build (no game data)."""
     if not os.path.isdir(gen) or not any(f.endswith(".c") for f in os.listdir(gen)):
         raise BuildFailed("%s has no generated C; run stages lift and apply-annotations first" % gen)
@@ -433,9 +437,11 @@ def build(repo_root: str, out_build: str, gen: str, toolkit: str, jobs: int, env
         raise BuildFailed("devkitPro's make rules break on paths with spaces (%s); use an --out and cache path "
                           "without spaces, or the Docker toolchain (NGB_SWITCH_TOOLCHAIN=docker)" % tree)
     try:
-        stage_tree(repo_root, tree, icon)
+        splash_rec = stage_tree(repo_root, tree, icon, splash)
     except icon_mod.IconError as e:
         raise BuildFailed("icon: %s" % e)
+    except splash_mod.SplashError as e:
+        raise BuildFailed("splash: %s" % e)
     plan = plan_vulkan(tc, env, want_vulkan(vulkan, env), run)
     log(plan.note)
     spv = glslang = None
@@ -467,4 +473,4 @@ def build(repo_root: str, out_build: str, gen: str, toolkit: str, jobs: int, env
     dest = os.path.join(out_build, NRO)
     shutil.copy2(nro, dest)
     return {"toolchain": tc.kind, "toolchain_image": image, "toolchain_image_id": image_id, "nro": dest, "nro_bytes": os.path.getsize(dest), "jobs": jobs,
-            "vulkan": plan.on, "renderer": "vulkan" if spv else "cpu", "glslang": glslang if spv else None}
+            "splash": splash_rec, "vulkan": plan.on, "renderer": "vulkan" if spv else "cpu", "glslang": glslang if spv else None}

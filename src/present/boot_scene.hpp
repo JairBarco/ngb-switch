@@ -3,6 +3,7 @@
 // the host goldens show what the console draws. Plain words only; the frame counter and output mode live in the diag
 // overlay and logs. Synthetic text and our own icon only; no game content.
 #pragma once
+#include <cstddef>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -14,7 +15,16 @@ namespace ngb::present {
 // Mirrors boot::BootStage (src/switch/boot/boot_progress.h), same order, so the splash builds on the host.
 enum class SplashStage : std::uint8_t { Start, Files, Kernel, Graphics, Audio, GuestStart, FirstDraw, TitleFrame, Done, Failed };
 
+// The optional private background (tools/ngbtool/splash.py): run-length cells of a 160x90 grid, drawn behind everything
+// at 8 px per cell on 1280x720 and 12 px on 1920x1080. Generated into the staged build tree only; never committed.
+constexpr int kSplashBgW = 160, kSplashBgH = 90;
+struct SplashBgRun { std::uint8_t x, y, w, r, g, b; };
+struct SplashBg { const SplashBgRun* runs; std::size_t count; };
+// The background embedded in this build (src/present/splash_bg.inc), or nullptr: the original look.
+const SplashBg* splash_embedded_bg();
+
 struct BootInfo {
+    const SplashBg* background = nullptr;   // null: the embedded one, if any (tests pass their own)
     std::string version;
     bool running = true;                // the boot thread has not finished
     bool paused = false;                // the guest is parked by the overlay (PauseGate::parked)

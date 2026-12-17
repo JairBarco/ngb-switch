@@ -24,7 +24,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Callable, Dict, List, Optional
 
-from . import (__version__, annotations, devirt, doctor, fetch, hooksplit, icon as icon_mod, inputs, known_hashes, mmioclassify, mmiosites,
+from . import (__version__, annotations, devirt, doctor, fetch, hooksplit, icon as icon_mod, splash as splash_mod, inputs, known_hashes, mmioclassify, mmiosites,
                package, paths, regpromote, smoke as smoke_mod, switchbuild, toolkit, version as version_mod, xbe, xiso)
 
 STATE_FILE = "state.json"
@@ -78,6 +78,7 @@ class Options:
     game_files_mode: str = "copy"
     zpack_version: Optional[int] = None   # --zpack-version; None = package.ZPACK_DEFAULT_VERSION
     nro: Optional[str] = None
+    splash: Optional[str] = None    # --splash / NGB_SPLASH: private local boot-splash background (default: the original art)
     icon: Optional[str] = None      # --icon / NGB_ICON: local JPEG for the game NRO (default: assets/icon/ngb-icon.jpg)
     vulkan: Optional[bool] = None   # --vulkan / --no-vulkan; None = NGB_VULKAN or auto (switchbuild.plan_vulkan)
     # PKG-6: a game NRO needs an annotation set for the input. --allow-no-annotations is a developer escape for
@@ -697,7 +698,8 @@ def run_promote(ctx):
 
 
 def fp_switch(ctx):
-    return {**fp_chain(ctx), "apply": ctx.state["stages"].get("apply-annotations", {}).get("fingerprint"),
+    sp = _splash_fp(splash_mod.resolve(ctx.o.splash, ctx.o.env))
+    return {**fp_chain(ctx), **({"splash": sp} if sp else {}), "apply": ctx.state["stages"].get("apply-annotations", {}).get("fingerprint"),
             "promote": ctx.state["stages"].get("promote-registers", {}).get("fingerprint"),
             "makefile": _lock_digest(os.path.join(ctx.o.switch_src, "Makefile")),
             "src": _tree_digest(os.path.join(ctx.o.switch_src, "src")),
@@ -705,6 +707,14 @@ def fp_switch(ctx):
             "version": _lock_digest(os.path.join(ctx.o.switch_src, "VERSION")),
             "icon": _lock_digest(icon_mod.resolve(ctx.o.icon, ctx.o.env) or
                                  os.path.join(ctx.o.switch_src, "assets", "icon", "ngb-icon.jpg"))}
+
+
+def _splash_fp(path: Optional[str]) -> Optional[str]:
+    # Content hash of the override (None = original art); a missing file is reported by the stage, not here.
+    try:
+        return splash_mod.sha256_file(path) if path else None
+    except OSError:
+        return "unreadable"
 
 
 def _tree_digest(root: str) -> str:
@@ -740,7 +750,8 @@ def run_switch(ctx):
     try:
         res = switchbuild.build(ctx.o.switch_src, ctx.path("build"), gen, kit, jobs, env,
                                 ctx.path("logs", "switch-build.log"), lambda m: ctx.log("  " + m),
-                                vulkan=ctx.o.vulkan, icon=icon_mod.resolve(ctx.o.icon, env))
+                                vulkan=ctx.o.vulkan, icon=icon_mod.resolve(ctx.o.icon, env),
+                                splash=splash_mod.resolve(ctx.o.splash, env))
         # Provenance for the package smoke run: which lift this NRO came from (PKG-6).
         res["gen"] = gen
         res["gen_sha256"] = smoke_mod.tree_sha256(gen)

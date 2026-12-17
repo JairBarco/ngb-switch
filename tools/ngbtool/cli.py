@@ -208,6 +208,7 @@ def _build_opts(a) -> "build.Options":
                          offline=a.offline or os.environ.get("NGB_OFFLINE") == "1", archive=a.archive,
                          game_files_mode=getattr(a, "game_files", "copy"),
                          zpack_version=getattr(a, "zpack_version", None), nro=a.nro, vulkan=a.vulkan, icon=getattr(a, "icon", None),
+                         splash=getattr(a, "splash", None),
                          allow_no_annotations=getattr(a, "allow_no_annotations", False),
                          annotation_set=getattr(a, "annotation_set", None))
 
@@ -352,6 +353,10 @@ def build_parser() -> argparse.ArgumentParser:
         s.add_argument("--icon", help="switch-build: embed this image (256x256 baseline JPEG; converted if not) as the "
                                       "game NRO's icon instead of the original assets/icon/ngb-icon.jpg (also "
                                       "NGB_ICON). Personal use only; never commit or distribute it")
+        s.add_argument("--splash", help="switch-build: use this image (PNG, JPEG or BMP, at least 640x360; cover-cropped "
+                                        "to 16:9) as the boot splash background instead of the original art (also "
+                                        "NGB_SPLASH). Text sits on a dark panel. Private local builds only; never "
+                                        "commit or distribute it")
         v = s.add_mutually_exclusive_group()
         v.add_argument("--vulkan", dest="vulkan", action="store_true", default=None,
                        help="switch-build: Vulkan presenter and renderer on NXVK (needs the NXVK image, "
