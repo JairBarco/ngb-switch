@@ -114,4 +114,11 @@ int64_t guest_ms();
 // NV2A flips and vblanks so far (0 before the boot starts); cheap and racy-safe: for boot-time stamps (tools/host-boot --boot-times).
 void nv2a_progress(uint64_t* flips, uint64_t* vblanks);
 
+// Whole file into `out` with one size query and one fread (the XBE read; no per-byte iterator). False on any error.
+bool read_file_bytes(const std::string& path, std::vector<uint8_t>& out);
+
+// Guest-time limit for the game NRO: none (-1, run until the user quits) unless `env_ms` (the NGB_TIME_LIMIT_MS value,
+// for test and diag builds) is a positive decimal number of milliseconds.
+int64_t game_time_limit_ns(const char* env_ms);
+
 }  // namespace ngb::boot

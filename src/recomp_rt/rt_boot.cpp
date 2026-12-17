@@ -180,6 +180,30 @@ std::string end_name(sched::RunResult r) {
 
 }  // namespace
 
+bool read_file_bytes(const std::string& path, std::vector<uint8_t>& out) {
+    FILE* f = std::fopen(path.c_str(), "rb");
+    if (!f) return false;
+    bool ok = false;
+    if (std::fseek(f, 0, SEEK_END) == 0) {
+        const long n = std::ftell(f);
+        if (n >= 0 && std::fseek(f, 0, SEEK_SET) == 0) {
+            out.resize(size_t(n));
+            ok = n == 0 || std::fread(out.data(), 1, size_t(n), f) == size_t(n);
+        }
+    }
+    std::fclose(f);
+    if (!ok) out.clear();
+    return ok;
+}
+
+int64_t game_time_limit_ns(const char* env_ms) {
+    if (!env_ms || !*env_ms) return -1;
+    char* end = nullptr;
+    const long long ms = std::strtoll(env_ms, &end, 10);
+    if (end == env_ms || *end || ms <= 0 || ms > 1000000000ll) return -1;
+    return ms * 1'000'000ll;
+}
+
 static std::string nv2a_summary(const dev::Nv2a& n, const dev::MethodRecorder& m);
 
 // USB counts (shareable): controller activity, enumeration and gamepad reports.
@@ -624,12 +648,10 @@ int run(const BootOptions& opt, BootReport& rep) {
             }
             rt->archive->close(fd);
         } else {
-            std::ifstream f(opt.xbe_path, std::ios::binary);
-            if (!f) {
+            if (!read_file_bytes(opt.xbe_path, rt->xbe)) {
                 rt->log("[boot] cannot read the XBE");
                 return 2;
             }
-            rt->xbe.assign(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
         }
     }
     stage_mark("xbe_read");

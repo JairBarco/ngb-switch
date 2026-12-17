@@ -120,6 +120,27 @@ TEST(guest_space_alias) {
     CHECK(s.base()[0x20000] != 0x22);
 }
 
+TEST(xbe_read_matches_and_game_has_no_time_limit) {
+    const std::string d = temp_dir();
+    CHECK(!d.empty());
+    std::vector<uint8_t> src(300000);
+    for (size_t i = 0; i < src.size(); i++) src[i] = uint8_t(i * 131u + (i >> 8));
+    const std::string p = d + "/x.bin";
+    FILE* f = std::fopen(p.c_str(), "wb");
+    CHECK(f != nullptr);
+    std::fwrite(src.data(), 1, src.size(), f);
+    std::fclose(f);
+    std::vector<uint8_t> got = {1, 2, 3};
+    CHECK(ngb::boot::read_file_bytes(p, got));
+    CHECK(got == src);
+    CHECK(!ngb::boot::read_file_bytes(d + "/missing.bin", got));
+    CHECK(ngb::boot::game_time_limit_ns(nullptr) == -1);
+    CHECK(ngb::boot::game_time_limit_ns("") == -1);
+    CHECK(ngb::boot::game_time_limit_ns("junk") == -1);
+    CHECK(ngb::boot::game_time_limit_ns("0") == -1);
+    CHECK(ngb::boot::game_time_limit_ns("2500") == 2'500'000'000ll);
+}
+
 TEST(posix_vfs) {
     const std::string d = temp_dir();
     CHECK(!d.empty());
