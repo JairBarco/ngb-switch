@@ -2,7 +2,12 @@
 // Boot progress for the game NRO (src/switch/boot/main.cpp): which start-up stage the boot is in, when it got there,
 // the latest sub-progress (files opened, pipelines built, guest milestones), and a watchdog that notices a stall.
 // The boot screen draws from boot_progress_get(); every stage, stall and (at most once a second) tick also goes to
-// boot-ui.log, opened in append mode, flushed and (stages, stalls) fsynced, so a hang can be read from the SD card.
+// boot-ui.log. Each line is written by opening the file in append mode, writing, flushing, fsyncing and closing it
+// (the pattern diag-NNN.txt uses), so the line survives a crash or a killed process: rc2 kept one handle open with
+// only fflush, and the founder's card had no boot-ui.log after a crash and a killed run (HOS commits the size of a
+// file still open for writing only on flush or close; assumption, unverified). Ticks are written by the watchdog
+// thread, never on the caller's (guest) thread. boot-stage.txt next to it holds one line, the current stage,
+// rewritten at every stage change.
 //
 // Stages are set in execution order on the console, which is not the enum order:
 //   Start -> Graphics (display, renderer) -> Audio -> Files (game-file check, archive open, XBE read)
@@ -25,11 +30,12 @@ struct BootProgress {
     uint64_t last_progress_ms;  // last stage change or tick
     char detail[96];            // the stage's detail, or the newest tick's text
     bool stalled;               // no stage change or tick for kStallMs (never in Done or Failed)
+    char last_lines[3][96];     // the newest boot-ui.log lines, oldest first ("" when fewer), for the boot screen
 };
 BootProgress boot_progress_get();   // snapshot for the screen
 
-// Cheap heartbeat for sub-progress: updates last_progress_ms and the detail; logs "TICK t=<ms> <what>" at most once a
-// second (flush, no fsync: it may run on the guest thread).
+// Cheap heartbeat for sub-progress: updates last_progress_ms and the detail; "TICK t=<ms> <what>" goes to the log at
+// most once a second, written by the watchdog thread (no file I/O here: it may run on the guest thread).
 void boot_progress_tick(const char* what);
 
 // ---- Extras (not used by the screen) ----
@@ -38,9 +44,14 @@ constexpr unsigned kTitleFlips = 30;       // TitleFrame: this many renderer fli
 const char* boot_stage_name(BootStage s);  // "Start", "Files", ...
 uint64_t boot_progress_now_ms();           // the clock the snapshot's times use (steady, ms)
 
-// boot-ui.log: opens `path` in append mode (a file over 512 KiB is moved to <path>.old first) and writes a separator.
-// Every line from here on is flushed; stage, stall and raw lines are fsynced too.
-void boot_progress_open_log(const char* path);
+// boot-ui.log at `path` (absolute, e.g. sdmc:/switch/ngb-switch/boot-ui.log); a file over 512 KiB is moved to
+// <path>.old first. Writes "----" and the self-test line "LOG OK path=<path>". When `path` cannot be written and
+// `fallback` is set, the same at `fallback`. Returns false when neither works (boot_progress_log_status() says why);
+// boot-stage.txt goes next to the log that worked.
+bool boot_progress_open_log(const char* path, const char* fallback = nullptr);
+std::string boot_progress_log_status();   // "ok path=..." or "failed path=... errno=N (...)"
+// Writes a pending TICK line now (the watchdog does it once a second).
+void boot_progress_flush_ticks();
 // A raw line for the same file (the NGB_HELLO milestones), so one handle owns boot-ui.log. A trailing newline is optional.
 void boot_progress_log_line(const char* line);
 
@@ -54,5 +65,5 @@ void boot_progress_stop();
 
 // Tests: resets all state (closes the log, stops the watchdog) and replaces the clock (nullptr = steady clock).
 void boot_progress_test_reset(uint64_t (*clock_ms)());
-// One watchdog check, as the thread runs it every second.
+// One watchdog check, as the thread runs it every second (pending tick first).
 void boot_progress_watchdog_poll();

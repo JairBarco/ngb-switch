@@ -87,7 +87,7 @@ std::string FrameStatsTable::format() const {
 std::string format_crash_line(std::string_view reason, std::string_view pc_kind, uint64_t pc, double seconds) {
     std::string r;
     for (char c : reason) r += (static_cast<unsigned char>(c) < 0x20 || c == 0x7f) ? '?' : c;
-    char b[96];
+    char b[128];
     if (pc_kind.empty()) std::snprintf(b, sizeof b, " at unknown pc after %.1fs", seconds);
     else std::snprintf(b, sizeof b, " at %.*s 0x%llx after %.1fs", static_cast<int>(pc_kind.size()), pc_kind.data(),
                        (unsigned long long)pc, seconds);

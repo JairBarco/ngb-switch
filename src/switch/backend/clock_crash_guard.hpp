@@ -11,8 +11,11 @@
 #include <cstdlib>
 #include <new>
 
+#include "crash_context.hpp"
 #include "diag_log.hpp"
 #include "overclock.hpp"
+
+extern "C" void _start();   // libnx crt0, offset 0 of the NRO
 
 // The same handler also appends "CRASH <exception> addr .. lr .. at host pc 0x.. after <s>s" to the session's diag log
 // (platform::diag_crash; nothing is written when no log is registered). Guest code is lifted C, so the pc is a host pc.
@@ -30,11 +33,28 @@ inline const char* exception_name(u32 d) {
     default: return "cpu exception";
     }
 }
+// The NRO's load address: _start is at offset 0 of the module (libnx crt0), so pc - base is the offset in the ELF.
+inline uint64_t module_base() { return reinterpret_cast<uint64_t>(&_start); }
+// "CRASH data abort (desc 0x101) translation fault (unmapped) read addr 0x.. [guest va 0x..|host] pc+0x.. lr 0x.. (lr+0x..)
+// module 0x.. thread guest build <version> at host pc 0x.. after <s>s": symbolize with addr2line on the build's ELF at the
+// pc+/lr+ offsets.
 inline void note_exception(const ThreadExceptionDump* d) {
-    char b[96];
-    std::snprintf(b, sizeof b, "%s (desc 0x%x) addr 0x%llx lr 0x%llx", exception_name(d->error_desc), (unsigned)d->error_desc,
-                  (unsigned long long)d->far.x, (unsigned long long)d->lr.x);
-    diag_crash(b, "host pc", d->pc.x);
+    const uint64_t base = module_base();
+    const uint64_t pc = d->pc.x, lr = d->lr.x, far = d->far.x;
+    const bool abort = d->error_desc == 0x100 || d->error_desc == 0x101;
+    char where[40];
+    classify_address(far, where, sizeof where);
+    u64 tid = 0;
+    if (R_FAILED(svcGetThreadId(&tid, CUR_THREAD_HANDLE))) tid = 0;
+    char b[384];
+    std::snprintf(b, sizeof b,
+                  "%s (desc 0x%x) %s%s esr 0x%x addr 0x%llx [%s] pc+0x%llx lr 0x%llx (lr+0x%llx) module 0x%llx thread %s "
+                  "build %s",
+                  exception_name(d->error_desc), (unsigned)d->error_desc, abort ? fault_status_name(d->esr) : "",
+                  abort ? ((d->esr >> 6) & 1 ? " write" : " read") : "", (unsigned)d->esr, (unsigned long long)far, where,
+                  (unsigned long long)(pc - base), (unsigned long long)lr, (unsigned long long)(lr - base),
+                  (unsigned long long)base, thread_role(tid), crash_context().build[0] ? crash_context().build : "unknown");
+    diag_crash(b, "host pc", pc);
 }
 // abort() (kshim fatal without a handler, std::abort in the scheduler and runtime) and out-of-memory in operator new.
 // Call once at start, after diag_crash_register().

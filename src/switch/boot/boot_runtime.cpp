@@ -8,6 +8,7 @@
 // The overlay's pause gate is the guest's service point (OVERLAY_MENU.md F1): rt_boot runs it every 1/60 s of guest
 // time through glue::ServiceTick, so an open menu parks the whole guest there.
 #include <sys/stat.h>
+#include <unistd.h>
 
 #include <cerrno>
 #include <cstdio>
@@ -61,13 +62,17 @@ int ngb_boot_runtime_init(const char* argv0, char* status, size_t size) {
     o.pusher.user = g_pusher_user;
     o.progress = &on_boot_progress;
     g_log_path = o.root + "/boot.log";
-    static FILE* logf = nullptr;
-    logf = std::fopen(g_log_path.c_str(), g_log_append ? "a" : "w");
+    // boot.log: truncated once, then every line is appended with open, write, flush, fsync, close (as boot-ui.log and
+    // diag-NNN.txt): rc2 kept it open with fflush only and the card's copy stopped before the guest's first kernel call.
+    if (!g_log_append)
+        if (FILE* f = std::fopen(g_log_path.c_str(), "w")) std::fclose(f);
     o.log = [](const std::string& m) {
-        if (logf) {
-            std::fputs(m.c_str(), logf);
-            std::fputc('\n', logf);
-            std::fflush(logf);
+        if (FILE* f = std::fopen(g_log_path.c_str(), "a")) {
+            std::fputs(m.c_str(), f);
+            std::fputc('\n', f);
+            std::fflush(f);
+            ::fsync(fileno(f));
+            std::fclose(f);
         }
         // Guest milestones for the boot screen: each kernel service the title calls for the first time, by our name.
         static const char kFirst[] = "[boot] first call: xboxkrnl!";

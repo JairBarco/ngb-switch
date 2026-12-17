@@ -27,6 +27,7 @@
 #include "ngb_rt.h"
 #include "posix_fault_host.hpp"
 #include "archive_vfs.hpp"
+#include "crash_context.hpp"
 #include "posix_vfs.hpp"
 #include "rt_fibers.hpp"
 #include "sched_adapter.hpp"
@@ -403,8 +404,10 @@ int run(const BootOptions& opt, BootReport& rep) {
         rt->cfg.host_window = rt->space.base();
         rep.guest_space = true;
     } else {
-        rt->log(std::string("[boot] no reserved 4 GiB guest space (") + rt->space.error() +
-                "); out-of-window accesses are not caught");
+        const std::string why = !mem::GuestSpace::supported() ? std::string("not supported on this platform")
+                                : (!rt->space.error() || !*rt->space.error()) ? std::string("reserve failed, no reason given")
+                                                                              : std::string(rt->space.error());
+        rt->log("[boot] no reserved 4 GiB guest space (" + why + "); out-of-window accesses are not caught");
     }
     stage_mark("reserve");
     rt->vfs.read_only_prefixes.push_back(opt.root + "/game");
@@ -463,6 +466,9 @@ int run(const BootOptions& opt, BootReport& rep) {
     kshim::IVfs& game_vfs = rt->archive ? static_cast<kshim::IVfs&>(*rt->archive) : static_cast<kshim::IVfs&>(rt->vfs);
     rt->kernel.reset(new kshim::Kernel(rt->cfg, game_vfs, *rt->adapter));
     kshim::Kernel& k = *rt->kernel;
+    // Crash lines name a fault inside the guest window as "guest va ..." (crash_context.hpp).
+    platform::crash_context().guest_size.store(rep.guest_space ? (uint64_t(1) << 32) : uint64_t(rt->cfg.window));
+    platform::crash_context().guest_base.store(reinterpret_cast<uint64_t>(k.mem.host_base()));
     // Memory budget (ADR 0030 item n): committed guest-window granules feed the process ledger.
     mem::ledger().set(mem::Sub::GuestWindow, k.mem.committed_bytes());
     k.mem.set_commit_hook([](void*, uint32_t, uint32_t len) { mem::ledger().add(mem::Sub::GuestWindow, len); }, nullptr);
