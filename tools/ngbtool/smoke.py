@@ -214,16 +214,25 @@ def build_harness(gen: str, toolkit: Optional[str], out: str, env: Dict[str, str
 
 
 def run_harness(exe: str, app_dir: str, seconds: int, env: Dict[str, str], run=subprocess.run,
-                script_dir: Optional[str] = None):
-    """Runs the harness on the package's own files. Returns (stdout, stderr, returncode)."""
-    with tempfile.TemporaryDirectory(prefix="ngb-smoke-", dir=script_dir) as td:
+                scratch_dir: Optional[str] = None):
+    """Runs the harness on a throwaway root: `game/` is a symlink to the package's game files (read only use), while
+    saves/, cache/ and logs/ live in a temp folder under `scratch_dir` ($NGB_CACHE) that is deleted afterwards. Nothing
+    is ever written inside the package. Returns (stdout, stderr, returncode)."""
+    if scratch_dir:
+        os.makedirs(scratch_dir, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="ngb-smoke-", dir=scratch_dir) as td:
+        root = os.path.join(td, "root")
+        os.makedirs(root)
+        os.symlink(os.path.realpath(os.path.join(app_dir, "game")), os.path.join(root, "game"))
+        for d in ("saves", "cache", "logs"):
+            os.makedirs(os.path.join(root, d))
         script = os.path.join(td, "none.txt")
         with open(script, "w") as fh:
             fh.write(NO_INPUT_SCRIPT)
         e = dict(env)
         e["NGB_ICALL_STRICT"] = "1"
         # Wall watchdog: generous (the harness is slower than the console), only there so a hang cannot block forever.
-        cmd = [exe, "--xbe", os.path.join(app_dir, "game", "default.xbe"), "--root", app_dir,
+        cmd = [exe, "--xbe", os.path.join(root, "game", "default.xbe"), "--root", root,
                "--time-limit-ms", str(seconds * 1000), "--input-script", script,
                "--wall-limit-s", str(max(900, seconds * 20))]
         r = run(cmd, env=e, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, errors="replace")
@@ -255,7 +264,7 @@ def run_smoke(package_dir: str, out: str, seconds: int = DEFAULT_SECONDS, cache_
     app = os.path.join(package_dir, "switch-sd", "switch", "ngb-switch")
     say("  running the package's game files for %d s of guest time (no input, NGB_ICALL_STRICT=1)" % seconds)
     t0 = time.time()
-    stdout, stderr, rc = run_fn(exe, app, seconds, env)
+    stdout, stderr, rc = run_fn(exe, app, seconds, env, scratch_dir=os.path.join(cache, "smoke-run"))
     res = evaluate(stdout, stderr, rc, seconds)
     say("%s (%.0f s wall)" % (res.evidence(), time.time() - t0))
     for p in res.problems:
