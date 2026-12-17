@@ -5,6 +5,7 @@
 #include <zstd.h>
 
 #include "io_worker.hpp"
+#include "wait_watch.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -644,6 +645,7 @@ std::string ZpackVfs::base_block(const Container& b, uint32_t blk, DecodeCtx& dc
         }
         auto p = pending_.find(key);
         if (p == pending_.end() || p->second != Pend::InFlight) break;
+        ngb::kshim::waitwatch::Scope watch("zpack-base-block", "another host thread decoding the base block", "in-flight block");
         cv_.wait(g, [&] {
             auto q = pending_.find(key);
             return q == pending_.end() || q->second != Pend::InFlight;
@@ -755,6 +757,7 @@ VfsError ZpackVfs::read(Fd fd, uint64_t off, void* dst, uint32_t len, uint32_t& 
                 // for it rather than decode it twice.
                 ++st_.inflight_waits;
                 const int64_t t0 = now_ns();
+                ngb::kshim::waitwatch::Scope watch("zpack-block", "the I/O worker or another reader decoding the block", "in-flight block");
                 cv_.wait(g, [&] {
                     auto q = pending_.find(key);
                     return q == pending_.end() || q->second != Pend::InFlight;

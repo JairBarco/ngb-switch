@@ -56,6 +56,14 @@ int ngb_boot_live_counters(unsigned long long* out, size_t n);
 // fibre counters), several lines. Holds guest addresses, no game bytes. Racy: call it only when the guest looks stuck.
 int ngb_boot_live_summary(char* out, size_t size);
 
+// Where the guest is: the thread the scheduler runs and our name of the last kernel call that returned. 1 while running.
+int ngb_boot_guest_position(unsigned* thread, char* last_call, size_t size);
+// Wait watch (src/kshim/wait_watch.hpp): calls line() with one "WAIT <api> obj=<type>@<addr> by thread t<id> for <s> s
+// (signalled by: <source>)" per blocking wait open for first_ms, repeated every repeat_ms while it lasts. Returns the
+// count. One caller thread only. ngb_boot_wait_dump(): every open wait, for a stall snapshot.
+int ngb_boot_wait_report(long long first_ms, long long repeat_ms, void (*line)(const char*));
+int ngb_boot_wait_dump(char* out, size_t size);
+
 // Save paths on the SD card (PLATFORM_CODE.md section 4): creates the folders the writable drives map to under the NRO's
 // folder, E:\ = <root>/saves and T:\ = <root>/saves/TDATA/<title id> (title id read from game/default.xbe's headers),
 // before the boot. summary gets one shareable line. 0 = every folder exists.

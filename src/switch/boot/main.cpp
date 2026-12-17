@@ -280,6 +280,10 @@ std::string stall_probe() {
     if (used > peak) g_used_peak.store(peak = used, std::memory_order_relaxed);
     std::snprintf(b, sizeof b, "mem used_mib=%.1f used_peak_mib=%.1f\n", used / 1048576.0, peak / 1048576.0);
     s += b + mem::ledger().report() + "\n";
+    {
+        static char waits[8192];
+        s += ngb_boot_wait_dump(waits, sizeof waits) ? std::string("open waits:\n") + waits : std::string("open waits: none\n");
+    }
     if (running) {
         // Scheduler state: every guest thread, which one runs, what each waits on (racy; only read when stuck).
         static char dump[16384];
@@ -830,6 +834,8 @@ int main(int argc, char** argv) {
     struct {
         unsigned long long c[NGB_BOOT_LIVE_COUNTERS] = {};
         u64 next_ms = 0, title_ms = 0, pipes = 0, rflips = 0;
+        unsigned long long frozen_guest_ms = ~0ull;
+        u64 frozen_since = 0, frozen_logged = 0;
     } bp;
     auto poll_progress = [&](u64 t) {
         if (t < bp.next_ms) return;
@@ -841,7 +847,25 @@ int main(int argc, char** argv) {
             if (c[2] != bp.c[2]) { std::snprintf(b, sizeof b, "guest threads %llu", c[2]); boot_progress_tick(b); }
             if (c[6] != bp.c[6]) { std::snprintf(b, sizeof b, "guest flips %llu", c[6]); boot_progress_tick(b); }
             std::memcpy(bp.c, c, sizeof c);
+            // A guest clock that does not move while the boot runs: the guest host thread is blocked in host code (a
+            // read, a decode, a host wait) or spins in lifted code that never reaches a checkpoint. Logged after 5 s,
+            // then every 30 s (wait watch below names the open waits).
+            if (c[8] != bp.frozen_guest_ms || ngb_boot_parked()) {
+                bp.frozen_guest_ms = c[8];
+                bp.frozen_since = t;
+                bp.frozen_logged = 0;
+            } else if (t - bp.frozen_since >= 5000 && (!bp.frozen_logged || t - bp.frozen_logged >= 30000)) {
+                bp.frozen_logged = t;
+                unsigned th = 0;
+                char last[48] = {};
+                ngb_boot_guest_position(&th, last, sizeof last);
+                char l[224];
+                std::snprintf(l, sizeof l, "WAIT guest-clock frozen at %llu ms by thread t%u for %llu s (last kernel call returned: %s; kernel_calls=%llu)",
+                              c[8], th, (unsigned long long)((t - bp.frozen_since) / 1000), last, c[0]);
+                boot_progress_log_line(l);
+            }
         }
+        ngb_boot_wait_report(5000, 30000, [](const char* l) { boot_progress_log_line(l); });
         const u64 rf = frames.flips();
         const boot::GameFrames::PipeCounters pc = frames.pipe_counters();
         if (pc.valid && pc.built != bp.pipes) {

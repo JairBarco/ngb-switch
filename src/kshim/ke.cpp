@@ -6,7 +6,11 @@
 // Abandoned @0x1C. KTIMER: DueTime @0x10, TimerListEntry @0x18, Dpc @0x20, Period @0x24. KDPC: Type i16 @0,
 // Inserted @2, DpcListEntry @4, DeferredRoutine @0xC, DeferredContext @0x10, SystemArgument1/2 @0x14/0x18.
 // (nxdk lib/xboxkrnl/xboxkrnl.h, CC0-1.0, layouts only.)
+#include <cstdio>
+#include <cstring>
+
 #include "kernel.hpp"
+#include "wait_watch.hpp"
 
 namespace ngb::kshim {
 
@@ -285,7 +289,21 @@ NTSTATUS Kernel::do_wait(const uint32_t* keys, uint32_t count, bool wait_all, bo
         t = to_interrupt_time(static_cast<int64_t>(mem.rd64(timeout_va)));
         tp = &t;
     }
+    // Wait watch (wait_watch.hpp): a blocking wait is recorded with its first object, so a stall report can name it.
+    // A zero timeout (a poll) never blocks and is not recorded.
+    uint64_t watch = 0;
+    if (!tp || t != static_cast<int64_t>(sched.interrupt_time())) {
+        const int type = mem.valid(keys[0], 1) ? mem.rd8(keys[0]) : -1;
+        const bool cs = !std::strcmp(who, "RtlEnterCriticalSection");
+        char what[64];
+        std::snprintf(what, sizeof what, "obj=%s@0x%08x%s", cs ? "CriticalSection" : ngb::kshim::waitwatch::type_name(type), keys[0],
+                      count > 1 ? (wait_all ? " +all" : " +any") : "");
+        const int64_t now = static_cast<int64_t>(sched.interrupt_time());
+        watch = ngb::kshim::waitwatch::begin(who, cs ? "the owning thread leaving the critical section" : ngb::kshim::waitwatch::expected_source(type),
+                                 what, sched.current_thread(), now * 100, tp ? (t > now ? (t - now) / 10000 : 0) : -1);
+    }
     const NTSTATUS s = sched.wait(*this, keys, count, wait_all, alertable, tp);
+    ngb::kshim::waitwatch::end(watch);
     if (s == st::INTERNAL_ERROR)
         diag.error(std::string(who) + ": the wait can never be satisfied (no runnable thread would signal it)");
     tick();
