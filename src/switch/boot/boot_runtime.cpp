@@ -66,10 +66,10 @@ int ngb_boot_runtime_init(const char* argv0, char* status, size_t size) {
     o.service_user = &g_gate;
     o.pusher.on_thread_start = g_pusher_on_start;
     o.pusher.user = g_pusher_user;
-    // ADR 0041 amendment 1: the game NRO parses the push buffer on the pusher thread by default (async), behind the
-    // watchdog that falls back to sync. NGB_PUSHER (exactly "sync" or "async"; on the console from <root>/ngb-env.txt)
-    // overrides it. The host harness, tests and replays keep their sync default (rt_boot reads NGB_PUSHER there).
-    constexpr bool kDefaultAsync = true;
+    // ADR 0041 amendment 2: rc5 parses synchronously by default again; async (with the watchdog) is opt-in through
+    // NGB_PUSHER=async (on the console from <root>/ngb-env.txt) for the console A/B. Async lets the title draw its
+    // shadow-map pass, whose vertex programs run on our render thread's CPU (GFX-12 moves them to the GPU).
+    constexpr bool kDefaultAsync = false;
     if (kDefaultAsync) {
         const char* pe = std::getenv("NGB_PUSHER");
         if (!pe || !*pe) {

@@ -23,6 +23,7 @@
 #include "../kshim/binding.hpp"
 #include "../kshim/kernel.hpp"
 #include "ngb_perf.h"
+#include "../platform/prof_hooks.hpp"
 #include "ngb_rt.h"
 
 using ngb::kshim::Kernel;
@@ -161,6 +162,21 @@ int ngb_rt_kernel_ordinal(uint32_t va, uint32_t* ordinal) {
     return 1;
 }
 
+// Self-profiler zone of a kernel call: blocking waits are told apart from the rest of the shim (docs/perf/PROFILER.md).
+static ngb::prof::Guest kernel_zone(uint32_t ordinal) {
+    static const std::vector<uint8_t> waits = [] {
+        std::vector<uint8_t> v(ngb::kshim::kLastOrdinal + 1, 0);
+        for (uint32_t o = 0; o <= ngb::kshim::kLastOrdinal; ++o) {
+            const char* n = ngb::kshim::export_name(o);
+            if (n && (!strncmp(n, "KeWait", 6) || !strncmp(n, "NtWaitFor", 9) || !strncmp(n, "KeDelayExecution", 16) ||
+                      !strncmp(n, "NtYield", 7)))
+                v[o] = 1;
+        }
+        return v;
+    }();
+    return ordinal < waits.size() && waits[ordinal] ? ngb::prof::kWaitObject : ngb::prof::kShim;
+}
+
 void ngb_rt_kernel_call(uint32_t ordinal, ngb_rt_kregs* r) {
     ++g_kernel_calls;
     if (!g_kernel) ++g_kernel_unattached;
@@ -175,7 +191,10 @@ void ngb_rt_kernel_call(uint32_t ordinal, ngb_rt_kregs* r) {
         uint32_t* slot = ngb_rt_esp_slot ? ngb_rt_esp_slot() : nullptr;
         const uint32_t prev = slot ? *slot : 0;
         if (slot) *slot = r->esp;
-        g_kernel->call(ordinal, c);
+        {
+            ngb::prof::GuestScope zone(kernel_zone(ordinal));
+            g_kernel->call(ordinal, c);
+        }
         if (slot) *slot = prev;
         r->eax = c.eax;
         r->ecx = c.ecx;

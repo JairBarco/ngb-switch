@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include "../platform/prof_hooks.hpp"
 #include "vk_renderer.hpp"
 #include <cstdio>
 
@@ -1049,7 +1050,11 @@ bool VkNvRenderer::flush() {
         si.commandBufferCount = 1;
         si.pCommandBuffers = &cmd_;
         vk_.ResetFences(dev_, 1, &fence_);
-        if ((r = queue_submit(si, fence_)) != VK_SUCCESS) return fail("vkQueueSubmit", r);
+        {
+            ngb::prof::RenderScope phase(ngb::prof::kSubmit);
+            r = queue_submit(si, fence_);
+        }
+        if (r != VK_SUCCESS) return fail("vkQueueSubmit", r);
         pending_ = true;
         ++submits_;
         ++work_.submits;
@@ -1057,6 +1062,7 @@ bool VkNvRenderer::flush() {
     }
     if (pending_) {
         const auto t0 = std::chrono::steady_clock::now();
+        ngb::prof::RenderScope wait_phase(ngb::prof::kRenderWait);
         const VkResult r = vk_.WaitForFences(dev_, 1, &fence_, VK_TRUE, 5000000000ull);
         work_.ns_fence += static_cast<std::uint64_t>(
             std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count());
@@ -1833,6 +1839,7 @@ bool VkNvRenderer::upload_levels(Img& im, const gfx::NvTexture& t) {
 // when the device samples it (a quarter of RGBA8, DXT1 an eighth).
 VkNvRenderer::Img* VkNvRenderer::texture(const gfx::NvTexture& t) {
     PhaseTimer phase(work_.ns_tex);
+    ngb::prof::RenderScope prof_phase(ngb::prof::kTexture);
     auto it = textures_.find(t.hash);
     if (it != textures_.end()) {
         ++work_.tex_hits;   // cache hit (uploads are the misses)
@@ -2100,7 +2107,16 @@ void VkNvRenderer::draw_internal(const NvSurface& s, const NvDrawState& st, cons
     // Combiner: the specialised pipeline for this state when it is built, else the uber pipeline (UBO interpreter)
     // while the worker compiles it (ADR 0028 option 4).
     PhaseTimer pipe_phase(work_.ns_pipe);
-    gfx::pack_uber_state(st.combiner, st.fog_color, &words_);
+    const bool same_comb = st.combiner_gen != 0 && st.combiner_gen == packed_gen_ && st.fog_color.r == packed_fog_.r &&
+                           st.fog_color.g == packed_fog_.g && st.fog_color.b == packed_fog_.b && st.fog_color.a == packed_fog_.a;
+    if (same_comb) {
+        words_ = packed_words_;
+    } else {
+        gfx::pack_uber_state(st.combiner, st.fog_color, &words_);
+        packed_words_ = words_;
+        packed_gen_ = st.combiner_gen;
+        packed_fog_ = st.fog_color;
+    }
     VkPipeline pipe = VK_NULL_HANDLE;
     PipeKey sk = key;
     if (spec_mode_ != SpecPipelines::Off) {
