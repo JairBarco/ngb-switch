@@ -119,6 +119,10 @@ Step 5. Where things are on the card
   /switch/ngb-switch/boot-ui.log     start-up milestones (safe to share)
   /switch/ngb-switch/boot-stage.txt  one line: the boot stage reached (safe to share)
   /switch/ngb-switch/boot.log        detailed boot log (names of files only, no game data; it can name game files)
+  /switch/ngb-switch/ngb-env.txt     optional, not shipped: troubleshooting switches, one NGB_...=value per line.
+                                     If the game hangs, stutters badly or draws wrongly after the start, create it
+                                     with the single line  NGB_PUSHER=sync  (the older, slower way to read the game's
+                                     drawing commands) and report it. Delete the file to go back.
 
 Step 6. Test it and report problems
 -----------------------------------

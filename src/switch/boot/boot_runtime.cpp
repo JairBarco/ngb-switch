@@ -66,10 +66,10 @@ int ngb_boot_runtime_init(const char* argv0, char* status, size_t size) {
     o.service_user = &g_gate;
     o.pusher.on_thread_start = g_pusher_on_start;
     o.pusher.user = g_pusher_user;
-    // The mode stays NGB_PUSHER (sync unless it says "async"; on the console from <root>/ngb-env.txt). ADR 0041 section 3:
-    // the default flips to async in a one-line PR (kDefaultAsync below) after the console A/B passes; the watchdog
-    // and the lock-free DMA reads that make async safe are in place now.
-    constexpr bool kDefaultAsync = false;
+    // ADR 0041 amendment 1: the game NRO parses the push buffer on the pusher thread by default (async), behind the
+    // watchdog that falls back to sync. NGB_PUSHER (exactly "sync" or "async"; on the console from <root>/ngb-env.txt)
+    // overrides it. The host harness, tests and replays keep their sync default (rt_boot reads NGB_PUSHER there).
+    constexpr bool kDefaultAsync = true;
     if (kDefaultAsync) {
         const char* pe = std::getenv("NGB_PUSHER");
         if (!pe || !*pe) {

@@ -646,8 +646,8 @@ int main(int argc, char** argv) {
     pad.init();
     static platform::InputPump pump(
         pad_bridge, [](platform::SwitchPadState& s) { pad.poll(s); return pad.connected(); }, &now_ns);
-    // NV2A pusher thread (ADR 0033; NGB_PUSHER=async, the default after ADR 0041's console A/B): the render core,
-    // priority 0x2C, one above the renderer.
+    // NV2A pusher thread (ADR 0033; the default since ADR 0041 amendment 1, NGB_PUSHER=sync turns it off): the render
+    // core, priority 0x2C, one above the renderer.
     ngb_boot_set_pusher_thread_hook([](void*) {
         pin_current_thread(platform::ThreadRole::Render);
         svcSetThreadPriority(CUR_THREAD_HANDLE, platform::kPusherThreadPriority);
