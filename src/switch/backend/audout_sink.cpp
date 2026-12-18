@@ -6,19 +6,20 @@
 
 namespace ngb::sw {
 
-bool AudoutSink::init(platform::AudioRing* ring) {
-    ring_ = ring;
+bool AudoutSink::init(platform::AudioPacer* pacer) {
+    pacer_ = pacer;
     rc_ = audoutInitialize();
     if (R_FAILED(rc_)) return false;
     inited_ = true;
     const size_t bytes = kFrames * 2 * sizeof(int16_t);
+    static_assert(kFrames * 2 * sizeof(int16_t) <= kBufferBytes, "an audout buffer is one page");
     for (int i = 0; i < kBuffers; ++i) {
-        mem_[i] = aligned_alloc(0x1000, bytes);
+        mem_[i] = aligned_alloc(0x1000, kBufferBytes);
         if (!mem_[i]) return false;
-        memset(mem_[i], 0, bytes);
+        memset(mem_[i], 0, kBufferBytes);
         bufs_[i].next = nullptr;
         bufs_[i].buffer = mem_[i];
-        bufs_[i].buffer_size = bytes;
+        bufs_[i].buffer_size = kBufferBytes;
         bufs_[i].data_size = bytes;
         bufs_[i].data_offset = 0;
     }
@@ -30,7 +31,7 @@ bool AudoutSink::init(platform::AudioRing* ring) {
 }
 
 bool AudoutSink::submit(AudioOutBuffer& b) {
-    ring_->read(static_cast<int16_t*>(b.buffer), kFrames);  // missing frames become silence and count as underrun
+    pacer_->read(static_cast<int16_t*>(b.buffer), kFrames);  // always kFrames: concealment covers a short ring
     b.data_size = kFrames * 2 * sizeof(int16_t);
     rc_ = audoutAppendAudioOutBuffer(&b);
     return R_SUCCEEDED(rc_);

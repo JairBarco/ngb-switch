@@ -1,0 +1,232 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Real-time reader of the AudioRing for an output device (ADR 0039): the device feeder (audout on Switch, AudioQueue
+// on the macOS harness) asks for a fixed number of frames at the device's own rate; the pacer answers from the ring
+// with a jitter buffer, underrun concealment and drift correction, so a producer that arrives in bursts (the VP runs
+// at the guest's vblank or service tick) or at a slightly different rate is heard as one continuous stream.
+//
+//   - Jitter buffer: playback (re)starts only once the ring holds `target_frames` (default 60 ms); the device queue
+//     adds its own buffers on top (audout: 4 x 512 frames).
+//   - Concealment: when the ring cannot cover a request, the frames it has are played, the last sample decays to
+//     silence over `fade_frames` (2 ms) and the rest of the request is silence; the next start fades in over the same
+//     length. No hard cut from a sample to 0, so no click; counted as one underrun.
+//   - Drift: the fill (smoothed over about 0.5 s) steers a linear-interpolation resampler within +-max_ppm (0.5 %,
+//     below a tenth of a semitone): above target the stream is read slightly faster, below slightly slower.
+//   - Overflow: a fill above `high_frames` (default 2 x target: a burst after a guest stall, or a producer that runs
+//     fast) is cut back to the target at once with a `fade_frames` crossfade, counted as dropped frames.
+// One consumer thread only (the ring is SPSC). Counters are atomics so another thread may read stats().
+// Header-only so every build that links audio_ring.cpp gets it without a new source file in its lists.
+#pragma once
+#include <algorithm>
+#include <atomic>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+#include <vector>
+
+#include "audio_ring.hpp"
+
+namespace ngb::platform {
+
+struct PacerConfig {
+    unsigned target_frames = 2880;  // 60 ms at 48 kHz
+    unsigned restart_frames = 0;    // fill needed to (re)start; 0 = target_frames
+    unsigned high_frames = 0;       // above it, cut back to target; 0 = 2 * target_frames
+    unsigned fade_frames = 96;      // 2 ms
+    unsigned max_ppm = 5000;        // drift correction bound
+    double smooth_s = 0.5;          // fill smoothing time constant
+};
+
+class AudioPacer {
+public:
+    struct Stats {
+        uint64_t reads = 0;             // device requests answered
+        uint64_t played_frames = 0;     // frames handed to the device since the first start (sound or concealment)
+        uint64_t underruns = 0;         // starvations while playing (each one a fade to silence)
+        uint64_t concealed_frames = 0;  // silence / decay frames handed out after the first start
+        uint64_t dropped_frames = 0;    // frames cut on overflow
+        uint64_t starts = 0;            // starts and restarts after an underrun
+        uint64_t fill_sum = 0, fill_reads = 0;  // ring fill at each request while playing (average = sum / reads)
+        uint64_t fill_min = 0, fill_max = 0;    // while playing
+        uint64_t fill = 0;              // ring fill at the last request
+        int64_t ratio_ppm = 0;          // current read-rate correction
+        bool playing = false;
+    };
+
+    explicit AudioPacer(AudioRing& r, PacerConfig c = PacerConfig()) : r_(r), c_(c) {
+        if (!c_.target_frames) c_.target_frames = 1;
+        if (!c_.restart_frames) c_.restart_frames = c_.target_frames;
+        if (!c_.high_frames) c_.high_frames = 2 * c_.target_frames;
+        if (c_.high_frames > r_.capacity()) c_.high_frames = static_cast<unsigned>(r_.capacity());
+        if (c_.restart_frames > c_.high_frames) c_.restart_frames = c_.high_frames;
+        if (c_.target_frames > c_.high_frames) c_.target_frames = c_.high_frames;
+        if (!c_.fade_frames) c_.fade_frames = 1;
+        fill_min_.store(UINT64_MAX, std::memory_order_relaxed);
+    }
+    AudioPacer(const AudioPacer&) = delete;
+    AudioPacer& operator=(const AudioPacer&) = delete;
+
+    const PacerConfig& config() const { return c_; }
+    AudioRing& ring() { return r_; }
+
+    // Always fills n interleaved stereo frames.
+    void read(int16_t* out, size_t n) {
+        if (!n) return;
+        reads_.fetch_add(1, std::memory_order_relaxed);
+        size_t fill = r_.available();
+        fill_.store(fill, std::memory_order_relaxed);
+        if (!playing_) {
+            if (fill < c_.restart_frames) {
+                conceal(out, 0, n);
+                return;
+            }
+            playing_ = true;
+            playing_flag_.store(true, std::memory_order_relaxed);
+            started_ = true;
+            starts_.fetch_add(1, std::memory_order_relaxed);
+            frac_ = 0.0;
+            ema_ = static_cast<double>(fill);
+            fade_in_ = c_.fade_frames;
+            decay_left_ = 0;
+        }
+        // Fill statistics and the drift controller.
+        fill_sum_.fetch_add(fill, std::memory_order_relaxed);
+        fill_reads_.fetch_add(1, std::memory_order_relaxed);
+        if (fill < fill_min_.load(std::memory_order_relaxed)) fill_min_.store(fill, std::memory_order_relaxed);
+        if (fill > fill_max_.load(std::memory_order_relaxed)) fill_max_.store(fill, std::memory_order_relaxed);
+        const double a = std::min(1.0, static_cast<double>(n) / (kOutputRate * std::max(0.001, c_.smooth_s)));
+        ema_ += a * (static_cast<double>(fill) - ema_);
+        const double err = (ema_ - c_.target_frames) / c_.target_frames;
+        double ppm = err * 2.0 * c_.max_ppm;
+        ppm = std::max(-double(c_.max_ppm), std::min(double(c_.max_ppm), ppm));
+        const double ratio = 1.0 + ppm * 1e-6;
+        ratio_ppm_.store(static_cast<int64_t>(std::lround(ppm)), std::memory_order_relaxed);
+
+        // Overflow: cut back to the target with a crossfade from the old position into the new one.
+        size_t xf = 0;
+        if (fill > c_.high_frames) {
+            xf = std::min<size_t>({c_.fade_frames, n, fill});
+            ensure(xf_, xf);
+            const size_t got = r_.peek(xf_.data(), 0, xf);
+            xf = got;
+            const size_t cut = r_.consume(fill - c_.target_frames);
+            dropped_.fetch_add(cut, std::memory_order_relaxed);
+            fill -= cut;
+            frac_ = 0.0;
+            ema_ = static_cast<double>(fill);
+        }
+
+        const size_t need = static_cast<size_t>(std::floor(frac_ + double(n - 1) * ratio)) + 2;
+        if (fill < need) {
+            // Underrun: play what is there at the nominal rate, then decay to silence; restart on refill.
+            size_t k = std::min(fill, n);
+            if (k) {
+                k = r_.peek(out, 0, k);
+                r_.consume(k);
+                apply_fades(out, k, xf);
+                last_[0] = out[(k - 1) * 2];
+                last_[1] = out[(k - 1) * 2 + 1];
+            }
+            underruns_.fetch_add(1, std::memory_order_relaxed);
+            decay_left_ = (last_[0] | last_[1]) ? c_.fade_frames : 0;
+            playing_ = false;
+            playing_flag_.store(false, std::memory_order_relaxed);
+            played_.fetch_add(k, std::memory_order_relaxed);
+            conceal(out, k, n);
+            return;
+        }
+        ensure(in_, need);
+        r_.peek(in_.data(), 0, need);
+        double pos = frac_;
+        for (size_t i = 0; i < n; ++i) {
+            const size_t j = static_cast<size_t>(pos);
+            const float t = static_cast<float>(pos - double(j));
+            for (int ch = 0; ch < 2; ++ch) {
+                const float s0 = in_[j * 2 + ch], s1 = in_[(j + 1) * 2 + ch];
+                out[i * 2 + ch] = clamp16(s0 + (s1 - s0) * t);
+            }
+            pos += ratio;
+        }
+        const size_t used = static_cast<size_t>(pos);
+        r_.consume(used);
+        frac_ = pos - double(used);
+        apply_fades(out, n, xf);
+        last_[0] = out[(n - 1) * 2];
+        last_[1] = out[(n - 1) * 2 + 1];
+        played_.fetch_add(n, std::memory_order_relaxed);
+    }
+
+    Stats stats() const {
+        Stats s;
+        s.reads = reads_.load(std::memory_order_relaxed);
+        s.played_frames = played_.load(std::memory_order_relaxed);
+        s.underruns = underruns_.load(std::memory_order_relaxed);
+        s.concealed_frames = concealed_.load(std::memory_order_relaxed);
+        s.dropped_frames = dropped_.load(std::memory_order_relaxed);
+        s.starts = starts_.load(std::memory_order_relaxed);
+        s.fill_sum = fill_sum_.load(std::memory_order_relaxed);
+        s.fill_reads = fill_reads_.load(std::memory_order_relaxed);
+        const uint64_t mn = fill_min_.load(std::memory_order_relaxed);
+        s.fill_min = mn == UINT64_MAX ? 0 : mn;
+        s.fill_max = fill_max_.load(std::memory_order_relaxed);
+        s.fill = fill_.load(std::memory_order_relaxed);
+        s.ratio_ppm = ratio_ppm_.load(std::memory_order_relaxed);
+        s.playing = playing_flag_.load(std::memory_order_relaxed);
+        return s;
+    }
+
+private:
+    static int16_t clamp16(float v) {
+        const long r = std::lround(v);
+        return static_cast<int16_t>(r > 32767 ? 32767 : r < -32768 ? -32768 : r);
+    }
+    static void ensure(std::vector<int16_t>& v, size_t frames) {
+        if (v.size() < frames * 2) v.resize(frames * 2);
+    }
+    // Fade-in after a start, and the overflow crossfade (xf frames of the old position fading out).
+    void apply_fades(int16_t* out, size_t n, size_t xf) {
+        for (size_t i = 0; i < xf && i < n; ++i) {
+            const float w = float(i + 1) / float(xf + 1);
+            for (int ch = 0; ch < 2; ++ch)
+                out[i * 2 + ch] = clamp16(float(xf_[i * 2 + ch]) * (1.0f - w) + float(out[i * 2 + ch]) * w);
+        }
+        if (!fade_in_) return;
+        const unsigned total = c_.fade_frames;
+        for (size_t i = 0; i < n && fade_in_; ++i, --fade_in_) {
+            const float g = float(total - fade_in_ + 1) / float(total + 1);
+            out[i * 2] = clamp16(out[i * 2] * g);
+            out[i * 2 + 1] = clamp16(out[i * 2 + 1] * g);
+        }
+    }
+    // Frames [from, n): the last sample played decays to 0 over fade_frames (after an underrun), then silence.
+    void conceal(int16_t* out, size_t from, size_t n) {
+        for (size_t i = from; i < n; ++i) {
+            if (decay_left_) {
+                const float g = float(decay_left_) / float(c_.fade_frames + 1);
+                out[i * 2] = clamp16(last_[0] * g);
+                out[i * 2 + 1] = clamp16(last_[1] * g);
+                --decay_left_;
+            } else {
+                out[i * 2] = out[i * 2 + 1] = 0;
+            }
+        }
+        if (started_ && n > from) {
+            concealed_.fetch_add(n - from, std::memory_order_relaxed);
+            played_.fetch_add(n - from, std::memory_order_relaxed);
+        }
+    }
+
+    AudioRing& r_;
+    PacerConfig c_;
+    std::vector<int16_t> in_, xf_;
+    bool playing_ = false, started_ = false;
+    double frac_ = 0.0, ema_ = 0.0;
+    unsigned fade_in_ = 0, decay_left_ = 0;
+    int16_t last_[2] = {0, 0};
+    std::atomic<uint64_t> reads_{0}, played_{0}, underruns_{0}, concealed_{0}, dropped_{0}, starts_{0}, fill_sum_{0},
+        fill_reads_{0}, fill_min_{0}, fill_max_{0}, fill_{0};
+    std::atomic<int64_t> ratio_ppm_{0};
+    std::atomic<bool> playing_flag_{false};
+};
+
+}  // namespace ngb::platform

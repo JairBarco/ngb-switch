@@ -11,6 +11,7 @@
 #include "../../src/platform/adpcm_xbox.hpp"
 #include "../../src/platform/audio_mixer.hpp"
 #include "../../src/platform/audio_resample.hpp"
+#include "../../src/platform/audio_pacer.hpp"
 #include "../../src/platform/audio_ring.hpp"
 
 using namespace ngb::platform;
@@ -466,4 +467,119 @@ TEST(device_loop_starved_producer_counts_underruns) {
     std::vector<int16_t> dev(1024 * 2);
     ring.read(dev.data(), 1024);
     CHECK(ring.underrun_events() == 1 && ring.underrun_frames() == 1024);
+}
+
+// ---- AudioPacer (ADR 0039) ----------------------------------------------------------------------------------------
+namespace {
+constexpr double kTwoPi = 6.28318530717958647692;
+// A 220 Hz sine source written to the ring in bursts; the device reads 512 frames whenever due. Simulated time.
+struct PaceSim {
+    AudioRing ring{9600};
+    AudioPacer pacer{ring};
+    double phase = 0, amp = 8000;
+    uint64_t clicks = 0, overrun = 0;
+    int prev = 0;
+    bool have = false;
+    // seconds of wall time; producer delivers `rate` x 48 kHz in bursts every burst_ms.
+    void run(double seconds, double rate, double burst_ms, bool count_clicks = true) {
+        const double dt = 0.0005;
+        double t = 0, next_burst = 0, next_dev = 0, owed = 0;
+        std::vector<int16_t> chunk, out(512 * 2);
+        const double slope = amp * kTwoPi * 220 / 48000;
+        while (t < seconds) {
+            if (t >= next_burst) {
+                owed += rate * 48000 * burst_ms / 1000.0;
+                const size_t n = static_cast<size_t>(owed);
+                owed -= double(n);
+                chunk.resize(n * 2);
+                for (size_t i = 0; i < n; ++i) {
+                    const int16_t v = static_cast<int16_t>(std::lround(amp * std::sin(phase)));
+                    chunk[2 * i] = chunk[2 * i + 1] = v;
+                    phase += kTwoPi * 220 / 48000;
+                }
+                const size_t w = ring.write(chunk.data(), n);
+                overrun += n - w;
+                next_burst += burst_ms / 1000.0;
+            }
+            if (t >= next_dev) {
+                pacer.read(out.data(), 512);
+                for (int i = 0; i < 512; ++i) {
+                    // The resampler moves the pitch by at most 0.5 %, a crossfade or fade by amp / 96 per frame.
+                    if (count_clicks && have && std::abs(out[2 * i] - prev) > slope * 1.1 + amp / 96.0 + 2) ++clicks;
+                    prev = out[2 * i];
+                    have = true;
+                }
+                next_dev += 512 / 48000.0;
+            }
+            t += dt;
+        }
+    }
+};
+}  // namespace
+
+TEST(ring_peek_and_consume) {
+    AudioRing r(8);
+    const int16_t in[10] = {1, -1, 2, -2, 3, -3, 4, -4, 5, -5};
+    CHECK(r.write(in, 5) == 5);
+    int16_t o[6] = {};
+    CHECK(r.peek(o, 1, 3) == 3 && o[0] == 2 && o[5] == -4);
+    CHECK(r.available() == 5);  // peek consumes nothing
+    CHECK(r.peek(o, 5, 1) == 0);
+    CHECK(r.consume(2) == 2 && r.available() == 3);
+    CHECK(r.consume(10) == 3 && r.available() == 0 && r.underrun_events() == 0);
+}
+
+TEST(pacer_slow_bursty_producer_plays_without_underrun_or_click) {
+    // ~30 guest frames per second worth of bursts (33 ms) at the real rate: the jitter buffer absorbs them.
+    PaceSim s;
+    s.run(30, 1.0, 33.3);
+    const auto st = s.pacer.stats();
+    CHECK(st.starts == 1 && st.underruns == 0 && st.dropped_frames == 0 && s.overrun == 0);
+    CHECK(s.clicks == 0);
+    const double avg_ms = double(st.fill_sum) / st.fill_reads / 48.0;
+    std::printf("  bursts of 33 ms: fill avg %.1f ms, min %.1f ms, max %.1f ms, drift %lld ppm\n", avg_ms,
+                st.fill_min / 48.0, st.fill_max / 48.0, (long long)st.ratio_ppm);
+    CHECK(avg_ms > 40 && avg_ms < 80);
+}
+
+TEST(pacer_corrects_drift_both_ways) {
+    for (double rate : {1.003, 0.997}) {
+        PaceSim s;
+        s.run(120, rate, 8);
+        const auto st = s.pacer.stats();
+        std::printf("  producer at %.3f x: drift %lld ppm, fill %.1f ms, underruns %llu, dropped %llu\n", rate,
+                    (long long)st.ratio_ppm, st.fill / 48.0, (unsigned long long)st.underruns,
+                    (unsigned long long)st.dropped_frames);
+        CHECK(st.underruns == 0 && st.dropped_frames == 0 && s.clicks == 0);
+        CHECK(rate > 1 ? st.ratio_ppm > 1500 : st.ratio_ppm < -1500);  // ~3000 ppm needed
+    }
+}
+
+TEST(pacer_fast_producer_is_cut_back_without_overflow) {
+    PaceSim s;
+    s.run(5, 1.0, 8);
+    s.run(3, 1.6, 8);  // a burst well above real time: drift alone cannot follow
+    const auto st = s.pacer.stats();
+    std::printf("  producer at 1.6 x for 3 s: dropped %.1f ms, overrun %llu frames, clicks %llu\n",
+                st.dropped_frames / 48.0, (unsigned long long)s.overrun, (unsigned long long)s.clicks);
+    CHECK(st.dropped_frames > 0 && s.overrun == 0 && st.underruns == 0);
+    CHECK(st.fill_max <= s.pacer.config().high_frames + 2 * 48 * 8);
+}
+
+TEST(pacer_starvation_fades_out_and_restarts_with_a_fade_in) {
+    PaceSim s;
+    s.run(3, 1.0, 8);
+    s.run(0.5, 0.0, 8);  // the producer stops
+    auto st = s.pacer.stats();
+    CHECK(st.underruns == 1 && !st.playing && st.concealed_frames > 0);
+    s.run(3, 1.0, 8);
+    st = s.pacer.stats();
+    CHECK(st.underruns == 1 && st.starts == 2 && st.playing);
+    CHECK(s.clicks == 0);  // fade out, silence, fade in: no step larger than the fades allow
+    // Before the first start nothing is counted as concealed.
+    AudioRing r(1000);
+    AudioPacer p(r);
+    int16_t out[64];
+    p.read(out, 32);
+    CHECK(p.stats().concealed_frames == 0 && p.stats().played_frames == 0 && out[0] == 0);
 }

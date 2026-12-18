@@ -21,6 +21,10 @@ public:
     // Consumer. Always fills n frames: missing ones are silence and counted as underrun (one event per call that
     // came up short).
     size_t read(int16_t* out, size_t n);
+    // Consumer, for a reader that resamples or crossfades (AudioPacer): copies up to n frames starting `offset` frames
+    // past the read position without consuming them, and consumes n frames. Neither counts an underrun.
+    size_t peek(int16_t* out, size_t offset, size_t n) const;
+    size_t consume(size_t n);
 
     size_t capacity() const { return cap_; }
     size_t available() const;  // frames ready to read

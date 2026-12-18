@@ -307,3 +307,16 @@ and the New Game opening cinematic.
       longer runs late), and the movie lasts its real length with sound in sync.
 - [ ] **Same picture.** By eye: no blocks, colour shifts or tearing in the movie with the kernels on; the host G3
       equality is the proof, this is the console sanity check.
+
+## Real-time audio output (ADR 0039, console confirmation owed)
+
+rc4 baseline: `AUDIO_STATS ring_underruns=27451` in an 835 s mission run (about 33 per second). Play the same first
+mission for at least 10 minutes, handheld, then `python3 -I scripts/diag-summary logs/diag-NNN.txt`.
+
+- [ ] **No break-up.** The `audio:` line shows `vp wall` and `underruns/s` below 0.1 (rc4: 33); no `SOUND BREAKS UP`.
+- [ ] **Sounds right.** By ear: music, voices and effects continuous, at the right pitch and speed, no clicks, while the
+      game itself runs slow (about 31 guest flips per second); a load hitch is at most a short fade, not a crackle.
+- [ ] **Streams keep up.** Music and voice streams do not repeat or drop out for long stretches; `vp skipped` stays small
+      (it counts only stalls over 100 ms).
+- [ ] **Movie sync.** The opening movie's picture keeps up with its sound.
+- [ ] **Latency and drift.** `latency` near 97 ms, `fill avg` near the 60 ms target, `drift` within a few hundred ppm.
