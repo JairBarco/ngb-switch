@@ -127,5 +127,13 @@ int main(int argc, char** argv) {
                 "median %.2f us/draw, submits %llu\n",
                 vk.device_name().c_str(), n, draws, tris, median, best, total / n, 1000.0 * median / draws,
                 static_cast<unsigned long long>(vk.submits()));
+    {   // ADR 0041 render-thread phases, per frame over every frame (warm-up included)
+        const auto& w = vk.work();
+        const double f = frames > 0 ? frames : 1;
+        std::printf("bench_vk_draws: phases per frame: draw %.3f ms (tex %.3f, pipe %.3f, desc %.3f), fence %.3f ms, "
+                    "snapshot %.3f ms, submits %.2f, ring_flushes %.2f, ring_grows %llu, vertex_kb %.0f\n",
+                    w.ns_draw / 1e6 / f, w.ns_tex / 1e6 / f, w.ns_pipe / 1e6 / f, w.ns_desc / 1e6 / f, w.ns_fence / 1e6 / f,
+                    w.ns_snap / 1e6 / f, w.submits / f, w.ring_flushes / f, (unsigned long long)w.ring_grows, w.vertex_bytes / 1024.0 / f);
+    }
     return 0;
 }

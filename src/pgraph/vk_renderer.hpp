@@ -471,6 +471,11 @@ private:
     VkDeviceSize last_ffoff_ = ~VkDeviceSize(0);   // FF state block last written in the current context's UBO ring
     std::array<std::uint32_t, gfx::kNvFfStateWords> last_ff_{};
     Buffer vtx_, idx_, ubo_, staging_, readback_;
+    // Ring demand (ADR 0041 item 4): the most one submit context needed (bytes used when it overflowed plus the draw
+    // that did not fit). A context that becomes idle (reset_rings) grows to it, so both contexts converge and a frame
+    // fits one context. Before, only the context current right after an overflow grew: with a flush at every flip the
+    // frame kept starting in the small one and split every frame (1 ring flush and an extra fence wait per flip).
+    VkDeviceSize vtx_want_ = 0, idx_want_ = 0, ubo_want_ = 0;
     struct DescKey {
         VkImageView view[4] = {};
         VkSampler smp[4] = {};
