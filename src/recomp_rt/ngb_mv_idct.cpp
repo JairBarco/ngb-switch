@@ -95,47 +95,86 @@ inline int16_t to_s16(float f) {
 }
 #endif
 
+#if NGB_MV_NEON
+// 4x4 transpose of rows a, b, c, d (lane j of the result r_i is lane i of the j-th row).
+inline void transpose4(V a, V b, V c, V d, V& r0, V& r1, V& r2, V& r3) {
+    const V t0 = vtrn1q_f32(a, b), t1 = vtrn2q_f32(a, b), t2 = vtrn1q_f32(c, d), t3 = vtrn2q_f32(c, d);
+    r0 = vreinterpretq_f32_f64(vtrn1q_f64(vreinterpretq_f64_f32(t0), vreinterpretq_f64_f32(t2)));
+    r1 = vreinterpretq_f32_f64(vtrn1q_f64(vreinterpretq_f64_f32(t1), vreinterpretq_f64_f32(t3)));
+    r2 = vreinterpretq_f32_f64(vtrn2q_f64(vreinterpretq_f64_f32(t0), vreinterpretq_f64_f32(t2)));
+    r3 = vreinterpretq_f32_f64(vtrn2q_f64(vreinterpretq_f64_f32(t1), vreinterpretq_f64_f32(t3)));
+}
+// The x86 conversion of four lanes (round to nearest even; NaN or outside the int32 range: 0x80000000), saturated
+// to int16.
+inline int16x4_t to_s16x4(V y) {
+    const uint32x4_t ok = vandq_u32(vcgeq_f32(y, vdupq_n_f32(-2147483648.0f)), vcltq_f32(y, vdupq_n_f32(2147483648.0f)));
+    return vqmovn_s32(vbslq_s32(ok, vcvtnq_s32_f32(y), vdupq_n_s32(int32_t(0x80000000u))));
+}
+
+// The whole IDCT of one block with the transposes in registers. Pass 1 half i gives y_m (lane j = row 4i + j of the
+// scratch, column m); pass 2 half h takes x_k = scratch row k, columns 4h..4h+3, which is lane (k % 4) of the
+// first-pass y_{4h..4h+3} of half k / 4: a 4x4 transpose.
+// Measured on the M1 (H): this form is 1.26x the store-and-reload one on both core types. Two blocks interleaved in
+// one call gained on the P-core (1.38x) and lost on the E-core (1.20x: register spills), so it is not used.
+struct Block {
+    V y[2][8];  // pass 1
+};
+inline void pass1(const float* in, Block& b, V k0, V k1, V k3, V k4) {
+    V x[8];
+    for (int i = 0; i < 2; ++i) {
+        for (int k = 0; k < 8; ++k) x[k] = ld(in + 32 * i + 4 * k);
+        butterfly(x, b.y[i], k0, k1, k3, k4);
+    }
+}
+// The second pass's inputs, X[h][k] (and the scratch rows: row k = X[0][k], X[1][k]).
+inline void middle(const Block& b, V X[2][8]) {
+    for (int h = 0; h < 2; ++h)
+        for (int i = 0; i < 2; ++i)
+            transpose4(b.y[i][4 * h], b.y[i][4 * h + 1], b.y[i][4 * h + 2], b.y[i][4 * h + 3], X[h][4 * i],
+                       X[h][4 * i + 1], X[h][4 * i + 2], X[h][4 * i + 3]);
+}
+inline void store_tmp(float* tmp, V X[2][8]) {
+    for (int k = 0; k < 8; ++k) {
+        vst1q_f32(tmp + 8 * k, X[0][k]);
+        vst1q_f32(tmp + 8 * k + 4, X[1][k]);
+    }
+}
+inline void pass2(V X[2][8], int16_t* out, V k0, V k1, V k3, V k4) {
+    V y0[8], y1[8];
+    butterfly(X[0], y0, k0, k1, k3, k4);
+    butterfly(X[1], y1, k0, k1, k3, k4);
+    for (int m = 0; m < 8; ++m) vst1q_s16(out + 8 * m, vcombine_s16(to_s16x4(y0[m]), to_s16x4(y1[m])));
+}
+#endif
+
 }  // namespace
 
 extern "C" void ngb_mv_idct(const float* in, int16_t* out, float* tmp, const float* consts) {
     const V k0 = ld(consts), k1 = ld(consts + 4), k3 = ld(consts + 12), k4 = ld(consts + 16);
+#if NGB_MV_NEON
+    Block b;
+    pass1(in, b, k0, k1, k3, k4);
+    V X[2][8];
+    middle(b, X);
+    if (tmp) store_tmp(tmp, X);
+    pass2(X, out, k0, k1, k3, k4);
+#else
+    float local[64];
+    if (!tmp) tmp = local;
     V x[8], y[8];
     for (int i = 0; i < 2; ++i) {
         for (int k = 0; k < 8; ++k) x[k] = ld(in + 32 * i + 4 * k);
         butterfly(x, y, k0, k1, k3, k4);
-        // transposed: lane j of y[m] at tmp[32i + 8j + m]
-#if NGB_MV_NEON
-        const float32x4x4_t lo = {{y[0], y[1], y[2], y[3]}}, hi = {{y[4], y[5], y[6], y[7]}};
-        float* t = tmp + 32 * i;
-        // vst4 interleaves four vectors lane by lane: lane j of y[0..3] land at 4j..4j+3.
-        float a[16], b[16];
-        vst4q_f32(a, lo);
-        vst4q_f32(b, hi);
-        for (int j = 0; j < 4; ++j) {
-            std::memcpy(t + 8 * j, a + 4 * j, 16);
-            std::memcpy(t + 8 * j + 4, b + 4 * j, 16);
-        }
-#else
         for (int m = 0; m < 8; ++m)
-            for (int j = 0; j < 4; ++j) tmp[32 * i + 8 * j + m] = lane(y[m], j);
-#endif
+            for (int j = 0; j < 4; ++j) tmp[32 * i + 8 * j + m] = lane(y[m], j);  // transposed
     }
     for (int i = 0; i < 2; ++i) {
         for (int k = 0; k < 8; ++k) x[k] = ld(tmp + 4 * i + 8 * k);
         butterfly(x, y, k0, k1, k3, k4);
-#if NGB_MV_NEON
-        const float32x4_t lo = vdupq_n_f32(-2147483648.0f), hi = vdupq_n_f32(2147483648.0f);
-        const int32x4_t indefinite = vdupq_n_s32(int32_t(0x80000000u));
-        for (int m = 0; m < 8; ++m) {
-            const uint32x4_t ok = vandq_u32(vcgeq_f32(y[m], lo), vcltq_f32(y[m], hi));
-            const int32x4_t r = vbslq_s32(ok, vcvtnq_s32_f32(y[m]), indefinite);
-            vst1_s16(out + 8 * m + 4 * i, vqmovn_s32(r));
-        }
-#else
         for (int m = 0; m < 8; ++m)
             for (int j = 0; j < 4; ++j) out[8 * m + 4 * i + j] = to_s16(lane(y[m], j));
-#endif
     }
+#endif
 }
 
 #ifndef NGB_MV_KERNEL_ONLY  // unit tests (tests/recomp_rt/test_mv.cpp) build the stage alone
