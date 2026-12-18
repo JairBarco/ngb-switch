@@ -740,6 +740,36 @@ int main() {
                     (unsigned long long)rings0, (unsigned long long)rings1, (unsigned long long)m.ring_bytes());
         if (!gok) ++failed;
     }
+    // ADR 0041 item 4: a frame bigger than the start vertex ring, flushed once per flip by the snapshot, stops
+    // splitting after the rings of both submit contexts have grown to the demand (one submit per flip).
+    {
+        ngb::pgraph::VkNvRenderer r;
+        bool rok = r.open(gipa);
+        NvSurface s;
+        s.color_offset = 0x1000;
+        s.w = s.h = 64;
+        NvDrawState st;
+        std::vector<NvVertex> tri(3 * 20000);   // about 7 MiB of vertices per frame, above the 4 MiB start ring
+        for (std::size_t i = 0; i < tri.size(); ++i) {
+            tri[i].pos[0] = (i % 3 == 1) ? 0.01f : 0.0f;
+            tri[i].pos[1] = (i % 3 == 2) ? 0.01f : 0.0f;
+            tri[i].pos[3] = 1.0f;
+        }
+        std::uint64_t flushes_after_warmup = 0, submits_after_warmup = 0;
+        for (int f = 0; f < 8 && rok; ++f) {
+            if (f == 4) {
+                flushes_after_warmup = r.work().ring_flushes;
+                submits_after_warmup = r.work().submits;
+            }
+            for (int d = 0; d < 4; ++d) r.draw(s, st, tri);
+            ngb::pgraph::GpuFrame g;
+            rok = r.snapshot(s, &g);
+        }
+        rok = rok && r.work().ring_flushes == flushes_after_warmup && r.work().submits - submits_after_warmup == 4;
+        std::printf("  rings converge to one submit per flip: %s (ring flushes %llu, submits %llu)\n", rok ? "ok" : "FAIL",
+                    (unsigned long long)r.work().ring_flushes, (unsigned long long)r.work().submits);
+        if (!rok) ++failed;
+    }
     // R-06: a lost device (injected) makes the renderer fatal and every later call a no-op.
     {
         ngb::pgraph::VkNvRenderer lost;

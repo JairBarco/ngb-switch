@@ -1016,6 +1016,14 @@ void VkNvRenderer::shrink_staging(Buffer& b) {
 
 void VkNvRenderer::reset_rings() {
     shrink_staging(staging_);
+    // The context is idle: grow its rings to the demand another context saw (grow_ring's precondition holds). A failed
+    // grow keeps the old ring (the overflow path then flushes as before). NGB_PGRAPH_RING_SIZING=0 turns it off.
+    static const bool sizing = [] { const char* e = std::getenv("NGB_PGRAPH_RING_SIZING"); return !(e && e[0] == '0'); }();
+    if (sizing) {
+        if (vtx_want_ > vtx_.size) grow_ring(vtx_, vtx_want_, kVtxCap, kVtxUsage);
+        if (idx_want_ > idx_.size) grow_ring(idx_, idx_want_, kIdxCap, VK_BUFFER_USAGE_INDEX_BUFFER_BIT);
+        if (ubo_want_ > ubo_.size) grow_ring(ubo_, ubo_want_, kUboCap, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT);
+    }
     dcache_.clear();
     last_uoff_ = kNoOffset;
     last_ffoff_ = kNoOffset;
@@ -1998,6 +2006,10 @@ void VkNvRenderer::draw_internal(const NvSurface& s, const NvDrawState& st, cons
     const bool ufull = ubo_.used + ubytes > ubo_.size;
     if (vfull || ifull || ufull || dsets_used_ >= kMaxSets) {
         ++work_.ring_flushes;
+        // Demand of this frame in one context (the fill so far plus this draw), for reset_rings() of either context.
+        if (vfull) vtx_want_ = std::max(vtx_want_, vtx_.used + vbytes + sizeof(NvVertex));
+        if (ifull) idx_want_ = std::max(idx_want_, idx_.used + ibytes);
+        if (ufull) ubo_want_ = std::max(ubo_want_, ubo_.used + ubytes);
         if (!flush()) return;
         // The current context is idle now: a ring that filled up within a frame doubles (up to its cap).
         if (vfull && !grow_ring(vtx_, std::max(vtx_.size * 2, vbytes), kVtxCap, kVtxUsage)) return;
