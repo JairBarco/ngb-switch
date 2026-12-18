@@ -361,6 +361,18 @@ rc4 baseline: `RENDERER_STATS tex_bc=0`, textures at 255.9 of 256 MiB, `tex_evic
 - [ ] **Same picture.** By eye: no block artefacts or colour shifts on DXT textures (terrain, characters, HUD). If any
       show, rerun with `NGB_PGRAPH_BC=0` to confirm and report.
 
+## Render-thread phases (ADR 0041 item 3, console data owed)
+
+Every diag block has a `RENDER_PHASES flips=N per_flip ...` line: the render thread's busy time per flip and where it
+goes (`transform_ms`, `state_ms`, `tex_hash_ms`, `renderer_ms`; inside the draw path `draw_ms`, of which `tex_ms`,
+`pipe_ms`, `desc_ms`, `fence_ms`; the flip's `snap_ms`), the producer's `flip_wait_ms` and `full_wait_ms`, and `draws`,
+`submits`, `ring_flushes` and `vertex_kb` per flip. `scripts/diag-summary` prints the last block's line.
+
+- [ ] **Send the lines.** After 10 minutes of the first mission, the `RENDER_PHASES` lines of the last three blocks
+      decide the order of the renderer work (one submit per flip, persistent descriptors, vertex caching).
+- [ ] **No cost.** `NGB_PGRAPH_PHASES=0` (in `<root>/ngb-env.txt`) turns the clock reads off; the
+      `busy_ms` difference should be within noise.
+
 ## Async push-buffer parse, default on (PUSH-2, ADR 0041 amendment 1: post-ship check)
 
 rc4 baseline (sync): about 31 guest flips/s in the first mission, `flip_timeouts=581` in 835 s. rc5 parses async by
