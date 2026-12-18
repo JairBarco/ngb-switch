@@ -139,3 +139,69 @@ synthetic goldens as the oracle; every Kelvin stream runs on both paths in the V
   pipeline compiles, so the other hitches are untouched). The host exit now saves the cache (`HostFrames::finish()`),
   because `_Exit` skipped the final save and the last recipes were lost between runs.
 - Console: **not run** (unverified); the bounds are defaults to tune there.
+
+## Amendment 4: GFX-12, vertex programs on the GPU (design, 2026-12-18, standing policy; rc6 track)
+
+Labels as in ADR 0021: (H) host measurement, (E) estimate, (U) unverified.
+
+### Why now
+
+GFX-12's trigger ("a measured scene where the transform dominates") is met. With the async parse
+([ADR 0041](0041-path-to-stable-30-60-fps.md) amendment 2) the title draws its shadow-map pass. That raises
+vertex-program vertices from 701 to 3,962 per flip and VP instructions from 8.4k to 69k per flip, and the render
+thread's CPU transform from 0.22 to 1.70 ms per flip (H, M1; about +15 ms on the A57, E). rc5 therefore ships sync with
+blob shadows. Moving the vertex programs to the GPU is what lets async (and real shadows) back in.
+
+### Decision
+
+1. **A GPU interpreter of the NV2A program, not per-program SPIR-V.** Item 1's reason still holds: the console has no
+   runtime shader compiler (NXVK takes SPIR-V; glslang is not shipped). `src/pgraph/shaders/pgraph_vp.vert` is one
+   uber vertex shader. It runs the title's program words (up to 136 instructions x 4 words) from a UBO for each vertex,
+   with the same field decode, operation semantics and output rules as `gfx::vp_run`, which stays the reference:
+   - `mul0`; RCC clamping; EXP/LOG partial precision; LIT; ARL with floor and `a0` indexing (out of range reads 0);
+   - paired MAC/ILU writes (a paired ILU writes R1); R12 reads back oPos;
+   - constant writes skipped and counted; FINAL or the end of program memory stops.
+   The program is uniform across a draw, so there is no divergence: the cost is ALU only.
+   Per-program SPIR-V emission (a small direct SPIR-V writer, no compiler) is a later step **only if** the console's
+   `gpu_ms` shows the interpreter matters.
+2. **Inputs reuse item 1's raw-attribute path.** `Kelvin::ff_gpu_prepare` already copies the guest's attribute bytes
+   (every decoded type) into the vertex ring and builds the per-draw layout. The VP shader shares the FF shader's fetch
+   code (one GLSL include), so v0-v15 come from the same storage buffer. No 116-byte transformed vertex is built or
+   uploaded.
+3. **State.** A new `gfx::NvVpDraw`, beside `NvFfDraw`, carries:
+   - the program words and start slot, keyed by a 64-bit hash of the loaded program;
+   - the 192 constants with a generation, set by a Kelvin dirty bit like the combiner's (#195).
+   Both go in dynamic UBO slices of the submit context and are written only when the hash or generation changes. The
+   screen-space-to-clip epilogue, the fog factor and the oD/oT varyings match `Kelvin::transform`'s VP branch, so the
+   fragment pipelines are unchanged. The pipeline key gets one more vertex-shader variant (VP vs FF vs pre-transformed).
+4. **Routing.** Kelvin calls a new `NvRenderer::draw_vp()` when all of these hold:
+   - `exec_mode_ == 2` and `r_->gpu_vp()`;
+   - the attributes decode in place (the `ff_gpu_prepare` rules);
+   - it is not immediate mode and not a traced draw;
+   - not two-sided lighting: back colours are chosen per triangle on the CPU, as for FF, so these stay on the CPU.
+   Everything else stays on the CPU path, which also remains the CPU reference renderer.
+5. **Switches.** `NGB_PGRAPH_GPU_VP=0|1` and `VkNvRenderer::set_gpu_vp()`. Default **off** until the gates pass, then
+   on in a one-line PR.
+
+### Gates
+
+- Synthetic: every MAC and ILU op, swizzles, negation, write masks, ARL-indexed constants, paired writes, R12, FINAL
+  placement, and a skinned and a lit program. Each runs as a Kelvin stream on the GPU-VP path against the CPU
+  transform goldens: max channel delta ≤ 1, as item 1's gate.
+- Host: the GPU-vs-CPU-reference image diff (#189) over the gameplay script and the shadow scene, sync and async.
+  Deterministic capture is reproducible run to run with GPU VP on, and equal to the CPU path for frames without VP
+  draws. VP frames are compared by the image diff, not bit-exact, since GPU float arithmetic is not the CPU's.
+- Cost: `RENDER_PHASES transform_ms` for VP draws drops to the attribute copy (target ≤ 0.1 ms/flip on the host in the
+  async shadow window); `gpu_ms` rises by ≤ 0.3 ms (E).
+
+### Plan and estimate
+
+Three PRs, about 2 agent-days (E):
+- (A) the shader, `NvVpDraw` and synthetic goldens behind the default-off switch;
+- (B) Kelvin routing, the constant dirty bit, and the host gates in sync and async;
+- (C) the default on, after which async is reconsidered for the game NRO default (ADR 0041).
+
+Gain (E):
+- host render thread −0.2 ms/flip in sync and −1.6 ms/flip in async;
+- A57 about −2 ms (sync) and −15 ms (async shadow pass) per flip, for about +0.1-0.3 ms of GPU;
+- less vertex-ring traffic (raw attributes instead of transformed vertices; `vertex_mb` −30-50 %).
