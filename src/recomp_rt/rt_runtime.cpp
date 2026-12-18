@@ -573,6 +573,17 @@ uint64_t ngb_rt_console_alias = 0, ngb_rt_console_stray = 0;
 
 uint8_t* ngb_rt_console_kernel_image() { return g_console_kimage; }
 
+// NGB_CS_VERIFY=1 builds (ADR 0041 R5): a callee changed a callee-saved register whose reload after the call is
+// trimmed by default. Counted and logged once per value pair; the reload still happens in this build.
+uint64_t ngb_rt_cs_violations = 0;
+void ngb_cs_violation(uint32_t had, uint32_t got) {
+    ++ngb_rt_cs_violations;
+    char msg[128];
+    std::snprintf(msg, sizeof msg, "callee-saved register changed across a direct call: %s -> %s (violations %llu)",
+                  hex32(had).c_str(), hex32(got).c_str(), (unsigned long long)ngb_rt_cs_violations);
+    ngb_rt_log_once("cs-reload", had ^ got, msg);
+}
+
 // NGB_ELIDE_VERIFY=1 builds (ADR 0041 R3b): a register-based range check chose a different host address than the
 // full check would have. Never expected (the fast path is exact by construction); stop with the site's operands.
 void ngb_elide_fail(uint32_t reg, uint32_t disp) {

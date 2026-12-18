@@ -1,6 +1,10 @@
 # ADR 0041: Path to stable 30/60 fps
 
 - Status: Accepted (2026-12-18, standing policy)
+- Progress (recomp items, host only): R1 #187, R2 #190, R3b #192 (opt-in), R4 #194 (turns R3b on), R6 #198 on by
+  default; R5 lands opt-in (`NGB_CS_TRIM`, a verify run found an ABI-breaking callee). R1-R6 as shipped: 10.18 →
+  9.72 M A64 instructions per gameplay frame (−4.5 %), far below the estimates; numbers in
+  [FRAME_BUDGET.md](../perf/FRAME_BUDGET.md#adr-0041-recomp-items-r1-r6-host-2026-12-18). Console A/B owed.
 - Date: 2026-12-18
 - Deciders: founder ("whatever it takes" for a stable 30-60 fps on a stock-clock console; accepts under the standing
   policy); proposed by the orchestrator from three reviews (`perf-engineer`, `recomp-engineer`, `gpu-renderer-engineer`)
