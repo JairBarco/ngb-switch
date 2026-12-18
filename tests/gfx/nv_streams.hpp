@@ -997,10 +997,45 @@ inline Stream scene_dxt() {
     return s;
 }
 
+// DXT mip levels with a side below 4 (2x2 and 1x1 take a whole block each): an 8x8 four-level chain per format, drawn
+// minified onto levels 2 and 3 (nearest mipmap), so a decoder or an RGBA upload that mis-sizes those levels shows.
+inline Stream scene_dxt_small_mips() {
+    Stream s;
+    s.name = "nv_dxt_small_mips";
+    surface_setup(s, 0x0);
+    clear(s, 0xFF203040u, 0, 0, kW - 1, kH - 1, 0xF0);
+    ff_identity(s);
+    std::uint32_t x = 0x13579BDFu;
+    auto rnd = [&] { x ^= x << 13; x ^= x >> 17; x ^= x << 5; return x; };
+    s.op(0x0184, 0x2000);
+    s.op(0x1E70, 1);
+    combiner_final(s, 0x08, 0x18u << 8);
+    s.op(0x019C, 0x3000);
+    attr_formats(s, 4, false, 4, 32);
+    const unsigned fmts[3] = {0x0C, 0x0E, 0x0F};
+    for (int k = 0; k < 3; ++k) {
+        const unsigned bb = fmts[k] == 0x0C ? 8 : 16;
+        const std::uint32_t at = 0x8000 + 0x400 * static_cast<std::uint32_t>(k);
+        for (unsigned i = 0; i < 7 * bb; i += 4) s.ram.put32(at + i, rnd());   // 4 + 1 + 1 + 1 blocks
+        s.op(0x1B00, at);
+        s.op(0x1B04, 1u | 2u << 4 | fmts[k] << 8 | 4u << 16 | 3u << 20 | 3u << 24);   // 8x8, 4 levels
+        s.op(0x1B08, 0x00030303);
+        s.op(0x1B0C, 1u << 30);
+        s.op(0x1B14, 0x01030000);   // nearest-mipmap-nearest
+        const float x0 = 4.0f + 20.0f * static_cast<float>(k);
+        tex_quad(s, x0, 4, x0 + 2, 6, 1, 1, 0x1000 + 0x100 * static_cast<std::uint32_t>(k));    // 2 px: level 2
+        tex_quad(s, x0 + 8, 4, x0 + 9, 5, 1, 1, 0x1800 + 0x100 * static_cast<std::uint32_t>(k)); // 1 px: level 3
+        s.op(0x1B14, 0x01010000);   // level 0 for the base image too
+        tex_quad(s, x0, 12, x0 + 16, 28, 1, 1, 0x2000 + 0x100 * static_cast<std::uint32_t>(k));
+    }
+    s.op(0x012C, 0);
+    return s;
+}
+
 inline std::vector<Stream> all_scenes() {
     return {scene_clear(), scene_triangle(), scene_textured_quad(), scene_depth_stencil(), scene_cull_alpha(),
             scene_near_clip(), scene_palette(), scene_ff_fog_texgen(), scene_mip_yuv(), scene_lod_bias(), scene_rtt(), scene_ff_light(),
-            scene_ff_gpu_light(), scene_ff_gpu_texgen(), scene_dxt(), scene_two_sided(), scene_window_clip()};
+            scene_ff_gpu_light(), scene_ff_gpu_texgen(), scene_dxt(), scene_dxt_small_mips(), scene_two_sided(), scene_window_clip()};
 }
 
 // ADR 0028 option 4: random register-combiner configurations (1-8 stages, mux, dot products, every final-combiner

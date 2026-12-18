@@ -240,7 +240,10 @@ public:
     std::uint64_t texture_retired_bytes() const { return graveyard_bytes_; }
     // Device memory the renderer allocated (all heaps) and whether DXT is kept compressed.
     std::uint64_t device_bytes() const { return dev_bytes_; }
-    bool texture_bc() const override { return bc_ok_ && ok_; }
+    bool texture_bc() const override { return bc_ok_ && bc_allowed_ && ok_; }
+    // Decode DXT on the CPU and upload RGBA instead of sampling BC1-3 (the path a device without BC takes; NGB_PGRAPH_NO_BC=1
+    // sets it at open, for A/B runs on the host and the console).
+    void set_bc_allowed(bool on) { bc_allowed_ = on; }
     // Why DXT is (or is not) sampled as BC1-3: "bc=1" or "bc=0 reason=..." (set by open/open_shared).
     const std::string& bc_status() const { return bc_status_; }
     const WorkCounters& work() const { return work_; }
@@ -391,7 +394,7 @@ private:
     std::vector<Dead> graveyard_;   // evicted textures waiting for their last batch
     std::uint64_t completed_ = 0;   // every submit up to this count has completed
     std::uint64_t tex_budget_ = 256ull << 20, tex_bytes_ = 0, dev_bytes_ = 0, graveyard_bytes_ = 0;
-    bool bc_ok_ = false, bc_feature_ = false;
+    bool bc_ok_ = false, bc_feature_ = false, bc_allowed_ = true;
     Img* rt_source(const gfx::NvRtSource& rt);
     std::uint64_t rt_samples_ = 0;
     WorkCounters work_;
