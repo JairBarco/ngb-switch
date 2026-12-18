@@ -25,7 +25,7 @@ from dataclasses import dataclass, field
 from typing import Callable, Dict, List, Optional
 
 from . import (__version__, annotations, devirt, doctor, fetch, hooksplit, icon as icon_mod, splash as splash_mod, inputs, known_hashes, mmioclassify, mmiosites,
-               package, paths, regpromote, smoke as smoke_mod, switchbuild, toolkit, version as version_mod, xbe, xiso)
+               package, paths, regpromote, backedge, smoke as smoke_mod, switchbuild, toolkit, version as version_mod, xbe, xiso)
 
 STATE_FILE = "state.json"
 LOCK_FILE = ".ngb-build.lock"
@@ -675,7 +675,7 @@ def _regpromote_mmio_sync_all(ctx) -> bool:
 def fp_promote(ctx):
     return {**fp_chain(ctx), "apply": ctx.state["stages"].get("apply-annotations", {}).get("fingerprint"),
             "devirt": ctx.state["stages"].get("devirtualise", {}).get("fingerprint"),
-            "version": regpromote.VERSION, "mode": _regpromote_mode(ctx),
+            "version": regpromote.VERSION, "backedge": backedge.VERSION, "mode": _regpromote_mode(ctx),
             "mmio_sync_all": _regpromote_mmio_sync_all(ctx)}
 
 
@@ -683,16 +683,20 @@ def run_promote(ctx):
     gen = (ctx.outputs("devirtualise").get("gen") or ctx.outputs("apply-annotations").get("gen")
            or ctx.path("gen"))
     mode = _regpromote_mode(ctx)
+    out = ctx.path("gen-promoted")
     if mode == "off":
         ctx.log("  register promotion off (NGB_REGPROMOTE=off): switch-build compiles the lift as split")
-        return {"gen": gen, "mode": mode}
-    out = ctx.path("gen-promoted")
+        if os.path.isdir(out):
+            shutil.rmtree(out)
+        # Loop back edges are marked in every build (ADR 0041 R2): the copy keeps the lift itself unedited.
+        return dict(backedge.apply_dir(gen, out, lambda m: ctx.log("  " + m)), gen=out, mode=mode)
     opts = regpromote.Options(xmm=mode in ("on", "all"), mmx=mode in ("on", "all"), x87=mode == "all",
                               mmio_sync_all=_regpromote_mmio_sync_all(ctx))
     if os.path.isdir(out):
         shutil.rmtree(out)
     try:
         d = regpromote.apply(gen, out, opts, lambda m: ctx.log("  " + m))
+        d.update(backedge.apply_dir(out, out, lambda m: ctx.log("  " + m)))
     except (regpromote.RegPromoteError, OSError) as e:
         raise StageFailed(str(e))
     return dict(d, gen=out, mode=mode)
@@ -829,7 +833,8 @@ STAGES: List[Stage] = [
           run_apply, fp_apply),
     Stage("devirtualise", "8a", "guarded direct arms for recorded indirect-call targets, gen/ into gen-devirt/ "
           "(NGB_ICALL_SITES, NGB_DEVIRT, ADR 0030 item d)", run_devirt, fp_devirt),
-    Stage("promote-registers", "8b", "register promotion of gen/ into gen-promoted/ (NGB_REGPROMOTE, ADR 0030)",
+    Stage("promote-registers", "8b", "register promotion and loop back-edge barriers of gen/ into gen-promoted/ "
+          "(NGB_REGPROMOTE, ADR 0030; ADR 0041 R2)",
           run_promote, fp_promote),
     Stage("switch-build", "10", "devkitA64 build to build/ngb-switch.nro (devkitPro, wrapper or Docker)",
           run_switch, fp_switch),
