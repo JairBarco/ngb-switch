@@ -92,6 +92,8 @@ namespace ngb::overlay {
     X(StatusEnhancedLocked, "Enhanced is locked until the frame-time readout proves headroom", "Mejorado se bloquea hasta que el medidor demuestre margen") \
     X(FrameHud, "Frame-time readout", "Medidor de tiempo de cuadro") \
     X(HudAvg, "avg", "prom") \
+    X(HudGame, "game", "juego") \
+    X(HudDisplay, "display", "pantalla") \
     X(HudBudget, "budget", "límite") \
     X(HudOver, "! OVER BUDGET", "! SOBRE EL LÍMITE") \
     X(HudSpikes, "! SPIKES", "! PICOS") \

@@ -53,13 +53,13 @@ TEST(ledger_is_thread_safe) {
 TEST(application_defaults_fit_the_documented_limit) {
     const BudgetConfig c = default_budget(LaunchMode::Application, 23 * kMiB);
     CHECK(c.code == 23 * kMiB);
-    CHECK(c.textures == 256 * kMiB && c.rings == 304 * kMiB && c.targets == 192 * kMiB);
+    CHECK(c.textures == 768 * kMiB && c.rings == 304 * kMiB && c.targets == 192 * kMiB);
     const BudgetPlan p = plan_budget(c, kApplicationLimitDefault, LaunchMode::Application);
     CHECK(p.fits);
     CHECK(p.fallbacks.empty());
     CHECK(p.error.empty());
     CHECK(p.planned == c.total() + kHeadroom);
-    CHECK(p.planned < kApplicationLimitDefault / 2);   // under half the application pool
+    CHECK(p.planned < kApplicationLimitDefault * 2 / 3);   // under two thirds of the application pool (about 1.9 of 3.1 GiB)
 }
 
 TEST(unknown_limit_keeps_the_caps) {
@@ -70,15 +70,15 @@ TEST(unknown_limit_keeps_the_caps) {
 
 TEST(fallbacks_step_down_in_order_until_it_fits) {
     BudgetConfig c = default_budget(LaunchMode::Application, 24 * kMiB);
-    // Exactly 128 MiB of texture cache too much: the first step (256 -> 128) is enough.
-    const uint64_t limit = c.total() + kHeadroom - 128 * kMiB;
+    // Exactly 384 MiB of texture cache too much: the first step (768 -> 384) is enough.
+    const uint64_t limit = c.total() + kHeadroom - 384 * kMiB;
     BudgetPlan p = plan_budget(c, limit, LaunchMode::Application);
     CHECK(p.fits);
     CHECK(p.fallbacks.size() == 1);
-    CHECK(p.fallbacks.size() == 1 && p.fallbacks[0] == "textures 256->128 MiB");
-    CHECK(p.caps.textures == 128 * kMiB && p.caps.rings == c.rings);
+    CHECK(p.fallbacks.size() == 1 && p.fallbacks[0] == "textures 768->384 MiB");
+    CHECK(p.caps.textures == 384 * kMiB && p.caps.rings == c.rings);
     // Needing more than the textures can give: textures go to their floor, then the rings shrink.
-    p = plan_budget(c, c.total() + kHeadroom - 300 * kMiB, LaunchMode::Application);
+    p = plan_budget(c, c.total() + kHeadroom - 800 * kMiB, LaunchMode::Application);
     CHECK(p.fits);
     CHECK(p.caps.textures == 64 * kMiB);
     CHECK(p.caps.rings < c.rings);

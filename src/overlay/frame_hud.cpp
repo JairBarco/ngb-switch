@@ -65,12 +65,14 @@ double FrameHud::percentile(double p, std::size_t n) const {
 HudVerdict FrameHud::verdict(double budget) const {
     if (ring_.size() < kMeanWindow) return HudVerdict::NoData;
     if (mean(kMeanWindow) > budget * 1.05) return HudVerdict::Over;
+    if (game_fps_ >= 0 && (game_fps_ <= 0 || 1000.0 / game_fps_ > budget * 1.05)) return HudVerdict::Over;
     if (percentile(99, kSpikeWindow) > budget * 2.0) return HudVerdict::Spikes;
     return HudVerdict::Ok;
 }
 
 bool FrameHud::headroom_proven(double budget) const {
     if (ring_.size() < kWindow) return false;
+    if (game_fps_ >= 0 && (game_fps_ <= 0 || 1000.0 / game_fps_ > budget * 1.03)) return false;
     std::vector<double> work;
     for (std::size_t i = 0; i < ring_.size(); ++i) {
         if (at(i).work_ms <= 0) return false;
@@ -99,7 +101,8 @@ void FrameHud::draw(DrawList& dl, int W, int H, Lang lang, bool hc, double budge
     // A fourth line with the CPU and GPU work, only once the presenter measures them (ADR 0031).
     const double cpu = ring_.empty() ? -1 : mean_cpu(kMeanWindow), gpu = ring_.empty() ? -1 : mean_gpu(kMeanWindow);
     const bool work_line = cpu >= 0 || gpu >= 0;
-    const int ph = pad * 3 + ch * (work_line ? 4 : 3) + graph_h;
+    const bool game_line = game_fps_ >= 0;
+    const int ph = pad * 3 + ch * (3 + (work_line ? 1 : 0) + (game_line ? 1 : 0)) + graph_h;
     const int x = std::max(0, W - pw - 8 * S), y = 8 * S;
     const Color panel = hc ? rgba(0, 0, 0, 255) : rgba(10, 12, 18, 215);
     const Color text = hc ? rgba(255, 255, 255) : rgba(235, 238, 245);
@@ -113,7 +116,15 @@ void FrameHud::draw(DrawList& dl, int W, int H, Lang lang, bool hc, double budge
         return;
     }
     const double avg = mean(kMeanWindow);
-    dl.text(tx, ty, S, text, fit_text(std::string(tr(lang, Str::HudAvg)) + " " + f1(avg) + " ms  " + f1(avg > 0 ? 1000.0 / avg : 0) + " fps", cols));
+    if (game_line) {
+        // The game's rate first: that is what the player feels. The display line below is the presenter's pacing.
+        dl.text(tx, ty, S, text, fit_text(std::string(tr(lang, Str::HudGame)) + " " + f1(game_fps_) + " fps  " +
+                                              (game_fps_ > 0 ? f1(1000.0 / game_fps_) : std::string("-")) + " ms", cols));
+        ty += ch;
+    }
+    dl.text(tx, ty, S, game_line ? dim : text,
+            fit_text(std::string(tr(lang, game_line ? Str::HudDisplay : Str::HudAvg)) + " " + f1(avg) + " ms  " +
+                         f1(avg > 0 ? 1000.0 / avg : 0) + " fps", cols));
     ty += ch;
     dl.text(tx, ty, S, dim, fit_text("P95 " + f1(percentile(95, kSpikeWindow)) + "  P99 " + f1(percentile(99, kSpikeWindow)) + "  " +
                                          tr(lang, Str::HudBudget) + " " + f1(budget), cols));

@@ -59,6 +59,9 @@ TEST(flip_waits_for_the_render_thread) {
     tap.stop();
     CHECK_EQ(tap.counters().flip_waits, 1u);
     CHECK_EQ(tap.counters().flip_timeouts, 0u);
+    // The wait is timed: the consumer's 5 ms "render" of the flip is time the producer spent blocked.
+    CHECK(tap.counters().flip_wait_us >= 4000u);
+    CHECK(tap.counters().flip_wait_us < 1000000u);
 }
 
 namespace {

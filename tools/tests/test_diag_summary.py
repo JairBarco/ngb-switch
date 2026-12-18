@@ -60,6 +60,33 @@ class DiagSummary(unittest.TestCase):
         r = ds.parse("x", GOOD)
         self.assertEqual(r.frames[("Balanced", "docked")]["n"], "2000")
 
+    def test_game_fps_lines_and_tick_timeline(self):
+        text = GOOD.replace("EXIT rc=0", (
+            "GUEST_FPS windows=6 mean_fps=35.7 b<10=2 b<20=0 b<30=1 b<45=0 b<55=0 b>=55=3 idle=1 worst=t31:5.0,t61:24.0\n"
+            "WAITS flip_wait_ms=900 flip_waits=50 flip_timeouts=3 full_wait_ms=10 full_waits=2 vblank_waited_ms=5 reanchors=7 "
+            "guest_vblanks=99\n"
+            "NGB_HELLO GUEST_STATS guest_fps=24.0 guest_frame_ms=41.7 flips=240 flip_wait_ms=120 full_wait_ms=0 "
+            "vblank_waited_ms=0 reanchors=118 cpu_pct_guest=99 cpu_pct_render=60 cpu_pct_presenter=12\n"
+            "NGB_HELLO GUEST_STATS guest_fps=5.0 guest_frame_ms=200.0 flips=50 flip_wait_ms=500 full_wait_ms=0 "
+            "vblank_waited_ms=0 reanchors=40 cpu_pct_guest=70 cpu_pct_render=99 cpu_pct_presenter=12\n"
+            "EXIT rc=0"))
+        out = ds.render(ds.parse("diag-002.txt", text))
+        self.assertIn("game fps (10 s windows): windows=6 mean_fps=35.7", out)
+        self.assertIn("min 5.0 mean 14.5 fps", out)
+        self.assertIn("flip_wait 500 ms", out)
+        self.assertIn("cpu% guest/render/presenter 70/99/12", out)
+        self.assertIn("guest waits (cumulative): flip_wait_ms=900", out)
+        # Older logs: the timeline comes from boot-ui.log TICK lines (one a second), the last boot only.
+        ticks = ["STAGE Start t=0 old boot", "TICK t=1000 guest flips 5", "STAGE Start t=0 new boot"]
+        f = 0
+        for sec in range(1, 32):
+            f += 60 if sec <= 20 else 5
+            ticks.append("TICK t=%d guest flips %d" % (sec * 1000, f))
+        out = ds.render(ds.parse("boot-ui.log", "\n".join(ticks)))
+        self.assertIn("from TICK lines): windows=3 ", out)
+        self.assertIn("b<10=1 ", out)
+        self.assertIn("worst=t21:5.0,t11:54.5,t1:60.0", out)
+
     def test_crash_line_fields(self):
         out = ds.render(ds.parse("diag-002.txt", CRASH))
         self.assertIn("CRASH: data abort", out)

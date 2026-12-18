@@ -334,6 +334,11 @@ std::string HostFrames::summary() const {
     std::snprintf(t, sizeof t, "\npgraph: render_thread_ms transform=%.1f state=%.1f renderer=%.1f vertices=%llu",
                   k.transform_ns / 1e6, k.state_ns / 1e6, k.renderer_ns / 1e6, (unsigned long long)k.vertices);
     out += t;
+    // Where the producer (guest thread in sync mode, pusher thread in async) waited for the render thread.
+    std::snprintf(t, sizeof t, "\npgraph: waits flip_waits=%llu flip_wait_ms=%.1f full_waits=%llu full_wait_ms=%.1f busy_ms=%.1f busy_cpu_ms=%.1f",
+                  (unsigned long long)c.flip_waits, c.flip_wait_us / 1e3, (unsigned long long)c.full_waits, c.full_wait_us / 1e3,
+                  c.busy_us / 1e3, c.busy_cpu_us / 1e3);
+    out += t;
     std::snprintf(t, sizeof t, "\npgraph: tex_hash bytes=%llu calls=%llu dup_bytes=%llu ms=%.1f flips=%llu",
                   (unsigned long long)k.tex_hash_bytes, (unsigned long long)k.tex_hash_calls,
                   (unsigned long long)k.tex_hash_dup_bytes, k.tex_hash_ns / 1e6, (unsigned long long)k.flips);

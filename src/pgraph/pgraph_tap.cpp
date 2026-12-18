@@ -90,6 +90,7 @@ void PgraphTap::wait_flip(std::uint64_t h, const std::atomic<bool>* cancel) {
         if (++spins < 32) std::this_thread::yield();
         else std::this_thread::sleep_for(std::chrono::microseconds(100));
     }
+    flip_wait_us_.fetch_add(static_cast<std::uint64_t>(now_us() - t0), std::memory_order_relaxed);
 }
 
 bool PgraphTap::reserve(std::size_t n, const std::atomic<bool>& cancel) {
@@ -187,6 +188,7 @@ PgraphTap::Counters PgraphTap::counters() const {
     c.dropped = dropped_.load(std::memory_order_relaxed);
     c.flip_waits = flip_waits_.load(std::memory_order_relaxed);
     c.flip_timeouts = flip_timeouts_.load(std::memory_order_relaxed);
+    c.flip_wait_us = flip_wait_us_.load(std::memory_order_relaxed);
     c.full_waits = full_waits_.load(std::memory_order_relaxed);
     c.full_wait_us = full_wait_us_.load(std::memory_order_relaxed);
     c.batches = batches_.load(std::memory_order_relaxed);
