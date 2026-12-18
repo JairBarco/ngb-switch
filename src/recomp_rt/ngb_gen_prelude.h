@@ -694,6 +694,25 @@ void ngb_rt_icall_record(uint32_t site, uint32_t tag, uint32_t target);
 #define NGB_DV_TARM(t, va, fn) if ((t) == (va)) { NGB_PERF_INC(dv_tail_hits); RECOMP_ABI_CALL((va), fn); } else
 #define NGB_DV_ITAIL(t) do { NGB_PERF_INC(itail_generic); RECOMP_ITAIL(t); } while (0)
 
+/* Callee-saved reloads after direct calls (ADR 0041 R5, NGB_CS_TRIM, default 0, see below). tools/ngbtool/csreload.py marks the
+ * reload of ebx, esi and edi right after a direct x86 call to a lifted function that keeps the ABI as
+ * NGB_CS_RELOAD(local, block): by the ABI the callee returns them unchanged and the local already equals the block, so
+ * the reload can be dropped (NGB_CS_TRIM=1). NGB_CS_TRIM=0 keeps the reload; NGB_CS_VERIFY=1 keeps it and reports every difference
+ * (ngb_cs_violation, rt_runtime.cpp), which the scripted-gameplay gate requires to be zero. */
+/* Default off: the verify run of the scripted gameplay found a direct callee, kept by the static rule, that
+ * changed a callee-saved register (0x00DB0071 -> 0x00000071), and the host gain was 0.2 % of instructions. */
+#ifndef NGB_CS_TRIM
+#define NGB_CS_TRIM 0
+#endif
+#if defined(NGB_CS_VERIFY) && NGB_CS_VERIFY
+void ngb_cs_violation(uint32_t had, uint32_t got);
+#define NGB_CS_RELOAD(l, g) do { if ((l) != (g)) ngb_cs_violation((l), (g)); (l) = (g); } while (0)
+#elif NGB_CS_TRIM
+#define NGB_CS_RELOAD(l, g) ((void)0)
+#else
+#define NGB_CS_RELOAD(l, g) ((l) = (g))
+#endif
+
 /* x87 precision control (ADR 0041 R6, NGB_X87_PC_HOIST, default 1). The lifter rounds every x87 arithmetic result
  * with RECOMP_FP_PC(x): read the control word, and at 24-bit precision (the Xbox's) round through
  * recomp_fp_round24, which first tests that |x| lies in float's normal range with two floating-point compares.
