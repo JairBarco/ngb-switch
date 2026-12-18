@@ -366,6 +366,9 @@ bool VkNvRenderer::init_common() {
     // into a sampled BC image are core 1.0 (every format with SAMPLED_IMAGE accepts vkCmdCopyBufferToImage). So it is
     // required only when the driver reports any TRANSFER bit for the format.
     bc_allowed_ = !std::getenv("NGB_PGRAPH_NO_BC");
+    // GFX-12 (ADR 0028 amendment 4): NGB_PGRAPH_GPU_VP=1 runs transform programs on the GPU, =0 on the CPU interpreter
+    // (host harness and console ngb-env.txt); unset keeps kDefaultGpuVp.
+    if (const char* e = std::getenv("NGB_PGRAPH_GPU_VP")) gpu_vp_ = e[0] != '0';
     bc_ok_ = bc_feature_;
     bc_status_ = bc_feature_ ? "bc=1" : "bc=0 reason=feature-off";
     for (VkFormat f : {VK_FORMAT_BC1_RGBA_UNORM_BLOCK, VK_FORMAT_BC2_UNORM_BLOCK, VK_FORMAT_BC3_UNORM_BLOCK}) {

@@ -183,6 +183,102 @@ TEST(draw_batch_is_capped) {
     CHECK_EQ(k.stats().draws, 0u);
 }
 
+namespace {
+// A renderer with the GPU vertex-program path (ADR 0028 amendment 4) that records what Kelvin hands it and draws the
+// rest on the CPU reference.
+struct VpSpy final : NvRenderer {
+    NvCpuRenderer cpu;
+    struct Call {
+        std::uint64_t hash, gen;
+        std::uint32_t start, c0x, vertices;
+        std::size_t indices;
+    };
+    std::vector<Call> calls;
+    int cpu_draws = 0;
+    bool gpu_vp() const override { return true; }
+    void draw_vp(const NvSurface&, const NvDrawState&, const NvVpDraw& d) override {
+        calls.push_back({d.program_hash, d.const_gen, d.state[0], d.state[kNvVpHeaderWords], d.vertices,
+                         d.idx ? d.idx->size() : 0});
+    }
+    void clear(const NvSurface& s, const IRect& r, const Vec4& c, unsigned m) override { cpu.clear(s, r, c, m); }
+    void clear_zs(const NvSurface& s, const IRect& r, bool d, float z, bool st, std::uint8_t v) override {
+        cpu.clear_zs(s, r, d, z, st, v);
+    }
+    void draw(const NvSurface& s, const NvDrawState& st, const std::vector<NvVertex>& t) override {
+        ++cpu_draws;
+        cpu.draw(s, st, t);
+    }
+    bool read(const NvSurface& s, Image* out) override { return cpu.read(s, out); }
+};
+void vp_triangle(ngbt_nv::Stream& s) {
+    s.op(0x17FC, 5);
+    const float pos[3][4] = {{4, 4, 0, 1}, {60, 12, 0, 1}, {20, 44, 0, 1}};
+    for (const auto& p : pos) {
+        for (float f : p) s.opf(0x1818, f);
+        s.op(0x1818, 0xFF80C040u);
+    }
+    s.op(0x17FC, 0);
+}
+}  // namespace
+
+TEST(vp_gpu_routing_and_dirty_bits) {
+    ngbt_nv::Stream s;
+    ngbt_nv::surface_setup(s, 0);
+    ngbt_nv::vp_passthrough(s, false);
+    ngbt_nv::combiner_final(s, 0x04, 0x14u << 8);
+    ngbt_nv::attr_formats(s, 4, true, 0, 20);
+    ngbt_nv::vp::constant(s, 0, 2.0f, 0, 0, 0);
+    vp_triangle(s);                                   // 0: inline array on the GPU path
+    vp_triangle(s);                                   // 1: nothing changed: same hash and generation
+    ngbt_nv::vp::constant(s, 0, 3.0f, 0, 0, 0);
+    vp_triangle(s);                                   // 2: a constant changed: new generation, same program
+    ngbt_nv::vp_passthrough(s, false);                // same words loaded again: same hash
+    vp_triangle(s);                                   // 3
+    ngbt_nv::vp_passthrough(s, true);                 // another program
+    ngbt_nv::attr_formats(s, 4, true, 0, 20);
+    vp_triangle(s);                                   // 4: new hash
+    s.opf(0x0680, 1.0f);                              // composite row 0 is constant 0
+    vp_triangle(s);                                   // 5: new generation, constant 0 now 1.0
+    // Stay on the CPU interpreter: two-sided lighting, immediate mode.
+    s.op(0x17C4, 1);
+    vp_triangle(s);
+    s.op(0x17C4, 0);
+    s.op(0x17FC, 5);
+    for (int v = 0; v < 3; ++v) {
+        s.op(0x1A00 + 3 * 16 + 12, 0xFFFFFFFFu);      // (unused) colour slot write first
+        s.opf(0x1518, 4.0f + 20 * v); s.opf(0x151C, 4.0f + 10 * v); s.opf(0x1520, 0); s.opf(0x1524, 1);
+    }
+    s.op(0x17FC, 0);
+    VpSpy r;
+    Kelvin k(r, &s.ram);
+    for (const auto& mp : s.m) k.method(0x97, mp.first, mp.second);
+    // Traced draws stay on the CPU too.
+    k.set_trace_draws(1);
+    k.set_log([](const std::string&) {});
+    const std::size_t from = s.m.size();
+    vp_triangle(s);
+    for (std::size_t i = from; i < s.m.size(); ++i) k.method(0x97, s.m[i].first, s.m[i].second);
+    CHECK_EQ(r.calls.size(), 6u);
+    CHECK_EQ(k.stats().draws_vp_gpu, 6u);
+    CHECK_EQ(k.stats().draws_vp, 9u);
+    CHECK_EQ(r.cpu_draws, 3);
+    if (r.calls.size() == 6) {
+        const auto& c = r.calls;
+        CHECK(c[0].hash != 0 && c[0].gen != 0);
+        CHECK(c[1].hash == c[0].hash && c[1].gen == c[0].gen);
+        CHECK(c[2].hash == c[0].hash && c[2].gen != c[1].gen);
+        CHECK(c[3].hash == c[0].hash && c[3].gen == c[2].gen);
+        CHECK(c[4].hash != c[0].hash && c[4].gen == c[2].gen);
+        CHECK(c[5].hash == c[4].hash && c[5].gen != c[4].gen);
+        float f0, f2, f5;
+        std::memcpy(&f0, &c[0].c0x, 4);
+        std::memcpy(&f2, &c[2].c0x, 4);
+        std::memcpy(&f5, &c[5].c0x, 4);
+        CHECK(f0 == 2.0f && f2 == 3.0f && f5 == 1.0f);
+        CHECK(c[0].vertices == 3 && c[0].indices == 3);
+    }
+}
+
 TEST(golden_streams_cpu_reference) {
     const bool bless = std::getenv("NGB_BLESS") != nullptr;
     for (ngbt_nv::Stream& s : ngbt_nv::all_scenes()) {
