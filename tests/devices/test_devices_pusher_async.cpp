@@ -15,6 +15,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <initializer_list>
+#include <string>
 #include <thread>
 #include <vector>
 
@@ -449,6 +450,7 @@ TEST(async_runaway_jump_loop_parks) {
     g.put();
     CHECK(g.n.wait_quiescent(5 * kSec));
     CHECK(g.n.stats().runaways == 1);
+    CHECK(g.n.watchdog_reason(3000) != nullptr && std::string(g.n.watchdog_reason(3000)) == "runaway");  // ADR 0041
     const uint64_t p0 = g.n.progress();
     std::this_thread::sleep_for(std::chrono::milliseconds(20));
     CHECK(g.n.progress() == p0);  // parked, not spinning
@@ -557,3 +559,58 @@ TEST(async_destructor_joins_the_pusher) {
 }
 
 
+
+TEST(async_fallback_to_sync_finishes_the_stream_without_a_guest_write) {
+    // ADR 0041 watchdog: fallback_to_sync() joins the pusher and parses what is left on the caller's thread, so a
+    // guest that only polls GET (no register write) still sees the stream finish. Counted; idempotent.
+    Rig g;
+    g.n.set_pusher(async_opts());
+    g.push({hdr(0, M_SET_OBJECT, 1), kHandleKelvin, hdr(0, M_DMA_SEMAPHORE, 1), kHandleSem,
+            hdr(0, M_SEMAPHORE_OFFSET, 1), 0x0});
+    for (uint32_t i = 1; i <= 60000; ++i) g.push({hdr(0, M_SEMAPHORE_RELEASE, 1), i});
+    g.put();
+    CHECK(g.n.watchdog_reason(0) == nullptr);   // healthy: no runaway, stall check off
+    g.n.fallback_to_sync();
+    CHECK(g.n.pusher_mode() == PusherMode::Sync && !g.n.async_mode());
+    CHECK(g.n.watchdog_reason(1) == nullptr);   // sync: never
+    CHECK(g.n.fallbacks() == 1);
+    CHECK(g.n.idle() && g.ram32(kSemPhys) == 60000);
+    g.n.fallback_to_sync();
+    CHECK(g.n.fallbacks() == 1);
+    // Later kicks parse synchronously.
+    g.push({hdr(0, M_SEMAPHORE_RELEASE, 1), 60001});
+    g.put();
+    CHECK(g.n.idle() && g.ram32(kSemPhys) == 60001);
+}
+
+TEST(dma_map_reads_ramin_without_the_lock_and_sees_rewrites) {
+    // ADR 0041: dma_map() reads DMA objects under the RAMIN sequence, not the device lock, in both modes. A rewrite
+    // of the object through PRAMIN is seen by the next call; racing rewrites never yield a torn object (TSan).
+    for (PusherMode m : {PusherMode::Sync, PusherMode::Async}) {
+        Rig g;
+        if (m == PusherMode::Async) g.n.set_pusher(async_opts());
+        const uint32_t inst = 0x3000;
+        g.dma(inst, 0x10000, 0xFFF);
+        CHECK(g.n.dma_map(inst, 0x10, 4) == g.ram.data() + 0x10010);
+        CHECK(g.n.dma_map(inst, 0x1000, 4) == nullptr);   // past the limit
+        g.dma(inst, 0x20000, 0x1FFF);
+        CHECK(g.n.dma_map(inst, 0x1000, 4) == g.ram.data() + 0x21000);
+        std::atomic<bool> stop{false}, torn{false};
+        std::atomic<uint64_t> reads{0};
+        std::thread reader([&] {
+            while (!stop.load(std::memory_order_relaxed)) {
+                uint8_t* p = g.n.dma_map(inst, 0, 4);
+                if (p != g.ram.data() + 0x20000 && p != g.ram.data() + 0x30000) torn.store(true);
+                reads.fetch_add(1, std::memory_order_relaxed);
+            }
+        });
+        for (int i = 0; i < 20000; ++i) {
+            // Base only (limit unchanged), so every consistent snapshot maps to one of the two bases.
+            g.w(kPramin + inst + 8, (i & 1) ? 0x30000u : 0x20000u);
+        }
+        stop.store(true);
+        reader.join();
+        CHECK(!torn.load() && reads.load() > 0);
+        CHECK(g.n.lock_stats().max_wait_ns <= g.n.lock_stats().wait_ns);
+    }
+}

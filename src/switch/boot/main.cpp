@@ -68,6 +68,7 @@
 #include "settings_bridge.hpp"
 #include "guest_rate.hpp"
 #include "thread_cores.hpp"
+#include "env_file.hpp"
 #include "xbox_pad_bridge.hpp"
 #if NGB_HAVE_PGRAPH_VK
 #include "vk_compositor.hpp"
@@ -551,6 +552,8 @@ int main(int argc, char** argv) {
     ngb_version_string(version, sizeof version);
     const std::string argv0 = argc > 0 ? argv[0] : "";
     const std::string root = platform::root_from_argv0(argv0.c_str());
+    // ADR 0041: NGB_* switches from <root>/ngb-env.txt before anything reads them (the console has no environment).
+    const platform::EnvFileResult env_file = platform::load_env_file(root + "/ngb-env.txt");
 
     {   // First run on a flat layout: settings.toml is optional on the card, so write the defaults when absent.
         struct stat sb;
@@ -584,6 +587,9 @@ int main(int argc, char** argv) {
         else if (!std::strcmp(n, "MEM_BUDGET_OVER")) diag_log.append("EVENT MEM_BUDGET_OVER " + d);
         else if (!std::strcmp(n, "GAME_FILES_BAD")) diag_log.append("EVENT GAME_FILES_BAD (see the boot screen)");
     };
+    if (env_file.found)   // keys only, never values
+        milestone("ENV_FILE", "applied=" + std::to_string(env_file.applied) + " skipped=" + std::to_string(env_file.skipped) +
+                                  (env_file.keys.empty() ? std::string() : " keys=" + env_file.keys));
     namespace ms = present::milestone;
     const int relaunches = boot::relaunch_count(argc, argv);
     ngb_boot_set_log_append(relaunches > 0);   // boot.log keeps the boot that asked for the relaunch
@@ -640,7 +646,8 @@ int main(int argc, char** argv) {
     pad.init();
     static platform::InputPump pump(
         pad_bridge, [](platform::SwitchPadState& s) { pad.poll(s); return pad.connected(); }, &now_ns);
-    // NV2A pusher thread (ADR 0033, only if NGB_PUSHER=async): the render core, priority 0x2C, one above the renderer.
+    // NV2A pusher thread (ADR 0033; the default since ADR 0041 amendment 1, NGB_PUSHER=sync turns it off): the render
+    // core, priority 0x2C, one above the renderer.
     ngb_boot_set_pusher_thread_hook([](void*) {
         pin_current_thread(platform::ThreadRole::Render);
         svcSetThreadPriority(CUR_THREAD_HANDLE, platform::kPusherThreadPriority);
@@ -1038,6 +1045,10 @@ int main(int argc, char** argv) {
         }
         char io[512] = {};
         diag_note(ngb_boot_io_summary(io, sizeof io) ? std::string("IO ") + io : std::string("IO not counted yet"));
+        {
+            char pl[384] = {};
+            if (ngb_boot_pusher_summary(pl, sizeof pl)) diag_note(std::string("PUSHER ") + pl);
+        }
         {
             char hb[320];
             std::snprintf(hb, sizeof hb,

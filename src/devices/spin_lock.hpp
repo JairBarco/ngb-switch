@@ -15,6 +15,15 @@
 
 namespace ngb::dev {
 
+// Contention counters (ADR 0041: the console's ticket-lock risk is a preempted holder or queued waiter). Relaxed atomics,
+// written only on the slow path, so the uncontended cost is unchanged. Readable at any time (racy totals).
+struct SpinLockStats {
+    uint64_t contended = 0;   // lock() calls that found another ticket being served
+    uint64_t sleeps = 0;      // nanosleeps after the bounded spin (a holder that did not release within 256 spins)
+    uint64_t wait_ns = 0;     // total time in the slow path
+    uint64_t max_wait_ns = 0; // longest single slow-path wait
+};
+
 class SpinLock {
 public:
     void lock() noexcept {
@@ -26,6 +35,14 @@ public:
     void unlock() noexcept {
         clear_owner();
         serving_.store(serving_.load(std::memory_order_relaxed) + 1, std::memory_order_release);
+    }
+    SpinLockStats stats() const noexcept {
+        SpinLockStats s;
+        s.contended = contended_.load(std::memory_order_relaxed);
+        s.sleeps = sleeps_.load(std::memory_order_relaxed);
+        s.wait_ns = wait_ns_.load(std::memory_order_relaxed);
+        s.max_wait_ns = max_wait_ns_.load(std::memory_order_relaxed);
+        return s;
     }
     bool held_by_me() const noexcept {
 #ifndef NDEBUG
@@ -43,15 +60,29 @@ private:
         __builtin_ia32_pause();
 #endif
     }
+    static uint64_t now_ns() noexcept {
+        timespec t{};
+        clock_gettime(CLOCK_MONOTONIC, &t);   // async-signal-safe (POSIX)
+        return uint64_t(t.tv_sec) * 1000000000ull + uint64_t(t.tv_nsec);
+    }
     void lock_slow(uint32_t my) noexcept {
+        const uint64_t t0 = now_ns();
+        uint64_t slept = 0;
         for (unsigned spins = 0; serving_.load(std::memory_order_acquire) != my; ++spins) {
             if (spins < 256) {
                 relax();
             } else {
                 timespec ts{0, 3000};  // 3 us
                 nanosleep(&ts, nullptr);
+                ++slept;
             }
         }
+        const uint64_t w = now_ns() - t0;
+        contended_.fetch_add(1, std::memory_order_relaxed);
+        if (slept) sleeps_.fetch_add(slept, std::memory_order_relaxed);
+        wait_ns_.fetch_add(w, std::memory_order_relaxed);
+        uint64_t m = max_wait_ns_.load(std::memory_order_relaxed);
+        while (w > m && !max_wait_ns_.compare_exchange_weak(m, w, std::memory_order_relaxed)) {}
     }
 #ifndef NDEBUG
     static const void* tag() noexcept {
@@ -66,6 +97,7 @@ private:
     void clear_owner() noexcept {}
 #endif
     std::atomic<uint32_t> next_{0}, serving_{0};
+    std::atomic<uint64_t> contended_{0}, sleeps_{0}, wait_ns_{0}, max_wait_ns_{0};
 };
 
 class SpinGuard {

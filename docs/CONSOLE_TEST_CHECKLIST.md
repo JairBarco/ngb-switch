@@ -370,5 +370,19 @@ goes (`transform_ms`, `state_ms`, `tex_hash_ms`, `renderer_ms`; inside the draw 
 
 - [ ] **Send the lines.** After 10 minutes of the first mission, the `RENDER_PHASES` lines of the last three blocks
       decide the order of the renderer work (one submit per flip, persistent descriptors, vertex caching).
-- [ ] **No cost.** `NGB_PGRAPH_PHASES=0` (in `<root>/ngb-env.txt` once PUSH-2 lands) turns the clock reads off; the
+- [ ] **No cost.** `NGB_PGRAPH_PHASES=0` (in `<root>/ngb-env.txt`) turns the clock reads off; the
       `busy_ms` difference should be within noise.
+
+## Async push-buffer parse, default on (PUSH-2, ADR 0041 amendment 1: post-ship check)
+
+rc4 baseline (sync): about 31 guest flips/s in the first mission, `flip_timeouts=581` in 835 s. rc5 parses async by
+default. **Fallback if anything looks wrong:** create `<root>/ngb-env.txt` with the one line `NGB_PUSHER=sync` (boot log
+`ENV_FILE applied=1 keys=NGB_PUSHER`, and `[boot] NV2A pusher` is absent); delete the file to return to async.
+
+- [ ] **Mode.** `boot.log` has `[boot] NV2A pusher: async`; every diag block has a `PUSHER mode=async fallbacks=0` line.
+- [ ] **No fallback.** No `PUSHER_FALLBACK` line in `boot.log`. If one shows, send its `reason=` and the last `PUSHER` line.
+- [ ] **Lock contention.** In `PUSHER`, `lock_max_us` stays below about 1000 and `lock_sleeps` grows slowly (a few per
+      second at most). Large values point at the ticket-lock preemption risk: report them.
+- [ ] **A/B (ADR 0041 section 3).** Same save, 5 minutes async, then 5 minutes with `NGB_PUSHER=sync`, in the river
+      scene and the rc4 t = 550-700 s scene. Pass: core-0 ms per frame at least 3 ms lower and `flip_wait` mean at least
+      50 % lower with async, no new hang or timeout. A fail goes back to sync by default in the next RC.

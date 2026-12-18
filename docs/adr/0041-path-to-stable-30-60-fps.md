@@ -119,3 +119,20 @@ headroom only and is not counted in any budget.
 - Bad: PGO (item 4) needs a new harness (arm64 Linux, devkitA64's GCC major) or a console profile path; until then it
   is the largest item without a date.
 - Every number here except (C) is an estimate until the console run above.
+
+## Amendment 1: async pusher default-on in rc5 (2026-12-18, orchestrator for the founder)
+
+Decision: rc5 ships with the async push-buffer parse **on by default** in the game NRO; section 3's console A/B becomes a
+post-ship check instead of the gate before the flip. Reason: the founder asked for rc5 to carry every fix ("whatever it
+takes"), item 1 is the largest core-0 saving on the plan, and the risks the gate was meant to catch now have host gates
+and a runtime way back:
+- Host gates (all required before merging the flip): the host A/B with vblank and flip counts within 1 % of sync, no
+  hang over the scripted gameplay and the t = 550-700 s mission window, the watchdog fallback exercised in a device test,
+  and `make -C src/devices tsan` clean.
+- Runtime fallback: a watchdog in `rt_boot` switches to the synchronous parse for the rest of the run on a runaway or
+  3 s without progress with work pending (`PUSHER_FALLBACK` in `boot.log`); the render thread reads DMA objects without
+  the device lock (the ticket-lock preemption risk); contention is counted in the `PUSHER` diag line.
+- One-line fallback for the founder: `NGB_PUSHER=sync` in `<root>/ngb-env.txt`.
+- The A/B of section 3 is still run on the console (CONSOLE_TEST_CHECKLIST, PUSH-2); a fail returns the default to sync
+  in the next RC. The host harness, tests, replays and CI keep sync as their default.
+
