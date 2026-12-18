@@ -25,12 +25,7 @@ bool Sampler::start() {
     if (running_.exchange(true)) return false;
     stop_ = false;
     t0_ns_ = steady_ns();
-    try {
-        th_ = std::thread([this] { run(); });
-    } catch (...) {
-        running_ = false;
-        return false;
-    }
+    th_ = std::thread([this] { run(); });   // the console build has exceptions off: a failure aborts like any thread
     return true;
 }
 
