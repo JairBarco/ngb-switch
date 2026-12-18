@@ -181,6 +181,9 @@ def report(**kw):
     return REPORT % d
 
 
+ON = "[boot] " + smoke.GAME_SPEED_ON   # ADR 0040: the line a lift with the game-speed names prints
+
+
 class SmokeJudgement(unittest.TestCase):
     def test_parse(self):
         r = smoke.parse_report(report())
@@ -188,7 +191,7 @@ class SmokeJudgement(unittest.TestCase):
                          ("time-limit", 120000, 3600, 7200, 12, 0))
 
     def test_pass(self):
-        res = smoke.evaluate(report(), "", 0, 120)
+        res = smoke.evaluate(report(), ON, 0, 120)
         self.assertTrue(res.ok, res.problems)
         self.assertEqual((res.faults, res.flips, res.vblanks), (0, 3600, 7200))
         self.assertIn("faults=0", res.evidence())
@@ -204,28 +207,40 @@ class SmokeJudgement(unittest.TestCase):
         self.assertFalse(res.ok)
 
     def test_icall_miss_counted(self):
-        res = smoke.evaluate(report(miss=2), "", 0, 120)
+        res = smoke.evaluate(report(miss=2), ON, 0, 120)
         self.assertFalse(res.ok)
         self.assertEqual(res.faults, 2)
 
     def test_thresholds(self):
-        self.assertFalse(smoke.evaluate(report(ms=60000), "", 0, 120).ok)                  # ended early
-        self.assertFalse(smoke.evaluate(report(vblanks=3000), "", 0, 120).ok)              # clock stalled
-        self.assertFalse(smoke.evaluate(report(flips=1000), "", 0, 120).ok)                 # not presenting
-        self.assertFalse(smoke.evaluate(report(files=0), "", 0, 120).ok)
-        self.assertFalse(smoke.evaluate(report().replace("end=time-limit", "end=deadlock"), "", 0, 120).ok)
-        self.assertTrue(smoke.evaluate(report(vblanks=6500, flips=2400), "", 0, 120).ok)    # at the limits
-        self.assertTrue(smoke.evaluate(report(ms=60000, vblanks=3600, flips=1200), "", 0, 60).ok)
+        self.assertFalse(smoke.evaluate(report(ms=60000), ON, 0, 120).ok)                  # ended early
+        self.assertFalse(smoke.evaluate(report(vblanks=3000), ON, 0, 120).ok)              # clock stalled
+        self.assertFalse(smoke.evaluate(report(flips=1000), ON, 0, 120).ok)                 # not presenting
+        self.assertFalse(smoke.evaluate(report(files=0), ON, 0, 120).ok)
+        self.assertFalse(smoke.evaluate(report().replace("end=time-limit", "end=deadlock"), ON, 0, 120).ok)
+        self.assertTrue(smoke.evaluate(report(vblanks=6500, flips=2400), ON, 0, 120).ok)    # at the limits
+        self.assertTrue(smoke.evaluate(report(ms=60000, vblanks=3600, flips=1200), ON, 0, 60).ok)
 
     def test_console_stray_access_is_a_failure(self):
         line = report().replace("guest_ms=120000", "guest_ms=120000 console_alias=5 console_stray=3")
-        res = smoke.evaluate(line, "", 0, 120)
+        res = smoke.evaluate(line, ON, 0, 120)
         self.assertFalse(res.ok)
         self.assertTrue(any("outside the window" in p for p in res.problems))
-        self.assertTrue(smoke.evaluate(line.replace("console_stray=3", "console_stray=0"), "", 0, 120).ok)
+        self.assertTrue(smoke.evaluate(line.replace("console_stray=3", "console_stray=0"), ON, 0, 120).ok)
+
+    def test_game_speed_off_is_a_failure(self):
+        # ADR 0040: a lift without the annotation set's game-speed names would run in slow motion on the console.
+        res = smoke.evaluate(report(), "", 0, 120)
+        self.assertFalse(res.ok)
+        self.assertEqual(res.game_speed, "off")
+        self.assertTrue(any("game-speed controller" in p for p in res.problems))
+        res = smoke.evaluate(report(), "[boot] " + smoke.GAME_SPEED_OFF + ", the annotation set does not name them", 0, 120)
+        self.assertFalse(res.ok)
+        self.assertTrue(any("says it is off" in p for p in res.problems))
+        res = smoke.evaluate(report(), ON, 0, 120)
+        self.assertTrue(res.ok and res.game_speed == "on" and res.to_json()["game_speed"] == "on")
 
     def test_no_report(self):
-        res = smoke.evaluate("", "", 0, 120)
+        res = smoke.evaluate("", ON, 0, 120)
         self.assertFalse(res.ok)
 
 
@@ -239,7 +254,7 @@ class SmokeRun(test_install.Install):
         self.assertEqual(code, 0, text)
         self.work = os.path.join(self.tmp, "work")
 
-    def run_smoke(self, stdout, rc=0, stderr="", env=None, memory="console"):
+    def run_smoke(self, stdout, rc=0, stderr=ON, env=None, memory="console"):
         built = []
         say = io.StringIO()
 
@@ -280,6 +295,10 @@ class SmokeRun(test_install.Install):
         self.assertTrue(m["ok"])
         self.assertEqual(m["faults"], 0)
         self.assertIn("smoke PASS", text)
+        self.assertEqual(self.manifest()["provenance"]["game_speed"], "on")   # ADR 0040, read by deliver-package
+        code, text, _ = self.run_smoke(report(), stderr="")                    # a lift without the names
+        self.assertEqual(code, 1, text)
+        self.assertEqual(self.manifest()["provenance"]["game_speed"], "off")
 
     def snapshot(self):
         import hashlib
