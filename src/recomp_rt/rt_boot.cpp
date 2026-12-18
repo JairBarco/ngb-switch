@@ -19,6 +19,7 @@
 #include <fstream>
 #include <iterator>
 #include <memory>
+#include <thread>
 
 #include "exports.hpp"
 #include "guest_space.hpp"
@@ -49,6 +50,9 @@ extern "C" const char ngb_zpack_reader_marker[] = "NGB-ZPACK-READER v2";
 #endif
 
 extern "C" volatile uint64_t g_icall_count;  // rt_runtime.cpp: indirect calls made by lifted code
+
+// ADR 0041: why the watchdog switched the pusher back to sync (a string literal), nullptr while it has not.
+static std::atomic<const char*> g_pusher_fallback_reason{nullptr};
 
 namespace ngb::boot {
 
@@ -824,10 +828,37 @@ int run(const BootOptions& opt, BootReport& rep) {
         pusher.on_irq_changed = [](void* s) { static_cast<sched::Scheduler*>(s)->wake_idle(); };
         pusher.irq_user = rt->sched.get();
         if (dev::MethodTap* t = dev::method_tap()) t->set_deferred_flip(true);
+        g_pusher_fallback_reason.store(nullptr, std::memory_order_release);
         rt->devices.nv2a.set_pusher(pusher);
         rt->log("[boot] NV2A pusher: async (ADR 0033), chunk " + std::to_string(pusher.chunk_words) + " words");
     }
+    // ADR 0041 watchdog: an async pusher that parks on a runaway or makes no progress with work pending for
+    // NGB_PUSHER_WATCHDOG_MS (default 3000, 0 = off) falls back to the synchronous parse for the rest of the run.
+    std::atomic<bool> watch_stop{false};
+    std::thread watchdog;
+    if (pusher.mode == dev::PusherMode::Async) {
+        const char* wenv = std::getenv("NGB_PUSHER_WATCHDOG_MS");
+        const int64_t stall_ms = wenv && *wenv ? std::strtoll(wenv, nullptr, 10) : 3000;
+        if (stall_ms > 0) {
+            watchdog = std::thread([rt, stall_ms, &watch_stop] {
+                while (!watch_stop.load(std::memory_order_acquire)) {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+                    if (const char* why = rt->devices.nv2a.watchdog_reason(stall_ms)) {
+                        char line[160];
+                        std::snprintf(line, sizeof line, "[boot] PUSHER_FALLBACK reason=%s ms_since_progress=%lld: sync parse from here on",
+                                      why, (long long)rt->devices.nv2a.ms_since_progress());
+                        g_pusher_fallback_reason.store(why, std::memory_order_release);
+                        rt->devices.nv2a.fallback_to_sync();
+                        rt->log(line);
+                        return;
+                    }
+                }
+            });
+        }
+    }
     const sched::RunResult rr = rt->sched->run();
+    watch_stop.store(true, std::memory_order_release);
+    if (watchdog.joinable()) watchdog.join();
     // ADR 0033 section 8 order: the scheduler run has returned; stop the vblank, then join the pusher (it writes guest
     // RAM and calls the tap and the sinks), before the report reads the pusher-written counters. The tap and renderer
     // belong to the caller and stop after this function returns.
@@ -912,6 +943,21 @@ static std::string nv2a_summary(const dev::Nv2a& n, const dev::MethodRecorder& m
     if (!line.empty() && line.back() == '\n') line.pop_back();
     line += std::string(" ") + p + " runaways=" + std::to_string(st.runaways) + "\n";
     return line;
+}
+
+std::string pusher_live_summary() {
+    if (!g) return std::string();
+    const dev::Nv2a& n = g->devices.nv2a;
+    const dev::SpinLockStats l = n.lock_stats();
+    const char* why = g_pusher_fallback_reason.load(std::memory_order_acquire);
+    char b[320];
+    std::snprintf(b, sizeof b,
+                  "mode=%s fallbacks=%llu fallback_reason=%s runaways=%llu ms_since_progress=%lld lock_contended=%llu "
+                  "lock_sleeps=%llu lock_wait_ms=%.1f lock_max_us=%.1f",
+                  n.async_mode() ? "async" : "sync", (unsigned long long)n.fallbacks(), why ? why : "none",
+                  (unsigned long long)n.stats().runaways, (long long)(n.async_mode() ? n.ms_since_progress() : 0),
+                  (unsigned long long)l.contended, (unsigned long long)l.sleeps, l.wait_ns / 1e6, l.max_wait_ns / 1e3);
+    return b;
 }
 
 LiveCounters live_counters() {

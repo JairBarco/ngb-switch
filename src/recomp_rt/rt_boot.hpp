@@ -125,6 +125,9 @@ struct LiveCounters {
     const char* last_kernel_call = "none";  // our name of the last kernel export that returned
 };
 LiveCounters live_counters();
+// ADR 0041: one line for the diag log (pusher mode, watchdog fallbacks and reason, device-lock contention). Empty
+// before the runtime exists. Racy totals, any thread.
+std::string pusher_live_summary();
 
 // Guest clock of the running boot in milliseconds (0 before it starts): for input scripts and other time sources.
 int64_t guest_ms();

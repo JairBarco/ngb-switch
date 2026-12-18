@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "nv2a.hpp"
+#include <cstdlib>
 
 #include "ready_gate.hpp"
 
@@ -7,6 +8,7 @@
 #include <chrono>
 #include <cstdio>
 #include <cstring>
+#include <thread>
 
 #include "mmio_fault.hpp"
 
@@ -65,14 +67,50 @@ void Nv2a::await_gpu_gate() {
 }
 
 uint8_t* Nv2a::dma_map(uint32_t inst, uint32_t offset, uint32_t len) const {
-    // Async: the render thread reads RAMIN consistently (ADR 0033 section 2). Sync keeps the unsynchronised read of
-    // before the ADR: there the guest thread holds the lock while PgraphTap::method waits for the render thread (ring
-    // full, flip), and that thread's own dma_map must not wait for the lock.
-    if (async_.load(std::memory_order_acquire)) {
+    // The render thread reads the DMA object under the RAMIN sequence, without the device lock (ADR 0041: a render
+    // thread queued on the ticket lock and preempted by the pusher on the same core stalls the guest behind it). On a
+    // race with a RAMIN write it retries; async then takes the lock (consistent read, ADR 0033 section 2); sync keeps
+    // the unsynchronised read of before (the guest may hold the lock while PgraphTap::method waits for this thread).
+    // NGB_PUSHER_DMA_LOCK=1 restores the locked read in async mode (A/B).
+    static const bool force_lock = [] { const char* e = std::getenv("NGB_PUSHER_DMA_LOCK"); return e && e[0] == '1'; }();
+    const bool async = async_.load(std::memory_order_acquire);
+    if (!(async && force_lock)) {
+        // A RAMIN write is a few instructions on a thread that never blocks inside it, so a retry succeeds almost at
+        // once. Async gives up after a few tries and takes the lock; sync keeps retrying (it must not take the lock).
+        for (int tries = 0; async ? tries < 4 : tries < (1 << 20); ++tries) {
+            Dma d;
+            if (!dma_object_seq(inst, &d)) {
+                if (tries >= 4) std::this_thread::yield();
+                continue;
+            }
+            if (!d.ok || !ram_ || len == 0 || offset > d.limit || len - 1 > d.limit - offset) return nullptr;
+            return ram_.map(ram_.user, d.base + offset, len);
+        }
+    }
+    if (async) {
         SpinGuard g(mu_);
         return dma_map_l(inst, offset, len);
     }
     return dma_map_l(inst, offset, len);
+}
+
+bool Nv2a::dma_object_seq(uint32_t inst, Dma* out) const {
+    // Seqlock reader: even sequence before, the three words by atomic loads, the same sequence after.
+    if ((inst & 3) || inst + 12 > kRaminSize) {
+        *out = Dma{};
+        return true;   // out of range: dma_object() returns the same empty object
+    }
+    const uint32_t s0 = ramin_seq_.load(std::memory_order_acquire);
+    if (s0 & 1) return false;
+    const uint32_t* w = reinterpret_cast<const uint32_t*>(ramin_.get() + inst);
+    const uint32_t flags = __atomic_load_n(w, __ATOMIC_RELAXED), limit = __atomic_load_n(w + 1, __ATOMIC_RELAXED),
+                   frame = __atomic_load_n(w + 2, __ATOMIC_RELAXED);
+    std::atomic_thread_fence(std::memory_order_acquire);
+    if (ramin_seq_.load(std::memory_order_relaxed) != s0) return false;
+    out->base = ((frame & 0xFFFFF000u) | (flags >> 20)) & 0x07FFFFFFu;
+    out->limit = limit;
+    out->ok = true;
+    return true;
 }
 
 uint8_t* Nv2a::dma_map_l(uint32_t inst, uint32_t offset, uint32_t len) const {
@@ -97,7 +135,10 @@ void Nv2a::reset_l() {
     std::memset(pfb_, 0, sizeof pfb_);
     std::memset(pfifo_, 0, sizeof pfifo_);
     std::memset(pgraph_, 0, sizeof pgraph_);
+    ramin_seq_.fetch_add(1, std::memory_order_relaxed);   // odd: readers retry (reset runs with no pusher)
+    std::atomic_thread_fence(std::memory_order_release);
     std::memset(ramin_.get(), 0, kRaminSize);
+    ramin_seq_.fetch_add(1, std::memory_order_release);
     fifo(PFIFO_CACHE1_STATUS) = CACHE1_STATUS_LOW_MARK;
     sem_dma_ = sem_offset_ = kelvin_sem_dma_ = 0;
     waiting_nop_ = waiting_ctx_ = waiting_flip_ = running_ = false;
@@ -620,7 +661,13 @@ bool Nv2a::read32(uint32_t off, uint32_t& v) {
 
 void Nv2a::write32(uint32_t off, uint32_t v) {
     if (off >= kPramin && off < kPramin + kRaminSize) {
-        st32(ramin_.get() + (off - kPramin), v);
+        // Seqlock writer (under mu_; off is 4-byte aligned: mmio_write rejects unaligned accesses, partial ones merge
+        // into the aligned word). Readers: dma_object_seq().
+        const uint32_t s0 = ramin_seq_.load(std::memory_order_relaxed);
+        ramin_seq_.store(s0 + 1, std::memory_order_relaxed);
+        std::atomic_thread_fence(std::memory_order_release);
+        __atomic_store_n(reinterpret_cast<uint32_t*>(ramin_.get() + (off - kPramin)), v, __ATOMIC_RELAXED);
+        ramin_seq_.store(s0 + 2, std::memory_order_release);
         return;
     }
     switch (off) {
@@ -771,6 +818,7 @@ void Nv2a::set_pusher(const PusherOptions& o) {
     if (o.mode != PusherMode::Async) return;
     stop_.store(false, std::memory_order_release);
     last_progress_ns_.store(uint64_t(steady_ns()), std::memory_order_relaxed);
+    runaways_at_start_.store(runaways_.load(std::memory_order_relaxed), std::memory_order_relaxed);
     {
         SpinGuard g(mu_);
         parked_ = false;
@@ -814,6 +862,26 @@ void Nv2a::wake_pusher() {
 bool Nv2a::quiescent() const {
     if (!async_.load(std::memory_order_acquire)) return true;
     return !runnable_.load(std::memory_order_acquire);
+}
+
+int64_t Nv2a::ms_since_progress() const {
+    return (steady_ns() - int64_t(last_progress_ns_.load(std::memory_order_relaxed))) / 1'000'000;
+}
+
+const char* Nv2a::watchdog_reason(int64_t stall_ms) const {
+    if (!async_.load(std::memory_order_acquire)) return nullptr;
+    if (runaways_.load(std::memory_order_relaxed) != runaways_at_start_.load(std::memory_order_relaxed)) return "runaway";
+    if (stall_ms > 0 && runnable_.load(std::memory_order_acquire) && ms_since_progress() >= stall_ms) return "stall";
+    return nullptr;
+}
+
+void Nv2a::fallback_to_sync() {
+    if (!thread_.joinable() && !async_.load(std::memory_order_acquire)) return;
+    stop_pusher();   // joins; tap deferral off; async_ false, so resume() parses synchronously from here on
+    fallbacks_.fetch_add(1, std::memory_order_relaxed);
+    // Words the pusher left between GET and PUT: parse them now, as the guest's next register write would (a guest
+    // polling GET without writing a register would otherwise wait forever). A parked runaway stays parked.
+    run_pusher();
 }
 
 bool Nv2a::wait_quiescent(int64_t max_wall_ns) {

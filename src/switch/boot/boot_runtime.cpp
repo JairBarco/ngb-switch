@@ -64,8 +64,19 @@ int ngb_boot_runtime_init(const char* argv0, char* status, size_t size) {
     o.time_limit_ns = ngb::boot::game_time_limit_ns(std::getenv("NGB_TIME_LIMIT_MS"));  // none: run until the user quits
     o.service_point = &gate_service_point;
     o.service_user = &g_gate;
-    o.pusher.on_thread_start = g_pusher_on_start;  // the mode itself stays NGB_PUSHER (sync unless it says "async")
+    o.pusher.on_thread_start = g_pusher_on_start;
     o.pusher.user = g_pusher_user;
+    // The mode stays NGB_PUSHER (sync unless it says "async"; on the console from <root>/ngb-env.txt). ADR 0041 section 3:
+    // the default flips to async in a one-line PR (kDefaultAsync below) after the console A/B passes; the watchdog
+    // and the lock-free DMA reads that make async safe are in place now.
+    constexpr bool kDefaultAsync = false;
+    if (kDefaultAsync) {
+        const char* pe = std::getenv("NGB_PUSHER");
+        if (!pe || !*pe) {
+            o.pusher.mode = ngb::dev::PusherMode::Async;
+            o.pusher_set = true;
+        }
+    }
     o.progress = &on_boot_progress;
     o.game_speed.mode = static_cast<ngb::rt::GameSpeedMode>(g_game_speed_mode < 0 || g_game_speed_mode > 3 ? 2 : g_game_speed_mode);
     if (o.game_speed.mode == ngb::rt::GameSpeedMode::Off) o.game_speed.mode = ngb::rt::GameSpeedMode::Measure;  // always count
@@ -167,6 +178,13 @@ void ngb_boot_vblank_clock(unsigned long long* count, long long* last_wall_ns, l
 void ngb_boot_pause(int paused) { g_gate.set_paused(paused != 0); }
 int ngb_boot_parked(void) { return g_gate.parked() ? 1 : 0; }
 unsigned long long ngb_boot_pause_parks(void) { return g_gate.parks(); }
+
+int ngb_boot_pusher_summary(char* out, size_t size) {
+    if (!out || !size) return 0;
+    const std::string s = ngb::boot::pusher_live_summary();
+    std::snprintf(out, size, "%s", s.c_str());
+    return s.empty() ? 0 : 1;
+}
 
 int ngb_boot_io_summary(char* out, size_t size) {
     if (!out || !size) return 0;
