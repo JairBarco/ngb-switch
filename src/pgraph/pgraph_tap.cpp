@@ -2,6 +2,8 @@
 #include "pgraph_tap.hpp"
 
 #include <chrono>
+
+#include "../platform/prof_hooks.hpp"
 #include <ctime>
 
 namespace ngb::pgraph {
@@ -40,6 +42,7 @@ bool PgraphTap::wait_room(std::uint64_t h, std::size_t need, const std::atomic<b
     // Backpressure: wait while the render thread makes progress (slots released or heartbeats, i.e. it is still
     // decoding, however slowly); give up only after stall_ms without any.
     full_waits_.fetch_add(1, std::memory_order_relaxed);
+    ngb::prof::GuestScope zone(ngb::prof::kWaitRing);
     const std::int64_t t0 = now_us(), stall = static_cast<std::int64_t>(opt_.stall_ms) * 1000;
     std::int64_t last_progress = t0;
     std::uint64_t seen = tail_.load(std::memory_order_acquire);
@@ -75,6 +78,7 @@ bool PgraphTap::wait_room(std::uint64_t h, std::size_t need, const std::atomic<b
 }
 
 void PgraphTap::wait_flip(std::uint64_t h, const std::atomic<bool>* cancel) {
+    ngb::prof::GuestScope zone(ngb::prof::kWaitFlip);
     flip_waits_.fetch_add(1, std::memory_order_relaxed);
     // A frame takes milliseconds to render: after a short spin the waiting thread sleeps in 100 us steps instead of
     // yielding in a loop (the yield loop cost the guest core about as much CPU as the frame took; perf report on
@@ -169,7 +173,10 @@ void PgraphTap::run() {
         // before the producer, which waits for it, resumes.
         tail_.store(t + n - (flip ? 1 : 0), std::memory_order_release);
         const std::int64_t t0 = now_us(), c0 = thread_cpu_us();
-        consumer_->batch(buf.get(), n);
+        {
+            ngb::prof::RenderScope phase(ngb::prof::kParse);
+            consumer_->batch(buf.get(), n);
+        }
         const std::uint64_t took = static_cast<std::uint64_t>(now_us() - t0);
         busy_us_.fetch_add(took, std::memory_order_relaxed);
         if (took > batch_max_us_.load(std::memory_order_relaxed)) batch_max_us_.store(took, std::memory_order_relaxed);

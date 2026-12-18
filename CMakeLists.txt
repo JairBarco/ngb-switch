@@ -30,20 +30,24 @@ add_subdirectory(src/settings)  # provides ngb_settings (and its own tests) for 
 add_library(ngb_platform STATIC
   src/platform/adpcm_xbox.cpp src/platform/applet_state.cpp src/platform/atomic_save.cpp
   src/platform/audio_mixer.cpp src/platform/audio_resample.cpp src/platform/audio_ring.cpp src/platform/audio_sink.cpp
-  src/platform/diag_log.cpp src/platform/diag_report.cpp src/platform/input_map.cpp src/platform/json_writer.cpp
+  src/platform/diag_log.cpp src/platform/prof_sampler.cpp src/platform/profiler.cpp src/platform/diag_report.cpp src/platform/input_map.cpp src/platform/json_writer.cpp
   src/platform/log_format.cpp src/platform/overclock.cpp src/platform/path_map.cpp src/platform/spin.cpp src/platform/thread_cores.cpp
   src/platform/xbox_pad_bridge.cpp src/platform/input_pump.cpp)
 target_sources(ngb_platform PRIVATE src/platform/input_script.cpp)
 target_include_directories(ngb_platform PUBLIC src/platform)
 target_compile_options(ngb_platform PRIVATE -Wall -Wextra -Wpedantic)
 target_link_libraries(ngb_platform PUBLIC ngb_settings)
-foreach(t input audio adpcm paths save applet diag pad_bridge skip_intro input_script thread_cores input_pump overclock diag_log guest_rate env_file)
+foreach(t input audio adpcm paths save applet diag pad_bridge skip_intro input_script thread_cores input_pump overclock diag_log guest_rate env_file profiler)
   add_executable(platform_${t}_test tests/platform/test_${t}.cpp)
   target_link_libraries(platform_${t}_test PRIVATE ngb_platform Threads::Threads)
   target_compile_options(platform_${t}_test PRIVATE -Wall -Wextra)
   add_test(NAME platform_${t} COMMAND platform_${t}_test)
 endforeach()
 add_test(NAME diag_readonly COMMAND ${CMAKE_SOURCE_DIR}/scripts/check-diag-readonly.sh WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+find_program(NGB_PYTHON3 python3)
+if(NGB_PYTHON3)
+  add_test(NAME diag_summary_prof COMMAND ${NGB_PYTHON3} -I ${CMAKE_SOURCE_DIR}/tests/platform/test_diag_summary.py)
+endif()
 
 # --- guest memory: MMIO bus, AArch64 load/store decoder, fault path (ADR 0018, docs/architecture/GUEST_MEMORY_MMIO.md).
 #     `make -C src/platform/mem test` runs the same tests under ASan/UBSan. test_posix_fault takes real CPU faults on

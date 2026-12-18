@@ -1,0 +1,85 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""scripts/diag-summary on synthetic self-profiler lines: scene blocks, frame breakdown, symbol resolution (nm and ld map
+formats, bias), merging of 64-byte buckets into functions, and a file with no profiler lines. Synthetic offsets only."""
+import os
+import subprocess
+import sys
+import tempfile
+
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+SCRIPT = os.path.join(ROOT, "scripts", "diag-summary")
+
+LOG = """BUILD test
+PROF_CFG v=1 hz=500 scene_ms=10000 top=30 key=pc64 src=pc max_bytes=65536
+PROF s=1 t=0 ms=10000 samples=1000 nopc=0 guest=lifted:600,shim:300,flip:100 render=parse:700,idle:300 frames=300 frame=33.5/50.0/66.0 gframe=33.3/50.0/66.0 guest_cpu=10.0/12.0/15.0 pusher=0.0/0.0/0.0 render=5.0/6.0/7.0 gpu_wait=3.0/4.0/5.0 vblank=1.0/2.0/3.0
+HOT s=1 r=1 id=0x1040 n=400
+HOT s=1 r=2 id=0x1100 n=200
+HOT s=1 r=3 id=0x2000 n=100
+PROF s=2 t=10 ms=2000 samples=200 nopc=20 label=boss guest=lifted:200 render=idle:200
+HOT s=2 r=1 id=0x2000 n=180
+PROF s=T t=0 ms=12000 samples=1200 nopc=20 guest=lifted:800,shim:300,flip:100 render=parse:700,idle:500
+HOT s=T r=1 id=0x1040 n=400
+HOT s=T r=2 id=0x2000 n=280
+WORST s=T r=1 frame=120.0 guest_cpu=50.0 pusher=0.0 render=9.0 gpu_wait=40.0 vblank=1.0
+PROF_COST hz=500 ticks=6000 missed=0 no_pc=20 src_us_avg=9.5 stopped_pct=0.48
+PROF_SRC pc_ok=5980 pc_failed=20 last_rc=0x0 mode=pc
+PROF_END scenes=2 dropped=0 lost=0 bytes=1200
+"""
+
+NM = "0000000000001000 T alpha\n0000000000001100 t beta\n0000000000002000 T gamma\n"
+MAP = ("  .text.alpha     0x0000000100001000      0x100 obj.o\n"
+       "                0x0000000100001000                alpha\n"
+       "  .text.beta      0x0000000100001100      0x100 obj.o\n"
+       "                0x0000000100002000                gamma\n")
+
+
+def run(args):
+    return subprocess.run([sys.executable, "-I", SCRIPT] + args, capture_output=True, text=True)
+
+
+def main():
+    fails = 0
+
+    def check(c, what):
+        nonlocal fails
+        if not c:
+            fails += 1
+            print("FAIL", what)
+
+    with tempfile.TemporaryDirectory() as d:
+        log = os.path.join(d, "diag-001.txt")
+        open(log, "w").write(LOG)
+        nm = os.path.join(d, "nm.txt")
+        open(nm, "w").write(NM)
+        mp = os.path.join(d, "ld.map")
+        open(mp, "w").write(MAP)
+        r = run([log])
+        check(r.returncode == 0, "plain run exits 0")
+        check("profiler: hz 500" in r.stdout and "2 scenes written" in r.stdout, "header line")
+        check("0.48% of wall" in r.stdout and "pc mode pc" in r.stdout, "cost and mode")
+        check("64-byte buckets" in r.stdout, "hint to give a symbol map")
+        check("0x1040" in r.stdout, "raw offsets without a map")
+        check("frames 300 (ms p50/p95/p99): frame 33.5/50.0/66.0 | game frame" in r.stdout, "frame breakdown")
+        check("game frame 33.3/50.0/66.0" in r.stdout, "game frame")
+        check("guest cpu 10.0/12.0/15.0" in r.stdout and "gpu wait 3.0/4.0/5.0" in r.stdout, "zone breakdown")
+        check("lifted 60%, shim 30%, flip 10%" in r.stdout, "guest state shares")
+        check("label boss" in r.stdout, "scene label")
+        check("scene TOTAL" in r.stdout and "slowest frames" in r.stdout, "run total and worst frames")
+        r = run(["--symbols", nm, log])
+        check("alpha" in r.stdout and "gamma" in r.stdout and "beta" in r.stdout, "names resolved (nm)")
+        check("40.0%    400  alpha" in r.stdout, "scene 1 alpha share")
+        check("64-byte buckets" not in r.stdout, "no hint with a map")
+        r = run(["--symbols", mp, "--symbol-bias", "0x100000000", log])
+        check("alpha" in r.stdout and "gamma" in r.stdout, "names resolved (ld map with bias)")
+        r = run(["--symbols", os.path.join(d, "missing"), log])
+        check(r.returncode == 2, "missing map exits 2")
+        plain = os.path.join(d, "plain.txt")
+        open(plain, "w").write("BUILD x\n")
+        r = run([plain])
+        check(r.returncode == 0 and "profiler:" not in r.stdout, "no profiler lines, no profiler section")
+    print("diag_summary_prof: %s" % ("ok" if not fails else "%d failed" % fails))
+    return 1 if fails else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

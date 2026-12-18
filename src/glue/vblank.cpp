@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include "../platform/prof_hooks.hpp"
 #include "vblank.hpp"
 
 #include <chrono>
@@ -105,6 +106,7 @@ void VblankSource::on_fire() {
             int64_t w = anchor_.wait_ns(now, wall_now());
             if (w > 0) {
                 g_clock.waited.fetch_add(w, std::memory_order_relaxed);
+                ngb::prof::GuestScope zone(ngb::prof::kWaitVblank);
                 (h.sleep_ns ? h.sleep_ns : &sleep_for_ns)(w);
             }
             if (anchor_.reanchors() != before) g_clock.reanchors.fetch_add(1, std::memory_order_relaxed);

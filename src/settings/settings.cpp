@@ -583,8 +583,11 @@ void migrate_8_to_9(Document&, Diagnostics&) {}
 // v10 adds [general] skip_intro (default false); nothing to rewrite.
 void migrate_9_to_10(Document&, Diagnostics&) {}
 
+// v11 adds [general] profile (default false) and profile_hz (default 500); nothing to rewrite.
+void migrate_10_to_11(Document&, Diagnostics&) {}
+
 using Migration = std::function<void(Document&, Diagnostics&)>;
-const Migration kMigrations[] = {nullptr /*0*/, migrate_1_to_2 /*1->2*/, migrate_2_to_3 /*2->3*/, migrate_3_to_4 /*3->4*/, migrate_4_to_5 /*4->5*/, migrate_5_to_6 /*5->6*/, migrate_6_to_7 /*6->7*/, migrate_7_to_8 /*7->8*/, migrate_8_to_9 /*8->9*/, migrate_9_to_10 /*9->10*/};
+const Migration kMigrations[] = {nullptr /*0*/, migrate_1_to_2 /*1->2*/, migrate_2_to_3 /*2->3*/, migrate_3_to_4 /*3->4*/, migrate_4_to_5 /*4->5*/, migrate_5_to_6 /*5->6*/, migrate_6_to_7 /*6->7*/, migrate_7_to_8 /*7->8*/, migrate_8_to_9 /*8->9*/, migrate_9_to_10 /*9->10*/, migrate_10_to_11 /*10->11*/};
 static_assert(sizeof(kMigrations) / sizeof(kMigrations[0]) == kConfigVersion, "one migration per version step");
 
 const char* kKnownTables[] = {"", "general", "input", "controls", "audio", "overclock", "docked", "handheld"};
@@ -650,6 +653,8 @@ LoadResult load_from_string(const std::string& text) {
     r.boolean("general", "show_boot_details", s.general.show_boot_details);
     r.integer_in("general", "boot_text_after_s", s.general.boot_text_after_s, 1, 120);
     r.boolean("general", "skip_intro", s.general.skip_intro);
+    r.boolean("general", "profile", s.general.profile);
+    r.integer_in("general", "profile_hz", s.general.profile_hz, 20, 2000);
     r.enumeration("input", "layout", s.input.layout, kLayouts);  // legacy: read so old files raise no warning
     s.input.layout_preset = s.input.layout == ControllerLayout::NintendoLabel ? ControllerPreset::Switch : ControllerPreset::Xbox;
     r.enumeration("input", "layout_preset", s.input.layout_preset, kControllerPresets);
@@ -853,7 +858,11 @@ std::string to_toml(const Settings& s) {
       << "boot_text_after_s = " << s.general.boot_text_after_s << "\n"
       << "# skip_intro: press Start for you twice during the game's notice screens and intro movie, so the title screen comes\n"
       << "#   in about 13 s instead of about 58 s. It only sends controller input; the game is not changed. Off by default.\n"
-      << "skip_intro = " << (s.general.skip_intro ? "true" : "false") << "\n\n"
+      << "skip_intro = " << (s.general.skip_intro ? "true" : "false") << "\n"
+      << "# profile: sample where the game spends its time and write PROF/HOT/WORST lines to logs/diag-NNN.txt (counters and code\n"
+      << "#   offsets only). profile_hz (20 - 2000) is the sampling rate. A file named `profile` next to the NRO also turns it on.\n"
+      << "profile = " << (s.general.profile ? "true" : "false") << "\n"
+      << "profile_hz = " << s.general.profile_hz << "\n\n"
       << "[input]\n"
       << "# layout_preset: switch (Nintendo labels: Switch A/B/X/Y act as the same-named Xbox buttons), xbox (original Xbox\n"
       << "#   positions, the default: Switch B = Xbox A at the bottom, A = B at the right, Y = X at the left, X = Y at the top),\n"

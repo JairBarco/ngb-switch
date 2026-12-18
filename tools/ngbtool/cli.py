@@ -248,7 +248,8 @@ def cmd_package(a) -> int:
     if pdir:
         return install.write_package(out, pdir, compress=not a.no_compress, nro=a.nro, game_files=a.game_files_dir,
                                      offline=os.environ.get("NGB_OFFLINE") == "1", forwarder=a.forwarder,
-                                     prod_keys=a.prod_keys, nsp_icon=a.nsp_icon, zpack_version=a.zpack_version)
+                                     prod_keys=a.prod_keys, nsp_icon=a.nsp_icon, zpack_version=a.zpack_version,
+                                     profile=a.profile)
     if a.forwarder:
         print("error: --forwarder applies to --package-dir", file=sys.stderr)
         return build.EXIT_USAGE
@@ -415,6 +416,9 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--out", help="the work folder used by `ngb build` (default: $NGB_LOCAL/build)")
     s.add_argument("--package-dir", help="write the console package here (outside any repository)")
     s.add_argument("--no-compress", action="store_true", help="--package-dir: copy the game files as they are")
+    s.add_argument("--profile", dest="profile", action="store_true", default=True,
+                   help="--package-dir: ship settings.toml with profile = true (the default for console test packages)")
+    s.add_argument("--no-profile", dest="profile", action="store_false", help="--package-dir: ship the default settings (profiling off)")
     s.add_argument("--verify", action="store_true",
                    help="check an existing console package (needs --package-dir): layout the NRO expects, NRO copies, "
                         "every file's size and SHA-256 against MANIFEST.json, zpack headers, default settings; exit 1 "

@@ -1,0 +1,47 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Console self-profiler, producer side (docs/perf/PROFILER.md). Two process-wide byte slots that the code under test
+// updates with a relaxed store and the sampling thread reads: what the guest thread is doing and which phase the render
+// thread is in. Header only and always compiled in (one relaxed store per kernel call, per batch or per draw; nothing
+// reads them while the profiler is off). Counters and labels only: no game data.
+#pragma once
+#include <atomic>
+#include <cstdint>
+
+namespace ngb::prof {
+
+// What the guest host thread is doing (the "zone", set by our runtime, never by lifted code). Lifted = running lifted guest code, Shim = inside the kernel shim, the Wait*
+// states are set by the code that blocks (flip wait, vblank pacing sleep, a full push-buffer ring, a kernel wait).
+enum Guest : std::uint8_t { kLifted = 0, kShim, kWaitFlip, kWaitVblank, kWaitObject, kWaitRing, kPusher, kSched, kIsr, kDpc, kIo,
+                            kGameSpeed, kGuestIdle, kGuestStates };
+// The render thread's phase, set by the decoder and the renderer.
+enum Render : std::uint8_t { kRenderIdle = 0, kParse, kState, kVertex, kTexture, kRecord, kSubmit, kRenderWait, kRenderPhases };
+
+inline std::atomic<std::uint8_t> g_guest{kLifted};
+inline std::atomic<std::uint8_t> g_render{kRenderIdle};
+
+inline const char* guest_name(int i) {
+    static const char* const n[kGuestStates] = {"lifted", "shim", "flip", "vblank", "object", "ring", "pusher", "sched", "isr", "dpc", "io", "gamespeed", "idle"};
+    return i >= 0 && i < kGuestStates ? n[i] : "?";
+}
+inline const char* render_name(int i) {
+    static const char* const n[kRenderPhases] = {"idle", "parse", "state", "vertex", "texture", "record", "submit", "wait"};
+    return i >= 0 && i < kRenderPhases ? n[i] : "?";
+}
+
+// RAII: set the slot for a scope, restore the previous value on exit.
+struct GuestScope {
+    std::uint8_t prev;
+    explicit GuestScope(Guest s) : prev(g_guest.load(std::memory_order_relaxed)) { g_guest.store(s, std::memory_order_relaxed); }
+    ~GuestScope() { g_guest.store(prev, std::memory_order_relaxed); }
+    GuestScope(const GuestScope&) = delete;
+    GuestScope& operator=(const GuestScope&) = delete;
+};
+struct RenderScope {
+    std::uint8_t prev;
+    explicit RenderScope(Render s) : prev(g_render.load(std::memory_order_relaxed)) { g_render.store(s, std::memory_order_relaxed); }
+    ~RenderScope() { g_render.store(prev, std::memory_order_relaxed); }
+    RenderScope(const RenderScope&) = delete;
+    RenderScope& operator=(const RenderScope&) = delete;
+};
+
+}  // namespace ngb::prof
