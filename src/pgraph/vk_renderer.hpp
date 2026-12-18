@@ -503,6 +503,11 @@ private:
     using DescCache = std::unordered_map<DescKey, VkDescriptorSet, DescKeyHash>;
     DescCache dcache_;   // sets of the current context's pool (cleared with it)
     std::vector<std::uint32_t> words_, last_words_;
+    // ADR 0041: the packed combiner words of the last combiner generation and fog colour (pack_uber_state skipped
+    // while they match). NGB_PGRAPH_KELVIN_DIRTY=0 makes Kelvin send generation 0, which never matches.
+    std::vector<std::uint32_t> packed_words_;
+    std::uint64_t packed_gen_ = 0;
+    gfx::Vec4 packed_fog_;
     static constexpr VkDeviceSize kNoOffset = ~VkDeviceSize(0);
     VkDeviceSize last_uoff_ = kNoOffset;
     // What the current command buffer / pass has bound (skips redundant binds).

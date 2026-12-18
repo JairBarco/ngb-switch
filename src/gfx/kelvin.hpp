@@ -118,6 +118,12 @@ public:
     CombinerConfig combiner_config();
 
 private:
+    // ADR 0041 dirty bit: combiner_config() rebuilds only after a method changed one of its inputs (combiner words,
+    // factors, final combiner, control) or after a reset; each rebuild bumps comb_gen_ (NvDrawState::combiner_gen).
+    CombinerConfig build_combiner(bool* ok);
+    bool comb_dirty_ = true, comb_ok_ = true;
+    std::uint64_t comb_gen_ = 0;
+    CombinerConfig comb_cache_;
     struct Attr {
         unsigned type = 2, count = 0, stride = 0;
         std::uint32_t offset = 0;
