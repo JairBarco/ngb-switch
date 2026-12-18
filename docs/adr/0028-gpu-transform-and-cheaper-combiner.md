@@ -242,7 +242,7 @@ Gain (E):
   Image diff (#189, `NGB_PGRAPH_REF_DIFF`) against the CPU reference over 50 flips of the scripted gameplay
   (one every 0.5 s across 240-262 s, the river cave and waterfall included, plus 5 later flips), sync and async: the
   means with GPU VP on equal those with it off on every flip but one (0.264 vs 0.262 of 255); worst flips are the same
-  pre-existing ones in both (mean 32, a transition), so GPU VP adds no difference. The async run's frames diff the same
+  pre-existing ones in both (mean up to 32 of 255 with GPU VP off as well), so GPU VP adds no difference. The async run's frames diff the same
   as sync's in this window: the extra shadow-map draws leave the presented images unchanged here (U, why).
   Deterministic capture (60 s from boot, every second frame, 1,791 frames): GPU VP on twice is bit-identical (1,791 of
   1,791); on vs off, 1,722 frames are identical and 69 (frames with VP draws) differ by at most 1 per channel (mean
