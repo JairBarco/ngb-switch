@@ -31,6 +31,10 @@ struct Capabilities {
     // The renderer applies anisotropy and MSAA at the next flip (F2, ADR 0025 amendment 7): live, not "scene change".
     bool aniso_live = true;
     bool widescreen_live = false;
+    // Options with no consumer in this build (V-Sync, Shadows, Bloom, Post-processing, Lower detail, HUD, Camera sensitivity,
+    // Invert Y, Master volume; SETTINGS.md section 11) show greyed and cannot be edited, instead of claiming "applies now".
+    // A front end sets this true only when it wires them all.
+    bool inert_options_live = false;
     bool msaa_live = true;          // sample-count changes apply at the next frame (new pipelines on the first change)
     std::vector<std::string> languages = {"auto", "en", "es"};  // values accepted by general.language
 };
@@ -164,6 +168,7 @@ private:
     int get(const Settings& s, Slot sl) const;
     void put(Settings& s, Slot sl, int v) const;
     ApplyPolicy policy_of(Slot sl) const;
+    bool is_inert(Field f) const;   // no consumer in this build: shown greyed
     bool is_risky(Field f) const;
     Snapshot snap() const { return Snapshot{working_, applied_}; }
     void commit(const Snapshot& before);

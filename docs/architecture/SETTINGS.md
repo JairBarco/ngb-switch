@@ -202,8 +202,8 @@ Every option, traced from the file or menu row to its consumer. "Live" = takes e
 quality change at the next flip); "restart" = read once at launch. The effective values of the graphics options are one pure function,
 `src/gfx/effective_state.hpp` (`effective_display`), logged as `EFFECTIVE ...` in boot-ui.log and the diag file on every apply, dock
 change and renderer frame-size change, and shown on the Minus+R overlay's Info page. Status: OK = consumer exists and is tested;
-FIXED = was broken, fixed here; NOT WIRED = stored and shown, no consumer in this build (the menu row still says "applies now";
-see docs/perf/QUALITY_KNOBS.md section 2); UNVERIFIED = host-verified only, the console must confirm.
+FIXED = was broken, fixed here; NOT WIRED = stored, no consumer in this build; the overlay shows the row greyed and not editable (`Capabilities::inert_options_live`,
+so it never claims "applies now"; see docs/perf/QUALITY_KNOBS.md section 2); UNVERIFIED = host-verified only, the console must confirm.
 
 **Root cause of the screen-size report.** (1) `widescreen` never reached the game: `KernelConfig::video_flags` was always 0, so the
 game booted 4:3 while the compositor stretched its 720x480 frame over the whole 16:9 swapchain (a distorted picture that no

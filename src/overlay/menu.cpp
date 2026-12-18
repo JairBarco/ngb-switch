@@ -232,13 +232,24 @@ void Menu::put(Settings& s, Slot sl, int v) const {
     }
 }
 
+bool Menu::is_inert(Field f) const {
+    switch (f) {
+        case Field::Shadows: return !caps.shadows_live;
+        case Field::VSync: case Field::Bloom: case Field::PostProcessing: case Field::LowerDetail: case Field::Hud:
+        case Field::CameraSens: case Field::InvertY: case Field::MasterVolume:
+            return !caps.inert_options_live;
+        default: return false;
+    }
+}
+
 ApplyPolicy Menu::policy_of(Slot sl) const {
+    if (is_inert(sl.f)) return ApplyPolicy::ReadOnly;   // not available yet: greyed, never "applies now"
     if (is_profile_field(sl.f) && sl.prof != active_profile()) return ApplyPolicy::Inactive;
     switch (sl.f) {
         case Field::GameLanguage: return ApplyPolicy::Later;  // the game reads XC_LANGUAGE once at boot
         case Field::Language: return ApplyPolicy::Later;  // the game's own text; the overlay itself follows at once
         case Field::Aniso: return caps.aniso_live ? ApplyPolicy::Immediate : ApplyPolicy::Later;
-        case Field::Shadows: return caps.shadows_live ? ApplyPolicy::Immediate : ApplyPolicy::Later;
+        case Field::Shadows: return ApplyPolicy::Immediate;   // inert unless caps.shadows_live (is_inert)
         case Field::Widescreen: return caps.widescreen_live ? ApplyPolicy::Immediate : ApplyPolicy::Later;
         case Field::Msaa: return caps.msaa_live ? ApplyPolicy::Immediate : ApplyPolicy::Later;
         default: return ApplyPolicy::Immediate;
@@ -529,6 +540,7 @@ std::vector<ItemView> Menu::items(Page p) const {
         Slot sl{f, pf ? editing_ : 0};
         v.policy = (m.kind == ItemKind::Action || f == Field::EditProfile) ? ApplyPolicy::Local : policy_of(sl);
         if (f == Field::Quality) v.policy = editing_ != active_profile() ? ApplyPolicy::Inactive : ApplyPolicy::Immediate;
+        if (is_inert(f)) v.focusable = false;   // greyed and skipped by navigation
         v.changed = field_changed(f);
         const int cur = value_of(f);
         auto onoff = [&](int x) { return std::string(tr(L, x ? Str::On : Str::Off)); };
