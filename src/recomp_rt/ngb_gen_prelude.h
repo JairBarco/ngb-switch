@@ -90,6 +90,22 @@ ptrdiff_t ngb_perf_mem_off(void);
 #define NGB_GEN_COUNT_SPIN() ((void)0)
 #endif
 
+/* Guest base in a local (ADR 0041 R1, NGB_BASE_LOCAL, default 1). Every guest access adds g_xbox_mem_offset, a global.
+ * Under -fno-strict-aliasing a guest store may alias it, so the compiler reloads it after every store (one load per
+ * access). With NGB_BASE_LOCAL, RECOMP_ENTRY (every lifted function's first statement) copies it into a const local
+ * whose address never escapes, and every accessor reads the base through NGB_MB: inside a lifted function that is
+ * the local (a register), anywhere else (helpers, tests) the global through a file-scope pointer. The base is set
+ * once before guest code runs and never changes (recomp_types.h), so the copy is exact. NGB_PERF >= 2 counts base
+ * reads and keeps the global. NGB_BASE_LOCAL=0 restores the global everywhere. A fixed register (-ffixed-x28) was
+ * not taken: every object, libnx callbacks and new threads would have to agree on it, which no host test can show. */
+#ifndef NGB_BASE_LOCAL
+#define NGB_BASE_LOCAL 1
+#endif
+#if defined(NGB_PERF) && NGB_PERF >= 2
+#undef NGB_BASE_LOCAL
+#define NGB_BASE_LOCAL 0
+#endif
+
 /* The generated files define RECOMP_GENERATED_CODE before their include; it must be set before the guarded header
  * is first seen, or the register-name aliases are skipped. recomp_dispatch.c does not set it and uses no register
  * names, so setting it for every file is harmless. */
@@ -222,6 +238,23 @@ ptrdiff_t ngb_perf_mem_off(void);
 #undef NGB_GEN_UNDEF_THREAD
 #endif
 
+/* NGB_MB: the guest base as the accessors read it (NGB_BASE_LOCAL above). NGB_BASE_DECL() declares the local copy;
+ * RECOMP_ENTRY runs it. The local pointer shadows the file-scope one, so code outside a lifted function is unchanged. */
+#if NGB_BASE_LOCAL && defined(XBOX_PTR)
+static ptrdiff_t *const ngb_mbp __attribute__((unused)) = &g_xbox_mem_offset;
+#define NGB_MB (*ngb_mbp)
+#define NGB_BASE_DECL() const ptrdiff_t ngb_mb_l = g_xbox_mem_offset; \
+    const ptrdiff_t *const ngb_mbp __attribute__((unused)) = &ngb_mb_l;
+#else
+#define NGB_MB g_xbox_mem_offset
+#define NGB_BASE_DECL()
+#endif
+#if NGB_BASE_LOCAL && defined(XBOX_PTR) && !(defined(NGB_CONSOLE_MEM) && NGB_CONSOLE_MEM)
+/* Host layout: the generated header's own shape over NGB_MB (the console layout redefines it below). */
+#undef XBOX_PTR
+#define XBOX_PTR(addr) ((uintptr_t)(uint32_t)(addr) + NGB_MB)
+#endif
+
 #if defined(NGB_CONSOLE_MEM) && NGB_CONSOLE_MEM
 #undef MMX_MEM
 #undef MMX_STORE
@@ -238,17 +271,18 @@ uint8_t *ngb_xslow(uint32_t va);
  * header page is folded inline with one compare (NGB_ALIAS_FAST). The first 64 KiB of the alias, the header page
  * [0x80010000, +0x50000) (its own memory, guest_mem.hpp kKernelImage) and the rest go to ngb_xslow. */
 #define NGB_ALIAS_FAST(a) ((uint32_t)(a) - 0x80060000u < NGB_CONSOLE_RAM - 0x60000u)
-static inline uintptr_t ngb_xptr(uint32_t a) {
-    if (__builtin_expect(a < NGB_CONSOLE_WINDOW, 1)) return (uintptr_t)a + g_xbox_mem_offset;
-    if (__builtin_expect(NGB_ALIAS_FAST(a), 1)) return (uintptr_t)(a - 0x80000000u) + g_xbox_mem_offset;
+static inline uintptr_t ngb_xptr_b(ptrdiff_t mb, uint32_t a) {
+    if (__builtin_expect(a < NGB_CONSOLE_WINDOW, 1)) return (uintptr_t)a + mb;
+    if (__builtin_expect(NGB_ALIAS_FAST(a), 1)) return (uintptr_t)(a - 0x80000000u) + mb;
     return (uintptr_t)ngb_xslow(a);
 }
+#define ngb_xptr(a) ngb_xptr_b(NGB_MB, (uint32_t)(a))
 #undef XBOX_PTR
-#define XBOX_PTR(addr) ngb_xptr((uint32_t)(addr))
+#define XBOX_PTR(addr) ngb_xptr_b(NGB_MB, (uint32_t)(addr))
 /* Stack accesses (esp-relative, NGB_STK_* from mmioclassify.py, and PUSH32/POP32) skip the check: guest stacks come
  * from MemoryManager::create_stack, which hands out window VAs (never the alias), and they are about half of all
  * accesses. Same text as the generated header's PUSH32/POP32 otherwise. */
-#define NGB_STACK_PTR(addr) ((uintptr_t)(uint32_t)(addr) + g_xbox_mem_offset)
+#define NGB_STACK_PTR(addr) ((uintptr_t)(uint32_t)(addr) + NGB_MB)
 #if defined(PUSH32)
 #undef PUSH32
 #define PUSH32(sp, val) do { uint32_t _pv = (uint32_t)(val); (sp) -= 4; *(volatile uint32_t *)NGB_STACK_PTR(sp) = _pv; \
@@ -260,15 +294,19 @@ static inline uintptr_t ngb_xptr(uint32_t a) {
 #endif
 /* Block string operations (mmioclassify.rewrite_blocks): no pointer (0) outside the window and the folded alias, so
  * NGB_BLOCK_PLAIN fails and the guarded element loop runs; no slow-path call for merely computing the pointer. */
-static inline uintptr_t ngb_block_ptr(uint32_t a) {
-    if (__builtin_expect(a < NGB_CONSOLE_WINDOW, 1)) return (uintptr_t)a + g_xbox_mem_offset;
-    if (a - 0x80000000u < 0x10000u || NGB_ALIAS_FAST(a)) return (uintptr_t)(a - 0x80000000u) + g_xbox_mem_offset;
+static inline uintptr_t ngb_block_ptr_b(ptrdiff_t mb, uint32_t a) {
+    if (__builtin_expect(a < NGB_CONSOLE_WINDOW, 1)) return (uintptr_t)a + mb;
+    if (a - 0x80000000u < 0x10000u || NGB_ALIAS_FAST(a)) return (uintptr_t)(a - 0x80000000u) + mb;
     return 0;
 }
-#define NGB_BLOCK_PTR(addr) ngb_block_ptr((uint32_t)(addr))
+#define NGB_BLOCK_PTR(addr) ngb_block_ptr_b(NGB_MB, (uint32_t)(addr))
 #if defined(RECOMP_MMX_DEFINED)
-static inline RecompMmx MMX_MEM(uint32_t addr) { RecompMmx r; memcpy(&r, (const void *)XBOX_PTR(addr), 8); return r; }
-static inline void MMX_STORE(uint32_t addr, RecompMmx v) { memcpy((void *)XBOX_PTR(addr), &v, 8); }
+static inline RecompMmx ngb_mmx_mem_b(ptrdiff_t mb, uint32_t addr) {
+    RecompMmx r; memcpy(&r, (const void *)ngb_xptr_b(mb, addr), 8); return r; }
+static inline void ngb_mmx_store_b(ptrdiff_t mb, uint32_t addr, RecompMmx v) {
+    memcpy((void *)ngb_xptr_b(mb, addr), &v, 8); }
+#define MMX_MEM(addr) ngb_mmx_mem_b(NGB_MB, (uint32_t)(addr))
+#define MMX_STORE(addr, v) ngb_mmx_store_b(NGB_MB, (uint32_t)(addr), (v))
 #endif
 #endif
 #endif
@@ -385,10 +423,10 @@ void recomp_spin_pause(uint32_t loop_va);
 #undef RECOMP_ENTRY
 #if defined(NGB_ENTRY_TOOLKIT) && NGB_ENTRY_TOOLKIT
 /* The toolkit's shape (an out-of-line call per entry while armed), for A/B only. */
-#define RECOMP_ENTRY(va) do { NGB_GEN_COUNT_ENTRY(); \
+#define RECOMP_ENTRY(va) NGB_BASE_DECL() do { NGB_GEN_COUNT_ENTRY(); \
         if (__builtin_expect(g_recomp_capture_va != 0, 0) && recomp_capture_entry(va)) return; } while (0)
 #else
-#define RECOMP_ENTRY(va) do { NGB_GEN_COUNT_ENTRY(); \
+#define RECOMP_ENTRY(va) NGB_BASE_DECL() do { NGB_GEN_COUNT_ENTRY(); \
         if (__builtin_expect(--ngb_rt_entry_left <= 0, 0)) ngb_rt_entry_slow(va); } while (0)
 #endif
 
@@ -428,13 +466,13 @@ extern uint8_t ngb_mmio_page[1u << 20];
  * addresses go to the bus and every other out-of-window address to ngb_xslow through PLAIN. */
 #define NGB_MMIO_GUARD(N, T, a, BUS, MISS) \
     (__builtin_expect((uint32_t)(a) < NGB_CONSOLE_WINDOW, 1) \
-         ? (*(volatile T *)((uintptr_t)(uint32_t)(a) + g_xbox_mem_offset)) \
-         : NGB_ALIAS_FAST(a) ? (*(volatile T *)((uintptr_t)((uint32_t)(a) - 0x80000000u) + g_xbox_mem_offset)) \
+         ? (*(volatile T *)((uintptr_t)(uint32_t)(a) + mb)) \
+         : NGB_ALIAS_FAST(a) ? (*(volatile T *)((uintptr_t)((uint32_t)(a) - 0x80000000u) + mb)) \
          : (NGB_MMIO_IS(a) ? BUS : MISS))
 #define NGB_MMIO_GUARD_ST(N, T, a, v, PLAIN) \
     __builtin_expect((uint32_t)(a) < NGB_CONSOLE_WINDOW, 1) \
-        ? (void)(*(volatile T *)((uintptr_t)(uint32_t)(a) + g_xbox_mem_offset) = v) \
-        : NGB_ALIAS_FAST(a) ? (void)(*(volatile T *)((uintptr_t)((uint32_t)(a) - 0x80000000u) + g_xbox_mem_offset) = v) \
+        ? (void)(*(volatile T *)((uintptr_t)(uint32_t)(a) + mb) = v) \
+        : NGB_ALIAS_FAST(a) ? (void)(*(volatile T *)((uintptr_t)((uint32_t)(a) - 0x80000000u) + mb) = v) \
         : NGB_MMIO_IS(a) ? ngb_mst##N(a, v) : (void)(PLAIN(a) = v);
 #else
 #define NGB_MMIO_GUARD(N, T, a, BUS, MISS) (__builtin_expect(NGB_MMIO_IS(a), 0) ? BUS : MISS)
@@ -446,9 +484,11 @@ extern uint8_t ngb_mmio_page[1u << 20];
         return ngb_mmio_rd(a, N / 8, &v) ? (T)v : PLAIN(a); } \
     static inline void ngb_mst##N(uint32_t a, T v) { \
         (void)(ngb_mmio_wr(a, N / 8, (uint64_t)v) || ((PLAIN(a) = v), 0)); } \
-    static inline T ngb_gld##N(uint32_t a) { \
+    static inline T ngb_gld##N##_b(ptrdiff_t mb, uint32_t a) { \
+        const ptrdiff_t *const ngb_mbp = &mb; (void)ngb_mbp; (void)mb; \
         return NGB_MMIO_GUARD(N, T, a, ngb_mld##N(a), PLAIN(a)); } \
-    static inline void ngb_gst##N(uint32_t a, T v) { NGB_MMIO_GUARD_ST(N, T, a, v, PLAIN) }
+    static inline void ngb_gst##N##_b(ptrdiff_t mb, uint32_t a, T v) { \
+        const ptrdiff_t *const ngb_mbp = &mb; (void)ngb_mbp; (void)mb; NGB_MMIO_GUARD_ST(N, T, a, v, PLAIN) }
 NGB_MMIO_ACCESSORS(8, uint8_t, MEM8)
 NGB_MMIO_ACCESSORS(16, uint16_t, MEM16)
 NGB_MMIO_ACCESSORS(32, uint32_t, MEM32)
@@ -456,19 +496,31 @@ NGB_MMIO_ACCESSORS(64, uint64_t, NGB_MMIO_PLAIN64)
 #undef NGB_MMIO_ACCESSORS
 #undef NGB_MMIO_GUARD
 #undef NGB_MMIO_GUARD_ST
+/* The guarded accessors take the base from the caller (NGB_MB: the lifted function's local, NGB_BASE_LOCAL). */
+#define ngb_gld8(a) ngb_gld8_b(NGB_MB, (uint32_t)(a))
+#define ngb_gld16(a) ngb_gld16_b(NGB_MB, (uint32_t)(a))
+#define ngb_gld32(a) ngb_gld32_b(NGB_MB, (uint32_t)(a))
+#define ngb_gld64(a) ngb_gld64_b(NGB_MB, (uint32_t)(a))
+#define ngb_gst8(a, v) ngb_gst8_b(NGB_MB, (uint32_t)(a), (v))
+#define ngb_gst16(a, v) ngb_gst16_b(NGB_MB, (uint32_t)(a), (v))
+#define ngb_gst32(a, v) ngb_gst32_b(NGB_MB, (uint32_t)(a), (v))
+#define ngb_gst64(a, v) ngb_gst64_b(NGB_MB, (uint32_t)(a), (v))
 /* Block string operations (mmioclassify.rewrite_blocks): rep movs copies with memcpy only when NGB_BLOCK_PLAIN holds
  * for both host ranges, else through the lifter's guarded element loop; rep stosb is ngb_memset8. Host builds keep
  * the lifter's code (a device range there faults into the ADR 0018 handler). In the console layout a range is plain
  * when its host pointer lies in kshim's window (window or folded alias); a device or stray address is not. */
 #if defined(NGB_CONSOLE_MEM) && NGB_CONSOLE_MEM && defined(NGB_CONSOLE_WINDOW)
-#define NGB_HOST_PLAIN(p, n) ((uintptr_t)(p) - (uintptr_t)g_xbox_mem_offset <= (uintptr_t)NGB_CONSOLE_WINDOW - (n) && \
+#define NGB_HOST_PLAIN(p, n) ((uintptr_t)(p) - (uintptr_t)NGB_MB <= (uintptr_t)NGB_CONSOLE_WINDOW - (n) && \
                               (n) <= NGB_CONSOLE_WINDOW)
 #define NGB_BLOCK_PLAIN(d, s, n) (NGB_HOST_PLAIN(d, n) && NGB_HOST_PLAIN(s, n))
-static inline void ngb_memset8(uint32_t a, uint8_t v, uint32_t n) {
+static inline void ngb_memset8_b(ptrdiff_t ngb_mb_a, uint32_t a, uint8_t v, uint32_t n) {
+    const ptrdiff_t *const ngb_mbp = &ngb_mb_a; /* NGB_MB below is the caller's base */
     uint8_t *p = (uint8_t *)NGB_BLOCK_PTR(a);
     if (__builtin_expect(NGB_HOST_PLAIN(p, n), 1)) { memset(p, v, n); return; }
+    (void)ngb_mbp;
     for (uint32_t i = 0; i < n; i++) ngb_gst8(a + i, v);
 }
+#define ngb_memset8(a, v, n) ngb_memset8_b(NGB_MB, (uint32_t)(a), (uint8_t)(v), (uint32_t)(n))
 #else
 #define NGB_BLOCK_PLAIN(d, s, n) 1
 static inline void ngb_memset8(uint32_t a, uint8_t v, uint32_t n) { memset((void *)XBOX_PTR(a), v, n); }
