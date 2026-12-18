@@ -27,8 +27,8 @@ layout(location = 6) out float ngb_fog;
 vec4 ngb_inline(int i) { return vs.inline_v[i]; }
 #include "pgraph_attr.glsl"
 
-const float kInf = uintBitsToFloat(0x7F800000u);
-const float kNaN = uintBitsToFloat(0x7FC00000u);
+// Set in main(): older glslang does not fold uintBitsToFloat in a global initializer.
+float kInf, kNaN;
 
 vec4 V[16];    // inputs v0-v15
 vec4 R[12];    // temporaries R0-R11 (R12 is oPos)
@@ -195,6 +195,8 @@ float fog_factor(float d) {
 float c01(float f) { return isnan(f) ? 1.0 : clamp(f, 0.0, 1.0); }
 
 void main() {
+    kInf = uintBitsToFloat(0x7F800000u);
+    kNaN = uintBitsToFloat(0x7FC00000u);
     uint vi = uint(gl_VertexIndex);
     for (int i = 0; i < 16; ++i) V[i] = fetch(i, vi);
     for (int i = 0; i < 12; ++i) R[i] = vec4(0.0);
