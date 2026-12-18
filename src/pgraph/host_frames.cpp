@@ -507,9 +507,12 @@ std::string HostFrames::summary() const {
     out += t;
     {
         const gfx::VpStats& vp = impl_->kelvin->vp_stats();
-        std::snprintf(t, sizeof t, "\npgraph: vp vertices=%llu instructions=%llu const_writes=%llu no_final=%llu",
+        std::snprintf(t, sizeof t, "\npgraph: vp vertices=%llu instructions=%llu const_writes=%llu no_final=%llu "
+                      "gpu_draws=%llu gpu_vertices=%llu gpu_vp=%d",
                       (unsigned long long)vp.vertices, (unsigned long long)vp.instructions,
-                      (unsigned long long)vp.const_writes, (unsigned long long)vp.no_final);
+                      (unsigned long long)vp.const_writes, (unsigned long long)vp.no_final,
+                      (unsigned long long)k.draws_vp_gpu, (unsigned long long)k.vp_gpu_vertices,
+                      impl_->vk.gpu_vp() ? 1 : 0);
         out += t;
     }
     std::snprintf(t, sizeof t, "\npgraph: rtt hits=%llu cpu_writes=%llu rejects=%llu gpu_samples=%llu",
@@ -521,11 +524,12 @@ std::string HostFrames::summary() const {
         std::snprintf(t, sizeof t,
                       "\npgraph: gpu_work passes=%llu barriers=%llu draws=%llu vertex_mb=%.1f ring_flushes=%llu "
                       "pipeline_ms=%.1f pipeline_max_ms=%.1f fence_wait_max_ms=%.1f gpu_ms=%.1f%s ff_draws=%llu "
-                      "ff_state_writes=%llu ff_attr_mb=%.1f",
+                      "ff_state_writes=%llu ff_attr_mb=%.1f vp_draws=%llu vp_prog_writes=%llu vp_state_writes=%llu",
                       (unsigned long long)w.passes, (unsigned long long)w.barriers, (unsigned long long)w.draws,
                       w.vertex_bytes / 1048576.0, (unsigned long long)w.ring_flushes, w.pipeline_ms, w.pipeline_max_ms,
                       w.fence_wait_max_ms, w.gpu_ms, w.gpu_timed ? "" : "(untimed)", (unsigned long long)w.ff_draws,
-                      (unsigned long long)w.ff_state_writes, k.ff_gpu_attr_bytes / 1048576.0);
+                      (unsigned long long)w.ff_state_writes, k.ff_gpu_attr_bytes / 1048576.0, (unsigned long long)w.vp_draws,
+                      (unsigned long long)w.vp_prog_writes, (unsigned long long)w.vp_state_writes);
         out += t;
         std::snprintf(t, sizeof t, "\npgraph: memory rings_mb=%.1f ring_grows=%llu targets_mb=%.1f target_peak_mb=%.1f evicted=%llu",
                       impl_->vk.ring_bytes() / 1048576.0, (unsigned long long)w.ring_grows,

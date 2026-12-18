@@ -194,6 +194,10 @@ private:
     std::vector<std::uint32_t> idx_scratch_, gidx_scratch_, vid_scratch_;
     NvFfDraw ff_scratch_;
     NvVpDraw vp_scratch_;
+    // GPU vertex programs (ADR 0028 amendment 4): dirty bits for the program words and the transform constants, the
+    // program's hash and the constants' generation handed to the renderer (NvVpDraw).
+    bool vp_prog_dirty_ = true, vp_const_dirty_ = true;
+    std::uint64_t vp_prog_hash_ = 0, vp_const_gen_ = 0;
 
     // Context DMA objects (RAMIN instance offsets).
     std::uint32_t dma_a_ = 0, dma_b_ = 0, dma_color_ = 0, dma_zeta_ = 0, dma_vtx_a_ = 0, dma_vtx_b_ = 0;

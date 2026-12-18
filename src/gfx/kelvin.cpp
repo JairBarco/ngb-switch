@@ -191,6 +191,7 @@ void Kelvin::reset() {
     attr_ = {};
     program_ = {};
     consts_ = {};
+    vp_prog_dirty_ = vp_const_dirty_ = true;
     prog_load_ = const_load_ = prog_start_ = exec_mode_ = 0;
     clip_min_ = 0;
     clip_max_ = 16777215.0f;
@@ -384,19 +385,26 @@ void Kelvin::method(std::uint32_t grclass, std::uint32_t m, std::uint32_t p) {
         case KOp::Composite: {
             const unsigned s = (m - M_COMPOSITE_MATRIX) / 4;
             set_comp(consts_[s / 4], s % 4, as_f(p));
+            vp_const_dirty_ = true;
             return;
         }
-        case KOp::ViewportOffset: set_comp(consts_[59], (m - M_VIEWPORT_OFFSET) / 4, as_f(p)); return;
-        case KOp::ViewportScale: set_comp(consts_[58], (m - M_VIEWPORT_SCALE) / 4, as_f(p)); return;
+        case KOp::ViewportOffset: set_comp(consts_[59], (m - M_VIEWPORT_OFFSET) / 4, as_f(p)); vp_const_dirty_ = true; return;
+        case KOp::ViewportScale: set_comp(consts_[58], (m - M_VIEWPORT_SCALE) / 4, as_f(p)); vp_const_dirty_ = true; return;
         case KOp::Program: {
             const unsigned s = (m - M_TRANSFORM_PROGRAM) / 4;
-            if (prog_load_ < kVpMaxInstructions) program_[prog_load_][s % 4] = p;
+            if (prog_load_ < kVpMaxInstructions) {
+                program_[prog_load_][s % 4] = p;
+                vp_prog_dirty_ = true;
+            }
             if (s % 4 == 3) ++prog_load_;
             return;
         }
         case KOp::Constant: {
             const unsigned s = (m - M_TRANSFORM_CONSTANT) / 4;
-            if (const_load_ < kVpConstants) set_comp(consts_[const_load_], s % 4, as_f(p));
+            if (const_load_ < kVpConstants) {
+                set_comp(consts_[const_load_], s % 4, as_f(p));
+                vp_const_dirty_ = true;
+            }
             if (s % 4 == 3) ++const_load_;
             return;
         }
@@ -1716,13 +1724,27 @@ void Kelvin::vp_gpu_state(NvVpDraw* d) {
         const Vec4f& v = attr_[static_cast<std::size_t>(i)].inline_value;
         f4(12 + 4 * i, v.x, v.y, v.z, v.w);
     }
-    for (int c = 0; c < kVpConstants; ++c) {
-        const Vec4f& v = consts_[static_cast<std::size_t>(c)];
-        f4(kNvVpHeaderWords + 4 * c, v.x, v.y, v.z, v.w);
+    // Dirty bits (ADR 0041, as the combiner's): the constants are copied and given a new generation only after a
+    // method changed one (transform constants, composite matrix, viewport offset or scale) or a reset; the program is
+    // hashed only after a program word changed. NGB_PGRAPH_KELVIN_DIRTY=0 copies every draw with generation and hash 0
+    // (the renderer then compares the words).
+    static const bool dirty_bits = [] { const char* e = std::getenv("NGB_PGRAPH_KELVIN_DIRTY"); return !(e && e[0] == '0'); }();
+    if (!dirty_bits || vp_const_dirty_) {
+        for (int c = 0; c < kVpConstants; ++c) {
+            const Vec4f& v = consts_[static_cast<std::size_t>(c)];
+            f4(kNvVpHeaderWords + 4 * c, v.x, v.y, v.z, v.w);
+        }
+        static std::atomic<std::uint64_t> next_gen{0};   // unique across Kelvin instances sharing a renderer
+        vp_const_gen_ = dirty_bits ? next_gen.fetch_add(1, std::memory_order_relaxed) + 1 : 0;
+        vp_const_dirty_ = false;
+    }
+    if (!dirty_bits || vp_prog_dirty_) {
+        vp_prog_hash_ = dirty_bits ? (hash64_fast(program_.data(), sizeof(program_)) | 1u) : 0;   // never 0 (= unknown)
+        vp_prog_dirty_ = false;
     }
     d->program = program_[0].data();
-    d->program_hash = 0;
-    d->const_gen = 0;
+    d->program_hash = vp_prog_hash_;
+    d->const_gen = vp_const_gen_;
 }
 
 void Kelvin::draw_end() {

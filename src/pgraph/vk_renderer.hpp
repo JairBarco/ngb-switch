@@ -167,6 +167,8 @@ public:
     // Vertex programs on the GPU (ADR 0028 amendment 4, GFX-12): the VP uber vertex shader (shaders/pgraph_vp.vert)
     // interprets the transform program per vertex over the same raw attributes. Off by default until the gates pass;
     // the CPU interpreter (gfx::vp_run) stays the reference and the fallback.
+    // NGB_PGRAPH_GPU_VP=0|1 (read at open, host and console ngb-env.txt) overrides kDefaultGpuVp.
+    static constexpr bool kDefaultGpuVp = false;
     bool gpu_vp() const override { return gpu_vp_ && ok_; }
     void set_gpu_vp(bool on) { gpu_vp_ = on; }
     void draw_vp(const gfx::NvSurface& s, const gfx::NvDrawState& st, const gfx::NvVpDraw& d) override;
@@ -480,7 +482,7 @@ private:
     VkDescriptorPool dpool_ = VK_NULL_HANDLE;
     std::uint32_t dsets_used_ = 0;
     VkShaderModule vs_ = VK_NULL_HANDLE, fs_ = VK_NULL_HANDLE, ffvs_ = VK_NULL_HANDLE, specfs_ = VK_NULL_HANDLE, vpvs_ = VK_NULL_HANDLE;
-    bool gpu_ff_ = true, ff_specialise_ = true, gpu_vp_ = false;
+    bool gpu_ff_ = true, ff_specialise_ = true, gpu_vp_ = kDefaultGpuVp;
     std::vector<gfx::NvVertex> no_verts_;
     VkDeviceSize last_ffoff_ = ~VkDeviceSize(0);   // FF state block last written in the current context's UBO ring
     std::array<std::uint32_t, gfx::kNvFfStateWords> last_ff_{};
