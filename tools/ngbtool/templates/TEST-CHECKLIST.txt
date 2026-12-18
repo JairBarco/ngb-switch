@@ -40,6 +40,14 @@ ngb-switch from the homebrew menu), at stock clocks, with the console charged or
                    right; it launches the game in application mode; quitting returns to the HOME menu. Risks: needs
                    Atmosphere with signature patches; installed unsigned titles can be flagged online (stay offline or
                    use emuMMC); a firmware update can break the signature patches.
+[ ] 10. Cave-wall seam (first mission, river cave after the waterfall). Look at the rock walls of the cave: is there a hard
+                   vertical line where one side of the wall has a different colour or pattern (for example warmer and
+                   yellower on the left, bluer on the right), or do surfaces look smeared? PASS: none. If the seam is still
+                   visible: take a photo or a short video of the screen, send the logs as usual, and then do ONE more run
+                   with "BC off": create the file /switch/ngb-switch/ngb-env.txt as described in INSTALL.txt with the single
+                   line  NGB_PGRAPH_BC=0  , start the game, go to the same place and look again, then say whether the
+                   seam is still there. Delete ngb-env.txt afterwards to go back to normal. The newest logs/diag-NNN.txt
+                   has a TEXTURES line (BC on or off, uploads, evictions) that tells us which run it was.
 
 v0.9.0-rc4 note (plain black boot; + is Start and never quits, hold + and - for 3 s to leave): this build writes /switch/ngb-switch/logs/diag-NNN.txt (frame-time histograms, memory peaks, crash
 reason). Please run each numbered test in one session without restarting where you can, so the file covers the whole
@@ -50,7 +58,7 @@ Report template (copy it into your message)
   Build / NRO sha256:   @BUILD_ID@ / @NRO_SHA@
   Mode and preset:      docked or handheld; Performance / Balanced / Quality / Enhanced; 30 lock yes/no
   Launch:               application mode (held R)? yes/no
-  Tests 1, 1b, 2-9:     PASS / FAIL / SKIP with a note each
+  Tests 1, 1b, 2-10:    PASS / FAIL / SKIP with a note each
   Crash or freeze:      what you saw, in which scene, how many minutes in (the CRASH line in diag-NNN.txt says it too)
   Files attached:       logs/diag-NNN.txt (newest, and the one before after a crash), boot-ui.log, boot-stage.txt, boot.log, photo of the screen
 

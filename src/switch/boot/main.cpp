@@ -1017,6 +1017,15 @@ int main(int argc, char** argv) {
                           tc.bytes / 1048576.0, tc.peak / 1048576.0, tc.budget / 1048576.0, (unsigned long long)tc.evicted,
                           tc.device_peak / 1048576.0);
             diag_note(b + platform::format_hit_rate(tc.hits, tc.misses));
+            // TEXTURES: one compact line per diag block (cheap: counters sampled by the render thread). cap_fill is the
+            // texture cache's bytes over its cap; cpu_dxt counts DXT textures decoded on the CPU (no BC), reuploads
+            // textures uploaded again after an eviction.
+            std::snprintf(b, sizeof b, "TEXTURES bc=%s uploads=%llu evicted=%llu reuploads=%llu cpu_dxt=%llu bytes_mb=%.1f cap_fill_pct=%.0f",
+                          tc.bc_on ? "on" : "off", (unsigned long long)tc.misses, (unsigned long long)tc.evicted,
+                          (unsigned long long)tc.reuploads, (unsigned long long)tc.cpu_dxt, tc.bytes / 1048576.0,
+                          tc.budget ? 100.0 * static_cast<double>(tc.bytes) / static_cast<double>(tc.budget) : 0.0);
+            diag_note(b);
+            diag_note("UNSUPPORTED " + (tc.unsupported.empty() ? std::string("none") : tc.unsupported));
         } else {
             diag_note("GPU texture counters unavailable (CPU renderer or none sampled yet)");
         }
