@@ -439,8 +439,9 @@ bool VkNvRenderer::init_common() {
     dli.bindingCount = 8;
     dli.pBindings = b;
     if ((r = vk_.CreateDescriptorSetLayout(dev_, &dli, nullptr, &dsl_)) != VK_SUCCESS) return fail("vkCreateDescriptorSetLayout", r);
-    // texture info (64) + alpha test (16) + render-target regions (32): 112 bytes, inside the 128 every device offers.
-    VkPushConstantRange pcr{VK_SHADER_STAGE_FRAGMENT_BIT, 0, 112};
+    // texture info (64) + alpha test (16) + render-target regions (32) + the title's mip LOD bias per stage (16): 128
+    // bytes, the minimum every device offers.
+    VkPushConstantRange pcr{VK_SHADER_STAGE_FRAGMENT_BIT, 0, 128};
     VkPipelineLayoutCreateInfo pli{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
     pli.setLayoutCount = 1;
     pli.pSetLayouts = &dsl_;
@@ -2020,7 +2021,7 @@ void VkNvRenderer::draw_internal(const NvSurface& s, const NvDrawState& st, cons
     Img* tex[4] = {&dummy_, &dummy_, &dummy_, &dummy_};
     // 4 x texture info, then alpha test (x = func, 7 = always; y = reference 0-255), then per stage the share of its
     // render target a render-to-texture stage covers (x, y pairs).
-    float info[28] = {};
+    float info[32] = {};   // [28..31]: the title's own mip LOD bias per stage (SET_TEXTURE_FILTER), in levels
     info[16] = st.alpha.enable ? static_cast<float>(st.alpha.func & 7) : 7.0f;
     info[17] = static_cast<float>(st.alpha.ref);
     // z = bit i set when stage i samples a texture that has mip levels to choose from (the only stages the texture-detail
@@ -2053,7 +2054,10 @@ void VkNvRenderer::draw_internal(const NvSurface& s, const NvDrawState& st, cons
             if (Img* im = texture(*ts.tex)) {
                 tex[i] = im;
                 info[4 * i + 3] = 1.0f;
-                if (ts.mip != 0 && im->levels > 1) mip_stages |= 1 << i;
+                if (ts.mip != 0 && im->levels > 1) {
+                    mip_stages |= 1 << i;
+                    info[28 + i] = ts.lod_bias;
+                }
                 if (ts.unnormalized) {
                     info[4 * i + 1] = 1.0f / ts.tex->w;
                     info[4 * i + 2] = 1.0f / ts.tex->h;

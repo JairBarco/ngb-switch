@@ -870,6 +870,13 @@ void Kelvin::sampler_params(const Tex& t, NvTexStage* out) {
     NvTexStage& st = *out;
     const unsigned mag = (t.filter >> 24) & 0xF, minf = (t.filter >> 16) & 0xFF;
     // MIN: 1 nearest, 2 linear, 3/4 nearest/linear with the nearest level, 5/6 with linear between levels (1).
+    // The title's own mip LOD bias: 13-bit signed, 8 fractional bits (xemu pgraph TEXFILTER BIAS, read for facts, (U) on
+    // the unit; the title sets -1 to -2 levels, which unbiased sampling blurs).
+    {
+        int b = static_cast<int>(t.filter & 0x1FFF);
+        if (b & 0x1000) b -= 0x2000;
+        st.lod_bias = static_cast<float>(b) / 256.0f;
+    }
     st.mag_linear = mag == 2 || mag == 4;
     st.min_linear = minf == 2 || minf == 4 || minf == 6;
     st.mip = (minf == 3 || minf == 4) ? 1 : (minf == 5 || minf == 6) ? 2 : 0;

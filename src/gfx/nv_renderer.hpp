@@ -67,6 +67,7 @@ struct NvTexStage {
     bool unnormalized = false;             // linear (rectangle) textures address in texels
     bool mag_linear = false, min_linear = false;
     std::uint8_t mip = 0;  // 0 = level 0 only, 1 = nearest level, 2 = linear between levels
+    float lod_bias = 0.0f; // the title's own mip LOD bias (SET_TEXTURE_FILTER bits 0-12, signed, 1/256 units), in levels
     NvWrap wrap_u = NvWrap::Wrap, wrap_v = NvWrap::Wrap;
     Vec4 border;
 };

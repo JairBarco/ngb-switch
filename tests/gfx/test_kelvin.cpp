@@ -541,6 +541,20 @@ TEST(mipmaps_and_yuv) {
     CHECK(p[0] >= 254 && p[1] >= 254 && p[2] >= 254);
 }
 
+// The title's own LOD bias (SET_TEXTURE_FILTER bits 0-12, signed 1/256 levels): -1 reads a sharper level, +1 a blurrier one.
+TEST(texture_filter_lod_bias) {
+    ngbt_nv::Stream t = ngbt_nv::scene_lod_bias();
+    NvCpuRenderer r;
+    Image img;
+    KelvinStats st;
+    CHECK(ngbt_nv::run(t, r, &img, &st));
+    CHECK_EQ(st.texture_failures, 0u);
+    CHECK_EQ(int(img.px(5, 5)[1]), 0xE0);     // 1:2, bias 0 -> level 1 (green)
+    CHECK_EQ(int(img.px(17, 5)[0]), 0xE0);    // 1:2, bias -1 -> level 0 (red)
+    CHECK_EQ(int(img.px(29, 5)[2]), 0xE0);    // 1:2, bias +1 -> level 2 (blue)
+    CHECK_EQ(int(img.px(9, 21)[0]), 0xE0);    // 1:1, bias -1 -> magnified level 0 (red)
+}
+
 // YUY2 decodes texel pairs: an odd-width image needs its last pair whole, so the size covers it and a buffer one pair
 // short is refused (ASan would catch the 2-byte over-read otherwise).
 TEST(yuv_odd_width_reads_whole_pairs) {
