@@ -67,12 +67,20 @@ struct InputConfig {
     ShoulderMode shoulders = ShoulderMode::BlackWhiteOnShoulders;
     StickCurve left, right;
     int rumble_strength = 100;  // 0..100
+    // Camera = the right stick (the game's camera axis). An input-layer transform, before the game sees the pad:
+    // sensitivity is a percent of the stick's response (25..200; above 100 reaches full deflection sooner, direction kept),
+    // invert_camera_y negates the vertical axis.
+    int camera_sensitivity = 100;
+    bool invert_camera_y = false;
 };
 
 struct StickOut { int16_t x, y; };
 
 // libnx-range stick -> Xbox s16 with radial deadzone, rescale (m-dz)/(outer-dz), curve, magnitude clamp 1.
 StickOut map_stick(int32_t x, int32_t y, const StickCurve& c);
+// The camera transform on an already mapped right stick (see InputConfig): scale by percent with the magnitude clamped to full
+// travel (direction kept), then optionally negate Y.
+StickOut apply_camera(StickOut s, int sensitivity_percent, bool invert_y);
 
 XboxPad map_pad(const SwitchPadState& in, const InputConfig& cfg);
 

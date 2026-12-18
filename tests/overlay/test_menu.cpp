@@ -10,7 +10,7 @@ using namespace ovt;
 
 static Menu make(Settings s = Settings(), OperationMode mode = OperationMode::Docked) {
     Menu m(s, mode);
-    m.caps.inert_options_live = true;   // these tests exercise the menu's mechanics on rows that, in the console build, are greyed
+    m.caps.show_unwired_options = true;   // these tests exercise the menu's mechanics on rows that, in the console build, are greyed
     m.caps.shadows_live = true;
     m.open();
     return m;
@@ -64,27 +64,29 @@ TEST(anisotropy_and_msaa_apply_live_by_default) {
     CHECK(focus_field(m, Field::Msaa));
     CHECK(find_item(m.items(), Field::Msaa)->policy == ApplyPolicy::Immediate);
     m.caps.shadows_live = false;
-    CHECK(find_item(m.items(), Field::Shadows)->policy == ApplyPolicy::ReadOnly);   // no consumer: greyed, not "applies now"
+    CHECK(find_item(m.items(), Field::Shadows)->policy == ApplyPolicy::Later);
 }
 
-TEST(options_without_a_consumer_are_greyed_and_cannot_be_focused) {
-    Menu m(Settings(), OperationMode::Docked);   // the console build's capabilities: nothing wired for these
+TEST(options_without_a_consumer_are_not_listed_and_the_wired_ones_are) {
+    Menu m(Settings(), OperationMode::Docked);   // the console build's capabilities
     m.open();
-    const Field inert[] = {Field::VSync, Field::Shadows, Field::Bloom, Field::PostProcessing, Field::LowerDetail, Field::Hud,
-                           Field::CameraSens, Field::InvertY, Field::MasterVolume};
-    for (Page p : {Page::Graphics, Page::Performance, Page::Input, Page::General}) {
-        for (const ItemView& v : m.items(p))
-            for (Field f : inert)
-                if (v.field == f) CHECK(v.policy == ApplyPolicy::ReadOnly && !v.focusable);
+    const Field hidden[] = {Field::VSync, Field::Shadows, Field::Bloom, Field::PostProcessing, Field::LowerDetail, Field::Hud};
+    const Field wired[] = {Field::MasterVolume, Field::CameraSens, Field::InvertY, Field::Aniso, Field::Msaa, Field::ResPreset,
+                           Field::Widescreen, Field::FpsMode, Field::Rumble};
+    for (Field f : hidden) {
+        bool seen = false;
+        for (Page p : {Page::Graphics, Page::Performance, Page::Input, Page::General}) seen |= find_item(m.items(p), f) != nullptr;
+        CHECK(!seen);
     }
-    int seen = 0;
-    for (Page p : {Page::Graphics, Page::Performance, Page::Input, Page::General})
-        for (const ItemView& v : m.items(p))
-            for (Field f : inert) seen += v.field == f;
-    CHECK(seen == 9);   // still listed, so the player sees them and why they do nothing
-    CHECK(!focus_field(m, Field::Bloom));
-    // the options that work stay green
-    CHECK(find_item(m.items(Page::Graphics), Field::Aniso)->policy == ApplyPolicy::Immediate);
+    for (Field f : wired) {
+        bool seen = false;
+        for (Page p : {Page::Graphics, Page::Performance, Page::Input, Page::General}) seen |= find_item(m.items(p), f) != nullptr;
+        CHECK(seen);
+    }
+    // the keys survive in the settings (a file that sets them still parses and round-trips)
+    CHECK(m.working().docked.bloom);
+    m.caps.show_unwired_options = true;   // a front end that wires them gets the rows back
+    CHECK(find_item(m.items(Page::Graphics), Field::Bloom) != nullptr);
 }
 
 TEST(restart_needed_fields_wait_until_applied) {

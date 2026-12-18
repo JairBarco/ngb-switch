@@ -272,7 +272,9 @@ For each row: change the option, close the menu, look at the screen, and note wh
 | Frame-rate lock 60 / 30 | change | `PACING fps=`; the HUD shows presenter fps halve (game speed unchanged for the present lock) | live |
 | Presets Performance / Balanced / Quality | pick each | `SETTINGS_APPLIED preset=` names it (not custom) and `EFFECTIVE` sizes match the table in docs/perf/QUALITY_KNOBS.md | live |
 | Dock / undock | switch while running | `DOCK_CHANGE`, `EFFECTIVE swapchain=` 1920x1080 / 1280x720 | live |
-| Not wired in this build | V-Sync, Shadows, Bloom, Post-processing, Lower detail, HUD, Camera sensitivity, Invert Y, Master volume | shown greyed in the menu and cannot be edited; report if one looks editable or changes the picture | none |
+| Master volume 0 / 50 / 100 | change while a sound plays | the game's sound gets quieter at once, silent at 0, no click | live |
+| Camera sensitivity 25 / 100 / 200, Invert camera Y | change, move the right stick in the game | the camera turns slower / faster; Invert Y flips up and down (left stick and movement unchanged) | live |
+| Not in the menu | V-Sync, Shadows, Bloom, Post-processing, Lower detail, the game's HUD | not listed: report if any appears. The keys stay in settings.toml and still load | none |
 
 ## Overclock diagnostics (rc5, read-only)
 Select Mild, then Boosted, wait 35 s each. Send the `OC_INIT`, `OC_SET`, `OC_CLOCKS` lines (boot-ui.log and diag file). They give the libnx

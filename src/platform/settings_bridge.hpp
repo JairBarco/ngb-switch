@@ -29,6 +29,8 @@ inline InputConfig input_config_from(const ngb::settings::Input& in,
     c.left.deadzone = in.deadzone_left;
     c.right.deadzone = in.deadzone_right;
     c.rumble_strength = in.rumble_strength;
+    c.camera_sensitivity = in.camera_sensitivity;
+    c.invert_camera_y = in.invert_camera_y;
     return c;
 }
 
