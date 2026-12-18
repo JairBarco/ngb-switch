@@ -613,6 +613,23 @@ int main() {
         std::printf("  dxt as bc (device bc %s): %s (%llu bc textures)\n", m.texture_bc() ? "yes" : "no", ok ? "ok" : "FAIL",
                     (unsigned long long)(m.work().tex_bc - bc0));
         if (!ok) ++failed;
+        // The RGBA path (a device without BC, or NGB_PGRAPH_NO_BC): decode on the CPU, upload RGBA through the staging
+        // ring. It must match the CPU reference too, including DXT levels with a side below 4.
+        {
+            ngb::pgraph::VkNvRenderer rg;
+            bool rok = rg.open(gipa);
+            rg.set_bc_allowed(false);
+            const std::uint64_t u0 = rg.work().tex_bc;
+            for (ngbt_nv::Stream s : {ngbt_nv::scene_dxt(), ngbt_nv::scene_dxt_small_mips()}) {
+                ngb::gfx::NvCpuRenderer cpu;
+                Image a, b;
+                rok = rok && ngbt_nv::run(s, rg, &a) && ngbt_nv::run(s, cpu, &b) && compare_images(a, b, nullptr, 2).over_tolerance == 0;
+                if (!rok) std::printf("    rgba path scene %s differs\n", s.name.c_str());
+            }
+            rok = rok && rg.work().tex_bc == u0 && !rg.texture_bc();
+            std::printf("  dxt through the RGBA upload path matches the reference: %s\n", rok ? "ok" : "FAIL");
+            if (!rok) ++failed;
+        }
         // Budget: with a 1-byte budget every texture unused for two flips goes; the scenes still match their goldens.
         m.set_texture_budget(1);
         bool bok = true;

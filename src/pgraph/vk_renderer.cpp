@@ -355,6 +355,7 @@ bool VkNvRenderer::init_common() {
     // TRANSFER_DST is a Vulkan 1.1 / KHR_maintenance1 format bit: a 1.0-style driver may leave it out although copies
     // into a sampled BC image are core 1.0 (every format with SAMPLED_IMAGE accepts vkCmdCopyBufferToImage). So it is
     // required only when the driver reports any TRANSFER bit for the format.
+    bc_allowed_ = !std::getenv("NGB_PGRAPH_NO_BC");
     bc_ok_ = bc_feature_;
     bc_status_ = bc_feature_ ? "bc=1" : "bc=0 reason=feature-off";
     for (VkFormat f : {VK_FORMAT_BC1_RGBA_UNORM_BLOCK, VK_FORMAT_BC2_UNORM_BLOCK, VK_FORMAT_BC3_UNORM_BLOCK}) {
@@ -1831,7 +1832,7 @@ VkNvRenderer::Img* VkNvRenderer::texture(const gfx::NvTexture& t) {
         it->second.serial = submits_ + 1;   // the batch being recorded
         return &it->second;
     }
-    if (t.bc && !bc_ok_) return nullptr;   // Kelvin keeps blocks only when texture_bc() is true
+    if (t.bc && !(bc_ok_ && bc_allowed_)) return nullptr;   // Kelvin keeps blocks only when texture_bc() is true
     const int levels = t.levels();
     if (levels < 1) return nullptr;
     const VkFormat fmt = t.bc == 1 ? VK_FORMAT_BC1_RGBA_UNORM_BLOCK
