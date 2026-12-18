@@ -46,6 +46,7 @@
 #include "diag_log.hpp"
 #include "display_stack.hpp"
 #include "game_frames.hpp"
+#include "../../pgraph/pgraph_tap.hpp"
 #include "apu_audio.hpp"
 #include "audio_sink.hpp"
 #include "audout_sink.hpp"
@@ -64,6 +65,7 @@
 #include "relaunch.hpp"
 #include "session.hpp"
 #include "settings_bridge.hpp"
+#include "guest_rate.hpp"
 #include "thread_cores.hpp"
 #include "xbox_pad_bridge.hpp"
 #if NGB_HAVE_PGRAPH_VK
@@ -897,6 +899,13 @@ int main(int argc, char** argv) {
     const Handle main_thread = threadGetCurHandle();
     std::vector<std::int64_t> cpu_now(3);
     std::uint64_t stats_mark = 0;
+    // The game's own frame rate (guest flips per wall second), apart from the presenter's: fed once a second by
+    // poll_progress, shown on the HUD, a 10 s window timeline in the diag log (GUEST_FPS).
+    platform::GuestRateTimeline guest_rate;
+    struct {
+        std::uint64_t t_ms = 0, flips = 0, flip_wait_us = 0, full_wait_us = 0, reanchors = 0;
+        std::int64_t waited_ns = 0, cpu[3] = {-1, -1, -1};
+    } gs_mark;   // GUEST_STATS: values at the previous PACING_STATS line
     bool was_open = false, was_done = false;
     std::uint64_t setup_exit_at = 0;   // set when the first-boot restart cannot chain: exit then (relaunch.hpp)
     u64 used_peak = 0;
@@ -1001,6 +1010,23 @@ int main(int argc, char** argv) {
         diag_note(audio.diag_line());
         const std::string f = frame_stats.format();
         diag_note(f.empty() ? std::string("FRAMES none yet") : f.substr(0, f.size() - 1));
+        diag_note(guest_rate.format());
+        {
+            // Where the guest thread waited, in wall ms since boot: at flips and on a full ring for the render thread
+            // (PgraphTap), and for the wall clock at its vblank (the real-time anchor: a guest ahead of 60 Hz).
+            pgraph::PgraphTap::Counters tc;
+            if (pgraph::PgraphTap* tap = frames.tap()) tc = tap->counters();
+            unsigned long long vb = 0, rean = 0;
+            long long lw = 0, nw = 0, waited = 0;
+            ngb_boot_vblank_clock(&vb, &lw, &nw, &rean, &waited);
+            std::snprintf(b, sizeof b,
+                          "WAITS flip_wait_ms=%llu flip_waits=%llu flip_timeouts=%llu full_wait_ms=%llu full_waits=%llu "
+                          "vblank_waited_ms=%lld reanchors=%llu guest_vblanks=%llu",
+                          (unsigned long long)(tc.flip_wait_us / 1000), (unsigned long long)tc.flip_waits,
+                          (unsigned long long)tc.flip_timeouts, (unsigned long long)(tc.full_wait_us / 1000),
+                          (unsigned long long)tc.full_waits, waited / 1000000, rean, vb);
+            diag_note(b);
+        }
         diag_log.flush();
     };
     bool game_frame_ever = false;   // latches on the first game frame; unlike have_game_frame it never resets (a path switch clears that one)
@@ -1026,6 +1052,9 @@ int main(int argc, char** argv) {
             if (c[4] != bp.c[4]) { std::snprintf(b, sizeof b, "files opened %llu", c[4]); boot_progress_tick(b); }
             if (c[2] != bp.c[2]) { std::snprintf(b, sizeof b, "guest threads %llu", c[2]); boot_progress_tick(b); }
             if (c[6] != bp.c[6]) { std::snprintf(b, sizeof b, "guest flips %llu", c[6]); boot_progress_tick(b); }
+            guest_rate.sample(t, c[6]);
+            // The HUD's game line: only while the game draws and is not parked by the menu (a parked guest is 0 fps by design).
+            session.ctl().hud.set_game_fps(have_game_frame && !ngb_boot_parked() ? guest_rate.rate_fps() : -1);
             std::memcpy(bp.c, c, sizeof c);
             // A guest clock that does not move while the boot runs: the guest host thread is blocked in host code (a
             // read, a decode, a host wait) or spins in lifted code that never reaches a checkpoint. Logged after 5 s,
@@ -1374,6 +1403,43 @@ int main(int argc, char** argv) {
                           waited / 1000000, (unsigned long long)is.guest_polls, (unsigned long long)is.presenter_polls,
                           (unsigned long long)is.guest_busy_skips);
             milestone("PACING_STATS", b);
+            {
+                // The game's side of the same 10 s: its flips per wall second and frame time, where its thread waited
+                // (render thread at flips / full ring, wall clock at the vblank), anchor re-anchors, and each thread's
+                // CPU share (guest, render, presenter; thread tick counts, -1 when unreadable).
+                unsigned long long lc[NGB_BOOT_LIVE_COUNTERS] = {};
+                ngb_boot_live_counters(lc, NGB_BOOT_LIVE_COUNTERS);
+                pgraph::PgraphTap::Counters tc;
+                if (pgraph::PgraphTap* tap = frames.tap()) tc = tap->counters();
+                const std::uint64_t tnow = now_ms();
+                std::int64_t cpu[3] = {thread_cpu_ns(boot_thread.handle),
+                                       thread_cpu_ns(g_render_thread.load(std::memory_order_acquire)), thread_cpu_ns(main_thread)};
+                if (gs_mark.t_ms) {
+                    const double secs = (tnow - gs_mark.t_ms) / 1000.0;
+                    const std::uint64_t df = lc[6] >= gs_mark.flips ? lc[6] - gs_mark.flips : 0;
+                    const double gfps = secs > 0 ? df / secs : 0;
+                    double pct[3];
+                    for (int i = 0; i < 3; ++i)
+                        pct[i] = (cpu[i] >= 0 && gs_mark.cpu[i] >= 0 && secs > 0) ? (cpu[i] - gs_mark.cpu[i]) / (secs * 1e7) : -1;
+                    char g[400];
+                    std::snprintf(g, sizeof g,
+                                  "guest_fps=%.1f guest_frame_ms=%.1f flips=%llu flip_wait_ms=%llu full_wait_ms=%llu "
+                                  "vblank_waited_ms=%lld reanchors=%llu cpu_pct_guest=%.0f cpu_pct_render=%.0f cpu_pct_presenter=%.0f",
+                                  gfps, gfps > 0 ? 1000.0 / gfps : 0.0, (unsigned long long)df,
+                                  (unsigned long long)((tc.flip_wait_us - gs_mark.flip_wait_us) / 1000),
+                                  (unsigned long long)((tc.full_wait_us - gs_mark.full_wait_us) / 1000),
+                                  (long long)((waited - gs_mark.waited_ns) / 1000000), (unsigned long long)(rean - gs_mark.reanchors),
+                                  pct[0], pct[1], pct[2]);
+                    milestone("GUEST_STATS", g);
+                }
+                gs_mark.t_ms = tnow;
+                gs_mark.flips = lc[6];
+                gs_mark.flip_wait_us = tc.flip_wait_us;
+                gs_mark.full_wait_us = tc.full_wait_us;
+                gs_mark.reanchors = rean;
+                gs_mark.waited_ns = waited;
+                for (int i = 0; i < 3; ++i) gs_mark.cpu[i] = cpu[i];
+            }
         }
     }
     // Shutdown (also the '+' path during the boot): restore what we changed first, then stop the threads, each join with a

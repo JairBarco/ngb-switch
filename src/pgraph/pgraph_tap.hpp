@@ -66,6 +66,7 @@ public:
     };
     struct Counters {
         std::uint64_t pushed = 0, consumed = 0, dropped = 0, flip_waits = 0, flip_timeouts = 0;
+        std::uint64_t flip_wait_us = 0;                   // wall time the producer (the guest in sync mode) waited for flips
         std::uint64_t full_waits = 0, full_wait_us = 0;   // backpressure: times the ring was full, guest time spent waiting
         std::uint64_t batches = 0, busy_us = 0;           // render thread: batches decoded, time inside the consumer
         std::uint64_t busy_cpu_us = 0;                    // the same in render-thread CPU time (fence waits excluded)
@@ -110,7 +111,7 @@ private:
     std::unique_ptr<Rec[]> ring_;
     std::uint64_t mask_;
     std::atomic<std::uint64_t> head_{0}, tail_{0}, heartbeat_{0};
-    std::atomic<std::uint64_t> dropped_{0}, flip_waits_{0}, flip_timeouts_{0}, full_waits_{0}, full_wait_us_{0};
+    std::atomic<std::uint64_t> dropped_{0}, flip_waits_{0}, flip_timeouts_{0}, flip_wait_us_{0}, full_waits_{0}, full_wait_us_{0};
     std::atomic<std::uint64_t> batches_{0}, busy_us_{0}, busy_cpu_us_{0}, batch_max_us_{0}, slow_batches_{0};
     std::atomic<std::uint64_t> first_drop_batch_{0};
     bool overflowing_ = false;  // producer only: last full-ring wait timed out

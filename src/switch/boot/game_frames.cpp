@@ -421,12 +421,17 @@ std::string GameFrames::summary() const {
     }
     pgraph::PgraphTap::Counters c;
     if (impl_->tap) c = impl_->tap->counters();
-    char b[256];
+    char b[512];
+    // flip_wait_ms / full_wait_ms: wall time the guest thread (sync pusher) or the pusher thread (async) blocked on the
+    // render thread at flips and on a full ring; render_busy_ms / render_cpu_ms: the render thread inside the consumer.
     std::snprintf(b, sizeof b,
-                  "renderer=%s present=%s flips=%llu taken=%llu read_failures=%llu methods=%llu dropped=%llu flip_timeouts=%llu",
+                  "renderer=%s present=%s flips=%llu taken=%llu read_failures=%llu methods=%llu dropped=%llu flip_timeouts=%llu "
+                  "flip_wait_ms=%llu full_wait_ms=%llu render_busy_ms=%llu render_cpu_ms=%llu",
                   kind_name(kind()), gpu_present() ? "gpu" : "readback", static_cast<unsigned long long>(flips), static_cast<unsigned long long>(taken),
                   static_cast<unsigned long long>(rf), static_cast<unsigned long long>(c.consumed),
-                  static_cast<unsigned long long>(c.dropped), static_cast<unsigned long long>(c.flip_timeouts));
+                  static_cast<unsigned long long>(c.dropped), static_cast<unsigned long long>(c.flip_timeouts),
+                  static_cast<unsigned long long>(c.flip_wait_us / 1000), static_cast<unsigned long long>(c.full_wait_us / 1000),
+                  static_cast<unsigned long long>(c.busy_us / 1000), static_cast<unsigned long long>(c.busy_cpu_us / 1000));
     std::string out = b;
     if (impl_->sample_memory) {
         auto mib = [](const std::atomic<std::uint64_t>& v) { return v.load(std::memory_order_relaxed) / 1048576.0; };

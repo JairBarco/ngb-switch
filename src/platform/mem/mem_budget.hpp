@@ -72,7 +72,9 @@ struct BudgetConfig {
     uint64_t overlay = 16 * kMiB;
     uint64_t system = 160 * kMiB;        // libnx + NXVK/Mesa internals (BO cache 128 MiB default) + swapchain
     // Reducible (knob, floor).
-    uint64_t textures = 256 * kMiB;      // RENDERER.md §11 default; floor 64 MiB
+    uint64_t textures = 768 * kMiB;      // floor 64 MiB. Was 256 (RENDERER.md §11); rc4 console, first mission: the cap
+                                         // full (3,139 evictions, re-uploads) with the process at 981 of 3,189 MiB, so
+                                         // the application plan gives the cache 768 (MEMORY_BUDGET.md §4.2)
     uint64_t rings = 304 * kMiB;         // 2 contexts x (64 + 16 + 8 + 64 MiB) caps (ADR 0025 amendment 10); floor 20
     uint64_t targets = 192 * kMiB;       // VkNvRenderer::set_target_budget (soft); floor 48 MiB
     uint64_t zpack = 1 * kMiB;           // ZpackVfs cache_blocks x 128 KiB (8 blocks); floor 256 KiB

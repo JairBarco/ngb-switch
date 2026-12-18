@@ -35,7 +35,7 @@ application-mode default ([`default_budget`](../../src/platform/mem/mem_budget.h
 | Heap (malloc/new: kernel objects, Kelvin state, CPU-side texture decode, I/O staging) | 128 MiB | 128 MiB | 121.0 MiB | 122.0 MiB | macOS malloc zones in use; includes the host renderer's CPU-side buffers |
 | Renderer rings (2 contexts) | 304 MiB (caps 64/16/8/64 x 2) | 20 MiB | 95.0 (8 grows) MiB | 95.0 (8 grows) MiB | amendment 10: start at 10 MiB per context, grow on demand |
 | Render targets (colour, MSAA, zeta) | 192 MiB soft (`set_target_budget`) | 48 MiB | 10.0 MiB | 225.2 (settles at 160.3; 285 evictions) MiB | applied by the planner; working set may exceed it (amendment 10) |
-| Texture cache | 256 MiB | 64 MiB | before MEM-7: no byte counter, Metal graphics footprint **≈ 3.5 GiB** (2,500 textures live, count cap 4,096). **With the cap (§4.1): peak 255.9 MiB**, 3,208 evictions, 299 textures as BC1-3 | not re-measured | **enforced** (MEM-7): `VkNvRenderer::set_texture_budget` from the plan, LRU, deferred free (§3) |
+| Texture cache | 768 MiB (256 before rc5, §4.2) | 64 MiB | before MEM-7: no byte counter, Metal graphics footprint **≈ 3.5 GiB** (2,500 textures live, count cap 4,096). **With the cap (§4.1): peak 255.9 MiB**, 3,208 evictions, 299 textures as BC1-3 | not re-measured | **enforced** (MEM-7): `VkNvRenderer::set_texture_budget` from the plan, LRU, deferred free (§3) |
 | zpack decoded-block cache | 1 MiB (8 x 128 KiB) | 0.25 MiB | 0 (not in the boot path yet) | 0 | `ZpackVfs` `cache_blocks` knob, read only |
 | Audio (APU mixer ring, audout buffers) | 2 MiB | 2 MiB | < 0.1 MiB (E, from sizes) | same | 4,800-frame stereo s16 ring + 3 x 1,024-frame buffers |
 | Stacks: boot thread, guest threads, guest fibers | 128 MiB | 128 MiB | 96 MiB reserved: 6 guest threads + 16 fibers live x 4 MiB + 8 MiB boot thread | same | 8 MiB boot thread; 4 MiB per guest thread and per guest fiber (`rt_boot`, `rt_fibers`); lazy on POSIX, committed on Horizon (`memalign` + `svcMapMemory`) |
@@ -135,6 +135,18 @@ age rule), so the textures it evicts early were not sampled again, and flip time
 Eviction never waits for the GPU (retired bytes 0 at the end). Host only: the console's NXVK allocator and BO cache
 are not MoltenVK's (§6). The "before" column is the main-branch run of §4; the newer main also changed I/O and heap
 use (heap 61 vs 121 MiB), so only the texture rows compare like for like with the cap-off column.
+
+### 4.2 Console, rc4 (2026-12-17): the cap raised to 768 MiB
+
+First console numbers (founder, Switch handheld, application mode, Chapter 1, 835 s, `diag-004`): the texture cache sat at
+its 256 MiB cap (peak 255.9 MiB) with **3,139 evictions** (hit rate 0.999), while the whole process peaked at **981 MiB**
+of the 3,189 MiB the console reported (`MEM_BUDGET limit_mib=3189 planned_mib=1411`). Every eviction of a texture that is
+sampled again is a decode and an upload on the render thread. The application plan now gives the cache **768 MiB**
+(`BudgetConfig::textures`); the plan goes from 1,411 to 1,923 MiB, still under two thirds of the pool, and the planner's
+fallback halves it first (768, 384, 192, 96, 64) if a console reports less. The applet floor (64 MiB) is unchanged, as is
+the host harness default (`NGB_PGRAPH_TEX_BUDGET_MB`, 256). Console check: `RENDERER_STATS` / `GPU` `tex_evicted` in the
+same scene (expected: only the 1800-frame age rule and scene changes evict), `MEM_STATS` total peak (expected under
+about 1.5 GiB).
 
 ## 5. Cheap wins
 
