@@ -4,7 +4,7 @@
 #   scripts/deliver-package.sh [--dry-run] [--skip-deep] [--min-free-gb N] <package-dir> <iso-folder> <version>
 #
 # 1. Refuses unless <package-dir> passes `ngb package --verify` (plus --deep unless --skip-deep) and its MANIFEST.json
-#    has smoke.ok = true, renderer = vulkan and an annotation_set.
+#    has smoke.ok = true, renderer = vulkan, an annotation_set and provenance game_speed = on (ADR 0040).
 # 2. Builds ngb-switch-<version>.zip in a scratch dir next to the package (zip -r -0 -X of switch-sd/switch, run from
 #    inside switch-sd) and runs `unzip -t` on it.
 # 3. Checks free space stays above 15 GB (--min-free-gb) before every step.
@@ -110,6 +110,10 @@ if renderer != "vulkan":
 ann = prov.get("annotation_set")
 if not ann:
     sys.exit("MANIFEST records no annotation_set")
+if prov.get("game_speed") != "on":
+    sys.exit("MANIFEST provenance game_speed is %r, not 'on': the annotation set lacks the ADR 0040 game-speed names "
+             "(the console would run in slow motion below 60 fps); add them, rebuild, repackage and smoke again"
+             % (prov.get("game_speed"),))
 print(m["nro_sha256"], m["nro_bytes"])
 PY
 }
@@ -119,7 +123,7 @@ nro_bytes=${info#* }
 nro="$pkg/switch-sd/switch/ngb-switch/ngb-switch.nro"
 [ -f "$nro" ] || die "ngb-switch.nro missing from the package"
 [ "$(sha "$nro")" = "$nro_sha" ] || die "NRO sha256 differs from the manifest"
-say "manifest ok: smoke.ok, renderer=vulkan, annotation_set present; NRO $nro_sha"
+say "manifest ok: smoke.ok, renderer=vulkan, annotation_set present, game_speed=on; NRO $nro_sha"
 
 zipname="ngb-switch-$version.zip"
 pkg_kb=$(du -sk "$pkg" | cut -f1)

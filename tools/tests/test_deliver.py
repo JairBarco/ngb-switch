@@ -14,7 +14,8 @@ from tests.test_pkgverify import Base  # noqa: E402
 
 SCRIPT = os.path.join(paths.REPO_ROOT, "scripts", "deliver-package.sh")
 HAVE_TOOLS = all(shutil.which(t) for t in ("bash", "zip", "unzip"))
-PROV = {"vulkan": True, "renderer": "vulkan", "spv_sha256": "ab" * 32, "annotation_set": {"name": "set", "sha256": "cd" * 32}}
+PROV = {"vulkan": True, "renderer": "vulkan", "spv_sha256": "ab" * 32, "annotation_set": {"name": "set", "sha256": "cd" * 32},
+        "game_speed": "on"}
 KEEP = {"game.iso": b"disc image bytes", "icon.jpg": b"icon", "Photos/founder 1.jpg": b"photo", "notes.txt": b"mine",
         "ngb-switch-old.zip.bak": b"not a zip name we own", "switch-sd.keep": b"x", "switch-sd-notes/a.txt": b"y"}
 
@@ -116,6 +117,13 @@ class Deliver(Base):
         m["provenance"].pop("annotation_set")
         self.set_manifest(provenance=m["provenance"])
         self.refused("annotation_set")
+
+    def test_refuses_without_game_speed(self):
+        # ADR 0040: a package whose smoke run did not see the game-speed controller on is never delivered.
+        m = self.manifest()
+        m["provenance"]["game_speed"] = "off"
+        self.set_manifest(provenance=m["provenance"])
+        self.refused("game_speed")
 
     def test_refuses_a_package_that_fails_verify(self):
         with open(os.path.join(self.pdir, "switch-sd", "switch", "ngb-switch", "ngb-switch.nro"), "ab") as fh:
