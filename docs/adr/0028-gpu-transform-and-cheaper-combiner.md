@@ -225,3 +225,28 @@ Gain (E):
   three vertex sources). Its golden comes from the CPU reference; on Apple M1/MoltenVK every stream drawn with GPU VP is
   within max delta 1 of its golden and **max delta 0** of the same stream drawn from the CPU interpreter's vertices
   (gate: ≤ 1, no pixel over). A mutated shader (DP3 dropping z) fails the gate (max delta 187).
+- **(B) wiring (done, #202).** Program hash and constant generation from Kelvin dirty bits (program words; transform
+  constants, composite matrix, viewport offset and scale), so the program and state blocks are written once per change
+  per submit context; `NGB_PGRAPH_GPU_VP=0|1` (host env, console `ngb-env.txt`) over `VkNvRenderer::kDefaultGpuVp`;
+  `RENDER_PHASES ... vp_gpu_draws vp_cpu_verts gpu_ms` and the host summary counters.
+- **(C) gates passed, default on (2026-12-18, standing policy).** Host, Apple M1/MoltenVK, `gameplay.txt`, renderer on
+  from boot, window 240-320 s (4,796 flips; the same flips with GPU VP on and off), ms per flip (H):
+
+  | pusher | transform_ms off → on | gpu_ms off → on | busy_ms off → on | vertex_mb off → on |
+  |---|---|---|---|---|
+  | sync | 0.221 → **0.029** | 0.847 → 0.992 (+0.15) | 1.36 → 1.22 | 0.754 → 0.697 |
+  | async (shadow pass) | 1.746 → **0.031** | 0.802 → 1.045 (+0.24) | 3.03 → 1.55 | 1.152 → 0.785 |
+
+  With GPU VP on the CPU interpreter runs no vertex in the window (all 175-177 VP draws per flip on the GPU). Both cost
+  targets hold (transform ≤ 0.1 ms, GPU ≤ +0.3 ms).
+  Image diff (#189, `NGB_PGRAPH_REF_DIFF`) against the CPU reference over 50 flips of the scripted gameplay
+  (one every 0.5 s across 240-262 s, the river cave and waterfall included, plus 5 later flips), sync and async: the
+  means with GPU VP on equal those with it off on every flip but one (0.264 vs 0.262 of 255); worst flips are the same
+  pre-existing ones in both (mean 32, a transition), so GPU VP adds no difference. The async run's frames diff the same
+  as sync's in this window: the extra shadow-map draws leave the presented images unchanged here (U, why).
+  Deterministic capture (60 s from boot, every second frame, 1,791 frames): GPU VP on twice is bit-identical (1,791 of
+  1,791); on vs off, 1,722 frames are identical and 69 (frames with VP draws) differ by at most 1 per channel (mean
+  ≤ 0.008).
+  `kDefaultGpuVp = true`; `NGB_PGRAPH_GPU_VP=0` brings back the CPU interpreter (host and console). Console: not run
+  (U); the A57 transform saving is about 2 ms (sync) and 15 ms (async) per flip by the M1 ratio (E), for the GPU cost
+  above scaled to the X1 (U).

@@ -151,6 +151,9 @@ Step 5. Where things are on the card
                                                            of the graphics chip (slower, uses more memory); used to check
                                                            texture problems such as the cave-wall seam
                                        NGB_PGRAPH_PHASES=0 turns off some timing counters
+                                       NGB_PGRAPH_GPU_VP=0 troubleshooting: the game's vertex programs run on the
+                                                           processor again, as in rc5 (slower); used to check a
+                                                           model or shadow that looks wrong
                                      The boot log says which keys were applied (never the values).
 
 Step 6. Test it and report problems

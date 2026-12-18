@@ -123,7 +123,7 @@ int main() {
             write_file_bytes("vk-gpu-vp-" + s.name + "-diff.png", encode_png(diff_image(gpu, cpu, nullptr, 1)));
         }
     }
-    vk.set_gpu_vp(false);
+    vk.set_gpu_vp(ngb::pgraph::VkNvRenderer::kDefaultGpuVp);
     // ADR 0028 option 4: the specialised combiner pipelines against the uber combiner and the CPU reference. The
     // combiner grid (48 random configurations) and every stream, with specialised pipelines built on first use (Sync)
     // and with the uber combiner only (Off).

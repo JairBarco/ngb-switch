@@ -383,6 +383,10 @@ default; the async run uses `<root>/ngb-env.txt` with `NGB_PUSHER=async` (boot l
 - [ ] **Shadows and cost.** Under async the title draws its shadow-map pass (host: vertex-program vertices x5.6 per
       flip, render-thread transform 0.22 -> 1.70 ms on the M1). Compare `RENDER_PHASES transform_ms` and `busy_ms`
       sync vs async in the same scene, and note whether characters cast shaped shadows in each run.
+- [ ] **GFX-12 (rc6).** Vertex programs run on the GPU by default: `RENDER_PHASES vp_cpu_verts=0` and
+      `vp_gpu_draws` above 0 in gameplay; `transform_ms` near 0 in both sync and async, `gpu_ms` up by well under 1 ms.
+      `NGB_PGRAPH_GPU_VP=0` in `ngb-env.txt` brings back the CPU interpreter for an A/B; models, skinning and shadows
+      must look the same both ways.
 - [ ] **No fallback.** Every diag block has `PUSHER mode=async fallbacks=0`; no `PUSHER_FALLBACK` line in `boot.log`.
 - [ ] **Lock contention.** In `PUSHER`, `lock_max_us` stays below about 1000 and `lock_sleeps` grows slowly.
 - [ ] **Pass for default-on (ADR 0041 section 3).** Core-0 ms per frame at least 3 ms lower and `flip_wait` mean at
