@@ -523,9 +523,11 @@ boot::GameFrames* start_renderer(sw::DisplayStack& display, const std::function<
         d.queue = vk->queue();
         d.queue_lock = &boot::GameFrames::queue_lock();
         d.anisotropy = vk->anisotropy_enabled();
+        d.texture_bc = vk->texture_bc_enabled();   // MEM-7: rc4 left it false (tex_bc=0)
         vk->set_queue_lock(d.queue_lock);   // both sides lock only around queue calls (R-06)
         if (gf->start_vulkan(&d, o, &why)) {
             ms("RENDERER", "kind=vulkan shared-device=nxvk");
+            ms("TEXTURE_BC", gf->texture_bc_status());   // decision: DXT as BC1-3 on the GPU or decoded on the CPU
             return gf;
         }
 #else

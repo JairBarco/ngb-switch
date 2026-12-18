@@ -411,6 +411,14 @@ GameFrames::PipeCounters GameFrames::pipe_counters() const {
     return c;
 }
 
+std::string GameFrames::texture_bc_status() const {
+#if NGB_HAVE_PGRAPH_VK
+    if (impl_->kind == Kind::Vulkan && impl_->renderer)
+        return static_cast<const pgraph::VkNvRenderer*>(impl_->renderer.get())->bc_status();
+#endif
+    return "bc=0 reason=no-vulkan-renderer";
+}
+
 std::string GameFrames::summary() const {
     std::uint64_t flips = 0, rf = 0, taken = 0;
     {

@@ -237,6 +237,8 @@ public:
     // Device memory the renderer allocated (all heaps) and whether DXT is kept compressed.
     std::uint64_t device_bytes() const { return dev_bytes_; }
     bool texture_bc() const override { return bc_ok_ && ok_; }
+    // Why DXT is (or is not) sampled as BC1-3: "bc=1" or "bc=0 reason=..." (set by open/open_shared).
+    const std::string& bc_status() const { return bc_status_; }
     const WorkCounters& work() const { return work_; }
 
 private:
@@ -434,7 +436,7 @@ private:
 #undef NGB_PG_DECLARE
 
     bool own_ = false, ok_ = false;
-    std::string err_, dev_name_;
+    std::string err_, dev_name_, bc_status_;
     PFN_vkGetInstanceProcAddr gipa_ = nullptr;
     VkInstance inst_ = VK_NULL_HANDLE;
     VkPhysicalDevice phys_ = VK_NULL_HANDLE;

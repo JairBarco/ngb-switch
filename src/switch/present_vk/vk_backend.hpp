@@ -66,6 +66,8 @@ public:
     VkDevice device() const { return dev_; }
     VkQueue queue() const { return queue_; }
     bool anisotropy_enabled() const { return dev_ != VK_NULL_HANDLE && info_.sampler_anisotropy; }
+    // textureCompressionBC enabled on the device (the GPU offers it and NGB_PGRAPH_BC is not "0").
+    bool texture_bc_enabled() const { return dev_ != VK_NULL_HANDLE && bc_enabled_; }
     static PFN_vkGetInstanceProcAddr instance_proc_addr();   // NXVK's static ICD entry (vk_icdGetInstanceProcAddr)
     // The lock every user of the shared queue holds around vkQueueSubmit / vkQueuePresentKHR / vkDeviceWaitIdle only
     // (R-06): fence waits and the acquire (the vsync wait) run without it, so the renderer never waits for vsync.
@@ -156,6 +158,7 @@ private:
     const char* fail_step_ = "";
     VkResult rc_ = VK_SUCCESS;
     std::mutex* qlock_ = nullptr;
+    bool bc_enabled_ = false;
     bool rec_failed_ = false;
     bool dropped_ = false;
     int interval_ = 1;

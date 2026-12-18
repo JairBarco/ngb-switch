@@ -343,3 +343,14 @@ mission for at least 10 minutes, handheld, then `python3 -I scripts/diag-summary
       (it counts only stalls over 100 ms).
 - [ ] **Movie sync.** The opening movie's picture keeps up with its sound.
 - [ ] **Latency and drift.** `latency` near 97 ms, `fill avg` near the 60 ms target, `drift` within a few hundred ppm.
+
+## DXT as BC1-3 on NXVK (BC-1, console confirmation owed)
+
+rc4 baseline: `RENDERER_STATS tex_bc=0`, textures at 255.9 of 256 MiB, `tex_evicted=3139` in an 835 s run.
+
+- [ ] **Decision line.** `boot.log` has `TEXTURE_BC bc=1`. If it reads `bc=0 reason=...`, send the line (feature off, or the
+      format id and its feature bits).
+- [ ] **Used.** `RENDERER_STATS tex_bc` above 0 and `tex_mb` well below the rc4 figure in the same scene; fewer
+      `tex_evicted`, fewer `HITCH ... tex_uploads=` lines.
+- [ ] **Same picture.** By eye: no block artefacts or colour shifts on DXT textures (terrain, characters, HUD). If any
+      show, rerun with `NGB_PGRAPH_BC=0` to confirm and report.
