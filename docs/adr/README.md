@@ -50,5 +50,6 @@ Start from [`0000-template.md`](0000-template.md).
 | 0036 | [Console memory layout: every guest access bounds-checked, no fault path](0036-console-memory-layout.md) | Accepted (2026-12-17, standing policy); `NGB_CONSOLE_MEM` (on under `__SWITCH__`), switch-build guard, smoke run in the console layout; console fault handler a follow-up (CMEM-1) |
 | 0037 | [Native kernels for the game's movie decoder, attached as hooks with the lifted code as fallback](0037-native-movie-decoder-kernels.md) | Accepted (2026-12-17); implementation gated by G1–G3 (MOVIE-1) |
 | 0038 | [Unattended stability suite on the host harness](0038-stability-test-suite.md) | Accepted (2026-12-17, standing policy); checkpoints (a) not built |
+| 0039 | [Real-time audio output: VP paced by the wall clock, jitter buffer, concealment, drift correction](0039-real-time-audio-output.md) | Accepted (2026-12-18, standing policy); console confirmation owed |
 
 Add a row when you add an ADR (rows from parallel PRs are merged by the maintainer).

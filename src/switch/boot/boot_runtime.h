@@ -69,6 +69,9 @@ int ngb_boot_io_summary(char* out, size_t size);
 // of them). Returns 1 while a boot runs, 0 before (zeros).
 enum { NGB_BOOT_LIVE_COUNTERS = 9 };
 int ngb_boot_live_counters(unsigned long long* out, size_t n);
+// APU voice processor (ADR 0039): writes the VP frames run, 1 if paced by the wall clock, and the frames a paced
+// catch-up skipped; returns 1 while a boot runs.
+int ngb_boot_apu_progress(unsigned long long* vp_frames, int* paced, unsigned long long* skipped);
 // The guest clock in ms (0 before the boot runs): cheap, lock-free, for the skip_intro schedule on the guest's vblank hook.
 long long ngb_boot_guest_ms(void);
 // The guest scheduler's state for a stall report (threads, which one runs, what each waits on; spin loops; NV2A and

@@ -47,7 +47,8 @@ game used).
 Chain used by the game (ADR 0027): APU voice processor (`src/devices/apu.cpp`, guest thread) -> `ApuVoiceTap` records
 -> lock-free SPSC ring -> audio thread (`ApuAudio`, `src/devices/apu_audio.*`) -> `ApuMixer` (fetch, PCM/ADPCM decode,
 pitch, millibel volumes, mixbins to stereo; `src/devices/apu_mixer.*`) -> `AudioSink` (`audio_sink.*`): `RingSink` ->
-`AudioRing` -> `AudoutSink` on Switch (3 x 1024 frames at 48 kHz stereo s16; decision PLATFORM-Q2: audout), AudioQueue on
+`AudioRing` -> `AudioPacer` (jitter buffer, concealment, drift; ADR 0039) -> `AudoutSink` on Switch (4 x 512 frames at
+48 kHz stereo s16; decision PLATFORM-Q2: audout), AudioQueue on
 the macOS harness (`tools/host-boot/coreaudio_sink.*`, `--audio-out`), `WavSink`/`NullSink` for tests and local
 recordings (`--audio-wav`, `--audio-timeline`, kept under `~/ngb-local`). The audio thread runs on the presenter's core
 at priority 0x2B (`audio_core`, AUD-3). GP/EP DSP effects are bypassed (AUD-1, AUD-4).

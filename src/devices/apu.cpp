@@ -30,6 +30,9 @@ void Apu::reset() {
     inbuf_sge_handle_ = 0;
     for (uint8_t i = 0; i < 4; ++i) hrtf_submix_[i] = i;
     vp_last_ns_ = -1;
+    pace_last_ns_ = pace_origin_ns_ = -1;
+    pace_origin_guest_ns_ = 0;
+    pace_skipped_ = 0;
     notifier_writes_ = pio_free_reads_ = gp_commands_ = 0;
     vp_frames_ = vp_methods_ = voices_on_ = voices_ended_ = notifies_ = traps_ = 0;
     update_irq();
@@ -45,11 +48,28 @@ void Apu::update_irq() {
 }
 
 unsigned Apu::frame() {
-    // Voice processor: the 32-sample frames due on the guest clock since the last tick.
-    if (clock_.now_ns) {
+    if (pace_.now_ns) {
+        // Voice processor on real time (ADR 0039): the 32-sample frames due on the pace clock since the last tick.
+        const int64_t now = pace_.now_ns(pace_.user);
+        if (pace_last_ns_ < 0 || now < pace_last_ns_) {
+            pace_last_ns_ = now;
+            if (pace_origin_ns_ < 0) {
+                pace_origin_ns_ = now;
+                pace_origin_guest_ns_ = clock_.now_ns ? clock_.now_ns(clock_.user) : 0;
+            }
+        }
+        int64_t due = (now - pace_last_ns_) / kFrameNs;
+        if (due > kMaxCatchupFrames) {  // a long stall: play the last 100 ms, skip the rest (as vblanks are skipped)
+            pace_skipped_ += static_cast<uint64_t>(due - kMaxCatchupFrames);
+            pace_last_ns_ += (due - kMaxCatchupFrames) * kFrameNs;
+            due = kMaxCatchupFrames;
+        }
+        pace_last_ns_ += due * kFrameNs;
+        if (due > 0) vp_run(static_cast<unsigned>(due));
+    } else if (clock_.now_ns) {
+        // Voice processor: the 32-sample frames due on the guest clock since the last tick.
         const int64_t now = clock_.now_ns(clock_.user);
         if (vp_last_ns_ < 0 || now < vp_last_ns_) vp_last_ns_ = now;
-        constexpr int64_t kFrameNs = 1000000000ll * kSamplesPerFrame / kSampleRate;  // 666 666 ns
         int64_t due = (now - vp_last_ns_) / kFrameNs;
         vp_last_ns_ += due * kFrameNs;
         if (due > 512) due = 512;  // after a long stall, do not replay seconds of audio at once
@@ -385,8 +405,11 @@ bool Apu::mmio_read(void* user, uint32_t off, unsigned size, uint64_t& value) {
     if (size == 4 && off == kVpPioFree) {
         ++a->pio_free_reads_;
         a->store(off, kPioFreeValue);
-    } else if (size == 4 && off == kXgsCnt && a->clock_.now_ns) {
-        const int64_t ns = a->clock_.now_ns(a->clock_.user);
+    } else if (size == 4 && off == kXgsCnt && (a->clock_.now_ns || a->pace_.now_ns)) {
+        // The sample counter follows the clock the voice processor runs on (ADR 0039 when paced).
+        const int64_t ns = a->pace_.now_ns && a->pace_origin_ns_ >= 0
+                               ? a->pace_origin_guest_ns_ + (a->pace_.now_ns(a->pace_.user) - a->pace_origin_ns_)
+                               : a->clock_.now_ns ? a->clock_.now_ns(a->clock_.user) : 0;
         const uint64_t samples = ns > 0 ? static_cast<uint64_t>(ns) / 1000u * kSampleRate / 1000000u : 0;
         a->store(off, static_cast<uint32_t>(samples / kSamplesPerFrame * kSamplesPerFrame));
     }

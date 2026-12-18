@@ -113,6 +113,17 @@ public:
     void reset();
     void set_ram(RamView ram);
     void set_clock(Clock c) { clock_ = c; }
+    // Real-time pacing (ADR 0039; the game NRO, where vblanks follow the wall clock): with a pace clock set, the voice
+    // processor's frames are due on it (48 kHz of real time) instead of on the guest clock, so a guest that runs
+    // slower than the console (CPU-bound) still gets its voices played, its stream packets consumed and its notifiers
+    // posted at the hardware rate; XGSCNT then counts the same samples (continuing from the guest value at the first
+    // tick). A catch-up after a stall is capped at kMaxCatchupFrames (100 ms); the rest is skipped and counted. Unset
+    // (the default, every replay and the host harness): the guest clock, as before. Must be signal-safe.
+    void set_pace_clock(Clock c) { pace_ = c; }
+    bool paced() const { return pace_.now_ns != nullptr; }
+    uint64_t pace_skipped_frames() const { return pace_skipped_; }
+    static constexpr int64_t kFrameNs = 1000000000ll * kSamplesPerFrame / kSampleRate;  // 666 666 ns
+    static constexpr int64_t kMaxCatchupFrames = 150;
     void set_irq_sink(IrqSink* s) { irq_ = s; }
 
     mem::MmioOps ops() { return mem::MmioOps{this, &Apu::mmio_read, &Apu::mmio_write}; }
@@ -175,6 +186,9 @@ private:
     uint32_t inbuf_sge_handle_ = 0;
     uint8_t hrtf_submix_[4] = {0, 1, 2, 3};
     int64_t vp_last_ns_ = -1;
+    Clock pace_;
+    int64_t pace_last_ns_ = -1, pace_origin_ns_ = -1, pace_origin_guest_ns_ = 0;
+    uint64_t pace_skipped_ = 0;
     uint64_t vp_frames_ = 0, vp_methods_ = 0, voices_on_ = 0, voices_ended_ = 0, notifies_ = 0, traps_ = 0;
     RamView ram_;
     ApuVoiceTap* attached_tap_ = nullptr;   // the tap attach() was last called on

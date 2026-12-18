@@ -160,8 +160,9 @@ void audio_test(ngb::sw::PadBackend& pad) {
     platform::Mixer mixer(8);
     platform::AudioRing ring(9600);
     platform::AudioPump pump(mixer, ring, 2400);
+    platform::AudioPacer pacer(ring);  // ADR 0039: the game's output path (jitter buffer, fades)
     ngb::sw::AudoutSink sink;
-    if (!sink.init(&ring)) {
+    if (!sink.init(&pacer)) {
         WARN("audio", "audout init failed rc=0x%x", sink.last_error());
         return;
     }
@@ -185,8 +186,10 @@ void audio_test(ngb::sw::PadBackend& pad) {
         svcSleepThread(5'000'000);  // 5 ms
         if (!mixer.status(v).playing && ring.available() == 0) ++idle;
     }
-    INFO("audio", "done: underrun events=%llu frames=%llu, overrun frames=%llu", (unsigned long long)ring.underrun_events(),
-         (unsigned long long)ring.underrun_frames(), (unsigned long long)ring.overrun_frames());
+    const platform::AudioPacer::Stats ps = pacer.stats();
+    INFO("audio", "done: underruns=%llu (1 expected: the tone's end) concealed frames=%llu, overrun frames=%llu",
+         (unsigned long long)ps.underruns, (unsigned long long)ps.concealed_frames,
+         (unsigned long long)ring.overrun_frames());
     sink.shutdown();
 }
 

@@ -181,6 +181,7 @@ std::string relaunch_suffixed(const std::string& path, int relaunches) {
 struct HostAudio {
     ngb::platform::WavSink wav;
     std::unique_ptr<ngb::platform::AudioRing> ring;
+    std::unique_ptr<ngb::platform::AudioPacer> pacer;
     std::unique_ptr<ngb::platform::RingSink> ring_sink;
     std::unique_ptr<ngb::platform::TeeSink> tee;
     std::unique_ptr<ngb::dev::ApuAudio> engine;
@@ -204,6 +205,15 @@ struct HostAudio {
                     (unsigned long long)st.out_frames, (unsigned long long)st.nonsilent_frames,
                     st.blocks ? st.mix_ns / 1e6 / st.blocks : 0.0, st.max_block_ns / 1e6,
                     (unsigned long long)st.blocks, (unsigned long long)engine->mixer().unsupported());
+        if (pacer) {  // ADR 0039: the device side (--audio-out)
+            const auto p = pacer->stats();
+            const double secs = p.played_frames / 48000.0;
+            std::printf("audio_out: secs=%.1f underruns=%llu underruns_per_s=%.2f fill_avg_ms=%.1f fill_min_ms=%.1f "
+                        "drift_ppm=%lld concealed_ms=%.1f dropped_ms=%.1f starts=%llu\n", secs,
+                        (unsigned long long)p.underruns, secs > 0 ? p.underruns / secs : 0.0,
+                        p.fill_reads ? p.fill_sum / 48.0 / p.fill_reads : 0.0, p.fill_min / 48.0, (long long)p.ratio_ppm,
+                        p.concealed_frames / 48.0, p.dropped_frames / 48.0, (unsigned long long)p.starts);
+        }
         if (!timeline_path.empty()) {
             if (std::FILE* f = std::fopen(timeline_path.c_str(), "w")) {
                 std::fprintf(f, "guest_s,frames,nonsilent\n");
@@ -563,10 +573,11 @@ int main(int argc, char** argv) {
         }
         if (audio_out) {
 #ifdef NGB_HOST_COREAUDIO
-            g_audio.ring.reset(new ngb::platform::AudioRing(4800));
+            g_audio.ring.reset(new ngb::platform::AudioRing(9600));
+            g_audio.pacer.reset(new ngb::platform::AudioPacer(*g_audio.ring));
             g_audio.ring_sink.reset(new ngb::platform::RingSink(*g_audio.ring));
             std::string err;
-            if (!g_audio.out.start(g_audio.ring.get(), &err)) {
+            if (!g_audio.out.start(g_audio.pacer.get(), &err)) {
                 std::fprintf(stderr, "--audio-out: %s\n", err.c_str());
                 return 2;
             }

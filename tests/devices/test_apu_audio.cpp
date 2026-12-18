@@ -16,6 +16,7 @@
 #include "apu_audio.hpp"
 #include "apu_mixer.hpp"
 #include "audio_mixer.hpp"
+#include "audio_pacer.hpp"
 #include "audio_sink.hpp"
 
 using namespace ngb;
@@ -573,4 +574,153 @@ TEST(mixer_cost_neon_vs_scalar_for_the_title_voice_count_and_32_voices) {
         std::printf("  mixer %u voices: scalar %.4f ms, NEON %.4f ms per 5 ms block (host); x10 proxy: %.3f -> %.3f ms\n", nv,
                     ms[0], ms[1], ms[0] * 10, ms[1] * 10);
     }
+}
+
+// ---- Real-time output (ADR 0039) ----------------------------------------------------------------------------------
+// A simulated console: wall time advances in 0.25 ms steps; the guest clock runs at `rate` of it (a CPU-bound guest:
+// rc4's 835 s mission run saw 25,779 vblanks, ~0.515 of real time); vblanks (and, paced, the 4 ms APU service tick)
+// fall on the guest clock; the audio thread drains every 1 ms of wall time; the device takes a buffer whenever one
+// is due on the wall clock. One looping 100 Hz sine voice plays throughout. Deterministic: no sleeps, no threads.
+namespace {
+constexpr double kPi = 3.14159265358979323846;
+int64_t g_sim_wall = 0, g_sim_guest = 0;
+int64_t sim_wall(void*) { return g_sim_wall; }
+int64_t sim_guest(void*) { return g_sim_guest; }
+
+struct SimResult {
+    double underruns_per_s = 0;  // steady state (after 5 s)
+    uint64_t underruns = 0, clicks = 0, dropped = 0, overrun = 0, skipped = 0;
+    double fill_avg_ms = 0, latency_ms = 0;
+    int64_t ppm = 0;
+};
+
+// paced = the ADR 0039 path (wall-paced VP + 4 ms tick + AudioPacer, audout 4 x 512); otherwise the rc4 path (VP on
+// the guest clock at vblank, ring read straight by 3 x 1024-frame buffers).
+SimResult simulate(bool paced, double rate, double seconds, double stall_at_s = -1, double stall_s = 0) {
+    platform::AudioRing ring(paced ? 9600 : 4800);
+    platform::AudioPacer pacer(ring);
+    platform::RingSink sink(ring, 0);
+    Rig r(&sink);
+    constexpr int kPeriod = 480;  // 100 Hz at 48 kHz: one period loops seamlessly
+    constexpr double kAmp = 8000.0;
+    for (int i = 0; i < kPeriod; ++i) wr16(kData + 2 * i, int16_t(std::lround(kAmp * std::sin(2 * kPi * i / kPeriod))));
+    r.voice(70, Rig::fmt(1, 1, false, true, 1), 0, 0, kPeriod - 1, 0, kFront, kBoth);
+    g_sim_wall = g_sim_guest = 0;
+    r.apu.set_clock(Apu::Clock{nullptr, &sim_guest});
+    if (paced) r.apu.set_pace_clock(Apu::Clock{nullptr, &sim_wall});
+    const uint32_t dev_frames = paced ? 512 : 1024;
+    const int64_t step = 250000, end = int64_t(seconds * 1e9), steady = 5000000000ll;
+    int64_t next_vb = 16666667, next_tick = 4000000, next_drain = 1000000;
+    double next_dev = 0;  // wall ns
+    double guest = 0;
+    std::vector<int16_t> buf(dev_frames * 2);
+    uint64_t under_at_steady = 0, clicks = 0;
+    bool counted = false;
+    int prev = 0;
+    bool have_prev = false;
+    const double slope = kAmp * 2 * kPi / kPeriod;  // max |delta| of the sine per sample
+    for (g_sim_wall = 0; g_sim_wall < end; g_sim_wall += step) {
+        const bool stalled = stall_at_s >= 0 && g_sim_wall >= stall_at_s * 1e9 && g_sim_wall < (stall_at_s + stall_s) * 1e9;
+        if (!stalled) guest += rate * step;
+        g_sim_guest = int64_t(guest);
+        while (g_sim_guest >= next_vb) { r.apu.frame(); next_vb += 16666667; }
+        if (paced) while (g_sim_guest >= next_tick) { r.apu.frame(); next_tick += 4000000; }
+        if (g_sim_wall >= next_drain) { r.audio.drain(); next_drain += 1000000; }
+        while (g_sim_wall >= next_dev) {
+            if (paced) pacer.read(buf.data(), dev_frames);
+            else ring.read(buf.data(), dev_frames);
+            next_dev += dev_frames * 1e9 / 48000.0;
+            if (!counted && g_sim_wall >= steady) {
+                under_at_steady = paced ? pacer.stats().underruns : ring.underrun_events();
+                counted = true;
+            }
+            for (uint32_t i = 0; i < dev_frames; ++i) {
+                const int s = buf[2 * i];
+                // A click: a step well beyond what the sine (plus a 2 ms fade of it) can make; a cut to 0 is up to 8000.
+                if (have_prev && g_sim_wall >= steady && std::abs(s - prev) > slope * 2.5) ++clicks;
+                prev = s;
+                have_prev = true;
+            }
+        }
+    }
+    SimResult o;
+    o.underruns = (paced ? pacer.stats().underruns : ring.underrun_events()) - under_at_steady;
+    o.underruns_per_s = double(o.underruns) / (seconds - 5.0);
+    o.clicks = clicks;
+    const auto ps = pacer.stats();
+    o.dropped = ps.dropped_frames + sink.dropped();
+    o.overrun = ring.overrun_frames();
+    o.skipped = r.apu.pace_skipped_frames();
+    o.fill_avg_ms = ps.fill_reads ? double(ps.fill_sum) / ps.fill_reads / 48.0 : 0;
+    o.latency_ms = o.fill_avg_ms + (paced ? (4 * 512 - 256) / 48.0 : 0);
+    o.ppm = ps.ratio_ppm;
+    return o;
+}
+}  // namespace
+
+TEST(paced_vp_runs_on_the_wall_clock_and_caps_catch_up) {
+    Rig r;
+    g_sim_wall = 1000000000;
+    g_sim_guest = 0;
+    r.apu.set_clock(Apu::Clock{nullptr, &sim_guest});
+    r.apu.set_pace_clock(Apu::Clock{nullptr, &sim_wall});
+    CHECK(r.apu.paced());
+    r.apu.frame();  // origin
+    const uint64_t f0 = r.apu.vp_frames();
+    g_sim_wall += 50000000;  // 50 ms of real time (75 frames), no guest time
+    r.apu.frame();
+    CHECK(r.apu.vp_frames() - f0 == 75);
+    // XGSCNT follows the VP's clock: the guest origin (0) plus the real time since the first tick.
+    uint64_t v = 0;
+    Apu::mmio_read(&r.apu, Apu::kXgsCnt, 4, v);
+    CHECK(v == 2400);
+    // A 1 s stall: only the last kMaxCatchupFrames are run, the rest counted as skipped.
+    g_sim_wall += 1500 * Apu::kFrameNs;
+    r.apu.frame();
+    CHECK(r.apu.vp_frames() - f0 == 75 + Apu::kMaxCatchupFrames);
+    CHECK(r.apu.pace_skipped_frames() == 1500 - Apu::kMaxCatchupFrames);
+    // Unpaced (the default): the guest clock, as before.
+    Rig u;
+    u.apu.set_clock(Apu::Clock{nullptr, &sim_guest});
+    CHECK(!u.apu.paced());
+    u.apu.frame();
+    g_sim_wall += 100 * Apu::kFrameNs;
+    u.apu.frame();
+    CHECK(u.apu.vp_frames() == 0);
+}
+
+TEST(slow_guest_rc4_path_underruns_and_paced_path_does_not) {
+    // The console case: guest at 0.515 of real time. Before (rc4): the VP makes ~24.7 k frames per real second for a
+    // 48 k device, so most device buffers come up short (hard cuts to silence). After: no underrun, no click.
+    const SimResult before = simulate(false, 0.515, 35);
+    const SimResult after = simulate(true, 0.515, 35);
+    std::printf("  slow guest 0.515: rc4 path %.1f underruns/s, %llu clicks; paced path %.2f underruns/s, %llu clicks, "
+                "fill %.1f ms, latency %.1f ms, drift %lld ppm\n", before.underruns_per_s,
+                (unsigned long long)before.clicks, after.underruns_per_s, (unsigned long long)after.clicks,
+                after.fill_avg_ms, after.latency_ms, (long long)after.ppm);
+    CHECK(before.underruns_per_s > 20);
+    CHECK(before.clicks > 100);
+    CHECK(after.underruns == 0 && after.clicks == 0);
+    CHECK(after.dropped == 0 && after.overrun == 0);
+    CHECK(after.latency_ms >= 60 && after.latency_ms <= 110);
+}
+
+TEST(paced_path_holds_at_full_speed_and_about_30_guest_frames_per_second) {
+    for (double rate : {1.0, 0.5, 0.3}) {
+        const SimResult s = simulate(true, rate, 25);
+        std::printf("  paced, guest rate %.2f: %.2f underruns/s, %llu clicks, %llu dropped, fill %.1f ms\n", rate,
+                    s.underruns_per_s, (unsigned long long)s.clicks, (unsigned long long)s.dropped, s.fill_avg_ms);
+        CHECK(s.underruns == 0 && s.clicks == 0 && s.dropped == 0 && s.overrun == 0);
+    }
+}
+
+TEST(paced_path_conceals_a_guest_stall_without_clicks) {
+    // 400 ms with no guest progress (a load hitch): the jitter buffer runs dry once, fades to silence, restarts with a
+    // fade-in; the VP catches up at most 100 ms, the rest is skipped.
+    const SimResult s = simulate(true, 0.515, 25, 10.0, 0.4);
+    std::printf("  stall 400 ms: %llu underruns, %llu clicks, skipped %llu VP frames, dropped %llu\n",
+                (unsigned long long)s.underruns, (unsigned long long)s.clicks, (unsigned long long)s.skipped,
+                (unsigned long long)s.dropped);
+    CHECK(s.underruns == 1 && s.clicks == 0);
+    CHECK(s.skipped > 0);
 }
