@@ -88,7 +88,7 @@ int VkNvRenderer::scaled(int guest) const {
 
 void VkNvRenderer::set_quality(const gfx::NvQuality& q) {
     gfx::NvQuality n = q;
-    n.scale = std::max(0.5, std::min(3.0, q.scale));
+    n.scale = std::max(gfx::kMinCustomScale, std::min(gfx::kMaxCustomScale, q.scale));   // render_scale.hpp: the same clamp effective_state.hpp reports
     n.anisotropy = std::max(1, std::min(16, q.anisotropy));
     n.msaa = q.msaa >= 4 ? 4 : q.msaa >= 2 ? 2 : 1;
     // Texture detail (Q-05): positive bias only (a negative one shimmers), at most two levels. It is applied in the fragment

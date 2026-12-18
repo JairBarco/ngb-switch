@@ -259,6 +259,27 @@ Game NRO, any scene that reaches gameplay or the title loop. Results go into `bo
 - [ ] **Soak.** FRAME_PACING.md section 3: 30 minutes handheld at Balanced (60) and Performance (30 lock): battery % per
       hour, `late` and `reanchors` over time, temperatures if a tool shows them.
 
+## Settings audit: screen size and effective values (rc5)
+Open Minus+R, Info page: the **Effective values** rows must match what you set (internal size, swapchain, picture, lock, AA, filtering).
+After each step copy `boot-ui.log` and the diag file; the lines to read are `EFFECTIVE`, `VIDEO_FLAGS`, `FIRST_GAME_FRAME`, `SETTINGS_APPLIED`.
+For each row: change the option, close the menu, look at the screen, and note what changed. Handheld first, then docked, then undock/dock while running.
+
+| Option | Do | Expect | Applies |
+|---|---|---|---|
+| Resolution 480p / 720p / 1080p / custom 0.5 .. 3.0 | change in the menu, close | `EFFECTIVE internal=` follows (720x480, 1080x720, 1620x1080 ...), the picture visibly sharper or softer; above 3.0 shows `(clamped)` | live |
+| Widescreen on / off | change, Save, restart the game | `VIDEO_FLAGS widescreen=` matches; on: the picture fills the screen, circles stay round; off: black bars left and right, 4:3 | restart |
+| Anti-aliasing, anisotropic | change | `EFFECTIVE aniso= msaa=` follow; edges / floor textures differ | live |
+| Frame-rate lock 60 / 30 | change | `PACING fps=`; the HUD shows presenter fps halve (game speed unchanged for the present lock) | live |
+| Presets Performance / Balanced / Quality | pick each | `SETTINGS_APPLIED preset=` names it (not custom) and `EFFECTIVE` sizes match the table in docs/perf/QUALITY_KNOBS.md | live |
+| Dock / undock | switch while running | `DOCK_CHANGE`, `EFFECTIVE swapchain=` 1920x1080 / 1280x720 | live |
+| Not wired in this build | V-Sync, Shadows, Bloom, Post-processing, Lower detail, HUD, Camera sensitivity, Invert Y, Master volume | shown greyed in the menu and cannot be edited; report if one looks editable or changes the picture | none |
+
+## Overclock diagnostics (rc5, read-only)
+Select Mild, then Boosted, wait 35 s each. Send the `OC_INIT`, `OC_SET`, `OC_CLOCKS` lines (boot-ui.log and diag file). They give the libnx
+result codes of the clkrst session opens and set-rate calls, the clock rates read back before, right after and 2 / 10 / 30 s after a
+change (CPU, GPU, EMC), and the apm performance mode and configuration. `moved=0` with `set_rc=0x0` means the call succeeded but the
+rate did not change; a later `OC_CLOCKS` back at the stock value means the system took it back.
+
 ## Overclock (optional) setting
 
 - **Overclock: Off by default; test Mild then Boosted; confirm restore after exit** (the same line is item 8 of the package's `TEST-CHECKLIST.txt`).

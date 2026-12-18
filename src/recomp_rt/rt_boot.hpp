@@ -24,6 +24,7 @@ struct BootOptions {
     std::string xbe_path;   // the title's default.xbe (read into host memory)
     std::string root;       // host directory holding game/ (D:\) and the writable drives (path_map.hpp layout)
     uint32_t xbox_language = 1;  // XC_LANGUAGE the game reads via ExQueryNonVolatileSetting (1 English .. 9 Portuguese)
+    uint32_t xbox_video_flags = 0;  // XC_VIDEO (0x10000 = widescreen 16:9, 0 = 4:3), from the profile's `widescreen` key
     int64_t time_limit_ns = 30'000'000'000;  // guest time; -1 = none
     uint32_t window = 128u << 20;            // guest RAM window (KernelConfig::window)
     ngb::platform::IXboxPadSource* pads = nullptr;  // gamepad input; null = platform::pad_source() (may be null)

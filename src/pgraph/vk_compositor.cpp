@@ -4,6 +4,7 @@
 #include "overlay_frag_spv.h"  // generated at build time from src/pgraph/shaders/overlay.* (never committed)
 #include "overlay_vert_spv.h"
 
+#include <algorithm>
 #include <cstring>
 #include <type_traits>
 
@@ -393,7 +394,7 @@ void VkCompositor::build(const overlay::DrawList& dl, std::vector<Vtx>* v, std::
 }
 
 bool VkCompositor::record(const present::GpuTarget& t, const GpuFrame* src, const overlay::DrawList& dl,
-                          overlay::Color clear, Filter filter, present::GpuTargetState* out) {
+                          overlay::Color clear, Filter filter, present::GpuTargetState* out, const Picture* picture) {
     if (!dev_ || t.slot >= kSlots || t.extent.w <= 0 || t.extent.h <= 0) return fail("record", VK_ERROR_INITIALIZATION_FAILED);
     const VkCommandBuffer cmd = handle<VkCommandBuffer>(t.cmd);
     const VkImage dst = handle<VkImage>(t.image);
@@ -406,11 +407,31 @@ bool VkCompositor::record(const present::GpuTarget& t, const GpuFrame* src, cons
         mb.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
         vk_.CmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &mb, 0, nullptr,
                                0, nullptr);
+        // The picture rectangle: the whole target, or a pillarbox (the bars are cleared black first).
+        int px0 = 0, py0 = 0, px1 = t.extent.w, py1 = t.extent.h;
+        if (picture && picture->x1 > picture->x0 && picture->y1 > picture->y0) {
+            px0 = std::max(0, picture->x0);
+            py0 = std::max(0, picture->y0);
+            px1 = std::min(t.extent.w, picture->x1);
+            py1 = std::min(t.extent.h, picture->y1);
+        }
+        const bool partial = px0 != 0 || py0 != 0 || px1 != t.extent.w || py1 != t.extent.h;
+        if (partial) {
+            VkClearColorValue cv{};
+            cv.float32[3] = 1.0f;   // opaque black bars
+            vk_.CmdClearColorImage(cmd, dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &cv, 1, &kColor);
+            VkMemoryBarrier cb{VK_STRUCTURE_TYPE_MEMORY_BARRIER};   // the clear's write before the blit's (same stage: WAW)
+            cb.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+            cb.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+            vk_.CmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &cb, 0, nullptr,
+                                   0, nullptr);
+        }
         VkImageBlit bl{};
         bl.srcSubresource = bl.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
         bl.srcOffsets[1] = {src->w, src->h, 1};
-        bl.dstOffsets[1] = {t.extent.w, t.extent.h, 1};
-        const bool same = src->w == t.extent.w && src->h == t.extent.h;
+        bl.dstOffsets[0] = {px0, py0, 0};
+        bl.dstOffsets[1] = {px1, py1, 1};
+        const bool same = src->w == px1 - px0 && src->h == py1 - py0;
         vk_.CmdBlitImage(cmd, src->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1,
                          &bl, same || filter == Filter::Nearest ? VK_FILTER_NEAREST : VK_FILTER_LINEAR);
     } else {

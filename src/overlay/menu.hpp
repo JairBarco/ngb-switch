@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <functional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "../settings/settings.hpp"
@@ -30,6 +31,10 @@ struct Capabilities {
     // The renderer applies anisotropy and MSAA at the next flip (F2, ADR 0025 amendment 7): live, not "scene change".
     bool aniso_live = true;
     bool widescreen_live = false;
+    // Options with no consumer in this build (V-Sync, Shadows, Bloom, Post-processing, Lower detail, HUD, Camera sensitivity,
+    // Invert Y, Master volume; SETTINGS.md section 11) show greyed and cannot be edited, instead of claiming "applies now".
+    // A front end sets this true only when it wires them all.
+    bool inert_options_live = false;
     bool msaa_live = true;          // sample-count changes apply at the next frame (new pipelines on the first change)
     std::vector<std::string> languages = {"auto", "en", "es"};  // values accepted by general.language
 };
@@ -129,6 +134,11 @@ public:
     bool dirty() const;                   // working copy differs from the saved file
     bool page_dirty(Page p) const;
     int pending_count() const;            // changes waiting for a scene change or restart
+    // "Effective values" for the Info page: label/value pairs the front end builds from the real renderer, swapchain, pacer and
+    // perf metrics (src/gfx/effective_state.hpp, the game fps / ms numbers). Technical text, not localised. Empty (host tests,
+    // before the first update): the Info page shows the nominal render and output sizes instead.
+    using InfoRows = std::vector<std::pair<std::string, std::string>>;
+    void set_effective_rows(InfoRows rows) { eff_rows_ = std::move(rows); }
     int editing_profile() const { return editing_; }  // 0 docked, 1 handheld
     int active_profile() const;
     Lang lang() const;
@@ -158,6 +168,7 @@ private:
     int get(const Settings& s, Slot sl) const;
     void put(Settings& s, Slot sl, int v) const;
     ApplyPolicy policy_of(Slot sl) const;
+    bool is_inert(Field f) const;   // no consumer in this build: shown greyed
     bool is_risky(Field f) const;
     Snapshot snap() const { return Snapshot{working_, applied_}; }
     void commit(const Snapshot& before);
@@ -186,6 +197,7 @@ private:
     bool editing_follows_mode_ = true;
     bool overwrite_newer_ = false;
     bool headroom_ = false;
+    InfoRows eff_rows_;
     ngb::settings::OverclockProfile oc_active_ = ngb::settings::OverclockProfile::Off;
     void select_overclock(int v);
     bool confirm_active_ = false;

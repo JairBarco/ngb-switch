@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "presenter.hpp"
 
+#include <algorithm>
 #include <cstdio>
 #include <string>
 
@@ -107,6 +108,25 @@ void scale_nearest(const Image& src, Image& dst) {
 bool Presenter::present_over(const Image* base, const DrawList& dl, Color clear) {
     Image& img = begin_frame(clear);
     if (base) scale_nearest(*base, img);
+    overlay::render(dl, img);
+    return end_frame();
+}
+
+bool Presenter::present_over(const Image* base, const DrawList& dl, Color clear, const Picture& pic) {
+    const bool partial = pic.x1 > pic.x0 && pic.y1 > pic.y0 &&
+                         (pic.x0 > 0 || pic.y0 > 0 || pic.x1 < extent_.w || pic.y1 < extent_.h);
+    if (!partial || !base) return present_over(base, dl, clear);
+    Image& img = begin_frame(clear);
+    const int x0 = pic.x0 < 0 ? 0 : pic.x0, y0 = pic.y0 < 0 ? 0 : pic.y0;
+    const int x1 = pic.x1 > img.w ? img.w : pic.x1, y1 = pic.y1 > img.h ? img.h : pic.y1;
+    if (x1 > x0 && y1 > y0) {
+        Image box(x1 - x0, y1 - y0);
+        scale_nearest(*base, box);
+        for (int y = 0; y < box.h; ++y)
+            std::copy_n(&box.rgba[static_cast<std::size_t>(y) * static_cast<std::size_t>(box.w) * 4],
+                        static_cast<std::size_t>(box.w) * 4,
+                        &img.rgba[(static_cast<std::size_t>(y0 + y) * static_cast<std::size_t>(img.w) + static_cast<std::size_t>(x0)) * 4]);
+    }
     overlay::render(dl, img);
     return end_frame();
 }

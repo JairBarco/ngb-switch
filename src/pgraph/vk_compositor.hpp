@@ -37,10 +37,14 @@ public:
     void close();
     bool is_open() const { return dev_ != VK_NULL_HANDLE; }
 
+    // Where the game picture lands on the target (half-open pixel rectangle). Null = the whole target. A smaller rectangle
+    // is a 4:3 pillarbox for a game booted without widescreen; the rest of the target is cleared first.
+    struct Picture { int x0, y0, x1, y1; };
+
     // Records the frame into t (image in TRANSFER_DST_OPTIMAL on entry). `src` may be null (then `clear` fills the
     // target). `dl` may be empty (then no render pass is recorded). *out says the layout the target is left in.
     bool record(const present::GpuTarget& t, const GpuFrame* src, const overlay::DrawList& dl, overlay::Color clear,
-                Filter filter, present::GpuTargetState* out);
+                Filter filter, present::GpuTargetState* out, const Picture* picture = nullptr);
 
     const std::string& error() const { return err_; }
     std::uint64_t glyph_uploads() const { return glyph_uploads_; }

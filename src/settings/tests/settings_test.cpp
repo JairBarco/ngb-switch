@@ -782,6 +782,22 @@ TEST(v8_preset_table_maps_every_renderer_knob) {
     CHECK(resolve(s, OperationMode::Handheld).render_height == 480 && resolve(s, OperationMode::Handheld).profile.fps_cap() == 30);
 }
 
+// rc4: the diag log said preset=custom on a stock Balanced profile, because settings::resolve() normalises "auto" to 720p/1080p and
+// detection compared the raw enum. The resolved profile must name the same preset as the stored one, for every bundle.
+TEST(preset_detection_sees_through_resolution_auto) {
+    for (int q = 0; q < 4; ++q)
+        for (bool docked : {false, true}) {
+            Settings s;
+            GraphicsProfile& p = docked ? s.docked : s.handheld;
+            apply_quality_preset(p, static_cast<QualityPreset>(q), docked, false);
+            const OperationMode m = docked ? OperationMode::Docked : OperationMode::Handheld;
+            CHECK(detect_quality_preset(p, docked, false) == static_cast<QualityPreset>(q));
+            CHECK(detect_quality_preset(resolve(s, m).profile, docked, false) == static_cast<QualityPreset>(q));
+        }
+    Settings d;   // the stock defaults of both profiles are Balanced-shaped: not Custom after resolution
+    CHECK(resolve(d, OperationMode::Handheld).profile.resolution_preset == ResolutionPreset::P720);
+}
+
 // default_settings.toml (next to settings.cpp) is the file `ngb package --package-dir` puts on the SD card. It must be
 // exactly what to_toml writes for the defaults; after changing a default or a comment, regenerate it with
 // `make -C src/settings defaults`. Run from src/settings (the Makefile and CTest both do).

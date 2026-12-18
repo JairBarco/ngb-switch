@@ -16,6 +16,8 @@ void ngb_boot_runtime_exit(void);
 void ngb_boot_request_stop(void);
 // XC_LANGUAGE (1..9) the game reads at boot; call before ngb_boot_runtime_init. Default 1 (English).
 void ngb_boot_set_xbox_language(unsigned id);
+// XC_VIDEO the game reads at boot (0x10000 = widescreen); call before ngb_boot_runtime_init. Default 0 (4:3).
+void ngb_boot_set_xbox_video_flags(unsigned flags);
 
 // Same-title relaunch (relaunch.hpp): before init, 1 appends to boot.log instead of truncating it; after init returns,
 // ngb_boot_relaunch_requested() is 1 when the title asked for a quick reboot into itself (an empty launch path).

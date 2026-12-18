@@ -10,6 +10,8 @@ using namespace ovt;
 
 static Menu make(Settings s = Settings(), OperationMode mode = OperationMode::Docked) {
     Menu m(s, mode);
+    m.caps.inert_options_live = true;   // these tests exercise the menu's mechanics on rows that, in the console build, are greyed
+    m.caps.shadows_live = true;
     m.open();
     return m;
 }
@@ -61,8 +63,28 @@ TEST(anisotropy_and_msaa_apply_live_by_default) {
     CHECK(find_item(m.items(), Field::Aniso)->policy == ApplyPolicy::Immediate);
     CHECK(focus_field(m, Field::Msaa));
     CHECK(find_item(m.items(), Field::Msaa)->policy == ApplyPolicy::Immediate);
-    CHECK(focus_field(m, Field::Shadows));
-    CHECK(find_item(m.items(), Field::Shadows)->policy == ApplyPolicy::Later);
+    m.caps.shadows_live = false;
+    CHECK(find_item(m.items(), Field::Shadows)->policy == ApplyPolicy::ReadOnly);   // no consumer: greyed, not "applies now"
+}
+
+TEST(options_without_a_consumer_are_greyed_and_cannot_be_focused) {
+    Menu m(Settings(), OperationMode::Docked);   // the console build's capabilities: nothing wired for these
+    m.open();
+    const Field inert[] = {Field::VSync, Field::Shadows, Field::Bloom, Field::PostProcessing, Field::LowerDetail, Field::Hud,
+                           Field::CameraSens, Field::InvertY, Field::MasterVolume};
+    for (Page p : {Page::Graphics, Page::Performance, Page::Input, Page::General}) {
+        for (const ItemView& v : m.items(p))
+            for (Field f : inert)
+                if (v.field == f) CHECK(v.policy == ApplyPolicy::ReadOnly && !v.focusable);
+    }
+    int seen = 0;
+    for (Page p : {Page::Graphics, Page::Performance, Page::Input, Page::General})
+        for (const ItemView& v : m.items(p))
+            for (Field f : inert) seen += v.field == f;
+    CHECK(seen == 9);   // still listed, so the player sees them and why they do nothing
+    CHECK(!focus_field(m, Field::Bloom));
+    // the options that work stay green
+    CHECK(find_item(m.items(Page::Graphics), Field::Aniso)->policy == ApplyPolicy::Immediate);
 }
 
 TEST(restart_needed_fields_wait_until_applied) {
@@ -831,4 +853,23 @@ TEST(overclock_released_by_the_session_updates_the_menu) {
     m.set_value(Field::Overclock, 1);
     m.overclock_released();
     CHECK(m.overclock_active() == ngb::settings::OverclockProfile::Off && m.status().find("restored") != std::string::npos);
+}
+
+// Info page "Effective values": the front end's rows replace the nominal render/output sizes (which are not what the renderer
+// produces) and show up in order; without rows the old nominal rows stay (host tests, before the first refresh).
+TEST(info_page_shows_the_effective_rows_when_given) {
+    Menu m = make(Settings(), OperationMode::Handheld);
+    auto has = [&](const char* label) {
+        for (const ItemView& v : m.items(Page::Info))
+            if (v.label == label) return true;
+        return false;
+    };
+    CHECK(has("Render resolution") && has("Output resolution") && !has("Internal resolution"));
+    m.set_effective_rows({{"Internal resolution", "1080x720"}, {"Game fps (guest flips/s)", "31.0"}, {"Clocks (read back)", "CPU 1020 / GPU 307 / EMC 1331 MHz"}});
+    CHECK(has("Internal resolution") && has("Game fps (guest flips/s)") && has("Clocks (read back)"));
+    CHECK(!has("Render resolution") && !has("Output resolution"));
+    bool value_ok = false;
+    for (const ItemView& v : m.items(Page::Info))
+        if (v.label == "Internal resolution") value_ok = v.value == "1080x720";
+    CHECK(value_ok);
 }

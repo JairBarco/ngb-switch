@@ -186,7 +186,11 @@ QualityPreset detect_quality_preset(const GraphicsProfile& p, bool docked, bool 
     for (int q = 0; q < kQualityPresetCount - 1; ++q) {
         GraphicsProfile t = p;
         apply_quality_preset(t, static_cast<QualityPreset>(q), docked, two_tick);
-        if (t.resolution_preset != p.resolution_preset) continue;
+        // "auto" and the size it resolves to are the same choice: settings::resolve() hands the renderer the normalised preset, and
+        // detection must still name Balanced there (rc4 logged preset=custom on a stock Balanced profile).
+        const ResolutionPreset autos = docked ? ResolutionPreset::P1080 : ResolutionPreset::P720;
+        const auto norm = [&](ResolutionPreset r) { return r == ResolutionPreset::Auto ? autos : r; };
+        if (norm(t.resolution_preset) != norm(p.resolution_preset)) continue;
         if (p.resolution_preset == ResolutionPreset::Scale && std::fabs(t.resolution_scale - p.resolution_scale) > 1e-6) continue;
         // Performance accepts either 30 fps variant so a file written by a 2-tick build still reads as Performance.
         const bool fps_ok = t.fps_mode == p.fps_mode ||
