@@ -3,6 +3,7 @@
 #include <cstdlib>
 
 #include "ready_gate.hpp"
+#include "../platform/prof_hooks.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -294,6 +295,7 @@ bool Nv2a::idle() const {
 }
 
 void Nv2a::run_pusher() {
+    ngb::prof::GuestScope zone(ngb::prof::kPusher);   // self-profiler zone (docs/perf/PROFILER.md)
     bool kicked;
     {
         SpinGuard g(mu_);

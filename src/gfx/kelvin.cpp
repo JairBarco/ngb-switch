@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include "../platform/prof_hooks.hpp"
 #include "kelvin.hpp"
 
 #include "hash.hpp"
@@ -1583,6 +1584,7 @@ bool Kelvin::ff_gpu_prepare(std::size_t n, const std::vector<std::uint32_t>* gid
 }
 
 void Kelvin::draw_end() {
+    ngb::prof::RenderScope vertex_phase(ngb::prof::kVertex);
     using clk = std::chrono::steady_clock;
     const auto t0 = clk::now();
     // Vertex source and count: an inline array, vertex arrays (indices or DRAW_ARRAYS ranges), or immediate vertices.
@@ -1733,6 +1735,7 @@ void Kelvin::draw_end() {
         log_("[pgraph] combiner: " + to_text(ds.combiner));
     }
     note_render_target();
+    ngb::prof::RenderScope record_phase(ngb::prof::kRecord);
     if (gpu) {
         ++st_.draws_ff_gpu;
         for (const NvFfAttr& a : ffd.attr) st_.ff_gpu_attr_bytes += a.count ? a.bytes : 0;

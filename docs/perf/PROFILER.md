@@ -1,0 +1,59 @@
+# Self-profiler (rc5)
+
+A sampling profiler built into the NRO and the host harness, so one console run yields a hot-function list per scene.
+Counters and code offsets only: no game data, no names. Names come from a local symbol map when the log is summarised.
+
+## Turn it on
+- `[general] profile = true` in `settings.toml` (`profile_hz`, 20 to 2000, default 500), or
+- a file named `profile` next to the NRO (its text may say `hz=1000`).
+- Host harness: `--profile [hz] [--profile-out file]`.
+
+Off by default. The console overhead is **not measured yet** (no console run since the profiler existed); do the
+10 s off / 10 s on comparison on the first console run and read `PROF_COST` (see Overhead). That is why it is not on by default.
+
+## How the sample is taken
+1. **Zone byte** (`src/platform/prof_hooks.hpp`), set by our runtime and never by lifted code: lifted, kernel shim
+   (`rt_runtime.cpp`, waits told apart by export name), pusher (`Nv2a::run_pusher`), flip wait and ring wait
+   (`PgraphTap`), vblank pacing sleep (`glue/vblank.cpp`). Sched, ISR, DPC, I/O and gamespeed are defined for later.
+   Render phase byte: parse (`PgraphTap::run`), vertex and record (`Kelvin::draw_end`), texture, submit and wait
+   (`VkNvRenderer`). A phase is one relaxed store per kernel call, batch or draw.
+2. **Program counter**: the sampling thread (core of the presenter, priority 0x2A, above audio; it runs about 10 us per tick)
+   pauses the guest thread with `svcSetThreadActivity`, reads its context with `svcGetThreadContext3`, resumes it, and
+   stores `pc - module base` (the offset in the NRO's ELF; the crash lines use the same base). The lifted functions are
+   host code, so a pc maps to a function through the build's map. Nothing allocates while the target is stopped.
+   If the kernel refuses 20 times in a row with no success, it falls back to zones only and `PROF_SRC` says so with the
+   result code. The host build does the same with Mach `thread_suspend` and `thread_get_state`.
+   Chosen over a per-function entry store in the prelude: no change to the lifted code, no regeneration, and the cost is
+   only paid while profiling.
+3. The offset is bucketed to 64 bytes (`key=pc64`) in a fixed 4096-slot table per scene; the summary merges buckets into
+   functions with the map. If a build supplies a symbol table (`Profiler::set_symbols`) the key is the function start (`key=fn`).
+
+## Output (logs/diag-NNN.txt, at most 64 KiB per run)
+```
+PROF_CFG v=1 hz=500 scene_ms=10000 top=30 key=pc64 src=pc max_bytes=65536
+PROF s=3 t=20 ms=10000 samples=4980 nopc=0 [label=x] guest=lifted:3012,shim:1500,.. render=parse:..,idle:.. frames=612 frame=33.5/50.0/66.0 guest_cpu=a/b/c pusher=.. render=.. gpu_wait=.. vblank=..
+HOT s=3 r=1 id=0x1a2b40 n=812
+WORST s=T r=1 frame=120.0 guest_cpu=.. pusher=.. render=.. gpu_wait=.. vblank=..
+PROF_COST hz=500 ticks=.. missed=.. no_pc=.. src_us_avg=.. stopped_pct=..
+PROF_SRC pc_ok=.. pc_failed=.. last_rc=0x.. mode=pc|zone-only
+PROF_END scenes=.. dropped=.. lost=.. bytes=..
+```
+`s=` is the scene number, `T` the whole run. A scene is a 10 s window. `Profiler::marker` closes it early with a label (no
+game hook calls it yet: the game exposes no level change we read). Frame times are milliseconds p50/p95/p99 per presented
+frame: guest CPU and render-thread CPU (thread tick counts), the guest's waits on the renderer (flip plus full ring), and
+the vblank pacing sleep. The sync pusher runs inside the guest thread, so `pusher` is 0 until the async pusher reports.
+Size bound: the run total and `PROF_END` always fit (4 KiB reserved). Scenes are written in full (top 30, WORST) while under
+half the budget, then top 10, then the `PROF` line only, then dropped and counted in `PROF_END dropped=`.
+The lines are written to the diag file every 10 s and at exit.
+
+## Reading it
+`python3 -I scripts/diag-summary [--symbols MAP] [--symbol-bias 0x100000000] [--top N] logs/diag-NNN.txt`
+MAP is `nm -n ngb-switch.elf` output or a GNU ld map, kept under `~/ngb-local`. Per scene: guest and render-thread shares,
+the frame breakdown, the top functions; then the run total (top 30) and the slowest frames. The WorkMeter note from the
+design review (20.3 ms of CPU in a 16.7 ms interval) is not explained by this change; `FrameTimes` uses the same
+thread tick counts, so compare them against `frame` in the first console profile.
+
+## Overhead
+Host (macOS, arm64, a busy thread, 1 kHz, Mach suspend): 8.0 to 8.3 us per sample, 0.8 % of wall time stopped, throughput
+within noise (+-2 %) of the unsampled run. Console: unmeasured. The expected cost is two to three SVCs per sample; at 500 Hz
+the default stays under 1 % only if a sample stays under 20 us, which `PROF_COST` (`src_us_avg`, `stopped_pct`) will show.

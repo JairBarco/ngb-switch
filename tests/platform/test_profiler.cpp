@@ -1,0 +1,226 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Self-profiler: histogram math, scene windowing and markers, key aggregation, output format, size bounds and a
+// synthetic sampling run through the real sampler thread (synthetic pcs only, no game data).
+#include <atomic>
+#include <chrono>
+#include <cstring>
+#include <sstream>
+#include <thread>
+
+#include "check.hpp"
+#include "prof_sampler.hpp"
+#include "profiler.hpp"
+
+using namespace ngb::prof;
+
+namespace {
+std::vector<std::string> lines(const std::string& s) {
+    std::vector<std::string> v;
+    std::istringstream in(s);
+    for (std::string l; std::getline(in, l);) v.push_back(l);
+    return v;
+}
+unsigned count_prefix(const std::vector<std::string>& v, const char* p) {
+    unsigned n = 0;
+    for (const auto& l : v) n += l.rfind(p, 0) == 0;
+    return n;
+}
+}  // namespace
+
+TEST(ms_histogram_percentiles) {
+    MsHistogram h;
+    CHECK(h.percentile(50) == 0 && h.count() == 0);
+    for (int i = 0; i < 95; ++i) h.add(10.0);
+    for (int i = 0; i < 5; ++i) h.add(80.0);   // overflow bin
+    CHECK(h.count() == 100);
+    CHECK(h.percentile(50) >= 10.0 && h.percentile(50) <= 10.25 + 1e-9);
+    CHECK(h.percentile(95) <= 10.25 + 1e-9);
+    CHECK(h.percentile(99) == 80.0);   // never above the largest sample
+    CHECK(h.percentile(100) == 80.0);
+    h.add(-1);
+    h.add(0.0 / 0.0);
+    CHECK(h.count() == 100);   // bad values ignored
+}
+
+TEST(key_counts_top_and_full_table) {
+    KeyCounts k(4);   // 16 slots, 14 usable
+    for (int i = 0; i < 5; ++i) k.add(100);
+    for (int i = 0; i < 5; ++i) k.add(50);
+    k.add(7);
+    auto t = k.top(2);
+    CHECK(t.size() == 2 && t[0].first == 50 && t[0].second == 5 && t[1].first == 100);   // tie: lower key first
+    for (std::uint32_t i = 0; i < 100; ++i) k.add(1000 + i);
+    CHECK(k.distinct() <= 15 && k.lost() > 0);   // bounded, loss counted
+    k.reset();
+    CHECK(k.distinct() == 0 && k.lost() == 0);
+}
+
+TEST(scene_windowing_and_top_functions) {
+    Config c;
+    c.scene_ms = 10000;
+    c.top_n = 3;
+    Profiler p(c);
+    // 25 s of samples every 10 ms: scenes at 0-10 s, 10-20 s and a partial 20-25 s.
+    for (std::uint64_t t = 0; t < 25000; t += 10) {
+        const std::uint32_t pc = t < 10000 ? 0x1000 + (t % 30 == 0 ? 0x400 : 0) : 0x9000;
+        p.sample(t, pc + 4, kLifted, kParse);
+    }
+    p.finish(25000);
+    const std::string o = p.take_output();
+    const auto l = lines(o);
+    CHECK(count_prefix(l, "PROF_CFG v=1 hz=500 ") == 1);
+    CHECK(count_prefix(l, "PROF s=1 t=0 ms=10000 samples=1000") == 1);
+    CHECK(count_prefix(l, "PROF s=2 t=10 ms=10000 samples=1000") == 1);
+    CHECK(count_prefix(l, "PROF s=3 t=20 ms=5000 samples=500") == 1);
+    CHECK(count_prefix(l, "PROF s=T t=0 ms=25000 samples=2500") == 1);
+    CHECK(o.find("HOT s=1 r=1 id=0x1000 n=666") != std::string::npos);   // 64-byte buckets: 0x1004 -> 0x1000
+    CHECK(o.find("HOT s=1 r=2 id=0x1400 n=334") != std::string::npos);
+    CHECK(o.find("HOT s=2 r=1 id=0x9000 n=1000") != std::string::npos);
+    CHECK(o.find("guest=lifted:1000 render=parse:1000") != std::string::npos);
+    CHECK(count_prefix(l, "PROF_END scenes=3 dropped=0") == 1);
+    CHECK(count_prefix(l, "HOT s=1 ") == 2);   // only two distinct keys
+}
+
+TEST(symbols_merge_pcs_into_functions) {
+    Config c;
+    Profiler p(c);
+    p.set_symbols({0x2000, 0x1000, 0x3000}, 0x4000);
+    p.sample(0, 0x1010, kLifted, kRenderIdle);
+    p.sample(1, 0x1ff0, kLifted, kRenderIdle);
+    p.sample(2, 0x2abc, kShim, kRenderIdle);
+    p.sample(3, 0x5000, kLifted, kRenderIdle);   // outside the table: 64-byte bucket
+    p.sample(4, 0, kGuestIdle, kRenderIdle);     // no pc
+    p.finish(5);
+    const std::string o = p.take_output();
+    CHECK(o.find("PROF_KEY key=fn") != std::string::npos);
+    CHECK(o.find("HOT s=1 r=1 id=0x1000 n=2") != std::string::npos);
+    CHECK(o.find("id=0x2000 n=1") != std::string::npos);
+    CHECK(o.find("id=0x5000 n=1") != std::string::npos);
+    CHECK(o.find("nopc=1") != std::string::npos);
+    CHECK(o.find("guest=lifted:3,shim:1,idle:1") != std::string::npos);
+}
+
+TEST(markers_split_scenes_and_label_them) {
+    Profiler p;
+    p.sample(0, 0x100, kLifted, kParse);
+    p.sample(3000, 0x100, kLifted, kParse);
+    p.marker(4000, "level 2/boss!");   // sanitised
+    p.sample(4500, 0x200, kLifted, kParse);
+    p.finish(6000);
+    const std::string o = p.take_output();
+    CHECK(o.find("PROF s=1 t=0 ms=4000 samples=2") != std::string::npos);
+    CHECK(o.find("PROF s=2 t=4 ms=2000 samples=1 nopc=0 label=level_2_boss_") != std::string::npos);
+}
+
+TEST(frame_breakdown_percentiles_and_worst) {
+    Profiler p;
+    for (int i = 0; i < 100; ++i) {
+        FrameTimes f;
+        f.frame = i < 95 ? 33.3 : 100.0;
+        f.guest_cpu = 10;
+        f.render = 5;
+        f.vblank_wait = 2;
+        p.frame(static_cast<std::uint64_t>(i) * 33, f);
+    }
+    p.finish(3400);
+    const std::string o = p.take_output();
+    CHECK(o.find("frames=100 frame=33.5/33.5/100.0") != std::string::npos);
+    CHECK(o.find("guest_cpu=10.0/10.0/10.0") != std::string::npos);
+    CHECK(o.find("vblank=2.0/2.0/2.0") != std::string::npos);
+    const auto l = lines(o);
+    CHECK(count_prefix(l, "WORST s=1 ") == 8);
+    CHECK(o.find("WORST s=1 r=1 frame=100.0") != std::string::npos);
+}
+
+TEST(output_is_bounded_for_a_long_run) {
+    Config c;
+    c.max_bytes = 16384;
+    c.scene_ms = 1000;
+    Profiler p(c);
+    std::size_t taken = 0;
+    unsigned x = 12345;
+    for (std::uint64_t t = 0; t < 3600ull * 1000; t += 2) {   // one hour, 500 Hz
+        x = x * 1664525u + 1013904223u;
+        p.sample(t, 0x1000 + (x >> 8) % 20000 * 4, static_cast<std::uint8_t>(x % kGuestStates), static_cast<std::uint8_t>(x % kRenderPhases));
+        if (t % 16 == 0) {
+            FrameTimes f;
+            f.frame = 16 + x % 40;
+            p.frame(t, f);
+        }
+        if (t % 5000 == 0) taken += p.take_output().size();
+    }
+    p.finish(3600ull * 1000);
+    const std::string last = p.take_output();
+    taken += last.size();
+    CHECK(taken <= c.max_bytes);
+    CHECK(p.emitted_bytes() <= c.max_bytes);
+    CHECK(p.scenes_dropped() > 0);                       // the cap was hit and counted
+    CHECK(last.find("PROF s=T ") != std::string::npos);  // the run total always fits
+    CHECK(last.find("PROF_END ") != std::string::npos);
+    CHECK(last.find("HOT s=T r=30 ") != std::string::npos);
+}
+
+TEST(config_is_clamped_and_default_budget_is_64k) {
+    Config c;
+    CHECK(c.max_bytes == 65536 && c.top_n == 30 && c.scene_ms == 10000);
+    c.hz = 1;
+    c.top_n = 999;
+    c.max_bytes = 10;
+    c.scene_ms = 5;
+    const Config k = Config::clamped(c);
+    CHECK(k.hz == 20 && k.top_n == 40 && k.max_bytes == 8192 && k.scene_ms == 1000);
+}
+
+TEST(synthetic_sampling_thread) {
+    Config c;
+    c.hz = 1000;
+    c.scene_ms = 1000;
+    c.source = "synthetic";
+    Profiler p(c);
+    std::atomic<std::uint32_t> pc{0x4000};
+    g_guest = kLifted;
+    g_render = kRecord;
+    Sampler s(p, [&] { return pc.load(); });
+    CHECK(s.start());
+    std::this_thread::sleep_for(std::chrono::milliseconds(150));
+    pc = 0x8000;
+    g_guest = kWaitFlip;
+    std::this_thread::sleep_for(std::chrono::milliseconds(150));
+    s.stop();
+    p.finish(s.now_ms());
+    const SamplerStats st = s.stats();
+    CHECK(st.ticks >= 50 && st.ticks <= 400);   // ~1 kHz for 0.3 s, generous for a loaded CI host
+    const std::string o = p.take_output();
+    CHECK(o.find("src=synthetic") != std::string::npos);
+    CHECK(o.find("id=0x4000") != std::string::npos && o.find("id=0x8000") != std::string::npos);
+    CHECK(o.find("flip:") != std::string::npos && o.find("lifted:") != std::string::npos);
+    CHECK(o.find("record:") != std::string::npos);
+    CHECK(s.cost_line().rfind("PROF_COST hz=1000 ticks=", 0) == 0);
+    g_guest = kLifted;
+    g_render = kRenderIdle;
+}
+
+#if defined(__APPLE__)
+namespace {
+__attribute__((noinline)) std::uint64_t burn(std::atomic<bool>& stop) {
+    std::uint64_t x = 1;
+    while (!stop.load(std::memory_order_relaxed)) x = x * 6364136223846793005ull + 1442695040888963407ull;
+    return x;
+}
+}  // namespace
+TEST(host_pc_source_reads_a_running_thread) {
+    std::atomic<bool> stop{false};
+    std::thread worker([&] { volatile std::uint64_t r = burn(stop); (void)r; });
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    PcSource src = make_host_pc_source(worker.native_handle());
+    CHECK(static_cast<bool>(src));
+    unsigned hits = 0;
+    for (int i = 0; i < 50; ++i) {
+        hits += src() != 0;
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    stop = true;
+    worker.join();
+    CHECK(hits >= 40);   // a user-space thread is almost always inside the executable
+}
+#endif

@@ -50,6 +50,11 @@ int audio_core(const CorePlan& plan);
 // Core 0 keeps the guest alone.
 constexpr int kPusherThreadPriority = 0x2C;
 
+// Self-profiler sampling thread (docs/perf/PROFILER.md): the presenter's core at 0x2A, above audio. It wakes 500 to 1000 times
+// a second for about 10 us (pause the guest thread, read its context, resume), so it never competes for long; a lower priority
+// would starve it whenever the presenter is busy and the samples would bunch up.
+constexpr int kProfilerThreadPriority = 0x2A;
+
 // I/O worker (ADR 0030 items (h) and (m), docs/architecture/IO_PREFETCH.md): overlapped guest reads and zpack
 // read-ahead decodes. It shares the presenter's core with audio, below both: audio 0x2B and the presenter 0x2C stay
 // ahead of it, and it is the only thread at 0x2D there (TIMING_AND_THREADS section 6: no two busy threads at one

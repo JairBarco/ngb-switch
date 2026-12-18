@@ -20,13 +20,15 @@ Facts from prior research (repos read, not run). Items marked unverified were no
 What we take: nfsmw-nx's commented TOML and auto docked/handheld resolution; ngbrecomp's menu option list; defjam-sw's
 button-layout request. Unverified: that the ngbrecomp Switch fork switches resolution automatically on dock change.
 
-## 3. Schema (config_version = 10)
+## 3. Schema (config_version = 11)
 Global: `config_version`.
 
 `[general]`: `language` (string, "auto" or code), `profile_select` (auto|handheld|docked), `performance_overlay` (bool),
 `overlay_large_text` (bool, false), `overlay_high_contrast` (bool, false), optional `overlay_chord` (string, 2-4 distinct button
 names from plus minus l r zl zr a b x y lstick rstick up down left right joined by `+`, never `plus` and `minus` together (that pair is the hold-to-quit combo), case and spaces ignored; empty or absent =
 the default `minus+r`; written commented out while unset; invalid = default plus a warning), `hud` (bool, true; v4).
+
+v11 adds `[general]` `profile` (bool, false) and `profile_hz` (20-2000, 500): the console self-profiler, not in the menu ([docs/perf/PROFILER.md](../perf/PROFILER.md)). Migration 10 to 11 changes nothing.
 
 v10 adds `[general]` `skip_intro` (bool, false): the game NRO presses Start twice at fixed guest times during the notice screens and the intro movie (src/platform/skip_intro.hpp, OPEN_QUESTIONS BOOT-SKIP). Migration 9 to 10 changes nothing (new key has a default).
 
