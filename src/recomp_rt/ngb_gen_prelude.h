@@ -316,6 +316,19 @@ uint8_t *ngb_xslow(uint32_t va);
  * header page is folded inline with one compare (NGB_ALIAS_FAST). The first 64 KiB of the alias, the header page
  * [0x80010000, +0x50000) (its own memory, guest_mem.hpp kKernelImage) and the rest go to ngb_xslow. */
 #define NGB_ALIAS_FAST(a) ((uint32_t)(a) - 0x80060000u < NGB_CONSOLE_RAM - 0x60000u)
+/* The RAM alias folded onto the window (ADR 0041 R4, NGB_ALIAS_MASK, default 1): a & 0x7FFFFFFF maps
+ * [0x80060000, 0x80000000 + RAM) onto the window's [0x60000, RAM). Used by the register-based accesses of R3b
+ * (NGB_RB_ALIAS below): a base register in that alias range, at least the 64 KiB slack below its end, takes one
+ * compare on the register (shared by every access through it, as the window test is) and base + (reg & 0x7FFFFFFF) +
+ * disp. Contiguous memory (push buffer, textures) is reached this way; before, those accesses failed the register's
+ * window test and paid the whole-address window and alias tests as well. The alias's first 0x60000 bytes stay on the
+ * cold path (0x8001xxxx is the kernel header page, its own memory: the ADR 0036 abort case, so no wider mask), as do
+ * the alias tail, devices and strays. */
+#ifndef NGB_ALIAS_MASK
+#define NGB_ALIAS_MASK 1
+#endif
+#define NGB_FOLD_PTR(mb, a) ((uintptr_t)(((uint32_t)(a)) & 0x7FFFFFFFu) + (mb))
+_Static_assert(NGB_CONSOLE_RAM <= NGB_CONSOLE_WINDOW, "the folded alias must lie inside the window");
 static inline uintptr_t ngb_xptr_b(ptrdiff_t mb, uint32_t a) {
     if (__builtin_expect(a < NGB_CONSOLE_WINDOW, 1)) return (uintptr_t)a + mb;
     if (__builtin_expect(NGB_ALIAS_FAST(a), 1)) return (uintptr_t)(a - 0x80000000u) + mb;
@@ -552,7 +565,7 @@ NGB_MMIO_ACCESSORS(64, uint64_t, NGB_MMIO_PLAIN64)
 #define ngb_gst16(a, v) ngb_gst16_b(NGB_MB, (uint32_t)(a), (v))
 #define ngb_gst32(a, v) ngb_gst32_b(NGB_MB, (uint32_t)(a), (v))
 #define ngb_gst64(a, v) ngb_gst64_b(NGB_MB, (uint32_t)(a), (v))
-/* Range check on the base register (ADR 0041 R3b, NGB_RANGE_BASE, default 0, see below). Most guarded accesses address
+/* Range check on the base register (ADR 0041 R3b, NGB_RANGE_BASE, default 1 with R4). Most guarded accesses address
  * `reg + small constant` (x86 [reg+disp]). tools/ngbtool/rangebase.py rewrites them as ngb_gldNo(reg, disp) /
  * ngb_gstNo(reg, disp, v) for 0 <= disp < NGB_RANGE_SLACK. In the console layout the check is then on the register
  * alone: reg below NGB_RB_LIMIT (window minus slack or less) puts reg + disp inside the window, so accesses through one register
@@ -560,12 +573,12 @@ NGB_MMIO_ACCESSORS(64, uint64_t, NGB_MMIO_PLAIN64)
  * offset. The slack is the window's own last 64 KiB: nothing is mapped beyond the window, and a register in it, or
  * any other address, takes the full guarded accessor on reg + disp, so the result is the same access in every case.
  * NGB_ELIDE_VERIFY=1 also computes the full checked pointer on the fast path and stops (ngb_elide_fail) if the two
- * differ. Host layout, or NGB_RANGE_BASE=0 (the default here): the plain guarded accessor on reg + disp. */
-/* Default off: alone it measured +3.5 % A64 instructions per gameplay frame on the host proxy (accesses through
- * a register in the RAM alias, the push buffer and textures, fail the register test and pay the full path out of
- * line); R4 (NGB_ALIAS_MASK) adds the alias test on the register. */
+ * differ. Host layout, or NGB_RANGE_BASE=0: the plain guarded accessor on reg + disp. */
+/* Default on with R4 (NGB_ALIAS_MASK below adds the alias test on the register). Alone it measured +3.5 % A64
+ * instructions per gameplay frame on the host proxy: registers in the RAM alias (push buffer, textures) failed the
+ * register test and paid the full path out of line. */
 #ifndef NGB_RANGE_BASE
-#define NGB_RANGE_BASE 0
+#define NGB_RANGE_BASE 1
 #endif
 #define NGB_RANGE_SLACK 0x10000u
 #if NGB_RANGE_BASE && defined(NGB_CONSOLE_MEM) && NGB_CONSOLE_MEM && defined(NGB_CONSOLE_WINDOW)
@@ -584,14 +597,24 @@ void ngb_elide_fail(uint32_t reg, uint32_t disp);
 #endif
 _Static_assert(NGB_RB_LIMIT + NGB_RANGE_SLACK <= NGB_CONSOLE_WINDOW, "the slack must stay inside the window");
 #define NGB_RB_FAST(r, d) ((d) < NGB_RANGE_SLACK && __builtin_expect((r) < NGB_RB_LIMIT, 1))
+/* NGB_RB_ALIAS (R4): a register in the folded RAM alias, at least the slack below its end, keeps reg + disp in the
+ * alias, which lands at base + (reg & 0x7FFFFFFF) + disp: one more test on the register, shared like the window's. */
+#if NGB_ALIAS_MASK
+#define NGB_RB_ALIAS(r, d) ((d) < NGB_RANGE_SLACK && \
+                            __builtin_expect((r) - 0x80060000u < NGB_CONSOLE_RAM - 0x60000u - NGB_RANGE_SLACK, 1))
+#else
+#define NGB_RB_ALIAS(r, d) 0
+#endif
 #define NGB_RB_ACCESSORS(N, T) \
     static inline T ngb_gld##N##o_b(ptrdiff_t mb, uint32_t r, uint32_t d) { \
         if (NGB_RB_FAST(r, d)) { NGB_ELIDE_CHECK(mb, r, d); \
             return *(NGB_GV T *)((uintptr_t)mb + (uintptr_t)r + d); } \
+        if (NGB_RB_ALIAS(r, d)) return *(NGB_GV T *)(NGB_FOLD_PTR(mb, r) + d); \
         return ngb_gld##N##_b(mb, r + d); } \
     static inline void ngb_gst##N##o_b(ptrdiff_t mb, uint32_t r, uint32_t d, T v) { \
         if (NGB_RB_FAST(r, d)) { NGB_ELIDE_CHECK(mb, r, d); \
             *(NGB_GV T *)((uintptr_t)mb + (uintptr_t)r + d) = v; return; } \
+        if (NGB_RB_ALIAS(r, d)) { *(NGB_GV T *)(NGB_FOLD_PTR(mb, r) + d) = v; return; } \
         ngb_gst##N##_b(mb, r + d, v); }
 #else
 #define NGB_RB_ACCESSORS(N, T) \
