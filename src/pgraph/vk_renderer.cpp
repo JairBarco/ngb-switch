@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "vk_renderer.hpp"
+#include <cstdio>
 
 #include "../gfx/combiner_glsl.hpp"
 #include "../gfx/pipeline_cache.hpp"
@@ -324,13 +325,26 @@ bool VkNvRenderer::init_common() {
         }
     }
     // BC1-3 (MEM-7): the feature enabled and every format sampled with linear filtering, else DXT is decoded on the CPU.
+    // TRANSFER_DST is a Vulkan 1.1 / KHR_maintenance1 format bit: a 1.0-style driver may leave it out although copies
+    // into a sampled BC image are core 1.0 (every format with SAMPLED_IMAGE accepts vkCmdCopyBufferToImage). So it is
+    // required only when the driver reports any TRANSFER bit for the format.
     bc_ok_ = bc_feature_;
+    bc_status_ = bc_feature_ ? "bc=1" : "bc=0 reason=feature-off";
     for (VkFormat f : {VK_FORMAT_BC1_RGBA_UNORM_BLOCK, VK_FORMAT_BC2_UNORM_BLOCK, VK_FORMAT_BC3_UNORM_BLOCK}) {
+        if (!bc_feature_) break;
         VkFormatProperties fp{};
         vk_.GetPhysicalDeviceFormatProperties(phys_, f, &fp);
-        const VkFormatFeatureFlags need = VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT |
-                                          VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT | VK_FORMAT_FEATURE_TRANSFER_DST_BIT;
-        if ((fp.optimalTilingFeatures & need) != need) bc_ok_ = false;
+        const VkFormatFeatureFlags have = fp.optimalTilingFeatures;
+        VkFormatFeatureFlags need = VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT;
+        if (have & (VK_FORMAT_FEATURE_TRANSFER_SRC_BIT | VK_FORMAT_FEATURE_TRANSFER_DST_BIT))
+            need |= VK_FORMAT_FEATURE_TRANSFER_DST_BIT;
+        if ((have & need) != need) {
+            bc_ok_ = false;
+            char b[96];
+            std::snprintf(b, sizeof b, "bc=0 reason=format-%d features=0x%x", static_cast<int>(f), static_cast<unsigned>(have));
+            bc_status_ = b;
+            break;
+        }
     }
 
     VkCommandPoolCreateInfo cpi{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};

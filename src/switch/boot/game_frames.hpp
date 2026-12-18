@@ -121,6 +121,7 @@ public:
     };
     PipeCounters pipe_counters() const;
     std::string summary() const;      // one line of counters for the milestone log (no guest data)
+    std::string texture_bc_status() const;   // Vulkan renderer: "bc=1" or "bc=0 reason=..." (MEM-7)
 
     // The VkQueue is externally synchronised (Vulkan spec): when the renderer shares the presenter's device and queue,
     // both take this lock only around their vkQueueSubmit / vkQueuePresentKHR / vkDeviceWaitIdle calls
