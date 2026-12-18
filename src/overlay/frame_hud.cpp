@@ -66,6 +66,7 @@ HudVerdict FrameHud::verdict(double budget) const {
     if (ring_.size() < kMeanWindow) return HudVerdict::NoData;
     if (mean(kMeanWindow) > budget * 1.05) return HudVerdict::Over;
     if (game_fps_ >= 0 && (game_fps_ <= 0 || 1000.0 / game_fps_ > budget * 1.05)) return HudVerdict::Over;
+    if (game_speed_ >= 0 && game_speed_ < 0.95) return HudVerdict::Over;
     if (percentile(99, kSpikeWindow) > budget * 2.0) return HudVerdict::Spikes;
     return HudVerdict::Ok;
 }
@@ -118,8 +119,13 @@ void FrameHud::draw(DrawList& dl, int W, int H, Lang lang, bool hc, double budge
     const double avg = mean(kMeanWindow);
     if (game_line) {
         // The game's rate first: that is what the player feels. The display line below is the presenter's pacing.
-        dl.text(tx, ty, S, text, fit_text(std::string(tr(lang, Str::HudGame)) + " " + f1(game_fps_) + " fps  " +
-                                              (game_fps_ > 0 ? f1(1000.0 / game_fps_) : std::string("-")) + " ms", cols));
+        char sp[24];
+        std::snprintf(sp, sizeof sp, "%.0f%% ", game_speed_ * 100.0);
+        dl.text(tx, ty, S, text,
+                fit_text(std::string(tr(lang, Str::HudGame)) + " " + f1(game_fps_) + " fps  " +
+                             (game_speed_ >= 0 ? std::string(sp) + tr(lang, Str::HudSpeed)
+                                               : (game_fps_ > 0 ? f1(1000.0 / game_fps_) : std::string("-")) + " ms"),
+                         cols));
         ty += ch;
     }
     dl.text(tx, ty, S, game_line ? dim : text,

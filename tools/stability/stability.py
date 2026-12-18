@@ -282,6 +282,11 @@ def parse_report(text):
         elif line.startswith("mem_host:"):
             d = kv(line)
             r["footprint_peak_mib"] = float(d.get("footprint_peak_mib", 0))
+        elif line.startswith("game_speed:"):
+            # ADR 0040: logic ticks per wall second / 60 over the run (1.0 = real time)
+            d = kv(line)
+            r["game_speed"] = float(d.get("speed", 0) or 0)
+            r["game_speed_mode"] = d.get("mode", "?")
         elif line.startswith("audio:"):
             d = kv(line)
             r["audio_dropped"] = int(d.get("dropped", 0))
@@ -324,6 +329,9 @@ def run_group(opts, route, scenes, rng_seed, gdir, base_root, budget_left_s):
            "--frame-log", flog, "--frame-log-from-ms", str(int(lo * 1000)),
            "--mem-sample-ms", "1000", "--audio-timeline", os.path.join(gdir, "audio.csv"),
            "--wall-limit-s", str(wall), "--crash-handler"]
+    # Scene-specific harness options (e.g. the ADR 0040 game-speed scene: real-time vblank, a per-flip throttle standing
+    # in for the console's frame cost, the controller on). Scenes with options run in their own group.
+    cmd += list(scenes[0].get("harness_args", []))
     env = dict(os.environ)
     if vk_layer_available():
         env["VK_LOADER_LAYERS_ENABLE"] = "*validation*"
@@ -413,6 +421,12 @@ def judge(opts, g, scene, gdir, sdir):
         fails.append("mem>%d MiB" % opts.mem_budget)
     elif mem is not None and mem > 0.9 * opts.mem_budget:
         flags.append("mem>90%")
+    if scene.get("min_game_speed") is not None:
+        sp = rep.get("game_speed")
+        if sp is None:
+            fails.append("no game_speed line")
+        elif sp < scene["min_game_speed"]:
+            fails.append("game-speed=%.0f%%<%.0f%%" % (sp * 100, scene["min_game_speed"] * 100))
     if rep.get("audio_dropped"):
         flags.append("audio-dropped=%d" % rep["audio_dropped"])
     if rep.get("audio_max_block_ms", 0) * opts.scale > 5.0:
@@ -528,11 +542,11 @@ def main(argv):
     started = time.time()
     groups = {}
     for s in picked:
-        groups.setdefault(s["route"], []).append(s)
+        groups.setdefault((s["route"], " ".join(s.get("harness_args", []))), []).append(s)
     rows, notes = [], ["harness: `%s`, root: `%s`" % (os.path.basename(os.path.dirname(binary)), os.path.basename(os.path.dirname(base)))]
     if not vk_layer_available():
         notes.append("Vulkan validation layer not installed: VK errors are counted from stderr only, not validated.")
-    for gi, (route, scenes) in enumerate(sorted(groups.items())):
+    for gi, ((route, _args), scenes) in enumerate(sorted(groups.items())):
         left = budget_min * 60 - (time.time() - started)
         if rows and left < 60:
             notes.append("budget exhausted: skipped %s" % ", ".join(s["id"] for s in scenes))

@@ -24,6 +24,7 @@
 #include <memory>
 #include <climits>
 #include <sys/stat.h>
+#include "vblank.hpp"  // ADR 0040: --realtime
 #ifdef NGB_HOST_PGRAPH
 #include "host_frames.hpp"  // src/pgraph (ADR 0025): --frames
 #include <atomic>
@@ -377,6 +378,18 @@ int main(int argc, char** argv) {
             o.pusher.mode = ngb::dev::parse_pusher_mode(m.c_str());
             o.pusher_set = true;
         }
+        else if (a == "--game-speed" && v) {  // ADR 0040: off | measure | auto | lock30
+            const std::string m = argv[++i];
+            o.game_speed.mode = m == "measure" ? ngb::rt::GameSpeedMode::Measure : m == "auto" ? ngb::rt::GameSpeedMode::Auto
+                              : m == "lock30" ? ngb::rt::GameSpeedMode::Lock30 : ngb::rt::GameSpeedMode::Off;
+        }
+        else if (a == "--realtime") {  // ADR 0031/0040: the game NRO's real-time vblank (wall clock) instead of free-running
+            ngb::glue::VblankHooks h;
+            h.realtime = true;
+            ngb::glue::set_vblank_hooks(h);
+        }
+        else if (a == "--game-speed-interval-one") o.game_speed.up_frames = 1 << 30;  // ADR 0040 A/B: never ask for interval two
+        else if (a == "--throttle-flip-ms" && v) o.throttle_flip_ns = std::atoll(argv[++i]) * 1000000ll;  // ADR 0040 A/B
         else if (a == "--frames" && v) frames_every = static_cast<unsigned>(std::atoi(argv[++i]));
         else if (a == "--frames-from-ms" && v) frames_from_ms = std::atoll(argv[++i]);
         else if (a == "--overlay-chord-frame" && v) overlay_chord_frame = static_cast<unsigned>(std::atoi(argv[++i]));
@@ -454,7 +467,7 @@ int main(int argc, char** argv) {
                                  "[--frames N [--frames-dir <dir>] [--frames-from-ms T] [--overlay-chord-frame K]] [--sample-ms N] "
                                  "[--input-script <file>] [--timeline <file>] [--audio-wav <file>] [--audio-out] "
                                  "[--audio-timeline <csv>] [--perf-window-ms N] [--pusher sync|async] [--prewarm-from <recipes file>] "
-                                 "[--deterministic-capture] [--frame-log <csv> [--frame-log-from-ms N]]\n", argv[0]);
+                                 "[--deterministic-capture] [--frame-log <csv> [--frame-log-from-ms N]] [--realtime] [--game-speed off|measure|auto|lock30] [--throttle-flip-ms N]\n", argv[0]);
             return 2;
         }
     }

@@ -154,7 +154,32 @@ timeline from the TICK lines. The frame-time readout's first line is now **"game
 the last second) above **"display ..."** (the presenter), and the verdict and the Enhanced gate judge the game's rate
 against the profile's budget.
 
-## 6. Console checks
+## 6. Game speed on the host harness (ADR 0040, 2026-12-18)
+
+Method: `tools/host-boot --realtime` (the game NRO's real-time vblank), the Chapter 1 input script (menus, a cutscene,
+then walking from about 240 s of guest time), console memory layout, renderer off. `--throttle-flip-ms 30` sleeps 30 ms
+on the guest thread for every guest flip, a stand-in for the console's longer frames: with it the harness makes 25-26
+frames a second, close to rc4's 31. Game speed = the title's logic ticks per wall second / 60, counted from the variable
+the title records each frame. The table gives 10 s windows: the Chapter 1 window (guest 240-330 s) and, in brackets, the
+range over the whole run. Apple M1, other agents' jobs running alongside. These are host numbers, unconfirmed on the
+console.
+
+| Run | Frames per second | Game speed | Ticks per frame |
+|---|---|---|---|
+| Throttled 30 ms, controller off (measure) | 26.0 | **0.433** (0.26-0.45 over the run) | 1 |
+| Throttled 30 ms, Auto | 23.2 (20.5-26.6 over the run) | **1.000** | 2 or 3 (9,627 and 7,275 of 17,532 frames) |
+| Throttled 15 ms (about 22 ms frames), Auto | 30.0, exact (interval two) | **1.000** | 2 (9,879 of 9,898) |
+| No throttle, Auto | 60.0 | **1.000** | 1 (19,773 of 19,781) |
+| No throttle, Lock30 ("30 (full speed)") | 30.0, exact | **1.001** | 2 (8,984 of 8,996) |
+
+Before: the slower the frames, the slower the game (0.43 here; 0.52 on rc4). After: real time at every frame rate the
+controller can cover. The interval request matters for cadence only. Without asking again every frame the title ignored
+it (Lock30 ran at 60). With 38 ms frames, interval two held frames to the third vblank, 20 frames a second against 25
+with interval one at the same speed, so Auto asks for interval two only where frames fit 33.3 ms. Guest-visible state:
+the title's own 2-tick scene (a cutscene) is kept (`title_requests`), and nothing else differs. Regression check:
+the stability suite's `chapter1-game-speed` scene (real-time, 30 ms throttle, Auto) fails under 98 %.
+
+## 7. Console checks
 
 [CONSOLE_TEST_CHECKLIST.md section 12](../CONSOLE_TEST_CHECKLIST.md): which fallbacks the console takes (vsync event,
 thread ticks, GPU load), `PACING_STATS` at 60 and at the 30 lock docked and handheld, the Enhanced gate opening, input

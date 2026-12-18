@@ -44,7 +44,7 @@ OBJ := $(patsubst %.cpp,$(BUILD)/obj/kshim_%.o,$(KSHIM_SRC)) $(BUILD)/obj/path_m
        $(BUILD)/obj/rt_gen_bridge.o $(BUILD)/obj/fixture_prog.o $(BUILD)/obj/fixture_tables.o \
        $(BUILD)/obj/fixture_entry.o $(BUILD)/obj/fixture_mmio.o $(FIBER_OBJ)
 
-all: $(BUILD)/test_rt $(BUILD)/test_boot $(BUILD)/test_fibers $(BUILD)/test_sse $(BUILD)/test_sse_dyn $(BUILD)/test_mmx $(BUILD)/test_console_mem $(BUILD)/test_mv
+all: $(BUILD)/test_game_speed $(BUILD)/test_rt $(BUILD)/test_boot $(BUILD)/test_fibers $(BUILD)/test_sse $(BUILD)/test_sse_dyn $(BUILD)/test_mmx $(BUILD)/test_console_mem $(BUILD)/test_mv
 
 $(BUILD)/obj/kshim_%.o: $(K)/%.cpp $(HDR)
 	@mkdir -p $(BUILD)/obj
@@ -69,6 +69,10 @@ $(BUILD)/obj/boot_%.o: %.cpp $(HDR) $(wildcard $(S)/*.hpp $(G)/*.hpp $(G)/*.h $(
 
 $(BUILD)/test_boot: $(T)/test_boot.cpp $(OBJ) $(BOOT_OBJ) $(HDR)
 	$(CXX) $(CXXFLAGS) -DNGB_TEST_NAME='"test_boot"' $(BOOT_INC) $< $(BOOT_OBJ) $(OBJ) -o $@ $(LDLIBS)
+
+$(BUILD)/test_game_speed: $(T)/test_game_speed.cpp game_speed.hpp
+	@mkdir -p $(BUILD)
+	$(CXX) $(CXXFLAGS) -DNGB_TEST_NAME='"test_game_speed"' -I. $< -o $@
 
 $(BUILD)/test_rt: $(T)/test_rt.cpp $(OBJ) $(HDR)
 	$(CXX) $(CXXFLAGS) -DNGB_TEST_NAME='"test_rt"' $(INC) $< $(OBJ) -o $@ $(LDLIBS)
@@ -115,6 +119,7 @@ $(BUILD)/test_console_mem: $(T)/test_console_mem.c $(T)/console_mem_types.h ngb_
 	  -DNGB_GEN_TYPES_H='"console_mem_types.h"' -include ngb_gen_prelude.h $< -o $@
 
 test: all
+	"$(CURDIR)/$(BUILD)/test_game_speed"
 	"$(CURDIR)/$(BUILD)/test_console_mem"
 	"$(CURDIR)/$(BUILD)/test_sse"
 	"$(CURDIR)/$(BUILD)/test_sse_dyn" 50000

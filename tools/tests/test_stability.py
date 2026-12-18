@@ -70,6 +70,11 @@ class T(unittest.TestCase):
                             "pgraph: frames=3 non_empty=2/3 texture_failures=0 flip_timeouts=1\n"
                             "mem: total_mib=1.0 total_peak_mib=812.5 heap=1/2\nmem_host: footprint_peak_mib=3000.0\n")
         self.assertEqual((r["end"], r["pg"]["flip_timeouts"], r["ledger_peak_mib"]), ("time-limit", 1, 812.5))
+        g = st.parse_report("game_speed: mode=auto frames=9000 ticks=17900 wall_s=300.0 fps=30.00 speed=0.994 writes=3\n")
+        self.assertEqual((g["game_speed_mode"], g["game_speed"]), ("auto", 0.994))
+        cfg = st.load_scenes()
+        gs = [s for s in cfg["scenes"] if s.get("min_game_speed")]
+        self.assertTrue(gs and "--game-speed" in gs[0]["harness_args"])
 
 
 if __name__ == "__main__":

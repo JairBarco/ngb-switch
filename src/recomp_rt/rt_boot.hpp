@@ -10,6 +10,7 @@
 // The report holds counts and our own export names only, so it can be shared; the detailed log (which may contain
 // guest addresses) goes to the caller's sink and stays local.
 #pragma once
+#include "game_speed.hpp"
 #include <cstdint>
 #include <functional>
 #include <string>
@@ -55,6 +56,12 @@ struct BootOptions {
     // pusher.on_thread_start lets the game NRO place the thread (core 1, priority 0x2C).
     ngb::dev::PusherOptions pusher;
     bool pusher_set = false;
+    // Game speed (ADR 0040, game_speed.hpp): Off everywhere but the game NRO (and harness runs that ask for it); the
+    // controller adapts the title's ticks per frame to the wall clock so its simulation keeps real time.
+    ngb::rt::GameSpeedConfig game_speed;
+    // Harness only (ADR 0040 A/B): sleep this long on the guest thread for every guest flip, a stand-in for the extra
+    // CPU time per frame of a slower machine (0 = off; never set by the game NRO).
+    int64_t throttle_flip_ns = 0;
     // Boot progress (game NRO boot screen and watchdog, src/switch/boot/boot_progress.h): called on the boot thread at
     // each setup step. stage is "files", "kernel" or "guest-start" when a stage begins, nullptr for sub-progress.
     // Counts and our own names only. nullptr = none (the host harness).
@@ -85,6 +92,7 @@ struct BootReport {
     std::string perf;                // NGB_PERF builds only: per-run counters and host ns (ngb_perf.h); else empty
     // BootOptions::perf_window_ns: key=value counter snapshots (counts, host ns and our export names only).
     std::string window_start, window_end;
+    std::string game_speed;          // ADR 0040: one line (mode, frames, ticks, speed, frames by ticks), empty when off
 };
 
 // Runs the whole sequence. Returns 0 when the entry point was reached (whatever happened after), nonzero when a
@@ -120,6 +128,12 @@ LiveCounters live_counters();
 
 // Guest clock of the running boot in milliseconds (0 before it starts): for input scripts and other time sources.
 int64_t guest_ms();
+// ADR 0040: the game-speed controller's counters (racy reads; zeros when off or before the boot). frames: guest flips
+// it saw; ticks: logic ticks those frames ran; ticks_now: ticks per frame in effect.
+void game_speed_counters(uint64_t* frames, uint64_t* ticks, uint32_t* ticks_now);
+// ADR 0040: change the controller's mode while the game runs (the frame-rate option); applied at the next vblank. Only
+// when the boot started it (BootOptions::game_speed.mode not Off). Any thread.
+void set_game_speed_mode(ngb::rt::GameSpeedMode m);
 
 // NV2A flips and vblanks so far (0 before the boot starts); cheap and racy-safe: for boot-time stamps (tools/host-boot --boot-times).
 void nv2a_progress(uint64_t* flips, uint64_t* vblanks);
