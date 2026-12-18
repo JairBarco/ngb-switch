@@ -82,6 +82,7 @@ struct Runtime {
     mem::FaultLog fault_log;
     std::unique_ptr<glue::VblankSource> vblank;
     std::unique_ptr<glue::ServiceTick> service;  // BootOptions::service_point (game NRO pause gate)
+    std::unique_ptr<glue::ServiceTick> apu_tick;  // ADR 0039: the paced voice processor's 4 ms service point
     dev::MethodRecorder nv2a_methods;  // counts of the methods the NV2A puller executed (no drawing yet)
     std::vector<uint8_t> xbe;
     BootReport* rep = nullptr;
@@ -98,6 +99,14 @@ struct Runtime {
 };
 
 Runtime* g = nullptr;  // one boot per process
+
+// ADR 0039: the wall clock the APU's voice processor is paced by when vblanks follow real time (the game NRO). Read
+// once at boot (vblank_hooks() takes a lock; XGSCNT reads run inside the fault handler and must not).
+int64_t (*g_apu_wall)() = nullptr;
+int64_t apu_steady_ns() {
+    return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch())
+        .count();
+}
 
 std::atomic<uint32_t> g_last_ordinal{0};   // last kernel call that returned (stall reports)
 
@@ -591,6 +600,15 @@ int run(const BootOptions& opt, BootReport& rep) {
     }});
     rt->devices.nv2a.set_method_sink(&rt->nv2a_methods);
     rt->vblank.reset(new glue::VblankSource(*rt->sched, rt->devices.nv2a));
+    {
+        // ADR 0039: real-time vblanks (game NRO) also pace the voice processor by the wall clock, so a guest slower than
+        // the console still hears 48 kHz of real time; off for the harness and every replay (guest clock, as before).
+        const glue::VblankHooks h = glue::vblank_hooks();
+        if (h.realtime) {
+            g_apu_wall = h.wall_now_ns ? h.wall_now_ns : &apu_steady_ns;
+            rt->devices.apu.set_pace_clock(dev::Apu::Clock{nullptr, [](void*) { return g_apu_wall(); }});
+        }
+    }
     // Gamepads: controller port p on USB0 root port kPadRootPort[p], behind the controller's own 3-port hub (xemu's default xbox machine wiring: players 1-4
     // on root ports 3, 4, 1, 2; one source, unverified). Port 1 always has a pad (neutral without a source); ports
     // 2-4 only when the source reports them connected at boot.
@@ -719,6 +737,12 @@ int run(const BootOptions& opt, BootReport& rep) {
     rep.stage = "run";
     progress("guest-start", "entry thread started, " + std::to_string(rep.bound_slots) + " kernel imports bound");
     if (!rt->vblank->start()) rt->log("[boot] vblank timer not started");
+    if (rt->devices.apu.paced()) {
+        // Paced VP (ADR 0039): a service point every 4 ms of guest time between vblanks, so the frames due on the wall
+        // clock reach the audio thread in small steps rather than one burst per (late) vblank.
+        rt->apu_tick.reset(new glue::ServiceTick(*rt->sched, 4'000'000, [](void*) { g->devices.apu.frame(); }, nullptr));
+        if (!rt->apu_tick->start()) rt->log("[boot] APU service tick not started");
+    }
     if (opt.service_point) {
         rt->service.reset(new glue::ServiceTick(*rt->sched, opt.service_period_ns, opt.service_point, opt.service_user));
         if (!rt->service->start()) rt->log("[boot] service tick not started");
@@ -741,6 +765,7 @@ int run(const BootOptions& opt, BootReport& rep) {
     // RAM and calls the tap and the sinks), before the report reads the pusher-written counters. The tap and renderer
     // belong to the caller and stop after this function returns.
     rt->vblank->stop();
+    if (rt->apu_tick) rt->apu_tick->stop();
     rt->devices.nv2a.stop_pusher();
 #if defined(NGB_PERF) && NGB_PERF > 0
     ngb_perf_mode(NGB_PERF_RUNTIME);
@@ -832,6 +857,12 @@ void nv2a_progress(uint64_t* flips, uint64_t* vblanks) {
     const dev::Nv2aStats n = g ? g->devices.nv2a.stats() : dev::Nv2aStats{};
     if (flips) *flips = n.flips;
     if (vblanks) *vblanks = n.vblanks;
+}
+
+void apu_progress(uint64_t* vp_frames, bool* paced, uint64_t* skipped) {
+    if (vp_frames) *vp_frames = g ? g->devices.apu.vp_frames() : 0;
+    if (paced) *paced = g && g->devices.apu.paced();
+    if (skipped) *skipped = g ? g->devices.apu.pace_skipped_frames() : 0;
 }
 
 std::string live_summary() {

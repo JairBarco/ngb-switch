@@ -111,15 +111,18 @@ void pin_compile_worker() {
 }
 #endif
 
-// Audio (ADR 0027): the APU voice mixer on its own thread, on the presenter's core at priority 0x2B
-// (platform::audio_core, kAudioThreadPriority); audout drains the ring the thread fills (3 x 1024 frames).
+// Audio (ADR 0027, ADR 0039): the APU voice mixer on its own thread, on the presenter's core at priority 0x2B
+// (platform::audio_core, kAudioThreadPriority); audout (4 x 512 frames) reads the ring the thread fills through the
+// AudioPacer: 60 ms jitter buffer, fade on underrun, drift correction. The VP itself is paced by the wall clock
+// (rt_boot, real-time vblanks), so the ring is fed at 48 kHz of real time even when the guest runs slow.
 struct GameAudio {
-    platform::AudioRing ring{4800};
+    platform::AudioRing ring{9600};  // 200 ms
+    platform::AudioPacer pacer{ring};
     sw::AudoutSink out;
     platform::RingSink sink{ring, 100, [this] { out.poll(); }};
     std::unique_ptr<dev::ApuAudio> engine;
     bool start(std::string* how) {
-        if (!out.init(&ring)) {
+        if (!out.init(&pacer)) {
             char b[64];
             std::snprintf(b, sizeof b, "audout init failed rc=0x%x, no sound", (unsigned)out.last_error());
             *how = b;
@@ -147,8 +150,25 @@ struct GameAudio {
                       "ring_underruns=%llu sink_dropped=%llu", (unsigned long long)st.frames_in,
                       (unsigned long long)st.frames_dropped, (unsigned long long)st.out_frames,
                       (unsigned long long)st.nonsilent_frames, st.blocks ? st.mix_ns / 1e3 / st.blocks : 0.0,
-                      (unsigned long long)ring.underrun_events(), (unsigned long long)sink.dropped());
+                      (unsigned long long)pacer.stats().underruns, (unsigned long long)sink.dropped());
         return b;
+    }
+    // The diagnostics AUDIO line (ADR 0039).
+    std::string diag_line() const {
+        if (!engine) return platform::format_audio_counters(platform::AudioCounters{});
+        platform::AudioCounters c = platform::audio_counters(pacer.stats(), pacer.config().target_frames,
+                                                             sw::AudoutSink::kQueueFrames);
+        const auto st = engine->stats();
+        c.out_frames = st.out_frames;
+        c.nonsilent = st.nonsilent_frames;
+        c.sink_dropped = sink.dropped();
+        unsigned long long vp = 0, skipped = 0;
+        int paced = 0;
+        ngb_boot_apu_progress(&vp, &paced, &skipped);
+        c.vp_frames = vp;
+        c.paced = paced != 0;
+        c.vp_skipped = skipped;
+        return platform::format_audio_counters(c);
     }
     void stop() {
         if (!engine) return;
@@ -978,6 +998,7 @@ int main(int argc, char** argv) {
                           hitch.by_reanchor, hitch.by_none);
             diag_note(hb);
         }
+        diag_note(audio.diag_line());
         const std::string f = frame_stats.format();
         diag_note(f.empty() ? std::string("FRAMES none yet") : f.substr(0, f.size() - 1));
         diag_log.flush();

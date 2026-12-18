@@ -10,6 +10,8 @@
 #include <string_view>
 #include <vector>
 
+#include "audio_pacer.hpp"
+
 namespace ngb::platform {
 
 // Frame-time histogram. Buckets (ms): <16.7, <20, <25, <33.3, <40, <50, >=50. Count, mean, max, and p95/p99 estimated by
@@ -64,6 +66,20 @@ struct PipelineCounters {
     double compile_ms = 0, compile_max_ms = 0, sync_ms = 0, sync_max_ms = 0;
 };
 std::string format_pipeline_counters(const PipelineCounters& c);
+
+// Audio output (ADR 0039): "AUDIO vp_pace=wall|guest secs=.. underruns=.. underruns_per_s=.. latency_ms=.. fill_ms=..
+// fill_avg_ms=.. fill_min_ms=.. fill_max_ms=.. target_ms=.. drift_ppm=.. concealed_ms=.. dropped_ms=.. starts=..
+// out_frames=.. nonsilent=.. vp_frames=.. vp_skipped=.. sink_dropped=..". Rates are per second of device output since the
+// first start; latency_ms is the average ring fill plus the device queue. audio_counters() fills the pacer's part.
+struct AudioCounters {
+    bool valid = false, paced = false;
+    double secs = 0, fill_ms = 0, fill_avg_ms = 0, fill_min_ms = 0, fill_max_ms = 0, target_ms = 0, device_ms = 0;
+    double concealed_ms = 0, dropped_ms = 0;
+    int64_t drift_ppm = 0;
+    uint64_t underruns = 0, starts = 0, out_frames = 0, nonsilent = 0, vp_frames = 0, vp_skipped = 0, sink_dropped = 0;
+};
+AudioCounters audio_counters(const AudioPacer::Stats& s, unsigned target_frames, unsigned device_queue_frames);
+std::string format_audio_counters(const AudioCounters& c);
 
 // Which session file to use in logs/ and which old ones to delete. `existing` are file names in the folder; only
 // "diag-NNN.txt" and "diag-NNN.old.txt" are looked at. The new session is one above the highest number; sessions at or

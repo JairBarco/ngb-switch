@@ -89,6 +89,24 @@ class DiagSummary(unittest.TestCase):
         out = ds.render(ds.parse("x", t))
         self.assertIn("SETUP_DONE First-time setup finished", out)
 
+    def test_audio_line_and_boot_log_audio_stats(self):
+        text = GOOD.replace("FRAMES preset=Balanced mode=docked n=1000", (
+            "AUDIO vp_pace=wall secs=60.0 underruns=3 underruns_per_s=0.05 latency_ms=97.3 fill_ms=55.0 fill_avg_ms=60.0 "
+            "fill_min_ms=20.0 fill_max_ms=100.0 target_ms=60.0 drift_ppm=-120 concealed_ms=12.0 dropped_ms=0.0 starts=4 "
+            "out_frames=2880000 nonsilent=2000000 vp_frames=90000 vp_skipped=0 sink_dropped=0\n"
+            "FRAMES preset=Balanced mode=docked n=1000"))
+        out = ds.render(ds.parse("diag-002.txt", text))
+        self.assertIn("audio: 0.05 underruns/s (3 in 60.0s) | latency 97.3 ms | fill avg 60.0 ms (min 20.0, max 100.0, "
+                      "target 60.0) | drift -120 ppm | vp wall | concealed 12.0 ms", out)
+        self.assertNotIn("SOUND BREAKS UP", out)
+        bad = text.replace("underruns_per_s=0.05", "underruns_per_s=32.90")
+        self.assertIn("SOUND BREAKS UP", ds.render(ds.parse("diag-003.txt", bad)))
+        log = ("[  1.0s] NGB_HELLO AUDIO audout 48000 Hz stereo, core 2 priority 0x2b\n"
+               "[835.0s] NGB_HELLO AUDIO_STATS vp_frames=642948 dropped=0 out_frames=20574336 nonsilent=13665813 "
+               "mix_us_per_block=46.5 ring_underruns=27451 sink_dropped=0\n")
+        self.assertIn("audio: ring_underruns 27451, out_frames 20574336", ds.render(ds.parse("boot-ui.log", log)))
+        self.assertIn("audio: not logged", ds.render(ds.parse("diag-004.txt", "BUILD x\n")))
+
     def test_cli_runs_isolated_with_several_files_and_a_missing_one(self):
         with tempfile.TemporaryDirectory() as d:
             a, b = os.path.join(d, "diag-001.txt"), os.path.join(d, "diag-002.txt")

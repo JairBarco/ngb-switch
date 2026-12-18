@@ -49,6 +49,28 @@ size_t AudioRing::read(int16_t* out, size_t n) {
     return r;
 }
 
+size_t AudioRing::peek(int16_t* out, size_t offset, size_t n) const {
+    const uint64_t tail = tail_.load(std::memory_order_relaxed);
+    const uint64_t head = head_.load(std::memory_order_acquire);
+    const size_t avail = static_cast<size_t>(head - tail);
+    if (offset >= avail) return 0;
+    const size_t r = std::min(n, avail - offset);
+    for (size_t i = 0; i < r; ++i) {
+        const size_t slot = static_cast<size_t>((tail + offset + i) % cap_);
+        out[i * 2] = buf_[slot * 2];
+        out[i * 2 + 1] = buf_[slot * 2 + 1];
+    }
+    return r;
+}
+
+size_t AudioRing::consume(size_t n) {
+    const uint64_t tail = tail_.load(std::memory_order_relaxed);
+    const uint64_t head = head_.load(std::memory_order_acquire);
+    const size_t r = std::min(n, static_cast<size_t>(head - tail));
+    tail_.store(tail + r, std::memory_order_release);
+    return r;
+}
+
 void AudioRing::reset_stats() {
     overrun_.store(0);
     underrun_frames_.store(0);
