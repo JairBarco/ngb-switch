@@ -366,6 +366,7 @@ void Menu::select_overclock(int v) {
         commit(before);
     }
     if (p == OverclockProfile::Off) say(Str::StatusOcOff);
+    else if (!oc_status_.empty()) { status_ = oc_status_; status_left_ms_ = 6000; }   // "overclock active: CPU x MHz, GPU y MHz" from the read-back
     else say(Str::StatusOcApplied, tr(lang(), p == OverclockProfile::Mild ? Str::OcMild : Str::OcBoosted));
 }
 
@@ -522,8 +523,9 @@ std::vector<ItemView> Menu::items(Page p) const {
         } else {
             for (const auto& e : eff_rows_) row(e.first, e.second);
         }
-        row(tr(L, Str::InfoClocks), oc_active_ == OverclockProfile::Off ? std::string(tr(L, Str::InfoStock))
-                                                                         : tr_fmt(L, Str::InfoOverclockOn, {to_string(oc_active_)}));
+        row(tr(L, Str::InfoClocks), !oc_status_.empty() ? oc_status_
+                                    : oc_active_ == OverclockProfile::Off ? std::string(tr(L, Str::InfoStock))
+                                                                          : tr_fmt(L, Str::InfoOverclockOn, {to_string(oc_active_)}));
         row(tr(L, Str::InfoAudioOut), tr(L, Str::InfoStereo));
         row(tr(L, Str::InfoPending), std::to_string(pending_count()));
         row(tr(L, Str::InfoUnsaved), tr(L, dirty() ? Str::On : Str::Off));

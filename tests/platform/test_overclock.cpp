@@ -31,14 +31,16 @@ TEST(table_is_modest_and_inside_documented_ranges) {
             prev = t;
         }
     }
-    // Small steps over the stock reference: at most +40 % CPU and +20 % GPU docked, never past the SoC's own ceilings.
-    const ClockTarget bd = overclock_target(OverclockProfile::Boosted, OpMode::Docked);
-    CHECK(uint64_t(bd.cpu_hz) * 10 <= uint64_t(kStockCpu) * 14 && uint64_t(bd.gpu_hz) * 10 <= uint64_t(kStockGpu) * 12);
-    // Handheld is lower than docked for every profile and every domain.
+    // Every profile is genuinely ABOVE the rates the system holds in application mode (console finding 2026-12-18): docked CPU 1020 /
+    // GPU 768, handheld CPU 1020 / GPU up to 460.8 MHz. Never past the SoC's own ceilings (CPU 1785 boost, handheld GPU 768 docked max).
+    constexpr uint32_t kHandheldStockGpu = 460800000u;
     for (OverclockProfile p : {OverclockProfile::Mild, OverclockProfile::Boosted}) {
         const ClockTarget d = overclock_target(p, OpMode::Docked), h = overclock_target(p, OpMode::Handheld);
-        CHECK(h.cpu_hz < d.cpu_hz && h.gpu_hz < d.gpu_hz);
+        CHECK(d.cpu_hz > kStockCpu && d.gpu_hz > kStockGpu);
+        CHECK(h.cpu_hz > kStockCpu && h.gpu_hz > kHandheldStockGpu);
+        CHECK(h.cpu_hz <= d.cpu_hz && h.gpu_hz <= d.gpu_hz);   // handheld never above docked
     }
+    CHECK(overclock_target(OverclockProfile::Boosted, OpMode::Handheld).gpu_hz <= 768000000u);
 }
 
 TEST(ceilings_clamp_a_bad_table_entry) {
@@ -47,7 +49,7 @@ TEST(ceilings_clamp_a_bad_table_entry) {
         CHECK(e.docked.cpu_hz <= kSafeMaxDocked.cpu_hz && e.docked.gpu_hz <= kSafeMaxDocked.gpu_hz);
         CHECK(e.handheld.cpu_hz <= kSafeMaxHandheld.cpu_hz && e.handheld.gpu_hz <= kSafeMaxHandheld.gpu_hz);
     }
-    CHECK(kSafeMaxHandheld.cpu_hz < kSafeMaxDocked.cpu_hz && kSafeMaxHandheld.gpu_hz < kSafeMaxDocked.gpu_hz);
+    CHECK(kSafeMaxHandheld.cpu_hz <= kSafeMaxDocked.cpu_hz && kSafeMaxHandheld.gpu_hz < kSafeMaxDocked.gpu_hz);
 }
 
 TEST(nothing_is_applied_until_a_profile_is_selected) {
@@ -83,20 +85,20 @@ TEST(handheld_uses_lower_values) {
     OverclockController c(f);
     CHECK(c.select(OverclockProfile::Boosted, OpMode::Handheld));
     CHECK(f.cpu_hz == kOverclockTable[2].handheld.cpu_hz && f.gpu_hz == kOverclockTable[2].handheld.gpu_hz);
-    CHECK(f.cpu_hz < kOverclockTable[2].docked.cpu_hz && f.gpu_hz < kOverclockTable[2].docked.gpu_hz);
+    CHECK(f.cpu_hz <= kOverclockTable[2].docked.cpu_hz && f.gpu_hz < kOverclockTable[2].docked.gpu_hz);
     c.restore();
     CHECK(is_stock(f, 1020000000u, 307200000u));
 }
 
 TEST(never_lowers_a_clock_below_stock) {
     FakeClockBackend f;
-    f.cpu_hz = 1428000000u;  // the system already runs the CPU faster than Mild's target
+    f.cpu_hz = 1581000000u;  // the system already runs the CPU faster than Mild's target
     OverclockController c(f);
     CHECK(c.select(OverclockProfile::Mild, OpMode::Docked));
-    CHECK(f.cpu_hz == 1428000000u);          // untouched
+    CHECK(f.cpu_hz == 1581000000u);          // untouched
     CHECK(f.gpu_hz == kOverclockTable[1].docked.gpu_hz);
     c.restore();
-    CHECK(f.cpu_hz == 1428000000u && f.gpu_hz == kStockGpu);
+    CHECK(f.cpu_hz == 1581000000u && f.gpu_hz == kStockGpu);
 }
 
 TEST(restore_on_every_exit_path) {
@@ -154,13 +156,13 @@ TEST(dock_change_reapplies_with_the_new_mode) {
     OverclockController d(g);
     d.select(OverclockProfile::Boosted, OpMode::Handheld);
     g.cpu_hz = 1020000000u;
-    g.gpu_hz = 768000000u;
+    g.gpu_hz = 537600000u;
     g.calls.clear();
     CHECK(d.on_mode_change(OpMode::Docked));
     for (const auto& call : g.calls) CHECK(call.hz == kOverclockTable[2].docked.cpu_hz || call.hz == kOverclockTable[2].docked.gpu_hz);
-    CHECK(g.cpu_hz == kOverclockTable[2].docked.cpu_hz && d.stock_gpu_hz() == 768000000u);
+    CHECK(g.cpu_hz == kOverclockTable[2].docked.cpu_hz && d.stock_gpu_hz() == 537600000u);
     d.restore();
-    CHECK(is_stock(g));
+    CHECK(is_stock(g, 1020000000u, 537600000u));
     // Off stays off across a mode change.
     FakeClockBackend h;
     OverclockController o(h);
@@ -191,4 +193,91 @@ TEST(failures_leave_stock_clocks_and_report) {
         f.fail_set_cpu = false;
         CHECK(c.restore() && is_stock(f) && !c.changed());
     }
+}
+
+// ---- effective clocks, OS re-assert and status (console finding 2026-12-18) -----------------------------------------------
+
+TEST(handheld_profiles_change_a_real_handheld_system) {
+    // The case that "changed nothing" on the console: handheld, GPU already at 460.8 MHz.
+    for (OverclockProfile p : {OverclockProfile::Mild, OverclockProfile::Boosted}) {
+        FakeClockBackend f;
+        f.gpu_hz = 460800000u;
+        OverclockController c(f);
+        CHECK(c.select(p, OpMode::Handheld));
+        const ClockTarget t = overclock_target(p, OpMode::Handheld);
+        CHECK(f.cpu_hz == t.cpu_hz && f.gpu_hz == t.gpu_hz && f.cpu_hz > kStockCpu && f.gpu_hz > 460800000u);
+        CHECK(c.stock_gpu_hz() == 460800000u);   // the stock reading is kept for the log and the restore
+        const OverclockStatus st = c.status();
+        CHECK(st.holds() && st.stock_cpu == kStockCpu && st.stock_gpu == 460800000u);
+        CHECK(overclock_status_text(st).find("overclock active: CPU ") == 0);
+        c.restore();
+        CHECK(f.cpu_hz == kStockCpu && f.gpu_hz == 460800000u);
+    }
+}
+
+TEST(verify_reasserts_after_the_os_moves_a_clock) {
+    FakeClockBackend f;
+    f.gpu_hz = 460800000u;
+    OverclockController c(f);
+    c.select(OverclockProfile::Boosted, OpMode::Handheld);
+    f.calls.clear();
+    CHECK(!c.verify(OpMode::Handheld) && f.calls.empty());       // nothing moved: no writes
+    f.os_sets(kStockCpu, 384000000u);                            // apm performance mode change: the OS resets both
+    CHECK(c.verify(OpMode::Handheld));
+    const ClockTarget t = overclock_target(OverclockProfile::Boosted, OpMode::Handheld);
+    CHECK(f.cpu_hz == t.cpu_hz && f.gpu_hz == t.gpu_hz);
+    CHECK(c.stock_gpu_hz() == 384000000u && c.status().reasserts == 2);   // the OS value is the new stock
+    CHECK(!c.verify(OpMode::Handheld));
+    c.restore();
+    CHECK(f.cpu_hz == kStockCpu && f.gpu_hz == 384000000u);      // stock = what the OS holds now, not the stale reading
+    CHECK(!c.verify(OpMode::Handheld) && c.active() == OverclockProfile::Off);
+}
+
+TEST(verify_never_lowers_a_clock_the_os_raised) {
+    FakeClockBackend f;
+    OverclockController c(f);
+    c.select(OverclockProfile::Mild, OpMode::Docked);
+    f.os_sets(1785000000u, kStockGpu);       // boost mode: the OS raises the CPU above Mild's target
+    f.calls.clear();
+    CHECK(c.verify(OpMode::Docked));
+    CHECK(f.cpu_hz == 1785000000u);          // untouched
+    CHECK(f.gpu_hz == kOverclockTable[1].docked.gpu_hz);
+    c.restore();
+    CHECK(f.cpu_hz == 1785000000u && f.gpu_hz == kStockGpu);
+}
+
+TEST(verify_failure_is_reported_and_stock_is_still_restorable) {
+    FakeClockBackend f;
+    OverclockController c(f);
+    c.select(OverclockProfile::Mild, OpMode::Docked);
+    f.os_sets(kStockCpu, kStockGpu);
+    f.fail_set_cpu = true;
+    c.verify(OpMode::Docked);
+    CHECK(c.status().error == "rc=0xFAKE" && overclock_status_text(c.status()).find("failed rc=0xFAKE") != std::string::npos);
+    f.fail_set_cpu = false;
+    CHECK(c.restore() && f.cpu_hz == kStockCpu && f.gpu_hz == kStockGpu);
+}
+
+TEST(status_text_reports_rejection_and_unchanged_clocks) {
+    {   // the console refuses the set call: failed rc=..., profile stays Off
+        FakeClockBackend f;
+        f.fail_set_cpu = true;
+        OverclockController c(f);
+        std::string err;
+        CHECK(!c.select(OverclockProfile::Mild, OpMode::Docked, &err) && err == "rc=0xFAKE");
+        CHECK(overclock_status_text(c.status()) == "overclock failed rc=0xFAKE");
+        f.fail_set_cpu = false;
+        CHECK(c.select(OverclockProfile::Off, OpMode::Docked) && overclock_status_text(c.status()).empty());
+    }
+    {   // the call returns success but the clock does not move (the system ignores it): said plainly
+        struct Stubborn : FakeClockBackend {
+            bool set_hz(ClockDomain, uint32_t) override { return true; }
+        } f;
+        OverclockController c(f);
+        CHECK(c.select(OverclockProfile::Mild, OpMode::Docked));
+        const std::string t = overclock_status_text(c.status());
+        CHECK(t.find("not applied") != std::string::npos);
+    }
+    OverclockStatus none;
+    CHECK(overclock_status_text(none).empty());
 }
