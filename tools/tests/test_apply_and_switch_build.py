@@ -276,7 +276,7 @@ if "/work/scripts/gen-pgraph-spv.sh" in sys.argv:                          # sha
         sys.exit(1)
     src = [a for a in sys.argv if a.startswith("type=bind,") and a.endswith(",dst=/work")][0].split(",")[1][4:]
     os.makedirs(os.path.join(src, "spv"), exist_ok=True)
-    for h in ("pgraph_frag_spv.h", "pgraph_vert_spv.h", "pgraph_ff_vert_spv.h", "pgraph_spec_frag_spv.h", "overlay_vert_spv.h", "overlay_frag_spv.h"):
+    for h in ("pgraph_frag_spv.h", "pgraph_vert_spv.h", "pgraph_ff_vert_spv.h", "pgraph_vp_vert_spv.h", "pgraph_spec_frag_spv.h", "overlay_vert_spv.h", "overlay_frag_spv.h"):
         with open(os.path.join(src, "spv", h), "w") as fh:
             fh.write("// fake spv from the image\n")
     sys.exit(0)
@@ -433,6 +433,7 @@ class SwitchBuildVulkan(unittest.TestCase):
             "src/pgraph/shaders/pgraph_tex.glsl": "vec4 ngb_sample(int i) { return vec4(0); }\n",
             "src/pgraph/shaders/pgraph.vert": "#version 450\nvoid main() {}\n",
             "src/pgraph/shaders/pgraph_ff.vert": "#version 450\nvoid main() {}\n",
+            "src/pgraph/shaders/pgraph_vp.vert": "#version 450\nvoid main() {}\n",
             "src/pgraph/shaders/overlay.vert": "#version 450\nvoid main() {}\n",
             "src/pgraph/shaders/overlay.frag": "#version 450\nvoid main() {}\n",
         }

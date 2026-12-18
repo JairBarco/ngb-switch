@@ -58,6 +58,8 @@ struct KelvinStats {
     std::uint64_t draws_vp = 0, draws_ff = 0, draws_ff_lit = 0;
     std::uint64_t draws_ff_gpu = 0;         // fixed-function draws transformed by the renderer's FF vertex shader (ADR 0028)
     std::uint64_t ff_gpu_attr_bytes = 0;    // raw attribute bytes handed to it
+    std::uint64_t draws_vp_gpu = 0;         // transform-program draws run by the renderer's VP shader (ADR 0028 amendment 4)
+    std::uint64_t vp_gpu_vertices = 0;      // their vertices (the CPU interpreter's share is VpStats::vertices)
     std::uint64_t draws_fog = 0;            // fog enabled
     std::uint64_t draws_fog_final = 0;      // the final combiner reads the fog register
     std::uint64_t draws_fogged_out = 0;     // fog enabled and every vertex's fog factor below 1/64 (all fog colour)
@@ -138,12 +140,13 @@ private:
     void feature(const char* what);
     void draw_end();
     void count_draw_kind(const std::vector<NvVertex>& v, const CombinerConfig& cfg);
-    // GPU fixed-function path (ADR 0028): fills the attribute streams of `d` for the draw's vertices (positions in
-    // `pos_of`, empty for an inline array), the state block and the variant. False (the CPU path draws instead) when an
-    // attribute cannot be read in place.
+    // GPU fixed-function and vertex-program paths (ADR 0028): fills the attribute streams `attr` and the vertex count
+    // for the draw's vertices (`vid` receives each position's vertex, empty for an inline array). False (the CPU path
+    // draws instead) when an attribute cannot be read in place.
     bool ff_gpu_prepare(std::size_t n, const std::vector<std::uint32_t>* gidx, std::vector<std::uint32_t>* vid,
-                        NvFfDraw* d);
+                        std::array<NvFfAttr, 16>* attr, std::uint32_t* vertices);
     void ff_gpu_state(NvFfDraw* d) const;
+    void vp_gpu_state(NvVpDraw* d);
     bool fetch_array_vertex(std::uint32_t index, std::array<Vec4f, kVpInputs>* in);
     void finish_immediate_vertex();
     bool batch_room(std::size_t after);
@@ -190,6 +193,7 @@ private:
     std::vector<NvVertex> v_scratch_;                  // draw_end() scratch, kept to avoid per-draw allocations
     std::vector<std::uint32_t> idx_scratch_, gidx_scratch_, vid_scratch_;
     NvFfDraw ff_scratch_;
+    NvVpDraw vp_scratch_;
 
     // Context DMA objects (RAMIN instance offsets).
     std::uint32_t dma_a_ = 0, dma_b_ = 0, dma_color_ = 0, dma_zeta_ = 0, dma_vtx_a_ = 0, dma_vtx_b_ = 0;

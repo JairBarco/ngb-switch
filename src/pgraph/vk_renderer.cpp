@@ -9,6 +9,7 @@
 #include "pgraph_frag_spv.h"  // generated at build time from our shaders (src/pgraph/Makefile); never committed
 #include "pgraph_vert_spv.h"
 #include "pgraph_ff_vert_spv.h"
+#include "pgraph_vp_vert_spv.h"
 #include "pgraph_spec_frag_spv.h"
 
 #include <algorithm>
@@ -64,6 +65,14 @@ constexpr VkBufferUsageFlags kVtxUsage = VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_
 constexpr std::uint32_t kMaxSets = 1024;
 constexpr std::size_t kUberBytes = gfx::kUberWords * 4;
 constexpr std::size_t kFfStateBytes = gfx::kNvFfStateWords * 4, kFfDrawBytes = gfx::kNvFfDrawWords * 4;
+// VP blocks (ADR 0028 amendment 4): the program shares binding 7 with the FF state (its descriptor range is
+// kFfStateBytes, so a program slice reserves that much); the VP state is binding 8.
+constexpr std::size_t kVpProgBytes = gfx::kNvVpProgramWords * 4, kVpStateBytes = gfx::kNvVpStateWords * 4;
+constexpr std::size_t kVpProgSlice = kVpProgBytes > kFfStateBytes ? kVpProgBytes : kFfStateBytes;
+constexpr std::size_t kVpHeaderBytes = gfx::kNvVpHeaderWords * 4;
+static_assert(kVpStateBytes <= 16384 && kFfStateBytes <= 16384, "UBO ranges within maxUniformBufferRange's minimum");
+// Pipeline key, vertex stage: bit 31 FF variant (bit 30 the uber FF shader), bit 29 the VP shader, 0 pre-transformed.
+constexpr std::uint32_t kVpVertexKey = 1u << 29;
 
 std::uint32_t mask_from_channels(unsigned m) {
     return ((m & 1) ? 0x00010000u : 0) | ((m & 2) ? 0x00000100u : 0) | ((m & 4) ? 0x00000001u : 0) |
@@ -415,8 +424,9 @@ bool VkNvRenderer::init_common() {
 
     // Set 0: binding 0 combiner state (dynamic UBO), bindings 1-4 t0-t3 samplers, and for the FF vertex shader
     // (ADR 0028) binding 5 the vertex ring as a storage buffer (raw attributes), 6 the per-draw attribute layout and
-    // 7 the FF state (dynamic UBOs). Push constants: texture info.
-    VkDescriptorSetLayoutBinding b[8]{};
+    // 7 the FF state (dynamic UBOs); the VP shader (amendment 4) reads its program from 7 and its state from 8.
+    // Push constants: texture info.
+    VkDescriptorSetLayoutBinding b[9]{};
     b[0].binding = 0;
     b[0].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC;
     b[0].descriptorCount = 1;
@@ -431,14 +441,14 @@ bool VkNvRenderer::init_common() {
     b[5].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
     b[5].descriptorCount = 1;
     b[5].stageFlags = VK_SHADER_STAGE_VERTEX_BIT;
-    for (int i = 6; i < 8; ++i) {
+    for (int i = 6; i < 9; ++i) {
         b[i].binding = static_cast<std::uint32_t>(i);
         b[i].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC;
         b[i].descriptorCount = 1;
         b[i].stageFlags = VK_SHADER_STAGE_VERTEX_BIT;
     }
     VkDescriptorSetLayoutCreateInfo dli{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-    dli.bindingCount = 8;
+    dli.bindingCount = 9;
     dli.pBindings = b;
     if ((r = vk_.CreateDescriptorSetLayout(dev_, &dli, nullptr, &dsl_)) != VK_SUCCESS) return fail("vkCreateDescriptorSetLayout", r);
     // texture info (64) + alpha test (16) + render-target regions (32) + the title's mip LOD bias per stage (16): 128
@@ -450,7 +460,7 @@ bool VkNvRenderer::init_common() {
     pli.pushConstantRangeCount = 1;
     pli.pPushConstantRanges = &pcr;
     if ((r = vk_.CreatePipelineLayout(dev_, &pli, nullptr, &pl_)) != VK_SUCCESS) return fail("vkCreatePipelineLayout", r);
-    VkDescriptorPoolSize ps[3] = {{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, 3 * kMaxSets},
+    VkDescriptorPoolSize ps[3] = {{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, 4 * kMaxSets},
                                   {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 4 * kMaxSets},
                                   {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, kMaxSets}};
     VkDescriptorPoolCreateInfo dpi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
@@ -471,6 +481,9 @@ bool VkNvRenderer::init_common() {
     smi.codeSize = sizeof(kPgraphFfVertSpv);
     smi.pCode = kPgraphFfVertSpv;
     if ((r = vk_.CreateShaderModule(dev_, &smi, nullptr, &ffvs_)) != VK_SUCCESS) return fail("FF vertex shader", r);
+    smi.codeSize = sizeof(kPgraphVpVertSpv);
+    smi.pCode = kPgraphVpVertSpv;
+    if ((r = vk_.CreateShaderModule(dev_, &smi, nullptr, &vpvs_)) != VK_SUCCESS) return fail("VP vertex shader", r);
     smi.codeSize = sizeof(kPgraphSpecFragSpv);
     smi.pCode = kPgraphSpecFragSpv;
     if ((r = vk_.CreateShaderModule(dev_, &smi, nullptr, &specfs_)) != VK_SUCCESS) return fail("specialised combiner", r);
@@ -548,6 +561,7 @@ void VkNvRenderer::close() {
         if (spare_.qpool) vk_.DestroyQueryPool(dev_, spare_.qpool, nullptr);
         if (vs_) vk_.DestroyShaderModule(dev_, vs_, nullptr);
         if (ffvs_) vk_.DestroyShaderModule(dev_, ffvs_, nullptr);
+        if (vpvs_) vk_.DestroyShaderModule(dev_, vpvs_, nullptr);
         if (specfs_) vk_.DestroyShaderModule(dev_, specfs_, nullptr);
         for (auto& d : wdone_)
             if (d.pipe) vk_.DestroyPipeline(dev_, d.pipe, nullptr);
@@ -671,7 +685,7 @@ bool VkNvRenderer::grow_ring(Buffer& b, VkDeviceSize need, VkDeviceSize cap, VkB
         vk_.ResetDescriptorPool(dev_, dpool_, 0);
         dsets_used_ = 0;
         last_uoff_ = kNoOffset;
-        last_ffoff_ = kNoOffset;
+        last_ffoff_ = last_vpprog_off_ = last_vpst_off_ = kNoOffset;
     }
     ++work_.ring_grows;
     return true;
@@ -834,7 +848,7 @@ void VkNvRenderer::collect_gpu_time(VkQueryPool qp, bool* timed) {
 void VkNvRenderer::forget_binds(bool command_buffer) {
     bound_pipe_ = VK_NULL_HANDLE;
     bound_set_ = VK_NULL_HANDLE;
-    bound_uoff_[0] = bound_uoff_[1] = bound_uoff_[2] = ~0u;
+    bound_uoff_[0] = bound_uoff_[1] = bound_uoff_[2] = bound_uoff_[3] = ~0u;
     bound_info_ok_ = bound_vp_ = bound_sc_ok_ = bound_bc_ok_ = false;
     if (command_buffer) bound_vtx_ = bound_idx_ = false;
 }
@@ -993,7 +1007,7 @@ void VkNvRenderer::swap_ctx() {
     std::swap(qpool_, spare_.qpool);
     std::swap(timed_, spare_.timed);
     last_uoff_ = kNoOffset;   // the combiner state of the other context's ring is not in this one
-    last_ffoff_ = kNoOffset;
+    last_ffoff_ = last_vpprog_off_ = last_vpst_off_ = kNoOffset;
 }
 
 // Staging (MEM-7): a staging ring that grew for a burst of uploads goes back to its start size once 60 of its
@@ -1028,7 +1042,7 @@ void VkNvRenderer::reset_rings() {
     }
     dcache_.clear();
     last_uoff_ = kNoOffset;
-    last_ffoff_ = kNoOffset;
+    last_ffoff_ = last_vpprog_off_ = last_vpst_off_ = kNoOffset;
     vtx_.used = idx_.used = ubo_.used = staging_.used = 0;
     vk_.ResetDescriptorPool(dev_, dpool_, 0);
     dsets_used_ = 0;
@@ -1167,7 +1181,9 @@ VkPipeline VkNvRenderer::build_pipeline(const PipeKey& k, VkRenderPass rp, const
                                    static_cast<std::int32_t>((ffk >> 4) & 1), static_cast<std::int32_t>((ffk >> 5) & 1)};
     const VkSpecializationMapEntry sme[4] = {{0, 0, 4}, {1, 4, 4}, {2, 8, 4}, {3, 12, 4}};
     VkSpecializationInfo si{4, sme, sizeof vspec, vspec};
-    if (ffk) {
+    if (ffk == kVpVertexKey) {
+        st[0].module = vpvs_;   // the VP uber shader: no specialisation
+    } else if (ffk) {
         st[0].module = ffvs_;
         if (!(ffk & (1u << 30))) st[0].pSpecializationInfo = &si;   // bit 30: the unspecialised uber FF shader
     }
@@ -1533,6 +1549,7 @@ bool VkNvRenderer::open_pipeline_cache(gfx::FileSystem& fs, const std::string& r
     {
         std::uint64_t h = gfx::hash64_fast(kPgraphVertSpv, sizeof kPgraphVertSpv);
         h = gfx::hash64_fast(kPgraphFfVertSpv, sizeof kPgraphFfVertSpv, h);
+        h = gfx::hash64_fast(kPgraphVpVertSpv, sizeof kPgraphVpVertSpv, h);
         h = gfx::hash64_fast(kPgraphFragSpv, sizeof kPgraphFragSpv, h);
         h = gfx::hash64_fast(kPgraphSpecFragSpv, sizeof kPgraphSpecFragSpv, h);
         ver.uber_version = std::to_string(h);
@@ -1965,23 +1982,27 @@ void VkNvRenderer::draw_ff(const NvSurface& s, const NvDrawState& st, const gfx:
     if (d.idx) draw_internal(s, st, no_verts_, d.idx, &d);
 }
 
+void VkNvRenderer::draw_vp(const NvSurface& s, const NvDrawState& st, const gfx::NvVpDraw& d) {
+    if (d.idx && d.program) draw_internal(s, st, no_verts_, d.idx, nullptr, &d);
+}
+
 namespace {
 // The attribute streams of a GPU fixed-function draw, merged where they overlap (interleaved vertex buffers): each
 // range is copied into the vertex ring once.
 struct FfRange {
     std::uintptr_t lo = 0, hi = 0;
 };
-int ff_ranges(const gfx::NvFfDraw& d, FfRange* r /* 16 */, int* of /* 16: range per attribute */) {
+int ff_ranges(const std::array<gfx::NvFfAttr, 16>& attr, FfRange* r /* 16 */, int* of /* 16: range per attribute */) {
     int order[16], n = 0;
     for (int i = 0; i < 16; ++i)
-        if (d.attr[static_cast<std::size_t>(i)].count && d.attr[static_cast<std::size_t>(i)].data) order[n++] = i;
+        if (attr[static_cast<std::size_t>(i)].count && attr[static_cast<std::size_t>(i)].data) order[n++] = i;
     std::sort(order, order + n, [&](int a, int b) {
-        return reinterpret_cast<std::uintptr_t>(d.attr[static_cast<std::size_t>(a)].data) <
-               reinterpret_cast<std::uintptr_t>(d.attr[static_cast<std::size_t>(b)].data);
+        return reinterpret_cast<std::uintptr_t>(attr[static_cast<std::size_t>(a)].data) <
+               reinterpret_cast<std::uintptr_t>(attr[static_cast<std::size_t>(b)].data);
     });
     int nr = 0;
     for (int k = 0; k < n; ++k) {
-        const gfx::NvFfAttr& a = d.attr[static_cast<std::size_t>(order[k])];
+        const gfx::NvFfAttr& a = attr[static_cast<std::size_t>(order[k])];
         const std::uintptr_t lo = reinterpret_cast<std::uintptr_t>(a.data), hi = lo + a.bytes;
         if (nr && lo <= r[nr - 1].hi + 256) {
             r[nr - 1].hi = std::max(r[nr - 1].hi, hi);
@@ -1997,21 +2018,24 @@ int ff_ranges(const gfx::NvFfDraw& d, FfRange* r /* 16 */, int* of /* 16: range 
 }  // namespace
 
 void VkNvRenderer::draw_internal(const NvSurface& s, const NvDrawState& st, const std::vector<NvVertex>& tris,
-                                 const std::vector<std::uint32_t>* idx, const gfx::NvFfDraw* ff) {
+                                 const std::vector<std::uint32_t>* idx, const gfx::NvFfDraw* ff, const gfx::NvVpDraw* vp) {
     PhaseTimer phase(work_.ns_draw);
-    if (!ok_ || (ff ? !idx : tris.empty()) || s.w <= 0 || s.h <= 0 || (idx && idx->empty())) return;
+    // Raw guest attributes (FF or VP shader) instead of pre-transformed vertices.
+    const std::array<gfx::NvFfAttr, 16>* raw = ff ? &ff->attr : vp ? &vp->attr : nullptr;
+    if (!ok_ || (raw ? !idx : tris.empty()) || s.w <= 0 || s.h <= 0 || (idx && idx->empty())) return;
     FfRange ranges[16];
     int range_of[16] = {};
     int nranges = 0;
     // Pre-transformed draws address the ring in whole vertices (firstVertex); FF draws leave it at any byte.
     VkDeviceSize vbytes = tris.size() * sizeof(NvVertex) + sizeof(NvVertex);
-    if (ff) {
-        nranges = ff_ranges(*ff, ranges, range_of);
+    if (raw) {
+        nranges = ff_ranges(*raw, ranges, range_of);
         vbytes = 8;   // slack: the shader's unaligned reads touch the word after an attribute
         for (int i = 0; i < nranges; ++i) vbytes += (ranges[i].hi - ranges[i].lo) + 8;
     }
     const VkDeviceSize ibytes = idx ? idx->size() * sizeof(std::uint32_t) : 0;
-    const VkDeviceSize ubytes = kUberBytes + ubo_align_ + (ff ? kFfStateBytes + kFfDrawBytes + 2 * ubo_align_ : 0);
+    const VkDeviceSize ubytes = kUberBytes + ubo_align_ + (ff ? kFfStateBytes + kFfDrawBytes + 2 * ubo_align_ : 0) +
+                                (vp ? kVpProgSlice + kVpStateBytes + kFfDrawBytes + 3 * ubo_align_ : 0);
     const bool vfull = vtx_.used + vbytes > vtx_.size, ifull = idx_.used + ibytes > idx_.size;
     const bool ufull = ubo_.used + ubytes > ubo_.size;
     if (vfull || ifull || ufull || dsets_used_ >= kMaxSets) {
@@ -2103,7 +2127,7 @@ void VkNvRenderer::draw_internal(const NvSurface& s, const NvDrawState& st, cons
     }
     const PipeKey key{st.blend.enable, st.blend.sfactor, st.blend.dfactor, st.blend.equation, st.color_mask, zk,
                       zt ? s.zeta_format : 0u, static_cast<unsigned>(tgt->samples),
-                      ff ? (ff_specialise_ ? ff->variant.key() : 3u << 30) : 0u, 0u};
+                      vp ? kVpVertexKey : ff ? (ff_specialise_ ? ff->variant.key() : 3u << 30) : 0u, 0u};
     // Combiner: the specialised pipeline for this state when it is built, else the uber pipeline (UBO interpreter)
     // while the worker compiles it (ADR 0028 option 4).
     PhaseTimer pipe_phase(work_.ns_pipe);
@@ -2198,8 +2222,9 @@ void VkNvRenderer::draw_internal(const NvSurface& s, const NvDrawState& st, cons
         ++dsets_used_;
         VkDescriptorBufferInfo ubi{ubo_.buf, 0, kUberBytes};
         VkDescriptorBufferInfo vbi{vtx_.buf, 0, VK_WHOLE_SIZE}, dbi{ubo_.buf, 0, kFfDrawBytes}, sbi{ubo_.buf, 0, kFfStateBytes};
+        VkDescriptorBufferInfo pbi{ubo_.buf, 0, kVpStateBytes};
         VkDescriptorImageInfo ii[4];
-        VkWriteDescriptorSet w[8]{};
+        VkWriteDescriptorSet w[9]{};
         w[0].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
         w[0].dstSet = set;
         w[0].dstBinding = 0;
@@ -2215,8 +2240,8 @@ void VkNvRenderer::draw_internal(const NvSurface& s, const NvDrawState& st, cons
             w[i + 1].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
             w[i + 1].pImageInfo = &ii[i];
         }
-        const VkDescriptorBufferInfo* bi[3] = {&vbi, &dbi, &sbi};
-        for (int i = 5; i < 8; ++i) {
+        const VkDescriptorBufferInfo* bi[4] = {&vbi, &dbi, &sbi, &pbi};
+        for (int i = 5; i < 9; ++i) {
             w[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
             w[i].dstSet = set;
             w[i].dstBinding = static_cast<std::uint32_t>(i);
@@ -2224,7 +2249,7 @@ void VkNvRenderer::draw_internal(const NvSurface& s, const NvDrawState& st, cons
             w[i].descriptorType = i == 5 ? VK_DESCRIPTOR_TYPE_STORAGE_BUFFER : VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC;
             w[i].pBufferInfo = bi[i - 5];
         }
-        vk_.UpdateDescriptorSets(dev_, 8, w, 0, nullptr);
+        vk_.UpdateDescriptorSets(dev_, 9, w, 0, nullptr);
         dcache_.emplace(dk, set);
     }
     desc_phase.stop();
@@ -2241,17 +2266,49 @@ void VkNvRenderer::draw_internal(const NvSurface& s, const NvDrawState& st, cons
     }
     // Fixed-function draw: the FF state block (written once per distinct state per context), the attribute ranges
     // (each at the same address alignment as in guest memory, so aligned attributes stay aligned) and their layout.
-    std::uint32_t ff_off[2] = {0, 0};
+    // Vertex-program draw (ADR 0028 amendment 4): the program block (once per distinct program per context, keyed by
+    // its hash) and the state block (once per distinct header and constants, keyed by the constant generation).
+    std::uint32_t ff_off[3] = {0, 0, 0};   // dynamic offsets of bindings 6, 7 and 8
     VkDeviceSize voff = vtx_.used;
+    auto ubo_slice = [&](const void* src, std::size_t bytes, std::size_t reserve) {
+        const VkDeviceSize at = (ubo_.used + ubo_align_ - 1) / ubo_align_ * ubo_align_;
+        std::memcpy(static_cast<std::uint8_t*>(ubo_.map) + at, src, bytes);
+        ubo_.used = at + reserve;
+        return at;
+    };
     if (ff) {
         if (last_ffoff_ == kNoOffset || std::memcmp(last_ff_.data(), ff->state.data(), kFfStateBytes) != 0) {
-            last_ffoff_ = (ubo_.used + ubo_align_ - 1) / ubo_align_ * ubo_align_;
-            std::memcpy(static_cast<std::uint8_t*>(ubo_.map) + last_ffoff_, ff->state.data(), kFfStateBytes);
-            ubo_.used = last_ffoff_ + kFfStateBytes;
+            last_ffoff_ = ubo_slice(ff->state.data(), kFfStateBytes, kFfStateBytes);
             last_ff_ = ff->state;
             ++work_.ff_state_writes;
         }
         ff_off[1] = static_cast<std::uint32_t>(last_ffoff_);
+    }
+    if (vp) {
+        const bool same_prog = last_vpprog_off_ != kNoOffset &&
+                               (vp->program_hash ? vp->program_hash == last_vp_hash_
+                                                 : std::memcmp(last_vp_prog_.data(), vp->program, kVpProgBytes) == 0);
+        if (!same_prog) {
+            last_vpprog_off_ = ubo_slice(vp->program, kVpProgBytes, kVpProgSlice);
+            std::memcpy(last_vp_prog_.data(), vp->program, kVpProgBytes);
+            last_vp_hash_ = vp->program_hash;
+            ++work_.vp_prog_writes;
+        }
+        const bool same_state =
+            last_vpst_off_ != kNoOffset &&
+            (vp->const_gen ? vp->const_gen == last_vp_gen_ &&
+                                 std::memcmp(last_vp_state_.data(), vp->state.data(), kVpHeaderBytes) == 0
+                           : std::memcmp(last_vp_state_.data(), vp->state.data(), kVpStateBytes) == 0);
+        if (!same_state) {
+            last_vpst_off_ = ubo_slice(vp->state.data(), kVpStateBytes, kVpStateBytes);
+            last_vp_state_ = vp->state;
+            last_vp_gen_ = vp->const_gen;
+            ++work_.vp_state_writes;
+        }
+        ff_off[1] = static_cast<std::uint32_t>(last_vpprog_off_);
+        ff_off[2] = static_cast<std::uint32_t>(last_vpst_off_);
+    }
+    if (raw) {
         VkDeviceSize rbase[16];
         for (int i = 0; i < nranges; ++i) {
             const VkDeviceSize at = (vtx_.used + 3) / 4 * 4 + (ranges[i].lo & 3);
@@ -2263,7 +2320,7 @@ void VkNvRenderer::draw_internal(const NvSurface& s, const NvDrawState& st, cons
         vtx_.used += 8;
         std::uint32_t layout[gfx::kNvFfDrawWords] = {};
         for (int i = 0; i < 16; ++i) {
-            const gfx::NvFfAttr& a = ff->attr[static_cast<std::size_t>(i)];
+            const gfx::NvFfAttr& a = (*raw)[static_cast<std::size_t>(i)];
             if (!a.count || !a.data) continue;
             const int ri = range_of[i];
             layout[2 * i] = static_cast<std::uint32_t>(rbase[ri] + (reinterpret_cast<std::uintptr_t>(a.data) - ranges[ri].lo));
@@ -2291,10 +2348,10 @@ void VkNvRenderer::draw_internal(const NvSurface& s, const NvDrawState& st, cons
         vk_.CmdBindPipeline(cmd_, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
         bound_pipe_ = pipe;
     }
-    // Dynamic offsets in binding order: combiner state (0), FF draw layout (6), FF state (7).
-    const std::uint32_t dyn_off[3] = {static_cast<std::uint32_t>(uoff), ff_off[0], ff_off[1]};
+    // Dynamic offsets in binding order: combiner state (0), draw layout (6), FF state or VP program (7), VP state (8).
+    const std::uint32_t dyn_off[4] = {static_cast<std::uint32_t>(uoff), ff_off[0], ff_off[1], ff_off[2]};
     if (bound_set_ != set || std::memcmp(bound_uoff_, dyn_off, sizeof dyn_off) != 0) {
-        vk_.CmdBindDescriptorSets(cmd_, VK_PIPELINE_BIND_POINT_GRAPHICS, pl_, 0, 1, &set, 3, dyn_off);
+        vk_.CmdBindDescriptorSets(cmd_, VK_PIPELINE_BIND_POINT_GRAPHICS, pl_, 0, 1, &set, 4, dyn_off);
         bound_set_ = set;
         std::memcpy(bound_uoff_, dyn_off, sizeof dyn_off);
     }
@@ -2333,12 +2390,13 @@ void VkNvRenderer::draw_internal(const NvSurface& s, const NvDrawState& st, cons
             bound_idx_ = true;
         }
         vk_.CmdDrawIndexed(cmd_, static_cast<std::uint32_t>(idx->size()), 1, static_cast<std::uint32_t>(ioff / 4),
-                           ff ? 0 : static_cast<std::int32_t>(voff / sizeof(NvVertex)), 0);
+                           raw ? 0 : static_cast<std::int32_t>(voff / sizeof(NvVertex)), 0);
     } else {
         vk_.CmdDraw(cmd_, static_cast<std::uint32_t>(tris.size()), 1, static_cast<std::uint32_t>(voff / sizeof(NvVertex)), 0);
     }
     ++work_.draws;
     if (ff) ++work_.ff_draws;
+    if (vp) ++work_.vp_draws;
     work_.vertex_bytes += vbytes + ibytes;
 }
 

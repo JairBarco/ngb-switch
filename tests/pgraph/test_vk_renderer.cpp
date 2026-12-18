@@ -88,6 +88,42 @@ int main() {
     }
     vk.set_gpu_ff(true);
     vk.set_ff_specialise(true);
+    // ADR 0028 amendment 4 (GFX-12): every stream with vertex programs on the GPU. Transform-program draws from arrays
+    // reach the VP shader (never with it off), the images match the CPU goldens, and every pixel is within 1 of the same
+    // stream drawn by this renderer from the CPU interpreter's vertices (the per-op gate: nv_vp_ops has one tile per
+    // MAC/ILU operation, ARL, paired writes, masks, R12, FINAL, constant writes, skinning, lighting, fog and outputs).
+    for (ngbt_nv::Stream& s : ngbt_nv::all_scenes()) {
+        Image cpu, gpu, gold;
+        std::vector<std::uint8_t> bytes;
+        ngb::gfx::KelvinStats kc, kg;
+        vk.set_gpu_vp(false);
+        const std::uint64_t c0 = vk.work().vp_draws;
+        bool ok = ngbt_nv::run(s, vk, &cpu, &kc);
+        const std::uint64_t cpu_vp = vk.work().vp_draws - c0;
+        vk.set_gpu_vp(true);
+        const std::uint64_t g0 = vk.work().vp_draws;
+        ok = ok && ngbt_nv::run(s, vk, &gpu, &kg) && read_file_bytes("../gfx/golden/" + s.name + ".pam", &bytes) &&
+             decode_pam(bytes, &gold);
+        const std::uint64_t gpu_vp = vk.work().vp_draws - g0;
+        const CompareResult cg = ok ? compare_images(gpu, gold, nullptr, 2) : CompareResult{};
+        const CompareResult cc = ok ? compare_images(gpu, cpu, nullptr, 1) : CompareResult{};
+        ok = ok && !cg.size_mismatch && cg.over_tolerance <= 8 && !cc.size_mismatch && cc.over_tolerance == 0 &&
+             cc.max_delta <= 1;
+        const bool path_ok = cpu_vp == 0 && kc.draws_vp_gpu == 0 && kg.draws_vp_gpu == gpu_vp &&
+                             kg.draws_vp == kc.draws_vp && (s.name != "nv_vp_ops" || gpu_vp == kg.draws_vp) &&
+                             (kg.draws_vp == 0 || gpu_vp > 0 || s.name == "nv_two_sided");
+        if (!ok || !path_ok || kg.draws_vp)
+            std::printf("  gpu-vp %s: %s (vs golden max delta %d over %zu; vs cpu transform max delta %d over %zu; "
+                        "vp draws %llu, on the GPU %llu)\n", s.name.c_str(), ok && path_ok ? "ok" : "FAIL", cg.max_delta,
+                        cg.over_tolerance, cc.max_delta, cc.over_tolerance, (unsigned long long)kg.draws_vp,
+                        (unsigned long long)gpu_vp);
+        if (!ok || !path_ok) {
+            ++failed;
+            write_file_bytes("vk-gpu-vp-" + s.name + ".png", encode_png(gpu));
+            write_file_bytes("vk-gpu-vp-" + s.name + "-diff.png", encode_png(diff_image(gpu, cpu, nullptr, 1)));
+        }
+    }
+    vk.set_gpu_vp(false);
     // ADR 0028 option 4: the specialised combiner pipelines against the uber combiner and the CPU reference. The
     // combiner grid (48 random configurations) and every stream, with specialised pipelines built on first use (Sync)
     // and with the uber combiner only (Off).
