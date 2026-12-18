@@ -120,11 +120,11 @@ $(BUILD)/test_console_mem: $(T)/test_console_mem.c $(T)/console_mem_types.h ngb_
 	  -DNGB_GEN_TYPES_H='"console_mem_types.h"' -include ngb_gen_prelude.h $< -o $@
 # The same with the ADR 0041 off switches: the guest base read from the global (NGB_BASE_LOCAL=0, R1), volatile
 # guest memory (NGB_GUEST_VOLATILE=1, R2) and the whole-address range check (NGB_RANGE_BASE=0, R3b)
-# and separate window and alias tests (NGB_ALIAS_MASK=0, R4).
+# separate window and alias tests (NGB_ALIAS_MASK=0, R4) and the per-use x87 control-word read (NGB_X87_PC_HOIST=0, R6).
 $(BUILD)/test_console_mem_global: $(T)/test_console_mem.c $(T)/console_mem_types.h ngb_gen_prelude.h ngb_perf.h
 	@mkdir -p $(BUILD)
 	$(CC) $(filter-out -DNGB_PERF=%,$(CFLAGS)) -I. -I$(T) -DNGB_CONSOLE_MEM=1 -DNGB_CONSOLE_WINDOW=0x00100000u -DNGB_CONSOLE_RAM=0x00080000u \
-	  -DNGB_BASE_LOCAL=0 -DNGB_GUEST_VOLATILE=1 -DNGB_RANGE_BASE=0 -DNGB_ALIAS_MASK=0 -DNGB_GEN_TYPES_H='"console_mem_types.h"' -include ngb_gen_prelude.h $< -o $@
+	  -DNGB_BASE_LOCAL=0 -DNGB_GUEST_VOLATILE=1 -DNGB_RANGE_BASE=0 -DNGB_ALIAS_MASK=0 -DNGB_X87_PC_HOIST=0 -DNGB_GEN_TYPES_H='"console_mem_types.h"' -include ngb_gen_prelude.h $< -o $@
 # And with every register-based range check verified against the full check (NGB_ELIDE_VERIFY=1, ADR 0041 R3b).
 $(BUILD)/test_console_mem_verify: $(T)/test_console_mem.c $(T)/console_mem_types.h ngb_gen_prelude.h ngb_perf.h
 	@mkdir -p $(BUILD)

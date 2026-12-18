@@ -19,6 +19,19 @@ typedef union RecompMmx { uint32_t ud[2]; uint64_t q; } RecompMmx;
 #endif
 static inline RecompMmx MMX_MEM(uint32_t addr) { RecompMmx r; memcpy(&r, (const void *)XBOX_PTR(addr), 8); return r; }
 static inline void MMX_STORE(uint32_t addr, RecompMmx v) { memcpy((void *)XBOX_PTR(addr), &v, 8); }
+/* x87 precision control in the toolkit's shape (our own reference: round to a 24-bit significand, keeping the
+ * exponent range: a float cast inside float's normal range, frexp/ldexp outside it). */
+#include <math.h>
+extern uint32_t g_fp_control_word;
+static inline double recomp_fp_round24(double x) {
+    double ax = fabs(x);
+    int e;
+    if ((ax <= 3.4028234663852886e38 && ax >= 1.1754943508222875e-38) || ax == 0.0 || x != x || ax == INFINITY)
+        return (double)(float)x;
+    x = frexp(x, &e);
+    return ldexp((double)(float)x, e);
+}
+#define RECOMP_FP_PC(x) ((g_fp_control_word & 0x300u) ? (double)(x) : recomp_fp_round24(x))
 #ifndef RECOMP_XMM_DEFINED
 #define RECOMP_XMM_DEFINED
 typedef union RecompXmm { float f[4]; double d[2]; uint32_t u[4]; int32_t i[4]; uint64_t q[2]; } RecompXmm;
