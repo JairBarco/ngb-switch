@@ -373,16 +373,17 @@ goes (`transform_ms`, `state_ms`, `tex_hash_ms`, `renderer_ms`; inside the draw 
 - [ ] **No cost.** `NGB_PGRAPH_PHASES=0` (in `<root>/ngb-env.txt`) turns the clock reads off; the
       `busy_ms` difference should be within noise.
 
-## Async push-buffer parse, default on (PUSH-2, ADR 0041 amendment 1: post-ship check)
+## Async push-buffer parse A/B (PUSH-2, ADR 0041 amendment 2: opt-in in rc5)
 
-rc4 baseline (sync): about 31 guest flips/s in the first mission, `flip_timeouts=581` in 835 s. rc5 parses async by
-default. **Fallback if anything looks wrong:** create `<root>/ngb-env.txt` with the one line `NGB_PUSHER=sync` (boot log
-`ENV_FILE applied=1 keys=NGB_PUSHER`, and `[boot] NV2A pusher` is absent); delete the file to return to async.
+rc4 baseline (sync): about 31 guest flips/s in the first mission, `flip_timeouts=581` in 835 s. rc5 parses **sync** by
+default; the async run uses `<root>/ngb-env.txt` with `NGB_PUSHER=async` (boot log `ENV_FILE applied=1 keys=NGB_PUSHER`,
+`[boot] NV2A pusher: async`). TEST-CHECKLIST.txt step 11 is the player-facing version.
 
-- [ ] **Mode.** `boot.log` has `[boot] NV2A pusher: async`; every diag block has a `PUSHER mode=async fallbacks=0` line.
-- [ ] **No fallback.** No `PUSHER_FALLBACK` line in `boot.log`. If one shows, send its `reason=` and the last `PUSHER` line.
-- [ ] **Lock contention.** In `PUSHER`, `lock_max_us` stays below about 1000 and `lock_sleeps` grows slowly (a few per
-      second at most). Large values point at the ticket-lock preemption risk: report them.
-- [ ] **A/B (ADR 0041 section 3).** Same save, 5 minutes async, then 5 minutes with `NGB_PUSHER=sync`, in the river
-      scene and the rc4 t = 550-700 s scene. Pass: core-0 ms per frame at least 3 ms lower and `flip_wait` mean at least
-      50 % lower with async, no new hang or timeout. A fail goes back to sync by default in the next RC.
+- [ ] **Shadows and cost.** Under async the title draws its shadow-map pass (host: vertex-program vertices x5.6 per
+      flip, render-thread transform 0.22 -> 1.70 ms on the M1). Compare `RENDER_PHASES transform_ms` and `busy_ms`
+      sync vs async in the same scene, and note whether characters cast shaped shadows in each run.
+- [ ] **No fallback.** Every diag block has `PUSHER mode=async fallbacks=0`; no `PUSHER_FALLBACK` line in `boot.log`.
+- [ ] **Lock contention.** In `PUSHER`, `lock_max_us` stays below about 1000 and `lock_sleeps` grows slowly.
+- [ ] **Pass for default-on (ADR 0041 section 3).** Core-0 ms per frame at least 3 ms lower and `flip_wait` mean at
+      least 50 % lower with async, no new hang or timeout, and the render thread (`busy_ms`) within its budget with the
+      shadow pass; otherwise async waits for GFX-12.
