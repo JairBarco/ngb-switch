@@ -459,6 +459,43 @@ inline Stream scene_mip_yuv() {
     return s;
 }
 
+// The title's own mip LOD bias (SET_TEXTURE_FILTER bits 0-12, signed, 8 fractional bits): the 16x16 three-level chain
+// (red, green, blue) drawn 1:2 with bias 0 (level 1, green), -1 (level 0, red) and +1 (level 2, blue), and 1:1 with -1
+// (magnified level 0, red). Without the bias the title's sharper-than-default mips blur (found in the rc4 console video).
+inline Stream scene_lod_bias() {
+    Stream s;
+    s.name = "nv_lod_bias";
+    surface_setup(s, 0x0);
+    clear(s, 0xFF101010u, 0, 0, kW - 1, kH - 1, 0xF0);
+    ff_identity(s);
+    const std::uint32_t lc[3] = {0xFFE02020u, 0xFF20E020u, 0xFF2020E0u};
+    std::uint32_t off = 0x8000;
+    for (int l = 0; l < 3; ++l) {
+        const int n = 16 >> l;
+        for (int i = 0; i < n * n; ++i) s.ram.put32(off + 4 * i, lc[l]);
+        off += static_cast<std::uint32_t>(n * n * 4);
+    }
+    s.op(0x0184, 0x2000);
+    s.op(0x1B00, 0x8000);
+    s.op(0x1B04, 1u | 2u << 4 | 0x06u << 8 | 3u << 16 | 4u << 20 | 4u << 24);  // 3 levels, 16x16
+    s.op(0x1B08, 0x00030303);
+    s.op(0x1B0C, 1u << 30);
+    s.op(0x1E70, 1);
+    combiner_final(s, 0x08, 0x18u << 8);
+    s.op(0x019C, 0x3000);
+    attr_formats(s, 4, false, 4, 32);
+    s.op(0x1B14, 0x01030000);                  // bias 0
+    tex_quad(s, 2, 2, 10, 10, 1, 1, 0x1000);
+    s.op(0x1B14, 0x01030000 | 0x1F00);         // bias -1.0
+    tex_quad(s, 14, 2, 22, 10, 1, 1, 0x1100);
+    s.op(0x1B14, 0x01030000 | 0x0100);         // bias +1.0
+    tex_quad(s, 26, 2, 34, 10, 1, 1, 0x1200);
+    s.op(0x1B14, 0x01030000 | 0x1F00);
+    tex_quad(s, 2, 14, 18, 30, 1, 1, 0x1300);  // 1:1 with -1: magnified level 0
+    s.op(0x012C, 0);
+    return s;
+}
+
 // Render to texture (ADR 0025 amendment 8): a 32x16 target at 0x4000 (pitch 128) gets two clears and a Gouraud
 // triangle, then the main surface samples it as a linear A8R8G8B8 texture (unnormalised, 1:1) and as a swizzled one
 // (normalised, magnified 2x), and a 12x12 corner of it repeated (wrap within that region). The guest bytes at 0x4000
@@ -962,7 +999,7 @@ inline Stream scene_dxt() {
 
 inline std::vector<Stream> all_scenes() {
     return {scene_clear(), scene_triangle(), scene_textured_quad(), scene_depth_stencil(), scene_cull_alpha(),
-            scene_near_clip(), scene_palette(), scene_ff_fog_texgen(), scene_mip_yuv(), scene_rtt(), scene_ff_light(),
+            scene_near_clip(), scene_palette(), scene_ff_fog_texgen(), scene_mip_yuv(), scene_lod_bias(), scene_rtt(), scene_ff_light(),
             scene_ff_gpu_light(), scene_ff_gpu_texgen(), scene_dxt(), scene_two_sided(), scene_window_clip()};
 }
 

@@ -402,6 +402,18 @@ int main() {
         if (!(aniso_ok && scale_ok && msaa_ok && msaa_off)) ++failed;
         vk.set_quality(ngb::gfx::NvQuality());
     }
+    // The title's own mip LOD bias (SET_TEXTURE_FILTER bits 0-12) reaches the sampler: -1 reads the sharper level, +1 the
+    // blurrier one, as the CPU reference does (nv_lod_bias). Skipped, with a line, where the device has no LOD bias.
+    {
+        vk.set_quality(ngb::gfx::NvQuality());
+        Image img;
+        ngbt_nv::Stream s = ngbt_nv::scene_lod_bias();
+        const bool ran = ngbt_nv::run(s, vk, &img);
+        const bool ok = ran && img.px(5, 5)[1] == 0xE0 && img.px(17, 5)[0] == 0xE0 && img.px(29, 5)[2] == 0xE0 &&
+                        img.px(9, 21)[0] == 0xE0;
+        std::printf("  title lod bias (nv_lod_bias): %s\n", ok ? "ok" : "FAIL");
+        if (!ok) ++failed;
+    }
     // Texture-detail knob (Q-05): a positive mip LOD bias changes the sampler, so the 1:1 quad of nv_mip_yuv (level 0, red)
     // reads level 1 (green), the 2:1 quad (level 1) reads level 2 (blue); the unmipmapped YUV quad does not move; bias 0 is
     // the default image. A device or portability layer without a mip LOD bias keeps the bias at zero and the case says so.
