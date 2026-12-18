@@ -13,9 +13,36 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 
 namespace ngb::pgraph {
+
+namespace {
+// ADR 0041 phase clock: accumulates the steady-clock time of a scope into a counter; stop() ends it early.
+bool phases_on() {
+    static const bool on = [] { const char* e = std::getenv("NGB_PGRAPH_PHASES"); return !(e && e[0] == '0'); }();
+    return on;
+}
+class PhaseTimer {
+public:
+    explicit PhaseTimer(std::uint64_t& acc) : acc_(phases_on() ? &acc : nullptr) {
+        if (acc_) t0_ = std::chrono::steady_clock::now();
+    }
+    ~PhaseTimer() { stop(); }
+    void stop() {
+        if (!acc_) return;
+        *acc_ += static_cast<std::uint64_t>(
+            std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0_).count());
+        acc_ = nullptr;
+    }
+    PhaseTimer(const PhaseTimer&) = delete;
+    PhaseTimer& operator=(const PhaseTimer&) = delete;
+private:
+    std::uint64_t* acc_;
+    std::chrono::steady_clock::time_point t0_{};
+};
+}  // namespace
 
 using gfx::IRect;
 using gfx::NvDrawState;
@@ -1015,11 +1042,14 @@ bool VkNvRenderer::flush() {
         if ((r = queue_submit(si, fence_)) != VK_SUCCESS) return fail("vkQueueSubmit", r);
         pending_ = true;
         ++submits_;
+        ++work_.submits;
         swap_ctx();
     }
     if (pending_) {
         const auto t0 = std::chrono::steady_clock::now();
         const VkResult r = vk_.WaitForFences(dev_, 1, &fence_, VK_TRUE, 5000000000ull);
+        work_.ns_fence += static_cast<std::uint64_t>(
+            std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count());
         work_.fence_wait_max_ms = std::max(
             work_.fence_wait_max_ms, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
         if (r != VK_SUCCESS) return fail("vkWaitForFences", r == VK_TIMEOUT ? VK_ERROR_DEVICE_LOST : r);
@@ -1792,6 +1822,7 @@ bool VkNvRenderer::upload_levels(Img& im, const gfx::NvTexture& t) {
 // Texture cache (MEM-7): one image per content hash, its device bytes counted against the budget. DXT stays BC1-3
 // when the device samples it (a quarter of RGBA8, DXT1 an eighth).
 VkNvRenderer::Img* VkNvRenderer::texture(const gfx::NvTexture& t) {
+    PhaseTimer phase(work_.ns_tex);
     auto it = textures_.find(t.hash);
     if (it != textures_.end()) {
         ++work_.tex_hits;   // cache hit (uploads are the misses)
@@ -1948,6 +1979,7 @@ int ff_ranges(const gfx::NvFfDraw& d, FfRange* r /* 16 */, int* of /* 16: range 
 
 void VkNvRenderer::draw_internal(const NvSurface& s, const NvDrawState& st, const std::vector<NvVertex>& tris,
                                  const std::vector<std::uint32_t>* idx, const gfx::NvFfDraw* ff) {
+    PhaseTimer phase(work_.ns_draw);
     if (!ok_ || (ff ? !idx : tris.empty()) || s.w <= 0 || s.h <= 0 || (idx && idx->empty())) return;
     FfRange ranges[16];
     int range_of[16] = {};
@@ -2048,6 +2080,7 @@ void VkNvRenderer::draw_internal(const NvSurface& s, const NvDrawState& st, cons
                       ff ? (ff_specialise_ ? ff->variant.key() : 3u << 30) : 0u, 0u};
     // Combiner: the specialised pipeline for this state when it is built, else the uber pipeline (UBO interpreter)
     // while the worker compiles it (ADR 0028 option 4).
+    PhaseTimer pipe_phase(work_.ns_pipe);
     gfx::pack_uber_state(st.combiner, st.fog_color, &words_);
     VkPipeline pipe = VK_NULL_HANDLE;
     PipeKey sk = key;
@@ -2086,6 +2119,7 @@ void VkNvRenderer::draw_internal(const NvSurface& s, const NvDrawState& st, cons
         }
     }
     if (!pipe) return;
+    pipe_phase.stop();
     // Scissor first: an empty one draws nothing, so nothing is written into the rings for it.
     IRect sc = st.scissor;
     if (sc.w() <= 0 || sc.h() <= 0) {
@@ -2115,6 +2149,7 @@ void VkNvRenderer::draw_internal(const NvSurface& s, const NvDrawState& st, cons
         }
     }
     VkDescriptorSet set = VK_NULL_HANDLE;
+    PhaseTimer desc_phase(work_.ns_desc);
     auto ds = dcache_.find(dk);
     if (ds != dcache_.end()) {
         set = ds->second;
@@ -2157,6 +2192,7 @@ void VkNvRenderer::draw_internal(const NvSurface& s, const NvDrawState& st, cons
         vk_.UpdateDescriptorSets(dev_, 8, w, 0, nullptr);
         dcache_.emplace(dk, set);
     }
+    desc_phase.stop();
     // Combiner state (packed above): written once per distinct state per context (consecutive draws usually share it).
     VkDeviceSize uoff;
     if (last_uoff_ != kNoOffset && words_ == last_words_) {
@@ -2297,6 +2333,7 @@ void VkNvRenderer::clear_zs(const NvSurface& s, const IRect& rect, bool depth, f
 
 bool VkNvRenderer::snapshot(const NvSurface& s, GpuFrame* out, VkImage avoid) {
     if (!ok_) return false;
+    PhaseTimer phase(work_.ns_snap);
     for (auto* m : {&targets_, &mstargets_}) {   // the presented surface stays, even when nothing drew into it
         auto p = m->find(skey(s.color_offset, s.w, s.h));
         if (p != m->end()) p->second.last_use = flips_;

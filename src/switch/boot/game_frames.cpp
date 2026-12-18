@@ -69,6 +69,9 @@ struct GameFrames::Impl final : pgraph::PgraphTap::Consumer {
     // evictions, textures kept as BC1-3, and the renderer's device memory peak (MEM-7).
     std::function<void()> sample_memory;
     std::atomic<std::uint64_t> tex_bytes{0}, tex_peak{0}, tex_evicted{0}, tex_bc{0}, tex_budget{0}, device_peak{0}, tex_hits{0}, tex_uploads{0};
+    // ADR 0041 render-thread phases (cumulative ns and counts), sampled on the render thread at each flip.
+    std::atomic<std::uint64_t> ph_transform{0}, ph_state{0}, ph_tex_hash{0}, ph_renderer{0}, ph_draw{0}, ph_tex{0}, ph_pipe{0},
+        ph_desc{0}, ph_fence{0}, ph_snap{0}, ph_submits{0}, ph_ring_flushes{0}, ph_draws{0}, ph_vertex_bytes{0}, ph_flips{0};
     std::atomic<std::uint64_t> pc_recipes{0}, pc_skipped{0}, pc_prewarmed{0}, pc_ondemand{0}, pc_built{0}, pc_spec{0}, pc_uber{0}, pc_fallback{0}, pc_prewarm_us{0}, pc_queue{0}, pc_uber_built{0}, pc_skipdraw{0}, pc_sync{0}, pc_saves{0}, pc_compile_us{0}, pc_compile_max_us{0}, pc_sync_us{0}, pc_sync_max_us{0};
     std::atomic<bool> pc_valid{false};
 
@@ -219,6 +222,27 @@ bool GameFrames::start_vulkan(const pgraph::VkShared* dev, const Options& o, std
             im->tex_budget.store(raw->texture_budget(), std::memory_order_relaxed);
             im->device_peak.store(w.device_peak_bytes, std::memory_order_relaxed);
             im->tex_hits.store(w.tex_hits, std::memory_order_relaxed);
+            {   // ADR 0041 phases
+                auto st = [](std::atomic<std::uint64_t>& a, std::uint64_t v) { a.store(v, std::memory_order_relaxed); };
+                if (im->kelvin) {
+                    const gfx::KelvinStats& ks = im->kelvin->stats();
+                    st(im->ph_transform, ks.transform_ns);
+                    st(im->ph_state, ks.state_ns);
+                    st(im->ph_tex_hash, ks.tex_hash_ns);
+                    st(im->ph_renderer, ks.renderer_ns);
+                    st(im->ph_flips, ks.flips);
+                }
+                st(im->ph_draw, w.ns_draw);
+                st(im->ph_tex, w.ns_tex);
+                st(im->ph_pipe, w.ns_pipe);
+                st(im->ph_desc, w.ns_desc);
+                st(im->ph_fence, w.ns_fence);
+                st(im->ph_snap, w.ns_snap);
+                st(im->ph_submits, w.submits);
+                st(im->ph_ring_flushes, w.ring_flushes);
+                st(im->ph_draws, w.draws);
+                st(im->ph_vertex_bytes, w.vertex_bytes);
+            }
             im->tex_uploads.store(w.tex_uploads, std::memory_order_relaxed);
             const auto ps = raw->pipeline_stats_published();
             im->pc_recipes.store(ps.recipes_loaded, std::memory_order_relaxed);
@@ -417,6 +441,56 @@ std::string GameFrames::texture_bc_status() const {
         return static_cast<const pgraph::VkNvRenderer*>(impl_->renderer.get())->bc_status();
 #endif
     return "bc=0 reason=no-vulkan-renderer";
+}
+
+GameFrames::RenderPhases GameFrames::render_phases() const {
+    RenderPhases p;
+    if (!impl_->sample_memory || kind() != Kind::Vulkan) return p;
+    auto ld = [](const std::atomic<std::uint64_t>& a) { return a.load(std::memory_order_relaxed); };
+    p.valid = true;
+    p.transform_ns = ld(impl_->ph_transform);
+    p.state_ns = ld(impl_->ph_state);
+    p.tex_hash_ns = ld(impl_->ph_tex_hash);
+    p.renderer_ns = ld(impl_->ph_renderer);
+    p.draw_ns = ld(impl_->ph_draw);
+    p.tex_ns = ld(impl_->ph_tex);
+    p.pipe_ns = ld(impl_->ph_pipe);
+    p.desc_ns = ld(impl_->ph_desc);
+    p.fence_ns = ld(impl_->ph_fence);
+    p.snap_ns = ld(impl_->ph_snap);
+    p.submits = ld(impl_->ph_submits);
+    p.ring_flushes = ld(impl_->ph_ring_flushes);
+    p.draws = ld(impl_->ph_draws);
+    p.vertex_bytes = ld(impl_->ph_vertex_bytes);
+    p.flips = ld(impl_->ph_flips);
+    if (impl_->tap) {
+        const pgraph::PgraphTap::Counters c = impl_->tap->counters();
+        p.busy_us = c.busy_us;
+        p.flip_wait_us = c.flip_wait_us;
+        p.full_wait_us = c.full_wait_us;
+    }
+    return p;
+}
+
+std::string GameFrames::format_render_phases(const RenderPhases& now, const RenderPhases& prev) {
+    if (!now.valid || now.flips <= prev.flips) return "RENDER_PHASES none";
+    const double n = static_cast<double>(now.flips - prev.flips);
+    auto ms = [n](std::uint64_t a, std::uint64_t b, double unit) { return a >= b ? (a - b) / unit / n : 0.0; };
+    auto per = [n](std::uint64_t a, std::uint64_t b) { return a >= b ? (a - b) / n : 0.0; };
+    char b[640];
+    std::snprintf(b, sizeof b,
+                  "RENDER_PHASES flips=%llu per_flip busy_ms=%.2f transform_ms=%.2f state_ms=%.2f tex_hash_ms=%.2f "
+                  "renderer_ms=%.2f draw_ms=%.2f tex_ms=%.2f pipe_ms=%.2f desc_ms=%.2f fence_ms=%.2f snap_ms=%.2f "
+                  "flip_wait_ms=%.2f full_wait_ms=%.2f draws=%.0f submits=%.1f ring_flushes=%.1f vertex_kb=%.0f",
+                  static_cast<unsigned long long>(now.flips - prev.flips), ms(now.busy_us, prev.busy_us, 1e3),
+                  ms(now.transform_ns, prev.transform_ns, 1e6), ms(now.state_ns, prev.state_ns, 1e6),
+                  ms(now.tex_hash_ns, prev.tex_hash_ns, 1e6), ms(now.renderer_ns, prev.renderer_ns, 1e6),
+                  ms(now.draw_ns, prev.draw_ns, 1e6), ms(now.tex_ns, prev.tex_ns, 1e6), ms(now.pipe_ns, prev.pipe_ns, 1e6),
+                  ms(now.desc_ns, prev.desc_ns, 1e6), ms(now.fence_ns, prev.fence_ns, 1e6), ms(now.snap_ns, prev.snap_ns, 1e6),
+                  ms(now.flip_wait_us, prev.flip_wait_us, 1e3), ms(now.full_wait_us, prev.full_wait_us, 1e3),
+                  per(now.draws, prev.draws), per(now.submits, prev.submits), per(now.ring_flushes, prev.ring_flushes),
+                  per(now.vertex_bytes, prev.vertex_bytes) / 1024.0);
+    return b;
 }
 
 std::string GameFrames::summary() const {

@@ -76,6 +76,14 @@ class DiagSummary(unittest.TestCase):
         self.assertIn("flip_wait 500 ms", out)
         self.assertIn("cpu% guest/render/presenter 70/99/12", out)
         self.assertIn("guest waits (cumulative): flip_wait_ms=900", out)
+        text2 = GOOD.replace("EXIT rc=0", (
+            "RENDER_PHASES none\n"
+            "RENDER_PHASES flips=1800 per_flip busy_ms=8.10 transform_ms=0.50 draw_ms=5.00 fence_ms=1.20 draws=160 submits=8.0\n"
+            "PUSHER mode=async fallbacks=0 fallback_reason=none runaways=0 lock_contended=12 lock_max_us=40.0\n"
+            "EXIT rc=0"))
+        out2 = ds.render(ds.parse("diag-003.txt", text2))
+        self.assertIn("render thread per flip (last block): flips=1800 busy_ms=8.10", out2)
+        self.assertIn("pusher: mode=async fallbacks=0", out2)
         # Older logs: the timeline comes from boot-ui.log TICK lines (one a second), the last boot only.
         ticks = ["STAGE Start t=0 old boot", "TICK t=1000 guest flips 5", "STAGE Start t=0 new boot"]
         f = 0

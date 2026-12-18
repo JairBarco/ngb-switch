@@ -215,6 +215,10 @@ public:
         // the renderer made (rings, targets, textures) and its peak; staging rings shrunk back after a burst.
         std::uint64_t tex_peak_bytes = 0, textures_evicted = 0, tex_bc = 0, tex_uploads = 0, tex_hits = 0;
         std::uint64_t device_peak_bytes = 0, staging_shrinks = 0;
+        // Render-thread phase times (ADR 0041, steady clock, cumulative ns; NGB_PGRAPH_PHASES=0 turns the clock reads
+        // off): the whole draw path, and inside it texture lookup and upload, pipeline selection, descriptor sets;
+        // fence waits in flush(); the flip's snapshot. Submits counted alongside.
+        std::uint64_t ns_draw = 0, ns_tex = 0, ns_pipe = 0, ns_desc = 0, ns_fence = 0, ns_snap = 0, submits = 0;
     };
     // Memory (console budget, amendment 10): host-visible ring bytes of both submit contexts, and the bytes of render
     // targets, multisampled targets and zeta buffers.
