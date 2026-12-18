@@ -294,6 +294,7 @@ def parse_report(text):
     return r
 
 
+REFDIFF_FLAG = 8.0
 VK_ERR = re.compile(r"VUID-|Validation Error|VK_ERROR_|VK_ERROR|device lost|DEVICE_LOST", re.I)
 
 
@@ -333,6 +334,11 @@ def run_group(opts, route, scenes, rng_seed, gdir, base_root, budget_left_s):
     # in for the console's frame cost, the controller on). Scenes with options run in their own group.
     cmd += list(scenes[0].get("harness_args", []))
     env = dict(os.environ)
+    # GPU-versus-CPU-reference image diff (host_frames.cpp, local only): flip windows of the scenes that ask for it.
+    wins = [s["refdiff_flips"] for s in scenes if s.get("refdiff_flips")]
+    if wins:
+        env["NGB_PGRAPH_REF_DIFF"] = ",".join(wins)
+        env["NGB_PGRAPH_REF_EVERY"] = "3"
     if vk_layer_available():
         env["VK_LOADER_LAYERS_ENABLE"] = "*validation*"
     t0 = time.time()
@@ -370,6 +376,14 @@ def judge(opts, g, scene, gdir, sdir):
     verr = [l for l in g["stderr"].splitlines() if VK_ERR.search(l)]
     if verr:
         (fails if g["validation"] else flags).append("vk-errors=%d" % len(verr))
+    # Reference diff lines: "[refdiff] flip=N ... mean=X". A mean above REFDIFF_FLAG (8 of 255 per channel) is flagged for a
+    # look at the diff images in the frame directory (never a failure: edges at scale 1.5, a fade over a state-only start).
+    if scene.get("refdiff_flips"):
+        means = [float(m) for m in re.findall(r"\[refdiff\] flip=\d+ .*? mean=([0-9.]+)", g["stderr"])]
+        if not means:
+            flags.append("refdiff-no-samples")
+        elif max(means) > REFDIFF_FLAG:
+            flags.append("refdiff-mean=%.1f(n=%d)" % (max(means), len(means)))
     if not g["validation"]:
         flags.append("no-vk-validation-layer")
     # frame sanity on up to 12 frames spread over this scene's window
