@@ -68,7 +68,9 @@ struct GameFrames::Impl final : pgraph::PgraphTap::Consumer {
     // Vulkan renderer memory after each flip (render thread writes, summary() reads): texture bytes, their peak,
     // evictions, textures kept as BC1-3, and the renderer's device memory peak (MEM-7).
     std::function<void()> sample_memory;
-    std::atomic<std::uint64_t> tex_bytes{0}, tex_peak{0}, tex_evicted{0}, tex_bc{0}, tex_budget{0}, device_peak{0}, tex_hits{0}, tex_uploads{0};
+    std::atomic<std::uint64_t> tex_bytes{0}, tex_peak{0}, tex_evicted{0}, tex_bc{0}, tex_budget{0}, device_peak{0}, tex_hits{0}, tex_uploads{0}, tex_reuploads{0}, tex_cpu_dxt{0}, tex_bc_on{0};
+    std::mutex census_mu;
+    std::string census;   // Kelvin::unsupported_census(), copied by the render thread
     // ADR 0041 render-thread phases (cumulative ns and counts), sampled on the render thread at each flip.
     std::atomic<std::uint64_t> ph_transform{0}, ph_state{0}, ph_tex_hash{0}, ph_renderer{0}, ph_draw{0}, ph_tex{0}, ph_pipe{0},
         ph_desc{0}, ph_fence{0}, ph_snap{0}, ph_submits{0}, ph_ring_flushes{0}, ph_draws{0}, ph_vertex_bytes{0}, ph_flips{0};
@@ -244,6 +246,14 @@ bool GameFrames::start_vulkan(const pgraph::VkShared* dev, const Options& o, std
                 st(im->ph_vertex_bytes, w.vertex_bytes);
             }
             im->tex_uploads.store(w.tex_uploads, std::memory_order_relaxed);
+            im->tex_reuploads.store(w.tex_reuploads, std::memory_order_relaxed);
+            im->tex_bc_on.store(raw->texture_bc() ? 1 : 0, std::memory_order_relaxed);
+            if (im->kelvin) {
+                im->tex_cpu_dxt.store(im->kelvin->stats().tex_cpu_dxt, std::memory_order_relaxed);
+                std::string c = im->kelvin->unsupported_census();
+                std::lock_guard<std::mutex> g(im->census_mu);
+                im->census.swap(c);
+            }
             const auto ps = raw->pipeline_stats_published();
             im->pc_recipes.store(ps.recipes_loaded, std::memory_order_relaxed);
             im->pc_skipped.store(ps.recipes_skipped, std::memory_order_relaxed);
@@ -406,6 +416,13 @@ GameFrames::TexCounters GameFrames::tex_counters() const {
     t.evicted = ld(impl_->tex_evicted);
     t.hits = ld(impl_->tex_hits);
     t.misses = ld(impl_->tex_uploads);
+    t.reuploads = ld(impl_->tex_reuploads);
+    t.cpu_dxt = ld(impl_->tex_cpu_dxt);
+    t.bc_on = ld(impl_->tex_bc_on) != 0;
+    {
+        std::lock_guard<std::mutex> g(impl_->census_mu);
+        t.unsupported = impl_->census;
+    }
     t.device_peak = ld(impl_->device_peak);
     return t;
 }
