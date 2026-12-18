@@ -57,6 +57,8 @@ class Run:
         self.last_t = 0
         self.events = []
         self.stages = []
+        self.scenes = []        # one dict per diag block: t, and the PIPELINES / HITCHES / IO / FRAMES counters seen in it
+        self.hitch_lines = []   # per-hitch attribution lines (first 30 of the run)
 
 
 def parse(name, text):
@@ -71,6 +73,7 @@ def parse(name, text):
         if m:
             r.blocks += 1
             r.last_t = int(m.group(2))
+            r.scenes.append({"t": r.last_t, "tag": m.group(1)})
             continue
         word = body.split(None, 1)[0] if body else ""
         rest = body[len(word):].strip()
@@ -97,11 +100,24 @@ def parse(name, text):
                 r.gpu_budget = num(d["tex_budget_mb"])
         elif word == "IO":
             r.io = rest
+            if r.scenes:
+                r.scenes[-1]["io"] = kv(rest)
+        elif word == "PIPELINES":
+            if r.scenes:
+                r.scenes[-1]["pipes"] = kv(rest)
+        elif word == "HITCHES":
+            if r.scenes:
+                r.scenes[-1]["hitches"] = kv(rest)
+        elif word == "HITCH":
+            r.hitch_lines.append(rest)
         elif word == "AUDIO" and "=" in rest:
             r.audio = kv(rest)
         elif word == "AUDIO_STATS" or (word == "NGB_HELLO" and rest.startswith("AUDIO_STATS ")):
             r.audio_stats = kv(rest)
         elif word == "FRAMES":
+            fm = re.search(r"b>=50=(\d+)", rest)
+            if fm and r.scenes:
+                r.scenes[-1]["b50"] = int(fm.group(1))
             d = kv(rest)
             if "preset" in d and "n" in d:
                 r.frames[(d["preset"], d.get("mode", "?"))] = d
@@ -157,6 +173,46 @@ def crash_detail(line):
     return out
 
 
+def render_pipelines(r, p):
+    """Compile counts and milliseconds, hitches per scene (one scene = the span between two diag blocks, 60 s) and the
+    prefetch counters. Each count in a scene is the difference to the previous block."""
+    last = next((b for b in reversed(r.scenes) if "pipes" in b), None)
+    if last:
+        d = last["pipes"]
+        p("pipelines: built %s (ondemand %s, uber twins %s), compile %s ms (max %s ms), render-thread compiles %s (%s ms), "
+          "skipped draws %s, uber draws %s, cache saves %s" % (
+              d.get("built", "?"), d.get("ondemand", "?"), d.get("uber_built", "-"), d.get("compile_ms", "-"),
+              d.get("compile_max_ms", "-"), d.get("sync_compiles", "-"), d.get("sync_ms", "-"), d.get("skipped_draws", "-"),
+              d.get("uber_draws", "?"), d.get("cache_saves", "-")))
+    lio = next((b for b in reversed(r.scenes) if "io" in b), None)
+    if lio:
+        d = lio["io"]
+        p("prefetch: pattern_hits %s, zpack hit_rate %s, prefetch used %s / wasted %s, blocked %s ms, max stall %s ms" % (
+            d.get("pattern_hits", "-"), d.get("hit_rate", "-"), d.get("prefetch_used", "-"), d.get("prefetch_wasted", "-"),
+            d.get("blocked_ms", "-"), d.get("max_stall_ms", "-")))
+        if d.get("pattern_hits") == "0":
+            p("  (pattern_hits 0: no learned list yet on this run; the game writes <root>/ngb-io-prefetch.txt while it runs)")
+    if len(r.scenes) > 1 and any("b50" in b for b in r.scenes):
+        p("hitches (frames >= 50 ms) per scene: t(s)  new_hitches  new_ondemand  new_compile_ms  new_sync  new_skipped")
+        prev = {"b50": 0, "pipes": {}}
+        for b in r.scenes:
+            dp, pp = b.get("pipes", {}), prev["pipes"]
+            def delta(k):
+                return num(dp.get(k)) - num(pp.get(k)) if k in dp else 0.0
+            nh = b.get("b50", prev["b50"]) - prev["b50"]
+            if nh or delta("ondemand") or delta("sync_compiles"):
+                p("  t=%-6s %5d %13d %14.1f %9d %11d" % (b["t"], nh, delta("ondemand"), delta("compile_ms"),
+                                                       delta("sync_compiles"), delta("skipped_draws")))
+            prev = {"b50": b.get("b50", prev["b50"]), "pipes": dp or pp}
+    lh = next((b for b in reversed(r.scenes) if "hitches" in b), None)
+    if lh:
+        d = lh["hitches"]
+        p("hitch causes: n50 %s n100 %s max %s ms | with render-thread compile %s, worker compile %s, tex upload %s, "
+          "pacer reanchor %s, unexplained %s" % (d.get("n50"), d.get("n100"), d.get("max_ms"), d.get("with_sync_compile"),
+                                               d.get("with_worker_compile"), d.get("with_tex_upload"),
+                                               d.get("with_reanchor"), d.get("unexplained")))
+    for h in r.hitch_lines[:5]:
+        p("  HITCH %s" % h[:150])
 def audio_line(r):
     """One line about sound: the AUDIO diagnostics line when there is one (ADR 0039), else the AUDIO_STATS milestone."""
     a = r.audio
@@ -215,6 +271,7 @@ def render(r):
         p("event: %s" % e[:150])
     if r.io:
         p("io: %s" % r.io[:150])
+    render_pipelines(r, p)
     p(audio_line(r))
     p("stalls: %d%s" % (len(r.stalls), "" if not r.stalls else " (last: %s)" % r.stalls[-1][:110]))
     p("WAIT lines: %d%s" % (len(r.waits), "" if not r.waits else " (last: %s)" % r.waits[-1][:110]))

@@ -55,6 +55,10 @@ constexpr int kPusherThreadPriority = 0x2C;
 // ahead of it, and it is the only thread at 0x2D there (TIMING_AND_THREADS section 6: no two busy threads at one
 // non-0x3B priority on a core). Its work is bursty (load screens), so it fills the presenter's vsync waits.
 constexpr int kIoThreadPriority = 0x2D;
+// Pipeline compile worker (src/pgraph/vk_renderer.cpp, ADR 0028 option 4): builds specialised and uber pipelines off the
+// render thread. Same core as the I/O worker, one step below it (0x2E), so a compile only fills the presenter's vsync
+// waits and never preempts the guest, render, presenter, audio or I/O threads.
+constexpr int kCompileThreadPriority = 0x2E;
 // The I/O worker's core: the same rule as audio_core (the presenter's, else the guest's, else -1).
 int io_core(const CorePlan& plan);
 

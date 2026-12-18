@@ -102,6 +102,15 @@ void pin_io_worker() {
     svcSetThreadPriority(CUR_THREAD_HANDLE, platform::kIoThreadPriority);
 }
 
+// Pipeline compile worker (VkNvRenderer): the I/O worker's core, one priority step below it (kCompileThreadPriority).
+#if NGB_HAVE_PGRAPH_VK
+void pin_compile_worker() {
+    const int core = platform::io_core(g_cores);
+    if (core >= 0) svcSetThreadCoreMask(CUR_THREAD_HANDLE, core, 1u << core);
+    svcSetThreadPriority(CUR_THREAD_HANDLE, platform::kCompileThreadPriority);
+}
+#endif
+
 // Audio (ADR 0027, ADR 0039): the APU voice mixer on its own thread, on the presenter's core at priority 0x2B
 // (platform::audio_core, kAudioThreadPriority); audout (4 x 512 frames) reads the ring the thread fills through the
 // AudioPacer: 60 ms jitter buffer, fade on underrun, drift correction. The VP itself is paced by the wall clock
@@ -646,6 +655,9 @@ int main(int argc, char** argv) {
         milestone("GAME_LANGUAGE", how);
     }
     ngb::kshim::io_thread_start_hook = &pin_io_worker;  // before the kernel exists
+#if NGB_HAVE_PGRAPH_VK
+    ngb::pgraph::compile_thread_start_hook = &pin_compile_worker;  // before the renderer opens
+#endif
     BootJob job;
     job.argv0 = argv0;
     Thread boot_thread;
@@ -891,6 +903,47 @@ int main(int argc, char** argv) {
     u64 last = now_ms();
     const u64 diag_t0 = last;
     u64 diag_next = last + 60000;   // periodic block every 60 s
+    // Hitch attribution (docs/perf/HITCHES.md): every presented frame of 50 ms or more is tied to what moved since the
+    // previous frame: render-thread compiles, worker compiles, draws skipped for a compiling twin, texture uploads, pacer
+    // reanchors. Counters only; HITCH lines for the first 30 hitches, totals in the HITCHES line of each diag block.
+    struct HitchTrack {
+        unsigned long long n50 = 0, n100 = 0, by_sync = 0, by_compile = 0, by_upload = 0, by_reanchor = 0, by_none = 0;
+        double max_ms = 0, sum_ms = 0;
+        unsigned long long sync = 0, uber_built = 0, built = 0, skipped = 0, uploads = 0, reanchors = 0;
+        unsigned logged = 0;
+    } hitch;
+    auto hitch_frame = [&](double ms) {
+        const boot::GameFrames::PipeCounters pc = frames.pipe_counters();
+        const boot::GameFrames::TexCounters tc = frames.tex_counters();
+        unsigned long long vb = 0, rean = 0;
+        long long lw = 0, nw = 0, waited = 0;
+        ngb_boot_vblank_clock(&vb, &lw, &nw, &rean, &waited);
+        const unsigned long long d_sync = pc.sync_compiles - hitch.sync, d_comp = (pc.built + pc.uber_built) - (hitch.built + hitch.uber_built),
+                                 d_skip = pc.skipped_draws - hitch.skipped, d_up = tc.misses - hitch.uploads, d_rean = rean - hitch.reanchors;
+        hitch.sync = pc.sync_compiles;
+        hitch.built = pc.built;
+        hitch.uber_built = pc.uber_built;
+        hitch.skipped = pc.skipped_draws;
+        hitch.uploads = tc.misses;
+        hitch.reanchors = rean;
+        if (ms < 50.0) return;
+        ++hitch.n50;
+        if (ms >= 100.0) ++hitch.n100;
+        hitch.max_ms = std::max(hitch.max_ms, ms);
+        hitch.sum_ms += ms;
+        if (d_sync) ++hitch.by_sync;
+        else if (d_comp || d_skip) ++hitch.by_compile;
+        else if (d_up) ++hitch.by_upload;
+        else if (d_rean) ++hitch.by_reanchor;
+        else ++hitch.by_none;
+        if (hitch.logged < 30) {
+            ++hitch.logged;
+            char b[256];
+            std::snprintf(b, sizeof b, "HITCH ms=%.1f sync_compiles=%llu worker_builds=%llu skipped_draws=%llu tex_uploads=%llu reanchors=%llu queue=%llu",
+                          ms, d_sync, d_comp, d_skip, d_up, d_rean, (unsigned long long)pc.queued);
+            diag_note(b);
+        }
+    };
     // One memory/texture-cache/I-O block. Counters only; the same block is written at the periodic tick and at exit.
     auto diag_block = [&](const char* tag) {
         sample_memory();
@@ -924,10 +977,27 @@ int main(int argc, char** argv) {
             d.spec_draws = pc.spec_draws;
             d.uber_draws = pc.uber_draws;
             d.fallback_frames = pc.fallback_frames;
+            d.uber_built = pc.uber_built;
+            d.skipped_draws = pc.skipped_draws;
+            d.sync_compiles = pc.sync_compiles;
+            d.saves = pc.saves;
+            d.compile_ms = pc.compile_ms;
+            d.compile_max_ms = pc.compile_max_ms;
+            d.sync_ms = pc.sync_ms;
+            d.sync_max_ms = pc.sync_max_ms;
             diag_note(platform::format_pipeline_counters(d));
         }
         char io[512] = {};
         diag_note(ngb_boot_io_summary(io, sizeof io) ? std::string("IO ") + io : std::string("IO not counted yet"));
+        {
+            char hb[320];
+            std::snprintf(hb, sizeof hb,
+                          "HITCHES n50=%llu n100=%llu max_ms=%.1f sum_ms=%.1f with_sync_compile=%llu with_worker_compile=%llu with_tex_upload=%llu "
+                          "with_reanchor=%llu unexplained=%llu",
+                          hitch.n50, hitch.n100, hitch.max_ms, hitch.sum_ms, hitch.by_sync, hitch.by_compile, hitch.by_upload,
+                          hitch.by_reanchor, hitch.by_none);
+            diag_note(hb);
+        }
         diag_note(audio.diag_line());
         const std::string f = frame_stats.format();
         diag_note(f.empty() ? std::string("FRAMES none yet") : f.substr(0, f.size() - 1));
@@ -1050,7 +1120,10 @@ int main(int argc, char** argv) {
                 cpu_now[2] = thread_cpu_ns(main_thread);
                 const present::WorkSample ws = work.on_frame(cpu_now, gpu_load.busy(), frame_ms);
                 session.ctl().push_frame_split(frame_ms, ws.cpu_ms, ws.gpu_ms);
-                if (have_game_frame) frame_stats.add(preset_label, pres->mode() == present::OutputMode::Docked, frame_ms);
+                if (have_game_frame) {
+                    frame_stats.add(preset_label, pres->mode() == present::OutputMode::Docked, frame_ms);
+                    hitch_frame(frame_ms);
+                }
             }
         }
 

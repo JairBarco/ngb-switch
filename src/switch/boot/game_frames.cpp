@@ -69,7 +69,7 @@ struct GameFrames::Impl final : pgraph::PgraphTap::Consumer {
     // evictions, textures kept as BC1-3, and the renderer's device memory peak (MEM-7).
     std::function<void()> sample_memory;
     std::atomic<std::uint64_t> tex_bytes{0}, tex_peak{0}, tex_evicted{0}, tex_bc{0}, tex_budget{0}, device_peak{0}, tex_hits{0}, tex_uploads{0};
-    std::atomic<std::uint64_t> pc_recipes{0}, pc_skipped{0}, pc_prewarmed{0}, pc_ondemand{0}, pc_built{0}, pc_spec{0}, pc_uber{0}, pc_fallback{0}, pc_prewarm_us{0}, pc_queue{0};
+    std::atomic<std::uint64_t> pc_recipes{0}, pc_skipped{0}, pc_prewarmed{0}, pc_ondemand{0}, pc_built{0}, pc_spec{0}, pc_uber{0}, pc_fallback{0}, pc_prewarm_us{0}, pc_queue{0}, pc_uber_built{0}, pc_skipdraw{0}, pc_sync{0}, pc_saves{0}, pc_compile_us{0}, pc_compile_max_us{0}, pc_sync_us{0}, pc_sync_max_us{0};
     std::atomic<bool> pc_valid{false};
 
     gfx::NvQuality quality_pending;   // under slot_mu
@@ -199,6 +199,7 @@ bool GameFrames::start_vulkan(const pgraph::VkShared* dev, const Options& o, std
     }
     {   // Specialised combiner pipelines and their cache on the SD card (ADR 0028): runtime files, never shipped.
         static gfx::PosixFileSystem cache_fs;   // stateless; outlives the renderer
+        vk->set_async_uber(true);   // no pipeline is ever built on the render thread (docs/perf/HITCHES.md)
         vk->open_pipeline_cache(cache_fs, gfx::join_path(gfx::kSdCacheRoot, "pipelines"));
     }
     if (o.target_budget) vk->set_target_budget(o.target_budget);   // memory budget plan (ADR 0030 item n)
@@ -229,6 +230,14 @@ bool GameFrames::start_vulkan(const pgraph::VkShared* dev, const Options& o, std
             im->pc_uber.store(ps.uber_draws, std::memory_order_relaxed);
             im->pc_fallback.store(ps.fallback_frames, std::memory_order_relaxed);
             im->pc_prewarm_us.store(static_cast<std::uint64_t>(ps.prewarm_ms * 1000.0), std::memory_order_relaxed);
+            im->pc_uber_built.store(ps.uber_built, std::memory_order_relaxed);
+            im->pc_skipdraw.store(ps.skipped_draws, std::memory_order_relaxed);
+            im->pc_sync.store(ps.sync_compiles, std::memory_order_relaxed);
+            im->pc_saves.store(ps.saves, std::memory_order_relaxed);
+            im->pc_compile_us.store(static_cast<std::uint64_t>((ps.spec_compile_ms + ps.uber_compile_ms) * 1000.0), std::memory_order_relaxed);
+            im->pc_compile_max_us.store(static_cast<std::uint64_t>(ps.spec_compile_max_ms * 1000.0), std::memory_order_relaxed);
+            im->pc_sync_us.store(static_cast<std::uint64_t>(ps.sync_compile_ms * 1000.0), std::memory_order_relaxed);
+            im->pc_sync_max_us.store(static_cast<std::uint64_t>(ps.sync_compile_max_ms * 1000.0), std::memory_order_relaxed);
             const std::uint64_t done = ps.spec_built + ps.spec_failed;
             im->pc_queue.store(ps.spec_requested > done ? ps.spec_requested - done : 0, std::memory_order_relaxed);
             im->pc_valid.store(true, std::memory_order_relaxed);
@@ -390,6 +399,14 @@ GameFrames::PipeCounters GameFrames::pipe_counters() const {
     c.uber_draws = ld(impl_->pc_uber);
     c.fallback_frames = ld(impl_->pc_fallback);
     c.queued = ld(impl_->pc_queue);
+    c.uber_built = ld(impl_->pc_uber_built);
+    c.skipped_draws = ld(impl_->pc_skipdraw);
+    c.sync_compiles = ld(impl_->pc_sync);
+    c.saves = ld(impl_->pc_saves);
+    c.compile_ms = static_cast<double>(ld(impl_->pc_compile_us)) / 1000.0;
+    c.compile_max_ms = static_cast<double>(ld(impl_->pc_compile_max_us)) / 1000.0;
+    c.sync_ms = static_cast<double>(ld(impl_->pc_sync_us)) / 1000.0;
+    c.sync_max_ms = static_cast<double>(ld(impl_->pc_sync_max_us)) / 1000.0;
     c.prewarm_ms = static_cast<double>(ld(impl_->pc_prewarm_us)) / 1000.0;
     return c;
 }

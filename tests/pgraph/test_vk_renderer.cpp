@@ -288,6 +288,27 @@ int main() {
             if (!dok) ++failed;
         }
     }
+    {   // Async uber: nothing is built on the render thread; a draw waits for its twin, then renders as the golden.
+        ngb::pgraph::VkNvRenderer au;
+        bool aok = au.open(gipa);
+        if (aok) {
+            au.set_async_uber(true);
+            Image i0, i1, g;
+            ngbt_nv::Stream s0 = ngbt_nv::scene_ff_light();
+            aok = ngbt_nv::run(s0, au, &i0);
+            const auto st0 = au.pipeline_stats();
+            au.wait_pipelines();
+            ngbt_nv::Stream s1 = ngbt_nv::scene_ff_light();
+            aok = aok && ngbt_nv::run(s1, au, &i1) && read_scene_golden(s1.name, &g) &&
+                  compare_images(i1, g, nullptr, 2).over_tolerance == 0;
+            aok = aok && st0.sync_compiles == 0 && au.pipeline_stats().sync_compiles == 0 && st0.skipped_draws > 0 &&
+                  au.pipeline_stats().uber_built > 0;
+            std::printf("  async uber (skipped %llu, sync compiles %llu, uber built %llu): %s\n",
+                        (unsigned long long)st0.skipped_draws, (unsigned long long)au.pipeline_stats().sync_compiles,
+                        (unsigned long long)au.pipeline_stats().uber_built, aok ? "ok" : "FAIL");
+        }
+        if (!aok) ++failed;
+    }
     vk.set_spec_pipelines(ngb::pgraph::SpecPipelines::Async);
     // Readback-free present (slice 2d): snapshots of the presented surface, read back only here to check them.
     for (ngbt_nv::Stream s : {ngbt_nv::scene_depth_stencil(), ngbt_nv::scene_mip_yuv()}) {

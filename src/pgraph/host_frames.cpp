@@ -192,6 +192,9 @@ std::unique_ptr<HostFrames> HostFrames::start(const Options& o, std::string* err
     if (const char* m = std::getenv("NGB_PGRAPH_SPEC"))
         impl->vk.set_spec_pipelines(!std::strcmp(m, "off") ? SpecPipelines::Off
                                     : !std::strcmp(m, "sync") ? SpecPipelines::Sync : SpecPipelines::Async);
+    // Production default: no pipeline is built on the render thread. NGB_PGRAPH_SYNC_UBER=1 restores the old first-use
+    // compile (A/B for docs/perf/HITCHES.md).
+    impl->vk.set_async_uber(!std::getenv("NGB_PGRAPH_SYNC_UBER"));
     {
         std::string dir;
         if (const char* d = std::getenv("NGB_PGRAPH_CACHE_DIR")) dir = d;

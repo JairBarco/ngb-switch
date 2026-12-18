@@ -114,6 +114,9 @@ public:
         std::uint64_t recipes_loaded = 0, recipes_skipped = 0, prewarmed = 0, ondemand = 0, built = 0, spec_draws = 0,
                       uber_draws = 0, fallback_frames = 0;
         std::uint64_t queued = 0;   // compile queue depth: requested - built - failed (on-demand and prewarm)
+        // Frame-blocking compile accounting (docs/perf/HITCHES.md)
+        std::uint64_t uber_built = 0, skipped_draws = 0, sync_compiles = 0, saves = 0;
+        double compile_ms = 0, compile_max_ms = 0, sync_ms = 0, sync_max_ms = 0;   // worker compile time; render-thread compile time
         double prewarm_ms = 0;
     };
     PipeCounters pipe_counters() const;

@@ -304,6 +304,77 @@ void ZpackVfs::set_pattern(io::PatternList list, const std::string& base) {
     have_pattern_ = pattern_.size() != 0;
 }
 
+void ZpackVfs::set_learn_path(const std::string& path, const std::string& base) {
+    std::lock_guard<std::mutex> g(mu_);
+    learn_path_ = path;
+    if (pattern_base_.empty()) {
+        pattern_base_ = base;
+        while (!pattern_base_.empty() && pattern_base_.back() == '/') pattern_base_.pop_back();
+    }
+    saved_pairs_ = pattern_.size();   // never replace the loaded list with a shorter run
+    learn_last_ = std::chrono::steady_clock::now();
+}
+
+size_t ZpackVfs::recorded_pairs() const {
+    std::lock_guard<std::mutex> g(mu_);
+    return recorded_.size();
+}
+
+void ZpackVfs::learn_tick(bool final) {
+    if (final) {
+        write_learned(false);
+        return;
+    }
+    {
+        std::lock_guard<std::mutex> g(mu_);
+        if (learn_path_.empty() || learn_busy_ || closing_ || !worker_ || recorded_.size() < saved_pairs_ + 64 ||
+            std::chrono::steady_clock::now() - learn_last_ < std::chrono::seconds(20))
+            return;
+        learn_busy_ = true;
+        ++outstanding_;
+    }
+    if (!worker_->post([this](bool cancelled) { write_learned(cancelled); std::lock_guard<std::mutex> g(mu_); --outstanding_; cv_.notify_all(); }, false)) {
+        std::lock_guard<std::mutex> g(mu_);
+        learn_busy_ = false;
+        --outstanding_;
+        cv_.notify_all();
+    }
+}
+
+void ZpackVfs::write_learned(bool cancelled) {
+    std::string text, path;
+    size_t n = 0;
+    {
+        std::lock_guard<std::mutex> g(mu_);
+        if (cancelled || learn_path_.empty() || recorded_.size() <= saved_pairs_) {
+            learn_busy_ = false;
+            return;
+        }
+        path = learn_path_;
+        n = recorded_.size();
+        text = "# ngb io prefetch list v1: game-derived, local only (never commit or share). <path>\t<block>\n";
+        text.reserve(n * 48);
+        for (const auto& p : recorded_) {
+            text += p.first;
+            text += '\t';
+            text += std::to_string(p.second);
+            text += '\n';
+        }
+    }
+    const std::string tmp = path + ".tmp";
+    bool ok = false;
+    if (std::FILE* f = std::fopen(tmp.c_str(), "wb")) {
+        ok = std::fwrite(text.data(), 1, text.size(), f) == text.size();
+        ok = std::fclose(f) == 0 && ok;
+        if (ok) ok = std::rename(tmp.c_str(), path.c_str()) == 0;
+        if (!ok) std::remove(tmp.c_str());
+    }
+    std::lock_guard<std::mutex> g(mu_);
+    if (ok) saved_pairs_ = n;
+    learn_last_ = std::chrono::steady_clock::now();
+    learn_busy_ = false;
+}
+
 void ZpackVfs::flush_diag() {
     std::vector<std::string> m;
     {
@@ -822,6 +893,12 @@ void ZpackVfs::after_read(Fd fd, const std::shared_ptr<Container>& c, uint64_t o
         const uint32_t w = it->second.seq.on_read(off, static_cast<uint32_t>(end - off), c->h.block_size());
         const uint32_t last = static_cast<uint32_t>((end - 1) >> shift);
         for (uint32_t k = 1; k <= w && last + k < count; ++k) queue_block(c, last + k);
+    }
+    if (!learn_path_.empty() && recorded_.size() < 400000 && c->path.size() > pattern_base_.size() + 1 &&
+        c->path.compare(0, pattern_base_.size(), pattern_base_) == 0) {
+        const std::string rel = c->path.substr(pattern_base_.size() + 1);
+        for (uint32_t b = static_cast<uint32_t>(off >> shift), e = static_cast<uint32_t>((end - 1) >> shift); b <= e; ++b)
+            if (rec_seen_.emplace(rel, b).second) recorded_.emplace_back(rel, b);
     }
     if (have_pattern_ && opt_.pattern_lookahead && c->path.size() > pattern_base_.size() + 1 &&
         c->path.compare(0, pattern_base_.size(), pattern_base_) == 0) {

@@ -101,8 +101,16 @@ TEST(hit_rate) {
         pc.spec_draws = 900;
         pc.uber_draws = 12;
         pc.fallback_frames = 3;
+        pc.uber_built = 9;
+        pc.compile_ms = 321.5;
+        pc.compile_max_ms = 40.25;
+        pc.skipped_draws = 7;
+        pc.sync_compiles = 0;
+        pc.saves = 5;
         CHECK(format_pipeline_counters(pc) == "PIPELINES recipes=120 skipped=2 prewarmed=118 prewarm_ms=2345.6 ondemand=4 "
-                                              "built=122 spec_draws=900 uber_draws=12 fallback_frames=3");
+                                              "built=122 spec_draws=900 uber_draws=12 fallback_frames=3 uber_built=9 "
+                                              "compile_ms=321.5 compile_max_ms=40.2 skipped_draws=7 sync_compiles=0 "
+                                              "sync_ms=0.0 sync_max_ms=0.0 cache_saves=5");
     }
 }
 
