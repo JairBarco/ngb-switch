@@ -9,6 +9,7 @@ Version @BUILD_ID@
 Built @CREATED@
 NRO @NRO_BYTES@ bytes, sha256 @NRO_SHA@
 Game files: @GAME_MODE@
+@PROFILE_NOTE@
 
 What is in this folder
 ----------------------
@@ -62,7 +63,20 @@ For the shortcut's icon, copy one of the images in this folder to the SD card if
 Forwarders need Atmosphere with signature patches; installed unsigned titles can be flagged online, so stay offline
 or use emuMMC. Your console, your risk. This package does not include a forwarder.
 
-What to expect at start (0.9.0-rc4)
+What's new in rc5 (since rc4)
+------------------------------
+  - The game now runs at real speed (no more slow motion). New "30 (full speed)" option; the Info page (Minus+R) shows
+    the real game fps and speed %.
+  - Audio fixed: no more constant dropouts.
+  - Fewer stutters (shaders compile in the background), faster texture handling (BC textures on the console), a bigger
+    texture cache, and sharper textures (mip LOD bias).
+  - + no longer quits. To leave, hold + and - for 3 s, or use the menu Exit.
+  - Widescreen works (after a restart of the game).
+  - Volume and camera settings work, and options that did nothing are hidden.
+  - Lifted-code and renderer speed-ups.
+  - The profiler is on in this test build.
+
+What to expect at start (0.9.0-rc5)
 -----------------------------------
 A plain BLACK screen for a few seconds is normal: the game is loading. Do nothing. Then the game's own screens come:
 its notice screens, then the intro movie (about a minute), then the title. All of that comes before the title menu.
@@ -109,6 +123,8 @@ Step 4. Controls and the settings menu
   Also: performance overlay, frame-time graph, HUD on/off, menu text size and contrast, master volume.
   Language: game_language = auto follows the Switch system language (applies after a restart).
   This is a bring-up build: not every graphics option changes the picture yet.
+  Known in this build: shadows are simplified (blobs) as in rc4; real shadows return with GFX-12 (vertex
+  programs on the GPU).
 
 Step 5. Where things are on the card
 ------------------------------------
@@ -119,6 +135,23 @@ Step 5. Where things are on the card
   /switch/ngb-switch/boot-ui.log     start-up milestones (safe to share)
   /switch/ngb-switch/boot-stage.txt  one line: the boot stage reached (safe to share)
   /switch/ngb-switch/boot.log        detailed boot log (names of files only, no game data; it can name game files)
+  /switch/ngb-switch/ngb-env.txt     optional, not shipped: troubleshooting switches, one NGB_...=value per line.
+                                     Only create it when a test step asks for it (TEST-CHECKLIST.txt step 11).
+                                     How to make it: it is a plain text file, nothing else. On a computer, open the SD
+                                     card, go into switch/ngb-switch/, make a new text file with a plain text editor
+                                     (Notepad, TextEdit in plain-text mode, nano), type the line(s) below, one per line,
+                                     save it as exactly  ngb-env.txt  (not .txt.txt), and put the SD card back. Or send it
+                                     with an FTP tool to /switch/ngb-switch/. To go back to normal, delete the file.
+                                     Lines start with NGB_ and look like KEY=VALUE; a line starting with # is a comment.
+                                     Keys you may be asked to use:
+                                       NGB_PUSHER=async    test: read the game's drawing commands on a second core
+                                                           (faster for the game; the game may then draw more shadows)
+                                       NGB_PUSHER=sync     the default; only needed to undo an old file
+                                       NGB_PGRAPH_BC=0     troubleshooting: textures are decoded on the processor instead
+                                                           of the graphics chip (slower, uses more memory); used to check
+                                                           texture problems such as the cave-wall seam
+                                       NGB_PGRAPH_PHASES=0 turns off some timing counters
+                                     The boot log says which keys were applied (never the values).
 
 Step 6. Test it and report problems
 -----------------------------------
@@ -141,4 +174,4 @@ Send these four, all in /switch/ngb-switch/ on the card (counters, timings and f
 Also send: a photo of the screen if something looked wrong, whether you were docked or handheld, which preset, and the NRO
 sha256 above.
 NEVER send saves/ (your save games), game/ (your disc files), the .nro, or this folder.
-These instructions are for 0.9.0-rc4 and later (rc3 showed a splash and a step list from the start; rc2 and earlier had a different boot screen and + worked only after the boot); the rc1 build wrote only boot-ui.log.
+These instructions are for 0.9.0-rc5 and later (rc3 showed a splash and a step list from the start; rc2 and earlier had a different boot screen and + worked only after the boot); the rc1 build wrote only boot-ui.log.

@@ -26,6 +26,7 @@ struct VkDeviceInfo {
     bool synchronization2 = false;
     bool sampler_anisotropy = false;        // VkPhysicalDeviceFeatures::samplerAnisotropy
     float max_sampler_anisotropy = 0.0f;    // VkPhysicalDeviceLimits::maxSamplerAnisotropy
+    bool texture_compression_bc = false;    // VkPhysicalDeviceFeatures::textureCompressionBC (DXT as BC1-3, MEM-7)
 };
 
 enum class CapSource : std::uint8_t { Core, Extension, Missing };

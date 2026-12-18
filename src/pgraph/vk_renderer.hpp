@@ -35,6 +35,7 @@
 #include <string>
 #include <tuple>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace ngb::pgraph {
@@ -213,8 +214,12 @@ public:
         std::uint64_t ring_grows = 0, targets_evicted = 0, target_peak_bytes = 0;
         // Texture cache (MEM-7): peak bytes, evictions, textures uploaded as BC1-3, uploads; device memory of every allocation
         // the renderer made (rings, targets, textures) and its peak; staging rings shrunk back after a burst.
-        std::uint64_t tex_peak_bytes = 0, textures_evicted = 0, tex_bc = 0, tex_uploads = 0, tex_hits = 0;
+        std::uint64_t tex_peak_bytes = 0, textures_evicted = 0, tex_bc = 0, tex_uploads = 0, tex_hits = 0, tex_reuploads = 0;   // reuploads: a texture uploaded again after an eviction
         std::uint64_t device_peak_bytes = 0, staging_shrinks = 0;
+        // Render-thread phase times (ADR 0041, steady clock, cumulative ns; NGB_PGRAPH_PHASES=0 turns the clock reads
+        // off): the whole draw path, and inside it texture lookup and upload, pipeline selection, descriptor sets;
+        // fence waits in flush(); the flip's snapshot. Submits counted alongside.
+        std::uint64_t ns_draw = 0, ns_tex = 0, ns_pipe = 0, ns_desc = 0, ns_fence = 0, ns_snap = 0, submits = 0;
     };
     // Memory (console budget, amendment 10): host-visible ring bytes of both submit contexts, and the bytes of render
     // targets, multisampled targets and zeta buffers.
@@ -236,7 +241,12 @@ public:
     std::uint64_t texture_retired_bytes() const { return graveyard_bytes_; }
     // Device memory the renderer allocated (all heaps) and whether DXT is kept compressed.
     std::uint64_t device_bytes() const { return dev_bytes_; }
-    bool texture_bc() const override { return bc_ok_ && ok_; }
+    bool texture_bc() const override { return bc_ok_ && bc_allowed_ && ok_; }
+    // Decode DXT on the CPU and upload RGBA instead of sampling BC1-3 (the path a device without BC takes; NGB_PGRAPH_NO_BC=1
+    // sets it at open, for A/B runs on the host and the console).
+    void set_bc_allowed(bool on) { bc_allowed_ = on; }
+    // Why DXT is (or is not) sampled as BC1-3: "bc=1" or "bc=0 reason=..." (set by open/open_shared).
+    const std::string& bc_status() const { return bc_status_; }
     const WorkCounters& work() const { return work_; }
 
 private:
@@ -385,7 +395,8 @@ private:
     std::vector<Dead> graveyard_;   // evicted textures waiting for their last batch
     std::uint64_t completed_ = 0;   // every submit up to this count has completed
     std::uint64_t tex_budget_ = 256ull << 20, tex_bytes_ = 0, dev_bytes_ = 0, graveyard_bytes_ = 0;
-    bool bc_ok_ = false, bc_feature_ = false;
+    bool bc_ok_ = false, bc_feature_ = false, bc_allowed_ = true;
+    std::unordered_set<std::uint64_t> evicted_hashes_;   // hashes evicted (bounded), to count re-uploads
     Img* rt_source(const gfx::NvRtSource& rt);
     std::uint64_t rt_samples_ = 0;
     WorkCounters work_;
@@ -434,7 +445,7 @@ private:
 #undef NGB_PG_DECLARE
 
     bool own_ = false, ok_ = false;
-    std::string err_, dev_name_;
+    std::string err_, dev_name_, bc_status_;
     PFN_vkGetInstanceProcAddr gipa_ = nullptr;
     VkInstance inst_ = VK_NULL_HANDLE;
     VkPhysicalDevice phys_ = VK_NULL_HANDLE;
@@ -465,6 +476,11 @@ private:
     VkDeviceSize last_ffoff_ = ~VkDeviceSize(0);   // FF state block last written in the current context's UBO ring
     std::array<std::uint32_t, gfx::kNvFfStateWords> last_ff_{};
     Buffer vtx_, idx_, ubo_, staging_, readback_;
+    // Ring demand (ADR 0041 item 4): the most one submit context needed (bytes used when it overflowed plus the draw
+    // that did not fit). A context that becomes idle (reset_rings) grows to it, so both contexts converge and a frame
+    // fits one context. Before, only the context current right after an overflow grew: with a flush at every flip the
+    // frame kept starting in the small one and split every frame (1 ring flush and an extra fence wait per flip).
+    VkDeviceSize vtx_want_ = 0, idx_want_ = 0, ubo_want_ = 0;
     struct DescKey {
         VkImageView view[4] = {};
         VkSampler smp[4] = {};
@@ -487,6 +503,11 @@ private:
     using DescCache = std::unordered_map<DescKey, VkDescriptorSet, DescKeyHash>;
     DescCache dcache_;   // sets of the current context's pool (cleared with it)
     std::vector<std::uint32_t> words_, last_words_;
+    // ADR 0041: the packed combiner words of the last combiner generation and fog colour (pack_uber_state skipped
+    // while they match). NGB_PGRAPH_KELVIN_DIRTY=0 makes Kelvin send generation 0, which never matches.
+    std::vector<std::uint32_t> packed_words_;
+    std::uint64_t packed_gen_ = 0;
+    gfx::Vec4 packed_fog_;
     static constexpr VkDeviceSize kNoOffset = ~VkDeviceSize(0);
     VkDeviceSize last_uoff_ = kNoOffset;
     // What the current command buffer / pass has bound (skips redundant binds).

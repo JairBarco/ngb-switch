@@ -56,6 +56,15 @@ TEST(game_rate_decides_the_verdict_not_the_presenter) {
     h.draw(dl, 1280, 720, Lang::En, false, b);
     CHECK(dl.text_pool.find("game 24.0 fps  41.7 ms") != std::string::npos);
     CHECK(dl.text_pool.find("display 16.7 ms  59.9 fps") != std::string::npos);
+    // Game speed (ADR 0040): on the game line, and under 95 % it is Over even at the profile's rate.
+    h.set_game_fps(30.0);
+    h.set_game_speed(0.52);
+    CHECK(h.verdict(frame_budget_ms(false)) == HudVerdict::Over);
+    h.set_game_speed(1.0);
+    CHECK(h.verdict(frame_budget_ms(false)) == HudVerdict::Ok);
+    DrawList d2;
+    h.draw(d2, 1280, 720, Lang::En, false, b);
+    CHECK(d2.text_pool.find("game 30.0 fps  100% speed") != std::string::npos);
 }
 
 TEST(statistics_over_a_synthetic_sequence) {

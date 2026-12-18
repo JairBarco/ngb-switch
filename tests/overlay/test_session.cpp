@@ -72,7 +72,7 @@ struct Rig {
         c.settings_path = path;
         c.mode = mode;
         c.pause = &pause;
-        c.caps.inert_options_live = c.caps.shadows_live = true;   // the scripted edits go through rows that are greyed in the console build
+        c.caps.show_unwired_options = c.caps.shadows_live = true;   // the scripted edits go through rows that are greyed in the console build
         s = std::make_unique<ngb::overlay::Session>(c);
         s->on_apply = [this](const Settings&, const st::ResolvedGraphics&) { ++applies; };
         s->on_saved = [this](const std::string&) { ++saves; };
@@ -448,7 +448,7 @@ TEST(script_opens_edits_saves_and_the_file_reloads) {
     CHECK(r.pause.requests == (std::vector<bool>{true, false}));
     // What was edited is what was saved.
     const std::string text = slurp(r.path);
-    CHECK(text.find("config_version = 10") != std::string::npos);
+    CHECK(text.find("config_version = 11") != std::string::npos);
     st::LoadResult lr = st::load_from_file(r.path);
     CHECK(lr.diag.ok() && lr.diag.warnings.empty());
     CHECK(lr.settings.docked.anisotropic == 8 && lr.settings.docked.shadow_quality == st::ShadowQuality::Low);

@@ -154,9 +154,9 @@ scale and internal resolution (the size the game draws at, for example 1080x720 
 1920x1080 docked), where the picture sits (full 16:9 or a 4:3 box with black bars), frame-rate lock, preset, anti-aliasing,
 anisotropy, then the live numbers: game fps (how often the game finishes a frame), game speed, presenter fps, CPU and GPU ms, and
 the CPU / GPU / EMC clocks read back from the console. The game is paused while the menu is open, so the live numbers are the last
-ones measured while it ran. Widescreen is read when the game starts: change it, save, and restart. Options that do nothing yet in this
-build (V-Sync, Shadows, Bloom, Post-processing, Lower detail, HUD, Camera sensitivity, Invert Y, Master volume) are listed in
-[SETTINGS.md section 11](architecture/SETTINGS.md).
+ones measured while it ran. Widescreen is read when the game starts: change it, save, and restart. Every option in the menu does something: master volume scales the sound live, camera sensitivity and Invert Y change the right stick (the
+camera) before the game sees it. V-Sync, Shadows, Bloom, Post-processing, Lower detail and the game's HUD switch are not in the menu because this
+build cannot honour them; their keys stay in `settings.toml` so older files still load ([SETTINGS.md section 11](architecture/SETTINGS.md)).
 
 ## The start-up screen
 

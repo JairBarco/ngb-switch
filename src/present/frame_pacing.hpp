@@ -36,8 +36,8 @@ struct PacingPlan {
     int target_fps = 60;
     int swap_interval = 1;        // display vblanks each presented frame is held for
     int guest_hz = 60;            // the guest's vblank: always 60, a 30 lock never slows guest time
-    bool two_tick_requested = false;   // fps_mode "30_2tick": this build cannot force the game's 2-tick mode, so it
-                                       // runs as the 30 lock (present every second guest frame) and says so
+    bool two_tick_requested = false;   // fps_mode "30_2tick": the 30 lock plus the title's own 2-tick mode, forced by
+                                       // the game-speed controller (ADR 0040): 30 fps at full game speed
     const char* label = "60";     // for the milestone log
 };
 PacingPlan plan_pacing(settings::FpsMode m);

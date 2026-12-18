@@ -478,6 +478,10 @@ void test_idct_case(int kind) {
     ngb_mv_idct(in, out_b, tmp_b, k);
     CHECK(std::memcmp(tmp_a, tmp_b, sizeof tmp_a) == 0 || kind == 4, "idct kind %d: pass 1 differs", kind);
     CHECK(std::memcmp(out_a, out_b, sizeof out_a) == 0 || kind == 4, "idct kind %d: output differs", kind);
+    // Without the scratch.
+    int16_t out_c[64];
+    ngb_mv_idct(in, out_c, nullptr, k);
+    CHECK(std::memcmp(out_b, out_c, sizeof out_b) == 0, "idct kind %d: output without scratch differs", kind);
 }
 
 void test_idct() {

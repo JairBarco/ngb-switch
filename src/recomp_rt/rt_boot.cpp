@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <thread>
 #include <cstdio>
 #include <ctime>
 #if defined(__APPLE__)
@@ -18,6 +19,7 @@
 #include <fstream>
 #include <iterator>
 #include <memory>
+#include <thread>
 
 #include "exports.hpp"
 #include "guest_space.hpp"
@@ -48,6 +50,9 @@ extern "C" const char ngb_zpack_reader_marker[] = "NGB-ZPACK-READER v2";
 #endif
 
 extern "C" volatile uint64_t g_icall_count;  // rt_runtime.cpp: indirect calls made by lifted code
+
+// ADR 0041: why the watchdog switched the pusher back to sync (a string literal), nullptr while it has not.
+static std::atomic<const char*> g_pusher_fallback_reason{nullptr};
 
 namespace ngb::boot {
 
@@ -96,6 +101,14 @@ struct Runtime {
     uint64_t tl_words = 0;
     std::function<std::string()> window_probe;
     std::function<void(int64_t)> vblank_probe;  // BootOptions::vblank_probe
+    std::unique_ptr<rt::GameSpeed> game_speed;  // ADR 0040 (null when off)
+    int64_t throttle_flip_ns = 0;               // BootOptions::throttle_flip_ns (harness A/B)
+    uint64_t throttle_flips = 0;
+    int64_t gs_wall0 = -1;                      // wall clock at the controller's first vblank
+    int64_t gs_last_log = 0;
+    std::atomic<uint64_t> gs_frames{0}, gs_ticks{0};
+    std::atomic<uint32_t> gs_ticks_now{1};
+    std::atomic<int> gs_mode_req{-1};           // set_game_speed_mode(), applied at the next vblank
 };
 
 Runtime* g = nullptr;  // one boot per process
@@ -393,6 +406,22 @@ int run(const BootOptions& opt, BootReport& rep) {
     rt->window_timeline = opt.perf_window_ns >= 0;
     rt->window_probe = opt.window_probe;
     rt->vblank_probe = opt.vblank_probe;
+    if (opt.game_speed.mode != rt::GameSpeedMode::Off) {
+        // ADR 0040: the title's variables by their annotation-set names (data.json); the controller stays off without them.
+        rt::GameSpeedConfig gc = opt.game_speed;
+        if (!gc.addresses_known()) {
+            ngb_rt_data_va("game_ticks_next_frame", &gc.ticks_addr);
+            ngb_rt_data_va("game_ticks_this_frame", &gc.ran_addr);
+            ngb_rt_data_va("game_present_request", &gc.present_addr);
+        }
+        if (gc.addresses_known()) {
+            rt->game_speed.reset(new rt::GameSpeed(gc));
+            rt->log("[boot] game speed (ADR 0040): controller on");
+        } else {
+            rt->log("[boot] game speed (ADR 0040): off, the annotation set does not name the title's tick variables");
+        }
+    }
+    rt->throttle_flip_ns = opt.throttle_flip_ns;
     ngb_rt_log_sink = [](const char* l) { g->log(l); };
     auto progress = [&opt](const char* stage, const std::string& d) {
         if (opt.progress) opt.progress(stage, d.c_str());
@@ -646,6 +675,47 @@ int run(const BootOptions& opt, BootReport& rep) {
         g->devices.apu.frame();
         const int64_t now = g->sched->now_ns();
         if (g->vblank_probe) g->vblank_probe(now);
+        if (g->throttle_flip_ns > 0) {
+            // Harness A/B (ADR 0040): every guest flip costs this much more wall time on the guest thread.
+            const uint64_t f = g->devices.nv2a.stats().flips;
+            if (f > g->throttle_flips) {
+                std::this_thread::sleep_for(std::chrono::nanoseconds(g->throttle_flip_ns * int64_t(f - g->throttle_flips)));
+                g->throttle_flips = f;
+            }
+        }
+        if (g->game_speed) {
+            // ADR 0040: between the title's frames (the guest thread is in the vblank's dispatch), before its next frame
+            // reads its tick count. The wall clock and the anchor's slack come from the real-time vblank (glue/vblank).
+            const glue::VblankClock vc = glue::vblank_clock();
+            const int64_t wall = vc.last_wall_ns >= 0 ? vc.last_wall_ns
+                                                      : std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                                            std::chrono::steady_clock::now().time_since_epoch()).count();
+            if (g->gs_wall0 < 0) g->gs_wall0 = wall;
+            kshim::GuestMemory* m = &g->kernel->mem;
+            auto wr32 = [](void* u, uint32_t va, uint32_t v) {
+                auto* mm = static_cast<kshim::GuestMemory*>(u);
+                if (mm->valid(va, 4)) mm->wr32(va, v);
+            };
+            const int req = g->gs_mode_req.exchange(-1, std::memory_order_acq_rel);
+            if (req >= 0) g->game_speed->set_mode(static_cast<rt::GameSpeedMode>(req), wr32, m);
+            g->game_speed->on_vblank(
+                g->devices.nv2a.stats().flips, wall, vc.waited_ns,
+                [](void* u, uint32_t va) { auto* mm = static_cast<kshim::GuestMemory*>(u); return mm->valid(va, 4) ? mm->rd32(va) : 0u; },
+                wr32, m);
+            const rt::GameSpeedStats& gst = g->game_speed->stats();
+            g->gs_frames.store(gst.frames, std::memory_order_relaxed);
+            g->gs_ticks.store(gst.ticks, std::memory_order_relaxed);
+            g->gs_ticks_now.store(gst.ticks_now, std::memory_order_relaxed);
+            if (wall - g->gs_last_log >= 10'000'000'000ll) {
+                // One line per 10 s of wall time (boot.log / harness log): guest seconds, frames, ticks, ticks per frame.
+                g->gs_last_log = wall;
+                char b[160];
+                std::snprintf(b, sizeof b, "[speed] wall_s=%.1f guest_s=%.1f frames=%llu ticks=%llu ticks_now=%u last_ran=%u title_req=%u debt=%.2f",
+                              (wall - g->gs_wall0) / 1e9, now / 1e9, (unsigned long long)gst.frames,
+                              (unsigned long long)gst.ticks, gst.ticks_now, gst.last_ran, gst.title_req, gst.debt);
+                g->log(b);
+            }
+        }
         int64_t frames = (now - g->usb_last_ns) / 1000000;
         if (frames <= 0) return;
         g->usb_last_ns += frames * 1000000;
@@ -758,10 +828,37 @@ int run(const BootOptions& opt, BootReport& rep) {
         pusher.on_irq_changed = [](void* s) { static_cast<sched::Scheduler*>(s)->wake_idle(); };
         pusher.irq_user = rt->sched.get();
         if (dev::MethodTap* t = dev::method_tap()) t->set_deferred_flip(true);
+        g_pusher_fallback_reason.store(nullptr, std::memory_order_release);
         rt->devices.nv2a.set_pusher(pusher);
         rt->log("[boot] NV2A pusher: async (ADR 0033), chunk " + std::to_string(pusher.chunk_words) + " words");
     }
+    // ADR 0041 watchdog: an async pusher that parks on a runaway or makes no progress with work pending for
+    // NGB_PUSHER_WATCHDOG_MS (default 3000, 0 = off) falls back to the synchronous parse for the rest of the run.
+    std::atomic<bool> watch_stop{false};
+    std::thread watchdog;
+    if (pusher.mode == dev::PusherMode::Async) {
+        const char* wenv = std::getenv("NGB_PUSHER_WATCHDOG_MS");
+        const int64_t stall_ms = wenv && *wenv ? std::strtoll(wenv, nullptr, 10) : 3000;
+        if (stall_ms > 0) {
+            watchdog = std::thread([rt, stall_ms, &watch_stop] {
+                while (!watch_stop.load(std::memory_order_acquire)) {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+                    if (const char* why = rt->devices.nv2a.watchdog_reason(stall_ms)) {
+                        char line[160];
+                        std::snprintf(line, sizeof line, "[boot] PUSHER_FALLBACK reason=%s ms_since_progress=%lld: sync parse from here on",
+                                      why, (long long)rt->devices.nv2a.ms_since_progress());
+                        g_pusher_fallback_reason.store(why, std::memory_order_release);
+                        rt->devices.nv2a.fallback_to_sync();
+                        rt->log(line);
+                        return;
+                    }
+                }
+            });
+        }
+    }
     const sched::RunResult rr = rt->sched->run();
+    watch_stop.store(true, std::memory_order_release);
+    if (watchdog.joinable()) watchdog.join();
     // ADR 0033 section 8 order: the scheduler run has returned; stop the vblank, then join the pusher (it writes guest
     // RAM and calls the tap and the sinks), before the report reads the pusher-written counters. The tap and renderer
     // belong to the caller and stop after this function returns.
@@ -786,6 +883,23 @@ int run(const BootOptions& opt, BootReport& rep) {
         if (!rep.nv2a.empty() && rep.nv2a.back() == '\n') rep.nv2a.pop_back();
         rep.nv2a += " device_waits=" + std::to_string(ss.device_waits) +
                     " device_wait_timeouts=" + std::to_string(ss.device_wait_timeouts) + "\n";
+    }
+    if (rt->game_speed) {
+        const rt::GameSpeedStats& gst = rt->game_speed->stats();
+        const glue::VblankClock vc = glue::vblank_clock();
+        const double secs = (vc.last_wall_ns >= 0 && rt->gs_wall0 >= 0) ? (vc.last_wall_ns - rt->gs_wall0) / 1e9 : 0;
+        static const char* kModes[] = {"off", "measure", "auto", "lock30"};
+        char b[320];
+        std::snprintf(b, sizeof b,
+                      "mode=%s frames=%llu ticks=%llu wall_s=%.1f fps=%.2f speed=%.3f writes=%llu title_requests=%llu "
+                      "by_ticks=%llu,%llu,%llu,%llu,%llu ticks_now=%u",
+                      kModes[static_cast<int>(opt.game_speed.mode)], (unsigned long long)gst.frames, (unsigned long long)gst.ticks,
+                      secs, secs > 0 ? gst.frames / secs : 0.0, secs > 0 ? gst.ticks / (60.0 * secs) : 0.0,
+                      (unsigned long long)gst.writes, (unsigned long long)gst.title_requests,
+                      (unsigned long long)gst.frames_by_ticks[0], (unsigned long long)gst.frames_by_ticks[1],
+                      (unsigned long long)gst.frames_by_ticks[2], (unsigned long long)gst.frames_by_ticks[3],
+                      (unsigned long long)gst.frames_by_ticks[4], gst.ticks_now);
+        rep.game_speed = b;
     }
     rep.mmio_faults = rt->fault_log.total();
     rep.mmio_direct = ngb_rt_mmio_direct;
@@ -831,6 +945,21 @@ static std::string nv2a_summary(const dev::Nv2a& n, const dev::MethodRecorder& m
     return line;
 }
 
+std::string pusher_live_summary() {
+    if (!g) return std::string();
+    const dev::Nv2a& n = g->devices.nv2a;
+    const dev::SpinLockStats l = n.lock_stats();
+    const char* why = g_pusher_fallback_reason.load(std::memory_order_acquire);
+    char b[320];
+    std::snprintf(b, sizeof b,
+                  "mode=%s fallbacks=%llu fallback_reason=%s runaways=%llu ms_since_progress=%lld lock_contended=%llu "
+                  "lock_sleeps=%llu lock_wait_ms=%.1f lock_max_us=%.1f",
+                  n.async_mode() ? "async" : "sync", (unsigned long long)n.fallbacks(), why ? why : "none",
+                  (unsigned long long)n.stats().runaways, (long long)(n.async_mode() ? n.ms_since_progress() : 0),
+                  (unsigned long long)l.contended, (unsigned long long)l.sleeps, l.wait_ns / 1e6, l.max_wait_ns / 1e3);
+    return b;
+}
+
 LiveCounters live_counters() {
     LiveCounters c;
     if (!g || !g->sched || !g->adapter) return c;
@@ -853,6 +982,17 @@ LiveCounters live_counters() {
 }
 
 int64_t guest_ms() { return g && g->sched ? g->sched->now_ns() / 1000000 : 0; }
+
+void set_game_speed_mode(rt::GameSpeedMode m) {
+    if (g) g->gs_mode_req.store(static_cast<int>(m), std::memory_order_release);
+}
+
+void game_speed_counters(uint64_t* frames, uint64_t* ticks, uint32_t* ticks_now) {
+    const bool on = g && g->game_speed;
+    if (frames) *frames = on ? g->gs_frames.load(std::memory_order_relaxed) : 0;
+    if (ticks) *ticks = on ? g->gs_ticks.load(std::memory_order_relaxed) : 0;
+    if (ticks_now) *ticks_now = on ? g->gs_ticks_now.load(std::memory_order_relaxed) : 1;
+}
 
 void nv2a_progress(uint64_t* flips, uint64_t* vblanks) {
     const dev::Nv2aStats n = g ? g->devices.nv2a.stats() : dev::Nv2aStats{};
@@ -1027,6 +1167,7 @@ std::string format_report(const BootReport& r) {
     if (!r.nv2a.empty()) s += "\n" + r.nv2a.substr(0, r.nv2a.size() - 1);
     if (!r.usb.empty()) s += "\n" + r.usb;
     if (!r.perf.empty()) s += "\n" + r.perf;
+    if (!r.game_speed.empty()) s += "\ngame_speed: " + r.game_speed;
     if (!r.window_start.empty()) s += "\nwindow_start: " + r.window_start + "\nwindow_end: " + r.window_end;
     s += "\nexports reached:";
     for (const auto& n : r.exports_reached) s += " " + n;

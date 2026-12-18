@@ -282,6 +282,11 @@ def parse_report(text):
         elif line.startswith("mem_host:"):
             d = kv(line)
             r["footprint_peak_mib"] = float(d.get("footprint_peak_mib", 0))
+        elif line.startswith("game_speed:"):
+            # ADR 0040: logic ticks per wall second / 60 over the run (1.0 = real time)
+            d = kv(line)
+            r["game_speed"] = float(d.get("speed", 0) or 0)
+            r["game_speed_mode"] = d.get("mode", "?")
         elif line.startswith("audio:"):
             d = kv(line)
             r["audio_dropped"] = int(d.get("dropped", 0))
@@ -289,6 +294,7 @@ def parse_report(text):
     return r
 
 
+REFDIFF_FLAG = 8.0
 VK_ERR = re.compile(r"VUID-|Validation Error|VK_ERROR_|VK_ERROR|device lost|DEVICE_LOST", re.I)
 
 
@@ -324,7 +330,15 @@ def run_group(opts, route, scenes, rng_seed, gdir, base_root, budget_left_s):
            "--frame-log", flog, "--frame-log-from-ms", str(int(lo * 1000)),
            "--mem-sample-ms", "1000", "--audio-timeline", os.path.join(gdir, "audio.csv"),
            "--wall-limit-s", str(wall), "--crash-handler"]
+    # Scene-specific harness options (e.g. the ADR 0040 game-speed scene: real-time vblank, a per-flip throttle standing
+    # in for the console's frame cost, the controller on). Scenes with options run in their own group.
+    cmd += list(scenes[0].get("harness_args", []))
     env = dict(os.environ)
+    # GPU-versus-CPU-reference image diff (host_frames.cpp, local only): flip windows of the scenes that ask for it.
+    wins = [s["refdiff_flips"] for s in scenes if s.get("refdiff_flips")]
+    if wins:
+        env["NGB_PGRAPH_REF_DIFF"] = ",".join(wins)
+        env["NGB_PGRAPH_REF_EVERY"] = "3"
     if vk_layer_available():
         env["VK_LOADER_LAYERS_ENABLE"] = "*validation*"
     t0 = time.time()
@@ -362,6 +376,14 @@ def judge(opts, g, scene, gdir, sdir):
     verr = [l for l in g["stderr"].splitlines() if VK_ERR.search(l)]
     if verr:
         (fails if g["validation"] else flags).append("vk-errors=%d" % len(verr))
+    # Reference diff lines: "[refdiff] flip=N ... mean=X". A mean above REFDIFF_FLAG (8 of 255 per channel) is flagged for a
+    # look at the diff images in the frame directory (never a failure: edges at scale 1.5, a fade over a state-only start).
+    if scene.get("refdiff_flips"):
+        means = [float(m) for m in re.findall(r"\[refdiff\] flip=\d+ .*? mean=([0-9.]+)", g["stderr"])]
+        if not means:
+            flags.append("refdiff-no-samples")
+        elif max(means) > REFDIFF_FLAG:
+            flags.append("refdiff-mean=%.1f(n=%d)" % (max(means), len(means)))
     if not g["validation"]:
         flags.append("no-vk-validation-layer")
     # frame sanity on up to 12 frames spread over this scene's window
@@ -413,6 +435,12 @@ def judge(opts, g, scene, gdir, sdir):
         fails.append("mem>%d MiB" % opts.mem_budget)
     elif mem is not None and mem > 0.9 * opts.mem_budget:
         flags.append("mem>90%")
+    if scene.get("min_game_speed") is not None:
+        sp = rep.get("game_speed")
+        if sp is None:
+            fails.append("no game_speed line")
+        elif sp < scene["min_game_speed"]:
+            fails.append("game-speed=%.0f%%<%.0f%%" % (sp * 100, scene["min_game_speed"] * 100))
     if rep.get("audio_dropped"):
         flags.append("audio-dropped=%d" % rep["audio_dropped"])
     if rep.get("audio_max_block_ms", 0) * opts.scale > 5.0:
@@ -528,11 +556,11 @@ def main(argv):
     started = time.time()
     groups = {}
     for s in picked:
-        groups.setdefault(s["route"], []).append(s)
+        groups.setdefault((s["route"], " ".join(s.get("harness_args", []))), []).append(s)
     rows, notes = [], ["harness: `%s`, root: `%s`" % (os.path.basename(os.path.dirname(binary)), os.path.basename(os.path.dirname(base)))]
     if not vk_layer_available():
         notes.append("Vulkan validation layer not installed: VK errors are counted from stderr only, not validated.")
-    for gi, (route, scenes) in enumerate(sorted(groups.items())):
+    for gi, ((route, _args), scenes) in enumerate(sorted(groups.items())):
         left = budget_min * 60 - (time.time() - started)
         if rows and left < 60:
             notes.append("budget exhausted: skipped %s" % ", ".join(s["id"] for s in scenes))

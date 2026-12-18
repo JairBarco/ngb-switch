@@ -94,6 +94,7 @@ namespace ngb::overlay {
     X(HudAvg, "avg", "prom") \
     X(HudGame, "game", "juego") \
     X(HudDisplay, "display", "pantalla") \
+    X(HudSpeed, "speed", "velocidad") \
     X(HudBudget, "budget", "límite") \
     X(HudOver, "! OVER BUDGET", "! SOBRE EL LÍMITE") \
     X(HudSpikes, "! SPIKES", "! PICOS") \

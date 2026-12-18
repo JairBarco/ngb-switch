@@ -80,6 +80,35 @@ TEST(stick_deadzone_rescale_and_full_travel) {
     CHECK(std::abs(o.x - 16383) <= 4);
 }
 
+// rc5: camera sensitivity and invert Y are an input-layer transform on the right stick only, applied live (a new InputConfig).
+TEST(camera_sensitivity_and_invert_y_change_the_right_stick_only) {
+    ngb::settings::Settings st;
+    SwitchPadState s;
+    s.lx = 20000; s.ly = 20000; s.rx = 10000; s.ry = 12000;   // an off-axis half deflection on both sticks
+    InputConfig base = input_config_from(st.input);
+    const XboxPad p0 = map_pad(s, base);
+    st.input.camera_sensitivity = 200;
+    const XboxPad hi = map_pad(s, input_config_from(st.input));
+    CHECK(std::hypot(hi.rx, hi.ry) > 1.5 * std::hypot(p0.rx, p0.ry));         // faster camera
+    CHECK(hi.rx * p0.ry == p0.rx * hi.ry || std::abs(hi.rx * double(p0.ry) - p0.rx * double(hi.ry)) < 2e5);   // same direction
+    CHECK(hi.lx == p0.lx && hi.ly == p0.ly);                                    // the left stick is not the camera
+    st.input.camera_sensitivity = 25;
+    const XboxPad lo = map_pad(s, input_config_from(st.input));
+    CHECK(std::hypot(lo.rx, lo.ry) < 0.3 * std::hypot(p0.rx, p0.ry));          // slower
+    st.input.camera_sensitivity = 100;
+    st.input.invert_camera_y = true;
+    const XboxPad inv = map_pad(s, input_config_from(st.input));
+    CHECK(inv.rx == p0.rx && inv.ry == -p0.ry && inv.lx == p0.lx && inv.ly == p0.ly);
+    // full deflection stays at full travel at any sensitivity, in every direction
+    s.rx = 32767; s.ry = 32767;
+    st.input.camera_sensitivity = 200;
+    st.input.invert_camera_y = false;
+    const XboxPad full = map_pad(s, input_config_from(st.input));
+    CHECK(std::hypot(full.rx, full.ry) <= 32768.0 && full.rx > 0 && full.ry > 0);
+    // 100 percent and not inverted is the old behaviour bit for bit
+    CHECK(map_pad(s, base).rx == map_pad(s, input_config_from(ngb::settings::Settings().input)).rx);
+}
+
 TEST(stick_is_radial_and_clamped) {
     StickCurve c;
     c.deadzone = 0.0;

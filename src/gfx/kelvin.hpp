@@ -47,6 +47,7 @@ struct KelvinStats {
     std::uint64_t texture_failures = 0;         // unsupported format or unmapped data
     std::uint64_t window_clip_splits = 0;       // extra per-rectangle draws issued for multi-rectangle or exclusive window clips
     std::uint64_t unsupported_features = 0;     // FF lighting/texgen, texture modes, invalid combiner settings
+    std::uint64_t tex_cpu_dxt = 0;              // DXT textures decoded to RGBA on the CPU (the renderer has no BC): 4-8x the bytes
     // Render-thread time (steady clock): vertex fetch + CPU transform, draw-state build (textures, combiners), and
     // the renderer's draw call. Measures whether moving vertex programs to the GPU pays (slice 2 item 7).
     std::uint64_t transform_ns = 0, state_ns = 0, renderer_ns = 0;
@@ -101,11 +102,28 @@ public:
     const std::unordered_map<const char*, std::uint64_t>& features() const { return features_; }
     NvSurface surface() const;
     const VpStats& vp_stats() const { return vps_; }
+    // Compact census of what the title asked for and we do not model (diag UNSUPPORTED line): "fmt:2e*120 mode:2*30", empty
+    // when nothing. Texture formats we cannot decode, texture shader modes other than none/project2d/passthru.
+    std::string unsupported_census() const {
+        std::string o;
+        char b[40];
+        for (std::size_t i = 0; i < unknown_tex_fmt_.size(); ++i)
+            if (unknown_tex_fmt_[i]) { std::snprintf(b, sizeof b, "%sfmt:%02zx*%llu", o.empty() ? "" : " ", i, (unsigned long long)unknown_tex_fmt_[i]); o += b; }
+        for (std::size_t i = 0; i < unsupported_shader_mode_.size(); ++i)
+            if (unsupported_shader_mode_[i]) { std::snprintf(b, sizeof b, "%smode:%zu*%llu", o.empty() ? "" : " ", i, (unsigned long long)unsupported_shader_mode_[i]); o += b; }
+        return o;
+    }
 
     // Decoded register-combiner state (exposed for tests).
     CombinerConfig combiner_config();
 
 private:
+    // ADR 0041 dirty bit: combiner_config() rebuilds only after a method changed one of its inputs (combiner words,
+    // factors, final combiner, control) or after a reset; each rebuild bumps comb_gen_ (NvDrawState::combiner_gen).
+    CombinerConfig build_combiner(bool* ok);
+    bool comb_dirty_ = true, comb_ok_ = true;
+    std::uint64_t comb_gen_ = 0;
+    CombinerConfig comb_cache_;
     struct Attr {
         unsigned type = 2, count = 0, stride = 0;
         std::uint32_t offset = 0;
@@ -168,6 +186,7 @@ private:
     // Keyed by the string literal's address: a hot draw path calls feature() per draw, so no std::string is built.
     std::unordered_map<const char*, std::uint64_t> features_;
     std::array<std::uint64_t, 256> unknown_tex_fmt_{};
+    std::array<std::uint64_t, 32> unsupported_shader_mode_{};
     std::vector<NvVertex> v_scratch_;                  // draw_end() scratch, kept to avoid per-draw allocations
     std::vector<std::uint32_t> idx_scratch_, gidx_scratch_, vid_scratch_;
     NvFfDraw ff_scratch_;

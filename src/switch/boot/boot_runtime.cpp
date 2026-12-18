@@ -36,6 +36,8 @@ ngb::overlay::PauseGate g_gate;   // the overlay's pause request, served at the 
 bool g_log_append = false;        // a same-title relaunch keeps the previous boot's log
 bool g_relaunch_same = false;     // the last run ended with a quick reboot into the same title
 
+int g_game_speed_mode = 2;       // ADR 0040: auto unless the frame-rate option says otherwise
+bool g_boot_started = false;
 void (*g_pusher_on_start)(void*) = nullptr;  // ADR 0033: placement of the NV2A pusher thread (async only)
 void* g_pusher_user = nullptr;
 
@@ -62,9 +64,23 @@ int ngb_boot_runtime_init(const char* argv0, char* status, size_t size) {
     o.time_limit_ns = ngb::boot::game_time_limit_ns(std::getenv("NGB_TIME_LIMIT_MS"));  // none: run until the user quits
     o.service_point = &gate_service_point;
     o.service_user = &g_gate;
-    o.pusher.on_thread_start = g_pusher_on_start;  // the mode itself stays NGB_PUSHER (sync unless it says "async")
+    o.pusher.on_thread_start = g_pusher_on_start;
     o.pusher.user = g_pusher_user;
+    // ADR 0041 amendment 2: rc5 parses synchronously by default again; async (with the watchdog) is opt-in through
+    // NGB_PUSHER=async (on the console from <root>/ngb-env.txt) for the console A/B. Async lets the title draw its
+    // shadow-map pass, whose vertex programs run on our render thread's CPU (GFX-12 moves them to the GPU).
+    constexpr bool kDefaultAsync = false;
+    if (kDefaultAsync) {
+        const char* pe = std::getenv("NGB_PUSHER");
+        if (!pe || !*pe) {
+            o.pusher.mode = ngb::dev::PusherMode::Async;
+            o.pusher_set = true;
+        }
+    }
     o.progress = &on_boot_progress;
+    o.game_speed.mode = static_cast<ngb::rt::GameSpeedMode>(g_game_speed_mode < 0 || g_game_speed_mode > 3 ? 2 : g_game_speed_mode);
+    if (o.game_speed.mode == ngb::rt::GameSpeedMode::Off) o.game_speed.mode = ngb::rt::GameSpeedMode::Measure;  // always count
+    g_boot_started = true;
     g_log_path = o.root + "/boot.log";
     // boot.log: truncated once, then every line is appended with open, write, flush, fsync, close (as boot-ui.log and
     // diag-NNN.txt): rc2 kept it open with fflush only and the card's copy stopped before the guest's first kernel call.
@@ -96,6 +112,22 @@ void ngb_boot_set_pusher_thread_hook(void (*on_start)(void*), void* user) {
 
 void ngb_boot_set_xbox_language(unsigned id) { g_xbox_language = id; }
 void ngb_boot_set_xbox_video_flags(unsigned flags) { g_xbox_video_flags = flags; }
+
+void ngb_boot_set_game_speed(int mode) {
+    if (mode < 0 || mode > 3) mode = 2;
+    g_game_speed_mode = mode;
+    if (g_boot_started)
+        ngb::boot::set_game_speed_mode(mode == 0 ? ngb::rt::GameSpeedMode::Measure : static_cast<ngb::rt::GameSpeedMode>(mode));
+}
+
+void ngb_boot_game_speed(unsigned long long* frames, unsigned long long* ticks, unsigned* ticks_now) {
+    uint64_t f = 0, t = 0;
+    uint32_t n = 1;
+    ngb::boot::game_speed_counters(&f, &t, &n);
+    if (frames) *frames = f;
+    if (ticks) *ticks = t;
+    if (ticks_now) *ticks_now = n;
+}
 
 namespace {
 ngb::dev::gate::Id gate_id(int g) { return g == NGB_GATE_AUDIO ? ngb::dev::gate::Id::Audio : ngb::dev::gate::Id::Gpu; }
@@ -146,6 +178,13 @@ void ngb_boot_vblank_clock(unsigned long long* count, long long* last_wall_ns, l
 void ngb_boot_pause(int paused) { g_gate.set_paused(paused != 0); }
 int ngb_boot_parked(void) { return g_gate.parked() ? 1 : 0; }
 unsigned long long ngb_boot_pause_parks(void) { return g_gate.parks(); }
+
+int ngb_boot_pusher_summary(char* out, size_t size) {
+    if (!out || !size) return 0;
+    const std::string s = ngb::boot::pusher_live_summary();
+    std::snprintf(out, size, "%s", s.c_str());
+    return s.empty() ? 0 : 1;
+}
 
 int ngb_boot_io_summary(char* out, size_t size) {
     if (!out || !size) return 0;

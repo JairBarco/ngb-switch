@@ -1,13 +1,17 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include "../platform/prof_hooks.hpp"
 #include "kelvin.hpp"
 
 #include "hash.hpp"
 #include "nv_texture.hpp"
 
 #include <algorithm>
+#include <array>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 
 namespace ngb::gfx {
@@ -152,6 +156,7 @@ void Kelvin::reset() {
     final_cw0_ = final_cw1_ = 0;
     spec_fog_factor_[0] = spec_fog_factor_[1] = 0;
     combiner_ctl_ = 1;
+    comb_dirty_ = true;
     stage_program_ = 0;
     tex_ = {};
     lighting_ = false;
@@ -224,6 +229,99 @@ NvSurface Kelvin::surface() const {
     return s;
 }
 
+namespace {
+
+// ADR 0041: table-driven Kelvin dispatch. classify_kelvin() is the order of the range checks Kelvin::method() used to
+// run per method (the first range that contains the method wins); the table holds its result for every method.
+enum class KOp : std::uint8_t {
+    AlphaIcw, Factor0, Factor1, AlphaOcw, ColorIcw, ColorOcw, SpecFog, WinClipH, WinClipV, TexgenS, TexgenPlane,
+    ModelView, InvModelView, TexMatrix, TexMatrixEnable, Light, FogParams, FogPlane, Composite, ViewportOffset,
+    ViewportScale, Program, Constant, ArrayOffset, ArrayFormat, Texture, Data4F, Data2F, Data4UB, Data2S, Data4S, Named,
+    Switch,
+};
+
+// Immediate named attributes, in the order the chain tried them.
+struct NamedAttr { std::uint32_t base; unsigned n; unsigned slot; bool finishes; };
+constexpr NamedAttr kNamedAttrs[] = {
+    {M_VERTEX3F, 3, kAttrPosition, true},  {M_VERTEX4F, 4, kAttrPosition, true},  {M_NORMAL3F, 3, kAttrNormal, false},
+    {M_DIFFUSE4F, 4, kAttrDiffuse, false}, {M_DIFFUSE3F, 3, kAttrDiffuse, false}, {M_SPECULAR4F, 4, kAttrSpecular, false},
+    {M_SPECULAR3F, 3, kAttrSpecular, false}, {M_TEXCOORD0_2F, 2, kAttrTex0, false}, {M_TEXCOORD0_4F, 4, kAttrTex0, false},
+    {M_TEXCOORD1_2F, 2, kAttrTex1, false}, {M_TEXCOORD1_4F, 4, kAttrTex1, false}, {M_TEXCOORD2_2F, 2, kAttrTex2, false},
+    {M_TEXCOORD2_4F, 4, kAttrTex2, false}, {M_TEXCOORD3_2F, 2, kAttrTex3, false}, {M_TEXCOORD3_4F, 4, kAttrTex3, false},
+    {M_FOG_COORD, 1, kAttrFog, false},
+};
+constexpr int kNamedCount = static_cast<int>(sizeof kNamedAttrs / sizeof kNamedAttrs[0]);
+
+int named_index(std::uint32_t m) {
+    for (int i = 0; i < kNamedCount; ++i)
+        if (m >= kNamedAttrs[i].base && m < kNamedAttrs[i].base + 4 * kNamedAttrs[i].n) return i;
+    return -1;
+}
+
+// A superset of what Kelvin::light_method() accepts; a method it declines continues with classify_kelvin(m, true).
+bool light_range(std::uint32_t m) {
+    auto in = [&](std::uint32_t base, std::uint32_t n) { return m >= base && m < base + 4 * n; };
+    return m == 0x0298 || in(0x03A8, 3) || m == 0x03B4 || m == 0x09CC || in(0x09E0, 7) || in(0x0A10, 3) ||
+           in(0x0A50, 4) || m == 0x17C4 || in(0x17A0, 3) || m == 0x17AC || in(0x17B0, 3) || in(0x1E28, 3) ||
+           (m >= 0x0C00 && m < 0x0E00) || (m >= 0x1000 && m < 0x1400);
+}
+
+KOp classify_kelvin(std::uint32_t m, bool after_light) {
+    auto in = [&](std::uint32_t base, std::uint32_t bytes) { return m >= base && m < base + bytes; };
+    if (!after_light) {
+        if (in(M_COMBINER_ALPHA_ICW, 32)) return KOp::AlphaIcw;
+        if (in(M_COMBINER_FACTOR0, 32)) return KOp::Factor0;
+        if (in(M_COMBINER_FACTOR1, 32)) return KOp::Factor1;
+        if (in(M_COMBINER_ALPHA_OCW, 32)) return KOp::AlphaOcw;
+        if (in(M_COMBINER_COLOR_ICW, 32)) return KOp::ColorIcw;
+        if (in(M_COMBINER_COLOR_OCW, 32)) return KOp::ColorOcw;
+        if (in(M_SPECULAR_FOG_FACTOR, 8)) return KOp::SpecFog;
+        if (in(M_WINDOW_CLIP_H, 32)) return KOp::WinClipH;
+        if (in(M_WINDOW_CLIP_V, 32)) return KOp::WinClipV;
+        if (in(M_TEXGEN_S, 64)) return KOp::TexgenS;
+        if (in(M_TEXGEN_PLANE, 256)) return KOp::TexgenPlane;
+        if (in(M_MODEL_VIEW_MATRIX, 256)) return KOp::ModelView;
+        if (in(M_INVERSE_MODEL_VIEW_MATRIX, 256)) return KOp::InvModelView;
+        if (in(M_TEXTURE_MATRIX, 256)) return KOp::TexMatrix;
+        if (in(M_TEXTURE_MATRIX_ENABLE, 16)) return KOp::TexMatrixEnable;
+        if (light_range(m)) return KOp::Light;
+    }
+    if (in(M_FOG_PARAMS, 12)) return KOp::FogParams;
+    if (in(M_FOG_PLANE, 16)) return KOp::FogPlane;
+    if (in(M_COMPOSITE_MATRIX, 64)) return KOp::Composite;
+    if (in(M_VIEWPORT_OFFSET, 16)) return KOp::ViewportOffset;
+    if (in(M_VIEWPORT_SCALE, 16)) return KOp::ViewportScale;
+    if (in(M_TRANSFORM_PROGRAM, 128)) return KOp::Program;
+    if (in(M_TRANSFORM_CONSTANT, 128)) return KOp::Constant;
+    if (in(M_VERTEX_ARRAY_OFFSET, 64)) return KOp::ArrayOffset;
+    if (in(M_VERTEX_ARRAY_FORMAT, 64)) return KOp::ArrayFormat;
+    if (in(M_TEXTURE, 256)) return KOp::Texture;
+    if (in(M_VERTEX_DATA4F, 256)) return KOp::Data4F;
+    if (in(M_VERTEX_DATA2F, 128)) return KOp::Data2F;
+    if (in(M_VERTEX_DATA4UB, 64)) return KOp::Data4UB;
+    if (in(M_VERTEX_DATA2S, 64)) return KOp::Data2S;
+    if (in(M_VERTEX_DATA4S, 128)) return KOp::Data4S;
+    if (named_index(m) >= 0) return KOp::Named;
+    return KOp::Switch;
+}
+
+const std::array<KOp, 2048>& kelvin_op_table() {
+    static const std::array<KOp, 2048> t = [] {
+        std::array<KOp, 2048> a{};
+        for (std::uint32_t i = 0; i < 2048; ++i) a[i] = classify_kelvin(i * 4, false);
+        return a;
+    }();
+    return t;
+}
+
+// NGB_PGRAPH_KELVIN_TABLE=0: classify every method with the range checks (the order before ADR 0041), for A/Bs.
+bool table_dispatch() {
+    static const bool on = [] { const char* e = std::getenv("NGB_PGRAPH_KELVIN_TABLE"); return !(e && e[0] == '0'); }();
+    return on;
+}
+
+}  // namespace
+
 void Kelvin::method(std::uint32_t grclass, std::uint32_t m, std::uint32_t p) {
     ++st_.methods;
     if (grclass != 0x97) {
@@ -231,157 +329,154 @@ void Kelvin::method(std::uint32_t grclass, std::uint32_t m, std::uint32_t p) {
         return;
     }
     ++st_.kelvin_methods;
-    // Ranged methods first.
-    if (m >= M_COMBINER_ALPHA_ICW && m < M_COMBINER_ALPHA_ICW + 32) { alpha_icw_[(m - M_COMBINER_ALPHA_ICW) / 4] = p; return; }
-    if (m >= M_COMBINER_FACTOR0 && m < M_COMBINER_FACTOR0 + 32) { factor0_[(m - M_COMBINER_FACTOR0) / 4] = p; return; }
-    if (m >= M_COMBINER_FACTOR1 && m < M_COMBINER_FACTOR1 + 32) { factor1_[(m - M_COMBINER_FACTOR1) / 4] = p; return; }
-    if (m >= M_COMBINER_ALPHA_OCW && m < M_COMBINER_ALPHA_OCW + 32) { alpha_ocw_[(m - M_COMBINER_ALPHA_OCW) / 4] = p; return; }
-    if (m >= M_COMBINER_COLOR_ICW && m < M_COMBINER_COLOR_ICW + 32) { color_icw_[(m - M_COMBINER_COLOR_ICW) / 4] = p; return; }
-    if (m >= M_COMBINER_COLOR_OCW && m < M_COMBINER_COLOR_OCW + 32) { color_ocw_[(m - M_COMBINER_COLOR_OCW) / 4] = p; return; }
-    if (m >= M_SPECULAR_FOG_FACTOR && m < M_SPECULAR_FOG_FACTOR + 8) { spec_fog_factor_[(m - M_SPECULAR_FOG_FACTOR) / 4] = p; return; }
-    // Window clip rectangles: a write to slot i fills slots i..7 (pgraph.c, (1)).
-    if (m >= M_WINDOW_CLIP_H && m < M_WINDOW_CLIP_H + 32) {
-        for (unsigned i = (m - M_WINDOW_CLIP_H) / 4; i < 8; ++i) window_clip_h_[i] = p;
-        return;
-    }
-    if (m >= M_WINDOW_CLIP_V && m < M_WINDOW_CLIP_V + 32) {
-        for (unsigned i = (m - M_WINDOW_CLIP_V) / 4; i < 8; ++i) window_clip_v_[i] = p;
-        return;
-    }
-    if (m >= M_TEXGEN_S && m < M_TEXGEN_S + 64) {
-        const unsigned i = (m - M_TEXGEN_S) / 4;
-        texgen_mode_[i / 4][i % 4] = p;
-        return;
-    }
-    if (m >= M_TEXGEN_PLANE && m < M_TEXGEN_PLANE + 256) {
-        const unsigned i = (m - M_TEXGEN_PLANE) / 4;  // stage * 16 + component * 4 + element
-        set_comp(tex_plane_[i / 16][(i / 4) % 4], i % 4, as_f(p));
-        return;
-    }
-    if (m >= M_MODEL_VIEW_MATRIX && m < M_MODEL_VIEW_MATRIX + 256) {
-        const unsigned i = (m - M_MODEL_VIEW_MATRIX) / 4;
-        mv_[i / 16][i % 16] = as_f(p);
-        return;
-    }
-    if (m >= M_INVERSE_MODEL_VIEW_MATRIX && m < M_INVERSE_MODEL_VIEW_MATRIX + 256) {
-        const unsigned i = (m - M_INVERSE_MODEL_VIEW_MATRIX) / 4;
-        inv_mv_[i / 16][i % 16] = as_f(p);
-        return;
-    }
-    if (m >= M_TEXTURE_MATRIX && m < M_TEXTURE_MATRIX + 256) {
-        const unsigned i = (m - M_TEXTURE_MATRIX) / 4;
-        tex_mat_[i / 16][i % 16] = as_f(p);
-        return;
-    }
-    if (m >= M_TEXTURE_MATRIX_ENABLE && m < M_TEXTURE_MATRIX_ENABLE + 16) {
-        tex_mat_enable_[(m - M_TEXTURE_MATRIX_ENABLE) / 4] = p != 0;
-        return;
-    }
-    if (light_method(m, p)) return;
-    if (m >= M_FOG_PARAMS && m < M_FOG_PARAMS + 12) { fog_params_[(m - M_FOG_PARAMS) / 4] = as_f(p); return; }
-    if (m >= M_FOG_PLANE && m < M_FOG_PLANE + 16) { set_comp(fog_plane_, (m - M_FOG_PLANE) / 4, as_f(p)); return; }
-    if (m >= M_COMPOSITE_MATRIX && m < M_COMPOSITE_MATRIX + 64) {
-        const unsigned s = (m - M_COMPOSITE_MATRIX) / 4;
-        set_comp(consts_[s / 4], s % 4, as_f(p));
-        return;
-    }
-    if (m >= M_VIEWPORT_OFFSET && m < M_VIEWPORT_OFFSET + 16) { set_comp(consts_[59], (m - M_VIEWPORT_OFFSET) / 4, as_f(p)); return; }
-    if (m >= M_VIEWPORT_SCALE && m < M_VIEWPORT_SCALE + 16) { set_comp(consts_[58], (m - M_VIEWPORT_SCALE) / 4, as_f(p)); return; }
-    if (m >= M_TRANSFORM_PROGRAM && m < M_TRANSFORM_PROGRAM + 128) {
-        const unsigned s = (m - M_TRANSFORM_PROGRAM) / 4;
-        if (prog_load_ < kVpMaxInstructions) program_[prog_load_][s % 4] = p;
-        if (s % 4 == 3) ++prog_load_;
-        return;
-    }
-    if (m >= M_TRANSFORM_CONSTANT && m < M_TRANSFORM_CONSTANT + 128) {
-        const unsigned s = (m - M_TRANSFORM_CONSTANT) / 4;
-        if (const_load_ < kVpConstants) set_comp(consts_[const_load_], s % 4, as_f(p));
-        if (s % 4 == 3) ++const_load_;
-        return;
-    }
-    if (m >= M_VERTEX_ARRAY_OFFSET && m < M_VERTEX_ARRAY_OFFSET + 64) {
-        Attr& a = attr_[(m - M_VERTEX_ARRAY_OFFSET) / 4];
-        a.dma_b = (p & 0x80000000u) != 0;
-        a.offset = p & 0x7FFFFFFFu;
-        return;
-    }
-    if (m >= M_VERTEX_ARRAY_FORMAT && m < M_VERTEX_ARRAY_FORMAT + 64) {
-        Attr& a = attr_[(m - M_VERTEX_ARRAY_FORMAT) / 4];
-        a.type = p & 0xF;
-        a.count = (p >> 4) & 0xF;
-        a.stride = p >> 8;
-        return;
-    }
-    if (m >= M_TEXTURE && m < M_TEXTURE + 256) {
-        Tex& t = tex_[(m - M_TEXTURE) / 64];
-        switch ((m - M_TEXTURE) % 64) {
-        case 0x00: t.offset = p; return;
-        case 0x04: t.format = p; return;
-        case 0x08: t.address = p; return;
-        case 0x0C: t.control0 = p; return;
-        case 0x10: t.control1 = p; return;
-        case 0x14: t.filter = p; return;
-        case 0x1C: t.rect = p; return;
-        case 0x20: t.palette = p; return;
-        case 0x24: t.border = p; return;
-        default: unhandled(0x970000u | m); return;
+    // Table-driven dispatch (ADR 0041): one lookup replaces the chain of range checks below, which is kept as
+    // classify_kelvin() (the same order, so the same branch wins) and used when NGB_PGRAPH_KELVIN_TABLE=0.
+    KOp op = (table_dispatch() && m < 0x2000 && (m & 3) == 0) ? kelvin_op_table()[m >> 2] : classify_kelvin(m, false);
+    for (;;) {
+        switch (op) {
+        case KOp::AlphaIcw: alpha_icw_[(m - M_COMBINER_ALPHA_ICW) / 4] = p; comb_dirty_ = true; return;
+        case KOp::Factor0: factor0_[(m - M_COMBINER_FACTOR0) / 4] = p; comb_dirty_ = true; return;
+        case KOp::Factor1: factor1_[(m - M_COMBINER_FACTOR1) / 4] = p; comb_dirty_ = true; return;
+        case KOp::AlphaOcw: alpha_ocw_[(m - M_COMBINER_ALPHA_OCW) / 4] = p; comb_dirty_ = true; return;
+        case KOp::ColorIcw: color_icw_[(m - M_COMBINER_COLOR_ICW) / 4] = p; comb_dirty_ = true; return;
+        case KOp::ColorOcw: color_ocw_[(m - M_COMBINER_COLOR_OCW) / 4] = p; comb_dirty_ = true; return;
+        case KOp::SpecFog: spec_fog_factor_[(m - M_SPECULAR_FOG_FACTOR) / 4] = p; comb_dirty_ = true; return;
+        // Window clip rectangles: a write to slot i fills slots i..7 (pgraph.c, (1)).
+        case KOp::WinClipH:
+            for (unsigned i = (m - M_WINDOW_CLIP_H) / 4; i < 8; ++i) window_clip_h_[i] = p;
+            return;
+        case KOp::WinClipV:
+            for (unsigned i = (m - M_WINDOW_CLIP_V) / 4; i < 8; ++i) window_clip_v_[i] = p;
+            return;
+        case KOp::TexgenS: {
+            const unsigned i = (m - M_TEXGEN_S) / 4;
+            texgen_mode_[i / 4][i % 4] = p;
+            return;
         }
+        case KOp::TexgenPlane: {
+            const unsigned i = (m - M_TEXGEN_PLANE) / 4;  // stage * 16 + component * 4 + element
+            set_comp(tex_plane_[i / 16][(i / 4) % 4], i % 4, as_f(p));
+            return;
+        }
+        case KOp::ModelView: {
+            const unsigned i = (m - M_MODEL_VIEW_MATRIX) / 4;
+            mv_[i / 16][i % 16] = as_f(p);
+            return;
+        }
+        case KOp::InvModelView: {
+            const unsigned i = (m - M_INVERSE_MODEL_VIEW_MATRIX) / 4;
+            inv_mv_[i / 16][i % 16] = as_f(p);
+            return;
+        }
+        case KOp::TexMatrix: {
+            const unsigned i = (m - M_TEXTURE_MATRIX) / 4;
+            tex_mat_[i / 16][i % 16] = as_f(p);
+            return;
+        }
+        case KOp::TexMatrixEnable: tex_mat_enable_[(m - M_TEXTURE_MATRIX_ENABLE) / 4] = p != 0; return;
+        case KOp::Light:
+            // light_method() may decline a method inside its ranges: the chain then continues after it.
+            if (light_method(m, p)) return;
+            op = classify_kelvin(m, true);
+            continue;
+        case KOp::FogParams: fog_params_[(m - M_FOG_PARAMS) / 4] = as_f(p); return;
+        case KOp::FogPlane: set_comp(fog_plane_, (m - M_FOG_PLANE) / 4, as_f(p)); return;
+        case KOp::Composite: {
+            const unsigned s = (m - M_COMPOSITE_MATRIX) / 4;
+            set_comp(consts_[s / 4], s % 4, as_f(p));
+            return;
+        }
+        case KOp::ViewportOffset: set_comp(consts_[59], (m - M_VIEWPORT_OFFSET) / 4, as_f(p)); return;
+        case KOp::ViewportScale: set_comp(consts_[58], (m - M_VIEWPORT_SCALE) / 4, as_f(p)); return;
+        case KOp::Program: {
+            const unsigned s = (m - M_TRANSFORM_PROGRAM) / 4;
+            if (prog_load_ < kVpMaxInstructions) program_[prog_load_][s % 4] = p;
+            if (s % 4 == 3) ++prog_load_;
+            return;
+        }
+        case KOp::Constant: {
+            const unsigned s = (m - M_TRANSFORM_CONSTANT) / 4;
+            if (const_load_ < kVpConstants) set_comp(consts_[const_load_], s % 4, as_f(p));
+            if (s % 4 == 3) ++const_load_;
+            return;
+        }
+        case KOp::ArrayOffset: {
+            Attr& a = attr_[(m - M_VERTEX_ARRAY_OFFSET) / 4];
+            a.dma_b = (p & 0x80000000u) != 0;
+            a.offset = p & 0x7FFFFFFFu;
+            return;
+        }
+        case KOp::ArrayFormat: {
+            Attr& a = attr_[(m - M_VERTEX_ARRAY_FORMAT) / 4];
+            a.type = p & 0xF;
+            a.count = (p >> 4) & 0xF;
+            a.stride = p >> 8;
+            return;
+        }
+        case KOp::Texture: {
+            Tex& t = tex_[(m - M_TEXTURE) / 64];
+            switch ((m - M_TEXTURE) % 64) {
+            case 0x00: t.offset = p; return;
+            case 0x04: t.format = p; return;
+            case 0x08: t.address = p; return;
+            case 0x0C: t.control0 = p; return;
+            case 0x10: t.control1 = p; return;
+            case 0x14: t.filter = p; return;
+            case 0x1C: t.rect = p; return;
+            case 0x20: t.palette = p; return;
+            case 0x24: t.border = p; return;
+            default: unhandled(0x970000u | m); return;
+            }
+        }
+        // Immediate vertex data: slot 0 (position) completes a vertex (pgraph.c, (1)).
+        case KOp::Data4F: {
+            const unsigned s = (m - M_VERTEX_DATA4F) / 4, slot = s / 4;
+            set_comp(attr_[slot & 15].inline_value, s % 4, as_f(p));
+            if (slot == 0 && s % 4 == 3) finish_immediate_vertex();
+            return;
+        }
+        case KOp::Data2F: {
+            const unsigned s = (m - M_VERTEX_DATA2F) / 4, slot = s / 2;
+            Vec4f& v = attr_[slot & 15].inline_value;
+            set_comp(v, s % 2, as_f(p));
+            v.z = 0;
+            v.w = 1;
+            if (slot == 0 && s % 2 == 1) finish_immediate_vertex();
+            return;
+        }
+        case KOp::Data4UB: {
+            const unsigned slot = (m - M_VERTEX_DATA4UB) / 4;
+            attr_[slot & 15].inline_value = ub4(p);
+            if (slot == 0) finish_immediate_vertex();
+            return;
+        }
+        case KOp::Data2S: {
+            const unsigned slot = (m - M_VERTEX_DATA2S) / 4;
+            attr_[slot & 15].inline_value = Vec4f{float(std::int16_t(p & 0xFFFF)), float(std::int16_t(p >> 16)), 0, 1};
+            if (slot == 0) finish_immediate_vertex();
+            return;
+        }
+        case KOp::Data4S: {
+            const unsigned s = (m - M_VERTEX_DATA4S) / 4, slot = s / 2;
+            Vec4f& v = attr_[slot & 15].inline_value;
+            set_comp(v, (s % 2) * 2, float(std::int16_t(p & 0xFFFF)));
+            set_comp(v, (s % 2) * 2 + 1, float(std::int16_t(p >> 16)));
+            if (slot == 0 && s % 2 == 1) finish_immediate_vertex();
+            return;
+        }
+        case KOp::Named: {
+            const NamedAttr& na = kNamedAttrs[named_index(m)];
+            const unsigned c = (m - na.base) / 4;
+            Vec4f& v = attr_[na.slot].inline_value;
+            if (c == 0 && na.n < 4) v = Vec4f{0, 0, 0, 1};
+            set_comp(v, c, as_f(p));
+            if (na.finishes && c == na.n - 1) finish_immediate_vertex();
+            return;
+        }
+        case KOp::Switch: break;
+        }
+        break;
     }
-    // Immediate vertex data: slot 0 (position) completes a vertex (pgraph.c, (1)).
-    auto imm = [&](unsigned slot) -> Vec4f& { return attr_[slot & 15].inline_value; };
-    if (m >= M_VERTEX_DATA4F && m < M_VERTEX_DATA4F + 256) {
-        const unsigned s = (m - M_VERTEX_DATA4F) / 4, slot = s / 4;
-        set_comp(imm(slot), s % 4, as_f(p));
-        if (slot == 0 && s % 4 == 3) finish_immediate_vertex();
-        return;
-    }
-    if (m >= M_VERTEX_DATA2F && m < M_VERTEX_DATA2F + 128) {
-        const unsigned s = (m - M_VERTEX_DATA2F) / 4, slot = s / 2;
-        Vec4f& v = imm(slot);
-        set_comp(v, s % 2, as_f(p));
-        v.z = 0;
-        v.w = 1;
-        if (slot == 0 && s % 2 == 1) finish_immediate_vertex();
-        return;
-    }
-    if (m >= M_VERTEX_DATA4UB && m < M_VERTEX_DATA4UB + 64) {
-        const unsigned slot = (m - M_VERTEX_DATA4UB) / 4;
-        imm(slot) = ub4(p);
-        if (slot == 0) finish_immediate_vertex();
-        return;
-    }
-    if (m >= M_VERTEX_DATA2S && m < M_VERTEX_DATA2S + 64) {
-        const unsigned slot = (m - M_VERTEX_DATA2S) / 4;
-        imm(slot) = Vec4f{float(std::int16_t(p & 0xFFFF)), float(std::int16_t(p >> 16)), 0, 1};
-        if (slot == 0) finish_immediate_vertex();
-        return;
-    }
-    if (m >= M_VERTEX_DATA4S && m < M_VERTEX_DATA4S + 128) {
-        const unsigned s = (m - M_VERTEX_DATA4S) / 4, slot = s / 2;
-        Vec4f& v = imm(slot);
-        set_comp(v, (s % 2) * 2, float(std::int16_t(p & 0xFFFF)));
-        set_comp(v, (s % 2) * 2 + 1, float(std::int16_t(p >> 16)));
-        if (slot == 0 && s % 2 == 1) finish_immediate_vertex();
-        return;
-    }
-    auto named_f = [&](std::uint32_t base, unsigned n, unsigned slot, bool finishes) -> bool {
-        if (m < base || m >= base + 4 * n) return false;
-        const unsigned c = (m - base) / 4;
-        Vec4f& v = attr_[slot].inline_value;
-        if (c == 0 && n < 4) v = Vec4f{0, 0, 0, 1};
-        set_comp(v, c, as_f(p));
-        if (finishes && c == n - 1) finish_immediate_vertex();
-        return true;
-    };
-    if (named_f(M_VERTEX3F, 3, kAttrPosition, true) || named_f(M_VERTEX4F, 4, kAttrPosition, true) ||
-        named_f(M_NORMAL3F, 3, kAttrNormal, false) || named_f(M_DIFFUSE4F, 4, kAttrDiffuse, false) ||
-        named_f(M_DIFFUSE3F, 3, kAttrDiffuse, false) || named_f(M_SPECULAR4F, 4, kAttrSpecular, false) ||
-        named_f(M_SPECULAR3F, 3, kAttrSpecular, false) || named_f(M_TEXCOORD0_2F, 2, kAttrTex0, false) ||
-        named_f(M_TEXCOORD0_4F, 4, kAttrTex0, false) || named_f(M_TEXCOORD1_2F, 2, kAttrTex1, false) ||
-        named_f(M_TEXCOORD1_4F, 4, kAttrTex1, false) || named_f(M_TEXCOORD2_2F, 2, kAttrTex2, false) ||
-        named_f(M_TEXCOORD2_4F, 4, kAttrTex2, false) || named_f(M_TEXCOORD3_2F, 2, kAttrTex3, false) ||
-        named_f(M_TEXCOORD3_4F, 4, kAttrTex3, false) || named_f(M_FOG_COORD, 1, kAttrFog, false))
-        return;
 
     switch (m) {
     // Synchronisation and objects: acted on by the NV2A model itself.
@@ -405,9 +500,9 @@ void Kelvin::method(std::uint32_t grclass, std::uint32_t m, std::uint32_t p) {
     case M_SURFACE_PITCH: surf_pitch_ = p; return;
     case M_SURFACE_COLOR_OFFSET: color_offset_ = p; return;
     case M_SURFACE_ZETA_OFFSET: zeta_offset_ = p; return;
-    case M_COMBINER_SPECULAR_FOG_CW0: final_cw0_ = p; return;
-    case M_COMBINER_SPECULAR_FOG_CW1: final_cw1_ = p; return;
-    case M_COMBINER_CONTROL: combiner_ctl_ = p; return;
+    case M_COMBINER_SPECULAR_FOG_CW0: final_cw0_ = p; comb_dirty_ = true; return;
+    case M_COMBINER_SPECULAR_FOG_CW1: final_cw1_ = p; comb_dirty_ = true; return;
+    case M_COMBINER_CONTROL: combiner_ctl_ = p; comb_dirty_ = true; return;
     case M_SHADER_STAGE_PROGRAM: stage_program_ = p; return;
     case M_FOG_COLOR: fog_color_ = p; return;
     case M_BLEND_ENABLE: blend_.enable = p != 0; return;
@@ -549,6 +644,20 @@ void Kelvin::clear_surface(std::uint32_t p) {
 }
 
 CombinerConfig Kelvin::combiner_config() {
+    // NGB_PGRAPH_KELVIN_DIRTY=0 rebuilds at every draw (the behaviour before ADR 0041), generation 0.
+    static const bool dirty_bits = [] { const char* e = std::getenv("NGB_PGRAPH_KELVIN_DIRTY"); return !(e && e[0] == '0'); }();
+    if (!dirty_bits || comb_dirty_) {
+        comb_cache_ = build_combiner(&comb_ok_);
+        comb_dirty_ = false;
+        // Unique across Kelvin instances: one renderer may serve several (tests, an R-06 fallback).
+        static std::atomic<std::uint64_t> next_gen{0};
+        comb_gen_ = dirty_bits ? next_gen.fetch_add(1, std::memory_order_relaxed) + 1 : 0;
+    }
+    if (!comb_ok_) feature("combiner output mapping or stage count out of range");
+    return comb_cache_;
+}
+
+CombinerConfig Kelvin::build_combiner(bool* ok_out) {
     CombinerConfig cfg;
     bool ok = true;
     int n = static_cast<int>(combiner_ctl_ & 0xFF);
@@ -609,7 +718,7 @@ CombinerConfig Kelvin::combiner_config() {
     }
     f.c0 = nv_argb(spec_fog_factor_[0]);
     f.c1 = nv_argb(spec_fog_factor_[1]);
-    if (!ok) feature("combiner output mapping or stage count out of range");
+    *ok_out = ok;
     return cfg;
 }
 
@@ -734,7 +843,11 @@ NvTexStage Kelvin::texture_stage(int i, unsigned mode) {
     case 0: st.mode = NvTexMode::None; return st;
     case 1: st.mode = NvTexMode::Project2D; break;
     case 4: st.mode = NvTexMode::PassThru; return st;
-    default: feature("texture shader mode other than none/project2d/passthru"); st.mode = NvTexMode::Project2D; break;
+    default:
+        feature("texture shader mode other than none/project2d/passthru");
+        ++unsupported_shader_mode_[mode & 31];
+        st.mode = NvTexMode::Project2D;
+        break;
     }
     const Tex& t = tex_[static_cast<std::size_t>(i)];
     if (!(t.control0 & (1u << 30))) return st;  // stage disabled: (0, 0, 0, 1)
@@ -815,6 +928,7 @@ NvTexStage Kelvin::texture_stage(int i, unsigned mode) {
             auto fresh = std::make_shared<NvTexture>();
             bool ok;
             const bool bc = info.compressed && r_->texture_bc();
+            if (info.compressed && !bc) ++st_.tex_cpu_dxt;
             if (bc) {
                 // Kept as BC1-3 blocks for the GPU (MEM-7): a quarter (DXT1: an eighth) of the decoded bytes.
                 fresh->bc = static_cast<std::uint8_t>(fmt == 0x0C ? 1 : fmt == 0x0E ? 2 : 3);
@@ -870,6 +984,13 @@ void Kelvin::sampler_params(const Tex& t, NvTexStage* out) {
     NvTexStage& st = *out;
     const unsigned mag = (t.filter >> 24) & 0xF, minf = (t.filter >> 16) & 0xFF;
     // MIN: 1 nearest, 2 linear, 3/4 nearest/linear with the nearest level, 5/6 with linear between levels (1).
+    // The title's own mip LOD bias: 13-bit signed, 8 fractional bits (xemu pgraph TEXFILTER BIAS, read for facts, (U) on
+    // the unit; the title sets -1 to -2 levels, which unbiased sampling blurs).
+    {
+        int b = static_cast<int>(t.filter & 0x1FFF);
+        if (b & 0x1000) b -= 0x2000;
+        st.lod_bias = static_cast<float>(b) / 256.0f;
+    }
     st.mag_linear = mag == 2 || mag == 4;
     st.min_linear = minf == 2 || minf == 4 || minf == 6;
     st.mip = (minf == 3 || minf == 4) ? 1 : (minf == 5 || minf == 6) ? 2 : 0;
@@ -938,6 +1059,7 @@ NvDrawState Kelvin::draw_state() {
     if (control0_ & (1u << 16)) feature("w-buffered depth (z perspective)");
     d.color_mask = color_mask_;
     d.combiner = combiner_config();
+    d.combiner_gen = comb_gen_;
     // SET_FOG_COLOR carries ABGR (red in bits 0-7; xemu pgraph.c, (1)).
     d.fog_color = nv_argb((fog_color_ & 0xFF00FF00u) | ((fog_color_ & 0xFFu) << 16) | ((fog_color_ >> 16) & 0xFFu));
     d.scissor = IRect{static_cast<int>(clip_h_ & 0xFFFF), static_cast<int>(clip_v_ & 0xFFFF),
@@ -1571,6 +1693,7 @@ bool Kelvin::ff_gpu_prepare(std::size_t n, const std::vector<std::uint32_t>* gid
 }
 
 void Kelvin::draw_end() {
+    ngb::prof::RenderScope vertex_phase(ngb::prof::kVertex);
     using clk = std::chrono::steady_clock;
     const auto t0 = clk::now();
     // Vertex source and count: an inline array, vertex arrays (indices or DRAW_ARRAYS ranges), or immediate vertices.
@@ -1721,6 +1844,7 @@ void Kelvin::draw_end() {
         log_("[pgraph] combiner: " + to_text(ds.combiner));
     }
     note_render_target();
+    ngb::prof::RenderScope record_phase(ngb::prof::kRecord);
     if (gpu) {
         ++st_.draws_ff_gpu;
         for (const NvFfAttr& a : ffd.attr) st_.ff_gpu_attr_bytes += a.count ? a.bytes : 0;

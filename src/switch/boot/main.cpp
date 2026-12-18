@@ -44,6 +44,8 @@
 #include "clock_crash_guard.hpp"
 #include "crash_context.hpp"
 #include "diag_log.hpp"
+#include "prof_sampler.hpp"
+#include "profiler.hpp"
 #include "display_stack.hpp"
 #include "game_frames.hpp"
 #include "../../pgraph/pgraph_tap.hpp"
@@ -68,6 +70,7 @@
 #include "settings_bridge.hpp"
 #include "guest_rate.hpp"
 #include "thread_cores.hpp"
+#include "env_file.hpp"
 #include "xbox_pad_bridge.hpp"
 #if NGB_HAVE_PGRAPH_VK
 #include "vk_compositor.hpp"
@@ -123,6 +126,7 @@ struct GameAudio {
     platform::AudioPacer pacer{ring};
     sw::AudoutSink out;
     platform::RingSink sink{ring, 100, [this] { out.poll(); }};
+    platform::GainSink gain{&sink};   // master_volume, applied live at the output stage
     std::unique_ptr<dev::ApuAudio> engine;
     bool start(std::string* how) {
         if (!out.init(&pacer)) {
@@ -139,7 +143,7 @@ struct GameAudio {
             if (core >= 0) svcSetThreadCoreMask(CUR_THREAD_HANDLE, core, 1u << core);
             svcSetThreadPriority(CUR_THREAD_HANDLE, platform::kAudioThreadPriority);
         };
-        engine.reset(new dev::ApuAudio(&sink, o));
+        engine.reset(new dev::ApuAudio(&gain, o));
         dev::set_apu_voice_tap(engine.get());
         engine->start();
         *how = "audout 48000 Hz stereo, core " + std::to_string(platform::audio_core(g_cores)) + " priority 0x2b";
@@ -232,6 +236,39 @@ std::int64_t thread_cpu_ns(Handle h) {
         R_SUCCEEDED(svcGetInfo(&t, InfoType_ThreadTickCountDeprecated, h, TickCountInfo_Total)))
         return static_cast<std::int64_t>(armTicksToNs(t));
     return -1;
+}
+// Self-profiler PC source (docs/perf/PROFILER.md): pause the guest thread, read its context, resume it. Nothing here
+// allocates or takes a lock while the target is stopped. When the kernel refuses every attempt the profiler keeps
+// running on zones and render phases alone (nopc counts the samples without a pc) and the log says which result code.
+// Unverified on a console: svcGetThreadContext3 on a paused thread of our own process.
+struct NxPcState {
+    std::atomic<unsigned> fails{0};
+    std::atomic<unsigned long long> ok{0}, bad{0};
+    std::atomic<std::uint32_t> last_rc{0};
+    std::atomic<bool> disabled{false};
+};
+NxPcState g_nx_pc;
+ngb::prof::PcSource nx_pc_source(Handle h) {
+    return [h]() -> std::uint32_t {
+        if (g_nx_pc.disabled.load(std::memory_order_relaxed)) return 0;
+        ThreadContext ctx;
+        Result rc = svcSetThreadActivity(h, ThreadActivity_Paused);
+        if (R_SUCCEEDED(rc)) {
+            rc = svcGetThreadContext3(&ctx, h);
+            svcSetThreadActivity(h, ThreadActivity_Runnable);
+        }
+        if (R_FAILED(rc)) {
+            g_nx_pc.last_rc.store(rc, std::memory_order_relaxed);
+            g_nx_pc.bad.fetch_add(1, std::memory_order_relaxed);
+            if (g_nx_pc.fails.fetch_add(1, std::memory_order_relaxed) + 1 >= 20 && g_nx_pc.ok.load(std::memory_order_relaxed) == 0)
+                g_nx_pc.disabled.store(true, std::memory_order_relaxed);
+            return 0;
+        }
+        g_nx_pc.fails.store(0, std::memory_order_relaxed);
+        g_nx_pc.ok.fetch_add(1, std::memory_order_relaxed);
+        const std::uint64_t off = ctx.pc.x - platform::module_base();   // offset in the NRO's ELF
+        return off < 0xFFFFFFFFull ? static_cast<std::uint32_t>(off) : 0;
+    };
 }
 // The display's vsync event (vi service, libnx services/vi.h): the presenter starts each frame right after a vsync so at
 // most one frame waits in the FIFO queue (ADR 0031, vsync lock). Unverified on a console: whether an application may
@@ -522,9 +559,11 @@ boot::GameFrames* start_renderer(sw::DisplayStack& display, const std::function<
         d.queue = vk->queue();
         d.queue_lock = &boot::GameFrames::queue_lock();
         d.anisotropy = vk->anisotropy_enabled();
+        d.texture_bc = vk->texture_bc_enabled();   // MEM-7: rc4 left it false (tex_bc=0)
         vk->set_queue_lock(d.queue_lock);   // both sides lock only around queue calls (R-06)
         if (gf->start_vulkan(&d, o, &why)) {
             ms("RENDERER", "kind=vulkan shared-device=nxvk");
+            ms("TEXTURE_BC", gf->texture_bc_status());   // decision: DXT as BC1-3 on the GPU or decoded on the CPU
             return gf;
         }
 #else
@@ -548,6 +587,8 @@ int main(int argc, char** argv) {
     ngb_version_string(version, sizeof version);
     const std::string argv0 = argc > 0 ? argv[0] : "";
     const std::string root = platform::root_from_argv0(argv0.c_str());
+    // ADR 0041: NGB_* switches from <root>/ngb-env.txt before anything reads them (the console has no environment).
+    const platform::EnvFileResult env_file = platform::load_env_file(root + "/ngb-env.txt");
 
     {   // First run on a flat layout: settings.toml is optional on the card, so write the defaults when absent.
         struct stat sb;
@@ -581,6 +622,9 @@ int main(int argc, char** argv) {
         else if (!std::strcmp(n, "MEM_BUDGET_OVER")) diag_log.append("EVENT MEM_BUDGET_OVER " + d);
         else if (!std::strcmp(n, "GAME_FILES_BAD")) diag_log.append("EVENT GAME_FILES_BAD (see the boot screen)");
     };
+    if (env_file.found)   // keys only, never values
+        milestone("ENV_FILE", "applied=" + std::to_string(env_file.applied) + " skipped=" + std::to_string(env_file.skipped) +
+                                  (env_file.keys.empty() ? std::string() : " keys=" + env_file.keys));
     namespace ms = present::milestone;
     const int relaunches = boot::relaunch_count(argc, argv);
     ngb_boot_set_log_append(relaunches > 0);   // boot.log keeps the boot that asked for the relaunch
@@ -637,7 +681,8 @@ int main(int argc, char** argv) {
     pad.init();
     static platform::InputPump pump(
         pad_bridge, [](platform::SwitchPadState& s) { pad.poll(s); return pad.connected(); }, &now_ns);
-    // NV2A pusher thread (ADR 0033, only if NGB_PUSHER=async): the render core, priority 0x2C, one above the renderer.
+    // NV2A pusher thread (ADR 0033; the default since ADR 0041 amendment 1, NGB_PUSHER=sync turns it off): the render
+    // core, priority 0x2C, one above the renderer.
     ngb_boot_set_pusher_thread_hook([](void*) {
         pin_current_thread(platform::ThreadRole::Render);
         svcSetThreadPriority(CUR_THREAD_HANDLE, platform::kPusherThreadPriority);
@@ -704,6 +749,46 @@ int main(int argc, char** argv) {
         return console_fallback(argc, argv, version);
     }
     if (threaded) milestone("BOOT_THREAD", "started before display, renderer and audio");
+    // Self-profiler: off unless settings.toml has [general] profile = true or a file named `profile` sits next to the NRO
+    // (its text may say hz=NNN). A sampling thread on the presenter's core at priority 0x2A (above audio: it runs about
+    // 10 us per tick and sleeps otherwise, so it is never starved). PROF/HOT/WORST lines go to the diag log every 10 s.
+    std::unique_ptr<ngb::prof::Profiler> profiler;
+    std::unique_ptr<ngb::prof::Sampler> sampler;
+    if (threaded) {
+        const settings::General pg = settings::load_from_file(root + "/settings.toml").settings.general;
+        struct stat psb;
+        const std::string pfile = root + "/profile";
+        const bool has_file = ::stat(pfile.c_str(), &psb) == 0;
+        if (pg.profile || has_file) {
+            ngb::prof::Config pc;
+            pc.hz = static_cast<unsigned>(pg.profile_hz);
+            if (has_file) {
+                char txt[64] = {};
+                if (FILE* f = std::fopen(pfile.c_str(), "r")) {
+                    const size_t n = std::fread(txt, 1, sizeof txt - 1, f);
+                    txt[n] = 0;
+                    std::fclose(f);
+                    if (const char* h = std::strstr(txt, "hz=")) pc.hz = static_cast<unsigned>(std::atoi(h + 3) > 0 ? std::atoi(h + 3) : 500);
+                }
+            }
+            profiler.reset(new ngb::prof::Profiler(pc));
+            sampler.reset(new ngb::prof::Sampler(*profiler, nx_pc_source(boot_thread.handle), [] {
+                const int core = platform::audio_core(g_cores);
+                if (core >= 0) svcSetThreadCoreMask(CUR_THREAD_HANDLE, core, 1u << core);
+                svcSetThreadPriority(CUR_THREAD_HANDLE, platform::kProfilerThreadPriority);
+            }));
+            const bool started = sampler->start();
+            milestone("PROFILER", std::string(started ? "on" : "thread failed") + " hz=" + std::to_string(profiler->config().hz) +
+                                      (has_file ? " (profile file)" : " (settings)"));
+            diag_note(std::string("PROF_START ") + (started ? "on" : "failed") + " hz=" + std::to_string(profiler->config().hz));
+            if (!started) { sampler.reset(); profiler.reset(); }
+        }
+    }
+    auto prof_flush = [&] {
+        if (!profiler) return;
+        const std::string s = profiler->take_output();
+        if (!s.empty()) diag_note(s);
+    };
     auto services_failed = [&](const char* why) {   // the guest must never wait for a service that will not come
         ngb_boot_gate_unavailable(NGB_GATE_RENDERER);
         ngb_boot_gate_unavailable(NGB_GATE_AUDIO);
@@ -753,6 +838,7 @@ int main(int argc, char** argv) {
     {
         boot_progress_set_background(BootStage::Audio, "starting audio");
         std::string how;
+        audio.gain.set_percent(settings::load_from_file(root + "/settings.toml").settings.audio.master_volume);   // before the first sample
         const bool ok = audio.start(&how);
         milestone(ok ? "AUDIO" : "AUDIO_FAIL", how);
         boot_progress_tick(ok ? "audio running" : "audio failed, continuing without sound");
@@ -768,6 +854,7 @@ int main(int argc, char** argv) {
     sc.build_id = version;
     sc.settings_path = root + "/settings.toml";
     sc.mode = to_settings(mode);
+    sc.caps.two_tick = true;   // ADR 0040: the game-speed controller forces the title's 2-tick mode ("30 (full speed)")
     sc.allow_exit = true;   // Exit entry in the menu, '+'+'-' hold, boot abort (src/platform/quit_policy.hpp); a short '+' never quits
     sc.surface_w = pres->extent().w;
     sc.surface_h = pres->extent().h;
@@ -824,6 +911,8 @@ int main(int argc, char** argv) {
         if (!force && plan_set && p.swap_interval == plan.swap_interval) return;
         plan = p;
         plan_set = true;
+        // ADR 0040: the game's ticks per frame follow the wall clock (auto); "30 (full speed)" holds at least two.
+        ngb_boot_set_game_speed(p.two_tick_requested ? 3 : 2);
         const bool hw = pres->set_swap_interval(p.swap_interval);
         pacer.configure(p.swap_interval, hw);
         pacer.set_vsync_locked(hw && vsync.ok);
@@ -863,7 +952,8 @@ int main(int argc, char** argv) {
         diag_note(std::string("RENDERER ") + boot::GameFrames::kind_name(frames.kind()) + " backend=" + pres->backend_name());
         diag_log.flush();
     }
-    session.on_apply = [&](const settings::Settings&, const settings::ResolvedGraphics& g) {
+    session.on_apply = [&](const settings::Settings& st, const settings::ResolvedGraphics& g) {
+        audio.gain.set_percent(st.audio.master_volume);
         apply_quality(g);
         apply_pacing(g, false);
         refresh_preset();
@@ -935,10 +1025,13 @@ int main(int argc, char** argv) {
     // The game's own frame rate (guest flips per wall second), apart from the presenter's: fed once a second by
     // poll_progress, shown on the HUD, a 10 s window timeline in the diag log (GUEST_FPS).
     platform::GuestRateTimeline guest_rate;
+    platform::GuestRateTimeline game_ticks("GAME_SPEED");   // ADR 0040: logic ticks per wall second (60 = real time)
     struct {
-        std::uint64_t t_ms = 0, flips = 0, flip_wait_us = 0, full_wait_us = 0, reanchors = 0;
+        std::uint64_t t_ms = 0, flips = 0, flip_wait_us = 0, full_wait_us = 0, reanchors = 0, ticks = 0;
         std::int64_t waited_ns = 0, cpu[3] = {-1, -1, -1};
     } gs_mark;   // GUEST_STATS: values at the previous PACING_STATS line
+    struct { std::int64_t cpu[2] = {-1, -1}; double wait_ms = 0; long long vblank_ns = 0; unsigned long long flips = 0; double since_flip_ms = 0; } pf;   // profiler: values at the previous frame
+    u64 prof_next = 0;
     bool was_open = false, was_done = false;
     std::uint64_t setup_exit_at = 0;   // set when the first-boot restart cannot chain: exit then (relaunch.hpp)
     u64 used_peak = 0;
@@ -1003,6 +1096,15 @@ int main(int argc, char** argv) {
                           tc.bytes / 1048576.0, tc.peak / 1048576.0, tc.budget / 1048576.0, (unsigned long long)tc.evicted,
                           tc.device_peak / 1048576.0);
             diag_note(b + platform::format_hit_rate(tc.hits, tc.misses));
+            // TEXTURES: one compact line per diag block (cheap: counters sampled by the render thread). cap_fill is the
+            // texture cache's bytes over its cap; cpu_dxt counts DXT textures decoded on the CPU (no BC), reuploads
+            // textures uploaded again after an eviction.
+            std::snprintf(b, sizeof b, "TEXTURES bc=%s uploads=%llu evicted=%llu reuploads=%llu cpu_dxt=%llu bytes_mb=%.1f cap_fill_pct=%.0f",
+                          tc.bc_on ? "on" : "off", (unsigned long long)tc.misses, (unsigned long long)tc.evicted,
+                          (unsigned long long)tc.reuploads, (unsigned long long)tc.cpu_dxt, tc.bytes / 1048576.0,
+                          tc.budget ? 100.0 * static_cast<double>(tc.bytes) / static_cast<double>(tc.budget) : 0.0);
+            diag_note(b);
+            diag_note("UNSUPPORTED " + (tc.unsupported.empty() ? std::string("none") : tc.unsupported));
         } else {
             diag_note("GPU texture counters unavailable (CPU renderer or none sampled yet)");
         }
@@ -1032,6 +1134,10 @@ int main(int argc, char** argv) {
         char io[512] = {};
         diag_note(ngb_boot_io_summary(io, sizeof io) ? std::string("IO ") + io : std::string("IO not counted yet"));
         {
+            char pl[384] = {};
+            if (ngb_boot_pusher_summary(pl, sizeof pl)) diag_note(std::string("PUSHER ") + pl);
+        }
+        {
             char hb[320];
             std::snprintf(hb, sizeof hb,
                           "HITCHES n50=%llu n100=%llu max_ms=%.1f sum_ms=%.1f with_sync_compile=%llu with_worker_compile=%llu with_tex_upload=%llu "
@@ -1044,6 +1150,13 @@ int main(int argc, char** argv) {
         const std::string f = frame_stats.format();
         diag_note(f.empty() ? std::string("FRAMES none yet") : f.substr(0, f.size() - 1));
         diag_note(guest_rate.format());
+        {   // ADR 0041: where the render thread's time per flip goes, since the previous diag block.
+            static boot::GameFrames::RenderPhases phases_prev;
+            const boot::GameFrames::RenderPhases now = frames.render_phases();
+            diag_note(boot::GameFrames::format_render_phases(now, phases_prev));
+            if (now.valid) phases_prev = now;
+        }
+        diag_note(game_ticks.format() + " (ticks/s; speed = ticks/s / 60)");
         {
             // Where the guest thread waited, in wall ms since boot: at flips and on a full ring for the render thread
             // (PgraphTap), and for the wall clock at its vblank (the real-time anchor: a guest ahead of 60 Hz).
@@ -1111,6 +1224,8 @@ int main(int argc, char** argv) {
         add("Preset", settings::to_string(e.preset));
         add("Anti-aliasing", e.msaa > 1 ? std::to_string(e.msaa) + "x MSAA" : std::string("off"));
         add("Anisotropy", std::to_string(e.aniso) + "x");
+        add("Master volume", std::to_string(audio.gain.percent()) + " %");
+        add("Camera", std::to_string(session.applied().input.camera_sensitivity) + " %" + (session.applied().input.invert_camera_y ? ", Y inverted" : ""));
         add("Game fps (guest flips/s)", num(live.game_fps, "%.1f"));
         add("Game speed", num(live.speed_pct, "%.0f %%"));
         add("Presenter fps", num(live.pres_fps, "%.1f"));
@@ -1135,8 +1250,14 @@ int main(int argc, char** argv) {
             if (c[2] != bp.c[2]) { std::snprintf(b, sizeof b, "guest threads %llu", c[2]); boot_progress_tick(b); }
             if (c[6] != bp.c[6]) { std::snprintf(b, sizeof b, "guest flips %llu", c[6]); boot_progress_tick(b); }
             guest_rate.sample(t, c[6]);
+            unsigned long long gs_frames = 0, gs_ticks = 0;
+            unsigned gs_now = 1;
+            ngb_boot_game_speed(&gs_frames, &gs_ticks, &gs_now);
+            game_ticks.sample(t, gs_ticks);
             // The HUD's game line: only while the game draws and is not parked by the menu (a parked guest is 0 fps by design).
-            session.ctl().hud.set_game_fps(have_game_frame && !ngb_boot_parked() ? guest_rate.rate_fps() : -1);
+            const bool live = have_game_frame && !ngb_boot_parked();
+            session.ctl().hud.set_game_fps(live ? guest_rate.rate_fps() : -1);
+            session.ctl().hud.set_game_speed(live && gs_ticks ? game_ticks.rate_fps() / 60.0 : -1);
             refresh_effective(t);
             std::memcpy(bp.c, c, sizeof c);
             // A guest clock that does not move while the boot runs: the guest host thread is blocked in host code (a
@@ -1214,6 +1335,11 @@ int main(int argc, char** argv) {
                 if (used_peak > g_used_peak.load(std::memory_order_relaxed)) g_used_peak.store(used_peak, std::memory_order_relaxed);
             }
         }
+        if (profiler && t >= prof_next) {
+            prof_next = t + 10000;
+            prof_flush();
+            diag_log.flush();
+        }
         if (t >= diag_next) {
             diag_next = t + 60000;
             diag_block("periodic");
@@ -1234,6 +1360,39 @@ int main(int argc, char** argv) {
                 session.ctl().push_frame_split(frame_ms, ws.cpu_ms, ws.gpu_ms);
                 if (have_game_frame) {
                     frame_stats.add(preset_label, pres->mode() == present::OutputMode::Docked, frame_ms);
+                    if (profiler && sampler) {
+                        // Per-frame breakdown for the profiler: CPU of the guest and render threads, the guest's waits on the
+                        // renderer (flip and full ring) and on the wall clock at vblank, all as differences since the last frame.
+                        pgraph::PgraphTap::Counters ptc;
+                        if (pgraph::PgraphTap* tap = frames.tap()) ptc = tap->counters();
+                        unsigned long long pvb = 0, prean = 0;
+                        long long plw = 0, pnw = 0, pwaited = 0;
+                        ngb_boot_vblank_clock(&pvb, &plw, &pnw, &prean, &pwaited);
+                        const double wait_ms = (ptc.flip_wait_us + ptc.full_wait_us) / 1000.0;
+                        ngb::prof::FrameTimes ft;
+                        ft.frame = frame_ms;
+                        ft.guest_cpu = (cpu_now[0] >= 0 && pf.cpu[0] >= 0) ? (cpu_now[0] - pf.cpu[0]) / 1e6 : 0;
+                        ft.render = (cpu_now[1] >= 0 && pf.cpu[1] >= 0) ? (cpu_now[1] - pf.cpu[1]) / 1e6 : 0;
+                        ft.gpu_wait = wait_ms - pf.wait_ms;
+                        ft.vblank_wait = (pwaited - pf.vblank_ns) / 1e6;   // the sync pusher runs inside guest_cpu
+                        pf.cpu[0] = cpu_now[0];
+                        pf.cpu[1] = cpu_now[1];
+                        pf.wait_ms = wait_ms;
+                        pf.vblank_ns = pwaited;
+                        profiler->frame(sampler->now_ms(), ft);
+                        // The game's own frames: ms between guest flips (a flip seen during this presented frame; two in one
+                        // presented frame share its time).
+                        unsigned long long plc[NGB_BOOT_LIVE_COUNTERS] = {};
+                        ngb_boot_live_counters(plc, NGB_BOOT_LIVE_COUNTERS);
+                        pf.since_flip_ms += frame_ms;
+                        if (plc[6] > pf.flips && pf.flips) {
+                            const unsigned long long nf = plc[6] - pf.flips;
+                            for (unsigned long long k = 0; k < nf && k < 8; ++k)
+                                profiler->guest_flip(sampler->now_ms(), pf.since_flip_ms / static_cast<double>(nf));
+                            pf.since_flip_ms = 0;
+                        }
+                        pf.flips = plc[6];
+                    }
                     hitch_frame(frame_ms);
                 }
             }
@@ -1535,11 +1694,15 @@ int main(int argc, char** argv) {
                     double pct[3];
                     for (int i = 0; i < 3; ++i)
                         pct[i] = (cpu[i] >= 0 && gs_mark.cpu[i] >= 0 && secs > 0) ? (cpu[i] - gs_mark.cpu[i]) / (secs * 1e7) : -1;
-                    char g[400];
+                    unsigned long long gsf = 0, gst = 0;
+                    unsigned gsn = 1;
+                    ngb_boot_game_speed(&gsf, &gst, &gsn);
+                    const double speed = secs > 0 && gst >= gs_mark.ticks ? (gst - gs_mark.ticks) / (60.0 * secs) : 0;
+                    char g[480];
                     std::snprintf(g, sizeof g,
-                                  "guest_fps=%.1f guest_frame_ms=%.1f flips=%llu flip_wait_ms=%llu full_wait_ms=%llu "
+                                  "guest_fps=%.1f guest_frame_ms=%.1f speed_pct=%.0f ticks_per_frame=%u flips=%llu flip_wait_ms=%llu full_wait_ms=%llu "
                                   "vblank_waited_ms=%lld reanchors=%llu cpu_pct_guest=%.0f cpu_pct_render=%.0f cpu_pct_presenter=%.0f",
-                                  gfps, gfps > 0 ? 1000.0 / gfps : 0.0, (unsigned long long)df,
+                                  gfps, gfps > 0 ? 1000.0 / gfps : 0.0, speed * 100.0, gsn, (unsigned long long)df,
                                   (unsigned long long)((tc.flip_wait_us - gs_mark.flip_wait_us) / 1000),
                                   (unsigned long long)((tc.full_wait_us - gs_mark.full_wait_us) / 1000),
                                   (long long)((waited - gs_mark.waited_ns) / 1000000), (unsigned long long)(rean - gs_mark.reanchors),
@@ -1547,6 +1710,12 @@ int main(int argc, char** argv) {
                     milestone("GUEST_STATS", g);
                 }
                 gs_mark.t_ms = tnow;
+                {
+                    unsigned long long f0 = 0, t0 = 0;
+                    unsigned n0 = 1;
+                    ngb_boot_game_speed(&f0, &t0, &n0);
+                    gs_mark.ticks = t0;
+                }
                 gs_mark.flips = lc[6];
                 gs_mark.flip_wait_us = tc.flip_wait_us;
                 gs_mark.full_wait_us = tc.full_wait_us;
@@ -1583,6 +1752,16 @@ int main(int argc, char** argv) {
                                                 [] { return now_ms(); },
                                                 [](std::uint64_t ms) { svcSleepThread(static_cast<s64>(ms) * 1000000); });
         milestone(stopped ? "GUEST_STOPPED" : "SHUTDOWN_TIMEOUT", stopped ? "" : "guest budget_ms=" + std::to_string(boot::kJoinBudgetMs));
+    }
+    if (sampler && profiler) {
+        sampler->stop();
+        profiler->finish(sampler->now_ms());
+        prof_flush();
+        diag_note(sampler->cost_line());
+        char pcs[160];
+        std::snprintf(pcs, sizeof pcs, "PROF_SRC pc_ok=%llu pc_failed=%llu last_rc=0x%x mode=%s", g_nx_pc.ok.load(), g_nx_pc.bad.load(),
+                      (unsigned)g_nx_pc.last_rc.load(), g_nx_pc.disabled.load() ? "zone-only" : "pc");
+        diag_note(pcs);
     }
     diag_block("exit");
     diag_note("EXIT rc=" + std::to_string(rc) + " frames=" + std::to_string(pres->stats().frames) +

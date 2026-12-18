@@ -28,7 +28,7 @@ check: Quality or Balanced handheld with `texture_detail = "low"`, compare `gpu_
 `standard` in the same scene. If it saves at least 0.3 ms docked or handheld, a later PR may add it to Performance (Q-05
 follow-up; the founder decides, standing policy).
 
-## 2. The keys the renderer does not honour yet (left out, with the reason)
+## 2. The keys the renderer does not honour yet (left out, with the reason; none of them is in the overlay menu, the keys still parse)
 
 | Key | Status | What it would need |
 |---|---|---|

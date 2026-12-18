@@ -56,13 +56,26 @@ class ConsolePackage(unittest.TestCase):
     def app(self, *rel):
         return os.path.join(self.pdir, "switch-sd", "switch", "ngb-switch", *rel)
 
+    def test_profile_flag_in_settings_and_texts(self):
+        self.make()
+        txt = open(self.app("settings.toml")).read()
+        self.assertIn("\nprofile = true\n", txt)
+        for n in ("INSTALL.txt", "TEST-CHECKLIST.txt"):
+            self.assertIn("Profiling is ON in this test build", open(os.path.join(self.pdir, n)).read())
+
+    def test_no_profile_ships_the_defaults(self):
+        self.make(profile=False)
+        with open(self.app("settings.toml"), "rb") as a, open(package.DEFAULT_SETTINGS, "rb") as b:
+            self.assertEqual(a.read(), b.read())
+        self.assertIn("Profiling is off", open(os.path.join(self.pdir, "INSTALL.txt")).read())
+
     def test_layout_uncompressed(self):
         rep = self.make()
         self.assertEqual(sorted(os.listdir(self.pdir)), ["INSTALL.txt", "MANIFEST.json", "TEST-CHECKLIST.txt", "switch-sd"])
         for d in ("saves", "cache", "logs"):
             self.assertEqual(os.listdir(self.app(d)), [])
         with open(self.app("settings.toml"), "rb") as a, open(package.DEFAULT_SETTINGS, "rb") as b:
-            self.assertEqual(a.read(), b.read())
+            self.assertEqual(a.read(), b.read().replace(b"profile = false", b"profile = true", 1))   # test builds profile
         with open(self.app("game", "media", "a.bin"), "rb") as fh:
             self.assertEqual(fh.read(), b"synthetic block " * 20000)
         self.assertFalse(rep.compressed)

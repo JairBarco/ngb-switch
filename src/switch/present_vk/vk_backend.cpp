@@ -131,6 +131,7 @@ bool VkBackend::pick_physical_device() {
     info_.dynamic_rendering = core13 ? f13.dynamicRendering : fdr.dynamicRendering;
     info_.synchronization2 = core13 ? f13.synchronization2 : fs2.synchronization2;
     info_.sampler_anisotropy = f2.features.samplerAnisotropy;
+    info_.texture_compression_bc = f2.features.textureCompressionBC;
     return true;
 }
 
@@ -183,6 +184,12 @@ bool VkBackend::create_device() {
     // Anisotropic filtering for the renderer on this device (F2), when the GPU offers it (pick_physical_device()).
     VkPhysicalDeviceFeatures feats{};
     feats.samplerAnisotropy = info_.sampler_anisotropy ? VK_TRUE : VK_FALSE;
+    // DXT sampled as BC1-3 by the renderer on this device (MEM-7). rc4 never enabled it here, so the shared-device
+    // renderer saw texture_bc=false and decoded every DXT texture to RGBA8 on the CPU (tex_bc=0 in RENDERER_STATS).
+    // NGB_PGRAPH_BC=0 keeps it off (A/B and fallback).
+    const char* bc_env = std::getenv("NGB_PGRAPH_BC");
+    bc_enabled_ = info_.texture_compression_bc && !(bc_env && bc_env[0] == '0');
+    feats.textureCompressionBC = bc_enabled_ ? VK_TRUE : VK_FALSE;
     dci.pEnabledFeatures = &feats;
     const VkResult r = vk_.CreateDevice(phys_, &dci, nullptr, &dev_);
     if (r != VK_SUCCESS) {

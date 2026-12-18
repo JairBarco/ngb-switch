@@ -211,6 +211,9 @@ NGB_LTO_FLAGS  ?= -flto=$(shell getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)
 NGB_PGO_GEN    ?= 0
 NGB_PGO_USE    ?=
 NGB_FUNC_ORDER ?=
+# NGB_GEN_DEFS  extra -D switches for the lifted code's prelude only, e.g. the ADR 0041 off switches
+#               (-DNGB_BASE_LOCAL=0). Empty by default.
+NGB_GEN_DEFS   ?=
 ifneq ($(strip $(NGB_GEN_ABS)),)
 GEN_INCLUDE := -I$(NGB_GEN_ABS) $(if $(NGB_TOOLKIT_ABS),-I$(NGB_TOOLKIT_ABS)/include)
 # Every lifted file gets src/recomp_rt/ngb_gen_prelude.h force-included: inline entry-checkpoint countdown and the
@@ -218,7 +221,7 @@ GEN_INCLUDE := -I$(NGB_GEN_ABS) $(if $(NGB_TOOLKIT_ABS),-I$(NGB_TOOLKIT_ABS)/inc
 # -ffp-contract=off: no fused multiply-add in lifted code (ADR 0009 A3); GCC's default in GNU C is `fast`, which
 # fuses a guest mulss/mulps and a following addss/addps into one rounding and changes guest-visible results.
 # TOPDIR is the repo, exported to the recursive make.
-GEN_CFLAGS  := $(NGB_GEN_OPT) -fno-strict-aliasing -fwrapv -ffp-contract=off -w -ffunction-sections $(ARCH) -D__SWITCH__ $(GEN_INCLUDE) \
+GEN_CFLAGS  := $(NGB_GEN_OPT) $(NGB_GEN_DEFS) -fno-strict-aliasing -fwrapv -ffp-contract=off -w -ffunction-sections $(ARCH) -D__SWITCH__ $(GEN_INCLUDE) \
                $(if $(strip $(NGB_GEN_TYPES_H)),-DNGB_GEN_TYPES_H='"$(NGB_GEN_TYPES_H)"') \
                $(if $(filter 1,$(NGB_GEN_HIDDEN)),-DNGB_GEN_HIDDEN=1) \
                -include $(TOPDIR)/src/recomp_rt/ngb_gen_prelude.h

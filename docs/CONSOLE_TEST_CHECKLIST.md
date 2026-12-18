@@ -246,6 +246,12 @@ Game NRO, any scene that reaches gameplay or the title loop. Results go into `bo
 - [ ] **30 lock.** Performance (or `fps_mode = "30_present"`): `PACING fps=30 ... swap_interval=2`; `PACING_STATS` intervals
       in the second bucket, `early=0` (no frame shown after one vblank), the game runs at normal speed (a cutscene
       lasts as long as at 60), and motion has no judder by eye. Switch 60 -> 30 -> 60 in the menu without a restart.
+- [ ] **Game speed (ADR 0040).** The overlay's first line reads "game N fps  M% speed". In the first mission at the
+      default frame rate (60, Auto), `GUEST_STATS speed_pct` stays at 98-102 in every 10 s window while `guest_fps` is 25-35
+      and `ticks_per_frame` is 2 (rc4 was 31 fps at 52 %). By eye: Ryu walks and fights at normal speed (compare the
+      intro cutscene's length with a stopwatch). With "30 (full speed)": `guest_fps` 30, `speed_pct` about 100, no judder.
+      `boot.log` has `[boot] game speed (ADR 0040): controller on` (else the annotation set lacks the names). Note
+      anything that looks wrong at 3-4 ticks a frame (SPEED-Q2): physics, input in fights, event-timed cutscenes.
 - [ ] **Dock switch at the 30 lock** (swapchain recreated): still `swap_interval=2` behaviour after the switch (no 60 fps
       motion); NXVK resets the interval at creation and the backend re-applies it.
 - [ ] **Guest clock.** Once the guest keeps up: `guest_vblanks` grows by about 600 per 10 s line while not paused,
@@ -272,7 +278,9 @@ For each row: change the option, close the menu, look at the screen, and note wh
 | Frame-rate lock 60 / 30 | change | `PACING fps=`; the HUD shows presenter fps halve (game speed unchanged for the present lock) | live |
 | Presets Performance / Balanced / Quality | pick each | `SETTINGS_APPLIED preset=` names it (not custom) and `EFFECTIVE` sizes match the table in docs/perf/QUALITY_KNOBS.md | live |
 | Dock / undock | switch while running | `DOCK_CHANGE`, `EFFECTIVE swapchain=` 1920x1080 / 1280x720 | live |
-| Not wired in this build | V-Sync, Shadows, Bloom, Post-processing, Lower detail, HUD, Camera sensitivity, Invert Y, Master volume | shown greyed in the menu and cannot be edited; report if one looks editable or changes the picture | none |
+| Master volume 0 / 50 / 100 | change while a sound plays | the game's sound gets quieter at once, silent at 0, no click | live |
+| Camera sensitivity 25 / 100 / 200, Invert camera Y | change, move the right stick in the game | the camera turns slower / faster; Invert Y flips up and down (left stick and movement unchanged) | live |
+| Not in the menu | V-Sync, Shadows, Bloom, Post-processing, Lower detail, the game's HUD | not listed: report if any appears. The keys stay in settings.toml and still load | none |
 
 ## Overclock diagnostics (rc5, read-only)
 Select Mild, then Boosted, wait 35 s each. Send the `OC_INIT`, `OC_SET`, `OC_CLOCKS` lines (boot-ui.log and diag file). They give the libnx
@@ -342,3 +350,41 @@ mission for at least 10 minutes, handheld, then `python3 -I scripts/diag-summary
       (it counts only stalls over 100 ms).
 - [ ] **Movie sync.** The opening movie's picture keeps up with its sound.
 - [ ] **Latency and drift.** `latency` near 97 ms, `fill avg` near the 60 ms target, `drift` within a few hundred ppm.
+
+## DXT as BC1-3 on NXVK (BC-1, console confirmation owed)
+
+rc4 baseline: `RENDERER_STATS tex_bc=0`, textures at 255.9 of 256 MiB, `tex_evicted=3139` in an 835 s run.
+
+- [ ] **Decision line.** `boot.log` has `TEXTURE_BC bc=1`. If it reads `bc=0 reason=...`, send the line (feature off, or the
+      format id and its feature bits).
+- [ ] **Used.** `RENDERER_STATS tex_bc` above 0 and `tex_mb` well below the rc4 figure in the same scene; fewer
+      `tex_evicted`, fewer `HITCH ... tex_uploads=` lines.
+- [ ] **Same picture.** By eye: no block artefacts or colour shifts on DXT textures (terrain, characters, HUD). If any
+      show, rerun with `NGB_PGRAPH_BC=0` to confirm and report.
+
+## Render-thread phases (ADR 0041 item 3, console data owed)
+
+Every diag block has a `RENDER_PHASES flips=N per_flip ...` line: the render thread's busy time per flip and where it
+goes (`transform_ms`, `state_ms`, `tex_hash_ms`, `renderer_ms`; inside the draw path `draw_ms`, of which `tex_ms`,
+`pipe_ms`, `desc_ms`, `fence_ms`; the flip's `snap_ms`), the producer's `flip_wait_ms` and `full_wait_ms`, and `draws`,
+`submits`, `ring_flushes` and `vertex_kb` per flip. `scripts/diag-summary` prints the last block's line.
+
+- [ ] **Send the lines.** After 10 minutes of the first mission, the `RENDER_PHASES` lines of the last three blocks
+      decide the order of the renderer work (one submit per flip, persistent descriptors, vertex caching).
+- [ ] **No cost.** `NGB_PGRAPH_PHASES=0` (in `<root>/ngb-env.txt`) turns the clock reads off; the
+      `busy_ms` difference should be within noise.
+
+## Async push-buffer parse A/B (PUSH-2, ADR 0041 amendment 2: opt-in in rc5)
+
+rc4 baseline (sync): about 31 guest flips/s in the first mission, `flip_timeouts=581` in 835 s. rc5 parses **sync** by
+default; the async run uses `<root>/ngb-env.txt` with `NGB_PUSHER=async` (boot log `ENV_FILE applied=1 keys=NGB_PUSHER`,
+`[boot] NV2A pusher: async`). TEST-CHECKLIST.txt step 11 is the player-facing version.
+
+- [ ] **Shadows and cost.** Under async the title draws its shadow-map pass (host: vertex-program vertices x5.6 per
+      flip, render-thread transform 0.22 -> 1.70 ms on the M1). Compare `RENDER_PHASES transform_ms` and `busy_ms`
+      sync vs async in the same scene, and note whether characters cast shaped shadows in each run.
+- [ ] **No fallback.** Every diag block has `PUSHER mode=async fallbacks=0`; no `PUSHER_FALLBACK` line in `boot.log`.
+- [ ] **Lock contention.** In `PUSHER`, `lock_max_us` stays below about 1000 and `lock_sleeps` grows slowly.
+- [ ] **Pass for default-on (ADR 0041 section 3).** Core-0 ms per frame at least 3 ms lower and `flip_wait` mean at
+      least 50 % lower with async, no new hang or timeout, and the render thread (`busy_ms`) within its budget with the
+      shadow pass; otherwise async waits for GFX-12.

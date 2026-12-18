@@ -23,6 +23,7 @@
 #include "../kshim/binding.hpp"
 #include "../kshim/kernel.hpp"
 #include "ngb_perf.h"
+#include "../platform/prof_hooks.hpp"
 #include "ngb_rt.h"
 
 using ngb::kshim::Kernel;
@@ -161,6 +162,21 @@ int ngb_rt_kernel_ordinal(uint32_t va, uint32_t* ordinal) {
     return 1;
 }
 
+// Self-profiler zone of a kernel call: blocking waits are told apart from the rest of the shim (docs/perf/PROFILER.md).
+static ngb::prof::Guest kernel_zone(uint32_t ordinal) {
+    static const std::vector<uint8_t> waits = [] {
+        std::vector<uint8_t> v(ngb::kshim::kLastOrdinal + 1, 0);
+        for (uint32_t o = 0; o <= ngb::kshim::kLastOrdinal; ++o) {
+            const char* n = ngb::kshim::export_name(o);
+            if (n && (!strncmp(n, "KeWait", 6) || !strncmp(n, "NtWaitFor", 9) || !strncmp(n, "KeDelayExecution", 16) ||
+                      !strncmp(n, "NtYield", 7)))
+                v[o] = 1;
+        }
+        return v;
+    }();
+    return ordinal < waits.size() && waits[ordinal] ? ngb::prof::kWaitObject : ngb::prof::kShim;
+}
+
 void ngb_rt_kernel_call(uint32_t ordinal, ngb_rt_kregs* r) {
     ++g_kernel_calls;
     if (!g_kernel) ++g_kernel_unattached;
@@ -175,7 +191,10 @@ void ngb_rt_kernel_call(uint32_t ordinal, ngb_rt_kregs* r) {
         uint32_t* slot = ngb_rt_esp_slot ? ngb_rt_esp_slot() : nullptr;
         const uint32_t prev = slot ? *slot : 0;
         if (slot) *slot = r->esp;
-        g_kernel->call(ordinal, c);
+        {
+            ngb::prof::GuestScope zone(kernel_zone(ordinal));
+            g_kernel->call(ordinal, c);
+        }
         if (slot) *slot = prev;
         r->eax = c.eax;
         r->ecx = c.ecx;
@@ -553,6 +572,25 @@ extern "C" {
 uint64_t ngb_rt_console_alias = 0, ngb_rt_console_stray = 0;
 
 uint8_t* ngb_rt_console_kernel_image() { return g_console_kimage; }
+
+// NGB_CS_VERIFY=1 builds (ADR 0041 R5): a callee changed a callee-saved register whose reload after the call is
+// trimmed by default. Counted and logged once per value pair; the reload still happens in this build.
+uint64_t ngb_rt_cs_violations = 0;
+void ngb_cs_violation(uint32_t had, uint32_t got) {
+    ++ngb_rt_cs_violations;
+    char msg[128];
+    std::snprintf(msg, sizeof msg, "callee-saved register changed across a direct call: %s -> %s (violations %llu)",
+                  hex32(had).c_str(), hex32(got).c_str(), (unsigned long long)ngb_rt_cs_violations);
+    ngb_rt_log_once("cs-reload", had ^ got, msg);
+}
+
+// NGB_ELIDE_VERIFY=1 builds (ADR 0041 R3b): a register-based range check chose a different host address than the
+// full check would have. Never expected (the fast path is exact by construction); stop with the site's operands.
+void ngb_elide_fail(uint32_t reg, uint32_t disp) {
+    std::fprintf(stderr, "[ngb] elided range check differs from the full check: reg=%s disp=%s\n", hex32(reg).c_str(),
+                 hex32(disp).c_str());
+    std::abort();
+}
 
 uint8_t* ngb_xslow(uint32_t va) {
     using ngb::kshim::kKernelAlias;

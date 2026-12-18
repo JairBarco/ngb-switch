@@ -240,3 +240,44 @@ colour conversion (item 3).
 The chapter cutscene movies need story progress no script from a fresh root reaches (a 300 s scripted new game reads
 no other movie file; a no-input run stays on the intro and the title until it stalls at about 237 s guest), so they
 are not covered by G3 (U: they use the same player and the same kernels).
+
+### 6.3 Kernel speedups for the next version: IDCT in registers; a faster VLC decode measured and dropped
+
+Method as section 1 and 6 (console layout, `-O2`, devirtualised and register-promoted lift, E-core, cycles over the
+window; one binary per variant built from the same lifted objects, pairs alternated in one session). The A57 figures
+apply the measured cycle ratio to section 6.2's range (E).
+
+**IDCT (`ngb_mv_idct`, this change).** The NEON body transposes between its two passes in registers (4x4 transposes)
+instead of storing the first pass and reloading it; the arithmetic and its order are unchanged. The scratch the guest
+sees is written only when asked: at macroblock level every IDCT rewrites all of it, so only the last IDCT'd block of a
+macroblock stores its first pass there. Micro-benchmark (H, synthetic blocks): 1.26x on both M1 core types. Two blocks
+interleaved in one call gained on the P-core (1.38x) but lost on the E-core (1.20x, register spills), so it is not
+used.
+
+| Window (E-core cycles) | main | this change | Ratio |
+|---|---:|---:|---:|
+| Intro, guest 38 to 54 s (three pairs) | 4.66 to 4.78 G | 4.52 to 4.57 G | **1.04x** |
+| Opening cinematic, guest 13 to 108 s | 21.85 to 21.92 G | 21.08 to 21.18 G | **1.03 to 1.04x** |
+
+Real-time factor on the A57 estimate (E): intro **about 1.17 to 1.25x** (section 6.2: 1.13 to 1.2x), opening cinematic **about 1.50 to 1.70x** (1.45 to 1.65x; this session measured 1.38 to 1.44x for main and 1.42 to 1.48x with this change). Below the
+1.4x intro target: the remaining time is spread over many stages (section 6.2's profile), and the coefficient decode
+did not get faster (below).
+
+Gates: G1 `test_mv` (the IDCT also without the scratch), 0 failures; G2 `NGB_MV_DIFF=1 NGB_MV_DIFF_FULL=1000`, intro
+1,416,455 and opening cinematic 6,015,184 macroblock-level calls compared (plus the colour conversion's), 0 memory,
+register or entry mismatches (1,441 + 6,043 full-RAM compares); G3 `--deterministic-capture`, kernels on against
+`NGB_MOVIE_KERNELS=off` on one binary: intro 557 / 557 frames, opening cinematic 1,147 / 1,147 frames, WAV equal in
+both.
+
+**Coefficient decode: measured, not kept (#170, closed).** A 64-bit bit reader (refilled a word at a time, the
+guest's reader state rebuilt from the bits consumed) with a 4,096-entry table that decodes up to two short codes and
+the end of block per lookup. Bit-exact (G1 green, including streams cut to exactly the words the guest loads), and
+1.31 to 1.44x on synthetic intra blocks on the P-core, but 1.08 to 1.12x on the E-core and no gain on the movie: intro
+window 4.71 G cycles against 4.66 to 4.68 G for main; the same table over the guest-style 32-bit reader 4.81 G against
+4.64 to 4.67 G. Counted on the intro (local instrumented build): intra blocks average 9.3 coefficients, inter blocks
+11.6, and 14 % of the codes take the long-code or escape path; with that few codes per block the per-block cost
+dominates and the 16 KB table does not pay for itself. A branch-free refill was slower still on the E-core.
+
+**Colour conversion on a second core (ADR 0037 option 5): not done.** It is 8 % of the movie; splitting a frame in
+two would save at most about 4 %, and on the console it needs a pinned worker on a core the platform's plan already
+gives to the renderer or the presenter (src/platform/thread_cores.hpp). Left open with that estimate.

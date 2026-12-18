@@ -31,10 +31,10 @@ struct Capabilities {
     // The renderer applies anisotropy and MSAA at the next flip (F2, ADR 0025 amendment 7): live, not "scene change".
     bool aniso_live = true;
     bool widescreen_live = false;
-    // Options with no consumer in this build (V-Sync, Shadows, Bloom, Post-processing, Lower detail, HUD, Camera sensitivity,
-    // Invert Y, Master volume; SETTINGS.md section 11) show greyed and cannot be edited, instead of claiming "applies now".
-    // A front end sets this true only when it wires them all.
-    bool inert_options_live = false;
+    // Options with no consumer in this build (V-Sync, Shadows, Bloom, Post-processing, Lower detail, the game's HUD; SETTINGS.md
+    // section 11) are not listed: every option in the menu works. The keys stay in the file and parse. Host tests of the
+    // menu's mechanics (which use those rows as examples) and a front end that wires them set this true.
+    bool show_unwired_options = false;
     bool msaa_live = true;          // sample-count changes apply at the next frame (new pipelines on the first change)
     std::vector<std::string> languages = {"auto", "en", "es"};  // values accepted by general.language
 };
@@ -172,7 +172,7 @@ private:
     int get(const Settings& s, Slot sl) const;
     void put(Settings& s, Slot sl, int v) const;
     ApplyPolicy policy_of(Slot sl) const;
-    bool is_inert(Field f) const;   // no consumer in this build: shown greyed
+    static bool is_unwired(Field f);   // no consumer in this build: not listed unless caps.show_unwired_options
     bool is_risky(Field f) const;
     Snapshot snap() const { return Snapshot{working_, applied_}; }
     void commit(const Snapshot& before);
@@ -183,6 +183,7 @@ private:
     void say(Str id, const std::string& arg = std::string());
     void revert_confirm();
     std::vector<Field> page_fields(Page p) const;
+    std::vector<Field> page_fields_all(Page p) const;
     int language_index() const;
     bool field_changed(Field f) const;
     bool fps_choice_available(int c) const;

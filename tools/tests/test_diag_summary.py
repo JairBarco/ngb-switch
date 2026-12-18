@@ -67,15 +67,28 @@ class DiagSummary(unittest.TestCase):
             "guest_vblanks=99\n"
             "NGB_HELLO GUEST_STATS guest_fps=24.0 guest_frame_ms=41.7 flips=240 flip_wait_ms=120 full_wait_ms=0 "
             "vblank_waited_ms=0 reanchors=118 cpu_pct_guest=99 cpu_pct_render=60 cpu_pct_presenter=12\n"
-            "NGB_HELLO GUEST_STATS guest_fps=5.0 guest_frame_ms=200.0 flips=50 flip_wait_ms=500 full_wait_ms=0 "
+            "GAME_SPEED windows=6 mean_fps=59.4 b<10=0 b<20=0 b<30=0 b<45=1 b<55=0 b>=55=5 idle=1 worst=t31:40.0 (ticks/s)\n"
+            "NGB_HELLO GUEST_STATS guest_fps=30.0 guest_frame_ms=33.3 speed_pct=100 ticks_per_frame=2 flips=300 flip_wait_ms=0 "
+            "full_wait_ms=0 vblank_waited_ms=0 reanchors=0 cpu_pct_guest=90 cpu_pct_render=50 cpu_pct_presenter=12\n"
+            "NGB_HELLO GUEST_STATS guest_fps=5.0 guest_frame_ms=200.0 speed_pct=33 ticks_per_frame=4 flips=50 flip_wait_ms=500 full_wait_ms=0 "
             "vblank_waited_ms=0 reanchors=40 cpu_pct_guest=70 cpu_pct_render=99 cpu_pct_presenter=12\n"
             "EXIT rc=0"))
         out = ds.render(ds.parse("diag-002.txt", text))
         self.assertIn("game fps (10 s windows): windows=6 mean_fps=35.7", out)
-        self.assertIn("min 5.0 mean 14.5 fps", out)
+        self.assertIn("min 5.0 mean 19.7 fps", out)
+        self.assertIn("game speed (10 s windows, ticks/s, 60 = real time): mean 99%", out)
+        self.assertIn("game speed per 10 s: min 33% mean 66% (ticks per frame now 4)", out)
         self.assertIn("flip_wait 500 ms", out)
         self.assertIn("cpu% guest/render/presenter 70/99/12", out)
         self.assertIn("guest waits (cumulative): flip_wait_ms=900", out)
+        text2 = GOOD.replace("EXIT rc=0", (
+            "RENDER_PHASES none\n"
+            "RENDER_PHASES flips=1800 per_flip busy_ms=8.10 transform_ms=0.50 draw_ms=5.00 fence_ms=1.20 draws=160 submits=8.0\n"
+            "PUSHER mode=async fallbacks=0 fallback_reason=none runaways=0 lock_contended=12 lock_max_us=40.0\n"
+            "EXIT rc=0"))
+        out2 = ds.render(ds.parse("diag-003.txt", text2))
+        self.assertIn("render thread per flip (last block): flips=1800 busy_ms=8.10", out2)
+        self.assertIn("pusher: mode=async fallbacks=0", out2)
         # Older logs: the timeline comes from boot-ui.log TICK lines (one a second), the last boot only.
         ticks = ["STAGE Start t=0 old boot", "TICK t=1000 guest flips 5", "STAGE Start t=0 new boot"]
         f = 0

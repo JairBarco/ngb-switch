@@ -423,6 +423,18 @@ int main() {
         if (!(aniso_ok && scale_ok && msaa_ok && msaa_off)) ++failed;
         vk.set_quality(ngb::gfx::NvQuality());
     }
+    // The title's own mip LOD bias (SET_TEXTURE_FILTER bits 0-12) reaches the sampler: -1 reads the sharper level, +1 the
+    // blurrier one, as the CPU reference does (nv_lod_bias). Skipped, with a line, where the device has no LOD bias.
+    {
+        vk.set_quality(ngb::gfx::NvQuality());
+        Image img;
+        ngbt_nv::Stream s = ngbt_nv::scene_lod_bias();
+        const bool ran = ngbt_nv::run(s, vk, &img);
+        const bool ok = ran && img.px(5, 5)[1] == 0xE0 && img.px(17, 5)[0] == 0xE0 && img.px(29, 5)[2] == 0xE0 &&
+                        img.px(9, 21)[0] == 0xE0;
+        std::printf("  title lod bias (nv_lod_bias): %s\n", ok ? "ok" : "FAIL");
+        if (!ok) ++failed;
+    }
     // Texture-detail knob (Q-05): a positive mip LOD bias changes the sampler, so the 1:1 quad of nv_mip_yuv (level 0, red)
     // reads level 1 (green), the 2:1 quad (level 1) reads level 2 (blue); the unmipmapped YUV quad does not move; bias 0 is
     // the default image. A device or portability layer without a mip LOD bias keeps the bias at zero and the case says so.
@@ -601,6 +613,23 @@ int main() {
         std::printf("  dxt as bc (device bc %s): %s (%llu bc textures)\n", m.texture_bc() ? "yes" : "no", ok ? "ok" : "FAIL",
                     (unsigned long long)(m.work().tex_bc - bc0));
         if (!ok) ++failed;
+        // The RGBA path (a device without BC, or NGB_PGRAPH_NO_BC): decode on the CPU, upload RGBA through the staging
+        // ring. It must match the CPU reference too, including DXT levels with a side below 4.
+        {
+            ngb::pgraph::VkNvRenderer rg;
+            bool rok = rg.open(gipa);
+            rg.set_bc_allowed(false);
+            const std::uint64_t u0 = rg.work().tex_bc;
+            for (ngbt_nv::Stream s : {ngbt_nv::scene_dxt(), ngbt_nv::scene_dxt_small_mips()}) {
+                ngb::gfx::NvCpuRenderer cpu;
+                Image a, b;
+                rok = rok && ngbt_nv::run(s, rg, &a) && ngbt_nv::run(s, cpu, &b) && compare_images(a, b, nullptr, 2).over_tolerance == 0;
+                if (!rok) std::printf("    rgba path scene %s differs\n", s.name.c_str());
+            }
+            rok = rok && rg.work().tex_bc == u0 && !rg.texture_bc();
+            std::printf("  dxt through the RGBA upload path matches the reference: %s\n", rok ? "ok" : "FAIL");
+            if (!rok) ++failed;
+        }
         // Budget: with a 1-byte budget every texture unused for two flips goes; the scenes still match their goldens.
         m.set_texture_budget(1);
         bool bok = true;
@@ -727,6 +756,36 @@ int main() {
         std::printf("  staging shrinks after a burst: %s (rings %llu -> %llu -> %llu bytes)\n", gok ? "ok" : "FAIL",
                     (unsigned long long)rings0, (unsigned long long)rings1, (unsigned long long)m.ring_bytes());
         if (!gok) ++failed;
+    }
+    // ADR 0041 item 4: a frame bigger than the start vertex ring, flushed once per flip by the snapshot, stops
+    // splitting after the rings of both submit contexts have grown to the demand (one submit per flip).
+    {
+        ngb::pgraph::VkNvRenderer r;
+        bool rok = r.open(gipa);
+        NvSurface s;
+        s.color_offset = 0x1000;
+        s.w = s.h = 64;
+        NvDrawState st;
+        std::vector<NvVertex> tri(3 * 20000);   // about 7 MiB of vertices per frame, above the 4 MiB start ring
+        for (std::size_t i = 0; i < tri.size(); ++i) {
+            tri[i].pos[0] = (i % 3 == 1) ? 0.01f : 0.0f;
+            tri[i].pos[1] = (i % 3 == 2) ? 0.01f : 0.0f;
+            tri[i].pos[3] = 1.0f;
+        }
+        std::uint64_t flushes_after_warmup = 0, submits_after_warmup = 0;
+        for (int f = 0; f < 8 && rok; ++f) {
+            if (f == 4) {
+                flushes_after_warmup = r.work().ring_flushes;
+                submits_after_warmup = r.work().submits;
+            }
+            for (int d = 0; d < 4; ++d) r.draw(s, st, tri);
+            ngb::pgraph::GpuFrame g;
+            rok = r.snapshot(s, &g);
+        }
+        rok = rok && r.work().ring_flushes == flushes_after_warmup && r.work().submits - submits_after_warmup == 4;
+        std::printf("  rings converge to one submit per flip: %s (ring flushes %llu, submits %llu)\n", rok ? "ok" : "FAIL",
+                    (unsigned long long)r.work().ring_flushes, (unsigned long long)r.work().submits);
+        if (!rok) ++failed;
     }
     // R-06: a lost device (injected) makes the renderer fatal and every later call a no-op.
     {

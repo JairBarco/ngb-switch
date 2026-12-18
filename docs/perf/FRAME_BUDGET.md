@@ -583,6 +583,41 @@ own lift of 2026-12-16 and may have included ranges that a cache hit did not has
 cost scales with it; the page-protection route (ADR 0035 `pages`) would remove it. A57 note (E): the AES path needs
 one AESE+AESMC pair per 16 bytes, which a Cortex-A57 issues at about one per cycle; only the x10 proxy is stated here.
 
+## ADR 0041 recomp items R1-R6 (host, 2026-12-18)
+
+Method: the gameplay lift (toolkit `7f884229`, movie hooks), stages re-run locally for each item's pass, `tools/host-boot`
+in the console layout (`NGB_CONSOLE_MEM=1`, run with `--console-memory`), lifted `-O2`, sync pusher, deterministic
+guest clock, fresh root per run, Apple M1. Each item against its parent: (a) scripted gameplay to 320 s, perf window
+240-320 s (4,800 frames), renderer off; (b) gameplay capture 0-300 s, `--deterministic-capture --frames 60`, WAV;
+(c) movie 0-56 s, `--frames 6`, WAV. Gate: all 264 guest-visible counters of (a) identical, frames and WAV of (b)
+(300 frames) and (c) (557 frames) byte-identical, `console_stray=0`. Every item passed. "A57 estimate" is the A64
+instructions of the window at IPC 1.0 and 1.02 GHz (PERF-2's cross-check); instructions are stable to about 0.5 %
+between runs (an audio thread runs on wall time), M1 cycles and CPU time vary more than the effects measured here.
+
+| Item (PR) | Switch (default) | A64 instructions per frame | A57 estimate |
+|---|---|---|---|
+| before R1 (main `f4a4f24`) | | 10.18 M | 10.0 ms |
+| R1 guest base in a local (#187) | `NGB_BASE_LOCAL` (1) | 9.79 M (−3.8 %) | 9.6 ms |
+| R2 guest RAM without volatile, back-edge barriers (#190) | `NGB_GUEST_VOLATILE` (0) | 9.75 M (−0.2 %) | 9.6 ms |
+| R3b register-based range check alone | `NGB_RANGE_BASE` (shipped off in #192) | 10.12 M (+3.5 %) | 9.9 ms |
+| R4 alias fold on the register, R3b on (#194) | `NGB_ALIAS_MASK` (1), `NGB_RANGE_BASE` (1) | 9.72 M (−0.4 % against R2) | 9.5 ms |
+| R6 x87 control word hoisted (#198) | `NGB_X87_PC_HOIST` (1) | 9.71-9.73 M (noise) | 9.5 ms |
+| R5 callee-saved reloads trimmed (this PR) | `NGB_CS_TRIM` (0) | 9.70 M (−0.2 %) when on | 9.5 ms |
+
+Total R1-R6 as shipped: 10.18 → 9.72 M instructions per frame (−4.5 %), A57 estimate 10.0 → 9.5 ms. Static code per
+lifted chunk moved more (R1 −9 to −17 %, R2 −1.3 %), as did the review's estimates (R2 −10 to −18 % of lifted time):
+register promotion (ADR 0030 item 5) had already removed most register-block traffic that volatile forced, so the
+gains left are scheduling freedom and fewer loads of the base, which the M1 hides. The console A/B with the switches
+(`NGB_GEN_DEFS=-D...=0/1`, ADR 0041 measurement plan) decides what they are worth on the A57.
+
+Findings: R3b alone sent every access through a register in the RAM alias (push buffer, textures) out of line; R4's
+register alias test fixes that. A 64 MiB power-of-two bound for R3b (one `tst`) cost +3 % (heap pointers above it).
+The fold placed before every access cost window accesses two instructions (+7 to +18 % static code) and was dropped.
+R5's verify build (`NGB_CS_VERIFY=1`) logged one direct callee, kept by the static rule, that changed a callee-saved
+register (0x00DB0071 → 0x00000071) in the scripted window; the output did not change, but trimming stays off. The
+R3b verify build (`NGB_ELIDE_VERIFY=1`) found no mismatch. This is a host number (H) for every row; no row is a
+Switch measurement.
+
 ## Open items
 
 **G1 (needs the disc, on PC and host):** measured in gameplay since PR #87 (section "G1 from gameplay"): not passed.

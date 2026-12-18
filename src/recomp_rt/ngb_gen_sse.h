@@ -47,6 +47,7 @@
 #define NGB_GEN_SSE_H
 
 #include <math.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <string.h>
 
@@ -342,6 +343,13 @@ static inline ngb_v4f ngb_v_scalar(float f) { return ngb_v_from_u(ngb_sse_f2u(f)
 static inline ngb_v4f ngb_v_scalar_bits(uint32_t u) { return ngb_v_from_u(u, 0, 0, 0); }
 
 /* ---- guest memory ----------------------------------------------------------------------------------------- */
+/* The base comes from the caller (the prelude's NGB_MB, ADR 0041 R1): each helper takes it as `mb` and points its
+ * own ngb_mbp at it, so XBOX_PTR and the window path below read the caller's copy. Without the prelude NGB_MB is the
+ * global. */
+#ifndef NGB_MB
+#define NGB_MB g_xbox_mem_offset
+#endif
+#define NGB_SSE_BASE(mb) const ptrdiff_t *const ngb_mbp = &(mb); (void)ngb_mbp; (void)(mb)
 #define NGB_SSE_LD32(a) (*(volatile uint32_t *)XBOX_PTR(a))
 /* Console memory layout (ngb_gen_prelude.h, ADR 0036): a 16-byte access wholly inside kshim's window is one compare
  * and one host access at base + va; XBOX_PTR's own window test would follow the RAM test below, so without this every
@@ -349,13 +357,14 @@ static inline ngb_v4f ngb_v_scalar_bits(uint32_t u) { return ngb_v_from_u(u, 0, 
  * path below unchanged. */
 #if defined(NGB_CONSOLE_MEM) && NGB_CONSOLE_MEM && defined(NGB_CONSOLE_WINDOW)
 #define NGB_SSE_IN_WINDOW(a, n) __builtin_expect((uint32_t)(a) <= NGB_CONSOLE_WINDOW - (n), 1)
-#define NGB_SSE_WINDOW_PTR(a) ((uintptr_t)(uint32_t)(a) + g_xbox_mem_offset)
+#define NGB_SSE_WINDOW_PTR(a) ((uintptr_t)(uint32_t)(a) + NGB_MB)
 #else
 #define NGB_SSE_IN_WINDOW(a, n) 0
 #define NGB_SSE_WINDOW_PTR(a) XBOX_PTR(a)
 #endif
-static inline ngb_v4f ngb_v_mem(uint32_t addr)
+static inline ngb_v4f ngb_v_mem_b(ptrdiff_t mb, uint32_t addr)
 {
+    NGB_SSE_BASE(mb);
 #if NGB_SSE_MEM128
     if (NGB_SSE_IN_WINDOW(addr, 16u)) {
         ngb_v4f v;
@@ -373,8 +382,9 @@ static inline ngb_v4f ngb_v_mem(uint32_t addr)
         return ngb_v_from_u(u0, u1, u2, NGB_SSE_LD32(addr + 12));
     }
 }
-static inline void ngb_v_store(uint32_t addr, ngb_v4f v)
+static inline void ngb_v_store_b(ptrdiff_t mb, uint32_t addr, ngb_v4f v)
 {
+    NGB_SSE_BASE(mb);
 #if NGB_SSE_MEM128
     if (NGB_SSE_IN_WINDOW(addr, 16u)) {
         memcpy((void *)NGB_SSE_WINDOW_PTR(addr), &v, 16);
@@ -394,18 +404,25 @@ static inline void ngb_v_store(uint32_t addr, ngb_v4f v)
     }
 }
 /* movlps/movhps: 8 bytes into or out of one half, the other half kept. */
-static inline ngb_v4f ngb_v_load_half(ngb_v4f dst, uint32_t addr, int high)
+static inline ngb_v4f ngb_v_load_half_b(ptrdiff_t mb, ngb_v4f dst, uint32_t addr, int high)
 {
+    NGB_SSE_BASE(mb);
     ngb_v4u u = NGB_VU(dst);
     uint32_t lo = NGB_SSE_LD32(addr), hi = NGB_SSE_LD32(addr + 4);
     return high ? ngb_v_from_u(u[0], u[1], lo, hi) : ngb_v_from_u(lo, hi, u[2], u[3]);
 }
-static inline void ngb_v_store_half(uint32_t addr, ngb_v4f src, int high)
+static inline void ngb_v_store_half_b(ptrdiff_t mb, uint32_t addr, ngb_v4f src, int high)
 {
+    NGB_SSE_BASE(mb);
     ngb_v4u u = NGB_VU(src);
     NGB_SSE_LD32(addr) = high ? u[2] : u[0];
     NGB_SSE_LD32(addr + 4) = high ? u[3] : u[1];
 }
+
+#define ngb_v_mem(addr) ngb_v_mem_b(NGB_MB, (uint32_t)(addr))
+#define ngb_v_store(addr, v) ngb_v_store_b(NGB_MB, (uint32_t)(addr), (v))
+#define ngb_v_load_half(dst, addr, high) ngb_v_load_half_b(NGB_MB, (dst), (uint32_t)(addr), (high))
+#define ngb_v_store_half(addr, src, high) ngb_v_store_half_b(NGB_MB, (uint32_t)(addr), (src), (high))
 
 /* ---- vector interface (promoted functions, ADR 0030 item 5) ----------------------------------------------- */
 #define NGB_V_ADD(a, b) ngb_v_add(NGB_VA(a), NGB_VA(b))

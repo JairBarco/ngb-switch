@@ -21,6 +21,10 @@ namespace ngb::platform {
 
 class GuestRateTimeline {
 public:
+    // label: the line's first word. "GUEST_FPS" counts flips; the game NRO also feeds the game's logic ticks to a second
+    // timeline labelled "GAME_SPEED" (ADR 0040: ticks per second / 60 = game speed, so 60 ticks/s = 100 %).
+    explicit GuestRateTimeline(const char* label = "GUEST_FPS") : label_(label) {}
+
     static constexpr int kWindowS = 10;
     static constexpr std::size_t kWorst = 6;
     static constexpr double kEdges[5] = {10, 20, 30, 45, 55};   // bucket i holds windows below kEdges[i]; the last, >= 55
@@ -54,9 +58,9 @@ public:
     const std::vector<Window>& worst() const { return worst_; }   // lowest rate first
 
     std::string format() const {
-        char b[160];
-        std::snprintf(b, sizeof b, "GUEST_FPS windows=%zu mean_fps=%.1f b<10=%llu b<20=%llu b<30=%llu b<45=%llu b<55=%llu b>=55=%llu idle=%zu worst=",
-                      n_, mean_fps(), (unsigned long long)b_[0], (unsigned long long)b_[1], (unsigned long long)b_[2],
+        char b[192];
+        std::snprintf(b, sizeof b, "%s windows=%zu mean_fps=%.1f b<10=%llu b<20=%llu b<30=%llu b<45=%llu b<55=%llu b>=55=%llu idle=%zu worst=",
+                      label_, n_, mean_fps(), (unsigned long long)b_[0], (unsigned long long)b_[1], (unsigned long long)b_[2],
                       (unsigned long long)b_[3], (unsigned long long)b_[4], (unsigned long long)b_[5], idle_);
         std::string s = b;
         if (worst_.empty()) s += "none";
@@ -88,6 +92,7 @@ private:
         win_flips_ = 0;
     }
 
+    const char* label_;
     bool have_ = false;
     std::uint64_t last_t_ = 0, last_f_ = 0, win_t0_ = 0, win_flips_ = 0;
     double rate_ = 0;

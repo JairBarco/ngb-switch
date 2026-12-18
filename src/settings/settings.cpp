@@ -583,8 +583,11 @@ void migrate_8_to_9(Document&, Diagnostics&) {}
 // v10 adds [general] skip_intro (default false); nothing to rewrite.
 void migrate_9_to_10(Document&, Diagnostics&) {}
 
+// v11 adds [general] profile (default false) and profile_hz (default 500); nothing to rewrite.
+void migrate_10_to_11(Document&, Diagnostics&) {}
+
 using Migration = std::function<void(Document&, Diagnostics&)>;
-const Migration kMigrations[] = {nullptr /*0*/, migrate_1_to_2 /*1->2*/, migrate_2_to_3 /*2->3*/, migrate_3_to_4 /*3->4*/, migrate_4_to_5 /*4->5*/, migrate_5_to_6 /*5->6*/, migrate_6_to_7 /*6->7*/, migrate_7_to_8 /*7->8*/, migrate_8_to_9 /*8->9*/, migrate_9_to_10 /*9->10*/};
+const Migration kMigrations[] = {nullptr /*0*/, migrate_1_to_2 /*1->2*/, migrate_2_to_3 /*2->3*/, migrate_3_to_4 /*3->4*/, migrate_4_to_5 /*4->5*/, migrate_5_to_6 /*5->6*/, migrate_6_to_7 /*6->7*/, migrate_7_to_8 /*7->8*/, migrate_8_to_9 /*8->9*/, migrate_9_to_10 /*9->10*/, migrate_10_to_11 /*10->11*/};
 static_assert(sizeof(kMigrations) / sizeof(kMigrations[0]) == kConfigVersion, "one migration per version step");
 
 const char* kKnownTables[] = {"", "general", "input", "controls", "audio", "overclock", "docked", "handheld"};
@@ -650,6 +653,8 @@ LoadResult load_from_string(const std::string& text) {
     r.boolean("general", "show_boot_details", s.general.show_boot_details);
     r.integer_in("general", "boot_text_after_s", s.general.boot_text_after_s, 1, 120);
     r.boolean("general", "skip_intro", s.general.skip_intro);
+    r.boolean("general", "profile", s.general.profile);
+    r.integer_in("general", "profile_hz", s.general.profile_hz, 20, 2000);
     r.enumeration("input", "layout", s.input.layout, kLayouts);  // legacy: read so old files raise no warning
     s.input.layout_preset = s.input.layout == ControllerLayout::NintendoLabel ? ControllerPreset::Switch : ControllerPreset::Xbox;
     r.enumeration("input", "layout_preset", s.input.layout_preset, kControllerPresets);
@@ -793,9 +798,9 @@ void write_profile(std::ostringstream& o, const char* name, const GraphicsProfil
       << "resolution_scale = " << num(p.resolution_scale) << "\n"
       << "# anisotropic: texture filtering, 1 (off), 2, 4, 8 or 16\n"
       << "anisotropic = " << p.anisotropic << "\n"
-      << "# shadow_quality: off, low, medium, high\n"
+      << "# shadow_quality: off, low, medium, high. No effect in this build (not in the menu); kept so files keep loading\n"
       << "shadow_quality = " << toml_lite::quote(to_string(p.shadow_quality)) << "\n"
-      << "# bloom / post_processing: glow and screen-space effects; turn off to save GPU time\n"
+      << "# bloom / post_processing: no effect in this build (not in the menu); kept so files keep loading\n"
       << "bloom = " << (p.bloom ? "true" : "false") << "\n"
       << "post_processing = " << (p.post_processing ? "true" : "false") << "\n"
       << "# widescreen: 16:9 view instead of the original 4:3\n"
@@ -804,11 +809,11 @@ void write_profile(std::ostringstream& o, const char* name, const GraphicsProfil
       << "#   per-second render cost; only if this build supports it); \"30_present\" = present cap only: shows every second\n"
       << "#   frame while the game still runs 60 ticks per second, so it does NOT reduce CPU load or fix slowdown.\n"
       << "fps_mode = " << toml_lite::quote(to_string(p.fps_mode)) << "\n"
-      << "# vsync: wait for the display refresh (recommended; off may tear)\n"
+      << "# vsync: no effect in this build, the display always waits for the refresh (not in the menu); kept so files keep loading\n"
       << "vsync = " << (p.vsync ? "true" : "false") << "\n"
       << "# msaa: anti-aliasing, \"off\", \"2x\" or \"4x\" (bandwidth heavy on the Switch GPU; the first change recompiles pipelines)\n"
       << "msaa = " << toml_lite::quote(to_string(p.msaa)) << "\n"
-      << "# lower_detail: let the game swap shadow maps for blob shadows when the GPU is overloaded\n"
+      << "# lower_detail: no effect in this build (not in the menu); kept so files keep loading\n"
       << "lower_detail = " << (p.lower_detail ? "true" : "false") << "\n"
       << "# texture_detail: standard, reduced (+0.5 mip level) or low (+1 mip level) on mipmapped textures; less texture bandwidth,\n"
       << "#   softer distant detail. No preset sets it (the saving is not measured on a console yet); it is a file-only knob.\n"
@@ -841,7 +846,7 @@ std::string to_toml(const Settings& s) {
       << (s.general.overlay_chord.empty() ? "# overlay_chord = " + toml_lite::quote(kDefaultOverlayChord)
                                           : "overlay_chord = " + toml_lite::quote(s.general.overlay_chord))
       << "\n"
-      << "# hud: show the game's HUD (off is cosmetic only)\n"
+      << "# hud: no effect in this build (the game's own HUD cannot be switched off without patching it; not in the menu); kept so files keep loading\n"
       << "hud = " << (s.general.hud ? "true" : "false") << "\n"
       << "# frame_time_hud: small on-screen frame-time graph with the average and an over-budget warning. It only shows; it never\n"
       << "#   changes a setting (no automatic switching).\n"
@@ -853,7 +858,11 @@ std::string to_toml(const Settings& s) {
       << "boot_text_after_s = " << s.general.boot_text_after_s << "\n"
       << "# skip_intro: press Start for you twice during the game's notice screens and intro movie, so the title screen comes\n"
       << "#   in about 13 s instead of about 58 s. It only sends controller input; the game is not changed. Off by default.\n"
-      << "skip_intro = " << (s.general.skip_intro ? "true" : "false") << "\n\n"
+      << "skip_intro = " << (s.general.skip_intro ? "true" : "false") << "\n"
+      << "# profile: sample where the game spends its time and write PROF/HOT/WORST lines to logs/diag-NNN.txt (counters and code\n"
+      << "#   offsets only). profile_hz (20 - 2000) is the sampling rate. A file named `profile` next to the NRO also turns it on.\n"
+      << "profile = " << (s.general.profile ? "true" : "false") << "\n"
+      << "profile_hz = " << s.general.profile_hz << "\n\n"
       << "[input]\n"
       << "# layout_preset: switch (Nintendo labels: Switch A/B/X/Y act as the same-named Xbox buttons), xbox (original Xbox\n"
       << "#   positions, the default: Switch B = Xbox A at the bottom, A = B at the right, Y = X at the left, X = Y at the top),\n"

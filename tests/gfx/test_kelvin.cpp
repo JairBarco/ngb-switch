@@ -131,6 +131,29 @@ TEST(combiner_registers_decode) {
     CHECK(c.fin.clamp_sum);
 }
 
+TEST(combiner_dirty_bit_rebuilds_only_after_a_change) {
+    // ADR 0041: the decoded combiner is cached until a method changes one of its inputs; every input method (the
+    // combiner words, factors, final combiner, control) invalidates it, and other methods do not.
+    NvCpuRenderer r;
+    Kelvin k(r, nullptr);
+    k.method(0x97, 0x1E60, 0x00011102);
+    const CombinerConfig a = k.combiner_config();
+    CHECK_EQ(a.num_stages, 2);
+    k.method(0x97, 0x0304, 1);                          // blend enable: not a combiner input
+    CHECK_EQ(k.combiner_config().num_stages, 2);
+    k.method(0x97, 0x1E60, 0x00011103);                 // control: 3 stages
+    CHECK_EQ(k.combiner_config().num_stages, 3);
+    k.method(0x97, 0x0AC0, 0x08u << 24);                // stage 0 colour inputs
+    CHECK(k.combiner_config().stages[0].rgb.a.reg == Reg::T0);
+    k.method(0x97, 0x0A60, 0x00FF0000u);                // factor0 stage 0
+    CHECK_NEAR(k.combiner_config().stages[0].c0.r, 1.0, 1e-9);
+    k.method(0x97, 0x0288, 0x1Cu << 24);                // final cw0: A = r0
+    CHECK(k.combiner_config().fin.a.reg == Reg::R0);
+    k.method(0x97, 0x1E20, 0xFF000000u);                // specular-fog factor 0
+    CHECK_NEAR(k.combiner_config().fin.c0.a, 1.0, 1e-9);
+    (void)a;
+}
+
 TEST(unimplemented_counted_and_logged_once) {
     NvCpuRenderer r;
     Kelvin k(r, nullptr);
@@ -539,6 +562,20 @@ TEST(mipmaps_and_yuv) {
     CHECK_EQ(int(p[2]), 0);
     p = img.px(15, 29);  // texel (3, 1): Y 235, U 128, V 128 -> white
     CHECK(p[0] >= 254 && p[1] >= 254 && p[2] >= 254);
+}
+
+// The title's own LOD bias (SET_TEXTURE_FILTER bits 0-12, signed 1/256 levels): -1 reads a sharper level, +1 a blurrier one.
+TEST(texture_filter_lod_bias) {
+    ngbt_nv::Stream t = ngbt_nv::scene_lod_bias();
+    NvCpuRenderer r;
+    Image img;
+    KelvinStats st;
+    CHECK(ngbt_nv::run(t, r, &img, &st));
+    CHECK_EQ(st.texture_failures, 0u);
+    CHECK_EQ(int(img.px(5, 5)[1]), 0xE0);     // 1:2, bias 0 -> level 1 (green)
+    CHECK_EQ(int(img.px(17, 5)[0]), 0xE0);    // 1:2, bias -1 -> level 0 (red)
+    CHECK_EQ(int(img.px(29, 5)[2]), 0xE0);    // 1:2, bias +1 -> level 2 (blue)
+    CHECK_EQ(int(img.px(9, 21)[0]), 0xE0);    // 1:1, bias -1 -> magnified level 0 (red)
 }
 
 // YUY2 decodes texel pairs: an odd-width image needs its last pair whole, so the size covers it and a buffer one pair

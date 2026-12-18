@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include "../platform/prof_hooks.hpp"
 #include "vk_renderer.hpp"
+#include <cstdio>
 
 #include "../gfx/combiner_glsl.hpp"
 #include "../gfx/pipeline_cache.hpp"
@@ -12,9 +14,36 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 
 namespace ngb::pgraph {
+
+namespace {
+// ADR 0041 phase clock: accumulates the steady-clock time of a scope into a counter; stop() ends it early.
+bool phases_on() {
+    static const bool on = [] { const char* e = std::getenv("NGB_PGRAPH_PHASES"); return !(e && e[0] == '0'); }();
+    return on;
+}
+class PhaseTimer {
+public:
+    explicit PhaseTimer(std::uint64_t& acc) : acc_(phases_on() ? &acc : nullptr) {
+        if (acc_) t0_ = std::chrono::steady_clock::now();
+    }
+    ~PhaseTimer() { stop(); }
+    void stop() {
+        if (!acc_) return;
+        *acc_ += static_cast<std::uint64_t>(
+            std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0_).count());
+        acc_ = nullptr;
+    }
+    PhaseTimer(const PhaseTimer&) = delete;
+    PhaseTimer& operator=(const PhaseTimer&) = delete;
+private:
+    std::uint64_t* acc_;
+    std::chrono::steady_clock::time_point t0_{};
+};
+}  // namespace
 
 using gfx::IRect;
 using gfx::NvDrawState;
@@ -324,13 +353,27 @@ bool VkNvRenderer::init_common() {
         }
     }
     // BC1-3 (MEM-7): the feature enabled and every format sampled with linear filtering, else DXT is decoded on the CPU.
+    // TRANSFER_DST is a Vulkan 1.1 / KHR_maintenance1 format bit: a 1.0-style driver may leave it out although copies
+    // into a sampled BC image are core 1.0 (every format with SAMPLED_IMAGE accepts vkCmdCopyBufferToImage). So it is
+    // required only when the driver reports any TRANSFER bit for the format.
+    bc_allowed_ = !std::getenv("NGB_PGRAPH_NO_BC");
     bc_ok_ = bc_feature_;
+    bc_status_ = bc_feature_ ? "bc=1" : "bc=0 reason=feature-off";
     for (VkFormat f : {VK_FORMAT_BC1_RGBA_UNORM_BLOCK, VK_FORMAT_BC2_UNORM_BLOCK, VK_FORMAT_BC3_UNORM_BLOCK}) {
+        if (!bc_feature_) break;
         VkFormatProperties fp{};
         vk_.GetPhysicalDeviceFormatProperties(phys_, f, &fp);
-        const VkFormatFeatureFlags need = VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT |
-                                          VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT | VK_FORMAT_FEATURE_TRANSFER_DST_BIT;
-        if ((fp.optimalTilingFeatures & need) != need) bc_ok_ = false;
+        const VkFormatFeatureFlags have = fp.optimalTilingFeatures;
+        VkFormatFeatureFlags need = VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT;
+        if (have & (VK_FORMAT_FEATURE_TRANSFER_SRC_BIT | VK_FORMAT_FEATURE_TRANSFER_DST_BIT))
+            need |= VK_FORMAT_FEATURE_TRANSFER_DST_BIT;
+        if ((have & need) != need) {
+            bc_ok_ = false;
+            char b[96];
+            std::snprintf(b, sizeof b, "bc=0 reason=format-%d features=0x%x", static_cast<int>(f), static_cast<unsigned>(have));
+            bc_status_ = b;
+            break;
+        }
     }
 
     VkCommandPoolCreateInfo cpi{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
@@ -398,8 +441,9 @@ bool VkNvRenderer::init_common() {
     dli.bindingCount = 8;
     dli.pBindings = b;
     if ((r = vk_.CreateDescriptorSetLayout(dev_, &dli, nullptr, &dsl_)) != VK_SUCCESS) return fail("vkCreateDescriptorSetLayout", r);
-    // texture info (64) + alpha test (16) + render-target regions (32): 112 bytes, inside the 128 every device offers.
-    VkPushConstantRange pcr{VK_SHADER_STAGE_FRAGMENT_BIT, 0, 112};
+    // texture info (64) + alpha test (16) + render-target regions (32) + the title's mip LOD bias per stage (16): 128
+    // bytes, the minimum every device offers.
+    VkPushConstantRange pcr{VK_SHADER_STAGE_FRAGMENT_BIT, 0, 128};
     VkPipelineLayoutCreateInfo pli{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
     pli.setLayoutCount = 1;
     pli.pSetLayouts = &dsl_;
@@ -974,6 +1018,14 @@ void VkNvRenderer::shrink_staging(Buffer& b) {
 
 void VkNvRenderer::reset_rings() {
     shrink_staging(staging_);
+    // The context is idle: grow its rings to the demand another context saw (grow_ring's precondition holds). A failed
+    // grow keeps the old ring (the overflow path then flushes as before). NGB_PGRAPH_RING_SIZING=0 turns it off.
+    static const bool sizing = [] { const char* e = std::getenv("NGB_PGRAPH_RING_SIZING"); return !(e && e[0] == '0'); }();
+    if (sizing) {
+        if (vtx_want_ > vtx_.size) grow_ring(vtx_, vtx_want_, kVtxCap, kVtxUsage);
+        if (idx_want_ > idx_.size) grow_ring(idx_, idx_want_, kIdxCap, VK_BUFFER_USAGE_INDEX_BUFFER_BIT);
+        if (ubo_want_ > ubo_.size) grow_ring(ubo_, ubo_want_, kUboCap, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT);
+    }
     dcache_.clear();
     last_uoff_ = kNoOffset;
     last_ffoff_ = kNoOffset;
@@ -998,14 +1050,22 @@ bool VkNvRenderer::flush() {
         si.commandBufferCount = 1;
         si.pCommandBuffers = &cmd_;
         vk_.ResetFences(dev_, 1, &fence_);
-        if ((r = queue_submit(si, fence_)) != VK_SUCCESS) return fail("vkQueueSubmit", r);
+        {
+            ngb::prof::RenderScope phase(ngb::prof::kSubmit);
+            r = queue_submit(si, fence_);
+        }
+        if (r != VK_SUCCESS) return fail("vkQueueSubmit", r);
         pending_ = true;
         ++submits_;
+        ++work_.submits;
         swap_ctx();
     }
     if (pending_) {
         const auto t0 = std::chrono::steady_clock::now();
+        ngb::prof::RenderScope wait_phase(ngb::prof::kRenderWait);
         const VkResult r = vk_.WaitForFences(dev_, 1, &fence_, VK_TRUE, 5000000000ull);
+        work_.ns_fence += static_cast<std::uint64_t>(
+            std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count());
         work_.fence_wait_max_ms = std::max(
             work_.fence_wait_max_ms, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
         if (r != VK_SUCCESS) return fail("vkWaitForFences", r == VK_TIMEOUT ? VK_ERROR_DEVICE_LOST : r);
@@ -1778,6 +1838,8 @@ bool VkNvRenderer::upload_levels(Img& im, const gfx::NvTexture& t) {
 // Texture cache (MEM-7): one image per content hash, its device bytes counted against the budget. DXT stays BC1-3
 // when the device samples it (a quarter of RGBA8, DXT1 an eighth).
 VkNvRenderer::Img* VkNvRenderer::texture(const gfx::NvTexture& t) {
+    PhaseTimer phase(work_.ns_tex);
+    ngb::prof::RenderScope prof_phase(ngb::prof::kTexture);
     auto it = textures_.find(t.hash);
     if (it != textures_.end()) {
         ++work_.tex_hits;   // cache hit (uploads are the misses)
@@ -1785,7 +1847,7 @@ VkNvRenderer::Img* VkNvRenderer::texture(const gfx::NvTexture& t) {
         it->second.serial = submits_ + 1;   // the batch being recorded
         return &it->second;
     }
-    if (t.bc && !bc_ok_) return nullptr;   // Kelvin keeps blocks only when texture_bc() is true
+    if (t.bc && !(bc_ok_ && bc_allowed_)) return nullptr;   // Kelvin keeps blocks only when texture_bc() is true
     const int levels = t.levels();
     if (levels < 1) return nullptr;
     const VkFormat fmt = t.bc == 1 ? VK_FORMAT_BC1_RGBA_UNORM_BLOCK
@@ -1806,6 +1868,7 @@ VkNvRenderer::Img* VkNvRenderer::texture(const gfx::NvTexture& t) {
     im.serial = submits_ + 1;
     if (t.bc) ++work_.tex_bc;
     ++work_.tex_uploads;
+    if (evicted_hashes_.erase(t.hash)) ++work_.tex_reuploads;
     tex_bytes_ += im.alloc;
     work_.tex_peak_bytes = std::max(work_.tex_peak_bytes, tex_bytes_);
     return &textures_.emplace(t.hash, im).first->second;
@@ -1833,6 +1896,7 @@ void VkNvRenderer::evict_textures(std::uint64_t need) {
         retire(it->second);
         textures_.erase(it);
         ++work_.textures_evicted;
+        if (evicted_hashes_.size() < 65536) evicted_hashes_.insert(x.second);
     }
 }
 
@@ -1934,6 +1998,7 @@ int ff_ranges(const gfx::NvFfDraw& d, FfRange* r /* 16 */, int* of /* 16: range 
 
 void VkNvRenderer::draw_internal(const NvSurface& s, const NvDrawState& st, const std::vector<NvVertex>& tris,
                                  const std::vector<std::uint32_t>* idx, const gfx::NvFfDraw* ff) {
+    PhaseTimer phase(work_.ns_draw);
     if (!ok_ || (ff ? !idx : tris.empty()) || s.w <= 0 || s.h <= 0 || (idx && idx->empty())) return;
     FfRange ranges[16];
     int range_of[16] = {};
@@ -1951,6 +2016,10 @@ void VkNvRenderer::draw_internal(const NvSurface& s, const NvDrawState& st, cons
     const bool ufull = ubo_.used + ubytes > ubo_.size;
     if (vfull || ifull || ufull || dsets_used_ >= kMaxSets) {
         ++work_.ring_flushes;
+        // Demand of this frame in one context (the fill so far plus this draw), for reset_rings() of either context.
+        if (vfull) vtx_want_ = std::max(vtx_want_, vtx_.used + vbytes + sizeof(NvVertex));
+        if (ifull) idx_want_ = std::max(idx_want_, idx_.used + ibytes);
+        if (ufull) ubo_want_ = std::max(ubo_want_, ubo_.used + ubytes);
         if (!flush()) return;
         // The current context is idle now: a ring that filled up within a frame doubles (up to its cap).
         if (vfull && !grow_ring(vtx_, std::max(vtx_.size * 2, vbytes), kVtxCap, kVtxUsage)) return;
@@ -1974,7 +2043,7 @@ void VkNvRenderer::draw_internal(const NvSurface& s, const NvDrawState& st, cons
     Img* tex[4] = {&dummy_, &dummy_, &dummy_, &dummy_};
     // 4 x texture info, then alpha test (x = func, 7 = always; y = reference 0-255), then per stage the share of its
     // render target a render-to-texture stage covers (x, y pairs).
-    float info[28] = {};
+    float info[32] = {};   // [28..31]: the title's own mip LOD bias per stage (SET_TEXTURE_FILTER), in levels
     info[16] = st.alpha.enable ? static_cast<float>(st.alpha.func & 7) : 7.0f;
     info[17] = static_cast<float>(st.alpha.ref);
     // z = bit i set when stage i samples a texture that has mip levels to choose from (the only stages the texture-detail
@@ -2007,7 +2076,10 @@ void VkNvRenderer::draw_internal(const NvSurface& s, const NvDrawState& st, cons
             if (Img* im = texture(*ts.tex)) {
                 tex[i] = im;
                 info[4 * i + 3] = 1.0f;
-                if (ts.mip != 0 && im->levels > 1) mip_stages |= 1 << i;
+                if (ts.mip != 0 && im->levels > 1) {
+                    mip_stages |= 1 << i;
+                    info[28 + i] = ts.lod_bias;
+                }
                 if (ts.unnormalized) {
                     info[4 * i + 1] = 1.0f / ts.tex->w;
                     info[4 * i + 2] = 1.0f / ts.tex->h;
@@ -2034,7 +2106,17 @@ void VkNvRenderer::draw_internal(const NvSurface& s, const NvDrawState& st, cons
                       ff ? (ff_specialise_ ? ff->variant.key() : 3u << 30) : 0u, 0u};
     // Combiner: the specialised pipeline for this state when it is built, else the uber pipeline (UBO interpreter)
     // while the worker compiles it (ADR 0028 option 4).
-    gfx::pack_uber_state(st.combiner, st.fog_color, &words_);
+    PhaseTimer pipe_phase(work_.ns_pipe);
+    const bool same_comb = st.combiner_gen != 0 && st.combiner_gen == packed_gen_ && st.fog_color.r == packed_fog_.r &&
+                           st.fog_color.g == packed_fog_.g && st.fog_color.b == packed_fog_.b && st.fog_color.a == packed_fog_.a;
+    if (same_comb) {
+        words_ = packed_words_;
+    } else {
+        gfx::pack_uber_state(st.combiner, st.fog_color, &words_);
+        packed_words_ = words_;
+        packed_gen_ = st.combiner_gen;
+        packed_fog_ = st.fog_color;
+    }
     VkPipeline pipe = VK_NULL_HANDLE;
     PipeKey sk = key;
     if (spec_mode_ != SpecPipelines::Off) {
@@ -2072,6 +2154,7 @@ void VkNvRenderer::draw_internal(const NvSurface& s, const NvDrawState& st, cons
         }
     }
     if (!pipe) return;
+    pipe_phase.stop();
     // Scissor first: an empty one draws nothing, so nothing is written into the rings for it.
     IRect sc = st.scissor;
     if (sc.w() <= 0 || sc.h() <= 0) {
@@ -2101,6 +2184,7 @@ void VkNvRenderer::draw_internal(const NvSurface& s, const NvDrawState& st, cons
         }
     }
     VkDescriptorSet set = VK_NULL_HANDLE;
+    PhaseTimer desc_phase(work_.ns_desc);
     auto ds = dcache_.find(dk);
     if (ds != dcache_.end()) {
         set = ds->second;
@@ -2143,6 +2227,7 @@ void VkNvRenderer::draw_internal(const NvSurface& s, const NvDrawState& st, cons
         vk_.UpdateDescriptorSets(dev_, 8, w, 0, nullptr);
         dcache_.emplace(dk, set);
     }
+    desc_phase.stop();
     // Combiner state (packed above): written once per distinct state per context (consecutive draws usually share it).
     VkDeviceSize uoff;
     if (last_uoff_ != kNoOffset && words_ == last_words_) {
@@ -2283,6 +2368,7 @@ void VkNvRenderer::clear_zs(const NvSurface& s, const IRect& rect, bool depth, f
 
 bool VkNvRenderer::snapshot(const NvSurface& s, GpuFrame* out, VkImage avoid) {
     if (!ok_) return false;
+    PhaseTimer phase(work_.ns_snap);
     for (auto* m : {&targets_, &mstargets_}) {   // the presented surface stays, even when nothing drew into it
         auto p = m->find(skey(s.color_offset, s.w, s.h));
         if (p != m->end()) p->second.last_use = flips_;

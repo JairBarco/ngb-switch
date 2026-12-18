@@ -20,13 +20,15 @@ Facts from prior research (repos read, not run). Items marked unverified were no
 What we take: nfsmw-nx's commented TOML and auto docked/handheld resolution; ngbrecomp's menu option list; defjam-sw's
 button-layout request. Unverified: that the ngbrecomp Switch fork switches resolution automatically on dock change.
 
-## 3. Schema (config_version = 10)
+## 3. Schema (config_version = 11)
 Global: `config_version`.
 
 `[general]`: `language` (string, "auto" or code), `profile_select` (auto|handheld|docked), `performance_overlay` (bool),
 `overlay_large_text` (bool, false), `overlay_high_contrast` (bool, false), optional `overlay_chord` (string, 2-4 distinct button
 names from plus minus l r zl zr a b x y lstick rstick up down left right joined by `+`, never `plus` and `minus` together (that pair is the hold-to-quit combo), case and spaces ignored; empty or absent =
 the default `minus+r`; written commented out while unset; invalid = default plus a warning), `hud` (bool, true; v4).
+
+v11 adds `[general]` `profile` (bool, false) and `profile_hz` (20-2000, 500): the console self-profiler, not in the menu ([docs/perf/PROFILER.md](../perf/PROFILER.md)). Migration 10 to 11 changes nothing.
 
 v10 adds `[general]` `skip_intro` (bool, false): the game NRO presses Start twice at fixed guest times during the notice screens and the intro movie (src/platform/skip_intro.hpp, OPEN_QUESTIONS BOOT-SKIP). Migration 9 to 10 changes nothing (new key has a default).
 
@@ -214,8 +216,8 @@ Every option, traced from the file or menu row to its consumer. "Live" = takes e
 quality change at the next flip); "restart" = read once at launch. The effective values of the graphics options are one pure function,
 `src/gfx/effective_state.hpp` (`effective_display`), logged as `EFFECTIVE ...` in boot-ui.log and the diag file on every apply, dock
 change and renderer frame-size change, and shown on the Minus+R overlay's Info page. Status: OK = consumer exists and is tested;
-FIXED = was broken, fixed here; NOT WIRED = stored, no consumer in this build; the overlay shows the row greyed and not editable (`Capabilities::inert_options_live`,
-so it never claims "applies now"; see docs/perf/QUALITY_KNOBS.md section 2); UNVERIFIED = host-verified only, the console must confirm.
+FIXED = was broken, fixed here; HIDDEN = no consumer in this build: the row is not in the overlay (`Capabilities::show_unwired_options`), the key still parses and round-trips so
+old files load; see docs/perf/QUALITY_KNOBS.md section 2; UNVERIFIED = host-verified only, the console must confirm.
 
 **Root cause of the screen-size report.** (1) `widescreen` never reached the game: `KernelConfig::video_flags` was always 0, so the
 game booted 4:3 while the compositor stretched its 720x480 frame over the whole 16:9 swapchain (a distorted picture that no
@@ -236,13 +238,13 @@ resolved 720p/1080p, so a stock Balanced profile logged `preset=custom` in every
 | `msaa` | live (pipelines rebuild once) | `test_vk_renderer`, `test_effective_state` | OK |
 | `texture_detail` (file only) | live | `test_vk_renderer` (LOD bias), `test_effective_state` | OK |
 | `fps_mode` 60 / 30 present / 30 2-tick | live (swap interval and pacer); 2-tick not offered in this build | `test_render_pacing`, `test_frame_pacing`, `test_effective_state` | OK (30 present saves no CPU) |
-| `vsync` | none: the presenter always uses FIFO | `test_quality_map` (no effect) | NOT WIRED |
-| `shadow_quality`, `bloom`, `post_processing`, `lower_detail` | none: need game-side pass identification | `test_quality_map` | NOT WIRED |
-| `hud` | none | grep: no consumer | NOT WIRED |
+| `vsync` | none: the presenter always uses FIFO | `test_quality_map` (no effect); menu test "options_without_a_consumer_are_not_listed..." | HIDDEN |
+| `shadow_quality`, `bloom`, `post_processing`, `lower_detail` | none: need game-side pass identification | `test_quality_map`; menu test (not listed) | HIDDEN |
+| `hud` (the game's own HUD) | none: switching it off needs a game-logic patch, which the port does not do | menu test (not listed) | HIDDEN |
 | Presets Performance / Balanced / Quality / Enhanced | live (bundle of the keys above); detection fixed | `settings_test` "preset_detection_sees_through_resolution_auto", `test_effective_state` "each_preset_reports_its_own_size_and_name" | FIXED (detection) |
-| `master_volume` | none: no consumer on the audout sink (audio owner) | grep: no consumer | NOT WIRED |
+| `master_volume` | live: `platform::GainSink` at the output stage, 0..100 % linear, ramped over one block; the console volume still applies after it | `tests/platform/test_audio.cpp` "master_volume_gain_sink_scales_live_and_100_is_exact" | FIXED; UNVERIFIED on console |
 | `layout_preset`, `[controls]`, `deadzone_*`, `rumble_strength` | live (`input_config_from` on every apply) | `tests/platform`, `tests/overlay/test_session` | OK |
-| `camera_sensitivity`, `invert_camera_y` | none: need a game-side hook | grep: no consumer | NOT WIRED |
+| `camera_sensitivity`, `invert_camera_y` | live: an input-layer transform on the right stick (`platform::apply_camera`: percent scale with magnitude clamped to full travel, Y negated) before the game sees the pad | `tests/platform/test_input.cpp` "camera_sensitivity_and_invert_y_change_the_right_stick_only" | FIXED; UNVERIFIED on console |
 | `language` (overlay text), `overlay_large_text`, `overlay_high_contrast`, `overlay_chord`, `performance_overlay`, `frame_time_hud` | live | `tests/overlay` | OK |
 | `game_language` | restart | `settings_test`, `tests/kshim/test_hal_misc.cpp` | OK |
 | `profile_select` | live | `settings_test` | OK |

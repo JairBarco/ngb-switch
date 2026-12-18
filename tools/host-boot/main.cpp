@@ -24,6 +24,7 @@
 #include <memory>
 #include <climits>
 #include <sys/stat.h>
+#include "vblank.hpp"  // ADR 0040: --realtime
 #ifdef NGB_HOST_PGRAPH
 #include "host_frames.hpp"  // src/pgraph (ADR 0025): --frames
 #include <atomic>
@@ -46,6 +47,7 @@
 #include <new>
 #include <sys/mman.h>
 #include "mem_budget.hpp"  // ADR 0030 item n: per-subsystem peaks (--mem-sample-ms)
+#include "prof_sampler.hpp"  // --profile: the self-profiler of the console build (docs/perf/PROFILER.md)
 #ifdef __APPLE__
 #include <malloc/malloc.h>
 #include <mach/mach.h>
@@ -354,6 +356,8 @@ int main(int argc, char** argv) {
     std::string frame_log_path;
     int64_t frame_log_from_ms = 0;
     unsigned overlay_chord_frame = 0;  // --overlay-chord-frame K: hold Minus+R from presented frame K (overlay check)
+    unsigned prof_hz = 0;   // --profile
+    std::string prof_out;   // --profile-out <file>: default stderr
     std::string frames_dir = std::string(std::getenv("HOME") ? std::getenv("HOME") : "") + "/ngb-local/host-boot/frames";
     for (int i = 1; i < argc; ++i) {
         const std::string a = argv[i];
@@ -377,6 +381,18 @@ int main(int argc, char** argv) {
             o.pusher.mode = ngb::dev::parse_pusher_mode(m.c_str());
             o.pusher_set = true;
         }
+        else if (a == "--game-speed" && v) {  // ADR 0040: off | measure | auto | lock30
+            const std::string m = argv[++i];
+            o.game_speed.mode = m == "measure" ? ngb::rt::GameSpeedMode::Measure : m == "auto" ? ngb::rt::GameSpeedMode::Auto
+                              : m == "lock30" ? ngb::rt::GameSpeedMode::Lock30 : ngb::rt::GameSpeedMode::Off;
+        }
+        else if (a == "--realtime") {  // ADR 0031/0040: the game NRO's real-time vblank (wall clock) instead of free-running
+            ngb::glue::VblankHooks h;
+            h.realtime = true;
+            ngb::glue::set_vblank_hooks(h);
+        }
+        else if (a == "--game-speed-interval-one") o.game_speed.up_frames = 1 << 30;  // ADR 0040 A/B: never ask for interval two
+        else if (a == "--throttle-flip-ms" && v) o.throttle_flip_ns = std::atoll(argv[++i]) * 1000000ll;  // ADR 0040 A/B
         else if (a == "--frames" && v) frames_every = static_cast<unsigned>(std::atoi(argv[++i]));
         else if (a == "--frames-from-ms" && v) frames_from_ms = std::atoll(argv[++i]);
         else if (a == "--overlay-chord-frame" && v) overlay_chord_frame = static_cast<unsigned>(std::atoi(argv[++i]));
@@ -393,6 +409,11 @@ int main(int argc, char** argv) {
         else if (a == "--audio-out") audio_out = true;
         else if (a == "--mem-sample-ms" && v) g_mem.every_ms = static_cast<unsigned>(std::atoi(argv[++i]));
         else if (a == "--audio-timeline" && v) g_audio.timeline_path = argv[++i];
+        else if (a == "--profile") {
+            // Self-profiler, same PROF/HOT/WORST output as the console (docs/perf/PROFILER.md). Optional rate in Hz.
+            prof_hz = (v && std::atoi(v) > 0) ? static_cast<unsigned>(std::atoi(argv[++i])) : 500;
+        }
+        else if (a == "--profile-out" && v) prof_out = argv[++i];
         else if (a == "--wall-limit-s" && v) {
             // Watchdog: after N host seconds, log the live summary (recent MMIO faults) and exit (local triage).
             const int secs = std::atoi(argv[++i]);
@@ -454,7 +475,7 @@ int main(int argc, char** argv) {
                                  "[--frames N [--frames-dir <dir>] [--frames-from-ms T] [--overlay-chord-frame K]] [--sample-ms N] "
                                  "[--input-script <file>] [--timeline <file>] [--audio-wav <file>] [--audio-out] "
                                  "[--audio-timeline <csv>] [--perf-window-ms N] [--pusher sync|async] [--prewarm-from <recipes file>] "
-                                 "[--deterministic-capture] [--frame-log <csv> [--frame-log-from-ms N]]\n", argv[0]);
+                                 "[--deterministic-capture] [--frame-log <csv> [--frame-log-from-ms N]] [--realtime] [--game-speed off|measure|auto|lock30] [--throttle-flip-ms N]\n", argv[0]);
             return 2;
         }
     }
@@ -625,7 +646,25 @@ int main(int argc, char** argv) {
         }).detach();
     }
     ngb::boot::BootReport r;
+    std::unique_ptr<ngb::prof::Profiler> profiler;
+    std::unique_ptr<ngb::prof::Sampler> sampler;
+    if (prof_hz) {
+        // The guest runs on this thread (fibers), so its pc is this thread's pc.
+        ngb::prof::Config pc;
+        pc.hz = prof_hz;
+        pc.source = "pc";
+        profiler.reset(new ngb::prof::Profiler(pc));
+        sampler.reset(new ngb::prof::Sampler(*profiler, ngb::prof::make_host_pc_source(pthread_self())));
+        sampler->start();
+    }
     const int rc = ngb::boot::run(o, r);
+    if (sampler) {
+        sampler->stop();
+        profiler->finish(sampler->now_ms());
+        const std::string txt = profiler->take_output() + sampler->cost_line();
+        if (prof_out.empty()) std::fputs(txt.c_str(), stderr);
+        else if (FILE* pf = std::fopen(prof_out.c_str(), "w")) { std::fputs(txt.c_str(), pf); std::fclose(pf); }
+    }
     g_mem.finish();
     g_audio.finish();
     std::printf("%s\n", ngb::boot::format_report(r).c_str());
