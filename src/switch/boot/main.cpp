@@ -874,6 +874,8 @@ int main(int argc, char** argv) {
     overlay::Session session(sc);
     sw::ClockFocusGuard clock_guard;  // sleep / HOME / exit request: stock clocks
     session.on_saved = [&](const std::string& p) { milestone(ms::kSettingsSaved, "path=" + p); };
+    // OC-2: apply / re-assert / failure lines with stock, target and effective (read-back) MHz.
+    session.on_overclock_event = [&](const std::string& l) { milestone("OC_EVENT", l); diag_note(l); };
     // F2: the renderer's quality follows the active graphics profile (internal resolution as a scale of the title's
     // 480-line surface, anisotropic filtering). Applied by the render thread at the next flip.
     auto apply_quality = [&](const settings::ResolvedGraphics& g) {

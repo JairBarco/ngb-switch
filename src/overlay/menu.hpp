@@ -139,6 +139,10 @@ public:
     // before the first update): the Info page shows the nominal render and output sizes instead.
     using InfoRows = std::vector<std::pair<std::string, std::string>>;
     void set_effective_rows(InfoRows rows) { eff_rows_ = std::move(rows); }
+    // OC-2: the overclock line for the Info page, from the controller's read-back ("overclock active: CPU 1428 MHz, GPU 614 MHz",
+    // "overclock failed rc=..."). Technical text, not localised; empty = the nominal "stock" / "overclock <profile>" text.
+    void set_overclock_status(std::string s) { oc_status_ = std::move(s); }
+    const std::string& overclock_status() const { return oc_status_; }
     int editing_profile() const { return editing_; }  // 0 docked, 1 handheld
     int active_profile() const;
     Lang lang() const;
@@ -207,6 +211,7 @@ private:
     Snapshot confirm_before_;
     std::string status_;
     std::string notice_;
+    std::string oc_status_;
     int notice_left_ms_ = 0;
     std::string build_id_;
     int status_left_ms_ = 0;

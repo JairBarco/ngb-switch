@@ -694,6 +694,61 @@ void ngb_rt_icall_record(uint32_t site, uint32_t tag, uint32_t target);
 #define NGB_DV_TARM(t, va, fn) if ((t) == (va)) { NGB_PERF_INC(dv_tail_hits); RECOMP_ABI_CALL((va), fn); } else
 #define NGB_DV_ITAIL(t) do { NGB_PERF_INC(itail_generic); RECOMP_ITAIL(t); } while (0)
 
+/* Callee-saved reloads after direct calls (ADR 0041 R5, NGB_CS_TRIM, default 0, see below). tools/ngbtool/csreload.py marks the
+ * reload of ebx, esi and edi right after a direct x86 call to a lifted function that keeps the ABI as
+ * NGB_CS_RELOAD(local, block): by the ABI the callee returns them unchanged and the local already equals the block, so
+ * the reload can be dropped (NGB_CS_TRIM=1). NGB_CS_TRIM=0 keeps the reload; NGB_CS_VERIFY=1 keeps it and reports every difference
+ * (ngb_cs_violation, rt_runtime.cpp), which the scripted-gameplay gate requires to be zero. */
+/* Default off: the verify run of the scripted gameplay found a direct callee, kept by the static rule, that
+ * changed a callee-saved register (0x00DB0071 -> 0x00000071), and the host gain was 0.2 % of instructions. */
+#ifndef NGB_CS_TRIM
+#define NGB_CS_TRIM 0
+#endif
+#if defined(NGB_CS_VERIFY) && NGB_CS_VERIFY
+void ngb_cs_violation(uint32_t had, uint32_t got);
+#define NGB_CS_RELOAD(l, g) do { if ((l) != (g)) ngb_cs_violation((l), (g)); (l) = (g); } while (0)
+#elif NGB_CS_TRIM
+#define NGB_CS_RELOAD(l, g) ((void)0)
+#else
+#define NGB_CS_RELOAD(l, g) ((l) = (g))
+#endif
+
+/* x87 precision control (ADR 0041 R6, NGB_X87_PC_HOIST, default 1). The lifter rounds every x87 arithmetic result
+ * with RECOMP_FP_PC(x): read the control word, and at 24-bit precision (the Xbox's) round through
+ * recomp_fp_round24, which first tests that |x| lies in float's normal range with two floating-point compares.
+ * ngb_fp_round24 makes that test one integer compare on the bit pattern (ordered like |x| for every non-NaN) and
+ * does the rest (zero, NaN, infinities, out of range) the way the header's recomp_fp_round24 does, so the result is
+ * the same bit for bit (checked against a reference in tests/recomp_rt/test_console_mem.c). tools/ngbtool/fphoist.py
+ * gives each rounding function a local copy of the control word (ngb_fpcw, refreshed after every call out, every
+ * write of the word and at every label) and rewrites its sites to NGB_FP_PC.
+ * NGB_X87_PC_HOIST=0 keeps the header's RECOMP_FP_PC everywhere. */
+#ifndef NGB_X87_PC_HOIST
+#define NGB_X87_PC_HOIST 1
+#endif
+#if defined(RECOMP_FP_PC)
+#if NGB_X87_PC_HOIST
+static inline double ngb_fp_round24(double x) {
+    uint64_t b;
+    __builtin_memcpy(&b, &x, 8);
+    /* |x| in [FLT_MIN, FLT_MAX] (2^-126 = 0x3810000000000000, FLT_MAX = 0x47EFFFFFE0000000 as doubles) */
+    if (__builtin_expect((b & 0x7FFFFFFFFFFFFFFFull) - 0x3810000000000000ull <= 0x47EFFFFFE0000000ull - 0x3810000000000000ull, 1))
+        return (double)(float)x;
+    /* zero, NaN and infinities: the float cast; anything else outside float's range: round the significand to 24
+     * bits and keep the exponent (frexp/ldexp), as the toolkit's routine does */
+    if ((b & 0x7FFFFFFFFFFFFFFFull) == 0 || (b & 0x7FF0000000000000ull) == 0x7FF0000000000000ull)
+        return (double)(float)x;
+    int e;
+    double m = frexp(x, &e);
+    return ldexp((double)(float)m, e);
+}
+#undef RECOMP_FP_PC
+#define RECOMP_FP_PC(x) ((g_fp_control_word & 0x300u) ? (double)(x) : ngb_fp_round24(x))
+#define NGB_FP_PC(x) ((ngb_fpcw & 0x300u) ? (double)(x) : ngb_fp_round24(x))
+#else
+#define NGB_FP_PC(x) RECOMP_FP_PC(x)
+#endif
+#endif
+
 /* Register promotion (tools/ngbtool/regpromote.py, ADR 0030 item 5): the x87 stack of a promoted function as eight
  * double locals, ngb_f_st[k] holding g_fp_stack[(ngb_f_top0 + k) & 7] where ngb_f_top0 is the stack top at the last
  * reload, and ngb_f_d the top's offset from it. A balanced push/pop sequence then indexes the locals with constants,

@@ -22,6 +22,7 @@ public:
     bool get_hz(platform::ClockDomain d, uint32_t* hz) override;
     bool set_hz(platform::ClockDomain d, uint32_t hz) override;
     const char* name() const override { return use_clkrst_ ? "libnx-clkrst" : "libnx-pcv"; }
+    std::string last_error() const override { return last_error_; }   // "rc=0x...(m<module>,d<description>)" of the last refused call
 
     // ---- Diagnostics only (rc4: the overclock option "changed nothing"). They log and read; they never change how or whether a
     // clock is set. The sink receives lines like "OC_INIT ..." / "OC_SET ..." / "OC_CLOCKS ...": libnx result codes (module 0x...,
@@ -38,6 +39,7 @@ private:
     Result emc_rate(u32* hz);
     void log(const std::string& s) { if (log_) log_(s); }
     LogFn log_;
+    std::string last_error_;
     std::string init_report_;
     Result rc_init_ = 0, rc_cpu_ = 0, rc_gpu_ = 0, rc_emc_ = 0, rc_apm_ = 0;
     ClkrstSession emc_{};

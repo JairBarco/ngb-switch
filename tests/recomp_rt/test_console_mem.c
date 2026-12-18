@@ -8,6 +8,7 @@
 #include <stdlib.h>
 
 ptrdiff_t g_xbox_mem_offset;
+uint32_t g_fp_control_word;
 uint8_t ngb_mmio_page[1u << 20];
 static uint8_t *window;
 static uint8_t kimage[0x50000 + 16], scratch[64];
@@ -186,6 +187,37 @@ int main(void) {
         CHECK(ngb_gld32(0x80020000u) == *(uint32_t *)(kimage + 0x10000) && slow_calls == s0 + 1);  /* header page */
         (void)ngb_gld32(0x80000000u + NGB_CONSOLE_RAM + 0x100u);           /* alias tail: ngb_xslow */
         CHECK(slow_calls == s0 + 2);
+    }
+
+    /* R6: the hoisted precision-control rounding equals the header's, bit for bit (random patterns and edges). */
+    {
+        static const uint64_t edges[] = {0, 0x8000000000000000ull, 0x3810000000000000ull, 0x380FFFFFFFFFFFFFull,
+                                         0x47EFFFFFE0000000ull, 0x47EFFFFFE0000001ull, 0x47F0000000000000ull,
+                                         0x7FF0000000000000ull, 0x7FF8000000000000ull, 0x0000000000000001ull,
+                                         0x36A0000000000000ull, 0xC7EFFFFFF0000000ull, 0x3FF0000010000000ull};
+        uint64_t s = 0x9E3779B97F4A7C15ull;
+        unsigned bad = 0;
+        for (unsigned i = 0; i < 2000000u; i++) {
+            uint64_t b;
+            if (i < sizeof edges / sizeof edges[0]) b = edges[i];
+            else { s ^= s << 13; s ^= s >> 7; s ^= s << 17; b = s; }
+            double x, r0, r1, r2;
+            memcpy(&x, &b, 8);
+            uint32_t ngb_fpcw = 0;  /* PC = 24 bits */
+            g_fp_control_word = 0;
+            r0 = recomp_fp_round24(x);
+            r1 = RECOMP_FP_PC(x);
+            r2 = NGB_FP_PC(x);
+            if (memcmp(&r0, &r1, 8) != 0 || memcmp(&r0, &r2, 8) != 0) ++bad;
+#if NGB_X87_PC_HOIST
+            ngb_fpcw = 0x300u;  /* PC = 64 bits: no rounding; the local copy decides, not the global */
+            r2 = NGB_FP_PC(x);
+            if (memcmp(&x, &r2, 8) != 0 && x == x) ++bad;
+#else
+            (void)ngb_fpcw;
+#endif
+        }
+        CHECK(bad == 0);
     }
 
     /* R1: the local base copy (default) or the global (NGB_BASE_LOCAL=0). */

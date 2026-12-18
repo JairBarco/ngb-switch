@@ -107,6 +107,7 @@ bool LibnxClockBackend::set_hz(ClockDomain d, uint32_t hz) {
                   d == ClockDomain::Cpu ? "cpu" : "gpu", use_clkrst_ ? "clkrst" : "pcv", (unsigned)hz, (unsigned)before,
                   rc_str(rb).c_str(), rc_str(rs).c_str(), (unsigned)after, rc_str(ra).c_str(), after != before ? 1 : 0);
     log(b);
+    if (R_FAILED(rs)) last_error_ = "rc=" + rc_str(rs); else last_error_.clear();
     return R_SUCCEEDED(rs);
 }
 
