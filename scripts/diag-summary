@@ -63,6 +63,8 @@ class Run:
         self.hitch_lines = []   # per-hitch attribution lines (first 30 of the run)
         self.guest_fps = None   # last GUEST_FPS line (diag log)
         self.waits_line = None  # last WAITS line (diag log)
+        self.phases = []        # RENDER_PHASES lines with flips (per-block per-flip render-thread times, ADR 0041)
+        self.pusher_line = None  # last PUSHER line (ADR 0041)
         self.guest_stats = []   # GUEST_STATS lines (boot-ui.log), one per 10 s of presented frames
         self.ticks = []         # (t_ms, cumulative guest flips) from TICK lines (boot-ui.log); a new boot restarts them
 
@@ -151,6 +153,11 @@ def parse(name, text):
             r.guest_fps = rest
         elif word == "WAITS":
             r.waits_line = rest
+        elif word == "RENDER_PHASES":
+            if rest.startswith("flips="):
+                r.phases.append(rest)
+        elif word == "PUSHER":
+            r.pusher_line = rest
         elif word == "GUEST_STATS":
             r.guest_stats.append(kv(rest))
         elif word == "TICK":
@@ -318,6 +325,10 @@ def render(r):
               last.get("cpu_pct_render", "-"), last.get("cpu_pct_presenter", "-")))
     if r.waits_line:
         p("guest waits (cumulative): %s" % r.waits_line[:200])
+    if r.phases:
+        p("render thread per flip (last block): %s" % r.phases[-1].replace(" per_flip", ""))
+    if r.pusher_line:
+        p("pusher: %s" % r.pusher_line[:240])
     peaks = ["%s %.0f" % (k, r.mem_peaks[k]) for k in HEAP_KEYS if k in r.mem_peaks]
     p("memory peaks MiB: %s%s" % (", ".join(peaks) or "none", " | total %.0f" % r.mem_total_peak if r.mem_total_peak else ""))
     if r.used_peak:

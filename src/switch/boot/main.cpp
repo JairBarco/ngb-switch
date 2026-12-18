@@ -1047,6 +1047,12 @@ int main(int argc, char** argv) {
         const std::string f = frame_stats.format();
         diag_note(f.empty() ? std::string("FRAMES none yet") : f.substr(0, f.size() - 1));
         diag_note(guest_rate.format());
+        {   // ADR 0041: where the render thread's time per flip goes, since the previous diag block.
+            static boot::GameFrames::RenderPhases phases_prev;
+            const boot::GameFrames::RenderPhases now = frames.render_phases();
+            diag_note(boot::GameFrames::format_render_phases(now, phases_prev));
+            if (now.valid) phases_prev = now;
+        }
         {
             // Where the guest thread waited, in wall ms since boot: at flips and on a full ring for the render thread
             // (PgraphTap), and for the wall clock at its vblank (the real-time anchor: a guest ahead of 60 Hz).
