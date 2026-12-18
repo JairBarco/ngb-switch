@@ -126,6 +126,9 @@ struct NvDrawState {
     std::uint32_t color_mask = 0x01010101;  // NV097_SET_COLOR_MASK layout: A bit 24, R 16, G 8, B 0
     IRect scissor;                          // window clip; empty = whole surface
     CombinerConfig combiner;
+    // ADR 0041: changes whenever `combiner` may have changed (Kelvin's combiner dirty bit); 0 = unknown. A renderer may
+    // reuse what it derived from an equal non-zero generation (with an equal fog colour) instead of rebuilding it.
+    std::uint64_t combiner_gen = 0;
     Vec4 fog_color;
     std::array<NvTexStage, 4> stages;
 };
