@@ -46,10 +46,12 @@
 #include "diag_log.hpp"
 #include "display_stack.hpp"
 #include "game_frames.hpp"
+#include "../../pgraph/pgraph_tap.hpp"
 #include "apu_audio.hpp"
 #include "audio_sink.hpp"
 #include "audout_sink.hpp"
 #include "nv_renderer.hpp"
+#include "effective_state.hpp"
 #include "quality_map.hpp"
 #include "frame_pacing.hpp"
 #include "hello_scene.hpp"
@@ -64,7 +66,9 @@
 #include "relaunch.hpp"
 #include "session.hpp"
 #include "settings_bridge.hpp"
+#include "guest_rate.hpp"
 #include "thread_cores.hpp"
+#include "env_file.hpp"
 #include "xbox_pad_bridge.hpp"
 #if NGB_HAVE_PGRAPH_VK
 #include "vk_compositor.hpp"
@@ -102,15 +106,28 @@ void pin_io_worker() {
     svcSetThreadPriority(CUR_THREAD_HANDLE, platform::kIoThreadPriority);
 }
 
-// Audio (ADR 0027): the APU voice mixer on its own thread, on the presenter's core at priority 0x2B
-// (platform::audio_core, kAudioThreadPriority); audout drains the ring the thread fills (3 x 1024 frames).
+// Pipeline compile worker (VkNvRenderer): the I/O worker's core, one priority step below it (kCompileThreadPriority).
+#if NGB_HAVE_PGRAPH_VK
+void pin_compile_worker() {
+    const int core = platform::io_core(g_cores);
+    if (core >= 0) svcSetThreadCoreMask(CUR_THREAD_HANDLE, core, 1u << core);
+    svcSetThreadPriority(CUR_THREAD_HANDLE, platform::kCompileThreadPriority);
+}
+#endif
+
+// Audio (ADR 0027, ADR 0039): the APU voice mixer on its own thread, on the presenter's core at priority 0x2B
+// (platform::audio_core, kAudioThreadPriority); audout (4 x 512 frames) reads the ring the thread fills through the
+// AudioPacer: 60 ms jitter buffer, fade on underrun, drift correction. The VP itself is paced by the wall clock
+// (rt_boot, real-time vblanks), so the ring is fed at 48 kHz of real time even when the guest runs slow.
 struct GameAudio {
-    platform::AudioRing ring{4800};
+    platform::AudioRing ring{9600};  // 200 ms
+    platform::AudioPacer pacer{ring};
     sw::AudoutSink out;
     platform::RingSink sink{ring, 100, [this] { out.poll(); }};
+    platform::GainSink gain{&sink};   // master_volume, applied live at the output stage
     std::unique_ptr<dev::ApuAudio> engine;
     bool start(std::string* how) {
-        if (!out.init(&ring)) {
+        if (!out.init(&pacer)) {
             char b[64];
             std::snprintf(b, sizeof b, "audout init failed rc=0x%x, no sound", (unsigned)out.last_error());
             *how = b;
@@ -124,7 +141,7 @@ struct GameAudio {
             if (core >= 0) svcSetThreadCoreMask(CUR_THREAD_HANDLE, core, 1u << core);
             svcSetThreadPriority(CUR_THREAD_HANDLE, platform::kAudioThreadPriority);
         };
-        engine.reset(new dev::ApuAudio(&sink, o));
+        engine.reset(new dev::ApuAudio(&gain, o));
         dev::set_apu_voice_tap(engine.get());
         engine->start();
         *how = "audout 48000 Hz stereo, core " + std::to_string(platform::audio_core(g_cores)) + " priority 0x2b";
@@ -138,8 +155,25 @@ struct GameAudio {
                       "ring_underruns=%llu sink_dropped=%llu", (unsigned long long)st.frames_in,
                       (unsigned long long)st.frames_dropped, (unsigned long long)st.out_frames,
                       (unsigned long long)st.nonsilent_frames, st.blocks ? st.mix_ns / 1e3 / st.blocks : 0.0,
-                      (unsigned long long)ring.underrun_events(), (unsigned long long)sink.dropped());
+                      (unsigned long long)pacer.stats().underruns, (unsigned long long)sink.dropped());
         return b;
+    }
+    // The diagnostics AUDIO line (ADR 0039).
+    std::string diag_line() const {
+        if (!engine) return platform::format_audio_counters(platform::AudioCounters{});
+        platform::AudioCounters c = platform::audio_counters(pacer.stats(), pacer.config().target_frames,
+                                                             sw::AudoutSink::kQueueFrames);
+        const auto st = engine->stats();
+        c.out_frames = st.out_frames;
+        c.nonsilent = st.nonsilent_frames;
+        c.sink_dropped = sink.dropped();
+        unsigned long long vp = 0, skipped = 0;
+        int paced = 0;
+        ngb_boot_apu_progress(&vp, &paced, &skipped);
+        c.vp_frames = vp;
+        c.paced = paced != 0;
+        c.vp_skipped = skipped;
+        return platform::format_audio_counters(c);
     }
     void stop() {
         if (!engine) return;
@@ -490,9 +524,11 @@ boot::GameFrames* start_renderer(sw::DisplayStack& display, const std::function<
         d.queue = vk->queue();
         d.queue_lock = &boot::GameFrames::queue_lock();
         d.anisotropy = vk->anisotropy_enabled();
+        d.texture_bc = vk->texture_bc_enabled();   // MEM-7: rc4 left it false (tex_bc=0)
         vk->set_queue_lock(d.queue_lock);   // both sides lock only around queue calls (R-06)
         if (gf->start_vulkan(&d, o, &why)) {
             ms("RENDERER", "kind=vulkan shared-device=nxvk");
+            ms("TEXTURE_BC", gf->texture_bc_status());   // decision: DXT as BC1-3 on the GPU or decoded on the CPU
             return gf;
         }
 #else
@@ -516,6 +552,8 @@ int main(int argc, char** argv) {
     ngb_version_string(version, sizeof version);
     const std::string argv0 = argc > 0 ? argv[0] : "";
     const std::string root = platform::root_from_argv0(argv0.c_str());
+    // ADR 0041: NGB_* switches from <root>/ngb-env.txt before anything reads them (the console has no environment).
+    const platform::EnvFileResult env_file = platform::load_env_file(root + "/ngb-env.txt");
 
     {   // First run on a flat layout: settings.toml is optional on the card, so write the defaults when absent.
         struct stat sb;
@@ -549,6 +587,9 @@ int main(int argc, char** argv) {
         else if (!std::strcmp(n, "MEM_BUDGET_OVER")) diag_log.append("EVENT MEM_BUDGET_OVER " + d);
         else if (!std::strcmp(n, "GAME_FILES_BAD")) diag_log.append("EVENT GAME_FILES_BAD (see the boot screen)");
     };
+    if (env_file.found)   // keys only, never values
+        milestone("ENV_FILE", "applied=" + std::to_string(env_file.applied) + " skipped=" + std::to_string(env_file.skipped) +
+                                  (env_file.keys.empty() ? std::string() : " keys=" + env_file.keys));
     namespace ms = present::milestone;
     const int relaunches = boot::relaunch_count(argc, argv);
     ngb_boot_set_log_append(relaunches > 0);   // boot.log keeps the boot that asked for the relaunch
@@ -605,7 +646,8 @@ int main(int argc, char** argv) {
     pad.init();
     static platform::InputPump pump(
         pad_bridge, [](platform::SwitchPadState& s) { pad.poll(s); return pad.connected(); }, &now_ns);
-    // NV2A pusher thread (ADR 0033, only if NGB_PUSHER=async): the render core, priority 0x2C, one above the renderer.
+    // NV2A pusher thread (ADR 0033; the default since ADR 0041 amendment 1, NGB_PUSHER=sync turns it off): the render
+    // core, priority 0x2C, one above the renderer.
     ngb_boot_set_pusher_thread_hook([](void*) {
         pin_current_thread(platform::ThreadRole::Render);
         svcSetThreadPriority(CUR_THREAD_HANDLE, platform::kPusherThreadPriority);
@@ -625,7 +667,21 @@ int main(int argc, char** argv) {
         ngb_boot_set_xbox_language(game_xbox_language(root, &how));
         milestone("GAME_LANGUAGE", how);
     }
+    // Widescreen (rc4: the key never reached the game, which always booted 4:3 and was stretched to 16:9). The profile in use at
+    // launch decides what the game is told (XC_VIDEO, read once at boot) and so how the picture is presented for the whole run.
+    bool widescreen_booted = false;
+    {
+        const settings::LoadResult lr = settings::load_from_file(root + "/settings.toml");
+        const settings::GraphicsProfile& gp = settings::profile_for(lr.settings, to_settings(console_mode()));
+        widescreen_booted = gp.widescreen;
+        ngb_boot_set_xbox_video_flags(settings::xbox_video_flags(gp));
+        milestone("VIDEO_FLAGS", std::string("widescreen=") + (gp.widescreen ? "1" : "0") + " xc_video=0x" +
+                                     [&] { char h[16]; std::snprintf(h, sizeof h, "%X", settings::xbox_video_flags(gp)); return std::string(h); }());
+    }
     ngb::kshim::io_thread_start_hook = &pin_io_worker;  // before the kernel exists
+#if NGB_HAVE_PGRAPH_VK
+    ngb::pgraph::compile_thread_start_hook = &pin_compile_worker;  // before the renderer opens
+#endif
     BootJob job;
     job.argv0 = argv0;
     Thread boot_thread;
@@ -707,6 +763,7 @@ int main(int argc, char** argv) {
     {
         boot_progress_set_background(BootStage::Audio, "starting audio");
         std::string how;
+        audio.gain.set_percent(settings::load_from_file(root + "/settings.toml").settings.audio.master_volume);   // before the first sample
         const bool ok = audio.start(&how);
         milestone(ok ? "AUDIO" : "AUDIO_FAIL", how);
         boot_progress_tick(ok ? "audio running" : "audio failed, continuing without sound");
@@ -722,6 +779,7 @@ int main(int argc, char** argv) {
     sc.build_id = version;
     sc.settings_path = root + "/settings.toml";
     sc.mode = to_settings(mode);
+    sc.caps.two_tick = true;   // ADR 0040: the game-speed controller forces the title's 2-tick mode ("30 (full speed)")
     sc.allow_exit = true;   // Exit entry in the menu, '+'+'-' hold, boot abort (src/platform/quit_policy.hpp); a short '+' never quits
     sc.surface_w = pres->extent().w;
     sc.surface_h = pres->extent().h;
@@ -735,6 +793,9 @@ int main(int argc, char** argv) {
     sc.pause = &pause;
     sw::LibnxClockBackend clocks;   // opt-in overclock (ADR2-Q6): nothing is changed until the user picks a profile in the menu
     sc.clock_backend = clocks.ok() ? &clocks : nullptr;
+    // Overclock diagnostics (read-only): libnx result codes and the read-back of the real CPU/GPU/EMC rates, in boot-ui.log and the diag file.
+    clocks.set_log([&](const std::string& s) { milestone("OC_DIAG", s); diag_note("OC_DIAG " + s); });
+    clocks.diag_snapshot("boot");
     overlay::Session session(sc);
     sw::ClockFocusGuard clock_guard;  // sleep / HOME / exit request: stock clocks
     session.on_saved = [&](const std::string& p) { milestone(ms::kSettingsSaved, "path=" + p); };
@@ -747,6 +808,18 @@ int main(int argc, char** argv) {
         std::snprintf(b, sizeof b, "scale=%.3f anisotropy=%d msaa=%d lod_bias=%.1f renderer=%s", q.scale, q.anisotropy, q.msaa,
                       static_cast<double>(q.lod_bias), boot::GameFrames::kind_name(frames.kind()));
         milestone("RENDER_QUALITY", b);
+    };
+    // What the settings in force really turn into (src/gfx/effective_state.hpp): logged on every change and whenever the renderer's
+    // frame size changes, shown on the overlay's Info page. `actual` is the frame the renderer last produced.
+    int actual_w = 0, actual_h = 0;
+    auto effective_now = [&] {
+        return gfx::effective_display(settings::resolve(session.applied(), to_settings(pres->mode())), gfx::kGuestSurfaceW,
+                                      gfx::kGuestSurfaceH, pres->extent().w, pres->extent().h, widescreen_booted);
+    };
+    auto log_effective = [&](const char* why) {
+        const std::string line = std::string(why) + " " + gfx::describe(effective_now(), actual_w, actual_h);
+        milestone("EFFECTIVE", line);
+        diag_note("EFFECTIVE " + line);
     };
     // Frame pacing (ADR 0031): the fps target of the active profile -> the display's swap interval and the pacer.
     present::PresentPacer pacer;
@@ -761,6 +834,8 @@ int main(int argc, char** argv) {
         if (!force && plan_set && p.swap_interval == plan.swap_interval) return;
         plan = p;
         plan_set = true;
+        // ADR 0040: the game's ticks per frame follow the wall clock (auto); "30 (full speed)" holds at least two.
+        ngb_boot_set_game_speed(p.two_tick_requested ? 3 : 2);
         const bool hw = pres->set_swap_interval(p.swap_interval);
         pacer.configure(p.swap_interval, hw);
         pacer.set_vsync_locked(hw && vsync.ok);
@@ -800,16 +875,21 @@ int main(int argc, char** argv) {
         diag_note(std::string("RENDERER ") + boot::GameFrames::kind_name(frames.kind()) + " backend=" + pres->backend_name());
         diag_log.flush();
     }
-    session.on_apply = [&](const settings::Settings&, const settings::ResolvedGraphics& g) {
+    session.on_apply = [&](const settings::Settings& st, const settings::ResolvedGraphics& g) {
+        audio.gain.set_percent(st.audio.master_volume);
         apply_quality(g);
         apply_pacing(g, false);
         refresh_preset();
+        log_effective("applied");
         diag_note(std::string("SETTINGS_APPLIED preset=") + preset_label + " mode=" +
                   (g.mode == settings::OperationMode::Docked ? "docked" : "handheld") + " overclock=" + oc_name());
         char b[128];
-        std::snprintf(b, sizeof b, "mode=%s render=%dx%d output=%dx%d",
+        // render= is the settings' nominal size (height x aspect); internal= is what the renderer's targets really are.
+        const gfx::EffectiveDisplay ed = gfx::effective_display(g, gfx::kGuestSurfaceW, gfx::kGuestSurfaceH, pres->extent().w,
+                                                                pres->extent().h, widescreen_booted);
+        std::snprintf(b, sizeof b, "mode=%s render=%dx%d internal=%dx%d output=%dx%d",
                       g.mode == settings::OperationMode::Docked ? "docked" : "handheld", g.render_width, g.render_height,
-                      g.output_width, g.output_height);
+                      ed.internal_w, ed.internal_h, g.output_width, g.output_height);
         milestone(ms::kSettingsApplied, b);
     };
     {
@@ -865,12 +945,61 @@ int main(int argc, char** argv) {
     const Handle main_thread = threadGetCurHandle();
     std::vector<std::int64_t> cpu_now(3);
     std::uint64_t stats_mark = 0;
+    // The game's own frame rate (guest flips per wall second), apart from the presenter's: fed once a second by
+    // poll_progress, shown on the HUD, a 10 s window timeline in the diag log (GUEST_FPS).
+    platform::GuestRateTimeline guest_rate;
+    platform::GuestRateTimeline game_ticks("GAME_SPEED");   // ADR 0040: logic ticks per wall second (60 = real time)
+    struct {
+        std::uint64_t t_ms = 0, flips = 0, flip_wait_us = 0, full_wait_us = 0, reanchors = 0, ticks = 0;
+        std::int64_t waited_ns = 0, cpu[3] = {-1, -1, -1};
+    } gs_mark;   // GUEST_STATS: values at the previous PACING_STATS line
     bool was_open = false, was_done = false;
     std::uint64_t setup_exit_at = 0;   // set when the first-boot restart cannot chain: exit then (relaunch.hpp)
     u64 used_peak = 0;
     u64 last = now_ms();
     const u64 diag_t0 = last;
     u64 diag_next = last + 60000;   // periodic block every 60 s
+    // Hitch attribution (docs/perf/HITCHES.md): every presented frame of 50 ms or more is tied to what moved since the
+    // previous frame: render-thread compiles, worker compiles, draws skipped for a compiling twin, texture uploads, pacer
+    // reanchors. Counters only; HITCH lines for the first 30 hitches, totals in the HITCHES line of each diag block.
+    struct HitchTrack {
+        unsigned long long n50 = 0, n100 = 0, by_sync = 0, by_compile = 0, by_upload = 0, by_reanchor = 0, by_none = 0;
+        double max_ms = 0, sum_ms = 0;
+        unsigned long long sync = 0, uber_built = 0, built = 0, skipped = 0, uploads = 0, reanchors = 0;
+        unsigned logged = 0;
+    } hitch;
+    auto hitch_frame = [&](double ms) {
+        const boot::GameFrames::PipeCounters pc = frames.pipe_counters();
+        const boot::GameFrames::TexCounters tc = frames.tex_counters();
+        unsigned long long vb = 0, rean = 0;
+        long long lw = 0, nw = 0, waited = 0;
+        ngb_boot_vblank_clock(&vb, &lw, &nw, &rean, &waited);
+        const unsigned long long d_sync = pc.sync_compiles - hitch.sync, d_comp = (pc.built + pc.uber_built) - (hitch.built + hitch.uber_built),
+                                 d_skip = pc.skipped_draws - hitch.skipped, d_up = tc.misses - hitch.uploads, d_rean = rean - hitch.reanchors;
+        hitch.sync = pc.sync_compiles;
+        hitch.built = pc.built;
+        hitch.uber_built = pc.uber_built;
+        hitch.skipped = pc.skipped_draws;
+        hitch.uploads = tc.misses;
+        hitch.reanchors = rean;
+        if (ms < 50.0) return;
+        ++hitch.n50;
+        if (ms >= 100.0) ++hitch.n100;
+        hitch.max_ms = std::max(hitch.max_ms, ms);
+        hitch.sum_ms += ms;
+        if (d_sync) ++hitch.by_sync;
+        else if (d_comp || d_skip) ++hitch.by_compile;
+        else if (d_up) ++hitch.by_upload;
+        else if (d_rean) ++hitch.by_reanchor;
+        else ++hitch.by_none;
+        if (hitch.logged < 30) {
+            ++hitch.logged;
+            char b[256];
+            std::snprintf(b, sizeof b, "HITCH ms=%.1f sync_compiles=%llu worker_builds=%llu skipped_draws=%llu tex_uploads=%llu reanchors=%llu queue=%llu",
+                          ms, d_sync, d_comp, d_skip, d_up, d_rean, (unsigned long long)pc.queued);
+            diag_note(b);
+        }
+    };
     // One memory/texture-cache/I-O block. Counters only; the same block is written at the periodic tick and at exit.
     auto diag_block = [&](const char* tag) {
         sample_memory();
@@ -888,6 +1017,15 @@ int main(int argc, char** argv) {
                           tc.bytes / 1048576.0, tc.peak / 1048576.0, tc.budget / 1048576.0, (unsigned long long)tc.evicted,
                           tc.device_peak / 1048576.0);
             diag_note(b + platform::format_hit_rate(tc.hits, tc.misses));
+            // TEXTURES: one compact line per diag block (cheap: counters sampled by the render thread). cap_fill is the
+            // texture cache's bytes over its cap; cpu_dxt counts DXT textures decoded on the CPU (no BC), reuploads
+            // textures uploaded again after an eviction.
+            std::snprintf(b, sizeof b, "TEXTURES bc=%s uploads=%llu evicted=%llu reuploads=%llu cpu_dxt=%llu bytes_mb=%.1f cap_fill_pct=%.0f",
+                          tc.bc_on ? "on" : "off", (unsigned long long)tc.misses, (unsigned long long)tc.evicted,
+                          (unsigned long long)tc.reuploads, (unsigned long long)tc.cpu_dxt, tc.bytes / 1048576.0,
+                          tc.budget ? 100.0 * static_cast<double>(tc.bytes) / static_cast<double>(tc.budget) : 0.0);
+            diag_note(b);
+            diag_note("UNSUPPORTED " + (tc.unsupported.empty() ? std::string("none") : tc.unsupported));
         } else {
             diag_note("GPU texture counters unavailable (CPU renderer or none sampled yet)");
         }
@@ -904,12 +1042,58 @@ int main(int argc, char** argv) {
             d.spec_draws = pc.spec_draws;
             d.uber_draws = pc.uber_draws;
             d.fallback_frames = pc.fallback_frames;
+            d.uber_built = pc.uber_built;
+            d.skipped_draws = pc.skipped_draws;
+            d.sync_compiles = pc.sync_compiles;
+            d.saves = pc.saves;
+            d.compile_ms = pc.compile_ms;
+            d.compile_max_ms = pc.compile_max_ms;
+            d.sync_ms = pc.sync_ms;
+            d.sync_max_ms = pc.sync_max_ms;
             diag_note(platform::format_pipeline_counters(d));
         }
         char io[512] = {};
         diag_note(ngb_boot_io_summary(io, sizeof io) ? std::string("IO ") + io : std::string("IO not counted yet"));
+        {
+            char pl[384] = {};
+            if (ngb_boot_pusher_summary(pl, sizeof pl)) diag_note(std::string("PUSHER ") + pl);
+        }
+        {
+            char hb[320];
+            std::snprintf(hb, sizeof hb,
+                          "HITCHES n50=%llu n100=%llu max_ms=%.1f sum_ms=%.1f with_sync_compile=%llu with_worker_compile=%llu with_tex_upload=%llu "
+                          "with_reanchor=%llu unexplained=%llu",
+                          hitch.n50, hitch.n100, hitch.max_ms, hitch.sum_ms, hitch.by_sync, hitch.by_compile, hitch.by_upload,
+                          hitch.by_reanchor, hitch.by_none);
+            diag_note(hb);
+        }
+        diag_note(audio.diag_line());
         const std::string f = frame_stats.format();
         diag_note(f.empty() ? std::string("FRAMES none yet") : f.substr(0, f.size() - 1));
+        diag_note(guest_rate.format());
+        {   // ADR 0041: where the render thread's time per flip goes, since the previous diag block.
+            static boot::GameFrames::RenderPhases phases_prev;
+            const boot::GameFrames::RenderPhases now = frames.render_phases();
+            diag_note(boot::GameFrames::format_render_phases(now, phases_prev));
+            if (now.valid) phases_prev = now;
+        }
+        diag_note(game_ticks.format() + " (ticks/s; speed = ticks/s / 60)");
+        {
+            // Where the guest thread waited, in wall ms since boot: at flips and on a full ring for the render thread
+            // (PgraphTap), and for the wall clock at its vblank (the real-time anchor: a guest ahead of 60 Hz).
+            pgraph::PgraphTap::Counters tc;
+            if (pgraph::PgraphTap* tap = frames.tap()) tc = tap->counters();
+            unsigned long long vb = 0, rean = 0;
+            long long lw = 0, nw = 0, waited = 0;
+            ngb_boot_vblank_clock(&vb, &lw, &nw, &rean, &waited);
+            std::snprintf(b, sizeof b,
+                          "WAITS flip_wait_ms=%llu flip_waits=%llu flip_timeouts=%llu full_wait_ms=%llu full_waits=%llu "
+                          "vblank_waited_ms=%lld reanchors=%llu guest_vblanks=%llu",
+                          (unsigned long long)(tc.flip_wait_us / 1000), (unsigned long long)tc.flip_waits,
+                          (unsigned long long)tc.flip_timeouts, (unsigned long long)(tc.full_wait_us / 1000),
+                          (unsigned long long)tc.full_waits, waited / 1000000, rean, vb);
+            diag_note(b);
+        }
         diag_log.flush();
     };
     bool game_frame_ever = false;   // latches on the first game frame; unlike have_game_frame it never resets (a path switch clears that one)
@@ -926,6 +1110,57 @@ int main(int argc, char** argv) {
         unsigned long long frozen_guest_ms = ~0ull;
         u64 frozen_since = 0, frozen_logged = 0;
     } bp;
+    // The Info page's "Effective values" (src/gfx/effective_state.hpp plus the live numbers): rebuilt once a second and when the menu opens.
+    // Live numbers are kept from the last moment the game was running: the menu parks the game, so a paused reading would say 0.
+    struct { double game_fps = -1, speed_pct = -1, pres_fps = -1, cpu_ms = -1, gpu_ms = -1; u64 wall_ms = 0; long long guest_ms = -1; } live;
+    auto refresh_effective = [&](u64 t) {
+        if (!ngb_boot_parked() && have_game_frame) {
+            live.game_fps = guest_rate.rate_fps();
+            const long long gm = ngb_boot_guest_ms();
+            if (live.wall_ms && t > live.wall_ms && live.guest_ms >= 0 && gm >= live.guest_ms)
+                live.speed_pct = 100.0 * static_cast<double>(gm - live.guest_ms) / static_cast<double>(t - live.wall_ms);
+            live.wall_ms = t;
+            live.guest_ms = gm;
+            const double fm = session.ctl().hud.mean(30);
+            live.pres_fps = fm > 0 ? 1000.0 / fm : -1;
+            live.cpu_ms = session.ctl().hud.mean_cpu(30);
+            live.gpu_ms = session.ctl().hud.mean_gpu(30);
+        } else {
+            live.wall_ms = 0;   // a paused stretch must not count as slow game speed
+        }
+        const gfx::EffectiveDisplay e = effective_now();
+        overlay::Menu::InfoRows r;
+        char b[96];
+        auto add = [&](const char* k, const std::string& v) { r.emplace_back(k, v); };
+        auto num = [&](double v, const char* f) { if (v < 0) return std::string("n/a"); std::snprintf(b, sizeof b, f, v); return std::string(b); };
+        std::snprintf(b, sizeof b, "%.2f x (%dp)%s", e.scale, e.internal_h, e.scale_clamped ? " clamped" : "");
+        add("Render scale", b);
+        std::snprintf(b, sizeof b, "%dx%d", e.internal_w, e.internal_h);
+        add("Internal resolution", b + std::string(actual_w > 0 && (actual_w != e.internal_w || actual_h != e.internal_h) ? " MISMATCH" : ""));
+        std::snprintf(b, sizeof b, "%dx%d", e.swapchain_w, e.swapchain_h);
+        add("Output / swapchain", b);
+        std::snprintf(b, sizeof b, "%dx%d at %d,%d", e.picture.w(), e.picture.h(), e.picture.x0, e.picture.y0);
+        add("Picture", b + std::string(e.widescreen_booted ? " (16:9)" : " (4:3 bars)") + (e.widescreen_restart ? " restart pending" : ""));
+        add("Frame-rate lock", std::to_string(e.fps_cap) + " fps (" + settings::to_string(e.fps_mode) + ")");
+        add("Preset", settings::to_string(e.preset));
+        add("Anti-aliasing", e.msaa > 1 ? std::to_string(e.msaa) + "x MSAA" : std::string("off"));
+        add("Anisotropy", std::to_string(e.aniso) + "x");
+        add("Master volume", std::to_string(audio.gain.percent()) + " %");
+        add("Camera", std::to_string(session.applied().input.camera_sensitivity) + " %" + (session.applied().input.invert_camera_y ? ", Y inverted" : ""));
+        add("Game fps (guest flips/s)", num(live.game_fps, "%.1f"));
+        add("Game speed", num(live.speed_pct, "%.0f %%"));
+        add("Presenter fps", num(live.pres_fps, "%.1f"));
+        add("CPU ms / GPU ms", num(live.cpu_ms, "%.1f") + " / " + num(live.gpu_ms, "%.1f"));
+        if (clocks.ok() && session.menu().is_open()) {
+            uint32_t c = 0, g = 0, em = 0;
+            const bool oc = clocks.get_hz(platform::ClockDomain::Cpu, &c), og = clocks.get_hz(platform::ClockDomain::Gpu, &g);
+            const bool oe = clocks.get_emc_hz(&em);
+            std::snprintf(b, sizeof b, "CPU %s / GPU %s / EMC %s MHz", oc ? std::to_string(c / 1000000).c_str() : "n/a",
+                          og ? std::to_string(g / 1000000).c_str() : "n/a", oe ? std::to_string(em / 1000000).c_str() : "n/a");
+            add("Clocks (read back)", b);
+        }
+        session.set_effective_rows(std::move(r));
+    };
     auto poll_progress = [&](u64 t) {
         if (t < bp.next_ms) return;
         bp.next_ms = t + 1000;
@@ -935,6 +1170,16 @@ int main(int argc, char** argv) {
             if (c[4] != bp.c[4]) { std::snprintf(b, sizeof b, "files opened %llu", c[4]); boot_progress_tick(b); }
             if (c[2] != bp.c[2]) { std::snprintf(b, sizeof b, "guest threads %llu", c[2]); boot_progress_tick(b); }
             if (c[6] != bp.c[6]) { std::snprintf(b, sizeof b, "guest flips %llu", c[6]); boot_progress_tick(b); }
+            guest_rate.sample(t, c[6]);
+            unsigned long long gs_frames = 0, gs_ticks = 0;
+            unsigned gs_now = 1;
+            ngb_boot_game_speed(&gs_frames, &gs_ticks, &gs_now);
+            game_ticks.sample(t, gs_ticks);
+            // The HUD's game line: only while the game draws and is not parked by the menu (a parked guest is 0 fps by design).
+            const bool live = have_game_frame && !ngb_boot_parked();
+            session.ctl().hud.set_game_fps(live ? guest_rate.rate_fps() : -1);
+            session.ctl().hud.set_game_speed(live && gs_ticks ? game_ticks.rate_fps() / 60.0 : -1);
+            refresh_effective(t);
             std::memcpy(bp.c, c, sizeof c);
             // A guest clock that does not move while the boot runs: the guest host thread is blocked in host code (a
             // read, a decode, a host wait) or spins in lifted code that never reaches a checkpoint. Logged after 5 s,
@@ -1029,7 +1274,10 @@ int main(int argc, char** argv) {
                 cpu_now[2] = thread_cpu_ns(main_thread);
                 const present::WorkSample ws = work.on_frame(cpu_now, gpu_load.busy(), frame_ms);
                 session.ctl().push_frame_split(frame_ms, ws.cpu_ms, ws.gpu_ms);
-                if (have_game_frame) frame_stats.add(preset_label, pres->mode() == present::OutputMode::Docked, frame_ms);
+                if (have_game_frame) {
+                    frame_stats.add(preset_label, pres->mode() == present::OutputMode::Docked, frame_ms);
+                    hitch_frame(frame_ms);
+                }
             }
         }
 
@@ -1043,6 +1291,7 @@ int main(int argc, char** argv) {
             session.set_mode(to_settings(m));
             apply_quality(settings::resolve(session.applied(), to_settings(m)));   // the profile follows the mode
             refresh_preset();
+            log_effective("dock-change");
             diag_note(std::string("DOCK_CHANGE mode=") + present::mode_name(m) + " preset=" + preset_label);
             session.set_surface(pres->extent().w, pres->extent().h);
             milestone(ms::kModeChange, std::string("mode=") + present::mode_name(m));
@@ -1067,6 +1316,7 @@ int main(int argc, char** argv) {
         const overlay::OverlayOutput out = session.update(dt, pf);
         if (session.menu().is_open() != was_open) {
             was_open = session.menu().is_open();
+            if (was_open) refresh_effective(now_ms());
             milestone(was_open ? ms::kOverlayOpen : ms::kOverlayClose, "");
             milestone(ms::kGamePause, std::string("requested=") + (session.pause_requested() ? "1" : "0") +
                                           " parked=" + (ngb_boot_parked() ? "1" : "0"));
@@ -1141,11 +1391,34 @@ int main(int argc, char** argv) {
             have_gpu_frame = true;
             milestone("FIRST_GAME_FRAME", std::to_string(gpu_frame.w) + "x" + std::to_string(gpu_frame.h) + " gpu");
         }
+        if (have_gpu_frame && (gpu_frame.w != actual_w || gpu_frame.h != actual_h)) {   // the renderer's real output size changed
+            actual_w = gpu_frame.w;
+            actual_h = gpu_frame.h;
+            log_effective("frame-size");
+        }
         if (have_gpu_frame) have_game_frame = game_frame_ever = true;
 #endif
         if (!gpu_path && frames.take(game_frame) && !have_game_frame) {
             have_game_frame = game_frame_ever = true;
             milestone("FIRST_GAME_FRAME", std::to_string(game_frame.w) + "x" + std::to_string(game_frame.h));
+        }
+        {   // Overclock read-back (diagnostics only): clocks as the system reports them right after a profile change, then 2 / 10 / 30 s
+            // later, to show whether the rates moved at all and whether the system took them back (apm reasserting its own).
+            static settings::OverclockProfile oc_seen = settings::OverclockProfile::Off;
+            static u64 oc_change_ms = 0;
+            static int oc_settle = 0;
+            static const u64 kSettleMs[3] = {2000, 10000, 30000};
+            const settings::OverclockProfile cur = session.overclock_profile();
+            const u64 tn = now_ms();
+            if (cur != oc_seen) {
+                oc_seen = cur;
+                clocks.diag_snapshot((std::string("profile=") + oc_name() + " just-applied").c_str());
+                oc_change_ms = tn;
+                oc_settle = 0;
+            } else if (oc_change_ms && oc_settle < 3 && tn - oc_change_ms >= kSettleMs[oc_settle]) {
+                clocks.diag_snapshot((std::string("profile=") + oc_name() + " settle+" + std::to_string(kSettleMs[oc_settle] / 1000) + "s").c_str());
+                ++oc_settle;
+            }
         }
         if (have_game_frame && !oc_boot_done) {
             // OC-1 (founder 2026-12-17): the title is up; apply the overclock profile the player chose and remembered earlier
@@ -1203,8 +1476,10 @@ int main(int argc, char** argv) {
                 f.layout = static_cast<VkImageLayout>(gpu_frame.layout);
                 f.w = gpu_frame.w;
                 f.h = gpu_frame.h;
+                const gfx::PicRect pr = gfx::picture_rect(t.extent.w, t.extent.h, widescreen_booted);
+                const pgraph::VkCompositor::Picture pic{pr.x0, pr.y0, pr.x1, pr.y1};
                 recorded = compositor.record(t, have_gpu_frame ? &f : nullptr, dl, present::kBootClear,
-                                             pgraph::VkCompositor::Filter::Linear, st);
+                                             pgraph::VkCompositor::Filter::Linear, st, &pic);
                 return recorded;
             });
             if (!presented && !recorded && !(display.vulkan() && display.vulkan()->fatal())) {
@@ -1219,8 +1494,12 @@ int main(int argc, char** argv) {
         }
 #endif
         if (!gpu_path)
-            presented = have_game_frame ? pres->present_over(&game_frame, dl, present::kBootClear)
+        {
+            const gfx::PicRect pr = gfx::picture_rect(pres->extent().w, pres->extent().h, widescreen_booted);
+            presented = have_game_frame ? pres->present_over(&game_frame, dl, present::kBootClear,
+                                                             present::Presenter::Picture{pr.x0, pr.y0, pr.x1, pr.y1})
                                         : pres->present(dl, present::kBootClear);
+        }
         // R-06: Vulkan failed mid-run. The renderer switches to the CPU on its own thread (GameFrames::gpu_lost);
         // the presenter switches to the framebuffer here, and the device goes once the renderer has released it.
         bool lost = frames.gpu_lost();
@@ -1280,6 +1559,53 @@ int main(int argc, char** argv) {
                           waited / 1000000, (unsigned long long)is.guest_polls, (unsigned long long)is.presenter_polls,
                           (unsigned long long)is.guest_busy_skips);
             milestone("PACING_STATS", b);
+            {
+                // The game's side of the same 10 s: its flips per wall second and frame time, where its thread waited
+                // (render thread at flips / full ring, wall clock at the vblank), anchor re-anchors, and each thread's
+                // CPU share (guest, render, presenter; thread tick counts, -1 when unreadable).
+                unsigned long long lc[NGB_BOOT_LIVE_COUNTERS] = {};
+                ngb_boot_live_counters(lc, NGB_BOOT_LIVE_COUNTERS);
+                pgraph::PgraphTap::Counters tc;
+                if (pgraph::PgraphTap* tap = frames.tap()) tc = tap->counters();
+                const std::uint64_t tnow = now_ms();
+                std::int64_t cpu[3] = {thread_cpu_ns(boot_thread.handle),
+                                       thread_cpu_ns(g_render_thread.load(std::memory_order_acquire)), thread_cpu_ns(main_thread)};
+                if (gs_mark.t_ms) {
+                    const double secs = (tnow - gs_mark.t_ms) / 1000.0;
+                    const std::uint64_t df = lc[6] >= gs_mark.flips ? lc[6] - gs_mark.flips : 0;
+                    const double gfps = secs > 0 ? df / secs : 0;
+                    double pct[3];
+                    for (int i = 0; i < 3; ++i)
+                        pct[i] = (cpu[i] >= 0 && gs_mark.cpu[i] >= 0 && secs > 0) ? (cpu[i] - gs_mark.cpu[i]) / (secs * 1e7) : -1;
+                    unsigned long long gsf = 0, gst = 0;
+                    unsigned gsn = 1;
+                    ngb_boot_game_speed(&gsf, &gst, &gsn);
+                    const double speed = secs > 0 && gst >= gs_mark.ticks ? (gst - gs_mark.ticks) / (60.0 * secs) : 0;
+                    char g[480];
+                    std::snprintf(g, sizeof g,
+                                  "guest_fps=%.1f guest_frame_ms=%.1f speed_pct=%.0f ticks_per_frame=%u flips=%llu flip_wait_ms=%llu full_wait_ms=%llu "
+                                  "vblank_waited_ms=%lld reanchors=%llu cpu_pct_guest=%.0f cpu_pct_render=%.0f cpu_pct_presenter=%.0f",
+                                  gfps, gfps > 0 ? 1000.0 / gfps : 0.0, speed * 100.0, gsn, (unsigned long long)df,
+                                  (unsigned long long)((tc.flip_wait_us - gs_mark.flip_wait_us) / 1000),
+                                  (unsigned long long)((tc.full_wait_us - gs_mark.full_wait_us) / 1000),
+                                  (long long)((waited - gs_mark.waited_ns) / 1000000), (unsigned long long)(rean - gs_mark.reanchors),
+                                  pct[0], pct[1], pct[2]);
+                    milestone("GUEST_STATS", g);
+                }
+                gs_mark.t_ms = tnow;
+                {
+                    unsigned long long f0 = 0, t0 = 0;
+                    unsigned n0 = 1;
+                    ngb_boot_game_speed(&f0, &t0, &n0);
+                    gs_mark.ticks = t0;
+                }
+                gs_mark.flips = lc[6];
+                gs_mark.flip_wait_us = tc.flip_wait_us;
+                gs_mark.full_wait_us = tc.full_wait_us;
+                gs_mark.reanchors = rean;
+                gs_mark.waited_ns = waited;
+                for (int i = 0; i < 3; ++i) gs_mark.cpu[i] = cpu[i];
+            }
         }
     }
     // Shutdown (also the '+' path during the boot): restore what we changed first, then stop the threads, each join with a

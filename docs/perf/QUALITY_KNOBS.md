@@ -28,7 +28,7 @@ check: Quality or Balanced handheld with `texture_detail = "low"`, compare `gpu_
 `standard` in the same scene. If it saves at least 0.3 ms docked or handheld, a later PR may add it to Performance (Q-05
 follow-up; the founder decides, standing policy).
 
-## 2. The keys the renderer does not honour yet (left out, with the reason)
+## 2. The keys the renderer does not honour yet (left out, with the reason; none of them is in the overlay menu, the keys still parse)
 
 | Key | Status | What it would need |
 |---|---|---|
@@ -37,10 +37,11 @@ follow-up; the founder decides, standing policy).
 | `post_processing` | Stored, **no effect** | The renderer has no post-process chain of its own: what the player sees is the game's draws. A knob needs either the same pass identification or a renderer-side pass (FXAA, colour), which is a separate feature with its own cost |
 | `lower_detail` | Stored, **no effect** | Game-side behaviour (needs the recompiled title's hook) |
 | `vsync` | Stored, **no effect** | The presenter always uses FIFO (ADR 0031 decision 2): the display waits for the refresh and never tears. An "off" setting would mean IMMEDIATE plus an own pacer against tearing; not built |
-| `widescreen`, `hud` | Stored, **no effect** | Game-side projection and HUD patches (need the dump) |
+| `widescreen` | **Wired for the game and the presenter (restart)**: XC_VIDEO 0x10000 at launch and the picture rectangle (SETTINGS.md section 11); not a renderer field, `NvQuality` is unchanged | Console confirmation that the game draws 16:9 anamorphic with the flag |
+| `hud` | Stored, **no effect** | Game-side HUD patch (needs the dump) |
 
 `test_quality_map` asserts that changing `shadow_quality`, `bloom`, `post_processing`, `lower_detail`, `vsync` or `widescreen`
-leaves the renderer's quality unchanged, so nobody believes they do something until a later PR wires them (and changes that test).
+leaves the renderer's quality unchanged (widescreen changes the presented picture, not NvQuality), so nobody believes they do something until a later PR wires them (and changes that test).
 
 ## 3. Presets, and what they cost on the host (H)
 

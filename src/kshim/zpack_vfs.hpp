@@ -26,7 +26,9 @@
 // handle queues the next blocks on the worker, and a recorded prefetch list (set_pattern) queues what the user's own
 // earlier run read next. Read-ahead only fills the cache: the bytes a read returns never depend on it.
 #pragma once
+#include <chrono>
 #include <cstdint>
+#include <cstdio>
 #include <condition_variable>
 #include <deque>
 #include <list>
@@ -157,6 +159,15 @@ public:
     void set_worker(IoWorker* w) { worker_ = w; }
     // The recorded prefetch list; paths in it are relative to `base` (the game folder's host path, "sd/game").
     void set_pattern(io::PatternList list, const std::string& base);
+    // Prefetch-list learner: the first-touch order of (file, block) pairs this run's demand reads made is kept in memory and
+    // written to `path` (atomically, on the I/O worker) while the game runs and at exit, so the next run's list exists
+    // without any tool. Replaces the file only when this run saw more pairs than the loaded list. Game-derived, local:
+    // the caller refuses paths inside a git checkout. Empty path = off.
+    void set_learn_path(const std::string& path, const std::string& base);
+    // Periodic (cheap; call per read): schedules a write when 20 s passed and at least 64 new pairs arrived. final = write
+    // now on the calling thread if anything new was seen (exit).
+    void learn_tick(bool final);
+    size_t recorded_pairs() const;
     // Errors met on the I/O worker are queued and reported here, on a thread that may use the Diag.
     void flush_diag();
     const ZpackOptions& options() const { return opt_; }
@@ -250,6 +261,13 @@ private:
     io::PatternList pattern_;
     std::string pattern_base_;
     bool have_pattern_ = false;
+    std::string learn_path_;
+    std::vector<std::pair<std::string, uint32_t>> recorded_;   // first-touch order of demand reads
+    std::set<std::pair<std::string, uint32_t>> rec_seen_;
+    size_t saved_pairs_ = 0;
+    bool learn_busy_ = false;
+    std::chrono::steady_clock::time_point learn_last_{};
+    void write_learned(bool cancelled);
     std::deque<std::pair<std::string, std::shared_ptr<Container>>> pinned_;  // list prefetch targets kept open
     size_t outstanding_ = 0;  // worker tasks posted and not finished
     bool closing_ = false;

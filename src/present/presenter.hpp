@@ -117,6 +117,10 @@ public:
     // other sizes: nearest-neighbour scaled to the output, as the Switch scales the internal target to the display),
     // then the draw list is replayed on top. The base is not modified. Same submit path on every backend.
     bool present_over(const Image* base, const DrawList& dl, Color clear);
+    // Same, with the game picture scaled into a rectangle of the frame instead of the whole frame: a 4:3 pillarbox for a game
+    // booted without widescreen (src/gfx/effective_state.hpp). The bars are the clear colour. x1 <= x0 means the whole frame.
+    struct Picture { int x0 = 0, y0 = 0, x1 = 0, y1 = 0; };
+    bool present_over(const Image* base, const DrawList& dl, Color clear, const Picture& pic);
     // A frame that is only the clear colour: the backend's GPU clear when it has one, else a composed cleared frame.
     // Outside a frame only (returns false inside begin_frame/end_frame).
     bool clear(Color c);

@@ -232,6 +232,14 @@ void Menu::put(Settings& s, Slot sl, int v) const {
     }
 }
 
+bool Menu::is_unwired(Field f) {
+    switch (f) {
+        case Field::Shadows: case Field::VSync: case Field::Bloom: case Field::PostProcessing: case Field::LowerDetail: case Field::Hud:
+            return true;
+        default: return false;
+    }
+}
+
 ApplyPolicy Menu::policy_of(Slot sl) const {
     if (is_profile_field(sl.f) && sl.prof != active_profile()) return ApplyPolicy::Inactive;
     switch (sl.f) {
@@ -419,6 +427,13 @@ void Menu::reset_field(Field f) {
 }
 
 std::vector<Field> Menu::page_fields(Page p) const {
+    std::vector<Field> all = page_fields_all(p);
+    if (caps.show_unwired_options) return all;
+    all.erase(std::remove_if(all.begin(), all.end(), [](Field f) { return is_unwired(f); }), all.end());
+    return all;
+}
+
+std::vector<Field> Menu::page_fields_all(Page p) const {
     switch (p) {
         case Page::Graphics:
         {
@@ -501,8 +516,12 @@ std::vector<ItemView> Menu::items(Page p) const {
         };
         ResolvedGraphics r = resolve(applied_, mode_);
         row(tr(L, Str::InfoMode), tr(L, mode_ == OperationMode::Docked ? Str::InfoDocked : Str::InfoHandheld));
-        row(tr(L, Str::InfoRender), std::to_string(r.render_width) + "x" + std::to_string(r.render_height));
-        row(tr(L, Str::InfoOutput), std::to_string(r.output_width) + "x" + std::to_string(r.output_height));
+        if (eff_rows_.empty()) {
+            row(tr(L, Str::InfoRender), std::to_string(r.render_width) + "x" + std::to_string(r.render_height));
+            row(tr(L, Str::InfoOutput), std::to_string(r.output_width) + "x" + std::to_string(r.output_height));
+        } else {
+            for (const auto& e : eff_rows_) row(e.first, e.second);
+        }
         row(tr(L, Str::InfoClocks), oc_active_ == OverclockProfile::Off ? std::string(tr(L, Str::InfoStock))
                                                                          : tr_fmt(L, Str::InfoOverclockOn, {to_string(oc_active_)}));
         row(tr(L, Str::InfoAudioOut), tr(L, Str::InfoStereo));

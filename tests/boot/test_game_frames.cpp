@@ -242,4 +242,29 @@ TEST(quality_applies_at_the_next_flip) {
     CHECK(frame1 && frame2);
 }
 
+TEST(render_phases_line_is_per_flip_deltas) {
+    // ADR 0041: the diag line divides the change since the previous block by the flips in between.
+    using P = GameFrames::RenderPhases;
+    P prev, now;
+    CHECK(GameFrames::format_render_phases(now, prev) == "RENDER_PHASES none");
+    prev.valid = now.valid = true;
+    prev.flips = 10;
+    now.flips = 20;
+    now.busy_us = 80000;           // 8 ms per flip
+    now.draw_ns = 50000000;        // 5 ms
+    now.fence_ns = 10000000;       // 1 ms
+    now.draws = 2000;              // 200 per flip
+    now.submits = 80;              // 8 per flip
+    now.vertex_bytes = 10 * 1024 * 300;
+    const std::string l = GameFrames::format_render_phases(now, prev);
+    CHECK(l.find("flips=10 ") != std::string::npos);
+    CHECK(l.find("busy_ms=8.00 ") != std::string::npos);
+    CHECK(l.find("draw_ms=5.00 ") != std::string::npos);
+    CHECK(l.find("fence_ms=1.00 ") != std::string::npos);
+    CHECK(l.find("draws=200 ") != std::string::npos);
+    CHECK(l.find("submits=8.0 ") != std::string::npos);
+    CHECK(l.find("vertex_kb=300") != std::string::npos);
+    CHECK(GameFrames::format_render_phases(prev, prev) == "RENDER_PHASES none");   // no flip in between
+}
+
 int main() { return ngbt::run_all("game_frames"); }

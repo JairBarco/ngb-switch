@@ -14,7 +14,7 @@ PacingPlan plan_pacing(settings::FpsMode m) {
     p.target_fps = 60 / p.swap_interval;
     p.guest_hz = 60;
     p.two_tick_requested = m == settings::FpsMode::TwoTick30;
-    p.label = m == settings::FpsMode::Fps60 ? "60" : p.two_tick_requested ? "30-lock (2-tick unavailable)" : "30-lock";
+    p.label = m == settings::FpsMode::Fps60 ? "60" : p.two_tick_requested ? "30 full speed (2-tick)" : "30-lock";
     return p;
 }
 

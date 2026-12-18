@@ -104,13 +104,51 @@ std::string format_hit_rate(uint64_t hits, uint64_t misses) {
 
 std::string format_pipeline_counters(const PipelineCounters& c) {
     if (!c.valid) return "PIPELINES unavailable (CPU renderer or no specialised pipelines)";
-    char b[256];
+    char b[512];
     std::snprintf(b, sizeof b,
                   "PIPELINES recipes=%llu skipped=%llu prewarmed=%llu prewarm_ms=%.1f ondemand=%llu built=%llu spec_draws=%llu "
-                  "uber_draws=%llu fallback_frames=%llu",
+                  "uber_draws=%llu fallback_frames=%llu uber_built=%llu compile_ms=%.1f compile_max_ms=%.1f "
+                  "skipped_draws=%llu sync_compiles=%llu sync_ms=%.1f sync_max_ms=%.1f cache_saves=%llu",
                   (unsigned long long)c.recipes_loaded, (unsigned long long)c.recipes_skipped, (unsigned long long)c.prewarmed,
                   c.prewarm_ms, (unsigned long long)c.ondemand, (unsigned long long)c.built, (unsigned long long)c.spec_draws,
-                  (unsigned long long)c.uber_draws, (unsigned long long)c.fallback_frames);
+                  (unsigned long long)c.uber_draws, (unsigned long long)c.fallback_frames, (unsigned long long)c.uber_built,
+                  c.compile_ms, c.compile_max_ms, (unsigned long long)c.skipped_draws, (unsigned long long)c.sync_compiles,
+                  c.sync_ms, c.sync_max_ms, (unsigned long long)c.saves);
+    return b;
+}
+
+AudioCounters audio_counters(const AudioPacer::Stats& s, unsigned target_frames, unsigned device_queue_frames) {
+    const double ms = 1000.0 / kOutputRate;
+    AudioCounters c;
+    c.valid = true;
+    c.secs = static_cast<double>(s.played_frames) / kOutputRate;
+    c.fill_ms = static_cast<double>(s.fill) * ms;
+    c.fill_avg_ms = s.fill_reads ? static_cast<double>(s.fill_sum) / static_cast<double>(s.fill_reads) * ms : 0.0;
+    c.fill_min_ms = static_cast<double>(s.fill_min) * ms;
+    c.fill_max_ms = static_cast<double>(s.fill_max) * ms;
+    c.target_ms = static_cast<double>(target_frames) * ms;
+    c.device_ms = static_cast<double>(device_queue_frames) * ms;
+    c.concealed_ms = static_cast<double>(s.concealed_frames) * ms;
+    c.dropped_ms = static_cast<double>(s.dropped_frames) * ms;
+    c.drift_ppm = s.ratio_ppm;
+    c.underruns = s.underruns;
+    c.starts = s.starts;
+    return c;
+}
+
+std::string format_audio_counters(const AudioCounters& c) {
+    if (!c.valid) return "AUDIO off (no audio output)";
+    char b[512];
+    std::snprintf(b, sizeof b,
+                  "AUDIO vp_pace=%s secs=%.1f underruns=%llu underruns_per_s=%.2f latency_ms=%.1f fill_ms=%.1f fill_avg_ms=%.1f "
+                  "fill_min_ms=%.1f fill_max_ms=%.1f target_ms=%.1f drift_ppm=%lld concealed_ms=%.1f dropped_ms=%.1f "
+                  "starts=%llu out_frames=%llu nonsilent=%llu vp_frames=%llu vp_skipped=%llu sink_dropped=%llu",
+                  c.paced ? "wall" : "guest", c.secs, (unsigned long long)c.underruns,
+                  c.secs > 0 ? static_cast<double>(c.underruns) / c.secs : 0.0, c.fill_avg_ms + c.device_ms, c.fill_ms,
+                  c.fill_avg_ms, c.fill_min_ms, c.fill_max_ms, c.target_ms, (long long)c.drift_ppm, c.concealed_ms,
+                  c.dropped_ms, (unsigned long long)c.starts, (unsigned long long)c.out_frames,
+                  (unsigned long long)c.nonsilent, (unsigned long long)c.vp_frames, (unsigned long long)c.vp_skipped,
+                  (unsigned long long)c.sink_dropped);
     return b;
 }
 

@@ -734,7 +734,11 @@ NvTexStage Kelvin::texture_stage(int i, unsigned mode) {
     case 0: st.mode = NvTexMode::None; return st;
     case 1: st.mode = NvTexMode::Project2D; break;
     case 4: st.mode = NvTexMode::PassThru; return st;
-    default: feature("texture shader mode other than none/project2d/passthru"); st.mode = NvTexMode::Project2D; break;
+    default:
+        feature("texture shader mode other than none/project2d/passthru");
+        ++unsupported_shader_mode_[mode & 31];
+        st.mode = NvTexMode::Project2D;
+        break;
     }
     const Tex& t = tex_[static_cast<std::size_t>(i)];
     if (!(t.control0 & (1u << 30))) return st;  // stage disabled: (0, 0, 0, 1)
@@ -815,6 +819,7 @@ NvTexStage Kelvin::texture_stage(int i, unsigned mode) {
             auto fresh = std::make_shared<NvTexture>();
             bool ok;
             const bool bc = info.compressed && r_->texture_bc();
+            if (info.compressed && !bc) ++st_.tex_cpu_dxt;
             if (bc) {
                 // Kept as BC1-3 blocks for the GPU (MEM-7): a quarter (DXT1: an eighth) of the decoded bytes.
                 fresh->bc = static_cast<std::uint8_t>(fmt == 0x0C ? 1 : fmt == 0x0E ? 2 : 3);
@@ -870,6 +875,13 @@ void Kelvin::sampler_params(const Tex& t, NvTexStage* out) {
     NvTexStage& st = *out;
     const unsigned mag = (t.filter >> 24) & 0xF, minf = (t.filter >> 16) & 0xFF;
     // MIN: 1 nearest, 2 linear, 3/4 nearest/linear with the nearest level, 5/6 with linear between levels (1).
+    // The title's own mip LOD bias: 13-bit signed, 8 fractional bits (xemu pgraph TEXFILTER BIAS, read for facts, (U) on
+    // the unit; the title sets -1 to -2 levels, which unbiased sampling blurs).
+    {
+        int b = static_cast<int>(t.filter & 0x1FFF);
+        if (b & 0x1000) b -= 0x2000;
+        st.lod_bias = static_cast<float>(b) / 256.0f;
+    }
     st.mag_linear = mag == 2 || mag == 4;
     st.min_linear = minf == 2 || minf == 4 || minf == 6;
     st.mip = (minf == 3 || minf == 4) ? 1 : (minf == 5 || minf == 6) ? 2 : 0;

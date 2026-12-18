@@ -122,7 +122,64 @@ cadence), the same number `PACING_STATS` counts. The test shows the HUD's mean, 
 budget, Over if it were judged against 16.7), and that each preset maps to its lock (Performance: swap interval 2, the rest 1,
 guest vblank always 60). The presenter-side numbers on the console still need the checklist 12 run.
 
-## 5. Console checks
+## 5. rc4 on the console: who waits on what (2026-12-18)
+
+Founder's run (rc4 `b71a43e`, handheld, stock clocks, Chapter 1, 835 s; logs local). Presenter: 48,600 frames, mean
+17.15 ms ("60 fps" on the readout). Game: **25,791 guest flips, about 31 a second**, with 10 s windows from 60 (menus,
+movies) down to **5 flips a second** (t = 550-700 s; worst windows from the TICK lines: 0.1, 4.6, 4.7, 5.0, 5.3, 5.5).
+The readout measured the presenter, not the game, hence "60 fps that does not feel like 60".
+
+| Counter (835 s) | What it is | Reading |
+|---|---|---|
+| `waited_ms=100388` | the guest's vblank sleeping until the wall clock reaches the guest time it is due at (`RealtimeAnchor`): the guest was **ahead** of 60 Hz | All of it accrued in the menus, intro and movies (the guest at 60/s, about 9 ms per vblank), **none in the mission** (the counter is flat from 540 s on). Pacing doing its job, not lost speed. The guest's whole host thread sleeps there, so in a loading screen that runs ahead it also holds back the loader's threads (for the loading owner). |
+| `reanchors=4277` | the guest's vblank came more than two periods late against the wall clock; the anchor drops the debt | In the mission about one per two guest vblanks: the guest needs about 32 ms of wall time for a 16.7 ms tick. Each one is a frame of **slow motion**: the guest's clock is simulated (time advances with guest work and idle jumps, `Scheduler`), so the title sees one vblank per frame and runs its fixed 1/60 s tick (TIMING_AND_THREADS.md section 1): the game ran at about 31/60 = 0.52 of real speed, not at 31 fps of full-speed play (ADR 0004, Speed). |
+| `flip_timeouts=581`, `taken 22,633 of 25,805` | the guest (sync pusher) blocks at every flip until the render thread has drawn that frame (`PgraphTap::wait_flip`, limit 50 ms); the presenter shows the newest finished frame | 581 flips waited the full 50 ms (at least 29 s of the guest blocked on the render thread, most in the 5 fps stretch); the rest of the flip wait time was not counted in rc4. 3,172 guest frames were never shown (two finished within one display frame). |
+| `late=254 early=307` | presenter intervals off the 16.7 ms grid | the presenter itself held its cadence (p99 16.8-17.0 ms outside hitches). |
+
+Answers to the questions asked: the guest does **not** wait for presenter pickup (the presenter only reads the newest
+finished frame) nor for the real-time anchor in gameplay; it **does** wait for the render thread at every flip (sync
+pusher, the ADR 0033 default) and, when the ring fills, for ring space; that wait is the one rc4 could not size. The
+async pusher (ADR 0033) moves both waits (and the push-buffer parse) off the guest thread. `THREAD_CORES guest=0
+render=1 presenter=2`: Horizon's system services run on core 3; cores 0-2 belong to the application, so core 0 is not
+shared with the OS (unverified beyond the documented core split, switchbrew "Threads"); the guest thread runs at
+priority 0x2C, the render thread and the pusher on core 1, audio and the I/O worker on core 2 below the presenter.
+
+**Made visible (rc5).** `GUEST_STATS` in `boot-ui.log` after each `PACING_STATS`: the game's flips per wall second and
+frame time over the same 10 s, the wall time the guest waited at flips (`flip_wait_ms`) and on a full ring
+(`full_wait_ms`), vblank waits, re-anchors, and the CPU share of the guest, render and presenter threads. The diag log
+gets `GUEST_FPS` (10 s windows by flips per second, idle windows apart, the six worst) and `WAITS` (cumulative) in every
+block, and `RENDERER_STATS` gains `flip_wait_ms`, `full_wait_ms`, `render_busy_ms`, `render_cpu_ms` (0 on the Switch:
+newlib has no thread CPU clock). `scripts/diag-summary` prints the game's rate and, for older logs, rebuilds the
+timeline from the TICK lines. The frame-time readout's first line is now **"game N fps M ms"** (the guest's flips over
+the last second) above **"display ..."** (the presenter), and the verdict and the Enhanced gate judge the game's rate
+against the profile's budget.
+
+## 6. Game speed on the host harness (ADR 0040, 2026-12-18)
+
+Method: `tools/host-boot --realtime` (the game NRO's real-time vblank), the Chapter 1 input script (menus, a cutscene,
+then walking from about 240 s of guest time), console memory layout, renderer off. `--throttle-flip-ms 30` sleeps 30 ms
+on the guest thread for every guest flip, a stand-in for the console's longer frames: with it the harness makes 25-26
+frames a second, close to rc4's 31. Game speed = the title's logic ticks per wall second / 60, counted from the variable
+the title records each frame. The table gives 10 s windows: the Chapter 1 window (guest 240-330 s) and, in brackets, the
+range over the whole run. Apple M1, other agents' jobs running alongside. These are host numbers, unconfirmed on the
+console.
+
+| Run | Frames per second | Game speed | Ticks per frame |
+|---|---|---|---|
+| Throttled 30 ms, controller off (measure) | 26.0 | **0.433** (0.26-0.45 over the run) | 1 |
+| Throttled 30 ms, Auto | 23.2 (20.5-26.6 over the run) | **1.000** | 2 or 3 (9,627 and 7,275 of 17,532 frames) |
+| Throttled 15 ms (about 22 ms frames), Auto | 30.0, exact (interval two) | **1.000** | 2 (9,879 of 9,898) |
+| No throttle, Auto | 60.0 | **1.000** | 1 (19,773 of 19,781) |
+| No throttle, Lock30 ("30 (full speed)") | 30.0, exact | **1.001** | 2 (8,984 of 8,996) |
+
+Before: the slower the frames, the slower the game (0.43 here; 0.52 on rc4). After: real time at every frame rate the
+controller can cover. The interval request matters for cadence only. Without asking again every frame the title ignored
+it (Lock30 ran at 60). With 38 ms frames, interval two held frames to the third vblank, 20 frames a second against 25
+with interval one at the same speed, so Auto asks for interval two only where frames fit 33.3 ms. Guest-visible state:
+the title's own 2-tick scene (a cutscene) is kept (`title_requests`), and nothing else differs. Regression check:
+the stability suite's `chapter1-game-speed` scene (real-time, 30 ms throttle, Auto) fails under 98 %.
+
+## 7. Console checks
 
 [CONSOLE_TEST_CHECKLIST.md section 12](../CONSOLE_TEST_CHECKLIST.md): which fallbacks the console takes (vsync event,
 thread ticks, GPU load), `PACING_STATS` at 60 and at the 30 lock docked and handheld, the Enhanced gate opening, input

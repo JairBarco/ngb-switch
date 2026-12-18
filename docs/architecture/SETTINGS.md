@@ -68,7 +68,7 @@ Notes on options:
   `"30_present"` only limits presentation: game logic still runs 60 ticks per second, so it saves GPU/present work but **not**
   game-thread CPU, and ADR 0004 rejects it as a performance mode; the file comment and the menu label ("30 (no CPU saving)")
   say so. No uncapped option: the panel is 60 Hz.
-- **widescreen** needs renderer/HUD support from the recompilation work; the setting is stored regardless.
+- **widescreen** (v10 wiring, section 11): the profile in use at launch sets the game's XC_VIDEO widescreen bit (0x10000) and decides how the picture is presented for the whole run (full swapchain, or a centred 4:3 pillarbox). Applies after a restart.
 - Anisotropic/shadow/bloom/post are requests to the renderer (gpu-renderer-engineer); unsupported values are clamped there and reported back.
 - Clocks: the project targets stock clocks and every preset is tuned for them. The only clock setting is the opt-in, off-by-default overclock of section 10 (founder decision 2026-12-16); nfsmw-nx and the ngbrecomp fork publish their numbers at boosted clocks.
 
@@ -196,3 +196,55 @@ game starts. Optimising for a stable 30-60 fps at stock clocks stays the priorit
   `overclock-en`, `overclock-es`, `overclock-notice-en`).
 - **Not known yet:** whether the clocks stay where we put them while the game runs (apm may reassert its own configuration), the
   temperature and battery cost, and whether Mild is enough. Console test: `docs/CONSOLE_TEST_CHECKLIST.md`, "Overclock (optional) setting".
+
+## 11. Settings audit (rc4: "screen size and overclock change nothing")
+Every option, traced from the file or menu row to its consumer. "Live" = takes effect without a restart (the renderer applies a
+quality change at the next flip); "restart" = read once at launch. The effective values of the graphics options are one pure function,
+`src/gfx/effective_state.hpp` (`effective_display`), logged as `EFFECTIVE ...` in boot-ui.log and the diag file on every apply, dock
+change and renderer frame-size change, and shown on the Minus+R overlay's Info page. Status: OK = consumer exists and is tested;
+FIXED = was broken, fixed here; HIDDEN = no consumer in this build: the row is not in the overlay (`Capabilities::show_unwired_options`), the key still parses and round-trips so
+old files load; see docs/perf/QUALITY_KNOBS.md section 2; UNVERIFIED = host-verified only, the console must confirm.
+
+**Root cause of the screen-size report.** (1) `widescreen` never reached the game: `KernelConfig::video_flags` was always 0, so the
+game booted 4:3 while the compositor stretched its 720x480 frame over the whole 16:9 swapchain (a distorted picture that no
+Resolution row could improve), and the key itself had no consumer at all. Now the launch profile sets XC_VIDEO and the presenter
+draws a 4:3 pillarbox for a 4:3 game and the full swapchain for a widescreen one. (2) The numbers shown were nominal:
+`SETTINGS_APPLIED render=1920x1080` is height x aspect, but the renderer's targets are the game surface (720x480) times
+scale (1620x1080 at 2.25); the new `internal=` is the real one. (3) `resolution_scale` above 3.0 was accepted by the file and menu
+but the renderer clamps at 3.0; it is now reported as `(clamped)`. (4) Preset detection compared the unresolved "auto" with the
+resolved 720p/1080p, so a stock Balanced profile logged `preset=custom` in every rc4 diag; fixed.
+
+| Option | Applies | Verified how | Status |
+|---|---|---|---|
+| `resolution_preset`, `resolution_scale` (docked and handheld) | live | `tests/present/test_effective_state.cpp` (each choice, both modes, clamp), `test_vk_present` "screen_size_settings_reach_the_renderer_and_the_swapchain" (settings -> renderer frame size -> swapchain) | FIXED reporting; renderer path OK; UNVERIFIED on console (read `EFFECTIVE`) |
+| `widescreen` | restart (game reads XC_VIDEO at boot; presentation follows the boot value) | `test_effective_state` (flag, picture rectangle, restart marker), `test_vk_present` (pillarbox bars black, 4:3 centred) | FIXED; UNVERIFIED on console |
+| aspect: letterbox / stretch | the picture is stretched to the swapchain only for a widescreen game, else 4:3 pillarbox | same | FIXED |
+| docked vs handheld | live (applet mode); swapchain 1920x1080 / 1280x720 follows the console, the profile follows `profile_select` | `test_effective_state` "the swapchain follows the console not the profile" | OK |
+| `anisotropic` | live | `test_vk_renderer` (sampler variants), `test_quality_map`, `test_effective_state` | OK |
+| `msaa` | live (pipelines rebuild once) | `test_vk_renderer`, `test_effective_state` | OK |
+| `texture_detail` (file only) | live | `test_vk_renderer` (LOD bias), `test_effective_state` | OK |
+| `fps_mode` 60 / 30 present / 30 2-tick | live (swap interval and pacer); 2-tick not offered in this build | `test_render_pacing`, `test_frame_pacing`, `test_effective_state` | OK (30 present saves no CPU) |
+| `vsync` | none: the presenter always uses FIFO | `test_quality_map` (no effect); menu test "options_without_a_consumer_are_not_listed..." | HIDDEN |
+| `shadow_quality`, `bloom`, `post_processing`, `lower_detail` | none: need game-side pass identification | `test_quality_map`; menu test (not listed) | HIDDEN |
+| `hud` (the game's own HUD) | none: switching it off needs a game-logic patch, which the port does not do | menu test (not listed) | HIDDEN |
+| Presets Performance / Balanced / Quality / Enhanced | live (bundle of the keys above); detection fixed | `settings_test` "preset_detection_sees_through_resolution_auto", `test_effective_state` "each_preset_reports_its_own_size_and_name" | FIXED (detection) |
+| `master_volume` | live: `platform::GainSink` at the output stage, 0..100 % linear, ramped over one block; the console volume still applies after it | `tests/platform/test_audio.cpp` "master_volume_gain_sink_scales_live_and_100_is_exact" | FIXED; UNVERIFIED on console |
+| `layout_preset`, `[controls]`, `deadzone_*`, `rumble_strength` | live (`input_config_from` on every apply) | `tests/platform`, `tests/overlay/test_session` | OK |
+| `camera_sensitivity`, `invert_camera_y` | live: an input-layer transform on the right stick (`platform::apply_camera`: percent scale with magnitude clamped to full travel, Y negated) before the game sees the pad | `tests/platform/test_input.cpp` "camera_sensitivity_and_invert_y_change_the_right_stick_only" | FIXED; UNVERIFIED on console |
+| `language` (overlay text), `overlay_large_text`, `overlay_high_contrast`, `overlay_chord`, `performance_overlay`, `frame_time_hud` | live | `tests/overlay` | OK |
+| `game_language` | restart | `settings_test`, `tests/kshim/test_hal_misc.cpp` | OK |
+| `profile_select` | live | `settings_test` | OK |
+| `show_boot_details`, `boot_text_after_s`, `skip_intro` | restart (read at launch) | `tests/present/test_boot_ui.cpp`, `tests/platform` | OK |
+| `[overclock]` profile / remember | on selection (menu) or launch (remembered) | `tests/platform/test_overclock.cpp` (logic); console: `OC_INIT`, `OC_SET`, `OC_CLOCKS` lines (diagnostics only, behaviour unchanged) | UNVERIFIED on console; see section 10 |
+
+### Overclock diagnostics (rc5; behaviour unchanged)
+`LibnxClockBackend` now logs, to boot-ui.log and the diag file, `OC_INIT` (firmware, API used, result codes of `clkrstInitialize`, the CPU, GPU and
+EMC session opens and `apmInitialize`), `OC_SET` for every set-rate call (requested Hz, the rate read before, the set result code, the
+rate read straight after, `moved=0/1`), and `OC_CLOCKS` snapshots (CPU, GPU and EMC rate with their result codes, `apmGetPerformanceMode`
+and `apmGetPerformanceConfiguration`) at boot, right after a profile change and 2, 10 and 30 s later. The EMC session is read-only. What is known about the APIs:
+pcv `SetClockRate` exists up to firmware 7.0.1 and the pcv:imm service is gone from 8.0.0; clkrst sessions (`clkrstOpenSession`,
+`SetClockRate` on the session) replace them from 8.0.0, which is what the backend uses from 8.0.0 on
+([switchbrew PCV services](https://switchbrew.org/wiki/PCV)). Whether firmware 23.5.0 changed clkrst or pcv is **not documented in
+anything the port could read** (unverified): the `OC_INIT` and `OC_SET` result codes on the console are the evidence. A profile
+target at or below the rate the system already runs is ignored by design (never lowers a clock), so Mild on a handheld whose GPU
+already runs at 460.8 MHz changes nothing; `OC_SET` shows `before_hz` for that reason.

@@ -64,7 +64,7 @@ $(BUILD)/test_vk_renderer: $(T)/test_vk_renderer.cpp vk_renderer.cpp $(GFX_SRC) 
 $(BUILD)/test_vk_present: $(T)/test_vk_present.cpp vk_renderer.cpp $(PRESENT_SRC) $(GFX_SRC) $(HDR) $(wildcard $(O)/*.hpp) \
 		$(BUILD)/gen/pgraph_frag_spv.h $(BUILD)/gen/pgraph_vert_spv.h $(BUILD)/gen/pgraph_ff_vert_spv.h $(BUILD)/gen/pgraph_spec_frag_spv.h $(BUILD)/gen/overlay_vert_spv.h $(BUILD)/gen/overlay_frag_spv.h
 	$(CXX) -std=c++17 -O2 -g -Wall -Wextra -Werror -Wno-missing-field-initializers $(INC) $(T)/test_vk_present.cpp \
-		vk_renderer.cpp $(PRESENT_SRC) $(GFX_SRC) -o $@ -ldl -lpthread
+		vk_renderer.cpp $(PRESENT_SRC) $(GFX_SRC) ../settings/settings.cpp ../settings/toml_lite.cpp -o $@ -ldl -lpthread
 
 test: $(BUILD)/test_pgraph_tap
 	@cd $(T) && "$(CURDIR)/$(BUILD)/test_pgraph_tap"

@@ -36,6 +36,37 @@ TEST(verdict_over_budget_spikes_and_no_data) {
     CHECK(steady(33.4, 0, 100).verdict(b) == HudVerdict::Over);
 }
 
+TEST(game_rate_decides_the_verdict_not_the_presenter) {
+    // rc4 console: the presenter held 16.7 ms while the game flipped 31 times a second; the readout said "within budget".
+    const double b = frame_budget_ms(true);
+    FrameHud h = steady(16.7, 10.0);
+    CHECK(h.verdict(b) == HudVerdict::Ok && h.headroom_proven(b));
+    h.set_game_fps(31.0);
+    CHECK(h.verdict(b) == HudVerdict::Over);
+    CHECK(!h.headroom_proven(b));
+    CHECK(h.verdict(frame_budget_ms(false)) == HudVerdict::Ok);       // 32.3 ms against the 30 fps budget
+    h.set_game_fps(0.0);                                               // the game stopped flipping (a 5 fps scene rounds down)
+    CHECK(h.verdict(b) == HudVerdict::Over);
+    h.set_game_fps(59.9);
+    CHECK(h.verdict(b) == HudVerdict::Ok && h.headroom_proven(b));
+    h.set_game_fps(-1);                                                // unknown: the presenter decides, as before
+    CHECK(h.verdict(b) == HudVerdict::Ok);
+    DrawList dl;
+    h.set_game_fps(24.0);
+    h.draw(dl, 1280, 720, Lang::En, false, b);
+    CHECK(dl.text_pool.find("game 24.0 fps  41.7 ms") != std::string::npos);
+    CHECK(dl.text_pool.find("display 16.7 ms  59.9 fps") != std::string::npos);
+    // Game speed (ADR 0040): on the game line, and under 95 % it is Over even at the profile's rate.
+    h.set_game_fps(30.0);
+    h.set_game_speed(0.52);
+    CHECK(h.verdict(frame_budget_ms(false)) == HudVerdict::Over);
+    h.set_game_speed(1.0);
+    CHECK(h.verdict(frame_budget_ms(false)) == HudVerdict::Ok);
+    DrawList d2;
+    h.draw(d2, 1280, 720, Lang::En, false, b);
+    CHECK(d2.text_pool.find("game 30.0 fps  100% speed") != std::string::npos);
+}
+
 TEST(statistics_over_a_synthetic_sequence) {
     FrameHud h;
     for (int i = 1; i <= 100; ++i) h.push(FrameSample{static_cast<double>(i), 0});

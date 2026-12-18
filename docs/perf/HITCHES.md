@@ -1,0 +1,51 @@
+# Hitches: pipeline compiles, loading and the loading-screen stutter
+
+Status: code in this PR; console numbers from rc4 logs (local, counters only); host numbers in section 4.
+
+## 1. What blocked frames (rc4 evidence)
+
+rc4 diag-004 (835 s mission run): 117 on-demand pipelines, uber_draws 26,715, 184 presenter frames of 50 ms or more,
+max 1,160 ms. By 60 s block: t=540..600 added 57 on-demand pipelines, 25,777 uber draws and 86 hitches; the game ran at
+3 to 7 flips/s right after (boot-ui TICK lines). Blocks t=420..540 had 78 hitches with no compile at all (section 3).
+
+Cause of the compile hitches: `VkNvRenderer::draw` asked the worker for the specialised pipeline, then drew with the uber
+twin via `pipeline(key)`, which **built that uber pipeline on the render thread** the first time a state appeared (the
+uber fragment shader is the large UBO interpreter), while holding the device lock the presenter's `snapshot()` needs.
+Those builds were not in the `PIPELINES` counters (only worker builds were), so the log looked clean.
+
+## 2. Fix
+
+- Async uber (`set_async_uber`, on in the game and the host harness; `NGB_PGRAPH_SYNC_UBER=1` restores the old path for
+  A/B): the uber twin is requested from the compile worker ahead of the specialised build; a draw whose twin is not
+  ready is skipped (`skipped_draws`) and drawn on a later frame. No pipeline is created on the render thread any more
+  (`sync_compiles` must read 0; tests: `async uber` case).
+- Prewarm builds the uber twin of every recipe (every state's first draw goes through it), most-used first, on the same
+  worker, after on-demand builds.
+- The compile worker runs on the I/O worker's core one step lower (priority 0x2E, `kCompileThreadPriority`), so a compile
+  never preempts guest, render, presenter, audio or I/O.
+- The cache is written by the worker every 32 new pipelines or 15 s (was 64 / 60 s) and at exit, so leaving with HOME
+  loses at most 15 s of recipes. `cache_saves` counts writes.
+- Recipes are game-derived runtime files (ADR 0028 amendment 3): written under the SD cache root, never in the repo.
+
+## 3. Diagnostics
+
+`PIPELINES ... uber_built= compile_ms= compile_max_ms= skipped_draws= sync_compiles= sync_ms= sync_max_ms= cache_saves=`;
+`HITCHES n50= n100= max_ms= with_sync_compile= with_worker_compile= with_tex_upload= with_reanchor= unexplained=` per diag
+block; `HITCH ms= sync_compiles= worker_builds= skipped_draws= tex_uploads= reanchors= queue=` for the first 30 frames of
+50 ms or more, each tied to what moved since the previous presented frame. `scripts/diag-summary` prints per-scene
+(60 s block) hitch and compile deltas, the compile totals and the prefetch counters.
+
+## 4. Loading and stutter
+
+See the PR description for the host profile. Hitches with no compile (rc4 t=420..540) are classified by the `HITCH` lines:
+a reanchor in the same frame points at the pacer (the guest-CPU owner's area: `ngb_boot_vblank_clock` reanchors, 4,277 in
+the 835 s run), a texture upload at the texture cache, neither at a blocked guest or render thread.
+
+## 5. Prefetch learner
+
+`pattern_hits=0` on the console: the recorded list (`ngb-io-prefetch.txt`) only existed when the founder ran a local
+trace tool with the game, which a console user cannot do, so no list was ever loaded. `ZpackVfs` now records the
+first-touch order of (file, block) pairs itself and writes `<root>/ngb-io-prefetch.txt` (atomic, on the I/O worker, every
+20 s with at least 64 new pairs, and at exit), replacing the file only when the run saw more pairs than the loaded list.
+The next run follows it (`pattern_hits` > 0). `NGB_IO_PREFETCH_LEARN=0` turns it off. Game-derived and local: the
+learner refuses a path inside a git checkout and the guard blocks the name.

@@ -35,9 +35,14 @@
 #include <string>
 #include <tuple>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace ngb::pgraph {
+
+// Set by the platform before the renderer opens (console: core and priority of the compile worker, below the
+// presenter and the I/O worker). Called on the worker thread when it starts.
+inline void (*compile_thread_start_hook)() = nullptr;
 
 // A presented colour surface kept on the GPU (readback-free present, slice 2d): a copy of the surface in an image the
 // renderer owns, left in TRANSFER_SRC_OPTIMAL. The copy is submitted (not waited for) on the shared queue before the
@@ -103,6 +108,10 @@ public:
     // Tests: false draws with the unspecialised FF shader (every flag read from the UBO) instead of a variant.
     void set_ff_specialise(bool on) { ff_specialise_ = on; }
     void set_spec_pipelines(SpecPipelines m) { spec_mode_ = m; }
+    // Production (host harness, console): a draw whose uber pipeline is not built yet is skipped while the worker builds
+    // it, so no pipeline is ever created on the render thread. Off (tests): the first draw compiles synchronously.
+    void set_async_uber(bool on) { async_uber_ = on; }
+    bool async_uber() const { return async_uber_; }
     SpecPipelines spec_pipelines() const { return spec_mode_; }
     // Waits until the worker has built every requested pipeline and makes them available (tests, prewarm).
     void wait_pipelines();
@@ -142,6 +151,13 @@ public:
         std::uint64_t cache_hits = 0, cache_misses = 0;  // pipeline-cache hits per creation feedback (when available)
         double spec_compile_ms = 0, spec_compile_max_ms = 0;   // worker time per specialised pipeline
         std::uint64_t cache_loaded_bytes = 0, cache_saved_bytes = 0, recipes_loaded = 0;
+        // Compile cost seen from the render thread (docs/perf/HITCHES.md): what a frame could have waited on.
+        std::uint64_t uber_built = 0;          // uber pipelines built on the worker
+        double uber_compile_ms = 0;            // worker time for them
+        std::uint64_t skipped_draws = 0;       // draws dropped because their uber pipeline was still compiling
+        std::uint64_t sync_compiles = 0;       // pipelines built ON the render thread (tests, Off/Sync modes, failed twins)
+        double sync_compile_ms = 0, sync_compile_max_ms = 0;
+        std::uint64_t saves = 0;               // cache writes completed (periodic and at close)
         bool feedback = false;
     };
     PipelineStats pipeline_stats() const;
@@ -198,8 +214,12 @@ public:
         std::uint64_t ring_grows = 0, targets_evicted = 0, target_peak_bytes = 0;
         // Texture cache (MEM-7): peak bytes, evictions, textures uploaded as BC1-3, uploads; device memory of every allocation
         // the renderer made (rings, targets, textures) and its peak; staging rings shrunk back after a burst.
-        std::uint64_t tex_peak_bytes = 0, textures_evicted = 0, tex_bc = 0, tex_uploads = 0, tex_hits = 0;
+        std::uint64_t tex_peak_bytes = 0, textures_evicted = 0, tex_bc = 0, tex_uploads = 0, tex_hits = 0, tex_reuploads = 0;   // reuploads: a texture uploaded again after an eviction
         std::uint64_t device_peak_bytes = 0, staging_shrinks = 0;
+        // Render-thread phase times (ADR 0041, steady clock, cumulative ns; NGB_PGRAPH_PHASES=0 turns the clock reads
+        // off): the whole draw path, and inside it texture lookup and upload, pipeline selection, descriptor sets;
+        // fence waits in flush(); the flip's snapshot. Submits counted alongside.
+        std::uint64_t ns_draw = 0, ns_tex = 0, ns_pipe = 0, ns_desc = 0, ns_fence = 0, ns_snap = 0, submits = 0;
     };
     // Memory (console budget, amendment 10): host-visible ring bytes of both submit contexts, and the bytes of render
     // targets, multisampled targets and zeta buffers.
@@ -221,7 +241,12 @@ public:
     std::uint64_t texture_retired_bytes() const { return graveyard_bytes_; }
     // Device memory the renderer allocated (all heaps) and whether DXT is kept compressed.
     std::uint64_t device_bytes() const { return dev_bytes_; }
-    bool texture_bc() const override { return bc_ok_ && ok_; }
+    bool texture_bc() const override { return bc_ok_ && bc_allowed_ && ok_; }
+    // Decode DXT on the CPU and upload RGBA instead of sampling BC1-3 (the path a device without BC takes; NGB_PGRAPH_NO_BC=1
+    // sets it at open, for A/B runs on the host and the console).
+    void set_bc_allowed(bool on) { bc_allowed_ = on; }
+    // Why DXT is (or is not) sampled as BC1-3: "bc=1" or "bc=0 reason=..." (set by open/open_shared).
+    const std::string& bc_status() const { return bc_status_; }
     const WorkCounters& work() const { return work_; }
 
 private:
@@ -283,6 +308,7 @@ private:
         VkRenderPass rp = VK_NULL_HANDLE;
         gfx::SpecConstants spec{};
         bool prewarm = false;
+        bool uber = false;   // the uber combiner (no specialisation constants; key's spec id 0)
     };
     struct SpecDone {
         PipeKey key;
@@ -290,11 +316,13 @@ private:
         double ms = 0;
         int hit = -1;
         bool prewarm = false;
+        bool uber = false;
     };
     struct SpecHash {
         std::size_t operator()(const gfx::SpecConstants& k) const;
     };
     SpecPipelines spec_mode_ = SpecPipelines::Async;
+    bool async_uber_ = false;
     std::vector<gfx::SpecConstants> spec_tab_;   // id - 1 -> constants
     std::unordered_map<gfx::SpecConstants, std::uint32_t, SpecHash> spec_ids_;
     std::vector<std::uint32_t> spec_words_;      // uber words the cached id was computed from
@@ -315,6 +343,10 @@ private:
     void start_worker();
     void stop_worker();
     void request(const PipeKey& k, const gfx::SpecConstants& spec, bool prewarm);
+    // The uber twin of a key (spec id 0) on the worker: draws never compile on the render thread (async mode).
+    void request_uber(const PipeKey& uber_key, bool prewarm);
+    mutable std::atomic<std::uint64_t> saves_{0};   // cache writes that reached the files (worker or close)
+    std::set<PipeKey> uber_failed_;   // uber builds that failed: those draws take the synchronous path (and fail loudly)
     void drain_done();
     PipelineStats pstats_;
     VkPipelineCache pcache_ = VK_NULL_HANDLE;
@@ -338,7 +370,7 @@ private:
     void release_prewarm(std::vector<gfx::PrewarmItem> items);
     mutable std::mutex pub_mu_;
     PipelineStats pub_;
-    // Saving: the render thread hands the recipes to the worker (every 64 new pipelines or 60 s, at a flip), which
+    // Saving: the render thread hands the recipes to the worker (every 32 new pipelines or 15 s, at a flip), which
     // writes both files off the render thread (RENDERER.md §7.2 flush policy); close() saves synchronously.
     std::vector<std::vector<std::uint8_t>> save_recipes_;
     bool save_pending_ = false;
@@ -363,7 +395,8 @@ private:
     std::vector<Dead> graveyard_;   // evicted textures waiting for their last batch
     std::uint64_t completed_ = 0;   // every submit up to this count has completed
     std::uint64_t tex_budget_ = 256ull << 20, tex_bytes_ = 0, dev_bytes_ = 0, graveyard_bytes_ = 0;
-    bool bc_ok_ = false, bc_feature_ = false;
+    bool bc_ok_ = false, bc_feature_ = false, bc_allowed_ = true;
+    std::unordered_set<std::uint64_t> evicted_hashes_;   // hashes evicted (bounded), to count re-uploads
     Img* rt_source(const gfx::NvRtSource& rt);
     std::uint64_t rt_samples_ = 0;
     WorkCounters work_;
@@ -412,7 +445,7 @@ private:
 #undef NGB_PG_DECLARE
 
     bool own_ = false, ok_ = false;
-    std::string err_, dev_name_;
+    std::string err_, dev_name_, bc_status_;
     PFN_vkGetInstanceProcAddr gipa_ = nullptr;
     VkInstance inst_ = VK_NULL_HANDLE;
     VkPhysicalDevice phys_ = VK_NULL_HANDLE;
@@ -443,6 +476,11 @@ private:
     VkDeviceSize last_ffoff_ = ~VkDeviceSize(0);   // FF state block last written in the current context's UBO ring
     std::array<std::uint32_t, gfx::kNvFfStateWords> last_ff_{};
     Buffer vtx_, idx_, ubo_, staging_, readback_;
+    // Ring demand (ADR 0041 item 4): the most one submit context needed (bytes used when it overflowed plus the draw
+    // that did not fit). A context that becomes idle (reset_rings) grows to it, so both contexts converge and a frame
+    // fits one context. Before, only the context current right after an overflow grew: with a flush at every flip the
+    // frame kept starting in the small one and split every frame (1 ring flush and an extra fence wait per flip).
+    VkDeviceSize vtx_want_ = 0, idx_want_ = 0, ubo_want_ = 0;
     struct DescKey {
         VkImageView view[4] = {};
         VkSampler smp[4] = {};

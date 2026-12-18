@@ -24,6 +24,7 @@
 #include <memory>
 #include <climits>
 #include <sys/stat.h>
+#include "vblank.hpp"  // ADR 0040: --realtime
 #ifdef NGB_HOST_PGRAPH
 #include "host_frames.hpp"  // src/pgraph (ADR 0025): --frames
 #include <atomic>
@@ -181,6 +182,7 @@ std::string relaunch_suffixed(const std::string& path, int relaunches) {
 struct HostAudio {
     ngb::platform::WavSink wav;
     std::unique_ptr<ngb::platform::AudioRing> ring;
+    std::unique_ptr<ngb::platform::AudioPacer> pacer;
     std::unique_ptr<ngb::platform::RingSink> ring_sink;
     std::unique_ptr<ngb::platform::TeeSink> tee;
     std::unique_ptr<ngb::dev::ApuAudio> engine;
@@ -204,6 +206,15 @@ struct HostAudio {
                     (unsigned long long)st.out_frames, (unsigned long long)st.nonsilent_frames,
                     st.blocks ? st.mix_ns / 1e6 / st.blocks : 0.0, st.max_block_ns / 1e6,
                     (unsigned long long)st.blocks, (unsigned long long)engine->mixer().unsupported());
+        if (pacer) {  // ADR 0039: the device side (--audio-out)
+            const auto p = pacer->stats();
+            const double secs = p.played_frames / 48000.0;
+            std::printf("audio_out: secs=%.1f underruns=%llu underruns_per_s=%.2f fill_avg_ms=%.1f fill_min_ms=%.1f "
+                        "drift_ppm=%lld concealed_ms=%.1f dropped_ms=%.1f starts=%llu\n", secs,
+                        (unsigned long long)p.underruns, secs > 0 ? p.underruns / secs : 0.0,
+                        p.fill_reads ? p.fill_sum / 48.0 / p.fill_reads : 0.0, p.fill_min / 48.0, (long long)p.ratio_ppm,
+                        p.concealed_frames / 48.0, p.dropped_frames / 48.0, (unsigned long long)p.starts);
+        }
         if (!timeline_path.empty()) {
             if (std::FILE* f = std::fopen(timeline_path.c_str(), "w")) {
                 std::fprintf(f, "guest_s,frames,nonsilent\n");
@@ -353,6 +364,7 @@ int main(int argc, char** argv) {
         else if (a == "--time-limit-ms" && v) o.time_limit_ns = std::atoll(argv[++i]) * 1000000ll;
         else if (a == "--log" && v) log_path = argv[++i];
         else if (a == "--xbox-language" && v) o.xbox_language = static_cast<uint32_t>(std::atoi(argv[++i]));  // 1..9 (XC_LANGUAGE)
+        else if (a == "--xbox-video-flags" && v) o.xbox_video_flags = static_cast<uint32_t>(std::strtoul(argv[++i], nullptr, 0));  // XC_VIDEO, 0x10000 = widescreen
         else if (a == "--no-fault-handler") o.fault_handler = false;
         // The console's memory layout (Horizon): no reserved 4 GiB guest space and no fault handler, kshim's window only.
         else if (a == "--console-memory") o.guest_space = o.fault_handler = false;
@@ -366,6 +378,18 @@ int main(int argc, char** argv) {
             o.pusher.mode = ngb::dev::parse_pusher_mode(m.c_str());
             o.pusher_set = true;
         }
+        else if (a == "--game-speed" && v) {  // ADR 0040: off | measure | auto | lock30
+            const std::string m = argv[++i];
+            o.game_speed.mode = m == "measure" ? ngb::rt::GameSpeedMode::Measure : m == "auto" ? ngb::rt::GameSpeedMode::Auto
+                              : m == "lock30" ? ngb::rt::GameSpeedMode::Lock30 : ngb::rt::GameSpeedMode::Off;
+        }
+        else if (a == "--realtime") {  // ADR 0031/0040: the game NRO's real-time vblank (wall clock) instead of free-running
+            ngb::glue::VblankHooks h;
+            h.realtime = true;
+            ngb::glue::set_vblank_hooks(h);
+        }
+        else if (a == "--game-speed-interval-one") o.game_speed.up_frames = 1 << 30;  // ADR 0040 A/B: never ask for interval two
+        else if (a == "--throttle-flip-ms" && v) o.throttle_flip_ns = std::atoll(argv[++i]) * 1000000ll;  // ADR 0040 A/B
         else if (a == "--frames" && v) frames_every = static_cast<unsigned>(std::atoi(argv[++i]));
         else if (a == "--frames-from-ms" && v) frames_from_ms = std::atoll(argv[++i]);
         else if (a == "--overlay-chord-frame" && v) overlay_chord_frame = static_cast<unsigned>(std::atoi(argv[++i]));
@@ -443,7 +467,7 @@ int main(int argc, char** argv) {
                                  "[--frames N [--frames-dir <dir>] [--frames-from-ms T] [--overlay-chord-frame K]] [--sample-ms N] "
                                  "[--input-script <file>] [--timeline <file>] [--audio-wav <file>] [--audio-out] "
                                  "[--audio-timeline <csv>] [--perf-window-ms N] [--pusher sync|async] [--prewarm-from <recipes file>] "
-                                 "[--deterministic-capture] [--frame-log <csv> [--frame-log-from-ms N]]\n", argv[0]);
+                                 "[--deterministic-capture] [--frame-log <csv> [--frame-log-from-ms N]] [--realtime] [--game-speed off|measure|auto|lock30] [--throttle-flip-ms N]\n", argv[0]);
             return 2;
         }
     }
@@ -563,10 +587,11 @@ int main(int argc, char** argv) {
         }
         if (audio_out) {
 #ifdef NGB_HOST_COREAUDIO
-            g_audio.ring.reset(new ngb::platform::AudioRing(4800));
+            g_audio.ring.reset(new ngb::platform::AudioRing(9600));
+            g_audio.pacer.reset(new ngb::platform::AudioPacer(*g_audio.ring));
             g_audio.ring_sink.reset(new ngb::platform::RingSink(*g_audio.ring));
             std::string err;
-            if (!g_audio.out.start(g_audio.ring.get(), &err)) {
+            if (!g_audio.out.start(g_audio.pacer.get(), &err)) {
                 std::fprintf(stderr, "--audio-out: %s\n", err.c_str());
                 return 2;
             }

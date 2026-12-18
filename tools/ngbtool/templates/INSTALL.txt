@@ -119,6 +119,24 @@ Step 5. Where things are on the card
   /switch/ngb-switch/boot-ui.log     start-up milestones (safe to share)
   /switch/ngb-switch/boot-stage.txt  one line: the boot stage reached (safe to share)
   /switch/ngb-switch/boot.log        detailed boot log (names of files only, no game data; it can name game files)
+  /switch/ngb-switch/ngb-env.txt     optional, not shipped: troubleshooting switches, one NGB_...=value per line.
+                                     If the game hangs, stutters badly or draws wrongly after the start, create it
+                                     with the single line  NGB_PUSHER=sync  (the older, slower way to read the game's
+                                     drawing commands) and report it. Delete the file to go back.
+                                     How to make it: it is a plain text file, nothing else. On a computer, open the SD
+                                     card, go into switch/ngb-switch/, make a new text file with a plain text editor
+                                     (Notepad, TextEdit in plain-text mode, nano), type the line(s) below, one per line,
+                                     save it as exactly  ngb-env.txt  (not .txt.txt), and put the SD card back. Or send it
+                                     with an FTP tool to /switch/ngb-switch/. To go back to normal, delete the file.
+                                     Lines start with NGB_ and look like KEY=VALUE; a line starting with # is a comment.
+                                     Keys you may be asked to use:
+                                       NGB_PUSHER=sync     fallback: the older, slower way to read the drawing commands
+                                       NGB_PUSHER=async    the default; only needed to undo an old file
+                                       NGB_PGRAPH_BC=0     troubleshooting: textures are decoded on the processor instead
+                                                           of the graphics chip (slower, uses more memory); used to check
+                                                           texture problems such as the cave-wall seam
+                                       NGB_PGRAPH_PHASES=0 turns off some timing counters
+                                     The boot log says which keys were applied (never the values).
 
 Step 6. Test it and report problems
 -----------------------------------

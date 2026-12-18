@@ -7,6 +7,7 @@
 #include "frame_dir.hpp"
 
 #include "../gfx/kelvin.hpp"
+#include "../gfx/nv_renderer.hpp"
 #include "../overlay/png.hpp"
 #include "pgraph_tap.hpp"
 #include "vk_loader.hpp"
@@ -27,6 +28,39 @@
 #include <vector>
 
 namespace ngb::pgraph {
+
+namespace {
+// Local triage (NGB_PGRAPH_REF_DIFF, never in CI): area-average resize of an RGBA image to w x h.
+gfx::Image area_resize(const gfx::Image& in, int w, int h) {
+    if (in.w == w && in.h == h) return in;
+    gfx::Image out(w, h);
+    for (int y = 0; y < h; ++y)
+        for (int x = 0; x < w; ++x) {
+            const double x0 = double(x) * in.w / w, x1 = double(x + 1) * in.w / w;
+            const double y0 = double(y) * in.h / h, y1 = double(y + 1) * in.h / h;
+            double acc[4] = {0, 0, 0, 0}, wsum = 0;
+            for (int sy = int(y0); sy < in.h && sy < y1; ++sy)
+                for (int sx = int(x0); sx < in.w && sx < x1; ++sx) {
+                    const double wx = std::min<double>(sx + 1, x1) - std::max<double>(sx, x0);
+                    const double wy = std::min<double>(sy + 1, y1) - std::max<double>(sy, y0);
+                    const double wt = wx * wy;
+                    const std::uint8_t* p = in.px(sx, sy);
+                    for (int c = 0; c < 4; ++c) acc[c] += wt * p[c];
+                    wsum += wt;
+                }
+            std::uint8_t* o = out.px(x, y);
+            for (int c = 0; c < 4; ++c) o[c] = static_cast<std::uint8_t>(wsum > 0 ? acc[c] / wsum + 0.5 : 0);
+        }
+    return out;
+}
+present::Image to_png(const gfx::Image& g) {
+    present::Image o;
+    o.w = g.w;
+    o.h = g.h;
+    o.rgba = g.rgba;
+    return o;
+}
+}  // namespace
 
 bool FrameDumpBackend::submit(const present::Image& f) {
     const std::uint64_t k = frames++;
@@ -53,6 +87,81 @@ struct HostFrames::Impl final : PgraphTap::Consumer {
     mutable std::mutex mu;  // guards the counters read by summary() from another thread
     std::uint64_t present_failures = 0;
 
+    // Reference diff (local triage, NGB_PGRAPH_REF_DIFF="from-to[,from-to...]" in flips, NGB_PGRAPH_REF_EVERY=n, default
+    // 1): a second decoder with the CPU reference renderer sees the same methods; inside a window it draws, and at every
+    // n-th flip of the window its image is compared with the GPU renderer's, per 16x16 tile (frames stay under the
+    // frame directory, which is under ~/ngb-local).
+    gfx::NvCpuRenderer ref_r;
+    std::unique_ptr<gfx::Kelvin> ref;
+    std::vector<std::pair<std::uint64_t, std::uint64_t>> ref_win;
+    unsigned ref_every = 1;
+    std::string ref_dir;
+    gfx::Image ref_img;
+    std::uint64_t ref_img_flip = ~0ull, ref_flips = 0;
+    bool ref_in_window(std::uint64_t f) const {
+        for (const auto& w : ref_win)
+            if (f >= w.first && f <= w.second) return true;
+        return false;
+    }
+    bool ref_compare_flip(std::uint64_t f) const {
+        for (const auto& w : ref_win)
+            if (f >= w.first && f <= w.second && ((f - w.first) % ref_every) == (ref_every - 1)) return true;
+        return false;
+    }
+    void ref_prepare() {   // before each method: draw in the window (flip numbers are 1-based as presented)
+        if (ref) ref->set_state_only(!ref_in_window(ref->stats().flips + 1));
+    }
+    void ref_present(const gfx::NvSurface& s) {
+        ref_flips = ref->stats().flips;   // counts flips seen in state-only mode too
+        if (ref_compare_flip(ref_flips) && ref_r.read(s, &ref_img)) ref_img_flip = ref_flips;
+    }
+    void ref_compare(const gfx::Image& vkimg) {
+        if (ref_img_flip != flips || ref_img.w <= 0) return;
+        const gfx::Image g = area_resize(vkimg, ref_img.w, ref_img.h);
+        gfx::Image diff(g.w, g.h);
+        const int T = 16, tx = (g.w + T - 1) / T, ty = (g.h + T - 1) / T;
+        std::vector<double> tile(static_cast<std::size_t>(tx) * ty, 0.0);
+        double total = 0;
+        for (int y = 0; y < g.h; ++y)
+            for (int x = 0; x < g.w; ++x) {
+                const std::uint8_t *a = g.px(x, y), *b = ref_img.px(x, y);
+                int d = 0;
+                for (int c = 0; c < 3; ++c) d += std::abs(int(a[c]) - int(b[c]));
+                d /= 3;
+                total += d;
+                tile[static_cast<std::size_t>(y / T) * tx + x / T] += d;
+                std::uint8_t* o = diff.px(x, y);
+                o[0] = static_cast<std::uint8_t>(std::min(255, d * 4));
+                o[1] = o[2] = static_cast<std::uint8_t>(std::min(255, d));
+                o[3] = 255;
+            }
+        std::vector<std::pair<double, int>> order;
+        for (std::size_t i = 0; i < tile.size(); ++i) order.emplace_back(tile[i] / (T * T), static_cast<int>(i));
+        std::sort(order.rbegin(), order.rend());
+        double edge[4] = {0, 0, 0, 0};   // left, right, top, bottom 16 px strips (cut-off edges show there first)
+        for (int y = 0; y < g.h; ++y)
+            for (int x = 0; x < g.w; ++x) {
+                const std::uint8_t *a = g.px(x, y), *b = ref_img.px(x, y);
+                const int d = (std::abs(int(a[0]) - b[0]) + std::abs(int(a[1]) - b[1]) + std::abs(int(a[2]) - b[2])) / 3;
+                if (x < T) edge[0] += d;
+                if (x >= g.w - T) edge[1] += d;
+                if (y < T) edge[2] += d;
+                if (y >= g.h - T) edge[3] += d;
+            }
+        char nm[96];
+        std::snprintf(nm, sizeof nm, "/ref_%06llu_", static_cast<unsigned long long>(flips));
+        overlay::write_file(ref_dir + nm + "gpu.png", overlay::encode_png(to_png(g)));
+        overlay::write_file(ref_dir + nm + "cpu.png", overlay::encode_png(to_png(ref_img)));
+        overlay::write_file(ref_dir + nm + "diff.png", overlay::encode_png(to_png(diff)));
+        std::fprintf(stderr, "[refdiff] flip=%llu size=%dx%d (gpu %dx%d) mean=%.3f edges(l,r,t,b)=%.2f,%.2f,%.2f,%.2f worst:",
+                     (unsigned long long)flips, g.w, g.h, vkimg.w, vkimg.h, total / (double(g.w) * g.h),
+                     edge[0] / (T * g.h), edge[1] / (T * g.h), edge[2] / (T * g.w), edge[3] / (T * g.w));
+        for (std::size_t i = 0; i < 6 && i < order.size(); ++i)
+            std::fprintf(stderr, " (%d,%d)=%.1f", (order[i].second % tx) * T, (order[i].second / tx) * T, order[i].first);
+        std::fprintf(stderr, "\n");
+        ref_img_flip = ~0ull;
+    }
+
     std::function<bool()> draw_from;   // Options::draw_from; cleared once it returned true
     void check_draw_from() {
         if (draw_from && draw_from()) {
@@ -63,12 +172,14 @@ struct HostFrames::Impl final : PgraphTap::Consumer {
     void method(std::uint32_t cls, std::uint32_t m, std::uint32_t p) override {
         std::lock_guard<std::mutex> g(mu);
         check_draw_from();
+        if (ref) { ref_prepare(); ref->method(cls, m, p); }
         kelvin->method(cls, m, p);
     }
     void batch(const Item* it, std::size_t n) override {   // one lock per batch, not per method
         std::lock_guard<std::mutex> g(mu);
         check_draw_from();
         for (std::size_t i = 0; i < n; ++i) {
+            if (ref) { ref_prepare(); ref->method(it[i].cls, it[i].method, it[i].param); }
             kelvin->method(it[i].cls, it[i].method, it[i].param);
             beat();   // a slow batch (GPU-bound draws) is progress, not a stall (pgraph_tap.hpp)
         }
@@ -127,6 +238,10 @@ struct HostFrames::Impl final : PgraphTap::Consumer {
         log_frame();
         gfx::Image img;
         bool ok;
+        if (ref && ref_img_flip == flips) {   // reference diff frame: read the GPU image back and compare
+            gfx::Image g;
+            if (vk.read(s, &g)) ref_compare(g);
+        }
         if (readback_all) {
             ok = vk.read(s, &img);
         } else if (gpu_presenter) {
@@ -192,6 +307,9 @@ std::unique_ptr<HostFrames> HostFrames::start(const Options& o, std::string* err
     if (const char* m = std::getenv("NGB_PGRAPH_SPEC"))
         impl->vk.set_spec_pipelines(!std::strcmp(m, "off") ? SpecPipelines::Off
                                     : !std::strcmp(m, "sync") ? SpecPipelines::Sync : SpecPipelines::Async);
+    // Production default: no pipeline is built on the render thread. NGB_PGRAPH_SYNC_UBER=1 restores the old first-use
+    // compile (A/B for docs/perf/HITCHES.md).
+    impl->vk.set_async_uber(!std::getenv("NGB_PGRAPH_SYNC_UBER"));
     {
         std::string dir;
         if (const char* d = std::getenv("NGB_PGRAPH_CACHE_DIR")) dir = d;
@@ -277,6 +395,24 @@ std::unique_ptr<HostFrames> HostFrames::start(const Options& o, std::string* err
             impl->offscreen.reset();
         }
     }
+    if (const char* rd = std::getenv("NGB_PGRAPH_REF_DIFF")) {
+        for (const char* q = rd; *q;) {
+            char* e1 = nullptr;
+            const unsigned long long a = std::strtoull(q, &e1, 10);
+            unsigned long long b = a;
+            if (*e1 == '-') b = std::strtoull(e1 + 1, &e1, 10);
+            impl->ref_win.emplace_back(a, b);
+            if (*e1 != ',') break;
+            q = e1 + 1;
+        }
+        if (const char* v = std::getenv("NGB_PGRAPH_REF_EVERY")) impl->ref_every = std::max(1, std::atoi(v));
+        impl->ref_dir = o.dir;
+        impl->ref = std::make_unique<gfx::Kelvin>(impl->ref_r, &impl->tap->memory());
+        impl->ref->set_state_only(true);
+        Impl* rr = impl.get();
+        impl->ref->set_present([rr](const gfx::NvSurface& s) { rr->ref_present(s); });
+        std::fprintf(stderr, "[pgraph] reference diff: %zu window(s), every %u\n", impl->ref_win.size(), impl->ref_every);
+    }
     if (const char* t = std::getenv("NGB_PGRAPH_TRACE_DRAWS")) impl->kelvin->set_trace_draws(std::atoi(t));  // local triage
     Impl* raw = impl.get();
     impl->kelvin->set_present([raw](const gfx::NvSurface& s) { raw->present(s); });
@@ -330,6 +466,11 @@ std::string HostFrames::summary() const {
     char t[640];
     std::snprintf(t, sizeof t, "\npgraph: render_thread_ms transform=%.1f state=%.1f renderer=%.1f vertices=%llu",
                   k.transform_ns / 1e6, k.state_ns / 1e6, k.renderer_ns / 1e6, (unsigned long long)k.vertices);
+    out += t;
+    // Where the producer (guest thread in sync mode, pusher thread in async) waited for the render thread.
+    std::snprintf(t, sizeof t, "\npgraph: waits flip_waits=%llu flip_wait_ms=%.1f full_waits=%llu full_wait_ms=%.1f busy_ms=%.1f busy_cpu_ms=%.1f",
+                  (unsigned long long)c.flip_waits, c.flip_wait_us / 1e3, (unsigned long long)c.full_waits, c.full_wait_us / 1e3,
+                  c.busy_us / 1e3, c.busy_cpu_us / 1e3);
     out += t;
     std::snprintf(t, sizeof t, "\npgraph: tex_hash bytes=%llu calls=%llu dup_bytes=%llu ms=%.1f flips=%llu",
                   (unsigned long long)k.tex_hash_bytes, (unsigned long long)k.tex_hash_calls,

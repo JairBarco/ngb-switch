@@ -348,6 +348,21 @@ public:
     uint64_t progress() const { return progress_.load(std::memory_order_acquire); }
     // One line (mode, GET/PUT, flags, ms since the last progress) for live_summary and crash logs; racy, no lock.
     int pusher_summary(char* buf, std::size_t n) const;
+    // ADR 0041 safeguards. Device-lock contention totals (racy, any thread).
+    SpinLockStats lock_stats() const { return mu_.stats(); }
+    // Watchdog view (any thread, no lock): async on, runnable work pending, and the wall time since the pusher last
+    // made progress. A hung async pusher shows runnable with a growing stall.
+    bool async_mode() const { return async_.load(std::memory_order_acquire); }
+    bool runnable() const { return runnable_.load(std::memory_order_acquire); }
+    int64_t ms_since_progress() const;
+    // Falls back to the synchronous parse (ADR 0041 watchdog): stops and joins the pusher (stop_pusher) and parses any
+    // words left between GET and PUT on the calling thread, as the guest's next register write would. Idempotent;
+    // counted in fallbacks(). Never call it from a sink, an IRQ callback or the pusher thread.
+    void fallback_to_sync();
+    uint64_t fallbacks() const { return fallbacks_.load(std::memory_order_relaxed); }
+    // Why the watchdog should fall back now, or nullptr: "runaway" (a jump cycle parked the async pusher since it
+    // started) or "stall" (runnable work and no progress for stall_ms of wall time). Any thread, no lock.
+    const char* watchdog_reason(int64_t stall_ms) const;
 
     // Register state for tests and diagnostics.
     uint32_t pmc_pending() const;  // the value PMC_INTR_0 reads as
@@ -430,7 +445,11 @@ private:
     std::atomic<bool> stop_{false};      // stop request; also the cancel flag the tap's reserve()/after_flip() watch
     std::atomic<bool> runnable_{false};  // async: the pusher has (or may have) work; written under mu_
     std::atomic<bool> sleeping_{false};  // the pusher waits on wake_cv_
-    std::atomic<uint64_t> doorbell_{0}, progress_{0}, runaways_{0}, last_progress_ns_{0};
+    std::atomic<uint64_t> doorbell_{0}, progress_{0}, runaways_{0}, last_progress_ns_{0}, fallbacks_{0}, runaways_at_start_{0};
+    // RAMIN sequence (ADR 0041): odd while a RAMIN word is being written (under mu_). dma_map() reads DMA objects with
+    // it instead of the device lock, so the render thread never queues on the ticket lock in steady state.
+    std::atomic<uint32_t> ramin_seq_{0};
+    bool dma_object_seq(uint32_t inst, Dma* out) const;  // lock-free read; false: a writer raced, retry or lock
     std::atomic<int> waiters_{0};
     std::mutex wake_mu_, prog_mu_;
     std::condition_variable wake_cv_, prog_cv_;

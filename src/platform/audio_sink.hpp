@@ -5,9 +5,11 @@
 #pragma once
 #include <cstddef>
 #include <cstdint>
+#include <atomic>
 #include <cstdio>
 #include <functional>
 #include <string>
+#include <vector>
 
 #include "audio_ring.hpp"
 
@@ -62,6 +64,42 @@ private:
     int max_wait_ms_;
     std::function<void()> on_service_;
     uint64_t dropped_ = 0;
+};
+
+// Master volume at the output stage (settings [audio] master_volume, 0..100 percent, applied live from any thread). Scales the
+// frames on their way to the wrapped sink; 100 passes them through untouched (no copy). A change ramps linearly over the block
+// that first sees it, so a step in the menu does not click. Linear in amplitude, as the settings document says; the console's own
+// volume still applies after it.
+class GainSink final : public AudioSink {
+public:
+    explicit GainSink(AudioSink* next) : next_(next) {}
+    void set_percent(int p) { target_.store(p < 0 ? 0 : p > 100 ? 100 : p, std::memory_order_relaxed); }
+    int percent() const { return target_.load(std::memory_order_relaxed); }
+    void write(const int16_t* stereo, size_t frames) override {
+        if (!next_) return;
+        const int t = target_.load(std::memory_order_relaxed);
+        if (t == 100 && cur_q16_ == 65536) { next_->write(stereo, frames); return; }
+        buf_.resize(frames * 2);
+        const int32_t to = t * 65536 / 100;
+        const int32_t from = cur_q16_;
+        for (size_t i = 0; i < frames; ++i) {
+            const int32_t g = frames > 1 ? from + static_cast<int32_t>((static_cast<int64_t>(to - from) * static_cast<int64_t>(i + 1)) / static_cast<int64_t>(frames))
+                                         : to;
+            for (int c = 0; c < 2; ++c) {
+                const int32_t v = static_cast<int32_t>((static_cast<int64_t>(stereo[i * 2 + c]) * g) >> 16);
+                buf_[i * 2 + c] = static_cast<int16_t>(v < -32768 ? -32768 : v > 32767 ? 32767 : v);
+            }
+        }
+        cur_q16_ = to;
+        next_->write(buf_.data(), frames);
+    }
+    void service() override { if (next_) next_->service(); }
+    void close() override { if (next_) next_->close(); }
+private:
+    AudioSink* next_;
+    std::atomic<int> target_{100};
+    int32_t cur_q16_ = 65536;   // the gain the last block ended at (audio thread only)
+    std::vector<int16_t> buf_;
 };
 
 class TeeSink final : public AudioSink {

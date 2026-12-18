@@ -242,4 +242,11 @@ GameLanguage resolve_game_language(const General& g, int switch_language, const 
 // The XC_LANGUAGE value for KernelConfig::language (1..9).
 uint32_t xbox_language_id(const General& g, int switch_language, const char* locale = nullptr);
 
+// The XC_VIDEO value the game reads at boot (ExQueryNonVolatileSetting index 8; nxdk xboxkrnl.h, xboxdevwiki "EEPROM"):
+// 0x10000 = widescreen (16:9 anamorphic), 0 = 4:3. `widescreen` of the profile in use at launch sets it; the game reads it
+// once, so a later change of the key applies after a restart (docs/architecture/SETTINGS.md section 11). Only the widescreen
+// bit is set: the 480p/720p/1080i bits are left alone, the output size is the port's own business.
+constexpr uint32_t kXcVideoWidescreen = 0x10000u;
+inline uint32_t xbox_video_flags(const GraphicsProfile& p) { return p.widescreen ? kXcVideoWidescreen : 0u; }
+
 }  // namespace ngb::settings

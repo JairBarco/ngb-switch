@@ -376,7 +376,7 @@ void NvCpuRenderer::raster_tri(const NvSurface& s, const NvDrawState& st, const 
                         const double dx = std::hypot(px1.first - p0.first, px1.second - p0.second);
                         const double dy = std::hypot(py1.first - p0.first, py1.second - p0.second);
                         const double m = std::max(dx, dy);
-                        lod = m > 0 ? std::log2(m) : -1.0;
+                        lod = (m > 0 ? std::log2(m) : -1.0) + static_cast<double>(ts.lod_bias);
                     }
                     in.t[k] = nv_sample(ts, tc.r, tc.g, tc.a, lod);
                 }

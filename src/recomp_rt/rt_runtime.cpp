@@ -554,6 +554,14 @@ uint64_t ngb_rt_console_alias = 0, ngb_rt_console_stray = 0;
 
 uint8_t* ngb_rt_console_kernel_image() { return g_console_kimage; }
 
+// NGB_ELIDE_VERIFY=1 builds (ADR 0041 R3b): a register-based range check chose a different host address than the
+// full check would have. Never expected (the fast path is exact by construction); stop with the site's operands.
+void ngb_elide_fail(uint32_t reg, uint32_t disp) {
+    std::fprintf(stderr, "[ngb] elided range check differs from the full check: reg=%s disp=%s\n", hex32(reg).c_str(),
+                 hex32(disp).c_str());
+    std::abort();
+}
+
 uint8_t* ngb_xslow(uint32_t va) {
     using ngb::kshim::kKernelAlias;
     using ngb::kshim::kKernelImage;

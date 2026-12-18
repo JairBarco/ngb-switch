@@ -988,6 +988,7 @@ void apply_io_env(KernelConfig& c) {
     env_flag("NGB_IO_ASYNC", c.io_async);
     env_flag("NGB_IO_ZPACK", c.io_zpack);
     env_flag("NGB_IO_PREFETCH", c.io_prefetch);
+    env_flag("NGB_IO_PREFETCH_LEARN", c.io_prefetch_learn);
     env_flag("NGB_IO_LEGACY", c.io_zpack_legacy);
     env_u32("NGB_IO_LATENCY_US", c.io_async_latency_us);
     env_u32("NGB_IO_CACHE_MB", c.io_cache_mb);
@@ -1086,6 +1087,12 @@ IVfs& Kernel::io_setup(IVfs& backend, ISched& s) {
                 diag.warn("io: prefetch list " + list + " not found");
             }
         }
+        if (prefetch && cfg.io_prefetch_learn) {
+            const std::string list = cfg.io_prefetch_list.empty() ? root + "/ngb-io-prefetch.txt" : cfg.io_prefetch_list;
+            std::string why;
+            if (trace_path_ok(list, why)) z->set_learn_path(list, game);
+            else diag.warn("io: prefetch learner off: " + why);
+        }
         io_->zpack = z.get();
         io_->st.zpack_enabled = true;
         io_->st.prefetch_enabled = prefetch;
@@ -1122,10 +1129,16 @@ void Kernel::io_shutdown() {
     Kernel* self = this;
     g_io_kernel.compare_exchange_strong(self, nullptr);
     if (io_worker) io_worker->stop();  // the running task finishes; queued overlapped reads are marked cancelled
+#if defined(NGB_HAVE_ZSTD)
+    if (io_->zpack) io_->zpack->learn_tick(true);   // the learned prefetch list, once more at exit
+#endif
     io_shutdown_trace();
 }
 
 void Kernel::io_shutdown_trace() {
+#if defined(NGB_HAVE_ZSTD)
+    if (io_->zpack) io_->zpack->learn_tick(true);
+#endif
     if (io_->trace) {
         std::fprintf(io_->trace, "# summary %s\n", io_summary().c_str());
         std::fclose(io_->trace);
@@ -1199,6 +1212,9 @@ void Kernel::io_record(FileState& f, uint64_t off, uint32_t len, uint32_t got, i
         io_->st.cpu_ns += c;
         if (c > io_->st.max_cpu_ns) io_->st.max_cpu_ns = c;
     }
+#if defined(NGB_HAVE_ZSTD)
+    if (io_->zpack) io_->zpack->learn_tick(false);
+#endif
     if (!io_->trace) return;
     if (!f.trace_id) {
         f.trace_id = ++io_->next_trace_id;

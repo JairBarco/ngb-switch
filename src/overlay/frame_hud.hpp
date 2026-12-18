@@ -47,6 +47,17 @@ public:
     // breaks it. Offering Enhanced is the only use.
     bool headroom_proven(double budget_ms) const;
 
+    // The game's own frame rate (guest flips per second), which the presenter's interval does not show: the presenter
+    // holds the display at 60 Hz whatever the game does. Negative = unknown (the panel then shows the presenter only).
+    // When known it is the first line of the panel, it decides Over (the game below the profile's rate by more than 5 %),
+    // and it must meet the profile's rate for headroom_proven().
+    void set_game_fps(double fps) { game_fps_ = fps; }
+    double game_fps() const { return game_fps_; }
+    // Game speed (ADR 0040): the title's logic ticks per wall second / 60, 1.0 = real time; negative = unknown. When
+    // known it is on the game line ("game 30.0 fps  100% speed"), and under 95 % the verdict is Over whatever the fps.
+    void set_game_speed(double speed) { game_speed_ = speed; }
+    double game_speed() const { return game_speed_; }
+
     // Top-right panel. scale 0 picks 1 below 1000 px height, else 2.
     void draw(DrawList& dl, int surface_w, int surface_h, Lang lang, bool high_contrast, double budget_ms, int scale = 0) const;
 
@@ -54,6 +65,8 @@ private:
     FrameSample at(std::size_t i) const;              // i-th oldest
     std::vector<FrameSample> ring_;
     std::size_t head_ = 0;
+    double game_fps_ = -1;
+    double game_speed_ = -1;
 };
 
 }  // namespace ngb::overlay

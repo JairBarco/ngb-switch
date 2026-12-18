@@ -106,6 +106,9 @@ public:
     struct TexCounters {
         bool valid = false;   // false on the CPU renderer or before the first sample
         std::uint64_t bytes = 0, peak = 0, budget = 0, evicted = 0, hits = 0, misses = 0, device_peak = 0;
+        std::uint64_t reuploads = 0, cpu_dxt = 0;
+        bool bc_on = false;
+        std::string unsupported;   // texture formats and shader modes we do not model, with counts (may be empty)
     };
     TexCounters tex_counters() const;
     // Specialised-pipeline and prewarm counters as last published by the render thread (once per presented frame).
@@ -114,10 +117,27 @@ public:
         std::uint64_t recipes_loaded = 0, recipes_skipped = 0, prewarmed = 0, ondemand = 0, built = 0, spec_draws = 0,
                       uber_draws = 0, fallback_frames = 0;
         std::uint64_t queued = 0;   // compile queue depth: requested - built - failed (on-demand and prewarm)
+        // Frame-blocking compile accounting (docs/perf/HITCHES.md)
+        std::uint64_t uber_built = 0, skipped_draws = 0, sync_compiles = 0, saves = 0;
+        double compile_ms = 0, compile_max_ms = 0, sync_ms = 0, sync_max_ms = 0;   // worker compile time; render-thread compile time
         double prewarm_ms = 0;
     };
     PipeCounters pipe_counters() const;
     std::string summary() const;      // one line of counters for the milestone log (no guest data)
+    // ADR 0041: cumulative render-thread phase times and counts (Vulkan renderer; valid false otherwise). The diag log
+    // prints per-flip deltas per block (platform::format_render_phases).
+    struct RenderPhases {
+        bool valid = false;
+        std::uint64_t busy_us = 0, flip_wait_us = 0, full_wait_us = 0;      // tap: consumer busy; producer waits
+        std::uint64_t transform_ns = 0, state_ns = 0, tex_hash_ns = 0, renderer_ns = 0;   // Kelvin
+        std::uint64_t draw_ns = 0, tex_ns = 0, pipe_ns = 0, desc_ns = 0, fence_ns = 0, snap_ns = 0;   // VkNvRenderer
+        std::uint64_t submits = 0, ring_flushes = 0, draws = 0, vertex_bytes = 0, flips = 0;
+    };
+    RenderPhases render_phases() const;
+    // "RENDER_PHASES flips=N per_flip busy_ms=... transform_ms=... ..." over the flips between prev and now (ms per
+    // flip; counts per flip). "RENDER_PHASES none" when not valid or no flip passed.
+    static std::string format_render_phases(const RenderPhases& now, const RenderPhases& prev);
+    std::string texture_bc_status() const;   // Vulkan renderer: "bc=1" or "bc=0 reason=..." (MEM-7)
 
     // The VkQueue is externally synchronised (Vulkan spec): when the renderer shares the presenter's device and queue,
     // both take this lock only around their vkQueueSubmit / vkQueuePresentKHR / vkDeviceWaitIdle calls

@@ -4,8 +4,10 @@
     python3 -I scripts/diag-summary logs/diag-007.txt [more.txt ...]
 
 Reads the format written by src/platform/diag_log (BUILD, SYSTEM, MEM_BUDGET, RENDERER, "== tag t=.. ==" blocks with
-MEM / GPU / IO / FRAMES lines, CRASH, EXIT) and the boot-ui.log style lines that also land in a report (STAGE, STALL,
-WAIT, RELAUNCH, SETUP_DONE, EXIT, movie kernel lines). Unknown lines are ignored, so it keeps working when the log
+MEM / GPU / IO / AUDIO / FRAMES / GUEST_FPS / WAITS lines, CRASH, EXIT) and the boot-ui.log style lines that also land
+in a report (STAGE, STALL, WAIT, RELAUNCH, SETUP_DONE, EXIT, movie kernel lines; AUDIO_STATS and GUEST_STATS from boot
+logs, also behind their NGB_HELLO prefix; TICK lines, from which the game's own flips-per-second timeline is rebuilt for
+logs older than GUEST_FPS). Unknown lines are ignored, so it keeps working when the log
 grows. Counters only: nothing here reads game data. Exit code 0, or 2 when a file cannot be read."""
 import re
 import sys
@@ -43,8 +45,12 @@ class Run:
         self.mem_total_peak = 0.0
         self.used_peak = 0.0
         self.gpu = {}           # max of each GPU counter
+        self.textures = {}      # last TEXTURES line (bc on/off, uploads, evicted, reuploads, cpu_dxt, cap fill)
+        self.unsupported = ""   # last UNSUPPORTED line (texture formats / shader modes we do not model)
         self.gpu_budget = None
         self.io = None
+        self.audio = None        # last AUDIO line (cumulative counters, ADR 0039)
+        self.audio_stats = None  # last AUDIO_STATS milestone (boot logs; rc4 and later)
         self.stalls = []
         self.waits = []
         self.crash = None
@@ -55,6 +61,15 @@ class Run:
         self.last_t = 0
         self.events = []
         self.stages = []
+        self.scenes = []        # one dict per diag block: t, and the PIPELINES / HITCHES / IO / FRAMES counters seen in it
+        self.hitch_lines = []   # per-hitch attribution lines (first 30 of the run)
+        self.guest_fps = None   # last GUEST_FPS line (diag log)
+        self.game_speed = None  # last GAME_SPEED line (diag log, ADR 0040: logic ticks per second, 60 = real time)
+        self.waits_line = None  # last WAITS line (diag log)
+        self.phases = []        # RENDER_PHASES lines with flips (per-block per-flip render-thread times, ADR 0041)
+        self.pusher_line = None  # last PUSHER line (ADR 0041)
+        self.guest_stats = []   # GUEST_STATS lines (boot-ui.log), one per 10 s of presented frames
+        self.ticks = []         # (t_ms, cumulative guest flips) from TICK lines (boot-ui.log); a new boot restarts them
 
 
 def parse(name, text):
@@ -69,7 +84,10 @@ def parse(name, text):
         if m:
             r.blocks += 1
             r.last_t = int(m.group(2))
+            r.scenes.append({"t": r.last_t, "tag": m.group(1)})
             continue
+        if body.startswith("NGB_HELLO "):   # boot-ui.log milestone prefix
+            body = body[len("NGB_HELLO "):]
         word = body.split(None, 1)[0] if body else ""
         rest = body[len(word):].strip()
         if word == "BUILD":
@@ -93,9 +111,30 @@ def parse(name, text):
                     r.gpu[k] = max(r.gpu.get(k, 0.0), num(d[k]))
             if "tex_budget_mb" in d:
                 r.gpu_budget = num(d["tex_budget_mb"])
+        elif word == "TEXTURES":
+            r.textures = kv(rest)   # the last block wins (counters are cumulative)
+        elif word == "UNSUPPORTED":
+            r.unsupported = rest.strip()
         elif word == "IO":
             r.io = rest
+            if r.scenes:
+                r.scenes[-1]["io"] = kv(rest)
+        elif word == "PIPELINES":
+            if r.scenes:
+                r.scenes[-1]["pipes"] = kv(rest)
+        elif word == "HITCHES":
+            if r.scenes:
+                r.scenes[-1]["hitches"] = kv(rest)
+        elif word == "HITCH":
+            r.hitch_lines.append(rest)
+        elif word == "AUDIO" and "=" in rest:
+            r.audio = kv(rest)
+        elif word == "AUDIO_STATS" or (word == "NGB_HELLO" and rest.startswith("AUDIO_STATS ")):
+            r.audio_stats = kv(rest)
         elif word == "FRAMES":
+            fm = re.search(r"b>=50=(\d+)", rest)
+            if fm and r.scenes:
+                r.scenes[-1]["b50"] = int(fm.group(1))
             d = kv(rest)
             if "preset" in d and "n" in d:
                 r.frames[(d["preset"], d.get("mode", "?"))] = d
@@ -115,11 +154,59 @@ def parse(name, text):
             r.relaunch.append("%s %s" % (word, rest))
         elif word == "STAGE":
             r.stages.append(rest)
+            if rest.startswith("Start "):
+                r.ticks = []    # a new boot in the same boot-ui.log: the timeline follows the last one
+        elif word == "GUEST_FPS":
+            r.guest_fps = rest
+        elif word == "GAME_SPEED":
+            r.game_speed = rest
+        elif word == "WAITS":
+            r.waits_line = rest
+        elif word == "RENDER_PHASES":
+            if rest.startswith("flips="):
+                r.phases.append(rest)
+        elif word == "PUSHER":
+            r.pusher_line = rest
+        elif word == "GUEST_STATS":
+            r.guest_stats.append(kv(rest))
+        elif word == "TICK":
+            tm = re.match(r"t=(\d+)\s+guest flips\s+(\d+)", rest)
+            if tm:
+                r.ticks.append((int(tm.group(1)), int(tm.group(2))))
         if r.movie is None:
             mm = MOVIE_RE.search(body)
             if mm and ("movie" in body.lower()):
                 r.movie = mm.group(1).lower() in ("on", "enabled", "true", "1")
     return r
+
+
+def tick_timeline(ticks, window_s=10, worst_n=6):
+    """GUEST_FPS-style summary from TICK lines: 10 s windows of guest flips per wall second (idle windows apart)."""
+    if len(ticks) < 2:
+        return None
+    edges = (10, 20, 30, 45, 55)
+    buckets = [0] * 6
+    wins, idle = [], 0
+    t0, f0 = ticks[0]
+    for t, f in ticks[1:]:
+        if t - t0 >= window_s * 1000:
+            df = max(0, f - f0)
+            if df == 0:
+                idle += 1
+            else:
+                fps = df * 1000.0 / (t - t0)
+                i = 0
+                while i < 5 and fps >= edges[i]:
+                    i += 1
+                buckets[i] += 1
+                wins.append((t0 / 1000.0, fps, df, (t - t0) / 1000.0))
+            t0, f0 = t, f
+    busy_s = sum(w[3] for w in wins)
+    mean = sum(w[2] for w in wins) / busy_s if busy_s else 0.0
+    worst = sorted(wins, key=lambda w: w[1])[:worst_n]
+    return ("windows=%d mean_fps=%.1f b<10=%d b<20=%d b<30=%d b<45=%d b<55=%d b>=55=%d idle=%d worst=%s" % (
+        len(wins), mean, buckets[0], buckets[1], buckets[2], buckets[3], buckets[4], buckets[5], idle,
+        ",".join("t%.0f:%.1f" % (w[0], w[1]) for w in worst) or "none"))
 
 
 def fnum(d, k):
@@ -151,6 +238,68 @@ def crash_detail(line):
     return out
 
 
+def render_pipelines(r, p):
+    """Compile counts and milliseconds, hitches per scene (one scene = the span between two diag blocks, 60 s) and the
+    prefetch counters. Each count in a scene is the difference to the previous block."""
+    last = next((b for b in reversed(r.scenes) if "pipes" in b), None)
+    if last:
+        d = last["pipes"]
+        p("pipelines: built %s (ondemand %s, uber twins %s), compile %s ms (max %s ms), render-thread compiles %s (%s ms), "
+          "skipped draws %s, uber draws %s, cache saves %s" % (
+              d.get("built", "?"), d.get("ondemand", "?"), d.get("uber_built", "-"), d.get("compile_ms", "-"),
+              d.get("compile_max_ms", "-"), d.get("sync_compiles", "-"), d.get("sync_ms", "-"), d.get("skipped_draws", "-"),
+              d.get("uber_draws", "?"), d.get("cache_saves", "-")))
+    lio = next((b for b in reversed(r.scenes) if "io" in b), None)
+    if lio:
+        d = lio["io"]
+        p("prefetch: pattern_hits %s, zpack hit_rate %s, prefetch used %s / wasted %s, blocked %s ms, max stall %s ms" % (
+            d.get("pattern_hits", "-"), d.get("hit_rate", "-"), d.get("prefetch_used", "-"), d.get("prefetch_wasted", "-"),
+            d.get("blocked_ms", "-"), d.get("max_stall_ms", "-")))
+        if d.get("pattern_hits") == "0":
+            p("  (pattern_hits 0: no learned list yet on this run; the game writes <root>/ngb-io-prefetch.txt while it runs)")
+    if len(r.scenes) > 1 and any("b50" in b for b in r.scenes):
+        p("hitches (frames >= 50 ms) per scene: t(s)  new_hitches  new_ondemand  new_compile_ms  new_sync  new_skipped")
+        prev = {"b50": 0, "pipes": {}}
+        for b in r.scenes:
+            dp, pp = b.get("pipes", {}), prev["pipes"]
+            def delta(k):
+                return num(dp.get(k)) - num(pp.get(k)) if k in dp else 0.0
+            nh = b.get("b50", prev["b50"]) - prev["b50"]
+            if nh or delta("ondemand") or delta("sync_compiles"):
+                p("  t=%-6s %5d %13d %14.1f %9d %11d" % (b["t"], nh, delta("ondemand"), delta("compile_ms"),
+                                                       delta("sync_compiles"), delta("skipped_draws")))
+            prev = {"b50": b.get("b50", prev["b50"]), "pipes": dp or pp}
+    lh = next((b for b in reversed(r.scenes) if "hitches" in b), None)
+    if lh:
+        d = lh["hitches"]
+        p("hitch causes: n50 %s n100 %s max %s ms | with render-thread compile %s, worker compile %s, tex upload %s, "
+          "pacer reanchor %s, unexplained %s" % (d.get("n50"), d.get("n100"), d.get("max_ms"), d.get("with_sync_compile"),
+                                               d.get("with_worker_compile"), d.get("with_tex_upload"),
+                                               d.get("with_reanchor"), d.get("unexplained")))
+    for h in r.hitch_lines[:5]:
+        p("  HITCH %s" % h[:150])
+def audio_line(r):
+    """One line about sound: the AUDIO diagnostics line when there is one (ADR 0039), else the AUDIO_STATS milestone."""
+    a = r.audio
+    if a:
+        line = "audio: %s underruns/s (%s in %ss) | latency %s ms | fill avg %s ms (min %s, max %s, target %s) | drift %s ppm" % (
+            a.get("underruns_per_s", "?"), a.get("underruns", "?"), a.get("secs", "?"), a.get("latency_ms", "?"),
+            a.get("fill_avg_ms", "?"), a.get("fill_min_ms", "?"), a.get("fill_max_ms", "?"), a.get("target_ms", "?"),
+            a.get("drift_ppm", "?"))
+        line += " | vp %s" % a.get("vp_pace", "?")
+        if num(a.get("concealed_ms")) or num(a.get("dropped_ms")) or num(a.get("vp_skipped")):
+            line += " | concealed %s ms, dropped %s ms, vp skipped %s" % (a.get("concealed_ms", "0"), a.get("dropped_ms", "0"),
+                                                                      a.get("vp_skipped", "0"))
+        if num(a.get("underruns_per_s")) >= 1.0:
+            line += " | SOUND BREAKS UP"
+        return line
+    s = r.audio_stats
+    if s:
+        return "audio: ring_underruns %s, out_frames %s, nonsilent %s, mix %s us/block (AUDIO_STATS only; no rate)" % (
+            s.get("ring_underruns", "?"), s.get("out_frames", "?"), s.get("nonsilent", "?"), s.get("mix_us_per_block", "?"))
+    return "audio: not logged"
+
+
 def render(r):
     out = []
     p = out.append
@@ -168,6 +317,35 @@ def render(r):
                                                        fnum(d, "p99"), fnum(d, "max")))
     else:
         p("frame times: none logged")
+    # The game's own rate (guest flips per wall second) next to the presenter's frame times above: the presenter holds
+    # 60 Hz whatever the game does.
+    if r.guest_fps:
+        p("game fps (10 s windows): %s" % r.guest_fps[:200])
+    else:
+        tl = tick_timeline(r.ticks)
+        p("game fps (10 s windows, from TICK lines): %s" % tl[:200] if tl else "game fps: not logged")
+    if r.game_speed:
+        gd = kv(r.game_speed)
+        p("game speed (10 s windows, ticks/s, 60 = real time): mean %.0f%% | %s" % (
+            num(gd.get("mean_fps")) / 0.6, r.game_speed[:170]))
+    if r.guest_stats:
+        rates = [num(d.get("guest_fps")) for d in r.guest_stats]
+        speeds = [num(d.get("speed_pct")) for d in r.guest_stats if "speed_pct" in d]
+        if speeds:
+            p("game speed per 10 s: min %.0f%% mean %.0f%% (ticks per frame now %s)" % (
+                min(speeds), sum(speeds) / len(speeds), r.guest_stats[-1].get("ticks_per_frame", "?")))
+        last = r.guest_stats[-1]
+        p("game per 10 s: min %.1f mean %.1f fps | last: frame %s ms, flip_wait %s ms, full_wait %s ms, reanchors %s, "
+          "cpu%% guest/render/presenter %s/%s/%s" % (
+              min(rates), sum(rates) / len(rates), last.get("guest_frame_ms", "-"), last.get("flip_wait_ms", "-"),
+              last.get("full_wait_ms", "-"), last.get("reanchors", "-"), last.get("cpu_pct_guest", "-"),
+              last.get("cpu_pct_render", "-"), last.get("cpu_pct_presenter", "-")))
+    if r.waits_line:
+        p("guest waits (cumulative): %s" % r.waits_line[:200])
+    if r.phases:
+        p("render thread per flip (last block): %s" % r.phases[-1].replace(" per_flip", ""))
+    if r.pusher_line:
+        p("pusher: %s" % r.pusher_line[:240])
     peaks = ["%s %.0f" % (k, r.mem_peaks[k]) for k in HEAP_KEYS if k in r.mem_peaks]
     p("memory peaks MiB: %s%s" % (", ".join(peaks) or "none", " | total %.0f" % r.mem_total_peak if r.mem_total_peak else ""))
     if r.used_peak:
@@ -181,12 +359,21 @@ def render(r):
                 line += " OVER BUDGET"
         line += ", device peak %.1f MB, evicted %d" % (g.get("device_peak_mb", 0.0), int(g.get("tex_evicted", 0)))
         p(line)
+    if r.textures:
+        t = r.textures
+        p("texture cache: bc %s, uploads %s, evicted %s, re-uploaded %s, CPU-decoded DXT %s, %s MB, cap fill %s%%" % (
+            t.get("bc", "?"), t.get("uploads", "?"), t.get("evicted", "?"), t.get("reuploads", "?"), t.get("cpu_dxt", "?"),
+            t.get("bytes_mb", "?"), t.get("cap_fill_pct", "?")))
+    if r.unsupported:
+        p("unsupported by the renderer (format:hex*count, mode:n*count): %s" % r.unsupported)
     if r.budget:
         p("memory budget: %s" % r.budget[:150])
     for e in r.events:
         p("event: %s" % e[:150])
     if r.io:
         p("io: %s" % r.io[:150])
+    render_pipelines(r, p)
+    p(audio_line(r))
     p("stalls: %d%s" % (len(r.stalls), "" if not r.stalls else " (last: %s)" % r.stalls[-1][:110]))
     p("WAIT lines: %d%s" % (len(r.waits), "" if not r.waits else " (last: %s)" % r.waits[-1][:110]))
     if r.relaunch:

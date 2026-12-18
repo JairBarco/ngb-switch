@@ -42,6 +42,11 @@ MIN_VBLANK_FRACTION = 0.90      # of seconds * 60
 MIN_FLIPS_PER_S = 20.0          # a 120 s no-input run on a real lift measured 7,181 flips (about 60/s) and 7,200 vblanks
 GUEST_TOLERANCE = 0.02
 NO_INPUT_SCRIPT = "# no input\n"
+# ADR 0040: the runtime's boot line when the game-speed controller found the title's variables in the annotation set
+# (the smoke run asks for --game-speed measure, which reads them without changing the game). A console package whose
+# lift lacks them would run in slow motion whenever the console is slower than 60 fps: a failed smoke, never a pass.
+GAME_SPEED_ON = "game speed (ADR 0040): controller on"
+GAME_SPEED_OFF = "game speed (ADR 0040): off"
 MEMORY_MODES = ("console", "host")
 
 
@@ -61,6 +66,7 @@ class SmokeResult:
     end: str = ""
     seconds_requested: int = 0
     memory: str = ""  # memory layout of the run (MEMORY_MODES)
+    game_speed: str = ""  # "on" when the ADR 0040 controller found the title's variables, else "off"
     problems: List[str] = field(default_factory=list)
 
     def evidence(self) -> str:
@@ -71,7 +77,7 @@ class SmokeResult:
     def to_json(self) -> Dict:
         return {"ok": self.ok, "seconds_requested": self.seconds_requested, "guest_s": round(self.guest_s, 1),
                 "frames": self.frames, "vblanks": self.vblanks, "flips": self.flips, "faults": self.faults,
-                "files_opened": self.files_opened, "end": self.end, "memory": self.memory,
+                "files_opened": self.files_opened, "end": self.end, "memory": self.memory, "game_speed": self.game_speed,
                 "problems": list(self.problems),
                 "evidence": self.evidence(), "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
 
@@ -139,6 +145,12 @@ def evaluate(stdout: str, stderr: str, returncode: int, seconds: int) -> SmokeRe
             faults += 1
             p.append("the run output mentions %r" % mk)
     res.faults = faults
+    res.game_speed = "on" if GAME_SPEED_ON in text else "off"
+    if res.game_speed != "on":
+        why = ("the runtime says it is off" if GAME_SPEED_OFF in text else "no game-speed line in the run output")
+        p.append("the game-speed controller (ADR 0040) is off: %s. The annotation set must name game_ticks_next_frame, "
+                 "game_ticks_this_frame and game_present_request (data.json); without them the console runs in slow "
+                 "motion below 60 fps" % why)
     if not rep["found"]:
         p.append("no boot report in the harness output (it died before the end of the run)")
     else:
@@ -254,7 +266,7 @@ def run_harness(exe: str, app_dir: str, seconds: int, env: Dict[str, str], run=s
         # Wall watchdog: generous (the harness is slower than the console), only there so a hang cannot block forever.
         cmd = [exe, "--xbe", os.path.join(root, "game", "default.xbe"), "--root", root,
                "--time-limit-ms", str(seconds * 1000), "--input-script", script,
-               "--wall-limit-s", str(max(900, seconds * 20))]
+               "--wall-limit-s", str(max(900, seconds * 20)), "--game-speed", "measure"]
         if memory == "console":
             cmd.append("--console-memory")
         r = run(cmd, env=e, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, errors="replace")
@@ -303,6 +315,7 @@ def run_smoke(package_dir: str, out: str, seconds: int = DEFAULT_SECONDS, cache_
     for p in res.problems:
         say("  - %s" % p)
     manifest["smoke"] = res.to_json()
+    manifest.setdefault("provenance", {})["game_speed"] = res.game_speed
     tmp = mpath + ".tmp"
     with open(tmp, "w", encoding="utf-8") as fh:
         json.dump(manifest, fh, indent=2)

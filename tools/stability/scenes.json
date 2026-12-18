@@ -61,6 +61,18 @@
    "provisional": false
   },
   {
+   "id": "chapter1-waterfall-cave",
+   "category": "chapter",
+   "status": "ready",
+   "route": "gameplay.txt",
+   "start_s": 250,
+   "dur_s": 30,
+   "est_wall_s": 200,
+   "provisional": true,
+   "refdiff_flips": "15000-15002,15600-15602,16200-16202",
+   "_note": "River cave and waterfall of the first mission (rc4 founder video: seam, smeared rock). refdiff_flips are provisional guest flip windows; the run compares our GPU renderer with the CPU reference renderer there."
+  },
+  {
    "id": "chapter2",
    "category": "chapter",
    "status": "needs-route"
@@ -103,6 +115,25 @@
    "category": "save-load",
    "status": "needs-route",
    "save": null
+  },
+  {
+   "id": "chapter1-game-speed",
+   "category": "chapter",
+   "status": "ready",
+   "route": "gameplay.txt",
+   "start_s": 240,
+   "dur_s": 60,
+   "est_wall_s": 330,
+   "provisional": false,
+   "harness_args": [
+    "--realtime",
+    "--game-speed",
+    "auto",
+    "--throttle-flip-ms",
+    "30"
+   ],
+   "min_game_speed": 0.98,
+   "note": "ADR 0040: real-time vblank, 30 ms per flip (the rc4 console's frame cost), controller on; the run's game speed must stay >= 98 %"
   }
  ]
 }

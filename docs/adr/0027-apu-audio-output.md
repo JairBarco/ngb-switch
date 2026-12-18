@@ -1,6 +1,7 @@
 # ADR 0027: APU audio output (voice mixer on its own thread, GP/EP DSP bypassed)
 
-- Status: Accepted (2026-12-16, standing policy)
+- Status: Accepted (2026-12-16, standing policy); output side and VP clock amended by [ADR 0039](0039-real-time-audio-output.md)
+  (2026-12-18: the VP is paced by the wall clock in the game NRO, audout reads the ring through `AudioPacer`, 4 × 512 frames)
 - Date: 2026-12-16
 - Deciders: founder (accepts); proposed by switch-platform-engineer (audio)
 

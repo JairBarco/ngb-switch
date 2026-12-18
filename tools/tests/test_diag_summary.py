@@ -60,6 +60,46 @@ class DiagSummary(unittest.TestCase):
         r = ds.parse("x", GOOD)
         self.assertEqual(r.frames[("Balanced", "docked")]["n"], "2000")
 
+    def test_game_fps_lines_and_tick_timeline(self):
+        text = GOOD.replace("EXIT rc=0", (
+            "GUEST_FPS windows=6 mean_fps=35.7 b<10=2 b<20=0 b<30=1 b<45=0 b<55=0 b>=55=3 idle=1 worst=t31:5.0,t61:24.0\n"
+            "WAITS flip_wait_ms=900 flip_waits=50 flip_timeouts=3 full_wait_ms=10 full_waits=2 vblank_waited_ms=5 reanchors=7 "
+            "guest_vblanks=99\n"
+            "NGB_HELLO GUEST_STATS guest_fps=24.0 guest_frame_ms=41.7 flips=240 flip_wait_ms=120 full_wait_ms=0 "
+            "vblank_waited_ms=0 reanchors=118 cpu_pct_guest=99 cpu_pct_render=60 cpu_pct_presenter=12\n"
+            "GAME_SPEED windows=6 mean_fps=59.4 b<10=0 b<20=0 b<30=0 b<45=1 b<55=0 b>=55=5 idle=1 worst=t31:40.0 (ticks/s)\n"
+            "NGB_HELLO GUEST_STATS guest_fps=30.0 guest_frame_ms=33.3 speed_pct=100 ticks_per_frame=2 flips=300 flip_wait_ms=0 "
+            "full_wait_ms=0 vblank_waited_ms=0 reanchors=0 cpu_pct_guest=90 cpu_pct_render=50 cpu_pct_presenter=12\n"
+            "NGB_HELLO GUEST_STATS guest_fps=5.0 guest_frame_ms=200.0 speed_pct=33 ticks_per_frame=4 flips=50 flip_wait_ms=500 full_wait_ms=0 "
+            "vblank_waited_ms=0 reanchors=40 cpu_pct_guest=70 cpu_pct_render=99 cpu_pct_presenter=12\n"
+            "EXIT rc=0"))
+        out = ds.render(ds.parse("diag-002.txt", text))
+        self.assertIn("game fps (10 s windows): windows=6 mean_fps=35.7", out)
+        self.assertIn("min 5.0 mean 19.7 fps", out)
+        self.assertIn("game speed (10 s windows, ticks/s, 60 = real time): mean 99%", out)
+        self.assertIn("game speed per 10 s: min 33% mean 66% (ticks per frame now 4)", out)
+        self.assertIn("flip_wait 500 ms", out)
+        self.assertIn("cpu% guest/render/presenter 70/99/12", out)
+        self.assertIn("guest waits (cumulative): flip_wait_ms=900", out)
+        text2 = GOOD.replace("EXIT rc=0", (
+            "RENDER_PHASES none\n"
+            "RENDER_PHASES flips=1800 per_flip busy_ms=8.10 transform_ms=0.50 draw_ms=5.00 fence_ms=1.20 draws=160 submits=8.0\n"
+            "PUSHER mode=async fallbacks=0 fallback_reason=none runaways=0 lock_contended=12 lock_max_us=40.0\n"
+            "EXIT rc=0"))
+        out2 = ds.render(ds.parse("diag-003.txt", text2))
+        self.assertIn("render thread per flip (last block): flips=1800 busy_ms=8.10", out2)
+        self.assertIn("pusher: mode=async fallbacks=0", out2)
+        # Older logs: the timeline comes from boot-ui.log TICK lines (one a second), the last boot only.
+        ticks = ["STAGE Start t=0 old boot", "TICK t=1000 guest flips 5", "STAGE Start t=0 new boot"]
+        f = 0
+        for sec in range(1, 32):
+            f += 60 if sec <= 20 else 5
+            ticks.append("TICK t=%d guest flips %d" % (sec * 1000, f))
+        out = ds.render(ds.parse("boot-ui.log", "\n".join(ticks)))
+        self.assertIn("from TICK lines): windows=3 ", out)
+        self.assertIn("b<10=1 ", out)
+        self.assertIn("worst=t21:5.0,t11:54.5,t1:60.0", out)
+
     def test_crash_line_fields(self):
         out = ds.render(ds.parse("diag-002.txt", CRASH))
         self.assertIn("CRASH: data abort", out)
@@ -88,6 +128,24 @@ class DiagSummary(unittest.TestCase):
         t = GOOD + "SETUP_DONE First-time setup finished: start Ninja Gaiden Black again\nEXIT reason=first-boot-setup-done\n"
         out = ds.render(ds.parse("x", t))
         self.assertIn("SETUP_DONE First-time setup finished", out)
+
+    def test_audio_line_and_boot_log_audio_stats(self):
+        text = GOOD.replace("FRAMES preset=Balanced mode=docked n=1000", (
+            "AUDIO vp_pace=wall secs=60.0 underruns=3 underruns_per_s=0.05 latency_ms=97.3 fill_ms=55.0 fill_avg_ms=60.0 "
+            "fill_min_ms=20.0 fill_max_ms=100.0 target_ms=60.0 drift_ppm=-120 concealed_ms=12.0 dropped_ms=0.0 starts=4 "
+            "out_frames=2880000 nonsilent=2000000 vp_frames=90000 vp_skipped=0 sink_dropped=0\n"
+            "FRAMES preset=Balanced mode=docked n=1000"))
+        out = ds.render(ds.parse("diag-002.txt", text))
+        self.assertIn("audio: 0.05 underruns/s (3 in 60.0s) | latency 97.3 ms | fill avg 60.0 ms (min 20.0, max 100.0, "
+                      "target 60.0) | drift -120 ppm | vp wall | concealed 12.0 ms", out)
+        self.assertNotIn("SOUND BREAKS UP", out)
+        bad = text.replace("underruns_per_s=0.05", "underruns_per_s=32.90")
+        self.assertIn("SOUND BREAKS UP", ds.render(ds.parse("diag-003.txt", bad)))
+        log = ("[  1.0s] NGB_HELLO AUDIO audout 48000 Hz stereo, core 2 priority 0x2b\n"
+               "[835.0s] NGB_HELLO AUDIO_STATS vp_frames=642948 dropped=0 out_frames=20574336 nonsilent=13665813 "
+               "mix_us_per_block=46.5 ring_underruns=27451 sink_dropped=0\n")
+        self.assertIn("audio: ring_underruns 27451, out_frames 20574336", ds.render(ds.parse("boot-ui.log", log)))
+        self.assertIn("audio: not logged", ds.render(ds.parse("diag-004.txt", "BUILD x\n")))
 
     def test_cli_runs_isolated_with_several_files_and_a_missing_one(self):
         with tempfile.TemporaryDirectory() as d:

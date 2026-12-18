@@ -101,9 +101,43 @@ TEST(hit_rate) {
         pc.spec_draws = 900;
         pc.uber_draws = 12;
         pc.fallback_frames = 3;
+        pc.uber_built = 9;
+        pc.compile_ms = 321.5;
+        pc.compile_max_ms = 40.25;
+        pc.skipped_draws = 7;
+        pc.sync_compiles = 0;
+        pc.saves = 5;
         CHECK(format_pipeline_counters(pc) == "PIPELINES recipes=120 skipped=2 prewarmed=118 prewarm_ms=2345.6 ondemand=4 "
-                                              "built=122 spec_draws=900 uber_draws=12 fallback_frames=3");
+                                              "built=122 spec_draws=900 uber_draws=12 fallback_frames=3 uber_built=9 "
+                                              "compile_ms=321.5 compile_max_ms=40.2 skipped_draws=7 sync_compiles=0 "
+                                              "sync_ms=0.0 sync_max_ms=0.0 cache_saves=5");
     }
+}
+
+TEST(audio_line) {
+    CHECK(format_audio_counters(AudioCounters{}) == "AUDIO off (no audio output)");
+    AudioPacer::Stats ps;
+    ps.played_frames = 48000 * 100;
+    ps.underruns = 5;
+    ps.concealed_frames = 4800;
+    ps.dropped_frames = 480;
+    ps.starts = 6;
+    ps.fill_sum = 2880 * 10;
+    ps.fill_reads = 10;
+    ps.fill_min = 960;
+    ps.fill_max = 4800;
+    ps.fill = 2400;
+    ps.ratio_ppm = -120;
+    AudioCounters c = audio_counters(ps, 2880, 1792);
+    c.paced = true;
+    c.out_frames = 4800000;
+    c.nonsilent = 4000000;
+    c.vp_frames = 150000;
+    c.vp_skipped = 12;
+    CHECK(format_audio_counters(c) ==
+          "AUDIO vp_pace=wall secs=100.0 underruns=5 underruns_per_s=0.05 latency_ms=97.3 fill_ms=50.0 fill_avg_ms=60.0 "
+          "fill_min_ms=20.0 fill_max_ms=100.0 target_ms=60.0 drift_ppm=-120 concealed_ms=100.0 dropped_ms=10.0 starts=6 "
+          "out_frames=4800000 nonsilent=4000000 vp_frames=150000 vp_skipped=12 sink_dropped=0");
 }
 
 TEST(session_naming_and_pruning) {

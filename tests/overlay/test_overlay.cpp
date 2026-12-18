@@ -108,6 +108,8 @@ TEST(chord_is_configurable_from_settings) {
 
 TEST(button_mapping_to_menu_events) {
     OverlayController o(Settings(), OperationMode::Docked);
+    o.menu.caps.show_unwired_options = o.menu.caps.shadows_live = true;   // the mapping is tested on rows that are greyed in the console build
+
     open_menu(o);
     tap(o, SW_DOWN);
     CHECK(o.menu.focus() == 1);
@@ -167,6 +169,7 @@ TEST(left_stick_navigates_like_the_dpad) {
 
 TEST(chord_is_ignored_while_the_keep_dialog_is_up) {
     OverlayController o(Settings(), OperationMode::Docked);
+
     open_menu(o);
     o.menu.set_value(Field::ResPreset, 2);
     CHECK(o.menu.confirming());
@@ -181,6 +184,7 @@ TEST(chord_is_ignored_while_the_keep_dialog_is_up) {
 
 TEST(timer_runs_through_update) {
     OverlayController o(Settings(), OperationMode::Docked);
+    o.menu.caps.show_unwired_options = o.menu.caps.shadows_live = true;   // the mapping is tested on rows that are greyed in the console build
     open_menu(o);
     o.menu.set_value(Field::VSync, 0);
     for (int i = 0; i < 700; ++i) o.update(16, pad(0));   // 11.2 s

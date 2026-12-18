@@ -246,6 +246,12 @@ Game NRO, any scene that reaches gameplay or the title loop. Results go into `bo
 - [ ] **30 lock.** Performance (or `fps_mode = "30_present"`): `PACING fps=30 ... swap_interval=2`; `PACING_STATS` intervals
       in the second bucket, `early=0` (no frame shown after one vblank), the game runs at normal speed (a cutscene
       lasts as long as at 60), and motion has no judder by eye. Switch 60 -> 30 -> 60 in the menu without a restart.
+- [ ] **Game speed (ADR 0040).** The overlay's first line reads "game N fps  M% speed". In the first mission at the
+      default frame rate (60, Auto), `GUEST_STATS speed_pct` stays at 98-102 in every 10 s window while `guest_fps` is 25-35
+      and `ticks_per_frame` is 2 (rc4 was 31 fps at 52 %). By eye: Ryu walks and fights at normal speed (compare the
+      intro cutscene's length with a stopwatch). With "30 (full speed)": `guest_fps` 30, `speed_pct` about 100, no judder.
+      `boot.log` has `[boot] game speed (ADR 0040): controller on` (else the annotation set lacks the names). Note
+      anything that looks wrong at 3-4 ticks a frame (SPEED-Q2): physics, input in fights, event-timed cutscenes.
 - [ ] **Dock switch at the 30 lock** (swapchain recreated): still `swap_interval=2` behaviour after the switch (no 60 fps
       motion); NXVK resets the interval at creation and the backend re-applies it.
 - [ ] **Guest clock.** Once the guest keeps up: `guest_vblanks` grows by about 600 per 10 s line while not paused,
@@ -258,6 +264,29 @@ Game NRO, any scene that reaches gameplay or the title loop. Results go into `bo
       expectation: about 2-3 display frames plus the game's own reaction time.
 - [ ] **Soak.** FRAME_PACING.md section 3: 30 minutes handheld at Balanced (60) and Performance (30 lock): battery % per
       hour, `late` and `reanchors` over time, temperatures if a tool shows them.
+
+## Settings audit: screen size and effective values (rc5)
+Open Minus+R, Info page: the **Effective values** rows must match what you set (internal size, swapchain, picture, lock, AA, filtering).
+After each step copy `boot-ui.log` and the diag file; the lines to read are `EFFECTIVE`, `VIDEO_FLAGS`, `FIRST_GAME_FRAME`, `SETTINGS_APPLIED`.
+For each row: change the option, close the menu, look at the screen, and note what changed. Handheld first, then docked, then undock/dock while running.
+
+| Option | Do | Expect | Applies |
+|---|---|---|---|
+| Resolution 480p / 720p / 1080p / custom 0.5 .. 3.0 | change in the menu, close | `EFFECTIVE internal=` follows (720x480, 1080x720, 1620x1080 ...), the picture visibly sharper or softer; above 3.0 shows `(clamped)` | live |
+| Widescreen on / off | change, Save, restart the game | `VIDEO_FLAGS widescreen=` matches; on: the picture fills the screen, circles stay round; off: black bars left and right, 4:3 | restart |
+| Anti-aliasing, anisotropic | change | `EFFECTIVE aniso= msaa=` follow; edges / floor textures differ | live |
+| Frame-rate lock 60 / 30 | change | `PACING fps=`; the HUD shows presenter fps halve (game speed unchanged for the present lock) | live |
+| Presets Performance / Balanced / Quality | pick each | `SETTINGS_APPLIED preset=` names it (not custom) and `EFFECTIVE` sizes match the table in docs/perf/QUALITY_KNOBS.md | live |
+| Dock / undock | switch while running | `DOCK_CHANGE`, `EFFECTIVE swapchain=` 1920x1080 / 1280x720 | live |
+| Master volume 0 / 50 / 100 | change while a sound plays | the game's sound gets quieter at once, silent at 0, no click | live |
+| Camera sensitivity 25 / 100 / 200, Invert camera Y | change, move the right stick in the game | the camera turns slower / faster; Invert Y flips up and down (left stick and movement unchanged) | live |
+| Not in the menu | V-Sync, Shadows, Bloom, Post-processing, Lower detail, the game's HUD | not listed: report if any appears. The keys stay in settings.toml and still load | none |
+
+## Overclock diagnostics (rc5, read-only)
+Select Mild, then Boosted, wait 35 s each. Send the `OC_INIT`, `OC_SET`, `OC_CLOCKS` lines (boot-ui.log and diag file). They give the libnx
+result codes of the clkrst session opens and set-rate calls, the clock rates read back before, right after and 2 / 10 / 30 s after a
+change (CPU, GPU, EMC), and the apm performance mode and configuration. `moved=0` with `set_rc=0x0` means the call succeeded but the
+rate did not change; a later `OC_CLOCKS` back at the stock value means the system took it back.
 
 ## Overclock (optional) setting
 
@@ -307,3 +336,53 @@ and the New Game opening cinematic.
       longer runs late), and the movie lasts its real length with sound in sync.
 - [ ] **Same picture.** By eye: no blocks, colour shifts or tearing in the movie with the kernels on; the host G3
       equality is the proof, this is the console sanity check.
+
+## Real-time audio output (ADR 0039, console confirmation owed)
+
+rc4 baseline: `AUDIO_STATS ring_underruns=27451` in an 835 s mission run (about 33 per second). Play the same first
+mission for at least 10 minutes, handheld, then `python3 -I scripts/diag-summary logs/diag-NNN.txt`.
+
+- [ ] **No break-up.** The `audio:` line shows `vp wall` and `underruns/s` below 0.1 (rc4: 33); no `SOUND BREAKS UP`.
+- [ ] **Sounds right.** By ear: music, voices and effects continuous, at the right pitch and speed, no clicks, while the
+      game itself runs slow (about 31 guest flips per second); a load hitch is at most a short fade, not a crackle.
+- [ ] **Streams keep up.** Music and voice streams do not repeat or drop out for long stretches; `vp skipped` stays small
+      (it counts only stalls over 100 ms).
+- [ ] **Movie sync.** The opening movie's picture keeps up with its sound.
+- [ ] **Latency and drift.** `latency` near 97 ms, `fill avg` near the 60 ms target, `drift` within a few hundred ppm.
+
+## DXT as BC1-3 on NXVK (BC-1, console confirmation owed)
+
+rc4 baseline: `RENDERER_STATS tex_bc=0`, textures at 255.9 of 256 MiB, `tex_evicted=3139` in an 835 s run.
+
+- [ ] **Decision line.** `boot.log` has `TEXTURE_BC bc=1`. If it reads `bc=0 reason=...`, send the line (feature off, or the
+      format id and its feature bits).
+- [ ] **Used.** `RENDERER_STATS tex_bc` above 0 and `tex_mb` well below the rc4 figure in the same scene; fewer
+      `tex_evicted`, fewer `HITCH ... tex_uploads=` lines.
+- [ ] **Same picture.** By eye: no block artefacts or colour shifts on DXT textures (terrain, characters, HUD). If any
+      show, rerun with `NGB_PGRAPH_BC=0` to confirm and report.
+
+## Render-thread phases (ADR 0041 item 3, console data owed)
+
+Every diag block has a `RENDER_PHASES flips=N per_flip ...` line: the render thread's busy time per flip and where it
+goes (`transform_ms`, `state_ms`, `tex_hash_ms`, `renderer_ms`; inside the draw path `draw_ms`, of which `tex_ms`,
+`pipe_ms`, `desc_ms`, `fence_ms`; the flip's `snap_ms`), the producer's `flip_wait_ms` and `full_wait_ms`, and `draws`,
+`submits`, `ring_flushes` and `vertex_kb` per flip. `scripts/diag-summary` prints the last block's line.
+
+- [ ] **Send the lines.** After 10 minutes of the first mission, the `RENDER_PHASES` lines of the last three blocks
+      decide the order of the renderer work (one submit per flip, persistent descriptors, vertex caching).
+- [ ] **No cost.** `NGB_PGRAPH_PHASES=0` (in `<root>/ngb-env.txt`) turns the clock reads off; the
+      `busy_ms` difference should be within noise.
+
+## Async push-buffer parse, default on (PUSH-2, ADR 0041 amendment 1: post-ship check)
+
+rc4 baseline (sync): about 31 guest flips/s in the first mission, `flip_timeouts=581` in 835 s. rc5 parses async by
+default. **Fallback if anything looks wrong:** create `<root>/ngb-env.txt` with the one line `NGB_PUSHER=sync` (boot log
+`ENV_FILE applied=1 keys=NGB_PUSHER`, and `[boot] NV2A pusher` is absent); delete the file to return to async.
+
+- [ ] **Mode.** `boot.log` has `[boot] NV2A pusher: async`; every diag block has a `PUSHER mode=async fallbacks=0` line.
+- [ ] **No fallback.** No `PUSHER_FALLBACK` line in `boot.log`. If one shows, send its `reason=` and the last `PUSHER` line.
+- [ ] **Lock contention.** In `PUSHER`, `lock_max_us` stays below about 1000 and `lock_sleeps` grows slowly (a few per
+      second at most). Large values point at the ticket-lock preemption risk: report them.
+- [ ] **A/B (ADR 0041 section 3).** Same save, 5 minutes async, then 5 minutes with `NGB_PUSHER=sync`, in the river
+      scene and the rc4 t = 550-700 s scene. Pass: core-0 ms per frame at least 3 ms lower and `flip_wait` mean at least
+      50 % lower with async, no new hang or timeout. A fail goes back to sync by default in the next RC.

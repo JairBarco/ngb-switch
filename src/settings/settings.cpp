@@ -186,7 +186,11 @@ QualityPreset detect_quality_preset(const GraphicsProfile& p, bool docked, bool 
     for (int q = 0; q < kQualityPresetCount - 1; ++q) {
         GraphicsProfile t = p;
         apply_quality_preset(t, static_cast<QualityPreset>(q), docked, two_tick);
-        if (t.resolution_preset != p.resolution_preset) continue;
+        // "auto" and the size it resolves to are the same choice: settings::resolve() hands the renderer the normalised preset, and
+        // detection must still name Balanced there (rc4 logged preset=custom on a stock Balanced profile).
+        const ResolutionPreset autos = docked ? ResolutionPreset::P1080 : ResolutionPreset::P720;
+        const auto norm = [&](ResolutionPreset r) { return r == ResolutionPreset::Auto ? autos : r; };
+        if (norm(t.resolution_preset) != norm(p.resolution_preset)) continue;
         if (p.resolution_preset == ResolutionPreset::Scale && std::fabs(t.resolution_scale - p.resolution_scale) > 1e-6) continue;
         // Performance accepts either 30 fps variant so a file written by a 2-tick build still reads as Performance.
         const bool fps_ok = t.fps_mode == p.fps_mode ||
@@ -789,9 +793,9 @@ void write_profile(std::ostringstream& o, const char* name, const GraphicsProfil
       << "resolution_scale = " << num(p.resolution_scale) << "\n"
       << "# anisotropic: texture filtering, 1 (off), 2, 4, 8 or 16\n"
       << "anisotropic = " << p.anisotropic << "\n"
-      << "# shadow_quality: off, low, medium, high\n"
+      << "# shadow_quality: off, low, medium, high. No effect in this build (not in the menu); kept so files keep loading\n"
       << "shadow_quality = " << toml_lite::quote(to_string(p.shadow_quality)) << "\n"
-      << "# bloom / post_processing: glow and screen-space effects; turn off to save GPU time\n"
+      << "# bloom / post_processing: no effect in this build (not in the menu); kept so files keep loading\n"
       << "bloom = " << (p.bloom ? "true" : "false") << "\n"
       << "post_processing = " << (p.post_processing ? "true" : "false") << "\n"
       << "# widescreen: 16:9 view instead of the original 4:3\n"
@@ -800,11 +804,11 @@ void write_profile(std::ostringstream& o, const char* name, const GraphicsProfil
       << "#   per-second render cost; only if this build supports it); \"30_present\" = present cap only: shows every second\n"
       << "#   frame while the game still runs 60 ticks per second, so it does NOT reduce CPU load or fix slowdown.\n"
       << "fps_mode = " << toml_lite::quote(to_string(p.fps_mode)) << "\n"
-      << "# vsync: wait for the display refresh (recommended; off may tear)\n"
+      << "# vsync: no effect in this build, the display always waits for the refresh (not in the menu); kept so files keep loading\n"
       << "vsync = " << (p.vsync ? "true" : "false") << "\n"
       << "# msaa: anti-aliasing, \"off\", \"2x\" or \"4x\" (bandwidth heavy on the Switch GPU; the first change recompiles pipelines)\n"
       << "msaa = " << toml_lite::quote(to_string(p.msaa)) << "\n"
-      << "# lower_detail: let the game swap shadow maps for blob shadows when the GPU is overloaded\n"
+      << "# lower_detail: no effect in this build (not in the menu); kept so files keep loading\n"
       << "lower_detail = " << (p.lower_detail ? "true" : "false") << "\n"
       << "# texture_detail: standard, reduced (+0.5 mip level) or low (+1 mip level) on mipmapped textures; less texture bandwidth,\n"
       << "#   softer distant detail. No preset sets it (the saving is not measured on a console yet); it is a file-only knob.\n"
@@ -837,7 +841,7 @@ std::string to_toml(const Settings& s) {
       << (s.general.overlay_chord.empty() ? "# overlay_chord = " + toml_lite::quote(kDefaultOverlayChord)
                                           : "overlay_chord = " + toml_lite::quote(s.general.overlay_chord))
       << "\n"
-      << "# hud: show the game's HUD (off is cosmetic only)\n"
+      << "# hud: no effect in this build (the game's own HUD cannot be switched off without patching it; not in the menu); kept so files keep loading\n"
       << "hud = " << (s.general.hud ? "true" : "false") << "\n"
       << "# frame_time_hud: small on-screen frame-time graph with the average and an over-budget warning. It only shows; it never\n"
       << "#   changes a setting (no automatic switching).\n"

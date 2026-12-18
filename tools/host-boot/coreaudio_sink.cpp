@@ -12,11 +12,11 @@ struct CoreAudioOut::Impl {
     static constexpr UInt32 kFrames = 1024;
     AudioQueueRef q = nullptr;
     AudioQueueBufferRef bufs[kBuffers] = {};
-    platform::AudioRing* ring = nullptr;
+    platform::AudioPacer* pacer = nullptr;
 
     static void refill(void* user, AudioQueueRef q, AudioQueueBufferRef b) {
         auto* self = static_cast<Impl*>(user);
-        self->ring->read(static_cast<int16_t*>(b->mAudioData), kFrames);  // short reads are silence
+        self->pacer->read(static_cast<int16_t*>(b->mAudioData), kFrames);  // ADR 0039: jitter buffer, fades
         b->mAudioDataByteSize = kFrames * 4;
         AudioQueueEnqueueBuffer(q, b, 0, nullptr);
     }
@@ -25,10 +25,10 @@ struct CoreAudioOut::Impl {
 CoreAudioOut::CoreAudioOut() = default;
 CoreAudioOut::~CoreAudioOut() { stop(); }
 
-bool CoreAudioOut::start(platform::AudioRing* ring, std::string* err) {
+bool CoreAudioOut::start(platform::AudioPacer* pacer, std::string* err) {
     stop();
     impl_.reset(new Impl());
-    impl_->ring = ring;
+    impl_->pacer = pacer;
     AudioStreamBasicDescription f;
     std::memset(&f, 0, sizeof f);
     f.mSampleRate = platform::kOutputRate;

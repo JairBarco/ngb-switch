@@ -16,6 +16,8 @@ void ngb_boot_runtime_exit(void);
 void ngb_boot_request_stop(void);
 // XC_LANGUAGE (1..9) the game reads at boot; call before ngb_boot_runtime_init. Default 1 (English).
 void ngb_boot_set_xbox_language(unsigned id);
+// XC_VIDEO the game reads at boot (0x10000 = widescreen); call before ngb_boot_runtime_init. Default 0 (4:3).
+void ngb_boot_set_xbox_video_flags(unsigned flags);
 
 // Same-title relaunch (relaunch.hpp): before init, 1 appends to boot.log instead of truncating it; after init returns,
 // ngb_boot_relaunch_requested() is 1 when the title asked for a quick reboot into itself (an empty launch path).
@@ -56,6 +58,15 @@ void ngb_boot_set_vblank_pacing(int realtime, void (*before_vblank)(void*), void
 void ngb_boot_vblank_clock(unsigned long long* count, long long* last_wall_ns, long long* next_wall_ns,
                            unsigned long long* reanchors, long long* waited_ns);
 
+// Game speed (ADR 0040): 0 off, 1 measure, 2 auto (60 when the game keeps up, else as many 1/60 s ticks per frame as
+// the wall clock needs, so the game keeps real time), 3 lock30 (the frame-rate option "30 (full speed)": at least two
+// ticks a frame, presentation interval two). Before ngb_boot_runtime_init it sets the start mode (default 2); after,
+// it switches at the next vblank.
+void ngb_boot_set_game_speed(int mode);
+// Counters of the controller: guest frames it saw, logic ticks they ran, ticks per frame now (zeros before the boot).
+// Game speed over a span = delta ticks / (60 * delta wall seconds).
+void ngb_boot_game_speed(unsigned long long* frames, unsigned long long* ticks, unsigned* ticks_now);
+
 // NV2A pusher thread placement (ADR 0033), before ngb_boot_runtime_init: on_start runs first on the pusher thread (the game
 // NRO pins it to the render core at priority 0x2C). The pusher itself stays off unless NGB_PUSHER=async; sync is the default.
 void ngb_boot_set_pusher_thread_hook(void (*on_start)(void*), void* user);
@@ -63,12 +74,18 @@ void ngb_boot_set_pusher_thread_hook(void (*on_start)(void*), void* user);
 // Counters of the game's file I/O so far (reads, blocked_ms, max_stall_ms, zpack hit rate), one line, no names. Copies at
 // most size-1 bytes; returns 0 and an empty string when the kernel is not up. Safe to call from the presenter thread.
 int ngb_boot_io_summary(char* out, size_t size);
+// ADR 0041: the NV2A pusher line for the diag log (mode, watchdog fallbacks and reason, device-lock contention).
+// 0 before the runtime exists.
+int ngb_boot_pusher_summary(char* out, size_t size);
 
 // Live counters of the running boot (racy reads; boot screen and stall watchdog). out[] gets, in order: kernel_calls,
 // distinct_exports, threads_created, threads_exited, files_opened, nv2a_kicks, nv2a_flips, vblanks, guest_ms (at most n
 // of them). Returns 1 while a boot runs, 0 before (zeros).
 enum { NGB_BOOT_LIVE_COUNTERS = 9 };
 int ngb_boot_live_counters(unsigned long long* out, size_t n);
+// APU voice processor (ADR 0039): writes the VP frames run, 1 if paced by the wall clock, and the frames a paced
+// catch-up skipped; returns 1 while a boot runs.
+int ngb_boot_apu_progress(unsigned long long* vp_frames, int* paced, unsigned long long* skipped);
 // The guest clock in ms (0 before the boot runs): cheap, lock-free, for the skip_intro schedule on the guest's vblank hook.
 long long ngb_boot_guest_ms(void);
 // The guest scheduler's state for a stall report (threads, which one runs, what each waits on; spin loops; NV2A and

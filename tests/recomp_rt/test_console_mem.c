@@ -36,8 +36,29 @@ int ngb_mmio_wr(uint32_t addr, unsigned size, uint64_t value) {
     return 1;
 }
 
+static unsigned elide_fails;
+void ngb_elide_fail(uint32_t reg, uint32_t disp) { (void)reg; (void)disp; ++elide_fails; }
+
 static int failures;
 #define CHECK(c) do { if (!(c)) { fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); ++failures; } } while (0)
+
+/* Which base the accessors read inside a lifted-style function (ADR 0041 R1). NGB_BASE_DECL() is what RECOMP_ENTRY
+ * runs first; the global is then moved to `other`, which a game never does, only to show which copy each access path
+ * uses: the local (NGB_BASE_LOCAL=1, default) or the global (NGB_BASE_LOCAL=0). Returns the sum of what was read. */
+static uint32_t read_after_base_moves(ptrdiff_t other) {
+    NGB_BASE_DECL()
+    ptrdiff_t saved = g_xbox_mem_offset;
+    uint32_t sp = 0x4000u, popped = 0;
+    g_xbox_mem_offset = other;
+    uint32_t sum = MEM32(0x3000u) + ngb_gld32(0x3004u) + NGB_STK_MEM32(0x3008u) + MMX_MEM(0x300Cu).ud[0];
+    ngb_gst32(0x3010u, 0x5u);
+    PUSH32(sp, 0x6u);
+    POP32(sp, popped);
+    ngb_memset8(0x3020u, 0x7, 1u);
+    sum += MEM32(0x3010u) + popped + MEM8(0x3020u);
+    g_xbox_mem_offset = saved;
+    return sum;
+}
 
 int main(void) {
     window = calloc(1, NGB_CONSOLE_WINDOW);
@@ -125,6 +146,44 @@ int main(void) {
     CHECK(slow_calls == x0);
     NGB_V_STORE(NGB_CONSOLE_WINDOW - 16u, v);  /* the window's last 16 bytes: still the fast path */
     CHECK(*(uint32_t *)(window + NGB_CONSOLE_WINDOW - 4u) == 0x10203043u && slow_calls == x0);
+
+    /* R3b: register + displacement forms. The fast path (register below the window minus its last 64 KiB) and every
+     * other case (a register in the slack, the alias, a device, a stray) make the same access as the plain form. */
+    {
+        unsigned s0 = slow_calls, b0 = bus_reads, w0 = bus_writes;
+        ngb_gst32o(0x4000u, 0x10u, 0xCAFEF00Du);
+        CHECK(*(uint32_t *)(window + 0x4010) == 0xCAFEF00Du && ngb_gld32o(0x4000u, 0x10u) == 0xCAFEF00Du);
+        CHECK(ngb_gld16o(0x4010u, 0) == 0xF00Du && ngb_gld8o(0x4000u, 0x13u) == 0xCAu);
+        const uint32_t edge = NGB_CONSOLE_WINDOW - 0x10000u;  /* first register value in the slack */
+        ngb_gst32o(edge, 0xFFFCu, 0x01020304u);                  /* last word of the window, full check */
+        CHECK(*(uint32_t *)(window + NGB_CONSOLE_WINDOW - 4u) == 0x01020304u);
+        CHECK(ngb_gld32o(edge - 4u, 0xFFFCu) == *(uint32_t *)(window + edge + 0xFFF8u));
+        CHECK(slow_calls == s0);
+        *(uint32_t *)(window + 0x61000) = 0x0BADC0DEu;
+        CHECK(ngb_gld32o(0x80060000u, 0x1000u) == 0x0BADC0DEu && slow_calls == s0);  /* alias: folded, not fast */
+        CHECK(ngb_gld32o(0xFD000000u, 0x100u) == 0xA5A5A5A5u && bus_reads == b0 + 1);
+        ngb_gst8o(0xFD000000u, 0x200u, 0x01);
+        CHECK(bus_writes == w0 + 1 && last_bus_addr == 0xFD000200u);
+        CHECK(ngb_gld32o(0x40000000u, 0x8u) == 0 && slow_calls == s0 + 1);           /* stray: scratch page */
+        CHECK(elide_fails == 0);
+    }
+
+    /* R1: the local base copy (default) or the global (NGB_BASE_LOCAL=0). */
+    {
+        uint8_t *other = calloc(1, NGB_CONSOLE_WINDOW);
+        if (!other) return 2;
+        for (uint32_t i = 0; i < 4; i++) *(uint32_t *)(window + 0x3000 + 4 * i) = 1u;
+        uint32_t got = read_after_base_moves((ptrdiff_t)other);
+#if NGB_BASE_LOCAL
+        CHECK(got == 4u + 5u + 6u + 7u);
+        CHECK(*(uint32_t *)(window + 0x3010) == 5u && *(uint32_t *)(other + 0x3010) == 0u);
+#else
+        CHECK(got == 0u + 5u + 6u + 7u);
+        CHECK(*(uint32_t *)(other + 0x3010) == 5u && *(uint32_t *)(window + 0x3010) == 0u);
+#endif
+        CHECK(g_xbox_mem_offset == (ptrdiff_t)window);
+        free(other);
+    }
 
     free(window);
     if (failures) return 1;
