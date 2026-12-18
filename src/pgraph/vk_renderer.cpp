@@ -1861,6 +1861,7 @@ VkNvRenderer::Img* VkNvRenderer::texture(const gfx::NvTexture& t) {
     im.serial = submits_ + 1;
     if (t.bc) ++work_.tex_bc;
     ++work_.tex_uploads;
+    if (evicted_hashes_.erase(t.hash)) ++work_.tex_reuploads;
     tex_bytes_ += im.alloc;
     work_.tex_peak_bytes = std::max(work_.tex_peak_bytes, tex_bytes_);
     return &textures_.emplace(t.hash, im).first->second;
@@ -1888,6 +1889,7 @@ void VkNvRenderer::evict_textures(std::uint64_t need) {
         retire(it->second);
         textures_.erase(it);
         ++work_.textures_evicted;
+        if (evicted_hashes_.size() < 65536) evicted_hashes_.insert(x.second);
     }
 }
 

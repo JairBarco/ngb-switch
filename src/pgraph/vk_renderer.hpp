@@ -35,6 +35,7 @@
 #include <string>
 #include <tuple>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace ngb::pgraph {
@@ -213,7 +214,7 @@ public:
         std::uint64_t ring_grows = 0, targets_evicted = 0, target_peak_bytes = 0;
         // Texture cache (MEM-7): peak bytes, evictions, textures uploaded as BC1-3, uploads; device memory of every allocation
         // the renderer made (rings, targets, textures) and its peak; staging rings shrunk back after a burst.
-        std::uint64_t tex_peak_bytes = 0, textures_evicted = 0, tex_bc = 0, tex_uploads = 0, tex_hits = 0;
+        std::uint64_t tex_peak_bytes = 0, textures_evicted = 0, tex_bc = 0, tex_uploads = 0, tex_hits = 0, tex_reuploads = 0;   // reuploads: a texture uploaded again after an eviction
         std::uint64_t device_peak_bytes = 0, staging_shrinks = 0;
         // Render-thread phase times (ADR 0041, steady clock, cumulative ns; NGB_PGRAPH_PHASES=0 turns the clock reads
         // off): the whole draw path, and inside it texture lookup and upload, pipeline selection, descriptor sets;
@@ -395,6 +396,7 @@ private:
     std::uint64_t completed_ = 0;   // every submit up to this count has completed
     std::uint64_t tex_budget_ = 256ull << 20, tex_bytes_ = 0, dev_bytes_ = 0, graveyard_bytes_ = 0;
     bool bc_ok_ = false, bc_feature_ = false, bc_allowed_ = true;
+    std::unordered_set<std::uint64_t> evicted_hashes_;   // hashes evicted (bounded), to count re-uploads
     Img* rt_source(const gfx::NvRtSource& rt);
     std::uint64_t rt_samples_ = 0;
     WorkCounters work_;

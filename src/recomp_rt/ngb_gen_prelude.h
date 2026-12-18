@@ -552,6 +552,65 @@ NGB_MMIO_ACCESSORS(64, uint64_t, NGB_MMIO_PLAIN64)
 #define ngb_gst16(a, v) ngb_gst16_b(NGB_MB, (uint32_t)(a), (v))
 #define ngb_gst32(a, v) ngb_gst32_b(NGB_MB, (uint32_t)(a), (v))
 #define ngb_gst64(a, v) ngb_gst64_b(NGB_MB, (uint32_t)(a), (v))
+/* Range check on the base register (ADR 0041 R3b, NGB_RANGE_BASE, default 0, see below). Most guarded accesses address
+ * `reg + small constant` (x86 [reg+disp]). tools/ngbtool/rangebase.py rewrites them as ngb_gldNo(reg, disp) /
+ * ngb_gstNo(reg, disp, v) for 0 <= disp < NGB_RANGE_SLACK. In the console layout the check is then on the register
+ * alone: reg below NGB_RB_LIMIT (window minus slack or less) puts reg + disp inside the window, so accesses through one register
+ * share one compare (the compiler CSEs it while the register is unchanged) and address base + reg with an immediate
+ * offset. The slack is the window's own last 64 KiB: nothing is mapped beyond the window, and a register in it, or
+ * any other address, takes the full guarded accessor on reg + disp, so the result is the same access in every case.
+ * NGB_ELIDE_VERIFY=1 also computes the full checked pointer on the fast path and stops (ngb_elide_fail) if the two
+ * differ. Host layout, or NGB_RANGE_BASE=0 (the default here): the plain guarded accessor on reg + disp. */
+/* Default off: alone it measured +3.5 % A64 instructions per gameplay frame on the host proxy (accesses through
+ * a register in the RAM alias, the push buffer and textures, fail the register test and pay the full path out of
+ * line); R4 (NGB_ALIAS_MASK) adds the alias test on the register. */
+#ifndef NGB_RANGE_BASE
+#define NGB_RANGE_BASE 0
+#endif
+#define NGB_RANGE_SLACK 0x10000u
+#if NGB_RANGE_BASE && defined(NGB_CONSOLE_MEM) && NGB_CONSOLE_MEM && defined(NGB_CONSOLE_WINDOW)
+#if defined(NGB_ELIDE_VERIFY) && NGB_ELIDE_VERIFY
+void ngb_elide_fail(uint32_t reg, uint32_t disp);
+#define NGB_ELIDE_CHECK(mb, r, d) \
+    (ngb_xptr_b((mb), (r) + (d)) == (uintptr_t)(mb) + (uintptr_t)(r) + (d) ? (void)0 : ngb_elide_fail((r), (d)))
+#else
+#define NGB_ELIDE_CHECK(mb, r, d) ((void)0)
+#endif
+/* The register's bound: the window minus the slack. (A power-of-two bound, 64 MiB, would make the test one tst
+ * instruction, but guest heap pointers above 64 MiB then take the full path: +3 % instructions per gameplay frame on
+ * the host proxy.) d is a literal at every rewritten site, so its test folds away; it keeps any other call exact. */
+#ifndef NGB_RB_LIMIT
+#define NGB_RB_LIMIT (NGB_CONSOLE_WINDOW - NGB_RANGE_SLACK)
+#endif
+_Static_assert(NGB_RB_LIMIT + NGB_RANGE_SLACK <= NGB_CONSOLE_WINDOW, "the slack must stay inside the window");
+#define NGB_RB_FAST(r, d) ((d) < NGB_RANGE_SLACK && __builtin_expect((r) < NGB_RB_LIMIT, 1))
+#define NGB_RB_ACCESSORS(N, T) \
+    static inline T ngb_gld##N##o_b(ptrdiff_t mb, uint32_t r, uint32_t d) { \
+        if (NGB_RB_FAST(r, d)) { NGB_ELIDE_CHECK(mb, r, d); \
+            return *(NGB_GV T *)((uintptr_t)mb + (uintptr_t)r + d); } \
+        return ngb_gld##N##_b(mb, r + d); } \
+    static inline void ngb_gst##N##o_b(ptrdiff_t mb, uint32_t r, uint32_t d, T v) { \
+        if (NGB_RB_FAST(r, d)) { NGB_ELIDE_CHECK(mb, r, d); \
+            *(NGB_GV T *)((uintptr_t)mb + (uintptr_t)r + d) = v; return; } \
+        ngb_gst##N##_b(mb, r + d, v); }
+#else
+#define NGB_RB_ACCESSORS(N, T) \
+    static inline T ngb_gld##N##o_b(ptrdiff_t mb, uint32_t r, uint32_t d) { return ngb_gld##N##_b(mb, r + d); } \
+    static inline void ngb_gst##N##o_b(ptrdiff_t mb, uint32_t r, uint32_t d, T v) { ngb_gst##N##_b(mb, r + d, v); }
+#endif
+NGB_RB_ACCESSORS(8, uint8_t)
+NGB_RB_ACCESSORS(16, uint16_t)
+NGB_RB_ACCESSORS(32, uint32_t)
+NGB_RB_ACCESSORS(64, uint64_t)
+#undef NGB_RB_ACCESSORS
+#define ngb_gld8o(r, d) ngb_gld8o_b(NGB_MB, (uint32_t)(r), (uint32_t)(d))
+#define ngb_gld16o(r, d) ngb_gld16o_b(NGB_MB, (uint32_t)(r), (uint32_t)(d))
+#define ngb_gld32o(r, d) ngb_gld32o_b(NGB_MB, (uint32_t)(r), (uint32_t)(d))
+#define ngb_gld64o(r, d) ngb_gld64o_b(NGB_MB, (uint32_t)(r), (uint32_t)(d))
+#define ngb_gst8o(r, d, v) ngb_gst8o_b(NGB_MB, (uint32_t)(r), (uint32_t)(d), (v))
+#define ngb_gst16o(r, d, v) ngb_gst16o_b(NGB_MB, (uint32_t)(r), (uint32_t)(d), (v))
+#define ngb_gst32o(r, d, v) ngb_gst32o_b(NGB_MB, (uint32_t)(r), (uint32_t)(d), (v))
+#define ngb_gst64o(r, d, v) ngb_gst64o_b(NGB_MB, (uint32_t)(r), (uint32_t)(d), (v))
 /* Block string operations (mmioclassify.rewrite_blocks): rep movs copies with memcpy only when NGB_BLOCK_PLAIN holds
  * for both host ranges, else through the lifter's guarded element loop; rep stosb is ngb_memset8. Host builds keep
  * the lifter's code (a device range there faults into the ADR 0018 handler). In the console layout a range is plain

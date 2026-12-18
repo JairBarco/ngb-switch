@@ -842,7 +842,11 @@ NvTexStage Kelvin::texture_stage(int i, unsigned mode) {
     case 0: st.mode = NvTexMode::None; return st;
     case 1: st.mode = NvTexMode::Project2D; break;
     case 4: st.mode = NvTexMode::PassThru; return st;
-    default: feature("texture shader mode other than none/project2d/passthru"); st.mode = NvTexMode::Project2D; break;
+    default:
+        feature("texture shader mode other than none/project2d/passthru");
+        ++unsupported_shader_mode_[mode & 31];
+        st.mode = NvTexMode::Project2D;
+        break;
     }
     const Tex& t = tex_[static_cast<std::size_t>(i)];
     if (!(t.control0 & (1u << 30))) return st;  // stage disabled: (0, 0, 0, 1)
@@ -923,6 +927,7 @@ NvTexStage Kelvin::texture_stage(int i, unsigned mode) {
             auto fresh = std::make_shared<NvTexture>();
             bool ok;
             const bool bc = info.compressed && r_->texture_bc();
+            if (info.compressed && !bc) ++st_.tex_cpu_dxt;
             if (bc) {
                 // Kept as BC1-3 blocks for the GPU (MEM-7): a quarter (DXT1: an eighth) of the decoded bytes.
                 fresh->bc = static_cast<std::uint8_t>(fmt == 0x0C ? 1 : fmt == 0x0E ? 2 : 3);

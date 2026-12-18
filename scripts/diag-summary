@@ -45,6 +45,8 @@ class Run:
         self.mem_total_peak = 0.0
         self.used_peak = 0.0
         self.gpu = {}           # max of each GPU counter
+        self.textures = {}      # last TEXTURES line (bc on/off, uploads, evicted, reuploads, cpu_dxt, cap fill)
+        self.unsupported = ""   # last UNSUPPORTED line (texture formats / shader modes we do not model)
         self.gpu_budget = None
         self.io = None
         self.audio = None        # last AUDIO line (cumulative counters, ADR 0039)
@@ -109,6 +111,10 @@ def parse(name, text):
                     r.gpu[k] = max(r.gpu.get(k, 0.0), num(d[k]))
             if "tex_budget_mb" in d:
                 r.gpu_budget = num(d["tex_budget_mb"])
+        elif word == "TEXTURES":
+            r.textures = kv(rest)   # the last block wins (counters are cumulative)
+        elif word == "UNSUPPORTED":
+            r.unsupported = rest.strip()
         elif word == "IO":
             r.io = rest
             if r.scenes:
@@ -353,6 +359,13 @@ def render(r):
                 line += " OVER BUDGET"
         line += ", device peak %.1f MB, evicted %d" % (g.get("device_peak_mb", 0.0), int(g.get("tex_evicted", 0)))
         p(line)
+    if r.textures:
+        t = r.textures
+        p("texture cache: bc %s, uploads %s, evicted %s, re-uploaded %s, CPU-decoded DXT %s, %s MB, cap fill %s%%" % (
+            t.get("bc", "?"), t.get("uploads", "?"), t.get("evicted", "?"), t.get("reuploads", "?"), t.get("cpu_dxt", "?"),
+            t.get("bytes_mb", "?"), t.get("cap_fill_pct", "?")))
+    if r.unsupported:
+        p("unsupported by the renderer (format:hex*count, mode:n*count): %s" % r.unsupported)
     if r.budget:
         p("memory budget: %s" % r.budget[:150])
     for e in r.events:
