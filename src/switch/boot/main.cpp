@@ -1028,7 +1028,7 @@ int main(int argc, char** argv) {
         std::uint64_t t_ms = 0, flips = 0, flip_wait_us = 0, full_wait_us = 0, reanchors = 0, ticks = 0;
         std::int64_t waited_ns = 0, cpu[3] = {-1, -1, -1};
     } gs_mark;   // GUEST_STATS: values at the previous PACING_STATS line
-    struct { std::int64_t cpu[2] = {-1, -1}; double wait_ms = 0; long long vblank_ns = 0; } pf;   // profiler: values at the previous frame
+    struct { std::int64_t cpu[2] = {-1, -1}; double wait_ms = 0; long long vblank_ns = 0; unsigned long long flips = 0; double since_flip_ms = 0; } pf;   // profiler: values at the previous frame
     u64 prof_next = 0;
     bool was_open = false, was_done = false;
     std::uint64_t setup_exit_at = 0;   // set when the first-boot restart cannot chain: exit then (relaunch.hpp)
@@ -1378,6 +1378,18 @@ int main(int argc, char** argv) {
                         pf.wait_ms = wait_ms;
                         pf.vblank_ns = pwaited;
                         profiler->frame(sampler->now_ms(), ft);
+                        // The game's own frames: ms between guest flips (a flip seen during this presented frame; two in one
+                        // presented frame share its time).
+                        unsigned long long plc[NGB_BOOT_LIVE_COUNTERS] = {};
+                        ngb_boot_live_counters(plc, NGB_BOOT_LIVE_COUNTERS);
+                        pf.since_flip_ms += frame_ms;
+                        if (plc[6] > pf.flips && pf.flips) {
+                            const unsigned long long nf = plc[6] - pf.flips;
+                            for (unsigned long long k = 0; k < nf && k < 8; ++k)
+                                profiler->guest_flip(sampler->now_ms(), pf.since_flip_ms / static_cast<double>(nf));
+                            pf.since_flip_ms = 0;
+                        }
+                        pf.flips = plc[6];
                     }
                     hitch_frame(frame_ms);
                 }

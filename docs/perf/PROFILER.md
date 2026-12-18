@@ -8,7 +8,8 @@ Counters and code offsets only: no game data, no names. Names come from a local 
 - a file named `profile` next to the NRO (its text may say `hz=1000`).
 - Host harness: `--profile [hz] [--profile-out file]`.
 
-Off by default. The console overhead is **not measured yet** (no console run since the profiler existed); do the
+Off by default in the code; `ngb package --package-dir` ships `profile = true` in the test package's settings.toml
+(`--no-profile` turns that off) and the INSTALL/TEST-CHECKLIST texts say so. The console overhead is **not measured yet** (no console run since the profiler existed); do the
 10 s off / 10 s on comparison on the first console run and read `PROF_COST` (see Overhead). That is why it is not on by default.
 
 ## How the sample is taken
@@ -31,7 +32,7 @@ Off by default. The console overhead is **not measured yet** (no console run sin
 ## Output (logs/diag-NNN.txt, at most 64 KiB per run)
 ```
 PROF_CFG v=1 hz=500 scene_ms=10000 top=30 key=pc64 src=pc max_bytes=65536
-PROF s=3 t=20 ms=10000 samples=4980 nopc=0 [label=x] guest=lifted:3012,shim:1500,.. render=parse:..,idle:.. frames=612 frame=33.5/50.0/66.0 guest_cpu=a/b/c pusher=.. render=.. gpu_wait=.. vblank=..
+PROF s=3 t=20 ms=10000 samples=4980 nopc=0 [label=x] guest=lifted:3012,shim:1500,.. render=parse:..,idle:.. frames=612 frame=33.5/50.0/66.0 gframe=a/b/c guest_cpu=a/b/c pusher=.. render=.. gpu_wait=.. vblank=..
 HOT s=3 r=1 id=0x1a2b40 n=812
 WORST s=T r=1 frame=120.0 guest_cpu=.. pusher=.. render=.. gpu_wait=.. vblank=..
 PROF_COST hz=500 ticks=.. missed=.. no_pc=.. src_us_avg=.. stopped_pct=..
@@ -39,8 +40,8 @@ PROF_SRC pc_ok=.. pc_failed=.. last_rc=0x.. mode=pc|zone-only
 PROF_END scenes=.. dropped=.. lost=.. bytes=..
 ```
 `s=` is the scene number, `T` the whole run. A scene is a 10 s window. `Profiler::marker` closes it early with a label (no
-game hook calls it yet: the game exposes no level change we read). Frame times are milliseconds p50/p95/p99 per presented
-frame: guest CPU and render-thread CPU (thread tick counts), the guest's waits on the renderer (flip plus full ring), and
+game hook calls it yet: the game exposes no level change we read). `frame` is per presented frame, `gframe` per guest flip (the game's own frame, ms between flips). Frame times are
+milliseconds p50/p95/p99 per presented frame: guest CPU and render-thread CPU (thread tick counts), the guest's waits on the renderer (flip plus full ring), and
 the vblank pacing sleep. The sync pusher runs inside the guest thread, so `pusher` is 0 until the async pusher reports.
 Size bound: the run total and `PROF_END` always fit (4 KiB reserved). Scenes are written in full (top 30, WORST) while under
 half the budget, then top 10, then the `PROF` line only, then dropped and counted in `PROF_END dropped=`.

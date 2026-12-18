@@ -11,7 +11,7 @@ SCRIPT = os.path.join(ROOT, "scripts", "diag-summary")
 
 LOG = """BUILD test
 PROF_CFG v=1 hz=500 scene_ms=10000 top=30 key=pc64 src=pc max_bytes=65536
-PROF s=1 t=0 ms=10000 samples=1000 nopc=0 guest=lifted:600,shim:300,flip:100 render=parse:700,idle:300 frames=300 frame=33.5/50.0/66.0 guest_cpu=10.0/12.0/15.0 pusher=0.0/0.0/0.0 render=5.0/6.0/7.0 gpu_wait=3.0/4.0/5.0 vblank=1.0/2.0/3.0
+PROF s=1 t=0 ms=10000 samples=1000 nopc=0 guest=lifted:600,shim:300,flip:100 render=parse:700,idle:300 frames=300 frame=33.5/50.0/66.0 gframe=33.3/50.0/66.0 guest_cpu=10.0/12.0/15.0 pusher=0.0/0.0/0.0 render=5.0/6.0/7.0 gpu_wait=3.0/4.0/5.0 vblank=1.0/2.0/3.0
 HOT s=1 r=1 id=0x1040 n=400
 HOT s=1 r=2 id=0x1100 n=200
 HOT s=1 r=3 id=0x2000 n=100
@@ -59,7 +59,8 @@ def main():
         check("0.48% of wall" in r.stdout and "pc mode pc" in r.stdout, "cost and mode")
         check("64-byte buckets" in r.stdout, "hint to give a symbol map")
         check("0x1040" in r.stdout, "raw offsets without a map")
-        check("frames 300 (ms p50/p95/p99): frame 33.5/50.0/66.0" in r.stdout, "frame breakdown")
+        check("frames 300 (ms p50/p95/p99): frame 33.5/50.0/66.0 | game frame" in r.stdout, "frame breakdown")
+        check("game frame 33.3/50.0/66.0" in r.stdout, "game frame")
         check("guest cpu 10.0/12.0/15.0" in r.stdout and "gpu wait 3.0/4.0/5.0" in r.stdout, "zone breakdown")
         check("lifted 60%, shim 30%, flip 10%" in r.stdout, "guest state shares")
         check("label boss" in r.stdout, "scene label")

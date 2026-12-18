@@ -122,9 +122,10 @@ TEST(frame_breakdown_percentiles_and_worst) {
         f.vblank_wait = 2;
         p.frame(static_cast<std::uint64_t>(i) * 33, f);
     }
+    for (int i = 0; i < 10; ++i) p.guest_flip(static_cast<std::uint64_t>(i) * 330, 66.6);   // the game flips every other frame
     p.finish(3400);
     const std::string o = p.take_output();
-    CHECK(o.find("frames=100 frame=33.5/33.5/100.0") != std::string::npos);
+    CHECK(o.find("frames=100 frame=33.5/33.5/100.0 gframe=66.6/66.6/66.6") != std::string::npos);
     CHECK(o.find("guest_cpu=10.0/10.0/10.0") != std::string::npos);
     CHECK(o.find("vblank=2.0/2.0/2.0") != std::string::npos);
     const auto l = lines(o);

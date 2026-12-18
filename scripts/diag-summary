@@ -315,8 +315,8 @@ def render_prof(r, p, syms, top):
             if parts:
                 p("    %s: %s" % (title, ", ".join(parts)))
         if "frames" in h:
-            p("    frames %s (ms p50/p95/p99): frame %s | guest cpu %s | pusher %s | render %s | gpu wait %s | vblank wait %s" % (
-                h["frames"], h.get("frame", "-"), h.get("guest_cpu", "-"), h.get("pusher", "-"), h.get("render", "-"),
+            p("    frames %s (ms p50/p95/p99): frame %s | game frame %s | guest cpu %s | pusher %s | render %s | gpu wait %s | vblank wait %s" % (
+                h["frames"], h.get("frame", "-"), h.get("gframe", "-"), h.get("guest_cpu", "-"), h.get("pusher", "-"), h.get("render", "-"),
                 h.get("gpu_wait", "-"), h.get("vblank", "-")))
         n = 30 if sid == "T" else top
         merged = merge_hot(sc["hot"], syms)[:n]

@@ -12,8 +12,9 @@
 //
 // Output (all lines start with PROF or are HOT or WORST; fields are name=value without spaces):
 //   PROF_CFG v=1 hz=500 scene_ms=10000 top=30 key=fn|pc64 src=<source> max_bytes=65536
+//   (gframe is the game's own frame: ms between guest flips; frame is per presented frame. Both lines are in ms.)
 //   PROF s=<n|T> t=<start s> ms=<length> samples=<n> nopc=<n> [label=<x>] guest=lifted:..,shim:.. render=parse:..,..
-//        frames=<n> frame=<p50>/<p95>/<p99> guest_cpu=<p50>/<p95>/<p99> pusher=.. render=.. gpu_wait=.. vblank=..  (ms)
+//        frames=<n> frame=<p50>/<p95>/<p99> gframe=<p50>/<p95>/<p99> guest_cpu=<p50>/<p95>/<p99> pusher=.. render=.. gpu_wait=.. vblank=..  (ms)
 //   HOT s=<n|T> r=<rank> id=0x<offset> n=<samples>
 //   WORST s=<n|T> r=<rank> frame=<ms> guest_cpu=<ms> pusher=<ms> render=<ms> gpu_wait=<ms> vblank=<ms>   (8 slowest frames)
 //   PROF_END scenes=<written> dropped=<n> lost=<n> bytes=<n>
@@ -94,6 +95,7 @@ public:
 
     void sample(std::uint64_t t_ms, std::uint32_t pc_offset, std::uint8_t guest, std::uint8_t render);
     void frame(std::uint64_t t_ms, const FrameTimes& f);
+    void guest_flip(std::uint64_t t_ms, double interval_ms);   // one guest flip (a game frame): ms since the previous one
     void marker(std::uint64_t t_ms, std::string_view label);   // closes the open scene; the next one carries the label
     void finish(std::uint64_t t_ms);                           // closes the scene, appends the run total and PROF_END (once)
 
@@ -106,7 +108,7 @@ private:
     struct Scene {
         std::uint64_t t0 = 0, samples = 0, nopc = 0, frames = 0;
         std::uint64_t guest[kGuestStates] = {}, render[kRenderPhases] = {};
-        MsHistogram h[kFrameMetrics], hframe;
+        MsHistogram h[kFrameMetrics], hframe, hgframe;
         FrameTimes worst[kWorst];
         unsigned nworst = 0;
         void note_worst(const FrameTimes& f);

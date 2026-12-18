@@ -109,6 +109,7 @@ void Profiler::Scene::reset(std::uint64_t t, std::string l) {
     std::fill(render, render + kRenderPhases, 0ull);
     for (auto& x : h) x.reset();
     hframe.reset();
+    hgframe.reset();
     nworst = 0;
     pcs.reset();
     label = std::move(l);
@@ -185,9 +186,10 @@ std::string Profiler::block(const char* sid, const Scene& s, std::uint64_t t_sta
     for (int i = 0; i < kRenderPhases; ++i)
         if (s.render[i]) { put(o, "%s%s:%llu", first ? "" : ",", render_name(i), (unsigned long long)s.render[i]); first = false; }
     if (first) o += "-";
-    if (level >= 1 && s.hframe.count()) {
-        put(o, " frames=%llu frame=%.1f/%.1f/%.1f", (unsigned long long)s.hframe.count(), s.hframe.percentile(50),
-            s.hframe.percentile(95), s.hframe.percentile(99));
+    if (level >= 1 && (s.hframe.count() || s.hgframe.count())) {
+        put(o, " frames=%llu frame=%.1f/%.1f/%.1f gframe=%.1f/%.1f/%.1f", (unsigned long long)s.hframe.count(), s.hframe.percentile(50),
+            s.hframe.percentile(95), s.hframe.percentile(99), s.hgframe.percentile(50), s.hgframe.percentile(95),
+            s.hgframe.percentile(99));
         for (int m = 0; m < kFrameMetrics; ++m)
             put(o, " %s=%.1f/%.1f/%.1f", frame_metric_name(m), s.h[m].percentile(50), s.h[m].percentile(95), s.h[m].percentile(99));
     }
@@ -257,6 +259,14 @@ void Profiler::frame(std::uint64_t t, const FrameTimes& f) {
         for (int m = 0; m < kFrameMetrics; ++m) s->h[m].add(v[m]);
         s->note_worst(f);
     }
+}
+
+void Profiler::guest_flip(std::uint64_t t, double interval_ms) {
+    std::lock_guard<std::mutex> lk(mu_);
+    if (finished_) return;
+    roll(t);
+    cur_.hgframe.add(interval_ms);
+    run_.hgframe.add(interval_ms);
 }
 
 void Profiler::marker(std::uint64_t t, std::string_view label) {
