@@ -1,24 +1,55 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "clock_backend.hpp"
 
+#include <cstdio>
+
 namespace ngb::sw {
 
 using platform::ClockDomain;
 
+namespace {
+std::string rc_str(Result rc) {
+    char b[48];
+    std::snprintf(b, sizeof b, "0x%X(m%u,d%u)", static_cast<unsigned>(rc), static_cast<unsigned>(R_MODULE(rc)),
+                  static_cast<unsigned>(R_DESCRIPTION(rc)));
+    return b;
+}
+}  // namespace
+
 LibnxClockBackend::LibnxClockBackend() {
     use_clkrst_ = hosversionAtLeast(8, 0, 0);
+    const u32 hv = hosversionGet();
+    char fw[40];
+    std::snprintf(fw, sizeof fw, "fw=%u.%u.%u", (unsigned)HOSVER_MAJOR(hv), (unsigned)HOSVER_MINOR(hv), (unsigned)HOSVER_MICRO(hv));
     if (use_clkrst_) {
-        if (R_FAILED(clkrstInitialize())) return;
-        cpu_open_ = R_SUCCEEDED(clkrstOpenSession(&cpu_, PcvModuleId_CpuBus, 3));
-        gpu_open_ = R_SUCCEEDED(clkrstOpenSession(&gpu_, PcvModuleId_GPU, 3));
+        rc_init_ = clkrstInitialize();
+        if (R_FAILED(rc_init_)) {
+            init_report_ = std::string("OC_INIT ") + fw + " api=clkrst init_rc=" + rc_str(rc_init_);
+            return;
+        }
+        rc_cpu_ = clkrstOpenSession(&cpu_, PcvModuleId_CpuBus, 3);
+        rc_gpu_ = clkrstOpenSession(&gpu_, PcvModuleId_GPU, 3);
+        cpu_open_ = R_SUCCEEDED(rc_cpu_);
+        gpu_open_ = R_SUCCEEDED(rc_gpu_);
         ok_ = cpu_open_ && gpu_open_;
+        // Read-only EMC (memory) session for the read-back; nothing is ever set on it.
+        rc_emc_ = clkrstOpenSession(&emc_, PcvModuleId_EMC, 3);
+        emc_open_ = R_SUCCEEDED(rc_emc_);
     } else {
-        ok_ = R_SUCCEEDED(pcvInitialize());
+        rc_init_ = pcvInitialize();
+        ok_ = R_SUCCEEDED(rc_init_);
     }
+    rc_apm_ = apmInitialize();
+    apm_ok_ = R_SUCCEEDED(rc_apm_);
+    init_report_ = std::string("OC_INIT ") + fw + " api=" + (use_clkrst_ ? "clkrst" : "pcv") + " init_rc=" + rc_str(rc_init_) +
+                   " cpu_session_rc=" + rc_str(rc_cpu_) + " gpu_session_rc=" + rc_str(rc_gpu_) + " emc_session_rc=" + rc_str(rc_emc_) +
+                   " apm_init_rc=" + rc_str(rc_apm_) + " usable=" + (ok_ ? "1" : "0");
 }
 
 LibnxClockBackend::~LibnxClockBackend() {
+    if (apm_ok_) apmExit();
     if (use_clkrst_) {
+        if (emc_open_) clkrstCloseSession(&emc_);
         if (cpu_open_) clkrstCloseSession(&cpu_);
         if (gpu_open_) clkrstCloseSession(&gpu_);
         clkrstExit();
@@ -27,13 +58,37 @@ LibnxClockBackend::~LibnxClockBackend() {
     }
 }
 
+Result LibnxClockBackend::rate(ClkrstSession* s, ClockDomain d, u32* hz) {
+    *hz = 0;
+    if (use_clkrst_) return clkrstGetClockRate(s, hz);
+    return pcvGetClockRate(d == ClockDomain::Cpu ? PcvModule_CpuBus : PcvModule_GPU, hz);
+}
+
+Result LibnxClockBackend::emc_rate(u32* hz) {
+    *hz = 0;
+    if (use_clkrst_) return emc_open_ ? clkrstGetClockRate(&emc_, hz) : rc_emc_;
+    return pcvGetClockRate(PcvModule_EMC, hz);
+}
+
+bool LibnxClockBackend::get_emc_hz(uint32_t* hz) {
+    u32 v = 0;
+    if (R_FAILED(emc_rate(&v)) || !hz) return false;
+    *hz = v;
+    return true;
+}
+
+void LibnxClockBackend::set_log(LogFn f) {
+    log_ = std::move(f);
+    if (!init_report_.empty()) log(init_report_);
+}
+
 bool LibnxClockBackend::get_hz(ClockDomain d, uint32_t* hz) {
     if (!ok_ || !hz) return false;
     u32 v = 0;
-    if (use_clkrst_) {
-        if (R_FAILED(clkrstGetClockRate(d == ClockDomain::Cpu ? &cpu_ : &gpu_, &v))) return false;
-    } else {
-        if (R_FAILED(pcvGetClockRate(d == ClockDomain::Cpu ? PcvModule_CpuBus : PcvModule_GPU, &v))) return false;
+    const Result rc = rate(d == ClockDomain::Cpu ? &cpu_ : &gpu_, d, &v);
+    if (R_FAILED(rc)) {
+        log(std::string("OC_GET dom=") + (d == ClockDomain::Cpu ? "cpu" : "gpu") + " rc=" + rc_str(rc));
+        return false;
     }
     *hz = v;
     return true;
@@ -41,8 +96,39 @@ bool LibnxClockBackend::get_hz(ClockDomain d, uint32_t* hz) {
 
 bool LibnxClockBackend::set_hz(ClockDomain d, uint32_t hz) {
     if (!ok_) return false;
-    if (use_clkrst_) return R_SUCCEEDED(clkrstSetClockRate(d == ClockDomain::Cpu ? &cpu_ : &gpu_, hz));
-    return R_SUCCEEDED(pcvSetClockRate(d == ClockDomain::Cpu ? PcvModule_CpuBus : PcvModule_GPU, hz));
+    ClkrstSession* s = d == ClockDomain::Cpu ? &cpu_ : &gpu_;
+    u32 before = 0, after = 0;
+    const Result rb = rate(s, d, &before);   // read-back before the set ...
+    const Result rs = use_clkrst_ ? clkrstSetClockRate(s, hz)
+                                  : pcvSetClockRate(d == ClockDomain::Cpu ? PcvModule_CpuBus : PcvModule_GPU, hz);
+    const Result ra = rate(s, d, &after);    // ... and right after it: did the rate actually move?
+    char b[256];
+    std::snprintf(b, sizeof b, "OC_SET dom=%s api=%s requested_hz=%u before_hz=%u before_rc=%s set_rc=%s after_hz=%u after_rc=%s moved=%d",
+                  d == ClockDomain::Cpu ? "cpu" : "gpu", use_clkrst_ ? "clkrst" : "pcv", (unsigned)hz, (unsigned)before,
+                  rc_str(rb).c_str(), rc_str(rs).c_str(), (unsigned)after, rc_str(ra).c_str(), after != before ? 1 : 0);
+    log(b);
+    return R_SUCCEEDED(rs);
+}
+
+void LibnxClockBackend::diag_snapshot(const char* tag) {
+    u32 c = 0, g = 0, e = 0;
+    const Result rc_c = ok_ ? rate(&cpu_, ClockDomain::Cpu, &c) : rc_cpu_;
+    const Result rc_g = ok_ ? rate(&gpu_, ClockDomain::Gpu, &g) : rc_gpu_;
+    const Result rc_e = emc_rate(&e);
+    ApmPerformanceMode mode = ApmPerformanceMode_Invalid;
+    u32 conf = 0;
+    Result rc_m = rc_apm_, rc_f = rc_apm_;
+    if (apm_ok_) {
+        rc_m = apmGetPerformanceMode(&mode);
+        if (R_SUCCEEDED(rc_m)) rc_f = apmGetPerformanceConfiguration(mode, &conf);
+    }
+    char b[384];
+    std::snprintf(b, sizeof b,
+                  "OC_CLOCKS tag=%s cpu_hz=%u(%s) gpu_hz=%u(%s) emc_hz=%u(%s) apm_mode=%d(%s) apm_conf=0x%08X(%s) op_mode=%s",
+                  tag, (unsigned)c, rc_str(rc_c).c_str(), (unsigned)g, rc_str(rc_g).c_str(), (unsigned)e, rc_str(rc_e).c_str(),
+                  static_cast<int>(mode), rc_str(rc_m).c_str(), (unsigned)conf, rc_str(rc_f).c_str(),
+                  appletGetOperationMode() == AppletOperationMode_Console ? "docked" : "handheld");
+    log(b);
 }
 
 ClockFocusGuard::ClockFocusGuard() { appletHook(&cookie_, &ClockFocusGuard::hook_cb, this); }

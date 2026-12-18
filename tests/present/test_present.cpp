@@ -409,3 +409,20 @@ TEST(milestone_lines) {
     CHECK(std::string(milestone::kVkDeviceOk) == "VK_DEVICE_OK");
     CHECK(std::string(milestone::kButtonRead) == "BUTTON_READ");
 }
+
+// A game booted without widescreen is shown as a centred 4:3 box: the bars are the clear colour, the box holds the game frame.
+TEST(present_over_into_a_pillarbox_leaves_bars) {
+    NullBackend nb;
+    Presenter p(nb);
+    CHECK(p.open(OutputMode::Handheld));   // 1280x720
+    Image game(720, 480, ngb::overlay::Color{200, 40, 40, 255});
+    DrawList none;
+    const ngb::overlay::Color clear{0, 0, 0, 255};
+    CHECK(p.present_over(&game, none, clear, Presenter::Picture{160, 0, 1120, 720}));
+    CHECK(nb.last.at(10, 360) == clear && nb.last.at(1270, 360) == clear);                        // bars
+    CHECK(nb.last.at(160, 0) == game.at(0, 0) && nb.last.at(1119, 719) == game.at(0, 0));         // the box edges are the frame
+    CHECK(nb.last.at(640, 360) == game.at(0, 0));
+    // an empty or full rectangle is the whole frame
+    CHECK(p.present_over(&game, none, clear, Presenter::Picture{0, 0, 1280, 720}));
+    CHECK(nb.last.at(10, 360) == game.at(0, 0));
+}

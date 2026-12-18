@@ -5,6 +5,9 @@
 #pragma once
 #include <switch.h>
 
+#include <functional>
+#include <string>
+
 #include "overclock.hpp"
 
 namespace ngb::sw {
@@ -20,7 +23,25 @@ public:
     bool set_hz(platform::ClockDomain d, uint32_t hz) override;
     const char* name() const override { return use_clkrst_ ? "libnx-clkrst" : "libnx-pcv"; }
 
+    // ---- Diagnostics only (rc4: the overclock option "changed nothing"). They log and read; they never change how or whether a
+    // clock is set. The sink receives lines like "OC_INIT ..." / "OC_SET ..." / "OC_CLOCKS ...": libnx result codes (module 0x...,
+    // description) and the READ-BACK of the real CPU, GPU and EMC rates. Setting the sink also flushes what the constructor saw.
+    using LogFn = std::function<void(const std::string&)>;
+    void set_log(LogFn f);
+    // Reads CPU/GPU/EMC rates (clkrst/pcv get-rate, read-only) and the apm performance mode and configuration, and logs them under `tag`.
+    void diag_snapshot(const char* tag);
+    // Read-only EMC (memory) rate for the Info page; false when the session or call failed.
+    bool get_emc_hz(uint32_t* hz);
+
 private:
+    Result rate(ClkrstSession* s, platform::ClockDomain d, u32* hz);
+    Result emc_rate(u32* hz);
+    void log(const std::string& s) { if (log_) log_(s); }
+    LogFn log_;
+    std::string init_report_;
+    Result rc_init_ = 0, rc_cpu_ = 0, rc_gpu_ = 0, rc_emc_ = 0, rc_apm_ = 0;
+    ClkrstSession emc_{};
+    bool emc_open_ = false, apm_ok_ = false;
     bool ok_ = false;
     bool use_clkrst_ = false;
     ClkrstSession cpu_{}, gpu_{};

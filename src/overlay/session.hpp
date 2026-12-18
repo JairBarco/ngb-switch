@@ -68,6 +68,8 @@ public:
     // Call it from the applet handling; the destructor does the same, and platform::overclock_emergency_restore covers crashes.
     void clocks_to_stock();
     OperationMode mode() const { return mode_; }
+    // The Info page's effective values (Menu::set_effective_rows).
+    void set_effective_rows(Menu::InfoRows rows) { ctl_->menu.set_effective_rows(std::move(rows)); }
     const Settings& applied() const { return ctl_->menu.applied(); }
     ResolvedGraphics resolved() const { return ngb::settings::resolve(applied(), mode_); }
     const ngb::settings::Diagnostics& load_diag() const { return diag_; }

@@ -501,8 +501,12 @@ std::vector<ItemView> Menu::items(Page p) const {
         };
         ResolvedGraphics r = resolve(applied_, mode_);
         row(tr(L, Str::InfoMode), tr(L, mode_ == OperationMode::Docked ? Str::InfoDocked : Str::InfoHandheld));
-        row(tr(L, Str::InfoRender), std::to_string(r.render_width) + "x" + std::to_string(r.render_height));
-        row(tr(L, Str::InfoOutput), std::to_string(r.output_width) + "x" + std::to_string(r.output_height));
+        if (eff_rows_.empty()) {
+            row(tr(L, Str::InfoRender), std::to_string(r.render_width) + "x" + std::to_string(r.render_height));
+            row(tr(L, Str::InfoOutput), std::to_string(r.output_width) + "x" + std::to_string(r.output_height));
+        } else {
+            for (const auto& e : eff_rows_) row(e.first, e.second);
+        }
         row(tr(L, Str::InfoClocks), oc_active_ == OverclockProfile::Off ? std::string(tr(L, Str::InfoStock))
                                                                          : tr_fmt(L, Str::InfoOverclockOn, {to_string(oc_active_)}));
         row(tr(L, Str::InfoAudioOut), tr(L, Str::InfoStereo));

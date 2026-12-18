@@ -149,6 +149,15 @@ All costs are estimates until measured on a console. The port never switches pre
 **Frame-time readout** (Performance page, "Frame-time readout"): a small panel at the top right with the average frame time, P95 and P99,
 a graph against the budget (16.7 ms for 60 fps, 33.3 ms for 30 fps) and a warning, "! OVER BUDGET" or "! SPIKES", when the budget is missed.
 
+**Effective values** (Minus+R, Info page): what your choices really turned into, so you can tell whether an option did anything: render
+scale and internal resolution (the size the game draws at, for example 1080x720 at 720p), output / swapchain size (1280x720 handheld,
+1920x1080 docked), where the picture sits (full 16:9 or a 4:3 box with black bars), frame-rate lock, preset, anti-aliasing,
+anisotropy, then the live numbers: game fps (how often the game finishes a frame), game speed, presenter fps, CPU and GPU ms, and
+the CPU / GPU / EMC clocks read back from the console. The game is paused while the menu is open, so the live numbers are the last
+ones measured while it ran. Widescreen is read when the game starts: change it, save, and restart. Options that do nothing yet in this
+build (V-Sync, Shadows, Bloom, Post-processing, Lower detail, HUD, Camera sensitivity, Invert Y, Master volume) are listed in
+[SETTINGS.md section 11](architecture/SETTINGS.md).
+
 ## The start-up screen
 
 The game starts on a plain black screen for a few seconds, like other ports. That is normal. After the black screen come

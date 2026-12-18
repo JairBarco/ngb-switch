@@ -9,7 +9,9 @@
 #include "../gfx/nv_streams.hpp"
 #include "../gfx/test_util.hpp"
 
+#include "../../src/gfx/effective_state.hpp"
 #include "../../src/gfx/image.hpp"
+#include "../../src/gfx/quality_map.hpp"
 #include "../../src/overlay/raster.hpp"
 #include "../../src/pgraph/vk_compositor.hpp"
 #include "../../src/pgraph/vk_loader.hpp"
@@ -176,6 +178,59 @@ TEST(scaled_output_matches_the_linear_blit_reference) {
     CHECK(present_gpu(be, &f, dl, Color{}, VkCompositor::Filter::Linear, &got));
     // Blit filtering runs at reduced sub-texel precision on some drivers (MoltenVK, lavapipe): 3/255, 1 % of pixels.
     check_golden("present_scaled", ref, got, 3, static_cast<std::size_t>(W * H / 100));
+}
+
+// Screen size, end to end (rc4: the options changed nothing on the console): a Settings value -> resolve -> NvQuality ->
+// the renderer's real frame size -> the swapchain picture rectangle. Docked and handheld, each option before and after.
+// A 4:3 game (booted without widescreen) is a centred pillarbox with black bars; a widescreen game fills the swapchain.
+TEST(screen_size_settings_reach_the_renderer_and_the_swapchain) {
+    namespace st = ngb::settings;
+    struct Case { st::OperationMode mode; present::OutputMode out; int sw, sh; };
+    const Case cases[] = {{st::OperationMode::Handheld, present::OutputMode::Handheld, 1280, 720},
+                          {st::OperationMode::Docked, present::OutputMode::Docked, 1920, 1080}};
+    for (const Case& c : cases) {
+        st::Settings s;
+        st::GraphicsProfile& p = c.mode == st::OperationMode::Docked ? s.docked : s.handheld;
+        int prev_w = -1;
+        for (st::ResolutionPreset r : {st::ResolutionPreset::P480, st::ResolutionPreset::P720, st::ResolutionPreset::P1080}) {
+            p.resolution_preset = r;
+            const st::ResolvedGraphics g = st::resolve(s, c.mode);
+            g_vk->set_quality(ngb::gfx::nv_quality_for(g));
+            GpuFrame f;
+            ngb::overlay::Image base;
+            CHECK(snapshot_of(ngbt_nv::scene_textured_quad(), &f, &base));
+            // The synthetic stream draws a kW x kH surface; the real title's is 720x480. The scale is what the setting decides.
+            const ngb::gfx::EffectiveDisplay e = ngb::gfx::effective_display(g, ngbt_nv::kW, ngbt_nv::kH, c.sw, c.sh, true);
+            CHECK(f.w == e.internal_w && f.h == e.internal_h);   // the renderer produced what the readout promises
+            CHECK(f.w != prev_w);                                // and each choice is a different image size
+            prev_w = f.w;
+            for (bool wide : {true, false}) {
+                const ngb::gfx::PicRect pr = ngb::gfx::picture_rect(c.sw, c.sh, wide);
+                const VkCompositor::Picture pic{pr.x0, pr.y0, pr.x1, pr.y1};
+                VkOffscreenBackend be(g_vk->shared(), VK_FORMAT_R8G8B8A8_UNORM);
+                CHECK(be.open({c.sw, c.sh}));
+                ngb::overlay::Image got;
+                present::GpuTargetState sst;
+                DrawList none;
+                CHECK(be.submit_gpu([&](const present::GpuTarget& t, present::GpuTargetState* o) {
+                    const bool ok = g_comp->record(t, &f, none, Color{0, 0, 0, 255}, VkCompositor::Filter::Linear, o, &pic);
+                    sst = *o;
+                    return ok;
+                }));
+                CHECK(be.read_last(&got) && got.w == c.sw && got.h == c.sh);
+                if (!wide) {
+                    // the bars are black, the picture centre is the game's frame
+                    CHECK(got.at(pr.x0 / 2, c.sh / 2) == (Color{0, 0, 0, 255}));
+                    CHECK(got.at(c.sw - 1 - pr.x0 / 2, c.sh / 2) == (Color{0, 0, 0, 255}));
+                    CHECK(pr.w() * 3 == pr.h() * 4);
+                } else {
+                    CHECK(pr.w() == c.sw && pr.h() == c.sh);
+                }
+                be.close();
+            }
+        }
+    }
+    g_vk->set_quality(ngb::gfx::NvQuality());
 }
 
 TEST(no_game_frame_is_a_gpu_clear_under_the_overlay) {

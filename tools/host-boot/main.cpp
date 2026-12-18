@@ -363,6 +363,7 @@ int main(int argc, char** argv) {
         else if (a == "--time-limit-ms" && v) o.time_limit_ns = std::atoll(argv[++i]) * 1000000ll;
         else if (a == "--log" && v) log_path = argv[++i];
         else if (a == "--xbox-language" && v) o.xbox_language = static_cast<uint32_t>(std::atoi(argv[++i]));  // 1..9 (XC_LANGUAGE)
+        else if (a == "--xbox-video-flags" && v) o.xbox_video_flags = static_cast<uint32_t>(std::strtoul(argv[++i], nullptr, 0));  // XC_VIDEO, 0x10000 = widescreen
         else if (a == "--no-fault-handler") o.fault_handler = false;
         // The console's memory layout (Horizon): no reserved 4 GiB guest space and no fault handler, kshim's window only.
         else if (a == "--console-memory") o.guest_space = o.fault_handler = false;

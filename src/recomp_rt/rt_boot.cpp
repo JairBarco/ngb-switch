@@ -425,6 +425,7 @@ int run(const BootOptions& opt, BootReport& rep) {
     const bool reserve_space = opt.guest_space;
 #endif
     if (opt.xbox_language >= 1 && opt.xbox_language <= 9) rt->cfg.language = opt.xbox_language;
+    rt->cfg.video_flags = opt.xbox_video_flags;
     if (rt->cfg.ram > rt->cfg.window) rt->cfg.ram = rt->cfg.window;
     rt->cfg.roots.root = opt.root;
     if (reserve_space && mem::GuestSpace::supported() && rt->space.reserve(rt->cfg.window, rt->cfg.ram)) {

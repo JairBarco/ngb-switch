@@ -832,3 +832,22 @@ TEST(overclock_released_by_the_session_updates_the_menu) {
     m.overclock_released();
     CHECK(m.overclock_active() == ngb::settings::OverclockProfile::Off && m.status().find("restored") != std::string::npos);
 }
+
+// Info page "Effective values": the front end's rows replace the nominal render/output sizes (which are not what the renderer
+// produces) and show up in order; without rows the old nominal rows stay (host tests, before the first refresh).
+TEST(info_page_shows_the_effective_rows_when_given) {
+    Menu m = make(Settings(), OperationMode::Handheld);
+    auto has = [&](const char* label) {
+        for (const ItemView& v : m.items(Page::Info))
+            if (v.label == label) return true;
+        return false;
+    };
+    CHECK(has("Render resolution") && has("Output resolution") && !has("Internal resolution"));
+    m.set_effective_rows({{"Internal resolution", "1080x720"}, {"Game fps (guest flips/s)", "31.0"}, {"Clocks (read back)", "CPU 1020 / GPU 307 / EMC 1331 MHz"}});
+    CHECK(has("Internal resolution") && has("Game fps (guest flips/s)") && has("Clocks (read back)"));
+    CHECK(!has("Render resolution") && !has("Output resolution"));
+    bool value_ok = false;
+    for (const ItemView& v : m.items(Page::Info))
+        if (v.label == "Internal resolution") value_ok = v.value == "1080x720";
+    CHECK(value_ok);
+}

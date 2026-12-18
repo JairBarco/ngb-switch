@@ -31,6 +31,7 @@
 namespace {
 std::string g_log_path;
 unsigned g_xbox_language = 1;
+unsigned g_xbox_video_flags = 0;
 ngb::overlay::PauseGate g_gate;   // the overlay's pause request, served at the scheduler's service tick (F1)
 bool g_log_append = false;        // a same-title relaunch keeps the previous boot's log
 bool g_relaunch_same = false;     // the last run ended with a quick reboot into the same title
@@ -57,6 +58,7 @@ int ngb_boot_runtime_init(const char* argv0, char* status, size_t size) {
     o.root = ngb::platform::root_from_argv0(argv0);
     o.xbe_path = o.root + "/game/default.xbe";
     o.xbox_language = g_xbox_language;
+    o.xbox_video_flags = g_xbox_video_flags;
     o.time_limit_ns = ngb::boot::game_time_limit_ns(std::getenv("NGB_TIME_LIMIT_MS"));  // none: run until the user quits
     o.service_point = &gate_service_point;
     o.service_user = &g_gate;
@@ -93,6 +95,7 @@ void ngb_boot_set_pusher_thread_hook(void (*on_start)(void*), void* user) {
 }
 
 void ngb_boot_set_xbox_language(unsigned id) { g_xbox_language = id; }
+void ngb_boot_set_xbox_video_flags(unsigned flags) { g_xbox_video_flags = flags; }
 
 namespace {
 ngb::dev::gate::Id gate_id(int g) { return g == NGB_GATE_AUDIO ? ngb::dev::gate::Id::Audio : ngb::dev::gate::Id::Gpu; }

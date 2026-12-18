@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <functional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "../settings/settings.hpp"
@@ -129,6 +130,11 @@ public:
     bool dirty() const;                   // working copy differs from the saved file
     bool page_dirty(Page p) const;
     int pending_count() const;            // changes waiting for a scene change or restart
+    // "Effective values" for the Info page: label/value pairs the front end builds from the real renderer, swapchain, pacer and
+    // perf metrics (src/gfx/effective_state.hpp, the game fps / ms numbers). Technical text, not localised. Empty (host tests,
+    // before the first update): the Info page shows the nominal render and output sizes instead.
+    using InfoRows = std::vector<std::pair<std::string, std::string>>;
+    void set_effective_rows(InfoRows rows) { eff_rows_ = std::move(rows); }
     int editing_profile() const { return editing_; }  // 0 docked, 1 handheld
     int active_profile() const;
     Lang lang() const;
@@ -186,6 +192,7 @@ private:
     bool editing_follows_mode_ = true;
     bool overwrite_newer_ = false;
     bool headroom_ = false;
+    InfoRows eff_rows_;
     ngb::settings::OverclockProfile oc_active_ = ngb::settings::OverclockProfile::Off;
     void select_overclock(int v);
     bool confirm_active_ = false;
