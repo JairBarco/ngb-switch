@@ -255,6 +255,51 @@ static ptrdiff_t *const ngb_mbp __attribute__((unused)) = &g_xbox_mem_offset;
 #define XBOX_PTR(addr) ((uintptr_t)(uint32_t)(addr) + NGB_MB)
 #endif
 
+/* Guest RAM without volatile (ADR 0041 R2, NGB_GUEST_VOLATILE, default 0). The generated MEMn macros make every
+ * guest access volatile, so the compiler may not keep a loaded value, merge accesses or drop a store that is
+ * overwritten before anything can read it. One host thread runs all guest code, and everything that can observe guest
+ * memory from outside a lifted function is reached through a call (kernel calls, the device bus, fiber switches,
+ * the entry checkpoint, spin pauses), and a compiler emits every pending store before an opaque call and reloads
+ * after it, as with volatile. What stays volatile: the device paths of the MMIO accessors (NGB_VMEMn: a bus miss
+ * still performs the lifter's own access), locked operations (RECOMP_ATOMIC_*, their own volatile casts) and the
+ * SSE helpers' per-lane device fallback. Memory written by another host thread (the async pusher's semaphores and
+ * notifiers) is polled by guest loops: every loop back edge (tools/ngbtool/backedge.py) and every spin site carry
+ * NGB_BACK_EDGE(), a compiler barrier, so each iteration reads memory again, as volatile did, while a loop body keeps
+ * the freedom inside one pass. NGB_GUEST_VOLATILE=1 restores volatile and turns the barriers off. */
+#ifndef NGB_GUEST_VOLATILE
+#define NGB_GUEST_VOLATILE 0
+#endif
+#if NGB_GUEST_VOLATILE
+#define NGB_GV volatile
+#define NGB_BACK_EDGE() ((void)0)
+#else
+#define NGB_GV
+#define NGB_BACK_EDGE() __asm__ __volatile__("" ::: "memory")
+#endif
+#if defined(XBOX_PTR) && defined(MEM32)
+#define NGB_VMEM8(addr) (*(volatile uint8_t *)XBOX_PTR(addr))
+#define NGB_VMEM16(addr) (*(volatile uint16_t *)XBOX_PTR(addr))
+#define NGB_VMEM32(addr) (*(volatile uint32_t *)XBOX_PTR(addr))
+#undef MEM8
+#undef MEM16
+#undef MEM32
+#undef SMEM8
+#undef SMEM16
+#undef SMEM32
+#undef SMEM64
+#undef MEMF
+#undef MEMD
+#define MEM8(addr) (*(NGB_GV uint8_t *)XBOX_PTR(addr))
+#define MEM16(addr) (*(NGB_GV uint16_t *)XBOX_PTR(addr))
+#define MEM32(addr) (*(NGB_GV uint32_t *)XBOX_PTR(addr))
+#define SMEM8(addr) (*(NGB_GV int8_t *)XBOX_PTR(addr))
+#define SMEM16(addr) (*(NGB_GV int16_t *)XBOX_PTR(addr))
+#define SMEM32(addr) (*(NGB_GV int32_t *)XBOX_PTR(addr))
+#define SMEM64(addr) (*(NGB_GV int64_t *)XBOX_PTR(addr))
+#define MEMF(addr) (*(NGB_GV float *)XBOX_PTR(addr))
+#define MEMD(addr) (*(NGB_GV double *)XBOX_PTR(addr))
+#endif
+
 #if defined(NGB_CONSOLE_MEM) && NGB_CONSOLE_MEM
 #undef MMX_MEM
 #undef MMX_STORE
@@ -285,12 +330,12 @@ static inline uintptr_t ngb_xptr_b(ptrdiff_t mb, uint32_t a) {
 #define NGB_STACK_PTR(addr) ((uintptr_t)(uint32_t)(addr) + NGB_MB)
 #if defined(PUSH32)
 #undef PUSH32
-#define PUSH32(sp, val) do { uint32_t _pv = (uint32_t)(val); (sp) -= 4; *(volatile uint32_t *)NGB_STACK_PTR(sp) = _pv; \
+#define PUSH32(sp, val) do { uint32_t _pv = (uint32_t)(val); (sp) -= 4; *(NGB_GV uint32_t *)NGB_STACK_PTR(sp) = _pv; \
     } while (0)
 #endif
 #if defined(POP32)
 #undef POP32
-#define POP32(sp, dst) do { (dst) = *(volatile uint32_t *)NGB_STACK_PTR(sp); (sp) += 4; } while (0)
+#define POP32(sp, dst) do { (dst) = *(NGB_GV uint32_t *)NGB_STACK_PTR(sp); (sp) += 4; } while (0)
 #endif
 /* Block string operations (mmioclassify.rewrite_blocks): no pointer (0) outside the window and the folded alias, so
  * NGB_BLOCK_PLAIN fails and the guarded element loop runs; no slow-path call for merely computing the pointer. */
@@ -318,15 +363,15 @@ static inline void ngb_mmx_store_b(ptrdiff_t mb, uint32_t addr, RecompMmx v) {
 #define NGB_BLOCK_PTR(addr) XBOX_PTR(addr)
 #endif
 /* esp-relative accesses as renamed by mmioclassify.py (mode all): the generated macros' shape over NGB_STACK_PTR. */
-#define NGB_STK_MEM8(addr) (*(volatile uint8_t *)NGB_STACK_PTR(addr))
-#define NGB_STK_MEM16(addr) (*(volatile uint16_t *)NGB_STACK_PTR(addr))
-#define NGB_STK_MEM32(addr) (*(volatile uint32_t *)NGB_STACK_PTR(addr))
-#define NGB_STK_SMEM8(addr) (*(volatile int8_t *)NGB_STACK_PTR(addr))
-#define NGB_STK_SMEM16(addr) (*(volatile int16_t *)NGB_STACK_PTR(addr))
-#define NGB_STK_SMEM32(addr) (*(volatile int32_t *)NGB_STACK_PTR(addr))
-#define NGB_STK_SMEM64(addr) (*(volatile int64_t *)NGB_STACK_PTR(addr))
-#define NGB_STK_MEMF(addr) (*(volatile float *)NGB_STACK_PTR(addr))
-#define NGB_STK_MEMD(addr) (*(volatile double *)NGB_STACK_PTR(addr))
+#define NGB_STK_MEM8(addr) (*(NGB_GV uint8_t *)NGB_STACK_PTR(addr))
+#define NGB_STK_MEM16(addr) (*(NGB_GV uint16_t *)NGB_STACK_PTR(addr))
+#define NGB_STK_MEM32(addr) (*(NGB_GV uint32_t *)NGB_STACK_PTR(addr))
+#define NGB_STK_SMEM8(addr) (*(NGB_GV int8_t *)NGB_STACK_PTR(addr))
+#define NGB_STK_SMEM16(addr) (*(NGB_GV int16_t *)NGB_STACK_PTR(addr))
+#define NGB_STK_SMEM32(addr) (*(NGB_GV int32_t *)NGB_STACK_PTR(addr))
+#define NGB_STK_SMEM64(addr) (*(NGB_GV int64_t *)NGB_STACK_PTR(addr))
+#define NGB_STK_MEMF(addr) (*(NGB_GV float *)NGB_STACK_PTR(addr))
+#define NGB_STK_MEMD(addr) (*(NGB_GV double *)NGB_STACK_PTR(addr))
 
 #if NGB_SSE_NEON
 #undef XMM_ADD
@@ -437,7 +482,7 @@ void recomp_spin_pause(uint32_t loop_va);
 #define NGB_SPIN_MASK 63u
 #endif
 #undef RECOMP_SPIN
-#define RECOMP_SPIN(va) do { static unsigned _spin; NGB_GEN_COUNT_SPIN(); \
+#define RECOMP_SPIN(va) do { static unsigned _spin; NGB_GEN_COUNT_SPIN(); NGB_BACK_EDGE(); \
     if ((++_spin & (NGB_SPIN_MASK)) == 0) recomp_spin_pause(va); } while (0)
 
 /* Classified MMIO (tools/ngbtool/mmioclassify.py, ADR 0021 PERF-11). The post-lift stage rewrites device-register
@@ -466,18 +511,20 @@ extern uint8_t ngb_mmio_page[1u << 20];
  * addresses go to the bus and every other out-of-window address to ngb_xslow through PLAIN. */
 #define NGB_MMIO_GUARD(N, T, a, BUS, MISS) \
     (__builtin_expect((uint32_t)(a) < NGB_CONSOLE_WINDOW, 1) \
-         ? (*(volatile T *)((uintptr_t)(uint32_t)(a) + mb)) \
-         : NGB_ALIAS_FAST(a) ? (*(volatile T *)((uintptr_t)((uint32_t)(a) - 0x80000000u) + mb)) \
+         ? (*(NGB_GV T *)((uintptr_t)(uint32_t)(a) + mb)) \
+         : NGB_ALIAS_FAST(a) ? (*(NGB_GV T *)((uintptr_t)((uint32_t)(a) - 0x80000000u) + mb)) \
          : (NGB_MMIO_IS(a) ? BUS : MISS))
 #define NGB_MMIO_GUARD_ST(N, T, a, v, PLAIN) \
     __builtin_expect((uint32_t)(a) < NGB_CONSOLE_WINDOW, 1) \
-        ? (void)(*(volatile T *)((uintptr_t)(uint32_t)(a) + mb) = v) \
-        : NGB_ALIAS_FAST(a) ? (void)(*(volatile T *)((uintptr_t)((uint32_t)(a) - 0x80000000u) + mb) = v) \
+        ? (void)(*(NGB_GV T *)((uintptr_t)(uint32_t)(a) + mb) = v) \
+        : NGB_ALIAS_FAST(a) ? (void)(*(NGB_GV T *)((uintptr_t)((uint32_t)(a) - 0x80000000u) + mb) = v) \
         : NGB_MMIO_IS(a) ? ngb_mst##N(a, v) : (void)(PLAIN(a) = v);
 #else
-#define NGB_MMIO_GUARD(N, T, a, BUS, MISS) (__builtin_expect(NGB_MMIO_IS(a), 0) ? BUS : MISS)
+/* Host layout: anything outside the device range is guest RAM in the reserved space (NGB_GV, R2). */
+#define NGB_MMIO_GUARD(N, T, a, BUS, MISS) \
+    (__builtin_expect(NGB_MMIO_IS(a), 0) ? BUS : (*(NGB_GV T *)XBOX_PTR(a)))
 #define NGB_MMIO_GUARD_ST(N, T, a, v, PLAIN) \
-    __builtin_expect(NGB_MMIO_IS(a), 0) ? ngb_mst##N(a, v) : (void)(PLAIN(a) = v);
+    __builtin_expect(NGB_MMIO_IS(a), 0) ? ngb_mst##N(a, v) : (void)((*(NGB_GV T *)XBOX_PTR(a)) = v);
 #endif
 #define NGB_MMIO_ACCESSORS(N, T, PLAIN) \
     static inline T ngb_mld##N(uint32_t a) { uint64_t v = 0; \
@@ -489,9 +536,9 @@ extern uint8_t ngb_mmio_page[1u << 20];
         return NGB_MMIO_GUARD(N, T, a, ngb_mld##N(a), PLAIN(a)); } \
     static inline void ngb_gst##N##_b(ptrdiff_t mb, uint32_t a, T v) { \
         const ptrdiff_t *const ngb_mbp = &mb; (void)ngb_mbp; (void)mb; NGB_MMIO_GUARD_ST(N, T, a, v, PLAIN) }
-NGB_MMIO_ACCESSORS(8, uint8_t, MEM8)
-NGB_MMIO_ACCESSORS(16, uint16_t, MEM16)
-NGB_MMIO_ACCESSORS(32, uint32_t, MEM32)
+NGB_MMIO_ACCESSORS(8, uint8_t, NGB_VMEM8)
+NGB_MMIO_ACCESSORS(16, uint16_t, NGB_VMEM16)
+NGB_MMIO_ACCESSORS(32, uint32_t, NGB_VMEM32)
 NGB_MMIO_ACCESSORS(64, uint64_t, NGB_MMIO_PLAIN64)
 #undef NGB_MMIO_ACCESSORS
 #undef NGB_MMIO_GUARD
