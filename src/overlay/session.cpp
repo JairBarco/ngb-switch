@@ -8,6 +8,8 @@
 
 namespace ngb::overlay {
 
+// Cheap re-check of the clocks while a profile is active: two get-rate calls every few seconds, writes only if the OS moved them.
+static constexpr int kOcVerifyMs = 3000;
 static constexpr std::uint64_t kSkipChord = ngb::platform::SW_L | ngb::platform::SW_R | ngb::platform::SW_MINUS;
 
 Session::Session(const SessionConfig& cfg) : allow_exit_(cfg.allow_exit), sw_(cfg.surface_w), sh_(cfg.surface_h), path_(cfg.settings_path), mode_(cfg.mode), pause_(cfg.pause) {
@@ -60,6 +62,8 @@ Session::Session(const SessionConfig& cfg) : allow_exit_(cfg.allow_exit), sw_(cf
         }
         const bool ok = oc_->select(p, mode_ == OperationMode::Docked ? ngb::platform::OpMode::Docked : ngb::platform::OpMode::Handheld, err);
         sync_marker();
+        oc_verify_ms_ = 0;
+        refresh_oc_status(ok ? "OC_APPLY" : "OC_FAIL");
         return ok;
     };
     if (allow_exit_) ctl_->menu.hooks.exit_request = [this] { quit_.request_menu_exit(); };
@@ -91,6 +95,19 @@ void Session::sync_marker() {
     marker_on_ = want;
 }
 
+// Pushes the controller's read-back to the Info page and the log. `event` names the log line (null = Info page only).
+void Session::refresh_oc_status(const char* event) {
+    if (!oc_) return;
+    const ngb::platform::OverclockStatus st = oc_->status();
+    ctl_->menu.set_overclock_status(ngb::platform::overclock_status_text(st));
+    if (!event || !on_overclock_event) return;
+    auto mhz = [](std::uint32_t hz) { return std::to_string((hz + 500000u) / 1000000u); };
+    on_overclock_event(std::string(event) + " profile=" + ngb::settings::to_string(st.profile) + " mode=" + (mode_ == OperationMode::Docked ? "docked" : "handheld") +
+                       " stock_cpu_mhz=" + mhz(st.stock_cpu) + " stock_gpu_mhz=" + mhz(st.stock_gpu) + " target_cpu_mhz=" + mhz(st.target_cpu) +
+                       " target_gpu_mhz=" + mhz(st.target_gpu) + " effective_cpu_mhz=" + mhz(st.eff_cpu) + " effective_gpu_mhz=" + mhz(st.eff_gpu) +
+                       " reasserts=" + std::to_string(st.reasserts) + (st.error.empty() ? std::string() : " error=" + st.error));
+}
+
 void Session::apply_remembered_overclock() {
     if (boot_done_) return;
     boot_done_ = true;
@@ -109,6 +126,7 @@ void Session::clocks_to_stock() {
     if (!oc_) return;
     oc_->on_suspend();
     ctl_->menu.overclock_released();
+    ctl_->menu.set_overclock_status(ngb::platform::overclock_status_text(oc_->status()));
     sync_marker();
 }
 
@@ -123,7 +141,18 @@ OverlayOutput Session::update(int dt_ms, const PadFrame& in) {
     OverlayOutput out = ctl_->update(dt_ms, in);
     if (allow_exit_) quit_.update(in.buttons, dt_ms, boot_ctx_);
     // The controller can drop to Off by itself (a dock-change re-apply the console refused): the menu follows.
-    if (oc_ && oc_->active() == ngb::settings::OverclockProfile::Off) ctl_->menu.overclock_released();
+    if (oc_ && oc_->active() != ngb::settings::OverclockProfile::Off) {
+        oc_verify_ms_ += dt_ms < 0 ? 0 : dt_ms;
+        if (oc_verify_ms_ >= kOcVerifyMs) {
+            oc_verify_ms_ = 0;
+            const bool again = oc_->verify(mode_ == OperationMode::Docked ? ngb::platform::OpMode::Docked : ngb::platform::OpMode::Handheld);
+            refresh_oc_status(again ? "OC_REASSERT" : nullptr);
+        }
+    }
+    if (oc_ && oc_->active() == ngb::settings::OverclockProfile::Off) {
+        if (ctl_->menu.overclock_active() != ngb::settings::OverclockProfile::Off) refresh_oc_status("OC_FAIL");   // dropped by itself
+        ctl_->menu.overclock_released();
+    }
     sync_marker();
     sync_pause(out.want_pause);
     return out;
@@ -135,6 +164,7 @@ void Session::set_mode(OperationMode m) {
     ctl_->menu.set_console_mode(m);
     if (oc_) oc_->on_mode_change(m == OperationMode::Docked ? ngb::platform::OpMode::Docked : ngb::platform::OpMode::Handheld);
     sync_marker();
+    if (oc_ && oc_->active() != ngb::settings::OverclockProfile::Off) refresh_oc_status("OC_MODE");
     if (on_apply) on_apply(applied(), resolved());
 }
 

@@ -196,10 +196,10 @@ clocks, you can ask for a small boost: open the menu (**Minus + R**), go to the 
 | Profile | What it is |
 |---|---|
 | Off (default) | Stock clocks. |
-| Mild | A small step above stock for the CPU and GPU. |
-| Boosted | A bigger step, still inside the console's own documented clock steps. Handheld values are lower than docked ones. |
+| Mild | A clear step above what the console runs: CPU 1428 MHz, GPU 614 MHz handheld (845 docked). |
+| Boosted | CPU 1785 MHz (the console's own boost clock), GPU 768 MHz handheld (922 docked), still inside the console's documented clock steps. |
 
-It applies the moment you pick it and not before. **Warning:** more heat, shorter battery life, and the console may become unstable (a crash
+The menu tells you what the console really runs ("overclock active: CPU 1428 MHz, GPU 614 MHz", also on the Info page), or "failed rc=..." if the console refuses. While it is on, the game re-checks the clocks every few seconds and puts the boost back if the console reset them. It applies the moment you pick it and not before. **Warning:** more heat, shorter battery life, and the console may become unstable (a crash
 or a freeze). Clocks go back to stock when you quit, press HOME, put the console to sleep or the game crashes. After sleep or HOME the setting
 shows Off again; pick it again if you want it. 
 **Remember my overclock choice:** if you pick Mild or Boosted and tick this, the same profile is applied automatically the next time you

@@ -315,6 +315,71 @@ TEST(oc1_marker_without_a_remembered_profile_changes_nothing_but_is_cleared) {
     CHECK(fake.calls.empty() && s->menu().notice_text().empty());
 }
 
+// ---- OC-2: effective clocks, periodic verify, status text ---------------------------------------------------------
+
+TEST(oc2_handheld_selection_changes_clocks_and_shows_the_effective_status) {
+    const std::string path = temp_dir("oc2-eff") + "/settings.toml";
+    std::remove(path.c_str());
+    std::remove((path + ".oc-active").c_str());
+    FakeClockBackend fake;
+    fake.gpu_hz = 460800000u;   // the real handheld default that made the old table a no-op
+    auto s = oc_session(path, &fake, OperationMode::Handheld);
+    std::vector<std::string> log;
+    s->on_overclock_event = [&](const std::string& l) { log.push_back(l); };
+    s->menu().set_value(Field::Overclock, 1);
+    CHECK(fake.cpu_hz > 1020000000u && fake.gpu_hz > 460800000u);
+    CHECK(s->menu().overclock_status().find("overclock active: CPU 1428 MHz, GPU 614 MHz") == 0);
+    CHECK(s->menu().status().find("overclock active") == 0);                       // the footer status says it too
+    CHECK(log.size() == 1 && log[0].find("OC_APPLY profile=mild mode=handheld stock_cpu_mhz=1020 stock_gpu_mhz=461") == 0);
+    bool row = false;
+    s->menu().set_page(Page::Info);
+    for (const ItemView& r : s->menu().items()) if (r.label == "Clocks" && r.value.find("overclock active: CPU 1428") == 0) row = true;
+    CHECK(row);
+    s->menu().set_value(Field::Overclock, 0);
+    CHECK(s->menu().overclock_status().empty() && fake.cpu_hz == 1020000000u && fake.gpu_hz == 460800000u);
+}
+
+TEST(oc2_rejected_set_shows_failed_rc_and_stays_stock) {
+    const std::string path = temp_dir("oc2-fail") + "/settings.toml";
+    std::remove(path.c_str());
+    FakeClockBackend fake;
+    fake.fail_set_gpu = true;
+    auto s = oc_session(path, &fake);
+    std::vector<std::string> log;
+    s->on_overclock_event = [&](const std::string& l) { log.push_back(l); };
+    s->menu().set_value(Field::Overclock, 2);
+    CHECK(s->menu().overclock_active() == st::OverclockProfile::Off && fake.cpu_hz == 1020000000u);
+    CHECK(s->menu().overclock_status() == "overclock failed rc=0xFAKE");
+    CHECK(s->menu().status() == "Overclock failed: rc=0xFAKE");
+    CHECK(log.size() == 1 && log[0].find("OC_FAIL") == 0 && log[0].find("error=rc=0xFAKE") != std::string::npos);
+}
+
+TEST(oc2_the_os_resetting_clocks_is_undone_within_a_few_seconds_and_stock_is_the_os_value) {
+    const std::string path = temp_dir("oc2-verify") + "/settings.toml";
+    std::remove(path.c_str());
+    FakeClockBackend fake;
+    fake.gpu_hz = 460800000u;
+    auto s = oc_session(path, &fake, OperationMode::Handheld);
+    std::vector<std::string> log;
+    s->on_overclock_event = [&](const std::string& l) { log.push_back(l); };
+    s->menu().set_value(Field::Overclock, 2);
+    const std::uint32_t cpu = fake.cpu_hz, gpu = fake.gpu_hz;
+    fake.calls.clear();
+    for (int i = 0; i < 100; ++i) s->update(16, PadFrame());      // 1.6 s: not yet time to look
+    CHECK(fake.calls.empty());
+    fake.os_sets(1020000000u, 384000000u);                         // apm performance mode change / resume
+    for (int i = 0; i < 200; ++i) s->update(16, PadFrame());      // past the 3 s check
+    CHECK(fake.cpu_hz == cpu && fake.gpu_hz == gpu);
+    CHECK(log.size() == 2 && log[1].find("OC_REASSERT") == 0 && log[1].find("stock_gpu_mhz=384") != std::string::npos);
+    const auto calls = fake.calls.size();
+    for (int i = 0; i < 400; ++i) s->update(16, PadFrame());
+    CHECK(fake.calls.size() == calls);                             // steady state: reads only, no writes
+    s->clocks_to_stock();
+    CHECK(fake.cpu_hz == 1020000000u && fake.gpu_hz == 384000000u && !exists(path + ".oc-active"));
+    for (int i = 0; i < 400; ++i) s->update(16, PadFrame());
+    CHECK(fake.cpu_hz == 1020000000u && fake.gpu_hz == 384000000u);   // not re-applied after sleep / HOME
+}
+
 TEST(overclock_not_remembered_leaves_no_trace_in_the_file) {
     const std::string path = temp_dir("oc-forget") + "/settings.toml";
     std::remove(path.c_str());
@@ -361,7 +426,7 @@ TEST(overclock_restored_on_sleep_exit_crash_and_dock_change) {
         fake.gpu_hz = 307200000u;   // the system's own handheld clocks after undocking
         fake.cpu_hz = 1020000000u;
         s->set_mode(OperationMode::Handheld);
-        CHECK(fake.cpu_hz < docked_cpu && fake.cpu_hz > 1020000000u && s->menu().overclock_active() == st::OverclockProfile::Boosted);
+        CHECK(fake.cpu_hz <= docked_cpu && fake.gpu_hz < 921600000u && fake.cpu_hz > 1020000000u && s->menu().overclock_active() == st::OverclockProfile::Boosted);
         s->clocks_to_stock();
         CHECK(fake.cpu_hz == 1020000000u && fake.gpu_hz == 307200000u);
     }

@@ -82,6 +82,11 @@ public:
     // previous session ended uncleanly with a profile active (safe mode: the remember flag was already cleared and saved).
     // Without a remembered profile it does nothing. Later calls do nothing.
     void apply_remembered_overclock();
+    // OC-2: effective clocks. While a profile is active the session reads the clocks back every few seconds and puts the target
+    // back if the OS moved them (apm mode change, resume). `on_overclock_event` gets technical log lines (OC_APPLY / OC_REASSERT /
+    // OC_FAIL) for the diag log; the Info page shows ngb::platform::overclock_status_text.
+    std::function<void(const std::string&)> on_overclock_event;
+    ngb::platform::OverclockStatus overclock_status() const { return oc_ ? oc_->status() : ngb::platform::OverclockStatus(); }
     bool overclock_skipped() const { return boot_skip_; }
     bool overclock_safe_mode() const { return safe_mode_; }
     // The overclock profile in force (Off when the build or console cannot change clocks). Read-only, for the diag log.
@@ -97,6 +102,8 @@ private:
     ngb::platform::QuitPolicy quit_;
     ngb::platform::BootContext boot_ctx_;
     void sync_marker();
+    void refresh_oc_status(const char* event);
+    int oc_verify_ms_ = 0;
     std::string path_;
     OperationMode mode_;
     IGamePause* pause_;

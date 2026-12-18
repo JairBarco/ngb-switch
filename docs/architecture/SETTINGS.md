@@ -164,14 +164,26 @@ game starts. Optimising for a stable 30-60 fps at stock clocks stays the priorit
 | Profile | Docked CPU / GPU | Handheld CPU / GPU |
 |---|---|---|
 | Off (default) | stock | stock |
-| Mild | 1224 / 844.8 MHz | 1122 / 384.0 MHz |
-| Boosted | 1428 / 921.6 MHz | 1224 / 460.8 MHz |
+| Mild | 1428 / 844.8 MHz | 1428 / 614.4 MHz |
+| Boosted | 1785 / 921.6 MHz | 1785 / 768.0 MHz |
 
-  Stock is about CPU 1020 MHz, GPU 768 MHz docked and at most 460.8 MHz handheld (unverified; the real values are read at selection
-  time). Every value is a step of the documented pcv tables ([switchbrew PCV](https://switchbrew.org/wiki/PCV), unverified here),
-  handheld rows are below docked, and the controller enforces hard ceilings whatever the table says: docked CPU 1428 / GPU 921.6,
-  handheld CPU 1224 / GPU 614.4 MHz (the SoC's documented maximum is CPU 1785, GPU 921.6). A target below what the system already
-  runs is ignored; a clock is never lowered.
+  OC-2 (2026-12-18): the first table (handheld Mild GPU 384, Boosted 460.8 MHz) sat at or below the rates the system holds in
+  application mode, and the controller never lowers a clock, so on a console (firmware 23.5.0, handheld) selecting a profile changed
+  nothing. Every row now lies above the system's own rate for that dock state: stock is about CPU 1020 MHz, GPU 768 MHz docked and up to
+  460.8 MHz handheld (unverified; the real values are read at selection time and logged as `stock_*_mhz`). Every value is a step of the
+  documented pcv tables ([switchbrew PCV](https://switchbrew.org/wiki/PCV), unverified here). Hard ceilings the controller enforces
+  whatever the table says: CPU 1785 MHz (the official boost clock) in both modes, GPU 921.6 MHz docked and 768 MHz handheld (the
+  official docked maximum). EMC (memory) is never set. A target below what the system already runs is ignored; a clock is never lowered.
+- **Effective clocks (OC-2):** after every set the controller reads the clocks back. The Info page `Clocks` row and the footer status show
+  `overclock active: CPU 1428 MHz, GPU 614 MHz` from that read-back, `overclock requested but not applied (clocks unchanged: ...)` when the
+  call succeeded but the system holds its own value, or `overclock failed rc=0x...(m<module>,d<description>)` when the call is rejected.
+  Log lines: `OC_APPLY`, `OC_REASSERT`, `OC_MODE`, `OC_FAIL` (profile, mode, stock, target, effective MHz, reasserts, error), next to
+  the backend's `OC_INIT` / `OC_SET` / `OC_CLOCKS`.
+- **The OS undoing it:** while a profile is active the session reads CPU and GPU back every 3 s (two get-rate calls, no writes when nothing
+  moved). If the OS moved a clock (apm performance-mode or boost change, resume, a dock event we did not see), that value becomes the new
+  stock and the target is applied again, never below what the system holds. Stock for the restore is therefore always the OS's latest
+  value, not a stale reading. Dock or undock is still handled at once by `Session::set_mode`. Exit, crash and sleep/HOME restore as before
+  and a profile is not re-applied after sleep/HOME.
 - **When it applies:** when the user selects Mild or Boosted in the Performance page (`Overclock (optional)`), under a visible
   warning (more heat, shorter battery, may be unstable; stock again on exit, crash, sleep), or at the next launch if that choice was
   remembered (below). Never by a preset, the frame-time readout or any other automatic rule; with Off, or a profile chosen without
