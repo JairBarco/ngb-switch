@@ -44,6 +44,8 @@
 #include "clock_crash_guard.hpp"
 #include "crash_context.hpp"
 #include "diag_log.hpp"
+#include "prof_sampler.hpp"
+#include "profiler.hpp"
 #include "display_stack.hpp"
 #include "game_frames.hpp"
 #include "../../pgraph/pgraph_tap.hpp"
@@ -234,6 +236,39 @@ std::int64_t thread_cpu_ns(Handle h) {
         R_SUCCEEDED(svcGetInfo(&t, InfoType_ThreadTickCountDeprecated, h, TickCountInfo_Total)))
         return static_cast<std::int64_t>(armTicksToNs(t));
     return -1;
+}
+// Self-profiler PC source (docs/perf/PROFILER.md): pause the guest thread, read its context, resume it. Nothing here
+// allocates or takes a lock while the target is stopped. When the kernel refuses every attempt the profiler keeps
+// running on zones and render phases alone (nopc counts the samples without a pc) and the log says which result code.
+// Unverified on a console: svcGetThreadContext3 on a paused thread of our own process.
+struct NxPcState {
+    std::atomic<unsigned> fails{0};
+    std::atomic<unsigned long long> ok{0}, bad{0};
+    std::atomic<std::uint32_t> last_rc{0};
+    std::atomic<bool> disabled{false};
+};
+NxPcState g_nx_pc;
+ngb::prof::PcSource nx_pc_source(Handle h) {
+    return [h]() -> std::uint32_t {
+        if (g_nx_pc.disabled.load(std::memory_order_relaxed)) return 0;
+        ThreadContext ctx;
+        Result rc = svcSetThreadActivity(h, ThreadActivity_Paused);
+        if (R_SUCCEEDED(rc)) {
+            rc = svcGetThreadContext3(&ctx, h);
+            svcSetThreadActivity(h, ThreadActivity_Runnable);
+        }
+        if (R_FAILED(rc)) {
+            g_nx_pc.last_rc.store(rc, std::memory_order_relaxed);
+            g_nx_pc.bad.fetch_add(1, std::memory_order_relaxed);
+            if (g_nx_pc.fails.fetch_add(1, std::memory_order_relaxed) + 1 >= 20 && g_nx_pc.ok.load(std::memory_order_relaxed) == 0)
+                g_nx_pc.disabled.store(true, std::memory_order_relaxed);
+            return 0;
+        }
+        g_nx_pc.fails.store(0, std::memory_order_relaxed);
+        g_nx_pc.ok.fetch_add(1, std::memory_order_relaxed);
+        const std::uint64_t off = ctx.pc.x - platform::module_base();   // offset in the NRO's ELF
+        return off < 0xFFFFFFFFull ? static_cast<std::uint32_t>(off) : 0;
+    };
 }
 // The display's vsync event (vi service, libnx services/vi.h): the presenter starts each frame right after a vsync so at
 // most one frame waits in the FIFO queue (ADR 0031, vsync lock). Unverified on a console: whether an application may
@@ -714,6 +749,46 @@ int main(int argc, char** argv) {
         return console_fallback(argc, argv, version);
     }
     if (threaded) milestone("BOOT_THREAD", "started before display, renderer and audio");
+    // Self-profiler: off unless settings.toml has [general] profile = true or a file named `profile` sits next to the NRO
+    // (its text may say hz=NNN). A sampling thread on the presenter's core at priority 0x2A (above audio: it runs about
+    // 10 us per tick and sleeps otherwise, so it is never starved). PROF/HOT/WORST lines go to the diag log every 10 s.
+    std::unique_ptr<ngb::prof::Profiler> profiler;
+    std::unique_ptr<ngb::prof::Sampler> sampler;
+    if (threaded) {
+        const settings::General pg = settings::load_from_file(root + "/settings.toml").settings.general;
+        struct stat psb;
+        const std::string pfile = root + "/profile";
+        const bool has_file = ::stat(pfile.c_str(), &psb) == 0;
+        if (pg.profile || has_file) {
+            ngb::prof::Config pc;
+            pc.hz = static_cast<unsigned>(pg.profile_hz);
+            if (has_file) {
+                char txt[64] = {};
+                if (FILE* f = std::fopen(pfile.c_str(), "r")) {
+                    const size_t n = std::fread(txt, 1, sizeof txt - 1, f);
+                    txt[n] = 0;
+                    std::fclose(f);
+                    if (const char* h = std::strstr(txt, "hz=")) pc.hz = static_cast<unsigned>(std::atoi(h + 3) > 0 ? std::atoi(h + 3) : 500);
+                }
+            }
+            profiler.reset(new ngb::prof::Profiler(pc));
+            sampler.reset(new ngb::prof::Sampler(*profiler, nx_pc_source(boot_thread.handle), [] {
+                const int core = platform::audio_core(g_cores);
+                if (core >= 0) svcSetThreadCoreMask(CUR_THREAD_HANDLE, core, 1u << core);
+                svcSetThreadPriority(CUR_THREAD_HANDLE, platform::kProfilerThreadPriority);
+            }));
+            const bool started = sampler->start();
+            milestone("PROFILER", std::string(started ? "on" : "thread failed") + " hz=" + std::to_string(profiler->config().hz) +
+                                      (has_file ? " (profile file)" : " (settings)"));
+            diag_note(std::string("PROF_START ") + (started ? "on" : "failed") + " hz=" + std::to_string(profiler->config().hz));
+            if (!started) { sampler.reset(); profiler.reset(); }
+        }
+    }
+    auto prof_flush = [&] {
+        if (!profiler) return;
+        const std::string s = profiler->take_output();
+        if (!s.empty()) diag_note(s);
+    };
     auto services_failed = [&](const char* why) {   // the guest must never wait for a service that will not come
         ngb_boot_gate_unavailable(NGB_GATE_RENDERER);
         ngb_boot_gate_unavailable(NGB_GATE_AUDIO);
@@ -953,6 +1028,8 @@ int main(int argc, char** argv) {
         std::uint64_t t_ms = 0, flips = 0, flip_wait_us = 0, full_wait_us = 0, reanchors = 0, ticks = 0;
         std::int64_t waited_ns = 0, cpu[3] = {-1, -1, -1};
     } gs_mark;   // GUEST_STATS: values at the previous PACING_STATS line
+    struct { std::int64_t cpu[2] = {-1, -1}; double wait_ms = 0; long long vblank_ns = 0; unsigned long long flips = 0; double since_flip_ms = 0; } pf;   // profiler: values at the previous frame
+    u64 prof_next = 0;
     bool was_open = false, was_done = false;
     std::uint64_t setup_exit_at = 0;   // set when the first-boot restart cannot chain: exit then (relaunch.hpp)
     u64 used_peak = 0;
@@ -1256,6 +1333,11 @@ int main(int argc, char** argv) {
                 if (used_peak > g_used_peak.load(std::memory_order_relaxed)) g_used_peak.store(used_peak, std::memory_order_relaxed);
             }
         }
+        if (profiler && t >= prof_next) {
+            prof_next = t + 10000;
+            prof_flush();
+            diag_log.flush();
+        }
         if (t >= diag_next) {
             diag_next = t + 60000;
             diag_block("periodic");
@@ -1276,6 +1358,39 @@ int main(int argc, char** argv) {
                 session.ctl().push_frame_split(frame_ms, ws.cpu_ms, ws.gpu_ms);
                 if (have_game_frame) {
                     frame_stats.add(preset_label, pres->mode() == present::OutputMode::Docked, frame_ms);
+                    if (profiler && sampler) {
+                        // Per-frame breakdown for the profiler: CPU of the guest and render threads, the guest's waits on the
+                        // renderer (flip and full ring) and on the wall clock at vblank, all as differences since the last frame.
+                        pgraph::PgraphTap::Counters ptc;
+                        if (pgraph::PgraphTap* tap = frames.tap()) ptc = tap->counters();
+                        unsigned long long pvb = 0, prean = 0;
+                        long long plw = 0, pnw = 0, pwaited = 0;
+                        ngb_boot_vblank_clock(&pvb, &plw, &pnw, &prean, &pwaited);
+                        const double wait_ms = (ptc.flip_wait_us + ptc.full_wait_us) / 1000.0;
+                        ngb::prof::FrameTimes ft;
+                        ft.frame = frame_ms;
+                        ft.guest_cpu = (cpu_now[0] >= 0 && pf.cpu[0] >= 0) ? (cpu_now[0] - pf.cpu[0]) / 1e6 : 0;
+                        ft.render = (cpu_now[1] >= 0 && pf.cpu[1] >= 0) ? (cpu_now[1] - pf.cpu[1]) / 1e6 : 0;
+                        ft.gpu_wait = wait_ms - pf.wait_ms;
+                        ft.vblank_wait = (pwaited - pf.vblank_ns) / 1e6;   // the sync pusher runs inside guest_cpu
+                        pf.cpu[0] = cpu_now[0];
+                        pf.cpu[1] = cpu_now[1];
+                        pf.wait_ms = wait_ms;
+                        pf.vblank_ns = pwaited;
+                        profiler->frame(sampler->now_ms(), ft);
+                        // The game's own frames: ms between guest flips (a flip seen during this presented frame; two in one
+                        // presented frame share its time).
+                        unsigned long long plc[NGB_BOOT_LIVE_COUNTERS] = {};
+                        ngb_boot_live_counters(plc, NGB_BOOT_LIVE_COUNTERS);
+                        pf.since_flip_ms += frame_ms;
+                        if (plc[6] > pf.flips && pf.flips) {
+                            const unsigned long long nf = plc[6] - pf.flips;
+                            for (unsigned long long k = 0; k < nf && k < 8; ++k)
+                                profiler->guest_flip(sampler->now_ms(), pf.since_flip_ms / static_cast<double>(nf));
+                            pf.since_flip_ms = 0;
+                        }
+                        pf.flips = plc[6];
+                    }
                     hitch_frame(frame_ms);
                 }
             }
@@ -1635,6 +1750,16 @@ int main(int argc, char** argv) {
                                                 [] { return now_ms(); },
                                                 [](std::uint64_t ms) { svcSleepThread(static_cast<s64>(ms) * 1000000); });
         milestone(stopped ? "GUEST_STOPPED" : "SHUTDOWN_TIMEOUT", stopped ? "" : "guest budget_ms=" + std::to_string(boot::kJoinBudgetMs));
+    }
+    if (sampler && profiler) {
+        sampler->stop();
+        profiler->finish(sampler->now_ms());
+        prof_flush();
+        diag_note(sampler->cost_line());
+        char pcs[160];
+        std::snprintf(pcs, sizeof pcs, "PROF_SRC pc_ok=%llu pc_failed=%llu last_rc=0x%x mode=%s", g_nx_pc.ok.load(), g_nx_pc.bad.load(),
+                      (unsigned)g_nx_pc.last_rc.load(), g_nx_pc.disabled.load() ? "zone-only" : "pc");
+        diag_note(pcs);
     }
     diag_block("exit");
     diag_note("EXIT rc=" + std::to_string(rc) + " frames=" + std::to_string(pres->stats().frames) +

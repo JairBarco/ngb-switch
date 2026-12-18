@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include "../platform/prof_hooks.hpp"
 #include "vk_renderer.hpp"
 #include <cstdio>
 
@@ -1049,7 +1050,11 @@ bool VkNvRenderer::flush() {
         si.commandBufferCount = 1;
         si.pCommandBuffers = &cmd_;
         vk_.ResetFences(dev_, 1, &fence_);
-        if ((r = queue_submit(si, fence_)) != VK_SUCCESS) return fail("vkQueueSubmit", r);
+        {
+            ngb::prof::RenderScope phase(ngb::prof::kSubmit);
+            r = queue_submit(si, fence_);
+        }
+        if (r != VK_SUCCESS) return fail("vkQueueSubmit", r);
         pending_ = true;
         ++submits_;
         ++work_.submits;
@@ -1057,6 +1062,7 @@ bool VkNvRenderer::flush() {
     }
     if (pending_) {
         const auto t0 = std::chrono::steady_clock::now();
+        ngb::prof::RenderScope wait_phase(ngb::prof::kRenderWait);
         const VkResult r = vk_.WaitForFences(dev_, 1, &fence_, VK_TRUE, 5000000000ull);
         work_.ns_fence += static_cast<std::uint64_t>(
             std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count());
@@ -1833,6 +1839,7 @@ bool VkNvRenderer::upload_levels(Img& im, const gfx::NvTexture& t) {
 // when the device samples it (a quarter of RGBA8, DXT1 an eighth).
 VkNvRenderer::Img* VkNvRenderer::texture(const gfx::NvTexture& t) {
     PhaseTimer phase(work_.ns_tex);
+    ngb::prof::RenderScope prof_phase(ngb::prof::kTexture);
     auto it = textures_.find(t.hash);
     if (it != textures_.end()) {
         ++work_.tex_hits;   // cache hit (uploads are the misses)

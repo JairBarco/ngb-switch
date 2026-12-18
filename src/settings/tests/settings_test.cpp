@@ -71,7 +71,7 @@ TEST(roundtrip_modified) {
 
 TEST(output_has_comments_and_version) {
     std::string t = to_toml(Settings());
-    CHECK(t.find("config_version = 10") != std::string::npos);
+    CHECK(t.find("config_version = 11") != std::string::npos);
     CHECK(t.find("# anisotropic") != std::string::npos);
     CHECK(t.find("[docked]") != std::string::npos && t.find("[handheld]") != std::string::npos);
 }
@@ -357,7 +357,7 @@ TEST(load_recovers_interrupted_save_states) {
 
 TEST(v3_defaults) {
     Settings s;
-    CHECK(kConfigVersion == 10);
+    CHECK(kConfigVersion == 11);
     CHECK(!s.general.overlay_large_text && !s.general.overlay_high_contrast);
     CHECK(s.general.overlay_chord.empty());
     CHECK(std::string(kDefaultOverlayChord) == "minus+r");
@@ -810,6 +810,18 @@ TEST(default_settings_file_matches_to_toml) {
     CHECK(same);
     LoadResult r = load_from_string(text);
     CHECK(r.diag.ok() && r.diag.warnings.empty() && !r.diag.migrated);
+}
+
+TEST(v11_profile_defaults_round_trip_and_bounds) {
+    Settings s;
+    CHECK(!s.general.profile && s.general.profile_hz == 500);
+    CHECK(!load_from_string("").settings.general.profile);
+    s.general.profile = true;
+    s.general.profile_hz = 1000;
+    const LoadResult a = load_from_string(to_toml(s));
+    CHECK(a.settings.general.profile && a.settings.general.profile_hz == 1000 && a.diag.warnings.empty());
+    const LoadResult bad = load_from_string("config_version = 11\n[general]\nprofile_hz = 5\n");
+    CHECK(bad.settings.general.profile_hz == 20 && !bad.diag.warnings.empty());
 }
 
 int main(int argc, char** argv) {

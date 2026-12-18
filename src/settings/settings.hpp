@@ -10,7 +10,7 @@
 
 namespace ngb::settings {
 
-constexpr int kConfigVersion = 10;
+constexpr int kConfigVersion = 11;
 
 enum class OperationMode { Handheld, Docked };
 enum class ProfileSelect { Auto, Handheld, Docked };  // Auto follows the console's operation mode
@@ -111,6 +111,10 @@ struct General {
     // two presses a player would make), so the title comes in about 13 s instead of about 58 s. Off by default; it only
     // sends controller input, nothing in the game is patched (docs/perf/BOOT_TIME.md, OPEN_QUESTIONS BOOT-SKIP).
     bool skip_intro = false;
+    // v11 (rc5): the console self-profiler (docs/perf/PROFILER.md). Not in the menu: a settings.toml key (or a file named
+    // `profile` next to the NRO). It samples the guest thread and writes PROF/HOT/WORST lines to logs/diag-NNN.txt.
+    bool profile = false;
+    int profile_hz = 500;                // 20..2000
 };
 
 constexpr const char* kDefaultOverlayChord = "minus+r";  // decision ADR2-Q7 (DECISIONS_LOG.md)

@@ -325,11 +325,31 @@ def overclock_in_build(settings_dir: Optional[str] = None) -> bool:
     return False
 
 
-def render_texts(created: str, nro_bytes: int, nro_sha: str, compressed: bool, overclock: bool) -> Dict[str, str]:
+PROFILE_OFF_LINE = b"profile = false"
+PROFILE_ON_LINE = b"profile = true"
+PROFILE_NOTE = ("Profiling is ON in this test build (profile = true in settings.toml): the PROF/HOT/WORST lines in\n"
+                "logs/diag-NNN.txt are what we need. It adds a small sampling cost; send the whole diag file.")
+PROFILE_NOTE_OFF = "Profiling is off in this build (profile = false in settings.toml)."
+
+
+def settings_bytes(template: str, profile: bool) -> bytes:
+    """The settings file for the package: the defaults, with `profile = true` for console test builds (docs/perf/PROFILER.md)."""
+    with open(template, "rb") as fh:
+        data = fh.read()
+    if profile:
+        if PROFILE_OFF_LINE not in data:
+            raise PackageError("the default settings file has no 'profile = false' line to switch on")
+        data = data.replace(PROFILE_OFF_LINE, PROFILE_ON_LINE, 1)
+    return data
+
+
+def render_texts(created: str, nro_bytes: int, nro_sha: str, compressed: bool, overclock: bool,
+                 profile: bool = False) -> Dict[str, str]:
     """INSTALL.txt and TEST-CHECKLIST.txt from tools/ngbtool/templates/ (placeholders @NAME@)."""
     sub = {
         "@VERSION@": version_mod.read_version(), "@BUILD_ID@": version_mod.build_id(),
         "@CREATED@": created, "@NRO_BYTES@": str(nro_bytes), "@NRO_SHA@": nro_sha,
+        "@PROFILE_NOTE@": PROFILE_NOTE if profile else PROFILE_NOTE_OFF,
         "@GAME_MODE@": "zpack containers (ADR 0020)" if compressed else "plain copies",
         "@OVERCLOCK_LINE@": (
             "[ ] 8. Overclock   Off by default; test Mild then Boosted; confirm restore after exit. Leave it Off for every\n"
@@ -418,7 +438,7 @@ def _check_owned(package_dir: str) -> None:
 def assemble_console(package_dir: str, nro: str, game_files: str, compress: bool = True,
                      provenance: Optional[dict] = None, cache_dir: Optional[str] = None, offline: bool = False,
                      settings_template: str = DEFAULT_SETTINGS, log=None, forwarder=None,
-                     zpack_version: Optional[int] = None) -> ConsoleReport:
+                     zpack_version: Optional[int] = None, profile: bool = True) -> ConsoleReport:
     """Write the console package into package_dir (outside any git work tree). compress=True packs game/ with zpack
     when the NRO can read it; an NRO without the zpack reader gets plain copies and a warning."""
     log = log or (lambda m: None)
@@ -461,7 +481,8 @@ def assemble_console(package_dir: str, nro: str, game_files: str, compress: bool
     try:
         os.makedirs(app)
         shutil.copyfile(nro, os.path.join(app, NRO_NAME))
-        shutil.copyfile(settings_template, os.path.join(app, "settings.toml"))
+        with open(os.path.join(app, "settings.toml"), "wb") as sf:
+            sf.write(settings_bytes(settings_template, profile))
         has_nsp = bool(forwarder and forwarder.nsp)
         if has_nsp:
             shutil.copyfile(forwarder.nsp, os.path.join(tmp, NSP_NAME))
@@ -499,7 +520,7 @@ def assemble_console(package_dir: str, nro: str, game_files: str, compress: bool
         rep.nro_bytes = os.path.getsize(nro)
         nro_sha = _sha256(nro)
         created = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-        texts = render_texts(created, rep.nro_bytes, nro_sha, compress, overclock_in_build())
+        texts = render_texts(created, rep.nro_bytes, nro_sha, compress, overclock_in_build(), profile)
         for name, text in texts.items():
             with open(os.path.join(tmp, name), "w", encoding="utf-8", newline="\r\n") as fh:
                 fh.write(text)

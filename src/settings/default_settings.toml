@@ -1,6 +1,6 @@
 # ngb-switch settings. Edit freely; the in-game menu rewrites this file.
 # Invalid values are ignored with a warning in the log and replaced by defaults.
-config_version = 10
+config_version = 11
 
 [general]
 # language: "auto" follows the console language
@@ -33,6 +33,10 @@ boot_text_after_s = 8
 # skip_intro: press Start for you twice during the game's notice screens and intro movie, so the title screen comes
 #   in about 13 s instead of about 58 s. It only sends controller input; the game is not changed. Off by default.
 skip_intro = false
+# profile: sample where the game spends its time and write PROF/HOT/WORST lines to logs/diag-NNN.txt (counters and code
+#   offsets only). profile_hz (20 - 2000) is the sampling rate. A file named `profile` next to the NRO also turns it on.
+profile = false
+profile_hz = 500
 
 [input]
 # layout_preset: switch (Nintendo labels: Switch A/B/X/Y act as the same-named Xbox buttons), xbox (original Xbox

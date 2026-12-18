@@ -1,7 +1,12 @@
 #!/usr/bin/env python3
 """One-screen summary of console diagnostics logs (logs/diag-NNN.txt), standard library only.
 
-    python3 -I scripts/diag-summary logs/diag-007.txt [more.txt ...]
+    python3 -I scripts/diag-summary [--symbols MAP] [--symbol-bias 0xN] [--top N] logs/diag-007.txt [more.txt ...]
+
+With the self-profiler on (docs/perf/PROFILER.md) the PROF / HOT / WORST lines become a per-scene hot-function list and
+frame breakdown (p50/p95/p99 ms). --symbols takes a LOCAL symbol map of the NRO build (`nm -n ngb-switch.elf` output or a GNU ld
+map file; names never go in the repo) and resolves the offsets to names; --symbol-bias is subtracted from the map's addresses
+(host harness on macOS: 0x100000000). --top is the number of functions per scene (default 8; the run total shows 30).
 
 Reads the format written by src/platform/diag_log (BUILD, SYSTEM, MEM_BUDGET, RENDERER, "== tag t=.. ==" blocks with
 MEM / GPU / IO / AUDIO / FRAMES / GUEST_FPS / WAITS lines, CRASH, EXIT) and the boot-ui.log style lines that also land
@@ -9,6 +14,7 @@ in a report (STAGE, STALL, WAIT, RELAUNCH, SETUP_DONE, EXIT, movie kernel lines;
 logs, also behind their NGB_HELLO prefix; TICK lines, from which the game's own flips-per-second timeline is rebuilt for
 logs older than GUEST_FPS). Unknown lines are ignored, so it keeps working when the log
 grows. Counters only: nothing here reads game data. Exit code 0, or 2 when a file cannot be read."""
+import bisect
 import re
 import sys
 
@@ -69,6 +75,7 @@ class Run:
         self.phases = []        # RENDER_PHASES lines with flips (per-block per-flip render-thread times, ADR 0041)
         self.pusher_line = None  # last PUSHER line (ADR 0041)
         self.guest_stats = []   # GUEST_STATS lines (boot-ui.log), one per 10 s of presented frames
+        self.prof = None        # self-profiler lines (PROF_CFG, PROF, HOT, WORST, PROF_COST, PROF_SRC, PROF_END)
         self.ticks = []         # (t_ms, cumulative guest flips) from TICK lines (boot-ui.log); a new boot restarts them
 
 
@@ -156,6 +163,8 @@ def parse(name, text):
             r.stages.append(rest)
             if rest.startswith("Start "):
                 r.ticks = []    # a new boot in the same boot-ui.log: the timeline follows the last one
+        elif word in ("PROF_CFG", "PROF", "HOT", "WORST", "PROF_COST", "PROF_SRC", "PROF_END", "PROF_START", "PROF_KEY"):
+            parse_prof(r, word, rest)
         elif word == "GUEST_FPS":
             r.guest_fps = rest
         elif word == "GAME_SPEED":
@@ -178,6 +187,146 @@ def parse(name, text):
             if mm and ("movie" in body.lower()):
                 r.movie = mm.group(1).lower() in ("on", "enabled", "true", "1")
     return r
+
+
+def parse_prof(r, word, rest):
+    if r.prof is None:
+        r.prof = {"cfg": {}, "scenes": {}, "order": [], "misc": {}}
+    pr = r.prof
+    d = kv(rest)
+    if word == "PROF_CFG":
+        pr["cfg"] = d
+    elif word == "PROF_KEY":
+        pr["cfg"]["key"] = d.get("key", "fn")
+    elif word in ("PROF", "HOT", "WORST"):
+        sid = d.get("s")
+        if sid is None:
+            return
+        sc = pr["scenes"].get(sid)
+        if sc is None:
+            sc = pr["scenes"][sid] = {"head": {}, "hot": [], "worst": []}
+            pr["order"].append(sid)
+        if word == "PROF":
+            sc["head"] = d
+        elif word == "HOT":
+            try:
+                sc["hot"].append((int(d.get("id", "0"), 16), int(d.get("n", "0"))))
+            except ValueError:
+                pass
+        else:
+            sc["worst"].append(d)
+    else:
+        pr["misc"][word] = d
+
+
+SYM_NM_RE = re.compile(r"^\s*([0-9a-fA-F]{6,16})\s+[A-Za-z]\s+(\S+)")
+SYM_MAP_RE = re.compile(r"^\s+0x([0-9a-fA-F]{8,16})\s+([A-Za-z_.$][^\s]*)\s*$")
+SYM_SEC_RE = re.compile(r"^\s*\.text\.(\S+)\s+0x([0-9a-fA-F]{8,16})\s+0x[0-9a-fA-F]+")
+
+
+def load_symbols(path, bias):
+    """Sorted (address, name) pairs from an nm listing or a GNU ld map; empty list when nothing matched."""
+    syms = []
+    with open(path, "r", encoding="utf-8", errors="replace") as fh:
+        for line in fh:
+            m = SYM_NM_RE.match(line)
+            if m:
+                syms.append((int(m.group(1), 16) - bias, m.group(2)))
+                continue
+            m = SYM_MAP_RE.match(line)
+            if m:
+                syms.append((int(m.group(1), 16) - bias, m.group(2)))
+                continue
+            m = SYM_SEC_RE.match(line)
+            if m:
+                syms.append((int(m.group(2), 16) - bias, m.group(1)))
+    syms = [s for s in syms if s[0] >= 0]
+    syms.sort()
+    return syms
+
+
+def resolve(syms, addr):
+    """Name of the function holding addr, or None. `syms` is the sorted list from load_symbols."""
+    if not syms:
+        return None
+    i = bisect.bisect_right([s[0] for s in syms], addr) - 1 if len(syms) < 2000 else _bisect_syms(syms, addr)
+    return syms[i][1] if i >= 0 else None
+
+
+def _bisect_syms(syms, addr):
+    lo, hi = 0, len(syms)
+    while lo < hi:
+        mid = (lo + hi) // 2
+        if syms[mid][0] <= addr:
+            lo = mid + 1
+        else:
+            hi = mid
+    return lo - 1
+
+
+def merge_hot(hot, syms):
+    """(label, count) pairs, merged by resolved function name when a symbol map is given, descending."""
+    acc = {}
+    for addr, n in hot:
+        name = resolve(syms, addr) if syms else None
+        key = name if name else "0x%x" % addr
+        acc[key] = acc.get(key, 0) + n
+    return sorted(acc.items(), key=lambda kv: (-kv[1], kv[0]))
+
+
+def render_prof(r, p, syms, top):
+    pr = r.prof
+    if not pr:
+        return
+    cfg = pr["cfg"]
+    m = pr["misc"]
+    line = "profiler: hz %s, scenes of %s ms, source %s, key %s" % (cfg.get("hz", "?"), cfg.get("scene_ms", "?"),
+                                                                  cfg.get("src", "?"), cfg.get("key", "?"))
+    if "PROF_COST" in m:
+        c = m["PROF_COST"]
+        line += " | cost: %s us per sample stopped, %s%% of wall, missed ticks %s, samples without pc %s" % (
+            c.get("src_us_avg", "?"), c.get("stopped_pct", "?"), c.get("missed", "?"), c.get("no_pc", "?"))
+    if "PROF_SRC" in m:
+        s = m["PROF_SRC"]
+        line += " | pc mode %s (ok %s, failed %s, last rc %s)" % (s.get("mode", "?"), s.get("pc_ok", "?"), s.get("pc_failed", "?"),
+                                                                 s.get("last_rc", "?"))
+    if "PROF_END" in m:
+        e = m["PROF_END"]
+        line += " | %s scenes written, %s dropped (size cap), %s keys lost" % (e.get("scenes", "?"), e.get("dropped", "?"), e.get("lost", "?"))
+    else:
+        line += " | no PROF_END (run did not end cleanly; scenes so far)"
+    p(line)
+    if cfg.get("key") == "pc64" and not syms:
+        p("  (offsets are 64-byte buckets; give --symbols MAP to see function names)")
+    for sid in pr["order"]:
+        sc = pr["scenes"][sid]
+        h = sc["head"]
+        total = num(h.get("samples"))
+        head = "  scene %s" % ("TOTAL" if sid == "T" else sid)
+        head += " t=%ss len %.1fs samples %d%s" % (h.get("t", "?"), num(h.get("ms")) / 1000.0, total,
+                                                  (" label " + h["label"]) if "label" in h else "")
+        p(head)
+        for key, title in (("guest", "guest"), ("render", "render thread")):
+            parts = []
+            for item in (h.get(key) or "").split(","):
+                if ":" in item and total:
+                    nm, cnt = item.rsplit(":", 1)
+                    parts.append("%s %.0f%%" % (nm, 100.0 * num(cnt) / total))
+            if parts:
+                p("    %s: %s" % (title, ", ".join(parts)))
+        if "frames" in h:
+            p("    frames %s (ms p50/p95/p99): frame %s | game frame %s | guest cpu %s | pusher %s | render %s | gpu wait %s | vblank wait %s" % (
+                h["frames"], h.get("frame", "-"), h.get("gframe", "-"), h.get("guest_cpu", "-"), h.get("pusher", "-"), h.get("render", "-"),
+                h.get("gpu_wait", "-"), h.get("vblank", "-")))
+        n = 30 if sid == "T" else top
+        merged = merge_hot(sc["hot"], syms)[:n]
+        if merged and total:
+            p("    top functions:")
+            for name, cnt in merged:
+                p("      %5.1f%% %6d  %s" % (100.0 * cnt / total, cnt, name))
+        if sid == "T" and sc["worst"]:
+            p("    slowest frames (ms): " + "; ".join("%s guest %s render %s wait %s vblank %s" % (
+                w.get("frame"), w.get("guest_cpu"), w.get("render"), w.get("gpu_wait"), w.get("vblank")) for w in sc["worst"][:4]))
 
 
 def tick_timeline(ticks, window_s=10, worst_n=6):
@@ -300,7 +449,7 @@ def audio_line(r):
     return "audio: not logged"
 
 
-def render(r):
+def render(r, syms=None, top=8):
     out = []
     p = out.append
     s = r.system
@@ -374,6 +523,7 @@ def render(r):
         p("io: %s" % r.io[:150])
     render_pipelines(r, p)
     p(audio_line(r))
+    render_prof(r, p, syms or [], top)
     p("stalls: %d%s" % (len(r.stalls), "" if not r.stalls else " (last: %s)" % r.stalls[-1][:110]))
     p("WAIT lines: %d%s" % (len(r.waits), "" if not r.waits else " (last: %s)" % r.waits[-1][:110]))
     if r.relaunch:
@@ -397,8 +547,39 @@ def main(argv):
     if not argv or argv[0] in ("-h", "--help"):
         print(__doc__)
         return 0 if argv else 2
+    symbols = None
+    bias = 0
+    top = 8
+    files = []
+    it = iter(argv)
+    for a in it:
+        if a == "--symbols":
+            symbols = next(it, None)
+        elif a == "--symbol-bias":
+            try:
+                bias = int(next(it, "0"), 0)
+            except ValueError:
+                print("diag-summary: bad --symbol-bias", file=sys.stderr)
+                return 2
+        elif a == "--top":
+            try:
+                top = max(1, int(next(it, "8")))
+            except ValueError:
+                print("diag-summary: bad --top", file=sys.stderr)
+                return 2
+        else:
+            files.append(a)
+    syms = []
+    if symbols:
+        try:
+            syms = load_symbols(symbols, bias)
+        except OSError as e:
+            print("diag-summary: cannot read %s: %s" % (symbols, e), file=sys.stderr)
+            return 2
+        if not syms:
+            print("diag-summary: no symbols found in %s (expected nm or ld map text)" % symbols, file=sys.stderr)
     rc = 0
-    for i, path in enumerate(argv):
+    for i, path in enumerate(files):
         try:
             with open(path, "r", encoding="utf-8", errors="replace") as fh:
                 text = fh.read()
@@ -408,7 +589,7 @@ def main(argv):
             continue
         if i:
             print()
-        print(render(parse(path, text)))
+        print(render(parse(path, text), syms, top))
     return rc
 
 
