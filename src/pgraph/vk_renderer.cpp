@@ -2107,7 +2107,16 @@ void VkNvRenderer::draw_internal(const NvSurface& s, const NvDrawState& st, cons
     // Combiner: the specialised pipeline for this state when it is built, else the uber pipeline (UBO interpreter)
     // while the worker compiles it (ADR 0028 option 4).
     PhaseTimer pipe_phase(work_.ns_pipe);
-    gfx::pack_uber_state(st.combiner, st.fog_color, &words_);
+    const bool same_comb = st.combiner_gen != 0 && st.combiner_gen == packed_gen_ && st.fog_color.r == packed_fog_.r &&
+                           st.fog_color.g == packed_fog_.g && st.fog_color.b == packed_fog_.b && st.fog_color.a == packed_fog_.a;
+    if (same_comb) {
+        words_ = packed_words_;
+    } else {
+        gfx::pack_uber_state(st.combiner, st.fog_color, &words_);
+        packed_words_ = words_;
+        packed_gen_ = st.combiner_gen;
+        packed_fog_ = st.fog_color;
+    }
     VkPipeline pipe = VK_NULL_HANDLE;
     PipeKey sk = key;
     if (spec_mode_ != SpecPipelines::Off) {

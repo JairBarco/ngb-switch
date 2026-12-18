@@ -131,6 +131,29 @@ TEST(combiner_registers_decode) {
     CHECK(c.fin.clamp_sum);
 }
 
+TEST(combiner_dirty_bit_rebuilds_only_after_a_change) {
+    // ADR 0041: the decoded combiner is cached until a method changes one of its inputs; every input method (the
+    // combiner words, factors, final combiner, control) invalidates it, and other methods do not.
+    NvCpuRenderer r;
+    Kelvin k(r, nullptr);
+    k.method(0x97, 0x1E60, 0x00011102);
+    const CombinerConfig a = k.combiner_config();
+    CHECK_EQ(a.num_stages, 2);
+    k.method(0x97, 0x0304, 1);                          // blend enable: not a combiner input
+    CHECK_EQ(k.combiner_config().num_stages, 2);
+    k.method(0x97, 0x1E60, 0x00011103);                 // control: 3 stages
+    CHECK_EQ(k.combiner_config().num_stages, 3);
+    k.method(0x97, 0x0AC0, 0x08u << 24);                // stage 0 colour inputs
+    CHECK(k.combiner_config().stages[0].rgb.a.reg == Reg::T0);
+    k.method(0x97, 0x0A60, 0x00FF0000u);                // factor0 stage 0
+    CHECK_NEAR(k.combiner_config().stages[0].c0.r, 1.0, 1e-9);
+    k.method(0x97, 0x0288, 0x1Cu << 24);                // final cw0: A = r0
+    CHECK(k.combiner_config().fin.a.reg == Reg::R0);
+    k.method(0x97, 0x1E20, 0xFF000000u);                // specular-fog factor 0
+    CHECK_NEAR(k.combiner_config().fin.c0.a, 1.0, 1e-9);
+    (void)a;
+}
+
 TEST(unimplemented_counted_and_logged_once) {
     NvCpuRenderer r;
     Kelvin k(r, nullptr);
