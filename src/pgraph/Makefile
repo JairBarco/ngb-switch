@@ -41,9 +41,13 @@ $(BUILD)/gen/pgraph_spec.frag: shaders/make_spec_combiner.sh shaders/make_pgraph
 	sh shaders/make_pgraph_frag.sh $(BUILD)/gen/spec_combiner.frag shaders/pgraph_tex.glsl $@
 $(BUILD)/gen/pgraph_spec_frag_spv.h: $(BUILD)/gen/pgraph_spec.frag
 	$(GLSLANG) -V --quiet --vn kPgraphSpecFragSpv -o $@ $<
-$(BUILD)/gen/pgraph_ff_vert_spv.h: shaders/pgraph_ff.vert
+$(BUILD)/gen/pgraph_ff_vert_spv.h: shaders/pgraph_ff.vert shaders/pgraph_attr.glsl
 	@mkdir -p $(BUILD)/gen
 	$(GLSLANG) -V --quiet --vn kPgraphFfVertSpv -o $@ $<
+# Vertex-program uber vertex shader (ADR 0028 amendment 4).
+$(BUILD)/gen/pgraph_vp_vert_spv.h: shaders/pgraph_vp.vert shaders/pgraph_attr.glsl
+	@mkdir -p $(BUILD)/gen
+	$(GLSLANG) -V --quiet --vn kPgraphVpVertSpv -o $@ $<
 
 $(BUILD)/gen/overlay_vert_spv.h: shaders/overlay.vert
 	@mkdir -p $(BUILD)/gen
@@ -57,12 +61,12 @@ $(BUILD)/test_pgraph_tap: $(T)/test_pgraph_tap.cpp pgraph_tap.cpp frame_dir.cpp 
 	$(CXX) $(CXXFLAGS) $(INC) -I$(D) $(T)/test_pgraph_tap.cpp pgraph_tap.cpp frame_dir.cpp $(D)/nv2a.cpp $(GFX_SRC) -o $@ -lpthread
 
 # Plain flags for the GPU test: MoltenVK/lavapipe under ASan are slow and noisy.
-$(BUILD)/test_vk_renderer: $(T)/test_vk_renderer.cpp vk_renderer.cpp $(GFX_SRC) $(HDR) $(BUILD)/gen/pgraph_frag_spv.h $(BUILD)/gen/pgraph_vert_spv.h $(BUILD)/gen/pgraph_ff_vert_spv.h $(BUILD)/gen/pgraph_spec_frag_spv.h
+$(BUILD)/test_vk_renderer: $(T)/test_vk_renderer.cpp vk_renderer.cpp $(GFX_SRC) $(HDR) $(BUILD)/gen/pgraph_frag_spv.h $(BUILD)/gen/pgraph_vert_spv.h $(BUILD)/gen/pgraph_ff_vert_spv.h $(BUILD)/gen/pgraph_vp_vert_spv.h $(BUILD)/gen/pgraph_spec_frag_spv.h
 	$(CXX) -std=c++17 -O2 -g -Wall -Wextra -Werror -Wno-missing-field-initializers $(INC) $(T)/test_vk_renderer.cpp vk_renderer.cpp $(GFX_SRC) -o $@ -ldl -lpthread
 
 # Zero-copy present (ADR 0025 amendment 5): snapshot -> blit -> GPU overlay on an offscreen "swapchain" image.
 $(BUILD)/test_vk_present: $(T)/test_vk_present.cpp vk_renderer.cpp $(PRESENT_SRC) $(GFX_SRC) $(HDR) $(wildcard $(O)/*.hpp) \
-		$(BUILD)/gen/pgraph_frag_spv.h $(BUILD)/gen/pgraph_vert_spv.h $(BUILD)/gen/pgraph_ff_vert_spv.h $(BUILD)/gen/pgraph_spec_frag_spv.h $(BUILD)/gen/overlay_vert_spv.h $(BUILD)/gen/overlay_frag_spv.h
+		$(BUILD)/gen/pgraph_frag_spv.h $(BUILD)/gen/pgraph_vert_spv.h $(BUILD)/gen/pgraph_ff_vert_spv.h $(BUILD)/gen/pgraph_vp_vert_spv.h $(BUILD)/gen/pgraph_spec_frag_spv.h $(BUILD)/gen/overlay_vert_spv.h $(BUILD)/gen/overlay_frag_spv.h
 	$(CXX) -std=c++17 -O2 -g -Wall -Wextra -Werror -Wno-missing-field-initializers $(INC) $(T)/test_vk_present.cpp \
 		vk_renderer.cpp $(PRESENT_SRC) $(GFX_SRC) ../settings/settings.cpp ../settings/toml_lite.cpp -o $@ -ldl -lpthread
 
@@ -74,7 +78,7 @@ test: $(BUILD)/test_pgraph_tap
 	else echo "vk_renderer: SKIP (no Vulkan headers or glslangValidator)"; fi
 
 # Local draw-path benchmark (not in CI): ms per synthetic frame shaped like the Chapter 1 averages.
-$(BUILD)/bench_vk_draws: $(T)/bench_vk_draws.cpp vk_renderer.cpp $(GFX_SRC) $(HDR) $(BUILD)/gen/pgraph_frag_spv.h $(BUILD)/gen/pgraph_vert_spv.h $(BUILD)/gen/pgraph_ff_vert_spv.h $(BUILD)/gen/pgraph_spec_frag_spv.h
+$(BUILD)/bench_vk_draws: $(T)/bench_vk_draws.cpp vk_renderer.cpp $(GFX_SRC) $(HDR) $(BUILD)/gen/pgraph_frag_spv.h $(BUILD)/gen/pgraph_vert_spv.h $(BUILD)/gen/pgraph_ff_vert_spv.h $(BUILD)/gen/pgraph_vp_vert_spv.h $(BUILD)/gen/pgraph_spec_frag_spv.h
 	$(CXX) -std=c++17 -O2 -g -Wall -Wextra -Werror -Wno-missing-field-initializers $(INC) $(T)/bench_vk_draws.cpp vk_renderer.cpp $(GFX_SRC) -o $@ -ldl -lpthread
 bench: $(BUILD)/bench_vk_draws
 	@"$(CURDIR)/$(BUILD)/bench_vk_draws"

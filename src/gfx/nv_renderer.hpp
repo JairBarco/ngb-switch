@@ -186,6 +186,31 @@ struct NvFfDraw {
     NvFfVariant variant;
 };
 
+// Vertex programs on the GPU (ADR 0028 amendment 4, GFX-12). Kelvin hands a renderer that supports it the guest's raw
+// attribute bytes (as for NvFfDraw), the transform program and the transform constants; the renderer's VP uber vertex
+// shader (src/pgraph/shaders/pgraph_vp.vert) interprets the program per vertex as gfx::vp_run does on the CPU (the
+// reference) and applies Kelvin::transform's VP epilogue (fog factor, clip space, colour clamps).
+//
+// Program block (std140, binding 7 of the VP shader): kVpMaxInstructions x uvec4, the 4 words of each instruction.
+// Written once per distinct program per submit context (keyed by program_hash).
+constexpr int kNvVpProgramWords = 136 * 4;
+// State block (std140, binding 8; offsets in 32-bit words): 0 header (program start, flags: 1 fog enable, 2 specular;
+// fog mode, 0)   4 viewport: surface w, h, clip max (z range), 0   8 fog params   12 inline attribute values [16]
+// 76 transform constants [192]. Written once per distinct block per submit context (const_gen, see below).
+constexpr int kNvVpStateWords = 76 + 192 * 4;
+constexpr int kNvVpHeaderWords = 76;   // the part before the constants
+struct NvVpDraw {
+    std::array<NvFfAttr, 16> attr;                    // as NvFfDraw::attr
+    std::uint32_t vertices = 0;
+    const std::vector<std::uint32_t>* idx = nullptr;  // triangle list
+    const std::uint32_t* program = nullptr;           // kNvVpProgramWords words
+    std::uint64_t program_hash = 0;                   // identity of the program words (0 = unknown: compare the words)
+    std::array<std::uint32_t, kNvVpStateWords> state{};
+    // Changes whenever the constants may have changed (Kelvin's constant dirty bit); 0 = unknown. A renderer may reuse
+    // the block it wrote for an equal non-zero generation when the header words are equal too.
+    std::uint64_t const_gen = 0;
+};
+
 class NvRenderer {
 public:
     virtual ~NvRenderer() = default;
@@ -193,6 +218,10 @@ public:
     // arrays and inline arrays; otherwise (and for the CPU reference) it transforms on the CPU and calls draw_indexed().
     virtual bool gpu_ff() const { return false; }
     virtual void draw_ff(const NvSurface& s, const NvDrawState& st, const NvFfDraw& d) { (void)s; (void)st; (void)d; }
+    // GPU vertex programs (ADR 0028 amendment 4): when true, Kelvin calls draw_vp() for transform-program draws from
+    // vertex arrays and inline arrays (not immediate mode, traced draws or two-sided lighting, which stay on the CPU).
+    virtual bool gpu_vp() const { return false; }
+    virtual void draw_vp(const NvSurface& s, const NvDrawState& st, const NvVpDraw& d) { (void)s; (void)st; (void)d; }
     // Quality for the frames after this call (the CPU reference renderer ignores it: it renders at 1x).
     virtual void set_quality(const NvQuality& q) { (void)q; }
     // True when the renderer samples DXT textures as BC1-3 blocks (NvTexture::bc); Kelvin then skips the CPU decode.

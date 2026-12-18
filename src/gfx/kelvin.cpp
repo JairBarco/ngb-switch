@@ -1636,7 +1636,7 @@ void Kelvin::ff_gpu_state(NvFfDraw* d) const {
 // each position's index from there). False when an attribute type is not decoded, memory is not mapped, or the
 // indices are too sparse to upload their span.
 bool Kelvin::ff_gpu_prepare(std::size_t n, const std::vector<std::uint32_t>* gidx, std::vector<std::uint32_t>* vid,
-                            NvFfDraw* d) {
+                            std::array<NvFfAttr, 16>* attr, std::uint32_t* vertices) {
     for (const Attr& a : attr_)
         if (a.count && attr_bytes(a.type, a.count) == 0) return false;
     vid->clear();
@@ -1649,7 +1649,7 @@ bool Kelvin::ff_gpu_prepare(std::size_t n, const std::vector<std::uint32_t>* gid
         unsigned off = 0;
         for (int i = 0; i < kVpInputs; ++i) {
             const Attr& a = attr_[static_cast<std::size_t>(i)];
-            NvFfAttr& o = d->attr[static_cast<std::size_t>(i)];
+            NvFfAttr& o = (*attr)[static_cast<std::size_t>(i)];
             o = NvFfAttr{};
             if (!a.count) continue;
             o.data = base + off;
@@ -1659,7 +1659,7 @@ bool Kelvin::ff_gpu_prepare(std::size_t n, const std::vector<std::uint32_t>* gid
             o.count = static_cast<std::uint8_t>(a.count);
             off += attr_bytes(a.type, a.count);
         }
-        d->vertices = static_cast<std::uint32_t>(n);
+        *vertices = static_cast<std::uint32_t>(n);
         return true;
     }
     if (!mem_ || gidx->empty()) return false;
@@ -1672,7 +1672,7 @@ bool Kelvin::ff_gpu_prepare(std::size_t n, const std::vector<std::uint32_t>* gid
     if (span > 4 * std::uint64_t(n) + 1024) return false;
     for (int i = 0; i < kVpInputs; ++i) {
         const Attr& a = attr_[static_cast<std::size_t>(i)];
-        NvFfAttr& o = d->attr[static_cast<std::size_t>(i)];
+        NvFfAttr& o = (*attr)[static_cast<std::size_t>(i)];
         o = NvFfAttr{};
         if (!a.count) continue;
         const std::uint64_t len = (span - 1) * a.stride + attr_bytes(a.type, a.count);
@@ -1688,8 +1688,41 @@ bool Kelvin::ff_gpu_prepare(std::size_t n, const std::vector<std::uint32_t>* gid
     }
     vid->resize(gidx->size());
     for (std::size_t k = 0; k < gidx->size(); ++k) (*vid)[k] = (*gidx)[k] - lo;
-    d->vertices = static_cast<std::uint32_t>(span);
+    *vertices = static_cast<std::uint32_t>(span);
     return true;
+}
+
+// The VP shader's state block (layout: nv_renderer.hpp, kNvVpStateWords) and program. Mirrors what vp_run and
+// transform()'s VP branch read.
+void Kelvin::vp_gpu_state(NvVpDraw* d) {
+    static_assert(sizeof(program_) == kNvVpProgramWords * 4, "program words are contiguous");
+    static_assert(kNvVpProgramWords == kVpMaxInstructions * 4 && kNvVpStateWords == kNvVpHeaderWords + kVpConstants * 4,
+                  "VP block layout");
+    std::array<std::uint32_t, kNvVpStateWords>& w = d->state;
+    auto f4 = [&](int at, float a, float b, float c, float e) {
+        w[static_cast<std::size_t>(at)] = f2u(a);
+        w[static_cast<std::size_t>(at + 1)] = f2u(b);
+        w[static_cast<std::size_t>(at + 2)] = f2u(c);
+        w[static_cast<std::size_t>(at + 3)] = f2u(e);
+    };
+    w[0] = prog_start_;
+    w[1] = (fog_enable_ ? 1u : 0u) | (specular_ ? 2u : 0u);
+    w[2] = fog_mode_;
+    w[3] = 0;
+    const NvSurface s = surface();
+    f4(4, static_cast<float>(s.w), static_cast<float>(s.h), clip_max_ > 0 ? clip_max_ : 1.0f, 0.0f);
+    f4(8, fog_params_[0], fog_params_[1], fog_params_[2], 0.0f);
+    for (int i = 0; i < 16; ++i) {
+        const Vec4f& v = attr_[static_cast<std::size_t>(i)].inline_value;
+        f4(12 + 4 * i, v.x, v.y, v.z, v.w);
+    }
+    for (int c = 0; c < kVpConstants; ++c) {
+        const Vec4f& v = consts_[static_cast<std::size_t>(c)];
+        f4(kNvVpHeaderWords + 4 * c, v.x, v.y, v.z, v.w);
+    }
+    d->program = program_[0].data();
+    d->program_hash = 0;
+    d->const_gen = 0;
 }
 
 void Kelvin::draw_end() {
@@ -1724,16 +1757,25 @@ void Kelvin::draw_end() {
         feature("points and lines");
         return;
     }
-    // Fixed function on the GPU (ADR 0028) when the renderer has the path; the CPU transform otherwise (and for
-    // traced draws, whose log line shows a transformed vertex).
+    // Fixed function (ADR 0028) and vertex programs (amendment 4) on the GPU when the renderer has the path; the CPU
+    // transform otherwise, and for immediate mode, two-sided lighting (back colours are chosen per triangle here) and
+    // traced draws (whose log line shows a transformed vertex).
     NvFfDraw& ffd = ff_scratch_;
+    NvVpDraw& vpd = vp_scratch_;
     std::vector<std::uint32_t>& vid = vid_scratch_;
-    const bool gpu = src != kImmediate && exec_mode_ != 2 && trace_draws_ == 0 && !two_side_ && r_->gpu_ff() &&
-                     ff_gpu_prepare(n, src == kArrays ? &gidx : nullptr, &vid, &ffd);
+    const bool raw_ok = src != kImmediate && trace_draws_ == 0 && !two_side_;
+    const bool gpu_vp = raw_ok && exec_mode_ == 2 && r_->gpu_vp() &&
+                        ff_gpu_prepare(n, src == kArrays ? &gidx : nullptr, &vid, &vpd.attr, &vpd.vertices);
+    const bool gpu = raw_ok && exec_mode_ != 2 && r_->gpu_ff() &&
+                     ff_gpu_prepare(n, src == kArrays ? &gidx : nullptr, &vid, &ffd.attr, &ffd.vertices);
+    const bool on_gpu = gpu || gpu_vp;
     std::vector<NvVertex>& v = v_scratch_;   // reused across draws: no allocation per draw once warmed up
     if (gpu) {
         v.clear();
         ff_gpu_state(&ffd);
+    } else if (gpu_vp) {
+        v.clear();
+        vp_gpu_state(&vpd);
     } else {
         std::vector<std::array<Vec4f, kVpInputs>> in;
         if (src == kInline) {
@@ -1787,7 +1829,7 @@ void Kelvin::draw_end() {
     default: break;
     }
     if (idx.empty()) return;
-    if (two_side_ && !gpu) {
+    if (two_side_ && !on_gpu) {
         // Two-sided colour (xemu psh.c: gl_FrontFacing ? vtxD : vtxB): back-facing triangles take the back colours. A
         // vertex shared with front-facing triangles is copied once with its back colours. Facing is the sign of the
         // homogeneous determinant, which survives clipping and matches the renderers' winding test.
@@ -1816,7 +1858,7 @@ void Kelvin::draw_end() {
             }
         }
     }
-    if (gpu && !vid.empty())
+    if (on_gpu && !vid.empty())
         for (std::uint32_t& i : idx) i = vid[i];   // positions -> vertices of the uploaded span
     ++st_.draws;
     st_.triangles += idx.size() / 3;
@@ -1845,7 +1887,18 @@ void Kelvin::draw_end() {
     }
     note_render_target();
     ngb::prof::RenderScope record_phase(ngb::prof::kRecord);
-    if (gpu) {
+    if (gpu_vp) {
+        ++st_.draws_vp_gpu;
+        st_.vp_gpu_vertices += n;
+        vpd.idx = &idx;
+        if (clip_regions_.empty()) {
+            r_->draw_vp(surface(), ds, vpd);
+        } else {
+            NvDrawState part = ds;
+            for (const IRect& rg : clip_regions_) { part.scissor = rg; r_->draw_vp(surface(), part, vpd); }
+            st_.window_clip_splits += clip_regions_.size();
+        }
+    } else if (gpu) {
         ++st_.draws_ff_gpu;
         for (const NvFfAttr& a : ffd.attr) st_.ff_gpu_attr_bytes += a.count ? a.bytes : 0;
         ffd.idx = &idx;

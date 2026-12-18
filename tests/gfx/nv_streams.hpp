@@ -8,6 +8,9 @@
 #include "../../src/gfx/nv_texture.hpp"
 #include "../../src/gfx/nv_vertex_program.hpp"
 
+#include <algorithm>
+#include <array>
+#include <cmath>
 #include <cstring>
 #include <string>
 #include <utility>
@@ -1032,10 +1035,340 @@ inline Stream scene_dxt_small_mips() {
     return s;
 }
 
+// --- GFX-12 (ADR 0028 amendment 4): transform programs, one 8x8 tile per case --------------------------------------
+// Each tile is a quad whose 4 vertices carry different inputs; its program writes oPos from v0 and computes R0, which
+// the tile's last instruction maps into oD0 (R0 * c100.x + c100.y, final). The CPU interpreter (gfx::vp_run) writes
+// the golden; the Vulkan test draws it with the VP uber shader and requires max delta <= 1 against the CPU transform.
+namespace vp {
+using ngb::gfx::VpInstr;
+using ngb::gfx::VpSrc;
+inline VpSrc src(int mux, int reg, const char* swz, bool neg) {
+    VpSrc s;
+    s.mux = mux;
+    s.reg = reg;
+    for (int i = 0; i < 4; ++i) {
+        const char c = swz[i < static_cast<int>(std::strlen(swz)) ? i : static_cast<int>(std::strlen(swz)) - 1];
+        s.swz[i] = static_cast<std::uint8_t>(c == 'x' ? 0 : c == 'y' ? 1 : c == 'z' ? 2 : 3);
+    }
+    s.neg = neg;
+    return s;
+}
+inline VpSrc r(int i, const char* swz = "xyzw", bool neg = false) { return src(1, i, swz, neg); }
+inline VpSrc v(int i, const char* swz = "xyzw", bool neg = false) { return src(2, i, swz, neg); }
+inline VpSrc c(int i, const char* swz = "xyzw", bool neg = false) { return src(3, i, swz, neg); }
+// MAC op into R[out] (mask bits: 8 x, 4 y, 2 z, 1 w).
+inline VpInstr mac(int op, int out, int mask, VpSrc a, VpSrc b = {}, VpSrc cc = {}) {
+    VpInstr in;
+    in.mac = op;
+    in.out_r = out;
+    in.mac_mask = mask;
+    in.a = a;
+    in.b = b;
+    in.c = cc;
+    return in;
+}
+// ILU op (reads C) into R[out].
+inline VpInstr ilu(int op, int out, int mask, VpSrc cc) {
+    VpInstr in;
+    in.ilu = op;
+    in.out_r = out;
+    in.ilu_mask = mask;
+    in.c = cc;
+    return in;
+}
+inline VpInstr to_o(VpInstr in, int o, int mask, bool from_ilu = false) {
+    in.out_o = o;
+    in.o_mask = mask;
+    in.o_from_ilu = from_ilu;
+    return in;
+}
+enum { MOV = 1, MUL, ADD, MAD, DP3, DPH, DP4, DST, MIN, MAX, SLT, SGE, ARL };
+enum { IMOV = 1, RCP, RCC, RSQ, EXP, LOG, LIT };
+inline VpInstr pos() { return to_o(mac(MOV, 0, 0, v(0)), ngb::gfx::kOutPos, 0xF); }
+inline VpInstr map_out() {   // oD0 = R0 * c100.x + c100.y (final)
+    VpInstr in = to_o(mac(MAD, 0, 0, r(0), c(100, "x"), c(100, "y")), ngb::gfx::kOutD0, 0xF);
+    in.final = true;
+    return in;
+}
+inline void load_program(Stream& s, unsigned slot, const std::vector<std::array<std::uint32_t, 4>>& words) {
+    s.op(0x1E9C, slot);
+    std::uint32_t n = 0;
+    for (const auto& t : words)
+        for (std::uint32_t w : t) s.op(0x0B00 + 4 * (n++ % 32), w);
+    s.op(0x1EA0, slot);
+}
+inline void load_program(Stream& s, unsigned slot, const std::vector<VpInstr>& prog) {
+    std::vector<std::array<std::uint32_t, 4>> w;
+    for (const VpInstr& in : prog) w.push_back(ngb::gfx::vp_encode(in));
+    load_program(s, slot, w);
+}
+inline void constant(Stream& s, unsigned i, float x, float y, float z, float w) {
+    s.op(0x1EA4, i);
+    s.opf(0x0B80, x); s.opf(0x0B84, y); s.opf(0x0B88, z); s.opf(0x0B8C, w);
+}
+}  // namespace vp
+
+inline Stream scene_vp_ops() {
+    using namespace vp;
+    using namespace ngb::gfx;
+    Stream s;
+    s.name = "nv_vp_ops";
+    s.scale_check = false;
+    surface_setup(s, 0x0);
+    clear(s, 0xFF000000u, 0, 0, kW - 1, kH - 1, 0xF0);
+    // Constants (identity composite unused: programs write screen-space positions).
+    constant(s, 0, 0.5f, -0.75f, 1.25f, 0.3f);
+    constant(s, 1, 0.25f, 0.5f, -0.5f, 1.0f);
+    constant(s, 2, 0.4f, -0.3f, 0.2f, 0.5f);
+    constant(s, 3, 0.7f, 1.1f, -0.6f, 0.9f);
+    constant(s, 4, 0.1f, -0.4f, 0.8f, -1.2f);
+    constant(s, 5, 0.9f, 0.1f, 0.6f, 0.3f);
+    constant(s, 6, 1.0f / 32, 1.0f / 24, 1.0f, 1.0f);
+    {   // c7 = (+inf, -inf, 2, 2): anything times zero is zero
+        s.op(0x1EA4, 7);
+        s.op(0x0B80, 0x7F800000u); s.op(0x0B84, 0xFF800000u); s.opf(0x0B88, 2.0f); s.opf(0x0B8C, 2.0f);
+    }
+    constant(s, 10, 1.5f, -1.5f, 0.0f, 0.75f);
+    constant(s, 11, -0.5f, 1.0f, 1.75f, -1.0f);
+    constant(s, 12, 0.25f, 0.5f, -1.75f, 1.25f);
+    constant(s, 13, -1.25f, 0.0f, 0.5f, 1.5f);
+    constant(s, 189, 0.5f, 1.0f, -1.0f, 0.0f);
+    constant(s, 190, 1.75f, -0.25f, 0.25f, 1.0f);
+    constant(s, 191, -1.5f, 0.75f, 1.5f, -0.5f);
+    // Skinning matrices (rows): c20-c23 identity, c24-c27 a translation by (1, -0.5, 0).
+    for (int m = 0; m < 2; ++m)
+        for (int row = 0; row < 4; ++row)
+            constant(s, 20 + 4 * m + row, row == 0 ? 1.0f : 0.0f, row == 1 ? 1.0f : 0.0f, row == 2 ? 1.0f : 0.0f,
+                     row == 3 ? 1.0f : (m == 1 && row == 0 ? 1.0f : m == 1 && row == 1 ? -0.5f : 0.0f));
+    // Lighting: light direction, half vector, ambient, diffuse colour, specular colour, power.
+    constant(s, 30, 0.0f, 0.6f, -0.8f, 0.0f);
+    constant(s, 32, 0.1f, 0.08f, 0.12f, 1.0f);
+    constant(s, 33, 0.8f, 0.5f, 0.3f, 1.0f);
+    constant(s, 34, 0.3f, 0.4f, -0.866f, 0.0f);
+    constant(s, 35, 0.0f, 0.0f, 0.0f, 12.0f);
+    constant(s, 36, 0.6f, 0.7f, 0.9f, 0.0f);
+    constant(s, 100, 0.2f, 0.4f, 0.0f, 0.0f);
+    s.op(0x1E94, 2);   // program mode
+    // Vertex buffer at 0x1000, stride 148: v0 position, v1 weights, v2 normal, v9-v14 inputs (float4), v3 D3DCOLOR.
+    constexpr unsigned kStride = 148;
+    const int slots[10] = {0, 1, 2, 9, 10, 11, 12, 13, 14, 3};
+    const unsigned offs[10] = {0, 16, 32, 48, 64, 80, 96, 112, 128, 144};
+    s.op(0x019C, 0x3000);
+    array_formats(s, {{0, 2 | 4u << 4}, {1, 2 | 4u << 4}, {2, 2 | 4u << 4}, {9, 2 | 4u << 4}, {10, 2 | 4u << 4},
+                      {11, 2 | 4u << 4}, {12, 2 | 4u << 4}, {13, 2 | 4u << 4}, {14, 2 | 4u << 4}, {3, 0 | 4u << 4}},
+                  kStride);
+    for (int i = 0; i < 10; ++i) s.op(0x1720 + 4 * static_cast<unsigned>(slots[i]), 0x1000 + offs[i]);
+    std::uint32_t seed = 0x6F12C0DEu;
+    auto rnd = [&] { seed ^= seed << 13; seed ^= seed >> 17; seed ^= seed << 5; return (seed >> 8) / 16777216.0f; };
+    auto range = [&](float lo, float hi) { return lo + (hi - lo) * rnd(); };
+    int tile = 0;
+    std::vector<std::uint32_t> words_of_tile;   // the last tile's 4 vertices as an inline array
+    // Writes the tile's 4 vertices; returns the first vertex index.
+    auto vertices = [&]() {
+        const float x0 = static_cast<float>(tile % 8) * 8, y0 = static_cast<float>(tile / 8) * 8;
+        const float px[4] = {x0, x0 + 8, x0 + 8, x0}, py[4] = {y0, y0, y0 + 8, y0 + 8};
+        const float arl_x[4] = {0.0f, 1.9995f, 2.5f, 3.0f}, arl_z[4] = {-2.0f, -1.0f, 0.0f, 1.0f};
+        const std::uint32_t at0 = 0x1000 + static_cast<std::uint32_t>(tile) * 4 * kStride;
+        words_of_tile.clear();
+        for (int k = 0; k < 4; ++k) {
+            VbWriter w{s.ram, at0 + static_cast<std::uint32_t>(k) * kStride};
+            w.f(px[k]); w.f(py[k]); w.f(0.25f); w.f(1.0f);
+            const bool half = (k & 1) != 0;
+            w.f(half ? 0.5f : 0.25f); w.f(half ? 0.5f : 0.75f); w.f(0.0f); w.f(0.0f);
+            const float nx = range(-0.6f, 0.6f), ny = range(-0.6f, 0.6f);
+            w.f(nx); w.f(ny); w.f(-std::sqrt(std::max(0.0f, 1.0f - nx * nx - ny * ny))); w.f(0.0f);
+            for (int j = 0; j < 4; ++j) w.f(range(-2.0f, 2.0f));                                // v9
+            w.f(arl_x[k]); w.f(static_cast<float>(k)); w.f(arl_z[k]); w.f(0.0f);               // v10
+            for (int j = 0; j < 4; ++j) w.f(range(0.3f, 3.5f));                                 // v11
+            for (int j = 0; j < 4; ++j) w.f(range(-1.5f, 1.5f));                                // v12
+            w.f(range(-0.5f, 1.0f)); w.f(range(0.0f, 1.0f)); w.f(0.0f); w.f(range(0.0f, 20.0f)); // v13
+            w.f(0.0f); w.f(0.0f); w.f(range(0.0f, 1.0f)); w.f(range(0.0f, 1.0f));               // v14
+            w.u32(0xFF000000u | static_cast<std::uint32_t>(rnd() * 16777215.0f));               // v3
+            // Inline arrays pack the enabled attributes in slot order: v0, v1, v2, v3, v9-v14.
+            for (int slot : {0, 1, 2, 3, 9, 10, 11, 12, 13, 14}) {
+                int i = 0;
+                while (slots[i] != slot) ++i;
+                for (unsigned b = 0; b < (slot == 3 ? 4u : 16u); b += 4) {
+                    std::uint32_t x;
+                    std::memcpy(&x, &s.ram.bytes[at0 + static_cast<std::uint32_t>(k) * kStride + offs[i] + b], 4);
+                    words_of_tile.push_back(x);
+                }
+            }
+        }
+        return static_cast<std::uint32_t>(tile) * 4;
+    };
+    auto draw = [&](unsigned slot, std::vector<VpInstr> prog, std::uint32_t final_cw0 = 0x04) {
+        load_program(s, slot, prog);
+        combiner_final(s, final_cw0, 0x14u << 8);
+        const std::uint32_t first = vertices();
+        s.op(0x17FC, 8);   // quads
+        s.op(0x1810, first | 3u << 24);
+        s.op(0x17FC, 0);
+        ++tile;
+    };
+    auto body = [&](std::vector<VpInstr> b) {
+        std::vector<VpInstr> p{pos()};
+        p.insert(p.end(), b.begin(), b.end());
+        p.push_back(map_out());
+        draw(0, p);
+    };
+    // MAC operations, swizzles and negation.
+    body({mac(MOV, 0, 0xF, v(9, "wzyx"))});
+    body({mac(MUL, 0, 0xF, v(9), c(0))});
+    body({mac(ADD, 0, 0xF, v(9), {}, c(1, "xyzw", true))});
+    body({mac(MAD, 0, 0xF, v(9, "xyzw", true), c(0), c(0, "yzwx"))});
+    body({mac(DP3, 0, 0xF, v(9), c(2))});
+    body({mac(DPH, 0, 0xF, v(9), c(2))});
+    body({mac(DP4, 0, 0xF, v(9), c(2))});
+    body({mac(DST, 0, 0xF, v(9), v(9, "yxwz"))});
+    body({mac(MIN, 0, 0xF, v(9), c(4))});
+    body({mac(MAX, 0, 0xF, v(9), c(4, "xyzw", true))});
+    body({mac(SLT, 0, 0xF, v(9), c(4))});
+    body({mac(SGE, 0, 0xF, v(9), c(4, "wzyx"))});
+    // ARL: a0 = floor(x + 0.001) per vertex, then c[a0 + n]; out of range reads 0.
+    { VpInstr m = mac(MOV, 0, 0xF, c(10)); m.a0x = true; body({mac(ARL, 0, 0, v(10, "x")), m}); }
+    { VpInstr m = mac(MOV, 0, 0xF, c(189)); m.a0x = true; body({mac(ARL, 0, 0, v(10, "y")), m}); }
+    { VpInstr m = mac(MOV, 0, 0xF, c(1)); m.a0x = true; body({mac(ARL, 0, 0, v(10, "z")), m}); }
+    // ILU operations.
+    body({ilu(IMOV, 0, 0xF, v(9, "yzwx"))});
+    body({ilu(RCP, 0, 0xF, v(11, "x"))});
+    body({ilu(RCC, 0, 0xF, v(11, "y"))});
+    body({ilu(RSQ, 0, 0xF, v(11, "z"))});
+    body({ilu(EXP, 0, 0xF, v(12, "x"))});
+    body({ilu(LOG, 0, 0xF, v(11, "w"))});
+    body({ilu(LIT, 0, 0xF, v(13))});
+    // Paired MAC + ILU: the ILU writes R1, the MAC its own register; both read the same C operand.
+    {
+        VpInstr p = mac(MAD, 2, 0xF, v(11), c(0), v(11, "wzyx"));
+        p.ilu = RCP;
+        p.ilu_mask = 0xF;
+        body({p, mac(ADD, 0, 0xF, r(2), {}, r(1, "xyzw", true))});
+    }
+    {   // A paired MAC aimed at R1 is dropped: R1.zw keep c5, R1.xy take the ILU result.
+        VpInstr p = mac(MOV, 1, 0xF, v(9));
+        p.ilu = RSQ;
+        p.ilu_mask = 0xC;
+        p.c = v(9, "x");
+        body({mac(MOV, 1, 0xF, c(5)), p, mac(MUL, 0, 0xF, r(1), v(11))});
+    }
+    // Write masks: R0 = c5, then R0.xz from v9, then R0.w from the ILU.
+    body({mac(MOV, 0, 0xF, c(5)), mac(MOV, 0, 0xA, v(9)), ilu(IMOV, 0, 0x1, v(9, "y"))});
+    // R12 reads back oPos; a write to R12 is a write to oPos.
+    body({mac(MUL, 0, 0xF, r(12), c(6))});
+    {
+        std::vector<VpInstr> p{mac(MOV, 12, 0xF, v(0)), mac(MUL, 0, 0xF, r(12), c(6)), map_out()};
+        draw(0, p);
+    }
+    {   // FINAL stops the program: the instruction after it is not run.
+        std::vector<VpInstr> p{pos(), mac(MOV, 0, 0xF, v(9)), map_out(), to_o(mac(MOV, 0, 0, c(5)), kOutD0, 0xF)};
+        draw(0, p);
+    }
+    {   // A write to a constant (output to C) is skipped: c7 stays.
+        std::vector<std::array<std::uint32_t, 4>> w;
+        w.push_back(vp_encode(pos()));
+        std::array<std::uint32_t, 4> cw = vp_encode(to_o(mac(MOV, 0, 0, v(9)), 7, 0xF));
+        cw[3] &= ~(1u << 11);
+        w.push_back(cw);
+        w.push_back(vp_encode(mac(MUL, 0, 0xF, v(14), c(7))));
+        w.push_back(vp_encode(map_out()));
+        load_program(s, 0, w);
+        combiner_final(s, 0x04, 0x14u << 8);
+        const std::uint32_t first = vertices();
+        s.op(0x17FC, 8);
+        s.op(0x1810, first | 3u << 24);
+        s.op(0x17FC, 0);
+        ++tile;
+    }
+    body({mac(MUL, 0, 0xF, v(9, "x", true), c(0, "y", true))});   // negated scalar swizzles
+    body({mac(MUL, 0, 0xF, v(14), c(7))});                        // 0 * inf = 0
+    body({ilu(RSQ, 0, 0xF, v(14, "x"))});                         // 1/sqrt(0) = inf (clamped to 1)
+    body({ilu(LOG, 0, 0xF, v(14, "x"))});                         // log(0) = -inf (clamped to 0)
+    body({ilu(RCP, 0, 0xF, v(14, "y"))});                         // 1/0 = inf
+    // oD1 with specular on (shown through v1), then off (v1 = 0, 0, 0, 1).
+    s.op(0x03B8, 1);
+    draw(0, {pos(), to_o(mac(MOV, 0, 0, v(3)), kOutD0, 0xF), mac(ADD, 0, 0xF, v(9), {}, c(1)),
+             [] { VpInstr m = to_o(mac(MAD, 0, 0, r(0), c(100, "x"), c(100, "y")), kOutD1, 0xF); m.final = true; return m; }()},
+         0x05);
+    s.op(0x03B8, 0);
+    draw(0, {pos(), [] { VpInstr m = to_o(mac(MOV, 0, 0, v(9)), kOutD1, 0xF); m.final = true; return m; }()}, 0x05);
+    // oT0 through a pass-through stage (colour = clamp(t0)).
+    s.op(0x1E70, 4);
+    draw(0, {pos(), mac(MUL, 0, 0xF, v(12), c(100, "x")), [] { VpInstr m = to_o(mac(ADD, 0, 0, r(0), {}, c(100, "y")), kOutT0, 0xF); m.final = true; return m; }()},
+         0x08);
+    s.op(0x1E70, 0);
+    // Fog: oFog.x is the distance; linear, then exp2. out = fog * v0 + (1 - fog) * fog colour.
+    s.op(0x02A8, 0xFF40C0FFu);
+    s.op(0x02A4, 1);
+    s.op(0x029C, 0x2601);
+    s.opf(0x09C0, 2.0f); s.opf(0x09C4, -1.0f); s.opf(0x09C8, 0.0f);
+    {
+        load_program(s, 0, std::vector<VpInstr>{pos(), to_o(mac(MOV, 0, 0, v(3)), kOutD0, 0xF),
+                                                [] { VpInstr m = to_o(mac(MOV, 0, 0, v(14, "z")), kOutFog, 0xF); m.final = true; return m; }()});
+        combiner_final(s, 0x13u << 24 | 0x04u << 16 | 0x03u << 8, 0x14u << 8);
+        const std::uint32_t first = vertices();
+        s.op(0x17FC, 8); s.op(0x1810, first | 3u << 24); s.op(0x17FC, 0);
+        ++tile;
+        s.op(0x029C, 0x801);
+        s.opf(0x09C0, 1.5f); s.opf(0x09C4, 0.4f);
+        const std::uint32_t f2 = vertices();
+        s.op(0x17FC, 8); s.op(0x1810, f2 | 3u << 24); s.op(0x17FC, 0);
+        ++tile;
+    }
+    s.op(0x02A4, 0);
+    // Skinning: oPos = (M0 v0) w.x + (M1 v0) w.y, colour from v3.
+    draw(0, {mac(DP4, 2, 0x8, v(0), c(20)), mac(DP4, 2, 0x4, v(0), c(21)), mac(DP4, 2, 0x2, v(0), c(22)),
+             mac(DP4, 2, 0x1, v(0), c(23)), mac(DP4, 3, 0x8, v(0), c(24)), mac(DP4, 3, 0x4, v(0), c(25)),
+             mac(DP4, 3, 0x2, v(0), c(26)), mac(DP4, 3, 0x1, v(0), c(27)), mac(MUL, 2, 0xF, r(2), v(1, "x")),
+             to_o(mac(MAD, 0, 0, r(3), v(1, "y"), r(2)), kOutPos, 0xF),
+             [] { VpInstr m = to_o(mac(MOV, 0, 0, v(3)), kOutD0, 0xF); m.final = true; return m; }()});
+    // Lighting: ambient + diffuse * max(N.L, 0) + specular * LIT's power term.
+    draw(0, {pos(), mac(DP3, 1, 0x8, v(2), c(30)), mac(DP3, 1, 0x4, v(2), c(34)), mac(MOV, 1, 0x1, c(35)),
+             ilu(LIT, 2, 0xF, r(1)), mac(MUL, 3, 0xF, r(2, "y"), c(33)), mac(ADD, 0, 0xF, r(3), {}, c(32)),
+             mac(MUL, 3, 0xF, r(2, "z"), c(36)),
+             [] { VpInstr m = to_o(mac(ADD, 0, 0, r(0), {}, r(3)), kOutD0, 0xF); m.final = true; return m; }()});
+    // Program start slot other than 0; then a program without FINAL at the end of program memory.
+    {
+        std::vector<VpInstr> p{pos(), mac(MAD, 0, 0xF, v(12), c(3), c(3, "wzyx")), map_out()};
+        draw(50, p);
+        std::vector<VpInstr> q{pos(), mac(MUL, 0, 0xF, v(12), c(4)), mac(ADD, 0, 0xF, r(0), {}, c(5)), map_out()};
+        q.back().final = false;
+        draw(kVpMaxInstructions - 4, q);
+    }
+    // Inline array and index list (the other two vertex sources).
+    {
+        load_program(s, 0, std::vector<VpInstr>{pos(), mac(DP4, 0, 0xF, v(9), c(3)), map_out()});
+        combiner_final(s, 0x04, 0x14u << 8);
+        vertices();
+        s.op(0x17FC, 8);
+        for (std::uint32_t w : words_of_tile) s.op(0x1818, w);
+        s.op(0x17FC, 0);
+        ++tile;
+        const std::uint32_t f = vertices();
+        s.op(0x17FC, 8);
+        s.op(0x1800, f | (f + 1) << 16);
+        s.op(0x1800, (f + 2) | (f + 3) << 16);
+        s.op(0x17FC, 0);
+        ++tile;
+    }
+    // Outputs the fragment stage ignores (oB0, oPts) and an ILU result routed straight to oD0.
+    body({to_o(mac(MOV, 0, 0, v(9)), kOutB0, 0xF), to_o(mac(MOV, 0, 0, v(9)), kOutPts, 0xF), mac(MOV, 0, 0xF, v(12))});
+    draw(0, {pos(), [] { VpInstr m = to_o(ilu(RCP, 0, 0, v(11, "x")), kOutD0, 0xF, true); m.final = true; return m; }()});
+    {   // Paired, the MAC writing a register and the ILU (EXP) going to oD0.
+        VpInstr p = to_o(mac(MAD, 0, 0xF, v(12), c(0), c(0)), kOutD0, 0xF, true);
+        p.ilu = EXP;
+        p.final = true;
+        draw(0, {pos(), p});
+    }
+    s.op(0x1E94, 0);
+    s.op(0x012C, 0);
+    return s;
+}
+
 inline std::vector<Stream> all_scenes() {
     return {scene_clear(), scene_triangle(), scene_textured_quad(), scene_depth_stencil(), scene_cull_alpha(),
             scene_near_clip(), scene_palette(), scene_ff_fog_texgen(), scene_mip_yuv(), scene_lod_bias(), scene_rtt(), scene_ff_light(),
-            scene_ff_gpu_light(), scene_ff_gpu_texgen(), scene_dxt(), scene_dxt_small_mips(), scene_two_sided(), scene_window_clip()};
+            scene_ff_gpu_light(), scene_ff_gpu_texgen(), scene_dxt(), scene_dxt_small_mips(), scene_two_sided(), scene_window_clip(),
+            scene_vp_ops()};
 }
 
 // ADR 0028 option 4: random register-combiner configurations (1-8 stages, mux, dot products, every final-combiner

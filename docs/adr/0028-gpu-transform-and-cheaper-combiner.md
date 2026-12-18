@@ -205,3 +205,23 @@ Gain (E):
 - host render thread −0.2 ms/flip in sync and −1.6 ms/flip in async;
 - A57 about −2 ms (sync) and −15 ms (async shadow pass) per flip, for about +0.1-0.3 ms of GPU;
 - less vertex-ring traffic (raw attributes instead of transformed vertices; `vertex_mb` −30-50 %).
+
+### Implementation status
+
+- **(A) shader and goldens (done).** `src/pgraph/shaders/pgraph_vp.vert` interprets the program per vertex; the raw
+  attribute fetch moved to `src/pgraph/shaders/pgraph_attr.glsl`, included by the FF and VP shaders
+  (`GL_GOOGLE_include_directive`, so a fourth SPIR-V header `pgraph_vp_vert_spv.h` joins the build scripts). Bindings:
+  the program shares binding 7 with the FF state (one 2.7 KB slice), the state block (header, inline attributes, 192
+  constants) is a new binding 8; the pipeline key's vertex stage `1 << 29` selects the VP shader. `gfx::NvVpDraw` and
+  `NvRenderer::draw_vp()`; Kelvin routes VP draws to it under the rules of point 4 when the renderer's `gpu_vp()` is on
+  (`VkNvRenderer::set_gpu_vp()`, default off; nothing else turns it on yet). Numerical choices that keep the GPU equal to
+  `vp_run`: C-style `fmin`/`fmax` (a NaN operand gives the other), `mul0` per component, exact `2^floor` and the LOG
+  exponent and mantissa from `frexp`, LIT with `y = 0` handled explicitly (`log2(0)` is undefined in GLSL), RSQ of 0 and
+  of infinity as on the CPU, RCC's clamp keeping the sign of `-0`.
+  Gate: the new stream `nv_vp_ops` (48 tiles: every MAC and ILU op, swizzles, negation, write masks, ARL with in- and
+  out-of-range indices, paired MAC/ILU writes including a dropped MAC write to R1, R12 read and write, FINAL placement,
+  a program without FINAL at the end of program memory, a start slot other than 0, a skipped constant write, 0 x inf,
+  RSQ/RCP/LOG of 0, oD1 with specular on and off, oT0, oFog with linear and exp2 fog, a skinned and a lit program, the
+  three vertex sources). Its golden comes from the CPU reference; on Apple M1/MoltenVK every stream drawn with GPU VP is
+  within max delta 1 of its golden and **max delta 0** of the same stream drawn from the CPU interpreter's vertices
+  (gate: ≤ 1, no pixel over). A mutated shader (DP3 dropping z) fails the gate (max delta 187).

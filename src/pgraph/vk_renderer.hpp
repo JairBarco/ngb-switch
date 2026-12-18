@@ -164,6 +164,12 @@ public:
     // A copy refreshed once per presented frame under a lock: safe to read from another thread (diagnostics).
     PipelineStats pipeline_stats_published() const;
     void draw_ff(const gfx::NvSurface& s, const gfx::NvDrawState& st, const gfx::NvFfDraw& d) override;
+    // Vertex programs on the GPU (ADR 0028 amendment 4, GFX-12): the VP uber vertex shader (shaders/pgraph_vp.vert)
+    // interprets the transform program per vertex over the same raw attributes. Off by default until the gates pass;
+    // the CPU interpreter (gfx::vp_run) stays the reference and the fallback.
+    bool gpu_vp() const override { return gpu_vp_ && ok_; }
+    void set_gpu_vp(bool on) { gpu_vp_ = on; }
+    void draw_vp(const gfx::NvSurface& s, const gfx::NvDrawState& st, const gfx::NvVpDraw& d) override;
     // Internal resolution and anisotropic filtering (F2). A scale change re-creates each render target at its next use
     // (its contents are lost: the title's next clear repaints it); an anisotropy change only selects other samplers.
     void set_quality(const gfx::NvQuality& q) override;
@@ -205,6 +211,7 @@ public:
     struct WorkCounters {
         std::uint64_t passes = 0, barriers = 0, vertex_bytes = 0, ring_flushes = 0, draws = 0;
         std::uint64_t ff_draws = 0, ff_state_writes = 0;   // GPU fixed-function draws; FF state blocks written
+        std::uint64_t vp_draws = 0, vp_prog_writes = 0, vp_state_writes = 0;   // GPU vertex-program draws; blocks written
         double pipeline_ms = 0, pipeline_max_ms = 0, fence_wait_max_ms = 0;   // pipeline creation; longest fence wait
         // GPU time of the completed submits (timestamp queries at the start and end of each command buffer; local
         // measurement, ADR 0028). gpu_timed is false when the device has no graphics timestamps.
@@ -414,9 +421,11 @@ private:
     void swap_ctx();
     void reset_rings();
     VkResult queue_submit(const VkSubmitInfo& si, VkFence f);
-    // idx null: `verts` is a triangle list. ff: a GPU fixed-function draw (verts unused, idx = ff->idx).
+    // idx null: `verts` is a triangle list. ff / vp: a GPU fixed-function / vertex-program draw (verts unused, idx =
+    // ff->idx or vp->idx).
     void draw_internal(const gfx::NvSurface& s, const gfx::NvDrawState& st, const std::vector<gfx::NvVertex>& verts,
-                       const std::vector<std::uint32_t>* idx = nullptr, const gfx::NvFfDraw* ff = nullptr);
+                       const std::vector<std::uint32_t>* idx = nullptr, const gfx::NvFfDraw* ff = nullptr,
+                       const gfx::NvVpDraw* vp = nullptr);
 
 #define NGB_PG_INSTANCE_FNS(X)                                                                                         \
     X(DestroyInstance) X(EnumeratePhysicalDevices) X(GetPhysicalDeviceProperties) X(GetPhysicalDeviceMemoryProperties) \
@@ -470,11 +479,16 @@ private:
     VkPipelineLayout pl_ = VK_NULL_HANDLE;
     VkDescriptorPool dpool_ = VK_NULL_HANDLE;
     std::uint32_t dsets_used_ = 0;
-    VkShaderModule vs_ = VK_NULL_HANDLE, fs_ = VK_NULL_HANDLE, ffvs_ = VK_NULL_HANDLE, specfs_ = VK_NULL_HANDLE;
-    bool gpu_ff_ = true, ff_specialise_ = true;
+    VkShaderModule vs_ = VK_NULL_HANDLE, fs_ = VK_NULL_HANDLE, ffvs_ = VK_NULL_HANDLE, specfs_ = VK_NULL_HANDLE, vpvs_ = VK_NULL_HANDLE;
+    bool gpu_ff_ = true, ff_specialise_ = true, gpu_vp_ = false;
     std::vector<gfx::NvVertex> no_verts_;
     VkDeviceSize last_ffoff_ = ~VkDeviceSize(0);   // FF state block last written in the current context's UBO ring
     std::array<std::uint32_t, gfx::kNvFfStateWords> last_ff_{};
+    // VP program and state blocks last written in the current context's UBO ring (ADR 0028 amendment 4).
+    VkDeviceSize last_vpprog_off_ = ~VkDeviceSize(0), last_vpst_off_ = ~VkDeviceSize(0);
+    std::uint64_t last_vp_hash_ = 0, last_vp_gen_ = 0;
+    std::array<std::uint32_t, gfx::kNvVpProgramWords> last_vp_prog_{};
+    std::array<std::uint32_t, gfx::kNvVpStateWords> last_vp_state_{};
     Buffer vtx_, idx_, ubo_, staging_, readback_;
     // Ring demand (ADR 0041 item 4): the most one submit context needed (bytes used when it overflowed plus the draw
     // that did not fit). A context that becomes idle (reset_rings) grows to it, so both contexts converge and a frame
@@ -513,7 +527,7 @@ private:
     // What the current command buffer / pass has bound (skips redundant binds).
     VkPipeline bound_pipe_ = VK_NULL_HANDLE;
     VkDescriptorSet bound_set_ = VK_NULL_HANDLE;
-    std::uint32_t bound_uoff_[3] = {~0u, ~0u, ~0u};
+    std::uint32_t bound_uoff_[4] = {~0u, ~0u, ~0u, ~0u};
     float bound_info_[28] = {};
     bool bound_info_ok_ = false, bound_vp_ = false, bound_sc_ok_ = false, bound_vtx_ = false, bound_idx_ = false, bound_bc_ok_ = false;
     std::uint32_t bound_bc_ = 0;   // NV097_SET_BLEND_COLOR (ARGB) last set as the blend constants

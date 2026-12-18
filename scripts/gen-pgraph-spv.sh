@@ -17,6 +17,8 @@ sh "$tree/src/pgraph/shaders/make_pgraph_frag.sh" "$tree/src/gfx/shaders/uber_co
 "$glslang" -V --quiet --vn kPgraphVertSpv -o "$out/pgraph_vert_spv.h" "$tree/src/pgraph/shaders/pgraph.vert"
 # Fixed-function uber vertex shader (ADR 0028).
 "$glslang" -V --quiet --vn kPgraphFfVertSpv -o "$out/pgraph_ff_vert_spv.h" "$tree/src/pgraph/shaders/pgraph_ff.vert"
+# Vertex-program uber vertex shader (ADR 0028 amendment 4); both include pgraph_attr.glsl from their directory.
+"$glslang" -V --quiet --vn kPgraphVpVertSpv -o "$out/pgraph_vp_vert_spv.h" "$tree/src/pgraph/shaders/pgraph_vp.vert"
 # Specialised combiner (ADR 0028 option 4).
 sh "$tree/src/pgraph/shaders/make_spec_combiner.sh" "$tree/src/gfx/shaders/uber_combiner.frag" "$out/spec_combiner.frag"
 sh "$tree/src/pgraph/shaders/make_pgraph_frag.sh" "$out/spec_combiner.frag" "$tree/src/pgraph/shaders/pgraph_tex.glsl" \
@@ -25,5 +27,5 @@ sh "$tree/src/pgraph/shaders/make_pgraph_frag.sh" "$out/spec_combiner.frag" "$tr
 # Zero-copy present: the overlay drawn on the GPU (src/pgraph/vk_compositor.cpp).
 "$glslang" -V --quiet --vn kOverlayVertSpv -o "$out/overlay_vert_spv.h" "$tree/src/pgraph/shaders/overlay.vert"
 "$glslang" -V --quiet --vn kOverlayFragSpv -o "$out/overlay_frag_spv.h" "$tree/src/pgraph/shaders/overlay.frag"
-test -s "$out/pgraph_frag_spv.h" && test -s "$out/pgraph_vert_spv.h" && test -s "$out/pgraph_ff_vert_spv.h" && test -s "$out/pgraph_spec_frag_spv.h" && test -s "$out/overlay_vert_spv.h" && \
+test -s "$out/pgraph_frag_spv.h" && test -s "$out/pgraph_vert_spv.h" && test -s "$out/pgraph_ff_vert_spv.h" && test -s "$out/pgraph_vp_vert_spv.h" && test -s "$out/pgraph_spec_frag_spv.h" && test -s "$out/overlay_vert_spv.h" && \
   test -s "$out/overlay_frag_spv.h"

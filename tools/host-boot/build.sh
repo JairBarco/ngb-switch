@@ -99,6 +99,7 @@ if [ -n "$vkinc" ] && command -v glslangValidator >/dev/null 2>&1; then
   glslangValidator -V --quiet --vn kPgraphFragSpv -o "$gen_pg/pgraph_frag_spv.h" "$gen_pg/pgraph.frag"
   glslangValidator -V --quiet --vn kPgraphVertSpv -o "$gen_pg/pgraph_vert_spv.h" "$src/pgraph/shaders/pgraph.vert"
   glslangValidator -V --quiet --vn kPgraphFfVertSpv -o "$gen_pg/pgraph_ff_vert_spv.h" "$src/pgraph/shaders/pgraph_ff.vert"
+  glslangValidator -V --quiet --vn kPgraphVpVertSpv -o "$gen_pg/pgraph_vp_vert_spv.h" "$src/pgraph/shaders/pgraph_vp.vert"
   sh "$src/pgraph/shaders/make_spec_combiner.sh" "$src/gfx/shaders/uber_combiner.frag" "$gen_pg/spec_combiner.frag"
   sh "$src/pgraph/shaders/make_pgraph_frag.sh" "$gen_pg/spec_combiner.frag" "$src/pgraph/shaders/pgraph_tex.glsl" "$gen_pg/pgraph_spec.frag"
   glslangValidator -V --quiet --vn kPgraphSpecFragSpv -o "$gen_pg/pgraph_spec_frag_spv.h" "$gen_pg/pgraph_spec.frag"
