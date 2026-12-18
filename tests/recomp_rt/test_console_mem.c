@@ -168,6 +168,26 @@ int main(void) {
         CHECK(elide_fails == 0);
     }
 
+    /* R4: window and alias folded into one test; the cold parts keep their own paths. */
+    {
+        unsigned s0 = slow_calls;
+        *(uint32_t *)(window + 0x70000) = 0x7777u;
+        *(uint32_t *)(window + NGB_CONSOLE_RAM + 0x100) = 0x8888u;          /* window above RAM: still the window */
+        *(uint32_t *)(window + 0x20000) = 0x9999u;                          /* window below 0x60000 */
+        CHECK(ngb_gld32(0x70000u) == 0x7777u && ngb_gld32(0x80070000u) == 0x7777u && MEM32(0x80070000u) == 0x7777u);
+        CHECK(ngb_gld32(NGB_CONSOLE_RAM + 0x100u) == 0x8888u && ngb_gld32(0x20000u) == 0x9999u);
+        CHECK(slow_calls == s0);
+        CHECK(ngb_gld32o(0x80061000u, 0xF000u) == 0x7777u);                 /* register in the alias: R4 fast path */
+        ngb_gst16o(0x80068000u, 0x8000u, 0x1234);
+        CHECK(*(uint16_t *)(window + 0x70000) == 0x1234u && slow_calls == s0);
+        const uint32_t tail = 0x80000000u + NGB_CONSOLE_RAM - 0x8000u;    /* register within the slack of the end */
+        *(uint32_t *)(window + NGB_CONSOLE_RAM - 0x8000u + 0x10) = 0x4242u;
+        CHECK(ngb_gld32o(tail, 0x10u) == 0x4242u && slow_calls == s0);     /* whole-address alias test */
+        CHECK(ngb_gld32(0x80020000u) == *(uint32_t *)(kimage + 0x10000) && slow_calls == s0 + 1);  /* header page */
+        (void)ngb_gld32(0x80000000u + NGB_CONSOLE_RAM + 0x100u);           /* alias tail: ngb_xslow */
+        CHECK(slow_calls == s0 + 2);
+    }
+
     /* R1: the local base copy (default) or the global (NGB_BASE_LOCAL=0). */
     {
         uint8_t *other = calloc(1, NGB_CONSOLE_WINDOW);
