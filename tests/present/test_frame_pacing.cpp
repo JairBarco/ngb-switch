@@ -30,7 +30,7 @@ TEST(swap_interval_follows_the_fps_target) {
     // "30_2tick" cannot be forced by this build: same 30 lock, guest still at 60, and the label says so.
     const PacingPlan p2t = plan_pacing(FpsMode::TwoTick30);
     CHECK(p2t.target_fps == 30 && p2t.swap_interval == 2 && p2t.guest_hz == 60 && p2t.two_tick_requested);
-    CHECK(std::string(p2t.label).find("2-tick unavailable") != std::string::npos);
+    CHECK(std::string(p2t.label).find("30 full speed (2-tick)") != std::string::npos);
 }
 
 TEST(settings_profiles_map_to_intervals) {

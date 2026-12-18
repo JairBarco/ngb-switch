@@ -103,6 +103,25 @@
    "category": "save-load",
    "status": "needs-route",
    "save": null
+  },
+  {
+   "id": "chapter1-game-speed",
+   "category": "chapter",
+   "status": "ready",
+   "route": "gameplay.txt",
+   "start_s": 240,
+   "dur_s": 60,
+   "est_wall_s": 330,
+   "provisional": false,
+   "harness_args": [
+    "--realtime",
+    "--game-speed",
+    "auto",
+    "--throttle-flip-ms",
+    "30"
+   ],
+   "min_game_speed": 0.98,
+   "note": "ADR 0040: real-time vblank, 30 ms per flip (the rc4 console's frame cost), controller on; the run's game speed must stay >= 98 %"
   }
  ]
 }

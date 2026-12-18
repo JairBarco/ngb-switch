@@ -62,6 +62,7 @@ class Run:
         self.scenes = []        # one dict per diag block: t, and the PIPELINES / HITCHES / IO / FRAMES counters seen in it
         self.hitch_lines = []   # per-hitch attribution lines (first 30 of the run)
         self.guest_fps = None   # last GUEST_FPS line (diag log)
+        self.game_speed = None  # last GAME_SPEED line (diag log, ADR 0040: logic ticks per second, 60 = real time)
         self.waits_line = None  # last WAITS line (diag log)
         self.phases = []        # RENDER_PHASES lines with flips (per-block per-flip render-thread times, ADR 0041)
         self.pusher_line = None  # last PUSHER line (ADR 0041)
@@ -151,6 +152,8 @@ def parse(name, text):
                 r.ticks = []    # a new boot in the same boot-ui.log: the timeline follows the last one
         elif word == "GUEST_FPS":
             r.guest_fps = rest
+        elif word == "GAME_SPEED":
+            r.game_speed = rest
         elif word == "WAITS":
             r.waits_line = rest
         elif word == "RENDER_PHASES":
@@ -315,8 +318,16 @@ def render(r):
     else:
         tl = tick_timeline(r.ticks)
         p("game fps (10 s windows, from TICK lines): %s" % tl[:200] if tl else "game fps: not logged")
+    if r.game_speed:
+        gd = kv(r.game_speed)
+        p("game speed (10 s windows, ticks/s, 60 = real time): mean %.0f%% | %s" % (
+            num(gd.get("mean_fps")) / 0.6, r.game_speed[:170]))
     if r.guest_stats:
         rates = [num(d.get("guest_fps")) for d in r.guest_stats]
+        speeds = [num(d.get("speed_pct")) for d in r.guest_stats if "speed_pct" in d]
+        if speeds:
+            p("game speed per 10 s: min %.0f%% mean %.0f%% (ticks per frame now %s)" % (
+                min(speeds), sum(speeds) / len(speeds), r.guest_stats[-1].get("ticks_per_frame", "?")))
         last = r.guest_stats[-1]
         p("game per 10 s: min %.1f mean %.1f fps | last: frame %s ms, flip_wait %s ms, full_wait %s ms, reanchors %s, "
           "cpu%% guest/render/presenter %s/%s/%s" % (

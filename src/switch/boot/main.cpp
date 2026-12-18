@@ -772,6 +772,7 @@ int main(int argc, char** argv) {
     sc.build_id = version;
     sc.settings_path = root + "/settings.toml";
     sc.mode = to_settings(mode);
+    sc.caps.two_tick = true;   // ADR 0040: the game-speed controller forces the title's 2-tick mode ("30 (full speed)")
     sc.allow_exit = true;   // Exit entry in the menu, '+'+'-' hold, boot abort (src/platform/quit_policy.hpp); a short '+' never quits
     sc.surface_w = pres->extent().w;
     sc.surface_h = pres->extent().h;
@@ -826,6 +827,8 @@ int main(int argc, char** argv) {
         if (!force && plan_set && p.swap_interval == plan.swap_interval) return;
         plan = p;
         plan_set = true;
+        // ADR 0040: the game's ticks per frame follow the wall clock (auto); "30 (full speed)" holds at least two.
+        ngb_boot_set_game_speed(p.two_tick_requested ? 3 : 2);
         const bool hw = pres->set_swap_interval(p.swap_interval);
         pacer.configure(p.swap_interval, hw);
         pacer.set_vsync_locked(hw && vsync.ok);
@@ -938,8 +941,9 @@ int main(int argc, char** argv) {
     // The game's own frame rate (guest flips per wall second), apart from the presenter's: fed once a second by
     // poll_progress, shown on the HUD, a 10 s window timeline in the diag log (GUEST_FPS).
     platform::GuestRateTimeline guest_rate;
+    platform::GuestRateTimeline game_ticks("GAME_SPEED");   // ADR 0040: logic ticks per wall second (60 = real time)
     struct {
-        std::uint64_t t_ms = 0, flips = 0, flip_wait_us = 0, full_wait_us = 0, reanchors = 0;
+        std::uint64_t t_ms = 0, flips = 0, flip_wait_us = 0, full_wait_us = 0, reanchors = 0, ticks = 0;
         std::int64_t waited_ns = 0, cpu[3] = {-1, -1, -1};
     } gs_mark;   // GUEST_STATS: values at the previous PACING_STATS line
     bool was_open = false, was_done = false;
@@ -1053,6 +1057,7 @@ int main(int argc, char** argv) {
             diag_note(boot::GameFrames::format_render_phases(now, phases_prev));
             if (now.valid) phases_prev = now;
         }
+        diag_note(game_ticks.format() + " (ticks/s; speed = ticks/s / 60)");
         {
             // Where the guest thread waited, in wall ms since boot: at flips and on a full ring for the render thread
             // (PgraphTap), and for the wall clock at its vblank (the real-time anchor: a guest ahead of 60 Hz).
@@ -1146,8 +1151,14 @@ int main(int argc, char** argv) {
             if (c[2] != bp.c[2]) { std::snprintf(b, sizeof b, "guest threads %llu", c[2]); boot_progress_tick(b); }
             if (c[6] != bp.c[6]) { std::snprintf(b, sizeof b, "guest flips %llu", c[6]); boot_progress_tick(b); }
             guest_rate.sample(t, c[6]);
+            unsigned long long gs_frames = 0, gs_ticks = 0;
+            unsigned gs_now = 1;
+            ngb_boot_game_speed(&gs_frames, &gs_ticks, &gs_now);
+            game_ticks.sample(t, gs_ticks);
             // The HUD's game line: only while the game draws and is not parked by the menu (a parked guest is 0 fps by design).
-            session.ctl().hud.set_game_fps(have_game_frame && !ngb_boot_parked() ? guest_rate.rate_fps() : -1);
+            const bool live = have_game_frame && !ngb_boot_parked();
+            session.ctl().hud.set_game_fps(live ? guest_rate.rate_fps() : -1);
+            session.ctl().hud.set_game_speed(live && gs_ticks ? game_ticks.rate_fps() / 60.0 : -1);
             refresh_effective(t);
             std::memcpy(bp.c, c, sizeof c);
             // A guest clock that does not move while the boot runs: the guest host thread is blocked in host code (a
@@ -1546,11 +1557,15 @@ int main(int argc, char** argv) {
                     double pct[3];
                     for (int i = 0; i < 3; ++i)
                         pct[i] = (cpu[i] >= 0 && gs_mark.cpu[i] >= 0 && secs > 0) ? (cpu[i] - gs_mark.cpu[i]) / (secs * 1e7) : -1;
-                    char g[400];
+                    unsigned long long gsf = 0, gst = 0;
+                    unsigned gsn = 1;
+                    ngb_boot_game_speed(&gsf, &gst, &gsn);
+                    const double speed = secs > 0 && gst >= gs_mark.ticks ? (gst - gs_mark.ticks) / (60.0 * secs) : 0;
+                    char g[480];
                     std::snprintf(g, sizeof g,
-                                  "guest_fps=%.1f guest_frame_ms=%.1f flips=%llu flip_wait_ms=%llu full_wait_ms=%llu "
+                                  "guest_fps=%.1f guest_frame_ms=%.1f speed_pct=%.0f ticks_per_frame=%u flips=%llu flip_wait_ms=%llu full_wait_ms=%llu "
                                   "vblank_waited_ms=%lld reanchors=%llu cpu_pct_guest=%.0f cpu_pct_render=%.0f cpu_pct_presenter=%.0f",
-                                  gfps, gfps > 0 ? 1000.0 / gfps : 0.0, (unsigned long long)df,
+                                  gfps, gfps > 0 ? 1000.0 / gfps : 0.0, speed * 100.0, gsn, (unsigned long long)df,
                                   (unsigned long long)((tc.flip_wait_us - gs_mark.flip_wait_us) / 1000),
                                   (unsigned long long)((tc.full_wait_us - gs_mark.full_wait_us) / 1000),
                                   (long long)((waited - gs_mark.waited_ns) / 1000000), (unsigned long long)(rean - gs_mark.reanchors),
@@ -1558,6 +1573,12 @@ int main(int argc, char** argv) {
                     milestone("GUEST_STATS", g);
                 }
                 gs_mark.t_ms = tnow;
+                {
+                    unsigned long long f0 = 0, t0 = 0;
+                    unsigned n0 = 1;
+                    ngb_boot_game_speed(&f0, &t0, &n0);
+                    gs_mark.ticks = t0;
+                }
                 gs_mark.flips = lc[6];
                 gs_mark.flip_wait_us = tc.flip_wait_us;
                 gs_mark.full_wait_us = tc.full_wait_us;

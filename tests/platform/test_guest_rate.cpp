@@ -82,6 +82,10 @@ int main() {
         GuestRateTimeline g;
         CHECK(g.format() == "GUEST_FPS windows=0 mean_fps=0.0 b<10=0 b<20=0 b<30=0 b<45=0 b<55=0 b>=55=0 idle=0 worst=none");
     }
+    {
+        ngb::platform::GuestRateTimeline g("GAME_SPEED");
+        CHECK(g.format().find("GAME_SPEED windows=0 ") == 0);
+    }
     std::printf("%s (%d failures)\n", fails ? "FAILED" : "guest_rate ok", fails);
     return fails ? 1 : 0;
 }

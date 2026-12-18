@@ -246,6 +246,12 @@ Game NRO, any scene that reaches gameplay or the title loop. Results go into `bo
 - [ ] **30 lock.** Performance (or `fps_mode = "30_present"`): `PACING fps=30 ... swap_interval=2`; `PACING_STATS` intervals
       in the second bucket, `early=0` (no frame shown after one vblank), the game runs at normal speed (a cutscene
       lasts as long as at 60), and motion has no judder by eye. Switch 60 -> 30 -> 60 in the menu without a restart.
+- [ ] **Game speed (ADR 0040).** The overlay's first line reads "game N fps  M% speed". In the first mission at the
+      default frame rate (60, Auto), `GUEST_STATS speed_pct` stays at 98-102 in every 10 s window while `guest_fps` is 25-35
+      and `ticks_per_frame` is 2 (rc4 was 31 fps at 52 %). By eye: Ryu walks and fights at normal speed (compare the
+      intro cutscene's length with a stopwatch). With "30 (full speed)": `guest_fps` 30, `speed_pct` about 100, no judder.
+      `boot.log` has `[boot] game speed (ADR 0040): controller on` (else the annotation set lacks the names). Note
+      anything that looks wrong at 3-4 ticks a frame (SPEED-Q2): physics, input in fights, event-timed cutscenes.
 - [ ] **Dock switch at the 30 lock** (swapchain recreated): still `swap_interval=2` behaviour after the switch (no 60 fps
       motion); NXVK resets the interval at creation and the backend re-applies it.
 - [ ] **Guest clock.** Once the guest keeps up: `guest_vblanks` grows by about 600 per 10 s line while not paused,
