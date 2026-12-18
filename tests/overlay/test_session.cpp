@@ -72,7 +72,7 @@ struct Rig {
         c.settings_path = path;
         c.mode = mode;
         c.pause = &pause;
-        c.caps.inert_options_live = c.caps.shadows_live = true;   // the scripted edits go through rows that are greyed in the console build
+        c.caps.show_unwired_options = c.caps.shadows_live = true;   // the scripted edits go through rows that are greyed in the console build
         s = std::make_unique<ngb::overlay::Session>(c);
         s->on_apply = [this](const Settings&, const st::ResolvedGraphics&) { ++applies; };
         s->on_saved = [this](const std::string&) { ++saves; };

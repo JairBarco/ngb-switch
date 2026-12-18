@@ -20,7 +20,7 @@ overlay_high_contrast = false
 #   rstick up down left right, joined by +; not plus and minus together, that pair is the hold-to-quit combo). Holding it for
 #   0.5 s opens the menu. Leave it commented out for the default, minus+r.
 # overlay_chord = "minus+r"
-# hud: show the game's HUD (off is cosmetic only)
+# hud: no effect in this build (the game's own HUD cannot be switched off without patching it; not in the menu); kept so files keep loading
 hud = true
 # frame_time_hud: small on-screen frame-time graph with the average and an over-budget warning. It only shows; it never
 #   changes a setting (no automatic switching).
@@ -90,9 +90,9 @@ resolution_preset = "auto"
 resolution_scale = 2.00
 # anisotropic: texture filtering, 1 (off), 2, 4, 8 or 16
 anisotropic = 4
-# shadow_quality: off, low, medium, high
+# shadow_quality: off, low, medium, high. No effect in this build (not in the menu); kept so files keep loading
 shadow_quality = "medium"
-# bloom / post_processing: glow and screen-space effects; turn off to save GPU time
+# bloom / post_processing: no effect in this build (not in the menu); kept so files keep loading
 bloom = true
 post_processing = true
 # widescreen: 16:9 view instead of the original 4:3
@@ -101,11 +101,11 @@ widescreen = true
 #   per-second render cost; only if this build supports it); "30_present" = present cap only: shows every second
 #   frame while the game still runs 60 ticks per second, so it does NOT reduce CPU load or fix slowdown.
 fps_mode = "60"
-# vsync: wait for the display refresh (recommended; off may tear)
+# vsync: no effect in this build, the display always waits for the refresh (not in the menu); kept so files keep loading
 vsync = true
 # msaa: anti-aliasing, "off", "2x" or "4x" (bandwidth heavy on the Switch GPU; the first change recompiles pipelines)
 msaa = "off"
-# lower_detail: let the game swap shadow maps for blob shadows when the GPU is overloaded
+# lower_detail: no effect in this build (not in the menu); kept so files keep loading
 lower_detail = true
 # texture_detail: standard, reduced (+0.5 mip level) or low (+1 mip level) on mipmapped textures; less texture bandwidth,
 #   softer distant detail. No preset sets it (the saving is not measured on a console yet); it is a file-only knob.
@@ -121,9 +121,9 @@ resolution_preset = "auto"
 resolution_scale = 2.00
 # anisotropic: texture filtering, 1 (off), 2, 4, 8 or 16
 anisotropic = 2
-# shadow_quality: off, low, medium, high
+# shadow_quality: off, low, medium, high. No effect in this build (not in the menu); kept so files keep loading
 shadow_quality = "low"
-# bloom / post_processing: glow and screen-space effects; turn off to save GPU time
+# bloom / post_processing: no effect in this build (not in the menu); kept so files keep loading
 bloom = true
 post_processing = false
 # widescreen: 16:9 view instead of the original 4:3
@@ -132,11 +132,11 @@ widescreen = true
 #   per-second render cost; only if this build supports it); "30_present" = present cap only: shows every second
 #   frame while the game still runs 60 ticks per second, so it does NOT reduce CPU load or fix slowdown.
 fps_mode = "60"
-# vsync: wait for the display refresh (recommended; off may tear)
+# vsync: no effect in this build, the display always waits for the refresh (not in the menu); kept so files keep loading
 vsync = true
 # msaa: anti-aliasing, "off", "2x" or "4x" (bandwidth heavy on the Switch GPU; the first change recompiles pipelines)
 msaa = "off"
-# lower_detail: let the game swap shadow maps for blob shadows when the GPU is overloaded
+# lower_detail: no effect in this build (not in the menu); kept so files keep loading
 lower_detail = true
 # texture_detail: standard, reduced (+0.5 mip level) or low (+1 mip level) on mipmapped textures; less texture bandwidth,
 #   softer distant detail. No preset sets it (the saving is not measured on a console yet); it is a file-only knob.

@@ -13,6 +13,7 @@
 #include "../../src/platform/audio_resample.hpp"
 #include "../../src/platform/audio_pacer.hpp"
 #include "../../src/platform/audio_ring.hpp"
+#include "../../src/platform/audio_sink.hpp"
 
 using namespace ngb::platform;
 
@@ -39,6 +40,33 @@ std::vector<int16_t> render(Mixer& m, size_t frames) {
 }  // namespace
 
 // ---- ring ----
+// Master volume (rc5): the setting's percent scales what reaches the sink, live, and 100 is bit-exact.
+TEST(master_volume_gain_sink_scales_live_and_100_is_exact) {
+    struct Cap final : AudioSink {
+        std::vector<int16_t> got;
+        void write(const int16_t* s, size_t n) override { got.assign(s, s + n * 2); }
+    } cap;
+    GainSink g(&cap);
+    std::vector<int16_t> in(2 * 480);
+    for (size_t i = 0; i < in.size(); ++i) in[i] = static_cast<int16_t>((i % 2 ? -1 : 1) * 20000);
+    g.write(in.data(), 480);
+    CHECK(cap.got == in);                       // 100 %: untouched
+    g.set_percent(50);
+    g.write(in.data(), 480);                    // the ramp block: from full to half
+    CHECK(std::abs(cap.got[0]) > std::abs(cap.got[2 * 479]) && std::abs(cap.got[2 * 479]) == 10000);
+    g.write(in.data(), 480);                    // steady half
+    CHECK(cap.got[0] == 10000 && cap.got[1] == -10000 && cap.got[2 * 479] == 10000);
+    g.set_percent(0);
+    g.write(in.data(), 480);
+    g.write(in.data(), 480);
+    CHECK(std::all_of(cap.got.begin(), cap.got.end(), [](int16_t v) { return v == 0; }));
+    g.set_percent(250);                         // clamped to 100, back to exact after the ramp
+    CHECK(g.percent() == 100);
+    g.write(in.data(), 480);
+    g.write(in.data(), 480);
+    CHECK(cap.got == in);
+}
+
 TEST(ring_fifo_and_wraparound) {
     AudioRing r(8);
     int16_t in[2 * 6], out[2 * 6];

@@ -39,6 +39,15 @@ StickOut map_stick(int32_t x, int32_t y, const StickCurve& c) {
     return {to_s16(fx * s), to_s16(fy * s)};
 }
 
+StickOut apply_camera(StickOut s, int sensitivity_percent, bool invert_y) {
+    const double k = clampd(sensitivity_percent, 25, 200) / 100.0;
+    double fx = s.x / kStickMax * k, fy = s.y / kStickMax * k;
+    const double m = std::sqrt(fx * fx + fy * fy);
+    if (m > 1.0) { fx /= m; fy /= m; }   // full travel at most, same direction
+    if (invert_y) fy = -fy;
+    return {to_s16(fx), to_s16(fy)};
+}
+
 namespace {
 void set_analog(XboxPad& p, XboxAnalog a, bool on) {
     if (on) p.analog[a] = 255;
@@ -103,7 +112,7 @@ XboxPad map_pad(const SwitchPadState& in, const InputConfig& cfg) {
             if (has(b, SW_LEFT)) p.buttons |= XB_DPAD_LEFT;
             if (has(b, SW_RIGHT)) p.buttons |= XB_DPAD_RIGHT;
             const StickOut l = map_stick(in.lx, in.ly, cfg.left);
-            const StickOut r = map_stick(in.rx, in.ry, cfg.right);
+            const StickOut r = apply_camera(map_stick(in.rx, in.ry, cfg.right), cfg.camera_sensitivity, cfg.invert_camera_y);
             p.lx = l.x; p.ly = l.y; p.rx = r.x; p.ry = r.y;
             break;
         }

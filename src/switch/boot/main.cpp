@@ -123,6 +123,7 @@ struct GameAudio {
     platform::AudioPacer pacer{ring};
     sw::AudoutSink out;
     platform::RingSink sink{ring, 100, [this] { out.poll(); }};
+    platform::GainSink gain{&sink};   // master_volume, applied live at the output stage
     std::unique_ptr<dev::ApuAudio> engine;
     bool start(std::string* how) {
         if (!out.init(&pacer)) {
@@ -139,7 +140,7 @@ struct GameAudio {
             if (core >= 0) svcSetThreadCoreMask(CUR_THREAD_HANDLE, core, 1u << core);
             svcSetThreadPriority(CUR_THREAD_HANDLE, platform::kAudioThreadPriority);
         };
-        engine.reset(new dev::ApuAudio(&sink, o));
+        engine.reset(new dev::ApuAudio(&gain, o));
         dev::set_apu_voice_tap(engine.get());
         engine->start();
         *how = "audout 48000 Hz stereo, core " + std::to_string(platform::audio_core(g_cores)) + " priority 0x2b";
@@ -753,6 +754,7 @@ int main(int argc, char** argv) {
     {
         boot_progress_set_background(BootStage::Audio, "starting audio");
         std::string how;
+        audio.gain.set_percent(settings::load_from_file(root + "/settings.toml").settings.audio.master_volume);   // before the first sample
         const bool ok = audio.start(&how);
         milestone(ok ? "AUDIO" : "AUDIO_FAIL", how);
         boot_progress_tick(ok ? "audio running" : "audio failed, continuing without sound");
@@ -861,7 +863,8 @@ int main(int argc, char** argv) {
         diag_note(std::string("RENDERER ") + boot::GameFrames::kind_name(frames.kind()) + " backend=" + pres->backend_name());
         diag_log.flush();
     }
-    session.on_apply = [&](const settings::Settings&, const settings::ResolvedGraphics& g) {
+    session.on_apply = [&](const settings::Settings& st, const settings::ResolvedGraphics& g) {
+        audio.gain.set_percent(st.audio.master_volume);
         apply_quality(g);
         apply_pacing(g, false);
         refresh_preset();
@@ -1109,6 +1112,8 @@ int main(int argc, char** argv) {
         add("Preset", settings::to_string(e.preset));
         add("Anti-aliasing", e.msaa > 1 ? std::to_string(e.msaa) + "x MSAA" : std::string("off"));
         add("Anisotropy", std::to_string(e.aniso) + "x");
+        add("Master volume", std::to_string(audio.gain.percent()) + " %");
+        add("Camera", std::to_string(session.applied().input.camera_sensitivity) + " %" + (session.applied().input.invert_camera_y ? ", Y inverted" : ""));
         add("Game fps (guest flips/s)", num(live.game_fps, "%.1f"));
         add("Game speed", num(live.speed_pct, "%.0f %%"));
         add("Presenter fps", num(live.pres_fps, "%.1f"));
