@@ -71,10 +71,10 @@ uint8_t* Nv2a::dma_map(uint32_t inst, uint32_t offset, uint32_t len) const {
     // thread queued on the ticket lock and preempted by the pusher on the same core stalls the guest behind it). On a
     // race with a RAMIN write it retries; async then takes the lock (consistent read, ADR 0033 section 2); sync keeps
     // the unsynchronised read of before (the guest may hold the lock while PgraphTap::method waits for this thread).
-    // NGB_PUSHER_DMA_LOCK=1 restores the locked read in async mode (A/B).
-    static const bool force_lock = [] { const char* e = std::getenv("NGB_PUSHER_DMA_LOCK"); return e && e[0] == '1'; }();
+    // NGB_PUSHER_DMA_LOCK=1 restores the reads of before (async: locked; sync: unsynchronised) for same-binary A/Bs.
+    static const bool old_read = [] { const char* e = std::getenv("NGB_PUSHER_DMA_LOCK"); return e && e[0] == '1'; }();
     const bool async = async_.load(std::memory_order_acquire);
-    if (!(async && force_lock)) {
+    if (!old_read) {
         // A RAMIN write is a few instructions on a thread that never blocks inside it, so a retry succeeds almost at
         // once. Async gives up after a few tries and takes the lock; sync keeps retrying (it must not take the lock).
         for (int tries = 0; async ? tries < 4 : tries < (1 << 20); ++tries) {
