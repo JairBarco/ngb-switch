@@ -39,6 +39,10 @@
 
 namespace ngb::pgraph {
 
+// Set by the platform before the renderer opens (console: core and priority of the compile worker, below the
+// presenter and the I/O worker). Called on the worker thread when it starts.
+inline void (*compile_thread_start_hook)() = nullptr;
+
 // A presented colour surface kept on the GPU (readback-free present, slice 2d): a copy of the surface in an image the
 // renderer owns, left in TRANSFER_SRC_OPTIMAL. The copy is submitted (not waited for) on the shared queue before the
 // frame is handed out, so a consumer on the same queue orders after it with a pipeline barrier alone: no fence wait and
@@ -103,6 +107,10 @@ public:
     // Tests: false draws with the unspecialised FF shader (every flag read from the UBO) instead of a variant.
     void set_ff_specialise(bool on) { ff_specialise_ = on; }
     void set_spec_pipelines(SpecPipelines m) { spec_mode_ = m; }
+    // Production (host harness, console): a draw whose uber pipeline is not built yet is skipped while the worker builds
+    // it, so no pipeline is ever created on the render thread. Off (tests): the first draw compiles synchronously.
+    void set_async_uber(bool on) { async_uber_ = on; }
+    bool async_uber() const { return async_uber_; }
     SpecPipelines spec_pipelines() const { return spec_mode_; }
     // Waits until the worker has built every requested pipeline and makes them available (tests, prewarm).
     void wait_pipelines();
@@ -142,6 +150,13 @@ public:
         std::uint64_t cache_hits = 0, cache_misses = 0;  // pipeline-cache hits per creation feedback (when available)
         double spec_compile_ms = 0, spec_compile_max_ms = 0;   // worker time per specialised pipeline
         std::uint64_t cache_loaded_bytes = 0, cache_saved_bytes = 0, recipes_loaded = 0;
+        // Compile cost seen from the render thread (docs/perf/HITCHES.md): what a frame could have waited on.
+        std::uint64_t uber_built = 0;          // uber pipelines built on the worker
+        double uber_compile_ms = 0;            // worker time for them
+        std::uint64_t skipped_draws = 0;       // draws dropped because their uber pipeline was still compiling
+        std::uint64_t sync_compiles = 0;       // pipelines built ON the render thread (tests, Off/Sync modes, failed twins)
+        double sync_compile_ms = 0, sync_compile_max_ms = 0;
+        std::uint64_t saves = 0;               // cache writes completed (periodic and at close)
         bool feedback = false;
     };
     PipelineStats pipeline_stats() const;
@@ -283,6 +298,7 @@ private:
         VkRenderPass rp = VK_NULL_HANDLE;
         gfx::SpecConstants spec{};
         bool prewarm = false;
+        bool uber = false;   // the uber combiner (no specialisation constants; key's spec id 0)
     };
     struct SpecDone {
         PipeKey key;
@@ -290,11 +306,13 @@ private:
         double ms = 0;
         int hit = -1;
         bool prewarm = false;
+        bool uber = false;
     };
     struct SpecHash {
         std::size_t operator()(const gfx::SpecConstants& k) const;
     };
     SpecPipelines spec_mode_ = SpecPipelines::Async;
+    bool async_uber_ = false;
     std::vector<gfx::SpecConstants> spec_tab_;   // id - 1 -> constants
     std::unordered_map<gfx::SpecConstants, std::uint32_t, SpecHash> spec_ids_;
     std::vector<std::uint32_t> spec_words_;      // uber words the cached id was computed from
@@ -315,6 +333,10 @@ private:
     void start_worker();
     void stop_worker();
     void request(const PipeKey& k, const gfx::SpecConstants& spec, bool prewarm);
+    // The uber twin of a key (spec id 0) on the worker: draws never compile on the render thread (async mode).
+    void request_uber(const PipeKey& uber_key, bool prewarm);
+    mutable std::atomic<std::uint64_t> saves_{0};   // cache writes that reached the files (worker or close)
+    std::set<PipeKey> uber_failed_;   // uber builds that failed: those draws take the synchronous path (and fail loudly)
     void drain_done();
     PipelineStats pstats_;
     VkPipelineCache pcache_ = VK_NULL_HANDLE;
@@ -338,7 +360,7 @@ private:
     void release_prewarm(std::vector<gfx::PrewarmItem> items);
     mutable std::mutex pub_mu_;
     PipelineStats pub_;
-    // Saving: the render thread hands the recipes to the worker (every 64 new pipelines or 60 s, at a flip), which
+    // Saving: the render thread hands the recipes to the worker (every 32 new pipelines or 15 s, at a flip), which
     // writes both files off the render thread (RENDERER.md §7.2 flush policy); close() saves synchronously.
     std::vector<std::vector<std::uint8_t>> save_recipes_;
     bool save_pending_ = false;

@@ -2,7 +2,11 @@
 // ZpackVfs (ADR 0020): transparent read-through of zpack containers over MemVfs, random access, the block cache,
 // read-only enforcement, and loud failure on truncated or corrupt containers; plus NtCreateFile/NtReadFile through
 // the kernel file layer on top of it. Synthetic data only (zpack_writer.hpp).
+#include <unistd.h>
+
 #include <atomic>
+#include <cstdio>
+#include <cstdlib>
 #include <map>
 #include <thread>
 #include <vector>
@@ -433,6 +437,44 @@ TEST(recorded_list_prefetches_files_not_yet_opened) {
     CHECK(s.prefetch_used == 3);
     e.z.close(fa);
     e.z.close(fb);
+}
+
+TEST(learner_records_first_touch_order_and_writes_a_list) {
+    char dir[] = "/tmp/ngb-learn-XXXXXX";
+    CHECK(mkdtemp(dir) != nullptr);
+    const std::string list = std::string(dir) + "/ngb-io-prefetch.txt";
+    {
+        PEnv e;
+        const std::string a = zt::synth(2 * BS, 'm', 33), b = zt::synth(3 * BS + 5, 't', 34);
+        e.mem.put_file("sd/game/a.bin", zt::pack(a, 3));
+        e.mem.put_file("sd/game/sub/b.bin", zt::pack(b, 3));
+        e.z.set_learn_path(list, "sd/game/");
+        const IVfs::Fd fb = e.open("sd/game/sub/b.bin");
+        CHECK(e.read(fb, 2 * BS + 1, 50) == b.substr(2 * BS + 1, 50));
+        const IVfs::Fd fa = e.open("sd/game/a.bin");
+        CHECK(e.read(fa, 10, 20) == a.substr(10, 20));
+        CHECK(e.read(fb, 2 * BS + 9, 10) == b.substr(2 * BS + 9, 10));   // same block again: not recorded twice
+        e.worker.wait_idle();
+        CHECK(e.z.recorded_pairs() == 2);
+        e.z.learn_tick(true);
+        e.z.close(fa);
+        e.z.close(fb);
+    }
+    std::FILE* f = std::fopen(list.c_str(), "rb");
+    CHECK(f != nullptr);
+    std::string text;
+    if (f) {
+        char buf[512];
+        size_t n;
+        while ((n = std::fread(buf, 1, sizeof buf, f)) > 0) text.append(buf, n);
+        std::fclose(f);
+    }
+    io::PatternList pl;
+    CHECK(pl.load(text) == 2);
+    std::vector<io::PatternList::Item> next;
+    CHECK(pl.on_demand("sub/b.bin", 2, 4, next) && next.size() == 1 && next[0].path == "a.bin" && next[0].block == 0);
+    std::remove(list.c_str());
+    ::rmdir(dir);
 }
 
 TEST(small_files_stay_resident_while_streaming) {

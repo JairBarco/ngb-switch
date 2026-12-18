@@ -73,6 +73,7 @@ struct KernelConfig {
     bool io_zpack_legacy = false;   // zpack as before (m): 1 MiB cache, no hot tier, no worker (A/B baseline)
     uint32_t io_cache_mb = 16, io_hot_mb = 4;  // decoded-block cache tiers (general, small files)
     uint32_t io_readahead_blocks = 4;          // sequential read-ahead base window (doubles up to 4x)
+    bool io_prefetch_learn = true;  // record the first-touch order of demand reads and write the list (NGB_IO_PREFETCH_LEARN=0 off)
     std::string io_prefetch_list;   // recorded prefetch list; "" = <root>/ngb-io-prefetch.txt when present
     std::string io_trace;           // local trace of guest file reads ("" = off). Holds game file names: absolute
                                     // path outside any git checkout only (refused otherwise)

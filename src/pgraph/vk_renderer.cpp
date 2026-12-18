@@ -1081,6 +1081,9 @@ VkPipeline VkNvRenderer::pipeline(const PipeKey& k) {
     VkPipeline p = build_pipeline(k, rp, nullptr, &took, &hit);
     work_.pipeline_ms += took;
     work_.pipeline_max_ms = std::max(work_.pipeline_max_ms, took);
+    ++pstats_.sync_compiles;
+    pstats_.sync_compile_ms += took;
+    pstats_.sync_compile_max_ms = std::max(pstats_.sync_compile_max_ms, took);
     if (hit > 0) ++pstats_.cache_hits;
     else if (hit == 0) ++pstats_.cache_misses;
     if (!p) {
@@ -1256,6 +1259,7 @@ void VkNvRenderer::stop_worker() {
 // Builds queued pipelines one at a time, off the render thread. The pipeline cache is internally synchronised; the
 // render passes were created by the render thread before the request was queued.
 void VkNvRenderer::worker_main() {
+    if (compile_thread_start_hook) compile_thread_start_hook();
     for (;;) {
         SpecReq q;
         {
@@ -1283,7 +1287,8 @@ void VkNvRenderer::worker_main() {
         SpecDone d;
         d.key = q.key;
         d.prewarm = q.prewarm;
-        d.pipe = build_pipeline(q.key, q.rp, q.spec.data(), &d.ms, &d.hit);
+        d.uber = q.uber;
+        d.pipe = build_pipeline(q.key, q.rp, q.uber ? nullptr : q.spec.data(), &d.ms, &d.hit);
         {
             std::lock_guard<std::mutex> g(wmu_);
             wdone_.push_back(d);
@@ -1313,11 +1318,30 @@ void VkNvRenderer::request(const PipeKey& k, const gfx::SpecConstants& spec, boo
         d.key = k;
         d.prewarm = prewarm;
         d.pipe = build_pipeline(k, q.rp, spec.data(), &d.ms, &d.hit);
+        ++pstats_.sync_compiles;
+        pstats_.sync_compile_ms += d.ms;
+        pstats_.sync_compile_max_ms = std::max(pstats_.sync_compile_max_ms, d.ms);
         std::lock_guard<std::mutex> g(wmu_);
         wdone_.push_back(d);
         wdone_any_.store(true, std::memory_order_release);
         return;
     }
+    {
+        std::lock_guard<std::mutex> g(wmu_);
+        (prewarm ? wq_pre_ : wq_).push_back(q);
+    }
+    wcv_.notify_one();
+}
+
+void VkNvRenderer::request_uber(const PipeKey& k, bool prewarm) {
+    if (!async_uber_ || spec_mode_ != SpecPipelines::Async || !worker_.joinable()) return;
+    if (!requested_.insert(k).second) return;
+    SpecReq q;
+    q.key = k;
+    q.rp = render_pass_of(k);
+    q.prewarm = prewarm;
+    q.uber = true;
+    if (!q.rp) return;
     {
         std::lock_guard<std::mutex> g(wmu_);
         (prewarm ? wq_pre_ : wq_).push_back(q);
@@ -1334,6 +1358,19 @@ void VkNvRenderer::drain_done() {
         wdone_any_.store(false, std::memory_order_relaxed);
     }
     for (const SpecDone& d : done) {
+        if (d.uber) {
+            if (!d.pipe) {
+                uber_failed_.insert(d.key);
+            } else if (!pipes_.emplace(d.key, d.pipe).second) {
+                vk_.DestroyPipeline(dev_, d.pipe, nullptr);
+            } else {
+                ++pstats_.uber_built;
+                pstats_.uber_compile_ms += d.ms;
+                if (d.hit > 0) ++pstats_.cache_hits;
+                else if (d.hit == 0) ++pstats_.cache_misses;
+            }
+            continue;
+        }
         if (d.prewarm && prewarm_inflight_ > 0) --prewarm_inflight_;
         if (!d.pipe) {
             ++pstats_.spec_failed;   // stays requested: the uber pipeline keeps drawing it
@@ -1364,7 +1401,11 @@ void VkNvRenderer::wait_pipelines() {
     drain_done();
 }
 
-VkNvRenderer::PipelineStats VkNvRenderer::pipeline_stats() const { return pstats_; }
+VkNvRenderer::PipelineStats VkNvRenderer::pipeline_stats() const {
+    PipelineStats s = pstats_;
+    s.saves = saves_.load(std::memory_order_relaxed);
+    return s;
+}
 
 // Request record (recipes.bin): version, the pipeline key's fields, the specialisation constants.
 std::vector<std::uint8_t> VkNvRenderer::encode_req(const PipeKey& k, const gfx::SpecConstants& spec) {
@@ -1527,6 +1568,9 @@ void VkNvRenderer::release_prewarm(std::vector<gfx::PrewarmItem> items) {
         if (!decode_req(it.bytes, &k, &spec)) continue;
         std::get<9>(k) = spec_id_of(spec);
         const std::size_t before = pstats_.spec_requested;
+        PipeKey uk = k;
+        std::get<9>(uk) = 0;
+        request_uber(uk, true);   // the first draw of every state goes through the uber twin: build it too
         request(k, spec, true);
         if (pstats_.spec_requested != before) {
             ++pstats_.prewarm_released;
@@ -1554,6 +1598,7 @@ void VkNvRenderer::prewarm_tick() {
     uber_at_tick_ = pstats_.uber_draws;
     std::lock_guard<std::mutex> g(pub_mu_);
     pub_ = pstats_;
+    pub_.saves = saves_.load(std::memory_order_relaxed);
 }
 
 VkNvRenderer::PipelineStats VkNvRenderer::pipeline_stats_published() const {
@@ -1609,6 +1654,7 @@ std::uint64_t VkNvRenderer::write_cache(const std::vector<std::vector<std::uint8
                       gfx::CacheKind::Recipes, gfx::kCacheReadCap);
     for (const auto& r : recipes) l3.put(gfx::key128(r.data(), kReqBytes), r);   // keyed by the request, not its count
     ok = l3.flush() && ok;
+    if (ok) saves_.fetch_add(1, std::memory_order_relaxed);
     return ok ? size : 0;
 }
 
@@ -1624,7 +1670,7 @@ bool VkNvRenderer::save_pipeline_cache() {
 void VkNvRenderer::maybe_save() {
     if (!cache_fs_ || !worker_.joinable() || pstats_.spec_built == built_at_save_) return;
     const auto now = std::chrono::steady_clock::now();
-    if (pstats_.spec_built - built_at_save_ < 64 && now - last_save_ < std::chrono::seconds(60)) return;
+    if (pstats_.spec_built - built_at_save_ < 32 && now - last_save_ < std::chrono::seconds(15)) return;   // the founder may leave with HOME: lose at most 15 s of new recipes
     built_at_save_ = pstats_.spec_built;
     last_save_ = now;
     {
@@ -1996,6 +2042,7 @@ void VkNvRenderer::draw_internal(const NvSurface& s, const NvDrawState& st, cons
         std::get<9>(sk) = spec_id(words_);
         auto it = pipes_.find(sk);
         if (it == pipes_.end()) {
+            if (async_uber_ && pipes_.find(key) == pipes_.end()) request_uber(key, false);   // ahead of the specialised build
             request(sk, spec_tab_[std::get<9>(sk) - 1], false);
             drain_done();   // Sync: built just now
             it = pipes_.find(sk);
@@ -2005,7 +2052,25 @@ void VkNvRenderer::draw_internal(const NvSurface& s, const NvDrawState& st, cons
     if (cache_fs_ && spec_mode_ != SpecPipelines::Off) note_use(sk);
     if (pipe) ++pstats_.spec_draws;
     else ++pstats_.uber_draws;
-    if (!pipe) pipe = pipeline(key);
+    if (!pipe) {
+        if (async_uber_ && spec_mode_ == SpecPipelines::Async && worker_.joinable() && !uber_failed_.count(key)) {
+            // Never compile on this thread (it holds the device lock the presenter's snapshot needs): the uber twin is
+            // built on the worker too, and a draw whose twin is not ready yet is skipped for a frame or two.
+            auto u = pipes_.find(key);
+            if (u == pipes_.end()) {
+                request_uber(key, false);
+                drain_done();
+                u = pipes_.find(key);
+            }
+            if (u == pipes_.end()) {
+                ++pstats_.skipped_draws;
+                return;
+            }
+            pipe = u->second;
+        } else {
+            pipe = pipeline(key);
+        }
+    }
     if (!pipe) return;
     // Scissor first: an empty one draws nothing, so nothing is written into the rings for it.
     IRect sc = st.scissor;

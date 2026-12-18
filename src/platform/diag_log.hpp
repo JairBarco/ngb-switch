@@ -58,6 +58,10 @@ struct PipelineCounters {
     uint64_t recipes_loaded = 0, recipes_skipped = 0, prewarmed = 0, ondemand = 0, built = 0, spec_draws = 0, uber_draws = 0,
              fallback_frames = 0;
     double prewarm_ms = 0;
+    // Compile accounting: uber twins built on the worker, worker compile time, draws skipped while a twin compiled, and
+    // pipelines built ON the render thread (what blocks a frame; the goal is 0), saves of the cache files.
+    uint64_t uber_built = 0, skipped_draws = 0, sync_compiles = 0, saves = 0;
+    double compile_ms = 0, compile_max_ms = 0, sync_ms = 0, sync_max_ms = 0;
 };
 std::string format_pipeline_counters(const PipelineCounters& c);
 
