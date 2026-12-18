@@ -7,6 +7,7 @@
  *   AArch64: the NEON helpers (and the XMM_* RecompXmm wrappers) against that reference, bit for bit, plus the host
  *            FPCR the fast path relies on (round to nearest, no flush to zero).
  * Build: make -C src/recomp_rt test-sse (also run by `make test`); -DNGB_SSE_MXCSR_DYNAMIC=1 adds the DAZ/FTZ modes. */
+#include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -23,6 +24,8 @@ typedef union RecompXmm {
 static uint8_t g_mem[1u << 16] __attribute__((aligned(16)));
 /* Guest addresses wrap into a 64 KiB buffer, so the RAM and the device-window paths are both reachable. */
 #define XBOX_PTR(a) ((uintptr_t)(g_mem + ((uint32_t)(a) & 0xFFFFu)))
+/* The helpers take the guest base from their caller (NGB_MB, ADR 0041 R1); this XBOX_PTR does not use it. */
+static ptrdiff_t g_xbox_mem_offset;
 
 #define NGB_SSE_DEFINE_XMM 1
 #include "ngb_gen_sse.h"

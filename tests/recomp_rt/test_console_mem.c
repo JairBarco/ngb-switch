@@ -39,6 +39,24 @@ int ngb_mmio_wr(uint32_t addr, unsigned size, uint64_t value) {
 static int failures;
 #define CHECK(c) do { if (!(c)) { fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); ++failures; } } while (0)
 
+/* Which base the accessors read inside a lifted-style function (ADR 0041 R1). NGB_BASE_DECL() is what RECOMP_ENTRY
+ * runs first; the global is then moved to `other`, which a game never does, only to show which copy each access path
+ * uses: the local (NGB_BASE_LOCAL=1, default) or the global (NGB_BASE_LOCAL=0). Returns the sum of what was read. */
+static uint32_t read_after_base_moves(ptrdiff_t other) {
+    NGB_BASE_DECL()
+    ptrdiff_t saved = g_xbox_mem_offset;
+    uint32_t sp = 0x4000u, popped = 0;
+    g_xbox_mem_offset = other;
+    uint32_t sum = MEM32(0x3000u) + ngb_gld32(0x3004u) + NGB_STK_MEM32(0x3008u) + MMX_MEM(0x300Cu).ud[0];
+    ngb_gst32(0x3010u, 0x5u);
+    PUSH32(sp, 0x6u);
+    POP32(sp, popped);
+    ngb_memset8(0x3020u, 0x7, 1u);
+    sum += MEM32(0x3010u) + popped + MEM8(0x3020u);
+    g_xbox_mem_offset = saved;
+    return sum;
+}
+
 int main(void) {
     window = calloc(1, NGB_CONSOLE_WINDOW);
     if (!window) return 2;
@@ -125,6 +143,23 @@ int main(void) {
     CHECK(slow_calls == x0);
     NGB_V_STORE(NGB_CONSOLE_WINDOW - 16u, v);  /* the window's last 16 bytes: still the fast path */
     CHECK(*(uint32_t *)(window + NGB_CONSOLE_WINDOW - 4u) == 0x10203043u && slow_calls == x0);
+
+    /* R1: the local base copy (default) or the global (NGB_BASE_LOCAL=0). */
+    {
+        uint8_t *other = calloc(1, NGB_CONSOLE_WINDOW);
+        if (!other) return 2;
+        for (uint32_t i = 0; i < 4; i++) *(uint32_t *)(window + 0x3000 + 4 * i) = 1u;
+        uint32_t got = read_after_base_moves((ptrdiff_t)other);
+#if NGB_BASE_LOCAL
+        CHECK(got == 4u + 5u + 6u + 7u);
+        CHECK(*(uint32_t *)(window + 0x3010) == 5u && *(uint32_t *)(other + 0x3010) == 0u);
+#else
+        CHECK(got == 0u + 5u + 6u + 7u);
+        CHECK(*(uint32_t *)(other + 0x3010) == 5u && *(uint32_t *)(window + 0x3010) == 0u);
+#endif
+        CHECK(g_xbox_mem_offset == (ptrdiff_t)window);
+        free(other);
+    }
 
     free(window);
     if (failures) return 1;
