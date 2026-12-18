@@ -53,7 +53,7 @@ def annotation_provenance(state: dict):
 def write_package(out: str, package_dir: str, compress: bool, nro: Optional[str] = None,
                   game_files: Optional[str] = None, offline: bool = False, cache: Optional[str] = None,
                   env=None, say=print, forwarder: bool = False, prod_keys: Optional[str] = None,
-                  nsp_icon: Optional[str] = None, zpack_version: Optional[int] = None) -> int:
+                  nsp_icon: Optional[str] = None, zpack_version: Optional[int] = None, profile: bool = True) -> int:
     """Console package from the build folder `out` (its state.json names the game files and the NRO)."""
     env = os.environ if env is None else env
     try:
@@ -68,7 +68,7 @@ def write_package(out: str, package_dir: str, compress: bool, nro: Optional[str]
             fwd = forwarder_mod.build(cache or paths.default_cache_dir(env), prod_keys, nsp_icon, env=env,
                                       offline=offline, log=lambda m: say("  " + m))
         rep = package.assemble_console(
-            package_dir, nro, game, compress=compress, offline=offline, forwarder=fwd, zpack_version=zpack_version,
+            package_dir, nro, game, compress=compress, offline=offline, forwarder=fwd, zpack_version=zpack_version, profile=profile,
             cache_dir=cache or paths.default_cache_dir(env), log=lambda m: say("  " + m),
             # No input hash here: the XBE SHA-256 identifies the player's disc, and a known one is already in
             # docs/known-hashes.md; whether it matched is all the package needs to record.

@@ -5,6 +5,7 @@ Build      @BUILD_ID@
 NRO sha256 @NRO_SHA@
 NRO size   @NRO_BYTES@ bytes
 Package    @CREATED@, game files: @GAME_MODE@
+@PROFILE_NOTE@
 Write this sha256 on every report so we know which build you ran. Copy switch-sd/ (or unzip the zip) to the SD root as
 INSTALL.txt says (rsync -rtv, not a Finder drag). Run in application mode (hold R while opening a game, then start
 ngb-switch from the homebrew menu), at stock clocks, with the console charged or on the charger. Tick each line: PASS, FAIL or SKIP, plus a note.

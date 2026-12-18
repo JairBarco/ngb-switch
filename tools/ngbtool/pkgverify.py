@@ -140,7 +140,9 @@ def verify(package_dir: str, deep: bool = False, say: Callable[[str], None] = la
             problems.append(why)
         try:
             with open(sp, "rb") as a, open(package.DEFAULT_SETTINGS, "rb") as b:
-                if a.read() != b.read():
+                # The only allowed difference is the profiling switch of console test builds (ngb package --profile).
+                got = a.read().replace(package.PROFILE_ON_LINE, package.PROFILE_OFF_LINE, 1)
+                if got != b.read():
                     problems.append("settings.toml is not the default (src/settings/default_settings.toml)")
         except OSError as e:
             problems.append("cannot compare settings.toml with the default: %s" % e)

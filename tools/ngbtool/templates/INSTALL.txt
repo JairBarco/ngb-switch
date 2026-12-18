@@ -9,6 +9,7 @@ Version @BUILD_ID@
 Built @CREATED@
 NRO @NRO_BYTES@ bytes, sha256 @NRO_SHA@
 Game files: @GAME_MODE@
+@PROFILE_NOTE@
 
 What is in this folder
 ----------------------
