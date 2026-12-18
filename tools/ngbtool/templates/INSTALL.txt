@@ -123,6 +123,8 @@ Step 4. Controls and the settings menu
   Also: performance overlay, frame-time graph, HUD on/off, menu text size and contrast, master volume.
   Language: game_language = auto follows the Switch system language (applies after a restart).
   This is a bring-up build: not every graphics option changes the picture yet.
+  Known in this build: shadows are simplified (blobs) as in rc4; real shadows return with GFX-12 (vertex
+  programs on the GPU).
 
 Step 5. Where things are on the card
 ------------------------------------
@@ -134,9 +136,7 @@ Step 5. Where things are on the card
   /switch/ngb-switch/boot-stage.txt  one line: the boot stage reached (safe to share)
   /switch/ngb-switch/boot.log        detailed boot log (names of files only, no game data; it can name game files)
   /switch/ngb-switch/ngb-env.txt     optional, not shipped: troubleshooting switches, one NGB_...=value per line.
-                                     If the game hangs, stutters badly or draws wrongly after the start, create it
-                                     with the single line  NGB_PUSHER=sync  (the older, slower way to read the game's
-                                     drawing commands) and report it. Delete the file to go back.
+                                     Only create it when a test step asks for it (TEST-CHECKLIST.txt step 11).
                                      How to make it: it is a plain text file, nothing else. On a computer, open the SD
                                      card, go into switch/ngb-switch/, make a new text file with a plain text editor
                                      (Notepad, TextEdit in plain-text mode, nano), type the line(s) below, one per line,
@@ -144,8 +144,9 @@ Step 5. Where things are on the card
                                      with an FTP tool to /switch/ngb-switch/. To go back to normal, delete the file.
                                      Lines start with NGB_ and look like KEY=VALUE; a line starting with # is a comment.
                                      Keys you may be asked to use:
-                                       NGB_PUSHER=sync     fallback: the older, slower way to read the drawing commands
-                                       NGB_PUSHER=async    the default; only needed to undo an old file
+                                       NGB_PUSHER=async    test: read the game's drawing commands on a second core
+                                                           (faster for the game; the game may then draw more shadows)
+                                       NGB_PUSHER=sync     the default; only needed to undo an old file
                                        NGB_PGRAPH_BC=0     troubleshooting: textures are decoded on the processor instead
                                                            of the graphics chip (slower, uses more memory); used to check
                                                            texture problems such as the cave-wall seam

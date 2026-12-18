@@ -65,6 +65,15 @@ ngb-switch from the homebrew menu), at stock clocks, with the console charged or
                    line  NGB_PGRAPH_BC=0  , start the game, go to the same place and look again, then say whether the
                    seam is still there. Delete ngb-env.txt afterwards to go back to normal. The newest logs/diag-NNN.txt
                    has a TEXTURES line (BC on or off, uploads, evictions) that tells us which run it was.
+[ ] 11. Async A/B (first mission, river scene, and the later scene where the game got slow in rc4). Play 5 minutes
+                   normally. Then create /switch/ngb-switch/ngb-env.txt (INSTALL.txt) with the single line
+                   NGB_PUSHER=async  , load the same save and play the same 5 minutes. Say whether characters cast real
+                   shadows (shaped like the character) in either run, and whether the game felt faster or slower with
+                   async. Delete ngb-env.txt afterwards. The diag logs' RENDER_PHASES lines (transform_ms) and PUSHER line
+                   tell us the rest.
+
+Known in this build: shadows are simplified (blobs) as in rc4; real shadows return with GFX-12 (vertex programs on the
+GPU). Step 11 is the only run where real shadows may appear.
 
 [ ] 11. Async pusher A/B (the game reads its drawing commands on a second core; async is the default in rc5). Same save, same
                    place (first mission, river). Run A: no ngb-env.txt (or one with the line  NGB_PUSHER=async ); play 5 minutes,

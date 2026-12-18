@@ -136,3 +136,20 @@ and a runtime way back:
 - The A/B of section 3 is still run on the console (CONSOLE_TEST_CHECKLIST, PUSH-2); a fail returns the default to sync
   in the next RC. The host harness, tests, replays and CI keep sync as their default.
 
+## Amendment 2: rc5 back to sync by default; async exposes the title's shadow-map pass (2026-12-18)
+
+Finding (host, M1, gameplay window 240-320 s, same flips): with the async parse the title itself emits more work, not a
+counting artefact: push-buffer methods +8 % per flip, ISRs 3.0 -> 4.4 per flip, and one recurring draw pattern about
+16.9k more times in 320 s (a vertex-program draw with polygon offset, a non-standard texture-shader mode and the
+unhandled methods 0x1BB0-0x1BFC and 0x1E78): a shadow-map pass. Vertex-program instructions per flip go from 8.4k to
+69k and the render thread's CPU transform from 0.22 to 1.70 ms per flip (about +15 ms on the A57, E). Likely cause (U):
+the title's load-adaptive detail (shadow maps swapped for blob shadows under GPU load, SETTINGS `lower_detail`). In
+sync the guest is blocked inside its push-buffer and flip writes while we parse and render, so the GPU looks saturated
+and the title drops the pass; async removes the block, as a console at speed would. Faking GPU load to make async
+"match" would hide correct rendering, so it is not done.
+
+Decision: rc5 ships `sync` by default (`kDefaultAsync = false`); async stays opt-in (`NGB_PUSHER=async` in
+`<root>/ngb-env.txt`) for the console A/B (CONSOLE_TEST_CHECKLIST PUSH-2, TEST-CHECKLIST step 11: `RENDER_PHASES
+transform_ms` and whether shaped shadows appear). The cost is our CPU execution of the title's vertex programs: GFX-12
+(vertex programs on the GPU) is the fix, after which async is reconsidered for default-on.
+
