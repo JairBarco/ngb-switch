@@ -14,7 +14,11 @@
 #include <ctime>
 
 #if defined(__SWITCH__)
-#include <switch/kernel/svc.h>
+// The two Horizon calls, declared here instead of including libnx's svc.h: this header reaches runtime files that
+// include the lifted code's x86 type and register macros, which collide with libnx's types.h (the rc7 game build broke
+// on types.h). Same signatures as libnx (Result = u32, s64, s32), so a file that also includes <switch.h> agrees.
+extern "C" uint32_t svcWaitForAddress(void* address, uint32_t arb_type, int64_t value, int64_t timeout);
+extern "C" uint32_t svcSignalToAddress(void* address, uint32_t signal_type, int32_t value, int32_t count);
 #elif defined(__linux__)
 #include <linux/futex.h>
 #include <sys/syscall.h>
@@ -32,7 +36,7 @@ inline void wait(const std::atomic<uint32_t>& a, uint32_t old, int64_t timeout_n
     if (timeout_ns <= 0) timeout_ns = 1;
     void* p = const_cast<std::atomic<uint32_t>*>(&a);
 #if defined(__SWITCH__)
-    (void)svcWaitForAddress(p, ArbitrationType_WaitIfEqual, int64_t(int32_t(old)), timeout_ns);
+    (void)svcWaitForAddress(p, 2 /* ArbitrationType_WaitIfEqual */, int64_t(int32_t(old)), timeout_ns);
 #elif defined(__linux__)
     timespec ts{time_t(timeout_ns / 1000000000), long(timeout_ns % 1000000000)};
     (void)syscall(SYS_futex, p, FUTEX_WAIT_PRIVATE, old, &ts, nullptr, 0);
@@ -50,7 +54,7 @@ inline void wait(const std::atomic<uint32_t>& a, uint32_t old, int64_t timeout_n
 inline void wake_all(const std::atomic<uint32_t>& a) noexcept {
     void* p = const_cast<std::atomic<uint32_t>*>(&a);
 #if defined(__SWITCH__)
-    (void)svcSignalToAddress(p, SignalType_Signal, 0, -1);
+    (void)svcSignalToAddress(p, 0 /* SignalType_Signal */, 0, -1);
 #elif defined(__linux__)
     (void)syscall(SYS_futex, p, FUTEX_WAKE_PRIVATE, 0x7fffffff, nullptr, nullptr, 0);
 #elif defined(__APPLE__)
