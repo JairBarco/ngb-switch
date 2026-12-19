@@ -387,6 +387,7 @@ bool VkNvRenderer::init_common() {
     // GFX-12 (ADR 0028 amendment 4): NGB_PGRAPH_GPU_VP=1 runs transform programs on the GPU, =0 on the CPU interpreter
     // (host harness and console ngb-env.txt); unset keeps kDefaultGpuVp.
     if (const char* e = std::getenv("NGB_PGRAPH_GPU_VP")) gpu_vp_ = e[0] != '0';
+    if (env_off("NGB_PGRAPH_CLEAR_FULL")) clear_full_ = false;   // rc8 A/B: whole-surface clears as quads again
     // rc7: NGB_PGRAPH_DRAW_WAIT=skip|critical|all (DrawWait); unset or anything else keeps kDefaultDrawWait.
     if (const char* e = std::getenv("NGB_PGRAPH_DRAW_WAIT")) {
         const std::string v(e);
@@ -2174,6 +2175,30 @@ void VkNvRenderer::clear(const NvSurface& s, const IRect& rect, const gfx::Vec4&
     // A rectangle drawn with "out = v0" and the channel mask as colour write mask (exact for integer rectangles).
     const int x0 = std::max(0, rect.x0), y0 = std::max(0, rect.y0), x1 = std::min(s.w, rect.x1), y1 = std::min(s.h, rect.y1);
     if (x0 >= x1 || y0 >= y1 || s.w <= 0 || s.h <= 0) return;
+    // rc8: a clear of the whole surface, all four channels, is a vkCmdClearAttachments in the pass (the same pixels and
+    // values as the quad below: it covers the whole target, nothing is blended, depth is not touched; a fast clear on
+    // the console's GPU). Anything partial keeps the quad, whose edges follow the rasteriser at fractional scales.
+    if ((channel_mask & 0xF) == 0xF && x0 == 0 && y0 == 0 && x1 == s.w && y1 == s.h && clear_full_ && ok_) {
+        if (!begin_cmd()) return;
+        Img* tgt = draw_target(s);
+        if (!tgt) return;
+        Img* zt = zeta(s);
+        if (!begin_pass(tgt, zt)) return;
+        VkClearAttachment ca{};
+        ca.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+        ca.colorAttachment = 0;
+        ca.clearValue.color.float32[0] = static_cast<float>(c.r);
+        ca.clearValue.color.float32[1] = static_cast<float>(c.g);
+        ca.clearValue.color.float32[2] = static_cast<float>(c.b);
+        ca.clearValue.color.float32[3] = static_cast<float>(c.a);
+        VkClearRect cr{};
+        cr.rect = {{0, 0}, {static_cast<std::uint32_t>(tgt->w), static_cast<std::uint32_t>(tgt->h)}};
+        cr.layerCount = 1;
+        vk_.CmdClearAttachments(cmd_, 1, &ca, 1, &cr);
+        ++work_.full_clears;
+        if (GpuSegMeta* g = gpu_seg()) ++g->att_clears;
+        return;
+    }
     NvDrawState st;
     st.color_mask = mask_from_channels(channel_mask);
     gfx::FinalStage& f = st.combiner.fin;

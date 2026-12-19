@@ -232,6 +232,7 @@ public:
     // forced by a full ring.
     struct WorkCounters {
         std::uint64_t passes = 0, barriers = 0, vertex_bytes = 0, ring_flushes = 0, draws = 0;
+        std::uint64_t full_clears = 0;   // whole-surface colour clears done as vkCmdClearAttachments (rc8)
         std::uint64_t ff_draws = 0, ff_state_writes = 0;   // GPU fixed-function draws; FF state blocks written
         std::uint64_t vp_draws = 0, vp_prog_writes = 0, vp_state_writes = 0;   // GPU vertex-program draws; blocks written
         double pipeline_ms = 0, pipeline_max_ms = 0, fence_wait_max_ms = 0;   // pipeline creation; longest fence wait
@@ -280,6 +281,8 @@ public:
     // Per-pass GPU time (NGB_PGRAPH_GPU_PASSES=1 at open; gpu_pass_prof.hpp): off unless asked for, and only with
     // graphics timestamps. The commands recorded are the same; only timestamp writes are added between passes.
     bool gpu_pass_profiling() const { return pass_q_ != 0; }
+    // rc8: whole-surface colour clears as vkCmdClearAttachments (default on; NGB_PGRAPH_CLEAR_FULL=0 draws the quad).
+    void set_clear_full(bool on) { clear_full_ = on; }
     const GpuPassStats& gpu_pass_stats() const { return pass_stats_; }
     void reset_gpu_pass_stats() { pass_stats_ = GpuPassStats(); }
 
@@ -601,6 +604,7 @@ private:
     void collect_gpu_time(VkQueryPool qp, bool* timed, std::vector<GpuSegMeta>* segs);
     // Per-pass profiling: timestamps 2.. of the pool mark segment starts (pass_q_ of them, 0 = off); segs_ is the
     // recording context's segment list. gpu_mark() closes the open segment and opens one of `kind` (outside a pass).
+    bool clear_full_ = true;
     std::uint32_t pass_q_ = 0;
     std::vector<GpuSegMeta> segs_;
     GpuPassStats pass_stats_;
