@@ -279,6 +279,65 @@ TEST(vp_gpu_routing_and_dirty_bits) {
     }
 }
 
+// rc8 draw-state diffing: the FF state block handed to the renderer, rewritten only in the groups a method touched,
+// equals a full build at every FF draw. Reference for draw k: a fresh Kelvin that took every earlier method in
+// state-only mode (no draw, so all groups still dirty) builds the whole block at draw k.
+struct FfSpy final : NvRenderer {
+    NvCpuRenderer cpu;
+    std::vector<NvFfDraw> calls;
+    bool gpu_ff() const override { return true; }
+    void draw_ff(const NvSurface&, const NvDrawState&, const NvFfDraw& d) override {
+        calls.push_back(d);
+        calls.back().idx = nullptr;
+    }
+    void clear(const NvSurface& s, const IRect& r, const Vec4& c, unsigned m) override { cpu.clear(s, r, c, m); }
+    void clear_zs(const NvSurface& s, const IRect& r, bool d, float z, bool st, std::uint8_t v) override {
+        cpu.clear_zs(s, r, d, z, st, v);
+    }
+    void draw(const NvSurface& s, const NvDrawState& st, const std::vector<NvVertex>& t) override { cpu.draw(s, st, t); }
+    bool read(const NvSurface& s, Image* out) override { return cpu.read(s, out); }
+};
+bool same_ff(const NvFfDraw& a, const NvFfDraw& b) {
+    return a.state == b.state && a.variant.lit == b.variant.lit && a.variant.skin == b.variant.skin &&
+           a.variant.texgen == b.variant.texgen && a.variant.fog == b.variant.fog;
+}
+TEST(ff_state_diffed_equals_full_build_at_every_draw) {
+    std::size_t checked = 0;
+    for (ngbt_nv::Stream& s : ngbt_nv::all_scenes()) {
+        // A second pass of the scene with state changes between draws (matrix, light, constant, attribute, fog).
+        const auto first = s.m;
+        s.opf(0x0480 + 4, 0.25f);   // modelview 0, element 1
+        s.opf(0x1000 + 0x0C, 0.5f); // light 0 diffuse red
+        s.opf(0x0680 + 8, 0.75f);   // composite row 0, element 2 (constant 0)
+        s.op(0x156C, 0xFF336699u);
+        for (const auto& mp : first) s.m.push_back(mp);
+        FfSpy r;
+        Kelvin k(r, &s.ram);
+        // Each closing BEGIN_END(0) that drew: its method index and the renderer calls it made (window-clip splits
+        // make several, all with the same block).
+        std::vector<std::pair<std::size_t, std::size_t>> draw_at;   // (method index, first call)
+        for (std::size_t i = 0; i < s.m.size(); ++i) {
+            const std::size_t before = r.calls.size();
+            k.method(0x97, s.m[i].first, s.m[i].second);
+            if (r.calls.size() > before) draw_at.emplace_back(i, before);
+        }
+        for (const auto& da : draw_at) {
+            FfSpy rr;
+            Kelvin ref(rr, &s.ram);
+            std::size_t begin = da.first;
+            while (begin > 0 && !(s.m[begin].first == 0x17FC && s.m[begin].second != 0)) --begin;
+            ref.set_state_only(true);
+            for (std::size_t i = 0; i < begin; ++i) ref.method(0x97, s.m[i].first, s.m[i].second);
+            ref.set_state_only(false);
+            for (std::size_t i = begin; i <= da.first; ++i) ref.method(0x97, s.m[i].first, s.m[i].second);
+            CHECK(!rr.calls.empty());
+            if (!rr.calls.empty()) CHECK(same_ff(rr.calls[0], r.calls[da.second]));
+            ++checked;
+        }
+    }
+    CHECK(checked > 0);
+}
+
 TEST(golden_streams_cpu_reference) {
     const bool bless = std::getenv("NGB_BLESS") != nullptr;
     for (ngbt_nv::Stream& s : ngbt_nv::all_scenes()) {
