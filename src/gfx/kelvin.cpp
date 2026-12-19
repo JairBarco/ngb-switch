@@ -608,6 +608,62 @@ void Kelvin::method(std::uint32_t grclass, std::uint32_t m, std::uint32_t p) {
     }
 }
 
+std::size_t Kelvin::method_span(const std::uint32_t* it, std::size_t n) {
+    constexpr std::size_t kW = 3;   // words per item: method, param, class
+    if (n < 2 || it[2] != 0x97) return 0;
+    const std::uint32_t m0 = it[0];
+    if (m0 == M_ARRAY_ELEMENT16 || m0 == M_ARRAY_ELEMENT32 || m0 == M_INLINE_ARRAY) {
+        std::size_t k = 1;
+        while (k < n && it[k * kW] == m0 && it[k * kW + 2] == 0x97) ++k;
+        if (k < 2) return 0;
+        std::vector<std::uint32_t>& v = m0 == M_INLINE_ARRAY ? inline_array_ : elements_;
+        const std::size_t per = m0 == M_ARRAY_ELEMENT16 ? 2 : 1;
+        if (v.size() + per * k > kMaxBatch) return 0;
+        const std::size_t at = v.size();
+        v.resize(at + per * k);
+        std::uint32_t* o = v.data() + at;
+        if (per == 2) {
+            for (std::size_t i = 0; i < k; ++i) {
+                const std::uint32_t w = it[i * kW + 1];
+                o[2 * i] = w & 0xFFFF;
+                o[2 * i + 1] = w >> 16;
+            }
+        } else {
+            for (std::size_t i = 0; i < k; ++i) o[i] = it[i * kW + 1];
+        }
+        st_.methods += k;
+        st_.kelvin_methods += k;
+        return k;
+    }
+    // Transform program (0x0B00-0x0B7F) and constants (0x0B80-0x0BFF): the same stores as KOp::Program / KOp::Constant.
+    auto in_window = [](std::uint32_t m, std::uint32_t base) { return m >= base && m < base + 128 && (m & 3) == 0; };
+    const std::uint32_t base = in_window(m0, M_TRANSFORM_PROGRAM)    ? static_cast<std::uint32_t>(M_TRANSFORM_PROGRAM)
+                             : in_window(m0, M_TRANSFORM_CONSTANT) ? static_cast<std::uint32_t>(M_TRANSFORM_CONSTANT)
+                                                                   : 0u;
+    if (!base || !table_dispatch()) return 0;
+    std::size_t k = 0;
+    for (; k < n && it[k * kW + 2] == 0x97 && in_window(it[k * kW], base); ++k) {
+        const unsigned s = (it[k * kW] - base) / 4;
+        const std::uint32_t p = it[k * kW + 1];
+        if (base == M_TRANSFORM_PROGRAM) {
+            if (prog_load_ < kVpMaxInstructions) {
+                program_[prog_load_][s % 4] = p;
+                vp_prog_dirty_ = true;
+            }
+            if (s % 4 == 3) ++prog_load_;
+        } else {
+            if (const_load_ < kVpConstants) {
+                set_comp(consts_[const_load_], s % 4, as_f(p));
+                vp_const_dirty_ = true;
+            }
+            if (s % 4 == 3) ++const_load_;
+        }
+    }
+    st_.methods += k;
+    st_.kelvin_methods += k;
+    return k;
+}
+
 bool Kelvin::batch_room(std::size_t after) {
     if (after <= kMaxBatch) return true;
     feature("draw batch over 1 Mi entries (truncated)");

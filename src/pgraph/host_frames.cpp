@@ -178,7 +178,17 @@ struct HostFrames::Impl final : PgraphTap::Consumer {
     void batch(const Item* it, std::size_t n) override {   // one lock per batch, not per method
         std::lock_guard<std::mutex> g(mu);
         check_draw_from();
+        static_assert(sizeof(Item) == 3 * sizeof(std::uint32_t), "Item is three words (method_run stride)");
         for (std::size_t i = 0; i < n; ++i) {
+            // rc8: a run of one index or inline-array method in one call (as GameFrames); not with the CPU reference
+            // renderer attached, which takes every method.
+            if (!ref && gfx::Kelvin::may_span(it[i].cls, it[i].method)) {
+                if (const std::size_t k = kelvin->method_span(&it[i].method, n - i)) {
+                    beat();
+                    i += k - 1;
+                    continue;
+                }
+            }
             if (ref) { ref_prepare(); ref->method(it[i].cls, it[i].method, it[i].param); }
             kelvin->method(it[i].cls, it[i].method, it[i].param);
             // A slow batch (GPU-bound draws) is progress, not a stall (pgraph_tap.hpp). Every 64 methods: an atomic add
