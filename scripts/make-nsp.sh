@@ -5,6 +5,6 @@ set -euo pipefail
 here="$(cd "$(dirname "$0")/.." && pwd)"
 out="${1:?usage: make-nsp.sh OUT_DIR [prod.keys] [icon.jpg]}"
 args=(--out "$out")
-[ -n "${2:-}" ] && args+=(--keys "$2")
-[ -n "${3:-}" ] && args+=(--icon "$3")
+[[ -n "${2:-}" ]] && args+=(--keys "$2")
+[[ -n "${3:-}" ]] && args+=(--icon "$3")
 cd "$here/tools" && exec python3 -m ngbtool.forwarder "${args[@]}"
