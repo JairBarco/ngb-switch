@@ -213,6 +213,7 @@ private:
         int32_t rb_cur = -1;               // block the read point is in
         bool rb_fed = false;               // a block was seen rewritten: a guest-fed ring
         bool resume = false;               // the next record fades in (after a hold)
+        bool fresh = false;                // switched on since the last record (ApuVoiceFrame::fresh)
     };
     // Per voice: block hashes taken when the read point entered each block (0: not played or silent).
     uint32_t rb_sig_[kMaxVoices][kRingBlocks] = {};

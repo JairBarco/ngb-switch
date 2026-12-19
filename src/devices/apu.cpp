@@ -168,6 +168,7 @@ void Apu::fe_method(uint32_t m, uint32_t arg) {
             s.hold = 0;
             s.rb_blk = 0;
             s.resume = false;
+            s.fresh = true;
             // Envelope phases from the argument (EF in bits 24-27, EA in 28-31), into PAR_STATE EFCUR/EACUR.
             voice_wr(v, kVoState, 0xFF000000u, ((arg >> 24) & 0xF) << 24 | ((arg >> 28) & 0xF) << 28);
             voice_wr(v, kVoState, kStateActive | kStateNew, kStateActive | kStateNew);
@@ -396,6 +397,7 @@ void Apu::vp_voice(uint32_t v) {
     const double step = kSamplesPerFrame * std::exp2(pitch / 4096.0) * 65536.0;
     const uint32_t frac0 = s.frac;
     ApuVoiceTap* const tap = (list_mute_ >> cur_list_ & 1u) ? nullptr : apu_voice_tap();
+    const uint32_t la = tap ? tap->lookahead() : 0;  // extra look-ahead for a longer interpolation kernel (default 0)
     const uint64_t acc = uint64_t(s.frac) + uint64_t(step < 0 ? 0 : step);
     s.frac = static_cast<uint32_t>(acc & 0xFFFF);
     const uint32_t n = static_cast<uint32_t>(acc >> 16);
@@ -438,7 +440,7 @@ void Apu::vp_voice(uint32_t v) {
         if (tap) {
             // The frame's samples (and one look-ahead) from this segment, then from the next one in play order.
             ApuVoiceFrame f = tap_frame(v, fmt, frac0, step);
-            uint32_t need = n + 1;
+            uint32_t need = n + 1 + la;
             const auto seg = [&](uint32_t pg, uint32_t from) {
                 const uint32_t len = phys_rd32(reg(kVpSslAddr) + pg * 8 + 4) & 0xFFFF;
                 if (from >= len || !need || f.nruns >= ApuVoiceFrame::kMaxRuns) return;
@@ -450,6 +452,7 @@ void Apu::vp_voice(uint32_t v) {
             if (s.ssl_seg + 1u < s.ssl_count[i]) seg(page + 1, 0);
             else if (s.ssl_count[i ^ 1]) seg(s.ssl_base[i ^ 1], 0);
             tap->voice(f);
+            s.fresh = false;
         }
         // Samples 0..len-1 of the segment play; what the frame consumed past its end carries into the next segment
         // (xemu plays on from the next segment within the same frame).
@@ -475,9 +478,11 @@ void Apu::vp_voice(uint32_t v) {
             if (tap && s.hold == 1) {
                 // The first held frame: the samples there fade out over one frame (no click from a cut).
                 ApuVoiceFrame f = tap_frame(v, fmt, frac0, step);
-                f.runs[f.nruns++] = ApuRun{voice_rd(v, kVoPslStart) & 0x00FFFFFF, cbo, std::min(n + 1, ebo + 1 - cbo), 0};
+                const uint32_t ba = voice_rd(v, kVoPslStart) & 0x00FFFFFF;
+                f.runs[f.nruns++] = ApuRun{ba, cbo, std::min(n + 1 + la, ebo + 1 - cbo), 0};
                 f.fade = 2;
                 tap->voice(f);
+                s.fresh = false;
             }
             return;
         }
@@ -486,7 +491,7 @@ void Apu::vp_voice(uint32_t v) {
             ApuVoiceFrame f = tap_frame(v, fmt, frac0, step);
             const uint32_t ba = voice_rd(v, kVoPslStart) & 0x00FFFFFF;
             const uint32_t lbo = voice_rd(v, kVoPshSample) & 0x00FFFFFF;
-            uint32_t need = n + 1, from = cbo;
+            uint32_t need = n + 1 + la, from = cbo;
             while (need && f.nruns < ApuVoiceFrame::kMaxRuns && from <= ebo) {
                 const uint32_t c = std::min(need, ebo + 1 - from);
                 f.runs[f.nruns++] = ApuRun{ba, from, c, 0};
@@ -494,9 +499,10 @@ void Apu::vp_voice(uint32_t v) {
                 if (!(fmt & kFmtLoop)) break;
                 from = lbo;
             }
-            f.ended = need > 1 && !(fmt & kFmtLoop);
+            f.ended = need > 1 + la && !(fmt & kFmtLoop);
             if (s.resume) f.fade = 1;
             tap->voice(f);
+            s.fresh = false;
         }
         s.resume = false;
         // A looping voice plays through EBO (inclusive) and on from LBO; the overshoot carries into the loop.
@@ -525,6 +531,10 @@ ApuVoiceFrame Apu::tap_frame(uint32_t v, uint32_t fmt, uint32_t frac, double ste
     f.sge = reg(kVpSgeAddr);
     f.frac = frac;
     f.step = static_cast<uint32_t>(step_per_frame / kSamplesPerFrame + 0.5);
+    const VoiceState& s = voices_[v];
+    f.fresh = s.fresh ? 1 : 0;
+    const uint64_t adv = (uint64_t(frac) + uint64_t(step_per_frame < 0 ? 0 : step_per_frame)) >> 16;  // as vp_voice
+    f.adv = static_cast<uint16_t>(std::min<uint64_t>(adv, 0xFFFF));
     for (int i = 0; i < 4; ++i) f.hrtf_bins[i] = hrtf_submix_[i];
     return f;
 }

@@ -79,6 +79,12 @@ void operator delete[](void* p, std::size_t) noexcept { std::free(p); }
 int main(int argc, char** argv);
 
 namespace {
+// NGB_APU_SRC (apu_ab.hpp, default linear): the pacer's drift resampler kernel, as on the console.
+ngb::platform::PacerConfig pacer_config_from_env() {
+    ngb::platform::PacerConfig c;
+    c.interp = ngb::dev::ApuAbFlags::from_env().src;
+    return c;
+}
 // Crash report (opt-in: --crash-handler or NGB_CRASH_HANDLER=1; off by default, so a crash reaches the debugger or
 // the system crash reporter untouched). On a fatal SIGBUS/SIGSEGV it prints the guest register block's first ten
 // words (eax ecx edx esp ebx esi edi ebp fs_base seh_ebp), the dwords at the --dump guest VAs and the host backtrace
@@ -229,9 +235,11 @@ struct HostAudio {
                         "hold_timeouts=%llu\n", (unsigned long long)f[0], (unsigned long long)f[1], (unsigned long long)f[2],
                         (unsigned long long)f[3], (unsigned long long)f[4], (unsigned long long)f[5], (unsigned long long)f[6]);
             const auto st = engine->stats();
-            std::printf("apu_mix: clipped=%llu clipped_blocks=%llu adpcm_rewrites=%llu\n",
+            std::printf("apu_mix: clipped=%llu clipped_blocks=%llu adpcm_rewrites=%llu gain_steps=%llu hard_starts=%llu "
+                        "hard_stops=%llu\n",
                         (unsigned long long)st.clipped_samples, (unsigned long long)st.clipped_blocks,
-                        (unsigned long long)st.adpcm_rewrites);
+                        (unsigned long long)st.adpcm_rewrites, (unsigned long long)st.gain_steps,
+                        (unsigned long long)st.hard_starts, (unsigned long long)st.hard_stops);
         }
         engine->stop();
         ngb::dev::set_apu_voice_tap(nullptr);
@@ -819,7 +827,7 @@ int main(int argc, char** argv) {
         if (audio_out) {
 #ifdef NGB_HOST_COREAUDIO
             g_audio.ring.reset(new ngb::platform::AudioRing(9600));
-            g_audio.pacer.reset(new ngb::platform::AudioPacer(*g_audio.ring));
+            g_audio.pacer.reset(new ngb::platform::AudioPacer(*g_audio.ring, pacer_config_from_env()));
             g_audio.ring_sink.reset(new ngb::platform::RingSink(*g_audio.ring));
             std::string err;
             if (!g_audio.out.start(g_audio.pacer.get(), &err)) {
@@ -839,7 +847,7 @@ int main(int argc, char** argv) {
                 return 2;
             }
             g_audio.ring.reset(new ngb::platform::AudioRing(9600));
-            g_audio.pacer.reset(new ngb::platform::AudioPacer(*g_audio.ring));
+            g_audio.pacer.reset(new ngb::platform::AudioPacer(*g_audio.ring, pacer_config_from_env()));
             g_audio.ring_sink.reset(new ngb::platform::RingSink(*g_audio.ring, 0));
             g_audio.tee.reset(new ngb::platform::TeeSink(sink, g_audio.ring_sink.get()));
             sink = g_audio.tee.get();
@@ -847,6 +855,7 @@ int main(int argc, char** argv) {
         }
         static ngb::platform::NullSink null_sink;
         ngb::dev::ApuAudio::Options ao;
+        ao.apply(ngb::dev::ApuAbFlags::from_env());  // NGB_APU_SCALAR / NGB_APU_BINS / NGB_APU_SRC, default off
         ao.synchronous = det_capture && !audio_out;
         g_audio.engine.reset(new ngb::dev::ApuAudio(sink ? sink : &null_sink, ao));
         ngb::dev::set_apu_voice_tap(g_audio.engine.get());

@@ -137,8 +137,13 @@ void pin_compile_worker() {
 // AudioPacer: 60 ms jitter buffer, fade on underrun, drift correction. The VP itself is paced by the wall clock
 // (rt_boot, real-time vblanks), so the ring is fed at 48 kHz of real time even when the guest runs slow.
 struct GameAudio {
+    static platform::PacerConfig pacer_config() {
+        platform::PacerConfig c;
+        c.interp = dev::ApuAbFlags::from_env().src;
+        return c;
+    }
     platform::AudioRing ring{9600};  // 200 ms
-    platform::AudioPacer pacer{ring};
+    platform::AudioPacer pacer{ring, pacer_config()};  // NGB_APU_SRC picks its drift resampler kernel (default linear)
     sw::AudoutSink out;
     platform::RingSink sink{ring, 100, [this] { out.poll(); }};
     platform::GainSink gain{&sink};   // master_volume, applied live at the output stage
