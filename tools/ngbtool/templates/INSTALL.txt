@@ -67,20 +67,20 @@ For the shortcut's icon, copy one of the images in this folder to the SD card if
 Forwarders need Atmosphere with signature patches; installed unsigned titles can be flagged online, so stay offline
 or use emuMMC. Your console, your risk. This package does not include a forwarder.
 
-What's new in rc5 (since rc4)
+What's new in rc6 (since rc5)
 ------------------------------
-  - The game now runs at real speed (no more slow motion). New "30 (full speed)" option; the Info page (Minus+R) shows
-    the real game fps and speed %.
-  - Audio fixed: no more constant dropouts.
-  - Fewer stutters (shaders compile in the background), faster texture handling (BC textures on the console), a bigger
-    texture cache, and sharper textures (mip LOD bias).
-  - + no longer quits. To leave, hold + and - for 3 s, or use the menu Exit.
-  - Widescreen works (after a restart of the game).
-  - Volume and camera settings work, and options that did nothing are hidden.
-  - Lifted-code and renderer speed-ups.
-  - The profiler is on in this test build.
+  - Async push-buffer parse is now the default: the game thread is freer and the real shadows are back (the game's
+    vertex programs now run on the GPU). If anything looks wrong (flicker, odd shadows, freezes), put the line
+    NGB_PUSHER=sync in /switch/ngb-switch/ngb-env.txt and send the diag.
+  - Vertex programs on the GPU. To go back to the processor, put NGB_PGRAPH_GPU_VP=0 in ngb-env.txt.
+  - zpack v2 game files: an 11 % smaller install. To switch back, rebuild with `--zpack-version 1` (the .nro reads both).
+  - Renderer and kernel speed-ups.
+  - An optional 60-fps smoothness test: NGB_PACE_PHASE_LOCK=1 in ngb-env.txt (off by default).
+  - The profiler is still on in this test build.
 
-What to expect at start (0.9.0-rc5)
+(Earlier, in rc5: real game speed, audio fixed, fewer stutters, + no longer quits, widescreen after a restart.)
+
+What to expect at start (0.9.0-rc6)
 -----------------------------------
 A plain BLACK screen for a few seconds is normal: the game is loading. Do nothing. Then the game's own screens come:
 its notice screens, then the intro movie (about a minute), then the title. All of that comes before the title menu.
@@ -127,8 +127,7 @@ Step 4. Controls and the settings menu
   Also: performance overlay, frame-time graph, HUD on/off, menu text size and contrast, master volume.
   Language: game_language = auto follows the Switch system language (applies after a restart).
   This is a bring-up build: not every graphics option changes the picture yet.
-  Known in this build: shadows are simplified (blobs) as in rc4; real shadows return with GFX-12 (vertex
-  programs on the GPU).
+  Known in this build: rc6 should show real shadows (shaped like the character); report it if they look wrong.
 
 Step 5. Where things are on the card
 ------------------------------------
