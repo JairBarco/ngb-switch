@@ -823,6 +823,63 @@ int main() {
                     (unsigned long long)r.work().ring_flushes, (unsigned long long)r.work().submits);
         if (!rok) ++failed;
     }
+    // rc6: descriptor sets persist across flips (each context keeps its cache; NGB_PGRAPH_DESC_PERSIST=0 resets it at
+    // every reuse of the context), and a destroyed texture's sets are purged so its view handle is never reused stale.
+    {
+        ngb::pgraph::VkNvRenderer r;
+        bool pok = r.open(gipa);
+        NvSurface s;
+        s.color_offset = 0x2000;
+        s.w = s.h = 16;
+        auto tex = [](std::uint64_t id, std::uint8_t red) {
+            auto t = std::make_shared<NvTexture>();
+            t->w = t->h = 8;
+            t->rgba.assign(8 * 8 * 4, 255);
+            for (std::size_t i = 0; i < t->rgba.size(); i += 4) t->rgba[i] = red;
+            t->hash = id;
+            return std::shared_ptr<const NvTexture>(t);
+        };
+        NvDrawState st;
+        st.stages[0].mode = NvTexMode::Project2D;
+        st.combiner.fin.a = st.combiner.fin.b = st.combiner.fin.c = st.combiner.fin.e = st.combiner.fin.f = Input{};
+        st.combiner.fin.d = Input{Reg::T0, Map::UnsignedIdentity, Chan::Rgb};
+        st.combiner.fin.g = Input{Reg::T0, Map::UnsignedIdentity, Chan::Alpha};
+        auto v = [](float x, float y) {
+            NvVertex n;
+            n.pos[0] = x;
+            n.pos[1] = y;
+            n.pos[3] = 1.0f;
+            n.t[0][0] = (x + 1) / 2;
+            n.t[0][1] = (y + 1) / 2;
+            n.t[0][3] = 1.0f;
+            return n;
+        };
+        const std::vector<NvVertex> quad = {v(-1, -1), v(1, -1), v(1, 1), v(-1, -1), v(1, 1), v(-1, 1)};
+        st.stages[0].tex = tex(0x5E7, 40);
+        std::uint64_t hits0 = 0;
+        for (int f = 0; f < 9 && pok; ++f) {
+            if (f == 3) hits0 = r.descriptor_set_reuses();   // every context has drawn once
+            r.draw(s, st, quad);
+            ngb::pgraph::GpuFrame g;
+            pok = r.snapshot(s, &g);
+        }
+        const std::uint64_t reused = r.descriptor_set_reuses() - hits0;
+        const char* persist = std::getenv("NGB_PGRAPH_DESC_PERSIST");
+        const bool expect_all = !(persist && persist[0] == '0');
+        pok = pok && (expect_all ? reused == 6 : reused == 0);
+        // The texture goes (budget 1 byte evicts it at the next flips), another one is drawn: the image is the new one.
+        r.set_texture_budget(1);
+        Image img;
+        st.stages[0].tex = tex(0x5E8, 200);
+        for (int f = 0; f < 4 && pok; ++f) {
+            r.draw(s, st, quad);
+            pok = r.read(s, &img);
+        }
+        pok = pok && r.work().textures_evicted >= 1 && img.w == 16 && img.rgba[0] == 200;
+        std::printf("  descriptor sets persist across flips: %s (reused %llu of 6 draws, %d contexts)\n", pok ? "ok" : "FAIL",
+                    (unsigned long long)reused, r.submit_contexts());
+        if (!pok) ++failed;
+    }
     // R-06: a lost device (injected) makes the renderer fatal and every later call a no-op.
     {
         ngb::pgraph::VkNvRenderer lost;
