@@ -765,6 +765,85 @@ the CPU reference in async (45 flips 14,400-15,720) equal on every flip to the r
 E): render thread about −1.8 ms per flip (sync and async); in sync the guest's flip wait drops by about −1.9 ms where the
 console's GPU, not the render thread, is the limit (it is 0 where the render thread is). Console: not run (U).
 
+## rc5 vs rc6 (host, 2026-12-19)
+
+**Mac proxy, console unconfirmed.** Every number is measured on the Apple M1 host harness (H) or is a x10 estimate (E);
+none is a Switch measurement. Counts and timings only.
+
+**Method.** The same harness code and the same input script (`gameplay-long.txt`, identical to `gameplay.txt` up to 330 s)
+for both builds, console memory layout (`--console-memory`), lifted code `-O2`, GPU renderer on from boot, fresh root and
+a warm pipeline cache per build. rc5 = commit `a4c27bc` with its defaults (sync pusher, CPU vertex programs, no kernel
+fast path or hooks) and the lift without the hot-function hooks; rc6 = `origin/main` `88d779b` with the defaults of the
+game NRO (`--pusher async`, GPU vertex programs, kernel fast path and hooks, N-2 fence waits and the other renderer changes;
+the PGO of #212 is opt-in and not in these runs). zpack v2 is a packaging default and not in the host harness (plain
+files), so it is not in either column. Both binaries carry the same local harness patch: `--frame-log` also writes the wall
+clock, the game-speed counters and the audio underruns per vblank, and `--realtime-from-ms` / `--throttle-after-ms` switch
+the real-time vblank, the Auto game-speed controller and the per-flip throttle on at a guest time, so a scene far into the
+script can run at console-like speed without playing the minutes before it in real time.
+
+- **Table 1** (free-running, no throttle): perf window per scene (`--perf-window-ms`), means from the window deltas, p95
+  from the per-vblank guest-thread CPU. "Render" is the render thread's busy time per flip, GPU the GPU time per flip,
+  transform the CPU vertex-program transform per flip (the CPU interpreter in rc5, almost nothing in rc6 where it is on the GPU).
+  "All threads" is the whole process's CPU per flip (guest, pusher, render, audio). A57 estimate (E) = host ms x 10, the
+  FRAME_BUDGET proxy factor, for the guest thread and the render thread; it is a planning figure only.
+- **Table 2** (real-time, console-like throttle): `--realtime` vblank, `--game-speed auto`, `--audio-out` (CoreAudio
+  device side, underruns counted by the pacer), `--throttle-after-ms 30` and `15` (each flip costs that much extra on the
+  guest thread; 30 ms gives about 26 flips/s, 15 ms holds 30). Real time starts 10 s before each scene's window (boot and
+  movie run from 0). Cells are "30 ms / 15 ms". Game speed = title ticks per wall second / 60. Hitch = wall gap of 50 ms
+  or more between consecutive guest vblanks (a flip normally spans 33-43 ms at 30 ms, 33 ms at 15 ms).
+
+### Table 1: guest, render and GPU cost, free-running (H, E)
+
+| Scene (guest s) | Build | Guest CPU ms/frame mean (p95) | All threads CPU ms/frame | Render ms/flip | GPU ms/flip | transform ms/flip | A57 est. guest / render ms (x10, E) |
+|---|---|---|---|---|---|---|---|
+| Boot/attract 0-120 | rc5 | 0.79 (1.75) | 2.22 | 1.55 | 0.27 | 0.059 | 7.9 / 15.5 |
+| Boot/attract 0-120 | rc6 | 0.75 (1.73) | 2.32 | 1.16 | 0.41 | 0.004 | 7.5 / 11.6 |
+| Intro movie 38-54 | rc5 | 0.96 (1.95) | 2.56 | 1.77 | 0.27 | 0.020 | 9.6 / 17.7 |
+| Intro movie 38-54 | rc6 | 0.95 (1.92) | 2.74 | 1.34 | 0.41 | 0.002 | 9.5 / 13.4 |
+| Gameplay 240-320 | rc5 | 0.96 (4.60) | 2.48 | 1.27 | 0.84 | 0.213 | 9.6 / 12.7 |
+| Gameplay 240-320 | rc6 | **0.57 (2.19)** | 2.65 | 1.30 | 1.04 | 0.029 | **5.7** / 13.0 |
+| Mission window 550-700 | rc5 | 0.50 (0.56) | 1.46 | 0.71 | 0.71 | 0.227 | 5.0 / 7.1 |
+| Mission window 550-700 | rc6 | 0.41 (0.49) | 1.54 | 0.71 | 0.86 | 0.015 | 4.1 / 7.1 |
+
+### Table 2: real-time with a console-like throttle, 30 ms / 15 ms per flip (H)
+
+| Scene (guest s) | Build | Game speed % | Flips/s | Audio underruns/s | Hitches >= 50 ms (count in the scene) | Longest vblank gap ms |
+|---|---|---|---|---|---|---|
+| Boot/attract 0-120 | rc5 | 100 / 100 | 26.1 / 30.0 | 4.71 / 0.03 | 94 / 1 | 87 / 65 |
+| Boot/attract 0-120 | rc6 | 100 / 100 | 26.6 / 30.0 | 4.81 / 0.03 | 33 / 0 | 94 / 47 |
+| Intro movie 38-54 | rc5 | 100 / 100 | 26.3 / 30.0 | 4.83 / 0.00 | 0 / 0 | 44 / 45 |
+| Intro movie 38-54 | rc6 | 100 / 100 | 26.3 / 30.0 | 4.82 / 0.00 | 0 / 0 | 43 / 45 |
+| Gameplay 240-320 | rc5 | 100 / 100 | 25.6 / 30.0 | 4.73 / 0.13 | 10 / 0 | 91 / 47 |
+| Gameplay 240-320 | rc6 | 100 / 100 | 26.7 / 30.0 | 4.69 / 0.09 | 61 / 0 | 83 / 48 |
+| Mission window 550-700 | rc5 | 100 / 100 | 26.3 / 30.0 | 4.82 / 0.00 | 1 / 0 | 82 / 47 |
+| Mission window 550-700 | rc6 | 100 / 100 | 27.1 / 30.0 | 4.72 / 0.00 | 105 / 0 | 65 / 47 |
+
+**Reading.**
+- **Guest thread.** The async pusher is what moves the guest: gameplay 0.96 to 0.57 ms per frame (-41 %, p95 4.60 to 2.19),
+  A57 estimate 9.6 to 5.7 ms. Boot, movie and the mission window move little (-1 % to -18 %): the script's menus and walking
+  push few words, so the parse is a small share there. The hooks and the kernel fast path add a few percent (see the
+  hooks section above).
+- **Render thread and transform.** Render busy drops about 25 % in boot and the movie (N-2 fence waits, cheaper lookups), and
+  1.27 to 1.30 in gameplay is flat: the extra shadow-pass draws that async no longer hides on the guest thread land here,
+  and the mission window is flat (0.71). The CPU transform falls 7-14x (gameplay 0.213 to 0.029 ms per flip) because vertex
+  programs now run on the GPU.
+- **GPU.** GPU time per flip rises (gameplay 0.84 to 1.04, mission 0.71 to 0.86, boot 0.27 to 0.41): the transform moved
+  there. It stays under 1.1 ms on the M1; the console's GPU is the open number.
+- **Game speed.** 100 % in every scene and at both throttles on both builds: the Auto controller holds real time from
+  the guest side. So the host cannot tell rc5 from rc6 by speed; the difference is in the frame cost that the controller is
+  absorbing (above) and in pacing (below).
+- **Audio.** At 30 ms (26 flips/s) both builds underrun about 4.7 times per second, which is the harness throttle starving the
+  audio engine (it is fed per guest frame), not a build difference. At 15 ms (30 flips/s) both are at or near zero.
+- **Pacing, a regression to look at.** With the 30 ms throttle rc6 has more vblank gaps of 50-65 ms than rc5 (gameplay 61
+  vs 10, mission 105 vs 1, boot 33 vs 94 in the other direction) and a fraction of back-to-back vblanks (0 ms gaps,
+  614 of 9,000 in the mission window) where rc5's spacing is a steady 30-43 ms; the longest gap is not worse (65 vs 82 ms
+  in the mission window). With the async pusher the guest no longer waits at the flip, so the throttle's 30 ms sleep
+  and the vblank grid beat against each other; at 15 ms (frames the title holds at interval two) there are no hitches
+  in either build. This is a harness artefact of a fixed per-flip sleep as much as a build property (U); the console's
+  PACING_STATS `late=` and `vblanks_1..6` are the real check.
+- **Not covered.** Fights (the script presses no attack after 262 s), the console's GPU and IPC, zpack v2 loading
+  (plain files here), and a cold pipeline cache (both builds ran warm).
+
 ## Open items
 
 **G1 (needs the disc, on PC and host):** measured in gameplay since PR #87 (section "G1 from gameplay"): not passed.
