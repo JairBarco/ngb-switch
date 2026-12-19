@@ -901,6 +901,51 @@ frames finishing on the render thread (or GPU). Game speed was 100 % (99.9 % in 
   or ring-full/flip back-pressure bursts were seen. No fix is needed; the async default stands.
 - **Not covered.** One run per cell; the console's real display phase, IPC and GPU; fights.
 
+## rc8 budget model (console rc6 log + host harness, 2026-12-19)
+
+**First model built on a console log (C), with host (H) and estimated (E) parts marked.** Source: the founder's rc6
+diag log (build `c26d74e4`, handheld, balanced preset, scale 1.5, about 835 s: title, intro, menus, mission 1). Counters
+only. Tool: `python3 -I scripts/frame-budget diag.txt` (per 10 s profiler scene and per class; the unit test is
+`tools/tests/test_frame_budget.py`).
+
+**Model.** Per game frame (ms between guest flips), three costs run in parallel on three cores: the guest thread (its
+thread CPU from `PROF guest_cpu`), the render thread (its non-idle, non-wait zone samples: parse, vertex, texture,
+record, submit) and the GPU (`RENDER_PHASES gpu_ms` of the enclosing 60 s block). The frame takes the largest of the
+three, rounded up to the 60 Hz grid: `model = ceil(max(guest, render, gpu) / 16.7) * 16.7`. The 30 fps budget is
+33.3 ms. The render thread's fence and snapshot waits are not added: they are the GPU term showing through.
+
+**Check against the console (C).** In every one of the 37 non-loading scenes the model equals the measured game-frame
+p50 (16.7 ms in the title, intro and menus; 33.3 ms in the mission). Loading and pipeline-compile windows (t = 330-450 s)
+are where it under-reads: there the render thread waits for the GPU and the compile worker for hundreds of ms, which is
+a stall, not a per-frame cost.
+
+| Class (console scenes, rc6) | Guest ms | Render ms | GPU ms | Model | Measured gframe p50 / p95 | 30 fps |
+|---|---|---|---|---|---|---|
+| Menus, title and attract (14) | 1-5 | 1-6 | 2-2.6 | 16.7 | 16.8 / 17-34 | yes |
+| Movies and cutscenes (11) | 1-5 | 2-6 | 2.5-4.3 | 16.7 | 16.8 / 17-200 | yes at p50; p95 spikes are compiles |
+| Mission start and loading (t 330-450 s, 13) | 2-90 | 17-950 | 15-23 | 33-967 | 150-9740 | **no**: 377 on-demand compiles, 254k skipped draws, GPU waits 240-490 ms |
+| Mission 1 gameplay (t 460-500 s, 4) | 9.6-11 | **24.6-25.7** | 15.8-16.3 | 33.3 | 33.5 / 67-167 | **at p50, misses at p95** |
+| Fights | — | — | — | — | — | not in the log, no host route yet |
+
+**Where gameplay time goes (C).** The render thread is the critical path: 75 % busy, its samples split parse 43 %
+(Kelvin method dispatch, clears, render-target notes, the flip's snapshot), vertex 19 % (vertex gather and upload,
+draw state), record 12 % (Vulkan command recording), about 14 + 6 + 4 ms per game frame. The guest thread waits at the
+flip most of the time (flip zone 85 %, lifted code under 1 % of its samples), so guest CPU is not the limit at stock.
+The GPU at scale 1.5 is 16 ms per flip: second.
+
+**Host to console factors (H vs C, same scenes).** Host run: `origin/main` `e1f7b4f` harness, `gameplay-long.txt`,
+console memory, async pusher, scale 1.5, warm pipeline cache, per-flip `NGB_PGRAPH_FRAME_LOG`. Mission gameplay (guest
+190-260 s, about 310 draws per flip): host render CPU 2.7-4.1 ms per flip, GPU 1.95-2.5 ms. Factors: render CPU about
+**8.2x** in the mission, **5.5x** in the menus; GPU **7.5-8.3x** at scale 1.5 (the console block at 768 MHz GPU gives the
+lower one). The spread between classes is 25-35 %: per-draw cost depends on content (vertex bytes, state changes), so a
+single factor is a planning number (E), not a measurement.
+
+**rc7 and rc8 expectations (E).** rc7 ships the persistent pipeline cache, prewarm and the draw wait: the loading class
+should lose its compile stalls after the first launch. Dynamic resolution (rc7 default) lowers the GPU term when it is
+over budget. Neither changes the render thread's 25 ms in gameplay, so gameplay holds 30 fps at p50 with about 8 ms of
+headroom and keeps missing at p95 (frames where the render thread needs over 33 ms). The levers, biggest first: the
+render thread's parse and record work (identical frames), the vertex path (separate track), then the GPU.
+
 ## Open items
 
 **G1 (needs the disc, on PC and host):** measured in gameplay since PR #87 (section "G1 from gameplay"): not passed.

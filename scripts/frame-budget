@@ -1,0 +1,176 @@
+#!/usr/bin/env python3
+"""Per-scene frame-time budget model from a console diag log (counters only, standard library only).
+
+    python3 -I scripts/frame-budget [--gpu-factor F] [--render-factor F] [--guest-factor F] diag.txt
+
+Reads the self-profiler's PROF scene lines (10 s windows: guest and render-thread zone shares, per-frame thread
+times) and the periodic RENDER_PHASES blocks (60 s: render busy, fence and snapshot waits, GPU time per flip), and
+prints one row per scene:
+
+  class      menu / movie / loading / gameplay-light / gameplay-heavy (heuristic, from the counters; see classify())
+  gframe     the game's measured frame interval p50/p95 (ms between guest flips)
+  guest      guest-thread CPU per game frame (thread ticks), ms
+  render     render-thread CPU per game frame (non-idle, non-wait zone samples), ms
+  gpu        GPU ms per flip of the enclosing 60 s block (timestamp queries)
+  model      max(guest, render, gpu) per game frame, the pipelined critical path, rounded up to the 60 Hz grid
+  miss       model - 33.3 ms when over the 30 fps budget
+
+The factors scale the three costs before the max (what-if rows: --gpu-factor 0.6 = a GPU 40 % cheaper, for example);
+the defaults are 1 (the log is a console log). Method and calibration: docs/perf/FRAME_BUDGET.md "rc8 budget model".
+"""
+import math
+import re
+import sys
+
+VSYNC = 1000.0 / 60.0
+BUDGET = 1000.0 / 30.0
+WAIT_ZONES = ("flip", "vblank", "object", "ring", "sched")
+RENDER_BUSY = ("parse", "vertex", "texture", "record", "submit")
+
+
+def kv(line):
+    return dict(m.groups() for m in re.finditer(r"(\w+)=(\S+)", line))
+
+
+def counts(s):
+    out = {}
+    for part in s.split(","):
+        if ":" in part:
+            k, v = part.split(":", 1)
+            try:
+                out[k] = int(v)
+            except ValueError:
+                pass
+    return out
+
+
+def trio(s):
+    try:
+        a = [float(x) for x in s.split("/")]
+        return a if len(a) == 3 else [0.0, 0.0, 0.0]
+    except ValueError:
+        return [0.0, 0.0, 0.0]
+
+
+def parse(path):
+    scenes, blocks, t_block = [], [], None
+    with open(path, errors="replace") as f:
+        for line in f:
+            if line.startswith("== periodic t="):
+                m = re.match(r"== periodic t=(\d+)s", line)
+                t_block = int(m.group(1)) if m else None
+            elif line.startswith("RENDER_PHASES flips=") and t_block is not None:
+                d = kv(line)
+                blocks.append((t_block, {k: float(v) for k, v in d.items() if re.match(r"^[\d.]+$", v)}))
+            elif line.startswith("PROF s="):
+                d = kv(line)
+                if "frames" not in d:
+                    continue
+                scenes.append({
+                    "s": int(d["s"]), "t": int(d.get("t", 0)), "ms": float(d.get("ms", 10000)),
+                    "samples": max(1, int(d.get("samples", 1))), "guest": counts(d.get("guest", "")),
+                    "rzones": counts(d.get("render", "")) if "idle" in d.get("render", "") else {},
+                    "frames": int(d["frames"]), "frame": trio(d.get("frame", "")), "gframe": trio(d.get("gframe", "")),
+                    "guest_cpu": trio(d.get("guest_cpu", "")),
+                })
+    # PROF has two "render=" keys (zone counts, then the per-frame trio); kv() keeps the last one. Re-read the zones.
+    with open(path, errors="replace") as f:
+        zi = 0
+        for line in f:
+            if line.startswith("PROF s=") and " frames=" in line:
+                m = re.search(r" render=(idle:[^ ]+)", line)
+                if zi < len(scenes):
+                    if m:
+                        scenes[zi]["rzones"] = counts(m.group(1))
+                    m2 = re.findall(r" render=([\d.]+/[\d.]+/[\d.]+)", line)
+                    scenes[zi]["render_ms"] = trio(m2[-1]) if m2 else [0.0, 0.0, 0.0]
+                zi += 1
+    return scenes, blocks
+
+
+def block_for(t, blocks):
+    """The RENDER_PHASES block that covers scene start t (blocks are stamped at their end)."""
+    for tb, d in blocks:
+        if t < tb:
+            return d
+    return blocks[-1][1] if blocks else {}
+
+
+def share(z, keys):
+    tot = sum(z.values()) or 1
+    return sum(z.get(k, 0) for k in keys) / tot
+
+
+def classify(sc, blk):
+    g = sc["guest"]
+    gp50 = sc["gframe"][0]
+    draws = blk.get("draws", 0)
+    if sc["frames"] == 0 or sum(g.values()) == 0:
+        return "idle"
+    if share(g, ("object",)) >= 0.5 or share(g, ("ring",)) >= 0.3 or gp50 >= 120 or gp50 == 0:
+        return "loading"
+    if share(g, ("shim",)) >= 0.35:
+        return "movie"
+    if draws < 80 and gp50 <= 17.5:
+        return "menu"
+    return "gameplay-heavy" if sc["guest_cpu"][1] >= 11.5 or draws >= 300 else "gameplay-light"
+
+
+def model_scene(sc, blk, fac):
+    gp50 = sc["gframe"][0] or VSYNC
+    gflips = max(1.0, sc["ms"] / gp50)
+    pres = max(1, sc["frames"])
+    guest = sc["guest_cpu"][0] * pres / gflips * fac["guest"]
+    z = sc.get("rzones", {})
+    if z:
+        rcpu = share(z, RENDER_BUSY) * sc["ms"] / gflips
+    else:
+        rcpu = sc.get("render_ms", [0.0])[0] * pres / gflips
+    rcpu *= fac["render"]
+    gpu = blk.get("gpu_ms", 0.0) * fac["gpu"]
+    crit = max(guest, rcpu, gpu)
+    model = math.ceil(crit / VSYNC - 1e-6) * VSYNC if crit > 0 else VSYNC
+    return guest, rcpu, gpu, crit, model
+
+
+def main(argv):
+    fac = {"gpu": 1.0, "render": 1.0, "guest": 1.0}
+    args, i = [], 0
+    while i < len(argv):
+        a = argv[i]
+        if a in ("--gpu-factor", "--render-factor", "--guest-factor"):
+            fac[a[2:].split("-")[0]] = float(argv[i + 1])
+            i += 2
+            continue
+        args.append(a)
+        i += 1
+    if not args:
+        print(__doc__)
+        return 2
+    scenes, blocks = parse(args[0])
+    print("scene t(s)  class           gframe p50/p95  guest  render   gpu   crit  model  miss  (ms per game frame)")
+    per_class = {}
+    for sc in scenes:
+        blk = block_for(sc["t"], blocks)
+        cls = classify(sc, blk)
+        if cls == "idle":
+            continue
+        guest, rcpu, gpu, crit, model = model_scene(sc, blk, fac)
+        miss = model - BUDGET if model > BUDGET + 0.1 else 0.0
+        per_class.setdefault(cls, []).append((sc["t"], crit, model, sc["gframe"][0], sc["gframe"][1]))
+        gf = "%.1f/%.1f" % (sc["gframe"][0], sc["gframe"][1])
+        print("%5d %4d  %-15s %14s %6.1f %7.1f %5.1f %6.1f %6.1f %5.1f" % (
+            sc["s"], sc["t"], cls, gf, guest, rcpu, gpu, crit, model, miss))
+    print("\nper class: scenes, critical path p50/max ms, model p50/max, measured gframe p50 median, scenes over 33.3")
+    for cls, rows in sorted(per_class.items()):
+        cr = sorted(r[1] for r in rows)
+        mo = sorted(r[2] for r in rows)
+        gf = sorted(r[3] for r in rows)
+        over = sum(1 for r in rows if r[2] > BUDGET + 0.1)
+        print("  %-15s n=%-3d crit %5.1f/%5.1f  model %5.1f/%5.1f  measured %6.1f  over %d" % (
+            cls, len(rows), cr[len(cr) // 2], cr[-1], mo[len(mo) // 2], mo[-1], gf[len(gf) // 2], over))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
