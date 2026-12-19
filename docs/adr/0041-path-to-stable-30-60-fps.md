@@ -5,6 +5,9 @@
   default; R5 lands opt-in (`NGB_CS_TRIM`, a verify run found an ABI-breaking callee). R1-R6 as shipped: 10.18 →
   9.72 M A64 instructions per gameplay frame (−4.5 %), far below the estimates; numbers in
   [FRAME_BUDGET.md](../perf/FRAME_BUDGET.md#adr-0041-recomp-items-r1-r6-host-2026-12-18). Console A/B owed.
+  Items 8 and 11 (host, rc6): the float-to-integer helper hooked and uncontended critical sections on a fast path, both
+  bit-exact and on by default, −3.8 % instructions / −5.4 % M1 guest time per frame; the rest of the hot set is flat
+  ([FRAME_BUDGET.md](../perf/FRAME_BUDGET.md#hot-function-hooks-kernel-fast-path-and-the-60-fps-assessment-host-2026-12-18)).
 - Date: 2026-12-18
 - Deciders: founder ("whatever it takes" for a stable 30-60 fps on a stock-clock console; accepts under the standing
   policy); proposed by the orchestrator from three reviews (`perf-engineer`, `recomp-engineer`, `gpu-renderer-engineer`)

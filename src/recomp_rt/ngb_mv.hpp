@@ -10,7 +10,9 @@
 //
 // Switches:
 //   build    -DNGB_MOVIE_KERNELS=0 compiles every hook to "decline" (the lifted path only).
-//   runtime  NGB_MOVIE_KERNELS=off forces the lifted path for all kernels; NGB_MV_OFF=colour,idct,... for some.
+//   runtime  NGB_MOVIE_KERNELS=off forces the lifted path for the movie kernels; NGB_MV_OFF=colour,idct,... for some.
+//            NGB_HOT_HOOKS=off does the same for the gameplay hot-function hooks (kHk*, ngb_hk.cpp); build switch
+//            -DNGB_HOT_HOOKS=0.
 //   G2       NGB_MV_DIFF=1: every call runs the kernel, undoes it, runs the lifted function, and compares the guest
 //            memory each wrote and the registers (local differential, ADR 0037 G2). NGB_MV_DIFF_FULL=<n> also
 //            compares all of guest RAM on the first 4 calls of each kernel and then every n-th call.
@@ -45,6 +47,9 @@ enum Kernel : unsigned {
     kMbFwd,         // one-direction prediction (forward reference) and reconstruction
     kMbBwd,         // one-direction prediction (backward reference) and reconstruction
     kMbBidir,       // both predictions, averaged, and reconstruction
+    // Gameplay hot functions (ngb_hk.cpp, docs/perf/FRAME_BUDGET.md): self-contained routines the profile names, same
+    // contract and gates as the movie kernels. Switched as a group by NGB_HOT_HOOKS=off (and NGB_MV_OFF=hot).
+    kHkFtol,  // the C runtime's float-to-integer helper (x87 top of stack to a 64-bit integer, truncated)
     kKernelCount
 };
 

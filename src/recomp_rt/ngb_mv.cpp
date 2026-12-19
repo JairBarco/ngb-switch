@@ -15,6 +15,9 @@
 #ifndef NGB_MOVIE_KERNELS
 #define NGB_MOVIE_KERNELS 1
 #endif
+#ifndef NGB_HOT_HOOKS
+#define NGB_HOT_HOOKS 1
+#endif
 #ifndef NGB_MV_INLINE_HOOKS
 #define NGB_MV_INLINE_HOOKS 1
 #endif
@@ -30,7 +33,8 @@ namespace {
 constexpr const char* kNames[kKernelCount] = {"colour", "coeff_intra", "coeff_inter", "idct",
                                               "mc_intra", "mc_inter", "mc_bidir", "mc_hv", "mc_copy", "mc_h",
                                               "mc_v", "mb_intra", "mb_inter", "mb_recon_intra", "mb_fwd", "mb_bwd",
-                                              "mb_bidir"};
+                                              "mb_bidir", "ftol"};
+constexpr unsigned kFirstHot = kHkFtol;  // kernels from here on are the gameplay hooks (NGB_HOT_HOOKS)
 
 constexpr unsigned kSeconds = 4096;  // guest seconds tracked for the "active" ranges in the statistics
 
@@ -107,12 +111,16 @@ void init_slow() {
     g.init = true;
     const char* all = std::getenv("NGB_MOVIE_KERNELS");
     const bool off_all = !NGB_MOVIE_KERNELS || (all && (std::strcmp(all, "off") == 0 || std::strcmp(all, "0") == 0));
+    const char* hot = std::getenv("NGB_HOT_HOOKS");
+    const bool off_hot = !NGB_HOT_HOOKS || (hot && (std::strcmp(hot, "off") == 0 || std::strcmp(hot, "0") == 0));
     const char* off = std::getenv("NGB_MV_OFF");
     for (unsigned k = 0; k < kKernelCount; ++k) {
+        const bool is_hot = k >= kFirstHot;
         const bool group = (std::strncmp(kNames[k], "coeff_", 6) == 0 && list_has(off, "coeff")) ||
                            (std::strncmp(kNames[k], "mc_", 3) == 0 && list_has(off, "mc")) ||
-                           (std::strncmp(kNames[k], "mb_", 3) == 0 && list_has(off, "mb"));
-        g.on[k] = !off_all && !group && !list_has(off, kNames[k]);
+                           (std::strncmp(kNames[k], "mb_", 3) == 0 && list_has(off, "mb")) ||
+                           (is_hot && list_has(off, "hot"));
+        g.on[k] = !(is_hot ? off_hot : off_all) && !group && !list_has(off, kNames[k]);
     }
     const char* d = std::getenv("NGB_MV_DIFF");
     g.diff = d && *d && *d != '0';
@@ -289,11 +297,11 @@ int run_slow(Kernel k, const char* symbol, bool (*fn)(Call&), int* reentry) {
         j.undo();
         if (full) std::memcpy(host(0), ram0.data(), win);
     }
-    // The whole register block the kernel leaves (its general registers over the entry block), for the report.
+    // The whole register block the kernel leaves (its general registers over the block as the kernel left it: a
+    // kernel may change the x87 state in place), for the report.
     alignas(16) static unsigned char regsk[1024], regsl[1024];
     const size_t rsz = ngb_rt_regs_size();
     if (ok) {
-        ngb_rt_regs_load(regs0);
         ngb_rt_gpr_set(gk);
         ngb_rt_regs_save(regsk);
     }
