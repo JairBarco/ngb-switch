@@ -1096,6 +1096,25 @@ misses at the A57's L1I size. On the console the I-cache and iTLB share of lifte
 but **the real number is console-only** (CONSOLE_TEST_CHECKLIST.md §11). The gates (guest counters, WAV, frames,
 `console_stray`) are in ADR 0042.
 
+### PGO default-on gates, rc8 lift (host, 2026-12-19)
+
+Fresh lift of main `adcc486`'s tools (annotation set ntsc-u-5), fresh training profile (intro 0-120 s + Chapter 1
+0-720 s), arms as above (Linux arm64 GCC 15.2.0, Switch flags, LTO; no `-Wlto-type-mismatch` after the rt_gen_bridge
+weak-reference fix). Console layout, sync pusher, deterministic guest clock, renderer on lavapipe for the captures.
+
+| Gate | Result |
+|---|---|
+| Frames, gameplay capture from boot 0-300 s (`--deterministic-capture --frames 60`) | 300 / 300 identical |
+| Frames, intro movie 0-56 s (`--frames 6`) | 557 / 557 identical |
+| WAV (both captures) | byte-identical |
+| Guest counters (perf, play, movie) | 275 / 197 / 196, 0 differ; `console_stray=0` |
+| Smoke, PGO arm, 120 s, `--realtime --game-speed auto` | rc 0, 7,182 frames, speed 0.997, 59.8 fps |
+| Guest-thread CPU per frame, walk (gameplay 240-320 s), median of 3 interleaved | 0.7415 -> 0.6610 ms (**-10.9 %**) |
+| Guest-thread CPU per frame, fight (fight route 300-335 s), median of 3 interleaved | 1.2994 -> 1.1844 ms (**-8.8 %**) |
+
+The CPU numbers are M1 in the colima VM (H). The console gain is not measured (U); CONSOLE_TEST_CHECKLIST §11 has the A/B.
+`perf-runs/ab.sh` compares macOS clang harnesses, which cannot use a GCC profile, so the A/B ran on the GCC arms.
+
 ## Open items
 
 **G1 (needs the disc, on PC and host):** measured in gameplay since PR #87 (section "G1 from gameplay"): not passed.
