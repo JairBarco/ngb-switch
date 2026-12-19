@@ -38,8 +38,8 @@ class Units(unittest.TestCase):
     def test_title_id(self):
         t = fw.title_id()
         self.assertEqual(len(t), 16)
-        self.assertTrue(t.startswith("05") and t.endswith("000"))
-        self.assertEqual(t[2:13], hashlib.sha256(b"ngb-switch-forwarder:v1").hexdigest()[:11])
+        self.assertTrue(t.startswith("01") and t.endswith("000"))
+        self.assertEqual(t[2:13], hashlib.sha256(b"ngb-switch-title:v1").hexdigest()[:11])
 
     def test_nacp_and_romfs(self):
         n = fw.make_nacp(version="1.2.3")
@@ -170,6 +170,32 @@ class Package(unittest.TestCase):
         # a package without --forwarder removes the stale NSP it owns
         package.assemble_console(self.pdir, self.nro, self.game, compress=False, cache_dir=self.cache)
         self.assertFalse(os.path.exists(os.path.join(self.pdir, "ngb-switch.nsp")))
+
+    def test_make_nsp_cli_needs_keys_and_outside_repo(self):
+        with mock.patch.object(fw, "build", return_value=fw.ForwarderResult(title_id="0x01", inputs_dir="x", warnings=["w"])):
+            self.assertEqual(fw.main(["--out", self.tmp]), 2)
+        self.assertEqual(fw.main(["--out", os.path.join(fw.paths.REPO_ROOT, "nsp-out")]), 1)
+        self.assertTrue(os.access(os.path.join(fw.paths.REPO_ROOT, "scripts", "make-nsp.sh"), os.X_OK))
+
+    def test_checked_path(self):
+        d = tempfile.mkdtemp()
+        f = os.path.join(d, "x.keys")
+        open(f, "w").close()
+        self.assertEqual(fw.checked_path(f, "keys"), os.path.realpath(f))
+        for bad in ("", "  ", "a\0b"):
+            with self.assertRaises(fw.ForwarderError):
+                fw.checked_path(bad, "file")
+        with self.assertRaises(fw.ForwarderError):
+            fw.checked_path(os.path.join(d, "missing.jpg"), "file")
+        with self.assertRaises(fw.ForwarderError):
+            fw.checked_path(d, "file")                       # a folder is not a file
+        inside = os.path.join(fw.paths.REPO_ROOT, "VERSION")
+        with self.assertRaises(fw.ForwarderError):
+            fw.checked_path(inside, "keys")                  # a keys file inside the repository
+        with self.assertRaises(fw.ForwarderError):
+            fw.checked_path(os.path.join(fw.paths.REPO_ROOT, "out"), "outdir")
+        self.assertTrue(fw.checked_path(os.path.join(d, "new", "sub"), "outdir").endswith("sub"))
+        shutil.rmtree(d)
 
     def test_bad_nsp_reported(self):
         for entries, why in (([("a.nca", b"x" * 8)], "cnmt"), ([("a.cnmt.nca", b"x" * 8)], "two other")):
