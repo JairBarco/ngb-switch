@@ -194,6 +194,8 @@ public:
     // NGB_PGRAPH_INDEX_GEN=0 (read at open): Kelvin builds the list and it is copied in, as before.
     bool index_gen() const override { return index_gen_; }
     void set_index_gen(bool on) { index_gen_ = on; }
+    bool native_strips() const { return dyn_topo_ && native_strips_; }
+    void set_native_strips(bool on) { native_strips_ = on; }   // draws only: the pipelines keep dynamic topology
     // Internal resolution and anisotropic filtering (F2). A scale change re-creates each render target at its next use
     // (its contents are lost: the title's next clear repaints it); an anisotropy change only selects other samplers.
     void set_quality(const gfx::NvQuality& q) override;
@@ -237,6 +239,7 @@ public:
     // forced by a full ring.
     struct WorkCounters {
         std::uint64_t passes = 0, barriers = 0, vertex_bytes = 0, ring_flushes = 0, draws = 0;
+        std::uint64_t strip_draws = 0, topology_sets = 0;   // native strip draws, vkCmdSetPrimitiveTopology calls
         std::uint64_t ff_draws = 0, ff_state_writes = 0;   // GPU fixed-function draws; FF state blocks written
         std::uint64_t vp_draws = 0, vp_prog_writes = 0, vp_state_writes = 0;   // GPU vertex-program draws; blocks written
         double pipeline_ms = 0, pipeline_max_ms = 0, fence_wait_max_ms = 0;   // pipeline creation; longest fence wait
@@ -486,6 +489,8 @@ private:
     struct Fns {
         NGB_PG_INSTANCE_FNS(NGB_PG_DECLARE)
         NGB_PG_DEVICE_FNS(NGB_PG_DECLARE)
+        // Core 1.3 or VK_EXT_extended_dynamic_state (loaded in init_common; null: topology stays in the pipeline).
+        PFN_vkCmdSetPrimitiveTopologyEXT CmdSetPrimitiveTopology = nullptr;
     } vk_;
 #undef NGB_PG_DECLARE
 
@@ -571,6 +576,11 @@ private:
     std::uint32_t bound_uoff_[4] = {~0u, ~0u, ~0u, ~0u};
     float bound_info_[28] = {};
     bool index_gen_ = true;
+    // Native triangle strips (rc8): pipelines take the topology as dynamic state (same pipelines, no new variants) and
+    // GPU strip draws are drawn as strips. Needs vkCmdSetPrimitiveTopology; NGB_PGRAPH_NATIVE_STRIPS=0 (read at open)
+    // keeps static triangle-list pipelines and the list conversion, as before.
+    bool eds_ext_ = false, dyn_topo_ = false, native_strips_ = true;
+    int bound_topo_ = -1;
     bool bound_info_ok_ = false, bound_vp_ = false, bound_sc_ok_ = false, bound_vtx_ = false, bound_idx_ = false, bound_bc_ok_ = false;
     std::uint32_t bound_bc_ = 0;   // NV097_SET_BLEND_COLOR (ARGB) last set as the blend constants
     VkRect2D bound_sc_{};

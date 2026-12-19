@@ -22,6 +22,14 @@
 namespace ngb::pgraph {
 
 namespace {
+// NGB_PGRAPH_NATIVE_STRIPS=0: no dynamic topology (static triangle-list pipelines, strips converted to lists).
+bool native_strips_env() {
+    static const bool on = [] { const char* e = std::getenv("NGB_PGRAPH_NATIVE_STRIPS"); return !(e && e[0] == '0'); }();
+    return on;
+}
+}  // namespace
+
+namespace {
 // ADR 0041 phase clock: accumulates the steady-clock time of a scope into a counter; stop() ends it early.
 bool env_off(const char* name) {   // NGB_...=0 turns an rc6 draw-path saving off (A/B)
     const char* e = std::getenv(name);
@@ -298,6 +306,10 @@ bool VkNvRenderer::open(PFN_vkGetInstanceProcAddr gipa) {
     std::vector<const char*> dexts;
     for (const auto& e : de) {
         if (!std::strcmp(e.extensionName, "VK_KHR_portability_subset")) dexts.push_back("VK_KHR_portability_subset");
+        if (!std::strcmp(e.extensionName, VK_EXT_EXTENDED_DYNAMIC_STATE_EXTENSION_NAME) && native_strips_env()) {
+            dexts.push_back(VK_EXT_EXTENDED_DYNAMIC_STATE_EXTENSION_NAME);   // dynamic topology (native strips)
+            eds_ext_ = true;
+        }
         if (!std::strcmp(e.extensionName, "VK_EXT_pipeline_creation_feedback")) {
             dexts.push_back("VK_EXT_pipeline_creation_feedback");   // pipeline-cache hit counts (ADR 0028)
             feedback_ = true;
@@ -321,7 +333,20 @@ bool VkNvRenderer::open(PFN_vkGetInstanceProcAddr gipa) {
     dci.pQueueCreateInfos = &qci;
     dci.enabledExtensionCount = static_cast<std::uint32_t>(dexts.size());
     dci.ppEnabledExtensionNames = dexts.data();
+    VkPhysicalDeviceExtendedDynamicStateFeaturesEXT eds{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_FEATURES_EXT};
+    eds.extendedDynamicState = VK_TRUE;
+    if (eds_ext_) dci.pNext = &eds;
     r = vk_.CreateDevice(phys_, &dci, nullptr, &dev_);
+    if (r != VK_SUCCESS && eds_ext_) {   // the feature refused: the device without it (static topology, list conversion)
+        eds_ext_ = false;
+        dexts.erase(std::remove_if(dexts.begin(), dexts.end(), [](const char* e) {
+                        return !std::strcmp(e, VK_EXT_EXTENDED_DYNAMIC_STATE_EXTENSION_NAME);
+                    }), dexts.end());
+        dci.enabledExtensionCount = static_cast<std::uint32_t>(dexts.size());
+        dci.ppEnabledExtensionNames = dexts.data();
+        dci.pNext = nullptr;
+        r = vk_.CreateDevice(phys_, &dci, nullptr, &dev_);
+    }
     if (r != VK_SUCCESS) return fail("vkCreateDevice", r);
     return init_common();
 }
@@ -354,6 +379,18 @@ bool VkNvRenderer::init_common() {
     if (!vk_.CreateGraphicsPipelines || !vk_.QueueSubmit) return fail("device entry points", VK_ERROR_INITIALIZATION_FAILED);
     VkPhysicalDeviceProperties props;
     vk_.GetPhysicalDeviceProperties(phys_, &props);
+    // Dynamic primitive topology: the extension on our own device, core 1.3 on a shared one (the console's NXVK device
+    // is 1.4 on a 1.3 instance; the loader returns null when the instance's version is lower).
+    vk_.CmdSetPrimitiveTopology = nullptr;
+    if (native_strips_env()) {
+        if (eds_ext_)
+            vk_.CmdSetPrimitiveTopology = reinterpret_cast<PFN_vkCmdSetPrimitiveTopologyEXT>(
+                vk_.GetDeviceProcAddr(dev_, "vkCmdSetPrimitiveTopologyEXT"));
+        else if (!own_ && props.apiVersion >= VK_API_VERSION_1_3)
+            vk_.CmdSetPrimitiveTopology = reinterpret_cast<PFN_vkCmdSetPrimitiveTopologyEXT>(
+                vk_.GetDeviceProcAddr(dev_, "vkCmdSetPrimitiveTopology"));
+    }
+    dyn_topo_ = vk_.CmdSetPrimitiveTopology != nullptr;
     dev_name_ = props.deviceName;
     max_aniso_ = props.limits.maxSamplerAnisotropy;
     ms_supported_ = props.limits.framebufferColorSampleCounts & props.limits.framebufferDepthSampleCounts;
@@ -937,6 +974,7 @@ void VkNvRenderer::collect_gpu_time(VkQueryPool qp, bool* timed, std::vector<Gpu
 
 void VkNvRenderer::forget_binds(bool command_buffer) {
     bound_pipe_ = VK_NULL_HANDLE;
+    bound_topo_ = -1;
     bound_set_ = VK_NULL_HANDLE;
     bound_uoff_[0] = bound_uoff_[1] = bound_uoff_[2] = bound_uoff_[3] = ~0u;
     bound_info_ok_ = bound_vp_ = bound_sc_ok_ = bound_bc_ok_ = false;
@@ -1358,9 +1396,12 @@ VkPipeline VkNvRenderer::build_pipeline(const PipeKey& k, VkRenderPass rp, const
     VkPipelineColorBlendStateCreateInfo cb{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
     cb.attachmentCount = 1;
     cb.pAttachments = &ba;
-    const VkDynamicState dyn[3] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR, VK_DYNAMIC_STATE_BLEND_CONSTANTS};
+    const VkDynamicState dyn[4] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR, VK_DYNAMIC_STATE_BLEND_CONSTANTS,
+                                   VK_DYNAMIC_STATE_PRIMITIVE_TOPOLOGY_EXT};
     VkPipelineDynamicStateCreateInfo ds{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
-    ds.dynamicStateCount = 3;   // viewport, scissor and the blend constants (NV097_SET_BLEND_COLOR, set per draw)
+    // Viewport, scissor and the blend constants (NV097_SET_BLEND_COLOR, set per draw); with dyn_topo_ the topology too
+    // (list or strip: one triangle topology class, so the static TRIANGLE_LIST above is valid for both).
+    ds.dynamicStateCount = dyn_topo_ ? 4 : 3;
     ds.pDynamicStates = dyn;
     // Depth/stencil (the key packs NvDepthStencil, see draw_internal; VkCompareOp/VkStencilOp share its order).
     VkPipelineDepthStencilStateCreateInfo dss{VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
@@ -2195,7 +2236,13 @@ void VkNvRenderer::draw_internal(const NvSurface& s, const NvDrawState& st, cons
     // vertices in the same order (gl_VertexIndex = firstVertex 0 + k, as index k with vertexOffset 0).
     const gfx::NvIndexGen* gen = raw && !idx ? (ff ? &ff->gen : &vp->gen) : nullptr;
     const std::size_t icount = idx ? idx->size() : gen ? gen->count : 0;
-    const bool seq = gen && !gen->gidx && gen->prim == gfx::vtx::kTriangles;
+    // Native strip (dyn_topo_): the strip's n positions instead of the list's 3(n - 2) corners. Vulkan's strip triangle
+    // i is (i, i+1, i+2) for even i and (i, i+2, i+1) for odd i; the list has (i+1, i, i+2) for odd i: the same three
+    // vertices in the same cyclic order, so the same winding (facing, cull) and coverage. Only the first vertex
+    // differs, which is the provoking vertex: unused (no flat-qualified inputs; flat shading is drawn smooth).
+    const bool strip = gen && native_strips() && gen->prim == gfx::vtx::kTriStrip && gen->n >= 3;
+    const std::size_t nidx = strip ? gen->n : icount;   // indices (or vertices) the draw names
+    const bool seq = gen && !gen->gidx && (strip || gen->prim == gfx::vtx::kTriangles);
     if (!ok_ || (raw ? icount == 0 : tris.empty()) || s.w <= 0 || s.h <= 0 || (idx && idx->empty())) return;
     FfRange ranges[16];
     int range_of[16] = {};
@@ -2207,7 +2254,7 @@ void VkNvRenderer::draw_internal(const NvSurface& s, const NvDrawState& st, cons
         vbytes = 8;   // slack: the shader's unaligned reads touch the word after an attribute
         for (int i = 0; i < nranges; ++i) vbytes += (ranges[i].hi - ranges[i].lo) + 8;
     }
-    const VkDeviceSize ibytes = seq ? 0 : icount * sizeof(std::uint32_t);
+    const VkDeviceSize ibytes = seq ? 0 : nidx * sizeof(std::uint32_t);
     const VkDeviceSize ubytes = kUberBytes + ubo_align_ + (ff ? kFfStateBytes + kFfDrawBytes + 2 * ubo_align_ : 0) +
                                 (vp ? kVpProgSlice + kVpStateBytes + kFfDrawBytes + 3 * ubo_align_ : 0);
     const bool vfull = vtx_.used + vbytes > vtx_.size, ifull = idx_.used + ibytes > idx_.size;
@@ -2542,7 +2589,8 @@ void VkNvRenderer::draw_internal(const NvSurface& s, const NvDrawState& st, cons
         idx_.used += ibytes;
     } else if (gen && !seq) {
         std::uint32_t* out = reinterpret_cast<std::uint32_t*>(static_cast<std::uint8_t*>(idx_.map) + ioff);
-        gfx::vtx::tri_list(gen->prim, gen->n, gen->gidx, gen->base, out);
+        if (strip) gfx::vtx::rebase(gen->gidx, gen->n, gen->base, out);
+        else gfx::vtx::tri_list(gen->prim, gen->n, gen->gidx, gen->base, out);
         idx_.used += ibytes;
     }
     // Render pass on the target; state is only re-bound when it changes within the pass.
@@ -2550,6 +2598,15 @@ void VkNvRenderer::draw_internal(const NvSurface& s, const NvDrawState& st, cons
     if (bound_pipe_ != pipe) {
         vk_.CmdBindPipeline(cmd_, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
         bound_pipe_ = pipe;
+        bound_topo_ = -1;
+    }
+    if (dyn_topo_) {   // every pipeline of this renderer takes it dynamically: set before each draw that changes it
+        const VkPrimitiveTopology topo = strip ? VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP : VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+        if (bound_topo_ != static_cast<int>(topo)) {
+            vk_.CmdSetPrimitiveTopology(cmd_, topo);
+            bound_topo_ = static_cast<int>(topo);
+            ++work_.topology_sets;
+        }
     }
     // Dynamic offsets in binding order: combiner state (0), draw layout (6), FF state or VP program (7), VP state (8).
     const std::uint32_t dyn_off[4] = {static_cast<std::uint32_t>(uoff), ff_off[0], ff_off[1], ff_off[2]};
@@ -2588,13 +2645,13 @@ void VkNvRenderer::draw_internal(const NvSurface& s, const NvDrawState& st, cons
         bound_vtx_ = true;
     }
     if (seq) {
-        vk_.CmdDraw(cmd_, static_cast<std::uint32_t>(icount), 1, 0, 0);
+        vk_.CmdDraw(cmd_, static_cast<std::uint32_t>(nidx), 1, 0, 0);
     } else if (idx || gen) {
         if (!bound_idx_) {   // like the vertex ring: one binding per command buffer, draws use firstIndex/vertexOffset
             vk_.CmdBindIndexBuffer(cmd_, idx_.buf, 0, VK_INDEX_TYPE_UINT32);
             bound_idx_ = true;
         }
-        vk_.CmdDrawIndexed(cmd_, static_cast<std::uint32_t>(icount), 1, static_cast<std::uint32_t>(ioff / 4),
+        vk_.CmdDrawIndexed(cmd_, static_cast<std::uint32_t>(nidx), 1, static_cast<std::uint32_t>(ioff / 4),
                            raw ? 0 : static_cast<std::int32_t>(voff / sizeof(NvVertex)), 0);
     } else {
         vk_.CmdDraw(cmd_, static_cast<std::uint32_t>(tris.size()), 1, static_cast<std::uint32_t>(voff / sizeof(NvVertex)), 0);
@@ -2605,6 +2662,7 @@ void VkNvRenderer::draw_internal(const NvSurface& s, const NvDrawState& st, cons
         if (st.blend.enable) ++g->blended;
         if (!spec_pipe) ++g->uber;
     }
+    if (strip) ++work_.strip_draws;
     if (ff) ++work_.ff_draws;
     if (vp) ++work_.vp_draws;
     work_.vertex_bytes += vbytes + ibytes;

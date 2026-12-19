@@ -126,6 +126,7 @@ int main() {
     vk.set_gpu_vp(ngb::pgraph::VkNvRenderer::kDefaultGpuVp);
     // rc8: the renderer's own index writes (NvIndexGen into the ring, plain draws for sequential lists) against
     // Kelvin's built list copied in: every stream, both GPU vertex paths, pixel for pixel.
+    std::uint64_t strip_draws = 0;
     for (int vp_on = 0; vp_on < 2; ++vp_on) {
         vk.set_gpu_vp(vp_on != 0);
         for (ngbt_nv::Stream& s : ngbt_nv::all_scenes()) {
@@ -134,16 +135,30 @@ int main() {
             vk.set_index_gen(false);
             bool ok = ngbt_nv::run(s, vk, &built, &kb);
             vk.set_index_gen(true);
+            vk.set_native_strips(false);
             ok = ok && ngbt_nv::run(s, vk, &gen, &kgn);
             const CompareResult c = ok ? compare_images(gen, built, nullptr, 0) : CompareResult{};
             ok = ok && !c.size_mismatch && c.over_tolerance == 0 && c.max_delta == 0 && kb.triangles == kgn.triangles;
+            // Native strips (where the device has dynamic topology) against the same draws as lists.
+            Image strips;
+            ngb::gfx::KelvinStats ks;
+            vk.set_native_strips(true);
+            const std::uint64_t s0 = vk.work().strip_draws;
+            ok = ok && ngbt_nv::run(s, vk, &strips, &ks);
+            strip_draws += vk.work().strip_draws - s0;
+            const CompareResult cs = ok ? compare_images(strips, built, nullptr, 0) : CompareResult{};
+            ok = ok && !cs.size_mismatch && cs.over_tolerance == 0 && cs.max_delta == 0 && kb.triangles == ks.triangles;
             if (!ok) {
-                std::printf("  index-gen %s %s: FAIL (max delta %d over %zu)\n", vp_on ? "vp" : "ff", s.name.c_str(),
-                            c.max_delta, c.over_tolerance);
+                std::printf("  index-gen %s %s: FAIL (max delta %d over %zu; native strips %d over %zu)\n",
+                            vp_on ? "vp" : "ff", s.name.c_str(), c.max_delta, c.over_tolerance, cs.max_delta,
+                            cs.over_tolerance);
                 ++failed;
             }
         }
     }
+    std::printf("  index-gen: native strips %s, %llu strip draws\n", vk.native_strips() ? "on" : "off (no dynamic topology)",
+                (unsigned long long)strip_draws);
+    if (vk.native_strips() && strip_draws == 0) ++failed;   // the streams have strips: they must reach the strip path
     vk.set_gpu_vp(ngb::pgraph::VkNvRenderer::kDefaultGpuVp);
     // ADR 0028 option 4: the specialised combiner pipelines against the uber combiner and the CPU reference. The
     // combiner grid (48 random configurations) and every stream, with specialised pipelines built on first use (Sync)

@@ -555,12 +555,14 @@ std::string HostFrames::summary() const {
         std::snprintf(t, sizeof t,
                       "\npgraph: gpu_work passes=%llu barriers=%llu draws=%llu vertex_mb=%.1f ring_flushes=%llu "
                       "pipeline_ms=%.1f pipeline_max_ms=%.1f fence_wait_max_ms=%.1f gpu_ms=%.1f%s ff_draws=%llu "
-                      "ff_state_writes=%llu ff_attr_mb=%.1f vp_draws=%llu vp_prog_writes=%llu vp_state_writes=%llu",
+                      "ff_state_writes=%llu ff_attr_mb=%.1f vp_draws=%llu vp_prog_writes=%llu vp_state_writes=%llu strip_draws=%llu "
+                      "topology_sets=%llu",
                       (unsigned long long)w.passes, (unsigned long long)w.barriers, (unsigned long long)w.draws,
                       w.vertex_bytes / 1048576.0, (unsigned long long)w.ring_flushes, w.pipeline_ms, w.pipeline_max_ms,
                       w.fence_wait_max_ms, w.gpu_ms, w.gpu_timed ? "" : "(untimed)", (unsigned long long)w.ff_draws,
                       (unsigned long long)w.ff_state_writes, k.ff_gpu_attr_bytes / 1048576.0, (unsigned long long)w.vp_draws,
-                      (unsigned long long)w.vp_prog_writes, (unsigned long long)w.vp_state_writes);
+                      (unsigned long long)w.vp_prog_writes, (unsigned long long)w.vp_state_writes,
+                      (unsigned long long)w.strip_draws, (unsigned long long)w.topology_sets);
         out += t;
         // Render-thread phases inside the renderer (ADR 0041, the console's RENDER_PHASES fields): cumulative ms.
         std::snprintf(t, sizeof t,
