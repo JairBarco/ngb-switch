@@ -183,13 +183,13 @@ shows only on the console). The profile is game-derived: it stays in your `--out
 tools/host-boot/pgo-train.sh --out ~/ngb-local/build --script ~/ngb-local/input/gameplay-long.txt \
   --cache ~/ngb-local/plain-root/cache
 # Then build or install with it:
-tools/ngb install --input ~/ngb-local/disc/NGB.iso --package-dir <dir> --pgo ~/ngb-local/build/pgo
+tools/ngb install --input ~/ngb-local/disc/NGB.iso --package-dir <dir>      # uses ~/ngb-local/build/pgo
 tools/ngb pgo check --profile ~/ngb-local/build/pgo --out ~/ngb-local/build    # does it match the lift?
 ```
 
 | Option | Result |
 |---|---|
-| none (default) | No PGO, unless `NGB_PGO=<dir>` is set. |
+| none (default) | PGO **on** when `<out>/pgo` holds a profile that matches the lift (`pgo-train.sh` writes it there by default); otherwise off, and when a profile is there but stale the log says `PGO off: ...` and why. `NGB_PGO=<dir>` names another folder. |
 | `--pgo <dir>` (or `NGB_PGO=<dir>`) | `make ... NGB_PGO_USE=/pgo`: `-fprofile-use -fprofile-partial-training -freorder-blocks-and-partition` on the lifted C, plus the hot-function order when the folder holds a `func_order.ld` (`ngb profile --order`). The stage stops if the profile does not match the lift (other generated C, prelude headers, toolkit or GCC version): retrain after re-lifting. |
 | `--no-pgo` (or `NGB_PGO=off`) | No PGO, even when `NGB_PGO` is set. |
 

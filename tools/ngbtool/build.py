@@ -726,8 +726,9 @@ def fp_switch(ctx):
 
 
 def _pgo_fp(ctx) -> Dict:
-    # Only when a profile is asked for, so a build without PGO keeps its earlier fingerprint (no rebuild).
-    d = pgo_mod.requested(ctx.o.pgo, ctx.o.env)
+    # Only when a profile is in use (asked for, or <out>/pgo present), so a build without PGO keeps its earlier
+    # fingerprint (no rebuild).
+    d = pgo_mod.requested(ctx.o.pgo, ctx.o.env, ctx.path(pgo_mod.DEFAULT_DIR))
     if not d:
         return {}
     try:
@@ -798,7 +799,8 @@ def run_switch(ctx):
            or ctx.outputs("apply-annotations").get("gen") or ctx.path("gen"))
     kit = ctx.outputs("fetch-recompiler").get("toolkit") or ""
     try:
-        prof = pgo_mod.resolve(ctx.o.pgo, gen, ctx.o.switch_src, ctx.outputs("fetch-recompiler").get("commit"), env)
+        prof = pgo_mod.resolve(ctx.o.pgo, gen, ctx.o.switch_src, ctx.outputs("fetch-recompiler").get("commit"), env,
+                               auto_dir=ctx.path(pgo_mod.DEFAULT_DIR), log=lambda m: ctx.log("  " + m))
     except pgo_mod.PgoError as e:
         raise StageFailed(str(e))
     try:

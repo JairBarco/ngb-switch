@@ -1,6 +1,7 @@
 # ADR 0042: PGO of the lifted C from a matching host profile
 
-- Status: Accepted (2026-12-19), opt-in (`--pgo <dir>`); default-on is a separate decision (below)
+- Status: Accepted (2026-12-19). On by default when `<out>/pgo` holds a matching profile (amendment 1, after the
+  gates); `--no-pgo` / `NGB_PGO=off` builds without
 - Date: 2026-12-19
 - Deciders: orchestrator for the founder (rc6 track); implemented by the perf agent
 - Implements: [ADR 0041](0041-path-to-stable-30-60-fps.md) item 4 and [ADR 0030](0030-performance-strategy-v2.md) (c)
@@ -77,7 +78,19 @@ semantics, and `-ffp-contract=off`, `-fwrapv` and `-fno-strict-aliasing` stay in
   0.910 ms per frame (−3.1 %). The M1 hides I-cache effects (ADR 0030 (c)); this is not the console number.
 - **Code size (H, harness, LTO):** `.text` 30.8 → 34.6 MB (+12 %): hot paths are inlined and unrolled more, cold
   blocks move to `.text.unlikely` parts; functions the window never ran keep their non-PGO code.
-- A57-like cache proxy and the Switch link: see FRAME_BUDGET.md, "ADR 0042 PGO".
+- **A57-like proxy (H, cachegrind, L1I 48 KiB 3-way, L2 2 MiB, window 240-270 s):** instructions −8.8 % (19.0 →
+  17.4 M per frame), L1I misses −26 %, L2 instruction misses −8 % (FRAME_BUDGET.md, "ADR 0042 PGO").
+- **Switch NRO (devkitA64, NXVK image, the training profile):** every lifted file compiled with `-fprofile-use` and no
+  coverage mismatch (a mismatch is a compile error), LTO link and `elf2nro` fine; NRO 48,850,814 bytes (the rc5-era
+  package NRO without PGO, same lift, older runtime: 45,286,321). Console A/B owed.
+
+## Amendment 1 (2026-12-19): on by default when a matching profile is present
+
+Approved by the orchestrator for the founder on the condition that the identical-counter gates and the console-layout
+smoke pass; both did (Gates above). switch-build now uses `<out>/pgo` (where `pgo-train.sh` writes by default) when
+nothing is asked, if it matches the lift; a stale profile there is left out with a `PGO off: ...` log line instead of
+stopping the build. An explicit `--pgo <dir>` still must match. Off switches: `--no-pgo`, `NGB_PGO=off`, or no
+profile in `<out>/pgo`; `make NGB_PGO_USE=` for a direct make.
 
 ## Consequences
 

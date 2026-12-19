@@ -20,7 +20,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-from typing import Dict, List, Optional
+from typing import Callable, Dict, List, Optional
 
 from . import paths
 from .smoke import tree_sha256
@@ -34,6 +34,7 @@ GCC_VERSION = "15.2.0"
 PRELUDE_HEADERS = ("ngb_gen_prelude.h", "ngb_perf.h", "ngb_gen_mmx.h", "ngb_gen_sse.h")
 ORDER_FILE = "func_order.ld"
 ENV = "NGB_PGO"   # off | <profile folder>; --pgo / --no-pgo override it
+DEFAULT_DIR = "pgo"   # <out>/pgo: used by default when it holds a matching profile (pgo-train.sh writes it there)
 
 
 class PgoError(Exception):
@@ -108,22 +109,39 @@ def problems(profile: str, gen: str, switch_src: str, toolkit_commit: Optional[s
     return out
 
 
-def requested(option: Optional[str], env: Dict[str, str]) -> Optional[str]:
-    """The profile folder asked for (--pgo <dir>, else NGB_PGO=<dir>), or None (off: --no-pgo, NGB_PGO=off or unset)."""
-    v = option if option is not None else env.get(ENV, "")
-    v = (v or "").strip()
-    if not v or v.lower() in ("0", "off", "no", "none"):
+def requested(option: Optional[str], env: Dict[str, str], auto_dir: Optional[str] = None) -> Optional[str]:
+    """The profile folder asked for (--pgo <dir>, else NGB_PGO=<dir>), else `auto_dir` (<out>/pgo) when it exists;
+    None when off (--no-pgo, NGB_PGO=off, or nothing asked and no <out>/pgo)."""
+    v = option if option is not None else env.get(ENV)
+    if v is None or not v.strip():
+        return auto_dir if auto_dir and os.path.isdir(auto_dir) else None
+    v = v.strip()
+    if v.lower() in ("0", "off", "no", "none"):
         return None
     return os.path.abspath(os.path.expanduser(v))
 
 
+def explicit(option: Optional[str], env: Dict[str, str]) -> bool:
+    v = option if option is not None else env.get(ENV)
+    return bool(v and v.strip())
+
+
 def resolve(option: Optional[str], gen: str, switch_src: str, toolkit_commit: Optional[str],
-            env: Dict[str, str]) -> Optional[str]:
-    """The profile folder switch-build passes as NGB_PGO_USE, or None. An explicitly requested profile that does not
-    match raises PgoError (never a silent fallback to a non-PGO build)."""
-    d = requested(option, env)
+            env: Dict[str, str], auto_dir: Optional[str] = None,
+            log: Callable[[str], None] = lambda m: None) -> Optional[str]:
+    """The profile folder switch-build passes as NGB_PGO_USE, or None. Default (nothing asked): `auto_dir` when it
+    holds a profile that matches the lift; one that does not match is left out with a log line saying why. An
+    explicitly requested profile that does not match raises PgoError (never a silent fallback to a non-PGO build)."""
+    d = requested(option, env, auto_dir)
     if d is None:
         return None
+    if not explicit(option, env):
+        why = problems(d, gen, switch_src, toolkit_commit)
+        if why:
+            log("PGO off: the profile in %s does not match this lift (%s); retrain it with "
+                "tools/host-boot/pgo-train.sh" % (d, "; ".join(why)))
+            return None
+        return d
     if not os.path.isdir(d):
         raise PgoError("PGO profile folder %s does not exist" % d)
     why = problems(d, gen, switch_src, toolkit_commit)

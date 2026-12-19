@@ -76,6 +76,7 @@ def write_package(out: str, package_dir: str, compress: bool, nro: Optional[str]
                         "toolkit_commit": state.get("fetch-recompiler", {}).get("outputs", {}).get("commit"),
                         "vulkan": state.get("switch-build", {}).get("outputs", {}).get("vulkan"),
                         "renderer": state.get("switch-build", {}).get("outputs", {}).get("renderer"),
+                        "pgo": state.get("switch-build", {}).get("outputs", {}).get("pgo"),
                         "spv_sha256": state.get("switch-build", {}).get("outputs", {}).get("spv_sha256"),
                         "splash_override": state.get("switch-build", {}).get("outputs", {}).get("splash"),
                         "toolchain": state.get("switch-build", {}).get("outputs", {}).get("toolchain"),

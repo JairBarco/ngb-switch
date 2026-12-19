@@ -52,7 +52,7 @@ Start from [`0000-template.md`](0000-template.md).
 | 0038 | [Unattended stability suite on the host harness](0038-stability-test-suite.md) | Accepted (2026-12-17, standing policy); checkpoints (a) not built |
 | 0039 | [Real-time audio output: VP paced by the wall clock, jitter buffer, concealment, drift correction](0039-real-time-audio-output.md) | Accepted (2026-12-18, standing policy); console confirmation owed |
 | 0041 | [Path to stable 30/60 fps (ranked plan, budgets, measurement plan)](0041-path-to-stable-30-60-fps.md) | Accepted (2026-12-18, standing policy) |
-| 0042 | [PGO of the lifted C from a matching host profile](0042-pgo-from-a-matching-host-profile.md) | Accepted (2026-12-19), opt-in |
+| 0042 | [PGO of the lifted C from a matching host profile](0042-pgo-from-a-matching-host-profile.md) | Accepted (2026-12-19), on with a matching local profile |
 | 0043 | [Guest-fed streams on the wall clock (feed holds)](0043-guest-fed-streams-on-the-wall-clock.md) | Accepted (2026-12-19), default on |
 
 Add a row when you add an ADR (rows from parallel PRs are merged by the maintainer).

@@ -368,9 +368,10 @@ def build_parser() -> argparse.ArgumentParser:
         g = s.add_mutually_exclusive_group()
         g.add_argument("--pgo", metavar="DIR", default=None,
                        help="switch-build: compile the lifted C with this local training profile (ADR 0042; "
-                            "tools/host-boot/pgo-train.sh). It must match the lift, else the stage stops. Also NGB_PGO")
+                            "tools/host-boot/pgo-train.sh). It must match the lift, else the stage stops. Also NGB_PGO. "
+                            "Default: <out>/pgo when it holds a profile that matches the lift")
         g.add_argument("--no-pgo", dest="pgo", action="store_const", const="off",
-                       help="switch-build: no profile-guided optimisation")
+                       help="switch-build: no profile-guided optimisation, even with a profile in <out>/pgo")
 
     s = sub.add_parser("install", help="build (or reuse) the NRO from your disc and write the console package",
                        description="Runs the build stages up to switch-build (unchanged stages are skipped, so a "

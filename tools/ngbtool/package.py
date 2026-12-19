@@ -571,6 +571,8 @@ def assemble_console(package_dir: str, nro: str, game_files: str, compress: bool
                 "toolchain_image_id": prov.get("toolchain_image_id"),
                 "renderer": prov.get("renderer"),
                 "spv_sha256": prov.get("spv_sha256"),
+                # ADR 0042: the training profile the lifted C was compiled with (its hash; None = no PGO).
+                "pgo_sha256": (prov.get("pgo") or {}).get("sha256"),
             },
             "provenance": prov,
             "forwarder": ({k: v for k, v in forwarder.info.items()} if forwarder else None),
