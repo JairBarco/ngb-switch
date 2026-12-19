@@ -177,7 +177,7 @@ card to the Mac before the next run overwrites them (`diag.json` and `diag.log` 
   under the overlay. The boot report names how far the title ran and, if it stopped, the missing kernel service.
   The target ladder (ROADMAP M4): warnings and logo screens, opening movie with sound, title screen, main menu, new
   game into Chapter 1, no unimplemented-service stop on that path.
-- **Core pinning (R-05):** `boot-ui.log` has `THREAD_CORES guest=0 render=1 presenter=2 relocated=0 shared=0 rc=0x0`
+- **Core pinning (R-05):** `boot-ui.log` has `THREAD_CORES guest=0 render=1 presenter=2 pusher=1 relocated=0 shared=0 rc=0x0` (the async pusher and the render thread never on the guest's core, ASYNC-2)
   (an `rc` other than 0x0 or a `relocated=1` or `shared=1` is a result to report: the application did not get the
   cores asked for). Verify there is no starvation (the overlay stays responsive and the picture keeps updating while
   the guest runs; no frozen frame or stalled `+`), and measure fps with the overlay stats or `RENDERER_STATS`
@@ -246,6 +246,11 @@ Game NRO, any scene that reaches gameplay or the title loop. Results go into `bo
 - [ ] **30 lock.** Performance (or `fps_mode = "30_present"`): `PACING fps=30 ... swap_interval=2`; `PACING_STATS` intervals
       in the second bucket, `early=0` (no frame shown after one vblank), the game runs at normal speed (a cutscene
       lasts as long as at 60), and motion has no judder by eye. Switch 60 -> 30 -> 60 in the menu without a restart.
+- [ ] **Phase lock A/B (rc6, opt-in).** In a scene where the game makes 60 (menus, a light area), and again at the 30 lock:
+      5 minutes without and 5 minutes with `NGB_PACE_PHASE_LOCK=1` in `ngb-env.txt`. Compare `PACING_STATS` (`vblanks_1..6`
+      repeats in bucket 2 at 60, `late`), `GUEST_STATS` frames shown, and the feel (judder, input lag). With it on the
+      line ends `phase_lock=1 locked=1 slack_ms≈8`. Decision owed (FRAME_PACING.md section 8): on by default only if it
+      removes judder without adding lag.
 - [ ] **Game speed (ADR 0040).** The overlay's first line reads "game N fps  M% speed". In the first mission at the
       default frame rate (60, Auto), `GUEST_STATS speed_pct` stays at 98-102 in every 10 s window while `guest_fps` is 25-35
       and `ticks_per_frame` is 2 (rc4 was 31 fps at 52 %). By eye: Ryu walks and fights at normal speed (compare the

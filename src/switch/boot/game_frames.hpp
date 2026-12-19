@@ -37,6 +37,7 @@ struct GpuFrameRef {
     int w = 0, h = 0;
     std::uint64_t seq = 0;
     bool has_alpha = false;
+    std::int64_t ready_ns = 0;   // Options::clock_ns when the snapshot was published (phase lock, 0 without a clock)
 };
 
 class GameFrames {
@@ -56,6 +57,8 @@ public:
         // Vulkan renderer, render thread, after each flip: its memory in bytes (rings of both contexts, render
         // targets, cached textures) for the memory ledger. Must be cheap and thread-safe.
         std::function<void(std::uint64_t rings, std::uint64_t targets, std::uint64_t textures)> memory_sample;
+        // The presenter's clock: stamps each published GPU frame (GpuFrameRef::ready_ns) for the phase lock.
+        std::int64_t (*clock_ns)() = nullptr;
     };
 
     GameFrames();

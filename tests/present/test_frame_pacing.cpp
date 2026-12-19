@@ -235,3 +235,31 @@ TEST(vsync_lock_turns_off_when_the_event_never_fires) {
     p.set_vsync_locked(true);
     CHECK(p.vsync_locked() && !p.on_vsync_timeout());
 }
+
+// rc6 pacing review: the phase lock (opt-in) steers each frame's slack before its vsync to the margin, from any start
+// phase, in small steps, and reads "just missed the previous vsync" as late (wraps), not as very early.
+TEST(phase_lock_converges_from_any_phase_and_treats_a_near_miss_as_late) {
+    for (int interval : {1, 2}) {
+        const std::int64_t cad = kVblankNs * interval;
+        for (std::int64_t start : {0ll, 1'000'000ll, 7'000'000ll, 12'000'000ll, 16'000'000ll, 30'000'000ll}) {
+            PhaseLock pl;
+            pl.configure(cad, 8'000'000, 500'000);
+            std::int64_t phase = start % cad;   // when a frame is ready, after the vsync grid's origin
+            for (int k = 1; k <= 400; ++k) {
+                const std::int64_t ready = k * cad + phase;
+                const std::int64_t vsync = ((ready + cad - 1) / cad) * cad;   // the first vsync at or after it
+                const std::int64_t n = pl.on_frame(ready, vsync);
+                CHECK(n <= 500'000 && n >= -500'000);
+                phase += n;   // the nudge moves the guest's vblank, hence the frame's ready time
+            }
+            const std::int64_t slack = ((cad - (phase % cad)) % cad + cad) % cad;
+            CHECK(slack > 7'000'000 && slack < 9'000'000);
+            CHECK(pl.locked());
+        }
+    }
+    PhaseLock pl;
+    pl.configure(kVblankNs, 8'000'000, 500'000);
+    CHECK(pl.on_frame(0, 16'500'000) < 0);   // waited almost a whole vblank: it missed the one before, go earlier
+    CHECK(pl.on_frame(0, 12'000'000) > 0);   // plenty of slack: go later (less latency)
+    CHECK(pl.on_frame(0, 8'000'000) == 0);
+}

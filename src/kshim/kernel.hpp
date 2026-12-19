@@ -125,6 +125,11 @@ public:
     // address, stack arguments follow; fastcall arguments in ecx/edx; result in eax (edx:eax for 64-bit); the callee
     // pops 4 + argbytes (stdcall/fastcall) or 4 (cdecl). Unimplemented exports fail loudly (diag.fatal).
     void call(uint32_t ordinal, CpuRegs& r);
+    // Fast path for the hottest exports (rtl.cpp): RtlEnterCriticalSection and RtlLeaveCriticalSection when no other
+    // thread is involved (the section is free or already ours on enter; no waiter to wake on leave). Does exactly
+    // what call() does for those cases (clock tick, the same guest writes, the same esp pop) and returns true; any
+    // other case returns false before changing anything, and the caller takes call(). Off with NGB_KSHIM_FAST=0.
+    bool fast_call(uint32_t ordinal, CpuRegs& r);
     bool has_bridge(uint32_t ordinal) const;
     uint32_t data_address(uint32_t ordinal) const;  // guest VA of a data export, 0 if not a data export
 

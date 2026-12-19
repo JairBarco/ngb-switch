@@ -5,6 +5,9 @@
   default; R5 lands opt-in (`NGB_CS_TRIM`, a verify run found an ABI-breaking callee). R1-R6 as shipped: 10.18 →
   9.72 M A64 instructions per gameplay frame (−4.5 %), far below the estimates; numbers in
   [FRAME_BUDGET.md](../perf/FRAME_BUDGET.md#adr-0041-recomp-items-r1-r6-host-2026-12-18). Console A/B owed.
+  Items 8 and 11 (host, rc6): the float-to-integer helper hooked and uncontended critical sections on a fast path, both
+  bit-exact and on by default, −3.8 % instructions / −5.4 % M1 guest time per frame; the rest of the hot set is flat
+  ([FRAME_BUDGET.md](../perf/FRAME_BUDGET.md#hot-function-hooks-kernel-fast-path-and-the-60-fps-assessment-host-2026-12-18)).
 - Date: 2026-12-18
 - Deciders: founder ("whatever it takes" for a stable 30-60 fps on a stock-clock console; accepts under the standing
   policy); proposed by the orchestrator from three reviews (`perf-engineer`, `recomp-engineer`, `gpu-renderer-engineer`)
@@ -157,3 +160,27 @@ Decision: rc5 ships `sync` by default (`kDefaultAsync = false`); async stays opt
 transform_ms` and whether shaped shadows appear). The cost is our CPU execution of the title's vertex programs: GFX-12
 (vertex programs on the GPU) is the fix, after which async is reconsidered for default-on.
 
+
+## Amendment 3: rc6 async by default again, with a "slower" fallback (ASYNC-2, 2026-12-18)
+
+Amendment 2's reason for sync is gone: GFX-12 (ADR 0028 amendment 4) runs the title's vertex programs on the GPU, so
+the shadow-map pass async lets the title draw no longer costs our render thread's CPU (transform 0.03 ms per flip in
+both modes). The supervisor approved async as the rc6 default on three conditions, all met (DECISIONS_LOG ASYNC-2):
+
+| Host, M1, ms per flip (H) | sync | async |
+|---|---|---|
+| Window 240-320 s (`gameplay.txt`, 4,797 flips): guest-thread CPU | 0.93 | **0.57** |
+| render thread busy / transform / GPU | 1.23 / 0.03 / 0.95 | 1.49 / 0.03 / 1.02 |
+| Mission window 550-700 s (`gameplay-long.txt`, 9,000 flips): guest-thread CPU | 0.47 | **0.36** |
+| render thread busy / transform / GPU | 0.69 / 0.01 / 0.82 | 0.90 / 0.01 / 0.81 |
+
+Counts: flips and vblanks equal within one flip, no hang, no fallback, no runaway, no device-wait timeout. The image
+diff against the CPU reference is identical in both modes. A57 estimate (E, x10 as ADR 0041): guest core −3.6 ms per
+flip in gameplay, −1.1 ms in the mission window; the render core +2.7 and +2.1 ms, which stays well under its 33 ms at 30 fps.
+
+Safeguards added: the pusher and the render thread are kept off the guest's core whatever the core plan
+(`platform::pusher_core`, `non_guest_mask`); the watchdog's third reason `slower` (`dev::PusherSlowGuard`: the render
+thread at least 95 % busy while the guest flips under 27 times a second, 10 one-second windows in a row after 20 s)
+falls back to sync for the rest of the run, since async can only lose when the title's extra work makes the render
+thread the limit. `NGB_PUSHER=sync` in `<root>/ngb-env.txt` restores the rc5 default; `NGB_PUSHER_SLOW_FALLBACK=0` turns
+the new rule off. The console A/B (CONSOLE_TEST_CHECKLIST PUSH-2, TEST-CHECKLIST step 11) confirms or reverts it.

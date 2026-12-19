@@ -6,21 +6,18 @@ NRO sha256 @NRO_SHA@
 NRO size   @NRO_BYTES@ bytes
 Package    @CREATED@, game files: @GAME_MODE@
 @PROFILE_NOTE@
-What's new in rc5 (since rc4)
+What's new in rc6 (since rc5)
 ------------------------------
-  - The game now runs at real speed (no more slow motion). New "30 (full speed)" option; the Info page (Minus+R) shows
-    the real game fps and speed %.
-  - Audio fixed: no more constant dropouts.
-  - Fewer stutters (shaders compile in the background), faster texture handling (BC textures on the console), a bigger
-    texture cache, and sharper textures (mip LOD bias).
-  - + no longer quits. To leave, hold + and - for 3 s, or use the menu Exit.
-  - Widescreen works (after a restart of the game).
-  - Volume and camera settings work, and options that did nothing are hidden.
-  - Lifted-code and renderer speed-ups.
-  - The profiler is on in this test build.
+  - Async push-buffer parse is now the default: the game thread is freer and the real shadows are back (the game's
+    vertex programs now run on the GPU). If anything looks wrong (flicker, odd shadows, freezes), put the line
+    NGB_PUSHER=sync in /switch/ngb-switch/ngb-env.txt and send the diag.
+  - Vertex programs on the GPU. To go back to the processor, put NGB_PGRAPH_GPU_VP=0 in ngb-env.txt.
+  - zpack v2 game files: an 11 % smaller install. To switch back, rebuild with `--zpack-version 1` (the .nro reads both).
+  - Renderer and kernel speed-ups.
+  - An optional 60-fps smoothness test: NGB_PACE_PHASE_LOCK=1 in ngb-env.txt (off by default).
+  - The profiler is still on in this test build.
 
-Known in this build: shadows simplified (blobs) as in rc4; real shadows return with GFX-12 in rc6. Do not report
-them as a bug.
+rc6 should show real shadows (shaped like the character, not round blobs); report it if they look wrong.
 
 Write this sha256 on every report so we know which build you ran. Copy switch-sd/ (or unzip the zip) to the SD root as
 INSTALL.txt says (rsync -rtv, not a Finder drag). Run in application mode (hold R while opening a game, then start
@@ -57,7 +54,7 @@ ngb-switch from the homebrew menu), at stock clocks, with the console charged or
                    right; it launches the game in application mode; quitting returns to the HOME menu. Risks: needs
                    Atmosphere with signature patches; installed unsigned titles can be flagged online (stay offline or
                    use emuMMC); a firmware update can break the signature patches.
-[ ] 10. Cave-wall seam (first mission, river cave after the waterfall). Look at the rock walls of the cave: is there a hard
+[ ] 10. Cave-wall seam check (first mission, river cave after the waterfall). Look at the rock walls of the cave: is there a hard
                    vertical line where one side of the wall has a different colour or pattern (for example warmer and
                    yellower on the left, bluer on the right), or do surfaces look smeared? PASS: none. If the seam is still
                    visible: take a photo or a short video of the screen, send the logs as usual, and then do ONE more run
@@ -65,33 +62,52 @@ ngb-switch from the homebrew menu), at stock clocks, with the console charged or
                    line  NGB_PGRAPH_BC=0  , start the game, go to the same place and look again, then say whether the
                    seam is still there. Delete ngb-env.txt afterwards to go back to normal. The newest logs/diag-NNN.txt
                    has a TEXTURES line (BC on or off, uploads, evictions) that tells us which run it was.
-[ ] 11. Async pusher A/B (the game reads its drawing commands on a second core; sync is the default in rc5). Same save, same
-                   place (first mission, river). Run A: no ngb-env.txt; play 5 minutes, quit. Run B: create
-                   /switch/ngb-switch/ngb-env.txt on the SD card (on a computer: new plain-text file in switch/ngb-switch/,
-                   type the single line  NGB_PUSHER=async , save as exactly ngb-env.txt, not .txt.txt); play the same 5
-                   minutes, quit. Delete ngb-env.txt afterwards. In each logs/diag-NNN.txt find the last RENDER_PHASES line
-                   and write down transform_ms (the PUSHER line shows mode=sync or async). Also say whether characters cast
-                   real shadows (shaped like the character) in either run (B may show them; A has blobs) and whether B
-                   hangs, stutters or feels slower than A.
-[ ] 12. Overclock  only if test 8 is in this build: set Overclock to Mild, play 2 minutes, then Boosted, 2 minutes, then Off.
-                   The newest diag-NNN.txt and boot.log have OC_INIT, OC_SET and OC_CLOCKS lines; send them. Note heat,
+[ ] 11. Async vs sync A/B (NGB_PUSHER=sync) (async is the default since rc6: the game reads its drawing commands on a second core). If anything looks wrong
+                   (flicker, missing or odd shadows, freezes): put the single line  NGB_PUSHER=sync  in
+                   /switch/ngb-switch/ngb-env.txt (on a computer: new plain-text file in switch/ngb-switch/, save as exactly
+                   ngb-env.txt, not .txt.txt) and send the diag. Compare the two, same save, same place (first mission,
+                   river): Run A (async): no ngb-env.txt; play 5 minutes, quit. Run B (sync): ngb-env.txt with
+                   NGB_PUSHER=sync ; play the same 5 minutes, quit; delete ngb-env.txt afterwards. For each run say: do
+                   characters cast real shadows (shaped like the character) or round blobs; which one feels smoother;
+                   any hang or stutter. In each logs/diag-NNN.txt copy the last PUSHER line (mode=async or sync,
+                   fallbacks=, fallback_reason=) and the last RENDER_PHASES line (busy_ms, transform_ms, gpu_ms). PASS: run A
+                   has fallbacks=0 and is not worse than run B.
+[ ] 12. Overclock Mild/Boosted (OC_* lines)  only if test 8 is in this build: set Overclock to Mild, play 2 minutes, then Boosted, 2 minutes, then Off.
+                   The newest diag-NNN.txt and boot.log have OC_* lines (OC_INIT, OC_SET, OC_CLOCKS); send them. Note heat,
                    battery drain and any crash. After quitting, clocks must be back to stock.
 [ ] 13. Widescreen after a restart: in Minus+R turn Widescreen on (or off), quit the game fully, start it again. The picture
                    must fill the screen in 16:9 (on), or show 4:3 (off), nothing stretched. A change only applies after a restart.
-[ ] 14. Game fps and speed: open Minus+R, go to the Info page. It shows the real game fps and the speed %. In the first
+[ ] 14. Info page fps/speed: open Minus+R, go to the Info page. It shows the real game fps and the speed %. In the first
                    mission write both numbers (full speed is about 60 fps / 100 %, or 30 fps / 100 % with "30 (full speed)").
                    The GAME_SPEED line in diag-NNN.txt should agree.
+[ ] 15. Phase-lock A/B (NGB_PACE_PHASE_LOCK=1) (optional, at 60): same save and place (a light area or the menus where the game makes 60), 5 minutes
+                   as normal, then 5 minutes with the line  NGB_PACE_PHASE_LOCK=1  in /switch/ngb-switch/ngb-env.txt (if
+                   the file already has NGB_PUSHER=sync, add this as a second line); delete the line afterwards. Say which
+                   run looks smoother (less judder when panning the camera) and whether either feels laggier. In each
+                   boot-ui.log copy the last PACING_STATS line (with the lock on it ends phase_lock=1 locked=1 slack_ms=...).
 
-v0.9.0-rc5 note (+ is Start and never quits, hold + and - for 3 s to leave): this build writes /switch/ngb-switch/logs/diag-NNN.txt (frame-time histograms, memory peaks, crash
-reason, and the PROF/HOT/WORST, TEXTURES, AUDIO and GAME_SPEED lines). Please run each numbered test in one session without restarting where you can, so the file covers the whole
+v0.9.0-rc6 note (+ is Start and never quits, hold + and - for 3 s to leave): this build writes /switch/ngb-switch/logs/diag-NNN.txt (frame-time histograms, memory peaks, crash
+reason, and the PROF/HOT/WORST, PUSHER, PACING, RENDER_PHASES, TEXTURES, AUDIO and GAME_SPEED lines). Please run each numbered test in one session without restarting where you can, so the file covers the whole
 test; note the time (or the "t=" of the block) when something went wrong.
+
+How to make and delete ngb-env.txt (only when a step above asks for it)
+------------------------------------------------------------------------
+  1. Put the SD card in your computer and open switch/ngb-switch/.
+  2. Make a new plain-text file (Notepad, TextEdit in plain-text mode, nano). Type ONE key per line, for example:
+         NGB_PUSHER=sync
+         NGB_PACE_PHASE_LOCK=1
+     Lines starting with # are comments. No spaces around the =.
+  3. Save it as exactly  ngb-env.txt  (not ngb-env.txt.txt) in switch/ngb-switch/, eject the card, start the game.
+  4. To go back to normal: delete ngb-env.txt (or remove the line), eject, start again.
+  Keys: NGB_PUSHER=sync (async off), NGB_PACE_PHASE_LOCK=1 (phase lock on), NGB_PGRAPH_GPU_VP=0 (vertex programs on the
+  processor), NGB_PGRAPH_BC=0 (textures decoded on the processor). The boot log says which keys were applied.
 
 Report template (copy it into your message)
 -------------------------------------------
   Build / NRO sha256:   @BUILD_ID@ / @NRO_SHA@
   Mode and preset:      docked or handheld; Performance / Balanced / Quality / Enhanced; 30 lock yes/no
   Launch:               application mode (held R)? yes/no
-  Tests 1, 1b, 2-14:    PASS / FAIL / SKIP with a note each
+  Tests 1, 1b, 2-15:    PASS / FAIL / SKIP with a note each
   Crash or freeze:      what you saw, in which scene, how many minutes in (the CRASH line in diag-NNN.txt says it too)
   Files attached:       logs/diag-NNN.txt (newest, and the one before after a crash), boot-ui.log, boot-stage.txt, boot.log, ngb-env.txt (if you made one), photo of the screen
 
@@ -100,7 +116,7 @@ How to report
   - Look in /switch/ngb-switch/ on the SD card.
   - Send, all from /switch/ngb-switch/: boot-ui.log, boot-stage.txt, boot.log and logs/diag-NNN.txt (run diagnostics:
     build, mode, preset, memory peaks, frame times, CRASH line), plus any logs/diag-NNN.old.txt. They contain counters,
-    timings and file names only, no game data. diag-NNN.txt carries the PROF/HOT/WORST, TEXTURES, AUDIO and GAME_SPEED
-    lines. Add ngb-env.txt if you used it.
+    timings and file names only, no game data. diag-NNN.txt carries the PROF/HOT/WORST, PUSHER, PACING, RENDER_PHASES,
+    TEXTURES, AUDIO and GAME_SPEED lines. Add ngb-env.txt if you used it.
   - Also send a photo of the screen, docked or handheld, the preset used, and the NRO sha256 above.
   - NEVER send saves/, game/, the .nro, or this folder.

@@ -207,6 +207,9 @@ public:
     std::uint64_t textures() const { return textures_.size(); }
     std::uint64_t sampler_variants() const { return samplers_.size(); }   // distinct VkSamplers made so far (tests: a knob that changes sampler state adds some)
     std::uint64_t descriptor_set_reuses() const { return dset_hits_; }
+    // Submit contexts in flight (2 or 3); set before open() (NGB_PGRAPH_CONTEXTS overrides at open).
+    void set_submit_contexts(int n) { contexts_ = n == 2 ? 2 : 3; }
+    int submit_contexts() const { return contexts_; }
     std::uint64_t rt_samples() const { return rt_samples_; }   // texture stages served by a render target
     // GPU-side work counters (item 5 triage): render passes begun, image barriers, vertex bytes uploaded, submits
     // forced by a full ring.
@@ -416,7 +419,8 @@ private:
     bool begin_cmd();
     void end_pass();
     void barrier(Img& im, VkImageLayout to);
-    // Submit contexts (double-buffered): flush() submits the recording context and switches to the other one, waiting
+    // Submit contexts (three by default, two with NGB_PGRAPH_CONTEXTS=2): flush() submits the recording context and
+    // switches to the oldest other one, waiting
     // only for that one's previous submit; wait_idle() also waits for the one just submitted.
     bool flush();
     bool wait_idle();
@@ -524,6 +528,11 @@ private:
     std::vector<std::uint32_t> packed_words_;
     std::uint64_t packed_gen_ = 0;
     gfx::Vec4 packed_fog_;
+    // rc6: a serial bumped whenever packed_words_ is rebuilt, so the draw path skips the specialisation-id lookup and the
+    // UBO word compare while the packed state is the one they were computed for (NGB_PGRAPH_DRAW_CACHE=0: always compare).
+    std::uint64_t packed_serial_ = 0, spec_serial_ = ~0ull, last_words_serial_ = ~0ull;
+    PipeKey last_sk_{};
+    VkPipeline last_pipe_ = VK_NULL_HANDLE;   // pipes_ entry of last_sk_ (pipelines live until close)
     static constexpr VkDeviceSize kNoOffset = ~VkDeviceSize(0);
     VkDeviceSize last_uoff_ = kNoOffset;
     // What the current command buffer / pass has bound (skips redundant binds).
@@ -546,7 +555,16 @@ private:
         VkQueryPool qpool = VK_NULL_HANDLE;
         bool timed = false;
         DescCache dcache;
-    } spare_;  // the other submit context (its resources swap with the current members in swap_ctx())
+    };
+    // The other submit contexts (their resources swap with the current members in swap_ctx()). spare_ is the next one
+    // to record into (the oldest submit); spare2_ exists with three contexts and holds the newest submit. Three
+    // contexts (the rc6 default, NGB_PGRAPH_CONTEXTS=2 for the old two): a flip waits for the submit two flips back
+    // instead of the previous one, so the render thread (and in sync mode the guest's flip wait) no longer waits on
+    // the GPU finishing the frame just before. The same commands are recorded; only the CPU wait moves.
+    Ctx spare_, spare2_;
+    int contexts_ = 3;
+    void idle_ctx(Ctx& c);     // after its fence: rings, descriptor pool and cache back to empty
+    void purge_view(VkImageView v);   // drops cached descriptor sets that name `v` (all contexts)
     std::mutex* qlock_ = nullptr;
     VkQueryPool qpool_ = VK_NULL_HANDLE;   // the recording context's two timestamps (start, end)
     bool timed_ = false;                    // its command buffer wrote them

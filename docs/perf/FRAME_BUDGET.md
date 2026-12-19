@@ -618,6 +618,153 @@ register (0x00DB0071 → 0x00000071) in the scripted window; the output did not 
 R3b verify build (`NGB_ELIDE_VERIFY=1`) found no mismatch. This is a host number (H) for every row; no row is a
 Switch measurement.
 
+## Hot-function hooks, kernel fast path and the 60 fps assessment (host, 2026-12-18)
+
+Labels as in ADR 0021: (H) measured on the macOS host harness, (E) estimate, (C) the founder's rc4 console logs,
+(U) unverified. **No row is a Switch measurement**; the console profiler (PROFILER.md) gives the real numbers in the next run.
+
+**Method.** The gameplay lift (toolkit `7f884229`, movie hooks), stages 8-8b re-run locally with the hooks below added to a
+scratch copy of the annotation set (re-running them without the new hooks reproduces the build's lift byte for byte),
+`tools/host-boot` in the console layout (`NGB_CONSOLE_MEM=1`, `--console-memory`), lifted `-O2`, sync pusher,
+deterministic guest clock, fresh root per run, Apple M1. Profiles: (a) the self-profiler (`--profile 1000`) with the
+GPU renderer, the real-time vblank and the real-time game-speed controller (`--realtime --game-speed auto`), 700 s
+of the long scripted play-through; (b) macOS `sample` (1 ms) of the free-running guest thread, renderer off, between
+guest-time boundaries of the same script. "A57 (IPC 1)" is the window's A64 instructions per frame at 1.02 GHz
+and one instruction per cycle, the convention of the R1-R6 table above; it is a lower bound.
+
+**What (a) says.** With the real-time clock the M1 guest thread waits for the vblank 90-96 % of every 10 s scene at
+60 flips per second (game speed 1.000 over 700 s), and the GPU renderer's thread is idle 93-98 %: on the host both
+have ample headroom, so (a) only confirms the pacing. Its zones were wrong (no "lifted" samples at all): a kernel wait
+set the zone byte and the scheduler switched to another guest thread without resetting it. Fixed here (the zone now
+belongs to the guest thread, saved and restored at each fiber switch, `src/sched/scheduler.cpp`), so the console's
+`PROF` lines split lifted / shim / waits correctly from rc6 on.
+
+**Profile (b), guest thread, before the changes (share of busy samples).** Scripted Chapter 1 play: menus, New Game,
+cutscenes skipped, then walking forward; it presses no attack button after 262 s, so **fights are not covered**.
+
+| Window (guest s) | Scene | Lifted | Sync pusher (`Nv2a::*`, `MethodRecorder`) | Movie kernels | Kernel shim + scheduler | Host memmove (mostly the kernel trampoline's register-block copies) | File I/O syscalls (sync on the host) | Other |
+|---|---|---|---|---|---|---|---|---|
+| 30-200 | title, intro movie, menus | 37 % | 32 % | 19 % | 4 % | 3 % | 2 % | 3 % |
+| 200-262 | loading, cutscenes skipped with Start | 37 % | 56 % | 0 | 2 % | 2 % | 2 % | 1 % |
+| 262-400 | exploration | 53 % | 27 % | 0 | 8 % | 5 % | 4 % | 3 % |
+| 400-550 | exploration | 58 % | 21 % | 0 | 9 % | 4 % | 4 % | 4 % |
+| 550-700 | exploration (the script's own 550-700 s; not rc4's mission windows) | 56 % | 25 % | 0 | 9 % | 5 % | 2 % | 3 % |
+
+Top functions, 262-700 s together: the C runtime's float-to-integer helper **8.1 %**, `Nv2a::run_pusher_l` 7.7 %,
+`Nv2a::pull` 7.5 %, a game routine that scans a fixed table every tick 6.1 %, `Nv2a::pgraph_method` 5.3 %, two
+SEH-framed library-style routines (4.1 % and 2.3 %), two game-object update routines (4.1 %, 3.3 %), host memmove 3.9 %,
+`MethodRecorder::method` 3.5 %. Below that the lifted profile is flat (no other function above 2.1 %). Of the
+candidate classes (math, skinning, collision, memcpy/memset/strlen, decompression) only the float-to-integer helper
+is a self-contained standard routine in the hot set; the game's own math sits inside game functions (an SSE-heavy game
+routine at 3.3 % calls the helper five times) and no memcpy/memset/strlen or decompressor is above 0.5 %.
+
+**Changes (all bit-exact, default on, each with an off switch):**
+
+| Item | Gate results | A64 instr/frame, 240-320 s (H) | M1 P-core guest thread, 240-320 s, 4 sequential runs each (H) | A57 estimate (E) |
+|---|---|---|---|---|
+| baseline (`NGB_HOT_HOOKS=off NGB_KSHIM_FAST=0`) | | 9.80 M | 0.597 ms, 1.872 M cycles | 9.6 ms (IPC 1) |
+| Kernel fast path: `RtlEnterCriticalSection` / `RtlLeaveCriticalSection` when uncontended (the free or recursive enter, the leave with no waiter) skip the export lookup, the bridge and the trampoline's two register-block copies; anything else takes the full path. Off: `NGB_KSHIM_FAST=0` | `test_dispatch` equivalence (every case against `Kernel::call`, the declines change nothing); G3 below | 9.47 M (−3.4 %) | 0.575 ms (−3.7 %), 1.805 M (−3.6 %) | **−0.35 ms** |
+| Hook: the C runtime's float-to-integer helper (x87 top to a truncated 64-bit integer, 2,120 calls per frame) in `src/recomp_rt/ngb_hk.cpp`, on the movie kernels' contract (ADR 0037). Off: `NGB_HOT_HOOKS=off` or `NGB_MV_OFF=ftol` | G1 `test_hk`: 6.6 M checks (the four rounding modes, both precision controls, edge and random values) against references from the instruction semantics; G2 40,692,703 real calls (0-320 s), 0 mismatches in memory, the eight registers, entries and the rest of the register block (x87 slots included), 2,038 full-RAM compares | 9.76 M (−0.2 %) | 0.585 ms (−2.0 %), 1.836 M (−1.9 %) | **−0.2 ms** (cycle share; the instruction count barely moves) |
+| Both (default) | G3: all 264 guest-visible counters of the perf window identical, the gameplay capture (300 frames) and the movie capture (557 frames) and both WAVs byte-identical, `console_stray=0` | 9.42 M (−3.8 %) | 0.565 ms (−5.4 %), 1.774 M (−5.2 %) | **−0.5 ms** (IPC 1); about −1 ms at IPC 0.5 |
+
+The hook takes a quarter of the helper's 8 % of time: its lifted body is short (the x87 stack in the register block
+is what costs, through store-to-load chains), so a native body saves cycles rather than instructions.
+
+**Per-scene guest-thread cost after the changes** (core 0, sync pusher included, renderer and audio on other cores;
+the A64 instructions per frame of each window are measured (H), the ms are estimates (E)). The rc4 console run (C)
+put a game frame at about 32 ms on core 0 where the host proxy of that build said about 10 M instructions, so the
+A57 delivers well under one instruction per cycle on this code; the IPC 0.5 column is the planning value until the
+console profiler measures it (U).
+
+| Scene class (host window) | A64 instr/frame before → after (H) | A57 IPC 1 (E) | A57 IPC 0.5 (E, U) | 16.7 ms (60) | 33.3 ms (30) |
+|---|---|---|---|---|---|
+| Menus, boot screens (5-30 s) | 5.98 → 5.68 M | 5.6 ms | 11.1 ms | fits | fits |
+| Movies: intro and title with the movie kernels (30-200 s) | 10.17 → 9.83 M | 9.6 ms | 19.3 ms | fits at IPC 1 only | fits |
+| Cutscenes and loading, skipped with Start (200-262 s) | 21.43 → 21.18 M | 20.8 ms | 41.5 ms | **no** | IPC 1 only; 56 % of it is the sync push-buffer parse |
+| Exploration, light (262-700 s, three windows) | 5.49-5.98 → 5.14-5.60 M | 5.0-5.5 ms | 10.1-11.0 ms | fits | fits |
+| Exploration, busy (`gameplay.txt` 240-320 s, the ADR 0041 window) | 9.80 → 9.42 M | 9.2 ms | 18.5 ms | IPC 1 only | fits |
+| Fights | not reached by the script | — | ≥ busy exploration (U) | unknown | unknown |
+| Heavy effects, rc4's mission windows (t ≈ 550-700 s of the founder's run, 5 flips/s) | not reproduced by the script | — | rc4 (C): ≈ 32 ms per game frame on core 0 including waits, before R1-R6 | **no** | not at rc4; open |
+
+**60 fps, honestly.** On the host numbers, the guest instructions of menus, movies and light exploration fit 16.7 ms
+even at half an instruction per cycle; busy exploration fits only if the A57 runs this code near one instruction per
+cycle, which the rc4 console reading contradicts; loading and skipped cutscenes do not fit (they are short and
+non-interactive); fights and the heavy mission windows are not measured on the host and were at about 32 ms per
+frame on the console (C). So stable 60 at stock clocks is **not** in reach with today's code in the heavy scenes. What
+it would take, in order of size:
+1. The push-buffer parse off core 0 (21-56 % of the guest thread in these windows). The async pusher exists (ADR 0033);
+   rc5 kept sync because async let the title draw its shadow-map pass with vertex programs on our CPU (ADR 0041
+   amendment 2). GFX-12 has since moved vertex programs to the GPU (#203), which removes that blocker: re-measuring
+   async and flipping its default is a decision for the main session (it changes what the title draws, so it is not
+   routine).
+2. The console's own IPC and stall profile (I-cache and iTLB on a 24 MB `.text`): PGO and function order (the PGO
+   agent's work) and the self-profiler's per-scene split from the console.
+3. The lifted code itself: the hot set is flat (the largest game function is 6 %), so further hooks of standard
+   routines have little left to take; the remaining levers are generic codegen (check elision by dataflow, x87 on
+   registers instead of the register block, devirtualisation plus inlining under LTO) and game-specific rewrites,
+   which RECOMP-3 allows only from behaviour notes and which are larger work.
+4. Kernel shim: after this change about 41 kernel calls per frame remain on the full path (waits, IRQL, events); moving
+   the register-block save from the trampoline into the fiber switch would remove their two 600-byte copies
+   (estimate −0.05 to −0.1 ms, not done: it changes when the block is saved, so it needs its own A/B).
+Not worth it on this profile: audio mixing (APU 0.8 % of the guest thread), file I/O (2-4 % here, with `NGB_IO_ASYNC=0` on the
+host; the console default completes overlapped reads off the guest thread).
+
+## rc6 render thread, sync and async (host, 2026-12-18, ASYNC-2)
+
+Harness from main `c07b472` (GFX-12, zpack v2, kernel fast path) plus the ASYNC-2 change, console memory layout,
+`gameplay.txt`, renderer on from boot, window 240-320 s, ms per flip (H, Apple M1/MoltenVK). The rc5 columns are the
+GFX-12 (B) runs with GPU vertex programs off (`NGB_PGRAPH_GPU_VP=0`, the rc5 renderer; guest code before #205/#207).
+The host report now carries the renderer's phase clocks (`pgraph: phases ...`, the console's `RENDER_PHASES` fields):
+`fence` is the wait for the previous submit inside the flip's snapshot, `snap` the whole snapshot.
+
+| ms per flip | rc5 sync | rc5 async | rc6 sync | rc6 async |
+|---|---|---|---|---|
+| guest-thread CPU | 1.08 | 0.80 | 0.93 | **0.57** |
+| render thread busy | 1.36 | 3.03 | 1.23 | 1.49 |
+| transform (CPU vertex programs) | 0.221 | 1.746 | 0.028 | 0.029 |
+| Kelvin state | 0.099 | 0.108 | 0.089 | 0.095 |
+| renderer draw path | 0.209 | 0.230 | 0.187 | 0.201 |
+| present (snapshot + compositor) | 0.250 | 0.275 | 0.365 | 0.513 |
+| of which fence wait | - | - | 0.166 | 0.311 |
+| GPU | 0.847 | 0.802 | 0.953 | 1.020 |
+| producer flip wait (guest in sync, pusher in async) | 1.058 | 2.423 | 0.928 | 0.927 |
+| vertex KB uploaded | 772 | 1,179 | 713 | 804 |
+
+Mission window 550-700 s (`gameplay-long.txt`, 9,000 flips), rc6: guest 0.47 → 0.36, render busy 0.69 → 0.90, GPU
+0.82 → 0.81 ms per flip, sync → async. Reading: with GFX-12 async no longer moves cost onto the render thread's CPU
+(transform stays 0.03 ms); the guest saves 0.36 ms per flip (−39 %) in gameplay; the render thread's extra 0.27 ms is the
+shadow pass's draws and a longer fence wait (the GPU is the limit on this host when the guest is not blocked). The
+fence wait is the largest single render-thread item left: the N-2 wait (three submit contexts) is the next renderer PR.
+
+## rc6 renderer: redundant render-thread work removed (host, 2026-12-18)
+
+Three changes that record the same commands (frames bit-identical), each with an off switch:
+- **N-2 fence waits** (`NGB_PGRAPH_CONTEXTS=2` restores two contexts): three submit contexts, so the flip's snapshot waits
+  for the submit two flips back instead of the previous one. In sync mode that wait is inside the guest's flip wait.
+- **Persistent descriptor sets** (`NGB_PGRAPH_DESC_PERSIST=0`): each context keeps its cache across its submits; sets that
+  name a destroyed image view are purged; the pool resets only when three quarters full.
+- **Cheaper lookups** (`NGB_PGRAPH_DRAW_CACHE=0`): a draw with the previous draw's pipeline key reuses its pipeline
+  without a map lookup; the specialisation id and the combiner UBO write follow a serial of the packed combiner words
+  instead of comparing the words on every draw; no per-draw copy of the words.
+
+Same binary, all three off vs on, `gameplay.txt` window 240-320 s, ms per flip (H, Apple M1):
+
+| ms per flip | sync off | sync on | async off | async on |
+|---|---|---|---|---|
+| render thread busy | 1.223 | **1.045** | 1.493 | **1.306** |
+| fence wait (in the snapshot) | 0.153 | 0.010 | 0.318 | 0.065 |
+| snapshot | 0.336 | 0.187 | 0.500 | 0.267 |
+| draw path / descriptors / pipeline | 0.173 / 0.034 / 0.029 | 0.132 / 0.007 / 0.021 | 0.185 / 0.037 / 0.030 | 0.148 / 0.009 / 0.023 |
+| producer flip wait (guest in sync) | 0.916 | **0.726** | 0.930 | 0.724 |
+| GPU | 0.958 | 0.992 | 1.020 | 1.042 |
+| guest-thread CPU | 0.94 | 0.94 | 0.56 | 0.60 |
+
+Gates: deterministic capture (60 s, every second frame) on vs off **1,791 / 1,791 frames identical**; image diff against
+the CPU reference in async (45 flips 14,400-15,720) equal on every flip to the run before this change; counts equal
+(flips, vblanks, draws, vertex bytes). Memory: rings 50.0 → 68.0 MiB in the window (MEMORY_BUDGET.md). A57 estimate (x10,
+E): render thread about −1.8 ms per flip (sync and async); in sync the guest's flip wait drops by about −1.9 ms where the
+console's GPU, not the render thread, is the limit (it is 0 where the render thread is). Console: not run (U).
+
 ## Open items
 
 **G1 (needs the disc, on PC and host):** measured in gameplay since PR #87 (section "G1 from gameplay"): not passed.

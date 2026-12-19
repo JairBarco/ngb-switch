@@ -66,10 +66,11 @@ int ngb_boot_runtime_init(const char* argv0, char* status, size_t size) {
     o.service_user = &g_gate;
     o.pusher.on_thread_start = g_pusher_on_start;
     o.pusher.user = g_pusher_user;
-    // ADR 0041 amendment 2: rc5 parses synchronously by default again; async (with the watchdog) is opt-in through
-    // NGB_PUSHER=async (on the console from <root>/ngb-env.txt) for the console A/B. Async lets the title draw its
-    // shadow-map pass, whose vertex programs run on our render thread's CPU (GFX-12 moves them to the GPU).
-    constexpr bool kDefaultAsync = false;
+    // ASYNC-2 (ADR 0041 amendment 3): rc6 parses asynchronously by default again, now that the title's shadow-map pass
+    // runs its vertex programs on the GPU (GFX-12). The watchdog falls back to sync for the rest of the run on a hang, a
+    // runaway or when async makes the game slower; NGB_PUSHER=sync (on the console from <root>/ngb-env.txt) restores the
+    // rc5 default. The host harness, tests and replays keep sync (deterministic) unless asked.
+    constexpr bool kDefaultAsync = true;
     if (kDefaultAsync) {
         const char* pe = std::getenv("NGB_PUSHER");
         if (!pe || !*pe) {
@@ -174,6 +175,8 @@ void ngb_boot_vblank_clock(unsigned long long* count, long long* last_wall_ns, l
     if (reanchors) *reanchors = c.reanchors;
     if (waited_ns) *waited_ns = c.waited_ns;
 }
+
+void ngb_boot_vblank_phase_nudge(long long ns) { ngb::glue::vblank_phase_nudge(ns); }
 
 void ngb_boot_pause(int paused) { g_gate.set_paused(paused != 0); }
 int ngb_boot_parked(void) { return g_gate.parked() ? 1 : 0; }

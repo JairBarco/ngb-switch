@@ -8,6 +8,7 @@
 // results and to the guest-visible rules of ADR 0033. They run under ASan+UBSan (`make -C src/devices test`) and TSan
 // (`make -C src/devices tsan`). A test may be tightened, never weakened (ADR 0033 "Acceptance").
 #include "nv2a.hpp"
+#include "pusher_guard.hpp"
 
 #include <atomic>
 #include <chrono>
@@ -612,5 +613,58 @@ TEST(dma_map_reads_ramin_without_the_lock_and_sees_rewrites) {
         reader.join();
         CHECK(!torn.load() && reads.load() > 0);
         CHECK(g.n.lock_stats().max_wait_ns <= g.n.lock_stats().wait_ns);
+    }
+}
+
+// ASYNC-2 (ADR 0041 amendment 3): the "slower" fallback. Synthetic clock: one feed per 100 ms.
+namespace {
+struct SlowFeed {
+    PusherSlowGuard g;
+    int64_t t = 0;
+    uint64_t flips = 0, busy_us = 0;
+    // Feeds `secs` seconds at `fps` guest flips a second with the render thread busy `busy` of the wall time.
+    const char* run(double secs, double fps, double busy) {
+        const char* r = nullptr;
+        double fcarry = 0;
+        for (int i = 0; i < static_cast<int>(secs * 10 + 0.5); ++i) {
+            t += 100'000'000;
+            fcarry += fps / 10.0;
+            const uint64_t nf = static_cast<uint64_t>(fcarry);
+            fcarry -= static_cast<double>(nf);
+            flips += nf;
+            busy_us += static_cast<uint64_t>(busy * 100'000);
+            if (const char* x = g.feed(t, flips, busy_us)) r = x;
+        }
+        return r;
+    }
+};
+}  // namespace
+
+TEST(slow_guard_fires_on_a_saturated_render_thread_and_a_low_frame_rate) {
+    SlowFeed f;
+    CHECK(f.run(30, 60, 0.3) == nullptr);        // warm-up plus healthy play
+    CHECK(f.run(9, 20, 0.99) == nullptr);        // 9 bad windows: not yet
+    const char* why = f.run(2, 20, 0.99);
+    CHECK(why != nullptr && std::string(why) == "slower");
+    CHECK(f.g.fired() && f.g.last_busy() > 0.95 && f.g.last_fps() < 27);
+    CHECK(f.run(30, 20, 0.99) == nullptr);        // once only
+}
+
+TEST(slow_guard_ignores_warmup_heavy_moments_loads_and_a_busy_render_thread_at_speed) {
+    {
+        SlowFeed f;   // a 20 s loading crawl at boot: inside the warm-up
+        CHECK(f.run(19, 10, 1.0) == nullptr);
+    }
+    {
+        SlowFeed f;
+        CHECK(f.run(25, 60, 0.4) == nullptr);
+        for (int i = 0; i < 5; ++i) {   // 5 s heavy, 1 s fine, repeatedly: never 10 bad windows in a row
+            CHECK(f.run(5, 20, 0.99) == nullptr);
+            CHECK(f.run(1, 40, 0.99) == nullptr);
+        }
+        CHECK(f.run(30, 0, 1.0) == nullptr);      // no flips at all (a load or the overlay's pause): not a slowdown
+        CHECK(f.run(30, 30, 0.99) == nullptr);    // saturated but at 30 fps: async is not making it slower
+        CHECK(f.run(30, 20, 0.80) == nullptr);    // slow, but the render thread is not the limit (the guest is)
+        CHECK(!f.g.fired());
     }
 }

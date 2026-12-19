@@ -351,10 +351,24 @@ class PackageVerify(V2Base):
     def app(self, *rel):
         return os.path.join(self.pdir, "switch-sd", "switch", "ngb-switch", *rel)
 
-    def test_default_stays_v1_until_switched(self):
-        self.assertEqual(self.package.ZPACK_DEFAULT_VERSION, 1)
+    def test_default_is_v2_and_version_1_switches_it_off(self):
+        self.assertEqual(self.package.ZPACK_DEFAULT_VERSION, 2)
         self.make(version=None)
+        self.assertEqual(zpack.read_header(self.app("game", "Media", "b.sfd")).version, 2)
+
+    def test_explicit_version_1_and_v1_only_nro(self):
+        self.make(version=1)
         self.assertEqual(zpack.read_header(self.app("game", "Media", "b.sfd")).version, 1)
+        # a v1-only NRO: the default falls back to v1 with a warning, an explicit 2 is refused
+        old = os.path.join(self.tmp, "old", "ngb-switch.nro")
+        os.makedirs(os.path.dirname(old))
+        with open(old, "wb") as fh:
+            fh.write(b"\0" * 16 + b"NRO0" + b"x" * 1000 + b"NGB-ZPACK-READER v1\0")
+        rep = self.package.assemble_console(self.pdir, old, self.game, compress=True, cache_dir=self.cache)
+        self.assertEqual(zpack.read_header(self.app("game", "Media", "b.sfd")).version, 1)
+        self.assertTrue(any("reads zpack v1 only" in w for w in rep.warnings), rep.warnings)
+        with self.assertRaises(self.package.PackageError):
+            self.package.assemble_console(self.pdir, old, self.game, compress=True, cache_dir=self.cache, zpack_version=2)
 
     def test_verify_deep_decodes_v2_and_reports_missing_base(self):
         from ngbtool import pkgverify

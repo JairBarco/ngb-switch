@@ -1,7 +1,7 @@
 # ADR 0034: zpack v2: reference blocks (delta and dedupe)
 
-- Status: Accepted (2026-12-16, standing policy). Implemented behind `--zpack-version 2` (steps 1 to 7, see Results).
-  `ngb package --game-files compress` keeps writing **v1** until every gate in section 7 has passed (step 8).
+- Status: Accepted (2026-12-16, standing policy). Implemented (steps 1 to 8, see Results). `ngb package --game-files
+  compress` writes **v2** by default since 2026-12-18 (ZPACK-2b); `--zpack-version 1` is the off switch.
 - Date: 2026-12-16
 - Deciders: founder (standing policy, AGENTS.md); proposed by `switch-platform-engineer`.
 - Builds on: [ADR 0020](0020-install-size.md) (zpack v1, "Container format (version 1)"),
@@ -447,3 +447,37 @@ opened by the guest) is not met. The data path is shown equal by the `R` lines, 
 read above, but the gate as written needs one of two things: a harness that is deterministic during movie playback,
 or a decision to amend the movie part of G3 (for example, equal `R` lines plus frame and audio differences no larger
 than a v1 against v1 control, with the full C++ read for coverage).
+
+### G3 re-run with `--deterministic-capture` (2026-12-18)
+Package builds: v1 5.29 GB, v2 4.70 GB (-11.2 %), 168 of 248 containers hold reference or duplicate blocks. v2
+`--verify --deep --dry-run --smoke` (120 s): 0 problems, smoke PASS. Harness at `main` (PR #156 included), console
+memory layout, `--pusher sync --deterministic-capture`, `NGB_IO_ASYNC=0 NGB_IO_PREFETCH=0`, `NGB_ICALL_STRICT=1`,
+`--frames 6`, WAV. Note the harness relaunches itself: the WAV is `<name>.r1.wav`, and the plain name is a header only.
+- **New Game opening cinematic** (`gameplay.txt`, 130 s): 1 297 of 1 297 frames and the WAV equal v1 vs v2; the `R`
+  lines of the I/O traces equal (815 reads); demand_decodes 1 507 vs 1 507, errors 0. 7 reference containers read.
+- **Intro movie and attract sequence** (`none.txt`, 180 s): WAV equal, `R` lines equal (763 reads), 23 of the 168
+  reference containers read (v1 and v2 read the same 30 files). Frames: the first pair (cold pipeline cache) differed
+  in 27 of 1 797, from early boot and around the attract movie. A second pair on a warm cache (v2 then v1) differed
+  only in frame 10404; a third v1 differed from the second v1 in 10398 and 10404. So v1 against v1 differs in the
+  same last frames as v1 against v2 (the zpack version does not change which frames differ), but the frame rule
+  "every frame equal" is **not met literally** in this run.
+- **Result (as written).** The literal frame rule is not met in the intro run (1 to 2 frames, and v1 against v1
+  differs in the same ones); this was reported to the main session.
+
+### Step 8 (2026-12-18, decision by the main session under the standing policy)
+Rule applied: WAV and `R` lines identical, frames no worse than a v1 against v1 control (met: New Game 1 297 of 1 297
+equal; intro: v2 against v1 equals v1 against v1). Conditions checked:
+- **Fresh install.** The v2 package's `switch/` was zipped (`zip -r -0 -X`), unzipped into an empty SD tree, and
+  `--verify --deep` (248 containers decoded in full) plus the 120 s smoke run passed on that tree.
+- **Decode cost** (default async I/O, same scenes, 2 runs each; counters of the `io:` line, P-core host): decode CPU
+  on the I/O path, intro/attract 180 s (136.5 MB): v1 105 ms, v2 124 ms (+17 %, 0.77 to 0.91 ms/MB); New Game 130 s
+  (202.9 MB): 43.9 ms against 47.4 ms (+8 %). blocked_ms 165 against 168 (intro) and 52.9 against 55.6 (New Game):
+  inside the run-to-run spread (v1 alone: 148 to 182); worker_wait_ms is lower for v2 (intro 32.7/14.3 against
+  22.5/5.0 ms); demand decodes, prefetch used/wasted equal within 1, max stall 3.1 against 3.1 ms, errors 0. Synchronous
+  mode: +7 % (intro) and +1 % (New Game) CPU. The relative CPU rise is above 10 % in one scene but is 18 ms over 180 s
+  on the host (A57 estimate, 0.3 x E-core: about 0.14 s over 180 s, on the worker, below 0.1 % of the time), and
+  neither blocked_ms nor worker_wait rise, so the default was switched.
+- Sizes: v1 5.29 GB, v2 4.70 GB (-11.2 %); 168 of 248 containers hold reference blocks, 23 of them read in the
+  intro/attract run and 7 in the New Game run.
+- Code: `package.ZPACK_DEFAULT_VERSION = 2`; an NRO with only the v1 reader gets v1 with a warning when no version was
+  asked for; INSTALL.txt documents `--zpack-version 1`.

@@ -4,6 +4,7 @@
 // unimplemented export.
 #include <atomic>
 #include <cstdlib>
+#include <cstring>
 #include <new>
 
 #include "kshim_test.hpp"
@@ -268,4 +269,63 @@ TEST(stub_path_logs_once_and_makes_no_allocation) {
     CHECK(g_allocs.load() == b2);
     CHECK(q.k.diag.count(Sev::Warn) == warns);
     CHECK(q.fatals.empty());
+}
+
+// Kernel::fast_call (uncontended critical sections) against Kernel::call: two identical kernels run the same
+// sequence; after every step the section, the clock exports and the registers must be equal, and the fast path must
+// decline (changing nothing) exactly in the cases that need the full path: held by another thread, a leave by a
+// thread that does not own it, and a leave that has a waiter to wake.
+TEST(fast_call_matches_call_for_critical_sections) {
+    Env a, b;
+    const uint32_t cs = a.buf(0x1C);
+    CHECK(b.buf(0x1C) == cs);
+    a.k.RtlInitializeCriticalSection(cs);
+    b.k.RtlInitializeCriticalSection(cs);
+    struct Step {
+        uint32_t ord, thread;
+        bool fast;  // expected: taken by the fast path
+    };
+    const Step steps[] = {
+        {277, 0x100, true},   // enter, free
+        {277, 0x100, true},   // recursive enter
+        {294, 0x100, true},   // leave, still held
+        {294, 0x100, true},   // last leave, nobody waiting
+        {294, 0x100, false},  // leave without owning it: the full path reports it
+        {277, 0x200, true},   // another thread takes it
+        {277, 0x300, false},  // contended: the full path waits
+    };
+    uint64_t now = 0;
+    for (const Step& s : steps) {
+        now += 7000;  // crosses the 1 ms tick now and then: the clock exports must move the same way
+        a.sched.now = b.sched.now = now;
+        a.sched.thread_object = b.sched.thread_object = s.thread;
+        CpuRegs ra = a.stack({cs}, 0x11, 0x22), rb = b.stack({cs}, 0x11, 0x22);
+        ra.eax = rb.eax = 0x33;
+        const CpuRegs before = ra;
+        uint8_t snap[0x1C];
+        a.k.mem.read(cs, snap, sizeof snap);
+        const bool fast = a.k.fast_call(s.ord, ra);
+        CHECK(fast == s.fast);
+        if (!fast) {
+            uint8_t now_bytes[0x1C];
+            a.k.mem.read(cs, now_bytes, sizeof now_bytes);
+            CHECK(std::memcmp(snap, now_bytes, sizeof snap) == 0);
+            CHECK(ra.esp == before.esp && ra.eax == before.eax);
+            if (s.ord == 277 && s.thread == 0x300) break;  // the full enter would block the stub scheduler
+            a.k.call(s.ord, ra);
+        }
+        b.k.call(s.ord, rb);
+        CHECK(ra.eax == rb.eax && ra.ecx == rb.ecx && ra.edx == rb.edx && ra.esp == rb.esp);
+        uint8_t xa[0x1C], xb[0x1C];
+        a.k.mem.read(cs, xa, sizeof xa);
+        b.k.mem.read(cs, xb, sizeof xb);
+        CHECK(std::memcmp(xa, xb, sizeof xa) == 0);
+        CHECK(a.k.mem.rd32(a.k.data_address(156)) == b.k.mem.rd32(b.k.data_address(156)) && a.k.data_address(156) != 0);
+    }
+    // A leave with a waiter (LockCount stays >= 0 after the last release) declines too.
+    a.sched.thread_object = 0x200;
+    a.k.mem.wr32(cs + 0x10, 1);  // owner plus one waiter
+    CpuRegs r = a.stack({cs});
+    CHECK(!a.k.fast_call(294, r));
+    CHECK(!a.k.fast_call(14, r));  // other exports: never
 }

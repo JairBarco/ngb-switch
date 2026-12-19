@@ -246,8 +246,8 @@ It runs the stages up to `switch-build` (reusing what is done) and writes `ngb-s
 `MANIFEST.json` and `switch-sd/` (copy its contents to the SD card root) into the package folder, with the default
 `settings.toml` and the game files as zpack containers (`--no-compress` for copies; `default.xbe` always stays as
 it is). The packer compresses only when the `.nro` has the zpack reader (marker `NGB-ZPACK-READER v1`, PR #111);
-an older `.nro` gets copies and a warning. `--zpack-version 2` (ADR 0034, opt-in) writes reference blocks that
-name blocks of other files (about 11 % smaller) and needs an `.nro` with the `NGB-ZPACK-READER v2` marker. From an existing build: `tools/ngb package --package-dir <dir>`. The
+an older `.nro` gets copies and a warning. The default is zpack v2 (ADR 0034, ZPACK-2b): reference blocks that
+name blocks of other files (lossless, 5.29 GB to 4.70 GB, about 11 % smaller); it needs an `.nro` with the `NGB-ZPACK-READER v2` marker (an older one gets v1 with a warning). `--zpack-version 1` writes the v1 layout. From an existing build: `tools/ngb package --package-dir <dir>`. The
 package folder is refused inside a git work tree, and only those four names are ever replaced in it. On macOS,
 copy to the card with `rsync -rtv` as above, not by dragging `switch/` in Finder (that replaces the whole folder).
 

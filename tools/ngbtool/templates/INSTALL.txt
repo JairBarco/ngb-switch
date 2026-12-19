@@ -23,6 +23,10 @@ Step 1. Check the package (on your computer, before copying)
   tools/ngb package --verify --package-dir "<this folder>"
 It must print "package OK". Anything else: do not copy it, fix it first (rebuild with `tools/ngb package`).
 
+Game files are stored as zpack v2 containers (lossless; about 11 % smaller than v1: some files name blocks of other
+files, so always copy the whole game/ folder). To build the older layout instead, add the option --zpack-version 1
+to `tools/ngb package` or `tools/ngb install` (there is no switch on the console: the .nro reads both versions).
+
 Step 2. Copy to the SD card
 ---------------------------
   a. Put the SD card in your computer. exFAT is recommended: FAT32 cannot hold files over 4 GiB.
@@ -63,20 +67,20 @@ For the shortcut's icon, copy one of the images in this folder to the SD card if
 Forwarders need Atmosphere with signature patches; installed unsigned titles can be flagged online, so stay offline
 or use emuMMC. Your console, your risk. This package does not include a forwarder.
 
-What's new in rc5 (since rc4)
+What's new in rc6 (since rc5)
 ------------------------------
-  - The game now runs at real speed (no more slow motion). New "30 (full speed)" option; the Info page (Minus+R) shows
-    the real game fps and speed %.
-  - Audio fixed: no more constant dropouts.
-  - Fewer stutters (shaders compile in the background), faster texture handling (BC textures on the console), a bigger
-    texture cache, and sharper textures (mip LOD bias).
-  - + no longer quits. To leave, hold + and - for 3 s, or use the menu Exit.
-  - Widescreen works (after a restart of the game).
-  - Volume and camera settings work, and options that did nothing are hidden.
-  - Lifted-code and renderer speed-ups.
-  - The profiler is on in this test build.
+  - Async push-buffer parse is now the default: the game thread is freer and the real shadows are back (the game's
+    vertex programs now run on the GPU). If anything looks wrong (flicker, odd shadows, freezes), put the line
+    NGB_PUSHER=sync in /switch/ngb-switch/ngb-env.txt and send the diag.
+  - Vertex programs on the GPU. To go back to the processor, put NGB_PGRAPH_GPU_VP=0 in ngb-env.txt.
+  - zpack v2 game files: an 11 % smaller install. To switch back, rebuild with `--zpack-version 1` (the .nro reads both).
+  - Renderer and kernel speed-ups.
+  - An optional 60-fps smoothness test: NGB_PACE_PHASE_LOCK=1 in ngb-env.txt (off by default).
+  - The profiler is still on in this test build.
 
-What to expect at start (0.9.0-rc5)
+(Earlier, in rc5: real game speed, audio fixed, fewer stutters, + no longer quits, widescreen after a restart.)
+
+What to expect at start (0.9.0-rc6)
 -----------------------------------
 A plain BLACK screen for a few seconds is normal: the game is loading. Do nothing. Then the game's own screens come:
 its notice screens, then the intro movie (about a minute), then the title. All of that comes before the title menu.
@@ -123,8 +127,7 @@ Step 4. Controls and the settings menu
   Also: performance overlay, frame-time graph, HUD on/off, menu text size and contrast, master volume.
   Language: game_language = auto follows the Switch system language (applies after a restart).
   This is a bring-up build: not every graphics option changes the picture yet.
-  Known in this build: shadows are simplified (blobs) as in rc4; real shadows return with GFX-12 (vertex
-  programs on the GPU).
+  Known in this build: rc6 should show real shadows (shaped like the character); report it if they look wrong.
 
 Step 5. Where things are on the card
 ------------------------------------
@@ -136,7 +139,7 @@ Step 5. Where things are on the card
   /switch/ngb-switch/boot-stage.txt  one line: the boot stage reached (safe to share)
   /switch/ngb-switch/boot.log        detailed boot log (names of files only, no game data; it can name game files)
   /switch/ngb-switch/ngb-env.txt     optional, not shipped: troubleshooting switches, one NGB_...=value per line.
-                                     Only create it when a test step asks for it (TEST-CHECKLIST.txt step 11).
+                                     Only create it when a test step asks for it (TEST-CHECKLIST.txt step 11) or to undo the async pusher.
                                      How to make it: it is a plain text file, nothing else. On a computer, open the SD
                                      card, go into switch/ngb-switch/, make a new text file with a plain text editor
                                      (Notepad, TextEdit in plain-text mode, nano), type the line(s) below, one per line,
@@ -144,17 +147,30 @@ Step 5. Where things are on the card
                                      with an FTP tool to /switch/ngb-switch/. To go back to normal, delete the file.
                                      Lines start with NGB_ and look like KEY=VALUE; a line starting with # is a comment.
                                      Keys you may be asked to use:
-                                       NGB_PUSHER=async    test: read the game's drawing commands on a second core
-                                                           (faster for the game; the game may then draw more shadows)
-                                       NGB_PUSHER=sync     the default; only needed to undo an old file
+                                       NGB_PUSHER=sync     back to the rc5 way: the game reads its own drawing commands
+                                                           on its own core (see "Async pusher" below)
+                                       NGB_PUSHER=async    the default since rc6; only needed to undo an old file
                                        NGB_PGRAPH_BC=0     troubleshooting: textures are decoded on the processor instead
                                                            of the graphics chip (slower, uses more memory); used to check
                                                            texture problems such as the cave-wall seam
                                        NGB_PGRAPH_PHASES=0 turns off some timing counters
+                                       NGB_PACE_PHASE_LOCK=1 test: lines the game's frames up with the screen's
+                                                           refresh (may remove judder at 60); compare with and without
                                        NGB_PGRAPH_GPU_VP=0 troubleshooting: the game's vertex programs run on the
                                                            processor again, as in rc5 (slower); used to check a
                                                            model or shadow that looks wrong
+                                       NGB_PGRAPH_CONTEXTS=2 troubleshooting: the renderer keeps two frames of
+                                                           work in flight instead of three, as in rc5 (a little less
+                                                           memory, a little more waiting)
                                      The boot log says which keys were applied (never the values).
+
+  Async pusher (rc6 default): the game's drawing commands are now read on a second core, so the game's own core
+  does not wait for them. The game may then draw more detail, such as real (shaped) shadows instead of round blobs.
+  If anything looks wrong with it (flicker, missing or odd shadows, freezes, the game feeling slower), put the line
+      NGB_PUSHER=sync
+  in /switch/ngb-switch/ngb-env.txt (how to make the file: above), play again, and send the diag
+  (logs/diag-NNN.txt). The game also switches back to sync by itself for the rest of a run if async hangs or makes
+  it slower; the diag's PUSHER line then shows fallbacks=1 and the reason.
 
 Step 6. Test it and report problems
 -----------------------------------
