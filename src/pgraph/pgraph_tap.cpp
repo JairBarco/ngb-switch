@@ -188,22 +188,30 @@ void PgraphTap::run() {
         idle = 0;
         std::size_t n = static_cast<std::size_t>(h - t < kBatch ? h - t : kBatch);
         bool flip = false;
+        // rc8: a batch that does not wrap is decoded in place, its slots released after decoding instead of copied out
+        // first (about 50,000 records per flip in a fight). Only with a ring of at least 4 batches, so the producer
+        // keeps nearly all of it. A wrapping batch is copied as before.
+        const std::size_t at = static_cast<std::size_t>(t & mask_);
+        const bool in_place = mask_ + 1 >= 4 * kBatch && at + n <= mask_ + 1;
+        const Rec* src = in_place ? &ring_[at] : buf.get();
         for (std::size_t i = 0; i < n; ++i) {
-            buf[i] = ring_[(t + i) & mask_];
-            if (buf[i].cls == 0x97 && buf[i].method == kFlipIncrementWrite) {
+            const Rec& r = ring_[(t + i) & mask_];
+            if (!in_place) buf[i] = r;
+            if (r.cls == 0x97 && r.method == kFlipIncrementWrite) {
                 n = i + 1;   // a flip ends its batch
                 flip = true;
                 break;
             }
         }
-        // Release the copied slots before decoding, except a flip: it must be fully processed (frame rendered)
-        // before the producer, which waits for it, resumes.
-        release_tail(t + n - (flip ? 1 : 0));
+        // A copied batch releases its slots before decoding, except a flip: it must be fully processed (frame
+        // rendered) before the producer, which waits for it, resumes.
+        if (!in_place) release_tail(t + n - (flip ? 1 : 0));
         const std::int64_t t0 = now_us(), c0 = thread_cpu_us();
         {
             ngb::prof::RenderScope phase(ngb::prof::kParse);
-            consumer_->batch(buf.get(), n);
+            consumer_->batch(src, n);
         }
+        if (in_place && !flip) release_tail(t + n);
         if (flip) {
             if (FlipProbe p = g_flip_probe.load(std::memory_order_acquire)) p();
         }
