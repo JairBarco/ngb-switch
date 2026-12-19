@@ -58,7 +58,14 @@ void Sampler::run() {
             src_ns_.fetch_add(static_cast<std::uint64_t>(steady_ns() - s0), std::memory_order_relaxed);
         }
         if (!pc) no_pc_.fetch_add(1, std::memory_order_relaxed);
-        p_.sample(now_ms(), pc, g_guest.load(std::memory_order_relaxed), g_render.load(std::memory_order_relaxed));
+        const std::uint8_t phase = g_render.load(std::memory_order_relaxed);
+        p_.sample(now_ms(), pc, g_guest.load(std::memory_order_relaxed), phase);
+        if (rsrc_ && phase != kRenderIdle && phase != kRenderWait) {
+            const std::int64_t s0 = steady_ns();
+            const std::uint32_t rpc = rsrc_();
+            src_ns_.fetch_add(static_cast<std::uint64_t>(steady_ns() - s0), std::memory_order_relaxed);
+            p_.render_sample(now_ms(), rpc);
+        }
         ticks_.fetch_add(1, std::memory_order_relaxed);
     }
 }

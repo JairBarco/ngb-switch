@@ -168,7 +168,7 @@ def parse(name, text):
             if rest.startswith("Start "):
                 r.ticks = []    # a new boot in the same boot-ui.log: the timeline follows the last one
         elif word in ("PROF_CFG", "PROF", "HOT", "WORST", "PROF_COST", "PROF_SRC", "PROF_END", "PROF_START", "PROF_KEY",
-                      "PROF_CLASS"):
+                      "PROF_CLASS", "HOTR"):
             parse_prof(r, word, rest)
         elif word == "GUEST_FPS":
             r.guest_fps = rest
@@ -198,10 +198,15 @@ def parse(name, text):
 
 def parse_prof(r, word, rest):
     if r.prof is None:
-        r.prof = {"cfg": {}, "scenes": {}, "order": [], "misc": {}, "classes": []}
+        r.prof = {"cfg": {}, "scenes": {}, "order": [], "misc": {}, "classes": [], "rhot": {}}
     pr = r.prof
     d = kv(rest)
-    if word == "PROF_CLASS":
+    if word == "HOTR":
+        try:
+            pr["rhot"].setdefault(d.get("s", "?"), []).append((int(d.get("id", "0"), 16), int(d.get("n", "0")), int(d.get("of", "0"))))
+        except ValueError:
+            pass
+    elif word == "PROF_CLASS":
         pr["classes"].append(d)
     elif word == "PROF_CFG":
         pr["cfg"] = d
@@ -362,6 +367,19 @@ def render_prof(r, p, syms, top):
                 w.get("frame"), w.get("guest_cpu"), w.get("render"), w.get("gpu_wait"), w.get("vblank"),
                 (" why " + w["why"]) if "why" in w else "") for w in sc["worst"][:4]))
     render_classes(pr, p)
+    render_rhot(pr, p, syms, 64 if cfg.get("key") == "pc64" else 0)
+
+
+def render_rhot(pr, p, syms, width):
+    """HOTR lines: where the render thread's busy time goes (run total, then per scene class)."""
+    rh = pr.get("rhot") or {}
+    order = (["T"] if "T" in rh else []) + [k for k in ("gameplay", "loading", "movie", "menu") if k in rh]
+    for sid in order:
+        rows = rh[sid]
+        of = rows[0][2] if rows else 0
+        p("  render thread top functions (%s, %d busy samples):" % ("run" if sid == "T" else sid, of))
+        for name, cnt in merge_hot([(a, n) for a, n, _ in rows], syms, width)[:30 if sid == "T" else 8]:
+            p("      %5.1f%% %6d  %s" % (100.0 * cnt / of if of else 0.0, cnt, name))
 
 
 def render_classes(pr, p):

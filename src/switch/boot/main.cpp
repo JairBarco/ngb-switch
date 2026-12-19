@@ -285,28 +285,33 @@ struct NxPcState {
     std::atomic<std::uint32_t> last_rc{0};
     std::atomic<bool> disabled{false};
 };
-NxPcState g_nx_pc;
+NxPcState g_nx_pc, g_nx_rpc;   // the guest thread; the render thread (rc8, HOTR lines)
+std::uint32_t nx_read_pc(Handle h, NxPcState& st) {
+    if (h == INVALID_HANDLE || st.disabled.load(std::memory_order_relaxed)) return 0;
+    ThreadContext ctx;
+    Result rc = svcSetThreadActivity(h, ThreadActivity_Paused);
+    if (R_SUCCEEDED(rc)) {
+        rc = svcGetThreadContext3(&ctx, h);
+        svcSetThreadActivity(h, ThreadActivity_Runnable);
+    }
+    if (R_FAILED(rc)) {
+        st.last_rc.store(rc, std::memory_order_relaxed);
+        st.bad.fetch_add(1, std::memory_order_relaxed);
+        if (st.fails.fetch_add(1, std::memory_order_relaxed) + 1 >= 20 && st.ok.load(std::memory_order_relaxed) == 0)
+            st.disabled.store(true, std::memory_order_relaxed);
+        return 0;
+    }
+    st.fails.store(0, std::memory_order_relaxed);
+    st.ok.fetch_add(1, std::memory_order_relaxed);
+    const std::uint64_t off = ctx.pc.x - platform::module_base();   // offset in the NRO's ELF
+    return off < 0xFFFFFFFFull ? static_cast<std::uint32_t>(off) : 0;
+}
 ngb::prof::PcSource nx_pc_source(Handle h) {
-    return [h]() -> std::uint32_t {
-        if (g_nx_pc.disabled.load(std::memory_order_relaxed)) return 0;
-        ThreadContext ctx;
-        Result rc = svcSetThreadActivity(h, ThreadActivity_Paused);
-        if (R_SUCCEEDED(rc)) {
-            rc = svcGetThreadContext3(&ctx, h);
-            svcSetThreadActivity(h, ThreadActivity_Runnable);
-        }
-        if (R_FAILED(rc)) {
-            g_nx_pc.last_rc.store(rc, std::memory_order_relaxed);
-            g_nx_pc.bad.fetch_add(1, std::memory_order_relaxed);
-            if (g_nx_pc.fails.fetch_add(1, std::memory_order_relaxed) + 1 >= 20 && g_nx_pc.ok.load(std::memory_order_relaxed) == 0)
-                g_nx_pc.disabled.store(true, std::memory_order_relaxed);
-            return 0;
-        }
-        g_nx_pc.fails.store(0, std::memory_order_relaxed);
-        g_nx_pc.ok.fetch_add(1, std::memory_order_relaxed);
-        const std::uint64_t off = ctx.pc.x - platform::module_base();   // offset in the NRO's ELF
-        return off < 0xFFFFFFFFull ? static_cast<std::uint32_t>(off) : 0;
-    };
+    return [h]() -> std::uint32_t { return nx_read_pc(h, g_nx_pc); };
+}
+// The render thread publishes its handle when it starts (GameFrames on_render_thread); 0 until then.
+ngb::prof::PcSource nx_render_pc_source() {
+    return []() -> std::uint32_t { return nx_read_pc(g_render_thread.load(std::memory_order_acquire), g_nx_rpc); };
 }
 // The display's vsync event (vi service, libnx services/vi.h): the presenter starts each frame right after a vsync so at
 // most one frame waits in the FIFO queue (ADR 0031, vsync lock). Unverified on a console: whether an application may
@@ -839,6 +844,7 @@ int main(int argc, char** argv) {
                 if (core >= 0) svcSetThreadCoreMask(CUR_THREAD_HANDLE, core, 1u << core);
                 svcSetThreadPriority(CUR_THREAD_HANDLE, platform::kProfilerThreadPriority);
             }));
+            sampler->set_render_source(nx_render_pc_source());
             const bool started = sampler->start();
             milestone("PROFILER", std::string(started ? "on" : "thread failed") + " hz=" + std::to_string(profiler->config().hz) +
                                       (has_file ? " (profile file)" : " (settings)"));
@@ -1924,9 +1930,10 @@ int main(int argc, char** argv) {
         profiler->finish(sampler->now_ms());
         prof_flush();
         diag_note(sampler->cost_line());
-        char pcs[160];
-        std::snprintf(pcs, sizeof pcs, "PROF_SRC pc_ok=%llu pc_failed=%llu last_rc=0x%x mode=%s", g_nx_pc.ok.load(), g_nx_pc.bad.load(),
-                      (unsigned)g_nx_pc.last_rc.load(), g_nx_pc.disabled.load() ? "zone-only" : "pc");
+        char pcs[240];
+        std::snprintf(pcs, sizeof pcs, "PROF_SRC pc_ok=%llu pc_failed=%llu last_rc=0x%x mode=%s render_ok=%llu render_failed=%llu render_rc=0x%x",
+                      g_nx_pc.ok.load(), g_nx_pc.bad.load(), (unsigned)g_nx_pc.last_rc.load(), g_nx_pc.disabled.load() ? "zone-only" : "pc",
+                      g_nx_rpc.ok.load(), g_nx_rpc.bad.load(), (unsigned)g_nx_rpc.last_rc.load());
         diag_note(pcs);
     }
     diag_block("exit");

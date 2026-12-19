@@ -39,6 +39,7 @@ PROF s=3 t=20 ms=10000 samples=4980 nopc=0 [label=x] cls=gameplay guest=lifted:3
 WORST s=3 r=1 frame=120.0 guest_cpu=.. pusher=.. render=.. gpu_wait=.. vblank=.. why=render
 HOT s=3 r=1 id=0x1a2b40 n=812
 PROF_CLASS cls=gameplay scenes=n gframes=n gframe=p50/p95/p99 over30=n over30_pct=x worst=ms why=phase s=n
+HOTR s=gameplay r=1 id=0x1a2b40 n=812 of=2400
 PROF_COST hz=500 ticks=.. missed=.. no_pc=.. src_us_avg=.. stopped_pct=..
 PROF_SRC pc_ok=.. pc_failed=.. last_rc=0x.. mode=pc|zone-only
 PROF_END scenes=.. dropped=.. lost=.. bytes=..
@@ -62,6 +63,13 @@ of the run one `PROF_CLASS` line per class sums every scene of the class, writte
 `over30` (for `movie` the cinematic drop counter) and the slowest frame with its cause and scene. `scripts/diag-summary`
 prints them with a one-line verdict naming the classes that miss 30 fps (more than 1 % of game frames over budget,
 loading excluded).
+
+**Render-thread pcs (rc8).** The sampler also pauses the render thread (the same SVCs, its handle published when it
+starts) on the ticks where the render phase slot says busy (not idle, not waiting on a fence), and counts its pc.
+`HOTR` lines give the top 5 per full scene, the top 8 per class after its `PROF_CLASS` line and the top 30 for the run;
+`of=` is the number of busy render samples. `PROF_SRC` adds `render_ok`, `render_failed` and `render_rc`. With the
+build's map, `scripts/diag-summary --symbols` names them: this is what says where the console's render thread spends
+its 25 ms per gameplay frame (rc6: parse 43 %, vertex 19 %, record 12 % of samples, no finer attribution).
 The lines are written to the diag file every 10 s and at exit.
 
 ## Reading it

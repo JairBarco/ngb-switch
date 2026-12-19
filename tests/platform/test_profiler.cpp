@@ -218,6 +218,27 @@ TEST(scene_classes_and_per_class_percentiles) {
     CHECK(o.find("why=render") != std::string::npos);
 }
 
+TEST(render_thread_pcs_per_scene_class_and_run) {
+    Config c;
+    c.scene_ms = 1000;
+    Profiler p(c);
+    for (std::uint64_t t = 0; t < 1000; t += 2) {
+        p.sample(t, 0x1000, kWaitFlip, kParse);
+        p.render_sample(t, t % 8 ? 0x8040 : 0x9000);   // 3/4 in one bucket
+        p.render_sample(t, 0);                         // no pc: not counted
+    }
+    for (std::uint64_t k = 0; k < 1000; k += 33) p.guest_flip(k, 33.3);
+    p.finish(1000);
+    const std::string o = p.take_output();
+    CHECK(o.find("HOTR s=1 r=1 id=0x8040 n=375 of=500") != std::string::npos);
+    CHECK(o.find("HOTR s=gameplay r=1 id=0x8040 n=375 of=500") != std::string::npos);
+    CHECK(o.find("HOTR s=T r=2 id=0x9000 n=125 of=500") != std::string::npos);
+    Profiler q;   // without render samples nothing is written
+    q.sample(0, 0x1000, kLifted, kRenderIdle);
+    q.finish(10);
+    CHECK(q.take_output().find("HOTR") == std::string::npos);
+}
+
 TEST(config_is_clamped_and_default_budget_is_64k) {
     Config c;
     CHECK(c.max_bytes == 65536 && c.top_n == 30 && c.scene_ms == 10000);

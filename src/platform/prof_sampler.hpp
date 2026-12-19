@@ -28,6 +28,9 @@ public:
     // on_thread_start runs first on the sampler thread (core and priority on the console).
     Sampler(Profiler& p, PcSource src, std::function<void()> on_thread_start = {});
     ~Sampler() { stop(); }
+    // Optional second source: the render thread's pc, asked only while the render phase slot is busy (rc8). Call
+    // before start().
+    void set_render_source(PcSource s) { rsrc_ = std::move(s); }
     bool start();
     void stop();
     SamplerStats stats() const;
@@ -37,7 +40,7 @@ public:
 private:
     void run();
     Profiler& p_;
-    PcSource src_;
+    PcSource src_, rsrc_;
     std::function<void()> on_start_;
     std::thread th_;
     std::atomic<bool> stop_{false}, running_{false};

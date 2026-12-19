@@ -25,6 +25,8 @@ PROF_COST hz=500 ticks=6000 missed=0 no_pc=20 src_us_avg=9.5 stopped_pct=0.48
 PROF_SRC pc_ok=5980 pc_failed=20 last_rc=0x0 mode=pc
 PROF_CLASS cls=gameplay scenes=1 gframes=300 gframe=33.3/50.0/66.0 over30=40 over30_pct=13.3 worst=120.0 why=guest_cpu s=1
 PROF_CLASS cls=menu scenes=1 gframes=120 gframe=16.8/16.8/17.0 over30=0 over30_pct=0.0 worst=17.0 why=vblank s=2
+HOTR s=gameplay r=1 id=0x1040 n=300 of=600
+HOTR s=T r=1 id=0x2000 n=450 of=900
 PROF_END scenes=2 dropped=0 lost=0 bytes=1200
 """
 
@@ -70,6 +72,9 @@ def main():
         check("per scene class" in r.stdout and "over 33.3 ms 40 (13.3%)" in r.stdout, "per-class game frames")
         check("30 fps verdict: misses in gameplay (13.3% of game frames, worst 120.0 ms, guest_cpu, scene 1)" in r.stdout,
               "30 fps verdict names the class and the cause")
+        check("render thread top functions (run, 900 busy samples)" in r.stdout and " 50.0%    450  0x2000" in r.stdout,
+              "render-thread hot functions (run)")
+        check("render thread top functions (gameplay, 600 busy samples)" in r.stdout, "render-thread hot functions (class)")
         r = run(["--symbols", nm, log])
         check("alpha" in r.stdout and "gamma" in r.stdout and "beta" in r.stdout, "names resolved (nm)")
         check("40.0%    400  alpha" in r.stdout, "scene 1 alpha share")

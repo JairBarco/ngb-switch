@@ -6,12 +6,13 @@
 #include <cmath>
 #include <cstdarg>
 #include <cstdio>
+#include <cstring>
 #include <initializer_list>
 
 namespace ngb::prof {
 
 namespace {
-constexpr std::size_t kReserve = 4096;   // kept for the run total and PROF_END
+constexpr std::size_t kReserve = 6144;   // kept for the run total, PROF_CLASS, HOTR and PROF_END
 constexpr unsigned kRunSlots = 14;       // 16384 keys for the whole run
 
 void put(std::string& o, const char* fmt, ...) __attribute__((format(printf, 2, 3)));
@@ -93,19 +94,19 @@ void MsHistogram::merge(const MsHistogram& o) {
 
 // ---- KeyCounts ----
 KeyCounts::KeyCounts(unsigned pow2) : key_(1u << pow2, 0), count_(1u << pow2, 0), mask_((1u << pow2) - 1) {}
-void KeyCounts::add(std::uint32_t key) {
+void KeyCounts::add(std::uint32_t key, std::uint32_t n) {
     std::uint32_t i = ((key * 2654435761u) >> 7) & mask_;
     for (unsigned probe = 0; probe <= mask_; ++probe, i = (i + 1) & mask_) {
-        if (key_[i] == key + 1) { ++count_[i]; return; }
+        if (key_[i] == key + 1) { count_[i] += n; return; }
         if (key_[i] == 0) {
             if (used_ * 10 >= (static_cast<std::size_t>(mask_) + 1) * 9) break;   // 90 % full at most
             key_[i] = key + 1;
-            count_[i] = 1;
+            count_[i] = n;
             ++used_;
             return;
         }
     }
-    ++lost_;
+    lost_ += n;
 }
 std::vector<std::pair<std::uint32_t, std::uint64_t>> KeyCounts::top(std::size_t n) const {
     std::vector<std::pair<std::uint32_t, std::uint64_t>> v;
@@ -138,6 +139,8 @@ void Profiler::Scene::reset(std::uint64_t t, std::string l) {
     hgframe.reset();
     nworst = 0;
     over30 = 0;
+    rpcs.reset();
+    rsamples = 0;
     pcs.reset();
     label = std::move(l);
 }
@@ -152,6 +155,7 @@ void Profiler::Scene::note_worst(const FrameTimes& f) {
 
 Profiler::Profiler(const Config& c) : cfg_(Config::clamped(c)) {
     run_.pcs = KeyCounts(kRunSlots);
+    run_.rpcs = KeyCounts(kRunSlots);
     char b[200];
     std::snprintf(b, sizeof b, "PROF_CFG v=1 hz=%u scene_ms=%u top=%u key=pc64 src=%s max_bytes=%zu\n", cfg_.hz, cfg_.scene_ms,
                   cfg_.top_n, cfg_.source, cfg_.max_bytes);
@@ -235,6 +239,13 @@ std::string Profiler::block(const char* sid, const Scene& s, std::uint64_t t_sta
         int r = 0;
         for (const auto& kv : s.pcs.top(n)) put(o, "HOT s=%s r=%d id=0x%x n=%llu\n", sid, ++r, kv.first, (unsigned long long)kv.second);
     }
+    if (level >= 2 && s.rsamples) {
+        int r = 0;
+        const std::size_t n = std::strcmp(sid, "T") == 0 ? 30 : 5;
+        for (const auto& kv : s.rpcs.top(n))
+            put(o, "HOTR s=%s r=%d id=0x%x n=%llu of=%llu\n", sid, ++r, kv.first, (unsigned long long)kv.second,
+                (unsigned long long)s.rsamples);
+    }
     return o;
 }
 
@@ -256,6 +267,8 @@ void Profiler::add_to_class(const Scene& s, std::uint64_t scene_no) {
     ++c.scenes;
     c.over30 += s.over30;
     c.hg.merge(s.hgframe);
+    c.rsamples += s.rsamples;
+    for (const auto& kv : s.rpcs.top(s.rpcs.distinct())) c.rpcs.add(kv.first, static_cast<std::uint32_t>(kv.second));
     if (s.nworst && s.worst[0].frame > c.worst.frame) {
         c.worst = s.worst[0];
         c.worst_scene = scene_no;
@@ -274,6 +287,10 @@ void Profiler::close_scene(std::uint64_t t_end, bool is_total) {
                 scene_class_name(k), (unsigned long long)c.scenes, (unsigned long long)g, c.hg.percentile(50), c.hg.percentile(95),
                 c.hg.percentile(99), (unsigned long long)c.over30, g ? 100.0 * static_cast<double>(c.over30) / static_cast<double>(g) : 0.0,
                 c.worst.frame, c.worst.frame > 0 ? frame_cause(c.worst) : "-", (unsigned long long)c.worst_scene);
+            int r = 0;
+            for (const auto& kv : c.rpcs.top(8))
+                put(o, "HOTR s=%s r=%d id=0x%x n=%llu of=%llu\n", scene_class_name(k), ++r, kv.first, (unsigned long long)kv.second,
+                    (unsigned long long)c.rsamples);
             push(o);
         }
         return;
@@ -311,6 +328,19 @@ void Profiler::sample(std::uint64_t t, std::uint32_t pc, std::uint8_t g, std::ui
         ++s->render[r];
         if (pc) s->pcs.add(key);
         else ++s->nopc;
+    }
+}
+
+void Profiler::render_sample(std::uint64_t t, std::uint32_t pc) {
+    std::lock_guard<std::mutex> lk(mu_);
+    if (finished_) return;
+    roll(t);
+    if (!pc) return;
+    const std::uint32_t key = key_of(pc);
+    Scene* both[2] = {&cur_, &run_};
+    for (Scene* s : both) {
+        ++s->rsamples;
+        s->rpcs.add(key);
     }
 }
 

@@ -21,6 +21,8 @@
 //   PROF_CLASS cls=<class> scenes=<n> gframes=<n> gframe=<p50>/<p95>/<p99> over30=<n> over30_pct=<x> worst=<ms> why=<phase> s=<n>
 //        (at the end of the run, one per class seen: game-frame percentiles over every scene of the class, game frames
 //        over kBudget30Ms; for movie scenes over30 is the cinematic drop counter)
+//   HOTR s=<n|T|cls> r=<rank> id=0x<offset> n=<samples> [of=<busy render samples>]   (render thread, busy phases only:
+//        top 5 per full scene, top 8 per class after its PROF_CLASS line, top 30 for the run)
 //   PROF_END scenes=<written> dropped=<n> lost=<n> bytes=<n>
 // "T" is the whole run. id is the start offset of the function when a symbol table is set (key=fn), else the offset
 // rounded down to 64 bytes (key=pc64: .text offset >> 6; the summary script merges those into functions with the map).
@@ -83,7 +85,7 @@ private:
 class KeyCounts {
 public:
     explicit KeyCounts(unsigned slots_pow2);
-    void add(std::uint32_t key);
+    void add(std::uint32_t key, std::uint32_t n = 1);
     std::uint64_t lost() const { return lost_; }
     std::size_t distinct() const { return used_; }
     // The n largest counts, descending; ties by lower key.
@@ -107,6 +109,9 @@ public:
     void set_symbols(std::vector<std::uint32_t> sorted_starts, std::uint32_t end);
 
     void sample(std::uint64_t t_ms, std::uint32_t pc_offset, std::uint8_t guest, std::uint8_t render);
+    // One render-thread sample (rc8): its pc as an offset in the executable (0 = unknown), taken only while the render
+    // thread is in a busy phase. Counted per scene, per scene class and for the run (HOTR lines).
+    void render_sample(std::uint64_t t_ms, std::uint32_t pc_offset);
     void frame(std::uint64_t t_ms, const FrameTimes& f);
     void guest_flip(std::uint64_t t_ms, double interval_ms);   // one guest flip (a game frame): ms since the previous one
     void marker(std::uint64_t t_ms, std::string_view label);   // closes the open scene; the next one carries the label
@@ -127,6 +132,8 @@ private:
         std::uint64_t over30 = 0;   // game frames (guest flips) longer than kBudget30Ms
         void note_worst(const FrameTimes& f);
         KeyCounts pcs{12};
+        KeyCounts rpcs{10};          // render-thread pcs (busy phases only)
+        std::uint64_t rsamples = 0;
         std::string label;
         bool empty() const { return samples == 0 && frames == 0; }
         void reset(std::uint64_t t, std::string l);
@@ -143,6 +150,8 @@ private:
         MsHistogram hg;
         FrameTimes worst;
         std::uint64_t worst_scene = 0;
+        std::uint64_t rsamples = 0;
+        KeyCounts rpcs{12};
     };
     ClassAgg cls_[kSceneClasses];
 
