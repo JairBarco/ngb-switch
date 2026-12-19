@@ -124,6 +124,13 @@ public:
         std::uint64_t uber_built = 0, skipped_draws = 0, sync_compiles = 0, saves = 0;
         double compile_ms = 0, compile_max_ms = 0, sync_ms = 0, sync_max_ms = 0;   // worker compile time; render-thread compile time
         double prewarm_ms = 0;
+        std::uint64_t draw_waits = 0;      // draws that waited for their uber twin (NGB_PGRAPH_DRAW_WAIT)
+        double draw_wait_ms = 0, draw_wait_max_ms = 0;
+        std::uint64_t prewarm_left = 0;    // recipes not handed to the compile worker yet
+        // The SD-card cache across launches: blob bytes loaded at open (0 = cold or driver mismatch), creation-feedback
+        // hits/misses, recipes.bin status at open (missing / ok / corrupt ...).
+        std::uint64_t cache_loaded = 0, cache_hits = 0, cache_misses = 0;
+        const char* recipes_status = "none";
     };
     PipeCounters pipe_counters() const;
     std::string summary() const;      // one line of counters for the milestone log (no guest data)

@@ -124,6 +124,31 @@ void build_boot_view(DrawList& dl, Extent e, const BootInfo& info, BootView v) {
     }
 }
 
+std::string shader_progress_text(std::uint64_t left) {
+    return "Preparing shaders... " + std::to_string(left);
+}
+
+bool ShaderProgress::update(std::uint64_t left, std::uint64_t now_ms) {
+    if (left > 0) {
+        shown_ = left;
+        last_busy_ms_ = now_ms;
+        visible_ = true;
+    } else if (visible_ && now_ms - last_busy_ms_ >= kShaderProgressHoldMs) {
+        visible_ = false;
+        shown_ = 0;
+    }
+    return visible_;
+}
+
+void build_shader_progress(DrawList& dl, Extent e, std::uint64_t left) {
+    const int sm = std::max(1, hello_text_scale(e) - 1);
+    const std::string t = shader_progress_text(left);
+    const int w = overlay::text_width(t, sm), h = overlay::text_height(sm);
+    const int x = e.w - w - 8 * sm, y = e.h - h - 8 * sm;
+    dl.rect(x - 3 * sm, y - 2 * sm, w + 6 * sm, h + 4 * sm, Color{0, 0, 0, 160});
+    dl.text(x, y, sm, Color{150, 160, 180, 255}, t);
+}
+
 void build_boot(DrawList& dl, Extent e, const BootInfo& info) {
     dl.rect(0, 0, e.w, e.h, kBootPanel);
     const int s = hello_text_scale(e);   // 2 at 720p, 3 at 1080p

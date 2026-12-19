@@ -64,6 +64,11 @@ struct PipelineCounters {
     // pipelines built ON the render thread (what blocks a frame; the goal is 0), saves of the cache files.
     uint64_t uber_built = 0, skipped_draws = 0, sync_compiles = 0, saves = 0;
     double compile_ms = 0, compile_max_ms = 0, sync_ms = 0, sync_max_ms = 0;
+    // rc7: draws that waited for their uber twin instead of being skipped (NGB_PGRAPH_DRAW_WAIT), recipes still to prewarm.
+    uint64_t draw_waits = 0, prewarm_left = 0;
+    uint64_t cache_loaded = 0, cache_hits = 0, cache_misses = 0;   // blob bytes loaded at open; creation feedback
+    const char* recipes_status = "none";
+    double draw_wait_ms = 0, draw_wait_max_ms = 0;
 };
 std::string format_pipeline_counters(const PipelineCounters& c);
 

@@ -112,6 +112,17 @@ public:
     // it, so no pipeline is ever created on the render thread. Off (tests): the first draw compiles synchronously.
     void set_async_uber(bool on) { async_uber_ = on; }
     bool async_uber() const { return async_uber_; }
+    // rc7: what a draw does when its uber twin is still compiling (async uber only). Skip drops it for a frame or two
+    // (rc6 behaviour: white "Now Loading" flashes, missing assets); Critical waits for the twin when the draw is a 2D
+    // one (depth test off: clears are separate, but full-screen quads, fades, loading screens and HUD are 2D draws);
+    // All waits for every draw. The worker builds uber twins before any specialised pipeline, so a wait is at most the
+    // build in flight plus the twin. A wait gives up after kDrawWaitCapMs (then the draw is skipped and counted).
+    // NGB_PGRAPH_DRAW_WAIT=skip|critical|all (read at open; host and console ngb-env.txt) overrides kDefaultDrawWait.
+    enum class DrawWait { Skip, Critical, All };
+    static constexpr DrawWait kDefaultDrawWait = DrawWait::Skip;   // image-changing: the supervisor flips the default
+    static constexpr double kDrawWaitCapMs = 4000.0;
+    void set_draw_wait(DrawWait w) { draw_wait_ = w; }
+    DrawWait draw_wait() const { return draw_wait_; }
     SpecPipelines spec_pipelines() const { return spec_mode_; }
     // Waits until the worker has built every requested pipeline and makes them available (tests, prewarm).
     void wait_pipelines();
@@ -155,6 +166,9 @@ public:
         std::uint64_t uber_built = 0;          // uber pipelines built on the worker
         double uber_compile_ms = 0;            // worker time for them
         std::uint64_t skipped_draws = 0;       // draws dropped because their uber pipeline was still compiling
+        std::uint64_t draw_waits = 0;          // draws that waited for their uber twin instead (DrawWait)
+        double draw_wait_ms = 0, draw_wait_max_ms = 0;
+        std::uint64_t prewarm_left = 0;        // recipes not handed to the worker yet (published per frame)
         std::uint64_t sync_compiles = 0;       // pipelines built ON the render thread (tests, Off/Sync modes, failed twins)
         double sync_compile_ms = 0, sync_compile_max_ms = 0;
         std::uint64_t saves = 0;               // cache writes completed (periodic and at close)
@@ -335,6 +349,8 @@ private:
     };
     SpecPipelines spec_mode_ = SpecPipelines::Async;
     bool async_uber_ = false;
+    DrawWait draw_wait_ = kDefaultDrawWait;
+    bool wait_uber(const PipeKey& uber_key);   // blocks until the twin is built (or failed, or the cap); true if built
     std::vector<gfx::SpecConstants> spec_tab_;   // id - 1 -> constants
     std::unordered_map<gfx::SpecConstants, std::uint32_t, SpecHash> spec_ids_;
     std::vector<std::uint32_t> spec_words_;      // uber words the cached id was computed from
@@ -345,8 +361,9 @@ private:
     std::thread worker_;
     std::mutex wmu_;
     std::condition_variable wcv_, widle_;
-    std::deque<SpecReq> wq_;      // on-demand requests: always built first
-    std::deque<SpecReq> wq_pre_;  // prewarm requests: built only while wq_ is empty
+    std::deque<SpecReq> wq_uber_; // on-demand uber twins: a draw is drawn (or skipped) until one exists; built first
+    std::deque<SpecReq> wq_;      // on-demand specialised requests: built after the twins
+    std::deque<SpecReq> wq_pre_;  // prewarm requests: built only while both queues above are empty
     std::vector<SpecDone> wdone_;
     std::atomic<bool> wdone_any_{false};
     bool wstop_ = false;

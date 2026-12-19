@@ -345,6 +345,29 @@ int main() {
         }
         if (!aok) ++failed;
     }
+    // rc7 DrawWait: with All no draw is skipped on a cold start and the FIRST frame already matches the golden; with
+    // Critical only 3D draws (depth test on) may be skipped. The twins build before the specialised pipelines.
+    for (auto mode : {ngb::pgraph::VkNvRenderer::DrawWait::All, ngb::pgraph::VkNvRenderer::DrawWait::Critical}) {
+        ngb::pgraph::VkNvRenderer dw;
+        bool wok = dw.open(gipa);
+        if (wok) {
+            dw.set_async_uber(true);
+            dw.set_draw_wait(mode);
+            const bool all = mode == ngb::pgraph::VkNvRenderer::DrawWait::All;
+            for (ngbt_nv::Stream s0 : {ngbt_nv::scene_ff_light(), ngbt_nv::scene_depth_stencil()}) {
+                Image i0, g;
+                wok = wok && ngbt_nv::run(s0, dw, &i0);
+                const auto st = dw.pipeline_stats();
+                if (all) wok = wok && st.skipped_draws == 0 && read_scene_golden(s0.name, &g) &&
+                               compare_images(i0, g, nullptr, 2).over_tolerance == 0;
+                wok = wok && st.sync_compiles == 0 && (!all || st.draw_waits > 0);
+                std::printf("  draw wait %s %s (skipped %llu, waits %llu, wait max %.1f ms): %s\n", all ? "all" : "critical",
+                            s0.name.c_str(), (unsigned long long)st.skipped_draws, (unsigned long long)st.draw_waits,
+                            st.draw_wait_max_ms, wok ? "ok" : "FAIL");
+            }
+        }
+        if (!wok) ++failed;
+    }
     vk.set_spec_pipelines(ngb::pgraph::SpecPipelines::Async);
     // Readback-free present (slice 2d): snapshots of the presented surface, read back only here to check them.
     for (ngbt_nv::Stream s : {ngbt_nv::scene_depth_stencil(), ngbt_nv::scene_mip_yuv()}) {

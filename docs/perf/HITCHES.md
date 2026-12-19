@@ -27,6 +27,34 @@ Those builds were not in the `PIPELINES` counters (only worker builds were), so 
   loses at most 15 s of recipes. `cache_saves` counts writes.
 - Recipes are game-derived runtime files (ADR 0028 amendment 3): written under the SD cache root, never in the repo.
 
+### 2.1 rc7: skipped draws and the white "Now Loading" flashes
+
+rc6 console (fresh install, 835 s): 377 specialised + 201 uber pipelines built on demand, compile 115.7 s on the A57
+(~200 ms a pipeline, max 2.7 s), **253,779 skipped draws** (160,451 of them in the t=360 s block with 121 on-demand
+compiles). The worker queue was FIFO over uber twins and specialised builds, so a new state's twin waited behind every
+specialised build already queued (up to ~121 x 300 ms): its draws were skipped for seconds, which is the white flash and
+the missing assets of the loading scenes.
+
+- Twins first (default, frames identical): on-demand uber twins have their own queue, served before specialised builds
+  and prewarm. A twin now waits for at most the build in flight.
+- `NGB_PGRAPH_DRAW_WAIT=skip|critical|all` (ngb-env.txt or host env; default `skip`, image-changing, the supervisor
+  flips it): `critical` makes a 2D draw (depth test off: full-screen quads, fades, loading screens, HUD) wait for its
+  twin instead of vanishing; `all` makes every draw wait. A twin still in the prewarm queue moves to the front. A wait
+  gives up after 4 s (`kDrawWaitCapMs`), then the draw is skipped and counted. Clears never go through pipelines.
+  Counters: `PIPELINES ... draw_waits= draw_wait_ms= draw_wait_max_ms=`.
+- Prewarm builds every recorded recipe: the 120 s wall-clock cap is gone (`PrewarmLimits::max_total_ms` 0 = none);
+  `prewarm_left=` counts what is not released yet.
+- "Preparing shaders... N" (bottom-right, dim) while N pipelines are queued or recipes wait for the prewarm, held 1 s
+  after the queue empties; `NGB_SHADER_PROGRESS=0` hides it.
+
+Why a console compile costs ~200-300 ms: every combiner pipeline compiles the uber fragment shader (the UBO interpreter
+of all 8 general combiner stages + final combiner + 4 texture stages); the specialised one is the same shader with 138
+specialisation constants (`kSpecConstants` = 3 + 8 x 16 + 7) that the driver must fold and dead-code-eliminate on the
+A57, and every state also has its uber twin (fixed-function key: blend, depth/stencil incl. stencil ref and masks,
+zeta format, samples, vertex variant). A first launch cannot be prewarmed (recipes are game-derived and never shipped,
+RECOMP-4); from the second launch the recipes and the VkPipelineCache blob on the SD card are reused (epoch = our
+SPIR-V + recipe format + driver vendor/device/version/pipelineCacheUUID).
+
 ## 3. Diagnostics
 
 `PIPELINES ... uber_built= compile_ms= compile_max_ms= skipped_draws= sync_compiles= sync_ms= sync_max_ms= cache_saves=`;

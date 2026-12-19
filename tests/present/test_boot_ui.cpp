@@ -132,3 +132,22 @@ TEST(restart_notice_shows_over_a_black_screen_and_over_a_hidden_one) {
     CHECK(dl.string_of(dl.cmds[1], &tmp) == b.banner);
     CHECK(dl.cmds[1].y > e.h / 3 && dl.cmds[1].y < e.h * 2 / 3);
 }
+
+TEST(shader_progress_line_holds_then_hides) {
+    ShaderProgress p;
+    CHECK(!p.update(0, 0));                 // nothing compiling: no line
+    CHECK(p.update(42, 100));
+    CHECK(p.shown_left() == 42);
+    CHECK(p.update(0, 100 + kShaderProgressHoldMs - 1));   // held: a lone compile does not flicker it
+    CHECK(p.shown_left() == 42);
+    CHECK(!p.update(0, 100 + kShaderProgressHoldMs));
+    CHECK(p.update(3, 5000) && p.shown_left() == 3);
+    CHECK(shader_progress_text(7) == "Preparing shaders... 7");
+    const Extent e{1280, 720};
+    DrawList dl;
+    build_shader_progress(dl, e, 7);
+    CHECK(dl.cmds.size() == 2);
+    std::string tmp;
+    CHECK(dl.string_of(dl.cmds[1], &tmp) == "Preparing shaders... 7");
+    CHECK(dl.cmds[1].x > e.w / 2 && dl.cmds[1].y > e.h / 2);   // bottom-right corner
+}
