@@ -238,7 +238,7 @@ def frame_cost(csv_path, lo_ms, hi_ms, scale):
             next(f, None)
             for line in f:
                 p = line.strip().split(",")
-                if len(p) != 3:
+                if len(p) < 3:  # the harness appends wall_ns, gs_frames, ... after the first three columns
                     continue
                 g_ms, g, pr = int(p[0]), int(p[1]), int(p[2])
                 if lo_ms <= g_ms <= hi_ms:

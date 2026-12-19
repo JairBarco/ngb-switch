@@ -66,6 +66,11 @@ class T(unittest.TestCase):
             self.assertAlmostEqual(c["p50"], 15.0, places=3)   # (1.0 + 0.5) ms x 10
             self.assertAlmostEqual(c["max"], 90.0, places=3)
             self.assertGreaterEqual(c["spikes"], 1)
+            # the harness now writes eight columns (wall_ns, gs_frames, gs_ticks, flips, vblanks after the first three)
+            rows = ["guest_ms,guest_cpu_ns,process_cpu_ns,wall_ns,gs_frames,gs_ticks,flips,vblanks"] + [
+                "%d,1000000,1500000,1,0,0,%d,%d" % (i * 17, i, i) for i in range(1, 200)]
+            open(p, "w").write("\n".join(rows))
+            self.assertAlmostEqual(st.frame_cost(p, 0, 10 ** 6, 10.0)["p50"], 15.0, places=3)
         r = st.parse_report("stage=stopped end=time-limit first_unimplemented=- guest_ms=5000\n"
                             "pgraph: frames=3 non_empty=2/3 texture_failures=0 flip_timeouts=1\n"
                             "mem: total_mib=1.0 total_peak_mib=812.5 heap=1/2\nmem_host: footprint_peak_mib=3000.0\n")
