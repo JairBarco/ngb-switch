@@ -10,7 +10,8 @@ prints one row per scene:
   class      menu / movie / loading / gameplay-light / gameplay-heavy (heuristic, from the counters; see classify())
   gframe     the game's measured frame interval p50/p95 (ms between guest flips)
   guest      guest-thread CPU per game frame (thread ticks), ms
-  render     render-thread CPU per game frame (non-idle, non-wait zone samples), ms
+  render     render-thread CPU per game frame (non-idle, non-wait zone samples: parse, state, vertex, texture,
+             record, submit), ms
   gpu        GPU ms per flip of the enclosing 60 s block (timestamp queries)
   model      max(guest, render, gpu) per game frame, the pipelined critical path, rounded up to the 60 Hz grid
   miss       model - 33.3 ms when over the 30 fps budget
@@ -25,7 +26,7 @@ import sys
 VSYNC = 1000.0 / 60.0
 BUDGET = 1000.0 / 30.0
 WAIT_ZONES = ("flip", "vblank", "object", "ring", "sched")
-RENDER_BUSY = ("parse", "vertex", "texture", "record", "submit")
+RENDER_BUSY = ("parse", "state", "vertex", "texture", "record", "submit")   # "state": split from vertex in #240
 
 
 def kv(line):
