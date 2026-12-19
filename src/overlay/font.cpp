@@ -158,6 +158,14 @@ bool glyph_rows(std::uint32_t cp, std::uint8_t rows[kGlyphH]) {
         missing(rows);
         return false;
     }
+    if (cp == 0x2014) {  // em dash: a full-width bar, so neighbouring cells join
+        rows[8] = rows[9] = 0xFF;
+        return true;
+    }
+    if (cp == 0x2026) {  // ellipsis: three dots on the baseline
+        rows[12] = rows[13] = 0x92;
+        return true;
+    }
     for (const Composed& c : kComposed) {
         if (c.cp != cp) continue;
         const Def* d = find_def(c.base);

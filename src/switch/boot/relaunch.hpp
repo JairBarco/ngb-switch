@@ -5,6 +5,7 @@
 // it again (libnx envSetNextLoad) and exits. The count travels in argv and stops at kMaxRelaunch, as the host harness
 // (tools/host-boot) does. Pure functions, no libnx: tests/boot/test_relaunch.cpp checks them on the host.
 #pragma once
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <string>
@@ -48,6 +49,36 @@ inline RelaunchAction relaunch_action(bool restart_requested, bool can_relaunch)
     if (!restart_requested) return RelaunchAction::None;
     return can_relaunch ? RelaunchAction::Relaunch : RelaunchAction::ExitWithMessage;
 }
+
+// The restart notice and the pending marker. Before chaining, the process shows kRelaunchMessage for kRelaunchShowMs (on the
+// black boot screen too) and writes kRelaunchMarkerName in the app folder. The next process removes the marker when it was
+// started with the relaunch argument (the chain worked). When it starts WITHOUT the argument and the marker is there, the
+// loader dropped the chain (a launcher that ignores next-load, a manual start): RELAUNCH_CHAIN_FAILED, show the existing
+// setup-finished message and exit; the marker is removed then, so starting the game again boots normally.
+// The message is UTF-8: an em dash and an ellipsis (the overlay font has both).
+constexpr const char kRelaunchMessage[] = "First-time setup complete \xE2\x80\x94 restarting\xE2\x80\xA6";
+constexpr unsigned kRelaunchShowMs = 3000;
+constexpr const char kRelaunchMarkerName[] = "relaunch-pending";
+enum class StartCheck { Normal, ChainOk, ChainFailed };
+inline StartCheck start_check(int relaunch_count, bool marker_exists) {
+    if (!marker_exists) return StartCheck::Normal;
+    return relaunch_count > 0 ? StartCheck::ChainOk : StartCheck::ChainFailed;
+}
+inline std::string relaunch_marker_path(const std::string& app_dir) { return app_dir + "/" + kRelaunchMarkerName; }
+inline bool relaunch_marker_exists(const std::string& path) {
+    std::FILE* f = std::fopen(path.c_str(), "rb");
+    if (!f) return false;
+    std::fclose(f);
+    return true;
+}
+// The marker holds the count the chained start must carry; false when it cannot be written (the restart still happens).
+inline bool write_relaunch_marker(const std::string& path, int next_count) {
+    std::FILE* f = std::fopen(path.c_str(), "wb");
+    if (!f) return false;
+    const bool ok = std::fprintf(f, "count=%d\n", next_count) > 0;
+    return std::fclose(f) == 0 && ok;
+}
+inline void remove_relaunch_marker(const std::string& path) { std::remove(path.c_str()); }
 
 // Whether the GPU-load meter (ioctl on /dev/nvhost-ctrl-gpu) stays off. Emulators without that ioctl end the whole process
 // on it, so a failed first read cannot be probed. Off when the flag file `no-gpu-load` exists, or when the reported HOS

@@ -37,6 +37,7 @@ struct BootInfo {
     std::uint64_t stall_ms = 0;         // since the last progress
     std::string last_lines[3];          // the last boot-ui.log lines, drawn small and dim only while stalled
     bool stalled = false;               // the progress source says so; 10 s without progress counts too
+    std::string banner;                 // BootView::Notice: one centred line (the first-boot restart notice)
 };
 
 // rc4: the boot is a plain black screen (like other ports); the full screen paints its own dark panel over it.
@@ -62,7 +63,8 @@ constexpr const char* kSplashTitle = "Ninja Gaiden Black (ngb-switch)";
 void build_boot(DrawList& dl, Extent e, const BootInfo& info);   // the full screen (steps, bar, elapsed, stall lines)
 
 // What the boot shows (rc4). Black by default; Line and Full appear only on a trigger; Hidden once the game has a frame.
-enum class BootView : std::uint8_t { Black, Line, Full, Hidden };
+// Notice: one centred line on black, shown on request even where the screen would be black or hidden (restart notice).
+enum class BootView : std::uint8_t { Black, Line, Full, Hidden, Notice };
 constexpr std::uint64_t kBootTextAfterMs = 8000;   // settings general.boot_text_after_s default
 
 struct BootUiInput {
@@ -72,6 +74,7 @@ struct BootUiInput {
     bool y_held = false;            // the raw pad, polled every loop pass, also on the black screen
     bool have_game_frame = false;
     bool notice = false;            // a warning the user must see (for example not enough memory): Full
+    bool banner = false;            // show BootInfo::banner (Notice view), over every other state
 };
 
 // The view state machine. Triggers: elapsed >= text_after_ms with no game frame -> Line; stalled, a failed start, Y held
