@@ -1,0 +1,43 @@
+Ninja Gaiden Black for Switch, version @VERSION@, one-file install (NSP)
+=========================================================================
+
+File      @NSP_NAME@
+Size      @NSP_BYTES@ bytes
+sha256    @NSP_SHA@
+Title ID  0x@TITLE_ID@
+
+This file was built on YOUR computer from YOUR OWN disc and contains the game's files. Keep it to yourself: do not
+share, upload or post it. This is not legal advice.
+
+Needs
+-----
+  - A console with custom firmware (Atmosphere) and signature patches (sigpatches).
+  - The SD card MUST be exFAT. The file is over 4 GiB; a FAT32 card cannot hold it.
+  - Stay offline or use emuMMC: an installed unsigned title can be flagged online. Your console, your risk.
+
+Install
+-------
+  1. Copy @NSP_NAME@ to the SD card.
+  2. DBI > Browse SD card > select the file > Install to SD card.
+  3. Launch from the HOME menu tile (Ninja Gaiden Black).
+     First launch only: the screen may say "First-time setup finished: start Ninja Gaiden Black again" and close.
+     That is normal: start it a second time from HOME (two launches on the first run). Later launches go straight in.
+
+Where things live
+-----------------
+  - The game files are inside the NSP. The game/ folder is NOT needed on the SD card.
+  - Saves, settings, logs and ngb-env.txt stay in sdmc:/switch/ngb-switch. A folder from an earlier build can stay
+    as it is.
+
+If something goes wrong, send back
+----------------------------------
+  - sdmc:/switch/ngb-switch/boot-ui.log
+  - the newest file in sdmc:/switch/ngb-switch/logs/ (diag-NNN.txt)
+  - the DBI error text, if the install fails
+  - this file's sha256 (above)
+  Never send saves/, game/ or the .nsp itself.
+
+Fallback
+--------
+  The folder package (switch-sd/ or the zip, see its INSTALL.txt) in the same sdmc:/switch/ngb-switch folder, started
+  from the homebrew menu opened through a game (hold R). Both can stay installed; they share saves and settings.
