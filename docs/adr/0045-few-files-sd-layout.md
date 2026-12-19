@@ -1,6 +1,6 @@
 # ADR 0045: Few-files SD layout (one game.pack instead of 217 game files)
 
-- Status: Proposed (2026-12-19). Design only; no code, no package, nothing published.
+- Status: Accepted (2026-12-19, supervisor confirmed option (a) for rc8). Implementation follows in a separate PR.
 - Date: 2026-12-19 (revised the same day: the founder's SD is 512 GB exFAT, so the design is ONE `game.pack`)
 - Deciders: orchestrator for the founder (low-priority rc8 design track)
 - Related: ADR 0020 (installed size), ADR 0034 (zpack v2, per-block CRC-32), DECISIONS_LOG PKG-5/PKG-7 (the dormant NGBA
