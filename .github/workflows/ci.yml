@@ -18,6 +18,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Self-test the game-data guard on synthetic fixtures
         run: scripts/check-no-game-data.sh --self-test
+      - name: Self-test clean-local.sh and ensure-inputs.sh on a fake tree
+        run: |
+          scripts/tests/test_clean_local.sh
+          scripts/tests/test_ensure_inputs.sh
   tools-tests:
     name: tools-tests (py${{ matrix.python }})
     # ubuntu-latest (26.04) has no prebuilt Python 3.9; pin an LTS image that does.
