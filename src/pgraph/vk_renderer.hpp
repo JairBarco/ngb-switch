@@ -189,6 +189,11 @@ public:
     bool gpu_vp() const override { return gpu_vp_ && ok_; }
     void set_gpu_vp(bool on) { gpu_vp_ = on; }
     void draw_vp(const gfx::NvSurface& s, const gfx::NvDrawState& st, const gfx::NvVpDraw& d) override;
+    // GPU draws take Kelvin's index description (NvIndexGen) and write the triangle list straight into the index ring;
+    // sequential triangle lists (inline arrays, consecutive DRAW_ARRAYS ranges) draw without indices.
+    // NGB_PGRAPH_INDEX_GEN=0 (read at open): Kelvin builds the list and it is copied in, as before.
+    bool index_gen() const override { return index_gen_; }
+    void set_index_gen(bool on) { index_gen_ = on; }
     // Internal resolution and anisotropic filtering (F2). A scale change re-creates each render target at its next use
     // (its contents are lost: the title's next clear repaints it); an anisotropy change only selects other samplers.
     void set_quality(const gfx::NvQuality& q) override;
@@ -574,6 +579,7 @@ private:
     // (before #186 grew info to 32 for the per-stage LOD bias) the copy ran 16 bytes into the bound_* flags below.
     static constexpr int kInfoFloats = 32;
     float bound_info_[kInfoFloats] = {};
+    bool index_gen_ = true;
     bool bound_info_ok_ = false, bound_vp_ = false, bound_sc_ok_ = false, bound_vtx_ = false, bound_idx_ = false, bound_bc_ok_ = false;
     std::uint32_t bound_bc_ = 0;   // NV097_SET_BLEND_COLOR (ARGB) last set as the blend constants
     VkRect2D bound_sc_{};

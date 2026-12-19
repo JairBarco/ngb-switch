@@ -88,6 +88,23 @@ TEST(tri_list_matches_reference_for_every_primitive) {
             }
 }
 
+TEST(tri_list_fused_rebase_matches_rebase_then_list) {
+    std::mt19937 rng(11);
+    for (unsigned prim = 1; prim <= 12; ++prim)
+        for (std::size_t n = 0; n <= 300; ++n)
+            for (std::size_t skew = 0; skew < 4; ++skew) {   // misaligned element arrays (the NEON rebase)
+                std::vector<std::uint32_t> g = random_words(rng, n + skew, prim & 1 ? 1 : 0);
+                const std::uint32_t base = prim & 1 ? 1000u : static_cast<std::uint32_t>(rng());
+                std::vector<std::uint32_t> map(n);
+                vtx::rebase_ref(g.data() + skew, n, base, map.data());
+                std::vector<std::uint32_t> ref(3 * n + 16, 0xA5A5A5A5u), out(3 * n + 16, 0xA5A5A5A5u);
+                const std::size_t wr = vtx::tri_list_ref(prim, n, map.data(), ref.data());
+                const std::size_t wo = vtx::tri_list(prim, n, g.data() + skew, base, out.data());
+                CHECK_EQ(wr, wo);
+                CHECK(ref == out);
+            }
+}
+
 TEST(tri_list_strip_winding) {
     std::uint32_t out[12];
     CHECK_EQ(vtx::tri_list(vtx::kTriStrip, 5, nullptr, out), std::size_t(9));

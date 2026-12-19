@@ -5,6 +5,7 @@
 
 #include "../gfx/combiner_glsl.hpp"
 #include "../gfx/pipeline_cache.hpp"
+#include "../gfx/vtx_index.hpp"
 
 #include "pgraph_frag_spv.h"  // generated at build time from our shaders (src/pgraph/Makefile); never committed
 #include "pgraph_vert_spv.h"
@@ -388,6 +389,7 @@ bool VkNvRenderer::init_common() {
     // (host harness and console ngb-env.txt); unset keeps kDefaultGpuVp.
     if (const char* e = std::getenv("NGB_PGRAPH_GPU_VP")) gpu_vp_ = e[0] != '0';
     if (env_off("NGB_PGRAPH_CLEAR_FULL")) clear_full_ = false;   // rc8 A/B: whole-surface clears as quads again
+    if (const char* e = std::getenv("NGB_PGRAPH_INDEX_GEN")) index_gen_ = e[0] != '0';
     // rc7: NGB_PGRAPH_DRAW_WAIT=skip|critical|all (DrawWait); unset or anything else keeps kDefaultDrawWait.
     if (const char* e = std::getenv("NGB_PGRAPH_DRAW_WAIT")) {
         const std::string v(e);
@@ -2235,11 +2237,11 @@ void VkNvRenderer::draw_indexed(const NvSurface& s, const NvDrawState& st, const
 }
 
 void VkNvRenderer::draw_ff(const NvSurface& s, const NvDrawState& st, const gfx::NvFfDraw& d) {
-    if (d.idx) draw_internal(s, st, no_verts_, d.idx, &d);
+    if (d.idx || d.gen.count) draw_internal(s, st, no_verts_, d.idx, &d);
 }
 
 void VkNvRenderer::draw_vp(const NvSurface& s, const NvDrawState& st, const gfx::NvVpDraw& d) {
-    if (d.idx && d.program) draw_internal(s, st, no_verts_, d.idx, nullptr, &d);
+    if ((d.idx || d.gen.count) && d.program) draw_internal(s, st, no_verts_, d.idx, nullptr, &d);
 }
 
 namespace {
@@ -2278,7 +2280,13 @@ void VkNvRenderer::draw_internal(const NvSurface& s, const NvDrawState& st, cons
     PhaseTimer phase(work_.ns_draw);
     // Raw guest attributes (FF or VP shader) instead of pre-transformed vertices.
     const std::array<gfx::NvFfAttr, 16>* raw = ff ? &ff->attr : vp ? &vp->attr : nullptr;
-    if (!ok_ || (raw ? !idx : tris.empty()) || s.w <= 0 || s.h <= 0 || (idx && idx->empty())) return;
+    // Raw draws without a list: Kelvin's index description, written straight into the index ring below (no list, no
+    // copy). A sequential triangle list (vertex k = position k) needs no indices at all: a plain draw names the same
+    // vertices in the same order (gl_VertexIndex = firstVertex 0 + k, as index k with vertexOffset 0).
+    const gfx::NvIndexGen* gen = raw && !idx ? (ff ? &ff->gen : &vp->gen) : nullptr;
+    const std::size_t icount = idx ? idx->size() : gen ? gen->count : 0;
+    const bool seq = gen && !gen->gidx && gen->prim == gfx::vtx::kTriangles;
+    if (!ok_ || (raw ? icount == 0 : tris.empty()) || s.w <= 0 || s.h <= 0 || (idx && idx->empty())) return;
     FfRange ranges[16];
     int range_of[16] = {};
     int nranges = 0;
@@ -2289,7 +2297,7 @@ void VkNvRenderer::draw_internal(const NvSurface& s, const NvDrawState& st, cons
         vbytes = 8;   // slack: the shader's unaligned reads touch the word after an attribute
         for (int i = 0; i < nranges; ++i) vbytes += (ranges[i].hi - ranges[i].lo) + 8;
     }
-    const VkDeviceSize ibytes = idx ? idx->size() * sizeof(std::uint32_t) : 0;
+    const VkDeviceSize ibytes = seq ? 0 : icount * sizeof(std::uint32_t);
     const VkDeviceSize ubytes = kUberBytes + ubo_align_ + (ff ? kFfStateBytes + kFfDrawBytes + 2 * ubo_align_ : 0) +
                                 (vp ? kVpProgSlice + kVpStateBytes + kFfDrawBytes + 3 * ubo_align_ : 0);
     const bool vfull = vtx_.used + vbytes > vtx_.size, ifull = idx_.used + ibytes > idx_.size;
@@ -2622,6 +2630,10 @@ void VkNvRenderer::draw_internal(const NvSurface& s, const NvDrawState& st, cons
     if (idx) {
         std::memcpy(static_cast<std::uint8_t*>(idx_.map) + ioff, idx->data(), ibytes);
         idx_.used += ibytes;
+    } else if (gen && !seq) {
+        std::uint32_t* out = reinterpret_cast<std::uint32_t*>(static_cast<std::uint8_t*>(idx_.map) + ioff);
+        gfx::vtx::tri_list(gen->prim, gen->n, gen->gidx, gen->base, out);
+        idx_.used += ibytes;
     }
     // Render pass on the target; state is only re-bound when it changes within the pass.
     if (!begin_pass(tgt, zt)) return;
@@ -2667,12 +2679,14 @@ void VkNvRenderer::draw_internal(const NvSurface& s, const NvDrawState& st, cons
         vk_.CmdBindVertexBuffers(cmd_, 0, 1, &vtx_.buf, &zero);
         bound_vtx_ = true;
     }
-    if (idx) {
+    if (seq) {
+        vk_.CmdDraw(cmd_, static_cast<std::uint32_t>(icount), 1, 0, 0);
+    } else if (idx || gen) {
         if (!bound_idx_) {   // like the vertex ring: one binding per command buffer, draws use firstIndex/vertexOffset
             vk_.CmdBindIndexBuffer(cmd_, idx_.buf, 0, VK_INDEX_TYPE_UINT32);
             bound_idx_ = true;
         }
-        vk_.CmdDrawIndexed(cmd_, static_cast<std::uint32_t>(idx->size()), 1, static_cast<std::uint32_t>(ioff / 4),
+        vk_.CmdDrawIndexed(cmd_, static_cast<std::uint32_t>(icount), 1, static_cast<std::uint32_t>(ioff / 4),
                            raw ? 0 : static_cast<std::int32_t>(voff / sizeof(NvVertex)), 0);
     } else {
         vk_.CmdDraw(cmd_, static_cast<std::uint32_t>(tris.size()), 1, static_cast<std::uint32_t>(voff / sizeof(NvVertex)), 0);
