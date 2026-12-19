@@ -85,13 +85,26 @@ using namespace ngb;
 
 // R-05: one core per busy thread (src/platform/thread_cores.hpp). Chosen once at start, before the threads exist.
 platform::CorePlan g_cores;
+u64 g_core_avail = 0;   // the process core mask (0: unknown)
 
 platform::CorePlan choose_cores() {
     platform::CoreRequest want;
     platform::parse_core_spec(NGB_CORES_DEFAULT, &want);   // a bad compile-time string keeps the 0,1,2 default
     u64 avail = 0;
     if (R_FAILED(svcGetInfo(&avail, InfoType_CoreMask, CUR_PROCESS_HANDLE, 0))) avail = 0;   // unknown: do not pin
+    g_core_avail = avail;
     return platform::plan_cores(avail, want);
+}
+
+// ASYNC-2: the render thread and the async pusher never run on the guest's core. Pinned to `core` when it is not the
+// guest's; else allowed on every other available core; else (one core) left where it is. Returns the libnx result.
+Result pin_off_guest(int core) {
+    const int g = g_cores.ideal(platform::ThreadRole::Guest);
+    if (core >= 0 && core != g) return svcSetThreadCoreMask(CUR_THREAD_HANDLE, core, 1u << core);
+    if (g < 0) return 0;   // nothing pinned: no plan to keep to
+    const u64 m = platform::non_guest_mask(g_cores, g_core_avail);
+    if (!m) return 0;
+    return svcSetThreadCoreMask(CUR_THREAD_HANDLE, __builtin_ctzll(m), (u32)m);
 }
 
 // Pins the calling thread to its role's core (a no-op when the role is unpinned). Returns the libnx result.
@@ -534,7 +547,7 @@ boot::GameFrames* start_renderer(sw::DisplayStack& display, const std::function<
     boot::GameFrames* gf = new boot::GameFrames;
     boot::GameFrames::Options o;
     o.on_render_thread = [] {
-        pin_current_thread(platform::ThreadRole::Render);
+        pin_off_guest(g_cores.ideal(platform::ThreadRole::Render));
         g_render_thread.store(threadGetCurHandle(), std::memory_order_release);   // CPU time for the frame-time readout
         u64 tid = 0;
         if (R_SUCCEEDED(svcGetThreadId(&tid, CUR_THREAD_HANDLE))) platform::crash_context().render_tid.store(tid);
@@ -647,8 +660,9 @@ int main(int argc, char** argv) {
     {
         const Result pr = pin_current_thread(platform::ThreadRole::Presenter);
         char b[128];
-        std::snprintf(b, sizeof b, "guest=%d render=%d presenter=%d relocated=%d shared=%d rc=0x%x",
-                      g_cores.core[0], g_cores.core[1], g_cores.core[2], g_cores.relocated, g_cores.shared, (unsigned)pr);
+        std::snprintf(b, sizeof b, "guest=%d render=%d presenter=%d pusher=%d relocated=%d shared=%d rc=0x%x",
+                      g_cores.core[0], g_cores.core[1], g_cores.core[2], platform::pusher_core(g_cores), g_cores.relocated,
+                      g_cores.shared, (unsigned)pr);
         milestone("THREAD_CORES", b);
     }
 
@@ -681,10 +695,10 @@ int main(int argc, char** argv) {
     pad.init();
     static platform::InputPump pump(
         pad_bridge, [](platform::SwitchPadState& s) { pad.poll(s); return pad.connected(); }, &now_ns);
-    // NV2A pusher thread (ADR 0033; the default since ADR 0041 amendment 1, NGB_PUSHER=sync turns it off): the render
-    // core, priority 0x2C, one above the renderer.
+    // NV2A pusher thread (ADR 0033; the default since ASYNC-2, ADR 0041 amendment 3; NGB_PUSHER=sync turns it off):
+    // the render core (never the guest's, platform::pusher_core), priority 0x2C, one above the renderer.
     ngb_boot_set_pusher_thread_hook([](void*) {
-        pin_current_thread(platform::ThreadRole::Render);
+        pin_off_guest(platform::pusher_core(g_cores));
         svcSetThreadPriority(CUR_THREAD_HANDLE, platform::kPusherThreadPriority);
     }, nullptr);
     ngb_boot_set_vblank_pacing(1, [](void* u) { static_cast<platform::InputPump*>(u)->on_guest_vblank(); }, &pump);

@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "thread_cores.hpp"
 
+#include <initializer_list>
+
 namespace ngb::platform {
 
 bool parse_core_spec(const char* text, CoreRequest* out) {
@@ -53,5 +55,21 @@ int audio_core(const CorePlan& plan) {
 }
 
 int io_core(const CorePlan& plan) { return audio_core(plan); }
+
+int pusher_core(const CorePlan& plan) {
+    const int g = plan.core[static_cast<int>(ThreadRole::Guest)];
+    for (ThreadRole r : {ThreadRole::Render, ThreadRole::Presenter}) {
+        const int c = plan.core[static_cast<int>(r)];
+        if (c >= 0 && c != g) return c;
+    }
+    return -1;
+}
+
+std::uint64_t non_guest_mask(const CorePlan& plan, std::uint64_t avail) {
+    const int g = plan.core[static_cast<int>(ThreadRole::Guest)];
+    avail &= 0xFFull;
+    if (g >= 0) avail &= ~(1ull << g);
+    return avail;
+}
 
 }  // namespace ngb::platform

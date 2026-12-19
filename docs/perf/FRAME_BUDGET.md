@@ -709,6 +709,33 @@ it would take, in order of size:
 Not worth it on this profile: audio mixing (APU 0.8 % of the guest thread), file I/O (2-4 % here, with `NGB_IO_ASYNC=0` on the
 host; the console default completes overlapped reads off the guest thread).
 
+## rc6 render thread, sync and async (host, 2026-12-18, ASYNC-2)
+
+Harness from main `c07b472` (GFX-12, zpack v2, kernel fast path) plus the ASYNC-2 change, console memory layout,
+`gameplay.txt`, renderer on from boot, window 240-320 s, ms per flip (H, Apple M1/MoltenVK). The rc5 columns are the
+GFX-12 (B) runs with GPU vertex programs off (`NGB_PGRAPH_GPU_VP=0`, the rc5 renderer; guest code before #205/#207).
+The host report now carries the renderer's phase clocks (`pgraph: phases ...`, the console's `RENDER_PHASES` fields):
+`fence` is the wait for the previous submit inside the flip's snapshot, `snap` the whole snapshot.
+
+| ms per flip | rc5 sync | rc5 async | rc6 sync | rc6 async |
+|---|---|---|---|---|
+| guest-thread CPU | 1.08 | 0.80 | 0.93 | **0.57** |
+| render thread busy | 1.36 | 3.03 | 1.23 | 1.49 |
+| transform (CPU vertex programs) | 0.221 | 1.746 | 0.028 | 0.029 |
+| Kelvin state | 0.099 | 0.108 | 0.089 | 0.095 |
+| renderer draw path | 0.209 | 0.230 | 0.187 | 0.201 |
+| present (snapshot + compositor) | 0.250 | 0.275 | 0.365 | 0.513 |
+| of which fence wait | - | - | 0.166 | 0.311 |
+| GPU | 0.847 | 0.802 | 0.953 | 1.020 |
+| producer flip wait (guest in sync, pusher in async) | 1.058 | 2.423 | 0.928 | 0.927 |
+| vertex KB uploaded | 772 | 1,179 | 713 | 804 |
+
+Mission window 550-700 s (`gameplay-long.txt`, 9,000 flips), rc6: guest 0.47 → 0.36, render busy 0.69 → 0.90, GPU
+0.82 → 0.81 ms per flip, sync → async. Reading: with GFX-12 async no longer moves cost onto the render thread's CPU
+(transform stays 0.03 ms); the guest saves 0.36 ms per flip (−39 %) in gameplay; the render thread's extra 0.27 ms is the
+shadow pass's draws and a longer fence wait (the GPU is the limit on this host when the guest is not blocked). The
+fence wait is the largest single render-thread item left: the N-2 wait (three submit contexts) is the next renderer PR.
+
 ## Open items
 
 **G1 (needs the disc, on PC and host):** measured in gameplay since PR #87 (section "G1 from gameplay"): not passed.

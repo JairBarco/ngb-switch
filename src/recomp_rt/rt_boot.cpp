@@ -32,6 +32,7 @@
 #include "archive_vfs.hpp"
 #include "crash_context.hpp"
 #include "posix_vfs.hpp"
+#include "pusher_guard.hpp"
 #include "rt_fibers.hpp"
 #include "sched_adapter.hpp"
 #include "service_tick.hpp"
@@ -834,19 +835,34 @@ int run(const BootOptions& opt, BootReport& rep) {
     }
     // ADR 0041 watchdog: an async pusher that parks on a runaway or makes no progress with work pending for
     // NGB_PUSHER_WATCHDOG_MS (default 3000, 0 = off) falls back to the synchronous parse for the rest of the run.
+    // ASYNC-2 (ADR 0041 amendment 3): so does a run where async makes the game slower, i.e. the render thread is
+    // saturated while the guest flips under 27 times a second for 10 s in a row (dev::PusherSlowGuard);
+    // NGB_PUSHER_SLOW_FALLBACK=0 turns that rule off.
     std::atomic<bool> watch_stop{false};
     std::thread watchdog;
     if (pusher.mode == dev::PusherMode::Async) {
         const char* wenv = std::getenv("NGB_PUSHER_WATCHDOG_MS");
         const int64_t stall_ms = wenv && *wenv ? std::strtoll(wenv, nullptr, 10) : 3000;
-        if (stall_ms > 0) {
-            watchdog = std::thread([rt, stall_ms, &watch_stop] {
+        const char* senv = std::getenv("NGB_PUSHER_SLOW_FALLBACK");
+        const bool slow_rule = !(senv && senv[0] == '0');
+        if (stall_ms > 0 || slow_rule) {
+            watchdog = std::thread([rt, stall_ms, slow_rule, &watch_stop] {
+                dev::PusherSlowGuard guard;
                 while (!watch_stop.load(std::memory_order_acquire)) {
                     std::this_thread::sleep_for(std::chrono::milliseconds(100));
-                    if (const char* why = rt->devices.nv2a.watchdog_reason(stall_ms)) {
-                        char line[160];
-                        std::snprintf(line, sizeof line, "[boot] PUSHER_FALLBACK reason=%s ms_since_progress=%lld: sync parse from here on",
-                                      why, (long long)rt->devices.nv2a.ms_since_progress());
+                    const char* why = stall_ms > 0 ? rt->devices.nv2a.watchdog_reason(stall_ms) : nullptr;
+                    if (!why && slow_rule && rt->devices.nv2a.async_mode()) {
+                        const dev::MethodTap* tap = dev::method_tap();
+                        const auto now = std::chrono::steady_clock::now().time_since_epoch();
+                        why = guard.feed(std::chrono::duration_cast<std::chrono::nanoseconds>(now).count(),
+                                         rt->devices.nv2a.stats().flips, tap ? tap->consumer_busy_us() : 0);
+                    }
+                    if (why) {
+                        char line[224];
+                        std::snprintf(line, sizeof line,
+                                      "[boot] PUSHER_FALLBACK reason=%s ms_since_progress=%lld render_busy=%.2f fps=%.1f: "
+                                      "sync parse from here on",
+                                      why, (long long)rt->devices.nv2a.ms_since_progress(), guard.last_busy(), guard.last_fps());
                         g_pusher_fallback_reason.store(why, std::memory_order_release);
                         rt->devices.nv2a.fallback_to_sync();
                         rt->log(line);
