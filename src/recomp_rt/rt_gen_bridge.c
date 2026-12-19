@@ -287,16 +287,32 @@ recomp_func_t recomp_lookup_manual(uint32_t xbox_va)
 #endif
 }
 
-/* ---- data.json names (gen/hooks_table.c since hooksplit VERSION 3; weak empty table otherwise) ---- */
+/* ---- data.json names (gen/hooks_table.c since hooksplit VERSION 3; none otherwise) ----
+ * ELF (Switch, Linux): weak references with the generated table's own type, so an LTO build (the Switch NRO, the PGO
+ * arms) sees one declaration (a weak one-entry default here was a -Wlto-type-mismatch against hooks_table.c's
+ * ngb_data_table[N], and its [1] bound let the optimiser stop the lookup after the first entry). Without
+ * hooks_table.c both resolve to 0. Mach-O has no undefined weak data without -U, and the macOS harness is not LTO
+ * built, so it keeps the empty weak default. */
+#if defined(__APPLE__)
 __attribute__((weak)) const ngb_data_entry ngb_data_table[1] = {{0u, 0}};
 __attribute__((weak)) const unsigned ngb_data_count = 0u;
+#else
+extern const ngb_data_entry ngb_data_table[] __attribute__((weak));
+extern const unsigned ngb_data_count __attribute__((weak));
+#endif
 
 int ngb_rt_data_va(const char *name, uint32_t *va)
 {
-    const unsigned n = *(const volatile unsigned *)&ngb_data_count; /* weak: never folded to the default */
+    /* weak: read through volatile pointers, never folded to a default; either may be 0 without hooks_table.c */
+    const unsigned *const volatile count = &ngb_data_count;
+    const ngb_data_entry *const volatile table = ngb_data_table;
+    const unsigned *c = count;
+    const ngb_data_entry *t = table;
+    if (!c || !t) return 0;
+    const unsigned n = *c;
     for (unsigned i = 0; name && i < n; ++i)
-        if (ngb_data_table[i].name && strcmp(ngb_data_table[i].name, name) == 0) {
-            if (va) *va = ngb_data_table[i].va;
+        if (t[i].name && strcmp(t[i].name, name) == 0) {
+            if (va) *va = t[i].va;
             return 1;
         }
     return 0;
