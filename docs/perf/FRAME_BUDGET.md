@@ -956,6 +956,14 @@ atomic add) per method, 8-10 % of the harness's render thread, which the console
 (walk 2.28 to 2.07 ms, fight 3.63 to 3.21 ms per flip, frames identical). Host factors above were taken before this
 fix; with it the render factor is about 9-12x.
 
+**Index and program words in one call (H, identical frames).** The push buffer carries about 50,000 methods per flip on
+the fight route (1.25 G over 25,172 flips), mostly `ARRAY_ELEMENT16` index words, each a full trip through the method
+dispatch and a `vector::push_back`. `Kelvin::method_span` takes a run of one index or inline-array method, or of words
+in the transform-program or constant window, in one loop (both consumers, the game's `GameFrames` and the harness).
+Render thread per flip: walk 1.72-1.82 to 1.47 ms (-15 to -19 %), fight 2.59-2.72 to 2.12 ms (-18 to -22 %), two
+paired runs each; frames identical (210 of 210), the same counters. On the console model that is about 25 to 21 ms
+in the walk and 40 to 32 ms in a fight (E: the ratio applied to the console's render term).
+
 **rc7 and rc8 expectations (E).** rc7 ships the persistent pipeline cache, prewarm and the draw wait: the loading class
 should lose its compile stalls after the first launch. Dynamic resolution (rc7 default) lowers the GPU term when it is
 over budget. Neither changes the render thread's 25 ms in gameplay, so gameplay holds 30 fps at p50 with about 8 ms of

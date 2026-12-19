@@ -107,6 +107,15 @@ public:
 
     // One executed method. grclass is the class bound to the subchannel (0x97 = Kelvin); other classes are counted.
     void method(std::uint32_t grclass, std::uint32_t method, std::uint32_t param);
+    // rc8: a span of consecutive Kelvin items ({method, param, class} words, `n` items from `items`) that one specialised
+    // loop can take: repeats of one index or inline-array method (ARRAY_ELEMENT16/32, INLINE_ARRAY) or a run inside the
+    // transform-program or transform-constant window (most of a draw's push-buffer words). Same effect and counters as
+    // one method() per item. Returns how many items it took: 0 when the first one is not such a method, the span is a
+    // single item, or a list would pass its cap (the caller then calls method(), which counts the truncation).
+    std::size_t method_span(const std::uint32_t* items, std::size_t n);
+    static bool may_span(std::uint32_t cls, std::uint32_t m) {
+        return cls == 0x97 && (m == 0x1800 || m == 0x1808 || m == 0x1818 || (m >= 0x0B00 && m < 0x0C00 && (m & 3) == 0));
+    }
 
     const KelvinStats& stats() const { return st_; }
     // Per (class << 16 | method) execution counts of methods without a handler.

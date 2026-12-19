@@ -41,7 +41,16 @@ struct GameFrames::Impl final : pgraph::PgraphTap::Consumer {
     }
     void batch(const Item* it, std::size_t n) override {
         first_on_render_thread();   // core pinning (Options::on_render_thread) before the first decode
+        static_assert(sizeof(Item) == 3 * sizeof(std::uint32_t), "Item is three words (method_run stride)");
         for (std::size_t i = 0; i < n; ++i) {
+            // rc8: a run of one index or inline-array method goes to Kelvin in one call (no renderer call inside, so
+            // the device check after it is the same as after each of its methods).
+            if (gfx::Kelvin::may_span(it[i].cls, it[i].method)) {
+                if (const std::size_t k = kelvin->method_span(&it[i].method, n - i)) {
+                    i += k - 1;
+                    continue;
+                }
+            }
             kelvin->method(it[i].cls, it[i].method, it[i].param);
             // A lost device makes every renderer call a no-op; switch before the next method so at most the rest of
             // this frame is lost (R-06).

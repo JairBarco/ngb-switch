@@ -616,6 +616,55 @@ TEST(texture_cache_revalidates_per_frame) {
     CHECK_EQ(k.stats().texture_failures, 0u);
 }
 
+// rc8 method_span: runs of index / inline-array words and of transform-program / constant words in one call draw the
+// same picture with the same counters as one method() per word; other methods are refused.
+TEST(method_span_matches_per_method) {
+    std::size_t spans = 0;
+    auto run = [&spans](bool bulk, Image* img, KelvinStats* st) {
+        for (auto make : {ngbt_nv::scene_palette, ngbt_nv::scene_rtt, ngbt_nv::scene_vp_ops, ngbt_nv::scene_ff_light}) {
+            ngbt_nv::Stream t = make();
+            NvCpuRenderer r;
+            Kelvin k(r, &t.ram);
+            k.set_present([&](const NvSurface& surf) { r.read(surf, img); });
+            std::vector<std::uint32_t> words;   // method, param, class: the consumer's item layout
+            for (const auto& mp : t.m) { words.push_back(mp.first); words.push_back(mp.second); words.push_back(0x97); }
+            const std::size_t n = t.m.size();
+            for (std::size_t i = 0; i < n; ++i) {
+                const std::uint32_t m = words[3 * i];
+                if (bulk && Kelvin::may_span(0x97, m))
+                    if (const std::size_t got = k.method_span(&words[3 * i], n - i)) { i += got - 1; spans += got; continue; }
+                k.method(0x97, m, words[3 * i + 1]);
+            }
+            const KelvinStats& s = k.stats();
+            st->methods += s.methods;
+            st->kelvin_methods += s.kelvin_methods;
+            st->draws += s.draws;
+            st->vertices += s.vertices;
+            st->triangles += s.triangles;
+        }
+    };
+    Image a, b;
+    KelvinStats sa, sb;
+    run(true, &a, &sa);
+    run(false, &b, &sb);
+    CHECK(a.rgba == b.rgba);
+    CHECK_EQ(sa.methods, sb.methods);
+    CHECK_EQ(sa.kelvin_methods, sb.kelvin_methods);
+    CHECK_EQ(sa.draws, sb.draws);
+    CHECK_EQ(sa.vertices, sb.vertices);
+    CHECK_EQ(sa.triangles, sb.triangles);
+    NvCpuRenderer r;
+    ngbt_nv::Stream t = ngbt_nv::scene_palette();
+    Kelvin k(r, &t.ram);
+    CHECK(spans > 0u);   // the scenes do take the span path
+    const std::uint32_t w[9] = {0x0100, 1, 0x97, 0x0100, 2, 0x97, 0x0100, 3, 0x97};
+    CHECK_EQ(k.method_span(w, 3), 0u);   // not a span method
+    const std::uint32_t e[9] = {0x1800, 1, 0x97, 0x1800, 2, 0x97, 0x1808, 3, 0x97};
+    CHECK_EQ(k.method_span(e, 1), 0u);   // a single item
+    CHECK_EQ(k.method_span(e, 3), 2u);   // stops at the other method
+    CHECK_EQ(k.stats().methods, 2u);
+}
+
 TEST(ff_fog_and_texgen) {
     ngbt_nv::Stream t = ngbt_nv::scene_ff_fog_texgen();
     NvCpuRenderer r;
