@@ -126,9 +126,67 @@ inline std::size_t tri_list(unsigned prim, std::size_t n, const std::uint32_t* m
         return total;
     }
     auto at = [map, base](std::size_t k) { return map ? map[k] - base : static_cast<std::uint32_t>(k); };
+#if NGB_VTX_NEON
+    // Four triangles (strips, fans) or four quads per step, written with interleaving stores; the scalar loops below
+    // finish the tail from where these stop (same output, tests/gfx/test_vtx_index.cpp).
+    const uint32x4_t vb = vdupq_n_u32(base);
+    alignas(16) static constexpr std::uint32_t iota_w[4] = {0, 1, 2, 3};
+    const uint32x4_t iota = vld1q_u32(iota_w);
+    auto at4 = [&](std::size_t k) {
+        return map ? vsubq_u32(vld1q_u32(map + k), vb) : vaddq_u32(iota, vdupq_n_u32(static_cast<std::uint32_t>(k)));
+    };
+    std::size_t i0 = 0;   // first primitive the scalar loop handles
+    if (prim == kTriStrip) {
+        // Triangle i: (a_i, a_i+1, a_i+2) when i is even, (a_i+1, a_i, a_i+2) when odd; steps start at even i.
+        alignas(16) static constexpr std::uint32_t even_w[4] = {~0u, 0, ~0u, 0};
+        const uint32x4_t even = vld1q_u32(even_w);
+        for (; i0 + 4 + 2 <= n; i0 += 4, o += 12) {   // triangles i0..i0+3 read positions up to i0+5
+            const uint32x4_t x = at4(i0), y = at4(i0 + 1);
+            uint32x4x3_t t;
+            t.val[0] = vbslq_u32(even, x, y);
+            t.val[1] = vbslq_u32(even, y, x);
+            t.val[2] = at4(i0 + 2);
+            vst3q_u32(o, t);
+        }
+    } else if (prim == kTriFan || prim == kPolygon) {
+        i0 = 1;
+        if (n >= 3) {
+            const uint32x4_t z = vdupq_n_u32(at(0));
+            for (; i0 + 4 + 1 <= n; i0 += 4, o += 12) {   // triangles (0, i, i+1) for i0..i0+3
+                uint32x4x3_t t;
+                t.val[0] = z;
+                t.val[1] = at4(i0);
+                t.val[2] = at4(i0 + 1);
+                vst3q_u32(o, t);
+            }
+        }
+    } else if (prim == kQuads) {
+        for (; i0 + 16 <= n; i0 += 16, o += 24) {   // quads (a, b, c, d) -> (a, b, c), (a, c, d)
+            uint32x4x4_t q;
+            if (map) {
+                q = vld4q_u32(map + i0);
+                for (int k = 0; k < 4; ++k) q.val[k] = vsubq_u32(q.val[k], vb);
+            } else {
+                const uint32x4_t s = vaddq_u32(vshlq_n_u32(iota, 2), vdupq_n_u32(static_cast<std::uint32_t>(i0)));
+                for (int k = 0; k < 4; ++k) q.val[k] = vaddq_u32(s, vdupq_n_u32(static_cast<std::uint32_t>(k)));
+            }
+            uint32x4x3_t lo, hi;
+            lo.val[0] = vzip1q_u32(q.val[0], q.val[0]);
+            lo.val[1] = vzip1q_u32(q.val[1], q.val[2]);
+            lo.val[2] = vzip1q_u32(q.val[2], q.val[3]);
+            hi.val[0] = vzip2q_u32(q.val[0], q.val[0]);
+            hi.val[1] = vzip2q_u32(q.val[1], q.val[2]);
+            hi.val[2] = vzip2q_u32(q.val[2], q.val[3]);
+            vst3q_u32(o, lo);
+            vst3q_u32(o + 12, hi);
+        }
+    }
+#else
+    const std::size_t i0 = prim == kTriFan || prim == kPolygon ? 1 : 0;
+#endif
     switch (prim) {
     case kTriStrip:
-        for (std::size_t i = 0; i + 2 < n; ++i, o += 3) {
+        for (std::size_t i = i0; i + 2 < n; ++i, o += 3) {
             const std::uint32_t a = at(i), b = at(i + 1), c = at(i + 2);
             o[0] = (i & 1) ? b : a;
             o[1] = (i & 1) ? a : b;
@@ -138,7 +196,7 @@ inline std::size_t tri_list(unsigned prim, std::size_t n, const std::uint32_t* m
     case kTriFan:
     case kPolygon: {
         const std::uint32_t z = at(0);
-        for (std::size_t i = 1; i + 1 < n; ++i, o += 3) {
+        for (std::size_t i = i0; i + 1 < n; ++i, o += 3) {
             o[0] = z;
             o[1] = at(i);
             o[2] = at(i + 1);
@@ -146,7 +204,7 @@ inline std::size_t tri_list(unsigned prim, std::size_t n, const std::uint32_t* m
         break;
     }
     case kQuads:
-        for (std::size_t i = 0; i + 3 < n; i += 4, o += 6) {
+        for (std::size_t i = i0; i + 3 < n; i += 4, o += 6) {
             const std::uint32_t a = at(i), b = at(i + 1), c = at(i + 2), d = at(i + 3);
             o[0] = a; o[1] = b; o[2] = c;
             o[3] = a; o[4] = c; o[5] = d;
