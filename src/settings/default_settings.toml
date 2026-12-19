@@ -80,7 +80,7 @@ master_volume = 100
 # Optional and OFF by default. The game never changes clocks unless you chose a profile and ticked remember. The in-game menu (Performance page) can
 # apply a small overclock, Mild or Boosted, when you select it; it is restored to stock on exit, crash and sleep.
 # More heat, shorter battery life, possible instability. remember: keep your choice in this file (it is kept
-# and applied the next time the game starts; hold L+R+Minus at launch to skip once). profile (off, mild, boosted) is read only when remember = true.
+# and applied the next time the game starts; hold L+R+Minus at launch to skip once). profile (off, mild, boosted, high) is read only when remember = true.
 remember = false
 profile = "off"
 

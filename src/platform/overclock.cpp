@@ -6,18 +6,28 @@
 
 namespace ngb::platform {
 
-// Each profile must sit ABOVE what the system holds in application mode (console finding 2026-12-18, firmware 23.5.0 handheld:
-// the old handheld rows, GPU 384 / 460.8 MHz, were at or below the system's own GPU rate, so selecting them changed nothing).
-// System defaults seen or documented (unverified, the controller reads the real values and never lowers a clock): CPU 1020 MHz
-// (1785 only in the official boost mode); GPU 768 MHz docked, up to 460.8 MHz handheld. Every value is a step of the documented
-// pcv tables (https://switchbrew.org/wiki/PCV, unverified): CPU ..., 1020, 1224, 1428, 1581, 1683, 1785 MHz;
-// GPU ..., 460.8, 537.6, 614.4, 691.2, 768, 844.8, 921.6 MHz. Handheld GPU stops at 768 MHz (the official docked maximum), CPU at 1785
-// MHz (the official boost clock). EMC is not touched.
+// Console finding 2026-12-19 (rc6, firmware 23.5.0 handheld): the system already runs the CPU at 1785 MHz (its boost clock) and the
+// GPU at 614.4 MHz, so a CPU target of 1428 or 1785 does nothing and only the GPU moved. Every profile now raises BOTH above those
+// rates: CPU steps 1963 / 2091 / 2295 MHz, GPU steps 691.2 ... 921.6 MHz (documented pcv steps, https://switchbrew.org/wiki/PCV,
+// unverified here; community tools list CPU up to 2397 and GPU up to 1075 MHz, we stay well under). Handheld rows are lower than
+// docked (the per-mode ceilings in the header clamp them: handheld CPU 2091 / GPU 844.8, docked CPU 2295 / GPU 921.6). High is the
+// top step and is marked as such in the menu. EMC (memory) is not touched.
 const OverclockEntry kOverclockTable[kOverclockProfiles] = {
     {OverclockProfile::Off, "Off", {0, 0}, {0, 0}},
-    {OverclockProfile::Mild, "Mild", {1428000000u, 844800000u}, {1428000000u, 614400000u}},
-    {OverclockProfile::Boosted, "Boosted", {1785000000u, 921600000u}, {1785000000u, 768000000u}},
+    {OverclockProfile::Mild, "Mild", {1963000000u, 844800000u}, {1963000000u, 691200000u}},
+    {OverclockProfile::Boosted, "Boosted", {2091000000u, 921600000u}, {2091000000u, 768000000u}},
+    {OverclockProfile::High, "High", {2295000000u, 921600000u}, {2091000000u, 844800000u}},
 };
+
+std::string overclock_description(OverclockProfile p, bool docked) {
+    if (p == OverclockProfile::Off) return "Off: the console's own clocks";
+    const OverclockEntry& e = overclock_entry(p);
+    const ClockTarget t = overclock_target(p, docked ? OpMode::Docked : OpMode::Handheld);
+    auto mhz = [](uint32_t hz) { return std::to_string((hz + 500000u) / 1000000u); };
+    std::string d = std::string(e.name) + ": CPU " + mhz(t.cpu_hz) + " / GPU " + mhz(t.gpu_hz) + " MHz";
+    if (p == OverclockProfile::High) d += ", hottest, may crash";
+    return d;
+}
 
 const OverclockEntry& overclock_entry(OverclockProfile p) {
     for (const OverclockEntry& e : kOverclockTable)
@@ -55,10 +65,21 @@ bool OverclockController::restore() {
 bool OverclockController::select(OverclockProfile p, OpMode mode, std::string* err) {
     if (p == OverclockProfile::Off) {
         const bool ok = restore();
-        if (ok) error_.clear();
+        if (ok) { error_.clear(); note_.clear(); }
         if (!ok && err) *err = "could not restore the stock clocks";
         return ok;
     }
+    {
+        ClockSensors sn;
+        const std::string why = guard(mode, &sn);
+        if (!why.empty()) {
+            note_ = why;
+            error_.clear();
+            if (err) *err = why;
+            return false;
+        }
+    }
+    note_.clear();
     const ClockTarget t = overclock_target(p, mode);
     if (!have_stock_) {
         uint32_t cpu = 0, gpu = 0;
@@ -96,6 +117,10 @@ bool OverclockController::select(OverclockProfile p, OpMode mode, std::string* e
     applied_gpu_ = want_gpu;
     target_ = t;
     error_.clear();
+    last_set_ms_ = now_ms_;
+    since_verify_ms_ = 0;
+    interval_ms_ = kVerifyFastMs;
+    have_set_sensors_ = be_.read_sensors(&set_sensors_);
     if (!changed()) have_stock_ = true;  // targets at or under stock: the profile is selected, nothing was changed
     read_back();
     return true;
@@ -107,31 +132,83 @@ void OverclockController::read_back() {
     eff_gpu_ = be_.get_hz(ClockDomain::Gpu, &g) ? g : 0;
 }
 
+bool OverclockController::os_fights() const { return static_cast<int>(revert_at_.size()) >= kPersistentReverts; }
+
+// A non-empty text means a guard refuses: too hot, or handheld on battery and low. Sensors that cannot be read never block.
+std::string OverclockController::guard(OpMode mode, ClockSensors* out) {
+    ClockSensors sn;
+    if (!be_.read_sensors(&sn)) return std::string();
+    if (out) *out = sn;
+    if (sn.skin_mc >= kTempBackOffMc) return "temperature " + std::to_string(sn.skin_mc / 1000) + " C too high";
+    if (mode == OpMode::Handheld && !sn.charging && sn.battery_pct >= 0 && sn.battery_pct < kBatteryMinPct)
+        return "battery " + std::to_string(sn.battery_pct) + "% too low";
+    return std::string();
+}
+
+void OverclockController::note_revert(const char* dom, uint32_t expected, uint32_t found, const ClockSensors& now, bool have_now) {
+    ++reverts_;
+    revert_at_.push_back(now_ms_);
+    while (!revert_at_.empty() && now_ms_ - revert_at_.front() > kPersistentWindowMs) revert_at_.erase(revert_at_.begin());
+    const char* reason = "os_unknown";
+    if (have_now && have_set_sensors_) {
+        if (now.apm_mode != set_sensors_.apm_mode) reason = "apm_mode_changed";
+        else if (now.apm_conf != set_sensors_.apm_conf) reason = "apm_config_changed";
+    }
+    if (have_now && now.skin_mc >= kTempBackOffMc - 3000) reason = "thermal";
+    auto mhz = [](uint32_t hz) { return std::to_string((hz + 500000u) / 1000000u); };
+    events_.push_back(std::string("OC_REVERT reason=") + reason + " domain=" + dom + " expected_mhz=" + mhz(expected) + " found_mhz=" + mhz(found) +
+                      " since_set_ms=" + std::to_string(now_ms_ - last_set_ms_) + " count=" + std::to_string(reverts_) +
+                      " fights=" + (os_fights() ? "1" : "0") + " temp_c=" + (have_now && now.skin_mc >= 0 ? std::to_string(now.skin_mc / 1000) : "?") +
+                      " battery_pct=" + (have_now && now.battery_pct >= 0 ? std::to_string(now.battery_pct) : "?") +
+                      " apm_mode=" + (have_now ? std::to_string(now.apm_mode) : "?") + " apm_conf=" + (have_now ? std::to_string(now.apm_conf) : "?") +
+                      " interval_ms=" + std::to_string(interval_ms_));
+}
+
 bool OverclockController::verify(OpMode mode) {
+    since_verify_ms_ = 0;
     if (active_ == OverclockProfile::Off) return false;
+    ClockSensors sn;
+    const std::string why = guard(mode, &sn);
+    if (!why.empty()) {
+        // Stock back, no automatic resume: the user picks the profile again once the console has cooled or is charging.
+        const OverclockProfile p = active_;
+        restore();
+        note_ = why;
+        events_.push_back(std::string("OC_REVERT reason=") + (why[0] == 't' ? "thermal" : "battery_low") + " action=restore_stock profile=" + overclock_entry(p).name + " detail=\"" + why + "\"");
+        return true;
+    }
+    const bool have_sn = sn.skin_mc != -1 || sn.battery_pct != -1 || sn.apm_mode != -1 || sn.apm_conf != -1;
     uint32_t c = 0, g = 0;
     if (!be_.get_hz(ClockDomain::Cpu, &c) || !be_.get_hz(ClockDomain::Gpu, &g) || c == 0 || g == 0) return false;  // cannot tell: leave it
     eff_cpu_ = c;
     eff_gpu_ = g;
-    if (c == applied_cpu_ && g == applied_gpu_) return false;
+    if (c == applied_cpu_ && g == applied_gpu_) {
+        interval_ms_ = os_fights() ? kVerifyStuckMs : std::min(kVerifyMaxMs, interval_ms_ * 2);
+        return false;
+    }
     const ClockTarget t = overclock_target(active_, mode);
     target_ = t;
     bool again = false;
     error_.clear();   // retried and re-reported on every pass
     // A domain that is not where we left it was moved by the OS: its value is the new stock, and the target goes on top again.
-    auto fix = [&](ClockDomain d, uint32_t cur, uint32_t tgt, uint32_t& stock, uint32_t& applied, bool& changed, uint32_t& eff) {
+    auto fix = [&](ClockDomain d, const char* dom, uint32_t cur, uint32_t tgt, uint32_t& stock, uint32_t& applied, bool& changed, uint32_t& eff) {
         if (cur == applied) return;
         again = true;
         ++reasserts_;
+        note_revert(dom, applied, cur, sn, have_sn);
         stock = cur;
         const uint32_t want = std::max(tgt, cur);
         if (want == cur) { applied = cur; changed = false; return; }
         if (be_.set_hz(d, want)) { applied = want; changed = true; eff = want; }
         else { applied = cur; changed = false; error_ = be_.last_error().empty() ? "set refused" : be_.last_error(); }
     };
-    fix(ClockDomain::Cpu, c, t.cpu_hz, stock_cpu_, applied_cpu_, changed_cpu_, eff_cpu_);
-    fix(ClockDomain::Gpu, g, t.gpu_hz, stock_gpu_, applied_gpu_, changed_gpu_, eff_gpu_);
-    if (again) read_back();
+    fix(ClockDomain::Cpu, "cpu", c, t.cpu_hz, stock_cpu_, applied_cpu_, changed_cpu_, eff_cpu_);
+    fix(ClockDomain::Gpu, "gpu", g, t.gpu_hz, stock_gpu_, applied_gpu_, changed_gpu_, eff_gpu_);
+    if (again) {
+        last_set_ms_ = now_ms_;
+        interval_ms_ = os_fights() ? kVerifyStuckMs : kVerifyFastMs;
+        read_back();
+    }
     return again;
 }
 
@@ -146,18 +223,24 @@ OverclockStatus OverclockController::status() const {
     s.stock_gpu = stock_gpu_;
     s.reasserts = reasserts_;
     s.error = error_;
+    s.note = note_;
+    s.os_fights = os_fights();
     return s;
 }
 
 std::string overclock_status_text(const OverclockStatus& s) {
     auto mhz = [](uint32_t hz) { return std::to_string((hz + 500000u) / 1000000u); };
-    if (s.profile == OverclockProfile::Off) return s.error.empty() ? std::string() : "overclock failed " + s.error;
+    if (s.profile == OverclockProfile::Off) {
+        if (!s.note.empty()) return "overclock off: " + s.note;
+        return s.error.empty() ? std::string() : "overclock failed " + s.error;
+    }
     // Domains the table leaves at stock are not "missing": compare against the larger of target and stock.
     const bool moved = s.eff_cpu > s.stock_cpu || s.eff_gpu > s.stock_gpu;
     const std::string eff = "CPU " + mhz(s.eff_cpu) + " MHz, GPU " + mhz(s.eff_gpu) + " MHz";
     if (!s.error.empty()) return "overclock failed " + s.error + "; system holds " + eff;
     const uint32_t need_cpu = std::max(s.target_cpu, s.stock_cpu), need_gpu = std::max(s.target_gpu, s.stock_gpu);
-    if (s.eff_cpu != 0 && s.eff_cpu >= need_cpu && s.eff_gpu >= need_gpu) return "overclock active: " + eff;
+    const std::string fights = s.os_fights ? " (the OS keeps reverting it: " + std::to_string(s.reasserts) + " times)" : std::string();
+    if (s.eff_cpu != 0 && s.eff_cpu >= need_cpu && s.eff_gpu >= need_gpu) return "overclock active: " + eff + fights;
     if (!moved && s.eff_cpu != 0) return "overclock requested but not applied (clocks unchanged: " + eff + ")";
     return "overclock partial: wanted CPU " + mhz(need_cpu) + " / GPU " + mhz(need_gpu) + " MHz, system holds " + eff;
 }

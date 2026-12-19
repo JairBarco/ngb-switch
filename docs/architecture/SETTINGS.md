@@ -166,8 +166,9 @@ game starts. Optimising for a stable 30-60 fps at stock clocks stays the priorit
 | Profile | Docked CPU / GPU | Handheld CPU / GPU |
 |---|---|---|
 | Off (default) | stock | stock |
-| Mild | 1428 / 844.8 MHz | 1428 / 614.4 MHz |
-| Boosted | 1785 / 921.6 MHz | 1785 / 768.0 MHz |
+| Mild | 1963 / 844.8 MHz | 1963 / 691.2 MHz |
+| Boosted | 2091 / 921.6 MHz | 2091 / 768.0 MHz |
+| High (marked "hot, may crash") | 2295 / 921.6 MHz | 2091 / 844.8 MHz |
 
   OC-2 (2026-12-18): the first table (handheld Mild GPU 384, Boosted 460.8 MHz) sat at or below the rates the system holds in
   application mode, and the controller never lowers a clock, so on a console (firmware 23.5.0, handheld) selecting a profile changed
@@ -176,6 +177,23 @@ game starts. Optimising for a stable 30-60 fps at stock clocks stays the priorit
   documented pcv tables ([switchbrew PCV](https://switchbrew.org/wiki/PCV), unverified here). Hard ceilings the controller enforces
   whatever the table says: CPU 1785 MHz (the official boost clock) in both modes, GPU 921.6 MHz docked and 768 MHz handheld (the
   official docked maximum). EMC (memory) is never set. A target below what the system already runs is ignored; a clock is never lowered.
+- **OC-3 (2026-12-19, founder console log rc6, firmware 23.5.0 handheld; verbatim lines in `OC_*`):** the system already holds the CPU at
+  1785 MHz (its boost clock) and the GPU at 614.4 MHz, so the OC-2 CPU targets (1428, 1785) did nothing and only the GPU moved; the GPU
+  then went back to 614.4 within seconds (17+ reasserts). The table above raises BOTH clocks above those rates (CPU 1963 / 2091 / 2295,
+  GPU up to 921.6 docked and 844.8 handheld, per-mode ceilings in `overclock.hpp`; hard max CPU 2295, GPU 921.6; the community lists higher
+  steps, we stay under). EMC is not touched (SoC variant unknown, no console evidence); an EMC step is a follow-up.
+  **Why it reverts: not proven.** The set call succeeds and takes effect at once (`OC_SET moved=1`), so something else rewrites the GPU
+  rate. Candidates: apm re-applying its performance configuration, the nvdrv GPU governor, thermal throttle. libnx offers no call that
+  overrides apm's rate table, so there is no "proper" persistent path to use; community clock tools poll and re-apply. This build
+  therefore (a) reads psm/tc/apm each check and logs the cause on every revert: `OC_REVERT reason=<apm_mode_changed|apm_config_changed|
+  thermal|os_unknown> domain= expected_mhz= found_mhz= since_set_ms= count= fights= temp_c= battery_pct= apm_mode= apm_conf= interval_ms=`;
+  (b) re-asserts on a back-off cadence, not a fixed hammer: 1 s right after a set or revert, doubling to 5 s while stable; with 8 reverts
+  in 60 s the OS is "fighting" and the cadence stays at 10 s and the status says "the OS keeps reverting it". Console reading of the
+  `OC_REVERT reason=` field decides the next step.
+- **Guards:** skin temperature at or above 48 C, or handheld on battery under 20 %, refuses a selection and, while running, restores stock
+  (`OC_REVERT reason=thermal|battery_low action=restore_stock`); no automatic resume (pick it again). Sensors that cannot be read never
+  block. **Crash loop:** each unclean session with a profile active adds to `<settings>.oc-crashes`; at 2 in a row Boosted and High are
+  refused ("Mild only") until a clean exit with a profile resets it. The OC-1 safe mode (remember cleared after one crash) is unchanged.
 - **Effective clocks (OC-2):** after every set the controller reads the clocks back. The Info page `Clocks` row and the footer status show
   `overclock active: CPU 1428 MHz, GPU 614 MHz` from that read-back, `overclock requested but not applied (clocks unchanged: ...)` when the
   call succeeded but the system holds its own value, or `overclock failed rc=0x...(m<module>,d<description>)` when the call is rejected.

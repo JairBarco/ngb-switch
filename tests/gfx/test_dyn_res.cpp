@@ -1,0 +1,116 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// src/gfx/dyn_res: the GPU-time-driven resolution controller. A simple GPU model (fixed cost plus a part that grows with the
+// pixel count) stands in for the console; its numbers come from the rc6 console log (balanced handheld, scale 1.5,
+// 21.3 GPU ms per flip), the split between the two parts is an assumption.
+#include "../../src/gfx/dyn_res.hpp"
+#include "test_util.hpp"
+
+using namespace ngb::gfx;
+
+namespace {
+// gpu = fixed + k * scale^2 * msaa_factor
+struct Gpu {
+    double fixed = 4.0, k = (21.3 - 4.0) / 2.25, msaa = 1.0;
+    double at(double s) const { return fixed + k * s * s * msaa; }
+};
+// Runs `windows` half-second windows; returns the number of scale changes.
+int run(DynResController& c, const Gpu& g, int windows, double* t, double noise = 0) {
+    int ch = 0;
+    for (int i = 0; i < windows; ++i) {
+        *t += 500;
+        const double n = noise * ((i * 7919 % 13) / 6.0 - 1.0);   // deterministic +-noise
+        if (c.feed(g.at(c.scale()) + n, *t)) ++ch;
+    }
+    return ch;
+}
+}  // namespace
+
+TEST(steps_follow_the_ladder_under_the_ceiling) {
+    const auto s = dyn_res_steps(2.25);
+    CHECK_EQ(s.size(), 6u);
+    CHECK_NEAR(s.front(), 2.25, 1e-9);
+    CHECK_NEAR(s.back(), 1.0, 1e-9);
+    CHECK_EQ(dyn_res_steps(1.0).size(), 1u);   // Performance handheld: nothing to step
+    const auto o = dyn_res_steps(1.6);
+    CHECK_NEAR(o[0], 1.6, 1e-9);
+    CHECK_NEAR(o[1], 1.5, 1e-9);
+    for (std::size_t i = 1; i < s.size(); ++i) CHECK(s[i] < s[i - 1]);
+}
+
+TEST(balanced_handheld_over_budget_settles_and_stays) {
+    DynResController c;
+    c.reset(1.5);
+    double t = 0;
+    run(c, Gpu{}, 60, &t);
+    CHECK(c.scale() < 1.5);
+    CHECK(Gpu{}.at(c.scale()) < 16.7);
+    const int settled = c.changes();
+    CHECK(run(c, Gpu{}, 600, &t, 1.0) == 0);   // five minutes with noise: no more changes
+    CHECK_EQ(c.changes(), settled);
+}
+
+TEST(quality_handheld_steps_down_fast_and_does_not_thrash) {
+    Gpu g;
+    g.msaa = 1.3;
+    DynResController c;
+    c.reset(2.25);
+    double t = 0;
+    run(c, g, 40, &t);   // 20 s
+    CHECK(g.at(c.scale()) < 16.7);
+    const int n = c.changes();
+    CHECK(n <= 5);
+    CHECK(run(c, g, 1200, &t, 1.5) == 0);   // ten minutes: stable
+}
+
+TEST(headroom_steps_back_up_slowly) {
+    DynResController c;
+    c.reset(1.5);
+    double t = 0;
+    Gpu heavy;
+    run(c, heavy, 20, &t);
+    const double low = c.scale();
+    CHECK(low < 1.5);
+    Gpu light;
+    light.fixed = 1.0;
+    light.k = 3.0;   // a light scene: 1.5 costs 7.75 ms
+    CHECK(run(c, light, 4, &t) == 0);   // not within 2 s
+    run(c, light, 60, &t);
+    CHECK_NEAR(c.scale(), 1.5, 1e-9);
+}
+
+TEST(failed_step_up_locks_out_with_growing_wait) {
+    // A load right at the edge: the next step up is predicted to fit but does not.
+    DynResConfig cfg;
+    cfg.up_at = 0.9;   // 9 ms at 1.25 predicts 13 ms < 15 ms: it tries 1.5, which costs 17 ms
+    DynResController d(cfg);
+    d.reset(1.5);
+    double t = 0;
+    int changes = 0;
+    for (int i = 0; i < 2400; ++i) {
+        t += 500;
+        if (d.feed(d.scale() >= 1.5 ? 17.0 : 9.0, t)) ++changes;
+    }
+    // Without the lockout it would flip every ~6 s (about 400 changes); with it the waits grow to 120 s.
+    CHECK(changes < 30);
+    CHECK(d.lockout_ms() >= 120000 - 1e-6);
+}
+
+TEST(no_data_never_changes) {
+    DynResController c;
+    c.reset(2.25);
+    for (int i = 0; i < 100; ++i) CHECK(!c.feed(0, i * 500.0));
+    for (int i = 0; i < 100; ++i) CHECK(!c.feed(-1, i * 500.0));
+    CHECK_NEAR(c.scale(), 2.25, 1e-9);
+}
+
+TEST(reset_restores_the_ceiling) {
+    DynResController c;
+    c.reset(2.25);
+    double t = 0;
+    run(c, Gpu{}, 40, &t);
+    CHECK(c.scale() < 2.25);
+    c.reset(1.5);
+    CHECK_NEAR(c.scale(), 1.5, 1e-9);
+}
+
+TEST_MAIN("dyn_res")

@@ -55,6 +55,7 @@
 #include "audout_sink.hpp"
 #include "nv_renderer.hpp"
 #include "effective_state.hpp"
+#include "dyn_res.hpp"
 #include "quality_map.hpp"
 #include "frame_pacing.hpp"
 #include "hello_scene.hpp"
@@ -926,8 +927,19 @@ int main(int argc, char** argv) {
     session.on_overclock_event = [&](const std::string& l) { milestone("OC_EVENT", l); diag_note(l); };
     // F2: the renderer's quality follows the active graphics profile (internal resolution as a scale of the title's
     // 480-line surface, anisotropic filtering). Applied by the render thread at the next flip.
+    // Dynamic resolution (docs/perf/QUALITY_KNOBS.md section 4): the preset's scale is the ceiling and the measured GPU ms
+    // per flip picks a lower step when the GPU is over the frame budget. Opt-in, it changes the image: NGB_DYN_RES=1.
+    const bool dyn_res_on = [] { const char* e = std::getenv("NGB_DYN_RES"); return e && e[0] == '1'; }();
+    gfx::DynResController dyn_res;
+    gfx::NvQuality quality_base;
+    struct { u64 at_ms = 0, flips = 0, gpu_us = 0; } dyn_prev;
     auto apply_quality = [&](const settings::ResolvedGraphics& g) {
-        const gfx::NvQuality q = gfx::nv_quality_for(g);
+        gfx::NvQuality q = gfx::nv_quality_for(g);
+        quality_base = q;
+        if (dyn_res_on) {
+            dyn_res.reset(q.scale);
+            dyn_res.set_budget_ms(1000.0 / g.profile.fps_cap());
+        }
         frames.set_quality(q);
         char b[128];
         std::snprintf(b, sizeof b, "scale=%.3f anisotropy=%d msaa=%d lod_bias=%.1f renderer=%s", q.scale, q.anisotropy, q.msaa,
@@ -989,10 +1001,10 @@ int main(int argc, char** argv) {
             settings::detect_quality_preset(r.profile, r.mode == settings::OperationMode::Docked, false));
     };
     refresh_preset();
-    const char* const oc_names[] = {"off", "mild", "boosted"};
+    const char* const oc_names[] = {"off", "mild", "boosted", "high"};
     auto oc_name = [&] {
         const int o = static_cast<int>(session.overclock_profile());
-        return oc_names[o >= 0 && o < 3 ? o : 0];
+        return oc_names[o >= 0 && o < 4 ? o : 0];
     };
     {
         char fw[32];
@@ -1453,6 +1465,24 @@ int main(int argc, char** argv) {
                         pf.flips = plc[6];
                     }
                     hitch_frame(frame_ms);
+                }
+                if (dyn_res_on && t - dyn_prev.at_ms >= 500) {
+                    const boot::GameFrames::RenderPhases rp = frames.render_phases();
+                    if (rp.valid && rp.flips > dyn_prev.flips && dyn_prev.at_ms) {
+                        const double gpu = (rp.gpu_us - dyn_prev.gpu_us) / 1000.0 / static_cast<double>(rp.flips - dyn_prev.flips);
+                        if (dyn_res.feed(gpu, static_cast<double>(t))) {
+                            gfx::NvQuality q = quality_base;
+                            q.scale = dyn_res.scale();
+                            frames.set_quality(q);
+                            char b[192];
+                            std::snprintf(b, sizeof b, "DYN_RES scale=%.3f ceiling=%.3f gpu_ms=%.2f budget_ms=%.1f changes=%d lockout_ms=%.0f",
+                                          q.scale, dyn_res.ceiling(), gpu, dyn_res.budget_ms(), dyn_res.changes(), dyn_res.lockout_ms());
+                            milestone("DYN_RES", b + 8);
+                            diag_note(b);
+                        }
+                    }
+                    if (rp.valid) dyn_prev = {t, rp.flips, rp.gpu_us};
+                    else dyn_prev.at_ms = t;
                 }
             }
         }
