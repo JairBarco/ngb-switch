@@ -133,6 +133,19 @@ The tests drive it with a GPU model fitted to the console's 21.3 ms at 1.5 (fixe
 within seconds and makes no further change over five noisy minutes; Quality (MSAA factor 1.3) settles in at most five changes
 and holds for ten minutes; a load that fails every step up makes fewer than 30 changes in 20 minutes instead of about 400.
 
+**Fights (rc8, model, E).** The console budget model puts a fight at about 22 GPU ms per flip at Balanced 1.5 (render
+thread about 40 ms, the critical path). The host fight window measures 0.775 of the 1.5 GPU time at 1.0 (the fixed share
+is about 60 % there; the tests above assume 19 %), so 1.0 gives 12-17 ms on the console. Driven by the real controller:
+a step from exploration into a 22 ms fight goes 1.5 -> 1.25 after two windows (1.0 s) and -> 1.0 at about 3 s (cooldown);
+22 ms never passes the 33.3 ms frame, so the onset costs no frame on the GPU. A 35 ms onset spike is over 33.3 ms for up to
+1 s (20-30 frames) before a two-step jump to 1.0 (19-27 ms). The floor is `kDynResHardFloor` = 1.0 whatever the config.
+
+**A 30 fps budget (28 ms) when the game runs two ticks a frame: rejected (rc8).** It would keep 1.5 in fights, but the
+rc6 console blocks show the render thread's fence wait (in the flip's snapshot) rising once the GPU passes about 20 ms
+per flip: 15-16 ms per flip, fence 0.02-0.06 ms; 21.3 ms, 6.5 ms; 22.9 ms, 15.4 ms; 28.1 ms, 14.7 ms. In a fight that
+adds 6-15 ms to a 40 ms render thread (game frame p50 40 -> 47-55 ms). The 16.7 ms budget (step at 15.9 ms) sits under
+that knee, so it stays for every mode.
+
 **Default preset proposal (not applied; the supervisor decides).** Handheld: Balanced with `NGB_DYN_RES=1` as the first
 console A/B (ceiling 1.5, expected to settle at 1.25 or 1.0); if the log shows `gpu_ms` still above 16.7 at 1.0, the
 handheld default should be Performance (30 fps at full game speed with the 2-tick mode, about half its GPU budget), which is

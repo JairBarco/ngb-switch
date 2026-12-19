@@ -998,6 +998,20 @@ console the same steady state). No resolves (MSAA off), no readbacks, about 10 i
 main scene: two thirds of the time, 43 % of its draws blended. The small targets are about a quarter on the host, but
 their segments are mostly fixed per-pass cost there (one or three draws each).
 
+**Cuts with identical frames (PR #246).** Image barriers wait for the stages that use the image instead of all
+commands, pairs share one call; whole-surface colour clears are `vkCmdClearAttachments` instead of a quad. Fight window
+2.26 -> 2.16 ms per flip on the host (-4 %), frames 690 of 690 identical.
+
+**What remains (E).** With dynamic resolution a fight's GPU is 12-17 ms per flip at 1.0, under the 33.3 ms frame: the GPU
+does not stop 30 fps in a fight, the render thread (about 40 ms) does. Still over: a GPU onset spike above 33 ms for up to
+1 s before the controller reaches 1.0, and fence waits once the GPU passes about 20 ms per flip. Options, none enabled,
+each image-changing unless noted (supervisor decides): (1) faster first step on a big overshoot (one 0.25 s window when
+the mean is over 1.5x the budget; no image change at steady state); (2) anisotropy 2x -> 1x in Balanced while the scale
+is at its floor; (3) the 384x384 and 384x192 effect targets at a quarter of their scaled size (about a fifth of the
+fight's GPU time on the host); (4) sub-native floor 0.8 in Performance only (Balanced keeps 1.0); (5) the flip's
+1080x720 snapshot copy replaced by presenting from a ping-pong target (identical frames, about 4.5 %, needs a second
+target per presented surface).
+
 ## Open items
 
 **G1 (needs the disc, on PC and host):** measured in gameplay since PR #87 (section "G1 from gameplay"): not passed.
