@@ -367,6 +367,15 @@ rc4 baseline: `RENDERER_STATS tex_bc=0`, textures at 255.9 of 256 MiB, `tex_evic
 - [ ] **Same picture.** By eye: no block artefacts or colour shifts on DXT textures (terrain, characters, HUD). If any
       show, rerun with `NGB_PGRAPH_BC=0` to confirm and report.
 
+## Simple shadows A/B (NGB_PGRAPH_SHADOWS, off by default)
+
+rc6 baseline: `UNSUPPORTED fmt:2e*129963 mode:2*129963` (shadow-map stages drawn as `(0, 0, 0, 1)`).
+
+- [ ] **Switch on.** Add `NGB_PGRAPH_SHADOWS=lit` to `ngb-env.txt`; the next `UNSUPPORTED` line shows `shadow_lit*N`
+      and `fmt:2e` drops to about 0.
+- [ ] **Same scene, both ways.** Compare a lit outdoor scene with and without the line: with it, no character or ground
+      patch should be darker than the rest; there are no shadows at all (expected). Report which looks right.
+
 ## Render-thread phases (ADR 0041 item 3, console data owed)
 
 Every diag block has a `RENDER_PHASES flips=N per_flip ...` line: the render thread's busy time per flip and where it

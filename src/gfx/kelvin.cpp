@@ -845,6 +845,27 @@ bool Kelvin::rt_stage(std::uint32_t dma, std::uint32_t offset, unsigned fmt, boo
     return true;
 }
 
+Kelvin::ShadowPolicy Kelvin::shadow_policy_from_env() {
+    const char* e = std::getenv("NGB_PGRAPH_SHADOWS");
+    return e && std::strcmp(e, "lit") == 0 ? ShadowPolicy::Lit : ShadowPolicy::Legacy;
+}
+
+namespace {
+// NV2A depth texture formats (SZ_ and LU_IMAGE_ DEPTH_X8_Y24_FIXED/FLOAT, DEPTH_Y16_FIXED/FLOAT): 0x2A-0x31.
+bool depth_tex_format(unsigned fmt) { return fmt >= 0x2A && fmt <= 0x31; }
+// What a "simple shadows" stage samples: one opaque white texel, shared (one GPU upload for every such stage).
+std::shared_ptr<const NvTexture> shadow_lit_texture() {
+    static const std::shared_ptr<const NvTexture> t = [] {
+        auto n = std::make_shared<NvTexture>();
+        n->w = n->h = 1;
+        n->rgba = {255, 255, 255, 255};
+        n->hash = 0x5348414457ull << 24 | 0x4C4954ull;   // "SHADW" "LIT": a fixed identity, no guest bytes behind it
+        return n;
+    }();
+    return t;
+}
+}  // namespace
+
 NvTexStage Kelvin::texture_stage(int i, unsigned mode) {
     NvTexStage st;
     switch (mode) {
@@ -863,6 +884,16 @@ NvTexStage Kelvin::texture_stage(int i, unsigned mode) {
     const unsigned dims = (t.format >> 4) & 0xF;
     if (t.format & 0x4) feature("cube map");
     if (dims == 3) feature("3D texture");
+    if (mode == 2 && shadow_policy_ == ShadowPolicy::Lit && depth_tex_format(fmt)) {
+        // Simple shadows: every compare passes (see ShadowPolicy). Clamped so a border mode cannot show its colour.
+        ++shadow_lit_;
+        st.tex = shadow_lit_texture();
+        sampler_params(t, &st);
+        st.unnormalized = false;
+        st.mip = 0;
+        st.wrap_u = st.wrap_v = NvWrap::Clamp;
+        return st;
+    }
     const NvTexFormatInfo info = nv_tex_format_info(fmt);
     int w = 1 << ((t.format >> 20) & 0xF), h = 1 << ((t.format >> 24) & 0xF);
     if (info.linear) {

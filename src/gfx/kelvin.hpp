@@ -77,7 +77,17 @@ public:
     using Log = std::function<void(const std::string&)>;
     using Present = std::function<void(const NvSurface&)>;
 
-    Kelvin(NvRenderer& r, NvMemory* mem) : r_(&r), mem_(mem) { reset(); }
+    Kelvin(NvRenderer& r, NvMemory* mem) : r_(&r), mem_(mem), shadow_policy_(shadow_policy_from_env()) { reset(); }
+    // Shadow-map stages (texture shader mode 2, PROJECT3D, over a depth texture format 0x2A-0x31): the hardware
+    // compares the projected depth r/q with the depth texel (SET_SHADOW_COMPARE_FUNC). That compare is not modelled
+    // yet (docs/architecture/RENDERER.md "Shadow maps"). Legacy: such a stage samples (0, 0, 0, 1) as every undecoded
+    // texture does (the default, unchanged image). Lit ("simple shadows"): it samples (1, 1, 1, 1), i.e. every compare
+    // passes, so nothing is wrongly darkened and the depth texture is never mapped, hashed or uploaded.
+    // NGB_PGRAPH_SHADOWS=lit (host env, console ngb-env.txt) selects Lit; anything else keeps Legacy.
+    enum class ShadowPolicy : std::uint8_t { Legacy, Lit };
+    static ShadowPolicy shadow_policy_from_env();
+    void set_shadow_policy(ShadowPolicy p) { shadow_policy_ = p; }
+    ShadowPolicy shadow_policy() const { return shadow_policy_; }
     // Replaces the renderer between methods (R-06 fallback to the CPU renderer). Decoded state is kept; the new renderer
     // starts with empty surfaces, so the picture is complete again after the title's next full clear.
     void set_renderer(NvRenderer& r) {
@@ -113,6 +123,7 @@ public:
             if (unknown_tex_fmt_[i]) { std::snprintf(b, sizeof b, "%sfmt:%02zx*%llu", o.empty() ? "" : " ", i, (unsigned long long)unknown_tex_fmt_[i]); o += b; }
         for (std::size_t i = 0; i < unsupported_shader_mode_.size(); ++i)
             if (unsupported_shader_mode_[i]) { std::snprintf(b, sizeof b, "%smode:%zu*%llu", o.empty() ? "" : " ", i, (unsigned long long)unsupported_shader_mode_[i]); o += b; }
+        if (shadow_lit_) { std::snprintf(b, sizeof b, "%sshadow_lit*%llu", o.empty() ? "" : " ", (unsigned long long)shadow_lit_); o += b; }
         return o;
     }
 
@@ -190,6 +201,8 @@ private:
     std::unordered_map<const char*, std::uint64_t> features_;
     std::array<std::uint64_t, 256> unknown_tex_fmt_{};
     std::array<std::uint64_t, 32> unsupported_shader_mode_{};
+    ShadowPolicy shadow_policy_ = ShadowPolicy::Legacy;
+    std::uint64_t shadow_lit_ = 0;   // shadow-map stages drawn lit (NGB_PGRAPH_SHADOWS=lit), also in the census
     std::vector<NvVertex> v_scratch_;                  // draw_end() scratch, kept to avoid per-draw allocations
     std::vector<std::uint32_t> idx_scratch_, gidx_scratch_, vid_scratch_;
     NvFfDraw ff_scratch_;

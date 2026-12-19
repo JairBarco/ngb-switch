@@ -454,6 +454,33 @@ TEST(window_clip_multi_rect_and_exclusive) {
     CHECK(in_inc > 300 && in_exc > 500);
 }
 
+// Shadow-map stages (Kelvin::ShadowPolicy): Legacy keeps (0, 0, 0, 1) and the format in the census; Lit draws the
+// PROJECT3D depth stage white, never maps the depth texture, and counts it as shadow_lit.
+TEST(shadow_stage_policy) {
+    for (int lit = 0; lit < 2; ++lit) {
+        ngbt_nv::Stream s = ngbt_nv::scene_shadow(lit != 0);
+        NvCpuRenderer r;
+        Image img;
+        Kelvin k(r, &s.ram);
+        k.set_shadow_policy(lit ? Kelvin::ShadowPolicy::Lit : Kelvin::ShadowPolicy::Legacy);
+        bool got = false;
+        k.set_present([&](const NvSurface& surf) { got = r.read(surf, &img); });
+        for (const auto& mp : s.m) k.method(0x97, mp.first, mp.second);
+        CHECK(got);
+        const std::uint8_t* a = img.px(16, 16);   // PROJECT3D quad
+        const std::uint8_t* b = img.px(48, 16);   // PROJECT2D quad over the same undecoded depth texture
+        const std::uint8_t* g = img.px(2, 40);    // the clear
+        CHECK_EQ(int(a[0]), lit ? 255 : 0);
+        CHECK_EQ(int(a[1]), lit ? 255 : 0);
+        CHECK_EQ(int(b[0]), 0);
+        CHECK_EQ(int(g[0]), 0x60);
+        const std::string c = k.unsupported_census();
+        CHECK_MSG(c.find("mode:2*1") != std::string::npos, c);
+        CHECK_MSG((c.find("shadow_lit*1") != std::string::npos) == (lit != 0), c);
+        CHECK_MSG(c.find(lit ? "fmt:2e*1" : "fmt:2e*2") != std::string::npos, c);
+    }
+}
+
 TEST(golden_streams_draw_counts) {
     ngbt_nv::Stream t = ngbt_nv::scene_textured_quad();
     NvCpuRenderer r;
