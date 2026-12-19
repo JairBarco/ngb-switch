@@ -4,3 +4,6 @@
 FROM gcc:15.2.0
 RUN apt-get update && apt-get install -y --no-install-recommends libzstd-dev libvulkan-dev glslang-tools \
       mesa-vulkan-drivers linux-perf python3 valgrind && rm -rf /var/lib/apt/lists/*
+# Not root: pgo-train.sh runs the container as the caller's uid:gid anyway, so the profile stays theirs.
+RUN useradd -m -u 1000 ngb
+USER ngb

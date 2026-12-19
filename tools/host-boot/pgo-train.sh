@@ -42,6 +42,7 @@ prof=$(cd "$prof" && pwd -P)
 script=$(cd "$(dirname "$script")" && pwd -P)/$(basename "$script")
 case "$prof/" in "$repo"/*) echo "pgo-train: refusing a profile folder inside the repository"; exit 3;; esac
 # The lift, toolkit and game files of the build folder (state.json).
+gen="" kit="" kit_commit="" game=""
 eval "$(PYTHONPATH="$repo/tools" python3 - "$out" <<'PY'
 import json, os, shlex, sys
 from ngbtool import build
@@ -61,7 +62,7 @@ rm -rf "$work"; mkdir -p "$work/tree" "$work/out" "$work/prof" "$work/runs"
 img=ngb-pgo-linux:gcc15.2.0
 docker build -q -t "$img" "$here/pgo" >/dev/null
 run() {
-  docker run --rm --mount "type=bind,src=$work/tree,dst=/work,readonly" --mount "type=bind,src=$gen,dst=/gen,readonly" \
+  docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp --mount "type=bind,src=$work/tree,dst=/work,readonly" --mount "type=bind,src=$gen,dst=/gen,readonly" \
     --mount "type=bind,src=$kit,dst=/toolkit,readonly" --mount "type=bind,src=$work/out,dst=/out" \
     --mount "type=bind,src=$work/prof,dst=/prof" --mount "type=bind,src=$work/runs,dst=/runs" \
     --mount "type=bind,src=$game,dst=/game_files,readonly" --mount "type=bind,src=$script,dst=/input/play.txt,readonly" \
@@ -75,16 +76,18 @@ run sh -c "CC=gcc CXX=g++ NGB_CONSOLE_MEM=1 NGB_GEN_DIR=/gen NGB_TOOLKIT_DIR=/to
   NGB_HOST_LDFLAGS=-fprofile-generate sh /work/tools/host-boot/build.sh" > "$work/build.log" 2>&1 \
   || { echo "pgo-train: harness build failed, see $work/build.log"; exit 1; }
 echo "# no input" > "$work/none.txt"
-for leg in "movie $movie_ms /runs/none.txt" "play $ms /input/play.txt"; do
-  set -- $leg
-  cp "$work/none.txt" "$work/runs/none.txt"
+# train_leg <name> <guest ms> <input script in the container>: one training run (counts merge into the .gcda files).
+train_leg() {
   mkdir -p "$work/runs/$1/root"
   if [ -n "$cache" ]; then cp -Rp "$cache" "$work/runs/$1/root/cache"; fi
   echo "pgo-train: training run $1 ($2 ms of guest time)"
   run sh -c "ln -sfn /game_files /runs/$1/root/game && NGB_ICALL_STRICT=1 /out/ngb-host-boot \
     --xbe /game_files/default.xbe --root /runs/$1/root --time-limit-ms $2 --input-script $3 --pusher sync \
     --console-memory > /runs/$1/report 2> /runs/$1/err" || { echo "pgo-train: run $1 failed, see $work/runs/$1/err"; exit 1; }
-done
+}
+cp "$work/none.txt" "$work/runs/none.txt"
+train_leg movie "$movie_ms" /runs/none.txt
+train_leg play "$ms" /input/play.txt
 rm -f "$prof"/*.gcda
 find "$work/prof" -name '*.gcda' -exec cp {} "$prof"/ \;
 PYTHONPATH="$repo/tools" python3 -m ngbtool pgo manifest --profile "$prof" --gen "$gen" --switch-src "$repo" \
