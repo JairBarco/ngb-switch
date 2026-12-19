@@ -172,6 +172,33 @@ unless it is the NXVK tag). To rebuild only the NRO with Vulkan:
 NGB_LOCAL=~/ngb-local tools/ngb build --input ~/ngb-local/disc/NGB.iso --from switch-build --vulkan
 ```
 
+### Profile-guided optimisation (optional, local profile; ADR 0042)
+
+`switch-build` can compile the lifted C with a **training profile** from your own disc: GCC then lays out hot and cold
+code and inlines along the paths the game really takes (the A57's instruction cache and TLB are the target; the gain
+shows only on the console). The profile is game-derived: it stays in your `--out` folder, never in the repository.
+
+```sh
+# Once per lift (about 5 minutes on an M1 under colima; Docker on an arm64 host, everything under $HOME):
+tools/host-boot/pgo-train.sh --out ~/ngb-local/build --script ~/ngb-local/input/gameplay-long.txt \
+  --cache ~/ngb-local/plain-root/cache
+# Then build or install with it:
+tools/ngb install --input ~/ngb-local/disc/NGB.iso --package-dir <dir> --pgo ~/ngb-local/build/pgo
+tools/ngb pgo check --profile ~/ngb-local/build/pgo --out ~/ngb-local/build    # does it match the lift?
+```
+
+| Option | Result |
+|---|---|
+| none (default) | No PGO, unless `NGB_PGO=<dir>` is set. |
+| `--pgo <dir>` (or `NGB_PGO=<dir>`) | `make ... NGB_PGO_USE=/pgo`: `-fprofile-use -fprofile-partial-training -freorder-blocks-and-partition` on the lifted C, plus the hot-function order when the folder holds a `func_order.ld` (`ngb profile --order`). The stage stops if the profile does not match the lift (other generated C, prelude headers, toolkit or GCC version): retrain after re-lifting. |
+| `--no-pgo` (or `NGB_PGO=off`) | No PGO, even when `NGB_PGO` is set. |
+
+How the profile matches a console build without a console: `pgo-train.sh` builds the console-layout host harness on
+Linux arm64 with GCC 15.2.0 (devkitA64's GCC) and exactly the Switch Makefile's flags for the lifted C, with the lift
+mounted at the same container paths (`/gen`, `/work`), then runs the intro and your scripted gameplay. GCC's
+per-function checksums are then identical to the Switch build's (checked: 0 mismatches over all 13,139 lifted
+functions); a function whose checksum differed would be a compile error, never a silent wrong profile.
+
 ### Expected time
 
 Not measured end to end on this machine yet (the earlier stages were: `lift` about 2 minutes, `discover` about
