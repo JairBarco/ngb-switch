@@ -226,7 +226,8 @@ struct FileOps {
         }
         std::string root = k.cfg.roots.root;
         while (!root.empty() && root.back() == '/') root.pop_back();
-        r.drive_root = root + "/" + m.host_dir_prefix;
+        r.drive_root = (m.drive == platform::Drive::D && !k.cfg.roots.game_dir.empty()) ? k.cfg.roots.game_dir
+                                                                                         : root + "/" + m.host_dir_prefix;
         // The game tree (read-only drive) goes through the listing cache; writable drives always list afresh.
         struct CachedLister final : platform::IDirLister {
             Kernel& k;
@@ -1059,7 +1060,7 @@ IVfs& Kernel::io_setup(IVfs& backend, ISched& s) {
         o.readahead_base = prefetch ? cfg.io_readahead_blocks : 0;
         o.readahead_max = o.readahead_base * 4;
         o.pattern_lookahead = prefetch ? o.pattern_lookahead : 0;
-        const std::string game = root + "/game";
+        const std::string game = cfg.roots.game_dir.empty() ? root + "/game" : cfg.roots.game_dir;
         auto z = std::make_unique<ZpackVfs>(backend, std::vector<std::string>{game}, o, &diag);
         if (prefetch) {
             z->set_worker(io_worker.get());

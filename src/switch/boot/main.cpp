@@ -626,6 +626,9 @@ int main(int argc, char** argv) {
     ngb_version_string(version, sizeof version);
     const std::string argv0 = argc > 0 ? argv[0] : "";
     const std::string root = platform::root_from_argv0(argv0.c_str());
+    // Installed as a title (the all-in-one NSP): mount its RomFS before anything opens game files, so
+    // platform::game_dir() finds romfs:/game. In an NRO without a RomFS this fails and the files stay on the SD card.
+    const bool romfs_mounted = R_SUCCEEDED(romfsInit());
     // ADR 0041: NGB_* switches from <root>/ngb-env.txt before anything reads them (the console has no environment).
     const platform::EnvFileResult env_file = platform::load_env_file(root + "/ngb-env.txt");
 
@@ -661,6 +664,7 @@ int main(int argc, char** argv) {
         else if (!std::strcmp(n, "MEM_BUDGET_OVER")) diag_log.append("EVENT MEM_BUDGET_OVER " + d);
         else if (!std::strcmp(n, "GAME_FILES_BAD")) diag_log.append("EVENT GAME_FILES_BAD (see the boot screen)");
     };
+    if (romfs_mounted) milestone("GAME_FILES_SOURCE", platform::game_dir_override(root).empty() ? "sdcard (romfs has no game/)" : "romfs");
     if (env_file.found)   // keys only, never values
         milestone("ENV_FILE", "applied=" + std::to_string(env_file.applied) + " skipped=" + std::to_string(env_file.skipped) +
                                   (env_file.keys.empty() ? std::string() : " keys=" + env_file.keys));

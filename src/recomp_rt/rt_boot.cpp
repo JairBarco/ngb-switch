@@ -479,6 +479,8 @@ int run(const BootOptions& opt, BootReport& rep) {
     rt->cfg.video_flags = opt.xbox_video_flags;
     if (rt->cfg.ram > rt->cfg.window) rt->cfg.ram = rt->cfg.window;
     rt->cfg.roots.root = opt.root;
+    rt->cfg.roots.game_dir = platform::game_dir_override(opt.root);  // romfs:/game in an installed title, else ""
+    const std::string game_dir = platform::game_dir(opt.root);
     if (reserve_space && mem::GuestSpace::supported() && rt->space.reserve(rt->cfg.window, rt->cfg.ram)) {
         rt->cfg.host_window = rt->space.base();
         rep.guest_space = true;
@@ -494,10 +496,10 @@ int run(const BootOptions& opt, BootReport& rep) {
 #endif
     }
     stage_mark("reserve");
-    rt->vfs.read_only_prefixes.push_back(opt.root + "/game");
+    rt->vfs.read_only_prefixes.push_back(game_dir);
     progress("files", "opening the game files");
-    if (kshim::ngba::detect_layout(opt.root) == kshim::ngba::Layout::Archive) {
-        rt->archive.reset(new kshim::ArchiveVfs(rt->vfs, opt.root + "/game"));
+    if (kshim::ngba::detect_layout(opt.root, rt->cfg.roots.game_dir) == kshim::ngba::Layout::Archive) {
+        rt->archive.reset(new kshim::ArchiveVfs(rt->vfs, game_dir));
         const std::string why = rt->archive->open_archive(opt.root);
         if (!why.empty()) {
             rt->log("[boot] game archive: " + why);
@@ -795,7 +797,7 @@ int run(const BootOptions& opt, BootReport& rep) {
         if (rt->archive) {
             kshim::IVfs::Fd fd = 0;
             uint64_t n = 0;
-            if (rt->archive->open(opt.root + "/game/default.xbe", false, false, false, fd) != kshim::VfsError::Ok ||
+            if (rt->archive->open(game_dir + "/default.xbe", false, false, false, fd) != kshim::VfsError::Ok ||
                 rt->archive->size(fd, n) != kshim::VfsError::Ok) {
                 rt->log("[boot] cannot read the XBE (default.xbe is not in the archive)");
                 return 2;
@@ -1202,26 +1204,26 @@ std::string live_summary() {
 }
 
 std::string check_game_layout(const std::string& root, std::string& layout) {
-    switch (kshim::ngba::detect_layout(root)) {
+    switch (kshim::ngba::detect_layout(root, platform::game_dir_override(root))) {
         case kshim::ngba::Layout::Tree: layout = "tree"; return {};
         case kshim::ngba::Layout::None: layout = "none"; return {};
         case kshim::ngba::Layout::Archive: break;
     }
     layout = "archive";
     kshim::PosixVfs posix;
-    kshim::ArchiveVfs a(posix, root + "/game");
+    kshim::ArchiveVfs a(posix, platform::game_dir(root));
     return a.open_archive(root);
 }
 
 bool read_game_file_head(const std::string& root, const std::string& rel, std::vector<uint8_t>& out, size_t max) {
     out.clear();
-    if (kshim::ngba::detect_layout(root) == kshim::ngba::Layout::Archive) {
+    if (kshim::ngba::detect_layout(root, platform::game_dir_override(root)) == kshim::ngba::Layout::Archive) {
         kshim::PosixVfs posix;
-        kshim::ArchiveVfs a(posix, root + "/game");
+        kshim::ArchiveVfs a(posix, platform::game_dir(root));
         if (!a.open_archive(root).empty()) return false;
         kshim::IVfs::Fd fd = 0;
         uint64_t n = 0;
-        if (a.open(root + "/game/" + rel, false, false, false, fd) != kshim::VfsError::Ok) return false;
+        if (a.open(platform::game_dir(root) + "/" + rel, false, false, false, fd) != kshim::VfsError::Ok) return false;
         a.size(fd, n);
         out.resize(size_t(std::min<uint64_t>(n, max)));
         uint32_t got = 0;
@@ -1230,7 +1232,7 @@ bool read_game_file_head(const std::string& root, const std::string& rel, std::v
         out.resize(ok ? got : 0);
         return ok;
     }
-    std::ifstream f(root + "/game/" + rel, std::ios::binary);
+    std::ifstream f(platform::game_dir(root) + "/" + rel, std::ios::binary);
     if (!f) return false;
     out.resize(max);
     f.read(reinterpret_cast<char*>(out.data()), std::streamsize(max));

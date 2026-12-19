@@ -47,9 +47,9 @@ uint32_t crc32(const void* data, size_t len, uint32_t crc) {
     return ~crc;
 }
 
-Layout detect_layout(const std::string& root) {
+Layout detect_layout(const std::string& root, const std::string& game_dir) {
     struct stat sb;
-    if (::stat((root + "/game").c_str(), &sb) == 0 && S_ISDIR(sb.st_mode)) return Layout::Tree;
+    if (::stat((game_dir.empty() ? root + "/game" : game_dir).c_str(), &sb) == 0 && S_ISDIR(sb.st_mode)) return Layout::Tree;
     if (::stat((root + "/" + part_name(1)).c_str(), &sb) == 0 && S_ISREG(sb.st_mode)) return Layout::Archive;
     return Layout::None;
 }
