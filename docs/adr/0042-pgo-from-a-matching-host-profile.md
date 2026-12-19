@@ -1,6 +1,7 @@
 # ADR 0042: PGO of the lifted C from a matching host profile
 
-- Status: Accepted (2026-12-19), opt-in (`--pgo <dir>`); default-on is a separate decision (below)
+- Status: Accepted (2026-12-19). On by default when `<out>/pgo` holds a matching profile (amendment 1, after the
+  gates); `--no-pgo` / `NGB_PGO=off` builds without
 - Date: 2026-12-19
 - Deciders: orchestrator for the founder (rc6 track); implemented by the perf agent
 - Implements: [ADR 0041](0041-path-to-stable-30-60-fps.md) item 4 and [ADR 0030](0030-performance-strategy-v2.md) (c)
@@ -78,6 +79,14 @@ semantics, and `-ffp-contract=off`, `-fwrapv` and `-fno-strict-aliasing` stay in
 - **Code size (H, harness, LTO):** `.text` 30.8 → 34.6 MB (+12 %): hot paths are inlined and unrolled more, cold
   blocks move to `.text.unlikely` parts; functions the window never ran keep their non-PGO code.
 - A57-like cache proxy and the Switch link: see FRAME_BUDGET.md, "ADR 0042 PGO".
+
+## Amendment 1 (2026-12-19): on by default when a matching profile is present
+
+Approved by the orchestrator for the founder on the condition that the identical-counter gates and the console-layout
+smoke pass; both did (Gates above). switch-build now uses `<out>/pgo` (where `pgo-train.sh` writes by default) when
+nothing is asked, if it matches the lift; a stale profile there is left out with a `PGO off: ...` log line instead of
+stopping the build. An explicit `--pgo <dir>` still must match. Off switches: `--no-pgo`, `NGB_PGO=off`, or no
+profile in `<out>/pgo`; `make NGB_PGO_USE=` for a direct make.
 
 ## Consequences
 

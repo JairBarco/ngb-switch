@@ -40,6 +40,22 @@ class PgoProfileTest(unittest.TestCase):
         self.assertIsNone(pgo.resolve("off", self.gen, self.src, "abc123", {pgo.ENV: self.prof}))
         self.assertEqual(pgo.resolve(None, self.gen, self.src, "abc123", {pgo.ENV: self.prof}), self.prof)
 
+    def test_default_uses_a_matching_out_pgo(self):
+        self.assertEqual(pgo.resolve(None, self.gen, self.src, "abc123", {}, auto_dir=self.prof), self.prof)
+        self.assertIsNone(pgo.resolve("off", self.gen, self.src, "abc123", {}, auto_dir=self.prof))
+        self.assertIsNone(pgo.resolve(None, self.gen, self.src, "abc123", {pgo.ENV: "off"}, auto_dir=self.prof))
+        self.assertIsNone(pgo.resolve(None, self.gen, self.src, "abc123", {},
+                                      auto_dir=os.path.join(self.tmp.name, "none")))
+
+    def test_default_leaves_out_a_stale_out_pgo_with_a_log_line(self):
+        with open(os.path.join(self.gen, "recomp_0000.c"), "a") as fh:
+            fh.write("void sub_00010010(void) {}\n")
+        said = []
+        self.assertIsNone(pgo.resolve(None, self.gen, self.src, "abc123", {}, auto_dir=self.prof, log=said.append))
+        self.assertTrue(said and "PGO off" in said[0])
+        with self.assertRaises(pgo.PgoError):   # asked for explicitly: still an error
+            pgo.resolve(self.prof, self.gen, self.src, "abc123", {}, auto_dir=self.prof)
+
     def test_changed_lift_is_refused(self):
         with open(os.path.join(self.gen, "recomp_0000.c"), "a") as fh:
             fh.write("void sub_00010010(void) {}\n")
