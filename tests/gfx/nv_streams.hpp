@@ -34,6 +34,8 @@ struct Stream {
     // False for scenes whose content is deliberately high-frequency (per-pixel gradients, sub-pixel skinned edges):
     // the 2x box-downscale and MSAA checks budget only a few edge pixels against the 1x goldens.
     bool scale_check = true;
+    // Shadow-map stages (Kelvin::ShadowPolicy): set explicitly so the goldens never depend on NGB_PGRAPH_SHADOWS.
+    bool shadows_lit = false;
     std::vector<std::pair<std::uint32_t, std::uint32_t>> m;  // method, param (class 0x97)
     FakeRam ram;
     void op(std::uint32_t method, std::uint32_t param) { m.emplace_back(method, param); }
@@ -1364,11 +1366,43 @@ inline Stream scene_vp_ops() {
     return s;
 }
 
+// Shadow-map stage (texture shader mode 2 over LU_IMAGE_DEPTH_X8_Y24_FIXED, format 0x2E): a 16x16 depth texture with a
+// gradient, drawn with out = t0 over a grey clear as a PROJECT3D stage (left) and as a PROJECT2D stage (right). Legacy:
+// both sample (0, 0, 0, 1) (black, today's image). Lit ("simple shadows", NGB_PGRAPH_SHADOWS=lit): the PROJECT3D
+// stage samples (1, 1, 1, 1) (white); the PROJECT2D one stays black (an undecoded texture, not a shadow compare).
+// The depth compare itself is not modelled (RENDERER.md "Shadow maps").
+inline Stream scene_shadow(bool lit) {
+    Stream s;
+    s.name = lit ? "nv_shadow_lit" : "nv_shadow_legacy";
+    s.shadows_lit = lit;
+    surface_setup(s, 0x0);
+    clear(s, 0xFF606060u, 0, 0, kW - 1, kH - 1, 0xF0);
+    ff_identity(s);
+    for (int i = 0; i < 16 * 16; ++i) s.ram.put32(0x8000 + 4 * static_cast<std::uint32_t>(i), static_cast<std::uint32_t>(i) * 0x10000u);
+    s.op(0x0184, 0x2000);
+    s.op(0x1B00, 0x8000);
+    s.op(0x1B04, 1u | 2u << 4 | 0x2Eu << 8 | 1u << 16);   // LU_IMAGE_DEPTH_X8_Y24_FIXED, one level
+    s.op(0x1B08, 0x00030303);
+    s.op(0x1B0C, 1u << 30);
+    s.op(0x1B10, 64u << 16);       // pitch
+    s.op(0x1B1C, 16u << 16 | 16u); // 16 x 16
+    s.op(0x1B14, 0x01010000);
+    s.op(0x1E70, 2);               // stage 0: PROJECT3D
+    combiner_final(s, 0x08, 0x18u << 8);   // out = t0
+    s.op(0x019C, 0x3000);
+    attr_formats(s, 4, false, 4, 32);
+    tex_quad(s, 4, 4, 28, 28, 16, 16, 0x1000);
+    s.op(0x1E70, 1);               // stage 0 back to PROJECT2D: the same depth texture is undecoded (0, 0, 0, 1)
+    tex_quad(s, 36, 4, 60, 28, 16, 16, 0x1100);
+    s.op(0x012C, 0);
+    return s;
+}
+
 inline std::vector<Stream> all_scenes() {
     return {scene_clear(), scene_triangle(), scene_textured_quad(), scene_depth_stencil(), scene_cull_alpha(),
             scene_near_clip(), scene_palette(), scene_ff_fog_texgen(), scene_mip_yuv(), scene_lod_bias(), scene_rtt(), scene_ff_light(),
             scene_ff_gpu_light(), scene_ff_gpu_texgen(), scene_dxt(), scene_dxt_small_mips(), scene_two_sided(), scene_window_clip(),
-            scene_vp_ops()};
+            scene_vp_ops(), scene_shadow(false), scene_shadow(true)};
 }
 
 // ADR 0028 option 4: random register-combiner configurations (1-8 stages, mux, dot products, every final-combiner
@@ -1416,6 +1450,7 @@ inline ngb::gfx::NvSurface combiner_grid(ngb::gfx::NvRenderer& r) {
 // Runs a stream through a Kelvin decoder bound to renderer `r`; returns the image presented by the last flip.
 inline bool run(Stream& s, ngb::gfx::NvRenderer& r, ngb::gfx::Image* out, ngb::gfx::KelvinStats* stats = nullptr) {
     ngb::gfx::Kelvin k(r, &s.ram);
+    k.set_shadow_policy(s.shadows_lit ? ngb::gfx::Kelvin::ShadowPolicy::Lit : ngb::gfx::Kelvin::ShadowPolicy::Legacy);
     bool got = false;
     k.set_present([&](const ngb::gfx::NvSurface& surf) { got = r.read(surf, out); });
     for (const auto& mp : s.m) k.method(0x97, mp.first, mp.second);

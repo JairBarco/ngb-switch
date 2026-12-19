@@ -331,6 +331,22 @@ The problem: every new combination costs 50-100 ms on NVK, and up to 245 ms of h
 - **W-buffer** (`D3DZB_USEW`) needs `gl_FragDepth = f(w)`, which costs early-Z. Implement it only if a counter shows the game uses it.
 - Depth clamp: honour the captured state with `depthClampEnable`, which NVK supports. `ngb` captures it but never applies it.
 
+**Shadow maps (status, rc7).** The title samples a depth texture (format `0x2E`, `LU_IMAGE_DEPTH_X8_Y24_FIXED`; the
+depth family is `0x2A`–`0x31`) with texture shader mode 2 (`PROJECT3D`): the hardware compares the projected depth
+`r/q` with the depth texel under `SET_SHADOW_COMPARE_FUNC` and returns 0 or 1. The rc6 console log counts 129,963
+such uses. Neither renderer models the compare yet: the operand order, the depth units of `r` (fixed vs float, Z16 vs
+Z24 scaling) and any filtering of the result are unverified on hardware, and the Vulkan path would also have to sample
+the zeta image (sampled usage, layout transitions between the shadow pass and its readers) and change both combiner
+shaders. Until that can be checked against a hardware or trusted reference capture, wrong shadows are worse than none,
+so there are two policies (`Kelvin::ShadowPolicy`):
+- **Legacy** (default, unchanged image): the stage samples `(0, 0, 0, 1)` like any undecoded texture; the census keeps
+  `fmt:2e` and `mode:2`.
+- **Lit, "simple shadows"** (`NGB_PGRAPH_SHADOWS=lit`, host env or console `ngb-env.txt`): the stage samples
+  `(1, 1, 1, 1)`, as if every compare passed. Nothing is darkened by a stage we cannot evaluate, and the depth texture
+  is never mapped, hashed or uploaded (one shared 1×1 texel). The census adds `shadow_lit*N`.
+Goldens `nv_shadow_legacy` and `nv_shadow_lit` (synthetic) pin both on the CPU reference and on Vulkan. The real
+compare is the follow-up once a reference exists; the default change is the supervisor's call.
+
 **Scale-dependent values.** Everything that is "per pixel" must be multiplied by the target's scale factor:
 - viewport and scissor;
 - depth-bias slope (`ngb` multiplies `zslope` by the scale at `backend.cpp:3748-3756`);
