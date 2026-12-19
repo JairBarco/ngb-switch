@@ -193,6 +193,7 @@ void Kelvin::reset() {
     program_ = {};
     consts_ = {};
     vp_prog_dirty_ = vp_const_dirty_ = true;
+    ff_dirty_ = kFfAll;
     prog_load_ = const_load_ = prog_start_ = exec_mode_ = 0;
     clip_min_ = 0;
     clip_max_ = 16777215.0f;
@@ -353,43 +354,53 @@ void Kelvin::method(std::uint32_t grclass, std::uint32_t m, std::uint32_t p) {
         case KOp::TexgenS: {
             const unsigned i = (m - M_TEXGEN_S) / 4;
             texgen_mode_[i / 4][i % 4] = p;
+            ff_dirty_ |= kFfTexgen | kFfMisc;
             return;
         }
         case KOp::TexgenPlane: {
             const unsigned i = (m - M_TEXGEN_PLANE) / 4;  // stage * 16 + component * 4 + element
             set_comp(tex_plane_[i / 16][(i / 4) % 4], i % 4, as_f(p));
+            ff_dirty_ |= kFfTexgen;
             return;
         }
         case KOp::ModelView: {
             const unsigned i = (m - M_MODEL_VIEW_MATRIX) / 4;
             mv_[i / 16][i % 16] = as_f(p);
+            ff_dirty_ |= kFfMv;
             return;
         }
         case KOp::InvModelView: {
             const unsigned i = (m - M_INVERSE_MODEL_VIEW_MATRIX) / 4;
             inv_mv_[i / 16][i % 16] = as_f(p);
+            ff_dirty_ |= kFfInvMv;
             return;
         }
         case KOp::TexMatrix: {
             const unsigned i = (m - M_TEXTURE_MATRIX) / 4;
             tex_mat_[i / 16][i % 16] = as_f(p);
+            ff_dirty_ |= kFfTexMat;
             return;
         }
-        case KOp::TexMatrixEnable: tex_mat_enable_[(m - M_TEXTURE_MATRIX_ENABLE) / 4] = p != 0; return;
+        case KOp::TexMatrixEnable: tex_mat_enable_[(m - M_TEXTURE_MATRIX_ENABLE) / 4] = p != 0; ff_dirty_ |= kFfMisc; return;
         case KOp::Light:
             // light_method() may decline a method inside its ranges: the chain then continues after it.
-            if (light_method(m, p)) return;
+            if (light_method(m, p)) { ff_dirty_ |= kFfLights | kFfMisc; return; }
             op = classify_kelvin(m, true);
             continue;
-        case KOp::FogParams: fog_params_[(m - M_FOG_PARAMS) / 4] = as_f(p); return;
-        case KOp::FogPlane: set_comp(fog_plane_, (m - M_FOG_PLANE) / 4, as_f(p)); return;
+        case KOp::FogParams: fog_params_[(m - M_FOG_PARAMS) / 4] = as_f(p); ff_dirty_ |= kFfMisc; return;
+        case KOp::FogPlane: set_comp(fog_plane_, (m - M_FOG_PLANE) / 4, as_f(p)); ff_dirty_ |= kFfMisc; return;
         case KOp::Composite: {
             const unsigned s = (m - M_COMPOSITE_MATRIX) / 4;
             set_comp(consts_[s / 4], s % 4, as_f(p));
             vp_const_dirty_ = true;
+            ff_const_written(s / 4);
             return;
         }
-        case KOp::ViewportOffset: set_comp(consts_[59], (m - M_VIEWPORT_OFFSET) / 4, as_f(p)); vp_const_dirty_ = true; return;
+        case KOp::ViewportOffset:
+            set_comp(consts_[59], (m - M_VIEWPORT_OFFSET) / 4, as_f(p));
+            vp_const_dirty_ = true;
+            ff_dirty_ |= kFfMisc;
+            return;
         case KOp::ViewportScale: set_comp(consts_[58], (m - M_VIEWPORT_SCALE) / 4, as_f(p)); vp_const_dirty_ = true; return;
         case KOp::Program: {
             const unsigned s = (m - M_TRANSFORM_PROGRAM) / 4;
@@ -405,6 +416,7 @@ void Kelvin::method(std::uint32_t grclass, std::uint32_t m, std::uint32_t p) {
             if (const_load_ < kVpConstants) {
                 set_comp(consts_[const_load_], s % 4, as_f(p));
                 vp_const_dirty_ = true;
+                ff_const_written(const_load_);
             }
             if (s % 4 == 3) ++const_load_;
             return;
@@ -439,12 +451,14 @@ void Kelvin::method(std::uint32_t grclass, std::uint32_t m, std::uint32_t p) {
         }
         // Immediate vertex data: slot 0 (position) completes a vertex (pgraph.c, (1)).
         case KOp::Data4F: {
+            ff_dirty_ |= kFfAttr;
             const unsigned s = (m - M_VERTEX_DATA4F) / 4, slot = s / 4;
             set_comp(attr_[slot & 15].inline_value, s % 4, as_f(p));
             if (slot == 0 && s % 4 == 3) finish_immediate_vertex();
             return;
         }
         case KOp::Data2F: {
+            ff_dirty_ |= kFfAttr;
             const unsigned s = (m - M_VERTEX_DATA2F) / 4, slot = s / 2;
             Vec4f& v = attr_[slot & 15].inline_value;
             set_comp(v, s % 2, as_f(p));
@@ -454,18 +468,21 @@ void Kelvin::method(std::uint32_t grclass, std::uint32_t m, std::uint32_t p) {
             return;
         }
         case KOp::Data4UB: {
+            ff_dirty_ |= kFfAttr;
             const unsigned slot = (m - M_VERTEX_DATA4UB) / 4;
             attr_[slot & 15].inline_value = ub4(p);
             if (slot == 0) finish_immediate_vertex();
             return;
         }
         case KOp::Data2S: {
+            ff_dirty_ |= kFfAttr;
             const unsigned slot = (m - M_VERTEX_DATA2S) / 4;
             attr_[slot & 15].inline_value = Vec4f{float(std::int16_t(p & 0xFFFF)), float(std::int16_t(p >> 16)), 0, 1};
             if (slot == 0) finish_immediate_vertex();
             return;
         }
         case KOp::Data4S: {
+            ff_dirty_ |= kFfAttr;
             const unsigned s = (m - M_VERTEX_DATA4S) / 4, slot = s / 2;
             Vec4f& v = attr_[slot & 15].inline_value;
             set_comp(v, (s % 2) * 2, float(std::int16_t(p & 0xFFFF)));
@@ -474,6 +491,7 @@ void Kelvin::method(std::uint32_t grclass, std::uint32_t m, std::uint32_t p) {
             return;
         }
         case KOp::Named: {
+            ff_dirty_ |= kFfAttr;
             const NamedAttr& na = kNamedAttrs[named_index(m)];
             const unsigned c = (m - na.base) / 4;
             Vec4f& v = attr_[na.slot].inline_value;
@@ -503,8 +521,8 @@ void Kelvin::method(std::uint32_t grclass, std::uint32_t m, std::uint32_t p) {
     case M_DMA_ZETA: dma_zeta_ = p; return;
     case M_DMA_VERTEX_A: dma_vtx_a_ = p; return;
     case M_DMA_VERTEX_B: dma_vtx_b_ = p; return;
-    case M_SURFACE_CLIP_H: clip_h_ = p; return;
-    case M_SURFACE_CLIP_V: clip_v_ = p; return;
+    case M_SURFACE_CLIP_H: clip_h_ = p; ff_dirty_ |= kFfMisc; return;
+    case M_SURFACE_CLIP_V: clip_v_ = p; ff_dirty_ |= kFfMisc; return;
     case M_SURFACE_FORMAT: surf_format_ = p; return;
     case M_SURFACE_PITCH: surf_pitch_ = p; return;
     case M_SURFACE_COLOR_OFFSET: color_offset_ = p; return;
@@ -520,14 +538,14 @@ void Kelvin::method(std::uint32_t grclass, std::uint32_t m, std::uint32_t p) {
     case M_BLEND_COLOR: blend_.color = p; return;
     case M_BLEND_EQUATION: blend_.equation = p; return;
     case M_COLOR_MASK: color_mask_ = p; return;
-    case M_LIGHTING_ENABLE: lighting_ = p != 0; return;
+    case M_LIGHTING_ENABLE: lighting_ = p != 0; ff_dirty_ |= kFfMisc; return;
     case M_CONTROL0: control0_ = p; return;
-    case M_FOG_ENABLE: fog_enable_ = p != 0; return;
-    case M_FOG_MODE: fog_mode_ = p; return;
-    case M_FOG_GEN_MODE: fog_gen_ = p; return;
-    case M_NORMALIZATION_ENABLE: normalization_ = p != 0; return;
-    case M_LIGHT_CONTROL: light_control_ = p; return;
-    case M_SKIN_MODE: skin_mode_ = p; return;
+    case M_FOG_ENABLE: fog_enable_ = p != 0; ff_dirty_ |= kFfMisc; return;
+    case M_FOG_MODE: fog_mode_ = p; ff_dirty_ |= kFfMisc; return;
+    case M_FOG_GEN_MODE: fog_gen_ = p; ff_dirty_ |= kFfMisc; return;
+    case M_NORMALIZATION_ENABLE: normalization_ = p != 0; ff_dirty_ |= kFfMisc; return;
+    case M_LIGHT_CONTROL: light_control_ = p; ff_dirty_ |= kFfMisc; return;
+    case M_SKIN_MODE: skin_mode_ = p; ff_dirty_ |= kFfMisc; return;
     case M_SHADE_MODE: flat_shade_ = p == 0x1D00; return;
     // Accepted without a visible effect in this renderer (1x, no points or lines drawn, no dithering of an 8-bit
     // target); smoothing hints are anti-aliasing requests the NV2A honours only with AA surfaces (U).
@@ -536,7 +554,7 @@ void Kelvin::method(std::uint32_t grclass, std::uint32_t m, std::uint32_t p) {
     case M_POLY_OFFSET_LINE_ENABLE: case M_POLY_OFFSET_SCALE: case M_POLY_OFFSET_BIAS: case M_PROVOKING_VERTEX:
     case M_ZMIN_MAX_CONTROL:
         return;
-    case M_LIGHT_ENABLE_MASK: light_mask_ = p; return;
+    case M_LIGHT_ENABLE_MASK: light_mask_ = p; ff_dirty_ |= kFfMisc; return;
     case M_POLY_OFFSET_FILL_ENABLE: if (p) feature("polygon offset (depth bias)"); return;
     case M_FRONT_POLYGON_MODE: case M_BACK_POLYGON_MODE: if (p != 0x1B02) feature("point or line polygon mode"); return;
     case M_LOGIC_OP_ENABLE: if (p) feature("logic op"); return;
@@ -562,15 +580,15 @@ void Kelvin::method(std::uint32_t grclass, std::uint32_t m, std::uint32_t p) {
     case M_STENCIL_OP_FAIL: zs_.op_fail = stencil_op(p); return;
     case M_STENCIL_OP_ZFAIL: zs_.op_zfail = stencil_op(p); return;
     case M_STENCIL_OP_ZPASS: zs_.op_zpass = stencil_op(p); return;
-    case M_SPECULAR_ENABLE: specular_ = p != 0; return;
+    case M_SPECULAR_ENABLE: specular_ = p != 0; ff_dirty_ |= kFfMisc; return;
     case M_CLIP_MIN: clip_min_ = as_f(p); return;
-    case M_CLIP_MAX: clip_max_ = as_f(p); return;
+    case M_CLIP_MAX: clip_max_ = as_f(p); ff_dirty_ |= kFfMisc; return;
     case M_TRANSFORM_EXECUTION_MODE: exec_mode_ = p & 3; return;
     case M_TRANSFORM_PROGRAM_LOAD: prog_load_ = p; return;
     case M_TRANSFORM_PROGRAM_START: prog_start_ = p; return;
     case M_TRANSFORM_CONSTANT_LOAD: const_load_ = p; return;
-    case M_DIFFUSE4UB: attr_[kAttrDiffuse].inline_value = ub4(p); return;
-    case M_SPECULAR4UB: attr_[kAttrSpecular].inline_value = ub4(p); return;
+    case M_DIFFUSE4UB: attr_[kAttrDiffuse].inline_value = ub4(p); ff_dirty_ |= kFfAttr; return;
+    case M_SPECULAR4UB: attr_[kAttrSpecular].inline_value = ub4(p); ff_dirty_ |= kFfAttr; return;
     case M_ZSTENCIL_CLEAR_VALUE: clear_zs_ = p; return;
     case M_COLOR_CLEAR_VALUE: clear_color_ = p; return;
     case M_CLEAR_RECT_H: clear_rect_h_ = p; return;
@@ -655,6 +673,7 @@ std::size_t Kelvin::method_span(const std::uint32_t* it, std::size_t n) {
             if (const_load_ < kVpConstants) {
                 set_comp(consts_[const_load_], s % 4, as_f(p));
                 vp_const_dirty_ = true;
+                ff_const_written(const_load_);
             }
             if (s % 4 == 3) ++const_load_;
         }
@@ -708,7 +727,7 @@ void Kelvin::clear_surface(std::uint32_t p) {
     r_->clear(s, r, c, mask);
 }
 
-CombinerConfig Kelvin::combiner_config() {
+const CombinerConfig& Kelvin::combiner_config() {
     // NGB_PGRAPH_KELVIN_DIRTY=0 rebuilds at every draw (the behaviour before ADR 0041), generation 0.
     static const bool dirty_bits = [] { const char* e = std::getenv("NGB_PGRAPH_KELVIN_DIRTY"); return !(e && e[0] == '0'); }();
     if (!dirty_bits || comb_dirty_) {
@@ -1148,15 +1167,18 @@ void Kelvin::window_clip_regions(const IRect& base, const std::vector<IRect>& rs
     flush(open);
 }
 
-NvDrawState Kelvin::draw_state() {
-    NvDrawState d;
+const NvDrawState& Kelvin::draw_state() {
+    // rc8: one state block reused across draws (no CombinerConfig constructed and copied twice per draw); the combiner
+    // is copied in only when its generation moved (always with NGB_PGRAPH_KELVIN_DIRTY=0, generation 0).
+    NvDrawState& d = ds_;
     d.blend = blend_;
     d.zs = zs_;
     d.raster = raster_;
     d.alpha = alpha_;
     if (control0_ & (1u << 16)) feature("w-buffered depth (z perspective)");
     d.color_mask = color_mask_;
-    d.combiner = combiner_config();
+    const CombinerConfig& cc = combiner_config();
+    if (comb_gen_ == 0 || d.combiner_gen != comb_gen_) d.combiner = cc;
     d.combiner_gen = comb_gen_;
     // SET_FOG_COLOR carries ABGR (red in bits 0-7; xemu pgraph.c, (1)).
     d.fog_color = nv_argb((fog_color_ & 0xFF00FF00u) | ((fog_color_ & 0xFFu) << 16) | ((fog_color_ >> 16) & 0xFFu));
@@ -1661,7 +1683,7 @@ inline std::uint32_t f2u(float f) { std::uint32_t u; std::memcpy(&u, &f, 4); ret
 
 // The GPU path's state block (layout: nv_renderer.hpp, kNvFfStateWords). Mirrors what ff_transform, ff_lighting and
 // transform() read.
-void Kelvin::ff_gpu_state(NvFfDraw* d) const {
+void Kelvin::ff_gpu_state(NvFfDraw* d, unsigned groups) const {
     std::array<std::uint32_t, kNvFfStateWords>& w = d->state;
     auto f4 = [&](int at, float a, float b, float c, float e) {
         w[static_cast<std::size_t>(at)] = f2u(a);
@@ -1673,6 +1695,7 @@ void Kelvin::ff_gpu_state(NvFfDraw* d) const {
     auto m16 = [&](int at, const std::array<float, 16>& m) {
         for (int i = 0; i < 16; ++i) w[static_cast<std::size_t>(at + i)] = f2u(m[static_cast<std::size_t>(i)]);
     };
+    if (groups & (kFfMisc | kFfTexgen)) {
     bool texgen = false;
     for (const auto& st : texgen_mode_)
         for (std::uint32_t g : st) texgen = texgen || g != 0;
@@ -1691,7 +1714,14 @@ void Kelvin::ff_gpu_state(NvFfDraw* d) const {
     w[10] = w[11] = 0;
     const NvSurface s = surface();
     f4(12, static_cast<float>(s.w), static_cast<float>(s.h), clip_max_ > 0 ? clip_max_ : 1.0f, 0.0f);
-    for (int r = 0; r < 4; ++r) v4(16 + 4 * r, consts_[static_cast<std::size_t>(r)]);
+    d->variant.lit = lighting_ ? 1 : 0;
+    d->variant.skin = static_cast<std::uint8_t>(w[7]);
+    d->variant.texgen = (texgen || texmat) ? 1 : 0;
+    d->variant.fog = fog_enable_ ? 1 : 0;
+    }
+    if (groups & kFfConst)
+        for (int r = 0; r < 4; ++r) v4(16 + 4 * r, consts_[static_cast<std::size_t>(r)]);
+    if (groups & kFfMisc) {
     v4(32, consts_[59]);
     f4(36, fog_params_[0], fog_params_[1], fog_params_[2], 0.0f);
     v4(40, fog_plane_);
@@ -1699,17 +1729,21 @@ void Kelvin::ff_gpu_state(NvFfDraw* d) const {
     f4(48, scene_ambient_[0], scene_ambient_[1], scene_ambient_[2], 0.0f);
     f4(52, eye_position_[0], eye_position_[1], eye_position_[2], eye_position_[3]);
     f4(56, specular_params_[0], specular_params_[1], specular_params_[2], 0.0f);
-    for (int i = 0; i < 16; ++i) v4(60 + 4 * i, attr_[static_cast<std::size_t>(i)].inline_value);
-    for (int m = 0; m < 4; ++m) {
-        m16(124 + 16 * m, mv_[static_cast<std::size_t>(m)]);
-        m16(188 + 16 * m, inv_mv_[static_cast<std::size_t>(m)]);
-        m16(252 + 16 * m, tex_mat_[static_cast<std::size_t>(m)]);
     }
+    if (groups & kFfAttr)
+        for (int i = 0; i < 16; ++i) v4(60 + 4 * i, attr_[static_cast<std::size_t>(i)].inline_value);
+    for (int m = 0; m < 4; ++m) {
+        if (groups & kFfMv) m16(124 + 16 * m, mv_[static_cast<std::size_t>(m)]);
+        if (groups & kFfInvMv) m16(188 + 16 * m, inv_mv_[static_cast<std::size_t>(m)]);
+        if (groups & kFfTexMat) m16(252 + 16 * m, tex_mat_[static_cast<std::size_t>(m)]);
+    }
+    if (groups & kFfTexgen)
     for (int t = 0; t < 4; ++t)
         for (int c = 0; c < 4; ++c) {
             w[static_cast<std::size_t>(316 + 4 * t + c)] = texgen_mode_[static_cast<std::size_t>(t)][static_cast<std::size_t>(c)];
             v4(332 + 16 * t + 4 * c, tex_plane_[static_cast<std::size_t>(t)][static_cast<std::size_t>(c)]);
         }
+    if (groups & kFfLights)
     for (int i = 0; i < 8; ++i) {
         const Light& L = lights_[static_cast<std::size_t>(i)];
         const int b = 396 + 36 * i;
@@ -1723,10 +1757,27 @@ void Kelvin::ff_gpu_state(NvFfDraw* d) const {
         f4(b + 28, L.falloff[0], L.falloff[1], L.falloff[2], 0.0f);
         f4(b + 32, L.spot_dir[0], L.spot_dir[1], L.spot_dir[2], L.spot_dir[3]);
     }
-    d->variant.lit = lighting_ ? 1 : 0;
-    d->variant.skin = static_cast<std::uint8_t>(w[7]);
-    d->variant.texgen = (texgen || texmat) ? 1 : 0;
-    d->variant.fog = fog_enable_ ? 1 : 0;
+}
+
+// NGB_PGRAPH_KELVIN_DIRTY=0 rebuilds the whole block every draw; =verify rebuilds it too and counts a difference from
+// the diffed block as an unsupported feature (the A/B check that no method writing an input lacks its group mark).
+void Kelvin::ff_gpu_state_diffed(NvFfDraw* d) {
+    static const int mode = [] {
+        const char* e = std::getenv("NGB_PGRAPH_KELVIN_DIRTY");
+        return e && e[0] == '0' ? 0 : e && std::strcmp(e, "verify") == 0 ? 2 : 1;
+    }();
+    ff_gpu_state(d, mode == 0 ? unsigned(kFfAll) : ff_dirty_);
+    ff_dirty_ = 0;
+    if (mode == 2) {
+        NvFfDraw full;
+        ff_gpu_state(&full, kFfAll);
+        if (full.state != d->state || full.variant.lit != d->variant.lit || full.variant.skin != d->variant.skin ||
+            full.variant.texgen != d->variant.texgen || full.variant.fog != d->variant.fog) {
+            feature("FF state dirty-bit mismatch (verify)");
+            d->state = full.state;
+            d->variant = full.variant;
+        }
+    }
 }
 
 // Attribute streams for the GPU path, read in place: an inline array (gidx null: vertex k is the k-th packed vertex)
@@ -1910,7 +1961,7 @@ void Kelvin::draw_end() {
     std::vector<NvVertex>& v = v_scratch_;   // reused across draws: no allocation per draw once warmed up
     if (gpu) {
         v.clear();
-        ff_gpu_state(&ffd);
+        ff_gpu_state_diffed(&ffd);
     } else if (gpu_vp) {
         v.clear();
         vp_gpu_state(&vpd);
@@ -2003,9 +2054,9 @@ void Kelvin::draw_end() {
     st_.triangles += icount / 3;
     const auto t2 = clk::now();
     // Draw state (combiner, texture and render-target stages) is the profiler's "state" phase, not "vertex".
-    const NvDrawState ds = [&] {
+    const NvDrawState& ds = [&]() -> const NvDrawState& {
         ngb::prof::RenderScope state_phase(ngb::prof::kState);
-        NvDrawState d = draw_state();
+        const NvDrawState& d = draw_state();
         count_draw_kind(v, d.combiner);
         return d;
     }();
