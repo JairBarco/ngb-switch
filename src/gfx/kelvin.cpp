@@ -637,8 +637,9 @@ std::size_t Kelvin::method_span(const std::uint32_t* it, std::size_t n) {
     }
     // Transform program (0x0B00-0x0B7F) and constants (0x0B80-0x0BFF): the same stores as KOp::Program / KOp::Constant.
     auto in_window = [](std::uint32_t m, std::uint32_t base) { return m >= base && m < base + 128 && (m & 3) == 0; };
-    const std::uint32_t base = in_window(m0, M_TRANSFORM_PROGRAM) ? M_TRANSFORM_PROGRAM
-                             : in_window(m0, M_TRANSFORM_CONSTANT) ? M_TRANSFORM_CONSTANT : 0;
+    const std::uint32_t base = in_window(m0, M_TRANSFORM_PROGRAM)    ? static_cast<std::uint32_t>(M_TRANSFORM_PROGRAM)
+                             : in_window(m0, M_TRANSFORM_CONSTANT) ? static_cast<std::uint32_t>(M_TRANSFORM_CONSTANT)
+                                                                   : 0u;
     if (!base || !table_dispatch()) return 0;
     std::size_t k = 0;
     for (; k < n && it[k * kW + 2] == 0x97 && in_window(it[k * kW], base); ++k) {
