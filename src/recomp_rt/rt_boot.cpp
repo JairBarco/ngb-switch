@@ -1066,8 +1066,9 @@ void apu_feed_counters(uint64_t out[7]) {
     out[4] = f.held_frames; out[5] = f.holds; out[6] = f.hold_timeouts;
 }
 
-void apu_pace_wall_now(bool feed_hold) {
+void apu_pace_wall_now(bool feed_hold, int resume_frames) {
     if (!g || g->devices.apu.paced()) return;
+    if (resume_frames >= 0) g->devices.apu.set_feed_resume_frames(static_cast<uint32_t>(resume_frames));
     if (!g_apu_wall) g_apu_wall = &apu_steady_ns;
     g->devices.apu.set_feed_hold(feed_hold);
     g->devices.apu.set_pace_clock(dev::Apu::Clock{nullptr, [](void*) { return g_apu_wall(); }});

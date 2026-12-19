@@ -169,9 +169,12 @@ public:
     };
     const FeedStats& feed_stats() const { return feed_; }
     void set_feed_hold(bool on) { feed_hold_ = on; }
+    void set_feed_resume_frames(uint32_t n) { feed_resume_ = n; }  // default kResumeFrames (harness A/B)
     bool feed_hold() const { return feed_hold_; }
     static constexpr unsigned kRingBlocks = 1024, kMinBlockFrames = 64;
-    static constexpr uint32_t kResumeFrames = 2400;  // 50 ms written ahead before a held ring voice resumes
+    // Frames the guest must have written ahead before a held ring voice resumes. 0 (resume at once) measured best on the
+    // host harness: 50 ms halves the number of pauses but doubles the silence (ADR 0043). Harness A/B only.
+    static constexpr uint32_t kResumeFrames = 0;
     static constexpr uint32_t kMaxHoldFrames = 750;  // 500 ms: then play on (a writer that rewrote the same bytes)
     uint64_t vp_notifies() const { return notifies_; }
     uint64_t vp_traps() const { return traps_; }
@@ -229,6 +232,7 @@ private:
     uint64_t list_voices_[3] = {0, 0, 0};
     FeedStats feed_;
     bool feed_hold_ = false;
+    uint32_t feed_resume_ = kResumeFrames;
     unsigned list_mute_ = 0, cur_list_ = 0;
     uint64_t vp_frames_ = 0, vp_methods_ = 0, voices_on_ = 0, voices_ended_ = 0, notifies_ = 0, traps_ = 0;
     RamView ram_;

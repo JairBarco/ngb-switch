@@ -338,11 +338,11 @@ bool Apu::ring_check(uint32_t v, VoiceState& s, uint32_t fmt, uint32_t cbo, uint
         if (!s.rb_fed) ++feed_.ring_voices;
         s.rb_fed = true;
     }
-    // Resume only once the guest has written kResumeFrames ahead (or half the ring): a guest that feeds slower than
-    // real time is then heard in a few longer runs with short pauses, not chopped into one-frame grains.
+    // Optionally resume only once the guest has written feed_resume_ frames ahead (or half the ring): fewer, longer
+    // pauses (set_feed_resume_frames; the default 0 resumes as soon as the next blocks are fresh).
     bool short_ahead = false;
-    if (feed_hold_ && s.rb_fed && s.hold && !stale_enter && !stale_ahead) {
-        const uint32_t want = std::min<uint32_t>(kResumeFrames, loop_len / 2);
+    if (feed_hold_ && s.rb_fed && s.hold && !stale_enter && !stale_ahead && feed_resume_) {
+        const uint32_t want = std::min<uint32_t>(feed_resume_, loop_len / 2);
         uint32_t fresh = 0, pos = at(0);
         int32_t b = block_of(pos);
         if (b == s.rb_cur) {  // the block the read point is in was played on entry: count from the next one

@@ -922,7 +922,7 @@ struct FeedResult {
     double heard_s = 0, seconds = 0;
 };
 FeedResult simulate_feed(bool hold, double rate, double seconds, uint32_t cap, double stall_every_s = 0,
-                         double stall_s = 0) {
+                         double stall_s = 0, uint32_t resume = 0) {
     constexpr uint32_t kRing = 4800, kV = 90;  // 100 ms ring
     constexpr double kHz = 375.0, kAmp = 6000.0;
     platform::AudioRing ring(9600);
@@ -937,6 +937,7 @@ FeedResult simulate_feed(bool hold, double rate, double seconds, uint32_t cap, d
     for (uint32_t i = 0; i < kRing; ++i) put(i);  // prefilled, as a stream starts
     r.voice(kV, Rig::fmt(1, 1, false, true, 1), 0, 0, kRing - 1, 0, kFront, kBoth);
     r.apu.set_feed_hold(hold);
+    r.apu.set_feed_resume_frames(resume);
     g_sim_wall = g_sim_guest = 0;
     r.apu.set_clock(Apu::Clock{nullptr, &sim_guest});
     r.apu.set_pace_clock(Apu::Clock{nullptr, &sim_wall});
@@ -1013,7 +1014,7 @@ TEST(feed_hold_slow_writer_replays_without_and_waits_with_the_hold) {
     print_feed("guest 0.6, feed hold", on);
     CHECK(off.feed.ring_stale > 50 && off.lapped > 0);
     CHECK(on.feed.ring_stale == 0 && on.lapped == 0);
-    CHECK(on.feed.holds > 0 && on.feed.holds < 200 && on.feed.hold_timeouts == 0);  // a few long runs, not grains
+    CHECK(on.feed.holds > 0 && on.feed.hold_timeouts == 0);
     CHECK(on.heard_s > 0.5 * (on.seconds - 1));  // the guest's 0.6 of real time, heard once
 }
 
@@ -1073,4 +1074,14 @@ TEST(feed_hold_stream_voice_waits_for_the_guest_to_re_arm_its_list) {
             CHECK(r.cap.l(at + 64) == 1000 && r.apu.feed_stats().hold_timeouts == 0);
         }
     }
+}
+
+TEST(feed_hold_resume_threshold_trades_fewer_pauses_for_longer_ones) {
+    // The harness A/B knob: waiting for 50 ms written ahead before a held voice resumes makes fewer, longer pauses.
+    const FeedResult now = simulate_feed(true, 0.6, 20, 800);
+    const FeedResult later = simulate_feed(true, 0.6, 20, 800, 0, 0, 2400);
+    print_feed("guest 0.6, resume at once", now);
+    print_feed("guest 0.6, resume after 50 ms", later);
+    CHECK(later.feed.ring_stale == 0 && later.feed.hold_timeouts == 0);
+    CHECK(later.feed.holds * 3 < now.feed.holds);
 }

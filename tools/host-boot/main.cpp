@@ -397,6 +397,7 @@ struct Model {
 };
 std::vector<Model> g_models;
 int64_t g_from_ms = -1;
+int g_apu_resume = -1;            // --apu-feed-resume-ms: frames written ahead before a held stream resumes
 int g_apu_pace = 0;               // --apu-pace: 0 guest clock, 1 wall clock, 2 wall clock with feed holds (ADR 0043)
 void (*g_on_realtime)() = nullptr;
 std::atomic<bool> g_on{false};
@@ -461,7 +462,7 @@ void on_vblank(int64_t guest_ns) {
         ngb::glue::set_vblank_hooks(h);
         ngb::boot::set_game_speed_mode(ngb::rt::GameSpeedMode::Auto);
         g_last_flips = ngb::boot::live_counters().nv2a_flips;
-        if (g_apu_pace) ngb::boot::apu_pace_wall_now(g_apu_pace == 2);
+        if (g_apu_pace) ngb::boot::apu_pace_wall_now(g_apu_pace == 2, g_apu_resume);
         g_on.store(true, std::memory_order_relaxed);
         if (g_on_realtime) g_on_realtime();
         return;
@@ -605,6 +606,7 @@ int main(int argc, char** argv) {
         else if (a == "--audio-wav" && v) audio_wav = argv[++i];
         else if (a == "--audio-out") audio_out = true;
         else if (a == "--audio-device-wav" && v) audio_dev_wav = argv[++i];
+        else if (a == "--apu-feed-resume-ms" && v) load::g_apu_resume = std::atoi(argv[++i]) * 48;
         else if (a == "--apu-pace" && v) {  // at --realtime-from-ms: guest | wall | wall-hold (ADR 0039 / 0043)
             const std::string m = argv[++i];
             load::g_apu_pace = m == "wall" ? 1 : m == "wall-hold" ? 2 : 0;

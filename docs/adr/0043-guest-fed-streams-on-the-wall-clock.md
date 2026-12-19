@@ -46,8 +46,9 @@ The VP must never consume a guest-fed stream faster than the guest feeds it. Eve
 instead of replaying:
 - a ring voice stops one block before the first stale block it would enter. The title's cursor then stays just behind
   its write position, so it sees almost the whole buffer free and fills it: no deadlock.
-- a held ring voice resumes once the guest has written 50 ms ahead (`kResumeFrames`, or half the ring). A slow writer
-  is then heard in a few longer runs, not chopped into 1-frame grains: 712 holds become 119 in the synthetic test.
+- a held ring voice resumes as soon as the next blocks are fresh again. An optional threshold (`kResumeFrames`, harness
+  `--apu-feed-resume-ms`) waits until the guest has written more first. In the synthetic test 50 ms turns 712 holds
+  into 119; on the real game it doubles the silence (Measurements), so the default is 0.
 - an SSL voice waits at the start of a list that has not been re-armed, after posting the previous list's notifier as
   before.
 - a held voice does not advance its position and sends nothing to the mixer, so only that voice is silent. The first
@@ -74,10 +75,34 @@ Host harness, real game, one run per cell, device output simulated at 48 kHz wal
 windows below -60 dBFS between sounds. A click is a second-difference spike above 12 times its local level and above
 3000.
 
-RESULTS_TABLE
+Guest at about 0.47 of real time (`--load guest-jitter:30:36`; 120 s of guest in 230-260 s of wall time, game speed
+107 %):
+
+| VP | underruns/s | concealed | stale replays (detector) | replayed 40 ms blocks | interior gaps | clicks | clipped |
+|---|---|---|---|---|---|---|---|
+| guest clock (rc5, `NGB_APU_PACE=guest`) | 4.51 | 139.5 s of 259 s | 0 | 0.2 % | 110 s in 987 runs | 387 | 0 |
+| wall clock (rc6, `NGB_APU_PACE=wall`) | 0.01 | 4.5 ms | 33,086 | 0.8 % | 1.4 s in 14 runs | 440 | 0 |
+| wall clock + feed hold (**default**) | 0.01 | 28.5 ms | **0** | **0 %** | 21.9 s in 1,246 runs | **7** | 0 |
+| feed hold, resume after 20 ms | 0.02 | 32.4 ms | 0 | 0 % | 25.5 s in 1,134 runs | 8 | 0 |
+| feed hold, resume after 50 ms | 0.01 | 47.1 ms | 0 | 0 % | 43.8 s in 666 runs | 10 | 0 |
+
+At about 0.4 (`guest-jitter:35:45`, 120 s of guest in 300 s): rc6 had 53,367 stale replays, 2.6 % replayed blocks and
+709 clicks. The feed hold had 0 replays, 0 % and 9 clicks, with 48 s of gaps in 2,255 runs. At full speed (guest
+clock, no load): 0 underruns, 0 stale, 0 clipped.
+
+Listening-style check (local WAVs of the device output, 30 s of the intro at 60-90 s of wall time, guest about 0.47;
+game audio, kept under `~/ngb-local`):
+- rc6: never silent, but 104 clicks, 0.3 % exact replays and twice the high-frequency energy above 8 kHz (0.12 % vs
+  0.06 %: the splices where the read point jumps a lap);
+- feed hold: 1 click, no replay, the same spectrum as the clean full-speed run (centroid 438 Hz, HF 0.06 %), and loud
+  84 % of the time. The music pauses in 268 short gaps, 4.8 s in all, where the guest had not written yet;
+- rc5: silent half the time (137 gaps, 15 s) and 45 clicks.
+
+The resume threshold (`set_feed_resume_frames`, harness `--apu-feed-resume-ms`) trades fewer pauses for more silence.
+It defaults to 0, which resumes as soon as the guest has written.
 
 Synthetic (`tests/devices/test_apu_audio.cpp`, a cursor-driven DirectSound-style ring writer):
-- guest at 0.6 with a capped writer: rc6 path, 6,646 stale replays; feed hold, 0 replays, 119 holds, none given up;
+- guest at 0.6 with a capped writer: rc6 path, 6,646 stale replays; feed hold, 0 replays, 712 holds, none given up;
 - 300 ms guest stalls every 2 s: rc6 path, 670 replays; feed hold, 0;
 - at full speed: no hold;
 - static loops: unaffected.
