@@ -181,8 +181,12 @@ struct HostFrames::Impl final : PgraphTap::Consumer {
         for (std::size_t i = 0; i < n; ++i) {
             if (ref) { ref_prepare(); ref->method(it[i].cls, it[i].method, it[i].param); }
             kelvin->method(it[i].cls, it[i].method, it[i].param);
-            beat();   // a slow batch (GPU-bound draws) is progress, not a stall (pgraph_tap.hpp)
+            // A slow batch (GPU-bound draws) is progress, not a stall (pgraph_tap.hpp). Every 64 methods: an atomic add
+            // per method was 8 % of the harness's render thread (the console's GameFrames has no per-method beat), which
+            // skewed the host-to-console render factor (FRAME_BUDGET.md, rc8 budget model).
+            if ((i & 63) == 63) beat();
         }
+        beat();
     }
     // Readback-free flip (ADR 0025 amendment 4): the surface is copied on the GPU and submitted without a wait; only
     // the frames written as PNG (every Nth) are read back. NGB_PGRAPH_READBACK=1 restores a readback per flip.

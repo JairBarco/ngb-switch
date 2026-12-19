@@ -925,7 +925,7 @@ a stall, not a per-frame cost.
 | Movies and cutscenes (11) | 1-5 | 2-6 | 2.5-4.3 | 16.7 | 16.8 / 17-200 | yes at p50; p95 spikes are compiles |
 | Mission start and loading (t 330-450 s, 13) | 2-90 | 17-950 | 15-23 | 33-967 | 150-9740 | **no**: 377 on-demand compiles, 254k skipped draws, GPU waits 240-490 ms |
 | Mission 1 gameplay (t 460-500 s, 4) | 9.6-11 | **24.6-25.7** | 15.8-16.3 | 33.3 | 33.5 / 67-167 | **at p50, misses at p95** |
-| Fights | — | — | — | — | — | not in the log, no host route yet |
+| Fights (host route, E) | ~10 | **~40** | ~22 | 50 | — (not in the console log) | **no**: render thread about 1.6x the walk |
 
 **Where gameplay time goes (C).** The render thread is the critical path: 75 % busy, its samples split parse 43 %
 (Kelvin method dispatch, clears, render-target notes, the flip's snapshot), vertex 19 % (vertex gather and upload,
@@ -939,6 +939,22 @@ console memory, async pusher, scale 1.5, warm pipeline cache, per-flip `NGB_PGRA
 **8.2x** in the mission, **5.5x** in the menus; GPU **7.5-8.3x** at scale 1.5 (the console block at 768 MHz GPU gives the
 lower one). The spread between classes is 25-35 %: per-draw cost depends on content (vertex bytes, state changes), so a
 single factor is a planning number (E), not a measurement.
+
+**Fights (H, then E).** A local fight route (the gameplay route to 300 s guest, then light and strong attacks with
+movement; `main` `94d291a` harness, scale 1.5, warm cache, no frame readbacks) against the walk of the same run: render
+thread 3.63 vs 2.28 ms per flip (1.59x) at about 295 vs 310 draws per flip, GPU 2.78 vs 1.95 ms (1.42x). Scaled by the
+console's walk (render 25 ms, GPU 16 ms) a fight needs about 40 ms on the render thread and 22 ms on the GPU: 50 ms per
+game frame, 20 fps. Draw count does not explain it (fewer draws); the extra is per-draw work (state, effects, render
+targets).
+
+**Measured and dropped (H, identical frames).** A per-stage texture memo (repeat texture stages in a frame returned
+without the format, render-target and cache lookups) hit 2.09 M times on the fight route and changed render-thread time
+by under 0.5 % (2.074 vs 2.066 ms walk, 3.217 vs 3.213 fight): the cost is the once-per-frame hashing, not the repeat
+lookups. A prefetching sparse render-target hash was no faster on the M1 (12 us per 1.2 MB target cold, either way);
+it may help the A57, which cannot be shown on the Mac. Harness only: `HostFrames` called the producer's heartbeat (an
+atomic add) per method, 8-10 % of the harness's render thread, which the console does not pay; now every 64 methods
+(walk 2.28 to 2.07 ms, fight 3.63 to 3.21 ms per flip, frames identical). Host factors above were taken before this
+fix; with it the render factor is about 9-12x.
 
 **rc7 and rc8 expectations (E).** rc7 ships the persistent pipeline cache, prewarm and the draw wait: the loading class
 should lose its compile stalls after the first launch. Dynamic resolution (rc7 default) lowers the GPU term when it is
