@@ -104,6 +104,16 @@ vk-errors.txt; the other frames are deleted after analysis), and exits 1 when an
 opens `<run>/<scene>/` for the FAIL rows only, and WARN rows only if a trend matters. It never reads logs of passing scenes.
 To reproduce: `scripts/stability.sh --seed <seed> --scenes <K>` on the same build.
 
+**Amendment 1 (2026-12-19): render from boot, cheapest run first.** The first quick run on rc6 code reported every frame of
+the two gameplay scenes blank (0 textures bound, 368,453 texture failures, 206 M vertex-fetch failures). Cause (H): the
+suite started the renderer mid-run with `--frames-from-ms`, so it missed the boot-time texture uploads and Kelvin/DMA state;
+rc5 and rc6 builds fail the same way with that option and give normal frames without it. The suite now renders from boot
+(frames are mapped to guest time by their flip number), reads only the `pgraph: frames=` summary line (the detail lines
+used to overwrite it, so texture and vertex-fetch failures were never flagged; `textures=0` with draws is now flagged),
+plans and runs per run group (route plus harness options), runs the groups cheapest first so the real-time game-speed run
+cannot starve the menu and movie windows, and skips a group that no longer fits the budget instead of cutting it into a
+false hang.
+
 ## Consequences
 
 - One cheap run catches blank or garbage frames, stalls, crashes, memory over budget and frame-time regressions between builds.

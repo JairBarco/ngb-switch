@@ -81,6 +81,68 @@ class T(unittest.TestCase):
         gs = [s for s in cfg["scenes"] if s.get("min_game_speed")]
         self.assertTrue(gs and "--game-speed" in gs[0]["harness_args"])
 
+    def test_summary_line_is_not_overwritten_by_detail_lines(self):
+        r = st.parse_report("pgraph: frames=9 written=3 non_empty=0/3 draws=50 texture_failures=7 vertex_fetch_failures=9 "
+                            "textures=0\npgraph: render_thread_ms transform=1.0 state=1.0 renderer=1.0 vertices=5\n"
+                            "nv2a: words=1 flips=600 vblanks=601\nstage=stopped end=time-limit guest_ms=10000\n")
+        self.assertEqual((r["pg"]["texture_failures"], r["pg"]["vertex_fetch_failures"], r["pg"]["textures"]), (7, 9, 0))
+        self.assertEqual(r["flips"], 600)
+
+    def test_frame_files_map_to_guest_time(self):
+        self.assertEqual(st.frame_flip("/x/frame_015000.png"), 15000)
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "l.csv")
+            # eight-column log from guest 250 s: flips column maps exactly; outside it the mean flip rate is used
+            rows = ["guest_ms,guest_cpu_ns,process_cpu_ns,wall_ns,gs_frames,gs_ticks,flips,vblanks"] + [
+                "%d,1,1,1,0,0,%d,%d" % (250000 + i * 1000, 14000 + i * 50, 14000 + i * 50) for i in range(30)]
+            open(p, "w").write("\n".join(rows))
+            to_s = st.flip_clock(p, {"flips": 6000, "guest_ms": 100000})
+            self.assertAlmostEqual(to_s(14100), 252.0)
+            self.assertAlmostEqual(to_s(600), 10.0)
+            self.assertAlmostEqual(st.flip_clock(os.path.join(d, "none.csv"), {"flips": 6000, "guest_ms": 100000})(3000), 50.0)
+
+    def test_runs_cheapest_group_first_and_keeps_options_apart(self):
+        sc = [{"id": "gs", "category": "chapter", "status": "ready", "route": "g.txt", "est_wall_s": 330,
+               "harness_args": ["--realtime"]},
+              {"id": "walk", "category": "chapter", "status": "ready", "route": "g.txt", "est_wall_s": 200},
+              {"id": "menu", "category": "menu", "status": "ready", "route": "none.txt", "est_wall_s": 60},
+              {"id": "movie", "category": "movie", "status": "ready", "route": "none.txt", "est_wall_s": 60}]
+        order = st.run_order(sc)
+        self.assertEqual([[s["id"] for s in g] for _, g in order], [["menu", "movie"], ["walk"], ["gs"]])
+        # the real-time scene is its own run, so the planner pays for it in full (not as an extension of g.txt)
+        self.assertEqual({s["id"] for s in st.pick_scenes({"scenes": sc}, 1, 9, 400)} >= {"menu", "movie"}, True)
+        self.assertEqual(len(st.pick_scenes({"scenes": sc}, 1, 9, 400)), 3)
+
+    def test_renderer_starts_at_boot(self):
+        # --frames-from-ms starts the renderer mid-run: it misses the boot-time texture and Kelvin/DMA state and
+        # every frame after is blank. The suite must render from boot.
+        seen = {}
+
+        class P:
+            pid = 0
+
+            def __init__(self, cmd, **kw):
+                seen["cmd"] = cmd
+
+            def wait(self, timeout=None):
+                return 0
+
+        class O:
+            binary = "hb"
+            dur = staticmethod(lambda s: s["dur_s"])
+        with tempfile.TemporaryDirectory() as d:
+            route = os.path.join(d, "r.txt")
+            open(route, "w").write("# r\n")
+            old = (st.find_route, st.make_run_root, st.subprocess.Popen)
+            st.find_route, st.make_run_root, st.subprocess.Popen = (lambda n: route), (lambda *a: None), P
+            try:
+                st.run_group(O(), "r.txt", [{"id": "s", "start_s": 250, "dur_s": 30, "est_wall_s": 200}], 1,
+                             os.path.join(d, "g"), d, 600)
+            finally:
+                st.find_route, st.make_run_root, st.subprocess.Popen = old
+        self.assertIn("--frames", seen["cmd"])
+        self.assertNotIn("--frames-from-ms", seen["cmd"])
+
 
 if __name__ == "__main__":
     unittest.main()

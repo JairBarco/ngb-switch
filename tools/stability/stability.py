@@ -7,7 +7,7 @@ scripted route (existing input-script system) with seeded random in-scene input,
 failure artefacts under ~/ngb-local/stability/<run>/. Everything frame-time related is a proxy, console unconfirmed.
 Game data, frames and saves stay under ~/ngb-local; nothing here writes into a checkout.
 """
-import argparse, glob, hashlib, json, os, random, re, shutil, signal, subprocess, sys, time, zlib
+import argparse, bisect, glob, hashlib, json, os, random, re, shutil, signal, subprocess, sys, time, zlib
 
 HOME = os.path.expanduser("~")
 LOCAL = os.path.join(HOME, "ngb-local")
@@ -25,7 +25,8 @@ def load_scenes(path=None):
 
 def pick_scenes(cfg, seed, k, budget_s):
     """Seeded picker: one scene per category first (shuffled), then the rest; stops at k scenes or when the
-    estimated wall time (routes shared by several windows are paid once) exceeds the budget."""
+    estimated wall time (a run group, i.e. route plus harness options, shared by several windows is paid once) exceeds
+    the budget."""
     rng = random.Random(seed)
     ready = [s for s in cfg["scenes"] if s["status"] == "ready"]
     rng.shuffle(ready)
@@ -41,13 +42,28 @@ def pick_scenes(cfg, seed, k, budget_s):
     for s in order:
         if len(picked) >= k:
             break
-        extra = max(0, s["est_wall_s"] - routes.get(s["route"], 0))
+        key = group_key(s)
+        extra = max(0, s["est_wall_s"] - routes.get(key, 0))
         if picked and cost + extra > budget_s:
             continue
-        routes[s["route"]] = max(routes.get(s["route"], 0), s["est_wall_s"])
+        routes[key] = max(routes.get(key, 0), s["est_wall_s"])
         cost += extra
         picked.append(s)
     return picked
+
+
+def group_key(s):
+    """Scenes with the same route and harness options share one harness run."""
+    return (s["route"], " ".join(s.get("harness_args", [])))
+
+
+def run_order(picked):
+    """Run groups cheapest first, so a long scene (the real-time game-speed run) cannot starve the short menu and
+    movie windows of the quick budget."""
+    groups = {}
+    for s in picked:
+        groups.setdefault(group_key(s), []).append(s)
+    return sorted(groups.items(), key=lambda kv: (max(s["est_wall_s"] for s in kv[1]), kv[0]))
 
 
 def fuzz_script(rng, scene, start_s, end_s):
@@ -257,6 +273,35 @@ def frame_cost(csv_path, lo_ms, hi_ms, scale):
             "over_33_pairs": 100.0 * sum(v > 33.3 for v in pairs) / max(len(pairs), 1), "spikes": len(spikes)}
 
 
+def frame_flip(path):
+    """Flip number of a frame file (frame_NNNNNN.png: the renderer runs from boot, so it counts the guest's flips)."""
+    m = re.search(r"frame_(\d+)\.png$", path)
+    return int(m.group(1)) if m else -1
+
+
+def flip_clock(csv_path, rep):
+    """Flip number -> guest seconds: the frame log's flips column where it covers the flip (eight-column logs), else
+    the run's mean flip rate (nv2a flips over guest_ms)."""
+    pts = []
+    try:
+        with open(csv_path) as f:
+            next(f, None)
+            for line in f:
+                p = line.strip().split(",")
+                if len(p) >= 7 and p[0].isdigit() and p[6].isdigit():
+                    pts.append((int(p[6]), int(p[0])))
+    except OSError:
+        pass
+    rate = rep.get("flips", 0) / max(rep.get("guest_ms", 0), 1)   # flips per guest ms
+
+    def to_s(n):
+        if pts and pts[0][0] <= n <= pts[-1][0]:
+            i = bisect.bisect_left(pts, (n, -1))
+            return pts[i][1] / 1000.0
+        return n / rate / 1000.0 if rate > 0 else -1.0
+    return to_s
+
+
 # ---------------------------------------------------------------- report parsing
 def kv(line):
     return dict(t.split("=", 1) for t in line.split() if "=" in t)
@@ -269,11 +314,17 @@ def parse_report(text):
             d = kv(line)
             r["end"], r["stage"], r["guest_ms"] = d.get("end", "?"), d.get("stage", "?"), int(d.get("guest_ms", 0) or 0)
             r["first_unimplemented"] = d.get("first_unimplemented", "-")
-        elif line.startswith("pgraph:"):
+        elif line.startswith("pgraph: frames="):
+            # only the summary line: the later "pgraph: ..." detail lines used to overwrite it, so texture and
+            # vertex-fetch failures were never flagged
             r["pg"] = {k: int(v) for k, v in kv(line).items() if v.isdigit()}
             m = re.search(r"non_empty=(\d+)/(\d+)", line)
             if m:
                 r["pg"]["non_empty"], r["pg"]["inspected"] = int(m.group(1)), int(m.group(2))
+        elif line.startswith("nv2a:"):
+            d = kv(line)
+            if d.get("flips", "").isdigit():
+                r["flips"] = int(d["flips"])
         elif line.startswith("mem:"):
             m = re.search(r"total_peak_mib=([\d.]+)", line)
             if m:
@@ -326,7 +377,9 @@ def run_group(opts, route, scenes, rng_seed, gdir, base_root, budget_left_s):
     cmd = ["nice", "-n", "19", opts.binary, "--xbe", os.path.join(root, "game", "default.xbe"), "--root", root,
            "--time-limit-ms", str(int(hi * 1000 + 500)), "--log", os.path.join(gdir, "harness.log"),
            "--console-memory", "--deterministic-capture", "--input-script", spath,
-           "--frames", "30", "--frames-dir", frames, "--frames-from-ms", str(int(lo * 1000)),
+           # The renderer runs from boot: started mid-run (--frames-from-ms) it misses the texture uploads and the
+           # Kelvin/DMA state set before, and every frame after is blank (0 textures, vertex-fetch failures).
+           "--frames", "30", "--frames-dir", frames,
            "--frame-log", flog, "--frame-log-from-ms", str(int(lo * 1000)),
            "--mem-sample-ms", "1000", "--audio-timeline", os.path.join(gdir, "audio.csv"),
            "--wall-limit-s", str(wall), "--crash-handler"]
@@ -373,6 +426,8 @@ def judge(opts, g, scene, gdir, sdir):
     for k in ("texture_failures", "vertex_fetch_failures", "flip_timeouts"):
         if pg.get(k):
             flags.append("%s=%d" % (k, pg[k]))
+    if pg.get("draws") and not pg.get("textures"):
+        flags.append("textures=0")
     verr = [l for l in g["stderr"].splitlines() if VK_ERR.search(l)]
     if verr:
         (fails if g["validation"] else flags).append("vk-errors=%d" % len(verr))
@@ -387,10 +442,9 @@ def judge(opts, g, scene, gdir, sdir):
     if not g["validation"]:
         flags.append("no-vk-validation-layer")
     # frame sanity on up to 12 frames spread over this scene's window
-    files = sorted(glob.glob(os.path.join(g["frames"], "frame_*.png")))
-    span = max(g["hi"] - g["lo"], 1)
-    mine = [f for i, f in enumerate(files) if scene["start_s"] <= g["lo"] + span * i / max(len(files), 1) <= scene["start_s"] + opts.dur(scene)]
-    mine = mine[2:] if len(mine) > 4 else mine   # the first frames after a mid-run renderer start can be incomplete
+    to_s = flip_clock(g["flog"], rep)
+    mine = [f for f in sorted(glob.glob(os.path.join(g["frames"], "frame_*.png")))
+            if scene["start_s"] <= to_s(frame_flip(f)) <= scene["start_s"] + opts.dur(scene)]
     step = max(1, len(mine) // 12)
     bad, first_bad, hashes = 0, None, []
     for f in mine[::step][:12]:
@@ -554,16 +608,20 @@ def main(argv):
     o.binary, o.scale, o.mem_budget, o.goldens, o.update_goldens = binary, a.a57_scale, a.mem_budget_mib, gold, a.update_goldens
     o.dur = lambda s: s["dur_s"]
     started = time.time()
-    groups = {}
-    for s in picked:
-        groups.setdefault((s["route"], " ".join(s.get("harness_args", []))), []).append(s)
     rows, notes = [], ["harness: `%s`, root: `%s`" % (os.path.basename(os.path.dirname(binary)), os.path.basename(os.path.dirname(base)))]
     if not vk_layer_available():
         notes.append("Vulkan validation layer not installed: VK errors are counted from stderr only, not validated.")
-    for gi, ((route, _args), scenes) in enumerate(sorted(groups.items())):
+    order = run_order(picked)
+    keys = sorted(k for k, _ in order)
+    for key, scenes in order:
+        route = key[0]
+        gi = keys.index(key)   # the group's index in key order: its fuzz seed does not depend on the run order
         left = budget_min * 60 - (time.time() - started)
-        if rows and left < 60:
-            notes.append("budget exhausted: skipped %s" % ", ".join(s["id"] for s in scenes))
+        need = max(s["est_wall_s"] for s in scenes)
+        if rows and (left < 60 or left < need):
+            # skipped, not started: a run cut by the budget's wall limit would read as a hang
+            notes.append("budget exhausted (%d s left, about %d s needed): skipped %s"
+                         % (left, need, ", ".join(s["id"] for s in scenes)))
             continue
         if not find_route(route):
             notes.append("route %s missing under ~/ngb-local/input*: skipped %s" % (route, ", ".join(s["id"] for s in scenes)))
