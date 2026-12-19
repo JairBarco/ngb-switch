@@ -82,10 +82,14 @@ RenderSplit::RenderSplit(gfx::NvRenderer& target, Options o) : target_(&target),
 RenderSplit::~RenderSplit() { stop(); }
 
 void RenderSplit::refresh_caps() {
-    gpu_ff_.store(target_->gpu_ff(), std::memory_order_relaxed);
-    gpu_vp_.store(target_->gpu_vp(), std::memory_order_relaxed);
-    bc_.store(target_->texture_bc(), std::memory_order_relaxed);
-    fatal_.store(target_->fatal(), std::memory_order_relaxed);
+    // Stored only on a change: the parse thread reads these per draw, and a store would pull the line off its core.
+    const auto set = [](std::atomic<bool>& a, bool v) {
+        if (a.load(std::memory_order_relaxed) != v) a.store(v, std::memory_order_relaxed);
+    };
+    set(gpu_ff_, target_->gpu_ff());
+    set(gpu_vp_, target_->gpu_vp());
+    set(bc_, target_->texture_bc());
+    set(fatal_, target_->fatal());
 }
 
 void RenderSplit::start() {
@@ -439,27 +443,38 @@ void RenderSplit::run() {
     ngb::prof::mark_thread_record();
     if (opt_.on_record_thread) opt_.on_record_thread();
     std::uint64_t t = tail_.load(std::memory_order_relaxed);
+    // Busy time is taken per run of commands (from leaving idle to the next idle wait or flip), not per command: the
+    // clocks (a per-thread CPU clock is a system call on some hosts) would otherwise cost more than a small draw.
+    std::int64_t w0 = now_us(), c0 = thread_cpu_us();
+    const auto close_span = [&] {
+        const std::int64_t w = now_us(), cpu = thread_cpu_us();
+        add(c_busy_us_, static_cast<std::uint64_t>(w - w0));
+        add(c_cpu_us_, static_cast<std::uint64_t>(cpu - c0));
+        w0 = w;
+        c0 = cpu;
+        return w;
+    };
     for (;;) {
         if (head_.load(std::memory_order_acquire) == t) {
             if (stop_.load(std::memory_order_acquire)) break;
-            const std::int64_t i0 = now_us();
+            const std::int64_t i0 = close_span();
             wait_for([&] { return head_.load(std::memory_order_acquire) != t || stop_.load(std::memory_order_acquire); },
                      head_seq_, record_waiting_);
-            add(c_idle_us_, static_cast<std::uint64_t>(now_us() - i0));
+            w0 = now_us();
+            c0 = thread_cpu_us();
+            add(c_idle_us_, static_cast<std::uint64_t>(w0 - i0));
             continue;
         }
         Cmd& c = ring_[t & mask_];
-        const std::int64_t w0 = now_us(), c0 = thread_cpu_us();
+        const bool flip = c.is_flip;
+        if (flip) close_span();   // the flip's present reads the counters (frame log): they cover the frame's draws
         {
             ngb::prof::RenderScope phase(c.kind == Cmd::kCall ? ngb::prof::kSubmit : ngb::prof::kRecord);
             exec(c);
         }
         refresh_caps();
-        const std::int64_t w1 = now_us();
-        add(c_busy_us_, static_cast<std::uint64_t>(w1 - w0));
-        add(c_cpu_us_, static_cast<std::uint64_t>(thread_cpu_us() - c0));
-        const bool flip = c.is_flip;
         if (flip) {
+            const std::int64_t w1 = now_us();
             const std::uint64_t lag = static_cast<std::uint64_t>(w1 - c.posted_us);
             add(c_lag_sum_, lag);
             max_into(c_lag_max_, lag);
