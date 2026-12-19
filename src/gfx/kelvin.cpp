@@ -187,7 +187,7 @@ void Kelvin::reset() {
     control0_ = 0;
     window_clip_type_ = 0;
     window_clip_h_ = window_clip_v_ = {};
-    tex_cache_.clear();
+    clear_tex_cache();
     rts_.clear();
     attr_ = {};
     program_ = {};
@@ -990,7 +990,9 @@ NvTexStage Kelvin::texture_stage(int i, unsigned mode) {
     // one frame after its first use are therefore not seen (bounded like the vertex data, ADR 0025).
     const TexKey key{dma, t.offset, t.format, t.control1, t.rect, fmt == 0x0B ? t.palette : 0u};
     std::shared_ptr<NvTexture> tex;
-    auto ce = tex_cache_.find(key);
+    TexMemo& memo = tex_memo_[static_cast<std::size_t>(i)];
+    auto ce = memo.epoch == tex_cache_epoch_ && memo.key == key ? memo.it : tex_cache_.find(key);
+    if (ce != tex_cache_.end()) memo = TexMemo{key, ce, tex_cache_epoch_};
     if (ce != tex_cache_.end() && ce->second.frame == st_.flips) {
         tex = ce->second.tex;
     } else if (src) {
@@ -1052,8 +1054,8 @@ NvTexStage Kelvin::texture_stage(int i, unsigned mode) {
                 fresh->hash = mix64(sh ^ mix64(static_cast<std::uint64_t>(fmt) << 56 ^ static_cast<std::uint64_t>(w) << 40 ^
                                                static_cast<std::uint64_t>(h) << 24 ^ static_cast<std::uint64_t>(nlev) << 16 ^
                                                static_cast<std::uint64_t>(pitch) ^ static_cast<std::uint64_t>(fresh->bc) << 8));
-                if (tex_cache_.size() >= kTexCacheMax) tex_cache_.clear();
-                tex_cache_[key] = TexEntry{fresh, sh, st_.flips};
+                if (tex_cache_.size() >= kTexCacheMax) clear_tex_cache();
+                memo = TexMemo{key, tex_cache_.insert_or_assign(key, TexEntry{fresh, sh, st_.flips}).first, tex_cache_epoch_};
                 tex = fresh;
             }
         }
