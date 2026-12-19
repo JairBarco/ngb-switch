@@ -138,7 +138,7 @@ public:
     }
 
     // Decoded register-combiner state (exposed for tests).
-    CombinerConfig combiner_config();
+    const CombinerConfig& combiner_config();
 
 private:
     // ADR 0041 dirty bit: combiner_config() rebuilds only after a method changed one of its inputs (combiner words,
@@ -168,13 +168,24 @@ private:
     bool ff_gpu_prepare(std::size_t n, const std::vector<std::uint32_t>* gidx, bool contiguous,
                         std::vector<std::uint32_t>* vid, std::array<NvFfAttr, 16>* attr, std::uint32_t* vertices,
                         std::uint32_t* base);
-    void ff_gpu_state(NvFfDraw* d) const;
+    // rc8 draw-state diffing: the FF state block in groups (word ranges of kNvFfStateWords); ff_gpu_state rewrites only
+    // the groups a method touched since the last FF draw (ff_dirty_), the rest of ff_scratch_.state is still current.
+    enum : unsigned { kFfMisc = 1, kFfConst = 2, kFfAttr = 4, kFfMv = 8, kFfInvMv = 16, kFfTexMat = 32, kFfTexgen = 64,
+                      kFfLights = 128, kFfAll = 255 };
+    void ff_gpu_state(NvFfDraw* d, unsigned groups = kFfAll) const;
+    void ff_gpu_state_diffed(NvFfDraw* d);
+    void ff_const_written(unsigned index) {
+        if (index < 4) ff_dirty_ |= kFfConst;
+        else if (index == 59) ff_dirty_ |= kFfMisc;
+    }
+    unsigned ff_dirty_ = kFfAll;
     void vp_gpu_state(NvVpDraw* d);
     bool fetch_array_vertex(std::uint32_t index, std::array<Vec4f, kVpInputs>* in);
     void finish_immediate_vertex();
     bool batch_room(std::size_t after);
     void transform(const std::array<Vec4f, kVpInputs>& in, NvVertex* out);
-    NvDrawState draw_state();
+    const NvDrawState& draw_state();   // fills ds_ (valid until the next draw)
+    NvDrawState ds_;
     static void window_clip_regions(const IRect& base, const std::vector<IRect>& rs, bool exclusive, std::vector<IRect>* out);
     std::vector<IRect> clip_regions_;   // disjoint window-clip rectangles of the draw being built (empty: d.scissor alone)
     NvTexStage texture_stage(int i, unsigned mode);
