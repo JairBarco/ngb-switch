@@ -353,6 +353,7 @@ public:
     int pusher_summary(char* buf, std::size_t n) const;
     // ADR 0041 safeguards. Device-lock contention totals (racy, any thread).
     SpinLockStats lock_stats() const { return mu_.stats(); }
+    uint64_t lock_yields() const { return lock_yields_.load(std::memory_order_relaxed); }  // async chunks cut for a waiter
     // Watchdog view (any thread, no lock): async on, runnable work pending, and the wall time since the pusher last
     // made progress. A hung async pusher shows runnable with a growing stall.
     bool async_mode() const { return async_.load(std::memory_order_acquire); }
@@ -425,9 +426,14 @@ private:
     PushbufferSink* pb_ = nullptr;
     MethodSink* ms_ = nullptr;
     RamView ram_;
-    uint32_t ram_size_ = 64u << 20;  // PFB_CSTATUS (64 MiB retail)
+    std::atomic<uint32_t> ram_size_{64u << 20};  // PFB_CSTATUS (64 MiB retail); read without the lock (pfb_read)
     uint32_t pmc_en_ = 0, pcrtc_intr_ = 0, pcrtc_en_ = 0, pcrtc_start_ = 0, raster_ = 0;
-    uint32_t pfb_[nv2a::kPfbSize / 4] = {};
+    // PFB: a register file only the guest writes, with no pusher state behind it, so 4-byte guest accesses skip the
+    // device lock (pfb_read/pfb_write). The title flushes the write-back cache through PFB_WBC (a write, then a read
+    // poll) around its push-buffer kicks: on the host gameplay run that was a quarter of all contended lock takes.
+    std::atomic<uint32_t> pfb_[nv2a::kPfbSize / 4] = {};
+    uint32_t pfb_read(uint32_t off) const;     // off in PFB, 4-byte aligned; any thread, no lock
+    void pfb_write(uint32_t off, uint32_t v);  // off in PFB, 4-byte aligned; any thread, no lock
     uint32_t pfifo_[nv2a::kPfifoSize / 4] = {};
     uint32_t pgraph_[nv2a::kPgraphSize / 4] = {};
     std::unique_ptr<uint8_t[]> ramin_;
@@ -466,6 +472,7 @@ private:
     std::atomic<bool> line_{false};
     std::atomic<uint64_t> kicks_{0}, drained_{0}, vblanks_{0}, words_{0}, methods_{0}, jumps_{0}, calls_{0},
         returns_{0}, errors_{0}, stalls_{0}, sw_{0}, ctxsw_{0}, refs_{0}, sems_{0}, flips_{0};
+    std::atomic<uint64_t> lock_yields_{0};  // async chunks ended early because another thread waited for the lock
     AccessLog unknown_;
 };
 

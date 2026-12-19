@@ -113,11 +113,16 @@ private:
     // thread, overflowing_ set), or stopped / cancelled.
     bool wait_room(std::uint64_t h, std::size_t need, const std::atomic<bool>* cancel);
     void wait_flip(std::uint64_t h, const std::atomic<bool>* cancel);
+    void park_on_tail(std::uint64_t seen_tail, std::int64_t max_us);  // producer: until tail_ moves (or max_us)
+    void release_tail(std::uint64_t t);                                // render thread: tail_ = t, wake a parked producer
 
     Options opt_;
     std::unique_ptr<Rec[]> ring_;
     std::uint64_t mask_;
     std::atomic<std::uint64_t> head_{0}, tail_{0}, heartbeat_{0};
+    // Producer parking (addr_wait.hpp): the render thread bumps tail_seq_ after every tail_ store and wakes it while a
+    // producer waits (tail_waiters_), so a flip or ring-full wait ends when the slot is released, not at a sleep tick.
+    std::atomic<std::uint32_t> tail_seq_{0}, tail_waiters_{0};
     std::atomic<std::uint64_t> dropped_{0}, flip_waits_{0}, flip_timeouts_{0}, flip_wait_us_{0}, full_waits_{0}, full_wait_us_{0};
     std::atomic<std::uint64_t> batches_{0}, busy_us_{0}, busy_cpu_us_{0}, batch_max_us_{0}, slow_batches_{0};
     std::atomic<std::uint64_t> first_drop_batch_{0};

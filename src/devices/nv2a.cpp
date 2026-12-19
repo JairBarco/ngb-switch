@@ -49,7 +49,7 @@ MethodTap* method_tap() { return g_tap.load(std::memory_order_acquire); }
 
 void Nv2a::set_ram(RamView r, uint32_t ram_size) {
     ram_ = r;
-    ram_size_ = ram_size;
+    ram_size_.store(ram_size, std::memory_order_relaxed);
     if (MethodTap* t = method_tap()) {
         attached_tap_.store(t, std::memory_order_release);
         t->attach(*this);
@@ -133,7 +133,7 @@ void Nv2a::reset_l() {
     // Modelled registers reset to 0 except PMC_BOOT_0 (constant) and CACHE1_STATUS, which reads "empty" (an idle
     // FIFO; the console's power-on values are (U), xemu starts from zeroed state).
     pmc_en_ = pcrtc_intr_ = pcrtc_en_ = pcrtc_start_ = raster_ = 0;
-    std::memset(pfb_, 0, sizeof pfb_);
+    for (auto& r : pfb_) r.store(0, std::memory_order_relaxed);
     std::memset(pfifo_, 0, sizeof pfifo_);
     std::memset(pgraph_, 0, sizeof pgraph_);
     ramin_seq_.fetch_add(1, std::memory_order_relaxed);   // odd: readers retry (reset runs with no pusher)
@@ -429,6 +429,15 @@ Nv2a::RunEnd Nv2a::run_pusher_l(uint64_t budget, bool chunked, uint64_t* words) 
         fifo(PFIFO_CACHE1_DMA_GET) = get;
         ++n;
         if (chunked && flip_hit_) { end = RunEnd::Flip; break; }  // the chunk ends right after a flip (ADR 0033 section 2)
+        // Async: a thread waits for the device lock (the guest's MMIO access, mostly a GET poll): end the chunk at this
+        // word boundary and let it in (the ticket lock serves it before the pusher's next chunk). Chunk boundaries may
+        // fall anywhere (ADR 0033 G3), so this is a shorter chunk, not a new state: the guest waits a few words instead
+        // of up to chunk_words (rc6 console: 1.09 M contended acquisitions, 24 us each on average, 26 s in 14 minutes).
+        // Every 8 words: one relaxed load pair, off the per-word path.
+        if (chunked && (n & 7) == 0 && n < budget && mu_.has_waiter()) {
+            lock_yields_.fetch_add(1, std::memory_order_relaxed);
+            break;  // end stays Budget: the pusher thread runs the next chunk at once
+        }
     }
     // Counters once per run, not one atomic add per word and method (readers on other threads see them at run end).
     words_.fetch_add(n, std::memory_order_relaxed);
@@ -621,6 +630,14 @@ bool Nv2a::pgraph_method(uint32_t subch, uint32_t method, uint32_t param, bool) 
 
 // ---- Registers ----
 
+uint32_t Nv2a::pfb_read(uint32_t off) const {
+    if (off == PFB_CSTATUS) return ram_size_.load(std::memory_order_relaxed);  // xemu pfb.c: the memory size
+    if (off == PFB_WBC) return 0;                                              // no flush pending (xemu)
+    return pfb_[(off - kPfb) >> 2].load(std::memory_order_relaxed);
+}
+
+void Nv2a::pfb_write(uint32_t off, uint32_t v) { pfb_[(off - kPfb) >> 2].store(v, std::memory_order_relaxed); }
+
 bool Nv2a::read32(uint32_t off, uint32_t& v) {
     if (off >= kPramin && off < kPramin + kRaminSize) {
         v = ramin32(off - kPramin);
@@ -647,14 +664,12 @@ bool Nv2a::read32(uint32_t off, uint32_t& v) {
         // guest read can never see runnable work.
         v = async_.load(std::memory_order_relaxed) && runnable_.load(std::memory_order_relaxed) ? 1 : 0;
         return true;
-    case PFB_CSTATUS: v = ram_size_; return true;  // xemu pfb.c: the memory size
-    case PFB_WBC: v = 0; return true;              // no flush pending (xemu)
     case PCRTC_START: v = pcrtc_start_; return true;
     case PCRTC_RASTER: v = raster_++ % 525; return true;  // moves on every read (xemu); 525 lines (NTSC) (U)
     default: break;
     }
     // PFIFO and PGRAPH are register files: unmodelled registers read back what was written (xemu's default case).
-    if (off >= kPfb && off < kPfb + kPfbSize) { v = pfb_[(off - kPfb) >> 2]; return true; }  // PFB too (xemu)
+    if (off >= kPfb && off < kPfb + kPfbSize) { v = pfb_read(off); return true; }  // PFB too (xemu)
     if (off >= kPfifo && off < kPfifo + kPfifoSize) { v = fifo(off); return true; }
     if (off >= kPgraph && off < kPgraph + kPgraphSize) { v = gr(off); return true; }
     v = 0;
@@ -710,7 +725,7 @@ void Nv2a::write32(uint32_t off, uint32_t v) {
     default: break;
     }
     if (off >= kPfb && off < kPfb + kPfbSize) {
-        pfb_[(off - kPfb) >> 2] = v;
+        pfb_write(off, v);
         return;
     }
     if (off >= kPfifo && off < kPfifo + kPfifoSize) {
@@ -729,6 +744,10 @@ void Nv2a::write32(uint32_t off, uint32_t v) {
 
 bool Nv2a::mmio_read(void* user, uint32_t off, unsigned size, uint64_t& value) {
     auto* d = static_cast<Nv2a*>(user);
+    if (size == 4 && !(off & 3) && off >= kPfb && off < kPfb + kPfbSize) {  // no pusher state: no lock (pfb_ above)
+        value = d->pfb_read(off);
+        return true;
+    }
     SpinGuard lock(d->mu_);
     // Registers are 32 bits wide. 4- and 8-byte aligned accesses are served (8 = two registers, low first, as a
     // pair or 64-bit access would split). 1- and 2-byte naturally aligned accesses address part of one register
@@ -756,6 +775,10 @@ bool Nv2a::mmio_write(void* user, uint32_t off, unsigned size, uint64_t value) {
     auto* d = static_cast<Nv2a*>(user);
     if (off & (size - 1)) return false;
     if (size != 1 && size != 2 && size != 4 && size != 8) return false;
+    if (size == 4 && off >= kPfb && off < kPfb + kPfbSize) {  // no pusher state, nothing to kick: no lock
+        d->pfb_write(off, uint32_t(value));
+        return true;
+    }
     if (!d->gpu_gate_passed_.load(std::memory_order_acquire)) {
         const uint32_t reg = off & ~3u;
         if (reg == USER_DMA_PUT || reg == PFIFO_CACHE1_DMA_PUT) d->await_gpu_gate();
@@ -891,17 +914,27 @@ bool Nv2a::wait_quiescent(int64_t max_wall_ns) {
     if (max_wall_ns <= 0) return false;
     const int64_t end = steady_ns() + max_wall_ns;
     waiters_.fetch_add(1, std::memory_order_seq_cst);
-    bool ok = false;
-    for (unsigned spins = 0;; ++spins) {
-        if (quiescent()) { ok = true; break; }
+    // A short spin with the CPU's pause hint (a chunk often ends within a few microseconds), then a wait on prog_cv_
+    // for the rest of the budget: the pusher notifies after every chunk while waiters_ is non-zero (and stop_pusher
+    // does), and the predicate is checked under prog_mu_, so no notification is lost. The scheduler calls this with
+    // 1 ms while the guest has nothing to run and the pusher is busy, e.g. for the whole render wait after a flip; it
+    // used to yield 64 times and then wake every 100 us to re-check (rc6 console: the guest's hottest PCs were the
+    // kernel's sleep/yield and condition-variable stubs).
+    for (unsigned spins = 0; spins < 64; ++spins) {
+        if (quiescent()) break;
+#if defined(__aarch64__)
+        __asm__ __volatile__("yield");
+#elif defined(__x86_64__) || defined(__i386__)
+        __builtin_ia32_pause();
+#endif
+    }
+    bool ok = quiescent();
+    if (!ok) {
         const int64_t now = steady_ns();
-        if (now >= end) break;
-        if (spins < 64) {
-            std::this_thread::yield();
-            continue;
+        if (now < end) {
+            std::unique_lock<std::mutex> lk(prog_mu_);
+            ok = prog_cv_.wait_for(lk, std::chrono::nanoseconds(end - now), [this] { return quiescent(); });
         }
-        std::unique_lock<std::mutex> lk(prog_mu_);
-        prog_cv_.wait_for(lk, std::chrono::nanoseconds(std::min<int64_t>(end - now, 100'000)));
     }
     waiters_.fetch_sub(1, std::memory_order_seq_cst);
     return ok;
@@ -923,6 +956,7 @@ int Nv2a::pusher_summary(char* buf, std::size_t n) const {
 
 void Nv2a::pusher_main() {
     mem::mark_thread_not_guest();  // a fault on this thread is a host bug: the MMIO fault handlers do not decode it
+    ngb::prof::mark_thread_not_guest();  // its flip and ring-full waits are not the guest's profiler zones
     if (popt_.on_thread_start) popt_.on_thread_start(popt_.user);
     const uint32_t chunk = popt_.chunk_words;
     uint64_t seen = 0;
@@ -980,6 +1014,7 @@ void Nv2a::pusher_main() {
             progress_.fetch_add(1, std::memory_order_release);
             last_progress_ns_.store(uint64_t(steady_ns()), std::memory_order_relaxed);
         }
+        std::atomic_thread_fence(std::memory_order_seq_cst);  // runnable_ store above vs. a waiter's waiters_ increment
         if (waiters_.load(std::memory_order_seq_cst) > 0) {
             std::lock_guard<std::mutex> lk(prog_mu_);
             prog_cv_.notify_all();

@@ -668,3 +668,82 @@ TEST(slow_guard_ignores_warmup_heavy_moments_loads_and_a_busy_render_thread_at_s
         CHECK(!f.g.fired());
     }
 }
+
+// The device lock parks a waiter on the ticket word (addr_wait.hpp) instead of sleeping in a loop: with holders that keep
+// it longer than the bounded spin, waiters park, every one is woken by a release (no lost wake: the run would crawl on
+// the 1 ms bound otherwise), and the ticket order keeps the critical sections exclusive.
+TEST(device_lock_parks_waiters_and_wakes_them_on_release) {
+    SpinLock l;
+    uint64_t counter = 0;   // plain: only ever touched under the lock
+    constexpr int kThreads = 3, kIters = 4000;
+    std::atomic<int> go{0};
+    const auto t0 = clk::now();
+    std::vector<std::thread> ts;
+    for (int t = 0; t < kThreads; ++t) {
+        ts.emplace_back([&, t] {
+            go.fetch_add(1);
+            while (go.load() < kThreads) std::this_thread::yield();
+            for (int i = 0; i < kIters; ++i) {
+                SpinGuard g(l);
+                ++counter;
+                if ((i + t) % 64 == 0) std::this_thread::sleep_for(std::chrono::microseconds(200));  // a long hold
+            }
+        });
+    }
+    for (auto& t : ts) t.join();
+    const double s = std::chrono::duration<double>(clk::now() - t0).count();
+    CHECK(counter == uint64_t(kThreads) * kIters);
+    const SpinLockStats st = l.stats();
+    CHECK(st.contended > 0);
+    CHECK(st.sleeps > 0);   // parks happened
+    // 3 x 63 long holds of >= 200 us run one at a time: >= 38 ms. Lost wakes would add 1 ms per park on top; allow a
+    // generous margin for a loaded machine, far under what a polled or lost-wake lock would need with thousands of parks.
+    CHECK(s < 10.0);
+}
+
+// A guest polling GET while the pusher parses a long stream: the pusher ends its chunk at a word boundary when the guest
+// waits for the lock (ADR 0033 G3: chunk boundaries may fall anywhere), so the guest waits a few words, not a whole
+// chunk; GET stays monotonic and the trace is the synchronous one.
+TEST(async_chunk_ends_early_for_a_waiting_guest) {
+    uint64_t yields = 0;
+    for (int round = 0; round < 20 && yields == 0; ++round) {
+        Rig g;
+        g.n.set_pusher(async_opts(4096));
+        g.push({hdr(0, M_SET_OBJECT, 1), kHandleKelvin});
+        for (uint32_t i = 0; i < 4000; ++i) g.push({hdr(0, 0x0300, 3), i, uint32_t(round), 0});
+        g.put();
+        const uint32_t put = g.pb_end;
+        uint32_t prev = 0;
+        bool reached = false;
+        for (uint64_t spin = 0; spin < 100'000'000 && !reached; ++spin) {
+            const uint32_t get = g.r(USER_DMA_GET);
+            CHECK(get >= prev && get <= put && (get & 3) == 0);
+            prev = get;
+            reached = get == put;
+        }
+        CHECK(reached);
+        CHECK(g.n.wait_quiescent(kSec));
+        CHECK(g.hash.n == 1 + 4000 * 3);
+        yields = g.n.lock_yields();
+    }
+    CHECK(yields > 0);
+}
+
+// PFB takes no device lock (the title's write-back-cache flush and poll around its kicks): it reads back what the guest
+// wrote, CSTATUS is the RAM size and WBC reads "no flush pending", also while the async pusher parses.
+TEST(pfb_accesses_skip_the_lock_and_keep_their_values_while_the_pusher_runs) {
+    Rig g;
+    g.n.set_pusher(async_opts());
+    g.push({hdr(0, M_SET_OBJECT, 1), kHandleKelvin});
+    for (uint32_t i = 0; i < 4000; ++i) g.push({hdr(0, 0x0300, 3), i, 0, 0});
+    g.put();
+    for (uint32_t i = 0; i < 2000; ++i) {
+        g.w(kPfb + 0x240, 0x00ABC000 | i);
+        CHECK(g.r(kPfb + 0x240) == (0x00ABC000 | i));
+        g.w(PFB_WBC, 0x00010000);  // a flush request; the model has no cache, so it is never pending
+        CHECK(g.r(PFB_WBC) == 0);
+    }
+    CHECK(g.r(PFB_CSTATUS) == 4u << 20);
+    CHECK(g.n.wait_quiescent(kSec));
+    CHECK(g.hash.n == 1 + 4000 * 3);
+}

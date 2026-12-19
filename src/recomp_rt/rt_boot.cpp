@@ -994,10 +994,11 @@ std::string pusher_live_summary() {
     char b[320];
     std::snprintf(b, sizeof b,
                   "mode=%s fallbacks=%llu fallback_reason=%s runaways=%llu ms_since_progress=%lld lock_contended=%llu "
-                  "lock_sleeps=%llu lock_wait_ms=%.1f lock_max_us=%.1f",
+                  "lock_sleeps=%llu lock_wait_ms=%.1f lock_max_us=%.1f lock_yields=%llu",
                   n.async_mode() ? "async" : "sync", (unsigned long long)n.fallbacks(), why ? why : "none",
                   (unsigned long long)n.stats().runaways, (long long)(n.async_mode() ? n.ms_since_progress() : 0),
-                  (unsigned long long)l.contended, (unsigned long long)l.sleeps, l.wait_ns / 1e6, l.max_wait_ns / 1e3);
+                  (unsigned long long)l.contended, (unsigned long long)l.sleeps, l.wait_ns / 1e6, l.max_wait_ns / 1e3,
+                  (unsigned long long)n.lock_yields());
     return b;
 }
 
