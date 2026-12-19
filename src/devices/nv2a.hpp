@@ -252,6 +252,9 @@ public:
     }
     virtual void after_flip(const std::atomic<bool>& cancel) { (void)cancel; }
     virtual void set_deferred_flip(bool deferred) { (void)deferred; }
+    // Cumulative wall time the consumer (the render thread) spent decoding and rendering, in us; 0 when unknown. The
+    // async pusher's "slower" fallback reads it (pusher_guard.hpp).
+    virtual std::uint64_t consumer_busy_us() const { return 0; }
 };
 void set_method_tap(MethodTap* t);
 MethodTap* method_tap();

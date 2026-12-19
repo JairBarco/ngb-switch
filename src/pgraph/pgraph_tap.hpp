@@ -83,6 +83,7 @@ public:
     bool reserve(std::size_t n, const std::atomic<bool>& cancel) override;
     void after_flip(const std::atomic<bool>& cancel) override;
     void set_deferred_flip(bool deferred) override { deferred_flip_.store(deferred, std::memory_order_release); }
+    std::uint64_t consumer_busy_us() const override { return busy_us_.load(std::memory_order_relaxed); }
 
     // Render thread. The consumer is called on that thread only.
     void start(Consumer* c);

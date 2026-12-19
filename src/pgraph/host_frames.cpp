@@ -531,6 +531,13 @@ std::string HostFrames::summary() const {
                       (unsigned long long)w.ff_state_writes, k.ff_gpu_attr_bytes / 1048576.0, (unsigned long long)w.vp_draws,
                       (unsigned long long)w.vp_prog_writes, (unsigned long long)w.vp_state_writes);
         out += t;
+        // Render-thread phases inside the renderer (ADR 0041, the console's RENDER_PHASES fields): cumulative ms.
+        std::snprintf(t, sizeof t,
+                      "\npgraph: phases phase_draw_ms=%.1f phase_tex_ms=%.1f phase_pipe_ms=%.1f phase_desc_ms=%.1f "
+                      "phase_fence_ms=%.1f phase_snap_ms=%.1f phase_submits=%llu dset_reuses=%llu",
+                      w.ns_draw / 1e6, w.ns_tex / 1e6, w.ns_pipe / 1e6, w.ns_desc / 1e6, w.ns_fence / 1e6, w.ns_snap / 1e6,
+                      (unsigned long long)w.submits, (unsigned long long)impl_->vk.descriptor_set_reuses());
+        out += t;
         std::snprintf(t, sizeof t, "\npgraph: memory rings_mb=%.1f ring_grows=%llu targets_mb=%.1f target_peak_mb=%.1f evicted=%llu",
                       impl_->vk.ring_bytes() / 1048576.0, (unsigned long long)w.ring_grows,
                       impl_->vk.target_bytes() / 1048576.0, w.target_peak_bytes / 1048576.0,

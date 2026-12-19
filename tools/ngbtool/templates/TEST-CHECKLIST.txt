@@ -65,14 +65,16 @@ ngb-switch from the homebrew menu), at stock clocks, with the console charged or
                    line  NGB_PGRAPH_BC=0  , start the game, go to the same place and look again, then say whether the
                    seam is still there. Delete ngb-env.txt afterwards to go back to normal. The newest logs/diag-NNN.txt
                    has a TEXTURES line (BC on or off, uploads, evictions) that tells us which run it was.
-[ ] 11. Async pusher A/B (the game reads its drawing commands on a second core; sync is the default in rc5). Same save, same
-                   place (first mission, river). Run A: no ngb-env.txt; play 5 minutes, quit. Run B: create
-                   /switch/ngb-switch/ngb-env.txt on the SD card (on a computer: new plain-text file in switch/ngb-switch/,
-                   type the single line  NGB_PUSHER=async , save as exactly ngb-env.txt, not .txt.txt); play the same 5
-                   minutes, quit. Delete ngb-env.txt afterwards. In each logs/diag-NNN.txt find the last RENDER_PHASES line
-                   and write down transform_ms (the PUSHER line shows mode=sync or async). Also say whether characters cast
-                   real shadows (shaped like the character) in either run (B may show them; A has blobs) and whether B
-                   hangs, stutters or feels slower than A.
+[ ] 11. Async pusher (the default since rc6: the game reads its drawing commands on a second core). If anything looks wrong
+                   (flicker, missing or odd shadows, freezes): put the single line  NGB_PUSHER=sync  in
+                   /switch/ngb-switch/ngb-env.txt (on a computer: new plain-text file in switch/ngb-switch/, save as exactly
+                   ngb-env.txt, not .txt.txt) and send the diag. Compare the two, same save, same place (first mission,
+                   river): Run A (async): no ngb-env.txt; play 5 minutes, quit. Run B (sync): ngb-env.txt with
+                   NGB_PUSHER=sync ; play the same 5 minutes, quit; delete ngb-env.txt afterwards. For each run say: do
+                   characters cast real shadows (shaped like the character) or round blobs; which one feels smoother;
+                   any hang or stutter. In each logs/diag-NNN.txt copy the last PUSHER line (mode=async or sync,
+                   fallbacks=, fallback_reason=) and the last RENDER_PHASES line (busy_ms, transform_ms, gpu_ms). PASS: run A
+                   has fallbacks=0 and is not worse than run B.
 [ ] 12. Overclock  only if test 8 is in this build: set Overclock to Mild, play 2 minutes, then Boosted, 2 minutes, then Off.
                    The newest diag-NNN.txt and boot.log have OC_INIT, OC_SET and OC_CLOCKS lines; send them. Note heat,
                    battery drain and any crash. After quitting, clocks must be back to stock.
