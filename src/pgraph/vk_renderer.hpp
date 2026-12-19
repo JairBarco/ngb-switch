@@ -168,7 +168,7 @@ public:
     // interprets the transform program per vertex over the same raw attributes. Off by default until the gates pass;
     // the CPU interpreter (gfx::vp_run) stays the reference and the fallback.
     // NGB_PGRAPH_GPU_VP=0|1 (read at open, host and console ngb-env.txt) overrides kDefaultGpuVp.
-    static constexpr bool kDefaultGpuVp = false;
+    static constexpr bool kDefaultGpuVp = true;   // on since the GFX-12 host gates (ADR 0028 amendment 4)
     bool gpu_vp() const override { return gpu_vp_ && ok_; }
     void set_gpu_vp(bool on) { gpu_vp_ = on; }
     void draw_vp(const gfx::NvSurface& s, const gfx::NvDrawState& st, const gfx::NvVpDraw& d) override;
