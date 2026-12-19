@@ -1071,6 +1071,31 @@ p95 (fight 50 -> 33.3 in one of two runs, walk 50 -> 33.3). Lag: 0.7 ms mean, 14
 **Decision: stays opt-in (off by default)**; the console A/B (CONSOLE_TEST_CHECKLIST "Render split A/B") settles the
 factor and whether the p95 gain is real.
 
+## ADR 0042 PGO (host proxies, 2026-12-19)
+
+Method: the same lift built twice on Linux arm64 (colima, M1) with GCC 15.2.0 = devkitA64's GCC, the Switch flags for
+the lifted C and LTO; A without a profile, B with the training profile (`NGB_PGO_USE` flags). Console layout, sync
+pusher, deterministic guest clock, renderer off. The VM has no hardware counters (no PMU), so the A57-like proxy is
+Valgrind's cachegrind with an A57-sized cache: L1I 48 KiB 3-way, L1D 32 KiB 2-way, L2 2 MiB 16-way, 64-byte lines,
+instrumenting only guest time 240-270 s (1,800 gameplay frames, `NGB_CACHEGRIND_WINDOW`). Whole process (the guest
+thread dominates; the audio and I/O threads are included). One run per arm; cachegrind counts are deterministic for
+a deterministic run.
+
+| Measure (window 240-270 s) | A: no PGO | B: PGO | Change |
+|---|---|---|---|
+| Instructions | 34.26 G (19.0 M/frame) | 31.25 G (17.4 M/frame) | **−8.8 %** |
+| L1I misses (A57-sized) | 81.5 M (0.24 %) | 60.0 M (0.19 %) | **−26 %** |
+| L2 instruction misses | 9.82 M | 9.04 M | −8 % |
+| L1D misses | 56.3 M | 55.3 M | −1.8 % |
+| Guest-thread CPU, 240-320 s, M1 in the VM (one run, noisy) | 0.939 ms/frame | 0.910 ms/frame | −3.1 % |
+| Harness `.text` | 30.8 MB | 34.6 MB | +12 % |
+
+Reading: fewer instructions (hot paths inlined and their blocks laid out straight) and a quarter fewer instruction-cache
+misses at the A57's L1I size. On the console the I-cache and iTLB share of lifted time is estimated at 10-15 %
+(ADR 0041), which the M1 does not show. Taken together, a gain of several percent of lifted time is plausible (E),
+but **the real number is console-only** (CONSOLE_TEST_CHECKLIST.md §11). The gates (guest counters, WAV, frames,
+`console_stray`) are in ADR 0042.
+
 ## Open items
 
 **G1 (needs the disc, on PC and host):** measured in gameplay since PR #87 (section "G1 from gameplay"): not passed.

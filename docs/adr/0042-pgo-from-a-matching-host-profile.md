@@ -78,7 +78,11 @@ semantics, and `-ffp-contract=off`, `-fwrapv` and `-fno-strict-aliasing` stay in
   0.910 ms per frame (−3.1 %). The M1 hides I-cache effects (ADR 0030 (c)); this is not the console number.
 - **Code size (H, harness, LTO):** `.text` 30.8 → 34.6 MB (+12 %): hot paths are inlined and unrolled more, cold
   blocks move to `.text.unlikely` parts; functions the window never ran keep their non-PGO code.
-- A57-like cache proxy and the Switch link: see FRAME_BUDGET.md, "ADR 0042 PGO".
+- **A57-like proxy (H, cachegrind, L1I 48 KiB 3-way, L2 2 MiB, window 240-270 s):** instructions −8.8 % (19.0 →
+  17.4 M per frame), L1I misses −26 %, L2 instruction misses −8 % (FRAME_BUDGET.md, "ADR 0042 PGO").
+- **Switch NRO (devkitA64, NXVK image, the training profile):** every lifted file compiled with `-fprofile-use` and no
+  coverage mismatch (a mismatch is a compile error), LTO link and `elf2nro` fine; NRO 48,850,814 bytes (the rc5-era
+  package NRO without PGO, same lift, older runtime: 45,286,321). Console A/B owed.
 
 ## Amendment 1 (2026-12-19): on by default when a matching profile is present
 
