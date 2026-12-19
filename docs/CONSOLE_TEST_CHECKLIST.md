@@ -246,6 +246,11 @@ Game NRO, any scene that reaches gameplay or the title loop. Results go into `bo
 - [ ] **30 lock.** Performance (or `fps_mode = "30_present"`): `PACING fps=30 ... swap_interval=2`; `PACING_STATS` intervals
       in the second bucket, `early=0` (no frame shown after one vblank), the game runs at normal speed (a cutscene
       lasts as long as at 60), and motion has no judder by eye. Switch 60 -> 30 -> 60 in the menu without a restart.
+- [ ] **Phase lock A/B (rc6, opt-in).** In a scene where the game makes 60 (menus, a light area), and again at the 30 lock:
+      5 minutes without and 5 minutes with `NGB_PACE_PHASE_LOCK=1` in `ngb-env.txt`. Compare `PACING_STATS` (`vblanks_1..6`
+      repeats in bucket 2 at 60, `late`), `GUEST_STATS` frames shown, and the feel (judder, input lag). With it on the
+      line ends `phase_lock=1 locked=1 slack_ms≈8`. Decision owed (FRAME_PACING.md section 8): on by default only if it
+      removes judder without adding lag.
 - [ ] **Game speed (ADR 0040).** The overlay's first line reads "game N fps  M% speed". In the first mission at the
       default frame rate (60, Auto), `GUEST_STATS speed_pct` stays at 98-102 in every 10 s window while `guest_fps` is 25-35
       and `ticks_per_frame` is 2 (rc4 was 31 fps at 52 %). By eye: Ryu walks and fights at normal speed (compare the

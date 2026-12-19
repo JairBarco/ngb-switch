@@ -131,6 +131,52 @@ private:
     int vsync_timeouts_ = 0;
 };
 
+// Phase lock (opt-in, NGB_PACE_PHASE_LOCK=1; rc6 pacing review). The guest's vblank is 60 Hz of wall time (the
+// real-time anchor) but its phase against the display's vsync is arbitrary. When a guest frame becomes ready close to
+// the vsync the presenter wakes on, small timing noise alternates "just in time" and "just missed": a repeated frame
+// followed by a skipped one, which is judder although the guest makes every frame (rc4: 3,172 guest frames never shown).
+// The lock measures, for each fresh frame the presenter takes, its slack: the time from the frame being ready to the
+// vsync that starts its present. It steers that slack toward `margin` by nudging the anchor's phase (later when frames
+// wait long, which also cuts latency; earlier when they are close to missing), at most `max_step` per frame. Slack is
+// taken modulo the cadence (swap interval x vblank), so a frame that just missed a vsync counts as "too late", not
+// "very early". Guest time is not touched; only when the guest's vblank sleep ends. With a guest that cannot keep up
+// the anchor never waits and the nudges have no effect (the 30 lock then holds exact 33.3 ms by the swap interval).
+class PhaseLock {
+public:
+    void configure(std::int64_t cadence_ns, std::int64_t margin_ns = 8'000'000, std::int64_t max_step_ns = 500'000) {
+        cadence_ = cadence_ns > 0 ? cadence_ns : kVblankNs;
+        margin_ = margin_ns;
+        max_step_ = max_step_ns;
+        locked_run_ = 0;
+    }
+    // A fresh frame that became ready at ready_ns was taken by the present started at vsync_ns. Returns the nudge for
+    // glue::vblank_phase_nudge (ns, positive = the guest's vblank later).
+    std::int64_t on_frame(std::int64_t ready_ns, std::int64_t vsync_ns) {
+        std::int64_t slack = (vsync_ns - ready_ns) % cadence_;
+        if (slack < 0) slack += cadence_;
+        std::int64_t e = slack - margin_;
+        if (e > cadence_ / 2) e -= cadence_;   // waited almost a whole cadence: it just missed the vsync before
+        last_slack_ = slack;
+        ++frames_;
+        if (e > -1'000'000 && e < 1'000'000) ++locked_run_;
+        else locked_run_ = 0;
+        std::int64_t step = e / 4;
+        if (step > max_step_) step = max_step_;
+        if (step < -max_step_) step = -max_step_;
+        total_nudge_ += step;
+        return step;
+    }
+    bool locked() const { return locked_run_ >= 60; }   // a second of frames within 1 ms of the margin
+    std::int64_t last_slack_ns() const { return last_slack_; }
+    std::int64_t total_nudge_ns() const { return total_nudge_; }
+    std::uint64_t frames() const { return frames_; }
+
+private:
+    std::int64_t cadence_ = kVblankNs, margin_ = 8'000'000, max_step_ = 500'000;
+    std::int64_t last_slack_ = 0, total_nudge_ = 0;
+    std::uint64_t frames_ = 0, locked_run_ = 0;
+};
+
 // CPU and GPU work per presented frame. CPU: the largest CPU-time delta among the measured threads (guest, render,
 // presenter) since the previous frame, and only when every listed thread was read this frame and the previous one (a
 // missing thread could be the busiest one, so a partial reading is "not measured", never an understated time); GPU: the GPU's busy fraction over the frame times its length. -1 = not measured.

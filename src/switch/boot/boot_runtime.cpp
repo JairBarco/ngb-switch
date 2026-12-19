@@ -175,6 +175,8 @@ void ngb_boot_vblank_clock(unsigned long long* count, long long* last_wall_ns, l
     if (waited_ns) *waited_ns = c.waited_ns;
 }
 
+void ngb_boot_vblank_phase_nudge(long long ns) { ngb::glue::vblank_phase_nudge(ns); }
+
 void ngb_boot_pause(int paused) { g_gate.set_paused(paused != 0); }
 int ngb_boot_parked(void) { return g_gate.parked() ? 1 : 0; }
 unsigned long long ngb_boot_pause_parks(void) { return g_gate.parks(); }

@@ -16,6 +16,7 @@ struct ClockAtomics {
     std::atomic<uint64_t> count{0}, reanchors{0};
     std::atomic<int64_t> last_wall{-1}, next_wall{-1}, period{16'666'667}, waited{0};
 } g_clock;
+std::atomic<int64_t> g_phase_nudge{0};
 
 int64_t steady_ns() {
     return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch())
@@ -45,6 +46,8 @@ VblankClock vblank_clock() {
     c.waited_ns = g_clock.waited.load(std::memory_order_relaxed);
     return c;
 }
+
+void vblank_phase_nudge(int64_t ns) { g_phase_nudge.fetch_add(ns, std::memory_order_relaxed); }
 
 VblankSource::VblankSource(sched::Scheduler& s, dev::Nv2a& gpu, const VblankConfig& cfg) : s_(s), gpu_(gpu), cfg_(cfg) {
     if (!cfg_.rate_num) cfg_.rate_num = 60;
@@ -103,6 +106,7 @@ void VblankSource::on_fire() {
             // wait is at most how far the guest ran ahead since the previous vblank. The guest's own clock (scheduler
             // time, hence KeTickCount, RDTSC and the PM timer) is not touched: it stays simulated and monotonic.
             const uint64_t before = anchor_.reanchors();
+            if (const int64_t d = g_phase_nudge.exchange(0, std::memory_order_relaxed)) anchor_.nudge(d);
             int64_t w = anchor_.wait_ns(now, wall_now());
             if (w > 0) {
                 g_clock.waited.fetch_add(w, std::memory_order_relaxed);

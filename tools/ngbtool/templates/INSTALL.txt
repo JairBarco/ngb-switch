@@ -155,6 +155,8 @@ Step 5. Where things are on the card
                                                            of the graphics chip (slower, uses more memory); used to check
                                                            texture problems such as the cave-wall seam
                                        NGB_PGRAPH_PHASES=0 turns off some timing counters
+                                       NGB_PACE_PHASE_LOCK=1 test: lines the game's frames up with the screen's
+                                                           refresh (may remove judder at 60); compare with and without
                                        NGB_PGRAPH_GPU_VP=0 troubleshooting: the game's vertex programs run on the
                                                            processor again, as in rc5 (slower); used to check a
                                                            model or shadow that looks wrong

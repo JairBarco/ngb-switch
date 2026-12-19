@@ -32,6 +32,7 @@
 #include <cstdio>
 #include <memory>
 #include <algorithm>
+#include <cstdlib>
 #include <string>
 #include <malloc.h>
 #include <vector>
@@ -533,6 +534,7 @@ boot::GameFrames* start_renderer(sw::DisplayStack& display, const std::function<
     // Never destroyed: a guest thread may still be inside the tap when main returns (the process exits right after).
     boot::GameFrames* gf = new boot::GameFrames;
     boot::GameFrames::Options o;
+    o.clock_ns = &now_ns;   // stamps each published frame (phase lock)
     o.on_render_thread = [] {
         pin_current_thread(platform::ThreadRole::Render);
         g_render_thread.store(threadGetCurHandle(), std::memory_order_release);   // CPU time for the frame-time readout
@@ -901,6 +903,13 @@ int main(int argc, char** argv) {
     // Frame pacing (ADR 0031): the fps target of the active profile -> the display's swap interval and the pacer.
     present::PresentPacer pacer;
     present::PacingPlan plan;
+    // rc6 pacing review: the phase lock (present::PhaseLock) steers the guest's vblank phase so each frame is ready
+    // about 8 ms before the vsync that presents it, instead of an arbitrary phase where timing noise alternates repeats
+    // and skips. Opt-in (NGB_PACE_PHASE_LOCK=1 in ngb-env.txt) until the console confirms it: it changes when frames
+    // reach the display, not what they show.
+    const bool phase_lock_on = [] { const char* e = std::getenv("NGB_PACE_PHASE_LOCK"); return e && e[0] == '1'; }();
+    present::PhaseLock phase_lock;
+    std::int64_t vsync_start_ns = 0;   // when the current present started (the vsync it follows)
     VsyncEvent vsync;
     vsync.init();
     milestone("VSYNC_EVENT", vsync.ok ? "ok" : std::string("unavailable vi=") + (vsync.vi ? "1" : "0") +
@@ -916,6 +925,7 @@ int main(int argc, char** argv) {
         const bool hw = pres->set_swap_interval(p.swap_interval);
         pacer.configure(p.swap_interval, hw);
         pacer.set_vsync_locked(hw && vsync.ok);
+        phase_lock.configure(present::kVblankNs * p.swap_interval, 8'000'000);
         char b[192];
         std::snprintf(b, sizeof b, "fps=%d label=%s swap_interval=%d hold=%s vsync_lock=%d guest_vblank_hz=%d backend=%s",
                       p.target_fps, p.label, p.swap_interval, hw ? "display" : "software", pacer.vsync_locked() ? 1 : 0,
@@ -1324,6 +1334,7 @@ int main(int argc, char** argv) {
                 if (pacer.on_vsync(now_ns())) break;
             }
         }
+        vsync_start_ns = now_ns();
         const u64 t = now_ms();
         poll_progress(t);
         {
@@ -1504,7 +1515,10 @@ int main(int argc, char** argv) {
 #if NGB_HAVE_PGRAPH_VK
         gpu_path = compositor.is_open() && frames.gpu_present() && frames.kind() == boot::GameFrames::Kind::Vulkan &&
                    pres->gpu_capable();
-        if (gpu_path && frames.take_gpu(&gpu_frame) && !have_gpu_frame) {
+        const bool took_gpu = gpu_path && frames.take_gpu(&gpu_frame);
+        if (took_gpu && phase_lock_on && pacer.vsync_locked() && gpu_frame.ready_ns > 0)
+            ngb_boot_vblank_phase_nudge(phase_lock.on_frame(gpu_frame.ready_ns, vsync_start_ns));
+        if (took_gpu && !have_gpu_frame) {
             have_gpu_frame = true;
             milestone("FIRST_GAME_FRAME", std::to_string(gpu_frame.w) + "x" + std::to_string(gpu_frame.h) + " gpu");
         }
@@ -1675,7 +1689,15 @@ int main(int argc, char** argv) {
                           (unsigned long long)h[4], (unsigned long long)h[5], (unsigned long long)h[6], vb, rean,
                           waited / 1000000, (unsigned long long)is.guest_polls, (unsigned long long)is.presenter_polls,
                           (unsigned long long)is.guest_busy_skips);
-            milestone("PACING_STATS", b);
+            if (phase_lock_on) {
+                char pl[128];
+                std::snprintf(pl, sizeof pl, " phase_lock=1 locked=%d slack_ms=%.2f nudge_ms=%.2f",
+                              phase_lock.locked() ? 1 : 0, phase_lock.last_slack_ns() / 1e6,
+                              phase_lock.total_nudge_ns() / 1e6);
+                milestone("PACING_STATS", std::string(b) + pl);
+            } else {
+                milestone("PACING_STATS", b);
+            }
             {
                 // The game's side of the same 10 s: its flips per wall second and frame time, where its thread waited
                 // (render thread at flips / full ring, wall clock at the vblank), anchor re-anchors, and each thread's

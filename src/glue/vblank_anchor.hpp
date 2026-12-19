@@ -18,6 +18,11 @@ public:
     bool anchored() const { return anchored_; }
     uint64_t reanchors() const { return reanchors_; }  // times the guest fell behind by more than max_lag_ns
     void reset() { anchored_ = false; }
+    // Phase lock (opt-in, NGB_PACE_PHASE_LOCK=1): moves every later due time by `delta_ns` (positive: later). The
+    // presenter steers the guest's vblank phase against the display's vsync with small steps; guest time is untouched.
+    void nudge(int64_t delta_ns) {
+        if (anchored_) offset_ += delta_ns;
+    }
 
 private:
     int64_t max_lag_;

@@ -184,3 +184,49 @@ the stability suite's `chapter1-game-speed` scene (real-time, 30 ms throttle, Au
 [CONSOLE_TEST_CHECKLIST.md section 12](../CONSOLE_TEST_CHECKLIST.md): which fallbacks the console takes (vsync event,
 thread ticks, GPU load), `PACING_STATS` at 60 and at the 30 lock docked and handheld, the Enhanced gate opening, input
 latency with a high-speed camera, and the soak above.
+
+## 8. rc6 pacing review (2026-12-18)
+
+What was checked, against ADR 0031 and ADR 0040:
+
+- **30 is exact when the game cannot make 60.** ADR 0040 asks the title for interval two only where frames fit 33.3 ms,
+  and the display holds each frame two vblanks (FIFO swap interval 2, vsync lock on every second vsync). Nothing to change.
+- **Game logic stays correct on a 60 Hz output.** The guest's vblank is 60 Hz of wall time (real-time anchor) and its
+  clock is simulated; the presenter only reads the newest finished frame. Nothing in pacing touches guest time.
+- **Overlap of guest, render thread and GPU.** Two waits serialised them: the guest's flip wait (sync pusher) and the
+  render thread's wait for the previous submit inside the flip. rc6 removes both from the default: async pusher
+  (ASYNC-2, #208) and three submit contexts (N-2 wait, #209). Host: guest flip wait 0.916 → 0.726 ms per flip in sync;
+  in async the guest no longer waits at flips.
+- **60 without judder when the guest makes it: a gap.** The guest's vblank phase against the display's vsync is
+  arbitrary. When frames become ready close to the vsync the presenter wakes on, timing noise alternates "just made it"
+  and "just missed": a repeated frame followed by a skipped one, which is judder although every guest frame was made
+  (rc4: 3,172 guest frames never shown). A phase lock (`present::PhaseLock`, opt-in `NGB_PACE_PHASE_LOCK=1`) measures each
+  presented frame's slack before its vsync and nudges the anchor's phase (at most 0.5 ms per frame) toward 8 ms of slack.
+  Only the wall time at which the guest's vblank sleep ends changes; guest time and vblank counts do not. With a guest
+  that cannot keep up the anchor never waits and the lock does nothing.
+
+Evidence, host pacing harness (`src/present/build/pace_harness 12 x`, M1 under load, 12 s per case, guest 6 ms and
+render 5 ± 2 ms per frame, the 30 lock with the title's 2-tick flips). Repeats are frames shown twice, drops guest frames never shown,
+latency in display frames:
+
+| fps | guest phase (ms) | repeats / drops, lock off | repeats / drops, lock on | latency mean off → on |
+|---|---|---|---|---|
+| 60 | 0 | 190 / 158 | 33 / 30 | 2.62 → 2.66 |
+| 60 | 2 | 4 / 1 | 8 / 3 | 2.63 → 2.72 |
+| 60 | 5 | 27 / 23 | 6 / 5 | 2.81 → 2.63 |
+| 60 | 9 | 116 / 95 | 5 / 1 | 2.55 → 2.65 |
+| 60 | 13 | 81 / 65 | 9 / 4 | 2.54 → 2.68 |
+| 30 lock | 0 | 32 / 29 | 9 / 3 | 4.20 → 3.10 |
+| 30 lock | 2 | 6 / 2 | 12 / 5 | 3.93 → 3.31 |
+| 30 lock | 5 | 1 / 0 | 6 / 4 | 3.79 → 3.10 |
+| 30 lock | 9 | 1 / 0 | 7 / 6 | 3.88 → 3.05 |
+| 30 lock | 13 | 1 / 0 | 2 / 1 | 3.44 → 3.12 |
+
+Reading: at 60 the lock cuts repeats from 418 to 61 over the five phases (−85 %) at about the same latency. At the 30 lock
+it cuts latency by 0.3-1.1 frames; repeats there are low either way (41 vs 36). A 4 ms target did not help (60: 385 vs 424
+repeats), so the target is 8 ms. The host's timer noise is several ms, larger than the console's (U), so these
+numbers show the direction, not the console's size.
+Status: **off by default** (it changes when frames reach the display). It is on the list for the supervisor's
+decision and the console A/B (CONSOLE_TEST_CHECKLIST section 12): `NGB_PACE_PHASE_LOCK=1` in `ngb-env.txt`. The
+`PACING_STATS` line then adds `phase_lock=1 locked= slack_ms= nudge_ms=`. Compare `vblanks_1..6`, the `late=` count and
+the feel at 60 with and without it.
