@@ -44,6 +44,9 @@ int ngb_rt_kernel_ordinal(uint32_t va, uint32_t *ordinal);
 /* Performs the kernel call (rt_runtime.cpp). With no kernel attached, logs once per ordinal, returns
  * STATUS_NOT_IMPLEMENTED in eax and pops the frame the export table describes, so a test can keep going. */
 void ngb_rt_kernel_call(uint32_t ordinal, ngb_rt_kregs *r);
+/* Fast path for exports that cannot block or call back (uncontended RtlEnter/LeaveCriticalSection): 1 when done,
+ * 0 when the caller must take ngb_rt_kernel_call (nothing changed). */
+int ngb_rt_kernel_fast(uint32_t ordinal, ngb_rt_kregs *r);
 
 /* Called after every kernel call with the ordinal and the register state before (in) and after (out); the boot
  * harness uses it for its progress report (first call of each export, files opened). Default: none. */
@@ -74,6 +77,15 @@ uint32_t ngb_rt_fs_base(void);
 uint32_t *ngb_rt_gpr_block(int *stable);
 /* The calling thread's x87 control word (rounding and precision control; 0x037F when the block has none). */
 uint32_t ngb_rt_fp_control_word(void);
+/* The x87 register stack (eight doubles, the toolkit's model), its top index, the control word and the SEH frame
+ * slot of the register block, in place. 0 when the generated register block has no such fields. */
+typedef struct ngb_rt_x87 {
+    double *stack;
+    int *top;
+    uint16_t *control;
+    uint32_t *seh_ebp;
+} ngb_rt_x87;
+int ngb_rt_x87_view(ngb_rt_x87 *v);
 /* Continues guest code at `routine` as a jump (or a `ret` into it) would: fresh state, the given general registers
  * (nothing pushed), fs: base. Returns if the routine returns, with the caller's registers restored. */
 void ngb_rt_jump(uint32_t routine, const uint32_t gpr[8], uint32_t fs_base);

@@ -4,6 +4,7 @@
 // family used by DbgPrint/RtlSprintf. Character conversions treat the ANSI code page as Latin-1 (code points
 // 0x00-0xFF map 1:1; others become '?'); the real kernel's code page tables are not reproduced.
 #include <cstdio>
+#include <cstring>
 
 #include "kernel.hpp"
 
@@ -453,6 +454,46 @@ void Kernel::RtlEnterCriticalSection(uint32_t cs) {
 }
 
 void Kernel::RtlEnterCriticalSectionAndRegion(uint32_t cs) { RtlEnterCriticalSection(cs); }
+
+// The uncontended cases of RtlEnterCriticalSection / RtlLeaveCriticalSection, without the export lookup and the
+// bridge (declared in kernel.hpp). The guest writes are the ones the full functions above make, in the same order;
+// eax, ecx and edx are left alone, as the bridges leave them (both exports return nothing).
+bool Kernel::fast_call(uint32_t ordinal, CpuRegs& r) {
+    static constexpr uint32_t kEnter = 277, kLeave = 294;  // exports.def
+    if (ordinal != kEnter && ordinal != kLeave) return false;
+    // valid() first: ptr() would report a fault for a bad address, which is the full path's business.
+    if (!mem.valid(r.esp, 8)) return false;
+    uint32_t cs;
+    std::memcpy(&cs, mem.ptr(r.esp + 4, 4), 4);
+    if (!mem.valid(cs, 0x1C)) return false;
+    uint8_t* p = mem.ptr(cs, 0x1C);
+    auto get = [p](unsigned o) { uint32_t v; std::memcpy(&v, p + o, 4); return v; };
+    auto put = [p](unsigned o, uint32_t v) { std::memcpy(p + o, &v, 4); };
+    const uint32_t me = owner_id(sched);
+    const uint32_t lock = get(0x10), owner = get(0x18), rec = get(0x14);
+    if (ordinal == kEnter) {
+        const int32_t lc = static_cast<int32_t>(lock) + 1;
+        if (lc != 0 && owner != me) return false;  // held by another thread: the full path waits
+        tick();
+        put(0x10, static_cast<uint32_t>(lc));
+        if (lc == 0) {
+            put(0x18, me);
+            put(0x14, 1);
+        } else {
+            put(0x14, rec + 1);
+        }
+    } else {
+        if (owner != me) return false;  // the full path reports the error
+        const int32_t lc = static_cast<int32_t>(lock) - 1;
+        if (rec - 1 == 0 && lc >= 0) return false;  // a waiter to wake: the full path sets the event
+        tick();
+        put(0x14, rec - 1);
+        put(0x10, static_cast<uint32_t>(lc));
+        if (rec - 1 == 0) put(0x18, 0);
+    }
+    r.esp += 8;  // return address and the one stdcall argument
+    return true;
+}
 
 void Kernel::RtlLeaveCriticalSection(uint32_t cs) {
     if (mem.rd32(cs + 0x18) != owner_id(sched)) {

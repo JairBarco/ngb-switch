@@ -63,11 +63,16 @@ static void ngb_rt_kernel_trampoline(void)
     ngb_rt_kregs r;
     const uint32_t ordinal = s_kernel_ordinal;
     NGB_RT_NOT_IN_MMIO("a kernel call");
-    RecompRegs saved = g_regs;
     r.eax = g_eax;
     r.ecx = g_ecx;
     r.edx = g_edx;
     r.esp = g_esp;
+    /* Uncontended critical sections: no fiber switch possible, so no register block copy (ngb_rt.h). */
+    if ((ordinal == 277u || ordinal == 294u) && ngb_rt_kernel_fast(ordinal, &r)) {
+        g_esp = r.esp;
+        return;
+    }
+    RecompRegs saved = g_regs;
     NGB_PERF_MODE_SAVE(perf_mode, NGB_PERF_RUNTIME);
     ngb_rt_kernel_call(ordinal, &r);
     NGB_PERF_MODE_RESTORE(perf_mode);
@@ -172,6 +177,21 @@ uint32_t ngb_rt_fp_control_word(void)
     return g_fp_control_word;
 #else
     return 0x037Fu; /* a register block without an x87 control word: the reset default */
+#endif
+}
+/* The register block's x87 state and SEH frame slot, for native hooks that take or leave x87 values (ngb_hk.cpp). */
+int ngb_rt_x87_view(ngb_rt_x87 *v)
+{
+#if defined(g_fp_stack) && defined(g_fp_top) && defined(g_fp_control_word) && defined(g_seh_ebp)
+    v->stack = g_fp_stack;
+    v->top = &g_fp_top;
+    v->control = &g_fp_control_word;
+    v->seh_ebp = &g_seh_ebp;
+    return sizeof g_fp_stack == 8 * sizeof(double) && sizeof g_fp_top == sizeof(int) &&
+           sizeof g_fp_control_word == sizeof(uint16_t) && sizeof g_seh_ebp == sizeof(uint32_t);
+#else
+    (void)v;
+    return 0; /* a register block without them (the CI fixture): hooks that need them decline */
 #endif
 }
 uint32_t ngb_rt_fs_base(void)

@@ -3,6 +3,8 @@
 // design and the reasoning behind each choice.
 #include "scheduler.hpp"
 
+#include "../platform/prof_hooks.hpp"
+
 #include <algorithm>
 #include <chrono>
 #include <condition_variable>
@@ -618,7 +620,14 @@ void Scheduler::switch_to(Thread* next, Reason r) {
         backend_->exit_to(from, to);  // Asm: never returns. Threads: returns; the caller unwinds to the trampoline.
         return;
     }
+    // Self-profiler zone (docs/perf/PROFILER.md): it belongs to the thread, like the IRQL. A thread that blocks inside
+    // a kernel wait leaves its zone at "object"; the thread switched to resumes where it set its own (a new one starts
+    // in lifted code; the dispatcher's own context counts as the scheduler), and this one gets its zone back when it
+    // resumes.
+    const std::uint8_t zone = ngb::prof::g_guest.load(std::memory_order_relaxed);
+    ngb::prof::g_guest.store(next ? ngb::prof::kLifted : ngb::prof::kSched, std::memory_order_relaxed);
     backend_->switch_to(from, to);
+    ngb::prof::g_guest.store(zone, std::memory_order_relaxed);
     if (prev) after_switch_in();
 }
 

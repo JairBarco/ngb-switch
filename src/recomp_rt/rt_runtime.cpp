@@ -177,6 +177,32 @@ static ngb::prof::Guest kernel_zone(uint32_t ordinal) {
     return ordinal < waits.size() && waits[ordinal] ? ngb::prof::kWaitObject : ngb::prof::kShim;
 }
 
+// Kernel fast path (Kernel::fast_call: uncontended critical sections), taken by the trampoline before it saves the
+// register block: those calls cannot switch fibers or call back into guest code. Same counters and hook as the full
+// call below. 0 = not taken (nothing changed). NGB_KSHIM_FAST=0 turns it off (A/B).
+int ngb_rt_kernel_fast(uint32_t ordinal, ngb_rt_kregs* r) {
+    static const bool on = [] {
+        const char* e = std::getenv("NGB_KSHIM_FAST");
+        return !(e && e[0] == '0');
+    }();
+    if (!on || !g_kernel) return 0;
+    ngb::kshim::CpuRegs c;
+    c.eax = r->eax;
+    c.ecx = r->ecx;
+    c.edx = r->edx;
+    c.esp = r->esp;
+    {
+        ngb::prof::GuestScope zone(ngb::prof::kShim);
+        if (!g_kernel->fast_call(ordinal, c)) return 0;
+    }
+    ++g_kernel_calls;
+    if (ordinal <= ngb::kshim::kLastOrdinal) ++g_hits[ordinal];
+    const ngb_rt_kregs in = *r;
+    r->esp = c.esp;
+    if (ngb_rt_kernel_hook) ngb_rt_kernel_hook(ordinal, &in, r);
+    return 1;
+}
+
 void ngb_rt_kernel_call(uint32_t ordinal, ngb_rt_kregs* r) {
     ++g_kernel_calls;
     if (!g_kernel) ++g_kernel_unattached;

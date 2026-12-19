@@ -44,7 +44,7 @@ OBJ := $(patsubst %.cpp,$(BUILD)/obj/kshim_%.o,$(KSHIM_SRC)) $(BUILD)/obj/path_m
        $(BUILD)/obj/rt_gen_bridge.o $(BUILD)/obj/fixture_prog.o $(BUILD)/obj/fixture_tables.o \
        $(BUILD)/obj/fixture_entry.o $(BUILD)/obj/fixture_mmio.o $(FIBER_OBJ)
 
-all: $(BUILD)/test_game_speed $(BUILD)/test_rt $(BUILD)/test_boot $(BUILD)/test_fibers $(BUILD)/test_sse $(BUILD)/test_sse_dyn $(BUILD)/test_mmx $(BUILD)/test_console_mem $(BUILD)/test_mv
+all: $(BUILD)/test_game_speed $(BUILD)/test_rt $(BUILD)/test_boot $(BUILD)/test_fibers $(BUILD)/test_sse $(BUILD)/test_sse_dyn $(BUILD)/test_mmx $(BUILD)/test_console_mem $(BUILD)/test_mv $(BUILD)/test_hk
 all: $(BUILD)/test_console_mem_global $(BUILD)/test_console_mem_verify  # the ADR 0041 off switches
 
 $(BUILD)/obj/kshim_%.o: $(K)/%.cpp $(HDR)
@@ -105,6 +105,15 @@ $(BUILD)/test_mv: $(T)/test_mv.cpp $(MV_SRC) ngb_mv_kernels.h
 test-mv: $(BUILD)/test_mv
 	"$(CURDIR)/$(BUILD)/test_mv"
 
+# Gameplay hot-function hooks (gate G1): the pure stages (NGB_HK_STAGE_ONLY) against references from the instruction
+# semantics, synthetic values only.
+$(BUILD)/test_hk: $(T)/test_hk.cpp ngb_hk.cpp ngb_hk.h
+	@mkdir -p $(BUILD)
+	$(CXX) $(CXXFLAGS) -ffp-contract=off -DNGB_HK_STAGE_ONLY=1 -I. $< ngb_hk.cpp -o $@
+
+test-hk: $(BUILD)/test_hk
+	"$(CURDIR)/$(BUILD)/test_hk"
+
 test-mmx: $(BUILD)/test_mmx
 	"$(CURDIR)/$(BUILD)/test_mmx"
 
@@ -140,6 +149,7 @@ test: all
 	"$(CURDIR)/$(BUILD)/test_sse_dyn" 50000
 	"$(CURDIR)/$(BUILD)/test_mmx"
 	"$(CURDIR)/$(BUILD)/test_mv"
+	"$(CURDIR)/$(BUILD)/test_hk"
 	ASAN_OPTIONS="detect_stack_use_after_return=0:$$ASAN_OPTIONS" "$(CURDIR)/$(BUILD)/test_rt"
 	ASAN_OPTIONS="detect_stack_use_after_return=0:$$ASAN_OPTIONS" "$(CURDIR)/$(BUILD)/test_fibers"
 	ASAN_OPTIONS="detect_stack_use_after_return=0:$$ASAN_OPTIONS" \
@@ -151,4 +161,4 @@ perf-test:
 clean:
 	rm -rf $(BUILD) build-perf
 
-.PHONY: all test test-sse test-mmx test-mv perf-test clean
+.PHONY: all test test-sse test-mmx test-mv test-hk perf-test clean
