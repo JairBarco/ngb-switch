@@ -10,6 +10,7 @@
 #include "../gfx/nv_renderer.hpp"
 #include "../overlay/png.hpp"
 #include "pgraph_tap.hpp"
+#include "render_split.hpp"
 #include "vk_loader.hpp"
 #include "../gfx/quality_map.hpp"
 #include "../overlay/session.hpp"
@@ -80,6 +81,8 @@ bool FrameDumpBackend::submit(const present::Image& f) {
 
 struct HostFrames::Impl final : PgraphTap::Consumer {
     VkNvRenderer vk;
+    // Render split (NGB_RENDER_SPLIT=1, render_split.hpp): Kelvin draws through it; destroyed before vk.
+    std::unique_ptr<RenderSplit> split;
     std::unique_ptr<FrameDumpBackend> backend;
     std::unique_ptr<gfx::Kelvin> kelvin;
     std::unique_ptr<PgraphTap> tap;
@@ -232,19 +235,22 @@ struct HostFrames::Impl final : PgraphTap::Consumer {
     // and draws. Counts and timings only.
     std::FILE* frame_log = nullptr;
     gfx::PosixFileSystem cache_fs;
-    void log_frame() {
+    void log_frame(const gfx::KelvinStats& k) {
         if (!frame_log) return;
         const PgraphTap::Counters c = tap->counters();
         const auto& w = vk.work();
-        const gfx::KelvinStats& k = kelvin->stats();
         const long long now = std::chrono::duration_cast<std::chrono::milliseconds>(
                                   std::chrono::system_clock::now().time_since_epoch()).count();
         const auto ps = vk.pipeline_stats();
-        std::fprintf(frame_log, "%llu %lld %llu %llu %.3f %llu %llu %llu %.3f %llu %llu %llu %.3f\n",
+        RenderSplit::Counters sc;
+        if (split) sc = split->counters();
+        std::fprintf(frame_log, "%llu %lld %llu %llu %.3f %llu %llu %llu %.3f %llu %llu %llu %.3f %llu %llu %llu\n",
                      (unsigned long long)flips, now, (unsigned long long)c.busy_us, (unsigned long long)c.busy_cpu_us,
                      w.gpu_ms, (unsigned long long)vk.pipelines(), (unsigned long long)k.draws,
                      (unsigned long long)k.draws_ff_gpu, w.pipeline_ms, (unsigned long long)ps.spec_draws,
-                     (unsigned long long)ps.uber_draws, (unsigned long long)ps.spec_built, ps.spec_compile_ms);
+                     (unsigned long long)ps.uber_draws, (unsigned long long)ps.spec_built, ps.spec_compile_ms,
+                     (unsigned long long)sc.record_busy_us, (unsigned long long)sc.record_cpu_us,
+                     (unsigned long long)(sc.parse_full_us + sc.parse_flip_us));
     }
     // Per-pass GPU time window (NGB_PGRAPH_GPU_PASSES=1, NGB_PGRAPH_GPU_PASSES_FLIPS=from-to; whole run otherwise): the
     // stats restart at flip `from` and the report is kept at flip `to` (local measurement, gpu_pass_prof.hpp).
@@ -255,10 +261,20 @@ struct HostFrames::Impl final : PgraphTap::Consumer {
         if (flips == pass_from && pass_from) vk.reset_gpu_pass_stats();
         if (flips == pass_to && pass_to) pass_report = vk.gpu_pass_stats().report(pass_to - pass_from);
     }
-    void present(const gfx::NvSurface& s) {
+    // Render thread, from Kelvin's flip: present now, or (render split) queue it behind the frame's draws with the
+    // decoder's counters as they are at this flip.
+    void on_flip(const gfx::NvSurface& s) {
+        if (split && split->running()) {
+            const gfx::KelvinStats k = kelvin->stats();
+            split->flip([this, s, k] { present(s, k); });
+        } else {
+            present(s, kelvin->stats());
+        }
+    }
+    void present(const gfx::NvSurface& s, const gfx::KelvinStats& kst) {
         const auto t0 = std::chrono::steady_clock::now();
         ++flips;
-        log_frame();
+        log_frame(kst);
         gpu_pass_window();
         gfx::Image img;
         bool ok;
@@ -321,7 +337,13 @@ std::unique_ptr<HostFrames> HostFrames::start(const Options& o, std::string* err
     }
     impl->backend = std::make_unique<FrameDumpBackend>(o.dir, o.every);
     impl->tap = std::make_unique<PgraphTap>(PgraphTap::Options{20, o.flip_wait_ms});
-    impl->kelvin = std::make_unique<gfx::Kelvin>(impl->vk, &impl->tap->memory());
+    // The reference diff reads both decoders at the flip on one thread: no split with it.
+    if (render_split_from_env() && !std::getenv("NGB_PGRAPH_REF_DIFF")) {
+        impl->split = std::make_unique<RenderSplit>(impl->vk);
+        std::fprintf(stderr, "[pgraph] render split on (NGB_RENDER_SPLIT=1): parse and record on two threads\n");
+    }
+    impl->kelvin = std::make_unique<gfx::Kelvin>(impl->split ? static_cast<gfx::NvRenderer&>(*impl->split) : impl->vk,
+                                                 &impl->tap->memory());
     impl->kelvin->set_log([](const std::string& l) { std::fprintf(stderr, "%s\n", l.c_str()); });
     impl->readback_all = std::getenv("NGB_PGRAPH_READBACK") != nullptr;
     // ADR 0028 A/B: NGB_PGRAPH_CPU_FF=1 keeps the fixed-function transform on the CPU.
@@ -368,7 +390,8 @@ std::unique_ptr<HostFrames> HostFrames::start(const Options& o, std::string* err
         impl->frame_log = std::fopen(f, "w");
         if (impl->frame_log)
             std::fprintf(impl->frame_log, "# flip wall_ms busy_us busy_cpu_us gpu_ms pipelines draws draws_ff_gpu "
-                                          "pipeline_ms spec_draws uber_draws spec_built spec_compile_ms\n");
+                                          "pipeline_ms spec_draws uber_draws spec_built spec_compile_ms "
+                                          "rec_busy_us rec_cpu_us parse_stall_us\n");
     }
     if (o.draw_from) {
         impl->draw_from = o.draw_from;
@@ -446,7 +469,8 @@ std::unique_ptr<HostFrames> HostFrames::start(const Options& o, std::string* err
     }
     if (const char* t = std::getenv("NGB_PGRAPH_TRACE_DRAWS")) impl->kelvin->set_trace_draws(std::atoi(t));  // local triage
     Impl* raw = impl.get();
-    impl->kelvin->set_present([raw](const gfx::NvSurface& s) { raw->present(s); });
+    impl->kelvin->set_present([raw](const gfx::NvSurface& s) { raw->on_flip(s); });
+    if (impl->split) impl->split->start();
     impl->tap->start(impl.get());
     dev::set_method_tap(impl->tap.get());
     std::fprintf(stderr, "[pgraph] renderer on %s, frames every %u to the frame directory\n", impl->vk.device_name().c_str(), o.every);
@@ -458,6 +482,7 @@ HostFrames::HostFrames(std::unique_ptr<Impl> i) : impl_(std::move(i)) {}
 HostFrames::~HostFrames() {
     dev::set_method_tap(nullptr);
     if (impl_ && impl_->tap) impl_->tap->stop();
+    if (impl_ && impl_->split) impl_->split->stop();
     if (impl_ && impl_->frame_log) std::fclose(impl_->frame_log);
 }
 
@@ -465,6 +490,7 @@ void HostFrames::finish() {
     if (!impl_ || impl_->finished) return;
     impl_->finished = true;
     if (impl_->tap) impl_->tap->stop();
+    if (impl_->split) impl_->split->stop();   // the queued draws and flips first
     impl_->vk.wait_pipelines();
     impl_->vk.save_pipeline_cache();
 }
@@ -514,6 +540,20 @@ std::string HostFrames::summary() const {
                   (unsigned long long)impl_->flips, (unsigned long long)c.full_waits, c.full_wait_us / 1e3,
                   impl_->readback_all ? " readback=every-flip" : impl_->gpu_presenter ? " present=zero-copy" : " present=snapshot");
     out += t;
+    if (impl_->split) {
+        const RenderSplit::Counters sc = impl_->split->counters();
+        std::snprintf(t, sizeof t,
+                      "\npgraph: split flips=%llu cmds=%llu depth_avg=%.1f depth_max=%llu queued_mb_max=%.1f copy_mb=%.1f "
+                      "parse_full_waits=%llu parse_full_ms=%.1f parse_flip_waits=%llu parse_flip_ms=%.1f drains=%llu "
+                      "record_busy_ms=%.1f record_cpu_ms=%.1f record_idle_ms=%.1f lag_ms_avg=%.2f lag_ms_max=%.2f",
+                      (unsigned long long)sc.flips, (unsigned long long)sc.cmds,
+                      sc.depth_samples ? double(sc.depth_sum) / double(sc.depth_samples) : 0.0,
+                      (unsigned long long)sc.depth_max, sc.bytes_max / 1048576.0, sc.copy_bytes / 1048576.0,
+                      (unsigned long long)sc.parse_full_waits, sc.parse_full_us / 1e3, (unsigned long long)sc.parse_flip_waits,
+                      sc.parse_flip_us / 1e3, (unsigned long long)sc.drains, sc.record_busy_us / 1e3, sc.record_cpu_us / 1e3,
+                      sc.record_idle_us / 1e3, sc.flips ? sc.lag_us_sum / 1e3 / double(sc.flips) : 0.0, sc.lag_us_max / 1e3);
+        out += t;
+    }
     std::snprintf(t, sizeof t, "\npgraph: tap batch_max_ms=%.1f slow_batches=%llu first_drop_batch=%llu",
                   c.batch_max_us / 1e3, (unsigned long long)c.slow_batches, (unsigned long long)c.first_drop_batch);
     out += t;

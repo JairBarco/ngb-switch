@@ -24,7 +24,7 @@ O := ../overlay
 PRESENT_SRC := vk_compositor.cpp vk_offscreen.cpp ../present/presenter.cpp $(O)/drawlist.cpp $(O)/font.cpp \
                $(O)/raster.cpp $(O)/png.cpp
 
-all: $(BUILD)/test_pgraph_tap $(BUILD)/test_vk_renderer $(BUILD)/test_vk_present
+all: $(BUILD)/test_pgraph_tap $(BUILD)/test_render_split $(BUILD)/test_vk_renderer $(BUILD)/test_vk_present
 
 $(BUILD)/gen/pgraph.frag: shaders/make_pgraph_frag.sh shaders/pgraph_tex.glsl $(G)/shaders/uber_combiner.frag
 	@mkdir -p $(BUILD)/gen
@@ -60,6 +60,11 @@ $(BUILD)/test_pgraph_tap: $(T)/test_pgraph_tap.cpp pgraph_tap.cpp frame_dir.cpp 
 	@mkdir -p $(BUILD)
 	$(CXX) $(CXXFLAGS) $(INC) -I$(D) $(T)/test_pgraph_tap.cpp pgraph_tap.cpp frame_dir.cpp $(D)/nv2a.cpp $(GFX_SRC) -o $@ -lpthread
 
+# Render split (rc8): ordered queue and record thread on the synthetic streams, CPU reference and a tracing renderer.
+$(BUILD)/test_render_split: $(T)/test_render_split.cpp render_split.cpp $(GFX_SRC) $(HDR)
+	@mkdir -p $(BUILD)
+	$(CXX) $(CXXFLAGS) $(INC) $(T)/test_render_split.cpp render_split.cpp $(GFX_SRC) -o $@ -lpthread
+
 # Plain flags for the GPU test: MoltenVK/lavapipe under ASan are slow and noisy.
 $(BUILD)/test_vk_renderer: $(T)/test_vk_renderer.cpp vk_renderer.cpp $(GFX_SRC) $(HDR) $(BUILD)/gen/pgraph_frag_spv.h $(BUILD)/gen/pgraph_vert_spv.h $(BUILD)/gen/pgraph_ff_vert_spv.h $(BUILD)/gen/pgraph_vp_vert_spv.h $(BUILD)/gen/pgraph_spec_frag_spv.h
 	$(CXX) -std=c++17 -O2 -g -Wall -Wextra -Werror -Wno-missing-field-initializers $(INC) $(T)/test_vk_renderer.cpp vk_renderer.cpp $(GFX_SRC) -o $@ -ldl -lpthread
@@ -70,8 +75,8 @@ $(BUILD)/test_vk_present: $(T)/test_vk_present.cpp vk_renderer.cpp $(PRESENT_SRC
 	$(CXX) -std=c++17 -O2 -g -Wall -Wextra -Werror -Wno-missing-field-initializers $(INC) $(T)/test_vk_present.cpp \
 		vk_renderer.cpp $(PRESENT_SRC) $(GFX_SRC) ../settings/settings.cpp ../settings/toml_lite.cpp -o $@ -ldl -lpthread
 
-test: $(BUILD)/test_pgraph_tap
-	@cd $(T) && "$(CURDIR)/$(BUILD)/test_pgraph_tap"
+test: $(BUILD)/test_pgraph_tap $(BUILD)/test_render_split
+	@cd $(T) && "$(CURDIR)/$(BUILD)/test_pgraph_tap" && "$(CURDIR)/$(BUILD)/test_render_split"
 	@if [ -n "$(HAVE_VK)" ] && command -v $(GLSLANG) >/dev/null 2>&1; then \
 	  $(MAKE) --no-print-directory $(BUILD)/test_vk_renderer $(BUILD)/test_vk_present && cd $(T) && \
 	  "$(CURDIR)/$(BUILD)/test_vk_renderer" && "$(CURDIR)/$(BUILD)/test_vk_present"; \
@@ -86,4 +91,10 @@ bench: $(BUILD)/bench_vk_draws
 clean:
 	rm -rf $(BUILD)
 
-.PHONY: all test bench clean
+# The render split's queue and the PGRAPH tap under ThreadSanitizer (no suppressions).
+tsan:
+	$(MAKE) --no-print-directory BUILD=build/tsan SAN="-fsanitize=thread" build/tsan/test_render_split build/tsan/test_pgraph_tap
+	@cd $(T) && TSAN_OPTIONS="halt_on_error=1:$$TSAN_OPTIONS" "$(CURDIR)/build/tsan/test_render_split" && \
+	  TSAN_OPTIONS="halt_on_error=1:$$TSAN_OPTIONS" "$(CURDIR)/build/tsan/test_pgraph_tap"
+
+.PHONY: all test tsan bench clean

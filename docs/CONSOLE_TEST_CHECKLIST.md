@@ -390,6 +390,22 @@ goes (`transform_ms`, `state_ms`, `tex_hash_ms`, `renderer_ms`; inside the draw 
 - [ ] **No cost.** `NGB_PGRAPH_PHASES=0` (in `<root>/ngb-env.txt`) turns the clock reads off; the
       `busy_ms` difference should be within noise.
 
+## Render split A/B (rc8, opt-in `NGB_RENDER_SPLIT=1`)
+
+The render thread decodes (Kelvin) and a record thread on the presenter's core records the Vulkan commands
+(`src/pgraph/render_split.hpp`). Off by default; the A/B run puts `NGB_RENDER_SPLIT=1` in `<root>/ngb-env.txt` (boot log
+`ENV_FILE ... keys=NGB_RENDER_SPLIT`, milestone `RENDER_SPLIT on=1 record_core=2 priority=0x2d`). Same scene both ways:
+the first mission's first fight and a walk.
+
+- [ ] **Image.** Frames look the same as without the split (no missing, late or flickering draws, HUD and movies intact).
+- [ ] **Per-frame cost.** `scripts/frame-budget diag.txt` per class: gameplay `render` with the split (the larger of
+      the PROF `render=` and `record=` shares) against the run without; `gframe` p50/p95 in gameplay.
+- [ ] **Queue.** Each diag block has `SPLIT on=1 ...`: `lag_ms_avg` below one frame (33 ms), `parse_flip_ms` and
+      `parse_full_ms` growing slowly (the decode waiting for the record thread), `record_busy_ms` per minute below 60 %
+      of a core.
+- [ ] **No new stalls.** No `HITCHES` increase, audio without new crackle (the record thread shares core 2 with audio
+      and the presenter, below both).
+
 ## Async push-buffer parse A/B (PUSH-2, ADR 0041 amendment 2: opt-in in rc5)
 
 rc4 baseline (sync): about 31 guest flips/s in the first mission, `flip_timeouts=581` in 835 s. rc5 parses **sync** by

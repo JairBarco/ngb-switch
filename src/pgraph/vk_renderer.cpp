@@ -125,7 +125,7 @@ VkBlendOp blend_op(std::uint32_t e) {
 bool VkNvRenderer::fail(const char* step, VkResult r) {
     err_ = std::string(step) + " failed (VkResult " + std::to_string(static_cast<int>(r)) + ")";
     if (r == VK_ERROR_DEVICE_LOST || r == VK_ERROR_OUT_OF_DEVICE_MEMORY || r == VK_ERROR_OUT_OF_HOST_MEMORY) {
-        if (fatal_ == VK_SUCCESS) fatal_ = r;
+        if (fatal_.load(std::memory_order_relaxed) == VK_SUCCESS) fatal_.store(r, std::memory_order_relaxed);
         ok_ = false;  // every later call is a no-op; the owner switches to the CPU renderer (R-06)
     }
     return false;
@@ -673,7 +673,8 @@ void VkNvRenderer::close() {
     queue_ = VK_NULL_HANDLE;
     ok_ = recording_ = false;
     qlock_ = nullptr;
-    fatal_ = inject_ = VK_SUCCESS;
+    inject_ = VK_SUCCESS;
+    fatal_.store(VK_SUCCESS, std::memory_order_relaxed);
     pass_ = nullptr;
     pass_z_ = nullptr;
 }
@@ -870,7 +871,7 @@ void VkNvRenderer::destroy_image(Img& im) {
 
 bool VkNvRenderer::begin_cmd() {
     if (recording_) return true;
-    if (fatal_ != VK_SUCCESS) return false;
+    if (fatal_.load(std::memory_order_relaxed) != VK_SUCCESS) return false;
     VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
     bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
     vk_.ResetCommandBuffer(cmd_, 0);

@@ -18,6 +18,13 @@ enum Render : std::uint8_t { kRenderIdle = 0, kParse, kState, kVertex, kTexture,
 
 inline std::atomic<std::uint8_t> g_guest{kLifted};
 inline std::atomic<std::uint8_t> g_render{kRenderIdle};
+// Render split (NGB_RENDER_SPLIT=1, src/pgraph/render_split.hpp): the record thread replays the renderer calls the render
+// thread queued, and reports its phase here instead of in g_render (the PROF line's "record=" zones). Idle when the split
+// is off.
+inline std::atomic<std::uint8_t> g_record{kRenderIdle};
+// The slot RenderScope writes on this thread: g_render, or g_record on the record thread (mark_thread_record()).
+inline thread_local std::atomic<std::uint8_t>* t_render_slot = &g_render;
+inline void mark_thread_record() { t_render_slot = &g_record; }
 
 inline const char* guest_name(int i) {
     static const char* const n[kGuestStates] = {"lifted", "shim", "flip", "vblank", "object", "ring", "pusher", "sched", "isr", "dpc", "io", "gamespeed", "idle"};
@@ -50,9 +57,10 @@ struct GuestScope {
     GuestScope& operator=(const GuestScope&) = delete;
 };
 struct RenderScope {
+    std::atomic<std::uint8_t>* slot;
     std::uint8_t prev;
-    explicit RenderScope(Render s) : prev(g_render.load(std::memory_order_relaxed)) { g_render.store(s, std::memory_order_relaxed); }
-    ~RenderScope() { g_render.store(prev, std::memory_order_relaxed); }
+    explicit RenderScope(Render s) : slot(t_render_slot), prev(slot->load(std::memory_order_relaxed)) { slot->store(s, std::memory_order_relaxed); }
+    ~RenderScope() { slot->store(prev, std::memory_order_relaxed); }
     RenderScope(const RenderScope&) = delete;
     RenderScope& operator=(const RenderScope&) = delete;
 };

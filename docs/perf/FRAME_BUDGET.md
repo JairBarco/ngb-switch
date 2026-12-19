@@ -944,7 +944,8 @@ single factor is a planning number (E), not a measurement.
 movement; `main` `94d291a` harness, scale 1.5, warm cache, no frame readbacks) against the walk of the same run: render
 thread 3.63 vs 2.28 ms per flip (1.59x) at about 295 vs 310 draws per flip, GPU 2.78 vs 1.95 ms (1.42x). Scaled by the
 console's walk (render 25 ms, GPU 16 ms) a fight needs about 40 ms on the render thread and 22 ms on the GPU: 50 ms per
-game frame, 20 fps. Draw count does not explain it (fewer draws); the extra is per-draw work (state, effects, render
+game frame, 20 fps (at `94d291a`, heartbeat included; after #241-#245 the fight's render thread is about 25 ms (E), see
+"rc8 render split"). Draw count does not explain it (fewer draws); the extra is per-draw work (state, effects, render
 targets).
 
 **Measured and dropped (H, identical frames).** A per-stage texture memo (repeat texture stages in a frame returned
@@ -1003,7 +1004,8 @@ commands, pairs share one call; whole-surface colour clears are `vkCmdClearAttac
 2.26 -> 2.16 ms per flip on the host (-4 %), frames 690 of 690 identical.
 
 **What remains (E).** With dynamic resolution a fight's GPU is 12-17 ms per flip at 1.0, under the 33.3 ms frame: the GPU
-does not stop 30 fps in a fight, the render thread (about 40 ms) does. Still over: a GPU onset spike above 33 ms for up to
+does not stop 30 fps in a fight; the render thread was the limit (about 40 ms on the pre-#241 harness, about 25 ms (E)
+on `1eba75f`, see "rc8 render split"). Still over: a GPU onset spike above 33 ms for up to
 1 s before the controller reaches 1.0, and fence waits once the GPU passes about 20 ms per flip. Options, none enabled,
 each image-changing unless noted (supervisor decides): (1) faster first step on a big overshoot (one 0.25 s window when
 the mean is over 1.5x the budget; no image change at steady state); (2) anisotropy 2x -> 1x in Balanced while the scale
@@ -1011,6 +1013,63 @@ is at its floor; (3) the 384x384 and 384x192 effect targets at a quarter of thei
 fight's GPU time on the host); (4) sub-native floor 0.8 in Performance only (Balanced keeps 1.0); (5) the flip's
 1080x720 snapshot copy replaced by presenting from a ping-pong target (identical frames, about 4.5 %, needs a second
 target per presented surface).
+
+## rc8 render split (host, 2026-12-19, opt-in `NGB_RENDER_SPLIT=1`, default off)
+
+**What.** `src/pgraph/render_split.hpp`: Kelvin (method decode, state, vertex gather, texture decode) stays on the render
+thread and draws through `RenderSplit`, an `NvRenderer` that queues every renderer call (bounded, ordered SPSC queue:
+512 commands, a 16 MiB attribute arena, 32 MiB other payload); a record thread replays them on `VkNvRenderer` (Vulkan
+recording, submits, clears, the flip's snapshot). Commands carry copies of everything the renderer reads, taken at the
+call (guest attribute bytes packed exactly as `VkNvRenderer` packs them), so the record thread never reads guest memory.
+`read()` drains, a flip waits until at most one flip is unrecorded (latency bound: one frame), `stop()` drains. The
+async pusher (ADR 0033) only moves the push-buffer word fetch and the puller off the guest; the 43 % "parse" of the
+rc6 profile is Kelvin's method dispatch on the render thread, so the split had not existed before. Console placement:
+record thread on the presenter's core (core 2) at 0x2D (`platform::record_core`, `kRecordThreadPriority`), never the
+guest's core 0; the decode stays beside the pusher on core 1. Diag `SPLIT ...` line per block (queue depth, parse
+stalls on a full queue and on the flip bound, record busy/idle, flip lag); PROF `record=` zones; `scripts/frame-budget`
+takes the larger thread and `--split` models a log without the split.
+
+**Identity (H).** `tools/host-boot --deterministic-capture --console-memory`, `fight.txt` from boot to 420 s (intro
+movie, menus, mission 1, walk, the fight from 320 s): 420 PNG frames (every 60th) and the WAV byte-identical, split on vs
+`origin/main` (`1eba75f`) and split off vs main. Unit tests: every synthetic stream through the split gives the same
+renderer calls, the same vertex-ring bytes and layouts and the same image as direct (CPU paths and the raw-attribute
+GPU paths, with a slow record thread); a guest write after the call never reaches a queued draw; TSan clean
+(`make -C src/pgraph tsan`, CI job `pgraph-tsan`).
+
+**Cost (H, M1, same harness, 2 runs each, no frame dumps).** Per flip, fight = guest 320-415 s, walk = 190-260 s, host
+ms of thread CPU:
+
+| | decode thread | record thread | GPU | guest |
+|---|---|---|---|---|
+| fight, main | 2.08 (all) | - | 1.81 | 1.68 |
+| fight, split | 1.75-1.96 | 1.26-1.46 | 1.84-1.89 | 1.93-2.06 |
+| walk, main | 1.43 (all) | - | 1.37 | 1.05 |
+| walk, split | 1.13-1.22 | 0.87-0.97 | 1.42 | 1.19-1.22 |
+
+**Console estimate (E).** The render factor that applies to these runs is the one taken after #241 removed the
+harness's per-method heartbeat: about **9-12x** ("Fights" above; the 8.2x of the rc8 model was taken with the
+heartbeat). GPU x8, guest x10. Per-flip model `ceil(max(guest, render, GPU) / 16.7) * 16.7`, p50 / p95 over the window
+(per-flip deltas, so the p95 is noisy), at 12x and, as an upper bound, 14.5x:
+
+| | render (E) | GPU | guest | model p50 / p95 at 12x | critical path p50 / p95 at 12x | model p50 / p95 at 14.5x |
+|---|---|---|---|---|---|---|
+| fight, main | 25.1 | 14.5 | 16.8 | 33.3 / 33.3 | 25.0 / 29.0 | 33.3 / 50.0 |
+| fight, split | 21.8-23.7 (the larger thread) | 14.7-15.1 | 19.7-20.6 | 33.3 / 33.3 | 21.4-23.2 / 26.5-29.6 | 33.3 / 33.3-50.0 |
+| walk, main | 17.3 | 11.0 | 10.5 | 16.7 / 33.3 | 14.6 / 32.5 | 33.3 / 50.0 |
+| walk, split | 13.7-14.3 | 11.4 | 12.0 | 16.7 / 33.3 | 12.3 / 27.5-30.0 | 16.7 / 33.3-50.0 |
+
+`scripts/frame-budget` applies no host factor: it reads console diag logs (factors default to 1), and a host
+`--profile` log has no `frames=` breakdown, so it cannot model these runs; the tables above use the same formula on the
+harness's per-flip log.
+
+**Reading.** The fight's render thread on today's main is about 25 ms (E, 12x), not the 40 ms of the rc8 model: that
+figure scaled the pre-#241 harness (heartbeat included, before #242 and #245). At 12x every class already models 30
+fps at p50 and p95 with or without the split; the split takes 3-4 ms off the fight's critical path but adds total render
+CPU (+50 %: the record thread spends 1.3 ms per flip on work that took about 0.3 ms inline, data written on one core
+and read on another) and slows the guest thread 15-20 % on the host. Only at the upper factor (14.5x) does it change a
+p95 (fight 50 -> 33.3 in one of two runs, walk 50 -> 33.3). Lag: 0.7 ms mean, 144-162 ms max (load screens).
+**Decision: stays opt-in (off by default)**; the console A/B (CONSOLE_TEST_CHECKLIST "Render split A/B") settles the
+factor and whether the p95 gain is real.
 
 ## Open items
 

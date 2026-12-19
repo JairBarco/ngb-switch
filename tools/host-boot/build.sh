@@ -110,7 +110,7 @@ if [ -n "$vkinc" ] && command -v glslangValidator >/dev/null 2>&1; then
   glslangValidator -V --quiet --vn kPgraphSpecFragSpv -o "$gen_pg/pgraph_spec_frag_spv.h" "$gen_pg/pgraph_spec.frag"
   glslangValidator -V --quiet --vn kOverlayVertSpv -o "$gen_pg/overlay_vert_spv.h" "$src/pgraph/shaders/overlay.vert"
   glslangValidator -V --quiet --vn kOverlayFragSpv -o "$gen_pg/overlay_frag_spv.h" "$src/pgraph/shaders/overlay.frag"
-  rt_src="$rt_src pgraph/pgraph_tap.cpp pgraph/vk_renderer.cpp pgraph/vk_compositor.cpp pgraph/vk_offscreen.cpp present/presenter.cpp pgraph/host_frames.cpp pgraph/frame_dir.cpp gfx/hash.cpp gfx/combiner.cpp
+  rt_src="$rt_src pgraph/pgraph_tap.cpp pgraph/render_split.cpp pgraph/vk_renderer.cpp pgraph/vk_compositor.cpp pgraph/vk_offscreen.cpp present/presenter.cpp pgraph/host_frames.cpp pgraph/frame_dir.cpp gfx/hash.cpp gfx/combiner.cpp
 gfx/combiner_glsl.cpp gfx/image.cpp gfx/render_scale.cpp gfx/nv_vertex_program.cpp gfx/nv_texture.cpp gfx/nv_renderer.cpp
 gfx/kelvin.cpp gfx/cache_fs.cpp gfx/pipeline_cache.cpp overlay/png.cpp overlay/raster.cpp overlay/drawlist.cpp overlay/font.cpp overlay/session.cpp
 overlay/menu.cpp overlay/menu_view.cpp overlay/overlay.cpp overlay/loc.cpp overlay/pause.cpp overlay/perf_overlay.cpp overlay/frame_hud.cpp

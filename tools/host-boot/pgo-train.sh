@@ -20,6 +20,7 @@
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$here/../.." && pwd -P)
+"$repo/scripts/ensure-inputs.sh" || exit 4
 out="" script="" prof="" ms=720000 movie_ms=120000 jobs=4 cache=""
 while [ $# -gt 0 ]; do
   case "$1" in

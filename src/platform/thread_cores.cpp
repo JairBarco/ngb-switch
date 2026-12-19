@@ -65,6 +65,15 @@ int pusher_core(const CorePlan& plan) {
     return -1;
 }
 
+int record_core(const CorePlan& plan) {
+    const int g = plan.core[static_cast<int>(ThreadRole::Guest)];
+    for (ThreadRole r : {ThreadRole::Presenter, ThreadRole::Render}) {
+        const int c = plan.core[static_cast<int>(r)];
+        if (c >= 0 && c != g) return c;
+    }
+    return -1;
+}
+
 std::uint64_t non_guest_mask(const CorePlan& plan, std::uint64_t avail) {
     const int g = plan.core[static_cast<int>(ThreadRole::Guest)];
     avail &= 0xFFull;

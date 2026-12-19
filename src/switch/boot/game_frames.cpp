@@ -10,6 +10,7 @@
 #include "../../gfx/nv_renderer.hpp"
 #include "../../gfx/pipeline_cache.hpp"
 #include "../../pgraph/pgraph_tap.hpp"
+#include "../../pgraph/render_split.hpp"
 #if NGB_HAVE_PGRAPH_VK
 #include "../../pgraph/vk_renderer.hpp"
 #endif
@@ -19,6 +20,7 @@ namespace ngb::boot {
 struct GameFrames::Impl final : pgraph::PgraphTap::Consumer {
     Kind kind = Kind::Off;
     std::unique_ptr<gfx::NvRenderer> renderer;
+    std::unique_ptr<pgraph::RenderSplit> split;   // Options::split: Kelvin draws through it (destroyed before renderer)
     std::unique_ptr<gfx::Kelvin> kelvin;
     std::unique_ptr<pgraph::PgraphTap> tap;
     bool installed = false;
@@ -64,6 +66,9 @@ struct GameFrames::Impl final : pgraph::PgraphTap::Consumer {
     std::atomic<bool> gpu_lost{false};
     std::string lost_reason;   // written before gpu_lost is set
     void fall_back() {
+        // Render split: retire every queued call (no-ops on the lost device, and the queued flips) first; Kelvin then
+        // draws on the CPU renderer directly, on this thread.
+        if (split) split->stop();
         lost_reason = renderer_error ? renderer_error(*renderer) : std::string("fatal");
         auto cpu = std::make_unique<gfx::NvCpuRenderer>();
         kelvin->set_renderer(*cpu);
@@ -76,7 +81,15 @@ struct GameFrames::Impl final : pgraph::PgraphTap::Consumer {
     std::function<std::string(const gfx::NvRenderer&)> renderer_error;
     // Vulkan renderer memory after each flip (render thread writes, summary() reads): texture bytes, their peak,
     // evictions, textures kept as BC1-3, and the renderer's device memory peak (MEM-7).
-    std::function<void()> sample_memory;
+    // What the sampler reads from the decoder, captured on the decoding thread at the flip: with the render split the
+    // sample runs on the record thread, after Kelvin has moved on to the next frame.
+    struct FlipSnap {
+        bool valid = false;
+        gfx::KelvinStats ks;
+        std::uint64_t vp_cpu_vertices = 0;
+        std::string census;
+    };
+    std::function<void(const FlipSnap&)> sample_memory;
     std::atomic<std::uint64_t> tex_bytes{0}, tex_peak{0}, tex_evicted{0}, tex_bc{0}, tex_budget{0}, device_peak{0}, tex_hits{0}, tex_uploads{0}, tex_reuploads{0}, tex_cpu_dxt{0}, tex_bc_on{0};
     std::mutex census_mu;
     std::string census;   // Kelvin::unsupported_census(), copied by the render thread
@@ -111,15 +124,28 @@ struct GameFrames::Impl final : pgraph::PgraphTap::Consumer {
     std::int64_t (*clock_ns)() = nullptr;
     std::uint64_t held = 0, gpu_taken = 0;
 
-    // Render thread, from Kelvin's flip.
-    void present(const gfx::NvSurface& s) {
+    // Decoding thread, from Kelvin's flip: present now, or (render split) queue the present behind the frame's draws.
+    void on_flip(const gfx::NvSurface& s) {
+        FlipSnap fs;
+        if (sample_memory && kelvin) {
+            fs.valid = true;
+            fs.ks = kelvin->stats();
+            fs.vp_cpu_vertices = kelvin->vp_stats().vertices;
+            fs.census = kelvin->unsupported_census();
+        }
+        if (split && split->running()) split->flip([this, s, fs = std::move(fs)] { present(s, fs); });
+        else present(s, fs);
+    }
+    // Render thread (record thread with the split): the frame's snapshot or readback, on the real renderer.
+    void present(const gfx::NvSurface& s, const FlipSnap& counters) {
         struct AtEnd {
             Impl* i;
+            const FlipSnap& counters;
             ~AtEnd() {
                 i->apply_quality();   // after this frame's snapshot or readback: the next frame uses it
-                if (i->sample_memory) i->sample_memory();
+                if (i->sample_memory) i->sample_memory(counters);
             }
-        } at_end{this};
+        } at_end{this, counters};
         if (gpu_on.load(std::memory_order_acquire) && snap && kind_now.load(std::memory_order_relaxed) == Kind::Vulkan) {
             std::uint64_t avoid;
             {
@@ -162,9 +188,15 @@ struct GameFrames::Impl final : pgraph::PgraphTap::Consumer {
         kind_now.store(kind, std::memory_order_release);
         on_render_thread = o.on_render_thread;
         tap = std::make_unique<pgraph::PgraphTap>(pgraph::PgraphTap::Options{o.ring_log2, o.flip_wait_ms});
-        kelvin = std::make_unique<gfx::Kelvin>(*renderer, &tap->memory());
+        if (o.split) {
+            pgraph::RenderSplit::Options so;
+            so.on_record_thread = o.on_record_thread;
+            split = std::make_unique<pgraph::RenderSplit>(*renderer, so);
+        }
+        kelvin = std::make_unique<gfx::Kelvin>(split ? static_cast<gfx::NvRenderer&>(*split) : *renderer, &tap->memory());
         if (o.log) kelvin->set_log(o.log);
-        kelvin->set_present([this](const gfx::NvSurface& s) { present(s); });
+        kelvin->set_present([this](const gfx::NvSurface& s) { on_flip(s); });
+        if (split) split->start();
         tap->start(this);
     }
 };
@@ -230,7 +262,7 @@ bool GameFrames::start_vulkan(const pgraph::VkShared* dev, const Options& o, std
         pgraph::VkNvRenderer* raw = static_cast<pgraph::VkNvRenderer*>(impl_->renderer.get());
         Impl* im = impl_.get();
         auto cb = o.memory_sample;
-        im->sample_memory = [raw, im, cb] {
+        im->sample_memory = [raw, im, cb](const Impl::FlipSnap& fs) {
             if (im->kind_now.load(std::memory_order_relaxed) != Kind::Vulkan) return;   // after an R-06 fallback
             const auto& w = raw->work();
             im->tex_bytes.store(raw->texture_bytes(), std::memory_order_relaxed);
@@ -242,15 +274,15 @@ bool GameFrames::start_vulkan(const pgraph::VkShared* dev, const Options& o, std
             im->tex_hits.store(w.tex_hits, std::memory_order_relaxed);
             {   // ADR 0041 phases
                 auto st = [](std::atomic<std::uint64_t>& a, std::uint64_t v) { a.store(v, std::memory_order_relaxed); };
-                if (im->kelvin) {
-                    const gfx::KelvinStats& ks = im->kelvin->stats();
+                if (fs.valid) {
+                    const gfx::KelvinStats& ks = fs.ks;
                     st(im->ph_transform, ks.transform_ns);
                     st(im->ph_state, ks.state_ns);
                     st(im->ph_tex_hash, ks.tex_hash_ns);
                     st(im->ph_renderer, ks.renderer_ns);
                     st(im->ph_flips, ks.flips);
                     st(im->ph_vp_gpu_draws, ks.draws_vp_gpu);
-                    st(im->ph_vp_cpu_vertices, im->kelvin->vp_stats().vertices);
+                    st(im->ph_vp_cpu_vertices, fs.vp_cpu_vertices);
                 }
                 st(im->ph_draw, w.ns_draw);
                 st(im->ph_tex, w.ns_tex);
@@ -267,9 +299,9 @@ bool GameFrames::start_vulkan(const pgraph::VkShared* dev, const Options& o, std
             im->tex_uploads.store(w.tex_uploads, std::memory_order_relaxed);
             im->tex_reuploads.store(w.tex_reuploads, std::memory_order_relaxed);
             im->tex_bc_on.store(raw->texture_bc() ? 1 : 0, std::memory_order_relaxed);
-            if (im->kelvin) {
-                im->tex_cpu_dxt.store(im->kelvin->stats().tex_cpu_dxt, std::memory_order_relaxed);
-                std::string c = im->kelvin->unsupported_census();
+            if (fs.valid) {
+                im->tex_cpu_dxt.store(fs.ks.tex_cpu_dxt, std::memory_order_relaxed);
+                std::string c = fs.census;
                 std::lock_guard<std::mutex> g(im->census_mu);
                 im->census.swap(c);
             }
@@ -357,9 +389,11 @@ void GameFrames::stop() {
         impl_->installed = false;
     }
     if (impl_->tap) impl_->tap->stop();
+    if (impl_->split) impl_->split->stop();   // drains: the queued draws and flips run before the renderer goes
     // The render thread is gone: release the renderer's GPU objects now, before the presenter destroys a shared device.
     // The tap stays (a guest thread may still call it; a stopped tap ignores methods).
     impl_->kelvin.reset();
+    impl_->split.reset();
     impl_->renderer.reset();
     impl_->old_renderer.reset();   // VkNvRenderer::close() takes the queue lock around its vkDeviceWaitIdle
 }
@@ -507,6 +541,24 @@ std::string GameFrames::texture_bc_status() const {
 std::string GameFrames::gpu_passes_report() const {
     std::lock_guard<std::mutex> g(impl_->census_mu);
     return impl_->gpu_passes;
+}
+
+std::string GameFrames::split_line() const {
+    if (!impl_->split) return "SPLIT on=0";
+    const pgraph::RenderSplit::Counters c = impl_->split->counters();
+    char b[400];
+    std::snprintf(b, sizeof b,
+                  "SPLIT on=%d flips=%llu cmds=%llu depth_avg=%.1f depth_max=%llu queued_mb_max=%.1f copy_mb=%.1f "
+                  "parse_full_waits=%llu parse_full_ms=%llu parse_flip_waits=%llu parse_flip_ms=%llu record_busy_ms=%llu "
+                  "record_idle_ms=%llu lag_ms_avg=%.2f lag_ms_max=%.2f",
+                  impl_->split->running() ? 1 : 0, (unsigned long long)c.flips, (unsigned long long)c.cmds,
+                  c.depth_samples ? double(c.depth_sum) / double(c.depth_samples) : 0.0, (unsigned long long)c.depth_max,
+                  c.bytes_max / 1048576.0, c.copy_bytes / 1048576.0, (unsigned long long)c.parse_full_waits,
+                  (unsigned long long)(c.parse_full_us / 1000), (unsigned long long)c.parse_flip_waits,
+                  (unsigned long long)(c.parse_flip_us / 1000), (unsigned long long)(c.record_busy_us / 1000),
+                  (unsigned long long)(c.record_idle_us / 1000), c.flips ? c.lag_us_sum / 1000.0 / double(c.flips) : 0.0,
+                  c.lag_us_max / 1000.0);
+    return b;
 }
 
 GameFrames::RenderPhases GameFrames::render_phases() const {

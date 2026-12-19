@@ -33,6 +33,16 @@ jobs:
       - name: PGRAPH tap tests (the Vulkan part skips without Vulkan headers)
         run: make -C src/pgraph test
 
+  pgraph-tsan:
+    # rc8 render split: the parse-to-record queue and the PGRAPH tap under ThreadSanitizer (no suppressions).
+    name: pgraph x86_64 clang tsan (render split queue)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Build and run the render split and tap tests under TSan
+        run: make -C src/pgraph tsan CXX=clang++
+
   lavapipe-scenes:
     name: gfx scenes on lavapipe
     runs-on: ubuntu-latest
