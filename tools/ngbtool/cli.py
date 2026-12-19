@@ -8,7 +8,7 @@ import sys
 from typing import List, Optional
 
 from . import (annotations, bind_imports, build, doctor, fetch, icallsites, inputs, install, ioprefetch, known_hashes,
-               package, paths, pkgverify, profile, smoke, xbe, xiso)
+               package, paths, pgo, pkgverify, profile, smoke, xbe, xiso)
 
 REPO_ROOT = paths.REPO_ROOT
 DEFAULT_HASHES = os.path.join(REPO_ROOT, "docs", "known-hashes.md")
@@ -208,6 +208,7 @@ def _build_opts(a) -> "build.Options":
                          offline=a.offline or os.environ.get("NGB_OFFLINE") == "1", archive=a.archive,
                          game_files_mode=getattr(a, "game_files", "copy"),
                          zpack_version=getattr(a, "zpack_version", None), nro=a.nro, vulkan=a.vulkan, icon=getattr(a, "icon", None),
+                         pgo=getattr(a, "pgo", None),
                          splash=getattr(a, "splash", None),
                          allow_no_annotations=getattr(a, "allow_no_annotations", False),
                          annotation_set=getattr(a, "annotation_set", None))
@@ -364,6 +365,12 @@ def build_parser() -> argparse.ArgumentParser:
                             "docker/README.md). Default: on when the NXVK image is present (also NGB_VULKAN=1/0)")
         v.add_argument("--no-vulkan", dest="vulkan", action="store_false",
                        help="switch-build: framebuffer presenter and CPU renderer, plain devkitA64 image")
+        g = s.add_mutually_exclusive_group()
+        g.add_argument("--pgo", metavar="DIR", default=None,
+                       help="switch-build: compile the lifted C with this local training profile (ADR 0042; "
+                            "tools/host-boot/pgo-train.sh). It must match the lift, else the stage stops. Also NGB_PGO")
+        g.add_argument("--no-pgo", dest="pgo", action="store_const", const="off",
+                       help="switch-build: no profile-guided optimisation")
 
     s = sub.add_parser("install", help="build (or reuse) the NRO from your disc and write the console package",
                        description="Runs the build stages up to switch-build (unchanged stages are skipped, so a "
@@ -451,6 +458,7 @@ def build_parser() -> argparse.ArgumentParser:
     bind_imports.register(sub)
     ioprefetch.register(sub)
     profile.register(sub)
+    pgo.register(sub)
     icallsites.register(sub)
     return p
 

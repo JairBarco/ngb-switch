@@ -318,6 +318,17 @@ static void write_fault_sites(const mem::FaultLog& log) {
 // (the calling thread is the one host thread that runs every guest fiber; the process figure adds the renderer and
 // other host threads), the NV2A, MMIO per device, kernel calls per export (our names), scheduler and runtime counts
 // and, in NGB_PERF builds, the lifted-code counters. Counts and host ns only, no guest addresses.
+// Host proxy for the A57's caches (ADR 0042, local harness builds only): with -DNGB_CACHEGRIND_WINDOW=1 the gameplay
+// window (--perf-window-ms) is the only part Valgrind's cachegrind instruments (`valgrind --tool=cachegrind
+// --instr-at-start=no --cache-sim=yes --I1=49152,3,64 --LL=2097152,16,64 ...`): instructions and I-cache misses of the
+// window alone, after the boot ran uninstrumented.
+#if defined(NGB_CACHEGRIND_WINDOW) && NGB_CACHEGRIND_WINDOW
+#include <valgrind/cachegrind.h>
+#define NGB_CG_WINDOW(on) do { if (on) { CACHEGRIND_START_INSTRUMENTATION; } else { CACHEGRIND_STOP_INSTRUMENTATION; } } while (0)
+#else
+#define NGB_CG_WINDOW(on) ((void)0)
+#endif
+
 static std::string window_snapshot() {
     std::string s;
     char b[256];
@@ -663,6 +674,7 @@ int run(const BootOptions& opt, BootReport& rep) {
         if (g->window_ns >= 0 && g->sched->now_ns() >= g->window_ns) {
             g->window_ns = -1;
             g->rep->window_start = window_snapshot();
+            NGB_CG_WINDOW(true);
         }
         if (g->window_timeline && g->devices.nv2a.stats().vblanks % 60 == 0) {
             // Local log: push-buffer words per guest second, to find a steady segment (menus vs a level).
@@ -885,6 +897,7 @@ int run(const BootOptions& opt, BootReport& rep) {
     ngb_perf_mode(NGB_PERF_RUNTIME);
     rep.perf = perf_summary(rt->sched->stats(), ngb_perf.t_last - perf_t0, perf_flat);
 #endif
+    NGB_CG_WINDOW(false);
     if (!rep.window_start.empty()) rep.window_end = window_snapshot();
     rep.stage = "stopped";
     if (rep.end.empty()) rep.end = end_name(rr);

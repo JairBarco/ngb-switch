@@ -40,9 +40,12 @@ BAD_NAME = re.compile(
     r"|recomp_[^/]*\.(c|h)|hooks_(orig|table)\.c|[^/]*_analysis\.json|xbe_summary\.json"
     r"|state\.json|MANIFEST\.json|SOURCE\.txt)$", re.I)
 # `ngb profile --order` outputs name the player's functions (ADR 0030 item 7): never in the repo, whatever their
-# content. The synthetic CI fixture under tests/fixtures/ is the one exception.
+# content. The synthetic CI fixture under tests/fixtures/ is the one exception. PGO training profiles (ADR 0042:
+# .gcda/.gcno, the profile's pgo.json) are execution counts of the player's game: blocked by name everywhere and by
+# their magic under any name (PGO_MAGIC).
 BAD_ORDER = re.compile(r"^(?!tests/fixtures/)(?:.*/)?(?:func_order[^/]*\.(?:ld|ld64|tsv)|samples-\d{8}-\d{6}\.txt"
-                       r"|ngb-io-prefetch[^/]*)$", re.I)
+                       r"|ngb-io-prefetch[^/]*)$|(?:^|/)(?:[^/]*\.gcda|[^/]*\.gcno|pgo\.json)$", re.I)
+PGO_MAGIC = (b"adcg", b"oncg")   # GCC's 'gcda' / 'gcno' magic, little-endian
 # The I/O trace (NGB_IO_TRACE) and the recorded prefetch list (`ngb io-prefetch-list`, ADR 0030 item (m)) name game files
 # and their access order. The trace's name is the player's choice, so both are also recognised by their first line.
 IO_HEADS = (b"# ngb io trace v1", b"# ngb io prefetch list v1")
@@ -148,6 +151,8 @@ def scan(rel, size, opener, cfg):
             why.append("indirect-call target sets (ngb icall-sites output)")
         if head.startswith(IO_HEADS):
             why.append("I/O trace or prefetch list (game file names)")
+        if head[:4] in PGO_MAGIC:
+            why.append("GCC profile data (.gcda/.gcno, ADR 0042)")
         if size >= 0x10000 + 20:
             f.seek(0x10000)
             if f.read(20) == b"MICROSOFT*XBOX*MEDIA":
@@ -437,6 +442,9 @@ def self_test():
             put(t, rel, b"1 plain_name\n")
         for rel in ("x/icall_sites.txt", "icall_sites.txt.run", "y/icall_sites-merged.tsv"):
             put(t, rel, b"plain\n")
+        for rel in ("p/recomp_0000.gcda", "p/recomp_0000.gcno", "p/pgo.json"):
+            put(t, rel, b"plain\n")
+        put(t, "p/renamed.bin", b"adcg" + b"\0" * 12)
         put(t, "z/renamed.dat", ICALL_HEADER + b"1\n0002000b 0 00010010 3 1\n")
         put(t, "ok/devirt-notes.md", b"The file starts with a header line; see tools/ngbtool/devirt.py.\n")
         known = b"synthetic-denylist-content-not-game-data"
@@ -461,6 +469,9 @@ def self_test():
         expect("profile order file blocked", blocked("x/func_order.tsv") and blocked("func_order.ld64", allow=["*"]))
         expect("profile sample file blocked", blocked("samples-20260101-120000.txt"))
         expect("synthetic order fixture ok", not blocked("tests/fixtures/func_order.ld"))
+        for rel in ("p/recomp_0000.gcda", "p/recomp_0000.gcno", "p/pgo.json"):
+            expect("PGO profile file blocked by name " + rel, blocked(rel) and blocked(rel, allow=["*"]))
+        expect("PGO profile data blocked by magic", blocked("p/renamed.bin"))
         for rel in ("x/icall_sites.txt", "icall_sites.txt.run", "y/icall_sites-merged.tsv"):
             expect("icall target-set file blocked by name " + rel, blocked(rel) and blocked(rel, allow=["*"]))
         expect("icall target-set header blocked under any name",

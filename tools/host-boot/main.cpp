@@ -46,6 +46,7 @@
 #include <functional>
 #include <new>
 #include <sys/mman.h>
+#include "audio_pacer.hpp"
 #include "mem_budget.hpp"  // ADR 0030 item n: per-subsystem peaks (--mem-sample-ms)
 #include "prof_sampler.hpp"  // --profile: the self-profiler of the console build (docs/perf/PROFILER.md)
 #ifdef __APPLE__
@@ -54,6 +55,11 @@
 #endif
 
 extern "C" ptrdiff_t g_xbox_mem_offset;
+#if defined(NGB_PGO_TRAIN) && NGB_PGO_TRAIN
+// PGO training build (ADR 0042, GCC -fprofile-generate): libgcov writes the .gcda files at exit(), which the
+// _Exit at the end of main skips, so they are written explicitly first.
+extern "C" void __gcov_dump(void);
+#endif
 
 // Allocation churn (ADR 0030 item n, local only): every operator new in the process, counted. Cheap (one relaxed
 // atomic add), always on in the harness; reported with --mem-sample-ms.
@@ -264,10 +270,14 @@ struct MemSampler {
         const long page = sysconf(_SC_PAGESIZE);
         uint8_t* lo = reinterpret_cast<uint8_t*>(g_xbox_mem_offset) + 0x10000;
         const size_t len = window - 0x10000;
-        std::vector<char> v((len + page - 1) / page);
+#ifdef __APPLE__
+        std::vector<char> v((len + page - 1) / page);   // macOS: char *vec
+#else
+        std::vector<unsigned char> v((len + page - 1) / page);   // Linux: unsigned char *vec
+#endif
         if (mincore(reinterpret_cast<caddr_t>(lo), len, v.data()) != 0) return 0;
         uint64_t n = 0;
-        for (char c : v) n += (c & 1) ? 1 : 0;
+        for (auto c : v) n += (c & 1) ? 1 : 0;
         return n * static_cast<uint64_t>(page);
     }
     static double field(const std::string& s, const char* key) {
@@ -648,14 +658,22 @@ int main(int argc, char** argv) {
     ngb::boot::BootReport r;
     std::unique_ptr<ngb::prof::Profiler> profiler;
     std::unique_ptr<ngb::prof::Sampler> sampler;
+#if !defined(__APPLE__)
+    if (prof_hz) {   // the host pc source (prof_sampler.cpp) is macOS only
+        std::fprintf(stderr, "--profile: the host pc sampler is macOS only; ignored\n");
+        prof_hz = 0;
+    }
+#endif
     if (prof_hz) {
         // The guest runs on this thread (fibers), so its pc is this thread's pc.
         ngb::prof::Config pc;
         pc.hz = prof_hz;
         pc.source = "pc";
         profiler.reset(new ngb::prof::Profiler(pc));
+#if defined(__APPLE__)
         sampler.reset(new ngb::prof::Sampler(*profiler, ngb::prof::make_host_pc_source(pthread_self())));
         sampler->start();
+#endif
     }
     const int rc = ngb::boot::run(o, r);
     if (sampler) {
@@ -693,5 +711,8 @@ int main(int argc, char** argv) {
     // Final diagnostics (threads and their waits, device accesses, recent faults) to stderr: local only.
     std::fprintf(stderr, "final summary\n%s", ngb::boot::live_summary().c_str());
     std::fflush(stdout);
+#if defined(NGB_PGO_TRAIN) && NGB_PGO_TRAIN
+    __gcov_dump();
+#endif
     std::_Exit(rc);  // guest fibers may be parked mid-call: skip destructors
 }

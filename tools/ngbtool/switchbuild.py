@@ -198,12 +198,18 @@ def makefile_wired(tree: str) -> bool:
         return False
 
 
-def make_args(gen: str, toolkit: str, jobs: int, vulkan: bool = False, spv: Optional[str] = None) -> List[str]:
+def make_args(gen: str, toolkit: str, jobs: int, vulkan: bool = False, spv: Optional[str] = None,
+              pgo: Optional[str] = None, order: Optional[str] = None) -> List[str]:
     a = ["make", "APP=%s" % APP, "NGB_GEN_DIR=%s" % gen, "NGB_TOOLKIT_DIR=%s" % toolkit]
     if vulkan:
         a.append("NGB_VULKAN=1")
         if spv:
             a.append("NGB_SPV_DIR=%s" % spv)
+    # ADR 0042: the lifted C compiled with a matching training profile (pgo.resolve), and its hot-function order.
+    if pgo:
+        a.append("NGB_PGO_USE=%s" % pgo)
+    if order:
+        a.append("NGB_FUNC_ORDER=%s" % order)
     return a + ["-j%d" % max(1, jobs)]
 
 
@@ -454,7 +460,8 @@ def bind_mount(src: str, dst: str, readonly: bool = False) -> List[str]:
 
 
 def command(tc: Toolchain, tree: str, gen: str, toolkit: str, jobs: int, env: Dict[str, str],
-            vulkan: Optional[VulkanPlan] = None, spv: Optional[str] = None) -> List[str]:
+            vulkan: Optional[VulkanPlan] = None, spv: Optional[str] = None, pgo: Optional[str] = None,
+            order: Optional[str] = None) -> List[str]:
     on = bool(vulkan and vulkan.on)
     if tc.kind == "docker":
         image = _build_image(tc, vulkan, env)
@@ -462,16 +469,19 @@ def command(tc: Toolchain, tree: str, gen: str, toolkit: str, jobs: int, env: Di
         # user is (the NXVK toolchain image from docker/Dockerfile runs as uid 1000) and the objects stay owned by the
         # caller. Not on Windows, which has no POSIX uid.
         user = _user_args()
+        # The profile folder is mounted read-only at /pgo (an order file it holds is reached there too).
+        pmount = bind_mount(pgo, "/pgo", True) if pgo else []
+        corder = "/pgo/" + os.path.basename(order) if pgo and order and os.path.dirname(order) == pgo else order
         return tc.argv_prefix + user + bind_mount(tree, "/work") + bind_mount(gen, "/gen", True) + \
-            bind_mount(toolkit, "/toolkit", True) + ["-w", "/work", "-e", "DEVKITPRO=/opt/devkitpro", image] + \
-            make_args("/gen", "/toolkit", jobs, on, spv)
-    return tc.argv_prefix + make_args(gen, toolkit, jobs, on, spv)
+            bind_mount(toolkit, "/toolkit", True) + pmount + ["-w", "/work", "-e", "DEVKITPRO=/opt/devkitpro", image] + \
+            make_args("/gen", "/toolkit", jobs, on, spv, "/pgo" if pgo else None, corder)
+    return tc.argv_prefix + make_args(gen, toolkit, jobs, on, spv, pgo, order)
 
 
 def build(repo_root: str, out_build: str, gen: str, toolkit: str, jobs: int, env: Dict[str, str],
           log_path: str, log: Callable[[str], None] = lambda m: None, which=shutil.which,
           run: Runner = subprocess.run, vulkan: Optional[bool] = None, icon: Optional[str] = None,
-          splash: Optional[str] = None) -> Dict:
+          splash: Optional[str] = None, pgo: Optional[str] = None, order: Optional[str] = None) -> Dict:
     """Stage, check, compile, collect. Returns facts about the build (no game data)."""
     if not os.path.isdir(gen) or not any(f.endswith(".c") for f in os.listdir(gen)):
         raise BuildFailed("%s has no generated C; run stages lift and apply-annotations first" % gen)
@@ -513,7 +523,10 @@ def build(repo_root: str, out_build: str, gen: str, toolkit: str, jobs: int, env
                 % reason)
     image = _build_image(tc, plan, env)
     image_id = _image_id(tc, image, env, run)      # before the compile: the manifest records what the build ran in
-    cmd = command(tc, tree, gen, toolkit, jobs, env, plan, spv)
+    if pgo:
+        log("PGO: lifted C compiled with the training profile in %s%s (ADR 0042)"
+            % (pgo, " and its hot-function order" if order else ""))
+    cmd = command(tc, tree, gen, toolkit, jobs, env, plan, spv, pgo, order)
     child_env = dict(tc.env)
     child_env.update(NGB_GEN_DIR=gen, NGB_TOOLKIT_DIR=toolkit, NGB_SWITCH_TREE=tree)
     os.makedirs(os.path.dirname(log_path), exist_ok=True)
