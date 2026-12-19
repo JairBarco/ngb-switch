@@ -307,7 +307,7 @@ def extract(tarball: str, dest: str, only: Optional[Tuple[str, ...]] = None) -> 
     """Unpack a GitHub tarball (one top folder) into dest; `only` limits it to those path prefixes."""
     shutil.rmtree(dest, ignore_errors=True)  # NOSONAR path built under a folder validated by checked_path
     os.makedirs(dest)  # NOSONAR path built under a folder validated by checked_path
-    with tarfile.open(tarball, "r:gz") as tf:
+    with tarfile.open(tarball, "r:gz") as tf:  # NOSONAR tarball is a pinned, SHA-256-verified download
         for m in tf.getmembers():
             parts = m.name.split("/", 1)
             rel = parts[1] if len(parts) == 2 else ""
