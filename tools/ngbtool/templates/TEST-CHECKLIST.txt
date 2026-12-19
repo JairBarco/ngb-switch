@@ -23,8 +23,12 @@ Write this sha256 on every report so we know which build you ran. Copy switch-sd
 INSTALL.txt says (rsync -rtv, not a Finder drag). Run in application mode (hold R while opening a game, then start
 ngb-switch from the homebrew menu), at stock clocks, with the console charged or on the charger. Tick each line: PASS, FAIL or SKIP, plus a note.
 
-[ ] 0. First start on a fresh card: the screen says "First-time setup finished: start Ninja Gaiden Black again" and
-                   exits. Start it again. Note PASS if it then boots; plus quits at any time.
+[ ] 0. First start on a fresh card: the screen says "First-time setup complete - restarting..." for about 3 seconds and the
+                   program restarts by itself (you may see a black screen for a few seconds, then the game boots). If your
+                   launcher cannot restart it, the screen says "First-time setup finished: start Ninja Gaiden Black again"
+                   for 6 seconds and exits: start it again. boot-ui.log has RELAUNCH, RELAUNCH_NOTICE and then RELAUNCH_OK on
+                   the second start (RELAUNCH_CHAIN_FAILED if the restart did not happen). Note PASS if it then boots; plus
+                   quits at any time.
 [ ] 1. Boot        launches from the homebrew menu. A plain black screen for a few seconds is normal. If text appears
                    ("Loading game data... N s") it is still loading. Hold Y at the start to see the full boot details
                    (steps, progress, elapsed time). The game's own notice screens and the intro movie (about a minute)
@@ -99,8 +103,56 @@ How to make and delete ngb-env.txt (only when a step above asks for it)
      Lines starting with # are comments. No spaces around the =.
   3. Save it as exactly  ngb-env.txt  (not ngb-env.txt.txt) in switch/ngb-switch/, eject the card, start the game.
   4. To go back to normal: delete ngb-env.txt (or remove the line), eject, start again.
-  Keys: NGB_PUSHER=sync (async off), NGB_PACE_PHASE_LOCK=1 (phase lock on), NGB_PGRAPH_GPU_VP=0 (vertex programs on the
-  processor), NGB_PGRAPH_BC=0 (textures decoded on the processor). The boot log says which keys were applied.
+  Every key is listed in "A/B recipes" below. The boot log says which keys were applied (ENV_FILE ... keys=...).
+
+A/B recipes (one ngb-env.txt key per run)
+------------------------------------------
+Use this when we ask you to "run the A/B for X". Same save, same place, same 5 minutes each time. Run A is always
+no ngb-env.txt (normal). Run B has exactly ONE key from the table, nothing else in the file. Never combine two keys in
+one run: the point is to see what that single key changes. Delete ngb-env.txt after each B run, and note the diag-NNN.txt
+of every run (the run's own number is in boot-ui.log, DIAG_LOG). From each diag file copy the LAST block's lines named in
+the right-hand column ("t=" of the block shows when). A key that is not recognised is ignored and the boot log says so
+(ENV_FILE ... skipped=).
+
+  Key (one line)            What B tests                                       Diag lines to read (last block)
+  ------------------------  -------------------------------------------------  ---------------------------------------
+  NGB_PUSHER=sync           The game's drawing commands are read on the game   PUSHER (mode=sync, fallbacks=),
+                            thread instead of a second core (async is the      RENDER_PHASES (busy_ms, transform_ms,
+                            default). Shadows, flicker, freezes, smoothness.   gpu_ms), FRAMES, HITCHES.
+  NGB_PGRAPH_GPU_VP=0       Vertex programs (models, skinning, shadows) on     RENDER_PHASES (transform_ms, gpu_ms),
+                            the processor instead of the GPU.                  PROF/HOT/WORST, FRAMES.
+  NGB_PGRAPH_BC=0           Textures decoded on the processor instead of the   TEXTURES (bc=off, cpu_dxt, uploads,
+                            GPU's block-compressed path (the cave-wall seam).  evicted), HITCH ... tex_uploads=.
+  NGB_PGRAPH_SYNC_UBER=1    Old first-use pipeline compile on the render       PIPELINES (sync_compiles, sync_ms,
+                            thread (hitches while loading) instead of the      sync_max_ms, skipped_draws, uber_built),
+                            background compile (the default).                  HITCH and HITCHES lines (skipped_draws,
+                                                                               sync_compiles, worker_builds).
+  NGB_PACE_PHASE_LOCK=1     60 fps smoothness test: frames locked to the       PACING_STATS (ends phase_lock=1 locked=1
+                            display's phase (judder when panning).             slack_ms=...), FRAMES.
+  NGB_APU_PACE=guest        Sound engine on the game's own clock (rc5 way)     AUDIO (vp_pace=guest, underruns_per_s,
+                            instead of the wall clock (rc6 default).           vp_skipped, fill_min_ms), APU_VOICES.
+                            Crackle, drift, sound speeding up or slowing.
+  NGB_APU_BINS=front        Only the front speaker channels are mixed, the     AUDIO (clipped, clipped_blocks),
+                            rear and effect channels are left out. Muffled     APU_VOICES (effect_only).
+                            or thin sound, missing effects, or too quiet.
+  NGB_APU_LISTS=2d          Only the 2D voice list sounds (3D and multipass    APU_VOICES (list2d, list3d, listmp, and
+  NGB_APU_LISTS=no3d        muted); no3d mutes only the 3D list; nomp mutes    voices_on / voices_ended). Say which
+  NGB_APU_LISTS=nomp        only the multipass list. Which sounds vanish?      sounds disappeared (music, voices, effects).
+  NGB_APU_SCALAR=1          Sound mixed with plain code instead of the ARM     AUDIO (clipped, underruns_per_s), and
+                            vector code. Same sound expected; a difference     AUDIO_STATS mix_us_per_block in boot-ui.log
+                            means a bug in the vector path.                    (higher with this key is normal).
+
+For each run say: PASS or FAIL against what the key tests, which run sounded or looked better, and any hang. What the diag
+lines mean:
+  AUDIO       sound output: underruns_per_s above 1 = crackle; vp_pace=wall or guest; clipped = samples that were too loud
+              and cut off; vp_skipped = sound frames dropped after a stall.
+  APU_VOICES  per list how many voices played (list2d, list3d, listmp, running totals since start; subtract the previous
+              block for a rate), voices_on / voices_ended, max_voices, effect_only (voices heard only through effect
+              channels), unsupported, adpcm_rewrites.
+  HITCH       one line per frame of 50 ms or more (the first 30): sync_compiles, worker_builds, skipped_draws (draws dropped
+              while their pipeline was still compiling, which includes loading screens), tex_uploads, reanchors.
+  HITCHES     the totals of those frames in each block.
+  PIPELINES   compiles and skipped_draws so far.   PUSHER / RENDER_PHASES / TEXTURES / PACING_STATS / FRAMES: see test 11-15.
 
 Report template (copy it into your message)
 -------------------------------------------
