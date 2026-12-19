@@ -1,0 +1,50 @@
+"""titlensp: pure helpers and the no-keys path (no real keys, no docker, no network)."""
+import json
+import os
+import re
+import sys
+import tempfile
+import unittest
+from unittest import mock
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+from ngbtool import forwarder as fw  # noqa: E402
+from ngbtool import titlensp as t  # noqa: E402
+
+HBL = json.dumps({"name": "hbloader", "title_id": "0x010000000000100D", "title_id_range_min": "0x010000000000100D",
+                  "title_id_range_max": "0x010000000000100D", "main_thread_stack_size": "0x100000",
+                  "kernel_capabilities": [{"type": "application_type", "value": 2}, {"type": "debug_flags", "value": {"allow_debug": True, "force_debug": True}}]})
+
+
+class Units(unittest.TestCase):
+    def test_title_id_range_and_distinct(self):
+        tid = t.title_id()
+        self.assertTrue(re.fullmatch(r"01[0-9a-f]{11}000", tid))
+        self.assertNotEqual(tid, fw.title_id())
+
+    def test_npdm_json(self):
+        j = json.loads(t.npdm_json(HBL, "015f6e3ab03df000"))
+        self.assertEqual(j["program_id"], "0x015f6e3ab03df000")
+        self.assertEqual(j["program_id_range_min"], j["program_id_range_max"])
+        self.assertEqual(j["main_thread_stack_size"], "0x800000")
+        self.assertEqual(j["kernel_capabilities"][0]["value"], 1)   # Application, not hbloader's Applet
+        self.assertFalse(j["kernel_capabilities"][1]["value"]["force_debug"])
+
+    def test_split_parts(self):
+        p = t.split_parts(5 * 2 ** 30)
+        self.assertEqual(sum(p), 5 * 2 ** 30)
+        self.assertTrue(all(x < 2 ** 32 for x in p))
+        self.assertEqual(t.split_parts(0), [])
+
+    def test_needs_keys_and_a_folder(self):
+        d = tempfile.mkdtemp()
+        elf = os.path.join(d, "g.elf")
+        open(elf, "wb").write(b"\x7fELF")
+        with mock.patch.object(fw, "find_keys", return_value=None):
+            with self.assertRaises(fw.ForwarderError):
+                t.build(elf, os.path.join(tempfile.gettempdir(), "ngb-nsp-test-out"), None, None, None, "0.9.0")
+        self.assertEqual(t.main(["--elf", os.path.join(d, "none.elf"), "--out", os.path.join(d, "o")]), 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

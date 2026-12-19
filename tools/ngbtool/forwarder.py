@@ -161,7 +161,7 @@ def check_icon(data: bytes) -> None:
 def checked_path(p, kind: str, repo_root: str = paths.REPO_ROOT) -> str:
     """The one place user-supplied paths (CLI args, env) are validated before any file is opened or written.
 
-    kind: "file" an existing regular file (the icon); "keys" the same, and not inside the repository (a key file must
+    kind: "file" an existing regular file (the icon); "dir" an existing folder (input game files); "keys" the same, and not inside the repository (a key file must
     never sit where it could be committed); "outdir" a folder that exists or can be created, outside the repository
     and any git work tree; "cache" the same as "outdir". Returns the real absolute path. Never echoes key contents.
     """
@@ -173,6 +173,10 @@ def checked_path(p, kind: str, repo_root: str = paths.REPO_ROOT) -> str:
             raise ForwarderError("%s is not a file" % ("the keys path" if kind == "keys" else rp))
         if kind == "keys" and paths.is_within(rp, repo_root):
             raise ForwarderError("refusing a keys file inside the repository; keep prod.keys outside it")
+        return rp
+    if kind == "dir":
+        if not os.path.isdir(rp):
+            raise ForwarderError("%s is not a folder" % rp)
         return rp
     if kind in ("outdir", "cache"):
         if os.path.exists(rp) and not os.path.isdir(rp):
