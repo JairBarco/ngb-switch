@@ -93,7 +93,7 @@ public:
     // starts with empty surfaces, so the picture is complete again after the title's next full clear.
     void set_renderer(NvRenderer& r) {
         r_ = &r;
-        tex_cache_.clear();   // entries may hold BC blocks the new renderer does not sample (MEM-7)
+        clear_tex_cache();   // entries may hold BC blocks the new renderer does not sample (MEM-7)
     }
     void reset();
     void set_log(Log l) { log_ = std::move(l); }
@@ -242,6 +242,20 @@ private:
     };
     static constexpr std::size_t kTexCacheMax = 2048;
     std::map<TexKey, TexEntry> tex_cache_;
+    // rc8: the entry each texture stage found last (its key and iterator), so a stage whose registers did not change
+    // since the previous draw skips the map search. A std::map iterator stays valid until its entry is erased, which
+    // only clear_tex_cache() does (the epoch then voids every memo).
+    struct TexMemo {
+        TexKey key{};
+        std::map<TexKey, TexEntry>::iterator it{};
+        std::uint64_t epoch = 0;   // 0: never set
+    };
+    std::array<TexMemo, 4> tex_memo_{};
+    std::uint64_t tex_cache_epoch_ = 1;
+    void clear_tex_cache() {
+        tex_cache_.clear();
+        ++tex_cache_epoch_;
+    }
     // Hashes taken in the current frame by guest range (source, bytes, palette): a second key over the same bytes in
     // the same frame reuses it, which is the frame contract above (a write within a frame is seen from the next one).
     struct RangeHash { const std::uint8_t* src; std::size_t bytes; const std::uint8_t* pal; std::size_t pal_n; std::uint64_t h; };
