@@ -62,6 +62,10 @@ struct BootOptions {
     // Harness only (ADR 0040 A/B): sleep this long on the guest thread for every guest flip, a stand-in for the extra
     // CPU time per frame of a slower machine (0 = off; never set by the game NRO).
     int64_t throttle_flip_ns = 0;
+    // Harness only (tools/host-boot --load guest-jitter): called on the guest thread at every lifted-code entry
+    // checkpoint (every 64 function entries), inside the guest's own work, so a sleep there makes the guest's frames
+    // longer the way a slower CPU does. nullptr (the default, and always in the game NRO): nothing is called.
+    void (*entry_probe)() = nullptr;
     // Boot progress (game NRO boot screen and watchdog, src/switch/boot/boot_progress.h): called on the boot thread at
     // each setup step. stage is "files", "kernel" or "guest-start" when a stage begins, nullptr for sub-progress.
     // Counts and our own names only. nullptr = none (the host harness).

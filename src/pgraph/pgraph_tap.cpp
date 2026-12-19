@@ -25,7 +25,10 @@ inline std::int64_t thread_cpu_us() {
 inline std::int64_t now_us() {
     return std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
 }
+std::atomic<FlipProbe> g_flip_probe{nullptr};
 }  // namespace
+
+void set_flip_probe(FlipProbe p) { g_flip_probe.store(p, std::memory_order_release); }
 
 PgraphTap::PgraphTap(Options o) : opt_(o) {
     if (opt_.ring_log2 < 8) opt_.ring_log2 = 8;
@@ -176,6 +179,9 @@ void PgraphTap::run() {
         {
             ngb::prof::RenderScope phase(ngb::prof::kParse);
             consumer_->batch(buf.get(), n);
+        }
+        if (flip) {
+            if (FlipProbe p = g_flip_probe.load(std::memory_order_acquire)) p();
         }
         const std::uint64_t took = static_cast<std::uint64_t>(now_us() - t0);
         busy_us_.fetch_add(took, std::memory_order_relaxed);

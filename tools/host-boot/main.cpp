@@ -27,6 +27,7 @@
 #include "vblank.hpp"  // ADR 0040: --realtime
 #ifdef NGB_HOST_PGRAPH
 #include "host_frames.hpp"  // src/pgraph (ADR 0025): --frames
+#include "pgraph_tap.hpp"   // --load render/gpu, --flip-log
 #include <atomic>
 #include <algorithm>
 #include <functional>
@@ -340,6 +341,139 @@ void install_crash_handler() {
 }
 }  // namespace
 
+// Load models (local pacing A/B, docs/perf/FRAME_PACING.md "async pusher pacing"): stand-ins for the console's longer
+// frames, switched on with the real-time vblank and the Auto game speed at --realtime-from-ms (guest time), so a scene
+// far into the script runs at console-like speed without playing the minutes before it in real time.
+//   vblank-fixed:N      sleep N ms in the vblank service for every guest flip counted (the #214 throttle; the flip
+//                       count is the NV2A model's, which the async pusher thread advances)
+//   vblank-jitter:A:B   the same with a uniform random A..B ms per flip
+//   guest-jitter:A:B    A..B ms per guest frame, paid in small sleeps at the lifted-code entry checkpoints spread
+//                       over the next frame's own work (a slower CPU), not at the vblank
+//   render:A:B          the render thread takes A..B ms more per frame (sleep after decoding the flip's batch)
+//   gpu:A:B             a GPU timeline of A..B ms per frame; the render thread waits for frame N-2 (N-2 fences, #209);
+//                       the frame is shown when its GPU work is done
+// --flip-log <csv>: one row per frame the render thread finished: wall ns it is shown at (GPU done for the gpu model),
+// wall ns the render thread finished, the game-speed frames and ticks at that time.
+namespace load {
+struct Model {
+    enum Kind { VblankFixed, VblankJitter, GuestJitter, Render, Gpu } kind;
+    double a = 0, b = 0;
+};
+std::vector<Model> g_models;
+int64_t g_from_ms = -1;
+std::atomic<bool> g_on{false};
+std::FILE* g_flip_log = nullptr;
+uint64_t g_rng = 0x9E3779B97F4A7C15ull;
+double uni(uint64_t& r, double a, double b) {
+    r ^= r << 13; r ^= r >> 7; r ^= r << 17;
+    return a + (b - a) * static_cast<double>(r >> 11) * (1.0 / 9007199254740992.0);
+}
+int64_t now_ns() {
+    return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+void sleep_until(int64_t t) {
+    const int64_t d = t - now_ns();
+    if (d > 0) std::this_thread::sleep_for(std::chrono::nanoseconds(d));
+}
+bool parse(const std::string& v) {
+    Model m{};
+    const size_t c = v.find(':');
+    const std::string k = v.substr(0, c);
+    std::string rest = c == std::string::npos ? "" : v.substr(c + 1);
+    const size_t c2 = rest.find(':');
+    m.a = std::atof(rest.substr(0, c2).c_str());
+    m.b = c2 == std::string::npos ? m.a : std::atof(rest.substr(c2 + 1).c_str());
+    if (k == "vblank-fixed") m.kind = Model::VblankFixed;
+    else if (k == "vblank-jitter") m.kind = Model::VblankJitter;
+    else if (k == "guest-jitter") m.kind = Model::GuestJitter;
+    else if (k == "render") m.kind = Model::Render;
+    else if (k == "gpu") m.kind = Model::Gpu;
+    else return false;
+    g_models.push_back(m);
+    return true;
+}
+const Model* find(Model::Kind k) {
+    for (const Model& m : g_models) if (m.kind == k) return &m;
+    return nullptr;
+}
+// Guest thread state (vblank service and entry checkpoints run on it).
+uint64_t g_last_flips = 0;
+double g_owed_ns = 0, g_rate_ns = 0, g_acc_ns = 0;
+uint64_t g_ckpts = 0, g_ckpts_frame = 1;
+void on_entry() {
+    if (!g_on.load(std::memory_order_relaxed)) return;
+    ++g_ckpts;
+    if (g_owed_ns <= 0) return;
+    const double pay = g_rate_ns < g_owed_ns ? g_rate_ns : g_owed_ns;
+    g_owed_ns -= pay;
+    g_acc_ns += pay;
+    if (g_acc_ns >= 500000) {  // sleeps of 0.5 ms or more (the sleep's own cost stays small)
+        const int64_t t0 = now_ns();
+        std::this_thread::sleep_for(std::chrono::nanoseconds(static_cast<int64_t>(g_acc_ns)));
+        g_acc_ns -= static_cast<double>(now_ns() - t0);  // oversleep is credited
+        if (g_acc_ns < -2e6) g_acc_ns = -2e6;
+    }
+}
+// Vblank service (guest thread), after the probe's frame-log row.
+void on_vblank(int64_t guest_ns) {
+    if (!g_on.load(std::memory_order_relaxed)) {
+        if (g_from_ms < 0 || guest_ns / 1000000 < g_from_ms) return;
+        ngb::glue::VblankHooks h;
+        h.realtime = true;
+        ngb::glue::set_vblank_hooks(h);
+        ngb::boot::set_game_speed_mode(ngb::rt::GameSpeedMode::Auto);
+        g_last_flips = ngb::boot::live_counters().nv2a_flips;
+        g_on.store(true, std::memory_order_relaxed);
+        return;
+    }
+    const uint64_t f = ngb::boot::live_counters().nv2a_flips;
+    if (f <= g_last_flips) return;
+    const uint64_t df = f - g_last_flips;
+    g_last_flips = f;
+    if (const Model* m = find(Model::VblankFixed)) std::this_thread::sleep_for(std::chrono::nanoseconds(int64_t(m->a * 1e6) * int64_t(df)));
+    if (const Model* m = find(Model::VblankJitter))
+        for (uint64_t i = 0; i < df; ++i) std::this_thread::sleep_for(std::chrono::nanoseconds(int64_t(uni(g_rng, m->a, m->b) * 1e6)));
+    if (const Model* m = find(Model::GuestJitter)) {
+        for (uint64_t i = 0; i < df; ++i) g_owed_ns += uni(g_rng, m->a, m->b) * 1e6;
+        if (g_owed_ns > 4 * m->b * 1e6) g_owed_ns = 4 * m->b * 1e6;  // a stall is not paid back for seconds
+        g_ckpts_frame = g_ckpts > 0 ? g_ckpts : 1;  // checkpoints the last frame ran: spread over as many
+        g_ckpts = 0;
+        g_rate_ns = g_owed_ns / static_cast<double>(g_ckpts_frame) * 1.25;  // paid by ~80 % of the next frame
+    }
+}
+// Render thread, after a flip's batch.
+uint64_t g_rrng = 0xD1B54A32D192ED03ull;
+int64_t g_gpu_done[4] = {0, 0, 0, 0};
+uint64_t g_gpu_n = 0;
+void on_flip() {
+    const int64_t done = now_ns();
+    int64_t shown = done;
+    if (g_on.load(std::memory_order_relaxed)) {
+        if (const Model* m = find(Model::Render)) {
+            sleep_until(done + int64_t(uni(g_rrng, m->a, m->b) * 1e6));
+            shown = now_ns();
+        }
+        if (const Model* m = find(Model::Gpu)) {
+            const int64_t sub = now_ns(), prev = g_gpu_done[(g_gpu_n + 3) & 3];
+            const int64_t fin = (sub > prev ? sub : prev) + int64_t(uni(g_rrng, m->a, m->b) * 1e6);
+            g_gpu_done[g_gpu_n & 3] = fin;
+            if (g_gpu_n >= 2) sleep_until(g_gpu_done[(g_gpu_n + 2) & 3]);  // frame N-2's fence
+            ++g_gpu_n;
+            shown = fin;
+        }
+    }
+    if (g_flip_log && g_on.load(std::memory_order_relaxed)) {
+        uint64_t f = 0, t = 0;
+        uint32_t n = 0;
+        ngb::boot::game_speed_counters(&f, &t, &n);
+        std::fprintf(g_flip_log, "%lld,%lld,%llu,%llu,%u\n", (long long)shown, (long long)now_ns(), (unsigned long long)f,
+                     (unsigned long long)t, n);
+        static unsigned rows = 0;
+        if (++rows % 60 == 0) std::fflush(g_flip_log);
+    }
+}
+}  // namespace load
+
 int main(int argc, char** argv) {
     constexpr int kMaxRelaunch = 3;
     const int relaunches = std::getenv("NGB_RELAUNCH") ? std::atoi(std::getenv("NGB_RELAUNCH")) : 0;
@@ -403,6 +537,18 @@ int main(int argc, char** argv) {
         }
         else if (a == "--game-speed-interval-one") o.game_speed.up_frames = 1 << 30;  // ADR 0040 A/B: never ask for interval two
         else if (a == "--throttle-flip-ms" && v) o.throttle_flip_ns = std::atoll(argv[++i]) * 1000000ll;  // ADR 0040 A/B
+        else if (a == "--realtime-from-ms" && v) load::g_from_ms = std::atoll(argv[++i]);
+        else if (a == "--load" && v) {
+            if (!load::parse(argv[++i])) {
+                std::fprintf(stderr, "--load: unknown model %s\n", argv[i]);
+                return 2;
+            }
+        }
+        else if (a == "--flip-log" && v) {
+            load::g_flip_log = std::fopen(argv[++i], "w");
+            if (!load::g_flip_log) return 2;
+            std::fputs("shown_ns,done_ns,gs_frames,gs_ticks,ticks_now\n", load::g_flip_log);
+        }
         else if (a == "--frames" && v) frames_every = static_cast<unsigned>(std::atoi(argv[++i]));
         else if (a == "--frames-from-ms" && v) frames_from_ms = std::atoll(argv[++i]);
         else if (a == "--overlay-chord-frame" && v) overlay_chord_frame = static_cast<unsigned>(std::atoi(argv[++i]));
@@ -485,7 +631,8 @@ int main(int argc, char** argv) {
                                  "[--frames N [--frames-dir <dir>] [--frames-from-ms T] [--overlay-chord-frame K]] [--sample-ms N] "
                                  "[--input-script <file>] [--timeline <file>] [--audio-wav <file>] [--audio-out] "
                                  "[--audio-timeline <csv>] [--perf-window-ms N] [--pusher sync|async] [--prewarm-from <recipes file>] "
-                                 "[--deterministic-capture] [--frame-log <csv> [--frame-log-from-ms N]] [--realtime] [--game-speed off|measure|auto|lock30] [--throttle-flip-ms N]\n", argv[0]);
+                                 "[--deterministic-capture] [--frame-log <csv> [--frame-log-from-ms N]] [--realtime] [--game-speed off|measure|auto|lock30] [--throttle-flip-ms N] "
+                                 "[--realtime-from-ms T --load vblank-fixed:N|vblank-jitter:A:B|guest-jitter:A:B|render:A:B|gpu:A:B ...] [--flip-log <csv>]\n", argv[0]);
             return 2;
         }
     }
@@ -508,7 +655,7 @@ int main(int argc, char** argv) {
             std::fprintf(stderr, "--frame-log: cannot open %s\n", frame_log_path.c_str());
             return 2;
         }
-        std::fputs("guest_ms,guest_cpu_ns,process_cpu_ns\n", fl);
+        std::fputs("guest_ms,guest_cpu_ns,process_cpu_ns,wall_ns,gs_frames,gs_ticks,flips,vblanks\n", fl);
         static int64_t from_ms = frame_log_from_ms;
         o.vblank_probe = [](int64_t guest_ns) {
             static uint64_t last_g = 0, last_p = 0, rows = 0;
@@ -519,12 +666,30 @@ int main(int argc, char** argv) {
                 return static_cast<uint64_t>(ts.tv_sec) * 1000000000ull + static_cast<uint64_t>(ts.tv_nsec);
             };
             const uint64_t g = cpu(CLOCK_THREAD_CPUTIME_ID), p = cpu(CLOCK_PROCESS_CPUTIME_ID);
-            if (rows++) std::fprintf(fl, "%lld,%llu,%llu\n", (long long)(guest_ns / 1000000),
-                                     (unsigned long long)(g - last_g), (unsigned long long)(p - last_p));
+            uint64_t gsf = 0, gst = 0;
+            uint32_t gsn = 0;
+            ngb::boot::game_speed_counters(&gsf, &gst, &gsn);
+            const ngb::boot::LiveCounters lc = ngb::boot::live_counters();
+            if (rows++) std::fprintf(fl, "%lld,%llu,%llu,%lld,%llu,%llu,%llu,%llu\n", (long long)(guest_ns / 1000000),
+                                     (unsigned long long)(g - last_g), (unsigned long long)(p - last_p),
+                                     (long long)load::now_ns(), (unsigned long long)gsf, (unsigned long long)gst,
+                                     (unsigned long long)lc.nv2a_flips, (unsigned long long)lc.vblanks);
             last_g = g;
             last_p = p;
             if (rows % 120 == 0) std::fflush(fl);
         };
+    }
+    if (load::g_from_ms >= 0) {
+        // Load models (above): after the frame-log row, on the guest thread at every vblank.
+        std::function<void(int64_t)> prev = o.vblank_probe;
+        o.vblank_probe = [prev](int64_t guest_ns) {
+            if (prev) prev(guest_ns);
+            load::on_vblank(guest_ns);
+        };
+        if (load::find(load::Model::GuestJitter)) o.entry_probe = &load::on_entry;
+#ifdef NGB_HOST_PGRAPH
+        ngb::pgraph::set_flip_probe(&load::on_flip);
+#endif
     }
     // Installed before the boot installs the MMIO fault handler, so that handler chains to it for unserved faults.
     if (crash_handler) install_crash_handler();
