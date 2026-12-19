@@ -452,6 +452,11 @@ def audio_line(r):
                      "adpcm rewrites %s" % (v.get("list2d", "?"), v.get("list3d", "?"), v.get("listmp", "?"),
                                           v.get("effect_only", "?"), v.get("voices_on", "?"), v.get("voices_ended", "?"),
                                           v.get("max_voices", "?"), v.get("unsupported", "?"), v.get("adpcm_rewrites", "?")))
+            if "rings" in v:
+                stale = num(v.get("ring_stale")) + num(v.get("ssl_stale"))
+                line += ("\n         streams: guest-fed rings %s | replays %d | holds %s (%s ms held, %s given up)%s" %
+                         (v.get("rings", "?"), int(stale), v.get("holds", "0"), v.get("held_ms", "0"), v.get("holds_given_up", "0"),
+                          " | STALE REPLAY" if stale else ""))
         return line
     s = r.audio_stats
     if s:

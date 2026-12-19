@@ -91,6 +91,12 @@ struct ApuVoiceCounters {
     bool valid = false;
     uint64_t list2d = 0, list3d = 0, listmp = 0, effect_only = 0, voices_on = 0, voices_ended = 0, max_voices = 0,
              unsupported = 0, adpcm_rewrites = 0;
+    // Feed tracking (ADR 0043), appended when `feed` is set: " rings=.. ring_stale=.. ssl_stale=.. holds=.. held_ms=..
+    // holds_given_up=..". rings: looping buffers the guest rewrites while they play; ring_stale / ssl_stale: times the
+    // processor played samples it had already played there (the guest had not written: a replay); holds: times a voice
+    // waited at the guest's write point instead; held_ms: voice time spent waiting; holds_given_up: waits that hit the cap.
+    bool feed = false;
+    uint64_t rings = 0, ring_stale = 0, ssl_stale = 0, held_frames = 0, holds = 0, holds_given_up = 0;
 };
 std::string format_apu_voices(const ApuVoiceCounters& c);
 

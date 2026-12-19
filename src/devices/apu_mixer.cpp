@@ -366,6 +366,21 @@ uint32_t ApuMixer::fill(Fetch& c, float* L, float* R) {
 
 bool ApuMixer::mix_voice(const ApuVoiceFrame& f, float* acc) {
     if (!ram_ || f.nruns == 0) return false;
+    if (f.fade) {
+        // A voice held at its guest's write point (ADR 0043): a linear fade over the frame, out when it stops, in
+        // when it resumes.
+        ApuVoiceFrame plain = f;
+        plain.fade = 0;
+        float tmp[kFrame * 2] = {};
+        const bool ok = mix_voice(plain, tmp);
+        for (unsigned k = 0; k < kFrame; ++k) {
+            const float up = static_cast<float>(k + 1) / static_cast<float>(kFrame);
+            const float w = f.fade == 1 ? up : 1.0f - up;
+            acc[2 * k] += tmp[2 * k] * w;
+            acc[2 * k + 1] += tmp[2 * k + 1] * w;
+        }
+        return ok;
+    }
     Fetch c;
     ++epoch_;
     c.f = &f;

@@ -164,7 +164,15 @@ std::string format_apu_voices(const ApuVoiceCounters& c) {
                   (unsigned long long)c.effect_only, (unsigned long long)c.voices_on, (unsigned long long)c.voices_ended,
                   (unsigned long long)c.max_voices, (unsigned long long)c.unsupported,
                   (unsigned long long)c.adpcm_rewrites);
-    return b;
+    std::string s = b;
+    if (c.feed) {
+        std::snprintf(b, sizeof b, " rings=%llu ring_stale=%llu ssl_stale=%llu holds=%llu held_ms=%llu holds_given_up=%llu",
+                      (unsigned long long)c.rings, (unsigned long long)c.ring_stale, (unsigned long long)c.ssl_stale,
+                      (unsigned long long)c.holds, (unsigned long long)(c.held_frames * 2 / 3),
+                      (unsigned long long)c.holds_given_up);
+        s += b;
+    }
+    return s;
 }
 
 namespace {

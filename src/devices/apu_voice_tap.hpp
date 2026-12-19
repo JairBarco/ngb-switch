@@ -25,6 +25,7 @@ struct ApuVoiceFrame {
     uint16_t voice = 0;
     uint8_t nruns = 0;
     uint8_t ended = 0;     // the voice reached its end in this frame (samples after the last run are silence)
+    uint8_t fade = 0;      // 1: fade in over this frame (a voice resumed after a feed hold), 2: fade out (it is held)
     uint32_t fmt = 0;      // NV_PAVS_VOICE_CFG_FMT (format, stereo, container and sample size, V6/V7 bins)
     uint32_t vbin = 0;     // NV_PAVS_VOICE_CFG_VBIN (V0..V5 bins)
     uint32_t vol[3] = {};  // NV_PAVS_VOICE_TAR_VOLA..C (eight 12-bit attenuations, 1/64 dB steps)

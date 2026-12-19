@@ -2,6 +2,8 @@
 // APU A/B switches (ngb-env.txt, ADR 0041): audio diagnosis knobs, all default OFF. With none set, every code path is the
 // one that shipped before them (a test pins the mix output to the golden checksum).
 //   NGB_APU_PACE=guest   do not pace the voice processor by the wall clock: back to the rc5 guest-time processor.
+//   NGB_APU_PACE=wall    the rc6 wall-clock processor without feed holds (ADR 0043): guest-fed streams play on past
+//                        the guest's write point (old samples replay when the guest is slow).
 //   NGB_APU_BINS=front   weight only mixbins 0-2 (front L/R, centre); the voice's gains are then scaled so its loudest
 //                        side keeps the loudest slot's gain (unity), instead of the rear/crosstalk bins adding in.
 //   NGB_APU_LISTS=2d|no3d|nomp   mute voice lists in the output: 2d plays only the 2D list, no3d mutes the 3D list,
@@ -18,15 +20,17 @@ namespace ngb::dev {
 
 struct ApuAbFlags {
     bool pace_guest = false;
+    bool feed_hold_off = false;  // NGB_APU_PACE=wall
     bool bins_front = false;
     bool scalar = false;
     unsigned list_mute = 0;  // bit 0: 2D list, bit 1: 3D list, bit 2: multipass list
     std::string warn;        // unrecognised values (for the boot log)
 
-    bool any() const { return pace_guest || bins_front || scalar || list_mute; }
+    bool any() const { return pace_guest || feed_hold_off || bins_front || scalar || list_mute; }
     std::string describe() const {
         std::string s;
         if (pace_guest) s += " NGB_APU_PACE=guest";
+        if (feed_hold_off) s += " NGB_APU_PACE=wall";
         if (bins_front) s += " NGB_APU_BINS=front";
         if (list_mute) s += list_mute == 0x6 ? " NGB_APU_LISTS=2d" : list_mute == 0x2 ? " NGB_APU_LISTS=no3d" : " NGB_APU_LISTS=nomp";
         if (scalar) s += " NGB_APU_SCALAR=1";
@@ -40,6 +44,7 @@ struct ApuAbFlags {
         auto is = [](const char* v, const char* want) { return v && std::strcmp(v, want) == 0; };
         if (const char* v = get("NGB_APU_PACE")) {
             if (is(v, "guest")) f.pace_guest = true;
+            else if (is(v, "wall")) f.feed_hold_off = true;
             else if (*v) f.warn += " NGB_APU_PACE=" + std::string(v);
         }
         if (const char* v = get("NGB_APU_BINS")) {

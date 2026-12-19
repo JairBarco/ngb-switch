@@ -153,6 +153,14 @@ void apu_progress(uint64_t* vp_frames, bool* paced, uint64_t* skipped);
 // ended}. Racy reads; zeros before the boot starts.
 void apu_voice_counters(uint64_t out[5]);
 
+// APU feed tracking (ADR 0043): out = {SSL list changes, stale SSL list changes, rewritten looping buffers, stale ring
+// chunk entries, voice frames held, holds, holds given up}. Racy reads; zeros before the boot starts.
+void apu_feed_counters(uint64_t out[7]);
+
+// Host harness (tools/host-boot --realtime-from-ms): switch the voice processor to the wall clock now (ADR 0039, as
+// the game NRO does at boot) and set its feed hold (ADR 0043). Guest thread only (the vblank service).
+void apu_pace_wall_now(bool feed_hold);
+
 // Whole file into `out` with one size query and one fread (the XBE read; no per-byte iterator). False on any error.
 bool read_file_bytes(const std::string& path, std::vector<uint8_t>& out);
 

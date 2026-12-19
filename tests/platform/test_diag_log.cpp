@@ -150,6 +150,11 @@ TEST(apu_voices_line) {
     c.max_voices = 31; c.unsupported = 1; c.adpcm_rewrites = 6;
     CHECK(format_apu_voices(c) == "APU_VOICES list2d=1000 list3d=200 listmp=3 effect_only=40 voices_on=55 voices_ended=50 "
                                   "max_voices=31 unsupported=1 adpcm_rewrites=6");
+    c.feed = true;  // ADR 0043 feed tracking
+    c.rings = 5; c.ring_stale = 0; c.ssl_stale = 0; c.holds = 12; c.held_frames = 300; c.holds_given_up = 0;
+    CHECK(format_apu_voices(c) == "APU_VOICES list2d=1000 list3d=200 listmp=3 effect_only=40 voices_on=55 voices_ended=50 "
+                                  "max_voices=31 unsupported=1 adpcm_rewrites=6 rings=5 ring_stale=0 ssl_stale=0 holds=12 "
+                                  "held_ms=200 holds_given_up=0");
 }
 
 TEST(session_naming_and_pruning) {

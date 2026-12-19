@@ -417,7 +417,8 @@ TEST(ab_flags_default_off_and_parse) {
     CHECK(one("NGB_APU_SCALAR", "1").scalar && !one("NGB_APU_SCALAR", "0").scalar);
     const dev::ApuAbFlags bad = one("NGB_APU_LISTS", "bogus");
     CHECK(!bad.any() && bad.warn == "NGB_APU_LISTS=bogus");
-    CHECK(one("NGB_APU_PACE", "wall").warn == "NGB_APU_PACE=wall" && !one("NGB_APU_PACE", "wall").any());
+    CHECK(one("NGB_APU_PACE", "wall").feed_hold_off && one("NGB_APU_PACE", "wall").describe() == "NGB_APU_PACE=wall");
+    CHECK(one("NGB_APU_PACE", "fast").warn == "NGB_APU_PACE=fast" && !one("NGB_APU_PACE", "fast").any());
     CHECK(one("NGB_APU_SCALAR", "1").describe() == "NGB_APU_SCALAR=1");
 }
 
@@ -764,6 +765,7 @@ TEST(mixer_cost_neon_vs_scalar_for_the_title_voice_count_and_32_voices) {
 namespace {
 constexpr double kPi = 3.14159265358979323846;
 int64_t g_sim_wall = 0, g_sim_guest = 0;
+bool g_sim_hold = false;  // simulate(): feed holds on (ADR 0043)
 int64_t sim_wall(void*) { return g_sim_wall; }
 int64_t sim_guest(void*) { return g_sim_guest; }
 
@@ -788,6 +790,7 @@ SimResult simulate(bool paced, double rate, double seconds, double stall_at_s = 
     g_sim_wall = g_sim_guest = 0;
     r.apu.set_clock(Apu::Clock{nullptr, &sim_guest});
     if (paced) r.apu.set_pace_clock(Apu::Clock{nullptr, &sim_wall});
+    r.apu.set_feed_hold(g_sim_hold);
     const uint32_t dev_frames = paced ? 512 : 1024;
     const int64_t step = 250000, end = int64_t(seconds * 1e9), steady = 5000000000ll;
     int64_t next_vb = 16666667, next_tick = 4000000, next_drain = 1000000;
@@ -903,4 +906,171 @@ TEST(paced_path_conceals_a_guest_stall_without_clicks) {
                 (unsigned long long)s.dropped);
     CHECK(s.underruns == 1 && s.clicks == 0);
     CHECK(s.skipped > 0);
+}
+
+// ---- Guest-fed streams on the wall clock (ADR 0043) ---------------------------------------------------------------
+// A DirectSound-style streaming ring: one looping 16-bit voice over a ring of kRing frames that a simulated guest
+// writer keeps filling behind the play cursor (PAR_OFFSET CBO, which it reads from the voice structure as the audio
+// library does). The writer is cursor-driven: at each update it writes the space between its own write position and
+// the play cursor (all of it, or at most `cap` frames: a decoder that makes a fixed amount per guest frame). Each
+// written sample is the next one of a 375 Hz sine, so a replay is a phase jump in the output; the voice processor's
+// detector counts it as ring_stale.
+namespace {
+struct FeedResult {
+    dev::Apu::FeedStats feed;
+    uint64_t written = 0, lapped = 0, underruns = 0, loud = 0;
+    double heard_s = 0, seconds = 0;
+};
+FeedResult simulate_feed(bool hold, double rate, double seconds, uint32_t cap, double stall_every_s = 0,
+                         double stall_s = 0) {
+    constexpr uint32_t kRing = 4800, kV = 90;  // 100 ms ring
+    constexpr double kHz = 375.0, kAmp = 6000.0;
+    platform::AudioRing ring(9600);
+    platform::AudioPacer pacer(ring);
+    platform::RingSink sink(ring, 0);
+    Rig r(&sink);
+    uint64_t seq = 0;  // next sample of the sine
+    const auto put = [&](uint32_t pos) {
+        wr16(kData + 2 * pos, int16_t(std::lround(kAmp * std::sin(2 * kPi * kHz * double(seq) / 48000.0))));
+        ++seq;
+    };
+    for (uint32_t i = 0; i < kRing; ++i) put(i);  // prefilled, as a stream starts
+    r.voice(kV, Rig::fmt(1, 1, false, true, 1), 0, 0, kRing - 1, 0, kFront, kBoth);
+    r.apu.set_feed_hold(hold);
+    g_sim_wall = g_sim_guest = 0;
+    r.apu.set_clock(Apu::Clock{nullptr, &sim_guest});
+    r.apu.set_pace_clock(Apu::Clock{nullptr, &sim_wall});
+    uint32_t wpos = 0;  // the writer's next write position (== play cursor: full)
+    uint64_t play_total = 0;
+    uint32_t last_cbo = 0;
+    const auto cbo = [&] {
+        const uint32_t a = kVoices + kV * Apu::kVoiceSize + Apu::kVoOffset;
+        return (uint32_t(g_ram[a]) | uint32_t(g_ram[a + 1]) << 8 | uint32_t(g_ram[a + 2]) << 16) % kRing;
+    };
+    FeedResult o;
+    const int64_t step = 250000, end = int64_t(seconds * 1e9);
+    int64_t next_vb = 16666667, next_tick = 4000000, next_drain = 1000000;
+    double next_dev = 0, guest = 0;
+    int16_t buf[512 * 2];
+    for (g_sim_wall = 0; g_sim_wall < end; g_sim_wall += step) {
+        const double t = g_sim_wall / 1e9;
+        const bool stalled = stall_every_s > 0 && std::fmod(t, stall_every_s) >= stall_every_s - stall_s;
+        if (!stalled) guest += rate * step;
+        g_sim_guest = int64_t(guest);
+        while (g_sim_guest >= next_vb) {
+            r.apu.frame();
+            // The guest's audio update, once per guest frame: the play cursor's progress since the last update, then
+            // the free space up to the cursor.
+            const uint32_t p = cbo();
+            play_total += (p + kRing - last_cbo) % kRing;
+            last_cbo = p;
+            if (play_total > o.written + kRing) ++o.lapped;  // the cursor ran a lap past the writer (stale data)
+            uint32_t free_space = (p + kRing - wpos) % kRing;
+            if (cap) free_space = std::min(free_space, cap);
+            for (uint32_t i = 0; i < free_space; ++i) { put(wpos); wpos = (wpos + 1) % kRing; }
+            o.written += free_space;
+            next_vb += 16666667;
+        }
+        while (g_sim_guest >= next_tick) { r.apu.frame(); next_tick += 4000000; }
+        if (g_sim_wall >= next_drain) { r.audio.drain(); next_drain += 1000000; }
+        while (g_sim_wall >= next_dev) {
+            pacer.read(buf, 512);
+            next_dev += 512 * 1e9 / 48000.0;
+            if (g_sim_wall >= 1000000000ll)
+                for (int i = 0; i < 512; ++i) o.loud += buf[2 * i] != 0;
+        }
+    }
+    o.feed = r.apu.feed_stats();
+    o.underruns = pacer.stats().underruns;
+    o.heard_s = o.loud / 48000.0;
+    o.seconds = seconds - 1;
+    return o;
+}
+void print_feed(const char* what, const FeedResult& f) {
+    std::printf("  %s: stale replays %llu, cursor laps past the writer %llu, holds %llu (%.1f s held, %llu given up), "
+                "underruns %llu, sound heard %.1f of %.0f s\n", what, (unsigned long long)f.feed.ring_stale,
+                (unsigned long long)f.lapped, (unsigned long long)f.feed.holds, f.feed.held_frames / 1500.0,
+                (unsigned long long)f.feed.hold_timeouts, (unsigned long long)f.underruns, f.heard_s, f.seconds);
+}
+}  // namespace
+
+TEST(feed_hold_full_speed_writer_is_never_held) {
+    // A guest at full speed keeps its ring ahead of the cursor: no hold, no replay, nothing changes.
+    const FeedResult f = simulate_feed(true, 1.0, 20, 800);
+    print_feed("full speed, hold", f);
+    CHECK(f.feed.ring_voices == 1);
+    CHECK(f.feed.holds == 0 && f.feed.ring_stale == 0 && f.lapped == 0);
+}
+
+TEST(feed_hold_slow_writer_replays_without_and_waits_with_the_hold) {
+    // The rc6 console case: the guest makes 0.6 of real time (a decoder capped at one frame's worth per guest frame).
+    // Wall-clock processor without the hold: the cursor laps the writer and old samples play ("two tracks").
+    // With it: the voice waits at the write point, no sample plays twice, the cursor never laps the writer and the
+    // writer never sees a full buffer it cannot fill (no deadlock: no hold gives up).
+    const FeedResult off = simulate_feed(false, 0.6, 20, 800);
+    const FeedResult on = simulate_feed(true, 0.6, 20, 800);
+    print_feed("guest 0.6, rc6 (no hold)", off);
+    print_feed("guest 0.6, feed hold", on);
+    CHECK(off.feed.ring_stale > 50 && off.lapped > 0);
+    CHECK(on.feed.ring_stale == 0 && on.lapped == 0);
+    CHECK(on.feed.holds > 0 && on.feed.holds < 200 && on.feed.hold_timeouts == 0);  // a few long runs, not grains
+    CHECK(on.heard_s > 0.5 * (on.seconds - 1));  // the guest's 0.6 of real time, heard once
+}
+
+TEST(feed_hold_rides_out_guest_stalls_with_a_cursor_driven_writer) {
+    // A writer that fills all free space (any speed) but the guest stalls 300 ms every 2 s (loads, flip waits): the
+    // 100 ms ring runs dry in each stall. Without the hold the cursor laps it; with it the voice waits and resumes.
+    const FeedResult off = simulate_feed(false, 0.6, 20, 0, 2.0, 0.3);
+    const FeedResult on = simulate_feed(true, 0.6, 20, 0, 2.0, 0.3);
+    print_feed("stalls, rc6 (no hold)", off);
+    print_feed("stalls, feed hold", on);
+    CHECK(off.feed.ring_stale > 0);
+    CHECK(on.feed.ring_stale == 0 && on.feed.holds > 0 && on.feed.hold_timeouts == 0);
+}
+
+TEST(feed_hold_leaves_static_loops_alone) {
+    // A looping sound the guest never rewrites (the 100 Hz sine of the real-time tests) is not a guest-fed ring.
+    g_sim_hold = true;
+    const SimResult s = simulate(true, 0.5, 10);
+    g_sim_hold = false;
+    CHECK(s.underruns == 0 && s.clicks == 0);
+}
+
+TEST(feed_hold_stream_voice_waits_for_the_guest_to_re_arm_its_list) {
+    // SSL streams (ADR 0043): A and B one 48-sample packet each. After A and B the processor comes back to A; unless
+    // the guest re-armed A (SSL method or a segment write) that packet was played already.
+    for (bool hold : {false, true}) {
+        Rig r;
+        for (int i = 0; i < 48; ++i) { wr16(0x100000 + 2 * i, int16_t(1000 + i)); wr16(0x110000 + 2 * i, int16_t(2000 + i)); }
+        r.m(Apu::kMCurrentSsl, 0);
+        const uint32_t seglen = 48 | 1u << 16;
+        r.m(Apu::kMSslSegFirst + 0, 0x100000);
+        r.m(Apu::kMSslSegFirst + 4, seglen);
+        r.m(Apu::kMSslSegFirst + 8, 0x110000);
+        r.m(Apu::kMSslSegFirst + 12, seglen);
+        r.m(Apu::kMCurrentVoice, 131);
+        uint32_t vw[3];
+        Rig::vols(kLeftOnly, vw);
+        r.m(0x360, vw[0]); r.m(0x364, vw[1]); r.m(0x368, vw[2]);
+        r.m(0x304, Rig::fmt(1, 1, false, false, 1) | Apu::kFmtStream | Apu::kFmtPersist);
+        r.m(Apu::kMSslA, 0u << 8 | 1);
+        r.m(Apu::kMSslB, 1u << 8 | 1);
+        r.apu.set_feed_hold(hold);
+        r.m(Apu::kMAntecedent, 1u << 16);
+        r.m(Apu::kMVoiceOn, 131);
+        r.run(3);  // A (48) then B (48): both armed at the start
+        CHECK(r.apu.feed_stats().ssl_flips == 2 && r.apu.feed_stats().ssl_stale == 1);  // back on A, not re-armed
+        const size_t at = r.cap.frames();
+        r.run(2);
+        if (!hold) {
+            CHECK(r.apu.feed_stats().held_frames == 0);
+            CHECK(r.cap.l(at) != 0);  // A again: a replay
+        } else {
+            CHECK(r.apu.feed_stats().held_frames == 2 && r.cap.l(at) == 0 && r.cap.l(at + 63) == 0);
+            r.m(Apu::kMCurrentVoice, 131);
+            r.m(Apu::kMSslA, 0u << 8 | 1);  // the guest re-arms A: the voice resumes
+            r.run(1);
+            CHECK(r.cap.l(at + 64) == 1000 && r.apu.feed_stats().hold_timeouts == 0);
+        }
+    }
 }

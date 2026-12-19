@@ -83,6 +83,13 @@ def main():
         r = run([av])
         check("clipped 77 samples in 9 blocks" in r.stdout, "clip counter in the audio line")
         check("voices: 2d 1000, 3d 200, multipass 3 | effect-only 40 | on 55 ended 50 | max 31" in r.stdout, "APU_VOICES line")
+        check("streams:" not in r.stdout, "no feed fields, no streams line")
+        open(av, "a").write("APU_VOICES list2d=1000 list3d=200 listmp=3 effect_only=40 voices_on=55 voices_ended=50 "
+                            "max_voices=31 unsupported=1 adpcm_rewrites=6 rings=5 ring_stale=40 ssl_stale=2 holds=12 "
+                            "held_ms=200 holds_given_up=1\n")
+        r = run([av])
+        check("streams: guest-fed rings 5 | replays 42 | holds 12 (200 ms held, 1 given up) | STALE REPLAY" in r.stdout,
+              "feed tracking line (ADR 0043)")
         plain = os.path.join(d, "plain.txt")
         open(plain, "w").write("BUILD x\n")
         r = run([plain])

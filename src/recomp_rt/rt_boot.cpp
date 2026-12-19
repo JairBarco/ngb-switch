@@ -659,6 +659,8 @@ int run(const BootOptions& opt, BootReport& rep) {
         if (h.realtime && !ab.pace_guest) {
             g_apu_wall = h.wall_now_ns ? h.wall_now_ns : &apu_steady_ns;
             rt->devices.apu.set_pace_clock(dev::Apu::Clock{nullptr, [](void*) { return g_apu_wall(); }});
+            // ADR 0043: guest-fed streams are held at the guest's write point (NGB_APU_PACE=wall: the rc6 behaviour).
+            rt->devices.apu.set_feed_hold(!ab.feed_hold_off);
         }
     }
     // Gamepads: controller port p on USB0 root port kPadRootPort[p], behind the controller's own 3-port hub (xemu's default xbox machine wiring: players 1-4
@@ -1054,6 +1056,23 @@ void apu_voice_counters(uint64_t out[5]) {
     out[2] = a.vp_list_voices(2);
     out[3] = a.vp_voices_on();
     out[4] = a.vp_voices_ended();
+}
+
+void apu_feed_counters(uint64_t out[7]) {
+    for (int i = 0; i < 7; ++i) out[i] = 0;
+    if (!g) return;
+    const dev::Apu::FeedStats& f = g->devices.apu.feed_stats();
+    out[0] = f.ssl_flips; out[1] = f.ssl_stale; out[2] = f.ring_voices; out[3] = f.ring_stale;
+    out[4] = f.held_frames; out[5] = f.holds; out[6] = f.hold_timeouts;
+}
+
+void apu_pace_wall_now(bool feed_hold) {
+    if (!g || g->devices.apu.paced()) return;
+    if (!g_apu_wall) g_apu_wall = &apu_steady_ns;
+    g->devices.apu.set_feed_hold(feed_hold);
+    g->devices.apu.set_pace_clock(dev::Apu::Clock{nullptr, [](void*) { return g_apu_wall(); }});
+    g->apu_tick.reset(new glue::ServiceTick(*g->sched, 4'000'000, [](void*) { g->devices.apu.frame(); }, nullptr));
+    if (!g->apu_tick->start()) g->log("[boot] APU service tick not started");
 }
 
 std::string live_summary() {

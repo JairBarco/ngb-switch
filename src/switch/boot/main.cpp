@@ -208,6 +208,11 @@ struct GameAudio {
         c.max_voices = st.max_voices;
         c.unsupported = st.unsupported;
         c.adpcm_rewrites = st.adpcm_rewrites;
+        unsigned long long f[7] = {};
+        ngb_boot_apu_feed(f);
+        c.feed = true;
+        c.ssl_stale = f[1]; c.rings = f[2]; c.ring_stale = f[3]; c.held_frames = f[4]; c.holds = f[5];
+        c.holds_given_up = f[6];
         return platform::format_apu_voices(c);
     }
     void stop() {
