@@ -105,7 +105,7 @@ def build(elf: str, out_dir: str, keys: Optional[str], icon_arg: Optional[str], 
         fh.write(icon)
     if game_dir:
         dst = os.path.join(inputs, "romfs", "game")
-        r = subprocess.run(["cp", "-Rc", game_dir, dst], capture_output=True)   # APFS clone: no extra space
+        r = subprocess.run(["cp", "-Rc", "--", game_dir, dst], capture_output=True)  # NOSONAR absolute validated paths, "--" ends options; APFS clone
         if r.returncode != 0:
             shutil.copytree(game_dir, dst)  # NOSONAR path built under a folder validated by checked_path
     else:
