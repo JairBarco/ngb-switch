@@ -22,6 +22,18 @@ namespace ngb::pgraph {
 
 namespace {
 // ADR 0041 phase clock: accumulates the steady-clock time of a scope into a counter; stop() ends it early.
+bool env_off(const char* name) {   // NGB_...=0 turns an rc6 draw-path saving off (A/B)
+    const char* e = std::getenv(name);
+    return e && e[0] == '0';
+}
+bool desc_persist() {
+    static const bool on = !env_off("NGB_PGRAPH_DESC_PERSIST");
+    return on;
+}
+bool draw_cache() {
+    static const bool on = !env_off("NGB_PGRAPH_DRAW_CACHE");
+    return on;
+}
 bool phases_on() {
     static const bool on = [] { const char* e = std::getenv("NGB_PGRAPH_PHASES"); return !(e && e[0] == '0'); }();
     return on;
@@ -332,6 +344,7 @@ bool VkNvRenderer::open_shared(const VkShared& s) {
 }
 
 bool VkNvRenderer::init_common() {
+    if (const char* e = std::getenv("NGB_PGRAPH_CONTEXTS")) set_submit_contexts(std::atoi(e));
 #define NGB_PG_LOAD_D(fn) vk_.fn = reinterpret_cast<PFN_vk##fn>(vk_.GetDeviceProcAddr(dev_, "vk" #fn));
     NGB_PG_DEVICE_FNS(NGB_PG_LOAD_D)
 #undef NGB_PG_LOAD_D
@@ -356,7 +369,8 @@ bool VkNvRenderer::init_common() {
         qi.queryType = VK_QUERY_TYPE_TIMESTAMP;
         qi.queryCount = 2;
         if (vk_.CreateQueryPool(dev_, &qi, nullptr, &qpool_) == VK_SUCCESS &&
-            vk_.CreateQueryPool(dev_, &qi, nullptr, &spare_.qpool) == VK_SUCCESS) {
+            vk_.CreateQueryPool(dev_, &qi, nullptr, &spare_.qpool) == VK_SUCCESS &&
+            (contexts_ < 3 || vk_.CreateQueryPool(dev_, &qi, nullptr, &spare2_.qpool) == VK_SUCCESS)) {
             ts_period_ns_ = props.limits.timestampPeriod;
             work_.gpu_timed = true;
         }
@@ -399,9 +413,12 @@ bool VkNvRenderer::init_common() {
     cai.commandBufferCount = 1;
     if ((r = vk_.AllocateCommandBuffers(dev_, &cai, &cmd_)) != VK_SUCCESS) return fail("vkAllocateCommandBuffers", r);
     if ((r = vk_.AllocateCommandBuffers(dev_, &cai, &spare_.cmd)) != VK_SUCCESS) return fail("vkAllocateCommandBuffers", r);
+    if (contexts_ == 3 && (r = vk_.AllocateCommandBuffers(dev_, &cai, &spare2_.cmd)) != VK_SUCCESS)
+        return fail("vkAllocateCommandBuffers", r);
     VkFenceCreateInfo fci{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
     if ((r = vk_.CreateFence(dev_, &fci, nullptr, &fence_)) != VK_SUCCESS) return fail("vkCreateFence", r);
     if ((r = vk_.CreateFence(dev_, &fci, nullptr, &spare_.fence)) != VK_SUCCESS) return fail("vkCreateFence", r);
+    if (contexts_ == 3 && (r = vk_.CreateFence(dev_, &fci, nullptr, &spare2_.fence)) != VK_SUCCESS) return fail("vkCreateFence", r);
 
     // Render pass: one RGBA8 colour attachment, load and store, kept in COLOR_ATTACHMENT_OPTIMAL.
     VkAttachmentDescription att{};
@@ -473,6 +490,8 @@ bool VkNvRenderer::init_common() {
     if ((r = vk_.CreateDescriptorPool(dev_, &dpi, nullptr, &dpool_)) != VK_SUCCESS) return fail("vkCreateDescriptorPool", r);
     if ((r = vk_.CreateDescriptorPool(dev_, &dpi, nullptr, &spare_.dpool)) != VK_SUCCESS)
         return fail("vkCreateDescriptorPool", r);
+    if (contexts_ == 3 && (r = vk_.CreateDescriptorPool(dev_, &dpi, nullptr, &spare2_.dpool)) != VK_SUCCESS)
+        return fail("vkCreateDescriptorPool", r);
 
     VkShaderModuleCreateInfo smi{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
     smi.codeSize = sizeof(kPgraphVertSpv);
@@ -505,6 +524,11 @@ bool VkNvRenderer::init_common() {
         !create_buffer(kVtxRing, kVtxUsage, &spare_.vtx) ||
         !create_buffer(kUboRing, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, &spare_.ubo) ||
         !create_buffer(kStaging, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, &spare_.staging))
+        return false;
+    if (contexts_ == 3 && (!create_buffer(kVtxRing, kVtxUsage, &spare2_.vtx) ||
+                           !create_buffer(kIdxRing, VK_BUFFER_USAGE_INDEX_BUFFER_BIT, &spare2_.idx) ||
+                           !create_buffer(kUboRing, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, &spare2_.ubo) ||
+                           !create_buffer(kStaging, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, &spare2_.staging)))
         return false;
     // 1x1 texture bound to unused sampler slots.
     if (!create_image(1, 1, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, &dummy_)) return false;
@@ -560,6 +584,13 @@ void VkNvRenderer::close() {
         destroy_buffer(spare_.staging);
         if (spare_.dpool) vk_.DestroyDescriptorPool(dev_, spare_.dpool, nullptr);
         if (spare_.fence) vk_.DestroyFence(dev_, spare_.fence, nullptr);
+        destroy_buffer(spare2_.idx);
+        destroy_buffer(spare2_.vtx);
+        destroy_buffer(spare2_.ubo);
+        destroy_buffer(spare2_.staging);
+        if (spare2_.dpool) vk_.DestroyDescriptorPool(dev_, spare2_.dpool, nullptr);
+        if (spare2_.fence) vk_.DestroyFence(dev_, spare2_.fence, nullptr);
+        if (spare2_.qpool) vk_.DestroyQueryPool(dev_, spare2_.qpool, nullptr);
         if (qpool_) vk_.DestroyQueryPool(dev_, qpool_, nullptr);
         if (spare_.qpool) vk_.DestroyQueryPool(dev_, spare_.qpool, nullptr);
         if (vs_) vk_.DestroyShaderModule(dev_, vs_, nullptr);
@@ -595,6 +626,11 @@ void VkNvRenderer::close() {
     spec_ids_.clear();
     spec_words_.clear();
     spec_id_ = 0;
+    spec_serial_ = last_words_serial_ = ~0ull;
+    last_pipe_ = VK_NULL_HANDLE;
+    last_sk_ = PipeKey{};
+    packed_words_.clear();
+    packed_gen_ = 0;
     wq_pre_.clear();
     recipes_.clear();
     recipe_by_key_.clear();
@@ -611,6 +647,7 @@ void VkNvRenderer::close() {
     pool_ = VK_NULL_HANDLE;
     cmd_ = VK_NULL_HANDLE;
     spare_ = Ctx{};
+    spare2_ = Ctx{};
     qpool_ = VK_NULL_HANDLE;
     timed_ = false;
     pending_ = false;
@@ -696,7 +733,7 @@ bool VkNvRenderer::grow_ring(Buffer& b, VkDeviceSize need, VkDeviceSize cap, VkB
 
 std::uint64_t VkNvRenderer::ring_bytes() const {
     return vtx_.size + idx_.size + ubo_.size + staging_.size + spare_.vtx.size + spare_.idx.size + spare_.ubo.size +
-           spare_.staging.size;
+           spare_.staging.size + spare2_.vtx.size + spare2_.idx.size + spare2_.ubo.size + spare2_.staging.size;
 }
 
 std::uint64_t VkNvRenderer::img_bytes(const Img& im) {
@@ -798,8 +835,7 @@ bool VkNvRenderer::create_image(int w, int h, VkImageUsageFlags usage, Img* im, 
 
 void VkNvRenderer::destroy_image(Img& im) {
     // A cached descriptor set may name this image's view, and a new view can reuse the handle value.
-    dcache_.clear();
-    spare_.dcache.clear();
+    purge_view(im.view);
     for (auto& f : im.fbz) vk_.DestroyFramebuffer(dev_, f.second, nullptr);
     // A zeta image going away: drop the colour targets' framebuffers that use it.
     if (im.aspect != VK_IMAGE_ASPECT_COLOR_BIT && im.view)
@@ -1009,15 +1045,18 @@ void VkNvRenderer::swap_ctx() {
     std::swap(dcache_, spare_.dcache);
     std::swap(qpool_, spare_.qpool);
     std::swap(timed_, spare_.timed);
+    // Three contexts: spare_ now holds the submit just made; the next one to record into is the older spare2_.
+    if (contexts_ == 3) std::swap(spare_, spare2_);
     last_uoff_ = kNoOffset;   // the combiner state of the other context's ring is not in this one
     last_ffoff_ = last_vpprog_off_ = last_vpst_off_ = kNoOffset;
 }
 
-// Staging (MEM-7): a staging ring that grew for a burst of uploads goes back to its start size once 60 of its
-// context's resets in a row (about 120 submits) used under a quarter of it. Called only while its context is idle.
+// Staging (MEM-7): a staging ring that grew for a burst of uploads goes back to its start size once its context's
+// resets in a row over about 120 submits (60 with two contexts, 40 with three) used under a quarter of it. Called only
+// while its context is idle.
 void VkNvRenderer::shrink_staging(Buffer& b) {
     if (b.size > kStaging && b.used < b.size / 4) {
-        if (++b.low >= 60) {
+        if (++b.low >= static_cast<std::uint32_t>(120 / contexts_)) {
             const VkDeviceSize n = std::max<VkDeviceSize>(kStaging, b.used * 2);
             Buffer nb;
             if (create_buffer(n, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, &nb)) {
@@ -1043,12 +1082,39 @@ void VkNvRenderer::reset_rings() {
         if (idx_want_ > idx_.size) grow_ring(idx_, idx_want_, kIdxCap, VK_BUFFER_USAGE_INDEX_BUFFER_BIT);
         if (ubo_want_ > ubo_.size) grow_ring(ubo_, ubo_want_, kUboCap, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT);
     }
-    dcache_.clear();
     last_uoff_ = kNoOffset;
     last_ffoff_ = last_vpprog_off_ = last_vpst_off_ = kNoOffset;
     vtx_.used = idx_.used = ubo_.used = staging_.used = 0;
-    vk_.ResetDescriptorPool(dev_, dpool_, 0);
-    dsets_used_ = 0;
+    // rc6: the context's descriptor sets stay valid across its submits (they name its own rings, which only change in
+    // grow_ring, and image views, purged when destroyed), so the cache is kept and the pool is reset only when three
+    // quarters full. NGB_PGRAPH_DESC_PERSIST=0: reset every time, as before.
+    if (!desc_persist() || dsets_used_ >= kMaxSets / 4 * 3) {
+        dcache_.clear();
+        vk_.ResetDescriptorPool(dev_, dpool_, 0);
+        dsets_used_ = 0;
+    }
+}
+
+void VkNvRenderer::idle_ctx(Ctx& c) {
+    collect_gpu_time(c.qpool, &c.timed);
+    shrink_staging(c.staging);
+    c.vtx.used = c.idx.used = c.ubo.used = c.staging.used = 0;
+    if (!desc_persist() || c.dsets_used >= kMaxSets / 4 * 3) {
+        vk_.ResetDescriptorPool(dev_, c.dpool, 0);
+        c.dsets_used = 0;
+        c.dcache.clear();
+    }
+}
+
+void VkNvRenderer::purge_view(VkImageView v) {
+    if (!v) return;
+    for (DescCache* dc : {&dcache_, &spare_.dcache, &spare2_.dcache})
+        for (auto it = dc->begin(); it != dc->end();) {
+            const DescKey& k = it->first;
+            if (k.view[0] == v || k.view[1] == v || k.view[2] == v || k.view[3] == v) it = dc->erase(it);
+            else ++it;
+        }
+    if (bound_set_ != VK_NULL_HANDLE) bound_set_ = VK_NULL_HANDLE;   // never skip a bind on a stale handle
 }
 
 // Submits the recording context without waiting for it, then makes the other context current. Only that context's
@@ -1087,28 +1153,25 @@ bool VkNvRenderer::flush() {
             work_.fence_wait_max_ms, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
         if (r != VK_SUCCESS) return fail("vkWaitForFences", r == VK_TIMEOUT ? VK_ERROR_DEVICE_LOST : r);
         pending_ = false;
-        // This context holds the submit before the newest one (one queue: earlier submits are complete too).
-        completed_ = std::max(completed_, submits_ - 1);
+        // This context holds the oldest submit in flight: submits_ - 1 with two contexts, submits_ - 2 with three (one
+        // queue: earlier submits are complete too).
+        completed_ = std::max(completed_, submits_ - static_cast<std::uint64_t>(contexts_ - 1));
         collect_gpu_time(qpool_, &timed_);
         reset_rings();
     }
-    if (!spare_.pending) completed_ = submits_;
+    if (!spare_.pending && !spare2_.pending) completed_ = submits_;
     return true;
 }
 
 // Everything submitted so far is complete (before a readback or destroying an object the GPU may still use).
 bool VkNvRenderer::wait_idle() {
     if (!flush()) return false;
-    if (spare_.pending) {
-        const VkResult r = vk_.WaitForFences(dev_, 1, &spare_.fence, VK_TRUE, 5000000000ull);
+    for (Ctx* c : {&spare_, &spare2_}) {   // oldest first
+        if (!c->pending) continue;
+        const VkResult r = vk_.WaitForFences(dev_, 1, &c->fence, VK_TRUE, 5000000000ull);
         if (r != VK_SUCCESS) return fail("vkWaitForFences", r == VK_TIMEOUT ? VK_ERROR_DEVICE_LOST : r);
-        spare_.pending = false;
-        collect_gpu_time(spare_.qpool, &spare_.timed);
-        shrink_staging(spare_.staging);
-        spare_.vtx.used = spare_.idx.used = spare_.ubo.used = spare_.staging.used = 0;
-        vk_.ResetDescriptorPool(dev_, spare_.dpool, 0);
-        spare_.dsets_used = 0;
-        spare_.dcache.clear();
+        c->pending = false;
+        idle_ctx(*c);
     }
     completed_ = submits_;
     reap_graveyard();
@@ -2136,27 +2199,43 @@ void VkNvRenderer::draw_internal(const NvSurface& s, const NvDrawState& st, cons
     PhaseTimer pipe_phase(work_.ns_pipe);
     const bool same_comb = st.combiner_gen != 0 && st.combiner_gen == packed_gen_ && st.fog_color.r == packed_fog_.r &&
                            st.fog_color.g == packed_fog_.g && st.fog_color.b == packed_fog_.b && st.fog_color.a == packed_fog_.a;
-    if (same_comb) {
-        words_ = packed_words_;
-    } else {
-        gfx::pack_uber_state(st.combiner, st.fog_color, &words_);
-        packed_words_ = words_;
+    if (!same_comb) {
+        gfx::pack_uber_state(st.combiner, st.fog_color, &packed_words_);
         packed_gen_ = st.combiner_gen;
         packed_fog_ = st.fog_color;
+        ++packed_serial_;
     }
+    const std::vector<std::uint32_t>& words = packed_words_;
+    const bool dcache_on = draw_cache();
     VkPipeline pipe = VK_NULL_HANDLE;
     PipeKey sk = key;
     if (spec_mode_ != SpecPipelines::Off) {
         drain_done();
-        std::get<9>(sk) = spec_id(words_);
-        auto it = pipes_.find(sk);
-        if (it == pipes_.end()) {
+        // rc6: the specialisation id follows the packed words; while they are the ones it was computed for (same
+        // serial) the word compare inside spec_id() is skipped, and a draw with the previous draw's key reuses its
+        // pipeline without a map lookup (pipelines are never destroyed before close()).
+        if (!(dcache_on && spec_serial_ == packed_serial_ && spec_id_)) {
+            spec_id(words);
+            spec_serial_ = packed_serial_;
+        }
+        std::get<9>(sk) = spec_id_;
+        auto it = pipes_.end();
+        if (dcache_on && last_pipe_ && sk == last_sk_) {
+            pipe = last_pipe_;
+        } else {
+            it = pipes_.find(sk);
+        }
+        if (!pipe && it == pipes_.end()) {
             if (async_uber_ && pipes_.find(key) == pipes_.end()) request_uber(key, false);   // ahead of the specialised build
             request(sk, spec_tab_[std::get<9>(sk) - 1], false);
             drain_done();   // Sync: built just now
             it = pipes_.find(sk);
         }
-        if (it != pipes_.end()) pipe = it->second;
+        if (!pipe && it != pipes_.end()) {
+            pipe = it->second;
+            last_sk_ = sk;
+            last_pipe_ = pipe;
+        }
     }
     if (cache_fs_ && spec_mode_ != SpecPipelines::Off) note_use(sk);
     if (pipe) ++pstats_.spec_draws;
@@ -2258,13 +2337,16 @@ void VkNvRenderer::draw_internal(const NvSurface& s, const NvDrawState& st, cons
     desc_phase.stop();
     // Combiner state (packed above): written once per distinct state per context (consecutive draws usually share it).
     VkDeviceSize uoff;
-    if (last_uoff_ != kNoOffset && words_ == last_words_) {
+    if (last_uoff_ != kNoOffset &&
+        ((dcache_on && last_words_serial_ == packed_serial_) || words == last_words_)) {
         uoff = last_uoff_;
+        last_words_serial_ = packed_serial_;
     } else {
         uoff = (ubo_.used + ubo_align_ - 1) / ubo_align_ * ubo_align_;
-        std::memcpy(static_cast<std::uint8_t*>(ubo_.map) + uoff, words_.data(), std::min(kUberBytes, words_.size() * 4));
+        std::memcpy(static_cast<std::uint8_t*>(ubo_.map) + uoff, words.data(), std::min(kUberBytes, words.size() * 4));
         ubo_.used = uoff + kUberBytes;
-        last_words_.swap(words_);
+        last_words_ = words;
+        last_words_serial_ = packed_serial_;
         last_uoff_ = uoff;
     }
     // Fixed-function draw: the FF state block (written once per distinct state per context), the attribute ranges

@@ -65,3 +65,17 @@ TEST(audio_thread_follows_the_presenter_core) {
     CHECK(io_core(plan_cores(0x7, r)) == 0);
     CHECK(io_core(plan_cores(0, CoreRequest{})) == -1);
 }
+TEST(pusher_never_lands_on_the_guest_core) {
+    // ASYNC-2: the async pusher and the render thread keep off the guest's core 0.
+    CorePlan p = plan_cores(0x7, CoreRequest{});
+    CHECK(pusher_core(p) == 1 && pusher_core(p) != p.ideal(ThreadRole::Guest));
+    CHECK(non_guest_mask(p, 0x7) == 0x6);
+    CoreRequest r;
+    CHECK(parse_core_spec("0,0,2", &r));                        // render forced onto the guest's core
+    CHECK(pusher_core(plan_cores(0x7, r)) == 2);                // the pusher goes to the presenter's instead
+    CHECK(parse_core_spec("0,-,-", &r));
+    CHECK(pusher_core(plan_cores(0x7, r)) == -1 && non_guest_mask(plan_cores(0x7, r), 0x7) == 0x6);
+    CHECK(pusher_core(plan_cores(0x1, CoreRequest{})) == -1);   // one core: nowhere else to go
+    CHECK(non_guest_mask(plan_cores(0x1, CoreRequest{}), 0x1) == 0);
+    CHECK(pusher_core(plan_cores(0, CoreRequest{})) == -1);     // nothing pinned
+}

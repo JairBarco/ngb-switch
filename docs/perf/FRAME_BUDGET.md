@@ -709,6 +709,62 @@ it would take, in order of size:
 Not worth it on this profile: audio mixing (APU 0.8 % of the guest thread), file I/O (2-4 % here, with `NGB_IO_ASYNC=0` on the
 host; the console default completes overlapped reads off the guest thread).
 
+## rc6 render thread, sync and async (host, 2026-12-18, ASYNC-2)
+
+Harness from main `c07b472` (GFX-12, zpack v2, kernel fast path) plus the ASYNC-2 change, console memory layout,
+`gameplay.txt`, renderer on from boot, window 240-320 s, ms per flip (H, Apple M1/MoltenVK). The rc5 columns are the
+GFX-12 (B) runs with GPU vertex programs off (`NGB_PGRAPH_GPU_VP=0`, the rc5 renderer; guest code before #205/#207).
+The host report now carries the renderer's phase clocks (`pgraph: phases ...`, the console's `RENDER_PHASES` fields):
+`fence` is the wait for the previous submit inside the flip's snapshot, `snap` the whole snapshot.
+
+| ms per flip | rc5 sync | rc5 async | rc6 sync | rc6 async |
+|---|---|---|---|---|
+| guest-thread CPU | 1.08 | 0.80 | 0.93 | **0.57** |
+| render thread busy | 1.36 | 3.03 | 1.23 | 1.49 |
+| transform (CPU vertex programs) | 0.221 | 1.746 | 0.028 | 0.029 |
+| Kelvin state | 0.099 | 0.108 | 0.089 | 0.095 |
+| renderer draw path | 0.209 | 0.230 | 0.187 | 0.201 |
+| present (snapshot + compositor) | 0.250 | 0.275 | 0.365 | 0.513 |
+| of which fence wait | - | - | 0.166 | 0.311 |
+| GPU | 0.847 | 0.802 | 0.953 | 1.020 |
+| producer flip wait (guest in sync, pusher in async) | 1.058 | 2.423 | 0.928 | 0.927 |
+| vertex KB uploaded | 772 | 1,179 | 713 | 804 |
+
+Mission window 550-700 s (`gameplay-long.txt`, 9,000 flips), rc6: guest 0.47 → 0.36, render busy 0.69 → 0.90, GPU
+0.82 → 0.81 ms per flip, sync → async. Reading: with GFX-12 async no longer moves cost onto the render thread's CPU
+(transform stays 0.03 ms); the guest saves 0.36 ms per flip (−39 %) in gameplay; the render thread's extra 0.27 ms is the
+shadow pass's draws and a longer fence wait (the GPU is the limit on this host when the guest is not blocked). The
+fence wait is the largest single render-thread item left: the N-2 wait (three submit contexts) is the next renderer PR.
+
+## rc6 renderer: redundant render-thread work removed (host, 2026-12-18)
+
+Three changes that record the same commands (frames bit-identical), each with an off switch:
+- **N-2 fence waits** (`NGB_PGRAPH_CONTEXTS=2` restores two contexts): three submit contexts, so the flip's snapshot waits
+  for the submit two flips back instead of the previous one. In sync mode that wait is inside the guest's flip wait.
+- **Persistent descriptor sets** (`NGB_PGRAPH_DESC_PERSIST=0`): each context keeps its cache across its submits; sets that
+  name a destroyed image view are purged; the pool resets only when three quarters full.
+- **Cheaper lookups** (`NGB_PGRAPH_DRAW_CACHE=0`): a draw with the previous draw's pipeline key reuses its pipeline
+  without a map lookup; the specialisation id and the combiner UBO write follow a serial of the packed combiner words
+  instead of comparing the words on every draw; no per-draw copy of the words.
+
+Same binary, all three off vs on, `gameplay.txt` window 240-320 s, ms per flip (H, Apple M1):
+
+| ms per flip | sync off | sync on | async off | async on |
+|---|---|---|---|---|
+| render thread busy | 1.223 | **1.045** | 1.493 | **1.306** |
+| fence wait (in the snapshot) | 0.153 | 0.010 | 0.318 | 0.065 |
+| snapshot | 0.336 | 0.187 | 0.500 | 0.267 |
+| draw path / descriptors / pipeline | 0.173 / 0.034 / 0.029 | 0.132 / 0.007 / 0.021 | 0.185 / 0.037 / 0.030 | 0.148 / 0.009 / 0.023 |
+| producer flip wait (guest in sync) | 0.916 | **0.726** | 0.930 | 0.724 |
+| GPU | 0.958 | 0.992 | 1.020 | 1.042 |
+| guest-thread CPU | 0.94 | 0.94 | 0.56 | 0.60 |
+
+Gates: deterministic capture (60 s, every second frame) on vs off **1,791 / 1,791 frames identical**; image diff against
+the CPU reference in async (45 flips 14,400-15,720) equal on every flip to the run before this change; counts equal
+(flips, vblanks, draws, vertex bytes). Memory: rings 50.0 → 68.0 MiB in the window (MEMORY_BUDGET.md). A57 estimate (x10,
+E): render thread about −1.8 ms per flip (sync and async); in sync the guest's flip wait drops by about −1.9 ms where the
+console's GPU, not the render thread, is the limit (it is 0 where the render thread is). Console: not run (U).
+
 ## Open items
 
 **G1 (needs the disc, on PC and host):** measured in gameplay since PR #87 (section "G1 from gameplay"): not passed.

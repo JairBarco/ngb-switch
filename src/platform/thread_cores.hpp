@@ -49,6 +49,13 @@ int audio_core(const CorePlan& plan);
 // 0x2D, so the renderer never preempts it while it holds the device lock; it sleeps when the push buffer is drained.
 // Core 0 keeps the guest alone.
 constexpr int kPusherThreadPriority = 0x2C;
+// The pusher's core (ASYNC-2): the render thread's, else the presenter's, but never the guest's while the guest is pinned
+// (a core the guest shares is the parse and the flip wait back on the game's core). -1: leave it unpinned, which on a
+// plan where every other core is the guest's means there is no better place.
+int pusher_core(const CorePlan& plan);
+// Affinity mask for the pusher (and the render thread when its planned core is the guest's): every core in `avail`
+// except the guest's; 0 when that leaves nothing.
+std::uint64_t non_guest_mask(const CorePlan& plan, std::uint64_t avail);
 
 // Self-profiler sampling thread (docs/perf/PROFILER.md): the presenter's core at 0x2A, above audio. It wakes 500 to 1000 times
 // a second for about 10 us (pause the guest thread, read its context, resume), so it never competes for long; a lower priority
