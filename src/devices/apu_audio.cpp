@@ -30,6 +30,8 @@ ApuAudio::ApuAudio(platform::AudioSink* sink, Options o)
     : sink_(sink), opt_(std::move(o)), ring_(pow2_at_least(opt_.ring_slots)), mask_(ring_.size() - 1),
       mixer_(new ApuMixer()) {
     if (opt_.block_frames == 0) opt_.block_frames = 240;
+    if (opt_.scalar_mixer) mixer_->set_simd(false);
+    if (opt_.front_bins_only) mixer_->set_front_bins_only(true);
     block_.assign(size_t(opt_.block_frames) * 2, 0);
     timeline_.reserve(opt_.timeline_seconds);
 }
@@ -89,7 +91,12 @@ void ApuAudio::frame_end() {
 
 void ApuAudio::emit(const float* acc, int64_t guest_ns) {
     int16_t* out = block_.data() + block_fill_ * 2;
-    const uint32_t loud = ApuMixer::emit_block(acc, out, mixer_->simd());
+    uint32_t clipped = 0;
+    const uint32_t loud = ApuMixer::emit_block(acc, out, mixer_->simd(), &clipped);
+    if (clipped) {
+        clipped_samples_.fetch_add(clipped, std::memory_order_relaxed);
+        clipped_blocks_.fetch_add(1, std::memory_order_relaxed);
+    }
     nonsilent_.fetch_add(loud, std::memory_order_relaxed);
     out_frames_.fetch_add(ApuMixer::kFrame, std::memory_order_relaxed);
     if (guest_ns >= 0 && opt_.timeline_seconds) {
@@ -137,6 +144,9 @@ size_t ApuAudio::drain() {
         ++frames;
     }
     frames_mixed_.fetch_add(frames, std::memory_order_relaxed);
+    effect_only_.store(mixer_->effect_only(), std::memory_order_relaxed);
+    adpcm_rewrites_.store(mixer_->adpcm_rewrites(), std::memory_order_relaxed);
+    unsupported_.store(mixer_->unsupported(), std::memory_order_relaxed);
     return frames;
 }
 
@@ -175,6 +185,11 @@ ApuAudio::Stats ApuAudio::stats() const {
     s.mix_ns = mix_ns_.load();
     s.max_block_ns = max_block_ns_.load();
     s.max_voices = max_voices_.load();
+    s.effect_only = effect_only_.load();
+    s.adpcm_rewrites = adpcm_rewrites_.load();
+    s.unsupported = unsupported_.load();
+    s.clipped_samples = clipped_samples_.load();
+    s.clipped_blocks = clipped_blocks_.load();
     return s;
 }
 

@@ -148,6 +148,10 @@ public:
     uint64_t vp_methods() const { return vp_methods_; }
     uint64_t vp_voices_on() const { return voices_on_; }
     uint64_t vp_voices_ended() const { return voices_ended_; }
+    // Voice records the processor handled per list (0: 2D, 1: 3D, 2: multipass), counted per voice and frame.
+    uint64_t vp_list_voices(unsigned list) const { return list < 3 ? list_voices_[list] : 0; }
+    // A/B (apu_ab.hpp, default 0): bit n set = the voices of list n still run but are not reported to the mixer.
+    void set_list_mute(unsigned mask) { list_mute_ = mask & 7u; }
     uint64_t vp_notifies() const { return notifies_; }
     uint64_t vp_traps() const { return traps_; }
 
@@ -189,6 +193,8 @@ private:
     Clock pace_;
     int64_t pace_last_ns_ = -1, pace_origin_ns_ = -1, pace_origin_guest_ns_ = 0;
     uint64_t pace_skipped_ = 0;
+    uint64_t list_voices_[3] = {0, 0, 0};
+    unsigned list_mute_ = 0, cur_list_ = 0;
     uint64_t vp_frames_ = 0, vp_methods_ = 0, voices_on_ = 0, voices_ended_ = 0, notifies_ = 0, traps_ = 0;
     RamView ram_;
     ApuVoiceTap* attached_tap_ = nullptr;   // the tap attach() was last called on

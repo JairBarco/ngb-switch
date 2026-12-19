@@ -132,16 +132,20 @@ bool ApuMixer::simd_available() {
 #endif
 }
 
-uint32_t ApuMixer::emit_block(const float* acc, int16_t* out, bool simd) {
-    uint32_t loud = 0, k = 0;
+uint32_t ApuMixer::emit_block(const float* acc, int16_t* out, bool simd, uint32_t* clipped) {
+    uint32_t loud = 0, k = 0, clip = 0;
 #ifdef NGB_APU_NEON
     if (simd) {
         const float32x4_t scale = vdupq_n_f32(32768.0f), lo = vdupq_n_f32(-32768.0f), hi = vdupq_n_f32(32767.0f);
         uint16x4_t cnt = vdup_n_u16(0);
+        uint32x4_t clipv = vdupq_n_u32(0);
         for (; k + 4 <= kFrame; k += 4) {
             const float32x4x2_t v = vld2q_f32(acc + 2 * k);
-            const int32x4_t l = vcvtnq_s32_f32(vmaxq_f32(vminq_f32(vmulq_f32(v.val[0], scale), hi), lo));  // ties to even
-            const int32x4_t r = vcvtnq_s32_f32(vmaxq_f32(vminq_f32(vmulq_f32(v.val[1], scale), hi), lo));
+            const float32x4_t sl = vmulq_f32(v.val[0], scale), sr = vmulq_f32(v.val[1], scale);
+            const int32x4_t l = vcvtnq_s32_f32(vmaxq_f32(vminq_f32(sl, hi), lo));  // ties to even
+            const int32x4_t r = vcvtnq_s32_f32(vmaxq_f32(vminq_f32(sr, hi), lo));
+            clipv = vsubq_u32(clipv, vorrq_u32(vcgtq_f32(sl, hi), vcltq_f32(sl, lo)));  // all-ones lanes: -(-1) = +1
+            clipv = vsubq_u32(clipv, vorrq_u32(vcgtq_f32(sr, hi), vcltq_f32(sr, lo)));
             int16x4x2_t o;
             o.val[0] = vmovn_s32(l);
             o.val[1] = vmovn_s32(r);
@@ -149,17 +153,21 @@ uint32_t ApuMixer::emit_block(const float* acc, int16_t* out, bool simd) {
             cnt = vadd_u16(cnt, vshr_n_u16(vtst_s16(vorr_s16(o.val[0], o.val[1]), vdup_n_s16(-1)), 15));
         }
         loud = vaddv_u16(cnt);
+        clip = vaddvq_u32(clipv);
     }
 #else
     (void)simd;
 #endif
     for (; k < kFrame; ++k) {
-        const float l = std::clamp(acc[2 * k] * 32768.0f, -32768.0f, 32767.0f);
-        const float r = std::clamp(acc[2 * k + 1] * 32768.0f, -32768.0f, 32767.0f);
+        const float sl = acc[2 * k] * 32768.0f, sr = acc[2 * k + 1] * 32768.0f;
+        clip += (sl > 32767.0f || sl < -32768.0f) + (sr > 32767.0f || sr < -32768.0f);
+        const float l = std::clamp(sl, -32768.0f, 32767.0f);
+        const float r = std::clamp(sr, -32768.0f, 32767.0f);
         out[2 * k] = static_cast<int16_t>(std::lrint(l));
         out[2 * k + 1] = static_cast<int16_t>(std::lrint(r));
         loud += (out[2 * k] | out[2 * k + 1]) != 0;
     }
+    if (clipped) *clipped += clip;
     return loud;
 }
 
@@ -387,13 +395,22 @@ bool ApuMixer::mix_voice(const ApuVoiceFrame& f, float* acc) {
         const float gain = gain_of(att[b]);
         if (gain <= 0) continue;
         loudest = std::max(loudest, gain);
+        if (front_only_ && bins[b] > 2) continue;  // A/B: rear, crosstalk and effect bins do not weigh in
         float wl, wr;
         bin_weights(bins[b], &wl, &wr);
         g[0][b % c.channels] += gain * wl;
         g[1][b % c.channels] += gain * wr;
     }
     if (loudest <= 0) return true;  // silent: nothing to fetch
+    if (front_only_) {  // scale to unity: the loudest side keeps the loudest slot's gain
+        const float top = std::max(std::max(g[0][0], g[0][1]), std::max(g[1][0], g[1][1]));
+        if (top > 0) {
+            const float k = loudest / top;
+            for (auto& row : g) for (float& x : row) x *= k;
+        }
+    }
     if (g[0][0] + g[0][1] + g[1][0] + g[1][1] <= 0) {
+        ++effect_only_;
         // Only effect-send bins: play at the loudest slot's gain on both sides (xemu VP-monitor rule).
         g[0][0] = g[1][c.channels - 1] = loudest;
         if (c.channels == 1) g[0][0] = g[1][0] = loudest;

@@ -149,6 +149,10 @@ void nv2a_progress(uint64_t* flips, uint64_t* vblanks);
 // catch-up skipped after a stall. Racy reads, for the diagnostics line; zeros before the boot starts.
 void apu_progress(uint64_t* vp_frames, bool* paced, uint64_t* skipped);
 
+// APU voice lists and voice life (APU_VOICES line): out = {2D, 3D, multipass list voice records, voices turned on, voices
+// ended}. Racy reads; zeros before the boot starts.
+void apu_voice_counters(uint64_t out[5]);
+
 // Whole file into `out` with one size query and one fread (the XBE read; no per-byte iterator). False on any error.
 bool read_file_bytes(const std::string& path, std::vector<uint8_t>& out);
 

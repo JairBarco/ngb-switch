@@ -77,9 +77,22 @@ struct AudioCounters {
     double concealed_ms = 0, dropped_ms = 0;
     int64_t drift_ppm = 0;
     uint64_t underruns = 0, starts = 0, out_frames = 0, nonsilent = 0, vp_frames = 0, vp_skipped = 0, sink_dropped = 0;
+    // The s16 conversion: samples clamped to 16 bits (L and R each) and the 32-sample frames that had any (cumulative).
+    uint64_t clipped = 0, clipped_blocks = 0;
 };
 AudioCounters audio_counters(const AudioPacer::Stats& s, unsigned target_frames, unsigned device_queue_frames);
 std::string format_audio_counters(const AudioCounters& c);
+
+// APU_VOICES, one per diag block (cumulative since boot): "APU_VOICES list2d=.. list3d=.. listmp=.. effect_only=..
+// voices_on=.. voices_ended=.. max_voices=.. unsupported=.. adpcm_rewrites=..". listNN: voice records the processor
+// handled per list (per voice and 32-sample frame); effect_only: voices the mixer played only through effect-send bins
+// (monitor rule); max_voices: most voice records in one frame; adpcm_rewrites: cached ADPCM blocks the title rewrote.
+struct ApuVoiceCounters {
+    bool valid = false;
+    uint64_t list2d = 0, list3d = 0, listmp = 0, effect_only = 0, voices_on = 0, voices_ended = 0, max_voices = 0,
+             unsupported = 0, adpcm_rewrites = 0;
+};
+std::string format_apu_voices(const ApuVoiceCounters& c);
 
 // Which session file to use in logs/ and which old ones to delete. `existing` are file names in the folder; only
 // "diag-NNN.txt" and "diag-NNN.old.txt" are looked at. The new session is one above the highest number; sessions at or

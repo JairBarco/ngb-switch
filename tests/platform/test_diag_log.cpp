@@ -134,10 +134,22 @@ TEST(audio_line) {
     c.nonsilent = 4000000;
     c.vp_frames = 150000;
     c.vp_skipped = 12;
+    c.clipped = 77;
+    c.clipped_blocks = 9;
     CHECK(format_audio_counters(c) ==
           "AUDIO vp_pace=wall secs=100.0 underruns=5 underruns_per_s=0.05 latency_ms=97.3 fill_ms=50.0 fill_avg_ms=60.0 "
           "fill_min_ms=20.0 fill_max_ms=100.0 target_ms=60.0 drift_ppm=-120 concealed_ms=100.0 dropped_ms=10.0 starts=6 "
-          "out_frames=4800000 nonsilent=4000000 vp_frames=150000 vp_skipped=12 sink_dropped=0");
+          "out_frames=4800000 nonsilent=4000000 vp_frames=150000 vp_skipped=12 sink_dropped=0 clipped=77 clipped_blocks=9");
+}
+
+TEST(apu_voices_line) {
+    CHECK(format_apu_voices(ApuVoiceCounters{}) == "APU_VOICES off (no audio output)");
+    ApuVoiceCounters c;
+    c.valid = true;
+    c.list2d = 1000; c.list3d = 200; c.listmp = 3; c.effect_only = 40; c.voices_on = 55; c.voices_ended = 50;
+    c.max_voices = 31; c.unsupported = 1; c.adpcm_rewrites = 6;
+    CHECK(format_apu_voices(c) == "APU_VOICES list2d=1000 list3d=200 listmp=3 effect_only=40 voices_on=55 voices_ended=50 "
+                                  "max_voices=31 unsupported=1 adpcm_rewrites=6");
 }
 
 TEST(session_naming_and_pruning) {
