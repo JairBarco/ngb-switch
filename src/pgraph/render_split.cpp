@@ -8,6 +8,7 @@
 #include <ctime>
 
 #include "../devices/addr_wait.hpp"
+#include "../gfx/vtx_index.hpp"
 #include "../platform/prof_hooks.hpp"
 
 namespace ngb::pgraph {
@@ -73,6 +74,10 @@ struct RenderSplit::Cmd {
     std::vector<std::uint32_t> idx;
     std::vector<std::uint32_t> big;     // copied attribute bytes of a draw too large for the arena (4-aligned base)
     std::uint64_t arena_end = 0;        // arena bytes this command holds, up to this position (0: none)
+    std::uint64_t ring_end = 0;         // upload-ring bytes the draw names, up to this position (0: none)
+    gfx::NvRingRef ring;                // where the draw's bytes are (attributes and list in the upload ring)
+    gfx::NvIndexGen gen;                // the index description handed on (gidx always null)
+    bool use_idx = false;               // the list is in `idx`
     // FF / VP draws: the draw minus its state block, which travels as chunk deltas (patch: npatch x [chunk, 16 words]).
     std::array<gfx::NvFfAttr, 16> attr;
     std::uint32_t vertices = 0;
@@ -115,6 +120,12 @@ void RenderSplit::refresh_caps() {
 void RenderSplit::start() {
     if (running_.load(std::memory_order_acquire)) return;
     refresh_caps();
+    // The upload ring (taken once, on the owner's thread before the record thread exists). NGB_SPLIT_RING=0: none.
+    if (!uring_.size && opt_.ring_bytes) {
+        const char* e = std::getenv("NGB_SPLIT_RING");
+        if (!(e && e[0] == '0' && e[1] == '\0')) uring_ = target_->upload_ring(opt_.ring_bytes);
+    }
+    ring_gen_ = uring_.size != 0 && target_->index_gen();
     stop_.store(false, std::memory_order_relaxed);
     win_t0_ = 0;
     running_.store(true, std::memory_order_release);
@@ -244,8 +255,32 @@ std::uint8_t* RenderSplit::arena_alloc(std::size_t n, std::uint64_t* end_pos) {
     return reinterpret_cast<std::uint8_t*>(arena_.get()) + pos % arena_size_;
 }
 
-std::uint64_t RenderSplit::copy_attrs(const std::array<gfx::NvFfAttr, 16>& in, Cmd& c) {
+std::uint8_t* RenderSplit::ring_alloc(std::size_t n, std::uint64_t* end_pos) {
+    n = (n + 7) / 8 * 8;
+    if (n > uring_.size / 4) return nullptr;   // a draw this big copies (the ring keeps room for several frames)
+    std::uint64_t pos = ring_pos_;
+    if (pos % uring_.size + n > uring_.size) pos += uring_.size - pos % uring_.size;   // no wrap inside a block
+    // Room as in arena_alloc, against the position the GPU has finished with; never waits.
+    const auto fits = [&](std::uint64_t r) { return r == ring_pos_ || pos + n - r <= uring_.size; };
+    if (!fits(ring_cache_)) {
+        ring_cache_ = ring_retired_.load(std::memory_order_acquire);
+        if (!fits(ring_cache_)) {
+            add(c_ring_misses_, 1);
+            return nullptr;
+        }
+    }
+    ring_pos_ = pos + n;
+    *end_pos = ring_pos_;
+    add(c_ring_bytes_, n);
+    return uring_.map + pos % uring_.size;
+}
+
+std::uint64_t RenderSplit::copy_attrs(const std::array<gfx::NvFfAttr, 16>& in, Cmd& c, std::size_t idx_bytes,
+                                      std::uint32_t** idx_at) {
     c.big.clear();
+    c.ring = gfx::NvRingRef{};
+    c.ring_end = 0;
+    if (idx_at) *idx_at = nullptr;
     std::array<gfx::NvFfAttr, 16>* out = &c.attr;
     *out = in;
     int order[16], n = 0;
@@ -278,9 +313,13 @@ std::uint64_t RenderSplit::copy_attrs(const std::array<gfx::NvFfAttr, 16>& in, C
         blk[b].at = off;
         off += blk[b].hi - blk[b].lo + kBlockGap;
     }
-    std::uint8_t* base;
+    std::uint8_t* base = nullptr;
     std::uint64_t counted = 0;
-    if (off <= arena_size_ / 2) {
+    const std::size_t idx_off = (off + 3) / 4 * 4;
+    if (uring_.size && (base = ring_alloc(idx_off + idx_bytes, &c.ring_end)) != nullptr) {
+        c.ring.in_ring = true;
+        if (idx_at && idx_bytes) *idx_at = reinterpret_cast<std::uint32_t*>(base + idx_off);
+    } else if (off <= arena_size_ / 2) {
         base = arena_alloc(off, &c.arena_end);
     } else {
         c.big.resize((off + 3) / 4);
@@ -293,8 +332,38 @@ std::uint64_t RenderSplit::copy_attrs(const std::array<gfx::NvFfAttr, 16>& in, C
         const Block& b = blk[group[k]];
         (*out)[static_cast<std::size_t>(order[k])].data = base + b.at + (ptr(order[k]) - b.lo);
     }
-    add(c_copy_bytes_, off);
+    if (!c.ring.in_ring) add(c_copy_bytes_, off);
     return counted;
+}
+
+void RenderSplit::place_indices(const std::vector<std::uint32_t>* idx, const gfx::NvIndexGen& gen, std::uint32_t* ring_at,
+                                Cmd& c) {
+    c.gen = gfx::NvIndexGen{};
+    c.use_idx = false;
+    if (ring_at) {   // the list goes into the ring once: Kelvin's list copied, or built from the description
+        if (idx) {
+            std::memcpy(ring_at, idx->data(), idx->size() * 4);
+            c.gen.count = idx->size();
+        } else {
+            c.gen.prim = gen.prim;
+            c.gen.n = gen.n;
+            c.gen.count = gfx::vtx::tri_list(gen.prim, gen.n, gen.gidx, gen.base, ring_at);
+        }
+        c.ring.ring_idx = ring_at;
+        return;
+    }
+    if (idx) {
+        c.idx.assign(idx->begin(), idx->end());
+        c.use_idx = true;
+    } else if (!gen.gidx && gen.prim == gfx::vtx::kTriangles) {   // sequential: the renderer draws it without indices
+        c.gen.prim = gen.prim;
+        c.gen.n = gen.n;
+        c.gen.count = gen.count;
+    } else {   // the guest indices are valid for this call only: the list is built now
+        c.idx.resize(gen.count);
+        c.idx.resize(gfx::vtx::tri_list(gen.prim, gen.n, gen.gidx, gen.base, c.idx.data()));
+        c.use_idx = true;
+    }
 }
 
 void RenderSplit::clear(const gfx::NvSurface& s, const gfx::IRect& rect, const gfx::Vec4& rgba, unsigned channel_mask) {
@@ -374,6 +443,11 @@ void RenderSplit::delta(const std::array<std::uint32_t, W>& in, std::array<std::
 }
 
 namespace {
+// Ring bytes a raw draw's list needs: Kelvin's list, or the one its description builds (none when sequential).
+std::size_t list_bytes(const std::vector<std::uint32_t>* idx, const gfx::NvIndexGen& gen) {
+    if (idx) return idx->size() * 4;
+    return !gen.gidx && gen.prim == gfx::vtx::kTriangles ? 0 : gen.count * 4;
+}
 template <std::size_t W>
 void apply_patch(const std::uint32_t* p, std::uint32_t n, std::array<std::uint32_t, W>* to) {
     for (std::uint32_t i = 0; i < n; ++i, p += kChunk + 1) {
@@ -385,12 +459,14 @@ void apply_patch(const std::uint32_t* p, std::uint32_t n, std::array<std::uint32
 
 void RenderSplit::draw_ff(const gfx::NvSurface& s, const gfx::NvDrawState& st, const gfx::NvFfDraw& d) {
     if (!running()) return target_->draw_ff(s, st, d);
-    Cmd& c = begin(d.idx ? d.idx->size() * 4 : 0);
+    const std::size_t icount = d.idx ? d.idx->size() : d.gen.count;
+    Cmd& c = begin(icount * 4);
     c.s = s;
     c.st = st;
     c.verts.clear();
     c.arena_end = 0;
-    if (!d.idx) {   // the renderer draws nothing without indices (and the state block is left as the record thread has it)
+    c.ring_end = 0;
+    if (icount == 0) {   // the renderer draws nothing without indices (and the state block is left as the record thread has it)
         c.kind = Cmd::kNone;
         c.npatch = 0;
         c.big.clear();
@@ -403,20 +479,23 @@ void RenderSplit::draw_ff(const gfx::NvSurface& s, const gfx::NvDrawState& st, c
     c.vertices = d.vertices;
     c.variant = d.variant;
     delta(d.state, &ff_shadow_, 0, (gfx::kNvFfStateWords + kChunk - 1) / kChunk, c);
-    const std::uint64_t bytes = copy_attrs(d.attr, c);
-    c.idx.assign(d.idx->begin(), d.idx->end());
-    c.bytes = bytes + c.idx.size() * 4;
+    std::uint32_t* ring_idx = nullptr;
+    const std::uint64_t bytes = copy_attrs(d.attr, c, list_bytes(d.idx, d.gen), &ring_idx);
+    place_indices(d.idx, d.gen, ring_idx, c);
+    c.bytes = bytes + (c.use_idx ? c.idx.size() * 4 : 0);
     commit(c, false);
 }
 
 void RenderSplit::draw_vp(const gfx::NvSurface& s, const gfx::NvDrawState& st, const gfx::NvVpDraw& d) {
     if (!running()) return target_->draw_vp(s, st, d);
-    Cmd& c = begin(d.idx ? d.idx->size() * 4 : 0);
+    const std::size_t icount = d.idx ? d.idx->size() : d.gen.count;
+    Cmd& c = begin(icount * 4);
     c.s = s;
     c.st = st;
     c.verts.clear();
     c.arena_end = 0;
-    if (!d.idx || !d.program) {   // the renderer draws nothing without both
+    c.ring_end = 0;
+    if (icount == 0 || !d.program) {   // the renderer draws nothing without both
         c.kind = Cmd::kNone;
         c.npatch = 0;
         c.prog.reset();
@@ -442,9 +521,10 @@ void RenderSplit::draw_vp(const gfx::NvSurface& s, const gfx::NvDrawState& st, c
     const bool same_consts = d.const_gen != 0 && d.const_gen == vp_shadow_gen_;
     delta(d.state, &vp_shadow_, 0, same_consts ? (gfx::kNvVpHeaderWords + kChunk - 1) / kChunk : all, c);
     vp_shadow_gen_ = d.const_gen;
-    const std::uint64_t bytes = copy_attrs(d.attr, c);
-    c.idx.assign(d.idx->begin(), d.idx->end());
-    c.bytes = bytes + c.idx.size() * 4;
+    std::uint32_t* ring_idx = nullptr;
+    const std::uint64_t bytes = copy_attrs(d.attr, c, list_bytes(d.idx, d.gen), &ring_idx);
+    place_indices(d.idx, d.gen, ring_idx, c);
+    c.bytes = bytes + (c.use_idx ? c.idx.size() * 4 : 0);
     commit(c, false);
 }
 
@@ -539,7 +619,9 @@ void RenderSplit::exec(Cmd& c) {
             f.attr = c.attr;
             f.vertices = c.vertices;
             f.variant = c.variant;
-            f.idx = &c.idx;
+            f.idx = c.use_idx ? &c.idx : nullptr;
+            f.gen = c.gen;
+            f.ring = c.ring;
             target_->draw_ff(c.s, c.st, f);
             break;
         }
@@ -551,7 +633,9 @@ void RenderSplit::exec(Cmd& c) {
             v.program_hash = c.program_hash;
             v.const_gen = c.const_gen;
             v.program = c.prog->data();
-            v.idx = &c.idx;
+            v.idx = c.use_idx ? &c.idx : nullptr;
+            v.gen = c.gen;
+            v.ring = c.ring;
             target_->draw_vp(c.s, c.st, v);
             break;
         }
@@ -601,6 +685,19 @@ void RenderSplit::run() {
             exec(c);
         }
         refresh_caps();
+        if (c.ring_end) {   // the GPU reads these ring bytes until the submit the draw went into completes
+            const std::uint64_t serial = target_->gpu_next();
+            if (pend_n_ && pend_[(pend_head_ + pend_n_ - 1) % kRingPend].serial == serial) {
+                pend_[(pend_head_ + pend_n_ - 1) % kRingPend].end = c.ring_end;
+            } else if (pend_n_ < kRingPend) {
+                pend_[(pend_head_ + pend_n_) % kRingPend] = RingPend{serial, c.ring_end};
+                ++pend_n_;
+            } else {   // full (the GPU is far behind): the newest entry covers these bytes too, retired later
+                pend_[(pend_head_ + pend_n_ - 1) % kRingPend] = RingPend{serial, c.ring_end};
+            }
+            c.ring_end = 0;
+        }
+        retire_ring();
         if (flip) {
             const std::int64_t w1 = now_us();
             const std::uint64_t lag = static_cast<std::uint64_t>(w1 - c.posted_us);
@@ -638,6 +735,16 @@ void RenderSplit::run() {
     }
 }
 
+void RenderSplit::retire_ring() {
+    if (!pend_n_) return;
+    const std::uint64_t done = target_->gpu_done();
+    while (pend_n_ && pend_[pend_head_].serial <= done) {
+        ring_retired_.store(pend_[pend_head_].end, std::memory_order_release);   // in order: monotonic
+        pend_head_ = (pend_head_ + 1) % kRingPend;
+        --pend_n_;
+    }
+}
+
 RenderSplit::Counters RenderSplit::counters() const {
     Counters c;
     const auto ld = [](const std::atomic<std::uint64_t>& a) { return a.load(std::memory_order_relaxed); };
@@ -650,6 +757,8 @@ RenderSplit::Counters RenderSplit::counters() const {
     c.depth_samples = ld(c_depth_samples_);
     c.copy_bytes = ld(c_copy_bytes_);
     c.state_bytes = ld(c_state_bytes_);
+    c.ring_bytes = ld(c_ring_bytes_);
+    c.ring_misses = ld(c_ring_misses_);
     c.parse_full_waits = ld(c_full_waits_);
     c.parse_full_us = ld(c_full_us_);
     c.parse_flip_waits = ld(c_flip_waits_);

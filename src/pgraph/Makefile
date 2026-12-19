@@ -66,8 +66,8 @@ $(BUILD)/test_render_split: $(T)/test_render_split.cpp render_split.cpp $(GFX_SR
 	$(CXX) $(CXXFLAGS) $(INC) $(T)/test_render_split.cpp render_split.cpp $(GFX_SRC) -o $@ -lpthread
 
 # Plain flags for the GPU test: MoltenVK/lavapipe under ASan are slow and noisy.
-$(BUILD)/test_vk_renderer: $(T)/test_vk_renderer.cpp vk_renderer.cpp $(GFX_SRC) $(HDR) $(BUILD)/gen/pgraph_frag_spv.h $(BUILD)/gen/pgraph_vert_spv.h $(BUILD)/gen/pgraph_ff_vert_spv.h $(BUILD)/gen/pgraph_vp_vert_spv.h $(BUILD)/gen/pgraph_spec_frag_spv.h
-	$(CXX) -std=c++17 -O2 -g -Wall -Wextra -Werror -Wno-missing-field-initializers $(INC) $(T)/test_vk_renderer.cpp vk_renderer.cpp $(GFX_SRC) -o $@ -ldl -lpthread
+$(BUILD)/test_vk_renderer: $(T)/test_vk_renderer.cpp vk_renderer.cpp render_split.cpp $(GFX_SRC) $(HDR) $(BUILD)/gen/pgraph_frag_spv.h $(BUILD)/gen/pgraph_vert_spv.h $(BUILD)/gen/pgraph_ff_vert_spv.h $(BUILD)/gen/pgraph_vp_vert_spv.h $(BUILD)/gen/pgraph_spec_frag_spv.h
+	$(CXX) -std=c++17 -O2 -g -Wall -Wextra -Werror -Wno-missing-field-initializers $(INC) $(T)/test_vk_renderer.cpp vk_renderer.cpp render_split.cpp $(GFX_SRC) -o $@ -ldl -lpthread
 
 # Zero-copy present (ADR 0025 amendment 5): snapshot -> blit -> GPU overlay on an offscreen "swapchain" image.
 $(BUILD)/test_vk_present: $(T)/test_vk_present.cpp vk_renderer.cpp $(PRESENT_SRC) $(GFX_SRC) $(HDR) $(wildcard $(O)/*.hpp) \

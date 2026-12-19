@@ -194,6 +194,13 @@ public:
     // NGB_PGRAPH_INDEX_GEN=0 (read at open): Kelvin builds the list and it is copied in, as before.
     bool index_gen() const override { return index_gen_; }
     void set_index_gen(bool on) { index_gen_ = on; }
+    // Upload ring (rc9, gfx::NvUploadRing): one host-coherent buffer, shared by the submit contexts, that the render
+    // split's decode thread fills; raw draws whose bytes are there bind it as their attribute storage buffer and index
+    // buffer instead of copying into the context's rings. Serials: submits_ + 1 is the batch being recorded, completed_
+    // the last finished one.
+    gfx::NvUploadRing upload_ring(std::size_t bytes) override;
+    std::uint64_t gpu_next() const override { return submits_ + 1; }
+    std::uint64_t gpu_done() const override { return completed_; }
     // Internal resolution and anisotropic filtering (F2). A scale change re-creates each render target at its next use
     // (its contents are lost: the title's next clear repaints it); an anisotropy change only selects other samplers.
     void set_quality(const gfx::NvQuality& q) override;
@@ -532,6 +539,8 @@ private:
     std::array<std::uint32_t, gfx::kNvVpProgramWords> last_vp_prog_{};
     std::array<std::uint32_t, gfx::kNvVpStateWords> last_vp_state_{};
     Buffer vtx_, idx_, ubo_, staging_, readback_;
+    Buffer upload_;                             // the upload ring (upload_ring()); never swapped or grown
+    VkBuffer bound_ibuf_ = VK_NULL_HANDLE;      // the index buffer bound in this command buffer (with bound_idx_)
     // Ring demand (ADR 0041 item 4): the most one submit context needed (bytes used when it overflowed plus the draw
     // that did not fit). A context that becomes idle (reset_rings) grows to it, so both contexts converge and a frame
     // fits one context. Before, only the context current right after an overflow grew: with a flush at every flip the
@@ -540,7 +549,9 @@ private:
     struct DescKey {
         VkImageView view[4] = {};
         VkSampler smp[4] = {};
+        VkBuffer vbuf = VK_NULL_HANDLE;   // binding 5 (raw attributes): the context's vertex ring or the upload ring
         bool operator==(const DescKey& o) const {
+            if (vbuf != o.vbuf) return false;
             for (int i = 0; i < 4; ++i)
                 if (view[i] != o.view[i] || smp[i] != o.smp[i]) return false;
             return true;
@@ -548,7 +559,7 @@ private:
     };
     struct DescKeyHash {
         std::size_t operator()(const DescKey& k) const {
-            std::uint64_t h = 0x9e3779b97f4a7c15ull;
+            std::uint64_t h = 0x9e3779b97f4a7c15ull ^ reinterpret_cast<std::uintptr_t>(k.vbuf);
             for (int i = 0; i < 4; ++i) {
                 h = (h ^ reinterpret_cast<std::uintptr_t>(k.view[i])) * 0x100000001b3ull;
                 h = (h ^ reinterpret_cast<std::uintptr_t>(k.smp[i])) * 0x100000001b3ull;
