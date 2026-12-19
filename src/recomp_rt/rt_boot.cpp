@@ -192,7 +192,9 @@ void on_spin(uint32_t loop_va) {
 // 733 MHz CPU) and let the scheduler run timers, interrupts and preemption.
 constexpr uint32_t kEntryEvery = 64;
 constexpr int64_t kEntryNs = 100;
+void (*g_entry_probe)() = nullptr;  // BootOptions::entry_probe (harness load model)
 void on_entry(uint32_t) {
+    if (g_entry_probe) g_entry_probe();
     if (g && g->sched) g->sched->consume(kEntryEvery * kEntryNs);
 }
 
@@ -604,6 +606,7 @@ int run(const BootOptions& opt, BootReport& rep) {
         return eax;
     };
     ngb_rt_spin_hook = on_spin;
+    g_entry_probe = opt.entry_probe;
     if (opt.entry_checkpoints) ngb_rt_set_entry_hook(on_entry, kEntryEvery);
 
     stage_mark("kernel_sched");

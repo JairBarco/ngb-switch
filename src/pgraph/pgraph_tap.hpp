@@ -31,6 +31,12 @@
 
 namespace ngb::pgraph {
 
+// Harness only (tools/host-boot --load render/gpu, --flip-log): called on the render thread after it decoded a batch that
+// ends with a flip, inside the busy time and before the producer's flip wait is released, so a sleep there stands in
+// for a slower render thread or a GPU fence wait. nullptr (the default, and always on the console): nothing is called.
+using FlipProbe = void (*)();
+void set_flip_probe(FlipProbe p);
+
 class PgraphTap final : public dev::MethodTap {
 public:
     class Consumer {

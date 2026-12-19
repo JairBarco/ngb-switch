@@ -172,6 +172,34 @@ TEST(flip_ends_its_batch) {
     tap.stop();
 }
 
+// Harness load models (tools/host-boot --load render/gpu, --flip-log): the flip probe runs on the render thread once per
+// flip, after the flip's batch and before the producer's flip wait returns, so a sleep in it holds the producer.
+namespace {
+std::atomic<int> g_probe_calls{0};
+void probe() {
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    g_probe_calls.fetch_add(1);
+}
+}  // namespace
+TEST(flip_probe_runs_once_per_flip_before_the_producer_resumes) {
+    PgraphTap tap(PgraphTap::Options{10, 1000});
+    Collect c;
+    ngb::pgraph::set_flip_probe(&probe);
+    tap.start(&c);
+    tap.method(meth(0x1818, 1));
+    const auto t0 = std::chrono::steady_clock::now();
+    tap.method(meth(0x012C, 0));
+    CHECK_EQ(g_probe_calls.load(), 1);  // already ran when the flip wait returned
+    CHECK(std::chrono::steady_clock::now() - t0 >= std::chrono::milliseconds(14));  // 5 ms render + 10 ms probe
+    tap.method(meth(0x1818, 2));  // not a flip: no call
+    tap.method(meth(0x012C, 0));
+    CHECK_EQ(g_probe_calls.load(), 2);
+    ngb::pgraph::set_flip_probe(nullptr);
+    tap.method(meth(0x012C, 0));
+    CHECK_EQ(g_probe_calls.load(), 2);  // removed: never called
+    tap.stop();
+}
+
 // ADR 0033: the async pusher reserves room before a chunk and waits for a flip after it, both outside the device lock.
 TEST(deferred_flip_returns_at_once_and_after_flip_waits) {
     PgraphTap tap(PgraphTap::Options{10, 1000});

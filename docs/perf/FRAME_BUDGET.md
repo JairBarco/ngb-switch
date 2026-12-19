@@ -839,10 +839,67 @@ script can run at console-like speed without playing the minutes before it in re
   614 of 9,000 in the mission window) where rc5's spacing is a steady 30-43 ms; the longest gap is not worse (65 vs 82 ms
   in the mission window). With the async pusher the guest no longer waits at the flip, so the throttle's 30 ms sleep
   and the vblank grid beat against each other; at 15 ms (frames the title holds at interval two) there are no hitches
-  in either build. This is a harness artefact of a fixed per-flip sleep as much as a build property (U); the console's
-  PACING_STATS `late=` and `vblanks_1..6` are the real check.
+  in either build. Follow-up below: a harness artefact of where the fixed sleep is placed, not an async pacing defect
+  (H); the console's PACING_STATS `late=` and `vblanks_1..6` remain the real check.
 - **Not covered.** Fights (the script presses no attack after 262 s), the console's GPU and IPC, zpack v2 loading
   (plain files here), and a cold pipeline cache (both builds ran warm).
+
+## Async pusher pacing under realistic load models (host, 2026-12-19)
+
+**Mac proxy, console unconfirmed (H).** Question from the table above: does the async pusher stutter more than sync, or
+is the 30 ms per-flip throttle the cause? One harness binary (`origin/main` `e14d235`, rc6 defaults, console memory,
+`-O2`), run with `--pusher sync` and `--pusher async` on the same script (`gameplay-long.txt`), real-time vblank and
+Auto game speed from guest 540 s (`--realtime-from-ms 540000`), window guest 550-610 s, warm pipeline cache, one run per
+cell. Load models (`tools/host-boot --load`, harness only; the hooks are null in the game NRO):
+
+- `vblank-fixed:30`: the #214 throttle, 30 ms slept in the vblank service at the first vblank that sees a new flip in
+  the NV2A model's counter;
+- `guest-jitter:A:B`: A..B ms (uniform) per guest frame, paid in small sleeps at the lifted-code entry checkpoints over
+  the next frame's own work (a slower CPU);
+- `render:A:B`: the render thread takes A..B ms more per frame (sleep after the flip's batch, before the producer's flip
+  wait is released);
+- `gpu:A:B`: a GPU timeline of A..B ms per frame, the render thread waits for frame N-2's fence, the frame is shown when
+  its GPU work ends.
+
+"Presented" is what a 60 Hz display shows: each frame at the first vsync after it is ready, the newest frame per vsync
+(the presenter's FIFO swap interval 1 rule); intervals are in display vsyncs. "Ready" is the raw interval between
+frames finishing on the render thread (or GPU). Game speed was 100 % (99.9 % in one cell) in every run.
+
+| Load | Pusher | Flips/s | Vblank gaps >= 50 ms / back-to-back | Presented p95 / p99 / max ms | Held >= 50 ms (frames) | Held 4 vsyncs | Ready p99 ms | Ready > 50 ms |
+|---|---|---|---|---|---|---|---|---|
+| vblank-fixed 30 | sync | 25.7 | 1 / 5 | 50 / 50 / 66.7 | 1226 (3592) | 2 | 42.3 | 2 |
+| vblank-fixed 30 | async | 26.6 | 0 / 187 | 50 / 50 / 66.7 | 914 (3323) | **31** | **56.9** | **61** |
+| guest-jitter 25-35 | sync | 29.9 | 8 / 852 | 50 / 50 / 66.7 | 194 (2137) | 5 | 51.5 | 33 |
+| guest-jitter 25-35 | async | 30.1 | 7 / 739 | 50 / 50 / 66.7 | 164 (2032) | 3 | 49.0 | 19 |
+| guest-jitter 35-45 | sync | 23.8 | 302 / 0 | 50 / 66.7 / 66.7 | 1859 (3599) | 37 | 53.1 | 318 |
+| guest-jitter 35-45 | async | 24.5 | 183 / 0 | 50 / 50 / 66.7 | 1662 (3599) | 10 | 51.5 | 164 |
+| render 28-36 | sync | 25.4 | 0 / 41 | 50 / 50 / 66.7 | 1325 (3543) | 9 | 47.8 | 14 |
+| render 28-36 | async | 25.2 | 0 / 46 | 50 / 50 / 66.7 | 1348 (3528) | 17 | 48.0 | 23 |
+| gpu 28-36 | sync | 30.8 | 0 / 66 | 33.3 / 50 / 50 | 62 (1942) | 0 | 40.3 | 0 |
+| gpu 28-36 | async | 30.8 | 0 / 59 | 50 / 50 / 50 | 99 (1966) | 0 | 40.4 | 0 |
+| guest 20-30 + gpu 26-34 | sync | 30.0 | 0 / 208 | 50 / 50 / 50 | 415 (1800) | 0 | 42.3 | 0 |
+| guest 20-30 + gpu 26-34 | async | 30.0 | 0 / 138 | 50 / 50 / 50 | 191 (1800) | 0 | 42.8 | 0 |
+
+**Reading.**
+- **Only the fixed vblank throttle makes async worse**, and it reproduces the #214 finding (here as frames held four
+  vsyncs, 31 vs 2, and ready intervals over 50 ms, 61 vs 2). Cause: the sleep is keyed on the NV2A flip counter, which
+  in async mode the pusher thread advances when it parses the flip, after the guest's vblank ISR released FLIP_STALL.
+  In 276 of 3,600 vblanks (7 in sync) the vblank service ran before the flip was counted, so that vblank got no sleep
+  (a back-to-back vblank) and the sleep landed one vblank later, splitting a frame across two throttle periods. That
+  is the throttle's placement, not anything the console does: its extra frame time is in the guest's own work, the
+  render thread or the GPU, not a sleep at the vblank.
+- **With the extra time where the console has it, async is equal or better.** Guest-bound (the realistic CPU case):
+  fewer long holds (164 vs 194 at 25-35 ms; 10 vs 37 four-vsync holds and p99 50 vs 66.7 ms at 35-45 ms) and a lower
+  ready p99. Render-bound: the same within one run's noise (17 vs 9 four-vsync holds of about 3,500 frames, ready p99
+  48.0 vs 47.8). GPU-bound: identical ready times (p99 40.4 vs 40.3 ms); the 3-vsync count (99 vs 62) is display-phase
+  quantisation of frames close to 33 ms, and the mixed case shows the opposite (191 vs 415).
+- **Vblank gaps are not what the player sees.** With guest load the guest's vblanks follow its frames (guest time
+  advances with its work), so gaps of 50 ms or back-to-back vblanks appear in both modes and say nothing about the
+  presented cadence; the flip log (`--flip-log`) is the measure to use.
+- **Tick controller.** The Auto controller sees flips on the same counter, but under the realistic models the frames it
+  ran at 4 ticks (the catch-up cap) were fewer with async (12 vs 19 at 25-35 ms, 17 vs 41 at 35-45 ms): no oscillation
+  or ring-full/flip back-pressure bursts were seen. No fix is needed; the async default stands.
+- **Not covered.** One run per cell; the console's real display phase, IPC and GPU; fights.
 
 ## Open items
 
