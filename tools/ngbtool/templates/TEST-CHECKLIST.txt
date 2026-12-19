@@ -17,7 +17,7 @@ What's new in rc8 (since rc7)
     made the slowest frames slow) and HOTR (where the drawing thread spends its time). Please send one fight log
     (TEST-CHECKLIST.txt test 19).
   - TODO(rc8): render split line (NGB_RENDER_SPLIT=1, off by default; PR #243) - keep only if #243 is in this build.
-  - TODO(rc8): GPU barriers line (fewer GPU stalls, same picture; PR #246) - keep only if #246 is in this build.
+  - Fewer GPU stalls between drawing steps, and faster full-screen clears. Same picture.
   - Shadows are still OFF by default (since rc7).
 
 Shadows are off by default; see test 17 for the shadows comparison.
