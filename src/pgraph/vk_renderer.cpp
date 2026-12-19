@@ -2323,7 +2323,7 @@ void VkNvRenderer::draw_internal(const NvSurface& s, const NvDrawState& st, cons
     Img* tex[4] = {&dummy_, &dummy_, &dummy_, &dummy_};
     // 4 x texture info, then alpha test (x = func, 7 = always; y = reference 0-255), then per stage the share of its
     // render target a render-to-texture stage covers (x, y pairs).
-    float info[32] = {};   // [28..31]: the title's own mip LOD bias per stage (SET_TEXTURE_FILTER), in levels
+    float info[kInfoFloats] = {};   // [28..31]: the title's own mip LOD bias per stage (SET_TEXTURE_FILTER), in levels
     info[16] = st.alpha.enable ? static_cast<float>(st.alpha.func & 7) : 7.0f;
     info[17] = static_cast<float>(st.alpha.ref);
     // z = bit i set when stage i samples a texture that has mip levels to choose from (the only stages the texture-detail
@@ -2631,11 +2631,13 @@ void VkNvRenderer::draw_internal(const NvSurface& s, const NvDrawState& st, cons
     }
     // Dynamic offsets in binding order: combiner state (0), draw layout (6), FF state or VP program (7), VP state (8).
     const std::uint32_t dyn_off[4] = {static_cast<std::uint32_t>(uoff), ff_off[0], ff_off[1], ff_off[2]};
+    static_assert(sizeof dyn_off == sizeof bound_uoff_, "the dynamic-offset shadow holds every offset");
     if (bound_set_ != set || std::memcmp(bound_uoff_, dyn_off, sizeof dyn_off) != 0) {
         vk_.CmdBindDescriptorSets(cmd_, VK_PIPELINE_BIND_POINT_GRAPHICS, pl_, 0, 1, &set, 4, dyn_off);
         bound_set_ = set;
         std::memcpy(bound_uoff_, dyn_off, sizeof dyn_off);
     }
+    static_assert(sizeof info == sizeof bound_info_, "the push-constant shadow holds the whole block");
     if (!bound_info_ok_ || std::memcmp(bound_info_, info, sizeof info) != 0) {
         vk_.CmdPushConstants(cmd_, pl_, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof info, info);
         std::memcpy(bound_info_, info, sizeof info);
