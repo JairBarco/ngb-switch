@@ -1044,8 +1044,10 @@ guest x10).** Per flip, fight = guest 320-415 s, walk = 190-260 s:
 | walk, main | 1.43 (all) | - | 1.37 | 1.05 | 11.7 | 16.7 / 33.3 | 10.5 / 22.0 |
 | walk, split | 1.13-1.22 | 0.87-0.97 | 1.42 | 1.19-1.22 | 9.3-10.0 | 16.7 / 33.3 | 11.9-12.2 / 18.7-21.9 |
 
-**Reading.** On today's main the render thread is no longer the fight's critical path (#241-#245 cut it from about 40
-to about 17 ms (E)); render, GPU and guest are all near 17 ms, so a frame is 33.3 ms with or without the split. The
+**Reading.** In these runs main's render thread measures 2.08 ms of CPU per flip in the fight (x8.2: about 17 ms (E));
+the earlier fight figure of about 40 ms came from 4.8 ms per flip in an older harness build of the same window, a
+difference this A/B does not explain (both use the tap's busy CPU time). At 17 ms render, GPU and guest are all near
+17 ms, so a frame is 33.3 ms with or without the split. The
 split lowers the render-thread term by 6-16 %, but the queue costs: the record thread spends 1.3 ms per flip on work
 that took about 0.3 ms inline (data written on one core, read on another; the per-command copy and handoff), total
 render CPU is +50 %, and the guest thread is 15-20 % slower on the host while both render threads run. Lag: 0.7 ms mean,
