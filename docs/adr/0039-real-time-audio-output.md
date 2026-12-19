@@ -116,3 +116,23 @@ for 3 s: cut back with crossfades, ring never overflows, no click.
   prints an `audio_out:` line.
 - Follow-ups: a VP off the guest thread (option 2) if the console shows the paced VP still starving during long guest
   stalls; applet focus loss closing the output gate (ADR 0027 follow-up) can use the pacer's fades.
+
+## Addendum (rc8): resampling quality, NGB_APU_SRC (default off)
+Audit of the output path on the Mac (no console data), `tests/devices/test_apu_quality.cpp`: sine tones through the real
+VP, mixer and pacer, windowed-DFT measurements.
+- Pacer drift correction (linear interpolation, every sound): at any non-zero correction the interpolation fraction
+  sweeps, so the treble is amplitude-modulated. 15 kHz tone at +505 / +2934 ppm (harness / rc6 console drift): THD+N
+  -15.6 / -13.2 dB; 8 kHz: -30.6 / -26.7 dB. With the 24-tap windowed sinc: -73.8 / -71.5 dB and -91.0 / -87.1 dB.
+- VP pitch interpolation (linear) for the title's 44.1 kHz music: a tone at f gets an image at f + 3.9 kHz;
+  10 kHz: -21.2 dBc (-1.5 dB droop), 5 kHz: -35.7 dBc. Sinc: below -74 dBc, droop 0.00 dB to 18 kHz. A clip of the
+  title's music (decoded locally, never in the repository) through the VP and mixer against an ideal 512-tap resample
+  at the same positions: SNR 36.5 dB linear, 39.7 dB cubic, 56.4 dB sinc. 48 kHz voices (the title's effects) are
+  passed through exactly by every kernel.
+- Cost (`kernel_cost_per_5ms_block`, `pacer_kernel_cost`, host M-series, ×10 console proxy of ADR 0021): mixer, the
+  title's case (one 44.1 kHz stereo stream and ten 48 kHz voices) 1.5 % → 2.7 % of a core; worst case (16 resampled
+  voices) 2.3 % → 13.6 %; pacer 0.13 % → 0.90 %. Harness run: `mix_ms_per_5ms_block` 0.0051 → 0.0104.
+- Not defects: Xbox ADPCM decode matches an independent decoder on 1.92 M random samples; clip counter 0, gains exact
+  (0.00 dB), pitch error -0.07 cents (the pitch field's quantisation); every voice the title plays has its
+  envelope registers at zero (no envelope to emulate); 21 gain steps and 1 hard stop in a 120 s harness run (new
+  `apu_mix:` counters `gain_steps`, `hard_starts`, `hard_stops`).
+`NGB_APU_SRC=cubic|sinc` switches both stages; off, every bit is unchanged (the golden-checksum test).

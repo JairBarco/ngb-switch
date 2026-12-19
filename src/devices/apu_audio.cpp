@@ -32,6 +32,8 @@ ApuAudio::ApuAudio(platform::AudioSink* sink, Options o)
     if (opt_.block_frames == 0) opt_.block_frames = 240;
     if (opt_.scalar_mixer) mixer_->set_simd(false);
     if (opt_.front_bins_only) mixer_->set_front_bins_only(true);
+    mixer_->set_interp(opt_.interp);
+    lookahead_ = mixer_->lookahead();
     block_.assign(size_t(opt_.block_frames) * 2, 0);
     timeline_.reserve(opt_.timeline_seconds);
 }
@@ -132,7 +134,9 @@ size_t ApuAudio::drain() {
         const int64_t gns = hd.guest_ns;
         const uint64_t t0 = now_ns();
         std::fill(std::begin(acc), std::end(acc), 0.0f);
+        mixer_->begin_frame();
         for (uint32_t i = 0; i < n; ++i) mixer_->mix_voice(ring_[(t + 1 + i) & mask_].f, acc);
+        mixer_->end_frame();
         t += 1 + n;
         tail_.store(t, std::memory_order_release);  // the slots are free once mixed
         if (block_fill_ + ApuMixer::kFrame > opt_.block_frames) flush();
@@ -147,6 +151,9 @@ size_t ApuAudio::drain() {
     effect_only_.store(mixer_->effect_only(), std::memory_order_relaxed);
     adpcm_rewrites_.store(mixer_->adpcm_rewrites(), std::memory_order_relaxed);
     unsupported_.store(mixer_->unsupported(), std::memory_order_relaxed);
+    gain_steps_.store(mixer_->gain_steps(), std::memory_order_relaxed);
+    hard_starts_.store(mixer_->hard_starts(), std::memory_order_relaxed);
+    hard_stops_.store(mixer_->hard_stops(), std::memory_order_relaxed);
     return frames;
 }
 
@@ -190,6 +197,9 @@ ApuAudio::Stats ApuAudio::stats() const {
     s.unsupported = unsupported_.load();
     s.clipped_samples = clipped_samples_.load();
     s.clipped_blocks = clipped_blocks_.load();
+    s.gain_steps = gain_steps_.load();
+    s.hard_starts = hard_starts_.load();
+    s.hard_stops = hard_stops_.load();
     return s;
 }
 

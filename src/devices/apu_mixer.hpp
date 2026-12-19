@@ -12,7 +12,8 @@
 //    first (xemu ADPCM_SAMPLES_PER_BLOCK = 64, marked FIXME there; unverified, OPEN_QUESTIONS AUD-2).
 //  - pitch: source samples per output sample = 2^(pitch / 4096) (the VP's own position advance), linear
 //    interpolation between neighbouring source samples (16.16 phase carried by the VP, so the mix follows the play
-//    cursor the title polls exactly).
+//    cursor the title polls exactly). NGB_APU_SRC (default off) swaps in a cubic or 24-tap windowed-sinc kernel
+//    (audio_interp.hpp, set_interp).
 //  - volume: eight (mixbin, attenuation) slots per voice; an attenuation is 12 bits in 1/64 dB (0xFFF = silent, xemu
 //    attenuate()), converted to millibels (hundredths of a dB, the DirectSound unit, PC-2) and to a gain with
 //    platform::Mixer::mb_to_gain. Slot b plays channel b % channels.
@@ -26,6 +27,7 @@
 #include <cstdint>
 
 #include "apu_voice_tap.hpp"
+#include "audio_interp.hpp"
 
 namespace ngb::dev {
 
@@ -38,6 +40,8 @@ public:
     // Adds one voice's frame into acc (kFrame interleaved stereo floats, full scale 1.0). Returns false when nothing
     // could be read (no RAM, unsupported format).
     ApuMixer() { for (float& g : gain_cache_) g = -1.0f; }
+    ApuMixer(const ApuMixer&) = delete;
+    ApuMixer& operator=(const ApuMixer&) = delete;
     bool mix_voice(const ApuVoiceFrame& f, float* acc);
 
     // 12-bit attenuation (1/64 dB) -> millibels (<= 0); 0xFFF -> platform::kVolumeMinMb (silent).
@@ -50,6 +54,21 @@ public:
 
     // A/B (apu_ab.hpp, default off): only mixbins 0-2 weigh in, scaled so the loudest side keeps the loudest slot's gain.
     void set_front_bins_only(bool on) { front_only_ = on; }
+    // A/B NGB_APU_SRC (apu_ab.hpp, default linear): the pitch interpolation kernel (audio_interp.hpp). A longer kernel
+    // reads samples before the frame (kept per voice from its previous record, while the voice plays on without a gap)
+    // and lookahead() extra samples after it (the VP adds them to each record). Linear is the shipped path, bit for bit.
+    void set_interp(platform::Interp m) { kern_ = platform::InterpKernel::get(m); }
+    unsigned lookahead() const { return kern_ ? kern_->after() - 1 : 0; }
+    // One per VP frame, before its voices (ApuAudio::drain): a voice's history is used only by the very next frame.
+    void begin_frame() { ++frame_seq_; }
+    // After the frame's voices: counts the voices that stopped at a high level since the previous frame (hard_stops).
+    void end_frame();
+    // Discontinuity counters (always on; they do not change the output): gain changes of more than 1 dB between two
+    // frames of a voice, voice starts and stops with an output sample above kHardLevel.
+    static constexpr float kHardLevel = 0.03f;  // about -30 dBFS
+    uint64_t gain_steps() const { return gain_steps_; }
+    uint64_t hard_starts() const { return hard_starts_; }
+    uint64_t hard_stops() const { return hard_stops_; }
     uint64_t effect_only() const { return effect_only_; }  // voices heard only through effect-send bins (monitor rule)
     uint64_t unsupported() const { return unsupported_; }
     uint64_t adpcm_blocks() const { return adpcm_blocks_; }    // blocks decoded
@@ -73,6 +92,8 @@ private:
     uint32_t data_pa(const ApuRun& r, uint32_t sge, uint32_t byte_off) const;
     bool sample(Fetch& c, uint32_t idx, float out[2]);
     uint32_t fill(Fetch& c, float* l, float* r);  // all source samples of a record, in play order; returns the count
+    int prepare(const ApuVoiceFrame& f, Fetch& c, float g[2][2]);  // format and gains: -1 unsupported, 0 silent, 1 ok
+    void render(const ApuVoiceFrame& f, Fetch& c, const float g[2][2], float* acc);  // fetch, resample, add with g
 
     // Decoded block per voice. Kept valid by content: the raw block bytes are re-read once per mix_voice call (one
     // mapped copy of 36 or 72 bytes) and compared with the bytes that were decoded, so a title that rewrites the block
@@ -85,9 +106,30 @@ private:
     };
 
     static constexpr uint32_t kMaxFill = 2048;  // up to 64x pitch takes the fill path
+    static constexpr uint32_t kHist = platform::InterpKernel::kMaxBefore, kPad = platform::InterpKernel::kMaxAfter + 1;
     RamView ram_;
-    float fill_l_[kMaxFill], fill_r_[kMaxFill];
+    // Source samples of a record at [0, got); [-kHist, 0) holds the voice's previous samples (kernel history) and the
+    // samples past `got` are padding for the kernel's look-ahead.
+    float buf_l_[kHist + kMaxFill + kPad] = {}, buf_r_[kHist + kMaxFill + kPad] = {};
+    float* const fill_l_ = buf_l_ + kHist;
+    float* const fill_r_ = buf_r_ + kHist;
     void accumulate(const ApuVoiceFrame& f, const float g[2][2], uint32_t got, float* acc) const;
+    void accumulate_kernel(const ApuVoiceFrame& f, const float g[2][2], uint32_t got, float* acc) const;
+    struct History {  // the last kHist source samples a voice consumed (NGB_APU_SRC kernels)
+        float l[kHist] = {}, r[kHist] = {};
+        uint64_t seq = 0;  // frame_seq_ of the record they came from (0: none)
+        uint32_t fmt = 0;
+    };
+    const platform::InterpKernel* kern_ = nullptr;
+    History hist_[kMaxVoices];
+    uint64_t frame_seq_ = 0;
+    struct VoiceTrack {  // per voice, its previous frame (discontinuity counters)
+        uint64_t seq = 0;  // frame_seq_ of its last record (0: none)
+        float g[2][2] = {};
+        float last[2] = {};  // its last output sample
+    };
+    VoiceTrack track_[kMaxVoices];
+    uint64_t gain_steps_ = 0, hard_starts_ = 0, hard_stops_ = 0;
     AdpcmCache adpcm_[kMaxVoices];
     bool front_only_ = false;
     uint64_t effect_only_ = 0;

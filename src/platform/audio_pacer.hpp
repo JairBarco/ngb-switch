@@ -11,6 +11,8 @@
 //     length. No hard cut from a sample to 0, so no click; counted as one underrun.
 //   - Drift: the fill (smoothed over about 0.5 s) steers a linear-interpolation resampler within +-max_ppm (0.5 %,
 //     below a tenth of a semitone): above target the stream is read slightly faster, below slightly slower.
+//     NGB_APU_SRC (apu_ab.hpp, `interp`, default linear): a cubic or windowed-sinc kernel (audio_interp.hpp) instead,
+//     with the kernel's history kept across requests (cleared at each start and overflow cut).
 //   - Overflow: a fill above `high_frames` (default 2 x target: a burst after a guest stall, or a producer that runs
 //     fast) is cut back to the target at once with a `fade_frames` crossfade, counted as dropped frames.
 // One consumer thread only (the ring is SPSC). Counters are atomics so another thread may read stats().
@@ -24,6 +26,7 @@
 #include <cstring>
 #include <vector>
 
+#include "audio_interp.hpp"
 #include "audio_ring.hpp"
 
 namespace ngb::platform {
@@ -35,6 +38,7 @@ struct PacerConfig {
     unsigned fade_frames = 96;      // 2 ms
     unsigned max_ppm = 5000;        // drift correction bound
     double smooth_s = 0.5;          // fill smoothing time constant
+    Interp interp = Interp::Linear;  // drift resampler kernel (NGB_APU_SRC)
 };
 
 class AudioPacer {
@@ -53,7 +57,8 @@ public:
         bool playing = false;
     };
 
-    explicit AudioPacer(AudioRing& r, PacerConfig c = PacerConfig()) : r_(r), c_(c) {
+    explicit AudioPacer(AudioRing& r, PacerConfig c = PacerConfig())
+        : r_(r), c_(c), kern_(InterpKernel::get(c.interp)) {
         if (!c_.target_frames) c_.target_frames = 1;
         if (!c_.restart_frames) c_.restart_frames = c_.target_frames;
         if (!c_.high_frames) c_.high_frames = 2 * c_.target_frames;
@@ -88,6 +93,7 @@ public:
             ema_ = static_cast<double>(fill);
             fade_in_ = c_.fade_frames;
             decay_left_ = 0;
+            clear_history();
         }
         // Fill statistics and the drift controller.
         fill_sum_.fetch_add(fill, std::memory_order_relaxed);
@@ -114,9 +120,10 @@ public:
             fill -= cut;
             frac_ = 0.0;
             ema_ = static_cast<double>(fill);
+            clear_history();
         }
 
-        const size_t need = static_cast<size_t>(std::floor(frac_ + double(n - 1) * ratio)) + 2;
+        const size_t need = static_cast<size_t>(std::floor(frac_ + double(n - 1) * ratio)) + 1 + (kern_ ? kern_->after() : 1);
         if (fill < need) {
             // Underrun: play what is there at the nominal rate, then decay to silence; restart on refill.
             size_t k = std::min(fill, n);
@@ -137,6 +144,10 @@ public:
         }
         ensure(in_, need);
         r_.peek(in_.data(), 0, need);
+        if (kern_) {
+            resample_kernel(out, n, need, ratio, xf);
+            return;
+        }
         double pos = frac_;
         for (size_t i = 0; i < n; ++i) {
             const size_t j = static_cast<size_t>(pos);
@@ -148,6 +159,44 @@ public:
             pos += ratio;
         }
         const size_t used = static_cast<size_t>(pos);
+        r_.consume(used);
+        frac_ = pos - double(used);
+        apply_fades(out, n, xf);
+        last_[0] = out[(n - 1) * 2];
+        last_[1] = out[(n - 1) * 2 + 1];
+        played_.fetch_add(n, std::memory_order_relaxed);
+    }
+
+    void clear_history() {
+        std::fill(std::begin(hist_l_), std::end(hist_l_), 0.0f);
+        std::fill(std::begin(hist_r_), std::end(hist_r_), 0.0f);
+    }
+    // The kernel path of read(): in_ holds `need` frames from the ring's read point; the kernel's history (the frames
+    // consumed before it) sits in front of them.
+    void resample_kernel(int16_t* out, size_t n, size_t need, double ratio, size_t xf) {
+        const size_t h = kern_->before();
+        if (fl_.size() < h + need) { fl_.resize(h + need); fr_.resize(h + need); }
+        for (size_t j = 0; j < h; ++j) { fl_[j] = hist_l_[kHist - h + j]; fr_[j] = hist_r_[kHist - h + j]; }
+        for (size_t j = 0; j < need; ++j) { fl_[h + j] = in_[j * 2]; fr_[h + j] = in_[j * 2 + 1]; }
+        float w[InterpKernel::kMaxTaps];
+        double pos = frac_;
+        for (size_t i = 0; i < n; ++i) {
+            const size_t j = static_cast<size_t>(pos);
+            kern_->weights(static_cast<float>(pos - double(j)), w);
+            out[i * 2] = clamp16(kern_->apply(&fl_[h + j], w));
+            out[i * 2 + 1] = clamp16(kern_->apply(&fr_[h + j], w));
+            pos += ratio;
+        }
+        const size_t used = static_cast<size_t>(pos);
+        // The kHist frames before the new read point (fl_ index h + used); a short request keeps older history.
+        float nl[kHist], nr[kHist];
+        for (size_t j = 0; j < kHist; ++j) {
+            const size_t at = h + used + j;  // fl_ index (fl_[0, h) mirrors the tail of the old history)
+            nl[j] = at >= kHist ? fl_[at - kHist] : hist_l_[at - h];
+            nr[j] = at >= kHist ? fr_[at - kHist] : hist_r_[at - h];
+        }
+        std::copy(std::begin(nl), std::end(nl), std::begin(hist_l_));
+        std::copy(std::begin(nr), std::end(nr), std::begin(hist_r_));
         r_.consume(used);
         frac_ = pos - double(used);
         apply_fades(out, n, xf);
@@ -219,6 +268,10 @@ private:
     AudioRing& r_;
     PacerConfig c_;
     std::vector<int16_t> in_, xf_;
+    static constexpr size_t kHist = InterpKernel::kMaxBefore;
+    const InterpKernel* kern_ = nullptr;
+    std::vector<float> fl_, fr_;
+    float hist_l_[kHist] = {}, hist_r_[kHist] = {};
     bool playing_ = false, started_ = false;
     double frac_ = 0.0, ema_ = 0.0;
     unsigned fade_in_ = 0, decay_left_ = 0;

@@ -217,6 +217,27 @@ void ApuMixer::accumulate(const ApuVoiceFrame& f, const float g[2][2], uint32_t 
     }
 }
 
+// NGB_APU_SRC kernels (audio_interp.hpp): the same positions and gains as accumulate(), a longer kernel per sample.
+void ApuMixer::accumulate_kernel(const ApuVoiceFrame& f, const float g[2][2], uint32_t got, float* acc) const {
+    float w[platform::InterpKernel::kMaxTaps];
+    const bool right = g[0][1] != 0.0f || g[1][1] != 0.0f;  // a mono voice has no channel-1 gains
+    for (unsigned k = 0; k < kFrame; ++k) {
+        const uint64_t pos = uint64_t(f.frac) + uint64_t(k) * f.step;
+        uint32_t i = static_cast<uint32_t>(pos >> 16);
+        float t = static_cast<float>(pos & 0xFFFF) / 65536.0f;
+        if (i >= got) {
+            if (f.ended || got == 0) break;
+            i = got - 1;
+            t = 0;
+        }
+        kern_->weights(t, w);
+        const float a = kern_->apply(fill_l_ + i, w);
+        const float b = right ? kern_->apply(fill_r_ + i, w) : 0.0f;
+        acc[2 * k] += g[0][0] * a + g[0][1] * b;
+        acc[2 * k + 1] += g[1][0] * a + g[1][1] * b;
+    }
+}
+
 float ApuMixer::gain_of(uint32_t att12) {
     float& g = gain_cache_[att12 & 0xFFF];
     if (g < 0) g = slot_gain(att12);
@@ -373,6 +394,7 @@ bool ApuMixer::mix_voice(const ApuVoiceFrame& f, float* acc) {
         plain.fade = 0;
         float tmp[kFrame * 2] = {};
         const bool ok = mix_voice(plain, tmp);
+        if (f.fade == 2) hist_[f.voice % kMaxVoices].seq = 0;  // held: the next record does not follow on from this one
         for (unsigned k = 0; k < kFrame; ++k) {
             const float up = static_cast<float>(k + 1) / static_cast<float>(kFrame);
             const float w = f.fade == 1 ? up : 1.0f - up;
@@ -382,6 +404,43 @@ bool ApuMixer::mix_voice(const ApuVoiceFrame& f, float* acc) {
         return ok;
     }
     Fetch c;
+    c.f = &f;
+    float g[2][2];
+    const int st = prepare(f, c, g);
+    if (st <= 0) return st == 0;
+    float out[kFrame * 2] = {};
+    VoiceTrack& t = track_[f.voice % kMaxVoices];
+    const bool cont = !f.fresh && t.seq != 0 && t.seq + 1 == frame_seq_;
+    bool stepped = false;
+    if (cont) {
+        for (int i = 0; i < 2; ++i)
+            for (int j = 0; j < 2; ++j) {
+                const float a = g[i][j], b = t.g[i][j], hi = std::max(a, b);
+                if (hi > 1e-3f && std::fabs(a - b) > 0.109f * hi) stepped = true;  // more than 1 dB
+            }
+        if (stepped) ++gain_steps_;
+    }
+    render(f, c, g, out);
+    if (!cont && std::max(std::fabs(out[0]), std::fabs(out[1])) > kHardLevel) ++hard_starts_;
+    for (int i = 0; i < 2; ++i)
+        for (int j = 0; j < 2; ++j) t.g[i][j] = g[i][j];
+    t.last[0] = out[2 * kFrame - 2];
+    t.last[1] = out[2 * kFrame - 1];
+    t.seq = frame_seq_;
+    for (unsigned k = 0; k < 2 * kFrame; ++k) acc[k] += out[k];
+    return true;
+}
+
+void ApuMixer::end_frame() {
+    // Voices that played in the previous frame and not in this one: a stop at a high level is a hard cut (a click).
+    for (VoiceTrack& t : track_) {
+        if (t.seq == 0 || t.seq + 1 != frame_seq_) continue;
+        if (std::max(std::fabs(t.last[0]), std::fabs(t.last[1])) > kHardLevel) ++hard_stops_;
+        t.seq = 0;
+    }
+}
+
+int ApuMixer::prepare(const ApuVoiceFrame& f, Fetch& c, float g[2][2]) {
     ++epoch_;
     c.f = &f;
     c.channels = (f.fmt & kFmtStereo) ? 2 : 1;
@@ -394,7 +453,7 @@ bool ApuMixer::mix_voice(const ApuVoiceFrame& f, float* acc) {
     } else {
         if ((c.size == kSizeS16 && c.container < 2) || (c.size >= kSizeS24 && c.container < 4)) {
             ++unsupported_;
-            return false;
+            return -1;
         }
         c.stride = c.container * std::max(spb, c.channels);
     }
@@ -404,7 +463,7 @@ bool ApuMixer::mix_voice(const ApuVoiceFrame& f, float* acc) {
     uint8_t bins[8];
     uint16_t att[8];
     slots(f, bins, att);
-    float g[2][2] = {{0, 0}, {0, 0}};  // g[side][channel]
+    g[0][0] = g[0][1] = g[1][0] = g[1][1] = 0;  // g[side][channel]
     float loudest = 0;
     for (int b = 0; b < 8; ++b) {
         const float gain = gain_of(att[b]);
@@ -416,12 +475,15 @@ bool ApuMixer::mix_voice(const ApuVoiceFrame& f, float* acc) {
         g[0][b % c.channels] += gain * wl;
         g[1][b % c.channels] += gain * wr;
     }
-    if (loudest <= 0) return true;  // silent: nothing to fetch
+    if (loudest <= 0) return 0;  // silent: nothing to fetch
     if (front_only_) {  // scale to unity: the loudest side keeps the loudest slot's gain
         const float top = std::max(std::max(g[0][0], g[0][1]), std::max(g[1][0], g[1][1]));
         if (top > 0) {
             const float k = loudest / top;
-            for (auto& row : g) for (float& x : row) x *= k;
+            for (int i = 0; i < 2; ++i) {
+                g[i][0] *= k;
+                g[i][1] *= k;
+            }
         }
     }
     if (g[0][0] + g[0][1] + g[1][0] + g[1][1] <= 0) {
@@ -435,12 +497,44 @@ bool ApuMixer::mix_voice(const ApuVoiceFrame& f, float* acc) {
         g[0][1] = g[1][1] = 0;
     }
 
+    return 1;
+}
+
+void ApuMixer::render(const ApuVoiceFrame& f, Fetch& c, const float g[2][2], float* acc) {
     if (c.total <= kMaxFill) {
         // Fast path: decode every source sample of the frame once, page by page, then interpolate.
         const uint32_t got = fill(c, fill_l_, fill_r_);
-        accumulate(f, g, got, acc);
-        return true;
+        if (!kern_) {
+            accumulate(f, g, got, acc);
+            return;
+        }
+        History& h = hist_[f.voice % kMaxVoices];
+        const bool cont = !f.fresh && h.seq != 0 && h.seq + 1 == frame_seq_ && h.fmt == f.fmt;
+        for (uint32_t j = 0; j < kHist; ++j) {
+            buf_l_[j] = cont ? h.l[j] : 0.0f;
+            buf_r_[j] = cont ? h.r[j] : 0.0f;
+        }
+        const bool tail = !f.ended && got;  // past the reported samples: hold the last one (as accumulate() does)
+        for (uint32_t j = 0; j < kPad; ++j) {
+            fill_l_[got + j] = tail ? fill_l_[got - 1] : 0.0f;
+            fill_r_[got + j] = tail ? fill_r_[got - 1] : 0.0f;
+        }
+        if (f.step == 0x10000 && f.frac == 0)
+            accumulate(f, g, got, acc);  // at its own rate every kernel is the identity: the two-tap code is exact
+        else
+            accumulate_kernel(f, g, got, acc);
+        // The last kHist samples the VP advanced past become the next record's history.
+        const int64_t top = int64_t(got) + kPad - 1;
+        for (uint32_t j = 0; j < kHist; ++j) {
+            const int64_t at = std::min<int64_t>(int64_t(f.adv) - kHist + j, top);
+            h.l[j] = fill_l_[at];
+            h.r[j] = fill_r_[at];
+        }
+        h.seq = frame_seq_;
+        h.fmt = f.fmt;
+        return;
     }
+    if (kern_) hist_[f.voice % kMaxVoices].seq = 0;
     // Very high pitch: fetch only the samples the output points at.
     float prev[2] = {0, 0}, s0[2], s1[2];
     uint32_t have = ~0u;
@@ -464,7 +558,6 @@ bool ApuMixer::mix_voice(const ApuVoiceFrame& f, float* acc) {
         acc[2 * k] += g[0][0] * a + g[0][1] * b;
         acc[2 * k + 1] += g[1][0] * a + g[1][1] * b;
     }
-    return true;
 }
 
 }  // namespace ngb::dev
