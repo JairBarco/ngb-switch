@@ -429,7 +429,7 @@ def main(argv=None) -> int:
     try:
         out = paths.require_outside_repo(a.out, "the NSP output directory")
         res = build(cache=a.cache, keys_arg=a.keys, icon_arg=a.icon, log=lambda m: print(m, flush=True))
-    except ForwarderError as e:
+    except (ForwarderError, paths.OutsideRepoError) as e:
         print("error: %s" % e)
         return 1
     for w in res.warnings:
