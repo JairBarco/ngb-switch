@@ -1102,21 +1102,24 @@ for guest, pusher, decode, record and the driver threads). On the console the gu
 off vs main identical too. TSan clean (`make -C src/pgraph tsan`); unit test for the state deltas (partial last chunk,
 skipped draws, equal constant generation, stop/start).
 
-**Model (E)**, same formula and windows as above, two reversed-order on/off pairs on one binary (noise between pairs
-under 2 %):
+**Model (E)**, same formula and windows as above, on `ddf1ca6` (with #250's index path, which the split does not take:
+`RenderSplit` keeps `index_gen()` false), two reversed-order on/off pairs on one binary (noise between pairs under 3 %).
+Per draw on this base: record 3.8 / 2.4 us (fight / walk), parse 5.8 / 3.4 us.
 
 | | render (larger thread) | guest | model p50 / p95 at 12x | model p50 / p95 at 14.5x |
 |---|---|---|---|---|
-| fight, off (main) | 24.7 | 15.8 | 33.3 / 33.3 | 33.3 / 50.0 |
-| fight, split | 20.3-20.6 | 18.2-18.3 | 33.3 / 33.3 | 33.3 / 33.3 |
-| walk, off (main) | 16.9-17.0 | 9.8 | 16.7 / 33.3 | 33.3 / 50.0 |
-| walk, split | 13.1-13.2 | 11.0 | 16.7 / 33.3 | 16.7 / 33.3 |
+| fight, off (main) | 24.1-24.6 | 15.9-16.4 | 33.3 / 33.3 | 33.3 / 33.3-50.0 |
+| fight, split | 20.1-20.6 | 17.8-18.0 | 33.3 / 33.3 | 33.3 / 33.3 |
+| walk, off (main) | 16.1 | 9.9 | 16.7 / 33.3 | 16.7 / 50.0 |
+| walk, split | 13.1 | 10.9 | 16.7 / 33.3 | 16.7 / 33.3 |
 
-Critical path p50 / p95 at 12x: fight 24.6 / 28.4 -> 20.4 / 24.0, walk 14.1 / 32.1 -> 11.0 / 27.0.
+Critical path p50 / p95 at 12x: fight 24.2 / 27.5-29.3 -> 20.0-20.5 / 23.5-24.0, walk 13.3 / 31.0 -> 10.9 / 27.0.
+Lag on this base: avg 0.68 ms, max 134-141 ms, `lag_prev_ms_max` 67-71 ms (the GPU-bound present above), `ahead_max` 2,
+no automatic fallback. Default on (no `NGB_RENDER_SPLIT` set) vs main: 210/210 frames and the WAV identical (fight).
 
 **Decision: on by default.** Identical frames and sound, TSan clean, the added latency is one frame (structural), and
-the model is at or under 33.3 ms p95 for fight and walk at both factors, better than main at 14.5x (both p95 50 ->
-33.3). `NGB_RENDER_SPLIT=0` (host env, console `ngb-env.txt`) is the way back (`SPLIT on=0 mode=off reason=env`).
+the model is at or under 33.3 ms p95 for fight and walk at both factors, better than main at 14.5x (walk p95 50 -> 33.3,
+fight 33.3-50 -> 33.3). `NGB_RENDER_SPLIT=0` (host env, console `ngb-env.txt`) is the way back (`SPLIT on=0 mode=off reason=env`).
 Safety nets: the split stops itself for the session (`mode=inline fallback=1 reason=record_busy|queue_stalls`) when a
 10 s window had under 27 flips/s with the record thread at least 95 % busy, or the decode stalled on a full queue for at
 least 20 % of it; `reason=gpu_lost` after the R-06 fallback; with fewer than 3 cores for the game it never starts
