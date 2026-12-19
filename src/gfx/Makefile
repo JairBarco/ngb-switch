@@ -10,12 +10,12 @@ BUILD ?= build
 # Relative paths on purpose: the checkout may live under a directory with spaces, which make cannot quote.
 T := ../../tests/gfx
 
-LIB_SRC := hash.cpp render_scale.cpp frame_stats.cpp frame_pacer.cpp rate_selector.cpp pacer_sim.cpp cache_fs.cpp pipeline_cache.cpp \
+LIB_SRC := hash.cpp render_scale.cpp frame_stats.cpp frame_pacer.cpp rate_selector.cpp pacer_sim.cpp cache_fs.cpp pipeline_cache.cpp dyn_res.cpp \
            combiner.cpp combiner_glsl.cpp ff_combiner.cpp image.cpp scene.cpp \
            nv_vertex_program.cpp nv_texture.cpp nv_renderer.cpp kelvin.cpp
 LIB_HDR := $(wildcard *.hpp)
 LIB_OBJ := $(patsubst %.cpp,$(BUILD)/obj/%.o,$(LIB_SRC))
-TESTS := test_render_scale test_frame_pacer test_pipeline_cache test_combiner test_scene test_kelvin test_gpu_mem
+TESTS := test_render_scale test_dyn_res test_frame_pacer test_pipeline_cache test_combiner test_scene test_kelvin test_gpu_mem
 
 all: $(addprefix $(BUILD)/,$(TESTS)) $(BUILD)/ngb-scene-tool
 
