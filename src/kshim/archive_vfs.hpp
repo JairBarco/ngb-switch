@@ -23,7 +23,7 @@ constexpr uint16_t kFlagZpack = 1;
 
 enum class Layout { None, Tree, Archive };
 // game/ directory -> Tree; else game.zpk.001 in `root` -> Archive; else None.
-Layout detect_layout(const std::string& root);
+Layout detect_layout(const std::string& root, const std::string& game_dir = std::string());
 std::string part_name(unsigned one_based);  // "game.zpk.001"
 std::string with_commas(uint64_t n);        // 2147483648 -> "2,147,483,648"
 uint32_t crc32(const void* data, size_t len, uint32_t crc = 0);

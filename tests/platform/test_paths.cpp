@@ -290,3 +290,17 @@ TEST(xbe_title_id_from_synthetic_headers) {
     CHECK(!xbe_title_id(x.data(), x.size(), id));
     CHECK(!xbe_title_id(nullptr, 0, id));
 }
+
+TEST(game_dir_romfs_first) {
+    PathRoots r = roots();
+    // no romfs probe on the host: the plain <root>/game, and D:\ maps exactly as before
+    CHECK(game_dir(R, "/nonexistent-ngb-romfs/game") == R + "/game");
+    CHECK(game_dir_override(R, "/nonexistent-ngb-romfs/game").empty());
+    CHECK(game_dir(R) == R + "/game");  // "romfs:/game" is never a directory on the host
+    CHECK(map_xbox_path(r, "D:\\default.xbe").host_path == R + "/game/default.xbe");
+    // a probe that exists wins, for D:\ only; saves stay under the root
+    CHECK(game_dir(R, "/tmp") == "/tmp" && game_dir_override(R, "/tmp") == "/tmp");
+    r.game_dir = "romfs:/game/";
+    CHECK(map_xbox_path(r, "D:\\a\\b.xbe").host_path == "romfs:/game/a/b.xbe");
+    CHECK(map_xbox_path(r, "E:\\UDATA\\x").host_path == R + "/saves/UDATA/x");
+}

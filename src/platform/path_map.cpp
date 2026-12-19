@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "path_map.hpp"
 
+#include <sys/stat.h>
+
 #include <cstdio>
 #include <cstring>
 
@@ -216,6 +218,10 @@ MappedPath map_xbox_path(const PathRoots& roots, std::string_view p) {
     std::string host = roots.root;
     while (!host.empty() && host.back() == '/') host.pop_back();
     host += "/" + prefix;
+    if (drive == Drive::D && !roots.game_dir.empty()) {
+        host = roots.game_dir;
+        while (!host.empty() && host.back() == '/') host.pop_back();
+    }
     for (const auto& c : comps) host += "/" + c;
     if (host.size() > kMaxHostPath) return fail(PathError::PathTooLong);
 
@@ -225,6 +231,18 @@ MappedPath map_xbox_path(const PathRoots& roots, std::string_view p) {
     r.host_dir_prefix = prefix;
     r.components = std::move(comps);
     return r;
+}
+
+std::string game_dir_override(const std::string& root, const char* romfs_game) {
+    (void)root;
+    struct stat sb;
+    if (romfs_game && *romfs_game && ::stat(romfs_game, &sb) == 0 && S_ISDIR(sb.st_mode)) return romfs_game;
+    return std::string();
+}
+
+std::string game_dir(const std::string& root, const char* romfs_game) {
+    const std::string o = game_dir_override(root, romfs_game);
+    return o.empty() ? root + "/game" : o;
 }
 
 std::string root_from_argv0(const char* argv0) {
