@@ -178,10 +178,20 @@ struct NvFfAttr {
     std::uint32_t stride = 0;
     std::uint8_t type = 0, count = 0;     // SET_VERTEX_DATA_ARRAY_FORMAT type; count 0 = inline value
 };
+// Indices a renderer writes itself (NvRenderer::index_gen): the triangle list of primitive `prim` (SET_BEGIN_END
+// code) over `n` positions, as vtx::tri_list builds it (src/gfx/vtx_index.hpp), position k naming vertex gidx[k] - base
+// of the uploaded span (gidx null: vertex k). count = vtx::tri_list_size(prim, n). gidx stays valid for the call only.
+struct NvIndexGen {
+    unsigned prim = 0;
+    std::size_t n = 0, count = 0;
+    const std::uint32_t* gidx = nullptr;
+    std::uint32_t base = 0;
+};
 struct NvFfDraw {
     std::array<NvFfAttr, 16> attr;
     std::uint32_t vertices = 0;                       // indices are below this
-    const std::vector<std::uint32_t>* idx = nullptr;  // triangle list
+    const std::vector<std::uint32_t>* idx = nullptr;  // triangle list; null: gen describes it
+    NvIndexGen gen;
     std::array<std::uint32_t, kNvFfStateWords> state{};
     NvFfVariant variant;
 };
@@ -202,7 +212,8 @@ constexpr int kNvVpHeaderWords = 76;   // the part before the constants
 struct NvVpDraw {
     std::array<NvFfAttr, 16> attr;                    // as NvFfDraw::attr
     std::uint32_t vertices = 0;
-    const std::vector<std::uint32_t>* idx = nullptr;  // triangle list
+    const std::vector<std::uint32_t>* idx = nullptr;  // triangle list; null: gen describes it
+    NvIndexGen gen;                                   // as NvFfDraw::gen
     const std::uint32_t* program = nullptr;           // kNvVpProgramWords words
     std::uint64_t program_hash = 0;                   // identity of the program words (0 = unknown: compare the words)
     std::array<std::uint32_t, kNvVpStateWords> state{};
@@ -222,6 +233,10 @@ public:
     // vertex arrays and inline arrays (not immediate mode, traced draws or two-sided lighting, which stay on the CPU).
     virtual bool gpu_vp() const { return false; }
     virtual void draw_vp(const NvSurface& s, const NvDrawState& st, const NvVpDraw& d) { (void)s; (void)st; (void)d; }
+    // When true, Kelvin hands draw_ff()/draw_vp() the index description (NvFfDraw::gen, idx null) instead of a built
+    // triangle list: the renderer writes the indices straight into its index buffer (no list in between, no copy).
+    // A renderer that queues draws for later (or forwards them) keeps the default and gets idx.
+    virtual bool index_gen() const { return false; }
     // Quality for the frames after this call (the CPU reference renderer ignores it: it renders at 1x).
     virtual void set_quality(const NvQuality& q) { (void)q; }
     // True when the renderer samples DXT textures as BC1-3 blocks (NvTexture::bc); Kelvin then skips the CPU decode.

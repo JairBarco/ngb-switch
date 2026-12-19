@@ -1733,10 +1733,12 @@ void Kelvin::ff_gpu_state(NvFfDraw* d) const {
 // each position's index from there). False when an attribute type is not decoded, memory is not mapped, or the
 // indices are too sparse to upload their span.
 bool Kelvin::ff_gpu_prepare(std::size_t n, const std::vector<std::uint32_t>* gidx, bool contiguous,
-                            std::vector<std::uint32_t>* vid, std::array<NvFfAttr, 16>* attr, std::uint32_t* vertices) {
+                            std::vector<std::uint32_t>* vid, std::array<NvFfAttr, 16>* attr, std::uint32_t* vertices,
+                            std::uint32_t* base) {
     for (const Attr& a : attr_)
         if (a.count && attr_bytes(a.type, a.count) == 0) return false;
-    vid->clear();
+    if (vid) vid->clear();
+    *base = 0;
     if (!gidx) {
         unsigned vsize = 0;
         for (const Attr& a : attr_) vsize += a.count ? attr_bytes(a.type, a.count) : 0;
@@ -1787,7 +1789,8 @@ bool Kelvin::ff_gpu_prepare(std::size_t n, const std::vector<std::uint32_t>* gid
         o.type = static_cast<std::uint8_t>(a.type);
         o.count = static_cast<std::uint8_t>(a.count);
     }
-    if (!contiguous) {
+    *base = lo;
+    if (!contiguous && vid) {
         vid->resize(gidx->size());
         vtx::rebase(gidx->data(), gidx->size(), lo, vid->data());
     }
@@ -1892,11 +1895,16 @@ void Kelvin::draw_end() {
     NvFfDraw& ffd = ff_scratch_;
     NvVpDraw& vpd = vp_scratch_;
     std::vector<std::uint32_t>& vid = vid_scratch_;
+    // Renderers that write their own indices (index_gen) get the guest indices and the span base instead of a list.
+    const bool gen = r_->index_gen();
+    std::uint32_t gbase = 0;
     const bool raw_ok = src != kImmediate && trace_draws_ == 0 && !two_side_;
     const bool gpu_vp = raw_ok && exec_mode_ == 2 && r_->gpu_vp() &&
-                        ff_gpu_prepare(n, src == kArrays ? garr : nullptr, gcontig, &vid, &vpd.attr, &vpd.vertices);
+                        ff_gpu_prepare(n, src == kArrays ? garr : nullptr, gcontig, gen ? nullptr : &vid, &vpd.attr,
+                                       &vpd.vertices, &gbase);
     const bool gpu = raw_ok && exec_mode_ != 2 && r_->gpu_ff() &&
-                     ff_gpu_prepare(n, src == kArrays ? garr : nullptr, gcontig, &vid, &ffd.attr, &ffd.vertices);
+                     ff_gpu_prepare(n, src == kArrays ? garr : nullptr, gcontig, gen ? nullptr : &vid, &ffd.attr,
+                                    &ffd.vertices, &gbase);
     const bool on_gpu = gpu || gpu_vp;
     std::vector<NvVertex>& v = v_scratch_;   // reused across draws: no allocation per draw once warmed up
     if (gpu) {
@@ -1944,10 +1952,23 @@ void Kelvin::draw_end() {
     std::vector<std::uint32_t>& idx = idx_scratch_;
     if (flat_shade_) feature("flat shading (drawn smooth)");
     // Triangle list (src/gfx/vtx_index.hpp). GPU draws map each position to its vertex of the uploaded span here, in
-    // the same pass (vid empty = the identity); CPU draws index the transformed vertices directly.
-    idx.resize(vtx::tri_list_size(prim_, n));
-    idx.resize(vtx::tri_list(prim_, n, on_gpu && !vid.empty() ? vid.data() : nullptr, idx.data()));
-    if (idx.empty()) return;
+    // the same pass (vid empty = the identity); CPU draws index the transformed vertices directly. A renderer with
+    // index_gen builds the list itself into its index buffer from `ig` (the same list: guest index - span base).
+    NvIndexGen ig;
+    const bool use_gen = on_gpu && gen;
+    if (use_gen) {
+        ig.prim = prim_;
+        ig.n = n;
+        ig.count = vtx::tri_list_size(prim_, n);
+        ig.gidx = src == kArrays && !gcontig ? garr->data() : nullptr;
+        ig.base = gbase;
+        idx.clear();
+    } else {
+        idx.resize(vtx::tri_list_size(prim_, n));
+        idx.resize(vtx::tri_list(prim_, n, on_gpu && !vid.empty() ? vid.data() : nullptr, idx.data()));
+    }
+    const std::size_t icount = use_gen ? ig.count : idx.size();
+    if (icount == 0) return;
     if (two_side_ && !on_gpu) {
         // Two-sided colour (xemu psh.c: gl_FrontFacing ? vtxD : vtxB): back-facing triangles take the back colours. A
         // vertex shared with front-facing triangles is copied once with its back colours. Facing is the sign of the
@@ -1978,7 +1999,7 @@ void Kelvin::draw_end() {
         }
     }
     ++st_.draws;
-    st_.triangles += idx.size() / 3;
+    st_.triangles += icount / 3;
     const auto t2 = clk::now();
     // Draw state (combiner, texture and render-target stages) is the profiler's "state" phase, not "vertex".
     const NvDrawState ds = [&] {
@@ -2012,7 +2033,8 @@ void Kelvin::draw_end() {
     if (gpu_vp) {
         ++st_.draws_vp_gpu;
         st_.vp_gpu_vertices += n;
-        vpd.idx = &idx;
+        vpd.idx = use_gen ? nullptr : &idx;
+        vpd.gen = ig;
         if (clip_regions_.empty()) {
             r_->draw_vp(surface(), ds, vpd);
         } else {
@@ -2023,7 +2045,8 @@ void Kelvin::draw_end() {
     } else if (gpu) {
         ++st_.draws_ff_gpu;
         for (const NvFfAttr& a : ffd.attr) st_.ff_gpu_attr_bytes += a.count ? a.bytes : 0;
-        ffd.idx = &idx;
+        ffd.idx = use_gen ? nullptr : &idx;
+        ffd.gen = ig;
         if (clip_regions_.empty()) {
             r_->draw_ff(surface(), ds, ffd);
         } else {

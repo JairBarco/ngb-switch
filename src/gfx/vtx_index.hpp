@@ -109,21 +109,23 @@ inline std::size_t tri_list_ref(unsigned prim, std::size_t n, const std::uint32_
     return w;
 }
 
-// Same output as tri_list_ref, written straight into out (tri_list_size(prim, n) entries), one primitive shape per
-// loop with no per-corner branch. Returns the count written.
-inline std::size_t tri_list(unsigned prim, std::size_t n, const std::uint32_t* map, std::uint32_t* out) {
+// Same output as tri_list_ref with each mapped position rebased on the way (map[k] - base; base 0 = map itself),
+// written straight into out (tri_list_size(prim, n) entries), one primitive shape per loop with no per-corner branch.
+// The rebase is fused so guest indices go from the element array to the index ring in one pass (no rebased copy).
+// out may be write-combined memory: it is only written, in order. Returns the count written.
+inline std::size_t tri_list(unsigned prim, std::size_t n, const std::uint32_t* map, std::uint32_t base, std::uint32_t* out) {
     const std::size_t total = tri_list_size(prim, n);
     if (total == 0) return 0;
     std::uint32_t* o = out;
     if (prim == kTriangles) {
         if (map) {
-            for (std::size_t i = 0; i < total; ++i) o[i] = map[i];
+            rebase(map, total, base, o);
         } else {
             for (std::size_t i = 0; i < total; ++i) o[i] = static_cast<std::uint32_t>(i);
         }
         return total;
     }
-    auto at = [map](std::size_t k) { return map ? map[k] : static_cast<std::uint32_t>(k); };
+    auto at = [map, base](std::size_t k) { return map ? map[k] - base : static_cast<std::uint32_t>(k); };
     switch (prim) {
     case kTriStrip:
         for (std::size_t i = 0; i + 2 < n; ++i, o += 3) {
@@ -160,6 +162,10 @@ inline std::size_t tri_list(unsigned prim, std::size_t n, const std::uint32_t* m
     default: break;
     }
     return static_cast<std::size_t>(o - out);
+}
+
+inline std::size_t tri_list(unsigned prim, std::size_t n, const std::uint32_t* map, std::uint32_t* out) {
+    return tri_list(prim, n, map, 0, out);
 }
 
 }  // namespace ngb::gfx::vtx

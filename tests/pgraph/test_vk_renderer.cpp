@@ -124,6 +124,27 @@ int main() {
         }
     }
     vk.set_gpu_vp(ngb::pgraph::VkNvRenderer::kDefaultGpuVp);
+    // rc8: the renderer's own index writes (NvIndexGen into the ring, plain draws for sequential lists) against
+    // Kelvin's built list copied in: every stream, both GPU vertex paths, pixel for pixel.
+    for (int vp_on = 0; vp_on < 2; ++vp_on) {
+        vk.set_gpu_vp(vp_on != 0);
+        for (ngbt_nv::Stream& s : ngbt_nv::all_scenes()) {
+            Image built, gen;
+            ngb::gfx::KelvinStats kb, kgn;
+            vk.set_index_gen(false);
+            bool ok = ngbt_nv::run(s, vk, &built, &kb);
+            vk.set_index_gen(true);
+            ok = ok && ngbt_nv::run(s, vk, &gen, &kgn);
+            const CompareResult c = ok ? compare_images(gen, built, nullptr, 0) : CompareResult{};
+            ok = ok && !c.size_mismatch && c.over_tolerance == 0 && c.max_delta == 0 && kb.triangles == kgn.triangles;
+            if (!ok) {
+                std::printf("  index-gen %s %s: FAIL (max delta %d over %zu)\n", vp_on ? "vp" : "ff", s.name.c_str(),
+                            c.max_delta, c.over_tolerance);
+                ++failed;
+            }
+        }
+    }
+    vk.set_gpu_vp(ngb::pgraph::VkNvRenderer::kDefaultGpuVp);
     // ADR 0028 option 4: the specialised combiner pipelines against the uber combiner and the CPU reference. The
     // combiner grid (48 random configurations) and every stream, with specialised pipelines built on first use (Sync)
     // and with the uber combiner only (Off).

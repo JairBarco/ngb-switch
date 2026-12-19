@@ -163,9 +163,11 @@ private:
     void count_draw_kind(const std::vector<NvVertex>& v, const CombinerConfig& cfg);
     // GPU fixed-function and vertex-program paths (ADR 0028): fills the attribute streams `attr` and the vertex count
     // for the draw's vertices (`vid` receives each position's vertex, empty for an inline array or when `contiguous` says
-    // the indices are consecutive). False (the CPU path draws instead) when an attribute cannot be read in place.
+    // the indices are consecutive; with `vid` null nothing is rebased and `base` receives the span's first guest index).
+    // False (the CPU path draws instead) when an attribute cannot be read in place.
     bool ff_gpu_prepare(std::size_t n, const std::vector<std::uint32_t>* gidx, bool contiguous,
-                        std::vector<std::uint32_t>* vid, std::array<NvFfAttr, 16>* attr, std::uint32_t* vertices);
+                        std::vector<std::uint32_t>* vid, std::array<NvFfAttr, 16>* attr, std::uint32_t* vertices,
+                        std::uint32_t* base);
     void ff_gpu_state(NvFfDraw* d) const;
     void vp_gpu_state(NvVpDraw* d);
     bool fetch_array_vertex(std::uint32_t index, std::array<Vec4f, kVpInputs>* in);
