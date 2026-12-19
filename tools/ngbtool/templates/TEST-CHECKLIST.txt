@@ -17,6 +17,8 @@ What's new in rc7 (since rc6)
   - The first launch shows "First-time setup complete - restarting...".
   - Overclock reworked: CPU and GPU profiles Mild / Boosted / High. Still OFF by default; opt in from the menu.
   - Smoother async hand-off between the two cores.
+  - Steadier frame pacing in heavy scenes: the game-speed control no longer keeps switching between 30 and 60 fps
+    when the graphics are the limit. To compare with rc6 behaviour: NGB_GAME_SPEED_BACKOFF=0 in ngb-env.txt.
   - The profiler is on in this test build.
   - (more items)
 
@@ -103,6 +105,10 @@ ngb-switch from the homebrew menu), at stock clocks, with the console charged or
                    with the single line  NGB_PGRAPH_SHADOWS=lit  in /switch/ngb-switch/ngb-env.txt (delete it afterwards). Do the
                    shadows look right (shaped like the character) or wrong (blobs, flicker, wrong place)? Say which run is smoother.
                    Send the UNSUPPORTED line from each diag-NNN.txt (with the key it shows shadow_lit*N).
+[ ] 18. Game-speed backoff A/B (NGB_GAME_SPEED_BACKOFF=0): same save, same busy place (a fight with effects), 5 minutes with no
+                   ngb-env.txt (rc7 default), then 5 minutes with the single line  NGB_GAME_SPEED_BACKOFF=0  (rc6 behaviour;
+                   delete it afterwards). Which run has fewer moments where the motion speeds up and slows down (switching
+                   between 30 and 60)? Send the GAME_SPEED and GAME_SPEED_BACKOFF lines and FRAMES from each diag-NNN.txt.
 
 v0.9.0-rc7 note (+ is Start and never quits, hold + and - for 3 s to leave): this build writes /switch/ngb-switch/logs/diag-NNN.txt (frame-time histograms, memory peaks, crash
 reason, and the PROF/HOT/WORST, PUSHER, PACING, RENDER_PHASES, TEXTURES, AUDIO and GAME_SPEED lines). Please run each numbered test in one session without restarting where you can, so the file covers the whole
@@ -158,6 +164,9 @@ the right-hand column ("t=" of the block shows when). A key that is not recognis
   NGB_APU_SCALAR=1          Sound mixed with plain code instead of the ARM     AUDIO (clipped, underruns_per_s), and
                             vector code. Same sound expected; a difference     AUDIO_STATS mix_us_per_block in boot-ui.log
                             means a bug in the vector path.                    (higher with this key is normal).
+  NGB_GAME_SPEED_BACKOFF=0  rc6 game-speed control: when the frame rate dips   GAME_SPEED (mean_fps), GAME_SPEED_BACKOFF
+                            it retries 60 fps every ~1.5 s instead of backing  (on=0, backoffs=), FRAMES, PACING_STATS.
+                            off (rc7 default). 30/60 switching, judder?
 
 For each run say: PASS or FAIL against what the key tests, which run sounded or looked better, and any hang. What the diag
 lines mean:

@@ -138,6 +138,14 @@ int64_t guest_ms();
 // ADR 0040: the game-speed controller's counters (racy reads; zeros when off or before the boot). frames: guest flips
 // it saw; ticks: logic ticks those frames ran; ticks_now: ticks per frame in effect.
 void game_speed_counters(uint64_t* frames, uint64_t* ticks, uint32_t* ticks_now);
+// Step-down backoff state (GameSpeedConfig::down_backoff), any thread, racy totals. on = false: off or no controller.
+struct GameSpeedBackoff {
+    bool on = false;
+    uint64_t backoffs = 0;            // failed steps down that doubled the threshold
+    uint32_t down_need = 0;           // threshold in effect (frames)
+    uint64_t frames_at_need[4] = {};  // controlled frames at 45, 90, 180, >= 360
+};
+GameSpeedBackoff game_speed_backoff();
 // ADR 0040: change the controller's mode while the game runs (the frame-rate option); applied at the next vblank. Only
 // when the boot started it (BootOptions::game_speed.mode not Off). Any thread.
 void set_game_speed_mode(ngb::rt::GameSpeedMode m);

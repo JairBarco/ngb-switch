@@ -55,6 +55,7 @@ extern "C" volatile uint64_t g_icall_count;  // rt_runtime.cpp: indirect calls m
 
 // ADR 0041: why the watchdog switched the pusher back to sync (a string literal), nullptr while it has not.
 static std::atomic<const char*> g_pusher_fallback_reason{nullptr};
+static std::atomic<bool> g_gs_backoff_on{false};   // GameSpeedConfig::down_backoff of the running controller
 
 namespace ngb::boot {
 
@@ -110,6 +111,8 @@ struct Runtime {
     int64_t gs_last_log = 0;
     std::atomic<uint64_t> gs_frames{0}, gs_ticks{0};
     std::atomic<uint32_t> gs_ticks_now{1};
+    std::atomic<uint64_t> gs_backoffs{0}, gs_at_need[4] = {};
+    std::atomic<uint32_t> gs_down_need{0};
     std::atomic<int> gs_mode_req{-1};           // set_game_speed_mode(), applied at the next vblank
 };
 
@@ -429,11 +432,13 @@ int run(const BootOptions& opt, BootReport& rep) {
             ngb_rt_data_va("game_ticks_this_frame", &gc.ran_addr);
             ngb_rt_data_va("game_present_request", &gc.present_addr);
         }
-        if (const char* e = std::getenv("NGB_GAME_SPEED_BACKOFF")) gc.down_backoff = e[0] == '1';  // opt-in (rc7)
+        // Step-down backoff: on by default (rc7); NGB_GAME_SPEED_BACKOFF=0 is the A/B back to the rc6 controller.
+        if (const char* e = std::getenv("NGB_GAME_SPEED_BACKOFF")) gc.down_backoff = e[0] != '0';
+        g_gs_backoff_on.store(gc.down_backoff, std::memory_order_relaxed);
         if (gc.addresses_known()) {
             rt->game_speed.reset(new rt::GameSpeed(gc));
-            rt->log(gc.down_backoff ? "[boot] game speed (ADR 0040): controller on, step-down backoff on (NGB_GAME_SPEED_BACKOFF=1)"
-                                    : "[boot] game speed (ADR 0040): controller on");
+            rt->log(gc.down_backoff ? "[boot] game speed (ADR 0040): controller on, step-down backoff on"
+                                    : "[boot] game speed (ADR 0040): controller on, step-down backoff off (NGB_GAME_SPEED_BACKOFF=0)");
         } else {
             rt->log("[boot] game speed (ADR 0040): off, the annotation set does not name the title's tick variables");
         }
@@ -733,6 +738,9 @@ int run(const BootOptions& opt, BootReport& rep) {
             g->gs_frames.store(gst.frames, std::memory_order_relaxed);
             g->gs_ticks.store(gst.ticks, std::memory_order_relaxed);
             g->gs_ticks_now.store(gst.ticks_now, std::memory_order_relaxed);
+            g->gs_backoffs.store(gst.backoffs, std::memory_order_relaxed);
+            g->gs_down_need.store(gst.down_need, std::memory_order_relaxed);
+            for (int i = 0; i < 4; ++i) g->gs_at_need[i].store(gst.frames_at_need[i], std::memory_order_relaxed);
             if (wall - g->gs_last_log >= 10'000'000'000ll) {
                 // One line per 10 s of wall time (boot.log / harness log): guest seconds, frames, ticks, ticks per frame.
                 g->gs_last_log = wall;
@@ -1029,6 +1037,16 @@ int64_t guest_ms() { return g && g->sched ? g->sched->now_ns() / 1000000 : 0; }
 
 void set_game_speed_mode(rt::GameSpeedMode m) {
     if (g) g->gs_mode_req.store(static_cast<int>(m), std::memory_order_release);
+}
+
+GameSpeedBackoff game_speed_backoff() {
+    GameSpeedBackoff b;
+    b.on = g && g->game_speed && g_gs_backoff_on.load(std::memory_order_relaxed);
+    if (!b.on) return b;
+    b.backoffs = g->gs_backoffs.load(std::memory_order_relaxed);
+    b.down_need = g->gs_down_need.load(std::memory_order_relaxed);
+    for (int i = 0; i < 4; ++i) b.frames_at_need[i] = g->gs_at_need[i].load(std::memory_order_relaxed);
+    return b;
 }
 
 void game_speed_counters(uint64_t* frames, uint64_t* ticks, uint32_t* ticks_now) {

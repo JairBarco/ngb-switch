@@ -42,14 +42,15 @@ struct GameSpeedConfig {
     int64_t period_ns = 16'666'667;
     int up_frames = 2;                  // consecutive frames over 1.15 periods before interval two (two ticks or more)
     int down_frames = 45;               // consecutive frames under 0.85 of a period before back to interval one
-    // Opt-in (NGB_GAME_SPEED_BACKOFF=1, off by default: it changes the pacing): back off the step down to interval one
+    // On by default since rc7 (supervisor: stability over reaching 60 quickly; NGB_GAME_SPEED_BACKOFF=0 is the A/B back,
+    // the rc6 behaviour): back off the step down to interval one
     // when it does not hold. A GPU-bound scene whose GPU work hides behind interval two (the guest runs ahead, frames
     // measure under 0.85 of a period) drops to interval one, where the GPU cost shows (frames over 1.15 periods), and is
     // back at interval two two frames later: on the host `--load gpu:19:23` model that was a burst of about ten
     // 1-vsync frames every 55, a cadence switch every 1.8 s. With the backoff a return to interval two within
     // backoff_window frames of leaving it doubles the frames needed for the next step down (up to backoff_max_frames, 12 s at 30: the longest a scene that really got light waits to return to 60);
     // backoff_reset_frames at interval one restore down_frames.
-    bool down_backoff = false;
+    bool down_backoff = true;
     int backoff_window = 120, backoff_max_frames = 360, backoff_reset_frames = 600;
 };
 
@@ -65,6 +66,7 @@ struct GameSpeedStats {
     uint64_t frames_by_ticks[5] = {};  // frames that ran 1, 2, 3, 4, >4 ticks
     uint64_t backoffs = 0;      // step-down backoffs (down_backoff only)
     uint32_t down_need = 0;     // step-down threshold in effect (down_backoff only)
+    uint64_t frames_at_need[4] = {};  // controlled frames with the threshold at 45, 90, 180, >= 360 (down_backoff only)
 };
 
 class GameSpeed {
@@ -230,6 +232,8 @@ private:
             since_down_ = -1;
         }
         s_.down_need = static_cast<uint32_t>(down_need_);
+        const int lvl = down_need_ >= 8 * c_.down_frames ? 3 : down_need_ >= 4 * c_.down_frames ? 2 : down_need_ >= 2 * c_.down_frames ? 1 : 0;
+        ++s_.frames_at_need[lvl];
     }
 
     GameSpeedConfig c_;

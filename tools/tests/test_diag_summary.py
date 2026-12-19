@@ -171,6 +171,14 @@ class DiagSummary(unittest.TestCase):
         merged = ds.merge_hot([(0x2000, 5), (0x1040, 3)], syms, 64)
         self.assertEqual(merged, [("stub_a2 | stub_b | stub_c", 5), ("big", 3)])
 
+    def test_game_speed_backoff_line(self):
+        txt = GOOD.replace("EXIT rc=0", "GAME_SPEED_BACKOFF on=1 backoffs=4 down_need=360 frames_at=45:100,90:50,180:50,360:800\nEXIT rc=0")
+        out = ds.render(ds.parse("x", txt))
+        self.assertIn("game speed backoff: on | retries (backoffs) 4 | step-down threshold now 360 frames", out)
+        self.assertIn("360 80%", out)
+        off = ds.render(ds.parse("x", GOOD.replace("EXIT rc=0", "GAME_SPEED_BACKOFF on=0 backoffs=0 down_need=0 frames_at=45:0,90:0,180:0,360:0\nEXIT rc=0")))
+        self.assertIn("game speed backoff: off (NGB_GAME_SPEED_BACKOFF=0)", off)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -68,6 +68,9 @@ void ngb_boot_set_game_speed(int mode);
 // Counters of the controller: guest frames it saw, logic ticks they ran, ticks per frame now (zeros before the boot).
 // Game speed over a span = delta ticks / (60 * delta wall seconds).
 void ngb_boot_game_speed(unsigned long long* frames, unsigned long long* ticks, unsigned* ticks_now);
+// Game-speed step-down backoff (rc7 default): one diag line, "GAME_SPEED_BACKOFF on=.. backoffs=.. down_need=..
+// frames_at=45:..,90:..,180:..,360:..". Writes at most n bytes; returns the length.
+int ngb_boot_game_speed_backoff_line(char* buf, unsigned long n);
 
 // NV2A pusher thread placement (ADR 0033), before ngb_boot_runtime_init: on_start runs first on the pusher thread (the game
 // NRO pins it to the render core at priority 0x2C). The pusher itself stays off unless NGB_PUSHER=async; sync is the default.

@@ -72,6 +72,7 @@ class Run:
         self.hitch_lines = []   # per-hitch attribution lines (first 30 of the run)
         self.guest_fps = None   # last GUEST_FPS line (diag log)
         self.game_speed = None  # last GAME_SPEED line (diag log, ADR 0040: logic ticks per second, 60 = real time)
+        self.gs_backoff = None  # last GAME_SPEED_BACKOFF line (rc7: the controller's step-down backoff)
         self.waits_line = None  # last WAITS line (diag log)
         self.phases = []        # RENDER_PHASES lines with flips (per-block per-flip render-thread times, ADR 0041)
         self.pusher_line = None  # last PUSHER line (ADR 0041)
@@ -172,6 +173,8 @@ def parse(name, text):
             r.guest_fps = rest
         elif word == "GAME_SPEED":
             r.game_speed = rest
+        elif word == "GAME_SPEED_BACKOFF":
+            r.gs_backoff = rest
         elif word == "WAITS":
             r.waits_line = rest
         elif word == "RENDER_PHASES":
@@ -519,6 +522,17 @@ def render(r, syms=None, top=8):
         gd = kv(r.game_speed)
         p("game speed (10 s windows, ticks/s, 60 = real time): mean %.0f%% | %s" % (
             num(gd.get("mean_fps")) / 0.6, r.game_speed[:170]))
+    if r.gs_backoff:
+        bd = kv(r.gs_backoff)
+        at = {}
+        for item in (bd.get("frames_at") or "").split(","):
+            if ":" in item:
+                k, v = item.split(":", 1)
+                at[k] = num(v)
+        tot = sum(at.values())
+        share = ", ".join("%s %.0f%%" % (k, 100.0 * v / tot) for k, v in at.items()) if tot else "no frames"
+        p("game speed backoff: %s | retries (backoffs) %s | step-down threshold now %s frames | time at each cap: %s" % (
+            "on" if bd.get("on") == "1" else "off (NGB_GAME_SPEED_BACKOFF=0)", bd.get("backoffs", "?"), bd.get("down_need", "?"), share))
     if r.guest_stats:
         rates = [num(d.get("guest_fps")) for d in r.guest_stats]
         speeds = [num(d.get("speed_pct")) for d in r.guest_stats if "speed_pct" in d]
