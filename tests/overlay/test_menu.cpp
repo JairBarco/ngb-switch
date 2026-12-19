@@ -27,7 +27,7 @@ TEST(page_layout_and_defaults) {
     CHECK(find_item(g, Field::Aniso)->value == "4x");
     CHECK(find_item(g, Field::Shadows)->value == "Medium");
     CHECK(find_item(g, Field::ResScale)->value == "2.00x (960p)");
-    CHECK(m.items(Page::Performance).size() == 9);
+    CHECK(m.items(Page::Performance).size() == 10);
     CHECK(m.items(Page::Input).size() == 9);
     CHECK(m.items(Page::General).size() == 6);
     CHECK(m.items(Page::Save).size() == 5);

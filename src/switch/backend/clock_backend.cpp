@@ -39,6 +39,8 @@ LibnxClockBackend::LibnxClockBackend() {
         rc_init_ = pcvInitialize();
         ok_ = R_SUCCEEDED(rc_init_);
     }
+    psm_ok_ = R_SUCCEEDED(psmInitialize());
+    tc_ok_ = R_SUCCEEDED(tcInitialize());
     rc_apm_ = apmInitialize();
     apm_ok_ = R_SUCCEEDED(rc_apm_);
     init_report_ = std::string("OC_INIT ") + fw + " api=" + (use_clkrst_ ? "clkrst" : "pcv") + " init_rc=" + rc_str(rc_init_) +
@@ -48,6 +50,8 @@ LibnxClockBackend::LibnxClockBackend() {
 
 LibnxClockBackend::~LibnxClockBackend() {
     if (apm_ok_) apmExit();
+    if (tc_ok_) tcExit();
+    if (psm_ok_) psmExit();
     if (use_clkrst_) {
         if (emc_open_) clkrstCloseSession(&emc_);
         if (cpu_open_) clkrstCloseSession(&cpu_);
@@ -75,6 +79,31 @@ bool LibnxClockBackend::get_emc_hz(uint32_t* hz) {
     if (R_FAILED(emc_rate(&v)) || !hz) return false;
     *hz = v;
     return true;
+}
+
+bool LibnxClockBackend::read_sensors(platform::ClockSensors* s) {
+    if (!s) return false;
+    bool any = false;
+    if (psm_ok_) {
+        u32 pct = 0;
+        if (R_SUCCEEDED(psmGetBatteryChargePercentage(&pct))) { s->battery_pct = static_cast<int>(pct); any = true; }
+        PsmChargerType ch = PsmChargerType_Unconnected;
+        if (R_SUCCEEDED(psmGetChargerType(&ch))) s->charging = ch != PsmChargerType_Unconnected;
+    }
+    if (tc_ok_) {
+        s32 mc = 0;
+        if (R_SUCCEEDED(tcGetSkinTemperatureMilliC(&mc))) { s->skin_mc = static_cast<int>(mc); any = true; }
+    }
+    if (apm_ok_) {
+        ApmPerformanceMode mode = ApmPerformanceMode_Invalid;
+        u32 conf = 0;
+        if (R_SUCCEEDED(apmGetPerformanceMode(&mode))) {
+            s->apm_mode = static_cast<int>(mode);
+            if (R_SUCCEEDED(apmGetPerformanceConfiguration(mode, &conf))) s->apm_conf = static_cast<int>(conf);
+            any = true;
+        }
+    }
+    return any;
 }
 
 void LibnxClockBackend::set_log(LogFn f) {

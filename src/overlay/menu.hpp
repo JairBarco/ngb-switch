@@ -50,7 +50,7 @@ enum class Field : int {
     // per profile
     ResPreset, ResScale, Aniso, Shadows, Bloom, PostProcessing, Widescreen, FpsMode, VSync, Msaa, LowerDetail,
     // view-only / actions / info
-    EditProfile, Quality, QualityNote, OcWarn1, OcWarn2, OcNote, Diagram0, Diagram1, Diagram2, ActResetCustom, ActSave, ActApply, ActDiscard, ActResetPage, ActResetAll, ActOverwrite, ActExit, Info,
+    EditProfile, Quality, QualityNote, OcWarn1, OcWarn2, OcDesc, OcNote, Diagram0, Diagram1, Diagram2, ActResetCustom, ActSave, ActApply, ActDiscard, ActResetPage, ActResetAll, ActOverwrite, ActExit, Info,
     Count
 };
 

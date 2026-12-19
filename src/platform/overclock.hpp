@@ -26,6 +26,17 @@ public:
     virtual const char* name() const = 0;
     // Text for the last failed call (libnx result code), empty when none or unknown. Shown as "failed rc=..." in the overlay.
     virtual std::string last_error() const { return std::string(); }
+    // Optional sensors for the guards and the revert diagnosis (psm battery, tc/ts skin temperature, apm mode and configuration).
+    // Returns false when this backend cannot read any of them; individual fields are -1 when unknown.
+    virtual bool read_sensors(struct ClockSensors*) { return false; }
+};
+
+struct ClockSensors {
+    int skin_mc = -1;        // skin temperature in milli-degrees C
+    int battery_pct = -1;    // 0-100
+    bool charging = false;   // a charger is connected
+    int apm_mode = -1;       // apm performance mode (0 handheld, 1 docked), for diagnosing a revert
+    int apm_conf = -1;       // apm performance configuration id
 };
 
 // In-memory clocks for host tests: starts at a configurable "stock", records every set call, can be told to fail.
@@ -34,6 +45,8 @@ public:
     uint32_t cpu_hz = 1020000000u;
     uint32_t gpu_hz = 768000000u;
     bool fail_get = false;
+    ClockSensors sensors;     // returned by read_sensors() when has_sensors
+    bool has_sensors = false;
     std::string error_text;   // returned by last_error() after a refused set call (tests)
     bool fail_set_cpu = false, fail_set_gpu = false;
     struct Call { ClockDomain d; uint32_t hz; };
@@ -52,6 +65,7 @@ public:
     }
     const char* name() const override { return "fake"; }
     std::string last_error() const override { return error_text; }
+    bool read_sensors(ClockSensors* s) override { if (!has_sensors) return false; *s = sensors; return true; }
     // What the OS does behind the app's back (apm performance mode change, resume): moves the clocks without a call from us.
     void os_sets(uint32_t cpu, uint32_t gpu) { cpu_hz = cpu; gpu_hz = gpu; }
 };
@@ -68,17 +82,31 @@ struct OverclockEntry {
     ClockTarget handheld;    // always at or below docked
 };
 
-constexpr int kOverclockProfiles = 3;
+constexpr int kOverclockProfiles = 4;
 extern const OverclockEntry kOverclockTable[kOverclockProfiles];
 
 // Hard ceilings the controller enforces whatever the table says (a table typo must not exceed them). They sit inside the
 // documented Switch ranges: CPU steps up to 1785 MHz (official boost mode) and GPU steps up to 921.6 MHz
 // (https://switchbrew.org/wiki/PCV, unverified here; the values are not read from the console). Handheld GPU stops at the
 // official docked maximum, 768 MHz. EMC (memory) is never set.
-constexpr ClockTarget kSafeMaxDocked = {1785000000u, 921600000u};
-constexpr ClockTarget kSafeMaxHandheld = {1785000000u, 768000000u};
-constexpr uint32_t kDocumentedCpuMaxHz = 1785000000u;
-constexpr uint32_t kDocumentedGpuMaxHz = 921600000u;
+constexpr ClockTarget kSafeMaxDocked = {2295000000u, 921600000u};
+constexpr ClockTarget kSafeMaxHandheld = {2091000000u, 844800000u};
+constexpr uint32_t kDocumentedCpuMaxHz = 2295000000u;   // hard max of any profile (official boost is 1785; above it is overclocking)
+constexpr uint32_t kDocumentedGpuMaxHz = 921600000u;    // the GPU's top documented step
+constexpr uint32_t kOfficialCpuBoostHz = 1785000000u;
+
+// Guards (OC-3). Skin temperature at or above kTempBackOffMc, or handheld on battery under kBatteryMinPct, puts the stock clocks back
+// and refuses a new selection until the condition clears. Thresholds are conservative guesses, console-owed.
+constexpr int kTempBackOffMc = 48000;
+constexpr int kBatteryMinPct = 20;
+// Verify cadence: fast right after a set or a revert, then doubling up to kVerifyMaxMs; with kPersistentReverts reverts inside
+// kPersistentWindowMs the OS is clearly fighting and the cadence stays at kVerifyStuckMs (no hammering).
+constexpr uint32_t kVerifyFastMs = 1000, kVerifyMaxMs = 5000, kVerifyStuckMs = 10000;
+constexpr uint32_t kPersistentWindowMs = 60000;
+constexpr int kPersistentReverts = 8;
+
+// One line for the menu: what a profile does ("Mild: CPU 1963 / GPU 691 MHz"); technical text, not localised.
+std::string overclock_description(OverclockProfile p, bool docked);
 
 const OverclockEntry& overclock_entry(OverclockProfile p);
 // The table entry for a mode, clamped to the safe ceilings of that mode. Off gives {0, 0} (leave the clocks alone).
@@ -92,6 +120,8 @@ struct OverclockStatus {
     uint32_t stock_cpu = 0, stock_gpu = 0;     // the system's own rates when the profile was selected (or last moved by the OS)
     uint32_t reasserts = 0;                    // times verify() found the OS had moved a clock and put the target back
     std::string error;                         // last failure ("rc=..."), empty when none
+    std::string note;                          // why a guard put stock back ("temperature 49 C"), empty when none
+    bool os_fights = false;                    // many reverts in the last minute: the OS keeps undoing the clocks
     bool holds() const { return eff_cpu >= target_cpu && eff_gpu >= target_gpu && eff_cpu != 0; }
 };
 // One line for the Info page: "overclock active: CPU 1428 MHz, GPU 614 MHz", "... requested ..., system holds ..." or
@@ -120,6 +150,12 @@ public:
     // one (apm performance mode change, resume, dock), its new value is the new stock and the profile's target is applied again
     // (never below what the system holds). Returns true when it had to re-assert. Does nothing with the profile Off.
     bool verify(OpMode mode);
+    // Time and cadence: the caller adds the elapsed time every frame and runs verify() when `verify_due()`.
+    void advance(uint32_t dt_ms) { now_ms_ += dt_ms; since_verify_ms_ += dt_ms; }
+    bool verify_due() const { return active_ != OverclockProfile::Off && since_verify_ms_ >= interval_ms_; }
+    uint32_t verify_interval_ms() const { return interval_ms_; }
+    // Log lines produced since the last call (OC_REVERT ...), for the diag log.
+    std::vector<std::string> drain_events() { std::vector<std::string> e; e.swap(events_); return e; }
     OverclockStatus status() const;
     void on_suspend() { restore(); }   // HOME menu or sleep: back to stock; the user selects the profile again
     void on_exit() { restore(); }
@@ -139,7 +175,16 @@ private:
     bool changed_cpu_ = false, changed_gpu_ = false;
     ClockTarget target_{0, 0};
     uint32_t eff_cpu_ = 0, eff_gpu_ = 0, reasserts_ = 0;
-    std::string error_;
+    std::string error_, note_;
+    uint32_t now_ms_ = 0, since_verify_ms_ = 0, last_set_ms_ = 0, interval_ms_ = kVerifyFastMs;
+    uint32_t reverts_ = 0;
+    std::vector<uint32_t> revert_at_;     // times of recent reverts (ms), pruned to the persistent window
+    ClockSensors set_sensors_;            // sensors when the profile was applied, to tell why a revert happened
+    bool have_set_sensors_ = false;
+    std::vector<std::string> events_;
+    bool os_fights() const;
+    std::string guard(OpMode mode, ClockSensors* out);   // non-empty = a guard says no
+    void note_revert(const char* dom, uint32_t expected, uint32_t found, const ClockSensors& now, bool have_now);
     void read_back();
 };
 
