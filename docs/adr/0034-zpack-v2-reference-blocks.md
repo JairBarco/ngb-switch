@@ -447,3 +447,21 @@ opened by the guest) is not met. The data path is shown equal by the `R` lines, 
 read above, but the gate as written needs one of two things: a harness that is deterministic during movie playback,
 or a decision to amend the movie part of G3 (for example, equal `R` lines plus frame and audio differences no larger
 than a v1 against v1 control, with the full C++ read for coverage).
+
+### G3 re-run with `--deterministic-capture` (2026-12-18)
+Package builds: v1 5.29 GB, v2 4.70 GB (-11.2 %), 168 of 248 containers hold reference or duplicate blocks. v2
+`--verify --deep --dry-run --smoke` (120 s): 0 problems, smoke PASS. Harness at `main` (PR #156 included), console
+memory layout, `--pusher sync --deterministic-capture`, `NGB_IO_ASYNC=0 NGB_IO_PREFETCH=0`, `NGB_ICALL_STRICT=1`,
+`--frames 6`, WAV. Note the harness relaunches itself: the WAV is `<name>.r1.wav`, and the plain name is a header only.
+- **New Game opening cinematic** (`gameplay.txt`, 130 s): 1 297 of 1 297 frames and the WAV equal v1 vs v2; the `R`
+  lines of the I/O traces equal (815 reads); demand_decodes 1 507 vs 1 507, errors 0. 7 reference containers read.
+- **Intro movie and attract sequence** (`none.txt`, 180 s): WAV equal, `R` lines equal (763 reads), 23 of the 168
+  reference containers read (v1 and v2 read the same 30 files). Frames: the first pair (cold pipeline cache) differed
+  in 27 of 1 797, from early boot and around the attract movie. A second pair on a warm cache (v2 then v1) differed
+  only in frame 10404; a third v1 differed from the second v1 in 10398 and 10404. So v1 against v1 differs in the
+  same last frames as v1 against v2 (the zpack version does not change which frames differ), but the frame rule
+  "every frame equal" is **not met literally** in this run.
+- **Result.** G3 is not passed as written; step 8 is not done and v1 stays the default. The remaining frame
+  nondeterminism (a cold cache at the start and two frames around guest 173 s, assuming 60 Hz presents) is in the
+  harness, not in zpack. Closing it, or amending the rule to "no difference larger than a v1 control", needs a
+  decision from the main session (it changes the default).
