@@ -79,6 +79,35 @@ TEST(hash64_wide_sees_every_single_byte_change) {
     CHECK(hash64_wide(a.data(), a.size()) != hash64_wide(b.data(), b.size()));
 }
 
+// rc8: the render-target check's sampled hash. Every byte inside a sample (first 32 bytes of each KiB, the short
+// last one included) changes it; bytes between samples never do; the length is part of the value; deterministic.
+TEST(hash64_sparse_sees_every_sampled_byte_and_only_those) {
+    ngb::gfx::Rng rng(0x35);
+    const std::size_t lens[] = {0, 1, 31, 32, 33, 1023, 1024, 1025, 1050, 4095, 4096, 4097, 5000, 9216, 13000};
+    for (std::size_t n : lens) {
+        std::vector<std::uint8_t> v(n);
+        for (auto& b : v) b = static_cast<std::uint8_t>(rng.next());
+        const std::uint64_t h0 = hash64_sparse(v.data(), n);
+        CHECK(hash64_sparse(v.data(), n) == h0);
+        for (std::size_t i = 0; i < n; ++i) {
+            const std::uint8_t keep = v[i];
+            v[i] = static_cast<std::uint8_t>(keep ^ (1u << (i & 7)));
+            const bool sampled = i % 1024 < 32;
+            CHECK((hash64_sparse(v.data(), n) != h0) == sampled);
+            v[i] = keep;
+        }
+    }
+    std::vector<std::uint8_t> z(8192, 0);
+    CHECK(hash64_sparse(z.data(), 8192) != hash64_sparse(z.data(), 8191));
+    CHECK(hash64_sparse(z.data(), 20) != hash64_sparse(z.data(), 21));   // zero padding does not hide the length
+    // Two sampled chunks swapped is a different surface.
+    std::vector<std::uint8_t> a(4096), b;
+    for (std::size_t i = 0; i < a.size(); ++i) a[i] = static_cast<std::uint8_t>(i * 7 + (i >> 4));
+    b = a;
+    std::swap_ranges(b.begin(), b.begin() + 32, b.begin() + 1024);
+    CHECK(hash64_sparse(a.data(), a.size()) != hash64_sparse(b.data(), b.size()));
+}
+
 // PERF-17: a second key over the same guest bytes in one frame is not hashed again (counted), a texture is hashed
 // once per frame however often it is drawn, and a write between frames is still seen (the active test above).
 TEST(rehash_hashes_a_texture_once_per_frame) {

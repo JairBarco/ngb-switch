@@ -48,6 +48,12 @@ std::uint64_t mix64(std::uint64_t x);
 // Values differ between the two paths and between hosts: use it as an in-process identity only, never persist it.
 // Not cryptographic.
 std::uint64_t hash64_wide(const void* data, std::size_t len, std::uint64_t seed = 0);
+// Sampled content hash: the first 32 bytes of every KiB of [data, data + len) (fewer at the end), mixed with len. For
+// the render-target check (Kelvin): a CPU upload into a surface changes far more than the sampled bytes. Each sampled
+// chunk feeds one of eight independent lanes (AES rounds where hash64_wide has them, multiply-rotate lanes elsewhere),
+// so the cost is the memory reads, not a dependent chain of one finaliser per KiB. Any change to one sampled chunk
+// changes the value; bytes outside the samples never do. In-process identity only, never persist it.
+std::uint64_t hash64_sparse(const void* data, std::size_t len);
 
 // 128-bit persistent key (first 16 bytes of SHA-256). Used for on-disk cache records.
 struct Key128 {

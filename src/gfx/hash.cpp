@@ -186,6 +186,63 @@ std::uint64_t hash64_wide(const void* data, std::size_t len, std::uint64_t seed)
 std::uint64_t hash64_wide(const void* data, std::size_t len, std::uint64_t seed) { return hash64_fast(data, len, seed); }
 #endif
 
+namespace {
+constexpr std::size_t kSparseStride = 1024, kSparseChunk = 32;
+// The sampled chunk at offset o, zero-padded to 32 bytes when the buffer ends inside it.
+inline const std::uint8_t* sparse_chunk(const std::uint8_t* p, std::size_t len, std::size_t o, std::uint8_t* tail) {
+    if (len - o >= kSparseChunk) return p + o;
+    std::memset(tail, 0, kSparseChunk);
+    std::memcpy(tail, p + o, len - o);
+    return tail;
+}
+}  // namespace
+
+#if defined(__aarch64__) && defined(__ARM_FEATURE_AES) && defined(__ARM_NEON)
+std::uint64_t hash64_sparse(const void* data, std::size_t len) {
+    const auto* p = static_cast<const std::uint8_t*>(data);
+    uint8x16_t acc[8];
+    for (int i = 0; i < 8; ++i)
+        acc[i] = vreinterpretq_u8_u64(vcombine_u64(vcreate_u64(kM1 * static_cast<std::uint64_t>(2 * i + 1)),
+                                                   vcreate_u64(kM3 ^ kM2 * static_cast<std::uint64_t>(i + 1))));
+    std::size_t o = 0;
+    // Four KiB per round: chunk k of the round feeds lanes 2k and 2k + 1 (no dependency between chunks of one round).
+    for (; o + 4 * kSparseStride <= len; o += 4 * kSparseStride)
+        for (int k = 0; k < 4; ++k) {
+            const std::uint8_t* q = p + o + kSparseStride * static_cast<std::size_t>(k);
+            acc[2 * k] = vaesmcq_u8(vaeseq_u8(acc[2 * k], vld1q_u8(q)));
+            acc[2 * k + 1] = vaesmcq_u8(vaeseq_u8(acc[2 * k + 1], vld1q_u8(q + 16)));
+        }
+    std::uint8_t tail[kSparseChunk];
+    for (int k = 0; o < len; o += kSparseStride, ++k) {
+        const std::uint8_t* q = sparse_chunk(p, len, o, tail);
+        acc[2 * k] = vaesmcq_u8(vaeseq_u8(acc[2 * k], vld1q_u8(q)));
+        acc[2 * k + 1] = vaesmcq_u8(vaeseq_u8(acc[2 * k + 1], vld1q_u8(q + 16)));
+    }
+    uint8x16_t f = vreinterpretq_u8_u64(vcombine_u64(vcreate_u64(static_cast<std::uint64_t>(len)), vcreate_u64(kM1)));
+    for (int j = 0; j < 8; ++j) f = vaesmcq_u8(vaeseq_u8(f, acc[j]));
+    f = vaesmcq_u8(vaeseq_u8(f, vreinterpretq_u8_u64(vdupq_n_u64(kM2))));
+    f = vaeseq_u8(f, vreinterpretq_u8_u64(vdupq_n_u64(kM3)));
+    const uint64x2_t v = vreinterpretq_u64_u8(f);
+    return mix64(vgetq_lane_u64(v, 0) ^ rotl64(vgetq_lane_u64(v, 1), 32));
+}
+#else
+std::uint64_t hash64_sparse(const void* data, std::size_t len) {
+    const auto* p = static_cast<const std::uint8_t*>(data);
+    std::uint64_t acc[8];
+    for (int i = 0; i < 8; ++i) acc[i] = kM1 * static_cast<std::uint64_t>(2 * i + 1) ^ kM3;
+    std::uint8_t tail[kSparseChunk];
+    // Chunk k feeds lanes 4 (k & 1) .. 4 (k & 1) + 3, one 8-byte word each.
+    for (std::size_t o = 0, k = 0; o < len; o += kSparseStride, ++k) {
+        const std::uint8_t* q = sparse_chunk(p, len, o, tail);
+        std::uint64_t* a = acc + 4 * (k & 1);
+        for (int w = 0; w < 4; ++w) a[w] = lane(a[w], load64(q + 8 * w));
+    }
+    std::uint64_t h = static_cast<std::uint64_t>(len) * kM3;
+    for (int i = 0; i < 8; ++i) h = rotl64(h ^ acc[i], 27) * kM1 + kM2;
+    return mix64(h);
+}
+#endif
+
 std::uint64_t mix64(std::uint64_t x) {
     x ^= x >> 30; x *= 0xbf58476d1ce4e5b9ull;
     x ^= x >> 27; x *= 0x94d049bb133111ebull;
