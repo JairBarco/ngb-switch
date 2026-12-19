@@ -83,6 +83,11 @@ ngb-switch from the homebrew menu), at stock clocks, with the console charged or
 [ ] 14. Game fps and speed: open Minus+R, go to the Info page. It shows the real game fps and the speed %. In the first
                    mission write both numbers (full speed is about 60 fps / 100 %, or 30 fps / 100 % with "30 (full speed)").
                    The GAME_SPEED line in diag-NNN.txt should agree.
+[ ] 15. Phase lock A/B (optional, at 60): same save and place (a light area or the menus where the game makes 60), 5 minutes
+                   as normal, then 5 minutes with the line  NGB_PACE_PHASE_LOCK=1  in /switch/ngb-switch/ngb-env.txt (if
+                   the file already has NGB_PUSHER=sync, add this as a second line); delete the line afterwards. Say which
+                   run looks smoother (less judder when panning the camera) and whether either feels laggier. In each
+                   boot-ui.log copy the last PACING_STATS line (with the lock on it ends phase_lock=1 locked=1 slack_ms=...).
 
 v0.9.0-rc5 note (+ is Start and never quits, hold + and - for 3 s to leave): this build writes /switch/ngb-switch/logs/diag-NNN.txt (frame-time histograms, memory peaks, crash
 reason, and the PROF/HOT/WORST, TEXTURES, AUDIO and GAME_SPEED lines). Please run each numbered test in one session without restarting where you can, so the file covers the whole
@@ -93,7 +98,7 @@ Report template (copy it into your message)
   Build / NRO sha256:   @BUILD_ID@ / @NRO_SHA@
   Mode and preset:      docked or handheld; Performance / Balanced / Quality / Enhanced; 30 lock yes/no
   Launch:               application mode (held R)? yes/no
-  Tests 1, 1b, 2-14:    PASS / FAIL / SKIP with a note each
+  Tests 1, 1b, 2-15:    PASS / FAIL / SKIP with a note each
   Crash or freeze:      what you saw, in which scene, how many minutes in (the CRASH line in diag-NNN.txt says it too)
   Files attached:       logs/diag-NNN.txt (newest, and the one before after a crash), boot-ui.log, boot-stage.txt, boot.log, ngb-env.txt (if you made one), photo of the screen
 

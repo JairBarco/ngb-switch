@@ -417,6 +417,15 @@ TEST(realtime_anchor_waits_ahead_runs_late_behind_and_never_bursts) {
     CHECK(a.wait_ns(100'000'000, 1'000 + 183'333'333) == 16'666'667);
     a.reset();
     CHECK(!a.anchored());
+    // Phase lock (opt-in): a nudge moves every later due time; before the anchor exists it does nothing.
+    ngb::glue::RealtimeAnchor b2;
+    b2.nudge(5'000'000);
+    CHECK(b2.wait_ns(0, 0) == 0);
+    CHECK(b2.wait_ns(16'666'667, 0) == 16'666'667);
+    b2.nudge(-2'000'000);
+    CHECK(b2.wait_ns(33'333'333, 16'666'667) == 33'333'333 - 2'000'000 - 16'666'667);
+    b2.nudge(3'000'000);
+    CHECK(b2.wall_for(50'000'000) == 50'000'000 + 1'000'000);
 }
 
 // ---------------------------------------------------------------------------------------------------------------------

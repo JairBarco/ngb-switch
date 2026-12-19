@@ -52,6 +52,8 @@ struct VblankClock {
     int64_t waited_ns = 0;        // total time vblanks waited for the wall clock
 };
 VblankClock vblank_clock();
+// Phase lock (opt-in): adds `ns` to the real-time anchor's offset at the next vblank (any thread; summed until taken).
+void vblank_phase_nudge(int64_t ns);
 
 class VblankSource {
 public:

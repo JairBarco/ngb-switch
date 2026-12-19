@@ -57,6 +57,8 @@ void ngb_boot_set_vblank_pacing(int realtime, void (*before_vblank)(void*), void
 // the next one is due at (-1 unknown), times the guest fell behind real time, total ns vblanks waited for the wall clock.
 void ngb_boot_vblank_clock(unsigned long long* count, long long* last_wall_ns, long long* next_wall_ns,
                            unsigned long long* reanchors, long long* waited_ns);
+// Phase lock (opt-in, NGB_PACE_PHASE_LOCK=1): moves the guest's later vblanks by `ns` of wall time (positive: later).
+void ngb_boot_vblank_phase_nudge(long long ns);
 
 // Game speed (ADR 0040): 0 off, 1 measure, 2 auto (60 when the game keeps up, else as many 1/60 s ticks per frame as
 // the wall clock needs, so the game keeps real time), 3 lock30 (the frame-rate option "30 (full speed)": at least two

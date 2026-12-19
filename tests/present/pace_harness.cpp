@@ -6,7 +6,7 @@
 // one on screen, at most 2 queued; swap interval N) driven by a 60 Hz host timer. Guest and render work are fixed
 // synthetic loads. No game, no GPU: these are host numbers for the pacing logic, not console numbers.
 //
-//   make -C src/present harness && src/present/build/pace_harness [seconds_per_case]
+//   make -C src/present harness && src/present/build/pace_harness [seconds_per_case] [x: the phase-lock A/B instead]
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -43,17 +43,22 @@ struct Config {
     bool vsync_lock = true;    // start each frame right after a display vsync (depth 1) vs block on the acquire
     double seconds = 12;
     std::int64_t guest_work = 6'000'000, render_work = 5'000'000, compose_work = 1'000'000;
+    std::int64_t render_jitter = 0;   // render work varies uniformly by +-this (frame-to-frame noise)
+    bool phase_lock = false;          // present::PhaseLock steering the anchor (opt-in, NGB_PACE_PHASE_LOCK=1)
+    std::int64_t phase = -1;          // guest vblank phase against the display (-1: random from the seed)
+    int flip_every = 1;               // guest flips every Nth vblank (2: the title's 2-tick mode at the 30 lock)
 };
 
 struct Frame {
     std::uint64_t id = 0;
     bool pressed = false;   // the pad state the guest's tick read
+    std::int64_t ready_ns = 0;   // when the render finished it
 };
 
 struct Result {
     std::vector<double> latency_frames;   // input change -> first shown frame with it, in 16.67 ms display frames
     present::FrameTimeStats present_stats;
-    std::uint64_t shown = 0, repeats = 0, max_queued = 0;
+    std::uint64_t shown = 0, repeats = 0, max_queued = 0, drops = 0;   // drops: guest frames never shown
     std::uint64_t guest_vblanks = 0, reanchors = 0;
 };
 
@@ -102,7 +107,10 @@ Result run(const Config& cfg) {
     const std::int64_t t0 = now_ns() + 50'000'000;
     std::mt19937 rng(1234 + cfg.interval * 7 + (cfg.late_input ? 1 : 0) + (cfg.vsync_lock ? 2 : 0));
     // The guest's vblank phase against the display's is arbitrary on the console: pick one.
-    const std::int64_t guest_phase = std::uniform_int_distribution<std::int64_t>(0, period - 1)(rng);
+    const std::int64_t guest_phase =
+        cfg.phase >= 0 ? cfg.phase : std::uniform_int_distribution<std::int64_t>(0, period - 1)(rng);
+    std::atomic<std::int64_t> nudge{0};   // presenter -> guest anchor (glue::vblank_phase_nudge on the console)
+    std::mt19937 jrng(99);
 
     std::thread display([&] {
         std::int64_t v = 0, last_flip = -1000;
@@ -118,6 +126,8 @@ Result run(const Config& cfg) {
                     shown.push_back({tv, q.f});
                     ++res.shown;
                     if (q.f.id == last_shown_id) ++res.repeats;
+                    else if (last_shown_id != ~0ull && q.f.id > last_shown_id + 1 && tv > t0 + 2'000'000'000)
+                        res.drops += q.f.id - last_shown_id - 1;   // after a 2 s settle
                     last_shown_id = q.f.id;
                 }
                 ++vsync_seq;
@@ -134,10 +144,15 @@ Result run(const Config& cfg) {
         std::uint64_t id = 0;
         sleep_until_ns(t0 + guest_phase);
         while (!stop.load()) {
+            if (const std::int64_t d = nudge.exchange(0)) anchor.nudge(d);
             const std::int64_t w = anchor.wait_ns(guest_ns, now_ns());
             if (w > 0) std::this_thread::sleep_for(std::chrono::nanoseconds(w));
             if (cfg.late_input) pump.on_guest_vblank();   // the vblank hook
             ++res.guest_vblanks;
+            if (cfg.flip_every > 1 && res.guest_vblanks % static_cast<std::uint64_t>(cfg.flip_every) != 0) {
+                guest_ns += period;   // a tick without a flip (2-tick mode)
+                continue;
+            }
             Frame f;
             f.id = ++id;
             f.pressed = bridge.read(0).pad.analog[platform::XA_A] != 0;   // the tick reads the pad at its start
@@ -162,8 +177,11 @@ Result run(const Config& cfg) {
                 f = to_render.front();
                 to_render.pop_front();
             }
-            busy_ns(cfg.render_work);
+            std::int64_t rw = cfg.render_work;
+            if (cfg.render_jitter > 0) rw += std::uniform_int_distribution<std::int64_t>(-cfg.render_jitter, cfg.render_jitter)(jrng);
+            busy_ns(rw);
             std::lock_guard<std::mutex> g(rmu);
+            f.ready_ns = now_ns();
             newest = f;
             have_newest = true;
         }
@@ -183,14 +201,19 @@ Result run(const Config& cfg) {
 
     // The presenter loop under test.
     present::PresentPacer pacer;
+    present::PhaseLock lock;
+    {
+        const char* m = std::getenv("NGB_PACE_MARGIN_MS");   // harness only: the lock's target slack
+        lock.configure(period * cfg.interval, m ? static_cast<std::int64_t>(std::atof(m) * 1e6) : 8'000'000);
+    }
     pacer.configure(cfg.interval, true);
     pacer.set_vsync_locked(cfg.vsync_lock);
     std::thread presenter([&] {
         Frame cur;
         std::uint64_t seen = 0;
         while (!stop.load()) {
+            std::int64_t t = now_ns();
             if (cfg.vsync_lock) {   // wait for the display's vsync event; build a frame on every Nth one
-                std::int64_t t;
                 {
                     std::unique_lock<std::mutex> lk(dmu);
                     dcv.wait(lk, [&] { return vsync_seq != seen || stop.load(); });
@@ -203,7 +226,10 @@ Result run(const Config& cfg) {
             pump.latest(cfg.late_input ? 20'000'000 : 0);   // late mode: only when stale; old mode: every iteration
             {
                 std::lock_guard<std::mutex> g(rmu);
-                if (have_newest) cur = newest;
+                if (have_newest) {
+                    if (cfg.phase_lock && newest.id != cur.id) nudge.fetch_add(lock.on_frame(newest.ready_ns, t));
+                    cur = newest;
+                }
             }
             busy_ns(cfg.compose_work);
             {
@@ -263,6 +289,27 @@ int main(int argc, char** argv) {
                 secs, load[0]);
     std::printf("%-8s %-14s %-12s %6s %9s %9s %9s %10s %10s %9s %7s %7s %8s\n", "fps", "input", "present", "events", "lat_mean",
                 "lat_p95", "lat_max", "present_ms", "sd_ms", "p99_ms", "repeat", "maxq", "reanch");
+    if (argc > 2) {   // rc6 pacing review: phase lock off/on at fixed phases, render work 5 ms +- 2 ms
+        std::printf("%-8s %-6s %-5s %6s %9s %9s %7s %7s %7s\n", "fps", "phase", "lock", "shown", "lat_mean", "lat_p95",
+                    "repeat", "drops", "reanch");
+        for (int interval : {1, 2})
+            for (std::int64_t ph : {0ll, 2'000'000ll, 5'000'000ll, 9'000'000ll, 13'000'000ll})
+                for (bool pl : {false, true}) {
+                    Config c;
+                    c.interval = interval;
+                    c.seconds = secs;
+                    c.render_jitter = 2'000'000;
+                    c.phase = ph;
+                    c.phase_lock = pl;
+                    c.flip_every = interval;
+                    const Result r = run(c);
+                    std::printf("%-8s %-6.1f %-5s %6llu %9.2f %9.2f %7llu %7llu %7llu\n", interval == 1 ? "60" : "30-lock",
+                                ph / 1e6, pl ? "on" : "off", (unsigned long long)r.shown, mean(r.latency_frames),
+                                pct(r.latency_frames, 95), (unsigned long long)r.repeats, (unsigned long long)r.drops,
+                                (unsigned long long)r.reanchors);
+                }
+        return 0;
+    }
     struct Case {
         bool late, lock;
     };

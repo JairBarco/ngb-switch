@@ -96,6 +96,7 @@ struct GameFrames::Impl final : pgraph::PgraphTap::Consumer {
     std::atomic<bool> gpu_on{false};
     GpuFrameRef gpu_slot;
     bool gpu_fresh = false;
+    std::int64_t (*clock_ns)() = nullptr;
     std::uint64_t held = 0, gpu_taken = 0;
 
     // Render thread, from Kelvin's flip.
@@ -125,6 +126,7 @@ struct GameFrames::Impl final : pgraph::PgraphTap::Consumer {
                 return;
             }
             gpu_slot = f;
+            gpu_slot.ready_ns = clock_ns ? clock_ns() : 0;
             gpu_fresh = true;
             ++flips;
             return;
@@ -208,6 +210,7 @@ bool GameFrames::start_vulkan(const pgraph::VkShared* dev, const Options& o, std
         vk->set_async_uber(true);   // no pipeline is ever built on the render thread (docs/perf/HITCHES.md)
         vk->open_pipeline_cache(cache_fs, gfx::join_path(gfx::kSdCacheRoot, "pipelines"));
     }
+    impl_->clock_ns = o.clock_ns;
     if (o.target_budget) vk->set_target_budget(o.target_budget);   // memory budget plan (ADR 0030 item n)
     if (o.texture_budget) vk->set_texture_budget(o.texture_budget);   // MEM-7
     impl_->renderer = std::move(vk);
