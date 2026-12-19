@@ -202,15 +202,13 @@ bool VkNvRenderer::resolve(const NvSurface& s) {
     if (!begin_cmd()) return false;
     end_pass();
     gpu_mark(GpuSeg::Resolve, &one->second);
-    barrier(ms->second, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
-    barrier(one->second, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+    barrier2(ms->second, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, one->second, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
     VkImageResolve rs{};
     rs.srcSubresource = rs.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
     rs.extent = {static_cast<std::uint32_t>(one->second.w), static_cast<std::uint32_t>(one->second.h), 1};
     vk_.CmdResolveImage(cmd_, ms->second.img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, one->second.img,
                         VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &rs);
-    barrier(ms->second, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
-    barrier(one->second, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+    barrier2(ms->second, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, one->second, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
     ms->second.ms_dirty = false;
     return true;
 }
@@ -993,13 +991,13 @@ bool VkNvRenderer::begin_pass(Img* tgt, Img* z) {
     if (pass_ == tgt && pass_z_ == z && pass_) return true;
     end_pass();
     gpu_mark(GpuSeg::Pass, tgt, z);
-    barrier(*tgt, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+    if (z) barrier2(*tgt, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, *z, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
+    else barrier(*tgt, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
     VkRenderPassBeginInfo rb{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
     rb.renderPass = render_pass_for(VK_FORMAT_UNDEFINED, tgt->samples);
     rb.framebuffer = tgt->fb;
     if (tgt->samples != VK_SAMPLE_COUNT_1_BIT) tgt->ms_dirty = true;
     if (z) {
-        barrier(*z, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
         rb.renderPass = render_pass_for(z->format, tgt->samples);
         if (!rb.renderPass) return false;
         VkFramebuffer& fb = tgt->fbz[z->view];
@@ -1067,20 +1065,86 @@ VkNvRenderer::Img* VkNvRenderer::zeta(const NvSurface& s) {
     return &it->second;
 }
 
+namespace {
+// The pipeline stages and accesses an image in `l` is used with here (rc8 GPU: a transition waits for those stages only,
+// not for all commands; the render passes, transfers and samplers of this renderer are the only users of these images).
+void layout_scope(VkImageLayout l, VkPipelineStageFlags* st, VkAccessFlags* ac) {
+    switch (l) {
+        case VK_IMAGE_LAYOUT_UNDEFINED:
+            *st = VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT;
+            *ac = 0;
+            return;
+        case VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL:
+            *st = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+            *ac = VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+            return;
+        case VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL:
+            *st = VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
+            *ac = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+            return;
+        case VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL:
+            *st = VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
+            *ac = VK_ACCESS_SHADER_READ_BIT;
+            return;
+        case VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL:
+            *st = VK_PIPELINE_STAGE_TRANSFER_BIT;
+            *ac = VK_ACCESS_TRANSFER_READ_BIT;
+            return;
+        case VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL:
+            *st = VK_PIPELINE_STAGE_TRANSFER_BIT;
+            *ac = VK_ACCESS_TRANSFER_WRITE_BIT;
+            return;
+        default:
+            *st = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
+            *ac = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
+            return;
+    }
+}
+}  // namespace
+
+// Presented copies are also read by the consumer (compositor) on the shared queue with its own barriers: they keep the
+// full all-commands dependency.
+bool VkNvRenderer::is_present_image(const Img& im) const {
+    for (const Img& p : present_)
+        if (&p == &im) return true;
+    return false;
+}
+
 void VkNvRenderer::barrier(Img& im, VkImageLayout to) {
-    if (im.layout == to) return;
-    VkImageMemoryBarrier b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
-    b.srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT;
-    b.dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
-    b.oldLayout = im.layout;
-    b.newLayout = to;
-    b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-    b.image = im.img;
-    b.subresourceRange = {im.aspect, 0, VK_REMAINING_MIP_LEVELS, 0, 1};
-    vk_.CmdPipelineBarrier(cmd_, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, nullptr, 0,
-                           nullptr, 1, &b);
-    im.layout = to;
-    ++work_.barriers;
+    barrier2(im, to, im, to);
+}
+
+void VkNvRenderer::barrier2(Img& a, VkImageLayout ta, Img& b, VkImageLayout tb) {
+    VkImageMemoryBarrier ib[2];
+    VkPipelineStageFlags src = 0, dst = 0;
+    std::uint32_t n = 0;
+    for (int i = 0; i < 2; ++i) {
+        Img& im = i ? b : a;
+        const VkImageLayout to = i ? tb : ta;
+        if (im.layout == to || (i && &b == &a)) continue;
+        VkImageMemoryBarrier& m = ib[n++];
+        m = VkImageMemoryBarrier{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+        VkPipelineStageFlags s0, s1;
+        if (is_present_image(im)) {
+            s0 = s1 = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
+            m.srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT;
+            m.dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
+        } else {
+            layout_scope(im.layout, &s0, &m.srcAccessMask);
+            layout_scope(to, &s1, &m.dstAccessMask);
+            m.srcAccessMask &= ~(VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_TRANSFER_READ_BIT);   // reads need no flush
+        }
+        src |= s0;
+        dst |= s1;
+        m.oldLayout = im.layout;
+        m.newLayout = to;
+        m.srcQueueFamilyIndex = m.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        m.image = im.img;
+        m.subresourceRange = {im.aspect, 0, VK_REMAINING_MIP_LEVELS, 0, 1};
+        im.layout = to;
+        ++work_.barriers;
+    }
+    if (n) vk_.CmdPipelineBarrier(cmd_, src, dst, 0, 0, nullptr, 0, nullptr, n, ib);
 }
 
 void VkNvRenderer::swap_ctx() {
@@ -2655,14 +2719,12 @@ bool VkNvRenderer::snapshot(const NvSurface& s, GpuFrame* out, VkImage avoid) {
     if (!begin_cmd()) return false;
     end_pass();
     gpu_mark(GpuSeg::Copy, &src);
-    barrier(src, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
-    barrier(dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+    barrier2(src, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
     VkImageCopy cp{};
     cp.srcSubresource = cp.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
     cp.extent = {static_cast<std::uint32_t>(src.w), static_cast<std::uint32_t>(src.h), 1};
     vk_.CmdCopyImage(cmd_, src.img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, dst.img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &cp);
-    barrier(dst, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
-    barrier(src, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+    barrier2(dst, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, src, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
     // Submitted, not waited for: the consumer's barrier on the same queue orders its blit after this copy.
     if (!flush()) return false;
     out->image = dst.img;

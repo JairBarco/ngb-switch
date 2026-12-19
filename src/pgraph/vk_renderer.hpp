@@ -444,6 +444,9 @@ private:
     bool begin_cmd();
     void end_pass();
     void barrier(Img& im, VkImageLayout to);
+    // Two layout transitions in one vkCmdPipelineBarrier (resolve, snapshot, a pass with depth); either may be a no-op.
+    void barrier2(Img& a, VkImageLayout ta, Img& b, VkImageLayout tb);
+    bool is_present_image(const Img& im) const;
     // Submit contexts (three by default, two with NGB_PGRAPH_CONTEXTS=2): flush() submits the recording context and
     // switches to the oldest other one, waiting
     // only for that one's previous submit; wait_idle() also waits for the one just submitted.
