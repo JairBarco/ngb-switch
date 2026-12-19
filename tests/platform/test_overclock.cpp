@@ -92,13 +92,13 @@ TEST(handheld_uses_lower_values) {
 
 TEST(never_lowers_a_clock_below_stock) {
     FakeClockBackend f;
-    f.cpu_hz = 1581000000u;  // the system already runs the CPU faster than Mild's target
+    f.cpu_hz = 2091000000u;  // the system already runs the CPU faster than Mild's target
     OverclockController c(f);
     CHECK(c.select(OverclockProfile::Mild, OpMode::Docked));
-    CHECK(f.cpu_hz == 1581000000u);          // untouched
+    CHECK(f.cpu_hz == 2091000000u);          // untouched
     CHECK(f.gpu_hz == kOverclockTable[1].docked.gpu_hz);
     c.restore();
-    CHECK(f.cpu_hz == 1581000000u && f.gpu_hz == kStockGpu);
+    CHECK(f.cpu_hz == 2091000000u && f.gpu_hz == kStockGpu);
 }
 
 TEST(restore_on_every_exit_path) {
@@ -237,13 +237,13 @@ TEST(verify_never_lowers_a_clock_the_os_raised) {
     FakeClockBackend f;
     OverclockController c(f);
     c.select(OverclockProfile::Mild, OpMode::Docked);
-    f.os_sets(1785000000u, kStockGpu);       // boost mode: the OS raises the CPU above Mild's target
+    f.os_sets(2091000000u, kStockGpu);       // the OS raises the CPU above Mild's target
     f.calls.clear();
     CHECK(c.verify(OpMode::Docked));
-    CHECK(f.cpu_hz == 1785000000u);          // untouched
+    CHECK(f.cpu_hz == 2091000000u);          // untouched
     CHECK(f.gpu_hz == kOverclockTable[1].docked.gpu_hz);
     c.restore();
-    CHECK(f.cpu_hz == 1785000000u && f.gpu_hz == kStockGpu);
+    CHECK(f.cpu_hz == 2091000000u && f.gpu_hz == kStockGpu);
 }
 
 TEST(verify_failure_is_reported_and_stock_is_still_restorable) {
@@ -280,4 +280,111 @@ TEST(status_text_reports_rejection_and_unchanged_clocks) {
     }
     OverclockStatus none;
     CHECK(overclock_status_text(none).empty());
+}
+
+// ---- OC-3: the rc6 console case, High profile, guards, revert log, back-off ------------------------------------------------
+
+namespace {
+// The real handheld in the founder's log: CPU already at its 1785 boost, GPU 614.4.
+struct Rc6 : FakeClockBackend { Rc6() { cpu_hz = 1785000000u; gpu_hz = 614400000u; } };
+}  // namespace
+
+TEST(oc3_every_profile_raises_both_clocks_above_the_rc6_handheld_stock) {
+    for (OverclockProfile p : {OverclockProfile::Mild, OverclockProfile::Boosted, OverclockProfile::High}) {
+        Rc6 f;
+        OverclockController c(f);
+        CHECK(c.select(p, OpMode::Handheld));
+        CHECK(f.cpu_hz > 1785000000u && f.gpu_hz > 614400000u);
+        CHECK(f.cpu_hz <= kSafeMaxHandheld.cpu_hz && f.gpu_hz <= kSafeMaxHandheld.gpu_hz);
+        c.restore();
+        CHECK(f.cpu_hz == 1785000000u && f.gpu_hz == 614400000u);
+    }
+    // Steps rise with the profile; docked caps are higher than handheld; nothing exceeds the hard max.
+    const ClockTarget h = overclock_target(OverclockProfile::High, OpMode::Handheld), d = overclock_target(OverclockProfile::High, OpMode::Docked);
+    CHECK(d.cpu_hz == 2295000000u && d.gpu_hz == 921600000u && h.cpu_hz == 2091000000u && h.gpu_hz == 844800000u);
+    CHECK(overclock_target(OverclockProfile::Mild, OpMode::Handheld).cpu_hz == 1963000000u);
+    for (const OverclockEntry& e : kOverclockTable) CHECK(e.docked.cpu_hz <= kDocumentedCpuMaxHz && e.docked.gpu_hz <= kDocumentedGpuMaxHz);
+    CHECK(overclock_description(OverclockProfile::High, true).find("CPU 2295 / GPU 922 MHz") != std::string::npos);
+    CHECK(overclock_description(OverclockProfile::High, true).find("may crash") != std::string::npos);
+    CHECK(overclock_description(OverclockProfile::Off, false).find("Off") == 0);
+}
+
+TEST(oc3_a_hot_console_or_low_battery_refuses_and_backs_off) {
+    {   // refuse at selection
+        Rc6 f; f.has_sensors = true; f.sensors.skin_mc = 49000;
+        OverclockController c(f);
+        std::string err;
+        CHECK(!c.select(OverclockProfile::Mild, OpMode::Handheld, &err) && err == "temperature 49 C too high" && f.calls.empty());
+        CHECK(overclock_status_text(c.status()) == "overclock off: temperature 49 C too high");
+    }
+    {   // it gets hot while running: stock back, OC_REVERT reason=thermal, no automatic resume
+        Rc6 f; f.has_sensors = true; f.sensors.skin_mc = 40000; f.sensors.battery_pct = 80;
+        OverclockController c(f);
+        c.select(OverclockProfile::Boosted, OpMode::Handheld);
+        f.sensors.skin_mc = 48500;
+        CHECK(c.verify(OpMode::Handheld));
+        CHECK(c.active() == OverclockProfile::Off && f.cpu_hz == 1785000000u && f.gpu_hz == 614400000u);
+        const auto ev = c.drain_events();
+        CHECK(ev.size() == 1 && ev[0].find("OC_REVERT reason=thermal action=restore_stock") == 0);
+        f.sensors.skin_mc = 35000;
+        CHECK(!c.verify(OpMode::Handheld) && c.active() == OverclockProfile::Off);
+    }
+    {   // handheld on battery under the minimum: backs off; charging or docked does not
+        Rc6 f; f.has_sensors = true; f.sensors.battery_pct = 15;
+        OverclockController c(f);
+        CHECK(!c.select(OverclockProfile::Mild, OpMode::Handheld));
+        CHECK(c.select(OverclockProfile::Mild, OpMode::Docked));
+        c.restore();
+        f.sensors.charging = true;
+        CHECK(c.select(OverclockProfile::Mild, OpMode::Handheld));
+        c.restore();
+        f.sensors.charging = false; f.sensors.battery_pct = 60;
+        c.select(OverclockProfile::Mild, OpMode::Handheld);
+        f.sensors.battery_pct = 19;
+        CHECK(c.verify(OpMode::Handheld) && c.drain_events()[0].find("reason=battery_low") != std::string::npos);
+    }
+}
+
+TEST(oc3_a_revert_is_logged_with_its_reason) {
+    Rc6 f; f.has_sensors = true; f.sensors.apm_mode = 0; f.sensors.apm_conf = 0x20003; f.sensors.skin_mc = 38000; f.sensors.battery_pct = 90;
+    OverclockController c(f);
+    c.select(OverclockProfile::Boosted, OpMode::Handheld);
+    c.advance(1500);
+    f.os_sets(f.cpu_hz, 614400000u);            // the GPU goes back, apm state unchanged
+    CHECK(c.verify(OpMode::Handheld));
+    auto ev = c.drain_events();
+    CHECK(ev.size() == 1 && ev[0].find("OC_REVERT reason=os_unknown domain=gpu expected_mhz=768 found_mhz=614 since_set_ms=1500") == 0);
+    CHECK(ev[0].find("temp_c=38 battery_pct=90 apm_mode=0 apm_conf=131075") != std::string::npos);
+    f.sensors.apm_conf = 0x20005;               // apm changed its configuration, then the GPU reverts
+    f.os_sets(f.cpu_hz, 614400000u);
+    c.verify(OpMode::Handheld);
+    ev = c.drain_events();
+    CHECK(ev.size() == 1 && ev[0].find("reason=apm_config_changed") != std::string::npos);
+    f.sensors.apm_mode = 1;
+    f.os_sets(f.cpu_hz, 614400000u);
+    c.verify(OpMode::Handheld);
+    CHECK(c.drain_events()[0].find("reason=apm_mode_changed") != std::string::npos);
+}
+
+TEST(oc3_verify_cadence_is_fast_after_a_revert_then_backs_off_and_caps_when_the_os_fights) {
+    Rc6 f;
+    OverclockController c(f);
+    c.select(OverclockProfile::Mild, OpMode::Handheld);
+    CHECK(c.verify_interval_ms() == kVerifyFastMs && !c.verify_due());
+    c.advance(1000);
+    CHECK(c.verify_due());
+    c.verify(OpMode::Handheld);                                    // clean: interval doubles up to the cap
+    CHECK(c.verify_interval_ms() == 2000);
+    c.advance(2000); c.verify(OpMode::Handheld); c.advance(4000); c.verify(OpMode::Handheld);
+    CHECK(c.verify_interval_ms() == kVerifyMaxMs);
+    f.os_sets(f.cpu_hz, 614400000u);
+    c.advance(5000);
+    CHECK(c.verify(OpMode::Handheld) && c.verify_interval_ms() == kVerifyFastMs);
+    // The OS keeps undoing it: after kPersistentReverts the cadence stays at the slow stuck value (no hammering) and the status says so.
+    for (int i = 0; i < kPersistentReverts + 2; ++i) { f.os_sets(f.cpu_hz, 614400000u); c.advance(1000); c.verify(OpMode::Handheld); }
+    CHECK(c.status().os_fights && c.verify_interval_ms() == kVerifyStuckMs);
+    CHECK(overclock_status_text(c.status()).find("keeps reverting") != std::string::npos);
+    c.advance(kPersistentWindowMs + 1000);   // quiet for a minute: the old reverts age out
+    c.verify(OpMode::Handheld);
+    CHECK(c.drain_events().size() >= 5);
 }

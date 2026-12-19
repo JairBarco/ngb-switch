@@ -1001,10 +1001,10 @@ int main(int argc, char** argv) {
             settings::detect_quality_preset(r.profile, r.mode == settings::OperationMode::Docked, false));
     };
     refresh_preset();
-    const char* const oc_names[] = {"off", "mild", "boosted"};
+    const char* const oc_names[] = {"off", "mild", "boosted", "high"};
     auto oc_name = [&] {
         const int o = static_cast<int>(session.overclock_profile());
-        return oc_names[o >= 0 && o < 3 ? o : 0];
+        return oc_names[o >= 0 && o < 4 ? o : 0];
     };
     {
         char fw[32];

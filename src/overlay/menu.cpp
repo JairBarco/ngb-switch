@@ -5,6 +5,8 @@
 #include <cmath>
 #include <cstdio>
 
+#include "../platform/overclock.hpp"
+
 namespace ngb::overlay {
 namespace {
 
@@ -25,9 +27,9 @@ Meta meta_of(Field f) {
             return {ItemKind::Toggle, 0, 1, 1};
         case Field::Layout: return {ItemKind::Choice, 0, 3, 1};
         case Field::FrameHud: return {ItemKind::Toggle, 0, 1, 1};
-        case Field::Overclock: return {ItemKind::Choice, 0, 2, 1};
+        case Field::Overclock: return {ItemKind::Choice, 0, 3, 1};
         case Field::OverclockRemember: return {ItemKind::Toggle, 0, 1, 1};
-        case Field::OverclockStored: return {ItemKind::Info, 0, 2, 1};   // hidden: carries the remembered profile for change tracking
+        case Field::OverclockStored: return {ItemKind::Info, 0, 3, 1};   // hidden: carries the remembered profile for change tracking
         case Field::Quality: return {ItemKind::Choice, 0, 4, 1};
         case Field::MapA: case Field::MapB: case Field::MapX: case Field::MapY: case Field::MapBlack: case Field::MapWhite:
         case Field::MapStart: case Field::MapBack: case Field::MapLT: case Field::MapRT: case Field::MapLThumb: case Field::MapRThumb:
@@ -205,7 +207,7 @@ void Menu::put(Settings& s, Slot sl, int v) const {
             break;
         case Field::FrameHud: s.general.frame_time_hud = v != 0; break;
         case Field::OverclockRemember: s.overclock.remember = v != 0; if (!s.overclock.remember) s.overclock.profile = OverclockProfile::Off; break;
-        case Field::OverclockStored: s.overclock.profile = static_cast<OverclockProfile>(std::clamp(v, 0, 2)); break;
+        case Field::OverclockStored: s.overclock.profile = static_cast<OverclockProfile>(std::clamp(v, 0, 3)); break;
         case Field::MapA: case Field::MapB: case Field::MapX: case Field::MapY: case Field::MapBlack: case Field::MapWhite:
         case Field::MapStart: case Field::MapBack: case Field::MapLT: case Field::MapRT: case Field::MapLThumb: case Field::MapRThumb:
             assign_control(s.input.custom, map_input(sl.f), static_cast<SwitchButton>(std::clamp(v, 0, kControlCount - 1)));
@@ -347,7 +349,7 @@ int Menu::value_of(Field f) const {
 }
 
 void Menu::select_overclock(int v) {
-    const OverclockProfile p = static_cast<OverclockProfile>(std::clamp(v, 0, 2));
+    const OverclockProfile p = static_cast<OverclockProfile>(std::clamp(v, 0, 3));
     if (p == oc_active_) return;
     if (!hooks.overclock) {
         if (p == OverclockProfile::Off) { oc_active_ = p; return; }
@@ -367,7 +369,7 @@ void Menu::select_overclock(int v) {
     }
     if (p == OverclockProfile::Off) say(Str::StatusOcOff);
     else if (!oc_status_.empty()) { status_ = oc_status_; status_left_ms_ = 6000; }   // "overclock active: CPU x MHz, GPU y MHz" from the read-back
-    else say(Str::StatusOcApplied, tr(lang(), p == OverclockProfile::Mild ? Str::OcMild : Str::OcBoosted));
+    else say(Str::StatusOcApplied, tr(lang(), p == OverclockProfile::Mild ? Str::OcMild : p == OverclockProfile::Boosted ? Str::OcBoosted : Str::OcHigh));
 }
 
 void Menu::overclock_released() {
@@ -448,7 +450,7 @@ std::vector<Field> Menu::page_fields_all(Page p) const {
         }
         case Page::Performance: {
             std::vector<Field> v = {Field::EditProfile, Field::FpsMode, Field::VSync, Field::PerfOverlay, Field::FrameHud,
-                                    Field::Overclock, Field::OcWarn1, Field::OcWarn2, Field::OverclockRemember};
+                                    Field::Overclock, Field::OcDesc, Field::OcWarn1, Field::OcWarn2, Field::OverclockRemember};
             if (working_.overclock.remember && working_.overclock.profile != OverclockProfile::Off) v.push_back(Field::OcNote);
             return v;
         }
@@ -597,13 +599,17 @@ std::vector<ItemView> Menu::items(Page p) const {
                 break;
             }
             case Field::Overclock: {
-                static const Str ids[3] = {Str::OcOff, Str::OcMild, Str::OcBoosted};
-                v.value = tr(L, ids[std::clamp(cur, 0, 2)]);
+                static const Str ids[4] = {Str::OcOff, Str::OcMild, Str::OcBoosted, Str::OcHigh};
+                v.value = tr(L, ids[std::clamp(cur, 0, 3)]);
                 v.can_dec = v.can_inc = true;
                 v.policy = ApplyPolicy::Immediate;
                 v.changed = false;
                 break;
             }
+            case Field::OcDesc:   // what the profile in force (or the one a press would pick next) does, from the table
+                v.label = ngb::platform::overclock_description(oc_active_, mode_ == OperationMode::Docked);
+                v.kind = ItemKind::Info; v.policy = ApplyPolicy::ReadOnly; v.focusable = false;
+                break;
             case Field::OcWarn1: case Field::OcWarn2:
                 v.label = tr(L, f == Field::OcWarn1 ? Str::OcWarn1 : Str::OcWarn2);
                 v.kind = ItemKind::Info; v.policy = ApplyPolicy::ReadOnly; v.focusable = false;

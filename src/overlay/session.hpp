@@ -88,6 +88,8 @@ public:
     std::function<void(const std::string&)> on_overclock_event;
     ngb::platform::OverclockStatus overclock_status() const { return oc_ ? oc_->status() : ngb::platform::OverclockStatus(); }
     bool overclock_skipped() const { return boot_skip_; }
+    // OC-3: two or more unclean sessions with a profile active in a row: Boosted and High are refused until a clean exit.
+    bool crash_loop() const { return oc_crashes_ >= 2; }
     bool overclock_safe_mode() const { return safe_mode_; }
     // The overclock profile in force (Off when the build or console cannot change clocks). Read-only, for the diag log.
     ngb::settings::OverclockProfile overclock_profile() const {
@@ -103,7 +105,9 @@ private:
     ngb::platform::BootContext boot_ctx_;
     void sync_marker();
     void refresh_oc_status(const char* event);
-    int oc_verify_ms_ = 0;
+    bool oc_was_active_ = false;
+    int oc_crashes_ = 0;          // unclean sessions with a profile active, counted across launches (OC-3 crash-loop safe mode)
+    std::string crash_path_;
     std::string path_;
     OperationMode mode_;
     IGamePause* pause_;

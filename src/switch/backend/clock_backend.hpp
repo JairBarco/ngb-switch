@@ -22,7 +22,9 @@ public:
     bool get_hz(platform::ClockDomain d, uint32_t* hz) override;
     bool set_hz(platform::ClockDomain d, uint32_t hz) override;
     const char* name() const override { return use_clkrst_ ? "libnx-clkrst" : "libnx-pcv"; }
-    std::string last_error() const override { return last_error_; }   // "rc=0x...(m<module>,d<description>)" of the last refused call
+    std::string last_error() const override { return last_error_; }
+    // OC-3: psm battery and charger, tc skin temperature, apm mode and configuration. Each field stays -1 when its service is unavailable.
+    bool read_sensors(platform::ClockSensors* s) override;   // "rc=0x...(m<module>,d<description>)" of the last refused call
 
     // ---- Diagnostics only (rc4: the overclock option "changed nothing"). They log and read; they never change how or whether a
     // clock is set. The sink receives lines like "OC_INIT ..." / "OC_SET ..." / "OC_CLOCKS ...": libnx result codes (module 0x...,
@@ -43,7 +45,7 @@ private:
     std::string init_report_;
     Result rc_init_ = 0, rc_cpu_ = 0, rc_gpu_ = 0, rc_emc_ = 0, rc_apm_ = 0;
     ClkrstSession emc_{};
-    bool emc_open_ = false, apm_ok_ = false;
+    bool emc_open_ = false, apm_ok_ = false, psm_ok_ = false, tc_ok_ = false;
     bool ok_ = false;
     bool use_clkrst_ = false;
     ClkrstSession cpu_{}, gpu_{};

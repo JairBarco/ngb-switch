@@ -28,7 +28,7 @@ enum class MsaaMode { Off = 0, X2 = 1, X4 = 2 };  // ADR 0002 section 4 "Anti-al
 enum class GameLanguage { Auto = 0, English, Japanese, German, French, Spanish, Italian, Korean, ChineseTrad, Portuguese };
 // v7 (ADR2-Q6, founder 2026-12-16): the opt-in Overclock setting. Off is stock clocks and the default; Mild and Boosted are small
 // steps defined in src/platform/overclock.cpp. Numeric values are the menu choice indices.
-enum class OverclockProfile { Off = 0, Mild = 1, Boosted = 2 };
+enum class OverclockProfile { Off = 0, Mild = 1, Boosted = 2, High = 3 };   // High added by OC-3 (2026-12-19), marked "high" in the menu
 enum class ControllerLayout { XboxPosition, NintendoLabel };  // legacy key `layout`, kept in step with ControllerPreset (v6)
 // v6 (ADR 0029): the player-facing controls layouts. Numeric values are the menu choice indices.
 //   Switch  : Nintendo labels, Switch A/B/X/Y act as the same-named Xbox buttons.

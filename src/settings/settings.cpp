@@ -306,6 +306,7 @@ const char* to_string(OverclockProfile p) {
         case OverclockProfile::Off: return "off";
         case OverclockProfile::Mild: return "mild";
         case OverclockProfile::Boosted: return "boosted";
+        case OverclockProfile::High: return "high";
     }
     return "off";
 }
@@ -383,7 +384,7 @@ const GameLanguage kGameLanguages[] = {GameLanguage::Auto, GameLanguage::English
 const ProfileSelect kSelects[] = {ProfileSelect::Auto, ProfileSelect::Handheld, ProfileSelect::Docked};
 const MsaaMode kMsaaModes[] = {MsaaMode::Off, MsaaMode::X2, MsaaMode::X4};
 const TextureDetail kTextureDetails[] = {TextureDetail::Standard, TextureDetail::Reduced, TextureDetail::Low};
-const OverclockProfile kOverclockProfiles[] = {OverclockProfile::Off, OverclockProfile::Mild, OverclockProfile::Boosted};
+const OverclockProfile kOverclockProfiles[] = {OverclockProfile::Off, OverclockProfile::Mild, OverclockProfile::Boosted, OverclockProfile::High};
 const FpsMode kFpsModes[] = {FpsMode::Fps60, FpsMode::Present30, FpsMode::TwoTick30};
 
 // ---- reading with validation ------------------------------------------------------------------
@@ -893,7 +894,7 @@ std::string to_toml(const Settings& s) {
       << "# Optional and OFF by default. The game never changes clocks unless you chose a profile and ticked remember. The in-game menu (Performance page) can\n"
       << "# apply a small overclock, Mild or Boosted, when you select it; it is restored to stock on exit, crash and sleep.\n"
       << "# More heat, shorter battery life, possible instability. remember: keep your choice in this file (it is kept\n"
-      << "# and applied the next time the game starts; hold L+R+Minus at launch to skip once). profile (off, mild, boosted) is read only when remember = true.\n"
+      << "# and applied the next time the game starts; hold L+R+Minus at launch to skip once). profile (off, mild, boosted, high) is read only when remember = true.\n"
       << "remember = " << (s.overclock.remember ? "true" : "false") << "\n"
       << "profile = " << toml_lite::quote(to_string(s.overclock.remember ? s.overclock.profile : OverclockProfile::Off)) << "\n\n";
     write_profile(o, "docked", s.docked, "Used when the console is docked (TV).", true);

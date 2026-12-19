@@ -8,8 +8,6 @@
 
 namespace ngb::overlay {
 
-// Cheap re-check of the clocks while a profile is active: two get-rate calls every few seconds, writes only if the OS moved them.
-static constexpr int kOcVerifyMs = 3000;
 static constexpr std::uint64_t kSkipChord = ngb::platform::SW_L | ngb::platform::SW_R | ngb::platform::SW_MINUS;
 
 Session::Session(const SessionConfig& cfg) : allow_exit_(cfg.allow_exit), sw_(cfg.surface_w), sh_(cfg.surface_h), path_(cfg.settings_path), mode_(cfg.mode), pause_(cfg.pause) {
@@ -28,7 +26,15 @@ Session::Session(const SessionConfig& cfg) : allow_exit_(cfg.allow_exit), sw_(cf
         }
     }
     marker_path_ = path_ + ".oc-active";
+    crash_path_ = path_ + ".oc-crashes";
+    if (std::FILE* f = std::fopen(crash_path_.c_str(), "rb")) {
+        if (std::fscanf(f, "%d", &oc_crashes_) != 1 || oc_crashes_ < 0) oc_crashes_ = 0;
+        std::fclose(f);
+    }
     if (std::FILE* f = std::fopen(marker_path_.c_str(), "rb")) {
+        // Crash-loop counter: unclean sessions with a profile active, kept until a clean exit with a profile (OC-3).
+        ++oc_crashes_;
+        if (std::FILE* c = std::fopen(crash_path_.c_str(), "wb")) { std::fprintf(c, "%d\n", oc_crashes_); std::fclose(c); }
         // The previous session ended with a profile still active (crash, kill, power loss). Safe mode: a remembered profile is
         // forgotten (file rewritten with remember = false) so the next launches are stock until the user chooses again.
         std::fclose(f);
@@ -60,9 +66,12 @@ Session::Session(const SessionConfig& cfg) : allow_exit_(cfg.allow_exit), sw_(cf
             if (err) *err = "no clock access in this build";
             return false;
         }
+        if (crash_loop() && p >= ngb::settings::OverclockProfile::Boosted) {
+            if (err) *err = "disabled after repeated crashes (Mild only until a clean exit)";
+            return false;
+        }
         const bool ok = oc_->select(p, mode_ == OperationMode::Docked ? ngb::platform::OpMode::Docked : ngb::platform::OpMode::Handheld, err);
         sync_marker();
-        oc_verify_ms_ = 0;
         refresh_oc_status(ok ? "OC_APPLY" : "OC_FAIL");
         return ok;
     };
@@ -80,12 +89,14 @@ Session::~Session() {
         ngb::platform::overclock_set_emergency(nullptr);
     }
     sync_marker();
+    if (oc_was_active_ && oc_crashes_ > 0) std::remove(crash_path_.c_str());   // a clean exit after using a profile ends the crash loop
 }
 
 // The marker exists exactly while a profile is applied and the restore has not happened. Writing it before the clocks move
 // would be safer against a crash in between, but a failed apply then needs the removal; the controller restores on failure.
 void Session::sync_marker() {
     const bool want = oc_ && oc_->changed();
+    if (want) oc_was_active_ = true;
     if (want == marker_on_) return;
     if (want) {
         if (std::FILE* f = std::fopen(marker_path_.c_str(), "wb")) { std::fputs("overclock active\n", f); std::fclose(f); }
@@ -114,7 +125,7 @@ void Session::apply_remembered_overclock() {
     const ngb::settings::Overclock& o = ctl_->menu.working().overclock;
     if (safe_mode_) { ctl_->menu.notice(Str::NoticeOcSafeMode); return; }
     if (!o.remember || o.profile == ngb::settings::OverclockProfile::Off) return;
-    const std::string name = tr(ctl_->menu.lang(), o.profile == ngb::settings::OverclockProfile::Mild ? Str::OcMild : Str::OcBoosted);
+    const std::string name = tr(ctl_->menu.lang(), o.profile == ngb::settings::OverclockProfile::Mild ? Str::OcMild : o.profile == ngb::settings::OverclockProfile::Boosted ? Str::OcBoosted : Str::OcHigh);
     if (boot_skip_) { ctl_->menu.notice(Str::NoticeOcSkipped, name); return; }
     if (!oc_) return;   // a build without clock access: the profile stays remembered, nothing to apply
     const ngb::settings::OverclockProfile p = o.profile;
@@ -142,11 +153,12 @@ OverlayOutput Session::update(int dt_ms, const PadFrame& in) {
     if (allow_exit_) quit_.update(in.buttons, dt_ms, boot_ctx_);
     // The controller can drop to Off by itself (a dock-change re-apply the console refused): the menu follows.
     if (oc_ && oc_->active() != ngb::settings::OverclockProfile::Off) {
-        oc_verify_ms_ += dt_ms < 0 ? 0 : dt_ms;
-        if (oc_verify_ms_ >= kOcVerifyMs) {
-            oc_verify_ms_ = 0;
+        oc_->advance(dt_ms < 0 ? 0 : static_cast<std::uint32_t>(dt_ms));
+        if (oc_->verify_due()) {
             const bool again = oc_->verify(mode_ == OperationMode::Docked ? ngb::platform::OpMode::Docked : ngb::platform::OpMode::Handheld);
             refresh_oc_status(again ? "OC_REASSERT" : nullptr);
+            if (on_overclock_event) for (const std::string& e : oc_->drain_events()) on_overclock_event(e);   // OC_REVERT ...
+            else oc_->drain_events();
         }
     }
     if (oc_ && oc_->active() == ngb::settings::OverclockProfile::Off) {
