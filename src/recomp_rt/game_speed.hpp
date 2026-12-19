@@ -42,6 +42,15 @@ struct GameSpeedConfig {
     int64_t period_ns = 16'666'667;
     int up_frames = 2;                  // consecutive frames over 1.15 periods before interval two (two ticks or more)
     int down_frames = 45;               // consecutive frames under 0.85 of a period before back to interval one
+    // Opt-in (NGB_GAME_SPEED_BACKOFF=1, off by default: it changes the pacing): back off the step down to interval one
+    // when it does not hold. A GPU-bound scene whose GPU work hides behind interval two (the guest runs ahead, frames
+    // measure under 0.85 of a period) drops to interval one, where the GPU cost shows (frames over 1.15 periods), and is
+    // back at interval two two frames later: on the host `--load gpu:19:23` model that was a burst of about ten
+    // 1-vsync frames every 55, a cadence switch every 1.8 s. With the backoff a return to interval two within
+    // backoff_window frames of leaving it doubles the frames needed for the next step down (up to backoff_max_frames, 12 s at 30: the longest a scene that really got light waits to return to 60);
+    // backoff_reset_frames at interval one restore down_frames.
+    bool down_backoff = false;
+    int backoff_window = 120, backoff_max_frames = 360, backoff_reset_frames = 600;
 };
 
 struct GameSpeedStats {
@@ -54,6 +63,8 @@ struct GameSpeedStats {
     uint32_t title_req = 1;     // the title's own request (its last write of the count)
     double debt = 0;            // wall periods minus ticks run (Auto/Lock30)
     uint64_t frames_by_ticks[5] = {};  // frames that ran 1, 2, 3, 4, >4 ticks
+    uint64_t backoffs = 0;      // step-down backoffs (down_backoff only)
+    uint32_t down_need = 0;     // step-down threshold in effect (down_backoff only)
 };
 
 class GameSpeed {
@@ -61,7 +72,7 @@ public:
     using Read32 = uint32_t (*)(void* user, uint32_t va);
     using Write32 = void (*)(void* user, uint32_t va, uint32_t v);
 
-    explicit GameSpeed(const GameSpeedConfig& c = GameSpeedConfig()) : c_(c) {}
+    explicit GameSpeed(const GameSpeedConfig& c = GameSpeedConfig()) : c_(c), down_need_(c.down_frames) {}
     const GameSpeedConfig& config() const { return c_; }
     // Mode change (the frame-rate option; applied at the next vblank by the caller). Leaving Auto/Lock30 gives the
     // title its own tick count and interval back.
@@ -80,6 +91,8 @@ public:
         c_.mode = m;
         fit_ = over_ = late_ = 0;
         two_ = false;
+        down_need_ = c_.down_frames;
+        since_down_ = -1;
         debt_ = 0;
         ema_ = 1.0;
     }
@@ -144,6 +157,7 @@ private:
         // a row go back to interval one, which presents as soon as a frame is done; the tick count keeps game time right
         // either way. Back to interval one also after down_frames frames in a row under 0.85 of a period (60 again).
         const int64_t Pn = c_.period_ns;
+        const bool was_two = two_;
         if (busy_ns > Pn * 205 / 100) {
             over_ = fit_ = 0;
             if (two_ && ++late_ >= 2) two_ = false, late_ = 0;
@@ -153,12 +167,13 @@ private:
         } else {
             over_ = late_ = 0;
             if (two_ && busy_ns <= Pn * 85 / 100) {
-                if (++fit_ >= c_.down_frames) two_ = false, fit_ = 0;
+                if (++fit_ >= (c_.down_backoff ? down_need_ : c_.down_frames)) two_ = false, fit_ = 0, since_down_ = 0;
             } else {
                 fit_ = 0;
             }
         }
         if (c_.mode == GameSpeedMode::Lock30) two_ = true;
+        if (c_.down_backoff) backoff(was_two);
         // Ticks: game time must cover wall time. The debt is wall periods minus ticks run, carried from frame to frame,
         // so a 42 ms frame (2.5 periods) runs 2 and 3 in turn. A frame counts for max_ticks periods at most (a load or a
         // hitch is not caught up), and the debt is bounded, so a frame never runs more than max_ticks.
@@ -201,6 +216,22 @@ private:
         }
     }
 
+    // Step-down backoff (GameSpeedConfig::down_backoff): since_down_ counts frames since the last step down to interval
+    // one (-1: none pending), down_need_ is the step-down threshold in effect.
+    void backoff(bool was_two) {
+        if (two_ && !was_two) {   // back up to interval two
+            if (since_down_ >= 0 && since_down_ < c_.backoff_window) {
+                down_need_ = down_need_ * 2 > c_.backoff_max_frames ? c_.backoff_max_frames : down_need_ * 2;
+                ++s_.backoffs;
+            }
+            since_down_ = -1;
+        } else if (!two_ && since_down_ >= 0 && ++since_down_ >= c_.backoff_reset_frames) {
+            down_need_ = c_.down_frames;   // interval one held: the scene changed
+            since_down_ = -1;
+        }
+        s_.down_need = static_cast<uint32_t>(down_need_);
+    }
+
     GameSpeedConfig c_;
     GameSpeedStats s_;
     bool have_ = false;
@@ -210,6 +241,7 @@ private:
     int fit_ = 0, over_ = 0, late_ = 0;
     bool two_ = false, present_two_ = false;
     double debt_ = 0, ema_ = 1.0;
+    int down_need_ = 45, since_down_ = -1;
 };
 
 }  // namespace ngb::rt

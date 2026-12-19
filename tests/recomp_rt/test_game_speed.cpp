@@ -38,10 +38,17 @@ struct Result {
 
 // Runs `secs` of wall time. cost_ms(frame) is the wall time a frame takes. title_req: a tick count the title itself
 // writes at frame `req_at` (0: never).
+bool g_two = false;          // interval two in effect for the frame cost_ms is asked about (GPU-hidden model)
+bool g_backoff = false;      // GameSpeedConfig::down_backoff for the next run
+uint64_t g_one_bursts = 0;   // runs of interval-one frames after an interval-two stretch, in the last run
+
 template <class Cost>
 Result run(GameSpeedMode mode, double secs, Cost cost_ms, uint32_t title_req = 0, int req_at = 0) {
     Title t;
     GameSpeedConfig c = cfg_for(mode);
+    c.down_backoff = g_backoff;
+    g_one_bursts = 0;
+    bool prev_two = false;
     t.mem[c.ticks_addr] = 1;
     t.mem[c.present_addr] = 7;
     GameSpeed gs(c);
@@ -57,6 +64,9 @@ Result run(GameSpeedMode mode, double secs, Cost cost_ms, uint32_t title_req = 0
         t.mem[c.ran_addr] = n;
         ticks += n;
         const int64_t start = wall;
+        g_two = t.mem[c.present_addr] == 5;
+        if (prev_two && !g_two) ++g_one_bursts;
+        prev_two = g_two;
         wall += static_cast<int64_t>(cost_ms(frame) * 1e6);
         const int64_t frame_end = wall;
         ++flips;
@@ -169,6 +179,32 @@ TEST(steps_back_down_after_the_heavy_part) {
     CHECK(a.ticks_end == 1);
     CHECK(a.st.frames_by_ticks[0] > 0 && a.st.frames_by_ticks[1] > 250);
     CHECK(a.speed > 0.97 && a.speed < 1.03);
+}
+
+TEST(gpu_hidden_by_interval_two_cycles_without_backoff_and_settles_with_it) {
+    // A GPU-bound scene: under interval two the GPU work hides behind the guest's lead and frames measure 13 ms (under
+    // 0.85 of a period); at interval one the GPU cost shows (21 ms frames). Without the backoff the controller leaves
+    // interval two every down_frames frames and comes back two frames later (the host gpu:19:23 limit cycle); with it
+    // the step down is tried less and less often, and game time stays on real time either way.
+    auto cost = [](int) { return g_two ? 13.0 : 21.0; };
+    g_backoff = false;
+    const Result a = run(GameSpeedMode::Auto, 60, cost);
+    const uint64_t cycles = g_one_bursts;
+    g_backoff = true;
+    const Result b = run(GameSpeedMode::Auto, 60, cost);
+    const uint64_t settled = g_one_bursts;
+    g_backoff = false;
+    CHECK(cycles >= 20);                 // about one every 47 frames over 1,800
+    CHECK(settled <= 8);                 // 45, 90, 180, 360, 360 ... frames apart
+    CHECK(settled * 3 <= cycles);
+    CHECK(b.st.backoffs >= 3 && b.st.down_need == 360);
+    CHECK(a.speed > 0.97 && a.speed < 1.03);
+    CHECK(b.speed > 0.97 && b.speed < 1.03);
+    // The backoff resets once interval one holds: a scene that really is light again goes back to 60.
+    g_backoff = true;
+    const Result c = run(GameSpeedMode::Auto, 90, [](int f) { return f < 1500 ? (g_two ? 13.0 : 21.0) : 10.0; });
+    g_backoff = false;
+    CHECK(c.present_end != 5 && c.ticks_end == 1);
 }
 
 TEST(lock30_and_title_requests) {

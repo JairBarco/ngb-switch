@@ -429,9 +429,11 @@ int run(const BootOptions& opt, BootReport& rep) {
             ngb_rt_data_va("game_ticks_this_frame", &gc.ran_addr);
             ngb_rt_data_va("game_present_request", &gc.present_addr);
         }
+        if (const char* e = std::getenv("NGB_GAME_SPEED_BACKOFF")) gc.down_backoff = e[0] == '1';  // opt-in (rc7)
         if (gc.addresses_known()) {
             rt->game_speed.reset(new rt::GameSpeed(gc));
-            rt->log("[boot] game speed (ADR 0040): controller on");
+            rt->log(gc.down_backoff ? "[boot] game speed (ADR 0040): controller on, step-down backoff on (NGB_GAME_SPEED_BACKOFF=1)"
+                                    : "[boot] game speed (ADR 0040): controller on");
         } else {
             rt->log("[boot] game speed (ADR 0040): off, the annotation set does not name the title's tick variables");
         }

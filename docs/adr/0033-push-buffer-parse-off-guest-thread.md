@@ -311,3 +311,23 @@ Feature flag: `NGB_PUSHER` = `sync` (default) | `async`; `BootOptions::pusher`; 
   work first).
 - Follow-ups: flip the game NRO default after acceptance (one-line PR); option 4 if lock contention shows; PUSH-1
   (residual load ordering) only on evidence.
+
+## Amendment (rc7): device-lock contention
+
+rc6 console run (async default, 835 s): `PUSHER lock_contended=1091894 lock_sleeps=5031998 lock_wait_ms=26148`. The
+host gameplay run reproduces the shape (930 k contended takes in 610 s of guest time); a per-register count showed a
+quarter of them on PFB (the title's write-back-cache flush: a `PFB_WBC` write, then a read poll, around its kicks),
+then `USER_DMA_PUT` writes, `USER_DMA_GET` polls and the software-method ISR's PGRAPH reads, each waiting for the rest of
+a 512-word chunk. Changes, none of them guest-visible (the sync capture is bit-identical):
+
+- **PFB skips the lock.** It is a register file only the guest writes, with no pusher state behind it (atomics).
+- **Chunks end early for a waiter.** Every 8 words the pusher checks whether another thread holds a ticket and, if so,
+  ends the chunk at that word boundary (G3 allows any boundary); the ticket order serves the waiter next. A guest access
+  now waits a few words. Counted as `lock_yields` in the `PUSHER` line.
+- **Waiters park.** After the bounded spin the lock parks on its ticket word (`addr_wait.hpp`: `svcWaitForAddress`,
+  futex, `__ulock_wait`; async-signal-safe) and `unlock()` wakes parked waiters, instead of 3 µs `nanosleep`s in a loop.
+  The flip and ring-full waits (`PgraphTap`) park on a tail sequence the render thread bumps, and `wait_quiescent`
+  waits on `prog_cv_` with a predicate, instead of 100 µs sleep polling.
+
+Host A/B (mission window 540-700 s of `gameplay-long.txt`, async, Auto game speed, M1): lock_contended 924 k → 460 k,
+lock_sleeps (now parks) 1.16 M → 71 k, lock_wait_ms 9,183 → 273, lock_max_us 5,288 → 82; 41,972 flips in both, no hang.
