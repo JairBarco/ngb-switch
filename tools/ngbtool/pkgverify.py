@@ -255,8 +255,8 @@ def verify_forwarder(root: str, m: dict) -> List[str]:
             problems.append("MANIFEST.json says ngb-switch.nsp was built but the file is missing")
         return problems
     tid = fw.get("title_id", "")
-    if not re.fullmatch(r"0x05[0-9a-f]{11}000", tid) or tid != "0x" + forwarder.title_id():
-        problems.append("ngb-switch.nsp: title id %r is not the forwarder's (0x05 + 11 hex + 000)" % (tid,))
+    if not re.fullmatch(r"0x01[0-9a-f]{11}000", tid) or tid != "0x" + forwarder.title_id():
+        problems.append("ngb-switch.nsp: title id %r is not the forwarder's (0x01 + 11 hex + 000)" % (tid,))
     try:
         with open(nsp, "rb") as fh:
             data = fh.read()

@@ -11,7 +11,7 @@ Steps (all cached under <cache>/forwarder/):
   2. pack     needs YOUR prod.keys (--prod-keys, NGB_PROD_KEYS or ~/.switch/prod.keys), dumped from your own console.
               The keys are read in place by hacBrewPack: never copied, logged, put in the package or the manifest.
               Without them the NSP is skipped with one warning and the package step still succeeds.
-Title ID: 0x05 + 11 hex digits of sha256("ngb-switch-forwarder:v1") + 000 (a fixed ID in the application range).
+Title ID: 0x01 + 11 hex digits of sha256("ngb-switch-title:v1") + 000 (a fixed ID in the application range).
 Not legal advice; see docs/OPEN_QUESTIONS.md and docs/FINAL_BUILD.md.
 """
 from __future__ import annotations
@@ -36,7 +36,7 @@ NRO_PATH = "sdmc:/switch/ngb-switch/ngb-switch.nro"
 TITLE_NAME = "Ninja Gaiden Black"
 AUTHOR = "ngb-switch contributors"
 DEFAULT_VERSION = "0.9.0-rc7"
-TITLE_SEED = "ngb-switch-forwarder:v1"
+TITLE_SEED = "ngb-switch-title:v1"
 KEYGENERATION = 1                      # master_key_00: the NSP then loads on every firmware that has the title's SDK
 NO_KEYS_WARNING = ("warning: no prod.keys: NSP not built; dump keys with Lockpick_RCM to ~/.switch/prod.keys, or "
                    "create the forwarder on the console with Sphaira")
@@ -88,8 +88,8 @@ class ForwarderResult:
 # ---- pure helpers (tested with synthetic data) ---------------------------------------------------------------------
 
 def title_id(seed: str = TITLE_SEED) -> str:
-    """0x05 + 11 hex digits of sha256(seed) + 000, as 16 lower-case hex digits (no 0x)."""
-    return "05" + hashlib.sha256(seed.encode()).hexdigest()[:11] + "000"
+    """0x01 + 11 hex digits of sha256(seed) + 000, as 16 lower-case hex digits (no 0x)."""
+    return "01" + hashlib.sha256(seed.encode()).hexdigest()[:11] + "000"
 
 
 def read_lock(path: str = LOCK_PATH) -> dict:
@@ -415,3 +415,33 @@ def build(cache: Optional[str] = None, keys_arg: Optional[str] = None, icon_arg:
         shutil.rmtree(work, ignore_errors=True)
     res.info["nsp"] = True
     return res
+
+
+def main(argv=None) -> int:
+    """`python3 -I -m ngbtool.forwarder --out DIR [--keys FILE] [--icon JPG] [--cache DIR]`: the launcher NSP only (scripts/make-nsp.sh)."""
+    import argparse
+    ap = argparse.ArgumentParser(prog="make-nsp")
+    ap.add_argument("--out", required=True, help="directory that receives ngb-switch.nsp (outside the repository)")
+    ap.add_argument("--keys")
+    ap.add_argument("--icon")
+    ap.add_argument("--cache")
+    a = ap.parse_args(argv)
+    try:
+        out = paths.require_outside_repo(a.out, "the NSP output directory")
+        res = build(cache=a.cache, keys_arg=a.keys, icon_arg=a.icon, log=lambda m: print(m, flush=True))
+    except ForwarderError as e:
+        print("error: %s" % e)
+        return 1
+    for w in res.warnings:
+        print(w)
+    if not res.nsp:
+        return 2
+    os.makedirs(out, exist_ok=True)
+    dst = os.path.join(out, NSP_NAME)
+    shutil.copyfile(res.nsp, dst)
+    print("nsp: %s title_id: %s" % (dst, res.title_id))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
