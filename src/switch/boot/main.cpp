@@ -50,6 +50,7 @@
 #include "display_stack.hpp"
 #include "game_frames.hpp"
 #include "../../pgraph/pgraph_tap.hpp"
+#include "../../pgraph/render_split.hpp"
 #include "apu_audio.hpp"
 #include "audio_sink.hpp"
 #include "audout_sink.hpp"
@@ -588,6 +589,14 @@ boot::GameFrames* start_renderer(sw::DisplayStack& display, const std::function<
         u64 tid = 0;
         if (R_SUCCEEDED(svcGetThreadId(&tid, CUR_THREAD_HANDLE))) platform::crash_context().render_tid.store(tid);
     };
+    // rc8 render split (NGB_RENDER_SPLIT=1 in ngb-env.txt; off by default): Vulkan recording on a record thread on the
+    // presenter's core (platform::record_core, kRecordThreadPriority), the Kelvin decode stays on the render core.
+    o.split = pgraph::render_split_from_env();
+    o.on_record_thread = [] {
+        pin_off_guest(platform::record_core(g_cores));
+        svcSetThreadPriority(CUR_THREAD_HANDLE, platform::kRecordThreadPriority);
+    };
+    if (o.split) ms("RENDER_SPLIT", "on=1 record_core=" + std::to_string(platform::record_core(g_cores)) + " priority=0x2d");
     o.target_budget = target_budget;
     o.texture_budget = texture_budget;   // MEM-7: enforced by the texture cache
     o.memory_sample = [](uint64_t rings, uint64_t targets, uint64_t textures) {
@@ -1259,6 +1268,7 @@ int main(int argc, char** argv) {
             char pl[384] = {};
             if (ngb_boot_pusher_summary(pl, sizeof pl)) diag_note(std::string("PUSHER ") + pl);
         }
+        diag_note(frames.split_line());   // rc8 render split: queue depth, stalls per stage, flip lag
         {
             char hb[320];
             std::snprintf(hb, sizeof hb,

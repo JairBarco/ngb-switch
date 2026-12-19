@@ -57,6 +57,17 @@ int pusher_core(const CorePlan& plan);
 // except the guest's; 0 when that leaves nothing.
 std::uint64_t non_guest_mask(const CorePlan& plan, std::uint64_t avail);
 
+// Render split record thread (rc8, NGB_RENDER_SPLIT=1, src/pgraph/render_split.hpp): Vulkan recording, submits and the
+// flip's snapshot, fed by the render thread (which keeps the Kelvin decode beside the pusher on its core). It goes to the
+// presenter's core, which is mostly idle (the presenter waits on vsync, audio is about 2 ms per 33 ms frame), at 0x2D:
+// below the presenter (0x2C) and audio (0x2B) so a long record batch never delays a vsync present or an audio block. The
+// I/O worker shares 0x2D there; both block often (the record thread at every drained queue, the I/O worker between
+// reads), and the I/O worker is busy mostly in load screens.
+constexpr int kRecordThreadPriority = 0x2D;
+// The record thread's core: the presenter's, else the render thread's, never the guest's while the guest is pinned; -1:
+// unpinned (the caller then keeps it off the guest's core with non_guest_mask, as for the pusher).
+int record_core(const CorePlan& plan);
+
 // Self-profiler sampling thread (docs/perf/PROFILER.md): the presenter's core at 0x2A, above audio. It wakes 500 to 1000 times
 // a second for about 10 us (pause the guest thread, read its context, resume), so it never competes for long; a lower priority
 // would starve it whenever the presenter is busy and the samples would bunch up.

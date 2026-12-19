@@ -81,6 +81,24 @@ TEST(scene_windowing_and_top_functions) {
     CHECK(count_prefix(l, "HOT s=1 ") == 2);   // only two distinct keys
 }
 
+TEST(record_thread_zones_only_with_the_render_split) {
+    Config c;
+    c.scene_ms = 10000;
+    Profiler p(c);
+    for (std::uint64_t t = 0; t < 100; ++t) p.sample(t, 0x1000, kLifted, kParse);   // split off: no record= field
+    for (std::uint64_t t = 10000; t < 10100; ++t) p.sample(t, 0x1000, kLifted, kParse, t % 4 ? kRecord : kRenderIdle);
+    p.finish(10100);
+    const std::string o = p.take_output();
+    const auto l = lines(o);
+    bool first_plain = false, second_split = false;
+    for (const auto& x : l) {
+        if (x.rfind("PROF s=1 ", 0) == 0) first_plain = x.find(" record=") == std::string::npos;
+        if (x.rfind("PROF s=2 ", 0) == 0) second_split = x.find(" render=parse:100 record=idle:25,record:75") != std::string::npos;
+    }
+    CHECK(first_plain);
+    CHECK(second_split);
+}
+
 TEST(symbols_merge_pcs_into_functions) {
     Config c;
     Profiler p(c);

@@ -79,3 +79,16 @@ TEST(pusher_never_lands_on_the_guest_core) {
     CHECK(non_guest_mask(plan_cores(0x1, CoreRequest{}), 0x1) == 0);
     CHECK(pusher_core(plan_cores(0, CoreRequest{})) == -1);     // nothing pinned
 }
+
+TEST(record_thread_goes_to_the_presenter_core_never_the_guest_core) {
+    // rc8 render split: the record thread on the presenter's core (2), below the presenter and audio.
+    CorePlan p = plan_cores(0x7, CoreRequest{});
+    CHECK(record_core(p) == 2 && record_core(p) != p.ideal(ThreadRole::Guest));
+    CHECK(kRecordThreadPriority > 0x2C && kRecordThreadPriority > kAudioThreadPriority);
+    CoreRequest r;
+    CHECK(parse_core_spec("0,1,0", &r));                        // presenter forced onto the guest's core
+    CHECK(record_core(plan_cores(0x7, r)) == 1);                // the render thread's core instead
+    CHECK(parse_core_spec("0,-,-", &r));
+    CHECK(record_core(plan_cores(0x7, r)) == -1);
+    CHECK(record_core(plan_cores(0, CoreRequest{})) == -1);     // nothing pinned
+}

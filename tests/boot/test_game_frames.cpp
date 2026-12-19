@@ -49,6 +49,39 @@ TEST(cpu_frames_match_the_reference) {
     gf.stop();
 }
 
+TEST(split_frames_match_the_reference) {
+    // rc8 render split (Options::split): Kelvin on the render thread, the CPU renderer on the record thread.
+    // Scenes without guest RAM (the tap has no NV2A model attached here): a clear and an inline-array triangle.
+    for (const ngbt_nv::Stream& scene : {ngbt_nv::scene_clear(), ngbt_nv::scene_triangle()}) {
+        GameFrames gf;
+        GameFrames::Options o;
+        o.flip_wait_ms = 2000;
+        o.split = true;
+        std::atomic<int> record_started{0};
+        o.on_record_thread = [&record_started] { record_started.fetch_add(1); };
+        CHECK(gf.start_cpu(o));
+        ngbt_nv::Stream s = scene;
+        feed(gf, s);
+        CHECK(gf.split_line().find("SPLIT on=1 flips=") == 0);
+        gf.stop();   // drains the record thread: the flip is presented
+        CHECK_EQ(record_started.load(), 1);
+        ngb::overlay::Image out;
+        CHECK(gf.take(out));
+        ngb::gfx::NvCpuRenderer ref;
+        ngb::gfx::Image want;
+        ngbt_nv::Stream s2 = scene;
+        CHECK(ngbt_nv::run(s2, ref, &want));
+        bool same = out.w == want.w && out.h == want.h && out.rgba.size() == want.rgba.size();
+        for (std::size_t i = 0; same && i < want.rgba.size(); ++i)
+            same = (i % 4 == 3) ? out.rgba[i] == 255 : out.rgba[i] == want.rgba[i];
+        CHECK_MSG(same, scene.name);
+    }
+    GameFrames off;
+    CHECK(off.start_cpu(GameFrames::Options()));
+    CHECK(off.split_line() == "SPLIT on=0");
+    off.stop();
+}
+
 TEST(install_hands_the_tap_to_the_nv2a_model) {
     GameFrames gf;
     CHECK(gf.start_cpu(GameFrames::Options()));

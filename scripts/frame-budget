@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Per-scene frame-time budget model from a console diag log (counters only, standard library only).
 
-    python3 -I scripts/frame-budget [--gpu-factor F] [--render-factor F] [--guest-factor F] diag.txt
+    python3 -I scripts/frame-budget [--gpu-factor F] [--render-factor F] [--guest-factor F] [--split] diag.txt
 
 Reads the self-profiler's PROF scene lines (10 s windows: guest and render-thread zone shares, per-frame thread
 times) and the periodic RENDER_PHASES blocks (60 s: render busy, fence and snapshot waits, GPU time per flip), and
@@ -18,6 +18,11 @@ prints one row per scene:
 
 The factors scale the three costs before the max (what-if rows: --gpu-factor 0.6 = a GPU 40 % cheaper, for example);
 the defaults are 1 (the log is a console log). Method and calibration: docs/perf/FRAME_BUDGET.md "rc8 budget model".
+
+Render split (NGB_RENDER_SPLIT=1, rc8): the render thread decodes and a record thread records, in parallel. A log
+from a split run carries the record thread's zones (PROF "record="); render is then the larger of the two threads.
+--split models a log without the split as if it had one: the decode thread keeps the parse, state and vertex zones,
+the record thread gets texture, record and submit, and render is the larger share.
 """
 import math
 import re
@@ -26,7 +31,9 @@ import sys
 VSYNC = 1000.0 / 60.0
 BUDGET = 1000.0 / 30.0
 WAIT_ZONES = ("flip", "vblank", "object", "ring", "sched")
-RENDER_BUSY = ("parse", "state", "vertex", "texture", "record", "submit")   # "state": split from vertex in #240
+RENDER_BUSY = ("parse", "state", "vertex", "texture", "record", "submit")
+SPLIT_DECODE = ("parse", "state", "vertex")       # render thread with the split (Kelvin)
+SPLIT_RECORD = ("texture", "record", "submit")    # record thread (the renderer)
 
 
 def kv(line):
@@ -83,6 +90,9 @@ def parse(path):
                 if zi < len(scenes):
                     if m:
                         scenes[zi]["rzones"] = counts(m.group(1))
+                    mk = re.search(r" record=([a-z]+:[^ ]+)", line)
+                    if mk:
+                        scenes[zi]["kzones"] = counts(mk.group(1))
                     m2 = re.findall(r" render=([\d.]+/[\d.]+/[\d.]+)", line)
                     scenes[zi]["render_ms"] = trio(m2[-1]) if m2 else [0.0, 0.0, 0.0]
                 zi += 1
@@ -123,7 +133,12 @@ def model_scene(sc, blk, fac):
     pres = max(1, sc["frames"])
     guest = sc["guest_cpu"][0] * pres / gflips * fac["guest"]
     z = sc.get("rzones", {})
-    if z:
+    kz = sc.get("kzones", {})
+    if z and kz:   # a split run: the slower of the two threads
+        rcpu = max(share(z, RENDER_BUSY), share(kz, RENDER_BUSY)) * sc["ms"] / gflips
+    elif z and fac.get("split"):   # what-if: this log's render-thread zones on two threads
+        rcpu = max(share(z, SPLIT_DECODE), share(z, SPLIT_RECORD)) * sc["ms"] / gflips
+    elif z:
         rcpu = share(z, RENDER_BUSY) * sc["ms"] / gflips
     else:
         rcpu = sc.get("render_ms", [0.0])[0] * pres / gflips
@@ -142,6 +157,10 @@ def main(argv):
         if a in ("--gpu-factor", "--render-factor", "--guest-factor"):
             fac[a[2:].split("-")[0]] = float(argv[i + 1])
             i += 2
+            continue
+        if a == "--split":
+            fac["split"] = 1.0
+            i += 1
             continue
         args.append(a)
         i += 1

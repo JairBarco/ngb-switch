@@ -59,7 +59,7 @@ void Sampler::run() {
         }
         if (!pc) no_pc_.fetch_add(1, std::memory_order_relaxed);
         const std::uint8_t phase = g_render.load(std::memory_order_relaxed);
-        p_.sample(now_ms(), pc, g_guest.load(std::memory_order_relaxed), phase);
+        p_.sample(now_ms(), pc, g_guest.load(std::memory_order_relaxed), phase, g_record.load(std::memory_order_relaxed));
         if (rsrc_ && phase != kRenderIdle && phase != kRenderWait) {
             const std::int64_t s0 = steady_ns();
             const std::uint32_t rpc = rsrc_();
