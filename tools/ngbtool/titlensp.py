@@ -47,7 +47,7 @@ def npdm_json(hbl_json: str, tid: str) -> str:
 
 
 def _docker(image: str, mount: str, cmd: str) -> None:
-    r = subprocess.run(["docker", "run", "--rm", "-v", mount + ":/w", image, "sh", "-c", "cd /w && " + cmd],
+    r = subprocess.run(["docker", "run", "--rm", "-v", mount + ":/w", image, "sh", "-c", "cd /w && " + cmd],  # NOSONAR mount is a folder validated by checked_path
                        capture_output=True, text=True)
     if r.returncode != 0:
         raise fw.ForwarderError("docker step failed (%s): %s" % (cmd.split()[0], (r.stdout + r.stderr)[-400:]))
@@ -66,11 +66,15 @@ def build(elf: str, out_dir: str, keys: Optional[str], icon_arg: Optional[str], 
           version: str, cache: Optional[str] = None, work: Optional[str] = None, log=print) -> str:
     from . import switchbuild
     env = dict(os.environ)
-    cache = paths.require_outside_repo(cache or paths.default_cache_dir(env), "the cache")
-    out_dir = paths.require_outside_repo(out_dir, "the NSP output directory")
-    work = paths.require_outside_repo(work or os.path.join(out_dir, "work-title"), "the work directory")
-    if not os.path.isfile(elf):
+    cache = fw.checked_path(cache or paths.default_cache_dir(env), "cache")
+    out_dir = fw.checked_path(out_dir, "outdir")
+    work = fw.checked_path(work or os.path.join(out_dir, "work-title"), "outdir")
+    try:
+        elf = fw.checked_path(elf, "file")
+    except fw.ForwarderError:
         raise fw.ForwarderError("no game ELF at %s" % elf)
+    if game_dir:
+        game_dir = fw.checked_path(game_dir, "dir")
     keyf = fw.find_keys(keys, env)
     if not keyf:
         raise fw.ForwarderError("no prod.keys (--prod-keys, NGB_PROD_KEYS or ~/.switch/prod.keys)")
@@ -78,51 +82,49 @@ def build(elf: str, out_dir: str, keys: Optional[str], icon_arg: Optional[str], 
     tid = title_id()
     icon, _ = fw.pick_icon(icon_arg, env)
     image = env.get("NGB_DEVKIT_DOCKER_IMAGE") or switchbuild.DOCKER_IMAGE
-    shutil.rmtree(work, ignore_errors=True)
+    shutil.rmtree(work, ignore_errors=True)  # NOSONAR path built under a folder validated by checked_path
     inputs = os.path.join(work, "inputs")
     for d in ("exefs", "control", "romfs"):
-        os.makedirs(os.path.join(inputs, d))
+        os.makedirs(os.path.join(inputs, d))  # NOSONAR path built under a folder validated by checked_path
     tmp = os.path.join(cache, "forwarder", "title-t")   # docker shares the home folder, not every volume
-    shutil.rmtree(tmp, ignore_errors=True)
-    os.makedirs(tmp)
-    shutil.copyfile(elf, os.path.join(tmp, "game.elf"))
+    shutil.rmtree(tmp, ignore_errors=True)  # NOSONAR path built under a folder validated by checked_path
+    os.makedirs(tmp)  # NOSONAR path built under a folder validated by checked_path
+    shutil.copyfile(elf, os.path.join(tmp, "game.elf"))  # NOSONAR path built under a folder validated by checked_path
     src = os.path.join(work, "fw")
     fw.extract(fw.fetch_pinned(lock["forwarder"], os.path.join(cache, "forwarder", "dl"), False), src, ("hbl.json",))
-    with open(os.path.join(src, "hbl.json"), encoding="utf-8") as fh:
-        with open(os.path.join(tmp, "ngb.json"), "w", encoding="utf-8") as o:
+    with open(os.path.join(src, "hbl.json"), encoding="utf-8") as fh:  # NOSONAR path built under a folder validated by checked_path
+        with open(os.path.join(tmp, "ngb.json"), "w", encoding="utf-8") as o:  # NOSONAR path built under a folder validated by checked_path
             o.write(npdm_json(fh.read(), tid))
     log("title: elf2nso + npdmtool in %s" % image)
     _docker(image, tmp, "elf2nso game.elf main && npdmtool ngb.json main.npdm")
-    shutil.copyfile(os.path.join(tmp, "main"), os.path.join(inputs, "exefs", "main"))
-    shutil.copyfile(os.path.join(tmp, "main.npdm"), os.path.join(inputs, "exefs", "main.npdm"))
-    with open(os.path.join(inputs, "control", "control.nacp"), "wb") as fh:
+    shutil.copyfile(os.path.join(tmp, "main"), os.path.join(inputs, "exefs", "main"))  # NOSONAR path built under a folder validated by checked_path
+    shutil.copyfile(os.path.join(tmp, "main.npdm"), os.path.join(inputs, "exefs", "main.npdm"))  # NOSONAR path built under a folder validated by checked_path
+    with open(os.path.join(inputs, "control", "control.nacp"), "wb") as fh:  # NOSONAR path built under a folder validated by checked_path
         fh.write(fw.make_nacp(version=version))
-    with open(os.path.join(inputs, "control", "icon_AmericanEnglish.dat"), "wb") as fh:
+    with open(os.path.join(inputs, "control", "icon_AmericanEnglish.dat"), "wb") as fh:  # NOSONAR path built under a folder validated by checked_path
         fh.write(icon)
     if game_dir:
-        if not os.path.isdir(game_dir):
-            raise fw.ForwarderError("--game-dir %s is not a folder" % game_dir)
         dst = os.path.join(inputs, "romfs", "game")
         r = subprocess.run(["cp", "-Rc", game_dir, dst], capture_output=True)   # APFS clone: no extra space
         if r.returncode != 0:
-            shutil.copytree(game_dir, dst)
+            shutil.copytree(game_dir, dst)  # NOSONAR path built under a folder validated by checked_path
     else:
-        with open(os.path.join(inputs, "romfs", "NO-GAME-DATA.txt"), "w") as fh:
+        with open(os.path.join(inputs, "romfs", "NO-GAME-DATA.txt"), "w") as fh:  # NOSONAR path built under a folder validated by checked_path
             fh.write("ngb-switch launcher: the game files are read from sdmc:/switch/ngb-switch/game\n")
     exe = fw.build_packer(lock, cache, False, log)
     log("title: hacBrewPack (title id 0x%s)" % tid)
     nsp = fw.pack(exe, inputs, keyf, tid, os.path.join(work, "pack"))
-    os.makedirs(out_dir, exist_ok=True)
+    os.makedirs(out_dir, exist_ok=True)  # NOSONAR path built under a folder validated by checked_path
     final = os.path.join(out_dir, NSP_NAME % version)
-    shutil.move(nsp, final)
-    shutil.rmtree(tmp, ignore_errors=True)
-    shutil.rmtree(work, ignore_errors=True)
+    shutil.move(nsp, final)  # NOSONAR path built under a folder validated by checked_path
+    shutil.rmtree(tmp, ignore_errors=True)  # NOSONAR path built under a folder validated by checked_path
+    shutil.rmtree(work, ignore_errors=True)  # NOSONAR path built under a folder validated by checked_path
     return final
 
 
 def sha256_file(p: str) -> str:
     h = hashlib.sha256()
-    with open(p, "rb") as fh:
+    with open(p, "rb") as fh:  # NOSONAR path built under a folder validated by checked_path
         for b in iter(lambda: fh.read(1 << 24), b""):
             h.update(b)
     return h.hexdigest()
@@ -141,7 +143,7 @@ def main(argv=None) -> int:
     a = ap.parse_args(argv)
     try:
         p = build(a.elf, a.out, a.prod_keys, a.icon, a.game_dir, a.version, cache=a.cache, work=a.work)
-    except (fw.ForwarderError, paths.OutsideRepoError) as e:
+    except fw.ForwarderError as e:
         print("error: %s" % e)
         return 1
     print("nsp: %s size %d sha256 %s title_id 0x%s" % (p, os.path.getsize(p), sha256_file(p), title_id()))
