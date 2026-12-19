@@ -30,7 +30,7 @@ BAD_EXT = re.compile(r"\.(iso|xiso|xbe|xbx|xpr|xmv|xwb|xsb|xip|nro|nsp|xci|nca|k
                      r"|bin|cue|img|mdf|mds|nrg|ccd|cso|7z|rar|log)$", re.I)
 # Folders of disc dumps and of `ngb build` outputs (ADR 0010: gen/, gen-raw/, analysis/, game_files/, logs/).
 BAD_DIR = re.compile(r"(^|/)(disc|game|gamedata|game_files|firmware|shader-cache|shadercache|recomp-out|generated"
-                     r"|gen|gen-raw|analysis|lifted|logs|ngb-local)/", re.I)
+                     r"|gen|gen-raw|analysis|lifted|logs|ngb-local|keys)/", re.I)
 # Files known (from public ngbrecomp layout) to be game-derived or recorded from play.
 BAD_NAME = re.compile(
     r"(^|/)(d3d_orig[^/]*|dsound_orig[^/]*|[^/]*native_model[^/]*\.inc|d3d-seed[^/]*|[^/]*(shader|pipeline)[-_]?seed[^/]*"

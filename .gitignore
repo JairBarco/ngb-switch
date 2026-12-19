@@ -15,6 +15,7 @@
 *.keys
 *.key
 prod.keys
+keys/
 title.keys
 firmware/
 disc/
