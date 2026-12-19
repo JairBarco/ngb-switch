@@ -4,6 +4,7 @@
 
 #include "hash.hpp"
 #include "nv_texture.hpp"
+#include "vtx_index.hpp"
 
 #include <algorithm>
 #include <array>
@@ -1675,8 +1676,8 @@ void Kelvin::ff_gpu_state(NvFfDraw* d) const {
 // or vertex arrays (gidx: the guest index of each position; the streams start at the lowest index and `vid` receives
 // each position's index from there). False when an attribute type is not decoded, memory is not mapped, or the
 // indices are too sparse to upload their span.
-bool Kelvin::ff_gpu_prepare(std::size_t n, const std::vector<std::uint32_t>* gidx, std::vector<std::uint32_t>* vid,
-                            std::array<NvFfAttr, 16>* attr, std::uint32_t* vertices) {
+bool Kelvin::ff_gpu_prepare(std::size_t n, const std::vector<std::uint32_t>* gidx, bool contiguous,
+                            std::vector<std::uint32_t>* vid, std::array<NvFfAttr, 16>* attr, std::uint32_t* vertices) {
     for (const Attr& a : attr_)
         if (a.count && attr_bytes(a.type, a.count) == 0) return false;
     vid->clear();
@@ -1703,10 +1704,14 @@ bool Kelvin::ff_gpu_prepare(std::size_t n, const std::vector<std::uint32_t>* gid
         return true;
     }
     if (!mem_ || gidx->empty()) return false;
-    std::uint32_t lo = ~0u, hi = 0;
-    for (std::uint32_t g : *gidx) {
-        lo = std::min(lo, g);
-        hi = std::max(hi, g);
+    // A run of consecutive indices (DRAW_ARRAYS ranges that follow each other) is its own span: each position is
+    // vertex k of it, so `vid` stays empty (the identity) and nothing is scanned.
+    std::uint32_t lo, hi;
+    if (contiguous) {
+        lo = gidx->front();
+        hi = gidx->back();
+    } else {
+        vtx::minmax(gidx->data(), gidx->size(), &lo, &hi);
     }
     const std::uint64_t span = std::uint64_t(hi) - lo + 1;
     if (span > 4 * std::uint64_t(n) + 1024) return false;
@@ -1726,8 +1731,10 @@ bool Kelvin::ff_gpu_prepare(std::size_t n, const std::vector<std::uint32_t>* gid
         o.type = static_cast<std::uint8_t>(a.type);
         o.count = static_cast<std::uint8_t>(a.count);
     }
-    vid->resize(gidx->size());
-    for (std::size_t k = 0; k < gidx->size(); ++k) (*vid)[k] = (*gidx)[k] - lo;
+    if (!contiguous) {
+        vid->resize(gidx->size());
+        vtx::rebase(gidx->data(), gidx->size(), lo, vid->data());
+    }
     *vertices = static_cast<std::uint32_t>(span);
     return true;
 }
@@ -1788,7 +1795,8 @@ void Kelvin::draw_end() {
     unsigned vsize = 0;
     std::size_t n = 0;
     std::vector<std::uint32_t>& gidx = gidx_scratch_;
-    gidx.clear();
+    const std::vector<std::uint32_t>* garr = nullptr;   // vertex arrays: the guest index of each position
+    bool gcontig = false;                               // ... and they are consecutive (one DRAW_ARRAYS run)
     if (!inline_array_.empty()) {
         // Inline array: enabled attributes packed in slot order, tightly (pgraph renderers, (U)).
         src = kInline;
@@ -1797,11 +1805,22 @@ void Kelvin::draw_end() {
         n = vsize ? inline_array_.size() / vsize : 0;
     } else if (!elements_.empty() || !ranges_.empty()) {
         src = kArrays;
-        gidx = elements_;
-        if (gidx.empty())
-            for (const auto& r : ranges_)
-                for (std::uint32_t i = 0; i < r.second; ++i) gidx.push_back(r.first + i);
-        n = gidx.size();
+        if (!elements_.empty()) {
+            garr = &elements_;
+        } else {
+            std::size_t total = 0;
+            for (const auto& r : ranges_) total += r.second;
+            gidx.resize(total);
+            std::uint32_t* g = gidx.data();
+            gcontig = true;
+            for (const auto& r : ranges_) {
+                gcontig = gcontig && (g == gidx.data() || r.first == g[-1] + 1);
+                for (std::uint32_t i = 0; i < r.second; ++i) g[i] = r.first + i;
+                g += r.second;
+            }
+            garr = &gidx;
+        }
+        n = garr->size();
     } else {
         n = immediate_.size();
     }
@@ -1819,9 +1838,9 @@ void Kelvin::draw_end() {
     std::vector<std::uint32_t>& vid = vid_scratch_;
     const bool raw_ok = src != kImmediate && trace_draws_ == 0 && !two_side_;
     const bool gpu_vp = raw_ok && exec_mode_ == 2 && r_->gpu_vp() &&
-                        ff_gpu_prepare(n, src == kArrays ? &gidx : nullptr, &vid, &vpd.attr, &vpd.vertices);
+                        ff_gpu_prepare(n, src == kArrays ? garr : nullptr, gcontig, &vid, &vpd.attr, &vpd.vertices);
     const bool gpu = raw_ok && exec_mode_ != 2 && r_->gpu_ff() &&
-                     ff_gpu_prepare(n, src == kArrays ? &gidx : nullptr, &vid, &ffd.attr, &ffd.vertices);
+                     ff_gpu_prepare(n, src == kArrays ? garr : nullptr, gcontig, &vid, &ffd.attr, &ffd.vertices);
     const bool on_gpu = gpu || gpu_vp;
     std::vector<NvVertex>& v = v_scratch_;   // reused across draws: no allocation per draw once warmed up
     if (gpu) {
@@ -1848,7 +1867,7 @@ void Kelvin::draw_end() {
         } else if (src == kArrays) {
             in.resize(n);
             for (std::size_t i = 0; i < n; ++i)
-                if (!fetch_array_vertex(gidx[i], &in[i])) ++st_.vertex_fetch_failures;
+                if (!fetch_array_vertex((*garr)[i], &in[i])) ++st_.vertex_fetch_failures;
         } else {
             in = immediate_;
         }
@@ -1867,21 +1886,11 @@ void Kelvin::draw_end() {
     const auto t1 = clk::now();
     st_.transform_ns += static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(t1 - t0).count());
     std::vector<std::uint32_t>& idx = idx_scratch_;
-    idx.clear();
     if (flat_shade_) feature("flat shading (drawn smooth)");
-    auto tri = [&](std::size_t a, std::size_t b, std::size_t c) {
-        idx.push_back(static_cast<std::uint32_t>(a));
-        idx.push_back(static_cast<std::uint32_t>(b));
-        idx.push_back(static_cast<std::uint32_t>(c));
-    };
-    switch (prim_) {
-    case kTriangles: for (std::size_t i = 0; i + 2 < n; i += 3) tri(i, i + 1, i + 2); break;
-    case kTriStrip: for (std::size_t i = 0; i + 2 < n; ++i) (i & 1) ? tri(i + 1, i, i + 2) : tri(i, i + 1, i + 2); break;
-    case kTriFan: case kPolygon: for (std::size_t i = 1; i + 1 < n; ++i) tri(0, i, i + 1); break;
-    case kQuads: for (std::size_t i = 0; i + 3 < n; i += 4) { tri(i, i + 1, i + 2); tri(i, i + 2, i + 3); } break;
-    case kQuadStrip: for (std::size_t i = 0; i + 3 < n; i += 2) { tri(i, i + 1, i + 3); tri(i, i + 3, i + 2); } break;
-    default: break;
-    }
+    // Triangle list (src/gfx/vtx_index.hpp). GPU draws map each position to its vertex of the uploaded span here, in
+    // the same pass (vid empty = the identity); CPU draws index the transformed vertices directly.
+    idx.resize(vtx::tri_list_size(prim_, n));
+    idx.resize(vtx::tri_list(prim_, n, on_gpu && !vid.empty() ? vid.data() : nullptr, idx.data()));
     if (idx.empty()) return;
     if (two_side_ && !on_gpu) {
         // Two-sided colour (xemu psh.c: gl_FrontFacing ? vtxD : vtxB): back-facing triangles take the back colours. A
@@ -1912,13 +1921,16 @@ void Kelvin::draw_end() {
             }
         }
     }
-    if (on_gpu && !vid.empty())
-        for (std::uint32_t& i : idx) i = vid[i];   // positions -> vertices of the uploaded span
     ++st_.draws;
     st_.triangles += idx.size() / 3;
     const auto t2 = clk::now();
-    const NvDrawState ds = draw_state();
-    count_draw_kind(v, ds.combiner);
+    // Draw state (combiner, texture and render-target stages) is the profiler's "state" phase, not "vertex".
+    const NvDrawState ds = [&] {
+        ngb::prof::RenderScope state_phase(ngb::prof::kState);
+        NvDrawState d = draw_state();
+        count_draw_kind(v, d.combiner);
+        return d;
+    }();
     const auto t3 = clk::now();
     st_.state_ns += static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(t3 - t2).count());
     if (trace_draws_ > 0 && log_) {
