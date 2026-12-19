@@ -970,6 +970,34 @@ over budget. Neither changes the render thread's 25 ms in gameplay, so gameplay 
 headroom and keeps missing at p95 (frames where the render thread needs over 33 ms). The levers, biggest first: the
 render thread's parse and record work (identical frames), the vertex path (separate track), then the GPU.
 
+## rc8 GPU passes: where a fight's GPU time goes (host, 2026-12-19)
+
+**Tool.** `NGB_PGRAPH_GPU_PASSES=1` (host harness and console `ngb-env.txt`, off by default) writes a timestamp at every
+boundary between render passes and transfers of a command buffer, never inside a pass, and sums the segments per class:
+kind (`pass`, `clear_image`, `resolve`, `upload`, `copy`, `readback`), target size, depth, samples, with draws, blended
+draws, uber-combiner draws and clears per flip (`src/pgraph/gpu_pass_prof.hpp`). Host: `pgraph: gpu_pass` lines in the
+run summary, `NGB_PGRAPH_GPU_PASSES_FLIPS=from-to` for a window. Console: `GPU_PASSES` diag lines, the top 8 classes of a
+600-flip window per diag block. A segment includes the barriers in front of it. Frames with the profiler on are
+byte-identical to frames with it off (690 of 690, fight route below).
+
+**Fight window (H).** `fight.txt` route (gameplay to 300 s, then attacks with movement), deterministic capture, console
+memory, scale 1.5 (main target 1080x720), specialised pipelines (`NGB_PGRAPH_SPEC=sync`), flips 18,950-20,650. GPU
+2.26 ms per flip on the M1 (the console's fight estimate is about 22 ms: factor about 10).
+
+| Class (per flip) | Segments | GPU ms | Share | Draws | Blended | Notes |
+|---|---|---|---|---|---|---|
+| main target 1080x720 + depth | 4.55 | 1.51 | 67 % | 263 | 112 | split 4.5 times by render-to-texture work; 1 quad clear, 1 depth clear |
+| 384x384 + depth | 3.00 | 0.28 | 12 % | 3 | 1 | one quad clear each |
+| 384x192 + depth | 1.00 | 0.16 | 7 % | 1 | 0 | |
+| 192x192 + depth | 2.00 | 0.15 | 7 % | 18 | 0 | one depth clear |
+| snapshot copy 1080x720 | 1.00 | 0.10 | 4.5 % | — | — | the flip's copy for the compositor |
+| 768x768, start of buffer, uploads | — | 0.05 | 2 % | — | — | texture uploads 0.01 per flip once warm |
+
+No draw went through the uber combiner in the window (warm specialised pipelines; the rc7 cache and prewarm give the
+console the same steady state). No resolves (MSAA off), no readbacks, about 10 image barriers per flip. The cost is the
+main scene: two thirds of the time, 43 % of its draws blended. The small targets are about a quarter on the host, but
+their segments are mostly fixed per-pass cost there (one or three draws each).
+
 ## Open items
 
 **G1 (needs the disc, on PC and host):** measured in gameplay since PR #87 (section "G1 from gameplay"): not passed.

@@ -21,6 +21,7 @@
 #include "../gfx/combiner_glsl.hpp"
 #include "../gfx/nv_renderer.hpp"
 #include "../gfx/pipeline_cache.hpp"
+#include "gpu_pass_prof.hpp"
 
 #include <array>
 #include <atomic>
@@ -276,6 +277,11 @@ public:
     // Why DXT is (or is not) sampled as BC1-3: "bc=1" or "bc=0 reason=..." (set by open/open_shared).
     const std::string& bc_status() const { return bc_status_; }
     const WorkCounters& work() const { return work_; }
+    // Per-pass GPU time (NGB_PGRAPH_GPU_PASSES=1 at open; gpu_pass_prof.hpp): off unless asked for, and only with
+    // graphics timestamps. The commands recorded are the same; only timestamp writes are added between passes.
+    bool gpu_pass_profiling() const { return pass_q_ != 0; }
+    const GpuPassStats& gpu_pass_stats() const { return pass_stats_; }
+    void reset_gpu_pass_stats() { pass_stats_ = GpuPassStats(); }
 
 private:
     struct Buffer {
@@ -574,6 +580,7 @@ private:
         VkQueryPool qpool = VK_NULL_HANDLE;
         bool timed = false;
         DescCache dcache;
+        std::vector<GpuSegMeta> segs;   // per-pass profiling: the segments its command buffer recorded
     };
     // The other submit contexts (their resources swap with the current members in swap_ctx()). spare_ is the next one
     // to record into (the oldest submit); spare2_ exists with three contexts and holds the newest submit. Three
@@ -588,7 +595,14 @@ private:
     VkQueryPool qpool_ = VK_NULL_HANDLE;   // the recording context's two timestamps (start, end)
     bool timed_ = false;                    // its command buffer wrote them
     double ts_period_ns_ = 0;
-    void collect_gpu_time(VkQueryPool qp, bool* timed);
+    void collect_gpu_time(VkQueryPool qp, bool* timed, std::vector<GpuSegMeta>* segs);
+    // Per-pass profiling: timestamps 2.. of the pool mark segment starts (pass_q_ of them, 0 = off); segs_ is the
+    // recording context's segment list. gpu_mark() closes the open segment and opens one of `kind` (outside a pass).
+    std::uint32_t pass_q_ = 0;
+    std::vector<GpuSegMeta> segs_;
+    GpuPassStats pass_stats_;
+    void gpu_mark(GpuSeg kind, const Img* im = nullptr, const Img* z = nullptr);
+    GpuSegMeta* gpu_seg() { return pass_q_ && !segs_.empty() ? &segs_.back() : nullptr; }
     bool aniso_ = false;
     float max_aniso_ = 1.0f;
     gfx::NvQuality quality_;
