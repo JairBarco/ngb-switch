@@ -423,8 +423,8 @@ def render_pipelines(r, p):
               d.get("compile_max_ms", "-"), d.get("sync_compiles", "-"), d.get("sync_ms", "-"), d.get("skipped_draws", "-"),
               d.get("uber_draws", "?"), d.get("cache_saves", "-")))
         if "draw_waits" in d or "cache_loaded" in d:   # rc7 fields
-            p("  draw waits %s (%s ms, max %s ms), prewarm left %s, cache loaded %s bytes (recipes %s), cache hits %s / "
-              "misses %s" % (d.get("draw_waits", "-"), d.get("draw_wait_ms", "-"), d.get("draw_wait_max_ms", "-"),
+            p("  draw waits %s (%s ms, max %s ms, timeouts %s), prewarm left %s, cache loaded %s bytes (recipes %s), cache hits %s / "
+              "misses %s" % (d.get("draw_waits", "-"), d.get("draw_wait_ms", "-"), d.get("draw_wait_max_ms", "-"), d.get("draw_wait_timeouts", "-"),
                              d.get("prewarm_left", "-"), d.get("cache_loaded", "-"), d.get("recipes_status", "-"),
                              d.get("cache_hits", "-"), d.get("cache_misses", "-")))
     lio = next((b for b in reversed(r.scenes) if "io" in b), None)

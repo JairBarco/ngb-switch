@@ -126,6 +126,7 @@ public:
         double prewarm_ms = 0;
         std::uint64_t draw_waits = 0;      // draws that waited for their uber twin (NGB_PGRAPH_DRAW_WAIT)
         double draw_wait_ms = 0, draw_wait_max_ms = 0;
+        std::uint64_t draw_wait_timeouts = 0;   // waits that hit the 400 ms cap (then skipped)
         std::uint64_t prewarm_left = 0;    // recipes not handed to the compile worker yet
         // The SD-card cache across launches: blob bytes loaded at open (0 = cold or driver mismatch), creation-feedback
         // hits/misses, recipes.bin status at open (missing / ok / corrupt ...).

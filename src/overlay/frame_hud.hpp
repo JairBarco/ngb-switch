@@ -57,6 +57,9 @@ public:
     // known it is on the game line ("game 30.0 fps  100% speed"), and under 95 % the verdict is Over whatever the fps.
     void set_game_speed(double speed) { game_speed_ = speed; }
     double game_speed() const { return game_speed_; }
+    // The internal render scale in force (dynamic resolution moves it); shown on the CPU/GPU line ("1.50x"). <= 0 hides it.
+    void set_render_scale(double s) { render_scale_ = s; }
+    double render_scale() const { return render_scale_; }
 
     // Top-right panel. scale 0 picks 1 below 1000 px height, else 2.
     void draw(DrawList& dl, int surface_w, int surface_h, Lang lang, bool high_contrast, double budget_ms, int scale = 0) const;
@@ -67,6 +70,7 @@ private:
     std::size_t head_ = 0;
     double game_fps_ = -1;
     double game_speed_ = -1;
+    double render_scale_ = -1;
 };
 
 }  // namespace ngb::overlay

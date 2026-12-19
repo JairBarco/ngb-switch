@@ -7,6 +7,7 @@ namespace ngb::gfx {
 
 std::vector<double> dyn_res_steps(double ceiling, double floor_scale) {
     static const double kLadder[] = {2.25, 2.0, 1.75, 1.5, 1.25, 1.0};
+    floor_scale = std::max(floor_scale, kDynResHardFloor);   // never below native, whatever the config says
     if (!(ceiling > 0)) ceiling = 1.0;
     std::vector<double> s{ceiling};
     if (ceiling <= floor_scale) return s;

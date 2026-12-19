@@ -339,13 +339,13 @@ Z24 scaling) and any filtering of the result are unverified on hardware, and the
 the zeta image (sampled usage, layout transitions between the shadow pass and its readers) and change both combiner
 shaders. Until that can be checked against a hardware or trusted reference capture, wrong shadows are worse than none,
 so there are two policies (`Kelvin::ShadowPolicy`):
-- **Legacy** (default, unchanged image): the stage samples `(0, 0, 0, 1)` like any undecoded texture; the census keeps
+- **Legacy** (`NGB_PGRAPH_SHADOWS=legacy`; the rc6 image): the stage samples `(0, 0, 0, 1)` like any undecoded texture; the census keeps
   `fmt:2e` and `mode:2`.
-- **Lit, "simple shadows"** (`NGB_PGRAPH_SHADOWS=lit`, host env or console `ngb-env.txt`): the stage samples
+- **Lit, "simple shadows"** (default since rc7, DECISIONS_LOG GFX-RC7-1; host env or console `ngb-env.txt`): the stage samples
   `(1, 1, 1, 1)`, as if every compare passed. Nothing is darkened by a stage we cannot evaluate, and the depth texture
   is never mapped, hashed or uploaded (one shared 1×1 texel). The census adds `shadow_lit*N`.
 Goldens `nv_shadow_legacy` and `nv_shadow_lit` (synthetic) pin both on the CPU reference and on Vulkan. The real
-compare is the follow-up once a reference exists; the default change is the supervisor's call.
+compare is the follow-up once a reference exists.
 
 **Scale-dependent values.** Everything that is "per pixel" must be multiplied by the target's scale factor:
 - viewport and scissor;

@@ -136,8 +136,10 @@ void FrameHud::draw(DrawList& dl, int W, int H, Lang lang, bool hc, double budge
                                          tr(lang, Str::HudBudget) + " " + f1(budget), cols));
     ty += ch;
     if (work_line) {
+        char rs[16] = "";
+        if (render_scale_ > 0) std::snprintf(rs, sizeof rs, "  %.2fx", render_scale_);
         dl.text(tx, ty, S, dim, fit_text("CPU " + (cpu >= 0 ? f1(cpu) : std::string("-")) + "  GPU " +
-                                             (gpu >= 0 ? f1(gpu) : std::string("-")) + " ms", cols));
+                                             (gpu >= 0 ? f1(gpu) : std::string("-")) + " ms" + rs, cols));
         ty += ch;
     }
     ty += pad;

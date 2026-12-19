@@ -35,6 +35,15 @@ TEST(steps_follow_the_ladder_under_the_ceiling) {
     CHECK_NEAR(o[0], 1.6, 1e-9);
     CHECK_NEAR(o[1], 1.5, 1e-9);
     for (std::size_t i = 1; i < s.size(); ++i) CHECK(s[i] < s[i - 1]);
+    // Hard floor: a config floor under native is raised to 1.0 (never below the guest's 480 lines).
+    const auto f = dyn_res_steps(2.0, 0.5);
+    CHECK_NEAR(f.back(), 1.0, 1e-9);
+    DynResConfig low;
+    low.floor_scale = 0.25;
+    DynResController c(low);
+    c.reset(1.5);
+    for (int i = 0; i < 400; ++i) c.feed(100.0, i * 500.0);   // far over budget for 200 s
+    CHECK_NEAR(c.scale(), 1.0, 1e-9);
 }
 
 TEST(balanced_handheld_over_budget_settles_and_stays) {

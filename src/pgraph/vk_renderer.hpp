@@ -116,11 +116,12 @@ public:
     // (rc6 behaviour: white "Now Loading" flashes, missing assets); Critical waits for the twin when the draw is a 2D
     // one (depth test off: clears are separate, but full-screen quads, fades, loading screens and HUD are 2D draws);
     // All waits for every draw. The worker builds uber twins before any specialised pipeline, so a wait is at most the
-    // build in flight plus the twin. A wait gives up after kDrawWaitCapMs (then the draw is skipped and counted).
+    // build in flight plus the twin. A wait gives up after kDrawWaitCapMs (then the draw is skipped and counted in
+    // draw_wait_timeouts). rc7: Critical by default (supervisor, DECISIONS_LOG 2026-12-19); the cap bounds the hitch.
     // NGB_PGRAPH_DRAW_WAIT=skip|critical|all (read at open; host and console ngb-env.txt) overrides kDefaultDrawWait.
     enum class DrawWait { Skip, Critical, All };
-    static constexpr DrawWait kDefaultDrawWait = DrawWait::Skip;   // image-changing: the supervisor flips the default
-    static constexpr double kDrawWaitCapMs = 4000.0;
+    static constexpr DrawWait kDefaultDrawWait = DrawWait::Critical;
+    static constexpr double kDrawWaitCapMs = 400.0;
     void set_draw_wait(DrawWait w) { draw_wait_ = w; }
     DrawWait draw_wait() const { return draw_wait_; }
     SpecPipelines spec_pipelines() const { return spec_mode_; }
@@ -168,6 +169,7 @@ public:
         std::uint64_t skipped_draws = 0;       // draws dropped because their uber pipeline was still compiling
         std::uint64_t draw_waits = 0;          // draws that waited for their uber twin instead (DrawWait)
         double draw_wait_ms = 0, draw_wait_max_ms = 0;
+        std::uint64_t draw_wait_timeouts = 0;  // waits that hit kDrawWaitCapMs (the draw was then skipped)
         std::uint64_t prewarm_left = 0;        // recipes not handed to the worker yet (published per frame)
         std::uint64_t sync_compiles = 0;       // pipelines built ON the render thread (tests, Off/Sync modes, failed twins)
         double sync_compile_ms = 0, sync_compile_max_ms = 0;

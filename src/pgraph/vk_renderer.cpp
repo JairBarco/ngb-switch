@@ -1580,6 +1580,7 @@ bool VkNvRenderer::wait_uber(const PipeKey& k) {
     }
     const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
     ++pstats_.draw_waits;
+    if (!built && !uber_failed_.count(k)) ++pstats_.draw_wait_timeouts;
     pstats_.draw_wait_ms += ms;
     pstats_.draw_wait_max_ms = std::max(pstats_.draw_wait_max_ms, ms);
     return built;
