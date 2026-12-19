@@ -35,9 +35,10 @@ Off by default in the code; `ngb package --package-dir` ships `profile = true` i
 ## Output (logs/diag-NNN.txt, at most 64 KiB per run)
 ```
 PROF_CFG v=1 hz=500 scene_ms=10000 top=30 key=pc64 src=pc max_bytes=65536
-PROF s=3 t=20 ms=10000 samples=4980 nopc=0 [label=x] guest=lifted:3012,shim:1500,.. render=parse:..,idle:.. frames=612 frame=33.5/50.0/66.0 gframe=a/b/c guest_cpu=a/b/c pusher=.. render=.. gpu_wait=.. vblank=..
+PROF s=3 t=20 ms=10000 samples=4980 nopc=0 [label=x] cls=gameplay guest=lifted:3012,shim:1500,.. render=parse:..,idle:.. frames=612 frame=33.5/50.0/66.0 gframe=a/b/c over30=n guest_cpu=a/b/c pusher=.. render=.. gpu_wait=.. vblank=..
+WORST s=3 r=1 frame=120.0 guest_cpu=.. pusher=.. render=.. gpu_wait=.. vblank=.. why=render
 HOT s=3 r=1 id=0x1a2b40 n=812
-WORST s=T r=1 frame=120.0 guest_cpu=.. pusher=.. render=.. gpu_wait=.. vblank=..
+PROF_CLASS cls=gameplay scenes=n gframes=n gframe=p50/p95/p99 over30=n over30_pct=x worst=ms why=phase s=n
 PROF_COST hz=500 ticks=.. missed=.. no_pc=.. src_us_avg=.. stopped_pct=..
 PROF_SRC pc_ok=.. pc_failed=.. last_rc=0x.. mode=pc|zone-only
 PROF_END scenes=.. dropped=.. lost=.. bytes=..
@@ -46,8 +47,21 @@ PROF_END scenes=.. dropped=.. lost=.. bytes=..
 game hook calls it yet: the game exposes no level change we read). `frame` is per presented frame, `gframe` per guest flip (the game's own frame, ms between flips). Frame times are
 milliseconds p50/p95/p99 per presented frame: guest CPU and render-thread CPU (thread tick counts), the guest's waits on the renderer (flip plus full ring), and
 the vblank pacing sleep. The sync pusher runs inside the guest thread, so `pusher` is 0 until the async pusher reports.
-Size bound: the run total and `PROF_END` always fit (4 KiB reserved). Scenes are written in full (top 30, WORST) while under
-half the budget, then top 10, then the `PROF` line only, then dropped and counted in `PROF_END dropped=`.
+Size bound: the run total, the `PROF_CLASS` lines and `PROF_END` always fit (4 KiB reserved). Scenes are written in full
+(top 30, 8 WORST) for the first quarter of the budget, then with the 3 slowest frames and the top 10, then as the `PROF`
+line with its frame breakdown only (rc8: the frame line is never dropped before the scene is), then dropped and counted
+in `PROF_END dropped=`. A 64 KiB log keeps about 80 scenes of 10 s (rc6 kept about 40, then lost the frame lines).
+
+**Scene classes and the 30 fps verdict (rc8).** Each scene gets `cls=`, a heuristic from its own counters: `loading`
+(no game flips, the guest waiting on objects at least half the time or on a full ring 30 %, or game frames of 120 ms and
+more), `movie` (guest 35 % or more in the kernel shim, where the native movie kernels run), `menu` (render thread under
+15 % busy at the display rate), else `gameplay`. `over30` counts game frames longer than 34 ms (missed 30 fps). `why=` on
+a WORST line is the phase that dominates that frame (the largest of guest CPU, pusher, render thread, GPU wait, vblank
+sleep), or `unattributed` when none reaches a quarter of it (a compile or I/O wait the presenter does not see). At the end
+of the run one `PROF_CLASS` line per class sums every scene of the class, written or dropped: game-frame percentiles,
+`over30` (for `movie` the cinematic drop counter) and the slowest frame with its cause and scene. `scripts/diag-summary`
+prints them with a one-line verdict naming the classes that miss 30 fps (more than 1 % of game frames over budget,
+loading excluded).
 The lines are written to the diag file every 10 s and at exit.
 
 ## Reading it

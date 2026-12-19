@@ -161,6 +161,63 @@ TEST(output_is_bounded_for_a_long_run) {
     CHECK(last.find("HOT s=T r=30 ") != std::string::npos);
 }
 
+TEST(frame_cause_names_the_dominant_phase) {
+    FrameTimes f;
+    f.frame = 80;
+    f.render = 40;
+    f.gpu_wait = 10;
+    CHECK(std::strcmp(frame_cause(f), "render") == 0);
+    f.render = 5;
+    f.gpu_wait = 60;
+    CHECK(std::strcmp(frame_cause(f), "gpu_wait") == 0);
+    FrameTimes g;
+    g.frame = 400;   // a compile or I/O wait no phase saw
+    g.guest_cpu = 10;
+    CHECK(std::strcmp(frame_cause(g), "unattributed") == 0);
+}
+
+// Scenes are classed from their own counters; PROF_CLASS sums game frames per class at the end of the run, and the
+// frame breakdown survives in a scene written at the lowest level.
+TEST(scene_classes_and_per_class_percentiles) {
+    Config c;
+    c.scene_ms = 1000;
+    Profiler p(c);
+    std::uint64_t t = 0;
+    auto scene = [&](std::uint8_t guest, std::uint8_t render, double gframe, double worst_render) {
+        const std::uint64_t t0 = t;
+        for (; t < t0 + 1000; t += 2) p.sample(t, 0x1000, guest, render);
+        for (std::uint64_t k = t0; k < t0 + 1000; k += static_cast<std::uint64_t>(gframe)) {
+            p.guest_flip(k, gframe);
+            FrameTimes f;
+            f.frame = gframe;
+            f.render = worst_render * 0.5;
+            p.frame(k, f);
+        }
+        FrameTimes w;
+        w.frame = 90;
+        w.render = worst_render;
+        p.frame(t0 + 500, w);
+    };
+    scene(kWaitVblank, kRenderIdle, 16.7, 1);   // menu
+    scene(kWaitFlip, kParse, 33.3, 60);         // gameplay: render bound
+    scene(kWaitFlip, kParse, 50.0, 70);         // gameplay, missing 30 fps
+    scene(kShim, kRenderIdle, 16.7, 1);         // movie (the kernels run in the shim zone)
+    scene(kWaitObject, kRenderIdle, 300, 1);    // loading
+    p.finish(t);
+    const std::string o = p.take_output();
+    CHECK(o.find("PROF s=1 t=0 ms=1000") != std::string::npos);
+    CHECK(o.find(" cls=menu ") != std::string::npos);
+    CHECK(o.find(" cls=gameplay ") != std::string::npos);
+    CHECK(o.find(" cls=movie ") != std::string::npos);
+    CHECK(o.find(" cls=loading ") != std::string::npos);
+    CHECK(o.find("PROF_CLASS cls=gameplay scenes=2 ") != std::string::npos);
+    CHECK(o.find("PROF_CLASS cls=menu scenes=1 ") != std::string::npos);
+    CHECK(o.find("over30=20 ") != std::string::npos);   // the 50 ms scene: 20 game frames over budget
+    CHECK(o.find("worst=90.0 why=render s=2") != std::string::npos);   // the first scene with the slowest frame
+    CHECK(o.find("WORST s=2 r=1 frame=90.0") != std::string::npos);
+    CHECK(o.find("why=render") != std::string::npos);
+}
+
 TEST(config_is_clamped_and_default_budget_is_64k) {
     Config c;
     CHECK(c.max_bytes == 65536 && c.top_n == 30 && c.scene_ms == 10000);

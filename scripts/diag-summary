@@ -167,7 +167,8 @@ def parse(name, text):
             r.stages.append(rest)
             if rest.startswith("Start "):
                 r.ticks = []    # a new boot in the same boot-ui.log: the timeline follows the last one
-        elif word in ("PROF_CFG", "PROF", "HOT", "WORST", "PROF_COST", "PROF_SRC", "PROF_END", "PROF_START", "PROF_KEY"):
+        elif word in ("PROF_CFG", "PROF", "HOT", "WORST", "PROF_COST", "PROF_SRC", "PROF_END", "PROF_START", "PROF_KEY",
+                      "PROF_CLASS"):
             parse_prof(r, word, rest)
         elif word == "GUEST_FPS":
             r.guest_fps = rest
@@ -197,10 +198,12 @@ def parse(name, text):
 
 def parse_prof(r, word, rest):
     if r.prof is None:
-        r.prof = {"cfg": {}, "scenes": {}, "order": [], "misc": {}}
+        r.prof = {"cfg": {}, "scenes": {}, "order": [], "misc": {}, "classes": []}
     pr = r.prof
     d = kv(rest)
-    if word == "PROF_CFG":
+    if word == "PROF_CLASS":
+        pr["classes"].append(d)
+    elif word == "PROF_CFG":
         pr["cfg"] = d
     elif word == "PROF_KEY":
         pr["cfg"]["key"] = d.get("key", "fn")
@@ -330,8 +333,9 @@ def render_prof(r, p, syms, top):
         h = sc["head"]
         total = num(h.get("samples"))
         head = "  scene %s" % ("TOTAL" if sid == "T" else sid)
-        head += " t=%ss len %.1fs samples %d%s" % (h.get("t", "?"), num(h.get("ms")) / 1000.0, total,
-                                                  (" label " + h["label"]) if "label" in h else "")
+        head += " t=%ss len %.1fs samples %d%s%s" % (h.get("t", "?"), num(h.get("ms")) / 1000.0, total,
+                                                    (" label " + h["label"]) if "label" in h else "",
+                                                    (" class " + h["cls"]) if "cls" in h and sid != "T" else "")
         p(head)
         for key, title in (("guest", "guest"), ("render", "render thread")):
             parts = []
@@ -344,7 +348,9 @@ def render_prof(r, p, syms, top):
         if "frames" in h:
             p("    frames %s (ms p50/p95/p99): frame %s | game frame %s | guest cpu %s | pusher %s | render %s | gpu wait %s | vblank wait %s" % (
                 h["frames"], h.get("frame", "-"), h.get("gframe", "-"), h.get("guest_cpu", "-"), h.get("pusher", "-"), h.get("render", "-"),
-                h.get("gpu_wait", "-"), h.get("vblank", "-")))
+                h.get("gpu_wait", "-"), h.get("vblank", "-")) + (" | game frames over 33.3 ms %s" % h["over30"] if "over30" in h else ""))
+        if sid != "T" and sc["worst"] and "why" in sc["worst"][0]:
+            p("    slowest: " + "; ".join("%s ms (%s)" % (w.get("frame"), w.get("why")) for w in sc["worst"][:3]))
         n = 30 if sid == "T" else top
         merged = merge_hot(sc["hot"], syms, 64 if cfg.get("key") == "pc64" else 0)[:n]
         if merged and total:
@@ -352,8 +358,26 @@ def render_prof(r, p, syms, top):
             for name, cnt in merged:
                 p("      %5.1f%% %6d  %s" % (100.0 * cnt / total, cnt, name))
         if sid == "T" and sc["worst"]:
-            p("    slowest frames (ms): " + "; ".join("%s guest %s render %s wait %s vblank %s" % (
-                w.get("frame"), w.get("guest_cpu"), w.get("render"), w.get("gpu_wait"), w.get("vblank")) for w in sc["worst"][:4]))
+            p("    slowest frames (ms): " + "; ".join("%s guest %s render %s wait %s vblank %s%s" % (
+                w.get("frame"), w.get("guest_cpu"), w.get("render"), w.get("gpu_wait"), w.get("vblank"),
+                (" why " + w["why"]) if "why" in w else "") for w in sc["worst"][:4]))
+    render_classes(pr, p)
+
+
+def render_classes(pr, p):
+    """PROF_CLASS lines: game-frame percentiles per scene class and the 30 fps verdict (rc8 item 5)."""
+    if not pr.get("classes"):
+        return
+    p("  per scene class (game frames, ms p50/p95/p99; over 33.3 ms = missed 30 fps; movie: cinematic drops):")
+    misses = []
+    for c in pr["classes"]:
+        pct = num(c.get("over30_pct"))
+        p("    %-9s scenes %-4s game frames %-7s %s | over 33.3 ms %s (%.1f%%) | worst %s ms (%s) in scene %s" % (
+            c.get("cls", "?"), c.get("scenes", "?"), c.get("gframes", "?"), c.get("gframe", "-"), c.get("over30", "?"), pct,
+            c.get("worst", "?"), c.get("why", "?"), c.get("s", "?")))
+        if pct >= 1.0 and c.get("cls") != "loading":
+            misses.append("%s (%.1f%% of game frames, worst %s ms, %s, scene %s)" % (c.get("cls"), pct, c.get("worst"), c.get("why"), c.get("s")))
+    p("  30 fps verdict: " + ("misses in " + "; ".join(misses) if misses else "every class at or under 1% of game frames over 33.3 ms (loading excluded)"))
 
 
 def tick_timeline(ticks, window_s=10, worst_n=6):

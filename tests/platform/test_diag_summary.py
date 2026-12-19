@@ -23,6 +23,8 @@ HOT s=T r=2 id=0x2000 n=280
 WORST s=T r=1 frame=120.0 guest_cpu=50.0 pusher=0.0 render=9.0 gpu_wait=40.0 vblank=1.0
 PROF_COST hz=500 ticks=6000 missed=0 no_pc=20 src_us_avg=9.5 stopped_pct=0.48
 PROF_SRC pc_ok=5980 pc_failed=20 last_rc=0x0 mode=pc
+PROF_CLASS cls=gameplay scenes=1 gframes=300 gframe=33.3/50.0/66.0 over30=40 over30_pct=13.3 worst=120.0 why=guest_cpu s=1
+PROF_CLASS cls=menu scenes=1 gframes=120 gframe=16.8/16.8/17.0 over30=0 over30_pct=0.0 worst=17.0 why=vblank s=2
 PROF_END scenes=2 dropped=0 lost=0 bytes=1200
 """
 
@@ -65,6 +67,9 @@ def main():
         check("lifted 60%, shim 30%, flip 10%" in r.stdout, "guest state shares")
         check("label boss" in r.stdout, "scene label")
         check("scene TOTAL" in r.stdout and "slowest frames" in r.stdout, "run total and worst frames")
+        check("per scene class" in r.stdout and "over 33.3 ms 40 (13.3%)" in r.stdout, "per-class game frames")
+        check("30 fps verdict: misses in gameplay (13.3% of game frames, worst 120.0 ms, guest_cpu, scene 1)" in r.stdout,
+              "30 fps verdict names the class and the cause")
         r = run(["--symbols", nm, log])
         check("alpha" in r.stdout and "gamma" in r.stdout and "beta" in r.stdout, "names resolved (nm)")
         check("40.0%    400  alpha" in r.stdout, "scene 1 alpha share")
