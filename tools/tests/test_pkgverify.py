@@ -42,6 +42,7 @@ class Base(unittest.TestCase):
     def make(self, compress=True, backend=None, **kw):
         orig = zpack.find_backend
         zpack.find_backend = lambda which=None: backend or self.backend
+        kw.setdefault("zpack_version", 1)  # these fixtures use a v1-only fake backend; v2 is in test_zpack_v2.py
         try:
             return package.assemble_console(self.pdir, self.nro, self.game, compress=compress, cache_dir=self.cache, **kw)
         finally:
