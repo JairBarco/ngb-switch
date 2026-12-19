@@ -148,6 +148,34 @@ public:
     uint64_t vp_methods() const { return vp_methods_; }
     uint64_t vp_voices_on() const { return voices_on_; }
     uint64_t vp_voices_ended() const { return voices_ended_; }
+    // Voice records the processor handled per list (0: 2D, 1: 3D, 2: multipass), counted per voice and frame.
+    uint64_t vp_list_voices(unsigned list) const { return list < 3 ? list_voices_[list] : 0; }
+    // A/B (apu_ab.hpp, default 0): bit n set = the voices of list n still run but are not reported to the mixer.
+    void set_list_mute(unsigned mask) { list_mute_ = mask & 7u; }
+    // Feed tracking (ADR 0043): where a guest-fed voice's read point passes the guest's write point.
+    //  - stream voices: an SSL list (A or B) the processor moves on to that the guest has not re-armed since the
+    //    processor last played it (no SSL A/B method, no segment write into its pages) would replay old packets;
+    //  - looping buffer voices the guest rewrites in place (a streaming ring: a chunk's bytes were seen to change
+    //    between two passes of the read point): the read point entering a chunk whose bytes are the same as the last
+    //    time it played it would replay old samples.
+    // Counted always ("stale"). With feed holds on (set_feed_hold, the default in the game NRO) such a voice is held at
+    // that point instead (no position advance, no notifier, nothing to the mixer: silence for that voice only) until
+    // the guest writes, at most kMaxHoldFrames per hold, so the processor never plays a guest-fed stream faster than
+    // the guest feeds it. Every other voice keeps playing at the pace clock.
+    struct FeedStats {
+        uint64_t ssl_flips = 0, ssl_stale = 0;            // stream list changes; changes onto a list not re-armed
+        uint64_t ring_voices = 0, ring_rewrites = 0, ring_stale = 0;  // looping buffers seen rewritten; stale entries
+        uint64_t held_frames = 0, holds = 0, hold_timeouts = 0;       // voice frames held; holds; holds given up
+    };
+    const FeedStats& feed_stats() const { return feed_; }
+    void set_feed_hold(bool on) { feed_hold_ = on; }
+    void set_feed_resume_frames(uint32_t n) { feed_resume_ = n; }  // default kResumeFrames (harness A/B)
+    bool feed_hold() const { return feed_hold_; }
+    static constexpr unsigned kRingBlocks = 1024, kMinBlockFrames = 64;
+    // Frames the guest must have written ahead before a held ring voice resumes. 0 (resume at once) measured best on the
+    // host harness: 50 ms halves the number of pauses but doubles the silence (ADR 0043). Harness A/B only.
+    static constexpr uint32_t kResumeFrames = 0;
+    static constexpr uint32_t kMaxHoldFrames = 750;  // 500 ms: then play on (a writer that rewrote the same bytes)
     uint64_t vp_notifies() const { return notifies_; }
     uint64_t vp_traps() const { return traps_; }
 
@@ -178,7 +206,19 @@ private:
         uint8_t ssl_index = 0, ssl_seg = 0;
         bool locked = false;
         uint32_t frac = 0;  // sub-sample position, 1/65536
+        // Feed tracking (see FeedStats).
+        bool ssl_armed[2] = {true, true};  // re-armed by the guest since the processor last played the list
+        uint32_t hold = 0;                 // frames held in the current hold (0: not held)
+        uint32_t rb_ba = 0, rb_lbo = 0, rb_ebo = 0, rb_fmt = 0, rb_blk = 0;  // the tracked buffer (0 blk: none)
+        int32_t rb_cur = -1;               // block the read point is in
+        bool rb_fed = false;               // a block was seen rewritten: a guest-fed ring
+        bool resume = false;               // the next record fades in (after a hold)
     };
+    // Per voice: block hashes taken when the read point entered each block (0: not played or silent).
+    uint32_t rb_sig_[kMaxVoices][kRingBlocks] = {};
+    void ssl_written(uint32_t page);
+    uint32_t buf_hash(uint32_t ba, uint32_t fmt, uint32_t s0, uint32_t s1) const;
+    bool ring_check(uint32_t v, VoiceState& s, uint32_t fmt, uint32_t cbo, uint32_t n, uint32_t lbo, uint32_t ebo);
 
     StubDevice regs_;
     VoiceState voices_[kMaxVoices];
@@ -189,6 +229,11 @@ private:
     Clock pace_;
     int64_t pace_last_ns_ = -1, pace_origin_ns_ = -1, pace_origin_guest_ns_ = 0;
     uint64_t pace_skipped_ = 0;
+    uint64_t list_voices_[3] = {0, 0, 0};
+    FeedStats feed_;
+    bool feed_hold_ = false;
+    uint32_t feed_resume_ = kResumeFrames;
+    unsigned list_mute_ = 0, cur_list_ = 0;
     uint64_t vp_frames_ = 0, vp_methods_ = 0, voices_on_ = 0, voices_ended_ = 0, notifies_ = 0, traps_ = 0;
     RamView ram_;
     ApuVoiceTap* attached_tap_ = nullptr;   // the tap attach() was last called on

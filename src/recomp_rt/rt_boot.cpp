@@ -29,6 +29,7 @@
 #include "ngb_perf.h"
 #include "ngb_rt.h"
 #include "posix_fault_host.hpp"
+#include "apu_ab.hpp"
 #include "archive_vfs.hpp"
 #include "crash_context.hpp"
 #include "posix_vfs.hpp"
@@ -649,9 +650,17 @@ int run(const BootOptions& opt, BootReport& rep) {
         // ADR 0039: real-time vblanks (game NRO) also pace the voice processor by the wall clock, so a guest slower than
         // the console still hears 48 kHz of real time; off for the harness and every replay (guest clock, as before).
         const glue::VblankHooks h = glue::vblank_hooks();
-        if (h.realtime) {
+        // A/B (apu_ab.hpp, ngb-env.txt): NGB_APU_PACE=guest keeps the rc5 guest-time voice processor; NGB_APU_LISTS mutes lists.
+        const dev::ApuAbFlags ab = dev::ApuAbFlags::from_env();
+        rt->devices.apu.set_list_mute(ab.list_mute);
+        if (ab.any() || !ab.warn.empty())
+            rt->log("[boot] APU A/B:" + (ab.any() ? " " + ab.describe() : std::string()) +
+                    (ab.warn.empty() ? std::string() : " (ignored: " + ab.warn + ")"));
+        if (h.realtime && !ab.pace_guest) {
             g_apu_wall = h.wall_now_ns ? h.wall_now_ns : &apu_steady_ns;
             rt->devices.apu.set_pace_clock(dev::Apu::Clock{nullptr, [](void*) { return g_apu_wall(); }});
+            // ADR 0043: guest-fed streams are held at the guest's write point (NGB_APU_PACE=wall: the rc6 behaviour).
+            rt->devices.apu.set_feed_hold(!ab.feed_hold_off);
         }
     }
     // Gamepads: controller port p on USB0 root port kPadRootPort[p], behind the controller's own 3-port hub (xemu's default xbox machine wiring: players 1-4
@@ -1036,6 +1045,35 @@ void apu_progress(uint64_t* vp_frames, bool* paced, uint64_t* skipped) {
     if (vp_frames) *vp_frames = g ? g->devices.apu.vp_frames() : 0;
     if (paced) *paced = g && g->devices.apu.paced();
     if (skipped) *skipped = g ? g->devices.apu.pace_skipped_frames() : 0;
+}
+
+void apu_voice_counters(uint64_t out[5]) {
+    for (int i = 0; i < 5; ++i) out[i] = 0;
+    if (!g) return;
+    const dev::Apu& a = g->devices.apu;
+    out[0] = a.vp_list_voices(0);
+    out[1] = a.vp_list_voices(1);
+    out[2] = a.vp_list_voices(2);
+    out[3] = a.vp_voices_on();
+    out[4] = a.vp_voices_ended();
+}
+
+void apu_feed_counters(uint64_t out[7]) {
+    for (int i = 0; i < 7; ++i) out[i] = 0;
+    if (!g) return;
+    const dev::Apu::FeedStats& f = g->devices.apu.feed_stats();
+    out[0] = f.ssl_flips; out[1] = f.ssl_stale; out[2] = f.ring_voices; out[3] = f.ring_stale;
+    out[4] = f.held_frames; out[5] = f.holds; out[6] = f.hold_timeouts;
+}
+
+void apu_pace_wall_now(bool feed_hold, int resume_frames) {
+    if (!g || g->devices.apu.paced()) return;
+    if (resume_frames >= 0) g->devices.apu.set_feed_resume_frames(static_cast<uint32_t>(resume_frames));
+    if (!g_apu_wall) g_apu_wall = &apu_steady_ns;
+    g->devices.apu.set_feed_hold(feed_hold);
+    g->devices.apu.set_pace_clock(dev::Apu::Clock{nullptr, [](void*) { return g_apu_wall(); }});
+    g->apu_tick.reset(new glue::ServiceTick(*g->sched, 4'000'000, [](void*) { g->devices.apu.frame(); }, nullptr));
+    if (!g->apu_tick->start()) g->log("[boot] APU service tick not started");
 }
 
 std::string live_summary() {

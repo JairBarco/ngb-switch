@@ -142,14 +142,37 @@ std::string format_audio_counters(const AudioCounters& c) {
     std::snprintf(b, sizeof b,
                   "AUDIO vp_pace=%s secs=%.1f underruns=%llu underruns_per_s=%.2f latency_ms=%.1f fill_ms=%.1f fill_avg_ms=%.1f "
                   "fill_min_ms=%.1f fill_max_ms=%.1f target_ms=%.1f drift_ppm=%lld concealed_ms=%.1f dropped_ms=%.1f "
-                  "starts=%llu out_frames=%llu nonsilent=%llu vp_frames=%llu vp_skipped=%llu sink_dropped=%llu",
+                  "starts=%llu out_frames=%llu nonsilent=%llu vp_frames=%llu vp_skipped=%llu sink_dropped=%llu clipped=%llu "
+                  "clipped_blocks=%llu",
                   c.paced ? "wall" : "guest", c.secs, (unsigned long long)c.underruns,
                   c.secs > 0 ? static_cast<double>(c.underruns) / c.secs : 0.0, c.fill_avg_ms + c.device_ms, c.fill_ms,
                   c.fill_avg_ms, c.fill_min_ms, c.fill_max_ms, c.target_ms, (long long)c.drift_ppm, c.concealed_ms,
                   c.dropped_ms, (unsigned long long)c.starts, (unsigned long long)c.out_frames,
                   (unsigned long long)c.nonsilent, (unsigned long long)c.vp_frames, (unsigned long long)c.vp_skipped,
-                  (unsigned long long)c.sink_dropped);
+                  (unsigned long long)c.sink_dropped, (unsigned long long)c.clipped,
+                  (unsigned long long)c.clipped_blocks);
     return b;
+}
+
+std::string format_apu_voices(const ApuVoiceCounters& c) {
+    if (!c.valid) return "APU_VOICES off (no audio output)";
+    char b[320];
+    std::snprintf(b, sizeof b,
+                  "APU_VOICES list2d=%llu list3d=%llu listmp=%llu effect_only=%llu voices_on=%llu voices_ended=%llu "
+                  "max_voices=%llu unsupported=%llu adpcm_rewrites=%llu",
+                  (unsigned long long)c.list2d, (unsigned long long)c.list3d, (unsigned long long)c.listmp,
+                  (unsigned long long)c.effect_only, (unsigned long long)c.voices_on, (unsigned long long)c.voices_ended,
+                  (unsigned long long)c.max_voices, (unsigned long long)c.unsupported,
+                  (unsigned long long)c.adpcm_rewrites);
+    std::string s = b;
+    if (c.feed) {
+        std::snprintf(b, sizeof b, " rings=%llu ring_stale=%llu ssl_stale=%llu holds=%llu held_ms=%llu holds_given_up=%llu",
+                      (unsigned long long)c.rings, (unsigned long long)c.ring_stale, (unsigned long long)c.ssl_stale,
+                      (unsigned long long)c.holds, (unsigned long long)(c.held_frames * 2 / 3),
+                      (unsigned long long)c.holds_given_up);
+        s += b;
+    }
+    return s;
 }
 
 namespace {

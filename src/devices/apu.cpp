@@ -33,6 +33,7 @@ void Apu::reset() {
     pace_last_ns_ = pace_origin_ns_ = -1;
     pace_origin_guest_ns_ = 0;
     pace_skipped_ = 0;
+    feed_ = FeedStats{};
     notifier_writes_ = pio_free_reads_ = gp_commands_ = 0;
     vp_frames_ = vp_methods_ = voices_on_ = voices_ended_ = notifies_ = traps_ = 0;
     update_irq();
@@ -162,6 +163,11 @@ void Apu::fe_method(uint32_t m, uint32_t arg) {
             VoiceState& s = voices_[v];
             s.ssl_index = s.ssl_seg = 0;
             s.frac = 0;
+            s.ssl_armed[0] = false;  // list A plays from now on; B is still fresh
+            s.ssl_armed[1] = true;
+            s.hold = 0;
+            s.rb_blk = 0;
+            s.resume = false;
             // Envelope phases from the argument (EF in bits 24-27, EA in 28-31), into PAR_STATE EFCUR/EACUR.
             voice_wr(v, kVoState, 0xFF000000u, ((arg >> 24) & 0xF) << 24 | ((arg >> 28) & 0xF) << 28);
             voice_wr(v, kVoState, kStateActive | kStateNew, kStateActive | kStateNew);
@@ -192,6 +198,7 @@ void Apu::fe_method(uint32_t m, uint32_t arg) {
                 const int i = m == kMSslB;
                 voices_[cur].ssl_base[i] = arg >> 8;
                 voices_[cur].ssl_count[i] = static_cast<uint8_t>(arg & 0xFF);
+                voices_[cur].ssl_armed[i] = true;
             }
             return;
         case kMPitch:
@@ -206,6 +213,7 @@ void Apu::fe_method(uint32_t m, uint32_t arg) {
     if (m >= kMSslSegFirst && m <= kMSslSegLast && !(m & 3)) {
         // 64 (offset, length) pairs from the current segment-list page.
         phys_wr32(reg(kVpSslAddr) + ssl_base_page_ * 8 + (m - kMSslSegFirst), arg);
+        ssl_written(ssl_base_page_ + (m - kMSslSegFirst) / 8);
         return;
     }
     // Whole-register voice fields: CFG_VBIN..CFG_MISC (0x300-0x318 -> 0x00-0x18), TAR_VOLA..C (0x360-0x368 ->
@@ -216,6 +224,161 @@ void Apu::fe_method(uint32_t m, uint32_t arg) {
     else if (m >= 0x360 && m <= 0x36C && !(m & 3)) voice_wr(cur, m - 0x300, 0xFFFFFFFFu, arg);
     else if (m == 0x374 || m == 0x378) voice_wr(cur, m - 0x300, 0xFFFFFFFFu, arg);
     // Everything else (HRTF, SGE, output buffers, submix headroom, context DMAs): accepted, no position effect.
+}
+
+void Apu::ssl_written(uint32_t page) {
+    // A segment entry written into a page some voice's list covers re-arms that list.
+    for (VoiceState& s : voices_)
+        for (int i = 0; i < 2; ++i)
+            if (s.ssl_count[i] && page >= s.ssl_base[i] && page < s.ssl_base[i] + s.ssl_count[i]) s.ssl_armed[i] = true;
+}
+
+namespace {
+// Bytes per sample frame (PCM) or per 64-sample block (ADPCM) of a voice format (apu_mixer.cpp's Fetch rules).
+uint32_t fmt_unit(uint32_t fmt, uint32_t* samples_per_unit) {
+    const uint32_t container = fmt >> 30, spb = 1 + ((fmt >> 16) & 0x1F), ch = (fmt & (1u << 27)) ? 2 : 1;
+    static constexpr uint32_t kBytes[4] = {1, 2, 0, 4};
+    if (container == 2) {
+        *samples_per_unit = 64;
+        return 36 * std::max(spb, ch);
+    }
+    *samples_per_unit = 1;
+    return kBytes[container] * std::max(spb, ch);
+}
+}  // namespace
+
+uint32_t Apu::buf_hash(uint32_t ba, uint32_t fmt, uint32_t s0, uint32_t s1) const {
+    // FNV-1a over the bytes of sample frames s0..s1-1 of a buffer voice (through the VP SGE table, page by page).
+    // 0 means "all silent" (all bytes 0, or 0x80 for 8-bit PCM): never treated as stale.
+    uint32_t spu = 1;
+    const uint32_t unit = fmt_unit(fmt, &spu);
+    uint32_t off = s0 / spu * unit;
+    const uint32_t end = (s1 + spu - 1) / spu * unit;
+    const uint8_t quiet = (fmt >> 30) == 0 && ((fmt >> 28) & 3) == 0 ? 0x80 : 0x00;
+    uint32_t h = 2166136261u;
+    bool silent = true;
+    const uint32_t sge = reg(kVpSgeAddr);
+    while (off < end) {
+        const uint32_t lin = ba + off, n = std::min(end - off, 4096 - lin % 4096);
+        const uint32_t pa = phys_rd32(sge + (lin / 4096) * 8) + lin % 4096;
+        const uint8_t* p = ram_.map(ram_.user, pa, n);
+        if (p) {
+            for (uint32_t k = 0; k < n; ++k) {
+                silent = silent && p[k] == quiet;
+                h = (h ^ p[k]) * 16777619u;
+            }
+        }
+        off += n;
+    }
+    return silent ? 0 : (h ? h : 1);
+}
+
+bool Apu::ring_check(uint32_t v, VoiceState& s, uint32_t fmt, uint32_t cbo, uint32_t n, uint32_t lbo, uint32_t ebo) {
+    // A looping buffer the guest rewrites while it plays (a DirectSound streaming ring): the guest writes behind the
+    // read point; a block ahead of it that still holds the bytes the processor played there one lap ago is past the
+    // guest's write point. Blocks of kMinBlockFrames or more, at most kRingBlocks per buffer.
+    const uint32_t ba = voice_rd(v, kVoPslStart) & 0x00FFFFFF;
+    uint32_t* sig = rb_sig_[v];
+    if (s.rb_blk == 0 || s.rb_ba != ba || s.rb_lbo != lbo || s.rb_ebo != ebo || s.rb_fmt != fmt) {
+        s.rb_ba = ba; s.rb_lbo = lbo; s.rb_ebo = ebo; s.rb_fmt = fmt;
+        const uint32_t len = ebo + 1, b = std::max<uint32_t>(kMinBlockFrames, (len + kRingBlocks - 1) / kRingBlocks);
+        s.rb_blk = (b + 63) / 64 * 64;
+        s.rb_cur = -1;
+        s.rb_fed = false;
+        s.hold = 0;
+        for (uint32_t i = 0; i < kRingBlocks; ++i) sig[i] = 0;
+    }
+    if (lbo > ebo) return true;
+    const uint32_t loop_len = ebo + 1 - lbo;
+    const auto at = [&](uint64_t p) {  // position p samples after cbo, in play order
+        const uint64_t q = uint64_t(cbo) + p;
+        return static_cast<uint32_t>(q <= ebo ? q : lbo + (q - ebo - 1) % loop_len);
+    };
+    const auto block_of = [&](uint32_t pos) { return static_cast<int32_t>(pos / s.rb_blk); };
+    const auto range = [&](int32_t b, uint32_t* s0, uint32_t* s1) {
+        *s0 = static_cast<uint32_t>(b) * s.rb_blk;
+        *s1 = std::min(*s0 + s.rb_blk, ebo + 1);
+    };
+    // Blocks the frame enters (up to the last sample it reads, plus the look-ahead one) and the block after them.
+    int32_t entered[8];
+    uint32_t hashes[8];
+    unsigned ne = 0;
+    int32_t last = s.rb_cur;
+    for (uint64_t p = 0; p <= n && ne < 8;) {
+        const uint32_t pos = at(p);
+        const int32_t b = block_of(pos);
+        if (b != last && b < static_cast<int32_t>(kRingBlocks)) entered[ne++] = last = b;
+        p += std::min<uint32_t>((static_cast<uint32_t>(b) + 1) * s.rb_blk, ebo + 1) - pos;  // to the next block
+    }
+    int32_t la = -1;
+    {
+        const uint32_t lpos = at(n);
+        uint32_t s0, s1;
+        range(block_of(lpos), &s0, &s1);
+        const uint32_t nxt = s1 > ebo ? lbo : s1;  // first sample of the following block in play order
+        la = block_of(nxt);
+        if (la >= static_cast<int32_t>(kRingBlocks)) la = -1;
+    }
+    bool stale_enter = false, stale_ahead = false, rewritten = false;
+    for (unsigned i = 0; i < ne; ++i) {
+        uint32_t s0, s1;
+        range(entered[i], &s0, &s1);
+        hashes[i] = buf_hash(ba, fmt, s0, s1);
+        const uint32_t old = sig[entered[i]];
+        if (old && hashes[i] && old != hashes[i]) rewritten = true;
+        else if (old && hashes[i] == old && s.rb_fed) stale_enter = true;
+    }
+    if (la >= 0 && s.rb_fed) {
+        uint32_t s0, s1;
+        range(la, &s0, &s1);
+        const uint32_t h = buf_hash(ba, fmt, s0, s1), old = sig[la];
+        stale_ahead = old && h == old;
+    }
+    if (rewritten) {
+        if (!s.rb_fed) ++feed_.ring_voices;
+        s.rb_fed = true;
+    }
+    // Optionally resume only once the guest has written feed_resume_ frames ahead (or half the ring): fewer, longer
+    // pauses (set_feed_resume_frames; the default 0 resumes as soon as the next blocks are fresh).
+    bool short_ahead = false;
+    if (feed_hold_ && s.rb_fed && s.hold && !stale_enter && !stale_ahead && feed_resume_) {
+        const uint32_t want = std::min<uint32_t>(feed_resume_, loop_len / 2);
+        uint32_t fresh = 0, pos = at(0);
+        int32_t b = block_of(pos);
+        if (b == s.rb_cur) {  // the block the read point is in was played on entry: count from the next one
+            uint32_t s0, s1;
+            range(b, &s0, &s1);
+            fresh = s1 - pos;
+            pos = s1 > ebo ? lbo : s1;
+        }
+        while (fresh < want) {
+            b = block_of(pos);
+            if (b >= static_cast<int32_t>(kRingBlocks)) break;
+            uint32_t s0, s1;
+            range(b, &s0, &s1);
+            const uint32_t h = buf_hash(ba, fmt, s0, s1);
+            if (sig[b] && h == sig[b]) break;  // stale: the guest's write point
+            fresh += s1 - pos;
+            pos = s1 > ebo ? lbo : s1;
+            if (fresh >= loop_len) break;
+        }
+        short_ahead = fresh < want;
+    }
+    if (feed_hold_ && s.rb_fed && (stale_enter || stale_ahead || short_ahead)) {
+        if (s.hold < kMaxHoldFrames) {
+            if (s.hold++ == 0) ++feed_.holds;
+            ++feed_.held_frames;
+            return false;
+        }
+        ++feed_.hold_timeouts;  // the guest did not write: play on and learn the buffer again
+        s.rb_fed = false;
+    }
+    if (stale_enter) ++feed_.ring_stale;  // old samples are played (a replay)
+    if (s.hold) s.resume = true;
+    s.hold = 0;
+    for (unsigned i = 0; i < ne; ++i) sig[entered[i]] = hashes[i];
+    if (ne) s.rb_cur = entered[ne - 1];
+    return true;
 }
 
 bool Apu::vp_runnable() const {
@@ -232,7 +395,7 @@ void Apu::vp_voice(uint32_t v) {
     const int16_t pitch = static_cast<int16_t>(voice_rd(v, kVoPitchLink) >> 16);
     const double step = kSamplesPerFrame * std::exp2(pitch / 4096.0) * 65536.0;
     const uint32_t frac0 = s.frac;
-    ApuVoiceTap* const tap = apu_voice_tap();
+    ApuVoiceTap* const tap = (list_mute_ >> cur_list_ & 1u) ? nullptr : apu_voice_tap();
     const uint64_t acc = uint64_t(s.frac) + uint64_t(step < 0 ? 0 : step);
     s.frac = static_cast<uint32_t>(acc & 0xFFFF);
     const uint32_t n = static_cast<uint32_t>(acc >> 16);
@@ -255,6 +418,19 @@ void Apu::vp_voice(uint32_t v) {
                 notify(v, i);
             }
             return;
+        }
+        if (s.hold) {
+            // Held at the start of a list the guest has not re-armed (feed hold): wait for its SSL method or a segment
+            // write, at most kMaxHoldFrames, then play it as before.
+            if (!s.ssl_armed[i] && s.hold <= kMaxHoldFrames) {
+                ++s.hold;
+                ++feed_.held_frames;
+                if (s.hold == 2) ++feed_.holds;
+                return;
+            }
+            if (!s.ssl_armed[i]) ++feed_.hold_timeouts;
+            s.ssl_armed[i] = false;
+            s.hold = 0;
         }
         const uint32_t page = s.ssl_base[i] + s.ssl_seg;
         const uint32_t seg_len = phys_rd32(reg(kVpSslAddr) + page * 8 + 4) & 0xFFFF;
@@ -283,11 +459,28 @@ void Apu::vp_voice(uint32_t v) {
             if (++s.ssl_seg >= s.ssl_count[i]) {
                 s.ssl_seg = 0;
                 s.ssl_index = static_cast<uint8_t>(i ^ 1);
+                ++feed_.ssl_flips;
+                if (s.ssl_count[i ^ 1] && !s.ssl_armed[i ^ 1]) {
+                    ++feed_.ssl_stale;  // the next list holds packets the processor already played
+                    if (feed_hold_) s.hold = 1;
+                }
+                s.ssl_armed[i ^ 1] = false;  // played from now on
                 notify(v, i);
             }
         }
     } else {
         const uint32_t ebo = voice_rd(v, kVoNext) & 0x00FFFFFF;
+        if ((fmt & kFmtLoop) && !ring_check(v, s, fmt, cbo, n, voice_rd(v, kVoPshSample) & 0x00FFFFFF, ebo)) {
+            s.frac = frac0;  // held at the guest's write point (feed hold): no advance, nothing to the mixer
+            if (tap && s.hold == 1) {
+                // The first held frame: the samples there fade out over one frame (no click from a cut).
+                ApuVoiceFrame f = tap_frame(v, fmt, frac0, step);
+                f.runs[f.nruns++] = ApuRun{voice_rd(v, kVoPslStart) & 0x00FFFFFF, cbo, std::min(n + 1, ebo + 1 - cbo), 0};
+                f.fade = 2;
+                tap->voice(f);
+            }
+            return;
+        }
         if (tap) {
             // Samples cbo..EBO (inclusive, xemu voice_get_samples), then from LBO again for a looping voice.
             ApuVoiceFrame f = tap_frame(v, fmt, frac0, step);
@@ -302,8 +495,10 @@ void Apu::vp_voice(uint32_t v) {
                 from = lbo;
             }
             f.ended = need > 1 && !(fmt & kFmtLoop);
+            if (s.resume) f.fade = 1;
             tap->voice(f);
         }
+        s.resume = false;
         // A looping voice plays through EBO (inclusive) and on from LBO; the overshoot carries into the loop.
         cbo += n;
         if ((fmt & kFmtLoop) ? cbo > ebo : cbo >= ebo) {
@@ -357,7 +552,9 @@ bool Apu::vp_frame_lists() {
     // Each voice is processed at most once per frame: a cyclic or cross-linked list in guest RAM (a VOICE_ON of a
     // voice that is already the list head links it to itself) stops at the first voice already seen.
     uint8_t seen[kMaxVoices / 8] = {};
-    for (const uint32_t top : kTops) {
+    for (unsigned li = 0; li < 3; ++li) {
+        const uint32_t top = kTops[li];
+        cur_list_ = li;
         uint32_t v = reg(top) & 0xFFFF;
         while (v != kNoVoice && v < kMaxVoices && !(seen[v >> 3] & (1u << (v & 7)))) {
             seen[v >> 3] |= static_cast<uint8_t>(1u << (v & 7));
@@ -375,6 +572,7 @@ bool Apu::vp_frame_lists() {
                     return false;
                 }
             } else {
+                ++list_voices_[li];
                 vp_voice(v);
             }
             v = next;

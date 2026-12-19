@@ -88,6 +88,11 @@ int ngb_boot_live_counters(unsigned long long* out, size_t n);
 // APU voice processor (ADR 0039): writes the VP frames run, 1 if paced by the wall clock, and the frames a paced
 // catch-up skipped; returns 1 while a boot runs.
 int ngb_boot_apu_progress(unsigned long long* vp_frames, int* paced, unsigned long long* skipped);
+// APU voice lists (APU_VOICES): out[5] = 2D, 3D, multipass list voice records, voices on, voices ended.
+int ngb_boot_apu_voices(unsigned long long* out);
+// APU feed tracking (ADR 0043): out[7] = {SSL list changes, stale SSL list changes, guest-fed rings, stale ring entries
+// (replays), voice frames held, holds, holds given up}.
+int ngb_boot_apu_feed(unsigned long long* out);
 // The guest clock in ms (0 before the boot runs): cheap, lock-free, for the skip_intro schedule on the guest's vblank hook.
 long long ngb_boot_guest_ms(void);
 // The guest scheduler's state for a stall report (threads, which one runs, what each waits on; spin loops; NV2A and

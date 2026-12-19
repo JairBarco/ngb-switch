@@ -20,6 +20,7 @@
 #include <thread>
 #include <vector>
 
+#include "apu_ab.hpp"
 #include "apu_mixer.hpp"
 #include "apu_voice_tap.hpp"
 #include "audio_sink.hpp"
@@ -37,6 +38,10 @@ public:
         // fixed guest point, so a capture (--audio-wav) is a function of the guest alone (host harness A/B and
         // equality runs). Off by default: the live path keeps the mix off the guest thread.
         bool synchronous = false;
+        // A/B (apu_ab.hpp; all default off): the scalar mixer kernels, front mixbins only.
+        bool scalar_mixer = false;
+        bool front_bins_only = false;
+        void apply(const ApuAbFlags& f) { scalar_mixer = f.scalar; front_bins_only = f.bins_front; }
     };
 
     explicit ApuAudio(platform::AudioSink* sink) : ApuAudio(sink, Options()) {}
@@ -65,6 +70,10 @@ public:
         uint64_t out_frames = 0, nonsilent_frames = 0;  // output sample frames; frames with a nonzero sample
         uint64_t blocks = 0, mix_ns = 0, max_block_ns = 0;  // mixing time of whole blocks (not the sink)
         uint64_t max_voices = 0;
+        // Mixer counters (audio thread): voices heard only through effect bins, ADPCM blocks rewritten in place,
+        // unsupported formats; clipped_samples: samples clamped to 16 bits in the s16 conversion (L and R each),
+        // clipped_blocks: 32-sample frames with at least one.
+        uint64_t effect_only = 0, adpcm_rewrites = 0, unsupported = 0, clipped_samples = 0, clipped_blocks = 0;
     };
     Stats stats() const;
     // Per guest second (from the VP frames' clock): output frames and non-silent frames. Read after stop().
@@ -103,7 +112,8 @@ private:
     std::thread thread_;
     std::atomic<bool> running_{false};
     std::atomic<uint64_t> frames_in_{0}, frames_dropped_{0}, frames_mixed_{0}, voice_records_{0}, out_frames_{0},
-        nonsilent_{0}, blocks_{0}, mix_ns_{0}, max_block_ns_{0}, max_voices_{0};
+        nonsilent_{0}, blocks_{0}, mix_ns_{0}, max_block_ns_{0}, max_voices_{0}, effect_only_{0}, adpcm_rewrites_{0},
+        unsupported_{0}, clipped_samples_{0}, clipped_blocks_{0};
 };
 
 }  // namespace ngb::dev

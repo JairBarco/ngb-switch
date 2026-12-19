@@ -56,6 +56,7 @@ class Run:
         self.gpu_budget = None
         self.io = None
         self.audio = None        # last AUDIO line (cumulative counters, ADR 0039)
+        self.apu_voices = None   # last APU_VOICES line (per-list voice counts, voice life, effect-only hits)
         self.audio_stats = None  # last AUDIO_STATS milestone (boot logs; rc4 and later)
         self.stalls = []
         self.waits = []
@@ -136,6 +137,8 @@ def parse(name, text):
             r.hitch_lines.append(rest)
         elif word == "AUDIO" and "=" in rest:
             r.audio = kv(rest)
+        elif word == "APU_VOICES" and "=" in rest:
+            r.apu_voices = kv(rest)
         elif word == "AUDIO_STATS" or (word == "NGB_HELLO" and rest.startswith("AUDIO_STATS ")):
             r.audio_stats = kv(rest)
         elif word == "FRAMES":
@@ -439,8 +442,21 @@ def audio_line(r):
         if num(a.get("concealed_ms")) or num(a.get("dropped_ms")) or num(a.get("vp_skipped")):
             line += " | concealed %s ms, dropped %s ms, vp skipped %s" % (a.get("concealed_ms", "0"), a.get("dropped_ms", "0"),
                                                                       a.get("vp_skipped", "0"))
+        if num(a.get("clipped")):
+            line += " | clipped %s samples in %s blocks" % (a.get("clipped", "0"), a.get("clipped_blocks", "0"))
         if num(a.get("underruns_per_s")) >= 1.0:
             line += " | SOUND BREAKS UP"
+        v = r.apu_voices
+        if v:
+            line += ("\n         voices: 2d %s, 3d %s, multipass %s | effect-only %s | on %s ended %s | max %s | unsupported %s | "
+                     "adpcm rewrites %s" % (v.get("list2d", "?"), v.get("list3d", "?"), v.get("listmp", "?"),
+                                          v.get("effect_only", "?"), v.get("voices_on", "?"), v.get("voices_ended", "?"),
+                                          v.get("max_voices", "?"), v.get("unsupported", "?"), v.get("adpcm_rewrites", "?")))
+            if "rings" in v:
+                stale = num(v.get("ring_stale")) + num(v.get("ssl_stale"))
+                line += ("\n         streams: guest-fed rings %s | replays %d | holds %s (%s ms held, %s given up)%s" %
+                         (v.get("rings", "?"), int(stale), v.get("holds", "0"), v.get("held_ms", "0"), v.get("holds_given_up", "0"),
+                          " | STALE REPLAY" if stale else ""))
         return line
     s = r.audio_stats
     if s:

@@ -48,6 +48,9 @@ public:
     // Stereo weights of a mixbin (see the header comment).
     static void bin_weights(unsigned bin, float* l, float* r);
 
+    // A/B (apu_ab.hpp, default off): only mixbins 0-2 weigh in, scaled so the loudest side keeps the loudest slot's gain.
+    void set_front_bins_only(bool on) { front_only_ = on; }
+    uint64_t effect_only() const { return effect_only_; }  // voices heard only through effect-send bins (monitor rule)
     uint64_t unsupported() const { return unsupported_; }
     uint64_t adpcm_blocks() const { return adpcm_blocks_; }    // blocks decoded
     uint64_t adpcm_hits() const { return adpcm_hits_; }        // block fetches served from the per-voice cache
@@ -61,7 +64,8 @@ public:
     bool simd() const { return simd_; }
     // acc (kFrame interleaved stereo floats, full scale 1.0) -> 16-bit stereo, round to nearest even; returns the number
     // of output sample frames with a non-zero sample.
-    static uint32_t emit_block(const float* acc, int16_t* out, bool simd);
+    // clipped (optional): adds the number of samples (L and R each) that fell outside the 16-bit range and were clamped.
+    static uint32_t emit_block(const float* acc, int16_t* out, bool simd, uint32_t* clipped = nullptr);
 
 private:
     struct Fetch;  // per-call source cursor (apu_mixer.cpp)
@@ -85,6 +89,8 @@ private:
     float fill_l_[kMaxFill], fill_r_[kMaxFill];
     void accumulate(const ApuVoiceFrame& f, const float g[2][2], uint32_t got, float* acc) const;
     AdpcmCache adpcm_[kMaxVoices];
+    bool front_only_ = false;
+    uint64_t effect_only_ = 0;
     uint64_t unsupported_ = 0, adpcm_blocks_ = 0, adpcm_hits_ = 0, adpcm_rewrites_ = 0;
     uint32_t epoch_ = 0;  // one per mix_voice call: a cached block is verified once per call
     bool simd_ = simd_available();

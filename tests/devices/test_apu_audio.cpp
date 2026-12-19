@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -43,7 +44,8 @@ struct Rig {
     Apu apu;
     Capture cap;
     dev::ApuAudio audio;
-    explicit Rig(platform::AudioSink* sink = nullptr) : audio(sink ? sink : &cap) {
+    explicit Rig(platform::AudioSink* sink = nullptr, dev::ApuAudio::Options o = dev::ApuAudio::Options())
+        : audio(sink ? sink : &cap, o) {
         std::fill(std::begin(g_ram), std::end(g_ram), 0);
         dev::set_apu_voice_tap(&audio);
         apu.reset();
@@ -78,7 +80,7 @@ struct Rig {
                ((spb - 1) & 0x1F) << 16 | b7 << 5 | b6;
     }
     void voice(uint32_t v, uint32_t format, uint32_t ba, uint32_t lbo, uint32_t ebo, int16_t pitch,
-               const uint8_t bins[6], const uint16_t att[8]) {
+               const uint8_t bins[6], const uint16_t att[8], uint32_t list = 1) {
         m(Apu::kMCurrentVoice, v);
         m(0x300, uint32_t(bins[0]) | uint32_t(bins[1]) << 5 | uint32_t(bins[2]) << 10 | uint32_t(bins[3]) << 16 |
                      uint32_t(bins[4]) << 21 | uint32_t(bins[5]) << 26);
@@ -92,7 +94,7 @@ struct Rig {
         m(Apu::kMBufLbo, lbo);
         m(Apu::kMBufEbo, ebo);
         m(Apu::kMPitch, uint32_t(uint16_t(pitch)) << 16);
-        m(Apu::kMAntecedent, 1u << 16);
+        m(Apu::kMAntecedent, list << 16);  // 1: 2D list, 2: 3D list, 3: multipass list
         m(Apu::kMVoiceOn, v);
     }
     // n VP frames, mixed and flushed.
@@ -305,11 +307,9 @@ TEST(stream_voice_plays_its_segments_in_order) {
     CHECK(ok);
 }
 
-TEST(golden_wav_checksum_of_a_synthetic_voice_set) {
-    // Three voices with exact gains (0 dB, front bins): a looping ADPCM voice, a PCM16 voice at a non-integer pitch,
-    // a stereo PCM8 voice. The checksum covers the whole WAV (header + 50 frames of 32 samples).
-    Capture cap;
-    Rig r(&cap);
+// The synthetic voice set of the golden checksum: a looping ADPCM voice, a PCM16 voice at a non-integer pitch and a
+// stereo PCM8 voice, 50 VP frames. Returns the fnv1a64 of the WAV (header + samples).
+uint64_t run_golden(Rig& r, Capture& cap, size_t* loud_out = nullptr) {
     uint8_t blk[36];
     for (int b = 0; b < 4; ++b) {
         std::vector<uint8_t> d(32);
@@ -327,7 +327,6 @@ TEST(golden_wav_checksum_of_a_synthetic_voice_set) {
     r.voice(141, Rig::fmt(1, 1, false, true, 1), 0x1000, 0, 2047, 700, kFront, kLeftOnly);
     r.voice(142, Rig::fmt(1, 0, true, true, 2), 0x3000, 0, 1023, -1000, kFront, kBoth);
     r.run(50);
-    CHECK(cap.frames() == 1600);
     uint8_t h[44];
     platform::wav_header(h, cap.frames());
     uint64_t sum = platform::fnv1a64(h, sizeof h);
@@ -337,8 +336,27 @@ TEST(golden_wav_checksum_of_a_synthetic_voice_set) {
         bytes[2 * i + 1] = uint8_t(uint16_t(cap.s[i]) >> 8);
     }
     sum = platform::fnv1a64(bytes.data(), bytes.size(), sum);
+    if (loud_out) {
+        size_t loud = 0;
+        for (size_t i = 0; i < cap.frames(); ++i) loud += (cap.l(i) | cap.r(i)) != 0;
+        *loud_out = loud;
+    }
+    return sum;
+}
+
+TEST(golden_wav_checksum_of_a_synthetic_voice_set) {
+    // Three voices with exact gains (0 dB, front bins): a looping ADPCM voice, a PCM16 voice at a non-integer pitch,
+    // a stereo PCM8 voice. The checksum covers the whole WAV (header + 50 frames of 32 samples).
+    Capture cap;
+    Rig r(&cap);
     size_t loud = 0;
-    for (size_t i = 0; i < cap.frames(); ++i) loud += (cap.l(i) | cap.r(i)) != 0;
+    const uint64_t sum = run_golden(r, cap, &loud);
+    CHECK(cap.frames() == 1600);
+    std::vector<uint8_t> bytes(cap.s.size() * 2);
+    for (size_t i = 0; i < cap.s.size(); ++i) {
+        bytes[2 * i] = uint8_t(cap.s[i]);
+        bytes[2 * i + 1] = uint8_t(uint16_t(cap.s[i]) >> 8);
+    }
     std::printf("  golden: fnv1a64 %016llx, %zu/%zu non-silent frames\n", (unsigned long long)sum, loud, cap.frames());
     CHECK(sum == 0x76d593116c01c9a4ull);
     CHECK(loud > 1500);
@@ -355,6 +373,169 @@ TEST(golden_wav_checksum_of_a_synthetic_voice_set) {
     if (f) std::fclose(f);
     std::remove(path.c_str());
     CHECK(got == 44 + bytes.size() && platform::fnv1a64(file.data(), got) == sum);
+}
+
+// ---- APU A/B flags and diagnostics (apu_ab.hpp): all default off ------------------------------------------------------
+
+namespace {
+const char* none_set(const char*) { return nullptr; }
+// 1000 on every sample of a looping PCM16 voice at kData: output = 1000 * gain.
+void flat_1000() {
+    for (int i = 0; i < 64; ++i) wr16(kData + 2 * i, 1000);
+}
+// One voice (id 90, 2D list) with slot 0 on bin `bin` at 0 dB, plus slot 1 on `bin2` at 0 dB when bin2 >= 0.
+struct OneVoice {
+    Capture cap;
+    std::unique_ptr<Rig> r;
+    OneVoice(const dev::ApuAudio::Options& o, int bin, int bin2) {
+        r.reset(new Rig(&cap, o));
+        flat_1000();
+        const uint8_t bins[6] = {uint8_t(bin), uint8_t(bin2 >= 0 ? bin2 : 0), 0, 0, 0, 0};
+        uint16_t att[8];
+        for (uint16_t& a : att) a = kMute;
+        att[0] = 0;
+        if (bin2 >= 0) att[1] = 0;
+        r->voice(90, Rig::fmt(1, 1, false, true, 1), 0, 0, 63, 0, bins, att);
+        r->run(1);
+    }
+};
+}  // namespace
+
+TEST(ab_flags_default_off_and_parse) {
+    const dev::ApuAbFlags d = dev::ApuAbFlags::parse(none_set);
+    CHECK(!d.any() && d.describe().empty() && d.warn.empty());
+    auto one = [](const char* key, const char* val) {
+        static const char* k; static const char* v;
+        k = key; v = val;
+        return dev::ApuAbFlags::parse([](const char* q) { return std::strcmp(q, k) ? nullptr : v; });
+    };
+    CHECK(one("NGB_APU_PACE", "guest").pace_guest && !one("NGB_APU_PACE", "guest").bins_front);
+    CHECK(one("NGB_APU_BINS", "front").bins_front);
+    CHECK(one("NGB_APU_LISTS", "2d").list_mute == 0x6);
+    CHECK(one("NGB_APU_LISTS", "no3d").list_mute == 0x2);
+    CHECK(one("NGB_APU_LISTS", "nomp").list_mute == 0x4);
+    CHECK(one("NGB_APU_SCALAR", "1").scalar && !one("NGB_APU_SCALAR", "0").scalar);
+    const dev::ApuAbFlags bad = one("NGB_APU_LISTS", "bogus");
+    CHECK(!bad.any() && bad.warn == "NGB_APU_LISTS=bogus");
+    CHECK(one("NGB_APU_PACE", "wall").feed_hold_off && one("NGB_APU_PACE", "wall").describe() == "NGB_APU_PACE=wall");
+    CHECK(one("NGB_APU_PACE", "fast").warn == "NGB_APU_PACE=fast" && !one("NGB_APU_PACE", "fast").any());
+    CHECK(one("NGB_APU_SCALAR", "1").describe() == "NGB_APU_SCALAR=1");
+}
+
+TEST(default_path_is_bit_identical_to_the_golden_with_every_flag_off) {
+    // The golden checksum of golden_wav_checksum_of_a_synthetic_voice_set was recorded before these flags existed; with
+    // the flags parsed from an empty environment and applied, the whole path (VP lists, mixer, s16 conversion) must
+    // still produce exactly it.
+    const dev::ApuAbFlags f = dev::ApuAbFlags::parse(none_set);
+    dev::ApuAudio::Options o;
+    o.apply(f);
+    CHECK(!o.scalar_mixer && !o.front_bins_only);
+    Capture cap;
+    Rig r(&cap, o);
+    r.apu.set_list_mute(f.list_mute);
+    size_t loud = 0;
+    const uint64_t sum = run_golden(r, cap, &loud);
+    CHECK(sum == 0x76d593116c01c9a4ull);
+    CHECK(cap.frames() == 1600 && loud > 1500);
+    // The golden's loud voices do clip (the counter sees it, the bytes are unchanged); no effect-only voices; the three
+    // voices sit in the 2D list.
+    const auto st = r.audio.stats();
+    CHECK(st.clipped_samples == 753 && st.clipped_blocks == 42 && st.effect_only == 0 && st.unsupported == 0);
+    CHECK(r.apu.vp_list_voices(0) == 3 * 50 && r.apu.vp_list_voices(1) == 0 && r.apu.vp_list_voices(2) == 0);
+    CHECK(r.audio.mixer().simd() == dev::ApuMixer::simd_available());
+}
+
+TEST(scalar_flag_selects_the_scalar_mixer_and_gives_the_same_bits) {
+    dev::ApuAudio::Options o;
+    o.apply(dev::ApuAbFlags::parse([](const char* k) { return std::strcmp(k, "NGB_APU_SCALAR") ? nullptr : "1"; }));
+    Capture cap;
+    Rig r(&cap, o);
+    CHECK(!r.audio.mixer().simd());
+    CHECK(run_golden(r, cap) == 0x76d593116c01c9a4ull);
+}
+
+TEST(front_bins_flag_weights_only_bins_0_to_2_scaled_to_unity) {
+    dev::ApuAudio::Options off, front;
+    front.front_bins_only = true;
+    // Front bin 0 plus rear bin 4 at 0 dB: both land on the left by default (2x); front-only keeps the loudest slot's gain.
+    {
+        OneVoice a(off, 0, 4), b(front, 0, 4);
+        CHECK(a.cap.l(5) == 2000 && a.cap.r(5) == 0);
+        CHECK(b.cap.l(5) == 1000 && b.cap.r(5) == 0);
+    }
+    // Centre bin 2 alone: -3 dB on both sides by default, scaled to unity with the flag.
+    {
+        OneVoice a(off, 2, -1), b(front, 2, -1);
+        CHECK(std::abs(a.cap.l(5) - 707) <= 1 && std::abs(a.cap.r(5) - 707) <= 1);
+        CHECK(std::abs(b.cap.l(5) - 1000) <= 1 && std::abs(b.cap.r(5) - 1000) <= 1);
+    }
+    // Rear bin alone: heard on the left by default; with the flag it has no front weight, so the effect-only rule plays
+    // it at the slot's gain on both sides and the counter says so.
+    {
+        OneVoice a(off, 4, -1), b(front, 4, -1);
+        CHECK(a.cap.l(5) == 1000 && a.cap.r(5) == 0 && a.r->audio.stats().effect_only == 0);
+        CHECK(b.cap.l(5) == 1000 && b.cap.r(5) == 1000 && b.r->audio.stats().effect_only == 1);
+    }
+    // A plain front voice is unchanged by the flag.
+    {
+        OneVoice a(off, 0, 1), b(front, 0, 1);
+        CHECK(a.cap.s == b.cap.s);
+    }
+}
+
+TEST(list_flags_mute_lists_in_the_output_but_the_processor_still_runs_them) {
+    auto run = [](unsigned mask, std::vector<int16_t>* out, uint64_t* counts) {
+        Capture cap;
+        Rig r(&cap);
+        r.apu.set_list_mute(mask);
+        for (int i = 0; i < 64; ++i) {
+            wr16(kData + 2 * i, 100);          // 2D voice
+            wr16(kData + 0x1000 + 2 * i, 20);  // 3D list voice
+            wr16(kData + 0x2000 + 2 * i, 3);   // multipass list voice
+        }
+        r.voice(100, Rig::fmt(1, 1, false, true, 1), 0, 0, 63, 0, kFront, kLeftOnly, 1);
+        r.voice(101, Rig::fmt(1, 1, false, true, 1), 0x1000, 0, 63, 0, kFront, kLeftOnly, 2);
+        r.voice(102, Rig::fmt(1, 1, false, true, 1), 0x2000, 0, 63, 0, kFront, kLeftOnly, 3);
+        r.run(2);
+        *out = cap.s;
+        for (unsigned i = 0; i < 3; ++i) counts[i] = r.apu.vp_list_voices(i);
+        CHECK(r.apu.vp_voices_on() == 3);
+    };
+    std::vector<int16_t> all, only2d, no3d, nomp;
+    uint64_t c[3], c2[3], c3[3], c4[3];
+    run(0, &all, c);
+    run(0x6, &only2d, c2);  // NGB_APU_LISTS=2d
+    run(0x2, &no3d, c3);    // NGB_APU_LISTS=no3d
+    run(0x4, &nomp, c4);    // NGB_APU_LISTS=nomp
+    CHECK(all[10] == 123 && only2d[10] == 100 && no3d[10] == 103 && nomp[10] == 120);
+    for (uint64_t* k : {c, c2, c3, c4}) CHECK(k[0] == 2 && k[1] == 2 && k[2] == 2);  // counted either way
+}
+
+TEST(clip_counter_counts_samples_clamped_to_16_bits_and_leaves_the_output_alone) {
+    float acc[64];
+    for (int k = 0; k < 64; ++k) acc[k] = 0.25f;
+    acc[3] = 1.5f;     // clipped (R of frame 1)
+    acc[10] = -2.0f;   // clipped
+    acc[20] = 1.0f;    // 32768 > 32767: clipped
+    acc[21] = -1.0f;   // exactly -32768: not clipped
+    for (bool simd : {false, true}) {
+        int16_t out[64], ref[64];
+        uint32_t clipped = 5;  // adds to the caller's count
+        const uint32_t loud = dev::ApuMixer::emit_block(acc, out, simd, &clipped);
+        const uint32_t loud2 = dev::ApuMixer::emit_block(acc, ref, simd);  // the old signature: same bits
+        CHECK(clipped == 5 + 3 && loud == loud2 && std::memcmp(out, ref, sizeof out) == 0);
+        CHECK(out[3] == 32767 && out[10] == -32768 && out[20] == 32767 && out[21] == -32768);
+    }
+    // Through the engine: a voice at full scale on two bins sums above 1.0, so every sample clips.
+    Capture cap;
+    Rig r(&cap);
+    for (int i = 0; i < 64; ++i) wr16(kData + 2 * i, 30000);
+    const uint16_t both_front[8] = {0, kMute, 0, kMute, kMute, kMute, kMute, kMute};  // bin 0 and bin 2
+    r.voice(110, Rig::fmt(1, 1, false, true, 1), 0, 0, 63, 0, kFront, both_front);
+    r.run(2);
+    const auto st = r.audio.stats();
+    CHECK(st.clipped_blocks == 2 && st.clipped_samples > 0 && st.clipped_samples <= 2 * 64);
+    CHECK(cap.l(3) == 32767);
 }
 
 TEST(producer_drops_whole_frames_when_the_ring_is_full) {
@@ -584,6 +765,7 @@ TEST(mixer_cost_neon_vs_scalar_for_the_title_voice_count_and_32_voices) {
 namespace {
 constexpr double kPi = 3.14159265358979323846;
 int64_t g_sim_wall = 0, g_sim_guest = 0;
+bool g_sim_hold = false;  // simulate(): feed holds on (ADR 0043)
 int64_t sim_wall(void*) { return g_sim_wall; }
 int64_t sim_guest(void*) { return g_sim_guest; }
 
@@ -608,6 +790,7 @@ SimResult simulate(bool paced, double rate, double seconds, double stall_at_s = 
     g_sim_wall = g_sim_guest = 0;
     r.apu.set_clock(Apu::Clock{nullptr, &sim_guest});
     if (paced) r.apu.set_pace_clock(Apu::Clock{nullptr, &sim_wall});
+    r.apu.set_feed_hold(g_sim_hold);
     const uint32_t dev_frames = paced ? 512 : 1024;
     const int64_t step = 250000, end = int64_t(seconds * 1e9), steady = 5000000000ll;
     int64_t next_vb = 16666667, next_tick = 4000000, next_drain = 1000000;
@@ -723,4 +906,182 @@ TEST(paced_path_conceals_a_guest_stall_without_clicks) {
                 (unsigned long long)s.dropped);
     CHECK(s.underruns == 1 && s.clicks == 0);
     CHECK(s.skipped > 0);
+}
+
+// ---- Guest-fed streams on the wall clock (ADR 0043) ---------------------------------------------------------------
+// A DirectSound-style streaming ring: one looping 16-bit voice over a ring of kRing frames that a simulated guest
+// writer keeps filling behind the play cursor (PAR_OFFSET CBO, which it reads from the voice structure as the audio
+// library does). The writer is cursor-driven: at each update it writes the space between its own write position and
+// the play cursor (all of it, or at most `cap` frames: a decoder that makes a fixed amount per guest frame). Each
+// written sample is the next one of a 375 Hz sine, so a replay is a phase jump in the output; the voice processor's
+// detector counts it as ring_stale.
+namespace {
+struct FeedResult {
+    dev::Apu::FeedStats feed;
+    uint64_t written = 0, lapped = 0, underruns = 0, loud = 0;
+    double heard_s = 0, seconds = 0;
+};
+FeedResult simulate_feed(bool hold, double rate, double seconds, uint32_t cap, double stall_every_s = 0,
+                         double stall_s = 0, uint32_t resume = 0) {
+    constexpr uint32_t kRing = 4800, kV = 90;  // 100 ms ring
+    constexpr double kHz = 375.0, kAmp = 6000.0;
+    platform::AudioRing ring(9600);
+    platform::AudioPacer pacer(ring);
+    platform::RingSink sink(ring, 0);
+    Rig r(&sink);
+    uint64_t seq = 0;  // next sample of the sine
+    const auto put = [&](uint32_t pos) {
+        wr16(kData + 2 * pos, int16_t(std::lround(kAmp * std::sin(2 * kPi * kHz * double(seq) / 48000.0))));
+        ++seq;
+    };
+    for (uint32_t i = 0; i < kRing; ++i) put(i);  // prefilled, as a stream starts
+    r.voice(kV, Rig::fmt(1, 1, false, true, 1), 0, 0, kRing - 1, 0, kFront, kBoth);
+    r.apu.set_feed_hold(hold);
+    r.apu.set_feed_resume_frames(resume);
+    g_sim_wall = g_sim_guest = 0;
+    r.apu.set_clock(Apu::Clock{nullptr, &sim_guest});
+    r.apu.set_pace_clock(Apu::Clock{nullptr, &sim_wall});
+    uint32_t wpos = 0;  // the writer's next write position (== play cursor: full)
+    uint64_t play_total = 0;
+    uint32_t last_cbo = 0;
+    const auto cbo = [&] {
+        const uint32_t a = kVoices + kV * Apu::kVoiceSize + Apu::kVoOffset;
+        return (uint32_t(g_ram[a]) | uint32_t(g_ram[a + 1]) << 8 | uint32_t(g_ram[a + 2]) << 16) % kRing;
+    };
+    FeedResult o;
+    const int64_t step = 250000, end = int64_t(seconds * 1e9);
+    int64_t next_vb = 16666667, next_tick = 4000000, next_drain = 1000000;
+    double next_dev = 0, guest = 0;
+    int16_t buf[512 * 2];
+    for (g_sim_wall = 0; g_sim_wall < end; g_sim_wall += step) {
+        const double t = g_sim_wall / 1e9;
+        const bool stalled = stall_every_s > 0 && std::fmod(t, stall_every_s) >= stall_every_s - stall_s;
+        if (!stalled) guest += rate * step;
+        g_sim_guest = int64_t(guest);
+        while (g_sim_guest >= next_vb) {
+            r.apu.frame();
+            // The guest's audio update, once per guest frame: the play cursor's progress since the last update, then
+            // the free space up to the cursor.
+            const uint32_t p = cbo();
+            play_total += (p + kRing - last_cbo) % kRing;
+            last_cbo = p;
+            if (play_total > o.written + kRing) ++o.lapped;  // the cursor ran a lap past the writer (stale data)
+            uint32_t free_space = (p + kRing - wpos) % kRing;
+            if (cap) free_space = std::min(free_space, cap);
+            for (uint32_t i = 0; i < free_space; ++i) { put(wpos); wpos = (wpos + 1) % kRing; }
+            o.written += free_space;
+            next_vb += 16666667;
+        }
+        while (g_sim_guest >= next_tick) { r.apu.frame(); next_tick += 4000000; }
+        if (g_sim_wall >= next_drain) { r.audio.drain(); next_drain += 1000000; }
+        while (g_sim_wall >= next_dev) {
+            pacer.read(buf, 512);
+            next_dev += 512 * 1e9 / 48000.0;
+            if (g_sim_wall >= 1000000000ll)
+                for (int i = 0; i < 512; ++i) o.loud += buf[2 * i] != 0;
+        }
+    }
+    o.feed = r.apu.feed_stats();
+    o.underruns = pacer.stats().underruns;
+    o.heard_s = o.loud / 48000.0;
+    o.seconds = seconds - 1;
+    return o;
+}
+void print_feed(const char* what, const FeedResult& f) {
+    std::printf("  %s: stale replays %llu, cursor laps past the writer %llu, holds %llu (%.1f s held, %llu given up), "
+                "underruns %llu, sound heard %.1f of %.0f s\n", what, (unsigned long long)f.feed.ring_stale,
+                (unsigned long long)f.lapped, (unsigned long long)f.feed.holds, f.feed.held_frames / 1500.0,
+                (unsigned long long)f.feed.hold_timeouts, (unsigned long long)f.underruns, f.heard_s, f.seconds);
+}
+}  // namespace
+
+TEST(feed_hold_full_speed_writer_is_never_held) {
+    // A guest at full speed keeps its ring ahead of the cursor: no hold, no replay, nothing changes.
+    const FeedResult f = simulate_feed(true, 1.0, 20, 800);
+    print_feed("full speed, hold", f);
+    CHECK(f.feed.ring_voices == 1);
+    CHECK(f.feed.holds == 0 && f.feed.ring_stale == 0 && f.lapped == 0);
+}
+
+TEST(feed_hold_slow_writer_replays_without_and_waits_with_the_hold) {
+    // The rc6 console case: the guest makes 0.6 of real time (a decoder capped at one frame's worth per guest frame).
+    // Wall-clock processor without the hold: the cursor laps the writer and old samples play ("two tracks").
+    // With it: the voice waits at the write point, no sample plays twice, the cursor never laps the writer and the
+    // writer never sees a full buffer it cannot fill (no deadlock: no hold gives up).
+    const FeedResult off = simulate_feed(false, 0.6, 20, 800);
+    const FeedResult on = simulate_feed(true, 0.6, 20, 800);
+    print_feed("guest 0.6, rc6 (no hold)", off);
+    print_feed("guest 0.6, feed hold", on);
+    CHECK(off.feed.ring_stale > 50 && off.lapped > 0);
+    CHECK(on.feed.ring_stale == 0 && on.lapped == 0);
+    CHECK(on.feed.holds > 0 && on.feed.hold_timeouts == 0);
+    CHECK(on.heard_s > 0.5 * (on.seconds - 1));  // the guest's 0.6 of real time, heard once
+}
+
+TEST(feed_hold_rides_out_guest_stalls_with_a_cursor_driven_writer) {
+    // A writer that fills all free space (any speed) but the guest stalls 300 ms every 2 s (loads, flip waits): the
+    // 100 ms ring runs dry in each stall. Without the hold the cursor laps it; with it the voice waits and resumes.
+    const FeedResult off = simulate_feed(false, 0.6, 20, 0, 2.0, 0.3);
+    const FeedResult on = simulate_feed(true, 0.6, 20, 0, 2.0, 0.3);
+    print_feed("stalls, rc6 (no hold)", off);
+    print_feed("stalls, feed hold", on);
+    CHECK(off.feed.ring_stale > 0);
+    CHECK(on.feed.ring_stale == 0 && on.feed.holds > 0 && on.feed.hold_timeouts == 0);
+}
+
+TEST(feed_hold_leaves_static_loops_alone) {
+    // A looping sound the guest never rewrites (the 100 Hz sine of the real-time tests) is not a guest-fed ring.
+    g_sim_hold = true;
+    const SimResult s = simulate(true, 0.5, 10);
+    g_sim_hold = false;
+    CHECK(s.underruns == 0 && s.clicks == 0);
+}
+
+TEST(feed_hold_stream_voice_waits_for_the_guest_to_re_arm_its_list) {
+    // SSL streams (ADR 0043): A and B one 48-sample packet each. After A and B the processor comes back to A; unless
+    // the guest re-armed A (SSL method or a segment write) that packet was played already.
+    for (bool hold : {false, true}) {
+        Rig r;
+        for (int i = 0; i < 48; ++i) { wr16(0x100000 + 2 * i, int16_t(1000 + i)); wr16(0x110000 + 2 * i, int16_t(2000 + i)); }
+        r.m(Apu::kMCurrentSsl, 0);
+        const uint32_t seglen = 48 | 1u << 16;
+        r.m(Apu::kMSslSegFirst + 0, 0x100000);
+        r.m(Apu::kMSslSegFirst + 4, seglen);
+        r.m(Apu::kMSslSegFirst + 8, 0x110000);
+        r.m(Apu::kMSslSegFirst + 12, seglen);
+        r.m(Apu::kMCurrentVoice, 131);
+        uint32_t vw[3];
+        Rig::vols(kLeftOnly, vw);
+        r.m(0x360, vw[0]); r.m(0x364, vw[1]); r.m(0x368, vw[2]);
+        r.m(0x304, Rig::fmt(1, 1, false, false, 1) | Apu::kFmtStream | Apu::kFmtPersist);
+        r.m(Apu::kMSslA, 0u << 8 | 1);
+        r.m(Apu::kMSslB, 1u << 8 | 1);
+        r.apu.set_feed_hold(hold);
+        r.m(Apu::kMAntecedent, 1u << 16);
+        r.m(Apu::kMVoiceOn, 131);
+        r.run(3);  // A (48) then B (48): both armed at the start
+        CHECK(r.apu.feed_stats().ssl_flips == 2 && r.apu.feed_stats().ssl_stale == 1);  // back on A, not re-armed
+        const size_t at = r.cap.frames();
+        r.run(2);
+        if (!hold) {
+            CHECK(r.apu.feed_stats().held_frames == 0);
+            CHECK(r.cap.l(at) != 0);  // A again: a replay
+        } else {
+            CHECK(r.apu.feed_stats().held_frames == 2 && r.cap.l(at) == 0 && r.cap.l(at + 63) == 0);
+            r.m(Apu::kMCurrentVoice, 131);
+            r.m(Apu::kMSslA, 0u << 8 | 1);  // the guest re-arms A: the voice resumes
+            r.run(1);
+            CHECK(r.cap.l(at + 64) == 1000 && r.apu.feed_stats().hold_timeouts == 0);
+        }
+    }
+}
+
+TEST(feed_hold_resume_threshold_trades_fewer_pauses_for_longer_ones) {
+    // The harness A/B knob: waiting for 50 ms written ahead before a held voice resumes makes fewer, longer pauses.
+    const FeedResult now = simulate_feed(true, 0.6, 20, 800);
+    const FeedResult later = simulate_feed(true, 0.6, 20, 800, 0, 0, 2400);
+    print_feed("guest 0.6, resume at once", now);
+    print_feed("guest 0.6, resume after 50 ms", later);
+    CHECK(later.feed.ring_stale == 0 && later.feed.hold_timeouts == 0);
+    CHECK(later.feed.holds * 3 < now.feed.holds);
 }

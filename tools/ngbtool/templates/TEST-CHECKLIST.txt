@@ -132,6 +132,9 @@ the right-hand column ("t=" of the block shows when). A key that is not recognis
   NGB_APU_PACE=guest        Sound engine on the game's own clock (rc5 way)     AUDIO (vp_pace=guest, underruns_per_s,
                             instead of the wall clock (rc6 default).           vp_skipped, fill_min_ms), APU_VOICES.
                             Crackle, drift, sound speeding up or slowing.
+  NGB_APU_PACE=wall         rc6 sound: wall clock without the stream holds     APU_VOICES (rings, ring_stale, holds,
+                            (rc7 default holds music at the game's write       held_ms, holds_given_up). Does the
+                            point). "Two tracks at once" or echo with it?      echo come back with it?
   NGB_APU_BINS=front        Only the front speaker channels are mixed, the     AUDIO (clipped, clipped_blocks),
                             rear and effect channels are left out. Muffled     APU_VOICES (effect_only).
                             or thin sound, missing effects, or too quiet.

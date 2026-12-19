@@ -198,8 +198,41 @@ struct HostAudio {
     ngb::hostaudio::CoreAudioOut out;
 #endif
     std::string timeline_path;
+    // --audio-device-wav (ADR 0043): a simulated device that drains the pacer at 48 kHz of wall time in 512-frame
+    // buffers (audout's size) once real time is on, and records what it hands out: what the console's speaker plays.
+    ngb::platform::WavSink dev_wav;
+    std::thread dev;
+    std::atomic<bool> dev_run{false};
+    ngb::platform::AudioPacer::Stats dev_base{};
+    void start_device() {
+        if (!pacer || dev_run.exchange(true)) return;
+        dev_base = pacer->stats();
+        dev = std::thread([this] {
+            int16_t buf[512 * 2];
+            auto next = std::chrono::steady_clock::now();
+            while (dev_run.load(std::memory_order_relaxed)) {
+                next += std::chrono::microseconds(10667);
+                std::this_thread::sleep_until(next);
+                pacer->read(buf, 512);
+                if (dev_wav.ok()) dev_wav.write(buf, 512);
+            }
+        });
+    }
     void finish() {
         if (!engine) return;
+        if (dev_run.exchange(false) && dev.joinable()) dev.join();
+        dev_wav.close();
+        {
+            uint64_t f[7];
+            ngb::boot::apu_feed_counters(f);
+            std::printf("apu_feed: ssl_flips=%llu ssl_stale=%llu ring_voices=%llu ring_stale=%llu held_frames=%llu holds=%llu "
+                        "hold_timeouts=%llu\n", (unsigned long long)f[0], (unsigned long long)f[1], (unsigned long long)f[2],
+                        (unsigned long long)f[3], (unsigned long long)f[4], (unsigned long long)f[5], (unsigned long long)f[6]);
+            const auto st = engine->stats();
+            std::printf("apu_mix: clipped=%llu clipped_blocks=%llu adpcm_rewrites=%llu\n",
+                        (unsigned long long)st.clipped_samples, (unsigned long long)st.clipped_blocks,
+                        (unsigned long long)st.adpcm_rewrites);
+        }
         engine->stop();
         ngb::dev::set_apu_voice_tap(nullptr);
 #ifdef NGB_HOST_COREAUDIO
@@ -214,8 +247,11 @@ struct HostAudio {
                     (unsigned long long)st.out_frames, (unsigned long long)st.nonsilent_frames,
                     st.blocks ? st.mix_ns / 1e6 / st.blocks : 0.0, st.max_block_ns / 1e6,
                     (unsigned long long)st.blocks, (unsigned long long)engine->mixer().unsupported());
-        if (pacer) {  // ADR 0039: the device side (--audio-out)
-            const auto p = pacer->stats();
+        if (pacer) {  // ADR 0039: the device side (--audio-out, --audio-device-wav: since real time came on)
+            auto p = pacer->stats();
+            p.played_frames -= dev_base.played_frames; p.underruns -= dev_base.underruns;
+            p.concealed_frames -= dev_base.concealed_frames; p.dropped_frames -= dev_base.dropped_frames;
+            p.starts -= dev_base.starts;
             const double secs = p.played_frames / 48000.0;
             std::printf("audio_out: secs=%.1f underruns=%llu underruns_per_s=%.2f fill_avg_ms=%.1f fill_min_ms=%.1f "
                         "drift_ppm=%lld concealed_ms=%.1f dropped_ms=%.1f starts=%llu\n", secs,
@@ -361,6 +397,9 @@ struct Model {
 };
 std::vector<Model> g_models;
 int64_t g_from_ms = -1;
+int g_apu_resume = -1;            // --apu-feed-resume-ms: frames written ahead before a held stream resumes
+int g_apu_pace = 0;               // --apu-pace: 0 guest clock, 1 wall clock, 2 wall clock with feed holds (ADR 0043)
+void (*g_on_realtime)() = nullptr;
 std::atomic<bool> g_on{false};
 std::FILE* g_flip_log = nullptr;
 uint64_t g_rng = 0x9E3779B97F4A7C15ull;
@@ -423,7 +462,9 @@ void on_vblank(int64_t guest_ns) {
         ngb::glue::set_vblank_hooks(h);
         ngb::boot::set_game_speed_mode(ngb::rt::GameSpeedMode::Auto);
         g_last_flips = ngb::boot::live_counters().nv2a_flips;
+        if (g_apu_pace) ngb::boot::apu_pace_wall_now(g_apu_pace == 2, g_apu_resume);
         g_on.store(true, std::memory_order_relaxed);
+        if (g_on_realtime) g_on_realtime();
         return;
     }
     const uint64_t f = ngb::boot::live_counters().nv2a_flips;
@@ -483,6 +524,7 @@ int main(int argc, char** argv) {
     std::string log_path;
     std::string audio_wav;      // --audio-wav <file>: the mixed output as a WAV (local only, ADR 0027)
     bool audio_out = false;     // --audio-out: play through CoreAudio (macOS)
+    std::string audio_dev_wav;  // --audio-device-wav <file>: a simulated real-time device, recorded (local only)
     unsigned frames_every = 0;  // --frames N: render through PGRAPH and write every Nth presented frame (local only)
     // --frames-from-ms T: start that renderer only at guest time T (the run before it is several times faster; state
     // set before T is not seen, so the first frames after it can be incomplete). Local triage.
@@ -563,6 +605,12 @@ int main(int argc, char** argv) {
         else if (a == "--crash-handler") crash_handler = true;
         else if (a == "--audio-wav" && v) audio_wav = argv[++i];
         else if (a == "--audio-out") audio_out = true;
+        else if (a == "--audio-device-wav" && v) audio_dev_wav = argv[++i];
+        else if (a == "--apu-feed-resume-ms" && v) load::g_apu_resume = std::atoi(argv[++i]) * 48;
+        else if (a == "--apu-pace" && v) {  // at --realtime-from-ms: guest | wall | wall-hold (ADR 0039 / 0043)
+            const std::string m = argv[++i];
+            load::g_apu_pace = m == "wall" ? 1 : m == "wall-hold" ? 2 : 0;
+        }
         else if (a == "--mem-sample-ms" && v) g_mem.every_ms = static_cast<unsigned>(std::atoi(argv[++i]));
         else if (a == "--audio-timeline" && v) g_audio.timeline_path = argv[++i];
         else if (a == "--profile") {
@@ -750,10 +798,10 @@ int main(int argc, char** argv) {
     }
 #endif
     // Audio (ADR 0027): the APU voice tap and the audio thread, before the boot attaches guest RAM.
-    if (!audio_wav.empty() || audio_out || !g_audio.timeline_path.empty()) {
+    if (!audio_wav.empty() || audio_out || !audio_dev_wav.empty() || !g_audio.timeline_path.empty()) {
         audio_wav = relaunch_suffixed(audio_wav, relaunches);
         g_audio.timeline_path = relaunch_suffixed(g_audio.timeline_path, relaunches);
-        for (const std::string* p : {&audio_wav, &g_audio.timeline_path}) {
+        for (const std::string* p : {&audio_wav, &g_audio.timeline_path, &audio_dev_wav}) {
             if (!p->empty() && inside_git_checkout(*p)) {
                 std::fprintf(stderr, "audio: refusing %s (inside a git checkout or a missing folder; game audio stays "
                                      "under ~/ngb-local)\n", p->c_str());
@@ -784,6 +832,18 @@ int main(int argc, char** argv) {
             std::fprintf(stderr, "--audio-out: built without CoreAudio\n");
             return 2;
 #endif
+        }
+        if (!audio_dev_wav.empty() && !audio_out) {
+            if (!g_audio.dev_wav.open(audio_dev_wav)) {
+                std::fprintf(stderr, "audio: cannot write %s\n", audio_dev_wav.c_str());
+                return 2;
+            }
+            g_audio.ring.reset(new ngb::platform::AudioRing(9600));
+            g_audio.pacer.reset(new ngb::platform::AudioPacer(*g_audio.ring));
+            g_audio.ring_sink.reset(new ngb::platform::RingSink(*g_audio.ring, 0));
+            g_audio.tee.reset(new ngb::platform::TeeSink(sink, g_audio.ring_sink.get()));
+            sink = g_audio.tee.get();
+            load::g_on_realtime = [] { g_audio.start_device(); };
         }
         static ngb::platform::NullSink null_sink;
         ngb::dev::ApuAudio::Options ao;
