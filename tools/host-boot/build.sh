@@ -52,7 +52,11 @@ echo "host-boot: compiling $n lifted file(s) with $GEN_OPT, $JOBS jobs"
 # -DNGB_PERF), and -ffp-contract=off (no fused multiply-add in lifted code, ADR 0009 A3):
 # src/recomp_rt/ngb_gen_prelude.h. The object cache keys on the lift's mtime only: after changing the prelude or
 # GEN_OPT, use a fresh NGB_HOST_OUT (or delete $out/obj/gen).
-prelude="-include $src/recomp_rt/ngb_gen_prelude.h"
+# The prelude is included by the repository's real path when it has no spaces (the out-dir link otherwise): a PGO
+# training build (ADR 0042) mounts the repository at /work and the lift at /gen, the Switch build's container paths,
+# so GCC's per-function profile ids and checksums (which hash source paths) match the devkitA64 build.
+case "$repo" in *" "*) prelude_src=$src ;; *) prelude_src=$repo/src ;; esac
+prelude="-include $prelude_src/recomp_rt/ngb_gen_prelude.h"
 # NGB_CONSOLE_MEM=1: the console's memory layout (ngb_gen_prelude.h): every guest access is bounds-checked against
 # kshim's window and the runtime never reserves the 4 GiB space, as on Horizon. Lifted objects and the runtime must
 # agree, so it applies to both (use a separate NGB_HOST_OUT: the object cache does not key on it).
@@ -62,7 +66,8 @@ if [ "${NGB_CONSOLE_MEM:-0}" = 1 ]; then
   echo "host-boot: console memory layout (NGB_CONSOLE_MEM=1)"
 fi
 export CC GEN_OPT geninc out prelude
-tr '\n' '\0' < "$out/gen.todo" | xargs -0 -n1 -P "$JOBS" sh -c \
+# (GNU xargs runs the command once on empty input, so the step is skipped when nothing changed.)
+[ "$n" -gt 0 ] && tr '\n' '\0' < "$out/gen.todo" | xargs -0 -n1 -P "$JOBS" sh -c \
   '$CC $GEN_OPT $prelude -g0 -fno-strict-aliasing -fwrapv -ffp-contract=off -w $geninc -c "$1" -o "$out/obj/gen/$(basename "$1" .c).o"' sh
 
 # Our runtime (small; always rebuilt).
@@ -117,10 +122,14 @@ else
 fi
 inc="$inc $pg_inc"
 objs=""
+# NGB_RT_JOBS=N compiles the runtime N files at a time (a small VM runs out of memory otherwise); default: all at once.
+rt_jobs=${NGB_RT_JOBS:-0} rt_n=0
 for s in $rt_src; do
   o="$out/obj/rt/$(echo "$s" | tr '/' '_' | sed 's/\.cpp$/.o/')"
   $CXX -std=c++17 -O2 -g $RT_CFLAGS $zdef $inc -c "$src/$s" -o "$o" &
   objs="$objs $o"
+  rt_n=$((rt_n + 1))
+  if [ "$rt_jobs" -gt 0 ] && [ $((rt_n % rt_jobs)) -eq 0 ]; then wait; fi
 done
 $CC -O2 -g -fno-strict-aliasing -fwrapv -w $RT_CFLAGS $geninc $inc -c "$src/recomp_rt/rt_gen_bridge.c" -o "$out/obj/rt/rt_gen_bridge.o" &
 # Audio output (ADR 0027): CoreAudio on macOS for --audio-out; --audio-wav works everywhere.

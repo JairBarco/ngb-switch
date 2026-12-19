@@ -199,17 +199,23 @@ LIBDIRS  := $(PORTLIBS) $(LIBNX)
 #                   about 1.6 GB, about +4 min of link on the real lift, ADR 0026); rt: our runtime only; 0: none
 #   NGB_LTO_FLAGS   the -flto flags used when NGB_LTO is on (default -flto=<online CPUs>; the link runs without
 #                   make's jobserver, see LD below)
-#   NGB_PGO_GEN     1: instrument the lifted C for a console training run (-fprofile-generate). Awaiting console.
-#   NGB_PGO_USE     directory of .gcda files from that run: -fprofile-use=<dir> -fprofile-correction on the lifted C
-#                   (ADR 0009 A6). Awaiting console.
+#   NGB_PGO_GEN     1: instrument the lifted C (-fprofile-generate) for a training run (ADR 0009 A6, ADR 0042).
+#   NGB_PGO_USE     folder of .gcda files from a training run (ADR 0042: the console-layout host harness built on
+#                   Linux arm64 with devkitA64's GCC 15.2.0, tools/host-boot/pgo-train.sh): -fprofile-use on the
+#                   lifted C, functions the run never reached optimised as without a profile
+#                   (-fprofile-partial-training), hot and cold blocks split (-freorder-blocks-and-partition). A
+#                   function whose checksums differ from the profile is a compile error (-Wcoverage-mismatch). Empty
+#                   (default here; `ngb install` passes a matching local profile, --no-pgo leaves it out): no PGO.
+#   NGB_PGO_FLAGS   the flags added with NGB_PGO_USE (default above), e.g. without the block split for an A/B
 #   NGB_FUNC_ORDER  section ordering file for the linker (--section-ordering-file, binutils >= 2.43), the hot
-#                   functions of a console profile first; crt0 is kept ahead of it. Awaiting console.
+#                   functions first (`ngb profile --order`); crt0 is kept ahead of it.
 NGB_GEN_OPT    ?= -O2
 NGB_GEN_HIDDEN ?= 1
 NGB_LTO        ?= all
 NGB_LTO_FLAGS  ?= -flto=$(shell getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)
 NGB_PGO_GEN    ?= 0
 NGB_PGO_USE    ?=
+NGB_PGO_FLAGS  ?= -fprofile-partial-training -freorder-blocks-and-partition
 NGB_FUNC_ORDER ?=
 # NGB_GEN_DEFS  extra -D switches for the lifted code's prelude only, e.g. the ADR 0041 off switches
 #               (-DNGB_BASE_LOCAL=0). Empty by default.
@@ -238,7 +244,8 @@ ifeq ($(NGB_LTO),all)
 GEN_CFLAGS  += $(NGB_LTO_FLAGS)
 endif
 ifeq ($(NGB_PGO_GEN),1)
-GEN_CFLAGS  += -fprofile-generate -fno-profile-values -fprofile-update=single
+# .gcda names relative to the build folder (-fprofile-prefix-path), the same as the training harness writes them.
+GEN_CFLAGS  += -fprofile-generate -fprofile-prefix-path=$(CURDIR) -fno-profile-values -fprofile-update=single
 LDFLAGS     += -fprofile-generate
 endif
 # Paths resolved once in the top-level make (the recursive make runs in the build directory), like NGB_GEN_ABS.
@@ -246,7 +253,8 @@ NGB_PGO_USE_ABS ?= $(if $(strip $(NGB_PGO_USE)),$(abspath $(NGB_PGO_USE)))
 NGB_FUNC_ORDER_ABS ?= $(if $(strip $(NGB_FUNC_ORDER)),$(abspath $(NGB_FUNC_ORDER)))
 export NGB_PGO_USE_ABS NGB_FUNC_ORDER_ABS
 ifneq ($(strip $(NGB_PGO_USE_ABS)),)
-GEN_CFLAGS  += -fprofile-use=$(NGB_PGO_USE_ABS) -fprofile-correction -Wno-missing-profile
+GEN_CFLAGS  += -fprofile-use=$(NGB_PGO_USE_ABS) -fprofile-prefix-path=$(CURDIR) -fprofile-correction \
+               -Wno-missing-profile $(NGB_PGO_FLAGS)
 endif
 ifneq ($(strip $(NGB_FUNC_ORDER_ABS)),)
 # The listed sections would otherwise go before libnx's crt0, which must stay at offset 0 of .text (the NRO header and
@@ -308,6 +316,13 @@ $(OUTPUT).nro: $(OUTPUT).elf $(OUTPUT).nacp
 $(OUTPUT).elf: $(OFILES)
 ifneq ($(strip $(GEN_OFILES)),)
 $(GEN_OFILES): CFLAGS := $(GEN_CFLAGS)
+# The staged sources keep their mtimes, so a change of the lifted code's flags (PGO on or off, NGB_GEN_DEFS, ...)
+# would otherwise reuse stale objects: they depend on a stamp holding GEN_CFLAGS (rewritten only when it changes)
+# and on the profile's .gcda files.
+ifneq ($(file < gen_cflags.txt),$(GEN_CFLAGS))
+$(file > gen_cflags.txt,$(GEN_CFLAGS))
+endif
+$(GEN_OFILES): gen_cflags.txt $(if $(NGB_PGO_USE_ABS),$(wildcard $(NGB_PGO_USE_ABS)/*.gcda))
 # src/gfx/render_scale.cpp throws on an unknown preset id (a programming error); with -fexceptions that is a
 # terminate() instead of a compile error. Everything else keeps -fno-exceptions.
 render_scale.o: CXXFLAGS += -fexceptions

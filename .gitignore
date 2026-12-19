@@ -78,6 +78,10 @@ build-vkprobe/
 
 # ngb profile --order outputs (game function names)
 func_order.*
+# PGO training profiles (ADR 0042: execution counts of the game)
+*.gcda
+*.gcno
+pgo.json
 ngb-io-prefetch*
 *.iotrace
 samples-*.txt

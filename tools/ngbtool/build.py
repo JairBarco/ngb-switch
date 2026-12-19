@@ -25,7 +25,7 @@ from dataclasses import dataclass, field
 from typing import Callable, Dict, List, Optional
 
 from . import (__version__, annotations, devirt, doctor, fetch, hooksplit, icon as icon_mod, splash as splash_mod, inputs, known_hashes, mmioclassify, mmiosites,
-               package, paths, regpromote, backedge, rangebase, fphoist, csreload, smoke as smoke_mod, switchbuild,
+               package, paths, pgo as pgo_mod, regpromote, backedge, rangebase, fphoist, csreload, smoke as smoke_mod, switchbuild,
                toolkit, version as version_mod, xbe, xiso)
 
 STATE_FILE = "state.json"
@@ -82,6 +82,8 @@ class Options:
     splash: Optional[str] = None    # --splash / NGB_SPLASH: private local boot-splash background (default: the original art)
     icon: Optional[str] = None      # --icon / NGB_ICON: local JPEG for the game NRO (default: assets/icon/ngb-icon.jpg)
     vulkan: Optional[bool] = None   # --vulkan / --no-vulkan; None = NGB_VULKAN or auto (switchbuild.plan_vulkan)
+    # --pgo <dir> / --no-pgo ("off"); None = NGB_PGO. A local training profile of the lifted C (ADR 0042, pgo.py).
+    pgo: Optional[str] = None
     # PKG-6: a game NRO needs an annotation set for the input. --allow-no-annotations is a developer escape for
     # builds on the synthetic lift; it is never accepted for a console package (install.write_package).
     allow_no_annotations: bool = False
@@ -717,9 +719,21 @@ def fp_switch(ctx):
             "makefile": _lock_digest(os.path.join(ctx.o.switch_src, "Makefile")),
             "src": _tree_digest(os.path.join(ctx.o.switch_src, "src")),
             "vulkan": switchbuild.vulkan_fingerprint(ctx.o.vulkan, ctx.o.env),
+            **_pgo_fp(ctx),
             "version": _lock_digest(os.path.join(ctx.o.switch_src, "VERSION")),
             "icon": _lock_digest(icon_mod.resolve(ctx.o.icon, ctx.o.env) or
                                  os.path.join(ctx.o.switch_src, "assets", "icon", "ngb-icon.jpg"))}
+
+
+def _pgo_fp(ctx) -> Dict:
+    # Only when a profile is asked for, so a build without PGO keeps its earlier fingerprint (no rebuild).
+    d = pgo_mod.requested(ctx.o.pgo, ctx.o.env)
+    if not d:
+        return {}
+    try:
+        return {"pgo": pgo_mod.fingerprint(d) if os.path.isdir(d) else "missing"}
+    except OSError:
+        return {"pgo": "unreadable"}
 
 
 def _splash_fp(path: Optional[str]) -> Optional[str]:
@@ -784,10 +798,17 @@ def run_switch(ctx):
            or ctx.outputs("apply-annotations").get("gen") or ctx.path("gen"))
     kit = ctx.outputs("fetch-recompiler").get("toolkit") or ""
     try:
+        prof = pgo_mod.resolve(ctx.o.pgo, gen, ctx.o.switch_src, ctx.outputs("fetch-recompiler").get("commit"), env)
+    except pgo_mod.PgoError as e:
+        raise StageFailed(str(e))
+    try:
         res = switchbuild.build(ctx.o.switch_src, ctx.path("build"), gen, kit, jobs, env,
                                 ctx.path("logs", "switch-build.log"), lambda m: ctx.log("  " + m),
                                 vulkan=ctx.o.vulkan, icon=icon_mod.resolve(ctx.o.icon, env),
-                                splash=splash_mod.resolve(ctx.o.splash, env))
+                                splash=splash_mod.resolve(ctx.o.splash, env),
+                                pgo=prof, order=pgo_mod.order_file(prof))
+        res["pgo"] = {"gcda": len(pgo_mod.gcda_files(prof)), "sha256": pgo_mod.fingerprint(prof),
+                      "order": bool(pgo_mod.order_file(prof))} if prof else None
         # Provenance for the package smoke run: which lift this NRO came from (PKG-6).
         res["gen"] = gen
         res["gen_sha256"] = smoke_mod.tree_sha256(gen)
