@@ -37,6 +37,12 @@ def npdm_json(hbl_json: str, tid: str) -> str:
     for k in ("program_id", "program_id_range_min", "program_id_range_max"):
         j[k] = "0x" + tid
     j["main_thread_stack_size"] = STACK
+    # hbloader's own NPDM says application_type 2 (Applet: the hbmenu loader, which then maps the target's memory). The
+    # game is a real title: type 1 (Application) puts it in the application pool, with the full application memory.
+    for c in j["kernel_capabilities"]:
+        if c.get("type") == "application_type":
+            c["value"] = 1
+    j["pool_partition"] = 0
     return json.dumps(j, indent=2)
 
 
@@ -76,7 +82,8 @@ def build(elf: str, out_dir: str, keys: Optional[str], icon_arg: Optional[str], 
     inputs = os.path.join(work, "inputs")
     for d in ("exefs", "control", "romfs"):
         os.makedirs(os.path.join(inputs, d))
-    tmp = os.path.join(work, "t")
+    tmp = os.path.join(cache, "forwarder", "title-t")   # docker shares the home folder, not every volume
+    shutil.rmtree(tmp, ignore_errors=True)
     os.makedirs(tmp)
     shutil.copyfile(elf, os.path.join(tmp, "game.elf"))
     src = os.path.join(work, "fw")
@@ -108,6 +115,7 @@ def build(elf: str, out_dir: str, keys: Optional[str], icon_arg: Optional[str], 
     os.makedirs(out_dir, exist_ok=True)
     final = os.path.join(out_dir, NSP_NAME % version)
     shutil.move(nsp, final)
+    shutil.rmtree(tmp, ignore_errors=True)
     shutil.rmtree(work, ignore_errors=True)
     return final
 
@@ -129,9 +137,10 @@ def main(argv=None) -> int:
     ap.add_argument("--prod-keys")
     ap.add_argument("--icon")
     ap.add_argument("--cache")
+    ap.add_argument("--work", help="scratch folder (needs about 4x the game data; default: <out>/work-title)")
     a = ap.parse_args(argv)
     try:
-        p = build(a.elf, a.out, a.prod_keys, a.icon, a.game_dir, a.version, cache=a.cache)
+        p = build(a.elf, a.out, a.prod_keys, a.icon, a.game_dir, a.version, cache=a.cache, work=a.work)
     except (fw.ForwarderError, paths.OutsideRepoError) as e:
         print("error: %s" % e)
         return 1

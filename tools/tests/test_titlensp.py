@@ -13,7 +13,7 @@ from ngbtool import titlensp as t  # noqa: E402
 
 HBL = json.dumps({"name": "hbloader", "title_id": "0x010000000000100D", "title_id_range_min": "0x010000000000100D",
                   "title_id_range_max": "0x010000000000100D", "main_thread_stack_size": "0x100000",
-                  "kernel_capabilities": [{"type": "debug_flags", "value": {"allow_debug": True, "force_debug": True}}]})
+                  "kernel_capabilities": [{"type": "application_type", "value": 2}, {"type": "debug_flags", "value": {"allow_debug": True, "force_debug": True}}]})
 
 
 class Units(unittest.TestCase):
@@ -27,7 +27,8 @@ class Units(unittest.TestCase):
         self.assertEqual(j["program_id"], "0x015f6e3ab03df000")
         self.assertEqual(j["program_id_range_min"], j["program_id_range_max"])
         self.assertEqual(j["main_thread_stack_size"], "0x800000")
-        self.assertFalse(j["kernel_capabilities"][0]["value"]["force_debug"])
+        self.assertEqual(j["kernel_capabilities"][0]["value"], 1)   # Application, not hbloader's Applet
+        self.assertFalse(j["kernel_capabilities"][1]["value"]["force_debug"])
 
     def test_split_parts(self):
         p = t.split_parts(5 * 2 ** 30)
