@@ -45,6 +45,19 @@ class Units(unittest.TestCase):
                 t.build(elf, os.path.join(tempfile.gettempdir(), "ngb-nsp-test-out"), None, None, None, "0.9.0")
         self.assertEqual(t.main(["--elf", os.path.join(d, "none.elf"), "--out", os.path.join(d, "o")]), 1)
 
+    def test_install_text_next_to_the_nsp(self):
+        d = tempfile.mkdtemp()
+        nsp = os.path.join(d, t.NSP_NAME % "0.9.0-rc8")
+        open(nsp, "wb").write(b"x" * 10)
+        p = t.write_install(nsp, "ab" * 32, "0.9.0-rc8")
+        self.assertEqual(p, os.path.join(d, "INSTALL-NSP.txt"))
+        text = open(p, encoding="utf-8").read()
+        self.assertNotRegex(text, r"@[A-Z_]+@")
+        for needle in ("0.9.0-rc8", "ngb-switch-0.9.0-rc8.nsp", "10 bytes", "ab" * 32, "0x" + t.title_id().upper(),
+                       "exFAT", "DBI", "sigpatches", "second time", "sdmc:/switch/ngb-switch", "boot-ui.log", "Fallback"):
+            self.assertIn(needle, text)
+        self.assertIn(b"\r\n", open(p, "rb").read())
+
 
 if __name__ == "__main__":
     unittest.main()

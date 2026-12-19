@@ -14,6 +14,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 from typing import Optional
@@ -24,6 +25,8 @@ from . import paths
 TITLE_SEED = "ngb-switch-title:aio:v1"
 NSP_NAME = "ngb-switch-%s.nsp"
 STACK = "0x800000"      # main thread stack (the hbloader value is 1 MiB; the game wants room)
+INSTALL_NAME = "INSTALL-NSP.txt"
+TEMPLATE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "templates", INSTALL_NAME)
 
 
 def title_id(seed: str = TITLE_SEED) -> str:
@@ -122,6 +125,26 @@ def build(elf: str, out_dir: str, keys: Optional[str], icon_arg: Optional[str], 
     return final
 
 
+def render_install(nsp_name: str, size: int, sha: str, version: str, tid: str) -> str:
+    """INSTALL-NSP.txt (tools/ngbtool/templates/, placeholders @NAME@) for the all-in-one NSP."""
+    with open(TEMPLATE, encoding="utf-8") as fh:
+        t = fh.read()
+    for k, v in (("@VERSION@", version), ("@NSP_NAME@", nsp_name), ("@NSP_BYTES@", str(size)),
+                 ("@NSP_SHA@", sha), ("@TITLE_ID@", tid.upper())):
+        t = t.replace(k, v)
+    if re.search(r"@[A-Z_]+@", t):
+        raise fw.ForwarderError("unfilled placeholder in template %s" % INSTALL_NAME)
+    return t
+
+
+def write_install(nsp: str, sha: str, version: str) -> str:
+    """Writes INSTALL-NSP.txt next to the NSP (CRLF, readable in Notepad) and returns its path."""
+    p = os.path.join(os.path.dirname(nsp), INSTALL_NAME)
+    with open(p, "w", encoding="utf-8", newline="\r\n") as fh:  # NOSONAR next to the NSP, folder validated by checked_path
+        fh.write(render_install(os.path.basename(nsp), os.path.getsize(nsp), sha, version, title_id()))
+    return p
+
+
 def sha256_file(p: str) -> str:
     h = hashlib.sha256()
     with open(p, "rb") as fh:  # NOSONAR path built under a folder validated by checked_path
@@ -146,7 +169,10 @@ def main(argv=None) -> int:
     except fw.ForwarderError as e:
         print("error: %s" % e)
         return 1
-    print("nsp: %s size %d sha256 %s title_id 0x%s" % (p, os.path.getsize(p), sha256_file(p), title_id()))
+    sha = sha256_file(p)
+    print("nsp: %s size %d sha256 %s title_id 0x%s" % (p, os.path.getsize(p), sha, title_id()))
+    if a.game_dir:   # the all-in-one NSP gets its install steps; the launcher (no game data) has none
+        print("install text: %s" % write_install(p, sha, a.version))
     return 0
 
 
