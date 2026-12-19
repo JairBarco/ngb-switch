@@ -13,10 +13,16 @@
 // Output (all lines start with PROF or are HOT or WORST; fields are name=value without spaces):
 //   PROF_CFG v=1 hz=500 scene_ms=10000 top=30 key=fn|pc64 src=<source> max_bytes=65536
 //   (gframe is the game's own frame: ms between guest flips; frame is per presented frame. Both lines are in ms.)
-//   PROF s=<n|T> t=<start s> ms=<length> samples=<n> nopc=<n> [label=<x>] guest=lifted:..,shim:.. render=parse:..,..
-//        frames=<n> frame=<p50>/<p95>/<p99> gframe=<p50>/<p95>/<p99> guest_cpu=<p50>/<p95>/<p99> pusher=.. render=.. gpu_wait=.. vblank=..  (ms)
+//   PROF s=<n|T> t=<start s> ms=<length> samples=<n> nopc=<n> [label=<x>] cls=<class> guest=lifted:..,shim:.. render=parse:..,..
+//        frames=<n> frame=<p50>/<p95>/<p99> gframe=<p50>/<p95>/<p99> over30=<n> guest_cpu=<p50>/<p95>/<p99> pusher=.. render=.. gpu_wait=.. vblank=..  (ms)
 //   HOT s=<n|T> r=<rank> id=0x<offset> n=<samples>
-//   WORST s=<n|T> r=<rank> frame=<ms> guest_cpu=<ms> pusher=<ms> render=<ms> gpu_wait=<ms> vblank=<ms>   (8 slowest frames)
+//   WORST s=<n|T> r=<rank> frame=<ms> guest_cpu=<ms> pusher=<ms> render=<ms> gpu_wait=<ms> vblank=<ms> why=<phase>
+//        (8 slowest frames; why = frame_cause)
+//   PROF_CLASS cls=<class> scenes=<n> gframes=<n> gframe=<p50>/<p95>/<p99> over30=<n> over30_pct=<x> worst=<ms> why=<phase> s=<n>
+//        (at the end of the run, one per class seen: game-frame percentiles over every scene of the class, game frames
+//        over kBudget30Ms; for movie scenes over30 is the cinematic drop counter)
+//   HOTR s=<n|T|cls> r=<rank> id=0x<offset> n=<samples> [of=<busy render samples>]   (render thread, busy phases only:
+//        top 5 per full scene, top 8 per class after its PROF_CLASS line, top 30 for the run)
 //   PROF_END scenes=<written> dropped=<n> lost=<n> bytes=<n>
 // "T" is the whole run. id is the start offset of the function when a symbol table is set (key=fn), else the offset
 // rounded down to 64 bytes (key=pc64: .text offset >> 6; the summary script merges those into functions with the map).
@@ -48,6 +54,14 @@ struct FrameTimes {
 constexpr int kFrameMetrics = 5;
 constexpr unsigned kWorst = 8;
 const char* frame_metric_name(int i);   // guest_cpu, pusher, render, gpu_wait, vblank
+// The phase that dominates one slow frame: the largest of the five metrics, or "unattributed" when none reaches a
+// quarter of the frame (time outside every measured phase, e.g. a compile or I/O wait the presenter does not see).
+const char* frame_cause(const FrameTimes& f);
+
+// Scene classes (heuristic, from the scene's own counters; docs/perf/PROFILER.md): menu, movie, loading, gameplay.
+enum SceneClass : std::uint8_t { kClsMenu = 0, kClsMovie, kClsLoading, kClsGameplay, kSceneClasses };
+const char* scene_class_name(int c);
+constexpr double kBudget30Ms = 34.0;   // a game frame over this missed 30 fps (33.3 ms plus 0.7 ms of jitter)
 
 // Millisecond histogram: 0.25 ms bins up to 50 ms and one overflow bin (the largest sample is kept for it).
 class MsHistogram {
@@ -59,6 +73,7 @@ public:
     double max() const { return max_; }
     double percentile(double p) const;   // nearest rank, never above the largest sample; 0 when empty
     void reset() { *this = MsHistogram(); }
+    void merge(const MsHistogram& o);
 private:
     std::uint32_t b_[kBins + 1] = {};
     std::uint64_t n_ = 0;
@@ -70,7 +85,7 @@ private:
 class KeyCounts {
 public:
     explicit KeyCounts(unsigned slots_pow2);
-    void add(std::uint32_t key);
+    void add(std::uint32_t key, std::uint32_t n = 1);
     std::uint64_t lost() const { return lost_; }
     std::size_t distinct() const { return used_; }
     // The n largest counts, descending; ties by lower key.
@@ -94,6 +109,9 @@ public:
     void set_symbols(std::vector<std::uint32_t> sorted_starts, std::uint32_t end);
 
     void sample(std::uint64_t t_ms, std::uint32_t pc_offset, std::uint8_t guest, std::uint8_t render);
+    // One render-thread sample (rc8): its pc as an offset in the executable (0 = unknown), taken only while the render
+    // thread is in a busy phase. Counted per scene, per scene class and for the run (HOTR lines).
+    void render_sample(std::uint64_t t_ms, std::uint32_t pc_offset);
     void frame(std::uint64_t t_ms, const FrameTimes& f);
     void guest_flip(std::uint64_t t_ms, double interval_ms);   // one guest flip (a game frame): ms since the previous one
     void marker(std::uint64_t t_ms, std::string_view label);   // closes the open scene; the next one carries the label
@@ -111,8 +129,11 @@ private:
         MsHistogram h[kFrameMetrics], hframe, hgframe;
         FrameTimes worst[kWorst];
         unsigned nworst = 0;
+        std::uint64_t over30 = 0;   // game frames (guest flips) longer than kBudget30Ms
         void note_worst(const FrameTimes& f);
         KeyCounts pcs{12};
+        KeyCounts rpcs{10};          // render-thread pcs (busy phases only)
+        std::uint64_t rsamples = 0;
         std::string label;
         bool empty() const { return samples == 0 && frames == 0; }
         void reset(std::uint64_t t, std::string l);
@@ -122,6 +143,17 @@ private:
     std::uint32_t key_of(std::uint32_t pc) const;
     std::string block(const char* sid, const Scene& s, std::uint64_t t_start_ms, std::uint64_t len_ms, int level) const;
     void push(const std::string& s);
+    SceneClass classify(const Scene& s) const;
+    void add_to_class(const Scene& s, std::uint64_t scene_no);   // lock held
+    struct ClassAgg {
+        std::uint64_t scenes = 0, over30 = 0;
+        MsHistogram hg;
+        FrameTimes worst;
+        std::uint64_t worst_scene = 0;
+        std::uint64_t rsamples = 0;
+        KeyCounts rpcs{12};
+    };
+    ClassAgg cls_[kSceneClasses];
 
     Config cfg_;
     mutable std::mutex mu_;
