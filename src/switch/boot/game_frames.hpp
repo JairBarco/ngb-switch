@@ -151,6 +151,9 @@ public:
     // "RENDER_PHASES flips=N per_flip busy_ms=... transform_ms=... ..." over the flips between prev and now (ms per
     // flip; counts per flip). "RENDER_PHASES none" when not valid or no flip passed.
     static std::string format_render_phases(const RenderPhases& now, const RenderPhases& prev);
+    // NGB_PGRAPH_GPU_PASSES=1 in ngb-env.txt: the latest per-pass GPU time report (gpu_pass_prof.hpp), one window of 600
+    // flips, as "GPU_PASSES ..." diag lines; empty when the profiler is off or no window completed yet.
+    std::string gpu_passes_report() const;
     std::string texture_bc_status() const;   // Vulkan renderer: "bc=1" or "bc=0 reason=..." (MEM-7)
 
     // The VkQueue is externally synchronised (Vulkan spec): when the renderer shares the presenter's device and queue,

@@ -80,6 +80,8 @@ struct GameFrames::Impl final : pgraph::PgraphTap::Consumer {
     std::atomic<std::uint64_t> tex_bytes{0}, tex_peak{0}, tex_evicted{0}, tex_bc{0}, tex_budget{0}, device_peak{0}, tex_hits{0}, tex_uploads{0}, tex_reuploads{0}, tex_cpu_dxt{0}, tex_bc_on{0};
     std::mutex census_mu;
     std::string census;   // Kelvin::unsupported_census(), copied by the render thread
+    std::string gpu_passes;   // the last per-pass GPU report window (NGB_PGRAPH_GPU_PASSES=1), under census_mu
+    std::uint64_t gpu_passes_flips = 0;
     // ADR 0041 render-thread phases (cumulative ns and counts), sampled on the render thread at each flip.
     std::atomic<std::uint64_t> ph_transform{0}, ph_state{0}, ph_tex_hash{0}, ph_renderer{0}, ph_draw{0}, ph_tex{0}, ph_pipe{0},
         ph_desc{0}, ph_fence{0}, ph_snap{0}, ph_submits{0}, ph_ring_flushes{0}, ph_draws{0}, ph_vertex_bytes{0}, ph_flips{0},
@@ -270,6 +272,13 @@ bool GameFrames::start_vulkan(const pgraph::VkShared* dev, const Options& o, std
                 std::string c = im->kelvin->unsupported_census();
                 std::lock_guard<std::mutex> g(im->census_mu);
                 im->census.swap(c);
+            }
+            if (raw->gpu_pass_profiling() && ++im->gpu_passes_flips >= 600) {   // one window, then start the next
+                std::string r = raw->gpu_pass_stats().report(im->gpu_passes_flips);
+                raw->reset_gpu_pass_stats();
+                im->gpu_passes_flips = 0;
+                std::lock_guard<std::mutex> g(im->census_mu);
+                im->gpu_passes.swap(r);
             }
             const auto ps = raw->pipeline_stats_published();
             im->pc_recipes.store(ps.recipes_loaded, std::memory_order_relaxed);
@@ -493,6 +502,11 @@ std::string GameFrames::texture_bc_status() const {
         return static_cast<const pgraph::VkNvRenderer*>(impl_->renderer.get())->bc_status();
 #endif
     return "bc=0 reason=no-vulkan-renderer";
+}
+
+std::string GameFrames::gpu_passes_report() const {
+    std::lock_guard<std::mutex> g(impl_->census_mu);
+    return impl_->gpu_passes;
 }
 
 GameFrames::RenderPhases GameFrames::render_phases() const {
