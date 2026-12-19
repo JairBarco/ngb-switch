@@ -1260,6 +1260,10 @@ int main(int argc, char** argv) {
         }
         diag_note(game_ticks.format() + " (ticks/s; speed = ticks/s / 60)");
         {
+            char bl[200];
+            if (ngb_boot_game_speed_backoff_line(bl, sizeof bl) > 0) diag_note(bl);
+        }
+        {
             // Where the guest thread waited, in wall ms since boot: at flips and on a full ring for the render thread
             // (PgraphTap), and for the wall clock at its vblank (the real-time anchor: a guest ahead of 60 Hz).
             pgraph::PgraphTap::Counters tc;

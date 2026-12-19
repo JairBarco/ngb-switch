@@ -121,6 +121,14 @@ void ngb_boot_set_game_speed(int mode) {
         ngb::boot::set_game_speed_mode(mode == 0 ? ngb::rt::GameSpeedMode::Measure : static_cast<ngb::rt::GameSpeedMode>(mode));
 }
 
+int ngb_boot_game_speed_backoff_line(char* buf, unsigned long n) {
+    const ngb::boot::GameSpeedBackoff b = ngb::boot::game_speed_backoff();
+    return std::snprintf(buf, n, "GAME_SPEED_BACKOFF on=%d backoffs=%llu down_need=%u frames_at=45:%llu,90:%llu,180:%llu,360:%llu",
+                         b.on ? 1 : 0, (unsigned long long)b.backoffs, b.down_need, (unsigned long long)b.frames_at_need[0],
+                         (unsigned long long)b.frames_at_need[1], (unsigned long long)b.frames_at_need[2],
+                         (unsigned long long)b.frames_at_need[3]);
+}
+
 void ngb_boot_game_speed(unsigned long long* frames, unsigned long long* ticks, unsigned* ticks_now) {
     uint64_t f = 0, t = 0;
     uint32_t n = 1;

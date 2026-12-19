@@ -117,6 +117,7 @@ TEST(slow_motion_without_it_full_speed_with_it) {
 
 TEST(addresses_come_from_the_annotation_set) {
     GameSpeedConfig c;
+    CHECK(c.down_backoff);         // rc7 default (NGB_GAME_SPEED_BACKOFF=0 turns it off)
     CHECK(!c.addresses_known());   // the repository holds none
     CHECK(cfg_for(GameSpeedMode::Auto).addresses_known());
 }
@@ -198,6 +199,8 @@ TEST(gpu_hidden_by_interval_two_cycles_without_backoff_and_settles_with_it) {
     CHECK(settled <= 8);                 // 45, 90, 180, 360, 360 ... frames apart
     CHECK(settled * 3 <= cycles);
     CHECK(b.st.backoffs >= 3 && b.st.down_need == 360);
+    CHECK(b.st.frames_at_need[3] > b.st.frames_at_need[0]);   // most of the run at the cap
+    CHECK(a.st.frames_at_need[0] + a.st.frames_at_need[3] == 0);   // backoff off: not counted
     CHECK(a.speed > 0.97 && a.speed < 1.03);
     CHECK(b.speed > 0.97 && b.speed < 1.03);
     // The backoff resets once interval one holds: a scene that really is light again goes back to 60.

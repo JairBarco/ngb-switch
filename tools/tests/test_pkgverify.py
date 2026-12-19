@@ -276,7 +276,8 @@ class Texts(Base):
         recipes = chk[chk.index("A/B recipes (one ngb-env.txt key per run)"):]
         for key in ("NGB_PUSHER=sync", "NGB_PGRAPH_GPU_VP=0", "NGB_PGRAPH_BC=0", "NGB_PGRAPH_SYNC_UBER=1",
                     "NGB_PACE_PHASE_LOCK=1", "NGB_APU_PACE=guest", "NGB_APU_PACE=wall", "NGB_APU_BINS=front", "NGB_APU_LISTS=2d",
-                    "NGB_APU_LISTS=no3d", "NGB_APU_LISTS=nomp", "NGB_APU_SCALAR=1", "APU_VOICES", "skipped_draws", "HITCH"):
+                    "NGB_APU_LISTS=no3d", "NGB_APU_LISTS=nomp", "NGB_APU_SCALAR=1", "NGB_GAME_SPEED_BACKOFF=0", "GAME_SPEED_BACKOFF",
+                    "APU_VOICES", "skipped_draws", "HITCH"):
             self.assertIn(key, recipes)
         for needle in ("rsync -rtv", "Finder", "hold R", "application mode", "Minus + R", "layout_preset", "xbox",
                        "classic", "Graphics presets", "saves/", "logs/", "boot-ui.log", "package --verify",

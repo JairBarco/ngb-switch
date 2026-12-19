@@ -78,6 +78,8 @@ What's new in rc7 (since rc6)
   - The first launch shows "First-time setup complete - restarting...".
   - Overclock reworked: CPU and GPU profiles Mild / Boosted / High. Still OFF by default; opt in from the menu.
   - Smoother async hand-off between the two cores.
+  - Steadier frame pacing in heavy scenes: the game-speed control no longer keeps switching between 30 and 60 fps
+    when the graphics are the limit. To compare with rc6 behaviour: NGB_GAME_SPEED_BACKOFF=0 in ngb-env.txt.
   - The profiler is on in this test build.
   - (more items)
 
