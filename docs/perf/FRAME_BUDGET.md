@@ -823,7 +823,7 @@ script can run at console-like speed without playing the minutes before it in re
   A57 estimate 9.6 to 5.7 ms. Boot, movie and the mission window move little (-1 % to -18 %): the script's menus and walking
   push few words, so the parse is a small share there. The hooks and the kernel fast path add a few percent (see the
   hooks section above).
-- **Render thread and transform.** Render busy drops 25-35 % in boot and the movie (N-2 fence waits, cheaper lookups), and
+- **Render thread and transform.** Render busy drops about 25 % in boot and the movie (N-2 fence waits, cheaper lookups), and
   1.27 to 1.30 in gameplay is flat: the extra shadow-pass draws that async no longer hides on the guest thread land here,
   and the mission window is flat (0.71). The CPU transform falls 7-14x (gameplay 0.213 to 0.029 ms per flip) because vertex
   programs now run on the GPU.
