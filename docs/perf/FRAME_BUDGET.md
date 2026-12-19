@@ -1012,6 +1012,49 @@ fight's GPU time on the host); (4) sub-native floor 0.8 in Performance only (Bal
 1080x720 snapshot copy replaced by presenting from a ping-pong target (identical frames, about 4.5 %, needs a second
 target per presented surface).
 
+## rc8 render split (host, 2026-12-19, opt-in `NGB_RENDER_SPLIT=1`, default off)
+
+**What.** `src/pgraph/render_split.hpp`: Kelvin (method decode, state, vertex gather, texture decode) stays on the render
+thread and draws through `RenderSplit`, an `NvRenderer` that queues every renderer call (bounded, ordered SPSC queue:
+512 commands, a 16 MiB attribute arena, 32 MiB other payload); a record thread replays them on `VkNvRenderer` (Vulkan
+recording, submits, clears, the flip's snapshot). Commands carry copies of everything the renderer reads, taken at the
+call (guest attribute bytes packed exactly as `VkNvRenderer` packs them), so the record thread never reads guest memory.
+`read()` drains, a flip waits until at most one flip is unrecorded (latency bound: one frame), `stop()` drains. The
+async pusher (ADR 0033) only moves the push-buffer word fetch and the puller off the guest; the 43 % "parse" of the
+rc6 profile is Kelvin's method dispatch on the render thread, so the split had not existed before. Console placement:
+record thread on the presenter's core (core 2) at 0x2D (`platform::record_core`, `kRecordThreadPriority`), never the
+guest's core 0; the decode stays beside the pusher on core 1. Diag `SPLIT ...` line per block (queue depth, parse
+stalls on a full queue and on the flip bound, record busy/idle, flip lag); PROF `record=` zones; `scripts/frame-budget`
+takes the larger thread and `--split` models a log without the split.
+
+**Identity (H).** `tools/host-boot --deterministic-capture --console-memory`, `fight.txt` from boot to 420 s (intro
+movie, menus, mission 1, walk, the fight from 320 s): 420 PNG frames (every 60th) and the WAV byte-identical, split on vs
+`origin/main` (`1eba75f`) and split off vs main. Unit tests: every synthetic stream through the split gives the same
+renderer calls, the same vertex-ring bytes and layouts and the same image as direct (CPU paths and the raw-attribute
+GPU paths, with a slow record thread); a guest write after the call never reaches a queued draw; TSan clean
+(`make -C src/pgraph tsan`, CI job `pgraph-tsan`).
+
+**Cost (H, M1, same harness, 2 runs each, no frame dumps; console (E) with this section's factors: render x8.2, GPU x8,
+guest x10).** Per flip, fight = guest 320-415 s, walk = 190-260 s:
+
+| | decode thread | record thread | GPU | guest | console render (E) | model p50 / p95 | critical path p50 / p95 (E) |
+|---|---|---|---|---|---|---|---|
+| fight, main | 2.08 (all) | - | 1.81 | 1.68 | 17.0 | 33.3 / 33.3 | 16.9 / 19.7 |
+| fight, split | 1.75-1.96 | 1.26-1.46 | 1.84-1.89 | 1.93-2.06 | 14.3-16.1 (max of the two) | 33.3 / 33.3 | 19.3-20.6 / 19.3-20.6 (guest) |
+| walk, main | 1.43 (all) | - | 1.37 | 1.05 | 11.7 | 16.7 / 33.3 | 10.5 / 22.0 |
+| walk, split | 1.13-1.22 | 0.87-0.97 | 1.42 | 1.19-1.22 | 9.3-10.0 | 16.7 / 33.3 | 11.9-12.2 / 18.7-21.9 |
+
+**Reading.** In these runs main's render thread measures 2.08 ms of CPU per flip in the fight (x8.2: about 17 ms (E));
+the earlier fight figure of about 40 ms came from 4.8 ms per flip in an older harness build of the same window, a
+difference this A/B does not explain (both use the tap's busy CPU time). At 17 ms render, GPU and guest are all near
+17 ms, so a frame is 33.3 ms with or without the split. The
+split lowers the render-thread term by 6-16 %, but the queue costs: the record thread spends 1.3 ms per flip on work
+that took about 0.3 ms inline (data written on one core, read on another; the per-command copy and handoff), total
+render CPU is +50 %, and the guest thread is 15-20 % slower on the host while both render threads run. Lag: 0.7 ms mean,
+144-162 ms max (load screens). **Decision: stays opt-in (off by default)**; worth a console A/B
+(CONSOLE_TEST_CHECKLIST "Render split A/B") only if the render thread becomes the critical path again (heavier
+scenes, or after the GPU and guest terms drop).
+
 ## Open items
 
 **G1 (needs the disc, on PC and host):** measured in gameplay since PR #87 (section "G1 from gameplay"): not passed.

@@ -112,7 +112,12 @@ switches and polls per frame go into the frame capture (PERFORMANCE.md §2.2).
 | another | Renderer: Vulkan recording, NV2A FIFO parse | 0x2D, after MW, which put its ring thread there (M: [mwplat]) |
 | same as the renderer | NV2A pusher thread (ADR 0033, opt-in `NGB_PUSHER=async`; sleeps when the push buffer is drained) | 0x2C, one above the renderer's 0x2D, so the renderer cannot preempt it while it holds the device lock (`platform::kPusherThreadPriority`) |
 | remaining | Audio mixer and output, input sampler, disc/SD I/O, log writer, profiler | Audio 0x2B, input 0x2B (NX), profiler 0x2A, I/O and logs 0x3B (time-sliced bulk) |
+| the presenter's (remaining) | Render split record thread (rc8, opt-in `NGB_RENDER_SPLIT=1`): Vulkan recording, submits and the flip's snapshot, fed by the render thread through an ordered queue (`src/pgraph/render_split.hpp`) | 0x2D (`platform::kRecordThreadPriority`), below the presenter and audio; `platform::record_core` never picks the guest's core |
 | core 3 | OS (not available) | (M: [mwplat]; MW issue #23) |
+
+With the render split on, the render core keeps the Kelvin decode (method dispatch, state, vertex gather, texture
+decode) beside the pusher, and the record thread replays the renderer calls on the presenter's core, which is mostly
+idle (the presenter waits on vsync). The record thread shares 0x2D there with the I/O worker; both block often.
 
 The pusher row is only used in `async` mode (default `sync`: the parse stays on the guest thread). It keeps the rule
 below: it is the only 0x2C thread on that core, and it takes the device lock only for chunks of about 5 us.

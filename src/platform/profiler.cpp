@@ -134,6 +134,7 @@ void Profiler::Scene::reset(std::uint64_t t, std::string l) {
     samples = nopc = frames = 0;
     std::fill(guest, guest + kGuestStates, 0ull);
     std::fill(render, render + kRenderPhases, 0ull);
+    std::fill(record, record + kRenderPhases, 0ull);
     for (auto& x : h) x.reset();
     hframe.reset();
     hgframe.reset();
@@ -218,6 +219,13 @@ std::string Profiler::block(const char* sid, const Scene& s, std::uint64_t t_sta
     for (int i = 0; i < kRenderPhases; ++i)
         if (s.render[i]) { put(o, "%s%s:%llu", first ? "" : ",", render_name(i), (unsigned long long)s.render[i]); first = false; }
     if (first) o += "-";
+    // Render split (NGB_RENDER_SPLIT=1): the record thread's phases, only when it ran in this scene.
+    if (s.samples > s.record[kRenderIdle]) {
+        o += " record=";
+        first = true;
+        for (int i = 0; i < kRenderPhases; ++i)
+            if (s.record[i]) { put(o, "%s%s:%llu", first ? "" : ",", render_name(i), (unsigned long long)s.record[i]); first = false; }
+    }
     // The frame breakdown is kept at every level: it is what says whether the scene held 30 fps (rc8 item 5).
     if (s.hframe.count() || s.hgframe.count()) {
         put(o, " frames=%llu frame=%.1f/%.1f/%.1f gframe=%.1f/%.1f/%.1f over30=%llu", (unsigned long long)s.hframe.count(),
@@ -314,18 +322,20 @@ void Profiler::close_scene(std::uint64_t t_end, bool is_total) {
     ++dropped_;
 }
 
-void Profiler::sample(std::uint64_t t, std::uint32_t pc, std::uint8_t g, std::uint8_t r) {
+void Profiler::sample(std::uint64_t t, std::uint32_t pc, std::uint8_t g, std::uint8_t r, std::uint8_t rec) {
     std::lock_guard<std::mutex> lk(mu_);
     if (finished_) return;
     roll(t);
     if (g >= kGuestStates) g = kGuestIdle;
     if (r >= kRenderPhases) r = kRenderIdle;
+    if (rec >= kRenderPhases) rec = kRenderIdle;
     Scene* both[2] = {&cur_, &run_};
     const std::uint32_t key = pc ? key_of(pc) : 0;
     for (Scene* s : both) {
         ++s->samples;
         ++s->guest[g];
         ++s->render[r];
+        ++s->record[rec];
         if (pc) s->pcs.add(key);
         else ++s->nopc;
     }

@@ -108,7 +108,9 @@ public:
     // by function start (key=fn); without, by the offset rounded down to 64 bytes (key=pc64). Call before sampling.
     void set_symbols(std::vector<std::uint32_t> sorted_starts, std::uint32_t end);
 
-    void sample(std::uint64_t t_ms, std::uint32_t pc_offset, std::uint8_t guest, std::uint8_t render);
+    // record: the render split's record thread phase (prof_hooks.hpp g_record; idle when the split is off).
+    void sample(std::uint64_t t_ms, std::uint32_t pc_offset, std::uint8_t guest, std::uint8_t render,
+                std::uint8_t record = kRenderIdle);
     // One render-thread sample (rc8): its pc as an offset in the executable (0 = unknown), taken only while the render
     // thread is in a busy phase. Counted per scene, per scene class and for the run (HOTR lines).
     void render_sample(std::uint64_t t_ms, std::uint32_t pc_offset);
@@ -125,7 +127,7 @@ public:
 private:
     struct Scene {
         std::uint64_t t0 = 0, samples = 0, nopc = 0, frames = 0;
-        std::uint64_t guest[kGuestStates] = {}, render[kRenderPhases] = {};
+        std::uint64_t guest[kGuestStates] = {}, render[kRenderPhases] = {}, record[kRenderPhases] = {};
         MsHistogram h[kFrameMetrics], hframe, hgframe;
         FrameTimes worst[kWorst];
         unsigned nworst = 0;

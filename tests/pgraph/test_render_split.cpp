@@ -1,0 +1,402 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// RenderSplit (src/pgraph/render_split.hpp, rc8): the renderer calls Kelvin makes reach the target renderer in the same
+// order with the same contents when they go through the queue and the record thread, guest bytes are copied at the
+// call (a later write by the guest never reaches a queued draw), the vertex ring a VkNvRenderer would fill is
+// byte-identical, flips bound the lookahead to one frame, read() and stop() drain. Built and run under ThreadSanitizer
+// too (make -C src/pgraph tsan). Synthetic streams only; no GPU, no game data.
+#include "../gfx/nv_streams.hpp"
+#include "../gfx/test_util.hpp"
+
+#include "../../src/gfx/hash.hpp"
+#include "../../src/pgraph/render_split.hpp"
+
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <cstring>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <vector>
+
+using namespace ngb::gfx;
+using ngb::pgraph::RenderSplit;
+
+namespace {
+
+std::uint64_t mix(std::uint64_t h, std::uint64_t v) { return (h ^ v) * 0x100000001B3ull + (h >> 29); }
+std::uint64_t mixb(std::uint64_t h, const void* p, std::size_t n) { return mix(h, hash64_fast(p, n)) ^ n; }
+
+// Kelvin's combiner and constant generations come from process-wide counters (unique across decoders): a trace keeps
+// their order of first use instead of the values.
+struct Gens {
+    std::vector<std::uint64_t> seen;
+    std::uint64_t operator()(std::uint64_t g) {
+        if (!g) return 0;
+        for (std::size_t i = 0; i < seen.size(); ++i)
+            if (seen[i] == g) return i + 1;
+        seen.push_back(g);
+        return seen.size();
+    }
+};
+std::uint64_t digest_state(const NvSurface& s, const NvDrawState& st, Gens* gens) {
+    std::uint64_t h = mix(0, s.color_offset);
+    h = mix(h, std::uint64_t(s.w) << 32 | std::uint32_t(s.h));
+    h = mix(h, s.color_format | s.zeta_format << 8);
+    h = mix(h, s.zeta_offset);
+    h = mix(h, st.blend.enable | st.blend.sfactor << 1 | std::uint64_t(st.blend.dfactor) << 20 | std::uint64_t(st.blend.equation) << 40);
+    h = mix(h, st.blend.color);
+    h = mixb(h, &st.zs, sizeof st.zs);
+    h = mix(h, st.raster.cull | st.raster.cull_front << 1 | st.raster.cull_back << 2 | st.raster.front_ccw << 3);
+    h = mix(h, st.alpha.enable | st.alpha.func << 1 | std::uint32_t(st.alpha.ref) << 8);
+    h = mix(h, st.color_mask);
+    h = mix(h, std::uint64_t(std::uint32_t(st.scissor.x0)) << 32 | std::uint32_t(st.scissor.y0));
+    h = mix(h, std::uint64_t(std::uint32_t(st.scissor.x1)) << 32 | std::uint32_t(st.scissor.y1));
+    const std::string c = to_text(st.combiner);
+    h = mixb(h, c.data(), c.size());
+    h = mix(h, (*gens)(st.combiner_gen));
+    h = mixb(h, &st.fog_color, sizeof st.fog_color);
+    for (const NvTexStage& t : st.stages) {
+        h = mix(h, static_cast<std::uint64_t>(t.mode) | t.unnormalized << 8 | t.mag_linear << 9 | t.min_linear << 10 |
+                       std::uint64_t(t.mip) << 12 | std::uint64_t(t.wrap_u) << 16 | std::uint64_t(t.wrap_v) << 20);
+        h = mix(h, t.tex ? t.tex->hash : 0);
+        h = mix(h, t.tex ? std::uint64_t(t.tex->w) << 32 | std::uint32_t(t.tex->h) : 0);
+        h = mix(h, std::uint64_t(t.rt.color_offset) << 32 | std::uint32_t(t.rt.tex_w));
+        h = mixb(h, &t.lod_bias, sizeof t.lod_bias);
+    }
+    return h;
+}
+
+// What VkNvRenderer::draw_internal writes into its vertex ring for a raw-attribute draw (the packing of ff_ranges, the
+// address-modulo-4 placement, the per-attribute layout words): a renderer that sees copies must produce the same.
+struct Ring {
+    std::vector<std::uint8_t> bytes;
+    std::size_t used = 0;
+    std::vector<std::uint32_t> layouts;
+    void put(const std::array<NvFfAttr, 16>& attr) {
+        int order[16], n = 0;
+        for (int i = 0; i < 16; ++i)
+            if (attr[static_cast<std::size_t>(i)].count && attr[static_cast<std::size_t>(i)].data) order[n++] = i;
+        const auto ptr = [&](int i) { return reinterpret_cast<std::uintptr_t>(attr[static_cast<std::size_t>(i)].data); };
+        std::sort(order, order + n, [&](int a, int b) { return ptr(a) < ptr(b); });
+        std::uintptr_t lo[16], hi[16];
+        int of[16] = {}, nr = 0;
+        for (int k = 0; k < n; ++k) {
+            const std::uintptr_t l = ptr(order[k]), e = l + attr[static_cast<std::size_t>(order[k])].bytes;
+            if (nr && l <= hi[nr - 1] + 256) hi[nr - 1] = std::max(hi[nr - 1], e);
+            else { lo[nr] = l; hi[nr] = e; ++nr; }
+            of[order[k]] = nr - 1;
+        }
+        std::size_t base[16];
+        for (int i = 0; i < nr; ++i) {
+            const std::size_t at = (used + 3) / 4 * 4 + (lo[i] & 3);
+            if (bytes.size() < at + (hi[i] - lo[i])) bytes.resize(at + (hi[i] - lo[i]));
+            std::memcpy(bytes.data() + at, reinterpret_cast<const void*>(lo[i]), hi[i] - lo[i]);
+            base[i] = at;
+            used = at + (hi[i] - lo[i]);
+        }
+        used += 8;
+        for (int i = 0; i < 16; ++i) {
+            const NvFfAttr& a = attr[static_cast<std::size_t>(i)];
+            if (!a.count || !a.data) continue;
+            layouts.push_back(static_cast<std::uint32_t>(base[of[i]] + (ptr(i) - lo[of[i]])));
+            layouts.push_back((a.stride & 0xFFFFu) | std::uint32_t(a.type) << 16 | std::uint32_t(a.count) << 24);
+        }
+    }
+};
+
+// Records every call as a digest, draws the CPU-transformed ones on the CPU reference, and fills a Ring for the raw
+// ones. Claims the GPU fixed-function and vertex-program paths so Kelvin hands it guest attribute pointers.
+struct Trace final : NvRenderer {
+    explicit Trace(bool gpu) : gpu_(gpu) {}
+    bool gpu_;
+    NvCpuRenderer cpu;
+    std::vector<std::uint64_t> calls;
+    Ring ring;
+    std::thread::id thread;
+    std::atomic<int> slow_ms{0};
+    bool fatal_after_first_draw = false;
+    std::atomic<bool> fatal_{false};
+    Gens gens;
+    void on_call(std::uint64_t d) {
+        thread = std::this_thread::get_id();
+        calls.push_back(d);
+        if (const int ms = slow_ms.load()) std::this_thread::sleep_for(std::chrono::milliseconds(ms));
+    }
+    bool gpu_ff() const override { return gpu_; }
+    bool gpu_vp() const override { return gpu_; }
+    bool fatal() const override { return fatal_.load(); }
+    void clear(const NvSurface& s, const IRect& r, const Vec4& c, unsigned m) override {
+        on_call(mixb(mix(1, digest_state(s, NvDrawState(), &gens)), &r, sizeof r) ^ mixb(m, &c, sizeof c));
+        cpu.clear(s, r, c, m);
+    }
+    void clear_zs(const NvSurface& s, const IRect& r, bool d, float z, bool st, std::uint8_t v) override {
+        on_call(mixb(mix(2, d | st << 1 | v << 2), &z, sizeof z) ^ mixb(digest_state(s, NvDrawState(), &gens), &r, sizeof r));
+        cpu.clear_zs(s, r, d, z, st, v);
+    }
+    void draw(const NvSurface& s, const NvDrawState& st, const std::vector<NvVertex>& t) override {
+        on_call(mixb(mix(3, digest_state(s, st, &gens)), t.data(), t.size() * sizeof(NvVertex)));
+        cpu.draw(s, st, t);
+        if (fatal_after_first_draw) fatal_.store(true);
+    }
+    void draw_indexed(const NvSurface& s, const NvDrawState& st, const std::vector<NvVertex>& v,
+                      const std::vector<std::uint32_t>& idx) override {
+        on_call(mixb(mixb(mix(4, digest_state(s, st, &gens)), v.data(), v.size() * sizeof(NvVertex)), idx.data(), idx.size() * 4));
+        NvRenderer::draw_indexed(s, st, v, idx);   // expands into draw() on the CPU reference
+    }
+    void draw_ff(const NvSurface& s, const NvDrawState& st, const NvFfDraw& d) override {
+        ring.put(d.attr);
+        std::uint64_t h = mixb(mix(5, digest_state(s, st, &gens)), d.state.data(), d.state.size() * 4);
+        h = mix(h, d.vertices ^ std::uint64_t(d.variant.key()) << 32);
+        if (d.idx) h = mixb(h, d.idx->data(), d.idx->size() * 4);
+        on_call(h);
+    }
+    void draw_vp(const NvSurface& s, const NvDrawState& st, const NvVpDraw& d) override {
+        ring.put(d.attr);
+        std::uint64_t h = mixb(mix(6, digest_state(s, st, &gens)), d.state.data(), d.state.size() * 4);
+        h = mix(mix(h, d.vertices), d.program_hash ^ gens(d.const_gen) << 1);
+        if (d.program) h = mixb(h, d.program, kNvVpProgramWords * 4);
+        if (d.idx) h = mixb(h, d.idx->data(), d.idx->size() * 4);
+        on_call(h);
+    }
+    void set_quality(const NvQuality& q) override { on_call(mix(7, static_cast<std::uint64_t>(q.scale * 1000) ^ std::uint64_t(q.msaa) << 32)); }
+    bool read(const NvSurface& s, Image* out) override { return cpu.read(s, out); }
+};
+
+// Kelvin on `r`, flips through `present`; the last presented image.
+struct Run {
+    std::vector<std::uint64_t> calls;
+    std::vector<std::uint8_t> ring;
+    std::vector<std::uint32_t> layouts;
+    Image img;
+    bool got = false;
+};
+Run run_direct(ngbt_nv::Stream s, bool gpu) {
+    Trace t(gpu);
+    Run out;
+    Kelvin k(t, &s.ram);
+    k.set_shadow_policy(s.shadows_lit ? Kelvin::ShadowPolicy::Lit : Kelvin::ShadowPolicy::Legacy);
+    k.set_present([&](const NvSurface& surf) {
+        t.on_call(mix(8, digest_state(surf, NvDrawState(), &t.gens)));
+        out.got = t.read(surf, &out.img);
+    });
+    for (const auto& mp : s.m) k.method(0x97, mp.first, mp.second);
+    out.calls = t.calls;
+    out.ring = t.ring.bytes;
+    out.layouts = t.ring.layouts;
+    return out;
+}
+Run run_split(ngbt_nv::Stream s, bool gpu, int slow_ms) {
+    Trace t(gpu);
+    t.slow_ms = slow_ms;
+    Run out;
+    {
+        RenderSplit split(t);
+        split.start();
+        Kelvin k(split, &s.ram);
+        k.set_shadow_policy(s.shadows_lit ? Kelvin::ShadowPolicy::Lit : Kelvin::ShadowPolicy::Legacy);
+        k.set_present([&](const NvSurface& surf) {
+            split.flip([&t, &out, surf] {
+                t.on_call(mix(8, digest_state(surf, NvDrawState(), &t.gens)));
+                out.got = t.read(surf, &out.img);   // on the record thread, on the target
+            });
+        });
+        for (const auto& mp : s.m) k.method(0x97, mp.first, mp.second);
+        split.stop();
+        CHECK(!split.running());
+        const RenderSplit::Counters c = split.counters();
+        CHECK(c.cmds >= c.flips && c.flips == k.stats().flips);
+    }
+    out.calls = t.calls;
+    out.ring = t.ring.bytes;
+    out.layouts = t.ring.layouts;
+    return out;
+}
+
+void same(const Run& a, const Run& b, const std::string& name) {
+    if (a.calls != b.calls) {
+        std::size_t i = 0;
+        while (i < a.calls.size() && i < b.calls.size() && a.calls[i] == b.calls[i]) ++i;
+        std::fprintf(stderr, "%s: %zu vs %zu calls, first difference at %zu\n", name.c_str(), a.calls.size(), b.calls.size(), i);
+    }
+    CHECK_MSG(a.calls == b.calls, name + ": renderer calls differ");
+    CHECK_MSG(a.ring == b.ring, name + ": vertex ring bytes differ");
+    CHECK_MSG(a.layouts == b.layouts, name + ": attribute layouts differ");
+    CHECK_MSG(a.got == b.got && a.img.w == b.img.w && a.img.h == b.img.h && a.img.rgba == b.img.rgba, name + ": images differ");
+}
+
+}  // namespace
+
+TEST(every_scene_is_identical_through_the_split_cpu_paths) {
+    for (const ngbt_nv::Stream& s : ngbt_nv::all_scenes()) same(run_direct(s, false), run_split(s, false, 0), s.name);
+}
+
+TEST(every_scene_is_identical_through_the_split_gpu_paths) {
+    // Raw attributes, FF and VP state blocks and programs; a slow record thread keeps commands queued.
+    for (const ngbt_nv::Stream& s : ngbt_nv::all_scenes()) {
+        const Run d = run_direct(s, true);
+        same(d, run_split(s, true, 0), s.name);
+        same(d, run_split(s, true, 1), s.name + " (slow record)");
+    }
+}
+
+TEST(guest_writes_after_the_call_never_reach_a_queued_draw) {
+    Trace t(true);
+    t.slow_ms = 20;   // the first call holds the record thread: the draw below waits in the queue
+    RenderSplit split(t);
+    split.start();
+    NvSurface s;
+    s.w = 8;
+    s.h = 8;
+    split.clear(s, IRect{0, 0, 8, 8}, Vec4{}, 0xF);
+    std::vector<std::uint8_t> guest(4096);
+    for (std::size_t i = 0; i < guest.size(); ++i) guest[i] = static_cast<std::uint8_t>(i * 7);
+    std::vector<std::uint32_t> idx = {0, 1, 2};
+    NvFfDraw d;
+    d.attr[0] = NvFfAttr{guest.data() + 1, 48, 16, 2, 3};     // unaligned start: the low address bits are kept
+    d.attr[3] = NvFfAttr{guest.data() + 13, 40, 16, 4, 4};    // overlaps attribute 0: one packed block
+    d.attr[9] = NvFfAttr{guest.data() + 2000, 64, 16, 2, 4};  // far away: its own block
+    d.vertices = 3;
+    d.idx = &idx;
+    Ring want;
+    want.put(d.attr);   // what the renderer would have read at the call
+    split.draw_ff(s, NvDrawState(), d);
+    std::fill(guest.begin(), guest.end(), 0xEE);   // the guest overwrites the buffer, the index list is reused
+    idx.assign({7, 7, 7});
+    split.drain();
+    CHECK(t.ring.bytes == want.bytes);
+    CHECK(t.ring.layouts == want.layouts);
+    CHECK(t.thread != std::this_thread::get_id());
+    split.stop();
+}
+
+TEST(flip_keeps_the_parse_at_most_one_frame_ahead) {
+    Trace t(false);
+    RenderSplit split(t);
+    split.start();
+    std::atomic<int> done{0};
+    std::atomic<int> max_ahead{0};
+    int posted = 0;
+    for (int f = 0; f < 12; ++f) {
+        NvSurface s;
+        s.w = s.h = 4;
+        split.clear(s, IRect{0, 0, 4, 4}, Vec4{}, 0xF);
+        split.flip([&done] {
+            std::this_thread::sleep_for(std::chrono::milliseconds(3));   // a slow record (fence) per frame
+            done.fetch_add(1);
+        });
+        ++posted;
+        // After flip() returns at most one flip is still unrecorded.
+        const int ahead = posted - done.load();
+        if (ahead > max_ahead.load()) max_ahead.store(ahead);
+    }
+    split.drain();
+    CHECK_EQ(done.load(), 12);
+    CHECK(max_ahead.load() <= 1);
+    const RenderSplit::Counters c = split.counters();
+    CHECK_EQ(c.flips, 12u);
+    CHECK(c.parse_flip_waits > 0);
+    CHECK(c.lag_us_max >= 3000);
+    split.stop();
+}
+
+TEST(read_drains_and_post_runs_in_order) {
+    Trace t(false);
+    t.slow_ms = 1;
+    RenderSplit split(t);
+    split.start();
+    std::vector<int> order;
+    std::mutex mu;
+    NvSurface s;
+    s.color_offset = 0x40;
+    s.w = s.h = 4;
+    for (int i = 0; i < 20; ++i) {
+        split.clear(s, IRect{0, 0, 4, 4}, Vec4{double(i) / 20, 0, 0, 1}, 0xF);
+        split.post([&order, &mu, i] {
+            std::lock_guard<std::mutex> g(mu);
+            order.push_back(i);
+        });
+    }
+    Image img;
+    CHECK(split.read(s, &img));   // every clear first
+    CHECK(img.w == 4 && !img.rgba.empty() && img.rgba[0] == static_cast<std::uint8_t>(19.0 / 20 * 255 + 0.5));
+    {
+        std::lock_guard<std::mutex> g(mu);
+        CHECK_EQ(order.size(), 20u);
+        bool ordered = true;
+        for (int i = 0; i < static_cast<int>(order.size()); ++i) ordered = ordered && order[static_cast<std::size_t>(i)] == i;
+        CHECK(ordered);
+    }
+    CHECK_EQ(t.calls.size(), 20u);
+    split.stop();
+}
+
+TEST(small_queue_applies_backpressure_and_keeps_order) {
+    Trace t(true);
+    t.slow_ms = 1;   // slower than the producer: the queue fills
+    RenderSplit::Options o;
+    o.slots = 16;
+    o.max_bytes = 1u << 20;
+    o.arena_bytes = 64u << 10;   // wraps every few draws; 250 KB draws take their own buffer
+    RenderSplit split(t, o);
+    split.start();
+    std::vector<std::uint8_t> guest(300000, 1);
+    std::vector<std::uint32_t> idx = {0, 1, 2};
+    NvSurface s;
+    s.w = s.h = 4;
+    Ring want;
+    for (int i = 0; i < 200; ++i) {
+        guest[static_cast<std::size_t>(i)] = static_cast<std::uint8_t>(i);
+        NvFfDraw d;
+        const std::uint32_t len = i % 3 == 0 ? 250000 : i % 3 == 1 ? 64 : 20000;
+        d.attr[0] = NvFfAttr{guest.data() + i, len, 16, 2, 3};
+        d.attr[1] = NvFfAttr{guest.data() + 280000 + i % 7, 100, 16, 2, 2};   // a second block, far away
+        d.vertices = 3;
+        d.idx = &idx;
+        want.put(d.attr);
+        split.draw_ff(s, NvDrawState(), d);
+    }
+    split.stop();
+    CHECK_EQ(t.calls.size(), 200u);
+    CHECK(t.ring.bytes == want.bytes);
+    const RenderSplit::Counters c = split.counters();
+    CHECK(c.depth_max <= 16);
+    CHECK(c.parse_full_waits > 0);
+}
+
+TEST(fatal_is_mirrored_and_stop_makes_it_a_pass_through) {
+    Trace t(false);
+    t.fatal_after_first_draw = true;
+    RenderSplit split(t);
+    CHECK(!split.fatal());
+    split.start();
+    NvSurface s;
+    s.w = s.h = 4;
+    NvDrawState st;
+    split.draw(s, st, std::vector<NvVertex>(3));
+    split.drain();
+    CHECK(split.fatal());   // refreshed by the record thread after the command
+    split.stop();
+    CHECK(split.fatal());
+    const std::size_t n = t.calls.size();
+    split.clear(s, IRect{0, 0, 4, 4}, Vec4{}, 0xF);   // stopped: straight to the target on this thread
+    CHECK_EQ(t.calls.size(), n + 1);
+    CHECK(t.thread == std::this_thread::get_id());
+    bool ran = false;
+    split.flip([&ran] { ran = true; });
+    CHECK(ran);
+}
+
+TEST(env_switch_is_exactly_one) {
+    unsetenv("NGB_RENDER_SPLIT");
+    CHECK(!ngb::pgraph::render_split_from_env());
+    setenv("NGB_RENDER_SPLIT", "1", 1);
+    CHECK(ngb::pgraph::render_split_from_env());
+    setenv("NGB_RENDER_SPLIT", "10", 1);
+    CHECK(!ngb::pgraph::render_split_from_env());
+    setenv("NGB_RENDER_SPLIT", "0", 1);
+    CHECK(!ngb::pgraph::render_split_from_env());
+    unsetenv("NGB_RENDER_SPLIT");
+}
+
+int main() { return ngbt::run_all("test_render_split"); }

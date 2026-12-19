@@ -212,8 +212,8 @@ public:
     VkShared shared() const;
     // R-06: a VkResult that means the device cannot continue (DEVICE_LOST, OUT_OF_DEVICE_MEMORY, OUT_OF_HOST_MEMORY)
     // was seen; the caller switches to the CPU renderer.
-    bool fatal() const override { return fatal_ != VK_SUCCESS; }
-    VkResult fatal_result() const { return fatal_; }
+    bool fatal() const override { return fatal_.load(std::memory_order_relaxed) != VK_SUCCESS; }
+    VkResult fatal_result() const { return fatal_.load(std::memory_order_relaxed); }
     // Tests: the next submit fails with `r` as if the driver had returned it.
     void inject_fault(VkResult r) { inject_ = r; }
 
@@ -615,7 +615,9 @@ private:
     gfx::NvQuality quality_;
     // Render-target size for a guest surface at the current scale (clamped to 1..4096).
     int scaled(int guest) const;
-    VkResult fatal_ = VK_SUCCESS, inject_ = VK_SUCCESS;
+    // Atomic: the owner polls fatal() from the decoding thread while the render split's record thread draws (R-06).
+    std::atomic<VkResult> fatal_{VK_SUCCESS};
+    VkResult inject_ = VK_SUCCESS;
     Img dummy_;
     // Render targets and zeta buffers are keyed by guest offset and guest size: titles reuse one offset at several
     // sizes within a frame (an effect chain), and re-creating the image on every size change waited for the GPU each

@@ -65,6 +65,23 @@ class FrameBudget(unittest.TestCase):
         self.assertIn("per class", out)
         self.assertIn("gameplay-heavy  n=1", out)
 
+    def test_split_what_if_takes_the_larger_thread(self):
+        # decode thread: parse+vertex 3100/5000; record thread: record 600/5000 -> 3100 of 5000: 20.8 ms per game frame
+        rows, _ = self.rows(["--split"])
+        self.assertAlmostEqual(float(rows[2][5]), 20.8, delta=0.1)
+        self.assertEqual(rows[2][-2], "33.3")
+
+    def test_split_run_reads_the_record_thread_zones(self):
+        line = ("PROF s=4 t=80 ms=10000 samples=5000 nopc=0 guest=lifted:100,shim:500,flip:4400 "
+                "render=idle:2500,parse:2000,vertex:500 record=idle:1000,record:3500,submit:500 frames=600 "
+                "frame=16.8/17.0/17.2 gframe=33.5/40.0/50.0 guest_cpu=4.8/13.0/14.2 pusher=0.0/0.0/0.0 "
+                "render=7.8/16.0/16.2 gpu_wait=0.2/19.0/19.2 vblank=0.0/0.0/0.0\n")
+        with open(self.path, "a") as f:
+            f.write(line)
+        rows, _ = self.rows()
+        # the record thread is the slower one: 4000/5000 of 10 s over 10000/33.5 game frames = 26.8 ms
+        self.assertAlmostEqual(float(rows[4][5]), 26.8, delta=0.1)
+
     def test_no_args_prints_usage(self):
         r = run([])
         self.assertEqual(r.returncode, 2)

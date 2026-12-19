@@ -79,7 +79,7 @@ RT_DIRS     := src/recomp_rt src/kshim src/sched src/glue src/devices src/platfo
 SOURCES     := src/switch/boot src/core $(RT_DIRS) src/settings src/present src/switch/present
 INCLUDES    := src/core/include $(RT_DIRS) src/settings src/present src/switch/present src/pgraph
 # Renderer hookup (ADR 0025): the PGRAPH method tap; the Kelvin decoder and the CPU reference renderer are in src/gfx.
-SOURCE_FILES := src/pgraph/pgraph_tap.cpp
+SOURCE_FILES := src/pgraph/pgraph_tap.cpp src/pgraph/render_split.cpp
 ifeq ($(NGB_VULKAN),1)
 SOURCES     += src/switch/present_vk
 INCLUDES    += src/switch/present_vk
