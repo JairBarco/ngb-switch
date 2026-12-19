@@ -10,15 +10,17 @@ What's new in rc7 (since rc6)
 ------------------------------
   - Audio fixed: no more echo or "two tracks at once". When the game runs slow the music may pause briefly. To compare,
     put NGB_APU_PACE=wall or NGB_APU_PACE=guest in /switch/ngb-switch/ngb-env.txt (one at a time).
-  - Fewer white flashes and missing objects while loading (shader compile handling), and real shadows (shadow-map
-    format support).
+  - Fewer white flashes and missing objects while loading (shader compile handling); loading screens wait briefly
+    for shaders. Shadow-map format support added.
+  - Shadows are OFF by default in rc7 until their accuracy is proven.
+  - Dynamic resolution keeps the frame rate steady (never below native resolution).
   - The first launch shows "First-time setup complete - restarting...".
   - Overclock reworked: CPU and GPU profiles Mild / Boosted / High. Still OFF by default; opt in from the menu.
   - Smoother async hand-off between the two cores.
   - The profiler is on in this test build.
   - (more items)
 
-rc7 should show real shadows (shaped like the character, not round blobs); report it if they look wrong.
+Shadows are off by default in rc7; see test 17 for the shadows comparison.
 
 Write this sha256 on every report so we know which build you ran. Copy switch-sd/ (or unzip the zip) to the SD root as
 INSTALL.txt says (rsync -rtv, not a Finder drag). Run in application mode (hold R while opening a game, then start
@@ -97,6 +99,10 @@ ngb-switch from the homebrew menu), at stock clocks, with the console charged or
                    echo, two tracks at once, crackle, pauses or drift; when the game runs slow the music may pause briefly (that is
                    expected). Send the AUDIO line and the "streams:" lines from the newest diag-NNN.txt (and boot-ui.log).
                    Optional A/B: NGB_APU_PACE=wall or =guest, see "A/B recipes".
+[ ] 17. Shadows A/B (NGB_PGRAPH_SHADOWS=lit): same save, same place, 5 minutes with no ngb-env.txt (shadows off), then 5 minutes
+                   with the single line  NGB_PGRAPH_SHADOWS=lit  in /switch/ngb-switch/ngb-env.txt (delete it afterwards). Do the
+                   shadows look right (shaped like the character) or wrong (blobs, flicker, wrong place)? Say which run is smoother.
+                   Send the UNSUPPORTED line from each diag-NNN.txt (with the key it shows shadow_lit*N).
 
 v0.9.0-rc7 note (+ is Start and never quits, hold + and - for 3 s to leave): this build writes /switch/ngb-switch/logs/diag-NNN.txt (frame-time histograms, memory peaks, crash
 reason, and the PROF/HOT/WORST, PUSHER, PACING, RENDER_PHASES, TEXTURES, AUDIO and GAME_SPEED lines). Please run each numbered test in one session without restarting where you can, so the file covers the whole
@@ -163,14 +169,14 @@ lines mean:
   HITCH       one line per frame of 50 ms or more (the first 30): sync_compiles, worker_builds, skipped_draws (draws dropped
               while their pipeline was still compiling, which includes loading screens), tex_uploads, reanchors.
   HITCHES     the totals of those frames in each block.
-  PIPELINES   compiles and skipped_draws so far.   PUSHER / RENDER_PHASES / TEXTURES / PACING_STATS / FRAMES: see test 11-16.
+  PIPELINES   compiles and skipped_draws so far.   PUSHER / RENDER_PHASES / TEXTURES / PACING_STATS / FRAMES: see test 11-17.
 
 Report template (copy it into your message)
 -------------------------------------------
   Build / NRO sha256:   @BUILD_ID@ / @NRO_SHA@
   Mode and preset:      docked or handheld; Performance / Balanced / Quality / Enhanced; 30 lock yes/no
   Launch:               application mode (held R)? yes/no
-  Tests 1, 1b, 2-16:    PASS / FAIL / SKIP with a note each
+  Tests 1, 1b, 2-17:    PASS / FAIL / SKIP with a note each
   Crash or freeze:      what you saw, in which scene, how many minutes in (the CRASH line in diag-NNN.txt says it too)
   Files attached:       logs/diag-NNN.txt (newest, and the one before after a crash), boot-ui.log, boot-stage.txt, boot.log, ngb-env.txt (if you made one), photo of the screen
 

@@ -71,8 +71,10 @@ What's new in rc7 (since rc6)
 ------------------------------
   - Audio fixed: no more echo or "two tracks at once". When the game runs slow the music may pause briefly. To compare,
     put NGB_APU_PACE=wall or NGB_APU_PACE=guest in /switch/ngb-switch/ngb-env.txt (one at a time).
-  - Fewer white flashes and missing objects while loading (shader compile handling), and real shadows (shadow-map
-    format support).
+  - Fewer white flashes and missing objects while loading (shader compile handling); loading screens wait briefly
+    for shaders. Shadow-map format support added.
+  - Shadows are OFF by default in rc7 until their accuracy is proven.
+  - Dynamic resolution keeps the frame rate steady (never below native resolution).
   - The first launch shows "First-time setup complete - restarting...".
   - Overclock reworked: CPU and GPU profiles Mild / Boosted / High. Still OFF by default; opt in from the menu.
   - Smoother async hand-off between the two cores.
@@ -129,7 +131,7 @@ Step 4. Controls and the settings menu
   Also: performance overlay, frame-time graph, HUD on/off, menu text size and contrast, master volume.
   Language: game_language = auto follows the Switch system language (applies after a restart).
   This is a bring-up build: not every graphics option changes the picture yet.
-  Known in this build: rc7 should show real shadows (shaped like the character); report it if they look wrong.
+  Known in this build: shadows are off by default in rc7; NGB_PGRAPH_SHADOWS=lit in ngb-env.txt turns them on for a test, report if they look wrong.
 
 Step 5. Where things are on the card
 ------------------------------------
