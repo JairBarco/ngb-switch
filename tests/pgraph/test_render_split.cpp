@@ -270,6 +270,151 @@ TEST(guest_writes_after_the_call_never_reach_a_queued_draw) {
     split.stop();
 }
 
+// The FF and VP state blocks travel as 16-word chunk deltas against what the record thread last applied: every edge
+// (a change in the partial last chunk, a draw the renderer skips, an equal constant generation with a new header, a
+// stop and restart with direct draws in between) still hands the renderer the exact block of the call.
+namespace {
+struct StateRec final : NvRenderer {
+    std::vector<std::vector<std::uint32_t>> ff, vp;
+    bool gpu_ff() const override { return true; }
+    bool gpu_vp() const override { return true; }
+    void clear(const NvSurface&, const IRect&, const Vec4&, unsigned) override {}
+    void clear_zs(const NvSurface&, const IRect&, bool, float, bool, std::uint8_t) override {}
+    void draw(const NvSurface&, const NvDrawState&, const std::vector<NvVertex>&) override {}
+    void draw_ff(const NvSurface&, const NvDrawState&, const NvFfDraw& d) override {
+        ff.emplace_back(d.state.begin(), d.state.end());
+    }
+    void draw_vp(const NvSurface&, const NvDrawState&, const NvVpDraw& d) override {
+        vp.emplace_back(d.state.begin(), d.state.end());
+        vp.back().push_back(static_cast<std::uint32_t>(d.const_gen));
+    }
+    bool read(const NvSurface&, Image*) override { return false; }
+};
+}  // namespace
+
+TEST(state_block_deltas_hand_the_renderer_the_exact_block) {
+    StateRec rec;
+    RenderSplit split(rec);
+    split.start();
+    NvSurface s;
+    s.w = s.h = 8;
+    std::vector<std::uint32_t> idx = {0, 1, 2}, prog(kNvVpProgramWords, 5);
+    NvFfDraw f;
+    f.idx = &idx;
+    NvVpDraw v;
+    v.idx = &idx;
+    v.program = prog.data();
+    v.program_hash = 9;
+    std::vector<std::vector<std::uint32_t>> want_ff, want_vp;
+    const auto ff = [&](bool skip) {
+        if (skip) {
+            NvFfDraw n = f;
+            n.idx = nullptr;   // drawn as nothing: the record thread's block must not move
+            n.state[3] ^= 0xFFu;
+            split.draw_ff(s, NvDrawState(), n);
+            return;
+        }
+        split.draw_ff(s, NvDrawState(), f);
+        want_ff.emplace_back(f.state.begin(), f.state.end());
+    };
+    const auto vp = [&] {
+        split.draw_vp(s, NvDrawState(), v);
+        want_vp.emplace_back(v.state.begin(), v.state.end());
+        want_vp.back().push_back(static_cast<std::uint32_t>(v.const_gen));
+    };
+    ff(false);                                       // all zero: nothing to send
+    f.state[kNvFfStateWords - 1] = 7;                // the last, partial chunk
+    ff(false);
+    ff(true);
+    f.state[0] = 1;
+    f.state[100] = 2;
+    ff(false);
+    v.const_gen = 11;
+    v.state[kNvVpHeaderWords + 5] = 3;               // a constant, with a new generation
+    vp();
+    v.state[2] = 4;                                  // header only, same generation
+    vp();
+    v.state[kNvVpHeaderWords + 1] = 6;               // the chunk that straddles the header's end, same generation
+    v.state[kNvVpHeaderWords - 1] = 8;
+    vp();
+    v.const_gen = 0;                                 // unknown generation: every chunk compared
+    v.state[kNvVpStateWords - 1] = 9;
+    vp();
+    split.stop();                                    // direct draws while stopped
+    f.state[50] = 10;
+    ff(false);
+    split.start();
+    f.state[51] = 11;
+    ff(false);
+    v.const_gen = 12;
+    v.state[kNvVpStateWords - 2] = 13;
+    vp();
+    split.stop();
+    CHECK(rec.ff == want_ff);
+    CHECK(rec.vp == want_vp);
+    CHECK(split.counters().state_bytes < 4 * (kNvFfStateWords + kNvVpStateWords));   // deltas, not whole blocks
+}
+
+// Automatic fallback: a window with a slow game and a saturated record thread stops the split; every later call goes
+// straight to the target on the caller's thread, and the reason is kept.
+namespace {
+struct SlowRec final : NvRenderer {
+    std::atomic<int> calls{0};
+    std::thread::id last;
+    void clear(const NvSurface&, const IRect&, const Vec4&, unsigned) override {
+        std::this_thread::sleep_for(std::chrono::milliseconds(12));
+        last = std::this_thread::get_id();
+        calls.fetch_add(1);
+    }
+    void clear_zs(const NvSurface&, const IRect&, bool, float, bool, std::uint8_t) override {}
+    void draw(const NvSurface&, const NvDrawState&, const std::vector<NvVertex>&) override {}
+    bool read(const NvSurface&, Image*) override { return false; }
+};
+}  // namespace
+
+TEST(a_window_made_worse_falls_back_to_inline) {
+    SlowRec rec;
+    RenderSplit::Options o;
+    o.watch_ms = 150;
+    o.min_fps = 1000;   // any rate is "slow" here; the record thread is busy all the time
+    o.busy_pct = 80;
+    RenderSplit split(rec, o);
+    split.start();
+    NvSurface s;
+    s.w = s.h = 8;
+    for (int i = 0; i < 40 && split.running(); ++i) {
+        split.clear(s, IRect{0, 0, 8, 8}, Vec4{}, 0xF);
+        split.clear(s, IRect{0, 0, 8, 8}, Vec4{}, 0xF);
+        split.flip(nullptr);
+    }
+    CHECK(!split.running());
+    const RenderSplit::Counters c = split.counters();
+    CHECK_EQ(c.fallbacks, 1u);
+    CHECK(c.fallback == RenderSplit::Fallback::kRecordBusy);
+    CHECK(std::string(RenderSplit::fallback_name(c.fallback)) == "record_busy");
+    CHECK(c.ahead_max >= 1u && c.ahead_max <= 2u);
+    const int n = rec.calls.load();
+    split.clear(s, IRect{0, 0, 8, 8}, Vec4{}, 0xF);   // inline now
+    CHECK_EQ(rec.calls.load(), n + 1);
+    CHECK(rec.last == std::this_thread::get_id());
+}
+
+TEST(a_healthy_window_keeps_the_split) {
+    SlowRec rec;
+    RenderSplit::Options o;
+    o.watch_ms = 50;   // fast enough and an idle record thread: no fallback
+    o.min_fps = 1;
+    RenderSplit split(rec, o);
+    split.start();
+    for (int i = 0; i < 20; ++i) {
+        split.flip(nullptr);
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    CHECK(split.running());
+    CHECK_EQ(split.counters().fallbacks, 0u);
+    split.stop();
+}
+
 TEST(flip_keeps_the_parse_at_most_one_frame_ahead) {
     Trace t(false);
     RenderSplit split(t);
@@ -387,13 +532,13 @@ TEST(fatal_is_mirrored_and_stop_makes_it_a_pass_through) {
     CHECK(ran);
 }
 
-TEST(env_switch_is_exactly_one) {
+TEST(env_switch_is_on_unless_exactly_zero) {
     unsetenv("NGB_RENDER_SPLIT");
-    CHECK(!ngb::pgraph::render_split_from_env());
+    CHECK(ngb::pgraph::render_split_from_env());
     setenv("NGB_RENDER_SPLIT", "1", 1);
     CHECK(ngb::pgraph::render_split_from_env());
-    setenv("NGB_RENDER_SPLIT", "10", 1);
-    CHECK(!ngb::pgraph::render_split_from_env());
+    setenv("NGB_RENDER_SPLIT", "00", 1);
+    CHECK(ngb::pgraph::render_split_from_env());
     setenv("NGB_RENDER_SPLIT", "0", 1);
     CHECK(!ngb::pgraph::render_split_from_env());
     unsetenv("NGB_RENDER_SPLIT");

@@ -390,17 +390,26 @@ goes (`transform_ms`, `state_ms`, `tex_hash_ms`, `renderer_ms`; inside the draw 
 - [ ] **No cost.** `NGB_PGRAPH_PHASES=0` (in `<root>/ngb-env.txt`) turns the clock reads off; the
       `busy_ms` difference should be within noise.
 
-## Render split A/B (rc8, opt-in `NGB_RENDER_SPLIT=1`)
+## Render split A/B (rc8, on by default; `NGB_RENDER_SPLIT=0` turns it off)
 
 The render thread decodes (Kelvin) and a record thread on the presenter's core records the Vulkan commands
-(`src/pgraph/render_split.hpp`). Off by default; the A/B run puts `NGB_RENDER_SPLIT=1` in `<root>/ngb-env.txt` (boot log
-`ENV_FILE ... keys=NGB_RENDER_SPLIT`, milestone `RENDER_SPLIT on=1 record_core=2 priority=0x2d`). Same scene both ways:
-the first mission's first fight and a walk.
+(`src/pgraph/render_split.hpp`). On by default (milestone `RENDER_SPLIT on=1 record_core=2 priority=0x2d`); the A/B run
+puts `NGB_RENDER_SPLIT=0` in `<root>/ngb-env.txt` (boot log `ENV_FILE ... keys=NGB_RENDER_SPLIT`, no `RENDER_SPLIT`
+milestone, `SPLIT on=0`), the way back to one thread. Same scene both ways: the first mission's first fight and a walk.
 
 - [ ] **Image.** Frames look the same as without the split (no missing, late or flickering draws, HUD and movies intact).
 - [ ] **Per-frame cost.** `scripts/frame-budget diag.txt` per class: gameplay `render` with the split (the larger of
       the PROF `render=` and `record=` shares) against the run without; `gframe` p50/p95 in gameplay.
-- [ ] **Queue.** Each diag block has `SPLIT on=1 ...`: `lag_ms_avg` below one frame (33 ms), `parse_flip_ms` and
+- [ ] **Mode.** `SPLIT on=1 mode=split fallback=0 reason=none ahead_max=1..2`. The split turns itself off for the rest
+      of the session (`on=0 mode=inline fallback=1 reason=record_busy|queue_stalls`) when a 10 s window made things
+      worse: under 27 flips/s with the record thread at least 95 % busy, or the decode stalled on a full queue for at
+      least 20 % of the window; `reason=gpu_lost` after the R-06 fallback. With fewer than 3 cores for the game
+      (milestone `RENDER_SPLIT on=0 reason=cores`, `SPLIT on=0 mode=off reason=cores`) it never starts: the record
+      thread never shares the guest's core, and on the decode's core it would only add work. `NGB_RENDER_SPLIT=0`:
+      `SPLIT on=0 mode=off reason=env`. Compare stutter (`HITCHES`, `PACING`) between the two runs.
+- [ ] **Queue.** Each diag block has the SPLIT counters: `lag_ms_avg` below one frame (33 ms),
+      `lag_prev_ms_max` (the latency the one-frame lookahead adds) no larger than the slowest frame's present
+      (`present_ms_max`; a GPU-bound or compiling frame), `fallback=1` only after an R-06 GPU loss, `parse_flip_ms` and
       `parse_full_ms` growing slowly (the decode waiting for the record thread), `record_busy_ms` per minute below 60 %
       of a core.
 - [ ] **No new stalls.** No `HITCHES` increase, audio without new crackle (the record thread shares core 2 with audio

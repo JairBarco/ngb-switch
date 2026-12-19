@@ -45,7 +45,7 @@ PROF_COST hz=500 ticks=.. missed=.. no_pc=.. src_us_avg=.. stopped_pct=..
 PROF_SRC pc_ok=.. pc_failed=.. last_rc=0x.. mode=pc|zone-only
 PROF_END scenes=.. dropped=.. lost=.. bytes=..
 ```
-With the render split (`NGB_RENDER_SPLIT=1`, rc8) the `PROF` line also has `record=idle:..,record:..,submit:..`: the
+With the render split (rc8, on by default; `NGB_RENDER_SPLIT=0` turns it off) the `PROF` line also has `record=idle:..,record:..,submit:..`: the
 record thread's phases (it replays the renderer calls; `render=` is then the decoding thread only). The field is absent
 when the split is off. `scripts/frame-budget` takes the larger of the two threads as the render cost.
 `s=` is the scene number, `T` the whole run. A scene is a 10 s window. `Profiler::marker` closes it early with a label (no

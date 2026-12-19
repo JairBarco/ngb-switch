@@ -589,9 +589,16 @@ boot::GameFrames* start_renderer(sw::DisplayStack& display, const std::function<
         u64 tid = 0;
         if (R_SUCCEEDED(svcGetThreadId(&tid, CUR_THREAD_HANDLE))) platform::crash_context().render_tid.store(tid);
     };
-    // rc8 render split (NGB_RENDER_SPLIT=1 in ngb-env.txt; off by default): Vulkan recording on a record thread on the
-    // presenter's core (platform::record_core, kRecordThreadPriority), the Kelvin decode stays on the render core.
+    // rc8 render split (on by default; NGB_RENDER_SPLIT=0 in ngb-env.txt turns it off): Vulkan recording on a record thread
+    // on the presenter's core (platform::record_core, kRecordThreadPriority), the Kelvin decode stays on the render core,
+    // the guest keeps core 0. With fewer than 3 cores (no core for it beside the guest's and the decode's) it stays off:
+    // the queue would only add work on the decode's core. It falls back to inline by itself when it makes a window worse.
     o.split = pgraph::render_split_from_env();
+    if (o.split && !platform::split_has_own_core(g_cores)) {
+        o.split = false;
+        o.split_off = "cores";
+        ms("RENDER_SPLIT", "on=0 reason=cores");
+    }
     o.on_record_thread = [] {
         pin_off_guest(platform::record_core(g_cores));
         svcSetThreadPriority(CUR_THREAD_HANDLE, platform::kRecordThreadPriority);

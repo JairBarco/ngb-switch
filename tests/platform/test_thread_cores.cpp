@@ -92,3 +92,16 @@ TEST(record_thread_goes_to_the_presenter_core_never_the_guest_core) {
     CHECK(record_core(plan_cores(0x7, r)) == -1);
     CHECK(record_core(plan_cores(0, CoreRequest{})) == -1);     // nothing pinned
 }
+
+TEST(split_needs_a_core_beside_the_guest_and_the_decode) {
+    CHECK(split_has_own_core(plan_cores(0x7, CoreRequest{})));      // 3 cores: guest 0, decode 1, record 2
+    CHECK(split_has_own_core(plan_cores(0, CoreRequest{})));        // nothing pinned: the OS places it
+    CoreRequest r;
+    CHECK(parse_core_spec("0,1,0", &r));                            // presenter on the guest's core: record would share
+    CHECK(!split_has_own_core(plan_cores(0x7, r)));                 // the decode's core
+    CHECK(!split_has_own_core(plan_cores(0x3, CoreRequest{})));     // only 2 cores
+    for (std::uint64_t m = 1; m < 0x10; ++m) {                      // never the guest's core, whatever is free
+        const CorePlan p = plan_cores(m, CoreRequest{});
+        if (split_has_own_core(p) && p.ideal(ThreadRole::Guest) >= 0) CHECK(record_core(p) != p.ideal(ThreadRole::Guest));
+    }
+}

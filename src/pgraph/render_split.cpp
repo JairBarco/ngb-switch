@@ -26,10 +26,14 @@ inline std::int64_t thread_cpu_us() {
     return 0;
 #endif
 }
+// Every counter has one writer: a load and a store, no read-modify-write (an exclusive-monitor loop on the A57).
 inline void max_into(std::atomic<std::uint64_t>& a, std::uint64_t v) {
-    if (v > a.load(std::memory_order_relaxed)) a.store(v, std::memory_order_relaxed);   // one writer per counter
+    if (v > a.load(std::memory_order_relaxed)) a.store(v, std::memory_order_relaxed);
 }
-inline void add(std::atomic<std::uint64_t>& a, std::uint64_t v) { a.fetch_add(v, std::memory_order_relaxed); }
+inline void add(std::atomic<std::uint64_t>& a, std::uint64_t v) {
+    a.store(a.load(std::memory_order_relaxed) + v, std::memory_order_relaxed);
+}
+constexpr std::size_t kChunk = 16;           // words per state-block delta chunk
 
 constexpr std::uintptr_t kMergeGap = 256;    // VkNvRenderer's ff_ranges(): ranges this close are packed as one
 constexpr std::size_t kBlockGap = 264;       // > kMergeGap: blocks the renderer would not merge stay apart
@@ -38,9 +42,18 @@ constexpr int kSpins = 64;
 constexpr std::int64_t kWaitNs = 2000000;    // address-wait timeout (a missed wake costs at most this)
 }  // namespace
 
+const char* RenderSplit::fallback_name(Fallback f) {
+    switch (f) {
+        case Fallback::kRecordBusy: return "record_busy";
+        case Fallback::kQueueStalls: return "queue_stalls";
+        case Fallback::kNone: break;
+    }
+    return "none";
+}
+
 bool render_split_from_env() {
     const char* v = std::getenv("NGB_RENDER_SPLIT");
-    return v && v[0] == '1' && v[1] == '\0';
+    return !(v && v[0] == '0' && v[1] == '\0');
 }
 
 struct RenderSplit::Cmd {
@@ -60,8 +73,13 @@ struct RenderSplit::Cmd {
     std::vector<std::uint32_t> idx;
     std::vector<std::uint32_t> big;     // copied attribute bytes of a draw too large for the arena (4-aligned base)
     std::uint64_t arena_end = 0;        // arena bytes this command holds, up to this position (0: none)
-    std::unique_ptr<gfx::NvFfDraw> ff;
-    std::unique_ptr<gfx::NvVpDraw> vp;
+    // FF / VP draws: the draw minus its state block, which travels as chunk deltas (patch: npatch x [chunk, 16 words]).
+    std::array<gfx::NvFfAttr, 16> attr;
+    std::uint32_t vertices = 0;
+    gfx::NvFfVariant variant;
+    std::uint64_t program_hash = 0, const_gen = 0;
+    const std::uint32_t* patch = nullptr;
+    std::uint32_t npatch = 0;
     std::shared_ptr<const std::vector<std::uint32_t>> prog;
     std::function<void()> fn;
     std::uint64_t bytes = 0;
@@ -76,6 +94,8 @@ RenderSplit::RenderSplit(gfx::NvRenderer& target, Options o) : target_(&target),
     if (opt_.max_bytes < (1u << 20)) opt_.max_bytes = 1u << 20;
     arena_size_ = std::max<std::size_t>(opt_.arena_bytes, 64u << 10) / 8 * 8;
     arena_.reset(new std::uint64_t[arena_size_ / 8]);
+    rec_ff_.reset(new gfx::NvFfDraw);
+    rec_vp_.reset(new gfx::NvVpDraw);
     refresh_caps();
 }
 
@@ -96,6 +116,7 @@ void RenderSplit::start() {
     if (running_.load(std::memory_order_acquire)) return;
     refresh_caps();
     stop_.store(false, std::memory_order_relaxed);
+    win_t0_ = 0;
     running_.store(true, std::memory_order_release);
     thread_ = std::thread([this] { run(); });
 }
@@ -139,16 +160,24 @@ RenderSplit::Cmd& RenderSplit::begin(std::uint64_t payload_bytes) {
     const std::uint64_t h = head_.load(std::memory_order_relaxed);
     std::uint64_t waited = 0;
     bool full = false;
-    if (h - tail_.load(std::memory_order_acquire) > mask_) {
-        full = true;
-        wait_tail(h - mask_, &waited);
+    if (h - tail_cache_ > mask_) {
+        tail_cache_ = tail_.load(std::memory_order_acquire);
+        if (h - tail_cache_ > mask_) {
+            full = true;
+            wait_tail(h - mask_, &waited);
+            max_into(c_depth_max_, mask_ + 1);
+        }
     }
     // Byte budget: wait for commands to retire while the queue holds more than max_bytes (one oversized command still
     // goes through once the queue is empty).
-    while (queued_bytes_.load(std::memory_order_acquire) + payload_bytes > opt_.max_bytes &&
-           tail_.load(std::memory_order_acquire) < h) {
-        full = true;
-        wait_tail(tail_.load(std::memory_order_acquire) + 1, &waited);
+    if (bytes_pushed_ - retired_cache_ + payload_bytes > opt_.max_bytes) {
+        for (;;) {
+            retired_cache_ = bytes_retired_.load(std::memory_order_acquire);
+            tail_cache_ = tail_.load(std::memory_order_acquire);
+            if (bytes_pushed_ - retired_cache_ + payload_bytes <= opt_.max_bytes || tail_cache_ >= h) break;
+            full = true;
+            wait_tail(tail_cache_ + 1, &waited);
+        }
     }
     if (full) {
         add(c_full_waits_, 1);
@@ -163,7 +192,7 @@ void RenderSplit::commit(Cmd& c, bool flip) {
     const std::uint64_t h = head_.load(std::memory_order_relaxed);
     // Everything read from the command is read before it is published (the record thread owns it from then on).
     const std::uint64_t vec_bytes = c.bytes - c.big.size() * 4;   // vectors (copy_attrs counts the attribute bytes)
-    const std::uint64_t qb = queued_bytes_.fetch_add(c.bytes, std::memory_order_acq_rel) + c.bytes;
+    bytes_pushed_ += c.bytes;
     head_.store(h + 1, std::memory_order_seq_cst);
     if (record_waiting_.load(std::memory_order_seq_cst)) {
         head_seq_.fetch_add(1, std::memory_order_seq_cst);
@@ -171,10 +200,13 @@ void RenderSplit::commit(Cmd& c, bool flip) {
     }
     add(c_cmds_, 1);
     add(c_copy_bytes_, vec_bytes);
-    const std::uint64_t depth = h + 1 - tail_.load(std::memory_order_acquire);
-    max_into(c_depth_max_, depth);
-    max_into(c_bytes_max_, qb);
+    // Depth and bytes queued: sampled at flips (fresh positions), and the full waits above.
     if (flip) {
+        tail_cache_ = tail_.load(std::memory_order_acquire);
+        retired_cache_ = bytes_retired_.load(std::memory_order_acquire);
+        const std::uint64_t depth = h + 1 - tail_cache_;
+        max_into(c_depth_max_, depth);
+        max_into(c_bytes_max_, bytes_pushed_ - retired_cache_);
         add(c_depth_sum_, depth);
         add(c_depth_samples_, 1);
     }
@@ -196,8 +228,10 @@ std::uint8_t* RenderSplit::arena_alloc(std::size_t n, std::uint64_t* end_pos) {
     // Room: the block must end before the oldest live byte comes round again. Nothing live (every command holding arena
     // bytes retired): anywhere is free.
     const auto room = [&] {
-        const std::uint64_t r = arena_retired_.load(std::memory_order_acquire);
-        return r == arena_pos_ || pos + n - r <= arena_size_;
+        const auto fits = [&](std::uint64_t r) { return r == arena_pos_ || pos + n - r <= arena_size_; };
+        if (fits(arena_cache_)) return true;
+        arena_cache_ = arena_retired_.load(std::memory_order_acquire);
+        return fits(arena_cache_);
     };
     if (!room()) {
         std::uint64_t waited = 0;
@@ -210,10 +244,9 @@ std::uint8_t* RenderSplit::arena_alloc(std::size_t n, std::uint64_t* end_pos) {
     return reinterpret_cast<std::uint8_t*>(arena_.get()) + pos % arena_size_;
 }
 
-std::uint64_t RenderSplit::copy_attrs(const std::array<gfx::NvFfAttr, 16>& in, std::array<gfx::NvFfAttr, 16>* out,
-                                      Cmd& c) {
-    c.arena_end = 0;
+std::uint64_t RenderSplit::copy_attrs(const std::array<gfx::NvFfAttr, 16>& in, Cmd& c) {
     c.big.clear();
+    std::array<gfx::NvFfAttr, 16>* out = &c.attr;
     *out = in;
     int order[16], n = 0;
     for (int i = 0; i < 16; ++i) {
@@ -315,53 +348,103 @@ void RenderSplit::draw_indexed(const gfx::NvSurface& s, const gfx::NvDrawState& 
     commit(c, false);
 }
 
+template <std::size_t W>
+void RenderSplit::delta(const std::array<std::uint32_t, W>& in, std::array<std::uint32_t, W>* shadow,
+                        std::size_t first_chunk, std::size_t chunks, Cmd& c) {
+    std::uint32_t changed[(W + kChunk - 1) / kChunk];
+    std::uint32_t n = 0;
+    for (std::size_t k = first_chunk; k < chunks; ++k) {
+        const std::size_t at = k * kChunk, len = std::min(kChunk, W - at);
+        if (std::memcmp(in.data() + at, shadow->data() + at, len * 4) != 0) changed[n++] = static_cast<std::uint32_t>(k);
+    }
+    c.npatch = n;
+    c.patch = nullptr;
+    if (!n) return;
+    std::uint32_t* p = reinterpret_cast<std::uint32_t*>(arena_alloc(n * (kChunk + 1) * 4, &c.arena_end));
+    c.patch = p;
+    for (std::uint32_t i = 0; i < n; ++i) {
+        const std::size_t at = changed[i] * kChunk, len = std::min(kChunk, W - at);
+        *p++ = changed[i];
+        std::memcpy(p, in.data() + at, len * 4);
+        std::memcpy(shadow->data() + at, in.data() + at, len * 4);
+        p += kChunk;
+    }
+    add(c_state_bytes_, n * (kChunk + 1) * 4);
+    add(c_copy_bytes_, n * (kChunk + 1) * 4);
+}
+
+namespace {
+template <std::size_t W>
+void apply_patch(const std::uint32_t* p, std::uint32_t n, std::array<std::uint32_t, W>* to) {
+    for (std::uint32_t i = 0; i < n; ++i, p += kChunk + 1) {
+        const std::size_t at = static_cast<std::size_t>(p[0]) * kChunk;
+        std::memcpy(to->data() + at, p + 1, std::min(kChunk, W - at) * 4);
+    }
+}
+}  // namespace
+
 void RenderSplit::draw_ff(const gfx::NvSurface& s, const gfx::NvDrawState& st, const gfx::NvFfDraw& d) {
     if (!running()) return target_->draw_ff(s, st, d);
     Cmd& c = begin(d.idx ? d.idx->size() * 4 : 0);
-    c.kind = Cmd::kDrawFf;
     c.s = s;
     c.st = st;
-    if (!c.ff) c.ff.reset(new gfx::NvFfDraw);
-    c.ff->vertices = d.vertices;
-    c.ff->state = d.state;
-    c.ff->variant = d.variant;
-    c.ff->idx = nullptr;   // set to c.idx when executed
-    std::uint64_t bytes = copy_attrs(d.attr, &c.ff->attr, c);
-    if (d.idx) c.idx.assign(d.idx->begin(), d.idx->end());
     c.verts.clear();
+    c.arena_end = 0;
+    if (!d.idx) {   // the renderer draws nothing without indices (and the state block is left as the record thread has it)
+        c.kind = Cmd::kNone;
+        c.npatch = 0;
+        c.big.clear();
+        c.idx.clear();
+        c.bytes = 0;
+        commit(c, false);
+        return;
+    }
+    c.kind = Cmd::kDrawFf;
+    c.vertices = d.vertices;
+    c.variant = d.variant;
+    delta(d.state, &ff_shadow_, 0, (gfx::kNvFfStateWords + kChunk - 1) / kChunk, c);
+    const std::uint64_t bytes = copy_attrs(d.attr, c);
+    c.idx.assign(d.idx->begin(), d.idx->end());
     c.bytes = bytes + c.idx.size() * 4;
-    if (!d.idx) c.kind = Cmd::kNone;   // the renderer draws nothing without indices
     commit(c, false);
 }
 
 void RenderSplit::draw_vp(const gfx::NvSurface& s, const gfx::NvDrawState& st, const gfx::NvVpDraw& d) {
     if (!running()) return target_->draw_vp(s, st, d);
     Cmd& c = begin(d.idx ? d.idx->size() * 4 : 0);
-    c.kind = Cmd::kDrawVp;
     c.s = s;
     c.st = st;
-    if (!c.vp) c.vp.reset(new gfx::NvVpDraw);
-    c.vp->vertices = d.vertices;
-    c.vp->state = d.state;
-    c.vp->program_hash = d.program_hash;
-    c.vp->const_gen = d.const_gen;
-    c.vp->idx = nullptr;
-    c.vp->program = nullptr;   // set from c.prog when executed
-    if (d.program) {
-        if (!(d.program_hash && d.program_hash == last_prog_hash_ && last_prog_)) {
-            last_prog_ = std::make_shared<const std::vector<std::uint32_t>>(d.program, d.program + gfx::kNvVpProgramWords);
-            last_prog_hash_ = d.program_hash;
-            add(c_copy_bytes_, gfx::kNvVpProgramWords * 4);
-        }
-        c.prog = last_prog_;
-    } else {
-        c.prog.reset();
-    }
-    std::uint64_t bytes = copy_attrs(d.attr, &c.vp->attr, c);
-    if (d.idx) c.idx.assign(d.idx->begin(), d.idx->end());
     c.verts.clear();
+    c.arena_end = 0;
+    if (!d.idx || !d.program) {   // the renderer draws nothing without both
+        c.kind = Cmd::kNone;
+        c.npatch = 0;
+        c.prog.reset();
+        c.big.clear();
+        c.idx.clear();
+        c.bytes = 0;
+        commit(c, false);
+        return;
+    }
+    c.kind = Cmd::kDrawVp;
+    c.vertices = d.vertices;
+    c.program_hash = d.program_hash;
+    c.const_gen = d.const_gen;
+    if (!(d.program_hash && d.program_hash == last_prog_hash_ && last_prog_)) {
+        last_prog_ = std::make_shared<const std::vector<std::uint32_t>>(d.program, d.program + gfx::kNvVpProgramWords);
+        last_prog_hash_ = d.program_hash;
+        add(c_copy_bytes_, gfx::kNvVpProgramWords * 4);
+    }
+    c.prog = last_prog_;
+    // An equal non-zero constant generation means equal constants (NvVpDraw::const_gen): only the header chunks are
+    // compared then (the chunk that straddles the header's end compares its constant words too).
+    const std::size_t all = (gfx::kNvVpStateWords + kChunk - 1) / kChunk;
+    const bool same_consts = d.const_gen != 0 && d.const_gen == vp_shadow_gen_;
+    delta(d.state, &vp_shadow_, 0, same_consts ? (gfx::kNvVpHeaderWords + kChunk - 1) / kChunk : all, c);
+    vp_shadow_gen_ = d.const_gen;
+    const std::uint64_t bytes = copy_attrs(d.attr, c);
+    c.idx.assign(d.idx->begin(), d.idx->end());
     c.bytes = bytes + c.idx.size() * 4;
-    if (!d.idx || !d.program) c.kind = Cmd::kNone;   // the renderer draws nothing without both
     commit(c, false);
 }
 
@@ -402,6 +485,7 @@ void RenderSplit::flip(std::function<void()> fn) {
     c.bytes = 0;
     commit(c, true);
     ++flips_posted_;
+    max_into(c_ahead_max_, flips_posted_ - flips_done_.load(std::memory_order_acquire));
     if (flips_posted_ > opt_.frames_ahead) {
         const std::uint64_t need = flips_posted_ - opt_.frames_ahead;
         if (flips_done_.load(std::memory_order_acquire) < need) {
@@ -412,6 +496,33 @@ void RenderSplit::flip(std::function<void()> fn) {
             add(c_flip_us_, static_cast<std::uint64_t>(now_us() - t0));
         }
     }
+    watch();
+}
+
+void RenderSplit::watch() {
+    if (!opt_.watch_ms) return;
+    const std::int64_t t = now_us();
+    const auto busy = [&] { return c_busy_us_.load(std::memory_order_relaxed); };
+    if (!win_t0_) {
+        win_t0_ = t;
+        win_flips0_ = flips_posted_;
+        win_busy0_ = busy();
+        win_full0_ = c_full_us_.load(std::memory_order_relaxed);
+        return;
+    }
+    const std::int64_t span = t - win_t0_;
+    if (span < static_cast<std::int64_t>(opt_.watch_ms) * 1000) return;
+    // The record thread's busy time is closed at each flip it starts, so it covers this window's flips but the last.
+    const double fps = static_cast<double>(flips_posted_ - win_flips0_) * 1e6 / static_cast<double>(span);
+    const std::uint64_t b = busy() - win_busy0_, full = c_full_us_.load(std::memory_order_relaxed) - win_full0_;
+    Fallback why = Fallback::kNone;
+    if (fps < opt_.min_fps && b * 100 >= static_cast<std::uint64_t>(span) * opt_.busy_pct) why = Fallback::kRecordBusy;
+    else if (full * 100 >= static_cast<std::uint64_t>(span) * opt_.stall_pct) why = Fallback::kQueueStalls;
+    win_t0_ = 0;   // the next flip starts a new window
+    if (why == Fallback::kNone) return;
+    fallback_.store(static_cast<std::uint8_t>(why), std::memory_order_relaxed);
+    add(c_fallbacks_, 1);
+    stop();   // drains (this frame's present runs first) and joins; every later call goes straight to the target
 }
 
 // ---- record thread ----
@@ -422,15 +533,28 @@ void RenderSplit::exec(Cmd& c) {
         case Cmd::kClearZs: target_->clear_zs(c.s, c.rect, c.depth, c.d, c.stencil, c.sv); break;
         case Cmd::kDraw: target_->draw(c.s, c.st, c.verts); break;
         case Cmd::kDrawIndexed: target_->draw_indexed(c.s, c.st, c.verts, c.idx); break;
-        case Cmd::kDrawFf:
-            c.ff->idx = &c.idx;
-            target_->draw_ff(c.s, c.st, *c.ff);
+        case Cmd::kDrawFf: {
+            gfx::NvFfDraw& f = *rec_ff_;
+            apply_patch(c.patch, c.npatch, &f.state);
+            f.attr = c.attr;
+            f.vertices = c.vertices;
+            f.variant = c.variant;
+            f.idx = &c.idx;
+            target_->draw_ff(c.s, c.st, f);
             break;
-        case Cmd::kDrawVp:
-            c.vp->idx = &c.idx;
-            c.vp->program = c.prog->data();
-            target_->draw_vp(c.s, c.st, *c.vp);
+        }
+        case Cmd::kDrawVp: {
+            gfx::NvVpDraw& v = *rec_vp_;
+            apply_patch(c.patch, c.npatch, &v.state);
+            v.attr = c.attr;
+            v.vertices = c.vertices;
+            v.program_hash = c.program_hash;
+            v.const_gen = c.const_gen;
+            v.program = c.prog->data();
+            v.idx = &c.idx;
+            target_->draw_vp(c.s, c.st, v);
             break;
+        }
         case Cmd::kQuality: target_->set_quality(c.q); break;
         case Cmd::kCall:
             if (c.fn) c.fn();
@@ -454,8 +578,11 @@ void RenderSplit::run() {
         c0 = cpu;
         return w;
     };
+    std::int64_t prev_flip_done = 0;
+    std::uint64_t head = t;   // the parse thread's head as last read: reloaded only once the commands before it are done
     for (;;) {
-        if (head_.load(std::memory_order_acquire) == t) {
+        if (head == t) head = head_.load(std::memory_order_acquire);
+        if (head == t) {
             if (stop_.load(std::memory_order_acquire)) break;
             const std::int64_t i0 = close_span();
             wait_for([&] { return head_.load(std::memory_order_acquire) != t || stop_.load(std::memory_order_acquire); },
@@ -468,6 +595,7 @@ void RenderSplit::run() {
         Cmd& c = ring_[t & mask_];
         const bool flip = c.is_flip;
         if (flip) close_span();   // the flip's present reads the counters (frame log): they cover the frame's draws
+        const std::int64_t x0 = flip ? now_us() : 0;
         {
             ngb::prof::RenderScope phase(c.kind == Cmd::kCall ? ngb::prof::kSubmit : ngb::prof::kRecord);
             exec(c);
@@ -478,17 +606,26 @@ void RenderSplit::run() {
             const std::uint64_t lag = static_cast<std::uint64_t>(w1 - c.posted_us);
             add(c_lag_sum_, lag);
             max_into(c_lag_max_, lag);
+            max_into(c_lag_queue_max_, static_cast<std::uint64_t>(x0 - c.posted_us));
+            add(c_flip_exec_sum_, static_cast<std::uint64_t>(w1 - x0));
+            max_into(c_flip_exec_max_, static_cast<std::uint64_t>(w1 - x0));
+            if (prev_flip_done > c.posted_us) {
+                const std::uint64_t prev = static_cast<std::uint64_t>(prev_flip_done - c.posted_us);
+                add(c_lag_prev_sum_, prev);
+                max_into(c_lag_prev_max_, prev);
+                add(c_lag_prev_flips_, 1);
+            }
+            prev_flip_done = w1;
         }
-        // Release what the command holds (textures, the program copy, the present closure) before the slot is reused.
+        // The present closure goes now; the texture and program references stay until the parse thread reuses the slot
+        // (its assignment releases them there), so their reference counts never move between the two cores.
         c.fn = nullptr;
-        for (gfx::NvTexStage& st : c.st.stages) st.tex.reset();
-        c.prog.reset();
         c.big.clear();
         if (c.big.capacity() * 4 > kShrinkBytes) std::vector<std::uint32_t>().swap(c.big);
         if (c.idx.capacity() * 4 > kShrinkBytes) std::vector<std::uint32_t>().swap(c.idx);
         if (c.verts.capacity() * sizeof(gfx::NvVertex) > kShrinkBytes) std::vector<gfx::NvVertex>().swap(c.verts);
         c.kind = Cmd::kNone;
-        queued_bytes_.fetch_sub(c.bytes, std::memory_order_acq_rel);
+        bytes_retired_.store(bytes_retired_.load(std::memory_order_relaxed) + c.bytes, std::memory_order_release);
         if (c.arena_end) arena_retired_.store(c.arena_end, std::memory_order_release);   // in order: monotonic
         c.arena_end = 0;
         if (flip) flips_done_.fetch_add(1, std::memory_order_release);
@@ -512,6 +649,7 @@ RenderSplit::Counters RenderSplit::counters() const {
     c.depth_sum = ld(c_depth_sum_);
     c.depth_samples = ld(c_depth_samples_);
     c.copy_bytes = ld(c_copy_bytes_);
+    c.state_bytes = ld(c_state_bytes_);
     c.parse_full_waits = ld(c_full_waits_);
     c.parse_full_us = ld(c_full_us_);
     c.parse_flip_waits = ld(c_flip_waits_);
@@ -522,6 +660,15 @@ RenderSplit::Counters RenderSplit::counters() const {
     c.record_idle_us = ld(c_idle_us_);
     c.lag_us_sum = ld(c_lag_sum_);
     c.lag_us_max = ld(c_lag_max_);
+    c.lag_queue_us_max = ld(c_lag_queue_max_);
+    c.flip_exec_us_sum = ld(c_flip_exec_sum_);
+    c.flip_exec_us_max = ld(c_flip_exec_max_);
+    c.lag_prev_us_sum = ld(c_lag_prev_sum_);
+    c.lag_prev_us_max = ld(c_lag_prev_max_);
+    c.lag_prev_flips = ld(c_lag_prev_flips_);
+    c.ahead_max = ld(c_ahead_max_);
+    c.fallbacks = ld(c_fallbacks_);
+    c.fallback = static_cast<Fallback>(fallback_.load(std::memory_order_relaxed));
     return c;
 }
 

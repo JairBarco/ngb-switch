@@ -19,7 +19,7 @@ prints one row per scene:
 The factors scale the three costs before the max (what-if rows: --gpu-factor 0.6 = a GPU 40 % cheaper, for example);
 the defaults are 1 (the log is a console log). Method and calibration: docs/perf/FRAME_BUDGET.md "rc8 budget model".
 
-Render split (NGB_RENDER_SPLIT=1, rc8): the render thread decodes and a record thread records, in parallel. A log
+Render split (rc8, on by default; NGB_RENDER_SPLIT=0 turns it off): the render thread decodes and a record thread records, in parallel. A log
 from a split run carries the record thread's zones (PROF "record="); render is then the larger of the two threads.
 --split models a log without the split as if it had one: the decode thread keeps the parse, state and vertex zones,
 the record thread gets texture, record and submit, and render is the larger share.
