@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Built-in 8x16 bitmap font for the overlay menu. Authored from scratch for this project (see font.cpp: the glyph
 // shapes are our own 5-column designs, no third-party font data was consulted or copied). Coverage: ASCII 0x20-0x7E
-// plus the Spanish set (a e i o u with acute, u with diaeresis, n with tilde, upper-case forms, inverted ? and !).
+// plus the Spanish set (a e i o u with acute, u with diaeresis, n with tilde, upper-case forms, inverted ? and !), the
+// em dash U+2014 and the ellipsis U+2026 (the first-boot restart notice).
 // Design: docs/architecture/OVERLAY_MENU.md section 5.
 #pragma once
 #include <cstdint>

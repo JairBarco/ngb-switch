@@ -644,6 +644,19 @@ int main(int argc, char** argv) {
     const int relaunches = boot::relaunch_count(argc, argv);
     ngb_boot_set_log_append(relaunches > 0);   // boot.log keeps the boot that asked for the relaunch
     milestone(ms::kStart, std::string(version) + " game-build relaunch=" + std::to_string(relaunches));
+    // The relaunch-pending marker (relaunch.hpp): written before a chained start, removed by the start it led to. A start
+    // without the argument that finds it means the chain was dropped.
+    const std::string marker_path = boot::relaunch_marker_path(root);
+    const boot::StartCheck start_chk = boot::start_check(relaunches, boot::relaunch_marker_exists(marker_path));
+    if (start_chk != boot::StartCheck::Normal) {
+        boot::remove_relaunch_marker(marker_path);   // consumed either way: the next start boots normally
+        milestone(start_chk == boot::StartCheck::ChainOk ? "RELAUNCH_OK" : "RELAUNCH_CHAIN_FAILED",
+                  "count=" + std::to_string(relaunches));
+    }
+    const bool chain_failed = start_chk == boot::StartCheck::ChainFailed;
+    auto arm_marker = [&](int next_count) {
+        milestone("RELAUNCH_MARKER", boot::write_relaunch_marker(marker_path, next_count) ? "written" : "write-failed");
+    };
 
     // Session diagnostics (logs/diag-NNN.txt): aggregated in memory, written on a ~60 s tick, at exit and by the crash
     // hooks (abort, CPU exception, out of memory, device lost). Static: the exception handler may run until the process ends.
@@ -739,10 +752,15 @@ int main(int argc, char** argv) {
     const int boot_core = g_cores.ideal(platform::ThreadRole::Guest);
     char game_msg[512] = {};
     boot_progress_set(BootStage::Files, "checking the game files");
-    const bool game_bad = ngb_boot_check_game(argv0.c_str(), game_msg, sizeof game_msg) != 0;
+    // A dropped chain skips the guest like a bad game file does: the setup-finished message, then exit (below).
+    const bool game_bad = chain_failed || ngb_boot_check_game(argv0.c_str(), game_msg, sizeof game_msg) != 0;
+    if (chain_failed) {
+        std::snprintf(game_msg, sizeof game_msg, "%s", boot::kSetupDoneMessage);
+        milestone("SETUP_DONE", boot::kSetupDoneMessage);
+    }
     if (game_bad) {
         // Missing or truncated part, bad header or index: say so on the boot screen and in boot-ui.log, no game start.
-        milestone("GAME_FILES_BAD", game_msg);
+        if (!chain_failed) milestone("GAME_FILES_BAD", game_msg);
         boot_progress_set(BootStage::Failed, game_msg);
         std::snprintf(job.status, sizeof job.status, "%s", game_msg);
         job.rc = 2;
@@ -830,6 +848,20 @@ int main(int argc, char** argv) {
         boot::should_relaunch(true, relaunches) && set_next_load_self(argv0, relaunches)) {
         milestone("BOOT_DONE", "rc=" + std::to_string(job.rc));
         milestone("RELAUNCH", "count=" + std::to_string(relaunches + 1) + " early=1 renderer and audio skipped");
+        arm_marker(relaunches + 1);
+        {   // Say so on the (black) boot screen for a few seconds before chaining.
+            present::BootInfo notice;
+            notice.banner = boot::kRelaunchMessage;
+            overlay::DrawList ndl;
+            const u64 shown0 = now_ms();
+            milestone("RELAUNCH_NOTICE", "ms=" + std::to_string(boot::kRelaunchShowMs) + " early=1");
+            while (appletMainLoop() && now_ms() - shown0 < boot::kRelaunchShowMs) {
+                ndl.clear();
+                present::build_boot_view(ndl, pres->extent(), notice, present::BootView::Notice);
+                if (!pres->present(ndl, present::kBootClear)) break;
+                svcSleepThread(16'000'000);
+            }
+        }
         run_bounded([&] { pres->close(); }, boot::kJoinBudgetMs);
         ngb_boot_runtime_exit();
         diag_log.close();
@@ -1057,7 +1089,9 @@ int main(int argc, char** argv) {
     struct { std::int64_t cpu[2] = {-1, -1}; double wait_ms = 0; long long vblank_ns = 0; unsigned long long flips = 0; double since_flip_ms = 0; } pf;   // profiler: values at the previous frame
     u64 prof_next = 0;
     bool was_open = false, was_done = false;
-    std::uint64_t setup_exit_at = 0;   // set when the first-boot restart cannot chain: exit then (relaunch.hpp)
+    // Set when the first-boot restart cannot chain (or the chain was dropped): exit then (relaunch.hpp).
+    std::uint64_t setup_exit_at = chain_failed ? now_ms() + boot::kSetupDoneShowMs : 0;
+    std::uint64_t relaunch_exit_at = 0;   // set when the restart is chained: the notice shows until then, then exit
     u64 used_peak = 0;
     u64 last = now_ms();
     const u64 diag_t0 = last;
@@ -1497,17 +1531,25 @@ int main(int argc, char** argv) {
                 // First boot on a fresh root: the title set up its cache partition and quick-reboots into itself.
                 if (boot::should_relaunch(true, relaunches) && set_next_load_self(argv0, relaunches)) {
                     milestone("RELAUNCH", "count=" + std::to_string(relaunches + 1));
-                    break;
-                }
-                milestone("RELAUNCH_SKIPPED", "count=" + std::to_string(relaunches) +
-                                                  " next_load=" + (envHasNextLoad() ? "1" : "0"));
-                // No chained start (forwarder, emulator, limit reached): say so and exit instead of waiting forever.
-                if (boot::relaunch_action(true, false) == boot::RelaunchAction::ExitWithMessage) {
-                    milestone("SETUP_DONE", boot::kSetupDoneMessage);
-                    boot_progress_set(BootStage::Failed, boot::kSetupDoneMessage);
-                    setup_exit_at = now_ms() + boot::kSetupDoneShowMs;
+                    arm_marker(relaunches + 1);
+                    // Keep drawing with the restart notice for a few seconds, then leave (the loader starts us again).
+                    relaunch_exit_at = now_ms() + boot::kRelaunchShowMs;
+                    milestone("RELAUNCH_NOTICE", "ms=" + std::to_string(boot::kRelaunchShowMs));
+                } else {
+                    milestone("RELAUNCH_SKIPPED", "count=" + std::to_string(relaunches) +
+                                                      " next_load=" + (envHasNextLoad() ? "1" : "0"));
+                    // No chained start (forwarder, emulator, limit reached): say so and exit instead of waiting forever.
+                    if (boot::relaunch_action(true, false) == boot::RelaunchAction::ExitWithMessage) {
+                        milestone("SETUP_DONE", boot::kSetupDoneMessage);
+                        boot_progress_set(BootStage::Failed, boot::kSetupDoneMessage);
+                        setup_exit_at = now_ms() + boot::kSetupDoneShowMs;
+                    }
                 }
             }
+        }
+        if (relaunch_exit_at && now_ms() >= relaunch_exit_at) {
+            milestone("RELAUNCH_NOTICE_DONE", "chaining");
+            break;
         }
         if (setup_exit_at && now_ms() >= setup_exit_at) {
             milestone("EXIT", "reason=first-boot-setup-done");
@@ -1594,6 +1636,10 @@ int main(int argc, char** argv) {
             ui_in.y_held = (ps.buttons & platform::SW_Y) != 0;
             ui_in.have_game_frame = have_game_frame;
             ui_in.notice = !budget_warning.empty();
+            if (relaunch_exit_at) {   // the restart notice, over the black screen and over everything else
+                ui_in.banner = true;
+                bi.banner = boot::kRelaunchMessage;
+            }
             const present::BootView bview = boot_ui.update(ui_in);
             if (bview != present::BootView::Hidden) {
                 bi.running = !done;

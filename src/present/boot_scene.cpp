@@ -95,6 +95,7 @@ bool splash_visible(SplashStage s, bool have_game_frame) {
 }
 
 BootView BootUi::update(const BootUiInput& in) {
+    if (in.banner) return BootView::Notice;   // not latched: the state below carries on once it is off
     if (view_ == BootView::Hidden) return view_;
     if (in.have_game_frame || !splash_visible(in.stage, false)) return view_ = BootView::Hidden;
     if (in.y_held) y_latched_ = true;
@@ -109,6 +110,13 @@ std::string boot_line_text(SplashStage s, std::uint64_t elapsed_ms) {
 void build_boot_view(DrawList& dl, Extent e, const BootInfo& info, BootView v) {
     if (v == BootView::Full) {
         build_boot(dl, e, info);
+    } else if (v == BootView::Notice) {
+        const int s = hello_text_scale(e);
+        const int th = overlay::text_height(s);
+        const int y = e.h / 2 - th / 2;
+        dl.rect(0, y - 3 * s, e.w, th + 6 * s, kBootPanel);
+        const std::string t = overlay::fit_text(info.banner, e.w / (overlay::kGlyphW * s));
+        dl.text(e.w / 2 - overlay::text_width(t, s) / 2, y, s, Color{235, 238, 245, 255}, t);
     } else if (v == BootView::Line) {
         const int sm = hello_text_scale(e) - 1;
         const std::string t = boot_line_text(info.stage, info.elapsed_ms);

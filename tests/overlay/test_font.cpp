@@ -64,6 +64,12 @@ TEST(inverted_marks_are_vertical_flips) {
     for (int y = 2; y <= 13; ++y) CHECK(iq[y] == q[15 - y]);
 }
 
+TEST(em_dash_and_ellipsis_have_glyphs) {
+    std::uint8_t r[kGlyphH];
+    CHECK(glyph_rows(0x2014, r) && r[8] == 0xFF && r[9] == 0xFF && r[3] == 0);
+    CHECK(glyph_rows(0x2026, r) && r[12] == 0x92 && r[13] == 0x92 && r[8] == 0);
+}
+
 TEST(missing_glyph_is_a_box_and_reported) {
     std::uint8_t r[kGlyphH];
     CHECK(!glyph_rows(0x4E2D, r));

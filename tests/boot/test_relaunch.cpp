@@ -55,6 +55,31 @@ int main() {
     CHECK(relaunch_action(true, false) == RelaunchAction::ExitWithMessage);   // never waits forever
     CHECK(std::strstr(kSetupDoneMessage, "start Ninja Gaiden Black again") != nullptr);
     CHECK(kSetupDoneShowMs >= 3000 && kSetupDoneShowMs <= 10000);
+    // The restart notice and the pending marker.
+    CHECK(kRelaunchShowMs >= 2500 && kRelaunchShowMs <= 4000);
+    CHECK(std::strstr(kRelaunchMessage, "First-time setup complete") && std::strstr(kRelaunchMessage, "restarting"));
+    CHECK(start_check(0, false) == StartCheck::Normal && start_check(2, false) == StartCheck::Normal);
+    CHECK(start_check(1, true) == StartCheck::ChainOk && start_check(kMaxRelaunch, true) == StartCheck::ChainOk);
+    CHECK(start_check(0, true) == StartCheck::ChainFailed);
+    {
+        const char* t = std::getenv("TMPDIR");
+        const std::string dir = t && *t ? t : "/tmp";
+        const std::string path = relaunch_marker_path(dir);
+        CHECK(path == dir + "/relaunch-pending");
+        remove_relaunch_marker(path);
+        CHECK(!relaunch_marker_exists(path));
+        CHECK(write_relaunch_marker(path, 1) && relaunch_marker_exists(path));
+        // One whole chain: the first process writes the marker; the second starts with the argument and clears it.
+        CHECK(start_check(1, relaunch_marker_exists(path)) == StartCheck::ChainOk);
+        remove_relaunch_marker(path);
+        CHECK(start_check(1, relaunch_marker_exists(path)) == StartCheck::Normal);
+        // A dropped chain: the next start has no argument and the marker is there; consuming it lets the next start boot.
+        CHECK(write_relaunch_marker(path, 1));
+        CHECK(start_check(0, relaunch_marker_exists(path)) == StartCheck::ChainFailed);
+        remove_relaunch_marker(path);
+        CHECK(start_check(0, relaunch_marker_exists(path)) == StartCheck::Normal);
+        CHECK(!write_relaunch_marker("/nonexistent-dir-for-test/relaunch-pending", 1));
+    }
     if (failures) return 1;
     std::printf("test_relaunch: ok\n");
     return 0;

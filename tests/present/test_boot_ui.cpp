@@ -104,3 +104,31 @@ TEST(draw_black_is_empty_line_is_one_text_full_is_the_screen) {
     CHECK(full.cmds.size() > 10);
     CHECK(kBootClear.r == 0 && kBootClear.g == 0 && kBootClear.b == 0);
 }
+
+TEST(restart_notice_shows_over_a_black_screen_and_over_a_hidden_one) {
+    // The first-boot restart notice (relaunch.hpp) must be visible on the plain black boot screen, and also if the
+    // state machine had already gone Hidden; it does not latch: with it off, the old state carries on.
+    BootUi ui(false, 8000);
+    BootUiInput in = at(100);
+    CHECK(ui.update(in) == BootView::Black);
+    in.banner = true;
+    CHECK(ui.update(in) == BootView::Notice);
+    in.banner = false;
+    CHECK(ui.update(in) == BootView::Black);
+    in.have_game_frame = true;
+    CHECK(ui.update(in) == BootView::Hidden);
+    in.banner = true;
+    CHECK(ui.update(in) == BootView::Notice);
+    in.banner = false;
+    CHECK(ui.update(in) == BootView::Hidden);
+    // Drawn: a band and the centred line, all code points have glyphs (em dash, ellipsis).
+    const Extent e{1280, 720};
+    BootInfo b = info(SplashStage::Files, 100);
+    b.banner = "First-time setup complete \xE2\x80\x94 restarting\xE2\x80\xA6";
+    DrawList dl;
+    build_boot_view(dl, e, b, BootView::Notice);
+    CHECK(dl.cmds.size() == 2);
+    std::string tmp;
+    CHECK(dl.string_of(dl.cmds[1], &tmp) == b.banner);
+    CHECK(dl.cmds[1].y > e.h / 3 && dl.cmds[1].y < e.h * 2 / 3);
+}
