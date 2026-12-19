@@ -69,6 +69,7 @@ struct PipelineCounters {
     uint64_t cache_loaded = 0, cache_hits = 0, cache_misses = 0;   // blob bytes loaded at open; creation feedback
     const char* recipes_status = "none";
     double draw_wait_ms = 0, draw_wait_max_ms = 0;
+    uint64_t draw_wait_timeouts = 0;   // waits that hit the cap: the draw was skipped
 };
 std::string format_pipeline_counters(const PipelineCounters& c);
 

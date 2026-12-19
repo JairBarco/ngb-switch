@@ -951,8 +951,9 @@ int main(int argc, char** argv) {
     // F2: the renderer's quality follows the active graphics profile (internal resolution as a scale of the title's
     // 480-line surface, anisotropic filtering). Applied by the render thread at the next flip.
     // Dynamic resolution (docs/perf/QUALITY_KNOBS.md section 4): the preset's scale is the ceiling and the measured GPU ms
-    // per flip picks a lower step when the GPU is over the frame budget. Opt-in, it changes the image: NGB_DYN_RES=1.
-    const bool dyn_res_on = [] { const char* e = std::getenv("NGB_DYN_RES"); return e && e[0] == '1'; }();
+    // per flip picks a lower step when the GPU is over the frame budget, never below 1.0 (native). On by default since rc7
+    // (DECISIONS_LOG 2026-12-19); NGB_DYN_RES=0 in ngb-env.txt keeps the preset's scale fixed.
+    const bool dyn_res_on = [] { const char* e = std::getenv("NGB_DYN_RES"); return !(e && e[0] == '0'); }();
     gfx::DynResController dyn_res;
     gfx::NvQuality quality_base;
     struct { u64 at_ms = 0, flips = 0, gpu_us = 0; } dyn_prev;
@@ -1182,6 +1183,10 @@ int main(int argc, char** argv) {
         diag_note(b);
         std::snprintf(b, sizeof b, " used_mib=%.1f", used_memory() / 1048576.0);
         diag_note("MEM " + mem::ledger().report() + b + " used_peak_mib=" + std::to_string(used_peak / 1048576));
+        std::snprintf(b, sizeof b, "RENDER_SCALE scale=%.3f ceiling=%.3f dyn_res=%s changes=%d lockout_ms=%.0f",
+                      dyn_res_on ? dyn_res.scale() : quality_base.scale, dyn_res_on ? dyn_res.ceiling() : quality_base.scale,
+                      dyn_res_on ? "on" : "off", dyn_res_on ? dyn_res.changes() : 0, dyn_res_on ? dyn_res.lockout_ms() : 0.0);
+        diag_note(b);
         const boot::GameFrames::TexCounters tc = frames.tex_counters();
         if (tc.valid) {
             std::snprintf(b, sizeof b,
@@ -1225,6 +1230,7 @@ int main(int argc, char** argv) {
             d.draw_waits = pc.draw_waits;
             d.draw_wait_ms = pc.draw_wait_ms;
             d.draw_wait_max_ms = pc.draw_wait_max_ms;
+            d.draw_wait_timeouts = pc.draw_wait_timeouts;
             d.prewarm_left = pc.prewarm_left;
             d.cache_loaded = pc.cache_loaded;
             d.cache_hits = pc.cache_hits;
@@ -1364,6 +1370,7 @@ int main(int argc, char** argv) {
             const bool live = have_game_frame && !ngb_boot_parked();
             session.ctl().hud.set_game_fps(live ? guest_rate.rate_fps() : -1);
             session.ctl().hud.set_game_speed(live && gs_ticks ? game_ticks.rate_fps() / 60.0 : -1);
+            session.ctl().hud.set_render_scale(dyn_res_on ? dyn_res.scale() : quality_base.scale);
             refresh_effective(t);
             std::memcpy(bp.c, c, sizeof c);
             // A guest clock that does not move while the boot runs: the guest host thread is blocked in host code (a

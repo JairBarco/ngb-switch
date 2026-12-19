@@ -37,11 +37,11 @@ the missing assets of the loading scenes.
 
 - Twins first (default, frames identical): on-demand uber twins have their own queue, served before specialised builds
   and prewarm. A twin now waits for at most the build in flight.
-- `NGB_PGRAPH_DRAW_WAIT=skip|critical|all` (ngb-env.txt or host env; default `skip`, image-changing, the supervisor
-  flips it): `critical` makes a 2D draw (depth test off: full-screen quads, fades, loading screens, HUD) wait for its
+- `NGB_PGRAPH_DRAW_WAIT=skip|critical|all` (ngb-env.txt or host env; default `critical` since rc7, DECISIONS_LOG
+  GFX-RC7-1; `skip` restores rc6): `critical` makes a 2D draw (depth test off: full-screen quads, fades, loading screens, HUD) wait for its
   twin instead of vanishing; `all` makes every draw wait. A twin still in the prewarm queue moves to the front. A wait
-  gives up after 4 s (`kDrawWaitCapMs`), then the draw is skipped and counted. Clears never go through pipelines.
-  Counters: `PIPELINES ... draw_waits= draw_wait_ms= draw_wait_max_ms=`.
+  gives up after 400 ms (`kDrawWaitCapMs`), then the draw is skipped and counted. Clears never go through pipelines.
+  Counters: `PIPELINES ... draw_waits= draw_wait_ms= draw_wait_max_ms= ... draw_wait_timeouts=`.
 - Prewarm builds every recorded recipe: the 120 s wall-clock cap is gone (`PrewarmLimits::max_total_ms` 0 = none);
   `prewarm_left=` counts what is not released yet.
 - "Preparing shaders... N" (bottom-right, dim) while N pipelines are queued or recipes wait for the prewarm, held 1 s

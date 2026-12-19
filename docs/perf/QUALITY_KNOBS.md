@@ -112,8 +112,9 @@ host split between a fixed part and the part that grows with the pixel count (Pe
 the pixels) says a large share of the GPU time does not scale with resolution (the vertex-program uber shader, about 190 of
 the 390 draws per flip); the Tegra share is unknown until the console runs the steps below.
 
-**Dynamic resolution** (`src/gfx/dyn_res.hpp`, `tests/gfx/test_dyn_res.cpp`; console only, opt-in with `NGB_DYN_RES=1` in
-`ngb-env.txt`, because it changes the image). The preset's scale is the ceiling. Every 0.5 s the boot loop feeds the mean
+**Dynamic resolution** (`src/gfx/dyn_res.hpp`, `tests/gfx/test_dyn_res.cpp`; console only, on by default since rc7
+(DECISIONS_LOG GFX-RC7-1; `NGB_DYN_RES=0` in `ngb-env.txt` keeps the preset's scale fixed), hard floor 1.0, the scale in
+force on the HUD's CPU/GPU line and in a `RENDER_SCALE` diag line per block). The preset's scale is the ceiling. Every 0.5 s the boot loop feeds the mean
 GPU ms per flip of that window; the controller picks one of a few discrete scales at or below the ceiling (the ceiling, then
 2.25 / 2.0 / 1.75 / 1.5 / 1.25 / 1.0, never below the title's 480 lines):
 - down one step when the GPU is above 95 % of the frame budget (1000 / fps cap) for two windows in a row; two steps when it is

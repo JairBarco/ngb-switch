@@ -83,7 +83,8 @@ public:
     // yet (docs/architecture/RENDERER.md "Shadow maps"). Legacy: such a stage samples (0, 0, 0, 1) as every undecoded
     // texture does (the default, unchanged image). Lit ("simple shadows"): it samples (1, 1, 1, 1), i.e. every compare
     // passes, so nothing is wrongly darkened and the depth texture is never mapped, hashed or uploaded.
-    // NGB_PGRAPH_SHADOWS=lit (host env, console ngb-env.txt) selects Lit; anything else keeps Legacy.
+    // Lit is the default since rc7; NGB_PGRAPH_SHADOWS=legacy (host env, console ngb-env.txt) selects Legacy. There is no
+    // depth-compare path yet (RENDERER.md "Shadow maps").
     enum class ShadowPolicy : std::uint8_t { Legacy, Lit };
     static ShadowPolicy shadow_policy_from_env();
     void set_shadow_policy(ShadowPolicy p) { shadow_policy_ = p; }

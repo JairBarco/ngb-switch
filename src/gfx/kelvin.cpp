@@ -847,7 +847,8 @@ bool Kelvin::rt_stage(std::uint32_t dma, std::uint32_t offset, unsigned fmt, boo
 
 Kelvin::ShadowPolicy Kelvin::shadow_policy_from_env() {
     const char* e = std::getenv("NGB_PGRAPH_SHADOWS");
-    return e && std::strcmp(e, "lit") == 0 ? ShadowPolicy::Lit : ShadowPolicy::Legacy;
+    // rc7: Lit by default (supervisor, DECISIONS_LOG 2026-12-19); NGB_PGRAPH_SHADOWS=legacy restores the rc6 image.
+    return e && std::strcmp(e, "legacy") == 0 ? ShadowPolicy::Legacy : ShadowPolicy::Lit;
 }
 
 namespace {

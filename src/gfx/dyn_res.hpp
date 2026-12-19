@@ -6,7 +6,7 @@
 // is over the frame budget and steps up slowly, only when the predicted cost at the next scale (GPU time grows about with
 // the pixel count) still leaves headroom. A scale change re-creates the render targets at their next use, so changes are
 // rate-limited (cooldown) and a step up that has to be undone soon after locks further step-ups out for longer each time.
-// Opt-in (NGB_DYN_RES=1 on the console): it changes the image, so it stays off until the supervisor turns it on.
+// On by default since rc7 (supervisor, DECISIONS_LOG 2026-12-19); NGB_DYN_RES=0 in ngb-env.txt turns it off.
 #pragma once
 #include <cstddef>
 #include <vector>
@@ -54,5 +54,7 @@ private:
 // The discrete scales tried below a ceiling: the ceiling, then each of the fixed ladder 2.25 / 2.0 / 1.75 / 1.5 / 1.25 / 1.0
 // below it, never under floor. Few steps on purpose: every change re-creates the render targets.
 std::vector<double> dyn_res_steps(double ceiling, double floor_scale = 1.0);
+// Hard floor: the guest's own 480 lines. A lower floor_scale in the config is raised to it.
+constexpr double kDynResHardFloor = 1.0;
 
 }  // namespace ngb::gfx

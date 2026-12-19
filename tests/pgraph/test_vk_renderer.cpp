@@ -329,6 +329,7 @@ int main() {
         bool aok = au.open(gipa);
         if (aok) {
             au.set_async_uber(true);
+            au.set_draw_wait(ngb::pgraph::VkNvRenderer::DrawWait::Skip);   // the skip path itself (rc7 default: Critical)
             Image i0, i1, g;
             ngbt_nv::Stream s0 = ngbt_nv::scene_ff_light();
             aok = ngbt_nv::run(s0, au, &i0);

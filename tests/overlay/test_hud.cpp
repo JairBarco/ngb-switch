@@ -232,4 +232,11 @@ TEST(split_cpu_and_gpu_work_feed_the_gate_only_when_both_are_measured) {
     all.clear();
     for (const DrawCmd& c : none.cmds) if (c.type == CmdType::Text) all += none.string_of(c, &tmp) + "\n";
     CHECK(all.find("CPU") == std::string::npos);
+    // rc7: the render scale in force (dynamic resolution) on the work line.
+    h.set_render_scale(1.25);
+    DrawList rs;
+    h.draw(rs, 1280, 720, Lang::En, false, b, 1);
+    all.clear();
+    for (const DrawCmd& c : rs.cmds) if (c.type == CmdType::Text) all += rs.string_of(c, &tmp) + "\n";
+    CHECK(all.find(" ms  1.25x") != std::string::npos);
 }
