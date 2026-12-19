@@ -183,6 +183,7 @@ VkNvRenderer::Img* VkNvRenderer::draw_target(const NvSurface& s) {
         it = mstargets_.emplace(skey(s.color_offset, s.w, s.h), im).first;
         if (!begin_cmd()) return nullptr;
         end_pass();
+        gpu_mark(GpuSeg::ClearImage, &it->second);
         barrier(it->second, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
         const VkClearColorValue black{{0.0f, 0.0f, 0.0f, 1.0f}};
         const VkImageSubresourceRange rng{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
@@ -200,6 +201,7 @@ bool VkNvRenderer::resolve(const NvSurface& s) {
     if (ms->second.w != one->second.w || ms->second.h != one->second.h) return true;
     if (!begin_cmd()) return false;
     end_pass();
+    gpu_mark(GpuSeg::Resolve, &one->second);
     barrier(ms->second, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
     barrier(one->second, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
     VkImageResolve rs{};
@@ -367,12 +369,16 @@ bool VkNvRenderer::init_common() {
     if (props.limits.timestampComputeAndGraphics && props.limits.timestampPeriod > 0 && vk_.CreateQueryPool) {
         VkQueryPoolCreateInfo qi{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
         qi.queryType = VK_QUERY_TYPE_TIMESTAMP;
-        qi.queryCount = 2;
+        // NGB_PGRAPH_GPU_PASSES=1: room for a timestamp at every pass and transfer boundary (gpu_pass_prof.hpp).
+        const char* pe = std::getenv("NGB_PGRAPH_GPU_PASSES");
+        const std::uint32_t marks = pe && pe[0] == '1' ? 1022u : 0u;
+        qi.queryCount = 2 + marks;
         if (vk_.CreateQueryPool(dev_, &qi, nullptr, &qpool_) == VK_SUCCESS &&
             vk_.CreateQueryPool(dev_, &qi, nullptr, &spare_.qpool) == VK_SUCCESS &&
             (contexts_ < 3 || vk_.CreateQueryPool(dev_, &qi, nullptr, &spare2_.qpool) == VK_SUCCESS)) {
             ts_period_ns_ = props.limits.timestampPeriod;
             work_.gpu_timed = true;
+            pass_q_ = marks;
         }
     }
     // BC1-3 (MEM-7): the feature enabled and every format sampled with linear filtering, else DXT is decoded on the CPU.
@@ -874,14 +880,34 @@ bool VkNvRenderer::begin_cmd() {
     recording_ = true;
     forget_binds(true);
     if (qpool_) {
-        vk_.CmdResetQueryPool(cmd_, qpool_, 0, 2);
+        vk_.CmdResetQueryPool(cmd_, qpool_, 0, 2 + pass_q_);
         vk_.CmdWriteTimestamp(cmd_, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, qpool_, 0);
     }
+    segs_.clear();
+    if (pass_q_) gpu_mark(GpuSeg::Other);
     return true;
 }
 
+void VkNvRenderer::gpu_mark(GpuSeg kind, const Img* im, const Img* z) {
+    if (!pass_q_ || !qpool_ || !recording_ || pass_) return;
+    if (segs_.size() >= pass_q_) {
+        pass_stats_.note_overflow();
+        return;
+    }
+    vk_.CmdWriteTimestamp(cmd_, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, qpool_, 2 + static_cast<std::uint32_t>(segs_.size()));
+    GpuSegMeta m;
+    m.kind = kind;
+    if (im) {
+        m.w = im->w;
+        m.h = im->h;
+        m.samples = static_cast<std::uint8_t>(im->samples);
+    }
+    m.depth = z != nullptr;
+    segs_.push_back(m);
+}
+
 // Adds the GPU time of a completed context's command buffer (its fence was waited for).
-void VkNvRenderer::collect_gpu_time(VkQueryPool qp, bool* timed) {
+void VkNvRenderer::collect_gpu_time(VkQueryPool qp, bool* timed, std::vector<GpuSegMeta>* segs) {
     if (!*timed || !qp) return;
     *timed = false;
     std::uint64_t t[2] = {0, 0};
@@ -889,7 +915,22 @@ void VkNvRenderer::collect_gpu_time(VkQueryPool qp, bool* timed) {
         t[1] >= t[0]) {
         work_.gpu_ms += static_cast<double>(t[1] - t[0]) * ts_period_ns_ / 1e6;
         ++work_.gpu_submits;
+        if (pass_q_ && segs && !segs->empty()) {
+            const std::uint32_t n = static_cast<std::uint32_t>(segs->size());
+            std::vector<std::uint64_t> m(n + 1, 0);
+            if (vk_.GetQueryPoolResults(dev_, qp, 2, n, n * sizeof m[0], m.data(), sizeof m[0], VK_QUERY_RESULT_64_BIT) ==
+                VK_SUCCESS) {
+                m[n] = t[1];
+                for (std::uint32_t i = 0; i < n; ++i) {
+                    // A timestamp written before its predecessor completed (BOTTOM_OF_PIPE is monotonic on one queue,
+                    // but be safe): the segment counts as zero.
+                    const std::uint64_t a = std::max(m[i], t[0]), b = std::max(m[i + 1], a);
+                    pass_stats_.add((*segs)[i], static_cast<double>(b - a) * ts_period_ns_ / 1e6);
+                }
+            }
+        }
     }
+    if (segs) segs->clear();
 }
 
 void VkNvRenderer::forget_binds(bool command_buffer) {
@@ -951,6 +992,7 @@ VkRenderPass VkNvRenderer::render_pass_for(VkFormat zf, VkSampleCountFlagBits sa
 bool VkNvRenderer::begin_pass(Img* tgt, Img* z) {
     if (pass_ == tgt && pass_z_ == z && pass_) return true;
     end_pass();
+    gpu_mark(GpuSeg::Pass, tgt, z);
     barrier(*tgt, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
     VkRenderPassBeginInfo rb{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
     rb.renderPass = render_pass_for(VK_FORMAT_UNDEFINED, tgt->samples);
@@ -1014,6 +1056,7 @@ VkNvRenderer::Img* VkNvRenderer::zeta(const NvSurface& s) {
         it = zetas_.emplace(skey(s.zeta_offset, s.w, s.h), im).first;
         if (!begin_cmd()) return nullptr;
         end_pass();
+        gpu_mark(GpuSeg::ClearImage, &it->second);
         barrier(it->second, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
         const VkClearDepthStencilValue v{1.0f, 0};
         const VkImageSubresourceRange rng{it->second.aspect, 0, 1, 0, 1};
@@ -1053,6 +1096,7 @@ void VkNvRenderer::swap_ctx() {
     std::swap(dcache_, spare_.dcache);
     std::swap(qpool_, spare_.qpool);
     std::swap(timed_, spare_.timed);
+    std::swap(segs_, spare_.segs);
     // Three contexts: spare_ now holds the submit just made; the next one to record into is the older spare2_.
     if (contexts_ == 3) std::swap(spare_, spare2_);
     last_uoff_ = kNoOffset;   // the combiner state of the other context's ring is not in this one
@@ -1104,7 +1148,7 @@ void VkNvRenderer::reset_rings() {
 }
 
 void VkNvRenderer::idle_ctx(Ctx& c) {
-    collect_gpu_time(c.qpool, &c.timed);
+    collect_gpu_time(c.qpool, &c.timed, &c.segs);
     shrink_staging(c.staging);
     c.vtx.used = c.idx.used = c.ubo.used = c.staging.used = 0;
     if (!desc_persist() || c.dsets_used >= kMaxSets / 4 * 3) {
@@ -1164,7 +1208,7 @@ bool VkNvRenderer::flush() {
         // This context holds the oldest submit in flight: submits_ - 1 with two contexts, submits_ - 2 with three (one
         // queue: earlier submits are complete too).
         completed_ = std::max(completed_, submits_ - static_cast<std::uint64_t>(contexts_ - 1));
-        collect_gpu_time(qpool_, &timed_);
+        collect_gpu_time(qpool_, &timed_, &segs_);
         reset_rings();
     }
     if (!spare_.pending && !spare2_.pending) completed_ = submits_;
@@ -1203,6 +1247,7 @@ VkNvRenderer::Img* VkNvRenderer::target(const NvSurface& s) {
         it = targets_.emplace(skey(s.color_offset, s.w, s.h), im).first;
         if (!begin_cmd()) return nullptr;
         end_pass();  // no layout transitions inside a render pass
+        gpu_mark(GpuSeg::ClearImage, &it->second);
         barrier(it->second, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
         const VkClearColorValue black{{0.0f, 0.0f, 0.0f, 1.0f}};
         const VkImageSubresourceRange rng{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
@@ -1955,6 +2000,7 @@ bool VkNvRenderer::upload_levels(Img& im, const gfx::NvTexture& t) {
     }
     if (!begin_cmd()) return false;
     end_pass();
+    if (!gpu_seg() || gpu_seg()->kind != GpuSeg::Upload) gpu_mark(GpuSeg::Upload);   // back-to-back uploads: one segment
     barrier(im, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
     for (int l = 0; l < t.levels(); ++l) {
         const std::vector<std::uint8_t>& d = data(l);
@@ -2086,6 +2132,7 @@ void VkNvRenderer::clear(const NvSurface& s, const IRect& rect, const gfx::Vec4&
     };
     const std::vector<NvVertex> q = {vtx(x0, y0), vtx(x1, y0), vtx(x1, y1), vtx(x0, y0), vtx(x1, y1), vtx(x0, y1)};
     draw_internal(s, st, q);
+    if (GpuSegMeta* g = gpu_seg()) ++g->quad_clears;
 }
 
 void VkNvRenderer::draw(const NvSurface& s, const NvDrawState& st, const std::vector<NvVertex>& tris) {
@@ -2291,6 +2338,7 @@ void VkNvRenderer::draw_internal(const NvSurface& s, const NvDrawState& st, cons
         }
     }
     if (cache_fs_ && spec_mode_ != SpecPipelines::Off) note_use(sk);
+    const bool spec_pipe = pipe != VK_NULL_HANDLE;
     if (pipe) ++pstats_.spec_draws;
     else ++pstats_.uber_draws;
     if (!pipe) {
@@ -2538,6 +2586,11 @@ void VkNvRenderer::draw_internal(const NvSurface& s, const NvDrawState& st, cons
         vk_.CmdDraw(cmd_, static_cast<std::uint32_t>(tris.size()), 1, static_cast<std::uint32_t>(voff / sizeof(NvVertex)), 0);
     }
     ++work_.draws;
+    if (GpuSegMeta* g = gpu_seg()) {
+        ++g->draws;
+        if (st.blend.enable) ++g->blended;
+        if (!spec_pipe) ++g->uber;
+    }
     if (ff) ++work_.ff_draws;
     if (vp) ++work_.vp_draws;
     work_.vertex_bytes += vbytes + ibytes;
@@ -2565,6 +2618,7 @@ void VkNvRenderer::clear_zs(const NvSurface& s, const IRect& rect, bool depth, f
     cr.rect = {{cx0, cy0}, {static_cast<std::uint32_t>(cx1 - cx0), static_cast<std::uint32_t>(cy1 - cy0)}};
     cr.layerCount = 1;
     vk_.CmdClearAttachments(cmd_, 1, &ca, 1, &cr);
+    if (GpuSegMeta* g = gpu_seg()) ++g->att_clears;
 }
 
 bool VkNvRenderer::snapshot(const NvSurface& s, GpuFrame* out, VkImage avoid) {
@@ -2600,6 +2654,7 @@ bool VkNvRenderer::snapshot(const NvSurface& s, GpuFrame* out, VkImage avoid) {
         return false;
     if (!begin_cmd()) return false;
     end_pass();
+    gpu_mark(GpuSeg::Copy, &src);
     barrier(src, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
     barrier(dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
     VkImageCopy cp{};
@@ -2659,6 +2714,7 @@ bool VkNvRenderer::copy_to_buffer(Img& im, gfx::Image* out) {
     }
     if (!begin_cmd()) return false;
     end_pass();
+    gpu_mark(GpuSeg::Readback, &im);
     barrier(im, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
     VkBufferImageCopy cp{};
     cp.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};

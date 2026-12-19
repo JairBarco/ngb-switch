@@ -246,10 +246,20 @@ struct HostFrames::Impl final : PgraphTap::Consumer {
                      (unsigned long long)k.draws_ff_gpu, w.pipeline_ms, (unsigned long long)ps.spec_draws,
                      (unsigned long long)ps.uber_draws, (unsigned long long)ps.spec_built, ps.spec_compile_ms);
     }
+    // Per-pass GPU time window (NGB_PGRAPH_GPU_PASSES=1, NGB_PGRAPH_GPU_PASSES_FLIPS=from-to; whole run otherwise): the
+    // stats restart at flip `from` and the report is kept at flip `to` (local measurement, gpu_pass_prof.hpp).
+    std::uint64_t pass_from = 0, pass_to = 0;
+    std::string pass_report;
+    void gpu_pass_window() {
+        if (!vk.gpu_pass_profiling()) return;
+        if (flips == pass_from && pass_from) vk.reset_gpu_pass_stats();
+        if (flips == pass_to && pass_to) pass_report = vk.gpu_pass_stats().report(pass_to - pass_from);
+    }
     void present(const gfx::NvSurface& s) {
         const auto t0 = std::chrono::steady_clock::now();
         ++flips;
         log_frame();
+        gpu_pass_window();
         gfx::Image img;
         bool ok;
         if (ref && ref_img_flip == flips) {   // reference diff frame: read the GPU image back and compare
@@ -345,6 +355,13 @@ std::unique_ptr<HostFrames> HostFrames::start(const Options& o, std::string* err
                 const std::size_t n = impl->vk.add_prewarm_recipes(impl->cache_fs, from);
                 std::fprintf(stderr, "[pgraph] --prewarm-from: %llu recipes added to the prewarm list\n", (unsigned long long)n);
             }
+        }
+    }
+    if (const char* w = std::getenv("NGB_PGRAPH_GPU_PASSES_FLIPS")) {
+        unsigned long long a = 0, b = 0;
+        if (std::sscanf(w, "%llu-%llu", &a, &b) == 2 && b > a) {
+            impl->pass_from = a;
+            impl->pass_to = b;
         }
     }
     if (const char* f = std::getenv("NGB_PGRAPH_FRAME_LOG")) {
@@ -594,6 +611,17 @@ std::string HostFrames::summary() const {
                       (unsigned long long)ps.draw_waits, ps.draw_wait_ms, ps.draw_wait_max_ms,
                       (unsigned long long)ps.sync_compiles);
         out += t;
+    }
+    if (impl_->vk.gpu_pass_profiling()) {   // NGB_PGRAPH_GPU_PASSES=1: per-pass GPU time (the window, else the whole run)
+        const std::string r = !impl_->pass_report.empty() ? impl_->pass_report
+                                                          : impl_->vk.gpu_pass_stats().report(impl_->flips);
+        std::size_t at = 0;
+        while (at < r.size()) {
+            const std::size_t nl = r.find('\n', at);
+            out += "\npgraph: " + r.substr(at, nl == std::string::npos ? std::string::npos : nl - at);
+            if (nl == std::string::npos) break;
+            at = nl + 1;
+        }
     }
     out += "\npgraph: features=";
     {

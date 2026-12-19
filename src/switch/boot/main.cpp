@@ -1278,6 +1278,13 @@ int main(int argc, char** argv) {
             const boot::GameFrames::RenderPhases now = frames.render_phases();
             diag_note(boot::GameFrames::format_render_phases(now, phases_prev));
             if (now.valid) phases_prev = now;
+            const std::string gp = frames.gpu_passes_report();   // NGB_PGRAPH_GPU_PASSES=1 only
+            for (std::size_t at = 0; at < gp.size();) {
+                const std::size_t nl = gp.find('\n', at);
+                diag_note("GPU_PASSES " + gp.substr(at, nl == std::string::npos ? std::string::npos : nl - at));
+                if (nl == std::string::npos) break;
+                at = nl + 1;
+            }
         }
         diag_note(game_ticks.format() + " (ticks/s; speed = ticks/s / 60)");
         {
