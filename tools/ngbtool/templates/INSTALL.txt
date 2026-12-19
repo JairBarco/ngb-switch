@@ -158,6 +158,9 @@ Step 5. Where things are on the card
                                        NGB_PGRAPH_GPU_VP=0 troubleshooting: the game's vertex programs run on the
                                                            processor again, as in rc5 (slower); used to check a
                                                            model or shadow that looks wrong
+                                       NGB_PGRAPH_CONTEXTS=2 troubleshooting: the renderer keeps two frames of
+                                                           work in flight instead of three, as in rc5 (a little less
+                                                           memory, a little more waiting)
                                      The boot log says which keys were applied (never the values).
 
   Async pusher (rc6 default): the game's drawing commands are now read on a second core, so the game's own core

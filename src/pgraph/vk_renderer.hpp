@@ -419,7 +419,8 @@ private:
     bool begin_cmd();
     void end_pass();
     void barrier(Img& im, VkImageLayout to);
-    // Submit contexts (double-buffered): flush() submits the recording context and switches to the other one, waiting
+    // Submit contexts (three by default, two with NGB_PGRAPH_CONTEXTS=2): flush() submits the recording context and
+    // switches to the oldest other one, waiting
     // only for that one's previous submit; wait_idle() also waits for the one just submitted.
     bool flush();
     bool wait_idle();
