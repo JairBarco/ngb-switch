@@ -6,18 +6,19 @@ NRO sha256 @NRO_SHA@
 NRO size   @NRO_BYTES@ bytes
 Package    @CREATED@, game files: @GAME_MODE@
 @PROFILE_NOTE@
-What's new in rc6 (since rc5)
+What's new in rc7 (since rc6)
 ------------------------------
-  - Async push-buffer parse is now the default: the game thread is freer and the real shadows are back (the game's
-    vertex programs now run on the GPU). If anything looks wrong (flicker, odd shadows, freezes), put the line
-    NGB_PUSHER=sync in /switch/ngb-switch/ngb-env.txt and send the diag.
-  - Vertex programs on the GPU. To go back to the processor, put NGB_PGRAPH_GPU_VP=0 in ngb-env.txt.
-  - zpack v2 game files: an 11 % smaller install. To switch back, rebuild with `--zpack-version 1` (the .nro reads both).
-  - Renderer and kernel speed-ups.
-  - An optional 60-fps smoothness test: NGB_PACE_PHASE_LOCK=1 in ngb-env.txt (off by default).
-  - The profiler is still on in this test build.
+  - Audio fixed: no more echo or "two tracks at once". When the game runs slow the music may pause briefly. To compare,
+    put NGB_APU_PACE=wall or NGB_APU_PACE=guest in /switch/ngb-switch/ngb-env.txt (one at a time).
+  - Fewer white flashes and missing objects while loading (shader compile handling), and real shadows (shadow-map
+    format support).
+  - The first launch shows "First-time setup complete - restarting...".
+  - Overclock reworked: CPU and GPU profiles Mild / Boosted / High. Still OFF by default; opt in from the menu.
+  - Smoother async hand-off between the two cores.
+  - The profiler is on in this test build.
+  - (more items)
 
-rc6 should show real shadows (shaped like the character, not round blobs); report it if they look wrong.
+rc7 should show real shadows (shaped like the character, not round blobs); report it if they look wrong.
 
 Write this sha256 on every report so we know which build you ran. Copy switch-sd/ (or unzip the zip) to the SD root as
 INSTALL.txt says (rsync -rtv, not a Finder drag). Run in application mode (hold R while opening a game, then start
@@ -76,9 +77,12 @@ ngb-switch from the homebrew menu), at stock clocks, with the console charged or
                    any hang or stutter. In each logs/diag-NNN.txt copy the last PUSHER line (mode=async or sync,
                    fallbacks=, fallback_reason=) and the last RENDER_PHASES line (busy_ms, transform_ms, gpu_ms). PASS: run A
                    has fallbacks=0 and is not worse than run B.
-[ ] 12. Overclock Mild/Boosted (OC_* lines)  only if test 8 is in this build: set Overclock to Mild, play 2 minutes, then Boosted, 2 minutes, then Off.
-                   The newest diag-NNN.txt and boot.log have OC_* lines (OC_INIT, OC_SET, OC_CLOCKS); send them. Note heat,
-                   battery drain and any crash. After quitting, clocks must be back to stock.
+[ ] 12. Overclock Mild/Boosted/High (OC_* lines)  only if the menu has Overclock (it is OFF by default): same save, same place, 5 minutes
+                   each at Off, Mild, Boosted and High (set it in Minus+R, then keep the setting for the whole run). Compare
+                   smoothness (fps feel, judder, hitches), heat (how warm the console gets) and battery drain (percent lost in
+                   the 5 minutes). Note any crash, freeze or screen glitch; if the console reverts the clocks by itself, say when.
+                   Send the OC_SET, OC_CLOCKS and OC_REVERT lines from the newest diag-NNN.txt and boot.log. After quitting,
+                   clocks must be back to stock.
 [ ] 13. Widescreen after a restart: in Minus+R turn Widescreen on (or off), quit the game fully, start it again. The picture
                    must fill the screen in 16:9 (on), or show 4:3 (off), nothing stretched. A change only applies after a restart.
 [ ] 14. Info page fps/speed: open Minus+R, go to the Info page. It shows the real game fps and the speed %. In the first
@@ -89,8 +93,12 @@ ngb-switch from the homebrew menu), at stock clocks, with the console charged or
                    the file already has NGB_PUSHER=sync, add this as a second line); delete the line afterwards. Say which
                    run looks smoother (less judder when panning the camera) and whether either feels laggier. In each
                    boot-ui.log copy the last PACING_STATS line (with the lock on it ends phase_lock=1 locked=1 slack_ms=...).
+[ ] 16. Audio in a busy scene: in a fight with several enemies (or any loud scene) listen to the music for 2 minutes. Say if you hear
+                   echo, two tracks at once, crackle, pauses or drift; when the game runs slow the music may pause briefly (that is
+                   expected). Send the AUDIO line and the "streams:" lines from the newest diag-NNN.txt (and boot-ui.log).
+                   Optional A/B: NGB_APU_PACE=wall or =guest, see "A/B recipes".
 
-v0.9.0-rc6 note (+ is Start and never quits, hold + and - for 3 s to leave): this build writes /switch/ngb-switch/logs/diag-NNN.txt (frame-time histograms, memory peaks, crash
+v0.9.0-rc7 note (+ is Start and never quits, hold + and - for 3 s to leave): this build writes /switch/ngb-switch/logs/diag-NNN.txt (frame-time histograms, memory peaks, crash
 reason, and the PROF/HOT/WORST, PUSHER, PACING, RENDER_PHASES, TEXTURES, AUDIO and GAME_SPEED lines). Please run each numbered test in one session without restarting where you can, so the file covers the whole
 test; note the time (or the "t=" of the block) when something went wrong.
 
@@ -155,14 +163,14 @@ lines mean:
   HITCH       one line per frame of 50 ms or more (the first 30): sync_compiles, worker_builds, skipped_draws (draws dropped
               while their pipeline was still compiling, which includes loading screens), tex_uploads, reanchors.
   HITCHES     the totals of those frames in each block.
-  PIPELINES   compiles and skipped_draws so far.   PUSHER / RENDER_PHASES / TEXTURES / PACING_STATS / FRAMES: see test 11-15.
+  PIPELINES   compiles and skipped_draws so far.   PUSHER / RENDER_PHASES / TEXTURES / PACING_STATS / FRAMES: see test 11-16.
 
 Report template (copy it into your message)
 -------------------------------------------
   Build / NRO sha256:   @BUILD_ID@ / @NRO_SHA@
   Mode and preset:      docked or handheld; Performance / Balanced / Quality / Enhanced; 30 lock yes/no
   Launch:               application mode (held R)? yes/no
-  Tests 1, 1b, 2-15:    PASS / FAIL / SKIP with a note each
+  Tests 1, 1b, 2-16:    PASS / FAIL / SKIP with a note each
   Crash or freeze:      what you saw, in which scene, how many minutes in (the CRASH line in diag-NNN.txt says it too)
   Files attached:       logs/diag-NNN.txt (newest, and the one before after a crash), boot-ui.log, boot-stage.txt, boot.log, ngb-env.txt (if you made one), photo of the screen
 
