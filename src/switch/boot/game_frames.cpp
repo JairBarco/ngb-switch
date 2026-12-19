@@ -274,7 +274,7 @@ bool GameFrames::start_vulkan(const pgraph::VkShared* dev, const Options& o, std
                 im->census.swap(c);
             }
             if (raw->gpu_pass_profiling() && ++im->gpu_passes_flips >= 600) {   // one window, then start the next
-                std::string r = raw->gpu_pass_stats().report(im->gpu_passes_flips);
+                std::string r = raw->gpu_pass_stats().report(im->gpu_passes_flips, 8);   // top 8: about 2 KiB per block
                 raw->reset_gpu_pass_stats();
                 im->gpu_passes_flips = 0;
                 std::lock_guard<std::mutex> g(im->census_mu);
