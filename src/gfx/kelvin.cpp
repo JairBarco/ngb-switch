@@ -789,12 +789,11 @@ CombinerConfig Kelvin::build_combiner(bool* ok_out) {
 
 namespace {
 // Sparse hash of a render target's guest bytes: 32 bytes of every KiB. A CPU upload into that memory (a new texture,
-// a video frame) changes far more than that, so it shows (heuristic, (U)); the cost stays near 1 us per 640x480 surface.
-std::uint64_t sparse_hash(const std::uint8_t* p, std::size_t len) {
-    std::uint64_t h = len;
-    for (std::size_t o = 0; o < len; o += 1024) h = hash64_fast(p + o, std::min<std::size_t>(32, len - o), h);
-    return h;
-}
+// a video frame) changes far more than that, so it shows (heuristic, (U)). The value is only ever compared with
+// another sparse_hash of the same range in this process. rc8: independent lanes (hash64_sparse) instead of one
+// hash64_fast per KiB chained through its seed: 1,200 dependent finalisers per 640x480 surface were the cost
+// (M1: 10 -> 0.8 us cached, 12 -> 6 us cold), the samples and so the decisions are the same.
+std::uint64_t sparse_hash(const std::uint8_t* p, std::size_t len) { return hash64_sparse(p, len); }
 // Colour layout of a surface (SET_SURFACE_FORMAT bits 0-3) and of a texture format that reads it: render to texture
 // only serves a texture whose texels have the surface's layout (same size is not enough: R5G6B5 is not X1R5G5B5,
 // G8B8 is not 16-bit colour). 0 = no colour layout we model.
