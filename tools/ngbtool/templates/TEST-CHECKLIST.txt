@@ -101,9 +101,10 @@ ngb-switch from the homebrew menu), at stock clocks, with the console charged or
                    echo, two tracks at once, crackle, pauses or drift; when the game runs slow the music may pause briefly (that is
                    expected). Send the AUDIO line and the "streams:" lines from the newest diag-NNN.txt (and boot-ui.log).
                    Optional A/B: NGB_APU_PACE=wall or =guest, see "A/B recipes".
-[ ] 17. Shadows A/B (NGB_PGRAPH_SHADOWS=lit): same save, same place, 5 minutes with no ngb-env.txt (shadows off), then 5 minutes
-                   with the single line  NGB_PGRAPH_SHADOWS=lit  in /switch/ngb-switch/ngb-env.txt (delete it afterwards). Do the
-                   shadows look right (shaped like the character) or wrong (blobs, flicker, wrong place)? Say which run is smoother.
+[ ] 17. Shadows A/B (NGB_PGRAPH_SHADOWS=legacy): same save, same place, 5 minutes with no ngb-env.txt (rc7 default:
+                   shadow-map draws are drawn lit, i.e. no shadows), then 5 minutes with the single line  NGB_PGRAPH_SHADOWS=legacy
+                   in /switch/ngb-switch/ngb-env.txt (rc6 behaviour; delete the file afterwards). Do the shadows in the legacy run
+                   look right (shaped like the character) or wrong (black areas, flicker, wrong place)? Say which run is smoother.
                    Send the UNSUPPORTED line from each diag-NNN.txt (with the key it shows shadow_lit*N).
 [ ] 18. Game-speed backoff A/B (NGB_GAME_SPEED_BACKOFF=0): same save, same busy place (a fight with effects), 5 minutes with no
                    ngb-env.txt (rc7 default), then 5 minutes with the single line  NGB_GAME_SPEED_BACKOFF=0  (rc6 behaviour;
