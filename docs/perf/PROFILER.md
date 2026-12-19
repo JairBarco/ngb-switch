@@ -19,8 +19,9 @@ Off by default in the code; `ngb package --package-dir` ships `profile = true` i
    The zone belongs to the guest thread: the scheduler saves it at every fiber switch and restores it when the thread
    resumes; a thread switched to starts in lifted code, the dispatcher's own context counts as sched (before rc6 a
    kernel wait left its zone on the next thread, so `PROF` showed no lifted samples at all).
-   Render phase byte: parse (`PgraphTap::run`), vertex and record (`Kelvin::draw_end`), texture, submit and wait
-   (`VkNvRenderer`). A phase is one relaxed store per kernel call, batch or draw.
+   Render phase byte: parse (`PgraphTap::run`), vertex, state and record (`Kelvin::draw_end`: index and attribute
+   setup, then `draw_state` with its combiner and texture-stage lookups, then the renderer call; before rc8 the state
+   step counted as vertex), texture, submit and wait (`VkNvRenderer`). A phase is one relaxed store per kernel call, batch or draw.
 2. **Program counter**: the sampling thread (core of the presenter, priority 0x2A, above audio; it runs about 10 us per tick)
    pauses the guest thread with `svcSetThreadActivity`, reads its context with `svcGetThreadContext3`, resumes it, and
    stores `pc - module base` (the offset in the NRO's ELF; the crash lines use the same base). The lifted functions are
