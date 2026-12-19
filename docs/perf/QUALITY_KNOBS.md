@@ -93,3 +93,46 @@ Reproduce locally (never in CI): build `tools/host-boot` with a lift, then
 `NGB_PGRAPH_PRESET=balanced [NGB_PGRAPH_DOCKED=1] [NGB_PGRAPH_LOD=1] NGB_PGRAPH_FRAME_LOG=<file> ngb-host-boot --xbe ... --frames 100000 --frames-from-ms 255000 --time-limit-ms 300000 --input-script ...`;
 the frame log has one row per flip (cumulative render-thread busy time, GPU ms, draws). `NGB_PGRAPH_SCALE`, `NGB_PGRAPH_ANISO`,
 `NGB_PGRAPH_MSAA` and `NGB_PGRAPH_LOD` override single fields of the preset.
+
+## 4. Console GPU time per preset, and dynamic resolution (opt-in)
+
+**What the rc6 console log says.** Balanced handheld (scale 1.5, AF 2x, no MSAA) spends 21.3 GPU ms per flip (the
+`RENDER_PHASES gpu_ms` timestamp sum) against a 16.7 ms frame at 60: the console is GPU-bound there, before any preset
+goes higher. Projected from the host ratios of section 3 (the only per-preset measurements; ratios, not milliseconds):
+
+| Handheld preset | Host ratio vs Balanced | Projected console GPU ms | Frame budget | Fits |
+|---|---|---|---|---|
+| Performance (1.0, 1x, off, 30 2-tick) | 0.76 | about 16 | 33.3 | yes, about half |
+| Balanced (1.5, 2x, off, 60) | 1.00 | 21.3 (measured) | 16.7 | no, 1.3x over |
+| Quality (2.25, 8x, 2x MSAA, 60) | 1.84 | about 39 | 16.7 | no, 2.3x over |
+| Enhanced (2.5, 16x, 2x MSAA, 60) | 2.32 | about 49 | 16.7 | no, 3x over |
+
+Quality being the most unstable preset on the console matches this: it asks for more than twice the GPU the frame has. The
+host split between a fixed part and the part that grows with the pixel count (Performance is 0.76 of Balanced for 0.44 of
+the pixels) says a large share of the GPU time does not scale with resolution (the vertex-program uber shader, about 190 of
+the 390 draws per flip); the Tegra share is unknown until the console runs the steps below.
+
+**Dynamic resolution** (`src/gfx/dyn_res.hpp`, `tests/gfx/test_dyn_res.cpp`; console only, opt-in with `NGB_DYN_RES=1` in
+`ngb-env.txt`, because it changes the image). The preset's scale is the ceiling. Every 0.5 s the boot loop feeds the mean
+GPU ms per flip of that window; the controller picks one of a few discrete scales at or below the ceiling (the ceiling, then
+2.25 / 2.0 / 1.75 / 1.5 / 1.25 / 1.0, never below the title's 480 lines):
+- down one step when the GPU is above 95 % of the frame budget (1000 / fps cap) for two windows in a row; two steps when it is
+  above 150 % (Quality reaches a fitting step in a few seconds, not a dozen);
+- up one step only when the predicted cost at the next scale (GPU time times the pixel ratio) stays under 75 % of the budget for
+  eight windows (4 s);
+- at most one change per 2 s: a change re-creates the render targets at their next use (contents lost until the title's next
+  clear), so changes are rare by design;
+- a step up undone within 10 s locks step-ups out for 10 s, doubling up to 120 s each time it happens again (no
+  ping-pong at the edge);
+- a settings apply or a dock change resets it to the new ceiling. Anisotropy, MSAA and texture detail stay the preset's (an
+  MSAA change recompiles every pipeline, so it is never a dynamic knob).
+
+Each change writes `DYN_RES scale=… ceiling=… gpu_ms=… budget_ms=… changes=… lockout_ms=…` to the diag file and the boot log.
+The tests drive it with a GPU model fitted to the console's 21.3 ms at 1.5 (fixed part assumed): Balanced settles below 1.5
+within seconds and makes no further change over five noisy minutes; Quality (MSAA factor 1.3) settles in at most five changes
+and holds for ten minutes; a load that fails every step up makes fewer than 30 changes in 20 minutes instead of about 400.
+
+**Default preset proposal (not applied; the supervisor decides).** Handheld: Balanced with `NGB_DYN_RES=1` as the first
+console A/B (ceiling 1.5, expected to settle at 1.25 or 1.0); if the log shows `gpu_ms` still above 16.7 at 1.0, the
+handheld default should be Performance (30 fps at full game speed with the 2-tick mode, about half its GPU budget), which is
+the only handheld preset that fits today without dynamic resolution. Docked: unchanged until a docked console log exists.
