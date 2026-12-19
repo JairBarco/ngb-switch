@@ -214,6 +214,13 @@ int ngb_boot_apu_progress(unsigned long long* vp_frames, int* paced, unsigned lo
     return ngb::boot::live_counters().running ? 1 : 0;
 }
 
+int ngb_boot_apu_voices(unsigned long long* out) {
+    uint64_t v[5];
+    ngb::boot::apu_voice_counters(v);
+    for (int i = 0; i < 5; ++i) out[i] = v[i];
+    return ngb::boot::live_counters().running ? 1 : 0;
+}
+
 long long ngb_boot_guest_ms(void) { return static_cast<long long>(ngb::boot::guest_ms()); }
 
 int ngb_boot_guest_position(unsigned* thread, char* last_call, size_t size) {

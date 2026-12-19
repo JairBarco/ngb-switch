@@ -73,6 +73,16 @@ def main():
         check("alpha" in r.stdout and "gamma" in r.stdout, "names resolved (ld map with bias)")
         r = run(["--symbols", os.path.join(d, "missing"), log])
         check(r.returncode == 2, "missing map exits 2")
+        av = os.path.join(d, "diag-002.txt")
+        open(av, "w").write("BUILD x\nAUDIO vp_pace=wall secs=10.0 underruns=0 underruns_per_s=0.00 latency_ms=90.0 fill_ms=50.0 "
+                            "fill_avg_ms=60.0 fill_min_ms=20.0 fill_max_ms=100.0 target_ms=60.0 drift_ppm=1 concealed_ms=0.0 "
+                            "dropped_ms=0.0 starts=1 out_frames=480000 nonsilent=400000 vp_frames=15000 vp_skipped=0 "
+                            "sink_dropped=0 clipped=77 clipped_blocks=9\n"
+                            "APU_VOICES list2d=1000 list3d=200 listmp=3 effect_only=40 voices_on=55 voices_ended=50 "
+                            "max_voices=31 unsupported=1 adpcm_rewrites=6\n")
+        r = run([av])
+        check("clipped 77 samples in 9 blocks" in r.stdout, "clip counter in the audio line")
+        check("voices: 2d 1000, 3d 200, multipass 3 | effect-only 40 | on 55 ended 50 | max 31" in r.stdout, "APU_VOICES line")
         plain = os.path.join(d, "plain.txt")
         open(plain, "w").write("BUILD x\n")
         r = run([plain])

@@ -153,6 +153,7 @@ struct GameAudio {
         }
         dev::ApuAudio::Options o;
         o.timeline_seconds = 0;
+        o.apply(dev::ApuAbFlags::from_env());   // NGB_APU_SCALAR / NGB_APU_BINS (ngb-env.txt), default off
         o.on_thread_start = [] {
             const int core = platform::audio_core(g_cores);
             if (core >= 0) svcSetThreadCoreMask(CUR_THREAD_HANDLE, core, 1u << core);
@@ -190,7 +191,24 @@ struct GameAudio {
         c.vp_frames = vp;
         c.paced = paced != 0;
         c.vp_skipped = skipped;
+        c.clipped = st.clipped_samples;
+        c.clipped_blocks = st.clipped_blocks;
         return platform::format_audio_counters(c);
+    }
+    // The APU_VOICES diagnostics line.
+    std::string voices_line() const {
+        if (!engine) return platform::format_apu_voices(platform::ApuVoiceCounters{});
+        const auto st = engine->stats();
+        unsigned long long v[5] = {};
+        ngb_boot_apu_voices(v);
+        platform::ApuVoiceCounters c;
+        c.valid = true;
+        c.list2d = v[0]; c.list3d = v[1]; c.listmp = v[2]; c.voices_on = v[3]; c.voices_ended = v[4];
+        c.effect_only = st.effect_only;
+        c.max_voices = st.max_voices;
+        c.unsupported = st.unsupported;
+        c.adpcm_rewrites = st.adpcm_rewrites;
+        return platform::format_apu_voices(c);
     }
     void stop() {
         if (!engine) return;
@@ -1217,6 +1235,7 @@ int main(int argc, char** argv) {
             diag_note(hb);
         }
         diag_note(audio.diag_line());
+        diag_note(audio.voices_line());
         const std::string f = frame_stats.format();
         diag_note(f.empty() ? std::string("FRAMES none yet") : f.substr(0, f.size() - 1));
         diag_note(guest_rate.format());

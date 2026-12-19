@@ -232,7 +232,7 @@ void Apu::vp_voice(uint32_t v) {
     const int16_t pitch = static_cast<int16_t>(voice_rd(v, kVoPitchLink) >> 16);
     const double step = kSamplesPerFrame * std::exp2(pitch / 4096.0) * 65536.0;
     const uint32_t frac0 = s.frac;
-    ApuVoiceTap* const tap = apu_voice_tap();
+    ApuVoiceTap* const tap = (list_mute_ >> cur_list_ & 1u) ? nullptr : apu_voice_tap();
     const uint64_t acc = uint64_t(s.frac) + uint64_t(step < 0 ? 0 : step);
     s.frac = static_cast<uint32_t>(acc & 0xFFFF);
     const uint32_t n = static_cast<uint32_t>(acc >> 16);
@@ -357,7 +357,9 @@ bool Apu::vp_frame_lists() {
     // Each voice is processed at most once per frame: a cyclic or cross-linked list in guest RAM (a VOICE_ON of a
     // voice that is already the list head links it to itself) stops at the first voice already seen.
     uint8_t seen[kMaxVoices / 8] = {};
-    for (const uint32_t top : kTops) {
+    for (unsigned li = 0; li < 3; ++li) {
+        const uint32_t top = kTops[li];
+        cur_list_ = li;
         uint32_t v = reg(top) & 0xFFFF;
         while (v != kNoVoice && v < kMaxVoices && !(seen[v >> 3] & (1u << (v & 7)))) {
             seen[v >> 3] |= static_cast<uint8_t>(1u << (v & 7));
@@ -375,6 +377,7 @@ bool Apu::vp_frame_lists() {
                     return false;
                 }
             } else {
+                ++list_voices_[li];
                 vp_voice(v);
             }
             v = next;
