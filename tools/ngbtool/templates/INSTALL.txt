@@ -23,6 +23,10 @@ Step 1. Check the package (on your computer, before copying)
   tools/ngb package --verify --package-dir "<this folder>"
 It must print "package OK". Anything else: do not copy it, fix it first (rebuild with `tools/ngb package`).
 
+Game files are stored as zpack v2 containers (lossless; about 11 % smaller than v1: some files name blocks of other
+files, so always copy the whole game/ folder). To build the older layout instead, add the option --zpack-version 1
+to `tools/ngb package` or `tools/ngb install` (there is no switch on the console: the .nro reads both versions).
+
 Step 2. Copy to the SD card
 ---------------------------
   a. Put the SD card in your computer. exFAT is recommended: FAT32 cannot hold files over 4 GiB.
