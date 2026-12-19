@@ -6,23 +6,21 @@ NRO sha256 @NRO_SHA@
 NRO size   @NRO_BYTES@ bytes
 Package    @CREATED@, game files: @GAME_MODE@
 @PROFILE_NOTE@
-What's new in rc7 (since rc6)
+What's new in rc8 (since rc7)
 ------------------------------
-  - Audio fixed: no more echo or "two tracks at once". When the game runs slow the music may pause briefly. To compare,
-    put NGB_APU_PACE=wall or NGB_APU_PACE=guest in /switch/ngb-switch/ngb-env.txt (one at a time).
-  - Fewer white flashes and missing objects while loading (shader compile handling); loading screens wait briefly
-    for shaders. Shadow-map format support added.
-  - Shadows are OFF by default in rc7 until their accuracy is proven.
-  - Dynamic resolution keeps the frame rate steady (never below native resolution).
-  - The first launch shows "First-time setup complete - restarting...".
-  - Overclock reworked: CPU and GPU profiles Mild / Boosted / High. Still OFF by default; opt in from the menu.
-  - Smoother async hand-off between the two cores.
-  - Steadier frame pacing in heavy scenes: the game-speed control no longer keeps switching between 30 and 60 fps
-    when the graphics are the limit. To compare with rc6 behaviour: NGB_GAME_SPEED_BACKOFF=0 in ngb-env.txt.
-  - The profiler is on in this test build.
-  - (more items)
+  - One-file install (NSP): the game can be installed as a HOME-menu title with the game files inside it. See
+    INSTALL-NSP.txt next to the .nsp if you were given one. When installed that way the game reads its files from the
+    title first (romfs:/game), else from /switch/ngb-switch/game as before. This folder install still works.
+  - Faster drawing in busy scenes (fights): less processor work per model, faster command decoding. Same picture.
+  - Optional sharper sound: NGB_APU_SRC=sinc in ngb-env.txt (off by default; see "A/B recipes" in TEST-CHECKLIST.txt).
+  - Better fight diagnostics in diag-NNN.txt: PROF_CLASS (per scene type: did it hold 30 fps), WORST ... why= (what
+    made the slowest frames slow) and HOTR (where the drawing thread spends its time). Please send one fight log
+    (TEST-CHECKLIST.txt test 19).
+  - TODO(rc8): render split line (NGB_RENDER_SPLIT=1, off by default; PR #243) - keep only if #243 is in this build.
+  - Fewer GPU stalls between drawing steps, and faster full-screen clears. Same picture.
+  - Shadows are still OFF by default (since rc7).
 
-Shadows are off by default in rc7; see test 17 for the shadows comparison.
+Shadows are off by default; see test 17 for the shadows comparison.
 
 Write this sha256 on every report so we know which build you ran. Copy switch-sd/ (or unzip the zip) to the SD root as
 INSTALL.txt says (rsync -rtv, not a Finder drag). Run in application mode (hold R while opening a game, then start
@@ -110,9 +108,23 @@ ngb-switch from the homebrew menu), at stock clocks, with the console charged or
                    ngb-env.txt (rc7 default), then 5 minutes with the single line  NGB_GAME_SPEED_BACKOFF=0  (rc6 behaviour;
                    delete it afterwards). Which run has fewer moments where the motion speeds up and slows down (switching
                    between 30 and 60)? Send the GAME_SPEED and GAME_SPEED_BACKOFF lines and FRAMES from each diag-NNN.txt.
+[ ] 19. Fight log (the most useful test for rc8): no ngb-env.txt, Balanced, handheld. First mission, find a fight with several
+                   enemies and fight for 2-3 minutes, then quit with the menu's Exit (or hold + and - for 3 s). Note the clock
+                   time when the fight started and whether it felt smooth, uneven or slow. Send the newest logs/diag-NNN.txt
+                   and boot-ui.log. That file has the PROF_CLASS lines (cls=gameplay: over30_pct = share of game frames
+                   that missed 30 fps), WORST ... why= (the cause of each slow frame) and HOTR (drawing thread hot spots).
+                   If you can, do the same fight docked and send that file too.
+[ ] 20. Sound A/B (NGB_APU_SRC=sinc): same save, same place with music and effects, 3 minutes with no ngb-env.txt, then 3
+                   minutes with the single line  NGB_APU_SRC=sinc  (delete it afterwards). Which run sounds clearer (highs,
+                   voices)? Any new crackle or pauses? Send the AUDIO line from each diag-NNN.txt and AUDIO_STATS from
+                   each boot-ui.log.
+[ ] 21. Render split A/B (NGB_RENDER_SPLIT=1)  TODO(rc8): keep only if PR #243 is in this build. Same fight as test 19,
+                   3 minutes with no ngb-env.txt, then 3 minutes with the single line  NGB_RENDER_SPLIT=1  (delete it
+                   afterwards). Which run is smoother? Any flicker, missing objects or freeze? Send PROF_CLASS, WORST and
+                   RENDER_PHASES from each diag-NNN.txt.
 
-v0.9.0-rc7 note (+ is Start and never quits, hold + and - for 3 s to leave): this build writes /switch/ngb-switch/logs/diag-NNN.txt (frame-time histograms, memory peaks, crash
-reason, and the PROF/HOT/WORST, PUSHER, PACING, RENDER_PHASES, TEXTURES, AUDIO and GAME_SPEED lines). Please run each numbered test in one session without restarting where you can, so the file covers the whole
+v0.9.0-rc8 note (+ is Start and never quits, hold + and - for 3 s to leave): this build writes /switch/ngb-switch/logs/diag-NNN.txt (frame-time histograms, memory peaks, crash
+reason, and the PROF/HOT/WORST/PROF_CLASS/HOTR, PUSHER, PACING, RENDER_PHASES, TEXTURES, AUDIO and GAME_SPEED lines). Please run each numbered test in one session without restarting where you can, so the file covers the whole
 test; note the time (or the "t=" of the block) when something went wrong.
 
 How to make and delete ngb-env.txt (only when a step above asks for it)
@@ -172,6 +184,10 @@ the right-hand column ("t=" of the block shows when). A key that is not recognis
   NGB_GAME_SPEED_BACKOFF=0  rc6 game-speed control: when the frame rate dips   GAME_SPEED (mean_fps), GAME_SPEED_BACKOFF
                             it retries 60 fps every ~1.5 s instead of backing  (on=0, backoffs=), FRAMES, PACING_STATS.
                             off (rc7 default). 30/60 switching, judder?
+  NGB_RENDER_SPLIT=1        TODO(rc8): only if PR #243 is in this build.       PROF_CLASS (over30_pct), WORST (why=),
+                            Drawing commands are read and turned into GPU      RENDER_PHASES, HOTR, FRAMES.
+                            work on two threads instead of one. Smoother
+                            fights? Flicker, missing objects, freezes?
 
 For each run say: PASS or FAIL against what the key tests, which run sounded or looked better, and any hang. What the diag
 lines mean:
@@ -183,6 +199,11 @@ lines mean:
   HITCH       one line per frame of 50 ms or more (the first 30): sync_compiles, worker_builds, skipped_draws (draws dropped
               while their pipeline was still compiling, which includes loading screens), tex_uploads, reanchors.
   HITCHES     the totals of those frames in each block.
+  PROF_CLASS  one line per scene type at the end of the run (menu, movie, loading, gameplay): game-frame times
+              p50/p95/p99 and over30_pct, the share of game frames slower than 33.3 ms (missed 30 fps).
+  WORST       the 8 slowest frames, each with its time split (guest_cpu, pusher, render, gpu_wait, vblank) and why=,
+              the part that made it slow.
+  HOTR        where the drawing thread spends its busy time (code offsets only, no names).
   PIPELINES   compiles and skipped_draws so far.   PUSHER / RENDER_PHASES / TEXTURES / PACING_STATS / FRAMES: see test 11-17.
 
 Report template (copy it into your message)
@@ -190,7 +211,7 @@ Report template (copy it into your message)
   Build / NRO sha256:   @BUILD_ID@ / @NRO_SHA@
   Mode and preset:      docked or handheld; Performance / Balanced / Quality / Enhanced; 30 lock yes/no
   Launch:               application mode (held R)? yes/no
-  Tests 1, 1b, 2-17:    PASS / FAIL / SKIP with a note each
+  Tests 1, 1b, 2-21:    PASS / FAIL / SKIP with a note each
   Crash or freeze:      what you saw, in which scene, how many minutes in (the CRASH line in diag-NNN.txt says it too)
   Files attached:       logs/diag-NNN.txt (newest, and the one before after a crash), boot-ui.log, boot-stage.txt, boot.log, ngb-env.txt (if you made one), photo of the screen
 
