@@ -267,12 +267,33 @@ def _bisect_syms(syms, addr):
     return lo - 1
 
 
-def merge_hot(hot, syms):
-    """(label, count) pairs, merged by resolved function name when a symbol map is given, descending."""
+def resolve_bucket(syms, addr, width):
+    """Every function a `width`-byte bucket at addr overlaps, in address order (the one holding addr first). A 64-byte
+    bucket over small stubs names several (the rc6 console's hottest bucket held seven 8-byte svc stubs)."""
+    first = resolve(syms, addr)
+    if not first or width <= 1:
+        return [first] if first else []
+    names = [first]
+    i = _bisect_syms(syms, addr)
+    seen = {syms[i][0]} if i >= 0 else set()   # one name per address (aliases, LTO clones of one body)
+    i += 1
+    while 0 <= i < len(syms) and syms[i][0] < addr + width:
+        if syms[i][0] not in seen:
+            seen.add(syms[i][0])
+            names.append(syms[i][1])
+        i += 1
+    return names
+
+
+def merge_hot(hot, syms, width=0):
+    """(label, count) pairs, merged by resolved function name when a symbol map is given, descending. width: the key's
+    bucket size (64 for pc64); a bucket that spans several functions is labelled with all of them ("a | b | c")."""
     acc = {}
     for addr, n in hot:
-        name = resolve(syms, addr) if syms else None
-        key = name if name else "0x%x" % addr
+        names = resolve_bucket(syms, addr, width) if syms else []
+        if len(names) > 4:
+            names = names[:4] + ["+%d more" % (len(names) - 4)]
+        key = " | ".join(names) if names else "0x%x" % addr
         acc[key] = acc.get(key, 0) + n
     return sorted(acc.items(), key=lambda kv: (-kv[1], kv[0]))
 
@@ -322,7 +343,7 @@ def render_prof(r, p, syms, top):
                 h["frames"], h.get("frame", "-"), h.get("gframe", "-"), h.get("guest_cpu", "-"), h.get("pusher", "-"), h.get("render", "-"),
                 h.get("gpu_wait", "-"), h.get("vblank", "-")))
         n = 30 if sid == "T" else top
-        merged = merge_hot(sc["hot"], syms)[:n]
+        merged = merge_hot(sc["hot"], syms, 64 if cfg.get("key") == "pc64" else 0)[:n]
         if merged and total:
             p("    top functions:")
             for name, cnt in merged:

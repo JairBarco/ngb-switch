@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // The NV2A device lock (ADR 0033 section 2): a spin lock, acquire on lock and release on unlock; a bounded spin with the
-// CPU's yield hint, then nanosleep of a few microseconds (async-signal-safe, so the MMIO fault handler may take it).
+// CPU's yield hint, then the waiter parks on the ticket word (addr_wait.hpp: the kernel's address wait, async-signal-safe,
+// so the MMIO fault handler may take it) until unlock() wakes it. It used to nanosleep 3 us in a loop instead: on the
+// console that was 5 M sleeps per 14 minutes of play (rc6 PUSHER lock_sleeps), each one a kernel round trip that woke
+// the waiter whether or not the lock was free, and a waiter could oversleep a release by a whole sleep.
 // It is a ticket lock rather than the ADR's plain test-and-set exchange: a guest that polls an MMIO register in a tight
 // loop re-takes a test-and-set lock before the pusher thread ever sees it free (the async tests starved the pusher: a
 // few hundred software-method round trips in 100 M polls, in an optimised build); with tickets the two alternate, so the
@@ -13,13 +16,16 @@
 #include <cstdint>
 #include <ctime>
 
+#include "addr_wait.hpp"
+
 namespace ngb::dev {
 
 // Contention counters (ADR 0041: the console's ticket-lock risk is a preempted holder or queued waiter). Relaxed atomics,
 // written only on the slow path, so the uncontended cost is unchanged. Readable at any time (racy totals).
 struct SpinLockStats {
     uint64_t contended = 0;   // lock() calls that found another ticket being served
-    uint64_t sleeps = 0;      // nanosleeps after the bounded spin (a holder that did not release within 256 spins)
+    uint64_t sleeps = 0;      // parks after the bounded spin (a holder that did not release within 256 spins); each
+                              // park ends at a release or after a 1 ms bound, and the waiter re-checks its ticket
     uint64_t wait_ns = 0;     // total time in the slow path
     uint64_t max_wait_ns = 0; // longest single slow-path wait
 };
@@ -34,7 +40,15 @@ public:
     }
     void unlock() noexcept {
         clear_owner();
-        serving_.store(serving_.load(std::memory_order_relaxed) + 1, std::memory_order_release);
+        // seq_cst store then seq_cst load: pairs with the waiter's waiters_ increment and ticket re-check (either the
+        // waiter sees the new ticket, or this thread sees the waiter and wakes it). Uncontended: one extra load.
+        serving_.store(serving_.load(std::memory_order_relaxed) + 1, std::memory_order_seq_cst);
+        if (waiters_.load(std::memory_order_seq_cst) != 0) addr::wake_all(serving_);
+    }
+    // For the holder: another thread has taken a ticket and waits (it will be served at the next unlock). Racy by
+    // design (relaxed loads); the async pusher reads it between words to end its chunk early (ADR 0033 G3).
+    bool has_waiter() const noexcept {
+        return next_.load(std::memory_order_relaxed) - serving_.load(std::memory_order_relaxed) > 1;
     }
     SpinLockStats stats() const noexcept {
         SpinLockStats s;
@@ -68,14 +82,22 @@ private:
     void lock_slow(uint32_t my) noexcept {
         const uint64_t t0 = now_ns();
         uint64_t slept = 0;
-        for (unsigned spins = 0; serving_.load(std::memory_order_acquire) != my; ++spins) {
-            if (spins < 256) {
-                relax();
-            } else {
-                timespec ts{0, 3000};  // 3 us
-                nanosleep(&ts, nullptr);
+        bool mine = false;
+        for (unsigned spins = 0; spins < 256 && !mine; ++spins) {
+            mine = serving_.load(std::memory_order_acquire) == my;
+            if (!mine) relax();
+        }
+        if (!mine) {
+            // Park on the ticket word. Every waiter wakes on every release and re-checks its own ticket (at most three
+            // threads take this lock: guest, pusher, render); the 1 ms bound covers a platform without an address wait.
+            waiters_.fetch_add(1, std::memory_order_seq_cst);
+            for (;;) {
+                const uint32_t s = serving_.load(std::memory_order_seq_cst);
+                if (s == my) break;
+                addr::wait(serving_, s, 1000000);
                 ++slept;
             }
+            waiters_.fetch_sub(1, std::memory_order_relaxed);
         }
         const uint64_t w = now_ns() - t0;
         contended_.fetch_add(1, std::memory_order_relaxed);
@@ -97,6 +119,7 @@ private:
     void clear_owner() noexcept {}
 #endif
     std::atomic<uint32_t> next_{0}, serving_{0};
+    std::atomic<uint32_t> waiters_{0};  // threads parked (or about to park) in lock_slow
     std::atomic<uint64_t> contended_{0}, sleeps_{0}, wait_ns_{0}, max_wait_ns_{0};
 };
 

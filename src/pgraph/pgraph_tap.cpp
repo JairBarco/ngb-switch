@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "pgraph_tap.hpp"
 
+#include <algorithm>
 #include <chrono>
 
+#include "../devices/addr_wait.hpp"
 #include "../platform/prof_hooks.hpp"
 #include <ctime>
 
@@ -38,6 +40,21 @@ PgraphTap::PgraphTap(Options o) : opt_(o) {
     mem_.n = &nv2a_;
 }
 
+void PgraphTap::park_on_tail(std::uint64_t seen_tail, std::int64_t max_us) {
+    // Dekker pairing with release_tail(): the waiter count is raised before the re-check, the render thread stores the
+    // tail before it reads the count (both seq_cst), so either this thread sees the new tail or the render thread wakes it.
+    tail_waiters_.fetch_add(1, std::memory_order_seq_cst);
+    const std::uint32_t seq = tail_seq_.load(std::memory_order_seq_cst);
+    if (tail_.load(std::memory_order_seq_cst) == seen_tail) dev::addr::wait(tail_seq_, seq, max_us * 1000);
+    tail_waiters_.fetch_sub(1, std::memory_order_relaxed);
+}
+
+void PgraphTap::release_tail(std::uint64_t t) {
+    tail_.store(t, std::memory_order_seq_cst);
+    tail_seq_.fetch_add(1, std::memory_order_seq_cst);
+    if (tail_waiters_.load(std::memory_order_seq_cst) != 0) dev::addr::wake_all(tail_seq_);
+}
+
 bool PgraphTap::wait_room(std::uint64_t h, std::size_t need, const std::atomic<bool>* cancel) {
     if (h - tail_.load(std::memory_order_acquire) + need <= mask_ + 1) return true;
     // Hung render thread (an earlier wait saw no progress and the ring has not drained since): drop at once.
@@ -65,8 +82,10 @@ bool PgraphTap::wait_room(std::uint64_t h, std::size_t need, const std::atomic<b
             full_wait_us_.fetch_add(static_cast<std::uint64_t>(t - t0), std::memory_order_relaxed);
             return false;
         }
+        // Spin briefly, then park until the render thread releases slots (1 ms bound: heartbeats and the cancel flag
+        // are re-read at least that often).
         if (++spins < 32) std::this_thread::yield();
-        else std::this_thread::sleep_for(std::chrono::microseconds(100));
+        else park_on_tail(seen, 1000);
         const std::uint64_t now_tail = tail_.load(std::memory_order_acquire);
         const std::uint64_t now_beat = heartbeat_.load(std::memory_order_relaxed);
         if (now_tail != seen || now_beat != beat) {
@@ -83,19 +102,24 @@ bool PgraphTap::wait_room(std::uint64_t h, std::size_t need, const std::atomic<b
 void PgraphTap::wait_flip(std::uint64_t h, const std::atomic<bool>* cancel) {
     ngb::prof::GuestScope zone(ngb::prof::kWaitFlip);
     flip_waits_.fetch_add(1, std::memory_order_relaxed);
-    // A frame takes milliseconds to render: after a short spin the waiting thread sleeps in 100 us steps instead of
-    // yielding in a loop (the yield loop cost the guest core about as much CPU as the frame took; perf report on
-    // #87). Sleeping takes no lock, so it stays legal in the MMIO handler (ADR 0025).
+    // A frame takes milliseconds to render: after a short spin the waiting thread parks until the render thread
+    // releases the flip (addr_wait.hpp), bounded at 1 ms so the cancel flag and the limit are re-read. It used to sleep
+    // in 100 us steps (a yield loop before that cost the guest core about as much CPU as the frame took; perf report on
+    // #87), which woke it about 100 times per frame and up to 100 us late. Parking takes no lock, so it stays legal in
+    // the MMIO handler (ADR 0025).
     const std::int64_t t0 = now_us(), limit = static_cast<std::int64_t>(opt_.flip_wait_ms) * 1000;
     unsigned spins = 0;
-    while (tail_.load(std::memory_order_acquire) <= h) {
+    for (;;) {
+        const std::uint64_t t = tail_.load(std::memory_order_acquire);
+        if (t > h) break;
         if (cancel && cancel->load(std::memory_order_acquire)) break;
-        if (now_us() - t0 > limit) {
+        const std::int64_t waited = now_us() - t0;
+        if (waited > limit) {
             flip_timeouts_.fetch_add(1, std::memory_order_relaxed);
             break;
         }
         if (++spins < 32) std::this_thread::yield();
-        else std::this_thread::sleep_for(std::chrono::microseconds(100));
+        else park_on_tail(t, std::min<std::int64_t>(1000, limit - waited + 1));
     }
     flip_wait_us_.fetch_add(static_cast<std::uint64_t>(now_us() - t0), std::memory_order_relaxed);
 }
@@ -174,7 +198,7 @@ void PgraphTap::run() {
         }
         // Release the copied slots before decoding, except a flip: it must be fully processed (frame rendered)
         // before the producer, which waits for it, resumes.
-        tail_.store(t + n - (flip ? 1 : 0), std::memory_order_release);
+        release_tail(t + n - (flip ? 1 : 0));
         const std::int64_t t0 = now_us(), c0 = thread_cpu_us();
         {
             ngb::prof::RenderScope phase(ngb::prof::kParse);
@@ -190,7 +214,7 @@ void PgraphTap::run() {
         busy_cpu_us_.fetch_add(static_cast<std::uint64_t>(thread_cpu_us() - c0), std::memory_order_relaxed);
         batches_.fetch_add(1, std::memory_order_relaxed);
         heartbeat_.fetch_add(1, std::memory_order_relaxed);
-        if (flip) tail_.store(t + n, std::memory_order_release);
+        if (flip) release_tail(t + n);
     }
 }
 

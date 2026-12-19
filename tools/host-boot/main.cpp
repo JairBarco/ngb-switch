@@ -911,6 +911,17 @@ int main(int argc, char** argv) {
     g_mem.finish();
     g_audio.finish();
     std::printf("%s\n", ngb::boot::format_report(r).c_str());
+    // Pusher and pacing counters, as the console's PUSHER and pacing diag lines (ADR 0041 A/Bs): device-lock contention,
+    // the real-time anchor's re-anchors and waits, the game-speed ticks.
+    {
+        const ngb::glue::VblankClock vc = ngb::glue::vblank_clock();
+        uint64_t gs_frames = 0, gs_ticks = 0;
+        uint32_t gs_now = 0;
+        ngb::boot::game_speed_counters(&gs_frames, &gs_ticks, &gs_now);
+        std::printf("pusher: %s\npacing: vblanks=%llu reanchors=%llu vblank_waited_ms=%.1f game_speed_frames=%llu game_speed_ticks=%llu\n",
+                    ngb::boot::pusher_live_summary().c_str(), (unsigned long long)vc.count, (unsigned long long)vc.reanchors,
+                    vc.waited_ns / 1e6, (unsigned long long)gs_frames, (unsigned long long)gs_ticks);
+    }
 #ifdef NGB_HOST_PGRAPH
     if (frames_ready && frames) {
         frames->finish();   // _Exit below skips destructors: stop the render thread and save the pipeline cache

@@ -28,11 +28,24 @@ inline const char* render_name(int i) {
     return i >= 0 && i < kRenderPhases ? n[i] : "?";
 }
 
-// RAII: set the slot for a scope, restore the previous value on exit.
+// The guest slot describes the guest thread only. Code shared with other threads (the flip and ring-full waits run on the
+// async pusher thread, ADR 0033) sets it through GuestScope too, so a thread that is not the guest's marks itself once and
+// its scopes do nothing: before this, the pusher's flip wait showed up as the guest's "flip" zone, and its scope exit
+// could restore a stale zone over the guest's own (rc6 console profiles: "flip 60 %" while the guest sat in vblank waits).
+inline thread_local bool t_not_guest = false;
+inline void mark_thread_not_guest() { t_not_guest = true; }
+
+// RAII: set the slot for a scope, restore the previous value on exit (no-op on a thread marked not the guest's).
 struct GuestScope {
     std::uint8_t prev;
-    explicit GuestScope(Guest s) : prev(g_guest.load(std::memory_order_relaxed)) { g_guest.store(s, std::memory_order_relaxed); }
-    ~GuestScope() { g_guest.store(prev, std::memory_order_relaxed); }
+    explicit GuestScope(Guest s) : prev(kGuestStates) {
+        if (t_not_guest) return;
+        prev = g_guest.load(std::memory_order_relaxed);
+        g_guest.store(s, std::memory_order_relaxed);
+    }
+    ~GuestScope() {
+        if (prev != kGuestStates) g_guest.store(prev, std::memory_order_relaxed);
+    }
     GuestScope(const GuestScope&) = delete;
     GuestScope& operator=(const GuestScope&) = delete;
 };

@@ -160,6 +160,17 @@ class DiagSummary(unittest.TestCase):
             r = subprocess.run([sys.executable, "-I", SCRIPT, os.path.join(d, "none.txt")], capture_output=True, text=True)
             self.assertEqual(r.returncode, 2)
 
+    def test_pc64_bucket_names_every_function_it_overlaps(self):
+        # A 64-byte bucket over 8-byte kernel stubs (synthetic names): all of them, one name per address (resolve()'s
+        # pick among aliases), in address order.
+        syms = [(0x1000, "big"), (0x2000, "stub_a"), (0x2000, "stub_a2"), (0x2008, "stub_b"), (0x2010, "stub_c"),
+                (0x2040, "next")]
+        self.assertEqual(ds.resolve_bucket(syms, 0x2000, 64), ["stub_a2", "stub_b", "stub_c"])
+        self.assertEqual(ds.resolve_bucket(syms, 0x1040, 64), ["big"])
+        self.assertEqual(ds.resolve_bucket(syms, 0x2000, 0), ["stub_a2"])
+        merged = ds.merge_hot([(0x2000, 5), (0x1040, 3)], syms, 64)
+        self.assertEqual(merged, [("stub_a2 | stub_b | stub_c", 5), ("big", 3)])
+
 
 if __name__ == "__main__":
     unittest.main()
