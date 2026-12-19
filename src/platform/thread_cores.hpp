@@ -67,6 +67,10 @@ constexpr int kRecordThreadPriority = 0x2D;
 // The record thread's core: the presenter's, else the render thread's, never the guest's while the guest is pinned; -1:
 // unpinned (the caller then keeps it off the guest's core with non_guest_mask, as for the pusher).
 int record_core(const CorePlan& plan);
+// True when the record thread gets a core of its own beside the decode (render) thread and off the guest's, or nothing is
+// pinned (the OS places it). False when only the guest's and the render thread's cores are left (fewer than 3 cores):
+// the split would then only add queue work on the decode's core, so the game keeps recording inline.
+bool split_has_own_core(const CorePlan& plan);
 
 // Self-profiler sampling thread (docs/perf/PROFILER.md): the presenter's core at 0x2A, above audio. It wakes 500 to 1000 times
 // a second for about 10 us (pause the guest thread, read its context, resume), so it never competes for long; a lower priority

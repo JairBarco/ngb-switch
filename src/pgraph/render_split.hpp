@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Render-thread pipeline split (rc8, NGB_RENDER_SPLIT=1, off by default). The render thread runs the Kelvin decoder
+// Render-thread pipeline split (rc8, on by default; NGB_RENDER_SPLIT=0 turns it off). The render thread runs the Kelvin decoder
 // (method decode, PGRAPH state, vertex gather, texture decode: "parse") and the renderer (Vulkan command recording,
 // submits, the flip's snapshot: "record") one after the other. RenderSplit is an NvRenderer that Kelvin draws through
 // on the parse thread: every renderer call becomes a command in a bounded, ordered single-producer/single-consumer
@@ -40,7 +40,8 @@
 
 namespace ngb::pgraph {
 
-// The NGB_RENDER_SPLIT switch: exactly "1" turns the split on (host env, console ngb-env.txt); anything else is off.
+// The NGB_RENDER_SPLIT switch (host env, console ngb-env.txt): on by default since rc8; exactly "0" turns it off (the way
+// back to parse and record on one thread).
 bool render_split_from_env();
 
 class RenderSplit final : public gfx::NvRenderer {
@@ -53,18 +54,37 @@ public:
         std::uint64_t max_bytes = 32ull << 20;    // other payload bytes queued (vertices, indices, oversized draws)
         unsigned frames_ahead = 1;                // flips the parse thread may be ahead of the record thread
         std::function<void()> on_record_thread;   // runs once on the record thread before its first command (pinning)
+        // Automatic fallback (rc8 default on): checked at each flip over windows of watch_ms. When the split makes
+        // things worse in one window (fewer than min_fps flips per second while the record thread was busy for at
+        // least busy_pct of it, or the parse thread stalled on a full queue for at least stall_pct of it), the split
+        // stops itself and every later call goes inline on the parse thread. watch_ms 0 = never.
+        std::uint32_t watch_ms = 10000;
+        double min_fps = 27.0;
+        unsigned busy_pct = 95, stall_pct = 20;
     };
+    enum class Fallback : std::uint8_t { kNone, kRecordBusy, kQueueStalls };
+    static const char* fallback_name(Fallback f);
     struct Counters {
         std::uint64_t cmds = 0, flips = 0, drains = 0;
         std::uint64_t depth_max = 0, bytes_max = 0;          // queue high-water marks (commands, payload bytes)
         std::uint64_t depth_sum = 0, depth_samples = 0;      // queue depth sampled at each flip post
         std::uint64_t copy_bytes = 0;                        // payload bytes copied on the parse thread
+        std::uint64_t state_bytes = 0;                       // of which FF/VP state-block deltas
         // Parse thread stalls: queue full (slots or bytes), flip-ahead bound, drains (read, stop).
         std::uint64_t parse_full_waits = 0, parse_full_us = 0, parse_flip_waits = 0, parse_flip_us = 0, parse_drain_us = 0;
         // Record thread: time executing commands (wall and thread CPU; CPU is 0 without a per-thread clock), time idle.
         std::uint64_t record_busy_us = 0, record_cpu_us = 0, record_idle_us = 0;
         // Flip lag: from the parse thread posting a flip to the record thread finishing it (the latency the split adds).
         std::uint64_t lag_us_sum = 0, lag_us_max = 0;
+        // The flip lag in two parts: queue wait (posted until the record thread starts the flip: the frame's draws still
+        // queued) and the flip call itself (the present).
+        std::uint64_t lag_queue_us_max = 0, flip_exec_us_sum = 0, flip_exec_us_max = 0;
+        // The part of a flip's lag spent finishing the previous frame (its flip still running when this one was posted):
+        // the latency the one-frame lookahead adds over drawing inline, where the guest would have waited for it.
+        std::uint64_t lag_prev_us_sum = 0, lag_prev_us_max = 0, lag_prev_flips = 0;
+        std::uint64_t ahead_max = 0;                         // most flips posted and not yet finished (frames ahead)
+        std::uint64_t fallbacks = 0;                         // automatic fallbacks to inline (0 or 1)
+        Fallback fallback = Fallback::kNone;                 // why, once it fell back
     };
 
     explicit RenderSplit(gfx::NvRenderer& target) : RenderSplit(target, Options()) {}
@@ -113,15 +133,20 @@ private:
     void wait_tail(std::uint64_t until_tail, std::uint64_t* us);   // parse side: until tail_ >= until_tail
     // Copies the attribute bytes the renderer would read into the arena (or c.big); returns the bytes counted in
     // max_bytes (0 for the arena).
-    std::uint64_t copy_attrs(const std::array<gfx::NvFfAttr, 16>& in, std::array<gfx::NvFfAttr, 16>* out, Cmd& c);
+    std::uint64_t copy_attrs(const std::array<gfx::NvFfAttr, 16>& in, Cmd& c);
     std::uint8_t* arena_alloc(std::size_t n, std::uint64_t* end_pos);   // parse thread; waits for retired space
+    // State blocks as deltas (rc8): the parse thread keeps a shadow of the block as the record thread's scratch copy
+    // holds it and queues only the 16-word chunks that differ; `from_chunk`.. are compared (earlier ones are known equal).
+    template <std::size_t W>
+    void delta(const std::array<std::uint32_t, W>& in, std::array<std::uint32_t, W>* shadow, std::size_t first_chunk,
+               std::size_t chunks, Cmd& c);
 
     gfx::NvRenderer* target_;
     Options opt_;
     std::unique_ptr<Cmd[]> ring_;
     std::uint64_t mask_ = 0;
     std::atomic<std::uint64_t> head_{0}, tail_{0};
-    std::atomic<std::uint64_t> queued_bytes_{0};
+    std::atomic<std::uint64_t> bytes_retired_{0};     // record thread: payload bytes of retired commands (monotonic)
     std::unique_ptr<std::uint64_t[]> arena_;          // Options::arena_bytes, 8-aligned
     std::size_t arena_size_ = 0;
     std::uint64_t arena_pos_ = 0;                     // parse thread: next free byte (monotonic)
@@ -131,15 +156,29 @@ private:
     std::atomic<bool> running_{false}, stop_{false};
     std::atomic<bool> gpu_ff_{false}, gpu_vp_{false}, bc_{false}, fatal_{false};
     std::thread thread_;
-    // Parse-thread state.
+    // Parse-thread state. The cached copies of the record thread's positions are refreshed only when they would block,
+    // so the parse thread does not pull those lines off the record thread's core per command.
     std::uint64_t flips_posted_ = 0;
+    // Fallback window (parse thread): its start and the counters there.
+    std::int64_t win_t0_ = 0;
+    std::uint64_t win_flips0_ = 0, win_busy0_ = 0, win_full0_ = 0;
+    void watch();
+    std::uint64_t tail_cache_ = 0, retired_cache_ = 0, bytes_pushed_ = 0, arena_cache_ = 0;
     std::shared_ptr<const std::vector<std::uint32_t>> last_prog_;   // the last vertex program copied, by program_hash
     std::uint64_t last_prog_hash_ = 0;
+    std::array<std::uint32_t, gfx::kNvFfStateWords> ff_shadow_{};
+    std::array<std::uint32_t, gfx::kNvVpStateWords> vp_shadow_{};
+    std::uint64_t vp_shadow_gen_ = 0;
+    // Record-thread scratch draws: the state blocks as the deltas built them (equal to the shadows once applied).
+    std::unique_ptr<gfx::NvFfDraw> rec_ff_;
+    std::unique_ptr<gfx::NvVpDraw> rec_vp_;
     // Counters (written by one thread each, read by counters()).
     std::atomic<std::uint64_t> flips_done_{0};
     std::atomic<std::uint64_t> c_cmds_{0}, c_drains_{0}, c_depth_max_{0}, c_bytes_max_{0}, c_depth_sum_{0}, c_depth_samples_{0},
-        c_copy_bytes_{0}, c_full_waits_{0}, c_full_us_{0}, c_flip_waits_{0}, c_flip_us_{0}, c_drain_us_{0}, c_busy_us_{0},
-        c_cpu_us_{0}, c_idle_us_{0}, c_lag_sum_{0}, c_lag_max_{0};
+        c_copy_bytes_{0}, c_state_bytes_{0}, c_full_waits_{0}, c_full_us_{0}, c_flip_waits_{0}, c_flip_us_{0}, c_drain_us_{0},
+        c_busy_us_{0}, c_cpu_us_{0}, c_idle_us_{0}, c_lag_sum_{0}, c_lag_max_{0}, c_lag_queue_max_{0}, c_flip_exec_sum_{0},
+        c_flip_exec_max_{0}, c_lag_prev_sum_{0}, c_lag_prev_max_{0}, c_lag_prev_flips_{0}, c_ahead_max_{0}, c_fallbacks_{0};
+    std::atomic<std::uint8_t> fallback_{0};
 };
 
 }  // namespace ngb::pgraph

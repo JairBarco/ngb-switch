@@ -74,6 +74,12 @@ int record_core(const CorePlan& plan) {
     return -1;
 }
 
+bool split_has_own_core(const CorePlan& plan) {
+    if (plan.core[static_cast<int>(ThreadRole::Guest)] < 0) return true;
+    const int c = record_core(plan);
+    return c >= 0 && c != plan.core[static_cast<int>(ThreadRole::Render)];
+}
+
 std::uint64_t non_guest_mask(const CorePlan& plan, std::uint64_t avail) {
     const int g = plan.core[static_cast<int>(ThreadRole::Guest)];
     avail &= 0xFFull;

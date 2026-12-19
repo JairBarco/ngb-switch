@@ -112,7 +112,7 @@ switches and polls per frame go into the frame capture (PERFORMANCE.md §2.2).
 | another | Renderer: Vulkan recording, NV2A FIFO parse | 0x2D, after MW, which put its ring thread there (M: [mwplat]) |
 | same as the renderer | NV2A pusher thread (ADR 0033, opt-in `NGB_PUSHER=async`; sleeps when the push buffer is drained) | 0x2C, one above the renderer's 0x2D, so the renderer cannot preempt it while it holds the device lock (`platform::kPusherThreadPriority`) |
 | remaining | Audio mixer and output, input sampler, disc/SD I/O, log writer, profiler | Audio 0x2B, input 0x2B (NX), profiler 0x2A, I/O and logs 0x3B (time-sliced bulk) |
-| the presenter's (remaining) | Render split record thread (rc8, opt-in `NGB_RENDER_SPLIT=1`): Vulkan recording, submits and the flip's snapshot, fed by the render thread through an ordered queue (`src/pgraph/render_split.hpp`) | 0x2D (`platform::kRecordThreadPriority`), below the presenter and audio; `platform::record_core` never picks the guest's core |
+| the presenter's (remaining) | Render split record thread (rc8, on by default; `NGB_RENDER_SPLIT=0` keeps recording on the render thread): Vulkan recording, submits and the flip's snapshot, fed by the render thread through an ordered queue (`src/pgraph/render_split.hpp`) | 0x2D (`platform::kRecordThreadPriority`), below the presenter and audio; `platform::record_core` never picks the guest's core; with fewer than 3 cores (`platform::split_has_own_core` false) the split stays off |
 | core 3 | OS (not available) | (M: [mwplat]; MW issue #23) |
 
 With the render split on, the render core keeps the Kelvin decode (method dispatch, state, vertex gather, texture

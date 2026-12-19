@@ -59,9 +59,10 @@ public:
         std::function<void(std::uint64_t rings, std::uint64_t targets, std::uint64_t textures)> memory_sample;
         // The presenter's clock: stamps each published GPU frame (GpuFrameRef::ready_ns) for the phase lock.
         std::int64_t (*clock_ns)() = nullptr;
-        // Render split (rc8, src/pgraph/render_split.hpp; NGB_RENDER_SPLIT=1, off by default): the renderer's calls go
+        // Render split (rc8, src/pgraph/render_split.hpp; the game sets it from NGB_RENDER_SPLIT, on unless "0"): the renderer's calls go
         // through an ordered queue to a record thread, so decoding frame N + 1 overlaps recording frame N.
         bool split = false;
+        const char* split_off = nullptr;   // with split false: the SPLIT line's reason ("env" when null, or "cores")
         std::function<void()> on_record_thread;   // runs once on the record thread before its first command (pinning)
     };
 
@@ -159,8 +160,9 @@ public:
     // flips, as "GPU_PASSES ..." diag lines; empty when the profiler is off or no window completed yet.
     std::string gpu_passes_report() const;
     std::string texture_bc_status() const;   // Vulkan renderer: "bc=1" or "bc=0 reason=..." (MEM-7)
-    // Render split counters for the diag log: "SPLIT on=1 flips=... depth_max=... parse_stall_ms=... record_busy_ms=...
-    // lag_ms_avg=..." (cumulative), or "SPLIT on=0" when the split is off.
+    // Render split counters for the diag log: "SPLIT on=1 fallback=0 flips=... depth_max=... record_busy_ms=...
+    // lag_ms_avg=... lag_prev_ms_max=..." (cumulative; on=0 fallback=1 once the R-06 fallback stopped it), or "SPLIT on=0"
+    // when the split is off (NGB_RENDER_SPLIT=0).
     std::string split_line() const;
 
     // The VkQueue is externally synchronised (Vulkan spec): when the renderer shares the presenter's device and queue,

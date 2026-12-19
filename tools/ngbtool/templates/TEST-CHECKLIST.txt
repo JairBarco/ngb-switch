@@ -16,7 +16,8 @@ What's new in rc8 (since rc7)
   - Better fight diagnostics in diag-NNN.txt: PROF_CLASS (per scene type: did it hold 30 fps), WORST ... why= (what
     made the slowest frames slow) and HOTR (where the drawing thread spends its time). Please send one fight log
     (TEST-CHECKLIST.txt test 19).
-  - TODO(rc8): render split line (NGB_RENDER_SPLIT=1, off by default; PR #243) - keep only if #243 is in this build.
+  - Drawing commands are now read and turned into GPU work on two threads (render split, on by default). Same picture.
+    NGB_RENDER_SPLIT=0 in ngb-env.txt goes back to one thread (test 21).
   - Fewer GPU stalls between drawing steps, and faster full-screen clears. Same picture.
   - Profile-guided build of the game code when the build folder has a matching training profile (MANIFEST.json
     provenance.pgo): hot code packed for the console's instruction cache. Same picture and sound. If a level crashes
@@ -121,10 +122,11 @@ ngb-switch from the homebrew menu), at stock clocks, with the console charged or
                    minutes with the single line  NGB_APU_SRC=sinc  (delete it afterwards). Which run sounds clearer (highs,
                    voices)? Any new crackle or pauses? Send the AUDIO line from each diag-NNN.txt and AUDIO_STATS from
                    each boot-ui.log.
-[ ] 21. Render split A/B (NGB_RENDER_SPLIT=1)  TODO(rc8): keep only if PR #243 is in this build. Same fight as test 19,
-                   3 minutes with no ngb-env.txt, then 3 minutes with the single line  NGB_RENDER_SPLIT=1  (delete it
-                   afterwards). Which run is smoother? Any flicker, missing objects or freeze? Send PROF_CLASS, WORST and
-                   RENDER_PHASES from each diag-NNN.txt.
+[ ] 21. Render split A/B (NGB_RENDER_SPLIT=0)  The split is ON by default. Same fight as test 19, 3 minutes with no
+                   ngb-env.txt, then 3 minutes with the single line  NGB_RENDER_SPLIT=0  (one drawing thread, the rc7
+                   way; delete it afterwards). Which run stutters less? Any flicker, missing objects or freeze? Send
+                   PROF_CLASS, WORST, RENDER_PHASES, the SPLIT line and the PACING line from each diag-NNN.txt (SPLIT
+                   says mode=split, or mode=inline with fallback=1 reason=... if it switched itself off).
 
 v0.9.0-rc8 note (+ is Start and never quits, hold + and - for 3 s to leave): this build writes /switch/ngb-switch/logs/diag-NNN.txt (frame-time histograms, memory peaks, crash
 reason, and the PROF/HOT/WORST/PROF_CLASS/HOTR, PUSHER, PACING, RENDER_PHASES, TEXTURES, AUDIO and GAME_SPEED lines). Please run each numbered test in one session without restarting where you can, so the file covers the whole
@@ -187,10 +189,10 @@ the right-hand column ("t=" of the block shows when). A key that is not recognis
   NGB_GAME_SPEED_BACKOFF=0  rc6 game-speed control: when the frame rate dips   GAME_SPEED (mean_fps), GAME_SPEED_BACKOFF
                             it retries 60 fps every ~1.5 s instead of backing  (on=0, backoffs=), FRAMES, PACING_STATS.
                             off (rc7 default). 30/60 switching, judder?
-  NGB_RENDER_SPLIT=1        TODO(rc8): only if PR #243 is in this build.       PROF_CLASS (over30_pct), WORST (why=),
-                            Drawing commands are read and turned into GPU      RENDER_PHASES, HOTR, FRAMES.
-                            work on two threads instead of one. Smoother
-                            fights? Flicker, missing objects, freezes?
+  NGB_RENDER_SPLIT=0        rc8 default is the split ON (two drawing           PROF_CLASS (over30_pct), WORST (why=),
+                            threads); 0 goes back to one thread. Smoother      RENDER_PHASES, HOTR, FRAMES, SPLIT
+                            fights with the default? Flicker, missing          (on=0 with the line).
+                            objects, freezes?
 
 For each run say: PASS or FAIL against what the key tests, which run sounded or looked better, and any hang. What the diag
 lines mean:

@@ -1014,7 +1014,7 @@ fight's GPU time on the host); (4) sub-native floor 0.8 in Performance only (Bal
 1080x720 snapshot copy replaced by presenting from a ping-pong target (identical frames, about 4.5 %, needs a second
 target per presented surface).
 
-## rc8 render split (host, 2026-12-19, opt-in `NGB_RENDER_SPLIT=1`, default off)
+## rc8 render split (host, 2026-12-19; on by default since the follow-up below, `NGB_RENDER_SPLIT=0` turns it off)
 
 **What.** `src/pgraph/render_split.hpp`: Kelvin (method decode, state, vertex gather, texture decode) stays on the render
 thread and draws through `RenderSplit`, an `NvRenderer` that queues every renderer call (bounded, ordered SPSC queue:
@@ -1068,8 +1068,61 @@ fps at p50 and p95 with or without the split; the split takes 3-4 ms off the fig
 CPU (+50 %: the record thread spends 1.3 ms per flip on work that took about 0.3 ms inline, data written on one core
 and read on another) and slows the guest thread 15-20 % on the host. Only at the upper factor (14.5x) does it change a
 p95 (fight 50 -> 33.3 in one of two runs, walk 50 -> 33.3). Lag: 0.7 ms mean, 144-162 ms max (load screens).
-**Decision: stays opt-in (off by default)**; the console A/B (CONSOLE_TEST_CHECKLIST "Render split A/B") settles the
-factor and whether the p95 gain is real.
+**Decision (first pass): stays opt-in**; superseded by the follow-up below.
+
+### rc8 render split follow-up: lag, overhead, default on (host, 2026-12-19)
+
+**Flip lag (H).** Per-flip lag in the frame log (`lag_us`, `flip_exec_us`) and two new counters: the flip's own call
+(`present_ms_max`) and `lag_prev` (the part of a flip's lag spent finishing the previous frame, i.e. the latency the
+one-frame lookahead adds over drawing inline, where the guest would have waited for that frame). Fight route, no frame
+dumps: lag avg 0.7 ms, p99 2.3, p99.9 7.7, max 130-135 ms. The worst flips are not queue stalls: flip 2 at boot (pipeline
+creation, 200 ms of record work) and two GPU-bound frames at a scene change (flips 11064-11065, GPU 65-70 ms each, first
+use of new pipelines on the host GPU; the present waits for the frame's fence). The same frames take 70-78 ms of render
+thread time with the split off. `lag_prev_ms_max` 68-69 ms is exactly the previous frame's present: at most one frame by
+construction (`frames_ahead` 1), and no frame is shown later than inline would show it. With frame dumps the present also
+writes the PNG (host only, about 210 ms max).
+
+**Overhead cut (H).** The FF and VP state blocks (2.7 and 3.4 KB per draw) travel as 16-word chunk deltas against a
+shadow of the record thread's scratch block (VP constants compared only when `const_gen` changes): 16 GB -> 0.5 GB queued
+over the 420 s route. Counters are single-writer (load and store, no read-modify-write: the A57 has no LSE atomics),
+each thread reads the other's position only when it would block, and texture and program references are released by
+the parse thread when it reuses a slot (no reference counts moving between the cores). Per draw (fight / walk): record
+4.55 -> 4.1 / 2.96 -> 2.65 us, parse 6.15 -> 5.8 / 3.70 -> 3.43 us. Not cut: the guest attribute bytes are still copied
+twice (parse into the arena, record into the vertex ring; about 9 KB per draw, 2 MB per fight flip); removing one copy
+needs the parse thread to write into the renderer's ring. A 2 MiB arena instead of 16 MiB changed nothing measurable.
+
+**Guest on the host.** Guest CPU per flip is 12-15 % higher with the split on (fight 1.82 vs 1.58 ms) with the same
+kernel calls, MMIO and kicks. Forcing the record thread onto the efficiency cores (QoS utility) leaves it at 1.80, so it
+is not the record thread taking the guest's performance core: it is cluster contention on the M1 (4 performance cores
+for guest, pusher, decode, record and the driver threads). On the console the guest has core 0 to itself
+(`platform::record_core` never returns it); the model below keeps the host guest number as an upper bound.
+
+**Identity (H).** `--deterministic-capture --console-memory`, from boot, 420 s, frames every 120th: split on vs
+`origin/main` (`ddf1ca6`) on `fight.txt` and on `gameplay-long.txt`: 210/210 PNG frames and the WAV byte-identical; split
+off vs main identical too. TSan clean (`make -C src/pgraph tsan`); unit test for the state deltas (partial last chunk,
+skipped draws, equal constant generation, stop/start).
+
+**Model (E)**, same formula and windows as above, two reversed-order on/off pairs on one binary (noise between pairs
+under 2 %):
+
+| | render (larger thread) | guest | model p50 / p95 at 12x | model p50 / p95 at 14.5x |
+|---|---|---|---|---|
+| fight, off (main) | 24.7 | 15.8 | 33.3 / 33.3 | 33.3 / 50.0 |
+| fight, split | 20.3-20.6 | 18.2-18.3 | 33.3 / 33.3 | 33.3 / 33.3 |
+| walk, off (main) | 16.9-17.0 | 9.8 | 16.7 / 33.3 | 33.3 / 50.0 |
+| walk, split | 13.1-13.2 | 11.0 | 16.7 / 33.3 | 16.7 / 33.3 |
+
+Critical path p50 / p95 at 12x: fight 24.6 / 28.4 -> 20.4 / 24.0, walk 14.1 / 32.1 -> 11.0 / 27.0.
+
+**Decision: on by default.** Identical frames and sound, TSan clean, the added latency is one frame (structural), and
+the model is at or under 33.3 ms p95 for fight and walk at both factors, better than main at 14.5x (both p95 50 ->
+33.3). `NGB_RENDER_SPLIT=0` (host env, console `ngb-env.txt`) is the way back (`SPLIT on=0 mode=off reason=env`).
+Safety nets: the split stops itself for the session (`mode=inline fallback=1 reason=record_busy|queue_stalls`) when a
+10 s window had under 27 flips/s with the record thread at least 95 % busy, or the decode stalled on a full queue for at
+least 20 % of it; `reason=gpu_lost` after the R-06 fallback; with fewer than 3 cores for the game it never starts
+(`reason=cores`: the record thread never goes on the guest's core, and on the decode's it would only add work). The
+`SPLIT` line also has `ahead_max` (flips posted and not finished, 2 at most). The console A/B (CONSOLE_TEST_CHECKLIST "Render
+split A/B") checks it on the hardware.
 
 ## ADR 0042 PGO (host proxies, 2026-12-19)
 

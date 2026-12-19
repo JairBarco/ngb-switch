@@ -81,7 +81,7 @@ bool FrameDumpBackend::submit(const present::Image& f) {
 
 struct HostFrames::Impl final : PgraphTap::Consumer {
     VkNvRenderer vk;
-    // Render split (NGB_RENDER_SPLIT=1, render_split.hpp): Kelvin draws through it; destroyed before vk.
+    // Render split (render_split.hpp; on unless NGB_RENDER_SPLIT=0): Kelvin draws through it; destroyed before vk.
     std::unique_ptr<RenderSplit> split;
     std::unique_ptr<FrameDumpBackend> backend;
     std::unique_ptr<gfx::Kelvin> kelvin;
@@ -244,13 +244,14 @@ struct HostFrames::Impl final : PgraphTap::Consumer {
         const auto ps = vk.pipeline_stats();
         RenderSplit::Counters sc;
         if (split) sc = split->counters();
-        std::fprintf(frame_log, "%llu %lld %llu %llu %.3f %llu %llu %llu %.3f %llu %llu %llu %.3f %llu %llu %llu\n",
+        std::fprintf(frame_log, "%llu %lld %llu %llu %.3f %llu %llu %llu %.3f %llu %llu %llu %.3f %llu %llu %llu %llu %llu\n",
                      (unsigned long long)flips, now, (unsigned long long)c.busy_us, (unsigned long long)c.busy_cpu_us,
                      w.gpu_ms, (unsigned long long)vk.pipelines(), (unsigned long long)k.draws,
                      (unsigned long long)k.draws_ff_gpu, w.pipeline_ms, (unsigned long long)ps.spec_draws,
                      (unsigned long long)ps.uber_draws, (unsigned long long)ps.spec_built, ps.spec_compile_ms,
                      (unsigned long long)sc.record_busy_us, (unsigned long long)sc.record_cpu_us,
-                     (unsigned long long)(sc.parse_full_us + sc.parse_flip_us));
+                     (unsigned long long)(sc.parse_full_us + sc.parse_flip_us), (unsigned long long)sc.lag_us_sum,
+                     (unsigned long long)sc.flip_exec_us_sum);
     }
     // Per-pass GPU time window (NGB_PGRAPH_GPU_PASSES=1, NGB_PGRAPH_GPU_PASSES_FLIPS=from-to; whole run otherwise): the
     // stats restart at flip `from` and the report is kept at flip `to` (local measurement, gpu_pass_prof.hpp).
@@ -340,7 +341,7 @@ std::unique_ptr<HostFrames> HostFrames::start(const Options& o, std::string* err
     // The reference diff reads both decoders at the flip on one thread: no split with it.
     if (render_split_from_env() && !std::getenv("NGB_PGRAPH_REF_DIFF")) {
         impl->split = std::make_unique<RenderSplit>(impl->vk);
-        std::fprintf(stderr, "[pgraph] render split on (NGB_RENDER_SPLIT=1): parse and record on two threads\n");
+        std::fprintf(stderr, "[pgraph] render split on (NGB_RENDER_SPLIT=0 turns it off): parse and record on two threads\n");
     }
     impl->kelvin = std::make_unique<gfx::Kelvin>(impl->split ? static_cast<gfx::NvRenderer&>(*impl->split) : impl->vk,
                                                  &impl->tap->memory());
@@ -391,7 +392,7 @@ std::unique_ptr<HostFrames> HostFrames::start(const Options& o, std::string* err
         if (impl->frame_log)
             std::fprintf(impl->frame_log, "# flip wall_ms busy_us busy_cpu_us gpu_ms pipelines draws draws_ff_gpu "
                                           "pipeline_ms spec_draws uber_draws spec_built spec_compile_ms "
-                                          "rec_busy_us rec_cpu_us parse_stall_us\n");
+                                          "rec_busy_us rec_cpu_us parse_stall_us lag_us flip_exec_us\n");
     }
     if (o.draw_from) {
         impl->draw_from = o.draw_from;
@@ -545,13 +546,19 @@ std::string HostFrames::summary() const {
         std::snprintf(t, sizeof t,
                       "\npgraph: split flips=%llu cmds=%llu depth_avg=%.1f depth_max=%llu queued_mb_max=%.1f copy_mb=%.1f "
                       "parse_full_waits=%llu parse_full_ms=%.1f parse_flip_waits=%llu parse_flip_ms=%.1f drains=%llu "
-                      "record_busy_ms=%.1f record_cpu_ms=%.1f record_idle_ms=%.1f lag_ms_avg=%.2f lag_ms_max=%.2f",
+                      "record_busy_ms=%.1f record_cpu_ms=%.1f record_idle_ms=%.1f lag_ms_avg=%.2f lag_ms_max=%.2f lag_queue_ms_max=%.2f "
+                      "present_ms_avg=%.2f present_ms_max=%.2f lag_prev_flips=%llu lag_prev_ms_max=%.2f state_mb=%.1f "
+                      "ahead_max=%llu fallback=%llu reason=%s",
                       (unsigned long long)sc.flips, (unsigned long long)sc.cmds,
                       sc.depth_samples ? double(sc.depth_sum) / double(sc.depth_samples) : 0.0,
                       (unsigned long long)sc.depth_max, sc.bytes_max / 1048576.0, sc.copy_bytes / 1048576.0,
                       (unsigned long long)sc.parse_full_waits, sc.parse_full_us / 1e3, (unsigned long long)sc.parse_flip_waits,
                       sc.parse_flip_us / 1e3, (unsigned long long)sc.drains, sc.record_busy_us / 1e3, sc.record_cpu_us / 1e3,
-                      sc.record_idle_us / 1e3, sc.flips ? sc.lag_us_sum / 1e3 / double(sc.flips) : 0.0, sc.lag_us_max / 1e3);
+                      sc.record_idle_us / 1e3, sc.flips ? sc.lag_us_sum / 1e3 / double(sc.flips) : 0.0, sc.lag_us_max / 1e3,
+                      sc.lag_queue_us_max / 1e3, sc.flips ? sc.flip_exec_us_sum / 1e3 / double(sc.flips) : 0.0,
+                      sc.flip_exec_us_max / 1e3, (unsigned long long)sc.lag_prev_flips, sc.lag_prev_us_max / 1e3,
+                      sc.state_bytes / 1048576.0, (unsigned long long)sc.ahead_max, (unsigned long long)sc.fallbacks,
+                      RenderSplit::fallback_name(sc.fallback));
         out += t;
     }
     std::snprintf(t, sizeof t, "\npgraph: tap batch_max_ms=%.1f slow_batches=%llu first_drop_batch=%llu",

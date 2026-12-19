@@ -21,6 +21,8 @@ struct GameFrames::Impl final : pgraph::PgraphTap::Consumer {
     Kind kind = Kind::Off;
     std::unique_ptr<gfx::NvRenderer> renderer;
     std::unique_ptr<pgraph::RenderSplit> split;   // Options::split: Kelvin draws through it (destroyed before renderer)
+    const char* split_off = "env";               // why there is no split: "env" (NGB_RENDER_SPLIT=0) or "cores"
+    std::atomic<bool> split_fell_back{false};     // R-06 fall_back() stopped it: Kelvin draws inline on the CPU renderer
     std::unique_ptr<gfx::Kelvin> kelvin;
     std::unique_ptr<pgraph::PgraphTap> tap;
     bool installed = false;
@@ -68,7 +70,10 @@ struct GameFrames::Impl final : pgraph::PgraphTap::Consumer {
     void fall_back() {
         // Render split: retire every queued call (no-ops on the lost device, and the queued flips) first; Kelvin then
         // draws on the CPU renderer directly, on this thread.
-        if (split) split->stop();
+        if (split) {
+            split->stop();
+            split_fell_back.store(true, std::memory_order_relaxed);
+        }
         lost_reason = renderer_error ? renderer_error(*renderer) : std::string("fatal");
         auto cpu = std::make_unique<gfx::NvCpuRenderer>();
         kelvin->set_renderer(*cpu);
@@ -188,6 +193,7 @@ struct GameFrames::Impl final : pgraph::PgraphTap::Consumer {
         kind_now.store(kind, std::memory_order_release);
         on_render_thread = o.on_render_thread;
         tap = std::make_unique<pgraph::PgraphTap>(pgraph::PgraphTap::Options{o.ring_log2, o.flip_wait_ms});
+        split_off = o.split_off ? o.split_off : "env";
         if (o.split) {
             pgraph::RenderSplit::Options so;
             so.on_record_thread = o.on_record_thread;
@@ -544,20 +550,27 @@ std::string GameFrames::gpu_passes_report() const {
 }
 
 std::string GameFrames::split_line() const {
-    if (!impl_->split) return "SPLIT on=0";
+    if (!impl_->split) return std::string("SPLIT on=0 mode=off reason=") + impl_->split_off;
     const pgraph::RenderSplit::Counters c = impl_->split->counters();
-    char b[400];
+    const bool lost = impl_->split_fell_back.load(std::memory_order_relaxed);
+    const bool on = impl_->split->running();
+    // mode=inline: the split stopped itself (automatic fallback) or the R-06 GPU-loss fallback stopped it.
+    const char* reason = c.fallback != pgraph::RenderSplit::Fallback::kNone ? pgraph::RenderSplit::fallback_name(c.fallback)
+                         : lost                                               ? "gpu_lost"
+                                                                              : "none";
+    char b[768];
     std::snprintf(b, sizeof b,
-                  "SPLIT on=%d flips=%llu cmds=%llu depth_avg=%.1f depth_max=%llu queued_mb_max=%.1f copy_mb=%.1f "
+                  "SPLIT on=%d mode=%s fallback=%llu reason=%s ahead_max=%llu flips=%llu cmds=%llu depth_avg=%.1f depth_max=%llu queued_mb_max=%.1f copy_mb=%.1f "
                   "parse_full_waits=%llu parse_full_ms=%llu parse_flip_waits=%llu parse_flip_ms=%llu record_busy_ms=%llu "
-                  "record_idle_ms=%llu lag_ms_avg=%.2f lag_ms_max=%.2f",
-                  impl_->split->running() ? 1 : 0, (unsigned long long)c.flips, (unsigned long long)c.cmds,
+                  "record_idle_ms=%llu lag_ms_avg=%.2f lag_ms_max=%.2f lag_prev_ms_max=%.2f present_ms_max=%.2f state_mb=%.1f",
+                  on ? 1 : 0, on ? "split" : "inline", (unsigned long long)(c.fallbacks + (lost ? 1 : 0)), reason,
+                  (unsigned long long)c.ahead_max, (unsigned long long)c.flips, (unsigned long long)c.cmds,
                   c.depth_samples ? double(c.depth_sum) / double(c.depth_samples) : 0.0, (unsigned long long)c.depth_max,
                   c.bytes_max / 1048576.0, c.copy_bytes / 1048576.0, (unsigned long long)c.parse_full_waits,
                   (unsigned long long)(c.parse_full_us / 1000), (unsigned long long)c.parse_flip_waits,
                   (unsigned long long)(c.parse_flip_us / 1000), (unsigned long long)(c.record_busy_us / 1000),
                   (unsigned long long)(c.record_idle_us / 1000), c.flips ? c.lag_us_sum / 1000.0 / double(c.flips) : 0.0,
-                  c.lag_us_max / 1000.0);
+                  c.lag_us_max / 1000.0, c.lag_prev_us_max / 1000.0, c.flip_exec_us_max / 1000.0, c.state_bytes / 1048576.0);
     return b;
 }
 

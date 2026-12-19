@@ -62,7 +62,7 @@ TEST(split_frames_match_the_reference) {
         CHECK(gf.start_cpu(o));
         ngbt_nv::Stream s = scene;
         feed(gf, s);
-        CHECK(gf.split_line().find("SPLIT on=1 flips=") == 0);
+        CHECK(gf.split_line().find("SPLIT on=1 mode=split fallback=0 reason=none ahead_max=") == 0);
         gf.stop();   // drains the record thread: the flip is presented
         CHECK_EQ(record_started.load(), 1);
         ngb::overlay::Image out;
@@ -78,7 +78,7 @@ TEST(split_frames_match_the_reference) {
     }
     GameFrames off;
     CHECK(off.start_cpu(GameFrames::Options()));
-    CHECK(off.split_line() == "SPLIT on=0");
+    CHECK(off.split_line() == "SPLIT on=0 mode=off reason=env");
     off.stop();
 }
 
