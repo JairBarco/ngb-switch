@@ -58,7 +58,7 @@ void on_boot_progress(const char* stage, const char* detail) {
 int ngb_boot_runtime_init(const char* argv0, char* status, size_t size) {
     ngb::boot::BootOptions o;
     o.root = ngb::platform::root_from_argv0(argv0);
-    o.xbe_path = o.root + "/game/default.xbe";
+    o.xbe_path = ngb::platform::game_dir(o.root) + "/default.xbe";  // romfs:/game when installed as a title
     o.xbox_language = g_xbox_language;
     o.xbox_video_flags = g_xbox_video_flags;
     o.time_limit_ns = ngb::boot::game_time_limit_ns(std::getenv("NGB_TIME_LIMIT_MS"));  // none: run until the user quits

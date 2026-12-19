@@ -25,7 +25,16 @@ enum class Drive : char { D = 'D', E = 'E', T = 'T', U = 'U', Z = 'Z', X = 'X', 
 struct PathRoots {
     std::string root = "sdmc:/switch/ngb-switch";  // no trailing slash; derived from argv[0] by the backend
     std::string title_id = "00000000";             // 8 hex digits, used for U:\ ; replaced once the XBE is known
+    // D:\ host directory when it is not <root>/game (an installed title serves the game files from romfs:/game).
+    // Empty (the default) keeps the <root>/game mapping bit for bit.
+    std::string game_dir;
 };
+
+// The game folder: `romfs_game` (default "romfs:/game") when that directory exists, else <root>/game. Saves, cache,
+// logs and settings always stay under <root>. romfs: is only mounted in a title with a RomFS (libnx romfsInit).
+std::string game_dir(const std::string& root, const char* romfs_game = "romfs:/game");
+// "" when game_dir() is the plain <root>/game, else the romfs folder (what PathRoots::game_dir takes).
+std::string game_dir_override(const std::string& root, const char* romfs_game = "romfs:/game");
 
 struct MappedPath {
     PathError error = PathError::None;
