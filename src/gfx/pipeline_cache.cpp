@@ -383,7 +383,7 @@ std::size_t PrewarmScheduler::add(std::vector<PrewarmItem> items) {
 std::vector<PrewarmItem> PrewarmScheduler::tick(double avg_ms, std::size_t inflight, double elapsed_ms) {
     std::vector<PrewarmItem> out;
     if (done()) return out;
-    if (elapsed_ms > lim_.max_total_ms) {
+    if (lim_.max_total_ms > 0 && elapsed_ms > lim_.max_total_ms) {
         dropped_ += pending();
         next_ = items_.size();
         timed_out_ = true;

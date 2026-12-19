@@ -75,7 +75,8 @@ struct GameFrames::Impl final : pgraph::PgraphTap::Consumer {
     std::atomic<std::uint64_t> ph_transform{0}, ph_state{0}, ph_tex_hash{0}, ph_renderer{0}, ph_draw{0}, ph_tex{0}, ph_pipe{0},
         ph_desc{0}, ph_fence{0}, ph_snap{0}, ph_submits{0}, ph_ring_flushes{0}, ph_draws{0}, ph_vertex_bytes{0}, ph_flips{0},
         ph_vp_gpu_draws{0}, ph_vp_cpu_vertices{0}, ph_gpu_us{0};
-    std::atomic<std::uint64_t> pc_recipes{0}, pc_skipped{0}, pc_prewarmed{0}, pc_ondemand{0}, pc_built{0}, pc_spec{0}, pc_uber{0}, pc_fallback{0}, pc_prewarm_us{0}, pc_queue{0}, pc_uber_built{0}, pc_skipdraw{0}, pc_sync{0}, pc_saves{0}, pc_compile_us{0}, pc_compile_max_us{0}, pc_sync_us{0}, pc_sync_max_us{0};
+    std::atomic<std::uint64_t> pc_recipes{0}, pc_skipped{0}, pc_prewarmed{0}, pc_ondemand{0}, pc_built{0}, pc_spec{0}, pc_uber{0}, pc_fallback{0}, pc_prewarm_us{0}, pc_queue{0}, pc_uber_built{0}, pc_skipdraw{0}, pc_sync{0}, pc_saves{0}, pc_compile_us{0}, pc_compile_max_us{0}, pc_sync_us{0}, pc_sync_max_us{0}, pc_wait{0}, pc_wait_us{0}, pc_wait_max_us{0}, pc_prewarm_left{0}, pc_cache_loaded{0}, pc_cache_hits{0}, pc_cache_misses{0};
+    std::atomic<const char*> pc_recipes_status{"none"};
     std::atomic<bool> pc_valid{false};
 
     gfx::NvQuality quality_pending;   // under slot_mu
@@ -279,6 +280,14 @@ bool GameFrames::start_vulkan(const pgraph::VkShared* dev, const Options& o, std
             im->pc_compile_max_us.store(static_cast<std::uint64_t>(ps.spec_compile_max_ms * 1000.0), std::memory_order_relaxed);
             im->pc_sync_us.store(static_cast<std::uint64_t>(ps.sync_compile_ms * 1000.0), std::memory_order_relaxed);
             im->pc_sync_max_us.store(static_cast<std::uint64_t>(ps.sync_compile_max_ms * 1000.0), std::memory_order_relaxed);
+            im->pc_wait.store(ps.draw_waits, std::memory_order_relaxed);
+            im->pc_wait_us.store(static_cast<std::uint64_t>(ps.draw_wait_ms * 1000.0), std::memory_order_relaxed);
+            im->pc_wait_max_us.store(static_cast<std::uint64_t>(ps.draw_wait_max_ms * 1000.0), std::memory_order_relaxed);
+            im->pc_prewarm_left.store(ps.prewarm_left, std::memory_order_relaxed);
+            im->pc_cache_loaded.store(ps.cache_loaded_bytes, std::memory_order_relaxed);
+            im->pc_cache_hits.store(ps.cache_hits, std::memory_order_relaxed);
+            im->pc_cache_misses.store(ps.cache_misses, std::memory_order_relaxed);
+            im->pc_recipes_status.store(ps.recipes_status, std::memory_order_relaxed);   // a string literal
             const std::uint64_t done = ps.spec_built + ps.spec_failed;
             im->pc_queue.store(ps.spec_requested > done ? ps.spec_requested - done : 0, std::memory_order_relaxed);
             im->pc_valid.store(true, std::memory_order_relaxed);
@@ -456,6 +465,14 @@ GameFrames::PipeCounters GameFrames::pipe_counters() const {
     c.sync_ms = static_cast<double>(ld(impl_->pc_sync_us)) / 1000.0;
     c.sync_max_ms = static_cast<double>(ld(impl_->pc_sync_max_us)) / 1000.0;
     c.prewarm_ms = static_cast<double>(ld(impl_->pc_prewarm_us)) / 1000.0;
+    c.draw_waits = ld(impl_->pc_wait);
+    c.draw_wait_ms = static_cast<double>(ld(impl_->pc_wait_us)) / 1000.0;
+    c.draw_wait_max_ms = static_cast<double>(ld(impl_->pc_wait_max_us)) / 1000.0;
+    c.prewarm_left = ld(impl_->pc_prewarm_left);
+    c.cache_loaded = ld(impl_->pc_cache_loaded);
+    c.cache_hits = ld(impl_->pc_cache_hits);
+    c.cache_misses = ld(impl_->pc_cache_misses);
+    c.recipes_status = impl_->pc_recipes_status.load(std::memory_order_relaxed);
     return c;
 }
 

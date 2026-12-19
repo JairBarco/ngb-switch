@@ -96,4 +96,20 @@ std::string boot_line_text(SplashStage s, std::uint64_t elapsed_ms);
 // Draws the view: nothing for Black and Hidden (the clear is black), one dim line for Line, build_boot for Full.
 void build_boot_view(DrawList& dl, Extent e, const BootInfo& info, BootView v);
 
+// rc7: the shader progress line (no silent compile stall). While pipelines are compiling or recipes wait for the
+// prewarm, one dim line in the bottom-right corner, over the game picture and the boot views: "Preparing shaders... 42".
+// ShaderProgress holds it for kShaderProgressHoldMs after the queue empties so a lone compile does not flicker it.
+constexpr std::uint64_t kShaderProgressHoldMs = 1000;
+std::string shader_progress_text(std::uint64_t left);
+class ShaderProgress {
+public:
+    // left: pipelines queued plus recipes not released; returns true while the line is shown.
+    bool update(std::uint64_t left, std::uint64_t now_ms);
+    std::uint64_t shown_left() const { return shown_; }
+private:
+    std::uint64_t shown_ = 0, last_busy_ms_ = 0;
+    bool visible_ = false;
+};
+void build_shader_progress(DrawList& dl, Extent e, std::uint64_t left);
+
 }  // namespace ngb::present

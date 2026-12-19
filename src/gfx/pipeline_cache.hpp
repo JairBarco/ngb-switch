@@ -184,7 +184,9 @@ struct PrewarmLimits {
     double budget_ms = 12.0;           // estimated worker compile time released per frame (avg ms x count)
     std::size_t max_inflight = 8;      // recipes queued or compiling on the worker at once
     std::size_t max_recipes = 8192;    // recipes kept in memory for prewarm (the rest is dropped)
-    double max_total_ms = 120000.0;    // wall clock since the first frame; after it the remaining recipes are dropped
+    // Wall clock since the first frame; after it the remaining recipes are dropped. 0 = no limit (rc7 default: every
+    // recorded recipe is built; at ~200-300 ms a pipeline on the console 120 s dropped the tail of a long play).
+    double max_total_ms = 0.0;
 };
 struct PrewarmItem {
     std::vector<std::uint8_t> bytes;   // the recipe's request bytes (game-derived: runtime only)

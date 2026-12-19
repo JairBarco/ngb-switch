@@ -104,16 +104,21 @@ std::string format_hit_rate(uint64_t hits, uint64_t misses) {
 
 std::string format_pipeline_counters(const PipelineCounters& c) {
     if (!c.valid) return "PIPELINES unavailable (CPU renderer or no specialised pipelines)";
-    char b[512];
+    char b[768];
     std::snprintf(b, sizeof b,
                   "PIPELINES recipes=%llu skipped=%llu prewarmed=%llu prewarm_ms=%.1f ondemand=%llu built=%llu spec_draws=%llu "
                   "uber_draws=%llu fallback_frames=%llu uber_built=%llu compile_ms=%.1f compile_max_ms=%.1f "
-                  "skipped_draws=%llu sync_compiles=%llu sync_ms=%.1f sync_max_ms=%.1f cache_saves=%llu",
+                  "skipped_draws=%llu sync_compiles=%llu sync_ms=%.1f sync_max_ms=%.1f cache_saves=%llu draw_waits=%llu "
+                  "draw_wait_ms=%.1f draw_wait_max_ms=%.1f prewarm_left=%llu cache_loaded=%llu cache_hits=%llu "
+                  "cache_misses=%llu recipes_status=%s",
                   (unsigned long long)c.recipes_loaded, (unsigned long long)c.recipes_skipped, (unsigned long long)c.prewarmed,
                   c.prewarm_ms, (unsigned long long)c.ondemand, (unsigned long long)c.built, (unsigned long long)c.spec_draws,
                   (unsigned long long)c.uber_draws, (unsigned long long)c.fallback_frames, (unsigned long long)c.uber_built,
                   c.compile_ms, c.compile_max_ms, (unsigned long long)c.skipped_draws, (unsigned long long)c.sync_compiles,
-                  c.sync_ms, c.sync_max_ms, (unsigned long long)c.saves);
+                  c.sync_ms, c.sync_max_ms, (unsigned long long)c.saves, (unsigned long long)c.draw_waits, c.draw_wait_ms,
+                  c.draw_wait_max_ms, (unsigned long long)c.prewarm_left, (unsigned long long)c.cache_loaded,
+                  (unsigned long long)c.cache_hits, (unsigned long long)c.cache_misses,
+                  c.recipes_status ? c.recipes_status : "none");
     return b;
 }
 

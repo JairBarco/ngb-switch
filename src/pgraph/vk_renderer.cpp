@@ -383,6 +383,13 @@ bool VkNvRenderer::init_common() {
     // GFX-12 (ADR 0028 amendment 4): NGB_PGRAPH_GPU_VP=1 runs transform programs on the GPU, =0 on the CPU interpreter
     // (host harness and console ngb-env.txt); unset keeps kDefaultGpuVp.
     if (const char* e = std::getenv("NGB_PGRAPH_GPU_VP")) gpu_vp_ = e[0] != '0';
+    // rc7: NGB_PGRAPH_DRAW_WAIT=skip|critical|all (DrawWait); unset or anything else keeps kDefaultDrawWait.
+    if (const char* e = std::getenv("NGB_PGRAPH_DRAW_WAIT")) {
+        const std::string v(e);
+        if (v == "skip" || v == "0") draw_wait_ = DrawWait::Skip;
+        else if (v == "critical") draw_wait_ = DrawWait::Critical;
+        else if (v == "all" || v == "1") draw_wait_ = DrawWait::All;
+    }
     bc_ok_ = bc_feature_;
     bc_status_ = bc_feature_ ? "bc=1" : "bc=0 reason=feature-off";
     for (VkFormat f : {VK_FORMAT_BC1_RGBA_UNORM_BLOCK, VK_FORMAT_BC2_UNORM_BLOCK, VK_FORMAT_BC3_UNORM_BLOCK}) {
@@ -621,6 +628,7 @@ void VkNvRenderer::close() {
     pcache_ = VK_NULL_HANDLE;
     wdone_.clear();
     wq_.clear();
+    wq_uber_.clear();
     requested_.clear();
     spec_tab_.clear();
     spec_ids_.clear();
@@ -1391,6 +1399,7 @@ void VkNvRenderer::stop_worker() {
         std::lock_guard<std::mutex> g(wmu_);
         wstop_ = true;
         wq_.clear();
+        wq_uber_.clear();
         wq_pre_.clear();
     }
     wcv_.notify_all();
@@ -1406,7 +1415,7 @@ void VkNvRenderer::worker_main() {
         SpecReq q;
         {
             std::unique_lock<std::mutex> g(wmu_);
-            wcv_.wait(g, [&] { return wstop_ || !wq_.empty() || !wq_pre_.empty() || save_pending_; });
+            wcv_.wait(g, [&] { return wstop_ || !wq_uber_.empty() || !wq_.empty() || !wq_pre_.empty() || save_pending_; });
             if (wstop_) return;
             if (save_pending_) {
                 std::vector<std::vector<std::uint8_t>> r;
@@ -1420,8 +1429,9 @@ void VkNvRenderer::worker_main() {
                 widle_.notify_all();
                 continue;
             }
-            // On-demand compiles first: a draw is waiting on them; prewarm only fills the gaps.
-            std::deque<SpecReq>& src = wq_.empty() ? wq_pre_ : wq_;
+            // On-demand compiles first: a draw is waiting on them; prewarm only fills the gaps. Among them the uber
+            // twins go first: without its twin a draw is skipped (or waits), with it it only runs on the slower shader.
+            std::deque<SpecReq>& src = !wq_uber_.empty() ? wq_uber_ : !wq_.empty() ? wq_ : wq_pre_;
             q = src.front();
             src.pop_front();
             ++wbusy_;
@@ -1431,6 +1441,13 @@ void VkNvRenderer::worker_main() {
         d.prewarm = q.prewarm;
         d.uber = q.uber;
         d.pipe = build_pipeline(q.key, q.rp, q.uber ? nullptr : q.spec.data(), &d.ms, &d.hit);
+        // Console proxy on the host (local A/B only): NGB_PGRAPH_COMPILE_DELAY_MS=n makes every worker build take n ms
+        // more, as a ~200-300 ms A57 compile does (docs/perf/HITCHES.md 2.1). Unset in the game and in tests.
+        static const int delay_ms = [] { const char* e = std::getenv("NGB_PGRAPH_COMPILE_DELAY_MS"); return e ? std::atoi(e) : 0; }();
+        if (delay_ms > 0) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(delay_ms));
+            d.ms += delay_ms;
+        }
         {
             std::lock_guard<std::mutex> g(wmu_);
             wdone_.push_back(d);
@@ -1486,7 +1503,7 @@ void VkNvRenderer::request_uber(const PipeKey& k, bool prewarm) {
     if (!q.rp) return;
     {
         std::lock_guard<std::mutex> g(wmu_);
-        (prewarm ? wq_pre_ : wq_).push_back(q);
+        (prewarm ? wq_pre_ : wq_uber_).push_back(q);
     }
     wcv_.notify_one();
 }
@@ -1534,11 +1551,45 @@ void VkNvRenderer::drain_done() {
     }
 }
 
+// A draw that must not be skipped (DrawWait) waits for its uber twin. A twin still in the prewarm queue moves to the
+// front; the worker finishes the build in flight first (one pipeline: compiles are never cancelled).
+bool VkNvRenderer::wait_uber(const PipeKey& k) {
+    const auto t0 = std::chrono::steady_clock::now();
+    const auto cap = t0 + std::chrono::microseconds(static_cast<std::int64_t>(kDrawWaitCapMs * 1000.0));
+    {
+        std::lock_guard<std::mutex> g(wmu_);
+        for (auto it = wq_pre_.begin(); it != wq_pre_.end(); ++it) {
+            if (it->uber && it->key == k) {
+                wq_uber_.push_front(*it);
+                wq_pre_.erase(it);
+                break;
+            }
+        }
+    }
+    wcv_.notify_one();
+    bool built = false;
+    for (;;) {
+        drain_done();
+        if (pipes_.count(k)) {
+            built = true;
+            break;
+        }
+        if (uber_failed_.count(k)) break;
+        std::unique_lock<std::mutex> g(wmu_);
+        if (!widle_.wait_until(g, cap, [&] { return wdone_any_.load(std::memory_order_acquire); })) break;
+    }
+    const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    ++pstats_.draw_waits;
+    pstats_.draw_wait_ms += ms;
+    pstats_.draw_wait_max_ms = std::max(pstats_.draw_wait_max_ms, ms);
+    return built;
+}
+
 void VkNvRenderer::wait_pipelines() {
     if (!prewarm_.done()) prewarm_recipes();   // "wait for everything" includes the rest of the prewarm
     {
         std::unique_lock<std::mutex> g(wmu_);
-        widle_.wait(g, [&] { return wq_.empty() && wq_pre_.empty() && wbusy_ == 0 && !save_pending_; });
+        widle_.wait(g, [&] { return wq_uber_.empty() && wq_.empty() && wq_pre_.empty() && wbusy_ == 0 && !save_pending_; });
     }
     drain_done();
 }
@@ -1737,6 +1788,7 @@ void VkNvRenderer::prewarm_tick() {
         release_prewarm(prewarm_.tick(avg, prewarm_inflight_, elapsed));
         pstats_.prewarm_timed_out = prewarm_.timed_out();
     }
+    pstats_.prewarm_left = prewarm_.pending();
     if (pstats_.uber_draws != uber_at_tick_) ++pstats_.fallback_frames;
     uber_at_tick_ = pstats_.uber_draws;
     std::lock_guard<std::mutex> g(pub_mu_);
@@ -2249,6 +2301,11 @@ void VkNvRenderer::draw_internal(const NvSurface& s, const NvDrawState& st, cons
                 request_uber(key, false);
                 drain_done();
                 u = pipes_.find(key);
+            }
+            // A 2D draw (depth test off: full-screen quads, fades, loading screens, HUD) or, with All, any draw waits
+            // for the twin instead of vanishing for a frame (DrawWait).
+            if (u == pipes_.end() && (draw_wait_ == DrawWait::All || (draw_wait_ == DrawWait::Critical && !(zk & 1u)))) {
+                if (wait_uber(key)) u = pipes_.find(key);
             }
             if (u == pipes_.end()) {
                 ++pstats_.skipped_draws;

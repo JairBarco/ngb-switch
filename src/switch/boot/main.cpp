@@ -1222,6 +1222,14 @@ int main(int argc, char** argv) {
             d.compile_max_ms = pc.compile_max_ms;
             d.sync_ms = pc.sync_ms;
             d.sync_max_ms = pc.sync_max_ms;
+            d.draw_waits = pc.draw_waits;
+            d.draw_wait_ms = pc.draw_wait_ms;
+            d.draw_wait_max_ms = pc.draw_wait_max_ms;
+            d.prewarm_left = pc.prewarm_left;
+            d.cache_loaded = pc.cache_loaded;
+            d.cache_hits = pc.cache_hits;
+            d.cache_misses = pc.cache_misses;
+            d.recipes_status = pc.recipes_status;
             diag_note(platform::format_pipeline_counters(d));
         }
         char io[512] = {};
@@ -1704,6 +1712,13 @@ int main(int argc, char** argv) {
                 bi.frame = pres->stats().frames;   // not drawn on the splash; kept for the diagnostics
                 present::build_boot_view(dl, pres->extent(), bi, bview);
             }
+        }
+        {   // rc7: "Preparing shaders... N" while pipelines compile or recipes wait (NGB_SHADER_PROGRESS=0 hides it).
+            static const bool shader_line = [] { const char* e = std::getenv("NGB_SHADER_PROGRESS"); return !(e && e[0] == '0'); }();
+            static present::ShaderProgress shader_progress;
+            const boot::GameFrames::PipeCounters spc = frames.pipe_counters();
+            if (shader_line && spc.valid && shader_progress.update(spc.queued + spc.prewarm_left, boot_progress_now_ms()))
+                present::build_shader_progress(dl, pres->extent(), shader_progress.shown_left());
         }
         session.draw(dl);
         // Software hold only when the display cannot hold frames itself (no swap interval): never present earlier than

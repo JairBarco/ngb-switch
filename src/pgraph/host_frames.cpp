@@ -573,6 +573,13 @@ std::string HostFrames::summary() const {
                       (unsigned long long)ps.prewarm_released, (unsigned long long)ps.prewarm_max_batch,
                       (unsigned long long)ps.fallback_frames, ps.recipes_status);
         out += t;
+        std::snprintf(t, sizeof t,
+                      "\npgraph: compile uber_built=%llu uber_compile_ms=%.1f skipped_draws=%llu draw_waits=%llu "
+                      "draw_wait_ms=%.1f draw_wait_max_ms=%.1f sync_compiles=%llu",
+                      (unsigned long long)ps.uber_built, ps.uber_compile_ms, (unsigned long long)ps.skipped_draws,
+                      (unsigned long long)ps.draw_waits, ps.draw_wait_ms, ps.draw_wait_max_ms,
+                      (unsigned long long)ps.sync_compiles);
+        out += t;
     }
     out += "\npgraph: features=";
     {

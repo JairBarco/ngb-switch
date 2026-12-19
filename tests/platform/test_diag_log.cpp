@@ -110,7 +110,20 @@ TEST(hit_rate) {
         CHECK(format_pipeline_counters(pc) == "PIPELINES recipes=120 skipped=2 prewarmed=118 prewarm_ms=2345.6 ondemand=4 "
                                               "built=122 spec_draws=900 uber_draws=12 fallback_frames=3 uber_built=9 "
                                               "compile_ms=321.5 compile_max_ms=40.2 skipped_draws=7 sync_compiles=0 "
-                                              "sync_ms=0.0 sync_max_ms=0.0 cache_saves=5");
+                                              "sync_ms=0.0 sync_max_ms=0.0 cache_saves=5 draw_waits=0 draw_wait_ms=0.0 "
+                                              "draw_wait_max_ms=0.0 prewarm_left=0 cache_loaded=0 cache_hits=0 cache_misses=0 "
+                                              "recipes_status=none");
+        pc.draw_waits = 3;
+        pc.draw_wait_ms = 450.26;
+        pc.draw_wait_max_ms = 300.0;
+        pc.prewarm_left = 17;
+        pc.cache_loaded = 186396;
+        pc.cache_hits = 120;
+        pc.cache_misses = 2;
+        pc.recipes_status = "ok";
+        const std::string l = format_pipeline_counters(pc);
+        CHECK(l.find(" draw_waits=3 draw_wait_ms=450.3 draw_wait_max_ms=300.0 prewarm_left=17 cache_loaded=186396 "
+                     "cache_hits=120 cache_misses=2 recipes_status=ok") != std::string::npos);
     }
 }
 
