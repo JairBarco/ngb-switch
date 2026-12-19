@@ -177,6 +177,26 @@ class Package(unittest.TestCase):
         self.assertEqual(fw.main(["--out", os.path.join(fw.paths.REPO_ROOT, "nsp-out")]), 1)
         self.assertTrue(os.access(os.path.join(fw.paths.REPO_ROOT, "scripts", "make-nsp.sh"), os.X_OK))
 
+    def test_checked_path(self):
+        d = tempfile.mkdtemp()
+        f = os.path.join(d, "x.keys")
+        open(f, "w").close()
+        self.assertEqual(fw.checked_path(f, "keys"), os.path.realpath(f))
+        for bad in ("", "  ", "a\0b"):
+            with self.assertRaises(fw.ForwarderError):
+                fw.checked_path(bad, "file")
+        with self.assertRaises(fw.ForwarderError):
+            fw.checked_path(os.path.join(d, "missing.jpg"), "file")
+        with self.assertRaises(fw.ForwarderError):
+            fw.checked_path(d, "file")                       # a folder is not a file
+        inside = os.path.join(fw.paths.REPO_ROOT, "VERSION")
+        with self.assertRaises(fw.ForwarderError):
+            fw.checked_path(inside, "keys")                  # a keys file inside the repository
+        with self.assertRaises(fw.ForwarderError):
+            fw.checked_path(os.path.join(fw.paths.REPO_ROOT, "out"), "outdir")
+        self.assertTrue(fw.checked_path(os.path.join(d, "new", "sub"), "outdir").endswith("sub"))
+        shutil.rmtree(d)
+
     def test_bad_nsp_reported(self):
         for entries, why in (([("a.nca", b"x" * 8)], "cnmt"), ([("a.cnmt.nca", b"x" * 8)], "two other")):
             m = {"forwarder": {"nsp": True, "title_id": "0x" + fw.title_id()}}

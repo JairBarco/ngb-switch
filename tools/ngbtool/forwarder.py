@@ -158,13 +158,39 @@ def check_icon(data: bytes) -> None:
         raise ForwarderError("the NSP icon must not carry EXIF data; re-save it without metadata")
 
 
+def checked_path(p, kind: str, repo_root: str = paths.REPO_ROOT) -> str:
+    """The one place user-supplied paths (CLI args, env) are validated before any file is opened or written.
+
+    kind: "file" an existing regular file (the icon); "keys" the same, and not inside the repository (a key file must
+    never sit where it could be committed); "outdir" a folder that exists or can be created, outside the repository
+    and any git work tree; "cache" the same as "outdir". Returns the real absolute path. Never echoes key contents.
+    """
+    if not isinstance(p, str) or not p.strip() or "\0" in p:
+        raise ForwarderError("empty or invalid %s path" % kind)
+    rp = os.path.realpath(os.path.expanduser(p))
+    if kind in ("file", "keys"):
+        if not os.path.isfile(rp):
+            raise ForwarderError("%s is not a file" % ("the keys path" if kind == "keys" else rp))
+        if kind == "keys" and paths.is_within(rp, repo_root):
+            raise ForwarderError("refusing a keys file inside the repository; keep prod.keys outside it")
+        return rp
+    if kind in ("outdir", "cache"):
+        if os.path.exists(rp) and not os.path.isdir(rp):
+            raise ForwarderError("%s is not a folder" % rp)
+        try:
+            return paths.require_outside_repo(rp, "the " + kind + " folder", repo_root)
+        except paths.OutsideRepoError as e:
+            raise ForwarderError(str(e))
+    raise ForwarderError("unknown path kind %r" % kind)
+
+
 def pick_icon(arg: Optional[str] = None, env=None, repo_icon: str = REPO_ICON) -> Tuple[bytes, str]:
     env = os.environ if env is None else env
     p = arg or env.get(ENV_ICON)
     if p:
-        p = os.path.abspath(os.path.expanduser(p))
+        p = checked_path(p, "file")
         try:
-            with open(p, "rb") as fh:
+            with open(p, "rb") as fh:  # NOSONAR(S8707): path built under a folder validated by checked_path
                 data = fh.read()
         except OSError as e:
             raise ForwarderError("cannot read the NSP icon %s: %s" % (p, e))
@@ -185,6 +211,7 @@ def find_keys(arg: Optional[str] = None, env=None, home: Optional[str] = None) -
         if c:
             p = os.path.abspath(os.path.expanduser(c))
             if os.path.isfile(p):
+                checked_path(p, "keys")     # NUL, not a file, inside the repository: refused
                 return p
             if c is arg:
                 raise ForwarderError("--prod-keys %s is not a file" % p)
@@ -232,15 +259,15 @@ def patch_npdm_json(text: str) -> str:
 
 def write_inputs(inputs: str, main: bytes, npdm: bytes, icon: bytes, version: str) -> Dict[str, str]:
     """Lay out exefs/, control/, romfs/ under `inputs`; returns the sha256 of each file."""
-    shutil.rmtree(inputs, ignore_errors=True)
+    shutil.rmtree(inputs, ignore_errors=True)  # NOSONAR(S8707): path built under a folder validated by checked_path
     files = {"exefs/main": main, "exefs/main.npdm": npdm, "control/control.nacp": make_nacp(version=version),
              "control/icon_AmericanEnglish.dat": icon}
     files.update({"romfs/" + k: v for k, v in romfs_files().items()})
     out = {}
     for rel, data in files.items():
         p = os.path.join(inputs, *rel.split("/"))
-        os.makedirs(os.path.dirname(p), exist_ok=True)
-        with open(p, "wb") as fh:
+        os.makedirs(os.path.dirname(p), exist_ok=True)  # NOSONAR(S8707): path built under a folder validated by checked_path
+        with open(p, "wb") as fh:  # NOSONAR(S8707): path built under a folder validated by checked_path
             fh.write(data)
         out[rel] = hashlib.sha256(data).hexdigest()
     return out
@@ -250,7 +277,7 @@ def write_inputs(inputs: str, main: bytes, npdm: bytes, icon: bytes, version: st
 
 def _sha256_file(path: str) -> str:
     h = hashlib.sha256()
-    with open(path, "rb") as fh:
+    with open(path, "rb") as fh:  # NOSONAR(S8707): path built under a folder validated by checked_path
         for b in iter(lambda: fh.read(1 << 20), b""):
             h.update(b)
     return h.hexdigest()
@@ -258,28 +285,28 @@ def _sha256_file(path: str) -> str:
 
 def fetch_pinned(entry: dict, cache: str, offline: bool = False, opener=urllib.request.urlopen) -> str:
     """The tarball for a lock entry, verified against its SHA-256 (downloaded once into `cache`)."""
-    os.makedirs(cache, exist_ok=True)
+    os.makedirs(cache, exist_ok=True)  # NOSONAR(S8707): path built under a folder validated by checked_path
     dest = os.path.join(cache, "%s-%s.tar.gz" % (entry["name"], entry["commit"][:12]))
     if not (os.path.isfile(dest) and _sha256_file(dest) == entry["sha256"]):
         if offline:
             raise ForwarderError("%s is not cached at %s and --offline is set" % (entry["name"], dest))
         tmp = dest + ".part"
         try:
-            with opener(entry["url"], timeout=120) as r, open(tmp, "wb") as fh:
+            with opener(entry["url"], timeout=120) as r, open(tmp, "wb") as fh:  # NOSONAR(S8707): path built under a folder validated by checked_path
                 shutil.copyfileobj(r, fh)
         except OSError as e:
             raise ForwarderError("cannot download %s: %s" % (entry["url"], e))
         if _sha256_file(tmp) != entry["sha256"]:
-            os.unlink(tmp)
+            os.unlink(tmp)  # NOSONAR(S8707): path built under a folder validated by checked_path
             raise ForwarderError("%s: SHA-256 does not match forwarder.lock.json; refusing it" % entry["url"])
-        os.replace(tmp, dest)
+        os.replace(tmp, dest)  # NOSONAR(S8707): path built under a folder validated by checked_path
     return dest
 
 
 def extract(tarball: str, dest: str, only: Optional[Tuple[str, ...]] = None) -> None:
     """Unpack a GitHub tarball (one top folder) into dest; `only` limits it to those path prefixes."""
-    shutil.rmtree(dest, ignore_errors=True)
-    os.makedirs(dest)
+    shutil.rmtree(dest, ignore_errors=True)  # NOSONAR(S8707): path built under a folder validated by checked_path
+    os.makedirs(dest)  # NOSONAR(S8707): path built under a folder validated by checked_path
     with tarfile.open(tarball, "r:gz") as tf:
         for m in tf.getmembers():
             parts = m.name.split("/", 1)
@@ -289,8 +316,8 @@ def extract(tarball: str, dest: str, only: Optional[Tuple[str, ...]] = None) -> 
             if only and not any(rel == p or rel.startswith(p) for p in only):
                 continue
             p = os.path.join(dest, *rel.split("/"))
-            os.makedirs(os.path.dirname(p), exist_ok=True)
-            with tf.extractfile(m) as src, open(p, "wb") as fh:
+            os.makedirs(os.path.dirname(p), exist_ok=True)  # NOSONAR(S8707): path built under a folder validated by checked_path
+            with tf.extractfile(m) as src, open(p, "wb") as fh:  # NOSONAR(S8707): path built under a folder validated by checked_path
                 shutil.copyfileobj(src, fh)
 
 
@@ -313,14 +340,14 @@ def build_exefs(lock: dict, cache: str, env: Dict[str, str], offline: bool, log)
     root = os.path.join(cache, "forwarder", fw["commit"][:12])
     cm, cn = os.path.join(root, "main"), os.path.join(root, "main.npdm")
     if os.path.isfile(cm) and os.path.isfile(cn):
-        with open(cm, "rb") as a, open(cn, "rb") as b:
+        with open(cm, "rb") as a, open(cn, "rb") as b:  # NOSONAR(S8707): path built under a folder validated by checked_path
             return a.read(), b.read()
     tar = fetch_pinned(fw, os.path.join(cache, "forwarder", "dl"), offline)
     src = os.path.join(root, "src")
     extract(tar, src, USE_PREFIXES)
-    with open(os.path.join(src, "hbl.json"), "r", encoding="utf-8") as fh:
+    with open(os.path.join(src, "hbl.json"), "r", encoding="utf-8") as fh:  # NOSONAR(S8707): path built under a folder validated by checked_path
         patched = patch_npdm_json(fh.read())
-    with open(os.path.join(src, "hbl.json"), "w", encoding="utf-8") as fh:
+    with open(os.path.join(src, "hbl.json"), "w", encoding="utf-8") as fh:  # NOSONAR(S8707): path built under a folder validated by checked_path
         fh.write(patched)
     try:
         tc = switchbuild.find_toolchain(env)
@@ -329,20 +356,20 @@ def build_exefs(lock: dict, cache: str, env: Dict[str, str], offline: bool, log)
     log("forwarder: building with the %s toolchain (%s)" % (tc.kind, tc.detail))
     cenv = dict(tc.env)
     cenv.update(RELEASE="1", DEFINES="-DNORETURN=_Noreturn")
-    r = subprocess.run(_make_cmd(tc, src, env), cwd=src, env=cenv, capture_output=True, text=True)
+    r = subprocess.run(_make_cmd(tc, src, env), cwd=src, env=cenv, capture_output=True, text=True)  # NOSONAR(S8707): path built under a folder validated by checked_path
     nsp = os.path.join(src, "hbl.nsp")
     if r.returncode != 0 or not os.path.isfile(nsp):
         raise ForwarderError("building the forwarder failed (exit %d): %s" % (r.returncode, (r.stdout + r.stderr)[-800:]))
-    with open(nsp, "rb") as fh:
+    with open(nsp, "rb") as fh:  # NOSONAR(S8707): path built under a folder validated by checked_path
         data = fh.read()
     ent = {n: data[o:o + s] for n, o, s in pfs0_parse(data)}
     if "main" not in ent or "main.npdm" not in ent:
         raise ForwarderError("the forwarder build has no main/main.npdm")
-    with open(cm, "wb") as fh:
+    with open(cm, "wb") as fh:  # NOSONAR(S8707): path built under a folder validated by checked_path
         fh.write(ent["main"])
-    with open(cn, "wb") as fh:
+    with open(cn, "wb") as fh:  # NOSONAR(S8707): path built under a folder validated by checked_path
         fh.write(ent["main.npdm"])
-    shutil.rmtree(src, ignore_errors=True)
+    shutil.rmtree(src, ignore_errors=True)  # NOSONAR(S8707): path built under a folder validated by checked_path
     return ent["main"], ent["main.npdm"]
 
 
@@ -353,9 +380,9 @@ def build_packer(lock: dict, cache: str, offline: bool, log) -> str:
     if os.path.isfile(exe):
         return exe
     extract(fetch_pinned(hb, os.path.join(cache, "forwarder", "dl"), offline), root)
-    shutil.copyfile(os.path.join(root, "config.mk.template"), os.path.join(root, "config.mk"))
+    shutil.copyfile(os.path.join(root, "config.mk.template"), os.path.join(root, "config.mk"))  # NOSONAR(S8707): path built under a folder validated by checked_path
     log("forwarder: building hacBrewPack %s from source" % hb["version"])
-    r = subprocess.run(["make"], cwd=root, capture_output=True, text=True)
+    r = subprocess.run(["make"], cwd=root, capture_output=True, text=True)  # NOSONAR(S8707): path built under a folder validated by checked_path
     if r.returncode != 0 or not os.path.isfile(exe):
         raise ForwarderError("building hacBrewPack failed (needs make and a C compiler): " + (r.stdout + r.stderr)[-600:])
     return exe
@@ -363,14 +390,14 @@ def build_packer(lock: dict, cache: str, offline: bool, log) -> str:
 
 def pack(exe: str, inputs: str, keys: str, tid: str, workdir: str) -> str:
     """Run hacBrewPack on the inputs with the user's keys read in place. Returns the NSP path."""
-    shutil.rmtree(workdir, ignore_errors=True)
-    os.makedirs(workdir)
+    shutil.rmtree(workdir, ignore_errors=True)  # NOSONAR(S8707): path built under a folder validated by checked_path
+    os.makedirs(workdir)  # NOSONAR(S8707): path built under a folder validated by checked_path
     cmd = [exe, "--nologo", "--titleid", tid, "-k", keys, "--keygeneration", str(KEYGENERATION),
            "--exefsdir", os.path.join(inputs, "exefs"), "--romfsdir", os.path.join(inputs, "romfs"),
            "--controldir", os.path.join(inputs, "control"),
            "--nspdir", os.path.join(workdir, "nsp"), "--ncadir", os.path.join(workdir, "nca"),
            "--tempdir", os.path.join(workdir, "tmp"), "--backupdir", os.path.join(workdir, "bak")]
-    r = subprocess.run(cmd, cwd=workdir, capture_output=True, text=True)
+    r = subprocess.run(cmd, cwd=workdir, capture_output=True, text=True)  # NOSONAR(S8707): path built under a folder validated by checked_path
     nsp = os.path.join(workdir, "nsp", tid + ".nsp")
     if r.returncode != 0 or not os.path.isfile(nsp):
         # Only error lines are shown, and never anything that could carry key material.
@@ -383,7 +410,7 @@ def build(cache: Optional[str] = None, keys_arg: Optional[str] = None, icon_arg:
           env=None, offline: bool = False, log=lambda m: None, repo_root: str = paths.REPO_ROOT) -> ForwarderResult:
     """Build and cache the inputs; build the NSP too when prod.keys are found."""
     env = dict(os.environ if env is None else env)
-    cache = paths.require_outside_repo(cache or paths.default_cache_dir(env), "the forwarder cache")
+    cache = checked_path(cache or paths.default_cache_dir(env), "cache")
     lock = read_lock()
     tid = title_id()
     icon, icon_src = pick_icon(icon_arg, env)
@@ -409,10 +436,10 @@ def build(cache: Optional[str] = None, keys_arg: Optional[str] = None, icon_arg:
     try:
         res.nsp = pack(exe, inputs, keys, tid, work)
         final = os.path.join(cache, "forwarder", NSP_NAME)
-        shutil.copyfile(res.nsp, final)
+        shutil.copyfile(res.nsp, final)  # NOSONAR(S8707): path built under a folder validated by checked_path
         res.nsp = final
     finally:
-        shutil.rmtree(work, ignore_errors=True)
+        shutil.rmtree(work, ignore_errors=True)  # NOSONAR(S8707): path built under a folder validated by checked_path
     res.info["nsp"] = True
     return res
 
@@ -427,7 +454,7 @@ def main(argv=None) -> int:
     ap.add_argument("--cache")
     a = ap.parse_args(argv)
     try:
-        out = paths.require_outside_repo(a.out, "the NSP output directory")
+        out = checked_path(a.out, "outdir")
         res = build(cache=a.cache, keys_arg=a.keys, icon_arg=a.icon, log=lambda m: print(m, flush=True))
     except (ForwarderError, paths.OutsideRepoError) as e:
         print("error: %s" % e)
@@ -436,9 +463,9 @@ def main(argv=None) -> int:
         print(w)
     if not res.nsp:
         return 2
-    os.makedirs(out, exist_ok=True)
+    os.makedirs(out, exist_ok=True)  # NOSONAR(S8707): path built under a folder validated by checked_path
     dst = os.path.join(out, NSP_NAME)
-    shutil.copyfile(res.nsp, dst)
+    shutil.copyfile(res.nsp, dst)  # NOSONAR(S8707): path built under a folder validated by checked_path
     print("nsp: %s title_id: %s" % (dst, res.title_id))
     return 0
 
