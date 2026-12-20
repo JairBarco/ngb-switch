@@ -37,11 +37,18 @@ the missing assets of the loading scenes.
 
 - Twins first (default, frames identical): on-demand uber twins have their own queue, served before specialised builds
   and prewarm. A twin now waits for at most the build in flight.
-- `NGB_PGRAPH_DRAW_WAIT=skip|critical|all` (ngb-env.txt or host env; default `critical` since rc7, DECISIONS_LOG
-  GFX-RC7-1; `skip` restores rc6): `critical` makes a 2D draw (depth test off: full-screen quads, fades, loading screens, HUD) wait for its
+- `NGB_PGRAPH_DRAW_WAIT=skip|critical|all` (ngb-env.txt or host env; default `all` since rc9, DECISIONS_LOG
+  GFX-RC9-1, `critical` was the rc7-rc8 default; `skip` restores rc6): `critical` makes a 2D draw (depth test off: full-screen quads, fades, loading screens, HUD) wait for its
   twin instead of vanishing; `all` makes every draw wait. A twin still in the prewarm queue moves to the front. A wait
   gives up after 400 ms (`kDrawWaitCapMs`), then the draw is skipped and counted. Clears never go through pipelines.
+  rc9: all waits of one frame share 400 ms (`kDrawWaitFrameCapMs`); past it the frame's remaining twinless draws are
+  skipped at once and counted as timeouts (host summary: `draw_wait_frame_caps=`, `draw_wait_frame_max_ms=`).
   Counters: `PIPELINES ... draw_waits= draw_wait_ms= draw_wait_max_ms= ... draw_wait_timeouts=`.
+  Host, fight route 420 s (M1, warm and empty pipeline cache alike, since macOS keeps its own Metal shader cache):
+  `critical` skipped 2,600-3,106 draws in 2-3 scene-entry frames; `all` skipped 0, waited 80-84 times for 96-105 ms in
+  total, at most 52 ms in one frame, no frame cap reached, longest flip unchanged (about 150 ms, the scene load).
+  Sampled frames (every 120th) and WAV identical to `critical` on `fight.txt` and `gameplay-long.txt` (the waits fall
+  in scene-entry frames only); frame-time model unchanged (fight render p95 at 12x 22.1-22.4 vs 22.6 ms).
 - Prewarm builds every recorded recipe: the 120 s wall-clock cap is gone (`PrewarmLimits::max_total_ms` 0 = none);
   `prewarm_left=` counts what is not released yet.
 - "Preparing shaders... N" (bottom-right, dim) while N pipelines are queued or recipes wait for the prewarm, held 1 s
