@@ -94,8 +94,9 @@ summing it is a deliberate over-estimate (ADR 0030 rule: do not hide cost).
 
 ### 5. Output, entry point, hygiene, triage
 
-`scripts/stability.sh [--seed N] [--scenes K] [--budget-minutes M] [--quick|--full] [--plan]`. Quick: 5 scenes within about 10 minutes (the
-default). Full: every ready scene within 120 minutes. It runs `~/ngb-local/clean.sh`, stops under 15 GB free or while
+`scripts/stability.sh [--seed N] [--scenes K] [--budget-minutes M] [--quick|--full] [--plan] [--clean]`. Quick: 5 scenes within about 10 minutes (the
+default). Full: every ready scene within 120 minutes. It runs `~/ngb-local/clean.sh` only with `--clean` (amended
+2026-12-19: agents never clean shared harness inputs unasked), stops under 15 GB free or while
 `~/ngb-local/.rc4-build.lock` exists, runs the harness at `nice -n 19`, uses no agents and no network, writes only under
 `~/ngb-local/stability/<run>/` (report.md, report.json, per failing scene: first-bad-frame.png, harness and stderr tails,
 vk-errors.txt; the other frames are deleted after analysis), and exits 1 when any scene fails.
