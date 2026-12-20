@@ -56,6 +56,7 @@ void PgraphTap::release_tail(std::uint64_t t) {
 }
 
 bool PgraphTap::wait_room(std::uint64_t h, std::size_t need, const std::atomic<bool>* cancel) {
+    publish();  // the render thread can only free slots it can see
     if (h - tail_.load(std::memory_order_acquire) + need <= mask_ + 1) return true;
     // Hung render thread (an earlier wait saw no progress and the ring has not drained since): drop at once.
     if (overflowing_) return false;
@@ -127,7 +128,7 @@ void PgraphTap::wait_flip(std::uint64_t h, const std::atomic<bool>* cancel) {
 bool PgraphTap::reserve(std::size_t n, const std::atomic<bool>& cancel) {
     if (!running_.load(std::memory_order_acquire)) return true;  // method() drops everything anyway
     if (n > mask_ + 1) n = static_cast<std::size_t>(mask_ + 1);
-    return wait_room(head_.load(std::memory_order_relaxed), n, &cancel);
+    return wait_room(head_local_, n, &cancel);
 }
 
 void PgraphTap::after_flip(const std::atomic<bool>& cancel) {
@@ -139,18 +140,22 @@ void PgraphTap::after_flip(const std::atomic<bool>& cancel) {
 
 void PgraphTap::method(const dev::Nv2aMethod& m) {
     if (!running_.load(std::memory_order_acquire)) return;
-    const std::uint64_t h = head_.load(std::memory_order_relaxed);
-    if (h - tail_.load(std::memory_order_acquire) > mask_) {
+    const std::uint64_t h = head_local_;
+    // The cached tail is a lower bound of tail_: reload (acquire) only when it says the ring is full.
+    if (h - tail_cache_ > mask_) {
+        tail_cache_ = tail_.load(std::memory_order_acquire);
         // Sync path (or an async chunk whose reserve() found no room): the wait or the drop happens here.
-        if (!wait_room(h, 1, nullptr)) {
+        if (h - tail_cache_ > mask_ && !wait_room(h, 1, nullptr)) {
             dropped_.fetch_add(1, std::memory_order_relaxed);
             return;
         }
     }
     overflowing_ = false;
     ring_[h & mask_] = Rec{m.method, m.param, m.grclass};
-    head_.store(h + 1, std::memory_order_release);
-    if (m.grclass == 0x97 && m.method == kFlipIncrementWrite && opt_.flip_wait_ms > 0) {
+    head_local_ = h + 1;
+    const bool is_flip = m.grclass == 0x97 && m.method == kFlipIncrementWrite;
+    if (is_flip || (head_local_ & (kPublish - 1)) == 0) head_.store(head_local_, std::memory_order_release);
+    if (is_flip && opt_.flip_wait_ms > 0) {
         if (deferred_flip_.load(std::memory_order_acquire)) {
             flip_head_ = h;  // the pusher waits in after_flip(), outside the device lock
             flip_pending_ = true;

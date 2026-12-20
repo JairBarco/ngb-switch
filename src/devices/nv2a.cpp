@@ -444,6 +444,8 @@ Nv2a::RunEnd Nv2a::run_pusher_l(uint64_t budget, bool chunked, uint64_t* words) 
     methods_.fetch_add(methods_run_, std::memory_order_relaxed);
     methods_run_ = 0;
     running_ = false;
+    // The tap may hold the run's last methods back to publish them in groups (PgraphTap): hand them over now.
+    if (MethodTap* t = method_tap()) t->flush();
     if (words) *words = n;
     if (end == RunEnd::Budget && get_() == put_()) end = RunEnd::Done;
     if (end == RunEnd::Budget) {

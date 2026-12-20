@@ -251,6 +251,9 @@ public:
         return true;
     }
     virtual void after_flip(const std::atomic<bool>& cancel) { (void)cancel; }
+    // End of a pusher run (under the device lock): methods a tap held back to publish in groups must become visible to
+    // its consumer now. Must not block.
+    virtual void flush() {}
     virtual void set_deferred_flip(bool deferred) { (void)deferred; }
     // Cumulative wall time the consumer (the render thread) spent decoding and rendering, in us; 0 when unknown. The
     // async pusher's "slower" fallback reads it (pusher_guard.hpp).

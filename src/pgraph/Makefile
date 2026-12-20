@@ -87,6 +87,12 @@ $(BUILD)/bench_vk_draws: $(T)/bench_vk_draws.cpp vk_renderer.cpp $(GFX_SRC) $(HD
 	$(CXX) -std=c++17 -O2 -g -Wall -Wextra -Werror -Wno-missing-field-initializers $(INC) $(T)/bench_vk_draws.cpp vk_renderer.cpp $(GFX_SRC) -o $@ -ldl -lpthread
 bench: $(BUILD)/bench_vk_draws
 	@"$(CURDIR)/$(BUILD)/bench_vk_draws"
+# Local PgraphTap producer benchmark (not in CI): ns per recorded method with a render thread draining the ring.
+$(BUILD)/bench_pgraph_tap: $(T)/bench_pgraph_tap.cpp pgraph_tap.cpp $(D)/nv2a.cpp $(HDR)
+	@mkdir -p $(BUILD)
+	$(CXX) -std=c++17 -O2 -g -Wall -Wextra -Werror -I../platform/mem $(T)/bench_pgraph_tap.cpp pgraph_tap.cpp $(D)/nv2a.cpp -o $@ -lpthread
+bench-tap: $(BUILD)/bench_pgraph_tap
+	@"$(CURDIR)/$(BUILD)/bench_pgraph_tap"
 
 clean:
 	rm -rf $(BUILD)
@@ -97,4 +103,4 @@ tsan:
 	@cd $(T) && TSAN_OPTIONS="halt_on_error=1:$$TSAN_OPTIONS" "$(CURDIR)/build/tsan/test_render_split" && \
 	  TSAN_OPTIONS="halt_on_error=1:$$TSAN_OPTIONS" "$(CURDIR)/build/tsan/test_pgraph_tap"
 
-.PHONY: all test tsan bench clean
+.PHONY: all test tsan bench bench-tap clean

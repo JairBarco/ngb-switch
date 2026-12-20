@@ -39,6 +39,7 @@ TEST(in_order_with_wrap) {
     tap.method(meth(0x0100, 99));  // before start: ignored
     tap.start(&c);
     for (std::uint32_t i = 0; i < 5000; ++i) tap.method(meth(0x1818, i));
+    tap.flush();  // the end of a pusher run: held-back records become visible
     for (int spin = 0; spin < 2000 && tap.counters().consumed < 5000; ++spin)
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
     tap.stop();
@@ -83,6 +84,7 @@ TEST(full_ring_drops_without_waiting_again) {
     tap.start(&c);
     const auto t0 = std::chrono::steady_clock::now();
     for (std::uint32_t i = 0; i < 2000; ++i) tap.method(meth(0x1818, i));
+    tap.flush();  // the end of a pusher run: held-back records become visible
     const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
     CHECK(ms < 1000);  // without the overflow state: ~1700 waits of 50 ms
     CHECK(tap.counters().dropped > 1000u);
@@ -90,6 +92,7 @@ TEST(full_ring_drops_without_waiting_again) {
     for (int spin = 0; spin < 2000 && tap.counters().consumed < tap.counters().pushed; ++spin)
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
     tap.method(meth(0x1818, 1));  // room again: recorded
+    tap.flush();  // the end of a pusher run: held-back records become visible
     for (int spin = 0; spin < 2000 && tap.counters().consumed < tap.counters().pushed; ++spin)
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
     tap.stop();
@@ -117,6 +120,7 @@ TEST(slow_render_thread_gets_backpressure_not_drops) {
     Slow c;
     tap.start(&c);
     for (std::uint32_t i = 0; i < 5000; ++i) tap.method(meth(0x1818, i));
+    tap.flush();  // the end of a pusher run: held-back records become visible
     for (int spin = 0; spin < 5000 && tap.counters().consumed < tap.counters().pushed; ++spin)
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
     tap.stop();
@@ -153,6 +157,7 @@ TEST(long_batch_with_heartbeat_is_not_a_stall) {
     LongBatch c;
     tap.start(&c);
     for (std::uint32_t i = 0; i < 1200; ++i) tap.method(meth(0x1818, i));
+    tap.flush();  // the end of a pusher run: held-back records become visible
     for (int spin = 0; spin < 5000 && tap.counters().consumed < tap.counters().pushed; ++spin)
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
     tap.stop();
@@ -226,6 +231,7 @@ TEST(reserve_makes_room_and_honours_cancel) {
     tap.start(&c);
     CHECK(tap.reserve(100, cancel));  // room in an empty ring
     tap.method(meth(0x1818, 0));  // the consumer takes this one and sticks on it
+    tap.flush();  // the end of a pusher run: held-back records become visible
     for (int spin = 0; spin < 2000 && tap.counters().consumed < 1; ++spin) std::this_thread::sleep_for(std::chrono::milliseconds(1));
     CHECK_EQ(tap.counters().consumed, 1u);
     for (std::uint32_t i = 0; i < 256; ++i) tap.method(meth(0x1818, i));  // fills the ring: nobody drains it
@@ -240,6 +246,37 @@ TEST(reserve_makes_room_and_honours_cancel) {
     c.release.store(true);
     tap.stop();
     CHECK_EQ(tap.counters().dropped, 0u);
+}
+
+// The producer publishes in groups of 64 records (one release store each), at every flip and at flush() (the end of a
+// pusher run); a held-back record is never lost, only handed over at the next of those points.
+TEST(records_publish_in_groups_at_flips_and_at_flush) {
+    PgraphTap tap(PgraphTap::Options{10, 0});
+    Collect c;
+    tap.start(&c);
+    auto settle = [&](std::uint64_t n) {
+        for (int spin = 0; spin < 2000 && tap.counters().consumed < n; ++spin)
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    };
+    for (std::uint32_t i = 0; i < 70; ++i) tap.method(meth(0x1818, i));
+    settle(64);
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    CHECK_EQ(tap.counters().pushed, 64u);  // the first group; 6 held back
+    CHECK_EQ(tap.counters().consumed, 64u);
+    tap.flush();
+    settle(70);
+    CHECK_EQ(tap.counters().consumed, 70u);
+    tap.flush();  // nothing held back: no change
+    CHECK_EQ(tap.counters().pushed, 70u);
+    tap.method(meth(0x1818, 70));
+    tap.method(meth(0x012C, 0));  // a flip publishes at once (flip_wait_ms 0: no wait)
+    settle(72);
+    tap.stop();
+    CHECK_EQ(tap.counters().consumed, 72u);
+    CHECK_EQ(c.params.size(), 72u);
+    bool ordered = c.params.size() == 72u;
+    for (std::size_t i = 0; ordered && i < 71; ++i) ordered = c.params[i] == i;
+    CHECK(ordered);
 }
 
 TEST(memory_without_model_is_null) {

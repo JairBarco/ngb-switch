@@ -89,6 +89,7 @@ public:
     bool reserve(std::size_t n, const std::atomic<bool>& cancel) override;
     void after_flip(const std::atomic<bool>& cancel) override;
     void set_deferred_flip(bool deferred) override { deferred_flip_.store(deferred, std::memory_order_release); }
+    void flush() override { publish(); }
     std::uint64_t consumer_busy_us() const override { return busy_us_.load(std::memory_order_relaxed); }
 
     // Render thread. The consumer is called on that thread only.
@@ -109,6 +110,13 @@ private:
         }
     };
     void run();
+    // Producer: make every recorded method visible to the render thread (one release store of head_). method()
+    // publishes every kPublish records and at each flip; flush() (the end of a pusher run) and every wait publish the
+    // rest, so the render thread never waits for a record the producer holds back.
+    static constexpr std::uint64_t kPublish = 64;
+    void publish() {
+        if (head_.load(std::memory_order_relaxed) != head_local_) head_.store(head_local_, std::memory_order_release);
+    }
     // Waits until the ring has `need` free slots under the stall rule. true: room. false: dropping (hung render
     // thread, overflowing_ set), or stopped / cancelled.
     bool wait_room(std::uint64_t h, std::size_t need, const std::atomic<bool>* cancel);
@@ -116,23 +124,39 @@ private:
     void park_on_tail(std::uint64_t seen_tail, std::int64_t max_us);  // producer: until tail_ moves (or max_us)
     void release_tail(std::uint64_t t);                                // render thread: tail_ = t, wake a parked producer
 
+    // Layout (rc9): the fields each thread writes sit on their own cache line, so the producer's per-method head_ store
+    // does not invalidate the line the render thread writes tail_ and heartbeat_ on, and vice versa (on the A57 every
+    // such write was a coherence miss on the other core). 64 bytes: the A57's and the M1 performance cores' L1 line
+    // is 64 or 128 bytes; 128 would double the padding for the M1 alone.
+    static constexpr std::size_t kLine = 64;
+    // Read-mostly: set at construction or start/stop, read by both threads.
     Options opt_;
     std::unique_ptr<Rec[]> ring_;
     std::uint64_t mask_;
-    std::atomic<std::uint64_t> head_{0}, tail_{0}, heartbeat_{0};
-    // Producer parking (addr_wait.hpp): the render thread bumps tail_seq_ after every tail_ store and wakes it while a
-    // producer waits (tail_waiters_), so a flip or ring-full wait ends when the slot is released, not at a sleep tick.
-    std::atomic<std::uint32_t> tail_seq_{0}, tail_waiters_{0};
-    std::atomic<std::uint64_t> dropped_{0}, flip_waits_{0}, flip_timeouts_{0}, flip_wait_us_{0}, full_waits_{0}, full_wait_us_{0};
-    std::atomic<std::uint64_t> batches_{0}, busy_us_{0}, busy_cpu_us_{0}, batch_max_us_{0}, slow_batches_{0};
-    std::atomic<std::uint64_t> first_drop_batch_{0};
-    bool overflowing_ = false;  // producer only: last full-ring wait timed out
+    std::atomic<bool> running_{false};
     std::atomic<bool> deferred_flip_{false};
+    std::atomic<dev::Nv2a*> nv2a_{nullptr};
+    // Producer (pusher or guest thread) writes.
+    alignas(kLine) std::atomic<std::uint64_t> head_{0};  // published records (the render thread reads up to here)
+    std::uint64_t head_local_ = 0;  // producer only: records written, head_local_ - head_ < kPublish outside a run end
+    // Producer only: the last tail_ it loaded (acquire). Free slots are at least mask_ + 1 - (head - tail_cache_), so
+    // method() reloads tail_ only when that bound says the ring is full; the acquire load that produced the cached
+    // value already ordered the render thread's reads of every slot below it before the producer's overwrite.
+    std::uint64_t tail_cache_ = 0;
     std::uint64_t flip_head_ = 0;   // producer only: ring position of the last flip whose wait was deferred
     bool flip_pending_ = false;
-    std::atomic<bool> running_{false};
-    std::atomic<dev::Nv2a*> nv2a_{nullptr};
-    Mem mem_;
+    bool overflowing_ = false;  // producer only: last full-ring wait timed out
+    // Producer parking (addr_wait.hpp): the render thread bumps tail_seq_ after every tail_ store and wakes it while a
+    // producer waits (tail_waiters_), so a flip or ring-full wait ends when the slot is released, not at a sleep tick.
+    std::atomic<std::uint32_t> tail_waiters_{0};
+    std::atomic<std::uint64_t> dropped_{0}, flip_waits_{0}, flip_timeouts_{0}, flip_wait_us_{0}, full_waits_{0}, full_wait_us_{0};
+    std::atomic<std::uint64_t> first_drop_batch_{0};
+    // Render thread writes.
+    alignas(kLine) std::atomic<std::uint64_t> tail_{0};
+    std::atomic<std::uint64_t> heartbeat_{0};
+    std::atomic<std::uint32_t> tail_seq_{0};
+    std::atomic<std::uint64_t> batches_{0}, busy_us_{0}, busy_cpu_us_{0}, batch_max_us_{0}, slow_batches_{0};
+    alignas(kLine) Mem mem_;  // read-mostly again, off the render thread's line
     Consumer* consumer_ = nullptr;
     std::thread thread_;
 };
