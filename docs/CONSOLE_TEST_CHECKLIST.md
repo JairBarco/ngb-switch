@@ -412,6 +412,9 @@ milestone, `SPLIT on=0`), the way back to one thread. Same scene both ways: the 
       (`present_ms_max`; a GPU-bound or compiling frame), `fallback=1` only after an R-06 GPU loss, `parse_flip_ms` and
       `parse_full_ms` growing slowly (the decode waiting for the record thread), `record_busy_ms` per minute below 60 %
       of a core.
+- [ ] **Upload ring (rc9).** `SPLIT ... ring_mb=` grows with the draws and `ring_misses` stays near 0 in gameplay (a
+      miss copies the draw instead; many misses: the GPU is far behind or the ring is small, try `NGB_SPLIT_RING=48`).
+      A/B with `NGB_SPLIT_RING=0` (the rc8 copies, `ring_mb=0`): same image, `record=` share lower with the ring.
 - [ ] **No new stalls.** No `HITCHES` increase, audio without new crackle (the record thread shares core 2 with audio
       and the presenter, below both).
 
