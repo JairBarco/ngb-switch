@@ -564,6 +564,8 @@ def main(argv):
     ap.add_argument("--mem-budget-mib", type=int, default=1403, help="planned application-mode total (MEMORY_BUDGET.md)")
     ap.add_argument("--update-goldens", action="store_true")
     ap.add_argument("--no-goldens", action="store_true")
+    ap.add_argument("--clean", action="store_true",
+                    help="run ~/ngb-local/clean.sh before the suite (off by default: never clean shared inputs unasked)")
     ap.add_argument("--harvest-save", nargs=2, metavar=("ROOT", "NAME"))
     a = ap.parse_args(argv)
     if a.harvest_save:
@@ -591,7 +593,8 @@ def main(argv):
     if not binary or not base:
         print("stability: no harness binary with --frame-log, or no root with game/default.xbe (build one with tools/host-boot/build.sh)")
         return 3
-    subprocess.call(["bash", os.path.join(LOCAL, "clean.sh")], stdout=subprocess.DEVNULL)
+    if a.clean and os.path.isfile(os.path.join(LOCAL, "clean.sh")):
+        subprocess.call(["bash", os.path.join(LOCAL, "clean.sh")], stdout=subprocess.DEVNULL)
     out = os.path.join(LOCAL, "stability", time.strftime("%Y%m%d-%H%M%S") + "-s%d" % seed)
     os.makedirs(out)
     gpath = os.path.join(LOCAL, "stability", "goldens.json")
