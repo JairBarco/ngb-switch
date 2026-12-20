@@ -9,6 +9,9 @@ Title ID  0x@TITLE_ID@
 This file was built on YOUR computer from YOUR OWN disc and contains the game's files. Keep it to yourself: do not
 share, upload or post it. This is not legal advice.
 
+rc9 REPLACES rc8: install this over rc8 (DBI overwrites it); saves and settings stay. What is new and the
+ngb-env.txt lines to go back are in INSTALL.txt (folder package) and TEST-CHECKLIST.txt.
+
 Needs
 -----
   - A console with custom firmware (Atmosphere) and signature patches (sigpatches).

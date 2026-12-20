@@ -67,6 +67,21 @@ For the shortcut's icon, copy one of the images in this folder to the SD card if
 Forwarders need Atmosphere with signature patches; installed unsigned titles can be flagged online, so stay offline
 or use emuMMC. Your console, your risk. This package does not include a forwarder.
 
+What's new in rc9 (since rc8)
+------------------------------
+rc9 REPLACES rc8: install it over rc8 the same way (saves and settings stay).
+  - Draw upload ring split from the main ring (32 MiB), less copying per draw in fights. Same picture.
+  - Faster range lookups in the command decoder (rangebase v2). Same picture.
+  - Ping-pong present: fewer GPU stalls at the end of a frame. Same picture.
+  - Draws now WAIT for their pipeline to compile (up to 400 ms per frame) instead of being skipped, so scene entry
+    should no longer show missing objects. A short hitch at scene entry is possible instead.
+  - New stability test suite (development only, no change for you).
+If rc9 is worse than rc8, go back one thing at a time with a line in ngb-env.txt:
+  NGB_PGRAPH_DRAW_WAIT=critical   rc8 behaviour: skip 3D draws while their pipeline compiles (try if scene entry hitches)
+  NGB_PGRAPH_PRESENT_COPY=1       the old present path (no ping-pong)
+  NGB_SPLIT_RING=0                no separate upload ring (every draw copies as before)
+  NGB_RENDER_SPLIT=0              one drawing thread (rc7 way)
+
 What's new in rc8 (since rc7)
 ------------------------------
   - One-file install (NSP): the game can be installed as a HOME-menu title with the game files inside it. See
@@ -90,7 +105,7 @@ What's new in rc8 (since rc7)
 (Earlier, in rc6: async push-buffer parse and vertex programs on the GPU by default, zpack v2.)
 (Earlier, in rc5: real game speed, audio fixed, fewer stutters, + no longer quits, widescreen after a restart.)
 
-What to expect at start (0.9.0-rc8)
+What to expect at start (0.9.0-rc9)
 -----------------------------------
 A plain BLACK screen for a few seconds is normal: the game is loading. Do nothing. Then the game's own screens come:
 its notice screens, then the intro movie (about a minute), then the title. All of that comes before the title menu.
