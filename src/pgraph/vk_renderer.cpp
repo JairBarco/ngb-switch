@@ -198,6 +198,13 @@ VkNvRenderer::Img* VkNvRenderer::draw_target(const NvSurface& s) {
 bool VkNvRenderer::resolve(const NvSurface& s) {
     auto ms = mstargets_.find(skey(s.color_offset, s.w, s.h));
     auto one = targets_.find(skey(s.color_offset, s.w, s.h));
+    // Every reader of the 1x target (flip, readback, render target as texture) comes through here: owed ping-pong pixels
+    // are copied in first, unless the resolve below overwrites the whole image.
+    if (one != targets_.end()) {
+        const bool whole = ms != mstargets_.end() && ms->second.ms_dirty && ms->second.w == one->second.w &&
+                           ms->second.h == one->second.h;
+        if (!settle_target(one->second, whole)) return false;
+    }
     if (ms == mstargets_.end() || one == targets_.end() || !ms->second.ms_dirty) return true;
     if (ms->second.w != one->second.w || ms->second.h != one->second.h) return true;
     if (!begin_cmd()) return false;
@@ -389,6 +396,7 @@ bool VkNvRenderer::init_common() {
     // (host harness and console ngb-env.txt); unset keeps kDefaultGpuVp.
     if (const char* e = std::getenv("NGB_PGRAPH_GPU_VP")) gpu_vp_ = e[0] != '0';
     if (env_off("NGB_PGRAPH_CLEAR_FULL")) clear_full_ = false;   // rc8 A/B: whole-surface clears as quads again
+    if (const char* e = std::getenv("NGB_PGRAPH_PRESENT_COPY")) present_swap_ = e[0] == '0';   // rc9 A/B: copy per flip
     if (const char* e = std::getenv("NGB_PGRAPH_INDEX_GEN")) index_gen_ = e[0] != '0';
     // rc7: NGB_PGRAPH_DRAW_WAIT=skip|critical|all (DrawWait); unset or anything else keeps kDefaultDrawWait.
     if (const char* e = std::getenv("NGB_PGRAPH_DRAW_WAIT")) {
@@ -867,14 +875,18 @@ void VkNvRenderer::destroy_image(Img& im) {
     for (auto& f : im.fbz) vk_.DestroyFramebuffer(dev_, f.second, nullptr);
     // A zeta image going away: drop the colour targets' framebuffers that use it.
     if (im.aspect != VK_IMAGE_ASPECT_COLOR_BIT && im.view)
-        for (auto* m : {&targets_, &mstargets_})
-            for (auto& t : *m) {
-                auto f = t.second.fbz.find(im.view);
-                if (f != t.second.fbz.end()) {
-                    vk_.DestroyFramebuffer(dev_, f->second, nullptr);
-                    t.second.fbz.erase(f);
-                }
+    {
+        auto drop = [&](Img& t) {
+            auto f = t.fbz.find(im.view);
+            if (f != t.fbz.end()) {
+                vk_.DestroyFramebuffer(dev_, f->second, nullptr);
+                t.fbz.erase(f);
             }
+        };
+        for (auto* m : {&targets_, &mstargets_})
+            for (auto& t : *m) drop(t.second);
+        for (Img& p : present_) drop(p);   // ping-pong: a present image was a target and keeps its framebuffers
+    }
     if (im.fb) vk_.DestroyFramebuffer(dev_, im.fb, nullptr);
     if (im.view) vk_.DestroyImageView(dev_, im.view, nullptr);
     if (im.img) vk_.DestroyImage(dev_, im.img, nullptr);
@@ -1141,7 +1153,8 @@ void VkNvRenderer::barrier2(Img& a, VkImageLayout ta, Img& b, VkImageLayout tb) 
         VkImageMemoryBarrier& m = ib[n++];
         m = VkImageMemoryBarrier{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
         VkPipelineStageFlags s0, s1;
-        if (is_present_image(im)) {
+        if (im.handed_out || is_present_image(im)) {
+            im.handed_out = false;
             s0 = s1 = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
             m.srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT;
             m.dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
@@ -1334,8 +1347,44 @@ VkNvRenderer::Img* VkNvRenderer::target(const NvSurface& s) {
         vk_.CmdClearColorImage(cmd_, it->second.img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &black, 1, &rng);
         barrier(it->second, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
     }
+    // Ping-pong present: the pixels of the last flip are owed unless the caller clears the whole 1x surface next; a
+    // depth/stencil clear (no_color_) only needs the target as the pass's colour attachment, which LOAD/STORE keeps.
+    if (!no_color_ && !settle_target(it->second, whole_write_ && samples_ == VK_SAMPLE_COUNT_1_BIT)) return nullptr;
     it->second.last_use = flips_;
     return &it->second;
+}
+
+bool VkNvRenderer::settle_target(Img& t, bool whole) {
+    if (!t.fill_from) return true;
+    const VkImage from = t.fill_from;
+    t.fill_from = VK_NULL_HANDLE;
+    if (whole) {
+        ++work_.present_fills_skipped;
+        return true;
+    }
+    Img* src = nullptr;
+    for (Img& p : present_)
+        if (p.img == from) src = &p;
+    // fill_targets_from() runs before a present image is reused or destroyed, so the source is always still there.
+    if (!src || src->w != t.w || src->h != t.h) return true;
+    if (!begin_cmd()) return false;
+    end_pass();
+    gpu_mark(GpuSeg::Copy, src);
+    barrier2(*src, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, t, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+    VkImageCopy cp{};
+    cp.srcSubresource = cp.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+    cp.extent = {static_cast<std::uint32_t>(t.w), static_cast<std::uint32_t>(t.h), 1};
+    vk_.CmdCopyImage(cmd_, src->img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, t.img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &cp);
+    barrier(t, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+    ++work_.present_fills;
+    return true;
+}
+
+bool VkNvRenderer::fill_targets_from(VkImage src) {
+    if (!src) return true;
+    for (auto& t : targets_)
+        if (t.second.fill_from == src && !settle_target(t.second)) return false;
+    return true;
 }
 
 VkRenderPass VkNvRenderer::render_pass_of(const PipeKey& k) {
@@ -2195,7 +2244,9 @@ void VkNvRenderer::clear(const NvSurface& s, const IRect& rect, const gfx::Vec4&
     // the console's GPU). Anything partial keeps the quad, whose edges follow the rasteriser at fractional scales.
     if ((channel_mask & 0xF) == 0xF && x0 == 0 && y0 == 0 && x1 == s.w && y1 == s.h && clear_full_ && ok_) {
         if (!begin_cmd()) return;
+        whole_write_ = true;   // ping-pong present: the owed pixels of the last flip are not copied back for this
         Img* tgt = draw_target(s);
+        whole_write_ = false;
         if (!tgt) return;
         Img* zt = zeta(s);
         if (!begin_pass(tgt, zt)) return;
@@ -2740,7 +2791,9 @@ void VkNvRenderer::clear_zs(const NvSurface& s, const IRect& rect, bool depth, f
     const int x0 = std::max(0, rect.x0), y0 = std::max(0, rect.y0), x1 = std::min(s.w, rect.x1), y1 = std::min(s.h, rect.y1);
     if (x0 >= x1 || y0 >= y1) return;
     if (!begin_cmd()) return;
+    no_color_ = true;   // ping-pong present: a depth/stencil clear leaves the colour alone, the owed pixels stay owed
     Img* tgt = draw_target(s);
+    no_color_ = false;
     Img* zt = tgt ? zeta(s) : nullptr;
     if (!zt || !begin_pass(tgt, zt)) return;
     const double sx = static_cast<double>(tgt->w) / s.w, sy = static_cast<double>(tgt->h) / s.h;
@@ -2777,6 +2830,33 @@ bool VkNvRenderer::snapshot(const NvSurface& s, GpuFrame* out, VkImage avoid) {
     std::size_t pick = present_seq_ % kPresentImages;
     if (avoid && present_[pick].img == avoid) pick = (pick + 1) % kPresentImages;
     Img& dst = present_[pick];
+    // Targets still owed the frame this image holds get it now, before it is reused or destroyed.
+    if (!fill_targets_from(dst.img)) return false;
+    if (present_swap_ && samples_ == VK_SAMPLE_COUNT_1_BIT && dst.img && dst.fb && dst.w == src.w && dst.h == src.h &&
+        dst.format == src.format) {
+        // Ping-pong (rc9, FRAME_BUDGET option 5): the target's image itself is handed out and the oldest present image
+        // becomes the target, owing the frame's pixels until the title overwrites the whole surface or reads it
+        // (settle_target). Same pixels as the copy below; no 1080x720 copy when the title clears first.
+        if (!begin_cmd()) return false;
+        end_pass();
+        std::swap(src, dst);
+        std::swap(src.last_use, dst.last_use);
+        src.fill_from = dst.img;
+        src.handed_out = true;   // a consumer read it: its next transition waits for all commands
+        dst.fill_from = VK_NULL_HANDLE;
+        barrier(dst, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);   // a present image: full dependency
+        ++work_.present_swaps;
+        if (!flush()) return false;
+        out->image = dst.img;
+        out->view = dst.view;
+        out->format = dst.format;
+        out->layout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+        out->w = dst.w;
+        out->h = dst.h;
+        out->seq = ++present_seq_;
+        out->has_alpha = gfx::nv_format_has_alpha(s.color_format);
+        return true;
+    }
     if (dst.img && (dst.w != src.w || dst.h != src.h)) {
         // A consumer on the shared queue may still read the old image: the whole device goes idle first.
         wait_idle();
@@ -2788,9 +2868,10 @@ bool VkNvRenderer::snapshot(const NvSurface& s, GpuFrame* out, VkImage avoid) {
         }
         destroy_image(dst);
     }
-    if (!dst.img && !create_image(src.w, src.h, VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT |
-                                                    VK_IMAGE_USAGE_SAMPLED_BIT, &dst))
-        return false;
+    // With ping-pong on, a present image can become a render target: same usage as a target.
+    VkImageUsageFlags pu = VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+    if (present_swap_) pu |= VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+    if (!dst.img && !create_image(src.w, src.h, pu, &dst)) return false;
     if (!begin_cmd()) return false;
     end_pass();
     gpu_mark(GpuSeg::Copy, &src);
@@ -2800,6 +2881,7 @@ bool VkNvRenderer::snapshot(const NvSurface& s, GpuFrame* out, VkImage avoid) {
     cp.extent = {static_cast<std::uint32_t>(src.w), static_cast<std::uint32_t>(src.h), 1};
     vk_.CmdCopyImage(cmd_, src.img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, dst.img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &cp);
     barrier2(dst, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, src, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+    ++work_.present_copies;
     // Submitted, not waited for: the consumer's barrier on the same queue orders its blit after this copy.
     if (!flush()) return false;
     out->image = dst.img;

@@ -617,6 +617,11 @@ std::string HostFrames::summary() const {
                       w.ns_draw / 1e6, w.ns_tex / 1e6, w.ns_pipe / 1e6, w.ns_desc / 1e6, w.ns_fence / 1e6, w.ns_snap / 1e6,
                       (unsigned long long)w.submits, (unsigned long long)impl_->vk.descriptor_set_reuses());
         out += t;
+        // rc9 ping-pong present: flips handed out by swapping images, by copying; owed pixels copied back or skipped.
+        std::snprintf(t, sizeof t, "\npgraph: present swaps=%llu copies=%llu fills=%llu fills_skipped=%llu",
+                      (unsigned long long)w.present_swaps, (unsigned long long)w.present_copies,
+                      (unsigned long long)w.present_fills, (unsigned long long)w.present_fills_skipped);
+        out += t;
         std::snprintf(t, sizeof t, "\npgraph: memory rings_mb=%.1f ring_grows=%llu targets_mb=%.1f target_peak_mb=%.1f evicted=%llu",
                       impl_->vk.ring_bytes() / 1048576.0, (unsigned long long)w.ring_grows,
                       impl_->vk.target_bytes() / 1048576.0, w.target_peak_bytes / 1048576.0,

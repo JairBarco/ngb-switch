@@ -245,6 +245,9 @@ public:
     struct WorkCounters {
         std::uint64_t passes = 0, barriers = 0, vertex_bytes = 0, ring_flushes = 0, draws = 0;
         std::uint64_t full_clears = 0;   // whole-surface colour clears done as vkCmdClearAttachments (rc8)
+        // Ping-pong present (rc9): flips presented by swapping the target with a present image instead of copying it;
+        // targets whose owed pixels were copied back (fills) or overwritten whole first (fills skipped).
+        std::uint64_t present_swaps = 0, present_copies = 0, present_fills = 0, present_fills_skipped = 0;
         std::uint64_t ff_draws = 0, ff_state_writes = 0;   // GPU fixed-function draws; FF state blocks written
         std::uint64_t vp_draws = 0, vp_prog_writes = 0, vp_state_writes = 0;   // GPU vertex-program draws; blocks written
         double pipeline_ms = 0, pipeline_max_ms = 0, fence_wait_max_ms = 0;   // pipeline creation; longest fence wait
@@ -323,6 +326,12 @@ private:
         int levels = 1;               // mip levels
         std::uint64_t serial = 0;     // textures: the submit (1-based count) of the last batch that used it
         std::map<VkImageView, VkFramebuffer> fbz;  // colour targets: framebuffers with a zeta view
+        // Ping-pong present (rc9): a colour target whose image was handed out at a flip gets the oldest present image
+        // in its place; until the title writes the whole surface, its pixels are owed from `fill_from` (the present
+        // image now holding them), copied in on the first other use. `handed_out`: a consumer on the shared queue
+        // read this image, so its next transition keeps the full all-commands dependency.
+        VkImage fill_from = VK_NULL_HANDLE;
+        bool handed_out = false;
     };
     // blend enable, sfactor, dfactor, equation, colour mask, depth/stencil/raster bits, zeta format (0 = none),
     // samples per pixel, vertex stage (0 = pre-transformed vertices, else NvFfVariant::key() of the FF shader),
@@ -462,6 +471,10 @@ private:
     // Two layout transitions in one vkCmdPipelineBarrier (resolve, snapshot, a pass with depth); either may be a no-op.
     void barrier2(Img& a, VkImageLayout ta, Img& b, VkImageLayout tb);
     bool is_present_image(const Img& im) const;
+    // Ping-pong present: copies the owed pixels into `t` (fill_from), or drops the debt when `whole` (the caller writes
+    // every pixel next). fill_targets_from() settles every target owed from one present image before it is reused.
+    bool settle_target(Img& t, bool whole = false);
+    bool fill_targets_from(VkImage src);
     // Submit contexts (three by default, two with NGB_PGRAPH_CONTEXTS=2): flush() submits the recording context and
     // switches to the oldest other one, waiting
     // only for that one's previous submit; wait_idle() also waits for the one just submitted.
@@ -625,6 +638,9 @@ private:
     // Per-pass profiling: timestamps 2.. of the pool mark segment starts (pass_q_ of them, 0 = off); segs_ is the
     // recording context's segment list. gpu_mark() closes the open segment and opens one of `kind` (outside a pass).
     bool clear_full_ = true;
+    bool present_swap_ = true;    // rc9 ping-pong present; NGB_PGRAPH_PRESENT_COPY=1 copies at every flip as before
+    bool whole_write_ = false;    // set by clear() around a whole-surface clear: target() skips the owed fill
+    bool no_color_ = false;       // set by clear_zs(): target() leaves the owed fill for the next colour use
     std::uint32_t pass_q_ = 0;
     std::vector<GpuSegMeta> segs_;
     GpuPassStats pass_stats_;
