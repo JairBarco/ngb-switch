@@ -8,10 +8,12 @@
 #include "../gfx/test_util.hpp"
 
 #include "../../src/gfx/hash.hpp"
+#include "../../src/gfx/vtx_index.hpp"
 #include "../../src/pgraph/render_split.hpp"
 
 #include <algorithm>
 #include <atomic>
+#include <cstdlib>
 #include <chrono>
 #include <cstring>
 #include <mutex>
@@ -542,6 +544,167 @@ TEST(env_switch_is_on_unless_exactly_zero) {
     setenv("NGB_RENDER_SPLIT", "0", 1);
     CHECK(!ngb::pgraph::render_split_from_env());
     unsetenv("NGB_RENDER_SPLIT");
+}
+
+// Upload ring (rc9): a target that offers one gets the attribute bytes and the triangle list written once into it by the
+// parse thread, and must see exactly what a direct draw would hand it (same calls, the same vertex-ring bytes and
+// layouts, the same lists); ring bytes are never rewritten while the simulated GPU may still read them.
+namespace {
+struct RingTarget final : NvRenderer {
+    explicit RingTarget(std::size_t ring_size, unsigned draws_per_submit, unsigned lag, bool gpu_stuck = false)
+        : t(true), mem(ring_size + 64), per_submit(draws_per_submit), lag_(lag), stuck(gpu_stuck) {}
+    Trace t;
+    std::vector<std::uint8_t> mem;
+    unsigned per_submit, lag_;
+    bool stuck;
+    std::uint64_t draws = 0, submit = 0, completed = 0, ring_draws = 0, ring_lists = 0, violations = 0;
+    struct Live {
+        const std::uint8_t* p;
+        std::size_t n;
+        std::uint64_t serial, hash;
+    };
+    std::vector<Live> live;
+    std::uint8_t* base() { return mem.data() + (64 - reinterpret_cast<std::uintptr_t>(mem.data()) % 64) % 64; }
+    NvUploadRing upload_ring(std::size_t) override { return NvUploadRing{base(), mem.size() - 64}; }
+    std::uint64_t gpu_next() const override { return submit + 1; }
+    std::uint64_t gpu_done() const override { return completed; }
+    bool index_gen() const override { return true; }
+    bool gpu_ff() const override { return true; }
+    bool gpu_vp() const override { return true; }
+    bool fatal() const override { return false; }
+    // Every live region still holds the bytes it had at its draw; then the simulated GPU moves on.
+    void gpu_step() {
+        for (const Live& l : live)
+            if (hash64_fast(l.p, l.n) != l.hash) ++violations;
+        if (++draws % per_submit == 0) ++submit;
+        if (!stuck) completed = submit > lag_ ? submit - lag_ : 0;
+        live.erase(std::remove_if(live.begin(), live.end(), [&](const Live& l) { return l.serial <= completed; }), live.end());
+    }
+    void track(const void* p, std::size_t n) {
+        const auto* b = static_cast<const std::uint8_t*>(p);
+        CHECK(b >= base() && b + n <= base() + (mem.size() - 64));
+        live.push_back(Live{b, n, submit + 1, hash64_fast(b, n)});
+    }
+    // The list the draw names, resolved as a renderer would read it: Kelvin's, the ring's, or a sequential one.
+    template <class D>
+    void resolve(const D& d, std::vector<std::uint32_t>* list) {
+        if (d.idx) { *list = *d.idx; return; }
+        if (d.ring.ring_idx) {
+            CHECK(d.ring.in_ring);
+            list->assign(d.ring.ring_idx, d.ring.ring_idx + d.gen.count);
+            track(d.ring.ring_idx, d.gen.count * 4);
+            ++ring_lists;
+            return;
+        }
+        CHECK(d.gen.gidx == nullptr && d.gen.prim == vtx::kTriangles);   // only a sequential list travels as a description
+        list->resize(d.gen.count);
+        for (std::size_t i = 0; i < list->size(); ++i) (*list)[i] = static_cast<std::uint32_t>(i);
+    }
+    template <class D>
+    void attrs(const D& d) {
+        if (!d.ring.in_ring) return;
+        ++ring_draws;
+        for (const NvFfAttr& a : d.attr)
+            if (a.count && a.data) track(a.data, a.bytes);
+    }
+    void clear(const NvSurface& s, const IRect& r, const Vec4& c, unsigned m) override { t.clear(s, r, c, m); }
+    void clear_zs(const NvSurface& s, const IRect& r, bool d, float z, bool st, std::uint8_t v) override { t.clear_zs(s, r, d, z, st, v); }
+    void draw(const NvSurface& s, const NvDrawState& st, const std::vector<NvVertex>& v) override { t.draw(s, st, v); }
+    void draw_indexed(const NvSurface& s, const NvDrawState& st, const std::vector<NvVertex>& v,
+                      const std::vector<std::uint32_t>& idx) override { t.draw_indexed(s, st, v, idx); }
+    void draw_ff(const NvSurface& s, const NvDrawState& st, const NvFfDraw& d) override {
+        std::vector<std::uint32_t> list;
+        resolve(d, &list);
+        attrs(d);
+        NvFfDraw c = d;
+        c.idx = &list;
+        t.draw_ff(s, st, c);
+        gpu_step();
+    }
+    void draw_vp(const NvSurface& s, const NvDrawState& st, const NvVpDraw& d) override {
+        std::vector<std::uint32_t> list;
+        resolve(d, &list);
+        attrs(d);
+        NvVpDraw c = d;
+        c.idx = &list;
+        t.draw_vp(s, st, c);
+        gpu_step();
+    }
+    void set_quality(const NvQuality& q) override { t.set_quality(q); }
+    bool read(const NvSurface& s, Image* out) override { return t.read(s, out); }
+};
+
+Run run_ring(ngbt_nv::Stream s, RingTarget& rt, int slow_ms, RenderSplit::Counters* counters) {
+    rt.t.slow_ms = slow_ms;
+    Run out;
+    {
+        RenderSplit::Options o;
+        o.ring_bytes = rt.mem.size() - 64;
+        RenderSplit split(rt, o);
+        split.start();
+        CHECK(split.index_gen());
+        Kelvin k(split, &s.ram);
+        k.set_shadow_policy(s.shadows_lit ? Kelvin::ShadowPolicy::Lit : Kelvin::ShadowPolicy::Legacy);
+        k.set_present([&](const NvSurface& surf) {
+            split.flip([&rt, &out, surf] {
+                rt.t.on_call(mix(8, digest_state(surf, NvDrawState(), &rt.t.gens)));
+                out.got = rt.t.read(surf, &out.img);
+            });
+        });
+        for (const auto& mp : s.m) k.method(0x97, mp.first, mp.second);
+        split.stop();
+        *counters = split.counters();
+    }
+    out.calls = rt.t.calls;
+    out.ring = rt.t.ring.bytes;
+    out.layouts = rt.t.ring.layouts;
+    return out;
+}
+}  // namespace
+
+TEST(upload_ring_draws_are_identical_and_written_once) {
+    std::uint64_t ring_draws = 0, ring_lists = 0;
+    for (const ngbt_nv::Stream& s : ngbt_nv::all_scenes()) {
+        const Run d = run_direct(s, true);
+        for (int slow : {0, 1}) {
+            RingTarget rt(16u << 20, 3, 2);
+            RenderSplit::Counters c;
+            same(d, run_ring(s, rt, slow, &c), s.name + " (upload ring)");
+            CHECK(rt.violations == 0);
+            CHECK(c.ring_misses == 0);
+            ring_draws += rt.ring_draws;
+            ring_lists += rt.ring_lists;
+        }
+    }
+    CHECK(ring_draws > 0 && ring_lists > 0);
+}
+
+TEST(a_small_or_stuck_ring_copies_instead_and_never_rewrites_live_bytes) {
+    std::uint64_t used[2] = {}, misses[2] = {};
+    for (const ngbt_nv::Stream& s : ngbt_nv::all_scenes()) {
+        const Run d = run_direct(s, true);
+        for (bool stuck : {false, true}) {
+            RingTarget rt(4096, 1, 3, stuck);   // wraps often; stuck: the GPU never completes, so it fills and stays full
+            RenderSplit::Counters c;
+            same(d, run_ring(s, rt, 0, &c), s.name + (stuck ? " (stuck ring)" : " (small ring)"));
+            CHECK(rt.violations == 0);
+            used[stuck] += rt.ring_draws;
+            misses[stuck] += c.ring_misses;
+        }
+    }
+    std::fprintf(stderr, "small ring: %llu ring draws, %llu misses; stuck: %llu, %llu\n", (unsigned long long)used[0],
+                 (unsigned long long)misses[0], (unsigned long long)used[1], (unsigned long long)misses[1]);
+    CHECK(used[0] > 0 && misses[1] > 0);
+}
+
+TEST(no_upload_ring_env_keeps_the_copy_path) {
+    setenv("NGB_SPLIT_RING", "0", 1);
+    RingTarget rt(1u << 20, 1, 1);
+    RenderSplit split(rt);
+    split.start();
+    CHECK(!split.index_gen());   // without the ring Kelvin builds the list, as before
+    split.stop();
+    unsetenv("NGB_SPLIT_RING");
 }
 
 int main() { return ngbt::run_all("test_render_split"); }

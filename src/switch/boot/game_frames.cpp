@@ -562,7 +562,7 @@ std::string GameFrames::split_line() const {
     std::snprintf(b, sizeof b,
                   "SPLIT on=%d mode=%s fallback=%llu reason=%s ahead_max=%llu flips=%llu cmds=%llu depth_avg=%.1f depth_max=%llu queued_mb_max=%.1f copy_mb=%.1f "
                   "parse_full_waits=%llu parse_full_ms=%llu parse_flip_waits=%llu parse_flip_ms=%llu record_busy_ms=%llu "
-                  "record_idle_ms=%llu lag_ms_avg=%.2f lag_ms_max=%.2f lag_prev_ms_max=%.2f present_ms_max=%.2f state_mb=%.1f",
+                  "record_idle_ms=%llu lag_ms_avg=%.2f lag_ms_max=%.2f lag_prev_ms_max=%.2f present_ms_max=%.2f state_mb=%.1f ring_mb=%.1f ring_misses=%llu",
                   on ? 1 : 0, on ? "split" : "inline", (unsigned long long)(c.fallbacks + (lost ? 1 : 0)), reason,
                   (unsigned long long)c.ahead_max, (unsigned long long)c.flips, (unsigned long long)c.cmds,
                   c.depth_samples ? double(c.depth_sum) / double(c.depth_samples) : 0.0, (unsigned long long)c.depth_max,
@@ -570,7 +570,8 @@ std::string GameFrames::split_line() const {
                   (unsigned long long)(c.parse_full_us / 1000), (unsigned long long)c.parse_flip_waits,
                   (unsigned long long)(c.parse_flip_us / 1000), (unsigned long long)(c.record_busy_us / 1000),
                   (unsigned long long)(c.record_idle_us / 1000), c.flips ? c.lag_us_sum / 1000.0 / double(c.flips) : 0.0,
-                  c.lag_us_max / 1000.0, c.lag_prev_us_max / 1000.0, c.flip_exec_us_max / 1000.0, c.state_bytes / 1048576.0);
+                  c.lag_us_max / 1000.0, c.lag_prev_us_max / 1000.0, c.flip_exec_us_max / 1000.0, c.state_bytes / 1048576.0,
+                  c.ring_bytes / 1048576.0, (unsigned long long)c.ring_misses);
     return b;
 }
 

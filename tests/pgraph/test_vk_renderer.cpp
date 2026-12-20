@@ -7,6 +7,7 @@
 
 #include "../../src/gfx/image.hpp"
 #include "../../src/pgraph/vk_loader.hpp"
+#include "../../src/pgraph/render_split.hpp"
 #include "../../src/pgraph/vk_renderer.hpp"
 
 #include <chrono>
@@ -140,6 +141,33 @@ int main() {
             if (!ok) {
                 std::printf("  index-gen %s %s: FAIL (max delta %d over %zu)\n", vp_on ? "vp" : "ff", s.name.c_str(),
                             c.max_delta, c.over_tolerance);
+                ++failed;
+            }
+        }
+    }
+    vk.set_gpu_vp(ngb::pgraph::VkNvRenderer::kDefaultGpuVp);
+    // rc9: through the render split with the upload ring (attributes and lists written once by the parse thread, drawn
+    // in place) against direct drawing: every stream, both GPU vertex paths, pixel for pixel.
+    for (int vp_on = 0; vp_on < 2; ++vp_on) {
+        vk.set_gpu_vp(vp_on != 0);
+        for (ngbt_nv::Stream& s : ngbt_nv::all_scenes()) {
+            Image direct, ring;
+            ngb::gfx::KelvinStats kd, kr;
+            bool ok = ngbt_nv::run(s, vk, &direct, &kd);
+            ngb::pgraph::RenderSplit::Counters sc;
+            {
+                ngb::pgraph::RenderSplit split(vk);
+                split.start();
+                ok = ok && split.index_gen() && ngbt_nv::run(s, split, &ring, &kr);
+                split.stop();
+                sc = split.counters();
+            }
+            const CompareResult c = ok ? compare_images(ring, direct, nullptr, 0) : CompareResult{};
+            ok = ok && !c.size_mismatch && c.over_tolerance == 0 && c.max_delta == 0 && kd.triangles == kr.triangles &&
+                 (kr.draws_ff_gpu + kr.draws_vp_gpu == 0 || sc.ring_bytes > 0);
+            if (!ok) {
+                std::printf("  upload ring %s %s: FAIL (max delta %d over %zu, ring %llu bytes)\n", vp_on ? "vp" : "ff",
+                            s.name.c_str(), c.max_delta, c.over_tolerance, (unsigned long long)sc.ring_bytes);
                 ++failed;
             }
         }

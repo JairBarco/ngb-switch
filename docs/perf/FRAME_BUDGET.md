@@ -1089,7 +1089,7 @@ each thread reads the other's position only when it would block, and texture and
 the parse thread when it reuses a slot (no reference counts moving between the cores). Per draw (fight / walk): record
 4.55 -> 4.1 / 2.96 -> 2.65 us, parse 6.15 -> 5.8 / 3.70 -> 3.43 us. Not cut: the guest attribute bytes are still copied
 twice (parse into the arena, record into the vertex ring; about 9 KB per draw, 2 MB per fight flip); removing one copy
-needs the parse thread to write into the renderer's ring. A 2 MiB arena instead of 16 MiB changed nothing measurable.
+needs the parse thread to write into the renderer's ring (done in rc9: "rc9: the render split's upload ring" below). A 2 MiB arena instead of 16 MiB changed nothing measurable.
 
 **Guest on the host.** Guest CPU per flip is 12-15 % higher with the split on (fight 1.82 vs 1.58 ms) with the same
 kernel calls, MMIO and kicks. Forcing the record thread onto the efficiency cores (QoS utility) leaves it at 1.80, so it
@@ -1126,6 +1126,43 @@ least 20 % of it; `reason=gpu_lost` after the R-06 fallback; with fewer than 3 c
 (`reason=cores`: the record thread never goes on the guest's core, and on the decode's it would only add work). The
 `SPLIT` line also has `ahead_max` (flips posted and not finished, 2 at most). The console A/B (CONSOLE_TEST_CHECKLIST "Render
 split A/B") checks it on the hardware.
+
+### rc9: the render split's upload ring (host, 2026-12-19)
+
+**What.** The rc8 split copied each raw draw's guest attribute bytes twice (parse thread into its arena, record thread
+into the renderer's vertex ring; about 2 MB per fight flip) and its triangle list three times (Kelvin's list, the queued
+copy, the index ring). `VkNvRenderer::upload_ring()` now hands the split one host-coherent buffer (32 MiB, storage and
+index usage, shared by the submit contexts): the parse thread writes the attribute blocks (the same packing as before)
+and the triangle list (built from Kelvin's index description, `index_gen`) into it once, and the record thread's draw
+names them there (descriptor binding 5 and the index buffer point at the ring; no copy). Ring bytes are reused only after
+the GPU finished the submit of the last draw that named them (the record thread notes `gpu_next()` per draw and
+publishes positions as `gpu_done()` passes them); a draw that does not fit is copied as before, so the parse thread
+never waits for the GPU. 16 MiB missed about 10 % of the fight route's draws (the GPU is two submits behind with three
+contexts), 32 MiB none; the copy arena drops from 16 to 4 MiB (it now holds the state deltas and the rare miss).
+`NGB_SPLIT_RING=0` (host env, console `ngb-env.txt`) turns it off, `=<n>` sizes it in MiB; `SPLIT` / `pgraph: split`
+lines gain `ring_mb` and `ring_misses`.
+
+**Identity and tests (H).** `fight.txt` and `gameplay-long.txt` from boot to 420 s, `--deterministic-capture
+--console-memory`, `NGB_CONSOLE_MEM=1` build, frames every 120th: 210/210 PNG frames and the WAV byte-identical against
+`origin/main` on both routes. Unit tests: every synthetic stream through the split with a ring target gives the same
+calls, vertex-ring bytes, layouts and lists as direct; a 4 KiB ring and a GPU that never completes (misses, wrap) give
+the same and never rewrite a byte a pending submit names; Vulkan: every stream through the split with the ring, both
+GPU vertex paths, pixel-identical to direct (MoltenVK, lavapipe). TSan clean (`make -C src/pgraph tsan`).
+
+**Cost (H, M1, two pairs, second pair in reversed order).** Copied bytes over the fight route 50.9 GB -> 0.5 GB (the
+state deltas). Per flip, ms of thread CPU, and the model (render x12 / x14.5, GPU x8, guest x10, as above):
+
+| | parse | record | render p50 / p95 x12 | render p50 / p95 x14.5 | model p50 / p95 x12 | model p50 / p95 x14.5 |
+|---|---|---|---|---|---|---|
+| fight, main | 1.71-1.78 | 1.19-1.20 | 20.4-21.1 / 23.9-24.3 | 24.6-25.5 / 28.9-29.3 | 33.3 / 33.3 | 33.3 / 33.3 |
+| fight, ring | 1.64-1.68 | 0.81-0.82 | 19.5-20.1 / 22.1-23.2 | 23.6-24.3 / 26.7-28.0 | 33.3 / 33.3 | 33.3 / 33.3 |
+| walk, main | 1.09-1.10 | 0.80-0.82 | 10.2-10.5 / 26.9-27.9 | 12.4-12.7 / 32.6-33.7 | 16.7 / 33.3 | 16.7 / 33.3-50.0 |
+| walk, ring | 1.04-1.06 | 0.63-0.66 | 9.3-9.5 / 25.5-26.6 | 11.2-11.5 / 30.8-32.1 | 16.7 / 33.3 | 16.7 / 33.3 |
+
+Record thread -31 % (fight) and -20 % (walk), parse thread (the larger of the two, the render term) -4 to -5 %: the
+parse keeps one copy (guest into the ring) and loses the list copy. Fight profile (`sample`, fight window): record-thread
+`memmove` 11.8 % -> 2.2 %, parse-thread `memmove` 10.0 % -> 6.2 %, the list copy (`vector::assign`, 2.5 %) gone. Next on
+the parse thread: `vtx::tri_list` 7.6-8.4 %, Kelvin's method dispatch about 8 %, texture hashing about 4-6 %.
 
 ## ADR 0042 PGO (host proxies, 2026-12-19)
 

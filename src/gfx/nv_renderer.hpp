@@ -187,11 +187,25 @@ struct NvIndexGen {
     const std::uint32_t* gidx = nullptr;
     std::uint32_t base = 0;
 };
+// A byte ring the renderer owns and the GPU reads in place (NvRenderer::upload_ring): a producer on another thread
+// (RenderSplit) writes a draw's attribute bytes and triangle list into it once, and the draw names them there instead
+// of the renderer copying them into its own rings. Persistently mapped, host-coherent.
+struct NvUploadRing {
+    std::uint8_t* map = nullptr;
+    std::size_t size = 0;   // 0: the renderer has none
+};
+// Where a raw draw's bytes are (NvFfDraw / NvVpDraw): in_ring = every attribute's data points into the upload ring;
+// ring_idx = its triangle list is there too (gen.count indices, 4-aligned); null with in_ring: idx or gen as usual.
+struct NvRingRef {
+    bool in_ring = false;
+    const std::uint32_t* ring_idx = nullptr;
+};
 struct NvFfDraw {
     std::array<NvFfAttr, 16> attr;
     std::uint32_t vertices = 0;                       // indices are below this
     const std::vector<std::uint32_t>* idx = nullptr;  // triangle list; null: gen describes it
     NvIndexGen gen;
+    NvRingRef ring;
     std::array<std::uint32_t, kNvFfStateWords> state{};
     NvFfVariant variant;
 };
@@ -214,6 +228,7 @@ struct NvVpDraw {
     std::uint32_t vertices = 0;
     const std::vector<std::uint32_t>* idx = nullptr;  // triangle list; null: gen describes it
     NvIndexGen gen;                                   // as NvFfDraw::gen
+    NvRingRef ring;                                   // as NvFfDraw::ring
     const std::uint32_t* program = nullptr;           // kNvVpProgramWords words
     std::uint64_t program_hash = 0;                   // identity of the program words (0 = unknown: compare the words)
     std::array<std::uint32_t, kNvVpStateWords> state{};
@@ -237,6 +252,15 @@ public:
     // triangle list: the renderer writes the indices straight into its index buffer (no list in between, no copy).
     // A renderer that queues draws for later (or forwards them) keeps the default and gets idx.
     virtual bool index_gen() const { return false; }
+    // Upload ring (rc9): a renderer that can draw raw attributes and indices from a ring it owns returns it here
+    // (created on the first call, `bytes` long; size 0: not supported; a later call returns the same ring once the GPU
+    // is done with it, for a new producer that starts at its beginning). A producer writes into a part of it only after
+    // gpu_done() has reached the gpu_next() it read after the last draw that named that part, so the GPU never reads a
+    // byte being rewritten. Both are called on the thread that draws.
+    virtual NvUploadRing upload_ring(std::size_t bytes) { (void)bytes; return {}; }
+    // The GPU submit the next recorded draw goes into, and the last submit known complete (monotonic serials).
+    virtual std::uint64_t gpu_next() const { return 0; }
+    virtual std::uint64_t gpu_done() const { return 0; }
     // Quality for the frames after this call (the CPU reference renderer ignores it: it renders at 1x).
     virtual void set_quality(const NvQuality& q) { (void)q; }
     // True when the renderer samples DXT textures as BC1-3 blocks (NvTexture::bc); Kelvin then skips the CPU decode.
