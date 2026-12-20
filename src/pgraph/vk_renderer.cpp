@@ -2923,6 +2923,8 @@ bool VkNvRenderer::read_snapshot(const GpuFrame& f, gfx::Image* out) {
 
 bool VkNvRenderer::read(const NvSurface& s, gfx::Image* out) {
     if (!ok_) return false;
+    frame_wait_ms_ = 0;   // a readback flip (host frames, tests) ends the frame too: a new draw-wait budget
+    frame_wait_capped_ = false;
     for (auto* m : {&targets_, &mstargets_}) {   // the presented surface stays, even when nothing drew into it
         auto p = m->find(skey(s.color_offset, s.w, s.h));
         if (p != m->end()) p->second.last_use = flips_;
