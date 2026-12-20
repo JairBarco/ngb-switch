@@ -289,6 +289,42 @@ TEST(snapshot_never_reuses_the_image_a_consumer_holds) {
     CHECK(got.back().seq > got.front().seq);
 }
 
+// rc9 ping-pong present: after the present images exist, a flip hands out the target's own image; the frames read back
+// are the same as the copies were, a flip with no drawing shows the previous pixels (owed pixels copied back), and a
+// frame that starts with a whole-surface clear skips that copy.
+TEST(ping_pong_present_keeps_the_pixels) {
+    ngbt_nv::Stream full = ngbt_nv::scene_clear();
+    ngbt_nv::Stream bare;   // the same surface, flipped with nothing drawn
+    ngbt_nv::surface_setup(bare, 0x0);
+    bare.op(0x012C, 0);
+    const auto before = g_vk->work();
+    std::vector<ngb::gfx::Image> shown;
+    ngb::gfx::NvSurface last;
+    auto run = [&](ngbt_nv::Stream& s) {
+        ngb::gfx::Kelvin k(*g_vk, &s.ram);
+        k.set_present([&](const ngb::gfx::NvSurface& surf) {
+            GpuFrame f;
+            ngb::gfx::Image img;
+            if (g_vk->snapshot(surf, &f) && g_vk->read_snapshot(f, &img)) shown.push_back(img);
+            last = surf;
+        });
+        for (const auto& mp : s.m) k.method(0x97, mp.first, mp.second);
+    };
+    for (int i = 0; i < 5; ++i) run(full);
+    run(bare);
+    run(bare);
+    ngb::gfx::Image now;
+    CHECK(g_vk->read(last, &now));   // the surface itself, after two flips without drawing
+    run(full);
+    const auto after = g_vk->work();
+    CHECK(shown.size() == 8u);
+    for (const auto& im : shown) CHECK(im.w == shown[0].w && im.h == shown[0].h && im.rgba == shown[0].rgba);
+    CHECK(now.rgba == shown[0].rgba);
+    CHECK(after.present_swaps > before.present_swaps);
+    CHECK(after.present_fills > before.present_fills);
+    CHECK(after.present_fills_skipped > before.present_fills_skipped);
+}
+
 TEST(device_loss_is_fatal_and_stops_the_renderer) {
     PFN_vkGetInstanceProcAddr gipa = ngb::pgraph::load_vulkan_loader();
     VkNvRenderer vk;

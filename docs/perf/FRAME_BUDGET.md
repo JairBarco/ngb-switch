@@ -1031,6 +1031,13 @@ fight's GPU time on the host); (4) sub-native floor 0.8 in Performance only (Bal
 1080x720 snapshot copy replaced by presenting from a ping-pong target (identical frames, about 4.5 %, needs a second
 target per presented surface).
 
+**Option 5 done (rc9, identical frames, on by default; `NGB_PGRAPH_PRESENT_COPY=1` copies again).** A flip hands out the
+target's own image and the oldest present image becomes the target, owing the frame's pixels until the title writes the
+whole surface (a whole-surface colour clear; a depth/stencil clear leaves the debt) or reads it, which copies them back.
+Fight route 420 s: 25,169 swaps, 34 copies back, 25,133 skipped; GPU 1.232 -> 1.137 ms per flip over the route (-8 %),
+fight window 19,200-24,600 2.094 -> 2.041 ms; frames 210 of 210 and WAV identical on `fight.txt` and
+`gameplay-long.txt`.
+
 ## rc8 render split (host, 2026-12-19; on by default since the follow-up below, `NGB_RENDER_SPLIT=0` turns it off)
 
 **What.** `src/pgraph/render_split.hpp`: Kelvin (method decode, state, vertex gather, texture decode) stays on the render
