@@ -18,12 +18,18 @@ class RangeBase(unittest.TestCase):
         self.check("ngb_gst8(ngb_r_ebx, (uint8_t)(v));", "ngb_gst8o(ngb_r_ebx, 0, (uint8_t)(v));", 1)
         self.check("ngb_gst64(g_esi + 8, q);", "ngb_gst64o(g_esi, 0x8, q);", 1)
 
+    def test_negative_displacement(self):
+        self.check("x = ngb_gld32(ngb_r_ebp + -16);", "x = ngb_gld32m(ngb_r_ebp, 0x10);", 1)
+        self.check("ngb_gst8(ngb_r_ebp + -0x4, (uint8_t)(v));", "ngb_gst8m(ngb_r_ebp, 0x4, (uint8_t)(v));", 1)
+        self.check("x = ngb_gld16(ngb_r_eax + - 65536u);", "x = ngb_gld16m(ngb_r_eax, 0x10000);", 1)
+        self.check("x = ngb_gld16(ngb_r_eax + -0);", "x = ngb_gld16o(ngb_r_eax, 0);", 1)
+
     def test_nested(self):
         self.check("ngb_gst32(ngb_r_eax + 0x8u, ngb_gld32(ngb_r_ecx + 4));",
                    "ngb_gst32o(ngb_r_eax, 0x8, ngb_gld32o(ngb_r_ecx, 0x4));", 2)
 
     def test_left_alone(self):
-        for s in ("ngb_gld16(ngb_r_eax + 65536)", "ngb_gld32(ngb_r_eax + -4)", "ngb_gld32(ngb_r_eax + ngb_r_ecx*4)",
+        for s in ("ngb_gld16(ngb_r_eax + 65536)", "ngb_gld32(ngb_r_eax + -65537)", "ngb_gld32(ngb_r_eax + ngb_r_ecx*4)",
                   "ngb_gld32(f(x))", "ngb_gld32((uint32_t)(ngb_r_eax))", "ngb_gld32(ngb_r_eax + 4 * 2)",
                   "ngb_mld32(0xFD000000u)", "MEM32(ngb_r_eax + 4)", "ngb_gld32o(ngb_r_esi, 0x10)"):
             self.check(s, s, 0)
