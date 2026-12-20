@@ -2869,8 +2869,8 @@ bool VkNvRenderer::snapshot(const NvSurface& s, GpuFrame* out, VkImage avoid) {
         destroy_image(dst);
     }
     // With ping-pong on, a present image can become a render target: same usage as a target.
-    const VkImageUsageFlags pu = VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT |
-                                 VK_IMAGE_USAGE_SAMPLED_BIT | (present_swap_ ? VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT : 0u);
+    VkImageUsageFlags pu = VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+    if (present_swap_) pu |= VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
     if (!dst.img && !create_image(src.w, src.h, pu, &dst)) return false;
     if (!begin_cmd()) return false;
     end_pass();
