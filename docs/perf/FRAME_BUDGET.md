@@ -618,6 +618,23 @@ register (0x00DB0071 → 0x00000071) in the scripted window; the output did not 
 R3b verify build (`NGB_ELIDE_VERIFY=1`) found no mismatch. This is a host number (H) for every row; no row is a
 Switch measurement.
 
+### R3b for negative displacements (rc9, host, 2026-12-19)
+
+`rangebase.py` VERSION 2 gives `[reg - disp]` accesses (lifted as `reg + -disp`, mostly `ebp` frame slots; 14,693
+guarded sites of the current lift, beside 198,989 `[reg + disp]` sites) the register check: `reg` in
+`[0x10000, NGB_RB_LIMIT)` keeps `reg - disp` in the window, the alias likewise; every other value takes the unchanged
+accessor (`ngb_gldNm` / `ngb_gstNm`, ngb_gen_prelude.h). Method as the R1-R6 table (main `2110443` lift with the pass
+applied to a copy, console layout, sync pusher, renderer off, deterministic clock), two interleaved pairs per scene:
+
+| Window (host, per frame) | A64 instructions | M1 cycles | Guest-thread CPU |
+|---|---|---|---|
+| Fight (`fight.txt` 300-335 s, 2,100 frames) | 18.14 → 18.08 M (−0.3 %) | 3.27 → 3.24 M (−1.0 %) | 1.030 → 1.026 ms |
+| Walk (`gameplay.txt` 240-320 s, 4,800 frames) | 9.62 → 9.62 M (0 %) | 1.845 → 1.829 M (−0.8 %) | 0.583 → 0.578 ms |
+
+All 94 window counters identical, fight capture from boot (210 frames) and its WAV byte-identical, `console_stray=0`,
+and a `NGB_ELIDE_VERIFY=1` build ran the fight route to 420 s with no mismatch. Console model (E, x14.5 of the
+guest-thread CPU): about −0.1 ms per fight frame; the guest thread is not the console's limit (render thread is).
+
 ## Hot-function hooks, kernel fast path and the 60 fps assessment (host, 2026-12-18)
 
 Labels as in ADR 0021: (H) measured on the macOS host harness, (E) estimate, (C) the founder's rc4 console logs,

@@ -33,7 +33,7 @@ REFRESH = " ngb_fpcw = (uint32_t)(g_fp_control_word);"
 # the prelude's accessors and vector helpers, the x87 stack and rounding helpers, and libm. Anything else (lifted
 # functions, the ABI and dispatch macros, kernel and port calls, the runtime) counts as a call out.
 PURE_RE = re.compile(r"^(?:if|while|for|switch|return|sizeof|"
-                     r"NGB_STK_\w+|ngb_g(?:ld|st)\d+o?|S?MEM\w*|PUSH32|POP32|NGB_V_\w+|XMM_\w+|MMX_\w+|"
+                     r"NGB_STK_\w+|ngb_g(?:ld|st)\d+[om]?|S?MEM\w*|PUSH32|POP32|NGB_V_\w+|XMM_\w+|MMX_\w+|"
                      r"ngb_[uf]2[fud]|ngb_d2u|ngb_u2d|fp_\w+|RECOMP_FP_PC|NGB_FP_PC|NGB_FP_\w+|"
                      r"LO8|LO16|HI8|SET_\w+|CMP_\w+|ZX\d+|SX\d+|TEST_\w+|RO[LR]\d+|RECOMP_FCMP\w*|RECOMP_PARITY8|"
                      r"RECOMP_DF_STEP|NGB_BLOCK_\w+|NGB_ICALL_SITE|NGB_BACK_EDGE|memcpy|memset|memmove|ngb_memset8|"

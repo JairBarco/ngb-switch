@@ -605,6 +605,26 @@ _Static_assert(NGB_RB_LIMIT + NGB_RANGE_SLACK <= NGB_CONSOLE_WINDOW, "the slack 
 #else
 #define NGB_RB_ALIAS(r, d) 0
 #endif
+/* Negative displacements (rc9, rangebase.py VERSION 2: x86 [reg - disp], lifted as `reg + -disp`, mostly ebp frame
+ * slots): ngb_gldNm(reg, d) / ngb_gstNm(reg, d, v) address reg - d for 0 < d <= NGB_RANGE_SLACK. The register test is
+ * the window's own range shifted up by the slack: reg in [slack, NGB_RB_LIMIT) puts reg - d in [0, NGB_RB_LIMIT),
+ * inside the window, with one compare shared by every access through the register. The alias test likewise keeps
+ * reg - d at or above 0x80060000. Anything else takes the full guarded accessor on reg - d (the same 32-bit address
+ * the lifter's `reg + -d` computes), so the access, its fault behaviour and its value are unchanged. */
+#define NGB_RB_FASTM(r, d) ((d) <= NGB_RANGE_SLACK && \
+                            __builtin_expect((r) - NGB_RANGE_SLACK < NGB_RB_LIMIT - NGB_RANGE_SLACK, 1))
+#if NGB_ALIAS_MASK
+#define NGB_RB_ALIASM(r, d) ((d) <= NGB_RANGE_SLACK && \
+                             __builtin_expect((r) - (0x80060000u + NGB_RANGE_SLACK) < NGB_CONSOLE_RAM - 0x60000u - NGB_RANGE_SLACK, 1))
+#else
+#define NGB_RB_ALIASM(r, d) 0
+#endif
+#if defined(NGB_ELIDE_VERIFY) && NGB_ELIDE_VERIFY
+#define NGB_ELIDE_CHECKM(mb, r, d) \
+    (ngb_xptr_b((mb), (r) - (d)) == (uintptr_t)(mb) + (uintptr_t)(r) - (d) ? (void)0 : ngb_elide_fail((r), 0u - (d)))
+#else
+#define NGB_ELIDE_CHECKM(mb, r, d) ((void)0)
+#endif
 #define NGB_RB_ACCESSORS(N, T) \
     static inline T ngb_gld##N##o_b(ptrdiff_t mb, uint32_t r, uint32_t d) { \
         if (NGB_RB_FAST(r, d)) { NGB_ELIDE_CHECK(mb, r, d); \
@@ -615,11 +635,23 @@ _Static_assert(NGB_RB_LIMIT + NGB_RANGE_SLACK <= NGB_CONSOLE_WINDOW, "the slack 
         if (NGB_RB_FAST(r, d)) { NGB_ELIDE_CHECK(mb, r, d); \
             *(NGB_GV T *)((uintptr_t)mb + (uintptr_t)r + d) = v; return; } \
         if (NGB_RB_ALIAS(r, d)) { *(NGB_GV T *)(NGB_FOLD_PTR(mb, r) + d) = v; return; } \
-        ngb_gst##N##_b(mb, r + d, v); }
+        ngb_gst##N##_b(mb, r + d, v); } \
+    static inline T ngb_gld##N##m_b(ptrdiff_t mb, uint32_t r, uint32_t d) { \
+        if (NGB_RB_FASTM(r, d)) { NGB_ELIDE_CHECKM(mb, r, d); \
+            return *(NGB_GV T *)((uintptr_t)mb + (uintptr_t)r - d); } \
+        if (NGB_RB_ALIASM(r, d)) return *(NGB_GV T *)(NGB_FOLD_PTR(mb, r) - d); \
+        return ngb_gld##N##_b(mb, r - d); } \
+    static inline void ngb_gst##N##m_b(ptrdiff_t mb, uint32_t r, uint32_t d, T v) { \
+        if (NGB_RB_FASTM(r, d)) { NGB_ELIDE_CHECKM(mb, r, d); \
+            *(NGB_GV T *)((uintptr_t)mb + (uintptr_t)r - d) = v; return; } \
+        if (NGB_RB_ALIASM(r, d)) { *(NGB_GV T *)(NGB_FOLD_PTR(mb, r) - d) = v; return; } \
+        ngb_gst##N##_b(mb, r - d, v); }
 #else
 #define NGB_RB_ACCESSORS(N, T) \
     static inline T ngb_gld##N##o_b(ptrdiff_t mb, uint32_t r, uint32_t d) { return ngb_gld##N##_b(mb, r + d); } \
-    static inline void ngb_gst##N##o_b(ptrdiff_t mb, uint32_t r, uint32_t d, T v) { ngb_gst##N##_b(mb, r + d, v); }
+    static inline void ngb_gst##N##o_b(ptrdiff_t mb, uint32_t r, uint32_t d, T v) { ngb_gst##N##_b(mb, r + d, v); } \
+    static inline T ngb_gld##N##m_b(ptrdiff_t mb, uint32_t r, uint32_t d) { return ngb_gld##N##_b(mb, r - d); } \
+    static inline void ngb_gst##N##m_b(ptrdiff_t mb, uint32_t r, uint32_t d, T v) { ngb_gst##N##_b(mb, r - d, v); }
 #endif
 NGB_RB_ACCESSORS(8, uint8_t)
 NGB_RB_ACCESSORS(16, uint16_t)
@@ -634,6 +666,14 @@ NGB_RB_ACCESSORS(64, uint64_t)
 #define ngb_gst16o(r, d, v) ngb_gst16o_b(NGB_MB, (uint32_t)(r), (uint32_t)(d), (v))
 #define ngb_gst32o(r, d, v) ngb_gst32o_b(NGB_MB, (uint32_t)(r), (uint32_t)(d), (v))
 #define ngb_gst64o(r, d, v) ngb_gst64o_b(NGB_MB, (uint32_t)(r), (uint32_t)(d), (v))
+#define ngb_gld8m(r, d) ngb_gld8m_b(NGB_MB, (uint32_t)(r), (uint32_t)(d))
+#define ngb_gld16m(r, d) ngb_gld16m_b(NGB_MB, (uint32_t)(r), (uint32_t)(d))
+#define ngb_gld32m(r, d) ngb_gld32m_b(NGB_MB, (uint32_t)(r), (uint32_t)(d))
+#define ngb_gld64m(r, d) ngb_gld64m_b(NGB_MB, (uint32_t)(r), (uint32_t)(d))
+#define ngb_gst8m(r, d, v) ngb_gst8m_b(NGB_MB, (uint32_t)(r), (uint32_t)(d), (v))
+#define ngb_gst16m(r, d, v) ngb_gst16m_b(NGB_MB, (uint32_t)(r), (uint32_t)(d), (v))
+#define ngb_gst32m(r, d, v) ngb_gst32m_b(NGB_MB, (uint32_t)(r), (uint32_t)(d), (v))
+#define ngb_gst64m(r, d, v) ngb_gst64m_b(NGB_MB, (uint32_t)(r), (uint32_t)(d), (v))
 /* Block string operations (mmioclassify.rewrite_blocks): rep movs copies with memcpy only when NGB_BLOCK_PLAIN holds
  * for both host ranges, else through the lifter's guarded element loop; rep stosb is ngb_memset8. Host builds keep
  * the lifter's code (a device range there faults into the ADR 0018 handler). In the console layout a range is plain

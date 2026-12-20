@@ -31,6 +31,11 @@ class FpHoist(unittest.TestCase):
         self.assertIn("NGB_STK_MEM16(ngb_r_esp);" + fh.REFRESH + " /* fldcw */", out)
         self.assertNotIn("sqrt(fp_top()));" + fh.REFRESH, out)  # pure helpers do not refresh
 
+    def test_register_minus_displacement_accessors_are_pure(self):
+        src = SRC.replace("/* fsqrt */", "/* fsqrt */\n    ngb_gst32m(ngb_r_eax, 0x8, ngb_gld32m(ngb_r_eax, 0x4));")
+        out, _ = fh.apply_text(src)
+        self.assertIn("ngb_gld32m(ngb_r_eax, 0x4));\n", out)  # no control-word refresh after them
+
     def test_idempotent(self):
         once, _ = fh.apply_text(SRC)
         self.assertEqual(fh.apply_text(once), (once, 0))

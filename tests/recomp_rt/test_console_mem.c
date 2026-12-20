@@ -169,6 +169,50 @@ int main(void) {
         CHECK(elide_fails == 0);
     }
 
+    /* rc9: register - displacement forms (rangebase VERSION 2). Every register and displacement at the edges of the
+     * fast and alias tests makes the same access as the plain accessor on reg - disp: same value, same slow-path and
+     * bus calls (a hoisted check fails exactly where the original would). */
+    {
+        static const uint32_t regs[] = {0u, 8u, 0xFFF8u, 0x10000u, 0x10008u, 0x14010u, NGB_CONSOLE_WINDOW - 0x10008u,
+                                        NGB_CONSOLE_WINDOW - 0x10000u, NGB_CONSOLE_WINDOW - 8u, NGB_CONSOLE_WINDOW,
+                                        NGB_CONSOLE_WINDOW + 0x10000u, 0x80000000u, 0x80060000u, 0x8006FFF8u,
+                                        0x80070000u, 0x80071000u, 0x80000000u + NGB_CONSOLE_RAM - 8u,
+                                        0x80000000u + NGB_CONSOLE_RAM, 0x80000000u + NGB_CONSOLE_RAM + 0x10000u,
+                                        0x40000000u, 0xFD000100u, 0xFD010000u, 0xFFFFFFF0u};
+        static const uint32_t disps[] = {8u, 0x10u, 0x18u, 0xFFF8u, 0x10000u};  /* 8-aligned: plain 64-bit loads */
+        for (uint32_t i = 0; i < 0x40u; i += 4) *(uint32_t *)(window + 0x4000u + i) = 0xC0DE0000u + i;
+        unsigned bad = 0;
+        for (size_t ri = 0; ri < sizeof regs / sizeof regs[0]; ri++)
+            for (size_t di = 0; di < sizeof disps / sizeof disps[0]; di++) {
+                const uint32_t r = regs[ri], d = disps[di];
+                unsigned s0 = slow_calls, b0 = bus_reads;
+                const uint32_t want = ngb_gld32(r - d);
+                const unsigned ws = slow_calls - s0, wb = bus_reads - b0;
+                s0 = slow_calls; b0 = bus_reads;
+                const uint32_t got = ngb_gld32m(r, d);
+                if (got != want || slow_calls - s0 != ws || bus_reads - b0 != wb) bad++;
+                s0 = slow_calls; b0 = bus_reads;
+                if (ngb_gld8m(r, d) != ngb_gld8(r - d) || ngb_gld16m(r, d) != ngb_gld16(r - d) ||
+                    ngb_gld64m(r, d) != ngb_gld64(r - d))
+                    bad++;
+            }
+        CHECK(bad == 0);
+        unsigned s0 = slow_calls, w0 = bus_writes;
+        ngb_gst32m(0x14010u, 0x10u, 0xFEEDBEEFu);                      /* fast: reg - 0x10 in the window */
+        CHECK(*(uint32_t *)(window + 0x14000u) == 0xFEEDBEEFu && ngb_gld32m(0x14010u, 0x10u) == 0xFEEDBEEFu);
+        ngb_gst16m(0x80071000u, 0x1000u, 0x5151);                       /* alias, folded */
+        CHECK(*(uint16_t *)(window + 0x70000u) == 0x5151u && slow_calls == s0);
+        ngb_gst8m(0x10000u, 0x10000u, 0x5A);                            /* reg - disp = 0: window, full check */
+        CHECK(*(uint8_t *)window == 0x5Au && slow_calls == s0);
+        ngb_gst32m(0xFD000300u, 0x100u, 1u);                            /* device: the bus, as the plain store */
+        CHECK(bus_writes == w0 + 1 && last_bus_addr == 0xFD000200u);
+        ngb_gst64m(0x40000010u, 0x8u, 0ull);                            /* stray: scratch page */
+        CHECK(slow_calls == s0 + 1);
+        ngb_gst32m(0x4u, 0x8u, 0u);                                     /* wraps to 0xFFFFFFFC: not the window */
+        CHECK(slow_calls == s0 + 2);
+        CHECK(elide_fails == 0);
+    }
+
     /* R4: window and alias folded into one test; the cold parts keep their own paths. */
     {
         unsigned s0 = slow_calls;
