@@ -7,6 +7,9 @@
 #include "../devices/addr_wait.hpp"
 #include "../platform/prof_hooks.hpp"
 #include <ctime>
+#if defined(__aarch64__) && defined(__ARM_NEON)
+#include <arm_neon.h>
+#endif
 
 namespace ngb::pgraph {
 
@@ -173,6 +176,23 @@ void PgraphTap::stop() {
     if (thread_.joinable()) thread_.join();
 }
 
+std::size_t PgraphTap::find_flip(const Consumer::Item* r, std::size_t n) {
+    static_assert(sizeof(Consumer::Item) == 12, "three words per record (vld3q stride)");
+    std::size_t i = 0;
+#if defined(__aarch64__) && defined(__ARM_NEON)
+    // vld3q splits four records into method, param and class lanes; a hit in either compare stops at its group, which
+    // the scalar loop below then pins down.
+    const uint32x4_t fm = vdupq_n_u32(kFlipIncrementWrite), fc = vdupq_n_u32(0x97);
+    for (; i + 4 <= n; i += 4) {
+        const uint32x4x3_t v = vld3q_u32(&r[i].method);
+        if (vmaxvq_u32(vandq_u32(vceqq_u32(v.val[0], fm), vceqq_u32(v.val[2], fc)))) break;
+    }
+#endif
+    for (; i < n; ++i)
+        if (r[i].cls == 0x97 && r[i].method == kFlipIncrementWrite) return i;
+    return n;
+}
+
 void PgraphTap::run() {
     std::unique_ptr<Rec[]> buf(new Rec[kBatch]);
     unsigned idle = 0;
@@ -194,14 +214,14 @@ void PgraphTap::run() {
         const std::size_t at = static_cast<std::size_t>(t & mask_);
         const bool in_place = mask_ + 1 >= 4 * kBatch && at + n <= mask_ + 1;
         const Rec* src = in_place ? &ring_[at] : buf.get();
-        for (std::size_t i = 0; i < n; ++i) {
-            const Rec& r = ring_[(t + i) & mask_];
-            if (!in_place) buf[i] = r;
-            if (r.cls == 0x97 && r.method == kFlipIncrementWrite) {
-                n = i + 1;   // a flip ends its batch
-                flip = true;
-                break;
-            }
+        if (!in_place) {   // a wrapping batch: copied out in its two parts
+            const std::size_t first = std::min(n, static_cast<std::size_t>(mask_ + 1 - at));
+            std::copy(&ring_[at], &ring_[at] + first, buf.get());
+            std::copy(&ring_[0], &ring_[0] + (n - first), buf.get() + first);
+        }
+        if (const std::size_t f = find_flip(src, n); f < n) {
+            n = f + 1;   // a flip ends its batch
+            flip = true;
         }
         // A copied batch releases its slots before decoding, except a flip: it must be fully processed (frame
         // rendered) before the producer, which waits for it, resumes.

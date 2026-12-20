@@ -65,6 +65,9 @@ public:
         std::atomic<std::uint64_t>* heartbeat_ = nullptr;
     };
     static constexpr std::size_t kBatch = 1024;
+    // The position of the first flip (class 0x97, FLIP_INCREMENT_WRITE) in r[0..n), or n: the render thread ends a batch
+    // there. NEON on arm64 (four records per step), the scalar loop elsewhere and for the tail; public for the tests.
+    static std::size_t find_flip(const Consumer::Item* r, std::size_t n);
     struct Options {
         unsigned ring_log2 = 20;  // 1 Mi records of 12 bytes
         int flip_wait_ms = 50;

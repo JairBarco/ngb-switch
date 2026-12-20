@@ -242,6 +242,29 @@ TEST(reserve_makes_room_and_honours_cancel) {
     CHECK_EQ(tap.counters().dropped, 0u);
 }
 
+// The batch end: the first flip record, also when near misses (the flip method on another class, class 0x97 with
+// another method) share its group of four, at every offset and length (the NEON scan against the obvious loop).
+TEST(find_flip_matches_the_scalar_scan) {
+    using Item = ngb::pgraph::PgraphTap::Consumer::Item;
+    std::uint32_t seed = 12345;
+    auto rnd = [&] { seed = seed * 1103515245u + 12345u; return seed >> 8; };
+    for (int round = 0; round < 4000; ++round) {
+        const std::size_t n = rnd() % 70;
+        std::vector<Item> v(n + 3);
+        for (Item& it : v) {
+            const unsigned k = rnd() % 16;
+            it.method = k == 0 ? 0x012C : k == 1 ? 0x1800 : (rnd() % 0x2000) & ~3u;
+            it.cls = k == 0 ? (rnd() % 4 ? 0x62 : 0x97) : k == 2 ? 0x97 : 0x39;
+            it.param = rnd();
+        }
+        const std::size_t off = rnd() % 3;
+        std::size_t want = n;
+        for (std::size_t i = 0; i < n; ++i)
+            if (v[off + i].cls == 0x97 && v[off + i].method == 0x012C) { want = i; break; }
+        CHECK_EQ(ngb::pgraph::PgraphTap::find_flip(v.data() + off, n), want);
+    }
+}
+
 TEST(memory_without_model_is_null) {
     PgraphTap tap(PgraphTap::Options{8, 0});
     CHECK(tap.memory().map(0, 0, 4) == nullptr);
