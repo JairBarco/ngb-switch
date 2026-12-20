@@ -60,7 +60,8 @@ public:
         // Copied attribute bytes live in one ring of this size, retired in order (a hard bound on that memory); a draw
         // with more than half of it uses a buffer of its own, counted in max_bytes.
         std::size_t arena_bytes = 4u << 20;
-        // Upload ring requested from the target at start() (0, or NGB_SPLIT_RING=0: none, every draw copies as before).
+        // Upload ring requested from the target at start() (0, or NGB_SPLIT_RING=0: none, every draw copies as before;
+        // NGB_SPLIT_RING=<n>: n MiB).
         std::size_t ring_bytes = 16u << 20;
         std::uint64_t max_bytes = 32ull << 20;    // other payload bytes queued (vertices, indices, oversized draws)
         unsigned frames_ahead = 1;                // flips the parse thread may be ahead of the record thread

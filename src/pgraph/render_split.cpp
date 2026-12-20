@@ -120,10 +120,12 @@ void RenderSplit::refresh_caps() {
 void RenderSplit::start() {
     if (running_.load(std::memory_order_acquire)) return;
     refresh_caps();
-    // The upload ring (taken once, on the owner's thread before the record thread exists). NGB_SPLIT_RING=0: none.
-    if (!uring_.size && opt_.ring_bytes) {
-        const char* e = std::getenv("NGB_SPLIT_RING");
-        if (!(e && e[0] == '0' && e[1] == '\0')) uring_ = target_->upload_ring(opt_.ring_bytes);
+    // The upload ring (taken once, on the owner's thread before the record thread exists). NGB_SPLIT_RING=0: none;
+    // NGB_SPLIT_RING=<n>: n MiB instead of Options::ring_bytes.
+    if (!uring_.size) {
+        std::size_t bytes = opt_.ring_bytes;
+        if (const char* e = std::getenv("NGB_SPLIT_RING")) bytes = std::strtoull(e, nullptr, 10) << 20;
+        if (bytes) uring_ = target_->upload_ring(bytes);
     }
     ring_gen_ = uring_.size != 0 && target_->index_gen();
     stop_.store(false, std::memory_order_relaxed);
