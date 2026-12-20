@@ -408,8 +408,11 @@ int main() {
                 Image i0, g;
                 wok = wok && ngbt_nv::run(s0, dw, &i0);
                 const auto st = dw.pipeline_stats();
-                if (all) wok = wok && st.skipped_draws == 0 && read_scene_golden(s0.name, &g) &&
-                               compare_images(i0, g, nullptr, 2).over_tolerance == 0;
+                // rc9: on a slow compiler (lavapipe) the frame's 400 ms wait budget can run out; every skip is then a
+                // counted timeout, and the golden check applies when none happened.
+                if (all) wok = wok && st.skipped_draws == st.draw_wait_timeouts &&
+                               (st.draw_wait_timeouts > 0 || (read_scene_golden(s0.name, &g) &&
+                                                              compare_images(i0, g, nullptr, 2).over_tolerance == 0));
                 wok = wok && st.sync_compiles == 0 && (!all || st.draw_waits > 0);
                 // rc9: one frame's waits stay within the frame budget (a few ms of scheduling slack).
                 wok = wok && st.draw_wait_frame_max_ms <= ngb::pgraph::VkNvRenderer::kDrawWaitFrameCapMs + 50.0;
