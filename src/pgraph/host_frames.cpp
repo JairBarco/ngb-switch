@@ -659,10 +659,12 @@ std::string HostFrames::summary() const {
         out += t;
         std::snprintf(t, sizeof t,
                       "\npgraph: compile uber_built=%llu uber_compile_ms=%.1f skipped_draws=%llu draw_waits=%llu "
-                      "draw_wait_ms=%.1f draw_wait_max_ms=%.1f sync_compiles=%llu",
+                      "draw_wait_ms=%.1f draw_wait_max_ms=%.1f draw_wait_timeouts=%llu draw_wait_frame_caps=%llu "
+                      "draw_wait_frame_max_ms=%.1f sync_compiles=%llu",
                       (unsigned long long)ps.uber_built, ps.uber_compile_ms, (unsigned long long)ps.skipped_draws,
                       (unsigned long long)ps.draw_waits, ps.draw_wait_ms, ps.draw_wait_max_ms,
-                      (unsigned long long)ps.sync_compiles);
+                      (unsigned long long)ps.draw_wait_timeouts, (unsigned long long)ps.draw_wait_frame_caps,
+                      ps.draw_wait_frame_max_ms, (unsigned long long)ps.sync_compiles);
         out += t;
     }
     if (impl_->vk.gpu_pass_profiling()) {   // NGB_PGRAPH_GPU_PASSES=1: per-pass GPU time (the window, else the whole run)

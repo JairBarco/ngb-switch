@@ -789,6 +789,8 @@ std::uint64_t VkNvRenderer::target_bytes() const {
 // draws into an evicted surface again gets a fresh (black) one, as after a scale change.
 void VkNvRenderer::evict_targets() {
     ++flips_;
+    frame_wait_ms_ = 0;   // a new frame: a new draw-wait budget
+    frame_wait_capped_ = false;
     // Textures (MEM-7): over the budget, least recently used first; any unused for 1800 frames regardless.
     evict_textures(0);
     reap_graveyard();
@@ -1728,8 +1730,17 @@ void VkNvRenderer::drain_done() {
 // A draw that must not be skipped (DrawWait) waits for its uber twin. A twin still in the prewarm queue moves to the
 // front; the worker finishes the build in flight first (one pipeline: compiles are never cancelled).
 bool VkNvRenderer::wait_uber(const PipeKey& k) {
+    const double left = kDrawWaitFrameCapMs - frame_wait_ms_;
+    if (left <= 0.0) {   // the frame's wait budget is spent: skip at once
+        ++pstats_.draw_wait_timeouts;
+        if (!frame_wait_capped_) {
+            frame_wait_capped_ = true;
+            ++pstats_.draw_wait_frame_caps;
+        }
+        return false;
+    }
     const auto t0 = std::chrono::steady_clock::now();
-    const auto cap = t0 + std::chrono::microseconds(static_cast<std::int64_t>(kDrawWaitCapMs * 1000.0));
+    const auto cap = t0 + std::chrono::microseconds(static_cast<std::int64_t>(std::min(kDrawWaitCapMs, left) * 1000.0));
     {
         std::lock_guard<std::mutex> g(wmu_);
         for (auto it = wq_pre_.begin(); it != wq_pre_.end(); ++it) {
@@ -1757,6 +1768,8 @@ bool VkNvRenderer::wait_uber(const PipeKey& k) {
     if (!built && !uber_failed_.count(k)) ++pstats_.draw_wait_timeouts;
     pstats_.draw_wait_ms += ms;
     pstats_.draw_wait_max_ms = std::max(pstats_.draw_wait_max_ms, ms);
+    frame_wait_ms_ += ms;
+    pstats_.draw_wait_frame_max_ms = std::max(pstats_.draw_wait_frame_max_ms, frame_wait_ms_);
     return built;
 }
 

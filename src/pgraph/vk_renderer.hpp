@@ -119,10 +119,16 @@ public:
     // All waits for every draw. The worker builds uber twins before any specialised pipeline, so a wait is at most the
     // build in flight plus the twin. A wait gives up after kDrawWaitCapMs (then the draw is skipped and counted in
     // draw_wait_timeouts). rc7: Critical by default (supervisor, DECISIONS_LOG 2026-12-19); the cap bounds the hitch.
+    // rc9: All by default (GFX-RC9-1): a scene entry no longer drops its 3D draws for the 2-3 frames its twins compile;
+    // the frame budget below bounds the hitch per frame.
     // NGB_PGRAPH_DRAW_WAIT=skip|critical|all (read at open; host and console ngb-env.txt) overrides kDefaultDrawWait.
     enum class DrawWait { Skip, Critical, All };
-    static constexpr DrawWait kDefaultDrawWait = DrawWait::Critical;
+    static constexpr DrawWait kDefaultDrawWait = DrawWait::All;
     static constexpr double kDrawWaitCapMs = 400.0;
+    // rc9: all waits of one frame (flip to flip) share kDrawWaitFrameCapMs; once it is spent, the frame's remaining
+    // draws without a twin are skipped at once (counted in draw_wait_timeouts and draw_wait_frame_caps), so a cold
+    // scene entry with All costs at most this much hitch per frame.
+    static constexpr double kDrawWaitFrameCapMs = 400.0;
     void set_draw_wait(DrawWait w) { draw_wait_ = w; }
     DrawWait draw_wait() const { return draw_wait_; }
     SpecPipelines spec_pipelines() const { return spec_mode_; }
@@ -171,6 +177,8 @@ public:
         std::uint64_t draw_waits = 0;          // draws that waited for their uber twin instead (DrawWait)
         double draw_wait_ms = 0, draw_wait_max_ms = 0;
         std::uint64_t draw_wait_timeouts = 0;  // waits that hit kDrawWaitCapMs (the draw was then skipped)
+        std::uint64_t draw_wait_frame_caps = 0;   // frames whose waits used up kDrawWaitFrameCapMs (rc9)
+        double draw_wait_frame_max_ms = 0;        // longest total wait in one frame (rc9)
         std::uint64_t prewarm_left = 0;        // recipes not handed to the worker yet (published per frame)
         std::uint64_t sync_compiles = 0;       // pipelines built ON the render thread (tests, Off/Sync modes, failed twins)
         double sync_compile_ms = 0, sync_compile_max_ms = 0;
@@ -382,6 +390,8 @@ private:
     SpecPipelines spec_mode_ = SpecPipelines::Async;
     bool async_uber_ = false;
     DrawWait draw_wait_ = kDefaultDrawWait;
+    double frame_wait_ms_ = 0;          // waits since the last flip (kDrawWaitFrameCapMs)
+    bool frame_wait_capped_ = false;    // this frame's budget is spent
     bool wait_uber(const PipeKey& uber_key);   // blocks until the twin is built (or failed, or the cap); true if built
     std::vector<gfx::SpecConstants> spec_tab_;   // id - 1 -> constants
     std::unordered_map<gfx::SpecConstants, std::uint32_t, SpecHash> spec_ids_;

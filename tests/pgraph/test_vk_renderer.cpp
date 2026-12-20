@@ -411,6 +411,8 @@ int main() {
                 if (all) wok = wok && st.skipped_draws == 0 && read_scene_golden(s0.name, &g) &&
                                compare_images(i0, g, nullptr, 2).over_tolerance == 0;
                 wok = wok && st.sync_compiles == 0 && (!all || st.draw_waits > 0);
+                // rc9: one frame's waits stay within the frame budget (a few ms of scheduling slack).
+                wok = wok && st.draw_wait_frame_max_ms <= ngb::pgraph::VkNvRenderer::kDrawWaitFrameCapMs + 50.0;
                 std::printf("  draw wait %s %s (skipped %llu, waits %llu, wait max %.1f ms): %s\n", all ? "all" : "critical",
                             s0.name.c_str(), (unsigned long long)st.skipped_draws, (unsigned long long)st.draw_waits,
                             st.draw_wait_max_ms, wok ? "ok" : "FAIL");
