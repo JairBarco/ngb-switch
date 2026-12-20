@@ -62,7 +62,7 @@ public:
         std::size_t arena_bytes = 4u << 20;
         // Upload ring requested from the target at start() (0, or NGB_SPLIT_RING=0: none, every draw copies as before;
         // NGB_SPLIT_RING=<n>: n MiB).
-        std::size_t ring_bytes = 16u << 20;
+        std::size_t ring_bytes = 32u << 20;   // fight route: 16 MiB missed 10 % of draws (GPU two submits behind), 32 none
         std::uint64_t max_bytes = 32ull << 20;    // other payload bytes queued (vertices, indices, oversized draws)
         unsigned frames_ahead = 1;                // flips the parse thread may be ahead of the record thread
         std::function<void()> on_record_thread;   // runs once on the record thread before its first command (pinning)
