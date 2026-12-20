@@ -6,6 +6,21 @@ NRO sha256 @NRO_SHA@
 NRO size   @NRO_BYTES@ bytes
 Package    @CREATED@, game files: @GAME_MODE@
 @PROFILE_NOTE@
+What's new in rc9 (since rc8)
+------------------------------
+rc9 REPLACES rc8: install it over rc8 the same way (saves and settings stay).
+  - Draw upload ring split from the main ring (32 MiB), less copying per draw in fights. Same picture.
+  - Faster range lookups in the command decoder (rangebase v2). Same picture.
+  - Ping-pong present: fewer GPU stalls at the end of a frame. Same picture.
+  - Draws now WAIT for their pipeline to compile (up to 400 ms per frame) instead of being skipped, so scene entry
+    should no longer show missing objects. A short hitch at scene entry is possible instead.
+  - New stability test suite (development only, no change for you).
+If rc9 is worse than rc8, go back one thing at a time with a line in ngb-env.txt:
+  NGB_PGRAPH_DRAW_WAIT=critical   rc8 behaviour: skip 3D draws while their pipeline compiles (try if scene entry hitches)
+  NGB_PGRAPH_PRESENT_COPY=1       the old present path (no ping-pong)
+  NGB_SPLIT_RING=0                no separate upload ring (every draw copies as before)
+  NGB_RENDER_SPLIT=0              one drawing thread (rc7 way)
+
 What's new in rc8 (since rc7)
 ------------------------------
   - One-file install (NSP): the game can be installed as a HOME-menu title with the game files inside it. See
@@ -112,7 +127,7 @@ ngb-switch from the homebrew menu), at stock clocks, with the console charged or
                    ngb-env.txt (rc7 default), then 5 minutes with the single line  NGB_GAME_SPEED_BACKOFF=0  (rc6 behaviour;
                    delete it afterwards). Which run has fewer moments where the motion speeds up and slows down (switching
                    between 30 and 60)? Send the GAME_SPEED and GAME_SPEED_BACKOFF lines and FRAMES from each diag-NNN.txt.
-[ ] 19. Fight log (the most useful test for rc8): no ngb-env.txt, Balanced, handheld. First mission, find a fight with several
+[ ] 19. Fight log (the most useful test for rc9): no ngb-env.txt, Balanced, handheld. First mission, find a fight with several
                    enemies and fight for 2-3 minutes, then quit with the menu's Exit (or hold + and - for 3 s). Note the clock
                    time when the fight started and whether it felt smooth, uneven or slow. Send the newest logs/diag-NNN.txt
                    and boot-ui.log. That file has the PROF_CLASS lines (cls=gameplay: over30_pct = share of game frames
@@ -127,8 +142,13 @@ ngb-switch from the homebrew menu), at stock clocks, with the console charged or
                    way; delete it afterwards). Which run stutters less? Any flicker, missing objects or freeze? Send
                    PROF_CLASS, WORST, RENDER_PHASES, the SPLIT line and the PACING line from each diag-NNN.txt (SPLIT
                    says mode=split, or mode=inline with fallback=1 reason=... if it switched itself off).
+[ ] 22. Scene-entry hitches / missing objects (rc9 draw wait): no ngb-env.txt. Enter 3 or 4 new areas, cutscenes or fights
+                   for the first time. Note any hitch (how long) or object that is missing for a moment. Then look in the
+                   diag-NNN.txt PIPELINES line: draw_wait_timeouts (waits that hit the 400 ms budget) and skipped_draws
+                   (draws dropped). Both near 0 and no missing objects = good. If it hitches, 3 minutes with the single line
+                   NGB_PGRAPH_DRAW_WAIT=critical (rc8 way; delete it afterwards) and say which run is better. Send both files.
 
-v0.9.0-rc8 note (+ is Start and never quits, hold + and - for 3 s to leave): this build writes /switch/ngb-switch/logs/diag-NNN.txt (frame-time histograms, memory peaks, crash
+v0.9.0-rc9 note (+ is Start and never quits, hold + and - for 3 s to leave): this build writes /switch/ngb-switch/logs/diag-NNN.txt (frame-time histograms, memory peaks, crash
 reason, and the PROF/HOT/WORST/PROF_CLASS/HOTR, PUSHER, PACING, RENDER_PHASES, TEXTURES, AUDIO and GAME_SPEED lines). Please run each numbered test in one session without restarting where you can, so the file covers the whole
 test; note the time (or the "t=" of the block) when something went wrong.
 
@@ -216,7 +236,7 @@ Report template (copy it into your message)
   Build / NRO sha256:   @BUILD_ID@ / @NRO_SHA@
   Mode and preset:      docked or handheld; Performance / Balanced / Quality / Enhanced; 30 lock yes/no
   Launch:               application mode (held R)? yes/no
-  Tests 1, 1b, 2-21:    PASS / FAIL / SKIP with a note each
+  Tests 1, 1b, 2-22:    PASS / FAIL / SKIP with a note each
   Crash or freeze:      what you saw, in which scene, how many minutes in (the CRASH line in diag-NNN.txt says it too)
   Files attached:       logs/diag-NNN.txt (newest, and the one before after a crash), boot-ui.log, boot-stage.txt, boot.log, ngb-env.txt (if you made one), photo of the screen
 
