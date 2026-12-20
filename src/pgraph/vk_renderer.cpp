@@ -588,6 +588,7 @@ void VkNvRenderer::close() {
         for (auto& g : graveyard_) destroy_image(g.im);
         destroy_image(dummy_);
         destroy_buffer(vtx_);
+        destroy_buffer(upload_);
         destroy_buffer(idx_);
         destroy_buffer(spare_.idx);
         destroy_buffer(ubo_);
@@ -745,6 +746,17 @@ bool VkNvRenderer::grow_ring(Buffer& b, VkDeviceSize need, VkDeviceSize cap, VkB
     }
     ++work_.ring_grows;
     return true;
+}
+
+gfx::NvUploadRing VkNvRenderer::upload_ring(std::size_t bytes) {
+    // Handed again (a new producer starts at its beginning): the GPU finishes every draw that named it first.
+    if (upload_.buf && !wait_idle()) return {};
+    if (!upload_.buf && ok_ && bytes &&
+        !create_buffer(bytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT, &upload_)) {
+        destroy_buffer(upload_);
+        return {};
+    }
+    return gfx::NvUploadRing{static_cast<std::uint8_t*>(upload_.map), static_cast<std::size_t>(upload_.size)};
 }
 
 std::uint64_t VkNvRenderer::ring_bytes() const {
@@ -2285,7 +2297,12 @@ void VkNvRenderer::draw_internal(const NvSurface& s, const NvDrawState& st, cons
     // vertices in the same order (gl_VertexIndex = firstVertex 0 + k, as index k with vertexOffset 0).
     const gfx::NvIndexGen* gen = raw && !idx ? (ff ? &ff->gen : &vp->gen) : nullptr;
     const std::size_t icount = idx ? idx->size() : gen ? gen->count : 0;
-    const bool seq = gen && !gen->gidx && gen->prim == gfx::vtx::kTriangles;
+    // Upload ring (rc9): the attribute bytes, and the triangle list when ring_idx is set, are already in upload_ at the
+    // offsets the producer chose (the same packing ff_ranges gives): nothing is copied, the draw names them there.
+    const gfx::NvRingRef* rref = raw && upload_.buf ? (ff ? &ff->ring : &vp->ring) : nullptr;
+    const bool in_ring = rref && rref->in_ring;
+    const std::uint32_t* ring_idx = in_ring && gen ? rref->ring_idx : nullptr;
+    const bool seq = gen && !ring_idx && !gen->gidx && gen->prim == gfx::vtx::kTriangles;
     if (!ok_ || (raw ? icount == 0 : tris.empty()) || s.w <= 0 || s.h <= 0 || (idx && idx->empty())) return;
     FfRange ranges[16];
     int range_of[16] = {};
@@ -2296,8 +2313,9 @@ void VkNvRenderer::draw_internal(const NvSurface& s, const NvDrawState& st, cons
         nranges = ff_ranges(*raw, ranges, range_of);
         vbytes = 8;   // slack: the shader's unaligned reads touch the word after an attribute
         for (int i = 0; i < nranges; ++i) vbytes += (ranges[i].hi - ranges[i].lo) + 8;
+        if (in_ring) vbytes = 0;   // nothing goes into the context's vertex ring
     }
-    const VkDeviceSize ibytes = seq ? 0 : icount * sizeof(std::uint32_t);
+    const VkDeviceSize ibytes = seq || ring_idx ? 0 : icount * sizeof(std::uint32_t);
     const VkDeviceSize ubytes = kUberBytes + ubo_align_ + (ff ? kFfStateBytes + kFfDrawBytes + 2 * ubo_align_ : 0) +
                                 (vp ? kVpProgSlice + kVpStateBytes + kFfDrawBytes + 3 * ubo_align_ : 0);
     const bool vfull = vtx_.used + vbytes > vtx_.size, ifull = idx_.used + ibytes > idx_.size;
@@ -2493,6 +2511,7 @@ void VkNvRenderer::draw_internal(const NvSurface& s, const NvDrawState& st, cons
             dk.smp[i] = sampler(sst, tex[i] != &dummy_ && sst.tex ? tex[i]->levels : 1);
         }
     }
+    dk.vbuf = in_ring ? upload_.buf : vtx_.buf;
     VkDescriptorSet set = VK_NULL_HANDLE;
     PhaseTimer desc_phase(work_.ns_desc);
     auto ds = dcache_.find(dk);
@@ -2507,7 +2526,7 @@ void VkNvRenderer::draw_internal(const NvSurface& s, const NvDrawState& st, cons
         if (vk_.AllocateDescriptorSets(dev_, &dai, &set) != VK_SUCCESS) return;
         ++dsets_used_;
         VkDescriptorBufferInfo ubi{ubo_.buf, 0, kUberBytes};
-        VkDescriptorBufferInfo vbi{vtx_.buf, 0, VK_WHOLE_SIZE}, dbi{ubo_.buf, 0, kFfDrawBytes}, sbi{ubo_.buf, 0, kFfStateBytes};
+        VkDescriptorBufferInfo vbi{dk.vbuf, 0, VK_WHOLE_SIZE}, dbi{ubo_.buf, 0, kFfDrawBytes}, sbi{ubo_.buf, 0, kFfStateBytes};
         VkDescriptorBufferInfo pbi{ubo_.buf, 0, kVpStateBytes};
         VkDescriptorImageInfo ii[4];
         VkWriteDescriptorSet w[9]{};
@@ -2597,16 +2616,24 @@ void VkNvRenderer::draw_internal(const NvSurface& s, const NvDrawState& st, cons
         ff_off[1] = static_cast<std::uint32_t>(last_vpprog_off_);
         ff_off[2] = static_cast<std::uint32_t>(last_vpst_off_);
     }
+    VkDeviceSize ring_bytes = 0;   // bytes the draw reads from the upload ring (counted as vertex bytes)
     if (raw) {
         VkDeviceSize rbase[16];
+        const std::uintptr_t ubase = reinterpret_cast<std::uintptr_t>(upload_.map);
         for (int i = 0; i < nranges; ++i) {
+            const VkDeviceSize len = ranges[i].hi - ranges[i].lo;
+            if (in_ring) {   // in place, where the producer put it
+                rbase[i] = ranges[i].lo - ubase;
+                ring_bytes += len;
+                continue;
+            }
             const VkDeviceSize at = (vtx_.used + 3) / 4 * 4 + (ranges[i].lo & 3);
-            std::memcpy(static_cast<std::uint8_t*>(vtx_.map) + at, reinterpret_cast<const void*>(ranges[i].lo),
-                        ranges[i].hi - ranges[i].lo);
+            std::memcpy(static_cast<std::uint8_t*>(vtx_.map) + at, reinterpret_cast<const void*>(ranges[i].lo), len);
             rbase[i] = at;
-            vtx_.used = at + (ranges[i].hi - ranges[i].lo);
+            vtx_.used = at + len;
         }
-        vtx_.used += 8;
+        if (!in_ring) vtx_.used += 8;
+        if (ring_idx) ring_bytes += icount * sizeof(std::uint32_t);
         std::uint32_t layout[gfx::kNvFfDrawWords] = {};
         for (int i = 0; i < 16; ++i) {
             const gfx::NvFfAttr& a = (*raw)[static_cast<std::size_t>(i)];
@@ -2626,11 +2653,13 @@ void VkNvRenderer::draw_internal(const NvSurface& s, const NvDrawState& st, cons
         std::memcpy(static_cast<std::uint8_t*>(vtx_.map) + voff, tris.data(), vbytes);
         vtx_.used = voff + vbytes;
     }
-    const VkDeviceSize ioff = idx_.used;
+    const VkDeviceSize ioff =
+        ring_idx ? static_cast<VkDeviceSize>(reinterpret_cast<const std::uint8_t*>(ring_idx) - static_cast<std::uint8_t*>(upload_.map))
+                 : idx_.used;
     if (idx) {
         std::memcpy(static_cast<std::uint8_t*>(idx_.map) + ioff, idx->data(), ibytes);
         idx_.used += ibytes;
-    } else if (gen && !seq) {
+    } else if (gen && !seq && !ring_idx) {   // (a ring list is in place: the producer wrote it)
         std::uint32_t* out = reinterpret_cast<std::uint32_t*>(static_cast<std::uint8_t*>(idx_.map) + ioff);
         gfx::vtx::tri_list(gen->prim, gen->n, gen->gidx, gen->base, out);
         idx_.used += ibytes;
@@ -2682,9 +2711,13 @@ void VkNvRenderer::draw_internal(const NvSurface& s, const NvDrawState& st, cons
     if (seq) {
         vk_.CmdDraw(cmd_, static_cast<std::uint32_t>(icount), 1, 0, 0);
     } else if (idx || gen) {
-        if (!bound_idx_) {   // like the vertex ring: one binding per command buffer, draws use firstIndex/vertexOffset
-            vk_.CmdBindIndexBuffer(cmd_, idx_.buf, 0, VK_INDEX_TYPE_UINT32);
+        // Like the vertex ring: one binding per command buffer and source (the context's ring or the upload ring), draws
+        // use firstIndex/vertexOffset.
+        const VkBuffer ib = ring_idx ? upload_.buf : idx_.buf;
+        if (!bound_idx_ || bound_ibuf_ != ib) {
+            vk_.CmdBindIndexBuffer(cmd_, ib, 0, VK_INDEX_TYPE_UINT32);
             bound_idx_ = true;
+            bound_ibuf_ = ib;
         }
         vk_.CmdDrawIndexed(cmd_, static_cast<std::uint32_t>(icount), 1, static_cast<std::uint32_t>(ioff / 4),
                            raw ? 0 : static_cast<std::int32_t>(voff / sizeof(NvVertex)), 0);
@@ -2699,7 +2732,7 @@ void VkNvRenderer::draw_internal(const NvSurface& s, const NvDrawState& st, cons
     }
     if (ff) ++work_.ff_draws;
     if (vp) ++work_.vp_draws;
-    work_.vertex_bytes += vbytes + ibytes;
+    work_.vertex_bytes += vbytes + ibytes + ring_bytes;
 }
 
 void VkNvRenderer::clear_zs(const NvSurface& s, const IRect& rect, bool depth, float d, bool stencil, std::uint8_t sv) {

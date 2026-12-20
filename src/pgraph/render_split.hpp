@@ -24,6 +24,15 @@
 // wait still releases the producer only after the parse thread has consumed the flip, i.e. after every guest read of
 // the frame.
 //
+// Upload ring (rc9). When the target offers one (NvRenderer::upload_ring: VkNvRenderer), a raw draw's attribute bytes and
+// its triangle list are written once, on the parse thread, straight into that GPU-readable ring with the same packing
+// as the copy (blocks the renderer would merge stay merged, the rest more than 256 bytes apart, the low two address
+// bits kept), and the record thread's draw names them there: no second copy into the renderer's vertex and index
+// rings. Ring bytes are reused only after the GPU finished the submit of the last draw that named them (the record
+// thread notes the target's gpu_next() after each such draw and publishes the ring position whose submit gpu_done()
+// reports). A draw that does not fit (the GPU is behind) is copied as before; the parse thread never waits for the GPU.
+// With the ring the split takes Kelvin's index description (index_gen): the list is built once, into the ring.
+//
 // Capabilities Kelvin asks per draw (gpu_ff, gpu_vp, texture_bc, fatal) are mirrored in atomics the record thread
 // refreshes after each command, so the parse thread never touches renderer state.
 #pragma once
@@ -50,7 +59,10 @@ public:
         std::size_t slots = 512;                  // queued renderer calls (rounded up to a power of two)
         // Copied attribute bytes live in one ring of this size, retired in order (a hard bound on that memory); a draw
         // with more than half of it uses a buffer of its own, counted in max_bytes.
-        std::size_t arena_bytes = 16u << 20;
+        std::size_t arena_bytes = 4u << 20;
+        // Upload ring requested from the target at start() (0, or NGB_SPLIT_RING=0: none, every draw copies as before;
+        // NGB_SPLIT_RING=<n>: n MiB).
+        std::size_t ring_bytes = 32u << 20;   // fight route: 16 MiB missed 10 % of draws (GPU two submits behind), 32 none
         std::uint64_t max_bytes = 32ull << 20;    // other payload bytes queued (vertices, indices, oversized draws)
         unsigned frames_ahead = 1;                // flips the parse thread may be ahead of the record thread
         std::function<void()> on_record_thread;   // runs once on the record thread before its first command (pinning)
@@ -70,6 +82,7 @@ public:
         std::uint64_t depth_sum = 0, depth_samples = 0;      // queue depth sampled at each flip post
         std::uint64_t copy_bytes = 0;                        // payload bytes copied on the parse thread
         std::uint64_t state_bytes = 0;                       // of which FF/VP state-block deltas
+        std::uint64_t ring_bytes = 0, ring_misses = 0;       // bytes written into the upload ring; draws that did not fit
         // Parse thread stalls: queue full (slots or bytes), flip-ahead bound, drains (read, stop).
         std::uint64_t parse_full_waits = 0, parse_full_us = 0, parse_flip_waits = 0, parse_flip_us = 0, parse_drain_us = 0;
         // Record thread: time executing commands (wall and thread CPU; CPU is 0 without a per-thread clock), time idle.
@@ -105,6 +118,7 @@ public:
     bool gpu_vp() const override { return running() ? gpu_vp_.load(std::memory_order_relaxed) : target_->gpu_vp(); }
     bool texture_bc() const override { return running() ? bc_.load(std::memory_order_relaxed) : target_->texture_bc(); }
     bool fatal() const override { return running() ? fatal_.load(std::memory_order_relaxed) : target_->fatal(); }
+    bool index_gen() const override { return running() ? ring_gen_ : target_->index_gen(); }
     void clear(const gfx::NvSurface& s, const gfx::IRect& rect, const gfx::Vec4& rgba, unsigned channel_mask) override;
     void clear_zs(const gfx::NvSurface& s, const gfx::IRect& rect, bool depth, float d, bool stencil, std::uint8_t st) override;
     void draw(const gfx::NvSurface& s, const gfx::NvDrawState& st, const std::vector<gfx::NvVertex>& tris) override;
@@ -133,8 +147,15 @@ private:
     void wait_tail(std::uint64_t until_tail, std::uint64_t* us);   // parse side: until tail_ >= until_tail
     // Copies the attribute bytes the renderer would read into the arena (or c.big); returns the bytes counted in
     // max_bytes (0 for the arena).
-    std::uint64_t copy_attrs(const std::array<gfx::NvFfAttr, 16>& in, Cmd& c);
+    // With the upload ring, `idx_bytes` more (4-aligned) are reserved after the attribute blocks in the same allocation;
+    // *idx_at receives where (null: the bytes went to the arena or c.big, or nothing fit in the ring).
+    std::uint64_t copy_attrs(const std::array<gfx::NvFfAttr, 16>& in, Cmd& c, std::size_t idx_bytes = 0,
+                             std::uint32_t** idx_at = nullptr);
     std::uint8_t* arena_alloc(std::size_t n, std::uint64_t* end_pos);   // parse thread; waits for retired space
+    std::uint8_t* ring_alloc(std::size_t n, std::uint64_t* end_pos);    // parse thread; null when the GPU holds it
+    // The indices of a raw draw (Kelvin's list or index description) into the ring, c.idx, or c.gen (sequential).
+    void place_indices(const std::vector<std::uint32_t>* idx, const gfx::NvIndexGen& gen, std::uint32_t* ring_at, Cmd& c);
+    void retire_ring();   // record thread: publishes ring positions whose GPU submit completed
     // State blocks as deltas (rc8): the parse thread keeps a shadow of the block as the record thread's scratch copy
     // holds it and queues only the 16-word chunks that differ; `from_chunk`.. are compared (earlier ones are known equal).
     template <std::size_t W>
@@ -166,6 +187,19 @@ private:
     std::uint64_t tail_cache_ = 0, retired_cache_ = 0, bytes_pushed_ = 0, arena_cache_ = 0;
     std::shared_ptr<const std::vector<std::uint32_t>> last_prog_;   // the last vertex program copied, by program_hash
     std::uint64_t last_prog_hash_ = 0;
+    // Upload ring (parse side): the target's ring, whether Kelvin hands index descriptions, the next free byte
+    // (monotonic) and the last retired position read.
+    gfx::NvUploadRing uring_;
+    bool ring_gen_ = false;
+    std::uint64_t ring_pos_ = 0, ring_cache_ = 0;
+    std::atomic<std::uint64_t> ring_retired_{0};      // record thread: ring bytes before this are free again
+    // Record side: ring positions waiting for their submit, one entry per submit serial (oldest first).
+    struct RingPend {
+        std::uint64_t serial, end;
+    };
+    static constexpr std::size_t kRingPend = 64;
+    std::array<RingPend, kRingPend> pend_{};
+    std::size_t pend_head_ = 0, pend_n_ = 0;
     std::array<std::uint32_t, gfx::kNvFfStateWords> ff_shadow_{};
     std::array<std::uint32_t, gfx::kNvVpStateWords> vp_shadow_{};
     std::uint64_t vp_shadow_gen_ = 0;
@@ -177,7 +211,8 @@ private:
     std::atomic<std::uint64_t> c_cmds_{0}, c_drains_{0}, c_depth_max_{0}, c_bytes_max_{0}, c_depth_sum_{0}, c_depth_samples_{0},
         c_copy_bytes_{0}, c_state_bytes_{0}, c_full_waits_{0}, c_full_us_{0}, c_flip_waits_{0}, c_flip_us_{0}, c_drain_us_{0},
         c_busy_us_{0}, c_cpu_us_{0}, c_idle_us_{0}, c_lag_sum_{0}, c_lag_max_{0}, c_lag_queue_max_{0}, c_flip_exec_sum_{0},
-        c_flip_exec_max_{0}, c_lag_prev_sum_{0}, c_lag_prev_max_{0}, c_lag_prev_flips_{0}, c_ahead_max_{0}, c_fallbacks_{0};
+        c_flip_exec_max_{0}, c_lag_prev_sum_{0}, c_lag_prev_max_{0}, c_lag_prev_flips_{0}, c_ahead_max_{0}, c_fallbacks_{0},
+        c_ring_bytes_{0}, c_ring_misses_{0};
     std::atomic<std::uint8_t> fallback_{0};
 };
 
