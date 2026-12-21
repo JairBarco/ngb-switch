@@ -52,6 +52,7 @@
 #include "game_frames.hpp"
 #include "../../pgraph/pgraph_tap.hpp"
 #include "../../pgraph/render_split.hpp"
+#include "apu.hpp"
 #include "apu_audio.hpp"
 #include "audio_sink.hpp"
 #include "audout_sink.hpp"
@@ -127,6 +128,13 @@ void pin_io_worker() {
 
 // Pipeline compile worker (VkNvRenderer): the I/O worker's core, one priority step below it (kCompileThreadPriority).
 #if NGB_HAVE_PGRAPH_VK
+// ADR 0046: the voice processor's thread runs next to the mixer, on the audio core at the audio priority.
+void pin_apu_vp() {
+    const int core = platform::audio_core(g_cores);
+    if (core >= 0) svcSetThreadCoreMask(CUR_THREAD_HANDLE, core, 1u << core);
+    svcSetThreadPriority(CUR_THREAD_HANDLE, platform::kAudioThreadPriority);
+}
+
 void pin_compile_worker() {
     const int core = platform::io_core(g_cores);
     if (core >= 0) svcSetThreadCoreMask(CUR_THREAD_HANDLE, core, 1u << core);
@@ -215,11 +223,12 @@ struct GameAudio {
         c.max_voices = st.max_voices;
         c.unsupported = st.unsupported;
         c.adpcm_rewrites = st.adpcm_rewrites;
-        unsigned long long f[7] = {};
+        unsigned long long f[9] = {};
         ngb_boot_apu_feed(f);
         c.feed = true;
         c.ssl_stale = f[1]; c.rings = f[2]; c.ring_stale = f[3]; c.held_frames = f[4]; c.holds = f[5];
         c.holds_given_up = f[6];
+        c.stall_pauses = f[7]; c.stall_frames = f[8];
         return platform::format_apu_voices(c);
     }
     void stop() {
@@ -804,6 +813,7 @@ int main(int argc, char** argv) {
                                      [&] { char h[16]; std::snprintf(h, sizeof h, "%X", settings::xbox_video_flags(gp)); return std::string(h); }());
     }
     ngb::kshim::io_thread_start_hook = &pin_io_worker;  // before the kernel exists
+    ngb::dev::apu_vp_thread_start_hook = &pin_apu_vp;     // before the boot thread starts the voice processor
 #if NGB_HAVE_PGRAPH_VK
     ngb::pgraph::compile_thread_start_hook = &pin_compile_worker;  // before the renderer opens
 #endif

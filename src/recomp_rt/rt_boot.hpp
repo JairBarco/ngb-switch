@@ -163,7 +163,7 @@ void apu_voice_counters(uint64_t out[5]);
 
 // APU feed tracking (ADR 0043): out = {SSL list changes, stale SSL list changes, rewritten looping buffers, stale ring
 // chunk entries, voice frames held, holds, holds given up}. Racy reads; zeros before the boot starts.
-void apu_feed_counters(uint64_t out[7]);
+void apu_feed_counters(uint64_t out[9]);
 
 // Host harness (tools/host-boot --realtime-from-ms): switch the voice processor to the wall clock now (ADR 0039, as
 // the game NRO does at boot) and set its feed hold (ADR 0043). Guest thread only (the vblank service).

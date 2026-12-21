@@ -525,8 +525,9 @@ def audio_line(r):
                                           v.get("max_voices", "?"), v.get("unsupported", "?"), v.get("adpcm_rewrites", "?")))
             if "rings" in v:
                 stale = num(v.get("ring_stale")) + num(v.get("ssl_stale"))
-                line += ("\n         streams: guest-fed rings %s | replays %d | holds %s (%s ms held, %s given up)%s" %
+                line += ("\n         streams: guest-fed rings %s | replays %d | holds %s (%s ms held, %s given up)%s%s" %
                          (v.get("rings", "?"), int(stale), v.get("holds", "0"), v.get("held_ms", "0"), v.get("holds_given_up", "0"),
+                          (" | stall pauses %s (%s ms)" % (v["stall_pauses"], v.get("stall_ms", "0"))) if "stall_pauses" in v else "",
                           " | STALE REPLAY" if stale else ""))
         return line
     s = r.audio_stats
