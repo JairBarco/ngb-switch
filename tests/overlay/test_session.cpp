@@ -509,7 +509,7 @@ TEST(script_opens_edits_saves_and_the_file_reloads) {
     CHECK(text.find("config_version = 12") != std::string::npos);
     st::LoadResult lr = st::load_from_file(r.path);
     CHECK(lr.diag.ok() && lr.diag.warnings.empty());
-    CHECK(lr.settings.docked.anisotropic == 8 && lr.settings.docked.shadow_quality == st::ShadowQuality::Low);
+    CHECK(lr.settings.docked.anisotropic == 8 && lr.settings.docked.shadow_quality == st::ShadowQuality::Off);
     CHECK(!lr.settings.docked.bloom && lr.settings.docked.msaa == st::MsaaMode::X2);
     CHECK(!lr.settings.docked.vsync);
     CHECK(lr.settings.input.camera_sensitivity == 105 && lr.settings.input.invert_camera_y);

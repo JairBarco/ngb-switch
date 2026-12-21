@@ -334,13 +334,15 @@ The problem: every new combination costs 50-100 ms on NVK, and up to 245 ms of h
 **Shadow maps (status, rc10 candidate).** The title samples a depth texture (format `0x2E`, `LU_IMAGE_DEPTH_X8_Y24_FIXED`;
 the depth family is `0x2A`-`0x31`, `LU_IMAGE` = linear from `0x2E`) with texture shader mode 2 (`PROJECT3D`): the
 hardware compares the projected depth `r/q` with the depth texel under `SET_SHADOW_DEPTH_FUNC` (method `0x1E6C`) and
-returns 0 or 1. The rc6 console log counts 129,963 such uses. Three policies (`Kelvin::ShadowPolicy`, host env or
-console `ngb-env.txt`):
+returns 0 or 1. The rc6 console log counts 129,963 such uses. Since rc10 the **Shadows** setting (Settings > Graphics,
+`shadow_quality` off/on, live: `NvQuality::shadow_maps`, followed by Kelvin's `ShadowPolicy::Auto` from the next draw)
+chooses between Lit (off) and Map (on, the default); `NGB_PGRAPH_SHADOWS=legacy|lit|map` (host env or console
+`ngb-env.txt`) overrides it for A/B runs. The policies (`Kelvin::ShadowPolicy`):
 - **Legacy** (`NGB_PGRAPH_SHADOWS=legacy`; the rc6 image): the stage samples `(0, 0, 0, 1)` like any undecoded texture; the
   census keeps `fmt:2e` and `mode:2`.
-- **Lit, "simple shadows"** (default since rc7, DECISIONS_LOG GFX-RC7-1): the stage samples `(1, 1, 1, 1)`, as if every
+- **Lit, "simple shadows"** (rc7-rc9 default, DECISIONS_LOG GFX-RC7-1; now Shadows off): the stage samples `(1, 1, 1, 1)`, as if every
   compare passed. The depth texture is never mapped, hashed or uploaded (one shared 1×1 texel). Census `shadow_lit*N`.
-- **Map** (`NGB_PGRAPH_SHADOWS=map`, off by default): the real compare, described below. Census `shadow_map*N`
+- **Map** (Shadows on, the default since rc10): the real compare, described below. Census `shadow_map*N`
   (compared) and `shadow_miss*N` (no usable zeta buffer: those stages read lit).
 
 Map semantics (hardware behaviour as documented for NV2x shadow buffers and as xemu describes it; no code copied):
@@ -366,7 +368,8 @@ Map semantics (hardware behaviour as documented for NV2x shadow buffers and as x
   the render scale; the CPU reference adds it before quantising). The z-slope threshold (`0x1E68`) is accepted without an
   effect (U). With D32S8 standing in for Z24S8 (Apple GPUs) one bias step is the float format's step, which is the same
   as Z24's for depths in [0.5, 1) and smaller below.
-- **Vulkan.** With Map, zeta images get `SAMPLED` usage (where the format supports it) and a depth-aspect view; a Shadow
+- **Vulkan.** With Map, zeta images get `SAMPLED` usage (an image made while Shadows was off is made again at its next
+  use after the switch) (where the format supports it) and a depth-aspect view; a Shadow
   stage moves the image to `SHADER_READ_ONLY` outside the render pass and `begin_pass` moves it back. Multisampled zeta
   images (MSAA on) are not sampled: such stages read lit.
 - **Unverified on hardware**: the operand order and the exact PCF weights are taken from the documentation; the

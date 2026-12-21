@@ -81,14 +81,19 @@ public:
     // Shadow-map stages (texture shader mode 2, PROJECT3D, over a depth texture format 0x2A-0x31): the hardware
     // compares the projected depth r/q with the depth texel (SET_SHADOW_DEPTH_FUNC; docs/architecture/RENDERER.md
     // "Shadow maps"). Legacy: such a stage samples (0, 0, 0, 1) as every undecoded texture does (the rc6 image). Lit
-    // ("simple shadows", the default since rc7): it samples (1, 1, 1, 1), i.e. every compare passes. Map
-    // (NGB_PGRAPH_SHADOWS=map, off by default): the stage compares with the renderer's own image of the zeta buffer the
+    // ("simple shadows", Shadows off): it samples (1, 1, 1, 1), i.e. every compare passes. Map (Shadows on, or
+    // NGB_PGRAPH_SHADOWS=map): the stage compares with the renderer's own image of the zeta buffer the
     // title drew the map into (NvTexMode::Shadow), with hardware-style 2x2 PCF when the stage filters linearly, and
     // polygon offset is applied; a stage whose zeta buffer is unknown reads lit.
-    enum class ShadowPolicy : std::uint8_t { Legacy, Lit, Map };
+    // Auto (no NGB_PGRAPH_SHADOWS): Map while the renderer's shadow_maps() is true (Settings > Shadows on), else Lit.
+    enum class ShadowPolicy : std::uint8_t { Legacy, Lit, Map, Auto };
     static ShadowPolicy shadow_policy_from_env();
     void set_shadow_policy(ShadowPolicy p) { shadow_policy_ = p; }
     ShadowPolicy shadow_policy() const { return shadow_policy_; }
+    // The policy in force for the next draw (Auto resolved through the renderer).
+    ShadowPolicy effective_shadow_policy() const {
+        return shadow_policy_ != ShadowPolicy::Auto ? shadow_policy_ : r_->shadow_maps() ? ShadowPolicy::Map : ShadowPolicy::Lit;
+    }
     // Replaces the renderer between methods (R-06 fallback to the CPU renderer). Decoded state is kept; the new renderer
     // starts with empty surfaces, so the picture is complete again after the title's next full clear.
     void set_renderer(NvRenderer& r) {

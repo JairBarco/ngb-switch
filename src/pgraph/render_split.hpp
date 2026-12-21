@@ -117,6 +117,7 @@ public:
     bool gpu_ff() const override { return running() ? gpu_ff_.load(std::memory_order_relaxed) : target_->gpu_ff(); }
     bool gpu_vp() const override { return running() ? gpu_vp_.load(std::memory_order_relaxed) : target_->gpu_vp(); }
     bool texture_bc() const override { return running() ? bc_.load(std::memory_order_relaxed) : target_->texture_bc(); }
+    bool shadow_maps() const override { return target_->shadow_maps(); }   // an atomic on the target (thread-safe)
     bool fatal() const override { return running() ? fatal_.load(std::memory_order_relaxed) : target_->fatal(); }
     bool index_gen() const override { return running() ? ring_gen_ : target_->index_gen(); }
     void clear(const gfx::NvSurface& s, const gfx::IRect& rect, const gfx::Vec4& rgba, unsigned channel_mask) override;

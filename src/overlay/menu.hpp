@@ -27,7 +27,7 @@ using FpsChoice = ngb::settings::FpsMode;
 // What this build can honour. The renderer / runtime fills it in; defaults describe the host test setup.
 struct Capabilities {
     bool two_tick = false;          // TickModeController::supports_forced_two_tick()
-    bool shadows_live = false;      // shadow quality changes apply without a scene change
+    bool shadows_live = true;       // Shadows on/off applies from the next frame (renderer quality)
     // The renderer applies anisotropy and MSAA at the next flip (F2, ADR 0025 amendment 7): live, not "scene change".
     bool aniso_live = true;
     bool widescreen_live = false;

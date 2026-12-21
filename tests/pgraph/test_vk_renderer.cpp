@@ -24,9 +24,7 @@ static bool read_scene_golden(const std::string& name, ngb::gfx::Image* g) {
 }
 
 int main() {
-    // Zeta buffers sampleable (map shadows, nv_shadow_map). The other scenes set their Kelvin shadow policy explicitly,
-    // and the usage bit alone changes no image.
-    setenv("NGB_PGRAPH_SHADOWS", "map", 1);
+    unsetenv("NGB_PGRAPH_SHADOWS");   // the Shadows setting (NvQuality::shadow_maps) decides, as on the console
     PFN_vkGetInstanceProcAddr gipa = ngb::pgraph::load_vulkan_loader();
     ngb::pgraph::VkNvRenderer vk;
     if (!gipa || !vk.open(gipa)) {
@@ -51,6 +49,26 @@ int main() {
         const bool ok = ngbt_nv::run(s, vk, &img) && vk.shadow_samples() - before == 2;
         std::printf("  shadow map samples the zeta image: %s (%llu)\n", ok ? "ok" : "FAIL",
                     static_cast<unsigned long long>(vk.shadow_samples() - before));
+        if (!ok) ++failed;
+    }
+    {   // Shadows setting live (Kelvin Auto): off -> the 0.25 block reads lit, on -> shadowed, off again -> lit.
+        ngbt_nv::Stream s = ngbt_nv::scene_shadow_map();
+        Kelvin k(vk, &s.ram);
+        k.set_shadow_policy(Kelvin::ShadowPolicy::Auto);
+        Image img;
+        k.set_present([&](const NvSurface& surf) { vk.read(surf, &img); });
+        bool ok = true;
+        for (int pass = 0; pass < 3; ++pass) {
+            NvQuality q = vk.quality();
+            q.shadow_maps = pass == 1;
+            vk.set_quality(q);
+            for (const auto& mp : s.m) k.method(0x97, mp.first, mp.second);
+            ok = ok && img.w > 16 && img.px(16, 10)[0] == (pass == 1 ? 0 : 255) && img.px(48, 10)[0] == 255;
+        }
+        NvQuality q = vk.quality();
+        q.shadow_maps = true;
+        vk.set_quality(q);
+        std::printf("  shadows setting applies live: %s\n", ok ? "ok" : "FAIL");
         if (!ok) ++failed;
     }
     for (ngbt_nv::Stream& s : ngbt_nv::all_scenes()) {

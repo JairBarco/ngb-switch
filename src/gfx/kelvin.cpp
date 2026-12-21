@@ -571,7 +571,7 @@ void Kelvin::method(std::uint32_t grclass, std::uint32_t m, std::uint32_t p) {
     case M_LIGHT_ENABLE_MASK: light_mask_ = p; ff_dirty_ |= kFfMisc; return;
     case M_POLY_OFFSET_FILL_ENABLE:
         poly_fill_ = p != 0;
-        if (p && shadow_policy_ != ShadowPolicy::Map) feature("polygon offset (depth bias)");
+        if (p && effective_shadow_policy() != ShadowPolicy::Map) feature("polygon offset (depth bias)");
         return;
     case M_FRONT_POLYGON_MODE: case M_BACK_POLYGON_MODE: if (p != 0x1B02) feature("point or line polygon mode"); return;
     case M_LOGIC_OP_ENABLE: if (p) feature("logic op"); return;
@@ -941,7 +941,7 @@ bool Kelvin::rt_stage(std::uint32_t dma, std::uint32_t offset, unsigned fmt, boo
 // Map shadows: remembers the zeta buffer of the surface being drawn or cleared (see ZetaEntry). A clear keeps the clip
 // max a draw recorded.
 void Kelvin::note_zeta(bool draw) {
-    if (shadow_policy_ != ShadowPolicy::Map || !mem_) return;
+    if (!mem_ || effective_shadow_policy() != ShadowPolicy::Map) return;
     const NvSurface s = surface();
     if (!s.has_zeta()) return;
     const std::uint8_t* p = mem_->map(dma_zeta_, zeta_offset_, 1);
@@ -1020,11 +1020,12 @@ bool Kelvin::shadow_stage(const Tex& t, unsigned fmt, bool linear, NvTexStage* s
 
 Kelvin::ShadowPolicy Kelvin::shadow_policy_from_env() {
     const char* e = std::getenv("NGB_PGRAPH_SHADOWS");
-    // rc7: Lit by default (supervisor, DECISIONS_LOG 2026-12-19); NGB_PGRAPH_SHADOWS=legacy restores the rc6 image,
-    // NGB_PGRAPH_SHADOWS=map compares with the zeta buffer (off by default).
+    // Unset: Auto, i.e. the Shadows setting (NvQuality::shadow_maps through the renderer). The env is the A/B override:
+    // legacy (rc6 image), lit (rc7-rc9 default, no shadows), map (shadow maps).
     if (e && std::strcmp(e, "legacy") == 0) return ShadowPolicy::Legacy;
+    if (e && std::strcmp(e, "lit") == 0) return ShadowPolicy::Lit;
     if (e && std::strcmp(e, "map") == 0) return ShadowPolicy::Map;
-    return ShadowPolicy::Lit;
+    return ShadowPolicy::Auto;
 }
 
 namespace {
@@ -1061,14 +1062,15 @@ NvTexStage Kelvin::texture_stage(int i, unsigned mode) {
     const unsigned dims = (t.format >> 4) & 0xF;
     if (t.format & 0x4) feature("cube map");
     if (dims == 3) feature("3D texture");
-    if (mode == 2 && shadow_policy_ == ShadowPolicy::Map && depth_tex_format(fmt)) {
+    const ShadowPolicy sp = mode == 2 && depth_tex_format(fmt) ? effective_shadow_policy() : ShadowPolicy::Legacy;
+    if (sp == ShadowPolicy::Map) {
         if (shadow_stage(t, fmt, fmt >= 0x2E, &st)) {   // LU_IMAGE_DEPTH_* (0x2E-0x31) are linear, SZ_ swizzled
             ++shadow_map_;
             return st;
         }
         ++shadow_miss_;   // no zeta buffer to compare with: lit, as below
     }
-    if (mode == 2 && shadow_policy_ != ShadowPolicy::Legacy && depth_tex_format(fmt)) {
+    if (sp != ShadowPolicy::Legacy) {
         // Simple shadows: every compare passes (see ShadowPolicy). Clamped so a border mode cannot show its colour.
         ++shadow_lit_;
         st.tex = shadow_lit_texture();
@@ -1282,7 +1284,7 @@ const NvDrawState& Kelvin::draw_state() {
     d.blend = blend_;
     d.zs = zs_;
     d.raster = raster_;
-    if (shadow_policy_ == ShadowPolicy::Map && poly_fill_) {
+    if (poly_fill_ && effective_shadow_policy() == ShadowPolicy::Map) {
         d.raster.poly_offset = true;
         d.raster.offset_factor = poly_scale_;
         d.raster.offset_units = poly_bias_;

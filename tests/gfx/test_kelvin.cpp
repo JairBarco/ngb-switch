@@ -633,6 +633,43 @@ struct RasterProbe final : NvRenderer {
 };
 }  // namespace
 
+namespace {
+// The reference renderer behind a Shadows switch (NvRenderer::shadow_maps(), as the Vulkan renderer reports the setting).
+struct SwitchedCpu final : NvRenderer {
+    NvCpuRenderer cpu;
+    bool on = false;
+    bool shadow_maps() const override { return on; }
+    void clear(const NvSurface& s, const IRect& r, const Vec4& c, unsigned m) override { cpu.clear(s, r, c, m); }
+    void clear_zs(const NvSurface& s, const IRect& r, bool d, float z, bool st, std::uint8_t v) override {
+        cpu.clear_zs(s, r, d, z, st, v);
+    }
+    void draw(const NvSurface& s, const NvDrawState& st, const std::vector<NvVertex>& t) override { cpu.draw(s, st, t); }
+    bool read(const NvSurface& s, Image* out) override { return cpu.read(s, out); }
+};
+}  // namespace
+
+// Auto (no NGB_PGRAPH_SHADOWS): Kelvin follows the renderer's Shadows switch from the next draw, both ways, with no
+// reset in between (the menu toggle applies live).
+TEST(shadow_auto_policy_follows_the_renderer_setting) {
+    ngbt_nv::Stream s = ngbt_nv::scene_shadow_map();
+    SwitchedCpu r;
+    Kelvin k(r, &s.ram);
+    k.set_shadow_policy(Kelvin::ShadowPolicy::Auto);
+    Image img;
+    k.set_present([&](const NvSurface& surf) { r.read(surf, &img); });
+    for (int pass = 0; pass < 3; ++pass) {
+        r.on = pass == 1;
+        CHECK(k.effective_shadow_policy() == (r.on ? Kelvin::ShadowPolicy::Map : Kelvin::ShadowPolicy::Lit));
+        for (const auto& mp : s.m) k.method(0x97, mp.first, mp.second);
+        CHECK_EQ(int(img.px(16, 10)[0]), r.on ? 0 : 255);   // the 0.25 block: shadowed only with Shadows on
+        CHECK_EQ(int(img.px(48, 10)[0]), 255);
+    }
+    const std::string c = k.unsupported_census();
+    // The two main-pass stages compared once (Shadows on); every other evaluation read lit (the replayed stream leaves
+    // stage 0 enabled during its shadow pass, where it is the zeta being drawn: shadow_miss).
+    CHECK_MSG(c.find("shadow_map*2 ") != std::string::npos && c.find("shadow_miss*2") != std::string::npos, c);
+}
+
 // Polygon offset (SET_POLY_OFFSET_FILL_ENABLE / SCALE / BIAS) reaches the renderer with map shadows only: the default
 // policies keep every draw's state (and so their pipelines and images) as before.
 TEST(shadow_map_policy_passes_polygon_offset) {

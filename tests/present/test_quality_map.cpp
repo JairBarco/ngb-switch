@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Q-05: settings -> renderer quality. Every renderer-facing field of NvQuality follows the profile the presets and the
-// settings file set; the keys the renderer does not honour (shadow_quality, bloom, post_processing, lower_detail) leave the
-// NvQuality untouched. Synthetic settings only.
+// settings file set; shadow_quality off/on turns shadow maps off/on; the keys the renderer does not honour (bloom,
+// post_processing, lower_detail) leave the NvQuality untouched. Synthetic settings only.
 #define NGB_TEST_NAME "quality_map"
 #include "../platform/check.hpp"
 
@@ -35,7 +35,6 @@ TEST(unhonoured_keys_do_not_touch_the_renderer) {
     settings::Settings s;
     const gfx::NvQuality base = gfx::nv_quality_for(settings::resolve(s, settings::OperationMode::Docked));
     settings::GraphicsProfile& p = s.docked;
-    p.shadow_quality = settings::ShadowQuality::Off;
     p.bloom = false;
     p.post_processing = false;
     p.lower_detail = false;
@@ -43,6 +42,11 @@ TEST(unhonoured_keys_do_not_touch_the_renderer) {
     p.vsync = !p.vsync;
     CHECK(gfx::nv_quality_for(settings::resolve(s, settings::OperationMode::Docked)) == base);
     // the knobs it does honour each change it
+    CHECK(base.shadow_maps);   // Shadows on by default (both profiles store a level above off)
+    p.shadow_quality = settings::ShadowQuality::Off;
+    CHECK(!gfx::nv_quality_for(settings::resolve(s, settings::OperationMode::Docked)).shadow_maps);
+    p.shadow_quality = settings::ShadowQuality::High;
+    CHECK(gfx::nv_quality_for(settings::resolve(s, settings::OperationMode::Docked)) == base);   // one level today
     p.anisotropic = 16;
     CHECK(gfx::nv_quality_for(settings::resolve(s, settings::OperationMode::Docked)) != base);
     p.anisotropic = 4;

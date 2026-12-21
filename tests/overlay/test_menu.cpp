@@ -25,7 +25,7 @@ TEST(page_layout_and_defaults) {
     CHECK(g[0].field == Field::EditProfile && g[0].policy == ApplyPolicy::Local);
     CHECK(find_item(g, Field::ResPreset)->value == "Auto");
     CHECK(find_item(g, Field::Aniso)->value == "4x");
-    CHECK(find_item(g, Field::Shadows)->value == "Medium");
+    CHECK(find_item(g, Field::Shadows)->value == "On");   // Shadows: a toggle (shadow maps on by default)
     CHECK(find_item(g, Field::ResScale)->value == "2.00x (960p)");
     CHECK(m.items(Page::Performance).size() == 10);
     CHECK(m.items(Page::Input).size() == 9);
@@ -70,8 +70,8 @@ TEST(anisotropy_and_msaa_apply_live_by_default) {
 TEST(options_without_a_consumer_are_not_listed_and_the_wired_ones_are) {
     Menu m(Settings(), OperationMode::Docked);   // the console build's capabilities
     m.open();
-    const Field hidden[] = {Field::VSync, Field::Shadows, Field::Bloom, Field::PostProcessing, Field::LowerDetail, Field::Hud};
-    const Field wired[] = {Field::MasterVolume, Field::RoomReverb, Field::CameraSens, Field::InvertY, Field::Aniso, Field::Msaa, Field::ResPreset,
+    const Field hidden[] = {Field::VSync, Field::Bloom, Field::PostProcessing, Field::LowerDetail, Field::Hud};
+    const Field wired[] = {Field::Shadows, Field::MasterVolume, Field::RoomReverb, Field::CameraSens, Field::InvertY, Field::Aniso, Field::Msaa, Field::ResPreset,
                            Field::Widescreen, Field::FpsMode, Field::Rumble};
     for (Field f : hidden) {
         bool seen = false;
@@ -355,15 +355,36 @@ TEST(edits_go_to_the_edited_profile_only) {
     CHECK(find_item(m.items(), Field::Aniso)->value == "16x" && find_item(m.items(), Field::Aniso)->changed);
 }
 
+// Shadows is an off/on toggle over shadow_quality: off stores Off, on restores the profile's Balanced level (docked
+// Medium, handheld Low) and keeps a level that is already on; it applies at once (renderer quality).
+TEST(shadows_toggle_maps_onto_shadow_quality) {
+    Menu m = make(Settings(), OperationMode::Docked);
+    CHECK(find_item(m.items(Page::Graphics), Field::Shadows)->value == "On");
+    CHECK(find_item(m.items(Page::Graphics), Field::Shadows)->policy == ApplyPolicy::Immediate);
+    m.set_value(Field::Shadows, 0);
+    CHECK(m.working().docked.shadow_quality == ngb::settings::ShadowQuality::Off);
+    CHECK(find_item(m.items(Page::Graphics), Field::Shadows)->value == "Off");
+    m.set_value(Field::Shadows, 1);
+    CHECK(m.working().docked.shadow_quality == ngb::settings::ShadowQuality::Medium);
+    Settings hi;
+    hi.handheld.shadow_quality = ngb::settings::ShadowQuality::High;
+    Menu h = make(hi, OperationMode::Handheld);
+    h.set_value(Field::Shadows, 1);
+    CHECK(h.working().handheld.shadow_quality == ngb::settings::ShadowQuality::High);
+    h.set_value(Field::Shadows, 0);
+    h.set_value(Field::Shadows, 1);
+    CHECK(h.working().handheld.shadow_quality == ngb::settings::ShadowQuality::Low);
+}
+
 TEST(reset_item_page_and_all) {
     Menu m = make(Settings(), OperationMode::Handheld);
     m.set_value(Field::Aniso, 4);
-    m.set_value(Field::Shadows, 3);
+    m.set_value(Field::Shadows, 0);
     m.set_value(Field::Bloom, 0);
     CHECK(focus_field(m, Field::Aniso));
     m.handle(Nav::Reset);
     CHECK(m.working().handheld.anisotropic == 2);    // handheld default differs from docked (4)
-    CHECK(m.working().handheld.shadow_quality == ngb::settings::ShadowQuality::High);
+    CHECK(m.working().handheld.shadow_quality == ngb::settings::ShadowQuality::Off);
     m.set_page(Page::Save);
     CHECK(focus_field(m, Field::ActResetPage));
     CHECK(find_item(m.items(), Field::ActResetPage)->value == "Graphics");
@@ -594,7 +615,7 @@ TEST(saves_through_the_settings_library_and_reloads) {
     m.hooks.save = [path](const Settings& s, std::string* err) { return ngb::settings::save_to_file(path, s, err); };
     m.set_value(Field::Bloom, 0);
     m.set_value(Field::Aniso, 4);
-    m.set_value(Field::Shadows, 3);
+    m.set_value(Field::Shadows, 0);
     m.set_value(Field::DeadzoneLeft, 25);
     m.set_page(Page::Save);
     CHECK(focus_field(m, Field::ActSave));
@@ -603,7 +624,7 @@ TEST(saves_through_the_settings_library_and_reloads) {
     auto lr = ngb::settings::load_from_file(path);
     CHECK(lr.diag.ok() && lr.diag.warnings.empty());
     CHECK(!lr.settings.docked.bloom && lr.settings.docked.anisotropic == 16 && lr.settings.input.deadzone_left == 0.25);
-    CHECK(lr.settings.docked.shadow_quality == ngb::settings::ShadowQuality::High);
+    CHECK(lr.settings.docked.shadow_quality == ngb::settings::ShadowQuality::Off);
     std::remove(path);
 }
 
