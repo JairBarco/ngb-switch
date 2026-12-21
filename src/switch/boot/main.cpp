@@ -40,6 +40,7 @@
 #include "boot_progress.h"
 #include "boot_runtime.h"
 #include "boot_exit.hpp"
+#include "boot_fail_log.hpp"
 #include "boot_scene.hpp"
 #include "clock_backend.hpp"
 #include "clock_crash_guard.hpp"
@@ -654,7 +655,8 @@ int main(int argc, char** argv) {
     const std::string root = platform::root_from_argv0(argv0.c_str());
     // Installed as a title (the all-in-one NSP): mount its RomFS before anything opens game files, so
     // platform::game_dir() finds romfs:/game. In an NRO without a RomFS this fails and the files stay on the SD card.
-    const bool romfs_mounted = R_SUCCEEDED(romfsInit());
+    const Result romfs_rc = romfsInit();
+    const bool romfs_mounted = R_SUCCEEDED(romfs_rc);
     // ADR 0041: NGB_* switches from <root>/ngb-env.txt before anything reads them (the console has no environment).
     const platform::EnvFileResult env_file = platform::load_env_file(root + "/ngb-env.txt");
 
@@ -688,9 +690,14 @@ int main(int argc, char** argv) {
         }
         else if (!std::strcmp(n, "RENDERER_FALLBACK")) platform::diag_crash("renderer lost, recovered on CPU/framebuffer: " + d);
         else if (!std::strcmp(n, "MEM_BUDGET_OVER")) diag_log.append("EVENT MEM_BUDGET_OVER " + d);
-        else if (!std::strcmp(n, "GAME_FILES_BAD")) diag_log.append("EVENT GAME_FILES_BAD (see the boot screen)");
+        else if (!std::strcmp(n, "GAME_FILES_BAD")) diag_log.append("EVENT GAME_FILES_BAD " + boot::fold_reason(d));
     };
     if (romfs_mounted) milestone("GAME_FILES_SOURCE", platform::game_dir_override(root).empty() ? "sdcard (romfs has no game/)" : "romfs");
+    else {   // expected for a plain NRO; on an installed title the game files then come from the SD card and may be missing
+        char b[64];
+        std::snprintf(b, sizeof b, "sdcard (romfsInit rc=0x%x)", (unsigned)romfs_rc);
+        milestone("GAME_FILES_SOURCE", b);
+    }
     if (env_file.found)   // keys only, never values
         milestone("ENV_FILE", "applied=" + std::to_string(env_file.applied) + " skipped=" + std::to_string(env_file.skipped) +
                                   (env_file.keys.empty() ? std::string() : " keys=" + env_file.keys));
@@ -826,11 +833,20 @@ int main(int argc, char** argv) {
     // needs a service: the renderer at the first push-buffer kick, the audio engine at the first audio frame.
     if (!game_bad) ngb_boot_gates_arm();
     const u64 overlap_t0 = now_ms();
-    const bool threaded = !game_bad && R_SUCCEEDED(threadCreate(&boot_thread, boot_thread_main, &job, nullptr, kBootStack, 0x2C,
-                                                   boot_core >= 0 ? boot_core : -2)) &&
-                          R_SUCCEEDED(threadStart(&boot_thread));
+    Result thread_rc = 0;   // logged when the thread cannot be created or started (resource limit, core, stack)
+    bool threaded = false;
+    if (!game_bad) {
+        thread_rc = threadCreate(&boot_thread, boot_thread_main, &job, nullptr, kBootStack, 0x2C, boot_core >= 0 ? boot_core : -2);
+        if (R_SUCCEEDED(thread_rc)) {
+            thread_rc = threadStart(&boot_thread);
+            threaded = R_SUCCEEDED(thread_rc);
+        }
+    }
     if (!threaded && !game_bad) {
-        milestone(ms::kFail, "boot-thread");
+        char why[96];
+        std::snprintf(why, sizeof why, "boot-thread rc=0x%x core=%d stack=%zu", (unsigned)thread_rc, boot_core, kBootStack);
+        milestone(ms::kFail, why);
+        diag_log.flush();
         ngb_boot_gate_unavailable(NGB_GATE_RENDERER);
         ngb_boot_gate_unavailable(NGB_GATE_AUDIO);
         ml.close();
@@ -1740,6 +1756,22 @@ int main(int argc, char** argv) {
             copy_last_lines(bi, bp, 0);
             const bool failed = done && job.rc != 0;
             if (failed) bi.stage = present::SplashStage::Failed;
+            static bool fail_logged = false;   // once: why the splash says "could not start", before it waits or exits
+            if (bi.stage == present::SplashStage::Failed && !fail_logged) {
+                fail_logged = true;
+                const char* where = "boot-stage";   // a FAIL milestone (present, swapchain) or a stage set elsewhere
+                if (chain_failed) where = "setup-chain-dropped";
+                else if (game_bad) where = "game-files";
+                else if (ngb_boot_relaunch_requested()) where = "setup-restart";   // the first-boot restart with no loader to chain
+                else if (failed) where = "guest-setup";
+                else if (done) where = "guest-run-ended";
+                std::string reason = std::string("stage_detail=") + bp.detail;
+                if (done) reason += " status=" + std::string(job.status);
+                const std::string line = boot::boot_fail_line(where, job.rc, reason);
+                boot_progress_log_line(line.c_str());
+                diag_note(line);
+                diag_log.flush();
+            }
             // rc4: black unless a trigger fires (8 s without a game frame, stall, Y held, show_boot_details); the pad is polled above on every pass.
             present::BootUiInput ui_in;
             ui_in.elapsed_ms = bi.elapsed_ms;
