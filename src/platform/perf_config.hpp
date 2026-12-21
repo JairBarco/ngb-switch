@@ -56,6 +56,20 @@ constexpr uint32_t kBoostCpuKhz = 1785000u;
 // Wanted boost mode and a short reason for the log ("boot", "ingame-load", "user-overclock", "menu", "gameplay", ...).
 CpuBoost wanted_cpu_boost(const BoostInputs& in, const char** reason = nullptr);
 
+// Edge detector for the applet focus: true once when the title is back in focus after HOME, a library applet or sleep. The
+// system may reset the performance configuration while the title is away, so the main loop asks for the official one again.
+class FocusRegain {
+public:
+    bool update(bool in_focus) {
+        const bool regained = in_focus && !in_focus_;
+        in_focus_ = in_focus;
+        return regained;
+    }
+
+private:
+    bool in_focus_ = true;   // a title starts in focus
+};
+
 // libnx Result formatting without libnx: "0x0(m0,d0)".
 std::string perf_rc_text(uint32_t rc);
 

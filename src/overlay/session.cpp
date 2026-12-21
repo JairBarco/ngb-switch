@@ -25,6 +25,47 @@ Session::Session(const SessionConfig& cfg) : allow_exit_(cfg.allow_exit), sw_(cf
             diag_.warnings.push_back("unreadable file could not be moved aside");
         }
     }
+    boot_path_ = path_ + ".boot-active";
+    boot_crash_path_ = path_ + ".boot-crashes";
+    {
+        // Crash loop before the game appears (founder-proof against a setting the console cannot take, e.g. MSAA x4 at a high
+        // render scale): the marker lives from here until the first game frame or a clean exit. Two launches in a row that
+        // left it behind put the graphics profiles back to the defaults (the file is kept as .crashed) and say so.
+        if (std::FILE* f = std::fopen(boot_crash_path_.c_str(), "rb")) {
+            if (std::fscanf(f, "%d", &boot_crashes_) != 1 || boot_crashes_ < 0) boot_crashes_ = 0;
+            std::fclose(f);
+        }
+        if (std::FILE* f = std::fopen(boot_path_.c_str(), "rb")) {
+            std::fclose(f);
+            ++boot_crashes_;
+            if (std::FILE* c = std::fopen(boot_crash_path_.c_str(), "wb")) { std::fprintf(c, "%d\n", boot_crashes_); std::fclose(c); }
+        }
+        if (std::FILE* f = std::fopen(boot_path_.c_str(), "wb")) { std::fputs("starting\n", f); std::fclose(f); boot_marker_on_ = true; }
+        if (boot_crashes_ >= 2 && lr.diag.ok()) {
+            const ngb::settings::Settings d;
+            ngb::settings::Settings safe = lr.settings;
+            safe.docked = d.docked;
+            safe.handheld = d.handheld;
+            safe.overclock = d.overclock;
+            if (ngb::settings::to_toml(safe) != ngb::settings::to_toml(lr.settings)) {
+                // Keep the user's file: copy it aside, then write the safe one.
+                const std::string crashed = path_ + ".crashed";
+                if (std::FILE* in = std::fopen(path_.c_str(), "rb")) {
+                    if (std::FILE* out = std::fopen(crashed.c_str(), "wb")) {
+                        char buf[4096];
+                        size_t n;
+                        while ((n = std::fread(buf, 1, sizeof buf, in)) > 0) std::fwrite(buf, 1, n, out);
+                        std::fclose(out);
+                    }
+                    std::fclose(in);
+                }
+                lr.settings = safe;
+                std::string err;
+                if (!ngb::settings::save_to_file(path_, lr.settings, &err)) diag_.warnings.push_back("could not save the safe graphics settings: " + err);
+                safe_boot_ = true;
+            }
+        }
+    }
     marker_path_ = path_ + ".oc-active";
     crash_path_ = path_ + ".oc-crashes";
     if (std::FILE* f = std::fopen(crash_path_.c_str(), "rb")) {
@@ -56,6 +97,7 @@ Session::Session(const SessionConfig& cfg) : allow_exit_(cfg.allow_exit), sw_(cf
     ctl_->menu.caps = cfg.caps;
     ctl_->menu.set_build_id(cfg.build_id);
     ctl_->menu.set_diagnostics(diag_);
+    if (safe_boot_) ctl_->menu.notice(Str::NoticeSafeBoot);
     ctl_->set_surface(cfg.surface_w, cfg.surface_h);
     ctl_->menu.hooks.apply = [this](const Settings& s) {
         if (on_apply) on_apply(s, ngb::settings::resolve(s, mode_));
@@ -83,7 +125,19 @@ Session::Session(const SessionConfig& cfg) : allow_exit_(cfg.allow_exit), sw_(cf
     };
 }
 
+void Session::game_frame_seen() {
+    if (boot_marker_on_) {
+        std::remove(boot_path_.c_str());
+        boot_marker_on_ = false;
+    }
+    if (boot_crashes_ > 0) {
+        boot_crashes_ = 0;
+        std::remove(boot_crash_path_.c_str());
+    }
+}
+
 Session::~Session() {
+    if (boot_marker_on_) std::remove(boot_path_.c_str());   // a clean exit before the first game frame is not a crash
     if (oc_) {
         oc_->on_exit();
         ngb::platform::overclock_set_emergency(nullptr);
