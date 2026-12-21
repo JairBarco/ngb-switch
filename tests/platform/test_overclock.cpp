@@ -40,7 +40,7 @@ TEST(table_is_modest_and_inside_documented_ranges) {
         CHECK(h.cpu_hz > kStockCpu && h.gpu_hz > kHandheldStockGpu);
         CHECK(h.cpu_hz <= d.cpu_hz && h.gpu_hz <= d.gpu_hz);   // handheld never above docked
     }
-    CHECK(overclock_target(OverclockProfile::Boosted, OpMode::Handheld).gpu_hz <= 768000000u);
+    CHECK(overclock_target(OverclockProfile::Boosted, OpMode::Handheld).gpu_hz <= 921600000u);
 }
 
 TEST(ceilings_clamp_a_bad_table_entry) {
@@ -49,7 +49,7 @@ TEST(ceilings_clamp_a_bad_table_entry) {
         CHECK(e.docked.cpu_hz <= kSafeMaxDocked.cpu_hz && e.docked.gpu_hz <= kSafeMaxDocked.gpu_hz);
         CHECK(e.handheld.cpu_hz <= kSafeMaxHandheld.cpu_hz && e.handheld.gpu_hz <= kSafeMaxHandheld.gpu_hz);
     }
-    CHECK(kSafeMaxHandheld.cpu_hz <= kSafeMaxDocked.cpu_hz && kSafeMaxHandheld.gpu_hz < kSafeMaxDocked.gpu_hz);
+    CHECK(kSafeMaxHandheld.cpu_hz <= kSafeMaxDocked.cpu_hz && kSafeMaxHandheld.gpu_hz <= kSafeMaxDocked.gpu_hz);
 }
 
 TEST(nothing_is_applied_until_a_profile_is_selected) {
@@ -301,7 +301,7 @@ TEST(oc3_every_profile_raises_both_clocks_above_the_rc6_handheld_stock) {
     }
     // Steps rise with the profile; docked caps are higher than handheld; nothing exceeds the hard max.
     const ClockTarget h = overclock_target(OverclockProfile::High, OpMode::Handheld), d = overclock_target(OverclockProfile::High, OpMode::Docked);
-    CHECK(d.cpu_hz == 2295000000u && d.gpu_hz == 921600000u && h.cpu_hz == 2091000000u && h.gpu_hz == 844800000u);
+    CHECK(d.cpu_hz == 2295000000u && d.gpu_hz == 921600000u && h.cpu_hz == 2091000000u && h.gpu_hz == 921600000u);
     CHECK(overclock_target(OverclockProfile::Mild, OpMode::Handheld).cpu_hz == 1963000000u);
     for (const OverclockEntry& e : kOverclockTable) CHECK(e.docked.cpu_hz <= kDocumentedCpuMaxHz && e.docked.gpu_hz <= kDocumentedGpuMaxHz);
     CHECK(overclock_description(OverclockProfile::High, true).find("CPU 2295 / GPU 922 MHz") != std::string::npos);
@@ -321,6 +321,7 @@ TEST(oc3_a_hot_console_or_low_battery_refuses_and_backs_off) {
         Rc6 f; f.has_sensors = true; f.sensors.skin_mc = 40000; f.sensors.battery_pct = 80;
         OverclockController c(f);
         c.select(OverclockProfile::Boosted, OpMode::Handheld);
+        c.drain_events();
         f.sensors.skin_mc = 48500;
         CHECK(c.verify(OpMode::Handheld));
         CHECK(c.active() == OverclockProfile::Off && f.cpu_hz == 1785000000u && f.gpu_hz == 614400000u);
@@ -340,6 +341,7 @@ TEST(oc3_a_hot_console_or_low_battery_refuses_and_backs_off) {
         c.restore();
         f.sensors.charging = false; f.sensors.battery_pct = 60;
         c.select(OverclockProfile::Mild, OpMode::Handheld);
+        c.drain_events();
         f.sensors.battery_pct = 19;
         CHECK(c.verify(OpMode::Handheld) && c.drain_events()[0].find("reason=battery_low") != std::string::npos);
     }
@@ -349,11 +351,12 @@ TEST(oc3_a_revert_is_logged_with_its_reason) {
     Rc6 f; f.has_sensors = true; f.sensors.apm_mode = 0; f.sensors.apm_conf = 0x20003; f.sensors.skin_mc = 38000; f.sensors.battery_pct = 90;
     OverclockController c(f);
     c.select(OverclockProfile::Boosted, OpMode::Handheld);
+    c.drain_events();
     c.advance(1500);
     f.os_sets(f.cpu_hz, 614400000u);            // the GPU goes back, apm state unchanged
     CHECK(c.verify(OpMode::Handheld));
     auto ev = c.drain_events();
-    CHECK(ev.size() == 1 && ev[0].find("OC_REVERT reason=os_unknown domain=gpu expected_mhz=768 found_mhz=614 since_set_ms=1500") == 0);
+    CHECK(ev.size() == 1 && ev[0].find("OC_REVERT reason=os_unknown domain=gpu expected_mhz=845 found_mhz=614 since_set_ms=1500") == 0);
     CHECK(ev[0].find("temp_c=38 battery_pct=90 apm_mode=0 apm_conf=131075") != std::string::npos);
     f.sensors.apm_conf = 0x20005;               // apm changed its configuration, then the GPU reverts
     f.os_sets(f.cpu_hz, 614400000u);
@@ -400,4 +403,130 @@ TEST(status_text_says_when_the_console_capped_the_request) {
     st.eff_gpu = 768000000u;
     const std::string t = overclock_status_text(st);
     CHECK(t == "overclock capped by the console: requested CPU 2091 / GPU 768 MHz, got CPU 1785 MHz, GPU 768 MHz");
+}
+
+// ---- OC-4: data-driven ladder from the platform's possible rates, clamp detection, EMC ------------------------------------------
+
+namespace {
+// The founder's OLED at rc9: stock CPU 1020 / GPU 307.2 / EMC 1331.2; stock-firmware rate lists (CPU stops at 1785).
+struct Oled : FakeClockBackend {
+    Oled() {
+        cpu_hz = 1020000000u; gpu_hz = 307200000u; emc_hz = 1331200000u;
+        rates[0] = {612000000u, 714000000u, 816000000u, 918000000u, 1020000000u, 1122000000u, 1224000000u, 1326000000u, 1428000000u, 1581000000u, 1683000000u, 1785000000u};
+        rates[1] = {76800000u, 153600000u, 230400000u, 307200000u, 384000000u, 460800000u, 537600000u, 614400000u, 691200000u, 768000000u, 844800000u, 921600000u};
+        rates[2] = {1331200000u, 1600000000u, 1862400000u, 2131200000u};
+        has_hw = true; hw.hw_type = 5; hw.mariko = true; hw.name = "aula";
+    }
+};
+}  // namespace
+
+TEST(oc4_ladder_picks_real_rates_from_the_list_and_never_one_that_is_not_listed) {
+    const std::vector<uint32_t> g = {307200000u, 384000000u, 460800000u, 537600000u, 614400000u, 691200000u, 768000000u, 844800000u, 921600000u};
+    CHECK(ladder_pick(g, 307200000u, 921600000u, 3, 3) == 921600000u);        // the top rung: the highest listed rate
+    CHECK(ladder_pick(g, 307200000u, 921600000u, 1, 3) == 537600000u);        // 8 rungs above stock: ceil(8/3) = 3rd
+    CHECK(ladder_pick(g, 307200000u, 921600000u, 2, 3) == 768000000u);
+    CHECK(ladder_pick(g, 307200000u, 614400000u, 3, 3) == 614400000u);        // the cap wins over the list
+    CHECK(ladder_pick(g, 921600000u, 921600000u, 3, 3) == 0);                  // nothing above stock: leave it
+    CHECK(ladder_pick({}, 1, 10, 1, 1) == 0);
+    for (int n = 1; n <= 3; ++n) {                                              // every pick is a listed rate
+        const uint32_t v = ladder_pick(g, 384000000u, 921600000u, n, 3);
+        bool listed = false;
+        for (uint32_t r : g) listed |= r == v;
+        CHECK(listed && v > 384000000u);
+    }
+}
+
+TEST(oc4_oled_profiles_climb_cpu_gpu_and_emc_through_the_real_rates_to_the_top) {
+    Oled f;
+    OverclockController c(f);
+    CHECK(c.select(OverclockProfile::High, OpMode::Handheld));
+    CHECK(f.gpu_hz == 921600000u);                              // GPU reaches the highest listed rate in handheld too
+    CHECK(f.cpu_hz == 1785000000u);                             // CPU: the list ends at 1785, nothing above is requested
+    CHECK(f.emc_hz == 2131200000u);                             // memory: the top listed rate on a Mariko
+    const OverclockStatus st = c.status();
+    CHECK(st.target_cpu == 1785000000u && st.clamp_cpu == 0 && st.stock_emc == 1331200000u);
+    bool plan = false;
+    for (const std::string& e : c.drain_events()) plan |= e.find("OC_PLAN profile=Max dom=gpu source=rates stock_mhz=307 rungs_above=8 cap_mhz=922 target_mhz=922") == 0;
+    CHECK(plan);
+    c.restore();
+    CHECK(f.cpu_hz == 1020000000u && f.gpu_hz == 307200000u && f.emc_hz == 1331200000u);   // all three back to stock
+    // Mild: GPU and CPU a third of the way up, memory untouched.
+    CHECK(c.select(OverclockProfile::Mild, OpMode::Handheld));
+    CHECK(f.gpu_hz > 307200000u && f.gpu_hz < 921600000u && f.cpu_hz > 1020000000u && f.cpu_hz < 1785000000u && f.emc_hz == 1331200000u);
+    c.select(OverclockProfile::Boosted, OpMode::Handheld);
+    CHECK(f.emc_hz == 1862400000u && f.gpu_hz > 614400000u);   // half way up the memory list
+    c.restore();
+    CHECK(f.emc_hz == 1331200000u);
+}
+
+TEST(oc4_memory_stays_at_1600_unless_the_soc_is_known_to_be_mariko) {
+    Oled f;
+    f.has_hw = false;                                           // spl unreadable
+    OverclockController c(f);
+    c.select(OverclockProfile::High, OpMode::Docked);
+    CHECK(f.emc_hz == 1600000000u);
+    c.restore();
+    f.has_hw = true; f.hw.mariko = false; f.hw.name = "icosa";  // Erista
+    c.select(OverclockProfile::High, OpMode::Docked);
+    CHECK(f.emc_hz == 1600000000u);
+}
+
+TEST(oc4_cpu_above_1785_only_when_the_list_has_it) {
+    Oled f;
+    f.rates[0].push_back(1963000000u); f.rates[0].push_back(2091000000u);   // a pcv-patched system lists more
+    OverclockController c(f);
+    c.select(OverclockProfile::High, OpMode::Docked);
+    CHECK(f.cpu_hz == 2091000000u || f.cpu_hz == 2295000000u || f.cpu_hz == 1963000000u);
+    CHECK(f.cpu_hz > 1785000000u && f.cpu_hz <= 2295000000u);
+    bool listed = false;
+    for (uint32_t r : f.rates[0]) listed |= r == f.cpu_hz;
+    CHECK(listed);
+    c.restore();
+    // Handheld ceiling stays 2091.
+    c.select(OverclockProfile::High, OpMode::Handheld);
+    CHECK(f.cpu_hz == 2091000000u);
+}
+
+TEST(oc4_a_clamped_domain_is_capped_at_what_the_os_honours_logged_once_and_not_chased) {
+    Oled f;
+    f.rates[0].push_back(2091000000u);       // listed (e.g. by a stale table) but the OS holds 1785: the rc9 case
+    f.max_cpu_hz = 1785000000u;
+    OverclockController c(f);
+    CHECK(c.select(OverclockProfile::High, OpMode::Handheld));
+    CHECK(f.cpu_hz == 1785000000u);
+    int clamps = 0;
+    for (const std::string& e : c.drain_events()) if (e.find("OC_CLAMP dom=cpu requested_mhz=2091 honoured_mhz=1785") == 0) ++clamps;
+    CHECK(clamps == 1);
+    const OverclockStatus st = c.status();
+    CHECK(st.clamp_cpu == 1785000000u && st.eff_cpu == 1785000000u);
+    const std::string t = overclock_status_text(st);
+    CHECK(t.find("CPU 1785 MHz (asked 2091, console allows 1785)") != std::string::npos && t.find("overclock active") == 0);
+    // No hammering: the OS keeps the CPU at 1785, which is what we cap at, so verify finds nothing to fix and logs no revert.
+    f.calls.clear();
+    for (int i = 0; i < 20; ++i) { c.advance(1000); c.verify(OpMode::Handheld); }
+    CHECK(f.calls.empty() && c.status().reasserts == 0 && c.drain_events().empty());
+    // The OS drops the CPU (apm change); the reassert asks for the capped value, never the clamped-out 2091 again.
+    f.os_sets(1020000000u, f.gpu_hz);
+    c.advance(1000);
+    CHECK(c.verify(OpMode::Handheld));
+    CHECK(f.cpu_hz == 1785000000u);
+    for (const auto& call : f.calls) CHECK(call.d != ClockDomain::Cpu || call.hz <= 1785000000u);
+}
+
+TEST(oc4_without_a_rate_list_the_static_table_still_applies_and_memory_is_untouched) {
+    FakeClockBackend f;                                          // no lists, no spl
+    f.cpu_hz = 1020000000u; f.gpu_hz = 460800000u;
+    OverclockController c(f);
+    CHECK(c.select(OverclockProfile::Boosted, OpMode::Handheld));
+    CHECK(f.cpu_hz == 2091000000u && f.gpu_hz == 844800000u && f.emc_hz == 1331200000u);
+    for (const auto& call : f.calls) CHECK(call.d != ClockDomain::Emc);
+}
+
+TEST(oc4_set_emc_failure_puts_everything_back) {
+    Oled f;
+    f.fail_set_emc = true;
+    OverclockController c(f);
+    std::string err;
+    CHECK(!c.select(OverclockProfile::High, OpMode::Handheld, &err) && err == "rc=0xFAKE");
+    CHECK(f.cpu_hz == 1020000000u && f.gpu_hz == 307200000u && f.emc_hz == 1331200000u && !c.changed());
 }

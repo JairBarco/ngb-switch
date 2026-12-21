@@ -325,7 +325,7 @@ TEST(oc2_handheld_selection_changes_clocks_and_shows_the_effective_status) {
     fake.gpu_hz = 460800000u;   // the real handheld default that made the old table a no-op
     auto s = oc_session(path, &fake, OperationMode::Handheld);
     std::vector<std::string> log;
-    s->on_overclock_event = [&](const std::string& l) { log.push_back(l); };
+    s->on_overclock_event = [&](const std::string& l) { if (l.rfind("OC_PLAN", 0) != 0) log.push_back(l); };
     s->menu().set_value(Field::Overclock, 1);
     CHECK(fake.cpu_hz > 1020000000u && fake.gpu_hz > 460800000u);
     CHECK(s->menu().overclock_status().find("overclock active: CPU 1963 MHz, GPU 691 MHz") == 0);
@@ -346,7 +346,7 @@ TEST(oc2_rejected_set_shows_failed_rc_and_stays_stock) {
     fake.fail_set_gpu = true;
     auto s = oc_session(path, &fake);
     std::vector<std::string> log;
-    s->on_overclock_event = [&](const std::string& l) { log.push_back(l); };
+    s->on_overclock_event = [&](const std::string& l) { if (l.rfind("OC_PLAN", 0) != 0) log.push_back(l); };
     s->menu().set_value(Field::Overclock, 2);
     CHECK(s->menu().overclock_active() == st::OverclockProfile::Off && fake.cpu_hz == 1020000000u);
     CHECK(s->menu().overclock_status() == "overclock failed rc=0xFAKE");
@@ -361,7 +361,7 @@ TEST(oc2_the_os_resetting_clocks_is_undone_within_a_few_seconds_and_stock_is_the
     fake.gpu_hz = 460800000u;
     auto s = oc_session(path, &fake, OperationMode::Handheld);
     std::vector<std::string> log;
-    s->on_overclock_event = [&](const std::string& l) { log.push_back(l); };
+    s->on_overclock_event = [&](const std::string& l) { if (l.rfind("OC_PLAN", 0) != 0) log.push_back(l); };
     s->menu().set_value(Field::Overclock, 2);
     const std::uint32_t cpu = fake.cpu_hz, gpu = fake.gpu_hz;
     fake.calls.clear();
@@ -392,7 +392,7 @@ TEST(oc3_high_profile_applies_and_the_menu_says_what_it_does) {
     CHECK(s->menu().overclock_active() == st::OverclockProfile::High && fake.cpu_hz == 2295000000u && fake.gpu_hz == 921600000u);
     bool desc = false;
     for (const ItemView& r : s->menu().items(Page::Performance))
-        if (r.field == Field::OcDesc && r.label.find("High: CPU 2295 / GPU 922 MHz") == 0) desc = true;
+        if (r.field == Field::OcDesc && r.label.find("Max: CPU 2295 / GPU 922 MHz") == 0) desc = true;
     CHECK(desc);
 }
 
@@ -429,13 +429,13 @@ TEST(oc3_revert_lines_reach_the_event_log) {
     fake.cpu_hz = 1785000000u; fake.gpu_hz = 614400000u;
     auto s = oc_session(path, &fake, OperationMode::Handheld);
     std::vector<std::string> log;
-    s->on_overclock_event = [&](const std::string& l) { log.push_back(l); };
+    s->on_overclock_event = [&](const std::string& l) { if (l.rfind("OC_PLAN", 0) != 0) log.push_back(l); };
     s->menu().set_value(Field::Overclock, 2);
     fake.os_sets(fake.cpu_hz, 614400000u);
     for (int i = 0; i < 100; ++i) s->update(16, PadFrame());
     bool revert = false;
     for (const std::string& l : log) revert |= l.find("OC_REVERT reason=os_unknown domain=gpu") == 0;
-    CHECK(revert && fake.gpu_hz == 768000000u);
+    CHECK(revert && fake.gpu_hz == 844800000u);
 }
 
 TEST(overclock_not_remembered_leaves_no_trace_in_the_file) {

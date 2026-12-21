@@ -7,6 +7,7 @@
 
 #include <functional>
 #include <string>
+#include <vector>
 
 #include "overclock.hpp"
 
@@ -24,7 +25,10 @@ public:
     const char* name() const override { return use_clkrst_ ? "libnx-clkrst" : "libnx-pcv"; }
     std::string last_error() const override { return last_error_; }
     // OC-3: psm battery and charger, tc skin temperature, apm mode and configuration. Each field stays -1 when its service is unavailable.
-    bool read_sensors(platform::ClockSensors* s) override;   // "rc=0x...(m<module>,d<description>)" of the last refused call
+    bool read_sensors(platform::ClockSensors* s) override;
+    // OC-4: the platform's possible rates per domain (read once at start) and the SoC (spl), for the data-driven ladder.
+    bool get_rates(platform::ClockDomain d, std::vector<uint32_t>* rates) override;
+    bool hardware(platform::ClockHardware* h) override;   // "rc=0x...(m<module>,d<description>)" of the last refused call
 
     // ---- Diagnostics only (rc4: the overclock option "changed nothing"). They log and read; they never change how or whether a
     // clock is set. The sink receives lines like "OC_INIT ..." / "OC_SET ..." / "OC_CLOCKS ...": libnx result codes (module 0x...,
@@ -41,6 +45,12 @@ private:
     Result emc_rate(u32* hz);
     void log(const std::string& s) { if (log_) log_(s); }
     LogFn log_;
+    std::vector<uint32_t> rates_[platform::kClockDomains];
+    platform::ClockHardware hw_;
+    bool have_hw_ = false;
+    void load_rates();
+    ClkrstSession* session_of(platform::ClockDomain d);
+    bool domain_usable(platform::ClockDomain d) const;
     std::string last_error_;
     std::string init_report_;
     Result rc_init_ = 0, rc_cpu_ = 0, rc_gpu_ = 0, rc_emc_ = 0, rc_apm_ = 0;
