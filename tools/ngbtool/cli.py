@@ -225,7 +225,7 @@ def cmd_install(a) -> int:
         return build.EXIT_USAGE
     return install.run(_build_opts(a), pdir, compress=not a.no_compress, forwarder=a.forwarder, prod_keys=a.prod_keys,
                        nsp_icon=a.nsp_icon, zpack_version=getattr(a, "zpack_version", None),
-                       smoke_seconds=0 if a.no_smoke else a.smoke_seconds)
+                       smoke_seconds=0 if a.no_smoke else a.smoke_seconds, recipes=a.recipes)
 
 
 def cmd_package(a) -> int:
@@ -250,7 +250,7 @@ def cmd_package(a) -> int:
         return install.write_package(out, pdir, compress=not a.no_compress, nro=a.nro, game_files=a.game_files_dir,
                                      offline=os.environ.get("NGB_OFFLINE") == "1", forwarder=a.forwarder,
                                      prod_keys=a.prod_keys, nsp_icon=a.nsp_icon, zpack_version=a.zpack_version,
-                                     profile=a.profile)
+                                     profile=a.profile, recipes=a.recipes)
     if a.forwarder:
         print("error: --forwarder applies to --package-dir", file=sys.stderr)
         return build.EXIT_USAGE
@@ -397,6 +397,8 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--prod-keys", help="--forwarder: your prod.keys (default: $NGB_PROD_KEYS, then ~/.switch/prod.keys)")
     s.add_argument("--nsp-icon", help="--forwarder: 256x256 baseline JPEG without EXIF (default: $NGB_NSP_ICON, then "
                                       "assets/icon/ngb-icon.jpg, else a plain icon)")
+    s.add_argument("--recipes", help="rc10: shader recipe list (scripts/record-shader-recipes.sh) shipped in the private "
+                   "package as cache/shader-recipes.bin (default: $NGB_SHADER_RECIPES; game-derived, never published)")
     s.set_defaults(func=cmd_install)
 
     s = sub.add_parser("build", help="run the user build stages in order, resumably",
@@ -455,6 +457,8 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--prod-keys", help="--forwarder: your prod.keys (default: $NGB_PROD_KEYS, then ~/.switch/prod.keys)")
     s.add_argument("--nsp-icon", help="--forwarder: 256x256 baseline JPEG without EXIF (default: $NGB_NSP_ICON, then "
                                       "assets/icon/ngb-icon.jpg, else a plain icon)")
+    s.add_argument("--recipes", help="rc10: shader recipe list (scripts/record-shader-recipes.sh) shipped in the private "
+                   "package as cache/shader-recipes.bin (default: $NGB_SHADER_RECIPES; game-derived, never published)")
     s.set_defaults(func=cmd_package)
     bind_imports.register(sub)
     ioprefetch.register(sub)

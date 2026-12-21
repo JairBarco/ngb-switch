@@ -7,40 +7,63 @@ sha256    @NSP_SHA@
 Title ID  0x@TITLE_ID@
 
 This file was built on YOUR computer from YOUR OWN disc and contains the game's files. Keep it to yourself: do not
-share, upload or post it. This is not legal advice.
+share, upload or post it. This is not legal advice. Licences and third-party notices are in the licenses/ folder
+next to this file (NOTICES.txt, LICENSE-GPL-3.0.txt).
 
-rc9 REPLACES rc8: install this over rc8 (DBI overwrites it); saves and settings stay. What is new and the
-ngb-env.txt lines to go back are in INSTALL.txt (folder package) and TEST-CHECKLIST.txt.
+rc10 REPLACES rc9 and has a NEW title ID (so HOME shows the right icon). Install rc10, then delete the old title
+so you don't have two entries: System Settings > Data Management > Manage Software > Ninja Gaiden Black (the older
+one) > Delete Software. Saves, settings and the shader cache are on the SD card (sdmc:/switch/ngb-switch) and stay.
 
-Needs
------
+What you need
+-------------
   - A console with custom firmware (Atmosphere) and signature patches (sigpatches).
-  - The SD card MUST be exFAT. The file is over 4 GiB; a FAT32 card cannot hold it.
+  - An exFAT SD card. The file is over 4 GiB, so a FAT32 card cannot hold it.
   - Stay offline or use emuMMC: an installed unsigned title can be flagged online. Your console, your risk.
 
 Install
 -------
   1. Copy @NSP_NAME@ to the SD card.
-  2. DBI > Browse SD card > select the file > Install to SD card.
-  3. Launch from the HOME menu tile (Ninja Gaiden Black).
-     First launch only: the screen may say "First-time setup finished: start Ninja Gaiden Black again" and close.
-     That is normal: start it a second time from HOME (two launches on the first run). Later launches go straight in.
+  2. In DBI: Browse SD card > select the file > Install to SD card.
+  3. Start Ninja Gaiden Black from its HOME menu tile.
+
+First launch
+------------
+  - The first time, the game sets itself up and then restarts by itself, or says "First-time setup finished: start
+    Ninja Gaiden Black again" and closes. That is normal. If it closes, start it a second time from HOME.
+  - Then a "Preparing shaders N / M" screen builds the game's graphics shaders once. Press B or + to skip it; the
+    shaders then build while you play and the first scenes may hitch.
+  - A black screen for a few seconds is also normal. Later launches go straight in.
 
 Where things live
 -----------------
   - The game files are inside the NSP. The game/ folder is NOT needed on the SD card.
-  - Saves, settings, logs and ngb-env.txt stay in sdmc:/switch/ngb-switch. A folder from an earlier build can stay
+  - Saves, settings, logs and ngb-env.txt are in sdmc:/switch/ngb-switch. A folder from an earlier build can stay
     as it is.
 
-If something goes wrong, send back
-----------------------------------
+Uninstall
+---------
+  - System Settings > Data Management > Manage Software > Ninja Gaiden Black > Delete Software.
+  - Saves and settings are in sdmc:/switch/ngb-switch and stay. Delete that folder only if you want a full reset
+    (this erases your saves: back them up first).
+
+If something goes wrong
+-----------------------
+  - "Could not start": open sdmc:/switch/ngb-switch/boot-ui.log and find the line starting with BOOT_FAIL. It names
+    the file and the reason. Send it back.
+  - Wrong or missing icon on HOME: restart the console. If it is still wrong, delete the title (see Uninstall, keep
+    the folder) and install the NSP again.
+  - Sound problems, flashes or the game stopping: the A/B lines to try are in TEST-CHECKLIST.txt (folder package).
+
+Send back
+---------
   - sdmc:/switch/ngb-switch/boot-ui.log
   - the newest file in sdmc:/switch/ngb-switch/logs/ (diag-NNN.txt)
-  - the DBI error text, if the install fails
-  - this file's sha256 (above)
+  - sdmc:/switch/ngb-switch/ngb-env.txt, if you made one
+  - the DBI error text, if the install fails, and this file's sha256 (above)
   Never send saves/, game/ or the .nsp itself.
 
 Fallback
 --------
-  The folder package (switch-sd/ or the zip, see its INSTALL.txt) in the same sdmc:/switch/ngb-switch folder, started
-  from the homebrew menu opened through a game (hold R). Both can stay installed; they share saves and settings.
+  The folder package (switch-sd/ or the zip, see its INSTALL.txt) goes in the same sdmc:/switch/ngb-switch folder and
+  is started from the homebrew menu opened through a game (hold R). Both can stay installed; they share saves and
+  settings.

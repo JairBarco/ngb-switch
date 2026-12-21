@@ -30,6 +30,13 @@ class Units(unittest.TestCase):
         self.assertEqual(j["kernel_capabilities"][0]["value"], 1)   # Application, not hbloader's Applet
         self.assertFalse(j["kernel_capabilities"][1]["value"]["force_debug"])
 
+    def test_npdm_keeps_service_access(self):
+        # rc10: apm (SetPerformanceConfiguration) and appletOE (SetCpuBoostMode) need no extra entry: hbloader's "*" stays.
+        hbl = json.loads(HBL)
+        hbl["service_access"] = ["*"]
+        j = json.loads(t.npdm_json(json.dumps(hbl), "015f6e3ab03df000"))
+        self.assertEqual(j["service_access"], ["*"])
+
     def test_split_parts(self):
         p = t.split_parts(5 * 2 ** 30)
         self.assertEqual(sum(p), 5 * 2 ** 30)
@@ -47,13 +54,13 @@ class Units(unittest.TestCase):
 
     def test_install_text_next_to_the_nsp(self):
         d = tempfile.mkdtemp()
-        nsp = os.path.join(d, t.NSP_NAME % "0.9.0-rc9")
+        nsp = os.path.join(d, t.NSP_NAME % "0.9.0-rc10")
         open(nsp, "wb").write(b"x" * 10)
-        p = t.write_install(nsp, "ab" * 32, "0.9.0-rc9")
+        p = t.write_install(nsp, "ab" * 32, "0.9.0-rc10")
         self.assertEqual(p, os.path.join(d, "INSTALL-NSP.txt"))
         text = open(p, encoding="utf-8").read()
         self.assertNotRegex(text, r"@[A-Z_]+@")
-        for needle in ("0.9.0-rc9", "ngb-switch-0.9.0-rc9.nsp", "10 bytes", "ab" * 32, "0x" + t.title_id().upper(),
+        for needle in ("0.9.0-rc10", "ngb-switch-0.9.0-rc10.nsp", "10 bytes", "ab" * 32, "0x" + t.title_id().upper(),
                        "exFAT", "DBI", "sigpatches", "second time", "sdmc:/switch/ngb-switch", "boot-ui.log", "Fallback"):
             self.assertIn(needle, text)
         self.assertIn(b"\r\n", open(p, "rb").read())

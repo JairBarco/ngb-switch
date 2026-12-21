@@ -398,6 +398,12 @@ bool VkNvRenderer::init_common() {
     if (env_off("NGB_PGRAPH_CLEAR_FULL")) clear_full_ = false;   // rc8 A/B: whole-surface clears as quads again
     if (const char* e = std::getenv("NGB_PGRAPH_PRESENT_COPY")) present_swap_ = e[0] == '0';   // rc9 A/B: copy per flip
     if (const char* e = std::getenv("NGB_PGRAPH_INDEX_GEN")) index_gen_ = e[0] != '0';
+    // #257: a software rasteriser (lavapipe in CI) compiles shader variants while it executes; its job raises the wait.
+    if (const char* e = std::getenv("NGB_PGRAPH_FENCE_TIMEOUT_MS")) {
+        const long ms = std::atol(e);
+        if (ms > 0) fence_timeout_ns_ = static_cast<std::uint64_t>(ms) * 1000000ull;
+    }
+    if (const char* e = std::getenv("NGB_PGRAPH_SHADOWS")) shadow_maps_ = std::strcmp(e, "map") == 0;   // Kelvin::ShadowPolicy
     // rc7: NGB_PGRAPH_DRAW_WAIT=skip|critical|all (DrawWait); unset or anything else keeps kDefaultDrawWait.
     if (const char* e = std::getenv("NGB_PGRAPH_DRAW_WAIT")) {
         const std::string v(e);
@@ -659,6 +665,9 @@ void VkNvRenderer::close() {
     recipes_.clear();
     recipe_by_key_.clear();
     last_use_ = nullptr;
+    done_keys_.clear();
+    phase_ = PrewarmPhase();
+    phase_later_.clear();
     prewarm_ = gfx::PrewarmScheduler(prewarm_.limits());
     prewarm_started_ = false;
     prewarm_inflight_ = 0;
@@ -874,6 +883,10 @@ bool VkNvRenderer::create_image(int w, int h, VkImageUsageFlags usage, Img* im, 
 void VkNvRenderer::destroy_image(Img& im) {
     // A cached descriptor set may name this image's view, and a new view can reuse the handle value.
     purge_view(im.view);
+    if (im.depth_view) {
+        purge_view(im.depth_view);
+        vk_.DestroyImageView(dev_, im.depth_view, nullptr);
+    }
     for (auto& f : im.fbz) vk_.DestroyFramebuffer(dev_, f.second, nullptr);
     // A zeta image going away: drop the colour targets' framebuffers that use it.
     if (im.aspect != VK_IMAGE_ASPECT_COLOR_BIT && im.view)
@@ -965,7 +978,7 @@ void VkNvRenderer::forget_binds(bool command_buffer) {
     bound_pipe_ = VK_NULL_HANDLE;
     bound_set_ = VK_NULL_HANDLE;
     bound_uoff_[0] = bound_uoff_[1] = bound_uoff_[2] = bound_uoff_[3] = ~0u;
-    bound_info_ok_ = bound_vp_ = bound_sc_ok_ = bound_bc_ok_ = false;
+    bound_info_ok_ = bound_vp_ = bound_sc_ok_ = bound_bc_ok_ = bound_db_ok_ = false;
     if (command_buffer) bound_vtx_ = bound_idx_ = false;
 }
 
@@ -1078,9 +1091,18 @@ VkNvRenderer::Img* VkNvRenderer::zeta(const NvSurface& s) {
     }
     if (it == zetas_.end()) {
         Img im;
-        if (!create_image(zw, zh, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, &im, f, 1,
+        // Map shadows: sampleable where the device samples the format (single-sampled ones only are sampled;
+        // shadow_source() checks the usage).
+        VkImageUsageFlags su = 0;
+        if (shadow_maps_) {
+            VkFormatProperties fp{};
+            vk_.GetPhysicalDeviceFormatProperties(phys_, f, &fp);
+            if (fp.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT) su = VK_IMAGE_USAGE_SAMPLED_BIT;
+        }
+        if (!create_image(zw, zh, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | su, &im, f, 1,
                           samples_))
             return nullptr;
+        im.sampled = su != 0;
         it = zetas_.emplace(skey(s.zeta_offset, s.w, s.h), im).first;
         if (!begin_cmd()) return nullptr;
         end_pass();
@@ -1293,7 +1315,7 @@ bool VkNvRenderer::flush() {
     if (pending_) {
         const auto t0 = std::chrono::steady_clock::now();
         ngb::prof::RenderScope wait_phase(ngb::prof::kRenderWait);
-        const VkResult r = vk_.WaitForFences(dev_, 1, &fence_, VK_TRUE, 5000000000ull);
+        const VkResult r = vk_.WaitForFences(dev_, 1, &fence_, VK_TRUE, fence_timeout_ns_);
         work_.ns_fence += static_cast<std::uint64_t>(
             std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count());
         work_.fence_wait_max_ms = std::max(
@@ -1315,7 +1337,7 @@ bool VkNvRenderer::wait_idle() {
     if (!flush()) return false;
     for (Ctx* c : {&spare_, &spare2_}) {   // oldest first
         if (!c->pending) continue;
-        const VkResult r = vk_.WaitForFences(dev_, 1, &c->fence, VK_TRUE, 5000000000ull);
+        const VkResult r = vk_.WaitForFences(dev_, 1, &c->fence, VK_TRUE, fence_timeout_ns_);
         if (r != VK_SUCCESS) return fail("vkWaitForFences", r == VK_TIMEOUT ? VK_ERROR_DEVICE_LOST : r);
         c->pending = false;
         idle_ctx(*c);
@@ -1487,9 +1509,14 @@ VkPipeline VkNvRenderer::build_pipeline(const PipeKey& k, VkRenderPass rp, const
     VkPipelineColorBlendStateCreateInfo cb{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
     cb.attachmentCount = 1;
     cb.pAttachments = &ba;
-    const VkDynamicState dyn[3] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR, VK_DYNAMIC_STATE_BLEND_CONSTANTS};
+    const VkDynamicState dyn[4] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR, VK_DYNAMIC_STATE_BLEND_CONSTANTS,
+                                   VK_DYNAMIC_STATE_DEPTH_BIAS};
     VkPipelineDynamicStateCreateInfo ds{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
     ds.dynamicStateCount = 3;   // viewport, scissor and the blend constants (NV097_SET_BLEND_COLOR, set per draw)
+    if (zk & (1ull << 46)) {    // map shadows' polygon offset: depth bias set per draw
+        rs.depthBiasEnable = VK_TRUE;
+        ds.dynamicStateCount = 4;
+    }
     ds.pDynamicStates = dyn;
     // Depth/stencil (the key packs NvDepthStencil, see draw_internal; VkCompareOp/VkStencilOp share its order).
     VkPipelineDepthStencilStateCreateInfo dss{VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
@@ -1580,26 +1607,35 @@ void VkNvRenderer::stop_worker() {
     }
     wcv_.notify_all();
     worker_.join();
+    for (std::thread& h : helpers_)
+        if (h.joinable()) h.join();
+    helpers_.clear();
+    helpers_stop_ = false;
     drain_done();
 }
 
 // Builds queued pipelines one at a time, off the render thread. The pipeline cache is internally synchronised; the
 // render passes were created by the render thread before the request was queued.
-void VkNvRenderer::worker_main() {
-    if (compile_thread_start_hook) compile_thread_start_hook();
+void VkNvRenderer::worker_main(bool helper) {
+    if (!helper && compile_thread_start_hook) compile_thread_start_hook();
     for (;;) {
         SpecReq q;
         {
             std::unique_lock<std::mutex> g(wmu_);
-            wcv_.wait(g, [&] { return wstop_ || !wq_uber_.empty() || !wq_.empty() || !wq_pre_.empty() || save_pending_; });
-            if (wstop_) return;
-            if (save_pending_) {
+            wcv_.wait(g, [&] {
+                return wstop_ || (helper && helpers_stop_) || !wq_uber_.empty() || !wq_.empty() || !wq_pre_.empty() ||
+                       (!helper && save_pending_);
+            });
+            if (wstop_ || (helper && helpers_stop_)) return;
+            if (!helper && save_pending_) {
                 std::vector<std::vector<std::uint8_t>> r;
+                std::vector<gfx::Key128> dn;
                 r.swap(save_recipes_);
+                dn.swap(save_done_);
                 save_pending_ = false;
                 ++wbusy_;
                 g.unlock();
-                write_cache(r);
+                write_cache(r, dn);
                 g.lock();
                 --wbusy_;
                 widle_.notify_all();
@@ -1624,6 +1660,10 @@ void VkNvRenderer::worker_main() {
             std::this_thread::sleep_for(std::chrono::milliseconds(delay_ms));
             d.ms += delay_ms;
         }
+        if (q.prewarm) {   // the prewarm phase's progress (read from the owning thread)
+            pre_build_us_.fetch_add(static_cast<std::uint64_t>(d.ms * 1000.0), std::memory_order_relaxed);
+            pre_built_.fetch_add(1, std::memory_order_release);
+        }
         {
             std::lock_guard<std::mutex> g(wmu_);
             wdone_.push_back(d);
@@ -1644,10 +1684,7 @@ void VkNvRenderer::request(const PipeKey& k, const gfx::SpecConstants& spec, boo
     if (!q.rp) return;
     ++pstats_.spec_requested;
     if (!prewarm) ++pstats_.ondemand_compiles;
-    if (cache_fs_) {
-        auto ins = recipes_.emplace(encode_req(k, spec), RecipeInfo{static_cast<std::uint32_t>(recipes_.size()), 0});
-        recipe_by_key_[k] = &ins.first->second;
-    }
+    if (cache_fs_) recipe_by_key_[k] = note_recipe(encode_req(k, spec), 0, nullptr);
     if (spec_mode_ == SpecPipelines::Sync || !worker_.joinable()) {
         SpecDone d;
         d.key = k;
@@ -1664,6 +1701,7 @@ void VkNvRenderer::request(const PipeKey& k, const gfx::SpecConstants& spec, boo
     {
         std::lock_guard<std::mutex> g(wmu_);
         (prewarm ? wq_pre_ : wq_).push_back(q);
+        if (prewarm) pre_queued_.fetch_add(1, std::memory_order_relaxed);
     }
     wcv_.notify_one();
 }
@@ -1680,6 +1718,7 @@ void VkNvRenderer::request_uber(const PipeKey& k, bool prewarm) {
     {
         std::lock_guard<std::mutex> g(wmu_);
         (prewarm ? wq_pre_ : wq_uber_).push_back(q);
+        if (prewarm) pre_queued_.fetch_add(1, std::memory_order_relaxed);
     }
     wcv_.notify_one();
 }
@@ -1716,6 +1755,10 @@ void VkNvRenderer::drain_done() {
             continue;
         }
         ++pstats_.spec_built;
+        if (cache_fs_) {   // built on this driver: the next launch's prewarm phase skips it (prewarmed.bin)
+            auto rk = recipe_by_key_.find(d.key);
+            if (rk != recipe_by_key_.end() && rk->second) done_keys_.insert(rk->second->key);
+        }
         if (d.prewarm) {
             ++pstats_.prewarmed;
             pstats_.prewarm_ms += d.ms;
@@ -1885,16 +1928,30 @@ bool VkNvRenderer::open_pipeline_cache(gfx::FileSystem& fs, const std::string& r
             pstats_.cache_loaded_bytes = blob->size();
         }
     }
-    // L3: recipes of the specialised pipelines earlier runs needed. A missing or corrupt file adds nothing (a damaged
-    // one is quarantined by BlobCache::load); a record of the wrong size or with impossible values is skipped.
-    gfx::BlobCache l3(fs, gfx::join_path(dir, gfx::file_name_of(gfx::CacheKind::Recipes)), gfx::CacheKind::Recipes,
-                      gfx::kCacheReadCap);
+    // L3: recipes of the specialised pipelines earlier runs needed, in <root>/recipes.bin (driver- and build-independent,
+    // see the header). A missing or corrupt file adds nothing (a damaged one is quarantined by BlobCache::load); a record
+    // of the wrong size or with impossible values is skipped.
+    recipes_path_ = gfx::join_path(root, gfx::file_name_of(gfx::CacheKind::Recipes));
+    gfx::BlobCache l3(fs, recipes_path_, gfx::CacheKind::Recipes, gfx::kCacheReadCap);
     const gfx::LoadReport lr = l3.load();
     pstats_.recipes_status = gfx::to_string(lr.status);
     prewarm_ = gfx::PrewarmScheduler(prewarm_.limits());
     prewarm_started_ = false;
     prewarm_inflight_ = 0;
     merge_recipes(l3);
+    {   // Older builds kept recipes.bin in the epoch directory: merge it once (it goes with the epoch when that is pruned).
+        gfx::BlobCache old(fs, gfx::join_path(dir, gfx::file_name_of(gfx::CacheKind::Recipes)), gfx::CacheKind::Recipes,
+                           gfx::kCacheReadCap);
+        if (old.load().status == gfx::LoadReport::Status::Ok && merge_recipes(old) > 0 &&
+            lr.status != gfx::LoadReport::Status::Ok)
+            pstats_.recipes_status = "migrated";
+    }
+    {   // Recipes already built on this driver (the first-launch prewarm phase skips them).
+        done_keys_.clear();
+        gfx::BlobCache dk(fs, gfx::join_path(dir, "prewarmed.bin"), gfx::CacheKind::Recipes, gfx::kCacheReadCap);
+        if (dk.load().status == gfx::LoadReport::Status::Ok)
+            for (const gfx::Key128& k : dk.keys_lru_first()) done_keys_.insert(k);
+    }
     if (spec_mode_ != SpecPipelines::Off) prewarm_tick();   // start now: the first batch is on the worker before frame 1
     return true;
 }
@@ -1913,12 +1970,13 @@ std::size_t VkNvRenderer::merge_recipes(gfx::BlobCache& store) {
             ++pstats_.recipes_skipped;
             continue;
         }
-        auto ins = recipes_.emplace(req, RecipeInfo{static_cast<std::uint32_t>(recipes_.size()), uses});
-        if (!ins.second) continue;   // already known (a recipes file merged twice)
+        bool inserted = false;
+        RecipeInfo* info = note_recipe(req, uses, &inserted);
+        if (!inserted) continue;   // already known (a recipes file merged twice, or the shipped list and ours overlap)
         gfx::PrewarmItem it;
         it.bytes = std::move(req);
         it.uses = uses;
-        it.order = ins.first->second.order;
+        it.order = info->order;
         items.push_back(std::move(it));
     }
     const std::size_t n = items.size();
@@ -1930,6 +1988,7 @@ std::size_t VkNvRenderer::merge_recipes(gfx::BlobCache& store) {
 
 std::size_t VkNvRenderer::add_prewarm_recipes(gfx::FileSystem& fs, const std::string& path) {
     if (!ok_) return 0;
+    if (fs.file_size(path) < 0) return 0;   // no list there (the shipped list is optional)
     gfx::BlobCache store(fs, path, gfx::CacheKind::Recipes, gfx::kCacheReadCap);
     const gfx::LoadReport lr = store.load();
     if (lr.status != gfx::LoadReport::Status::Ok) {
@@ -1948,6 +2007,9 @@ void VkNvRenderer::release_prewarm(std::vector<gfx::PrewarmItem> items) {
         PipeKey k;
         gfx::SpecConstants spec;
         if (!decode_req(it.bytes, &k, &spec)) continue;
+        // Portability (rc10): a recipe recorded elsewhere (the Mac harness's shipped list, another MSAA setting) names
+        // the sample count it was drawn with; draws here go to targets with this renderer's count.
+        std::get<7>(k) = static_cast<unsigned>(samples_);
         std::get<9>(k) = spec_id_of(spec);
         const std::size_t before = pstats_.spec_requested;
         PipeKey uk = k;
@@ -2009,6 +2071,98 @@ std::size_t VkNvRenderer::prewarm_recipes() {
     return static_cast<std::size_t>(pstats_.prewarm_released - before);
 }
 
+VkNvRenderer::RecipeInfo* VkNvRenderer::note_recipe(const std::vector<std::uint8_t>& req, std::uint32_t uses, bool* inserted) {
+    auto ins = recipes_.emplace(req, RecipeInfo{static_cast<std::uint32_t>(recipes_.size()), uses, gfx::Key128{}});
+    if (ins.second) ins.first->second.key = gfx::key128(req.data(), req.size());
+    if (inserted) *inserted = ins.second;
+    return &ins.first->second;
+}
+
+std::size_t VkNvRenderer::begin_prewarm_phase(unsigned helpers, void (*helper_start)()) {
+    phase_ = PrewarmPhase();
+    if (!ok_ || spec_mode_ != SpecPipelines::Async || !worker_.joinable() || prewarm_.done()) return 0;
+    drain_done();
+    std::vector<gfx::PrewarmItem> all = prewarm_.release_all();
+    std::vector<gfx::PrewarmItem> fresh;
+    phase_later_.clear();
+    for (gfx::PrewarmItem& it : all) {
+        if (done_keys_.count(gfx::key128(it.bytes.data(), it.bytes.size()))) phase_later_.push_back(std::move(it));
+        else fresh.push_back(std::move(it));
+    }
+    phase_.recipes_resumed = phase_later_.size();
+    if (fresh.size() < phase_min_ || fresh.empty()) {   // nothing worth a screen: everything back to the background schedule
+        for (gfx::PrewarmItem& it : fresh) phase_later_.push_back(std::move(it));
+        prewarm_.add(std::move(phase_later_));
+        phase_later_.clear();
+        const std::uint64_t resumed = phase_.recipes_resumed;
+        phase_ = PrewarmPhase();
+        phase_.recipes_resumed = resumed;
+        return 0;
+    }
+    phase_.recipes = fresh.size();
+    phase_.active = true;
+    phase_t0_ = std::chrono::steady_clock::now();
+    phase_base_ = pre_built_.load(std::memory_order_acquire);
+    phase_base_us_ = pre_build_us_.load(std::memory_order_relaxed);
+    release_prewarm(std::move(fresh));
+    phase_.total = pre_queued_.load(std::memory_order_relaxed) - phase_base_;   // includes builds released at open
+    {
+        std::lock_guard<std::mutex> g(wmu_);
+        helpers_stop_ = false;
+    }
+    for (unsigned i = 0; i < helpers; ++i)
+        helpers_.emplace_back([this, helper_start] {
+            if (helper_start) helper_start();
+            worker_main(true);
+        });
+    phase_.threads = 1 + helpers;
+    return static_cast<std::size_t>(phase_.recipes);
+}
+
+VkNvRenderer::PrewarmPhase VkNvRenderer::prewarm_phase() {
+    if (!phase_.active) return phase_;
+    drain_done();
+    maybe_save();   // every 32 new pipelines or 15 s: a HOME close keeps what is built (resumable)
+    const std::uint64_t built = pre_built_.load(std::memory_order_acquire) - phase_base_;
+    phase_.done = std::min<std::uint64_t>(built, phase_.total);
+    phase_.build_ms = static_cast<double>(pre_build_us_.load(std::memory_order_relaxed) - phase_base_us_) / 1000.0;
+    phase_.elapsed_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - phase_t0_).count();
+    const double left = static_cast<double>(phase_.total - phase_.done);
+    phase_.eta_ms = phase_.done >= 4 ? phase_.elapsed_ms / static_cast<double>(phase_.done) * left
+                                     : left * kPrewarmBuildMsEstimate / static_cast<double>(std::max(1u, phase_.threads));
+    if (phase_.done >= phase_.total) {
+        phase_.finished = true;
+        phase_.eta_ms = 0;
+    }
+    return phase_;
+}
+
+void VkNvRenderer::end_prewarm_phase(bool skipped) {
+    if (!phase_.active) return;
+    prewarm_phase();
+    phase_.active = false;
+    phase_.skipped = skipped && !phase_.finished;
+    phase_.ondemand_at_end = pstats_.ondemand_compiles;
+    {
+        std::lock_guard<std::mutex> g(wmu_);
+        helpers_stop_ = true;   // they exit after the build in flight; joined at close
+    }
+    wcv_.notify_all();
+    if (!phase_later_.empty()) prewarm_.add(std::move(phase_later_));
+    phase_later_.clear();
+    if (cache_fs_ && worker_.joinable()) {   // save now (on the worker): what the phase built survives a HOME close
+        built_at_save_ = pstats_.spec_built;
+        last_save_ = std::chrono::steady_clock::now();
+        {
+            std::lock_guard<std::mutex> g(wmu_);
+            save_recipes_ = ordered_recipes();
+            save_done_ = done_list();
+            save_pending_ = true;
+        }
+        wcv_.notify_all();
+    }
+}
+
 std::vector<std::vector<std::uint8_t>> VkNvRenderer::ordered_recipes() const {
     std::vector<std::pair<std::uint32_t, const std::pair<const std::vector<std::uint8_t>, RecipeInfo>*>> order;
     for (const auto& r : recipes_) order.emplace_back(r.second.order, &r);
@@ -2022,8 +2176,11 @@ std::vector<std::vector<std::uint8_t>> VkNvRenderer::ordered_recipes() const {
 // Writes pipelines.bin (the VkPipelineCache blob) and recipes.bin (first-seen order) atomically (BlobCache::flush).
 // Touches only the pipeline cache (internally synchronised) and the files: the worker may call it. Returns the blob size
 // (0 on failure).
-std::uint64_t VkNvRenderer::write_cache(const std::vector<std::vector<std::uint8_t>>& recipes) const {
+std::uint64_t VkNvRenderer::write_cache(const std::vector<std::vector<std::uint8_t>>& recipes,
+                                        const std::vector<gfx::Key128>& done) const {
     if (!cache_fs_ || !dev_ || !pcache_) return 0;
+    // Nothing recorded this run (an exit before the first draw): leave the files as they are.
+    if (recipes.empty() && done.empty()) return 0;
     std::size_t size = 0;
     if (vk_.GetPipelineCacheData(dev_, pcache_, &size, nullptr) != VK_SUCCESS || size == 0) return 0;
     std::vector<std::uint8_t> blob(size);
@@ -2033,17 +2190,28 @@ std::uint64_t VkNvRenderer::write_cache(const std::vector<std::vector<std::uint8
                       gfx::CacheKind::Pipelines, gfx::kCacheReadCap);
     l2.put(blob_key(), blob);
     bool ok = l2.flush();
-    gfx::BlobCache l3(*cache_fs_, gfx::join_path(cache_dir_, gfx::file_name_of(gfx::CacheKind::Recipes)),
-                      gfx::CacheKind::Recipes, gfx::kCacheReadCap);
+    // Merge-only: the list on the card is read back first and only ever grows (a run that loaded fewer recipes, a list
+    // written by another run in between, never shrinks it). Atomic: temp file, fsync, rename (BlobCache::flush).
+    gfx::BlobCache l3(*cache_fs_, recipes_path_, gfx::CacheKind::Recipes, gfx::kCacheReadCap);
+    l3.load();
     for (const auto& r : recipes) l3.put(gfx::key128(r.data(), kReqBytes), r);   // keyed by the request, not its count
-    ok = l3.flush() && ok;
+    if (!recipes.empty()) ok = l3.flush() && ok;
+    if (!done.empty()) {
+        gfx::BlobCache dk(*cache_fs_, gfx::join_path(cache_dir_, "prewarmed.bin"), gfx::CacheKind::Recipes,
+                          gfx::kCacheReadCap);
+        dk.load();
+        for (const gfx::Key128& k : done) dk.put(k, std::vector<std::uint8_t>(1, 1));
+        ok = dk.flush() && ok;
+    }
     if (ok) saves_.fetch_add(1, std::memory_order_relaxed);
     return ok ? size : 0;
 }
 
 bool VkNvRenderer::save_pipeline_cache() {
     if (!cache_fs_) return false;
-    const std::uint64_t n = write_cache(ordered_recipes());
+    // An exit before anything was built or drawn (early relaunch, quit at the splash) leaves the files alone.
+    if (pstats_.spec_built == 0 && pstats_.uber_built == 0 && pstats_.spec_draws == 0 && pstats_.uber_draws == 0) return false;
+    const std::uint64_t n = write_cache(ordered_recipes(), done_list());
     if (n) pstats_.cache_saved_bytes = n;
     built_at_save_ = pstats_.spec_built;
     last_save_ = std::chrono::steady_clock::now();
@@ -2059,6 +2227,7 @@ void VkNvRenderer::maybe_save() {
     {
         std::lock_guard<std::mutex> g(wmu_);
         save_recipes_ = ordered_recipes();
+        save_done_ = done_list();
         save_pending_ = true;
     }
     wcv_.notify_one();
@@ -2123,6 +2292,35 @@ VkNvRenderer::Img* VkNvRenderer::rt_source(const gfx::NvRtSource& rt) {
         barrier(im, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     }
     ++rt_samples_;
+    return &im;
+}
+
+// A zeta buffer as a shadow map: its depth aspect through a view of its own, moved to SHADER_READ_ONLY outside any
+// render pass (begin_pass() moves it back when the title draws with it again).
+VkNvRenderer::Img* VkNvRenderer::shadow_source(const gfx::NvShadowSource& zs) {
+    if (!shadow_maps_) return nullptr;
+    auto it = zetas_.find(skey(zs.zeta_offset, zs.surf_w, zs.surf_h));
+    if (it == zetas_.end()) return nullptr;
+    Img& im = it->second;
+    if (!im.sampled || im.samples != VK_SAMPLE_COUNT_1_BIT || pass_z_ == &im) return nullptr;
+    if (!im.depth_view) {
+        VkImageViewCreateInfo vi{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+        vi.image = im.img;
+        vi.viewType = VK_IMAGE_VIEW_TYPE_2D;
+        vi.format = im.format;
+        vi.subresourceRange = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, 1};
+        if (vk_.CreateImageView(dev_, &vi, nullptr, &im.depth_view) != VK_SUCCESS) {
+            im.depth_view = VK_NULL_HANDLE;
+            return nullptr;
+        }
+    }
+    im.last_use = flips_;
+    if (im.layout != VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL) {
+        if (!begin_cmd()) return nullptr;
+        end_pass();
+        barrier(im, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    }
+    ++shadow_samples_;
     return &im;
 }
 
@@ -2442,6 +2640,19 @@ void VkNvRenderer::draw_internal(const NvSurface& s, const NvDrawState& st, cons
                 info[20 + 2 * i] = static_cast<float>(ts.rt.tex_w) / ts.rt.surf_w;
                 info[21 + 2 * i] = static_cast<float>(ts.rt.tex_h) / ts.rt.surf_h;
             }
+        } else if (ts.mode == gfx::NvTexMode::Shadow) {
+            // Shadow map (NGB_PGRAPH_SHADOWS=map): w = 200 + compare function + 8 when filtered (2x2 PCF), yz and the
+            // region as for a render target, bias = 1 / the depth divisor of the pass that drew the map. Without the
+            // zeta image (w stays 0) the shader reads the stage lit.
+            if (Img* im = ts.zs.valid() ? shadow_source(ts.zs) : nullptr) {
+                tex[i] = im;
+                info[4 * i + 3] = 200.0f + static_cast<float>((ts.zs.func & 7) | (ts.mag_linear ? 8 : 0));
+                info[4 * i + 1] = ts.unnormalized ? 1.0f / ts.zs.tex_w : 1.0f;
+                info[4 * i + 2] = ts.unnormalized ? 1.0f / ts.zs.tex_h : 1.0f;
+                info[20 + 2 * i] = static_cast<float>(ts.zs.tex_w) / ts.zs.surf_w;
+                info[21 + 2 * i] = static_cast<float>(ts.zs.tex_h) / ts.zs.surf_h;
+                info[28 + i] = 1.0f / ts.zs.zdiv;
+            }
         } else if (ts.mode == gfx::NvTexMode::Project2D && ts.tex) {
             if (Img* im = texture(*ts.tex)) {
                 tex[i] = im;
@@ -2462,6 +2673,7 @@ void VkNvRenderer::draw_internal(const NvSurface& s, const NvDrawState& st, cons
     if (st.raster.cull)
         zk |= 1ull << 42 | (st.raster.cull_front ? 1ull << 43 : 0) | (st.raster.cull_back ? 1ull << 44 : 0);
     if (st.raster.front_ccw) zk |= 1ull << 45;
+    if (st.raster.poly_offset && zt) zk |= 1ull << 46;   // depth bias (dynamic), map shadows only
     if (zt) {
         const gfx::NvDepthStencil& z = st.zs;
         if (z.depth_test) zk |= 1u | (z.depth_write ? 2u : 0u) | static_cast<std::uint64_t>(z.depth_func & 7) << 2;
@@ -2567,7 +2779,12 @@ void VkNvRenderer::draw_internal(const NvSurface& s, const NvDrawState& st, cons
     for (int i = 0; i < 4; ++i) {
         const gfx::NvTexStage& sst = st.stages[static_cast<std::size_t>(i)];
         dk.view[i] = tex[i]->view;
-        if (sst.rt.valid() && tex[i] != &dummy_) {   // render target: the shader wraps within the region
+        if (sst.mode == gfx::NvTexMode::Shadow && tex[i] != &dummy_) {   // depth aspect, texels fetched by the shader
+            dk.view[i] = tex[i]->depth_view;
+            gfx::NvTexStage c;
+            c.wrap_u = c.wrap_v = gfx::NvWrap::Clamp;
+            dk.smp[i] = sampler(c, 1);
+        } else if (sst.rt.valid() && tex[i] != &dummy_) {   // render target: the shader wraps within the region
             gfx::NvTexStage c = sst;
             c.wrap_u = c.wrap_v = gfx::NvWrap::Clamp;
             dk.smp[i] = sampler(c, 1);
@@ -2766,6 +2983,15 @@ void VkNvRenderer::draw_internal(const NvSurface& s, const NvDrawState& st, cons
         vk_.CmdSetBlendConstants(cmd_, bc);
         bound_bc_ = c;
         bound_bc_ok_ = true;
+    }
+    if (zk & (1ull << 46)) {   // polygon offset: guest depth units are steps of the zeta format; slope per target pixel
+        const float db[2] = {st.raster.offset_units, st.raster.offset_factor * static_cast<float>(tgt->w) / s.w};
+        if (!bound_db_ok_ || bound_db_[0] != db[0] || bound_db_[1] != db[1]) {
+            vk_.CmdSetDepthBias(cmd_, db[0], 0.0f, db[1]);
+            bound_db_[0] = db[0];
+            bound_db_[1] = db[1];
+            bound_db_ok_ = true;
+        }
     }
     if (!bound_vtx_) {   // one binding at offset 0 per command buffer; draws index it with firstVertex
         const VkDeviceSize zero = 0;

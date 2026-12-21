@@ -6,7 +6,7 @@ hacBrewPack (GPL-2.0, a separate program built from source on this machine, neve
 of either project is vendored; no Nintendo logo, game data or prebuilt binary is involved.
 
 Steps (all cached under <cache>/forwarder/):
-  1. inputs   exefs/main + main.npdm (built), control/control.nacp + icon_AmericanEnglish.dat, romfs/nextNroPath and
+  1. inputs   exefs/main + main.npdm (built), control/control.nacp + icon_<language>.dat (all 16), romfs/nextNroPath and
               romfs/nextArgv. These need no keys and are always produced.
   2. pack     needs YOUR prod.keys (--prod-keys, NGB_PROD_KEYS or ~/.switch/prod.keys), dumped from your own console.
               The keys are read in place by hacBrewPack: never copied, logged, put in the package or the manifest.
@@ -35,7 +35,7 @@ NSP_NAME = "ngb-switch.nsp"
 NRO_PATH = "sdmc:/switch/ngb-switch/ngb-switch.nro"
 TITLE_NAME = "Ninja Gaiden Black"
 AUTHOR = "ngb-switch contributors"
-DEFAULT_VERSION = "0.9.0-rc9"
+DEFAULT_VERSION = "0.9.0-rc10"
 TITLE_SEED = "ngb-switch-title:v1"
 KEYGENERATION = 1                      # master_key_00: the NSP then loads on every firmware that has the title's SDK
 NO_KEYS_WARNING = ("warning: no prod.keys: NSP not built; dump keys with Lockpick_RCM to ~/.switch/prod.keys, or "
@@ -108,6 +108,18 @@ def read_version(repo_root: str = paths.REPO_ROOT) -> str:
     return DEFAULT_VERSION
 
 
+# The 16 NACP language slots, in slot and SupportedLanguageFlag bit order; hacBrewPack reads control/icon_<name>.dat.
+LANGUAGES = ("AmericanEnglish", "BritishEnglish", "Japanese", "French", "German", "LatinAmericanSpanish", "Spanish",
+             "Italian", "Dutch", "CanadianFrench", "Portuguese", "Russian", "Korean", "TraditionalChinese",
+             "SimplifiedChinese", "BrazilianPortuguese")
+ALL_LANGUAGES_FLAG = (1 << len(LANGUAGES)) - 1
+
+
+def icon_files(icon: bytes) -> Dict[str, bytes]:
+    """The same icon for every language, so HOME shows it whatever the console language is."""
+    return {"control/icon_%s.dat" % lang: icon for lang in LANGUAGES}
+
+
 def make_nacp(name: str = TITLE_NAME, author: str = AUTHOR, version: str = DEFAULT_VERSION) -> bytes:
     """A 0x4000-byte NACP: the same name and author in all 16 language slots, DisplayVersion at 0x3060."""
     if len(name.encode()) > 0x200 or len(author.encode()) > 0x100 or len(version.encode()) > 0x0F:
@@ -117,7 +129,7 @@ def make_nacp(name: str = TITLE_NAME, author: str = AUTHOR, version: str = DEFAU
         o = i * 0x300
         b[o:o + len(name.encode())] = name.encode()
         b[o + 0x200:o + 0x200 + len(author.encode())] = author.encode()
-    struct.pack_into("<I", b, 0x302C, 0x1)                    # supported language flag: AmericanEnglish
+    struct.pack_into("<I", b, 0x302C, ALL_LANGUAGES_FLAG)     # supported language flag: all 16 languages
     b[0x3060:0x3060 + len(version.encode())] = version.encode()
     return bytes(b)
 
@@ -264,8 +276,8 @@ def patch_npdm_json(text: str) -> str:
 def write_inputs(inputs: str, main: bytes, npdm: bytes, icon: bytes, version: str) -> Dict[str, str]:
     """Lay out exefs/, control/, romfs/ under `inputs`; returns the sha256 of each file."""
     shutil.rmtree(inputs, ignore_errors=True)  # NOSONAR path built under a folder validated by checked_path
-    files = {"exefs/main": main, "exefs/main.npdm": npdm, "control/control.nacp": make_nacp(version=version),
-             "control/icon_AmericanEnglish.dat": icon}
+    files = {"exefs/main": main, "exefs/main.npdm": npdm, "control/control.nacp": make_nacp(version=version)}
+    files.update(icon_files(icon))
     files.update({"romfs/" + k: v for k, v in romfs_files().items()})
     out = {}
     for rel, data in files.items():

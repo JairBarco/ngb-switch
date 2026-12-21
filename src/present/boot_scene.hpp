@@ -112,4 +112,18 @@ private:
 };
 void build_shader_progress(DrawList& dl, Extent e, std::uint64_t left);
 
+// rc10: the first-launch shader prewarm screen. Every shader the game is known to need is built once before it starts
+// (later launches load them from the SD card), with a bar, the count and the time left; B skips (the rest then builds
+// while the game runs, as before).
+struct ShaderPrewarmView {
+    std::uint64_t done = 0, total = 0;   // pipeline builds
+    std::uint64_t eta_ms = 0;
+    bool measuring = false;              // fewer than 4 builds done: the time left is a first estimate
+};
+std::string shader_prewarm_title(std::uint64_t done, std::uint64_t total);   // "Preparing shaders 12 / 345"
+std::string shader_prewarm_eta_text(std::uint64_t eta_ms, bool measuring);   // "About 1 min 05 s left"
+constexpr const char* kShaderPrewarmHint = "B  Skip (shaders then build while you play)";
+constexpr const char* kShaderPrewarmNote = "First launch only: the game will start right after.";
+void build_shader_prewarm(DrawList& dl, Extent e, const ShaderPrewarmView& v);
+
 }  // namespace ngb::present

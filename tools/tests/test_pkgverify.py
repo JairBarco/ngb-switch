@@ -117,6 +117,25 @@ class Verify(Base):
         self.make(compress=True)
         self.assertEqual(pkgverify.verify(self.pdir), [])
 
+    def test_shipped_recipe_list_goes_to_cache_and_verifies(self):
+        from ngbtool import recipes
+        lst = os.path.join(self.tmp, "list.bin")
+        with open(lst, "wb") as fh:
+            fh.write(recipes.encode([b"\1" + b"\0" * (recipes.REQ_BYTES - 1)]))
+        rep = self.make(recipes=lst)
+        self.assertEqual(rep.shader_recipes, 1)
+        self.assertTrue(os.path.isfile(self.app("cache", recipes.SHIPPED_NAME)))
+        self.assertEqual(self.manifest()["shader_recipes"], 1)
+        self.assertEqual(pkgverify.verify(self.pdir), [])
+        with open(self.app("cache", recipes.SHIPPED_NAME), "r+b") as fh:   # damaged after packaging
+            fh.seek(40)
+            fh.write(b"\xff")
+        self.assertTrue(any("shader recipe list" in p or "hash" in p for p in pkgverify.verify(self.pdir)))
+        with open(lst, "wb") as fh:
+            fh.write(b"junk")
+        with self.assertRaises(package.PackageError):
+            self.make(recipes=lst)
+
     def test_manifest_lists_every_file_with_hashes_only(self):
         self.make()
         m = self.manifest()
@@ -267,16 +286,17 @@ class Texts(Base):
             self.assertIn(m["nro_sha256"], t)
             self.assertIn(str(m["nro_bytes"]), t)
             self.assertNotRegex(t, r"@[A-Z_]+@")
-        for needle in ("Boot", "Video", "Audio", "Input", "Save/load", "FPS feel", "Performance, Balanced, Quality",
-                       "out-of-memory", "boot-ui.log", "boot-stage.txt", "boot.log", "diag-NNN.txt", "logs/", "Overclock",
+        for needle in ("First start", "Clocks", "Shaders", "Sound", "Flicker", "Stops", "OC_CLOCKS", "OC_RATES", "OC_SOC",
+                       "PREWARM", "APU_VOICES", "out-of-memory", "boot-ui.log", "diag-NNN.txt", "logs/", "Overclock",
                        "NEVER send saves/", "First-time setup finished", "start Ninja Gaiden Black again", "rsync -rtv",
-                       "application mode", "Minus+R", "skip_intro", "A/B recipes", "First-time setup complete"):
+                       "application mode", "Minus+R", "A/B recipes", "First-time setup complete",
+                       "NGB_APU_VP=guest", "NGB_DYN_RES=0", "NGB_OC_PROBE=1"):
             self.assertIn(needle, chk)
         # every ngb-env.txt key the build reads is in the A/B recipes section, with the diag lines to read
         recipes = chk[chk.index("A/B recipes (one ngb-env.txt key per run)"):]
-        for key in ("NGB_PUSHER=sync", "NGB_PGRAPH_GPU_VP=0", "NGB_PGRAPH_BC=0", "NGB_PGRAPH_SYNC_UBER=1",
+        for key in ("NGB_PREWARM_PHASE=0", "NGB_PUSHER=sync", "NGB_PGRAPH_GPU_VP=0", "NGB_PGRAPH_BC=0", "NGB_PGRAPH_SYNC_UBER=1",
                     "NGB_PACE_PHASE_LOCK=1", "NGB_APU_PACE=guest", "NGB_APU_PACE=wall", "NGB_APU_BINS=front", "NGB_APU_LISTS=2d",
-                    "NGB_APU_LISTS=no3d", "NGB_APU_LISTS=nomp", "NGB_APU_SCALAR=1", "NGB_APU_SRC=sinc", "NGB_GAME_SPEED_BACKOFF=0", "GAME_SPEED_BACKOFF",
+                    "NGB_APU_LISTS=no3d", "NGB_APU_LISTS=nomp", "NGB_APU_SCALAR=1", "NGB_APU_VP=guest", "NGB_APU_REVERB=1", "NGB_APU_SRC=linear", "NGB_GAME_SPEED_BACKOFF=0", "GAME_SPEED_BACKOFF",
                     "APU_VOICES", "skipped_draws", "HITCH"):
             self.assertIn(key, recipes)
         for needle in ("rsync -rtv", "Finder", "hold R", "application mode", "Minus + R", "layout_preset", "xbox",
@@ -302,6 +322,17 @@ class Texts(Base):
         self.assertIn("not in this build", a)
         self.assertIn("Off by default", b)
         self.assertIn("test Mild then Boosted; confirm restore after exit", b)
+
+    def test_licence_files_ship_and_are_required(self):
+        self.make()
+        for name in package.LEGAL_FILES:
+            self.assertTrue(os.path.isfile(self.app(package.LEGAL_DIR, name)))
+        with open(self.app(package.LEGAL_DIR, "NOTICES.txt"), encoding="utf-8") as fh:
+            txt = fh.read()
+        for needle in ("libnx", "NXVK", "zstd", "hacBrewPack", "GPL"):
+            self.assertIn(needle, txt)
+        os.remove(self.app(package.LEGAL_DIR, "NOTICES.txt"))
+        self.assertTrue(any("licence file" in p for p in pkgverify.verify(self.pdir)))
 
     def test_required_layout_matches_the_runtime_source(self):
         """The directories verify demands are the ones the NRO resolves (path_map.cpp, boot main, main.cpp)."""

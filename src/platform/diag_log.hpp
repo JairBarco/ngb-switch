@@ -101,8 +101,11 @@ struct ApuVoiceCounters {
     // holds_given_up=..". rings: looping buffers the guest rewrites while they play; ring_stale / ssl_stale: times the
     // processor played samples it had already played there (the guest had not written: a replay); holds: times a voice
     // waited at the guest's write point instead; held_ms: voice time spent waiting; holds_given_up: waits that hit the cap.
+    // ADR 0046 (the voice processor on its own thread), appended: " stall_pauses=.. stall_ms=..": guest-fed voices paused
+    // while the guest thread was stalled, and the voice time paused.
     bool feed = false;
     uint64_t rings = 0, ring_stale = 0, ssl_stale = 0, held_frames = 0, holds = 0, holds_given_up = 0;
+    uint64_t stall_pauses = 0, stall_frames = 0;
 };
 std::string format_apu_voices(const ApuVoiceCounters& c);
 

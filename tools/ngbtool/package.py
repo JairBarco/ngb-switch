@@ -31,6 +31,7 @@ from dataclasses import dataclass, field
 from typing import Dict, List, Optional
 
 from . import paths, switchbuild, zpack
+from . import recipes as recipes_mod
 from . import version as version_mod
 
 APP_DIR = ("switch", "ngb-switch")
@@ -311,6 +312,23 @@ def renderer_check(prov: Optional[dict], nro: str) -> Optional[str]:
     return None
 
 
+LEGAL_DIR = "licenses"                    # switch-sd/switch/ngb-switch/licenses/: notices that travel with the program
+LEGAL_FILES = ("NOTICES.txt", "LICENSE-GPL-3.0.txt")
+
+
+def legal_texts() -> Dict[str, str]:
+    """NOTICES.txt (tools/ngbtool/templates/) and the project's GPL-3.0 text (LICENSE at the repo root)."""
+    with open(os.path.join(paths.REPO_ROOT, "LICENSE"), "r", encoding="utf-8") as fh:
+        return {"NOTICES.txt": read_template("NOTICES.txt"), "LICENSE-GPL-3.0.txt": fh.read()}
+
+
+def write_legal_files(dest: str) -> None:
+    os.makedirs(dest, exist_ok=True)  # NOSONAR dest is a folder the packager just made (or the NSP's own folder)
+    for name, text in legal_texts().items():
+        with open(os.path.join(dest, name), "w", encoding="utf-8", newline="\r\n") as fh:  # NOSONAR fixed names under dest
+            fh.write(text)
+
+
 def read_template(name: str) -> str:
     with open(os.path.join(TEMPLATE_DIR, name), "r", encoding="utf-8") as fh:
         return fh.read()
@@ -357,11 +375,11 @@ def render_texts(created: str, nro_bytes: int, nro_sha: str, compressed: bool, o
         "@PROFILE_NOTE@": PROFILE_NOTE if profile else PROFILE_NOTE_OFF,
         "@GAME_MODE@": "zpack containers (ADR 0020)" if compressed else "plain copies",
         "@OVERCLOCK_LINE@": (
-            "[ ] 8. Overclock   Off by default; test Mild then Boosted; confirm restore after exit. Leave it Off for every\n"
+            "[ ] 10. Overclock Off by default; test Mild then Boosted; confirm restore after exit. Leave it Off for every\n"
             "                   other step, test it last and on its own, and say so in the report. The menu shows a heat,\n"
             "                   battery and stability warning; clocks must be stock again after quitting, HOME and sleep."
             if overclock else
-            "[ ] 8. Overclock   not in this build (there is no overclock setting). Skip."),
+            "[ ] 10. Overclock not in this build (there is no overclock setting). Skip."),
     }
     out = {}
     for name in ("INSTALL.txt", "TEST-CHECKLIST.txt"):
@@ -412,6 +430,7 @@ class ConsoleReport:
     game_stored_bytes: int = 0
     nro_bytes: int = 0
     warnings: List[str] = field(default_factory=list)
+    shader_recipes: int = 0   # recipes in cache/shader-recipes.bin (0: none shipped)
 
 
 def _tree_totals(root: str):
@@ -443,7 +462,8 @@ def _check_owned(package_dir: str) -> None:
 def assemble_console(package_dir: str, nro: str, game_files: str, compress: bool = True,
                      provenance: Optional[dict] = None, cache_dir: Optional[str] = None, offline: bool = False,
                      settings_template: str = DEFAULT_SETTINGS, log=None, forwarder=None,
-                     zpack_version: Optional[int] = None, profile: bool = True) -> ConsoleReport:
+                     zpack_version: Optional[int] = None, profile: bool = True,
+                     recipes: Optional[str] = None) -> ConsoleReport:
     """Write the console package into package_dir (outside any git work tree). compress=True packs game/ with zpack
     when the NRO can read it; an NRO without the zpack reader gets plain copies and a warning."""
     log = log or (lambda m: None)
@@ -465,6 +485,12 @@ def assemble_console(package_dir: str, nro: str, game_files: str, compress: bool
     if paths.is_within(package_dir, src_real) or paths.is_within(src_real, os.path.join(package_dir, CONSOLE_SD)):
         raise PackageError("--package-dir %s and the game files %s overlap; pick a separate folder"
                            % (package_dir, game_files))
+    shipped = 0
+    if recipes:   # rc10: shader recipe list recorded on the Mac harness (game-derived: this private package only)
+        try:
+            shipped = recipes_mod.check(recipes)
+        except (OSError, recipes_mod.RecipeError) as e:
+            raise PackageError("bad shader recipe list: %s" % e)
     if not os.path.isfile(settings_template):
         raise PackageError("the default settings file %s is missing from this checkout" % settings_template)
     warnings: List[str] = []
@@ -499,6 +525,10 @@ def assemble_console(package_dir: str, nro: str, game_files: str, compress: bool
             shutil.copyfile(forwarder.nsp, os.path.join(tmp, NSP_NAME))
         for d in EMPTY_DIRS:
             os.makedirs(os.path.join(app, d))
+        write_legal_files(os.path.join(app, "licenses"))
+        if recipes:   # cache/shader-recipes.bin: read-only for the game, merged into the first-launch prewarm
+            shutil.copyfile(recipes, os.path.join(app, "cache", recipes_mod.SHIPPED_NAME))
+            rep.shader_recipes = shipped
         game_dst = os.path.join(app, "game")
         os.makedirs(game_dst)
         if compress:
@@ -577,6 +607,7 @@ def assemble_console(package_dir: str, nro: str, game_files: str, compress: bool
             "provenance": prov,
             "forwarder": ({k: v for k, v in forwarder.info.items()} if forwarder else None),
             "warnings": warnings,
+            "shader_recipes": rep.shader_recipes,   # count only (the list itself is game-derived)
             # Hashes and sizes only (no game content); `ngb package --verify` checks every entry.
             "file_list": file_entries(tmp, sorted(listing)),
         }

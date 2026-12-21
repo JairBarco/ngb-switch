@@ -393,7 +393,14 @@ bool ApuMixer::mix_voice(const ApuVoiceFrame& f, float* acc) {
         ApuVoiceFrame plain = f;
         plain.fade = 0;
         float tmp[kFrame * 2] = {};
+        float send0[kFrame];
+        if (reverb_on_) std::copy(std::begin(send_), std::end(send_), send0);
         const bool ok = mix_voice(plain, tmp);
+        if (reverb_on_)
+            for (unsigned k = 0; k < kFrame; ++k) {
+                const float up = static_cast<float>(k + 1) / static_cast<float>(kFrame);
+                send_[k] = send0[k] + (send_[k] - send0[k]) * (f.fade == 1 ? up : 1.0f - up);
+            }
         if (f.fade == 2) hist_[f.voice % kMaxVoices].seq = 0;  // held: the next record does not follow on from this one
         for (unsigned k = 0; k < kFrame; ++k) {
             const float up = static_cast<float>(k + 1) / static_cast<float>(kFrame);
@@ -420,7 +427,21 @@ bool ApuMixer::mix_voice(const ApuVoiceFrame& f, float* acc) {
             }
         if (stepped) ++gain_steps_;
     }
-    render(f, c, g, out);
+    if (reverb_on_ && gs_[0] + gs_[1] > 0) {
+        // Room reverb (ADR 0047): the voice's source samples once (unity gains), then its mix and its I3DL2 send.
+        static constexpr float kUnity[2][2] = {{1, 0}, {0, 1}};
+        float src[kFrame * 2] = {};
+        render(f, c, kUnity, src);
+        for (unsigned k = 0; k < kFrame; ++k) {
+            const float a = src[2 * k], b = src[2 * k + 1];
+            out[2 * k] = g[0][0] * a + g[0][1] * b;
+            out[2 * k + 1] = g[1][0] * a + g[1][1] * b;
+            send_[k] += gs_[0] * a + gs_[1] * b;
+        }
+        ++reverb_sends_;
+    } else {
+        render(f, c, g, out);
+    }
     if (!cont && std::max(std::fabs(out[0]), std::fabs(out[1])) > kHardLevel) ++hard_starts_;
     for (int i = 0; i < 2; ++i)
         for (int j = 0; j < 2; ++j) t.g[i][j] = g[i][j];
@@ -464,11 +485,13 @@ int ApuMixer::prepare(const ApuVoiceFrame& f, Fetch& c, float g[2][2]) {
     uint16_t att[8];
     slots(f, bins, att);
     g[0][0] = g[0][1] = g[1][0] = g[1][1] = 0;  // g[side][channel]
+    gs_[0] = gs_[1] = 0;
     float loudest = 0;
     for (int b = 0; b < 8; ++b) {
         const float gain = gain_of(att[b]);
         if (gain <= 0) continue;
         loudest = std::max(loudest, gain);
+        if (reverb_on_ && bins[b] == kI3dl2Bin) gs_[b % c.channels] += gain;
         if (front_only_ && bins[b] > 2) continue;  // A/B: rear, crosstalk and effect bins do not weigh in
         float wl, wr;
         bin_weights(bins[b], &wl, &wr);
@@ -486,7 +509,7 @@ int ApuMixer::prepare(const ApuVoiceFrame& f, Fetch& c, float g[2][2]) {
             }
         }
     }
-    if (g[0][0] + g[0][1] + g[1][0] + g[1][1] <= 0) {
+    if (g[0][0] + g[0][1] + g[1][0] + g[1][1] <= 0 && !(gs_[0] + gs_[1] > 0)) {
         ++effect_only_;
         // Only effect-send bins: play at the loudest slot's gain on both sides (xemu VP-monitor rule).
         g[0][0] = g[1][c.channels - 1] = loudest;
@@ -495,6 +518,8 @@ int ApuMixer::prepare(const ApuVoiceFrame& f, Fetch& c, float g[2][2]) {
     if (c.channels == 1) {  // a mono voice feeds both sides from channel 0
         g[0][0] += g[0][1]; g[1][0] += g[1][1];
         g[0][1] = g[1][1] = 0;
+        gs_[0] += gs_[1];
+        gs_[1] = 0;
     }
 
     return 1;

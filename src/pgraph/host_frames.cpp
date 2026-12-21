@@ -23,6 +23,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
+#include <thread>
 #include <cstdlib>
 #include <cstring>
 #include <mutex>
@@ -401,6 +402,25 @@ std::unique_ptr<HostFrames> HostFrames::start(const Options& o, std::string* err
             if (!from.empty()) {
                 const std::size_t n = impl->vk.add_prewarm_recipes(impl->cache_fs, from);
                 std::fprintf(stderr, "[pgraph] --prewarm-from: %llu recipes added to the prewarm list\n", (unsigned long long)n);
+            }
+            // rc10 first-launch prewarm phase as the console runs it (local A/B): NGB_PGRAPH_PREWARM_PHASE=<helpers> builds
+            // every recipe not yet prewarmed before the first frame, then prints the console's PREWARM line.
+            if (const char* ph = std::getenv("NGB_PGRAPH_PREWARM_PHASE")) {
+                const unsigned helpers = static_cast<unsigned>(std::max(0, std::atoi(ph)));
+                if (impl->vk.begin_prewarm_phase(helpers) > 0) {
+                    VkNvRenderer::PrewarmPhase p = impl->vk.prewarm_phase();
+                    while (!(p = impl->vk.prewarm_phase()).finished) std::this_thread::sleep_for(std::chrono::milliseconds(16));
+                    impl->vk.end_prewarm_phase(false);
+                    p = impl->vk.prewarm_phase();
+                    std::fprintf(stderr,
+                                 "[pgraph] PREWARM total=%llu done=%llu ms=%.0f build_ms=%.1f per_build_ms=%.1f recipes=%llu "
+                                 "resumed=%llu threads=%u skipped=0\n",
+                                 (unsigned long long)p.total, (unsigned long long)p.done, p.elapsed_ms, p.build_ms,
+                                 p.done ? p.build_ms / static_cast<double>(p.done) : 0.0, (unsigned long long)p.recipes,
+                                 (unsigned long long)p.recipes_resumed, p.threads);
+                } else {
+                    std::fprintf(stderr, "[pgraph] PREWARM none (fewer than %zu recipes not prewarmed)\n", VkNvRenderer::kPrewarmPhaseMin);
+                }
             }
         }
     }

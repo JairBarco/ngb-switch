@@ -45,6 +45,9 @@ inline std::string next_load_argv(const std::string& nro_path, int count) {
 enum class RelaunchAction { None, Relaunch, ExitWithMessage };
 constexpr const char kSetupDoneMessage[] = "First-time setup finished: start Ninja Gaiden Black again";
 constexpr unsigned kSetupDoneShowMs = 6000;
+// rc10 (founder rc9 boot-ui.log: the installed title ended its first start on "The game could not start"): the setup-finished
+// exit is not a failure. The splash shows kSetupDoneMessage as its notice; no "could not start" heading and no BOOT_FAIL line.
+inline bool splash_failed(bool run_failed, bool stage_failed, bool setup_done) { return !setup_done && (run_failed || stage_failed); }
 inline RelaunchAction relaunch_action(bool restart_requested, bool can_relaunch) {
     if (!restart_requested) return RelaunchAction::None;
     return can_relaunch ? RelaunchAction::Relaunch : RelaunchAction::ExitWithMessage;

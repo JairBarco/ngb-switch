@@ -15,6 +15,8 @@ What is in this folder
 ----------------------
   switch-sd/          everything that goes on the SD card, laid out like the card's root; the game program
                       is switch-sd/switch/ngb-switch/ngb-switch.nro (sha256 above)
+  switch-sd/switch/ngb-switch/licenses/   NOTICES.txt and LICENSE-GPL-3.0.txt: licences and third-party notices
+                      (keep them with the program)
   TEST-CHECKLIST.txt  what to try on the console and how to report it
   MANIFEST.json       sizes and hashes of every file (no game data)
 
@@ -51,9 +53,11 @@ Step 3. Launch (application mode)
 ---------------------------------
   a. On the HOME menu, hold R while you open any game (not an album, not a system applet).
   b. The homebrew menu opens in application mode (full memory). Pick "ngb-switch".
-  c. FIRST launch on a fresh card only: the game sets itself up, then the screen says "First-time setup finished: start
-     Ninja Gaiden Black again" and the program exits to the homebrew menu. That is expected, not an error: start
-     ngb-switch again (same way, application mode). From then on it goes straight to the game.
+  c. FIRST launch: the game sets itself up once. The screen says "First-time setup complete - restarting" and the
+     program restarts by itself, or it says "First-time setup finished: start Ninja Gaiden Black again" and exits to
+     the homebrew menu. Both are expected, not errors: if it exits, start ngb-switch again (same way, application mode).
+  d. Then a "Preparing shaders N / M" screen builds the game's graphics shaders once. B or + skips it (the shaders then
+     build while you play and the first scenes may hitch). Later launches skip it.
   Do NOT open the homebrew menu from the Album: that is applet mode and does not leave enough memory (the boot screen
   says so). How your Switch runs homebrew is your own responsibility and is not covered here.
 
@@ -67,45 +71,36 @@ For the shortcut's icon, copy one of the images in this folder to the SD card if
 Forwarders need Atmosphere with signature patches; installed unsigned titles can be flagged online, so stay offline
 or use emuMMC. Your console, your risk. This package does not include a forwarder.
 
-What's new in rc9 (since rc8)
-------------------------------
-rc9 REPLACES rc8: install it over rc8 the same way (saves and settings stay).
-  - Draw upload ring split from the main ring (32 MiB), less copying per draw in fights. Same picture.
-  - Faster range lookups in the command decoder (rangebase v2). Same picture.
-  - Ping-pong present: fewer GPU stalls at the end of a frame. Same picture.
-  - Draws now WAIT for their pipeline to compile (up to 400 ms per frame) instead of being skipped, so scene entry
-    should no longer show missing objects. A short hitch at scene entry is possible instead.
-  - New stability test suite (development only, no change for you).
-If rc9 is worse than rc8, go back one thing at a time with a line in ngb-env.txt:
-  NGB_PGRAPH_DRAW_WAIT=critical   rc8 behaviour: skip 3D draws while their pipeline compiles (try if scene entry hitches)
-  NGB_PGRAPH_PRESENT_COPY=1       the old present path (no ping-pong)
-  NGB_SPLIT_RING=0                no separate upload ring (every draw copies as before)
-  NGB_RENDER_SPLIT=0              one drawing thread (rc7 way)
+What is new in rc10 (since rc9)
+-------------------------------
+rc10 REPLACES rc9: install it over the old one the same way (saves and settings stay).
+  - Console clocks: the game now asks for the official performance configuration and boosts the CPU while loading.
+  - First start: a friendly "First-time setup" notice instead of the "could not start" screen; the game then restarts.
+  - Shaders are prepared up front: a "Preparing shaders N / M" screen at the first launch (B or + skips it). The list
+    is kept across updates, so later launches skip the wait.
+  - Sound: the sound chip runs on its own thread and pauses when the game stalls (fewer breaks and repeats), the
+    long (sinc) resampling filter is the default, and room reverb is an option (Settings > General > Room reverb,
+    off by default).
+  - When the game cannot start, the reason is written to boot-ui.log (a BOOT_FAIL line).
+  - The HOME icon now shows in all 16 languages.
+  - Shadows: the new shadow map is OFF unless you ask for it (NGB_PGRAPH_SHADOWS=map, see below).
+  - Dynamic resolution steps down straight to the size that fits (fewer render rebuilds).
 
-What's new in rc8 (since rc7)
-------------------------------
-  - One-file install (NSP): the game can be installed as a HOME-menu title with the game files inside it. See
-    INSTALL-NSP.txt next to the .nsp if you were given one. When installed that way the game reads its files from the
-    title first (romfs:/game), else from /switch/ngb-switch/game as before. This folder install still works.
-  - Faster drawing in busy scenes (fights): less processor work per model, faster command decoding. Same picture.
-  - Optional sharper sound: NGB_APU_SRC=sinc in ngb-env.txt (off by default; see "A/B recipes" in TEST-CHECKLIST.txt).
-  - Better fight diagnostics in diag-NNN.txt: PROF_CLASS (per scene type: did it hold 30 fps), WORST ... why= (what
-    made the slowest frames slow) and HOTR (where the drawing thread spends its time). Please send one fight log
-    (TEST-CHECKLIST.txt test 19).
-  - Drawing commands are now read and turned into GPU work on two threads (render split, on by default). Same picture.
-    If you see flicker, missing objects or freezes, put the single line NGB_RENDER_SPLIT=0 in ngb-env.txt to go back
-    to one thread (see test 21 in TEST-CHECKLIST.txt).
-  - Fewer GPU stalls between drawing steps, and faster full-screen clears. Same picture.
-  - Profile-guided build of the game code when the build folder has a matching training profile (MANIFEST.json
-    provenance.pgo): hot code packed for the console's instruction cache. Same picture and sound. If a level crashes
-    or behaves differently from rc7, note it (a rebuild with --no-pgo compares).
-  - Shadows are still OFF by default (since rc7).
+Switches for troubleshooting (a line in ngb-env.txt, one per test run; delete the file to go back to normal)
+  NGB_APU_VP=guest        sound chip on the game thread again (rc9 timing)
+  NGB_APU_SRC=linear      rc9 sound resampling (duller highs)
+  NGB_APU_PACE=wall|guest sound pacing: wall clock, or the game's clock
+  NGB_APU_REVERB=1        room reverb on (=0 forces it off)
+  NGB_PREWARM_PHASE=0     no "Preparing shaders" screen; shaders build while you play
+  NGB_PGRAPH_SHADOWS=map|legacy  shadow map (only in builds that include it), or the rc6 shadow drawing
+  NGB_PGRAPH_DRAW_WAIT=critical  skip 3D draws while their pipeline compiles (rc8 way)
+  NGB_PGRAPH_PRESENT_COPY=1      the old present path
+  NGB_SPLIT_RING=0        no separate upload ring
+  NGB_RENDER_SPLIT=0      one drawing thread
+  NGB_DYN_RES=0           dynamic resolution off
+  NGB_OC_PROBE=1          one extra clock line (OC_PROBE) in the log, for the clock tests; changes nothing else
 
-(Earlier, in rc7: audio echo fixed, fewer white flashes while loading, dynamic resolution, overclock profiles.)
-(Earlier, in rc6: async push-buffer parse and vertex programs on the GPU by default, zpack v2.)
-(Earlier, in rc5: real game speed, audio fixed, fewer stutters, + no longer quits, widescreen after a restart.)
-
-What to expect at start (0.9.0-rc9)
+What to expect at start (0.9.0-rc10)
 -----------------------------------
 A plain BLACK screen for a few seconds is normal: the game is loading. Do nothing. Then the game's own screens come:
 its notice screens, then the intro movie (about a minute), then the title. All of that comes before the title menu.
@@ -152,13 +147,14 @@ Step 4. Controls and the settings menu
   Also: performance overlay, frame-time graph, HUD on/off, menu text size and contrast, master volume.
   Language: game_language = auto follows the Switch system language (applies after a restart).
   This is a bring-up build: not every graphics option changes the picture yet.
-  Known in this build: shadows are off by default (since rc7); NGB_PGRAPH_SHADOWS=legacy in ngb-env.txt brings back the rc6 shadow drawing for a test (see test 17); report if it looks wrong.
+  Known in this build: shadows are off by default (since rc7). NGB_PGRAPH_SHADOWS=legacy in ngb-env.txt brings back the rc6 shadow drawing, and =map the new shadow map in builds that include it; report if it looks wrong.
 
 Step 5. Where things are on the card
 ------------------------------------
   /switch/ngb-switch/settings.toml   settings (a commented text file; the menu rewrites it)
   /switch/ngb-switch/saves/          game saves (TDATA and UDATA folders are made at start). Back this up.
-  /switch/ngb-switch/cache/          shader and scratch cache, safe to delete
+  /switch/ngb-switch/cache/          shader and scratch cache, safe to delete (shader-recipes.bin there is the list of
+                                     shaders built at the first launch: "Preparing shaders N / M", B skips it)
   /switch/ngb-switch/logs/           diag-NNN.txt: one file per run (the last 5 runs are kept), see "How to report"
   /switch/ngb-switch/boot-ui.log     start-up milestones (safe to share)
   /switch/ngb-switch/boot-stage.txt  one line: the boot stage reached (safe to share)
@@ -197,13 +193,28 @@ Step 5. Where things are on the card
   (logs/diag-NNN.txt). The game also switches back to sync by itself for the rest of a run if async hangs or makes
   it slower; the diag's PUSHER line then shows fallbacks=1 and the reason.
 
+Uninstall
+---------
+  Delete sdmc:/switch/ngb-switch/ngb-switch.nro and, only if you want a full reset, the whole folder
+  sdmc:/switch/ngb-switch (this erases your saves: back up saves/ first). If you installed the NSP, delete the title
+  in System Settings > Data Management > Manage Software > Ninja Gaiden Black > Delete Software.
+
+Troubleshooting
+---------------
+  - "Could not start": open /switch/ngb-switch/boot-ui.log and find the line starting with BOOT_FAIL. It names the
+    file and the reason. Send it back.
+  - Wrong or missing HOME icon (NSP or forwarder): restart the console. If it is still wrong, delete the title and
+    install it again.
+  - Sound breaks or repeats, white flashes, or the game stops: note the scene and the time, and try the A/B lines in
+    TEST-CHECKLIST.txt (for example NGB_APU_VP=guest, NGB_PREWARM_PHASE=0, NGB_RENDER_SPLIT=0). Send the logs.
+
 Step 6. Test it and report problems
 -----------------------------------
 Follow TEST-CHECKLIST.txt in this folder, then see "How to report" below.
 
 How to report
 -------------
-Send these four, all in /switch/ngb-switch/ on the card (counters, timings and file names only, no game data):
+Send these, all in /switch/ngb-switch/ on the card (and ngb-env.txt if you made one) (counters, timings and file names only, no game data):
   boot-ui.log, boot-stage.txt, boot.log and logs/diag-NNN.txt (details below).
   /switch/ngb-switch/logs/diag-NNN.txt   the run's diagnostics; send the newest one, plus the one before it after a crash.
         What it shows: the build, firmware, application or applet mode, dock state, graphics preset and overclock
@@ -218,4 +229,3 @@ Send these four, all in /switch/ngb-switch/ on the card (counters, timings and f
 Also send: a photo of the screen if something looked wrong, whether you were docked or handheld, which preset, and the NRO
 sha256 above.
 NEVER send saves/ (your save games), game/ (your disc files), the .nro, or this folder.
-These instructions are for 0.9.0-rc5 and later (rc3 showed a splash and a step list from the start; rc2 and earlier had a different boot screen and + worked only after the boot); the rc1 build wrote only boot-ui.log.

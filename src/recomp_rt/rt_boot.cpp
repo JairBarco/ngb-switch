@@ -126,6 +126,13 @@ int64_t apu_steady_ns() {
         .count();
 }
 
+// ADR 0046: the paced voice processor on its own host thread (NGB_APU_VP=guest: the rc9 4 ms service tick instead).
+bool start_apu_vp_thread(sched::Scheduler& s, dev::Apu& apu) {
+    if (dev::ApuAbFlags::from_env().vp_guest) return false;
+    return apu.start_vp_thread(dev::apu_vp_thread_start_hook,
+                               [](void* u) { static_cast<sched::Scheduler*>(u)->wake_idle(); }, &s);
+}
+
 std::atomic<uint32_t> g_last_ordinal{0};   // last kernel call that returned (stall reports)
 
 void on_kernel_call(uint32_t ordinal, const ngb_rt_kregs* in, const ngb_rt_kregs* out) {
@@ -434,6 +441,13 @@ int run(const BootOptions& opt, BootReport& rep) {
         }
         // Step-down backoff: on by default (rc7); NGB_GAME_SPEED_BACKOFF=0 is the A/B back to the rc6 controller.
         if (const char* e = std::getenv("NGB_GAME_SPEED_BACKOFF")) gc.down_backoff = e[0] != '0';
+        // rc10 A/B: NGB_GAME_SPEED_MAX_TICKS=1..4 caps the catch-up (default 4); NGB_GAME_SPEED_STEADY=1 holds a steady
+        // tick count (GameSpeedConfig::steady).
+        if (const char* e = std::getenv("NGB_GAME_SPEED_MAX_TICKS")) {
+            const long n = std::strtol(e, nullptr, 10);
+            if (n >= 1 && n <= 4) gc.max_ticks = static_cast<uint32_t>(n);
+        }
+        if (const char* e = std::getenv("NGB_GAME_SPEED_STEADY")) gc.steady = e[0] == '1';
         g_gs_backoff_on.store(gc.down_backoff, std::memory_order_relaxed);
         if (gc.addresses_known()) {
             rt->game_speed.reset(new rt::GameSpeed(gc));
@@ -838,8 +852,8 @@ int run(const BootOptions& opt, BootReport& rep) {
     // 4. Entry point as the first guest thread.
     rep.stage = "entry";
     uint32_t handle = 0;
-    if (rt->adapter->start_thread(info.entry, 0, handle) != 0) {
-        rt->log("[boot] could not start the entry thread");
+    if (const auto ts = rt->adapter->start_thread(info.entry, 0, handle); ts != 0) {
+        rt->log("[boot] could not start the entry thread (status " + kshim::hex32(static_cast<uint32_t>(ts)) + ")");
         return 5;
     }
     rep.stage = "run";
@@ -847,7 +861,9 @@ int run(const BootOptions& opt, BootReport& rep) {
     if (!rt->vblank->start()) rt->log("[boot] vblank timer not started");
     if (rt->devices.apu.paced()) {
         // Paced VP (ADR 0039): a service point every 4 ms of guest time between vblanks, so the frames due on the wall
-        // clock reach the audio thread in small steps rather than one burst per (late) vblank.
+        // clock reach the audio thread in small steps rather than one burst per (late) vblank. With the VP on its own
+        // thread (ADR 0046) the tick is the guest's sign of life for the guest-fed voices (and the GP mailbox).
+        if (start_apu_vp_thread(*rt->sched, rt->devices.apu)) rt->log("[boot] APU voice processor on its own thread (ADR 0046)");
         rt->apu_tick.reset(new glue::ServiceTick(*rt->sched, 4'000'000, [](void*) { g->devices.apu.frame(); }, nullptr));
         if (!rt->apu_tick->start()) rt->log("[boot] APU service tick not started");
     }
@@ -916,6 +932,7 @@ int run(const BootOptions& opt, BootReport& rep) {
     // belong to the caller and stop after this function returns.
     rt->vblank->stop();
     if (rt->apu_tick) rt->apu_tick->stop();
+    rt->devices.apu.stop_vp_thread();  // it reads and writes guest RAM and feeds the tap
     rt->devices.nv2a.stop_pusher();
 #if defined(NGB_PERF) && NGB_PERF > 0
     ngb_perf_mode(NGB_PERF_RUNTIME);
@@ -1081,12 +1098,13 @@ void apu_voice_counters(uint64_t out[5]) {
     out[4] = a.vp_voices_ended();
 }
 
-void apu_feed_counters(uint64_t out[7]) {
-    for (int i = 0; i < 7; ++i) out[i] = 0;
+void apu_feed_counters(uint64_t out[9]) {
+    for (int i = 0; i < 9; ++i) out[i] = 0;
     if (!g) return;
     const dev::Apu::FeedStats& f = g->devices.apu.feed_stats();
     out[0] = f.ssl_flips; out[1] = f.ssl_stale; out[2] = f.ring_voices; out[3] = f.ring_stale;
     out[4] = f.held_frames; out[5] = f.holds; out[6] = f.hold_timeouts;
+    out[7] = f.stall_pauses; out[8] = f.stall_frames;
 }
 
 void apu_pace_wall_now(bool feed_hold, int resume_frames) {
@@ -1095,6 +1113,7 @@ void apu_pace_wall_now(bool feed_hold, int resume_frames) {
     if (!g_apu_wall) g_apu_wall = &apu_steady_ns;
     g->devices.apu.set_feed_hold(feed_hold);
     g->devices.apu.set_pace_clock(dev::Apu::Clock{nullptr, [](void*) { return g_apu_wall(); }});
+    if (start_apu_vp_thread(*g->sched, g->devices.apu)) g->log("[boot] APU voice processor on its own thread (ADR 0046)");
     g->apu_tick.reset(new glue::ServiceTick(*g->sched, 4'000'000, [](void*) { g->devices.apu.frame(); }, nullptr));
     if (!g->apu_tick->start()) g->log("[boot] APU service tick not started");
 }

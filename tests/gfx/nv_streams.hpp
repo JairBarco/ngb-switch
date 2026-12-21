@@ -36,6 +36,7 @@ struct Stream {
     bool scale_check = true;
     // Shadow-map stages (Kelvin::ShadowPolicy): set explicitly so the goldens never depend on NGB_PGRAPH_SHADOWS.
     bool shadows_lit = false;
+    bool shadows_map = false;   // NGB_PGRAPH_SHADOWS=map (wins over shadows_lit)
     std::vector<std::pair<std::uint32_t, std::uint32_t>> m;  // method, param (class 0x97)
     FakeRam ram;
     void op(std::uint32_t method, std::uint32_t param) { m.emplace_back(method, param); }
@@ -1398,11 +1399,76 @@ inline Stream scene_shadow(bool lit) {
     return s;
 }
 
+// Map shadows (NGB_PGRAPH_SHADOWS=map): a shadow pass draws two blocks into a Z24S8 zeta buffer at 0x8000 (colour writes
+// off): depth 0.25 at x 4-27, depth 0.75 at x 36-59 (rows 4-43), 1.0 (the clear) elsewhere. The main pass samples that
+// buffer as LU_IMAGE_DEPTH_X8_Y24_FIXED (0x2E, texel coordinates) with texture shader mode 2 and r = 0.5 * clip max:
+// - rows 0-23: SET_SHADOW_DEPTH_FUNC GEQUAL, nearest, one texel per pixel: texel >= 0.5 is white, so the 0.25 block is
+//   black (in shadow) and the 0.75 block and the cleared depth are white;
+// - rows 24-47: LESS, linear (2x2 PCF), magnified 2x over the map's left half: the 0.25 block is white, the rest black,
+//   with 1/4 and 3/4 greys on the block's edges (the compare results are blended, never the depths).
+inline void shadow_quad(Stream& s, float x0, float y0, float x1, float y1, float s0, float t0, float s1, float t1, float r,
+                        std::uint32_t at) {
+    const float q[4][8] = {{x0, y0, 0, 1, s0, t0, r, 1}, {x1, y0, 0, 1, s1, t0, r, 1},
+                           {x1, y1, 0, 1, s1, t1, r, 1}, {x0, y1, 0, 1, s0, t1, r, 1}};
+    for (int v = 0; v < 4; ++v)
+        for (int k = 0; k < 8; ++k) s.ram.putf(at + 32 * v + 4 * k, q[v][k]);
+    s.op(0x1720 + 0, at);
+    s.op(0x1720 + 4 * 9, at + 16);
+    s.op(0x17FC, 8);
+    s.op(0x1810, 0 | 3u << 24);
+    s.op(0x17FC, 0);
+}
+
+inline Stream scene_shadow_map() {
+    Stream s;
+    s.name = "nv_shadow_map";
+    s.shadows_map = true;
+    s.scale_check = false;   // the PCF greys sit on texel edges that move with the internal resolution
+    // Shadow pass: colour surface 0x4000 (writes off), zeta 0x8000.
+    surface_setup(s, 0x4000);
+    s.op(0x0198, 0x1000);                       // SET_CONTEXT_DMA_ZETA
+    s.op(0x0208, 0x08 | 2u << 4 | 1u << 8);     // A8R8G8B8, Z24S8, pitch
+    s.op(0x0214, 0x8000);
+    s.op(0x1D8C, 0xFFFFFF00u);                  // depth 1.0
+    clear(s, 0xFF000000u, 0, 0, kW - 1, kH - 1, 0xF3);
+    ff_identity(s);
+    combiner_final(s, 0x04, 0x14u << 8);
+    s.op(0x030C, 1);
+    s.op(0x0354, 0x201);   // LESS
+    s.op(0x035C, 1);
+    s.op(0x0358, 0);       // colour writes off: a depth-only pass
+    rect(s, 4, 4, 28, 44, 0.25f * kZr, 0xFFFFFFFFu);
+    rect(s, 36, 4, 60, 44, 0.75f * kZr, 0xFFFFFFFFu);
+    s.op(0x0358, 0x01010101);
+    s.op(0x030C, 0);
+    // Main pass: colour 0x0, no zeta; stage 0 = the zeta buffer as a depth texture.
+    surface_setup(s, 0x0);
+    clear(s, 0xFF606060u, 0, 0, kW - 1, kH - 1, 0xF0);
+    s.op(0x0184, 0x2000);
+    s.op(0x1B00, 0x8000);
+    s.op(0x1B04, 1u | 2u << 4 | 0x2Eu << 8 | 1u << 16);   // LU_IMAGE_DEPTH_X8_Y24_FIXED, one level
+    s.op(0x1B08, 0x00030303);
+    s.op(0x1B0C, 1u << 30);
+    s.op(0x1B10, static_cast<std::uint32_t>(kW * 4) << 16);
+    s.op(0x1B1C, static_cast<std::uint32_t>(kW) << 16 | static_cast<std::uint32_t>(kH));
+    s.op(0x1E70, 2);                            // stage 0: PROJECT3D
+    combiner_final(s, 0x08, 0x18u << 8);        // out = t0
+    attr_formats(s, 4, false, 4, 32);
+    s.op(0x1E6C, 0x206);                        // SET_SHADOW_DEPTH_FUNC GEQUAL
+    s.op(0x1B14, 0x01010000);                   // nearest
+    shadow_quad(s, 0, 0, kW, 24, 0, 0, kW, 24, 0.5f * kZr, 0xC000);
+    s.op(0x1E6C, 0x201);                        // LESS
+    s.op(0x1B14, 0x02020000);                   // linear: 2x2 PCF
+    shadow_quad(s, 0, 24, kW, kH, 0, 12, kW / 2, 36, 0.5f * kZr, 0xC100);
+    s.op(0x012C, 0);
+    return s;
+}
+
 inline std::vector<Stream> all_scenes() {
     return {scene_clear(), scene_triangle(), scene_textured_quad(), scene_depth_stencil(), scene_cull_alpha(),
             scene_near_clip(), scene_palette(), scene_ff_fog_texgen(), scene_mip_yuv(), scene_lod_bias(), scene_rtt(), scene_ff_light(),
             scene_ff_gpu_light(), scene_ff_gpu_texgen(), scene_dxt(), scene_dxt_small_mips(), scene_two_sided(), scene_window_clip(),
-            scene_vp_ops(), scene_shadow(false), scene_shadow(true)};
+            scene_vp_ops(), scene_shadow(false), scene_shadow(true), scene_shadow_map()};
 }
 
 // ADR 0028 option 4: random register-combiner configurations (1-8 stages, mux, dot products, every final-combiner
@@ -1450,7 +1516,9 @@ inline ngb::gfx::NvSurface combiner_grid(ngb::gfx::NvRenderer& r) {
 // Runs a stream through a Kelvin decoder bound to renderer `r`; returns the image presented by the last flip.
 inline bool run(Stream& s, ngb::gfx::NvRenderer& r, ngb::gfx::Image* out, ngb::gfx::KelvinStats* stats = nullptr) {
     ngb::gfx::Kelvin k(r, &s.ram);
-    k.set_shadow_policy(s.shadows_lit ? ngb::gfx::Kelvin::ShadowPolicy::Lit : ngb::gfx::Kelvin::ShadowPolicy::Legacy);
+    k.set_shadow_policy(s.shadows_map   ? ngb::gfx::Kelvin::ShadowPolicy::Map
+                        : s.shadows_lit ? ngb::gfx::Kelvin::ShadowPolicy::Lit
+                                        : ngb::gfx::Kelvin::ShadowPolicy::Legacy);
     bool got = false;
     k.set_present([&](const ngb::gfx::NvSurface& surf) { got = r.read(surf, out); });
     for (const auto& mp : s.m) k.method(0x97, mp.first, mp.second);

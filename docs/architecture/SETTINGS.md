@@ -20,7 +20,7 @@ Facts from prior research (repos read, not run). Items marked unverified were no
 What we take: nfsmw-nx's commented TOML and auto docked/handheld resolution; ngbrecomp's menu option list; defjam-sw's
 button-layout request. Unverified: that the ngbrecomp Switch fork switches resolution automatically on dock change.
 
-## 3. Schema (config_version = 11)
+## 3. Schema (config_version = 12)
 Global: `config_version`.
 
 `[general]`: `language` (string, "auto" or code), `profile_select` (auto|handheld|docked), `performance_overlay` (bool),
@@ -29,6 +29,10 @@ names from plus minus l r zl zr a b x y lstick rstick up down left right joined 
 the default `minus+r`; written commented out while unset; invalid = default plus a warning), `hud` (bool, true; v4).
 
 v11 adds `[general]` `profile` (bool, false) and `profile_hz` (20-2000, 500): the console self-profiler, not in the menu ([docs/perf/PROFILER.md](../perf/PROFILER.md)). Migration 10 to 11 changes nothing.
+
+v12 adds `[audio]` `room_reverb` (bool, false): the I3DL2 room reverb on the 3D sounds (ADR 0047), the "Room reverb"
+toggle on the General page, live; `NGB_APU_REVERB=1` / `=0` in ngb-env.txt overrides it. Migration 11 to 12 changes
+nothing.
 
 v10 adds `[general]` `skip_intro` (bool, false): the game NRO presses Start twice at fixed guest times during the notice screens and the intro movie (src/platform/skip_intro.hpp, OPEN_QUESTIONS BOOT-SKIP). Migration 9 to 10 changes nothing (new key has a default).
 
@@ -261,6 +265,7 @@ resolved 720p/1080p, so a stock Balanced profile logged `preset=custom` in every
 | `hud` (the game's own HUD) | none: switching it off needs a game-logic patch, which the port does not do | menu test (not listed) | HIDDEN |
 | Presets Performance / Balanced / Quality / Enhanced | live (bundle of the keys above); detection fixed | `settings_test` "preset_detection_sees_through_resolution_auto", `test_effective_state` "each_preset_reports_its_own_size_and_name" | FIXED (detection) |
 | `master_volume` | live: `platform::GainSink` at the output stage, 0..100 % linear, ramped over one block; the console volume still applies after it | `tests/platform/test_audio.cpp` "master_volume_gain_sink_scales_live_and_100_is_exact" | FIXED; UNVERIFIED on console |
+| `room_reverb` | live: `ApuAudio::set_reverb`, applied by the audio thread between frames; the I3DL2 send (mixbin 10) through `I3dl2Reverb` (I3DL2 default environment) | `tests/devices/test_apu_audio.cpp` "room_reverb_*" | FIXED; UNVERIFIED on console |
 | `layout_preset`, `[controls]`, `deadzone_*`, `rumble_strength` | live (`input_config_from` on every apply) | `tests/platform`, `tests/overlay/test_session` | OK |
 | `camera_sensitivity`, `invert_camera_y` | live: an input-layer transform on the right stick (`platform::apply_camera`: percent scale with magnitude clamped to full travel, Y negated) before the game sees the pad | `tests/platform/test_input.cpp` "camera_sensitivity_and_invert_y_change_the_right_stick_only" | FIXED; UNVERIFIED on console |
 | `language` (overlay text), `overlay_large_text`, `overlay_high_contrast`, `overlay_chord`, `performance_overlay`, `frame_time_hud` | live | `tests/overlay` | OK |

@@ -17,6 +17,7 @@
 #include <string>
 #include <vector>
 
+#include "boot_fail_log.hpp"
 #include "boot_progress.h"
 #include "boot_runtime.h"
 #include "kernel.hpp"
@@ -35,8 +36,19 @@ unsigned g_xbox_video_flags = 0;
 ngb::overlay::PauseGate g_gate;   // the overlay's pause request, served at the scheduler's service tick (F1)
 bool g_log_append = false;        // a same-title relaunch keeps the previous boot's log
 bool g_relaunch_same = false;     // the last run ended with a quick reboot into the same title
+ngb::boot::LastBootLine g_last_boot_line;   // the failing setup step's line, for boot-ui.log (boot.log is truncated next launch)
 
 int g_game_speed_mode = 2;       // ADR 0040: auto unless the frame-rate option says otherwise
+// rc10 A/B (ngb-env.txt): NGB_GAME_SPEED=measure|auto|lock30 overrides the frame-rate option's mode. Measure never
+// writes the title's tick count (frames run one tick each, slow motion when the console is slow). Unset: `mode`.
+int game_speed_env(int mode) {
+    const char* e = std::getenv("NGB_GAME_SPEED");
+    if (!e || !*e) return mode;
+    if (!std::strcmp(e, "measure") || !std::strcmp(e, "off") || !std::strcmp(e, "0")) return 1;
+    if (!std::strcmp(e, "auto")) return 2;
+    if (!std::strcmp(e, "lock30")) return 3;
+    return mode;
+}
 bool g_boot_started = false;
 void (*g_pusher_on_start)(void*) = nullptr;  // ADR 0033: placement of the NV2A pusher thread (async only)
 void* g_pusher_user = nullptr;
@@ -79,7 +91,9 @@ int ngb_boot_runtime_init(const char* argv0, char* status, size_t size) {
         }
     }
     o.progress = &on_boot_progress;
-    o.game_speed.mode = static_cast<ngb::rt::GameSpeedMode>(g_game_speed_mode < 0 || g_game_speed_mode > 3 ? 2 : g_game_speed_mode);
+    o.game_speed.mode = static_cast<ngb::rt::GameSpeedMode>(
+        game_speed_env(g_game_speed_mode < 0 || g_game_speed_mode > 3 ? 2 : g_game_speed_mode));
+    // NGB_GAME_SPEED_MAX_TICKS / NGB_GAME_SPEED_STEADY: read by rt_boot (harness and console alike).
     if (o.game_speed.mode == ngb::rt::GameSpeedMode::Off) o.game_speed.mode = ngb::rt::GameSpeedMode::Measure;  // always count
     g_boot_started = true;
     g_log_path = o.root + "/boot.log";
@@ -98,10 +112,14 @@ int ngb_boot_runtime_init(const char* argv0, char* status, size_t size) {
         // Guest milestones for the boot screen: each kernel service the title calls for the first time, by our name.
         static const char kFirst[] = "[boot] first call: xboxkrnl!";
         if (m.compare(0, sizeof kFirst - 1, kFirst) == 0) boot_progress_tick(("kernel " + m.substr(sizeof kFirst - 1)).c_str());
+        g_last_boot_line.feed(m);
     };
     ngb::boot::BootReport r;
     const int rc = ngb::boot::run(o, r);
     g_relaunch_same = r.end == "relaunch" && r.relaunch_path.empty();
+    if (rc != 0)   // a setup step failed before the guest ran: its own line, not only the report's counters, to boot-ui.log
+        boot_progress_log_line(ngb::boot::boot_fail_line("runtime-setup", rc, "stage=" + r.stage + " end=" + r.end +
+                                                                             " last_log=" + g_last_boot_line.get()).c_str());
     std::snprintf(status, size, "%s\n(detailed log: %s)", ngb::boot::format_report(r).c_str(), g_log_path.c_str());
     return rc;
 }
@@ -116,6 +134,7 @@ void ngb_boot_set_xbox_video_flags(unsigned flags) { g_xbox_video_flags = flags;
 
 void ngb_boot_set_game_speed(int mode) {
     if (mode < 0 || mode > 3) mode = 2;
+    mode = game_speed_env(mode);
     g_game_speed_mode = mode;
     if (g_boot_started)
         ngb::boot::set_game_speed_mode(mode == 0 ? ngb::rt::GameSpeedMode::Measure : static_cast<ngb::rt::GameSpeedMode>(mode));
@@ -153,8 +172,10 @@ int ngb_boot_gate_open(int gate) { return ngb::dev::gate::open(gate_id(gate)) ? 
 void ngb_boot_gate_unavailable(int gate) { ngb::dev::gate::fail(gate_id(gate)); }
 int ngb_boot_gate_state(int gate) { return static_cast<int>(ngb::dev::gate::state(gate_id(gate))); }
 long long ngb_boot_gate_waited_ms(int gate) { return ngb::dev::gate::waited_ms(gate_id(gate)); }
+void ngb_boot_gate_hold(int on) { ngb::dev::gate::hold(on != 0); }
 
 void ngb_boot_request_stop(void) {
+    ngb::dev::gate::hold(false);
     ngb::dev::gate::release_all();   // a guest waiting for a service that will not come is released first
     if (ngb::sched::Scheduler* s = ngb::sched::Scheduler::active()) s->request_stop();
 }
@@ -230,9 +251,9 @@ int ngb_boot_apu_voices(unsigned long long* out) {
 }
 
 int ngb_boot_apu_feed(unsigned long long* out) {
-    uint64_t v[7];
+    uint64_t v[9];
     ngb::boot::apu_feed_counters(v);
-    for (int i = 0; i < 7; ++i) out[i] = v[i];
+    for (int i = 0; i < 9; ++i) out[i] = v[i];
     return ngb::boot::live_counters().running ? 1 : 0;
 }
 

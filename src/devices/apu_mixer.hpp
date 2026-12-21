@@ -21,12 +21,15 @@
 //    4/5 rear L/R, 6/7 and 8/9 crosstalk L/R pairs; other bins are effect sends and are dropped. A voice audible only
 //    on dropped bins plays at its loudest slot's gain on both sides (xemu's VP-monitor rule), so nothing routed only
 //    through the effects DSP goes silent. Bin numbering per the XDK DirectSound DSMIXBIN order: unverified.
-// Envelopes, filters, HRTF and submix headroom are not applied (ADR 0027).
+// Envelopes, filters, HRTF and submix headroom are not applied (ADR 0027). Room reverb (ADR 0047, default off): with
+// set_reverb(true) the I3DL2 send (bin 10) feeds I3dl2Reverb (apu_reverb.hpp) instead of being dropped, and a voice heard
+// only through that send is no longer played dry by the monitor rule.
 #pragma once
 #include <cstddef>
 #include <cstdint>
 
 #include "apu_voice_tap.hpp"
+#include "apu_reverb.hpp"
 #include "audio_interp.hpp"
 
 namespace ngb::dev {
@@ -54,6 +57,26 @@ public:
 
     // A/B (apu_ab.hpp, default off): only mixbins 0-2 weigh in, scaled so the loudest side keeps the loudest slot's gain.
     void set_front_bins_only(bool on) { front_only_ = on; }
+
+    // Room reverb (ADR 0047; NGB_APU_REVERB / the Settings toggle, default off). Off: the mix is bit for bit the one
+    // before it. Audio thread only (ApuAudio applies a live change between frames).
+    static constexpr unsigned kI3dl2Bin = 10;
+    void set_reverb(bool on) {
+        if (on && !reverb_on_) {
+            reverb_.reset_state();
+            for (float& v : send_) v = 0.0f;
+        }
+        reverb_on_ = on;
+    }
+    bool reverb() const { return reverb_on_; }
+    void set_reverb_params(const I3dl2Params& p) { reverb_.set(p); }
+    // After a frame's voices: the frame's send through the reverb, added to acc (kFrame interleaved stereo floats).
+    void apply_reverb(float* acc) {
+        if (!reverb_on_) return;
+        reverb_.process(send_, acc, kFrame);
+        for (float& v : send_) v = 0.0f;
+    }
+    uint64_t reverb_sends() const { return reverb_sends_; }  // voice frames that fed the reverb
     // A/B NGB_APU_SRC (apu_ab.hpp, default linear): the pitch interpolation kernel (audio_interp.hpp). A longer kernel
     // reads samples before the frame (kept per voice from its previous record, while the voice plays on without a gap)
     // and lookahead() extra samples after it (the VP adds them to each record). Linear is the shipped path, bit for bit.
@@ -93,6 +116,7 @@ private:
     bool sample(Fetch& c, uint32_t idx, float out[2]);
     uint32_t fill(Fetch& c, float* l, float* r);  // all source samples of a record, in play order; returns the count
     int prepare(const ApuVoiceFrame& f, Fetch& c, float g[2][2]);  // format and gains: -1 unsupported, 0 silent, 1 ok
+    float gs_[2] = {0, 0};  // prepare(): the I3DL2 send's gain per source channel (reverb on only)
     void render(const ApuVoiceFrame& f, Fetch& c, const float g[2][2], float* acc);  // fetch, resample, add with g
 
     // Decoded block per voice. Kept valid by content: the raw block bytes are re-read once per mix_voice call (one
@@ -132,6 +156,10 @@ private:
     uint64_t gain_steps_ = 0, hard_starts_ = 0, hard_stops_ = 0;
     AdpcmCache adpcm_[kMaxVoices];
     bool front_only_ = false;
+    bool reverb_on_ = false;
+    I3dl2Reverb reverb_;
+    float send_[kFrame] = {};
+    uint64_t reverb_sends_ = 0;
     uint64_t effect_only_ = 0;
     uint64_t unsupported_ = 0, adpcm_blocks_ = 0, adpcm_hits_ = 0, adpcm_rewrites_ = 0;
     uint32_t epoch_ = 0;  // one per mix_voice call: a cached block is verified once per call

@@ -71,7 +71,7 @@ TEST(roundtrip_modified) {
 
 TEST(output_has_comments_and_version) {
     std::string t = to_toml(Settings());
-    CHECK(t.find("config_version = 11") != std::string::npos);
+    CHECK(t.find("config_version = 12") != std::string::npos);
     CHECK(t.find("# anisotropic") != std::string::npos);
     CHECK(t.find("[docked]") != std::string::npos && t.find("[handheld]") != std::string::npos);
 }
@@ -357,7 +357,7 @@ TEST(load_recovers_interrupted_save_states) {
 
 TEST(v3_defaults) {
     Settings s;
-    CHECK(kConfigVersion == 11);
+    CHECK(kConfigVersion == 12);
     CHECK(!s.general.overlay_large_text && !s.general.overlay_high_contrast);
     CHECK(s.general.overlay_chord.empty());
     CHECK(std::string(kDefaultOverlayChord) == "minus+r");
@@ -414,6 +414,9 @@ TEST(v4_keys_roundtrip_validation_and_migration) {
     CHECK(!r.settings.handheld.lower_detail && r.settings.docked.lower_detail && !r.settings.general.hud);
     CHECK(r.settings.input.camera_sensitivity == 150 && r.settings.input.invert_camera_y);
     CHECK(r.settings.audio.master_volume == 35);
+    CHECK(!Settings().audio.room_reverb);  // v12 (ADR 0047): off by default, kept when set
+    s.audio.room_reverb = true;
+    CHECK(load_from_string(to_toml(s)).settings.audio.room_reverb);
     // Validation: unknown choice -> default + warning; out of range -> clamped + warning.
     LoadResult bad = load_from_string(
         "config_version = 4\n[docked]\nmsaa = \"8x\"\n[audio]\nmaster_volume = 250\n[input]\ncamera_sensitivity = 5\n");
