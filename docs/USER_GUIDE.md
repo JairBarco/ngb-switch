@@ -196,9 +196,9 @@ clocks, you can ask for a small boost: open the menu (**Minus + R**), go to the 
 | Profile | What it is |
 |---|---|
 | Off (default) | Stock clocks. |
-| Mild | CPU 1963 MHz, GPU 691 MHz handheld (845 docked). |
-| Boosted | CPU 2091 MHz, GPU 768 MHz handheld (922 docked). |
-| High | The top step, marked "hot, may crash": CPU 2091 / GPU 845 MHz handheld, CPU 2295 / GPU 922 MHz docked. |
+| Mild | A third of the way up the console's own list of clock steps (CPU, GPU), memory unchanged. |
+| Boosted | Two thirds of the way up the list; memory half way up. |
+| Max | The top rung of every list the console reports (CPU, GPU and memory): hottest, may crash. Typically GPU 922 MHz in handheld and docked. |
 
 The Performance page shows what the chosen profile does. The console may undo the clocks by itself; the game then puts them back, slowly (never more than once a second, every 10 s if the console keeps fighting) and the menu says so. It also puts stock back when the console is hot (48 C) or the battery is under 20 % in handheld, and after two crashes in a row it offers Mild only until you quit cleanly once.
 

@@ -171,8 +171,15 @@ game starts. Optimising for a stable 30-60 fps at stock clocks stays the priorit
 |---|---|---|
 | Off (default) | stock | stock |
 | Mild | 1963 / 844.8 MHz | 1963 / 691.2 MHz |
-| Boosted | 2091 / 921.6 MHz | 2091 / 768.0 MHz |
-| High (marked "hot, may crash") | 2295 / 921.6 MHz | 2091 / 844.8 MHz |
+| Boosted | 2091 / 921.6 MHz | 2091 / 844.8 MHz |
+| Max (menu label; file value `high`; "hottest, may crash") | 2295 / 921.6 MHz | 2091 / 921.6 MHz |
+
+  This table is the **fallback** (OC-3). OC-4 (2026-12-21): when the platform lists its possible rates (clkrst / pcv `GetPossibleClockRates`, read once
+  at start and logged as `OC_RATES`, SoC from spl as `OC_SOC`) the ladder is built from that list, per domain: the rungs above what the system
+  runs now and at or below the ceiling (CPU docked 2295 / handheld 2091, GPU 921.6 both modes, EMC 2131.2 on a Mariko and 1600 on anything else
+  or unknown). Mild is the rung a third of the way up, Boosted two thirds, Max the top rung (EMC: Mild untouched, Boosted half way, Max top).
+  Only listed rates are ever requested, so a CPU above 1785 MHz is asked for only if the list contains it. Each choice is logged as
+  `OC_PLAN profile= dom= source=rates|table stock_mhz= rungs_above= cap_mhz= target_mhz=`.
 
   OC-2 (2026-12-18): the first table (handheld Mild GPU 384, Boosted 460.8 MHz) sat at or below the rates the system holds in
   application mode, and the controller never lowers a clock, so on a console (firmware 23.5.0, handheld) selecting a profile changed
@@ -194,6 +201,13 @@ game starts. Optimising for a stable 30-60 fps at stock clocks stays the priorit
   (b) re-asserts on a back-off cadence, not a fixed hammer: 1 s right after a set or revert, doubling to 5 s while stable; with 8 reverts
   in 60 s the OS is "fighting" and the cadence stays at 10 s and the status says "the OS keeps reverting it". Console reading of the
   `OC_REVERT reason=` field decides the next step.
+- **Clamp (OC-4):** rc9 (founder OLED, firmware 23.5.0): `OC_SET dom=cpu requested_hz=2091000000 set_rc=0x0 after_hz=1785000000 moved=0`. The
+  call succeeds and the rate is snapped down at once, not reverted later: the 49 `OC_REVERT reason=os_unknown` lines were `verify()` chasing a
+  2091 the platform never held. Most likely cause (unproven, the rc9 log has no `OC_RATES`): the stock pcv CPU table ends at 1785 MHz and
+  only a patched table (custom firmware) lists more; the ladder above removes the request when the list lacks it. When a domain still reads
+  back below the request, the target is capped at what the OS honours and `OC_CLAMP dom= requested_mhz= honoured_mhz= stock_mhz=` is logged
+  once per selection; verify() then compares against the capped value (no re-asserts, no revert lines). The Info row and status show achieved
+  next to requested: `CPU 1785 MHz (asked 2091, console allows 1785)`. EMC is set only with a readable stock and a list; unknown SoC caps it at 1600.
 - **Guards:** skin temperature at or above 48 C, or handheld on battery under 20 %, refuses a selection and, while running, restores stock
   (`OC_REVERT reason=thermal|battery_low action=restore_stock`); no automatic resume (pick it again). Sensors that cannot be read never
   block. **Crash loop:** each unclean session with a profile active adds to `<settings>.oc-crashes`; at 2 in a row Boosted and High are

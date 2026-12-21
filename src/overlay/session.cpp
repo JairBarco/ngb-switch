@@ -117,6 +117,7 @@ Session::Session(const SessionConfig& cfg) : allow_exit_(cfg.allow_exit), sw_(cf
         const bool ok = oc_->select(p, mode_ == OperationMode::Docked ? ngb::platform::OpMode::Docked : ngb::platform::OpMode::Handheld, err);
         sync_marker();
         refresh_oc_status(ok ? "OC_APPLY" : "OC_FAIL");
+        for (const std::string& e : oc_->drain_events()) if (on_overclock_event) on_overclock_event(e);   // OC_PLAN / OC_CLAMP
         return ok;
     };
     if (allow_exit_) ctl_->menu.hooks.exit_request = [this] { quit_.request_menu_exit(); };

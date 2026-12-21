@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "clock_backend.hpp"
 
+#include <algorithm>
 #include <cstdio>
+
+#include "perf_config.hpp"
 
 namespace ngb::sw {
 
@@ -41,6 +44,7 @@ LibnxClockBackend::LibnxClockBackend() {
     }
     psm_ok_ = R_SUCCEEDED(psmInitialize());
     tc_ok_ = R_SUCCEEDED(tcInitialize());
+    if (ok_) load_rates();   // OC-4: possible rates + SoC for the data-driven ladder (read once)
     rc_apm_ = apmInitialize();
     apm_ok_ = R_SUCCEEDED(rc_apm_);
     init_report_ = std::string("OC_INIT ") + fw + " api=" + (use_clkrst_ ? "clkrst" : "pcv") + " init_rc=" + rc_str(rc_init_) +
@@ -62,10 +66,15 @@ LibnxClockBackend::~LibnxClockBackend() {
     }
 }
 
+static PcvModule pcv_module(ClockDomain d) { return d == ClockDomain::Cpu ? PcvModule_CpuBus : d == ClockDomain::Gpu ? PcvModule_GPU : PcvModule_EMC; }
+
+ClkrstSession* LibnxClockBackend::session_of(ClockDomain d) { return d == ClockDomain::Cpu ? &cpu_ : d == ClockDomain::Gpu ? &gpu_ : &emc_; }
+bool LibnxClockBackend::domain_usable(ClockDomain d) const { return d == ClockDomain::Emc ? (use_clkrst_ ? emc_open_ : ok_) : ok_; }
+
 Result LibnxClockBackend::rate(ClkrstSession* s, ClockDomain d, u32* hz) {
     *hz = 0;
     if (use_clkrst_) return clkrstGetClockRate(s, hz);
-    return pcvGetClockRate(d == ClockDomain::Cpu ? PcvModule_CpuBus : PcvModule_GPU, hz);
+    return pcvGetClockRate(pcv_module(d), hz);
 }
 
 Result LibnxClockBackend::emc_rate(u32* hz) {
@@ -78,6 +87,52 @@ bool LibnxClockBackend::get_emc_hz(uint32_t* hz) {
     u32 v = 0;
     if (R_FAILED(emc_rate(&v)) || !hz) return false;
     *hz = v;
+    return true;
+}
+
+// Possible rates, ascending, zeros dropped. A discrete list is used as is; a range list gives its two ends (no steps are invented).
+void LibnxClockBackend::load_rates() {
+    static u32 buf[64];
+    for (int i = 0; i < platform::kClockDomains; ++i) {
+        const ClockDomain d = static_cast<ClockDomain>(i);
+        if (!domain_usable(d)) continue;
+        PcvClockRatesListType type = PcvClockRatesListType_Invalid;
+        s32 n = 0;
+        Result rc;
+        if (use_clkrst_) rc = clkrstGetPossibleClockRates(session_of(d), buf, 64, &type, &n);
+        else rc = pcvGetPossibleClockRates(pcv_module(d), buf, 64, &type, &n);
+        if (R_FAILED(rc) || n <= 0) continue;
+        if (n > 64) n = 64;
+        std::vector<uint32_t>& out = rates_[i];
+        if (type == PcvClockRatesListType_Range) {
+            if (n >= 2) { out.push_back(buf[0]); out.push_back(buf[n - 1]); }
+        } else if (type == PcvClockRatesListType_Discrete) {
+            for (s32 k = 0; k < n; ++k) if (buf[k]) out.push_back(buf[k]);
+        }
+        std::sort(out.begin(), out.end());
+    }
+    u64 hw = ~0ull;
+    if (R_SUCCEEDED(splInitialize())) {
+        if (R_SUCCEEDED(splGetConfig(SplConfigItem_HardwareType, &hw))) {
+            have_hw_ = true;
+            hw_.hw_type = static_cast<int>(hw);
+            hw_.mariko = std::string(platform::spl_soc_name(hw)) == "mariko";
+            hw_.name = platform::spl_hardware_name(hw);
+        }
+        splExit();
+    }
+}
+
+bool LibnxClockBackend::get_rates(ClockDomain d, std::vector<uint32_t>* rates) {
+    const std::vector<uint32_t>& v = rates_[static_cast<int>(d)];
+    if (v.empty() || !rates) return false;
+    *rates = v;
+    return true;
+}
+
+bool LibnxClockBackend::hardware(platform::ClockHardware* h) {
+    if (!have_hw_ || !h) return false;
+    *h = hw_;
     return true;
 }
 
@@ -112,11 +167,11 @@ void LibnxClockBackend::set_log(LogFn f) {
 }
 
 bool LibnxClockBackend::get_hz(ClockDomain d, uint32_t* hz) {
-    if (!ok_ || !hz) return false;
+    if (!hz || !domain_usable(d)) return false;
     u32 v = 0;
-    const Result rc = rate(d == ClockDomain::Cpu ? &cpu_ : &gpu_, d, &v);
+    const Result rc = rate(session_of(d), d, &v);
     if (R_FAILED(rc)) {
-        log(std::string("OC_GET dom=") + (d == ClockDomain::Cpu ? "cpu" : "gpu") + " rc=" + rc_str(rc));
+        log(std::string("OC_GET dom=") + (d == ClockDomain::Cpu ? "cpu" : d == ClockDomain::Gpu ? "gpu" : "emc") + " rc=" + rc_str(rc));
         return false;
     }
     *hz = v;
@@ -124,16 +179,16 @@ bool LibnxClockBackend::get_hz(ClockDomain d, uint32_t* hz) {
 }
 
 bool LibnxClockBackend::set_hz(ClockDomain d, uint32_t hz) {
-    if (!ok_) return false;
-    ClkrstSession* s = d == ClockDomain::Cpu ? &cpu_ : &gpu_;
+    if (!domain_usable(d)) return false;
+    ClkrstSession* s = session_of(d);
     u32 before = 0, after = 0;
     const Result rb = rate(s, d, &before);   // read-back before the set ...
     const Result rs = use_clkrst_ ? clkrstSetClockRate(s, hz)
-                                  : pcvSetClockRate(d == ClockDomain::Cpu ? PcvModule_CpuBus : PcvModule_GPU, hz);
+                                  : pcvSetClockRate(pcv_module(d), hz);
     const Result ra = rate(s, d, &after);    // ... and right after it: did the rate actually move?
     char b[256];
     std::snprintf(b, sizeof b, "OC_SET dom=%s api=%s requested_hz=%u before_hz=%u before_rc=%s set_rc=%s after_hz=%u after_rc=%s moved=%d",
-                  d == ClockDomain::Cpu ? "cpu" : "gpu", use_clkrst_ ? "clkrst" : "pcv", (unsigned)hz, (unsigned)before,
+                  d == ClockDomain::Cpu ? "cpu" : d == ClockDomain::Gpu ? "gpu" : "emc", use_clkrst_ ? "clkrst" : "pcv", (unsigned)hz, (unsigned)before,
                   rc_str(rb).c_str(), rc_str(rs).c_str(), (unsigned)after, rc_str(ra).c_str(), after != before ? 1 : 0);
     log(b);
     if (R_FAILED(rs)) last_error_ = "rc=" + rc_str(rs); else last_error_.clear();

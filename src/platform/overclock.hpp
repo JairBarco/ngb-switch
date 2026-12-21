@@ -15,7 +15,8 @@ namespace ngb::platform {
 
 using ngb::settings::OverclockProfile;
 
-enum class ClockDomain : uint8_t { Cpu, Gpu };
+enum class ClockDomain : uint8_t { Cpu, Gpu, Emc };
+constexpr int kClockDomains = 3;
 
 // What the controller needs from the console. Frequencies are in Hz. Both calls return false on any failure.
 class IClockBackend {
@@ -29,6 +30,17 @@ public:
     // Optional sensors for the guards and the revert diagnosis (psm battery, tc/ts skin temperature, apm mode and configuration).
     // Returns false when this backend cannot read any of them; individual fields are -1 when unknown.
     virtual bool read_sensors(struct ClockSensors*) { return false; }
+    // The platform's possible rates for a domain (clkrst / pcv GetPossibleClockRates), ascending Hz. False when unknown: the
+    // controller then uses the static table (CPU and GPU only, EMC untouched).
+    virtual bool get_rates(ClockDomain, std::vector<uint32_t>*) { return false; }
+    // SoC / hardware type (spl). hw_type -1 = unknown.
+    virtual bool hardware(struct ClockHardware*) { return false; }
+};
+
+struct ClockHardware {
+    int hw_type = -1;        // spl HardwareType: 0 Icosa, 1 Copper (Erista), 2 Hoag (Lite), 3 Iowa, 4 Calcio, 5 Aula (OLED) (Mariko)
+    bool mariko = false;
+    std::string name;        // "icosa", "aula", ... for the log
 };
 
 struct ClockSensors {
@@ -44,25 +56,39 @@ class FakeClockBackend : public IClockBackend {
 public:
     uint32_t cpu_hz = 1020000000u;
     uint32_t gpu_hz = 768000000u;
+    uint32_t emc_hz = 1331200000u;
+    std::vector<uint32_t> rates[kClockDomains];   // possible rates per domain (ascending); empty = get_rates() fails
+    uint32_t max_cpu_hz = 0, max_gpu_hz = 0, max_emc_hz = 0;   // 0 = none. The OS snaps a request above this down to it (rc9: 1963 -> 1785)
+    ClockHardware hw;
+    bool has_hw = false;
     bool fail_get = false;
     ClockSensors sensors;     // returned by read_sensors() when has_sensors
     bool has_sensors = false;
     std::string error_text;   // returned by last_error() after a refused set call (tests)
-    bool fail_set_cpu = false, fail_set_gpu = false;
+    bool fail_set_cpu = false, fail_set_gpu = false, fail_set_emc = false;
     struct Call { ClockDomain d; uint32_t hz; };
     std::vector<Call> calls;
 
+    uint32_t& slot(ClockDomain d) { return d == ClockDomain::Cpu ? cpu_hz : d == ClockDomain::Gpu ? gpu_hz : emc_hz; }
     bool get_hz(ClockDomain d, uint32_t* hz) override {
         if (fail_get) return false;
-        *hz = d == ClockDomain::Cpu ? cpu_hz : gpu_hz;
+        *hz = slot(d);
         return true;
     }
     bool set_hz(ClockDomain d, uint32_t hz) override {
-        if (d == ClockDomain::Cpu ? fail_set_cpu : fail_set_gpu) { error_text = "rc=0xFAKE"; return false; }
+        if (d == ClockDomain::Cpu ? fail_set_cpu : d == ClockDomain::Gpu ? fail_set_gpu : fail_set_emc) { error_text = "rc=0xFAKE"; return false; }
         calls.push_back({d, hz});
-        (d == ClockDomain::Cpu ? cpu_hz : gpu_hz) = hz;
+        const uint32_t cap = d == ClockDomain::Cpu ? max_cpu_hz : d == ClockDomain::Gpu ? max_gpu_hz : max_emc_hz;
+        slot(d) = (cap != 0 && hz > cap) ? cap : hz;   // accepted, but the rate that sticks is the OS's own limit
         return true;
     }
+    bool get_rates(ClockDomain d, std::vector<uint32_t>* r) override {
+        const auto& v = rates[static_cast<int>(d)];
+        if (v.empty()) return false;
+        *r = v;
+        return true;
+    }
+    bool hardware(ClockHardware* h) override { if (!has_hw) return false; *h = hw; return true; }
     const char* name() const override { return "fake"; }
     std::string last_error() const override { return error_text; }
     bool read_sensors(ClockSensors* s) override { if (!has_sensors) return false; *s = sensors; return true; }
@@ -73,7 +99,7 @@ public:
 // ---- the profile table -------------------------------------------------------------------------------------
 // Absolute targets. The controller never lowers a clock below what the system runs at when the profile is selected, so a
 // target at or under the stock value changes nothing. Memory (EMC) is left alone.
-struct ClockTarget { uint32_t cpu_hz, gpu_hz; };
+struct ClockTarget { uint32_t cpu_hz, gpu_hz, emc_hz = 0; };   // emc_hz 0 = leave memory alone (the static table never sets it)
 
 struct OverclockEntry {
     OverclockProfile profile;
@@ -90,7 +116,9 @@ extern const OverclockEntry kOverclockTable[kOverclockProfiles];
 // (https://switchbrew.org/wiki/PCV, unverified here; the values are not read from the console). Handheld GPU stops at the
 // official docked maximum, 768 MHz. EMC (memory) is never set.
 constexpr ClockTarget kSafeMaxDocked = {2295000000u, 921600000u};
-constexpr ClockTarget kSafeMaxHandheld = {2091000000u, 844800000u};
+constexpr ClockTarget kSafeMaxHandheld = {2091000000u, 921600000u};
+// EMC ceilings for the data-driven ladder: Mariko LPDDR4X up to 2131.2 MHz, anything else (Erista, unknown) stays at the stock 1600 MHz top.
+constexpr uint32_t kEmcMaxMarikoHz = 2131200000u, kEmcMaxOtherHz = 1600000000u;
 constexpr uint32_t kDocumentedCpuMaxHz = 2295000000u;   // hard max of any profile (official boost is 1785; above it is overclocking)
 constexpr uint32_t kDocumentedGpuMaxHz = 921600000u;    // the GPU's top documented step
 constexpr uint32_t kOfficialCpuBoostHz = 1785000000u;
@@ -105,6 +133,10 @@ constexpr uint32_t kVerifyFastMs = 1000, kVerifyMaxMs = 5000, kVerifyStuckMs = 1
 constexpr uint32_t kPersistentWindowMs = 60000;
 constexpr int kPersistentReverts = 8;
 
+// The ladder (OC-4): picks a rung of the platform's own rate list. `rates` ascending; only rates above `stock` and at or below `cap`
+// count; `num`/`den` of them up (1/3, 2/3, 3/3 = the top rung). Returns 0 when no rung qualifies (leave the clock alone).
+uint32_t ladder_pick(const std::vector<uint32_t>& rates, uint32_t stock, uint32_t cap, int num, int den);
+
 // One line for the menu: what a profile does ("Mild: CPU 1963 / GPU 691 MHz"); technical text, not localised.
 std::string overclock_description(OverclockProfile p, bool docked);
 
@@ -118,6 +150,8 @@ struct OverclockStatus {
     uint32_t target_cpu = 0, target_gpu = 0;   // what we asked for
     uint32_t eff_cpu = 0, eff_gpu = 0;         // read back at the last select / verify (0 = unknown)
     uint32_t stock_cpu = 0, stock_gpu = 0;     // the system's own rates when the profile was selected (or last moved by the OS)
+    uint32_t target_emc = 0, eff_emc = 0, stock_emc = 0;   // memory; target 0 = not touched
+    uint32_t clamp_cpu = 0, clamp_gpu = 0, clamp_emc = 0;  // the highest rate the OS honoured when we asked for more (0 = no clamp seen)
     uint32_t reasserts = 0;                    // times verify() found the OS had moved a clock and put the target back
     std::string error;                         // last failure ("rc=..."), empty when none
     std::string note;                          // why a guard put stock back ("temperature 49 C"), empty when none
@@ -136,9 +170,10 @@ public:
     OverclockController(const OverclockController&) = delete;
     OverclockController& operator=(const OverclockController&) = delete;
 
-    // Applies a profile for `mode` (Off restores stock). Changing from one profile to another keeps the first stock
-    // reading. On any backend failure everything already changed is put back, the profile stays Off and false is returned
-    // with the reason in *err.
+    // Applies a profile for `mode` (Off restores stock). The targets come from the platform's possible-rate lists when the backend
+    // has them (the ladder, OC-4) and from the static table otherwise. A request the OS snaps down is capped at what it honours
+    // (OC_CLAMP, logged once per domain per selection). Changing from one profile to another keeps the first stock reading. On any
+    // backend failure everything already changed is put back, the profile stays Off and false is returned with the reason in *err.
     bool select(OverclockProfile p, OpMode mode, std::string* err = nullptr);
     // Puts the stock values back (idempotent; nothing is touched when nothing was changed). Safe from exit, suspend and
     // the crash path: no allocation. Returns false if a set call failed (a retry is possible).
@@ -146,7 +181,7 @@ public:
     // Dock or undock: the system moves its own clocks, so restore, then apply the same profile with the new mode's values.
     // Returns false (profile Off) if re-applying failed.
     bool on_mode_change(OpMode m);
-    // Cheap periodic check while a profile is active (the caller runs it every few seconds): reads the clocks back; if the OS moved
+    // Cheap periodic check while a profile is active (the caller runs it when `verify_due()`): reads the clocks back; if the OS moved
     // one (apm performance mode change, resume, dock), its new value is the new stock and the profile's target is applied again
     // (never below what the system holds). Returns true when it had to re-assert. Does nothing with the profile Off.
     bool verify(OpMode mode);
@@ -154,30 +189,38 @@ public:
     void advance(uint32_t dt_ms) { now_ms_ += dt_ms; since_verify_ms_ += dt_ms; }
     bool verify_due() const { return active_ != OverclockProfile::Off && since_verify_ms_ >= interval_ms_; }
     uint32_t verify_interval_ms() const { return interval_ms_; }
-    // Log lines produced since the last call (OC_REVERT ...), for the diag log.
+    // Log lines produced since the last call (OC_PLAN / OC_CLAMP / OC_REVERT ...), for the diag log.
     std::vector<std::string> drain_events() { std::vector<std::string> e; e.swap(events_); return e; }
     OverclockStatus status() const;
     void on_suspend() { restore(); }   // HOME menu or sleep: back to stock; the user selects the profile again
     void on_exit() { restore(); }
 
     OverclockProfile active() const { return active_; }
-    bool changed() const { return changed_cpu_ || changed_gpu_; }
+    bool changed() const { return d_[0].changed || d_[1].changed || d_[2].changed; }
     // Clock values the stock reading holds (0 when none), for the Info page and tests.
-    uint32_t stock_cpu_hz() const { return stock_cpu_; }
-    uint32_t stock_gpu_hz() const { return stock_gpu_; }
+    uint32_t stock_cpu_hz() const { return d_[0].stock; }
+    uint32_t stock_gpu_hz() const { return d_[1].stock; }
+    uint32_t stock_emc_hz() const { return d_[2].stock; }
 
 private:
+    struct Dom {
+        uint32_t stock = 0;       // what the system runs without us
+        uint32_t applied = 0;     // what we left the clock at (compared by verify)
+        uint32_t eff = 0;         // last read-back
+        uint32_t target = 0;      // the profile's target (0 = untouched)
+        uint32_t clamp = 0;       // highest rate the OS honoured when we asked for more
+        bool changed = false;
+        bool clamp_logged = false;
+    };
     IClockBackend& be_;
     OverclockProfile active_ = OverclockProfile::Off;
     bool have_stock_ = false;
-    uint32_t stock_cpu_ = 0, stock_gpu_ = 0;
-    uint32_t applied_cpu_ = 0, applied_gpu_ = 0;  // the values we set, to tell later whether the system moved the clocks itself
-    bool changed_cpu_ = false, changed_gpu_ = false;
-    ClockTarget target_{0, 0};
-    uint32_t eff_cpu_ = 0, eff_gpu_ = 0, reasserts_ = 0;
+    Dom d_[kClockDomains];
+    ClockHardware hw_;
+    bool have_hw_ = false;
     std::string error_, note_;
     uint32_t now_ms_ = 0, since_verify_ms_ = 0, last_set_ms_ = 0, interval_ms_ = kVerifyFastMs;
-    uint32_t reverts_ = 0;
+    uint32_t reverts_ = 0, reasserts_ = 0;
     std::vector<uint32_t> revert_at_;     // times of recent reverts (ms), pruned to the persistent window
     ClockSensors set_sensors_;            // sensors when the profile was applied, to tell why a revert happened
     bool have_set_sensors_ = false;
@@ -185,6 +228,9 @@ private:
     bool os_fights() const;
     std::string guard(OpMode mode, ClockSensors* out);   // non-empty = a guard says no
     void note_revert(const char* dom, uint32_t expected, uint32_t found, const ClockSensors& now, bool have_now);
+    void plan(OverclockProfile p, OpMode mode, uint32_t out[kClockDomains]);
+    // Sets a domain, reads it back, and caps it at what the OS honours when it snapped the request down. False = the call failed.
+    bool apply(int i, uint32_t want);
     void read_back();
 };
 
