@@ -88,7 +88,8 @@ What's new in rc8 (since rc7)
     INSTALL-NSP.txt next to the .nsp if you were given one. When installed that way the game reads its files from the
     title first (romfs:/game), else from /switch/ngb-switch/game as before. This folder install still works.
   - Faster drawing in busy scenes (fights): less processor work per model, faster command decoding. Same picture.
-  - Optional sharper sound: NGB_APU_SRC=sinc in ngb-env.txt (off by default; see "A/B recipes" in TEST-CHECKLIST.txt).
+  - Sound resampling is the long (sinc) filter by default; NGB_APU_SRC=linear in ngb-env.txt is the rc9 sound (see
+    "A/B recipes" in TEST-CHECKLIST.txt).
   - Better fight diagnostics in diag-NNN.txt: PROF_CLASS (per scene type: did it hold 30 fps), WORST ... why= (what
     made the slowest frames slow) and HOTR (where the drawing thread spends its time). Please send one fight log
     (TEST-CHECKLIST.txt test 19).

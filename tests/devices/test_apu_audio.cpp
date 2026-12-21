@@ -422,13 +422,18 @@ TEST(ab_flags_default_off_and_parse) {
     CHECK(one("NGB_APU_PACE", "wall").feed_hold_off && one("NGB_APU_PACE", "wall").describe() == "NGB_APU_PACE=wall");
     CHECK(one("NGB_APU_PACE", "fast").warn == "NGB_APU_PACE=fast" && !one("NGB_APU_PACE", "fast").any());
     CHECK(one("NGB_APU_SCALAR", "1").describe() == "NGB_APU_SCALAR=1");
+    // rc10: the windowed sinc is the default; NGB_APU_SRC=linear is the rc9 path.
+    CHECK(d.src == platform::Interp::Sinc && one("NGB_APU_SRC", "sinc").src == platform::Interp::Sinc);
+    CHECK(one("NGB_APU_SRC", "linear").src == platform::Interp::Linear && one("NGB_APU_SRC", "linear").any());
+    CHECK(one("NGB_APU_SRC", "linear").describe() == "NGB_APU_SRC=linear" && !one("NGB_APU_SRC", "sinc").any());
 }
 
-TEST(default_path_is_bit_identical_to_the_golden_with_every_flag_off) {
+TEST(linear_path_is_bit_identical_to_the_golden_with_every_other_flag_off) {
     // The golden checksum of golden_wav_checksum_of_a_synthetic_voice_set was recorded before these flags existed; with
-    // the flags parsed from an empty environment and applied, the whole path (VP lists, mixer, s16 conversion) must
+    // NGB_APU_SRC=linear (the rc9 default) and nothing else set, the whole path (VP lists, mixer, s16 conversion) must
     // still produce exactly it.
-    const dev::ApuAbFlags f = dev::ApuAbFlags::parse(none_set);
+    const dev::ApuAbFlags f =
+        dev::ApuAbFlags::parse([](const char* k) -> const char* { return std::strcmp(k, "NGB_APU_SRC") ? nullptr : "linear"; });
     dev::ApuAudio::Options o;
     o.apply(f);
     CHECK(!o.scalar_mixer && !o.front_bins_only);
@@ -449,7 +454,9 @@ TEST(default_path_is_bit_identical_to_the_golden_with_every_flag_off) {
 
 TEST(scalar_flag_selects_the_scalar_mixer_and_gives_the_same_bits) {
     dev::ApuAudio::Options o;
-    o.apply(dev::ApuAbFlags::parse([](const char* k) { return std::strcmp(k, "NGB_APU_SCALAR") ? nullptr : "1"; }));
+    o.apply(dev::ApuAbFlags::parse([](const char* k) -> const char* {
+        return !std::strcmp(k, "NGB_APU_SCALAR") ? "1" : !std::strcmp(k, "NGB_APU_SRC") ? "linear" : nullptr;
+    }));
     Capture cap;
     Rig r(&cap, o);
     CHECK(!r.audio.mixer().simd());

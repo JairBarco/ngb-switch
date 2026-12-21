@@ -79,7 +79,7 @@ void operator delete[](void* p, std::size_t) noexcept { std::free(p); }
 int main(int argc, char** argv);
 
 namespace {
-// NGB_APU_SRC (apu_ab.hpp, default linear): the pacer's drift resampler kernel, as on the console.
+// NGB_APU_SRC (apu_ab.hpp, default sinc): the pacer's drift resampler kernel, as on the console.
 ngb::platform::PacerConfig pacer_config_from_env() {
     ngb::platform::PacerConfig c;
     c.interp = ngb::dev::ApuAbFlags::from_env().src;

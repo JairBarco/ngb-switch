@@ -136,3 +136,12 @@ VP, mixer and pacer, windowed-DFT measurements.
   envelope registers at zero (no envelope to emulate); 21 gain steps and 1 hard stop in a 120 s harness run (new
   `apu_mix:` counters `gain_steps`, `hard_starts`, `hard_stops`).
 `NGB_APU_SRC=cubic|sinc` switches both stages; off, every bit is unchanged (the golden-checksum test).
+
+rc10 (2026-12-21): sinc is the default; `NGB_APU_SRC=linear` is the rc9 path (still bit for bit the golden checksum).
+The rc9 opening cinematic on the host harness, against the disc's ADX track: linear is -2 dB at 8 kHz, -3 dB at 12 kHz
+and -5 dB at 20 kHz; sinc is within 0.5 dB to 20 kHz. The console's rc9 drift correction ran at +2058 / -295 ppm, where
+linear interpolation amplitude-modulates the treble (above). With the voice processor on its own thread (ADR 0046) the
+stall gate holds with sinc: host harness, opening cinematic, 400 ms guest stalls every 3 s: 0 underruns, 0 concealed,
+0 replayed blocks; guest at 0.47 plus the same stalls (185 s): 0, 0, 0. Mixing cost `mix_ms_per_5ms_block` 0.0054
+(linear) -> 0.0098 (sinc) on the M1, about 2 % of an A57 core with the x10 console proxy (ADR 0021), plus the pacer's
+0.8 %: far below a quarter of the audio core.
