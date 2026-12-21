@@ -270,7 +270,8 @@ class Texts(Base):
         for needle in ("Boot", "Video", "Audio", "Input", "Save/load", "FPS feel", "Performance, Balanced, Quality",
                        "out-of-memory", "boot-ui.log", "boot-stage.txt", "boot.log", "diag-NNN.txt", "logs/", "Overclock",
                        "NEVER send saves/", "First-time setup finished", "start Ninja Gaiden Black again", "rsync -rtv",
-                       "application mode", "Minus+R", "skip_intro", "A/B recipes", "First-time setup complete"):
+                       "application mode", "Minus+R", "skip_intro", "A/B recipes", "First-time setup complete",
+                       "Handheld vs docked", "NGB_APU_VP=guest      rc9 sound timing"):
             self.assertIn(needle, chk)
         # every ngb-env.txt key the build reads is in the A/B recipes section, with the diag lines to read
         recipes = chk[chk.index("A/B recipes (one ngb-env.txt key per run)"):]
