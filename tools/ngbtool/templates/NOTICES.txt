@@ -1,0 +1,68 @@
+ngb-switch: licences and third-party notices
+============================================
+
+ngb-switch is free software under the GNU General Public License, version 3 or (at your option) any later version.
+The full text is in LICENSE-GPL-3.0.txt next to this file. The source code (the corresponding source for the
+program in this package) is at https://github.com/JairBarco/ngb-switch . You may ask for it with any copy of
+the program. docs/ATTRIBUTION.md in the source lists every external source with its licence and commit.
+
+This package contains the project's program (ngb-switch.nro) and, on your own request, the game files you made
+from YOUR OWN disc. The ngb-switch project distributes no game data. The game's code, art, audio and video belong
+to their owner. This is not legal advice.
+
+Software linked into ngb-switch.nro
+-----------------------------------
+  libnx (switchbrew)               ISC licence. https://github.com/switchbrew/libnx . Switch system services,
+                                   graphics and input. Linked from devkitPro.
+  devkitPro devkitA64 and newlib   Toolchain and C library; each part under its own licence (devkitPro, newlib:
+                                   BSD-style). https://devkitpro.org
+  NXVK (Mesa NVK for Horizon)      https://github.com/PalindromicBreadLoaf/nxvk . Files new in NXVK are
+                                   GPL-2.0-or-later. Mesa code keeps its own licences: MIT for most files, plus
+                                   Apache-2.0, BSL-1.0 and SGI-B-2.0 for some. Texts: the "licenses" folder of that
+                                   repository and its docs/license.rst. Linked statically for the Vulkan renderer.
+  zstd (libzstd, Meta Platforms)   BSD-3-Clause (this package uses it under BSD-3-Clause; it is also offered under
+                                   GPL-2.0). https://github.com/facebook/zstd . Decoder for the game files.
+  Vulkan headers (Khronos)         Apache-2.0 / MIT. https://github.com/KhronosGroup/Vulkan-Headers
+
+zstd licence text (BSD-3-Clause)
+--------------------------------
+BSD License
+
+For Zstandard software
+
+Copyright (c) Meta Platforms, Inc. and affiliates. All rights reserved.
+
+Redistribution and use in source and binary forms, with or without modification, are permitted provided that the
+following conditions are met:
+
+ * Redistributions of source code must retain the above copyright notice, this list of conditions and the following
+   disclaimer.
+
+ * Redistributions in binary form must reproduce the above copyright notice, this list of conditions and the
+   following disclaimer in the documentation and/or other materials provided with the distribution.
+
+ * Neither the name Facebook, nor Meta, nor the names of its contributors may be used to endorse or promote products
+   derived from this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES,
+INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY,
+WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+Home-menu title (NSP), only if you made one
+-------------------------------------------
+  nro-forwarder (R-YaTian) / nx-hbloader   ISC licence. https://github.com/R-YaTian/nro-forwarder . The small
+                                   launcher program inside the NSP that starts ngb-switch.nro.
+  hacBrewPack (rlaphoenix fork)    GPL-2.0. https://github.com/rlaphoenix/hacBrewPack . Run on your computer as a
+                                   separate program to pack the NSP's metadata with your own keys. None of its code
+                                   or your keys are inside the NSP or in this package.
+
+Not included
+------------
+  Fonts: the settings menu and boot screens draw their own built-in bitmap glyphs (original work of this project).
+  No font file is bundled.
+  Keys: no console keys (prod.keys, title.keys) are stored in or sent with this package.
+  Tools used only while building (glslang, Python modules) are not part of the package.

@@ -150,6 +150,8 @@ def write_install(nsp: str, sha: str, version: str) -> str:
     p = os.path.join(os.path.dirname(nsp), INSTALL_NAME)
     with open(p, "w", encoding="utf-8", newline="\r\n") as fh:  # NOSONAR next to the NSP, folder validated by checked_path
         fh.write(render_install(os.path.basename(nsp), os.path.getsize(nsp), sha, version, title_id()))
+    from . import package   # the licences travel with the NSP as with the folder package
+    package.write_legal_files(os.path.join(os.path.dirname(nsp), package.LEGAL_DIR))
     return p
 
 
