@@ -277,9 +277,9 @@ int main() {
         {
             std::vector<std::vector<std::uint8_t>> good;   // request bytes of the saved recipes
             std::size_t req_bytes = 0;
-            for (const std::string& e : fs.list_dir("cache/pipelines")) {
-                ngb::gfx::BlobCache st(fs, "cache/pipelines/" + e + "/recipes.bin", ngb::gfx::CacheKind::Recipes, 1u << 28);
-                if (st.load().status != ngb::gfx::LoadReport::Status::Ok) continue;
+            {   // rc10: recipes.bin sits beside the epoch directories (driver- and build-independent)
+                ngb::gfx::BlobCache st(fs, "cache/pipelines/recipes.bin", ngb::gfx::CacheKind::Recipes, 1u << 28);
+                ok = ok && st.load().status == ngb::gfx::LoadReport::Status::Ok;
                 std::uint32_t uses_seen = 0;
                 for (const auto& k : st.keys_lru_first()) {
                     const auto* r = st.peek(k);
@@ -347,12 +347,67 @@ int main() {
             std::printf("  corrupt recipe list skipped: %s\n", qok ? "ok" : "FAIL");
             if (!qok) ++failed;
         }
+        {   // rc10: the recipes survive a new epoch (driver, firmware or shader update), the visible prewarm phase builds
+            // them all before the first draw, records them, and the next launch on the same driver has nothing to show.
+            // An open/close with no draw never rewrites the list (rc9 console: an early exit wrote an empty one).
+            std::vector<std::uint8_t> before;
+            bool rok = fs.read_file("cache/pipelines/recipes.bin", &before, 1u << 30) && !before.empty();
+            ngb::gfx::MemFileSystem fs2;   // a console after an update: the list, no blob, no prewarmed.bin
+            fs2.make_dirs("cache/pipelines");
+            fs2.write_file("cache/pipelines/recipes.bin", before);
+            fs2.make_dirs("cache/pipelines/" + std::string(64, 'a'));   // the previous build's epoch: pruned at open
+            {
+                ngb::pgraph::VkNvRenderer e0;
+                e0.set_spec_pipelines(ngb::pgraph::SpecPipelines::Off);   // nothing built, nothing drawn
+                rok = rok && e0.open(gipa) && e0.open_pipeline_cache(fs2, "cache/pipelines");
+            }
+            std::vector<std::uint8_t> after;
+            rok = rok && fs2.read_file("cache/pipelines/recipes.bin", &after, 1u << 30) && after == before;
+            rok = rok && fs2.list_dir("cache/pipelines").size() == 2;   // recipes.bin + this build's epoch
+            ngb::pgraph::VkNvRenderer ph;
+            rok = rok && ph.open(gipa);
+            ph.set_async_uber(true);
+            ph.set_prewarm_phase_min(1);
+            rok = rok && ph.open_pipeline_cache(fs2, "cache/pipelines") && ph.pipeline_stats().recipes_loaded == built;
+            const std::size_t n = rok ? ph.begin_prewarm_phase(1) : 0;
+            ngb::pgraph::VkNvRenderer::PrewarmPhase pp = ph.prewarm_phase();
+            const bool estimated = pp.eta_ms > 0 && pp.threads == 2 && pp.total >= n;
+            for (int i = 0; i < 20000 && !(pp = ph.prewarm_phase()).finished; ++i)
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            ph.end_prewarm_phase(false);
+            pp = ph.prewarm_phase();
+            rok = rok && n > 0 && n <= built && estimated && pp.finished && !pp.skipped && pp.done == pp.total && !pp.active;
+            for (ngbt_nv::Stream& sc : ngbt_nv::all_scenes()) {
+                Image i;
+                rok = rok && ngbt_nv::run(sc, ph, &i);
+            }
+            const auto phs = ph.pipeline_stats();
+            rok = rok && phs.ondemand_compiles == 0 && phs.skipped_draws == 0;
+            ph.close();
+            ngb::pgraph::VkNvRenderer again;
+            again.set_prewarm_phase_min(1);
+            rok = rok && again.open(gipa) && again.open_pipeline_cache(fs2, "cache/pipelines");
+            const std::size_t n2 = rok ? again.begin_prewarm_phase(1) : 1;
+            const auto pa = again.prewarm_phase();
+            rok = rok && n2 == 0 && pa.recipes_resumed > 0 && pa.recipes_resumed <= built;
+            again.wait_pipelines();
+            std::printf("  prewarm phase: %s (%llu recipes, %llu builds, %.0f ms, 2 threads, on-demand after %llu; next launch "
+                        "resumes %llu, shows nothing)\n", rok ? "ok" : "FAIL", (unsigned long long)n,
+                        (unsigned long long)pp.total, pp.elapsed_ms, (unsigned long long)phs.ondemand_compiles,
+                        (unsigned long long)pa.recipes_resumed);
+            if (!rok) ++failed;
+        }
         // Damaged cache files (truncated, flipped bytes, garbage, version header changed): the renderer must open,
         // ignore them and still draw correctly.
         for (int mode = 0; mode < 3; ++mode) {
             std::vector<std::string> files;
-            for (const std::string& e : fs.list_dir("cache/pipelines"))
+            for (const std::string& e : fs.list_dir("cache/pipelines")) {
+                if (e == "recipes.bin") {
+                    files.push_back("cache/pipelines/recipes.bin");
+                    continue;
+                }
                 for (const std::string& f : fs.list_dir("cache/pipelines/" + e)) files.push_back("cache/pipelines/" + e + "/" + f);
+            }
             for (const std::string& f : files) {
                 std::vector<std::uint8_t> d;
                 if (!fs.read_file(f, &d, 1u << 30) || d.empty()) continue;

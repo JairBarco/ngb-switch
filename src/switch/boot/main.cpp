@@ -131,6 +131,19 @@ void pin_compile_worker() {
     if (core >= 0) svcSetThreadCoreMask(CUR_THREAD_HANDLE, core, 1u << core);
     svcSetThreadPriority(CUR_THREAD_HANDLE, platform::kCompileThreadPriority);
 }
+// rc10 prewarm-phase helpers: every free core but the guest's and the worker's (the render core: idle until the guest's
+// first kick, which waits behind the phase), at the worker's priority.
+void pin_prewarm_helper() {
+    pin_off_guest(g_cores.ideal(platform::ThreadRole::Render));
+    svcSetThreadPriority(CUR_THREAD_HANDLE, platform::kCompileThreadPriority);
+}
+unsigned prewarm_helpers() {
+    if (g_cores.ideal(platform::ThreadRole::Guest) < 0) return 1;   // nothing pinned: one helper beside the worker
+    const u64 m = platform::non_guest_mask(g_cores, g_core_avail);
+    const int io = platform::io_core(g_cores);
+    const unsigned n = static_cast<unsigned>(__builtin_popcountll(m)) - ((io >= 0 && (m >> io) & 1) ? 1u : 0u);
+    return n;
+}
 #endif
 
 // Audio (ADR 0027, ADR 0039): the APU voice mixer on its own thread, on the presenter's core at priority 0x2B
@@ -578,7 +591,7 @@ u64 used_memory() {
 // The renderer on the presenter's Vulkan device when there is one and the build has the shaders, else on the CPU. The
 // caller installs its tap (GameFrames::install) and opens the renderer gate.
 boot::GameFrames* start_renderer(sw::DisplayStack& display, const std::function<void(const char*, const std::string&)>& ms,
-                                 uint64_t target_budget, uint64_t texture_budget) {
+                                 uint64_t target_budget, uint64_t texture_budget, const std::string& root) {
     // Never destroyed: a guest thread may still be inside the tap when main returns (the process exits right after).
     boot::GameFrames* gf = new boot::GameFrames;
     boot::GameFrames::Options o;
@@ -606,6 +619,9 @@ boot::GameFrames* start_renderer(sw::DisplayStack& display, const std::function<
     if (o.split) ms("RENDER_SPLIT", "on=1 record_core=" + std::to_string(platform::record_core(g_cores)) + " priority=0x2d");
     o.target_budget = target_budget;
     o.texture_budget = texture_budget;   // MEM-7: enforced by the texture cache
+    // rc10: the recipe list the local build recorded on the Mac harness (game-derived: private builds only), in the
+    // package's cache folder and in the all-in-one NSP's RomFS.
+    o.shipped_recipes = {root + "/cache/shader-recipes.bin", "romfs:/ngb/shader-recipes.bin"};
     o.memory_sample = [](uint64_t rings, uint64_t targets, uint64_t textures) {
         mem::ledger().set(mem::Sub::Rings, rings);
         mem::ledger().set(mem::Sub::Targets, targets);
@@ -927,9 +943,60 @@ int main(int argc, char** argv) {
     // The renderer: its tap goes to the NV2A model; the guest picks it up at its first kick (ready gate), not when it
     // attaches guest RAM. A guest that already gave up waiting (30 s budget) is not handed a half-ready tap.
     boot_progress_tick("starting the renderer");
-    boot::GameFrames& frames = *start_renderer(display, milestone, budget.caps.targets, budget.caps.textures);
+    boot::GameFrames& frames = *start_renderer(display, milestone, budget.caps.targets, budget.caps.textures, root);
     g_frames.store(&frames, std::memory_order_release);
     boot_progress_tick((std::string("renderer ") + boot::GameFrames::kind_name(frames.kind())).c_str());
+#if NGB_HAVE_PGRAPH_VK
+    {   // rc10 first-launch shader prewarm (NGB_PREWARM_PHASE=0 in ngb-env.txt turns the screen off): every recipe not yet
+        // built on this console is compiled now, on every core but the guest's, before the guest's first draw (it waits at
+        // the renderer gate, held so its 30 s budget does not run out). B or + skips at once: the rest is built while the
+        // game runs, as before. What is built is recorded (prewarmed.bin) so a later launch resumes.
+        const char* pe = std::getenv("NGB_PREWARM_PHASE");
+        const bool phase_on = !(pe && pe[0] == '0');
+        const std::size_t n = phase_on ? frames.begin_prewarm_phase(prewarm_helpers(), &pin_prewarm_helper) : 0;
+        if (n > 0) {
+            ngb_boot_gate_hold(1);
+            boot::GameFrames::PrewarmPhase ph = frames.prewarm_phase();
+            milestone("PREWARM_START", "recipes=" + std::to_string(ph.recipes) + " builds=" + std::to_string(ph.total) +
+                                           " resumed=" + std::to_string(ph.recipes_resumed) + " shipped=" + std::to_string(ph.shipped) +
+                                           " threads=" + std::to_string(ph.threads));
+            bool skipped = false, skip_armed = false;
+            overlay::DrawList pdl;
+            while (appletMainLoop()) {
+                ph = frames.prewarm_phase();
+                if (ph.finished) break;
+                bool connected = false;
+                const platform::SwitchPadState ps = pump.latest(20'000'000, &connected);
+                const bool down = (ps.buttons & (platform::SW_B | platform::SW_PLUS)) != 0;
+                if (down && skip_armed) {   // a fresh press (one held from before the screen does not count)
+                    skipped = true;
+                    break;
+                }
+                if (!down) skip_armed = true;
+                present::ShaderPrewarmView v;
+                v.done = ph.done;
+                v.total = ph.total;
+                v.eta_ms = static_cast<std::uint64_t>(ph.eta_ms);
+                v.measuring = ph.done < 4;
+                pdl.clear();
+                present::build_shader_prewarm(pdl, pres->extent(), v);
+                if (!pres->present(pdl, present::kBootClear)) svcSleepThread(16'000'000);
+            }
+            frames.end_prewarm_phase(skipped);
+            ph = frames.prewarm_phase();
+            ngb_boot_gate_hold(0);
+            char b[320];
+            std::snprintf(b, sizeof b,
+                          "PREWARM total=%llu done=%llu ms=%.0f build_ms=%.1f per_build_ms=%.1f recipes=%llu resumed=%llu "
+                          "shipped=%llu threads=%u skipped=%d",
+                          (unsigned long long)ph.total, (unsigned long long)ph.done, ph.elapsed_ms, ph.build_ms,
+                          ph.done ? ph.build_ms / static_cast<double>(ph.done) : 0.0, (unsigned long long)ph.recipes,
+                          (unsigned long long)ph.recipes_resumed, (unsigned long long)ph.shipped, ph.threads, skipped ? 1 : 0);
+            milestone("PREWARM", b + 8);
+            diag_note(b);
+        }
+    }
+#endif
     if (ngb_boot_gate_state(NGB_GATE_RENDERER) != 3) {
         frames.install();
         ngb_boot_gate_open(NGB_GATE_RENDERER);

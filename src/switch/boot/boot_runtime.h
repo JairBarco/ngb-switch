@@ -40,6 +40,9 @@ void ngb_boot_gate_unavailable(int gate);
 int ngb_boot_gate_state(int gate);
 // Milliseconds the guest spent waiting at the gate (0: it never waited).
 long long ngb_boot_gate_waited_ms(int gate);
+// rc10: 1 while the main thread shows the first-launch shader prewarm (a deliberate wait): a guest already waiting at a
+// gate keeps waiting instead of giving up after the 30 s budget. 0 ends the hold; the budget restarts in full.
+void ngb_boot_gate_hold(int on);
 
 // Pause hook for the settings overlay (M6, ADR 0002 section 3). ngb_boot_pause(1) asks the guest to stop at its next
 // service point, ngb_boot_pause(0) releases it; ngb_boot_parked() is 1 once the guest has really stopped. The gate is
