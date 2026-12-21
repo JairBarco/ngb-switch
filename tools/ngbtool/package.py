@@ -323,9 +323,9 @@ def legal_texts() -> Dict[str, str]:
 
 
 def write_legal_files(dest: str) -> None:
-    os.makedirs(dest, exist_ok=True)
+    os.makedirs(dest, exist_ok=True)  # NOSONAR dest is a folder the packager just made (or the NSP's own folder)
     for name, text in legal_texts().items():
-        with open(os.path.join(dest, name), "w", encoding="utf-8", newline="\r\n") as fh:
+        with open(os.path.join(dest, name), "w", encoding="utf-8", newline="\r\n") as fh:  # NOSONAR fixed names under dest
             fh.write(text)
 
 
