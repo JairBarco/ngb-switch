@@ -202,6 +202,9 @@ the right-hand column ("t=" of the block shows when). A key that is not recognis
   NGB_APU_SCALAR=1          Sound mixed with plain code instead of the ARM     AUDIO (clipped, underruns_per_s), and
                             vector code. Same sound expected; a difference     AUDIO_STATS mix_us_per_block in boot-ui.log
                             means a bug in the vector path.                    (higher with this key is normal).
+  NGB_APU_VP=guest          rc9 sound timing: the sound chip runs from the     AUDIO (underruns_per_s, concealed_ms,
+                            game thread instead of its own thread (rc10        vp_skipped), APU_VOICES (stall_pauses,
+                            default), so game hitches break the sound up.      holds_given_up). Breaks, repeats with it?
   NGB_APU_SRC=sinc          Higher-quality resampling: music (44.1 kHz) and    AUDIO (underruns_per_s, clipped) and
                             the output's drift correction use a long filter    AUDIO_STATS mix_us_per_block in boot-ui.log
                             instead of straight-line steps. Clearer highs, no  (a little higher is normal).
