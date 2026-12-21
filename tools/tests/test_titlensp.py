@@ -30,6 +30,13 @@ class Units(unittest.TestCase):
         self.assertEqual(j["kernel_capabilities"][0]["value"], 1)   # Application, not hbloader's Applet
         self.assertFalse(j["kernel_capabilities"][1]["value"]["force_debug"])
 
+    def test_npdm_keeps_service_access(self):
+        # rc10: apm (SetPerformanceConfiguration) and appletOE (SetCpuBoostMode) need no extra entry: hbloader's "*" stays.
+        hbl = json.loads(HBL)
+        hbl["service_access"] = ["*"]
+        j = json.loads(t.npdm_json(json.dumps(hbl), "015f6e3ab03df000"))
+        self.assertEqual(j["service_access"], ["*"])
+
     def test_split_parts(self):
         p = t.split_parts(5 * 2 ** 30)
         self.assertEqual(sum(p), 5 * 2 ** 30)

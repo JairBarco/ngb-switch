@@ -293,6 +293,17 @@ result codes of the clkrst session opens and set-rate calls, the clock rates rea
 change (CPU, GPU, EMC), and the apm performance mode and configuration. `moved=0` with `set_rc=0x0` means the call succeeded but the
 rate did not change; a later `OC_CLOCKS` back at the stock value means the system took it back.
 
+## Official performance configuration and CPU boost (rc10, no overclock)
+At boot the title asks apm for the highest official configuration of the mode and, while it boots, for the official CPU boost
+(FastLoad), as commercial games do (`src/platform/perf_config.hpp`). Send the `PERF_CONFIG`, `PERF_BOOST`, `OC_CLOCKS`, `OC_RATES`
+and `OC_SOC` lines (boot-ui.log and diag file). Expected, handheld: `PERF_CONFIG ... conf=0x92220007(cpu=1020 gpu=460.8 emc=1600)
+... ok=1`, `PERF_BOOST ... mode=fastload reason=boot ... ok=1`, `OC_CLOCKS tag=perf-applied cpu_hz=1785000000 gpu_hz=76800000`,
+then `PERF_BOOST ... mode=normal` at the first game frame and `OC_CLOCKS tag=perf boot+10s` at CPU 1020 / GPU 460.8 / EMC 1600.
+Docked: `conf=0x00010001(cpu=1020 gpu=768 emc=1600)`. Dock or undock: a new `PERF_CONFIG why=mode-change` and `OC_CLOCKS tag=perf
+mode-change`, `+2s`, `+10s`. A user overclock profile still applies on top. `NGB_BOOST_INGAME=1` (ngb-env.txt) also boosts in-game
+loads (GPU drops to 76.8 MHz while boosted). `NGB_OC_PROBE=1` adds one `OC_PROBE` line: each listed CPU rate above 1785 MHz
+requested and read back, then restored.
+
 ## Overclock (optional) setting
 
 - **Overclock: Off by default; test Mild then Boosted; confirm restore after exit** (the same line is item 8 of the package's `TEST-CHECKLIST.txt`).
