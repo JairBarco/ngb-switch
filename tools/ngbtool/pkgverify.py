@@ -86,6 +86,9 @@ def verify(package_dir: str, deep: bool = False, say: Callable[[str], None] = la
             recipes_mod.check(shipped)
         except (OSError, recipes_mod.RecipeError) as e:
             problems.append("bad shader recipe list %s/cache/%s: %s" % (APP, recipes_mod.SHIPPED_NAME, e))
+    for name in package.LEGAL_FILES:   # licences and third-party notices travel with the program (GPL, BSD notices)
+        if not os.path.isfile(os.path.join(app, package.LEGAL_DIR, name)):
+            problems.append("missing licence file %s/%s/%s" % (APP, package.LEGAL_DIR, name))
     for name in (package.NRO_NAME, package.SETTINGS_NAME):
         if not os.path.isfile(os.path.join(app, name)):
             problems.append("missing file %s/%s" % (APP, name))

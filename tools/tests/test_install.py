@@ -80,12 +80,12 @@ class ConsolePackage(unittest.TestCase):
             self.assertEqual(fh.read(), b"synthetic block " * 20000)
         self.assertFalse(rep.compressed)
         self.assertEqual(rep.game_files, 3)
-        self.assertEqual(rep.files, 5)       # nro, settings.toml, three game files (switch-sd/ only)
+        self.assertEqual(rep.files, 7)       # nro, settings.toml, two licence files, three game files (switch-sd/ only)
         with open(os.path.join(self.pdir, "MANIFEST.json")) as fh:
             m = json.load(fh)
         self.assertEqual(m["kind"], package.CONSOLE_KIND)
         self.assertEqual(m["game_files"], "copy")
-        self.assertEqual(m["sd_files"], 5)
+        self.assertEqual(m["sd_files"], 7)
         with open(os.path.join(self.pdir, "INSTALL.txt")) as fh:
             text = fh.read()
         for needle in ("Minus + R", "application mode", "game_language", "layout_preset", "Performance, Balanced",
