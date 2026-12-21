@@ -159,7 +159,8 @@ Step 5. Where things are on the card
 ------------------------------------
   /switch/ngb-switch/settings.toml   settings (a commented text file; the menu rewrites it)
   /switch/ngb-switch/saves/          game saves (TDATA and UDATA folders are made at start). Back this up.
-  /switch/ngb-switch/cache/          shader and scratch cache, safe to delete
+  /switch/ngb-switch/cache/          shader and scratch cache, safe to delete (shader-recipes.bin there is the list of
+                                     shaders built at the first launch: "Preparing shaders N / M", B skips it)
   /switch/ngb-switch/logs/           diag-NNN.txt: one file per run (the last 5 runs are kept), see "How to report"
   /switch/ngb-switch/boot-ui.log     start-up milestones (safe to share)
   /switch/ngb-switch/boot-stage.txt  one line: the boot stage reached (safe to share)
