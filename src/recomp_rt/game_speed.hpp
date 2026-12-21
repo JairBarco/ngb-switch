@@ -51,11 +51,11 @@ struct GameSpeedConfig {
     // backoff_window frames of leaving it doubles the frames needed for the next step down (up to backoff_max_frames, 12 s at 30: the longest a scene that really got light waits to return to 60);
     // backoff_reset_frames at interval one restore down_frames.
     bool down_backoff = true;
-    // rc10 candidate (NGB_GAME_SPEED_STEADY=1): a steady tick count instead of the debt's 2/3 alternation. The title draws
+    // rc10 (default on; NGB_GAME_SPEED_STEADY=0 is the A/B back to the debt's alternation): a steady tick count instead of the debt's 2/3 alternation. The title draws
     // some layers once per tick, so a count that changes from frame to frame changes the picture (one-frame brightness
     // bumps on the loading screen). The count follows the smoothed periods per frame and changes only after
     // steady_hold frames in a row want another one; game time may drift from the wall clock by the rounding.
-    bool steady = false;
+    bool steady = true;
     int steady_hold = 30;
     int backoff_window = 120, backoff_max_frames = 360, backoff_reset_frames = 600;
 };
