@@ -136,3 +136,13 @@ TEST(spl_hardware_names) {
     CHECK(std::string(spl_hardware_name(5)) == "Aula" && std::string(spl_soc_name(5)) == "mariko");
     CHECK(std::string(spl_hardware_name(9)) == "unknown" && std::string(spl_soc_name(9)) == "unknown");
 }
+
+TEST(focus_regain_fires_once_per_return_to_focus) {
+    FocusRegain f;
+    CHECK(!f.update(true) && !f.update(true));   // a title starts in focus: no edge
+    CHECK(!f.update(false) && !f.update(false)); // HOME, library applet or sleep
+    CHECK(f.update(true));                       // back
+    CHECK(!f.update(true));
+    CHECK(!f.update(false));
+    CHECK(f.update(true));                       // and again after the next trip
+}

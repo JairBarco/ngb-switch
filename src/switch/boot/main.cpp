@@ -782,6 +782,7 @@ int main(int argc, char** argv) {
         perf.update_boost(bin);
     }
     clocks.diag_snapshot("perf-applied");
+    platform::FocusRegain focus_regain;
     u64 perf_snap_t0 = now_ms();   // OC_CLOCKS again 2 s and 10 s after the boot request and after each mode change
     int perf_snap_next = 0;
     std::string perf_snap_tag = "boot";
@@ -1702,6 +1703,13 @@ int main(int argc, char** argv) {
             }
         }
 
+        if (focus_regain.update(appletGetFocusState() == AppletFocusState_InFocus)) {
+            // Back from HOME, a library applet or sleep: the system may have dropped the performance configuration meanwhile.
+            perf.apply_official(op_mode(), "focus-regain");
+            perf_snap_t0 = now_ms();
+            perf_snap_next = 0;
+            perf_snap_tag = "focus-regain";
+        }
         const present::OutputMode m = console_mode();
         if (m != pres->mode()) {
             if (!pres->set_mode(m)) {
