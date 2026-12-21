@@ -52,6 +52,13 @@ CACHE_MAGIC = (b"NGB" + b"M", b"NGB" + b"P", b"NGB" + b"R")
 CACHE_NAMES = ("pipelines.bin", "modules.bin", "prewarmed.bin")
 
 
+# Console key material under any file name (a pasted prod.keys / title.keys): "name = <32+ hex digits>" lines.
+KEY_LINE = re.compile(rb"^\s*(?:master_key_[0-9a-f]{2}|titlekek_source|key_area_key_\w+|aes_kek_generation_source"
+                      rb"|aes_key_generation_source|header_key|package[12]_key_\w+|eticket_rsa_\w+|rights_id_[0-9a-f]+)"
+                      rb"\s*=\s*[0-9a-f]{32,}\s*$", re.I | re.M)
+KEY_LINE_TITLE = re.compile(rb"^[0-9a-f]{32}\s*=\s*[0-9a-f]{32}\s*$", re.I | re.M)   # title.keys: rights id = key
+
+
 def bad_cache_name(rel):
     name = rel.rsplit("/", 1)[-1].lower()
     return name in CACHE_NAMES or (name.endswith(".bin") and "recipes" in name)
@@ -203,6 +210,8 @@ def scan(rel, size, opener, cfg):
                     why.append("lifted-code marker")
                 elif len(MARK_SUB.findall(data)) > SUB_LIMIT:
                     why.append("many sub_XXXXXXXX symbols (lifted code?)")
+            if KEY_LINE.search(data) or KEY_LINE_TITLE.search(data):
+                why.append("console key material (prod.keys / title.keys lines)")
             if len(HEX_BYTE.findall(data)) > HEX_BYTE_LIMIT or HEX_RUN.search(data) or ESC_RUN.search(data):
                 why.append("long hex table / embedded blob")
     return why
@@ -391,6 +400,9 @@ def self_test():
         put(t, "bad/a_native_model.inc", b"\n")
         put(t, "bad/d3d-seed.bin", b"\0")
         put(t, "bad/huge.dat", b"\0", size=MAX_BYTES + 10)
+        put(t, "bad/pasted-keys.txt", b"master_key_00 = " + b"ab" * 16 + b"\n")
+        put(t, "bad/pasted-titlekeys.txt", b"cd" * 16 + b" = " + b"ef" * 16 + b"\n")
+        put(t, "ok/key-names.md", b"prod.keys has master_key_00 = <32 hex digits>; never commit it.\n")
         put(t, "bad/big.elf", b"\x7fELF" + b"\0" * (MAX_BIN_BYTES + 10))
         put(t, "bad/lift1.c", b"void f(){\n" + b"RECOMP" + b"_ENTRY(" + b"0x1000)\n}\n")
         put(t, "bad/lift2.c", b"f:\n" + b"loc_" + b"0012AB34:\n  ret\n")

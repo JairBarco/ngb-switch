@@ -286,11 +286,11 @@ class Texts(Base):
             self.assertIn(m["nro_sha256"], t)
             self.assertIn(str(m["nro_bytes"]), t)
             self.assertNotRegex(t, r"@[A-Z_]+@")
-        for needle in ("Boot", "Video", "Audio", "Input", "Save/load", "FPS feel", "Performance, Balanced, Quality",
-                       "out-of-memory", "boot-ui.log", "boot-stage.txt", "boot.log", "diag-NNN.txt", "logs/", "Overclock",
+        for needle in ("First start", "Clocks", "Shaders", "Sound", "Flicker", "Stops", "OC_CLOCKS", "OC_RATES", "OC_SOC",
+                       "PREWARM", "APU_VOICES", "out-of-memory", "boot-ui.log", "diag-NNN.txt", "logs/", "Overclock",
                        "NEVER send saves/", "First-time setup finished", "start Ninja Gaiden Black again", "rsync -rtv",
-                       "application mode", "Minus+R", "skip_intro", "A/B recipes", "First-time setup complete",
-                       "Handheld vs docked", "NGB_APU_VP=guest      rc9 sound timing"):
+                       "application mode", "Minus+R", "A/B recipes", "First-time setup complete",
+                       "NGB_APU_VP=guest", "NGB_DYN_RES=0", "NGB_OC_PROBE=1"):
             self.assertIn(needle, chk)
         # every ngb-env.txt key the build reads is in the A/B recipes section, with the diag lines to read
         recipes = chk[chk.index("A/B recipes (one ngb-env.txt key per run)"):]
@@ -322,6 +322,17 @@ class Texts(Base):
         self.assertIn("not in this build", a)
         self.assertIn("Off by default", b)
         self.assertIn("test Mild then Boosted; confirm restore after exit", b)
+
+    def test_licence_files_ship_and_are_required(self):
+        self.make()
+        for name in package.LEGAL_FILES:
+            self.assertTrue(os.path.isfile(self.app(package.LEGAL_DIR, name)))
+        with open(self.app(package.LEGAL_DIR, "NOTICES.txt"), encoding="utf-8") as fh:
+            txt = fh.read()
+        for needle in ("libnx", "NXVK", "zstd", "hacBrewPack", "GPL"):
+            self.assertIn(needle, txt)
+        os.remove(self.app(package.LEGAL_DIR, "NOTICES.txt"))
+        self.assertTrue(any("licence file" in p for p in pkgverify.verify(self.pdir)))
 
     def test_required_layout_matches_the_runtime_source(self):
         """The directories verify demands are the ones the NRO resolves (path_map.cpp, boot main, main.cpp)."""

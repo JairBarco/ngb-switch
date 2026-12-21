@@ -441,6 +441,13 @@ int run(const BootOptions& opt, BootReport& rep) {
         }
         // Step-down backoff: on by default (rc7); NGB_GAME_SPEED_BACKOFF=0 is the A/B back to the rc6 controller.
         if (const char* e = std::getenv("NGB_GAME_SPEED_BACKOFF")) gc.down_backoff = e[0] != '0';
+        // rc10 A/B: NGB_GAME_SPEED_MAX_TICKS=1..4 caps the catch-up (default 4); NGB_GAME_SPEED_STEADY=1 holds a steady
+        // tick count (GameSpeedConfig::steady).
+        if (const char* e = std::getenv("NGB_GAME_SPEED_MAX_TICKS")) {
+            const long n = std::strtol(e, nullptr, 10);
+            if (n >= 1 && n <= 4) gc.max_ticks = static_cast<uint32_t>(n);
+        }
+        if (const char* e = std::getenv("NGB_GAME_SPEED_STEADY")) gc.steady = e[0] == '1';
         g_gs_backoff_on.store(gc.down_backoff, std::memory_order_relaxed);
         if (gc.addresses_known()) {
             rt->game_speed.reset(new rt::GameSpeed(gc));

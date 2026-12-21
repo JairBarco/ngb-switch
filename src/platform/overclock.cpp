@@ -242,7 +242,8 @@ std::string overclock_status_text(const OverclockStatus& s) {
     const std::string fights = s.os_fights ? " (the OS keeps reverting it: " + std::to_string(s.reasserts) + " times)" : std::string();
     if (s.eff_cpu != 0 && s.eff_cpu >= need_cpu && s.eff_gpu >= need_gpu) return "overclock active: " + eff + fights;
     if (!moved && s.eff_cpu != 0) return "overclock requested but not applied (clocks unchanged: " + eff + ")";
-    return "overclock partial: wanted CPU " + mhz(need_cpu) + " / GPU " + mhz(need_gpu) + " MHz, system holds " + eff;
+    // The set call succeeded but the read-back stayed lower: the console (pcv/clkrst table, firmware) capped the request.
+    return "overclock capped by the console: requested CPU " + mhz(need_cpu) + " / GPU " + mhz(need_gpu) + " MHz, got " + eff + fights;
 }
 
 bool OverclockController::on_mode_change(OpMode m) {

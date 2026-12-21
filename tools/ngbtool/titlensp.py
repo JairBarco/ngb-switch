@@ -23,7 +23,9 @@ from . import forwarder as fw
 from . import paths
 from . import recipes as recipes_mod
 
-TITLE_SEED = "ngb-switch-title:aio:v1"
+# v2 from rc10: a new title ID so HOME shows the new icon (rc7.1-rc9 used aio:v1 = 0x015F6E3AB03DF000 and HOME kept
+# a cached icon). Saves, settings and caches live on sdmc:/switch/ngb-switch, so they carry over.
+TITLE_SEED = "ngb-switch-title:aio:v2"
 NSP_NAME = "ngb-switch-%s.nsp"
 STACK = "0x800000"      # main thread stack (the hbloader value is 1 MiB; the game wants room)
 INSTALL_NAME = "INSTALL-NSP.txt"
@@ -150,6 +152,8 @@ def write_install(nsp: str, sha: str, version: str) -> str:
     p = os.path.join(os.path.dirname(nsp), INSTALL_NAME)
     with open(p, "w", encoding="utf-8", newline="\r\n") as fh:  # NOSONAR next to the NSP, folder validated by checked_path
         fh.write(render_install(os.path.basename(nsp), os.path.getsize(nsp), sha, version, title_id()))
+    from . import package   # the licences travel with the NSP as with the folder package
+    package.write_legal_files(os.path.join(os.path.dirname(nsp), package.LEGAL_DIR))
     return p
 
 
