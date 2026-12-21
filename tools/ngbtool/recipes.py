@@ -16,6 +16,8 @@ import sys
 import zlib
 from typing import Dict, List, Tuple
 
+from . import paths
+
 MAGIC = b"NGBR"
 VERSION = 1
 HEADER = 32
@@ -33,9 +35,26 @@ def _key128(data: bytes) -> Tuple[int, int]:
     return struct.unpack("<QQ", d[:16])
 
 
+def _checked(path: str, write: bool = False) -> str:
+    """User-supplied paths (CLI) are resolved here before any file is opened. A list is game-derived, so it is never
+    written inside the repository."""
+    if not isinstance(path, str) or not path.strip() or "\0" in path:
+        raise RecipeError("empty or invalid path")
+    rp = os.path.realpath(os.path.expanduser(path))
+    if write:
+        if os.path.isdir(rp):
+            raise RecipeError("%s is a folder" % rp)
+        if paths.is_within(rp, paths.REPO_ROOT):
+            raise RecipeError("refusing to write a recipe list inside the repository (%s)" % rp)
+    elif not os.path.isfile(rp):
+        raise RecipeError("%s is not a file" % rp)
+    return rp
+
+
 def read(path: str) -> List[bytes]:
     """The file's records (request bytes plus optional u32 use count), in file order."""
-    with open(path, "rb") as fh:
+    path = _checked(path)
+    with open(path, "rb") as fh:  # NOSONAR path resolved and checked by _checked
         f = fh.read()
     if len(f) < HEADER or f[:4] != MAGIC:
         raise RecipeError("%s: not a recipe list (no NGBR header)" % path)
@@ -108,12 +127,13 @@ def check(path: str) -> int:
 
 
 def write_atomic(path: str, data: bytes) -> None:
+    path = _checked(path, write=True)
     tmp = path + ".tmp"
-    with open(tmp, "wb") as fh:
+    with open(tmp, "wb") as fh:  # NOSONAR path resolved and checked by _checked (outside the repository)
         fh.write(data)
         fh.flush()
         os.fsync(fh.fileno())
-    os.replace(tmp, path)
+    os.replace(tmp, path)  # NOSONAR path resolved and checked by _checked
 
 
 def main(argv=None) -> int:

@@ -49,7 +49,12 @@ PGO_MAGIC = (b"adcg", b"oncg")   # GCC's 'gcda' / 'gcno' magic, little-endian
 # Pipeline cache files (src/gfx/pipeline_cache.hpp): shader modules, the VkPipelineCache blob, recipe lists. Recorded
 # from the player's game (the shipped shader-recipes.bin too): blocked by name and by magic under any name, never waived.
 CACHE_MAGIC = (b"NGB" + b"M", b"NGB" + b"P", b"NGB" + b"R")
-BAD_CACHE_NAME = re.compile(r"(?:^|/)(?:[^/]*recipes[^/]*\.bin|pipelines\.bin|modules\.bin|prewarmed\.bin)$", re.I)
+CACHE_NAMES = ("pipelines.bin", "modules.bin", "prewarmed.bin")
+
+
+def bad_cache_name(rel):
+    name = rel.rsplit("/", 1)[-1].lower()
+    return name in CACHE_NAMES or (name.endswith(".bin") and "recipes" in name)
 # The I/O trace (NGB_IO_TRACE) and the recorded prefetch list (`ngb io-prefetch-list`, ADR 0030 item (m)) name game files
 # and their access order. The trace's name is the player's choice, so both are also recognised by their first line.
 IO_HEADS = (b"# ngb io trace v1", b"# ngb io prefetch list v1")
@@ -136,7 +141,7 @@ def scan(rel, size, opener, cfg):
     allowed = any(fnmatch.fnmatch(rel, p) for p in cfg.allow)
     # Rules that an allow-list entry may NOT waive: game formats, names that are game-derived, deny-listed hashes,
     # and (repo mode) blocked extensions and folders (REV-2: an allow entry must never waive these).
-    if BAD_NAME.search(rel) or BAD_ORDER.search(rel) or BAD_ICALL_NAME.search(rel) or BAD_CACHE_NAME.search(rel):
+    if BAD_NAME.search(rel) or BAD_ORDER.search(rel) or BAD_ICALL_NAME.search(rel) or bad_cache_name(rel):
         why.append("game-derived filename")
     if not cfg.artifacts:
         if BAD_EXT.search(rel):
