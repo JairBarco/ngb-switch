@@ -2404,20 +2404,25 @@ VkNvRenderer::Img* VkNvRenderer::texture(const std::shared_ptr<const gfx::NvText
 // wrote new texels at that address, so these bytes come back only if the old texels do), then least recently used.
 // Which entries stay never changes a frame: a texture evicted and drawn again is uploaded again from the same texels.
 // An evicted image the GPU may still read (its last batch has not completed) is destroyed later (reap_graveyard), so
-// eviction never waits for the GPU.
+// eviction never waits for the GPU. NGB_PGRAPH_TEX_EVICT=lru restores plain LRU for same-binary A/Bs.
 void VkNvRenderer::evict_textures(std::uint64_t need) {
+    static const bool lru_only = [] { const char* e = std::getenv("NGB_PGRAPH_TEX_EVICT"); return e && !std::strcmp(e, "lru"); }();
     const std::uint64_t limit = need >= tex_budget_ ? 0 : tex_budget_ - need;
     struct Cand {
-        bool live;
+        bool live;   // sort key: dead entries first (always true for NGB_PGRAPH_TEX_EVICT=lru)
         std::uint64_t last_use, hash;
+        bool dead;
         bool operator<(const Cand& o) const {
             return live != o.live ? !live : last_use != o.last_use ? last_use < o.last_use : hash < o.hash;
         }
     };
     std::vector<Cand> tc;
-    for (const auto& t : textures_)
-        if (t.second.last_use + 2 <= flips_ && (tex_bytes_ > limit || (need == 0 && t.second.last_use + 1800 <= flips_)))
-            tc.push_back(Cand{!t.second.src.expired(), t.second.last_use, t.first});
+    for (const auto& t : textures_) {
+        if (t.second.last_use + 2 > flips_ || (tex_bytes_ <= limit && (need != 0 || t.second.last_use + 1800 > flips_)))
+            continue;
+        const bool dead = t.second.src.expired();
+        tc.push_back(Cand{lru_only || !dead, t.second.last_use, t.first, dead});
+    }
     if (tc.empty()) return;
     std::sort(tc.begin(), tc.end());
     for (const auto& c : tc) {
@@ -2431,7 +2436,7 @@ void VkNvRenderer::evict_textures(std::uint64_t need) {
         retire(it->second);
         textures_.erase(it);
         ++work_.textures_evicted;
-        if (!c.live) ++work_.tex_evicted_dead;
+        if (c.dead) ++work_.tex_evicted_dead;
         if (evicted_hashes_.size() < 65536) evicted_hashes_.insert(c.hash);
     }
 }
