@@ -24,7 +24,7 @@ def _make_icon_module():
 class VersionTests(unittest.TestCase):
     def test_reads_version_file(self):
         v = version.read_version()
-        self.assertEqual(v, "0.9.0-rc9")
+        self.assertEqual(v, "0.9.0-rc10")
         with open(os.path.join(ROOT, "VERSION")) as fh:
             self.assertEqual(fh.read().strip(), v)
 
