@@ -782,6 +782,7 @@ int main(int argc, char** argv) {
         perf.update_boost(bin);
     }
     clocks.diag_snapshot("perf-applied");
+    platform::FocusRegain focus_regain;
     u64 perf_snap_t0 = now_ms();   // OC_CLOCKS again 2 s and 10 s after the boot request and after each mode change
     int perf_snap_next = 0;
     std::string perf_snap_tag = "boot";
@@ -1104,6 +1105,7 @@ int main(int argc, char** argv) {
     sc.pause = &pause;
     sc.clock_backend = clocks.ok() ? &clocks : nullptr;   // constructed right after the diag log opened (above)
     overlay::Session session(sc);
+    if (session.boot_safe_mode()) diag_note("BOOT_SAFE graphics reset to defaults: two launches in a row ended before the first game frame (old file: settings.toml.crashed)");
     sw::ClockFocusGuard clock_guard;  // sleep / HOME / exit request: stock clocks
     session.on_saved = [&](const std::string& p) { milestone(ms::kSettingsSaved, "path=" + p); };
     // OC-2: apply / re-assert / failure lines with stock, target and effective (read-back) MHz.
@@ -1701,6 +1703,13 @@ int main(int argc, char** argv) {
             }
         }
 
+        if (focus_regain.update(appletGetFocusState() == AppletFocusState_InFocus)) {
+            // Back from HOME, a library applet or sleep: the system may have dropped the performance configuration meanwhile.
+            perf.apply_official(op_mode(), "focus-regain");
+            perf_snap_t0 = now_ms();
+            perf_snap_next = 0;
+            perf_snap_tag = "focus-regain";
+        }
         const present::OutputMode m = console_mode();
         if (m != pres->mode()) {
             if (!pres->set_mode(m)) {
@@ -1840,6 +1849,7 @@ int main(int argc, char** argv) {
             have_game_frame = game_frame_ever = true;
             milestone("FIRST_GAME_FRAME", std::to_string(game_frame.w) + "x" + std::to_string(game_frame.h));
         }
+        if (game_frame_ever) session.game_frame_seen();   // ends a crash loop before the first game frame (Session::boot_safe_mode)
         {   // Overclock read-back (diagnostics only): clocks as the system reports them right after a profile change, then 2 / 10 / 30 s
             // later, to show whether the rates moved at all and whether the system took them back (apm reasserting its own).
             static settings::OverclockProfile oc_seen = settings::OverclockProfile::Off;
