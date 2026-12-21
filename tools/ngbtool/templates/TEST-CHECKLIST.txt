@@ -6,274 +6,84 @@ NRO sha256 @NRO_SHA@
 NRO size   @NRO_BYTES@ bytes
 Package    @CREATED@, game files: @GAME_MODE@
 @PROFILE_NOTE@
-What's new in rc9 (since rc8)
-------------------------------
-rc9 REPLACES rc8: install it over rc8 the same way (saves and settings stay).
-  - Draw upload ring split from the main ring (32 MiB), less copying per draw in fights. Same picture.
-  - Faster range lookups in the command decoder (rangebase v2). Same picture.
-  - Ping-pong present: fewer GPU stalls at the end of a frame. Same picture.
-  - Draws now WAIT for their pipeline to compile (up to 400 ms per frame) instead of being skipped, so scene entry
-    should no longer show missing objects. A short hitch at scene entry is possible instead.
-  - New stability test suite (development only, no change for you).
-If rc9 is worse than rc8, go back one thing at a time with a line in ngb-env.txt:
-  NGB_PGRAPH_DRAW_WAIT=critical   rc8 behaviour: skip 3D draws while their pipeline compiles (try if scene entry hitches)
-  NGB_PGRAPH_PRESENT_COPY=1       the old present path (no ping-pong)
-  NGB_SPLIT_RING=0                no separate upload ring (every draw copies as before)
-  NGB_RENDER_SPLIT=0              one drawing thread (rc7 way)
+rc10 REPLACES rc9. Install it as INSTALL.txt says (rsync, not a Finder drag), run in application mode (hold R while
+opening a game), at the default settings, with the console charged or on the charger. Write this sha256 on every
+report. Tick each line PASS, FAIL or SKIP with a short note. No ngb-env.txt unless a test asks for it.
 
-What's new in rc8 (since rc7)
-------------------------------
-  - One-file install (NSP): the game can be installed as a HOME-menu title with the game files inside it. See
-    INSTALL-NSP.txt next to the .nsp if you were given one. When installed that way the game reads its files from the
-    title first (romfs:/game), else from /switch/ngb-switch/game as before. This folder install still works.
-  - Faster drawing in busy scenes (fights): less processor work per model, faster command decoding. Same picture.
-  - Sound resampling is the long (sinc) filter by default; NGB_APU_SRC=linear in ngb-env.txt is the rc9 sound (see
-    "A/B recipes" in TEST-CHECKLIST.txt).
-  - Better fight diagnostics in diag-NNN.txt: PROF_CLASS (per scene type: did it hold 30 fps), WORST ... why= (what
-    made the slowest frames slow) and HOTR (where the drawing thread spends its time). Please send one fight log
-    (TEST-CHECKLIST.txt test 19).
-  - Drawing commands are now read and turned into GPU work on two threads (render split, on by default). Same picture.
-    NGB_RENDER_SPLIT=0 in ngb-env.txt goes back to one thread (test 21).
-  - Fewer GPU stalls between drawing steps, and faster full-screen clears. Same picture.
-  - Profile-guided build of the game code when the build folder has a matching training profile (MANIFEST.json
-    provenance.pgo): hot code packed for the console's instruction cache. Same picture and sound. If a level crashes
-    or behaves differently from rc7, note it (a rebuild with --no-pgo compares).
-  - Shadows are still OFF by default (since rc7).
+Tests
+-----
+[ ] 1. First start     fresh card: "First-time setup" notice, then the game restarts (or says start it again). Then the
+                       "Preparing shaders N / M" screen (B or + skips it). boot-ui.log has a PREWARM line when it ran
+                       to the end. Second launch: no waiting. Note how long the shader screen took.
+[ ] 2. Boot and quit   black screen is normal; the title comes up. + is Start and never quits. Hold + and - for 3 s
+                       quits to the homebrew menu; HOME works. Minus + R (0.5 s) opens the settings menu.
+[ ] 3. Clocks          the new performance configuration. In the newest diag-NNN.txt or boot.log send the OC_CLOCKS,
+                       OC_RATES and OC_SOC lines. Docked and handheld, one level each: does it feel smoother than
+                       rc9? Loading screens should be shorter (CPU boost). Overclock must read Off; clocks are stock
+                       again after quitting. Optional: NGB_OC_PROBE=1 adds one OC_PROBE line.
+[ ] 4. Shaders         first-launch PREWARM line (total, done, ms). Then enter 3 or 4 new areas, cutscenes or fights:
+                       any hitch or object missing for a moment? PIPELINES line: skipped_draws and
+                       draw_wait_timeouts near 0 is good.
+[ ] 5. Sound           movie and music in the first levels (New Game, do not skip the opening movie). Breaks, repeats,
+                       echo, "twice"? Send the AUDIO line (underruns_per_s, concealed_ms) and APU_VOICES (stall_pauses,
+                       stall_ms, holds_given_up) from the newest diag-NNN.txt. Room reverb is off by default; try it
+                       once in Settings > General > Room reverb and say if the original console sounds like it.
+[ ] 6. Flicker         loading screens and scene changes: white flashes, flicker, wrong colours? Say where and for how
+                       long. Look at the HITCH lines of the diag.
+[ ] 7. Stops           play 20 minutes through several levels, docked and handheld, and dock/undock once. Any freeze,
+                       stop, crash or out-of-memory? Note the scene and the minute. The CRASH line in diag-NNN.txt
+                       says why a run ended. Sleep and wake once.
+[ ] 8. Basics          saves load after a restart, controls and rumble work, widescreen applies after a restart,
+                       HOME tile and icon right (NSP or your own forwarder).
+[ ] 9. A fight         (most useful) no ngb-env.txt, Balanced, handheld: 2-3 minutes in a fight with several enemies. Say
+                       smooth, uneven or slow. Send the newest diag-NNN.txt (PROF_CLASS, WORST) and boot-ui.log. Do the
+                       same fight docked if you can.
 
-Shadows are off by default; see test 17 for the shadows comparison.
+What is new in rc10 (since rc9)
+-------------------------------
+  - Official performance configuration and CPU boost at boot (clocks).
+  - First-time setup is a notice, not the "could not start" screen; a failed start writes a BOOT_FAIL line.
+  - Shaders are prepared at the first launch ("Preparing shaders", B or + skips); the list is kept across updates.
+  - Sound chip on its own thread, pauses during game stalls; long (sinc) resampling by default; room reverb option.
+  - HOME icon in all 16 languages.
+  - The shadow map (NGB_PGRAPH_SHADOWS=map) is off by default and only in builds that include it.
 
-Write this sha256 on every report so we know which build you ran. Copy switch-sd/ (or unzip the zip) to the SD root as
-INSTALL.txt says (rsync -rtv, not a Finder drag). Run in application mode (hold R while opening a game, then start
-ngb-switch from the homebrew menu), at stock clocks, with the console charged or on the charger. Tick each line: PASS, FAIL or SKIP, plus a note.
+A/B recipes (one line in ngb-env.txt per run)
+---------------------------------------------
+Only when we ask. Same save, same place, same 3-5 minutes. Run A has no ngb-env.txt. Run B has ONE line from the list
+and nothing else; delete the file after. Note each run's diag-NNN.txt (the number is in boot-ui.log, DIAG_LOG) and tell us
+which run was better. Make the file on a computer: a plain-text file named exactly ngb-env.txt (not .txt.txt) in
+switch/ngb-switch/, one KEY=VALUE per line. An unknown key is ignored (boot log: ENV_FILE ... skipped=).
 
-[ ] 0. First start on a fresh card: the screen says "First-time setup complete - restarting..." for about 3 seconds and the
-                   program restarts by itself (you may see a black screen for a few seconds, then the game boots). If your
-                   launcher cannot restart it, the screen says "First-time setup finished: start Ninja Gaiden Black again"
-                   for 6 seconds and exits: start it again. boot-ui.log has RELAUNCH, RELAUNCH_NOTICE and then RELAUNCH_OK on
-                   the second start (RELAUNCH_CHAIN_FAILED if the restart did not happen). Note PASS if it then boots; plus
-                   quits at any time.
-[ ] 1. Boot        launches from the homebrew menu. A plain black screen for a few seconds is normal. If text appears
-                   ("Loading game data... N s") it is still loading. Hold Y at the start to see the full boot details
-                   (steps, progress, elapsed time). The game's own notice screens and the intro movie (about a minute)
-                   come before the title menu; it then reaches the title without a crash. Note how long the black
-                   screen lasted and how long until the title. If it stays on one step for more than 60 seconds, send
-                   boot-ui.log (and note the step and any "Still loading" line).
-[ ] 1b. Quit      + is the game's Start and must NEVER quit by itself: press and hold + on the black screen, during the intro and in play;
-                   nothing exits (the game takes it as Start). Then check the deliberate ways out, each quits to the homebrew menu within a
-                   few seconds and never hangs: (a) Minus+R held 0.5 s, Save page, "Exit to homebrew menu", A twice; (b) hold + and - for
-                   3 s (countdown shows, letting go at 2 s cancels it); (c) on a stuck boot or with the boot details showing (hold Y)
-                   and before the first game picture, hold + for 2 s. boot-ui.log ends with "EXIT user quit (<reason>) during <step>".
-                   Also: a quick Minus+R tap in play does NOT open the menu.
-[ ] 2. Video       picture is stable and not garbled; check the menu, one level and a cutscene. Try handheld and docked
-                   (dock and undock once while playing).
-[ ] 3. Audio       music, effects and voices play, without crackle or drift; master volume in Minus+R works.
-[ ] 4. Input       every button, both sticks, triggers and rumble do what you expect with layout "xbox"; try "switch"
-                   and "classic". Minus+R opens and closes the settings menu (check Overclock reads Off and skip_intro is off by default).
-[ ] 5. Save/load   start a game, save, quit to the title, load it; restart the program and load again.
-[ ] 6. FPS feel    for each graphics preset (Performance, Balanced, Quality, Enhanced), docked and handheld, play the
-                   same busy scene for a minute and write "smooth", "uneven" or "slow". Turn on the frame-time graph
-                   in the menu to see it. Also try the 30 lock.
-[ ] 7. Memory      play 20 minutes through several levels; note any crash or out-of-memory message, the scene it
-                   happened in, and whether you were docked.
-@OVERCLOCK_LINE@
-[ ] 9. Home tile   only if you made a forwarder with your own app (INSTALL.txt, Home-menu shortcut): the tile and icon show on
-                   the HOME menu; title "Ninja Gaiden Black", author "ngb-switch contributors" and the version are
-                   right; it launches the game in application mode; quitting returns to the HOME menu. Risks: needs
-                   Atmosphere with signature patches; installed unsigned titles can be flagged online (stay offline or
-                   use emuMMC); a firmware update can break the signature patches.
-[ ] 10. Cave-wall seam check (first mission, river cave after the waterfall). Look at the rock walls of the cave: is there a hard
-                   vertical line where one side of the wall has a different colour or pattern (for example warmer and
-                   yellower on the left, bluer on the right), or do surfaces look smeared? PASS: none. If the seam is still
-                   visible: take a photo or a short video of the screen, send the logs as usual, and then do ONE more run
-                   with "BC off": create the file /switch/ngb-switch/ngb-env.txt as described in INSTALL.txt with the single
-                   line  NGB_PGRAPH_BC=0  , start the game, go to the same place and look again, then say whether the
-                   seam is still there. Delete ngb-env.txt afterwards to go back to normal. The newest logs/diag-NNN.txt
-                   has a TEXTURES line (BC on or off, uploads, evictions) that tells us which run it was.
-[ ] 11. Async vs sync A/B (NGB_PUSHER=sync) (async is the default since rc6: the game reads its drawing commands on a second core). If anything looks wrong
-                   (flicker, missing or odd shadows, freezes): put the single line  NGB_PUSHER=sync  in
-                   /switch/ngb-switch/ngb-env.txt (on a computer: new plain-text file in switch/ngb-switch/, save as exactly
-                   ngb-env.txt, not .txt.txt) and send the diag. Compare the two, same save, same place (first mission,
-                   river): Run A (async): no ngb-env.txt; play 5 minutes, quit. Run B (sync): ngb-env.txt with
-                   NGB_PUSHER=sync ; play the same 5 minutes, quit; delete ngb-env.txt afterwards. For each run say: do
-                   characters cast real shadows (shaped like the character) or round blobs; which one feels smoother;
-                   any hang or stutter. In each logs/diag-NNN.txt copy the last PUSHER line (mode=async or sync,
-                   fallbacks=, fallback_reason=) and the last RENDER_PHASES line (busy_ms, transform_ms, gpu_ms). PASS: run A
-                   has fallbacks=0 and is not worse than run B.
-[ ] 12. Overclock Mild/Boosted/High (OC_* lines)  only if the menu has Overclock (it is OFF by default): same save, same place, 5 minutes
-                   each at Off, Mild, Boosted and High (set it in Minus+R, then keep the setting for the whole run). Compare
-                   smoothness (fps feel, judder, hitches), heat (how warm the console gets) and battery drain (percent lost in
-                   the 5 minutes). Note any crash, freeze or screen glitch; if the console reverts the clocks by itself, say when.
-                   Send the OC_SET, OC_CLOCKS and OC_REVERT lines from the newest diag-NNN.txt and boot.log. After quitting,
-                   clocks must be back to stock.
-[ ] 13. Widescreen after a restart: in Minus+R turn Widescreen on (or off), quit the game fully, start it again. The picture
-                   must fill the screen in 16:9 (on), or show 4:3 (off), nothing stretched. A change only applies after a restart.
-[ ] 14. Info page fps/speed: open Minus+R, go to the Info page. It shows the real game fps and the speed %. In the first
-                   mission write both numbers (full speed is about 60 fps / 100 %, or 30 fps / 100 % with "30 (full speed)").
-                   The GAME_SPEED line in diag-NNN.txt should agree.
-[ ] 15. Phase-lock A/B (NGB_PACE_PHASE_LOCK=1) (optional, at 60): same save and place (a light area or the menus where the game makes 60), 5 minutes
-                   as normal, then 5 minutes with the line  NGB_PACE_PHASE_LOCK=1  in /switch/ngb-switch/ngb-env.txt (if
-                   the file already has NGB_PUSHER=sync, add this as a second line); delete the line afterwards. Say which
-                   run looks smoother (less judder when panning the camera) and whether either feels laggier. In each
-                   boot-ui.log copy the last PACING_STATS line (with the lock on it ends phase_lock=1 locked=1 slack_ms=...).
-[ ] 16. Audio in a busy scene: in a fight with several enemies (or any loud scene) listen to the music for 2 minutes. Say if you hear
-                   echo, two tracks at once, crackle, pauses or drift; when the game runs slow the music may pause briefly (that is
-                   expected). Send the AUDIO line and the "streams:" lines from the newest diag-NNN.txt (and boot-ui.log).
-                   Optional A/B: NGB_APU_PACE=wall or =guest, see "A/B recipes".
-[ ] 17. Shadows A/B (NGB_PGRAPH_SHADOWS=legacy): same save, same place, 5 minutes with no ngb-env.txt (rc7 default:
-                   shadow-map draws are drawn lit, i.e. no shadows), then 5 minutes with the single line  NGB_PGRAPH_SHADOWS=legacy
-                   in /switch/ngb-switch/ngb-env.txt (rc6 behaviour; delete the file afterwards). Do the shadows in the legacy run
-                   look right (shaped like the character) or wrong (black areas, flicker, wrong place)? Say which run is smoother.
-                   Send the UNSUPPORTED line from each diag-NNN.txt (with the key it shows shadow_lit*N).
-[ ] 18. Game-speed backoff A/B (NGB_GAME_SPEED_BACKOFF=0): same save, same busy place (a fight with effects), 5 minutes with no
-                   ngb-env.txt (rc7 default), then 5 minutes with the single line  NGB_GAME_SPEED_BACKOFF=0  (rc6 behaviour;
-                   delete it afterwards). Which run has fewer moments where the motion speeds up and slows down (switching
-                   between 30 and 60)? Send the GAME_SPEED and GAME_SPEED_BACKOFF lines and FRAMES from each diag-NNN.txt.
-[ ] 19. Fight log (the most useful test for rc9): no ngb-env.txt, Balanced, handheld. First mission, find a fight with several
-                   enemies and fight for 2-3 minutes, then quit with the menu's Exit (or hold + and - for 3 s). Note the clock
-                   time when the fight started and whether it felt smooth, uneven or slow. Send the newest logs/diag-NNN.txt
-                   and boot-ui.log. That file has the PROF_CLASS lines (cls=gameplay: over30_pct = share of game frames
-                   that missed 30 fps), WORST ... why= (the cause of each slow frame) and HOTR (drawing thread hot spots).
-                   If you can, do the same fight docked and send that file too.
-[ ] 20. Sound A/B (NGB_APU_SRC=linear): same save, same place with music and effects, 3 minutes with no ngb-env.txt,
-                   then 3 minutes with the single line  NGB_APU_SRC=linear  (the rc9 sound; delete it afterwards). Which
-                   run sounds clearer (highs, voices)? Any new crackle or pauses? Send the AUDIO line from each diag-NNN.txt and AUDIO_STATS from
-                   each boot-ui.log.
-[ ] 21. Render split A/B (NGB_RENDER_SPLIT=0)  The split is ON by default. Same fight as test 19, 3 minutes with no
-                   ngb-env.txt, then 3 minutes with the single line  NGB_RENDER_SPLIT=0  (one drawing thread, the rc7
-                   way; delete it afterwards). Which run stutters less? Any flicker, missing objects or freeze? Send
-                   PROF_CLASS, WORST, RENDER_PHASES, the SPLIT line and the PACING line from each diag-NNN.txt (SPLIT
-                   says mode=split, or mode=inline with fallback=1 reason=... if it switched itself off).
-[ ] 22. Scene-entry hitches / missing objects (rc9 draw wait): no ngb-env.txt. Enter 3 or 4 new areas, cutscenes or fights
-                   for the first time. Note any hitch (how long) or object that is missing for a moment. Then look in the
-                   diag-NNN.txt PIPELINES line: draw_wait_timeouts (waits that hit the 400 ms budget) and skipped_draws
-                   (draws dropped). Both near 0 and no missing objects = good. If it hitches, 3 minutes with the single line
-                   NGB_PGRAPH_DRAW_WAIT=critical (rc8 way; delete it afterwards) and say which run is better. Send both files.
-[ ] 23. Sound check (rc10: sound chip on its own thread, long resampling filter). No ngb-env.txt. Two scenes: the
-                   opening story movie (New Game, do not skip) and the first cave walk of mission 1.
-                   a) Handheld vs docked, same scene: film each scene once in handheld (the Switch speakers) and once
-                      docked with the TV's sound (or headphones in handheld). Same phone, same distance. The Switch's
-                      own speakers cut the highs; the docked recording tells the speaker apart from the game's sound.
-                   b) Breaks, repeats, "twice", echo: still there? Where (movie, music, footsteps)?
-                   c) One run per line below (one line in ngb-env.txt, same scene, delete it afterwards). Say which
-                      sounds better or worse than no ngb-env.txt and send each diag-NNN.txt:
-                        NGB_APU_VP=guest      rc9 sound timing (breaks expected in hitches)
-                        NGB_APU_SRC=linear    rc9 resampling (duller highs expected)
-                        NGB_APU_PACE=wall     no stream hold (old music repeats expected when the game slows)
-                        NGB_APU_LISTS=no3d    3D sounds muted (footsteps, enemies, ambience): which sounds vanish?
-                   d) Room reverb: in game, Settings > General > Room reverb On (no file needed), same two scenes, then
-                      Off again. Which one sounds more like the original Xbox (footsteps, enemies, cave ambience)? Too
-                      much echo, or too little?
-                   Lines to send: AUDIO (underruns_per_s, concealed_ms, vp_skipped) and APU_VOICES (holds_given_up,
-                   stall_pauses, stall_ms) from each diag-NNN.txt.
+  NGB_APU_VP=guest          sound chip on the game thread (rc9 timing): do breaks come back?
+  NGB_APU_SRC=linear        rc9 resampling: duller highs?
+  NGB_APU_PACE=wall|guest   sound pacing on the wall clock or on the game's clock: echo, repeats, drift?
+  NGB_APU_REVERB=1          room reverb on (=0 forces it off): more like the original?
+  NGB_PREWARM_PHASE=0       no "Preparing shaders" screen; shaders build while you play (delete cache/pipelines first)
+  NGB_PGRAPH_SHADOWS=map    shadow map (only in builds that include it); =legacy is the rc6 shadows
+  NGB_PGRAPH_DRAW_WAIT=critical  rc8 way: skip 3D draws while their pipeline compiles (scene-entry hitches?)
+  NGB_PGRAPH_PRESENT_COPY=1 the old present path
+  NGB_SPLIT_RING=0          no separate upload ring
+  NGB_RENDER_SPLIT=0        one drawing thread: flicker, missing objects, freezes?
+  NGB_DYN_RES=0             dynamic resolution off: smoother or sharper?
+  NGB_OC_PROBE=1            one extra OC_PROBE clock line (nothing else changes)
 
-v0.9.0-rc9 note (+ is Start and never quits, hold + and - for 3 s to leave): this build writes /switch/ngb-switch/logs/diag-NNN.txt (frame-time histograms, memory peaks, crash
-reason, and the PROF/HOT/WORST/PROF_CLASS/HOTR, PUSHER, PACING, RENDER_PHASES, TEXTURES, AUDIO and GAME_SPEED lines). Please run each numbered test in one session without restarting where you can, so the file covers the whole
-test; note the time (or the "t=" of the block) when something went wrong.
-
-How to make and delete ngb-env.txt (only when a step above asks for it)
-------------------------------------------------------------------------
-  1. Put the SD card in your computer and open switch/ngb-switch/.
-  2. Make a new plain-text file (Notepad, TextEdit in plain-text mode, nano). Type ONE key per line, for example:
-         NGB_PUSHER=sync
-         NGB_PACE_PHASE_LOCK=1
-     Lines starting with # are comments. No spaces around the =.
-  3. Save it as exactly  ngb-env.txt  (not ngb-env.txt.txt) in switch/ngb-switch/, eject the card, start the game.
-  4. To go back to normal: delete ngb-env.txt (or remove the line), eject, start again.
-  Every key is listed in "A/B recipes" below. The boot log says which keys were applied (ENV_FILE ... keys=...).
-
-A/B recipes (one ngb-env.txt key per run)
-------------------------------------------
-Use this when we ask you to "run the A/B for X". Same save, same place, same 5 minutes each time. Run A is always
-no ngb-env.txt (normal). Run B has exactly ONE key from the table, nothing else in the file. Never combine two keys in
-one run: the point is to see what that single key changes. Delete ngb-env.txt after each B run, and note the diag-NNN.txt
-of every run (the run's own number is in boot-ui.log, DIAG_LOG). From each diag file copy the LAST block's lines named in
-the right-hand column ("t=" of the block shows when). A key that is not recognised is ignored and the boot log says so
-(ENV_FILE ... skipped=).
-
-  Key (one line)            What B tests                                       Diag lines to read (last block)
-  ------------------------  -------------------------------------------------  ---------------------------------------
-  NGB_PREWARM_PHASE=0       No "Preparing shaders" screen at a first launch:   PREWARM (absent in B), PIPELINES
-                            shaders build while you play instead. Delete       (ondemand, draw_waits), HITCHES.
-                            cache/pipelines/ before both runs (a first run).
-  NGB_PUSHER=sync           The game's drawing commands are read on the game   PUSHER (mode=sync, fallbacks=),
-                            thread instead of a second core (async is the      RENDER_PHASES (busy_ms, transform_ms,
-                            default). Shadows, flicker, freezes, smoothness.   gpu_ms), FRAMES, HITCHES.
-  NGB_PGRAPH_GPU_VP=0       Vertex programs (models, skinning, shadows) on     RENDER_PHASES (transform_ms, gpu_ms),
-                            the processor instead of the GPU.                  PROF/HOT/WORST, FRAMES.
-  NGB_PGRAPH_BC=0           Textures decoded on the processor instead of the   TEXTURES (bc=off, cpu_dxt, uploads,
-                            GPU's block-compressed path (the cave-wall seam).  evicted), HITCH ... tex_uploads=.
-  NGB_PGRAPH_SYNC_UBER=1    Old first-use pipeline compile on the render       PIPELINES (sync_compiles, sync_ms,
-                            thread (hitches while loading) instead of the      sync_max_ms, skipped_draws, uber_built),
-                            background compile (the default).                  HITCH and HITCHES lines (skipped_draws,
-                                                                               sync_compiles, worker_builds).
-  NGB_PACE_PHASE_LOCK=1     60 fps smoothness test: frames locked to the       PACING_STATS (ends phase_lock=1 locked=1
-                            display's phase (judder when panning).             slack_ms=...), FRAMES.
-  NGB_APU_PACE=guest        Sound engine on the game's own clock (rc5 way)     AUDIO (vp_pace=guest, underruns_per_s,
-                            instead of the wall clock (rc6 default).           vp_skipped, fill_min_ms), APU_VOICES.
-                            Crackle, drift, sound speeding up or slowing.
-  NGB_APU_PACE=wall         rc6 sound: wall clock without the stream holds     APU_VOICES (rings, ring_stale, holds,
-                            (rc7 default holds music at the game's write       held_ms, holds_given_up). Does the
-                            point). "Two tracks at once" or echo with it?      echo come back with it?
-  NGB_APU_BINS=front        Only the front speaker channels are mixed, the     AUDIO (clipped, clipped_blocks),
-                            rear and effect channels are left out. Muffled     APU_VOICES (effect_only).
-                            or thin sound, missing effects, or too quiet.
-  NGB_APU_LISTS=2d          Only the 2D voice list sounds (3D and multipass    APU_VOICES (list2d, list3d, listmp, and
-  NGB_APU_LISTS=no3d        muted); no3d mutes only the 3D list; nomp mutes    voices_on / voices_ended). Say which
-  NGB_APU_LISTS=nomp        only the multipass list. Which sounds vanish?      sounds disappeared (music, voices, effects).
-  NGB_APU_SCALAR=1          Sound mixed with plain code instead of the ARM     AUDIO (clipped, underruns_per_s), and
-                            vector code. Same sound expected; a difference     AUDIO_STATS mix_us_per_block in boot-ui.log
-                            means a bug in the vector path.                    (higher with this key is normal).
-  NGB_APU_VP=guest          rc9 sound timing: the sound chip runs from the     AUDIO (underruns_per_s, concealed_ms,
-                            game thread instead of its own thread (rc10        vp_skipped), APU_VOICES (stall_pauses,
-                            default), so game hitches break the sound up.      holds_given_up). Breaks, repeats with it?
-  NGB_APU_REVERB=1          Room reverb on (same as Settings > General > Room  APU A/B line in boot-ui.log; AUDIO_STATS
-                            reverb): footsteps, enemies and ambience get the   mix_us_per_block (a little higher is
-                            room echo the original console adds. Better or     normal). Say on or off sounds more like
-                            worse? Too strong? (=0 forces it off.)             the original.
-  NGB_APU_SRC=linear        The rc9 resampling (straight-line steps) instead   AUDIO (underruns_per_s, clipped) and
-                            of the default long filter (NGB_APU_SRC=sinc) for  AUDIO_STATS mix_us_per_block in boot-ui.log
-                            music (44.1 kHz) and the output's drift            (a little lower is normal).
-                            correction. Duller or gritty treble with it?
-  NGB_GAME_SPEED_BACKOFF=0  rc6 game-speed control: when the frame rate dips   GAME_SPEED (mean_fps), GAME_SPEED_BACKOFF
-                            it retries 60 fps every ~1.5 s instead of backing  (on=0, backoffs=), FRAMES, PACING_STATS.
-                            off (rc7 default). 30/60 switching, judder?
-  NGB_RENDER_SPLIT=0        rc8 default is the split ON (two drawing           PROF_CLASS (over30_pct), WORST (why=),
-                            threads); 0 goes back to one thread. Smoother      RENDER_PHASES, HOTR, FRAMES, SPLIT
-                            fights with the default? Flicker, missing          (on=0 with the line).
-                            objects, freezes?
-
-For each run say: PASS or FAIL against what the key tests, which run sounded or looked better, and any hang. What the diag
-lines mean:
-  AUDIO       sound output: underruns_per_s above 1 = crackle; vp_pace=wall or guest; clipped = samples that were too loud
-              and cut off; vp_skipped = sound frames dropped after a stall.
-  APU_VOICES  per list how many voices played (list2d, list3d, listmp, running totals since start; subtract the previous
-              block for a rate), voices_on / voices_ended, max_voices, effect_only (voices heard only through effect
-              channels), unsupported, adpcm_rewrites.
-  HITCH       one line per frame of 50 ms or more (the first 30): sync_compiles, worker_builds, skipped_draws (draws dropped
-              while their pipeline was still compiling, which includes loading screens), tex_uploads, reanchors.
-  HITCHES     the totals of those frames in each block.
-  PROF_CLASS  one line per scene type at the end of the run (menu, movie, loading, gameplay): game-frame times
-              p50/p95/p99 and over30_pct, the share of game frames slower than 33.3 ms (missed 30 fps).
-  WORST       the 8 slowest frames, each with its time split (guest_cpu, pusher, render, gpu_wait, vblank) and why=,
-              the part that made it slow.
-  HOTR        where the drawing thread spends its busy time (code offsets only, no names).
-  PIPELINES   compiles and skipped_draws so far.   PUSHER / RENDER_PHASES / TEXTURES / PACING_STATS / FRAMES: see test 11-17.
+Diag lines: AUDIO and APU_VOICES (sound), PIPELINES and HITCH (shaders, hitches), PREWARM (first-launch build), OC_* (clocks),
+PROF_CLASS and WORST (slow frames), PUSHER, RENDER_PHASES, SPLIT, FRAMES (timing), CRASH (why a run ended).
 
 Report template (copy it into your message)
 -------------------------------------------
   Build / NRO sha256:   @BUILD_ID@ / @NRO_SHA@
   Mode and preset:      docked or handheld; Performance / Balanced / Quality / Enhanced; 30 lock yes/no
-  Launch:               application mode (held R)? yes/no
-  Tests 1, 1b, 2-22:    PASS / FAIL / SKIP with a note each
-  Crash or freeze:      what you saw, in which scene, how many minutes in (the CRASH line in diag-NNN.txt says it too)
-  Files attached:       logs/diag-NNN.txt (newest, and the one before after a crash), boot-ui.log, boot-stage.txt, boot.log, ngb-env.txt (if you made one), photo of the screen
+  Launch:               application mode (held R)? yes/no; or the NSP from the HOME menu
+  Tests 1-9:            PASS / FAIL / SKIP with a note each
+  Crash or freeze:      what you saw, in which scene, how many minutes in
+  Files attached:       boot-ui.log, the newest logs/diag-NNN.txt (and the one before after a crash), ngb-env.txt if you
+                        made one, a photo of the screen if something looked wrong
 
-How to report
--------------
-  - Look in /switch/ngb-switch/ on the SD card.
-  - Send, all from /switch/ngb-switch/: boot-ui.log, boot-stage.txt, boot.log and logs/diag-NNN.txt (run diagnostics:
-    build, mode, preset, memory peaks, frame times, CRASH line), plus any logs/diag-NNN.old.txt. They contain counters,
-    timings and file names only, no game data. diag-NNN.txt carries the PROF/HOT/WORST, PUSHER, PACING, RENDER_PHASES,
-    TEXTURES, AUDIO and GAME_SPEED lines. Add ngb-env.txt if you used it.
-  - Also send a photo of the screen, docked or handheld, the preset used, and the NRO sha256 above.
-  - NEVER send saves/, game/, the .nro, or this folder.
+What to send back
+-----------------
+  - /switch/ngb-switch/boot-ui.log
+  - the newest /switch/ngb-switch/logs/diag-NNN.txt (and diag-NNN.old.txt files)
+  - /switch/ngb-switch/ngb-env.txt, if you made one
+  They hold counters, timings and file names only, no game data. NEVER send saves/, game/, the .nro, the NSP or this folder.
