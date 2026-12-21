@@ -79,7 +79,7 @@ void operator delete[](void* p, std::size_t) noexcept { std::free(p); }
 int main(int argc, char** argv);
 
 namespace {
-// NGB_APU_SRC (apu_ab.hpp, default linear): the pacer's drift resampler kernel, as on the console.
+// NGB_APU_SRC (apu_ab.hpp, default sinc): the pacer's drift resampler kernel, as on the console.
 ngb::platform::PacerConfig pacer_config_from_env() {
     ngb::platform::PacerConfig c;
     c.interp = ngb::dev::ApuAbFlags::from_env().src;
@@ -229,11 +229,12 @@ struct HostAudio {
         if (dev_run.exchange(false) && dev.joinable()) dev.join();
         dev_wav.close();
         {
-            uint64_t f[7];
+            uint64_t f[9];
             ngb::boot::apu_feed_counters(f);
             std::printf("apu_feed: ssl_flips=%llu ssl_stale=%llu ring_voices=%llu ring_stale=%llu held_frames=%llu holds=%llu "
-                        "hold_timeouts=%llu\n", (unsigned long long)f[0], (unsigned long long)f[1], (unsigned long long)f[2],
-                        (unsigned long long)f[3], (unsigned long long)f[4], (unsigned long long)f[5], (unsigned long long)f[6]);
+                        "hold_timeouts=%llu stall_pauses=%llu stall_frames=%llu\n", (unsigned long long)f[0],
+                        (unsigned long long)f[1], (unsigned long long)f[2], (unsigned long long)f[3], (unsigned long long)f[4],
+                        (unsigned long long)f[5], (unsigned long long)f[6], (unsigned long long)f[7], (unsigned long long)f[8]);
             const auto st = engine->stats();
             std::printf("apu_mix: clipped=%llu clipped_blocks=%llu adpcm_rewrites=%llu gain_steps=%llu hard_starts=%llu "
                         "hard_stops=%llu\n",
@@ -393,6 +394,8 @@ void install_crash_handler() {
 //   vblank-jitter:A:B   the same with a uniform random A..B ms per flip
 //   guest-jitter:A:B    A..B ms per guest frame, paid in small sleeps at the lifted-code entry checkpoints spread
 //                       over the next frame's own work (a slower CPU), not at the vblank
+//   guest-stall:P:L     the guest thread stops for L ms (a sleep in the vblank service) once every P ms of real time:
+//                       the console's long hitches (rc9, 773 s: 227 frames of 100 ms or more, up to 916 ms; ADR 0046)
 //   render:A:B          the render thread takes A..B ms more per frame (sleep after decoding the flip's batch)
 //   gpu:A:B             a GPU timeline of A..B ms per frame; the render thread waits for frame N-2 (N-2 fences, #209);
 //                       the frame is shown when its GPU work is done
@@ -400,7 +403,7 @@ void install_crash_handler() {
 // wall ns the render thread finished, the game-speed frames and ticks at that time.
 namespace load {
 struct Model {
-    enum Kind { VblankFixed, VblankJitter, GuestJitter, Render, Gpu } kind;
+    enum Kind { VblankFixed, VblankJitter, GuestJitter, GuestStall, Render, Gpu } kind;
     double a = 0, b = 0;
 };
 std::vector<Model> g_models;
@@ -433,6 +436,7 @@ bool parse(const std::string& v) {
     if (k == "vblank-fixed") m.kind = Model::VblankFixed;
     else if (k == "vblank-jitter") m.kind = Model::VblankJitter;
     else if (k == "guest-jitter") m.kind = Model::GuestJitter;
+    else if (k == "guest-stall") m.kind = Model::GuestStall;
     else if (k == "render") m.kind = Model::Render;
     else if (k == "gpu") m.kind = Model::Gpu;
     else return false;
@@ -482,6 +486,15 @@ void on_vblank(int64_t guest_ns) {
     if (const Model* m = find(Model::VblankFixed)) std::this_thread::sleep_for(std::chrono::nanoseconds(int64_t(m->a * 1e6) * int64_t(df)));
     if (const Model* m = find(Model::VblankJitter))
         for (uint64_t i = 0; i < df; ++i) std::this_thread::sleep_for(std::chrono::nanoseconds(int64_t(uni(g_rng, m->a, m->b) * 1e6)));
+    if (const Model* m = find(Model::GuestStall)) {
+        static int64_t next = 0;
+        const int64_t t = now_ns();
+        if (!next) next = t + int64_t(m->a * 1e6);
+        if (t >= next) {
+            std::this_thread::sleep_for(std::chrono::nanoseconds(int64_t(m->b * 1e6)));
+            next = now_ns() + int64_t(m->a * 1e6);
+        }
+    }
     if (const Model* m = find(Model::GuestJitter)) {
         for (uint64_t i = 0; i < df; ++i) g_owed_ns += uni(g_rng, m->a, m->b) * 1e6;
         if (g_owed_ns > 4 * m->b * 1e6) g_owed_ns = 4 * m->b * 1e6;  // a stall is not paid back for seconds
@@ -688,7 +701,7 @@ int main(int argc, char** argv) {
                                  "[--input-script <file>] [--timeline <file>] [--audio-wav <file>] [--audio-out] "
                                  "[--audio-timeline <csv>] [--perf-window-ms N] [--pusher sync|async] [--prewarm-from <recipes file>] "
                                  "[--deterministic-capture] [--frame-log <csv> [--frame-log-from-ms N]] [--realtime] [--game-speed off|measure|auto|lock30] [--throttle-flip-ms N] "
-                                 "[--realtime-from-ms T --load vblank-fixed:N|vblank-jitter:A:B|guest-jitter:A:B|render:A:B|gpu:A:B ...] [--flip-log <csv>]\n", argv[0]);
+                                 "[--realtime-from-ms T --load vblank-fixed:N|vblank-jitter:A:B|guest-jitter:A:B|guest-stall:P:L|render:A:B|gpu:A:B ...] [--flip-log <csv>]\n", argv[0]);
             return 2;
         }
     }

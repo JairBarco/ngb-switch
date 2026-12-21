@@ -17,6 +17,7 @@
 #include <string>
 #include <vector>
 
+#include "boot_fail_log.hpp"
 #include "boot_progress.h"
 #include "boot_runtime.h"
 #include "kernel.hpp"
@@ -35,6 +36,7 @@ unsigned g_xbox_video_flags = 0;
 ngb::overlay::PauseGate g_gate;   // the overlay's pause request, served at the scheduler's service tick (F1)
 bool g_log_append = false;        // a same-title relaunch keeps the previous boot's log
 bool g_relaunch_same = false;     // the last run ended with a quick reboot into the same title
+ngb::boot::LastBootLine g_last_boot_line;   // the failing setup step's line, for boot-ui.log (boot.log is truncated next launch)
 
 int g_game_speed_mode = 2;       // ADR 0040: auto unless the frame-rate option says otherwise
 bool g_boot_started = false;
@@ -98,10 +100,14 @@ int ngb_boot_runtime_init(const char* argv0, char* status, size_t size) {
         // Guest milestones for the boot screen: each kernel service the title calls for the first time, by our name.
         static const char kFirst[] = "[boot] first call: xboxkrnl!";
         if (m.compare(0, sizeof kFirst - 1, kFirst) == 0) boot_progress_tick(("kernel " + m.substr(sizeof kFirst - 1)).c_str());
+        g_last_boot_line.feed(m);
     };
     ngb::boot::BootReport r;
     const int rc = ngb::boot::run(o, r);
     g_relaunch_same = r.end == "relaunch" && r.relaunch_path.empty();
+    if (rc != 0)   // a setup step failed before the guest ran: its own line, not only the report's counters, to boot-ui.log
+        boot_progress_log_line(ngb::boot::boot_fail_line("runtime-setup", rc, "stage=" + r.stage + " end=" + r.end +
+                                                                             " last_log=" + g_last_boot_line.get()).c_str());
     std::snprintf(status, size, "%s\n(detailed log: %s)", ngb::boot::format_report(r).c_str(), g_log_path.c_str());
     return rc;
 }
@@ -232,9 +238,9 @@ int ngb_boot_apu_voices(unsigned long long* out) {
 }
 
 int ngb_boot_apu_feed(unsigned long long* out) {
-    uint64_t v[7];
+    uint64_t v[9];
     ngb::boot::apu_feed_counters(v);
-    for (int i = 0; i < 7; ++i) out[i] = v[i];
+    for (int i = 0; i < 9; ++i) out[i] = v[i];
     return ngb::boot::live_counters().running ? 1 : 0;
 }
 

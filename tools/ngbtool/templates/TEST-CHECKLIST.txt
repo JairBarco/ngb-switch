@@ -27,7 +27,8 @@ What's new in rc8 (since rc7)
     INSTALL-NSP.txt next to the .nsp if you were given one. When installed that way the game reads its files from the
     title first (romfs:/game), else from /switch/ngb-switch/game as before. This folder install still works.
   - Faster drawing in busy scenes (fights): less processor work per model, faster command decoding. Same picture.
-  - Optional sharper sound: NGB_APU_SRC=sinc in ngb-env.txt (off by default; see "A/B recipes" in TEST-CHECKLIST.txt).
+  - Sound resampling is the long (sinc) filter by default; NGB_APU_SRC=linear in ngb-env.txt is the rc9 sound (see
+    "A/B recipes" in TEST-CHECKLIST.txt).
   - Better fight diagnostics in diag-NNN.txt: PROF_CLASS (per scene type: did it hold 30 fps), WORST ... why= (what
     made the slowest frames slow) and HOTR (where the drawing thread spends its time). Please send one fight log
     (TEST-CHECKLIST.txt test 19).
@@ -133,9 +134,9 @@ ngb-switch from the homebrew menu), at stock clocks, with the console charged or
                    and boot-ui.log. That file has the PROF_CLASS lines (cls=gameplay: over30_pct = share of game frames
                    that missed 30 fps), WORST ... why= (the cause of each slow frame) and HOTR (drawing thread hot spots).
                    If you can, do the same fight docked and send that file too.
-[ ] 20. Sound A/B (NGB_APU_SRC=sinc): same save, same place with music and effects, 3 minutes with no ngb-env.txt, then 3
-                   minutes with the single line  NGB_APU_SRC=sinc  (delete it afterwards). Which run sounds clearer (highs,
-                   voices)? Any new crackle or pauses? Send the AUDIO line from each diag-NNN.txt and AUDIO_STATS from
+[ ] 20. Sound A/B (NGB_APU_SRC=linear): same save, same place with music and effects, 3 minutes with no ngb-env.txt,
+                   then 3 minutes with the single line  NGB_APU_SRC=linear  (the rc9 sound; delete it afterwards). Which
+                   run sounds clearer (highs, voices)? Any new crackle or pauses? Send the AUDIO line from each diag-NNN.txt and AUDIO_STATS from
                    each boot-ui.log.
 [ ] 21. Render split A/B (NGB_RENDER_SPLIT=0)  The split is ON by default. Same fight as test 19, 3 minutes with no
                    ngb-env.txt, then 3 minutes with the single line  NGB_RENDER_SPLIT=0  (one drawing thread, the rc7
@@ -147,6 +148,20 @@ ngb-switch from the homebrew menu), at stock clocks, with the console charged or
                    diag-NNN.txt PIPELINES line: draw_wait_timeouts (waits that hit the 400 ms budget) and skipped_draws
                    (draws dropped). Both near 0 and no missing objects = good. If it hitches, 3 minutes with the single line
                    NGB_PGRAPH_DRAW_WAIT=critical (rc8 way; delete it afterwards) and say which run is better. Send both files.
+[ ] 23. Sound check (rc10: sound chip on its own thread, long resampling filter). No ngb-env.txt. Two scenes: the
+                   opening story movie (New Game, do not skip) and the first cave walk of mission 1.
+                   a) Handheld vs docked, same scene: film each scene once in handheld (the Switch speakers) and once
+                      docked with the TV's sound (or headphones in handheld). Same phone, same distance. The Switch's
+                      own speakers cut the highs; the docked recording tells the speaker apart from the game's sound.
+                   b) Breaks, repeats, "twice", echo: still there? Where (movie, music, footsteps)?
+                   c) One run per line below (one line in ngb-env.txt, same scene, delete it afterwards). Say which
+                      sounds better or worse than no ngb-env.txt and send each diag-NNN.txt:
+                        NGB_APU_VP=guest      rc9 sound timing (breaks expected in hitches)
+                        NGB_APU_SRC=linear    rc9 resampling (duller highs expected)
+                        NGB_APU_PACE=wall     no stream hold (old music repeats expected when the game slows)
+                        NGB_APU_LISTS=no3d    3D sounds muted (footsteps, enemies, ambience): which sounds vanish?
+                   Lines to send: AUDIO (underruns_per_s, concealed_ms, vp_skipped) and APU_VOICES (holds_given_up,
+                   stall_pauses, stall_ms) from each diag-NNN.txt.
 
 v0.9.0-rc9 note (+ is Start and never quits, hold + and - for 3 s to leave): this build writes /switch/ngb-switch/logs/diag-NNN.txt (frame-time histograms, memory peaks, crash
 reason, and the PROF/HOT/WORST/PROF_CLASS/HOTR, PUSHER, PACING, RENDER_PHASES, TEXTURES, AUDIO and GAME_SPEED lines). Please run each numbered test in one session without restarting where you can, so the file covers the whole
@@ -202,10 +217,13 @@ the right-hand column ("t=" of the block shows when). A key that is not recognis
   NGB_APU_SCALAR=1          Sound mixed with plain code instead of the ARM     AUDIO (clipped, underruns_per_s), and
                             vector code. Same sound expected; a difference     AUDIO_STATS mix_us_per_block in boot-ui.log
                             means a bug in the vector path.                    (higher with this key is normal).
-  NGB_APU_SRC=sinc          Higher-quality resampling: music (44.1 kHz) and    AUDIO (underruns_per_s, clipped) and
-                            the output's drift correction use a long filter    AUDIO_STATS mix_us_per_block in boot-ui.log
-                            instead of straight-line steps. Clearer highs, no  (a little higher is normal).
-                            gritty or "underwater" treble? Same loudness?
+  NGB_APU_VP=guest          rc9 sound timing: the sound chip runs from the     AUDIO (underruns_per_s, concealed_ms,
+                            game thread instead of its own thread (rc10        vp_skipped), APU_VOICES (stall_pauses,
+                            default), so game hitches break the sound up.      holds_given_up). Breaks, repeats with it?
+  NGB_APU_SRC=linear        The rc9 resampling (straight-line steps) instead   AUDIO (underruns_per_s, clipped) and
+                            of the default long filter (NGB_APU_SRC=sinc) for  AUDIO_STATS mix_us_per_block in boot-ui.log
+                            music (44.1 kHz) and the output's drift            (a little lower is normal).
+                            correction. Duller or gritty treble with it?
   NGB_GAME_SPEED_BACKOFF=0  rc6 game-speed control: when the frame rate dips   GAME_SPEED (mean_fps), GAME_SPEED_BACKOFF
                             it retries 60 fps every ~1.5 s instead of backing  (on=0, backoffs=), FRAMES, PACING_STATS.
                             off (rc7 default). 30/60 switching, judder?

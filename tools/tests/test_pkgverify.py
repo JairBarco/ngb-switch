@@ -270,13 +270,14 @@ class Texts(Base):
         for needle in ("Boot", "Video", "Audio", "Input", "Save/load", "FPS feel", "Performance, Balanced, Quality",
                        "out-of-memory", "boot-ui.log", "boot-stage.txt", "boot.log", "diag-NNN.txt", "logs/", "Overclock",
                        "NEVER send saves/", "First-time setup finished", "start Ninja Gaiden Black again", "rsync -rtv",
-                       "application mode", "Minus+R", "skip_intro", "A/B recipes", "First-time setup complete"):
+                       "application mode", "Minus+R", "skip_intro", "A/B recipes", "First-time setup complete",
+                       "Handheld vs docked", "NGB_APU_VP=guest      rc9 sound timing"):
             self.assertIn(needle, chk)
         # every ngb-env.txt key the build reads is in the A/B recipes section, with the diag lines to read
         recipes = chk[chk.index("A/B recipes (one ngb-env.txt key per run)"):]
         for key in ("NGB_PUSHER=sync", "NGB_PGRAPH_GPU_VP=0", "NGB_PGRAPH_BC=0", "NGB_PGRAPH_SYNC_UBER=1",
                     "NGB_PACE_PHASE_LOCK=1", "NGB_APU_PACE=guest", "NGB_APU_PACE=wall", "NGB_APU_BINS=front", "NGB_APU_LISTS=2d",
-                    "NGB_APU_LISTS=no3d", "NGB_APU_LISTS=nomp", "NGB_APU_SCALAR=1", "NGB_APU_SRC=sinc", "NGB_GAME_SPEED_BACKOFF=0", "GAME_SPEED_BACKOFF",
+                    "NGB_APU_LISTS=no3d", "NGB_APU_LISTS=nomp", "NGB_APU_SCALAR=1", "NGB_APU_VP=guest", "NGB_APU_SRC=linear", "NGB_GAME_SPEED_BACKOFF=0", "GAME_SPEED_BACKOFF",
                     "APU_VOICES", "skipped_draws", "HITCH"):
             self.assertIn(key, recipes)
         for needle in ("rsync -rtv", "Finder", "hold R", "application mode", "Minus + R", "layout_preset", "xbox",

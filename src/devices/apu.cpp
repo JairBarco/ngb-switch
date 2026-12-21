@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 
 namespace ngb::dev {
@@ -12,6 +13,7 @@ namespace ngb::dev {
 namespace {
 std::atomic<ApuVoiceTap*> g_voice_tap{nullptr};
 }  // namespace
+void (*apu_vp_thread_start_hook)() = nullptr;
 void set_apu_voice_tap(ApuVoiceTap* t) { g_voice_tap.store(t, std::memory_order_release); }
 ApuVoiceTap* apu_voice_tap() { return g_voice_tap.load(std::memory_order_acquire); }
 
@@ -48,24 +50,95 @@ void Apu::update_irq() {
     if (irq_) irq_->set_level(IrqSource::Apu, pending != 0);
 }
 
+int64_t Apu::pace_due(int64_t now) {
+    if (pace_last_ns_ < 0 || now < pace_last_ns_) {
+        pace_last_ns_ = now;
+        if (pace_origin_ns_ < 0) {
+            pace_origin_ns_ = now;
+            pace_origin_guest_ns_ = clock_.now_ns ? clock_.now_ns(clock_.user) : 0;
+        }
+    }
+    int64_t due = (now - pace_last_ns_) / kFrameNs;
+    if (due > kMaxCatchupFrames) {  // a long stall: play the last 100 ms, skip the rest (as vblanks are skipped)
+        pace_skipped_ += static_cast<uint64_t>(due - kMaxCatchupFrames);
+        pace_last_ns_ += (due - kMaxCatchupFrames) * kFrameNs;
+        due = kMaxCatchupFrames;
+    }
+    pace_last_ns_ += due * kFrameNs;
+    return due;
+}
+
+void Apu::lock() const {
+    while (mu_.test_and_set(std::memory_order_acquire)) std::this_thread::yield();
+}
+
+bool Apu::start_vp_thread(void (*on_start)(), void (*wake)(void*), void* wake_user) {
+    if (!pace_.now_ns || vp_thread_on_.load(std::memory_order_acquire)) return false;
+    {
+        // The guest clock origin is taken here, on the guest thread (pace_due reads the scheduler clock only then).
+        Guard g(*this);
+        pace_due(pace_.now_ns(pace_.user));
+    }
+    guest_alive_ns_.store(pace_.now_ns(pace_.user), std::memory_order_release);
+    vp_thread_stop_.store(false, std::memory_order_relaxed);
+    vp_thread_on_.store(true, std::memory_order_release);
+    vp_thread_ = std::thread([this, on_start, wake, wake_user] { vp_thread_main(on_start, wake, wake_user); });
+    return true;
+}
+
+void Apu::stop_vp_thread() {
+    if (!vp_thread_.joinable()) return;
+    vp_thread_stop_.store(true, std::memory_order_release);
+    vp_thread_.join();
+    vp_thread_on_.store(false, std::memory_order_release);
+}
+
+void Apu::vp_thread_main(void (*on_start)(), void (*wake)(void*), void* wake_user) {
+    if (on_start) on_start();
+    // The first VP frame waits for the audio engine (ready gate) here, outside the lock.
+    if (!audio_gate_passed_) {
+        gate::await(gate::Id::Audio, "the first audio frame");
+        audio_gate_passed_ = true;
+    }
+    auto next = std::chrono::steady_clock::now();
+    while (!vp_thread_stop_.load(std::memory_order_acquire)) {
+        int64_t due;
+        {
+            Guard g(*this);
+            const int64_t now = pace_.now_ns(pace_.user);
+            due = pace_due(now);
+            guest_stalled_ = now - guest_alive_ns_.load(std::memory_order_acquire) > kGuestStallNs;
+        }
+        bool raised = false;
+        while (due > 0 && !vp_thread_stop_.load(std::memory_order_relaxed)) {
+            const unsigned n = static_cast<unsigned>(std::min<int64_t>(due, kVpThreadChunk));
+            Guard g(*this);
+            const uint64_t before = notifies_ + traps_;
+            vp_guest_ns_ = pace_origin_guest_ns_ + (pace_last_ns_ - due * kFrameNs - pace_origin_ns_);
+            const unsigned done = vp_run(n);
+            raised |= notifies_ + traps_ != before;
+            if (done < n) break;  // trapped or halted: the rest of this step is not run (as vp_run on the guest thread)
+            due -= n;
+        }
+        if (raised && wake) wake(wake_user);
+        next += std::chrono::nanoseconds(kVpThreadPeriodNs);
+        const auto now = std::chrono::steady_clock::now();
+        if (next < now) next = now;
+        std::this_thread::sleep_until(next);
+    }
+}
+
 unsigned Apu::frame() {
+    if (vp_threaded()) {
+        // The VP runs on its own thread (start_vp_thread): only the GP mailbox here, under the shared lock, and the
+        // guest's sign of life for the guest-fed voices.
+        guest_alive_ns_.store(pace_.now_ns(pace_.user), std::memory_order_release);
+        Guard g(*this);
+        return gp_mailbox();
+    }
     if (pace_.now_ns) {
         // Voice processor on real time (ADR 0039): the 32-sample frames due on the pace clock since the last tick.
-        const int64_t now = pace_.now_ns(pace_.user);
-        if (pace_last_ns_ < 0 || now < pace_last_ns_) {
-            pace_last_ns_ = now;
-            if (pace_origin_ns_ < 0) {
-                pace_origin_ns_ = now;
-                pace_origin_guest_ns_ = clock_.now_ns ? clock_.now_ns(clock_.user) : 0;
-            }
-        }
-        int64_t due = (now - pace_last_ns_) / kFrameNs;
-        if (due > kMaxCatchupFrames) {  // a long stall: play the last 100 ms, skip the rest (as vblanks are skipped)
-            pace_skipped_ += static_cast<uint64_t>(due - kMaxCatchupFrames);
-            pace_last_ns_ += (due - kMaxCatchupFrames) * kFrameNs;
-            due = kMaxCatchupFrames;
-        }
-        pace_last_ns_ += due * kFrameNs;
+        const int64_t due = pace_due(pace_.now_ns(pace_.user));
         if (due > 0) vp_run(static_cast<unsigned>(due));
     } else if (clock_.now_ns) {
         // Voice processor: the 32-sample frames due on the guest clock since the last tick.
@@ -76,6 +149,10 @@ unsigned Apu::frame() {
         if (due > 512) due = 512;  // after a long stall, do not replay seconds of audio at once
         if (due > 0) vp_run(static_cast<unsigned>(due));
     }
+    return gp_mailbox();
+}
+
+unsigned Apu::gp_mailbox() {
     if ((reg(kGpRst) & kRstRunning) != kRstRunning || !ram_) return 0;
     const uint32_t table = reg(kGpSAddr), max = reg(kGpSMaxSge);
     const uint32_t page = kGpMailbox / 4096;
@@ -386,6 +463,35 @@ bool Apu::vp_runnable() const {
     return (reg(kSeCtl) & kSeCtlXcntMode) != 0 && !(reg(kFeCtl) & kFeCtlHalted) && ram_ && reg(kVpVAddr) != 0;
 }
 
+bool Apu::stall_pause(uint32_t v, VoiceState& s, uint32_t fmt, uint32_t frac, double step, uint32_t la) {
+    const bool fed = (fmt & kFmtStream) || ((fmt & kFmtLoop) && s.rb_fed);
+    if (!guest_stalled_ || !fed) {
+        if (s.stalled) {
+            s.stalled = false;
+            s.resume = true;  // a buffer voice fades in on its next record
+        }
+        return false;
+    }
+    ++feed_.stall_frames;
+    if (s.stalled) return true;
+    s.stalled = true;
+    ++feed_.stall_pauses;
+    ApuVoiceTap* const tap = (list_mute_ >> cur_list_ & 1u) ? nullptr : apu_voice_tap();
+    if (tap && !(fmt & kFmtStream)) {
+        // The first paused frame: the samples there fade out over one frame (no click), as the feed hold does.
+        const uint32_t cbo = voice_rd(v, kVoOffset) & 0x00FFFFFF, ebo = voice_rd(v, kVoNext) & 0x00FFFFFF;
+        const uint32_t n = static_cast<uint32_t>((uint64_t(frac) + uint64_t(step < 0 ? 0 : step)) >> 16);
+        ApuVoiceFrame f = tap_frame(v, fmt, frac, step);
+        if (cbo <= ebo) {
+            f.runs[f.nruns++] = ApuRun{voice_rd(v, kVoPslStart) & 0x00FFFFFF, cbo, std::min(n + 1 + la, ebo + 1 - cbo), 0};
+            f.fade = 2;
+            tap->voice(f);
+            s.fresh = false;
+        }
+    }
+    return true;
+}
+
 void Apu::vp_voice(uint32_t v) {
     VoiceState& s = voices_[v];
     const uint32_t state = voice_rd(v, kVoState);
@@ -398,6 +504,7 @@ void Apu::vp_voice(uint32_t v) {
     const uint32_t frac0 = s.frac;
     ApuVoiceTap* const tap = (list_mute_ >> cur_list_ & 1u) ? nullptr : apu_voice_tap();
     const uint32_t la = tap ? tap->lookahead() : 0;  // extra look-ahead for a longer interpolation kernel (default 0)
+    if (stall_pause(v, s, fmt, frac0, step, la)) return;
     const uint64_t acc = uint64_t(s.frac) + uint64_t(step < 0 ? 0 : step);
     s.frac = static_cast<uint32_t>(acc & 0xFFFF);
     const uint32_t n = static_cast<uint32_t>(acc >> 16);
@@ -551,7 +658,8 @@ bool Apu::vp_frame() {
         attached_tap_ = tap;
         tap->attach(ram_);
     }
-    if (tap) tap->frame_begin(clock_.now_ns ? clock_.now_ns(clock_.user) : -1);
+    // On the VP thread the guest clock is not read (it belongs to the guest thread): the pace clock's guest time.
+    if (tap) tap->frame_begin(vp_threaded() ? vp_guest_ns_ : clock_.now_ns ? clock_.now_ns(clock_.user) : -1);
     const bool ok = vp_frame_lists();
     if (tap) tap->frame_end();
     return ok;
@@ -610,6 +718,7 @@ unsigned Apu::vp_run(unsigned frames) {
 
 bool Apu::mmio_read(void* user, uint32_t off, unsigned size, uint64_t& value) {
     auto* a = static_cast<Apu*>(user);
+    Guard g(*a);  // the VP thread (start_vp_thread) changes registers and voice state
     if (size == 4 && off == kVpPioFree) {
         ++a->pio_free_reads_;
         a->store(off, kPioFreeValue);
@@ -626,6 +735,7 @@ bool Apu::mmio_read(void* user, uint32_t off, unsigned size, uint64_t& value) {
 
 bool Apu::mmio_write(void* user, uint32_t off, unsigned size, uint64_t value) {
     auto* a = static_cast<Apu*>(user);
+    Guard g(*a);
     if (size == 4 && off == kIsts) {
         // Write 1 to clear; the access is still logged and counted through the storage below.
         const uint32_t left = a->reg(kIsts) & ~static_cast<uint32_t>(value);

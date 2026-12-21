@@ -54,5 +54,6 @@ Start from [`0000-template.md`](0000-template.md).
 | 0041 | [Path to stable 30/60 fps (ranked plan, budgets, measurement plan)](0041-path-to-stable-30-60-fps.md) | Accepted (2026-12-18, standing policy) |
 | 0042 | [PGO of the lifted C from a matching host profile](0042-pgo-from-a-matching-host-profile.md) | Accepted (2026-12-19), on with a matching local profile |
 | 0043 | [Guest-fed streams on the wall clock (feed holds)](0043-guest-fed-streams-on-the-wall-clock.md) | Accepted (2026-12-19), default on |
+| 0046 | [The paced voice processor on its own thread](0046-voice-processor-thread.md) | Accepted (2026-12-20), default on (`NGB_APU_VP=guest` back) |
 
 Add a row when you add an ADR (rows from parallel PRs are merged by the maintainer).

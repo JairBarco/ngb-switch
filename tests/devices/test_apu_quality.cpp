@@ -412,11 +412,12 @@ TEST(ab_flag_parses_src) {
             return std::strcmp(k, "NGB_APU_SRC") == 0 ? src : nullptr;
         });
     };
-    CHECK(parse(nullptr).src == Interp::Linear && !parse(nullptr).any());
-    CHECK(parse("linear").src == Interp::Linear && !parse("linear").any() && parse("linear").warn.empty());
+    // rc10: sinc is the default (unset and "sinc" are the same); linear is the rc9 path, named when chosen.
+    CHECK(parse(nullptr).src == Interp::Sinc && !parse(nullptr).any());
+    CHECK(parse("sinc").src == Interp::Sinc && !parse("sinc").any() && parse("sinc").warn.empty());
     CHECK(parse("cubic").src == Interp::Cubic && parse("cubic").describe() == "NGB_APU_SRC=cubic");
-    CHECK(parse("sinc").src == Interp::Sinc && parse("sinc").any() && parse("sinc").describe() == "NGB_APU_SRC=sinc");
-    CHECK(parse("lanczos").src == Interp::Linear && parse("lanczos").warn == "NGB_APU_SRC=lanczos");
+    CHECK(parse("linear").src == Interp::Linear && parse("linear").any() && parse("linear").describe() == "NGB_APU_SRC=linear");
+    CHECK(parse("lanczos").src == Interp::Sinc && parse("lanczos").warn == "NGB_APU_SRC=lanczos");
     dev::ApuAudio::Options o;
     o.apply(parse("sinc"));
     CHECK(o.interp == Interp::Sinc);

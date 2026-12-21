@@ -98,7 +98,7 @@ int ngb_boot_apu_progress(unsigned long long* vp_frames, int* paced, unsigned lo
 int ngb_boot_apu_voices(unsigned long long* out);
 // APU feed tracking (ADR 0043): out[7] = {SSL list changes, stale SSL list changes, guest-fed rings, stale ring entries
 // (replays), voice frames held, holds, holds given up}.
-int ngb_boot_apu_feed(unsigned long long* out);
+int ngb_boot_apu_feed(unsigned long long* out);  // 9 counters (rt_boot.hpp apu_feed_counters)
 // The guest clock in ms (0 before the boot runs): cheap, lock-free, for the skip_intro schedule on the guest's vblank hook.
 long long ngb_boot_guest_ms(void);
 // The guest scheduler's state for a stall report (threads, which one runs, what each waits on; spin loops; NV2A and

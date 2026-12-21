@@ -52,7 +52,9 @@
 //
 // The access callbacks run inside the MMIO fault handler: no allocation, no locks, no logging (async-signal-safe).
 #pragma once
+#include <atomic>
 #include <cstdint>
+#include <thread>
 
 #include "apu_voice_tap.hpp"
 #include "irq.hpp"
@@ -61,6 +63,10 @@
 #include "stub_device.hpp"
 
 namespace ngb::dev {
+
+// Runs first on the paced voice processor's own thread (Apu::start_vp_thread): the console pins it to the audio core at
+// the audio priority. Null: nothing.
+extern void (*apu_vp_thread_start_hook)();
 
 class Apu {
 public:
@@ -107,6 +113,7 @@ public:
     };
 
     Apu() : regs_(IrqSource::Apu, kSize) {}
+    ~Apu() { stop_vp_thread(); }
     Apu(const Apu&) = delete;
     Apu& operator=(const Apu&) = delete;
 
@@ -138,6 +145,28 @@ public:
     unsigned frame();
     uint64_t gp_commands() const { return gp_commands_; }
 
+    // Paced voice processor on its own host thread (ADR 0039 option 2, ADR 0046). With a pace clock set, the frames due
+    // on it run on this thread every kVpThreadPeriodNs of real time instead of from frame() on the guest thread, so a
+    // guest thread that stalls (a long flip wait, a hitch) no longer starves the output: on the console (rc9, 773 s)
+    // 135,219 VP frames (90 s) were skipped and 99 s concealed because the 4 ms service tick ran late. frame() then only
+    // acknowledges GP commands. The VP and the MMIO handlers serialise on one spin lock (held for at most
+    // kVpThreadChunk frames). An interrupt the VP raises is posted as before (IrqSink, lock-free) and `wake` (any host
+    // thread; the game passes the scheduler's wake_idle) makes an idle dispatcher see it. on_start runs first on the
+    // thread (the console pins it next to the audio thread). Returns false without a pace clock. Off (the default,
+    // every replay and the harness without --apu-pace): nothing changes.
+    // While the guest thread has not called frame() for kGuestStallNs of real time (a stall: a long flip wait, a
+    // compile), the guest-fed voices (stream voices and the looping buffers the guest rewrites, ADR 0043) pause where
+    // they are, fading out over one frame, and fade in when the guest is back: their writer is the stalled guest, so
+    // playing on would only run them into the feed hold, which a title that refills from the play cursor answers with
+    // no writes at all (on the host harness a 400 ms stall every 3 s gave 24 holds given up and 9 % replayed blocks).
+    // Every other voice plays on. The guest calls frame() at least every 4 ms of its own time (the service tick).
+    static constexpr int64_t kGuestStallNs = 50'000'000;
+    static constexpr int64_t kVpThreadPeriodNs = 2'000'000;
+    static constexpr unsigned kVpThreadChunk = 8;
+    bool start_vp_thread(void (*on_start)(), void (*wake)(void*), void* wake_user);
+    void stop_vp_thread();
+    bool vp_threaded() const { return vp_thread_on_.load(std::memory_order_acquire); }
+
     // Raises interrupt status bits (a source inside the APU model; none yet besides tests).
     void raise(uint32_t ists_bits);
 
@@ -166,6 +195,8 @@ public:
         uint64_t ssl_flips = 0, ssl_stale = 0;            // stream list changes; changes onto a list not re-armed
         uint64_t ring_voices = 0, ring_rewrites = 0, ring_stale = 0;  // looping buffers seen rewritten; stale entries
         uint64_t held_frames = 0, holds = 0, hold_timeouts = 0;       // voice frames held; holds; holds given up
+        // ADR 0046 (the VP on its own thread): guest-fed voices paused while the guest thread is stalled; voice frames
+        uint64_t stall_pauses = 0, stall_frames = 0;
     };
     const FeedStats& feed_stats() const { return feed_; }
     void set_feed_hold(bool on) { feed_hold_ = on; }
@@ -175,7 +206,10 @@ public:
     // Frames the guest must have written ahead before a held ring voice resumes. 0 (resume at once) measured best on the
     // host harness: 50 ms halves the number of pauses but doubles the silence (ADR 0043). Harness A/B only.
     static constexpr uint32_t kResumeFrames = 0;
-    static constexpr uint32_t kMaxHoldFrames = 750;  // 500 ms: then play on (a writer that rewrote the same bytes)
+    // 2 s, then play on (a writer that rewrote the same bytes). 500 ms before ADR 0046: with the voice processor on its
+    // own thread a guest stall (up to 916 ms on the console) no longer stops it, and a 400 ms stall every 3 s gave 21
+    // timeouts and 2.8 % replayed output blocks on the host harness.
+    static constexpr uint32_t kMaxHoldFrames = 3000;
     uint64_t vp_notifies() const { return notifies_; }
     uint64_t vp_traps() const { return traps_; }
 
@@ -214,6 +248,7 @@ private:
         bool rb_fed = false;               // a block was seen rewritten: a guest-fed ring
         bool resume = false;               // the next record fades in (after a hold)
         bool fresh = false;                // switched on since the last record (ApuVoiceFrame::fresh)
+        bool stalled = false;              // paused while the guest thread is stalled (ADR 0046)
     };
     // Per voice: block hashes taken when the read point entered each block (0: not played or silent).
     uint32_t rb_sig_[kMaxVoices][kRingBlocks] = {};
@@ -242,6 +277,28 @@ private:
     Clock clock_;
     IrqSink* irq_ = nullptr;
     uint64_t notifier_writes_ = 0, pio_free_reads_ = 0, gp_commands_ = 0;
+
+    // The VP thread (start_vp_thread) and the lock it shares with the MMIO handlers and frame(). A spin lock, not a
+    // mutex: the MMIO handlers may run in the fault handler, and the holder keeps it for microseconds.
+    mutable std::atomic_flag mu_ = ATOMIC_FLAG_INIT;
+    void lock() const;
+    void unlock() const { mu_.clear(std::memory_order_release); }
+    struct Guard {
+        const Apu& a;
+        explicit Guard(const Apu& x) : a(x) { a.lock(); }
+        ~Guard() { a.unlock(); }
+        Guard(const Guard&) = delete;
+        Guard& operator=(const Guard&) = delete;
+    };
+    unsigned gp_mailbox();  // the GP command acknowledgement of frame()
+    int64_t pace_due(int64_t now);  // frames due on the pace clock at `now` (catch-up capped, the rest skipped)
+    void vp_thread_main(void (*on_start)(), void (*wake)(void*), void* wake_user);
+    std::thread vp_thread_;
+    std::atomic<bool> vp_thread_on_{false}, vp_thread_stop_{false};
+    int64_t vp_guest_ns_ = -1;  // on the VP thread: the guest time of the frame being run (pace clock based)
+    std::atomic<int64_t> guest_alive_ns_{-1};  // pace clock at the guest thread's last frame()
+    bool guest_stalled_ = false;               // VP thread: the guest-fed voices pause (kGuestStallNs)
+    bool stall_pause(uint32_t v, VoiceState& s, uint32_t fmt, uint32_t frac, double step, uint32_t la);
 };
 
 }  // namespace ngb::dev
