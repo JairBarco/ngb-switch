@@ -148,6 +148,20 @@ ngb-switch from the homebrew menu), at stock clocks, with the console charged or
                    diag-NNN.txt PIPELINES line: draw_wait_timeouts (waits that hit the 400 ms budget) and skipped_draws
                    (draws dropped). Both near 0 and no missing objects = good. If it hitches, 3 minutes with the single line
                    NGB_PGRAPH_DRAW_WAIT=critical (rc8 way; delete it afterwards) and say which run is better. Send both files.
+[ ] 23. Sound check (rc10: sound chip on its own thread, long resampling filter). No ngb-env.txt. Two scenes: the
+                   opening story movie (New Game, do not skip) and the first cave walk of mission 1.
+                   a) Handheld vs docked, same scene: film each scene once in handheld (the Switch speakers) and once
+                      docked with the TV's sound (or headphones in handheld). Same phone, same distance. The Switch's
+                      own speakers cut the highs; the docked recording tells the speaker apart from the game's sound.
+                   b) Breaks, repeats, "twice", echo: still there? Where (movie, music, footsteps)?
+                   c) One run per line below (one line in ngb-env.txt, same scene, delete it afterwards). Say which
+                      sounds better or worse than no ngb-env.txt and send each diag-NNN.txt:
+                        NGB_APU_VP=guest      rc9 sound timing (breaks expected in hitches)
+                        NGB_APU_SRC=linear    rc9 resampling (duller highs expected)
+                        NGB_APU_PACE=wall     no stream hold (old music repeats expected when the game slows)
+                        NGB_APU_LISTS=no3d    3D sounds muted (footsteps, enemies, ambience): which sounds vanish?
+                   Lines to send: AUDIO (underruns_per_s, concealed_ms, vp_skipped) and APU_VOICES (holds_given_up,
+                   stall_pauses, stall_ms) from each diag-NNN.txt.
 
 v0.9.0-rc9 note (+ is Start and never quits, hold + and - for 3 s to leave): this build writes /switch/ngb-switch/logs/diag-NNN.txt (frame-time histograms, memory peaks, crash
 reason, and the PROF/HOT/WORST/PROF_CLASS/HOTR, PUSHER, PACING, RENDER_PHASES, TEXTURES, AUDIO and GAME_SPEED lines). Please run each numbered test in one session without restarting where you can, so the file covers the whole
