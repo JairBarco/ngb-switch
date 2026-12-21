@@ -838,8 +838,8 @@ int run(const BootOptions& opt, BootReport& rep) {
     // 4. Entry point as the first guest thread.
     rep.stage = "entry";
     uint32_t handle = 0;
-    if (rt->adapter->start_thread(info.entry, 0, handle) != 0) {
-        rt->log("[boot] could not start the entry thread");
+    if (const auto ts = rt->adapter->start_thread(info.entry, 0, handle); ts != 0) {
+        rt->log("[boot] could not start the entry thread (status " + kshim::hex32(static_cast<uint32_t>(ts)) + ")");
         return 5;
     }
     rep.stage = "run";
