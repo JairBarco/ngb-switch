@@ -398,6 +398,11 @@ bool VkNvRenderer::init_common() {
     if (env_off("NGB_PGRAPH_CLEAR_FULL")) clear_full_ = false;   // rc8 A/B: whole-surface clears as quads again
     if (const char* e = std::getenv("NGB_PGRAPH_PRESENT_COPY")) present_swap_ = e[0] == '0';   // rc9 A/B: copy per flip
     if (const char* e = std::getenv("NGB_PGRAPH_INDEX_GEN")) index_gen_ = e[0] != '0';
+    // #257: a software rasteriser (lavapipe in CI) compiles shader variants while it executes; its job raises the wait.
+    if (const char* e = std::getenv("NGB_PGRAPH_FENCE_TIMEOUT_MS")) {
+        const long ms = std::atol(e);
+        if (ms > 0) fence_timeout_ns_ = static_cast<std::uint64_t>(ms) * 1000000ull;
+    }
     if (const char* e = std::getenv("NGB_PGRAPH_SHADOWS")) shadow_maps_ = std::strcmp(e, "map") == 0;   // Kelvin::ShadowPolicy
     // rc7: NGB_PGRAPH_DRAW_WAIT=skip|critical|all (DrawWait); unset or anything else keeps kDefaultDrawWait.
     if (const char* e = std::getenv("NGB_PGRAPH_DRAW_WAIT")) {
@@ -1310,7 +1315,7 @@ bool VkNvRenderer::flush() {
     if (pending_) {
         const auto t0 = std::chrono::steady_clock::now();
         ngb::prof::RenderScope wait_phase(ngb::prof::kRenderWait);
-        const VkResult r = vk_.WaitForFences(dev_, 1, &fence_, VK_TRUE, 5000000000ull);
+        const VkResult r = vk_.WaitForFences(dev_, 1, &fence_, VK_TRUE, fence_timeout_ns_);
         work_.ns_fence += static_cast<std::uint64_t>(
             std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count());
         work_.fence_wait_max_ms = std::max(
@@ -1332,7 +1337,7 @@ bool VkNvRenderer::wait_idle() {
     if (!flush()) return false;
     for (Ctx* c : {&spare_, &spare2_}) {   // oldest first
         if (!c->pending) continue;
-        const VkResult r = vk_.WaitForFences(dev_, 1, &c->fence, VK_TRUE, 5000000000ull);
+        const VkResult r = vk_.WaitForFences(dev_, 1, &c->fence, VK_TRUE, fence_timeout_ns_);
         if (r != VK_SUCCESS) return fail("vkWaitForFences", r == VK_TIMEOUT ? VK_ERROR_DEVICE_LOST : r);
         c->pending = false;
         idle_ctx(*c);

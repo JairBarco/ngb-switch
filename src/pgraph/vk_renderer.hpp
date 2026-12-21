@@ -524,6 +524,7 @@ private:
     // NGB_PGRAPH_SHADOWS=map: zeta buffers are created sampleable, and a Shadow stage samples one (shader compare, see
     // pgraph_tex.glsl). Null when the buffer is unknown, multisampled or was created before sampling was on.
     bool shadow_maps_ = false;
+    std::uint64_t fence_timeout_ns_ = 5000000000ull;   // a submit not done after this is a lost device (NGB_PGRAPH_FENCE_TIMEOUT_MS)
     Img* shadow_source(const gfx::NvShadowSource& zs);
     std::uint64_t shadow_samples_ = 0;
     std::uint64_t rt_samples_ = 0;
