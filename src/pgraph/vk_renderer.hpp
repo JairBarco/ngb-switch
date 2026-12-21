@@ -139,7 +139,12 @@ public:
     // local cache (host: NGB_PGRAPH_CACHE_DIR or ~/Library/Caches|$XDG_CACHE_HOME/ngb-switch; Switch: the SD card's
     // cache directory). Runtime artifacts, game-derived: never committed or shipped. Call after open(), before drawing.
     // The blob is only used when its header matches this driver; the files are saved at close() and by the worker.
-    // Files go to <root>/<epoch>/ (RENDERER.md §7.2: the epoch covers our shaders and the driver).
+    // The blob goes to <root>/<epoch>/ (RENDERER.md §7.2: the epoch covers our shaders and the driver), with the list of
+    // recipes already prewarmed into it (prewarmed.bin). rc10: the recipes themselves are state descriptions (blend,
+    // depth/stencil/raster bits, zeta class, sample count, vertex-stage key, combiner constants), valid on any driver and
+    // any build that keeps the record format, so they live in <root>/recipes.bin and survive updates, firmware and driver
+    // changes (rc9 console: every release's new epoch started from 0 recipes). A recipes.bin left in the epoch directory
+    // by an older build is merged once.
     bool open_pipeline_cache(gfx::FileSystem& fs, const std::string& root);
     bool save_pipeline_cache();
     // Prewarm hook (ADR 0030 item i): queues every recipe on the worker so the specialised pipelines exist before first
@@ -156,6 +161,33 @@ public:
     std::size_t add_prewarm_recipes(gfx::FileSystem& fs, const std::string& path);
     void prewarm_tick();   // one frame of the schedule
     std::size_t prewarm_pending() const { return prewarm_.pending(); }
+    // rc10 first-launch prewarm phase (the visible "Preparing shaders N/M" screen, before the guest draws). Every recipe
+    // not yet prewarmed on this driver (prewarmed.bin) goes to the worker at once, plus `helpers` extra compile threads
+    // (helper_start runs first on each: core and priority, never the guest's core). Recipes prewarmed in an earlier launch
+    // stay on the background schedule. Call on the thread that owns the renderer, before the guest draws. Returns the
+    // recipes in the phase (0: nothing to show).
+    struct PrewarmPhase {
+        bool active = false, finished = false, skipped = false;
+        std::uint64_t recipes = 0;           // recipes in the phase
+        std::uint64_t recipes_resumed = 0;   // recipes already prewarmed in an earlier launch (not in the phase)
+        std::uint64_t total = 0, done = 0;   // pipeline builds (specialised pipelines and their uber twins)
+        unsigned threads = 0;                // compile threads (the worker plus helpers)
+        double elapsed_ms = 0, eta_ms = 0;   // wall clock so far; estimate for the rest
+        double build_ms = 0;                 // summed compile time of the finished builds (per build: build_ms / done)
+        std::uint64_t ondemand_at_end = 0;   // on-demand compiles when the phase ended (the diag shows those after it)
+    };
+    // Until 4 builds have finished the ETA assumes this per build and thread; then it is the measured wall time per
+    // finished build (mean including the slow tail). Console logs: rc6 (fresh install) about 200 ms per build (115.7 s for
+    // 377 specialised pipelines and 201 uber twins); rc9 about 6 ms (3,373 ms for 554 builds, max 893 ms).
+    static constexpr double kPrewarmBuildMsEstimate = 50.0;
+    // Fewer fresh recipes than this: no screen, the background schedule builds them in a frame or two.
+    static constexpr std::size_t kPrewarmPhaseMin = 8;
+    void set_prewarm_phase_min(std::size_t n) { phase_min_ = n; }   // tests
+    std::size_t begin_prewarm_phase(unsigned helpers, void (*helper_start)() = nullptr);
+    PrewarmPhase prewarm_phase();   // poll (same thread): drains finished builds, records them, saves now and then
+    // Ends the phase (finished or skipped): the helpers stop after the build in flight, what is left stays on the worker
+    // (built while the game runs, as without the phase), and the cache is saved.
+    void end_prewarm_phase(bool skipped);
     struct PipelineStats {
         std::uint64_t spec_requested = 0, spec_built = 0, spec_failed = 0, prewarmed = 0;
         std::uint64_t ondemand_compiles = 0;   // specialised pipelines a draw had to request (what prewarm drives down)
@@ -413,7 +445,7 @@ private:
     std::atomic<bool> wdone_any_{false};
     bool wstop_ = false;
     int wbusy_ = 0;
-    void worker_main();
+    void worker_main(bool helper = false);
     void start_worker();
     void stop_worker();
     void request(const PipeKey& k, const gfx::SpecConstants& spec, bool prewarm);
@@ -429,7 +461,23 @@ private:
     std::string cache_dir_;
     struct RecipeInfo {
         std::uint32_t order = 0, uses = 0;   // first-seen order, draws that used it (accumulated across runs)
+        gfx::Key128 key{};                   // key128 of the request bytes (recipes.bin and prewarmed.bin key)
     };
+    RecipeInfo* note_recipe(const std::vector<std::uint8_t>& req, std::uint32_t uses, bool* inserted);
+    std::string recipes_path_;   // <root>/recipes.bin (driver-independent)
+    // Recipes whose specialised pipeline was built on this driver (prewarmed.bin in the epoch directory): the first-launch
+    // phase skips them on the next launch.
+    std::unordered_set<gfx::Key128, gfx::Key128Hash> done_keys_;
+    std::vector<gfx::Key128> save_done_;
+    // Extra compile threads of the prewarm phase, and the prewarm queue accounting it reports from.
+    std::vector<std::thread> helpers_;
+    bool helpers_stop_ = false;
+    std::atomic<std::uint64_t> pre_queued_{0}, pre_built_{0}, pre_build_us_{0};
+    PrewarmPhase phase_;
+    std::size_t phase_min_ = kPrewarmPhaseMin;
+    std::uint64_t phase_base_ = 0, phase_base_us_ = 0;
+    std::chrono::steady_clock::time_point phase_t0_{};
+    std::vector<gfx::PrewarmItem> phase_later_;   // recipes prewarmed before: back to the background schedule at the end
     std::map<std::vector<std::uint8_t>, RecipeInfo> recipes_;   // serialised request -> info
     std::map<PipeKey, RecipeInfo*> recipe_by_key_;              // requested pipelines (node-stable pointers)
     RecipeInfo* last_use_ = nullptr;
@@ -451,7 +499,8 @@ private:
     std::uint64_t built_at_save_ = 0;
     std::chrono::steady_clock::time_point last_save_{};
     void maybe_save();
-    std::uint64_t write_cache(const std::vector<std::vector<std::uint8_t>>& recipes) const;
+    std::uint64_t write_cache(const std::vector<std::vector<std::uint8_t>>& recipes, const std::vector<gfx::Key128>& done) const;
+    std::vector<gfx::Key128> done_list() const { return std::vector<gfx::Key128>(done_keys_.begin(), done_keys_.end()); }
     std::vector<std::vector<std::uint8_t>> ordered_recipes() const;
     static std::vector<std::uint8_t> encode_req(const PipeKey& k, const gfx::SpecConstants& spec);
     static bool decode_req(const std::vector<std::uint8_t>& b, PipeKey* k, gfx::SpecConstants* spec);

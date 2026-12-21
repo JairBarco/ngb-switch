@@ -106,6 +106,7 @@ struct GameFrames::Impl final : pgraph::PgraphTap::Consumer {
         ph_vp_gpu_draws{0}, ph_vp_cpu_vertices{0}, ph_gpu_us{0};
     std::atomic<std::uint64_t> pc_recipes{0}, pc_skipped{0}, pc_prewarmed{0}, pc_ondemand{0}, pc_built{0}, pc_spec{0}, pc_uber{0}, pc_fallback{0}, pc_prewarm_us{0}, pc_queue{0}, pc_uber_built{0}, pc_skipdraw{0}, pc_sync{0}, pc_saves{0}, pc_compile_us{0}, pc_compile_max_us{0}, pc_sync_us{0}, pc_sync_max_us{0}, pc_wait{0}, pc_wait_us{0}, pc_wait_max_us{0}, pc_wait_timeouts{0}, pc_prewarm_left{0}, pc_cache_loaded{0}, pc_cache_hits{0}, pc_cache_misses{0};
     std::atomic<const char*> pc_recipes_status{"none"};
+    std::uint64_t shipped_recipes = 0;   // recipes merged from the shipped lists at start
     std::atomic<bool> pc_valid{false};
 
     gfx::NvQuality quality_pending;   // under slot_mu
@@ -259,6 +260,7 @@ bool GameFrames::start_vulkan(const pgraph::VkShared* dev, const Options& o, std
         static gfx::PosixFileSystem cache_fs;   // stateless; outlives the renderer
         vk->set_async_uber(true);   // no pipeline is ever built on the render thread (docs/perf/HITCHES.md)
         vk->open_pipeline_cache(cache_fs, gfx::join_path(gfx::kSdCacheRoot, "pipelines"));
+        for (const std::string& p : o.shipped_recipes) impl_->shipped_recipes += vk->add_prewarm_recipes(cache_fs, p);
     }
     impl_->clock_ns = o.clock_ns;
     if (o.target_budget) vk->set_target_budget(o.target_budget);   // memory budget plan (ADR 0030 item n)
@@ -534,6 +536,54 @@ GameFrames::PipeCounters GameFrames::pipe_counters() const {
     c.cache_misses = ld(impl_->pc_cache_misses);
     c.recipes_status = impl_->pc_recipes_status.load(std::memory_order_relaxed);
     return c;
+}
+
+namespace {
+#if NGB_HAVE_PGRAPH_VK
+GameFrames::PrewarmPhase to_phase(const pgraph::VkNvRenderer::PrewarmPhase& p, std::uint64_t shipped) {
+    GameFrames::PrewarmPhase o;
+    o.active = p.active;
+    o.finished = p.finished;
+    o.skipped = p.skipped;
+    o.recipes = p.recipes;
+    o.recipes_resumed = p.recipes_resumed;
+    o.total = p.total;
+    o.done = p.done;
+    o.ondemand_at_end = p.ondemand_at_end;
+    o.shipped = shipped;
+    o.threads = p.threads;
+    o.elapsed_ms = p.elapsed_ms;
+    o.eta_ms = p.eta_ms;
+    o.build_ms = p.build_ms;
+    return o;
+}
+#endif
+}  // namespace
+
+std::size_t GameFrames::begin_prewarm_phase(unsigned helpers, void (*helper_start)()) {
+#if NGB_HAVE_PGRAPH_VK
+    if (impl_->kind == Kind::Vulkan && impl_->renderer)
+        return static_cast<pgraph::VkNvRenderer*>(impl_->renderer.get())->begin_prewarm_phase(helpers, helper_start);
+#endif
+    (void)helpers;
+    (void)helper_start;
+    return 0;
+}
+
+GameFrames::PrewarmPhase GameFrames::prewarm_phase() {
+#if NGB_HAVE_PGRAPH_VK
+    if (impl_->kind == Kind::Vulkan && impl_->renderer)
+        return to_phase(static_cast<pgraph::VkNvRenderer*>(impl_->renderer.get())->prewarm_phase(), impl_->shipped_recipes);
+#endif
+    return PrewarmPhase();
+}
+
+void GameFrames::end_prewarm_phase(bool skipped) {
+#if NGB_HAVE_PGRAPH_VK
+    if (impl_->kind == Kind::Vulkan && impl_->renderer)
+        static_cast<pgraph::VkNvRenderer*>(impl_->renderer.get())->end_prewarm_phase(skipped);
+#endif
+    (void)skipped;
 }
 
 std::string GameFrames::texture_bc_status() const {

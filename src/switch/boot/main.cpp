@@ -40,6 +40,7 @@
 #include "boot_progress.h"
 #include "boot_runtime.h"
 #include "boot_exit.hpp"
+#include "boot_fail_log.hpp"
 #include "boot_scene.hpp"
 #include "clock_backend.hpp"
 #include "clock_crash_guard.hpp"
@@ -51,6 +52,7 @@
 #include "game_frames.hpp"
 #include "../../pgraph/pgraph_tap.hpp"
 #include "../../pgraph/render_split.hpp"
+#include "apu.hpp"
 #include "apu_audio.hpp"
 #include "audio_sink.hpp"
 #include "audout_sink.hpp"
@@ -124,12 +126,32 @@ void pin_io_worker() {
     svcSetThreadPriority(CUR_THREAD_HANDLE, platform::kIoThreadPriority);
 }
 
-// Pipeline compile worker (VkNvRenderer): the I/O worker's core, one priority step below it (kCompileThreadPriority).
+// ADR 0046: the voice processor's thread runs next to the mixer, on the audio core at the audio priority.
+void pin_apu_vp() {
+    const int core = platform::audio_core(g_cores);
+    if (core >= 0) svcSetThreadCoreMask(CUR_THREAD_HANDLE, core, 1u << core);
+    svcSetThreadPriority(CUR_THREAD_HANDLE, platform::kAudioThreadPriority);
+}
+
 #if NGB_HAVE_PGRAPH_VK
+// Pipeline compile worker (VkNvRenderer): the I/O worker's core, one priority step below it (kCompileThreadPriority).
 void pin_compile_worker() {
     const int core = platform::io_core(g_cores);
     if (core >= 0) svcSetThreadCoreMask(CUR_THREAD_HANDLE, core, 1u << core);
     svcSetThreadPriority(CUR_THREAD_HANDLE, platform::kCompileThreadPriority);
+}
+// rc10 prewarm-phase helpers: every free core but the guest's and the worker's (the render core: idle until the guest's
+// first kick, which waits behind the phase), at the worker's priority.
+void pin_prewarm_helper() {
+    pin_off_guest(g_cores.ideal(platform::ThreadRole::Render));
+    svcSetThreadPriority(CUR_THREAD_HANDLE, platform::kCompileThreadPriority);
+}
+unsigned prewarm_helpers() {
+    if (g_cores.ideal(platform::ThreadRole::Guest) < 0) return 1;   // nothing pinned: one helper beside the worker
+    const u64 m = platform::non_guest_mask(g_cores, g_core_avail);
+    const int io = platform::io_core(g_cores);
+    const unsigned n = static_cast<unsigned>(__builtin_popcountll(m)) - ((io >= 0 && (m >> io) & 1) ? 1u : 0u);
+    return n;
 }
 #endif
 
@@ -170,6 +192,14 @@ struct GameAudio {
         engine->start();
         *how = "audout 48000 Hz stereo, core " + std::to_string(platform::audio_core(g_cores)) + " priority 0x2b";
         return true;
+    }
+    // Room reverb (ADR 0047): the Settings toggle, unless ngb-env.txt says NGB_APU_REVERB=1 (on) or =0 (off).
+    bool room_reverb = false;
+    void set_room_reverb(bool setting) {
+        const dev::ApuAbFlags ab = dev::ApuAbFlags::from_env();
+        const bool on = ab.reverb_off ? false : (ab.reverb || setting);
+        if (engine) engine->set_reverb(on);
+        room_reverb = on;
     }
     std::string summary() const {
         if (!engine) return "off";
@@ -214,11 +244,12 @@ struct GameAudio {
         c.max_voices = st.max_voices;
         c.unsupported = st.unsupported;
         c.adpcm_rewrites = st.adpcm_rewrites;
-        unsigned long long f[7] = {};
+        unsigned long long f[9] = {};
         ngb_boot_apu_feed(f);
         c.feed = true;
         c.ssl_stale = f[1]; c.rings = f[2]; c.ring_stale = f[3]; c.held_frames = f[4]; c.holds = f[5];
         c.holds_given_up = f[6];
+        c.stall_pauses = f[7]; c.stall_frames = f[8];
         return platform::format_apu_voices(c);
     }
     void stop() {
@@ -578,7 +609,7 @@ u64 used_memory() {
 // The renderer on the presenter's Vulkan device when there is one and the build has the shaders, else on the CPU. The
 // caller installs its tap (GameFrames::install) and opens the renderer gate.
 boot::GameFrames* start_renderer(sw::DisplayStack& display, const std::function<void(const char*, const std::string&)>& ms,
-                                 uint64_t target_budget, uint64_t texture_budget) {
+                                 uint64_t target_budget, uint64_t texture_budget, const std::string& root) {
     // Never destroyed: a guest thread may still be inside the tap when main returns (the process exits right after).
     boot::GameFrames* gf = new boot::GameFrames;
     boot::GameFrames::Options o;
@@ -606,6 +637,9 @@ boot::GameFrames* start_renderer(sw::DisplayStack& display, const std::function<
     if (o.split) ms("RENDER_SPLIT", "on=1 record_core=" + std::to_string(platform::record_core(g_cores)) + " priority=0x2d");
     o.target_budget = target_budget;
     o.texture_budget = texture_budget;   // MEM-7: enforced by the texture cache
+    // rc10: the recipe list the local build recorded on the Mac harness (game-derived: private builds only), in the
+    // package's cache folder and in the all-in-one NSP's RomFS.
+    o.shipped_recipes = {root + "/cache/shader-recipes.bin", "romfs:/ngb/shader-recipes.bin"};
     o.memory_sample = [](uint64_t rings, uint64_t targets, uint64_t textures) {
         mem::ledger().set(mem::Sub::Rings, rings);
         mem::ledger().set(mem::Sub::Targets, targets);
@@ -654,7 +688,8 @@ int main(int argc, char** argv) {
     const std::string root = platform::root_from_argv0(argv0.c_str());
     // Installed as a title (the all-in-one NSP): mount its RomFS before anything opens game files, so
     // platform::game_dir() finds romfs:/game. In an NRO without a RomFS this fails and the files stay on the SD card.
-    const bool romfs_mounted = R_SUCCEEDED(romfsInit());
+    const Result romfs_rc = romfsInit();
+    const bool romfs_mounted = R_SUCCEEDED(romfs_rc);
     // ADR 0041: NGB_* switches from <root>/ngb-env.txt before anything reads them (the console has no environment).
     const platform::EnvFileResult env_file = platform::load_env_file(root + "/ngb-env.txt");
 
@@ -688,9 +723,14 @@ int main(int argc, char** argv) {
         }
         else if (!std::strcmp(n, "RENDERER_FALLBACK")) platform::diag_crash("renderer lost, recovered on CPU/framebuffer: " + d);
         else if (!std::strcmp(n, "MEM_BUDGET_OVER")) diag_log.append("EVENT MEM_BUDGET_OVER " + d);
-        else if (!std::strcmp(n, "GAME_FILES_BAD")) diag_log.append("EVENT GAME_FILES_BAD (see the boot screen)");
+        else if (!std::strcmp(n, "GAME_FILES_BAD")) diag_log.append("EVENT GAME_FILES_BAD " + boot::fold_reason(d));
     };
     if (romfs_mounted) milestone("GAME_FILES_SOURCE", platform::game_dir_override(root).empty() ? "sdcard (romfs has no game/)" : "romfs");
+    else {   // expected for a plain NRO; on an installed title the game files then come from the SD card and may be missing
+        char b[64];
+        std::snprintf(b, sizeof b, "sdcard (romfsInit rc=0x%x)", (unsigned)romfs_rc);
+        milestone("GAME_FILES_SOURCE", b);
+    }
     if (env_file.found)   // keys only, never values
         milestone("ENV_FILE", "applied=" + std::to_string(env_file.applied) + " skipped=" + std::to_string(env_file.skipped) +
                                   (env_file.keys.empty() ? std::string() : " keys=" + env_file.keys));
@@ -797,6 +837,7 @@ int main(int argc, char** argv) {
                                      [&] { char h[16]; std::snprintf(h, sizeof h, "%X", settings::xbox_video_flags(gp)); return std::string(h); }());
     }
     ngb::kshim::io_thread_start_hook = &pin_io_worker;  // before the kernel exists
+    ngb::dev::apu_vp_thread_start_hook = &pin_apu_vp;     // before the boot thread starts the voice processor
 #if NGB_HAVE_PGRAPH_VK
     ngb::pgraph::compile_thread_start_hook = &pin_compile_worker;  // before the renderer opens
 #endif
@@ -814,8 +855,9 @@ int main(int argc, char** argv) {
     }
     if (game_bad) {
         // Missing or truncated part, bad header or index: say so on the boot screen and in boot-ui.log, no game start.
+        // A dropped chain is the setup-finished notice instead (not a failure).
         if (!chain_failed) milestone("GAME_FILES_BAD", game_msg);
-        boot_progress_set(BootStage::Failed, game_msg);
+        boot_progress_set(chain_failed ? BootStage::Done : BootStage::Failed, game_msg);
         std::snprintf(job.status, sizeof job.status, "%s", game_msg);
         job.rc = 2;
         job.done.store(true, std::memory_order_release);
@@ -826,11 +868,20 @@ int main(int argc, char** argv) {
     // needs a service: the renderer at the first push-buffer kick, the audio engine at the first audio frame.
     if (!game_bad) ngb_boot_gates_arm();
     const u64 overlap_t0 = now_ms();
-    const bool threaded = !game_bad && R_SUCCEEDED(threadCreate(&boot_thread, boot_thread_main, &job, nullptr, kBootStack, 0x2C,
-                                                   boot_core >= 0 ? boot_core : -2)) &&
-                          R_SUCCEEDED(threadStart(&boot_thread));
+    Result thread_rc = 0;   // logged when the thread cannot be created or started (resource limit, core, stack)
+    bool threaded = false;
+    if (!game_bad) {
+        thread_rc = threadCreate(&boot_thread, boot_thread_main, &job, nullptr, kBootStack, 0x2C, boot_core >= 0 ? boot_core : -2);
+        if (R_SUCCEEDED(thread_rc)) {
+            thread_rc = threadStart(&boot_thread);
+            threaded = R_SUCCEEDED(thread_rc);
+        }
+    }
     if (!threaded && !game_bad) {
-        milestone(ms::kFail, "boot-thread");
+        char why[96];
+        std::snprintf(why, sizeof why, "boot-thread rc=0x%x core=%d stack=%zu", (unsigned)thread_rc, boot_core, kBootStack);
+        milestone(ms::kFail, why);
+        diag_log.flush();
         ngb_boot_gate_unavailable(NGB_GATE_RENDERER);
         ngb_boot_gate_unavailable(NGB_GATE_AUDIO);
         ml.close();
@@ -927,9 +978,60 @@ int main(int argc, char** argv) {
     // The renderer: its tap goes to the NV2A model; the guest picks it up at its first kick (ready gate), not when it
     // attaches guest RAM. A guest that already gave up waiting (30 s budget) is not handed a half-ready tap.
     boot_progress_tick("starting the renderer");
-    boot::GameFrames& frames = *start_renderer(display, milestone, budget.caps.targets, budget.caps.textures);
+    boot::GameFrames& frames = *start_renderer(display, milestone, budget.caps.targets, budget.caps.textures, root);
     g_frames.store(&frames, std::memory_order_release);
     boot_progress_tick((std::string("renderer ") + boot::GameFrames::kind_name(frames.kind())).c_str());
+#if NGB_HAVE_PGRAPH_VK
+    {   // rc10 first-launch shader prewarm (NGB_PREWARM_PHASE=0 in ngb-env.txt turns the screen off): every recipe not yet
+        // built on this console is compiled now, on every core but the guest's, before the guest's first draw (it waits at
+        // the renderer gate, held so its 30 s budget does not run out). B or + skips at once: the rest is built while the
+        // game runs, as before. What is built is recorded (prewarmed.bin) so a later launch resumes.
+        const char* pe = std::getenv("NGB_PREWARM_PHASE");
+        const bool phase_on = !(pe && pe[0] == '0');
+        const std::size_t n = phase_on ? frames.begin_prewarm_phase(prewarm_helpers(), &pin_prewarm_helper) : 0;
+        if (n > 0) {
+            ngb_boot_gate_hold(1);
+            boot::GameFrames::PrewarmPhase ph = frames.prewarm_phase();
+            milestone("PREWARM_START", "recipes=" + std::to_string(ph.recipes) + " builds=" + std::to_string(ph.total) +
+                                           " resumed=" + std::to_string(ph.recipes_resumed) + " shipped=" + std::to_string(ph.shipped) +
+                                           " threads=" + std::to_string(ph.threads));
+            bool skipped = false, skip_armed = false;
+            overlay::DrawList pdl;
+            while (appletMainLoop()) {
+                ph = frames.prewarm_phase();
+                if (ph.finished) break;
+                bool connected = false;
+                const platform::SwitchPadState ps = pump.latest(20'000'000, &connected);
+                const bool down = (ps.buttons & (platform::SW_B | platform::SW_PLUS)) != 0;
+                if (down && skip_armed) {   // a fresh press (one held from before the screen does not count)
+                    skipped = true;
+                    break;
+                }
+                if (!down) skip_armed = true;
+                present::ShaderPrewarmView v;
+                v.done = ph.done;
+                v.total = ph.total;
+                v.eta_ms = static_cast<std::uint64_t>(ph.eta_ms);
+                v.measuring = ph.done < 4;
+                pdl.clear();
+                present::build_shader_prewarm(pdl, pres->extent(), v);
+                if (!pres->present(pdl, present::kBootClear)) svcSleepThread(16'000'000);
+            }
+            frames.end_prewarm_phase(skipped);
+            ph = frames.prewarm_phase();
+            ngb_boot_gate_hold(0);
+            char b[320];
+            std::snprintf(b, sizeof b,
+                          "PREWARM total=%llu done=%llu ms=%.0f build_ms=%.1f per_build_ms=%.1f recipes=%llu resumed=%llu "
+                          "shipped=%llu threads=%u skipped=%d",
+                          (unsigned long long)ph.total, (unsigned long long)ph.done, ph.elapsed_ms, ph.build_ms,
+                          ph.done ? ph.build_ms / static_cast<double>(ph.done) : 0.0, (unsigned long long)ph.recipes,
+                          (unsigned long long)ph.recipes_resumed, (unsigned long long)ph.shipped, ph.threads, skipped ? 1 : 0);
+            milestone("PREWARM", b + 8);
+            diag_note(b);
+        }
+    }
+#endif
     if (ngb_boot_gate_state(NGB_GATE_RENDERER) != 3) {
         frames.install();
         ngb_boot_gate_open(NGB_GATE_RENDERER);
@@ -941,8 +1043,11 @@ int main(int argc, char** argv) {
     {
         boot_progress_set_background(BootStage::Audio, "starting audio");
         std::string how;
-        audio.gain.set_percent(settings::load_from_file(root + "/settings.toml").settings.audio.master_volume);   // before the first sample
+        const settings::Settings boot_st = settings::load_from_file(root + "/settings.toml").settings;
+        audio.gain.set_percent(boot_st.audio.master_volume);   // before the first sample
         const bool ok = audio.start(&how);
+        audio.set_room_reverb(boot_st.audio.room_reverb);
+        if (audio.room_reverb) how += ", room reverb on";
         milestone(ok ? "AUDIO" : "AUDIO_FAIL", how);
         boot_progress_tick(ok ? "audio running" : "audio failed, continuing without sound");
         if (ok) ngb_boot_gate_open(NGB_GATE_AUDIO);
@@ -1077,6 +1182,7 @@ int main(int argc, char** argv) {
     }
     session.on_apply = [&](const settings::Settings& st, const settings::ResolvedGraphics& g) {
         audio.gain.set_percent(st.audio.master_volume);
+        audio.set_room_reverb(st.audio.room_reverb);
         apply_quality(g);
         apply_pacing(g, false);
         refresh_preset();
@@ -1376,6 +1482,7 @@ int main(int argc, char** argv) {
         add("Anti-aliasing", e.msaa > 1 ? std::to_string(e.msaa) + "x MSAA" : std::string("off"));
         add("Anisotropy", std::to_string(e.aniso) + "x");
         add("Master volume", std::to_string(audio.gain.percent()) + " %");
+        add("Room reverb", audio.room_reverb ? "on" : "off");
         add("Camera", std::to_string(session.applied().input.camera_sensitivity) + " %" + (session.applied().input.invert_camera_y ? ", Y inverted" : ""));
         add("Game fps (guest flips/s)", num(live.game_fps, "%.1f"));
         add("Game speed", num(live.speed_pct, "%.0f %%"));
@@ -1653,7 +1760,7 @@ int main(int argc, char** argv) {
                     // No chained start (forwarder, emulator, limit reached): say so and exit instead of waiting forever.
                     if (boot::relaunch_action(true, false) == boot::RelaunchAction::ExitWithMessage) {
                         milestone("SETUP_DONE", boot::kSetupDoneMessage);
-                        boot_progress_set(BootStage::Failed, boot::kSetupDoneMessage);
+                        boot_progress_set(BootStage::Done, boot::kSetupDoneMessage);   // a notice, not the failure screen
                         setup_exit_at = now_ms() + boot::kSetupDoneShowMs;
                     }
                 }
@@ -1738,8 +1845,26 @@ int main(int argc, char** argv) {
             bi.stall_ms = tn > bp.last_progress_ms ? tn - bp.last_progress_ms : 0;
             bi.stalled = bp.stalled;
             copy_last_lines(bi, bp, 0);
-            const bool failed = done && job.rc != 0;
+            const bool setup_done = setup_exit_at != 0;   // first-time setup finished, the player starts the game again
+            const bool failed = boot::splash_failed(done && job.rc != 0, false, setup_done);
             if (failed) bi.stage = present::SplashStage::Failed;
+            if (setup_done && bi.stage == present::SplashStage::Failed) bi.stage = present::SplashStage::Done;
+            static bool fail_logged = false;   // once: why the splash says "could not start", before it waits or exits
+            if (bi.stage == present::SplashStage::Failed && !fail_logged) {
+                fail_logged = true;
+                const char* where = "boot-stage";   // a FAIL milestone (present, swapchain) or a stage set elsewhere
+                if (chain_failed) where = "setup-chain-dropped";
+                else if (game_bad) where = "game-files";
+                else if (ngb_boot_relaunch_requested()) where = "setup-restart";   // the first-boot restart with no loader to chain
+                else if (failed) where = "guest-setup";
+                else if (done) where = "guest-run-ended";
+                std::string reason = std::string("stage_detail=") + bp.detail;
+                if (done) reason += " status=" + std::string(job.status);
+                const std::string line = boot::boot_fail_line(where, job.rc, reason);
+                boot_progress_log_line(line.c_str());
+                diag_note(line);
+                diag_log.flush();
+            }
             // rc4: black unless a trigger fires (8 s without a game frame, stall, Y held, show_boot_details); the pad is polled above on every pass.
             present::BootUiInput ui_in;
             ui_in.elapsed_ms = bi.elapsed_ms;
@@ -1751,6 +1876,9 @@ int main(int argc, char** argv) {
             if (relaunch_exit_at) {   // the restart notice, over the black screen and over everything else
                 ui_in.banner = true;
                 bi.banner = boot::kRelaunchMessage;
+            } else if (setup_done) {   // "First-time setup finished: start Ninja Gaiden Black again", until the exit
+                ui_in.banner = true;
+                bi.banner = boot::kSetupDoneMessage;
             }
             const present::BootView bview = boot_ui.update(ui_in);
             if (bview != present::BootView::Hidden) {

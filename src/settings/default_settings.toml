@@ -1,6 +1,6 @@
 # ngb-switch settings. Edit freely; the in-game menu rewrites this file.
 # Invalid values are ignored with a warning in the log and replaced by defaults.
-config_version = 11
+config_version = 12
 
 [general]
 # language: "auto" follows the console language
@@ -75,6 +75,8 @@ rthumb = "rstick"
 [audio]
 # master_volume: percent (0 - 100) of the console volume; output is stereo (fixed, audout has no 5.1)
 master_volume = 100
+# room_reverb: the room echo the original console adds to 3D sounds (footsteps, enemies, ambience); off by default
+room_reverb = false
 
 [overclock]
 # Optional and OFF by default. The game never changes clocks unless you chose a profile and ticked remember. The in-game menu (Performance page) can

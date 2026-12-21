@@ -36,6 +36,7 @@ struct Shared {
     std::atomic<std::uint8_t> state[kIds] = {{static_cast<std::uint8_t>(State::Open)}, {static_cast<std::uint8_t>(State::Open)}};
     std::atomic<std::int64_t> waited_ms[kIds] = {{0}, {0}};
     std::atomic<std::int64_t> budget_ms{kBudgetMs};
+    std::atomic<bool> held{false};
     std::atomic<LogFn> log{nullptr};
 };
 inline Shared& shared() {
@@ -58,6 +59,11 @@ inline State state(Id id) {
 }
 inline void set_log(LogFn f) { shared().log.store(f, std::memory_order_release); }
 inline void set_budget_ms(std::int64_t ms) { shared().budget_ms.store(ms, std::memory_order_relaxed); }
+// Main thread: a deliberate, visible wait before the services open (rc10: the first-launch shader prewarm). While held,
+// a waiting guest's budget does not run down; it restarts in full when the hold ends. The guest is still released at once
+// by open(), fail() or release_all().
+inline void hold(bool on) { shared().held.store(on, std::memory_order_release); }
+inline bool held() { return shared().held.load(std::memory_order_acquire); }
 // Wall milliseconds the guest spent waiting at the gate so far (0 when it never had to).
 inline std::int64_t waited_ms(Id id) { return shared().waited_ms[static_cast<unsigned>(id)].load(std::memory_order_relaxed); }
 
@@ -89,6 +95,7 @@ inline void reset() {
         shared().waited_ms[i].store(0, std::memory_order_relaxed);
     }
     shared().budget_ms.store(kBudgetMs, std::memory_order_relaxed);
+    shared().held.store(false, std::memory_order_release);
 }
 
 // Guest side. Returns at once unless the gate is Pending. True: the service is ready (or the gate was never armed).
@@ -109,11 +116,14 @@ inline bool await(Id id, const char* where) {
     };
     const std::int64_t budget = shared().budget_ms.load(std::memory_order_relaxed);
     note("guest blocked", 0, ", waiting for the service");
+    clock::time_point budget_t0 = t0;   // a hold() restarts the budget
     for (;;) {
         s = state(id);
         if (s != State::Pending) break;
-        const std::int64_t ms = std::chrono::duration_cast<std::chrono::milliseconds>(clock::now() - t0).count();
-        if (ms >= budget) {
+        const clock::time_point now = clock::now();
+        if (held()) budget_t0 = now;
+        const std::int64_t ms = std::chrono::duration_cast<std::chrono::milliseconds>(now - t0).count();
+        if (std::chrono::duration_cast<std::chrono::milliseconds>(now - budget_t0).count() >= budget) {
             fail(id);   // a no-op when the service came up in the same instant
             s = state(id);
             if (s == State::Unavailable) note("gave up", ms, ", the guest goes on without it");

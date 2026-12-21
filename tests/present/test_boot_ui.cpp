@@ -151,3 +151,33 @@ TEST(shader_progress_line_holds_then_hides) {
     CHECK(dl.string_of(dl.cmds[1], &tmp) == "Preparing shaders... 7");
     CHECK(dl.cmds[1].x > e.w / 2 && dl.cmds[1].y > e.h / 2);   // bottom-right corner
 }
+
+TEST(shader_prewarm_screen_shows_count_bar_time_left_and_skip_hint) {
+    CHECK(shader_prewarm_title(12, 345) == "Preparing shaders 12 / 345");
+    CHECK(shader_prewarm_title(400, 345) == "Preparing shaders 345 / 345");
+    CHECK(shader_prewarm_eta_text(65'000, true) == "About 1 min 05 s left");
+    CHECK(shader_prewarm_eta_text(9'100, false) == "10 s left");
+    CHECK(shader_prewarm_eta_text(0, false) == "1 s left");
+    const Extent e{1280, 720};
+    ShaderPrewarmView v;
+    v.done = 50;
+    v.total = 200;
+    v.eta_ms = 30'000;
+    DrawList dl;
+    build_shader_prewarm(dl, e, v);
+    std::string tmp;
+    bool title = false, hint = false, note = false, eta = false;
+    int bar_track_w = 0, bar_fill_w = 0;
+    for (const auto& c : dl.cmds) {
+        const bool is_rect = c.type == ngb::overlay::CmdType::Rect;
+        const std::string t = is_rect ? std::string() : dl.string_of(c, &tmp);
+        title |= t == "Preparing shaders 50 / 200";
+        hint |= t == kShaderPrewarmHint;
+        note |= t == kShaderPrewarmNote;
+        eta |= t == "30 s left";
+        if (is_rect && c.w == e.w / 2) bar_track_w = c.w;
+        if (is_rect && c.w == e.w / 8) bar_fill_w = c.w;
+    }
+    CHECK(title && hint && note && eta);
+    CHECK(bar_track_w == e.w / 2 && bar_fill_w == e.w / 8);   // a quarter done
+}

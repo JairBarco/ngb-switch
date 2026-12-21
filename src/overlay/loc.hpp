@@ -46,6 +46,7 @@ namespace ngb::overlay {
     X(LowerDetail, "Lower detail under load", "Menos detalle bajo carga") \
     X(Hud, "HUD", "HUD") \
     X(MasterVolume, "Master volume", "Volumen general") \
+    X(RoomReverb, "Room reverb", "Reverberación de sala") \
     X(CameraSens, "Camera sensitivity", "Sensibilidad de cámara") \
     X(InvertY, "Invert camera Y", "Invertir cámara en Y") \
     X(InfoClocks, "Clocks", "Relojes") \

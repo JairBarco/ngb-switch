@@ -46,6 +46,15 @@ BAD_NAME = re.compile(
 BAD_ORDER = re.compile(r"^(?!tests/fixtures/)(?:.*/)?(?:func_order[^/]*\.(?:ld|ld64|tsv)|samples-\d{8}-\d{6}\.txt"
                        r"|ngb-io-prefetch[^/]*)$|(?:^|/)(?:[^/]*\.gcda|[^/]*\.gcno|pgo\.json)$", re.I)
 PGO_MAGIC = (b"adcg", b"oncg")   # GCC's 'gcda' / 'gcno' magic, little-endian
+# Pipeline cache files (src/gfx/pipeline_cache.hpp): shader modules, the VkPipelineCache blob, recipe lists. Recorded
+# from the player's game (the shipped shader-recipes.bin too): blocked by name and by magic under any name, never waived.
+CACHE_MAGIC = (b"NGB" + b"M", b"NGB" + b"P", b"NGB" + b"R")
+CACHE_NAMES = ("pipelines.bin", "modules.bin", "prewarmed.bin")
+
+
+def bad_cache_name(rel):
+    name = rel.rsplit("/", 1)[-1].lower()
+    return name in CACHE_NAMES or (name.endswith(".bin") and "recipes" in name)
 # The I/O trace (NGB_IO_TRACE) and the recorded prefetch list (`ngb io-prefetch-list`, ADR 0030 item (m)) name game files
 # and their access order. The trace's name is the player's choice, so both are also recognised by their first line.
 IO_HEADS = (b"# ngb io trace v1", b"# ngb io prefetch list v1")
@@ -132,7 +141,7 @@ def scan(rel, size, opener, cfg):
     allowed = any(fnmatch.fnmatch(rel, p) for p in cfg.allow)
     # Rules that an allow-list entry may NOT waive: game formats, names that are game-derived, deny-listed hashes,
     # and (repo mode) blocked extensions and folders (REV-2: an allow entry must never waive these).
-    if BAD_NAME.search(rel) or BAD_ORDER.search(rel) or BAD_ICALL_NAME.search(rel):
+    if BAD_NAME.search(rel) or BAD_ORDER.search(rel) or BAD_ICALL_NAME.search(rel) or bad_cache_name(rel):
         why.append("game-derived filename")
     if not cfg.artifacts:
         if BAD_EXT.search(rel):
@@ -153,6 +162,8 @@ def scan(rel, size, opener, cfg):
             why.append("I/O trace or prefetch list (game file names)")
         if head[:4] in PGO_MAGIC:
             why.append("GCC profile data (.gcda/.gcno, ADR 0042)")
+        if head[:4] in CACHE_MAGIC:
+            why.append("pipeline cache or recipe list (game-derived)")
         if size >= 0x10000 + 20:
             f.seek(0x10000)
             if f.read(20) == b"MICROSOFT*XBOX*MEDIA":
@@ -445,6 +456,8 @@ def self_test():
         for rel in ("p/recomp_0000.gcda", "p/recomp_0000.gcno", "p/pgo.json"):
             put(t, rel, b"plain\n")
         put(t, "p/renamed.bin", b"adcg" + b"\0" * 12)
+        put(t, "p/list.dat", b"NGB" + b"R" + b"\1\0" + b"\0" * 26)
+        put(t, "p/shader-recipes.bin", b"\0" * 8)
         put(t, "z/renamed.dat", ICALL_HEADER + b"1\n0002000b 0 00010010 3 1\n")
         put(t, "ok/devirt-notes.md", b"The file starts with a header line; see tools/ngbtool/devirt.py.\n")
         known = b"synthetic-denylist-content-not-game-data"
@@ -472,6 +485,9 @@ def self_test():
         for rel in ("p/recomp_0000.gcda", "p/recomp_0000.gcno", "p/pgo.json"):
             expect("PGO profile file blocked by name " + rel, blocked(rel) and blocked(rel, allow=["*"]))
         expect("PGO profile data blocked by magic", blocked("p/renamed.bin"))
+        expect("recipe list blocked by magic", blocked("p/list.dat"))
+        expect("recipe list blocked by name", blocked("p/shader-recipes.bin"))
+        expect("recipe list blocked by magic in artifacts mode", blocked("p/list.dat", artifacts=True))
         for rel in ("x/icall_sites.txt", "icall_sites.txt.run", "y/icall_sites-merged.tsv"):
             expect("icall target-set file blocked by name " + rel, blocked(rel) and blocked(rel, allow=["*"]))
         expect("icall target-set header blocked under any name",

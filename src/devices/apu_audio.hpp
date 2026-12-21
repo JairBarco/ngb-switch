@@ -42,10 +42,12 @@ public:
         bool scalar_mixer = false;
         bool front_bins_only = false;
         platform::Interp interp = platform::Interp::Linear;  // NGB_APU_SRC: the voice pitch interpolation kernel
+        bool reverb = false;  // NGB_APU_REVERB / Settings "Room reverb" (ADR 0047): the I3DL2 send through I3dl2Reverb
         void apply(const ApuAbFlags& f) {
             scalar_mixer = f.scalar;
             front_bins_only = f.bins_front;
             interp = f.src;
+            reverb = f.reverb;
         }
     };
 
@@ -68,6 +70,8 @@ public:
     // Consumer step (the audio thread's loop body; tests call it directly without start()). Mixes every published
     // frame; returns the 32-sample frames mixed.
     size_t drain();
+    // Room reverb on or off while playing (any thread; the audio thread applies it before its next frame).
+    void set_reverb(bool on) { reverb_req_.store(on ? 1 : 0, std::memory_order_release); }
     void flush();  // hands a partial block to the sink
 
     struct Stats {
@@ -120,6 +124,7 @@ private:
     std::vector<Second> timeline_;
     std::thread thread_;
     std::atomic<bool> running_{false};
+    std::atomic<int> reverb_req_{-1};  // set_reverb: -1 none pending
     std::atomic<uint64_t> frames_in_{0}, frames_dropped_{0}, frames_mixed_{0}, voice_records_{0}, out_frames_{0},
         nonsilent_{0}, blocks_{0}, mix_ns_{0}, max_block_ns_{0}, max_voices_{0}, effect_only_{0}, adpcm_rewrites_{0},
         unsupported_{0}, clipped_samples_{0}, clipped_blocks_{0}, gain_steps_{0}, hard_starts_{0}, hard_stops_{0};
