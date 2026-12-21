@@ -167,6 +167,41 @@ TEST(a_service_that_never_comes_ends_the_wait_at_the_budget) {
     CHECK(logged("gave up at the test kick"));
 }
 
+TEST(a_held_gate_keeps_the_guest_waiting_past_the_budget_until_the_service_opens) {
+    // rc10: the first-launch shader prewarm holds the gates; the guest must not give up and run without the renderer.
+    Fresh f;
+    gate::set_budget_ms(30);
+    gate::arm(gate::Id::Gpu);
+    gate::hold(true);
+    std::atomic<int> got{-1};
+    std::thread guest([&] { got.store(gate::await(gate::Id::Gpu, "the test kick") ? 1 : 0); });
+    std::this_thread::sleep_for(std::chrono::milliseconds(120));   // four budgets
+    CHECK(got.load() == -1);
+    CHECK(gate::state(gate::Id::Gpu) == gate::State::Pending);
+    gate::hold(false);
+    CHECK(gate::open(gate::Id::Gpu));
+    guest.join();
+    CHECK(got.load() == 1);
+    CHECK(!gate::held());
+}
+
+TEST(a_released_hold_restarts_the_budget_in_full) {
+    Fresh f;
+    gate::set_budget_ms(40);
+    gate::arm(gate::Id::Gpu);
+    gate::hold(true);
+    std::thread unhold([] {
+        std::this_thread::sleep_for(std::chrono::milliseconds(80));
+        gate::hold(false);
+    });
+    const auto t0 = std::chrono::steady_clock::now();
+    CHECK(!gate::await(gate::Id::Gpu, "the test kick"));
+    const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
+    unhold.join();
+    CHECK(ms >= 115 && ms < 2000);   // 80 ms held, then the whole 40 ms budget
+    CHECK(gate::state(gate::Id::Gpu) == gate::State::Unavailable);
+}
+
 TEST(a_user_quit_releases_every_pending_gate) {
     Fresh f;
     gate::arm(gate::Id::Gpu);

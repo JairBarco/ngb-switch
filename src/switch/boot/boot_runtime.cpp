@@ -159,8 +159,10 @@ int ngb_boot_gate_open(int gate) { return ngb::dev::gate::open(gate_id(gate)) ? 
 void ngb_boot_gate_unavailable(int gate) { ngb::dev::gate::fail(gate_id(gate)); }
 int ngb_boot_gate_state(int gate) { return static_cast<int>(ngb::dev::gate::state(gate_id(gate))); }
 long long ngb_boot_gate_waited_ms(int gate) { return ngb::dev::gate::waited_ms(gate_id(gate)); }
+void ngb_boot_gate_hold(int on) { ngb::dev::gate::hold(on != 0); }
 
 void ngb_boot_request_stop(void) {
+    ngb::dev::gate::hold(false);
     ngb::dev::gate::release_all();   // a guest waiting for a service that will not come is released first
     if (ngb::sched::Scheduler* s = ngb::sched::Scheduler::active()) s->request_stop();
 }
@@ -236,9 +238,9 @@ int ngb_boot_apu_voices(unsigned long long* out) {
 }
 
 int ngb_boot_apu_feed(unsigned long long* out) {
-    uint64_t v[7];
+    uint64_t v[9];
     ngb::boot::apu_feed_counters(v);
-    for (int i = 0; i < 7; ++i) out[i] = v[i];
+    for (int i = 0; i < 9; ++i) out[i] = v[i];
     return ngb::boot::live_counters().running ? 1 : 0;
 }
 

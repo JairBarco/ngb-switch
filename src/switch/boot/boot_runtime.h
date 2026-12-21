@@ -40,6 +40,9 @@ void ngb_boot_gate_unavailable(int gate);
 int ngb_boot_gate_state(int gate);
 // Milliseconds the guest spent waiting at the gate (0: it never waited).
 long long ngb_boot_gate_waited_ms(int gate);
+// rc10: 1 while the main thread shows the first-launch shader prewarm (a deliberate wait): a guest already waiting at a
+// gate keeps waiting instead of giving up after the 30 s budget. 0 ends the hold; the budget restarts in full.
+void ngb_boot_gate_hold(int on);
 
 // Pause hook for the settings overlay (M6, ADR 0002 section 3). ngb_boot_pause(1) asks the guest to stop at its next
 // service point, ngb_boot_pause(0) releases it; ngb_boot_parked() is 1 once the guest has really stopped. The gate is
@@ -95,7 +98,7 @@ int ngb_boot_apu_progress(unsigned long long* vp_frames, int* paced, unsigned lo
 int ngb_boot_apu_voices(unsigned long long* out);
 // APU feed tracking (ADR 0043): out[7] = {SSL list changes, stale SSL list changes, guest-fed rings, stale ring entries
 // (replays), voice frames held, holds, holds given up}.
-int ngb_boot_apu_feed(unsigned long long* out);
+int ngb_boot_apu_feed(unsigned long long* out);  // 9 counters (rt_boot.hpp apu_feed_counters)
 // The guest clock in ms (0 before the boot runs): cheap, lock-free, for the skip_intro schedule on the guest's vblank hook.
 long long ngb_boot_guest_ms(void);
 // The guest scheduler's state for a stall report (threads, which one runs, what each waits on; spin loops; NV2A and

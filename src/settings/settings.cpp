@@ -587,8 +587,11 @@ void migrate_9_to_10(Document&, Diagnostics&) {}
 // v11 adds [general] profile (default false) and profile_hz (default 500); nothing to rewrite.
 void migrate_10_to_11(Document&, Diagnostics&) {}
 
+// v12 adds [audio] room_reverb (default false, ADR 0047); nothing to rewrite.
+void migrate_11_to_12(Document&, Diagnostics&) {}
+
 using Migration = std::function<void(Document&, Diagnostics&)>;
-const Migration kMigrations[] = {nullptr /*0*/, migrate_1_to_2 /*1->2*/, migrate_2_to_3 /*2->3*/, migrate_3_to_4 /*3->4*/, migrate_4_to_5 /*4->5*/, migrate_5_to_6 /*5->6*/, migrate_6_to_7 /*6->7*/, migrate_7_to_8 /*7->8*/, migrate_8_to_9 /*8->9*/, migrate_9_to_10 /*9->10*/, migrate_10_to_11 /*10->11*/};
+const Migration kMigrations[] = {nullptr /*0*/, migrate_1_to_2 /*1->2*/, migrate_2_to_3 /*2->3*/, migrate_3_to_4 /*3->4*/, migrate_4_to_5 /*4->5*/, migrate_5_to_6 /*5->6*/, migrate_6_to_7 /*6->7*/, migrate_7_to_8 /*7->8*/, migrate_8_to_9 /*8->9*/, migrate_9_to_10 /*9->10*/, migrate_10_to_11 /*10->11*/, migrate_11_to_12 /*11->12*/};
 static_assert(sizeof(kMigrations) / sizeof(kMigrations[0]) == kConfigVersion, "one migration per version step");
 
 const char* kKnownTables[] = {"", "general", "input", "controls", "audio", "overclock", "docked", "handheld"};
@@ -692,6 +695,7 @@ LoadResult load_from_string(const std::string& text) {
     r.integer_in("input", "camera_sensitivity", s.input.camera_sensitivity, 25, 200);
     r.boolean("input", "invert_camera_y", s.input.invert_camera_y);
     r.integer_in("audio", "master_volume", s.audio.master_volume, 0, 100);
+    r.boolean("audio", "room_reverb", s.audio.room_reverb);
     r.boolean("overclock", "remember", s.overclock.remember);
     r.enumeration("overclock", "profile", s.overclock.profile, kOverclockProfiles);
     if (!s.overclock.remember) s.overclock.profile = OverclockProfile::Off;  // a profile in the file without 'remember' is ignored
@@ -889,7 +893,9 @@ std::string to_toml(const Settings& s) {
     o << "\n"
       << "[audio]\n"
       << "# master_volume: percent (0 - 100) of the console volume; output is stereo (fixed, audout has no 5.1)\n"
-      << "master_volume = " << s.audio.master_volume << "\n\n"
+      << "master_volume = " << s.audio.master_volume << "\n"
+      << "# room_reverb: the room echo the original console adds to 3D sounds (footsteps, enemies, ambience); off by default\n"
+      << "room_reverb = " << (s.audio.room_reverb ? "true" : "false") << "\n\n"
       << "[overclock]\n"
       << "# Optional and OFF by default. The game never changes clocks unless you chose a profile and ticked remember. The in-game menu (Performance page) can\n"
       << "# apply a small overclock, Mild or Boosted, when you select it; it is restored to stock on exit, crash and sleep.\n"

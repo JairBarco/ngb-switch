@@ -21,6 +21,7 @@ from typing import Optional
 
 from . import forwarder as fw
 from . import paths
+from . import recipes as recipes_mod
 
 TITLE_SEED = "ngb-switch-title:aio:v1"
 NSP_NAME = "ngb-switch-%s.nsp"
@@ -66,7 +67,8 @@ def split_parts(size: int, part: int = 0xFFFF0000):
 
 
 def build(elf: str, out_dir: str, keys: Optional[str], icon_arg: Optional[str], game_dir: Optional[str],
-          version: str, cache: Optional[str] = None, work: Optional[str] = None, log=print) -> str:
+          version: str, cache: Optional[str] = None, work: Optional[str] = None, log=print,
+          recipes: Optional[str] = None) -> str:
     from . import switchbuild
     env = dict(os.environ)
     cache = fw.checked_path(cache or paths.default_cache_dir(env), "cache")
@@ -78,6 +80,7 @@ def build(elf: str, out_dir: str, keys: Optional[str], icon_arg: Optional[str], 
         raise fw.ForwarderError("no game ELF at %s" % elf)
     if game_dir:
         game_dir = fw.checked_path(game_dir, "dir")
+    recipes = shipped_recipes(game_dir, recipes)
     keyf = fw.find_keys(keys, env)
     if not keyf:
         raise fw.ForwarderError("no prod.keys (--prod-keys, NGB_PROD_KEYS or ~/.switch/prod.keys)")
@@ -112,6 +115,10 @@ def build(elf: str, out_dir: str, keys: Optional[str], icon_arg: Optional[str], 
         r = subprocess.run(["cp", "-Rc", "--", game_dir, dst], capture_output=True)  # NOSONAR absolute validated paths, "--" ends options; APFS clone
         if r.returncode != 0:
             shutil.copytree(game_dir, dst)  # NOSONAR path built under a folder validated by checked_path
+        if recipes:   # rc10: the shader recipe list the game prewarms at first launch (romfs:/ngb/shader-recipes.bin)
+            os.makedirs(os.path.join(inputs, "romfs", "ngb"))  # NOSONAR path built under a folder validated by checked_path
+            shutil.copyfile(recipes, os.path.join(inputs, "romfs", "ngb", recipes_mod.SHIPPED_NAME))  # NOSONAR validated paths
+            log("title: shader recipes %s (%d)" % (recipes, recipes_mod.check(recipes)))
     else:
         with open(os.path.join(inputs, "romfs", "NO-GAME-DATA.txt"), "w") as fh:  # NOSONAR path built under a folder validated by checked_path
             fh.write("ngb-switch launcher: the game files are read from sdmc:/switch/ngb-switch/game\n")
@@ -154,6 +161,26 @@ def sha256_file(p: str) -> str:
     return h.hexdigest()
 
 
+def shipped_recipes(game_dir: Optional[str], recipes: Optional[str]) -> Optional[str]:
+    """The recipe list for the all-in-one NSP's RomFS: --recipes, else the package's cache/shader-recipes.bin next to the
+    game folder. Only with game data (the public launcher never carries one). Checked: a bad list is an error."""
+    if not game_dir:
+        if recipes:
+            raise fw.ForwarderError("--recipes needs --game-dir (recipe lists are game-derived: private NSP only)")
+        return None
+    if not recipes:
+        cand = os.path.join(os.path.dirname(os.path.normpath(game_dir)), "cache", recipes_mod.SHIPPED_NAME)
+        if not os.path.isfile(cand):
+            return None
+        recipes = cand
+    recipes = fw.checked_path(recipes, "file")
+    try:
+        recipes_mod.check(recipes)
+    except (OSError, recipes_mod.RecipeError) as e:
+        raise fw.ForwarderError("bad recipe list: %s" % e)
+    return recipes
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(prog="make-title-nsp")
     ap.add_argument("--elf", required=True)
@@ -164,9 +191,11 @@ def main(argv=None) -> int:
     ap.add_argument("--icon")
     ap.add_argument("--cache")
     ap.add_argument("--work", help="scratch folder (needs about 4x the game data; default: <out>/work-title)")
+    ap.add_argument("--recipes", help="shader recipe list for romfs:/ngb/ (default: <game-dir>/../cache/shader-recipes.bin "
+                                      "when present; needs --game-dir)")
     a = ap.parse_args(argv)
     try:
-        p = build(a.elf, a.out, a.prod_keys, a.icon, a.game_dir, a.version, cache=a.cache, work=a.work)
+        p = build(a.elf, a.out, a.prod_keys, a.icon, a.game_dir, a.version, cache=a.cache, work=a.work, recipes=a.recipes)
     except fw.ForwarderError as e:
         print("error: %s" % e)
         return 1

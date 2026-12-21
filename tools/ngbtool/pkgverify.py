@@ -27,6 +27,7 @@ import zlib
 from typing import Callable, Dict, List, Optional
 
 from . import forwarder, package, paths, zpack
+from . import recipes as recipes_mod
 
 APP = "/".join(("switch-sd",) + package.APP_DIR)        # switch-sd/switch/ngb-switch
 GAME = APP + "/game"
@@ -73,10 +74,18 @@ def verify(package_dir: str, deep: bool = False, say: Callable[[str], None] = la
             problems.append("missing directory %s/%s" % (APP, d))
     for d in ("saves", "cache", "logs"):
         dd = os.path.join(app, d)
-        if os.path.isdir(dd) and os.listdir(dd):
+        # rc10: cache/ may hold the shipped shader recipe list (checked against the manifest like every file)
+        extra = [n for n in os.listdir(dd) if not (d == "cache" and n == recipes_mod.SHIPPED_NAME)] if os.path.isdir(dd) else []
+        if extra:
             problems.append("%s/%s is not empty (%d entr%s): a package ships with empty saves/, cache/ and logs/; a "
                             "run wrote into it, remove those files and never run anything on the package folder itself"
-                            % (APP, d, len(os.listdir(dd)), "y" if len(os.listdir(dd)) == 1 else "ies"))
+                            % (APP, d, len(extra), "y" if len(extra) == 1 else "ies"))
+    shipped = os.path.join(app, "cache", recipes_mod.SHIPPED_NAME)
+    if os.path.isfile(shipped):
+        try:
+            recipes_mod.check(shipped)
+        except (OSError, recipes_mod.RecipeError) as e:
+            problems.append("bad shader recipe list %s/cache/%s: %s" % (APP, recipes_mod.SHIPPED_NAME, e))
     for name in (package.NRO_NAME, package.SETTINGS_NAME):
         if not os.path.isfile(os.path.join(app, name)):
             problems.append("missing file %s/%s" % (APP, name))

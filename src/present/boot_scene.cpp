@@ -149,6 +149,42 @@ void build_shader_progress(DrawList& dl, Extent e, std::uint64_t left) {
     dl.text(x, y, sm, Color{150, 160, 180, 255}, t);
 }
 
+std::string shader_prewarm_title(std::uint64_t done, std::uint64_t total) {
+    return "Preparing shaders " + std::to_string(std::min(done, total)) + " / " + std::to_string(total);
+}
+
+std::string shader_prewarm_eta_text(std::uint64_t eta_ms, bool measuring) {
+    const std::uint64_t s = (eta_ms + 999) / 1000;
+    char b[64];
+    if (s < 60) std::snprintf(b, sizeof b, "%s%llu s left", measuring ? "About " : "", (unsigned long long)std::max<std::uint64_t>(1, s));
+    else std::snprintf(b, sizeof b, "%s%llu min %02llu s left", measuring ? "About " : "", (unsigned long long)(s / 60), (unsigned long long)(s % 60));
+    return b;
+}
+
+void build_shader_prewarm(DrawList& dl, Extent e, const ShaderPrewarmView& v) {
+    dl.rect(0, 0, e.w, e.h, kBootPanel);
+    const int s = hello_text_scale(e);
+    const int sm = std::max(1, s - 1);
+    const Color white{235, 238, 245, 255}, dim{120, 130, 152, 255}, accent{120, 200, 255, 255}, track{34, 42, 62, 255};
+    const int cx = e.w / 2;
+    const int bw = e.w / 2, bx = cx - bw / 2, bh = 4 * s;
+    int y = e.h / 2 - 12 * s;
+    const std::string title = shader_prewarm_title(v.done, v.total);
+    dl.text(cx - overlay::text_width(title, s) / 2, y, s, white, title);
+    y += overlay::text_height(s) + 6 * s;
+    dl.rect(bx, y, bw, bh, track);
+    const double f = v.total ? static_cast<double>(std::min(v.done, v.total)) / static_cast<double>(v.total) : 1.0;
+    const int fw = static_cast<int>(bw * f);
+    if (fw > 0) dl.rect(bx, y, fw, bh, accent);
+    y += bh + 4 * s;
+    const std::string eta = shader_prewarm_eta_text(v.eta_ms, v.measuring);
+    dl.text(cx - overlay::text_width(eta, sm) / 2, y, sm, dim, eta);
+    y += overlay::text_height(sm) + 3 * s;
+    dl.text(cx - overlay::text_width(kShaderPrewarmNote, sm) / 2, y, sm, dim, kShaderPrewarmNote);
+    const int hy = e.h - 8 * s - overlay::text_height(sm);
+    dl.text(cx - overlay::text_width(kShaderPrewarmHint, sm) / 2, hy, sm, white, kShaderPrewarmHint);
+}
+
 void build_boot(DrawList& dl, Extent e, const BootInfo& info) {
     dl.rect(0, 0, e.w, e.h, kBootPanel);
     const int s = hello_text_scale(e);   // 2 at 720p, 3 at 1080p

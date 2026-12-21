@@ -100,6 +100,11 @@ def main():
         r = run([av])
         check("streams: guest-fed rings 5 | replays 42 | holds 12 (200 ms held, 1 given up) | STALE REPLAY" in r.stdout,
               "feed tracking line (ADR 0043)")
+        open(av, "a").write("APU_VOICES list2d=1000 list3d=200 listmp=3 effect_only=40 voices_on=55 voices_ended=50 "
+                            "max_voices=31 unsupported=1 adpcm_rewrites=6 rings=5 ring_stale=0 ssl_stale=0 holds=0 "
+                            "held_ms=0 holds_given_up=0 stall_pauses=7 stall_ms=2800\n")
+        r = run([av])
+        check("holds 0 (0 ms held, 0 given up) | stall pauses 7 (2800 ms)" in r.stdout, "stall pauses (ADR 0046)")
         plain = os.path.join(d, "plain.txt")
         open(plain, "w").write("BUILD x\n")
         r = run([plain])

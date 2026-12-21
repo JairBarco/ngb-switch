@@ -53,7 +53,8 @@ def annotation_provenance(state: dict):
 def write_package(out: str, package_dir: str, compress: bool, nro: Optional[str] = None,
                   game_files: Optional[str] = None, offline: bool = False, cache: Optional[str] = None,
                   env=None, say=print, forwarder: bool = False, prod_keys: Optional[str] = None,
-                  nsp_icon: Optional[str] = None, zpack_version: Optional[int] = None, profile: bool = True) -> int:
+                  nsp_icon: Optional[str] = None, zpack_version: Optional[int] = None, profile: bool = True,
+                  recipes: Optional[str] = None) -> int:
     """Console package from the build folder `out` (its state.json names the game files and the NRO)."""
     env = os.environ if env is None else env
     try:
@@ -69,6 +70,8 @@ def write_package(out: str, package_dir: str, compress: bool, nro: Optional[str]
                                       offline=offline, log=lambda m: say("  " + m))
         rep = package.assemble_console(
             package_dir, nro, game, compress=compress, offline=offline, forwarder=fwd, zpack_version=zpack_version, profile=profile,
+            # rc10: the shader recipe list (scripts/record-shader-recipes.sh): --recipes or $NGB_SHADER_RECIPES
+            recipes=recipes or env.get("NGB_SHADER_RECIPES") or None,
             cache_dir=cache or paths.default_cache_dir(env), log=lambda m: say("  " + m),
             # No input hash here: the XBE SHA-256 identifies the player's disc, and a known one is already in
             # docs/known-hashes.md; whether it matched is all the package needs to record.
@@ -102,6 +105,8 @@ def write_package(out: str, package_dir: str, compress: bool, nro: Optional[str]
         % (rep.game_files, rep.game_original_bytes / gb, rep.game_stored_bytes / gb,
            "zpack" if rep.compressed else "plain copies"))
     say("  switch-sd %d files, %.2f GB" % (rep.files, rep.sd_bytes / gb))
+    if rep.shader_recipes:
+        say("  shaders   %d recipes in cache/shader-recipes.bin (prewarmed at first launch)" % rep.shader_recipes)
     if fwd and fwd.nsp:
         say("  forwarder %s (title id %s): install it with your usual installer, see INSTALL.txt" % (package.NSP_NAME, fwd.title_id))
     say("Copy the contents of %s to the root of your SD card; INSTALL.txt has the steps." % rep.sd_root)
@@ -110,7 +115,7 @@ def write_package(out: str, package_dir: str, compress: bool, nro: Optional[str]
 
 def run(opts: build.Options, package_dir: str, compress: bool, out=None, forwarder: bool = False,
         prod_keys: Optional[str] = None, nsp_icon: Optional[str] = None, zpack_version: Optional[int] = None,
-        smoke_seconds: Optional[int] = smoke.DEFAULT_SECONDS) -> int:
+        smoke_seconds: Optional[int] = smoke.DEFAULT_SECONDS, recipes: Optional[str] = None) -> int:
     """verify -> extract -> ... -> switch-build (resumable, cached), then the console package."""
     out = out or sys.stdout
 
@@ -133,7 +138,7 @@ def run(opts: build.Options, package_dir: str, compress: bool, out=None, forward
         return code
     code = write_package(opts.out, package_dir, compress, nro=opts.nro, offline=opts.offline, cache=opts.cache,
                          env=opts.env, say=say, forwarder=forwarder, prod_keys=prod_keys, nsp_icon=nsp_icon,
-                         zpack_version=zpack_version)
+                         zpack_version=zpack_version, recipes=recipes)
     if code != build.EXIT_OK or not smoke_seconds:
         return code
     say("smoke run (ngb install runs it by default; --no-smoke skips it, never for a package you will use):")
