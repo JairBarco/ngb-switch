@@ -23,7 +23,7 @@ Meta meta_of(Field f) {
         case Field::ProfileSelect: return {ItemKind::Choice, 0, 2, 1};
         case Field::PerfOverlay: case Field::LargeText: case Field::HighContrast:
         case Field::Bloom: case Field::PostProcessing: case Field::Widescreen: case Field::VSync:
-        case Field::Hud: case Field::InvertY: case Field::LowerDetail: case Field::RoomReverb:
+        case Field::Hud: case Field::InvertY: case Field::LowerDetail: case Field::RoomReverb: case Field::Shadows:
             return {ItemKind::Toggle, 0, 1, 1};
         case Field::Layout: return {ItemKind::Choice, 0, 3, 1};
         case Field::FrameHud: return {ItemKind::Toggle, 0, 1, 1};
@@ -43,7 +43,6 @@ Meta meta_of(Field f) {
         case Field::ResPreset: return {ItemKind::Choice, 0, 4, 1};
         case Field::ResScale: return {ItemKind::Number, 50, 450, 25};                                 // schema 0.5-4.5
         case Field::Aniso: return {ItemKind::Choice, 0, 4, 1};
-        case Field::Shadows: return {ItemKind::Choice, 0, 3, 1};
         case Field::FpsMode: return {ItemKind::Choice, 0, 2, 1};
         case Field::EditProfile: return {ItemKind::Choice, 0, 1, 1};
         case Field::ActSave: case Field::ActApply: case Field::ActDiscard: case Field::ActResetPage:
@@ -180,7 +179,7 @@ int Menu::get(const Settings& s, Slot sl) const {
             for (int i = 0; i < 5; ++i) if (kAniso[i] == g.anisotropic) return i;
             return 2;
         }
-        case Field::Shadows: return static_cast<int>(g.shadow_quality);
+        case Field::Shadows: return g.shadow_quality != ShadowQuality::Off;   // on: real shadow maps (one level today)
         case Field::Bloom: return g.bloom;
         case Field::PostProcessing: return g.post_processing;
         case Field::Widescreen: return g.widescreen;
@@ -225,7 +224,11 @@ void Menu::put(Settings& s, Slot sl, int v) const {
         case Field::ResPreset: g.resolution_preset = static_cast<ResolutionPreset>(v); break;
         case Field::ResScale: g.resolution_scale = v / 100.0; break;
         case Field::Aniso: g.anisotropic = kAniso[std::clamp(v, 0, 4)]; break;
-        case Field::Shadows: g.shadow_quality = static_cast<ShadowQuality>(v); break;
+        case Field::Shadows:
+            // Off, or on at the level the Balanced preset stores for the profile (a level already on is kept).
+            if (v == 0) g.shadow_quality = ShadowQuality::Off;
+            else if (g.shadow_quality == ShadowQuality::Off) g.shadow_quality = sl.prof == 0 ? ShadowQuality::Medium : ShadowQuality::Low;
+            break;
         case Field::Bloom: g.bloom = v != 0; break;
         case Field::PostProcessing: g.post_processing = v != 0; break;
         case Field::Widescreen: g.widescreen = v != 0; break;
@@ -239,7 +242,7 @@ void Menu::put(Settings& s, Slot sl, int v) const {
 
 bool Menu::is_unwired(Field f) {
     switch (f) {
-        case Field::Shadows: case Field::VSync: case Field::Bloom: case Field::PostProcessing: case Field::LowerDetail: case Field::Hud:
+        case Field::VSync: case Field::Bloom: case Field::PostProcessing: case Field::LowerDetail: case Field::Hud:
             return true;
         default: return false;
     }
@@ -646,12 +649,6 @@ std::vector<ItemView> Menu::items(Page p) const {
                 v.value = tr_fmt(L, Str::AnisoValue, {std::to_string(kAniso[cur])});
                 v.can_dec = v.can_inc = true;
                 break;
-            case Field::Shadows: {
-                static const Str ids[4] = {Str::ShadowOff, Str::ShadowLow, Str::ShadowMedium, Str::ShadowHigh};
-                v.value = tr(L, ids[cur]);
-                v.can_dec = v.can_inc = true;
-                break;
-            }
             case Field::Msaa: {
                 static const Str ids[3] = {Str::Off, Str::Msaa2x, Str::Msaa4x};
                 v.value = tr(L, ids[cur]);

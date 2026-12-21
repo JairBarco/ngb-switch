@@ -83,7 +83,8 @@ rc10 REPLACES rc9: install it over the old one the same way (saves and settings 
     off by default).
   - When the game cannot start, the reason is written to boot-ui.log (a BOOT_FAIL line).
   - The HOME icon now shows in all 16 languages.
-  - Shadows: the new shadow map is OFF unless you ask for it (NGB_PGRAPH_SHADOWS=map, see below).
+  - Shadows: real shadows are ON by default (the game's shadow maps). Settings > Graphics > Shadows turns them off
+    at once (the rc7-rc9 picture); the choice is saved.
   - Dynamic resolution steps down straight to the size that fits (fewer render rebuilds).
 
 Switches for troubleshooting (a line in ngb-env.txt, one per test run; delete the file to go back to normal)
@@ -92,7 +93,7 @@ Switches for troubleshooting (a line in ngb-env.txt, one per test run; delete th
   NGB_APU_PACE=wall|guest sound pacing: wall clock, or the game's clock
   NGB_APU_REVERB=1        room reverb on (=0 forces it off)
   NGB_PREWARM_PHASE=0     no "Preparing shaders" screen; shaders build while you play
-  NGB_PGRAPH_SHADOWS=map|legacy  shadow map (only in builds that include it), or the rc6 shadow drawing
+  NGB_PGRAPH_SHADOWS=lit|map|legacy  shadows off (rc7-rc9), on, or the rc6 drawing; overrides the Shadows setting
   NGB_PGRAPH_DRAW_WAIT=critical  skip 3D draws while their pipeline compiles (rc8 way)
   NGB_PGRAPH_PRESENT_COPY=1      the old present path
   NGB_SPLIT_RING=0        no separate upload ring
@@ -147,7 +148,7 @@ Step 4. Controls and the settings menu
   Also: performance overlay, frame-time graph, HUD on/off, menu text size and contrast, master volume.
   Language: game_language = auto follows the Switch system language (applies after a restart).
   This is a bring-up build: not every graphics option changes the picture yet.
-  Known in this build: shadows are off by default (since rc7). NGB_PGRAPH_SHADOWS=legacy in ngb-env.txt brings back the rc6 shadow drawing, and =map the new shadow map in builds that include it; report if it looks wrong.
+  Known in this build: shadows are on by default (Settings > Graphics > Shadows); NGB_PGRAPH_SHADOWS=lit in ngb-env.txt draws none, =legacy the rc6 drawing; report if they look wrong.
 
 Step 5. Where things are on the card
 ------------------------------------

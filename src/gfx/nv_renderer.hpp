@@ -159,8 +159,12 @@ struct NvQuality {
     // Mip LOD bias added to every mipmapped sampler (0 = the game's own LOD; +1 samples one level smaller, fewer texels
     // fetched). Textures without mips (HUD, fonts, render targets) are never touched. Clamped to 0..2 and to the device limit.
     float lod_bias = 0.0f;
+    // Shadows (Settings > Graphics > Shadows, shadow_quality != off): shadow-map stages compare with the zeta buffer the
+    // title drew (Kelvin ShadowPolicy::Map) instead of reading lit. NGB_PGRAPH_SHADOWS=legacy|lit|map overrides it.
+    bool shadow_maps = true;
     bool operator==(const NvQuality& o) const {
-        return scale == o.scale && anisotropy == o.anisotropy && msaa == o.msaa && lod_bias == o.lod_bias;
+        return scale == o.scale && anisotropy == o.anisotropy && msaa == o.msaa && lod_bias == o.lod_bias &&
+               shadow_maps == o.shadow_maps;
     }
     bool operator!=(const NvQuality& o) const { return !(*this == o); }
 };
@@ -283,6 +287,9 @@ public:
     virtual void set_quality(const NvQuality& q) { (void)q; }
     // True when the renderer samples DXT textures as BC1-3 blocks (NvTexture::bc); Kelvin then skips the CPU decode.
     virtual bool texture_bc() const { return false; }
+    // True when shadow-map stages should compare with the zeta buffer (NvQuality::shadow_maps as applied, or the env
+    // override): Kelvin's ShadowPolicy::Auto follows it per draw. Called on the decoding thread (thread-safe).
+    virtual bool shadow_maps() const { return false; }
     // Clears `rect` (clamped to the surface) to `rgba`; channel_mask bit 0 R, 1 G, 2 B, 3 A.
     virtual void clear(const NvSurface& s, const IRect& rect, const Vec4& rgba, unsigned channel_mask) = 0;
     // Clears the surface's depth and/or stencil inside `rect` (no-op without a zeta buffer). depth in [0, 1].

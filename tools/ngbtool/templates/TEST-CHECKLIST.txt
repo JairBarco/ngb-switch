@@ -47,7 +47,8 @@ What is new in rc10 (since rc9)
   - Shaders are prepared at the first launch ("Preparing shaders", B or + skips); the list is kept across updates.
   - Sound chip on its own thread, pauses during game stalls; long (sinc) resampling by default; room reverb option.
   - HOME icon in all 16 languages.
-  - The shadow map (NGB_PGRAPH_SHADOWS=map) is off by default and only in builds that include it.
+  - Real shadows are ON by default; Settings > Graphics > Shadows turns them off at once. Check both in a cave or on
+    a lit floor: soft shadow under the character, pointing away from the light, no black areas or stripes.
 
 A/B recipes (one ngb-env.txt key per run)
 ------------------------------------------
@@ -62,7 +63,7 @@ switch/ngb-switch/, one KEY=VALUE per line. An unknown key is ignored (boot log:
   NGB_APU_PACE=guest        sound on the game's own clock (rc5 way): crackle, drift?
   NGB_APU_REVERB=1          room reverb on (=0 forces it off): more like the original?
   NGB_PREWARM_PHASE=0       no "Preparing shaders" screen; shaders build while you play (delete cache/pipelines first)
-  NGB_PGRAPH_SHADOWS=map    shadow map (only in builds that include it); =legacy is the rc6 shadows
+  NGB_PGRAPH_SHADOWS=lit    no shadows (rc7-rc9 default), overrides the setting; =map forces them on; =legacy rc6
   NGB_PGRAPH_DRAW_WAIT=critical  rc8 way: skip 3D draws while their pipeline compiles (scene-entry hitches?)
   NGB_PGRAPH_PRESENT_COPY=1 the old present path
   NGB_SPLIT_RING=0          no separate upload ring

@@ -261,7 +261,8 @@ resolved 720p/1080p, so a stock Balanced profile logged `preset=custom` in every
 | `texture_detail` (file only) | live | `test_vk_renderer` (LOD bias), `test_effective_state` | OK |
 | `fps_mode` 60 / 30 present / 30 2-tick | live (swap interval and pacer); 2-tick not offered in this build | `test_render_pacing`, `test_frame_pacing`, `test_effective_state` | OK (30 present saves no CPU) |
 | `vsync` | none: the presenter always uses FIFO | `test_quality_map` (no effect); menu test "options_without_a_consumer_are_not_listed..." | HIDDEN |
-| `shadow_quality`, `bloom`, `post_processing`, `lower_detail` | none: need game-side pass identification | `test_quality_map`; menu test (not listed) | HIDDEN |
+| `shadow_quality` | `NvQuality::shadow_maps` (off: shadow-map stages lit; any other level: compared with the shadow map, RENDERER.md "Shadow maps"); menu "Shadows" off/on, applies at the next frame | `test_quality_map`, `test_menu` | LIVE |
+| `bloom`, `post_processing`, `lower_detail` | none: need game-side pass identification | `test_quality_map`; menu test (not listed) | HIDDEN |
 | `hud` (the game's own HUD) | none: switching it off needs a game-logic patch, which the port does not do | menu test (not listed) | HIDDEN |
 | Presets Performance / Balanced / Quality / Enhanced | live (bundle of the keys above); detection fixed | `settings_test` "preset_detection_sees_through_resolution_auto", `test_effective_state` "each_preset_reports_its_own_size_and_name" | FIXED (detection) |
 | `master_volume` | live: `platform::GainSink` at the output stage, 0..100 % linear, ramped over one block; the console volume still applies after it | `tests/platform/test_audio.cpp` "master_volume_gain_sink_scales_live_and_100_is_exact" | FIXED; UNVERIFIED on console |

@@ -329,6 +329,7 @@ public:
     // Device memory the renderer allocated (all heaps) and whether DXT is kept compressed.
     std::uint64_t device_bytes() const { return dev_bytes_; }
     bool texture_bc() const override { return bc_ok_ && bc_allowed_ && ok_; }
+    bool shadow_maps() const override { return shadow_maps_.load(std::memory_order_relaxed); }
     // Decode DXT on the CPU and upload RGBA instead of sampling BC1-3 (the path a device without BC takes; NGB_PGRAPH_NO_BC=1
     // sets it at open, for A/B runs on the host and the console).
     void set_bc_allowed(bool on) { bc_allowed_ = on; }
@@ -525,9 +526,13 @@ private:
     bool bc_ok_ = false, bc_feature_ = false, bc_allowed_ = true;
     std::unordered_set<std::uint64_t> evicted_hashes_;   // hashes evicted (bounded), to count re-uploads
     Img* rt_source(const gfx::NvRtSource& rt);
-    // NGB_PGRAPH_SHADOWS=map: zeta buffers are created sampleable, and a Shadow stage samples one (shader compare, see
-    // pgraph_tex.glsl). Null when the buffer is unknown, multisampled or was created before sampling was on.
-    bool shadow_maps_ = false;
+    // A Shadow stage's zeta image (shader compare, see pgraph_tex.glsl). Null when the buffer is unknown, multisampled
+    // or not sampleable.
+    // Shadows (Settings, or NGB_PGRAPH_SHADOWS=map): zeta buffers are sampleable and a Shadow stage samples one.
+    // Written on the render thread (set_quality, open), read by Kelvin on the decoding thread (shadow_maps()).
+    std::atomic<bool> shadow_maps_{true};
+    int shadow_env_ = -1;   // NGB_PGRAPH_SHADOWS: -1 unset (follow NvQuality::shadow_maps), 0 legacy/lit, 1 map
+    bool z16_sampled_ = false, z24_sampled_ = false;   // the device samples D16 / the Z24S8 stand-in (open())
     std::uint64_t fence_timeout_ns_ = 5000000000ull;   // a submit not done after this is a lost device (NGB_PGRAPH_FENCE_TIMEOUT_MS)
     Img* shadow_source(const gfx::NvShadowSource& zs);
     std::uint64_t shadow_samples_ = 0;

@@ -147,6 +147,9 @@ void VkNvRenderer::set_quality(const gfx::NvQuality& q) {
     // do not offer, the shader bias works everywhere and costs one add.
     n.lod_bias = std::max(0.0f, std::min(q.lod_bias, 2.0f));
     quality_ = n;   // render targets follow at their next use (target()/zeta() compare sizes)
+    // Shadows: zeta buffers become sampleable at their next use (zeta() recreates them), and Kelvin follows from its
+    // next draw (shadow_maps()).
+    shadow_maps_.store(shadow_env_ >= 0 ? shadow_env_ == 1 : n.shadow_maps, std::memory_order_relaxed);
     const VkSampleCountFlagBits before = samples_;
     samples_ = VK_SAMPLE_COUNT_1_BIT;
     for (VkSampleCountFlagBits c : {VK_SAMPLE_COUNT_4_BIT, VK_SAMPLE_COUNT_2_BIT})
@@ -370,6 +373,12 @@ bool VkNvRenderer::init_common() {
         vk_.GetPhysicalDeviceFormatProperties(phys_, f, &fp);
         if (fp.optimalTilingFeatures & VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT) { fmt_z24s8_ = f; break; }
     }
+    // Zeta formats a shadow-map stage can sample (map shadows).
+    for (int i = 0; i < 2; ++i) {
+        VkFormatProperties fp{};
+        vk_.GetPhysicalDeviceFormatProperties(phys_, i ? fmt_z24s8_ : VK_FORMAT_D16_UNORM, &fp);
+        (i ? z24_sampled_ : z16_sampled_) = (fp.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT) != 0;
+    }
     if (!queue_) vk_.GetDeviceQueue(dev_, qfi_, 0, &queue_);
     // GPU time per submit (local measurement): two timestamps per context when the device has them.
     if (props.limits.timestampComputeAndGraphics && props.limits.timestampPeriod > 0 && vk_.CreateQueryPool) {
@@ -403,7 +412,9 @@ bool VkNvRenderer::init_common() {
         const long ms = std::atol(e);
         if (ms > 0) fence_timeout_ns_ = static_cast<std::uint64_t>(ms) * 1000000ull;
     }
-    if (const char* e = std::getenv("NGB_PGRAPH_SHADOWS")) shadow_maps_ = std::strcmp(e, "map") == 0;   // Kelvin::ShadowPolicy
+    // Kelvin::ShadowPolicy: the env A/B wins over the Shadows setting (NvQuality::shadow_maps).
+    if (const char* e = std::getenv("NGB_PGRAPH_SHADOWS")) shadow_env_ = std::strcmp(e, "map") == 0 ? 1 : 0;
+    shadow_maps_.store(shadow_env_ >= 0 ? shadow_env_ == 1 : quality_.shadow_maps, std::memory_order_relaxed);
     // rc7: NGB_PGRAPH_DRAW_WAIT=skip|critical|all (DrawWait); unset or anything else keeps kDefaultDrawWait.
     if (const char* e = std::getenv("NGB_PGRAPH_DRAW_WAIT")) {
         const std::string v(e);
@@ -1082,8 +1093,11 @@ VkNvRenderer::Img* VkNvRenderer::zeta(const NvSurface& s) {
     if (f == VK_FORMAT_UNDEFINED) return nullptr;
     auto it = zetas_.find(skey(s.zeta_offset, s.w, s.h));
     const int zw = scaled(s.w), zh = scaled(s.h);
+    // Shadows turned on: a zeta image made without SAMPLED usage is made again (once per image; the title clears it).
+    const bool want_sampled = shadow_maps_.load(std::memory_order_relaxed) && (s.zeta_format == 1 ? z16_sampled_ : z24_sampled_);
     if (it != zetas_.end() &&
-        (it->second.w != zw || it->second.h != zh || it->second.format != f || it->second.samples != samples_)) {
+        (it->second.w != zw || it->second.h != zh || it->second.format != f || it->second.samples != samples_ ||
+         (want_sampled && !it->second.sampled))) {
         wait_idle();
         destroy_image(it->second);
         zetas_.erase(it);
@@ -1093,12 +1107,7 @@ VkNvRenderer::Img* VkNvRenderer::zeta(const NvSurface& s) {
         Img im;
         // Map shadows: sampleable where the device samples the format (single-sampled ones only are sampled;
         // shadow_source() checks the usage).
-        VkImageUsageFlags su = 0;
-        if (shadow_maps_) {
-            VkFormatProperties fp{};
-            vk_.GetPhysicalDeviceFormatProperties(phys_, f, &fp);
-            if (fp.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT) su = VK_IMAGE_USAGE_SAMPLED_BIT;
-        }
+        const VkImageUsageFlags su = want_sampled ? VK_IMAGE_USAGE_SAMPLED_BIT : 0;
         if (!create_image(zw, zh, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | su, &im, f, 1,
                           samples_))
             return nullptr;
@@ -2298,7 +2307,7 @@ VkNvRenderer::Img* VkNvRenderer::rt_source(const gfx::NvRtSource& rt) {
 // A zeta buffer as a shadow map: its depth aspect through a view of its own, moved to SHADER_READ_ONLY outside any
 // render pass (begin_pass() moves it back when the title draws with it again).
 VkNvRenderer::Img* VkNvRenderer::shadow_source(const gfx::NvShadowSource& zs) {
-    if (!shadow_maps_) return nullptr;
+    if (!shadow_maps_.load(std::memory_order_relaxed)) return nullptr;
     auto it = zetas_.find(skey(zs.zeta_offset, zs.surf_w, zs.surf_h));
     if (it == zetas_.end()) return nullptr;
     Img& im = it->second;

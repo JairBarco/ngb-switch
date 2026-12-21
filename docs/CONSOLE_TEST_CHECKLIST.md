@@ -388,7 +388,7 @@ rc6 baseline: `UNSUPPORTED fmt:2e*129963 mode:2*129963` (shadow-map stages drawn
       (`fmt:2e` back in the census).
 - [ ] **Same scene, both ways.** Compare a lit outdoor scene with the default and with `legacy`: with the default, no character or ground
       patch should be darker than the rest; there are no shadows at all (expected). Report which looks right.
-- [ ] **Real shadows (`NGB_PGRAPH_SHADOWS=map`, off by default).** The stage compares with the zeta buffer the title drew
+- [ ] **Real shadows (Settings > Graphics > Shadows, on by default since rc10; `NGB_PGRAPH_SHADOWS=map|lit` A/B).** The stage compares with the zeta buffer the title drew
       (RENDERER.md "Shadow maps"). Census: `shadow_map*N`, `shadow_miss*N` near 0. Same scene as above: a soft shadow under
       the character on the ground, pointing away from the light, no black blobs, no stripes (acne) on lit ground. Note
       `gpu_ms` against the default in the same scene.
