@@ -152,7 +152,7 @@ void LibnxClockBackend::diag_snapshot(const char* tag) {
         rc_m = apmGetPerformanceMode(&mode);
         if (R_SUCCEEDED(rc_m)) rc_f = apmGetPerformanceConfiguration(mode, &conf);
     }
-    char b[384];
+    char b[512];
     std::snprintf(b, sizeof b,
                   "OC_CLOCKS tag=%s cpu_hz=%u(%s) gpu_hz=%u(%s) emc_hz=%u(%s) apm_mode=%d(%s) apm_conf=0x%08X(%s) op_mode=%s",
                   tag, (unsigned)c, rc_str(rc_c).c_str(), (unsigned)g, rc_str(rc_g).c_str(), (unsigned)e, rc_str(rc_e).c_str(),

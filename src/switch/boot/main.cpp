@@ -69,6 +69,8 @@
 #include "ngb/version.h"
 #include "pad_backend.hpp"
 #include "path_map.hpp"
+#include "perf_backend.hpp"
+#include "perf_config.hpp"
 #include "relaunch.hpp"
 #include "session.hpp"
 #include "settings_bridge.hpp"
@@ -728,6 +730,32 @@ int main(int argc, char** argv) {
     auto diag_note = [&](const std::string& s) { diag_log.append(s); };
     milestone("DIAG_LOG", diag_name.empty() ? "unavailable" : "logs/" + diag_name);
     diag_log.append("BOOT_UI_LOG " + boot_progress_log_status());
+
+    sw::LibnxClockBackend clocks;   // opt-in overclock (ADR2-Q6): nothing is changed until the user picks a profile in the menu
+    // Overclock diagnostics (read-only): libnx result codes and the read-back of the real CPU/GPU/EMC rates, in boot-ui.log and the diag file.
+    clocks.set_log([&](const std::string& s) { milestone("OC_DIAG", s); diag_note("OC_DIAG " + s); });
+    clocks.diag_snapshot("boot");
+    // rc10: the official performance configuration and CPU boost (platform/perf_config.hpp), as commercial games request them:
+    // the highest official configuration for the mode now (and after each dock change), FastLoad until the first game frame.
+    sw::LibnxPerfBackend perf_be;
+    platform::PerfController perf(perf_be, [&](const std::string& s) { milestone("PERF", s); diag_note(s); });
+    auto op_mode = [] { return appletGetOperationMode() == AppletOperationMode_Console ? platform::OpMode::Docked : platform::OpMode::Handheld; };
+    const bool boost_ingame = [] { const char* e = std::getenv("NGB_BOOST_INGAME"); return e && e[0] == '1'; }();   // off by default
+    perf.apply_official(op_mode(), "boot");
+    {
+        platform::BoostInputs bin;
+        bin.booting = true;
+        bin.official_cpu_khz = perf.official_cpu_khz();
+        perf.update_boost(bin);
+    }
+    clocks.diag_snapshot("perf-applied");
+    u64 perf_snap_t0 = now_ms();   // OC_CLOCKS again 2 s and 10 s after the boot request and after each mode change
+    int perf_snap_next = 0;
+    std::string perf_snap_tag = "boot";
+    {   // Read-only platform facts for the overclock investigation: possible clock rates per module and the SoC.
+        const char* pe = std::getenv("NGB_OC_PROBE");   // opt-in one-shot probe of CPU rates above 1785 MHz (sets, reads back, restores)
+        sw::log_clock_platform([&](const std::string& s) { milestone("OC_DIAG", s); diag_note("OC_DIAG " + s); }, pe && pe[0] == '1');
+    }
     diag_log.flush();
 
     // Core layout (R-05): this (main, presenter) thread goes on its core now; the render thread pins itself on its
@@ -985,11 +1013,7 @@ int main(int argc, char** argv) {
         bool parked() const override { return ngb_boot_parked() != 0; }
     } pause;
     sc.pause = &pause;
-    sw::LibnxClockBackend clocks;   // opt-in overclock (ADR2-Q6): nothing is changed until the user picks a profile in the menu
-    sc.clock_backend = clocks.ok() ? &clocks : nullptr;
-    // Overclock diagnostics (read-only): libnx result codes and the read-back of the real CPU/GPU/EMC rates, in boot-ui.log and the diag file.
-    clocks.set_log([&](const std::string& s) { milestone("OC_DIAG", s); diag_note("OC_DIAG " + s); });
-    clocks.diag_snapshot("boot");
+    sc.clock_backend = clocks.ok() ? &clocks : nullptr;   // constructed right after the diag log opened (above)
     overlay::Session session(sc);
     sw::ClockFocusGuard clock_guard;  // sleep / HOME / exit request: stock clocks
     session.on_saved = [&](const std::string& p) { milestone(ms::kSettingsSaved, "path=" + p); };
@@ -1117,6 +1141,7 @@ int main(int argc, char** argv) {
     }
 
     bool oc_boot_done = false;
+    u64 last_frame_ms = 0;   // the last new game frame (in-game load hint for the opt-in boost)
     present::BootInfo bi;
     present::BootUi boot_ui(session.applied().general.show_boot_details,
                             static_cast<std::uint64_t>(session.applied().general.boot_text_after_s) * 1000u);
@@ -1592,7 +1617,13 @@ int main(int argc, char** argv) {
                 rc = 1;
                 break;
             }
+            // The official configuration of the new mode first, then the overclock's own mode change on top (a user profile wins).
+            perf.apply_official(m == present::OutputMode::Docked ? platform::OpMode::Docked : platform::OpMode::Handheld, "mode-change");
             session.set_mode(to_settings(m));
+            clocks.diag_snapshot("perf mode-change");
+            perf_snap_t0 = now_ms();
+            perf_snap_next = 0;
+            perf_snap_tag = "mode-change";
             apply_quality(settings::resolve(session.applied(), to_settings(m)));   // the profile follows the mode
             refresh_preset();
             log_effective("dock-change");
@@ -1700,6 +1731,7 @@ int main(int argc, char** argv) {
         gpu_path = compositor.is_open() && frames.gpu_present() && frames.kind() == boot::GameFrames::Kind::Vulkan &&
                    pres->gpu_capable();
         const bool took_gpu = gpu_path && frames.take_gpu(&gpu_frame);
+        if (took_gpu) last_frame_ms = now_ms();
         if (took_gpu && phase_lock_on && pacer.vsync_locked() && gpu_frame.ready_ns > 0)
             ngb_boot_vblank_phase_nudge(phase_lock.on_frame(gpu_frame.ready_ns, vsync_start_ns));
         if (took_gpu && !have_gpu_frame) {
@@ -1733,6 +1765,26 @@ int main(int argc, char** argv) {
             } else if (oc_change_ms && oc_settle < 3 && tn - oc_change_ms >= kSettleMs[oc_settle]) {
                 clocks.diag_snapshot((std::string("profile=") + oc_name() + " settle+" + std::to_string(kSettleMs[oc_settle] / 1000) + "s").c_str());
                 ++oc_settle;
+            }
+        }
+        {   // rc10: official CPU boost (FastLoad) while the game boots; Normal from the first game frame, before the remembered
+            // overclock below reads its stock clocks. In game only with NGB_BOOST_INGAME=1 (the GPU drops to 76.8 MHz while boosted).
+            platform::BoostInputs bin;
+            bin.booting = !have_game_frame;
+            bin.failed = done && !have_game_frame;
+            const boot::GameFrames::PipeCounters bpc = frames.pipe_counters();
+            const u64 tb = now_ms();
+            bin.ingame_load = have_game_frame && ((bpc.valid && bpc.prewarm_left > 0) || (last_frame_ms && tb - last_frame_ms >= 500));
+            bin.allow_ingame = boost_ingame;
+            bin.user_overclock = session.overclock_profile() != settings::OverclockProfile::Off;
+            bin.menu_open = session.menu().is_open();
+            bin.official_cpu_khz = perf.official_cpu_khz();
+            perf.update_boost(bin);
+            static const u64 kPerfSnapMs[2] = {2000, 10000};
+            if (perf_snap_next < 2 && tb - perf_snap_t0 >= kPerfSnapMs[perf_snap_next]) {
+                clocks.diag_snapshot(("perf " + perf_snap_tag + "+" + std::to_string(kPerfSnapMs[perf_snap_next] / 1000) + "s boost=" +
+                                      platform::cpu_boost_name(perf.boost()) + " conf=" + platform::perf_config_text(perf.config())).c_str());
+                ++perf_snap_next;
             }
         }
         if (have_game_frame && !oc_boot_done) {
