@@ -452,6 +452,74 @@ TEST(linear_path_is_bit_identical_to_the_golden_with_every_other_flag_off) {
     CHECK(r.audio.mixer().simd() == dev::ApuMixer::simd_available());
 }
 
+// ---- Room reverb (ADR 0047) ----------------------------------------------------------------------------------------
+namespace {
+const uint8_t kSendBins[6] = {0, 1, dev::ApuMixer::kI3dl2Bin, 3, 4, 5};
+const uint16_t kDirectAndSend[8] = {0, 0, 0, kMute, kMute, kMute, kMute, kMute};  // L, R and the I3DL2 send at 0 dB
+const uint16_t kSendOnly[8] = {kMute, kMute, 0, kMute, kMute, kMute, kMute, kMute};
+// A 10 ms one-shot burst on voice 70 with the given gains, then silence; returns the captured left channel.
+std::vector<int16_t> burst(bool reverb, const uint16_t att[8], dev::ApuAudio::Stats* st = nullptr, bool toggle = false) {
+    dev::ApuAudio::Options o;
+    o.reverb = reverb && !toggle;
+    Capture cap;
+    Rig r(&cap, o);
+    if (toggle) r.audio.set_reverb(true);  // live, as the Settings toggle does: applied before the next frame
+    for (int i = 0; i < 480; ++i) wr16(kData + 2 * i, int16_t((i * 7919) % 16000 - 8000));
+    r.voice(70, Rig::fmt(1, 1, false, false, 1), 0, 0, 479, 0, kSendBins, att);
+    r.run(1500);  // 1 s
+    if (st) *st = r.audio.stats();
+    std::vector<int16_t> l(cap.frames());
+    for (size_t k = 0; k < l.size(); ++k) l[k] = cap.l(k);
+    return l;
+}
+double energy(const std::vector<int16_t>& v, size_t a, size_t b) {
+    double e = 0;
+    for (size_t k = a; k < b && k < v.size(); ++k) e += double(v[k]) * v[k];
+    return e;
+}
+}  // namespace
+
+TEST(room_reverb_adds_a_decaying_tail_and_leaves_the_direct_sound_alone) {
+    const std::vector<int16_t> off = burst(false, kDirectAndSend), on = burst(true, kDirectAndSend);
+    CHECK(off.size() == on.size() && off.size() >= 48000);
+    // Off: the send is dropped; the burst ends at 480 samples and silence follows.
+    CHECK(energy(off, 0, 480) > 0 && energy(off, 480, 48000) == 0);
+    // On: identical until the first reflection (half the 7 ms reflections delay), then a tail that decays (I3DL2
+    // default: 1.49 s at low frequencies): about -60 dB over 1.49 s, so roughly -8 dB per 200 ms.
+    bool same = true;
+    for (size_t k = 0; k < 160; ++k) same = same && on[k] == off[k];
+    CHECK(same);
+    const double e1 = energy(on, 4800, 14400), e2 = energy(on, 14400, 24000);
+    std::printf("  room reverb tail: %.1f dB at 100-300 ms, %.1f dB at 300-500 ms rel. the burst\n",
+                10 * std::log10(e1 / energy(off, 0, 480)), 10 * std::log10(e2 / energy(off, 0, 480)));
+    CHECK(e1 > 0 && e2 > 0 && e2 < e1 * 0.4 && e2 > e1 * 0.02);
+}
+
+TEST(room_reverb_send_only_voice_is_wet_not_dry) {
+    dev::ApuAudio::Stats st_off, st_on;
+    const std::vector<int16_t> off = burst(false, kSendOnly, &st_off), on = burst(true, kSendOnly, &st_on);
+    // Off: the monitor rule plays a send-only voice dry at its loudest slot (as before); on: only the reverb hears it.
+    CHECK(st_off.effect_only > 0 && energy(off, 0, 480) > 0);
+    CHECK(st_on.effect_only == 0 && energy(on, 0, 160) == 0 && energy(on, 480, 24000) > 0);
+}
+
+TEST(room_reverb_toggles_live_and_parses) {
+    const std::vector<int16_t> on = burst(true, kDirectAndSend), live = burst(true, kDirectAndSend, nullptr, true);
+    CHECK(on == live);
+    auto one = [](const char* v) {
+        static const char* val;
+        val = v;
+        return dev::ApuAbFlags::parse([](const char* k) { return std::strcmp(k, "NGB_APU_REVERB") ? nullptr : val; });
+    };
+    CHECK(!one(nullptr).reverb && !one(nullptr).reverb_off && !one(nullptr).any());
+    CHECK(one("1").reverb && one("1").describe() == "NGB_APU_REVERB=1");
+    CHECK(one("0").reverb_off && one("0").describe() == "NGB_APU_REVERB=0");
+    CHECK(one("yes").warn == "NGB_APU_REVERB=yes");
+    dev::ApuAudio::Options o;
+    o.apply(one("1"));
+    CHECK(o.reverb);
+}
+
 TEST(scalar_flag_selects_the_scalar_mixer_and_gives_the_same_bits) {
     dev::ApuAudio::Options o;
     o.apply(dev::ApuAbFlags::parse([](const char* k) -> const char* {

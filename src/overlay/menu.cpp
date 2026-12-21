@@ -23,7 +23,7 @@ Meta meta_of(Field f) {
         case Field::ProfileSelect: return {ItemKind::Choice, 0, 2, 1};
         case Field::PerfOverlay: case Field::LargeText: case Field::HighContrast:
         case Field::Bloom: case Field::PostProcessing: case Field::Widescreen: case Field::VSync:
-        case Field::Hud: case Field::InvertY: case Field::LowerDetail:
+        case Field::Hud: case Field::InvertY: case Field::LowerDetail: case Field::RoomReverb:
             return {ItemKind::Toggle, 0, 1, 1};
         case Field::Layout: return {ItemKind::Choice, 0, 3, 1};
         case Field::FrameHud: return {ItemKind::Toggle, 0, 1, 1};
@@ -88,6 +88,7 @@ Str label_of(Field f) {
         case Field::LowerDetail: return Str::LowerDetail;
         case Field::Hud: return Str::Hud;
         case Field::MasterVolume: return Str::MasterVolume;
+        case Field::RoomReverb: return Str::RoomReverb;
         case Field::CameraSens: return Str::CameraSens;
         case Field::InvertY: return Str::InvertY;
         case Field::EditProfile: return Str::EditingProfile;
@@ -117,7 +118,7 @@ const std::vector<Menu::Slot>& Menu::slots() {
         std::vector<Slot> r;
         for (Field f : {Field::Language, Field::GameLanguage, Field::ProfileSelect, Field::PerfOverlay, Field::LargeText, Field::HighContrast,
                         Field::Layout, Field::DeadzoneLeft, Field::DeadzoneRight, Field::Rumble, Field::Hud,
-                        Field::MasterVolume, Field::CameraSens, Field::InvertY, Field::FrameHud,
+                        Field::MasterVolume, Field::RoomReverb, Field::CameraSens, Field::InvertY, Field::FrameHud,
                         Field::OverclockRemember, Field::OverclockStored})
             r.push_back({f, 0});
         for (int i = 0; i < kControlCount; ++i) r.push_back({static_cast<Field>(static_cast<int>(Field::MapA) + i), 0});
@@ -167,6 +168,7 @@ int Menu::get(const Settings& s, Slot sl) const {
         case Field::Rumble: return s.input.rumble_strength;
         case Field::Hud: return s.general.hud;
         case Field::MasterVolume: return s.audio.master_volume;
+        case Field::RoomReverb: return s.audio.room_reverb ? 1 : 0;
         case Field::CameraSens: return s.input.camera_sensitivity;
         case Field::InvertY: return s.input.invert_camera_y;
         case Field::MapA: case Field::MapB: case Field::MapX: case Field::MapY: case Field::MapBlack: case Field::MapWhite:
@@ -217,6 +219,7 @@ void Menu::put(Settings& s, Slot sl, int v) const {
         case Field::Rumble: s.input.rumble_strength = v; break;
         case Field::Hud: s.general.hud = v != 0; break;
         case Field::MasterVolume: s.audio.master_volume = v; break;
+        case Field::RoomReverb: s.audio.room_reverb = v != 0; break;
         case Field::CameraSens: s.input.camera_sensitivity = v; break;
         case Field::InvertY: s.input.invert_camera_y = v != 0; break;
         case Field::ResPreset: g.resolution_preset = static_cast<ResolutionPreset>(v); break;
@@ -464,7 +467,8 @@ std::vector<Field> Menu::page_fields_all(Page p) const {
             return v;
         }
         case Page::General:
-            return {Field::Language, Field::GameLanguage, Field::ProfileSelect, Field::MasterVolume, Field::LargeText, Field::HighContrast};
+            return {Field::Language, Field::GameLanguage, Field::ProfileSelect, Field::MasterVolume, Field::RoomReverb,
+                    Field::LargeText, Field::HighContrast};
         case Page::Save: {
             std::vector<Field> v = {Field::ActSave, Field::ActApply, Field::ActDiscard, Field::ActResetPage, Field::ActResetAll};
             if (diag_.newer_than_supported) v.insert(v.begin() + 1, Field::ActOverwrite);

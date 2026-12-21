@@ -160,6 +160,9 @@ ngb-switch from the homebrew menu), at stock clocks, with the console charged or
                         NGB_APU_SRC=linear    rc9 resampling (duller highs expected)
                         NGB_APU_PACE=wall     no stream hold (old music repeats expected when the game slows)
                         NGB_APU_LISTS=no3d    3D sounds muted (footsteps, enemies, ambience): which sounds vanish?
+                   d) Room reverb: in game, Settings > General > Room reverb On (no file needed), same two scenes, then
+                      Off again. Which one sounds more like the original Xbox (footsteps, enemies, cave ambience)? Too
+                      much echo, or too little?
                    Lines to send: AUDIO (underruns_per_s, concealed_ms, vp_skipped) and APU_VOICES (holds_given_up,
                    stall_pauses, stall_ms) from each diag-NNN.txt.
 
@@ -223,6 +226,10 @@ the right-hand column ("t=" of the block shows when). A key that is not recognis
   NGB_APU_VP=guest          rc9 sound timing: the sound chip runs from the     AUDIO (underruns_per_s, concealed_ms,
                             game thread instead of its own thread (rc10        vp_skipped), APU_VOICES (stall_pauses,
                             default), so game hitches break the sound up.      holds_given_up). Breaks, repeats with it?
+  NGB_APU_REVERB=1          Room reverb on (same as Settings > General > Room  APU A/B line in boot-ui.log; AUDIO_STATS
+                            reverb): footsteps, enemies and ambience get the   mix_us_per_block (a little higher is
+                            room echo the original console adds. Better or     normal). Say on or off sounds more like
+                            worse? Too strong? (=0 forces it off.)             the original.
   NGB_APU_SRC=linear        The rc9 resampling (straight-line steps) instead   AUDIO (underruns_per_s, clipped) and
                             of the default long filter (NGB_APU_SRC=sinc) for  AUDIO_STATS mix_us_per_block in boot-ui.log
                             music (44.1 kHz) and the output's drift            (a little lower is normal).
