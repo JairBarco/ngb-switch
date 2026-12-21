@@ -189,6 +189,9 @@ the right-hand column ("t=" of the block shows when). A key that is not recognis
 
   Key (one line)            What B tests                                       Diag lines to read (last block)
   ------------------------  -------------------------------------------------  ---------------------------------------
+  NGB_PREWARM_PHASE=0       No "Preparing shaders" screen at a first launch:   PREWARM (absent in B), PIPELINES
+                            shaders build while you play instead. Delete       (ondemand, draw_waits), HITCHES.
+                            cache/pipelines/ before both runs (a first run).
   NGB_PUSHER=sync           The game's drawing commands are read on the game   PUSHER (mode=sync, fallbacks=),
                             thread instead of a second core (async is the      RENDER_PHASES (busy_ms, transform_ms,
                             default). Shadows, flicker, freezes, smoothness.   gpu_ms), FRAMES, HITCHES.

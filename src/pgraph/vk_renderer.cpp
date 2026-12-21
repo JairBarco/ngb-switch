@@ -659,6 +659,9 @@ void VkNvRenderer::close() {
     recipes_.clear();
     recipe_by_key_.clear();
     last_use_ = nullptr;
+    done_keys_.clear();
+    phase_ = PrewarmPhase();
+    phase_later_.clear();
     prewarm_ = gfx::PrewarmScheduler(prewarm_.limits());
     prewarm_started_ = false;
     prewarm_inflight_ = 0;
@@ -1580,26 +1583,35 @@ void VkNvRenderer::stop_worker() {
     }
     wcv_.notify_all();
     worker_.join();
+    for (std::thread& h : helpers_)
+        if (h.joinable()) h.join();
+    helpers_.clear();
+    helpers_stop_ = false;
     drain_done();
 }
 
 // Builds queued pipelines one at a time, off the render thread. The pipeline cache is internally synchronised; the
 // render passes were created by the render thread before the request was queued.
-void VkNvRenderer::worker_main() {
-    if (compile_thread_start_hook) compile_thread_start_hook();
+void VkNvRenderer::worker_main(bool helper) {
+    if (!helper && compile_thread_start_hook) compile_thread_start_hook();
     for (;;) {
         SpecReq q;
         {
             std::unique_lock<std::mutex> g(wmu_);
-            wcv_.wait(g, [&] { return wstop_ || !wq_uber_.empty() || !wq_.empty() || !wq_pre_.empty() || save_pending_; });
-            if (wstop_) return;
-            if (save_pending_) {
+            wcv_.wait(g, [&] {
+                return wstop_ || (helper && helpers_stop_) || !wq_uber_.empty() || !wq_.empty() || !wq_pre_.empty() ||
+                       (!helper && save_pending_);
+            });
+            if (wstop_ || (helper && helpers_stop_)) return;
+            if (!helper && save_pending_) {
                 std::vector<std::vector<std::uint8_t>> r;
+                std::vector<gfx::Key128> dn;
                 r.swap(save_recipes_);
+                dn.swap(save_done_);
                 save_pending_ = false;
                 ++wbusy_;
                 g.unlock();
-                write_cache(r);
+                write_cache(r, dn);
                 g.lock();
                 --wbusy_;
                 widle_.notify_all();
@@ -1624,6 +1636,10 @@ void VkNvRenderer::worker_main() {
             std::this_thread::sleep_for(std::chrono::milliseconds(delay_ms));
             d.ms += delay_ms;
         }
+        if (q.prewarm) {   // the prewarm phase's progress (read from the owning thread)
+            pre_build_us_.fetch_add(static_cast<std::uint64_t>(d.ms * 1000.0), std::memory_order_relaxed);
+            pre_built_.fetch_add(1, std::memory_order_release);
+        }
         {
             std::lock_guard<std::mutex> g(wmu_);
             wdone_.push_back(d);
@@ -1644,10 +1660,7 @@ void VkNvRenderer::request(const PipeKey& k, const gfx::SpecConstants& spec, boo
     if (!q.rp) return;
     ++pstats_.spec_requested;
     if (!prewarm) ++pstats_.ondemand_compiles;
-    if (cache_fs_) {
-        auto ins = recipes_.emplace(encode_req(k, spec), RecipeInfo{static_cast<std::uint32_t>(recipes_.size()), 0});
-        recipe_by_key_[k] = &ins.first->second;
-    }
+    if (cache_fs_) recipe_by_key_[k] = note_recipe(encode_req(k, spec), 0, nullptr);
     if (spec_mode_ == SpecPipelines::Sync || !worker_.joinable()) {
         SpecDone d;
         d.key = k;
@@ -1664,6 +1677,7 @@ void VkNvRenderer::request(const PipeKey& k, const gfx::SpecConstants& spec, boo
     {
         std::lock_guard<std::mutex> g(wmu_);
         (prewarm ? wq_pre_ : wq_).push_back(q);
+        if (prewarm) pre_queued_.fetch_add(1, std::memory_order_relaxed);
     }
     wcv_.notify_one();
 }
@@ -1680,6 +1694,7 @@ void VkNvRenderer::request_uber(const PipeKey& k, bool prewarm) {
     {
         std::lock_guard<std::mutex> g(wmu_);
         (prewarm ? wq_pre_ : wq_uber_).push_back(q);
+        if (prewarm) pre_queued_.fetch_add(1, std::memory_order_relaxed);
     }
     wcv_.notify_one();
 }
@@ -1716,6 +1731,10 @@ void VkNvRenderer::drain_done() {
             continue;
         }
         ++pstats_.spec_built;
+        if (cache_fs_) {   // built on this driver: the next launch's prewarm phase skips it (prewarmed.bin)
+            auto rk = recipe_by_key_.find(d.key);
+            if (rk != recipe_by_key_.end() && rk->second) done_keys_.insert(rk->second->key);
+        }
         if (d.prewarm) {
             ++pstats_.prewarmed;
             pstats_.prewarm_ms += d.ms;
@@ -1885,16 +1904,30 @@ bool VkNvRenderer::open_pipeline_cache(gfx::FileSystem& fs, const std::string& r
             pstats_.cache_loaded_bytes = blob->size();
         }
     }
-    // L3: recipes of the specialised pipelines earlier runs needed. A missing or corrupt file adds nothing (a damaged
-    // one is quarantined by BlobCache::load); a record of the wrong size or with impossible values is skipped.
-    gfx::BlobCache l3(fs, gfx::join_path(dir, gfx::file_name_of(gfx::CacheKind::Recipes)), gfx::CacheKind::Recipes,
-                      gfx::kCacheReadCap);
+    // L3: recipes of the specialised pipelines earlier runs needed, in <root>/recipes.bin (driver- and build-independent,
+    // see the header). A missing or corrupt file adds nothing (a damaged one is quarantined by BlobCache::load); a record
+    // of the wrong size or with impossible values is skipped.
+    recipes_path_ = gfx::join_path(root, gfx::file_name_of(gfx::CacheKind::Recipes));
+    gfx::BlobCache l3(fs, recipes_path_, gfx::CacheKind::Recipes, gfx::kCacheReadCap);
     const gfx::LoadReport lr = l3.load();
     pstats_.recipes_status = gfx::to_string(lr.status);
     prewarm_ = gfx::PrewarmScheduler(prewarm_.limits());
     prewarm_started_ = false;
     prewarm_inflight_ = 0;
     merge_recipes(l3);
+    {   // Older builds kept recipes.bin in the epoch directory: merge it once (it goes with the epoch when that is pruned).
+        gfx::BlobCache old(fs, gfx::join_path(dir, gfx::file_name_of(gfx::CacheKind::Recipes)), gfx::CacheKind::Recipes,
+                           gfx::kCacheReadCap);
+        if (old.load().status == gfx::LoadReport::Status::Ok && merge_recipes(old) > 0 &&
+            lr.status != gfx::LoadReport::Status::Ok)
+            pstats_.recipes_status = "migrated";
+    }
+    {   // Recipes already built on this driver (the first-launch prewarm phase skips them).
+        done_keys_.clear();
+        gfx::BlobCache dk(fs, gfx::join_path(dir, "prewarmed.bin"), gfx::CacheKind::Recipes, gfx::kCacheReadCap);
+        if (dk.load().status == gfx::LoadReport::Status::Ok)
+            for (const gfx::Key128& k : dk.keys_lru_first()) done_keys_.insert(k);
+    }
     if (spec_mode_ != SpecPipelines::Off) prewarm_tick();   // start now: the first batch is on the worker before frame 1
     return true;
 }
@@ -1913,12 +1946,13 @@ std::size_t VkNvRenderer::merge_recipes(gfx::BlobCache& store) {
             ++pstats_.recipes_skipped;
             continue;
         }
-        auto ins = recipes_.emplace(req, RecipeInfo{static_cast<std::uint32_t>(recipes_.size()), uses});
-        if (!ins.second) continue;   // already known (a recipes file merged twice)
+        bool inserted = false;
+        RecipeInfo* info = note_recipe(req, uses, &inserted);
+        if (!inserted) continue;   // already known (a recipes file merged twice, or the shipped list and ours overlap)
         gfx::PrewarmItem it;
         it.bytes = std::move(req);
         it.uses = uses;
-        it.order = ins.first->second.order;
+        it.order = info->order;
         items.push_back(std::move(it));
     }
     const std::size_t n = items.size();
@@ -1930,6 +1964,7 @@ std::size_t VkNvRenderer::merge_recipes(gfx::BlobCache& store) {
 
 std::size_t VkNvRenderer::add_prewarm_recipes(gfx::FileSystem& fs, const std::string& path) {
     if (!ok_) return 0;
+    if (fs.file_size(path) < 0) return 0;   // no list there (the shipped list is optional)
     gfx::BlobCache store(fs, path, gfx::CacheKind::Recipes, gfx::kCacheReadCap);
     const gfx::LoadReport lr = store.load();
     if (lr.status != gfx::LoadReport::Status::Ok) {
@@ -1948,6 +1983,9 @@ void VkNvRenderer::release_prewarm(std::vector<gfx::PrewarmItem> items) {
         PipeKey k;
         gfx::SpecConstants spec;
         if (!decode_req(it.bytes, &k, &spec)) continue;
+        // Portability (rc10): a recipe recorded elsewhere (the Mac harness's shipped list, another MSAA setting) names
+        // the sample count it was drawn with; draws here go to targets with this renderer's count.
+        std::get<7>(k) = static_cast<unsigned>(samples_);
         std::get<9>(k) = spec_id_of(spec);
         const std::size_t before = pstats_.spec_requested;
         PipeKey uk = k;
@@ -2009,6 +2047,98 @@ std::size_t VkNvRenderer::prewarm_recipes() {
     return static_cast<std::size_t>(pstats_.prewarm_released - before);
 }
 
+VkNvRenderer::RecipeInfo* VkNvRenderer::note_recipe(const std::vector<std::uint8_t>& req, std::uint32_t uses, bool* inserted) {
+    auto ins = recipes_.emplace(req, RecipeInfo{static_cast<std::uint32_t>(recipes_.size()), uses, gfx::Key128{}});
+    if (ins.second) ins.first->second.key = gfx::key128(req.data(), req.size());
+    if (inserted) *inserted = ins.second;
+    return &ins.first->second;
+}
+
+std::size_t VkNvRenderer::begin_prewarm_phase(unsigned helpers, void (*helper_start)()) {
+    phase_ = PrewarmPhase();
+    if (!ok_ || spec_mode_ != SpecPipelines::Async || !worker_.joinable() || prewarm_.done()) return 0;
+    drain_done();
+    std::vector<gfx::PrewarmItem> all = prewarm_.release_all();
+    std::vector<gfx::PrewarmItem> fresh;
+    phase_later_.clear();
+    for (gfx::PrewarmItem& it : all) {
+        if (done_keys_.count(gfx::key128(it.bytes.data(), it.bytes.size()))) phase_later_.push_back(std::move(it));
+        else fresh.push_back(std::move(it));
+    }
+    phase_.recipes_resumed = phase_later_.size();
+    if (fresh.size() < phase_min_ || fresh.empty()) {   // nothing worth a screen: everything back to the background schedule
+        for (gfx::PrewarmItem& it : fresh) phase_later_.push_back(std::move(it));
+        prewarm_.add(std::move(phase_later_));
+        phase_later_.clear();
+        const std::uint64_t resumed = phase_.recipes_resumed;
+        phase_ = PrewarmPhase();
+        phase_.recipes_resumed = resumed;
+        return 0;
+    }
+    phase_.recipes = fresh.size();
+    phase_.active = true;
+    phase_t0_ = std::chrono::steady_clock::now();
+    phase_base_ = pre_built_.load(std::memory_order_acquire);
+    phase_base_us_ = pre_build_us_.load(std::memory_order_relaxed);
+    release_prewarm(std::move(fresh));
+    phase_.total = pre_queued_.load(std::memory_order_relaxed) - phase_base_;   // includes builds released at open
+    {
+        std::lock_guard<std::mutex> g(wmu_);
+        helpers_stop_ = false;
+    }
+    for (unsigned i = 0; i < helpers; ++i)
+        helpers_.emplace_back([this, helper_start] {
+            if (helper_start) helper_start();
+            worker_main(true);
+        });
+    phase_.threads = 1 + helpers;
+    return static_cast<std::size_t>(phase_.recipes);
+}
+
+VkNvRenderer::PrewarmPhase VkNvRenderer::prewarm_phase() {
+    if (!phase_.active) return phase_;
+    drain_done();
+    maybe_save();   // every 32 new pipelines or 15 s: a HOME close keeps what is built (resumable)
+    const std::uint64_t built = pre_built_.load(std::memory_order_acquire) - phase_base_;
+    phase_.done = std::min<std::uint64_t>(built, phase_.total);
+    phase_.build_ms = static_cast<double>(pre_build_us_.load(std::memory_order_relaxed) - phase_base_us_) / 1000.0;
+    phase_.elapsed_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - phase_t0_).count();
+    const double left = static_cast<double>(phase_.total - phase_.done);
+    phase_.eta_ms = phase_.done >= 4 ? phase_.elapsed_ms / static_cast<double>(phase_.done) * left
+                                     : left * kPrewarmBuildMsEstimate / static_cast<double>(std::max(1u, phase_.threads));
+    if (phase_.done >= phase_.total) {
+        phase_.finished = true;
+        phase_.eta_ms = 0;
+    }
+    return phase_;
+}
+
+void VkNvRenderer::end_prewarm_phase(bool skipped) {
+    if (!phase_.active) return;
+    prewarm_phase();
+    phase_.active = false;
+    phase_.skipped = skipped && !phase_.finished;
+    phase_.ondemand_at_end = pstats_.ondemand_compiles;
+    {
+        std::lock_guard<std::mutex> g(wmu_);
+        helpers_stop_ = true;   // they exit after the build in flight; joined at close
+    }
+    wcv_.notify_all();
+    if (!phase_later_.empty()) prewarm_.add(std::move(phase_later_));
+    phase_later_.clear();
+    if (cache_fs_ && worker_.joinable()) {   // save now (on the worker): what the phase built survives a HOME close
+        built_at_save_ = pstats_.spec_built;
+        last_save_ = std::chrono::steady_clock::now();
+        {
+            std::lock_guard<std::mutex> g(wmu_);
+            save_recipes_ = ordered_recipes();
+            save_done_ = done_list();
+            save_pending_ = true;
+        }
+        wcv_.notify_all();
+    }
+}
+
 std::vector<std::vector<std::uint8_t>> VkNvRenderer::ordered_recipes() const {
     std::vector<std::pair<std::uint32_t, const std::pair<const std::vector<std::uint8_t>, RecipeInfo>*>> order;
     for (const auto& r : recipes_) order.emplace_back(r.second.order, &r);
@@ -2022,8 +2152,11 @@ std::vector<std::vector<std::uint8_t>> VkNvRenderer::ordered_recipes() const {
 // Writes pipelines.bin (the VkPipelineCache blob) and recipes.bin (first-seen order) atomically (BlobCache::flush).
 // Touches only the pipeline cache (internally synchronised) and the files: the worker may call it. Returns the blob size
 // (0 on failure).
-std::uint64_t VkNvRenderer::write_cache(const std::vector<std::vector<std::uint8_t>>& recipes) const {
+std::uint64_t VkNvRenderer::write_cache(const std::vector<std::vector<std::uint8_t>>& recipes,
+                                        const std::vector<gfx::Key128>& done) const {
     if (!cache_fs_ || !dev_ || !pcache_) return 0;
+    // Nothing recorded this run (an exit before the first draw): leave the files as they are.
+    if (recipes.empty() && done.empty()) return 0;
     std::size_t size = 0;
     if (vk_.GetPipelineCacheData(dev_, pcache_, &size, nullptr) != VK_SUCCESS || size == 0) return 0;
     std::vector<std::uint8_t> blob(size);
@@ -2033,17 +2166,28 @@ std::uint64_t VkNvRenderer::write_cache(const std::vector<std::vector<std::uint8
                       gfx::CacheKind::Pipelines, gfx::kCacheReadCap);
     l2.put(blob_key(), blob);
     bool ok = l2.flush();
-    gfx::BlobCache l3(*cache_fs_, gfx::join_path(cache_dir_, gfx::file_name_of(gfx::CacheKind::Recipes)),
-                      gfx::CacheKind::Recipes, gfx::kCacheReadCap);
+    // Merge-only: the list on the card is read back first and only ever grows (a run that loaded fewer recipes, a list
+    // written by another run in between, never shrinks it). Atomic: temp file, fsync, rename (BlobCache::flush).
+    gfx::BlobCache l3(*cache_fs_, recipes_path_, gfx::CacheKind::Recipes, gfx::kCacheReadCap);
+    l3.load();
     for (const auto& r : recipes) l3.put(gfx::key128(r.data(), kReqBytes), r);   // keyed by the request, not its count
-    ok = l3.flush() && ok;
+    if (!recipes.empty()) ok = l3.flush() && ok;
+    if (!done.empty()) {
+        gfx::BlobCache dk(*cache_fs_, gfx::join_path(cache_dir_, "prewarmed.bin"), gfx::CacheKind::Recipes,
+                          gfx::kCacheReadCap);
+        dk.load();
+        for (const gfx::Key128& k : done) dk.put(k, std::vector<std::uint8_t>(1, 1));
+        ok = dk.flush() && ok;
+    }
     if (ok) saves_.fetch_add(1, std::memory_order_relaxed);
     return ok ? size : 0;
 }
 
 bool VkNvRenderer::save_pipeline_cache() {
     if (!cache_fs_) return false;
-    const std::uint64_t n = write_cache(ordered_recipes());
+    // An exit before anything was built or drawn (early relaunch, quit at the splash) leaves the files alone.
+    if (pstats_.spec_built == 0 && pstats_.uber_built == 0 && pstats_.spec_draws == 0 && pstats_.uber_draws == 0) return false;
+    const std::uint64_t n = write_cache(ordered_recipes(), done_list());
     if (n) pstats_.cache_saved_bytes = n;
     built_at_save_ = pstats_.spec_built;
     last_save_ = std::chrono::steady_clock::now();
@@ -2059,6 +2203,7 @@ void VkNvRenderer::maybe_save() {
     {
         std::lock_guard<std::mutex> g(wmu_);
         save_recipes_ = ordered_recipes();
+        save_done_ = done_list();
         save_pending_ = true;
     }
     wcv_.notify_one();

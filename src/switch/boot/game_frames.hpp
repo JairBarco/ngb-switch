@@ -14,6 +14,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <vector>
 
 #include "../../overlay/raster.hpp"
 
@@ -63,6 +64,9 @@ public:
         // through an ordered queue to a record thread, so decoding frame N + 1 overlaps recording frame N.
         bool split = false;
         const char* split_off = nullptr;   // with split false: the SPLIT line's reason ("env" when null, or "cores")
+        // rc10: shipped recipe lists merged into the prewarm (the package's cache/shader-recipes.bin, the all-in-one NSP's
+        // romfs:/ngb/shader-recipes.bin). Missing files are skipped.
+        std::vector<std::string> shipped_recipes;
         std::function<void()> on_record_thread;   // runs once on the record thread before its first command (pinning)
     };
 
@@ -160,6 +164,17 @@ public:
     // flips, as "GPU_PASSES ..." diag lines; empty when the profiler is off or no window completed yet.
     std::string gpu_passes_report() const;
     std::string texture_bc_status() const;   // Vulkan renderer: "bc=1" or "bc=0 reason=..." (MEM-7)
+    // rc10 first-launch prewarm phase (VkNvRenderer::begin_prewarm_phase): main thread, after start_vulkan and before
+    // install(). begin returns the recipes in the phase (0: no screen; also on the CPU renderer).
+    struct PrewarmPhase {
+        bool active = false, finished = false, skipped = false;
+        std::uint64_t recipes = 0, recipes_resumed = 0, total = 0, done = 0, ondemand_at_end = 0, shipped = 0;
+        unsigned threads = 0;
+        double elapsed_ms = 0, eta_ms = 0, build_ms = 0;
+    };
+    std::size_t begin_prewarm_phase(unsigned helpers, void (*helper_start)());
+    PrewarmPhase prewarm_phase();
+    void end_prewarm_phase(bool skipped);
     // Render split counters for the diag log: "SPLIT on=1 fallback=0 flips=... depth_max=... record_busy_ms=...
     // lag_ms_avg=... lag_prev_ms_max=..." (cumulative; on=0 fallback=1 once the R-06 fallback stopped it), or "SPLIT on=0"
     // when the split is off (NGB_RENDER_SPLIT=0).
