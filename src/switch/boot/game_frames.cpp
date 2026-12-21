@@ -95,7 +95,7 @@ struct GameFrames::Impl final : pgraph::PgraphTap::Consumer {
         std::string census;
     };
     std::function<void(const FlipSnap&)> sample_memory;
-    std::atomic<std::uint64_t> tex_bytes{0}, tex_peak{0}, tex_evicted{0}, tex_bc{0}, tex_budget{0}, device_peak{0}, tex_hits{0}, tex_uploads{0}, tex_reuploads{0}, tex_cpu_dxt{0}, tex_bc_on{0};
+    std::atomic<std::uint64_t> tex_bytes{0}, tex_peak{0}, tex_evicted{0}, tex_bc{0}, tex_budget{0}, device_peak{0}, tex_hits{0}, tex_uploads{0}, tex_reuploads{0}, tex_evicted_dead{0}, tex_cpu_dxt{0}, tex_bc_on{0};
     std::mutex census_mu;
     std::string census;   // Kelvin::unsupported_census(), copied by the render thread
     std::string gpu_passes;   // the last per-pass GPU report window (NGB_PGRAPH_GPU_PASSES=1), under census_mu
@@ -306,6 +306,7 @@ bool GameFrames::start_vulkan(const pgraph::VkShared* dev, const Options& o, std
             }
             im->tex_uploads.store(w.tex_uploads, std::memory_order_relaxed);
             im->tex_reuploads.store(w.tex_reuploads, std::memory_order_relaxed);
+            im->tex_evicted_dead.store(w.tex_evicted_dead, std::memory_order_relaxed);
             im->tex_bc_on.store(raw->texture_bc() ? 1 : 0, std::memory_order_relaxed);
             if (fs.valid) {
                 im->tex_cpu_dxt.store(fs.ks.tex_cpu_dxt, std::memory_order_relaxed);
@@ -494,6 +495,7 @@ GameFrames::TexCounters GameFrames::tex_counters() const {
     t.hits = ld(impl_->tex_hits);
     t.misses = ld(impl_->tex_uploads);
     t.reuploads = ld(impl_->tex_reuploads);
+    t.evicted_dead = ld(impl_->tex_evicted_dead);
     t.cpu_dxt = ld(impl_->tex_cpu_dxt);
     t.bc_on = ld(impl_->tex_bc_on) != 0;
     {

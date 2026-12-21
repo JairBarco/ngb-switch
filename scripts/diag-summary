@@ -619,8 +619,9 @@ def render(r, syms=None, top=8):
         p(line)
     if r.textures:
         t = r.textures
-        p("texture cache: bc %s, uploads %s, evicted %s, re-uploaded %s, CPU-decoded DXT %s, %s MB, cap fill %s%%" % (
-            t.get("bc", "?"), t.get("uploads", "?"), t.get("evicted", "?"), t.get("reuploads", "?"), t.get("cpu_dxt", "?"),
+        p("texture cache: bc %s, uploads %s, evicted %s (dead %s), re-uploaded %s, CPU-decoded DXT %s, %s MB, cap fill %s%%" % (
+            t.get("bc", "?"), t.get("uploads", "?"), t.get("evicted", "?"), t.get("evicted_dead", "?"), t.get("reuploads", "?"),
+            t.get("cpu_dxt", "?"),
             t.get("bytes_mb", "?"), t.get("cap_fill_pct", "?")))
     if r.unsupported:
         p("unsupported by the renderer (format:hex*count, mode:n*count): %s" % r.unsupported)

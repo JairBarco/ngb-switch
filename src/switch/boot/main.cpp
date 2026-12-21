@@ -1358,10 +1358,12 @@ int main(int argc, char** argv) {
             diag_note(b + platform::format_hit_rate(tc.hits, tc.misses));
             // TEXTURES: one compact line per diag block (cheap: counters sampled by the render thread). cap_fill is the
             // texture cache's bytes over its cap; cpu_dxt counts DXT textures decoded on the CPU (no BC), reuploads
-            // textures uploaded again after an eviction.
-            std::snprintf(b, sizeof b, "TEXTURES bc=%s uploads=%llu evicted=%llu reuploads=%llu cpu_dxt=%llu bytes_mb=%.1f cap_fill_pct=%.0f",
+            // textures uploaded again after an eviction, evicted_dead the evictions of entries whose texels the guest
+            // had already replaced.
+            std::snprintf(b, sizeof b, "TEXTURES bc=%s uploads=%llu evicted=%llu evicted_dead=%llu reuploads=%llu cpu_dxt=%llu "
+                          "bytes_mb=%.1f cap_fill_pct=%.0f",
                           tc.bc_on ? "on" : "off", (unsigned long long)tc.misses, (unsigned long long)tc.evicted,
-                          (unsigned long long)tc.reuploads, (unsigned long long)tc.cpu_dxt, tc.bytes / 1048576.0,
+                          (unsigned long long)tc.evicted_dead, (unsigned long long)tc.reuploads, (unsigned long long)tc.cpu_dxt, tc.bytes / 1048576.0,
                           tc.budget ? 100.0 * static_cast<double>(tc.bytes) / static_cast<double>(tc.budget) : 0.0);
             diag_note(b);
             diag_note("UNSUPPORTED " + (tc.unsupported.empty() ? std::string("none") : tc.unsupported));
