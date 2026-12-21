@@ -625,3 +625,52 @@ TEST(a_closing_menu_with_a_pending_keep_dialog_stays_paused) {
     CHECK(r.s->menu().is_open() && r.s->pause_requested());
 }
 
+
+// rc10 production gate: a setting the console cannot take. Two launches in a row that never reach the first game frame put the
+// graphics profiles back to the defaults; a launch that reaches it (or exits cleanly) ends the loop.
+TEST(boot_crash_loop_resets_graphics_after_two_early_exits_and_a_game_frame_ends_it) {
+    const std::string path = temp_dir("boot-loop") + "/settings.toml";
+    for (const char* ext : {"", ".boot-active", ".boot-crashes", ".crashed"}) std::remove((path + ext).c_str());
+    st::Settings bad;
+    bad.docked.msaa = st::MsaaMode::X4;
+    bad.docked.resolution_preset = st::ResolutionPreset::Scale;
+    bad.docked.resolution_scale = 3.5;
+    bad.general.skip_intro = true;   // not a graphics setting: kept
+    CHECK(st::save_to_file(path, bad));
+    const auto crash = [&] { spit(path + ".boot-active", "starting\n"); };   // a real crash never runs the destructor
+    {
+        auto s = oc_session(path, nullptr);   // first launch: marker written, nothing changed
+        CHECK(!s->boot_safe_mode() && exists(path + ".boot-active") && s->menu().working().docked.msaa == st::MsaaMode::X4);
+    }
+    CHECK(!exists(path + ".boot-active"));   // a clean exit before the first game frame is not a crash
+    crash();
+    {
+        auto s = oc_session(path, nullptr);   // one crash: still the user's settings
+        CHECK(!s->boot_safe_mode() && s->menu().working().docked.msaa == st::MsaaMode::X4);
+    }
+    crash();
+    crash();
+    {
+        auto s = oc_session(path, nullptr);   // second crash in a row: safe
+        CHECK(s->boot_safe_mode() && s->menu().working().docked.msaa == st::MsaaMode::Off);
+        CHECK(s->menu().working().docked.resolution_preset == st::ResolutionPreset::Auto && s->menu().working().general.skip_intro);
+        CHECK(s->menu().notice_text().find("Safe start") != std::string::npos);
+        s->game_frame_seen();                 // the game came up: the loop is over
+        CHECK(!exists(path + ".boot-active") && !exists(path + ".boot-crashes"));
+    }
+    CHECK(slurp(path + ".crashed").find("msaa = \"4x\"") != std::string::npos);   // the user's file is kept
+    CHECK(slurp(path).find("msaa = \"4x\"") == std::string::npos);
+    {
+        auto s = oc_session(path, nullptr);
+        CHECK(!s->boot_safe_mode() && s->menu().notice_text().empty());
+    }
+}
+
+TEST(boot_crash_loop_with_default_graphics_changes_nothing) {
+    const std::string path = temp_dir("boot-loop-default") + "/settings.toml";
+    for (const char* ext : {"", ".boot-active", ".boot-crashes", ".crashed"}) std::remove((path + ext).c_str());
+    spit(path + ".boot-active", "starting\n");
+    spit(path + ".boot-crashes", "5\n");
+    auto s = oc_session(path, nullptr);
+    CHECK(!s->boot_safe_mode() && !exists(path + ".crashed"));
+}

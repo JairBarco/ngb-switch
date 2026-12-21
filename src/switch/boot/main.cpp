@@ -1105,6 +1105,7 @@ int main(int argc, char** argv) {
     sc.pause = &pause;
     sc.clock_backend = clocks.ok() ? &clocks : nullptr;   // constructed right after the diag log opened (above)
     overlay::Session session(sc);
+    if (session.boot_safe_mode()) diag_note("BOOT_SAFE graphics reset to defaults: two launches in a row ended before the first game frame (old file: settings.toml.crashed)");
     sw::ClockFocusGuard clock_guard;  // sleep / HOME / exit request: stock clocks
     session.on_saved = [&](const std::string& p) { milestone(ms::kSettingsSaved, "path=" + p); };
     // OC-2: apply / re-assert / failure lines with stock, target and effective (read-back) MHz.
@@ -1848,6 +1849,7 @@ int main(int argc, char** argv) {
             have_game_frame = game_frame_ever = true;
             milestone("FIRST_GAME_FRAME", std::to_string(game_frame.w) + "x" + std::to_string(game_frame.h));
         }
+        if (game_frame_ever) session.game_frame_seen();   // ends a crash loop before the first game frame (Session::boot_safe_mode)
         {   // Overclock read-back (diagnostics only): clocks as the system reports them right after a profile change, then 2 / 10 / 30 s
             // later, to show whether the rates moved at all and whether the system took them back (apm reasserting its own).
             static settings::OverclockProfile oc_seen = settings::OverclockProfile::Off;

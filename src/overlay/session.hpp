@@ -91,6 +91,11 @@ public:
     // OC-3: two or more unclean sessions with a profile active in a row: Boosted and High are refused until a clean exit.
     bool crash_loop() const { return oc_crashes_ >= 2; }
     bool overclock_safe_mode() const { return safe_mode_; }
+    // Crash loop before the first game frame: two launches in a row ended (crash, kill, power loss) before game_frame_seen().
+    // The graphics profiles and the overclock went back to the defaults (file rewritten, the old one kept as <settings>.crashed).
+    // The front end calls game_frame_seen() once, when the first game frame is on screen; it ends the loop.
+    bool boot_safe_mode() const { return safe_boot_; }
+    void game_frame_seen();
     // The overclock profile in force (Off when the build or console cannot change clocks). Read-only, for the diag log.
     ngb::settings::OverclockProfile overclock_profile() const {
         return oc_ ? oc_->active() : ngb::settings::OverclockProfile::Off;
@@ -106,6 +111,10 @@ private:
     void sync_marker();
     void refresh_oc_status(const char* event);
     bool oc_was_active_ = false;
+    std::string boot_path_, boot_crash_path_;
+    int boot_crashes_ = 0;        // launches that ended before the first game frame, counted across launches
+    bool boot_marker_on_ = false;
+    bool safe_boot_ = false;
     int oc_crashes_ = 0;          // unclean sessions with a profile active, counted across launches (OC-3 crash-loop safe mode)
     std::string crash_path_;
     std::string path_;
