@@ -345,10 +345,14 @@ TEST(oc2_rejected_set_shows_failed_rc_and_stays_stock) {
     FakeClockBackend fake;
     fake.fail_set_gpu = true;
     auto s = oc_session(path, &fake);
-    std::vector<std::string> log;
-    s->on_overclock_event = [&](const std::string& l) { if (l.rfind("OC_PLAN", 0) != 0) log.push_back(l); };
+    std::vector<std::string> log, restores;
+    s->on_overclock_event = [&](const std::string& l) {
+        if (l.rfind("OC_RESTORE", 0) == 0) restores.push_back(l);   // rc10.1: the CPU it had already raised goes back, logged
+        else if (l.rfind("OC_PLAN", 0) != 0) log.push_back(l);
+    };
     s->menu().set_value(Field::Overclock, 2);
     CHECK(s->menu().overclock_active() == st::OverclockProfile::Off && fake.cpu_hz == 1020000000u);
+    CHECK(restores.size() == 1 && restores[0].find("OC_RESTORE where=select-failed dom=cpu") == 0);
     CHECK(s->menu().overclock_status() == "overclock failed rc=0xFAKE");
     CHECK(s->menu().status() == "Overclock failed: rc=0xFAKE");
     CHECK(log.size() == 1 && log[0].find("OC_FAIL") == 0 && log[0].find("error=rc=0xFAKE") != std::string::npos);

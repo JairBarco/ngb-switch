@@ -59,7 +59,8 @@ inline void note_exception(const ThreadExceptionDump* d) {
 // abort() (kshim fatal without a handler, std::abort in the scheduler and runtime) and out-of-memory in operator new.
 // Call once at start, after diag_crash_register().
 inline void install_crash_hooks() {
-    std::signal(SIGABRT, [](int) { diag_crash("abort (SIGABRT)"); std::_Exit(134); });
+    // rc10.1: the clocks go back to the official stock on abort too (a clkrst rate outlives the process otherwise).
+    std::signal(SIGABRT, [](int) { diag_crash("abort (SIGABRT)"); overclock_emergency_restore("abort"); std::_Exit(134); });
     std::set_new_handler([] { diag_crash("out of memory (operator new)"); std::abort(); });
 }
 }  // namespace ngb::platform
@@ -69,5 +70,5 @@ inline void install_crash_hooks() {
     u64 __nx_exception_stack_size = sizeof(__nx_exception_stack);                        \
     extern "C" void __libnx_exception_handler(ThreadExceptionDump* d) {                  \
         ngb::platform::note_exception(d);                                                \
-        ngb::platform::overclock_emergency_restore();                                    \
+        ngb::platform::overclock_emergency_restore("crash");                             \
     }
