@@ -680,12 +680,12 @@ std::string HostFrames::summary() const {
         out += t;
         // MEM-7: texture cache bytes against its cap, evictions, BC uploads; the renderer's device memory.
         std::snprintf(t, sizeof t,
-                      " tex_mb=%.1f tex_peak_mb=%.1f tex_budget_mb=%.1f tex_count=%llu tex_evicted=%llu tex_uploads=%llu "
-                      "tex_bc=%llu tex_retired_mb=%.1f device_mb=%.1f device_peak_mb=%.1f staging_shrinks=%llu",
+                      " tex_mb=%.1f tex_peak_mb=%.1f tex_budget_mb=%.1f tex_count=%llu tex_evicted=%llu tex_evicted_dead=%llu "
+                      "tex_uploads=%llu tex_reuploads=%llu tex_bc=%llu tex_retired_mb=%.1f device_mb=%.1f device_peak_mb=%.1f staging_shrinks=%llu",
                       impl_->vk.texture_bytes() / 1048576.0, w.tex_peak_bytes / 1048576.0,
                       impl_->vk.texture_budget() / 1048576.0, (unsigned long long)impl_->vk.textures(),
-                      (unsigned long long)w.textures_evicted, (unsigned long long)w.tex_uploads,
-                      (unsigned long long)w.tex_bc, impl_->vk.texture_retired_bytes() / 1048576.0,
+                      (unsigned long long)w.textures_evicted, (unsigned long long)w.tex_evicted_dead,
+                      (unsigned long long)w.tex_uploads, (unsigned long long)w.tex_reuploads, (unsigned long long)w.tex_bc, impl_->vk.texture_retired_bytes() / 1048576.0,
                       impl_->vk.device_bytes() / 1048576.0, w.device_peak_bytes / 1048576.0,
                       (unsigned long long)w.staging_shrinks);
         out += t;

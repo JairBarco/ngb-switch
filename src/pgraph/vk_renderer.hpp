@@ -301,6 +301,7 @@ public:
         // Texture cache (MEM-7): peak bytes, evictions, textures uploaded as BC1-3, uploads; device memory of every allocation
         // the renderer made (rings, targets, textures) and its peak; staging rings shrunk back after a burst.
         std::uint64_t tex_peak_bytes = 0, textures_evicted = 0, tex_bc = 0, tex_uploads = 0, tex_hits = 0, tex_reuploads = 0;   // reuploads: a texture uploaded again after an eviction
+        std::uint64_t tex_evicted_dead = 0;   // evictions of entries whose decoded texture Kelvin had already replaced
         std::uint64_t device_peak_bytes = 0, staging_shrinks = 0;
         // Render-thread phase times (ADR 0041, steady clock, cumulative ns; NGB_PGRAPH_PHASES=0 turns the clock reads
         // off): the whole draw path, and inside it texture lookup and upload, pipeline selection, descriptor sets;
@@ -369,6 +370,9 @@ private:
         VkDeviceSize alloc = 0;       // device memory allocated
         int levels = 1;               // mip levels
         std::uint64_t serial = 0;     // textures: the submit (1-based count) of the last batch that used it
+        // Textures: the decoded texture last seen with this hash. Expired once Kelvin replaced it (new bytes at that
+        // address) and no queued draw holds it: a dead entry, evicted before live ones (rc11 texture pressure).
+        std::weak_ptr<const gfx::NvTexture> src;
         std::map<VkImageView, VkFramebuffer> fbz;  // colour targets: framebuffers with a zeta view
         // Ping-pong present (rc9): a colour target whose image was handed out at a flip gets the oldest present image
         // in its place; until the title writes the whole surface, its pixels are owed from `fill_from` (the present
@@ -506,7 +510,7 @@ private:
     static std::vector<std::uint8_t> encode_req(const PipeKey& k, const gfx::SpecConstants& spec);
     static bool decode_req(const std::vector<std::uint8_t>& b, PipeKey* k, gfx::SpecConstants* spec);
     VkSampler sampler(const gfx::NvTexStage& st, int levels);
-    Img* texture(const gfx::NvTexture& t);
+    Img* texture(const std::shared_ptr<const gfx::NvTexture>& tp);
     bool upload_levels(Img& im, const gfx::NvTexture& t);
     void evict_textures(std::uint64_t need);
     void retire(Img& im);
