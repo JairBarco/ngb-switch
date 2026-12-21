@@ -243,10 +243,11 @@ struct HostFrames::Impl final : PgraphTap::Consumer {
         const auto& w = vk.work();
         const long long now = std::chrono::duration_cast<std::chrono::milliseconds>(
                                   std::chrono::steady_clock::now().time_since_epoch()).count();
-        std::fprintf(flash_log, "%llu %lld %.3f %.3f %.5f %016llx %llu %llu %llu %llu %llu\n", (unsigned long long)flips,
+        std::fprintf(flash_log, "%llu %lld %.3f %.3f %.5f %016llx %llu %llu %llu %llu %llu %llu\n", (unsigned long long)flips,
                      now, f.luma, f.luma_centre, f.white, (unsigned long long)f.hash, (unsigned long long)k.draws,
                      (unsigned long long)w.present_swaps, (unsigned long long)w.present_copies,
-                     (unsigned long long)w.present_fills, (unsigned long long)w.present_fills_skipped);
+                     (unsigned long long)w.present_fills, (unsigned long long)w.present_fills_skipped,
+                     (unsigned long long)vk.pipeline_stats().uber_draws);
     }
     // Per-flip counters for frame-time analysis (NGB_PGRAPH_FRAME_LOG=<file>, local measurement, ADR 0028): wall
     // clock (ms since the epoch, as --timeline), then cumulative render-thread busy and CPU time, GPU time, pipelines
