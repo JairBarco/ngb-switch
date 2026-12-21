@@ -23,7 +23,9 @@ from . import forwarder as fw
 from . import paths
 from . import recipes as recipes_mod
 
-TITLE_SEED = "ngb-switch-title:aio:v1"
+# v2 from rc10: a new title ID so HOME shows the new icon (rc7.1-rc9 used aio:v1 = 0x015F6E3AB03DF000 and HOME kept
+# a cached icon). Saves, settings and caches live on sdmc:/switch/ngb-switch, so they carry over.
+TITLE_SEED = "ngb-switch-title:aio:v2"
 NSP_NAME = "ngb-switch-%s.nsp"
 STACK = "0x800000"      # main thread stack (the hbloader value is 1 MiB; the game wants room)
 INSTALL_NAME = "INSTALL-NSP.txt"
