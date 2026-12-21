@@ -1712,7 +1712,12 @@ int main(int argc, char** argv) {
         }
         const present::OutputMode m = console_mode();
         if (m != pres->mode()) {
-            if (!pres->set_mode(m)) {
+            const std::uint64_t retries0 = pres->stats().recreate_retries, fallbacks0 = pres->stats().recreate_fallbacks;
+            const bool mode_ok = pres->set_mode(m);
+            if (pres->stats().recreate_retries != retries0 || pres->stats().recreate_fallbacks != fallbacks0)
+                milestone("SWAPCHAIN_RETRY", std::string("mode=") + present::mode_name(m) + " fallback=" +
+                                                 (pres->stats().recreate_fallbacks != fallbacks0 ? "1" : "0") + " ok=" + (mode_ok ? "1" : "0"));
+            if (!mode_ok) {
                 milestone(ms::kFail, "swapchain-recreate");
                 rc = 1;
                 break;

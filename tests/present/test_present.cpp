@@ -141,6 +141,39 @@ TEST(mode_change_inside_frame_is_deferred) {
     CHECK(nb.last.w == 1920 && nb.last.h == 1080);
 }
 
+TEST(a_failed_recreation_is_retried_once_and_then_falls_back_to_the_previous_size) {
+    {   // one transient failure: the retry succeeds, the new size is in force
+        NullBackend nb;
+        Presenter p(nb);
+        CHECK(p.open(OutputMode::Handheld));
+        nb.fail_resizes = 1;
+        CHECK(p.set_mode(OutputMode::Docked));
+        CHECK(p.state() == PresenterState::Open && p.mode() == OutputMode::Docked && p.extent() == extent_for(OutputMode::Docked));
+        CHECK(p.stats().recreate_retries == 1 && p.stats().recreate_fallbacks == 0 && p.stats().recreations == 1);
+        CHECK(p.present(DrawList{}, kHelloClear));
+    }
+    {   // two failures: back to the working size, the mode still follows the console, frames keep flowing
+        NullBackend nb;
+        Presenter p(nb);
+        CHECK(p.open(OutputMode::Handheld));
+        nb.fail_resizes = 2;
+        CHECK(p.set_mode(OutputMode::Docked));
+        CHECK(p.state() == PresenterState::Open && p.mode() == OutputMode::Docked && p.extent() == extent_for(OutputMode::Handheld));
+        CHECK(p.stats().recreate_retries == 1 && p.stats().recreate_fallbacks == 1 && p.stats().recreations == 0);
+        CHECK(p.present(DrawList{}, kHelloClear) && nb.extent == extent_for(OutputMode::Handheld));
+        CHECK(p.set_mode(OutputMode::Docked));   // the same request again is a no-op for the loop (mode already matches)
+    }
+    {   // the deferred (inside a frame) path takes the same retry
+        NullBackend nb;
+        Presenter p(nb);
+        CHECK(p.open(OutputMode::Handheld));
+        p.begin_frame(kHelloClear);
+        CHECK(p.set_mode(OutputMode::Docked));
+        nb.fail_resizes = 1;
+        CHECK(p.end_frame() && p.extent() == extent_for(OutputMode::Docked) && p.stats().recreate_retries == 1);
+    }
+}
+
 TEST(failure_paths) {
     {
         NullBackend nb;
