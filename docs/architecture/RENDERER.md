@@ -331,21 +331,48 @@ The problem: every new combination costs 50-100 ms on NVK, and up to 245 ms of h
 - **W-buffer** (`D3DZB_USEW`) needs `gl_FragDepth = f(w)`, which costs early-Z. Implement it only if a counter shows the game uses it.
 - Depth clamp: honour the captured state with `depthClampEnable`, which NVK supports. `ngb` captures it but never applies it.
 
-**Shadow maps (status, rc7).** The title samples a depth texture (format `0x2E`, `LU_IMAGE_DEPTH_X8_Y24_FIXED`; the
-depth family is `0x2A`–`0x31`) with texture shader mode 2 (`PROJECT3D`): the hardware compares the projected depth
-`r/q` with the depth texel under `SET_SHADOW_COMPARE_FUNC` and returns 0 or 1. The rc6 console log counts 129,963
-such uses. Neither renderer models the compare yet: the operand order, the depth units of `r` (fixed vs float, Z16 vs
-Z24 scaling) and any filtering of the result are unverified on hardware, and the Vulkan path would also have to sample
-the zeta image (sampled usage, layout transitions between the shadow pass and its readers) and change both combiner
-shaders. Until that can be checked against a hardware or trusted reference capture, wrong shadows are worse than none,
-so there are two policies (`Kelvin::ShadowPolicy`):
-- **Legacy** (`NGB_PGRAPH_SHADOWS=legacy`; the rc6 image): the stage samples `(0, 0, 0, 1)` like any undecoded texture; the census keeps
-  `fmt:2e` and `mode:2`.
-- **Lit, "simple shadows"** (default since rc7, DECISIONS_LOG GFX-RC7-1; host env or console `ngb-env.txt`): the stage samples
-  `(1, 1, 1, 1)`, as if every compare passed. Nothing is darkened by a stage we cannot evaluate, and the depth texture
-  is never mapped, hashed or uploaded (one shared 1×1 texel). The census adds `shadow_lit*N`.
-Goldens `nv_shadow_legacy` and `nv_shadow_lit` (synthetic) pin both on the CPU reference and on Vulkan. The real
-compare is the follow-up once a reference exists.
+**Shadow maps (status, rc10 candidate).** The title samples a depth texture (format `0x2E`, `LU_IMAGE_DEPTH_X8_Y24_FIXED`;
+the depth family is `0x2A`-`0x31`, `LU_IMAGE` = linear from `0x2E`) with texture shader mode 2 (`PROJECT3D`): the
+hardware compares the projected depth `r/q` with the depth texel under `SET_SHADOW_DEPTH_FUNC` (method `0x1E6C`) and
+returns 0 or 1. The rc6 console log counts 129,963 such uses. Three policies (`Kelvin::ShadowPolicy`, host env or
+console `ngb-env.txt`):
+- **Legacy** (`NGB_PGRAPH_SHADOWS=legacy`; the rc6 image): the stage samples `(0, 0, 0, 1)` like any undecoded texture; the
+  census keeps `fmt:2e` and `mode:2`.
+- **Lit, "simple shadows"** (default since rc7, DECISIONS_LOG GFX-RC7-1): the stage samples `(1, 1, 1, 1)`, as if every
+  compare passed. The depth texture is never mapped, hashed or uploaded (one shared 1×1 texel). Census `shadow_lit*N`.
+- **Map** (`NGB_PGRAPH_SHADOWS=map`, off by default): the real compare, described below. Census `shadow_map*N`
+  (compared) and `shadow_miss*N` (no usable zeta buffer: those stages read lit).
+
+Map semantics (hardware behaviour as documented for NV2x shadow buffers and as xemu describes it; no code copied):
+- **Source.** Kelvin remembers every zeta buffer drawn or cleared (by the host address of its first byte, with the clip
+  max it was drawn with). A depth texture whose first byte is such a buffer's first byte becomes an `NvTexMode::Shadow`
+  stage over the renderer's own image of that buffer (no trip through guest memory, like render-to-texture). Refused,
+  i.e. lit: float depth textures (`0x2B`, `0x2D`, `0x2F`, `0x31`; the float compare is not modelled), a Y16 texture over
+  a Z24S8 buffer or the reverse, and the zeta buffer being drawn (feedback).
+- **Compare.** `pass = texel OP ref` (texel first: the reverse of a Vulkan compare sampler's `ref OP texel`), `OP` the
+  low 3 bits of `SET_SHADOW_DEPTH_FUNC` in NvCompare order (never .. always). `ref = (r/q) / zdiv`, where `zdiv` is the
+  shadow pass's clip max: the depth buffer stores `z / clip max` here (both renderers), and the title supplies `r` in
+  depth-buffer units (0..2^24-1 for Z24, 0..65535 for Z16), so the Z16/Z24 scaling falls out of the same divisor.
+  The result is `(c, c, c, c)`.
+- **Filter.** Nearest: one compare. Linear (the stage's mag filter): the four texels around the sample are compared and
+  the 0/1 results blended bilinearly (2x2 percentage-closer filtering, as the NV2x hardware filters shadow maps); the
+  depths themselves are never filtered. Coordinates clamp to the edge texels. `gfx::nv_shadow_compare` and
+  `gfx::nv_shadow_lookup` are the reference (unit-tested); `pgraph_tex.glsl` `ngb_shadow` mirrors them with
+  `texelFetch` on a depth-aspect view (no compare sampler and no linear filtering of depth formats needed, so it works
+  on MoltenVK and NVK alike).
+- **Shadow pass.** A normal draw into the zeta buffer (colour writes usually off). Polygon offset
+  (`SET_POLY_OFFSET_FILL_ENABLE`, `SCALE`, `BIAS`) is applied with Map only (the default images and pipelines stay
+  unchanged): depth += scale × max depth slope + bias steps of the zeta format (Vulkan dynamic depth bias, slope scaled by
+  the render scale; the CPU reference adds it before quantising). The z-slope threshold (`0x1E68`) is accepted without an
+  effect (U). With D32S8 standing in for Z24S8 (Apple GPUs) one bias step is the float format's step, which is the same
+  as Z24's for depths in [0.5, 1) and smaller below.
+- **Vulkan.** With Map, zeta images get `SAMPLED` usage (where the format supports it) and a depth-aspect view; a Shadow
+  stage moves the image to `SHADER_READ_ONLY` outside the render pass and `begin_pass` moves it back. Multisampled zeta
+  images (MSAA on) are not sampled: such stages read lit.
+- **Unverified on hardware**: the operand order and the exact PCF weights are taken from the documentation; the
+  harness frames (cave scenes, shadow under the character) are the check until a console A/B.
+Goldens `nv_shadow_legacy`, `nv_shadow_lit` and `nv_shadow_map` (synthetic) pin all three on the CPU reference and on
+Vulkan (max delta 0 on MoltenVK).
 
 **Scale-dependent values.** Everything that is "per pixel" must be multiplied by the target's scale factor:
 - viewport and scissor;

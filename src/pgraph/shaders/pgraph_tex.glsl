@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Inserted after "#version 450" of src/gfx/shaders/uber_combiner.frag by make_pgraph_frag.sh: t0-t3 become texture
-// samples (bindings 1-4) instead of varyings. Push constants per stage: x = mode (0 none, 1 project2d, 4 pass-through),
+// samples (bindings 1-4) instead of varyings. Push constants per stage: x = mode (0 none, 1 project2d, 2 shadow map, 4 pass-through),
 // bias.xyzw = the title own mip LOD bias per stage (levels). yz = coordinate scale (1/size for unnormalised textures; render targets sampled as textures, ADR 0025 amendment 8:
 // see below), w = 1 when a texture is bound, 2 when bound and its alpha reads as 1. alpha: x = alpha test
 // function (NV2A/GL low nibble, 7 = always), y = reference 0-255, z = mip-stage bit mask, w = LOD bias (Q-05) (slice 2; the test itself is appended by
@@ -21,9 +21,39 @@ float ngb_wrap(float t, int rep, int mir) {
     if (mir != 0) return 1.0 - abs(mod(t, 2.0) - 1.0);
     return clamp(t, 0.0, 1.0);
 }
+// Shadow maps (x = 2, NGB_PGRAPH_SHADOWS=map; w = 200 + compare function + 8 when filtered): the NV2A compares the
+// depth texel with the reference, `texel OP ref` (gfx::nv_shadow_compare, the reverse of a Vulkan compare sampler), and
+// a filtered stage blends the four 0/1 results bilinearly (gfx::nv_shadow_lookup). Texels are fetched (no filtering
+// of depth formats needed); w < 200 (no zeta image) reads lit.
+float ngb_shadow_cmp(int f, float d, float r) {
+    bool p = f == 1 ? d < r : f == 2 ? d == r : f == 3 ? d <= r : f == 4 ? d > r : f == 5 ? d != r : f == 6 ? d >= r : f == 7;
+    return p ? 1.0 : 0.0;
+}
+float ngb_shadow_at(sampler2D s, ivec2 c, ivec2 n, int f, float r) {
+    return ngb_shadow_cmp(f, texelFetch(s, clamp(c, ivec2(0), n - 1), 0).r, r);
+}
+vec4 ngb_shadow(int i, sampler2D s, vec4 uv, vec4 inf) {
+    if (inf.w < 200.0) return vec4(1.0);
+    int f = int(inf.w) - 200;
+    vec3 p = uv.w != 0.0 ? uv.xyz / uv.w : uv.xyz;
+    vec4 rr = ngb_ti.rt[i / 2];
+    vec2 region = (i % 2) == 0 ? rr.xy : rr.zw;
+    vec2 t = clamp(p.xy * inf.yz, 0.0, 1.0) * region;
+    float ref = p.z * ngb_ti.bias[i];
+    ivec2 n = textureSize(s, 0);
+    vec2 c = t * vec2(n);
+    if ((f & 8) == 0) return vec4(ngb_shadow_at(s, ivec2(floor(c)), n, f & 7, ref));
+    c -= 0.5;
+    vec2 c0 = floor(c), fr = c - c0;
+    ivec2 i0 = ivec2(c0);
+    float a = ngb_shadow_at(s, i0, n, f & 7, ref), b = ngb_shadow_at(s, i0 + ivec2(1, 0), n, f & 7, ref);
+    float d = ngb_shadow_at(s, i0 + ivec2(0, 1), n, f & 7, ref), e = ngb_shadow_at(s, i0 + ivec2(1, 1), n, f & 7, ref);
+    return vec4(mix(mix(a, b, fr.x), mix(d, e, fr.x), fr.y));
+}
 vec4 ngb_sample(int i, sampler2D s, vec4 uv) {
     vec4 inf = ngb_ti.info[i];
     if (inf.x == 4.0) return vec4(clamp(uv.xy, 0.0, 1.0), 0.0, 1.0);
+    if (inf.x == 2.0) return ngb_shadow(i, s, uv, inf);
     if (inf.x != 1.0 || inf.w == 0.0) return vec4(0.0, 0.0, 0.0, 1.0);
     vec2 st = uv.w != 0.0 ? uv.xy / uv.w : uv.xy;
     if (inf.w >= 100.0) {

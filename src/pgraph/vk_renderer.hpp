@@ -248,6 +248,7 @@ public:
     void set_submit_contexts(int n) { contexts_ = n == 2 ? 2 : 3; }
     int submit_contexts() const { return contexts_; }
     std::uint64_t rt_samples() const { return rt_samples_; }   // texture stages served by a render target
+    std::uint64_t shadow_samples() const { return shadow_samples_; }   // Shadow stages served by a zeta image
     // GPU-side work counters (item 5 triage): render passes begun, image barriers, vertex bytes uploaded, submits
     // forced by a full ring.
     struct WorkCounters {
@@ -322,6 +323,8 @@ private:
         VkImage img = VK_NULL_HANDLE;
         VkDeviceMemory mem = VK_NULL_HANDLE;
         VkImageView view = VK_NULL_HANDLE;
+        VkImageView depth_view = VK_NULL_HANDLE;   // zeta buffers sampled as shadow maps: the depth aspect alone
+        bool sampled = false;                      // zeta buffers: created with SAMPLED usage (map shadows)
         VkFramebuffer fb = VK_NULL_HANDLE;
         int w = 0, h = 0;
         VkImageLayout layout = VK_IMAGE_LAYOUT_UNDEFINED;
@@ -469,6 +472,11 @@ private:
     bool bc_ok_ = false, bc_feature_ = false, bc_allowed_ = true;
     std::unordered_set<std::uint64_t> evicted_hashes_;   // hashes evicted (bounded), to count re-uploads
     Img* rt_source(const gfx::NvRtSource& rt);
+    // NGB_PGRAPH_SHADOWS=map: zeta buffers are created sampleable, and a Shadow stage samples one (shader compare, see
+    // pgraph_tex.glsl). Null when the buffer is unknown, multisampled or was created before sampling was on.
+    bool shadow_maps_ = false;
+    Img* shadow_source(const gfx::NvShadowSource& zs);
+    std::uint64_t shadow_samples_ = 0;
     std::uint64_t rt_samples_ = 0;
     WorkCounters work_;
     std::uint64_t flips_ = 0, target_budget_ = 192ull << 20;
@@ -507,7 +515,7 @@ private:
     X(DestroyDevice) X(GetDeviceQueue) X(DeviceWaitIdle) X(QueueSubmit) X(QueueWaitIdle) X(CreateCommandPool)           \
     X(DestroyCommandPool) X(AllocateCommandBuffers) X(ResetCommandBuffer) X(BeginCommandBuffer) X(EndCommandBuffer)     \
     X(CmdPipelineBarrier) X(CmdCopyBufferToImage) X(CmdCopyImageToBuffer) X(CmdCopyImage) X(CmdResolveImage) X(CmdBeginRenderPass) X(CmdEndRenderPass)    \
-    X(CmdBindPipeline) X(CmdBindDescriptorSets) X(CmdBindVertexBuffers) X(CmdBindIndexBuffer) X(CmdDraw) X(CmdDrawIndexed) X(CmdSetViewport) X(CmdSetScissor) X(CmdSetBlendConstants) \
+    X(CmdBindPipeline) X(CmdBindDescriptorSets) X(CmdBindVertexBuffers) X(CmdBindIndexBuffer) X(CmdDraw) X(CmdDrawIndexed) X(CmdSetViewport) X(CmdSetScissor) X(CmdSetBlendConstants) X(CmdSetDepthBias) \
     X(CmdPushConstants) X(CmdClearColorImage) X(CmdClearDepthStencilImage) X(CmdClearAttachments) X(CreateFence) X(DestroyFence) X(WaitForFences) X(ResetFences)            \
     X(CreateBuffer) X(DestroyBuffer) X(GetBufferMemoryRequirements) X(AllocateMemory) X(FreeMemory)                     \
     X(BindBufferMemory) X(MapMemory) X(UnmapMemory) X(CreateImage) X(DestroyImage) X(GetImageMemoryRequirements)       \
@@ -616,6 +624,8 @@ private:
     bool index_gen_ = true;
     bool bound_info_ok_ = false, bound_vp_ = false, bound_sc_ok_ = false, bound_vtx_ = false, bound_idx_ = false, bound_bc_ok_ = false;
     std::uint32_t bound_bc_ = 0;   // NV097_SET_BLEND_COLOR (ARGB) last set as the blend constants
+    bool bound_db_ok_ = false;     // depth bias (map shadows' polygon offset) last set, for pipelines with it dynamic
+    float bound_db_[2] = {};
     VkRect2D bound_sc_{};
     std::uint64_t dset_hits_ = 0;
     void forget_binds(bool command_buffer);
