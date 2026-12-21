@@ -41,12 +41,14 @@ struct Result {
 bool g_two = false;          // interval two in effect for the frame cost_ms is asked about (GPU-hidden model)
 bool g_backoff = false;      // GameSpeedConfig::down_backoff for the next run
 uint64_t g_one_bursts = 0;   // runs of interval-one frames after an interval-two stretch, in the last run
+bool g_steady = false;       // GameSpeedConfig::steady for the next run
 
 template <class Cost>
 Result run(GameSpeedMode mode, double secs, Cost cost_ms, uint32_t title_req = 0, int req_at = 0) {
     Title t;
     GameSpeedConfig c = cfg_for(mode);
     c.down_backoff = g_backoff;
+    c.steady = g_steady;
     g_one_bursts = 0;
     bool prev_two = false;
     t.mem[c.ticks_addr] = 1;
@@ -172,6 +174,18 @@ TEST(below_thirty_catches_up_and_caps) {
     const Result s = run(GameSpeedMode::Auto, 20, [](int) { return 190.0; });  // the rc4 5 fps scene
     CHECK(s.ticks_end == 4);                                                    // capped: no spiral
     CHECK(s.speed > 0.3 && s.speed < 0.4);                                      // slower, but 4x the old speed
+}
+
+TEST(steady_count_does_not_alternate) {
+    // 42 ms frames (2.5 periods): the debt runs 2 and 3 in turn; steady holds one count.
+    const Result a = run(GameSpeedMode::Auto, 20, [](int) { return 42.0; });
+    CHECK(a.st.frames_by_ticks[1] > 0 && a.st.frames_by_ticks[2] > 0);
+    g_steady = true;
+    const Result s = run(GameSpeedMode::Auto, 20, [](int) { return 42.0; });
+    g_steady = false;
+    const uint64_t two = s.st.frames_by_ticks[1], three = s.st.frames_by_ticks[2];
+    CHECK((two < 40) != (three < 40));   // after the first frames, one count only
+    CHECK(s.speed > 0.7 && s.speed < 1.3);
 }
 
 TEST(steps_back_down_after_the_heavy_part) {

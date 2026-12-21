@@ -2,7 +2,6 @@
 #include "vk_offscreen.hpp"
 
 #include <cstring>
-#include "fence_wait.hpp"
 #include <mutex>
 #include <type_traits>
 
@@ -10,6 +9,7 @@ namespace ngb::pgraph {
 
 namespace {
 const VkImageSubresourceRange kColor = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+constexpr std::uint64_t kWaitNs = 5000000000ull;
 
 template <class T>
 std::uint64_t to_u64(T h) {
@@ -135,9 +135,7 @@ bool VkOffscreenBackend::open(present::Extent e) {
 
 bool VkOffscreenBackend::wait(Slot& s) {
     if (!s.pending) return true;
-    const auto t0 = std::chrono::steady_clock::now();
-    const VkResult r = vk_.WaitForFences(d_.device, 1, &s.fence, VK_TRUE, fence_wait_ns());
-    if (r == VK_TIMEOUT) report_fence_timeout("offscreen", t0);
+    const VkResult r = vk_.WaitForFences(d_.device, 1, &s.fence, VK_TRUE, kWaitNs);
     if (r != VK_SUCCESS) return fail("vkWaitForFences", r);
     s.pending = false;
     return true;
