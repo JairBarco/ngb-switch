@@ -19,6 +19,8 @@
 #include <cstdlib>
 #include <cstring>
 
+#include "fence_wait.hpp"
+
 namespace ngb::pgraph {
 
 namespace {
@@ -1296,11 +1298,12 @@ bool VkNvRenderer::flush() {
     if (pending_) {
         const auto t0 = std::chrono::steady_clock::now();
         ngb::prof::RenderScope wait_phase(ngb::prof::kRenderWait);
-        const VkResult r = vk_.WaitForFences(dev_, 1, &fence_, VK_TRUE, 5000000000ull);
+        const VkResult r = vk_.WaitForFences(dev_, 1, &fence_, VK_TRUE, fence_wait_ns());
         work_.ns_fence += static_cast<std::uint64_t>(
             std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count());
         work_.fence_wait_max_ms = std::max(
             work_.fence_wait_max_ms, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+        if (r == VK_TIMEOUT) report_fence_timeout("flush", t0);
         if (r != VK_SUCCESS) return fail("vkWaitForFences", r == VK_TIMEOUT ? VK_ERROR_DEVICE_LOST : r);
         pending_ = false;
         // This context holds the oldest submit in flight: submits_ - 1 with two contexts, submits_ - 2 with three (one
@@ -1318,7 +1321,9 @@ bool VkNvRenderer::wait_idle() {
     if (!flush()) return false;
     for (Ctx* c : {&spare_, &spare2_}) {   // oldest first
         if (!c->pending) continue;
-        const VkResult r = vk_.WaitForFences(dev_, 1, &c->fence, VK_TRUE, 5000000000ull);
+        const auto t0 = std::chrono::steady_clock::now();
+        const VkResult r = vk_.WaitForFences(dev_, 1, &c->fence, VK_TRUE, fence_wait_ns());
+        if (r == VK_TIMEOUT) report_fence_timeout("wait_idle", t0);
         if (r != VK_SUCCESS) return fail("vkWaitForFences", r == VK_TIMEOUT ? VK_ERROR_DEVICE_LOST : r);
         c->pending = false;
         idle_ctx(*c);

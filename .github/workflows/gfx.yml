@@ -88,6 +88,10 @@ jobs:
           exit "$rc"
       - name: Kelvin method streams on the Vulkan renderer vs the CPU goldens (ADR 0025)
         if: steps.probe.outputs.lavapipe == 'true'
+        env:
+          # lavapipe is a software rasterizer: on a slow or loaded runner a scene can exceed the 5 s hardware-driver
+          # fence wait (issue #257). Only this job relaxes it; a real hang still times out, and the elapsed time is printed.
+          NGB_VK_FENCE_WAIT_MS: "60000"
         run: make -C src/pgraph test SAN=
       - name: Upload renders and diff images (failure only)
         if: failure() && steps.probe.outputs.lavapipe == 'true'
