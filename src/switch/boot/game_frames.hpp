@@ -119,6 +119,7 @@ public:
         bool valid = false;   // false on the CPU renderer or before the first sample
         std::uint64_t bytes = 0, peak = 0, budget = 0, evicted = 0, hits = 0, misses = 0, device_peak = 0;
         std::uint64_t reuploads = 0, cpu_dxt = 0;
+        std::uint64_t evicted_dead = 0;   // evictions of entries Kelvin had replaced (new texels at that address)
         bool bc_on = false;
         std::string unsupported;   // texture formats and shader modes we do not model, with counts (may be empty)
     };

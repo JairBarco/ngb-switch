@@ -2359,14 +2359,16 @@ bool VkNvRenderer::upload_levels(Img& im, const gfx::NvTexture& t) {
 
 // Texture cache (MEM-7): one image per content hash, its device bytes counted against the budget. DXT stays BC1-3
 // when the device samples it (a quarter of RGBA8, DXT1 an eighth).
-VkNvRenderer::Img* VkNvRenderer::texture(const gfx::NvTexture& t) {
+VkNvRenderer::Img* VkNvRenderer::texture(const std::shared_ptr<const gfx::NvTexture>& tp) {
     PhaseTimer phase(work_.ns_tex);
     ngb::prof::RenderScope prof_phase(ngb::prof::kTexture);
+    const gfx::NvTexture& t = *tp;
     auto it = textures_.find(t.hash);
     if (it != textures_.end()) {
         ++work_.tex_hits;   // cache hit (uploads are the misses)
         it->second.last_use = flips_;
         it->second.serial = submits_ + 1;   // the batch being recorded
+        if (it->second.src.expired()) it->second.src = tp;   // same texels again (another address, or back): alive
         return &it->second;
     }
     if (t.bc && !(bc_ok_ && bc_allowed_)) return nullptr;   // Kelvin keeps blocks only when texture_bc() is true
@@ -2388,6 +2390,7 @@ VkNvRenderer::Img* VkNvRenderer::texture(const gfx::NvTexture& t) {
     }
     im.last_use = flips_;
     im.serial = submits_ + 1;
+    im.src = tp;
     if (t.bc) ++work_.tex_bc;
     ++work_.tex_uploads;
     if (evicted_hashes_.erase(t.hash)) ++work_.tex_reuploads;
@@ -2396,21 +2399,45 @@ VkNvRenderer::Img* VkNvRenderer::texture(const gfx::NvTexture& t) {
     return &textures_.emplace(t.hash, im).first->second;
 }
 
-// Evicts textures not used in this or the previous frame, least recently used first, until `need` more bytes fit
-// under the budget; at a flip (need 0) also any unused for 1800 frames. An evicted image the GPU may still read (its
-// last batch has not completed) is destroyed later (reap_graveyard), so eviction never waits for the GPU.
+// Evicts textures not used in this or the previous frame until `need` more bytes fit under the budget; at a flip
+// (need 0) also any unused for 1800 frames, and dead ones unused for 30 (so the cache holds about the live set, not
+// the budget's worth of overwritten texels: rc9 fight, two 720x480 A8R8G8B8 images the guest rewrites every few
+// frames were 99 % of the uploads and filled the 768 MiB cap). Dead entries go first (Kelvin replaced their decoded texture: the guest
+// wrote new texels at that address, so these bytes come back only if the old texels do), then least recently used.
+// Which entries stay never changes a frame: a texture evicted and drawn again is uploaded again from the same texels.
+// An evicted image the GPU may still read (its last batch has not completed) is destroyed later (reap_graveyard), so
+// eviction never waits for the GPU. NGB_PGRAPH_TEX_EVICT=lru restores plain LRU for same-binary A/Bs.
 void VkNvRenderer::evict_textures(std::uint64_t need) {
+    static const bool lru_only = [] {
+        const char* e = std::getenv("NGB_PGRAPH_TEX_EVICT");
+        return e && !std::strcmp(e, "lru");
+    }();
     const std::uint64_t limit = need >= tex_budget_ ? 0 : tex_budget_ - need;
-    std::vector<std::pair<std::uint64_t, std::uint64_t>> tc;   // last use, hash
-    for (const auto& t : textures_)
-        if (t.second.last_use + 2 <= flips_ && (tex_bytes_ > limit || (need == 0 && t.second.last_use + 1800 <= flips_)))
-            tc.emplace_back(t.second.last_use, t.first);
+    struct Cand {
+        bool live;   // sort key: dead entries first (always true for NGB_PGRAPH_TEX_EVICT=lru)
+        std::uint64_t last_use, hash;
+        bool dead;
+        bool operator<(const Cand& o) const {
+            return live != o.live ? !live : last_use != o.last_use ? last_use < o.last_use : hash < o.hash;
+        }
+    };
+    // At a flip: idle long enough to go even under the budget.
+    auto idle = [&](const Img& im, bool dead) {
+        return need == 0 && (im.last_use + 1800 <= flips_ || (dead && !lru_only && im.last_use + 30 <= flips_));
+    };
+    std::vector<Cand> tc;
+    for (const auto& t : textures_) {
+        if (t.second.last_use + 2 > flips_) continue;
+        const bool dead = t.second.src.expired();
+        if (tex_bytes_ <= limit && !idle(t.second, dead)) continue;
+        tc.push_back(Cand{lru_only || !dead, t.second.last_use, t.first, dead});
+    }
     if (tc.empty()) return;
     std::sort(tc.begin(), tc.end());
-    for (const auto& x : tc) {
-        auto it = textures_.find(x.second);
+    for (const auto& c : tc) {
+        auto it = textures_.find(c.hash);
         if (it == textures_.end()) continue;
-        if (tex_bytes_ <= limit && (need != 0 || it->second.last_use + 1800 > flips_)) {
+        if (tex_bytes_ <= limit && !idle(it->second, c.dead)) {
             if (need != 0) break;
             continue;
         }
@@ -2418,7 +2445,8 @@ void VkNvRenderer::evict_textures(std::uint64_t need) {
         retire(it->second);
         textures_.erase(it);
         ++work_.textures_evicted;
-        if (evicted_hashes_.size() < 65536) evicted_hashes_.insert(x.second);
+        if (c.dead) ++work_.tex_evicted_dead;
+        if (evicted_hashes_.size() < 65536) evicted_hashes_.insert(c.hash);
     }
 }
 
@@ -2654,7 +2682,7 @@ void VkNvRenderer::draw_internal(const NvSurface& s, const NvDrawState& st, cons
                 info[28 + i] = 1.0f / ts.zs.zdiv;
             }
         } else if (ts.mode == gfx::NvTexMode::Project2D && ts.tex) {
-            if (Img* im = texture(*ts.tex)) {
+            if (Img* im = texture(ts.tex)) {
                 tex[i] = im;
                 info[4 * i + 3] = 1.0f;
                 if (ts.mip != 0 && im->levels > 1) {

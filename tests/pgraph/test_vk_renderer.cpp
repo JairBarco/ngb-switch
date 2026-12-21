@@ -919,6 +919,36 @@ int main() {
             const bool sok = both && m.texture_bytes() == 0 && m.texture_retired_bytes() == 0 && m.work().tex_peak_bytes > 0;
             std::printf("  texture cap soft within a frame, freed after: %s\n", sok ? "ok" : "FAIL");
             if (!sok) ++failed;
+            // Dead first: D's decoded texture is gone (Kelvin replaced it), so D goes before A although A is older.
+            m.set_texture_budget(256ull << 20);
+            Image id, ie;
+            bool dok = draw_tex(A, &ia) && draw_tex(solid(0xD0D0, 64, 77), &id);
+            for (int i = 0; i < 2; ++i) dok = dok && draw_tex(solid(0x1000, 8, 1), &o);
+            m.set_texture_budget(m.texture_bytes());
+            const std::uint64_t dead0 = m.work().tex_evicted_dead, ev1 = m.work().textures_evicted;
+            auto E = solid(0xE0E0, 64, 30);
+            dok = dok && draw_tex(E, &ie);
+            const bool d_went = m.work().tex_evicted_dead == dead0 + 1 && m.work().textures_evicted == ev1 + 1;
+            const std::uint64_t up1 = m.work().tex_uploads;
+            dok = dok && draw_tex(A, &ia);
+            const bool a_stays = m.work().tex_uploads == up1 && ia.px(8, 8)[0] == 200 && ie.px(8, 8)[0] == 30;
+            dok = dok && d_went && a_stays;
+            std::printf("  texture eviction dead first: %s (d evicted %d, a kept %d)\n", dok ? "ok" : "FAIL", d_went, a_stays);
+            if (!dok) ++failed;
+            // Under the budget, a dead entry goes once idle for 30 flips; a live one (A) stays.
+            m.set_texture_budget(256ull << 20);
+            Image ig;
+            bool gok = true;
+            for (int i = 0; i < 40; ++i) gok = gok && draw_tex(A, &ia);   // older dead entries go first
+            gok = gok && draw_tex(solid(0xF00D, 64, 9), &ig);
+            const std::uint64_t dead1 = m.work().tex_evicted_dead, up2 = m.work().tex_uploads;
+            for (int i = 0; i < 5; ++i) gok = gok && draw_tex(A, &ia);
+            const bool held = m.work().tex_evicted_dead == dead1;
+            for (int i = 0; i < 40; ++i) gok = gok && draw_tex(A, &ia);
+            const bool freed = m.work().tex_evicted_dead == dead1 + 1;
+            gok = gok && held && freed && m.work().tex_uploads == up2;
+            std::printf("  texture dead entry freed once idle: %s (held %d, freed %d)\n", gok ? "ok" : "FAIL", held, freed);
+            if (!gok) ++failed;
             m.set_texture_budget(256ull << 20);
         }
         // Staging: a 2048x2048 upload grows the staging ring; 130 idle submits later it is back to its start size.
