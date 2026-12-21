@@ -648,8 +648,8 @@ TEST(boot_crash_loop_resets_graphics_after_two_early_exits_and_a_game_frame_ends
         auto s = oc_session(path, nullptr);   // one crash: still the user's settings
         CHECK(!s->boot_safe_mode() && s->menu().working().docked.msaa == st::MsaaMode::X4);
     }
-    crash();
-    crash();
+    crash();   // the launch above crashed too (no clean exit in between): the counter it left says one
+    spit(path + ".boot-crashes", "1\n");
     {
         auto s = oc_session(path, nullptr);   // second crash in a row: safe
         CHECK(s->boot_safe_mode() && s->menu().working().docked.msaa == st::MsaaMode::Off);
@@ -673,4 +673,48 @@ TEST(boot_crash_loop_with_default_graphics_changes_nothing) {
     spit(path + ".boot-crashes", "5\n");
     auto s = oc_session(path, nullptr);
     CHECK(!s->boot_safe_mode() && !exists(path + ".crashed"));
+}
+
+// A planned or user exit before the first game frame is never counted: the first-boot setup restart, HOME close on the shader
+// preparation or the splash, and the safe-start notice itself.
+TEST(planned_early_exits_never_count_as_crashes) {
+    const std::string path = temp_dir("boot-loop-planned") + "/settings.toml";
+    for (const char* ext : {"", ".boot-active", ".boot-crashes", ".crashed"}) std::remove((path + ext).c_str());
+    st::Settings bad;
+    bad.docked.msaa = st::MsaaMode::X4;
+    CHECK(st::save_to_file(path, bad));
+    for (int i = 0; i < 6; ++i) {   // setup restart, HOME close at the splash, HOME close while preparing shaders: all exit by the loop's own path
+        auto s = oc_session(path, nullptr);
+        CHECK(!s->boot_safe_mode() && s->menu().working().docked.msaa == st::MsaaMode::X4);
+        if (i % 2) s->mark_clean_exit();   // the explicit call, then the destructor again: idempotent
+    }
+    CHECK(!exists(path + ".boot-active") && !exists(path + ".boot-crashes") && !exists(path + ".crashed"));
+}
+
+TEST(a_crash_then_a_planned_exit_resets_the_run_and_the_safe_notice_does_not_refire) {
+    const std::string path = temp_dir("boot-loop-notice") + "/settings.toml";
+    for (const char* ext : {"", ".boot-active", ".boot-crashes", ".crashed"}) std::remove((path + ext).c_str());
+    st::Settings bad;
+    bad.docked.msaa = st::MsaaMode::X4;
+    CHECK(st::save_to_file(path, bad));
+    spit(path + ".boot-active", "starting\n");
+    { auto s = oc_session(path, nullptr); CHECK(!s->boot_safe_mode()); }   // crash 1, then a planned exit
+    spit(path + ".boot-active", "starting\n");
+    { auto s = oc_session(path, nullptr); CHECK(!s->boot_safe_mode()); }   // the run was broken: this is crash 1 again, not 2
+    spit(path + ".boot-active", "starting\n");
+    spit(path + ".boot-crashes", "1\n");
+    {
+        auto s = oc_session(path, nullptr);   // two real crashes in a row: safe
+        CHECK(s->boot_safe_mode());
+        // the user then picks a custom setting and leaves from the splash: the next launch must not fire again
+
+
+    }
+    st::Settings custom;
+    custom.docked.msaa = st::MsaaMode::X2;
+    CHECK(st::save_to_file(path, custom));
+    {
+        auto s = oc_session(path, nullptr);
+        CHECK(!s->boot_safe_mode() && s->menu().working().docked.msaa == st::MsaaMode::X2 && s->menu().notice_text().empty());
+    }
 }

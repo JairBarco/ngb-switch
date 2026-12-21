@@ -35,13 +35,15 @@ Session::Session(const SessionConfig& cfg) : allow_exit_(cfg.allow_exit), sw_(cf
             if (std::fscanf(f, "%d", &boot_crashes_) != 1 || boot_crashes_ < 0) boot_crashes_ = 0;
             std::fclose(f);
         }
+        bool crashed_now = false;   // the marker of the previous launch is still there: it never exited, cleanly or by plan
         if (std::FILE* f = std::fopen(boot_path_.c_str(), "rb")) {
             std::fclose(f);
+            crashed_now = true;
             ++boot_crashes_;
             if (std::FILE* c = std::fopen(boot_crash_path_.c_str(), "wb")) { std::fprintf(c, "%d\n", boot_crashes_); std::fclose(c); }
         }
         if (std::FILE* f = std::fopen(boot_path_.c_str(), "wb")) { std::fputs("starting\n", f); std::fclose(f); boot_marker_on_ = true; }
-        if (boot_crashes_ >= 2 && lr.diag.ok()) {
+        if (crashed_now && boot_crashes_ >= 2 && lr.diag.ok()) {
             const ngb::settings::Settings d;
             ngb::settings::Settings safe = lr.settings;
             safe.docked = d.docked;
@@ -136,8 +138,17 @@ void Session::game_frame_seen() {
     }
 }
 
+void Session::mark_clean_exit() {
+    // Any exit that went through the front end's own exit path (user quit, HOME close, the first-boot setup restart, a failed
+    // present) is not a crash and breaks the run of consecutive crashes.
+    if (boot_marker_on_) std::remove(boot_path_.c_str());
+    boot_marker_on_ = false;
+    if (boot_crashes_ > 0) std::remove(boot_crash_path_.c_str());
+    boot_crashes_ = 0;
+}
+
 Session::~Session() {
-    if (boot_marker_on_) std::remove(boot_path_.c_str());   // a clean exit before the first game frame is not a crash
+    mark_clean_exit();
     if (oc_) {
         oc_->on_exit();
         ngb::platform::overclock_set_emergency(nullptr);

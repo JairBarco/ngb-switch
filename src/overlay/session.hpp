@@ -96,6 +96,8 @@ public:
     // The front end calls game_frame_seen() once, when the first game frame is on screen; it ends the loop.
     bool boot_safe_mode() const { return safe_boot_; }
     void game_frame_seen();
+    // The main loop has ended by any planned path (also the destructor): the launch did not crash.
+    void mark_clean_exit();
     // The overclock profile in force (Off when the build or console cannot change clocks). Read-only, for the diag log.
     ngb::settings::OverclockProfile overclock_profile() const {
         return oc_ ? oc_->active() : ngb::settings::OverclockProfile::Off;

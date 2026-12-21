@@ -2130,6 +2130,7 @@ int main(int argc, char** argv) {
         if (!ok) milestone("SHUTDOWN_TIMEOUT", std::string(name) + " budget_ms=" + std::to_string(boot::kJoinBudgetMs));
         return ok;
     };
+    session.mark_clean_exit();                         // the loop ended by a planned path: not a crash, even if a shutdown step hangs
     session.clocks_to_stock();                         // overclock back to stock, whatever the menu left on
     ngb_boot_set_vblank_pacing(0, nullptr, nullptr);   // the guest may still raise vblanks while the process exits
     pad.rumble_stop();
