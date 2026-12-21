@@ -388,3 +388,16 @@ TEST(oc3_verify_cadence_is_fast_after_a_revert_then_backs_off_and_caps_when_the_
     c.verify(OpMode::Handheld);
     CHECK(c.drain_events().size() >= 5);
 }
+
+TEST(status_text_says_when_the_console_capped_the_request) {
+    OverclockStatus st;
+    st.profile = OverclockProfile::Boosted;
+    st.target_cpu = 2091000000u;
+    st.target_gpu = 768000000u;
+    st.stock_cpu = 1020000000u;
+    st.stock_gpu = 307200000u;
+    st.eff_cpu = 1785000000u;   // founder rc9 handheld: 2091 requested, set_rc=0, read back 1785
+    st.eff_gpu = 768000000u;
+    const std::string t = overclock_status_text(st);
+    CHECK(t == "overclock capped by the console: requested CPU 2091 / GPU 768 MHz, got CPU 1785 MHz, GPU 768 MHz");
+}
