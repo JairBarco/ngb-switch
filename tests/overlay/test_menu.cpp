@@ -29,7 +29,7 @@ TEST(page_layout_and_defaults) {
     CHECK(find_item(g, Field::ResScale)->value == "2.00x (960p)");
     CHECK(m.items(Page::Performance).size() == 10);
     CHECK(m.items(Page::Input).size() == 9);
-    CHECK(m.items(Page::General).size() == 6);
+    CHECK(m.items(Page::General).size() == 7);  // + Room reverb (ADR 0047)
     CHECK(m.items(Page::Save).size() == 5);
     CHECK(find_item(m.items(Page::Input), Field::DeadzoneLeft)->value == "15%");
     CHECK(!m.dirty() && m.pending_count() == 0);
@@ -71,7 +71,7 @@ TEST(options_without_a_consumer_are_not_listed_and_the_wired_ones_are) {
     Menu m(Settings(), OperationMode::Docked);   // the console build's capabilities
     m.open();
     const Field hidden[] = {Field::VSync, Field::Shadows, Field::Bloom, Field::PostProcessing, Field::LowerDetail, Field::Hud};
-    const Field wired[] = {Field::MasterVolume, Field::CameraSens, Field::InvertY, Field::Aniso, Field::Msaa, Field::ResPreset,
+    const Field wired[] = {Field::MasterVolume, Field::RoomReverb, Field::CameraSens, Field::InvertY, Field::Aniso, Field::Msaa, Field::ResPreset,
                            Field::Widescreen, Field::FpsMode, Field::Rumble};
     for (Field f : hidden) {
         bool seen = false;
@@ -552,7 +552,7 @@ TEST(touch_taps_hit_tabs_rows_and_dialog) {
     // toggle on a row: any tap flips
     m.set_page(Page::General);
     l = compute_layout(m, 1280, 720);
-    CHECK(touch_menu(m, l, l.rows[4].r.x + 30, l.rows[4].r.y + 4));
+    CHECK(touch_menu(m, l, l.rows[5].r.x + 30, l.rows[5].r.y + 4));  // large text (after Room reverb)
     CHECK(m.large_text());
     l = compute_layout(m, 1280, 720);
     // dialog buttons

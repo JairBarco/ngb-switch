@@ -12,6 +12,8 @@
 //   NGB_APU_SCALAR=1     scalar mixer kernels instead of NEON (same bits; isolates a NEON problem).
 //   NGB_APU_VP=guest     run the paced voice processor from the 4 ms service tick on the guest thread (rc9) instead of
 //                        its own host thread (ADR 0046): a guest stall then skips voice-processor time again.
+//   NGB_APU_REVERB=1     room reverb (ADR 0047): the I3DL2 send (mixbin 10) through a small I3DL2-style reverb instead of
+//                        dropped; =0 forces it off whatever the Settings toggle says. Unset: the Settings toggle (default off).
 //   NGB_APU_SRC=linear|cubic   resampling kernel (audio_interp.hpp) for the voice pitch interpolation and the output
 //                        pacer's drift correction. Default sinc (24-tap Kaiser-windowed sinc, ~60 dB image rejection;
 //                        ADR 0039 addendum: +1.2 % of a core for the title's voices, +0.8 % for the pacer); linear is
@@ -32,13 +34,15 @@ struct ApuAbFlags {
     bool bins_front = false;
     bool scalar = false;
     bool vp_guest = false;  // NGB_APU_VP=guest
+    bool reverb = false;      // NGB_APU_REVERB=1
+    bool reverb_off = false;  // NGB_APU_REVERB=0
     unsigned list_mute = 0;  // bit 0: 2D list, bit 1: 3D list, bit 2: multipass list
     static constexpr platform::Interp kDefaultSrc = platform::Interp::Sinc;
     platform::Interp src = kDefaultSrc;  // NGB_APU_SRC
     std::string warn;        // unrecognised values (for the boot log)
 
     bool any() const {
-        return pace_guest || feed_hold_off || bins_front || scalar || vp_guest || list_mute || src != kDefaultSrc;
+        return pace_guest || feed_hold_off || bins_front || scalar || vp_guest || reverb || reverb_off || list_mute || src != kDefaultSrc;
     }
     std::string describe() const {
         std::string s;
@@ -48,6 +52,8 @@ struct ApuAbFlags {
         if (list_mute) s += list_mute == 0x6 ? " NGB_APU_LISTS=2d" : list_mute == 0x2 ? " NGB_APU_LISTS=no3d" : " NGB_APU_LISTS=nomp";
         if (scalar) s += " NGB_APU_SCALAR=1";
         if (vp_guest) s += " NGB_APU_VP=guest";
+        if (reverb) s += " NGB_APU_REVERB=1";
+        if (reverb_off) s += " NGB_APU_REVERB=0";
         if (src == platform::Interp::Cubic) s += " NGB_APU_SRC=cubic";
         if (src == platform::Interp::Linear) s += " NGB_APU_SRC=linear";
         return s.empty() ? s : s.substr(1);
@@ -80,6 +86,11 @@ struct ApuAbFlags {
         if (const char* v = get("NGB_APU_VP")) {
             if (is(v, "guest")) f.vp_guest = true;
             else if (*v && !is(v, "thread")) f.warn += " NGB_APU_VP=" + std::string(v);
+        }
+        if (const char* v = get("NGB_APU_REVERB")) {
+            if (is(v, "1")) f.reverb = true;
+            else if (is(v, "0")) f.reverb_off = true;
+            else if (*v) f.warn += " NGB_APU_REVERB=" + std::string(v);
         }
         if (const char* v = get("NGB_APU_SRC")) {
             if (is(v, "cubic")) f.src = platform::Interp::Cubic;

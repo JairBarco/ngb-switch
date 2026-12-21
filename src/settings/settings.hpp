@@ -10,7 +10,7 @@
 
 namespace ngb::settings {
 
-constexpr int kConfigVersion = 11;
+constexpr int kConfigVersion = 12;
 
 enum class OperationMode { Handheld, Docked };
 enum class ProfileSelect { Auto, Handheld, Docked };  // Auto follows the console's operation mode
@@ -149,6 +149,7 @@ inline bool quality_is_experimental(QualityPreset q) { return q == QualityPreset
 
 struct Audio {
     int master_volume = 100;       // v4: percent, 0..100; scales the audout sink gain (the console volume still applies)
+    bool room_reverb = false;      // v12: the I3DL2 room reverb on the 3D sounds (ADR 0047); NGB_APU_REVERB overrides
 };
 
 // What the file remembers about the overclock choice. Only a profile the user chose AND ticked `remember` for is stored; the

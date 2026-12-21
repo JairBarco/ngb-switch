@@ -33,6 +33,7 @@ ApuAudio::ApuAudio(platform::AudioSink* sink, Options o)
     if (opt_.scalar_mixer) mixer_->set_simd(false);
     if (opt_.front_bins_only) mixer_->set_front_bins_only(true);
     mixer_->set_interp(opt_.interp);
+    mixer_->set_reverb(opt_.reverb);
     lookahead_ = mixer_->lookahead();
     block_.assign(size_t(opt_.block_frames) * 2, 0);
     timeline_.reserve(opt_.timeline_seconds);
@@ -124,6 +125,7 @@ void ApuAudio::flush() {
 
 size_t ApuAudio::drain() {
     if (ram_ready_.load(std::memory_order_acquire)) mixer_->set_ram(ram_);
+    if (const int rv = reverb_req_.exchange(-1, std::memory_order_acq_rel); rv >= 0) mixer_->set_reverb(rv != 0);
     uint64_t t = tail_.load(std::memory_order_relaxed);
     const uint64_t h = head_.load(std::memory_order_acquire);
     size_t frames = 0;
@@ -137,6 +139,7 @@ size_t ApuAudio::drain() {
         mixer_->begin_frame();
         for (uint32_t i = 0; i < n; ++i) mixer_->mix_voice(ring_[(t + 1 + i) & mask_].f, acc);
         mixer_->end_frame();
+        mixer_->apply_reverb(acc);
         t += 1 + n;
         tail_.store(t, std::memory_order_release);  // the slots are free once mixed
         if (block_fill_ + ApuMixer::kFrame > opt_.block_frames) flush();
