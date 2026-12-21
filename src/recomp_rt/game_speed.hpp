@@ -58,6 +58,19 @@ struct GameSpeedConfig {
     bool steady = true;
     int steady_hold = 30;
     int backoff_window = 120, backoff_max_frames = 360, backoff_reset_frames = 600;
+    // rc10.1 (default on; NGB_GAME_SPEED_LIGHT=0 is the A/B back): light scenes (menus, pauses) back to 60 quickly. A frame at
+    // interval two that needs at most light_pct % of a period has so much headroom that interval one holds, so light_frames
+    // such frames in a row step down even while the backoff asks for more (rc10 console: 4,039 frames at the 360-frame
+    // threshold, 12 s at 30 after each heavy stretch). The band between light_pct and 115 % is the hysteresis: a scene that
+    // measures there stays where it is. If a light step down does not hold (back at interval two within backoff_window
+    // frames: GPU work hidden by interval two), the light path rests for light_cooldown frames at interval two, doubling up
+    // to light_cooldown_max, and the rest goes back to light_cooldown when the backoff resets (the scene changed).
+    // With `steady`, a cadence change by the hysteresis also sets the tick count at once (1 at 60, 2 at 30): no fast
+    // forward for the steady_hold frames the count used to take to follow.
+    bool light_down = true;
+    int light_pct = 60;
+    int light_frames = 20;
+    int light_cooldown = 300, light_cooldown_max = 1800;
 };
 
 struct GameSpeedStats {
@@ -73,6 +86,8 @@ struct GameSpeedStats {
     uint64_t backoffs = 0;      // step-down backoffs (down_backoff only)
     uint32_t down_need = 0;     // step-down threshold in effect (down_backoff only)
     uint64_t frames_at_need[4] = {};  // controlled frames with the threshold at 45, 90, 180, >= 360 (down_backoff only)
+    uint64_t light_downs = 0;   // step downs to interval one by the light path (light_down only)
+    uint64_t light_bounces = 0; // light step downs that did not hold (back at interval two within backoff_window frames)
 };
 
 class GameSpeed {
@@ -80,7 +95,7 @@ public:
     using Read32 = uint32_t (*)(void* user, uint32_t va);
     using Write32 = void (*)(void* user, uint32_t va, uint32_t v);
 
-    explicit GameSpeed(const GameSpeedConfig& c = GameSpeedConfig()) : c_(c), down_need_(c.down_frames) {}
+    explicit GameSpeed(const GameSpeedConfig& c = GameSpeedConfig()) : c_(c), down_need_(c.down_frames), light_cool_(c.light_cooldown) {}
     const GameSpeedConfig& config() const { return c_; }
     // Mode change (the frame-rate option; applied at the next vblank by the caller). Leaving Auto/Lock30 gives the
     // title its own tick count and interval back.
@@ -101,6 +116,9 @@ public:
         two_ = false;
         down_need_ = c_.down_frames;
         since_down_ = -1;
+        light_run_ = light_rest_ = 0;
+        light_cool_ = c_.light_cooldown;
+        last_down_light_ = false;
         debt_ = 0;
         ema_ = 1.0;
     }
@@ -166,20 +184,32 @@ private:
         // either way. Back to interval one also after down_frames frames in a row under 0.85 of a period (60 again).
         const int64_t Pn = c_.period_ns;
         const bool was_two = two_;
+        int snap = 0;   // the hysteresis changed the cadence: 1 (to 60) or 2 (to 30); a late frame's exit is not a snap
         if (busy_ns > Pn * 205 / 100) {
-            over_ = fit_ = 0;
+            over_ = fit_ = light_run_ = 0;
             if (two_ && ++late_ >= 2) two_ = false, late_ = 0;
         } else if (busy_ns > Pn * 115 / 100) {
-            fit_ = late_ = 0;
-            if (!two_ && busy_ns <= Pn * 190 / 100 && ++over_ >= c_.up_frames) two_ = true, over_ = 0;
+            fit_ = late_ = light_run_ = 0;
+            if (!two_ && busy_ns <= Pn * 190 / 100 && ++over_ >= c_.up_frames) two_ = true, over_ = 0, snap = 2;
         } else {
             over_ = late_ = 0;
             if (two_ && busy_ns <= Pn * 85 / 100) {
-                if (++fit_ >= (c_.down_backoff ? down_need_ : c_.down_frames)) two_ = false, fit_ = 0, since_down_ = 0;
+                // The light path needs the backoff's bookkeeping (its bounce detection): off with NGB_GAME_SPEED_BACKOFF=0.
+                const bool light = c_.light_down && c_.down_backoff && busy_ns <= Pn * c_.light_pct / 100;
+                light_run_ = light ? light_run_ + 1 : 0;
+                if (++fit_ >= (c_.down_backoff ? down_need_ : c_.down_frames)) {
+                    two_ = false, fit_ = light_run_ = 0, since_down_ = 0, snap = 1;
+                    last_down_light_ = false;
+                } else if (light_run_ >= c_.light_frames && light_rest_ == 0) {
+                    two_ = false, fit_ = light_run_ = 0, since_down_ = 0, snap = 1;
+                    last_down_light_ = true;
+                    ++s_.light_downs;
+                }
             } else {
-                fit_ = 0;
+                fit_ = light_run_ = 0;
             }
         }
+        if (two_ && light_rest_ > 0) --light_rest_;
         if (c_.mode == GameSpeedMode::Lock30) two_ = true;
         if (c_.down_backoff) backoff(was_two);
         // Ticks: game time must cover wall time. The debt is wall periods minus ticks run, carried from frame to frame,
@@ -204,6 +234,13 @@ private:
         const double want = (two_ ? ema_ : 1.0) + owed;
         uint32_t target = want < lo ? lo : static_cast<uint32_t>(want + 0.5);
         if (target < lo) target = lo;
+        if (c_.steady && snap && c_.mode != GameSpeedMode::Lock30) {
+            // The cadence moved by the hysteresis: the count follows at once (2 ticks at 30, 1 at 60), so the steady_hold
+            // frames it takes the smoothed periods to agree are neither slow motion nor fast forward.
+            steady_n_ = static_cast<uint32_t>(snap);
+            steady_run_ = 0;
+            ema_ = static_cast<double>(snap);
+        }
         if (c_.steady) {
             uint32_t w = static_cast<uint32_t>(ema_ + 0.5);
             if (w < 1) w = 1;
@@ -245,10 +282,17 @@ private:
             if (since_down_ >= 0 && since_down_ < c_.backoff_window) {
                 down_need_ = down_need_ * 2 > c_.backoff_max_frames ? c_.backoff_max_frames : down_need_ * 2;
                 ++s_.backoffs;
+                if (last_down_light_) {   // the light step down did not hold: rest the light path, longer each time
+                    ++s_.light_bounces;
+                    light_rest_ = light_cool_;
+                    light_cool_ = light_cool_ * 2 > c_.light_cooldown_max ? c_.light_cooldown_max : light_cool_ * 2;
+                }
             }
             since_down_ = -1;
+            last_down_light_ = false;
         } else if (!two_ && since_down_ >= 0 && ++since_down_ >= c_.backoff_reset_frames) {
             down_need_ = c_.down_frames;   // interval one held: the scene changed
+            light_cool_ = c_.light_cooldown;
             since_down_ = -1;
         }
         s_.down_need = static_cast<uint32_t>(down_need_);
@@ -268,6 +312,8 @@ private:
     bool two_ = false, present_two_ = false;
     double debt_ = 0, ema_ = 1.0;
     int down_need_ = 45, since_down_ = -1;
+    int light_run_ = 0, light_rest_ = 0, light_cool_ = 300;   // light path: frames in a row, rest left, next rest
+    bool last_down_light_ = false;                           // the last step down was by the light path
 };
 
 }  // namespace ngb::rt
