@@ -7,7 +7,8 @@ sha256    @NSP_SHA@
 Title ID  0x@TITLE_ID@
 
 This file was built on YOUR computer from YOUR OWN disc and contains the game's files. Keep it to yourself: do not
-share, upload or post it. This is not legal advice.
+share, upload or post it. This is not legal advice. Licences and third-party notices are in the licenses/ folder
+next to this file (NOTICES.txt, LICENSE-GPL-3.0.txt).
 
 rc10 REPLACES rc9. Install it over the old one (DBI overwrites it). Saves and settings stay.
 

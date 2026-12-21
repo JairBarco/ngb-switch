@@ -15,6 +15,8 @@ What is in this folder
 ----------------------
   switch-sd/          everything that goes on the SD card, laid out like the card's root; the game program
                       is switch-sd/switch/ngb-switch/ngb-switch.nro (sha256 above)
+  switch-sd/switch/ngb-switch/licenses/   NOTICES.txt and LICENSE-GPL-3.0.txt: licences and third-party notices
+                      (keep them with the program)
   TEST-CHECKLIST.txt  what to try on the console and how to report it
   MANIFEST.json       sizes and hashes of every file (no game data)
 

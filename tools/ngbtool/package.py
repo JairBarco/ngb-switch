@@ -312,6 +312,23 @@ def renderer_check(prov: Optional[dict], nro: str) -> Optional[str]:
     return None
 
 
+LEGAL_DIR = "licenses"                    # switch-sd/switch/ngb-switch/licenses/: notices that travel with the program
+LEGAL_FILES = ("NOTICES.txt", "LICENSE-GPL-3.0.txt")
+
+
+def legal_texts() -> Dict[str, str]:
+    """NOTICES.txt (tools/ngbtool/templates/) and the project's GPL-3.0 text (LICENSE at the repo root)."""
+    with open(os.path.join(paths.REPO_ROOT, "LICENSE"), "r", encoding="utf-8") as fh:
+        return {"NOTICES.txt": read_template("NOTICES.txt"), "LICENSE-GPL-3.0.txt": fh.read()}
+
+
+def write_legal_files(dest: str) -> None:
+    os.makedirs(dest, exist_ok=True)  # NOSONAR dest is a folder the packager just made (or the NSP's own folder)
+    for name, text in legal_texts().items():
+        with open(os.path.join(dest, name), "w", encoding="utf-8", newline="\r\n") as fh:  # NOSONAR fixed names under dest
+            fh.write(text)
+
+
 def read_template(name: str) -> str:
     with open(os.path.join(TEMPLATE_DIR, name), "r", encoding="utf-8") as fh:
         return fh.read()
@@ -508,6 +525,7 @@ def assemble_console(package_dir: str, nro: str, game_files: str, compress: bool
             shutil.copyfile(forwarder.nsp, os.path.join(tmp, NSP_NAME))
         for d in EMPTY_DIRS:
             os.makedirs(os.path.join(app, d))
+        write_legal_files(os.path.join(app, "licenses"))
         if recipes:   # cache/shader-recipes.bin: read-only for the game, merged into the first-launch prewarm
             shutil.copyfile(recipes, os.path.join(app, "cache", recipes_mod.SHIPPED_NAME))
             rep.shader_recipes = shipped

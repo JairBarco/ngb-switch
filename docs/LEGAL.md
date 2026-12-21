@@ -37,6 +37,14 @@ before quoting).
 - **Cxbx-Reloaded** (https://github.com/Cxbx-Reloaded/Cxbx-Reloaded): Xbox emulator, GPL-2.0, users supply their own
   games. Specific wording **unverified** (not fetched).
 
+## What a package carries (rc10)
+`ngb package` / `ngb install` put `switch-sd/switch/ngb-switch/licenses/NOTICES.txt` (project licence, source location, notices for libnx,
+NXVK/Mesa, zstd with its BSD-3-Clause text, the forwarder and hacBrewPack, and the statement that no font or key is bundled) and
+`LICENSE-GPL-3.0.txt` into the package; `ngb package --verify` fails without them. The NSP's `INSTALL-NSP.txt` is written
+with the same `licenses/` folder next to it. Source of the texts: `tools/ngbtool/templates/NOTICES.txt` and the repo `LICENSE`.
+Guards: `scripts/check_no_game_data.py` blocks keys (`*.keys`, `keys/`, and pasted `master_key_NN = <hex>` lines under any
+name), `*.nsp`, `*.nca`, `*.nro`, shader recipe lists and pipeline caches, in the repo (CI) and in release artefacts.
+
 ## Legal basics, at a high level (not advice)
 - **Copyright** in the game's code, art, audio and video belongs to its owner. Owning a disc is generally a licence to
   use that copy, not a right to redistribute it or derivatives of it. Prebuilt binaries that embed recompiled game code

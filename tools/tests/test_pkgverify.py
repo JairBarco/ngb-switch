@@ -323,6 +323,17 @@ class Texts(Base):
         self.assertIn("Off by default", b)
         self.assertIn("test Mild then Boosted; confirm restore after exit", b)
 
+    def test_licence_files_ship_and_are_required(self):
+        self.make()
+        for name in package.LEGAL_FILES:
+            self.assertTrue(os.path.isfile(self.app(package.LEGAL_DIR, name)))
+        with open(self.app(package.LEGAL_DIR, "NOTICES.txt"), encoding="utf-8") as fh:
+            txt = fh.read()
+        for needle in ("libnx", "NXVK", "zstd", "hacBrewPack", "GPL"):
+            self.assertIn(needle, txt)
+        os.remove(self.app(package.LEGAL_DIR, "NOTICES.txt"))
+        self.assertTrue(any("licence file" in p for p in pkgverify.verify(self.pdir)))
+
     def test_required_layout_matches_the_runtime_source(self):
         """The directories verify demands are the ones the NRO resolves (path_map.cpp, boot main, main.cpp)."""
         with open(os.path.join(paths.REPO_ROOT, "src", "platform", "path_map.cpp"), encoding="utf-8") as fh:
