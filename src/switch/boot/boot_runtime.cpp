@@ -93,11 +93,7 @@ int ngb_boot_runtime_init(const char* argv0, char* status, size_t size) {
     o.progress = &on_boot_progress;
     o.game_speed.mode = static_cast<ngb::rt::GameSpeedMode>(
         game_speed_env(g_game_speed_mode < 0 || g_game_speed_mode > 3 ? 2 : g_game_speed_mode));
-    // rc10 A/B: NGB_GAME_SPEED_MAX_TICKS=<1..4> caps the ticks a frame may run (default 4).
-    if (const char* e = std::getenv("NGB_GAME_SPEED_MAX_TICKS")) {
-        const long n = std::strtol(e, nullptr, 10);
-        if (n >= 1 && n <= 4) o.game_speed.max_ticks = static_cast<uint32_t>(n);
-    }
+    // NGB_GAME_SPEED_MAX_TICKS / NGB_GAME_SPEED_STEADY: read by rt_boot (harness and console alike).
     if (o.game_speed.mode == ngb::rt::GameSpeedMode::Off) o.game_speed.mode = ngb::rt::GameSpeedMode::Measure;  // always count
     g_boot_started = true;
     g_log_path = o.root + "/boot.log";

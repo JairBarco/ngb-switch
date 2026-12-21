@@ -51,6 +51,12 @@ struct GameSpeedConfig {
     // backoff_window frames of leaving it doubles the frames needed for the next step down (up to backoff_max_frames, 12 s at 30: the longest a scene that really got light waits to return to 60);
     // backoff_reset_frames at interval one restore down_frames.
     bool down_backoff = true;
+    // rc10 candidate (NGB_GAME_SPEED_STEADY=1): a steady tick count instead of the debt's 2/3 alternation. The title draws
+    // some layers once per tick, so a count that changes from frame to frame changes the picture (one-frame brightness
+    // bumps on the loading screen). The count follows the smoothed periods per frame and changes only after
+    // steady_hold frames in a row want another one; game time may drift from the wall clock by the rounding.
+    bool steady = false;
+    int steady_hold = 30;
     int backoff_window = 120, backoff_max_frames = 360, backoff_reset_frames = 600;
 };
 
@@ -198,6 +204,20 @@ private:
         const double want = (two_ ? ema_ : 1.0) + owed;
         uint32_t target = want < lo ? lo : static_cast<uint32_t>(want + 0.5);
         if (target < lo) target = lo;
+        if (c_.steady) {
+            uint32_t w = static_cast<uint32_t>(ema_ + 0.5);
+            if (w < 1) w = 1;
+            if (w > c_.max_ticks) w = c_.max_ticks;
+            if (w == steady_n_ || steady_n_ == 0) {
+                steady_run_ = 0;
+                if (steady_n_ == 0) steady_n_ = w;
+            } else if (++steady_run_ >= c_.steady_hold) {
+                steady_n_ = w;
+                steady_run_ = 0;
+            }
+            target = steady_n_;
+            debt_ = 0;
+        }
         if (target > c_.max_ticks) target = c_.max_ticks;
         if (target < title_req_) target = title_req_;
         s_.title_req = title_req_;
@@ -238,6 +258,8 @@ private:
 
     GameSpeedConfig c_;
     GameSpeedStats s_;
+    uint32_t steady_n_ = 0;
+    int steady_run_ = 0;
     bool have_ = false;
     uint64_t last_flips_ = 0;
     int64_t last_flip_wall_ = 0, last_waited_ = 0;
