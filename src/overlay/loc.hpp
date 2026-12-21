@@ -63,6 +63,7 @@ namespace ngb::overlay {
     X(OcRemembered, "Remembered: {0} (applied at launch; hold L+R+Minus to skip once)", "Recordado: {0} (se aplica al iniciar; mantén L+R+Menos para omitir)") \
     X(NoticeOcRemembered, "Overclock: {0} (remembered)", "Overclock: {0} (recordado)") \
     X(NoticeOcSkipped, "Overclock: remembered {0} skipped this launch", "Overclock: {0} recordado omitido en este inicio") \
+    X(NoticeSafeBoot, "Safe start: the last two starts ended early, graphics reset to defaults (old file kept as settings.toml.crashed)", "Inicio seguro: los dos últimos inicios terminaron antes de tiempo, gráficos restablecidos (archivo anterior en settings.toml.crashed)") \
     X(NoticeOcSafeMode, "Overclock: last session ended unexpectedly, remembered profile cleared", "Overclock: la sesión anterior terminó mal, perfil recordado borrado") \
     X(StatusOcApplied, "Overclock {0} applied", "Overclock {0} aplicado") \
     X(StatusOcOff, "Overclock off: stock clocks", "Overclock apagado: reloj de fábrica") \
