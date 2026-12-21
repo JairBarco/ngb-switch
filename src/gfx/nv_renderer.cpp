@@ -97,6 +97,27 @@ Vec4 nv_sample(const NvTexStage& st, double s, double t, double q, double lod) {
     return mix(at_level(l0, st.min_linear), at_level(l1, st.min_linear), l - l0);
 }
 
+double nv_shadow_compare(unsigned func, double texel, double ref) {
+    return nv_compare(func & 7, texel, ref) ? 1.0 : 0.0;
+}
+
+double nv_shadow_lookup(const float* z, int w, int h, double u, double v, double ref, unsigned func, bool linear) {
+    if (!z || w <= 0 || h <= 0) return 1.0;
+    auto at = [&](int x, int y) {
+        x = std::min(w - 1, std::max(0, x));
+        y = std::min(h - 1, std::max(0, y));
+        return nv_shadow_compare(func, z[static_cast<std::size_t>(y) * w + x], ref);
+    };
+    const double cx = clamp01(u) * w, cy = clamp01(v) * h;
+    if (!linear) return at(static_cast<int>(std::floor(cx)), static_cast<int>(std::floor(cy)));
+    const double fx0 = cx - 0.5, fy0 = cy - 0.5;
+    const int x0 = static_cast<int>(std::floor(fx0)), y0 = static_cast<int>(std::floor(fy0));
+    const double fx = fx0 - x0, fy = fy0 - y0;
+    const double top = at(x0, y0) + (at(x0 + 1, y0) - at(x0, y0)) * fx;
+    const double bot = at(x0, y0 + 1) + (at(x0 + 1, y0 + 1) - at(x0, y0 + 1)) * fx;
+    return top + (bot - top) * fy;
+}
+
 NvCpuRenderer::Target& NvCpuRenderer::target(const NvSurface& s) {
     Target& t = targets_[s.color_offset];
     if (t.w != s.w || t.h != s.h) {
@@ -241,6 +262,24 @@ std::shared_ptr<const NvTexture> NvCpuRenderer::rt_texture(const NvRtSource& rt)
     return tex;
 }
 
+// Shadow-map stage on the reference renderer: (s, t, r) / q, (s, t) over the texture (texels for a linear one), the
+// texture over the zeta buffer's top-left tex_w x tex_h, r / zdiv against the stored depth. Without a zeta buffer the
+// stage reads lit (1, 1, 1, 1), as the Vulkan renderer does.
+Vec4 NvCpuRenderer::shadow_sample(const NvTexStage& ts, const Zeta* z, const Vec4& tc) {
+    if (!z || z->w <= 0 || z->h <= 0 || !ts.zs.valid()) return Vec4{1, 1, 1, 1};
+    const double q = tc.a != 0 ? tc.a : 1.0;
+    double u = tc.r / q, v = tc.g / q;
+    const double ref = tc.b / q / static_cast<double>(ts.zs.zdiv);
+    if (ts.unnormalized) {
+        u /= ts.zs.tex_w;
+        v /= ts.zs.tex_h;
+    }
+    u = clamp01(u) * ts.zs.tex_w / ts.zs.surf_w;
+    v = clamp01(v) * ts.zs.tex_h / ts.zs.surf_h;
+    const double c = nv_shadow_lookup(z->z.data(), z->w, z->h, u, v, ref, ts.zs.func, ts.mag_linear);
+    return Vec4{c, c, c, c};
+}
+
 void NvCpuRenderer::draw(const NvSurface& s, const NvDrawState& st_in, const std::vector<NvVertex>& tris) {
     target(s);
     zeta(s);
@@ -255,6 +294,14 @@ void NvCpuRenderer::draw(const NvSurface& s, const NvDrawState& st_in, const std
             rt_state.stages[i].tex = rt_texture(st_in.stages[i].rt);
         }
     const NvDrawState& st = *stp;
+    for (std::size_t i = 0; i < st.stages.size(); ++i) {
+        const NvShadowSource& zs = st.stages[i].zs;
+        auto zi = zetas_.find(zs.zeta_offset);
+        shadow_z_[i] = st.stages[i].mode == NvTexMode::Shadow && zs.valid() && zi != zetas_.end() &&
+                               !(s.has_zeta() && s.zeta_offset == zs.zeta_offset)
+                           ? &zi->second
+                           : nullptr;
+    }
     for (std::size_t i = 0; i + 2 < tris.size(); i += 3) {
         const NvVertex* v = &tris[i];
         bool inside = true;
@@ -297,6 +344,13 @@ void NvCpuRenderer::raster_tri(const NvSurface& s, const NvDrawState& st, const 
         }
         double area = (sx[1] - sx[0]) * (sy[2] - sy[0]) - (sy[1] - sy[0]) * (sx[2] - sx[0]);
         if (area == 0 || !std::isfinite(area)) return;
+        // Polygon offset (map shadows only): factor * max |dz/dx|, |dz/dy| of the triangle's plane + units steps.
+        double zbias = 0;
+        if (st.raster.poly_offset) {
+            const double dzdx = ((zn[1] - zn[0]) * (sy[2] - sy[0]) - (zn[2] - zn[0]) * (sy[1] - sy[0])) / area;
+            const double dzdy = ((sx[1] - sx[0]) * (zn[2] - zn[0]) - (sx[2] - sx[0]) * (zn[1] - zn[0])) / area;
+            zbias = st.raster.offset_factor * std::max(std::fabs(dzdx), std::fabs(dzdy)) + st.raster.offset_units / zscale;
+        }
         // Vulkan's signed area is -area / 2: counter-clockwise (positive there) means area < 0 here.
         if (st.raster.cull) {
             const bool front = st.raster.front_ccw ? area < 0 : area > 0;
@@ -378,6 +432,10 @@ void NvCpuRenderer::raster_tri(const NvSurface& s, const NvDrawState& st, const 
                         const double m = std::max(dx, dy);
                         lod = (m > 0 ? std::log2(m) : -1.0) + static_cast<double>(ts.lod_bias);
                     }
+                    if (ts.mode == NvTexMode::Shadow) {
+                        in.t[k] = shadow_sample(ts, shadow_z_[static_cast<std::size_t>(k)], tc);
+                        continue;
+                    }
                     in.t[k] = nv_sample(ts, tc.r, tc.g, tc.a, lod);
                 }
                 double fog = 0;
@@ -401,7 +459,7 @@ void NvCpuRenderer::raster_tri(const NvSurface& s, const NvDrawState& st, const 
                         apply(z.op_fail);
                         continue;
                     }
-                    const double zq = std::floor(clamp01(zf) * zscale + 0.5) / zscale;
+                    const double zq = std::floor(clamp01(zf + zbias) * zscale + 0.5) / zscale;
                     if (depth_test && !nv_compare(z.depth_func, zq, zb->z[pi])) {
                         apply(z.op_zfail);
                         continue;

@@ -88,6 +88,9 @@ jobs:
           exit "$rc"
       - name: Kelvin method streams on the Vulkan renderer vs the CPU goldens (ADR 0025)
         if: steps.probe.outputs.lavapipe == 'true'
+        # llvmpipe builds shader variants while it executes a submit: allow 60 s per fence (#257), not 5 s.
+        env:
+          NGB_PGRAPH_FENCE_TIMEOUT_MS: "60000"
         run: make -C src/pgraph test SAN=
       - name: Upload renders and diff images (failure only)
         if: failure() && steps.probe.outputs.lavapipe == 'true'

@@ -11,6 +11,7 @@
 #include "../../src/pgraph/vk_renderer.hpp"
 
 #include <chrono>
+#include <cstdlib>
 #include <cstdio>
 #include <cstring>
 #include <thread>
@@ -23,6 +24,9 @@ static bool read_scene_golden(const std::string& name, ngb::gfx::Image* g) {
 }
 
 int main() {
+    // Zeta buffers sampleable (map shadows, nv_shadow_map). The other scenes set their Kelvin shadow policy explicitly,
+    // and the usage bit alone changes no image.
+    setenv("NGB_PGRAPH_SHADOWS", "map", 1);
     PFN_vkGetInstanceProcAddr gipa = ngb::pgraph::load_vulkan_loader();
     ngb::pgraph::VkNvRenderer vk;
     if (!gipa || !vk.open(gipa)) {
@@ -38,6 +42,15 @@ int main() {
         const bool ok = ngbt_nv::run(s, vk, &img) && vk.rt_samples() - before == 3;
         std::printf("  rtt samples the target: %s (%llu)\n", ok ? "ok" : "FAIL",
                     static_cast<unsigned long long>(vk.rt_samples() - before));
+        if (!ok) ++failed;
+    }
+    {   // Map shadows: both stages of nv_shadow_map compare with the zeta image (no guest bytes, no lit fallback).
+        ngbt_nv::Stream s = ngbt_nv::scene_shadow_map();
+        Image img;
+        const std::uint64_t before = vk.shadow_samples();
+        const bool ok = ngbt_nv::run(s, vk, &img) && vk.shadow_samples() - before == 2;
+        std::printf("  shadow map samples the zeta image: %s (%llu)\n", ok ? "ok" : "FAIL",
+                    static_cast<unsigned long long>(vk.shadow_samples() - before));
         if (!ok) ++failed;
     }
     for (ngbt_nv::Stream& s : ngbt_nv::all_scenes()) {

@@ -65,6 +65,7 @@ enum : std::uint32_t {
     M_SEMAPHORE_OFFSET = 0x1D6C, M_SEMAPHORE_RELEASE = 0x1D70, M_ZSTENCIL_CLEAR_VALUE = 0x1D8C,
     M_COLOR_CLEAR_VALUE = 0x1D90, M_CLEAR_SURFACE = 0x1D94, M_CLEAR_RECT_H = 0x1D98, M_CLEAR_RECT_V = 0x1D9C,
     M_SPECULAR_FOG_FACTOR = 0x1E20, M_COMBINER_COLOR_OCW = 0x1E40, M_COMBINER_CONTROL = 0x1E60,
+    M_SHADOW_ZSLOPE_THRESHOLD = 0x1E68, M_SHADOW_DEPTH_FUNC = 0x1E6C,
     M_SHADER_STAGE_PROGRAM = 0x1E70, M_TRANSFORM_EXECUTION_MODE = 0x1E94, M_TRANSFORM_PROGRAM_CXT_WRITE_EN = 0x1E98,
     M_TRANSFORM_PROGRAM_LOAD = 0x1E9C, M_TRANSFORM_PROGRAM_START = 0x1EA0, M_TRANSFORM_CONSTANT_LOAD = 0x1EA4,
 };
@@ -184,6 +185,14 @@ void Kelvin::reset() {
     zs_ = NvDepthStencil{};
     raster_ = NvRaster{};
     alpha_ = NvAlphaTest{};
+    zts_.clear();
+    shadow_func_ = 0;
+    poly_fill_ = false;
+    poly_scale_ = poly_bias_ = 0.0f;
+    {
+        const char* e = std::getenv("NGB_PGRAPH_SHADOW_LOG");
+        shadow_log_ = e && e[0] == '1' ? 24 : 0;
+    }
     control0_ = 0;
     window_clip_type_ = 0;
     window_clip_h_ = window_clip_v_ = {};
@@ -551,11 +560,19 @@ void Kelvin::method(std::uint32_t grclass, std::uint32_t m, std::uint32_t p) {
     // target); smoothing hints are anti-aliasing requests the NV2A honours only with AA surfaces (U).
     case M_DITHER_ENABLE: case M_POINT_PARAMS_ENABLE: case M_POINT_SMOOTH_ENABLE: case M_LINE_SMOOTH_ENABLE:
     case M_POLY_SMOOTH_ENABLE: case M_LINE_WIDTH: case M_POINT_SIZE: case M_POLY_OFFSET_POINT_ENABLE:
-    case M_POLY_OFFSET_LINE_ENABLE: case M_POLY_OFFSET_SCALE: case M_POLY_OFFSET_BIAS: case M_PROVOKING_VERTEX:
-    case M_ZMIN_MAX_CONTROL:
+    case M_POLY_OFFSET_LINE_ENABLE: case M_PROVOKING_VERTEX: case M_ZMIN_MAX_CONTROL:
         return;
+    case M_POLY_OFFSET_SCALE: poly_scale_ = as_f(p); return;
+    case M_POLY_OFFSET_BIAS: poly_bias_ = as_f(p); return;
+    // SET_SHADOW_DEPTH_FUNC: NEVER..ALWAYS in the low 3 bits (GL-style 0x200 codes or 0-7). The z-slope threshold
+    // (0x1E68) tunes the hardware's own shadow bias; it is accepted without an effect here (U).
+    case M_SHADOW_DEPTH_FUNC: shadow_func_ = static_cast<std::uint8_t>(p & 7); return;
+    case M_SHADOW_ZSLOPE_THRESHOLD: return;
     case M_LIGHT_ENABLE_MASK: light_mask_ = p; ff_dirty_ |= kFfMisc; return;
-    case M_POLY_OFFSET_FILL_ENABLE: if (p) feature("polygon offset (depth bias)"); return;
+    case M_POLY_OFFSET_FILL_ENABLE:
+        poly_fill_ = p != 0;
+        if (p && shadow_policy_ != ShadowPolicy::Map) feature("polygon offset (depth bias)");
+        return;
     case M_FRONT_POLYGON_MODE: case M_BACK_POLYGON_MODE: if (p != 0x1B02) feature("point or line polygon mode"); return;
     case M_LOGIC_OP_ENABLE: if (p) feature("logic op"); return;
     case M_ANTI_ALIASING_CONTROL: if (p & 1) feature("multisample anti-aliasing"); return;
@@ -693,6 +710,7 @@ void Kelvin::clear_surface(std::uint32_t p) {
     ++st_.clears;
     const NvSurface s = surface();
     if (p & 0xF0) note_render_target();
+    if (p & 0x03) note_zeta(false);
     // Clear rect: x/y min in bits 0-15, inclusive max in bits 16-31 (pgraph.c, (1)).
     IRect r{static_cast<int>(clear_rect_h_ & 0xFFFF), static_cast<int>(clear_rect_v_ & 0xFFFF),
             static_cast<int>(clear_rect_h_ >> 16) + 1, static_cast<int>(clear_rect_v_ >> 16) + 1};
@@ -920,10 +938,93 @@ bool Kelvin::rt_stage(std::uint32_t dma, std::uint32_t offset, unsigned fmt, boo
     return true;
 }
 
+// Map shadows: remembers the zeta buffer of the surface being drawn or cleared (see ZetaEntry). A clear keeps the clip
+// max a draw recorded.
+void Kelvin::note_zeta(bool draw) {
+    if (shadow_policy_ != ShadowPolicy::Map || !mem_) return;
+    const NvSurface s = surface();
+    if (!s.has_zeta()) return;
+    const std::uint8_t* p = mem_->map(dma_zeta_, zeta_offset_, 1);
+    if (!p) return;
+    auto it = zts_.find(p);
+    if (it == zts_.end()) {
+        if (zts_.size() >= kRtMax) {   // drop the least recently drawn
+            auto old = zts_.begin();
+            for (auto j = zts_.begin(); j != zts_.end(); ++j)
+                if (j->second.drawn < old->second.drawn) old = j;
+            zts_.erase(old);
+        }
+        it = zts_.emplace(p, ZetaEntry{}).first;
+        draw = true;
+    }
+    ZetaEntry& e = it->second;
+    if (draw) e.zdiv = clip_max_ > 0 ? clip_max_ : 1.0f;
+    if (shadow_log_ > 0 && (e.s.zeta_offset != s.zeta_offset || e.s.w != s.w || e.s.h != s.h || e.drawn == 0) && log_) {
+        --shadow_log_;
+        char b[200];
+        std::snprintf(b, sizeof b,
+                      "[pgraph] shadow: zeta %08x %dx%d zf=%u colour %08x cf=%u mask=%08x clip_max=%g poly=%d %g/%g",
+                      s.zeta_offset, s.w, s.h, s.zeta_format, s.color_offset, s.color_format, color_mask_,
+                      static_cast<double>(clip_max_), poly_fill_ ? 1 : 0, static_cast<double>(poly_scale_),
+                      static_cast<double>(poly_bias_));
+        log_(b);
+    }
+    e.s = s;
+    e.drawn = st_.flips + 1;
+}
+
+// Map shadows: a depth texture whose first byte is a remembered zeta buffer's first byte compares with the renderer's
+// image of that buffer. Refused (the stage reads lit): float depth formats (the compare in float units is not
+// modelled), a 16-bit texture over a 24-bit buffer or the reverse, and the zeta buffer being drawn (a feedback loop).
+bool Kelvin::shadow_stage(const Tex& t, unsigned fmt, bool linear, NvTexStage* st) {
+    if (zts_.empty() || !mem_) return false;
+    const std::uint32_t dma = ((t.format & 3) == 2) ? dma_b_ : dma_a_;
+    const std::uint8_t* p = mem_->map(dma, t.offset, 1);
+    auto it = p ? zts_.find(p) : zts_.end();
+    const char* refuse = nullptr;
+    const bool y16 = fmt == 0x2C || fmt == 0x2D || fmt == 0x30 || fmt == 0x31;
+    if (it == zts_.end()) refuse = "no zeta buffer at the texture's address";
+    else if (fmt & 1) refuse = "float depth texture";
+    else if ((y16 ? 1u : 2u) != it->second.s.zeta_format) refuse = "depth width differs from the zeta buffer";
+    else if (it->second.s.has_zeta() && surface().has_zeta() && mem_->map(dma_zeta_, zeta_offset_, 1) == p)
+        refuse = "zeta buffer being drawn";
+    int w = 1 << ((t.format >> 20) & 0xF), h = 1 << ((t.format >> 24) & 0xF);
+    if (linear) {
+        w = static_cast<int>(t.rect >> 16);
+        h = static_cast<int>(t.rect & 0xFFFF);
+    }
+    if (shadow_log_ > 0 && log_) {
+        --shadow_log_;
+        char b[200];
+        std::snprintf(b, sizeof b, "[pgraph] shadow: stage tex %08x fmt=%02x %dx%d filter=%08x addr=%08x func=%u -> %s",
+                      t.offset, fmt, w, h, t.filter, t.address, shadow_func_, refuse ? refuse : "zeta");
+        log_(b);
+    }
+    if (refuse) return false;
+    const ZetaEntry& e = it->second;
+    st->mode = NvTexMode::Shadow;
+    st->zs.zeta_offset = e.s.zeta_offset;
+    st->zs.surf_w = e.s.w;
+    st->zs.surf_h = e.s.h;
+    st->zs.tex_w = w;
+    st->zs.tex_h = h;
+    st->zs.zeta_format = e.s.zeta_format;
+    st->zs.func = shadow_func_;
+    st->zs.zdiv = e.zdiv;
+    sampler_params(t, st);
+    st->unnormalized = linear;
+    st->mip = 0;
+    st->wrap_u = st->wrap_v = NvWrap::Clamp;
+    return st->zs.valid();
+}
+
 Kelvin::ShadowPolicy Kelvin::shadow_policy_from_env() {
     const char* e = std::getenv("NGB_PGRAPH_SHADOWS");
-    // rc7: Lit by default (supervisor, DECISIONS_LOG 2026-12-19); NGB_PGRAPH_SHADOWS=legacy restores the rc6 image.
-    return e && std::strcmp(e, "legacy") == 0 ? ShadowPolicy::Legacy : ShadowPolicy::Lit;
+    // rc7: Lit by default (supervisor, DECISIONS_LOG 2026-12-19); NGB_PGRAPH_SHADOWS=legacy restores the rc6 image,
+    // NGB_PGRAPH_SHADOWS=map compares with the zeta buffer (off by default).
+    if (e && std::strcmp(e, "legacy") == 0) return ShadowPolicy::Legacy;
+    if (e && std::strcmp(e, "map") == 0) return ShadowPolicy::Map;
+    return ShadowPolicy::Lit;
 }
 
 namespace {
@@ -960,7 +1061,14 @@ NvTexStage Kelvin::texture_stage(int i, unsigned mode) {
     const unsigned dims = (t.format >> 4) & 0xF;
     if (t.format & 0x4) feature("cube map");
     if (dims == 3) feature("3D texture");
-    if (mode == 2 && shadow_policy_ == ShadowPolicy::Lit && depth_tex_format(fmt)) {
+    if (mode == 2 && shadow_policy_ == ShadowPolicy::Map && depth_tex_format(fmt)) {
+        if (shadow_stage(t, fmt, fmt >= 0x2E, &st)) {   // LU_IMAGE_DEPTH_* (0x2E-0x31) are linear, SZ_ swizzled
+            ++shadow_map_;
+            return st;
+        }
+        ++shadow_miss_;   // no zeta buffer to compare with: lit, as below
+    }
+    if (mode == 2 && shadow_policy_ != ShadowPolicy::Legacy && depth_tex_format(fmt)) {
         // Simple shadows: every compare passes (see ShadowPolicy). Clamped so a border mode cannot show its colour.
         ++shadow_lit_;
         st.tex = shadow_lit_texture();
@@ -1174,6 +1282,11 @@ const NvDrawState& Kelvin::draw_state() {
     d.blend = blend_;
     d.zs = zs_;
     d.raster = raster_;
+    if (shadow_policy_ == ShadowPolicy::Map && poly_fill_) {
+        d.raster.poly_offset = true;
+        d.raster.offset_factor = poly_scale_;
+        d.raster.offset_units = poly_bias_;
+    }
     d.alpha = alpha_;
     if (control0_ & (1u << 16)) feature("w-buffered depth (z perspective)");
     d.color_mask = color_mask_;
@@ -2081,6 +2194,7 @@ void Kelvin::draw_end() {
         log_("[pgraph] combiner: " + to_text(ds.combiner));
     }
     note_render_target();
+    note_zeta(true);
     ngb::prof::RenderScope record_phase(ngb::prof::kRecord);
     if (gpu_vp) {
         ++st_.draws_vp_gpu;

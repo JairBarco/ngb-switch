@@ -398,6 +398,12 @@ bool VkNvRenderer::init_common() {
     if (env_off("NGB_PGRAPH_CLEAR_FULL")) clear_full_ = false;   // rc8 A/B: whole-surface clears as quads again
     if (const char* e = std::getenv("NGB_PGRAPH_PRESENT_COPY")) present_swap_ = e[0] == '0';   // rc9 A/B: copy per flip
     if (const char* e = std::getenv("NGB_PGRAPH_INDEX_GEN")) index_gen_ = e[0] != '0';
+    // #257: a software rasteriser (lavapipe in CI) compiles shader variants while it executes; its job raises the wait.
+    if (const char* e = std::getenv("NGB_PGRAPH_FENCE_TIMEOUT_MS")) {
+        const long ms = std::atol(e);
+        if (ms > 0) fence_timeout_ns_ = static_cast<std::uint64_t>(ms) * 1000000ull;
+    }
+    if (const char* e = std::getenv("NGB_PGRAPH_SHADOWS")) shadow_maps_ = std::strcmp(e, "map") == 0;   // Kelvin::ShadowPolicy
     // rc7: NGB_PGRAPH_DRAW_WAIT=skip|critical|all (DrawWait); unset or anything else keeps kDefaultDrawWait.
     if (const char* e = std::getenv("NGB_PGRAPH_DRAW_WAIT")) {
         const std::string v(e);
@@ -877,6 +883,10 @@ bool VkNvRenderer::create_image(int w, int h, VkImageUsageFlags usage, Img* im, 
 void VkNvRenderer::destroy_image(Img& im) {
     // A cached descriptor set may name this image's view, and a new view can reuse the handle value.
     purge_view(im.view);
+    if (im.depth_view) {
+        purge_view(im.depth_view);
+        vk_.DestroyImageView(dev_, im.depth_view, nullptr);
+    }
     for (auto& f : im.fbz) vk_.DestroyFramebuffer(dev_, f.second, nullptr);
     // A zeta image going away: drop the colour targets' framebuffers that use it.
     if (im.aspect != VK_IMAGE_ASPECT_COLOR_BIT && im.view)
@@ -968,7 +978,7 @@ void VkNvRenderer::forget_binds(bool command_buffer) {
     bound_pipe_ = VK_NULL_HANDLE;
     bound_set_ = VK_NULL_HANDLE;
     bound_uoff_[0] = bound_uoff_[1] = bound_uoff_[2] = bound_uoff_[3] = ~0u;
-    bound_info_ok_ = bound_vp_ = bound_sc_ok_ = bound_bc_ok_ = false;
+    bound_info_ok_ = bound_vp_ = bound_sc_ok_ = bound_bc_ok_ = bound_db_ok_ = false;
     if (command_buffer) bound_vtx_ = bound_idx_ = false;
 }
 
@@ -1081,9 +1091,18 @@ VkNvRenderer::Img* VkNvRenderer::zeta(const NvSurface& s) {
     }
     if (it == zetas_.end()) {
         Img im;
-        if (!create_image(zw, zh, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, &im, f, 1,
+        // Map shadows: sampleable where the device samples the format (single-sampled ones only are sampled;
+        // shadow_source() checks the usage).
+        VkImageUsageFlags su = 0;
+        if (shadow_maps_) {
+            VkFormatProperties fp{};
+            vk_.GetPhysicalDeviceFormatProperties(phys_, f, &fp);
+            if (fp.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT) su = VK_IMAGE_USAGE_SAMPLED_BIT;
+        }
+        if (!create_image(zw, zh, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | su, &im, f, 1,
                           samples_))
             return nullptr;
+        im.sampled = su != 0;
         it = zetas_.emplace(skey(s.zeta_offset, s.w, s.h), im).first;
         if (!begin_cmd()) return nullptr;
         end_pass();
@@ -1296,7 +1315,7 @@ bool VkNvRenderer::flush() {
     if (pending_) {
         const auto t0 = std::chrono::steady_clock::now();
         ngb::prof::RenderScope wait_phase(ngb::prof::kRenderWait);
-        const VkResult r = vk_.WaitForFences(dev_, 1, &fence_, VK_TRUE, 5000000000ull);
+        const VkResult r = vk_.WaitForFences(dev_, 1, &fence_, VK_TRUE, fence_timeout_ns_);
         work_.ns_fence += static_cast<std::uint64_t>(
             std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count());
         work_.fence_wait_max_ms = std::max(
@@ -1318,7 +1337,7 @@ bool VkNvRenderer::wait_idle() {
     if (!flush()) return false;
     for (Ctx* c : {&spare_, &spare2_}) {   // oldest first
         if (!c->pending) continue;
-        const VkResult r = vk_.WaitForFences(dev_, 1, &c->fence, VK_TRUE, 5000000000ull);
+        const VkResult r = vk_.WaitForFences(dev_, 1, &c->fence, VK_TRUE, fence_timeout_ns_);
         if (r != VK_SUCCESS) return fail("vkWaitForFences", r == VK_TIMEOUT ? VK_ERROR_DEVICE_LOST : r);
         c->pending = false;
         idle_ctx(*c);
@@ -1490,9 +1509,14 @@ VkPipeline VkNvRenderer::build_pipeline(const PipeKey& k, VkRenderPass rp, const
     VkPipelineColorBlendStateCreateInfo cb{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
     cb.attachmentCount = 1;
     cb.pAttachments = &ba;
-    const VkDynamicState dyn[3] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR, VK_DYNAMIC_STATE_BLEND_CONSTANTS};
+    const VkDynamicState dyn[4] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR, VK_DYNAMIC_STATE_BLEND_CONSTANTS,
+                                   VK_DYNAMIC_STATE_DEPTH_BIAS};
     VkPipelineDynamicStateCreateInfo ds{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
     ds.dynamicStateCount = 3;   // viewport, scissor and the blend constants (NV097_SET_BLEND_COLOR, set per draw)
+    if (zk & (1ull << 46)) {    // map shadows' polygon offset: depth bias set per draw
+        rs.depthBiasEnable = VK_TRUE;
+        ds.dynamicStateCount = 4;
+    }
     ds.pDynamicStates = dyn;
     // Depth/stencil (the key packs NvDepthStencil, see draw_internal; VkCompareOp/VkStencilOp share its order).
     VkPipelineDepthStencilStateCreateInfo dss{VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
@@ -2271,6 +2295,35 @@ VkNvRenderer::Img* VkNvRenderer::rt_source(const gfx::NvRtSource& rt) {
     return &im;
 }
 
+// A zeta buffer as a shadow map: its depth aspect through a view of its own, moved to SHADER_READ_ONLY outside any
+// render pass (begin_pass() moves it back when the title draws with it again).
+VkNvRenderer::Img* VkNvRenderer::shadow_source(const gfx::NvShadowSource& zs) {
+    if (!shadow_maps_) return nullptr;
+    auto it = zetas_.find(skey(zs.zeta_offset, zs.surf_w, zs.surf_h));
+    if (it == zetas_.end()) return nullptr;
+    Img& im = it->second;
+    if (!im.sampled || im.samples != VK_SAMPLE_COUNT_1_BIT || pass_z_ == &im) return nullptr;
+    if (!im.depth_view) {
+        VkImageViewCreateInfo vi{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+        vi.image = im.img;
+        vi.viewType = VK_IMAGE_VIEW_TYPE_2D;
+        vi.format = im.format;
+        vi.subresourceRange = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, 1};
+        if (vk_.CreateImageView(dev_, &vi, nullptr, &im.depth_view) != VK_SUCCESS) {
+            im.depth_view = VK_NULL_HANDLE;
+            return nullptr;
+        }
+    }
+    im.last_use = flips_;
+    if (im.layout != VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL) {
+        if (!begin_cmd()) return nullptr;
+        end_pass();
+        barrier(im, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    }
+    ++shadow_samples_;
+    return &im;
+}
+
 // Uploads every level of t into im through the staging ring, flushing or growing it as needed.
 bool VkNvRenderer::upload_levels(Img& im, const gfx::NvTexture& t) {
     auto data = [&](int l) -> const std::vector<std::uint8_t>& {
@@ -2587,6 +2640,19 @@ void VkNvRenderer::draw_internal(const NvSurface& s, const NvDrawState& st, cons
                 info[20 + 2 * i] = static_cast<float>(ts.rt.tex_w) / ts.rt.surf_w;
                 info[21 + 2 * i] = static_cast<float>(ts.rt.tex_h) / ts.rt.surf_h;
             }
+        } else if (ts.mode == gfx::NvTexMode::Shadow) {
+            // Shadow map (NGB_PGRAPH_SHADOWS=map): w = 200 + compare function + 8 when filtered (2x2 PCF), yz and the
+            // region as for a render target, bias = 1 / the depth divisor of the pass that drew the map. Without the
+            // zeta image (w stays 0) the shader reads the stage lit.
+            if (Img* im = ts.zs.valid() ? shadow_source(ts.zs) : nullptr) {
+                tex[i] = im;
+                info[4 * i + 3] = 200.0f + static_cast<float>((ts.zs.func & 7) | (ts.mag_linear ? 8 : 0));
+                info[4 * i + 1] = ts.unnormalized ? 1.0f / ts.zs.tex_w : 1.0f;
+                info[4 * i + 2] = ts.unnormalized ? 1.0f / ts.zs.tex_h : 1.0f;
+                info[20 + 2 * i] = static_cast<float>(ts.zs.tex_w) / ts.zs.surf_w;
+                info[21 + 2 * i] = static_cast<float>(ts.zs.tex_h) / ts.zs.surf_h;
+                info[28 + i] = 1.0f / ts.zs.zdiv;
+            }
         } else if (ts.mode == gfx::NvTexMode::Project2D && ts.tex) {
             if (Img* im = texture(*ts.tex)) {
                 tex[i] = im;
@@ -2607,6 +2673,7 @@ void VkNvRenderer::draw_internal(const NvSurface& s, const NvDrawState& st, cons
     if (st.raster.cull)
         zk |= 1ull << 42 | (st.raster.cull_front ? 1ull << 43 : 0) | (st.raster.cull_back ? 1ull << 44 : 0);
     if (st.raster.front_ccw) zk |= 1ull << 45;
+    if (st.raster.poly_offset && zt) zk |= 1ull << 46;   // depth bias (dynamic), map shadows only
     if (zt) {
         const gfx::NvDepthStencil& z = st.zs;
         if (z.depth_test) zk |= 1u | (z.depth_write ? 2u : 0u) | static_cast<std::uint64_t>(z.depth_func & 7) << 2;
@@ -2712,7 +2779,12 @@ void VkNvRenderer::draw_internal(const NvSurface& s, const NvDrawState& st, cons
     for (int i = 0; i < 4; ++i) {
         const gfx::NvTexStage& sst = st.stages[static_cast<std::size_t>(i)];
         dk.view[i] = tex[i]->view;
-        if (sst.rt.valid() && tex[i] != &dummy_) {   // render target: the shader wraps within the region
+        if (sst.mode == gfx::NvTexMode::Shadow && tex[i] != &dummy_) {   // depth aspect, texels fetched by the shader
+            dk.view[i] = tex[i]->depth_view;
+            gfx::NvTexStage c;
+            c.wrap_u = c.wrap_v = gfx::NvWrap::Clamp;
+            dk.smp[i] = sampler(c, 1);
+        } else if (sst.rt.valid() && tex[i] != &dummy_) {   // render target: the shader wraps within the region
             gfx::NvTexStage c = sst;
             c.wrap_u = c.wrap_v = gfx::NvWrap::Clamp;
             dk.smp[i] = sampler(c, 1);
@@ -2911,6 +2983,15 @@ void VkNvRenderer::draw_internal(const NvSurface& s, const NvDrawState& st, cons
         vk_.CmdSetBlendConstants(cmd_, bc);
         bound_bc_ = c;
         bound_bc_ok_ = true;
+    }
+    if (zk & (1ull << 46)) {   // polygon offset: guest depth units are steps of the zeta format; slope per target pixel
+        const float db[2] = {st.raster.offset_units, st.raster.offset_factor * static_cast<float>(tgt->w) / s.w};
+        if (!bound_db_ok_ || bound_db_[0] != db[0] || bound_db_[1] != db[1]) {
+            vk_.CmdSetDepthBias(cmd_, db[0], 0.0f, db[1]);
+            bound_db_[0] = db[0];
+            bound_db_[1] = db[1];
+            bound_db_ok_ = true;
+        }
     }
     if (!bound_vtx_) {   // one binding at offset 0 per command buffer; draws index it with firstVertex
         const VkDeviceSize zero = 0;

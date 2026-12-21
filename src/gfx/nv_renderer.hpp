@@ -29,8 +29,9 @@ struct NvVertex {
 constexpr int kNvVertexFloats = 4 + 4 + 4 + 16 + 1;
 static_assert(sizeof(NvVertex) == kNvVertexFloats * sizeof(float), "NvVertex is a packed float array");
 
-// Texture stage mode (PS_TEXTUREMODES subset; xemu psh_regs.h, read for facts).
-enum class NvTexMode : std::uint8_t { None = 0, Project2D = 1, PassThru = 4 };
+// Texture stage mode (PS_TEXTUREMODES subset; xemu psh_regs.h, read for facts). Shadow: PROJECT3D over a depth texture
+// whose texels are a zeta buffer the title drew earlier (NGB_PGRAPH_SHADOWS=map, RENDERER.md "Shadow maps").
+enum class NvTexMode : std::uint8_t { None = 0, Project2D = 1, Shadow = 2, PassThru = 4 };
 enum class NvWrap : std::uint8_t { Wrap, Mirror, Clamp, Border };
 
 struct NvTexture {
@@ -60,8 +61,21 @@ struct NvRtSource {
     bool valid() const { return surf_w > 0 && surf_h > 0 && tex_w > 0 && tex_h > 0; }
 };
 
+// A shadow-map stage's depth texture: the renderer's own image of a zeta buffer (keyed by zeta offset and the guest size
+// of the surface it was drawn with), compared with the projected depth r/q (NvShadowSource::compare).
+struct NvShadowSource {
+    std::uint32_t zeta_offset = 0;
+    int surf_w = 0, surf_h = 0;      // the surface the zeta buffer was drawn with (guest size)
+    int tex_w = 0, tex_h = 0;        // the texture's size as the title set it (over the zeta's top-left corner)
+    unsigned zeta_format = 0;        // 1 Z16, 2 Z24S8
+    std::uint8_t func = 0;           // SET_SHADOW_DEPTH_FUNC (NvCompare order): pass when texel OP ref
+    float zdiv = 16777215.0f;        // r/q / zdiv is the reference in the zeta image's [0, 1] (the shadow pass's clip max)
+    bool valid() const { return surf_w > 0 && surf_h > 0 && tex_w > 0 && tex_h > 0 && zeta_format != 0; }
+};
+
 struct NvTexStage {
     NvTexMode mode = NvTexMode::None;
+    NvShadowSource zs;                     // Shadow mode: the depth image (tex and rt are null/invalid then)
     std::shared_ptr<const NvTexture> tex;  // null: sampling returns (0, 0, 0, 1) unless rt is valid
     NvRtSource rt;                         // render-to-texture source (tex is null then)
     bool unnormalized = false;             // linear (rectangle) textures address in texels
@@ -110,6 +124,10 @@ struct NvRaster {
     bool cull = false;
     bool cull_front = false, cull_back = true;
     bool front_ccw = true;
+    // Polygon offset (SET_POLY_OFFSET_FILL_ENABLE/SCALE/BIAS), only passed with NGB_PGRAPH_SHADOWS=map: depth += factor *
+    // max depth slope + units * (one step of the zeta format), as glPolygonOffset / Vulkan depth bias.
+    bool poly_offset = false;
+    float offset_factor = 0.0f, offset_units = 0.0f;
 };
 
 struct NvAlphaTest {
@@ -313,15 +331,24 @@ private:
     Target& target(const NvSurface& s);
     Zeta* zeta(const NvSurface& s);
     std::shared_ptr<const NvTexture> rt_texture(const NvRtSource& rt) const;
+    static Vec4 shadow_sample(const NvTexStage& ts, const Zeta* z, const Vec4& tc);
     void raster_tri(const NvSurface& s, const NvDrawState& st, const NvVertex* v0, const NvVertex* v1, const NvVertex* v2);
     std::map<std::uint32_t, Target> targets_;
     std::map<std::uint32_t, Zeta> zetas_;
+    std::array<const Zeta*, 4> shadow_z_{};   // per stage, the zeta buffer a Shadow stage compares with (draw() only)
 };
 
 // Shared helpers (CPU renderer and tests).
 // lod: log2 of the texel footprint per pixel (<= 0: magnification).
 Vec4 nv_sample(const NvTexStage& st, double s, double t, double q, double lod = 0.0);
 bool nv_compare(unsigned func, double a, double b);
+// NV2A shadow-map compare (SET_SHADOW_DEPTH_FUNC, NvCompare order): 1 when `texel OP ref` holds, else 0. The operands are
+// in this order on the hardware (texel first), the reverse of a Vulkan compare sampler's `ref OP texel`.
+double nv_shadow_compare(unsigned func, double texel, double ref);
+// Shadow-map lookup at normalised (u, v) of a w x h depth image z (row-major, [0, 1]), coordinates clamped to the edge
+// texels. Nearest: one compare. Linear: the four texels around (u, v) are compared first and the 0/1 results are
+// blended bilinearly (percentage-closer filtering, as the NV2x hardware filters shadow maps), never the depths.
+double nv_shadow_lookup(const float* z, int w, int h, double u, double v, double ref, unsigned func, bool linear);
 std::uint8_t nv_stencil_op(unsigned op, std::uint8_t cur, std::uint8_t ref);
 // Clips a triangle (clip space) against w >= kNvNearW, z >= 0 and z <= w; returns the polygon's vertex count
 // (0 or 3..6, fan order) written to out.

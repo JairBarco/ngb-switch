@@ -540,6 +540,157 @@ TEST(shadow_stage_policy) {
     }
 }
 
+// NV2A shadow compare: `texel OP ref` for every SET_SHADOW_DEPTH_FUNC (NvCompare order), 0 or 1.
+TEST(shadow_compare_operand_order) {
+    const double lo = 0.25, hi = 0.75;
+    // func:                 never less equal lequal greater notequal gequal always
+    const int texel_lo[8] = {0, 1, 0, 1, 0, 1, 0, 1};   // texel 0.25 OP ref 0.75
+    const int texel_hi[8] = {0, 0, 0, 0, 1, 1, 1, 1};   // texel 0.75 OP ref 0.25
+    const int same[8] = {0, 0, 1, 1, 0, 0, 1, 1};       // texel == ref
+    for (unsigned f = 0; f < 8; ++f) {
+        CHECK_EQ(int(nv_shadow_compare(f, lo, hi)), texel_lo[f]);
+        CHECK_EQ(int(nv_shadow_compare(f, hi, lo)), texel_hi[f]);
+        CHECK_EQ(int(nv_shadow_compare(f, 0.5, 0.5)), same[f]);
+        CHECK_EQ(int(nv_shadow_compare(f | 0x200, lo, hi)), texel_lo[f]);   // GL-style 0x200 codes: low 3 bits
+    }
+}
+
+// Shadow-map lookup: nearest is one compare; linear blends the four 0/1 compare results bilinearly (PCF), so a
+// reference between two depths gives the share of lit texels, never a compare against an interpolated depth.
+TEST(shadow_lookup_nearest_and_pcf) {
+    const float z[4] = {0.2f, 0.8f,    // 2 x 2 map: row 0
+                        0.2f, 0.8f};   // row 1
+    const unsigned gequal = kCmpGequal;
+    // Nearest: texel centres and edges.
+    CHECK_EQ(nv_shadow_lookup(z, 2, 2, 0.25, 0.5, 0.5, gequal, false), 0.0);
+    CHECK_EQ(nv_shadow_lookup(z, 2, 2, 0.75, 0.5, 0.5, gequal, false), 1.0);
+    CHECK_EQ(nv_shadow_lookup(z, 2, 2, 0.4999, 0.5, 0.5, gequal, false), 0.0);
+    CHECK_EQ(nv_shadow_lookup(z, 2, 2, 0.5, 0.5, 0.5, gequal, false), 1.0);
+    CHECK_EQ(nv_shadow_lookup(z, 2, 2, -3.0, 9.0, 0.5, gequal, false), 0.0);   // clamped to the edge texels
+    CHECK_EQ(nv_shadow_lookup(z, 2, 2, 3.0, -9.0, 0.5, gequal, false), 1.0);
+    // Linear: halfway between the texel centres the results 0 and 1 blend to 0.5; a quarter of the way, 0.25.
+    CHECK_NEAR(nv_shadow_lookup(z, 2, 2, 0.5, 0.5, 0.5, gequal, true), 0.5, 1e-9);
+    CHECK_NEAR(nv_shadow_lookup(z, 2, 2, 0.375, 0.5, 0.5, gequal, true), 0.25, 1e-9);
+    // Filtering the depths instead would give 0.5 >= 0.5 = 1 at the midpoint and 0.35 >= 0.5 = 0 at a quarter.
+    CHECK_NEAR(nv_shadow_lookup(z, 2, 2, 0.5, 0.5, 0.9, gequal, true), 0.0, 1e-9);   // both texels in shadow
+    CHECK_NEAR(nv_shadow_lookup(z, 2, 2, 0.5, 0.5, 0.1, gequal, true), 1.0, 1e-9);   // both lit
+    // Inside a texel's centre region (outer half texel at the clamp edge) linear equals nearest.
+    CHECK_NEAR(nv_shadow_lookup(z, 2, 2, 0.1, 0.1, 0.5, gequal, true), 0.0, 1e-9);
+    CHECK_NEAR(nv_shadow_lookup(z, 2, 2, 0.9, 0.9, 0.5, gequal, true), 1.0, 1e-9);
+    // No map: lit.
+    CHECK_EQ(nv_shadow_lookup(nullptr, 0, 0, 0.5, 0.5, 0.5, gequal, true), 1.0);
+}
+
+// Map shadows end to end on the reference renderer (scene_shadow_map): GEQUAL nearest in the top half, LESS with PCF in
+// the bottom half, the depth divided by the shadow pass's clip max; both stages counted as shadow_map.
+TEST(shadow_map_policy_compares_with_the_zeta_buffer) {
+    ngbt_nv::Stream s = ngbt_nv::scene_shadow_map();
+    NvCpuRenderer r;
+    Image img;
+    Kelvin k(r, &s.ram);
+    k.set_shadow_policy(Kelvin::ShadowPolicy::Map);
+    bool got = false;
+    k.set_present([&](const NvSurface& surf) { got = r.read(surf, &img); });
+    for (const auto& mp : s.m) k.method(0x97, mp.first, mp.second);
+    CHECK(got);
+    auto at = [&](int x, int y) { return int(img.px(x, y)[0]); };
+    CHECK_EQ(at(16, 10), 0);     // 0.25 >= 0.5: in shadow
+    CHECK_EQ(at(48, 10), 255);   // 0.75 >= 0.5: lit
+    CHECK_EQ(at(32, 10), 255);   // cleared depth 1.0: lit
+    CHECK_EQ(at(1, 1), 255);
+    CHECK_EQ(at(20, 36), 255);   // LESS: 0.25 < 0.5 (map x 10)
+    CHECK_EQ(at(2, 36), 0);      // map x 1: 1.0
+    CHECK_EQ(at(60, 36), 0);     // map x 30: 1.0
+    CHECK_EQ(at(7, 36), 64);     // PCF edge, map x 3.75: a quarter of the taps on the block
+    CHECK_EQ(at(8, 36), 191);    // map x 4.25: three quarters
+    CHECK_EQ(at(55, 36), 191);   // map x 27.75
+    CHECK_EQ(at(56, 36), 64);    // map x 28.25
+    const std::string c = k.unsupported_census();
+    CHECK_MSG(c.find("shadow_map*2") != std::string::npos, c);
+    CHECK_MSG(c.find("shadow_miss") == std::string::npos, c);
+    CHECK_MSG(c.find("shadow_lit") == std::string::npos, c);
+    // Lit and Legacy are unchanged by the map path (the depth texture is never compared).
+    for (int lit = 0; lit < 2; ++lit) {
+        NvCpuRenderer r2;
+        Image i2;
+        Kelvin k2(r2, &s.ram);
+        k2.set_shadow_policy(lit ? Kelvin::ShadowPolicy::Lit : Kelvin::ShadowPolicy::Legacy);
+        k2.set_present([&](const NvSurface& surf) { r2.read(surf, &i2); });
+        for (const auto& mp : s.m) k2.method(0x97, mp.first, mp.second);
+        CHECK_EQ(int(i2.px(16, 10)[0]), lit ? 255 : 0);
+        CHECK_EQ(int(i2.px(48, 10)[0]), lit ? 255 : 0);
+    }
+}
+
+namespace {
+// Records the raster state of every draw (Kelvin::draw_state as handed to a renderer).
+struct RasterProbe final : NvRenderer {
+    std::vector<NvRaster> rs;
+    void clear(const NvSurface&, const IRect&, const Vec4&, unsigned) override {}
+    void clear_zs(const NvSurface&, const IRect&, bool, float, bool, std::uint8_t) override {}
+    void draw(const NvSurface&, const NvDrawState& st, const std::vector<NvVertex>&) override { rs.push_back(st.raster); }
+    bool read(const NvSurface&, Image*) override { return false; }
+};
+}  // namespace
+
+// Polygon offset (SET_POLY_OFFSET_FILL_ENABLE / SCALE / BIAS) reaches the renderer with map shadows only: the default
+// policies keep every draw's state (and so their pipelines and images) as before.
+TEST(shadow_map_policy_passes_polygon_offset) {
+    for (int pol = 0; pol < 3; ++pol) {
+        ngbt_nv::Stream s;
+        ngbt_nv::surface_setup(s, 0x0);
+        ngbt_nv::ff_identity(s);
+        ngbt_nv::combiner_final(s, 0x04, 0x14u << 8);
+        s.opf(0x0384, 2.0f);    // scale (slope factor)
+        s.opf(0x0388, 16.0f);   // bias (units)
+        s.op(0x0338, 1);
+        ngbt_nv::rect(s, 0, 0, 8, 8, 0.5f * ngbt_nv::kZr, 0xFFFFFFFFu);
+        s.op(0x0338, 0);
+        ngbt_nv::rect(s, 0, 0, 8, 8, 0.5f * ngbt_nv::kZr, 0xFFFFFFFFu);
+        RasterProbe p;
+        Kelvin k(p, &s.ram);
+        k.set_shadow_policy(pol == 0 ? Kelvin::ShadowPolicy::Legacy : pol == 1 ? Kelvin::ShadowPolicy::Lit
+                                                                             : Kelvin::ShadowPolicy::Map);
+        for (const auto& mp : s.m) k.method(0x97, mp.first, mp.second);
+        CHECK_EQ(p.rs.size(), std::size_t(2));
+        if (p.rs.size() != 2) continue;
+        CHECK_EQ(p.rs[0].poly_offset, pol == 2);
+        CHECK_EQ(p.rs[1].poly_offset, false);
+        if (pol == 2) {
+            CHECK_EQ(p.rs[0].offset_factor, 2.0f);
+            CHECK_EQ(p.rs[0].offset_units, 16.0f);
+        }
+    }
+    // The reference renderer applies it: a draw at the same depth offset by +16 units fails a LEQUAL test against a
+    // draw without offset... and passes once the offset is negative.
+    for (int sign = -1; sign <= 1; sign += 2) {
+        ngbt_nv::Stream s;
+        ngbt_nv::surface_setup(s, 0x0);
+        s.op(0x0198, 0x1000);
+        s.op(0x0208, 0x08 | 2u << 4 | 1u << 8);
+        s.op(0x0214, 0x8000);
+        s.op(0x1D8C, 0xFFFFFF00u);
+        ngbt_nv::clear(s, 0xFF000000u, 0, 0, ngbt_nv::kW - 1, ngbt_nv::kH - 1, 0xF3);
+        ngbt_nv::ff_identity(s);
+        ngbt_nv::combiner_final(s, 0x04, 0x14u << 8);
+        s.op(0x030C, 1);
+        s.op(0x0354, 0x203);   // LEQUAL
+        s.op(0x035C, 1);
+        ngbt_nv::rect(s, 0, 0, 16, 16, 0.5f * ngbt_nv::kZr, 0xFF0000FFu);
+        s.opf(0x0388, 16.0f * static_cast<float>(sign));
+        s.op(0x0338, 1);
+        ngbt_nv::rect(s, 0, 0, 16, 16, 0.5f * ngbt_nv::kZr, 0xFFFF0000u);
+        s.op(0x012C, 0);
+        NvCpuRenderer r;
+        Image img;
+        Kelvin k(r, &s.ram);
+        k.set_shadow_policy(Kelvin::ShadowPolicy::Map);
+        k.set_present([&](const NvSurface& surf) { r.read(surf, &img); });
+        for (const auto& mp : s.m) k.method(0x97, mp.first, mp.second);
+        CHECK_EQ(int(img.px(8, 8)[0]), sign < 0 ? 255 : 0);   // red only where the offset pulled it in front
+    }
+}
+
 TEST(golden_streams_draw_counts) {
     ngbt_nv::Stream t = ngbt_nv::scene_textured_quad();
     NvCpuRenderer r;

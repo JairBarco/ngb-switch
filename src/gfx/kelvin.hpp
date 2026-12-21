@@ -79,13 +79,13 @@ public:
 
     Kelvin(NvRenderer& r, NvMemory* mem) : r_(&r), mem_(mem), shadow_policy_(shadow_policy_from_env()) { reset(); }
     // Shadow-map stages (texture shader mode 2, PROJECT3D, over a depth texture format 0x2A-0x31): the hardware
-    // compares the projected depth r/q with the depth texel (SET_SHADOW_COMPARE_FUNC). That compare is not modelled
-    // yet (docs/architecture/RENDERER.md "Shadow maps"). Legacy: such a stage samples (0, 0, 0, 1) as every undecoded
-    // texture does (the default, unchanged image). Lit ("simple shadows"): it samples (1, 1, 1, 1), i.e. every compare
-    // passes, so nothing is wrongly darkened and the depth texture is never mapped, hashed or uploaded.
-    // Lit is the default since rc7; NGB_PGRAPH_SHADOWS=legacy (host env, console ngb-env.txt) selects Legacy. There is no
-    // depth-compare path yet (RENDERER.md "Shadow maps").
-    enum class ShadowPolicy : std::uint8_t { Legacy, Lit };
+    // compares the projected depth r/q with the depth texel (SET_SHADOW_DEPTH_FUNC; docs/architecture/RENDERER.md
+    // "Shadow maps"). Legacy: such a stage samples (0, 0, 0, 1) as every undecoded texture does (the rc6 image). Lit
+    // ("simple shadows", the default since rc7): it samples (1, 1, 1, 1), i.e. every compare passes. Map
+    // (NGB_PGRAPH_SHADOWS=map, off by default): the stage compares with the renderer's own image of the zeta buffer the
+    // title drew the map into (NvTexMode::Shadow), with hardware-style 2x2 PCF when the stage filters linearly, and
+    // polygon offset is applied; a stage whose zeta buffer is unknown reads lit.
+    enum class ShadowPolicy : std::uint8_t { Legacy, Lit, Map };
     static ShadowPolicy shadow_policy_from_env();
     void set_shadow_policy(ShadowPolicy p) { shadow_policy_ = p; }
     ShadowPolicy shadow_policy() const { return shadow_policy_; }
@@ -134,6 +134,8 @@ public:
         for (std::size_t i = 0; i < unsupported_shader_mode_.size(); ++i)
             if (unsupported_shader_mode_[i]) { std::snprintf(b, sizeof b, "%smode:%zu*%llu", o.empty() ? "" : " ", i, (unsigned long long)unsupported_shader_mode_[i]); o += b; }
         if (shadow_lit_) { std::snprintf(b, sizeof b, "%sshadow_lit*%llu", o.empty() ? "" : " ", (unsigned long long)shadow_lit_); o += b; }
+        if (shadow_map_) { std::snprintf(b, sizeof b, "%sshadow_map*%llu", o.empty() ? "" : " ", (unsigned long long)shadow_map_); o += b; }
+        if (shadow_miss_) { std::snprintf(b, sizeof b, "%sshadow_miss*%llu", o.empty() ? "" : " ", (unsigned long long)shadow_miss_); o += b; }
         return o;
     }
 
@@ -226,6 +228,23 @@ private:
     std::array<std::uint64_t, 32> unsupported_shader_mode_{};
     ShadowPolicy shadow_policy_ = ShadowPolicy::Legacy;
     std::uint64_t shadow_lit_ = 0;   // shadow-map stages drawn lit (NGB_PGRAPH_SHADOWS=lit), also in the census
+    // Map policy: stages compared with a zeta buffer, and stages whose depth texture matched no zeta buffer drawn
+    // here (or one the stage cannot read: float depth, another depth width, the zeta being drawn): those read lit.
+    std::uint64_t shadow_map_ = 0, shadow_miss_ = 0;
+    std::uint8_t shadow_func_ = 0;   // SET_SHADOW_DEPTH_FUNC (low 3 bits, NvCompare order); 0 = never after reset
+    bool poly_fill_ = false;         // SET_POLY_OFFSET_FILL_ENABLE / SCALE / BIAS (applied with Map only)
+    float poly_scale_ = 0.0f, poly_bias_ = 0.0f;
+    int shadow_log_ = 0;             // NGB_PGRAPH_SHADOW_LOG=1: the first distinct shadow stages and passes, logged
+    // Zeta buffers drawn or cleared (Map policy only), by the host address of their first byte: a depth texture over
+    // that address is the renderer's image of the buffer. zdiv: the clip max the buffer was drawn with (depth / zdiv).
+    struct ZetaEntry {
+        NvSurface s;
+        float zdiv = 16777215.0f;
+        std::uint64_t drawn = 0;
+    };
+    std::unordered_map<const std::uint8_t*, ZetaEntry> zts_;
+    void note_zeta(bool draw);
+    bool shadow_stage(const Tex& t, unsigned fmt, bool linear, NvTexStage* st);
     std::vector<NvVertex> v_scratch_;                  // draw_end() scratch, kept to avoid per-draw allocations
     std::vector<std::uint32_t> idx_scratch_, gidx_scratch_, vid_scratch_;
     NvFfDraw ff_scratch_;
