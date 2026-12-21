@@ -45,6 +45,10 @@ class Units(unittest.TestCase):
         n = fw.make_nacp(version="1.2.3")
         self.assertEqual(len(n), 0x4000)
         self.assertEqual(fw.read_nacp(n), {"name": "Ninja Gaiden Black", "author": "ngb-switch contributors", "version": "1.2.3"})
+        self.assertEqual(struct.unpack_from("<I", n, 0x302C)[0], 0xFFFF)   # every language supported
+        self.assertEqual(len(fw.LANGUAGES), 16)
+        for i in range(16):
+            self.assertEqual(n[i * 0x300:i * 0x300 + 18], b"Ninja Gaiden Black")
         self.assertEqual(fw.romfs_files()["nextNroPath"], b"sdmc:/switch/ngb-switch/ngb-switch.nro")
         self.assertEqual(fw.romfs_files()["nextArgv"], fw.romfs_files()["nextNroPath"])
 
@@ -75,8 +79,8 @@ class Units(unittest.TestCase):
         d = tempfile.mkdtemp()
         try:
             h = fw.write_inputs(os.path.join(d, "in"), b"M", b"N", b"I", "1.0")
-            self.assertEqual(set(h), {"exefs/main", "exefs/main.npdm", "control/control.nacp",
-                                      "control/icon_AmericanEnglish.dat", "romfs/nextNroPath", "romfs/nextArgv"})
+            self.assertEqual(set(h), {"exefs/main", "exefs/main.npdm", "control/control.nacp", "romfs/nextNroPath",
+                                      "romfs/nextArgv"} | {"control/icon_%s.dat" % lang for lang in fw.LANGUAGES})
             with open(os.path.join(d, "in", "romfs", "nextNroPath"), "rb") as fh:
                 self.assertEqual(fh.read(), b"sdmc:/switch/ngb-switch/ngb-switch.nro")
         finally:
