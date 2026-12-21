@@ -54,8 +54,10 @@ public:
         SpinLockStats s;
         s.contended = contended_.load(std::memory_order_relaxed);
         s.sleeps = sleeps_.load(std::memory_order_relaxed);
+        // Longest wait first (acquire, pairs with the release below): the total read after it already holds that wait,
+        // so a snapshot taken while another thread finishes a wait still has max_wait_ns <= wait_ns.
+        s.max_wait_ns = max_wait_ns_.load(std::memory_order_acquire);
         s.wait_ns = wait_ns_.load(std::memory_order_relaxed);
-        s.max_wait_ns = max_wait_ns_.load(std::memory_order_relaxed);
         return s;
     }
     bool held_by_me() const noexcept {
@@ -99,12 +101,16 @@ private:
             }
             waiters_.fetch_sub(1, std::memory_order_relaxed);
         }
-        const uint64_t w = now_ns() - t0;
+        // Clamped: macOS CLOCK_MONOTONIC was seen stepping back ~12 us between two reads on one thread, which wrapped w
+        // to ~2^64 (max_wait_ns huge, wait_ns wrapped below it in the stress run of the pusher test).
+        const uint64_t t1 = now_ns();
+        const uint64_t w = t1 > t0 ? t1 - t0 : 0;
         contended_.fetch_add(1, std::memory_order_relaxed);
         if (slept) sleeps_.fetch_add(slept, std::memory_order_relaxed);
         wait_ns_.fetch_add(w, std::memory_order_relaxed);
         uint64_t m = max_wait_ns_.load(std::memory_order_relaxed);
-        while (w > m && !max_wait_ns_.compare_exchange_weak(m, w, std::memory_order_relaxed)) {}
+        while (w > m &&
+               !max_wait_ns_.compare_exchange_weak(m, w, std::memory_order_release, std::memory_order_relaxed)) {}
     }
 #ifndef NDEBUG
     static const void* tag() noexcept {
