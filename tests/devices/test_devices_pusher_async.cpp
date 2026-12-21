@@ -605,14 +605,20 @@ TEST(dma_map_reads_ramin_without_the_lock_and_sees_rewrites) {
                 reads.fetch_add(1, std::memory_order_relaxed);
             }
         });
-        for (int i = 0; i < 20000; ++i) {
+        // Rewrite only once the reader runs: on a loaded machine the 20000 writes can finish before the thread starts,
+        // which left the race untested and failed the read count. Then keep writing until it has read during them.
+        while (reads.load() == 0) std::this_thread::yield();
+        const uint64_t before = reads.load();
+        for (int i = 0; i < 20000 || reads.load() < before + 100; ++i) {
             // Base only (limit unchanged), so every consistent snapshot maps to one of the two bases.
             g.w(kPramin + inst + 8, (i & 1) ? 0x30000u : 0x20000u);
         }
         stop.store(true);
         reader.join();
-        CHECK(!torn.load() && reads.load() > 0);
-        CHECK(g.n.lock_stats().max_wait_ns <= g.n.lock_stats().wait_ns);
+        CHECK(!torn.load());
+        CHECK(reads.load() >= before + 100);
+        const auto st = g.n.lock_stats();   // one snapshot: two calls may straddle a wait on the pusher thread
+        CHECK(st.max_wait_ns <= st.wait_ns);
     }
 }
 
