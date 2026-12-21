@@ -10,6 +10,8 @@
 //                        nomp mutes the multipass list. The voice processor still runs every voice (state, notifiers
 //                        and stream consumption are unchanged); only the records to the mixer are dropped.
 //   NGB_APU_SCALAR=1     scalar mixer kernels instead of NEON (same bits; isolates a NEON problem).
+//   NGB_APU_VP=guest     run the paced voice processor from the 4 ms service tick on the guest thread (rc9) instead of
+//                        its own host thread (ADR 0046): a guest stall then skips voice-processor time again.
 //   NGB_APU_SRC=cubic|sinc   resampling kernel (audio_interp.hpp) for the voice pitch interpolation and the output
 //                        pacer's drift correction, instead of linear: cubic (4-tap Catmull-Rom) or sinc (24-tap
 //                        Kaiser-windowed sinc, ~60 dB image rejection). linear = off.
@@ -28,12 +30,13 @@ struct ApuAbFlags {
     bool feed_hold_off = false;  // NGB_APU_PACE=wall
     bool bins_front = false;
     bool scalar = false;
+    bool vp_guest = false;  // NGB_APU_VP=guest
     unsigned list_mute = 0;  // bit 0: 2D list, bit 1: 3D list, bit 2: multipass list
     platform::Interp src = platform::Interp::Linear;  // NGB_APU_SRC
     std::string warn;        // unrecognised values (for the boot log)
 
     bool any() const {
-        return pace_guest || feed_hold_off || bins_front || scalar || list_mute || src != platform::Interp::Linear;
+        return pace_guest || feed_hold_off || bins_front || scalar || vp_guest || list_mute || src != platform::Interp::Linear;
     }
     std::string describe() const {
         std::string s;
@@ -42,6 +45,7 @@ struct ApuAbFlags {
         if (bins_front) s += " NGB_APU_BINS=front";
         if (list_mute) s += list_mute == 0x6 ? " NGB_APU_LISTS=2d" : list_mute == 0x2 ? " NGB_APU_LISTS=no3d" : " NGB_APU_LISTS=nomp";
         if (scalar) s += " NGB_APU_SCALAR=1";
+        if (vp_guest) s += " NGB_APU_VP=guest";
         if (src == platform::Interp::Cubic) s += " NGB_APU_SRC=cubic";
         if (src == platform::Interp::Sinc) s += " NGB_APU_SRC=sinc";
         return s.empty() ? s : s.substr(1);
@@ -70,6 +74,10 @@ struct ApuAbFlags {
         if (const char* v = get("NGB_APU_SCALAR")) {
             if (is(v, "1")) f.scalar = true;
             else if (*v && !is(v, "0")) f.warn += " NGB_APU_SCALAR=" + std::string(v);
+        }
+        if (const char* v = get("NGB_APU_VP")) {
+            if (is(v, "guest")) f.vp_guest = true;
+            else if (*v && !is(v, "thread")) f.warn += " NGB_APU_VP=" + std::string(v);
         }
         if (const char* v = get("NGB_APU_SRC")) {
             if (is(v, "cubic")) f.src = platform::Interp::Cubic;
