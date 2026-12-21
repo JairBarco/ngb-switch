@@ -5,6 +5,7 @@
 #include <vector>
 
 #include "frame_dir.hpp"
+#include "frame_stats.hpp"
 
 #include "../gfx/kelvin.hpp"
 #include "../gfx/nv_renderer.hpp"
@@ -230,6 +231,23 @@ struct HostFrames::Impl final : PgraphTap::Consumer {
         session->draw(overlay_dl);
     }
     std::uint64_t present_ns = 0, flips = 0;
+    // Flash triage (NGB_FLASH_LOG=<file>, local only): every presented frame read back from the output image, its
+    // luma / white fraction / hash written per line (numbers only) and spikes and stale frames counted.
+    std::FILE* flash_log = nullptr;
+    FlashDetector flash;
+    std::uint64_t flash_spikes = 0, flash_stale = 0, flash_frames = 0;
+    void flash_frame(const present::Image& im, const gfx::KelvinStats& k) {
+        const FrameStats f = frame_stats(im.rgba.data(), im.w, im.h);
+        ++flash_frames;
+        for (const auto& e : flash.push(f)) ++(e.stale ? flash_stale : flash_spikes);
+        const auto& w = vk.work();
+        const long long now = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                  std::chrono::steady_clock::now().time_since_epoch()).count();
+        std::fprintf(flash_log, "%llu %lld %.3f %.3f %.5f %016llx %llu %llu %llu %llu %llu\n", (unsigned long long)flips,
+                     now, f.luma, f.luma_centre, f.white, (unsigned long long)f.hash, (unsigned long long)k.draws,
+                     (unsigned long long)w.present_swaps, (unsigned long long)w.present_copies,
+                     (unsigned long long)w.present_fills, (unsigned long long)w.present_fills_skipped);
+    }
     // Per-flip counters for frame-time analysis (NGB_PGRAPH_FRAME_LOG=<file>, local measurement, ADR 0028): wall
     // clock (ms since the epoch, as --timeline), then cumulative render-thread busy and CPU time, GPU time, pipelines
     // and draws. Counts and timings only.
@@ -295,12 +313,16 @@ struct HostFrames::Impl final : PgraphTap::Consumer {
                      return compositor.record(t, &f, overlay_dl, overlay::Color{0, 0, 0, 255},
                                               VkCompositor::Filter::Linear, st);
                  });
-            if (ok && backend->wants(backend->frames)) {
+            const bool want = backend->wants(backend->frames);
+            if (ok && (want || flash_log)) {
                 present::Image shown;
                 ok = offscreen->read_last(&shown);
-                img.w = shown.w;
-                img.h = shown.h;
-                img.rgba = std::move(shown.rgba);
+                if (ok && flash_log) flash_frame(shown, kst);
+                if (want) {
+                    img.w = shown.w;
+                    img.h = shown.h;
+                    img.rgba = std::move(shown.rgba);
+                }
             }
         } else if (backend->wants(backend->frames)) {
             ok = vk.read(s, &img);
@@ -347,6 +369,7 @@ std::unique_ptr<HostFrames> HostFrames::start(const Options& o, std::string* err
                                                  &impl->tap->memory());
     impl->kelvin->set_log([](const std::string& l) { std::fprintf(stderr, "%s\n", l.c_str()); });
     impl->readback_all = std::getenv("NGB_PGRAPH_READBACK") != nullptr;
+    if (const char* f = std::getenv("NGB_FLASH_LOG")) impl->flash_log = std::fopen(f, "w");
     // ADR 0028 A/B: NGB_PGRAPH_CPU_FF=1 keeps the fixed-function transform on the CPU.
     if (std::getenv("NGB_PGRAPH_CPU_FF")) impl->vk.set_gpu_ff(false);
     // ADR 0028 option 4: NGB_PGRAPH_SPEC=off|sync|async (default async) and the pipeline cache under the user's cache
@@ -485,6 +508,7 @@ HostFrames::~HostFrames() {
     if (impl_ && impl_->tap) impl_->tap->stop();
     if (impl_ && impl_->split) impl_->split->stop();
     if (impl_ && impl_->frame_log) std::fclose(impl_->frame_log);
+    if (impl_ && impl_->flash_log) std::fclose(impl_->flash_log);
 }
 
 void HostFrames::finish() {
@@ -622,6 +646,12 @@ std::string HostFrames::summary() const {
                       (unsigned long long)w.present_swaps, (unsigned long long)w.present_copies,
                       (unsigned long long)w.present_fills, (unsigned long long)w.present_fills_skipped);
         out += t;
+        if (impl_->flash_log) {
+            std::snprintf(t, sizeof t, "\npgraph: flash frames=%llu spikes=%llu stale=%llu",
+                          (unsigned long long)impl_->flash_frames, (unsigned long long)impl_->flash_spikes,
+                          (unsigned long long)impl_->flash_stale);
+            out += t;
+        }
         std::snprintf(t, sizeof t, "\npgraph: memory rings_mb=%.1f ring_grows=%llu targets_mb=%.1f target_peak_mb=%.1f evicted=%llu",
                       impl_->vk.ring_bytes() / 1048576.0, (unsigned long long)w.ring_grows,
                       impl_->vk.target_bytes() / 1048576.0, w.target_peak_bytes / 1048576.0,
