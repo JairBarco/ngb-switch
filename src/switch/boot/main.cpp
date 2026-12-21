@@ -126,8 +126,6 @@ void pin_io_worker() {
     svcSetThreadPriority(CUR_THREAD_HANDLE, platform::kIoThreadPriority);
 }
 
-// Pipeline compile worker (VkNvRenderer): the I/O worker's core, one priority step below it (kCompileThreadPriority).
-#if NGB_HAVE_PGRAPH_VK
 // ADR 0046: the voice processor's thread runs next to the mixer, on the audio core at the audio priority.
 void pin_apu_vp() {
     const int core = platform::audio_core(g_cores);
@@ -135,6 +133,8 @@ void pin_apu_vp() {
     svcSetThreadPriority(CUR_THREAD_HANDLE, platform::kAudioThreadPriority);
 }
 
+#if NGB_HAVE_PGRAPH_VK
+// Pipeline compile worker (VkNvRenderer): the I/O worker's core, one priority step below it (kCompileThreadPriority).
 void pin_compile_worker() {
     const int core = platform::io_core(g_cores);
     if (core >= 0) svcSetThreadCoreMask(CUR_THREAD_HANDLE, core, 1u << core);
