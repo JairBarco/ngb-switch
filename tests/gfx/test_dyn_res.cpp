@@ -122,4 +122,28 @@ TEST(reset_restores_the_ceiling) {
     CHECK_NEAR(c.scale(), 1.5, 1e-9);
 }
 
+// rc9 console log: custom preset, ceiling 2.25, 22.8-24.3 GPU ms at 2.0 .. 1.25 (barely pixel-bound): it stepped
+// 2.0 -> 1.75 -> 1.5 -> 1.25 -> 1.0, one render-target rebuild per step. The predicted jump reaches the same floor in
+// fewer changes, and a pixel-bound GPU lands on its final step in one change.
+TEST(far_over_budget_jumps_to_the_fitting_step) {
+    Gpu flat;
+    flat.fixed = 22.0;
+    flat.k = 0.2;
+    DynResController c;
+    c.reset(2.25);
+    double t = 0;
+    run(c, flat, 60, &t);
+    CHECK_NEAR(c.scale(), 1.0, 1e-9);
+    CHECK(c.changes() <= 3);
+    Gpu pix;
+    pix.fixed = 0;
+    pix.k = 24.0 / 4.0;   // 24 ms at 2.0
+    DynResController d;
+    d.reset(2.0);
+    t = 0;
+    run(d, pix, 60, &t);
+    CHECK_EQ(d.changes(), 1);
+    CHECK_NEAR(d.scale(), 1.5, 1e-9);   // 13.5 ms: fits; 1.75 (18.4 ms) does not
+}
+
 TEST_MAIN("dyn_res")

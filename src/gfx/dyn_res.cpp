@@ -2,6 +2,7 @@
 #include "dyn_res.hpp"
 
 #include <algorithm>
+#include <cmath>
 
 namespace ngb::gfx {
 
@@ -46,6 +47,11 @@ bool DynResController::feed(double gpu_ms, double now_ms) {
         }
         ++idx_;
         if (gpu_ms > budget * cfg_.jump_at && idx_ + 1 < steps_.size()) ++idx_;
+        // rc10: straight to the step the pixel model predicts fits (GPU time about proportional to pixels), instead of
+        // one step per cooldown: every step re-creates the render targets, so 2.0 -> 1.0 at 23 ms of 16.7 was four
+        // rebuilds where one or two do. Never further than the step that fits; the floor still holds.
+        const double fit = steps_[idx_ - 1] * std::sqrt(budget * cfg_.down_at / gpu_ms);
+        while (idx_ + 1 < steps_.size() && steps_[idx_] > fit + 1e-9) ++idx_;
         last_was_up_ = false;
         last_change_ = now_ms;
         over_ = under_ = 0;
