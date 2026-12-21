@@ -54,13 +54,13 @@ class Units(unittest.TestCase):
 
     def test_install_text_next_to_the_nsp(self):
         d = tempfile.mkdtemp()
-        nsp = os.path.join(d, t.NSP_NAME % "0.9.0-rc9")
+        nsp = os.path.join(d, t.NSP_NAME % "0.9.0-rc10")
         open(nsp, "wb").write(b"x" * 10)
-        p = t.write_install(nsp, "ab" * 32, "0.9.0-rc9")
+        p = t.write_install(nsp, "ab" * 32, "0.9.0-rc10")
         self.assertEqual(p, os.path.join(d, "INSTALL-NSP.txt"))
         text = open(p, encoding="utf-8").read()
         self.assertNotRegex(text, r"@[A-Z_]+@")
-        for needle in ("0.9.0-rc9", "ngb-switch-0.9.0-rc9.nsp", "10 bytes", "ab" * 32, "0x" + t.title_id().upper(),
+        for needle in ("0.9.0-rc10", "ngb-switch-0.9.0-rc10.nsp", "10 bytes", "ab" * 32, "0x" + t.title_id().upper(),
                        "exFAT", "DBI", "sigpatches", "second time", "sdmc:/switch/ngb-switch", "boot-ui.log", "Fallback"):
             self.assertIn(needle, text)
         self.assertIn(b"\r\n", open(p, "rb").read())
