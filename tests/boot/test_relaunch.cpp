@@ -80,6 +80,11 @@ int main() {
         CHECK(start_check(0, relaunch_marker_exists(path)) == StartCheck::Normal);
         CHECK(!write_relaunch_marker("/nonexistent-dir-for-test/relaunch-pending", 1));
     }
+    {   // The setup-finished exit is a notice, never the failure screen; real failures still are.
+        CHECK(!splash_failed(true, true, true));
+        CHECK(!splash_failed(false, false, false));
+        CHECK(splash_failed(true, false, false) && splash_failed(false, true, false));
+    }
     if (failures) return 1;
     std::printf("test_relaunch: ok\n");
     return 0;

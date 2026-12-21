@@ -821,8 +821,9 @@ int main(int argc, char** argv) {
     }
     if (game_bad) {
         // Missing or truncated part, bad header or index: say so on the boot screen and in boot-ui.log, no game start.
+        // A dropped chain is the setup-finished notice instead (not a failure).
         if (!chain_failed) milestone("GAME_FILES_BAD", game_msg);
-        boot_progress_set(BootStage::Failed, game_msg);
+        boot_progress_set(chain_failed ? BootStage::Done : BootStage::Failed, game_msg);
         std::snprintf(job.status, sizeof job.status, "%s", game_msg);
         job.rc = 2;
         job.done.store(true, std::memory_order_release);
@@ -1669,7 +1670,7 @@ int main(int argc, char** argv) {
                     // No chained start (forwarder, emulator, limit reached): say so and exit instead of waiting forever.
                     if (boot::relaunch_action(true, false) == boot::RelaunchAction::ExitWithMessage) {
                         milestone("SETUP_DONE", boot::kSetupDoneMessage);
-                        boot_progress_set(BootStage::Failed, boot::kSetupDoneMessage);
+                        boot_progress_set(BootStage::Done, boot::kSetupDoneMessage);   // a notice, not the failure screen
                         setup_exit_at = now_ms() + boot::kSetupDoneShowMs;
                     }
                 }
@@ -1754,8 +1755,10 @@ int main(int argc, char** argv) {
             bi.stall_ms = tn > bp.last_progress_ms ? tn - bp.last_progress_ms : 0;
             bi.stalled = bp.stalled;
             copy_last_lines(bi, bp, 0);
-            const bool failed = done && job.rc != 0;
+            const bool setup_done = setup_exit_at != 0;   // first-time setup finished, the player starts the game again
+            const bool failed = boot::splash_failed(done && job.rc != 0, false, setup_done);
             if (failed) bi.stage = present::SplashStage::Failed;
+            if (setup_done && bi.stage == present::SplashStage::Failed) bi.stage = present::SplashStage::Done;
             static bool fail_logged = false;   // once: why the splash says "could not start", before it waits or exits
             if (bi.stage == present::SplashStage::Failed && !fail_logged) {
                 fail_logged = true;
@@ -1783,6 +1786,9 @@ int main(int argc, char** argv) {
             if (relaunch_exit_at) {   // the restart notice, over the black screen and over everything else
                 ui_in.banner = true;
                 bi.banner = boot::kRelaunchMessage;
+            } else if (setup_done) {   // "First-time setup finished: start Ninja Gaiden Black again", until the exit
+                ui_in.banner = true;
+                bi.banner = boot::kSetupDoneMessage;
             }
             const present::BootView bview = boot_ui.update(ui_in);
             if (bview != present::BootView::Hidden) {
