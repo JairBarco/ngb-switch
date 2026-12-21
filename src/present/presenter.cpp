@@ -28,15 +28,29 @@ bool Presenter::open(OutputMode m) {
 
 bool Presenter::apply_mode(OutputMode m) {
     const Extent e = extent_for(m);
+    const Extent before = extent_;
     mode_ = m;
     if (e == extent_) return true;
-    extent_ = e;
-    if (!b_.resize(e)) {
-        state_ = PresenterState::Failed;
-        return false;
+    // A recreation can fail transiently (memory, a display race around a dock change): once more, then back to the size that
+    // was working. The mode stays the requested one (the caller's mode handling then proceeds once), the swapchain keeps the
+    // previous size and the display scales it, instead of ending the process.
+    bool ok = b_.resize(e);
+    if (!ok) {
+        ++stats_.recreate_retries;
+        ok = b_.resize(e);
     }
-    ++stats_.recreations;
-    return true;
+    if (ok) {
+        extent_ = e;
+        ++stats_.recreations;
+        return true;
+    }
+    if (before.w > 0 && before.h > 0 && b_.resize(before)) {
+        ++stats_.recreate_fallbacks;
+        return true;   // extent_ unchanged
+    }
+    extent_ = e;
+    state_ = PresenterState::Failed;
+    return false;
 }
 
 bool Presenter::set_mode(OutputMode m) {
@@ -183,8 +197,10 @@ bool NullBackend::open(Extent e) {
 }
 
 bool NullBackend::resize(Extent e) {
-    events.push_back("resize " + ext_str(e) + (fail_resize ? " FAIL" : ""));
-    if (fail_resize || !opened) return false;
+    const bool transient = fail_resizes > 0;
+    if (transient) --fail_resizes;
+    events.push_back("resize " + ext_str(e) + (fail_resize || transient ? " FAIL" : ""));
+    if (fail_resize || transient || !opened) return false;
     extent = e;
     return true;
 }

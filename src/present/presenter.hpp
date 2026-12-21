@@ -88,6 +88,8 @@ public:
 struct PresentStats {
     std::uint64_t frames = 0;           // frames the backend accepted
     std::uint64_t recreations = 0;      // swapchain recreations after a mode change
+    std::uint64_t recreate_retries = 0;    // a mode-change recreation failed and was tried once more
+    std::uint64_t recreate_fallbacks = 0;  // both tries failed and the previous size was restored instead
     std::uint64_t submit_failures = 0;
     std::uint64_t gpu_clears = 0;       // frames of `frames` that the backend cleared itself (clear_present)
     std::uint64_t gpu_frames = 0;       // frames of `frames` recorded on the GPU (present_gpu)
@@ -105,7 +107,8 @@ public:
     // Opens the backend at the mode's extent. False (state Failed) when the backend refuses.
     bool open(OutputMode m);
     // Mode change. Recreates the swapchain when the extent changes. Called inside a frame it is deferred to end_frame().
-    // Returns false only when a recreation was attempted and failed (state Failed).
+    // One retry, then back to the previous size (stats recreate_retries / recreate_fallbacks, the mode still changes);
+    // false only when the previous size cannot be restored either (state Failed).
     bool set_mode(OutputMode m);
     // Frame composition: begin_frame() returns the frame image, sized to the extent and cleared to `clear` (alpha forced
     // to 255: the display layer is opaque). The caller draws into it; end_frame() submits it.
@@ -180,6 +183,7 @@ public:
     GpuTargetState last_gpu_state;
     bool gpu_clear = false;             // pretend to be a GPU backend: clear_present() accepts and logs "clear ..."
     bool fail_open = false, fail_resize = false;
+    int fail_resizes = 0;               // fail the next N resizes (a transient failure), then succeed
     long fail_submit_at = -1;           // 0-based submit index that fails, -1 never
     bool opened = false;
     Extent extent;
