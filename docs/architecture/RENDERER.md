@@ -370,7 +370,12 @@ Map semantics (hardware behaviour as documented for NV2x shadow buffers and as x
   stage moves the image to `SHADER_READ_ONLY` outside the render pass and `begin_pass` moves it back. Multisampled zeta
   images (MSAA on) are not sampled: such stages read lit.
 - **Unverified on hardware**: the operand order and the exact PCF weights are taken from the documentation; the
-  harness frames (cave scenes, shadow under the character) are the check until a console A/B.
+  harness frames are the check until a console A/B.
+- **Harness (first-mission cave, scale 1.5).** The title draws one 128×128 Z24S8 map per frame (no polygon offset),
+  samples it with `GEQUAL`, a linear filter and border addressing, and uses the result's alpha: Legacy and Lit give the
+  same image (alpha 1 both ways). Map: a soft character shadow on the ground, small stone shadows on the cave floor,
+  and the hatched stripes Lit leaves on the rock walls are gone; no black blobs. GPU time per flip within noise of Lit
+  (the shadow pass is drawn in every mode; sampling adds no measurable cost).
 Goldens `nv_shadow_legacy`, `nv_shadow_lit` and `nv_shadow_map` (synthetic) pin all three on the CPU reference and on
 Vulkan (max delta 0 on MoltenVK).
 
