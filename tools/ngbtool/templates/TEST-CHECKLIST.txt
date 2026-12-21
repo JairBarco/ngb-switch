@@ -6,17 +6,17 @@ NRO sha256 @NRO_SHA@
 NRO size   @NRO_BYTES@ bytes
 Package    @CREATED@, game files: @GAME_MODE@
 @PROFILE_NOTE@
-rc10 REPLACES rc9. Install it as INSTALL.txt says (rsync, not a Finder drag), run in application mode (hold R while
+rc10 REPLACES rc9. Install it as INSTALL.txt says (rsync -rtv, not a Finder drag), run in application mode (hold R while
 opening a game), at the default settings, with the console charged or on the charger. Write this sha256 on every
 report. Tick each line PASS, FAIL or SKIP with a short note. No ngb-env.txt unless a test asks for it.
 
 Tests
 -----
-[ ] 1. First start     fresh card: "First-time setup" notice, then the game restarts (or says start it again). Then the
+[ ] 1. First start     fresh card: "First-time setup complete - restarting" (or "First-time setup finished: start Ninja Gaiden Black again", then start it again). Then the
                        "Preparing shaders N / M" screen (B or + skips it). boot-ui.log has a PREWARM line when it ran
                        to the end. Second launch: no waiting. Note how long the shader screen took.
 [ ] 2. Boot and quit   black screen is normal; the title comes up. + is Start and never quits. Hold + and - for 3 s
-                       quits to the homebrew menu; HOME works. Minus + R (0.5 s) opens the settings menu.
+                       quits to the homebrew menu; HOME works. Minus+R (0.5 s) opens the settings menu.
 [ ] 3. Clocks          the new performance configuration. In the newest diag-NNN.txt or boot.log send the OC_CLOCKS,
                        OC_RATES and OC_SOC lines. Docked and handheld, one level each: does it feel smoother than
                        rc9? Loading screens should be shorter (CPU boost). Overclock must read Off; clocks are stock
@@ -38,6 +38,7 @@ Tests
 [ ] 9. A fight         (most useful) no ngb-env.txt, Balanced, handheld: 2-3 minutes in a fight with several enemies. Say
                        smooth, uneven or slow. Send the newest diag-NNN.txt (PROF_CLASS, WORST) and boot-ui.log. Do the
                        same fight docked if you can.
+@OVERCLOCK_LINE@
 
 What is new in rc10 (since rc9)
 -------------------------------
@@ -48,8 +49,8 @@ What is new in rc10 (since rc9)
   - HOME icon in all 16 languages.
   - The shadow map (NGB_PGRAPH_SHADOWS=map) is off by default and only in builds that include it.
 
-A/B recipes (one line in ngb-env.txt per run)
----------------------------------------------
+A/B recipes (one ngb-env.txt key per run)
+------------------------------------------
 Only when we ask. Same save, same place, same 3-5 minutes. Run A has no ngb-env.txt. Run B has ONE line from the list
 and nothing else; delete the file after. Note each run's diag-NNN.txt (the number is in boot-ui.log, DIAG_LOG) and tell us
 which run was better. Make the file on a computer: a plain-text file named exactly ngb-env.txt (not .txt.txt) in
@@ -57,7 +58,8 @@ switch/ngb-switch/, one KEY=VALUE per line. An unknown key is ignored (boot log:
 
   NGB_APU_VP=guest          sound chip on the game thread (rc9 timing): do breaks come back?
   NGB_APU_SRC=linear        rc9 resampling: duller highs?
-  NGB_APU_PACE=wall|guest   sound pacing on the wall clock or on the game's clock: echo, repeats, drift?
+  NGB_APU_PACE=wall         sound on the wall clock without stream holds: echo, repeated music?
+  NGB_APU_PACE=guest        sound on the game's own clock (rc5 way): crackle, drift?
   NGB_APU_REVERB=1          room reverb on (=0 forces it off): more like the original?
   NGB_PREWARM_PHASE=0       no "Preparing shaders" screen; shaders build while you play (delete cache/pipelines first)
   NGB_PGRAPH_SHADOWS=map    shadow map (only in builds that include it); =legacy is the rc6 shadows
@@ -68,7 +70,20 @@ switch/ngb-switch/, one KEY=VALUE per line. An unknown key is ignored (boot log:
   NGB_DYN_RES=0             dynamic resolution off: smoother or sharper?
   NGB_OC_PROBE=1            one extra OC_PROBE clock line (nothing else changes)
 
-Diag lines: AUDIO and APU_VOICES (sound), PIPELINES and HITCH (shaders, hitches), PREWARM (first-launch build), OC_* (clocks),
+Older switches, only when asked:
+  NGB_PUSHER=sync           game thread reads the drawing commands (async is the default): shadows, flicker, freezes
+  NGB_PGRAPH_GPU_VP=0       vertex programs on the processor again
+  NGB_PGRAPH_BC=0           textures decoded on the processor (cave-wall seam)
+  NGB_PGRAPH_SYNC_UBER=1    old first-use pipeline compile (HITCH lines: skipped_draws, sync_compiles)
+  NGB_PACE_PHASE_LOCK=1     lock frames to the display phase (PACING_STATS)
+  NGB_APU_BINS=front        only the front speaker channels are mixed
+  NGB_APU_LISTS=2d          only the 2D voice list sounds; which sounds vanish? (APU_VOICES)
+  NGB_APU_LISTS=no3d        3D voices muted
+  NGB_APU_LISTS=nomp        multipass voices muted
+  NGB_APU_SCALAR=1          sound mixed with plain code instead of vector code
+  NGB_GAME_SPEED_BACKOFF=0  rc6 game-speed control (GAME_SPEED_BACKOFF line)
+
+Diag lines: AUDIO and APU_VOICES (sound), PIPELINES and HITCH (shaders, hitches; skipped_draws), PREWARM (first-launch build), OC_* (clocks),
 PROF_CLASS and WORST (slow frames), PUSHER, RENDER_PHASES, SPLIT, FRAMES (timing), CRASH (why a run ended).
 
 Report template (copy it into your message)

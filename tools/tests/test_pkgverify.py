@@ -286,11 +286,11 @@ class Texts(Base):
             self.assertIn(m["nro_sha256"], t)
             self.assertIn(str(m["nro_bytes"]), t)
             self.assertNotRegex(t, r"@[A-Z_]+@")
-        for needle in ("Boot", "Video", "Audio", "Input", "Save/load", "FPS feel", "Performance, Balanced, Quality",
-                       "out-of-memory", "boot-ui.log", "boot-stage.txt", "boot.log", "diag-NNN.txt", "logs/", "Overclock",
+        for needle in ("First start", "Clocks", "Shaders", "Sound", "Flicker", "Stops", "OC_CLOCKS", "OC_RATES", "OC_SOC",
+                       "PREWARM", "APU_VOICES", "out-of-memory", "boot-ui.log", "diag-NNN.txt", "logs/", "Overclock",
                        "NEVER send saves/", "First-time setup finished", "start Ninja Gaiden Black again", "rsync -rtv",
-                       "application mode", "Minus+R", "skip_intro", "A/B recipes", "First-time setup complete",
-                       "Handheld vs docked", "NGB_APU_VP=guest      rc9 sound timing"):
+                       "application mode", "Minus+R", "A/B recipes", "First-time setup complete",
+                       "NGB_APU_VP=guest", "NGB_DYN_RES=0", "NGB_OC_PROBE=1"):
             self.assertIn(needle, chk)
         # every ngb-env.txt key the build reads is in the A/B recipes section, with the diag lines to read
         recipes = chk[chk.index("A/B recipes (one ngb-env.txt key per run)"):]
