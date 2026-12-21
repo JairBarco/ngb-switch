@@ -104,8 +104,9 @@ def build(elf: str, out_dir: str, keys: Optional[str], icon_arg: Optional[str], 
     shutil.copyfile(os.path.join(tmp, "main.npdm"), os.path.join(inputs, "exefs", "main.npdm"))  # NOSONAR path built under a folder validated by checked_path
     with open(os.path.join(inputs, "control", "control.nacp"), "wb") as fh:  # NOSONAR path built under a folder validated by checked_path
         fh.write(fw.make_nacp(version=version))
-    with open(os.path.join(inputs, "control", "icon_AmericanEnglish.dat"), "wb") as fh:  # NOSONAR path built under a folder validated by checked_path
-        fh.write(icon)
+    for rel, data in fw.icon_files(icon).items():
+        with open(os.path.join(inputs, *rel.split("/")), "wb") as fh:  # NOSONAR path built under a folder validated by checked_path
+            fh.write(data)
     if game_dir:
         dst = os.path.join(inputs, "romfs", "game")
         r = subprocess.run(["cp", "-Rc", "--", game_dir, dst], capture_output=True)  # NOSONAR absolute validated paths, "--" ends options; APFS clone
