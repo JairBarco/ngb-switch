@@ -774,6 +774,69 @@ int main() {
                         (unsigned long long)mps.ondemand_compiles, (unsigned long long)rq.prewarm_requeues,
                         (unsigned long long)(rq1.ondemand_compiles - mps2.ondemand_compiles));
             if (!mok) ++failed;
+            // Stable 30 (NvQuality::keep_other_msaa_warm): recipes first drawn after the other-count prewarm was queued get
+            // their twin at the other count too, so an MSAA step later in the session compiles nothing. Without the
+            // flag the queue is one shot (as before) and the renderer says the other count is not current.
+            for (const bool keep : {false, true}) {
+                ngb::gfx::MemFileSystem fs4;
+                fs4.make_dirs("cache/pipelines");
+                ngb::gfx::NvQuality ms;
+                ms.msaa = 4;
+                ms.keep_other_msaa_warm = keep;
+                ngb::pgraph::VkNvRenderer kw;
+                bool kok = kw.open(gipa);
+                kw.set_async_uber(true);
+                if (kok) kw.set_quality(ms);
+                const int ksn = kok ? kw.samples() : 1;
+                kw.set_prewarm_also_samples({1, 4});
+                kok = kok && kw.open_pipeline_cache(fs4, "cache/pipelines");
+                std::vector<ngbt_nv::Stream> scenes = ngbt_nv::all_scenes();
+                auto settle = [&kw] {
+                    for (int i = 0; i < 20000; ++i) {
+                        kw.wait_pipelines();
+                        kw.prewarm_tick();
+                        if (kw.prewarm_pending() == 0 && i > 2) break;
+                    }
+                    kw.wait_pipelines();
+                    kw.prewarm_tick();
+                };
+                for (std::size_t k = 0; k < scenes.size() / 2; ++k) {
+                    Image i;
+                    kok = kok && ngbt_nv::run(scenes[k], kw, &i);
+                }
+                settle();   // the one-shot queue: the first half's recipes at 1x
+                const auto k1 = kw.pipeline_stats();
+                for (std::size_t k = scenes.size() / 2; k < scenes.size(); ++k) {
+                    Image i;
+                    kok = kok && ngbt_nv::run(scenes[k], kw, &i);
+                }
+                settle();
+                const auto k2 = kw.pipeline_stats();
+                ngb::gfx::NvQuality one = ms;
+                one.msaa = 1;
+                kw.set_quality(one);
+                settle();
+                const auto k3 = kw.pipeline_stats();
+                for (ngbt_nv::Stream& sc : scenes) {
+                    Image i;
+                    kok = kok && ngbt_nv::run(sc, kw, &i);
+                }
+                const auto k4 = kw.pipeline_stats();
+                // keep: current after the second half and nothing compiles on demand after the step; not keep: stale.
+                const bool grew = k2.recipes_known > k1.recipes_known;
+                bool want = kok;
+                if (ksn > 1 && grew) {
+                    want = want && (keep ? k2.prewarm_other_ready == 1 && k4.ondemand_compiles == k3.ondemand_compiles
+                                         : k2.prewarm_other_ready == 0);
+                }
+                std::printf("  other MSAA count kept warm (%s): %s (%dx, recipes %llu -> %llu, ready %llu -> %llu, on-demand after "
+                            "the step %llu)\n", keep ? "on" : "off", want ? "ok" : "FAIL", ksn,
+                            (unsigned long long)k1.recipes_known, (unsigned long long)k2.recipes_known,
+                            (unsigned long long)k1.prewarm_other_ready, (unsigned long long)k2.prewarm_other_ready,
+                            (unsigned long long)(k4.ondemand_compiles - k3.ondemand_compiles));
+                if (!want) ++failed;
+                kw.close();
+            }
         }
         // Damaged cache files (truncated, flipped bytes, garbage, version header changed): the renderer must open,
         // ignore them and still draw correctly.

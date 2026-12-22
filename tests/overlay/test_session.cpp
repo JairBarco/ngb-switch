@@ -510,7 +510,7 @@ TEST(script_opens_edits_saves_and_the_file_reloads) {
     CHECK(r.pause.requests == (std::vector<bool>{true, false}));
     // What was edited is what was saved.
     const std::string text = slurp(r.path);
-    CHECK(text.find("config_version = 15") != std::string::npos);
+    CHECK(text.find("config_version = 16") != std::string::npos);
     st::LoadResult lr = st::load_from_file(r.path);
     CHECK(lr.diag.ok() && lr.diag.warnings.empty());
     CHECK(lr.settings.docked.anisotropic == 8 && lr.settings.docked.shadow_quality == st::ShadowQuality::Off);

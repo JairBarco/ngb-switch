@@ -190,9 +190,14 @@ struct NvQuality {
     // into a render target larger than the frame is first upscaled to the target's size with FSR1 EASU + RCAS (once per
     // movie frame), and the title's draw samples that image. Off: the frame as uploaded (bilinear in the title's draw).
     bool movie_fsr = true;
+    // Stable 30 (settings v16, off by default): not an image knob. While set, the renderer keeps every pipeline recipe,
+    // also the ones first drawn in this session, built in the background at the presets' other MSAA count as well, so
+    // the mode's MSAA step finds its pipelines (VkNvRenderer::set_prewarm_also_samples names the counts).
+    bool keep_other_msaa_warm = false;
     bool operator==(const NvQuality& o) const {
         return scale == o.scale && anisotropy == o.anisotropy && msaa == o.msaa && lod_bias == o.lod_bias &&
-               shadow_maps == o.shadow_maps && shadow_pcf == o.shadow_pcf && movie_fsr == o.movie_fsr;
+               shadow_maps == o.shadow_maps && shadow_pcf == o.shadow_pcf && movie_fsr == o.movie_fsr &&
+               keep_other_msaa_warm == o.keep_other_msaa_warm;
     }
     bool operator!=(const NvQuality& o) const { return !(*this == o); }
 };

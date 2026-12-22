@@ -150,6 +150,7 @@ public:
         std::uint64_t urgent_built = 0;    // rc11 P1: twins built on the urgent compile thread
         double urgent_ms = 0;
         std::uint64_t prewarm_left = 0;    // recipes not handed to the compile worker yet
+        bool prewarm_other_ready = false;  // every known recipe is also queued at the presets' other MSAA count (Stable 30)
         // The SD-card cache across launches: blob bytes loaded at open (0 = cold or driver mismatch), creation-feedback
         // hits/misses, recipes.bin status at open (missing / ok / corrupt ...).
         std::uint64_t cache_loaded = 0, cache_hits = 0, cache_misses = 0;

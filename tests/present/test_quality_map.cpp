@@ -6,6 +6,7 @@
 #include "../platform/check.hpp"
 
 #include "../../src/gfx/quality_map.hpp"
+#include "../../src/gfx/stable30.hpp"
 
 using namespace ngb;
 
@@ -104,6 +105,37 @@ TEST(a_settings_file_reaches_the_renderer) {
     CHECK(r.diag.ok() && r.diag.warnings.empty());
     const gfx::NvQuality q = gfx::nv_quality_for(settings::resolve(r.settings, settings::OperationMode::Handheld));
     CHECK(std::abs(q.scale - 1.5) < 1e-9 && q.anisotropy == 8 && q.msaa == 2 && q.lod_bias == 0.5f);
+}
+
+// Stable 30 (v16): the key alone changes nothing the renderer gets (level 0 is the preset); the levels offered per preset
+// follow the preset's knobs and its dynamic-resolution floor, and no level raises anything.
+TEST(stable30_setting_leaves_the_preset_quality_and_levels_follow_the_preset) {
+    for (const bool docked : {false, true})
+        for (int qi = 0; qi < settings::kQualityPresetCount - 1; ++qi) {
+            settings::Settings s;
+            settings::GraphicsProfile& p = docked ? s.docked : s.handheld;
+            settings::apply_quality_preset(p, static_cast<settings::QualityPreset>(qi), docked, true);
+            const auto mode = docked ? settings::OperationMode::Docked : settings::OperationMode::Handheld;
+            const gfx::NvQuality off = gfx::nv_quality_for(settings::resolve(s, mode));
+            p.stable30 = true;
+            const settings::ResolvedGraphics rg = settings::resolve(s, mode);
+            const gfx::NvQuality on = gfx::nv_quality_for(rg);
+            CHECK(on == off);
+            CHECK(gfx::stable30_apply(on, 0, gfx::dyn_res_plan_for(rg).floor) == off);
+            const double floor = gfx::dyn_res_plan_for(rg).floor;
+            const unsigned avail = gfx::stable30_available(on, floor);
+            CHECK(((avail >> 2) & 1u) == (on.msaa > 1 ? 1u : 0u));
+            CHECK(((avail >> 5) & 1u) == (on.anisotropy > 1 ? 1u : 0u));
+            gfx::NvQuality prev = on;
+            for (int l = 1; l < gfx::kStable30Levels; ++l) {
+                const gfx::NvQuality q = gfx::stable30_apply(on, l, floor);
+                CHECK(q.scale <= prev.scale && q.msaa <= prev.msaa && q.anisotropy <= prev.anisotropy);
+                CHECK(q.shadow_maps == on.shadow_maps && q.movie_fsr == on.movie_fsr && q.lod_bias == on.lod_bias);
+                if (!((avail >> l) & 1u)) CHECK(q == prev);   // a level not offered changes nothing
+                prev = q;
+            }
+            CHECK(prev.scale <= gfx::kStable30SubNativeScale + 1e-9 && prev.msaa == 1 && prev.anisotropy == 1 && !prev.shadow_pcf);
+        }
 }
 
 // rc11 FSR1 upscaler: only the Performance preset with `upscaling` on (supervisor 2026-12-21); Balanced, Quality, Enhanced
