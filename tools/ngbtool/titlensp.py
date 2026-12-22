@@ -22,6 +22,7 @@ from typing import Optional
 from . import forwarder as fw
 from . import paths
 from . import recipes as recipes_mod
+from . import version as version_mod
 
 # v2 from rc10: a new title ID so HOME shows the new icon (rc7.1-rc9 used aio:v1 = 0x015F6E3AB03DF000 and HOME kept
 # a cached icon). Saves, settings and caches live on sdmc:/switch/ngb-switch, so they carry over.
@@ -140,12 +141,16 @@ def build(elf: str, out_dir: str, keys: Optional[str], icon_arg: Optional[str], 
     return final
 
 
-def render_install(nsp_name: str, size: int, sha: str, version: str, tid: str) -> str:
-    """INSTALL-NSP.txt (tools/ngbtool/templates/, placeholders @NAME@) for the all-in-one NSP."""
+def render_install(nsp_name: str, size: int, sha: str, version: str, tid: str, build_id: Optional[str] = None) -> str:
+    """INSTALL-NSP.txt (tools/ngbtool/templates/, placeholders @NAME@) for the all-in-one NSP.
+
+    @BUILD_ID@ is the program's build id ("ngb-switch 0.9.0-rc11 (<git short hash>)", version.build_id()), the same
+    text package.render_texts puts in INSTALL.txt and the NRO shows in its menu footer."""
     with open(TEMPLATE, encoding="utf-8") as fh:
         t = fh.read()
+    bid = build_id if build_id is not None else version_mod.build_id()
     for k, v in (("@VERSION@", version), ("@NSP_NAME@", nsp_name), ("@NSP_BYTES@", str(size)),
-                 ("@NSP_SHA@", sha), ("@TITLE_ID@", tid.upper())):
+                 ("@NSP_SHA@", sha), ("@TITLE_ID@", tid.upper()), ("@BUILD_ID@", bid)):
         t = t.replace(k, v)
     if re.search(r"@[A-Z_]+@", t):
         raise fw.ForwarderError("unfilled placeholder in template %s" % INSTALL_NAME)

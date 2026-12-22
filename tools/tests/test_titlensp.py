@@ -65,6 +65,20 @@ class Units(unittest.TestCase):
             self.assertIn(needle, text)
         self.assertIn(b"\r\n", open(p, "rb").read())
 
+    def test_install_text_states_the_build_id(self):
+        # the same "ngb-switch <version> (<short hash>)" text as INSTALL.txt and the NRO's menu footer; never a fixed sha
+        text = t.render_install("x.nsp", 1, "ab" * 32, "0.9.0-rc11", "01F2936F41602000",
+                                build_id="ngb-switch 0.9.0-rc11 (0123abcd)")
+        self.assertIn("Build     ngb-switch 0.9.0-rc11 (0123abcd)", text)
+        with mock.patch.object(t.version_mod, "git_short_hash", return_value="fedcba98"):
+            text = t.render_install("x.nsp", 1, "ab" * 32, "0.9.0-rc11", "01F2936F41602000")
+        self.assertIn("(fedcba98)", text)
+        self.assertNotRegex(text, r"@[A-Z_]+@")
+        with open(t.TEMPLATE, encoding="utf-8") as fh:
+            tmpl = fh.read()
+        self.assertIn("@BUILD_ID@", tmpl)
+        self.assertNotRegex(tmpl.split("@BUILD_ID@")[0][-80:], r"[0-9a-f]{8}\)")
+
 
 if __name__ == "__main__":
     unittest.main()

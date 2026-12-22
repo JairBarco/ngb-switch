@@ -5,6 +5,7 @@ File      @NSP_NAME@
 Size      @NSP_BYTES@ bytes
 sha256    @NSP_SHA@
 Title ID  0x@TITLE_ID@
+Build     @BUILD_ID@   (the Settings menu footer shows the same)
 
 This file was built on YOUR computer from YOUR OWN disc and contains the game's files. Keep it to yourself: do not
 share, upload or post it. This is not legal advice. Licences and third-party notices are in the licenses/ folder
@@ -18,6 +19,13 @@ What changed in rc11: the same list as INSTALL.txt in the package folder (clocks
 60 in quiet scenes, fewer stops in new areas, distortion layers, presets that differ, optional FSR upscaler in the
 Performance preset, steadier sound, no fast-forward after sleep), plus off-by-default test switches in ngb-env.txt
 (see TEST-CHECKLIST.txt). The diag has a new GFRAME_VBL line (frame spacing): please send the newest diag as always.
+
+New in this final rc11 build (since the early rc11 build, 8bdf1c17): movie upscaling (FSR 1) on by default, texture
+filtering per preset (Performance off, Balanced 4x, Quality 8x, Enhanced 16x; the game's own level is a minimum),
+Settings > Lab with the 12 A/B test switches and Export logs (one file, /switch/ngb-switch/ngb-logs-<date>-<time>.txt:
+send it after a run), the Info page "30 shown (cap)" fix, and two off-by-default test switches (NGB_PACE_GRACE_MS,
+NGB_PUSHER_PARK). Install it over the early rc11 with DBI the same way. Your settings carry over: settings.toml is
+upgraded (settings version 15); preset profiles get the new values, profiles you changed yourself are kept.
 Nothing is different about installing it. The first "Preparing shaders" screen should be short: the file carries a ready
 shader cache.
 
