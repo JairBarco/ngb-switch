@@ -44,16 +44,23 @@ Tests
                         then Balanced, handheld: 2 minutes in one fight, then 2 minutes walking through a level. Quit
                         to HOME, send the newest diag-NNN.txt (GPU_PASSES lines) and delete ngb-env.txt. The picture
                         must look exactly as without the file; say if anything differs.
+[ ] 12. Sleep and dock    in a level: put the console to sleep for 1 minute (power button), wake it; then undock and dock twice. Music and
+                        sound come back, game speed is normal (no fast-forward), the picture is the right size and the
+                        controls work. In the diag: PERF_CONFIG why=focus-regain and why=mode-change lines, OC_RESTORE
+                        (focus-lost), no SWAPCHAIN_RETRY with fallback=1.
 
 What is new in rc11 (since rc10)
 -------------------------------
-  - Official performance configuration and CPU boost at boot (clocks).
-  - First-time setup is a notice, not the "could not start" screen; a failed start writes a BOOT_FAIL line.
-  - Shaders are prepared at the first launch ("Preparing shaders", B or + skips); the list is kept across updates.
-  - Sound chip on its own thread, pauses during game stalls; long (sinc) resampling by default; room reverb option.
-  - HOME icon in all 16 languages.
-  - Real shadows are ON by default; Settings > Graphics > Shadows turns them off at once. Check both in a cave or on
-    a lit floor: soft shadow under the character, pointing away from the light, no black areas or stripes.
+  - Clocks restored at exit, HOME and sleep; a leftover from a crashed run is fixed at start (OC_RESTORE, OC_LEAK_DETECTED).
+  - Quiet scenes and menus return to 60 quickly after a fight.
+  - Shaders: prewarm at the console's MSAA from a bigger list plus a pipeline-cache seed; the scene's fallback pipelines
+    first; a draw waits for its pipeline instead of being skipped (PIPELINES stage counts, HITCH causes).
+  - Distortion (bump-map) layers drawn; movie frames skip the texture cache.
+  - Presets really differ (resolution floor/start, cost budget); resolution changes no longer drain the GPU.
+  - FSR 1 upscaler, Performance preset only (Settings > Graphics > Upscaling), off by default.
+  - Sound drift control and a short fade-out instead of a click when the sound runs dry.
+  - Sleep and wake: no short fast-forward afterwards.
+  - Real shadows ON by default (rc10); Settings > Graphics > Shadows turns them off at once.
 
 A/B recipes (one ngb-env.txt key per run)
 ------------------------------------------
@@ -70,7 +77,15 @@ switch/ngb-switch/, one KEY=VALUE per line. An unknown key is ignored (boot log:
   NGB_PREWARM_PHASE=0       no "Preparing shaders" screen; shaders build while you play (delete cache/pipelines first)
   NGB_PREWARM_GUEST_CORE=0  "Preparing shaders" without the game's core (one thread less): PREWARM ms longer?
   NGB_PGRAPH_SHADOWS=lit    no shadows (rc7-rc9 default), overrides the setting; =map forces them on; =legacy rc6
-  NGB_PGRAPH_DRAW_WAIT=critical  rc8 way: skip 3D draws while their pipeline compiles (scene-entry hitches?)
+  NGB_PGRAPH_DRAW_WAIT=critical  rc8 way: skip 3D draws while their pipeline compiles (scene-entry hitches?); =skip, =all
+  NGB_PGRAPH_URGENT_COMPILE=0   no fast compile lane for what a draw needs now: more hitches at scene entry?
+  NGB_PGRAPH_TWINS_EARLY=0  fallback pipelines in the rc10 order: hitches at scene entry?
+  NGB_PGRAPH_BUMPMAP=0      distortion layers off (rc10 picture): does a heat/water effect look wrong or missing?
+  NGB_PGRAPH_MOVIE=0        movie frames through the texture cache (rc10): stutter or flash in movies?
+  NGB_PGRAPH_TARGET_PARK=0  GPU drained on a resolution change (rc10): a stop when docking or changing the preset?
+  NGB_PGRAPH_FSR=1          upscaler on (Performance preset only; =0 forces it off): sharper? artefacts at edges?
+  NGB_PGRAPH_DYNSTATE=1     extended dynamic state (only when VK_FEATURES says the console has it): any change?
+  NGB_GAME_SPEED_LIGHT=0    quiet scenes slow to return to 60 (rc10): is rc11 smoother after fights?
   NGB_PGRAPH_PRESENT_COPY=1 the old present path
   NGB_SPLIT_RING=0          no separate upload ring
   NGB_RENDER_SPLIT=0        one drawing thread: flicker, missing objects, freezes?
@@ -91,7 +106,9 @@ Older switches, only when asked:
   NGB_APU_SCALAR=1          sound mixed with plain code instead of vector code
   NGB_GAME_SPEED_BACKOFF=0  rc6 game-speed control (GAME_SPEED_BACKOFF line)
 
-Diag lines: AUDIO and APU_VOICES (sound), PIPELINES and HITCH (shaders, hitches; skipped_draws), PREWARM (first-launch build), OC_* (clocks),
+Diag lines: AUDIO and APU_VOICES (sound), PIPELINES (with stage counts) and HITCH (causes) (shaders, hitches; skipped_draws), PREWARM (first-launch
+build), OC_* incl. OC_RESTORE and OC_LEAK_DETECTED (clocks), VK_FEATURES (console Vulkan features), ICALL (missed calls; send it
+when not 0),
 PROF_CLASS and WORST (slow frames), PUSHER, RENDER_PHASES, SPLIT, FRAMES (timing), GPU_PASSES (GPU time per pass, test
 11 only), CRASH (why a run ended).
 
@@ -100,7 +117,7 @@ Report template (copy it into your message)
   Build / NRO sha256:   @BUILD_ID@ / @NRO_SHA@
   Mode and preset:      docked or handheld; Performance / Balanced / Quality / Enhanced; 30 lock yes/no
   Launch:               application mode (held R)? yes/no; or the NSP from the HOME menu
-  Tests 1-11:           PASS / FAIL / SKIP with a note each
+  Tests 1-12:           PASS / FAIL / SKIP with a note each
   Crash or freeze:      what you saw, in which scene, how many minutes in
   Files attached:       boot-ui.log, the newest logs/diag-NNN.txt (and the one before after a crash), ngb-env.txt if you
                         made one, a photo of the screen if something looked wrong
