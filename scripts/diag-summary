@@ -730,14 +730,14 @@ def render(r, syms=None, top=8):
 
 
 UNDER30_ORDER = ("gameplay", "fight", "menu", "movie", "loading", "all")
-UNDER30_KEYS = ("frames", "m1_pct", "p95_ms", "p99_ms", "win_under", "win", "judder_pm", "judder", "min", "gaps", "level")
+UNDER30_KEYS = ("frames", "m1_pct", "m1j_pct", "p95_ms", "p99_ms", "win_under", "win", "judder_pm", "judder", "min", "gaps", "level")
 
 
 def under30_lines(r):
     """The UNDER30 block (docs/perf/UNDER30.md): one row per scene class, in the console's order."""
     if not r.under30:
         return []
-    out = ["under 30 fps (UNDER30, game frames; m1 = frames <= 34 ms, windows = 10 s under 29.5 fps, judder = 3+1 vblank pairs):"]
+    out = ["under 30 fps (UNDER30, game frames; m1 = frames <= 33.3 ms (m1j <= 34 ms, timer jitter allowed), windows = 10 s under 29.5 fps, judder = 3+1 vblank pairs):"]
     names = [c for c in UNDER30_ORDER if c in r.under30] + sorted(c for c in r.under30 if c not in UNDER30_ORDER)
     for c in names:
         u = r.under30[c]
@@ -745,9 +745,9 @@ def under30_lines(r):
             out.append("  %-9s n/a (%s)" % (c, u.get("why", "?")))
             continue
         win, under = int(num(u.get("win"))), int(num(u.get("win_under")))
-        out.append("  %-9s frames %s | m1 %s %% | p95 %s p99 %s ms | windows under %d of %d (%.1f %%) | judder %s/min (%s) | "
+        out.append("  %-9s frames %s | m1 %s %% (m1j %s %%) | p95 %s p99 %s ms | windows under %d of %d (%.1f %%) | judder %s/min (%s) | "
                    "%s min | gaps %s | stable30 %s%s" % (
-                       c, u.get("frames", "?"), u.get("m1_pct", "?"), u.get("p95_ms", "?"), u.get("p99_ms", "?"), under, win,
+                       c, u.get("frames", "?"), u.get("m1_pct", "?"), u.get("m1j_pct", "?"), u.get("p95_ms", "?"), u.get("p99_ms", "?"), under, win,
                        100.0 * under / win if win else 0.0, u.get("judder_pm", "?"), u.get("judder", "?"), u.get("min", "?"),
                        u.get("gaps", "?"), u.get("level", "-"),
                        " | mixed windows %s" % u["win_mixed"] if "win_mixed" in u else ""))
@@ -764,6 +764,9 @@ def charts_rows(r):
         row = {"file": r.name, "build": r.build or "", "cls": c}
         for k in UNDER30_KEYS:
             v = u.get(k, "")
+            if v == "" and k != "level":   # a line without the key (m1j_pct is newer than m1_pct)
+                row[k] = ""
+                continue
             row[k] = v if k == "level" else (num(v) if "." in v else int(num(v)))
         win = num(u.get("win"))
         row["win_under_pct"] = round(100.0 * num(u.get("win_under")) / win, 2) if win else 0.0

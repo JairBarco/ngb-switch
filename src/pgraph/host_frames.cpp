@@ -587,9 +587,9 @@ void HostFrames::finish() {
     impl_->vk.save_pipeline_cache();
 }
 
-std::string HostFrames::under30_lines(const char* prefix) const {
+std::string HostFrames::under30_lines(const char* prefix, bool fight_route) const {
     const gfx::Under30& u = impl_->tap->under30();
-    return u.lines(prefix, ngb::prof::g_prof_active.load(std::memory_order_relaxed) || u.classified());
+    return u.lines(prefix, ngb::prof::g_prof_active.load(std::memory_order_relaxed) || u.classified(), fight_route);
 }
 
 std::string HostFrames::summary() const {

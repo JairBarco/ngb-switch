@@ -130,7 +130,7 @@ def main():
                             "judder_pm=2.00 judder=2 min=1.00 gaps=0 level=-\n"
                             "UNDER30 cls=fight frames=0 class=n/a why=no_signal\n")
         r = run([u3])
-        check("  gameplay  frames 1800 | m1 97.5 % | p95 33.6 p99 50.2 ms | windows under 1 of 6 (16.7 %) | judder 2.00/min (2)"
+        check("  gameplay  frames 1800 | m1 97.5 % (m1j ? %) | p95 33.6 p99 50.2 ms | windows under 1 of 6 (16.7 %) | judder 2.00/min (2)"
               in r.stdout and "  fight     n/a (no_signal)" in r.stdout, "UNDER30 lines")
         plain = os.path.join(d, "plain.txt")
         open(plain, "w").write("BUILD x\n")

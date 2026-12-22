@@ -42,7 +42,8 @@ class Under30 {
 public:
     // The first four match prof::SceneClass (menu, movie, loading, gameplay).
     enum Cls : int { kMenu = 0, kMovie, kLoading, kGameplay, kFight, kAll, kClasses };
-    static constexpr std::int64_t kOkUs = 34000;          // M1: interval <= 34.0 ms (prof::kBudget30Ms)
+    static constexpr std::int64_t kOkUs = 34000;          // M1j: interval <= 34.0 ms (prof::kBudget30Ms, timer jitter allowed)
+    static constexpr std::int64_t kOkStrictUs = 33333;    // M1: interval <= 33.3 ms (strict)
     static constexpr std::int64_t kWindowUs = 10000000;   // M2: 10 s of frame time
     static constexpr std::int64_t kGapUs = 2000000;       // an interval over 2 s is a gap, not a frame
     static constexpr int kLevels = 8;
@@ -64,10 +65,11 @@ public:
 
     // Plain numbers of one class (a copy for formatting and tests).
     struct Stats {
-        std::uint64_t frames = 0, ok = 0, judder = 0, time_us = 0, max_us = 0, gaps = 0;
+        std::uint64_t frames = 0, ok = 0, ok_strict = 0, judder = 0, time_us = 0, max_us = 0, gaps = 0;
         std::uint64_t win = 0, win_under = 0, level_us[kLevels] = {};
         std::uint64_t hist[kBins] = {};
-        double m1_pct() const { return frames ? 100.0 * static_cast<double>(ok) / static_cast<double>(frames) : 0.0; }
+        double m1_pct() const { return frames ? 100.0 * static_cast<double>(ok_strict) / static_cast<double>(frames) : 0.0; }
+        double m1j_pct() const { return frames ? 100.0 * static_cast<double>(ok) / static_cast<double>(frames) : 0.0; }
         double minutes() const { return static_cast<double>(time_us) / 60e6; }
         double judder_pm() const { return time_us ? static_cast<double>(judder) * 60e6 / static_cast<double>(time_us) : 0.0; }
         double percentile(double p) const {   // nearest rank; 0 when empty
@@ -155,6 +157,7 @@ public:
         const Agg& a = c == kAll ? all_ : cls_[c >= 0 && c < kFight ? c : kFight];
         s.frames = get(a.frames);
         s.ok = get(a.ok);
+        s.ok_strict = get(a.ok_strict);
         s.judder = get(a.judder);
         s.time_us = get(a.time_us);
         s.max_us = get(a.max_us);
@@ -175,16 +178,23 @@ public:
 
     // One line body per class, without the prefix: "cls=gameplay frames=.. m1_pct=.. ...". classes: false prints the
     // four profiler classes as class=n/a (no profiler); fight is always class=n/a (no signal, docs/perf/UNDER30.md).
-    static std::string format(int c, const Stats& s, bool classes, std::uint64_t mixed = 0) {
-        char b[320];
-        if (c == kFight || (c != kAll && !classes)) {
-            std::snprintf(b, sizeof b, "cls=%s frames=0 class=n/a why=%s", cls_name(c), c == kFight ? "no_signal" : "profiler_off");
+    // fight_route (host harness, a fight input route): the fight line reports the route's gameplay frames (all frames
+    // without a profiler) and the gameplay line points at it.
+    static std::string format(int c, const Stats& s, bool classes, std::uint64_t mixed = 0, bool fight_route = false) {
+        char b[340];
+        if (fight_route && c == kGameplay) return "cls=gameplay frames=0 class=n/a why=fight_route";
+        if (c == kFight && !fight_route) {
+            std::snprintf(b, sizeof b, "cls=fight frames=0 class=n/a why=no_signal");
+            return b;
+        }
+        if (c != kAll && c != kFight && !classes) {
+            std::snprintf(b, sizeof b, "cls=%s frames=0 class=n/a why=profiler_off", cls_name(c));
             return b;
         }
         std::snprintf(b, sizeof b,
-                      "cls=%s frames=%llu m1_pct=%.1f p95_ms=%.1f p99_ms=%.1f win_under=%llu win=%llu judder_pm=%.2f "
+                      "cls=%s frames=%llu m1_pct=%.1f m1j_pct=%.1f p95_ms=%.1f p99_ms=%.1f win_under=%llu win=%llu judder_pm=%.2f "
                       "judder=%llu min=%.2f gaps=%llu",
-                      cls_name(c), (unsigned long long)s.frames, s.m1_pct(), s.percentile(95), s.percentile(99),
+                      cls_name(c), (unsigned long long)s.frames, s.m1_pct(), s.m1j_pct(), s.percentile(95), s.percentile(99),
                       (unsigned long long)s.win_under, (unsigned long long)s.win, s.judder_pm(), (unsigned long long)s.judder,
                       s.minutes(), (unsigned long long)s.gaps);
         std::string out = b;
@@ -203,17 +213,20 @@ public:
         return out + lv;
     }
     // The six lines in print order (gameplay, fight, menu, movie, loading, all), each prefix + body + "\n".
-    std::string lines(const char* prefix, bool classes) const {
+    std::string lines(const char* prefix, bool classes, bool fight_route = false) const {
         static const int order[kClasses] = {kGameplay, kFight, kMenu, kMovie, kLoading, kAll};
         std::string out;
-        for (int c : order) out += std::string(prefix) + format(c, stats(c), classes, mixed_windows()) + "\n";
+        for (int c : order) {
+            const int src = fight_route && c == kFight ? (classes ? kGameplay : kAll) : c;
+            out += std::string(prefix) + format(c, stats(src), classes, mixed_windows(), fight_route) + "\n";
+        }
         return out;
     }
 
 private:
     using Ctr = std::atomic<std::uint64_t>;
     struct Agg {
-        Ctr frames{0}, ok{0}, judder{0}, time_us{0}, max_us{0}, gaps{0}, win{0}, win_under{0};
+        Ctr frames{0}, ok{0}, ok_strict{0}, judder{0}, time_us{0}, max_us{0}, gaps{0}, win{0}, win_under{0};
         Ctr level_us[kLevels] = {};
         Ctr hist[kBins] = {};
     };
@@ -224,6 +237,7 @@ private:
     static void frame(Agg& a, std::uint64_t d, int b, bool judder, int lv) {
         add(a.frames, 1);
         if (d <= static_cast<std::uint64_t>(kOkUs)) add(a.ok, 1);
+        if (d <= static_cast<std::uint64_t>(kOkStrictUs)) add(a.ok_strict, 1);
         if (judder) add(a.judder, 1);
         add(a.time_us, d);
         if (d > get(a.max_us)) a.max_us.store(d, std::memory_order_relaxed);
@@ -233,6 +247,7 @@ private:
     static void merge(Agg& to, Agg& from) {
         add(to.frames, take(from.frames));
         add(to.ok, take(from.ok));
+        add(to.ok_strict, take(from.ok_strict));
         add(to.judder, take(from.judder));
         add(to.time_us, take(from.time_us));
         add(to.gaps, take(from.gaps));

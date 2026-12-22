@@ -56,12 +56,12 @@ void drive(Under30& u, bool classes) {
 }
 
 const char* const kExpected =
-    "under30: cls=gameplay frames=1500 m1_pct=78.8 p95_ms=40.7 p99_ms=50.0 win_under=1 win=2 judder_pm=20.77 judder=18 min=0.87 gaps=1 level=-\n"
+    "under30: cls=gameplay frames=1500 m1_pct=40.5 m1j_pct=78.8 p95_ms=40.7 p99_ms=50.0 win_under=1 win=2 judder_pm=20.77 judder=18 min=0.87 gaps=1 level=-\n"
     "under30: cls=fight frames=0 class=n/a why=no_signal\n"
-    "under30: cls=menu frames=720 m1_pct=100.0 p95_ms=16.8 p99_ms=16.8 win_under=0 win=1 judder_pm=0.00 judder=0 min=0.20 gaps=0 level=-\n"
-    "under30: cls=movie frames=330 m1_pct=100.0 p95_ms=33.1 p99_ms=33.1 win_under=0 win=0 judder_pm=0.00 judder=0 min=0.18 gaps=0 level=-\n"
-    "under30: cls=loading frames=30 m1_pct=0.0 p95_ms=98.8 p99_ms=98.8 win_under=0 win=0 judder_pm=0.00 judder=0 min=0.05 gaps=0 level=-\n"
-    "under30: cls=all frames=2580 m1_pct=86.5 p95_ms=40.7 p99_ms=98.8 win_under=3 win=7 judder_pm=13.84 judder=18 min=1.30 gaps=1 win_mixed=4 level=-\n";
+    "under30: cls=menu frames=720 m1_pct=100.0 m1j_pct=100.0 p95_ms=16.8 p99_ms=16.8 win_under=0 win=1 judder_pm=0.00 judder=0 min=0.20 gaps=0 level=-\n"
+    "under30: cls=movie frames=330 m1_pct=35.5 m1j_pct=100.0 p95_ms=33.1 p99_ms=33.1 win_under=0 win=0 judder_pm=0.00 judder=0 min=0.18 gaps=0 level=-\n"
+    "under30: cls=loading frames=30 m1_pct=0.0 m1j_pct=0.0 p95_ms=98.8 p99_ms=98.8 win_under=0 win=0 judder_pm=0.00 judder=0 min=0.05 gaps=0 level=-\n"
+    "under30: cls=all frames=2580 m1_pct=56.0 m1j_pct=86.5 p95_ms=40.7 p99_ms=98.8 win_under=3 win=7 judder_pm=13.84 judder=18 min=1.30 gaps=1 win_mixed=4 level=-\n";
 }  // namespace
 
 TEST(synthetic_sequence_matches_the_offline_script) {
@@ -77,8 +77,19 @@ TEST(without_profiler_only_all_has_numbers) {
     drive(u, false);
     const std::string got = u.lines("UNDER30 ", false);
     CHECK(got.find("UNDER30 cls=gameplay frames=0 class=n/a why=profiler_off\n") == 0);
-    CHECK(got.find("UNDER30 cls=all frames=2580 m1_pct=86.5 p95_ms=40.7 p99_ms=98.8 win_under=3 win=7 judder_pm=13.84 "
+    CHECK(got.find("UNDER30 cls=all frames=2580 m1_pct=56.0 m1j_pct=86.5 p95_ms=40.7 p99_ms=98.8 win_under=3 win=7 judder_pm=13.84 "
                    "judder=18 min=1.30 gaps=1 win_mixed=0 level=-\n") != std::string::npos);
+}
+
+TEST(fight_route_reports_gameplay_frames_as_fight) {
+    Under30 u;
+    drive(u, true);
+    const std::string got = u.lines("under30: ", true, true);
+    CHECK(got.find("under30: cls=gameplay frames=0 class=n/a why=fight_route\n") == 0);
+    CHECK(got.find("under30: cls=fight frames=1500 m1_pct=40.5 m1j_pct=78.8 p95_ms=40.7 ") != std::string::npos);
+    Under30 v;   // no profiler: the fight line takes the all class
+    drive(v, false);
+    CHECK(v.lines("under30: ", false, true).find("under30: cls=fight frames=2580 m1_pct=56.0 m1j_pct=86.5 ") != std::string::npos);
 }
 
 TEST(steady_30_fps_is_all_within_budget) {
@@ -88,6 +99,7 @@ TEST(steady_30_fps_is_all_within_budget) {
     const Under30::Stats s = u.stats(Under30::kAll);
     CHECK_EQ(s.frames, 900u);
     CHECK_EQ(s.ok, 900u);
+    CHECK_EQ(s.ok_strict, 900u);
     CHECK_EQ(s.win, 2u);         // a window closes at >= 10 s of frame time: 301 frames (30.0 fps), so 900 make two
     CHECK_EQ(s.win_under, 0u);
     CHECK_EQ(s.judder, 0u);
@@ -156,7 +168,7 @@ TEST(stable30_level_time) {
     CHECK(l.find(" level=0:1.0,2:2.0\n") != std::string::npos);
     ngb::gfx::set_stable30_level(-1);
     Under30 v;
-    CHECK(v.lines("", false).find("cls=all frames=0 m1_pct=0.0 p95_ms=0.0 p99_ms=0.0 win_under=0 win=0 judder_pm=0.00 "
+    CHECK(v.lines("", false).find("cls=all frames=0 m1_pct=0.0 m1j_pct=0.0 p95_ms=0.0 p99_ms=0.0 win_under=0 win=0 judder_pm=0.00 "
                                   "judder=0 min=0.00 gaps=0 win_mixed=0 level=-\n") != std::string::npos);
 }
 

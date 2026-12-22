@@ -17,9 +17,17 @@ UNDER30 cls=loading ...
 UNDER30 cls=all ... gaps=<n> win_mixed=<n> level=<lv>
 ```
 
-Without the self-profiler ([PROFILER.md](PROFILER.md); off by default) there are no scene classes: the four profiler
-classes print `frames=0 class=n/a why=profiler_off` and only `cls=all` has numbers. The host harness
-(`tools/host-boot`, with `--frames`) prints the same six lines at exit with the prefix `under30:`.
+Without the self-profiler ([PROFILER.md](PROFILER.md); off by default in the code) there are no scene classes: the four
+profiler classes print `frames=0 class=n/a why=profiler_off` and only `cls=all` has numbers. The scene class is the
+profiler's own classification of its sampled scenes, so there is no cheaper signal to keep the class lines on without it.
+**Per-class numbers on the console:** turn the profiler on with `profile = true` under `[general]` in `settings.toml`
+(test packages from `ngb package` ship it on), or put a file named `profile` next to the NRO. The `cls=all` line is
+always there.
+
+The host harness (`tools/host-boot`, with `--frames`) prints the same six lines at exit with the prefix `under30:`. On a
+fight input route (the script's file name contains `fight`) the harness reports the route's gameplay frames (all frames
+without `--profile`) as `cls=fight`, and the gameplay line says `why=fight_route`; `scripts/under30-from-fliplog
+--fight-route` does the same offline.
 
 ## Definitions
 
@@ -29,7 +37,8 @@ with the same timestamp `GFRAME_VBL` uses. The presenter's 60 Hz frames (`FRAMES
 | Field | Meaning |
 | --- | --- |
 | `frames` | intervals in the class (the first flip and the flip after a gap have none) |
-| `m1_pct` (M1) | share of frames whose interval is at most 34.0 ms: 33.3 ms plus the 0.7 ms of timer jitter the profiler's `over30` allows (`prof::kBudget30Ms`), so a steady 30 fps scene is 100 % |
+| `m1_pct` (M1) | share of frames whose interval is at most 33.3 ms (strict, 33 333 us) |
+| `m1j_pct` (M1j) | the same at 34.0 ms: 33.3 ms plus the 0.7 ms of timer jitter the profiler's `over30` allows (`prof::kBudget30Ms`), so a steady 30 fps scene with timer jitter is 100 %. Both are printed so the threshold is not a matter of opinion |
 | `p95_ms`, `p99_ms` | nearest-rank percentiles of the interval from a fixed histogram: bin 0 up to 4 ms, then bins 3 % wide (geometric middle reported, about 1.5 % either way), never above the longest interval |
 | `win_under`, `win` (M2) | 10 s windows of frame time (consecutive intervals summed until they reach 10 s) whose average, frames / window time, is under 29.5 fps; and all windows. A window counts for a class only if every frame in it is of that class, so a window that touches loading, menu or movie time never counts for gameplay. Mixed windows count on the all line only (`win_mixed`). The unfinished last window is not counted |
 | `judder_pm`, `judder` (M3) | judder pairs per minute of the class's frame time, and the count. An interval's vblanks are `(us + 8333) / 16667` (the `GFRAME_VBL` rule); a pair is a 3-vblank interval next to a 1-vblank one, in either order, each interval in at most one pair (the "n3 with as many n1" of `GFRAME_VBL`, but in sequence, not by totals) |
@@ -42,7 +51,7 @@ and publishes the close (`prof_hooks.hpp` `g_scene_closed`); the frames since th
 and a window that touched the open scene waits for its class. The close is seen at the next flip, so a frame or two at
 a scene boundary can land in the neighbouring class (as for `GPU_PASSES`).
 
-**fight**: no class. Nothing cheap and validated tells a fight from walking: the profiler's classes come from thread
+**fight**: no class on the console. Nothing cheap and validated tells a fight from walking: the profiler's classes come from thread
 states and render work, and the game's own state is not visible to the runtime. The line stays `class=n/a
 why=no_signal` until such a signal exists; fights are inside `gameplay`.
 

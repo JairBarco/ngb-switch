@@ -10,7 +10,7 @@ run of rows of one class is one scene, the way the profiler's closed scenes feed
 the all class has numbers.
 
 Prints six lines in the UNDER30 format with the prefix `under30:` (gameplay, fight, menu, movie, loading, all): frames,
-m1_pct (frames <= 34.0 ms), p95_ms / p99_ms (3 % log bins), win_under / win (10 s windows of frame time under 29.5 fps;
+m1_pct (frames <= 33.3 ms, strict), m1j_pct (<= 34.0 ms, timer jitter allowed), p95_ms / p99_ms (3 % log bins), win_under / win (10 s windows of frame time under 29.5 fps;
 a window counts for a class only if all of it is that class), judder_pm / judder (a 3-vblank interval next to a
 1-vblank one, per minute), min (frame time in minutes), gaps (intervals over 2 s, not frames), level (STABLE30: no
 source offline, so level=-). The same definitions as src/gfx/under30.hpp, ported line for line (tests compare both on
@@ -21,7 +21,8 @@ import json
 import math
 import sys
 
-OK_US = 34000
+OK_US = 34000         # m1j_pct
+OK_STRICT_US = 33333  # m1_pct
 WINDOW_US = 10000000
 GAP_US = 2000000
 LEVELS = 8
@@ -50,12 +51,12 @@ def vblanks(dt_us):
 
 class Agg:
     def __init__(self):
-        self.frames = self.ok = self.judder = self.time_us = self.max_us = self.gaps = self.win = self.win_under = 0
+        self.frames = self.ok = self.ok_strict = self.judder = self.time_us = self.max_us = self.gaps = self.win = self.win_under = 0
         self.level_us = [0] * LEVELS
         self.hist = [0] * BINS
 
     def merge_from(self, o):
-        for k in ("frames", "ok", "judder", "time_us", "gaps"):
+        for k in ("frames", "ok", "ok_strict", "judder", "time_us", "gaps"):
             setattr(self, k, getattr(self, k) + getattr(o, k))
         self.max_us = max(self.max_us, o.max_us)
         self.level_us = [a + b for a, b in zip(self.level_us, o.level_us)]
@@ -77,7 +78,8 @@ class Agg:
 
     def numbers(self):
         return {"frames": self.frames,
-                "m1_pct": 100.0 * self.ok / self.frames if self.frames else 0.0,
+                "m1_pct": 100.0 * self.ok_strict / self.frames if self.frames else 0.0,
+                "m1j_pct": 100.0 * self.ok / self.frames if self.frames else 0.0,
                 "p95_ms": self.percentile(95), "p99_ms": self.percentile(99),
                 "win_under": self.win_under, "win": self.win,
                 "judder_pm": self.judder * 60e6 / self.time_us if self.time_us else 0.0,
@@ -102,6 +104,7 @@ class Under30:
     def _frame(a, d, b, judder, lv):
         a.frames += 1
         a.ok += d <= OK_US
+        a.ok_strict += d <= OK_STRICT_US
         a.judder += judder
         a.time_us += d
         a.max_us = max(a.max_us, d)
@@ -166,12 +169,16 @@ class Under30:
         return self.all if c == ALL else self.cls[c]
 
 
-def fmt(c, a, classes, mixed=0, level_src=False):
-    if c == FIGHT or (c != ALL and not classes):
-        return "cls=%s frames=0 class=n/a why=%s" % (CLASSES[c], "no_signal" if c == FIGHT else "profiler_off")
+def fmt(c, a, classes, mixed=0, level_src=False, fight_route=False):
+    if fight_route and c == GAMEPLAY:
+        return "cls=gameplay frames=0 class=n/a why=fight_route"
+    if c == FIGHT and not fight_route:
+        return "cls=fight frames=0 class=n/a why=no_signal"
+    if c not in (ALL, FIGHT) and not classes:
+        return "cls=%s frames=0 class=n/a why=profiler_off" % CLASSES[c]
     n = a.numbers()
-    out = ("cls=%s frames=%d m1_pct=%.1f p95_ms=%.1f p99_ms=%.1f win_under=%d win=%d judder_pm=%.2f judder=%d min=%.2f "
-           "gaps=%d" % (CLASSES[c], n["frames"], n["m1_pct"], n["p95_ms"], n["p99_ms"], n["win_under"], n["win"],
+    out = ("cls=%s frames=%d m1_pct=%.1f m1j_pct=%.1f p95_ms=%.1f p99_ms=%.1f win_under=%d win=%d judder_pm=%.2f judder=%d min=%.2f "
+           "gaps=%d" % (CLASSES[c], n["frames"], n["m1_pct"], n["m1j_pct"], n["p95_ms"], n["p99_ms"], n["win_under"], n["win"],
                         n["judder_pm"], n["judder"], n["min"], n["gaps"]))
     if c == ALL:
         out += " win_mixed=%d" % mixed
@@ -219,6 +226,8 @@ def main(argv):
     ap = argparse.ArgumentParser(description="UNDER30 numbers from a harness --flip-log CSV")
     ap.add_argument("csv")
     ap.add_argument("--column", default=None, help="time column (default shown_ns, ns; t_us is read in microseconds)")
+    ap.add_argument("--fight-route", action="store_true", help="a fight route: the fight line reports the gameplay "
+                    "frames (all frames without a cls column), as the harness does for a fight input script")
     ap.add_argument("--json", default=None, help="also write the per-class numbers as JSON to this file")
     a = ap.parse_args(argv)
     try:
@@ -235,9 +244,12 @@ def main(argv):
     u = compute(rows, classes)
     out = {}
     for c in ORDER:
-        print("under30: " + fmt(c, u.agg(c), classes, u.mixed))
-        if c == ALL or (classes and c != FIGHT):
-            out[CLASSES[c]] = dict(u.agg(c).numbers(), level="-")
+        src = (GAMEPLAY if classes else ALL) if a.fight_route and c == FIGHT else c
+        print("under30: " + fmt(c, u.agg(src), classes, u.mixed, fight_route=a.fight_route))
+        if a.fight_route and c == GAMEPLAY:
+            continue
+        if c == ALL or (classes and c != FIGHT) or (a.fight_route and c == FIGHT):
+            out[CLASSES[c]] = dict(u.agg(src).numbers(), level="-")
     if a.json:
         with open(a.json, "w") as f:
             json.dump({"source": "flip-log", "file": a.csv, "classes": out, "win_mixed": u.mixed}, f, indent=1, sort_keys=True)

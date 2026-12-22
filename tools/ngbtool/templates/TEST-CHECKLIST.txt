@@ -61,6 +61,7 @@ New in this final rc11 build (since the early rc11 build, 8bdf1c17)
   - Settings > Lab (12 A/B switches) and Export logs (test 13; send the ngb-logs file).
   - Diag: new UNDER30 lines (one per scene class: gameplay, fight, menu, movie, loading, all): how often game frames
     miss 30 fps. Nothing to do: Settings > Lab > Export logs already puts the newest diag in the ngb-logs file.
+    Per-class lines need profile = true under [general] in settings.toml (shipped on); otherwise only "all".
   - Info page: "30 (no CPU saving)" shows "30 shown (cap)".
   - Off-by-default switches: NGB_PACE_GRACE_MS=1..8 (pacing grace), NGB_PUSHER_PARK=1 (pusher sleeps instead of
     spinning). On by default: draw cache (NGB_PGRAPH_DRAW_CACHE=0 turns it off).

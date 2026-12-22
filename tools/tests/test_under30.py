@@ -20,14 +20,14 @@ SEGMENTS = [("loading", 30, 100000, 0, 0), ("gameplay", 750, 33333, 400, 40), ("
             ("movie", 330, 33367, 100, 0)]
 
 EXPECTED = """\
-under30: cls=gameplay frames=1500 m1_pct=78.8 p95_ms=40.7 p99_ms=50.0 win_under=1 win=2 judder_pm=20.77 judder=18 min=0.87 gaps=1 level=-
+under30: cls=gameplay frames=1500 m1_pct=40.5 m1j_pct=78.8 p95_ms=40.7 p99_ms=50.0 win_under=1 win=2 judder_pm=20.77 judder=18 min=0.87 gaps=1 level=-
 under30: cls=fight frames=0 class=n/a why=no_signal
-under30: cls=menu frames=720 m1_pct=100.0 p95_ms=16.8 p99_ms=16.8 win_under=0 win=1 judder_pm=0.00 judder=0 min=0.20 gaps=0 level=-
-under30: cls=movie frames=330 m1_pct=100.0 p95_ms=33.1 p99_ms=33.1 win_under=0 win=0 judder_pm=0.00 judder=0 min=0.18 gaps=0 level=-
-under30: cls=loading frames=30 m1_pct=0.0 p95_ms=98.8 p99_ms=98.8 win_under=0 win=0 judder_pm=0.00 judder=0 min=0.05 gaps=0 level=-
-under30: cls=all frames=2580 m1_pct=86.5 p95_ms=40.7 p99_ms=98.8 win_under=3 win=7 judder_pm=13.84 judder=18 min=1.30 gaps=1 win_mixed=4 level=-
+under30: cls=menu frames=720 m1_pct=100.0 m1j_pct=100.0 p95_ms=16.8 p99_ms=16.8 win_under=0 win=1 judder_pm=0.00 judder=0 min=0.20 gaps=0 level=-
+under30: cls=movie frames=330 m1_pct=35.5 m1j_pct=100.0 p95_ms=33.1 p99_ms=33.1 win_under=0 win=0 judder_pm=0.00 judder=0 min=0.18 gaps=0 level=-
+under30: cls=loading frames=30 m1_pct=0.0 m1j_pct=0.0 p95_ms=98.8 p99_ms=98.8 win_under=0 win=0 judder_pm=0.00 judder=0 min=0.05 gaps=0 level=-
+under30: cls=all frames=2580 m1_pct=56.0 m1j_pct=86.5 p95_ms=40.7 p99_ms=98.8 win_under=3 win=7 judder_pm=13.84 judder=18 min=1.30 gaps=1 win_mixed=4 level=-
 """
-ALL_NO_CLASSES = ("under30: cls=all frames=2580 m1_pct=86.5 p95_ms=40.7 p99_ms=98.8 win_under=3 win=7 judder_pm=13.84 "
+ALL_NO_CLASSES = ("under30: cls=all frames=2580 m1_pct=56.0 m1j_pct=86.5 p95_ms=40.7 p99_ms=98.8 win_under=3 win=7 judder_pm=13.84 "
                   "judder=18 min=1.30 gaps=1 win_mixed=0 level=-")
 
 
@@ -108,7 +108,7 @@ class Under30FromFlipLog(unittest.TestCase):
         r = run(SUMMARY, ["--charts-out", out_csv, log])
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("under 30 fps (UNDER30", r.stdout)
-        self.assertIn("  gameplay  frames 1500 | m1 78.8 % | p95 40.7 p99 50.0 ms | windows under 1 of 2 (50.0 %) | "
+        self.assertIn("  gameplay  frames 1500 | m1 40.5 % (m1j 78.8 %) | p95 40.7 p99 50.0 ms | windows under 1 of 2 (50.0 %) | "
                       "judder 20.77/min (18) | 0.87 min | gaps 1 | stable30 -", r.stdout)
         self.assertIn("  fight     n/a (no_signal)", r.stdout)
         self.assertIn("| mixed windows 4", r.stdout)
@@ -131,7 +131,7 @@ class Under30FromFlipLog(unittest.TestCase):
             f.write(ALL_NO_CLASSES + "\n")
         r = run(SUMMARY, [log])
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertIn("  all       frames 2580 | m1 86.5 %", r.stdout)
+        self.assertIn("  all       frames 2580 | m1 56.0 % (m1j 86.5 %)", r.stdout)
 
     def test_no_under30_lines_no_block(self):
         log = os.path.join(self.d, "plain.txt")
