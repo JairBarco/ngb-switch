@@ -113,7 +113,8 @@ struct GameFrames::Impl final : pgraph::PgraphTap::Consumer {
     // ADR 0041 render-thread phases (cumulative ns and counts), sampled on the render thread at each flip.
     std::atomic<std::uint64_t> ph_transform{0}, ph_state{0}, ph_tex_hash{0}, ph_renderer{0}, ph_draw{0}, ph_tex{0}, ph_pipe{0},
         ph_desc{0}, ph_fence{0}, ph_idle_waits{0}, ph_idle{0}, ph_targets{0}, ph_snap{0}, ph_submits{0}, ph_ring_flushes{0}, ph_draws{0}, ph_vertex_bytes{0}, ph_flips{0},
-        ph_vp_gpu_draws{0}, ph_vp_cpu_vertices{0}, ph_gpu_us{0};
+        ph_vp_gpu_draws{0}, ph_vp_cpu_vertices{0}, ph_gpu_us{0}, ph_upload{0}, ph_upload_bytes{0}, ph_staging_flushes{0},
+        ph_upload_deferred{0};
     std::atomic<std::uint64_t> pc_recipes{0}, pc_skipped{0}, pc_prewarmed{0}, pc_ondemand{0}, pc_built{0}, pc_spec{0}, pc_uber{0}, pc_fallback{0}, pc_prewarm_us{0}, pc_queue{0}, pc_uber_built{0}, pc_skipdraw{0}, pc_sync{0}, pc_saves{0}, pc_compile_us{0}, pc_compile_max_us{0}, pc_sync_us{0}, pc_sync_max_us{0}, pc_wait{0}, pc_wait_us{0}, pc_wait_max_us{0}, pc_wait_timeouts{0}, pc_urgent{0}, pc_urgent_us{0}, pc_prewarm_left{0}, pc_cache_loaded{0}, pc_cache_hits{0}, pc_cache_misses{0};
     std::atomic<const char*> pc_recipes_status{"none"};
     std::uint64_t shipped_recipes = 0;   // recipes merged from the shipped lists at start
@@ -359,6 +360,10 @@ bool GameFrames::start_vulkan(const pgraph::VkShared* dev, const Options& o, std
                 st(im->ph_snap, w.ns_snap);
                 st(im->ph_submits, w.submits);
                 st(im->ph_ring_flushes, w.ring_flushes);
+                st(im->ph_upload, w.ns_upload);
+                st(im->ph_upload_bytes, w.upload_bytes);
+                st(im->ph_staging_flushes, w.staging_flushes);
+                st(im->ph_upload_deferred, w.uploads_deferred);
                 st(im->ph_draws, w.draws);
                 st(im->ph_vertex_bytes, w.vertex_bytes);
                 st(im->ph_gpu_us, static_cast<std::uint64_t>(w.gpu_ms * 1000.0));
@@ -728,6 +733,10 @@ GameFrames::RenderPhases GameFrames::render_phases() const {
     p.vp_gpu_draws = ld(impl_->ph_vp_gpu_draws);
     p.vp_cpu_vertices = ld(impl_->ph_vp_cpu_vertices);
     p.gpu_us = ld(impl_->ph_gpu_us);
+    p.upload_ns = ld(impl_->ph_upload);
+    p.upload_bytes = ld(impl_->ph_upload_bytes);
+    p.staging_flushes = ld(impl_->ph_staging_flushes);
+    p.uploads_deferred = ld(impl_->ph_upload_deferred);
     if (impl_->tap) {
         const pgraph::PgraphTap::Counters c = impl_->tap->counters();
         p.busy_us = c.busy_us;
@@ -742,12 +751,13 @@ std::string GameFrames::format_render_phases(const RenderPhases& now, const Rend
     const double n = static_cast<double>(now.flips - prev.flips);
     auto ms = [n](std::uint64_t a, std::uint64_t b, double unit) { return a >= b ? (a - b) / unit / n : 0.0; };
     auto per = [n](std::uint64_t a, std::uint64_t b) { return a >= b ? (a - b) / n : 0.0; };
-    char b[768];
+    char b[1024];
     std::snprintf(b, sizeof b,
                   "RENDER_PHASES flips=%llu per_flip busy_ms=%.2f transform_ms=%.2f state_ms=%.2f tex_hash_ms=%.2f "
                   "renderer_ms=%.2f draw_ms=%.2f tex_ms=%.2f pipe_ms=%.2f desc_ms=%.2f fence_ms=%.2f snap_ms=%.2f "
                   "flip_wait_ms=%.2f full_wait_ms=%.2f draws=%.0f submits=%.1f ring_flushes=%.1f vertex_kb=%.0f "
-                  "vp_gpu_draws=%.1f vp_cpu_verts=%.0f gpu_ms=%.2f",
+                  "vp_gpu_draws=%.1f vp_cpu_verts=%.0f gpu_ms=%.2f upload_ms=%.3f upload_kb=%.0f staging_flushes=%.2f "
+                  "upload_deferred=%.1f",
                   static_cast<unsigned long long>(now.flips - prev.flips), ms(now.busy_us, prev.busy_us, 1e3),
                   ms(now.transform_ns, prev.transform_ns, 1e6), ms(now.state_ns, prev.state_ns, 1e6),
                   ms(now.tex_hash_ns, prev.tex_hash_ns, 1e6), ms(now.renderer_ns, prev.renderer_ns, 1e6),
@@ -756,7 +766,9 @@ std::string GameFrames::format_render_phases(const RenderPhases& now, const Rend
                   ms(now.flip_wait_us, prev.flip_wait_us, 1e3), ms(now.full_wait_us, prev.full_wait_us, 1e3),
                   per(now.draws, prev.draws), per(now.submits, prev.submits), per(now.ring_flushes, prev.ring_flushes),
                   per(now.vertex_bytes, prev.vertex_bytes) / 1024.0, per(now.vp_gpu_draws, prev.vp_gpu_draws),
-                  per(now.vp_cpu_vertices, prev.vp_cpu_vertices), ms(now.gpu_us, prev.gpu_us, 1e3));
+                  per(now.vp_cpu_vertices, prev.vp_cpu_vertices), ms(now.gpu_us, prev.gpu_us, 1e3),
+                  ms(now.upload_ns, prev.upload_ns, 1e6), per(now.upload_bytes, prev.upload_bytes) / 1024.0,
+                  per(now.staging_flushes, prev.staging_flushes), per(now.uploads_deferred, prev.uploads_deferred));
     return b;
 }
 

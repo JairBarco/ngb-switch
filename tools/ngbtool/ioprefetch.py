@@ -7,7 +7,8 @@ trace and the list hold game file names and the game's access order: they are ga
 your SD card, next to the game folder as ngb-io-prefetch.txt) and are never committed, shipped or uploaded.
 
 The list is the first-touch order of (file, block) pairs below the game folder, one "<path>\\t<block>" per line, the
-format src/kshim/io_prefetch.hpp (PatternList) reads.
+format src/kshim/io_prefetch.hpp (PatternList) reads. A "#scene" line starts a new segment (rc11 scene prefetch): a
+first-touch read that comes --scene-gap-ms of guest time after the previous one, usually the next scene or zone load.
 """
 import os
 from typing import Iterable, List, Tuple
@@ -16,17 +17,23 @@ from . import paths
 
 EXIT_OK, EXIT_ERROR = 0, 2
 DEFAULT_SHIFT = 17  # zpack block size, 128 KiB (ADR 0020)
+DEFAULT_SCENE_GAP_MS = 1000  # the runtime learner's default (KernelConfig::io_scene_gap_ms)
+SCENE = ("#scene", -1)  # a segment mark in build_list's output
 
 
 class TraceError(Exception):
     pass
 
 
-def build_list(lines: Iterable[str], block_shift: int = DEFAULT_SHIFT, game_dir: str = "game") -> List[Tuple[str, int]]:
-    """First-touch (path relative to the game folder, block) pairs, in trace order."""
+def build_list(lines: Iterable[str], block_shift: int = DEFAULT_SHIFT, game_dir: str = "game",
+               scene_gap_ms: int = 0) -> List[Tuple[str, int]]:
+    """First-touch (path relative to the game folder, block) pairs, in trace order. With scene_gap_ms, a SCENE entry
+    goes before a first-touch pair that comes at least that long (guest time) after the previous one."""
     names = {}
     seen = set()
     out: List[Tuple[str, int]] = []
+    last_ns = None
+    gap_ns = scene_gap_ms * 1000000
     prefix = game_dir.rstrip("/") + "/"
     for n, raw in enumerate(lines, 1):
         line = raw.rstrip("\n")
@@ -46,7 +53,7 @@ def build_list(lines: Iterable[str], block_shift: int = DEFAULT_SHIFT, game_dir:
             if not path.startswith(prefix):
                 continue  # saves, caches: not game files
             try:
-                off, got = int(f[3]), int(f[5])
+                t_ns, off, got = int(f[1]), int(f[3]), int(f[5])
             except ValueError:
                 raise TraceError("line %d: bad number" % n)
             if got <= 0:
@@ -54,6 +61,9 @@ def build_list(lines: Iterable[str], block_shift: int = DEFAULT_SHIFT, game_dir:
             rel = path[len(prefix):]
             for b in range(off >> block_shift, ((off + got - 1) >> block_shift) + 1):
                 if (rel, b) not in seen:
+                    if gap_ns and last_ns is not None and t_ns - last_ns >= gap_ns and out and out[-1] != SCENE:
+                        out.append(SCENE)
+                    last_ns = t_ns
                     seen.add((rel, b))
                     out.append((rel, b))
         elif f[0] == "C":
@@ -65,7 +75,7 @@ def build_list(lines: Iterable[str], block_shift: int = DEFAULT_SHIFT, game_dir:
 
 def format_list(items: List[Tuple[str, int]]) -> str:
     head = "# ngb io prefetch list v1: game-derived, local only (never commit or share). <path>\\t<block>\n"
-    return head + "".join("%s\t%d\n" % (p, b) for p, b in items)
+    return head + "".join("#scene\n" if (p, b) == SCENE else "%s\t%d\n" % (p, b) for p, b in items)
 
 
 def cmd_io_prefetch_list(a) -> int:
@@ -77,14 +87,16 @@ def cmd_io_prefetch_list(a) -> int:
         return EXIT_ERROR
     try:
         with open(a.trace, "r", encoding="utf-8", errors="replace") as fh:
-            items = build_list(fh, a.block_shift)
+            items = build_list(fh, a.block_shift, scene_gap_ms=a.scene_gap_ms)
     except (OSError, TraceError) as e:
         print("io-prefetch-list: %s" % e)
         return EXIT_ERROR
     os.makedirs(os.path.dirname(out) or ".", exist_ok=True)
     with open(out, "w", encoding="utf-8") as fh:
         fh.write(format_list(items))
-    print("io-prefetch-list: %d blocks from %d files -> %s" % (len(items), len({p for p, _ in items}), out))
+    pairs = [i for i in items if i != SCENE]
+    print("io-prefetch-list: %d blocks from %d files, %d scenes -> %s"
+          % (len(pairs), len({p for p, _ in pairs}), len(items) - len(pairs) + 1, out))
     return EXIT_OK
 
 
@@ -98,4 +110,7 @@ def register(sub) -> None:
     s.add_argument("--trace", required=True, help="trace file (outside the repository)")
     s.add_argument("--out", required=True, help="list to write (outside the repository)")
     s.add_argument("--block-shift", type=int, default=DEFAULT_SHIFT, help="zpack block shift (default: %(default)s)")
+    s.add_argument("--scene-gap-ms", type=int, default=DEFAULT_SCENE_GAP_MS,
+                   help="start a scene segment after this much guest time without a first-touch read "
+                        "(0 = no segments; default: %(default)s)")
     s.set_defaults(func=cmd_io_prefetch_list)
