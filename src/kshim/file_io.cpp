@@ -6,6 +6,7 @@
 // IO_PREFETCH.md). Other requests complete before returning; a completion event is signalled; their APC completion
 // routines are not run (reported loudly).
 // Layouts: FILE_* information classes per nxdk lib/xboxkrnl/xboxkrnl.h (CC0-1.0) offsets, written out here.
+#include "../platform/prof_hooks.hpp"
 #include <sys/stat.h>
 #include <time.h>
 
@@ -485,6 +486,7 @@ NTSTATUS Kernel::NtReadFile(uint32_t h, uint32_t event, uint32_t apc, uint32_t a
     } else {
         const auto t0 = std::chrono::steady_clock::now();
         const int64_t c0 = io_cpu_now();
+        ngb::prof::GuestScope zone(ngb::prof::kIo);
         io_slow(cfg.io_slow_us);
         const VfsError e = vfs.read(f->fd, off, dst, len, got);
         io_record(*f, off, len, got,
@@ -1399,6 +1401,7 @@ void Kernel::complete_async_one() {
         if (io_->st.nonblock_enabled && !r->done && nonblock_redefer(*r, g)) return;
         io_->queue.pop_front();
         const auto t0 = std::chrono::steady_clock::now();
+        ngb::prof::GuestScope zone(ngb::prof::kIo);
         if (!r->started) {
             // The worker has not reached it (busy, or not scheduled yet by the host OS): read it here rather than
             // wait for a thread wake-up. The bytes are the same either way.

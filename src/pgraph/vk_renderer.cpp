@@ -1465,6 +1465,7 @@ bool VkNvRenderer::flush() {
 
 // Everything submitted so far is complete (before a readback or destroying an object the GPU may still use).
 bool VkNvRenderer::wait_idle() {
+    ngb::prof::RenderScope prof_phase(ngb::prof::kDrain);
     ++work_.idle_waits;
     const auto t0 = std::chrono::steady_clock::now();
     struct Clock {
@@ -1911,6 +1912,7 @@ void VkNvRenderer::worker_main(bool helper, bool urgent) {
         d.key = q.key;
         d.prewarm = q.prewarm;
         d.uber = q.uber;
+        ngb::prof::AuxScope aux(urgent ? ngb::prof::kAuxCompileUrgent : ngb::prof::kAuxCompile);
         d.pipe = build_pipeline(q.key, q.rp, q.uber ? nullptr : q.spec.data(), &d.ms, &d.hit);
         // Console proxy on the host (local A/B only): NGB_PGRAPH_COMPILE_DELAY_MS=n makes every worker build take n ms
         // more, as a ~200-300 ms A57 compile does (docs/perf/HITCHES.md 2.1). rc11: "mean:max" draws each build's delay
@@ -2126,6 +2128,7 @@ bool VkNvRenderer::wait_uber(const PipeKey& k) {
         }
         return false;
     }
+    ngb::prof::RenderScope prof_phase(ngb::prof::kPipeWait);
     const auto t0 = std::chrono::steady_clock::now();
     const auto cap = t0 + std::chrono::microseconds(static_cast<std::int64_t>(std::min(kDrawWaitCapMs, left) * 1000.0));
     if (demand_t_.find(k) == demand_t_.end()) promote_uber(k);

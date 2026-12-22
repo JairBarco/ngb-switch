@@ -1153,6 +1153,7 @@ NvTexStage Kelvin::texture_stage(int i, unsigned mode) {
     if (ce != tex_cache_.end() && ce->second.frame == st_.flips) {
         tex = ce->second.tex;
     } else if (src) {
+        ngb::prof::RenderScope decode_phase(ngb::prof::kTexDecode);   // texel hash, and the decode when they changed
         if (frame_hashes_flip_ != st_.flips) {
             frame_hashes_.clear();
             frame_hashes_flip_ = st_.flips;
