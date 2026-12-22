@@ -1500,6 +1500,36 @@ int main() {
         std::printf("  descriptor sets persist across flips: %s (reused %llu of 6 draws, %d contexts)\n", pok ? "ok" : "FAIL",
                     (unsigned long long)reused, r.submit_contexts());
         if (!pok) ++failed;
+        // rc11 P5: a draw with the previous draw's views and samplers reuses its set and samplers without a lookup and
+        // records no pipeline / set / push-constant bind; a texture change in between still draws the new texture.
+        const ngb::pgraph::VkNvRenderer::WorkCounters w0 = r.work();
+        auto tex_b = tex(0x5E9, 90), tex_a = tex(0x5EA, 160);
+        int red[3] = {-1, -1, -1};
+        st.stages[0].tex = tex_a;
+        for (int k = 0; k < 3 && pok; ++k) r.draw(s, st, quad);   // the same state three times in one pass
+        pok = pok && r.read(s, &img);
+        red[0] = img.rgba.empty() ? -1 : img.rgba[0];
+        st.stages[0].tex = tex_b;
+        r.draw(s, st, quad);
+        pok = pok && r.read(s, &img);
+        red[1] = img.rgba.empty() ? -1 : img.rgba[0];
+        st.stages[0].tex = tex_a;
+        r.draw(s, st, quad);
+        pok = pok && r.read(s, &img);
+        red[2] = img.rgba.empty() ? -1 : img.rgba[0];
+        const ngb::pgraph::VkNvRenderer::WorkCounters& w1 = r.work();
+        const char* dc = std::getenv("NGB_PGRAPH_DRAW_CACHE");
+        const bool cache_on = !(dc && dc[0] == '0');
+        const bool fast_ok = cache_on ? (w1.desc_fast - w0.desc_fast >= 2 && w1.smp_fast - w0.smp_fast >= 8)
+                                      : (w1.desc_fast == 0 && w1.smp_fast == 0);
+        const bool bind_ok = w1.bind_skipped - w0.bind_skipped >= 6;   // draws 2 and 3: pipeline, set, push skipped
+        const bool pix_ok = red[0] == 160 && red[1] == 90 && red[2] == 160;
+        std::printf("  unchanged draw state skips lookups and binds: %s (desc_fast %llu, sampler_fast %llu, skipped %llu, "
+                    "red %d/%d/%d)\n",
+                    pok && fast_ok && bind_ok && pix_ok ? "ok" : "FAIL",
+                    (unsigned long long)(w1.desc_fast - w0.desc_fast), (unsigned long long)(w1.smp_fast - w0.smp_fast),
+                    (unsigned long long)(w1.bind_skipped - w0.bind_skipped), red[0], red[1], red[2]);
+        if (!(pok && fast_ok && bind_ok && pix_ok)) ++failed;
     }
     // R-06: a lost device (injected) makes the renderer fatal and every later call a no-op.
     {
