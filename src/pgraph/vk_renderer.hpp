@@ -324,6 +324,7 @@ public:
         // rc10.1 scene-change stalls: full GPU drains (wait_idle) and their time, render targets / depth buffers created
         // (new scene surfaces, or re-created after a resolution change). Counters only.
         std::uint64_t idle_waits = 0, ns_idle = 0, targets_created = 0;
+        std::uint64_t targets_parked = 0, targets_reused = 0;   // rc11: size changes parked / taken back without a drain
     };
     // Memory (console budget, amendment 10): host-visible ring bytes of both submit contexts, and the bytes of render
     // targets, multisampled targets and zeta buffers.
@@ -779,6 +780,20 @@ private:
     // Render targets and zeta buffers are keyed by guest offset and guest size: titles reuse one offset at several
     // sizes within a frame (an effect chain), and re-creating the image on every size change waited for the GPU each
     // time (amendment 9).
+    // rc11 scene-change stalls: a render target, MSAA twin or zeta buffer whose size changes (a render-scale change) is
+    // parked here instead of destroyed behind a full GPU drain, and taken back (cleared, as a new one would be) when the
+    // scale returns. Keyed by (kind, surface key, image size). Evicted like the live targets (budget, 1800 idle flips).
+    std::map<std::uint64_t, Img> parked_;
+    bool park_targets_ = true;   // NGB_PGRAPH_TARGET_PARK=0: the rc10 drain-and-destroy on every size change
+    static std::uint64_t pkey(int kind, std::uint64_t sk, int w, int h) {
+        std::uint64_t x = sk ^ (static_cast<std::uint64_t>(kind) << 62);
+        x = (x ^ (x >> 30)) * 0xBF58476D1CE4E5B9ull;
+        x ^= (static_cast<std::uint64_t>(static_cast<std::uint32_t>(w)) << 32) | static_cast<std::uint32_t>(h);
+        x = (x ^ (x >> 27)) * 0x94D049BB133111EBull;
+        return x ^ (x >> 31);
+    }
+    void park(int kind, std::uint64_t sk, Img& im);
+    bool unpark(int kind, std::uint64_t sk, int w, int h, VkFormat fmt, VkSampleCountFlagBits samples, bool need_sampled, Img* out);
     static std::uint64_t skey(std::uint32_t offset, int w, int h) {
         return static_cast<std::uint64_t>(offset) << 26 ^ static_cast<std::uint64_t>(w & 0x1FFF) << 13 ^
                static_cast<std::uint64_t>(h & 0x1FFF);
