@@ -4,6 +4,7 @@
 // (the stub's run_deferred) in issue order: IOSB, event, APC. Also: synchronous handles stay synchronous, a handle
 // closed before completion, a stopped worker cancels, and destruction with reads outstanding. Synthetic files only.
 #include <cstring>
+#include <future>
 
 #include "kshim_test.hpp"
 
@@ -14,7 +15,7 @@ namespace {
 constexpr uint32_t R = fa::GENERIC_READ | fa::SYNCHRONIZE;
 
 struct AsyncEnv : Env {
-    explicit AsyncEnv(bool async = true) : Env(small_config(), async) {
+    explicit AsyncEnv(bool async = true, const KernelConfig& c = small_config()) : Env(c, async) {
         std::string big(300000, '\0');
         for (size_t i = 0; i < big.size(); ++i) big[i] = static_cast<char>(i * 7 + 3);
         vfs.put_file("sd/game/Media/big.dat", big);
@@ -187,4 +188,132 @@ TEST(io_trace_refuses_relative_and_checkout_paths) {
         Env e2(c);
         CHECK(e2.saw("inside a git checkout"));
     }
+}
+
+namespace {
+
+KernelConfig nonblock_config(uint32_t max_us = 500000) {
+    KernelConfig c = small_config();
+    c.io_nonblock = true;
+    c.io_nonblock_slice_us = 100;
+    c.io_nonblock_max_us = max_us;
+    return c;
+}
+
+// Holds the I/O worker on a task of its own until release(): overlapped reads queue behind it, unfinished.
+struct WorkerGate {
+    std::promise<void> p;
+    explicit WorkerGate(IoWorker& w) {
+        std::shared_future<void> f = p.get_future().share();
+        w.post([f](bool) { f.wait(); }, true);
+    }
+    void release() { p.set_value(); }
+};
+
+}  // namespace
+
+// NGB_IO_NONBLOCK (rc11 R10): an unfinished read moves its completion point on by a guest-time slice instead of the
+// completion point reading it or waiting for the worker; issue order, IOSB, event and APC stay as with the flag off.
+TEST(nonblock_moves_unfinished_completion_on_and_keeps_issue_order) {
+    AsyncEnv e(true, nonblock_config());
+    CHECK(e.k.io_stats().nonblock_enabled);
+    std::vector<uint32_t> apc_calls;
+    e.k.guest_call = [&](uint32_t, const uint32_t* args, uint32_t) {
+        apc_calls.push_back(args[0]);
+        return 0u;
+    };
+    const uint32_t h = e.open("D:\\Media\\big.dat", 0), hs = e.open("D:\\Media\\small.dat", 0), ev = e.event();
+    WorkerGate gate(*e.k.io_worker);
+    NTSTATUS s1, s2, s3;
+    const auto a = e.issue(h, ev, 0x00401000, 0xA, 0, 250000, &s1);
+    const auto b = e.issue(hs, 0, 0x00401000, 0xB, 2, 4, &s2);
+    const auto c = e.issue(h, 0, 0x00401000, 0xC, 10, 10, &s3);
+    CHECK(s1 == st::PENDING && s2 == st::PENDING && s3 == st::PENDING);
+    const uint64_t t0 = e.sched.now;
+    // The worker is held: every completion point moves on, nothing completes, nothing is read inline.
+    for (int i = 0; i < 9; ++i) CHECK(e.sched.run_next_deferred());
+    CHECK(e.sched.deferred.size() == 3);
+    CHECK(e.k.mem.rd32(a.iosb) == st::PENDING && e.k.mem.rd32(b.iosb) == st::PENDING &&
+          e.k.mem.rd32(c.iosb) == st::PENDING);
+    CHECK(e.event_state(ev) == 0 && e.sched.apcs.empty());
+    CHECK(e.k.io_stats().nonblock_defers == 9 && e.k.io_stats().async_stolen == 0);
+    CHECK(e.k.io_stats().worker_waits == 0 && e.k.io_stats().nonblock_fallbacks == 0);
+    CHECK(e.sched.now > t0 && e.sched.now - t0 <= 3 * 1000);  // a few 100 us slices of guest time
+    gate.release();
+    e.k.io_worker->wait_idle();
+    CHECK(e.sched.run_deferred() == 3);
+    CHECK(e.k.mem.rd32(a.iosb) == st::SUCCESS && e.k.mem.rd32(b.iosb) == st::SUCCESS &&
+          e.k.mem.rd32(c.iosb) == st::SUCCESS);
+    CHECK(e.bytes(a) == e.data.substr(0, 250000) && e.bytes(b) == "2345" && e.bytes(c) == e.data.substr(10, 10));
+    CHECK(e.event_state(ev) == 1);
+    CHECK(e.sched.run_apcs(e.sched.tid) == 3);
+    CHECK((apc_calls == std::vector<uint32_t>{0xA, 0xB, 0xC}));
+    CHECK(e.k.io_stats().async_completed == 3);
+    e.k.NtClose(h);
+    e.k.NtClose(hs);
+    CHECK(e.fatals.empty());
+}
+
+TEST(nonblock_completes_in_order_when_a_later_read_finishes_first) {
+    // Only the oldest read decides: a later callback that fires while the oldest is unfinished moves on too, so a
+    // short read can never complete before an earlier long one.
+    AsyncEnv e(true, nonblock_config());
+    const uint32_t h = e.open("D:\\Media\\big.dat", 0), hs = e.open("D:\\Media\\small.dat", 0);
+    const uint32_t ea = e.event(), eb = e.event();
+    WorkerGate gate(*e.k.io_worker);
+    NTSTATUS s;
+    const auto a = e.issue(h, ea, 0, 0, 0, 1000, &s);
+    const auto b = e.issue(hs, eb, 0, 0, 0, 10, &s);
+    CHECK(e.sched.run_next_deferred() && e.sched.run_next_deferred());
+    CHECK(e.k.mem.rd32(a.iosb) == st::PENDING && e.k.mem.rd32(b.iosb) == st::PENDING);
+    gate.release();
+    e.k.io_worker->wait_idle();
+    CHECK(e.sched.run_next_deferred());  // the first callback to fire completes the oldest read
+    CHECK(e.k.mem.rd32(a.iosb) == st::SUCCESS && e.event_state(ea) == 1);
+    CHECK(e.k.mem.rd32(b.iosb) == st::PENDING && e.event_state(eb) == 0);
+    CHECK(e.sched.run_next_deferred());
+    CHECK(e.k.mem.rd32(b.iosb) == st::SUCCESS && e.bytes(b) == "0123456789" && e.event_state(eb) == 1);
+    CHECK(e.sched.deferred.empty());
+    e.k.NtClose(h);
+    e.k.NtClose(hs);
+}
+
+TEST(nonblock_falls_back_to_the_blocking_point_after_its_bound) {
+    AsyncEnv e(true, nonblock_config(300));  // three 100 us slices, then complete as before
+    const uint32_t h = e.open("D:\\Media\\big.dat", 0), ev = e.event();
+    WorkerGate gate(*e.k.io_worker);
+    NTSTATUS s;
+    const auto r = e.issue(h, ev, 0, 0, 4096, 8192, &s);
+    CHECK(s == st::PENDING);
+    for (int i = 0; i < 3; ++i) {
+        CHECK(e.sched.run_next_deferred());
+        CHECK(e.k.mem.rd32(r.iosb) == st::PENDING);
+    }
+    CHECK(e.sched.run_next_deferred());  // 300 us past the first point: reads it here (the worker is still held)
+    CHECK(e.k.mem.rd32(r.iosb) == st::SUCCESS && e.bytes(r) == e.data.substr(4096, 8192) && e.event_state(ev) == 1);
+    const auto io = e.k.io_stats();
+    CHECK(io.nonblock_defers == 3 && io.nonblock_fallbacks == 1 && io.async_stolen == 1);
+    CHECK(e.sched.deferred.empty());
+    gate.release();
+    e.k.io_worker->wait_idle();
+    e.k.NtClose(h);
+}
+
+TEST(nonblock_flag_leaves_synchronous_reads_and_a_ready_read_alone) {
+    AsyncEnv e(true, nonblock_config());
+    const uint32_t hs = e.open("D:\\Media\\small.dat", fa::SYNCHRONOUS_IO_NONALERT), ev = e.event();
+    NTSTATUS s;
+    const auto r = e.issue(hs, ev, 0, 0, 0, 10, &s);
+    CHECK(s == st::SUCCESS && e.bytes(r) == "0123456789" && e.sched.deferred.empty());
+    const uint32_t h = e.open("D:\\Media\\big.dat", 0);
+    const auto r2 = e.issue(h, ev, 0, 0, 0, 64, &s);
+    e.k.io_worker->wait_idle();
+    CHECK(e.sched.run_deferred() == 1);  // finished before its point: completes there, no slice
+    CHECK(e.k.mem.rd32(r2.iosb) == st::SUCCESS && e.bytes(r2) == e.data.substr(0, 64));
+    CHECK(e.k.io_stats().nonblock_defers == 0);
+    // Off by default.
+    AsyncEnv off;
+    CHECK(!off.k.io_stats().nonblock_enabled);
+    e.k.NtClose(h);
+    e.k.NtClose(hs);
 }

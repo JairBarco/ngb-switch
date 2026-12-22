@@ -68,6 +68,18 @@ struct KernelConfig {
                                     // I/O worker; needs ISched::defer, else every read stays synchronous
     uint32_t io_async_latency_us = 0;  // guest time from an overlapped read to its completion (0 = the next timer
                                        // service point, or at once when the guest waits for it)
+    // Non-blocking completion point (rc11 R10, NGB_IO_NONBLOCK=1, off by default): when an overlapped read is not
+    // finished at its guest-time completion point, the completion moves on by io_nonblock_slice_us of guest time
+    // (other guest threads run meanwhile) instead of the point reading it itself or waiting for the worker. Issue
+    // order, IOSB, event and APC are unchanged; only the guest time of the completion can be later. After
+    // io_nonblock_max_us of guest time past the first point it waits as before (bounded). The completion moment then
+    // depends on host timing: the harness forces it off with --deterministic-capture.
+    bool io_nonblock = false;
+    uint32_t io_nonblock_slice_us = 100;
+    uint32_t io_nonblock_max_us = 500000;
+    // Host harness A/B only (NGB_IO_SLOW_US): host sleep added to every guest file read (synchronous path, I/O
+    // worker, completion point), a slow-SD-card stand-in. 0 = off; the console never sets it.
+    uint32_t io_slow_us = 0;
     bool io_zpack = true;           // serve zpack containers under game/ (builds with NGB_HAVE_ZSTD only)
     bool io_prefetch = true;        // zpack read-ahead on the I/O worker (sequential + recorded list)
     bool io_zpack_legacy = false;   // zpack as before (m): 1 MiB cache, no hot tier, no worker (A/B baseline)
@@ -173,6 +185,9 @@ public:
         uint64_t worker_waits = 0, worker_wait_ns = 0;  // completions that waited for a read the worker was doing
         uint64_t async_completed = 0, async_cancelled = 0;
         uint64_t async_stolen = 0;    // overlapped reads the completion point ran itself (the worker had not started)
+        uint64_t nonblock_defers = 0;     // io_nonblock: completion points moved on because the read was not done
+        uint64_t nonblock_fallbacks = 0;  // io_nonblock: completions that hit io_nonblock_max_us and waited as before
+        bool nonblock_enabled = false;
         bool async_enabled = false, zpack_enabled = false, prefetch_enabled = false;
     };
     IoStats io_stats() const;
@@ -498,6 +513,7 @@ private:
     NTSTATUS read_async(uint32_t h, FileState* f, uint32_t event, uint32_t apc, uint32_t apc_ctx, uint32_t iosb_va,
                         uint32_t buf, uint32_t len, uint64_t off, uint64_t size);
     void complete_async_one();
+    bool nonblock_redefer(uint64_t& first_point, bool& seen);  // io_nonblock: move a completion point on (io_->mu held)
     static void async_done_cb(void* kernel);
     NTSTATUS do_wait(const uint32_t* keys, uint32_t count, bool wait_all, bool alertable, uint32_t timeout_va, const char* who);
     NTSTATUS handle_key(uint32_t handle, uint32_t& key, const char* who);

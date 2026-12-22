@@ -709,6 +709,12 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "--xbe and --root are required\n");
         return 2;
     }
+    // The non-blocking I/O completion point (NGB_IO_NONBLOCK, file_io.cpp) completes reads at a guest time that
+    // depends on host timing: never in a capture that must be a function of the guest alone.
+    if (det_capture && std::getenv("NGB_IO_NONBLOCK")) {
+        std::fprintf(stderr, "--deterministic-capture: NGB_IO_NONBLOCK ignored (completion timing would depend on the host)\n");
+        setenv("NGB_IO_NONBLOCK", "0", 1);
+    }
     if (const char* path = std::getenv("NGB_INPUT_SCRIPT")) {
         std::ifstream f(path);
         std::string text((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>()), err;
