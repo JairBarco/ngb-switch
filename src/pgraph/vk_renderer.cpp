@@ -2727,14 +2727,15 @@ void VkNvRenderer::maybe_save() {
 
 VkSampler VkNvRenderer::sampler(const gfx::NvTexStage& st, int levels, int slot) {
     const int max_lod = st.mip ? levels - 1 : 0;
-    // Anisotropic filtering (F2): the preset's level only where the game asked for trilinear minification (linear min
-    // filter, linear between mip levels, several levels); UI and point-sampled textures keep the game's sampler
-    // (SETTINGS_GFX_MATRIX §2.2). Where the title set its own per-texture max (NvTexStage::max_aniso > 1, a linear min
+    // Anisotropic filtering (F2): the preset's level where the game asked for mipmapped linear minification (linear min
+    // filter, nearest or linear between mip levels, several levels). Ninja Gaiden Black never uses trilinear (its
+    // mipmapped textures are LINEAR_MIPMAP_NEAREST, min filter 4), so the trilinear-only rule never applied a preset.
+    // UI, single-level and point-sampled textures keep the game's sampler (SETTINGS_GFX_MATRIX §2.2). Where the title set its own per-texture max (NvTexStage::max_aniso > 1, a linear min
     // filter) that is honoured as on the NV2A: at least that much, the preset may raise it (NGB_PGRAPH_ANISO_TITLE=0:
     // ignored, the earlier rule). Always capped by the device limit.
     int aniso = 1;
     if (aniso_ && st.min_linear) {
-        int a = quality_.anisotropy > 1 && st.mip == 2 && max_lod > 0 ? quality_.anisotropy : 1;
+        int a = quality_.anisotropy > 1 && st.mip >= 1 && max_lod > 0 ? quality_.anisotropy : 1;
         if (aniso_title_ && st.max_aniso > 1) a = std::max(a, static_cast<int>(st.max_aniso));
         aniso = std::max(1, std::min(a, static_cast<int>(max_aniso_)));
     }
@@ -2775,6 +2776,15 @@ VkSampler VkNvRenderer::sampler(const gfx::NvTexStage& st, int levels, int slot)
     if (aniso > 1) {
         si.anisotropyEnable = VK_TRUE;
         si.maxAnisotropy = static_cast<float>(aniso);
+    }
+    {   // diag: each maxAnisotropy value once, the first time a sampler with it is made
+        const unsigned bit = 1u << std::min(aniso, 16);
+        if (!(aniso_logged_ & bit)) {
+            aniso_logged_ |= bit;
+            std::fprintf(stderr, "[pgraph] sampler maxAnisotropy=%d (preset %d, title %d, min_linear %d, mip %d, levels %d)\n", aniso,
+                         quality_.anisotropy, static_cast<int>(st.max_aniso), st.min_linear ? 1 : 0, static_cast<int>(st.mip),
+                         levels);
+        }
     }
     VkSampler s = VK_NULL_HANDLE;
     if (vk_.CreateSampler(dev_, &si, nullptr, &s) != VK_SUCCESS) return VK_NULL_HANDLE;
