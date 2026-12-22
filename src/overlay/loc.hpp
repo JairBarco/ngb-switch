@@ -200,6 +200,7 @@ namespace ngb::overlay {
     X(ExpReverb, "Room reverb override", "Forzar reverberación") \
     X(ExpSrc, "Audio resampler", "Remuestreo de audio") \
     X(ExpPaceGrace, "Pacing grace (ms)", "Margen de ritmo (ms)") \
+    X(ExpPusherPark, "Pusher spin-then-park", "Pusher: espera adaptativa") \
     X(ActExportLogs, "Export logs (one file to send)", "Exportar registros (un archivo)") \
     X(StatusExpLive, "Applied now, saved to ngb-env.txt", "Aplicado ya, guardado en ngb-env.txt") \
     X(StatusExpLater, "Saved to ngb-env.txt: restart needed", "Guardado en ngb-env.txt: hay que reiniciar") \
