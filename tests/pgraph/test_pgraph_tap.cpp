@@ -82,6 +82,11 @@ TEST(flip_spacing_is_binned_in_vblanks) {
     CHECK_EQ(k.flip_vbl[4], 1u);
     CHECK_EQ(k.flip_vbl[0], 1u);
     CHECK(k.flip_vbl[1] + k.flip_vbl[2] == 1u);   // a loaded CI host may stretch the 30 ms to three vblanks
+    // UNDER30 sees the same flips (no profiler here: only the all class): three intervals, none a gap.
+    const ngb::gfx::Under30::Stats u = tap.under30().stats(ngb::gfx::Under30::kAll);
+    CHECK_EQ(u.frames, 3u);
+    CHECK_EQ(u.gaps, 0u);
+    CHECK(u.time_us >= 175000u);
 }
 
 namespace {

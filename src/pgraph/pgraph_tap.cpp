@@ -6,6 +6,7 @@
 
 #include "../devices/addr_wait.hpp"
 #include "../platform/prof_hooks.hpp"
+#include "../platform/profiler.hpp"   // prof::SceneClass (UNDER30 classes)
 #include <ctime>
 
 namespace ngb::pgraph {
@@ -38,6 +39,7 @@ PgraphTap::PgraphTap(Options o) : opt_(o) {
     ring_.reset(new Rec[std::size_t(1) << opt_.ring_log2]);
     mask_ = (std::uint64_t(1) << opt_.ring_log2) - 1;
     mem_.n = &nv2a_;
+    under30_scene_ = ngb::prof::g_scene_closed.load(std::memory_order_acquire);   // scenes closed before this tap are not ours
 }
 
 void PgraphTap::park_on_tail(std::uint64_t seen_tail, std::int64_t max_us) {
@@ -110,6 +112,17 @@ void PgraphTap::wait_flip(std::uint64_t h, const std::atomic<bool>* cancel) {
             flip_vbl_[v <= 1 ? 0 : v >= 5 ? 4 : v - 1].fetch_add(1, std::memory_order_relaxed);
         }
         last_flip_us_ = t;
+        // UNDER30 (src/gfx/under30.hpp): O(1), no allocation, no lock; it only reads the timestamp.
+        static_assert(int{gfx::Under30::kMenu} == int{ngb::prof::kClsMenu} && int{gfx::Under30::kMovie} == int{ngb::prof::kClsMovie} &&
+                          int{gfx::Under30::kLoading} == int{ngb::prof::kClsLoading} &&
+                          int{gfx::Under30::kGameplay} == int{ngb::prof::kClsGameplay},
+                      "Under30 classes follow prof::SceneClass");
+        const std::uint32_t sc = ngb::prof::g_scene_closed.load(std::memory_order_acquire);
+        if (sc != under30_scene_) {
+            under30_scene_ = sc;
+            under30_->close_scene(static_cast<int>(sc & 15u));
+        }
+        under30_->flip(t, ngb::prof::g_prof_active.load(std::memory_order_relaxed));
     }
     // A frame takes milliseconds to render: after a short spin the waiting thread parks until the render thread
     // releases the flip (addr_wait.hpp), bounded at 1 ms so the cancel flag and the limit are re-read. It used to sleep

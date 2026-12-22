@@ -1,0 +1,260 @@
+#!/usr/bin/env python3
+"""UNDER30 numbers (docs/perf/UNDER30.md) from a host harness --flip-log CSV, for builds without the UNDER30 diag line.
+
+    python3 -I scripts/under30-from-fliplog [--column shown_ns] [--json out.json] flip-log.csv
+
+The CSV is what tools/host-boot --flip-log writes (shown_ns,done_ns,gs_frames,gs_ticks,ticks_now: one row per frame the
+render thread finished; --column picks the time column, default shown_ns, in ns; a column named t_us is read in
+microseconds). A `cls` column (menu, movie, loading, gameplay, fight), when present, gives each row's scene class: a
+run of rows of one class is one scene, the way the profiler's closed scenes feed the console line; without it only
+the all class has numbers.
+
+Prints six lines in the UNDER30 format with the prefix `under30:` (gameplay, fight, menu, movie, loading, all): frames,
+m1_pct (frames <= 33.3 ms, strict), m1j_pct (<= 34.0 ms, timer jitter allowed), p95_ms / p99_ms (3 % log bins), win_under / win (10 s windows of frame time under 29.5 fps;
+a window counts for a class only if all of it is that class), judder_pm / judder (a 3-vblank interval next to a
+1-vblank one, per minute), min (frame time in minutes), gaps (intervals over 2 s, not frames), level (STABLE30: no
+source offline, so level=-). The same definitions as src/gfx/under30.hpp, ported line for line (tests compare both on
+one synthetic sequence). Standard library only. Exit 0, 2 on an unreadable file or a missing column."""
+import argparse
+import csv
+import json
+import math
+import sys
+
+OK_US = 34000         # m1j_pct
+OK_STRICT_US = 33333  # m1_pct
+WINDOW_US = 10000000
+GAP_US = 2000000
+LEVELS = 8
+BINS = 240
+LO_MS = 4.0
+STEP = 1.03
+CLASSES = ["menu", "movie", "loading", "gameplay", "fight", "all"]
+MENU, MOVIE, LOADING, GAMEPLAY, FIGHT, ALL = range(6)
+ORDER = [GAMEPLAY, FIGHT, MENU, MOVIE, LOADING, ALL]
+
+
+def bin_of(ms):
+    if not ms > LO_MS:
+        return 0
+    i = 1 + int(math.floor(math.log(ms / LO_MS) / math.log(STEP)))
+    return min(max(i, 1), BINS - 1)
+
+
+def mid(i):
+    return LO_MS / 2 if i == 0 else LO_MS * math.pow(STEP, i - 0.5)
+
+
+def vblanks(dt_us):
+    return (dt_us + 8333) // 16667   # C++ integer division; dt_us >= 0 here (negative intervals are clamped below)
+
+
+class Agg:
+    def __init__(self):
+        self.frames = self.ok = self.ok_strict = self.judder = self.time_us = self.max_us = self.gaps = self.win = self.win_under = 0
+        self.level_us = [0] * LEVELS
+        self.hist = [0] * BINS
+
+    def merge_from(self, o):
+        for k in ("frames", "ok", "ok_strict", "judder", "time_us", "gaps"):
+            setattr(self, k, getattr(self, k) + getattr(o, k))
+        self.max_us = max(self.max_us, o.max_us)
+        self.level_us = [a + b for a, b in zip(self.level_us, o.level_us)]
+        self.hist = [a + b for a, b in zip(self.hist, o.hist)]
+        o.__init__()
+
+    def percentile(self, p):
+        if not self.frames:
+            return 0.0
+        want = max(1.0, math.ceil(p / 100.0 * self.frames))
+        acc = 0
+        i = 0
+        while i < BINS - 1:
+            acc += self.hist[i]
+            if acc >= want:
+                break
+            i += 1
+        return min(mid(i), self.max_us / 1000.0)
+
+    def numbers(self):
+        return {"frames": self.frames,
+                "m1_pct": 100.0 * self.ok_strict / self.frames if self.frames else 0.0,
+                "m1j_pct": 100.0 * self.ok / self.frames if self.frames else 0.0,
+                "p95_ms": self.percentile(95), "p99_ms": self.percentile(99),
+                "win_under": self.win_under, "win": self.win,
+                "judder_pm": self.judder * 60e6 / self.time_us if self.time_us else 0.0,
+                "judder": self.judder, "min": self.time_us / 60e6, "gaps": self.gaps}
+
+
+class Under30:
+    """src/gfx/under30.hpp's Under30, single-threaded."""
+
+    def __init__(self):
+        self.cls = [Agg() for _ in range(FIGHT + 1)]
+        self.all = Agg()
+        self.open = Agg()
+        self.mixed = 0
+        self.last = None
+        self.prev_v = 0
+        self.win_n = self.win_us = self.pure = self.pure_under = 0
+        self.win_mask = self.first_mask = 0
+        self.first = self.first_under = False
+
+    @staticmethod
+    def _frame(a, d, b, judder, lv):
+        a.frames += 1
+        a.ok += d <= OK_US
+        a.ok_strict += d <= OK_STRICT_US
+        a.judder += judder
+        a.time_us += d
+        a.max_us = max(a.max_us, d)
+        a.hist[b] += 1
+        if lv is not None and 0 <= lv < LEVELS:
+            a.level_us[lv] += d
+
+    def flip(self, t_us, classes, gap=False, level=None):
+        last, self.last = self.last, t_us
+        if last is None:
+            return
+        dt = t_us - last
+        if gap or dt > GAP_US:
+            self.all.gaps += 1
+            if classes:
+                self.open.gaps += 1
+            self.prev_v = 0
+            return
+        d = dt if dt > 0 else 0
+        b = bin_of(d / 1000.0)
+        v = vblanks(d) if dt >= 0 else 0
+        judder = (v == 3 and self.prev_v == 1) or (v <= 1 and self.prev_v == 3)
+        self.prev_v = 0 if judder else (1 if v <= 1 else v)
+        self._frame(self.all, d, b, judder, level)
+        if classes:
+            self._frame(self.open, d, b, judder, level)
+        self.win_n += 1
+        self.win_us += d
+        if self.win_us >= WINDOW_US:
+            under = self.win_n * 2000000 < 59 * self.win_us
+            self.all.win += 1
+            self.all.win_under += under
+            if classes:
+                if self.win_mask == 0:
+                    self.pure += 1
+                    self.pure_under += under
+                else:
+                    self.first, self.first_mask, self.first_under = True, self.win_mask, under
+            self.win_n = self.win_us = 0
+            self.win_mask = 0
+
+    def close_scene(self, c):
+        if c < 0 or c >= FIGHT:
+            c = GAMEPLAY
+        bit = 1 << c
+        a = self.cls[c]
+        if self.first:
+            m = self.first_mask | bit
+            if m & (m - 1) == 0:
+                a.win += 1
+                a.win_under += self.first_under
+            else:
+                self.mixed += 1
+            self.first = False
+        a.win += self.pure
+        a.win_under += self.pure_under
+        self.pure = self.pure_under = 0
+        self.win_mask |= bit
+        a.merge_from(self.open)
+
+    def agg(self, c):
+        return self.all if c == ALL else self.cls[c]
+
+
+def fmt(c, a, classes, mixed=0, level_src=False, fight_route=False):
+    if fight_route and c == GAMEPLAY:
+        return "cls=gameplay frames=0 class=n/a why=fight_route"
+    if c == FIGHT and not fight_route:
+        return "cls=fight frames=0 class=n/a why=no_signal"
+    if c not in (ALL, FIGHT) and not classes:
+        return "cls=%s frames=0 class=n/a why=profiler_off" % CLASSES[c]
+    n = a.numbers()
+    out = ("cls=%s frames=%d m1_pct=%.1f m1j_pct=%.1f p95_ms=%.1f p99_ms=%.1f win_under=%d win=%d judder_pm=%.2f judder=%d min=%.2f "
+           "gaps=%d" % (CLASSES[c], n["frames"], n["m1_pct"], n["m1j_pct"], n["p95_ms"], n["p99_ms"], n["win_under"], n["win"],
+                        n["judder_pm"], n["judder"], n["min"], n["gaps"]))
+    if c == ALL:
+        out += " win_mixed=%d" % mixed
+    lv = ",".join("%d:%.1f" % (i, us / 1e6) for i, us in enumerate(a.level_us) if us)
+    return out + " level=" + (lv or ("none" if level_src else "-"))
+
+
+def compute(rows, classes):
+    """rows: [(t_us, class index or None)]. Returns the Under30 state after every row (scene = run of one class)."""
+    u = Under30()
+    open_cls = None
+    for t, c in rows:
+        if classes and open_cls is not None and c != open_cls:
+            u.close_scene(open_cls)
+        open_cls = c
+        u.flip(t, classes)
+    if classes and open_cls is not None:
+        u.close_scene(open_cls)
+    return u
+
+
+def read_rows(path, column):
+    with open(path, newline="") as f:
+        r = csv.DictReader(f)
+        fields = r.fieldnames or []
+        col = column or ("t_us" if "t_us" in fields and "shown_ns" not in fields else "shown_ns")
+        if col not in fields:
+            raise KeyError(col)
+        has_cls = "cls" in fields
+        rows = []
+        for row in r:
+            v = (row.get(col) or "").strip()
+            if not v:
+                continue
+            t = int(v) if col == "t_us" else int(v) // 1000
+            c = None
+            if has_cls:
+                name = (row.get("cls") or "").strip()
+                c = CLASSES.index(name) if name in CLASSES[:FIGHT] else GAMEPLAY
+            rows.append((t, c))
+    return rows, has_cls
+
+
+def main(argv):
+    ap = argparse.ArgumentParser(description="UNDER30 numbers from a harness --flip-log CSV")
+    ap.add_argument("csv")
+    ap.add_argument("--column", default=None, help="time column (default shown_ns, ns; t_us is read in microseconds)")
+    ap.add_argument("--fight-route", action="store_true", help="a fight route: the fight line reports the gameplay "
+                    "frames (all frames without a cls column), as the harness does for a fight input script")
+    ap.add_argument("--json", default=None, help="also write the per-class numbers as JSON to this file")
+    a = ap.parse_args(argv)
+    try:
+        rows, classes = read_rows(a.csv, a.column)
+    except OSError as e:
+        print("under30-from-fliplog: %s" % e, file=sys.stderr)
+        return 2
+    except KeyError as e:
+        print("under30-from-fliplog: no column %s in %s" % (e, a.csv), file=sys.stderr)
+        return 2
+    except ValueError as e:
+        print("under30-from-fliplog: bad row in %s: %s" % (a.csv, e), file=sys.stderr)
+        return 2
+    u = compute(rows, classes)
+    out = {}
+    for c in ORDER:
+        src = (GAMEPLAY if classes else ALL) if a.fight_route and c == FIGHT else c
+        print("under30: " + fmt(c, u.agg(src), classes, u.mixed, fight_route=a.fight_route))
+        if a.fight_route and c == GAMEPLAY:
+            continue
+        if c == ALL or (classes and c != FIGHT) or (a.fight_route and c == FIGHT):
+            out[CLASSES[c]] = dict(u.agg(src).numbers(), level="-")
+    if a.json:
+        with open(a.json, "w") as f:
+            json.dump({"source": "flip-log", "file": a.csv, "classes": out, "win_mixed": u.mixed}, f, indent=1, sort_keys=True)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

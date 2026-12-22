@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 """One-screen summary of console diagnostics logs (logs/diag-NNN.txt), standard library only.
 
-    python3 -I scripts/diag-summary [--symbols MAP] [--symbol-bias 0xN] [--top N] logs/diag-007.txt [more.txt ...]
+    python3 -I scripts/diag-summary [--symbols MAP] [--symbol-bias 0xN] [--top N] [--charts-out FILE] logs/diag-007.txt [more.txt ...]
 
 With the self-profiler on (docs/perf/PROFILER.md) the PROF / HOT / WORST lines become a per-scene hot-function list and
 frame breakdown (p50/p95/p99 ms). --symbols takes a LOCAL symbol map of the NRO build (`nm -n ngb-switch.elf` output or a GNU ld
 map file; names never go in the repo) and resolves the offsets to names; --symbol-bias is subtracted from the map's addresses
 (host harness on macOS: 0x100000000). --top is the number of functions per scene (default 8; the run total shows 30).
+--charts-out writes the UNDER30 numbers of every file (one row per file and scene class; docs/perf/UNDER30.md) to FILE:
+JSON when its name ends in .json, CSV otherwise.
 
 Reads the format written by src/platform/diag_log (BUILD, SYSTEM, MEM_BUDGET, RENDERER, "== tag t=.. ==" blocks with
 MEM / GPU / IO / AUDIO / FRAMES / GUEST_FPS / WAITS lines, CRASH, EXIT) and the boot-ui.log style lines that also land
@@ -15,6 +17,8 @@ logs, also behind their NGB_HELLO prefix; TICK lines, from which the game's own 
 logs older than GUEST_FPS). Unknown lines are ignored, so it keeps working when the log
 grows. Counters only: nothing here reads game data. Exit code 0, or 2 when a file cannot be read."""
 import bisect
+import csv
+import json
 import re
 import sys
 
@@ -73,6 +77,7 @@ class Run:
         self.hitch_lines = []   # per-hitch attribution lines (first 30 of the run)
         self.guest_fps = None   # last GUEST_FPS line (diag log)
         self.gframe_vbl = None  # last GFRAME_VBL line (rc11: flip spacing in vblanks)
+        self.under30 = {}       # last UNDER30 line per scene class (rc11, cumulative; also the harness's under30: lines)
         self.game_speed = None  # last GAME_SPEED line (diag log, ADR 0040: logic ticks per second, 60 = real time)
         self.gs_backoff = None  # last GAME_SPEED_BACKOFF line (rc7: the controller's step-down backoff)
         self.waits_line = None  # last WAITS line (diag log)
@@ -190,6 +195,10 @@ def parse(name, text):
             r.guest_fps = rest
         elif word == "GFRAME_VBL":
             r.gframe_vbl = rest
+        elif word in ("UNDER30", "under30:"):
+            u = kv(rest)
+            if u.get("cls"):
+                r.under30[u["cls"]] = u
         elif word == "GAME_SPEED":
             r.game_speed = rest
         elif word == "GAME_SPEED_BACKOFF":
@@ -626,6 +635,8 @@ def render(r, syms=None, top=8):
     else:
         tl = tick_timeline(r.ticks)
         p("game fps (10 s windows, from TICK lines): %s" % tl[:200] if tl else "game fps: not logged")
+    for line in under30_lines(r):
+        p(line)
     if r.game_speed:
         gd = kv(r.game_speed)
         p("game speed (10 s windows, ticks/s, 60 = real time): mean %.0f%% | %s" % (
@@ -718,6 +729,65 @@ def render(r, syms=None, top=8):
     return "\n".join(out)
 
 
+UNDER30_ORDER = ("gameplay", "fight", "menu", "movie", "loading", "all")
+UNDER30_KEYS = ("frames", "m1_pct", "m1j_pct", "p95_ms", "p99_ms", "win_under", "win", "judder_pm", "judder", "min", "gaps", "level")
+
+
+def under30_lines(r):
+    """The UNDER30 block (docs/perf/UNDER30.md): one row per scene class, in the console's order."""
+    if not r.under30:
+        return []
+    out = ["under 30 fps (UNDER30, game frames; m1 = frames <= 33.3 ms (m1j <= 34 ms, timer jitter allowed), windows = 10 s under 29.5 fps, judder = 3+1 vblank pairs):"]
+    names = [c for c in UNDER30_ORDER if c in r.under30] + sorted(c for c in r.under30 if c not in UNDER30_ORDER)
+    for c in names:
+        u = r.under30[c]
+        if u.get("class") == "n/a":
+            out.append("  %-9s n/a (%s)" % (c, u.get("why", "?")))
+            continue
+        win, under = int(num(u.get("win"))), int(num(u.get("win_under")))
+        out.append("  %-9s frames %s | m1 %s %% (m1j %s %%) | p95 %s p99 %s ms | windows under %d of %d (%.1f %%) | judder %s/min (%s) | "
+                   "%s min | gaps %s | stable30 %s%s" % (
+                       c, u.get("frames", "?"), u.get("m1_pct", "?"), u.get("m1j_pct", "?"), u.get("p95_ms", "?"), u.get("p99_ms", "?"), under, win,
+                       100.0 * under / win if win else 0.0, u.get("judder_pm", "?"), u.get("judder", "?"), u.get("min", "?"),
+                       u.get("gaps", "?"), u.get("level", "-"),
+                       " | mixed windows %s" % u["win_mixed"] if "win_mixed" in u else ""))
+    return out
+
+
+def charts_rows(r):
+    """--charts-out rows: one per scene class with numbers (n/a classes are left out)."""
+    rows = []
+    for c in [c for c in UNDER30_ORDER if c in r.under30] + sorted(c for c in r.under30 if c not in UNDER30_ORDER):
+        u = r.under30[c]
+        if u.get("class") == "n/a":
+            continue
+        row = {"file": r.name, "build": r.build or "", "cls": c}
+        for k in UNDER30_KEYS:
+            v = u.get(k, "")
+            if v == "" and k != "level":   # a line without the key (m1j_pct is newer than m1_pct)
+                row[k] = ""
+                continue
+            row[k] = v if k == "level" else (num(v) if "." in v else int(num(v)))
+        win = num(u.get("win"))
+        row["win_under_pct"] = round(100.0 * num(u.get("win_under")) / win, 2) if win else 0.0
+        rows.append(row)
+    return rows
+
+
+def write_charts(path, rows):
+    if path.endswith(".json"):
+        with open(path, "w") as fh:
+            json.dump({"under30": rows}, fh, indent=1, sort_keys=True)
+            fh.write("\n")
+        return
+    cols = ["file", "build", "cls"] + list(UNDER30_KEYS) + ["win_under_pct"]
+    with open(path, "w", newline="") as fh:
+        w = csv.DictWriter(fh, fieldnames=cols)
+        w.writeheader()
+        for row in rows:
+            w.writerow(row)
+
+
 def main(argv):
     if not argv or argv[0] in ("-h", "--help"):
         print(__doc__)
@@ -725,6 +795,7 @@ def main(argv):
     symbols = None
     bias = 0
     top = 8
+    charts = None
     files = []
     it = iter(argv)
     for a in it:
@@ -735,6 +806,11 @@ def main(argv):
                 bias = int(next(it, "0"), 0)
             except ValueError:
                 print("diag-summary: bad --symbol-bias", file=sys.stderr)
+                return 2
+        elif a == "--charts-out":
+            charts = next(it, None)
+            if not charts:
+                print("diag-summary: --charts-out needs a file", file=sys.stderr)
                 return 2
         elif a == "--top":
             try:
@@ -754,6 +830,7 @@ def main(argv):
         if not syms:
             print("diag-summary: no symbols found in %s (expected nm or ld map text)" % symbols, file=sys.stderr)
     rc = 0
+    chart_rows = []
     for i, path in enumerate(files):
         try:
             with open(path, "r", encoding="utf-8", errors="replace") as fh:
@@ -764,7 +841,15 @@ def main(argv):
             continue
         if i:
             print()
-        print(render(parse(path, text), syms, top))
+        run = parse(path, text)
+        print(render(run, syms, top))
+        chart_rows += charts_rows(run)
+    if charts:
+        try:
+            write_charts(charts, chart_rows)
+        except OSError as e:
+            print("diag-summary: cannot write %s: %s" % (charts, e), file=sys.stderr)
+            return 2
     return rc
 
 

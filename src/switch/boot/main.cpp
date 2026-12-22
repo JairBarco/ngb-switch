@@ -1749,6 +1749,16 @@ int main(int argc, char** argv) {
                           (unsigned long long)tc.flip_vbl[1], (unsigned long long)tc.flip_vbl[2], (unsigned long long)tc.flip_vbl[3],
                           (unsigned long long)tc.flip_vbl[4]);
             diag_note(b);
+            // rc11: UNDER30 per scene class (src/gfx/under30.hpp, docs/perf/UNDER30.md), cumulative since boot.
+            if (pgraph::PgraphTap* tap = frames.tap()) {
+                const std::string u30 = tap->under30().lines("UNDER30 ", ngb::prof::g_prof_active.load(std::memory_order_relaxed));
+                for (std::size_t at = 0; at < u30.size();) {
+                    const std::size_t nl = u30.find('\n', at);
+                    diag_note(u30.substr(at, nl == std::string::npos ? std::string::npos : nl - at));
+                    if (nl == std::string::npos) break;
+                    at = nl + 1;
+                }
+            }
         }
         diag_log.flush();
     };
@@ -1950,6 +1960,8 @@ int main(int argc, char** argv) {
             diag_next = t + 60000;
             diag_block("periodic");
         }
+        // UNDER30: the first flip after a park (menu, HOME) closes an interval that is not a frame (docs/perf/UNDER30.md).
+        if (pgraph::PgraphTap* tap = ngb_boot_parked() ? frames.tap() : nullptr) tap->under30().note_gap();
         const int dt = static_cast<int>(t - last > 100 ? 100 : t - last);
         last = t;
         {

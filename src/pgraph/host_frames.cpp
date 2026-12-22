@@ -684,6 +684,12 @@ void HostFrames::finish() {
     impl_->vk.save_pipeline_cache();
 }
 
+std::string HostFrames::under30_lines(const char* prefix, bool fight_route) const {
+    // Only the all class (and fight on a fight route): the harness never calls Profiler::guest_flip (the console's main
+    // loop does), so every harness scene has an empty guest-frame histogram and classifies as loading.
+    return impl_->tap->under30().lines(prefix, false, fight_route);
+}
+
 std::string HostFrames::summary() const {
     std::lock_guard<std::mutex> g(impl_->mu);
     const gfx::KelvinStats& k = impl_->kelvin->stats();
