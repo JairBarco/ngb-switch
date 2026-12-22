@@ -35,15 +35,22 @@ TEST(steps_follow_the_ladder_under_the_ceiling) {
     CHECK_NEAR(o[0], 1.6, 1e-9);
     CHECK_NEAR(o[1], 1.5, 1e-9);
     for (std::size_t i = 1; i < s.size(); ++i) CHECK(s[i] < s[i - 1]);
-    // Hard floor: a config floor under native is raised to 1.0 (never below the guest's 480 lines).
-    const auto f = dyn_res_steps(2.0, 0.5);
-    CHECK_NEAR(f.back(), 1.0, 1e-9);
+    // rc10.1: the ladder continues below native down to the floor; the hard floor is the renderer's 0.5.
+    const auto f = dyn_res_steps(2.0, 0.6);
+    CHECK_NEAR(f.back(), 0.6, 1e-9);
+    CHECK_NEAR(dyn_res_steps(2.0, 0.25).back(), 0.6, 1e-9);   // the ladder's lowest step
+    CHECK_NEAR(dyn_res_steps(0.4, 0.25).front(), 0.4, 1e-9);  // a ceiling under the hard floor stays the only step
     DynResConfig low;
     low.floor_scale = 0.25;
     DynResController c(low);
     c.reset(1.5);
     for (int i = 0; i < 400; ++i) c.feed(100.0, i * 500.0);   // far over budget for 200 s
-    CHECK_NEAR(c.scale(), 1.0, 1e-9);
+    CHECK_NEAR(c.scale(), 0.6, 1e-9);
+    // The default config keeps the rc10 floor of native.
+    DynResController d;
+    d.reset(1.5);
+    for (int i = 0; i < 400; ++i) d.feed(100.0, i * 500.0);
+    CHECK_NEAR(d.scale(), 1.0, 1e-9);
 }
 
 TEST(balanced_handheld_over_budget_settles_and_stays) {
@@ -144,6 +151,60 @@ TEST(far_over_budget_jumps_to_the_fitting_step) {
     run(d, pix, 60, &t);
     CHECK_EQ(d.changes(), 1);
     CHECK_NEAR(d.scale(), 1.5, 1e-9);   // 13.5 ms: fits; 1.75 (18.4 ms) does not
+}
+
+// rc10.1: the budget follows the frame-rate lock, capped by the console GPU knee (fence waits grow past about 20 ms).
+TEST(budget_follows_the_lock_and_the_knee) {
+    CHECK_NEAR(dyn_res_budget_ms(60), 1000.0 / 60, 1e-9);
+    CHECK_NEAR(dyn_res_budget_ms(30), kDynResGpuKneeMs, 1e-9);
+    CHECK_NEAR(dyn_res_budget_ms(30, 0), 1000.0 / 30, 1e-9);   // no knee: the frame
+    CHECK_NEAR(dyn_res_budget_ms(30, 40), 1000.0 / 30, 1e-9);  // a knee above the frame never raises the budget
+}
+
+// rc10.1 Quality: starts at native and supersamples only while the GPU has headroom; a heavy scene goes back to native,
+// never below it.
+TEST(start_below_the_ceiling_steps_up_with_headroom_only) {
+    DynResController c;
+    c.reset(2.25, 1.0, 1.0);
+    CHECK_NEAR(c.scale(), 1.0, 1e-9);
+    CHECK_NEAR(c.ceiling(), 2.25, 1e-9);
+    CHECK_NEAR(c.floor(), 1.0, 1e-9);
+    double t = 0;
+    const Gpu light{2.0, 1.5};   // 3.5 ms at 1.0: room to supersample
+    run(c, light, 200, &t);
+    CHECK(c.scale() > 1.0);
+    CHECK(light.at(c.scale()) < 16.7);
+    const Gpu heavy{6.0, 12.0};  // 18 ms at 1.0: over budget even at native
+    run(c, heavy, 200, &t);
+    CHECK_NEAR(c.scale(), 1.0, 1e-9);
+    // Over budget from the start: nothing to do but stay at native.
+    DynResController d;
+    d.reset(2.25, 1.0, 1.0);
+    double u = 0;
+    CHECK_EQ(run(d, heavy, 400, &u), 0);
+}
+
+// rc10.1 Performance: a sub-native ceiling drops to the preset's floor when the GPU is over the knee and logs the time at
+// each scale.
+TEST(performance_drops_to_its_floor_and_counts_time) {
+    DynResController c;
+    c.reset(0.75, 0.6, 0.75);
+    c.set_budget_ms(dyn_res_budget_ms(30));
+    CHECK_NEAR(c.scale(), 0.75, 1e-9);
+    double t = 0;
+    run(c, Gpu{10.0, 25.0}, 40, &t);   // 24 ms at 0.75, 19 ms at 0.6
+    CHECK_NEAR(c.scale(), 0.6, 1e-9);
+    CHECK(c.time_at_ms(0.75) > 0);
+    CHECK(c.time_at_ms(0.6) > 0);
+    CHECK_NEAR(c.time_at_ms(0.75) + c.time_at_ms(0.6), 39 * 500.0, 1e-6);   // every window after the first is counted
+    const std::string s = c.time_at_summary();
+    CHECK(s.find("0.750:") == 0);
+    CHECK(s.find(",0.600:") != std::string::npos);
+    // Survives a reset (a settings apply): the session total stays in the log.
+    c.reset(0.75, 0.6, 0.75);
+    CHECK(c.time_at_ms(0.6) > 0);
+    DynResController idle;
+    CHECK(idle.time_at_summary() == "none");
 }
 
 TEST_MAIN("dyn_res")

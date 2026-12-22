@@ -3,12 +3,13 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 
 namespace ngb::gfx {
 
 std::vector<double> dyn_res_steps(double ceiling, double floor_scale) {
-    static const double kLadder[] = {2.25, 2.0, 1.75, 1.5, 1.25, 1.0};
-    floor_scale = std::max(floor_scale, kDynResHardFloor);   // never below native, whatever the config says
+    static const double kLadder[] = {2.25, 2.0, 1.75, 1.5, 1.25, 1.0, 0.875, 0.75, 0.6};
+    floor_scale = std::max(floor_scale, kDynResHardFloor);   // never below the renderer's smallest scale
     if (!(ceiling > 0)) ceiling = 1.0;
     std::vector<double> s{ceiling};
     if (ceiling <= floor_scale) return s;
@@ -19,16 +20,47 @@ std::vector<double> dyn_res_steps(double ceiling, double floor_scale) {
     return s;
 }
 
-void DynResController::reset(double ceiling) {
-    steps_ = dyn_res_steps(ceiling, cfg_.floor_scale);
+void DynResController::reset(double ceiling) { reset(ceiling, cfg_.floor_scale, ceiling); }
+
+void DynResController::reset(double ceiling, double floor_scale, double start) {
+    steps_ = dyn_res_steps(ceiling, floor_scale);
     idx_ = 0;
+    // Start at the highest step at or below `start` (the ceiling when start >= ceiling).
+    while (idx_ + 1 < steps_.size() && steps_[idx_] > start + 1e-9) ++idx_;
+    last_feed_ = -1;
     over_ = under_ = 0;
     last_change_ = last_up_ = lock_until_ = -1e18;
     lockout_ = 0;
     last_was_up_ = false;
 }
 
+double DynResController::time_at_ms(double scale) const {
+    for (const auto& e : time_at_)
+        if (std::fabs(e.first - scale) < 1e-6) return e.second;
+    return 0;
+}
+
+std::string DynResController::time_at_summary() const {
+    std::string out;
+    char b[48];
+    for (const auto& e : time_at_) {
+        if (e.second <= 0) continue;
+        std::snprintf(b, sizeof b, "%s%.3f:%.1f", out.empty() ? "" : ",", e.first, e.second / 1000.0);
+        out += b;
+    }
+    return out.empty() ? "none" : out;
+}
+
 bool DynResController::feed(double gpu_ms, double now_ms) {
+    // Time at the scale in force since the previous window (also on windows without data: the scale was still shown).
+    if (last_feed_ >= 0 && now_ms > last_feed_ && idx_ < steps_.size()) {
+        const double sc = steps_[idx_];
+        auto it = time_at_.begin();
+        while (it != time_at_.end() && it->first > sc + 1e-6) ++it;
+        if (it == time_at_.end() || std::fabs(it->first - sc) > 1e-6) it = time_at_.insert(it, {sc, 0.0});
+        it->second += now_ms - last_feed_;
+    }
+    last_feed_ = now_ms;
     if (!(gpu_ms > 0) || steps_.size() < 2) return false;
     const double budget = cfg_.budget_ms;
     over_ = gpu_ms > budget * cfg_.down_at ? over_ + 1 : 0;

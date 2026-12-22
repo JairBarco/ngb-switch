@@ -117,8 +117,8 @@ TEST(filtering_aa_and_the_frame_lock_reach_the_effective_state) {
 TEST(each_preset_reports_its_own_size_and_name) {
     const settings::QualityPreset ps[] = {settings::QualityPreset::Performance, settings::QualityPreset::Balanced,
                                           settings::QualityPreset::Quality, settings::QualityPreset::Enhanced};
-    const int handheld_h[] = {480, 720, 1080, 1200};
-    const int docked_h[] = {720, 1080, 1200, 1440};
+    const int handheld_h[] = {360, 720, 1080, 1200};   // rc10.1 Performance: 0.75 of the 480 lines handheld, native docked
+    const int docked_h[] = {480, 1080, 1200, 1440};
     for (int i = 0; i < 4; ++i)
         for (bool docked : {false, true}) {
             settings::Settings s;

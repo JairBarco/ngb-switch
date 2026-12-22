@@ -2772,7 +2772,8 @@ void VkNvRenderer::draw_internal(const NvSurface& s, const NvDrawState& st, cons
             // zeta image (w stays 0) the shader reads the stage lit.
             if (Img* im = ts.zs.valid() ? shadow_source(ts.zs) : nullptr) {
                 tex[i] = im;
-                info[4 * i + 3] = 200.0f + static_cast<float>((ts.zs.func & 7) | (ts.mag_linear ? 8 : 0));
+                // Shadows Low (NvQuality::shadow_pcf false): one compare instead of the 2x2 PCF (rc10.1 shadow cost).
+                info[4 * i + 3] = 200.0f + static_cast<float>((ts.zs.func & 7) | (ts.mag_linear && quality_.shadow_pcf ? 8 : 0));
                 info[4 * i + 1] = ts.unnormalized ? 1.0f / ts.zs.tex_w : 1.0f;
                 info[4 * i + 2] = ts.unnormalized ? 1.0f / ts.zs.tex_h : 1.0f;
                 info[20 + 2 * i] = static_cast<float>(ts.zs.tex_w) / ts.zs.surf_w;

@@ -1212,6 +1212,13 @@ int main(int argc, char** argv) {
     // per flip picks a lower step when the GPU is over the frame budget, never below 1.0 (native). On by default since rc7
     // (DECISIONS_LOG 2026-12-19); NGB_DYN_RES=0 in ngb-env.txt keeps the preset's scale fixed.
     const bool dyn_res_on = [] { const char* e = std::getenv("NGB_DYN_RES"); return !(e && e[0] == '0'); }();
+    // rc10.1: per-preset floor and start, budget capped by the GPU knee (gfx::dyn_res_plan_for). NGB_DYN_RES_LEGACY=1 is the
+    // rc10 controller (start at the ceiling, floor 1.0, 1000 / fps cap); NGB_DYN_RES_KNEE_MS moves the knee (0 = no cap).
+    const bool dyn_res_legacy = [] { const char* e = std::getenv("NGB_DYN_RES_LEGACY"); return e && e[0] == '1'; }();
+    const double dyn_res_knee = [] {
+        const char* e = std::getenv("NGB_DYN_RES_KNEE_MS");
+        return e ? std::atof(e) : gfx::kDynResGpuKneeMs;
+    }();
     gfx::DynResController dyn_res;
     gfx::NvQuality quality_base;
     struct { u64 at_ms = 0, flips = 0, gpu_us = 0; } dyn_prev;
@@ -1219,8 +1226,10 @@ int main(int argc, char** argv) {
         gfx::NvQuality q = gfx::nv_quality_for(g);
         quality_base = q;
         if (dyn_res_on) {
-            dyn_res.reset(q.scale);
-            dyn_res.set_budget_ms(1000.0 / g.profile.fps_cap());
+            const gfx::DynResPlan plan = gfx::dyn_res_plan_for(g, dyn_res_knee, dyn_res_legacy);
+            dyn_res.reset(plan.ceiling, plan.floor, plan.start);
+            dyn_res.set_budget_ms(plan.budget_ms);
+            q.scale = dyn_res.scale();   // the starting step (Quality: native until the GPU shows headroom)
         }
         frames.set_quality(q);
         char b[128];
@@ -1443,10 +1452,12 @@ int main(int argc, char** argv) {
         diag_note(b);
         std::snprintf(b, sizeof b, " used_mib=%.1f", used_memory() / 1048576.0);
         diag_note("MEM " + mem::ledger().report() + b + " used_peak_mib=" + std::to_string(used_peak / 1048576));
-        std::snprintf(b, sizeof b, "RENDER_SCALE scale=%.3f ceiling=%.3f dyn_res=%s changes=%d lockout_ms=%.0f",
+        std::snprintf(b, sizeof b, "RENDER_SCALE scale=%.3f ceiling=%.3f dyn_res=%s changes=%d lockout_ms=%.0f floor=%.3f budget_ms=%.1f time_s=",
                       dyn_res_on ? dyn_res.scale() : quality_base.scale, dyn_res_on ? dyn_res.ceiling() : quality_base.scale,
-                      dyn_res_on ? "on" : "off", dyn_res_on ? dyn_res.changes() : 0, dyn_res_on ? dyn_res.lockout_ms() : 0.0);
-        diag_note(b);
+                      dyn_res_on ? "on" : "off", dyn_res_on ? dyn_res.changes() : 0, dyn_res_on ? dyn_res.lockout_ms() : 0.0,
+                      dyn_res_on ? dyn_res.floor() : quality_base.scale, dyn_res_on ? dyn_res.budget_ms() : 0.0);
+        // Time spent at each scale (scale:seconds), so a log shows whether a preset really ran at its own resolution.
+        diag_note(std::string(b) + (dyn_res_on ? dyn_res.time_at_summary() : "fixed"));
         const boot::GameFrames::TexCounters tc = frames.tex_counters();
         if (tc.valid) {
             std::snprintf(b, sizeof b,
