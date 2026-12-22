@@ -532,6 +532,12 @@ std::vector<ItemView> Menu::items(Page p) const {
         } else {
             for (const auto& e : eff_rows_) row(e.first, e.second);
         }
+        // rc10.1: the game logic runs at 60 Hz; the game-speed controller (ADR 0040) holds 60 where the scene is light enough and
+        // drops to the exact 30 lock (two ticks a frame, still full speed) where it is not. The 2-tick option always locks 30.
+        // The explanation goes on a row of its own: the label column has room for it, the value column does not.
+        const bool lock30 = profile_for(applied_, mode_).fps_mode == FpsMode::TwoTick30;
+        row(tr(L, Str::InfoGameSpeed), tr(L, lock30 ? Str::InfoGameSpeedLock : Str::InfoGameSpeedAuto));
+        row(tr(L, lock30 ? Str::InfoGameSpeedLockWhy : Str::InfoGameSpeedAutoWhy), "");
         row(tr(L, Str::InfoClocks), !oc_status_.empty() ? oc_status_
                                     : oc_active_ == OverclockProfile::Off ? std::string(tr(L, Str::InfoStock))
                                                                           : tr_fmt(L, Str::InfoOverclockOn, {to_string(oc_active_)}));

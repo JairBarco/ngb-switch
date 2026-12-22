@@ -896,3 +896,28 @@ TEST(info_page_shows_the_effective_rows_when_given) {
         if (v.label == "Internal resolution") value_ok = v.value == "1080x720";
     CHECK(value_ok);
 }
+
+TEST(rc10_1_info_page_explains_the_game_speed_cadence) {
+    auto label_of = [](const std::vector<ItemView>& v, const std::string& label) -> const ItemView* {
+        for (const ItemView& i : v) if (i.label == label) return &i;
+        return nullptr;
+    };
+    Settings s;   // 60 fps (default): the controller holds 60 where it can, the exact 30 lock where it cannot
+    Menu m = make(s);
+    const auto v = m.items(Page::Info);
+    CHECK(label_of(v, "Game speed") && label_of(v, "Game speed")->value == "60 / 30 lock");
+    CHECK(label_of(v, "60 when light scenes allow, 30 locked otherwise") != nullptr);
+    Settings es;
+    es.general.language = "es";
+    Menu e = make(es);
+    const auto ve = e.items(Page::Info);
+    CHECK(label_of(ve, "Velocidad del juego") && label_of(ve, "Velocidad del juego")->value == "60 / 30 fijo");
+    CHECK(label_of(ve, "60 si la escena es ligera; si no, fijo a 30") != nullptr);
+    Settings two;   // the 2-tick option: always the 30 lock
+    two.docked.fps_mode = ngb::settings::FpsMode::TwoTick30;
+    two.handheld.fps_mode = ngb::settings::FpsMode::TwoTick30;
+    Menu t = make(two);
+    const auto vt = t.items(Page::Info);
+    CHECK(label_of(vt, "Game speed") && label_of(vt, "Game speed")->value == "30 locked");
+    CHECK(label_of(vt, "30 locked, game logic at full speed") != nullptr);
+}
