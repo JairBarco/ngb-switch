@@ -47,6 +47,7 @@ add_test(NAME diag_readonly COMMAND ${CMAKE_SOURCE_DIR}/scripts/check-diag-reado
 find_program(NGB_PYTHON3 python3)
 if(NGB_PYTHON3)
   add_test(NAME diag_summary_prof COMMAND ${NGB_PYTHON3} -I ${CMAKE_SOURCE_DIR}/tests/platform/test_diag_summary.py)
+  add_test(NAME stall_trace COMMAND ${NGB_PYTHON3} -I ${CMAKE_SOURCE_DIR}/tests/platform/test_stall_trace.py)
 endif()
 
 # --- guest memory: MMIO bus, AArch64 load/store decoder, fault path (ADR 0018, docs/architecture/GUEST_MEMORY_MMIO.md).

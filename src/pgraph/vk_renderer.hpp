@@ -456,6 +456,7 @@ private:
         gfx::SpecConstants spec{};
         bool prewarm = false;
         bool uber = false;   // the uber combiner (no specialisation constants; key's spec id 0)
+        bool early = false;  // a known recipe's twin queued at load (harness compile model: known to a warm cache)
     };
     struct SpecDone {
         PipeKey key;
@@ -503,6 +504,8 @@ private:
     int wbusy_ = 0;
     // lane: 0 the worker (everything, twins first), 1 a prewarm-phase helper, 2 the urgent thread (on-demand twins only).
     void worker_main(bool helper = false, bool urgent = false);
+    static bool compile_delay_miss_only();   // NGB_PGRAPH_COMPILE_DELAY_MS=mean:max:miss
+    std::atomic<bool> cache_blob_loaded_{false};
     static double compile_delay_ms(const PipeKey& k);   // harness console proxy (NGB_PGRAPH_COMPILE_DELAY_MS)
     std::thread uworker_;   // rc11 P1: the urgent compile thread (NGB_PGRAPH_URGENT_COMPILE=0: none, the rc10 single worker)
     std::atomic<std::uint64_t> urgent_built_{0}, urgent_us_{0};

@@ -1815,6 +1815,16 @@ void VkNvRenderer::stop_worker() {
     drain_done();
 }
 
+bool VkNvRenderer::compile_delay_miss_only() {
+    static const bool on = [] {
+        const char* e = std::getenv("NGB_PGRAPH_COMPILE_DELAY_MS");
+        const char* c = e ? std::strchr(e, ':') : nullptr;
+        c = c ? std::strchr(c + 1, ':') : nullptr;
+        return c && !std::strcmp(c + 1, "miss");
+    }();
+    return on;
+}
+
 double VkNvRenderer::compile_delay_ms(const PipeKey& k) {
     struct Model {
         double mean = 0, max = 0;
@@ -1919,7 +1929,11 @@ void VkNvRenderer::worker_main(bool helper, bool urgent) {
         // from an exponential with that mean, capped at max, seeded by the pipeline key (the same pipeline always gets
         // the same delay), shaped on the rc10 console logs (diag-003/004: about 0.5 s mean, tail to 2.7 s). Unset in the
         // game and in tests.
-        const double delay_ms = compile_delay_ms(q.key) + test_compile_delay_ms_.load(std::memory_order_relaxed);
+        // "mean:max:miss" delays only what a console with a warm cache would really compile: a build of a known recipe
+        // (the prewarm list or an early twin) with a pipeline cache blob loaded, or a reported cache hit, is not delayed
+        // (the console's second launch builds its ~300 known pipelines in about 50 ms).
+        const bool model_hit = compile_delay_miss_only() && (d.hit > 0 || ((q.prewarm || q.early) && cache_blob_loaded_.load(std::memory_order_relaxed)));
+        const double delay_ms = (model_hit ? 0.0 : compile_delay_ms(q.key)) + test_compile_delay_ms_.load(std::memory_order_relaxed);
         if (delay_ms > 0) {
             std::this_thread::sleep_for(std::chrono::microseconds(static_cast<std::int64_t>(delay_ms * 1000.0)));
             d.ms += delay_ms;
@@ -2016,6 +2030,7 @@ void VkNvRenderer::request_uber(const PipeKey& k, bool prewarm, bool early) {
         std::lock_guard<std::mutex> g(wmu_);
         if (early) {
             q.prewarm = false;   // not counted by the prewarm phase (its screen never waits for these)
+            q.early = true;
             wq_early_.push_back(q);
         } else {
             (prewarm ? wq_pre_ : wq_uber_).push_back(q);
@@ -2268,6 +2283,7 @@ bool VkNvRenderer::open_pipeline_cache(gfx::FileSystem& fs, const std::string& r
             if (pcache_) vk_.DestroyPipelineCache(dev_, pcache_, nullptr);
             pcache_ = c;
             pstats_.cache_loaded_bytes = blob->size();
+            cache_blob_loaded_.store(true, std::memory_order_relaxed);
         }
     }
     seed_status_ = seed_paths_.empty() ? "none" : pstats_.cache_loaded_bytes ? "skipped-own-cache" : "missing";
@@ -2285,6 +2301,7 @@ bool VkNvRenderer::open_pipeline_cache(gfx::FileSystem& fs, const std::string& r
         if (pcache_) vk_.DestroyPipelineCache(dev_, pcache_, nullptr);
         pcache_ = c;
         pstats_.cache_loaded_bytes = n;
+        cache_blob_loaded_.store(true, std::memory_order_relaxed);
         pstats_.cache_seeded = true;
     }
     // L3: recipes of the specialised pipelines earlier runs needed, in <root>/recipes.bin (driver- and build-independent,

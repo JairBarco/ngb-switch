@@ -193,7 +193,9 @@ def main():
         fn = collections.Counter()
         for off, w in hot.items():
             j = bisect.bisect_right(addrs, base + off) - 1
-            fn[names[j] if j >= 0 else "?"] += w
+            # Past the last symbol by more than a function's worth: a system library (a trap or a libc routine).
+            outside = j == len(addrs) - 1 and base + off - addrs[j] > 0x100000
+            fn["(system libraries)" if outside else names[j] if j >= 0 else "?"] += w
         ht = sum(fn.values())
         print()
         print("hottest guest-thread functions inside the stall frames (CPU zones only, %.0f ms):" % (ht / 1000.0))
