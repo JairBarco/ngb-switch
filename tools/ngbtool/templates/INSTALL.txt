@@ -119,6 +119,7 @@ on the Settings > Lab page)
   NGB_PGRAPH_TARGET_PARK=0      drain the GPU when the resolution changes (rc10)
   NGB_PGRAPH_FSR=0|1            force the Performance-preset upscaler off or on (Performance preset only)
   NGB_PGRAPH_FSR_MOVIE=0|1      force movie upscaling (FSR 1 on cutscene movies, any preset; on by default) off or on
+  NGB_PGRAPH_ANISO_TITLE=0      ignore the game's own per-texture anisotropy (Texture filtering uses the preset only)
   NGB_PGRAPH_DYNSTATE=1         extended dynamic state (fewer pipeline variants); off by default, only if the console
                           reports it (VK_FEATURES line)
   NGB_PGRAPH_GPU_PASSES=1       GPU time per pass in the diag (test 11 of the checklist only)

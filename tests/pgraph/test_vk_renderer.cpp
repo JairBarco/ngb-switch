@@ -211,6 +211,54 @@ int main() {
                     vk.movie_fsr_error().empty() ? "" : " ", vk.movie_fsr_error().c_str());
         if (!ok) ++failed;
     }
+    {   // Texture filtering (v15): the title's own per-texture max anisotropy (SET_TEXTURE_CONTROL0 LOG_MAX_ANISO) is decoded
+        // and gets an anisotropic sampler even with the preset off; a screen-aligned quad looks the same either way.
+        auto scene = [](std::uint32_t log_aniso) {
+            ngbt_nv::Stream s;
+            ngbt_nv::surface_setup(s, 0x0);
+            ngbt_nv::clear(s, 0xFF101010u, 0, 0, ngbt_nv::kW - 1, ngbt_nv::kH - 1, 0xF0);
+            ngbt_nv::ff_identity(s);
+            s.op(0x0184, 0x2000);
+            s.op(0x1B00, 0x8000);
+            s.op(0x1B04, 1u | 2u << 4 | 0x12u << 8 | 1u << 16);
+            s.op(0x1B08, 0x00030303);
+            s.op(0x1B0C, 1u << 30 | log_aniso << 4);
+            s.op(0x1B10, 32u << 16);
+            s.op(0x1B14, 0x02020000);   // linear
+            s.op(0x1B1C, 8u << 16 | 4u);
+            s.op(0x1E70, 1);
+            ngbt_nv::combiner_final(s, 0x08, 0x18u << 8);
+            s.op(0x019C, 0x3000);
+            ngbt_nv::attr_formats(s, 4, false, 4, 32);
+            ngbt_nv::tex_quad(s, 8, 8, 40, 24, 8, 4, 0x1000);
+            s.op(0x012C, 0);
+            for (int i = 0; i < 128; ++i) s.ram.bytes[0x8000 + static_cast<std::size_t>(i)] = static_cast<std::uint8_t>(i * 37);
+            return s;
+        };
+        Image a, b;
+        NvQuality q = vk.quality();
+        const int keep = q.anisotropy;
+        q.anisotropy = 1;
+        vk.set_quality(q);
+        ngbt_nv::Stream s0 = scene(0), s2 = scene(2);
+        Kelvin k0(vk, &s0.ram), k2(vk, &s2.ram);
+        k0.set_present([&](const NvSurface& surf) { vk.read(surf, &a); });
+        k2.set_present([&](const NvSurface& surf) { vk.read(surf, &b); });
+        for (const auto& mp : s0.m) k0.method(0x97, mp.first, mp.second);
+        const std::size_t before = vk.sampler_count();
+        for (const auto& mp : s2.m) k2.method(0x97, mp.first, mp.second);
+        const bool more = vk.sampler_count() > before || !vk.shared().anisotropy;   // a 4x sampler (where the device has AF)
+        // Close, not bit-exact: implementations may take a different footprint with anisotropy on (lavapipe does).
+        int maxd = a.rgba.size() == b.rgba.size() && !a.rgba.empty() ? 0 : 999;
+        for (std::size_t i = 0; maxd < 999 && i < a.rgba.size(); ++i) maxd = std::max(maxd, std::abs(int(a.rgba[i]) - int(b.rgba[i])));
+        const bool decoded = k2.stats().tex_title_aniso[2] > 0 && k0.stats().tex_title_aniso[2] == 0;
+        const bool ok = decoded && more && maxd <= 24;
+        q.anisotropy = keep;
+        vk.set_quality(q);
+        std::printf("  title per-texture anisotropy honoured: %s (decoded %d, new sampler %d, max|d| %d)\n", ok ? "ok" : "FAIL",
+                    decoded ? 1 : 0, more ? 1 : 0, maxd);
+        if (!ok) ++failed;
+    }
     {   // rc11: a scale change parks the old-size targets (no drain) and a return to that scale takes them back cleared:
         // the image is the same as at the first visit, and the second visit creates nothing.
         ngbt_nv::Stream s = ngbt_nv::scene_shadow_map();   // colour target + zeta buffer

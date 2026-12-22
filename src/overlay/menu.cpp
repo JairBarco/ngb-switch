@@ -780,7 +780,8 @@ std::vector<ItemView> Menu::items(Page p) const {
                 break;
             }
             case Field::Aniso:
-                v.value = tr_fmt(L, Str::AnisoValue, {std::to_string(kAniso[cur])});
+                // Texture filtering (v15): Off (the game's own sampler, plus its per-texture max), 2x .. 16x anisotropic.
+                v.value = kAniso[cur] == 1 ? tr(L, Str::Off) : tr_fmt(L, Str::AnisoValue, {std::to_string(kAniso[cur])});
                 v.can_dec = v.can_inc = true;
                 break;
             case Field::Msaa: {

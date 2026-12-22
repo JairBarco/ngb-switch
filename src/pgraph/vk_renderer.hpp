@@ -278,6 +278,7 @@ public:
     const gfx::NvQuality& quality() const { return quality_; }
     int samples() const { return static_cast<int>(samples_); }   // MSAA in effect (1 = off)
     float max_anisotropy() const { return max_aniso_; }
+    std::size_t sampler_count() const { return samplers_.size(); }   // distinct VkSamplers made (tests)
     bool lod_bias_supported() const { return true; }   // shader-side: every device
 
 
@@ -851,6 +852,8 @@ private:
     GpuSegMeta* gpu_seg() { return pass_q_ && !segs_.empty() ? &segs_.back() : nullptr; }
     bool aniso_ = false;
     float max_aniso_ = 1.0f;
+    // Honour the title's per-texture max anisotropy (NvTexStage::max_aniso). NGB_PGRAPH_ANISO_TITLE=0: off (A/B).
+    bool aniso_title_ = true;
     gfx::NvQuality quality_;
     // Render-target size for a guest surface at the current scale (clamped to 1..4096).
     int scaled(int guest) const;
