@@ -307,6 +307,9 @@ public:
         // off): the whole draw path, and inside it texture lookup and upload, pipeline selection, descriptor sets;
         // fence waits in flush(); the flip's snapshot. Submits counted alongside.
         std::uint64_t ns_draw = 0, ns_tex = 0, ns_pipe = 0, ns_desc = 0, ns_fence = 0, ns_snap = 0, submits = 0;
+        // rc10.1 scene-change stalls: full GPU drains (wait_idle) and their time, render targets / depth buffers created
+        // (new scene surfaces, or re-created after a resolution change). Counters only.
+        std::uint64_t idle_waits = 0, ns_idle = 0, targets_created = 0;
     };
     // Memory (console budget, amendment 10): host-visible ring bytes of both submit contexts, and the bytes of render
     // targets, multisampled targets and zeta buffers.

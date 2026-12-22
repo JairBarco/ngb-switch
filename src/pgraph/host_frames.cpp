@@ -264,14 +264,19 @@ struct HostFrames::Impl final : PgraphTap::Consumer {
         const auto ps = vk.pipeline_stats();
         RenderSplit::Counters sc;
         if (split) sc = split->counters();
-        std::fprintf(frame_log, "%llu %lld %llu %llu %.3f %llu %llu %llu %.3f %llu %llu %llu %.3f %llu %llu %llu %llu %llu\n",
+        std::fprintf(frame_log, "%llu %lld %llu %llu %.3f %llu %llu %llu %.3f %llu %llu %llu %.3f %llu %llu %llu %llu %llu "
+                                "%llu %.3f %llu %.3f %llu %.3f %llu %llu %llu\n",
                      (unsigned long long)flips, now, (unsigned long long)c.busy_us, (unsigned long long)c.busy_cpu_us,
                      w.gpu_ms, (unsigned long long)vk.pipelines(), (unsigned long long)k.draws,
                      (unsigned long long)k.draws_ff_gpu, w.pipeline_ms, (unsigned long long)ps.spec_draws,
                      (unsigned long long)ps.uber_draws, (unsigned long long)ps.spec_built, ps.spec_compile_ms,
                      (unsigned long long)sc.record_busy_us, (unsigned long long)sc.record_cpu_us,
                      (unsigned long long)(sc.parse_full_us + sc.parse_flip_us), (unsigned long long)sc.lag_us_sum,
-                     (unsigned long long)sc.flip_exec_us_sum);
+                     (unsigned long long)sc.flip_exec_us_sum,
+                     // rc10.1 stall attribution (cumulative): GPU drains, draw waits, texture uploads, targets created
+                     (unsigned long long)w.idle_waits, w.ns_idle / 1e6, (unsigned long long)ps.draw_waits, ps.draw_wait_ms,
+                     (unsigned long long)w.tex_uploads, w.ns_tex / 1e6, (unsigned long long)w.targets_created,
+                     (unsigned long long)ps.ondemand_compiles, (unsigned long long)ps.uber_built);
     }
     // Per-pass GPU time window (NGB_PGRAPH_GPU_PASSES=1, NGB_PGRAPH_GPU_PASSES_FLIPS=from-to; whole run otherwise): the
     // stats restart at flip `from` and the report is kept at flip `to` (local measurement, gpu_pass_prof.hpp).
@@ -436,7 +441,9 @@ std::unique_ptr<HostFrames> HostFrames::start(const Options& o, std::string* err
         if (impl->frame_log)
             std::fprintf(impl->frame_log, "# flip wall_ms busy_us busy_cpu_us gpu_ms pipelines draws draws_ff_gpu "
                                           "pipeline_ms spec_draws uber_draws spec_built spec_compile_ms "
-                                          "rec_busy_us rec_cpu_us parse_stall_us lag_us flip_exec_us\n");
+                                          "rec_busy_us rec_cpu_us parse_stall_us lag_us flip_exec_us "
+                                          "idle_waits idle_ms draw_waits draw_wait_ms tex_uploads tex_ms targets_created "
+                                          "ondemand uber_built\n");
     }
     if (o.draw_from) {
         impl->draw_from = o.draw_from;
