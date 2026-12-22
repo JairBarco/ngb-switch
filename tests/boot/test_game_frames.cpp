@@ -292,6 +292,9 @@ TEST(render_phases_line_is_per_flip_deltas) {
     now.vp_gpu_draws = 250;        // GFX-12: 25 per flip
     now.vp_cpu_vertices = 7010;
     now.gpu_us = 25000;            // 2.5 ms
+    now.upload_ns = 3000000;       // rc11 P3: 0.3 ms per flip
+    now.upload_bytes = 10 * 1024 * 64;
+    now.staging_flushes = 5;
     const std::string l = GameFrames::format_render_phases(now, prev);
     CHECK(l.find("flips=10 ") != std::string::npos);
     CHECK(l.find("busy_ms=8.00 ") != std::string::npos);
@@ -301,6 +304,7 @@ TEST(render_phases_line_is_per_flip_deltas) {
     CHECK(l.find("submits=8.0 ") != std::string::npos);
     CHECK(l.find("vertex_kb=300 ") != std::string::npos);
     CHECK(l.find("vp_gpu_draws=25.0 vp_cpu_verts=701 gpu_ms=2.50") != std::string::npos);
+    CHECK(l.find("upload_ms=0.300 upload_kb=64 staging_flushes=0.50 upload_deferred=0.0") != std::string::npos);
     CHECK(GameFrames::format_render_phases(prev, prev) == "RENDER_PHASES none");   // no flip in between
 }
 
