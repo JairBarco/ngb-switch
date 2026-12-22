@@ -122,6 +122,21 @@ TEST(reset_restores_the_ceiling) {
     CHECK_NEAR(c.scale(), 1.5, 1e-9);
 }
 
+TEST(rc11_dock_change_reset_drops_the_lockout_and_takes_the_new_ceiling_and_budget) {
+    // Handheld locked out after a failed step up, then docked: the new mode starts clean at its own ceiling and budget.
+    DynResController d;
+    d.reset(1.5);
+    d.set_budget_ms(1000.0 / 30);
+    double t = 0;
+    for (int i = 0; i < 400; ++i, t += 500) d.feed(d.scale() >= 1.5 ? 40.0 : 20.0, t);
+    d.reset(2.25);
+    d.set_budget_ms(1000.0 / 60);
+    CHECK_NEAR(d.scale(), 2.25, 1e-9);
+    CHECK(d.lockout_ms() == 0);
+    CHECK(!d.feed(5.0, t + 500));   // well under the new budget at the ceiling: nothing to change
+    CHECK_NEAR(d.scale(), 2.25, 1e-9);
+}
+
 // rc9 console log: custom preset, ceiling 2.25, 22.8-24.3 GPU ms at 2.0 .. 1.25 (barely pixel-bound): it stepped
 // 2.0 -> 1.75 -> 1.5 -> 1.25 -> 1.0, one render-target rebuild per step. The predicted jump reaches the same floor in
 // fewer changes, and a pixel-bound GPU lands on its final step in one change.

@@ -129,6 +129,30 @@ TEST(boost_calls_only_on_change) {
     CHECK(refused.boosts.size() == 1 && pr.boost() == CpuBoost::Normal && pr.wanted() == CpuBoost::FastLoad);
 }
 
+TEST(rc11_dock_cycles_ask_for_the_mode_each_time_and_recover_from_a_refusal) {
+    FakePerf be;
+    PerfController pc(be, nullptr);
+    pc.apply_official(OpMode::Handheld, "boot");
+    const uint32_t hh = pc.config();
+    for (int i = 0; i < 3; ++i) {
+        CHECK(pc.apply_official(OpMode::Docked, "mode-change") != 0 && be.sets.back().mode == 1);
+        const uint32_t dk = pc.config();
+        CHECK(pc.apply_official(OpMode::Handheld, "mode-change") == hh && be.sets.back().mode == 0);
+        CHECK(pc.config() != dk);
+    }
+    // Everything refused for one change (apm busy): the config reads 0, and the next change or focus return recovers.
+    be.refuse = {0x00010001u, 0x00010000u, 0x00020004u, 0x00020003u, 0x92220007u, 0x92220008u};
+    CHECK(pc.apply_official(OpMode::Docked, "mode-change") == 0 && pc.config() == 0 && pc.official_cpu_khz() == 0);
+    be.refuse.clear();
+    CHECK(pc.apply_official(OpMode::Docked, "focus-regain") != 0 && pc.official_cpu_khz() > 0);
+}
+
+TEST(rc11_focus_regain_after_sleep_edges_once_even_if_the_pause_was_one_poll) {
+    FocusRegain f;
+    CHECK(!f.update(true));
+    CHECK(!f.update(false) && f.update(true) && !f.update(true));   // out for a single poll still gives the edge
+}
+
 TEST(spl_hardware_names) {
     CHECK(std::string(spl_hardware_name(0)) == "Icosa" && std::string(spl_soc_name(0)) == "erista");
     CHECK(std::string(spl_hardware_name(1)) == "Copper" && std::string(spl_soc_name(1)) == "erista");
