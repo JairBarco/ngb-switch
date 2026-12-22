@@ -64,6 +64,26 @@ TEST(flip_waits_for_the_render_thread) {
     CHECK(tap.counters().flip_wait_us < 1000000u);
 }
 
+// rc11: the wall spacing of consecutive flips, in 60 Hz vblanks (the GFRAME_VBL diag line).
+TEST(flip_spacing_is_binned_in_vblanks) {
+    PgraphTap tap(PgraphTap::Options{10, 1000});
+    Collect c;
+    tap.start(&c);
+    tap.method(meth(0x012C, 0));   // the first flip has no spacing
+    std::this_thread::sleep_for(std::chrono::milliseconds(25));   // + the consumer's 5 ms: about two vblanks (33 ms)
+    tap.method(meth(0x012C, 0));
+    std::this_thread::sleep_for(std::chrono::milliseconds(150));  // five and more
+    tap.method(meth(0x012C, 0));
+    tap.method(meth(0x012C, 0));   // right after the previous one returned: one vblank or less
+    tap.stop();
+    const PgraphTap::Counters k = tap.counters();
+    CHECK_EQ(k.flip_waits, 4u);
+    CHECK_EQ(k.flip_vbl[0] + k.flip_vbl[1] + k.flip_vbl[2] + k.flip_vbl[3] + k.flip_vbl[4], 3u);
+    CHECK_EQ(k.flip_vbl[4], 1u);
+    CHECK_EQ(k.flip_vbl[0], 1u);
+    CHECK(k.flip_vbl[1] + k.flip_vbl[2] == 1u);   // a loaded CI host may stretch the 30 ms to three vblanks
+}
+
 namespace {
 struct Blocked final : PgraphTap::Consumer {
     std::atomic<bool> release{false};
