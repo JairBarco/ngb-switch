@@ -2078,7 +2078,7 @@ void VkNvRenderer::release_prewarm(std::vector<gfx::PrewarmItem> items) {
         if (!decode_req(it.bytes, &k, &spec)) continue;
         // Portability (rc10): a recipe recorded elsewhere (the Mac harness's shipped list, another MSAA setting) names
         // the sample count it was drawn with; draws here go to targets with this renderer's count.
-        std::get<7>(k) = static_cast<unsigned>(samples_);
+        std::get<7>(k) = it.samples ? static_cast<unsigned>(it.samples) : static_cast<unsigned>(samples_);
         std::get<9>(k) = spec_id_of(spec);
         const std::size_t before = pstats_.spec_requested;
         PipeKey uk = k;
@@ -2096,6 +2096,22 @@ void VkNvRenderer::release_prewarm(std::vector<gfx::PrewarmItem> items) {
 void VkNvRenderer::prewarm_tick() {
     if (!ok_) return;
     drain_done();
+    // rc10.1: once the list is built at the MSAA in force (and no phase is showing), the other counts the presets use go on
+    // the same background schedule, so switching preset in game finds its pipelines built (set_prewarm_also_samples).
+    if (prewarm_.done() && !phase_.active && !also_samples_.empty() && !recipes_.empty()) {
+        std::vector<gfx::PrewarmItem> more;
+        for (int n : also_samples_) {
+            if (n == static_cast<int>(samples_) || !(ms_supported_ & static_cast<VkSampleCountFlags>(n))) continue;
+            for (const auto& r : recipes_) {
+                gfx::PrewarmItem it{r.first, r.second.uses, r.second.order};
+                it.samples = static_cast<std::uint8_t>(n);
+                more.push_back(std::move(it));
+            }
+        }
+        also_samples_.clear();
+        pstats_.prewarm_other_samples = more.size();
+        if (!more.empty()) prewarm_.add(std::move(more));
+    }
     if (!prewarm_.done()) {
         const auto now = std::chrono::steady_clock::now();
         if (!prewarm_started_) {

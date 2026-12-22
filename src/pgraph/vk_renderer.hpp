@@ -165,6 +165,9 @@ public:
     // "rejected-by-driver" (vkCreatePipelineCache refused it); every rejection leaves the cache empty, as without a seed.
     void set_pipeline_seeds(std::vector<std::string> paths) { seed_paths_ = std::move(paths); }
     const char* pipeline_seed_status() const { return seed_status_; }
+    // rc10.1: MSAA counts the presets use besides the one in force (the game passes 1 and 2): every recipe is also built at
+    // those, on the background schedule after the list at the current count is done. Empty: only the current count.
+    void set_prewarm_also_samples(std::vector<int> counts) { also_samples_ = std::move(counts); }
     void prewarm_tick();   // one frame of the schedule
     std::size_t prewarm_pending() const { return prewarm_.pending(); }
     // rc10 first-launch prewarm phase (the visible "Preparing shaders N/M" screen, before the guest draws). Every recipe
@@ -204,7 +207,8 @@ public:
         double prewarm_ms = 0;                 // worker compile time spent on prewarm
         bool prewarm_timed_out = false;
         std::uint64_t prewarm_requeues = 0;
-        bool cache_seeded = false;             // the blob came from a shipped seed (rc10.1)    // MSAA changes that queued every recipe again (rc10.1)
+        bool cache_seeded = false;
+        std::uint64_t prewarm_other_samples = 0;   // recipes queued at the presets' other MSAA counts (rc10.1)             // the blob came from a shipped seed (rc10.1)    // MSAA changes that queued every recipe again (rc10.1)
         const char* recipes_status = "none";   // recipes.bin: missing / ok / corrupt ...
         std::uint64_t spec_draws = 0, uber_draws = 0;   // draws on a specialised / the uber combiner pipeline
         std::uint64_t cache_hits = 0, cache_misses = 0;  // pipeline-cache hits per creation feedback (when available)
@@ -504,6 +508,7 @@ private:
     std::size_t merge_recipes(gfx::BlobCache& store);
     void release_prewarm(std::vector<gfx::PrewarmItem> items);
     std::vector<std::string> seed_paths_;
+    std::vector<int> also_samples_;
     const char* seed_status_ = "none";
     const char* try_pipeline_seed(gfx::FileSystem& fs, const std::string& path, const gfx::DriverIdentity& drv,
                                   VkPipelineCache* out, std::uint64_t* bytes);

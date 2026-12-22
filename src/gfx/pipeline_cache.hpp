@@ -192,6 +192,7 @@ struct PrewarmItem {
     std::vector<std::uint8_t> bytes;   // the recipe's request bytes (game-derived: runtime only)
     std::uint32_t uses = 0;            // draws that used it in earlier runs (accumulated)
     std::uint32_t order = 0;           // first-seen order, the tie break
+    std::uint8_t samples = 0;          // rc10.1: build at this MSAA count (0: the renderer's count when released)
 };
 class PrewarmScheduler {
 public:

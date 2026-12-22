@@ -461,10 +461,14 @@ int main() {
             mp2.set_async_uber(true);
             bool m2ok = mp2.open(gipa);
             if (m2ok) mp2.set_quality(ms4);
+            mp2.set_prewarm_also_samples({1, 4});   // the other preset's count goes on the background schedule
             m2ok = m2ok && mp2.open_pipeline_cache(fs3, "cache/pipelines") && mp2.begin_prewarm_phase(1) == 0;
             mok = mok && m2ok;
             mp2.wait_pipelines();
+            mp2.prewarm_tick();   // the list is done at 4x: the 1x builds are queued now
+            mp2.wait_pipelines();
             const auto mps2 = mp2.pipeline_stats();
+            mok = mok && (msn == 1 || mps2.prewarm_other_samples >= mn);   // the card list holds the 4x records too
             // Back to 1x mid-game: every recipe goes back on the schedule; once it drains, no draw compiles.
             ngb::gfx::NvQuality one;
             one.msaa = 1;
@@ -477,7 +481,9 @@ int main() {
                 mok = mok && ngbt_nv::run(sc, mp2, &i);
             }
             const auto rq1 = mp2.pipeline_stats();
-            const bool requeued = msn == 1 || (rq.prewarm_requeues == 1 && rq1.ondemand_compiles == mps2.ondemand_compiles);
+            // Built ahead at 1x: the requeue after the switch finds nothing new to build.
+            const bool requeued = msn == 1 || (rq.prewarm_requeues == 1 && rq1.ondemand_compiles == mps2.ondemand_compiles &&
+                                               rq1.spec_requested == mps2.spec_requested);
             mok = mok && requeued;
             std::printf("  prewarm at the console's MSAA: %s (%dx, %zu recipes recorded at 1x, on-demand after %llu; 1x again: "
                         "requeued %llu, on-demand %llu; next launch shows nothing)\n", mok ? "ok" : "FAIL", msn, mn,
