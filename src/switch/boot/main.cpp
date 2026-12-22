@@ -1341,6 +1341,13 @@ int main(int argc, char** argv) {
     // reach the display, not what they show.
     const bool phase_lock_on = [] { const char* e = std::getenv("NGB_PACE_PHASE_LOCK"); return e && e[0] == '1'; }();
     present::PhaseLock phase_lock;
+    // Grace window (present::GraceWindow), opt-in: NGB_PACE_GRACE_MS=1..8 in ngb-env.txt. A game frame that finishes up
+    // to that many ms after the vsync wake is still presented for the same vblank instead of waiting a whole cadence
+    // behind a repeat. 0 or unset: off, the loop below is unchanged. PACING_STATS carries the grace_* counters when on.
+    present::GraceWindow grace;
+    grace.configure(present::grace_ms_from_env(std::getenv("NGB_PACE_GRACE_MS")));
+    if (grace.enabled()) milestone("PACE_GRACE", "ms=" + std::to_string(grace.grace_ms()) + " env=NGB_PACE_GRACE_MS");
+    std::uint64_t grace_hits_mark = 0, grace_mark_ms = 0;
     std::int64_t vsync_start_ns = 0;   // when the current present started (the vsync it follows)
     VsyncEvent vsync;
     vsync.init();
@@ -1833,6 +1840,7 @@ int main(int argc, char** argv) {
         // newest guest frame and the newest pad state go into a frame that waits at most one vsync in the queue.
         // A timeout (no vsync for 50 ms) presents anyway; PresentPacer::kVsyncSilentLimit timeouts in a row mean the
         // event never fires for us: the lock turns off for good (queue depth 2, blocking on the acquire as before).
+        bool vsync_woke = false;   // this cycle starts on a real display vsync (not a timeout, not unlocked)
         if (pacer.vsync_locked()) {
             for (;;) {
                 if (!vsync.wait(50'000'000ull)) {
@@ -1842,10 +1850,30 @@ int main(int argc, char** argv) {
                     }
                     break;
                 }
-                if (pacer.on_vsync(now_ns())) break;
+                if (pacer.on_vsync(now_ns())) {
+                    vsync_woke = true;
+                    break;
+                }
             }
         }
         vsync_start_ns = now_ns();
+#if NGB_HAVE_PGRAPH_VK
+        if (grace.enabled()) {
+            // No fresh game frame at the wake although the game was keeping the cadence: wait up to the grace for it,
+            // counted from the wake, so it is shown at the coming vblank and not one cadence later.
+            const bool live = vsync_woke && have_gpu_frame && frames.gpu_present() && !ngb_boot_parked();
+            bool fresh = live && frames.gpu_fresh();
+            if (grace.begin(live, fresh)) {
+                for (std::int64_t left; !fresh && (left = grace.left_ns(now_ns() - vsync_start_ns)) > 0;) {
+                    svcSleepThread(std::min<std::int64_t>(left, 250'000));
+                    fresh = frames.gpu_fresh();
+                }
+                grace.end(fresh);
+            }
+        }
+#else
+        (void)vsync_woke;
+#endif
         const u64 t = now_ms();
         poll_progress(t);
         {
@@ -2306,15 +2334,28 @@ int main(int argc, char** argv) {
                           (unsigned long long)h[4], (unsigned long long)h[5], (unsigned long long)h[6], vb, rean,
                           waited / 1000000, (unsigned long long)is.guest_polls, (unsigned long long)is.presenter_polls,
                           (unsigned long long)is.guest_busy_skips);
+            std::string pacing_line = b;
             if (phase_lock_on) {
                 char pl[128];
                 std::snprintf(pl, sizeof pl, " phase_lock=1 locked=%d slack_ms=%.2f nudge_ms=%.2f",
                               phase_lock.locked() ? 1 : 0, phase_lock.last_slack_ns() / 1e6,
                               phase_lock.total_nudge_ns() / 1e6);
-                milestone("PACING_STATS", std::string(b) + pl);
-            } else {
-                milestone("PACING_STATS", b);
+                pacing_line += pl;
             }
+            if (grace.enabled()) {
+                // Since the previous line: frames saved by the grace per second; totals: waits = hits + misses.
+                const std::uint64_t gnow = now_ms();
+                const double secs = grace_mark_ms && gnow > grace_mark_ms ? static_cast<double>(gnow - grace_mark_ms) / 1000.0 : 0;
+                char gl[160];
+                std::snprintf(gl, sizeof gl, " grace_ms=%d grace_hits_s=%.1f grace_hits=%llu grace_misses=%llu grace_waits=%llu",
+                              grace.grace_ms(), secs > 0 ? static_cast<double>(grace.hits() - grace_hits_mark) / secs : 0.0,
+                              (unsigned long long)grace.hits(), (unsigned long long)grace.misses(),
+                              (unsigned long long)grace.waits());
+                grace_hits_mark = grace.hits();
+                grace_mark_ms = gnow;
+                pacing_line += gl;
+            }
+            milestone("PACING_STATS", pacing_line);
             {
                 // The game's side of the same 10 s: its flips per wall second and frame time, where its thread waited
                 // (render thread at flips / full ring, wall clock at the vblank), anchor re-anchors, and each thread's

@@ -212,6 +212,9 @@ Step 5. Where things are on the card
                                        NGB_PGRAPH_PHASES=0 turns off some timing counters
                                        NGB_PACE_PHASE_LOCK=1 test: lines the game's frames up with the screen's
                                                            refresh (may remove judder at 60); compare with and without
+                                       NGB_PACE_GRACE_MS=4 test: a game frame that is up to 4 ms late is still shown
+                                                           on its own screen refresh (1 to 8; 0 or no line = off);
+                                                           fewer small stutters at 60? (diag: PACING_STATS grace_hits)
                                        NGB_PGRAPH_GPU_VP=0 troubleshooting: the game's vertex programs run on the
                                                            processor again, as in rc5 (slower); used to check a
                                                            model or shadow that looks wrong

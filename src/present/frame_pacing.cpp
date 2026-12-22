@@ -124,6 +124,18 @@ void PresentPacer::on_presented(std::int64_t now) {
     fresh_ = true;
 }
 
+// ---- GraceWindow ----
+
+int grace_ms_from_env(const char* value) {
+    if (!value || !*value) return 0;
+    int v = 0;
+    for (const char* c = value; *c; ++c) {
+        if (*c < '0' || *c > '9') return 0;   // digits only: a sign, a unit or a typo leaves it off
+        if (v <= GraceWindow::kMaxMs) v = v * 10 + (*c - '0');
+    }
+    return std::min(v, GraceWindow::kMaxMs);
+}
+
 // ---- WorkMeter ----
 
 WorkSample WorkMeter::on_frame(const std::vector<std::int64_t>& cpu, double gpu_busy, double frame_ms) {

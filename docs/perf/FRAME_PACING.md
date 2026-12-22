@@ -230,3 +230,22 @@ Status: **off by default** (it changes when frames reach the display). It is on 
 decision and the console A/B (CONSOLE_TEST_CHECKLIST section 12): `NGB_PACE_PHASE_LOCK=1` in `ngb-env.txt`. The
 `PACING_STATS` line then adds `phase_lock=1 locked= slack_ms= nudge_ms=`. Compare `vblanks_1..6`, the `late=` count and
 the feel at 60 with and without it.
+
+## 9. Grace window (rc11 feature round, 2026-12-22)
+
+With the vsync lock the presenter wakes on a display vsync and shows the newest finished game frame. A frame that
+finishes a little after the wake waits a whole cadence while the previous one is shown again: one repeat, the hiccup of
+a tiny overrun. `present::GraceWindow` (opt-in, `NGB_PACE_GRACE_MS=1..8` in `ngb-env.txt`; 0, unset or not a number =
+off; larger values clamp to 8) lets the presenter wait up to that many ms after the wake for the frame and present it for
+the same vblank (FIFO shows a frame queued before the next vblank at it).
+
+- Armed only after two cycles in a row with a fresh frame, so a game at half the present rate never waits; a wait that
+  ends without a frame disarms it until the game is back on the cadence. A parked game (the menu is open), a boot
+  without a game frame yet, a vsync timeout or a lost vsync lock never wait.
+- Guest time, the swap interval, `FrameTimeStats` and the hitch counters are untouched. Off, the loop is as before.
+- Risk (why it is opt-in): the present starts up to the grace later, so composition plus the present call must fit in
+  the rest of the vblank. If they do not, the frame slips a vblank anyway (`vblanks_1..6`, `late=`).
+- Diag: `PACE_GRACE ms=` once at start and, on each `PACING_STATS` line, `grace_ms= grace_hits_s= grace_hits=
+  grace_misses= grace_waits=` (hits per second since the previous line; totals; waits = hits + misses).
+- Tests: `tests/present/test_frame_pacing.cpp` (clamp, arming, hit, miss and a 60 Hz loop model: every 10th frame 3 ms
+  late gives 60 repeats in 600 cycles off, 0 with a 4 ms grace).
