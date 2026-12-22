@@ -351,3 +351,31 @@ TEST(rc10_1_steady_count_follows_a_cadence_change_at_once) {
     CHECK(up.speed > 0.98 && up.speed < 1.02);
     CHECK(GameSpeedConfig{}.light_down && GameSpeedConfig{}.light_pct == 60);
 }
+
+TEST(rc11_wake_from_sleep_gap_is_not_caught_up_as_fast_forward) {
+    // Sleep / HOME: the monotonic wall clock can jump by minutes between two flips. One frame owes max_ticks at most (the
+    // debt already caps it); the smoothed period must not take the raw gap either, or the steady count would sit at the cap
+    // for dozens of frames after the wake (fast forward at 4x).
+    for (const double gap_s : {5.0, 40.0, 600.0, 7200.0}) {
+        Title t;
+        GameSpeedConfig c = cfg_for(GameSpeedMode::Auto);
+        c.steady = true;
+        c.down_backoff = true;
+        t.mem[c.ticks_addr] = 1;
+        GameSpeed gs(c);
+        int64_t wall = 0;
+        uint64_t flips = 0;
+        gs.on_vblank(0, 0, 0, &Title::rd, &Title::wr, &t);
+        uint32_t worst_after = 0;
+        uint64_t extra_ticks = 0;
+        for (int i = 0; i < 400; ++i) {
+            const uint32_t n = t.mem[c.ticks_addr];
+            t.mem[c.ran_addr] = n;
+            if (i > 200) { worst_after = n > worst_after ? n : worst_after; extra_ticks += n - 1; }
+            wall += (i == 200 ? static_cast<int64_t>(gap_s * 1e9) : c.period_ns);
+            gs.on_vblank(++flips, wall, 0, &Title::rd, &Title::wr, &t);
+        }
+        CHECK(worst_after <= 1);        // 60 fps scene: one tick per frame right after the wake
+        CHECK(extra_ticks == 0);
+    }
+}
