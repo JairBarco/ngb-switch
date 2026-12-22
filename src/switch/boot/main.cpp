@@ -1522,6 +1522,10 @@ int main(int argc, char** argv) {
             d.cache_hits = pc.cache_hits;
             d.cache_misses = pc.cache_misses;
             d.recipes_status = pc.recipes_status;
+            d.stage_pipelines = pc.stage_pipelines;
+            d.stage_vs = pc.stage_vs;
+            d.stage_fs = pc.stage_fs;
+            d.stage_classes = pc.stage_classes;
             diag_note(platform::format_pipeline_counters(d));
         }
         char io[512] = {};
@@ -1554,7 +1558,11 @@ int main(int argc, char** argv) {
             const boot::GameFrames::RenderPhases now = frames.render_phases();
             diag_note(boot::GameFrames::format_render_phases(now, phases_prev));
             if (now.valid) phases_prev = now;
-            const std::string gp = frames.gpu_passes_report();   // NGB_PGRAPH_GPU_PASSES=1 only
+            // NGB_PGRAPH_GPU_PASSES=1 only; once per refresh (the table is cumulative: a block without a new one skips it)
+            static std::string gp_prev;
+            std::string gp = frames.gpu_passes_report();
+            if (gp == gp_prev) gp.clear();
+            else gp_prev = gp;
             for (std::size_t at = 0; at < gp.size();) {
                 const std::size_t nl = gp.find('\n', at);
                 diag_note("GPU_PASSES " + gp.substr(at, nl == std::string::npos ? std::string::npos : nl - at));

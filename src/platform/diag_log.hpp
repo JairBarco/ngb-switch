@@ -70,6 +70,11 @@ struct PipelineCounters {
     const char* recipes_status = "none";
     double draw_wait_ms = 0, draw_wait_max_ms = 0;
     uint64_t draw_wait_timeouts = 0;   // waits that hit the cap: the draw was skipped
+    // rc11 R3: " stage_pipelines=.. stage_vs=.. stage_fs=.. stage_per_pipeline=.. stage_cls=..": pipelines built and the
+    // distinct vertex / fragment stages among them (NVK compiles per stage: the stage count drives compile time), and
+    // per profiler scene class "cls:pipelines/new_vs/new_fs" ("none" without the profiler).
+    uint64_t stage_pipelines = 0, stage_vs = 0, stage_fs = 0;
+    std::string stage_classes = "none";
 };
 std::string format_pipeline_counters(const PipelineCounters& c);
 

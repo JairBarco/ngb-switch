@@ -22,6 +22,11 @@ inline std::atomic<std::uint8_t> g_render{kRenderIdle};
 // thread queued, and reports its phase here instead of in g_render (the PROF line's "record=" zones). Idle when the split
 // is off.
 inline std::atomic<std::uint8_t> g_record{kRenderIdle};
+// rc11: scene closes for per-flip consumers on other threads (the GPU_PASSES table and the stage-module counts in
+// PIPELINES): (scene number << 4) | class of the scene the profiler just closed (prof::SceneClass), 0 before the
+// first. g_prof_active is set while a Profiler exists; without one there are no classes.
+inline std::atomic<std::uint32_t> g_scene_closed{0};
+inline std::atomic<bool> g_prof_active{false};
 // The slot RenderScope writes on this thread: g_render, or g_record on the record thread (mark_thread_record()).
 inline thread_local std::atomic<std::uint8_t>* t_render_slot = &g_render;
 inline void mark_thread_record() { t_render_slot = &g_record; }

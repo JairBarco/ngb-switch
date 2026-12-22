@@ -22,6 +22,7 @@
 #include "../gfx/nv_renderer.hpp"
 #include "../gfx/pipeline_cache.hpp"
 #include "gpu_pass_prof.hpp"
+#include "stage_modules.hpp"
 
 #include <array>
 #include <atomic>
@@ -361,6 +362,12 @@ public:
     void set_clear_full(bool on) { clear_full_ = on; }
     const GpuPassStats& gpu_pass_stats() const { return pass_stats_; }
     void reset_gpu_pass_stats() { pass_stats_ = GpuPassStats(); }
+    // rc11 R1: the per-class GPU_PASSES table (same segments; the owner drives end_flip / close_scene on the thread
+    // that records, which is the one collecting the timestamps) and the device's timestamp support for its header.
+    GpuPassTable& gpu_pass_table() { return pass_table_; }
+    const std::string& gpu_timestamp_status() const { return ts_status_; }
+    // rc11 R3: pipelines built and the distinct vertex / fragment stages among them (thread safe).
+    StageModuleCounts stage_module_counts() const { return stage_modules_.counts(); }
 
 private:
     struct Buffer {
@@ -766,6 +773,10 @@ private:
     std::uint32_t pass_q_ = 0;
     std::vector<GpuSegMeta> segs_;
     GpuPassStats pass_stats_;
+    GpuPassTable pass_table_;
+    unsigned ts_bits_ = 0;        // the queue family's timestampValidBits (0 = no timestamps)
+    std::string ts_status_ = "ts_valid_bits=0";
+    mutable StageModules stage_modules_;   // noted by build_pipeline (const; workers and the render thread)
     void gpu_mark(GpuSeg kind, const Img* im = nullptr, const Img* z = nullptr);
     GpuSegMeta* gpu_seg() { return pass_q_ && !segs_.empty() ? &segs_.back() : nullptr; }
     bool aniso_ = false;
