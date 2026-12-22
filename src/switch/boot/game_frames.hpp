@@ -151,6 +151,10 @@ public:
         // hits/misses, recipes.bin status at open (missing / ok / corrupt ...).
         std::uint64_t cache_loaded = 0, cache_hits = 0, cache_misses = 0;
         const char* recipes_status = "none";
+        // rc11 R3: pipelines built and the distinct vertex / fragment stages among them (NVK compiles per stage), and
+        // per profiler scene class "cls:pipelines/new_vs/new_fs,..." ("none" without the profiler).
+        std::uint64_t stage_pipelines = 0, stage_vs = 0, stage_fs = 0;
+        std::string stage_classes = "none";
     };
     PipeCounters pipe_counters() const;
     std::string summary() const;      // one line of counters for the milestone log (no guest data)
@@ -170,8 +174,9 @@ public:
     // "RENDER_PHASES flips=N per_flip busy_ms=... transform_ms=... ..." over the flips between prev and now (ms per
     // flip; counts per flip). "RENDER_PHASES none" when not valid or no flip passed.
     static std::string format_render_phases(const RenderPhases& now, const RenderPhases& prev);
-    // NGB_PGRAPH_GPU_PASSES=1 in ngb-env.txt: the latest per-pass GPU time report (gpu_pass_prof.hpp), one window of 600
-    // flips, as "GPU_PASSES ..." diag lines; empty when the profiler is off or no window completed yet.
+    // NGB_PGRAPH_GPU_PASSES=1 in ngb-env.txt: the latest GPU_PASSES table (gpu_pass_prof.hpp GpuPassTable; per scene
+    // class, cumulative since boot, refreshed every NGB_PGRAPH_GPU_PASSES_SECS, default 60), '\n' separated, for
+    // "GPU_PASSES ..." diag lines; empty when it is off or no refresh happened yet.
     std::string gpu_passes_report() const;
     std::string texture_bc_status() const;   // Vulkan renderer: "bc=1" or "bc=0 reason=..." (MEM-7)
     // rc10 first-launch prewarm phase (VkNvRenderer::begin_prewarm_phase): main thread, after start_vulkan and before

@@ -994,8 +994,15 @@ render thread's parse and record work (identical frames), the vertex path (separ
 boundary between render passes and transfers of a command buffer, never inside a pass, and sums the segments per class:
 kind (`pass`, `clear_image`, `resolve`, `upload`, `copy`, `readback`), target size, depth, samples, with draws, blended
 draws, uber-combiner draws and clears per flip (`src/pgraph/gpu_pass_prof.hpp`). Host: `pgraph: gpu_pass` lines in the
-run summary, `NGB_PGRAPH_GPU_PASSES_FLIPS=from-to` for a window. Console: `GPU_PASSES` diag lines, the top 8 classes of a
-600-flip window per diag block. A segment includes the barriers in front of it. Frames with the profiler on are
+run summary, `NGB_PGRAPH_GPU_PASSES_FLIPS=from-to` for a window. Console (rc11 R1): one `GPU_PASSES` table per refresh
+(`NGB_PGRAPH_GPU_PASSES_SECS`, default 60 s, the diag block period), cumulative since boot and split by the profiler's
+scene class (`PROF_CLASS`: menu, movie, loading, gameplay; `all` when the profiler is off): a header with the device's
+timestamp support (`ts_valid_bits`, `period_ns`; timing needs valid bits on the graphics queue family, results are masked
+to them), then per class `flips`, GPU ms per flip p50/p95, draws per flip and the specialised/uber share, and its six
+costliest passes with ms p50/p95 (over the flips the pass ran in), `in_pct` (share of flips it ran in), draws and uber
+share (`GpuPassTable`). Timestamps are read after the context's fence wait the renderer already does (one query pool per
+submit context, a frame or two later): no added stall. `scripts/diag-summary` prints the last table. A segment includes
+the barriers in front of it. Frames with the profiler on are
 byte-identical to frames with it off (690 of 690, fight route below).
 
 **Fight window (H).** `fight.txt` route (gameplay to 300 s, then attacks with movement), deterministic capture, console
