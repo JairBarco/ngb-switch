@@ -1347,6 +1347,14 @@ void Kelvin::sampler_params(const Tex& t, NvTexStage* out) {
     st.mag_linear = mag == 2 || mag == 4;
     st.min_linear = minf == 2 || minf == 4 || minf == 6;
     st.mip = (minf == 3 || minf == 4) ? 1 : (minf == 5 || minf == 6) ? 2 : 0;
+    // SET_TEXTURE_CONTROL0 LOG_MAX_ANISO (bits 4-5; xemu pgraph TEXCTL0 MAX_ANISOTROPY, read for facts): the title's
+    // per-texture anisotropy, D3D's MAXANISOTROPY sampler state.
+    {
+        const unsigned la = (t.control0 >> 4) & 3;
+        st.max_aniso = static_cast<std::uint8_t>(1u << la);
+        ++st_.tex_title_aniso[la];
+        if (st.min_linear && st.mip == 2) ++st_.tex_trilinear;
+    }
     if (minf == 7) feature("convolution texture filter");
     auto wrap = [](unsigned v) {
         switch (v & 7) {

@@ -44,7 +44,7 @@ Detection compares the keys; anything else shows "Custom" (never selectable). Th
 | Preset | Docked | Handheld |
 |---|---|---|
 | Performance | 720p, AF 1x, no MSAA, shadows low, bloom/post off, 30 locked | 480p, AF 1x, no MSAA, shadows off, bloom/post off, 30 locked |
-| Balanced (default = `Settings()`) | auto (1080p), AF 4x, shadows medium, bloom/post on, 60 | auto (720p), AF 2x, shadows low, bloom on, post off, 60 |
+| Balanced (default = `Settings()`) | auto (1080p), AF 4x, shadows medium, bloom/post on, 60 | auto (720p), AF 4x (2x before settings v15), shadows low, bloom on, post off, 60 |
 | Quality | 1200p (scale 2.5), AF 8x, MSAA 2x, shadows high | 1080p, AF 8x, MSAA 2x, shadows medium |
 | Enhanced (experimental) | 1440p (scale 3.0), AF 16x, MSAA 4x, shadows high | 1200p (scale 2.5), AF 16x, MSAA 2x, shadows high |
 "Locked 30" is the 2-tick mode when the build can force it, else the present cap with a row note "no CPU saving" (ADR 0004).

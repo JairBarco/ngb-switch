@@ -1,6 +1,6 @@
 # ngb-switch settings. Edit freely; the in-game menu rewrites this file.
 # Invalid values are ignored with a warning in the log and replaced by defaults.
-config_version = 14
+config_version = 15
 
 [general]
 # language: "auto" follows the console language
@@ -133,7 +133,7 @@ resolution_preset = "auto"
 # resolution_scale: used only when preset = "scale". Internal height = 480 * scale (0.5 - 4.5).
 resolution_scale = 2.00
 # anisotropic: texture filtering, 1 (off), 2, 4, 8 or 16
-anisotropic = 2
+anisotropic = 4
 # shadow_quality: off draws no shadows; low, medium and high draw the game's shadow maps (one level in this build).
 # The menu shows it as Shadows off/on.
 shadow_quality = "low"

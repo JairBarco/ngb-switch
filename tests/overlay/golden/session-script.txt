@@ -4,8 +4,8 @@ hold 100 -                 open=1 page=Graphics focus="Editing profile" pending=
 -- Graphics page (the quality preset row sits above Resolution): Aniso 4x -> 8x (applied at once), Shadows on -> off (applied at once), Bloom off, MSAA 2x (applied at once)
 tap down                   open=1 page=Graphics focus="Quality preset" pending=0 dirty=0 applies=0 saves=0 game=0x880 paused=1
 tap down                   open=1 page=Graphics focus="Resolution" pending=0 dirty=0 applies=0 saves=0 game=0x880 paused=1
-tap down                   open=1 page=Graphics focus="Anisotropic filtering" pending=0 dirty=0 applies=0 saves=0 game=0x880 paused=1
-tap right                  open=1 page=Graphics focus="Anisotropic filtering" pending=0 dirty=1 applies=1 saves=0 game=0x880 paused=1
+tap down                   open=1 page=Graphics focus="Texture filtering" pending=0 dirty=0 applies=0 saves=0 game=0x880 paused=1
+tap right                  open=1 page=Graphics focus="Texture filtering" pending=0 dirty=1 applies=1 saves=0 game=0x880 paused=1
 tap down                   open=1 page=Graphics focus="Shadows" pending=0 dirty=1 applies=1 saves=0 game=0x880 paused=1
 tap left                   open=1 page=Graphics focus="Shadows" pending=0 dirty=1 applies=2 saves=0 game=0x880 paused=1
 tap down                   open=1 page=Graphics focus="Bloom" pending=0 dirty=1 applies=2 saves=0 game=0x880 paused=1
