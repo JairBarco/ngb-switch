@@ -348,6 +348,41 @@ TEST(a_single_hitch_or_a_few_late_frames_do_not_step) {
     CHECK(c.late_frames() > 200);
 }
 
+TEST(judder_pairs_do_not_step) {
+    // The game's own limiter under load: a frame a few ms past its vblank (3 vblanks) and the next one catching up (1),
+    // a third of the time. Two frames in two slots: nothing a renderer knob changes, so nothing moves.
+    Stable30Controller c;
+    c.set_available(0x3f);
+    double t = 0;
+    for (int i = 0; i < 30 * 600; ++i) {
+        Stable30Frame f;
+        f.cpu_ms = 20;
+        f.gpu_ms = 28;
+        f.frame_ms = i % 6 == 0 ? 50.0 : i % 6 == 1 ? 16.7 : 33.3;
+        c.frame(f);
+        t += f.frame_ms;
+        CHECK(!c.tick(t));
+    }
+    CHECK_EQ(c.level(), 0);
+    CHECK_EQ(c.late_windows(), 0ull);
+    CHECK(c.judder_pairs() == 3000 && c.late_frames() == 3000);
+    CHECK(c.diag_fields().find(" judder=3000 ") != std::string::npos);
+    // The same share of late frames without the catch-up frame is a real miss: it steps.
+    Stable30Controller d;
+    d.set_available(0x3f);
+    double u = 0;
+    for (int i = 0; i < 30 * 20; ++i) {
+        Stable30Frame f;
+        f.cpu_ms = 20;
+        f.gpu_ms = 28;
+        f.frame_ms = i % 6 == 0 ? 50.0 : 33.3;
+        d.frame(f);
+        u += f.frame_ms;
+        d.tick(u);
+    }
+    CHECK(d.steps_down() >= 1);
+}
+
 TEST(one_very_bad_window_steps_at_once_and_the_cooldown_spaces_changes) {
     Stable30Controller c;
     c.set_available(0x3f);

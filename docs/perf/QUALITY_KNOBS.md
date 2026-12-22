@@ -216,7 +216,9 @@ never touched.
 | 5 | the preset's anisotropy off (the title's trilinear and its own per-texture anisotropy stay) | the preset has none |
 
 Rules (defaults in `Stable30Config`):
-- a frame is late when it took more than 36 ms (33.3 ms plus jitter; under the vsync lock the next value is 50 ms);
+- a frame is late when it took more than 36 ms (33.3 ms plus jitter; under the vsync lock the next value is 50 ms); a
+  late frame followed at once by one under 25 ms is a judder pair (3 vblanks then 1, two frames in two slots: the
+  game's limiter, [FRAME_PACING.md](FRAME_PACING.md)) and does not count (`judder=`);
 - down one level when at least 10 % of a window's frames are late in two windows in a row, or at once when half of one
   window is late; never two levels in one decision, and no change sooner than 2 s after the previous one;
 - the knobs only buy GPU time, so a late window whose GPU time per flip is under 18 ms (just under the 20 ms knee of
@@ -243,7 +245,7 @@ scale (levels 1 and 4).
 Diagnostics: `STABLE30_MODE on|off avail=0x.. floor=..` when the mode changes; one `STABLE30 step=down|up level=N (name)
 from=M scale= msaa= pcf= aniso= fsr=` line per step (`step=revert` for an undone run); in every diag block `STABLE30
 on|off level=N time_s=0:s,1:s,2:s,3:s,4:s,5:s down=N up=N reverts=N windows=N late_windows=N cpu_bound=N frames=N
-late_frames=N lockout_ms=N down_lockout_ms=N avail=0x..`. `Stable30Controller::level_times()` is the `time_s=` value on its own, for other diag lines. The overlay's
+late_frames=N judder=N lockout_ms=N down_lockout_ms=N avail=0x..`. `Stable30Controller::level_times()` is the `time_s=` value on its own, for other diag lines. The overlay's
 Info page shows "Stable 30: off" or "level N (name)".
 
 Harness (local): `NGB_STABLE30=1` runs the same controller in `src/pgraph/host_frames.cpp` (`NGB_STABLE30_FLOOR`,

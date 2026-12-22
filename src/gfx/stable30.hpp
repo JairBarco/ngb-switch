@@ -33,6 +33,10 @@ constexpr const char* kStable30LevelNames[kStable30Levels] = {"preset", "scale f
 
 struct Stable30Config {
     double late_ms = 36.0;         // a presented frame longer than this missed its 30 fps slot (33.3 ms plus jitter)
+    // A late frame followed at once by one shorter than this is a judder pair (3 vblanks then 1: the frame was a few ms
+    // past its vblank and the next one caught up, two frames in two slots). No renderer knob moves that, so the pair
+    // does not count towards a step (it is counted as judder=).
+    double pair_ms = 25.0;
     double window_ms = 1000;       // one decision window
     int min_frames = 5;            // a window with fewer gameplay frames is dropped (loading, menu, a paused game)
     double down_share = 0.10;      // step down when at least this share of a window's frames is late ...
@@ -98,6 +102,13 @@ public:
         if (f.frame_ms > cfg_.late_ms) {
             ++win_.late;
             ++late_frames_;
+            prev_late_ = true;
+        } else {
+            if (prev_late_ && f.frame_ms < cfg_.pair_ms) {
+                if (win_.late > 0) --win_.late;
+                ++judder_pairs_;
+            }
+            prev_late_ = false;
         }
         if (f.gpu_ms > 0) {
             win_.gpu_ms += f.gpu_ms;
@@ -185,6 +196,7 @@ public:
     unsigned long long cpu_bound_windows() const { return cpu_bound_windows_; }
     unsigned long long frames() const { return frames_; }
     unsigned long long late_frames() const { return late_frames_; }
+    unsigned long long judder_pairs() const { return judder_pairs_; }
     // "0:812.0,1:30.5,2:0.0,3:0.0,4:0.0,5:0.0" (level:seconds, every level), for the STABLE30 and UNDER30 diag lines.
     std::string level_times() const {
         std::string out;
@@ -197,11 +209,11 @@ public:
     }
     // The fields of the STABLE30 diag line after the tag: level, time at each level, step counts, window counts.
     std::string diag_fields() const {
-        char b[288];
+        char b[320];
         std::snprintf(b, sizeof b, "level=%d time_s=%s down=%d up=%d reverts=%d windows=%llu late_windows=%llu cpu_bound=%llu "
-                                   "frames=%llu late_frames=%llu lockout_ms=%.0f down_lockout_ms=%.0f avail=0x%x",
+                                   "frames=%llu late_frames=%llu judder=%llu lockout_ms=%.0f down_lockout_ms=%.0f avail=0x%x",
                       level_, level_times().c_str(), downs_, ups_, reverts_, windows_, late_windows_, cpu_bound_windows_,
-                      frames_, late_frames_, lockout_, down_lockout_, avail_);
+                      frames_, late_frames_, judder_pairs_, lockout_, down_lockout_, avail_);
         return b;
     }
 
@@ -240,12 +252,12 @@ private:
     Window win_;
     double win_start_ = -1, last_tick_ = -1;
     double last_change_ = -1e18, last_up_ = -1e18, lockout_ = 0, lock_until_ = -1e18;
-    bool last_was_up_ = false, up_blocked_ = false;
+    bool last_was_up_ = false, up_blocked_ = false, prev_late_ = false;
     int run_from_ = -1, run_n_ = 0, reverts_ = 0;   // the run of steps down under check (level it began at), reverts so far
     double run_share0_ = 0, run_ms0_ = 0, run_share_ = 0, run_ms_ = 0;
     double down_lockout_ = 0, down_lock_until_ = -1e18;
     double time_at_[kStable30Levels] = {};
-    unsigned long long windows_ = 0, late_windows_ = 0, cpu_bound_windows_ = 0, frames_ = 0, late_frames_ = 0;
+    unsigned long long windows_ = 0, late_windows_ = 0, cpu_bound_windows_ = 0, frames_ = 0, late_frames_ = 0, judder_pairs_ = 0;
 };
 
 // What a level does to the renderer quality. `q` is the quality in force without the mode (the preset's knobs, with the
