@@ -225,7 +225,8 @@ def cmd_install(a) -> int:
         return build.EXIT_USAGE
     return install.run(_build_opts(a), pdir, compress=not a.no_compress, forwarder=a.forwarder, prod_keys=a.prod_keys,
                        nsp_icon=a.nsp_icon, zpack_version=getattr(a, "zpack_version", None),
-                       smoke_seconds=0 if a.no_smoke else a.smoke_seconds, recipes=a.recipes)
+                       smoke_seconds=0 if a.no_smoke else a.smoke_seconds, recipes=a.recipes,
+                       pipeline_seed=a.pipeline_seed)
 
 
 def cmd_package(a) -> int:
@@ -250,7 +251,7 @@ def cmd_package(a) -> int:
         return install.write_package(out, pdir, compress=not a.no_compress, nro=a.nro, game_files=a.game_files_dir,
                                      offline=os.environ.get("NGB_OFFLINE") == "1", forwarder=a.forwarder,
                                      prod_keys=a.prod_keys, nsp_icon=a.nsp_icon, zpack_version=a.zpack_version,
-                                     profile=a.profile, recipes=a.recipes)
+                                     profile=a.profile, recipes=a.recipes, pipeline_seed=a.pipeline_seed)
     if a.forwarder:
         print("error: --forwarder applies to --package-dir", file=sys.stderr)
         return build.EXIT_USAGE
@@ -397,8 +398,12 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--prod-keys", help="--forwarder: your prod.keys (default: $NGB_PROD_KEYS, then ~/.switch/prod.keys)")
     s.add_argument("--nsp-icon", help="--forwarder: 256x256 baseline JPEG without EXIF (default: $NGB_NSP_ICON, then "
                                       "assets/icon/ngb-icon.jpg, else a plain icon)")
-    s.add_argument("--recipes", help="rc10: shader recipe list (scripts/record-shader-recipes.sh) shipped in the private "
-                   "package as cache/shader-recipes.bin (default: $NGB_SHADER_RECIPES; game-derived, never published)")
+    s.add_argument("--recipes", action="append", help="rc10: shader recipe list (scripts/record-shader-recipes.sh) shipped in "
+                   "the private package as cache/shader-recipes.bin; repeat it to merge lists (e.g. the Mac list and a console's "
+                   "recipes.bin, deduped at 1x) (default: $NGB_SHADER_RECIPES; game-derived, never published)")
+    s.add_argument("--pipeline-seed", help="rc10.1: a console's pipelines.bin shipped as cache/pipeline-seed.bin, the first "
+                   "launch's VkPipelineCache (used only when the driver accepts its header; default: $NGB_PIPELINE_SEED; "
+                   "game-derived, private packages only)")
     s.set_defaults(func=cmd_install)
 
     s = sub.add_parser("build", help="run the user build stages in order, resumably",
@@ -457,8 +462,12 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--prod-keys", help="--forwarder: your prod.keys (default: $NGB_PROD_KEYS, then ~/.switch/prod.keys)")
     s.add_argument("--nsp-icon", help="--forwarder: 256x256 baseline JPEG without EXIF (default: $NGB_NSP_ICON, then "
                                       "assets/icon/ngb-icon.jpg, else a plain icon)")
-    s.add_argument("--recipes", help="rc10: shader recipe list (scripts/record-shader-recipes.sh) shipped in the private "
-                   "package as cache/shader-recipes.bin (default: $NGB_SHADER_RECIPES; game-derived, never published)")
+    s.add_argument("--recipes", action="append", help="rc10: shader recipe list (scripts/record-shader-recipes.sh) shipped in "
+                   "the private package as cache/shader-recipes.bin; repeat it to merge lists (e.g. the Mac list and a console's "
+                   "recipes.bin, deduped at 1x) (default: $NGB_SHADER_RECIPES; game-derived, never published)")
+    s.add_argument("--pipeline-seed", help="rc10.1: a console's pipelines.bin shipped as cache/pipeline-seed.bin, the first "
+                   "launch's VkPipelineCache (used only when the driver accepts its header; default: $NGB_PIPELINE_SEED; "
+                   "game-derived, private packages only)")
     s.set_defaults(func=cmd_package)
     bind_imports.register(sub)
     ioprefetch.register(sub)

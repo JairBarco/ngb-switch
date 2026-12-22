@@ -121,6 +121,11 @@ def build(elf: str, out_dir: str, keys: Optional[str], icon_arg: Optional[str], 
             os.makedirs(os.path.join(inputs, "romfs", "ngb"))  # NOSONAR path built under a folder validated by checked_path
             shutil.copyfile(recipes, os.path.join(inputs, "romfs", "ngb", recipes_mod.SHIPPED_NAME))  # NOSONAR validated paths
             log("title: shader recipes %s (%d)" % (recipes, recipes_mod.check(recipes)))
+            seed = os.path.join(os.path.dirname(recipes), recipes_mod.SEED_NAME)   # rc10.1: the package's pipeline-cache seed
+            if os.path.isfile(seed):
+                recipes_mod.check_seed(seed)
+                shutil.copyfile(seed, os.path.join(inputs, "romfs", "ngb", recipes_mod.SEED_NAME))  # NOSONAR validated paths
+                log("title: pipeline cache seed %s" % seed)
     else:
         with open(os.path.join(inputs, "romfs", "NO-GAME-DATA.txt"), "w") as fh:  # NOSONAR path built under a folder validated by checked_path
             fh.write("ngb-switch launcher: the game files are read from sdmc:/switch/ngb-switch/game\n")

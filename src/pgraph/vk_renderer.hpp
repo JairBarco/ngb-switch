@@ -159,6 +159,12 @@ public:
     // Merges a recipes file (recipes.bin format, NGBR) into the prewarm list and the cache's recipe set: how a future
     // install step can ship a recipe list (host: --prewarm-from). A missing or corrupt file adds nothing.
     std::size_t add_prewarm_recipes(gfx::FileSystem& fs, const std::string& path);
+    // rc10.1: shipped VkPipelineCache seeds (pipelines.bin format, NGBP), set before open_pipeline_cache: the first one that
+    // exists is used when no blob of this driver is on the card. pipeline_seed_status(): "none" (no seed paths), "missing",
+    // "skipped-own-cache", "accepted", "rejected-file", "rejected-driver" (its header names another driver) or
+    // "rejected-by-driver" (vkCreatePipelineCache refused it); every rejection leaves the cache empty, as without a seed.
+    void set_pipeline_seeds(std::vector<std::string> paths) { seed_paths_ = std::move(paths); }
+    const char* pipeline_seed_status() const { return seed_status_; }
     void prewarm_tick();   // one frame of the schedule
     std::size_t prewarm_pending() const { return prewarm_.pending(); }
     // rc10 first-launch prewarm phase (the visible "Preparing shaders N/M" screen, before the guest draws). Every recipe
@@ -197,6 +203,8 @@ public:
         std::uint64_t fallback_frames = 0;     // presented frames with at least one draw on the uber fallback
         double prewarm_ms = 0;                 // worker compile time spent on prewarm
         bool prewarm_timed_out = false;
+        std::uint64_t prewarm_requeues = 0;
+        bool cache_seeded = false;             // the blob came from a shipped seed (rc10.1)    // MSAA changes that queued every recipe again (rc10.1)
         const char* recipes_status = "none";   // recipes.bin: missing / ok / corrupt ...
         std::uint64_t spec_draws = 0, uber_draws = 0;   // draws on a specialised / the uber combiner pipeline
         std::uint64_t cache_hits = 0, cache_misses = 0;  // pipeline-cache hits per creation feedback (when available)
@@ -495,6 +503,11 @@ private:
     std::uint64_t uber_at_tick_ = 0;
     std::size_t merge_recipes(gfx::BlobCache& store);
     void release_prewarm(std::vector<gfx::PrewarmItem> items);
+    std::vector<std::string> seed_paths_;
+    const char* seed_status_ = "none";
+    const char* try_pipeline_seed(gfx::FileSystem& fs, const std::string& path, const gfx::DriverIdentity& drv,
+                                  VkPipelineCache* out, std::uint64_t* bytes);
+    std::vector<std::uint8_t> at_current_samples(const std::vector<std::uint8_t>& req) const;
     mutable std::mutex pub_mu_;
     PipelineStats pub_;
     // Saving: the render thread hands the recipes to the worker (every 32 new pipelines or 15 s, at a flip), which

@@ -67,6 +67,13 @@ public:
         // rc10: shipped recipe lists merged into the prewarm (the package's cache/shader-recipes.bin, the all-in-one NSP's
         // romfs:/ngb/shader-recipes.bin). Missing files are skipped.
         std::vector<std::string> shipped_recipes;
+        // rc10.1: the quality the saved settings ask for, set on the renderer before the pipeline cache opens, so the
+        // first-launch prewarm builds at the MSAA the game will draw with (rc10 console: built at 1x, drawn at 2x, every
+        // prewarmed pipeline missed). Without it the renderer starts at its defaults and requeues at the first change.
+        // rc10.1: shipped VkPipelineCache seeds (a console's pipelines.bin; private packages only), tried on a first launch.
+        std::vector<std::string> pipeline_seeds;
+        bool has_initial_quality = false;
+        gfx::NvQuality initial_quality;
         std::function<void()> on_record_thread;   // runs once on the record thread before its first command (pinning)
     };
 
@@ -102,6 +109,9 @@ public:
     // Renderer quality from the settings (F2): applied by the render thread at the next flip, so a frame is never
     // drawn half at one scale (ADR 0002 apply class LIVE, "next frame"). Any thread.
     void set_quality(const gfx::NvQuality& q);
+    // rc10.1: what the shipped pipeline-cache seed did at start (VkNvRenderer::pipeline_seed_status; "none" without Vulkan).
+    const char* pipeline_seed_status() const;
+    std::uint64_t pipeline_cache_bytes() const;
 
     Kind kind() const;   // Cpu after an R-06 fallback
     // R-06: the Vulkan renderer hit a fatal error (device lost, out of memory) and the render thread switched to the

@@ -164,6 +164,28 @@ void VkNvRenderer::set_quality(const gfx::NvQuality& q) {
         for (auto& t : mstargets_) destroy_image(t.second);
         mstargets_.clear();
     }
+    // rc10.1: recipes name the sample count they were drawn with and are rebuilt at the count in force when released
+    // (release_prewarm). A new count makes every pipeline built so far a miss for the next draws: queue every known recipe
+    // again on the background schedule (bounded per frame; ones already built at this count are dropped by request()).
+    if (samples_ != before && ok_ && spec_mode_ != SpecPipelines::Off && !recipes_.empty()) {
+        std::vector<gfx::PrewarmItem> again;
+        again.reserve(recipes_.size());
+        for (const auto& r : recipes_) again.push_back(gfx::PrewarmItem{r.first, r.second.uses, r.second.order});
+        prewarm_.add(std::move(again));
+        ++pstats_.prewarm_requeues;
+    }
+}
+
+// The bytes of a recipe as this renderer builds it: the sample count it was recorded with replaced by the one in force (the
+// Mac harness records at 1x, the console draws at its preset's MSAA). Used for prewarmed.bin lookups.
+std::vector<std::uint8_t> VkNvRenderer::at_current_samples(const std::vector<std::uint8_t>& req) const {
+    std::vector<std::uint8_t> b = req;
+    constexpr std::size_t kSamplesAt = 4 * 8 + 4;   // version, blend, sf, df, eq, mask (4 each), zk (8), zeta format (4)
+    if (b.size() >= kSamplesAt + 4) {
+        const auto s = static_cast<std::uint32_t>(samples_);
+        for (int i = 0; i < 4; ++i) b[kSamplesAt + static_cast<std::size_t>(i)] = static_cast<std::uint8_t>(s >> (8 * i));
+    }
+    return b;
 }
 
 // MSAA (F2): draws go to a multisampled image of the target's size; the 1x target receives a resolve at a flip
@@ -1937,6 +1959,23 @@ bool VkNvRenderer::open_pipeline_cache(gfx::FileSystem& fs, const std::string& r
             pstats_.cache_loaded_bytes = blob->size();
         }
     }
+    seed_status_ = seed_paths_.empty() ? "none" : pstats_.cache_loaded_bytes ? "skipped-own-cache" : "missing";
+    for (const std::string& sp : seed_paths_) {
+        if (pstats_.cache_loaded_bytes) break;
+        VkPipelineCache c = VK_NULL_HANDLE;
+        std::uint64_t n = 0;
+        const char* st = try_pipeline_seed(fs, sp, drv, &c, &n);
+        if (std::strcmp(st, "missing") != 0) seed_status_ = st;   // the first seed that exists decides
+        if (!c) {
+            if (std::strcmp(st, "missing") != 0) break;
+            continue;
+        }
+        wait_pipelines();   // nothing is queued yet (the recipes are read below)
+        if (pcache_) vk_.DestroyPipelineCache(dev_, pcache_, nullptr);
+        pcache_ = c;
+        pstats_.cache_loaded_bytes = n;
+        pstats_.cache_seeded = true;
+    }
     // L3: recipes of the specialised pipelines earlier runs needed, in <root>/recipes.bin (driver- and build-independent,
     // see the header). A missing or corrupt file adds nothing (a damaged one is quarantined by BlobCache::load); a record
     // of the wrong size or with impossible values is skipped.
@@ -1963,6 +2002,27 @@ bool VkNvRenderer::open_pipeline_cache(gfx::FileSystem& fs, const std::string& r
     }
     if (spec_mode_ != SpecPipelines::Off) prewarm_tick();   // start now: the first batch is on the worker before frame 1
     return true;
+}
+
+// rc10.1: a VkPipelineCache blob shipped with a private package (a console's own pipelines.bin), tried by open_pipeline_cache
+// only when no blob of this driver is on the card yet (a first launch). The header must name this driver (vendor, device,
+// cache UUID) and the driver may still refuse it; either way nothing else changes (the prewarm compiles as without it).
+const char* VkNvRenderer::try_pipeline_seed(gfx::FileSystem& fs, const std::string& path, const gfx::DriverIdentity& drv,
+                                            VkPipelineCache* out, std::uint64_t* bytes) {
+    if (fs.file_size(path) < 0) return "missing";
+    gfx::BlobCache seed(fs, path, gfx::CacheKind::Pipelines, gfx::kCacheReadCap);
+    if (seed.load().status != gfx::LoadReport::Status::Ok) return "rejected-file";
+    const std::vector<std::uint8_t>* blob = seed.peek(blob_key());
+    if (!blob) return "rejected-file";
+    if (!gfx::vk_pipeline_cache_header_matches(*blob, drv)) return "rejected-driver";
+    VkPipelineCacheCreateInfo pci{VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO};
+    pci.initialDataSize = blob->size();
+    pci.pInitialData = blob->data();
+    VkPipelineCache c = VK_NULL_HANDLE;
+    if (vk_.CreatePipelineCache(dev_, &pci, nullptr, &c) != VK_SUCCESS || !c) return "rejected-by-driver";
+    *out = c;
+    *bytes = blob->size();
+    return "accepted";
 }
 
 // Takes the records of a recipes store into recipes_ and the prewarm list; skips bad ones.
@@ -2095,7 +2155,8 @@ std::size_t VkNvRenderer::begin_prewarm_phase(unsigned helpers, void (*helper_st
     std::vector<gfx::PrewarmItem> fresh;
     phase_later_.clear();
     for (gfx::PrewarmItem& it : all) {
-        if (done_keys_.count(gfx::key128(it.bytes.data(), it.bytes.size()))) phase_later_.push_back(std::move(it));
+        const std::vector<std::uint8_t> now = at_current_samples(it.bytes);   // built here at this count (prewarmed.bin)
+        if (done_keys_.count(gfx::key128(now.data(), now.size()))) phase_later_.push_back(std::move(it));
         else fresh.push_back(std::move(it));
     }
     phase_.recipes_resumed = phase_later_.size();

@@ -49,7 +49,7 @@ PGO_MAGIC = (b"adcg", b"oncg")   # GCC's 'gcda' / 'gcno' magic, little-endian
 # Pipeline cache files (src/gfx/pipeline_cache.hpp): shader modules, the VkPipelineCache blob, recipe lists. Recorded
 # from the player's game (the shipped shader-recipes.bin too): blocked by name and by magic under any name, never waived.
 CACHE_MAGIC = (b"NGB" + b"M", b"NGB" + b"P", b"NGB" + b"R")
-CACHE_NAMES = ("pipelines.bin", "modules.bin", "prewarmed.bin")
+CACHE_NAMES = ("pipelines.bin", "modules.bin", "prewarmed.bin", "pipeline-seed.bin")
 
 
 # Console key material under any file name (a pasted prod.keys / title.keys): "name = <32+ hex digits>" lines.

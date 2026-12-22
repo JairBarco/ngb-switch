@@ -7,9 +7,11 @@ import json
 import os
 import re
 import shutil
+import struct
 import sys
 import tempfile
 import unittest
+import zlib
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -135,6 +137,37 @@ class Verify(Base):
             fh.write(b"junk")
         with self.assertRaises(package.PackageError):
             self.make(recipes=lst)
+
+    def test_merged_recipe_lists_and_pipeline_seed(self):
+        # rc10.1: the Mac list and a console's recipes.bin merge at 1x (a 2x duplicate of a Mac recipe counts once), and a
+        # console's pipelines.bin ships as cache/pipeline-seed.bin, verified by its NGBP header.
+        from ngbtool import recipes
+        base = b"\1" + b"\0" * (recipes.REQ_BYTES - 1)
+        at2x = base[:recipes.SAMPLES_AT] + struct.pack("<I", 2) + base[recipes.SAMPLES_AT + 4:]
+        other = b"\2" + b"\0" * (recipes.REQ_BYTES - 1)
+        mac, con = os.path.join(self.tmp, "mac.bin"), os.path.join(self.tmp, "console.bin")
+        with open(mac, "wb") as fh:
+            fh.write(recipes.encode([base]))
+        with open(con, "wb") as fh:
+            fh.write(recipes.encode([at2x, other]))
+        payload = struct.pack("<QQI", 1, 2, 8) + b"blobdata"
+        seed = os.path.join(self.tmp, "pipelines.bin")
+        with open(seed, "wb") as fh:
+            fh.write(b"NGB" + b"P" + struct.pack("<HHQIIQ", 1, 0, len(payload), 1, zlib.crc32(payload) & 0xFFFFFFFF, 0) + payload)
+        rep = self.make(recipes=[mac, con], pipeline_seed=seed)
+        self.assertEqual(rep.shader_recipes, 2)
+        self.assertEqual(rep.pipeline_seed, os.path.getsize(seed))
+        self.assertEqual(self.manifest()["pipeline_seed"], os.path.getsize(seed))
+        self.assertTrue(os.path.isfile(self.app("cache", recipes.SEED_NAME)))
+        self.assertEqual(pkgverify.verify(self.pdir), [])
+        with open(self.app("cache", recipes.SEED_NAME), "r+b") as fh:   # damaged after packaging
+            fh.seek(40)
+            fh.write(b"\xff")
+        self.assertTrue(any("pipeline cache seed" in p or "hash" in p for p in pkgverify.verify(self.pdir)))
+        with open(seed, "wb") as fh:
+            fh.write(b"NGBR" + b"\0" * 40)   # a recipe list is not a seed
+        with self.assertRaises(package.PackageError):
+            self.make(recipes=[mac], pipeline_seed=seed)
 
     def test_manifest_lists_every_file_with_hashes_only(self):
         self.make()
@@ -294,7 +327,7 @@ class Texts(Base):
             self.assertIn(needle, chk)
         # every ngb-env.txt key the build reads is in the A/B recipes section, with the diag lines to read
         recipes = chk[chk.index("A/B recipes (one ngb-env.txt key per run)"):]
-        for key in ("NGB_PREWARM_PHASE=0", "NGB_PUSHER=sync", "NGB_PGRAPH_GPU_VP=0", "NGB_PGRAPH_BC=0", "NGB_PGRAPH_SYNC_UBER=1",
+        for key in ("NGB_PREWARM_PHASE=0", "NGB_PREWARM_GUEST_CORE=0", "NGB_PUSHER=sync", "NGB_PGRAPH_GPU_VP=0", "NGB_PGRAPH_BC=0", "NGB_PGRAPH_SYNC_UBER=1",
                     "NGB_PACE_PHASE_LOCK=1", "NGB_APU_PACE=guest", "NGB_APU_PACE=wall", "NGB_APU_BINS=front", "NGB_APU_LISTS=2d",
                     "NGB_APU_LISTS=no3d", "NGB_APU_LISTS=nomp", "NGB_APU_SCALAR=1", "NGB_APU_VP=guest", "NGB_APU_REVERB=1", "NGB_APU_SRC=linear", "NGB_GAME_SPEED_BACKOFF=0", "GAME_SPEED_BACKOFF",
                     "APU_VOICES", "skipped_draws", "HITCH"):

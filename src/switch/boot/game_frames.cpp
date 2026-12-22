@@ -107,6 +107,8 @@ struct GameFrames::Impl final : pgraph::PgraphTap::Consumer {
     std::atomic<std::uint64_t> pc_recipes{0}, pc_skipped{0}, pc_prewarmed{0}, pc_ondemand{0}, pc_built{0}, pc_spec{0}, pc_uber{0}, pc_fallback{0}, pc_prewarm_us{0}, pc_queue{0}, pc_uber_built{0}, pc_skipdraw{0}, pc_sync{0}, pc_saves{0}, pc_compile_us{0}, pc_compile_max_us{0}, pc_sync_us{0}, pc_sync_max_us{0}, pc_wait{0}, pc_wait_us{0}, pc_wait_max_us{0}, pc_wait_timeouts{0}, pc_prewarm_left{0}, pc_cache_loaded{0}, pc_cache_hits{0}, pc_cache_misses{0};
     std::atomic<const char*> pc_recipes_status{"none"};
     std::uint64_t shipped_recipes = 0;   // recipes merged from the shipped lists at start
+    const char* seed_status = "none";   // rc10.1 pipeline-cache seed
+    std::uint64_t cache_bytes = 0;
     std::atomic<bool> pc_valid{false};
 
     gfx::NvQuality quality_pending;   // under slot_mu
@@ -259,7 +261,11 @@ bool GameFrames::start_vulkan(const pgraph::VkShared* dev, const Options& o, std
     {   // Specialised combiner pipelines and their cache on the SD card (ADR 0028): runtime files, never shipped.
         static gfx::PosixFileSystem cache_fs;   // stateless; outlives the renderer
         vk->set_async_uber(true);   // no pipeline is ever built on the render thread (docs/perf/HITCHES.md)
+        if (o.has_initial_quality) vk->set_quality(o.initial_quality);   // before the recipes: prewarm at the real MSAA
+        vk->set_pipeline_seeds(o.pipeline_seeds);
         vk->open_pipeline_cache(cache_fs, gfx::join_path(gfx::kSdCacheRoot, "pipelines"));
+        impl_->seed_status = vk->pipeline_seed_status();
+        impl_->cache_bytes = vk->pipeline_stats().cache_loaded_bytes;
         for (const std::string& p : o.shipped_recipes) impl_->shipped_recipes += vk->add_prewarm_recipes(cache_fs, p);
     }
     impl_->clock_ns = o.clock_ns;
@@ -444,6 +450,9 @@ bool GameFrames::take(overlay::Image& out) {
     ++impl_->taken;
     return true;
 }
+
+const char* GameFrames::pipeline_seed_status() const { return impl_->seed_status; }
+std::uint64_t GameFrames::pipeline_cache_bytes() const { return impl_->cache_bytes; }
 
 void GameFrames::set_quality(const gfx::NvQuality& q) {
     std::lock_guard<std::mutex> g(impl_->slot_mu);

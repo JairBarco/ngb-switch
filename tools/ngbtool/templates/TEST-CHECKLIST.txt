@@ -21,9 +21,9 @@ Tests
                        OC_RATES and OC_SOC lines. Docked and handheld, one level each: does it feel smoother than
                        rc9? Loading screens should be shorter (CPU boost). Overclock must read Off; clocks are stock
                        again after quitting. Optional: NGB_OC_PROBE=1 adds one OC_PROBE line.
-[ ] 4. Shaders         first-launch PREWARM line (total, done, ms). Then enter 3 or 4 new areas, cutscenes or fights:
-                       any hitch or object missing for a moment? PIPELINES line: skipped_draws and
-                       draw_wait_timeouts near 0 is good.
+[ ] 4. Shaders         first-launch PREWARM line (total, done, ms, threads) and PIPELINE_CACHE_SEED (accepted or
+                       rejected). Then enter 3 or 4 new areas, cutscenes or fights: any hitch or object missing for a
+                       moment? PIPELINES line: ondemand, skipped_draws and draw_wait_timeouts near 0 is good.
 [ ] 5. Sound           movie and music in the first levels (New Game, do not skip the opening movie). Breaks, repeats,
                        echo, "twice"? Send the AUDIO line (underruns_per_s, concealed_ms) and APU_VOICES (stall_pauses,
                        stall_ms, holds_given_up) from the newest diag-NNN.txt. Room reverb is off by default; try it
@@ -63,6 +63,7 @@ switch/ngb-switch/, one KEY=VALUE per line. An unknown key is ignored (boot log:
   NGB_APU_PACE=guest        sound on the game's own clock (rc5 way): crackle, drift?
   NGB_APU_REVERB=1          room reverb on (=0 forces it off): more like the original?
   NGB_PREWARM_PHASE=0       no "Preparing shaders" screen; shaders build while you play (delete cache/pipelines first)
+  NGB_PREWARM_GUEST_CORE=0  "Preparing shaders" without the game's core (one thread less): PREWARM ms longer?
   NGB_PGRAPH_SHADOWS=lit    no shadows (rc7-rc9 default), overrides the setting; =map forces them on; =legacy rc6
   NGB_PGRAPH_DRAW_WAIT=critical  rc8 way: skip 3D draws while their pipeline compiles (scene-entry hitches?)
   NGB_PGRAPH_PRESENT_COPY=1 the old present path
