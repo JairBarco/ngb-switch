@@ -18,6 +18,7 @@
 #include <cstring>
 #include <deque>
 #include <mutex>
+#include <thread>
 #include <unordered_map>
 
 #include "kernel.hpp"
@@ -62,6 +63,8 @@ struct Kernel::IoState {
         bool done = false, cancelled = false;
         uint32_t trace_id = 0;
         int64_t work_ns = 0;  // host time the worker spent in the read
+        uint64_t first_point = 0;  // io_nonblock: guest time (100 ns) of the first completion point that found it unfinished
+        bool deferred_once = false;
     };
     std::mutex mu;  // queue state shared with the worker
     std::condition_variable cv;
@@ -85,6 +88,11 @@ struct Kernel::IoState {
 
 
 namespace {
+
+// NGB_IO_SLOW_US (host harness A/B): a slow-storage stand-in, slept before every guest file read.
+void io_slow(uint32_t us) {
+    if (us) std::this_thread::sleep_for(std::chrono::microseconds(us));
+}
 
 constexpr uint32_t kClass_Directory = 1, kClass_Basic = 4, kClass_Standard = 5, kClass_Rename = 10,
                    kClass_Disposition = 13, kClass_Position = 14, kClass_Allocation = 19, kClass_EndOfFile = 20,
@@ -476,6 +484,7 @@ NTSTATUS Kernel::NtReadFile(uint32_t h, uint32_t event, uint32_t apc, uint32_t a
     } else {
         const auto t0 = std::chrono::steady_clock::now();
         const int64_t c0 = io_cpu_now();
+        io_slow(cfg.io_slow_us);
         const VfsError e = vfs.read(f->fd, off, dst, len, got);
         io_record(*f, off, len, got,
                   std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count(),
@@ -992,6 +1001,10 @@ void apply_io_env(KernelConfig& c) {
     env_flag("NGB_IO_PREFETCH_LEARN", c.io_prefetch_learn);
     env_flag("NGB_IO_LEGACY", c.io_zpack_legacy);
     env_u32("NGB_IO_LATENCY_US", c.io_async_latency_us);
+    env_flag("NGB_IO_NONBLOCK", c.io_nonblock);
+    env_u32("NGB_IO_NONBLOCK_US", c.io_nonblock_slice_us);
+    env_u32("NGB_IO_NONBLOCK_MAX_US", c.io_nonblock_max_us);
+    env_u32("NGB_IO_SLOW_US", c.io_slow_us);
     env_u32("NGB_IO_CACHE_MB", c.io_cache_mb);
     env_u32("NGB_IO_HOT_MB", c.io_hot_mb);
     env_u32("NGB_IO_READAHEAD", c.io_readahead_blocks);
@@ -1108,6 +1121,11 @@ IVfs& Kernel::io_setup(IVfs& backend, ISched& s) {
         io_->thread_safe = true;
     }
     io_->async = io_->st.async_enabled = cfg.io_async && s.supports_defer() && io_->thread_safe;
+    io_->st.nonblock_enabled = io_->async && cfg.io_nonblock;
+    if (io_->st.nonblock_enabled)
+        diag.info("io: non-blocking completion on (slice " + std::to_string(cfg.io_nonblock_slice_us) + " us, max " +
+                  std::to_string(cfg.io_nonblock_max_us) + " us)");
+    if (cfg.io_slow_us) diag.warn("io: slow-storage injection " + std::to_string(cfg.io_slow_us) + " us per read (A/B)");
     g_io_kernel = this;
     if (!cfg.io_trace.empty()) {
         std::string why;
@@ -1157,12 +1175,14 @@ std::string Kernel::io_summary() const {
     char b[900];
     int n = std::snprintf(b, sizeof b,
                           "reads=%llu async=%llu async_stolen=%llu bytes=%llu blocked_ms=%.3f max_stall_ms=%.3f cpu_ms=%.3f "
-                          "max_cpu_ms=%.3f worker_waits=%llu worker_wait_ms=%.3f async_mode=%d zpack=%d prefetch=%d",
+                          "max_cpu_ms=%.3f worker_waits=%llu worker_wait_ms=%.3f async_mode=%d zpack=%d prefetch=%d "
+                          "nonblock=%d nb_defers=%llu nb_fallbacks=%llu",
                           (unsigned long long)s.reads, (unsigned long long)s.async_reads,
                           (unsigned long long)s.async_stolen, (unsigned long long)s.bytes, s.blocked_ns / 1e6,
                           s.max_blocked_ns / 1e6, s.cpu_ns / 1e6, s.max_cpu_ns / 1e6,
                           (unsigned long long)s.worker_waits, s.worker_wait_ns / 1e6, s.async_enabled,
-                          s.zpack_enabled, s.prefetch_enabled);
+                          s.zpack_enabled, s.prefetch_enabled, s.nonblock_enabled,
+                          (unsigned long long)s.nonblock_defers, (unsigned long long)s.nonblock_fallbacks);
 #if defined(NGB_HAVE_ZSTD)
     if (io_->zpack && n > 0 && n < static_cast<int>(sizeof b)) {
         const ZpackStats z = io_->zpack->stats();
@@ -1271,8 +1291,9 @@ NTSTATUS Kernel::read_async(uint32_t h, FileState* f, uint32_t event, uint32_t a
     IVfs* v = &vfs;
     const IVfs::Fd fd = f->fd;
     IoState* io = io_.get();
+    const uint32_t slow_us = cfg.io_slow_us;
     const bool posted = io_worker->post(
-        [r, v, fd, io](bool cancelled) {
+        [r, v, fd, io, slow_us](bool cancelled) {
             {
                 std::lock_guard<std::mutex> g(io->mu);
                 if (r->started) return;  // the completion point already took it over
@@ -1285,6 +1306,7 @@ NTSTATUS Kernel::read_async(uint32_t h, FileState* f, uint32_t event, uint32_t a
             }
             uint32_t got = 0;
             const auto w0 = std::chrono::steady_clock::now();
+            io_slow(slow_us);
             const VfsError e = v->read(fd, r->off, r->data.data(), r->want, got);
             const int64_t wns =
                 std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - w0).count();
@@ -1313,6 +1335,28 @@ NTSTATUS Kernel::read_async(uint32_t h, FileState* f, uint32_t event, uint32_t a
 
 void Kernel::async_done_cb(void* kernel) { static_cast<Kernel*>(kernel)->complete_async_one(); }
 
+// io_nonblock (called with io_->mu held): the oldest overlapped read is not finished at this completion point. Every
+// outstanding read owns exactly one pending completion callback and each callback completes the oldest read, so
+// moving this callback on by a slice keeps the count and the issue order: whichever callback first finds the oldest
+// read done completes it. True when the point was moved on; false (bounded by io_nonblock_max_us of guest time, or no
+// defer available) to complete it here as before.
+bool Kernel::nonblock_redefer(uint64_t& first_point, bool& seen) {
+    const uint64_t now = sched.interrupt_time();
+    if (!seen) {
+        seen = true;
+        first_point = now;
+    }
+    const uint64_t max_100ns = static_cast<uint64_t>(cfg.io_nonblock_max_us) * 10;
+    if (now - first_point >= max_100ns) {
+        ++io_->st.nonblock_fallbacks;
+        return false;
+    }
+    const int64_t slice = std::max<int64_t>(1, static_cast<int64_t>(cfg.io_nonblock_slice_us) * 10);
+    if (!sched.defer(slice, &Kernel::async_done_cb, this)) return false;
+    ++io_->st.nonblock_defers;
+    return true;
+}
+
 void Kernel::complete_async_one() {
     std::shared_ptr<IoState::Req> r;
     int64_t waited = 0;
@@ -1321,6 +1365,7 @@ void Kernel::complete_async_one() {
         std::unique_lock<std::mutex> g(io_->mu);
         if (io_->queue.empty()) return;
         r = io_->queue.front();
+        if (io_->st.nonblock_enabled && !r->done && nonblock_redefer(r->first_point, r->deferred_once)) return;
         io_->queue.pop_front();
         const auto t0 = std::chrono::steady_clock::now();
         if (!r->started) {
@@ -1330,6 +1375,7 @@ void Kernel::complete_async_one() {
             ++io_->st.async_stolen;
             g.unlock();
             uint32_t got = 0;
+            io_slow(cfg.io_slow_us);
             const VfsError e = vfs.read(r->fd, r->off, r->data.data(), r->want, got);
             g.lock();
             r->got = got;

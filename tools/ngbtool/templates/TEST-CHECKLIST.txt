@@ -75,6 +75,7 @@ switch/ngb-switch/, one KEY=VALUE per line. An unknown key is ignored (boot log:
   NGB_SPLIT_RING=0          no separate upload ring
   NGB_RENDER_SPLIT=0        one drawing thread: flicker, missing objects, freezes?
   NGB_DYN_RES=0             dynamic resolution off: smoother or sharper?
+  NGB_IO_NONBLOCK=1         a slow file read no longer freezes the whole game: fewer hitches in loads and scene changes?
   NGB_OC_PROBE=1            one extra OC_PROBE clock line (nothing else changes)
 
 Older switches, only when asked:
