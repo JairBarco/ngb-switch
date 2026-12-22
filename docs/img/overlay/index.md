@@ -50,6 +50,18 @@ General page
 
 ![general-en](general-en.png)
 
+## experiments-en
+
+Lab page (Experiments), scrolled down: restart note and Export logs with the path it wrote
+
+![experiments-en](experiments-en.png)
+
+## experiments-es
+
+Lab page (Experiments) in Spanish: A/B switches of ngb-env.txt (yellow: restart needed, green: live)
+
+![experiments-es](experiments-es.png)
+
 ## info-en
 
 Info page with warnings from loading

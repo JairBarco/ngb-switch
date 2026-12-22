@@ -36,6 +36,10 @@ Meta meta_of(Field f) {
         case Field::MapStart: case Field::MapBack: case Field::MapLT: case Field::MapRT: case Field::MapLThumb: case Field::MapRThumb:
             return {ItemKind::Choice, 0, 11, 1};
         case Field::ActResetCustom: return {ItemKind::Action, 0, 0, 1};
+        case Field::Exp0: case Field::Exp1: case Field::Exp2: case Field::Exp3: case Field::Exp4: case Field::Exp5:
+        case Field::Exp6: case Field::Exp7: case Field::Exp8: case Field::Exp9: case Field::Exp10: case Field::Exp11:
+            return {ItemKind::Choice, 0, 0, 1};   // the choices come from experiments()
+        case Field::ActExportLogs: return {ItemKind::Action, 0, 0, 1};
         case Field::DeadzoneLeft: case Field::DeadzoneRight: return {ItemKind::Number, 0, 90, 5};   // schema 0.0-0.9
         case Field::Rumble: return {ItemKind::Number, 0, 100, 10};                                    // schema 0-100
         case Field::MasterVolume: return {ItemKind::Number, 0, 100, 5};                               // schema 0-100
@@ -57,6 +61,12 @@ const char* const kXboxLabel[kControlCount] = {"Xbox A", "Xbox B", "Xbox X", "Xb
 const char* const kSwitchLabel[kControlCount] = {"A", "B", "X", "Y", "L", "R", "ZL", "ZR", "+", "-", "L stick", "R stick"};
 
 bool is_profile_field(Field f) { return f >= Field::ResPreset && f <= Field::LowerDetail; }
+int exp_index(Field f) { return f >= Field::Exp0 && f <= Field::Exp11 ? static_cast<int>(f) - static_cast<int>(Field::Exp0) : -1; }
+int choice_index(const Experiment& e, const std::string& v) {
+    for (std::size_t i = 0; i < e.choices.size(); ++i)
+        if (v == e.choices[i]) return static_cast<int>(i);
+    return -1;   // a value written by hand that is not in the list: shown as written
+}
 
 Str label_of(Field f) {
     switch (f) {
@@ -101,6 +111,7 @@ Str label_of(Field f) {
         case Field::ActResetAll: return Str::ResetAll;
         case Field::ActOverwrite: return Str::OverwriteNewer;
         case Field::ActExit: return Str::ExitHomebrew;
+        case Field::ActExportLogs: return Str::ActExportLogs;
         default: return Str::Title;
     }
 }
@@ -109,9 +120,28 @@ int round100(double x) { return static_cast<int>(std::lround(x * 100.0)); }
 
 }  // namespace
 
+// The A/B switches the console reads from ngb-env.txt (docs: tools/ngbtool/templates TEST-CHECKLIST.txt). Every key here
+// is read by this build. Only Room reverb has a live path (the audio engine re-reads it on apply); the others are read
+// once at launch (renderer open, kernel I/O config, audio setup), so they apply after a restart.
+const std::vector<Experiment>& experiments() {
+    static const std::vector<Experiment> v = {
+        {"NGB_PGRAPH_STAGING_KEEP", Str::ExpStagingKeep, {"", "1", "0"}, false},
+        {"NGB_IO_SCENE", Str::ExpIoScene, {"", "64", "0"}, false},
+        {"NGB_IO_NONBLOCK", Str::ExpIoNonblock, {"", "1", "0"}, false},
+        {"NGB_PGRAPH_FSR_MOVIE", Str::ExpFsrMovie, {"", "0", "1"}, false},
+        {"NGB_PGRAPH_BUMPMAP", Str::ExpBumpmap, {"", "0", "1"}, false},
+        {"NGB_PGRAPH_SHADOWS", Str::ExpShadows, {"", "map", "lit", "legacy"}, false},
+        {"NGB_PGRAPH_DRAW_WAIT", Str::ExpDrawWait, {"", "all", "critical", "skip"}, false},
+        {"NGB_RENDER_SPLIT", Str::ExpRenderSplit, {"", "0", "1"}, false},
+        {"NGB_APU_REVERB", Str::ExpReverb, {"", "1", "0"}, true},
+        {"NGB_APU_SRC", Str::ExpSrc, {"", "sinc", "cubic", "linear"}, false},
+    };
+    return v;
+}
+
 const char* page_name(Lang l, Page p) {
     static const Str ids[kPageCount] = {Str::PageGraphics, Str::PagePerformance, Str::PageInput,
-                                        Str::PageGeneral, Str::PageInfo, Str::PageSave};
+                                        Str::PageGeneral, Str::PageExperiments, Str::PageInfo, Str::PageSave};
     return tr(l, ids[static_cast<int>(p)]);
 }
 
@@ -330,6 +360,12 @@ void Menu::set_value(Field f, int v) {
         return;
     }
     if (f == Field::Overclock) { select_overclock(v); return; }
+    if (exp_index(f) >= 0) {
+        const int i = exp_index(f);
+        if (i >= static_cast<int>(experiments().size()) || v < 0 || v >= static_cast<int>(experiments()[i].choices.size())) return;
+        if (v != choice_index(experiments()[i], experiment_value(i))) choose_experiment(i, v);
+        return;
+    }
     if (f == Field::OverclockRemember) {
         // Remember on: the file keeps the profile in force now (Off if none); off: the file keeps nothing.
         Snapshot before = snap();
@@ -358,6 +394,8 @@ void Menu::set_value(Field f, int v) {
 
 int Menu::value_of(Field f) const {
     if (f == Field::Overclock) return static_cast<int>(oc_active_);
+    if (exp_index(f) >= 0)
+        return exp_index(f) < static_cast<int>(experiments().size()) ? choice_index(experiments()[exp_index(f)], experiment_value(exp_index(f))) : -1;
     if (f == Field::EditProfile) return editing_;
     if (f == Field::Quality) return static_cast<int>(quality_preset(editing_));
     return get(working_, Slot{f, is_profile_field(f) ? editing_ : 0});
@@ -399,7 +437,49 @@ FpsChoice Menu::fps_choice(int profile) const {
 
 bool Menu::fps_choice_available(int c) const { return c != static_cast<int>(FpsChoice::TwoTick30) || caps.two_tick; }
 
+void Menu::set_experiment_values(const std::vector<std::string>& v) {
+    exp_launch_.assign(experiments().size(), std::string());
+    for (std::size_t i = 0; i < exp_launch_.size() && i < v.size(); ++i) exp_launch_[i] = v[i];
+    exp_value_ = exp_launch_;
+}
+
+const std::string& Menu::experiment_value(int i) const {
+    static const std::string none;
+    return i >= 0 && i < static_cast<int>(exp_value_.size()) ? exp_value_[static_cast<std::size_t>(i)] : none;
+}
+
+int Menu::experiments_restart_count() const {
+    int n = 0;
+    for (std::size_t i = 0; i < exp_value_.size() && i < experiments().size(); ++i)
+        if (!experiments()[i].live && exp_value_[i] != exp_launch_[i]) ++n;
+    return n;
+}
+
+void Menu::step_experiment(int i, int dir) {
+    if (i < 0 || i >= static_cast<int>(experiments().size())) return;
+    const Experiment& e = experiments()[static_cast<std::size_t>(i)];
+    const int n = static_cast<int>(e.choices.size());
+    const int cur = choice_index(e, experiment_value(i));
+    choose_experiment(i, cur < 0 ? (dir > 0 ? 0 : n - 1) : ((cur + dir) % n + n) % n);
+}
+
+void Menu::choose_experiment(int i, int next) {
+    if (i < 0 || i >= static_cast<int>(experiments().size()) || !hooks.experiment) return;
+    if (exp_value_.size() != experiments().size()) set_experiment_values({});
+    const Experiment& e = experiments()[static_cast<std::size_t>(i)];
+    if (next < 0 || next >= static_cast<int>(e.choices.size())) return;
+    const std::string value = e.choices[static_cast<std::size_t>(next)];
+    std::string err;
+    if (!hooks.experiment(e.key, value, e.live, &err)) {
+        say(Str::StatusExpFailed, err);
+        return;
+    }
+    exp_value_[static_cast<std::size_t>(i)] = value;
+    say(e.live ? Str::StatusExpLive : Str::StatusExpLater);
+}
+
 void Menu::step(Field f, int dir) {
+    if (exp_index(f) >= 0) { step_experiment(exp_index(f), dir); return; }
     Meta m = meta_of(f);
     int cur = value_of(f);
     if (f == Field::Quality) {
@@ -435,6 +515,7 @@ void Menu::reset_field(Field f) {
     if (f == Field::EditProfile) { editing_ = active_profile(); editing_follows_mode_ = true; return; }
     if (f == Field::Quality) { set_value(f, static_cast<int>(QualityPreset::Balanced)); return; }
     if (f == Field::Overclock) { set_value(f, 0); return; }
+    if (exp_index(f) >= 0) { set_value(f, 0); return; }   // Default: the key leaves ngb-env.txt
     Meta m = meta_of(f);
     if (m.kind == ItemKind::Action || m.kind == ItemKind::Info) return;
     Settings d;
@@ -482,6 +563,14 @@ std::vector<Field> Menu::page_fields_all(Page p) const {
         case Page::General:
             return {Field::Language, Field::GameLanguage, Field::ProfileSelect, Field::MasterVolume, Field::RoomReverb,
                     Field::LargeText, Field::HighContrast};
+        case Page::Experiments: {
+            std::vector<Field> v = {Field::ExpIntro};
+            for (int i = 0; i < static_cast<int>(experiments().size()) && i < kMaxExperiments; ++i)
+                v.push_back(static_cast<Field>(static_cast<int>(Field::Exp0) + i));
+            if (experiments_restart_count() > 0) v.push_back(Field::ExpRestart);
+            if (hooks.export_logs) v.push_back(Field::ActExportLogs);
+            return v;
+        }
         case Page::Save: {
             std::vector<Field> v = {Field::ActSave, Field::ActApply, Field::ActDiscard, Field::ActResetPage, Field::ActResetAll};
             if (diag_.newer_than_supported) v.insert(v.begin() + 1, Field::ActOverwrite);
@@ -493,6 +582,7 @@ std::vector<Field> Menu::page_fields_all(Page p) const {
 }
 
 bool Menu::field_changed(Field f) const {
+    if (exp_index(f) >= 0) return experiment_value(exp_index(f)) != (exp_index(f) < static_cast<int>(exp_launch_.size()) ? exp_launch_[static_cast<std::size_t>(exp_index(f))] : std::string());
     if (f == Field::EditProfile || f == Field::Overclock || meta_of(f).kind == ItemKind::Action || meta_of(f).kind == ItemKind::Info) return false;
     Slot sl{f, is_profile_field(f) ? editing_ : 0};
     return get(working_, sl) != get(saved_, sl);
@@ -641,6 +731,29 @@ std::vector<ItemView> Menu::items(Page p) const {
                 v.label = tr_fmt(L, Str::OcRemembered, {to_string(working_.overclock.profile)});
                 v.kind = ItemKind::Info; v.policy = ApplyPolicy::ReadOnly; v.focusable = false;
                 break;
+            case Field::Exp0: case Field::Exp1: case Field::Exp2: case Field::Exp3: case Field::Exp4: case Field::Exp5:
+            case Field::Exp6: case Field::Exp7: case Field::Exp8: case Field::Exp9: case Field::Exp10: case Field::Exp11: {
+                const Experiment& e = experiments()[static_cast<std::size_t>(exp_index(f))];
+                const std::string& val = experiment_value(exp_index(f));
+                v.label = std::string(tr(L, e.label)) + " (" + e.key + ")";
+                v.value = val.empty() ? tr(L, Str::ExpDefault) : val == "1" ? tr(L, Str::On) : val == "0" ? tr(L, Str::Off) : val;
+                v.policy = !hooks.experiment ? ApplyPolicy::ReadOnly : e.live ? ApplyPolicy::Immediate : ApplyPolicy::Later;
+                v.focusable = static_cast<bool>(hooks.experiment);
+                v.can_dec = v.can_inc = v.focusable;
+                break;
+            }
+            case Field::ExpIntro:
+                v.label = tr(L, Str::ExpIntro);
+                v.kind = ItemKind::Info; v.policy = ApplyPolicy::ReadOnly; v.focusable = false;
+                break;
+            case Field::ExpRestart:
+                v.label = tr_fmt(L, Str::ExpRestart, {std::to_string(experiments_restart_count())});
+                v.kind = ItemKind::Info; v.policy = ApplyPolicy::Later; v.focusable = false;
+                break;
+            case Field::ActExportLogs:
+                // after a success the path stays on the row (the status line clears after a few seconds)
+                if (!exported_.empty()) v.label = tr_fmt(L, Str::StatusExported, {exported_});
+                break;
             case Field::QualityNote:
                 v.label = tr(L, quality_preset(editing_) == QualityPreset::Enhanced ? Str::NoteEnhanced : Str::NotePerf30);
                 v.kind = ItemKind::Info; v.policy = ApplyPolicy::ReadOnly; v.focusable = false;
@@ -721,7 +834,7 @@ void Menu::set_focus(int index) {
 
 void Menu::set_page(Page p) {
     page_ = p;
-    if (p != Page::Info && p != Page::Save) last_edit_page_ = p;
+    if (p != Page::Info && p != Page::Save && p != Page::Experiments) last_edit_page_ = p;
     set_focus(focus_[static_cast<int>(p)]);
 }
 
@@ -825,6 +938,18 @@ void Menu::do_action(Field f) {
             }
             commit(before);
             say(Str::StatusReset);
+            break;
+        }
+        case Field::ActExportLogs: {
+            if (!hooks.export_logs) break;
+            std::string r;
+            if (hooks.export_logs(&r)) {
+                exported_ = r;
+                say(Str::StatusExported, r);
+                status_left_ms_ = 8000;
+            } else {
+                say(Str::StatusExportFailed, r);
+            }
             break;
         }
         case Field::ActExit:
