@@ -449,6 +449,12 @@ default; the async run uses `<root>/ngb-env.txt` with `NGB_PUSHER=async` (boot l
       must look the same both ways.
 - [ ] **No fallback.** Every diag block has `PUSHER mode=async fallbacks=0`; no `PUSHER_FALLBACK` line in `boot.log`.
 - [ ] **Lock contention.** In `PUSHER`, `lock_max_us` stays below about 1000 and `lock_sleeps` grows slowly.
+- [ ] **Spin-then-park A/B (optional, off by default).** `NGB_PUSHER_PARK=1` in `ngb-env.txt` (`PUSHER park=1`): the
+      device lock spins for about as long as a park costs before it parks, and the idle pusher parks on its doorbell
+      instead of timed sleeps. Same scene both ways, compare in `PUSHER`: `lock_parks`, `lock_spins`, `lock_wait_ms`,
+      `lock_wake_us` / `lock_wake_max_us` (release to the parked waiter running), `idle_parks`, `idle_spins`,
+      `idle_wake_us` / `idle_wake_max_us` (kick to the pusher running), and `lock_spin_bound` / `idle_spin_bound`
+      (the bounds in use). Better = fewer `lock_parks` and less `lock_wait_ms` at the same frame rate, no fallback.
 - [ ] **Pass for default-on (ADR 0041 section 3).** Core-0 ms per frame at least 3 ms lower and `flip_wait` mean at
       least 50 % lower with async, no new hang or timeout, and the render thread (`busy_ms`) within its budget with the
       shadow pass; otherwise async waits for GFX-12.

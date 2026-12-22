@@ -15,6 +15,7 @@
 
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <vector>
 
@@ -77,6 +78,8 @@ void poll_get(Nv2a& n, uint32_t until) {
 struct Result {
     double guest_ms = 0, pusher_cpu_ms = 0, words = 0, methods = 0;
     uint64_t errors = 0;
+    SpinLockStats lock;
+    Nv2a::IdleStats idle;
 };
 
 enum class Row { Sync, AsyncPaced, AsyncPolled };
@@ -111,6 +114,8 @@ Result run(Row row, const std::vector<uint32_t>& pb, uint32_t end) {
         o.mode = PusherMode::Async;
         o.on_thread_start = &CpuProbe::start;
         o.user = &probe;
+        // NGB_PUSHER_PARK=1: the adaptive spin-then-park rows (same bound on the guest-side share).
+        if (const char* e = std::getenv("NGB_PUSHER_PARK")) o.park = e[0] == '1';
         n.set_pusher(o);
     }
     using clk = std::chrono::steady_clock;
@@ -138,6 +143,8 @@ Result run(Row row, const std::vector<uint32_t>& pb, uint32_t end) {
     r.guest_ms = guest_ns / kFrames / 1e6;
     r.pusher_cpu_ms = (cpu1 - cpu0) / kFrames / 1e3;
     r.errors = s.pusher_errors;
+    r.lock = n.lock_stats();
+    r.idle = n.idle_stats();
     return r;
 }
 }  // namespace
@@ -165,6 +172,13 @@ int main() {
                     rw.name, r.words, r.methods, r.guest_ms, r.guest_ms * 1e6 / r.words, r.guest_ms * 10);
         if (rw.row != Row::Sync) std::printf(", pusher thread CPU %.3f ms/frame (H)", r.pusher_cpu_ms);
         std::printf(", errors %llu\n", (unsigned long long)r.errors);
+        if (rw.row != Row::Sync)
+            std::printf("  park=%d per frame: lock contended %.0f spins %.0f parks %.1f wake %.1f us (max %.1f); idle yields "
+                        "%.0f sleeps %.1f wake %.1f us (max %.1f)\n",
+                        r.idle.park ? 1 : 0, double(r.lock.contended) / kFrames, double(r.lock.spins) / kFrames,
+                        double(r.lock.parks) / kFrames, r.lock.wakes ? r.lock.wake_ns / 1e3 / double(r.lock.wakes) : 0.0,
+                        r.lock.max_wake_ns / 1e3, double(r.idle.spins) / kFrames, double(r.idle.parks) / kFrames,
+                        r.idle.wakes ? r.idle.wake_ns / 1e3 / double(r.idle.wakes) : 0.0, r.idle.max_wake_ns / 1e3);
         if (r.errors) bad = true;
         if (rw.row != Row::Sync && r.guest_ms > 0.05) {
             std::printf("  FAIL: async guest-side share %.3f ms/frame is above the 0.05 ms bound of ADR 0033\n", r.guest_ms);

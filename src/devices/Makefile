@@ -2,6 +2,7 @@
 #   make -C src/devices test     build and run the tests under ASan + UBSan
 #   make -C src/devices SAN=     same without sanitizers
 #   make -C src/devices tsan     the NV2A pusher tests under ThreadSanitizer (ADR 0033: required for the async pusher)
+#                                (test and tsan run the async pusher tests twice: fixed spins, then NGB_TEST_PUSHER_PARK=1)
 #   make -C src/devices bench    NV2A push-buffer parse cost per gameplay-shaped frame, -O2 (ADR 0033 host proxy)
 # test_devices_real takes real CPU faults on arm64 Linux/macOS and reports a skip elsewhere. test_devices_kshim links
 # the kernel shim to check the device table (MmMapIoSpace). Design: docs/architecture/RENDERER.md section 18.
@@ -64,10 +65,12 @@ $(BUILD)/test_%: $(T)/test_%.cpp $(BUILD)/libngbdev.a $(T)/../platform/check.hpp
 
 test: all
 	@set -e; for t in $(TESTS); do "$(CURDIR)/$(BUILD)/$$t"; done
+	NGB_TEST_PUSHER_PARK=1 "$(CURDIR)/$(BUILD)/test_devices_pusher_async"
 
 tsan:
 	$(MAKE) --no-print-directory BUILD=build/tsan SAN="-fsanitize=thread" $(addprefix build/tsan/,$(TSAN_TESTS))
 	@set -e; for t in $(TSAN_TESTS); do TSAN_OPTIONS="halt_on_error=1:$$TSAN_OPTIONS" "$(CURDIR)/build/tsan/$$t"; done
+	NGB_TEST_PUSHER_PARK=1 TSAN_OPTIONS="halt_on_error=1:$$TSAN_OPTIONS" "$(CURDIR)/build/tsan/test_devices_pusher_async"
 
 bench:
 	$(MAKE) --no-print-directory BUILD=build/bench SAN= CXXFLAGS="-std=c++17 -O2 -g -Wall -Wextra -Werror" \

@@ -555,6 +555,8 @@ int run(const BootOptions& opt, BootReport& rep) {
         if (env && *env && std::strcmp(env, "sync") != 0 && std::strcmp(env, "async") != 0)
             rt->log(std::string("[boot] NGB_PUSHER=") + env + " is not \"sync\" or \"async\"; using sync");
     }
+    // NGB_PUSHER_PARK=1 (off by default): adaptive spin-then-park for the device lock and the idle pusher (async only).
+    if (const char* pk = std::getenv("NGB_PUSHER_PARK"); pk && pk[0] == '1' && pk[1] == '\0') pusher.park = true;
     if (pusher.mode == dev::PusherMode::Async) {
         // Hooks only in async mode: with them null the scheduler is the deterministic one, bit for bit.
         sc.device_user = &rt->devices.nv2a;
@@ -887,7 +889,8 @@ int run(const BootOptions& opt, BootReport& rep) {
         if (dev::MethodTap* t = dev::method_tap()) t->set_deferred_flip(true);
         g_pusher_fallback_reason.store(nullptr, std::memory_order_release);
         rt->devices.nv2a.set_pusher(pusher);
-        rt->log("[boot] NV2A pusher: async (ADR 0033), chunk " + std::to_string(pusher.chunk_words) + " words");
+        rt->log("[boot] NV2A pusher: async (ADR 0033), chunk " + std::to_string(pusher.chunk_words) + " words" +
+                (pusher.park ? ", adaptive spin-then-park (NGB_PUSHER_PARK=1)" : ""));
     }
     // ADR 0041 watchdog: an async pusher that parks on a runaway or makes no progress with work pending for
     // NGB_PUSHER_WATCHDOG_MS (default 3000, 0 = off) falls back to the synchronous parse for the rest of the run.
@@ -1024,14 +1027,22 @@ std::string pusher_live_summary() {
     const dev::Nv2a& n = g->devices.nv2a;
     const dev::SpinLockStats l = n.lock_stats();
     const char* why = g_pusher_fallback_reason.load(std::memory_order_acquire);
-    char b[320];
+    const dev::Nv2a::IdleStats i = n.idle_stats();
+    // Spin-then-park counters (NGB_PUSHER_PARK A/B): lock_spins/lock_parks and the mean and longest time from a release
+    // to its parked waiter running; idle_* are the same for the idle pusher (yields, sleeps, kick to running).
+    char b[640];
     std::snprintf(b, sizeof b,
                   "mode=%s fallbacks=%llu fallback_reason=%s runaways=%llu ms_since_progress=%lld lock_contended=%llu "
-                  "lock_sleeps=%llu lock_wait_ms=%.1f lock_max_us=%.1f lock_yields=%llu",
+                  "lock_sleeps=%llu lock_wait_ms=%.1f lock_max_us=%.1f lock_yields=%llu park=%d lock_spins=%llu "
+                  "lock_parks=%llu lock_wake_us=%.1f lock_wake_max_us=%.1f lock_spin_bound=%u idle_spins=%llu "
+                  "idle_parks=%llu idle_wake_us=%.1f idle_wake_max_us=%.1f idle_spin_bound=%u",
                   n.async_mode() ? "async" : "sync", (unsigned long long)n.fallbacks(), why ? why : "none",
                   (unsigned long long)n.stats().runaways, (long long)(n.async_mode() ? n.ms_since_progress() : 0),
                   (unsigned long long)l.contended, (unsigned long long)l.sleeps, l.wait_ns / 1e6, l.max_wait_ns / 1e3,
-                  (unsigned long long)n.lock_yields());
+                  (unsigned long long)n.lock_yields(), i.park ? 1 : 0, (unsigned long long)l.spins,
+                  (unsigned long long)l.parks, l.wakes ? l.wake_ns / 1e3 / double(l.wakes) : 0.0, l.max_wake_ns / 1e3,
+                  unsigned(l.spin_bound), (unsigned long long)i.spins, (unsigned long long)i.parks,
+                  i.wakes ? i.wake_ns / 1e3 / double(i.wakes) : 0.0, i.max_wake_ns / 1e3, unsigned(i.spin_bound));
     return b;
 }
 

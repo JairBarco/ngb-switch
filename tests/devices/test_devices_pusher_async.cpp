@@ -218,10 +218,17 @@ namespace {
 using clk = std::chrono::steady_clock;
 constexpr int64_t kSec = 1'000'000'000;
 
+// NGB_TEST_PUSHER_PARK=1 runs every async test with the adaptive spin-then-park of PusherOptions::park (the Makefile
+// runs this binary both ways, also under TSan): the guest-visible rules are the same in both modes.
+bool park_all() {
+    static const bool on = [] { const char* e = std::getenv("NGB_TEST_PUSHER_PARK"); return e && e[0] == '1'; }();
+    return on;
+}
 PusherOptions async_opts(uint32_t chunk_words = 512) {
     PusherOptions o;
     o.mode = PusherMode::Async;
     o.chunk_words = chunk_words;
+    o.park = park_all();
     return o;
 }
 template <class F>
@@ -752,4 +759,145 @@ TEST(pfb_accesses_skip_the_lock_and_keep_their_values_while_the_pusher_runs) {
     CHECK(g.r(PFB_CSTATUS) == 4u << 20);
     CHECK(g.n.wait_quiescent(kSec));
     CHECK(g.hash.n == 1 + 4000 * 3);
+}
+
+// ---- Adaptive spin-then-park (PusherOptions::park, NGB_PUSHER_PARK=1) ----
+
+// The spin bound is the measured park cost at the measured spin rate, within [kMin, max]; the initial bound until
+// both are known.
+TEST(spin_budget_follows_the_park_cost_within_its_bounds) {
+    SpinBudget b(256, 4096);
+    CHECK(b.bound() == 256);   // starts at the fixed bound of the non-adaptive lock
+    b.parked(256, 512);        // 2 ns a spin; no park cost yet
+    CHECK(b.bound() == 256);
+    b.woke(2000);              // a wake takes 2 us: 1000 spins
+    CHECK(b.bound() == 1000);
+    for (int i = 0; i < 200; ++i) b.woke(400);   // wakes get cheaper: the average follows (rounded up: 407 ns)
+    CHECK(b.bound() >= 200 && b.bound() <= 204);
+    for (int i = 0; i < 200; ++i) b.woke(1);     // never under kMin
+    CHECK(b.bound() == SpinBudget::kMin);
+    for (int i = 0; i < 200; ++i) b.woke(50000); // never over the cap
+    CHECK(b.bound() == 4096);
+    // One huge wake (a descheduled waiter) counts as kMaxWakeNs; the totals stay bounded over millions of waits.
+    SpinBudget c(256, 1u << 30);
+    c.parked(100, 100);        // 1 ns a spin
+    c.woke(UINT64_MAX);
+    CHECK(c.bound() == SpinBudget::kMaxWakeNs);
+    for (int i = 0; i < 300000; ++i) c.parked(4096, 4096);
+    CHECK(c.bound() == SpinBudget::kMaxWakeNs);
+    // Nothing learned from a wait that did not spin, or while the clock is too coarse to time the spins.
+    SpinBudget d(64, 64);
+    d.woke(5000);
+    d.parked(0, 1000);
+    d.parked(16, 0);
+    CHECK(d.bound() == 64 && d.max() == 64);
+    d.parked(16, 16000);       // 1 us a spin (a yield system call): 5 of them, under kMin
+    CHECK(d.bound() == SpinBudget::kMin);
+    d.reset(4, 4);             // a cap under kMin is kMin
+    CHECK(d.bound() == SpinBudget::kMin && d.max() == SpinBudget::kMin);
+}
+
+// The adaptive lock keeps the lock's contract: exclusive critical sections, ticket order, every parked waiter woken by
+// a release (a lost wake would crawl on the 1 ms bound), and the counters add up. Short and long holds mixed, so
+// waiters spin and park while the bound adapts.
+TEST(adaptive_device_lock_is_exclusive_and_wakes_every_parked_waiter) {
+    SpinLock l;
+    l.set_adaptive(true);
+    CHECK(l.adaptive() && l.stats().spin_bound == 256);
+    uint64_t counter = 0;   // plain: only ever touched under the lock
+    constexpr int kThreads = 3, kIters = 4000;
+    std::atomic<int> go{0};
+    std::atomic<bool> bad_bound{false};
+    const auto t0 = clk::now();
+    std::vector<std::thread> ts;
+    for (int t = 0; t < kThreads; ++t) {
+        ts.emplace_back([&, t] {
+            go.fetch_add(1);
+            while (go.load() < kThreads) std::this_thread::yield();
+            for (int i = 0; i < kIters; ++i) {
+                SpinGuard g(l);
+                ++counter;
+                if ((i + t) % 64 == 0) std::this_thread::sleep_for(std::chrono::microseconds(200));  // a long hold
+                const uint32_t b = l.stats().spin_bound;   // stats are readable at any time, also by the holder
+                if (b < SpinBudget::kMin || b > 4096) bad_bound.store(true);
+            }
+        });
+    }
+    for (auto& t : ts) t.join();
+    const double s = std::chrono::duration<double>(clk::now() - t0).count();
+    CHECK(counter == uint64_t(kThreads) * kIters);
+    CHECK(!bad_bound.load());
+    const SpinLockStats st = l.stats();
+    CHECK(st.contended > 0 && st.parks > 0);
+    CHECK(st.parks <= st.contended && st.parks <= st.sleeps);   // every parked wait parked at least once
+    CHECK(st.wakes <= st.parks);                                // a stamped release belongs to one parked wait
+    CHECK(st.max_wake_ns <= st.wake_ns && st.max_wait_ns <= st.wait_ns);
+    CHECK(st.wake_ns <= st.wait_ns);                            // a wake latency is part of that wait
+    CHECK(s < 10.0);
+}
+
+// The parked pusher wakes on the kick, not on its timeout: with an idle sleep bound of 32 s, every kick after a pause
+// (pusher parked on the doorbell) is parsed at once, and a guest that only polls GET (the title's wait loop,
+// FRAME_BUDGET.md "What the A/B found") always sees it reach PUT. A lost wake would stall a round for 32 s.
+TEST(parked_pusher_wakes_on_every_kick_and_get_polling_never_hangs) {
+    Rig g;
+    PusherOptions o = async_opts(64);
+    o.park = true;
+    o.idle_spins = 4;
+    o.idle_sleep_us = 2'000'000;   // x 16 = the park bound
+    g.n.set_pusher(o);
+    CHECK(g.n.idle_stats().park);
+    g.push({hdr(0, M_SET_OBJECT, 1), kHandleKelvin});
+    g.put();
+    CHECK(g.n.wait_quiescent(kSec));
+    constexpr uint32_t kRounds = 300;
+    const auto t0 = clk::now();
+    uint32_t reached = 0;
+    for (uint32_t k = 0; k < kRounds; ++k) {
+        // Every pause length from none (the kick races the pusher on its way to the park) to long (parked).
+        if (k % 3 == 1) std::this_thread::yield();
+        if (k % 3 == 2) std::this_thread::sleep_for(std::chrono::microseconds(300));
+        for (uint32_t i = 0; i < 20; ++i) g.push({hdr(0, 0x0300, 3), k, i, 0});
+        g.put();
+        const uint32_t put = g.pb_end;
+        const auto end = clk::now() + std::chrono::seconds(5);
+        bool ok = false;
+        while (!ok && clk::now() < end) ok = g.r(USER_DMA_GET) == put;   // polls only: no register write, no kick
+        reached += ok ? 1 : 0;
+        if (!ok) break;
+    }
+    CHECK(reached == kRounds);
+    CHECK(std::chrono::duration<double>(clk::now() - t0).count() < 20.0);
+    CHECK(g.n.wait_quiescent(kSec));
+    CHECK(g.hash.n == 1 + kRounds * 20 * 3);
+    g.n.stop_pusher();   // the stop wakes a parked pusher as well (the join would take 32 s otherwise)
+    CHECK(std::chrono::duration<double>(clk::now() - t0).count() < 20.0);
+    const Nv2a::IdleStats st = g.n.idle_stats();
+    CHECK(st.parks > 0 && st.wakes > 0 && st.wakes <= st.parks);
+    CHECK(st.max_wake_ns <= st.wake_ns);
+    CHECK(st.spin_bound == SpinBudget::kMin);   // idle_spins 4: the cap is kMin; the pusher yields at most idle_spins times
+}
+
+// The same stream gives the synchronous trace and state with the adaptive spin-then-park on.
+TEST(parked_pusher_trace_hash_equals_sync) {
+    Rig g;
+    PusherOptions o = async_opts();
+    o.park = true;
+    g.n.set_pusher(o);
+    stream_s1(g, [](Rig& r) { CHECK(r.n.wait_quiescent(kSec)); });
+    CHECK(g.hash.n == kS1Methods);
+    CHECK(g.hash.h == kS1TraceHash);
+    CHECK(g.state_hash() == kS1StateHash);
+}
+
+// Off by default: the fixed bounds, and the counters still count (the console A/B compares both modes).
+TEST(pusher_park_is_off_by_default) {
+    CHECK(!PusherOptions().park);
+    SpinLock l;
+    CHECK(!l.adaptive() && l.stats().spin_bound == 256);
+    Rig g;
+    PusherOptions o = async_opts();
+    o.park = false;
+    g.n.set_pusher(o);
+    CHECK(!g.n.idle_stats().park && g.n.idle_stats().spin_bound == o.idle_spins);
 }
