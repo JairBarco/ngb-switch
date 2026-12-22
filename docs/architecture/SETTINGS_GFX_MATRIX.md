@@ -145,7 +145,7 @@ Implemented in the method renderer (ADR 0025 amendment 7), host-tested with synt
 **unmeasured**:
 - Render scale / internal resolution: the active profile's render height over 480 (720p handheld = 1.5, 1080p
   docked = 2.25, higher where the profile asks). LIVE, next frame.
-- Anisotropic filtering 2x-16x on trilinear samplers. LIVE, next frame.
+- Anisotropic filtering 2x-16x on mipmapped linear samplers (the game uses LINEAR_MIPMAP_NEAREST; it never uses trilinear). LIVE, next frame.
 - MSAA 2x/4x, resolved at the flip. LIVE, next frame (targets and pipelines re-created; expect a hitch on change).
 - Output and upscale: the zero-copy present blits the scene to the swapchain with a linear filter (amendment 6).
 - Frame-rate target (ADR 0031, presenter): 60 = FIFO swap interval 1; both 30 modes = the 30 lock, swap interval 2 with the
