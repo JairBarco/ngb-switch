@@ -65,6 +65,7 @@ struct Kernel::IoState {
         int64_t work_ns = 0;  // host time the worker spent in the read
         uint64_t first_point = 0;  // io_nonblock: guest time (100 ns) of the first completion point that found it unfinished
         bool deferred_once = false;
+        int64_t last_point_host_ns = 0;  // io_nonblock: host time of the previous completion point (pacing, nonblock_redefer)
     };
     std::mutex mu;  // queue state shared with the worker
     std::condition_variable cv;
@@ -1181,13 +1182,16 @@ std::string Kernel::io_summary() const {
     int n = std::snprintf(b, sizeof b,
                           "reads=%llu async=%llu async_stolen=%llu bytes=%llu blocked_ms=%.3f max_stall_ms=%.3f cpu_ms=%.3f "
                           "max_cpu_ms=%.3f worker_waits=%llu worker_wait_ms=%.3f async_mode=%d zpack=%d prefetch=%d "
-                          "nonblock=%d nb_defers=%llu nb_fallbacks=%llu",
+                          "nonblock=%d nb_defers=%llu nb_fallbacks=%llu nb_paced=%llu nb_paced_ms=%.3f sync_blocked_ms=%.3f "
+                          "stolen_blocked_ms=%.3f",
                           (unsigned long long)s.reads, (unsigned long long)s.async_reads,
                           (unsigned long long)s.async_stolen, (unsigned long long)s.bytes, s.blocked_ns / 1e6,
                           s.max_blocked_ns / 1e6, s.cpu_ns / 1e6, s.max_cpu_ns / 1e6,
                           (unsigned long long)s.worker_waits, s.worker_wait_ns / 1e6, s.async_enabled,
                           s.zpack_enabled, s.prefetch_enabled, s.nonblock_enabled,
-                          (unsigned long long)s.nonblock_defers, (unsigned long long)s.nonblock_fallbacks);
+                          (unsigned long long)s.nonblock_defers, (unsigned long long)s.nonblock_fallbacks,
+                          (unsigned long long)s.nonblock_paced, s.nonblock_paced_ns / 1e6, s.sync_blocked_ns / 1e6,
+                          s.stolen_blocked_ns / 1e6);
 #if defined(NGB_HAVE_ZSTD)
     if (io_->zpack && n > 0 && n < static_cast<int>(sizeof b)) {
         const ZpackStats z = io_->zpack->stats();
@@ -1232,6 +1236,7 @@ void Kernel::io_record(FileState& f, uint64_t off, uint32_t len, uint32_t got, i
         if (kind == 'A') ++io_->st.async_reads;
         io_->st.bytes += got;
         const uint64_t ns = blocked_ns > 0 ? static_cast<uint64_t>(blocked_ns) : 0;
+        if (kind != 'A') io_->st.sync_blocked_ns += ns;   // a synchronous read: the whole guest waited for it
         io_->st.blocked_ns += ns;
         if (ns > io_->st.max_blocked_ns) io_->st.max_blocked_ns = ns;
         const uint64_t c = cpu_ns > 0 ? static_cast<uint64_t>(cpu_ns) : 0;
@@ -1340,29 +1345,50 @@ NTSTATUS Kernel::read_async(uint32_t h, FileState* f, uint32_t event, uint32_t a
 
 void Kernel::async_done_cb(void* kernel) { static_cast<Kernel*>(kernel)->complete_async_one(); }
 
-// io_nonblock (called with io_->mu held): the oldest overlapped read is not finished at this completion point. Every
-// outstanding read owns exactly one pending completion callback and each callback completes the oldest read, so
-// moving this callback on by a slice keeps the count and the issue order: whichever callback first finds the oldest
-// read done completes it. True when the point was moved on; false (bounded by io_nonblock_max_us of guest time, or no
-// defer available) to complete it here as before.
-bool Kernel::nonblock_redefer(uint64_t& first_point, bool& seen) {
-    const uint64_t now = sched.interrupt_time();
-    if (!seen) {
-        seen = true;
-        first_point = now;
-    }
-    const uint64_t max_100ns = static_cast<uint64_t>(cfg.io_nonblock_max_us) * 10;
-    if (now - first_point >= max_100ns) {
-        ++io_->st.nonblock_fallbacks;
-        return false;
-    }
-    const int64_t slice = std::max<int64_t>(1, static_cast<int64_t>(cfg.io_nonblock_slice_us) * 10);
-    if (!sched.defer(slice, &Kernel::async_done_cb, this)) return false;
-    ++io_->st.nonblock_defers;
-    return true;
-}
-
+// io_nonblock (called with io_->mu held through `g`): the oldest overlapped read is not finished at this completion
+// point. Every outstanding read owns exactly one pending completion callback and each callback completes the oldest
+// read, so moving this callback on by a slice keeps the count and the issue order: whichever callback first finds the
+// oldest read done completes it. True when the point was moved on; false (the read finished meanwhile, the bound
+// io_nonblock_max_us of guest time is reached, or no defer is available) to complete it here as before.
+//
+// Pacing: a slice is meant to let other guest threads run. When none is runnable the simulated clock jumps straight to
+// the next point, so the previous point was (almost) no host time ago: the points would then run through the whole
+// bound in guest time while the worker has had no host time to read. In that case this point first waits for the
+// worker for up to the rest of one slice of host time (nothing else wanted the guest CPU), so guest time moves on no
+// faster than the host's while a read is outstanding. With a host-clock scheduler the slice already took its time and
+// nothing is added.
 void Kernel::complete_async_one() {
+    auto nonblock_redefer = [this](IoState::Req& r, std::unique_lock<std::mutex>& g) -> bool {
+        const uint64_t now = sched.interrupt_time();
+        const int64_t slice = std::max<int64_t>(1, static_cast<int64_t>(cfg.io_nonblock_slice_us) * 10);
+        auto host_ns = [] {
+            return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+        };
+        if (!r.deferred_once) {
+            r.deferred_once = true;
+            r.first_point = now;
+        } else {
+            const int64_t slice_ns = slice * 100, since = host_ns() - r.last_point_host_ns;
+            if (since < slice_ns / 2) {
+                ++io_->st.nonblock_paced;
+                const auto w0 = std::chrono::steady_clock::now();
+                io_->cv.wait_for(g, std::chrono::nanoseconds(slice_ns - since), [&] { return r.done; });
+                const uint64_t w = static_cast<uint64_t>(
+                    std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - w0).count());
+                io_->st.nonblock_paced_ns += w;
+                if (r.done) return false;
+            }
+        }
+        r.last_point_host_ns = host_ns();
+        const uint64_t max_100ns = static_cast<uint64_t>(cfg.io_nonblock_max_us) * 10;
+        if (now - r.first_point >= max_100ns) {
+            ++io_->st.nonblock_fallbacks;
+            return false;
+        }
+        if (!sched.defer(slice, &Kernel::async_done_cb, this)) return false;
+        ++io_->st.nonblock_defers;
+        return true;
+    };
     std::shared_ptr<IoState::Req> r;
     int64_t waited = 0;
     const int64_t c0 = io_cpu_now();
@@ -1370,7 +1396,7 @@ void Kernel::complete_async_one() {
         std::unique_lock<std::mutex> g(io_->mu);
         if (io_->queue.empty()) return;
         r = io_->queue.front();
-        if (io_->st.nonblock_enabled && !r->done && nonblock_redefer(r->first_point, r->deferred_once)) return;
+        if (io_->st.nonblock_enabled && !r->done && nonblock_redefer(*r, g)) return;
         io_->queue.pop_front();
         const auto t0 = std::chrono::steady_clock::now();
         if (!r->started) {
@@ -1386,6 +1412,8 @@ void Kernel::complete_async_one() {
             r->got = got;
             r->err = e;
             r->done = true;
+            io_->st.stolen_blocked_ns += static_cast<uint64_t>(
+                std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count());
         } else if (!r->done) {
             // The worker is reading it: the guest-time completion point waits for it (host time only).
             ++io_->st.worker_waits;

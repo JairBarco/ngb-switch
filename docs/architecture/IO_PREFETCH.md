@@ -93,6 +93,17 @@ unchanged. The completion moment depends on host timing, so `--deterministic-cap
 `nonblock`, `nb_defers`, `nb_fallbacks`. `NGB_IO_SLOW_US=N` (harness A/B only) sleeps N us before every guest file read
 (a slow-SD-card stand-in).
 
+Pacing: a slice only helps while another guest thread can run. When none is runnable the simulated clock jumps to the
+next point, which would run through the whole bound of guest time in no host time and then wait as before. A point
+that arrives less than half a slice of host time after the previous one therefore first waits for the worker for up
+to the rest of that slice (`nb_paced`, `nb_paced_ms`): guest time moves on no faster than the host's while a read is
+outstanding. A read whose handle was closed completes normally (the request keeps the file object); a read the
+stopped worker cancelled completes with `STATUS_CANCELLED` at the next point.
+
+`blocked_ms` by cause: `sync_blocked_ms` (synchronous reads on the guest thread: the whole guest waits, with or without
+the flag), `stolen_blocked_ms` (overlapped reads the completion point read itself) and `worker_wait_ms` (completion
+points that waited for the worker). The flag can only remove the last two.
+
 Memory budget: `Kernel::io_set_cache_mb(general, hot)` resizes the two cache tiers at run time (any thread; a smaller budget evicts the least recent blocks at once; false without an active zpack layer). The memory-budget owner uses it under pressure instead of a rebuild.
 
 Guard: `scripts/check-no-game-data.sh` blocks `ngb-io-prefetch*` by name and any file whose first line is the trace or list header, whatever its name; `.gitignore` lists `ngb-io-prefetch*` and `*.iotrace`.
