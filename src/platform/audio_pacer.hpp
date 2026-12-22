@@ -36,8 +36,11 @@ struct PacerConfig {
     unsigned restart_frames = 0;    // fill needed to (re)start; 0 = target_frames
     unsigned high_frames = 0;       // above it, cut back to target; 0 = 2 * target_frames
     unsigned fade_frames = 96;      // 2 ms
+    unsigned replay_frames = 960;   // concealment replays the last 20 ms played, ping-pong (no seam click) ...
+    unsigned hold_frames = 2400;    // ... fading out over 50 ms; 0 = just the fade_frames decay of the last sample
     unsigned max_ppm = 5000;        // drift correction bound
     double smooth_s = 0.5;          // fill smoothing time constant
+    double integral_s = 15.0;       // integral time of the drift controller; 0 = proportional only
     Interp interp = Interp::Linear;  // drift resampler kernel (NGB_APU_SRC)
 };
 
@@ -103,7 +106,16 @@ public:
         const double a = std::min(1.0, static_cast<double>(n) / (kOutputRate * std::max(0.001, c_.smooth_s)));
         ema_ += a * (static_cast<double>(fill) - ema_);
         const double err = (ema_ - c_.target_frames) / c_.target_frames;
-        double ppm = err * 2.0 * c_.max_ppm;
+        // PI controller: the proportional part alone settles with a standing fill error proportional to the rate
+        // mismatch (0.3 % -> 30 % under target, so bursts underrun); the integral part learns the mismatch and
+        // re-centres the fill on the target.
+        const double kp = 2.0 * c_.max_ppm;
+        double ppm = err * kp;
+        if (c_.integral_s > 0.0) {
+            i_ppm_ += err * kp * (static_cast<double>(n) / kOutputRate) / c_.integral_s;
+            i_ppm_ = std::max(-double(c_.max_ppm), std::min(double(c_.max_ppm), i_ppm_));
+            ppm += i_ppm_;
+        }
         ppm = std::max(-double(c_.max_ppm), std::min(double(c_.max_ppm), ppm));
         const double ratio = 1.0 + ppm * 1e-6;
         ratio_ppm_.store(static_cast<int64_t>(std::lround(ppm)), std::memory_order_relaxed);
@@ -133,9 +145,11 @@ public:
                 apply_fades(out, k, xf);
                 last_[0] = out[(k - 1) * 2];
                 last_[1] = out[(k - 1) * 2 + 1];
+                remember(out, k);
             }
             underruns_.fetch_add(1, std::memory_order_relaxed);
-            decay_left_ = (last_[0] | last_[1]) ? c_.fade_frames : 0;
+            decay_total_ = (c_.hold_frames && c_.replay_frames && tail_n_) ? c_.hold_frames : c_.fade_frames;
+            decay_left_ = (last_[0] | last_[1]) ? decay_total_ : 0;
             playing_ = false;
             playing_flag_.store(false, std::memory_order_relaxed);
             played_.fetch_add(k, std::memory_order_relaxed);
@@ -164,6 +178,7 @@ public:
         apply_fades(out, n, xf);
         last_[0] = out[(n - 1) * 2];
         last_[1] = out[(n - 1) * 2 + 1];
+        remember(out, n);
         played_.fetch_add(n, std::memory_order_relaxed);
     }
 
@@ -202,6 +217,7 @@ public:
         apply_fades(out, n, xf);
         last_[0] = out[(n - 1) * 2];
         last_[1] = out[(n - 1) * 2 + 1];
+        remember(out, n);
         played_.fetch_add(n, std::memory_order_relaxed);
     }
 
@@ -247,13 +263,35 @@ private:
             out[i * 2 + 1] = clamp16(out[i * 2 + 1] * g);
         }
     }
+    // Keep the newest replay_frames played, for concealment.
+    void remember(const int16_t* out, size_t n) {
+        const size_t R = c_.replay_frames;
+        if (!R || !c_.hold_frames) return;
+        if (tail_.size() < R * 2) tail_.assign(R * 2, 0);
+        if (n >= R) {
+            std::copy(out + (n - R) * 2, out + n * 2, tail_.begin());
+            tail_n_ = R;
+        } else {
+            std::copy(tail_.begin() + n * 2, tail_.begin() + R * 2, tail_.begin());
+            std::copy(out, out + n * 2, tail_.begin() + (R - n) * 2);
+            tail_n_ = std::min<size_t>(R, tail_n_ + n);
+        }
+    }
     // Frames [from, n): the last sample played decays to 0 over fade_frames (after an underrun), then silence.
     void conceal(int16_t* out, size_t from, size_t n) {
         for (size_t i = from; i < n; ++i) {
             if (decay_left_) {
-                const float g = float(decay_left_) / float(c_.fade_frames + 1);
-                out[i * 2] = clamp16(last_[0] * g);
-                out[i * 2 + 1] = clamp16(last_[1] * g);
+                const float g = float(decay_left_) / float(decay_total_ + 1);
+                if (decay_total_ == c_.fade_frames && !(c_.hold_frames && c_.replay_frames && tail_n_)) {
+                    out[i * 2] = clamp16(last_[0] * g);
+                    out[i * 2 + 1] = clamp16(last_[1] * g);
+                } else {
+                    // Ping-pong through the tail, newest sample first: continuous with what was just played.
+                    const size_t L = tail_n_, t = decay_total_ - decay_left_ + 1, p = t % (2 * L);
+                    const size_t idx = p < L ? L - 1 - p : p - L;
+                    out[i * 2] = clamp16(tail_[idx * 2] * g);
+                    out[i * 2 + 1] = clamp16(tail_[idx * 2 + 1] * g);
+                }
                 --decay_left_;
             } else {
                 out[i * 2] = out[i * 2 + 1] = 0;
@@ -273,8 +311,10 @@ private:
     std::vector<float> fl_, fr_;
     float hist_l_[kHist] = {}, hist_r_[kHist] = {};
     bool playing_ = false, started_ = false;
-    double frac_ = 0.0, ema_ = 0.0;
-    unsigned fade_in_ = 0, decay_left_ = 0;
+    double frac_ = 0.0, ema_ = 0.0, i_ppm_ = 0.0;
+    unsigned fade_in_ = 0, decay_left_ = 0, decay_total_ = 0;
+    std::vector<int16_t> tail_;  // newest replay_frames played (oldest first, right-aligned)
+    size_t tail_n_ = 0;
     int16_t last_[2] = {0, 0};
     std::atomic<uint64_t> reads_{0}, played_{0}, underruns_{0}, concealed_{0}, dropped_{0}, starts_{0}, fill_sum_{0},
         fill_reads_{0}, fill_min_{0}, fill_max_{0}, fill_{0};

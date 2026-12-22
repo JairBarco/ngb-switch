@@ -414,6 +414,7 @@ std::unique_ptr<HostFrames> HostFrames::start(const Options& o, std::string* err
         if (const char* v = std::getenv("NGB_PGRAPH_SCALE")) q.scale = std::atof(v);
         if (const char* v = std::getenv("NGB_PGRAPH_ANISO")) q.anisotropy = std::atoi(v);
         if (const char* v = std::getenv("NGB_PGRAPH_MSAA")) q.msaa = std::atoi(v);
+        if (const char* v = std::getenv("NGB_PGRAPH_PCF")) q.shadow_pcf = v[0] != '0';   // rc10.1: shadow 2x2 PCF A/B
         // MEM-7: texture-cache cap in MiB (default: the renderer's 256, the application plan's cap).
         if (const char* v = std::getenv("NGB_PGRAPH_TEX_BUDGET_MB"))
             impl->vk.set_texture_budget(static_cast<std::uint64_t>(std::atof(v) * 1048576.0));

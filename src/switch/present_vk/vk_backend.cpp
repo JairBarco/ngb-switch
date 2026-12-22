@@ -128,6 +128,71 @@ bool VkBackend::pick_physical_device() {
     f2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
     f2.pNext = core13 ? static_cast<void*>(&f13) : static_cast<void*>(&fs2);
     vk_.GetPhysicalDeviceFeatures2(phys_, &f2);
+    // R7 probe: extended dynamic state 1/2/3, shader object, pipeline library, timeline semaphores. A feature struct is
+    // chained only when its extension is listed (an unknown struct in the chain is invalid), and the probe is its own
+    // query so the one above is unchanged.
+    auto listed = [&](const char* e) {
+        for (const std::string& x : info_.extensions) if (x == e) return true;
+        return false;
+    };
+    VkPhysicalDeviceExtendedDynamicStateFeaturesEXT e1{};
+    e1.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_FEATURES_EXT;
+    VkPhysicalDeviceExtendedDynamicState2FeaturesEXT e2{};
+    e2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_2_FEATURES_EXT;
+#if VK_HEADER_VERSION >= 246
+    VkPhysicalDeviceExtendedDynamicState3FeaturesEXT e3{};
+    e3.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_3_FEATURES_EXT;
+    VkPhysicalDeviceShaderObjectFeaturesEXT so{};
+    so.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_OBJECT_FEATURES_EXT;
+#endif
+    VkPhysicalDeviceGraphicsPipelineLibraryFeaturesEXT gpl{};
+    gpl.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_GRAPHICS_PIPELINE_LIBRARY_FEATURES_EXT;
+    VkPhysicalDeviceTimelineSemaphoreFeatures ts{};
+    ts.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES;
+    VkPhysicalDeviceFeatures2 p2{};
+    p2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
+    void** tail = &p2.pNext;
+    auto chain = [&](bool on, auto& st) {
+        if (!on) return;
+        *tail = &st;
+        tail = &st.pNext;
+    };
+    const bool has_e1 = listed("VK_EXT_extended_dynamic_state"), has_e2 = listed("VK_EXT_extended_dynamic_state2"),
+               has_e3 = listed("VK_EXT_extended_dynamic_state3"), has_so = listed("VK_EXT_shader_object"),
+               has_gpl = listed("VK_EXT_graphics_pipeline_library"),
+               has_ts = core13 || listed("VK_KHR_timeline_semaphore");
+    (void)has_e3;
+    (void)has_so;
+    chain(has_e1, e1);
+    chain(has_e2, e2);
+#if VK_HEADER_VERSION >= 246
+    chain(has_e3, e3);
+    chain(has_so, so);
+#endif
+    chain(has_gpl, gpl);
+    chain(has_ts, ts);
+    if (p2.pNext) vk_.GetPhysicalDeviceFeatures2(phys_, &p2);
+    info_.eds1 = has_e1 && e1.extendedDynamicState;
+    info_.eds2 = has_e2 && e2.extendedDynamicState2;
+    info_.eds2_logic_op = has_e2 && e2.extendedDynamicState2LogicOp;
+    info_.eds2_patch_control = has_e2 && e2.extendedDynamicState2PatchControlPoints;
+#if VK_HEADER_VERSION >= 246
+    info_.shader_object = has_so && so.shaderObject;
+#endif
+    info_.graphics_pipeline_library = has_gpl && gpl.graphicsPipelineLibrary;
+    info_.timeline_semaphore = has_ts && ts.timelineSemaphore;
+#if VK_HEADER_VERSION >= 246
+    if (has_e3) {
+#define NGB_EDS3(b) if (e3.extendedDynamicState3##b) info_.eds3_features.emplace_back(#b);
+        NGB_EDS3(TessellationDomainOrigin) NGB_EDS3(DepthClampEnable) NGB_EDS3(PolygonMode)
+        NGB_EDS3(RasterizationSamples) NGB_EDS3(SampleMask) NGB_EDS3(AlphaToCoverageEnable) NGB_EDS3(AlphaToOneEnable)
+        NGB_EDS3(LogicOpEnable) NGB_EDS3(ColorBlendEnable) NGB_EDS3(ColorBlendEquation) NGB_EDS3(ColorWriteMask)
+        NGB_EDS3(RasterizationStream) NGB_EDS3(ConservativeRasterizationMode) NGB_EDS3(DepthClipEnable)
+        NGB_EDS3(SampleLocationsEnable) NGB_EDS3(ColorBlendAdvanced) NGB_EDS3(ProvokingVertexMode)
+        NGB_EDS3(LineRasterizationMode) NGB_EDS3(LineStippleEnable) NGB_EDS3(DepthClipNegativeOneToOne)
+#undef NGB_EDS3
+    }
+#endif
     info_.dynamic_rendering = core13 ? f13.dynamicRendering : fdr.dynamicRendering;
     info_.synchronization2 = core13 ? f13.synchronization2 : fs2.synchronization2;
     info_.sampler_anisotropy = f2.features.samplerAnisotropy;
@@ -174,13 +239,21 @@ bool VkBackend::create_device() {
     qci.queueFamilyIndex = qfi_;
     qci.queueCount = 1;
     qci.pQueuePriorities = &prio;
-    const char* exts[] = {VK_KHR_SWAPCHAIN_EXTENSION_NAME};
+    // NGB_PGRAPH_DYNSTATE=1 (off by default): VK_EXT_extended_dynamic_state with its feature, for the shared renderer
+    // (pipeline variants cut: cull/depth/stencil state per draw). Only when the boot probe saw the feature.
+    const char* dyn_env = std::getenv("NGB_PGRAPH_DYNSTATE");
+    eds1_enabled_ = info_.eds1 && dyn_env && dyn_env[0] == '1';
+    const char* exts[] = {VK_KHR_SWAPCHAIN_EXTENSION_NAME, "VK_EXT_extended_dynamic_state"};
+    VkPhysicalDeviceExtendedDynamicStateFeaturesEXT eds_f{};
+    eds_f.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_FEATURES_EXT;
+    eds_f.extendedDynamicState = VK_TRUE;
     VkDeviceCreateInfo dci{};
     dci.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
     dci.queueCreateInfoCount = 1;
     dci.pQueueCreateInfos = &qci;
-    dci.enabledExtensionCount = 1;
+    dci.enabledExtensionCount = eds1_enabled_ ? 2 : 1;
     dci.ppEnabledExtensionNames = exts;
+    if (eds1_enabled_) dci.pNext = &eds_f;
     // Anisotropic filtering for the renderer on this device (F2), when the GPU offers it (pick_physical_device()).
     VkPhysicalDeviceFeatures feats{};
     feats.samplerAnisotropy = info_.sampler_anisotropy ? VK_TRUE : VK_FALSE;

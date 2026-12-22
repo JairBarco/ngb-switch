@@ -9,6 +9,8 @@
 // On by default since rc7 (supervisor, DECISIONS_LOG 2026-12-19); NGB_DYN_RES=0 in ngb-env.txt turns it off.
 #pragma once
 #include <cstddef>
+#include <string>
+#include <utility>
 #include <vector>
 
 namespace ngb::gfx {
@@ -23,14 +25,26 @@ struct DynResConfig {
     double cooldown_ms = 2000;     // no change sooner than this after the previous one
     double up_lockout_ms = 10000;  // after a step up undone within this time, step-ups wait this long (doubles, capped)
     double max_lockout_ms = 120000;
-    double floor_scale = 1.0;      // never below the guest's own 480 lines
+    double floor_scale = 1.0;      // default floor; a preset passes its own to reset() (rc10.1: Performance 0.6)
 };
+
+// rc10.1: the frame budget the controller aims at. The presented-frame budget (1000 / fps cap: 16.7 ms at 60, 33.3 ms at 30)
+// capped by the console GPU knee: the rc6/rc10 console logs show the render thread's fence wait rising once the GPU passes
+// about 20 ms per flip, so a 30 fps lock aims at 20 ms, not 33.3 (docs/perf/QUALITY_KNOBS.md section 4).
+constexpr double kDynResGpuKneeMs = 20.0;
+inline double dyn_res_budget_ms(int fps_cap, double knee_ms = kDynResGpuKneeMs) {
+    const double frame = 1000.0 / (fps_cap > 0 ? fps_cap : 60);
+    return knee_ms > 0 && knee_ms < frame ? knee_ms : frame;
+}
 
 class DynResController {
 public:
     explicit DynResController(DynResConfig c = DynResConfig()) : cfg_(c) { reset(1.0); }
     // A new ceiling (preset change, dock change, settings applied): starts at the ceiling with clean history.
     void reset(double ceiling);
+    // rc10.1: the preset's own floor and starting scale. start below the ceiling means "supersample only with headroom": the
+    // controller begins there and steps up through the ladder while the GPU has room (Quality starts at 1.0).
+    void reset(double ceiling, double floor_scale, double start);
     void set_budget_ms(double b) { cfg_.budget_ms = b; }
     double budget_ms() const { return cfg_.budget_ms; }
     // One window: mean GPU ms per flip (ignored when <= 0, e.g. no flips or no timestamps) at time now_ms. True when the
@@ -40,21 +54,29 @@ public:
     double ceiling() const { return steps_.empty() ? 1.0 : steps_.front(); }
     const std::vector<double>& steps() const { return steps_; }
     int changes() const { return changes_; }
+    double floor() const { return steps_.empty() ? 1.0 : steps_.back(); }
+    // Wall time spent at a scale since construction (across resets; ms), counted between feed() calls.
+    double time_at_ms(double scale) const;
+    // "1.000:12.5,0.750:3.0" (scale:seconds, highest scale first, scales with time only), for the RENDER_SCALE diag line.
+    std::string time_at_summary() const;
     double lockout_ms() const { return lockout_; }
 
 private:
     DynResConfig cfg_;
     std::vector<double> steps_;   // descending; [0] is the ceiling
+    std::vector<std::pair<double, double>> time_at_;   // (scale, ms), highest scale first; survives reset()
+    double last_feed_ = -1;
     std::size_t idx_ = 0;
     int over_ = 0, under_ = 0, changes_ = 0;
     double last_change_ = -1e18, last_up_ = -1e18, lockout_ = 0, lock_until_ = -1e18;
     bool last_was_up_ = false;
 };
 
-// The discrete scales tried below a ceiling: the ceiling, then each of the fixed ladder 2.25 / 2.0 / 1.75 / 1.5 / 1.25 / 1.0
-// below it, never under floor. Few steps on purpose: every change re-creates the render targets.
+// The discrete scales tried below a ceiling: the ceiling, then each of the fixed ladder 2.25 / 2.0 / 1.75 / 1.5 / 1.25 / 1.0 /
+// 0.875 / 0.75 / 0.6 below it, never under floor. Few steps on purpose: every change re-creates the render targets.
 std::vector<double> dyn_res_steps(double ceiling, double floor_scale = 1.0);
-// Hard floor: the guest's own 480 lines. A lower floor_scale in the config is raised to it.
-constexpr double kDynResHardFloor = 1.0;
+// Hard floor: the renderer's smallest scale (render_scale.hpp kMinCustomScale). rc10.1: below the guest's 480 lines is
+// allowed for Performance (floor 0.6); a lower floor_scale is raised to this.
+constexpr double kDynResHardFloor = 0.5;
 
 }  // namespace ngb::gfx

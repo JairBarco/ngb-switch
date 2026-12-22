@@ -152,9 +152,11 @@ struct Bundle {
 // Balanced equals the Settings() defaults (a test checks it). Costs: docs/architecture/SETTINGS_GFX_MATRIX.md
 // and docs/adr/0029; every number is an estimate, nothing is measured on a console.
 const Bundle kBundles[kQualityPresetCount - 1][2] = {
-    // Performance: lower resolution, no AF, no MSAA, locked 30 (2-tick when the build can).
-    {{ResolutionPreset::P480, 2.0, 1, ShadowQuality::Off, false, false, FpsMode::TwoTick30, MsaaMode::Off, true, TextureDetail::Standard},
-     {ResolutionPreset::P720, 2.0, 1, ShadowQuality::Low, false, false, FpsMode::TwoTick30, MsaaMode::Off, true, TextureDetail::Standard}},
+    // Performance (rc10.1): below native (handheld 0.75 of the 480 lines, dynamic resolution may drop to 0.6; docked native
+    // 1.0, may drop to 0.75), no AF, no MSAA, shadows on at Low (one compare, no PCF), locked 30 (2-tick when the build can).
+    // Shadows are never off in a preset (founder rc10: the lit fallback looks wrong).
+    {{ResolutionPreset::Scale, 0.75, 1, ShadowQuality::Low, false, false, FpsMode::TwoTick30, MsaaMode::Off, true, TextureDetail::Standard},
+     {ResolutionPreset::Scale, 1.0, 1, ShadowQuality::Low, false, false, FpsMode::TwoTick30, MsaaMode::Off, true, TextureDetail::Standard}},
     // Balanced: the defaults.
     {{ResolutionPreset::Auto, 2.0, 2, ShadowQuality::Low, true, false, FpsMode::Fps60, MsaaMode::Off, true, TextureDetail::Standard},
      {ResolutionPreset::Auto, 2.0, 4, ShadowQuality::Medium, true, true, FpsMode::Fps60, MsaaMode::Off, true, TextureDetail::Standard}},

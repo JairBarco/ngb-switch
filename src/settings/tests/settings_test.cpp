@@ -745,8 +745,8 @@ TEST(v8_preset_table_maps_every_renderer_knob) {
         ResolutionPreset res; double scale;
     };
     const Row rows[] = {
-        {QualityPreset::Performance, false, 1, MsaaMode::Off, TextureDetail::Standard, ShadowQuality::Off, false, false, ResolutionPreset::P480, 2.0},
-        {QualityPreset::Performance, true, 1, MsaaMode::Off, TextureDetail::Standard, ShadowQuality::Low, false, false, ResolutionPreset::P720, 2.0},
+        {QualityPreset::Performance, false, 1, MsaaMode::Off, TextureDetail::Standard, ShadowQuality::Low, false, false, ResolutionPreset::Scale, 0.75},
+        {QualityPreset::Performance, true, 1, MsaaMode::Off, TextureDetail::Standard, ShadowQuality::Low, false, false, ResolutionPreset::Scale, 1.0},
         {QualityPreset::Balanced, false, 2, MsaaMode::Off, TextureDetail::Standard, ShadowQuality::Low, true, false, ResolutionPreset::Auto, 2.0},
         {QualityPreset::Balanced, true, 4, MsaaMode::Off, TextureDetail::Standard, ShadowQuality::Medium, true, true, ResolutionPreset::Auto, 2.0},
         {QualityPreset::Quality, false, 8, MsaaMode::X2, TextureDetail::Standard, ShadowQuality::Medium, true, true, ResolutionPreset::P1080, 2.0},
@@ -782,7 +782,14 @@ TEST(v8_preset_table_maps_every_renderer_knob) {
     // The resolved renderer height follows the preset (480 * scale) and the fps mode follows Performance.
     Settings s;
     apply_quality_preset(s.handheld, QualityPreset::Performance, false, true);
-    CHECK(resolve(s, OperationMode::Handheld).render_height == 480 && resolve(s, OperationMode::Handheld).profile.fps_cap() == 30);
+    CHECK(resolve(s, OperationMode::Handheld).render_height == 360 && resolve(s, OperationMode::Handheld).profile.fps_cap() == 30);
+    // rc10.1: shadows are on in every preset (founder: the lit fallback looks wrong); cost is cut by level instead.
+    for (bool docked : {false, true})
+        for (int q = 0; q < 4; ++q) {
+            GraphicsProfile p;
+            apply_quality_preset(p, static_cast<QualityPreset>(q), docked, true);
+            CHECK(p.shadow_quality != ShadowQuality::Off);
+        }
 }
 
 // rc4: the diag log said preset=custom on a stock Balanced profile, because settings::resolve() normalises "auto" to 720p/1080p and

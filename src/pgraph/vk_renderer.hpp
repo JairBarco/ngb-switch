@@ -28,6 +28,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
+#include <cstdlib>
 #include <deque>
 #include <map>
 #include <mutex>
@@ -74,6 +75,7 @@ struct VkShared {
     bool anisotropy = false;   // samplerAnisotropy was enabled on the device
     bool creation_feedback = false;   // VK_EXT_pipeline_creation_feedback was enabled (pipeline-cache hit counts)
     bool texture_bc = false;   // textureCompressionBC was enabled (DXT sampled as BC1-3, MEM-7)
+    bool eds1 = false;         // VK_EXT_extended_dynamic_state was enabled with its feature (NGB_PGRAPH_DYNSTATE)
 };
 
 // Specialised combiner pipelines (ADR 0028 option 4). Off: every draw uses the uber combiner (UBO interpreter).
@@ -477,6 +479,25 @@ private:
     PipelineStats pstats_;
     VkPipelineCache pcache_ = VK_NULL_HANDLE;
     bool feedback_ = false;
+    // NGB_PGRAPH_DYNSTATE=1 (off by default): with VK_EXT_extended_dynamic_state enabled on the device, cull mode, front
+    // face, depth test/write/compare and stencil test/ops (and the core stencil reference/masks) are set per draw instead
+    // of baked into the pipeline, and the pipeline key drops them: fewer variants, identical rendering.
+    bool eds1_ = false, dynstate_ = false;
+    static constexpr std::uint64_t kDynKeep = 1ull << 46;   // the only zk bit that stays in the key: the depth-bias enable
+    static bool dynstate_requested() {
+        const char* e = std::getenv("NGB_PGRAPH_DYNSTATE");
+        return e && e[0] == '1';
+    }
+    PFN_vkCmdSetCullModeEXT p_cull_ = nullptr;
+    PFN_vkCmdSetFrontFaceEXT p_front_ = nullptr;
+    PFN_vkCmdSetDepthTestEnableEXT p_dtest_ = nullptr;
+    PFN_vkCmdSetDepthWriteEnableEXT p_dwrite_ = nullptr;
+    PFN_vkCmdSetDepthCompareOpEXT p_dcmp_ = nullptr;
+    PFN_vkCmdSetStencilTestEnableEXT p_stest_ = nullptr;
+    PFN_vkCmdSetStencilOpEXT p_sop_ = nullptr;
+    std::uint64_t bound_dyn_zk_ = 0;
+    bool bound_dyn_ok_ = false;
+    std::unordered_set<std::uint64_t> raw_zk_;   // distinct draw states seen with dynstate_ (the pipelines it saved)
     gfx::FileSystem* cache_fs_ = nullptr;
     std::string cache_dir_;
     struct RecipeInfo {
@@ -595,7 +616,7 @@ private:
     X(DestroyDevice) X(GetDeviceQueue) X(DeviceWaitIdle) X(QueueSubmit) X(QueueWaitIdle) X(CreateCommandPool)           \
     X(DestroyCommandPool) X(AllocateCommandBuffers) X(ResetCommandBuffer) X(BeginCommandBuffer) X(EndCommandBuffer)     \
     X(CmdPipelineBarrier) X(CmdCopyBufferToImage) X(CmdCopyImageToBuffer) X(CmdCopyImage) X(CmdResolveImage) X(CmdBeginRenderPass) X(CmdEndRenderPass)    \
-    X(CmdBindPipeline) X(CmdBindDescriptorSets) X(CmdBindVertexBuffers) X(CmdBindIndexBuffer) X(CmdDraw) X(CmdDrawIndexed) X(CmdSetViewport) X(CmdSetScissor) X(CmdSetBlendConstants) X(CmdSetDepthBias) \
+    X(CmdBindPipeline) X(CmdBindDescriptorSets) X(CmdBindVertexBuffers) X(CmdBindIndexBuffer) X(CmdDraw) X(CmdDrawIndexed) X(CmdSetViewport) X(CmdSetScissor) X(CmdSetBlendConstants) X(CmdSetDepthBias) X(CmdSetStencilCompareMask) X(CmdSetStencilWriteMask) X(CmdSetStencilReference) \
     X(CmdPushConstants) X(CmdClearColorImage) X(CmdClearDepthStencilImage) X(CmdClearAttachments) X(CreateFence) X(DestroyFence) X(WaitForFences) X(ResetFences)            \
     X(CreateBuffer) X(DestroyBuffer) X(GetBufferMemoryRequirements) X(AllocateMemory) X(FreeMemory)                     \
     X(BindBufferMemory) X(MapMemory) X(UnmapMemory) X(CreateImage) X(DestroyImage) X(GetImageMemoryRequirements)       \
