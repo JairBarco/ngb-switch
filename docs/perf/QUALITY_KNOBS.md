@@ -50,7 +50,7 @@ Preset bundles (`src/settings/settings.cpp`, `kBundles`) and what the renderer r
 
 | Preset | Handheld: scale, AF, MSAA | Docked: scale, AF, MSAA | fps lock |
 |---|---|---|---|
-| Performance | 1.0 (480p), 1x, off | 1.5 (720p), 1x, off | 30 (2-tick when the build can, else the present lock) |
+| Performance (rc10.1) | 0.75 (360 lines), 1x, off; shadows Low | 1.0 (480p), 1x, off; shadows Low | 30 (2-tick when the build can, else the present lock) |
 | Balanced | 1.5, 2x, off | 2.25 (1080p), 4x, off | 60 |
 | Quality | 2.25 (1080p), 8x, 2x | 2.5, 8x, 2x | 60 |
 | Enhanced (experimental) | 2.5, 16x, 2x | 3.0, 16x, 4x | 60 |
@@ -138,7 +138,7 @@ thread about 40 ms, the critical path). The host fight window measures 0.775 of 
 is about 60 % there; the tests above assume 19 %), so 1.0 gives 12-17 ms on the console. Driven by the real controller:
 a step from exploration into a 22 ms fight goes 1.5 -> 1.25 after two windows (1.0 s) and -> 1.0 at about 3 s (cooldown);
 22 ms never passes the 33.3 ms frame, so the onset costs no frame on the GPU. A 35 ms onset spike is over 33.3 ms for up to
-1 s (20-30 frames) before a two-step jump to 1.0 (19-27 ms). The floor is `kDynResHardFloor` = 1.0 whatever the config.
+1 s (20-30 frames) before a two-step jump to 1.0 (19-27 ms). The floor was `kDynResHardFloor` = 1.0 whatever the config until rc10.1 (now per preset, hard floor 0.5; see below).
 
 **A 30 fps budget (28 ms) when the game runs two ticks a frame: rejected (rc8).** It would keep 1.5 in fights, but the
 rc6 console blocks show the render thread's fence wait (in the flip's snapshot) rising once the GPU passes about 20 ms
@@ -150,3 +150,47 @@ that knee, so it stays for every mode.
 console A/B (ceiling 1.5, expected to settle at 1.25 or 1.0); if the log shows `gpu_ms` still above 16.7 at 1.0, the
 handheld default should be Performance (30 fps at full game speed with the 2-tick mode, about half its GPU budget), which is
 the only handheld preset that fits today without dynamic resolution. Docked: unchanged until a docked console log exists.
+
+
+### rc10.1: presets that really differ (supervisor decides; image-changing)
+
+The rc10 console logs (founder, `preset quality`, handheld) show `RENDER_SCALE scale=1.000 ceiling=2.250` after a few
+minutes in every preset: the controller started at the ceiling, stepped down to its hard floor of 1.0 within seconds and
+never found headroom again, so Performance, Balanced and Quality all ran at native 480 lines and the presets did not change
+performance. rc10.1 (`gfx::dyn_res_plan_for`, `src/gfx/quality_map.hpp`):
+
+| Ceiling (preset scale) | Start | Floor | Presets |
+|---|---|---|---|
+| below 1.0 | the ceiling | 0.6 | Performance handheld (0.75) |
+| 1.0 to 1.5 | 1.0 | 0.75 | Balanced handheld (1.5), Performance docked (1.0) |
+| above 1.5 | 1.0 | 1.0 | Quality, Balanced docked, Enhanced: supersample only while the GPU has headroom |
+
+- The ladder continues below native (0.875, 0.75, 0.6); the hard floor is the renderer's 0.5.
+- Budget = the lock's frame time capped by the GPU knee (`dyn_res_budget_ms`, 20 ms): 16.7 ms at 60, 20 ms at 30 (the
+  rc6/rc10 fence wait grows past about 20 GPU ms per flip). `NGB_DYN_RES_KNEE_MS` moves the knee, `NGB_DYN_RES_LEGACY=1`
+  restores the rc10 controller (start at the ceiling, floor 1.0, 1000 / fps).
+- `RENDER_SCALE` gains `floor=`, `budget_ms=` and `time_s=` (seconds at each scale over the session); `scripts/diag-summary`
+  prints them as "render scale ... time at scale".
+- Shadows stay on in every preset (the lit fallback looked wrong on the console). Cost per level: Low compares once,
+  Medium and High keep the 2x2 PCF (`NvQuality::shadow_pcf`). Performance (both profiles) and Balanced handheld are Low.
+
+Host GPU ms per flip (H, Apple M1, `NGB_PGRAPH_PRESET` + `NGB_PGRAPH_SCALE`, deterministic, warm pipeline cache; walk =
+gameplay route 262-420 s, fight = fight route 300-420 s; mean, run-to-run noise about 0.1 ms). Console = host x 13.7, fitted
+to the rc10 console Quality handheld blocks at scale 1.0 (about 13.5 GPU ms in gameplay); (E).
+
+| Configuration | Walk host | Fight host | Walk console (E) | Fight console (E) |
+|---|---|---|---|---|
+| Performance 0.75 (1x, Low) | 0.64 | 1.54 | 8.8 | 21.1 |
+| Performance at its floor 0.6 | 0.60 | 1.61 | 8.2 | 22.0 |
+| Balanced at 1.0 (2x, Low) | 0.74 | 1.67 | 10.1 | 22.9 |
+| Balanced at its ceiling 1.5 | 1.03 | 1.89 | 14.1 | 25.9 |
+| Quality at 1.0 (8x, MSAA 2x, PCF) | 0.99 | 1.75 | 13.5 | 23.9 |
+| Quality at its ceiling 2.25 | 2.52 | 3.55 | 34.6 | 48.7 |
+| rc10 Performance (1.0, shadows lit) | 0.74 | 1.60 | 10.1 | 21.9 |
+| Balanced 1.0: shadows lit / map 1 compare / map PCF | 0.74 / 0.74 / 0.74 | 1.56 / 1.67 / 1.59 | | |
+
+Reading: shadow sampling (lit vs map vs PCF) is inside the noise; the shadow-map pass itself is the title's and scales with
+the render scale like every target. Below native saves little in fights (about 60 % of the fight's GPU time does not grow
+with pixels), so Performance's win is the 30 lock and the 20 ms budget, not the resolution. Quality at 60 sits at 1.0 in
+gameplay (13.5 ms leaves no room for 1.25: predicted 21 ms) and supersamples only in light scenes and menus, which is what
+the founder's log should now show as time at scale.

@@ -1113,6 +1113,7 @@ VkNvRenderer::Img* VkNvRenderer::zeta(const NvSurface& s) {
             return nullptr;
         im.sampled = su != 0;
         it = zetas_.emplace(skey(s.zeta_offset, s.w, s.h), im).first;
+        ++work_.targets_created;
         if (!begin_cmd()) return nullptr;
         end_pass();
         gpu_mark(GpuSeg::ClearImage, &it->second);
@@ -1343,6 +1344,16 @@ bool VkNvRenderer::flush() {
 
 // Everything submitted so far is complete (before a readback or destroying an object the GPU may still use).
 bool VkNvRenderer::wait_idle() {
+    ++work_.idle_waits;
+    const auto t0 = std::chrono::steady_clock::now();
+    struct Clock {
+        WorkCounters& w;
+        std::chrono::steady_clock::time_point t0;
+        ~Clock() {
+            w.ns_idle += static_cast<std::uint64_t>(
+                std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count());
+        }
+    } clock{work_, t0};
     if (!flush()) return false;
     for (Ctx* c : {&spare_, &spare2_}) {   // oldest first
         if (!c->pending) continue;
@@ -1371,6 +1382,7 @@ VkNvRenderer::Img* VkNvRenderer::target(const NvSurface& s) {
                                         VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, &im))
             return nullptr;
         it = targets_.emplace(skey(s.color_offset, s.w, s.h), im).first;
+        ++work_.targets_created;
         if (!begin_cmd()) return nullptr;
         end_pass();  // no layout transitions inside a render pass
         gpu_mark(GpuSeg::ClearImage, &it->second);
@@ -2683,7 +2695,8 @@ void VkNvRenderer::draw_internal(const NvSurface& s, const NvDrawState& st, cons
             // zeta image (w stays 0) the shader reads the stage lit.
             if (Img* im = ts.zs.valid() ? shadow_source(ts.zs) : nullptr) {
                 tex[i] = im;
-                info[4 * i + 3] = 200.0f + static_cast<float>((ts.zs.func & 7) | (ts.mag_linear ? 8 : 0));
+                // Shadows Low (NvQuality::shadow_pcf false): one compare instead of the 2x2 PCF (rc10.1 shadow cost).
+                info[4 * i + 3] = 200.0f + static_cast<float>((ts.zs.func & 7) | (ts.mag_linear && quality_.shadow_pcf ? 8 : 0));
                 info[4 * i + 1] = ts.unnormalized ? 1.0f / ts.zs.tex_w : 1.0f;
                 info[4 * i + 2] = ts.unnormalized ? 1.0f / ts.zs.tex_h : 1.0f;
                 info[20 + 2 * i] = static_cast<float>(ts.zs.tex_w) / ts.zs.surf_w;
