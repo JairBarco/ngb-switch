@@ -422,7 +422,7 @@ TEST(stable30_toggle_on_every_preset) {
     auto row = [](const Menu& mm) { const auto it = mm.items(Page::Graphics); const ItemView* p = find_item(it, Field::Stable30); return p ? *p : ItemView{}; };
     ItemView v = row(m);
     CHECK(v.field == Field::Stable30 && v.focusable && v.policy == ApplyPolicy::Immediate && v.value == "Off");
-    CHECK(v.label == "Stable 30 (adaptive quality)");
+    CHECK(v.label == "Stable 30 (adaptive, EXPERIMENTAL)");
     int applies = 0;
     m.hooks.apply = [&](const Settings& s) { ++applies; CHECK(s.handheld.stable30 == m.applied().handheld.stable30); };
     m.set_value(Field::Stable30, 1);
@@ -439,7 +439,7 @@ TEST(stable30_toggle_on_every_preset) {
     es.general.language = "es";
     Menu e = make(es, OperationMode::Docked);
     v = row(e);
-    CHECK(v.label == "30 estable (calidad adaptativa)" && v.value == "No");
+    CHECK(v.label == "30 estable (adaptativo, EXPERIMENTAL)" && v.value == "No");
 }
 
 // Texture filtering (v15): the anisotropy row, Off for 1x (the game's sampler), live; presets set Off / 4x / 8x (/ 16x).

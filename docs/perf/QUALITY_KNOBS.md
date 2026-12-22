@@ -195,10 +195,15 @@ with pixels), so Performance's win is the 30 lock and the 20 ms budget, not the 
 gameplay (13.5 ms leaves no room for 1.25: predicted 21 ms) and supersamples only in light scenes and menus, which is what
 the founder's log should now show as time at scale.
 
-## 5. Stable 30 (opt-in, settings v16)
+## 5. Stable 30 (opt-in, EXPERIMENTAL, settings v16)
+
+**EXPERIMENTAL.** On the host model below it did not help CPU-bound or judder scenes and lowered the resolution for no
+gain (gameplay-long: level 4 for 415 of 457 s, M1 68.0 % -> 64.7 %). The console may differ: GPU-bound scenes are
+where it could help. Every number in this section is a host-model number (Apple M1 with the CPU and GPU load models),
+not a console measurement. Next step: [docs/research/NEXT.md](../research/NEXT.md) item 1.
 
 `src/gfx/stable30.hpp` (`Stable30Controller`, `stable30_apply`, `stable30_available`), `tests/gfx/test_stable30.cpp`.
-Off by default: Settings > Graphics > "Stable 30 (adaptive quality)" (per profile, key `stable30`), or `NGB_STABLE30=1`
+Off by default: Settings > Graphics > "Stable 30 (adaptive, EXPERIMENTAL)" (per profile, key `stable30`), or `NGB_STABLE30=1`
 in ngb-env.txt (`=0` forces it off). With it off nothing below runs and the renderer gets the preset as before.
 
 The aim is that no gameplay frame is shown later than its 30 fps slot. The controller gets one sample per new game frame
@@ -246,7 +251,7 @@ Diagnostics: `STABLE30_MODE on|off avail=0x.. floor=..` when the mode changes; o
 from=M scale= msaa= pcf= aniso= fsr=` line per step (`step=revert` for an undone run); in every diag block `STABLE30
 on|off level=N time_s=0:s,1:s,2:s,3:s,4:s,5:s down=N up=N reverts=N windows=N late_windows=N cpu_bound=N frames=N
 late_frames=N judder=N lockout_ms=N down_lockout_ms=N avail=0x..`. `Stable30Controller::level_times()` is the `time_s=` value on its own, for other diag lines. The overlay's
-Info page shows "Stable 30: off" or "level N (name)".
+Info page shows "Stable 30 (EXPERIMENTAL): off" or "level N (name)".
 
 Harness (local): `NGB_STABLE30=1` runs the same controller in `src/pgraph/host_frames.cpp` (`NGB_STABLE30_FLOOR`,
 `NGB_STABLE30_GPU_GATE_MS`; `NGB_STABLE30_LEVEL=n` pins a level without the controller). The load model
@@ -254,13 +259,13 @@ Harness (local): `NGB_STABLE30=1` runs the same controller in `src/pgraph/host_f
 modelled console GPU follows the quality in force; with `--realtime-from-ms` the `--cpu-slow` model now starts with the
 real-time window.
 
-**Host results (H, model; 2026-12-22, Apple M1).** Quality handheld knobs at scale 1.0 (MSAA 2x, PCF, 8x), warm
+**Host results (H, host-model numbers, not console; 2026-12-22, Apple M1).** Quality handheld knobs at scale 1.0 (MSAA 2x, PCF, 8x), warm
 pipeline cache holding both MSAA counts, `--realtime-from-ms`, `--cpu-slow 12`, `--load gpu-scale:12`,
 `NGB_IO_SLOW_US=2000`, `NGB_PGRAPH_COMPILE_DELAY_MS=500:2700:miss`. The harness has no vsync presenter: a frame's time is
 when the render thread finished it, so M1 and M3 here are render-finish jitter under the CPU model, an upper bound on
 misses and not presented frames. Read them as before/after on one model, not as console numbers.
 
-GPU ms per flip by pinned level (deterministic fight route, last quarter of the run, `NGB_STABLE30_LEVEL`):
+Host-model GPU ms per flip by pinned level (deterministic fight route, last quarter of the run, `NGB_STABLE30_LEVEL`):
 
 | Level | 0 | 2 MSAA off | 3 one-tap shadows | 4 sub-native + FSR1 | 5 filtering 1x |
 |---|---|---|---|---|---|
@@ -271,15 +276,18 @@ Level 5 changed nothing in these runs: they were taken before #349, when the pre
 title's samplers (min-linear with mip nearest). With #349 the level is a real step; its cost is not measured here. Walking, the real-time run went from 2.03 to 1.35 ms per flip (-33 %)
 at level 4.
 
-M1 (frames within 34.0 ms), M2 (10 s windows under 29.5 fps), M3 (judder pairs per minute), from the flip log with the
-UNDER30 definitions; one run each:
+M1 (frames within 34.0 ms), M2 (10 s windows under 29.5 fps), M3 (judder pairs per minute), host-model numbers from
+the harness flip log with the UNDER30 definitions (local flip-log tooling; the console writes no UNDER30 line).
+Two routes, one run each, mode off and on: the fight route (`fight.txt`), and ONE `gameplay-long.txt` run whose flip
+log is cut into three guest-time windows. walk, mission and gameplay-long below are those windows of the same run, not
+separate routes, so they overlap and are not independent samples:
 
 | Scene (guest time) | Off: M1 / M2 / M3 | Stable 30: M1 / M2 / M3 | What the controller did |
 |---|---|---|---|
 | fight (fight route 300-420 s) | 52.1 % / 16 of 18 / 25 | 55.0 % / 14 of 16 / 30 | two runs of steps (to level 3, then to level 5), both undone as not helping; 146 of 166 s at level 0 |
-| walk (gameplay route 262-342 s) | 67.3 % / 0 of 7 / 116 | 65.0 % / 0 of 7 / 125 | levels 2 and 3 in the first 6 s, level 4 at 36 s |
-| mission (262-420 s) | 67.3 % / 0 of 15 / 108 | 66.9 % / 0 of 15 / 121 | stays at level 4 |
-| gameplay-long (262-713 s) | 68.0 % / 0 of 45 / 97 | 64.7 % / 0 of 45 / 130 | stays at level 4 (415 of 457 s), no step up, no revert |
+| walk window (gameplay-long.txt run, 262-342 s) | 67.3 % / 0 of 7 / 116 | 65.0 % / 0 of 7 / 125 | levels 2 and 3 in the first 6 s, level 4 at 36 s |
+| mission window (same run, 262-420 s) | 67.3 % / 0 of 15 / 108 | 66.9 % / 0 of 15 / 121 | stays at level 4 |
+| whole gameplay-long window (same run, 262-713 s) | 68.0 % / 0 of 45 / 97 | 64.7 % / 0 of 45 / 130 | stays at level 4 (415 of 457 s), no step up, no revert |
 
 Reading:
 - In this model the frames that miss are not the GPU's: the fight is CPU bound at 1/12 speed (it takes 182 s of wall
@@ -297,4 +305,6 @@ Reading:
   identical to main.
 
 Not run: the same pairs at 14.5x and a GPU-bound case (lock time went to the integration gate). The console answer is
-the `STABLE30` and `UNDER30` lines of a run with `NGB_STABLE30=1`.
+the `STABLE30` line of a run with `NGB_STABLE30=1` plus `GFRAME_VBL`, `FRAMES`, `WORST` and `HITCH` from that run and
+from one with it off (Export logs after each, TEST-CHECKLIST.txt). The console writes no `UNDER30` line; the same
+measures come from those lines.
