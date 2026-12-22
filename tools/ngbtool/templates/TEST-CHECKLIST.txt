@@ -62,7 +62,7 @@ New in this final rc11 build (since the early rc11 build, 8bdf1c17)
   - Info page: "30 (no CPU saving)" shows "30 shown (cap)".
   - Off-by-default switches: NGB_PACE_GRACE_MS=1..8 (pacing grace), NGB_PUSHER_PARK=1 (pusher sleeps instead of
     spinning). On by default: draw cache (NGB_PGRAPH_DRAW_CACHE=0 turns it off).
-  - settings.toml from rc10 or the early rc11 carries over (settings version 15): preset profiles get the new values,
+  - settings.toml from rc10 or the early rc11 carries over (settings version 16): preset profiles get the new values,
     Custom profiles are kept. Check the Build line above matches the Settings menu footer.
 
 What is new in rc11 (since rc10)
@@ -133,6 +133,8 @@ switch/ngb-switch/, one KEY=VALUE per line. An unknown key is ignored (boot log:
   NGB_SPLIT_RING=0          no separate upload ring
   NGB_RENDER_SPLIT=0        one drawing thread: flicker, missing objects, freezes?
   NGB_DYN_RES=0             dynamic resolution off: smoother or sharper?
+  NGB_STABLE30=1            Stable 30 (off by default; also Settings > Graphics > Stable 30): fights smoother? Info page
+                            "Stable 30" shows the level; the diag file gets STABLE30 lines (level, seconds per level, steps)
   NGB_IO_NONBLOCK=1         a slow file read no longer freezes the whole game: fewer hitches in loads and scene changes?
   NGB_IO_SCENE=64           read the next scene's files ahead (needs the learned list): shorter loads? (no change in the picture)
   NGB_PGRAPH_STAGING_KEEP=1 keep texture upload buffers grown: fewer short stops when many textures load together?

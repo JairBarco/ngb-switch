@@ -59,6 +59,7 @@
 #include "nv_renderer.hpp"
 #include "effective_state.hpp"
 #include "dyn_res.hpp"
+#include "stable30.hpp"
 #include "quality_map.hpp"
 #include "frame_pacing.hpp"
 #include "hello_scene.hpp"
@@ -1291,6 +1292,24 @@ int main(int argc, char** argv) {
     std::string fsr_failure;   // set once when the compositor's FSR objects failed (linear from then on)
     gfx::DynResController dyn_res;
     gfx::NvQuality quality_base;
+    // Stable 30 (settings v16 `stable30`, opt-in; NGB_STABLE30=1 / =0 in ngb-env.txt forces it): a graded controller on the
+    // measured game-frame time (gfx::Stable30Controller). While gameplay frames miss the 30 fps slot it steps the
+    // renderer's quality down one level at a time (scale floor, MSAA off, one-tap shadows, sub-native + FSR1, filtering
+    // 1x) and back up with headroom. Off: none of this runs and the quality is the preset's, as before.
+    const char* stable30_env = std::getenv("NGB_STABLE30");
+    gfx::Stable30Controller stable30;
+    bool stable30_on = false, stable30_fsr = false, stable30_msaa_ready = false;
+    int stable30_logged = -1;
+    double stable30_floor = 1.0;
+    struct { std::int64_t take_ns = 0; double cpu_ms = 0, gpu_ms = 0; } s30_acc;
+    // The quality in force: the preset's knobs, the scale dynamic resolution picked, then the Stable 30 level on top.
+    auto quality_now = [&] {
+        gfx::NvQuality q = quality_base;
+        if (dyn_res_on) q.scale = dyn_res.scale();
+        stable30_fsr = false;
+        if (stable30_on) q = gfx::stable30_apply(q, stable30.level(), stable30_floor, &stable30_fsr);
+        return q;
+    };
     struct { u64 at_ms = 0, flips = 0, gpu_us = 0; } dyn_prev;
     auto apply_quality = [&](const settings::ResolvedGraphics& g) {
         gfx::NvQuality q = gfx::nv_quality_for(g);
@@ -1306,6 +1325,23 @@ int main(int argc, char** argv) {
             dyn_res.reset(plan.ceiling, plan.floor, plan.start);
             dyn_res.set_budget_ms(plan.budget_ms);
             q.scale = dyn_res.scale();   // the starting step (Quality: native until the GPU shows headroom)
+        }
+        stable30_on = gfx::stable30_enabled(g.profile.stable30, stable30_env);
+        if (stable30_on || stable30_logged > 0) {
+            // Its first step is the preset's dynamic-resolution floor, whether or not dynamic resolution itself runs.
+            stable30_floor = gfx::dyn_res_plan_for(g, dyn_res_knee, false).floor;
+            stable30.reset();
+            stable30.set_available(stable30_on ? gfx::stable30_available(quality_base, stable30_floor, stable30_msaa_ready) : 1u);
+            q = quality_now();
+        }
+        if (static_cast<int>(stable30_on) != stable30_logged) {
+            if (stable30_on || stable30_logged >= 0) {
+                char sb[96];
+                std::snprintf(sb, sizeof sb, "%s avail=0x%x floor=%.3f%s", stable30_on ? "on" : "off", stable30.available(),
+                              stable30_floor, stable30_env && (stable30_env[0] == '0' || stable30_env[0] == '1') ? " env=NGB_STABLE30" : "");
+                milestone("STABLE30_MODE", sb);
+            }
+            stable30_logged = stable30_on ? 1 : 0;
         }
         frames.set_quality(q);
         const bool f = gfx::fsr_active(g, fsr_override);
@@ -1574,6 +1610,8 @@ int main(int argc, char** argv) {
                       dyn_res_on ? dyn_res.floor() : quality_base.scale, dyn_res_on ? dyn_res.budget_ms() : 0.0);
         // Time spent at each scale (scale:seconds), so a log shows whether a preset really ran at its own resolution.
         diag_note(std::string(b) + (dyn_res_on ? dyn_res.time_at_summary() : "fixed"));
+        // Stable 30 (only when the mode is or was on): the level in force, seconds at each level, steps down / up, windows.
+        if (stable30_logged > 0 || stable30.windows()) diag_note("STABLE30 " + std::string(stable30_on ? "on " : "off ") + stable30.diag_fields());
         const boot::GameFrames::TexCounters tc = frames.tex_counters();
         if (tc.valid) {
             std::snprintf(b, sizeof b,
@@ -1752,8 +1790,10 @@ int main(int argc, char** argv) {
         add("Preset", settings::to_string(e.preset));
         add("Anti-aliasing", e.msaa > 1 ? std::to_string(e.msaa) + "x MSAA" : std::string("off"));
         add("Anisotropy", std::to_string(e.aniso) + "x");
-        add("Upscaler", !fsr_on ? std::string("linear") : fsr_failure.empty() ? std::string("FSR 1 (EASU + RCAS)")
-                                                                                          : "linear (FSR failed)");
+        add("Upscaler", !(fsr_on || stable30_fsr) ? std::string("linear") : fsr_failure.empty() ? std::string("FSR 1 (EASU + RCAS)")
+                                                                                                          : "linear (FSR failed)");
+        add("Stable 30", !stable30_on ? std::string("off")
+                                      : "level " + std::to_string(stable30.level()) + " (" + stable30.level_name() + ")");
         add("Movie upscaler", quality_base.movie_fsr ? std::string("FSR 1 (EASU + RCAS)") : std::string("linear"));
         add("Master volume", std::to_string(audio.gain.percent()) + " %");
         add("Room reverb", audio.room_reverb ? "on" : "off");
@@ -1913,6 +1953,10 @@ int main(int argc, char** argv) {
                 cpu_now[2] = thread_cpu_ns(main_thread);
                 const present::WorkSample ws = work.on_frame(cpu_now, gpu_load.busy(), frame_ms);
                 session.ctl().push_frame_split(frame_ms, ws.cpu_ms, ws.gpu_ms);
+                if (stable30_on) {   // work between two new game frames (summed over the presents in between)
+                    if (ws.cpu_ms > 0) s30_acc.cpu_ms += ws.cpu_ms;
+                    if (ws.gpu_ms > 0) s30_acc.gpu_ms += ws.gpu_ms;
+                }
                 if (have_game_frame) {
                     frame_stats.add(preset_label, pres->mode() == present::OutputMode::Docked, frame_ms);
                     if (profiler && sampler) {
@@ -1952,11 +1996,13 @@ int main(int argc, char** argv) {
                 }
                 if (dyn_res_on && t - dyn_prev.at_ms >= 500) {
                     const boot::GameFrames::RenderPhases rp = frames.render_phases();
-                    if (rp.valid && rp.flips > dyn_prev.flips && dyn_prev.at_ms) {
+                    // While a Stable 30 level holds the scale at the floor, dynamic resolution is not fed (the GPU time it
+                    // would see is the floor's): it resumes from its own step when the mode is back at level 0.
+                    const bool s30_holds = stable30_on && stable30.level() > 0;
+                    if (rp.valid && rp.flips > dyn_prev.flips && dyn_prev.at_ms && !s30_holds) {
                         const double gpu = (rp.gpu_us - dyn_prev.gpu_us) / 1000.0 / static_cast<double>(rp.flips - dyn_prev.flips);
                         if (dyn_res.feed(gpu, static_cast<double>(t))) {
-                            gfx::NvQuality q = quality_base;
-                            q.scale = dyn_res.scale();
+                            const gfx::NvQuality q = quality_now();
                             frames.set_quality(q);
                             char b[192];
                             std::snprintf(b, sizeof b, "DYN_RES scale=%.3f ceiling=%.3f gpu_ms=%.2f budget_ms=%.1f changes=%d lockout_ms=%.0f",
@@ -2107,6 +2153,40 @@ int main(int argc, char** argv) {
                    pres->gpu_capable();
         const bool took_gpu = gpu_path && frames.take_gpu(&gpu_frame);
         if (took_gpu) last_frame_ms = now_ms();
+        if (stable30_on) {
+            // One sample per new game frame shown: the time since the previous one (a multiple of the display's vblank
+            // under the vsync lock: 33.3 ms on time at 30, 50 ms when the frame missed its slot). A parked guest (menu
+            // open, HOME) and the first frame after one are not gameplay.
+            const std::int64_t s30_now = now_ns();
+            if (took_gpu) {
+                if (s30_acc.take_ns && !ngb_boot_parked() && !session.menu().is_open())
+                    stable30.frame({(s30_now - s30_acc.take_ns) / 1e6, s30_acc.cpu_ms, s30_acc.gpu_ms});
+                s30_acc = {s30_now, 0, 0};
+            } else if (ngb_boot_parked()) {
+                s30_acc.take_ns = 0;
+            }
+            // The MSAA level is offered only once the pipelines at 1x are built (#298: the presets' other sample counts
+            // go on the background prewarm after the list at the count in force), so a step never compiles in play.
+            if (!stable30_msaa_ready && quality_base.msaa > 1) {
+                const boot::GameFrames::PipeCounters spc30 = frames.pipe_counters();
+                if (spc30.valid && spc30.prewarm_other_samples > 0 && spc30.prewarm_left == 0 && spc30.queued == 0) {
+                    stable30_msaa_ready = true;
+                    stable30.set_available(gfx::stable30_available(quality_base, stable30_floor, true));
+                    milestone("STABLE30_MSAA_READY", "pipelines at 1x prewarmed=" + std::to_string(spc30.prewarm_other_samples));
+                }
+            }
+            const int s30_before = stable30.level();
+            if (stable30.tick(static_cast<double>(s30_now) / 1e6)) {
+                const gfx::NvQuality q = quality_now();
+                frames.set_quality(q);
+                char sb[320];
+                std::snprintf(sb, sizeof sb, "STABLE30 step=%s level=%d (%s) from=%d scale=%.3f msaa=%d pcf=%d aniso=%d fsr=%d %s",
+                              stable30.level() > s30_before ? "down" : "up", stable30.level(), stable30.level_name(), s30_before,
+                              q.scale, q.msaa, q.shadow_pcf ? 1 : 0, q.anisotropy, stable30_fsr ? 1 : 0, stable30.diag_fields().c_str());
+                milestone("STABLE30", sb + 9);
+                diag_note(sb);
+            }
+        }
         if (took_gpu && phase_lock_on && pacer.vsync_locked() && gpu_frame.ready_ns > 0)
             ngb_boot_vblank_phase_nudge(phase_lock.on_frame(gpu_frame.ready_ns, vsync_start_ns));
         if (took_gpu && !have_gpu_frame) {
@@ -2254,10 +2334,11 @@ int main(int argc, char** argv) {
                 f.h = gpu_frame.h;
                 const gfx::PicRect pr = gfx::picture_rect(t.extent.w, t.extent.h, widescreen_booted);
                 const pgraph::VkCompositor::Picture pic{pr.x0, pr.y0, pr.x1, pr.y1};
+                compositor.set_fsr_prewarm(stable30_on);   // Stable 30: the FSR objects before the level that needs them
                 recorded = compositor.record(t, have_gpu_frame ? &f : nullptr, dl, present::kBootClear,
-                                             fsr_on ? pgraph::VkCompositor::Filter::Fsr : pgraph::VkCompositor::Filter::Linear,
+                                             fsr_on || stable30_fsr ? pgraph::VkCompositor::Filter::Fsr : pgraph::VkCompositor::Filter::Linear,
                                              st, &pic);
-                if (fsr_on && fsr_failure.empty() && !compositor.fsr_error().empty()) {   // once: FSR failed, linear from now on
+                if ((fsr_on || stable30_fsr) && fsr_failure.empty() && !compositor.fsr_error().empty()) {   // once: FSR failed, linear from now on
                     fsr_failure = compositor.fsr_error();
                     milestone("UPSCALER", "linear reason=" + fsr_failure);
                 }

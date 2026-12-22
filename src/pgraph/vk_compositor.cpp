@@ -437,6 +437,8 @@ bool VkCompositor::record(const present::GpuTarget& t, const GpuFrame* src, cons
         if (filter == Filter::Fsr && upscale && src->view && fsr_prepare(t, pw, ph)) {
             fsr_record(cmd, t, *src, px0, py0, px1, py1);
         } else {
+            // Stable 30 prewarm: the FSR objects are made on a Linear frame (once), not at the level that engages them.
+            if (fsr_prewarm_ && filter != Filter::Fsr && src->view && !fsr_ready() && !fsr_failed_) fsr_prepare(t, pw, ph);
             VkImageBlit bl{};
             bl.srcSubresource = bl.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
             bl.srcOffsets[1] = {src->w, src->h, 1};

@@ -36,6 +36,13 @@ private:
 };
 
 
+// Stable 30 on the harness (NGB_STABLE30=1, local measurement; docs/perf/QUALITY_KNOBS.md section 5). The flip probe
+// (tools/host-boot, where the load models know when a frame is shown) reports each shown frame; the render thread feeds
+// them to gfx::Stable30Controller at its next flip and applies the level. Without a caller the renderer times its own
+// flips. host_flip_gpu_ms() is the GPU time (timestamp queries) of the newest flip that has one, for the gpu-scale model.
+void stable30_host_frame(double frame_ms, double cpu_ms, double gpu_ms);
+double host_flip_gpu_ms();
+
 class HostFrames {
 public:
     struct Options {

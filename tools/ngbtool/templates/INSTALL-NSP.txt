@@ -25,7 +25,7 @@ filtering per preset (Performance off, Balanced 4x, Quality 8x, Enhanced 16x; th
 Settings > Lab with the 12 A/B test switches and Export logs (one file, /switch/ngb-switch/ngb-logs-<date>-<time>.txt:
 send it after a run), the Info page "30 shown (cap)" fix, and two off-by-default test switches (NGB_PACE_GRACE_MS,
 NGB_PUSHER_PARK). Install it over the early rc11 with DBI the same way. Your settings carry over: settings.toml is
-upgraded (settings version 15); preset profiles get the new values, profiles you changed yourself are kept.
+upgraded (settings version 16); preset profiles get the new values, profiles you changed yourself are kept.
 Nothing is different about installing it. The first "Preparing shaders" screen should be short: the file carries a ready
 shader cache.
 
