@@ -55,6 +55,16 @@ $(BUILD)/gen/overlay_vert_spv.h: shaders/overlay.vert
 $(BUILD)/gen/overlay_frag_spv.h: shaders/overlay.frag
 	@mkdir -p $(BUILD)/gen
 	$(GLSLANG) -V --quiet --vn kOverlayFragSpv -o $@ $<
+# FSR1 upscaler passes (Performance preset, Settings "Upscaling"); the fragment shaders include shaders/amd_fsr1 (MIT).
+$(BUILD)/gen/fsr_vert_spv.h: shaders/fsr.vert
+	@mkdir -p $(BUILD)/gen
+	$(GLSLANG) -V --quiet --vn kFsrVertSpv -o $@ $<
+$(BUILD)/gen/fsr_easu_frag_spv.h: shaders/fsr_easu.frag $(wildcard shaders/amd_fsr1/*.h)
+	@mkdir -p $(BUILD)/gen
+	$(GLSLANG) -V --quiet --vn kFsrEasuFragSpv -o $@ $<
+$(BUILD)/gen/fsr_rcas_frag_spv.h: shaders/fsr_rcas.frag $(wildcard shaders/amd_fsr1/*.h)
+	@mkdir -p $(BUILD)/gen
+	$(GLSLANG) -V --quiet --vn kFsrRcasFragSpv -o $@ $<
 
 $(BUILD)/test_pgraph_tap: $(T)/test_pgraph_tap.cpp pgraph_tap.cpp frame_dir.cpp $(D)/nv2a.cpp $(GFX_SRC) $(HDR)
 	@mkdir -p $(BUILD)
@@ -76,7 +86,8 @@ $(BUILD)/test_vk_renderer: $(T)/test_vk_renderer.cpp vk_renderer.cpp render_spli
 
 # Zero-copy present (ADR 0025 amendment 5): snapshot -> blit -> GPU overlay on an offscreen "swapchain" image.
 $(BUILD)/test_vk_present: $(T)/test_vk_present.cpp vk_renderer.cpp $(PRESENT_SRC) $(GFX_SRC) $(HDR) $(wildcard $(O)/*.hpp) \
-		$(BUILD)/gen/pgraph_frag_spv.h $(BUILD)/gen/pgraph_vert_spv.h $(BUILD)/gen/pgraph_ff_vert_spv.h $(BUILD)/gen/pgraph_vp_vert_spv.h $(BUILD)/gen/pgraph_spec_frag_spv.h $(BUILD)/gen/overlay_vert_spv.h $(BUILD)/gen/overlay_frag_spv.h
+		$(BUILD)/gen/pgraph_frag_spv.h $(BUILD)/gen/pgraph_vert_spv.h $(BUILD)/gen/pgraph_ff_vert_spv.h $(BUILD)/gen/pgraph_vp_vert_spv.h $(BUILD)/gen/pgraph_spec_frag_spv.h $(BUILD)/gen/overlay_vert_spv.h $(BUILD)/gen/overlay_frag_spv.h \
+		$(BUILD)/gen/fsr_vert_spv.h $(BUILD)/gen/fsr_easu_frag_spv.h $(BUILD)/gen/fsr_rcas_frag_spv.h
 	$(CXX) -std=c++17 -O2 -g -Wall -Wextra -Werror -Wno-missing-field-initializers $(INC) $(T)/test_vk_present.cpp \
 		vk_renderer.cpp $(PRESENT_SRC) $(GFX_SRC) ../settings/settings.cpp ../settings/toml_lite.cpp -o $@ -ldl -lpthread
 

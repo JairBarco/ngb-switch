@@ -105,3 +105,40 @@ TEST(a_settings_file_reaches_the_renderer) {
     const gfx::NvQuality q = gfx::nv_quality_for(settings::resolve(r.settings, settings::OperationMode::Handheld));
     CHECK(std::abs(q.scale - 1.5) < 1e-9 && q.anisotropy == 8 && q.msaa == 2 && q.lod_bias == 0.5f);
 }
+
+// rc11 FSR1 upscaler: only the Performance preset with `upscaling` on (supervisor 2026-12-21); Balanced, Quality, Enhanced
+// and Custom never, whatever the key or NGB_PGRAPH_FSR says. Off by default. NGB_PGRAPH_FSR=0 wins over the key.
+TEST(fsr_only_in_performance_and_only_when_asked) {
+    for (const bool docked : {false, true})
+        for (const bool two_tick : {false, true})
+            for (int qi = 0; qi < settings::kQualityPresetCount - 1; ++qi) {
+                const auto q = static_cast<settings::QualityPreset>(qi);
+                const bool perf = q == settings::QualityPreset::Performance;
+                settings::Settings s;
+                settings::GraphicsProfile& p = docked ? s.docked : s.handheld;
+                settings::apply_quality_preset(p, q, docked, two_tick);
+                const auto mode = docked ? settings::OperationMode::Docked : settings::OperationMode::Handheld;
+                CHECK(!gfx::fsr_active(settings::resolve(s, mode)));   // default off
+                CHECK(gfx::fsr_active(settings::resolve(s, mode), gfx::FsrOverride::On) == perf);
+                p.upscaling = true;
+                const settings::ResolvedGraphics g = settings::resolve(s, mode);
+                CHECK(gfx::fsr_active(g) == perf);
+                CHECK(gfx::fsr_active(g, gfx::FsrOverride::On) == perf);
+                CHECK(!gfx::fsr_active(g, gfx::FsrOverride::Off));
+                // The other profile's key does not leak into this one.
+                settings::Settings o;
+                settings::apply_quality_preset(docked ? o.docked : o.handheld, q, docked, two_tick);
+                (docked ? o.handheld : o.docked).upscaling = true;
+                CHECK(!gfx::fsr_active(settings::resolve(o, mode)));
+            }
+    // Performance with one option changed is Custom: no FSR.
+    settings::Settings s;
+    settings::apply_quality_preset(s.handheld, settings::QualityPreset::Performance, false, false);
+    s.handheld.upscaling = true;
+    CHECK(gfx::fsr_active(settings::resolve(s, settings::OperationMode::Handheld)));
+    s.handheld.anisotropic = 16;
+    CHECK(!gfx::fsr_active(settings::resolve(s, settings::OperationMode::Handheld)));
+    CHECK(gfx::fsr_override_from(nullptr) == gfx::FsrOverride::None && gfx::fsr_override_from("") == gfx::FsrOverride::None);
+    CHECK(gfx::fsr_override_from("0") == gfx::FsrOverride::Off && gfx::fsr_override_from("1") == gfx::FsrOverride::On);
+    CHECK(gfx::fsr_override_from("x") == gfx::FsrOverride::None);
+}

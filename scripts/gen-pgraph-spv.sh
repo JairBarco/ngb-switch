@@ -27,5 +27,11 @@ sh "$tree/src/pgraph/shaders/make_pgraph_frag.sh" "$out/spec_combiner.frag" "$tr
 # Zero-copy present: the overlay drawn on the GPU (src/pgraph/vk_compositor.cpp).
 "$glslang" -V --quiet --vn kOverlayVertSpv -o "$out/overlay_vert_spv.h" "$tree/src/pgraph/shaders/overlay.vert"
 "$glslang" -V --quiet --vn kOverlayFragSpv -o "$out/overlay_frag_spv.h" "$tree/src/pgraph/shaders/overlay.frag"
+# Optional FSR1 upscaler of the compositor (Performance preset, Settings "Upscaling"); the fragment shaders include the
+# vendored AMD FidelityFX FSR1 headers from src/pgraph/shaders/amd_fsr1 (MIT, docs/ATTRIBUTION.md).
+"$glslang" -V --quiet --vn kFsrVertSpv -o "$out/fsr_vert_spv.h" "$tree/src/pgraph/shaders/fsr.vert"
+"$glslang" -V --quiet --vn kFsrEasuFragSpv -o "$out/fsr_easu_frag_spv.h" "$tree/src/pgraph/shaders/fsr_easu.frag"
+"$glslang" -V --quiet --vn kFsrRcasFragSpv -o "$out/fsr_rcas_frag_spv.h" "$tree/src/pgraph/shaders/fsr_rcas.frag"
 test -s "$out/pgraph_frag_spv.h" && test -s "$out/pgraph_vert_spv.h" && test -s "$out/pgraph_ff_vert_spv.h" && test -s "$out/pgraph_vp_vert_spv.h" && test -s "$out/pgraph_spec_frag_spv.h" && test -s "$out/overlay_vert_spv.h" && \
-  test -s "$out/overlay_frag_spv.h"
+  test -s "$out/overlay_frag_spv.h" && test -s "$out/fsr_vert_spv.h" && test -s "$out/fsr_easu_frag_spv.h" && \
+  test -s "$out/fsr_rcas_frag_spv.h"

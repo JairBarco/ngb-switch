@@ -21,7 +21,7 @@ TEST(page_layout_and_defaults) {
     CHECK(m.is_open());
     CHECK(m.page() == Page::Graphics);
     auto g = m.items(Page::Graphics);
-    CHECK(g.size() == 12);
+    CHECK(g.size() == 13);   // + Upscaling (rc11 FSR1, greyed out outside Performance)
     CHECK(g[0].field == Field::EditProfile && g[0].policy == ApplyPolicy::Local);
     CHECK(find_item(g, Field::ResPreset)->value == "Auto");
     CHECK(find_item(g, Field::Aniso)->value == "4x");
@@ -353,6 +353,40 @@ TEST(edits_go_to_the_edited_profile_only) {
     CHECK(find_item(m.items(), Field::Aniso)->changed == false);
     m.handle(Nav::SwitchProfile);
     CHECK(find_item(m.items(), Field::Aniso)->value == "16x" && find_item(m.items(), Field::Aniso)->changed);
+}
+
+// Upscaling (rc11 FSR1): a live per-profile toggle, enabled only while the edited profile is on the Performance preset;
+// on any other preset the row is greyed out ("Performance preset only"), cannot be changed, and the stored value is kept.
+// Switching the preset never changes the key.
+TEST(upscaling_toggle_only_in_performance) {
+    Menu m = make(Settings(), OperationMode::Handheld);
+    auto row = [](const Menu& mm) { const auto it = mm.items(Page::Graphics); const ItemView* p = find_item(it, Field::Upscaling); return p ? *p : ItemView{}; };
+    ItemView v = row(m);
+    const ItemView* u = &v;
+    CHECK(u->field == Field::Upscaling && !u->focusable && u->policy == ApplyPolicy::ReadOnly && u->value == "Performance preset only");
+    m.set_value(Field::Upscaling, 1);
+    CHECK(!m.working().handheld.upscaling && !m.dirty());
+    int applies = 0;
+    m.hooks.apply = [&](const Settings& s) { ++applies; CHECK(s.handheld.upscaling == m.applied().handheld.upscaling); };
+    m.set_value(Field::Quality, static_cast<int>(ngb::settings::QualityPreset::Performance));
+    v = row(m);
+    CHECK(u->focusable && u->policy == ApplyPolicy::Immediate && u->value == "Off");
+    const int before = applies;
+    m.set_value(Field::Upscaling, 1);
+    CHECK(m.working().handheld.upscaling && m.applied().handheld.upscaling && applies == before + 1);   // live
+    CHECK(!m.working().docked.upscaling);   // per profile
+    v = row(m);
+    CHECK(u->value == "On" && u->changed && m.dirty());
+    m.set_value(Field::Quality, static_cast<int>(ngb::settings::QualityPreset::Balanced));
+    v = row(m);
+    CHECK(!u->focusable && u->value == "Performance preset only" && m.working().handheld.upscaling);
+    m.set_value(Field::Upscaling, 0);
+    CHECK(m.working().handheld.upscaling);   // refused off Performance
+    Settings es;
+    es.general.language = "es";
+    Menu e = make(es, OperationMode::Handheld);
+    v = row(e);
+    CHECK(u->label == "Escalado (FSR 1)" && u->value == "Solo con el ajuste Rendimiento");
 }
 
 // Shadows is an off/on toggle over shadow_quality: off stores Off, on restores the profile's Balanced level (docked
