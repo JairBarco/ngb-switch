@@ -257,17 +257,17 @@ struct HostFrames::Impl final : PgraphTap::Consumer {
                              (unsigned long long)flips, (unsigned long long)ps.prewarm_other_samples);
             }
         }
-        const int before = s30.level();
+        const int before = s30.level(), reverts = s30.reverts();
         if (!s30.tick(now_ms)) return;
-        stable30_set(before);
+        stable30_set(before, s30.level() > before ? "down" : s30.reverts() > reverts ? "revert" : "up");
     }
-    void stable30_set(int before) {
+    void stable30_set(int before, const char* what) {
         bool f = false;
         const gfx::NvQuality q = gfx::stable30_apply(s30_base, s30.level(), s30_floor, &f);
         vk.set_quality(q);
         fsr = s30_fsr_base || f;
         std::fprintf(stderr, "[pgraph] STABLE30 step=%s flip=%llu level=%d (%s) from=%d scale=%.3f msaa=%d pcf=%d aniso=%d fsr=%d %s\n",
-                     s30.level() > before ? "down" : "up", (unsigned long long)flips, s30.level(), s30.level_name(), before,
+                     what, (unsigned long long)flips, s30.level(), s30.level_name(), before,
                      q.scale, q.msaa, q.shadow_pcf ? 1 : 0, q.anisotropy, fsr ? 1 : 0, s30.diag_fields().c_str());
     }
     VkCompositor compositor;

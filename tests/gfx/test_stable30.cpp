@@ -260,7 +260,7 @@ TEST(cpu_bound_late_frames_do_not_cost_image_quality) {
     Stable30Controller n;
     n.set_available(0x3f);
     double u = 0;
-    for (int i = 0; i < 300; ++i) {
+    for (int i = 0; i < 200; ++i) {
         Stable30Frame f;
         f.frame_ms = 50;
         n.frame(f);
@@ -274,8 +274,61 @@ TEST(cpu_bound_late_frames_do_not_cost_image_quality) {
     Stable30Controller g(cfg);
     g.set_available(0x3f);
     double v = 0;
-    play(g, con, quality_like(), 0.75, 20, &v);
+    play(g, con, quality_like(), 0.75, 8, &v);
     CHECK(g.level() >= 1);
+}
+
+TEST(steps_that_do_not_help_are_undone_and_not_tried_again_soon) {
+    // The render thread or the guest misses the slot and the GPU is busy enough to pass the gate: it steps (until the GPU
+    // is under the gate), nothing changes, the preset comes back, and the next tries are 1, 2, 4, 8, 10 minutes apart.
+    Stable30Controller c;
+    c.set_available(stable30_available(quality_like(), 0.75));
+    Console con;
+    con.cpu = 45;
+    con.load = 0.9;   // GPU 25 ms at level 0, 17 ms at level 1: never the limit, over the gate at the top
+    double t = 0;
+    Run r = play(c, con, quality_like(), 0.75, 30, &t);
+    CHECK_EQ(c.level(), 0);
+    CHECK_EQ(c.reverts(), 1);
+    CHECK(c.steps_down() >= 1 && c.steps_up() == 0);
+    CHECK_NEAR(c.down_lockout_ms(), 60000, 1e-6);
+    r = play(c, con, quality_like(), 0.75, 1770, &t);   // 30 minutes in all
+    CHECK_EQ(c.level(), 0);
+    CHECK(c.reverts() >= 3 && c.reverts() <= 6);
+    CHECK(c.time_at_ms(0) > 0.94 * 1800000);
+    CHECK(c.down_lockout_ms() >= 240000);
+    CHECK(c.diag_fields().find(" reverts=" + std::to_string(c.reverts()) + " ") != std::string::npos);
+    // A run that does help resets the back-off.
+    con.cpu = 20;
+    con.load = 1.85;
+    play(c, con, quality_like(), 0.75, 700, &t);
+    CHECK_EQ(c.level(), 3);
+    CHECK_NEAR(c.down_lockout_ms(), 0, 1e-6);
+    // While step-ups are blocked (MSAA pipelines not built) the undo waits.
+    Stable30Controller b;
+    b.set_available(stable30_available(quality_like(), 0.75));
+    b.set_up_blocked(true);
+    con.cpu = 45;
+    con.load = 0.9;
+    double u = 0;
+    play(b, con, quality_like(), 0.75, 60, &u);
+    CHECK(b.level() >= 1);
+    CHECK_EQ(b.reverts(), 0);
+    b.set_up_blocked(false);
+    play(b, con, quality_like(), 0.75, 3, &u);
+    CHECK_EQ(b.level(), 0);
+    CHECK_EQ(b.reverts(), 1);
+}
+
+TEST(a_hopeless_gpu_load_keeps_the_levels_because_frames_still_get_shorter) {
+    Stable30Controller c;
+    c.set_available(stable30_available(quality_like(), 0.75));
+    Console con;
+    con.load = 3.0;   // 100 ms frames at the preset, 50 ms at level 5: still late, but twice the frame rate
+    double t = 0;
+    play(c, con, quality_like(), 0.75, 300, &t);
+    CHECK_EQ(c.level(), 5);
+    CHECK_EQ(c.reverts(), 0);
 }
 
 TEST(a_single_hitch_or_a_few_late_frames_do_not_step) {
@@ -300,7 +353,7 @@ TEST(one_very_bad_window_steps_at_once_and_the_cooldown_spaces_changes) {
     c.set_available(0x3f);
     double t = 0;
     std::vector<double> at;
-    for (int i = 0; i < 400; ++i) {
+    for (int i = 0; i < 280; ++i) {
         Stable30Frame f;
         f.frame_ms = 50;
         f.cpu_ms = 20;

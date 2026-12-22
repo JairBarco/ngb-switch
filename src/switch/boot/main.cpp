@@ -2189,13 +2189,14 @@ int main(int argc, char** argv) {
                     milestone("STABLE30_MSAA_READY", offer ? "1" : "0");
                 }
             }
-            const int s30_before = stable30.level();
+            const int s30_before = stable30.level(), s30_reverts = stable30.reverts();
             if (stable30.tick(static_cast<double>(s30_now) / 1e6)) {
                 const gfx::NvQuality q = quality_now();
                 frames.set_quality(q);
-                char sb[320];
+                char sb[384];
                 std::snprintf(sb, sizeof sb, "STABLE30 step=%s level=%d (%s) from=%d scale=%.3f msaa=%d pcf=%d aniso=%d fsr=%d %s",
-                              stable30.level() > s30_before ? "down" : "up", stable30.level(), stable30.level_name(), s30_before,
+                              stable30.level() > s30_before ? "down" : stable30.reverts() > s30_reverts ? "revert" : "up",
+                              stable30.level(), stable30.level_name(), s30_before,
                               q.scale, q.msaa, q.shadow_pcf ? 1 : 0, q.anisotropy, stable30_fsr ? 1 : 0, stable30.diag_fields().c_str());
                 milestone("STABLE30", sb + 9);
                 diag_note(sb);

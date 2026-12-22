@@ -224,6 +224,10 @@ Rules (defaults in `Stable30Config`):
   and does not step;
 - up one level after ten windows in a row without a late frame and with the busiest stage under 25 ms;
 - a step up undone within 20 s locks step-ups out for 20 s, doubling each time up to 10 min (no oscillation at an edge);
+- steps that bought nothing are undone: six windows after the last step of a run of steps down, the run must have cut
+  the late share by a third or the mean frame time by a tenth; if not (the frames are late for a reason no renderer
+  knob reaches: guest or render-thread CPU, the game's own limiter), the level the run began at comes back
+  (`step=revert`, `reverts=`) and steps down wait 1 min, doubling up to 10 min each time in a row;
 - windows with fewer than five game frames (loading, a paused or parked game, the menu) decide nothing;
 - a settings apply or a dock change starts again at level 0.
 
@@ -237,9 +241,9 @@ Shadow-map resolution is not a level: the shadow maps are the title's own render
 scale (levels 1 and 4).
 
 Diagnostics: `STABLE30_MODE on|off avail=0x.. floor=..` when the mode changes; one `STABLE30 step=down|up level=N (name)
-from=M scale= msaa= pcf= aniso= fsr=` line per step; in every diag block `STABLE30 on|off level=N
-time_s=0:s,1:s,2:s,3:s,4:s,5:s down=N up=N windows=N late_windows=N cpu_bound=N frames=N late_frames=N lockout_ms=N
-avail=0x..`. `Stable30Controller::level_times()` is the `time_s=` value on its own, for other diag lines. The overlay's
+from=M scale= msaa= pcf= aniso= fsr=` line per step (`step=revert` for an undone run); in every diag block `STABLE30
+on|off level=N time_s=0:s,1:s,2:s,3:s,4:s,5:s down=N up=N reverts=N windows=N late_windows=N cpu_bound=N frames=N
+late_frames=N lockout_ms=N down_lockout_ms=N avail=0x..`. `Stable30Controller::level_times()` is the `time_s=` value on its own, for other diag lines. The overlay's
 Info page shows "Stable 30: off" or "level N (name)".
 
 Harness (local): `NGB_STABLE30=1` runs the same controller in `src/pgraph/host_frames.cpp` (`NGB_STABLE30_FLOOR`,

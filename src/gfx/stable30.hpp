@@ -6,7 +6,8 @@
 // per presented gameplay frame (the present-to-present interval, the busiest thread's CPU time and the GPU time over it)
 // and closes a window about once a second. Frames that missed their slot make it step DOWN one level, in a fixed order of
 // renderer-only knobs; a long clean stretch with headroom makes it step back UP, with the same undo lockout as dynamic
-// resolution so it cannot oscillate. It never touches game logic, guest timing or the frame-rate lock.
+// resolution so it cannot oscillate. Steps that bought nothing (frames late for a reason no renderer knob reaches) are
+// undone. It never touches game logic, guest timing or the frame-rate lock.
 //
 //   level 0  the preset as chosen (dynamic resolution runs as usual)
 //   level 1  render scale pinned to the dynamic-resolution floor of the preset
@@ -47,6 +48,13 @@ struct Stable30Config {
     double cooldown_ms = 2000;     // no change sooner than this after the previous one
     double up_lockout_ms = 20000;  // a step up undone within this time locks step-ups out this long (doubles, capped)
     double max_lockout_ms = 600000;
+    // Did the steps help? A run of steps down is checked this many windows after its last step: it helped when the late
+    // share fell to verify_share of what it was when the run began, or the mean frame time to verify_ms of it. If
+    // neither (the frames are late for a reason no renderer knob reaches), the level the run began at is restored and
+    // steps down wait down_lockout_ms (doubles each time in a row, capped at max_lockout_ms).
+    int verify_windows = 6;
+    double verify_share = 0.67, verify_ms = 0.90;
+    double down_lockout_ms = 60000;
 };
 
 // One presented gameplay frame.
@@ -78,11 +86,15 @@ public:
         lockout_ = 0;
         last_was_up_ = false;
         win_start_ = last_tick_ = -1;
+        run_from_ = -1;
+        down_lockout_ = 0;
+        down_lock_until_ = -1e18;
     }
     // One presented gameplay frame. Frames outside gameplay (menu, loading, a parked guest) are simply not fed.
     void frame(const Stable30Frame& f) {
         ++win_.frames;
         ++frames_;
+        win_.frame_ms += f.frame_ms;
         if (f.frame_ms > cfg_.late_ms) {
             ++win_.late;
             ++late_frames_;
@@ -117,14 +129,45 @@ public:
         if (late && !gpu_bound) ++cpu_bound_windows_;
         over_ = late && gpu_bound ? over_ + 1 : 0;
         under_ = w.late == 0 && (w.work_n == 0 || work < cfg_.up_work_ms) ? under_ + 1 : 0;
+        const double frame_ms = w.frame_ms / w.frames;
+        if (run_from_ >= 0) {   // a run of steps down under check: the windows since its last step
+            ++run_n_;
+            run_share_ += share;
+            run_ms_ += frame_ms;
+        }
         if (now_ms - last_change_ < cfg_.cooldown_ms) return false;
         const int down = above(level_), up = below(level_);
-        if (down != level_ && (over_ >= cfg_.down_windows || (over_ > 0 && share >= cfg_.jump_share))) {
+        if (down != level_ && now_ms >= down_lock_until_ && (over_ >= cfg_.down_windows || (over_ > 0 && share >= cfg_.jump_share))) {
             if (last_was_up_ && now_ms - last_up_ < cfg_.up_lockout_ms) {   // the step up did not hold: wait longer next time
                 lockout_ = std::min(cfg_.max_lockout_ms, lockout_ > 0 ? lockout_ * 2 : cfg_.up_lockout_ms);
                 lock_until_ = now_ms + lockout_;
             }
+            if (run_from_ < 0) {   // a new run: what it has to beat
+                run_from_ = level_;
+                run_share0_ = share;
+                run_ms0_ = frame_ms;
+            }
+            run_n_ = 0;
+            run_share_ = run_ms_ = 0;
             return change(down, now_ms, false);
+        }
+        if (run_from_ >= 0 && run_n_ >= cfg_.verify_windows) {
+            const bool helped = run_share_ / run_n_ <= cfg_.verify_share * run_share0_ || run_ms_ / run_n_ <= cfg_.verify_ms * run_ms0_;
+            if (helped) {
+                run_from_ = -1;
+                down_lockout_ = 0;
+            } else if (!up_blocked_) {   // nothing gained: the image back, and no new run for a while
+                const int to = (avail_ >> run_from_ & 1u) ? run_from_ : below(run_from_);
+                run_from_ = -1;
+                down_lockout_ = std::min(cfg_.max_lockout_ms, down_lockout_ > 0 ? down_lockout_ * 2 : cfg_.down_lockout_ms);
+                down_lock_until_ = now_ms + down_lockout_;
+                ++reverts_;
+                level_ = to;
+                last_was_up_ = false;
+                last_change_ = now_ms;
+                over_ = under_ = 0;
+                return true;
+            }
         }
         if (up != level_ && !up_blocked_ && under_ >= cfg_.up_windows && now_ms >= lock_until_) return change(up, now_ms, true);
         return false;
@@ -133,6 +176,8 @@ public:
     const char* level_name() const { return kStable30LevelNames[level_]; }
     int steps_down() const { return downs_; }
     int steps_up() const { return ups_; }
+    int reverts() const { return reverts_; }   // runs of steps down undone because they did not help
+    double down_lockout_ms() const { return down_lockout_; }
     double lockout_ms() const { return lockout_; }
     double time_at_ms(int level) const { return level >= 0 && level < kStable30Levels ? time_at_[level] : 0; }
     unsigned long long windows() const { return windows_; }
@@ -152,18 +197,18 @@ public:
     }
     // The fields of the STABLE30 diag line after the tag: level, time at each level, step counts, window counts.
     std::string diag_fields() const {
-        char b[224];
-        std::snprintf(b, sizeof b, "level=%d time_s=%s down=%d up=%d windows=%llu late_windows=%llu cpu_bound=%llu frames=%llu "
-                                   "late_frames=%llu lockout_ms=%.0f avail=0x%x",
-                      level_, level_times().c_str(), downs_, ups_, windows_, late_windows_, cpu_bound_windows_, frames_,
-                      late_frames_, lockout_, avail_);
+        char b[288];
+        std::snprintf(b, sizeof b, "level=%d time_s=%s down=%d up=%d reverts=%d windows=%llu late_windows=%llu cpu_bound=%llu "
+                                   "frames=%llu late_frames=%llu lockout_ms=%.0f down_lockout_ms=%.0f avail=0x%x",
+                      level_, level_times().c_str(), downs_, ups_, reverts_, windows_, late_windows_, cpu_bound_windows_,
+                      frames_, late_frames_, lockout_, down_lockout_, avail_);
         return b;
     }
 
 private:
     struct Window {
         int frames = 0, late = 0, gpu_n = 0, work_n = 0;
-        double gpu_ms = 0, work_ms = 0;
+        double gpu_ms = 0, work_ms = 0, frame_ms = 0;
     };
     int above(int l) const {   // the next available level down the ladder (cheaper), or l
         for (int i = l + 1; i < kStable30Levels; ++i)
@@ -196,6 +241,9 @@ private:
     double win_start_ = -1, last_tick_ = -1;
     double last_change_ = -1e18, last_up_ = -1e18, lockout_ = 0, lock_until_ = -1e18;
     bool last_was_up_ = false, up_blocked_ = false;
+    int run_from_ = -1, run_n_ = 0, reverts_ = 0;   // the run of steps down under check (level it began at), reverts so far
+    double run_share0_ = 0, run_ms0_ = 0, run_share_ = 0, run_ms_ = 0;
+    double down_lockout_ = 0, down_lock_until_ = -1e18;
     double time_at_[kStable30Levels] = {};
     unsigned long long windows_ = 0, late_windows_ = 0, cpu_bound_windows_ = 0, frames_ = 0, late_frames_ = 0;
 };
