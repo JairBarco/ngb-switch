@@ -505,6 +505,7 @@ bool VkNvRenderer::init_common() {
         const char* e = std::getenv("NGB_PGRAPH_MOVIE");
         movie_ok_ = !(e && e[0] == '0');
     }
+    if (env_off("NGB_PGRAPH_ANISO_TITLE")) aniso_title_ = false;   // A/B: ignore the title's per-texture max anisotropy
     // GFX-12 (ADR 0028 amendment 4): NGB_PGRAPH_GPU_VP=1 runs transform programs on the GPU, =0 on the CPU interpreter
     // (host harness and console ngb-env.txt); unset keeps kDefaultGpuVp.
     if (const char* e = std::getenv("NGB_PGRAPH_GPU_VP")) gpu_vp_ = e[0] != '0';
@@ -2726,12 +2727,17 @@ void VkNvRenderer::maybe_save() {
 
 VkSampler VkNvRenderer::sampler(const gfx::NvTexStage& st, int levels, int slot) {
     const int max_lod = st.mip ? levels - 1 : 0;
-    // Anisotropic filtering (F2) only where the game asked for trilinear minification: linear min filter, linear
-    // between mip levels, several levels. UI and point-sampled textures keep the game's sampler (SETTINGS_GFX_MATRIX
-    // §2.2).
+    // Anisotropic filtering (F2): the preset's level only where the game asked for trilinear minification (linear min
+    // filter, linear between mip levels, several levels); UI and point-sampled textures keep the game's sampler
+    // (SETTINGS_GFX_MATRIX §2.2). Where the title set its own per-texture max (NvTexStage::max_aniso > 1, a linear min
+    // filter) that is honoured as on the NV2A: at least that much, the preset may raise it (NGB_PGRAPH_ANISO_TITLE=0:
+    // ignored, the earlier rule). Always capped by the device limit.
     int aniso = 1;
-    if (aniso_ && quality_.anisotropy > 1 && st.min_linear && st.mip == 2 && max_lod > 0)
-        aniso = std::min(quality_.anisotropy, static_cast<int>(max_aniso_));
+    if (aniso_ && st.min_linear) {
+        int a = quality_.anisotropy > 1 && st.mip == 2 && max_lod > 0 ? quality_.anisotropy : 1;
+        if (aniso_title_ && st.max_aniso > 1) a = std::max(a, static_cast<int>(st.max_aniso));
+        aniso = std::max(1, std::min(a, static_cast<int>(max_aniso_)));
+    }
     const std::uint32_t key = (st.mag_linear ? 1u : 0u) | (st.min_linear ? 2u : 0u) | static_cast<std::uint32_t>(aniso) << 24 |
                               static_cast<std::uint32_t>(st.wrap_u) << 4 | static_cast<std::uint32_t>(st.wrap_v) << 8 |
                               static_cast<std::uint32_t>(st.mip) << 12 | static_cast<std::uint32_t>(max_lod) << 16;

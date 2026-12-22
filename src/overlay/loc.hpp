@@ -25,7 +25,7 @@ namespace ngb::overlay {
     X(Res1080, "1080p", "1080p") \
     X(ResScaleMode, "Custom scale", "Escala propia") \
     X(ResScale, "Resolution scale", "Escala de resolución") \
-    X(Aniso, "Anisotropic filtering", "Filtrado anisotrópico") \
+    X(Aniso, "Texture filtering", "Filtrado de texturas") \
     X(AnisoValue, "{0}x", "{0}x") \
     X(Shadows, "Shadows", "Sombras") \
     X(ShadowOff, "Off", "Sin sombras") \

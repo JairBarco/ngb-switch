@@ -71,7 +71,7 @@ TEST(roundtrip_modified) {
 
 TEST(output_has_comments_and_version) {
     std::string t = to_toml(Settings());
-    CHECK(t.find("config_version = 14") != std::string::npos);
+    CHECK(t.find("config_version = 15") != std::string::npos);
     CHECK(t.find("# anisotropic") != std::string::npos);
     CHECK(t.find("[docked]") != std::string::npos && t.find("[handheld]") != std::string::npos);
 }
@@ -357,7 +357,7 @@ TEST(load_recovers_interrupted_save_states) {
 
 TEST(v3_defaults) {
     Settings s;
-    CHECK(kConfigVersion == 14);
+    CHECK(kConfigVersion == 15);
     CHECK(!s.general.overlay_large_text && !s.general.overlay_high_contrast);
     CHECK(s.general.overlay_chord.empty());
     CHECK(std::string(kDefaultOverlayChord) == "minus+r");
@@ -447,6 +447,37 @@ TEST(v4_keys_roundtrip_validation_and_migration) {
         CHECK(detect_quality_preset(g, true, false) == static_cast<QualityPreset>(q));
         apply_quality_preset(g, QualityPreset::Quality, true, false);
         CHECK(!g.movie_upscaling);
+    }
+    // v15 per-preset texture filtering: Performance off, Balanced 4x, Quality 8x, Enhanced 16x in both modes; Balanced is
+    // still the defaults.
+    {
+        const int want[4] = {1, 4, 8, 16};
+        for (const bool docked : {false, true})
+            for (int q = 0; q < kQualityPresetCount - 1; ++q) {
+                GraphicsProfile g;
+                apply_quality_preset(g, static_cast<QualityPreset>(q), docked, false);
+                CHECK(g.anisotropic == want[q]);
+            }
+        CHECK(Settings().handheld.anisotropic == 4 && Settings().docked.anisotropic == 4);
+        CHECK(detect_quality_preset(Settings().handheld, false, false) == QualityPreset::Balanced);
+    }
+    // A v14 file with the stock Balanced handheld profile (anisotropic 2) loads as Balanced 4x; a Custom 2x profile
+    // (shadows off) and a v15 file keep their 2x.
+    {
+        Settings v14;
+        v14.handheld.anisotropic = 2;
+        std::string t = to_toml(v14);
+        const std::string v15line = "config_version = 15";
+        t.replace(t.find(v15line), v15line.size(), "config_version = 14");
+        LoadResult r = load_from_string(t);
+        CHECK(r.diag.migrated && r.settings.handheld.anisotropic == 4 && r.settings.docked.anisotropic == 4);
+        CHECK(detect_quality_preset(r.settings.handheld, false, false) == QualityPreset::Balanced);
+        Settings custom = v14;
+        custom.handheld.shadow_quality = ShadowQuality::Off;
+        t = to_toml(custom);
+        t.replace(t.find(v15line), v15line.size(), "config_version = 14");
+        CHECK(load_from_string(t).settings.handheld.anisotropic == 2);
+        CHECK(load_from_string(to_toml(v14)).settings.handheld.anisotropic == 2);   // v15: as written
     }
     // Validation: unknown choice -> default + warning; out of range -> clamped + warning.
     LoadResult bad = load_from_string(
@@ -778,7 +809,7 @@ TEST(v8_preset_table_maps_every_renderer_knob) {
     const Row rows[] = {
         {QualityPreset::Performance, false, 1, MsaaMode::Off, TextureDetail::Standard, ShadowQuality::Low, false, false, ResolutionPreset::Scale, 0.75},
         {QualityPreset::Performance, true, 1, MsaaMode::Off, TextureDetail::Standard, ShadowQuality::Low, false, false, ResolutionPreset::Scale, 1.0},
-        {QualityPreset::Balanced, false, 2, MsaaMode::Off, TextureDetail::Standard, ShadowQuality::Low, true, false, ResolutionPreset::Auto, 2.0},
+        {QualityPreset::Balanced, false, 4, MsaaMode::Off, TextureDetail::Standard, ShadowQuality::Low, true, false, ResolutionPreset::Auto, 2.0},
         {QualityPreset::Balanced, true, 4, MsaaMode::Off, TextureDetail::Standard, ShadowQuality::Medium, true, true, ResolutionPreset::Auto, 2.0},
         {QualityPreset::Quality, false, 8, MsaaMode::X2, TextureDetail::Standard, ShadowQuality::Medium, true, true, ResolutionPreset::P1080, 2.0},
         {QualityPreset::Quality, true, 8, MsaaMode::X2, TextureDetail::Standard, ShadowQuality::High, true, true, ResolutionPreset::Scale, 2.5},

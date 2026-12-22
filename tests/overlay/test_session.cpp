@@ -510,7 +510,7 @@ TEST(script_opens_edits_saves_and_the_file_reloads) {
     CHECK(r.pause.requests == (std::vector<bool>{true, false}));
     // What was edited is what was saved.
     const std::string text = slurp(r.path);
-    CHECK(text.find("config_version = 14") != std::string::npos);
+    CHECK(text.find("config_version = 15") != std::string::npos);
     st::LoadResult lr = st::load_from_file(r.path);
     CHECK(lr.diag.ok() && lr.diag.warnings.empty());
     CHECK(lr.settings.docked.anisotropic == 8 && lr.settings.docked.shadow_quality == st::ShadowQuality::Off);
@@ -518,7 +518,7 @@ TEST(script_opens_edits_saves_and_the_file_reloads) {
     CHECK(!lr.settings.docked.vsync);
     CHECK(lr.settings.input.camera_sensitivity == 105 && lr.settings.input.invert_camera_y);
     CHECK(lr.settings.audio.master_volume == 95);
-    CHECK(lr.settings.handheld.anisotropic == 2);  // the other profile is untouched
+    CHECK(lr.settings.handheld.anisotropic == 4);  // the other profile is untouched (v15 default 4x)
     // A fresh session (a new boot) starts from the file and shows no unsaved changes.
     r.open_session(OperationMode::Docked);
     CHECK(r.s->applied().docked.anisotropic == 8 && !r.s->applied().docked.bloom);
@@ -549,7 +549,7 @@ TEST(a_corrupt_file_is_kept_aside_and_defaults_are_used) {
     for (const char* bad : {"config_version = 4\n[general]\nlanguage = \"e", "", "\xff\xfe\x00\x01 [[[[", "[docked]\nanisotropic = 3\n"}) {
         spit(r.path, std::string(bad, std::strlen(bad)));
         r.open_session(OperationMode::Handheld);
-        CHECK(r.s->applied().handheld.anisotropic == 2);
+        CHECK(r.s->applied().handheld.anisotropic == 4);
         CHECK(r.s->resolved().render_height == 720);
     }
 }
@@ -577,7 +577,7 @@ TEST(handheld_and_docked_sets_switch_on_a_mode_change) {
     r.s->on_apply = [&](const Settings&, const st::ResolvedGraphics& g) { seen_h = g.render_height; seen_aniso = g.profile.anisotropic; };
     r.s->set_mode(OperationMode::Handheld);
     CHECK(r.s->mode() == OperationMode::Handheld);
-    CHECK(seen_h == 720 && seen_aniso == 2);
+    CHECK(seen_h == 720 && seen_aniso == 4);
     CHECK(r.s->resolved().profile.shadow_quality == st::ShadowQuality::Off);
     CHECK(r.s->menu().items(Page::Info)[0].value == "Handheld");
     r.s->set_mode(OperationMode::Docked);

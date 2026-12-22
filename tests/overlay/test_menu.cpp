@@ -416,6 +416,23 @@ TEST(movie_upscaling_toggle_on_every_preset) {
     CHECK(v.label == "Escalado de vídeos (FSR 1)" && v.value == "Sí");
 }
 
+// Texture filtering (v15): the anisotropy row, Off for 1x (the game's sampler), live; presets set Off / 4x / 8x (/ 16x).
+TEST(texture_filtering_row_per_preset) {
+    Menu m = make(Settings(), OperationMode::Handheld);
+    const auto row = [&]() { return *find_item(m.items(Page::Graphics), Field::Aniso); };
+    CHECK(row().label == "Texture filtering" && row().value == "4x" && row().policy == ApplyPolicy::Immediate);
+    const char* want[3] = {"Off", "4x", "8x"};   // Enhanced (16x) is locked behind its own confirmation
+    for (int q = 0; q < 3; ++q) {
+        m.set_value(Field::Quality, q);
+        if (m.confirming()) m.handle(Nav::Accept);
+        CHECK(row().value == want[q]);
+    }
+    Settings es;
+    es.general.language = "es";
+    Menu e = make(es, OperationMode::Handheld);
+    CHECK(find_item(e.items(Page::Graphics), Field::Aniso)->label == "Filtrado de texturas");
+}
+
 // Shadows is an off/on toggle over shadow_quality: off stores Off, on restores the profile's Balanced level (docked
 // Medium, handheld Low) and keeps a level that is already on; it applies at once (renderer quality).
 TEST(shadows_toggle_maps_onto_shadow_quality) {
@@ -444,7 +461,7 @@ TEST(reset_item_page_and_all) {
     m.set_value(Field::Bloom, 0);
     CHECK(focus_field(m, Field::Aniso));
     m.handle(Nav::Reset);
-    CHECK(m.working().handheld.anisotropic == 2);    // handheld default differs from docked (4)
+    CHECK(m.working().handheld.anisotropic == 4);    // v15: Balanced 4x in both modes
     CHECK(m.working().handheld.shadow_quality == ngb::settings::ShadowQuality::Off);
     m.set_page(Page::Save);
     CHECK(focus_field(m, Field::ActResetPage));
@@ -777,7 +794,7 @@ TEST(quality_row_applies_bundles_detects_custom_and_locks_enhanced) {
     m.set_value(Field::Quality, 0);   // Performance
     CHECK(q().value == "Performance" && m.working().docked.fps_mode == ngb::settings::FpsMode::TwoTick30);
     CHECK(m.working().docked.anisotropic == 1 && m.working().docked.msaa == ngb::settings::MsaaMode::Off);
-    CHECK(m.working().handheld.anisotropic == 2);   // only the edited profile changes
+    CHECK(m.working().handheld.anisotropic == 4);   // only the edited profile changes
     CHECK(m.confirming());                          // the resolution changed: keep-or-revert
     m.handle(Nav::Accept);
     m.set_value(Field::Quality, 2);

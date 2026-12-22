@@ -23,7 +23,7 @@ using toml_lite::Value;
 
 Settings::Settings() {
     // Handheld: 720p panel, lighter defaults. Docked: 1080p, heavier defaults. (SETTINGS.md section 5)
-    handheld.anisotropic = 2;
+    handheld.anisotropic = 4;   // v15: Balanced is 4x in both modes
     handheld.shadow_quality = ShadowQuality::Low;
     handheld.bloom = true;
     handheld.post_processing = false;
@@ -157,8 +157,8 @@ const Bundle kBundles[kQualityPresetCount - 1][2] = {
     // Shadows are never off in a preset (founder rc10: the lit fallback looks wrong).
     {{ResolutionPreset::Scale, 0.75, 1, ShadowQuality::Low, false, false, FpsMode::TwoTick30, MsaaMode::Off, true, TextureDetail::Standard},
      {ResolutionPreset::Scale, 1.0, 1, ShadowQuality::Low, false, false, FpsMode::TwoTick30, MsaaMode::Off, true, TextureDetail::Standard}},
-    // Balanced: the defaults.
-    {{ResolutionPreset::Auto, 2.0, 2, ShadowQuality::Low, true, false, FpsMode::Fps60, MsaaMode::Off, true, TextureDetail::Standard},
+    // Balanced: the defaults. Texture filtering 4x in both modes (v15; handheld was 2x).
+    {{ResolutionPreset::Auto, 2.0, 4, ShadowQuality::Low, true, false, FpsMode::Fps60, MsaaMode::Off, true, TextureDetail::Standard},
      {ResolutionPreset::Auto, 2.0, 4, ShadowQuality::Medium, true, true, FpsMode::Fps60, MsaaMode::Off, true, TextureDetail::Standard}},
     // Quality: higher internal resolution, AF 8x, MSAA 2x.
     {{ResolutionPreset::P1080, 2.0, 8, ShadowQuality::Medium, true, true, FpsMode::Fps60, MsaaMode::X2, true, TextureDetail::Standard},
@@ -598,9 +598,33 @@ void migrate_11_to_12(Document&, Diagnostics&) {}
 void migrate_12_to_13(Document&, Diagnostics&) {}
 // v14 adds the per-profile key movie_upscaling (default true: FSR1 on movie frames); nothing to rewrite.
 void migrate_13_to_14(Document&, Diagnostics&) {}
+// v15 changes the Balanced handheld bundle's anisotropic from 2 to 4 (per-preset texture filtering). The document is
+// not rewritten; after the keys are read, a profile that was exactly a preset under the v14 bundles is moved to that
+// preset's v15 anisotropy (presets_v15_aniso), so a stock Balanced handheld profile stays Balanced, not Custom.
+void migrate_14_to_15(Document&, Diagnostics&) {}
+
+// The anisotropic value each preset had before v15 [preset][docked], where it differs from kBundles (0: unchanged).
+constexpr int kAnisoBeforeV15[kQualityPresetCount - 1][2] = {{0, 0}, {2, 0}, {0, 0}, {0, 0}};
+void presets_v15_aniso(GraphicsProfile& p, bool docked) {
+    for (int q = 0; q < kQualityPresetCount - 1; ++q) {
+        const int old = kAnisoBeforeV15[q][docked ? 1 : 0];
+        if (!old || p.anisotropic != old) continue;
+        GraphicsProfile t = p;
+        apply_quality_preset(t, static_cast<QualityPreset>(q), docked, false);
+        const int now = t.anisotropic;
+        t = p;
+        t.anisotropic = now;
+        // Either fps variant of a preset counts (detection accepts both 30 fps modes for Performance).
+        if (detect_quality_preset(t, docked, false) == static_cast<QualityPreset>(q) ||
+            detect_quality_preset(t, docked, true) == static_cast<QualityPreset>(q)) {
+            p.anisotropic = now;
+            return;
+        }
+    }
+}
 
 using Migration = std::function<void(Document&, Diagnostics&)>;
-const Migration kMigrations[] = {nullptr /*0*/, migrate_1_to_2 /*1->2*/, migrate_2_to_3 /*2->3*/, migrate_3_to_4 /*3->4*/, migrate_4_to_5 /*4->5*/, migrate_5_to_6 /*5->6*/, migrate_6_to_7 /*6->7*/, migrate_7_to_8 /*7->8*/, migrate_8_to_9 /*8->9*/, migrate_9_to_10 /*9->10*/, migrate_10_to_11 /*10->11*/, migrate_11_to_12 /*11->12*/, migrate_12_to_13 /*12->13*/, migrate_13_to_14 /*13->14*/};
+const Migration kMigrations[] = {nullptr /*0*/, migrate_1_to_2 /*1->2*/, migrate_2_to_3 /*2->3*/, migrate_3_to_4 /*3->4*/, migrate_4_to_5 /*4->5*/, migrate_5_to_6 /*5->6*/, migrate_6_to_7 /*6->7*/, migrate_7_to_8 /*7->8*/, migrate_8_to_9 /*8->9*/, migrate_9_to_10 /*9->10*/, migrate_10_to_11 /*10->11*/, migrate_11_to_12 /*11->12*/, migrate_12_to_13 /*12->13*/, migrate_13_to_14 /*13->14*/, migrate_14_to_15 /*14->15*/};
 static_assert(sizeof(kMigrations) / sizeof(kMigrations[0]) == kConfigVersion, "one migration per version step");
 
 const char* kKnownTables[] = {"", "general", "input", "controls", "audio", "overclock", "docked", "handheld"};
@@ -710,6 +734,10 @@ LoadResult load_from_string(const std::string& text) {
     if (!s.overclock.remember) s.overclock.profile = OverclockProfile::Off;  // a profile in the file without 'remember' is ignored
     read_profile(r, "docked", s.docked);
     read_profile(r, "handheld", s.handheld);
+    if (d.file_version < 15) {   // v15 per-preset texture filtering: a stock preset profile keeps its preset
+        presets_v15_aniso(s.docked, true);
+        presets_v15_aniso(s.handheld, false);
+    }
 
     for (const auto& [tname, table] : doc.tables) {
         bool known = false;

@@ -633,6 +633,12 @@ std::string HostFrames::summary() const {
                   k.tex_decode_ns / 1e6, (unsigned long long)k.tex_decode_calls, (unsigned long long)k.movie_frames,
                   k.movie_copy_ns / 1e6, (unsigned long long)k.movie_streams);
     out += t;
+    // The title's own per-texture anisotropy (LOG_MAX_ANISO) over all decoded stages, and the trilinear ones (preset AF).
+    std::snprintf(t, sizeof t, "\npgraph: tex_stages title_aniso 1x=%llu 2x=%llu 4x=%llu 8x=%llu trilinear=%llu",
+                  (unsigned long long)k.tex_title_aniso[0], (unsigned long long)k.tex_title_aniso[1],
+                  (unsigned long long)k.tex_title_aniso[2], (unsigned long long)k.tex_title_aniso[3],
+                  (unsigned long long)k.tex_trilinear);
+    out += t;
     std::snprintf(t, sizeof t,
                   "\npgraph: render_thread busy_ms=%.1f cpu_ms=%.1f batches=%llu present_ms=%.1f flips=%llu full_waits=%llu "
                   "full_wait_ms=%.1f%s",
