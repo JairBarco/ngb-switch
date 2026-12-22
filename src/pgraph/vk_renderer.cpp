@@ -800,6 +800,11 @@ void VkNvRenderer::close() {
     spec_serial_ = last_words_serial_ = ~0ull;
     last_pipe_ = VK_NULL_HANDLE;
     last_sk_ = PipeKey{};
+    last_set_ = VK_NULL_HANDLE;
+    for (int i = 0; i < 4; ++i) {
+        smp_key_[i] = ~0u;
+        smp_last_[i] = VK_NULL_HANDLE;
+    }
     packed_words_.clear();
     packed_gen_ = 0;
     wq_pre_.clear();
@@ -898,6 +903,7 @@ bool VkNvRenderer::grow_ring(Buffer& b, VkDeviceSize need, VkDeviceSize cap, VkB
     // Descriptor sets name the UBO ring (combiner and FF state) and the vertex ring (the FF shader's storage buffer).
     if (usage & (VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT)) {
         dcache_.clear();
+        last_set_ = VK_NULL_HANDLE;
         vk_.ResetDescriptorPool(dev_, dpool_, 0);
         dsets_used_ = 0;
         last_uoff_ = kNoOffset;
@@ -1369,6 +1375,7 @@ void VkNvRenderer::swap_ctx() {
     std::swap(dsets_used_, spare_.dsets_used);
     std::swap(pending_, spare_.pending);
     std::swap(dcache_, spare_.dcache);
+    last_set_ = VK_NULL_HANDLE;   // the previous draw's set belongs to the other context's pool
     std::swap(qpool_, spare_.qpool);
     std::swap(timed_, spare_.timed);
     std::swap(segs_, spare_.segs);
@@ -1421,6 +1428,7 @@ void VkNvRenderer::reset_rings() {
     // quarters full. NGB_PGRAPH_DESC_PERSIST=0: reset every time, as before.
     if (!desc_persist() || dsets_used_ >= kMaxSets / 4 * 3) {
         dcache_.clear();
+        last_set_ = VK_NULL_HANDLE;
         vk_.ResetDescriptorPool(dev_, dpool_, 0);
         dsets_used_ = 0;
     }
@@ -1446,6 +1454,7 @@ void VkNvRenderer::purge_view(VkImageView v) {
             else ++it;
         }
     if (bound_set_ != VK_NULL_HANDLE) bound_set_ = VK_NULL_HANDLE;   // never skip a bind on a stale handle
+    last_set_ = VK_NULL_HANDLE;
 }
 
 // Submits the recording context without waiting for it, then makes the other context current. Only that context's
@@ -2716,7 +2725,7 @@ void VkNvRenderer::maybe_save() {
     wcv_.notify_all();   // all: a lane that will not take this job must not swallow the wake (rc11 urgent lane)
 }
 
-VkSampler VkNvRenderer::sampler(const gfx::NvTexStage& st, int levels) {
+VkSampler VkNvRenderer::sampler(const gfx::NvTexStage& st, int levels, int slot) {
     const int max_lod = st.mip ? levels - 1 : 0;
     // Anisotropic filtering (F2): the preset's level only where the game asked for trilinear minification (linear min
     // filter, linear between mip levels, several levels); UI and point-sampled textures keep the game's sampler
@@ -2732,8 +2741,20 @@ VkSampler VkNvRenderer::sampler(const gfx::NvTexStage& st, int levels) {
     const std::uint32_t key = (st.mag_linear ? 1u : 0u) | (st.min_linear ? 2u : 0u) | static_cast<std::uint32_t>(aniso) << 24 |
                               static_cast<std::uint32_t>(st.wrap_u) << 4 | static_cast<std::uint32_t>(st.wrap_v) << 8 |
                               static_cast<std::uint32_t>(st.mip) << 12 | static_cast<std::uint32_t>(max_lod) << 16;
+    // rc11 P5: a texture stage usually keeps its sampler settings from draw to draw (samplers live until close()).
+    const bool memo = slot >= 0 && slot < 4 && draw_cache();
+    if (memo && smp_key_[slot] == key && smp_last_[slot]) {
+        ++work_.smp_fast;
+        return smp_last_[slot];
+    }
     auto it = samplers_.find(key);
-    if (it != samplers_.end()) return it->second;
+    if (it != samplers_.end()) {
+        if (memo) {
+            smp_key_[slot] = key;
+            smp_last_[slot] = it->second;
+        }
+        return it->second;
+    }
     auto mode = [](gfx::NvWrap w) {
         switch (w) {
         case gfx::NvWrap::Mirror: return VK_SAMPLER_ADDRESS_MODE_MIRRORED_REPEAT;
@@ -2758,6 +2779,10 @@ VkSampler VkNvRenderer::sampler(const gfx::NvTexStage& st, int levels) {
     VkSampler s = VK_NULL_HANDLE;
     if (vk_.CreateSampler(dev_, &si, nullptr, &s) != VK_SUCCESS) return VK_NULL_HANDLE;
     samplers_.emplace(key, s);
+    if (memo) {
+        smp_key_[slot] = key;
+        smp_last_[slot] = s;
+    }
     return s;
 }
 
@@ -3746,20 +3771,24 @@ void VkNvRenderer::draw_internal(const NvSurface& s, const NvDrawState& st, cons
             dk.view[i] = tex[i]->depth_view;
             gfx::NvTexStage c;
             c.wrap_u = c.wrap_v = gfx::NvWrap::Clamp;
-            dk.smp[i] = sampler(c, 1);
+            dk.smp[i] = sampler(c, 1, i);
         } else if (sst.rt.valid() && tex[i] != &dummy_) {   // render target: the shader wraps within the region
             gfx::NvTexStage c = sst;
             c.wrap_u = c.wrap_v = gfx::NvWrap::Clamp;
-            dk.smp[i] = sampler(c, 1);
+            dk.smp[i] = sampler(c, 1, i);
         } else {
-            dk.smp[i] = sampler(sst, tex[i] != &dummy_ && sst.tex ? tex[i]->levels : 1);
+            dk.smp[i] = sampler(sst, tex[i] != &dummy_ && sst.tex ? tex[i]->levels : 1, i);
         }
     }
     dk.vbuf = in_ring ? upload_.buf : vtx_.buf;
     VkDescriptorSet set = VK_NULL_HANDLE;
     PhaseTimer desc_phase(work_.ns_desc);
-    auto ds = dcache_.find(dk);
-    if (ds != dcache_.end()) {
+    auto ds = dcache_.end();
+    if (dcache_on && last_set_ && dk == last_dk_) {   // rc11 P5: the previous draw's set (same views and samplers)
+        set = last_set_;
+        ++dset_hits_;
+        ++work_.desc_fast;
+    } else if ((ds = dcache_.find(dk)) != dcache_.end()) {
         set = ds->second;
         ++dset_hits_;
     } else {
@@ -3801,6 +3830,8 @@ void VkNvRenderer::draw_internal(const NvSurface& s, const NvDrawState& st, cons
         vk_.UpdateDescriptorSets(dev_, 9, w, 0, nullptr);
         dcache_.emplace(dk, set);
     }
+    last_dk_ = dk;
+    last_set_ = set;
     desc_phase.stop();
     // Combiner state (packed above): written once per distinct state per context (consecutive draws usually share it).
     VkDeviceSize uoff;
@@ -3913,6 +3944,9 @@ void VkNvRenderer::draw_internal(const NvSurface& s, const NvDrawState& st, cons
     if (bound_pipe_ != pipe) {
         vk_.CmdBindPipeline(cmd_, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
         bound_pipe_ = pipe;
+        ++work_.bind_pipe;
+    } else {
+        ++work_.bind_skipped;
     }
     // Dynamic offsets in binding order: combiner state (0), draw layout (6), FF state or VP program (7), VP state (8).
     const std::uint32_t dyn_off[4] = {static_cast<std::uint32_t>(uoff), ff_off[0], ff_off[1], ff_off[2]};
@@ -3921,12 +3955,18 @@ void VkNvRenderer::draw_internal(const NvSurface& s, const NvDrawState& st, cons
         vk_.CmdBindDescriptorSets(cmd_, VK_PIPELINE_BIND_POINT_GRAPHICS, pl_, 0, 1, &set, 4, dyn_off);
         bound_set_ = set;
         std::memcpy(bound_uoff_, dyn_off, sizeof dyn_off);
+        ++work_.bind_set;
+    } else {
+        ++work_.bind_skipped;
     }
     static_assert(sizeof info == sizeof bound_info_, "the push-constant shadow holds the whole block");
     if (!bound_info_ok_ || std::memcmp(bound_info_, info, sizeof info) != 0) {
         vk_.CmdPushConstants(cmd_, pl_, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof info, info);
         std::memcpy(bound_info_, info, sizeof info);
         bound_info_ok_ = true;
+        ++work_.bind_push;
+    } else {
+        ++work_.bind_skipped;
     }
     if (!bound_vp_) {   // the viewport is the whole target, fixed for the pass
         VkViewport vpt{0.0f, 0.0f, static_cast<float>(tgt->w), static_cast<float>(tgt->h), 0.0f, 1.0f};
@@ -3938,6 +3978,7 @@ void VkNvRenderer::draw_internal(const NvSurface& s, const NvDrawState& st, cons
         vk_.CmdSetScissor(cmd_, 0, 1, &r2);
         bound_sc_ = r2;
         bound_sc_ok_ = true;
+        ++work_.bind_dyn;
     }
     if (!bound_bc_ok_ || bound_bc_ != st.blend.color) {   // CONSTANT_COLOR/ALPHA factors read it (ARGB, as the CPU reference)
         const std::uint32_t c = st.blend.color;
@@ -3946,6 +3987,7 @@ void VkNvRenderer::draw_internal(const NvSurface& s, const NvDrawState& st, cons
         vk_.CmdSetBlendConstants(cmd_, bc);
         bound_bc_ = c;
         bound_bc_ok_ = true;
+        ++work_.bind_dyn;
     }
     if (zk & (1ull << 46)) {   // polygon offset: guest depth units are steps of the zeta format; slope per target pixel
         const float db[2] = {st.raster.offset_units, st.raster.offset_factor * static_cast<float>(tgt->w) / s.w};
@@ -3975,6 +4017,9 @@ void VkNvRenderer::draw_internal(const NvSurface& s, const NvDrawState& st, cons
             vk_.CmdSetStencilWriteMask(cmd_, VK_STENCIL_FACE_FRONT_AND_BACK, static_cast<std::uint32_t>((dz >> 25) & 0xFF));
             bound_dyn_zk_ = dz;
             bound_dyn_ok_ = true;
+            work_.bind_dyn += 10;
+        } else {
+            ++work_.bind_skipped;
         }
     }
     if (!bound_vtx_) {   // one binding at offset 0 per command buffer; draws index it with firstVertex

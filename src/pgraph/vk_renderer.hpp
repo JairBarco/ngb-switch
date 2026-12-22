@@ -348,6 +348,10 @@ public:
         // off): the whole draw path, and inside it texture lookup and upload, pipeline selection, descriptor sets;
         // fence waits in flush(); the flip's snapshot. Submits counted alongside.
         std::uint64_t ns_draw = 0, ns_tex = 0, ns_pipe = 0, ns_desc = 0, ns_fence = 0, ns_snap = 0, submits = 0;
+        // rc11 P5: state commands recorded by draws (pipeline binds, descriptor-set binds, push constants, dynamic state
+        // calls) and those the bound-state shadows skipped; draws whose descriptor set and samplers came from the
+        // previous draw's (no set or sampler lookup).
+        std::uint64_t bind_pipe = 0, bind_set = 0, bind_push = 0, bind_dyn = 0, bind_skipped = 0, desc_fast = 0, smp_fast = 0;
         // rc10.1 scene-change stalls: full GPU drains (wait_idle) and their time, render targets / depth buffers created
         // (new scene surfaces, or re-created after a resolution change). Counters only.
         std::uint64_t idle_waits = 0, ns_idle = 0, targets_created = 0;
@@ -628,7 +632,7 @@ private:
     std::vector<std::vector<std::uint8_t>> ordered_recipes() const;
     static std::vector<std::uint8_t> encode_req(const PipeKey& k, const gfx::SpecConstants& spec);
     static bool decode_req(const std::vector<std::uint8_t>& b, PipeKey* k, gfx::SpecConstants* spec);
-    VkSampler sampler(const gfx::NvTexStage& st, int levels);
+    VkSampler sampler(const gfx::NvTexStage& st, int levels, int slot = -1);
     Img* texture(const std::shared_ptr<const gfx::NvTexture>& tp);
     bool upload_levels(Img& im, const gfx::NvTexture& t);
     void evict_textures(std::uint64_t need);
@@ -780,6 +784,14 @@ private:
     };
     using DescCache = std::unordered_map<DescKey, VkDescriptorSet, DescKeyHash>;
     DescCache dcache_;   // sets of the current context's pool (cleared with it)
+    // rc11 P5: the previous draw's descriptor key and set in dcache_ (VK_NULL_HANDLE whenever dcache_ is cleared, swapped
+    // or purged), so a draw with the same views, samplers and vertex buffer skips the set lookup. NGB_PGRAPH_DRAW_CACHE=0
+    // turns it off with the other draw-path savings.
+    DescKey last_dk_{};
+    VkDescriptorSet last_set_ = VK_NULL_HANDLE;
+    // The sampler each texture stage got last (key, handle): the same stage settings skip the samplers_ lookup.
+    std::uint32_t smp_key_[4] = {~0u, ~0u, ~0u, ~0u};
+    VkSampler smp_last_[4] = {};
     std::vector<std::uint32_t> words_, last_words_;
     // ADR 0041: the packed combiner words of the last combiner generation and fog colour (pack_uber_state skipped
     // while they match). NGB_PGRAPH_KELVIN_DIRTY=0 makes Kelvin send generation 0, which never matches.
