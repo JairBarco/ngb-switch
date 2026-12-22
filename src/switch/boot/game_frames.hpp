@@ -174,6 +174,8 @@ public:
         // rc11 stall attribution: full GPU drains (count, ns), render targets created, and the guest's waits on a full
         // or two-flips-ahead render split queue (us).
         std::uint64_t idle_waits = 0, idle_ns = 0, targets_created = 0, parse_stall_us = 0;
+        // rc11 P3 texture uploads: time and bytes through staging, submits forced by a full staging ring, deferrals.
+        std::uint64_t upload_ns = 0, upload_bytes = 0, staging_flushes = 0, uploads_deferred = 0;
     };
     RenderPhases render_phases() const;
     // "RENDER_PHASES flips=N per_flip busy_ms=... transform_ms=... ..." over the flips between prev and now (ms per

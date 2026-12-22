@@ -114,6 +114,7 @@ void RenderSplit::refresh_caps() {
     set(gpu_ff_, target_->gpu_ff());
     set(gpu_vp_, target_->gpu_vp());
     set(bc_, target_->texture_bc());
+    set(movie_, target_->texture_movie());
     set(fatal_, target_->fatal());
 }
 
