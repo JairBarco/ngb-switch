@@ -34,6 +34,7 @@ constexpr const char* kStart = "START";
 constexpr const char* kVkDeviceOk = "VK_DEVICE_OK";
 constexpr const char* kVkDeviceSkipped = "VK_DEVICE_SKIPPED";   // built without NXVK
 constexpr const char* kVkDeviceFail = "VK_DEVICE_FAIL";         // NXVK build, device or swapchain refused: fb fallback
+constexpr const char* kVkFeatures = "VK_FEATURES";                // boot feature probe (summarize_vk_features)
 constexpr const char* kVkCaps = "VK_CAPS";                      // capability probe summary (summarize_vk_caps)
 constexpr const char* kDisplayOk = "DISPLAY_OK";
 constexpr const char* kClearOk = "CLEAR_OK";

@@ -112,7 +112,7 @@ card to the Mac before the next run overwrites them (`diag.json` and `diag.log` 
 
 - **Run:** launch `ngb-hello-vk` handheld, then docked (dock it while it runs), then `+`. Rename the log
   `hello-vk.log`.
-- **Look for:** `VK_DEVICE_OK` and one `VK_CAPS` line (dynamic rendering, synchronization2, push descriptors,
+- **Look for:** `VK_DEVICE_OK` and one `VK_FEATURES` line (extended dynamic state 1/2/3 and sub-features, shader_object, pipeline library, timeline semaphores; report only) and one `VK_CAPS` line (dynamic rendering, synchronization2, push descriptors,
   anisotropy), `DISPLAY_OK backend=vulkan ...`, `CLEAR_OK ... path=gpu-clear`, `MODE_CHANGE` at the dock with the
   swapchain recreated.
 - **Attach:** `hello-vk.log`, a photo of the screen.
