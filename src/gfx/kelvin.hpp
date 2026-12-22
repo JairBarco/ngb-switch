@@ -57,6 +57,9 @@ struct KelvinStats {
     // CPU decodes (texture cache misses: every level, render-thread time) and movie frames (rc11, NvTexture::movie):
     // frames copied as they are (no hash, no decode), their time, guest buffers promoted to movie streams.
     std::uint64_t tex_decode_ns = 0, tex_decode_calls = 0, movie_frames = 0, movie_copy_ns = 0, movie_streams = 0;
+    // Texture stages decoded, by the title's own max anisotropy (SET_TEXTURE_CONTROL0 LOG_MAX_ANISO: 1x, 2x, 4x, 8x), and
+    // how many of them filter trilinearly (linear min, linear between levels): does the title ask for anisotropy itself?
+    std::uint64_t tex_title_aniso[4] = {0, 0, 0, 0}, tex_trilinear = 0;
     // Draw kinds (local triage, counts only): transform program vs fixed function, FF with lighting, fog.
     std::uint64_t draws_vp = 0, draws_ff = 0, draws_ff_lit = 0;
     std::uint64_t draws_ff_gpu = 0;         // fixed-function draws transformed by the renderer's FF vertex shader (ADR 0028)

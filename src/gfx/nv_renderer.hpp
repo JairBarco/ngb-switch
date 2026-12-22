@@ -92,6 +92,9 @@ struct NvTexStage {
     bool mag_linear = false, min_linear = false;
     std::uint8_t mip = 0;  // 0 = level 0 only, 1 = nearest level, 2 = linear between levels
     float lod_bias = 0.0f; // the title's own mip LOD bias (SET_TEXTURE_FILTER bits 0-12, signed, 1/256 units), in levels
+    // The title's own max anisotropy for this stage (SET_TEXTURE_CONTROL0 bits 4-5, LOG_MAX_ANISO: 1, 2, 4 or 8). The
+    // renderer filters at least this much (as the NV2A did) and at most the device limit; the preset may raise it.
+    std::uint8_t max_aniso = 1;
     NvWrap wrap_u = NvWrap::Wrap, wrap_v = NvWrap::Wrap;
     Vec4 border;
     // BumpEnv / BumpEnvLum (SET_TEXTURE_SET_BUMP_ENV_MAT/SCALE/OFFSET, SET_SHADER_OTHER_STAGE_INPUT): the offset is

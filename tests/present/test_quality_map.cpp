@@ -14,7 +14,7 @@ TEST(presets_map_to_the_renderer_knobs) {
     const Row rows[] = {
         {settings::QualityPreset::Performance, false, 0.75, 1, 1, 0.0f},
         {settings::QualityPreset::Performance, true, 1.0, 1, 1, 0.0f},
-        {settings::QualityPreset::Balanced, false, 1.5, 2, 1, 0.0f},
+        {settings::QualityPreset::Balanced, false, 1.5, 4, 1, 0.0f},
         {settings::QualityPreset::Balanced, true, 2.25, 4, 1, 0.0f},
         {settings::QualityPreset::Quality, false, 2.25, 8, 2, 0.0f},
         {settings::QualityPreset::Quality, true, 2.5, 8, 2, 0.0f},

@@ -51,7 +51,7 @@ Preset bundles (`src/settings/settings.cpp`, `kBundles`) and what the renderer r
 | Preset | Handheld: scale, AF, MSAA | Docked: scale, AF, MSAA | fps lock |
 |---|---|---|---|
 | Performance (rc10.1) | 0.75 (360 lines), 1x, off; shadows Low | 1.0 (480p), 1x, off; shadows Low | 30 (2-tick when the build can, else the present lock) |
-| Balanced | 1.5, 2x, off | 2.25 (1080p), 4x, off | 60 |
+| Balanced | 1.5, 4x (2x before settings v15), off | 2.25 (1080p), 4x, off | 60 |
 | Quality | 2.25 (1080p), 8x, 2x | 2.5, 8x, 2x | 60 |
 | Enhanced (experimental) | 2.5, 16x, 2x | 3.0, 16x, 4x | 60 |
 
