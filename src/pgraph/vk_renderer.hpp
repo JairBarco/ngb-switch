@@ -229,6 +229,7 @@ public:
         std::uint64_t draw_wait_timeouts = 0;  // waits that hit kDrawWaitCapMs (the draw was then skipped)
         std::uint64_t draw_wait_frame_caps = 0;   // frames whose waits used up kDrawWaitFrameCapMs (rc9)
         std::uint64_t urgent_built = 0;           // rc11 P1: twins the urgent compile thread built
+        std::uint64_t twins_early = 0;            // rc11: recipes whose uber twin was queued at load (request_twins)
         double urgent_ms = 0;
         double draw_wait_frame_max_ms = 0;        // longest total wait in one frame (rc9)
         std::uint64_t prewarm_left = 0;        // recipes not handed to the worker yet (published per frame)
@@ -541,6 +542,7 @@ private:
     std::size_t prewarm_inflight_ = 0;   // released to the worker, not yet drained
     std::uint64_t uber_at_tick_ = 0;
     std::size_t merge_recipes(gfx::BlobCache& store);
+    void request_twins(const std::vector<gfx::PrewarmItem>& items);
     void release_prewarm(std::vector<gfx::PrewarmItem> items);
     std::vector<std::string> seed_paths_;
     std::vector<int> also_samples_;

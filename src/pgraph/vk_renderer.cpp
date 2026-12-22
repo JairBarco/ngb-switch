@@ -2233,6 +2233,7 @@ std::size_t VkNvRenderer::merge_recipes(gfx::BlobCache& store) {
     }
     const std::size_t n = items.size();
     pstats_.recipes_loaded += n;
+    request_twins(items);
     const std::size_t kept = prewarm_.add(std::move(items));
     pstats_.recipes_skipped += n - kept;
     return kept;
@@ -2250,6 +2251,25 @@ std::size_t VkNvRenderer::add_prewarm_recipes(gfx::FileSystem& fs, const std::st
     const std::size_t n = merge_recipes(store);
     if (spec_mode_ != SpecPipelines::Off) prewarm_tick();
     return n;
+}
+
+// rc11: the uber twin of every known recipe is queued as soon as the list is loaded, not when the prewarm schedule
+// reaches the recipe (it releases a few per frame): twins are few (about 250 for the title) and the urgent compile lane
+// builds them ahead of the specialised work, so a scene's first draws find their twin instead of waiting or being
+// skipped. Frames are unchanged (the same pipelines, built earlier). NGB_PGRAPH_TWINS_EARLY=0: the rc10 drip.
+void VkNvRenderer::request_twins(const std::vector<gfx::PrewarmItem>& items) {
+    static const bool on = [] { const char* e = std::getenv("NGB_PGRAPH_TWINS_EARLY"); return !(e && e[0] == '0'); }();
+    if (!on || !async_uber_ || spec_mode_ != SpecPipelines::Async) return;
+    for (const gfx::PrewarmItem& it : items) {
+        PipeKey k;
+        gfx::SpecConstants spec;
+        if (!decode_req(it.bytes, &k, &spec)) continue;
+        if (dynstate_) std::get<5>(k) &= kDynKeep;
+        std::get<7>(k) = it.samples ? static_cast<unsigned>(it.samples) : static_cast<unsigned>(samples_);
+        std::get<9>(k) = 0;
+        request_uber(k, true);
+        ++pstats_.twins_early;
+    }
 }
 
 void VkNvRenderer::release_prewarm(std::vector<gfx::PrewarmItem> items) {
