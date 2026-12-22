@@ -219,8 +219,9 @@ Rules (defaults in `Stable30Config`):
 - a frame is late when it took more than 36 ms (33.3 ms plus jitter; under the vsync lock the next value is 50 ms);
 - down one level when at least 10 % of a window's frames are late in two windows in a row, or at once when half of one
   window is late; never two levels in one decision, and no change sooner than 2 s after the previous one;
-- the knobs only buy GPU time, so a late window whose GPU time per frame is under 12 ms is counted as CPU bound
-  (`cpu_bound=` in the diag line) and does not step;
+- the knobs only buy GPU time, so a late window whose GPU time per flip is under 18 ms (just under the 20 ms knee of
+  section 4, where the render thread starts to wait on fences) is counted as CPU bound (`cpu_bound=` in the diag line)
+  and does not step;
 - up one level after ten windows in a row without a late frame and with the busiest stage under 25 ms;
 - a step up undone within 20 s locks step-ups out for 20 s, doubling each time up to 10 min (no oscillation at an edge);
 - windows with fewer than five game frames (loading, a paused or parked game, the menu) decide nothing;

@@ -38,9 +38,10 @@ struct Stable30Config {
     int down_windows = 2;          // ... for this many windows in a row
     double jump_share = 0.50;      // or at once when one window is this bad
     // Quality knobs only buy GPU time. A late window whose GPU time per frame is under this is CPU bound (guest or
-    // render thread): stepping down would cost image quality for nothing, so it is only counted. 0: no gate. A window
-    // without a GPU time (no timestamps) passes the gate.
-    double gpu_gate_ms = 12.0;
+    // render thread): stepping down would cost image quality for nothing, so it is only counted. The default sits just
+    // under the console's GPU knee (about 20 ms per flip, where the render thread starts to wait on fences: dyn_res.hpp
+    // kDynResGpuKneeMs). 0: no gate. A window without a GPU time (no timestamps) passes the gate.
+    double gpu_gate_ms = 18.0;
     double up_work_ms = 25.0;      // step up when no frame was late and the busiest stage stayed under this ...
     int up_windows = 10;           // ... for this many windows in a row
     double cooldown_ms = 2000;     // no change sooner than this after the previous one

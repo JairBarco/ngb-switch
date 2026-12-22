@@ -538,7 +538,7 @@ std::unique_ptr<HostFrames> HostFrames::start(const Options& o, std::string* err
             impl->vk.set_prewarm_also_samples({1, 2});   // as the console does (#298): both preset MSAA counts are prewarmed
             impl->compositor.set_fsr_prewarm(true);
             std::fprintf(stderr, "[pgraph] STABLE30 on avail=0x%x floor=%.3f gpu_gate_ms=%.1f\n", impl->s30.available(),
-                         impl->s30_floor, sc.gpu_gate_ms);
+                         impl->s30_floor, impl->s30.config().gpu_gate_ms);
             if (const char* v = std::getenv("NGB_STABLE30_LEVEL")) {
                 impl->s30_on = false;   // pinned: no controller
                 bool f = false;

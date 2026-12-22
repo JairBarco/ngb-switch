@@ -1301,7 +1301,7 @@ int main(int argc, char** argv) {
     bool stable30_on = false, stable30_fsr = false, stable30_msaa_ready = false;
     int stable30_logged = -1;
     double stable30_floor = 1.0;
-    struct { std::int64_t take_ns = 0; double cpu_ms = 0, gpu_ms = 0; } s30_acc;
+    struct { std::int64_t take_ns = 0; double cpu_ms = 0; u64 flips = 0, gpu_us = 0; } s30_acc;
     // The quality in force: the preset's knobs, the scale dynamic resolution picked, then the Stable 30 level on top.
     auto quality_now = [&] {
         gfx::NvQuality q = quality_base;
@@ -1953,10 +1953,8 @@ int main(int argc, char** argv) {
                 cpu_now[2] = thread_cpu_ns(main_thread);
                 const present::WorkSample ws = work.on_frame(cpu_now, gpu_load.busy(), frame_ms);
                 session.ctl().push_frame_split(frame_ms, ws.cpu_ms, ws.gpu_ms);
-                if (stable30_on) {   // work between two new game frames (summed over the presents in between)
-                    if (ws.cpu_ms > 0) s30_acc.cpu_ms += ws.cpu_ms;
-                    if (ws.gpu_ms > 0) s30_acc.gpu_ms += ws.gpu_ms;
-                }
+                // Stable 30: the busiest thread's CPU time between two new game frames (summed over the presents between).
+                if (stable30_on && ws.cpu_ms > 0) s30_acc.cpu_ms += ws.cpu_ms;
                 if (have_game_frame) {
                     frame_stats.add(preset_label, pres->mode() == present::OutputMode::Docked, frame_ms);
                     if (profiler && sampler) {
@@ -2159,9 +2157,14 @@ int main(int argc, char** argv) {
             // open, HOME) and the first frame after one are not gameplay.
             const std::int64_t s30_now = now_ns();
             if (took_gpu) {
+                // GPU ms per flip since the previous sample: the renderer's timestamp queries, the number dynamic
+                // resolution and the 20 ms knee are based on (0 when the device has none: the gate then passes).
+                const boot::GameFrames::RenderPhases rp30 = frames.render_phases();
+                const double gpu30 = rp30.valid && rp30.flips > s30_acc.flips && s30_acc.flips
+                                         ? (rp30.gpu_us - s30_acc.gpu_us) / 1000.0 / static_cast<double>(rp30.flips - s30_acc.flips) : 0.0;
                 if (s30_acc.take_ns && !ngb_boot_parked() && !session.menu().is_open())
-                    stable30.frame({(s30_now - s30_acc.take_ns) / 1e6, s30_acc.cpu_ms, s30_acc.gpu_ms});
-                s30_acc = {s30_now, 0, 0};
+                    stable30.frame({(s30_now - s30_acc.take_ns) / 1e6, s30_acc.cpu_ms, gpu30});
+                s30_acc = {s30_now, 0, rp30.valid ? rp30.flips : 0, rp30.valid ? rp30.gpu_us : 0};
             } else if (ngb_boot_parked()) {
                 s30_acc.take_ns = 0;
             }
