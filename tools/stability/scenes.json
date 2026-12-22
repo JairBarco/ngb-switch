@@ -123,7 +123,7 @@
    "route": "gameplay.txt",
    "start_s": 240,
    "dur_s": 60,
-   "est_wall_s": 330,
+   "est_wall_s": 720,
    "provisional": false,
    "harness_args": [
     "--realtime",
@@ -133,7 +133,7 @@
     "30"
    ],
    "min_game_speed": 0.98,
-   "note": "ADR 0040: real-time vblank, 30 ms per flip (the rc4 console's frame cost), controller on; the run's game speed must stay >= 98 %"
+   "note": "ADR 0040: real-time vblank, 30 ms per flip (the rc4 console's frame cost), controller on; the run's game speed must stay >= 98 %. est_wall_s 720 (rc11): 330 s cut the run into a false hang/watchdog; the deterministic capture plus the 30 ms throttle run the guest at about 0.45x of the wall clock on the Mac (143 guest s in 330 wall s), so the 300 guest s need about 670 s. The quick budget (10 min) now skips it with a budget note; full runs get the whole window"
   }
  ]
 }

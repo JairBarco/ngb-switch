@@ -871,6 +871,7 @@ private:
     float max_aniso_ = 1.0f;
     // Honour the title's per-texture max anisotropy (NvTexStage::max_aniso). NGB_PGRAPH_ANISO_TITLE=0: off (A/B).
     bool aniso_title_ = true;
+    std::uint32_t aniso_logged_ = 0;   // maxAnisotropy values already logged (diag)
     gfx::NvQuality quality_;
     // Render-target size for a guest surface at the current scale (clamped to 1..4096).
     int scaled(int guest) const;
