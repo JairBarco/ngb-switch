@@ -998,6 +998,13 @@ TEST(vp_thread_plays_through_a_guest_thread_stall) {
     CHECK(started.load() == 1);
     CHECK(!r.apu.vp_threaded());
     CHECK(r.apu.pace_skipped_frames() == 0);
+    {   // rc11 diagnostics: the VP thread ran about every 2 ms, lateness / lock wait / chunk time are read and reset
+        const Apu::VpDiag d = r.apu.vp_diag_take();
+        CHECK(d.iters >= 20 && d.iters <= 200);
+        CHECK(d.late_max_ns < 1'000'000'000ull && d.lock_wait_max_ns < 1'000'000'000ull && d.chunk_max_ns < 1'000'000'000ull);
+        const Apu::VpDiag z = r.apu.vp_diag_take();
+        CHECK(z.iters == 0 && z.late_max_ns == 0 && z.lock_wait_max_ns == 0 && z.chunk_max_ns == 0);
+    }
     CHECK(double(frames) > 0.8 * ms * 1e6 / Apu::kFrameNs);
     CHECK(double(frames) < 1.1 * ms * 1e6 / Apu::kFrameNs + Apu::kVpThreadChunk);
     size_t loud = 0;
