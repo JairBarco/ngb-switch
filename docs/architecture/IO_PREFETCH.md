@@ -59,7 +59,8 @@ shipped or uploaded. Both commands refuse paths inside a git checkout.
 Without any tool, the runtime learns the list itself (`NGB_IO_PREFETCH_LEARN`, on by default): the first-touch order of
 this run's demand reads is written to the list path every 20 s and at exit when it holds more pairs than the loaded list.
 
-**Scene prefetch** (rc11 P3, `KernelConfig::io_scene_window`, `NGB_IO_SCENE=<blocks>`, default 64, 0 = off). The
+**Scene prefetch** (rc11 P3, `KernelConfig::io_scene_window`, `NGB_IO_SCENE=<blocks>`, off by default; 64 is the
+measured setting). The
 learner also writes a `#scene` line before a first-touch read that comes `io_scene_gap_ms` (1000, `NGB_IO_SCENE_GAP_MS`,
 0 = no marks) after the previous first-touch read, so each segment is one burst of new reads: one scene or zone load
 (`tools/ngb io-prefetch-list --scene-gap-ms` does the same from a trace, on guest time). Older builds read `#scene` as
@@ -76,8 +77,14 @@ a comment. On a segmented list the plain 16-pair lookahead still runs, and on to
   worker (files not opened yet are not even opened).
 
 All of it is background work on the I/O worker (below the guest's overlapped reads) into the same bounded cache, so the
-bytes a read returns and the guest-time completion points do not change (frames and audio are identical; checked on
-the harness, deterministic and realtime). Summary counters: `scene_switches`, `scene_queued`, `scene_cancelled`.
+bytes a read returns and the guest-time completion points do not change (deterministic harness run, scene on vs off:
+identical frames and WAV). Summary counters: `scene_switches`, `scene_queued`, `scene_cancelled`.
+
+Harness A/B (rc11, realtime gameplay route 240 s, zpack game files, `NGB_IO_SLOW_BLOCK_US=3000`, list learned on the
+same route): no list: IO blocked 1283 ms, max stall 47 ms, hit rate 0.934; plain list: 193 / 168 ms, 44 / 34 ms,
+0.993; scene on top (64): 173 ms, 44 ms, 0.994, wasted read-ahead 1197 vs 572 blocks. Frames of 100 ms or more: 0-1
+in every run (none from I/O). On a replayed route the plain list already covers the scene, so the window stays off;
+it may help where the route differs from the learned one (console data, U).
 
 **Overlapped reads** (`Kernel::read_async`, file_io.cpp). `NtReadFile` on a read-only drive (the game files) through
 a handle opened without `FILE_SYNCHRONOUS_IO_*` that passes an event or an APC returns `STATUS_PENDING` (on a writable

@@ -83,11 +83,13 @@ struct KernelConfig {
     // Host harness A/B only (NGB_IO_SLOW_BLOCK_US): host sleep per zpack block read from the backend, one at a time
     // (a slow card that read-ahead can hide, unlike io_slow_us). 0 = off; the console never sets it.
     uint32_t io_slow_block_us = 0;
-    // Scene prefetch (rc11 P3, NGB_IO_SCENE=<window>, 0 = off): with a learned list split into "#scene" segments, the
-    // active scene's blocks are read ahead up to this many blocks, never into the next segment, and a scene change
-    // drops the old scene's queued blocks. The learner starts a segment after io_scene_gap_ms without a first-touch
-    // read (NGB_IO_SCENE_GAP_MS, 0 = no marks).
-    uint32_t io_scene_window = 64;
+    // Scene prefetch (rc11 P3, NGB_IO_SCENE=<window>, off by default; 64 = the measured setting): with a learned list
+    // split into "#scene" segments, on top of the plain lookahead, the active scene's blocks are read ahead up to this
+    // many blocks, never into the next segment, and a scene change drops the old scene's queued blocks. Off because
+    // the harness A/B showed no gain over the plain list on a replayed route (IO blocked 173 ms vs 168-193 ms) for
+    // twice the wasted decodes. The learner always marks a segment after io_scene_gap_ms without a first-touch read
+    // (NGB_IO_SCENE_GAP_MS, 0 = no marks; older builds read the marks as comments).
+    uint32_t io_scene_window = 0;
     uint32_t io_scene_gap_ms = 1000;
     bool io_zpack = true;           // serve zpack containers under game/ (builds with NGB_HAVE_ZSTD only)
     bool io_prefetch = true;        // zpack read-ahead on the I/O worker (sequential + recorded list)
