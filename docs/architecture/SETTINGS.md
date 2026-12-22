@@ -20,7 +20,7 @@ Facts from prior research (repos read, not run). Items marked unverified were no
 What we take: nfsmw-nx's commented TOML and auto docked/handheld resolution; ngbrecomp's menu option list; defjam-sw's
 button-layout request. Unverified: that the ngbrecomp Switch fork switches resolution automatically on dock change.
 
-## 3. Schema (config_version = 14)
+## 3. Schema (config_version = 15)
 Global: `config_version`.
 
 `[general]`: `language` (string, "auto" or code), `profile_select` (auto|handheld|docked), `performance_overlay` (bool),
@@ -41,11 +41,19 @@ toggle on the Graphics page, live, greyed out ("Performance preset only") on any
 so choosing a preset keeps it. `NGB_PGRAPH_FSR=0` / `=1` in ngb-env.txt forces it off / on (still Performance only).
 Migration 12 to 13 changes nothing.
 
-v14 adds, per profile, `movie_upscaling` (bool, true): FSR1 (the same compositor EASU + RCAS pass) on movie frames only, on
-every preset: a frame into which the renderer drew a movie stream (#323 movie ring, 720x480 BGRA, at least 320x240) and
-which is smaller than the picture is upscaled with FSR1 instead of the linear blit (`gfx::movie_fsr_active`); every other
-frame is unchanged. The "Movie upscaling" toggle on the Graphics page, live; not part of a preset bundle.
+v14 adds, per profile, `movie_upscaling` (bool, true): FSR1 (the #313 EASU + RCAS shaders) on movie frames only, on every
+preset: each movie frame (#323 movie ring, 720x480 BGRA, at least 320x240) drawn into a render target larger than the frame
+is upscaled once by the renderer to that target's size, and the title's draw samples the upscaled image
+(`NvQuality::movie_fsr`, `gfx::movie_fsr_active`); every other draw is unchanged. The "Movie upscaling" toggle on the Graphics page, live; not part of a preset bundle.
 `NGB_PGRAPH_FSR_MOVIE=0` / `=1` in ngb-env.txt forces it off / on. Migration 13 to 14 changes nothing.
+
+v15 (per-preset texture filtering): the Balanced handheld bundle's `anisotropic` goes from 2 to 4 (Performance 1 = off,
+Balanced 4x, Quality 8x, Enhanced 16x in both modes), and the default handheld profile with it. Migration 14 to 15 rewrites
+no key; after loading a v14 file, a profile that was exactly a preset under the v14 bundles gets that preset's v15
+anisotropy (a stock Balanced handheld profile: 2 -> 4, still Balanced); any other profile keeps its value. The Graphics
+row is now "Texture filtering" ("Filtrado de texturas"): Off, 2x, 4x, 8x, 16x, live. Where the title sets its own
+per-texture max anisotropy (SET_TEXTURE_CONTROL0 LOG_MAX_ANISO), the renderer filters at least that much on that
+texture, as the NV2A did, and the preset may raise it (`NGB_PGRAPH_ANISO_TITLE=0` ignores the title's value).
 
 v10 adds `[general]` `skip_intro` (bool, false): the game NRO presses Start twice at fixed guest times during the notice screens and the intro movie (src/platform/skip_intro.hpp, OPEN_QUESTIONS BOOT-SKIP). Migration 9 to 10 changes nothing (new key has a default).
 

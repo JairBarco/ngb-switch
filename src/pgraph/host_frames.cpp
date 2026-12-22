@@ -617,6 +617,10 @@ std::string HostFrames::summary() const {
                   k.transform_ns / 1e6, k.state_ns / 1e6, k.renderer_ns / 1e6, (unsigned long long)k.vertices);
     out += t;
     // Where the producer (guest thread in sync mode, pusher thread in async) waited for the render thread.
+    std::snprintf(t, sizeof t, "\npgraph: flip spacing in vblanks n1=%llu n2=%llu n3=%llu n4=%llu n5p=%llu", (unsigned long long)c.flip_vbl[0],
+                  (unsigned long long)c.flip_vbl[1], (unsigned long long)c.flip_vbl[2], (unsigned long long)c.flip_vbl[3],
+                  (unsigned long long)c.flip_vbl[4]);
+    out += t;
     std::snprintf(t, sizeof t, "\npgraph: waits flip_waits=%llu flip_wait_ms=%.1f full_waits=%llu full_wait_ms=%.1f busy_ms=%.1f busy_cpu_ms=%.1f",
                   (unsigned long long)c.flip_waits, c.flip_wait_us / 1e3, (unsigned long long)c.full_waits, c.full_wait_us / 1e3,
                   c.busy_us / 1e3, c.busy_cpu_us / 1e3);
@@ -628,6 +632,12 @@ std::string HostFrames::summary() const {
     std::snprintf(t, sizeof t, "\npgraph: tex_decode ms=%.1f calls=%llu movie_frames=%llu movie_copy_ms=%.1f movie_streams=%llu",
                   k.tex_decode_ns / 1e6, (unsigned long long)k.tex_decode_calls, (unsigned long long)k.movie_frames,
                   k.movie_copy_ns / 1e6, (unsigned long long)k.movie_streams);
+    out += t;
+    // The title's own per-texture anisotropy (LOG_MAX_ANISO) over all decoded stages, and the trilinear ones (preset AF).
+    std::snprintf(t, sizeof t, "\npgraph: tex_stages title_aniso 1x=%llu 2x=%llu 4x=%llu 8x=%llu trilinear=%llu",
+                  (unsigned long long)k.tex_title_aniso[0], (unsigned long long)k.tex_title_aniso[1],
+                  (unsigned long long)k.tex_title_aniso[2], (unsigned long long)k.tex_title_aniso[3],
+                  (unsigned long long)k.tex_trilinear);
     out += t;
     std::snprintf(t, sizeof t,
                   "\npgraph: render_thread busy_ms=%.1f cpu_ms=%.1f batches=%llu present_ms=%.1f flips=%llu full_waits=%llu "

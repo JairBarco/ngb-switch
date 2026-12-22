@@ -10,7 +10,7 @@
 
 namespace ngb::settings {
 
-constexpr int kConfigVersion = 14;
+constexpr int kConfigVersion = 15;
 
 enum class OperationMode { Handheld, Docked };
 enum class ProfileSelect { Auto, Handheld, Docked };  // Auto follows the console's operation mode

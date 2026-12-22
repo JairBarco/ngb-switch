@@ -1688,6 +1688,11 @@ int main(int argc, char** argv) {
                           (unsigned long long)tc.flip_timeouts, (unsigned long long)(tc.full_wait_us / 1000),
                           (unsigned long long)tc.full_waits, waited / 1000000, rean, vb);
             diag_note(b);
+            // rc11: the game's flip spacing in vblanks (cumulative). 30 fps = n2; n3 with as many n1 = judder.
+            std::snprintf(b, sizeof b, "GFRAME_VBL n1=%llu n2=%llu n3=%llu n4=%llu n5p=%llu", (unsigned long long)tc.flip_vbl[0],
+                          (unsigned long long)tc.flip_vbl[1], (unsigned long long)tc.flip_vbl[2], (unsigned long long)tc.flip_vbl[3],
+                          (unsigned long long)tc.flip_vbl[4]);
+            diag_note(b);
         }
         diag_log.flush();
     };

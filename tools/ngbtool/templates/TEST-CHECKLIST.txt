@@ -110,6 +110,7 @@ switch/ngb-switch/, one KEY=VALUE per line. An unknown key is ignored (boot log:
   NGB_PGRAPH_TARGET_PARK=0  GPU drained on a resolution change (rc10): a stop when docking or changing the preset?
   NGB_PGRAPH_FSR=1          upscaler on (Performance preset only; =0 forces it off): sharper? artefacts at edges?
   NGB_PGRAPH_FSR_MOVIE=0    movie upscaling off (on by default): movies softer? any stutter difference in movies?
+  Texture filtering         Graphics page: Off / 4x / 8x (Balanced is 4x now): ground and walls sharper at an angle? gpu_ms?
   NGB_PGRAPH_DYNSTATE=1     extended dynamic state (only when VK_FEATURES says the console has it): any change?
   NGB_GAME_SPEED_LIGHT=0    quiet scenes slow to return to 60 (rc10): is rc11 smoother after fights?
   NGB_PGRAPH_PRESENT_COPY=1 the old present path
@@ -152,7 +153,8 @@ Diag lines: AUDIO and APU_VOICES (sound), PIPELINES (with stage counts) and HITC
 build), OC_* incl. OC_RESTORE and OC_LEAK_DETECTED (clocks), VK_FEATURES (console Vulkan features), ICALL (missed calls; send it
 when not 0),
 PROF_CLASS and WORST (slow frames), PUSHER, RENDER_PHASES, SPLIT, FRAMES (timing), GPU_PASSES (GPU time per pass, test
-11 only), CRASH (why a run ended).
+11 only), CRASH (why a run ended). GFRAME_VBL (new in rc11): how many 60 Hz refreshes each game frame stayed on screen.
+In play (30 fps) almost all should be n2; many n3 with as many n1 means uneven motion (judder): say if it looks jerky.
 
 Report template (copy it into your message)
 -------------------------------------------
