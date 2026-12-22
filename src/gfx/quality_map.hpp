@@ -57,4 +57,21 @@ inline DynResPlan dyn_res_plan_for(const settings::ResolvedGraphics& g, double k
     return p;
 }
 
+// rc11 FSR1 upscaler (opt-in, supervisor 2026-12-21: Performance preset only). The compositor replaces its linear blit of
+// the game frame with AMD FidelityFX FSR1 EASU + RCAS when the profile in use matches the Performance preset (which
+// renders below the screen size: dyn-res ceiling 0.75 handheld, floor 0.6) and its `upscaling` key is on. Balanced,
+// Quality, Enhanced and Custom never use it. NGB_PGRAPH_FSR=0 forces it off, =1 forces it on (still Performance only).
+enum class FsrOverride { None, Off, On };
+inline FsrOverride fsr_override_from(const char* env) {
+    if (!env || !env[0]) return FsrOverride::None;
+    return env[0] == '0' ? FsrOverride::Off : env[0] == '1' ? FsrOverride::On : FsrOverride::None;
+}
+inline bool fsr_preset_allows(const settings::GraphicsProfile& p, bool docked) {
+    return settings::detect_quality_preset(p, docked, false) == settings::QualityPreset::Performance;
+}
+inline bool fsr_active(const settings::ResolvedGraphics& g, FsrOverride o = FsrOverride::None) {
+    if (o == FsrOverride::Off || !fsr_preset_allows(g.profile, g.mode == settings::OperationMode::Docked)) return false;
+    return o == FsrOverride::On || g.profile.upscaling;
+}
+
 }  // namespace ngb::gfx

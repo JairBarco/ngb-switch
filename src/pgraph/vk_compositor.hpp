@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Zero-copy present, GPU side (ADR 0025 amendment 5, GFX-13; overlay on the GPU, F3 / M6-4). Records into a target image
 // a backend hands out (present::GpuTarget: a swapchain image on the Switch, an offscreen image on the host):
-//   1. the renderer's GpuFrame blitted (scaled) into the whole target, or a clear when there is no game frame yet;
+//   1. the renderer's GpuFrame blitted (scaled) into the whole target, or a clear when there is no game frame yet; with
+//      Filter::Fsr and a frame smaller than the picture, AMD FidelityFX FSR1 instead (EASU upscale into an image of the
+//      picture size, then RCAS sharpening into the target; opt-in, Performance preset only, Settings "Upscaling");
 //   2. the overlay DrawList (rectangles and the overlay's 8x16 bitmap font) drawn on top with straight-alpha blending,
 //      the same maths as the software rasteriser (src/overlay/raster.cpp) up to rounding.
 // No CPU pixel touches the frame. Portable Vulkan 1.0, entry points through vkGetInstanceProcAddr like vk_renderer.
@@ -25,7 +27,10 @@ namespace ngb::pgraph {
 
 class VkCompositor {
 public:
-    enum class Filter : std::uint8_t { Nearest, Linear };
+    // Fsr: FSR1 EASU + RCAS when the frame is an upscale (no axis larger than the picture, one smaller), else the Linear blit. Linear and
+    // Nearest never touch an FSR object (frames bit-identical to a build without FSR).
+    enum class Filter : std::uint8_t { Nearest, Linear, Fsr };
+    static constexpr float kFsrSharpnessDefault = 0.25f;   // RCAS stops (AMD FSR1 sample default; 0 = strongest)
     static constexpr std::uint32_t kSlots = 4;   // >= every backend's frames in flight
 
     VkCompositor() = default;
@@ -49,6 +54,12 @@ public:
     const std::string& error() const { return err_; }
     std::uint64_t glyph_uploads() const { return glyph_uploads_; }
     std::uint64_t quads() const { return quads_; }
+    // FSR1 (Filter::Fsr): RCAS sharpness in stops (clamped to 0..2), frames upscaled with it so far, and why it is off
+    // for good when its objects could not be created (then Filter::Fsr records the Linear blit).
+    void set_fsr_sharpness(float stops) { fsr_sharp_ = stops < 0.0f ? 0.0f : stops > 2.0f ? 2.0f : stops; }
+    float fsr_sharpness() const { return fsr_sharp_; }
+    std::uint64_t fsr_frames() const { return fsr_frames_; }
+    const std::string& fsr_error() const { return fsr_err_; }
 
 private:
     struct Vtx {
@@ -73,6 +84,14 @@ private:
     void drop_targets();
     Target* target_for(const present::GpuTarget& t);
     int glyph_slot(std::uint32_t cp, std::vector<std::uint32_t>* uploads);
+    std::uint32_t memory_type(std::uint32_t bits, VkMemoryPropertyFlags want) const;
+    bool fsr_open();
+    void fsr_close();
+    bool fsr_fail(const char* step, VkResult r);
+    bool fsr_pipeline(VkRenderPass rp, VkShaderModule fs, VkPipeline* out);
+    bool fsr_mid(int w, int h);
+    bool fsr_prepare(const present::GpuTarget& t, int w, int h);
+    void fsr_record(VkCommandBuffer cmd, const present::GpuTarget& t, const GpuFrame& src, int px0, int py0, int px1, int py1);
     void build(const overlay::DrawList& dl, std::vector<Vtx>* v, std::vector<std::uint32_t>* uploads);
 
 #define NGB_CO_INSTANCE_FNS(X) X(GetPhysicalDeviceMemoryProperties) X(GetDeviceProcAddr)
@@ -118,6 +137,29 @@ private:
     std::map<VkImage, Target> targets_;
     std::uint64_t generation_ = 0;
     std::uint64_t glyph_uploads_ = 0, quads_ = 0;
+
+    // FSR1, created on the first Filter::Fsr frame. One intermediate image (EASU output, picture size): every frame's
+    // passes are on the one queue, and the render pass dependencies order a frame's EASU write after the previous
+    // frame's RCAS read. One EASU descriptor set per slot (the source image changes each frame).
+    bool fsr_failed_ = false;
+    std::string fsr_err_;
+    float fsr_sharp_ = kFsrSharpnessDefault;
+    std::uint64_t fsr_frames_ = 0;
+    VkSampler fsr_linear_ = VK_NULL_HANDLE;
+    VkDescriptorSetLayout fsr_dsl_ = VK_NULL_HANDLE;
+    VkDescriptorPool fsr_dpool_ = VK_NULL_HANDLE;
+    VkDescriptorSet easu_set_[kSlots] = {};
+    VkDescriptorSet rcas_set_ = VK_NULL_HANDLE;
+    VkPipelineLayout fsr_pl_ = VK_NULL_HANDLE;
+    VkShaderModule fsr_vs_ = VK_NULL_HANDLE, easu_fs_ = VK_NULL_HANDLE, rcas_fs_ = VK_NULL_HANDLE;
+    VkRenderPass easu_rp_ = VK_NULL_HANDLE;
+    VkPipeline easu_pipe_ = VK_NULL_HANDLE;
+    VkPipeline rcas_pipe_ = VK_NULL_HANDLE;   // against rp_ (target format); dropped with it
+    VkImage mid_ = VK_NULL_HANDLE;
+    VkDeviceMemory mid_mem_ = VK_NULL_HANDLE;
+    VkImageView mid_view_ = VK_NULL_HANDLE;
+    VkFramebuffer mid_fb_ = VK_NULL_HANDLE;
+    int mid_w_ = 0, mid_h_ = 0;
 };
 
 }  // namespace ngb::pgraph

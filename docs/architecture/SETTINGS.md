@@ -20,7 +20,7 @@ Facts from prior research (repos read, not run). Items marked unverified were no
 What we take: nfsmw-nx's commented TOML and auto docked/handheld resolution; ngbrecomp's menu option list; defjam-sw's
 button-layout request. Unverified: that the ngbrecomp Switch fork switches resolution automatically on dock change.
 
-## 3. Schema (config_version = 12)
+## 3. Schema (config_version = 13)
 Global: `config_version`.
 
 `[general]`: `language` (string, "auto" or code), `profile_select` (auto|handheld|docked), `performance_overlay` (bool),
@@ -33,6 +33,13 @@ v11 adds `[general]` `profile` (bool, false) and `profile_hz` (20-2000, 500): th
 v12 adds `[audio]` `room_reverb` (bool, false): the I3DL2 room reverb on the 3D sounds (ADR 0047), the "Room reverb"
 toggle on the General page, live; `NGB_APU_REVERB=1` / `=0` in ngb-env.txt overrides it. Migration 11 to 12 changes
 nothing.
+
+v13 adds, per profile, `upscaling` (bool, false): the FSR1 upscaler (AMD FidelityFX EASU + RCAS, MIT, docs/ATTRIBUTION.md)
+in the compositor, from the render size to the screen instead of the linear blit. Used only while the profile matches the
+Performance preset (`gfx::fsr_active`); Balanced, Quality, Enhanced and Custom never use it. The "Upscaling (FSR 1)"
+toggle on the Graphics page, live, greyed out ("Performance preset only") on any other preset; not part of a preset bundle,
+so choosing a preset keeps it. `NGB_PGRAPH_FSR=0` / `=1` in ngb-env.txt forces it off / on (still Performance only).
+Migration 12 to 13 changes nothing.
 
 v10 adds `[general]` `skip_intro` (bool, false): the game NRO presses Start twice at fixed guest times during the notice screens and the intro movie (src/platform/skip_intro.hpp, OPEN_QUESTIONS BOOT-SKIP). Migration 9 to 10 changes nothing (new key has a default).
 
@@ -280,6 +287,7 @@ resolved 720p/1080p, so a stock Balanced profile logged `preset=custom` in every
 | `hud` (the game's own HUD) | none: switching it off needs a game-logic patch, which the port does not do | menu test (not listed) | HIDDEN |
 | Presets Performance / Balanced / Quality / Enhanced | live (bundle of the keys above); detection fixed | `settings_test` "preset_detection_sees_through_resolution_auto", `test_effective_state` "each_preset_reports_its_own_size_and_name" | FIXED (detection) |
 | `master_volume` | live: `platform::GainSink` at the output stage, 0..100 % linear, ramped over one block; the console volume still applies after it | `tests/platform/test_audio.cpp` "master_volume_gain_sink_scales_live_and_100_is_exact" | FIXED; UNVERIFIED on console |
+| `upscaling` | live: the compositor's next frame (`VkCompositor::Filter::Fsr`, RCAS sharpness 0.25 stops, AMD sample default); Performance preset only | `tests/present/test_quality_map.cpp` "fsr_only_in_performance_and_only_when_asked", `tests/overlay/test_menu.cpp` "upscaling_toggle_only_in_performance", `tests/pgraph/test_vk_present.cpp` "fsr_upscale_*" | FIXED; UNVERIFIED on console (cost from the console's gpu_ms A/B) |
 | `room_reverb` | live: `ApuAudio::set_reverb`, applied by the audio thread between frames; the I3DL2 send (mixbin 10) through `I3dl2Reverb` (I3DL2 default environment) | `tests/devices/test_apu_audio.cpp` "room_reverb_*" | FIXED; UNVERIFIED on console |
 | `layout_preset`, `[controls]`, `deadzone_*`, `rumble_strength` | live (`input_config_from` on every apply) | `tests/platform`, `tests/overlay/test_session` | OK |
 | `camera_sensitivity`, `invert_camera_y` | live: an input-layer transform on the right stick (`platform::apply_camera`: percent scale with magnitude clamped to full travel, Y negated) before the game sees the pad | `tests/platform/test_input.cpp` "camera_sensitivity_and_invert_y_change_the_right_stick_only" | FIXED; UNVERIFIED on console |

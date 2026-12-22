@@ -180,6 +180,85 @@ TEST(scaled_output_matches_the_linear_blit_reference) {
     check_golden("present_scaled", ref, got, 3, static_cast<std::size_t>(W * H / 100));
 }
 
+// FSR1 (Filter::Fsr, Performance preset with Settings "Upscaling"): an upscale goes through EASU + RCAS. The picture is
+// the same image as the linear blit up to the filter (close on average, not equal), edges come out with more contrast,
+// the overlay is still drawn on top, and the source frame is left in TRANSFER_SRC_OPTIMAL with its pixels (the renderer's
+// read_snapshot reads it back). No upscale (same size): the blit, untouched, and no FSR frame counted.
+namespace {
+double gradient_energy(const ngb::overlay::Image& im, int x0, int y0, int x1, int y1) {
+    double e = 0.0;
+    for (int y = y0; y < y1 - 1; ++y)
+        for (int x = x0; x < x1 - 1; ++x)
+            for (int c = 0; c < 3; ++c) {
+                const int p = im.rgba[(static_cast<std::size_t>(y) * im.w + x) * 4 + c];
+                const int dx = im.rgba[(static_cast<std::size_t>(y) * im.w + x + 1) * 4 + c] - p;
+                const int dy = im.rgba[(static_cast<std::size_t>(y + 1) * im.w + x) * 4 + c] - p;
+                e += dx * dx + dy * dy;
+            }
+    return e;
+}
+double mean_abs_delta(const ngb::overlay::Image& a, const ngb::overlay::Image& b) {
+    double d = 0.0;
+    std::size_t n = 0;
+    for (std::size_t i = 0; i < a.rgba.size() && i < b.rgba.size(); ++i)
+        if (i % 4 != 3) { d += std::abs(int(a.rgba[i]) - int(b.rgba[i])); ++n; }
+    return n ? d / n : 0.0;
+}
+}  // namespace
+
+TEST(fsr_upscale_is_the_linear_picture_with_sharper_edges) {
+    GpuFrame f;
+    ngb::overlay::Image base;
+    CHECK(snapshot_of(ngbt_nv::scene_mip_yuv(), &f, &base));
+    const int W = f.w * 2 + f.w / 2, H = f.h * 2 + f.h / 2;   // 2.5x, about 0.6 -> 1.5 of the console's 480 lines
+    VkOffscreenBackend be(g_vk->shared(), VK_FORMAT_R8G8B8A8_UNORM);
+    CHECK(be.open({W, H}));
+    const DrawList none;
+    ngb::overlay::Image lin, fsr;
+    const std::uint64_t n0 = g_comp->fsr_frames();
+    CHECK(present_gpu(be, &f, none, Color{}, VkCompositor::Filter::Linear, &lin));
+    CHECK(g_comp->fsr_frames() == n0);
+    CHECK(present_gpu(be, &f, none, Color{}, VkCompositor::Filter::Fsr, &fsr));
+    CHECK_MSG(g_comp->fsr_frames() == n0 + 1, g_comp->fsr_error());
+    CHECK(fsr.w == W && fsr.h == H);
+    const double mad = mean_abs_delta(fsr, lin);
+    const double e_lin = gradient_energy(lin, 0, 0, W, H), e_fsr = gradient_energy(fsr, 0, 0, W, H);
+    std::printf("  fsr vs linear: mean |delta| %.2f, gradient energy x%.3f\n", mad, e_lin > 0 ? e_fsr / e_lin : 0.0);
+    CHECK(mad > 0.0 && mad < 12.0);
+    CHECK(e_fsr > e_lin);
+    // The source frame is back in TRANSFER_SRC_OPTIMAL with its pixels.
+    ngb::gfx::Image back;
+    CHECK(g_vk->read_snapshot(f, &back));
+    const ngb::gfx::CompareResult cr = ngb::gfx::compare_images(back, to_gfx(base), nullptr, 2);
+    CHECK(!cr.size_mismatch && cr.over_tolerance == 0);
+    // The overlay is drawn over the FSR picture as over the blit.
+    DrawList dl;
+    overlay_list(dl, W, H);
+    ngb::overlay::Image with_ol, ref = fsr;
+    ngb::overlay::render(dl, ref);
+    CHECK(present_gpu(be, &f, dl, Color{}, VkCompositor::Filter::Fsr, &with_ol));
+    const ngb::gfx::CompareResult ocr = ngb::gfx::compare_images(to_gfx(with_ol), to_gfx(ref), nullptr, 2);
+    CHECK(!ocr.size_mismatch && ocr.over_tolerance == 0);
+    // Pillarbox: the bars stay black, the picture is the FSR upscale.
+    const VkCompositor::Picture pic{W / 4, 0, W - W / 4, H};
+    ngb::overlay::Image pb;
+    CHECK(be.submit_gpu([&](const present::GpuTarget& t, present::GpuTargetState* s) {
+        return g_comp->record(t, &f, none, Color{}, VkCompositor::Filter::Fsr, s, &pic);
+    }) && be.read_last(&pb));
+    CHECK(g_comp->fsr_frames() == n0 + 3);
+    CHECK(pb.at(0, H / 2) == (Color{0, 0, 0, 255}) && pb.at(W - 1, H / 2) == (Color{0, 0, 0, 255}));
+    be.close();
+    // No upscale: the plain blit, bit for bit, and FSR not used.
+    VkOffscreenBackend same(g_vk->shared(), VK_FORMAT_R8G8B8A8_UNORM);
+    CHECK(same.open({f.w, f.h}));
+    ngb::overlay::Image a, b;
+    CHECK(present_gpu(same, &f, none, Color{}, VkCompositor::Filter::Linear, &a));
+    CHECK(present_gpu(same, &f, none, Color{}, VkCompositor::Filter::Fsr, &b));
+    CHECK(ngb::overlay::diff_pixels(a, b) == 0);
+    CHECK(g_comp->fsr_frames() == n0 + 3);
+    same.close();
+}
+
 // Screen size, end to end (rc4: the options changed nothing on the console): a Settings value -> resolve -> NvQuality ->
 // the renderer's real frame size -> the swapchain picture rectangle. Docked and handheld, each option before and after.
 // A 4:3 game (booted without widescreen) is a centred pillarbox with black bars; a widescreen game fills the swapchain.

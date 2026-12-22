@@ -1220,6 +1220,10 @@ int main(int argc, char** argv) {
         const char* e = std::getenv("NGB_DYN_RES_KNEE_MS");
         return e ? std::atof(e) : gfx::kDynResGpuKneeMs;
     }();
+    // rc11 FSR1 upscaler (gfx::fsr_active): the Performance preset with Settings "Upscaling" on; NGB_PGRAPH_FSR=0 in
+    // ngb-env.txt forces it off, =1 forces it on (still Performance only). Off: the compositor's linear blit, as before.
+    const gfx::FsrOverride fsr_override = gfx::fsr_override_from(std::getenv("NGB_PGRAPH_FSR"));
+    bool fsr_on = false, fsr_logged = false, fsr_fail_logged = false;
     gfx::DynResController dyn_res;
     gfx::NvQuality quality_base;
     struct { u64 at_ms = 0, flips = 0, gpu_us = 0; } dyn_prev;
@@ -1233,6 +1237,13 @@ int main(int argc, char** argv) {
             q.scale = dyn_res.scale();   // the starting step (Quality: native until the GPU shows headroom)
         }
         frames.set_quality(q);
+        const bool f = gfx::fsr_active(g, fsr_override);
+        if (f != fsr_on || !fsr_logged) {
+            fsr_on = f;
+            fsr_logged = true;
+            const std::string how = f ? "fsr1 easu+rcas sharpness=0.25" : "linear";
+            milestone("UPSCALER", how + (fsr_override == gfx::FsrOverride::None ? "" : " env=NGB_PGRAPH_FSR"));
+        }
         char b[128];
         std::snprintf(b, sizeof b, "scale=%.3f anisotropy=%d msaa=%d lod_bias=%.1f renderer=%s", q.scale, q.anisotropy, q.msaa,
                       static_cast<double>(q.lod_bias), boot::GameFrames::kind_name(frames.kind()));
@@ -1618,6 +1629,8 @@ int main(int argc, char** argv) {
         add("Preset", settings::to_string(e.preset));
         add("Anti-aliasing", e.msaa > 1 ? std::to_string(e.msaa) + "x MSAA" : std::string("off"));
         add("Anisotropy", std::to_string(e.aniso) + "x");
+        add("Upscaler", !fsr_on ? std::string("linear") : compositor.fsr_error().empty() ? std::string("FSR 1 (EASU + RCAS)")
+                                                                                          : "linear (FSR failed)");
         add("Master volume", std::to_string(audio.gain.percent()) + " %");
         add("Room reverb", audio.room_reverb ? "on" : "off");
         add("Camera", std::to_string(session.applied().input.camera_sensitivity) + " %" + (session.applied().input.invert_camera_y ? ", Y inverted" : ""));
@@ -2097,7 +2110,12 @@ int main(int argc, char** argv) {
                 const gfx::PicRect pr = gfx::picture_rect(t.extent.w, t.extent.h, widescreen_booted);
                 const pgraph::VkCompositor::Picture pic{pr.x0, pr.y0, pr.x1, pr.y1};
                 recorded = compositor.record(t, have_gpu_frame ? &f : nullptr, dl, present::kBootClear,
-                                             pgraph::VkCompositor::Filter::Linear, st, &pic);
+                                             fsr_on ? pgraph::VkCompositor::Filter::Fsr : pgraph::VkCompositor::Filter::Linear,
+                                             st, &pic);
+                if (fsr_on && !fsr_fail_logged && !compositor.fsr_error().empty()) {   // once: FSR failed, linear from now on
+                    fsr_fail_logged = true;
+                    milestone("UPSCALER", "linear reason=" + compositor.fsr_error());
+                }
                 return recorded;
             });
             if (!presented && !recorded && !(display.vulkan() && display.vulkan()->fatal())) {

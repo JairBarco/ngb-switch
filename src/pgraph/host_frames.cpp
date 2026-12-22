@@ -206,6 +206,7 @@ struct HostFrames::Impl final : PgraphTap::Consumer {
     // Readback-free flip (ADR 0025 amendment 4): the surface is copied on the GPU and submitted without a wait; only
     // the frames written as PNG (every Nth) are read back. NGB_PGRAPH_READBACK=1 restores a readback per flip.
     bool readback_all = false;
+    bool fsr = false;   // NGB_PGRAPH_PRESET=performance + NGB_PGRAPH_FSR=1: the compositor upscales with FSR1
     VkCompositor compositor;
     std::unique_ptr<VkOffscreenBackend> offscreen;
     std::unique_ptr<present::Presenter> gpu_presenter;
@@ -318,7 +319,7 @@ struct HostFrames::Impl final : PgraphTap::Consumer {
             ok = vk.snapshot(s, &f) &&
                  gpu_presenter->present_gpu([&](const present::GpuTarget& t, present::GpuTargetState* st) {
                      return compositor.record(t, &f, overlay_dl, overlay::Color{0, 0, 0, 255},
-                                              VkCompositor::Filter::Linear, st);
+                                              fsr ? VkCompositor::Filter::Fsr : VkCompositor::Filter::Linear, st);
                  });
             const bool want = backend->wants(backend->frames);
             if (ok && (want || flash_log)) {
@@ -404,8 +405,11 @@ std::unique_ptr<HostFrames> HostFrames::start(const Options& o, std::string* err
                 settings::Settings st;
                 settings::GraphicsProfile& gp = docked ? st.docked : st.handheld;
                 settings::apply_quality_preset(gp, static_cast<settings::QualityPreset>(qi), docked, true);
-                q = gfx::nv_quality_for(settings::resolve(
-                    st, docked ? settings::OperationMode::Docked : settings::OperationMode::Handheld));
+                const settings::ResolvedGraphics rg =
+                    settings::resolve(st, docked ? settings::OperationMode::Docked : settings::OperationMode::Handheld);
+                q = gfx::nv_quality_for(rg);
+                // rc11 FSR1, as on the console: NGB_PGRAPH_FSR=1 turns the preset's Settings "Upscaling" on (Performance only).
+                impl->fsr = gfx::fsr_active(rg, gfx::fsr_override_from(std::getenv("NGB_PGRAPH_FSR")));
             } else {
                 std::fprintf(stderr, "[pgraph] unknown NGB_PGRAPH_PRESET '%s'\n", pr);
             }
@@ -419,6 +423,7 @@ std::unique_ptr<HostFrames> HostFrames::start(const Options& o, std::string* err
         if (const char* v = std::getenv("NGB_PGRAPH_TEX_BUDGET_MB"))
             impl->vk.set_texture_budget(static_cast<std::uint64_t>(std::atof(v) * 1048576.0));
         impl->vk.set_quality(q);
+        if (impl->fsr) std::fprintf(stderr, "[pgraph] upscaler fsr1 easu+rcas (NGB_PGRAPH_FSR=1, Performance preset)\n");
         if (q != gfx::NvQuality())
             std::fprintf(stderr, "[pgraph] quality scale=%.3f anisotropy=%d msaa=%d lod_bias=%.1f\n", impl->vk.quality().scale,
                          impl->vk.quality().anisotropy, impl->vk.samples(), static_cast<double>(impl->vk.quality().lod_bias));
