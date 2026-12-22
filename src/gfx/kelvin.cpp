@@ -1354,6 +1354,7 @@ void Kelvin::sampler_params(const Tex& t, NvTexStage* out) {
         st.max_aniso = static_cast<std::uint8_t>(1u << la);
         ++st_.tex_title_aniso[la];
         if (st.min_linear && st.mip == 2) ++st_.tex_trilinear;
+        ++st_.tex_minf[minf & 7];
     }
     if (minf == 7) feature("convolution texture filter");
     auto wrap = [](unsigned v) {
