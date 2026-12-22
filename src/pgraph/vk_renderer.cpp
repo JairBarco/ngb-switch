@@ -12,6 +12,7 @@
 #include "pgraph_ff_vert_spv.h"
 #include "pgraph_vp_vert_spv.h"
 #include "pgraph_spec_frag_spv.h"
+#include "pgraph_bump_frag_spv.h"
 
 #include <algorithm>
 #include <chrono>
@@ -76,7 +77,13 @@ constexpr VkDeviceSize kVtxCap = 64u << 20, kIdxCap = 16u << 20, kUboCap = 8u <<
 // The vertex ring is also the FF vertex shader's attribute buffer (storage, ADR 0028).
 constexpr VkBufferUsageFlags kVtxUsage = VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
 constexpr std::uint32_t kMaxSets = 1024;
-constexpr std::size_t kUberBytes = gfx::kUberWords * 4;
+// The combiner words (pack_uber_state), then, for draws with a bump-env stage only, the bump-env block of
+// pgraph_bump.glsl (ngb_bump: 6 vec4). Those draws use the bump twin of the uber fragment shader (kBumpKey in the
+// pipeline key's depth/stencil/raster word) and never a specialised pipeline or a recipe, so every other pipeline is
+// built from the same SPIR-V and key as before.
+constexpr std::size_t kBumpWords = 24;
+constexpr std::uint64_t kBumpKey = 1ull << 47;
+constexpr std::size_t kUberBytes = (gfx::kUberWords + kBumpWords) * 4;
 constexpr std::size_t kFfStateBytes = gfx::kNvFfStateWords * 4, kFfDrawBytes = gfx::kNvFfDrawWords * 4;
 // VP blocks (ADR 0028 amendment 4): the program shares binding 7 with the FF state (its descriptor range is
 // kFfStateBytes, so a program slice reserves that much); the VP state is binding 8.
@@ -451,8 +458,22 @@ bool VkNvRenderer::init_common() {
         (i ? z24_sampled_ : z16_sampled_) = (fp.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT) != 0;
     }
     if (!queue_) vk_.GetDeviceQueue(dev_, qfi_, 0, &queue_);
-    // GPU time per submit (local measurement): two timestamps per context when the device has them.
-    if (props.limits.timestampComputeAndGraphics && props.limits.timestampPeriod > 0 && vk_.CreateQueryPool) {
+    // GPU time per submit (local measurement): two timestamps per context when the device has them. What decides is
+    // the queue family's timestampValidBits (a family with valid bits writes timestamps whatever
+    // timestampComputeAndGraphics says, which only promises it for every graphics and compute family); results are
+    // masked to those bits (gpu_ts_delta). rc11 R1: the console's NXVK reports both in the GPU_PASSES header line.
+    {
+        std::uint32_t qc = 0;
+        if (vk_.GetPhysicalDeviceQueueFamilyProperties) vk_.GetPhysicalDeviceQueueFamilyProperties(phys_, &qc, nullptr);
+        std::vector<VkQueueFamilyProperties> qf(qc);
+        if (qc) vk_.GetPhysicalDeviceQueueFamilyProperties(phys_, &qc, qf.data());
+        ts_bits_ = qfi_ < qc ? qf[qfi_].timestampValidBits : (props.limits.timestampComputeAndGraphics ? 64u : 0u);
+        char t[128];
+        std::snprintf(t, sizeof t, "ts_valid_bits=%u period_ns=%.3f compute_graphics=%d", ts_bits_,
+                      static_cast<double>(props.limits.timestampPeriod), props.limits.timestampComputeAndGraphics ? 1 : 0);
+        ts_status_ = t;
+    }
+    if (ts_bits_ > 0 && props.limits.timestampPeriod > 0 && vk_.CreateQueryPool) {
         VkQueryPoolCreateInfo qi{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
         qi.queryType = VK_QUERY_TYPE_TIMESTAMP;
         // NGB_PGRAPH_GPU_PASSES=1: room for a timestamp at every pass and transfer boundary (gpu_pass_prof.hpp).
@@ -620,6 +641,9 @@ bool VkNvRenderer::init_common() {
     smi.codeSize = sizeof(kPgraphSpecFragSpv);
     smi.pCode = kPgraphSpecFragSpv;
     if ((r = vk_.CreateShaderModule(dev_, &smi, nullptr, &specfs_)) != VK_SUCCESS) return fail("specialised combiner", r);
+    smi.codeSize = sizeof(kPgraphBumpFragSpv);
+    smi.pCode = kPgraphBumpFragSpv;
+    if ((r = vk_.CreateShaderModule(dev_, &smi, nullptr, &bumpfs_)) != VK_SUCCESS) return fail("bump fragment shader", r);
     {   // An empty pipeline cache until open_pipeline_cache() replaces it with the one on disk.
         VkPipelineCacheCreateInfo pci{VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO};
         if (vk_.CreatePipelineCache(dev_, &pci, nullptr, &pcache_) != VK_SUCCESS) pcache_ = VK_NULL_HANDLE;
@@ -716,6 +740,7 @@ void VkNvRenderer::close() {
         if (ffvs_) vk_.DestroyShaderModule(dev_, ffvs_, nullptr);
         if (vpvs_) vk_.DestroyShaderModule(dev_, vpvs_, nullptr);
         if (specfs_) vk_.DestroyShaderModule(dev_, specfs_, nullptr);
+        if (bumpfs_) vk_.DestroyShaderModule(dev_, bumpfs_, nullptr);
         for (auto& d : wdone_)
             if (d.pipe) vk_.DestroyPipeline(dev_, d.pipe, nullptr);
         if (pcache_) vk_.DestroyPipelineCache(dev_, pcache_, nullptr);
@@ -1044,8 +1069,9 @@ void VkNvRenderer::collect_gpu_time(VkQueryPool qp, bool* timed, std::vector<Gpu
     *timed = false;
     std::uint64_t t[2] = {0, 0};
     if (vk_.GetQueryPoolResults(dev_, qp, 0, 2, sizeof t, t, sizeof t[0], VK_QUERY_RESULT_64_BIT) == VK_SUCCESS &&
-        t[1] >= t[0]) {
-        work_.gpu_ms += static_cast<double>(t[1] - t[0]) * ts_period_ns_ / 1e6;
+        (ts_bits_ < 64 || t[1] >= t[0])) {
+        const std::uint64_t span = gpu_ts_delta(t[0], t[1], ts_bits_);
+        work_.gpu_ms += static_cast<double>(span) * ts_period_ns_ / 1e6;
         ++work_.gpu_submits;
         if (pass_q_ && segs && !segs->empty()) {
             const std::uint32_t n = static_cast<std::uint32_t>(segs->size());
@@ -1054,10 +1080,14 @@ void VkNvRenderer::collect_gpu_time(VkQueryPool qp, bool* timed, std::vector<Gpu
                 VK_SUCCESS) {
                 m[n] = t[1];
                 for (std::uint32_t i = 0; i < n; ++i) {
-                    // A timestamp written before its predecessor completed (BOTTOM_OF_PIPE is monotonic on one queue,
-                    // but be safe): the segment counts as zero.
-                    const std::uint64_t a = std::max(m[i], t[0]), b = std::max(m[i + 1], a);
-                    pass_stats_.add((*segs)[i], static_cast<double>(b - a) * ts_period_ns_ / 1e6);
+                    // Offsets from the command buffer's first timestamp (wrap-safe), clamped to the span. A timestamp
+                    // written before its predecessor completed (BOTTOM_OF_PIPE is monotonic on one queue, but be safe):
+                    // the segment counts as zero.
+                    const std::uint64_t a = std::min(gpu_ts_delta(t[0], m[i], ts_bits_), span);
+                    const std::uint64_t b = std::max(std::min(gpu_ts_delta(t[0], m[i + 1], ts_bits_), span), a);
+                    const double ms = static_cast<double>(b - a) * ts_period_ns_ / 1e6;
+                    pass_stats_.add((*segs)[i], ms);
+                    pass_table_.add((*segs)[i], ms);
                 }
             }
         }
@@ -1607,7 +1637,7 @@ VkPipeline VkNvRenderer::build_pipeline(const PipeKey& k, VkRenderPass rp, const
         if (!(ffk & (1u << 30))) st[0].pSpecializationInfo = &si;   // bit 30: the unspecialised uber FF shader
     }
     st[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT;
-    st[1].module = fs_;
+    st[1].module = (std::get<5>(k) & kBumpKey) ? bumpfs_ : fs_;
     st[1].pName = "main";
     // Specialised combiner (ADR 0028 option 4): the stage configuration as specialisation constants.
     VkSpecializationMapEntry fme[gfx::kSpecConstants];
@@ -1714,6 +1744,14 @@ VkPipeline VkNvRenderer::build_pipeline(const PipeKey& k, VkRenderPass rp, const
     const auto t0 = std::chrono::steady_clock::now();
     const VkResult r = vk_.CreateGraphicsPipelines(dev_, pcache_, 1, &gi, nullptr, &p);
     *took_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    if (r == VK_SUCCESS) {   // rc11 R3: the stages NVK compiles (module + specialisation data), PIPELINES stage_*
+        auto stage_id = [](VkShaderModule mod, const VkSpecializationInfo* sp) {
+            const std::uint64_t m = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(mod));
+            return sp ? gfx::hash64_fast(sp->pData, sp->dataSize, m) : gfx::hash64_fast(&m, sizeof m);
+        };
+        stage_modules_.note(stage_id(st[0].module, st[0].pSpecializationInfo),
+                            stage_id(st[1].module, st[1].pSpecializationInfo));
+    }
     *cache_hit = -1;
     if (feedback_ && (fb.flags & VK_PIPELINE_CREATION_FEEDBACK_VALID_BIT_EXT))
         *cache_hit = (fb.flags & VK_PIPELINE_CREATION_FEEDBACK_APPLICATION_PIPELINE_CACHE_HIT_BIT_EXT) ? 1 : 0;
@@ -1967,6 +2005,10 @@ void VkNvRenderer::drain_done() {
             } else if (!pipes_.emplace(d.key, d.pipe).second) {
                 vk_.DestroyPipeline(dev_, d.pipe, nullptr);
             } else {
+                if ((std::get<5>(d.key) & kBumpKey) && cache_fs_) {   // a bump twin's recipe is built (prewarmed.bin)
+                    auto rk = recipe_by_key_.find(d.key);
+                    if (rk != recipe_by_key_.end() && rk->second) done_keys_.insert(rk->second->key);
+                }
                 ++pstats_.uber_built;
                 pstats_.uber_compile_ms += d.ms;
                 if (d.hit > 0) ++pstats_.cache_hits;
@@ -2311,6 +2353,19 @@ void VkNvRenderer::release_prewarm(std::vector<gfx::PrewarmItem> items) {
         // Portability (rc10): a recipe recorded elsewhere (the Mac harness's shipped list, another MSAA setting) names
         // the sample count it was drawn with; draws here go to targets with this renderer's count.
         std::get<7>(k) = it.samples ? static_cast<unsigned>(it.samples) : static_cast<unsigned>(samples_);
+        if (std::get<5>(k) & kBumpKey) {
+            // A bump twin (recorded by a bump draw): the uber shader's bump variant only, no specialised pipeline.
+            std::get<9>(k) = 0;
+            if (cache_fs_ && !recipe_by_key_.count(k)) recipe_by_key_[k] = note_recipe(encode_req(k, gfx::SpecConstants{}), 0, nullptr);
+            if (!requested_.count(k) && pipes_.find(k) == pipes_.end()) {
+                request_uber(k, true);
+                if (requested_.count(k)) {
+                    ++pstats_.prewarm_released;
+                    ++pstats_.bump_prewarmed;
+                }
+            }
+            continue;
+        }
         std::get<9>(k) = spec_id_of(spec);
         const std::size_t before = pstats_.spec_requested;
         PipeKey uk = k;
@@ -2694,7 +2749,8 @@ VkNvRenderer::Img* VkNvRenderer::texture(const std::shared_ptr<const gfx::NvText
     if (t.bc && !(bc_ok_ && bc_allowed_)) return nullptr;   // Kelvin keeps blocks only when texture_bc() is true
     const int levels = t.levels();
     if (levels < 1) return nullptr;
-    const VkFormat fmt = t.bc == 1 ? VK_FORMAT_BC1_RGBA_UNORM_BLOCK
+    const VkFormat fmt = t.snorm ? VK_FORMAT_R8G8B8A8_SNORM
+                         : t.bc == 1 ? VK_FORMAT_BC1_RGBA_UNORM_BLOCK
                          : t.bc == 2 ? VK_FORMAT_BC2_UNORM_BLOCK
                          : t.bc == 3 ? VK_FORMAT_BC3_UNORM_BLOCK
                                      : kFormat;
@@ -2959,6 +3015,7 @@ void VkNvRenderer::draw_internal(const NvSurface& s, const NvDrawState& st, cons
     Img* tex[4] = {&dummy_, &dummy_, &dummy_, &dummy_};
     // 4 x texture info, then alpha test (x = func, 7 = always; y = reference 0-255), then per stage the share of its
     // render target a render-to-texture stage covers (x, y pairs).
+    bool bump_draw = false;   // a BumpEnv / BumpEnvLum stage: the bump twin of the uber shader draws it
     float info[kInfoFloats] = {};   // [28..31]: the title's own mip LOD bias per stage (SET_TEXTURE_FILTER), in levels
     info[16] = st.alpha.enable ? static_cast<float>(st.alpha.func & 7) : 7.0f;
     info[17] = static_cast<float>(st.alpha.ref);
@@ -2968,10 +3025,14 @@ void VkNvRenderer::draw_internal(const NvSurface& s, const NvDrawState& st, cons
     info[19] = quality_.lod_bias;
     for (int i = 0; i < 4; ++i) {
         const gfx::NvTexStage& ts = st.stages[static_cast<std::size_t>(i)];
-        info[4 * i] = static_cast<float>(static_cast<int>(ts.mode));
+        const bool bump_stage = (ts.mode == gfx::NvTexMode::BumpEnv || ts.mode == gfx::NvTexMode::BumpEnvLum) && i > 0;
+        bump_draw = bump_draw || bump_stage;
+        // A bump stage is a project2d lookup for ngb_sample; the bump twin (pgraph_bump.glsl) offsets its coordinates.
+        info[4 * i] = bump_stage ? 1.0f : static_cast<float>(static_cast<int>(ts.mode));
         info[4 * i + 1] = info[4 * i + 2] = 1.0f;
         info[4 * i + 3] = 0.0f;  // 1 = texture bound
-        if (ts.mode == gfx::NvTexMode::Project2D && ts.rt.valid()) {
+        const bool sampled = ts.mode == gfx::NvTexMode::Project2D || bump_stage;
+        if (sampled && ts.rt.valid()) {
             // Render to texture: sample the target itself, at the internal resolution. Normalised coordinates span the
             // texture (tex_w of the surface's surf_w pixels); unnormalised ones are texels of the surface.
             // The texture may cover only part of the surface: its wrap mode applies to its own region, so the
@@ -3002,7 +3063,7 @@ void VkNvRenderer::draw_internal(const NvSurface& s, const NvDrawState& st, cons
                 info[21 + 2 * i] = static_cast<float>(ts.zs.tex_h) / ts.zs.surf_h;
                 info[28 + i] = 1.0f / ts.zs.zdiv;
             }
-        } else if (ts.mode == gfx::NvTexMode::Project2D && ts.tex) {
+        } else if (sampled && ts.tex) {
             if (Img* im = texture(ts.tex)) {
                 tex[i] = im;
                 info[4 * i + 3] = 1.0f;
@@ -3033,10 +3094,29 @@ void VkNvRenderer::draw_internal(const NvSurface& s, const NvDrawState& st, cons
                   static_cast<std::uint64_t>(z.op_zfail & 7) << 36 | static_cast<std::uint64_t>(z.op_zpass & 7) << 39;
     }
     if (dynstate_) raw_zk_.insert(zk);
-    const PipeKey key{st.blend.enable, st.blend.sfactor, st.blend.dfactor, st.blend.equation, st.color_mask,
-                      dynstate_ ? (zk & kDynKeep) : zk,
-                      zt ? s.zeta_format : 0u, static_cast<unsigned>(tgt->samples),
-                      vp ? kVpVertexKey : ff ? (ff_specialise_ ? ff->variant.key() : 3u << 30) : 0u, 0u};
+    PipeKey key{st.blend.enable, st.blend.sfactor, st.blend.dfactor, st.blend.equation, st.color_mask,
+                (dynstate_ ? (zk & kDynKeep) : zk) | (bump_draw ? kBumpKey : 0),
+                zt ? s.zeta_format : 0u, static_cast<unsigned>(tgt->samples),
+                vp ? kVpVertexKey : ff ? (ff_specialise_ ? ff->variant.key() : 3u << 30) : 0u, 0u};
+    if (bump_draw && spec_mode_ != SpecPipelines::Off) {
+        // The bump twin is a recipe of its own (the key with kBumpKey, no specialisation constants): recorded so the
+        // next launch's prewarm builds it before the first bump draw. While it is still compiling (async), the draw
+        // goes through the ordinary pipelines for this state with the stage as project2d (no offset) instead of
+        // being skipped or waited for.
+        drain_done();
+        if (cache_fs_ && !recipe_by_key_.count(key)) recipe_by_key_[key] = note_recipe(encode_req(key, gfx::SpecConstants{}), 0, nullptr);
+        if (cache_fs_) note_use(key);
+        if (async_uber_ && spec_mode_ == SpecPipelines::Async && worker_.joinable() && !uber_failed_.count(key) &&
+            pipes_.find(key) == pipes_.end()) {
+            request_uber(key, false);
+            drain_done();
+            if (pipes_.find(key) == pipes_.end()) {
+                bump_draw = false;
+                std::get<5>(key) &= ~kBumpKey;
+                ++pstats_.bump_fallback_draws;
+            }
+        }
+    }
     // Combiner: the specialised pipeline for this state when it is built, else the uber pipeline (UBO interpreter)
     // while the worker compiles it (ADR 0028 option 4).
     PhaseTimer pipe_phase(work_.ns_pipe);
@@ -3048,11 +3128,26 @@ void VkNvRenderer::draw_internal(const NvSurface& s, const NvDrawState& st, cons
         packed_fog_ = st.fog_color;
         ++packed_serial_;
     }
-    const std::vector<std::uint32_t>& words = packed_words_;
+    if (bump_draw) {
+        // The combiner words, then the bump-env block. Never the previous draw's UBO slice (it may be a short one).
+        bump_words_.assign(packed_words_.begin(), packed_words_.end());
+        bump_words_.resize(gfx::kUberWords + kBumpWords, 0u);
+        for (int i = 1; i < 4; ++i) {
+            const gfx::NvTexStage& ts = st.stages[static_cast<std::size_t>(i)];
+            if (ts.mode != gfx::NvTexMode::BumpEnv && ts.mode != gfx::NvTexMode::BumpEnvLum) continue;
+            const std::size_t o = gfx::kUberWords + static_cast<std::size_t>(8 * (i - 1));
+            std::memcpy(&bump_words_[o], ts.bump.mat, 16);
+            const float lum[4] = {ts.bump.scale, ts.bump.offset, static_cast<float>(ts.bump.input),
+                                  (ts.mode == gfx::NvTexMode::BumpEnvLum ? 2.0f : 1.0f) + (ts.bump.src_signed ? 0.0f : 4.0f)};
+            std::memcpy(&bump_words_[o + 4], lum, 16);
+        }
+        last_uoff_ = kNoOffset;
+    }
+    const std::vector<std::uint32_t>& words = bump_draw ? bump_words_ : packed_words_;
     const bool dcache_on = draw_cache();
     VkPipeline pipe = VK_NULL_HANDLE;
     PipeKey sk = key;
-    if (spec_mode_ != SpecPipelines::Off) {
+    if (spec_mode_ != SpecPipelines::Off && !bump_draw) {
         drain_done();
         // rc6: the specialisation id follows the packed words; while they are the ones it was computed for (same
         // serial) the word compare inside spec_id() is skipped, and a draw with the previous draw's key reuses its
@@ -3080,7 +3175,7 @@ void VkNvRenderer::draw_internal(const NvSurface& s, const NvDrawState& st, cons
             last_pipe_ = pipe;
         }
     }
-    if (cache_fs_ && spec_mode_ != SpecPipelines::Off) note_use(sk);
+    if (cache_fs_ && spec_mode_ != SpecPipelines::Off && !bump_draw) note_use(sk);
     const bool spec_pipe = pipe != VK_NULL_HANDLE;
     if (pipe) ++pstats_.spec_draws;
     else ++pstats_.uber_draws;

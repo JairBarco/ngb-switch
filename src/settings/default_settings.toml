@@ -1,6 +1,6 @@
 # ngb-switch settings. Edit freely; the in-game menu rewrites this file.
 # Invalid values are ignored with a warning in the log and replaced by defaults.
-config_version = 12
+config_version = 13
 
 [general]
 # language: "auto" follows the console language
@@ -117,6 +117,9 @@ lower_detail = true
 # texture_detail: standard, reduced (+0.5 mip level) or low (+1 mip level) on mipmapped textures; less texture bandwidth,
 #   softer distant detail. No preset sets it (the saving is not measured on a console yet); it is a file-only knob.
 texture_detail = "standard"
+# upscaling: FSR 1 upscaler (AMD FidelityFX) from the render size to the screen, sharper than plain scaling; used only
+#   while this profile is on the Performance preset (off otherwise). Off by default.
+upscaling = false
 
 [handheld]
 # Used in handheld / tabletop mode.
@@ -149,4 +152,7 @@ lower_detail = true
 # texture_detail: standard, reduced (+0.5 mip level) or low (+1 mip level) on mipmapped textures; less texture bandwidth,
 #   softer distant detail. No preset sets it (the saving is not measured on a console yet); it is a file-only knob.
 texture_detail = "standard"
+# upscaling: FSR 1 upscaler (AMD FidelityFX) from the render size to the screen, sharper than plain scaling; used only
+#   while this profile is on the Performance preset (off otherwise). Off by default.
+upscaling = false
 

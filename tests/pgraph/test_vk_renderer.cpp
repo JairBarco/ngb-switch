@@ -24,6 +24,7 @@ static bool read_scene_golden(const std::string& name, ngb::gfx::Image* g) {
 }
 
 int main() {
+    setenv("NGB_PGRAPH_BUMPMAP", "1", 1);   // read once by Kelvin: bump-env stages on (only they read it)
     unsetenv("NGB_PGRAPH_SHADOWS");   // the Shadows setting (NvQuality::shadow_maps) decides, as on the console
     PFN_vkGetInstanceProcAddr gipa = ngb::pgraph::load_vulkan_loader();
     ngb::pgraph::VkNvRenderer vk;
@@ -40,6 +41,18 @@ int main() {
         const bool ok = ngbt_nv::run(s, vk, &img) && vk.rt_samples() - before == 3;
         std::printf("  rtt samples the target: %s (%llu)\n", ok ? "ok" : "FAIL",
                     static_cast<unsigned long long>(vk.rt_samples() - before));
+        if (!ok) ++failed;
+    }
+    {   // Bump-env (NGB_PGRAPH_BUMPMAP=1, set in main): the bump twin of the uber shader reads the checker one texel to
+        // the right of the project2d draw, as the CPU reference does (tests/gfx/test_kelvin.cpp bumpenv_g8b8_offset).
+        bool ok = true;
+        for (int bump = 0; bump < 2; ++bump) {
+            ngbt_nv::Stream s = ngbt_nv::scene_bumpenv(bump != 0);
+            Image img;
+            ok = ok && ngbt_nv::run(s, vk, &img) && img.w > 21 && img.px(21, 15)[0] == (bump ? 0x30 : 0xE0) &&
+                 img.px(9, 15)[1] == (bump ? 0xFF : 0x40);
+        }
+        std::printf("  bump-env stage offsets its lookup: %s\n", ok ? "ok" : "FAIL");
         if (!ok) ++failed;
     }
     {   // Map shadows: both stages of nv_shadow_map compare with the zeta image (no guest bytes, no lit fallback).
@@ -325,6 +338,43 @@ int main() {
                     (unsigned long long)w0.cache_loaded_bytes, (unsigned long long)w0.cache_hits,
                     w0.feedback ? "" : ", no creation feedback", cold_ms, w0.spec_compile_ms);
         if (!ok) ++failed;
+        {   // Bump twin (rc11): with async uber twins a bump draw whose twin is still compiling goes through the
+            // ordinary pipelines (not skipped, no wait for the twin); the twin is recorded as a recipe, so the next
+            // launch's prewarm builds it and the first bump draw is already offset.
+            ngb::gfx::MemFileSystem bfs;
+            bool bok = true;
+            auto bumped = [](const Image& i) { return i.w > 21 && i.px(21, 15)[0] == 0x30 && i.px(9, 15)[1] == 0xFF; };
+            std::uint64_t fb = 0;
+            {
+                ngb::pgraph::VkNvRenderer b1;
+                bok = b1.open(gipa) && b1.open_pipeline_cache(bfs, "cache/pipelines");
+                b1.set_spec_pipelines(ngb::pgraph::SpecPipelines::Async);
+                b1.set_async_uber(true);
+                Image i1, i2;
+                ngbt_nv::Stream s1 = ngbt_nv::scene_bumpenv(true), s2 = ngbt_nv::scene_bumpenv(true);
+                bok = bok && ngbt_nv::run(s1, b1, &i1);
+                fb = b1.pipeline_stats().bump_fallback_draws;
+                // Not ready: the checker undistorted (the project2d image); ready already: bumped.
+                bok = bok && (fb > 0 ? (i1.w > 21 && i1.px(21, 15)[0] == 0xE0) : bumped(i1));
+                b1.wait_pipelines();
+                bok = bok && ngbt_nv::run(s2, b1, &i2) && bumped(i2) && b1.pipeline_stats().bump_fallback_draws == fb &&
+                      b1.pipeline_stats().skipped_draws == 0;
+            }
+            ngb::pgraph::VkNvRenderer b2;
+            bok = bok && b2.open(gipa);
+            b2.set_spec_pipelines(ngb::pgraph::SpecPipelines::Async);
+            b2.set_async_uber(true);
+            bok = bok && b2.open_pipeline_cache(bfs, "cache/pipelines");
+            b2.wait_pipelines();
+            Image i3;
+            ngbt_nv::Stream s3 = ngbt_nv::scene_bumpenv(true);
+            bok = bok && ngbt_nv::run(s3, b2, &i3) && bumped(i3);
+            const auto bs = b2.pipeline_stats();
+            bok = bok && bs.bump_prewarmed == 1 && bs.bump_fallback_draws == 0 && bs.skipped_draws == 0;
+            std::printf("  bump twin: fallback while compiling, prewarmed on the next launch: %s (fallback draws %llu, "
+                        "prewarmed %llu)\n", bok ? "ok" : "FAIL", (unsigned long long)fb, (unsigned long long)bs.bump_prewarmed);
+            if (!bok) ++failed;
+        }
         std::printf("  prewarm A/B (synthetic scenes): cold run %llu on-demand compiles, warm run %llu (uber draws 0, prewarm %.1f ms)\n",
                     (unsigned long long)built, (unsigned long long)w1.ondemand_compiles, w0.prewarm_ms);
         // Prewarm schedule (Q-02): synthetic recipe files built from the recipes the scenes saved. Most-used first, a bounded

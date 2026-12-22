@@ -36,6 +36,10 @@ Vec4 texel(const NvTexStage& st, int lv, int x, int y) {
     const int ix = std::min(tw - 1, std::max(0, static_cast<int>(std::floor(cx))));
     const int iy = std::min(th - 1, std::max(0, static_cast<int>(std::floor(cy))));
     const std::uint8_t* p = &t.level(lv)[(static_cast<std::size_t>(iy) * tw + ix) * 4];
+    if (t.snorm) {   // as Vulkan's SNORM: max(-1, c / 127)
+        auto sn = [](std::uint8_t b) { return std::max(-1.0, static_cast<std::int8_t>(b) / 127.0); };
+        return Vec4{sn(p[0]), sn(p[1]), sn(p[2]), sn(p[3])};
+    }
     return Vec4{p[0] / 255.0, p[1] / 255.0, p[2] / 255.0, p[3] / 255.0};
 }
 
@@ -65,9 +69,23 @@ double factor(std::uint32_t f, const Vec4& s, const Vec4& d, const Vec4& k, int 
 
 bool nv_format_has_alpha(unsigned f) { return f == 0x08 || f == 0x06 || f == 0x07; }
 
+double nv_bump_signed(double c) {
+    const double b = std::floor(clamp01(c) * 255.0 + 0.5);
+    return std::max(-1.0, (b >= 128.0 ? b - 256.0 : b) / 127.0);
+}
+
+void nv_bump_offset(const NvTexStage::NvBump& b, const Vec4& src, double* ds, double* dt) {
+    const double du = b.src_signed ? src.b : nv_bump_signed(src.b), dv = b.src_signed ? src.g : nv_bump_signed(src.g);
+    *ds = b.mat[0] * du + b.mat[2] * dv;
+    *dt = b.mat[1] * du + b.mat[3] * dv;
+}
+
+double nv_bump_luminance(const NvTexStage::NvBump& b, const Vec4& src) { return clamp01(src.r * b.scale + b.offset); }
+
 Vec4 nv_sample(const NvTexStage& st, double s, double t, double q, double lod) {
     if (st.mode == NvTexMode::None) return Vec4{0, 0, 0, 1};
     if (st.mode == NvTexMode::PassThru) return Vec4{clamp01(s), clamp01(t), 0, 1};  // (U) r,g = s,t
+    if (st.mode == NvTexMode::BumpEnv || st.mode == NvTexMode::BumpEnvLum) q = 0;   // offset coordinates, not projected
     if (!st.tex || st.tex->w <= 0 || st.tex->h <= 0 || st.tex->rgba.empty()) return Vec4{0, 0, 0, 1};
     if (q != 0) { s /= q; t /= q; }
     const NvTexture& tx = *st.tex;
@@ -418,7 +436,8 @@ void NvCpuRenderer::raster_tri(const NvSurface& s, const NvDrawState& st, const 
                     const NvTexStage& ts = st.stages[static_cast<std::size_t>(k)];
                     const Vec4 tc = vec([k](const NvVertex& q) { return q.t[k]; });
                     double lod = 0;
-                    if (ts.tex && ts.mode == NvTexMode::Project2D) {
+                    const bool bump = (ts.mode == NvTexMode::BumpEnv || ts.mode == NvTexMode::BumpEnvLum) && k > 0;
+                    if (ts.tex && (ts.mode == NvTexMode::Project2D || bump)) {
                         const Vec4 tx1 = tc_at(px + 1, py, k), ty1 = tc_at(px, py + 1, k);
                         auto uv = [&](const Vec4& c) {
                             const double qq = c.a != 0 ? c.a : 1.0;
@@ -434,6 +453,19 @@ void NvCpuRenderer::raster_tri(const NvSurface& s, const NvDrawState& st, const 
                     }
                     if (ts.mode == NvTexMode::Shadow) {
                         in.t[k] = shadow_sample(ts, shadow_z_[static_cast<std::size_t>(k)], tc);
+                        continue;
+                    }
+                    if (bump) {
+                        // du, dv = b, g of the source stage's result; the offset in the stage's coordinate units.
+                        const Vec4& src = in.t[static_cast<std::size_t>(std::min(ts.bump.input, k - 1))];
+                        double os = 0, ot = 0;
+                        nv_bump_offset(ts.bump, src, &os, &ot);
+                        Vec4 c = nv_sample(ts, tc.r + os, tc.g + ot, 0, lod);
+                        if (ts.mode == NvTexMode::BumpEnvLum) {
+                            const double f = nv_bump_luminance(ts.bump, src);
+                            c = Vec4{c.r * f, c.g * f, c.b * f, c.a};
+                        }
+                        in.t[k] = c;
                         continue;
                     }
                     in.t[k] = nv_sample(ts, tc.r, tc.g, tc.a, lod);

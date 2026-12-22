@@ -39,6 +39,11 @@ Tests
                        smooth, uneven or slow. Send the newest diag-NNN.txt (PROF_CLASS, WORST) and boot-ui.log. Do the
                        same fight docked if you can.
 @OVERCLOCK_LINE@
+[ ] 11. GPU passes      one extra run, after the others: make ngb-env.txt with exactly this one line
+                          NGB_PGRAPH_GPU_PASSES=1
+                        then Balanced, handheld: 2 minutes in one fight, then 2 minutes walking through a level. Quit
+                        to HOME, send the newest diag-NNN.txt (GPU_PASSES lines) and delete ngb-env.txt. The picture
+                        must look exactly as without the file; say if anything differs.
 
 What is new in rc11 (since rc10)
 -------------------------------
@@ -86,14 +91,15 @@ Older switches, only when asked:
   NGB_GAME_SPEED_BACKOFF=0  rc6 game-speed control (GAME_SPEED_BACKOFF line)
 
 Diag lines: AUDIO and APU_VOICES (sound), PIPELINES and HITCH (shaders, hitches; skipped_draws), PREWARM (first-launch build), OC_* (clocks),
-PROF_CLASS and WORST (slow frames), PUSHER, RENDER_PHASES, SPLIT, FRAMES (timing), CRASH (why a run ended).
+PROF_CLASS and WORST (slow frames), PUSHER, RENDER_PHASES, SPLIT, FRAMES (timing), GPU_PASSES (GPU time per pass, test
+11 only), CRASH (why a run ended).
 
 Report template (copy it into your message)
 -------------------------------------------
   Build / NRO sha256:   @BUILD_ID@ / @NRO_SHA@
   Mode and preset:      docked or handheld; Performance / Balanced / Quality / Enhanced; 30 lock yes/no
   Launch:               application mode (held R)? yes/no; or the NSP from the HOME menu
-  Tests 1-9:            PASS / FAIL / SKIP with a note each
+  Tests 1-11:           PASS / FAIL / SKIP with a note each
   Crash or freeze:      what you saw, in which scene, how many minutes in
   Files attached:       boot-ui.log, the newest logs/diag-NNN.txt (and the one before after a crash), ngb-env.txt if you
                         made one, a photo of the screen if something looked wrong

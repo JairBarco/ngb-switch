@@ -31,7 +31,11 @@ static_assert(sizeof(NvVertex) == kNvVertexFloats * sizeof(float), "NvVertex is 
 
 // Texture stage mode (PS_TEXTUREMODES subset; xemu psh_regs.h, read for facts). Shadow: PROJECT3D over a depth texture
 // whose texels are a zeta buffer the title drew earlier (NGB_PGRAPH_SHADOWS=map, RENDERER.md "Shadow maps").
-enum class NvTexMode : std::uint8_t { None = 0, Project2D = 1, Shadow = 2, PassThru = 4 };
+// BumpEnv / BumpEnvLum: texture shader modes 6 and 7 (BUMPENVMAP, BUMPENVMAP_LUMINANCE): the stage's own texture is
+// sampled at its coordinates plus the 2x2 bump matrix times (b, g) of an earlier stage's result (NvBump::input), the
+// luminance variant then has its rgb scaled by clamp(r * scale + offset, 0, 1) of that result ((U): alpha kept, as the
+// NV_texture_shader OFFSET_TEXTURE_2D_SCALE operation). Only with NGB_PGRAPH_BUMPMAP=1.
+enum class NvTexMode : std::uint8_t { None = 0, Project2D = 1, Shadow = 2, PassThru = 4, BumpEnv = 6, BumpEnvLum = 7 };
 enum class NvWrap : std::uint8_t { Wrap, Mirror, Clamp, Border };
 
 struct NvTexture {
@@ -43,6 +47,7 @@ struct NvTexture {
     // blocks of every level instead of decoding them (rgba and mips stay empty). The CPU reference never gets these.
     std::uint8_t bc = 0;                                 // 0 decoded RGBA8, 1 BC1 (DXT1), 2 BC2 (DXT3), 3 BC3 (DXT5)
     std::vector<std::vector<std::uint8_t>> blocks;       // per level
+    bool snorm = false;   // rgba bytes are signed (-128..127 as -1..1; nv_tex_signed formats)
     int levels() const { return bc ? static_cast<int>(blocks.size()) : 1 + static_cast<int>(mips.size()); }
     int level_w(int l) const { return std::max(1, w >> l); }
     int level_h(int l) const { return std::max(1, h >> l); }
@@ -84,6 +89,14 @@ struct NvTexStage {
     float lod_bias = 0.0f; // the title's own mip LOD bias (SET_TEXTURE_FILTER bits 0-12, signed, 1/256 units), in levels
     NvWrap wrap_u = NvWrap::Wrap, wrap_v = NvWrap::Wrap;
     Vec4 border;
+    // BumpEnv / BumpEnvLum (SET_TEXTURE_SET_BUMP_ENV_MAT/SCALE/OFFSET, SET_SHADER_OTHER_STAGE_INPUT): the offset is
+    // (mat[0] du + mat[2] dv, mat[1] du + mat[3] dv) with du, dv the b and g of stage `input`'s result.
+    struct NvBump {
+        float mat[4] = {0, 0, 0, 0};
+        float scale = 0, offset = 0;
+        int input = 0;
+        bool src_signed = true;   // false: the source texels are unsigned bytes, reinterpreted as signed (nv_bump_signed)
+    } bump;
 };
 
 struct NvSurface {
@@ -351,6 +364,12 @@ private:
 // Shared helpers (CPU renderer and tests).
 // lod: log2 of the texel footprint per pixel (<= 0: magnification).
 Vec4 nv_sample(const NvTexStage& st, double s, double t, double q, double lod = 0.0);
+// Bump-env maths (BumpEnv / BumpEnvLum stages). nv_bump_signed: an unsigned 0..1 component read as a signed byte
+// (0..127 as 0..1, 128..255 as -1..-1/127). nv_bump_offset: the coordinate offset for the source result `src`
+// (du = b, dv = g). nv_bump_luminance: the rgb factor of the luminance variant.
+double nv_bump_signed(double c);
+void nv_bump_offset(const NvTexStage::NvBump& b, const Vec4& src, double* ds, double* dt);
+double nv_bump_luminance(const NvTexStage::NvBump& b, const Vec4& src);
 bool nv_compare(unsigned func, double a, double b);
 // NV2A shadow-map compare (SET_SHADOW_DEPTH_FUNC, NvCompare order): 1 when `texel OP ref` holds, else 0. The operands are
 // in this order on the hardware (texel first), the reverse of a Vulkan compare sampler's `ref OP texel`.

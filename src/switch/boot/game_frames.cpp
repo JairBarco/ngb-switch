@@ -2,7 +2,9 @@
 #include "game_frames.hpp"
 
 #include <atomic>
+#include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <utility>
 
 #include "../../devices/nv2a.hpp"
@@ -11,6 +13,8 @@
 #include "../../gfx/pipeline_cache.hpp"
 #include "../../pgraph/pgraph_tap.hpp"
 #include "../../pgraph/render_split.hpp"
+#include "../../pgraph/stage_modules.hpp"
+#include "../../platform/prof_hooks.hpp"
 #if NGB_HAVE_PGRAPH_VK
 #include "../../pgraph/vk_renderer.hpp"
 #endif
@@ -98,8 +102,14 @@ struct GameFrames::Impl final : pgraph::PgraphTap::Consumer {
     std::atomic<std::uint64_t> tex_bytes{0}, tex_peak{0}, tex_evicted{0}, tex_bc{0}, tex_budget{0}, device_peak{0}, tex_hits{0}, tex_uploads{0}, tex_reuploads{0}, tex_evicted_dead{0}, tex_cpu_dxt{0}, tex_bc_on{0};
     std::mutex census_mu;
     std::string census;   // Kelvin::unsupported_census(), copied by the render thread
-    std::string gpu_passes;   // the last per-pass GPU report window (NGB_PGRAPH_GPU_PASSES=1), under census_mu
-    std::uint64_t gpu_passes_flips = 0;
+    std::string gpu_passes;   // the latest GPU_PASSES table (NGB_PGRAPH_GPU_PASSES=1), under census_mu
+    // rc11 R1/R3, render thread only: the last profiler scene close seen, when the table was last refreshed, its period.
+    std::uint32_t scene_seen = 0;
+    std::chrono::steady_clock::time_point gpu_passes_at{}, started_at = std::chrono::steady_clock::now();
+    int gpu_passes_secs = 0;
+    pgraph::StageModulesByClass stage_cls;
+    std::string stage_classes = "none";   // stage_cls.format(), under census_mu
+    std::atomic<std::uint64_t> st_pipes{0}, st_vs{0}, st_fs{0};
     // ADR 0041 render-thread phases (cumulative ns and counts), sampled on the render thread at each flip.
     std::atomic<std::uint64_t> ph_transform{0}, ph_state{0}, ph_tex_hash{0}, ph_renderer{0}, ph_draw{0}, ph_tex{0}, ph_pipe{0},
         ph_desc{0}, ph_fence{0}, ph_idle_waits{0}, ph_idle{0}, ph_targets{0}, ph_snap{0}, ph_submits{0}, ph_ring_flushes{0}, ph_draws{0}, ph_vertex_bytes{0}, ph_flips{0},
@@ -132,6 +142,45 @@ struct GameFrames::Impl final : pgraph::PgraphTap::Consumer {
     std::int64_t (*clock_ns)() = nullptr;
     std::uint64_t held = 0, gpu_taken = 0;
 
+#if NGB_HAVE_PGRAPH_VK
+    // Once per presented frame on the thread that records (rc11 R1/R3): closes the GPU_PASSES flip, hands the flips and
+    // the pipeline builds since the previous profiler scene close to that scene's class, and refreshes the table every
+    // NGB_PGRAPH_GPU_PASSES_SECS (default 60, the diag block period). Without the profiler the table has one class, all.
+    void scene_flip(pgraph::VkNvRenderer& vk) {
+        const bool passes = vk.gpu_pass_profiling();
+        if (passes) vk.gpu_pass_table().end_flip();
+        const std::uint32_t sc = ngb::prof::g_scene_closed.load(std::memory_order_acquire);
+        if (sc != scene_seen) {
+            scene_seen = sc;
+            const int cls = static_cast<int>(sc & 15u);
+            if (passes) vk.gpu_pass_table().close_scene(cls);
+            stage_cls.close_scene(cls, vk.stage_module_counts());
+            std::string f = stage_cls.format();
+            std::lock_guard<std::mutex> g(census_mu);
+            stage_classes.swap(f);
+        } else if (passes && !ngb::prof::g_prof_active.load(std::memory_order_relaxed)) {
+            vk.gpu_pass_table().close_scene(pgraph::GpuPassTable::kAll);
+        }
+        if (!passes) return;
+        if (!gpu_passes_secs) {
+            const char* e = std::getenv("NGB_PGRAPH_GPU_PASSES_SECS");
+            const int v = e ? std::atoi(e) : 0;
+            gpu_passes_secs = v >= 5 && v <= 3600 ? v : 60;
+            gpu_passes_at = std::chrono::steady_clock::now();
+        }
+        const auto now = std::chrono::steady_clock::now();
+        if (now - gpu_passes_at < std::chrono::seconds(gpu_passes_secs)) return;
+        gpu_passes_at = now;
+        char h[200];
+        std::snprintf(h, sizeof h, "v=2 %s every_s=%d up_s=%lld profiler=%d", vk.gpu_timestamp_status().c_str(),
+                      gpu_passes_secs,
+                      static_cast<long long>(std::chrono::duration_cast<std::chrono::seconds>(now - started_at).count()),
+                      ngb::prof::g_prof_active.load(std::memory_order_relaxed) ? 1 : 0);
+        std::string r = vk.gpu_pass_table().table(h);
+        std::lock_guard<std::mutex> g(census_mu);
+        gpu_passes.swap(r);
+    }
+#endif
     // Decoding thread, from Kelvin's flip: present now, or (render split) queue the present behind the frame's draws.
     void on_flip(const gfx::NvSurface& s) {
         FlipSnap fs;
@@ -324,13 +373,7 @@ bool GameFrames::start_vulkan(const pgraph::VkShared* dev, const Options& o, std
                 std::lock_guard<std::mutex> g(im->census_mu);
                 im->census.swap(c);
             }
-            if (raw->gpu_pass_profiling() && ++im->gpu_passes_flips >= 600) {   // one window, then start the next
-                std::string r = raw->gpu_pass_stats().report(im->gpu_passes_flips, 8);   // top 8: about 2 KiB per block
-                raw->reset_gpu_pass_stats();
-                im->gpu_passes_flips = 0;
-                std::lock_guard<std::mutex> g(im->census_mu);
-                im->gpu_passes.swap(r);
-            }
+            im->scene_flip(*raw);
             const auto ps = raw->pipeline_stats_published();
             im->pc_recipes.store(ps.recipes_loaded, std::memory_order_relaxed);
             im->pc_skipped.store(ps.recipes_skipped, std::memory_order_relaxed);
@@ -360,6 +403,10 @@ bool GameFrames::start_vulkan(const pgraph::VkShared* dev, const Options& o, std
             im->pc_cache_hits.store(ps.cache_hits, std::memory_order_relaxed);
             im->pc_cache_misses.store(ps.cache_misses, std::memory_order_relaxed);
             im->pc_recipes_status.store(ps.recipes_status, std::memory_order_relaxed);   // a string literal
+            const pgraph::StageModuleCounts sm = raw->stage_module_counts();
+            im->st_pipes.store(sm.pipelines, std::memory_order_relaxed);
+            im->st_vs.store(sm.vs, std::memory_order_relaxed);
+            im->st_fs.store(sm.fs, std::memory_order_relaxed);
             const std::uint64_t done = ps.spec_built + ps.spec_failed;
             im->pc_queue.store(ps.spec_requested > done ? ps.spec_requested - done : 0, std::memory_order_relaxed);
             im->pc_valid.store(true, std::memory_order_relaxed);
@@ -554,6 +601,13 @@ GameFrames::PipeCounters GameFrames::pipe_counters() const {
     c.cache_hits = ld(impl_->pc_cache_hits);
     c.cache_misses = ld(impl_->pc_cache_misses);
     c.recipes_status = impl_->pc_recipes_status.load(std::memory_order_relaxed);
+    c.stage_pipelines = ld(impl_->st_pipes);
+    c.stage_vs = ld(impl_->st_vs);
+    c.stage_fs = ld(impl_->st_fs);
+    {
+        std::lock_guard<std::mutex> g(impl_->census_mu);
+        c.stage_classes = impl_->stage_classes;
+    }
     return c;
 }
 

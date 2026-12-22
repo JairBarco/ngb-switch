@@ -161,7 +161,10 @@ Profiler::Profiler(const Config& c) : cfg_(Config::clamped(c)) {
     std::snprintf(b, sizeof b, "PROF_CFG v=1 hz=%u scene_ms=%u top=%u key=pc64 src=%s max_bytes=%zu\n", cfg_.hz, cfg_.scene_ms,
                   cfg_.top_n, cfg_.source, cfg_.max_bytes);
     push(b);
+    g_prof_active.store(true, std::memory_order_release);
 }
+
+Profiler::~Profiler() { g_prof_active.store(false, std::memory_order_release); }
 
 void Profiler::push(const std::string& s) {
     out_ += s;
@@ -310,6 +313,7 @@ void Profiler::close_scene(std::uint64_t t_end, bool is_total) {
     const int want = emitted_ < limit / 4 ? 2 : emitted_ < limit / 100 * 60 ? 1 : 0;
     const std::uint64_t n = ++scene_no_;
     add_to_class(cur_, n);   // a dropped scene still counts in its class
+    g_scene_closed.store(static_cast<std::uint32_t>(n << 4) | static_cast<std::uint32_t>(classify(cur_)), std::memory_order_release);
     char sid[24];
     std::snprintf(sid, sizeof sid, "%llu", (unsigned long long)n);
     for (int lv = want; lv >= 0; --lv) {

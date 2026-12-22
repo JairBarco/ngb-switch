@@ -312,6 +312,27 @@ The problem: every new combination costs 50-100 ms on NVK, and up to 245 ms of h
 - `MaxMipLevel` maps to `minLod`.
 - The anisotropy override applies only to linear-mipmapped samplers that are **not** comparison samplers, and **not** point-filtered UI or font textures (§10.5).
 
+**Bump-env stages (rc11, on by default; `NGB_PGRAPH_BUMPMAP=0` is the rc10 image).**
+- Texture format `0x28` is `SZ_G8B8`, the du/dv map of bump-env stages (the console census counts `fmt:28` and `mode:6`
+  one to one). It decodes to signed bytes (`g` = G, `b` = B, `r` = `a` = 1) and is uploaded as `R8G8B8A8_SNORM`.
+- Texture shader modes 6 (`BUMPENVMAP`) and 7 (`BUMPENVMAP_LUMINANCE`) on stage 1-3 sample the stage's own texture at
+  its `(s, t)` plus the 2x2 bump matrix (`SET_TEXTURE_SET_BUMP_ENV_MAT`, `+0x28..+0x34` of the stage, sent as m00 m01 m11 m10 (U))
+  times `(du, dv)` = `(b, g)` of an earlier stage's result (stage 0 for stage 1, else `SET_SHADER_OTHER_STAGE_INPUT`):
+  offset = `(m00 du + m10 dv, m01 du + m11 dv)`. A source that is not a signed format has its bytes read as two's
+  complement. The luminance variant scales rgb by `clamp(r * scale + offset)` ((U): alpha kept).
+- Vulkan: bump draws use a separate bump twin of the uber fragment shader (`pgraph_bump.glsl`, key bit 47 of the
+  depth/stencil/raster word) and never a specialised pipeline or a recipe. `pgraph.frag` and `pgraph_spec.frag` are
+  unchanged, so the shipped pipeline seed (keyed by their SPIR-V) and the recipe list stay valid;
+  `tools/tests/test_pgraph_frag_pinned.py` fails when their generated text changes.
+- Prewarm: a bump draw records its twin as a recipe of the usual format (the key with bit 47, specialisation constants
+  all zero; an older build reads it as one more ordinary recipe). The prewarm builds the twin only (no specialised
+  pipeline) at every sample count it covers, so from the second launch, or from the first with a shipped list that
+  names it, the first bump draw finds it built. The states come from the title, so they are recorded, not listed in
+  the repository.
+- Twin not built yet (asynchronous uber twins): the draw goes through the ordinary pipelines for its state with the
+  stage as project2d (no offset) for those frames, never skipped and never waited for (`bump_fallback_draws`).
+- With `NGB_PGRAPH_BUMPMAP=0` the format stays undecoded and the modes draw as project2d (the rc10 image).
+
 ## 9. Render targets, depth and scaling rules
 
 **Target classification** (start from `ngb:backend.cpp:1936-1954`, made data-driven so it can be tuned without a rebuild):

@@ -10,6 +10,7 @@
 #include "../gfx/kelvin.hpp"
 #include "../gfx/nv_renderer.hpp"
 #include "../overlay/png.hpp"
+#include "../platform/prof_hooks.hpp"
 #include "pgraph_tap.hpp"
 #include "render_split.hpp"
 #include "vk_loader.hpp"
@@ -206,6 +207,7 @@ struct HostFrames::Impl final : PgraphTap::Consumer {
     // Readback-free flip (ADR 0025 amendment 4): the surface is copied on the GPU and submitted without a wait; only
     // the frames written as PNG (every Nth) are read back. NGB_PGRAPH_READBACK=1 restores a readback per flip.
     bool readback_all = false;
+    bool fsr = false;   // NGB_PGRAPH_PRESET=performance + NGB_PGRAPH_FSR=1: the compositor upscales with FSR1
     VkCompositor compositor;
     std::unique_ptr<VkOffscreenBackend> offscreen;
     std::unique_ptr<present::Presenter> gpu_presenter;
@@ -282,10 +284,21 @@ struct HostFrames::Impl final : PgraphTap::Consumer {
     // stats restart at flip `from` and the report is kept at flip `to` (local measurement, gpu_pass_prof.hpp).
     std::uint64_t pass_from = 0, pass_to = 0;
     std::string pass_report;
+    std::uint32_t scene_seen = 0;   // the last profiler scene close seen (prof_hooks.hpp g_scene_closed)
     void gpu_pass_window() {
         if (!vk.gpu_pass_profiling()) return;
         if (flips == pass_from && pass_from) vk.reset_gpu_pass_stats();
         if (flips == pass_to && pass_to) pass_report = vk.gpu_pass_stats().report(pass_to - pass_from);
+        // rc11 R1: the console's per-class GPU_PASSES table, fed the same way as boot::GameFrames does on the console
+        GpuPassTable& t = vk.gpu_pass_table();
+        t.end_flip();
+        const std::uint32_t sc = ngb::prof::g_scene_closed.load(std::memory_order_acquire);
+        if (sc != scene_seen) {
+            scene_seen = sc;
+            t.close_scene(static_cast<int>(sc & 15u));
+        } else if (!ngb::prof::g_prof_active.load(std::memory_order_relaxed)) {
+            t.close_scene(GpuPassTable::kAll);
+        }
     }
     // Render thread, from Kelvin's flip: present now, or (render split) queue it behind the frame's draws with the
     // decoder's counters as they are at this flip.
@@ -332,7 +345,7 @@ struct HostFrames::Impl final : PgraphTap::Consumer {
             ok = vk.snapshot(s, &f) &&
                  gpu_presenter->present_gpu([&](const present::GpuTarget& t, present::GpuTargetState* st) {
                      return compositor.record(t, &f, overlay_dl, overlay::Color{0, 0, 0, 255},
-                                              VkCompositor::Filter::Linear, st);
+                                              fsr ? VkCompositor::Filter::Fsr : VkCompositor::Filter::Linear, st);
                  });
             const bool want = backend->wants(backend->frames);
             if (ok && (want || flash_log)) {
@@ -418,8 +431,11 @@ std::unique_ptr<HostFrames> HostFrames::start(const Options& o, std::string* err
                 settings::Settings st;
                 settings::GraphicsProfile& gp = docked ? st.docked : st.handheld;
                 settings::apply_quality_preset(gp, static_cast<settings::QualityPreset>(qi), docked, true);
-                q = gfx::nv_quality_for(settings::resolve(
-                    st, docked ? settings::OperationMode::Docked : settings::OperationMode::Handheld));
+                const settings::ResolvedGraphics rg =
+                    settings::resolve(st, docked ? settings::OperationMode::Docked : settings::OperationMode::Handheld);
+                q = gfx::nv_quality_for(rg);
+                // rc11 FSR1, as on the console: NGB_PGRAPH_FSR=1 turns the preset's Settings "Upscaling" on (Performance only).
+                impl->fsr = gfx::fsr_active(rg, gfx::fsr_override_from(std::getenv("NGB_PGRAPH_FSR")));
             } else {
                 std::fprintf(stderr, "[pgraph] unknown NGB_PGRAPH_PRESET '%s'\n", pr);
             }
@@ -433,6 +449,7 @@ std::unique_ptr<HostFrames> HostFrames::start(const Options& o, std::string* err
         if (const char* v = std::getenv("NGB_PGRAPH_TEX_BUDGET_MB"))
             impl->vk.set_texture_budget(static_cast<std::uint64_t>(std::atof(v) * 1048576.0));
         impl->vk.set_quality(q);
+        if (impl->fsr) std::fprintf(stderr, "[pgraph] upscaler fsr1 easu+rcas (NGB_PGRAPH_FSR=1, Performance preset)\n");
         if (q != gfx::NvQuality())
             std::fprintf(stderr, "[pgraph] quality scale=%.3f anisotropy=%d msaa=%d lod_bias=%.1f\n", impl->vk.quality().scale,
                          impl->vk.quality().anisotropy, impl->vk.samples(), static_cast<double>(impl->vk.quality().lod_bias));
@@ -751,6 +768,22 @@ std::string HostFrames::summary() const {
             if (nl == std::string::npos) break;
             at = nl + 1;
         }
+        // rc11 R1: the same table the console writes as GPU_PASSES diag lines (scenes the profiler closed; the whole
+        // run as class "all" without --profile)
+        const std::string tb = impl_->vk.gpu_pass_table().table("v=2 " + impl_->vk.gpu_timestamp_status() + " host=1");
+        for (at = 0; at < tb.size();) {
+            const std::size_t nl = tb.find('\n', at);
+            out += "\npgraph: GPU_PASSES " + tb.substr(at, nl == std::string::npos ? std::string::npos : nl - at);
+            if (nl == std::string::npos) break;
+            at = nl + 1;
+        }
+    }
+    {   // rc11 R3: distinct vertex / fragment stages vs pipelines built
+        const StageModuleCounts sm = impl_->vk.stage_module_counts();
+        char t[160];
+        std::snprintf(t, sizeof t, "\npgraph: stage_pipelines=%llu stage_vs=%llu stage_fs=%llu",
+                      (unsigned long long)sm.pipelines, (unsigned long long)sm.vs, (unsigned long long)sm.fs);
+        out += t;
     }
     out += "\npgraph: features=";
     {
@@ -766,6 +799,8 @@ std::string HostFrames::summary() const {
                       (unsigned long long)top[i].first);
         out += b;
     }
+    // The console diag's UNSUPPORTED census (texture formats, shader modes, shadow and bump stages) for local triage.
+    out += "\npgraph: census=" + impl_->kelvin->unsupported_census();
     return out;
 }
 
