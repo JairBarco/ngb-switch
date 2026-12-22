@@ -1223,7 +1223,8 @@ int main(int argc, char** argv) {
     // rc11 FSR1 upscaler (gfx::fsr_active): the Performance preset with Settings "Upscaling" on; NGB_PGRAPH_FSR=0 in
     // ngb-env.txt forces it off, =1 forces it on (still Performance only). Off: the compositor's linear blit, as before.
     const gfx::FsrOverride fsr_override = gfx::fsr_override_from(std::getenv("NGB_PGRAPH_FSR"));
-    bool fsr_on = false, fsr_logged = false, fsr_fail_logged = false;
+    bool fsr_on = false, fsr_logged = false;
+    std::string fsr_failure;   // set once when the compositor's FSR objects failed (linear from then on)
     gfx::DynResController dyn_res;
     gfx::NvQuality quality_base;
     struct { u64 at_ms = 0, flips = 0, gpu_us = 0; } dyn_prev;
@@ -1629,7 +1630,7 @@ int main(int argc, char** argv) {
         add("Preset", settings::to_string(e.preset));
         add("Anti-aliasing", e.msaa > 1 ? std::to_string(e.msaa) + "x MSAA" : std::string("off"));
         add("Anisotropy", std::to_string(e.aniso) + "x");
-        add("Upscaler", !fsr_on ? std::string("linear") : compositor.fsr_error().empty() ? std::string("FSR 1 (EASU + RCAS)")
+        add("Upscaler", !fsr_on ? std::string("linear") : fsr_failure.empty() ? std::string("FSR 1 (EASU + RCAS)")
                                                                                           : "linear (FSR failed)");
         add("Master volume", std::to_string(audio.gain.percent()) + " %");
         add("Room reverb", audio.room_reverb ? "on" : "off");
@@ -2112,9 +2113,9 @@ int main(int argc, char** argv) {
                 recorded = compositor.record(t, have_gpu_frame ? &f : nullptr, dl, present::kBootClear,
                                              fsr_on ? pgraph::VkCompositor::Filter::Fsr : pgraph::VkCompositor::Filter::Linear,
                                              st, &pic);
-                if (fsr_on && !fsr_fail_logged && !compositor.fsr_error().empty()) {   // once: FSR failed, linear from now on
-                    fsr_fail_logged = true;
-                    milestone("UPSCALER", "linear reason=" + compositor.fsr_error());
+                if (fsr_on && fsr_failure.empty() && !compositor.fsr_error().empty()) {   // once: FSR failed, linear from now on
+                    fsr_failure = compositor.fsr_error();
+                    milestone("UPSCALER", "linear reason=" + fsr_failure);
                 }
                 return recorded;
             });
