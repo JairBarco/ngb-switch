@@ -276,10 +276,10 @@ UNDER30 definitions; one run each:
 
 | Scene (guest time) | Off: M1 / M2 / M3 | Stable 30: M1 / M2 / M3 | What the controller did |
 |---|---|---|---|
-| fight (fight route 300-420 s) | 52.1 % / 16 of 18 / 25 | 55.0 % / 14 of 16 / 30 | two runs of steps (to level 3, then to level 5), both undone as not helping; 121 of 162 s at level 0 |
-| walk (gameplay route 262-342 s) | 67.3 % / 0 of 7 / 116 | 65.0 % / 0 of 7 / 125 | level 2 and 3 after 34 s, level 4 at 66 s |
+| fight (fight route 300-420 s) | 52.1 % / 16 of 18 / 25 | 55.0 % / 14 of 16 / 30 | two runs of steps (to level 3, then to level 5), both undone as not helping; 146 of 166 s at level 0 |
+| walk (gameplay route 262-342 s) | 67.3 % / 0 of 7 / 116 | 65.0 % / 0 of 7 / 125 | levels 2 and 3 in the first 6 s, level 4 at 36 s |
 | mission (262-420 s) | 67.3 % / 0 of 15 / 108 | 66.9 % / 0 of 15 / 121 | stays at level 4 |
-| gameplay-long (262-713 s) | 68.0 % / 0 of 45 / 97 | 64.7 % / 0 of 45 / 130 | stays at level 4 (415 of 481 s), no step up, no revert |
+| gameplay-long (262-713 s) | 68.0 % / 0 of 45 / 97 | 64.7 % / 0 of 45 / 130 | stays at level 4 (415 of 457 s), no step up, no revert |
 
 Reading:
 - In this model the frames that miss are not the GPU's: the fight is CPU bound at 1/12 speed (it takes 182 s of wall
