@@ -1301,13 +1301,17 @@ int main(int argc, char** argv) {
     bool stable30_on = false, stable30_fsr = false, stable30_msaa_ready = false;
     int stable30_logged = -1;
     double stable30_floor = 1.0;
+    std::int64_t s30_ready_ns = 0;
     struct { std::int64_t take_ns = 0; double cpu_ms = 0; u64 flips = 0, gpu_us = 0; } s30_acc;
     // The quality in force: the preset's knobs, the scale dynamic resolution picked, then the Stable 30 level on top.
     auto quality_now = [&] {
         gfx::NvQuality q = quality_base;
         if (dyn_res_on) q.scale = dyn_res.scale();
         stable30_fsr = false;
-        if (stable30_on) q = gfx::stable30_apply(q, stable30.level(), stable30_floor, &stable30_fsr);
+        if (stable30_on) {
+            q = gfx::stable30_apply(q, stable30.level(), stable30_floor, &stable30_fsr);
+            q.keep_other_msaa_warm = true;   // recipes first drawn in this session get their twin at the other MSAA count
+        }
         return q;
     };
     struct { u64 at_ms = 0, flips = 0, gpu_us = 0; } dyn_prev;
@@ -1331,6 +1335,8 @@ int main(int argc, char** argv) {
             // Its first step is the preset's dynamic-resolution floor, whether or not dynamic resolution itself runs.
             stable30_floor = gfx::dyn_res_plan_for(g, dyn_res_knee, false).floor;
             stable30.reset();
+            stable30_msaa_ready = false;   // checked again at the next game frame
+            s30_ready_ns = 0;
             stable30.set_available(stable30_on ? gfx::stable30_available(quality_base, stable30_floor, stable30_msaa_ready) : 1u);
             q = quality_now();
         }
@@ -2168,14 +2174,19 @@ int main(int argc, char** argv) {
             } else if (ngb_boot_parked()) {
                 s30_acc.take_ns = 0;
             }
-            // The MSAA level is offered only once the pipelines at 1x are built (#298: the presets' other sample counts
-            // go on the background prewarm after the list at the count in force), so a step never compiles in play.
-            if (!stable30_msaa_ready && quality_base.msaa > 1) {
+            // An MSAA step (off at level 2, back on above it) only while every known pipeline recipe is built at the
+            // other sample count too (#298 prewarm of both preset counts, kept current by keep_other_msaa_warm), so a
+            // step never compiles in play. Checked twice a second.
+            if (quality_base.msaa > 1 && s30_now - s30_ready_ns >= 500'000'000) {
+                s30_ready_ns = s30_now;
                 const boot::GameFrames::PipeCounters spc30 = frames.pipe_counters();
-                if (spc30.valid && spc30.prewarm_other_samples > 0 && spc30.prewarm_left == 0 && spc30.queued == 0) {
-                    stable30_msaa_ready = true;
-                    stable30.set_available(gfx::stable30_available(quality_base, stable30_floor, true));
-                    milestone("STABLE30_MSAA_READY", "pipelines at 1x prewarmed=" + std::to_string(spc30.prewarm_other_samples));
+                const bool ready = spc30.valid && spc30.prewarm_other_ready && spc30.prewarm_left == 0 && spc30.queued == 0;
+                stable30.set_up_blocked(!ready && stable30.level() >= 2);
+                const bool offer = ready || stable30.level() >= 2;
+                if (offer != stable30_msaa_ready) {
+                    stable30_msaa_ready = offer;
+                    stable30.set_available(gfx::stable30_available(quality_base, stable30_floor, offer));
+                    milestone("STABLE30_MSAA_READY", offer ? "1" : "0");
                 }
             }
             const int s30_before = stable30.level();

@@ -404,7 +404,7 @@ bool GameFrames::start_vulkan(const pgraph::VkShared* dev, const Options& o, std
             im->pc_urgent.store(ps.urgent_built, std::memory_order_relaxed);
             im->pc_urgent_us.store(static_cast<std::uint64_t>(ps.urgent_ms * 1000.0), std::memory_order_relaxed);
             im->pc_prewarm_left.store(ps.prewarm_left, std::memory_order_relaxed);
-            im->pc_prewarm_other.store(ps.prewarm_other_samples, std::memory_order_relaxed);
+            im->pc_prewarm_other.store(ps.prewarm_other_ready, std::memory_order_relaxed);
             im->pc_cache_loaded.store(ps.cache_loaded_bytes, std::memory_order_relaxed);
             im->pc_cache_hits.store(ps.cache_hits, std::memory_order_relaxed);
             im->pc_cache_misses.store(ps.cache_misses, std::memory_order_relaxed);
@@ -608,7 +608,7 @@ GameFrames::PipeCounters GameFrames::pipe_counters() const {
     c.urgent_built = ld(impl_->pc_urgent);
     c.urgent_ms = static_cast<double>(ld(impl_->pc_urgent_us)) / 1000.0;
     c.prewarm_left = ld(impl_->pc_prewarm_left);
-    c.prewarm_other_samples = ld(impl_->pc_prewarm_other);
+    c.prewarm_other_ready = ld(impl_->pc_prewarm_other) != 0;
     c.cache_loaded = ld(impl_->pc_cache_loaded);
     c.cache_hits = ld(impl_->pc_cache_hits);
     c.cache_misses = ld(impl_->pc_cache_misses);

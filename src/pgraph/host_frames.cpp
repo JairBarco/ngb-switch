@@ -245,12 +245,15 @@ struct HostFrames::Impl final : PgraphTap::Consumer {
                        g_s30_gpu_ms.load(std::memory_order_relaxed)});
         }
         s30_last = now;
-        if (!s30_msaa_ready && s30_base.msaa > 1) {   // as on the console: the MSAA level only with its pipelines built
+        if (s30_base.msaa > 1) {   // as on the console: an MSAA step (either way) only with its pipelines built
             const auto ps = vk.pipeline_stats();
-            if (ps.prewarm_other_samples > 0 && ps.prewarm_left == 0 && ps.spec_requested <= ps.spec_built + ps.spec_failed) {
-                s30_msaa_ready = true;
-                s30.set_available(gfx::stable30_available(s30_base, s30_floor, true));
-                std::fprintf(stderr, "[pgraph] STABLE30_MSAA_READY flip=%llu pipelines at 1x prewarmed=%llu\n",
+            const bool ready = ps.prewarm_other_ready && ps.prewarm_left == 0 && ps.spec_requested <= ps.spec_built + ps.spec_failed;
+            s30.set_up_blocked(!ready && s30.level() >= 2);
+            const bool offer = ready || s30.level() >= 2;
+            if (offer != s30_msaa_ready) {
+                s30_msaa_ready = offer;
+                s30.set_available(gfx::stable30_available(s30_base, s30_floor, offer));
+                std::fprintf(stderr, "[pgraph] STABLE30_MSAA_READY %d flip=%llu other_count_recipes=%llu\n", offer ? 1 : 0,
                              (unsigned long long)flips, (unsigned long long)ps.prewarm_other_samples);
             }
         }
@@ -527,6 +530,7 @@ std::unique_ptr<HostFrames> HostFrames::start(const Options& o, std::string* err
         // NGB_STABLE30_LEVEL=n pins level n from the first frame (cost of one level, no controller).
         if (gfx::stable30_enabled(false, std::getenv("NGB_STABLE30"))) {
             impl->s30_on = true;
+            q.keep_other_msaa_warm = true;   // recipes first drawn in this run get their twin at the other MSAA count too
             impl->s30_base = q;
             impl->s30_fsr_base = impl->fsr;
             impl->s30_floor = s30_floor;

@@ -193,6 +193,25 @@ TEST(steps_up_only_after_a_long_clean_stretch_with_headroom) {
     CHECK_EQ(c.steps_up(), 3);
 }
 
+TEST(a_blocked_step_up_waits_and_then_goes) {
+    // The caller blocks step-ups while the pipelines of the level above are not built (MSAA back on).
+    Stable30Controller c;
+    c.set_available(stable30_available(quality_like(), 0.75));
+    Console con;
+    con.load = 1.85;
+    double t = 0;
+    play(c, con, quality_like(), 0.75, 30, &t);
+    CHECK_EQ(c.level(), 3);
+    con.load = 0.6;
+    c.set_up_blocked(true);
+    Run r = play(c, con, quality_like(), 0.75, 120, &t);
+    CHECK(r.levels.empty());
+    CHECK_EQ(c.level(), 3);
+    c.set_up_blocked(false);
+    r = play(c, con, quality_like(), 0.75, 5, &t);
+    CHECK_EQ(c.level(), 2);   // the clean stretch already counted: it goes at the next window
+}
+
 TEST(a_step_up_that_does_not_hold_backs_off_and_does_not_oscillate) {
     // At level 1 the scene fits with headroom by the CPU/GPU numbers, at level 0 it does not: the edge case that would
     // ping-pong. The lockout doubles each time, so 30 minutes see a handful of changes, and few late frames.

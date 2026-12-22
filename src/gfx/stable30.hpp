@@ -67,6 +67,8 @@ public:
         if (!(avail_ >> level_ & 1u)) level_ = below(level_);
     }
     unsigned available() const { return avail_; }
+    // No step up while set (the caller's reason: a step that would turn MSAA back on before its pipelines are built).
+    void set_up_blocked(bool b) { up_blocked_ = b; }
     // A new profile (settings applied, dock change) or the mode turned on: level 0, clean history; the counters stay.
     void reset() {
         level_ = 0;
@@ -124,7 +126,7 @@ public:
             }
             return change(down, now_ms, false);
         }
-        if (up != level_ && under_ >= cfg_.up_windows && now_ms >= lock_until_) return change(up, now_ms, true);
+        if (up != level_ && !up_blocked_ && under_ >= cfg_.up_windows && now_ms >= lock_until_) return change(up, now_ms, true);
         return false;
     }
     int level() const { return level_; }
@@ -193,7 +195,7 @@ private:
     Window win_;
     double win_start_ = -1, last_tick_ = -1;
     double last_change_ = -1e18, last_up_ = -1e18, lockout_ = 0, lock_until_ = -1e18;
-    bool last_was_up_ = false;
+    bool last_was_up_ = false, up_blocked_ = false;
     double time_at_[kStable30Levels] = {};
     unsigned long long windows_ = 0, late_windows_ = 0, cpu_bound_windows_ = 0, frames_ = 0, late_frames_ = 0;
 };
