@@ -261,7 +261,7 @@ bool GameFrames::start_vulkan(const pgraph::VkShared* dev, const Options& o, std
     {   // Specialised combiner pipelines and their cache on the SD card (ADR 0028): runtime files, never shipped.
         static gfx::PosixFileSystem cache_fs;   // stateless; outlives the renderer
         vk->set_async_uber(true);   // no pipeline is ever built on the render thread (docs/perf/HITCHES.md)
-        if (o.has_initial_quality) vk->set_quality(o.initial_quality);   // before the recipes: prewarm at the real MSAA
+        if (o.initial_quality) vk->set_quality(*o.initial_quality);   // before the recipes: prewarm at the real MSAA
         vk->set_pipeline_seeds(o.pipeline_seeds);
         vk->set_prewarm_also_samples({1, 2});   // the presets' MSAA counts (settings.cpp kBundles: Off and 2x; 4x is experimental)
         vk->open_pipeline_cache(cache_fs, gfx::join_path(gfx::kSdCacheRoot, "pipelines"));

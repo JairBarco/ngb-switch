@@ -667,9 +667,10 @@ boot::GameFrames* start_renderer(sw::DisplayStack& display, const std::function<
         // applies the same profile later (apply_quality), so this changes nothing on screen.
         const settings::OperationMode om = appletGetOperationMode() == AppletOperationMode_Console ? settings::OperationMode::Docked
                                                                                                     : settings::OperationMode::Handheld;
-        o.initial_quality = gfx::nv_quality_for(settings::resolve(settings::load_from_file(root + "/settings.toml").settings, om));
-        o.has_initial_quality = true;
-        ms("PREWARM_QUALITY", "msaa=" + std::to_string(o.initial_quality.msaa) + " source=settings");
+        static gfx::NvQuality initial;   // start_vulkan reads it below
+        initial = gfx::nv_quality_for(settings::resolve(settings::load_from_file(root + "/settings.toml").settings, om));
+        o.initial_quality = &initial;
+        ms("PREWARM_QUALITY", "msaa=" + std::to_string(initial.msaa) + " source=settings");
     }
     o.memory_sample = [](uint64_t rings, uint64_t targets, uint64_t textures) {
         mem::ledger().set(mem::Sub::Rings, rings);

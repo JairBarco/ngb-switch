@@ -72,8 +72,7 @@ public:
         // prewarmed pipeline missed). Without it the renderer starts at its defaults and requeues at the first change.
         // rc10.1: shipped VkPipelineCache seeds (a console's pipelines.bin; private packages only), tried on a first launch.
         std::vector<std::string> pipeline_seeds;
-        bool has_initial_quality = false;
-        gfx::NvQuality initial_quality;
+        const gfx::NvQuality* initial_quality = nullptr;   // read during start_vulkan only (the caller keeps it alive)
         std::function<void()> on_record_thread;   // runs once on the record thread before its first command (pinning)
     };
 
