@@ -87,4 +87,25 @@ std::string summarize_vk_caps(const VkCapsReport& r) {
     return out;
 }
 
+std::string summarize_vk_features(const VkDeviceInfo& d) {
+    auto has = [&](const char* e) {
+        for (const std::string& x : d.extensions) if (x == e) return true;
+        return false;
+    };
+    auto b = [](bool v) { return v ? "1" : "0"; };
+    std::string out = std::string("eds1=") + b(d.eds1) + " eds2=" + b(d.eds2) + " eds2_logic_op=" + b(d.eds2_logic_op) +
+                      " eds2_patch_control=" + b(d.eds2_patch_control) + " eds3=" + b(!d.eds3_features.empty());
+    out += " eds3_bits=";
+    if (d.eds3_features.empty()) out += "none";
+    for (size_t i = 0; i < d.eds3_features.size(); ++i) out += (i ? "," : "") + d.eds3_features[i];
+    out += std::string(" shader_object=") + b(d.shader_object) + " graphics_pipeline_library=" + b(d.graphics_pipeline_library) +
+           " push_descriptor=" + b(has("VK_KHR_push_descriptor")) + " dynamic_rendering=" + b(d.dynamic_rendering) +
+           " timeline_semaphore=" + b(d.timeline_semaphore) + " exts_total=" + std::to_string(d.extensions.size());
+    out += " ext_eds=";
+    out += has("VK_EXT_extended_dynamic_state") ? "1" : "0";
+    out += has("VK_EXT_extended_dynamic_state2") ? "1" : "0";
+    out += has("VK_EXT_extended_dynamic_state3") ? "1" : "0";
+    return out;
+}
+
 }  // namespace ngb::present

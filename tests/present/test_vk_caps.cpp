@@ -73,3 +73,16 @@ TEST(vulkan14_push_descriptor_core_and_low_aniso) {
     CHECK(cap(r, "push_descriptor")->detail == "core 1.4");
     CHECK(cap(r, "anisotropy")->detail == "max 8x, below the 16x the settings offer");
 }
+
+TEST(vk_features_line_reports_eds_and_friends) {
+    VkDeviceInfo d;
+    d.extensions = {"VK_EXT_extended_dynamic_state", "VK_EXT_extended_dynamic_state2", "VK_KHR_push_descriptor"};
+    d.eds1 = true;
+    d.eds2 = true;
+    d.dynamic_rendering = true;
+    CHECK(summarize_vk_features(d) ==
+          "eds1=1 eds2=1 eds2_logic_op=0 eds2_patch_control=0 eds3=0 eds3_bits=none shader_object=0 "
+          "graphics_pipeline_library=0 push_descriptor=1 dynamic_rendering=1 timeline_semaphore=0 exts_total=3 ext_eds=110");
+    d.eds3_features = {"DepthClipEnable", "PolygonMode"};
+    CHECK(summarize_vk_features(d).find("eds3=1 eds3_bits=DepthClipEnable,PolygonMode") != std::string::npos);
+}

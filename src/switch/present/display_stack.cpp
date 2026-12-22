@@ -65,6 +65,7 @@ present::Presenter* DisplayStack::open(present::OutputMode mode, const Sink& sin
                  (api >> 22) & 0x7fu, (api >> 12) & 0x3ffu, api & 0xfffu, vk_.queue_family(), vk_p_.extent().w,
                  vk_p_.extent().h, vk_.image_count()));
         sink(ms::kVkCaps, present::summarize_vk_caps(present::evaluate_vk_caps(di)));
+        sink(ms::kVkFeatures, present::summarize_vk_features(di));
         gpu_status_ = "Vulkan: NXVK " + di.device_name + " (ADR 0024)";
         return active_;
     }
