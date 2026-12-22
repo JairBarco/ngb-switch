@@ -245,10 +245,36 @@ def pct(v, p):
     return v[min(len(v) - 1, int(round(p / 100.0 * (len(v) - 1))))]
 
 
-def frame_cost(csv_path, lo_ms, hi_ms, scale):
+CAPTURE_OTHER_NS = 400_000_000   # other threads' CPU in one vblank that no frame costs: the suite's own capture work
+CAPTURE_GUEST_NS = 20_000_000    # ... while the guest thread itself did a normal frame's work
+
+
+def is_capture_vblank(guest_ns, other_ns, flips=None, windows=()):
+    """True for a vblank whose process CPU is the suite's own capture work (PNG dump, CPU reference-diff window), not a
+    frame cost: the harness's frame log sums every thread, so a dump or a ref-diff in the interval shows as a 1-2 s 'frame'
+    while the guest used 6-7 ms (chapter1-walk at 250 s: 17.8 s, a measurement artefact; a traced realtime run had no
+    stall). `windows` are (lo, hi) guest flip numbers of the scene's refdiff_flips, with the two flips after as slack."""
+    if flips is not None and any(lo <= flips <= hi + 2 for lo, hi in windows):
+        return True
+    return other_ns > CAPTURE_OTHER_NS and guest_ns < CAPTURE_GUEST_NS
+
+
+def parse_flip_windows(spec):
+    """"15000-15002,15600-15602" -> [(15000, 15002), (15600, 15602)]; empty or unparsable -> []."""
+    out = []
+    for part in (spec or "").split(","):
+        a, _, b = part.strip().partition("-")
+        if a.isdigit():
+            out.append((int(a), int(b) if b.isdigit() else int(a)))
+    return out
+
+
+def frame_cost(csv_path, lo_ms, hi_ms, scale, flip_windows=()):
     """Per-vblank estimated frame ms = (guest-thread CPU + the other threads' CPU, i.e. render, audio, pusher) x scale
-    (ADR 0021 proxy: host ms x 10 for a Cortex-A57). Also the sum of consecutive vblank pairs for the 33.3 ms case."""
+    (ADR 0021 proxy: host ms x 10 for a Cortex-A57). Also the sum of consecutive vblank pairs for the 33.3 ms case.
+    Vblanks that carry the suite's own capture work (is_capture_vblank) are left out and counted in "capture_excluded"."""
     est, at = [], []
+    excluded = 0
     try:
         with open(csv_path) as f:
             next(f, None)
@@ -258,6 +284,10 @@ def frame_cost(csv_path, lo_ms, hi_ms, scale):
                     continue
                 g_ms, g, pr = int(p[0]), int(p[1]), int(p[2])
                 if lo_ms <= g_ms <= hi_ms:
+                    flips = int(p[6]) if len(p) >= 7 and p[6].isdigit() else None
+                    if is_capture_vblank(g, max(0, pr - g), flips, flip_windows):
+                        excluded += 1
+                        continue
                     est.append((g + max(0, pr - g)) / 1e6 * scale)
                     at.append(g_ms)
     except OSError:
@@ -270,7 +300,8 @@ def frame_cost(csv_path, lo_ms, hi_ms, scale):
     worst = max(range(len(est)), key=lambda i: est[i])
     return {"n": len(est), "p50": p50, "p95": pct(est, 95), "p99": pct(est, 99), "max": est[worst],
             "worst_at_s": at[worst] / 1000.0, "over_16": 100.0 * sum(v > 16.7 for v in est) / len(est),
-            "over_33_pairs": 100.0 * sum(v > 33.3 for v in pairs) / max(len(pairs), 1), "spikes": len(spikes)}
+            "over_33_pairs": 100.0 * sum(v > 33.3 for v in pairs) / max(len(pairs), 1), "spikes": len(spikes),
+            "capture_excluded": excluded}
 
 
 def frame_flip(path):
@@ -474,7 +505,8 @@ def judge(opts, g, scene, gdir, sdir):
             gold[scene["id"]] = cur
         elif bin(int(old, 16) ^ int(cur, 16)).count("1") > 12:
             flags.append("golden-differs")
-    cost = frame_cost(g["flog"], scene["start_s"] * 1000, (scene["start_s"] + opts.dur(scene)) * 1000, opts.scale)
+    cost = frame_cost(g["flog"], scene["start_s"] * 1000, (scene["start_s"] + opts.dur(scene)) * 1000, opts.scale,
+                      parse_flip_windows(scene.get("refdiff_flips")))
     if cost:
         if cost["p99"] > 33.3:
             flags.append("p99>33.3ms")
@@ -530,8 +562,9 @@ def write_report(out, seed, mode, cfg, picked, rows, notes, started):
     L += ["", "Frame budget columns: share of vblanks over 16.7 ms and of vblank pairs over 33.3 ms (%s):" % PROXY, ""]
     for r in rows:
         if r["cost"]:
-            L.append("- %s: %.1f %% over 16.7 ms, %.1f %% of pairs over 33.3 ms, %d spikes, %d vblanks" % (
-                r["id"], r["cost"]["over_16"], r["cost"]["over_33_pairs"], r["cost"]["spikes"], r["cost"]["n"]))
+            L.append("- %s: %.1f %% over 16.7 ms, %.1f %% of pairs over 33.3 ms, %d spikes, %d vblanks%s" % (
+                r["id"], r["cost"]["over_16"], r["cost"]["over_33_pairs"], r["cost"]["spikes"], r["cost"]["n"],
+                ", %d capture vblanks left out" % r["cost"]["capture_excluded"] if r["cost"].get("capture_excluded") else ""))
     gaps = [s for s in cfg["scenes"] if s["status"] != "ready"]
     L += ["", "Coverage gaps (no local route or save profile yet): " + (", ".join("%s[%s]" % (s["id"], s["category"]) for s in gaps) or "none"),
           "Not measured on the harness: texture evictions (no counter), audio underruns on a device (mix cost proxy only), NaN in frames (8-bit PNG).",
