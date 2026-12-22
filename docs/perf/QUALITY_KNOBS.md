@@ -253,3 +253,48 @@ Harness (local): `NGB_STABLE30=1` runs the same controller in `src/pgraph/host_f
 `--load gpu-scale:F:M` gives each frame F times the GPU time the host measured for a recent flip (at least M ms), so the
 modelled console GPU follows the quality in force; with `--realtime-from-ms` the `--cpu-slow` model now starts with the
 real-time window.
+
+**Host results (H, model; 2026-12-22, Apple M1).** Quality handheld knobs at scale 1.0 (MSAA 2x, PCF, 8x), warm
+pipeline cache holding both MSAA counts, `--realtime-from-ms`, `--cpu-slow 12`, `--load gpu-scale:12`,
+`NGB_IO_SLOW_US=2000`, `NGB_PGRAPH_COMPILE_DELAY_MS=500:2700:miss`. The harness has no vsync presenter: a frame's time is
+when the render thread finished it, so M1 and M3 here are render-finish jitter under the CPU model, an upper bound on
+misses and not presented frames. Read them as before/after on one model, not as console numbers.
+
+GPU ms per flip by pinned level (deterministic fight route, last quarter of the run, `NGB_STABLE30_LEVEL`):
+
+| Level | 0 | 2 MSAA off | 3 one-tap shadows | 4 sub-native + FSR1 | 5 filtering 1x |
+|---|---|---|---|---|---|
+| host ms per flip | 1.95 | 1.80 | 1.72 | 1.52 | 1.52 |
+| against level 0 | | -8 % | -12 % | -22 % | -22 % |
+
+Level 5 changes nothing on today's main: the preset's anisotropy does not reach this title's samplers (min-linear with
+mip nearest) until the texture-filtering fix lands. Walking, the real-time run went from 2.03 to 1.35 ms per flip (-33 %)
+at level 4.
+
+M1 (frames within 34.0 ms), M2 (10 s windows under 29.5 fps), M3 (judder pairs per minute), from the flip log with the
+UNDER30 definitions; one run each:
+
+| Scene (guest time) | Off: M1 / M2 / M3 | Stable 30: M1 / M2 / M3 | What the controller did |
+|---|---|---|---|
+| fight (fight route 300-420 s) | 52.1 % / 16 of 18 / 25 | 55.0 % / 14 of 16 / 30 | two runs of steps (to level 3, then to level 5), both undone as not helping; 121 of 162 s at level 0 |
+| walk (gameplay route 262-342 s) | 67.3 % / 0 of 7 / 116 | 65.0 % / 0 of 7 / 125 | level 2 and 3 after 34 s, level 4 at 66 s |
+| mission (262-420 s) | 67.3 % / 0 of 15 / 108 | 66.9 % / 0 of 15 / 121 | stays at level 4 |
+| gameplay-long (262-713 s) | 68.0 % / 0 of 45 / 97 | 64.7 % / 0 of 45 / 130 | stays at level 4 (415 of 481 s), no step up, no revert |
+
+Reading:
+- In this model the frames that miss are not the GPU's: the fight is CPU bound at 1/12 speed (it takes 182 s of wall
+  time for 120 s of game), and the walk's misses are the limiter's 3-vblank / 1-vblank pairs. Stable 30 moves M1 by a few
+  points either way, inside what one run can resolve. It does not reach the goal on its own in this model.
+- Known weakness seen here: on the walk the check judged the steps as helping on noise and the level then stayed at 4,
+  because a step up needs ten windows in a row without a single late frame and the limiter's judder keeps a few. The
+  image was lower for no gain. A step-up rule on a small late share instead of none is the fix to try once console
+  `STABLE30` lines exist.
+- Steps and pipelines: 11 steps in these two Stable 30 runs and 17 in two earlier ones. No on-demand compile, uber build
+  or draw wait in the 90 flips after any step, except three on-demand compiles 55 to 64 flips after one revert in the
+  fight (no frame over 102 ms there; the fight compiles five in the run without the mode too, so most likely new fight
+  content, not proven). No oscillation: at most two runs of steps per fight, back-off 1 min then 2 min.
+- Mode off: deterministic fight and gameplay-long routes (420 s, every 30th frame, 840 frames each) and their WAV are
+  identical to main.
+
+Not run: the same pairs at 14.5x and a GPU-bound case (lock time went to the integration gate). The console answer is
+the `STABLE30` and `UNDER30` lines of a run with `NGB_STABLE30=1`.
