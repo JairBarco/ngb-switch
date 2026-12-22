@@ -119,6 +119,10 @@ rc11 REPLACES rc10 (same title ID): install it over the old one the same way (sa
   - The diag has a GFRAME_VBL line: how many screen refreshes (1/60 s) each game frame stayed up, counted for the whole
     run. n1 is 60 frames a second (menus, quiet scenes), n2 is 30 (fights, busy scenes); many n3 together with many
     n1 is uneven motion (judder); n4 and n5p are short stops. Please always send it.
+  - The diag also has UNDER30 lines, one per scene class (gameplay, fight, menu, movie, loading, all): the share of game
+    frames on time for 30 fps, slow 10 s stretches and judder. Settings > Lab > Export logs already includes them.
+    Per-class numbers need the profiler: profile = true under [general] in settings.toml (this package ships it on);
+    without it only the "all" line has numbers.
   - The file-read summary in the diag now splits the blocked time into sync (whole game waits), stolen and worker wait.
   - Diag logs now also carry GPU_PASSES, VK_FEATURES, ICALL, stage counts in PIPELINES, HITCH causes, OC_RESTORE and
     OC_LEAK_DETECTED lines (please send the newest diag-NNN.txt as before).

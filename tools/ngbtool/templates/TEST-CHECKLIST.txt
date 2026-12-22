@@ -59,6 +59,9 @@ New in this final rc11 build (since the early rc11 build, 8bdf1c17)
   - Texture filtering per preset: Performance off, Balanced 4x, Quality 8x, Enhanced 16x; the game's own level is a
     minimum (NGB_PGRAPH_ANISO_TITLE=0 ignores it).
   - Settings > Lab (12 A/B switches) and Export logs (test 13; send the ngb-logs file).
+  - Diag: new UNDER30 lines (one per scene class: gameplay, fight, menu, movie, loading, all): how often game frames
+    miss 30 fps. Nothing to do: Settings > Lab > Export logs already puts the newest diag in the ngb-logs file.
+    Per-class lines need profile = true under [general] in settings.toml (shipped on); otherwise only "all".
   - Info page: "30 (no CPU saving)" shows "30 shown (cap)".
   - Off-by-default switches: NGB_PACE_GRACE_MS=1..8 (pacing grace), NGB_PUSHER_PARK=1 (pusher sleeps instead of
     spinning). On by default: draw cache (NGB_PGRAPH_DRAW_CACHE=0 turns it off).
@@ -148,7 +151,7 @@ scene change or loading screen, then a walk; Balanced, handheld; quit to HOME af
   Run E   no ngb-env.txt again (baseline repeat, to see run-to-run noise)
 Compare each run against A and E: smoother or not (your feeling first); loads and scene changes shorter or longer; any
 new flash, missing object or freeze.
-Send for every run (newest diag-NNN.txt, name them A-E in your message): GFRAME_VBL, FRAMES and WORST, HITCH,
+Send for every run (newest diag-NNN.txt, name them A-E in your message): GFRAME_VBL, UNDER30, FRAMES and WORST, HITCH,
 RENDER_PHASES (upload_ms, upload_kb, staging_flushes), the file-read summary (blocked_ms, sync_blocked_ms,
 stolen_blocked_ms, worker_wait_ms; with run C also scene_switches; with run D also nb_defers, nb_fallbacks), plus boot-ui.log.
 

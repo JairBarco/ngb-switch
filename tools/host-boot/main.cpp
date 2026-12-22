@@ -998,6 +998,13 @@ int main(int argc, char** argv) {
     if (frames_ready && frames) {
         frames->finish();   // _Exit below skips destructors: stop the render thread and save the pipeline cache
         std::printf("%s\n", frames->summary().c_str());
+        // UNDER30 per scene class (docs/perf/UNDER30.md): the console diag's lines, from the same tap counters.
+        // A fight input route (its file name contains "fight") reports its gameplay frames as cls=fight: the console has
+        // no fight signal, the harness knows its route.
+        const char* route = std::getenv("NGB_INPUT_SCRIPT");
+        const char* base = route ? std::strrchr(route, '/') : nullptr;
+        const bool fight_route = route && std::strstr(base ? base + 1 : route, "fight") != nullptr;
+        std::fputs(frames->under30_lines("under30: ", fight_route).c_str(), stdout);
     }
 #endif
     // A quick reboot into the same title (an empty launch path: XAPI rebooting itself after it set up a fresh cache

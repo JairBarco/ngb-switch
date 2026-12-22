@@ -28,6 +28,7 @@
 
 #include "../devices/nv2a.hpp"
 #include "../gfx/kelvin.hpp"
+#include "../gfx/under30.hpp"
 
 namespace ngb::pgraph {
 
@@ -102,6 +103,10 @@ public:
     // Guest memory for the consumer (render thread): the DMA object at `inst`.
     gfx::NvMemory& memory() { return mem_; }
     Counters counters() const;
+    // rc11: UNDER30 lines (src/gfx/under30.hpp), fed at every flip with the same timestamp as flip_vbl and the profiler's
+    // scene classes (prof_hooks.hpp g_scene_closed). Read from any thread; note_gap() too.
+    const gfx::Under30& under30() const { return *under30_; }
+    gfx::Under30& under30() { return *under30_; }
 
 private:
     using Rec = Consumer::Item;
@@ -130,6 +135,8 @@ private:
     std::atomic<std::uint64_t> dropped_{0}, flip_waits_{0}, flip_timeouts_{0}, flip_wait_us_{0}, full_waits_{0}, full_wait_us_{0};
     std::atomic<std::uint64_t> flip_vbl_[5] = {};
     std::int64_t last_flip_us_ = 0;   // producer thread only
+    std::unique_ptr<gfx::Under30> under30_{new gfx::Under30()};
+    std::uint32_t under30_scene_ = 0;   // producer only: the last g_scene_closed value handed to under30_
     std::atomic<std::uint64_t> batches_{0}, busy_us_{0}, busy_cpu_us_{0}, batch_max_us_{0}, slow_batches_{0};
     std::atomic<std::uint64_t> first_drop_batch_{0};
     bool overflowing_ = false;  // producer only: last full-ring wait timed out
