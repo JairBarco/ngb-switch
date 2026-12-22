@@ -229,7 +229,9 @@ private:
         // cadence (a flip seen one vblank early or late makes single spans of 1 and 3 periods around a steady 2). Debt
         // within one tick either way is left alone for the same reason; only what is beyond it is paid. Game time stays
         // within about a tick of the wall clock and a steady cadence runs a steady count.
-        ema_ += 0.15 * (ideal - ema_);
+        // A frame counts for max_ticks periods at most here too (rc11): a wake from sleep, HOME or a long stall is one late frame,
+        // not a new cadence; the raw gap would keep the steady count at the cap for dozens of frames (fast forward).
+        ema_ += 0.15 * ((ideal < cap ? ideal : cap) - ema_);
         const double owed = debt_ > 1.0 ? debt_ - 1.0 : (debt_ < -1.0 ? debt_ + 1.0 : 0.0);
         const double want = (two_ ? ema_ : 1.0) + owed;
         uint32_t target = want < lo ? lo : static_cast<uint32_t>(want + 0.5);
