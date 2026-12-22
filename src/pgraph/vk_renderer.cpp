@@ -163,6 +163,8 @@ void VkNvRenderer::set_quality(const gfx::NvQuality& q) {
         wait_idle();
         for (auto& t : mstargets_) destroy_image(t.second);
         mstargets_.clear();
+        for (auto& t : parked_) destroy_image(t.second);   // parked twins are at the old count
+        parked_.clear();
     }
     // rc10.1: recipes name the sample count they were drawn with and are rebuilt at the count in force when released
     // (release_prewarm). A new count makes every pipeline built so far a miss for the next draws: queue every known recipe
@@ -193,20 +195,26 @@ std::vector<std::uint8_t> VkNvRenderer::at_current_samples(const std::vector<std
 VkNvRenderer::Img* VkNvRenderer::draw_target(const NvSurface& s) {
     Img* one = target(s);
     if (!one || samples_ == VK_SAMPLE_COUNT_1_BIT) return one;
-    auto it = mstargets_.find(skey(s.color_offset, s.w, s.h));
+    const std::uint64_t sk = skey(s.color_offset, s.w, s.h);
+    auto it = mstargets_.find(sk);
     if (it != mstargets_.end() && (it->second.w != one->w || it->second.h != one->h || it->second.samples != samples_)) {
-        wait_idle();
-        destroy_image(it->second);
+        if (park_targets_ && it->second.samples == samples_) {
+            park(1, sk, it->second);   // rc11: a scale change parks instead of draining
+        } else {
+            wait_idle();
+            destroy_image(it->second);
+        }
         mstargets_.erase(it);
         it = mstargets_.end();
     }
     if (it == mstargets_.end()) {
         Img im;
-        if (!create_image(one->w, one->h, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
+        if (!(park_targets_ && unpark(1, sk, one->w, one->h, kFormat, samples_, false, &im)) &&
+            !create_image(one->w, one->h, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
                                               VK_IMAGE_USAGE_TRANSFER_DST_BIT,
                           &im, kFormat, 1, samples_))
             return nullptr;
-        it = mstargets_.emplace(skey(s.color_offset, s.w, s.h), im).first;
+        it = mstargets_.emplace(sk, im).first;
         if (!begin_cmd()) return nullptr;
         end_pass();
         gpu_mark(GpuSeg::ClearImage, &it->second);
@@ -478,6 +486,7 @@ bool VkNvRenderer::init_common() {
     // Kelvin::ShadowPolicy: the env A/B wins over the Shadows setting (NvQuality::shadow_maps).
     if (const char* e = std::getenv("NGB_PGRAPH_SHADOWS")) shadow_env_ = std::strcmp(e, "map") == 0 ? 1 : 0;
     shadow_maps_.store(shadow_env_ >= 0 ? shadow_env_ == 1 : quality_.shadow_maps, std::memory_order_relaxed);
+    if (const char* e = std::getenv("NGB_PGRAPH_TARGET_PARK")) park_targets_ = e[0] != '0';   // rc11 A/B
     // rc7: NGB_PGRAPH_DRAW_WAIT=skip|critical|all (DrawWait); unset or anything else keeps kDefaultDrawWait.
     if (const char* e = std::getenv("NGB_PGRAPH_DRAW_WAIT")) {
         const std::string v(e);
@@ -676,6 +685,7 @@ void VkNvRenderer::close() {
         for (auto& t : targets_) destroy_image(t.second);
         for (auto& t : mstargets_) destroy_image(t.second);
         for (auto& t : zetas_) destroy_image(t.second);
+        for (auto& t : parked_) destroy_image(t.second);
         for (auto& p : present_) destroy_image(p);
         for (auto& r : rpz_) vk_.DestroyRenderPass(dev_, r.second, nullptr);
         for (auto& t : textures_) destroy_image(t.second);
@@ -868,7 +878,7 @@ std::uint64_t VkNvRenderer::img_bytes(const Img& im) {
 
 std::uint64_t VkNvRenderer::target_bytes() const {
     std::uint64_t n = 0;
-    for (const auto* m : {&targets_, &mstargets_, &zetas_})
+    for (const auto* m : {&targets_, &mstargets_, &zetas_, &parked_})
         for (const auto& t : *m) n += img_bytes(t.second);
     return n;
 }
@@ -887,7 +897,7 @@ void VkNvRenderer::evict_targets() {
     work_.target_peak_bytes = std::max(work_.target_peak_bytes, total);
     struct Cand { std::uint64_t last; std::map<std::uint64_t, Img>* m; std::uint64_t key; };
     std::vector<Cand> c;
-    for (auto* m : {&targets_, &mstargets_, &zetas_})
+    for (auto* m : {&targets_, &mstargets_, &zetas_, &parked_})
         for (auto& t : *m)
             if (t.second.last_use + 2 <= flips_ && (total > target_budget_ || t.second.last_use + 1800 <= flips_))
                 c.push_back({t.second.last_use, m, t.first});
@@ -978,7 +988,7 @@ void VkNvRenderer::destroy_image(Img& im) {
                 t.fbz.erase(f);
             }
         };
-        for (auto* m : {&targets_, &mstargets_})
+        for (auto* m : {&targets_, &mstargets_, &parked_})
             for (auto& t : *m) drop(t.second);
         for (Img& p : present_) drop(p);   // ping-pong: a present image was a target and keeps its framebuffers
     }
@@ -1164,11 +1174,18 @@ VkNvRenderer::Img* VkNvRenderer::zeta(const NvSurface& s) {
     const int zw = scaled(s.w), zh = scaled(s.h);
     // Shadows turned on: a zeta image made without SAMPLED usage is made again (once per image; the title clears it).
     const bool want_sampled = shadow_maps_.load(std::memory_order_relaxed) && (s.zeta_format == 1 ? z16_sampled_ : z24_sampled_);
+    const std::uint64_t sk = skey(s.zeta_offset, s.w, s.h);
     if (it != zetas_.end() &&
         (it->second.w != zw || it->second.h != zh || it->second.format != f || it->second.samples != samples_ ||
          (want_sampled && !it->second.sampled))) {
-        wait_idle();
-        destroy_image(it->second);
+        // rc11: only a size change (scale) parks; a format, sample-count or usage change is rare and drains as before.
+        const bool size_only = it->second.format == f && it->second.samples == samples_ && !(want_sampled && !it->second.sampled);
+        if (park_targets_ && size_only) {
+            park(2, sk, it->second);
+        } else {
+            wait_idle();
+            destroy_image(it->second);
+        }
         zetas_.erase(it);
         it = zetas_.end();
     }
@@ -1177,12 +1194,14 @@ VkNvRenderer::Img* VkNvRenderer::zeta(const NvSurface& s) {
         // Map shadows: sampleable where the device samples the format (single-sampled ones only are sampled;
         // shadow_source() checks the usage).
         const VkImageUsageFlags su = want_sampled ? VK_IMAGE_USAGE_SAMPLED_BIT : 0;
-        if (!create_image(zw, zh, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | su, &im, f, 1,
-                          samples_))
-            return nullptr;
-        im.sampled = su != 0;
-        it = zetas_.emplace(skey(s.zeta_offset, s.w, s.h), im).first;
-        ++work_.targets_created;
+        if (!(park_targets_ && unpark(2, sk, zw, zh, f, samples_, want_sampled, &im))) {
+            if (!create_image(zw, zh, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | su, &im, f, 1,
+                              samples_))
+                return nullptr;
+            im.sampled = su != 0;
+            ++work_.targets_created;
+        }
+        it = zetas_.emplace(sk, im).first;
         if (!begin_cmd()) return nullptr;
         end_pass();
         gpu_mark(GpuSeg::ClearImage, &it->second);
@@ -1436,22 +1455,59 @@ bool VkNvRenderer::wait_idle() {
     return true;
 }
 
+// Parks an image whose surface changed size: no drain, no destroy (the GPU may still use it; it is destroyed later by
+// evict_targets, which drains first). Pixels owed to it from a present image are dropped: a taken-back image is cleared.
+void VkNvRenderer::park(int kind, std::uint64_t sk, Img& im) {
+    if (pass_ == &im || pass_z_ == &im) end_pass();
+    im.fill_from = VK_NULL_HANDLE;
+    im.ms_dirty = false;   // a taken-back twin is cleared: nothing of its old frame is resolved
+    const std::uint64_t k = pkey(kind, sk, im.w, im.h);
+    auto old = parked_.find(k);
+    if (old != parked_.end()) {   // the same size parked twice (rare): the older one goes the drained way
+        wait_idle();
+        destroy_image(old->second);
+        parked_.erase(old);
+    }
+    parked_.emplace(k, im);
+    im = Img{};
+    ++work_.targets_parked;
+}
+
+bool VkNvRenderer::unpark(int kind, std::uint64_t sk, int w, int h, VkFormat fmt, VkSampleCountFlagBits samples, bool need_sampled,
+                          Img* out) {
+    auto it = parked_.find(pkey(kind, sk, w, h));
+    if (it == parked_.end()) return false;
+    const Img& im = it->second;
+    if (im.w != w || im.h != h || im.format != fmt || im.samples != samples || (need_sampled && !im.sampled)) return false;
+    *out = im;
+    parked_.erase(it);
+    ++work_.targets_reused;
+    return true;
+}
+
 VkNvRenderer::Img* VkNvRenderer::target(const NvSurface& s) {
-    auto it = targets_.find(skey(s.color_offset, s.w, s.h));
+    const std::uint64_t sk = skey(s.color_offset, s.w, s.h);
+    auto it = targets_.find(sk);
     const int tw = scaled(s.w), th = scaled(s.h);
     if (it != targets_.end() && (it->second.w != tw || it->second.h != th)) {
-        wait_idle();
-        destroy_image(it->second);
+        if (park_targets_) {
+            park(0, sk, it->second);   // rc11: a scale change no longer drains the GPU per target
+        } else {
+            wait_idle();
+            destroy_image(it->second);
+        }
         targets_.erase(it);
         it = targets_.end();
     }
     if (it == targets_.end()) {
         Img im;
-        if (!create_image(tw, th, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
-                                        VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, &im))
-            return nullptr;
-        it = targets_.emplace(skey(s.color_offset, s.w, s.h), im).first;
-        ++work_.targets_created;
+        if (!(park_targets_ && unpark(0, sk, tw, th, kFormat, VK_SAMPLE_COUNT_1_BIT, false, &im))) {
+            if (!create_image(tw, th, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
+                                            VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, &im))
+                return nullptr;
+            ++work_.targets_created;
+        }
+        it = targets_.emplace(sk, im).first;
         if (!begin_cmd()) return nullptr;
         end_pass();  // no layout transitions inside a render pass
         gpu_mark(GpuSeg::ClearImage, &it->second);
