@@ -2,7 +2,10 @@
 #include "overclock.hpp"
 
 #include <algorithm>
+#include <cstdio>
 #include <string>
+
+#include "perf_config.hpp"
 
 namespace ngb::platform {
 
@@ -97,16 +100,115 @@ void OverclockController::plan(OverclockProfile p, OpMode mode, uint32_t out[kCl
     }
 }
 
-bool OverclockController::restore() {
+ClockBaseline official_baseline(uint32_t conf_id) {
+    ClockBaseline b;
+    const PerfConfigInfo* e = perf_config_info(conf_id);
+    if (!e) return b;
+    b.hz[0] = e->cpu_khz * 1000u;
+    b.hz[1] = e->gpu_khz * 1000u;
+    b.hz[2] = e->emc_khz * 1000u;
+    b.conf = conf_id;
+    b.source = "official";
+    return b;
+}
+
+static constexpr uint32_t kSameHz = 1000000u;   // read-backs within 1 MHz of a rate are that rate
+static bool above(uint32_t a, uint32_t b) { return a > b && a - b > kSameHz; }
+static bool differs(uint32_t a, uint32_t b) { return (a > b ? a - b : b - a) > kSameHz; }
+
+ClockLeak check_boot_leak(const uint32_t boot_hz[kClockDomains], const ClockBaseline& expected) {
+    ClockLeak l;
+    for (int i = 0; i < kClockDomains; ++i) {
+        l.boot_hz[i] = boot_hz[i];
+        l.expect_hz[i] = expected.hz[i];
+        if (expected.hz[i] != 0 && boot_hz[i] != 0 && above(boot_hz[i], expected.hz[i])) l.dom[i] = l.leaked = true;
+    }
+    return l;
+}
+
+std::string clock_leak_line(const ClockLeak& l, uint32_t boot_conf) {
+    static const char* const n[kClockDomains] = {"cpu", "gpu", "emc"};
+    std::string s = "OC_LEAK_DETECTED";
+    for (int i = 0; i < kClockDomains; ++i)
+        s += std::string(" ") + n[i] + "_mhz=" + std::to_string((l.boot_hz[i] + 500000u) / 1000000u) + (l.dom[i] ? ">" : "=") +
+             std::to_string((l.expect_hz[i] + 500000u) / 1000000u);
+    char b[16];
+    std::snprintf(b, sizeof b, "0x%08X", boot_conf);
+    return s + " boot_conf=" + b;
+}
+
+ClockBaseline choose_baseline(uint32_t accepted_conf, const uint32_t boot_hz[kClockDomains], const ClockLeak& leak, uint32_t boot_conf) {
+    ClockBaseline b = official_baseline(accepted_conf);
+    if (b.valid()) return b;
+    if (!leak.leaked && boot_hz[0] != 0 && boot_hz[1] != 0) {
+        for (int i = 0; i < kClockDomains; ++i) b.hz[i] = boot_hz[i];
+        b.conf = 0;
+        b.source = "readback";
+        return b;
+    }
+    b = official_baseline(boot_conf);
+    if (b.valid()) b.source = "boot-config";
+    return b;
+}
+
+static const char* const kDomNames[kClockDomains] = {"cpu", "gpu", "emc"};
+
+bool restore_clocks(IClockBackend& be, const ClockBaseline& to, const char* where, const bool* only, std::vector<std::string>* log) {
+    static const ClockDomain doms[kClockDomains] = {ClockDomain::Cpu, ClockDomain::Gpu, ClockDomain::Emc};
     bool ok = true;
     for (int i = 0; i < kClockDomains; ++i) {
-        if (!d_[i].changed) continue;
-        if (be_.set_hz(kDoms[i], d_[i].stock)) d_[i].changed = false;
+        if (to.hz[i] == 0 || (only && !only[i])) continue;
+        uint32_t from = 0;
+        if (!be.get_hz(doms[i], &from)) continue;   // unreadable (EMC session closed): leave it
+        if (!above(from, to.hz[i])) continue;   // only a rate above stock is a leftover (below: a transient, the boost's GPU, ...)
+        const bool set = be.set_hz(doms[i], to.hz[i]);
+        uint32_t after = 0;
+        if (!be.get_hz(doms[i], &after)) after = 0;
+        ok &= set;
+        if (log)
+            log->push_back(std::string("OC_RESTORE where=") + (where ? where : "?") + " dom=" + kDomNames[i] + " from_mhz=" +
+                           std::to_string((from + 500000u) / 1000000u) + " to_mhz=" + std::to_string((to.hz[i] + 500000u) / 1000000u) +
+                           " after_mhz=" + std::to_string((after + 500000u) / 1000000u) + " rc=" + (set ? "ok" : "fail") +
+                           (set ? std::string() : " err=" + be.last_error()) + " source=" + to.source);
+    }
+    return ok;
+}
+
+bool OverclockController::restore(const char* where, bool full) {
+    bool ok = true;
+    for (int i = 0; i < kClockDomains; ++i) {
+        // The stock to go back to: the official baseline when known, else the reading taken before the first set.
+        const uint32_t to = base_.valid() && base_.hz[i] != 0 ? base_.hz[i] : d_[i].stock;
+        bool need = d_[i].changed;
+        uint32_t from = d_[i].applied;
+        if (base_.valid() && base_.hz[i] != 0 && (need || full)) {
+            uint32_t cur = 0;
+            if (be_.get_hz(kDoms[i], &cur)) {
+                from = cur;
+                // Ours: back unless already there. Not ours (full only): back when above stock, a leftover of an earlier run; a
+                // rate below stock is the system's own (a transient after an apm request, the boost's GPU) and is left alone.
+                need = d_[i].changed ? differs(cur, to) : above(cur, to);
+                if (!d_[i].changed && i == 0 && boost_ && cur <= kOfficialCpuBoostHz + kSameHz) need = false;   // the official boost
+                if (!need) d_[i].changed = false;
+            }
+        }
+        if (!need || to == 0) continue;
+        const bool set = be_.set_hz(kDoms[i], to);
+        if (set) d_[i].changed = false;
         else ok = false;
+        if (where) {
+            uint32_t after = 0;
+            if (!be_.get_hz(kDoms[i], &after)) after = 0;
+            events_.push_back(std::string("OC_RESTORE where=") + where + " dom=" + kDomName[i] + " from_mhz=" + mhz_str(from) + " to_mhz=" +
+                              mhz_str(to) + " after_mhz=" + mhz_str(after) + " rc=" + (set ? "ok" : "fail") +
+                              (set ? std::string() : " err=" + be_.last_error()) + " source=" + (base_.valid() ? base_.source : "readback"));
+        }
     }
     if (ok) {
         have_stock_ = false;
         active_ = OverclockProfile::Off;
+        for (Dom& d : d_) { d.target = 0; d.applied = 0; d.clamp = 0; }
+        read_back();   // the status (OC_APPLY profile=off ...) shows what the system holds now, not the last profile's rates
     }
     return ok;
 }
@@ -144,7 +246,8 @@ bool OverclockController::apply(int i, uint32_t want) {
 
 bool OverclockController::select(OverclockProfile p, OpMode mode, std::string* err) {
     if (p == OverclockProfile::Off) {
-        const bool ok = restore();
+        // Off = the official stock, whatever holds the clocks now (our profile, or a leftover the boot could not undo).
+        const bool ok = restore("off", true);
         if (ok) { error_.clear(); note_.clear(); }
         if (!ok && err) *err = "could not restore the stock clocks";
         return ok;
@@ -160,7 +263,13 @@ bool OverclockController::select(OverclockProfile p, OpMode mode, std::string* e
         }
     }
     note_.clear();
-    if (!have_stock_) {
+    if (base_.valid()) {
+        // rc10.1: the official configuration's rates, never a read-back (which can be a leftover of an earlier run).
+        uint32_t emc = 0;
+        for (int i = 0; i < 2; ++i) d_[i].stock = base_.hz[i];
+        d_[2].stock = base_.hz[2] != 0 && be_.get_hz(ClockDomain::Emc, &emc) ? base_.hz[2] : 0;   // unreadable memory: not touched
+        have_stock_ = true;
+    } else if (!have_stock_) {
         uint32_t cpu = 0, gpu = 0, emc = 0;
         if (!be_.get_hz(ClockDomain::Cpu, &cpu) || !be_.get_hz(ClockDomain::Gpu, &gpu) || cpu == 0 || gpu == 0) {
             if (err) *err = "cannot read the current clocks";
@@ -192,7 +301,7 @@ bool OverclockController::select(OverclockProfile p, OpMode mode, std::string* e
     }
     if (failed) {
         // Put back whatever was changed (a domain whose set call failed is taken as unchanged).
-        restore();
+        restore("select-failed");
         active_ = OverclockProfile::Off;
         error_ = be_.last_error().empty() ? "rc=unknown (the console refused the clock change)" : be_.last_error();
         if (err) *err = error_;
@@ -217,7 +326,8 @@ bool OverclockController::on_mode_change(OpMode m) {
     // writing the old stock would undo the system's new clocks. Then read fresh stock and apply the new mode's row.
     for (int i = 0; i < kClockDomains; ++i) {
         uint32_t now = 0;
-        if (d_[i].changed && be_.get_hz(kDoms[i], &now) && now == d_[i].applied) be_.set_hz(kDoms[i], d_[i].stock);
+        if (d_[i].changed && be_.get_hz(kDoms[i], &now) && now == d_[i].applied)
+            be_.set_hz(kDoms[i], base_.valid() && base_.hz[i] ? base_.hz[i] : d_[i].stock);
         d_[i].changed = false;
     }
     have_stock_ = false;
@@ -264,9 +374,9 @@ bool OverclockController::verify(OpMode mode) {
     if (!why.empty()) {
         // Stock back, no automatic resume: the user picks the profile again once the console has cooled or is charging.
         const OverclockProfile p = active_;
-        restore();
-        note_ = why;
         events_.push_back(std::string("OC_REVERT reason=") + (why[0] == 't' ? "thermal" : "battery_low") + " action=restore_stock profile=" + overclock_entry(p).name + " detail=\"" + why + "\"");
+        restore(why[0] == 't' ? "guard-thermal" : "guard-battery");
+        note_ = why;
         return true;
     }
     const bool have_sn = sn.skin_mc != -1 || sn.battery_pct != -1 || sn.apm_mode != -1 || sn.apm_conf != -1;
@@ -292,7 +402,7 @@ bool OverclockController::verify(OpMode mode) {
         again = true;
         ++reasserts_;
         note_revert(kDomName[i], d.applied, cur[i], sn, have_sn);
-        d.stock = cur[i];
+        if (!base_.valid() || base_.hz[i] == 0) d.stock = cur[i];   // with the official baseline the stock stays put (rc10.1)
         uint32_t tgt = d.target;
         if (d.clamp != 0 && tgt > d.clamp) tgt = d.clamp;
         const uint32_t want = std::max(tgt, cur[i]);
@@ -366,9 +476,17 @@ bool overclock_must_restore(const Actions& a) {
 }
 
 static OverclockController* g_emergency = nullptr;
+static void (*g_restore_log)(const std::string&) = nullptr;
 void overclock_set_emergency(OverclockController* c) { g_emergency = c; }
-void overclock_emergency_restore() {
-    if (g_emergency) g_emergency->restore();
+void overclock_set_restore_log(void (*sink)(const std::string&)) { g_restore_log = sink; }
+void overclock_emergency_restore(const char* where) {
+    if (!g_emergency) return;
+    // HOME / sleep while running: only what we changed (the CPU boost may be legitimately on). Process end (crash, abort, exit
+    // request): everything back to the official baseline, so nothing outlives the process.
+    const bool focus = where && std::string(where) == "focus-lost";
+    g_emergency->restore(where ? where : "crash", !focus);
+    if (g_restore_log)
+        for (const std::string& e : g_emergency->drain_events()) g_restore_log(e);
 }
 
 }  // namespace ngb::platform

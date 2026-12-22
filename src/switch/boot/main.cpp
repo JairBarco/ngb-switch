@@ -87,6 +87,7 @@
 NGB_CLOCK_CRASH_GUARD()  // crash path: stock clocks back if the opt-in overclock was on
 
 namespace {
+ngb::platform::DiagLog* g_oc_diag = nullptr;   // sink of the emergency OC_RESTORE lines (set once the session log is open)
 
 using namespace ngb;
 
@@ -768,13 +769,44 @@ int main(int argc, char** argv) {
     // Overclock diagnostics (read-only): libnx result codes and the read-back of the real CPU/GPU/EMC rates, in boot-ui.log and the diag file.
     clocks.set_log([&](const std::string& s) { milestone("OC_DIAG", s); diag_note("OC_DIAG " + s); });
     clocks.diag_snapshot("boot");
+    auto op_mode = [] { return appletGetOperationMode() == AppletOperationMode_Console ? platform::OpMode::Docked : platform::OpMode::Handheld; };
+    // rc10.1 clock leak (console rc10: run 2 booted at CPU 1785 / GPU 614, the rates run 1's profile left in clkrst): the clocks
+    // as this process found them, against the documented rates of the apm configuration in force. A leaked domain goes back to
+    // the official configuration's rate BEFORE the official request and the boot boost, so those stay the latest writes.
+    uint32_t boot_hz[platform::kClockDomains] = {0, 0, 0};
+    uint32_t boot_conf = 0;
+    platform::ClockLeak clock_leak;
+    {
+        static const platform::ClockDomain kD[platform::kClockDomains] = {platform::ClockDomain::Cpu, platform::ClockDomain::Gpu, platform::ClockDomain::Emc};
+        for (int i = 0; i < platform::kClockDomains; ++i)
+            if (!clocks.get_hz(kD[i], &boot_hz[i])) boot_hz[i] = 0;
+        platform::ClockSensors sn;
+        if (clocks.read_sensors(&sn) && sn.apm_conf != -1) boot_conf = static_cast<uint32_t>(sn.apm_conf);
+        platform::ClockBaseline at_boot = platform::official_baseline(boot_conf);
+        // Unknown configuration: nothing above the mode's best official one can be ours to keep.
+        if (!at_boot.valid()) at_boot = platform::official_baseline(platform::official_perf_candidates(op_mode()).ids[0]);
+        clock_leak = platform::check_boot_leak(boot_hz, at_boot);
+        if (clock_leak.leaked) {
+            const std::string l = platform::clock_leak_line(clock_leak, boot_conf);
+            milestone("OC_LEAK", l);
+            diag_note(l);
+            std::vector<std::string> lines;
+            platform::restore_clocks(clocks, platform::official_baseline(platform::official_perf_candidates(op_mode()).ids[0]), "boot-leak",
+                                     clock_leak.dom, &lines);
+            for (const std::string& r : lines) { milestone("OC_RESTORE", r); diag_note(r); }
+        }
+    }
     // rc10: the official performance configuration and CPU boost (platform/perf_config.hpp), as commercial games request them:
     // the highest official configuration for the mode now (and after each dock change), FastLoad until the first game frame.
     sw::LibnxPerfBackend perf_be;
     platform::PerfController perf(perf_be, [&](const std::string& s) { milestone("PERF", s); diag_note(s); });
-    auto op_mode = [] { return appletGetOperationMode() == AppletOperationMode_Console ? platform::OpMode::Docked : platform::OpMode::Handheld; };
     const bool boost_ingame = [] { const char* e = std::getenv("NGB_BOOST_INGAME"); return e && e[0] == '1'; }();   // off by default
     perf.apply_official(op_mode(), "boot");
+    // The stock every overclock restore goes back to: the accepted official configuration (never a read-back after our sets).
+    platform::ClockBaseline clock_base = platform::choose_baseline(perf.config(), boot_hz, clock_leak, boot_conf);
+    diag_note(std::string("OC_BASELINE where=boot source=") + clock_base.source + " cpu_mhz=" + std::to_string(clock_base.hz[0] / 1000000u) +
+              " gpu_mhz=" + std::to_string(clock_base.hz[1] / 1000000u) + " emc_mhz=" + std::to_string(clock_base.hz[2] / 1000000u) +
+              " leak=" + (clock_leak.leaked ? "1" : "0"));
     {
         platform::BoostInputs bin;
         bin.booting = true;
@@ -998,6 +1030,15 @@ int main(int argc, char** argv) {
             }
         }
         run_bounded([&] { pres->close(); }, boot::kJoinBudgetMs);
+        {   // rc10.1: stock state before the chained start (no profile can be on yet; the boost and any leftover are undone).
+            platform::BoostInputs bin;
+            bin.failed = true;
+            perf.update_boost(bin);
+            perf.apply_official(op_mode(), "relaunch");
+            std::vector<std::string> lines;
+            platform::restore_clocks(clocks, clock_base, "relaunch", nullptr, &lines);
+            for (const std::string& r : lines) { milestone("OC_RESTORE", r); diag_note(r); }
+        }
         ngb_boot_runtime_exit();
         diag_log.close();
         ml.close();
@@ -1107,6 +1148,19 @@ int main(int argc, char** argv) {
     overlay::Session session(sc);
     if (session.boot_safe_mode()) diag_note("BOOT_SAFE graphics reset to defaults: two launches in a row ended before the first game frame (old file: settings.toml.crashed)");
     sw::ClockFocusGuard clock_guard;  // sleep / HOME / exit request: stock clocks
+    session.set_clock_baseline(clock_base);
+    session.set_cpu_boost(perf.boost() == platform::CpuBoost::FastLoad);
+    g_oc_diag = &diag_log;            // OC_RESTORE lines of the applet hook, abort and crash paths
+    platform::overclock_set_restore_log([](const std::string& l) { if (g_oc_diag) g_oc_diag->crash(l); });
+    // After apm accepted another official configuration (dock change, focus back): that configuration is the stock now.
+    auto rebase = [&](const char* where) {
+        const platform::ClockBaseline b = platform::official_baseline(perf.config());
+        if (!b.valid()) return;
+        clock_base = b;
+        session.set_clock_baseline(b);
+        diag_note(std::string("OC_BASELINE where=") + where + " source=official cpu_mhz=" + std::to_string(b.hz[0] / 1000000u) +
+                  " gpu_mhz=" + std::to_string(b.hz[1] / 1000000u) + " emc_mhz=" + std::to_string(b.hz[2] / 1000000u));
+    };
     session.on_saved = [&](const std::string& p) { milestone(ms::kSettingsSaved, "path=" + p); };
     // OC-2: apply / re-assert / failure lines with stock, target and effective (read-back) MHz.
     session.on_overclock_event = [&](const std::string& l) { milestone("OC_EVENT", l); diag_note(l); };
@@ -1708,6 +1762,7 @@ int main(int argc, char** argv) {
         if (focus_regain.update(appletGetFocusState() == AppletFocusState_InFocus)) {
             // Back from HOME, a library applet or sleep: the system may have dropped the performance configuration meanwhile.
             perf.apply_official(op_mode(), "focus-regain");
+            rebase("focus-regain");
             perf_snap_t0 = now_ms();
             perf_snap_next = 0;
             perf_snap_tag = "focus-regain";
@@ -1726,6 +1781,7 @@ int main(int argc, char** argv) {
             }
             // The official configuration of the new mode first, then the overclock's own mode change on top (a user profile wins).
             perf.apply_official(m == present::OutputMode::Docked ? platform::OpMode::Docked : platform::OpMode::Handheld, "mode-change");
+            rebase("mode-change");
             session.set_mode(to_settings(m));
             clocks.diag_snapshot("perf mode-change");
             perf_snap_t0 = now_ms();
@@ -1888,6 +1944,7 @@ int main(int argc, char** argv) {
             bin.menu_open = session.menu().is_open();
             bin.official_cpu_khz = perf.official_cpu_khz();
             perf.update_boost(bin);
+            session.set_cpu_boost(perf.boost() == platform::CpuBoost::FastLoad);
             static const u64 kPerfSnapMs[2] = {2000, 10000};
             if (perf_snap_next < 2 && tb - perf_snap_t0 >= kPerfSnapMs[perf_snap_next]) {
                 clocks.diag_snapshot(("perf " + perf_snap_tag + "+" + std::to_string(kPerfSnapMs[perf_snap_next] / 1000) + "s boost=" +
@@ -2138,7 +2195,17 @@ int main(int argc, char** argv) {
         return ok;
     };
     session.mark_clean_exit();                         // the loop ended by a planned path: not a crash, even if a shutdown step hangs
-    session.clocks_to_stock();                         // overclock back to stock, whatever the menu left on
+    {   // rc10.1: nothing of ours outlives the process (quit, HOME close, setup restart, a failed present): the CPU boost back to
+        // Normal, the official configuration asked again, then every clock off its documented rate written back (OC_RESTORE where=exit).
+        platform::BoostInputs bin;
+        bin.failed = true;   // "boot-ended": Normal
+        perf.update_boost(bin);
+        session.set_cpu_boost(perf.boost() == platform::CpuBoost::FastLoad);   // a refused Normal keeps the boost's CPU legitimate
+        perf.apply_official(op_mode(), "exit");
+        rebase("exit");
+        session.clocks_to_stock("exit", true);
+        clocks.diag_snapshot("exit");
+    }
     ngb_boot_set_vblank_pacing(0, nullptr, nullptr);   // the guest may still raise vblanks while the process exits
     pad.rumble_stop();
     gpu_load.close();
