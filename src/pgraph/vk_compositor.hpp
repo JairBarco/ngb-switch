@@ -60,6 +60,10 @@ public:
     float fsr_sharpness() const { return fsr_sharp_; }
     std::uint64_t fsr_frames() const { return fsr_frames_; }
     const std::string& fsr_error() const { return fsr_err_; }
+    // Stable 30: create the FSR objects (shader modules, both pipelines, the intermediate image) on the next recorded
+    // frame even while the filter is Linear, so a later switch to Filter::Fsr compiles nothing during play.
+    void set_fsr_prewarm(bool on) { fsr_prewarm_ = on; }
+    bool fsr_ready() const { return easu_pipe_ != VK_NULL_HANDLE && rcas_pipe_ != VK_NULL_HANDLE; }
 
 private:
     struct Vtx {
@@ -142,6 +146,7 @@ private:
     // passes are on the one queue, and the render pass dependencies order a frame's EASU write after the previous
     // frame's RCAS read. One EASU descriptor set per slot (the source image changes each frame).
     bool fsr_failed_ = false;
+    bool fsr_prewarm_ = false;   // set_fsr_prewarm: build the FSR objects on a Linear frame
     std::string fsr_err_;
     float fsr_sharp_ = kFsrSharpnessDefault;
     std::uint64_t fsr_frames_ = 0;

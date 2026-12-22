@@ -20,7 +20,7 @@ Facts from prior research (repos read, not run). Items marked unverified were no
 What we take: nfsmw-nx's commented TOML and auto docked/handheld resolution; ngbrecomp's menu option list; defjam-sw's
 button-layout request. Unverified: that the ngbrecomp Switch fork switches resolution automatically on dock change.
 
-## 3. Schema (config_version = 15)
+## 3. Schema (config_version = 16)
 Global: `config_version`.
 
 `[general]`: `language` (string, "auto" or code), `profile_select` (auto|handheld|docked), `performance_overlay` (bool),
@@ -55,6 +55,13 @@ anisotropy (a stock Balanced handheld profile: 2 -> 4, still Balanced); any othe
 row is now "Texture filtering" ("Filtrado de texturas"): Off, 2x, 4x, 8x, 16x, live. Where the title sets its own
 per-texture max anisotropy (SET_TEXTURE_CONTROL0 LOG_MAX_ANISO), the renderer filters at least that much on that
 texture, as the NV2A did, and the preset may raise it (`NGB_PGRAPH_ANISO_TITLE=0` ignores the title's value).
+
+v16 adds, per profile, `stable30` (bool, false): the Stable 30 mode (`gfx::Stable30Controller`,
+[QUALITY_KNOBS.md section 5](../perf/QUALITY_KNOBS.md)). While gameplay frames miss the 30 fps slot the renderer steps
+its own quality down (scale floor, MSAA off, one-tap shadows, sub-native scale with FSR1, filtering 1x) and back up with
+headroom; level 0 is the preset unchanged, so the key alone changes no pixel. The "Stable 30 (adaptive quality)" toggle
+on the Graphics page, live, on any preset; not part of a preset bundle. `NGB_STABLE30=1` / `=0` in ngb-env.txt forces it
+on / off. Migration 15 to 16 changes nothing.
 
 v10 adds `[general]` `skip_intro` (bool, false): the game NRO presses Start twice at fixed guest times during the notice screens and the intro movie (src/platform/skip_intro.hpp, OPEN_QUESTIONS BOOT-SKIP). Migration 9 to 10 changes nothing (new key has a default).
 
@@ -304,6 +311,7 @@ resolved 720p/1080p, so a stock Balanced profile logged `preset=custom` in every
 | `master_volume` | live: `platform::GainSink` at the output stage, 0..100 % linear, ramped over one block; the console volume still applies after it | `tests/platform/test_audio.cpp` "master_volume_gain_sink_scales_live_and_100_is_exact" | FIXED; UNVERIFIED on console |
 | `upscaling` | live: the compositor's next frame (`VkCompositor::Filter::Fsr`, RCAS sharpness 0.25 stops, AMD sample default); Performance preset only | `tests/present/test_quality_map.cpp` "fsr_only_in_performance_and_only_when_asked", `tests/overlay/test_menu.cpp` "upscaling_toggle_only_in_performance", `tests/pgraph/test_vk_present.cpp` "fsr_upscale_*" | FIXED; UNVERIFIED on console (cost from the console's gpu_ms A/B) |
 | `movie_upscaling` | live: the renderer's next movie frame (`NvQuality::movie_fsr`: FSR1 EASU + RCAS of each movie frame to the render target's size, once per frame, GPU segment `movie_fsr`); any preset | `tests/present/test_quality_map.cpp` "movie_fsr_on_every_preset_by_default", `tests/overlay/test_menu.cpp` "movie_upscaling_toggle_on_every_preset", `tests/pgraph/test_vk_renderer.cpp` "movie upscaling" | FIXED; UNVERIFIED on console (cost from the console's GPU_PASSES `movie_fsr` row) |
+| `stable30` | live: the controller starts at level 0 at the next applied settings (`gfx::stable30_enabled`, `stable30_apply` on top of the preset and dynamic resolution); Info row "Stable 30", diag `STABLE30` | `tests/gfx/test_stable30.cpp`, `tests/present/test_quality_map.cpp` "stable30_setting_leaves_the_preset_quality_and_levels_follow_the_preset", `tests/overlay/test_menu.cpp` "stable30_toggle_on_every_preset" |
 | `room_reverb` | live: `ApuAudio::set_reverb`, applied by the audio thread between frames; the I3DL2 send (mixbin 10) through `I3dl2Reverb` (I3DL2 default environment) | `tests/devices/test_apu_audio.cpp` "room_reverb_*" | FIXED; UNVERIFIED on console |
 | `layout_preset`, `[controls]`, `deadzone_*`, `rumble_strength` | live (`input_config_from` on every apply) | `tests/platform`, `tests/overlay/test_session` | OK |
 | `camera_sensitivity`, `invert_camera_y` | live: an input-layer transform on the right stick (`platform::apply_camera`: percent scale with magnitude clamped to full travel, Y negated) before the game sees the pad | `tests/platform/test_input.cpp` "camera_sensitivity_and_invert_y_change_the_right_stick_only" | FIXED; UNVERIFIED on console |

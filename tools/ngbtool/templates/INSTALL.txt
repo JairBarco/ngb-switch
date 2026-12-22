@@ -92,7 +92,7 @@ the early rc11 the same way; settings carry over (see "Settings from older build
 
 Settings from older builds
 --------------------------
-settings.toml from rc10 or the early rc11 is read and upgraded in place (settings version 15). A graphics profile that
+settings.toml from rc10 or the early rc11 is read and upgraded in place (settings version 16). A graphics profile that
 was exactly a preset gets that preset's new values (Balanced handheld texture filtering 2x -> 4x) and still reads as
 that preset; a profile you changed yourself (Custom) is kept as it is. Nothing to do; do not delete the file.
 
@@ -164,6 +164,8 @@ on the Settings > Lab page)
   NGB_SPLIT_RING=0        no separate upload ring
   NGB_RENDER_SPLIT=0      one drawing thread
   NGB_DYN_RES=0           dynamic resolution off
+  NGB_STABLE30=1          Stable 30 on (same as Settings > Graphics > Stable 30; =0 forces it off): while gameplay frames
+                          miss the 30 fps slot the renderer lowers its own quality step by step, and restores it later
   NGB_OC_PROBE=1          one extra clock line (OC_PROBE) in the log, for the clock tests; changes nothing else
   NGB_PUSHER_PARK=1       drawing-command thread sleeps instead of spinning while it waits (off by default)
   NGB_PGRAPH_DRAW_CACHE=0 no shortcut for draws with unchanged textures and samplers (on by default)

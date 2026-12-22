@@ -194,3 +194,62 @@ the render scale like every target. Below native saves little in fights (about 6
 with pixels), so Performance's win is the 30 lock and the 20 ms budget, not the resolution. Quality at 60 sits at 1.0 in
 gameplay (13.5 ms leaves no room for 1.25: predicted 21 ms) and supersamples only in light scenes and menus, which is what
 the founder's log should now show as time at scale.
+
+## 5. Stable 30 (opt-in, settings v16)
+
+`src/gfx/stable30.hpp` (`Stable30Controller`, `stable30_apply`, `stable30_available`), `tests/gfx/test_stable30.cpp`.
+Off by default: Settings > Graphics > "Stable 30 (adaptive quality)" (per profile, key `stable30`), or `NGB_STABLE30=1`
+in ngb-env.txt (`=0` forces it off). With it off nothing below runs and the renderer gets the preset as before.
+
+The aim is that no gameplay frame is shown later than its 30 fps slot. The controller gets one sample per new game frame
+shown (the time since the previous one, the busiest CPU thread's time and the GPU time over it) and decides once a
+second. It only moves renderer knobs; game logic, guest timing, the frame-rate lock and the vblank the guest sees are
+never touched.
+
+| Level | What changes (cumulative) | Skipped when |
+|---|---|---|
+| 0 | nothing: the preset, with dynamic resolution as in section 4 | |
+| 1 | render scale pinned to the preset's dynamic-resolution floor (dynamic resolution is not fed meanwhile) | the floor is the preset's scale |
+| 2 | MSAA off | the preset has none, or the pipelines at 1x are not prewarmed yet |
+| 3 | shadows compare once instead of the 2x2 PCF (shadows stay on) | shadows off or already one compare |
+| 4 | render scale 0.667 (320 lines) and the compositor upscales with FSR1 (EASU + RCAS) | the scale is already at or under 0.667 |
+| 5 | the preset's anisotropy off (the title's trilinear and its own per-texture anisotropy stay) | the preset has none |
+
+Rules (defaults in `Stable30Config`):
+- a frame is late when it took more than 36 ms (33.3 ms plus jitter; under the vsync lock the next value is 50 ms); a
+  late frame followed at once by one under 25 ms is a judder pair (3 vblanks then 1, two frames in two slots: the
+  game's limiter, [FRAME_PACING.md](FRAME_PACING.md)) and does not count (`judder=`);
+- down one level when at least 10 % of a window's frames are late in two windows in a row, or at once when half of one
+  window is late; never two levels in one decision, and no change sooner than 2 s after the previous one;
+- the knobs only buy GPU time, so a late window whose GPU time per flip is under 18 ms (just under the 20 ms knee of
+  section 4, where the render thread starts to wait on fences) is counted as CPU bound (`cpu_bound=` in the diag line)
+  and does not step;
+- up one level after ten windows in a row without a late frame and with the busiest stage under 25 ms;
+- a step up undone within 20 s locks step-ups out for 20 s, doubling each time up to 10 min (no oscillation at an edge);
+- steps that bought nothing are undone: six windows after the last step of a run of steps down, the run must have cut
+  the late share by a third or the mean frame time by a tenth; if not (the frames are late for a reason no renderer
+  knob reaches: guest or render-thread CPU, the game's own limiter), the level the run began at comes back
+  (`step=revert`, `reverts=`) and steps down wait 1 min, doubling up to 10 min each time in a row;
+- windows with fewer than five game frames (loading, a paused or parked game, the menu) decide nothing;
+- a settings apply or a dock change starts again at level 0.
+
+No pipeline is compiled at a step. The MSAA level is offered only after the background prewarm has built every known
+recipe at the other preset sample count (#298 `set_prewarm_also_samples({1, 2})`, milestone `STABLE30_MSAA_READY`); the
+FSR objects of level 4 are created on the first composited frame after the mode is turned on
+(`VkCompositor::set_fsr_prewarm`), not at the step; scale, shadow filter and anisotropy are not part of a pipeline key.
+A scale or MSAA step re-creates the render targets at their next use, as a dynamic-resolution change does.
+
+Shadow-map resolution is not a level: the shadow maps are the title's own render targets and already follow the render
+scale (levels 1 and 4).
+
+Diagnostics: `STABLE30_MODE on|off avail=0x.. floor=..` when the mode changes; one `STABLE30 step=down|up level=N (name)
+from=M scale= msaa= pcf= aniso= fsr=` line per step (`step=revert` for an undone run); in every diag block `STABLE30
+on|off level=N time_s=0:s,1:s,2:s,3:s,4:s,5:s down=N up=N reverts=N windows=N late_windows=N cpu_bound=N frames=N
+late_frames=N judder=N lockout_ms=N down_lockout_ms=N avail=0x..`. `Stable30Controller::level_times()` is the `time_s=` value on its own, for other diag lines. The overlay's
+Info page shows "Stable 30: off" or "level N (name)".
+
+Harness (local): `NGB_STABLE30=1` runs the same controller in `src/pgraph/host_frames.cpp` (`NGB_STABLE30_FLOOR`,
+`NGB_STABLE30_GPU_GATE_MS`; `NGB_STABLE30_LEVEL=n` pins a level without the controller). The load model
+`--load gpu-scale:F:M` gives each frame F times the GPU time the host measured for a recent flip (at least M ms), so the
+modelled console GPU follows the quality in force; with `--realtime-from-ms` the `--cpu-slow` model now starts with the
+real-time window.

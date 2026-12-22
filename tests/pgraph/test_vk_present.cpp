@@ -259,6 +259,38 @@ TEST(fsr_upscale_is_the_linear_picture_with_sharper_edges) {
     same.close();
 }
 
+// Stable 30 (VkCompositor::set_fsr_prewarm): the FSR objects are built on a Linear frame, which stays the plain blit bit
+// for bit; the first Filter::Fsr frame after it then finds them ready.
+TEST(fsr_prewarm_builds_on_a_linear_frame_and_leaves_it_unchanged) {
+    GpuFrame f;
+    ngb::overlay::Image base;
+    CHECK(snapshot_of(ngbt_nv::scene_mip_yuv(), &f, &base));
+    const int W = f.w * 2, H = f.h * 2;
+    VkOffscreenBackend be(g_vk->shared(), VK_FORMAT_R8G8B8A8_UNORM);
+    CHECK(be.open({W, H}));
+    const DrawList none;
+    VkCompositor c;
+    CHECK(c.open(g_vk->shared()));
+    auto shot = [&](VkCompositor::Filter fl, ngb::overlay::Image* out) {
+        return be.submit_gpu([&](const present::GpuTarget& t, present::GpuTargetState* s) {
+            return c.record(t, &f, none, Color{}, fl, s);
+        }) && be.read_last(out);
+    };
+    ngb::overlay::Image plain, warm, fsr;
+    CHECK(shot(VkCompositor::Filter::Linear, &plain));
+    CHECK(!c.fsr_ready());
+    c.set_fsr_prewarm(true);
+    CHECK(shot(VkCompositor::Filter::Linear, &warm));
+    CHECK_MSG(c.fsr_ready(), c.fsr_error());
+    CHECK(c.fsr_frames() == 0);
+    CHECK(ngb::overlay::diff_pixels(plain, warm) == 0);
+    CHECK(shot(VkCompositor::Filter::Fsr, &fsr));
+    CHECK_MSG(c.fsr_frames() == 1, c.fsr_error());
+    CHECK(ngb::overlay::diff_pixels(plain, fsr) > 0);
+    c.close();
+    be.close();
+}
+
 // Screen size, end to end (rc4: the options changed nothing on the console): a Settings value -> resolve -> NvQuality ->
 // the renderer's real frame size -> the swapchain picture rectangle. Docked and handheld, each option before and after.
 // A 4:3 game (booted without widescreen) is a centred pillarbox with black bars; a widescreen game fills the swapchain.
