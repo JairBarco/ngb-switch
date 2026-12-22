@@ -60,6 +60,12 @@ default environment are not decoded. The founder's A/B decides the default.
 
 ## Per-scene parameters (2026-12-22)
 
+Status: the code is in; it is not active in the rc11 builds. Activation needs the hooks.json entry in the local
+annotation set and a rerun of the build's annotation stages over the lift (apply-annotations, devirtualise,
+promote-registers), which the final rc11 build does not take this late: planned for the next build. Until then no
+listener call reaches the engine and the reverb keeps the default environment, as before. The measurements below are
+from a harness built on a copy of the lift with the one hook applied.
+
 The title does change its environment: it calls the sound library's I3DL2 listener function (the public call: this,
 a pointer to the twelve-word listener block, an apply flag) with one of the environments of its own table when an
 area's script asks for it. The "live copy" above was the library's constant default, not the listener in use.
