@@ -83,6 +83,16 @@ outstanding tasks (queued read-ahead becomes a no-op); tasks hold containers wea
 `NGB_IO_LATENCY_US`, `NGB_IO_PREFETCH_LIST` (default `<root>/ngb-io-prefetch.txt` when present), `NGB_IO_TRACE`
 (absolute path outside any checkout). The harness prints an `io:` summary line at exit.
 
+Non-blocking completion point (rc11 R10, off by default, `NGB_IO_NONBLOCK=1`, also from `ngb-env.txt`): when the oldest
+overlapped read is not finished at its guest-time completion point, the point moves on by `NGB_IO_NONBLOCK_US` (100)
+of guest time instead of reading it on the completion thread or waiting for the worker, so the other guest threads keep
+running. Each outstanding read owns one completion callback and each callback completes the oldest read, so issue
+order, IOSB, event and APC are as before; only the guest time of a completion can be later. After
+`NGB_IO_NONBLOCK_MAX_US` (500000) of guest time past the first point it waits as before. Synchronous reads are
+unchanged. The completion moment depends on host timing, so `--deterministic-capture` forces it off. Summary counters:
+`nonblock`, `nb_defers`, `nb_fallbacks`. `NGB_IO_SLOW_US=N` (harness A/B only) sleeps N us before every guest file read
+(a slow-SD-card stand-in).
+
 Memory budget: `Kernel::io_set_cache_mb(general, hot)` resizes the two cache tiers at run time (any thread; a smaller budget evicts the least recent blocks at once; false without an active zpack layer). The memory-budget owner uses it under pressure instead of a rebuild.
 
 Guard: `scripts/check-no-game-data.sh` blocks `ngb-io-prefetch*` by name and any file whose first line is the trace or list header, whatever its name; `.gitignore` lists `ngb-io-prefetch*` and `*.iotrace`.
