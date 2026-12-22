@@ -73,6 +73,10 @@ public:
     struct Counters {
         std::uint64_t pushed = 0, consumed = 0, dropped = 0, flip_waits = 0, flip_timeouts = 0;
         std::uint64_t flip_wait_us = 0;                   // wall time the producer (the guest in sync mode) waited for flips
+        // rc11: wall spacing of consecutive guest flips in 60 Hz vblanks (index 0: one vblank or less, 1: two, 2: three,
+        // 3: four, 4: five and more). A 30 fps scene is all twos; threes paired with ones are judder (a frame flipped one
+        // vblank late, the next one early) that the 10 s GUEST_FPS windows average away.
+        std::uint64_t flip_vbl[5] = {};
         std::uint64_t full_waits = 0, full_wait_us = 0;   // backpressure: times the ring was full, guest time spent waiting
         std::uint64_t batches = 0, busy_us = 0;           // render thread: batches decoded, time inside the consumer
         std::uint64_t busy_cpu_us = 0;                    // the same in render-thread CPU time (fence waits excluded)
@@ -124,6 +128,8 @@ private:
     // producer waits (tail_waiters_), so a flip or ring-full wait ends when the slot is released, not at a sleep tick.
     std::atomic<std::uint32_t> tail_seq_{0}, tail_waiters_{0};
     std::atomic<std::uint64_t> dropped_{0}, flip_waits_{0}, flip_timeouts_{0}, flip_wait_us_{0}, full_waits_{0}, full_wait_us_{0};
+    std::atomic<std::uint64_t> flip_vbl_[5] = {};
+    std::int64_t last_flip_us_ = 0;   // producer thread only
     std::atomic<std::uint64_t> batches_{0}, busy_us_{0}, busy_cpu_us_{0}, batch_max_us_{0}, slow_batches_{0};
     std::atomic<std::uint64_t> first_drop_batch_{0};
     bool overflowing_ = false;  // producer only: last full-ring wait timed out

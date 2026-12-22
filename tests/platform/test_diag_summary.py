@@ -120,6 +120,11 @@ def main():
         check("pass:960x720z" in r.stdout and "12.100/16.400" in r.stdout, "GPU_PASSES pass row")
         check("stage modules: 3 vertex + 25 fragment for 40 pipelines (0.70 per pipeline); per class pipelines/new vs/new fs: "
               "loading:30/2/20,gameplay:10/1/5" in r.stdout, "stage-module counts")
+        gv = os.path.join(d, "diag-004.txt")   # rc11: the game's flip spacing in vblanks
+        open(gv, "w").write("BUILD x\nGFRAME_VBL n1=100 n2=700 n3=150 n4=40 n5p=10\n")
+        r = run([gv])
+        check("game frame spacing (vblanks): 1: 10.0 %, 2: 70.0 %, 3: 15.0 %, 4: 4.0 %, 5+: 1.0 % of 1000 flips | "
+              "judder pairs (3 then 1) at most 100 (20.0 % of flips)" in r.stdout, "GFRAME_VBL line")
         plain = os.path.join(d, "plain.txt")
         open(plain, "w").write("BUILD x\n")
         r = run([plain])
