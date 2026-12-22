@@ -194,3 +194,107 @@ the render scale like every target. Below native saves little in fights (about 6
 with pixels), so Performance's win is the 30 lock and the 20 ms budget, not the resolution. Quality at 60 sits at 1.0 in
 gameplay (13.5 ms leaves no room for 1.25: predicted 21 ms) and supersamples only in light scenes and menus, which is what
 the founder's log should now show as time at scale.
+
+## 5. Stable 30 (opt-in, settings v16)
+
+`src/gfx/stable30.hpp` (`Stable30Controller`, `stable30_apply`, `stable30_available`), `tests/gfx/test_stable30.cpp`.
+Off by default: Settings > Graphics > "Stable 30 (adaptive quality)" (per profile, key `stable30`), or `NGB_STABLE30=1`
+in ngb-env.txt (`=0` forces it off). With it off nothing below runs and the renderer gets the preset as before.
+
+The aim is that no gameplay frame is shown later than its 30 fps slot. The controller gets one sample per new game frame
+shown (the time since the previous one, the busiest CPU thread's time and the GPU time over it) and decides once a
+second. It only moves renderer knobs; game logic, guest timing, the frame-rate lock and the vblank the guest sees are
+never touched.
+
+| Level | What changes (cumulative) | Skipped when |
+|---|---|---|
+| 0 | nothing: the preset, with dynamic resolution as in section 4 | |
+| 1 | render scale pinned to the preset's dynamic-resolution floor (dynamic resolution is not fed meanwhile) | the floor is the preset's scale |
+| 2 | MSAA off | the preset has none, or the pipelines at 1x are not prewarmed yet |
+| 3 | shadows compare once instead of the 2x2 PCF (shadows stay on) | shadows off or already one compare |
+| 4 | render scale 0.667 (320 lines) and the compositor upscales with FSR1 (EASU + RCAS) | the scale is already at or under 0.667 |
+| 5 | the preset's anisotropy off (the title's trilinear and its own per-texture anisotropy stay) | the preset has none |
+
+Rules (defaults in `Stable30Config`):
+- a frame is late when it took more than 36 ms (33.3 ms plus jitter; under the vsync lock the next value is 50 ms); a
+  late frame followed at once by one under 25 ms is a judder pair (3 vblanks then 1, two frames in two slots: the
+  game's limiter, [FRAME_PACING.md](FRAME_PACING.md)) and does not count (`judder=`);
+- down one level when at least 10 % of a window's frames are late in two windows in a row, or at once when half of one
+  window is late; never two levels in one decision, and no change sooner than 2 s after the previous one;
+- the knobs only buy GPU time, so a late window whose GPU time per flip is under 18 ms (just under the 20 ms knee of
+  section 4, where the render thread starts to wait on fences) is counted as CPU bound (`cpu_bound=` in the diag line)
+  and does not step;
+- up one level after ten windows in a row without a late frame and with the busiest stage under 25 ms;
+- a step up undone within 20 s locks step-ups out for 20 s, doubling each time up to 10 min (no oscillation at an edge);
+- steps that bought nothing are undone: six windows after the last step of a run of steps down, the run must have cut
+  the late share by a third or the mean frame time by a tenth; if not (the frames are late for a reason no renderer
+  knob reaches: guest or render-thread CPU, the game's own limiter), the level the run began at comes back
+  (`step=revert`, `reverts=`) and steps down wait 1 min, doubling up to 10 min each time in a row;
+- windows with fewer than five game frames (loading, a paused or parked game, the menu) decide nothing;
+- a settings apply or a dock change starts again at level 0.
+
+No pipeline is compiled at a step. The MSAA level is offered only after the background prewarm has built every known
+recipe at the other preset sample count (#298 `set_prewarm_also_samples({1, 2})`, milestone `STABLE30_MSAA_READY`); the
+FSR objects of level 4 are created on the first composited frame after the mode is turned on
+(`VkCompositor::set_fsr_prewarm`), not at the step; scale, shadow filter and anisotropy are not part of a pipeline key.
+A scale or MSAA step re-creates the render targets at their next use, as a dynamic-resolution change does.
+
+Shadow-map resolution is not a level: the shadow maps are the title's own render targets and already follow the render
+scale (levels 1 and 4).
+
+Diagnostics: `STABLE30_MODE on|off avail=0x.. floor=..` when the mode changes; one `STABLE30 step=down|up level=N (name)
+from=M scale= msaa= pcf= aniso= fsr=` line per step (`step=revert` for an undone run); in every diag block `STABLE30
+on|off level=N time_s=0:s,1:s,2:s,3:s,4:s,5:s down=N up=N reverts=N windows=N late_windows=N cpu_bound=N frames=N
+late_frames=N judder=N lockout_ms=N down_lockout_ms=N avail=0x..`. `Stable30Controller::level_times()` is the `time_s=` value on its own, for other diag lines. The overlay's
+Info page shows "Stable 30: off" or "level N (name)".
+
+Harness (local): `NGB_STABLE30=1` runs the same controller in `src/pgraph/host_frames.cpp` (`NGB_STABLE30_FLOOR`,
+`NGB_STABLE30_GPU_GATE_MS`; `NGB_STABLE30_LEVEL=n` pins a level without the controller). The load model
+`--load gpu-scale:F:M` gives each frame F times the GPU time the host measured for a recent flip (at least M ms), so the
+modelled console GPU follows the quality in force; with `--realtime-from-ms` the `--cpu-slow` model now starts with the
+real-time window.
+
+**Host results (H, model; 2026-12-22, Apple M1).** Quality handheld knobs at scale 1.0 (MSAA 2x, PCF, 8x), warm
+pipeline cache holding both MSAA counts, `--realtime-from-ms`, `--cpu-slow 12`, `--load gpu-scale:12`,
+`NGB_IO_SLOW_US=2000`, `NGB_PGRAPH_COMPILE_DELAY_MS=500:2700:miss`. The harness has no vsync presenter: a frame's time is
+when the render thread finished it, so M1 and M3 here are render-finish jitter under the CPU model, an upper bound on
+misses and not presented frames. Read them as before/after on one model, not as console numbers.
+
+GPU ms per flip by pinned level (deterministic fight route, last quarter of the run, `NGB_STABLE30_LEVEL`):
+
+| Level | 0 | 2 MSAA off | 3 one-tap shadows | 4 sub-native + FSR1 | 5 filtering 1x |
+|---|---|---|---|---|---|
+| host ms per flip | 1.95 | 1.80 | 1.72 | 1.52 | 1.52 |
+| against level 0 | | -8 % | -12 % | -22 % | -22 % |
+
+Level 5 changed nothing in these runs: they were taken before #349, when the preset's anisotropy did not reach this
+title's samplers (min-linear with mip nearest). With #349 the level is a real step; its cost is not measured here. Walking, the real-time run went from 2.03 to 1.35 ms per flip (-33 %)
+at level 4.
+
+M1 (frames within 34.0 ms), M2 (10 s windows under 29.5 fps), M3 (judder pairs per minute), from the flip log with the
+UNDER30 definitions; one run each:
+
+| Scene (guest time) | Off: M1 / M2 / M3 | Stable 30: M1 / M2 / M3 | What the controller did |
+|---|---|---|---|
+| fight (fight route 300-420 s) | 52.1 % / 16 of 18 / 25 | 55.0 % / 14 of 16 / 30 | two runs of steps (to level 3, then to level 5), both undone as not helping; 146 of 166 s at level 0 |
+| walk (gameplay route 262-342 s) | 67.3 % / 0 of 7 / 116 | 65.0 % / 0 of 7 / 125 | levels 2 and 3 in the first 6 s, level 4 at 36 s |
+| mission (262-420 s) | 67.3 % / 0 of 15 / 108 | 66.9 % / 0 of 15 / 121 | stays at level 4 |
+| gameplay-long (262-713 s) | 68.0 % / 0 of 45 / 97 | 64.7 % / 0 of 45 / 130 | stays at level 4 (415 of 457 s), no step up, no revert |
+
+Reading:
+- In this model the frames that miss are not the GPU's: the fight is CPU bound at 1/12 speed (it takes 182 s of wall
+  time for 120 s of game), and the walk's misses are the limiter's 3-vblank / 1-vblank pairs. Stable 30 moves M1 by a few
+  points either way, inside what one run can resolve. It does not reach the goal on its own in this model.
+- Known weakness seen here: on the walk the check judged the steps as helping on noise and the level then stayed at 4,
+  because a step up needs ten windows in a row without a single late frame and the limiter's judder keeps a few. The
+  image was lower for no gain. A step-up rule on a small late share instead of none is the fix to try once console
+  `STABLE30` lines exist.
+- Steps and pipelines: 11 steps in these two Stable 30 runs and 17 in two earlier ones. No on-demand compile, uber build
+  or draw wait in the 90 flips after any step, except three on-demand compiles 55 to 64 flips after one revert in the
+  fight (no frame over 102 ms there; the fight compiles five in the run without the mode too, so most likely new fight
+  content, not proven). No oscillation: at most two runs of steps per fight, back-off 1 min then 2 min.
+- Mode off: deterministic fight and gameplay-long routes (420 s, every 30th frame, 840 frames each) and their WAV are
+  identical to main.
+
+Not run: the same pairs at 14.5x and a GPU-bound case (lock time went to the integration gate). The console answer is
+the `STABLE30` and `UNDER30` lines of a run with `NGB_STABLE30=1`.

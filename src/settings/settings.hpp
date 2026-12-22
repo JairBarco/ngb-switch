@@ -10,7 +10,7 @@
 
 namespace ngb::settings {
 
-constexpr int kConfigVersion = 15;
+constexpr int kConfigVersion = 16;
 
 enum class OperationMode { Handheld, Docked };
 enum class ProfileSelect { Auto, Handheld, Docked };  // Auto follows the console's operation mode
@@ -92,6 +92,10 @@ struct GraphicsProfile {
     // v14: FSR1 on movie frames only (pgraph::GpuFrame::movie), on every preset, when the frame is scaled up to the
     // screen (gfx::movie_fsr_active). On by default; not part of any preset bundle.
     bool movie_upscaling = true;
+    // v16: "Stable 30" (gfx::Stable30Controller): while frames miss the 30 fps slot the renderer steps its quality down
+    // (scale floor, MSAA, shadow filter, sub-native + FSR1, filtering) and back up with headroom. Opt-in; not part of any
+    // preset bundle. NGB_STABLE30=0/1 forces it.
+    bool stable30 = false;
     int fps_cap() const { return fps_mode == FpsMode::Fps60 ? 60 : 30; }  // presented frames per second
 };
 

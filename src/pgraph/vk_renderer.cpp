@@ -2499,6 +2499,10 @@ void VkNvRenderer::prewarm_tick() {
     drain_done();
     // rc10.1: once the list is built at the MSAA in force (and no phase is showing), the other counts the presets use go on
     // the same background schedule, so switching preset in game finds its pipelines built (set_prewarm_also_samples).
+    // Stable 30 (NvQuality::keep_other_msaa_warm): the same again whenever recipes were added since (a pipeline first
+    // drawn in this session), so a later MSAA step compiles nothing; request() drops what is already built.
+    const bool again = quality_.keep_other_msaa_warm && also_samples_.empty() && !also_keep_.empty() && recipes_.size() > other_recipes_;
+    if (again) also_samples_ = also_keep_;
     if (prewarm_.done() && !phase_.active && !also_samples_.empty() && !recipes_.empty()) {
         std::vector<gfx::PrewarmItem> more;
         for (int n : also_samples_) {
@@ -2509,7 +2513,9 @@ void VkNvRenderer::prewarm_tick() {
                 more.push_back(std::move(it));
             }
         }
+        also_keep_ = std::move(also_samples_);
         also_samples_.clear();
+        other_recipes_ = recipes_.size();
         pstats_.prewarm_other_samples = more.size();
         if (!more.empty()) prewarm_.add(std::move(more));
     }
@@ -2525,6 +2531,8 @@ void VkNvRenderer::prewarm_tick() {
         pstats_.prewarm_timed_out = prewarm_.timed_out();
     }
     pstats_.prewarm_left = prewarm_.pending();
+    pstats_.recipes_known = recipes_.size();
+    pstats_.prewarm_other_ready = other_recipes_ > 0 && other_recipes_ == recipes_.size() && prewarm_.done() ? 1 : 0;
     if (pstats_.uber_draws != uber_at_tick_) ++pstats_.fallback_frames;
     uber_at_tick_ = pstats_.uber_draws;
     std::lock_guard<std::mutex> g(pub_mu_);
