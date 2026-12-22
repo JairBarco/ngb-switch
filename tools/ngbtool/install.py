@@ -17,7 +17,7 @@ import os
 import sys
 from typing import Optional
 
-from . import __version__, annotations, build, package, paths, smoke
+from . import __version__, annotations, build, package, paths, recipe_record, smoke
 from . import forwarder as forwarder_mod
 
 ENV_PACKAGE_DIR = "NGB_PACKAGE_DIR"
@@ -117,9 +117,34 @@ def write_package(out: str, package_dir: str, compress: bool, nro: Optional[str]
     return build.EXIT_OK
 
 
+def record_recipes(opts: build.Options, routes_dir: str, a, say) -> Optional[str]:
+    """--record-recipes: `ngb recipes record` on the lift just built; the list goes to the cache (it is merged into the
+    package by write_package). None when it could not be recorded (the reason is printed)."""
+    cache = opts.cache or paths.default_cache_dir(opts.env)
+    dst = os.path.join(cache, "recipes-record", recipe_record.recipes.SHIPPED_NAME)
+    os.makedirs(os.path.dirname(dst), exist_ok=True)
+    say("recording shader recipes over the routes in %s (--record-recipes):" % routes_dir)
+    lock = None
+    if getattr(a, "heavy_lock", False):
+        lock = recipe_record.HeavyLock(os.path.join(paths.ngb_local(opts.env), ".heavy.lock"), "ngb-install", say=say)
+    try:
+        routes = recipe_record.find_routes(os.path.abspath(os.path.expanduser(routes_dir)), getattr(a, "route", None))
+        stages = build._load_state(os.path.join(opts.out, build.STATE_FILE))["stages"]
+        res = recipe_record.record(dst, routes, stages, cache, opts.env, say=say, harness=getattr(a, "harness", None),
+                                   preset=getattr(a, "preset", recipe_record.DEFAULT_PRESET),
+                                   guest_ms=(getattr(a, "seconds", 0) or 0) * 1000 or None, lock=lock,
+                                   min_free_gb=getattr(a, "min_free_gb", recipe_record.DEFAULT_MIN_FREE_GB))
+    except (OSError, recipe_record.RecordError, recipe_record.recipes.RecipeError, paths.OutsideRepoError) as e:
+        say("error: --record-recipes: %s" % e)
+        return None
+    say("  recorded %d recipes -> %s" % (res.recipes, dst))
+    return dst
+
+
 def run(opts: build.Options, package_dir: str, compress: bool, out=None, forwarder: bool = False,
         prod_keys: Optional[str] = None, nsp_icon: Optional[str] = None, zpack_version: Optional[int] = None,
-        smoke_seconds: Optional[int] = smoke.DEFAULT_SECONDS, recipes=None, pipeline_seed: Optional[str] = None) -> int:
+        smoke_seconds: Optional[int] = smoke.DEFAULT_SECONDS, recipes=None, pipeline_seed: Optional[str] = None,
+        record_routes: Optional[str] = None, record_args=None) -> int:
     """verify -> extract -> ... -> switch-build (resumable, cached), then the console package."""
     out = out or sys.stdout
 
@@ -140,6 +165,11 @@ def run(opts: build.Options, package_dir: str, compress: bool, out=None, forward
     code = build.run(opts, out=out)
     if code != build.EXIT_OK:
         return code
+    if record_routes:
+        recorded = record_recipes(opts, record_routes, record_args, say)
+        if recorded is None:
+            return build.EXIT_FAILED
+        recipes = package.recipe_list(recipes or opts.env.get("NGB_SHADER_RECIPES")) + [recorded]
     code = write_package(opts.out, package_dir, compress, nro=opts.nro, offline=opts.offline, cache=opts.cache,
                          env=opts.env, say=say, forwarder=forwarder, prod_keys=prod_keys, nsp_icon=nsp_icon,
                          zpack_version=zpack_version, recipes=recipes, pipeline_seed=pipeline_seed)

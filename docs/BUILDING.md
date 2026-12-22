@@ -95,6 +95,43 @@ CPU-speed and controller data only (no serial number, console name, account or s
 [PLATFORM_CODE.md](architecture/PLATFORM_CODE.md) section 6). It never changes clocks or performance profiles. Controls
 are printed on screen: `-` controller viewer, `Y` test tone, `A` repeat the CPU spin, `+` exit.
 
+## Shader recipes
+
+A shader recipe list (`cache/shader-recipes.bin` in the console package) lets the first launch prewarm the game's
+Vulkan pipelines instead of compiling them in the middle of play. `ngb install --recipes <list>` ships a list you
+already have. `ngb recipes record` makes one on your own dump: it reuses the lift `ngb install` built (no stage is run
+twice; `--dry-run` lists the stages and routes and runs nothing), builds the host harness from it (cached per lift),
+plays each input route once from an empty pipeline cache at the console's default preset, and merges the runs at 1x
+with any `--merge` lists:
+
+```sh
+tools/ngb recipes record --input <your disc> --routes <folder of routes> --route <name> [--route <name> ...] \
+    --out <file outside the repository> [--merge <older list>] [--package-dir <console package>] [--heavy-lock]
+tools/ngb recipes diff <list A> <list B>    # counts at 1x, overlap, recipes only in each
+```
+
+`--package-dir` also replaces that package's list and updates its `MANIFEST.json`; `ngb install --record-recipes
+<routes>` records before packaging (off by default: without it the package ships exactly the `--recipes` lists).
+`--heavy-lock` holds `$NGB_LOCAL/.heavy.lock` for one route at a time, with a 30 s gap, on a machine shared with other
+long jobs.
+
+A route is an input script (`src/platform/input_script.hpp`), one timed press per line: `<at_ms> <hold_ms> <controls>`,
+times in guest milliseconds from boot or `+<ms>` after the previous line, controls joined with `+` (`a`, `start`,
+`up`, `lt`, sticks `lx-`/`lx+`/`ly-`/`ly+`, partial `lx=0.3`), `repeat <every_ms> <hold_ms> <controls> [from_ms]` for a
+press that repeats, `#` comments. A route runs until its last press plus 20 s (60 s at least, 15 min at most). A
+made-up example, not taken from any game:
+
+```text
+# example.txt: confirm two menus, then hold forward and press a button now and then
+5000 150 start
++2000 150 a
++1500 150 a
+30000 20000 ly+
+repeat 4000 100 x 31000
+```
+
+Routes and recorded lists come from your game: keep them outside the repository (`$NGB_LOCAL`), never commit them.
+
 ## Running the NRO
 
 Copy `ngb-switch.nro` to `/switch/` on the SD card of a console that already runs homebrew and launch it from the
