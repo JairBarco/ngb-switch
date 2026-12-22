@@ -145,7 +145,26 @@ void pin_compile_worker() {
 }
 // rc10 prewarm-phase helpers: every free core but the guest's and the worker's (the render core: idle until the guest's
 // first kick, which waits behind the phase), at the worker's priority.
+// rc10.1: one more helper on the guest's own core, at the lowest application priority. During the phase the guest is held at
+// the renderer gate, so that core idles (rc10 console: 2 threads, 72 s for 260 builds at 1020 MHz); any guest thread that
+// does run preempts it at once. The helpers stop after the phase. NGB_PREWARM_GUEST_CORE=0 in ngb-env.txt turns it off.
+constexpr int kPrewarmGuestCorePriority = 0x3B;
+bool prewarm_on_guest_core() {
+    const char* e = std::getenv("NGB_PREWARM_GUEST_CORE");
+    if (e && e[0] == '0') return false;
+    const int g = g_cores.ideal(platform::ThreadRole::Guest);
+    return g >= 0 && (g_core_avail == 0 || ((g_core_avail >> g) & 1));
+}
 void pin_prewarm_helper() {
+    static std::atomic<unsigned> started{0};
+    const unsigned i = started.fetch_add(1, std::memory_order_relaxed);
+    const unsigned off_guest = platform::non_guest_mask(g_cores, g_core_avail) ? 1u : 0u;
+    if (prewarm_on_guest_core() && i % 2 == off_guest) {   // the second helper (or the only one when no other core is free)
+        const int g = g_cores.ideal(platform::ThreadRole::Guest);
+        svcSetThreadCoreMask(CUR_THREAD_HANDLE, g, 1u << g);
+        svcSetThreadPriority(CUR_THREAD_HANDLE, kPrewarmGuestCorePriority);
+        return;
+    }
     pin_off_guest(g_cores.ideal(platform::ThreadRole::Render));
     svcSetThreadPriority(CUR_THREAD_HANDLE, platform::kCompileThreadPriority);
 }
@@ -154,7 +173,7 @@ unsigned prewarm_helpers() {
     const u64 m = platform::non_guest_mask(g_cores, g_core_avail);
     const int io = platform::io_core(g_cores);
     const unsigned n = static_cast<unsigned>(__builtin_popcountll(m)) - ((io >= 0 && (m >> io) & 1) ? 1u : 0u);
-    return n;
+    return n + (prewarm_on_guest_core() ? 1u : 0u);
 }
 #endif
 
@@ -643,6 +662,17 @@ boot::GameFrames* start_renderer(sw::DisplayStack& display, const std::function<
     // rc10: the recipe list the local build recorded on the Mac harness (game-derived: private builds only), in the
     // package's cache folder and in the all-in-one NSP's RomFS.
     o.shipped_recipes = {root + "/cache/shader-recipes.bin", "romfs:/ngb/shader-recipes.bin"};
+    // rc10.1: an optional VkPipelineCache seed (a console's own pipelines.bin, `ngb install --pipeline-seed`): private packages.
+    o.pipeline_seeds = {root + "/cache/pipeline-seed.bin", "romfs:/ngb/pipeline-seed.bin"};
+    {   // rc10.1: the saved graphics profile's quality before the prewarm (its MSAA is part of every pipeline); the session
+        // applies the same profile later (apply_quality), so this changes nothing on screen.
+        const settings::OperationMode om = appletGetOperationMode() == AppletOperationMode_Console ? settings::OperationMode::Docked
+                                                                                                    : settings::OperationMode::Handheld;
+        static gfx::NvQuality initial;   // start_vulkan reads it below
+        initial = gfx::nv_quality_for(settings::resolve(settings::load_from_file(root + "/settings.toml").settings, om));
+        o.initial_quality = &initial;
+        ms("PREWARM_QUALITY", "msaa=" + std::to_string(initial.msaa) + " source=settings");
+    }
     o.memory_sample = [](uint64_t rings, uint64_t targets, uint64_t textures) {
         mem::ledger().set(mem::Sub::Rings, rings);
         mem::ledger().set(mem::Sub::Targets, targets);
@@ -1050,6 +1080,12 @@ int main(int argc, char** argv) {
     boot_progress_tick("starting the renderer");
     boot::GameFrames& frames = *start_renderer(display, milestone, budget.caps.targets, budget.caps.textures, root);
     g_frames.store(&frames, std::memory_order_release);
+    {   // rc10.1: did the shipped pipeline-cache seed load (first launch), or was it rejected (other driver build)?
+        const std::string seed = std::string("status=") + frames.pipeline_seed_status() +
+                                 " cache_bytes=" + std::to_string(frames.pipeline_cache_bytes());
+        milestone("PIPELINE_CACHE_SEED", seed);
+        diag_note("PIPELINE_CACHE_SEED " + seed);
+    }
     boot_progress_tick((std::string("renderer ") + boot::GameFrames::kind_name(frames.kind())).c_str());
 #if NGB_HAVE_PGRAPH_VK
     {   // rc10 first-launch shader prewarm (NGB_PREWARM_PHASE=0 in ngb-env.txt turns the screen off): every recipe not yet
@@ -1067,9 +1103,15 @@ int main(int argc, char** argv) {
                                            " threads=" + std::to_string(ph.threads));
             bool skipped = false, skip_armed = false;
             overlay::DrawList pdl;
+            const u64 phase_t0 = now_ms();
+            bool phase_clocks = false;
             while (appletMainLoop()) {
                 ph = frames.prewarm_phase();
                 if (ph.finished) break;
+                if (!phase_clocks && now_ms() - phase_t0 >= 2000) {   // rc10.1: is the FastLoad boost in effect while compiling?
+                    phase_clocks = true;
+                    clocks.diag_snapshot(("prewarm+2s boost=" + std::string(platform::cpu_boost_name(perf.boost()))).c_str());
+                }
                 bool connected = false;
                 const platform::SwitchPadState ps = pump.latest(20'000'000, &connected);
                 const bool down = (ps.buttons & (platform::SW_B | platform::SW_PLUS)) != 0;

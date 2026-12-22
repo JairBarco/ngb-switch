@@ -5,6 +5,7 @@ import struct
 import sys
 import tempfile
 import unittest
+import zlib
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 from ngbtool import forwarder as fw  # noqa: E402
@@ -52,9 +53,37 @@ class Recipes(unittest.TestCase):
         a = self.write("a.bin", [req(1) + struct.pack("<I", 5), req(2) + struct.pack("<I", 1)])
         b = self.write("b.bin", [req(2) + struct.pack("<I", 3), req(3) + struct.pack("<I", 0), b"short"])
         recs, st = r.merge([a, b])
-        self.assertEqual([x[:r.REQ_BYTES] for x in recs], [req(1), req(2), req(3)])
+        self.assertEqual([x[:r.REQ_BYTES] for x in recs], [r.at_1x(req(1)), r.at_1x(req(2)), r.at_1x(req(3))])
         self.assertEqual([struct.unpack("<I", x[r.REQ_BYTES:])[0] for x in recs], [5, 4, 0])
         self.assertEqual((st["records"], st["unique"], st["bad"]), (5, 3, 1))
+
+    def test_merge_is_at_1x_so_mac_and_console_lists_dedupe(self):
+        # rc10.1: the sample count is the only host-dependent field (Mac harness 1x, console quality preset 2x)
+        def at(n, i):
+            q = req(i)
+            return q[:r.SAMPLES_AT] + struct.pack("<I", n) + q[r.SAMPLES_AT + 4:]
+        mac = self.write("mac.bin", [at(1, 1), at(1, 2)])
+        con = self.write("con.bin", [at(2, 1), at(2, 3), at(1, 3)])
+        recs, st = r.merge([mac, con])
+        self.assertEqual(st["unique"], 3)
+        self.assertTrue(all(struct.unpack_from("<I", x, r.SAMPLES_AT)[0] == 1 for x in recs))
+        self.assertEqual(r.merge([mac, con], normalise=False)[1]["unique"], 5)
+        d = r.diff(mac, con)
+        self.assertEqual((d["base"], d["other"], d["common"], d["only_other"]), (2, 2, 1, 1))
+        self.assertEqual(d["nearest_diff"], {"blend": 1})   # req(i) differs in its second u32 (blend)
+        self.assertEqual(r.main(["diff", mac, con]), 0)
+
+    def test_seed_check(self):
+        payload = struct.pack("<QQI", 1, 2, 4) + b"blob"
+        good = os.path.join(self.tmp, "pipelines.bin")
+        spit(good, b"NGB" + b"P" + struct.pack("<HHQIIQ", 1, 0, len(payload), 1, zlib.crc32(payload) & 0xFFFFFFFF, 0) + payload)
+        self.assertEqual(r.check_seed(good), os.path.getsize(good))
+        bad = os.path.join(self.tmp, "bad.bin")
+        spit(bad, slurp(good)[:-1] + b"X")
+        with self.assertRaises(r.RecipeError):
+            r.check_seed(bad)
+        with self.assertRaises(r.RecipeError):
+            r.check_seed(self.write("list.bin", [req(1)]))
 
     def test_damaged_lists_are_refused(self):
         p = self.write("a.bin", [req(1)])

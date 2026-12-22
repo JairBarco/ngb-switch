@@ -382,6 +382,41 @@ std::unique_ptr<HostFrames> HostFrames::start(const Options& o, std::string* err
     // Production default: no pipeline is built on the render thread. NGB_PGRAPH_SYNC_UBER=1 restores the old first-use
     // compile (A/B for docs/perf/HITCHES.md).
     impl->vk.set_async_uber(!std::getenv("NGB_PGRAPH_SYNC_UBER"));
+    // rc10.1: before the pipeline cache opens, as on the console: the prewarm builds at the MSAA the draws use.
+    // F2 on the harness (local measurement): NGB_PGRAPH_SCALE=1.5 (handheld 720p) or 2.25 (docked 1080p),
+    // NGB_PGRAPH_ANISO=1..16.
+    {
+        gfx::NvQuality q;
+        // NGB_PGRAPH_PRESET=performance|balanced|quality|enhanced (+ NGB_PGRAPH_DOCKED=1): the settings preset mapped to the
+        // renderer exactly as the console build does (gfx::nv_quality_for); the knobs below then override single fields.
+        if (const char* pr = std::getenv("NGB_PGRAPH_PRESET")) {
+            const bool docked = std::getenv("NGB_PGRAPH_DOCKED") != nullptr;
+            const std::string n = pr;
+            int qi = -1;
+            for (int i = 0; i < 4; ++i)
+                if (n == settings::to_string(static_cast<settings::QualityPreset>(i))) qi = i;
+            if (qi >= 0) {
+                settings::Settings st;
+                settings::GraphicsProfile& gp = docked ? st.docked : st.handheld;
+                settings::apply_quality_preset(gp, static_cast<settings::QualityPreset>(qi), docked, true);
+                q = gfx::nv_quality_for(settings::resolve(
+                    st, docked ? settings::OperationMode::Docked : settings::OperationMode::Handheld));
+            } else {
+                std::fprintf(stderr, "[pgraph] unknown NGB_PGRAPH_PRESET '%s'\n", pr);
+            }
+        }
+        if (const char* v = std::getenv("NGB_PGRAPH_LOD")) q.lod_bias = static_cast<float>(std::atof(v));
+        if (const char* v = std::getenv("NGB_PGRAPH_SCALE")) q.scale = std::atof(v);
+        if (const char* v = std::getenv("NGB_PGRAPH_ANISO")) q.anisotropy = std::atoi(v);
+        if (const char* v = std::getenv("NGB_PGRAPH_MSAA")) q.msaa = std::atoi(v);
+        // MEM-7: texture-cache cap in MiB (default: the renderer's 256, the application plan's cap).
+        if (const char* v = std::getenv("NGB_PGRAPH_TEX_BUDGET_MB"))
+            impl->vk.set_texture_budget(static_cast<std::uint64_t>(std::atof(v) * 1048576.0));
+        impl->vk.set_quality(q);
+        if (q != gfx::NvQuality())
+            std::fprintf(stderr, "[pgraph] quality scale=%.3f anisotropy=%d msaa=%d lod_bias=%.1f\n", impl->vk.quality().scale,
+                         impl->vk.quality().anisotropy, impl->vk.samples(), static_cast<double>(impl->vk.quality().lod_bias));
+    }
     {
         std::string dir;
         if (const char* d = std::getenv("NGB_PGRAPH_CACHE_DIR")) dir = d;
@@ -449,40 +484,6 @@ std::unique_ptr<HostFrames> HostFrames::start(const Options& o, std::string* err
         sc.surface_h = 720;
         impl->session = std::make_unique<overlay::Session>(sc);
         impl->chord_frame = o.overlay_chord_frame;
-    }
-    // F2 on the harness (local measurement): NGB_PGRAPH_SCALE=1.5 (handheld 720p) or 2.25 (docked 1080p),
-    // NGB_PGRAPH_ANISO=1..16.
-    {
-        gfx::NvQuality q;
-        // NGB_PGRAPH_PRESET=performance|balanced|quality|enhanced (+ NGB_PGRAPH_DOCKED=1): the settings preset mapped to the
-        // renderer exactly as the console build does (gfx::nv_quality_for); the knobs below then override single fields.
-        if (const char* pr = std::getenv("NGB_PGRAPH_PRESET")) {
-            const bool docked = std::getenv("NGB_PGRAPH_DOCKED") != nullptr;
-            const std::string n = pr;
-            int qi = -1;
-            for (int i = 0; i < 4; ++i)
-                if (n == settings::to_string(static_cast<settings::QualityPreset>(i))) qi = i;
-            if (qi >= 0) {
-                settings::Settings st;
-                settings::GraphicsProfile& gp = docked ? st.docked : st.handheld;
-                settings::apply_quality_preset(gp, static_cast<settings::QualityPreset>(qi), docked, true);
-                q = gfx::nv_quality_for(settings::resolve(
-                    st, docked ? settings::OperationMode::Docked : settings::OperationMode::Handheld));
-            } else {
-                std::fprintf(stderr, "[pgraph] unknown NGB_PGRAPH_PRESET '%s'\n", pr);
-            }
-        }
-        if (const char* v = std::getenv("NGB_PGRAPH_LOD")) q.lod_bias = static_cast<float>(std::atof(v));
-        if (const char* v = std::getenv("NGB_PGRAPH_SCALE")) q.scale = std::atof(v);
-        if (const char* v = std::getenv("NGB_PGRAPH_ANISO")) q.anisotropy = std::atoi(v);
-        if (const char* v = std::getenv("NGB_PGRAPH_MSAA")) q.msaa = std::atoi(v);
-        // MEM-7: texture-cache cap in MiB (default: the renderer's 256, the application plan's cap).
-        if (const char* v = std::getenv("NGB_PGRAPH_TEX_BUDGET_MB"))
-            impl->vk.set_texture_budget(static_cast<std::uint64_t>(std::atof(v) * 1048576.0));
-        impl->vk.set_quality(q);
-        if (q != gfx::NvQuality())
-            std::fprintf(stderr, "[pgraph] quality scale=%.3f anisotropy=%d msaa=%d lod_bias=%.1f\n", impl->vk.quality().scale,
-                         impl->vk.quality().anisotropy, impl->vk.samples(), static_cast<double>(impl->vk.quality().lod_bias));
     }
     // Zero-copy presenter at the handheld output size, like the Switch (NGB_PGRAPH_NO_GPU_PRESENT=1: snapshot only).
     if (!impl->readback_all && !std::getenv("NGB_PGRAPH_NO_GPU_PRESENT") && impl->compositor.open(impl->vk.shared())) {
