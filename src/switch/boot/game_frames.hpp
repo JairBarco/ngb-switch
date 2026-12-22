@@ -146,6 +146,8 @@ public:
         std::uint64_t draw_waits = 0;      // draws that waited for their uber twin (NGB_PGRAPH_DRAW_WAIT)
         double draw_wait_ms = 0, draw_wait_max_ms = 0;
         std::uint64_t draw_wait_timeouts = 0;   // waits that hit the 400 ms cap (then skipped)
+        std::uint64_t urgent_built = 0;    // rc11 P1: twins built on the urgent compile thread
+        double urgent_ms = 0;
         std::uint64_t prewarm_left = 0;    // recipes not handed to the compile worker yet
         // The SD-card cache across launches: blob bytes loaded at open (0 = cold or driver mismatch), creation-feedback
         // hits/misses, recipes.bin status at open (missing / ok / corrupt ...).
@@ -165,6 +167,9 @@ public:
         // GFX-12 (ADR 0028 amendment 4): transform-program draws on the GPU, vertices the CPU interpreter ran, and the
         // renderer's GPU time (timestamp queries; 0 when the device has none).
         std::uint64_t vp_gpu_draws = 0, vp_cpu_vertices = 0, gpu_us = 0;
+        // rc11 stall attribution: full GPU drains (count, ns), render targets created, and the guest's waits on a full
+        // or two-flips-ahead render split queue (us).
+        std::uint64_t idle_waits = 0, idle_ns = 0, targets_created = 0, parse_stall_us = 0;
     };
     RenderPhases render_phases() const;
     // "RENDER_PHASES flips=N per_flip busy_ms=... transform_ms=... ..." over the flips between prev and now (ms per

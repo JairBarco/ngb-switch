@@ -86,6 +86,8 @@ class IoWorker;
 std::string io_finish();
 // The live kernel's I/O counters (reads, blocked_ms, max_stall_ms, zpack hit rate) without ending anything; "" when none.
 std::string io_live_summary();
+// rc11 stall attribution: cumulative ns the guest spent blocked in reads (0 before the I/O stack is up).
+uint64_t io_live_blocked_ns();
 
 struct CpuRegs {  // the recompiler's register model, as far as kernel calls need it
     uint32_t eax = 0, ecx = 0, edx = 0, esp = 0;

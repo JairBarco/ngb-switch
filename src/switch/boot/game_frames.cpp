@@ -102,9 +102,9 @@ struct GameFrames::Impl final : pgraph::PgraphTap::Consumer {
     std::uint64_t gpu_passes_flips = 0;
     // ADR 0041 render-thread phases (cumulative ns and counts), sampled on the render thread at each flip.
     std::atomic<std::uint64_t> ph_transform{0}, ph_state{0}, ph_tex_hash{0}, ph_renderer{0}, ph_draw{0}, ph_tex{0}, ph_pipe{0},
-        ph_desc{0}, ph_fence{0}, ph_snap{0}, ph_submits{0}, ph_ring_flushes{0}, ph_draws{0}, ph_vertex_bytes{0}, ph_flips{0},
+        ph_desc{0}, ph_fence{0}, ph_idle_waits{0}, ph_idle{0}, ph_targets{0}, ph_snap{0}, ph_submits{0}, ph_ring_flushes{0}, ph_draws{0}, ph_vertex_bytes{0}, ph_flips{0},
         ph_vp_gpu_draws{0}, ph_vp_cpu_vertices{0}, ph_gpu_us{0};
-    std::atomic<std::uint64_t> pc_recipes{0}, pc_skipped{0}, pc_prewarmed{0}, pc_ondemand{0}, pc_built{0}, pc_spec{0}, pc_uber{0}, pc_fallback{0}, pc_prewarm_us{0}, pc_queue{0}, pc_uber_built{0}, pc_skipdraw{0}, pc_sync{0}, pc_saves{0}, pc_compile_us{0}, pc_compile_max_us{0}, pc_sync_us{0}, pc_sync_max_us{0}, pc_wait{0}, pc_wait_us{0}, pc_wait_max_us{0}, pc_wait_timeouts{0}, pc_prewarm_left{0}, pc_cache_loaded{0}, pc_cache_hits{0}, pc_cache_misses{0};
+    std::atomic<std::uint64_t> pc_recipes{0}, pc_skipped{0}, pc_prewarmed{0}, pc_ondemand{0}, pc_built{0}, pc_spec{0}, pc_uber{0}, pc_fallback{0}, pc_prewarm_us{0}, pc_queue{0}, pc_uber_built{0}, pc_skipdraw{0}, pc_sync{0}, pc_saves{0}, pc_compile_us{0}, pc_compile_max_us{0}, pc_sync_us{0}, pc_sync_max_us{0}, pc_wait{0}, pc_wait_us{0}, pc_wait_max_us{0}, pc_wait_timeouts{0}, pc_urgent{0}, pc_urgent_us{0}, pc_prewarm_left{0}, pc_cache_loaded{0}, pc_cache_hits{0}, pc_cache_misses{0};
     std::atomic<const char*> pc_recipes_status{"none"};
     std::uint64_t shipped_recipes = 0;   // recipes merged from the shipped lists at start
     const char* seed_status = "none";   // rc10.1 pipeline-cache seed
@@ -304,6 +304,9 @@ bool GameFrames::start_vulkan(const pgraph::VkShared* dev, const Options& o, std
                 st(im->ph_pipe, w.ns_pipe);
                 st(im->ph_desc, w.ns_desc);
                 st(im->ph_fence, w.ns_fence);
+                st(im->ph_idle_waits, w.idle_waits);
+                st(im->ph_idle, w.ns_idle);
+                st(im->ph_targets, w.targets_created);
                 st(im->ph_snap, w.ns_snap);
                 st(im->ph_submits, w.submits);
                 st(im->ph_ring_flushes, w.ring_flushes);
@@ -350,6 +353,8 @@ bool GameFrames::start_vulkan(const pgraph::VkShared* dev, const Options& o, std
             im->pc_wait_us.store(static_cast<std::uint64_t>(ps.draw_wait_ms * 1000.0), std::memory_order_relaxed);
             im->pc_wait_max_us.store(static_cast<std::uint64_t>(ps.draw_wait_max_ms * 1000.0), std::memory_order_relaxed);
             im->pc_wait_timeouts.store(ps.draw_wait_timeouts, std::memory_order_relaxed);
+            im->pc_urgent.store(ps.urgent_built, std::memory_order_relaxed);
+            im->pc_urgent_us.store(static_cast<std::uint64_t>(ps.urgent_ms * 1000.0), std::memory_order_relaxed);
             im->pc_prewarm_left.store(ps.prewarm_left, std::memory_order_relaxed);
             im->pc_cache_loaded.store(ps.cache_loaded_bytes, std::memory_order_relaxed);
             im->pc_cache_hits.store(ps.cache_hits, std::memory_order_relaxed);
@@ -542,6 +547,8 @@ GameFrames::PipeCounters GameFrames::pipe_counters() const {
     c.draw_wait_ms = static_cast<double>(ld(impl_->pc_wait_us)) / 1000.0;
     c.draw_wait_max_ms = static_cast<double>(ld(impl_->pc_wait_max_us)) / 1000.0;
     c.draw_wait_timeouts = ld(impl_->pc_wait_timeouts);
+    c.urgent_built = ld(impl_->pc_urgent);
+    c.urgent_ms = static_cast<double>(ld(impl_->pc_urgent_us)) / 1000.0;
     c.prewarm_left = ld(impl_->pc_prewarm_left);
     c.cache_loaded = ld(impl_->pc_cache_loaded);
     c.cache_hits = ld(impl_->pc_cache_hits);
@@ -651,6 +658,13 @@ GameFrames::RenderPhases GameFrames::render_phases() const {
     p.pipe_ns = ld(impl_->ph_pipe);
     p.desc_ns = ld(impl_->ph_desc);
     p.fence_ns = ld(impl_->ph_fence);
+    p.idle_waits = ld(impl_->ph_idle_waits);
+    p.idle_ns = ld(impl_->ph_idle);
+    p.targets_created = ld(impl_->ph_targets);
+    if (impl_->split) {
+        const pgraph::RenderSplit::Counters c = impl_->split->counters();
+        p.parse_stall_us = c.parse_full_us + c.parse_flip_us;
+    }
     p.snap_ns = ld(impl_->ph_snap);
     p.submits = ld(impl_->ph_submits);
     p.ring_flushes = ld(impl_->ph_ring_flushes);

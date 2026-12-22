@@ -44,6 +44,10 @@ namespace ngb::pgraph {
 // Set by the platform before the renderer opens (console: core and priority of the compile worker, below the
 // presenter and the I/O worker). Called on the worker thread when it starts.
 inline void (*compile_thread_start_hook)() = nullptr;
+// rc11 P1 (compile priority): the urgent compile thread builds only the uber twins a draw is asking for now; the worker
+// above then carries the background work (specialised pipelines, prewarm, cache saves). Console: the urgent thread at the
+// compile priority, the worker below it, so a scene entry's twins never queue behind a background build in flight.
+inline void (*compile_urgent_thread_start_hook)() = nullptr;
 
 // A presented colour surface kept on the GPU (readback-free present, slice 2d): a copy of the surface in an image the
 // renderer owns, left in TRANSFER_SRC_OPTIMAL. The copy is submitted (not waited for) on the shared queue before the
@@ -222,6 +226,8 @@ public:
         double draw_wait_ms = 0, draw_wait_max_ms = 0;
         std::uint64_t draw_wait_timeouts = 0;  // waits that hit kDrawWaitCapMs (the draw was then skipped)
         std::uint64_t draw_wait_frame_caps = 0;   // frames whose waits used up kDrawWaitFrameCapMs (rc9)
+        std::uint64_t urgent_built = 0;           // rc11 P1: twins the urgent compile thread built
+        double urgent_ms = 0;
         double draw_wait_frame_max_ms = 0;        // longest total wait in one frame (rc9)
         std::uint64_t prewarm_left = 0;        // recipes not handed to the worker yet (published per frame)
         std::uint64_t sync_compiles = 0;       // pipelines built ON the render thread (tests, Off/Sync modes, failed twins)
@@ -465,7 +471,11 @@ private:
     std::atomic<bool> wdone_any_{false};
     bool wstop_ = false;
     int wbusy_ = 0;
-    void worker_main(bool helper = false);
+    // lane: 0 the worker (everything, twins first), 1 a prewarm-phase helper, 2 the urgent thread (on-demand twins only).
+    void worker_main(bool helper = false, bool urgent = false);
+    static double compile_delay_ms(const PipeKey& k);   // harness console proxy (NGB_PGRAPH_COMPILE_DELAY_MS)
+    std::thread uworker_;   // rc11 P1: the urgent compile thread (NGB_PGRAPH_URGENT_COMPILE=0: none, the rc10 single worker)
+    std::atomic<std::uint64_t> urgent_built_{0}, urgent_us_{0};
     void start_worker();
     void stop_worker();
     void request(const PipeKey& k, const gfx::SpecConstants& spec, bool prewarm);

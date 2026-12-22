@@ -82,6 +82,8 @@ void ngb_boot_set_pusher_thread_hook(void (*on_start)(void*), void* user);
 // Counters of the game's file I/O so far (reads, blocked_ms, max_stall_ms, zpack hit rate), one line, no names. Copies at
 // most size-1 bytes; returns 0 and an empty string when the kernel is not up. Safe to call from the presenter thread.
 int ngb_boot_io_summary(char* out, size_t size);
+/* rc11 stall attribution: cumulative ms the guest was blocked in file reads. */
+double ngb_boot_io_blocked_ms(void);
 // ADR 0041: the NV2A pusher line for the diag log (mode, watchdog fallbacks and reason, device-lock contention).
 // 0 before the runtime exists.
 int ngb_boot_pusher_summary(char* out, size_t size);

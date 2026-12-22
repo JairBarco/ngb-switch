@@ -1637,6 +1637,10 @@ void VkNvRenderer::start_worker() {
     stop_worker();
     wstop_ = false;
     worker_ = std::thread([this] { worker_main(); });
+    // rc11 P1: a second, urgent lane for the twins a draw needs now, so they never wait behind a background build in
+    // flight (a console compile is 0.3-2.7 s; diag-004 hit the 400 ms draw-wait cap at scene entries with a warm cache).
+    static const bool urgent = [] { const char* e = std::getenv("NGB_PGRAPH_URGENT_COMPILE"); return !(e && e[0] == '0'); }();
+    if (urgent) uworker_ = std::thread([this] { worker_main(false, true); });
 }
 
 void VkNvRenderer::stop_worker() {
@@ -1650,6 +1654,7 @@ void VkNvRenderer::stop_worker() {
     }
     wcv_.notify_all();
     worker_.join();
+    if (uworker_.joinable()) uworker_.join();
     for (std::thread& h : helpers_)
         if (h.joinable()) h.join();
     helpers_.clear();
@@ -1657,20 +1662,60 @@ void VkNvRenderer::stop_worker() {
     drain_done();
 }
 
+double VkNvRenderer::compile_delay_ms(const PipeKey& k) {
+    struct Model {
+        double mean = 0, max = 0;
+    };
+    static const Model m = [] {
+        Model r;
+        const char* e = std::getenv("NGB_PGRAPH_COMPILE_DELAY_MS");
+        if (!e) return r;
+        r.mean = std::atof(e);
+        const char* c = std::strchr(e, ':');
+        r.max = c ? std::atof(c + 1) : -1;   // no max: a fixed delay (the rc8 form)
+        return r;
+    }();
+    if (m.mean <= 0) return 0;
+    if (m.max < 0) return m.mean;
+    // Seed from every field of the key (splitmix64 steps).
+    std::uint64_t h = 0x9E3779B97F4A7C15ull;
+    std::apply([&](const auto&... f) {
+        ((h = (h ^ static_cast<std::uint64_t>(f)) * 0xBF58476D1CE4E5B9ull, h ^= h >> 31), ...);
+    }, k);
+    h *= 0x94D049BB133111EBull;
+    h ^= h >> 32;
+    const double u = (static_cast<double>(h >> 11) + 0.5) * (1.0 / 9007199254740992.0);   // (0, 1)
+    return std::min(m.max, -m.mean * std::log(u));
+}
+
 // Builds queued pipelines one at a time, off the render thread. The pipeline cache is internally synchronised; the
 // render passes were created by the render thread before the request was queued.
-void VkNvRenderer::worker_main(bool helper) {
-    if (!helper && compile_thread_start_hook) compile_thread_start_hook();
+void VkNvRenderer::worker_main(bool helper, bool urgent) {
+    if (urgent) {
+        if (compile_urgent_thread_start_hook) compile_urgent_thread_start_hook();
+    } else if (!helper && compile_thread_start_hook) {
+        compile_thread_start_hook();
+    }
     for (;;) {
         SpecReq q;
         {
             std::unique_lock<std::mutex> g(wmu_);
+            // The urgent lane wakes for on-demand twins only; the others for any work.
+            // The urgent lane also takes the prewarm queue's uber twins (few: about 250 for the title) once no draw is
+            // asking: every scene's twins then exist early, so a draw falls back to its twin at once instead of waiting
+            // (or being skipped) while the background worker builds specialised pipelines.
+            auto pre_uber = [&] {
+                for (auto it = wq_pre_.begin(); it != wq_pre_.end(); ++it)
+                    if (it->uber) return it;
+                return wq_pre_.end();
+            };
             wcv_.wait(g, [&] {
-                return wstop_ || (helper && helpers_stop_) || !wq_uber_.empty() || !wq_.empty() || !wq_pre_.empty() ||
-                       (!helper && save_pending_);
+                if (wstop_ || (helper && helpers_stop_)) return true;
+                if (urgent) return !wq_uber_.empty() || pre_uber() != wq_pre_.end();
+                return !wq_uber_.empty() || !wq_.empty() || !wq_pre_.empty() || (!helper && save_pending_);
             });
             if (wstop_ || (helper && helpers_stop_)) return;
-            if (!helper && save_pending_) {
+            if (!helper && !urgent && save_pending_) {
                 std::vector<std::vector<std::uint8_t>> r;
                 std::vector<gfx::Key128> dn;
                 r.swap(save_recipes_);
@@ -1686,9 +1731,15 @@ void VkNvRenderer::worker_main(bool helper) {
             }
             // On-demand compiles first: a draw is waiting on them; prewarm only fills the gaps. Among them the uber
             // twins go first: without its twin a draw is skipped (or waits), with it it only runs on the slower shader.
-            std::deque<SpecReq>& src = !wq_uber_.empty() ? wq_uber_ : !wq_.empty() ? wq_ : wq_pre_;
-            q = src.front();
-            src.pop_front();
+            if (urgent && wq_uber_.empty()) {
+                const auto it = pre_uber();
+                q = *it;
+                wq_pre_.erase(it);
+            } else {
+                std::deque<SpecReq>& src = (urgent || !wq_uber_.empty()) ? wq_uber_ : !wq_.empty() ? wq_ : wq_pre_;
+                q = src.front();
+                src.pop_front();
+            }
             ++wbusy_;
         }
         SpecDone d;
@@ -1697,11 +1748,18 @@ void VkNvRenderer::worker_main(bool helper) {
         d.uber = q.uber;
         d.pipe = build_pipeline(q.key, q.rp, q.uber ? nullptr : q.spec.data(), &d.ms, &d.hit);
         // Console proxy on the host (local A/B only): NGB_PGRAPH_COMPILE_DELAY_MS=n makes every worker build take n ms
-        // more, as a ~200-300 ms A57 compile does (docs/perf/HITCHES.md 2.1). Unset in the game and in tests.
-        static const int delay_ms = [] { const char* e = std::getenv("NGB_PGRAPH_COMPILE_DELAY_MS"); return e ? std::atoi(e) : 0; }();
+        // more, as a ~200-300 ms A57 compile does (docs/perf/HITCHES.md 2.1). rc11: "mean:max" draws each build's delay
+        // from an exponential with that mean, capped at max, seeded by the pipeline key (the same pipeline always gets
+        // the same delay), shaped on the rc10 console logs (diag-003/004: about 0.5 s mean, tail to 2.7 s). Unset in the
+        // game and in tests.
+        const double delay_ms = compile_delay_ms(q.key);
         if (delay_ms > 0) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(delay_ms));
+            std::this_thread::sleep_for(std::chrono::microseconds(static_cast<std::int64_t>(delay_ms * 1000.0)));
             d.ms += delay_ms;
+        }
+        if (urgent) {
+            urgent_built_.fetch_add(1, std::memory_order_relaxed);
+            urgent_us_.fetch_add(static_cast<std::uint64_t>(d.ms * 1000.0), std::memory_order_relaxed);
         }
         if (q.prewarm) {   // the prewarm phase's progress (read from the owning thread)
             pre_build_us_.fetch_add(static_cast<std::uint64_t>(d.ms * 1000.0), std::memory_order_relaxed);
@@ -1746,7 +1804,7 @@ void VkNvRenderer::request(const PipeKey& k, const gfx::SpecConstants& spec, boo
         (prewarm ? wq_pre_ : wq_).push_back(q);
         if (prewarm) pre_queued_.fetch_add(1, std::memory_order_relaxed);
     }
-    wcv_.notify_one();
+    wcv_.notify_all();   // all: a lane that will not take this job must not swallow the wake (rc11 urgent lane)
 }
 
 void VkNvRenderer::request_uber(const PipeKey& k, bool prewarm) {
@@ -1763,7 +1821,8 @@ void VkNvRenderer::request_uber(const PipeKey& k, bool prewarm) {
         (prewarm ? wq_pre_ : wq_uber_).push_back(q);
         if (prewarm) pre_queued_.fetch_add(1, std::memory_order_relaxed);
     }
-    wcv_.notify_one();
+    // notify_all: notify_one could wake only a lane that will not take this job (the urgent lane ignores prewarm).
+    wcv_.notify_all();
 }
 
 void VkNvRenderer::drain_done() {
@@ -1837,7 +1896,7 @@ bool VkNvRenderer::wait_uber(const PipeKey& k) {
             }
         }
     }
-    wcv_.notify_one();
+    wcv_.notify_all();
     bool built = false;
     for (;;) {
         drain_done();
@@ -1871,6 +1930,8 @@ void VkNvRenderer::wait_pipelines() {
 VkNvRenderer::PipelineStats VkNvRenderer::pipeline_stats() const {
     PipelineStats s = pstats_;
     s.saves = saves_.load(std::memory_order_relaxed);
+    s.urgent_built = urgent_built_.load(std::memory_order_relaxed);
+    s.urgent_ms = static_cast<double>(urgent_us_.load(std::memory_order_relaxed)) / 1000.0;
     return s;
 }
 
@@ -2141,6 +2202,8 @@ void VkNvRenderer::prewarm_tick() {
     std::lock_guard<std::mutex> g(pub_mu_);
     pub_ = pstats_;
     pub_.saves = saves_.load(std::memory_order_relaxed);
+    pub_.urgent_built = urgent_built_.load(std::memory_order_relaxed);
+    pub_.urgent_ms = static_cast<double>(urgent_us_.load(std::memory_order_relaxed)) / 1000.0;
 }
 
 VkNvRenderer::PipelineStats VkNvRenderer::pipeline_stats_published() const {
@@ -2328,7 +2391,7 @@ void VkNvRenderer::maybe_save() {
         save_done_ = done_list();
         save_pending_ = true;
     }
-    wcv_.notify_one();
+    wcv_.notify_all();   // all: a lane that will not take this job must not swallow the wake (rc11 urgent lane)
 }
 
 VkSampler VkNvRenderer::sampler(const gfx::NvTexStage& st, int levels) {

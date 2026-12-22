@@ -1030,6 +1030,11 @@ std::string io_live_summary() {
     return k ? k->io_summary() : std::string();
 }
 
+uint64_t io_live_blocked_ns() {
+    Kernel* k = g_io_kernel.load();
+    return k ? k->io_stats().blocked_ns : 0;
+}
+
 std::string io_finish() {
     if (!g_io_kernel) return {};
     Kernel* k = g_io_kernel.exchange(nullptr);

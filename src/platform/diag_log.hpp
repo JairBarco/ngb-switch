@@ -70,6 +70,8 @@ struct PipelineCounters {
     const char* recipes_status = "none";
     double draw_wait_ms = 0, draw_wait_max_ms = 0;
     uint64_t draw_wait_timeouts = 0;   // waits that hit the cap: the draw was skipped
+    uint64_t urgent_built = 0;         // rc11 P1: twins built on the urgent compile thread
+    double urgent_ms = 0;
 };
 std::string format_pipeline_counters(const PipelineCounters& c);
 

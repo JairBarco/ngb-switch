@@ -141,6 +141,16 @@ void pin_apu_vp() {
 void pin_compile_worker() {
     const int core = platform::io_core(g_cores);
     if (core >= 0) svcSetThreadCoreMask(CUR_THREAD_HANDLE, core, 1u << core);
+    // rc11 P1: the worker carries the background builds (specialised pipelines, prewarm, cache saves) below the urgent
+    // thread, which takes the twins a draw is waiting for; NGB_PGRAPH_URGENT_COMPILE=0 keeps the rc10 single worker at the
+    // compile priority.
+    const char* e = std::getenv("NGB_PGRAPH_URGENT_COMPILE");
+    const bool urgent = !(e && e[0] == '0');
+    svcSetThreadPriority(CUR_THREAD_HANDLE, urgent ? platform::kCompileBackgroundPriority : platform::kCompileThreadPriority);
+}
+void pin_urgent_compile() {
+    const int core = platform::io_core(g_cores);
+    if (core >= 0) svcSetThreadCoreMask(CUR_THREAD_HANDLE, core, 1u << core);
     svcSetThreadPriority(CUR_THREAD_HANDLE, platform::kCompileThreadPriority);
 }
 // rc10 prewarm-phase helpers: every free core but the guest's and the worker's (the render core: idle until the guest's
@@ -931,6 +941,7 @@ int main(int argc, char** argv) {
     ngb::dev::apu_vp_thread_start_hook = &pin_apu_vp;     // before the boot thread starts the voice processor
 #if NGB_HAVE_PGRAPH_VK
     ngb::pgraph::compile_thread_start_hook = &pin_compile_worker;  // before the renderer opens
+    ngb::pgraph::compile_urgent_thread_start_hook = &pin_urgent_compile;
 #endif
     BootJob job;
     job.argv0 = argv0;
@@ -1397,8 +1408,14 @@ int main(int argc, char** argv) {
     // reanchors. Counters only; HITCH lines for the first 30 hitches, totals in the HITCHES line of each diag block.
     struct HitchTrack {
         unsigned long long n50 = 0, n100 = 0, by_sync = 0, by_compile = 0, by_upload = 0, by_reanchor = 0, by_none = 0;
+        // rc11: the causes the rc10 logs left "unexplained" (79 of 116 in diag-004): draw waits for a compiling twin, full
+        // GPU drains and render-target creation (scene surfaces, resolution changes), guest blocked in file reads, guest
+        // waiting on the render split (render thread behind).
+        unsigned long long by_wait = 0, by_target = 0, by_io = 0, by_split = 0;
         double max_ms = 0, sum_ms = 0;
         unsigned long long sync = 0, uber_built = 0, built = 0, skipped = 0, uploads = 0, reanchors = 0;
+        double wait_ms = 0, idle_ms = 0, io_ms = 0, split_ms = 0;
+        unsigned long long targets = 0, waits = 0;
         unsigned logged = 0;
     } hitch;
     auto hitch_frame = [&](double ms) {
@@ -1415,21 +1432,41 @@ int main(int argc, char** argv) {
         hitch.skipped = pc.skipped_draws;
         hitch.uploads = tc.misses;
         hitch.reanchors = rean;
+        const boot::GameFrames::RenderPhases rph = frames.render_phases();
+        const double io_now = ngb_boot_io_blocked_ms();
+        const double d_wait = pc.draw_wait_ms - hitch.wait_ms, d_idle = rph.idle_ns / 1e6 - hitch.idle_ms, d_io = io_now - hitch.io_ms,
+                     d_split = rph.parse_stall_us / 1e3 - hitch.split_ms;
+        const unsigned long long d_tgt = rph.targets_created - hitch.targets, d_waits = pc.draw_waits - hitch.waits;
+        hitch.wait_ms = pc.draw_wait_ms;
+        hitch.waits = pc.draw_waits;
+        hitch.idle_ms = rph.idle_ns / 1e6;
+        hitch.targets = rph.targets_created;
+        hitch.io_ms = io_now;
+        hitch.split_ms = rph.parse_stall_us / 1e3;
         if (ms < 50.0) return;
         ++hitch.n50;
         if (ms >= 100.0) ++hitch.n100;
         hitch.max_ms = std::max(hitch.max_ms, ms);
         hitch.sum_ms += ms;
+        // The first cause that explains a quarter of the frame wins (time-based causes first, then counts).
+        const double q = ms * 0.25;
         if (d_sync) ++hitch.by_sync;
-        else if (d_comp || d_skip) ++hitch.by_compile;
+        else if (d_wait >= q || d_skip) ++hitch.by_wait;
+        else if (d_idle >= q || d_tgt) ++hitch.by_target;
+        else if (d_io >= q) ++hitch.by_io;
+        else if (d_split >= q) ++hitch.by_split;
+        else if (d_comp) ++hitch.by_compile;
         else if (d_up) ++hitch.by_upload;
         else if (d_rean) ++hitch.by_reanchor;
         else ++hitch.by_none;
-        if (hitch.logged < 30) {
+        if (hitch.logged < 60) {
             ++hitch.logged;
-            char b[256];
-            std::snprintf(b, sizeof b, "HITCH ms=%.1f sync_compiles=%llu worker_builds=%llu skipped_draws=%llu tex_uploads=%llu reanchors=%llu queue=%llu",
-                          ms, d_sync, d_comp, d_skip, d_up, d_rean, (unsigned long long)pc.queued);
+            char b[384];
+            std::snprintf(b, sizeof b,
+                          "HITCH ms=%.1f t=%.1f sync_compiles=%llu worker_builds=%llu skipped_draws=%llu tex_uploads=%llu reanchors=%llu "
+                          "queue=%llu draw_waits=%llu draw_wait_ms=%.1f drain_ms=%.1f targets=%llu io_blocked_ms=%.1f split_wait_ms=%.1f",
+                          ms, (now_ms() - diag_t0) / 1000.0, d_sync, d_comp, d_skip, d_up, d_rean, (unsigned long long)pc.queued,
+                          d_waits, d_wait, d_idle, d_tgt, d_io, d_split);
             diag_note(b);
         }
     };
@@ -1493,6 +1530,8 @@ int main(int argc, char** argv) {
             d.draw_wait_ms = pc.draw_wait_ms;
             d.draw_wait_max_ms = pc.draw_wait_max_ms;
             d.draw_wait_timeouts = pc.draw_wait_timeouts;
+            d.urgent_built = pc.urgent_built;
+            d.urgent_ms = pc.urgent_ms;
             d.prewarm_left = pc.prewarm_left;
             d.cache_loaded = pc.cache_loaded;
             d.cache_hits = pc.cache_hits;
@@ -1508,12 +1547,12 @@ int main(int argc, char** argv) {
         }
         diag_note(frames.split_line());   // rc8 render split: queue depth, stalls per stage, flip lag
         {
-            char hb[320];
+            char hb[448];
             std::snprintf(hb, sizeof hb,
                           "HITCHES n50=%llu n100=%llu max_ms=%.1f sum_ms=%.1f with_sync_compile=%llu with_worker_compile=%llu with_tex_upload=%llu "
-                          "with_reanchor=%llu unexplained=%llu",
+                          "with_reanchor=%llu unexplained=%llu with_draw_wait=%llu with_target=%llu with_io=%llu with_split=%llu",
                           hitch.n50, hitch.n100, hitch.max_ms, hitch.sum_ms, hitch.by_sync, hitch.by_compile, hitch.by_upload,
-                          hitch.by_reanchor, hitch.by_none);
+                          hitch.by_reanchor, hitch.by_none, hitch.by_wait, hitch.by_target, hitch.by_io, hitch.by_split);
             diag_note(hb);
         }
         diag_note(audio.diag_line());
