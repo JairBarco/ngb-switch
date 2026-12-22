@@ -117,6 +117,7 @@ public:
     bool gpu_ff() const override { return running() ? gpu_ff_.load(std::memory_order_relaxed) : target_->gpu_ff(); }
     bool gpu_vp() const override { return running() ? gpu_vp_.load(std::memory_order_relaxed) : target_->gpu_vp(); }
     bool texture_bc() const override { return running() ? bc_.load(std::memory_order_relaxed) : target_->texture_bc(); }
+    bool texture_movie() const override { return running() ? movie_.load(std::memory_order_relaxed) : target_->texture_movie(); }
     bool shadow_maps() const override { return target_->shadow_maps(); }   // an atomic on the target (thread-safe)
     bool fatal() const override { return running() ? fatal_.load(std::memory_order_relaxed) : target_->fatal(); }
     bool index_gen() const override { return running() ? ring_gen_ : target_->index_gen(); }
@@ -176,7 +177,7 @@ private:
     std::atomic<std::uint32_t> head_seq_{0}, tail_seq_{0};
     std::atomic<std::uint32_t> record_waiting_{0}, parse_waiting_{0};
     std::atomic<bool> running_{false}, stop_{false};
-    std::atomic<bool> gpu_ff_{false}, gpu_vp_{false}, bc_{false}, fatal_{false};
+    std::atomic<bool> gpu_ff_{false}, gpu_vp_{false}, bc_{false}, movie_{false}, fatal_{false};
     std::thread thread_;
     // Parse-thread state. The cached copies of the record thread's positions are refreshed only when they would block,
     // so the parse thread does not pull those lines off the record thread's core per command.

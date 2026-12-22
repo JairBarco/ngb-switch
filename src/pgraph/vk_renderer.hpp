@@ -314,6 +314,9 @@ public:
         // the renderer made (rings, targets, textures) and its peak; staging rings shrunk back after a burst.
         std::uint64_t tex_peak_bytes = 0, textures_evicted = 0, tex_bc = 0, tex_uploads = 0, tex_hits = 0, tex_reuploads = 0;   // reuploads: a texture uploaded again after an eviction
         std::uint64_t tex_evicted_dead = 0;   // evictions of entries whose decoded texture Kelvin had already replaced
+        // Movie frames (rc11): frames uploaded into a stream's ring, draws that found the frame already there, ring
+        // images created (a slot still read by the GPU is never written: a new one is made, up to kMovieSlots).
+        std::uint64_t movie_uploads = 0, movie_hits = 0, movie_images = 0;
         std::uint64_t device_peak_bytes = 0, staging_shrinks = 0;
         // Render-thread phase times (ADR 0041, steady clock, cumulative ns; NGB_PGRAPH_PHASES=0 turns the clock reads
         // off): the whole draw path, and inside it texture lookup and upload, pipeline selection, descriptor sets;
@@ -336,11 +339,14 @@ public:
     void set_texture_budget(std::uint64_t bytes) { tex_budget_ = bytes; }
     std::uint64_t texture_budget() const { return tex_budget_; }
     std::uint64_t texture_bytes() const { return tex_bytes_; }
+    std::uint64_t movie_bytes() const { return movie_bytes_; }
     // Evicted textures whose memory is not freed yet (their last batch is still on the GPU).
     std::uint64_t texture_retired_bytes() const { return graveyard_bytes_; }
     // Device memory the renderer allocated (all heaps) and whether DXT is kept compressed.
     std::uint64_t device_bytes() const { return dev_bytes_; }
     bool texture_bc() const override { return bc_ok_ && bc_allowed_ && ok_; }
+    // Movie frames as BGRA into a per-stream ring (rc11). NGB_PGRAPH_MOVIE=0: off (decoded and cached as any texture).
+    bool texture_movie() const override { return movie_ok_ && ok_; }
     bool shadow_maps() const override { return shadow_maps_.load(std::memory_order_relaxed); }
     // Decode DXT on the CPU and upload RGBA instead of sampling BC1-3 (the path a device without BC takes; NGB_PGRAPH_NO_BC=1
     // sets it at open, for A/B runs on the host and the console).
@@ -770,6 +776,24 @@ private:
     std::map<PipeKey, VkPipeline> pipes_;
     std::map<std::uint32_t, VkSampler> samplers_;
     std::unordered_map<std::uint64_t, Img> textures_;
+    // Movie streams (rc11): per NvTexture::movie, a ring of images; each slot remembers the frame (hash) it holds. A
+    // slot is rewritten only once the GPU is done with it (serial <= completed_). Streams unused for kMovieIdle flips
+    // are retired.
+    static constexpr int kMovieSlots = 4;
+    static constexpr std::uint64_t kMovieIdle = 30;
+    struct MovieSlot {
+        Img im;
+        std::uint64_t hash = 0;
+    };
+    struct MovieStream {
+        std::array<MovieSlot, kMovieSlots> slot{};
+        std::uint64_t last_use = 0;
+    };
+    std::unordered_map<std::uint32_t, MovieStream> movies_;
+    bool movie_ok_ = true;
+    std::uint64_t movie_bytes_ = 0;   // device bytes of the movie rings (not in the texture budget)
+    Img* movie_texture(const gfx::NvTexture& t);
+    void evict_movies(bool all);
     std::uint64_t submits_ = 0;
 };
 

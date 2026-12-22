@@ -43,6 +43,11 @@ struct NvTexture {
     // blocks of every level instead of decoding them (rgba and mips stay empty). The CPU reference never gets these.
     std::uint8_t bc = 0;                                 // 0 decoded RGBA8, 1 BC1 (DXT1), 2 BC2 (DXT3), 3 BC3 (DXT5)
     std::vector<std::vector<std::uint8_t>> blocks;       // per level
+    // Movie frames (rc11, NvRenderer::texture_movie()): `rgba` holds the guest's A8R8G8B8 bytes as they are (B, G, R, A
+    // in memory), one level, sampled as B8G8R8A8 (the same texels as the CPU decode). `movie` names the stream (one per
+    // guest buffer Kelvin saw rewritten); every frame's copy has a hash of its own and goes into that stream's ring.
+    bool bgra = false;
+    std::uint32_t movie = 0;
     int levels() const { return bc ? static_cast<int>(blocks.size()) : 1 + static_cast<int>(mips.size()); }
     int level_w(int l) const { return std::max(1, w >> l); }
     int level_h(int l) const { return std::max(1, h >> l); }
@@ -287,6 +292,9 @@ public:
     virtual void set_quality(const NvQuality& q) { (void)q; }
     // True when the renderer samples DXT textures as BC1-3 blocks (NvTexture::bc); Kelvin then skips the CPU decode.
     virtual bool texture_bc() const { return false; }
+    // True when the renderer takes movie frames (NvTexture::movie, BGRA bytes uploaded as they are, without the texture
+    // cache); Kelvin then neither hashes nor decodes a linear A8R8G8B8 buffer the guest keeps rewriting.
+    virtual bool texture_movie() const { return false; }
     // True when shadow-map stages should compare with the zeta buffer (NvQuality::shadow_maps as applied, or the env
     // override): Kelvin's ShadowPolicy::Auto follows it per draw. Called on the decoding thread (thread-safe).
     virtual bool shadow_maps() const { return false; }
