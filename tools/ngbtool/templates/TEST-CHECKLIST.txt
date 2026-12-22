@@ -14,7 +14,8 @@ Tests
 -----
 [ ] 1. First start     fresh card: "First-time setup complete - restarting" (or "First-time setup finished: start Ninja Gaiden Black again", then start it again). Then the
                        "Preparing shaders N / M" screen (B or + skips it). boot-ui.log has a PREWARM line when it ran
-                       to the end. Second launch: no waiting. Note how long the shader screen took.
+                       to the end. Second launch: no waiting. Note how long the shader screen took: it should be short, because the package
+                       carries a ready shader list and cache (send the PREWARM line).
 [ ] 2. Boot and quit   black screen is normal; the title comes up. + is Start and never quits. Hold + and - for 3 s
                        quits to the homebrew menu; HOME works. Minus+R (0.5 s) opens the settings menu.
 [ ] 3. Clocks          the new performance configuration. In the newest diag-NNN.txt or boot.log send the OC_CLOCKS,
@@ -61,6 +62,9 @@ What is new in rc11 (since rc10)
   - Sound drift control and a short fade-out instead of a click when the sound runs dry.
   - Sleep and wake: no short fast-forward afterwards.
   - Real shadows ON by default (rc10); Settings > Graphics > Shadows turns them off at once.
+  - New off-by-default test switches: kept texture upload buffers, per-frame upload budget, next-scene file prefetch,
+    non-blocking file reads (A/B list below). Diag: GFRAME_VBL (frame spacing) and the file-read blocked time split in
+    sync / stolen / worker wait.
 
 A/B recipes (one ngb-env.txt key per run)
 ------------------------------------------
@@ -91,7 +95,23 @@ switch/ngb-switch/, one KEY=VALUE per line. An unknown key is ignored (boot log:
   NGB_RENDER_SPLIT=0        one drawing thread: flicker, missing objects, freezes?
   NGB_DYN_RES=0             dynamic resolution off: smoother or sharper?
   NGB_IO_NONBLOCK=1         a slow file read no longer freezes the whole game: fewer hitches in loads and scene changes?
+  NGB_IO_SCENE=64           read the next scene's files ahead (needs the learned list): shorter loads? (no change in the picture)
+  NGB_PGRAPH_STAGING_KEEP=1 keep texture upload buffers grown: fewer short stops when many textures load together?
+  NGB_PGRAPH_UPLOAD_BUDGET_KB=2048  per-frame upload cap: no change expected yet, only if asked
   NGB_OC_PROBE=1            one extra OC_PROBE clock line (nothing else changes)
+
+The rc11 A/B round (copy exactly; one ngb-env.txt per run, one line only, same save, same 5 minutes: a fight, then a
+scene change or loading screen, then a walk; Balanced, handheld; quit to HOME after each run; delete the file after):
+  Run A   no ngb-env.txt (baseline)
+  Run B   NGB_PGRAPH_STAGING_KEEP=1
+  Run C   NGB_IO_SCENE=64
+  Run D   NGB_IO_NONBLOCK=1
+  Run E   no ngb-env.txt again (baseline repeat, to see run-to-run noise)
+Compare each run against A and E: smoother or not (your feeling first); loads and scene changes shorter or longer; any
+new flash, missing object or freeze.
+Send for every run (newest diag-NNN.txt, name them A-E in your message): GFRAME_VBL, FRAMES and WORST, HITCH,
+RENDER_PHASES (upload_ms, upload_kb, staging_flushes), the file-read summary (blocked_ms, sync_blocked_ms,
+stolen_blocked_ms, worker_wait_ms; with run C also scene_switches; with run D also nb_defers, nb_fallbacks), plus boot-ui.log.
 
 Older switches, only when asked:
   NGB_PUSHER=sync           game thread reads the drawing commands (async is the default): shadows, flicker, freezes
