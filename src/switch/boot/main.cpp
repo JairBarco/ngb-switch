@@ -1798,7 +1798,7 @@ int main(int argc, char** argv) {
         add("Anisotropy", std::to_string(e.aniso) + "x");
         add("Upscaler", !(fsr_on || stable30_fsr) ? std::string("linear") : fsr_failure.empty() ? std::string("FSR 1 (EASU + RCAS)")
                                                                                                           : "linear (FSR failed)");
-        add("Stable 30", !stable30_on ? std::string("off")
+        add("Stable 30 (EXPERIMENTAL)", !stable30_on ? std::string("off")
                                       : "level " + std::to_string(stable30.level()) + " (" + stable30.level_name() + ")");
         add("Movie upscaler", quality_base.movie_fsr ? std::string("FSR 1 (EASU + RCAS)") : std::string("linear"));
         add("Master volume", std::to_string(audio.gain.percent()) + " %");
