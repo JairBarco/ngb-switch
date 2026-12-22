@@ -239,13 +239,21 @@ bool VkBackend::create_device() {
     qci.queueFamilyIndex = qfi_;
     qci.queueCount = 1;
     qci.pQueuePriorities = &prio;
-    const char* exts[] = {VK_KHR_SWAPCHAIN_EXTENSION_NAME};
+    // NGB_PGRAPH_DYNSTATE=1 (off by default): VK_EXT_extended_dynamic_state with its feature, for the shared renderer
+    // (pipeline variants cut: cull/depth/stencil state per draw). Only when the boot probe saw the feature.
+    const char* dyn_env = std::getenv("NGB_PGRAPH_DYNSTATE");
+    eds1_enabled_ = info_.eds1 && dyn_env && dyn_env[0] == '1';
+    const char* exts[] = {VK_KHR_SWAPCHAIN_EXTENSION_NAME, "VK_EXT_extended_dynamic_state"};
+    VkPhysicalDeviceExtendedDynamicStateFeaturesEXT eds_f{};
+    eds_f.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_FEATURES_EXT;
+    eds_f.extendedDynamicState = VK_TRUE;
     VkDeviceCreateInfo dci{};
     dci.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
     dci.queueCreateInfoCount = 1;
     dci.pQueueCreateInfos = &qci;
-    dci.enabledExtensionCount = 1;
+    dci.enabledExtensionCount = eds1_enabled_ ? 2 : 1;
     dci.ppEnabledExtensionNames = exts;
+    if (eds1_enabled_) dci.pNext = &eds_f;
     // Anisotropic filtering for the renderer on this device (F2), when the GPU offers it (pick_physical_device()).
     VkPhysicalDeviceFeatures feats{};
     feats.samplerAnisotropy = info_.sampler_anisotropy ? VK_TRUE : VK_FALSE;
