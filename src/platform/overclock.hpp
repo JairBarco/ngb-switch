@@ -162,11 +162,43 @@ struct OverclockStatus {
 // "overclock failed rc=...". Technical text, not localised. Empty for Off with no error.
 std::string overclock_status_text(const OverclockStatus& s);
 
+// ---- stock baseline (rc10.1) ---------------------------------------------------------------------------------
+// Console finding rc10 (2026-12-21): clkrst rates set by one run survive the process (run 1 ended on High, run 2 booted at CPU 1785 /
+// GPU 614 with apm still on its default configuration), so a read-back can be our own leftover. The stock the controller returns
+// to is therefore the official performance configuration's documented rates (perf_config.hpp), not a read-back after a set.
+struct ClockBaseline {
+    uint32_t hz[kClockDomains] = {0, 0, 0};   // cpu, gpu, emc (0 = unknown: that domain is not restored)
+    uint32_t conf = 0;                        // apm configuration id it comes from (0 = a read-back)
+    const char* source = "none";              // "official" / "readback" / "boot-config", for OC_RESTORE
+    bool valid() const { return hz[0] != 0 && hz[1] != 0; }
+};
+// The documented rates of an apm configuration (perf_config_info); invalid when the id is unknown.
+ClockBaseline official_baseline(uint32_t conf_id);
+
+// Boot check: the clocks read before this process changed anything, against the documented rates of the apm configuration in
+// force at that moment. A domain more than 1 MHz above them is a leak of an earlier run (ours or another homebrew).
+struct ClockLeak {
+    bool leaked = false;
+    bool dom[kClockDomains] = {false, false, false};
+    uint32_t boot_hz[kClockDomains] = {0, 0, 0};
+    uint32_t expect_hz[kClockDomains] = {0, 0, 0};
+};
+ClockLeak check_boot_leak(const uint32_t boot_hz[kClockDomains], const ClockBaseline& expected_at_boot);
+// "OC_LEAK_DETECTED cpu_mhz=1785>1020 gpu_mhz=614>307 emc_mhz=1600>1331 boot_conf=0x00020003".
+std::string clock_leak_line(const ClockLeak& l, uint32_t boot_conf);
+// The stock to use for this process: the official configuration when apm accepted one; else the boot read-back when it was not a
+// leak; else the documented rates of the configuration in force at boot. Never a read-back taken after our own sets.
+ClockBaseline choose_baseline(uint32_t accepted_conf, const uint32_t boot_hz[kClockDomains], const ClockLeak& leak, uint32_t boot_conf);
+// Writes `to` to every domain that is more than 1 MHz ABOVE it (a leftover; below is the system's own) (all of them when `only` is null, else those with only[i]),
+// reading each back. One "OC_RESTORE where=<where> dom=<d> from_mhz=<a> to_mhz=<b> after_mhz=<c> rc=ok|fail source=<s>" line per
+// domain written, into *log when given. Returns false when a set call failed.
+bool restore_clocks(IClockBackend& be, const ClockBaseline& to, const char* where, const bool* only, std::vector<std::string>* log);
+
 // ---- controller --------------------------------------------------------------------------------------------
 class OverclockController {
 public:
     explicit OverclockController(IClockBackend& backend) : be_(backend) {}
-    ~OverclockController() { restore(); }
+    ~OverclockController() { restore("destructor", true); }
     OverclockController(const OverclockController&) = delete;
     OverclockController& operator=(const OverclockController&) = delete;
 
@@ -176,8 +208,17 @@ public:
     // backend failure everything already changed is put back, the profile stays Off and false is returned with the reason in *err.
     bool select(OverclockProfile p, OpMode mode, std::string* err = nullptr);
     // Puts the stock values back (idempotent; nothing is touched when nothing was changed). Safe from exit, suspend and
-    // the crash path: no allocation. Returns false if a set call failed (a retry is possible).
-    bool restore();
+    // the crash path. Returns false if a set call failed (a retry is possible). `where` names the path in the OC_RESTORE line
+    // (no line when null: the crash path). `full` (exit, profile Off): with a baseline, every domain above it is written back,
+    // changed by us or not (a leftover of an earlier run included); otherwise only the domains this controller changed.
+    bool restore(const char* where = nullptr, bool full = false);
+    // rc10.1: the official configuration's rates for the current mode (choose_baseline). With one, the stock of every
+    // selection and restore is this baseline, never a read-back; verify() no longer takes an OS-moved rate as the new stock.
+    // Called at boot, after each docked/handheld change and after the focus comes back.
+    void set_baseline(const ClockBaseline& b) { base_ = b; }
+    const ClockBaseline& baseline() const { return base_; }
+    // The official CPU boost (FastLoad, 1785 MHz) is on: a CPU up to that rate is the system's own, not a leftover.
+    void set_cpu_boost(bool on) { boost_ = on; }
     // Dock or undock: the system moves its own clocks, so restore, then apply the same profile with the new mode's values.
     // Returns false (profile Off) if re-applying failed.
     bool on_mode_change(OpMode m);
@@ -192,8 +233,8 @@ public:
     // Log lines produced since the last call (OC_PLAN / OC_CLAMP / OC_REVERT ...), for the diag log.
     std::vector<std::string> drain_events() { std::vector<std::string> e; e.swap(events_); return e; }
     OverclockStatus status() const;
-    void on_suspend() { restore(); }   // HOME menu or sleep: back to stock; the user selects the profile again
-    void on_exit() { restore(); }
+    void on_suspend(const char* where = "suspend") { restore(where); }   // HOME menu or sleep: back to stock; the user selects the profile again
+    void on_exit(const char* where = "exit") { restore(where, true); }
 
     OverclockProfile active() const { return active_; }
     bool changed() const { return d_[0].changed || d_[1].changed || d_[2].changed; }
@@ -213,6 +254,8 @@ private:
         bool clamp_logged = false;
     };
     IClockBackend& be_;
+    ClockBaseline base_;
+    bool boost_ = false;
     OverclockProfile active_ = OverclockProfile::Off;
     bool have_stock_ = false;
     Dom d_[kClockDomains];
@@ -241,6 +284,8 @@ bool overclock_must_restore(const Actions& a);
 // Last-resort hook for paths that have no access to the Session: a plain function that restores the controller registered
 // last (atexit, the libnx exception handler). Registering null unregisters. Best effort, not thread safe.
 void overclock_set_emergency(OverclockController* c);
-void overclock_emergency_restore();
+// `where`: "crash", "abort", "applet-exit", "focus-lost"; with a log sink set, the OC_RESTORE lines go there (the diag log).
+void overclock_emergency_restore(const char* where = "crash");
+void overclock_set_restore_log(void (*sink)(const std::string&));
 
 }  // namespace ngb::platform

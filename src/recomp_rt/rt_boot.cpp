@@ -111,7 +111,7 @@ struct Runtime {
     int64_t gs_last_log = 0;
     std::atomic<uint64_t> gs_frames{0}, gs_ticks{0};
     std::atomic<uint32_t> gs_ticks_now{1};
-    std::atomic<uint64_t> gs_backoffs{0}, gs_at_need[4] = {};
+    std::atomic<uint64_t> gs_backoffs{0}, gs_at_need[4] = {}, gs_light_downs{0}, gs_light_bounces{0};
     std::atomic<uint32_t> gs_down_need{0};
     std::atomic<int> gs_mode_req{-1};           // set_game_speed_mode(), applied at the next vblank
 };
@@ -448,6 +448,8 @@ int run(const BootOptions& opt, BootReport& rep) {
             if (n >= 1 && n <= 4) gc.max_ticks = static_cast<uint32_t>(n);
         }
         if (const char* e = std::getenv("NGB_GAME_SPEED_STEADY")) gc.steady = e[0] == '1';
+        // rc10.1 A/B: NGB_GAME_SPEED_LIGHT=0 turns off the quick return to 60 in light scenes (GameSpeedConfig::light_down).
+        if (const char* e = std::getenv("NGB_GAME_SPEED_LIGHT")) gc.light_down = e[0] != '0';
         g_gs_backoff_on.store(gc.down_backoff, std::memory_order_relaxed);
         if (gc.addresses_known()) {
             rt->game_speed.reset(new rt::GameSpeed(gc));
@@ -757,6 +759,8 @@ int run(const BootOptions& opt, BootReport& rep) {
             g->gs_backoffs.store(gst.backoffs, std::memory_order_relaxed);
             g->gs_down_need.store(gst.down_need, std::memory_order_relaxed);
             for (int i = 0; i < 4; ++i) g->gs_at_need[i].store(gst.frames_at_need[i], std::memory_order_relaxed);
+            g->gs_light_downs.store(gst.light_downs, std::memory_order_relaxed);
+            g->gs_light_bounces.store(gst.light_bounces, std::memory_order_relaxed);
             if (wall - g->gs_last_log >= 10'000'000'000ll) {
                 // One line per 10 s of wall time (boot.log / harness log): guest seconds, frames, ticks, ticks per frame.
                 g->gs_last_log = wall;
@@ -1065,6 +1069,8 @@ GameSpeedBackoff game_speed_backoff() {
     b.backoffs = g->gs_backoffs.load(std::memory_order_relaxed);
     b.down_need = g->gs_down_need.load(std::memory_order_relaxed);
     for (int i = 0; i < 4; ++i) b.frames_at_need[i] = g->gs_at_need[i].load(std::memory_order_relaxed);
+    b.light_downs = g->gs_light_downs.load(std::memory_order_relaxed);
+    b.light_bounces = g->gs_light_bounces.load(std::memory_order_relaxed);
     return b;
 }
 

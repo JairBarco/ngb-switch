@@ -42,6 +42,9 @@ bool g_two = false;          // interval two in effect for the frame cost_ms is 
 bool g_backoff = false;      // GameSpeedConfig::down_backoff for the next run
 uint64_t g_one_bursts = 0;   // runs of interval-one frames after an interval-two stretch, in the last run
 bool g_steady = false;       // GameSpeedConfig::steady for the next run (the tests above it pin the debt controller)
+bool g_light = true;         // GameSpeedConfig::light_down for the next run (rc10.1 default)
+int g_last_two = -1;         // last frame that ran under interval two, in the last run
+uint64_t g_two_ticks_at_one = 0;  // frames presented at interval one that ran 2+ ticks with a light cost (fast forward)
 
 template <class Cost>
 Result run(GameSpeedMode mode, double secs, Cost cost_ms, uint32_t title_req = 0, int req_at = 0) {
@@ -49,7 +52,10 @@ Result run(GameSpeedMode mode, double secs, Cost cost_ms, uint32_t title_req = 0
     GameSpeedConfig c = cfg_for(mode);
     c.down_backoff = g_backoff;
     c.steady = g_steady;
+    c.light_down = g_light;
     g_one_bursts = 0;
+    g_last_two = -1;
+    g_two_ticks_at_one = 0;
     bool prev_two = false;
     t.mem[c.ticks_addr] = 1;
     t.mem[c.present_addr] = 7;
@@ -67,9 +73,12 @@ Result run(GameSpeedMode mode, double secs, Cost cost_ms, uint32_t title_req = 0
         ticks += n;
         const int64_t start = wall;
         g_two = t.mem[c.present_addr] == 5;
+        if (g_two) g_last_two = frame;
         if (prev_two && !g_two) ++g_one_bursts;
         prev_two = g_two;
-        wall += static_cast<int64_t>(cost_ms(frame) * 1e6);
+        const double cms = cost_ms(frame);
+        if (!g_two && n >= 2 && cms < 16.0) ++g_two_ticks_at_one;
+        wall += static_cast<int64_t>(cms * 1e6);
         const int64_t frame_end = wall;
         ++flips;
         ++frame;
@@ -272,4 +281,73 @@ TEST(mode_change_gives_the_title_its_count_back) {
         gs.on_vblank(++flips, wall, 0, &Title::rd, &Title::wr, &t);
     }
     CHECK(gs.stats().writes == w && t.mem[c.ticks_addr] == 1);   // measuring only
+}
+
+// ---- rc10.1: light scenes back to 60 quickly, without oscillation ------------------------------------------------------
+
+TEST(rc10_1_light_scene_returns_to_sixty_quickly_after_a_maxed_backoff) {
+    // 60 s of a GPU-bound scene that hides behind interval two (the backoff climbs to 360 frames), then a menu: 6 ms frames.
+    constexpr int kHeavy = 1800;
+    auto cost = [](int f) { return f < kHeavy ? (g_two ? 13.0 : 21.0) : 6.0; };
+    g_backoff = true;
+    g_light = false;
+    const Result old = run(GameSpeedMode::Auto, 90, cost);
+    const int old_wait = g_last_two;
+    g_light = true;
+    const Result now = run(GameSpeedMode::Auto, 90, cost);
+    const int now_wait = g_last_two;
+    g_backoff = false;
+    CHECK(old.st.down_need >= 180 || old.st.backoffs >= 3);
+    // The first heavy frame index is kHeavy; under interval two the menu needs about light_frames frames (2/3 s at 30).
+    CHECK(old_wait - kHeavy >= 150);              // rc10: up to 360 frames (12 s) at 30 in the menu
+    CHECK(now_wait - kHeavy <= 30);               // rc10.1: back to 60 within a second
+    CHECK(now.present_end != 5 && now.ticks_end == 1);
+    CHECK(now.st.light_downs >= 1);
+    CHECK(now.speed > 0.97 && now.speed < 1.03);
+}
+
+TEST(rc10_1_hidden_gpu_scene_keeps_the_backoff_and_does_not_oscillate) {
+    // 13 ms under interval two is above the light band (60 % = 10 ms): the light path never fires, the rc7 backoff rules.
+    auto hidden = [](int) { return g_two ? 13.0 : 21.0; };
+    g_backoff = true;
+    const Result a = run(GameSpeedMode::Auto, 60, hidden);
+    const uint64_t bursts = g_one_bursts;
+    CHECK(a.st.light_downs == 0 && bursts <= 8);
+    // A worse case: 8 ms under interval two (inside the light band) but 21 ms at interval one. The light step down bounces,
+    // then rests 300, 600, 1200 ... frames: a handful of tries a minute, not one every second.
+    auto deep = [](int) { return g_two ? 8.0 : 21.0; };
+    const Result b = run(GameSpeedMode::Auto, 120, deep);
+    const uint64_t deep_bursts = g_one_bursts;
+    g_backoff = false;
+    CHECK(b.st.light_bounces >= 1);
+    CHECK(b.st.light_downs <= b.st.light_bounces + 1);
+    CHECK(deep_bursts <= 16);                      // about 3,600 frames at 30: one try every 200+ frames on average
+    CHECK(b.speed > 0.97 && b.speed < 1.03);
+}
+
+TEST(rc10_1_middle_band_is_hysteresis_not_a_quick_step) {
+    // 12 ms under interval two (between 60 % and 85 % of a period): the normal rule, down_frames in a row, as before.
+    g_backoff = true;
+    const Result r = run(GameSpeedMode::Auto, 30, [](int f) { return f < 300 ? 31.0 : 12.0; });
+    g_backoff = false;
+    CHECK(r.st.light_downs == 0);
+    CHECK(r.present_end != 5 && r.ticks_end == 1);
+}
+
+TEST(rc10_1_steady_count_follows_a_cadence_change_at_once) {
+    // Steady default (#285): stepping back to 60 used to keep 2 ticks for ~35 frames (fast forward), stepping to 30 kept 1
+    // (slow motion). The count now changes with the cadence.
+    g_steady = true;
+    g_backoff = true;
+    const Result down = run(GameSpeedMode::Auto, 30, [](int f) { return f < 300 ? 31.0 : 6.0; });
+    const uint64_t fast = g_two_ticks_at_one;
+    const Result up = run(GameSpeedMode::Auto, 30, [](int f) { return f < 600 ? 6.0 : 31.0; });
+    g_steady = false;
+    g_backoff = false;
+    CHECK(fast <= 2);
+    CHECK(down.ticks_end == 1 && down.present_end != 5);
+    CHECK(down.speed > 0.98 && down.speed < 1.02);
+    CHECK(up.ticks_end == 2);
+    CHECK(up.speed > 0.98 && up.speed < 1.02);
+    CHECK(GameSpeedConfig{}.light_down && GameSpeedConfig{}.light_pct == 60);
 }
