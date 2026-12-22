@@ -1011,7 +1011,7 @@ TEST(yuv_odd_width_reads_whole_pairs) {
 int main() { return ngbt::run_all("kelvin"); }
 
 // Bump-env (NGB_PGRAPH_BUMPMAP=1): SZ_G8B8 decodes to signed bytes (r = a = 1, g = G, b = B), and a BUMPENVMAP stage
-// samples its texture at (s, t) + matrix * (du, dv) of stage 0. Here du = 1 (B = 127), dv = 0 and m00 = 1/8: the
+// samples its texture at (s, t) + matrix * (du, dv) of stage 0. Here du = 0, dv = 1 (G = 127) and m10 = 1/8: the
 // checker on stage 1 is read one texel to the right. The env is read once per process; only these stages read it.
 TEST(bumpenv_g8b8_offset) {
     std::vector<std::uint8_t> out;

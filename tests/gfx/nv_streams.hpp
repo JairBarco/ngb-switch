@@ -1367,9 +1367,9 @@ inline Stream scene_vp_ops() {
     return s;
 }
 
-// Bump-env (NGB_PGRAPH_BUMPMAP=1): stage 0 is an SZ_G8B8 du/dv map with du = 1 (B = 127), dv = 0 everywhere, stage 1
-// the checker of put_texture in mode BUMPENVMAP (bump) or project2d, m00 = 1/8: bumped, every pixel reads the checker
-// one texel to the right. The combiner outputs t1.
+// Bump-env (NGB_PGRAPH_BUMPMAP=1): stage 0 is an SZ_G8B8 du/dv map with du = 0, dv = 1 (G = 127) everywhere, stage 1
+// the checker of put_texture in mode BUMPENVMAP (bump) or project2d, m10 = 1/8 (the fourth matrix method: the order is
+// m00 m01 m11 m10): bumped, every pixel reads the checker one texel to the right. The combiner outputs t1.
 inline Stream scene_bumpenv(bool bump) {
     Stream s;
     s.name = "nv_bumpenv";
@@ -1377,9 +1377,9 @@ inline Stream scene_bumpenv(bool bump) {
     clear(s, 0xFF202020u, 0, 0, kW - 1, kH - 1, 0xF0);
     ff_identity(s);
     put_texture(s.ram, 0x8000);
-    for (int i = 0; i < 64; ++i) {   // du = 1, dv = 0 everywhere
-        s.ram.bytes[0x8400 + 2 * i] = 0x7F;
-        s.ram.bytes[0x8400 + 2 * i + 1] = 0x00;
+    for (int i = 0; i < 64; ++i) {   // du = 0, dv = 1 everywhere
+        s.ram.bytes[0x8400 + 2 * i] = 0x00;
+        s.ram.bytes[0x8400 + 2 * i + 1] = 0x7F;
     }
     s.op(0x0184, 0x2000);
     // Stage 0: the du/dv map (SZ_G8B8 8x8); stage 1: the checker (SZ_A8R8G8B8 8x8), nearest, clamped.
@@ -1393,10 +1393,10 @@ inline Stream scene_bumpenv(bool bump) {
     s.op(0x1B48, 0x00030303);
     s.op(0x1B4C, 1u << 30);
     s.op(0x1B54, 0x01010000);
-    s.opf(0x1B68, 0.125f);   // SET_TEXTURE_SET_BUMP_ENV_MAT stage 1 (0x1B28 + 64): m00 m01 m10 m11
+    s.opf(0x1B68, 0.0f);   // SET_TEXTURE_SET_BUMP_ENV_MAT stage 1 (0x1B28 + 64): m00 m01 m11 m10
     s.opf(0x1B6C, 0.0f);
     s.opf(0x1B70, 0.0f);
-    s.opf(0x1B74, 0.0f);
+    s.opf(0x1B74, 0.125f);
     s.op(0x1E70, 1u | (bump ? 6u : 1u) << 5);
     combiner_final(s, 0x09, 0x19u << 8);   // out = t1
     attr_formats(s, 4, false, 2, 32);

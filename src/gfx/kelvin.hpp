@@ -163,7 +163,7 @@ private:
     };
     struct Tex {
         std::uint32_t offset = 0, format = 0, address = 0, control0 = 0, control1 = 0, filter = 0, rect = 0, border = 0, palette = 0;
-        float bump_mat[4] = {0, 0, 0, 0};   // SET_TEXTURE_SET_BUMP_ENV_MAT (+0x28..+0x34), SCALE (+0x38), OFFSET (+0x3C)
+        float bump_mat[4] = {0, 0, 0, 0};   // m00 m01 m10 m11: SET_TEXTURE_SET_BUMP_ENV_MAT (+0x28..+0x34, sent as m00 m01 m11 m10), SCALE (+0x38), OFFSET (+0x3C)
         float bump_scale = 0, bump_offset = 0;
     };
 

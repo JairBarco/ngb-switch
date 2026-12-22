@@ -456,7 +456,13 @@ void Kelvin::method(std::uint32_t grclass, std::uint32_t m, std::uint32_t p) {
             case 0x1C: t.rect = p; return;
             case 0x20: t.palette = p; return;
             case 0x24: t.border = p; return;
-            case 0x28: case 0x2C: case 0x30: case 0x34: t.bump_mat[((m - M_TEXTURE) % 64 - 0x28) / 4] = as_f(p); return;
+            case 0x28: case 0x2C: case 0x30: case 0x34: {
+                // Method order m00, m01, m11, m10 ((U): the title writes (0.2, 0, 0.2, 0), a diagonal scale); kept as
+                // m00 m01 m10 m11.
+                static const int slot[4] = {0, 1, 3, 2};
+                t.bump_mat[slot[((m - M_TEXTURE) % 64 - 0x28) / 4]] = as_f(p);
+                return;
+            }
             case 0x38: t.bump_scale = as_f(p); return;
             case 0x3C: t.bump_offset = as_f(p); return;
             default: unhandled(0x970000u | m); return;
