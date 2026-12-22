@@ -119,6 +119,7 @@ public:
     // Production (host harness, console): a draw whose uber pipeline is not built yet is skipped while the worker builds
     // it, so no pipeline is ever created on the render thread. Off (tests): the first draw compiles synchronously.
     void set_async_uber(bool on) { async_uber_ = on; }
+    void set_test_compile_delay_ms(double ms) { test_compile_delay_ms_.store(ms, std::memory_order_relaxed); }   // tests only
     bool async_uber() const { return async_uber_; }
     // rc7: what a draw does when its uber twin is still compiling (async uber only). Skip drops it for a frame or two
     // (rc6 behaviour: white "Now Loading" flashes, missing assets); Critical waits for the twin when the draw is a 2D
@@ -233,6 +234,10 @@ public:
         std::uint64_t draw_wait_timeouts = 0;  // waits that hit kDrawWaitCapMs (the draw was then skipped)
         std::uint64_t draw_wait_frame_caps = 0;   // frames whose waits used up kDrawWaitFrameCapMs (rc9)
         std::uint64_t urgent_built = 0;           // rc11 P1: twins the urgent compile thread built
+        // rc11: speculative twins (prewarm / early queue) a draw asked for and that were moved to the front of the
+        // demand queue; twins built on demand and their latency from the draw's request to the pipeline (ms).
+        std::uint64_t uber_promoted = 0, demand_twins = 0;
+        double demand_ms = 0, demand_max_ms = 0;
         std::uint64_t twins_early = 0;            // rc11: recipes whose uber twin was queued at load (request_twins)
         double urgent_ms = 0;
         double draw_wait_frame_max_ms = 0;        // longest total wait in one frame (rc9)
@@ -475,6 +480,11 @@ private:
     std::uint32_t spec_id(const std::vector<std::uint32_t>& words);
     std::uint32_t spec_id_of(const gfx::SpecConstants& k);
     std::set<PipeKey> requested_;
+    // Twins a draw asked for: when (cleared to the epoch once built). Render thread only.
+    std::map<PipeKey, std::chrono::steady_clock::time_point> demand_t_;
+    bool promote_uber(const PipeKey& k);
+    bool phase_w_ = false;   // under wmu_: the first-launch prewarm phase is running (worker_main's queue order)
+    std::atomic<double> test_compile_delay_ms_{0.0};   // tests: every worker build takes this much longer
     std::thread worker_;
     std::mutex wmu_;
     std::condition_variable wcv_, widle_;

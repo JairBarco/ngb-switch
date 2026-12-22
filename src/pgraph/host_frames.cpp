@@ -799,6 +799,16 @@ std::string HostFrames::summary() const {
                       (unsigned long long)top[i].first);
         out += b;
     }
+    {
+        const VkNvRenderer::PipelineStats ps = impl_->vk.pipeline_stats();
+        char t[256];
+        std::snprintf(t, sizeof t,
+                      "\npgraph: demand twins=%llu promoted=%llu demand_ms=%.1f demand_max_ms=%.1f bump_fallback_draws=%llu "
+                      "bump_prewarmed=%llu",
+                      (unsigned long long)ps.demand_twins, (unsigned long long)ps.uber_promoted, ps.demand_ms, ps.demand_max_ms,
+                      (unsigned long long)ps.bump_fallback_draws, (unsigned long long)ps.bump_prewarmed);
+        out += t;
+    }
     // The console diag's UNSUPPORTED census (texture formats, shader modes, shadow and bump stages) for local triage.
     out += "\npgraph: census=" + impl_->kelvin->unsupported_census();
     return out;
