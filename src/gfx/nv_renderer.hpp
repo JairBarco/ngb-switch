@@ -183,9 +183,13 @@ struct NvQuality {
     // rc10.1 shadow cost per level: true keeps the hardware-style 2x2 PCF where the title filters the shadow map linearly
     // (4 compares per lookup); false compares once (Shadows Low). Shadows stay on either way.
     bool shadow_pcf = true;
+    // Movie upscaling (settings v14 movie_upscaling, default on): a movie frame (NvTexture::movie, at least 320x240) drawn
+    // into a render target larger than the frame is first upscaled to the target's size with FSR1 EASU + RCAS (once per
+    // movie frame), and the title's draw samples that image. Off: the frame as uploaded (bilinear in the title's draw).
+    bool movie_fsr = true;
     bool operator==(const NvQuality& o) const {
         return scale == o.scale && anisotropy == o.anisotropy && msaa == o.msaa && lod_bias == o.lod_bias &&
-               shadow_maps == o.shadow_maps && shadow_pcf == o.shadow_pcf;
+               shadow_maps == o.shadow_maps && shadow_pcf == o.shadow_pcf && movie_fsr == o.movie_fsr;
     }
     bool operator!=(const NvQuality& o) const { return !(*this == o); }
 };

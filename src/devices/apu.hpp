@@ -163,6 +163,20 @@ public:
     static constexpr int64_t kGuestStallNs = 50'000'000;
     static constexpr int64_t kVpThreadPeriodNs = 2'000'000;
     static constexpr unsigned kVpThreadChunk = 8;
+    // rc11 audio diagnostics (no effect on the audio): per reading interval, how late the VP thread woke past its 2 ms period,
+    // how long it waited for the shared spin lock, and how long one locked chunk of voice frames took (that is how long a
+    // guest MMIO access can wait). vp_diag_take() returns the maxima since the last call and resets them.
+    struct VpDiag {
+        uint64_t iters = 0, late_max_ns = 0, lock_wait_max_ns = 0, chunk_max_ns = 0;
+    };
+    VpDiag vp_diag_take() {
+        VpDiag d;
+        d.iters = diag_iters_.exchange(0, std::memory_order_relaxed);
+        d.late_max_ns = diag_late_max_.exchange(0, std::memory_order_relaxed);
+        d.lock_wait_max_ns = diag_lock_max_.exchange(0, std::memory_order_relaxed);
+        d.chunk_max_ns = diag_chunk_max_.exchange(0, std::memory_order_relaxed);
+        return d;
+    }
     bool start_vp_thread(void (*on_start)(), void (*wake)(void*), void* wake_user);
     void stop_vp_thread();
     bool vp_threaded() const { return vp_thread_on_.load(std::memory_order_acquire); }
@@ -296,6 +310,10 @@ private:
     std::thread vp_thread_;
     std::atomic<bool> vp_thread_on_{false}, vp_thread_stop_{false};
     int64_t vp_guest_ns_ = -1;  // on the VP thread: the guest time of the frame being run (pace clock based)
+    std::atomic<uint64_t> diag_iters_{0}, diag_late_max_{0}, diag_lock_max_{0}, diag_chunk_max_{0};   // vp_diag_take()
+    static void diag_max(std::atomic<uint64_t>& a, int64_t v) {   // one writer (the VP thread): no CAS needed
+        if (v > 0 && static_cast<uint64_t>(v) > a.load(std::memory_order_relaxed)) a.store(static_cast<uint64_t>(v), std::memory_order_relaxed);
+    }
     std::atomic<int64_t> guest_alive_ns_{-1};  // pace clock at the guest thread's last frame()
     bool guest_stalled_ = false;               // VP thread: the guest-fed voices pause (kGuestStallNs)
     bool stall_pause(uint32_t v, VoiceState& s, uint32_t fmt, uint32_t frac, double step, uint32_t la);

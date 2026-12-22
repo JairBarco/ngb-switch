@@ -16,7 +16,10 @@ one) > Delete Software. Saves, settings and the shader cache are on the SD card 
 
 What changed in rc11: the same list as INSTALL.txt in the package folder (clocks restored on exit and sleep, quicker return to
 60 in quiet scenes, fewer stops in new areas, distortion layers, presets that differ, optional FSR upscaler in the
-Performance preset, steadier sound, no fast-forward after sleep). Nothing is different about installing it.
+Performance preset, steadier sound, no fast-forward after sleep), plus off-by-default test switches in ngb-env.txt
+(see TEST-CHECKLIST.txt). The diag has a new GFRAME_VBL line (frame spacing): please send the newest diag as always.
+Nothing is different about installing it. The first "Preparing shaders" screen should be short: the file carries a ready
+shader cache.
 
 What you need
 -------------

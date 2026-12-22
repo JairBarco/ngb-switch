@@ -108,6 +108,26 @@ TEST(a_settings_file_reaches_the_renderer) {
 
 // rc11 FSR1 upscaler: only the Performance preset with `upscaling` on (supervisor 2026-12-21); Balanced, Quality, Enhanced
 // and Custom never, whatever the key or NGB_PGRAPH_FSR says. Off by default. NGB_PGRAPH_FSR=0 wins over the key.
+// Movie upscaling (v14): on by default on every preset and mode, per profile, and the renderer quality carries it;
+// NGB_PGRAPH_FSR_MOVIE=0/1 forces it.
+TEST(movie_fsr_on_every_preset_by_default) {
+    for (const bool docked : {false, true})
+        for (int qi = 0; qi < settings::kQualityPresetCount - 1; ++qi) {
+            settings::Settings s;
+            settings::GraphicsProfile& p = docked ? s.docked : s.handheld;
+            settings::apply_quality_preset(p, static_cast<settings::QualityPreset>(qi), docked, true);
+            const auto mode = docked ? settings::OperationMode::Docked : settings::OperationMode::Handheld;
+            CHECK(gfx::movie_fsr_active(settings::resolve(s, mode)) && gfx::nv_quality_for(settings::resolve(s, mode)).movie_fsr);
+            CHECK(!gfx::movie_fsr_active(settings::resolve(s, mode), gfx::fsr_override_from("0")));
+            p.movie_upscaling = false;
+            CHECK(!gfx::movie_fsr_active(settings::resolve(s, mode)) && !gfx::nv_quality_for(settings::resolve(s, mode)).movie_fsr);
+            CHECK(gfx::movie_fsr_active(settings::resolve(s, mode), gfx::fsr_override_from("1")));
+        }
+    gfx::NvQuality a, b;
+    b.movie_fsr = false;
+    CHECK(a != b);   // a toggle reaches the renderer (set_quality on change)
+}
+
 TEST(fsr_only_in_performance_and_only_when_asked) {
     for (const bool docked : {false, true})
         for (const bool two_tick : {false, true})
