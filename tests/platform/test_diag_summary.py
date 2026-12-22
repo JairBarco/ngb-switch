@@ -125,6 +125,13 @@ def main():
         r = run([gv])
         check("game frame spacing (vblanks): 1: 10.0 %, 2: 70.0 %, 3: 15.0 %, 4: 4.0 %, 5+: 1.0 % of 1000 flips | "
               "judder pairs (3 then 1) at most 100 (20.0 % of flips)" in r.stdout, "GFRAME_VBL line")
+        u3 = os.path.join(d, "diag-005.txt")   # rc11: UNDER30 per scene class (docs/perf/UNDER30.md)
+        open(u3, "w").write("BUILD x\nUNDER30 cls=gameplay frames=1800 m1_pct=97.5 p95_ms=33.6 p99_ms=50.2 win_under=1 win=6 "
+                            "judder_pm=2.00 judder=2 min=1.00 gaps=0 level=-\n"
+                            "UNDER30 cls=fight frames=0 class=n/a why=no_signal\n")
+        r = run([u3])
+        check("  gameplay  frames 1800 | m1 97.5 % | p95 33.6 p99 50.2 ms | windows under 1 of 6 (16.7 %) | judder 2.00/min (2)"
+              in r.stdout and "  fight     n/a (no_signal)" in r.stdout, "UNDER30 lines")
         plain = os.path.join(d, "plain.txt")
         open(plain, "w").write("BUILD x\n")
         r = run([plain])

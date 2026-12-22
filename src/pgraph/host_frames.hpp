@@ -60,6 +60,8 @@ public:
     ~HostFrames();
     // One line of counts (frames, written, non-empty, draws, unimplemented methods, ring counters).
     std::string summary() const;
+    // The UNDER30 lines (src/gfx/under30.hpp) with this prefix, one per class; classes when a profiler ran.
+    std::string under30_lines(const char* prefix) const;
     // Stops the render thread and saves the pipeline cache (host-boot ends with _Exit, which skips destructors). Idempotent.
     void finish();
     // Local log lines (unimplemented methods, first use) go here; default stderr.

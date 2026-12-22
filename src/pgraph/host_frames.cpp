@@ -587,6 +587,11 @@ void HostFrames::finish() {
     impl_->vk.save_pipeline_cache();
 }
 
+std::string HostFrames::under30_lines(const char* prefix) const {
+    const gfx::Under30& u = impl_->tap->under30();
+    return u.lines(prefix, ngb::prof::g_prof_active.load(std::memory_order_relaxed) || u.classified());
+}
+
 std::string HostFrames::summary() const {
     std::lock_guard<std::mutex> g(impl_->mu);
     const gfx::KelvinStats& k = impl_->kelvin->stats();
