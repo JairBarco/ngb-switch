@@ -282,6 +282,14 @@ struct HostAudio {
                     (unsigned long long)st.out_frames, (unsigned long long)st.nonsilent_frames,
                     st.blocks ? st.mix_ns / 1e6 / st.blocks : 0.0, st.max_block_ns / 1e6,
                     (unsigned long long)st.blocks, (unsigned long long)engine->mixer().unsupported());
+        {  // ADR 0047: the title's I3DL2 listener calls (per-scene reverb parameters), one line per change
+            std::vector<std::string> ll;
+            engine->listener_lines(&ll);
+            for (const std::string& l : ll) std::printf("%s\n", l.c_str());
+            const auto ls = engine->listener_stats();
+            std::printf("apu_i3dl2: calls=%llu changes=%llu applied=%llu reverb=%d\n", (unsigned long long)ls.calls,
+                        (unsigned long long)ls.changes, (unsigned long long)ls.applied, engine->mixer().reverb() ? 1 : 0);
+        }
         if (pacer) {  // ADR 0039: the device side (--audio-out, --audio-device-wav: since real time came on)
             auto p = pacer->stats();
             p.played_frames -= dev_base.played_frames; p.underruns -= dev_base.underruns;

@@ -114,6 +114,8 @@ switch/ngb-switch/, one KEY=VALUE per line. An unknown key is ignored (boot log:
   NGB_APU_PACE=wall         sound on the wall clock without stream holds: echo, repeated music?
   NGB_APU_PACE=guest        sound on the game's own clock (rc5 way): crackle, drift?
   NGB_APU_REVERB=1          room reverb on (=0 forces it off): more like the original?
+  NGB_APU_REVERB_SCENE=0    with room reverb on: one fixed room instead of the game's room per area (cave, hall).
+                            Not active yet: this build always uses the fixed room; skip this one
   NGB_PREWARM_PHASE=0       no "Preparing shaders" screen; shaders build while you play (delete cache/pipelines first)
   NGB_PREWARM_GUEST_CORE=0  "Preparing shaders" without the game's core (one thread less): PREWARM ms longer?
   NGB_PGRAPH_SHADOWS=lit    no shadows (rc7-rc9 default), overrides the setting; =map forces them on; =legacy rc6

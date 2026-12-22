@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstdio>
 
 // No fused multiply-add: the mix must give the same bits on every host (golden checksums in tests).
 #if defined(__clang__)
@@ -34,12 +35,74 @@ ApuAudio::ApuAudio(platform::AudioSink* sink, Options o)
     if (opt_.front_bins_only) mixer_->set_front_bins_only(true);
     mixer_->set_interp(opt_.interp);
     mixer_->set_reverb(opt_.reverb);
+    reverb_want_ = opt_.reverb;
     lookahead_ = mixer_->lookahead();
     block_.assign(size_t(opt_.block_frames) * 2, 0);
     timeline_.reserve(opt_.timeline_seconds);
+    // Last: the box replays the title's latest listener call into set_listener.
+    if (opt_.reverb_scene)
+        I3dl2ListenerBox::get().bind([](void* u, const I3dl2Params& p) { static_cast<ApuAudio*>(u)->set_listener(p); }, this);
 }
 
-ApuAudio::~ApuAudio() { stop(); }
+ApuAudio::~ApuAudio() {
+    I3dl2ListenerBox::get().unbind(this);
+    stop();
+}
+
+// ---- per-scene reverb parameters (any thread) ----------------------------------------------------------------------
+
+void ApuAudio::stage_locked(const I3dl2Params& p) {
+    staged_.reset(new I3dl2Reverb(p));  // measures its impulse response here, not on the audio thread
+    staged_ready_.store(true, std::memory_order_release);
+}
+
+void ApuAudio::set_reverb(bool on) {
+    {
+        std::lock_guard<std::mutex> l(lis_m_);
+        // Turned on after the title set an environment: prepare it now (it was only remembered while off).
+        if (on && !reverb_want_ && opt_.reverb_scene && lis_.have) stage_locked(lis_.latest);
+        reverb_want_ = on;
+    }
+    reverb_req_.store(on ? 1 : 0, std::memory_order_release);
+}
+
+void ApuAudio::set_listener(const I3dl2Params& p) {
+    std::lock_guard<std::mutex> l(lis_m_);
+    ++lis_.calls;
+    if (lis_.have && lis_.latest == p) return;
+    lis_.have = true;
+    lis_.latest = p;
+    ++lis_.changes;
+    if (reverb_want_) stage_locked(p);
+    if (lis_lines_.size() >= 64) {
+        lis_lines_.erase(lis_lines_.begin());
+        ++lis_lost_;
+    }
+    const int64_t ns = last_guest_ns_.load(std::memory_order_relaxed);
+    char b[320];
+    std::snprintf(b, sizeof b,
+                  "APU_I3DL2 n=%llu t=%.1fs room=%d room_hf=%d decay_s=%.2f hf_ratio=%.2f refl=%d refl_delay_ms=%.0f "
+                  "reverb=%d reverb_delay_ms=%.0f diffusion=%.0f density=%.0f hf_ref=%.0f reverb_on=%d lost=%llu",
+                  static_cast<unsigned long long>(lis_.changes), ns < 0 ? -1.0 : static_cast<double>(ns) / 1e9, p.room_mb,
+                  p.room_hf_mb, static_cast<double>(p.decay_s), static_cast<double>(p.decay_hf_ratio), p.reflections_mb,
+                  static_cast<double>(p.reflections_delay_s) * 1e3, p.reverb_mb, static_cast<double>(p.reverb_delay_s) * 1e3,
+                  static_cast<double>(p.diffusion), static_cast<double>(p.density), static_cast<double>(p.hf_ref),
+                  reverb_want_ ? 1 : 0, static_cast<unsigned long long>(lis_lost_));
+    lis_lines_.emplace_back(b);
+}
+
+ApuAudio::ListenerStats ApuAudio::listener_stats() const {
+    std::lock_guard<std::mutex> l(lis_m_);
+    return lis_;
+}
+
+size_t ApuAudio::listener_lines(std::vector<std::string>* out) {
+    std::lock_guard<std::mutex> l(lis_m_);
+    const size_t n = lis_lines_.size();
+    if (out) out->insert(out->end(), lis_lines_.begin(), lis_lines_.end());
+    lis_lines_.clear();
+    return n;
+}
 
 // ---- producer (guest thread) -------------------------------------------------------------------------------------
 
@@ -126,6 +189,15 @@ void ApuAudio::flush() {
 size_t ApuAudio::drain() {
     if (ram_ready_.load(std::memory_order_acquire)) mixer_->set_ram(ram_);
     if (const int rv = reverb_req_.exchange(-1, std::memory_order_acq_rel); rv >= 0) mixer_->set_reverb(rv != 0);
+    // Per-scene parameters: a reverb prepared by set_listener / set_reverb. A busy lock (another one being prepared)
+    // is left for the next call: the audio thread never waits here.
+    if (staged_ready_.load(std::memory_order_acquire) && lis_m_.try_lock()) {
+        if (staged_ready_.exchange(false, std::memory_order_acq_rel) && staged_) {
+            mixer_->swap_reverb(*staged_);
+            ++lis_.applied;
+        }
+        lis_m_.unlock();
+    }
     uint64_t t = tail_.load(std::memory_order_relaxed);
     const uint64_t h = head_.load(std::memory_order_acquire);
     size_t frames = 0;
@@ -134,6 +206,7 @@ size_t ApuAudio::drain() {
         const Slot& hd = ring_[t & mask_];
         const uint32_t n = hd.header ? hd.count : 0;
         const int64_t gns = hd.guest_ns;
+        last_guest_ns_.store(gns, std::memory_order_relaxed);
         const uint64_t t0 = now_ns();
         std::fill(std::begin(acc), std::end(acc), 0.0f);
         mixer_->begin_frame();

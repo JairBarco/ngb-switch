@@ -1699,6 +1699,11 @@ int main(int argc, char** argv) {
         }
         diag_note(audio.diag_line());
         diag_note(audio.voices_line());
+        {  // ADR 0047: one APU_I3DL2 line per change of the title's reverb environment since the last report
+            std::vector<std::string> ll;
+            if (audio.engine) audio.engine->listener_lines(&ll);
+            for (const std::string& l : ll) diag_note(l);
+        }
         const std::string f = frame_stats.format();
         diag_note(f.empty() ? std::string("FRAMES none yet") : f.substr(0, f.size() - 1));
         diag_note(guest_rate.format());

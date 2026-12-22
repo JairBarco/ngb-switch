@@ -70,6 +70,10 @@ public:
     }
     bool reverb() const { return reverb_on_; }
     void set_reverb_params(const I3dl2Params& p) { reverb_.set(p); }
+    const I3dl2Params& reverb_params() const { return reverb_.params(); }
+    // Takes a reverb prepared on another thread (ApuAudio, per-scene parameters) and leaves the old one in `r`: no
+    // allocation and no impulse-response measurement on the audio thread. The new one starts silent (the old tail ends).
+    void swap_reverb(I3dl2Reverb& r) { std::swap(reverb_, r); }
     // After a frame's voices: the frame's send through the reverb, added to acc (kFrame interleaved stereo floats).
     void apply_reverb(float* acc) {
         if (!reverb_on_) return;

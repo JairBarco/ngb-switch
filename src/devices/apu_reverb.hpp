@@ -12,10 +12,18 @@
 //   - stereo: the four lines are summed with alternating signs into left and right (decorrelated).
 // Mono in (the send), stereo out, added to the mix. Cost: about 40 multiply-adds per output frame.
 // Header-only: no new source file in the build lists.
+//
+// Per-scene parameters: a title sets its environment through the sound library's I3DL2 listener call. When the local
+// annotation set hooks that call (hooks.json, hook `ngb_apu_i3dl2_listener_hook`, rt_boot.cpp; the address is title data
+// and stays there), the hook decodes the call's parameter block (i3dl2_from_listener: the public listener layout, twelve
+// 32-bit words) and posts it to I3dl2ListenerBox; the audio engine (ApuAudio) follows it. Without such a hook nothing is
+// posted and the reverb keeps the default environment.
 #pragma once
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
+#include <mutex>
 #include <vector>
 
 namespace ngb::dev {
@@ -31,6 +39,97 @@ struct I3dl2Params {
     // The I3DL2 "default" environment (the values above). On the host harness the title's live listener held exactly
     // these from boot through the first mission (a scan of guest RAM for the listener structure; ADR 0047).
     static I3dl2Params defaults() { return I3dl2Params{}; }
+    bool operator==(const I3dl2Params& o) const {
+        return room_mb == o.room_mb && room_hf_mb == o.room_hf_mb && decay_s == o.decay_s &&
+               decay_hf_ratio == o.decay_hf_ratio && reflections_mb == o.reflections_mb &&
+               reflections_delay_s == o.reflections_delay_s && reverb_mb == o.reverb_mb &&
+               reverb_delay_s == o.reverb_delay_s && diffusion == o.diffusion && density == o.density && hf_ref == o.hf_ref;
+    }
+    bool operator!=(const I3dl2Params& o) const { return !(*this == o); }
+};
+
+// The I3DL2 listener block as a title passes it to the sound library (the public layout, little-endian 32-bit words in
+// this order): room, room HF (mB, integers), room rolloff factor, decay time (s), decay HF ratio (floats), reflections
+// (mB, integer), reflections delay (s, float), reverb (mB, integer), reverb delay (s, float), diffusion, density (%),
+// HF reference (Hz) (floats). Returns false, and leaves *out alone, when a float is not finite (not a listener block);
+// every value is otherwise clamped to the range I3DL2 gives it. The rolloff factor is not used (the title's own send
+// levels already carry the distance).
+inline constexpr unsigned kI3dl2ListenerWords = 12;
+inline bool i3dl2_from_listener(const uint32_t w[kI3dl2ListenerWords], I3dl2Params* out) {
+    const auto f = [&](unsigned i) {
+        float v;
+        std::memcpy(&v, &w[i], 4);
+        return v;
+    };
+    const auto mb = [&](unsigned i, int lo, int hi) { return std::clamp(static_cast<int32_t>(w[i]), lo, hi); };
+    static const unsigned kFloats[] = {2, 3, 4, 6, 8, 9, 10, 11};
+    for (unsigned i : kFloats)
+        if (!std::isfinite(f(i))) return false;
+    I3dl2Params p;
+    p.room_mb = mb(0, -10000, 0);
+    p.room_hf_mb = mb(1, -10000, 0);
+    p.decay_s = std::clamp(f(3), 0.1f, 20.0f);
+    p.decay_hf_ratio = std::clamp(f(4), 0.1f, 2.0f);
+    p.reflections_mb = mb(5, -10000, 1000);
+    p.reflections_delay_s = std::clamp(f(6), 0.0f, 0.3f);
+    p.reverb_mb = mb(7, -10000, 2000);
+    p.reverb_delay_s = std::clamp(f(8), 0.0f, 0.1f);
+    p.diffusion = std::clamp(f(9), 0.0f, 100.0f);
+    p.density = std::clamp(f(10), 0.0f, 100.0f);
+    p.hf_ref = std::clamp(f(11), 20.0f, 20000.0f);
+    *out = p;
+    return true;
+}
+
+// The title's latest listener parameters, from whichever thread makes the library call (the hook) to whoever follows
+// them (ApuAudio binds itself). The latest post is kept, so a sink bound later still gets it. The sink runs on the
+// posting thread with the box locked: it must not post, bind or unbind.
+class I3dl2ListenerBox {
+public:
+    using Sink = void (*)(void* user, const I3dl2Params& p);
+    static I3dl2ListenerBox& get() {
+        static I3dl2ListenerBox box;
+        return box;
+    }
+    void post(const I3dl2Params& p) {
+        std::lock_guard<std::mutex> l(m_);
+        latest_ = p;
+        have_ = true;
+        ++posts_;
+        if (sink_) sink_(user_, p);
+    }
+    void bind(Sink sink, void* user) {
+        std::lock_guard<std::mutex> l(m_);
+        sink_ = sink;
+        user_ = user;
+        if (sink_ && have_) sink_(user_, latest_);
+    }
+    void unbind(const void* user) {
+        std::lock_guard<std::mutex> l(m_);
+        if (user_ != user) return;
+        sink_ = nullptr;
+        user_ = nullptr;
+    }
+    uint64_t posts() {
+        std::lock_guard<std::mutex> l(m_);
+        return posts_;
+    }
+    // Forgets the latest post and the sink (tests).
+    void reset() {
+        std::lock_guard<std::mutex> l(m_);
+        sink_ = nullptr;
+        user_ = nullptr;
+        have_ = false;
+        posts_ = 0;
+    }
+
+private:
+    std::mutex m_;
+    Sink sink_ = nullptr;
+    void* user_ = nullptr;
+    I3dl2Params latest_;
+    bool have_ = false;
+    uint64_t posts_ = 0;
 };
 
 class I3dl2Reverb {
@@ -39,6 +138,7 @@ public:
     static constexpr unsigned kLines = 4;
 
     I3dl2Reverb() { set(I3dl2Params::defaults()); }
+    explicit I3dl2Reverb(const I3dl2Params& p) { set(p); }
 
     void set(const I3dl2Params& p) {
         p_ = p;
