@@ -6,7 +6,7 @@ NRO sha256 @NRO_SHA@
 NRO size   @NRO_BYTES@ bytes
 Package    @CREATED@, game files: @GAME_MODE@
 @PROFILE_NOTE@
-rc10 REPLACES rc9. Install it as INSTALL.txt says (rsync -rtv, not a Finder drag), run in application mode (hold R while
+rc10.1 REPLACES rc10. Install it as INSTALL.txt says (rsync -rtv, not a Finder drag), run in application mode (hold R while
 opening a game), at the default settings, with the console charged or on the charger. Write this sha256 on every
 report. Tick each line PASS, FAIL or SKIP with a short note. No ngb-env.txt unless a test asks for it.
 

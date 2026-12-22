@@ -10,9 +10,11 @@ This file was built on YOUR computer from YOUR OWN disc and contains the game's 
 share, upload or post it. This is not legal advice. Licences and third-party notices are in the licenses/ folder
 next to this file (NOTICES.txt, LICENSE-GPL-3.0.txt).
 
-rc10 REPLACES rc9 and has a NEW title ID (so HOME shows the right icon). Install rc10, then delete the old title
-so you don't have two entries: System Settings > Data Management > Manage Software > Ninja Gaiden Black (the older
-one) > Delete Software. Saves, settings and the shader cache are on the SD card (sdmc:/switch/ngb-switch) and stay.
+rc10.1 REPLACES rc10 (same title ID 0x01F2936F41602000): install it over rc10 with DBI. If you still have the
+rc9 entry (older title ID), delete it: System Settings > Data Management > Manage Software > Ninja Gaiden Black (the
+older one) > Delete Software. Saves, settings and the shader cache are on the SD card (sdmc:/switch/ngb-switch) and stay.
+New in rc10.1: clocks restored to stock on every exit (no overclock leaking into the next launch), light scenes back
+to 60 quickly, the first-launch shader prewarm covers the console's own shader list (288 recipes + a pipeline seed).
 
 What you need
 -------------

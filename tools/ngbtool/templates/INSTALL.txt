@@ -73,7 +73,7 @@ or use emuMMC. Your console, your risk. This package does not include a forwarde
 
 What is new in rc10 (since rc9)
 -------------------------------
-rc10 REPLACES rc9: install it over the old one the same way (saves and settings stay).
+rc10.1 REPLACES rc10: install it over the old one the same way (saves and settings stay).
   - Console clocks: the game now asks for the official performance configuration and boosts the CPU while loading.
   - First start: a friendly "First-time setup" notice instead of the "could not start" screen; the game then restarts.
   - Shaders are prepared up front: a "Preparing shaders N / M" screen at the first launch (B or + skips it). The list
