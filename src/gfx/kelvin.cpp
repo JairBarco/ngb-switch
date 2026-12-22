@@ -1239,7 +1239,7 @@ NvTexStage Kelvin::texture_stage(int i, unsigned mode) {
 bool Kelvin::bumpmap_enabled() {
     static const bool on = [] {
         const char* e = std::getenv("NGB_PGRAPH_BUMPMAP");
-        return e && e[0] == '1';
+        return !(e && e[0] == '0');   // on since rc11 (GFX-RC11-1); NGB_PGRAPH_BUMPMAP=0 is the rc10 image
     }();
     return on;
 }
