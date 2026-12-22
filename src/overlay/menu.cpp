@@ -128,6 +128,7 @@ const std::vector<Experiment>& experiments() {
         {"NGB_PGRAPH_STAGING_KEEP", Str::ExpStagingKeep, {"", "1", "0"}, false},
         {"NGB_IO_SCENE", Str::ExpIoScene, {"", "64", "0"}, false},
         {"NGB_IO_NONBLOCK", Str::ExpIoNonblock, {"", "1", "0"}, false},
+        {"NGB_PGRAPH_FSR_MOVIE", Str::ExpFsrMovie, {"", "0", "1"}, false},
         {"NGB_PGRAPH_BUMPMAP", Str::ExpBumpmap, {"", "0", "1"}, false},
         {"NGB_PGRAPH_SHADOWS", Str::ExpShadows, {"", "map", "lit", "legacy"}, false},
         {"NGB_PGRAPH_DRAW_WAIT", Str::ExpDrawWait, {"", "all", "critical", "skip"}, false},

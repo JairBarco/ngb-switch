@@ -996,43 +996,43 @@ TEST(experiments_page_writes_keys_and_counts_restarts) {
         return true;
     };
     std::vector<std::string> boot(experiments().size());
-    boot[6] = "0";       // NGB_RENDER_SPLIT=0 from the file at launch
-    boot[8] = "zoh";     // a hand-written value outside the list
+    boot[7] = "0";       // NGB_RENDER_SPLIT=0 from the file at launch
+    boot[9] = "zoh";     // a hand-written value outside the list
     m.set_experiment_values(boot);
     m.set_page(Page::Experiments);
     auto it = m.items();
     CHECK(it.front().field == Field::ExpIntro && !it.front().focusable);
     CHECK(find_item(it, Field::ActExportLogs) == nullptr);   // no export hook: no row
     CHECK(find_item(it, Field::ExpRestart) == nullptr);
-    const ItemView* shadows = find_item(it, Field::Exp4);
+    const ItemView* shadows = find_item(it, Field::Exp5);
     CHECK(shadows && shadows->label == "Shadow path (NGB_PGRAPH_SHADOWS)" && shadows->value == "Default");
     CHECK(shadows->policy == ApplyPolicy::Later);
-    CHECK(find_item(it, Field::Exp7)->policy == ApplyPolicy::Immediate);   // NGB_APU_REVERB: live
-    CHECK(find_item(it, Field::Exp6)->value == "Off");
-    CHECK(find_item(it, Field::Exp8)->value == "zoh");
+    CHECK(find_item(it, Field::Exp8)->policy == ApplyPolicy::Immediate);   // NGB_APU_REVERB: live
+    CHECK(find_item(it, Field::Exp7)->value == "Off");
+    CHECK(find_item(it, Field::Exp9)->value == "zoh");
     CHECK(experiments().size() <= static_cast<std::size_t>(kMaxExperiments));
 
-    m.set_focus(5);   // intro + 4: the shadows row
-    CHECK(m.items()[m.focus()].field == Field::Exp4);
+    m.set_focus(6);   // intro + 5: the shadows row
+    CHECK(m.items()[m.focus()].field == Field::Exp5);
     m.handle(Nav::Right);
     CHECK(calls.size() == 1 && calls[0].key == "NGB_PGRAPH_SHADOWS" && calls[0].value == "map" && !calls[0].live);
-    CHECK(m.experiment_value(4) == "map" && m.experiments_restart_count() == 1);
+    CHECK(m.experiment_value(5) == "map" && m.experiments_restart_count() == 1);
     CHECK(m.status() == "Saved to ngb-env.txt: restart needed");
     it = m.items();
-    CHECK(find_item(it, Field::Exp4)->changed && find_item(it, Field::ExpRestart) != nullptr);
+    CHECK(find_item(it, Field::Exp5)->changed && find_item(it, Field::ExpRestart) != nullptr);
     CHECK(find_item(it, Field::ExpRestart)->label == "Restart needed: 1 change(s) apply at the next start");
     m.handle(Nav::Left);   // back to Default: the key leaves the file, no restart pending
     CHECK(calls.back().value.empty() && m.experiments_restart_count() == 0);
 
-    m.set_value(Field::Exp7, 1);   // room reverb forced on: live, not a restart
+    m.set_value(Field::Exp8, 1);   // room reverb forced on: live, not a restart
     CHECK(calls.back().key == "NGB_APU_REVERB" && calls.back().value == "1" && calls.back().live);
     CHECK(m.experiments_restart_count() == 0 && m.status() == "Applied now, saved to ngb-env.txt");
 
-    m.set_value(Field::Exp6, 0);   // NGB_RENDER_SPLIT back to Default: differs from launch
+    m.set_value(Field::Exp7, 0);   // NGB_RENDER_SPLIT back to Default: differs from launch
     CHECK(m.experiments_restart_count() == 1);
-    m.set_focus(9);   // the resampler row with the hand-written value: a step lands on the list
+    m.set_focus(10);   // the resampler row with the hand-written value: a step lands on the list
     m.handle(Nav::Right);
-    CHECK(m.experiment_value(8) == "");
+    CHECK(m.experiment_value(9) == "");
 
     fail = true;      // a failed write keeps the old value and says why
     const std::size_t n = calls.size();

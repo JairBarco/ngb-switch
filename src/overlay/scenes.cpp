@@ -70,14 +70,14 @@ void experiments_scene(DrawList& d, const char* lang, bool focus_export) {
     m.set_experiment_values(boot);
     m.open();
     m.set_page(Page::Experiments);
-    m.set_value(Field::Exp4, 1);    // NGB_PGRAPH_SHADOWS=map
-    m.set_value(Field::Exp7, 1);    // NGB_APU_REVERB=1 (live)
+    m.set_value(Field::Exp5, 1);    // NGB_PGRAPH_SHADOWS=map
+    m.set_value(Field::Exp8, 1);    // NGB_APU_REVERB=1 (live)
     const std::vector<ItemView> it = m.items();
     for (std::size_t i = 0; i < it.size(); ++i)
         if (it[i].field == Field::ActExportLogs) m.set_focus(static_cast<int>(i));
     m.handle(Nav::Accept);
     m.update(9000);                 // the status line has cleared; the path stays on the row
-    if (!focus_export) m.set_focus(5);   // the shadows row (else the focus stays on Export logs: the list scrolls down)
+    if (!focus_export) m.set_focus(6);   // the shadows row (else the focus stays on Export logs: the list scrolls down)
     draw_menu(m, d, 1280, 720);
 }
 void b_experiments_en(DrawList& d) { experiments_scene(d, "en", true); }
