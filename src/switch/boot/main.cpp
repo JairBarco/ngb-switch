@@ -691,6 +691,7 @@ boot::GameFrames* start_renderer(sw::DisplayStack& display, const std::function<
         d.queue = vk->queue();
         d.queue_lock = &boot::GameFrames::queue_lock();
         d.anisotropy = vk->anisotropy_enabled();
+        d.eds1 = vk->eds1_enabled();   // NGB_PGRAPH_DYNSTATE (off by default)
         d.texture_bc = vk->texture_bc_enabled();   // MEM-7: rc4 left it false (tex_bc=0)
         vk->set_queue_lock(d.queue_lock);   // both sides lock only around queue calls (R-06)
         if (gf->start_vulkan(&d, o, &why)) {

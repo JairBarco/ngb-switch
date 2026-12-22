@@ -258,6 +258,7 @@ VkShared VkNvRenderer::shared() const {
     s.anisotropy = aniso_;
     s.creation_feedback = feedback_;
     s.texture_bc = bc_feature_;
+    s.eds1 = eds1_;
     return s;
 }
 
@@ -293,6 +294,10 @@ bool VkNvRenderer::open(PFN_vkGetInstanceProcAddr gipa) {
             iexts.push_back("VK_KHR_portability_enumeration");
             portability = true;
         }
+    if (dynstate_requested())   // the feature query for VK_EXT_extended_dynamic_state (an API 1.0 instance needs the KHR alias)
+        for (const auto& e : ie)
+            if (!std::strcmp(e.extensionName, "VK_KHR_get_physical_device_properties2"))
+                iexts.push_back("VK_KHR_get_physical_device_properties2");
     VkApplicationInfo app{VK_STRUCTURE_TYPE_APPLICATION_INFO};
     app.pApplicationName = "ngb-pgraph";
     app.apiVersion = VK_API_VERSION_1_0;
@@ -326,11 +331,28 @@ bool VkNvRenderer::open(PFN_vkGetInstanceProcAddr gipa) {
     std::vector<VkExtensionProperties> de(dn);
     vk_.EnumerateDeviceExtensionProperties(phys_, nullptr, &dn, de.data());
     std::vector<const char*> dexts;
+    bool eds_listed = false;
     for (const auto& e : de) {
         if (!std::strcmp(e.extensionName, "VK_KHR_portability_subset")) dexts.push_back("VK_KHR_portability_subset");
         if (!std::strcmp(e.extensionName, "VK_EXT_pipeline_creation_feedback")) {
             dexts.push_back("VK_EXT_pipeline_creation_feedback");   // pipeline-cache hit counts (ADR 0028)
             feedback_ = true;
+        }
+        if (!std::strcmp(e.extensionName, "VK_EXT_extended_dynamic_state")) eds_listed = true;
+    }
+    VkPhysicalDeviceExtendedDynamicStateFeaturesEXT eds_f{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_FEATURES_EXT};
+    if (eds_listed && dynstate_requested()) {
+        // The feature bit decides, not the extension list alone (vkGetPhysicalDeviceFeatures2, or its KHR alias).
+        auto gf2 = reinterpret_cast<PFN_vkGetPhysicalDeviceFeatures2>(gipa_(inst_, "vkGetPhysicalDeviceFeatures2"));
+        if (!gf2) gf2 = reinterpret_cast<PFN_vkGetPhysicalDeviceFeatures2>(gipa_(inst_, "vkGetPhysicalDeviceFeatures2KHR"));
+        if (gf2) {
+            VkPhysicalDeviceFeatures2 q{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
+            q.pNext = &eds_f;
+            gf2(phys_, &q);
+            if (eds_f.extendedDynamicState) {
+                dexts.push_back("VK_EXT_extended_dynamic_state");
+                eds1_ = true;
+            }
         }
     }
     const float prio = 1.0f;
@@ -351,6 +373,10 @@ bool VkNvRenderer::open(PFN_vkGetInstanceProcAddr gipa) {
     dci.pQueueCreateInfos = &qci;
     dci.enabledExtensionCount = static_cast<std::uint32_t>(dexts.size());
     dci.ppEnabledExtensionNames = dexts.data();
+    if (eds1_) {
+        eds_f.pNext = nullptr;
+        dci.pNext = &eds_f;
+    }
     r = vk_.CreateDevice(phys_, &dci, nullptr, &dev_);
     if (r != VK_SUCCESS) return fail("vkCreateDevice", r);
     return init_common();
@@ -368,6 +394,7 @@ bool VkNvRenderer::open_shared(const VkShared& s) {
     aniso_ = s.anisotropy;
     feedback_ = s.creation_feedback;
     bc_feature_ = s.texture_bc;
+    eds1_ = s.eds1;
     own_ = false;
     if (!gipa_ || !inst_ || !phys_ || !dev_) return fail("shared device", VK_ERROR_INITIALIZATION_FAILED);
 #define NGB_PG_LOAD_I(fn) vk_.fn = reinterpret_cast<PFN_vk##fn>(gipa_(inst_, "vk" #fn));
@@ -382,6 +409,20 @@ bool VkNvRenderer::init_common() {
     NGB_PG_DEVICE_FNS(NGB_PG_LOAD_D)
 #undef NGB_PG_LOAD_D
     if (!vk_.CreateGraphicsPipelines || !vk_.QueueSubmit) return fail("device entry points", VK_ERROR_INITIALIZATION_FAILED);
+    dynstate_ = false;
+    if (eds1_ && dynstate_requested()) {
+#define NGB_PG_EDS(var, name) var = reinterpret_cast<decltype(var)>(vk_.GetDeviceProcAddr(dev_, name));
+        NGB_PG_EDS(p_cull_, "vkCmdSetCullModeEXT") NGB_PG_EDS(p_front_, "vkCmdSetFrontFaceEXT")
+        NGB_PG_EDS(p_dtest_, "vkCmdSetDepthTestEnableEXT") NGB_PG_EDS(p_dwrite_, "vkCmdSetDepthWriteEnableEXT")
+        NGB_PG_EDS(p_dcmp_, "vkCmdSetDepthCompareOpEXT") NGB_PG_EDS(p_stest_, "vkCmdSetStencilTestEnableEXT")
+        NGB_PG_EDS(p_sop_, "vkCmdSetStencilOpEXT")
+#undef NGB_PG_EDS
+        dynstate_ = p_cull_ && p_front_ && p_dtest_ && p_dwrite_ && p_dcmp_ && p_stest_ && p_sop_;
+        std::fprintf(stderr, "[pgraph] dynstate %s: cull_mode front_face depth_test depth_write depth_compare stencil_test stencil_op "
+                             "stencil_ref/masks dynamic\n", dynstate_ ? "on" : "unavailable (entry points)");
+    } else if (dynstate_requested()) {
+        std::fprintf(stderr, "[pgraph] dynstate requested but VK_EXT_extended_dynamic_state is not enabled on the device\n");
+    }
     VkPhysicalDeviceProperties props;
     vk_.GetPhysicalDeviceProperties(phys_, &props);
     dev_name_ = props.deviceName;
@@ -609,6 +650,12 @@ bool VkNvRenderer::init_common() {
 
 void VkNvRenderer::close() {
     stop_worker();
+    if (dynstate_ && !raw_zk_.empty()) {
+        std::set<std::uint64_t> norm;
+        for (std::uint64_t z : raw_zk_) norm.insert(z & kDynKeep);
+        std::fprintf(stderr, "[pgraph] dynstate: %zu distinct depth/stencil/cull states -> %zu pipeline state variants (%zu pipelines built)\n",
+                     raw_zk_.size(), norm.size(), pipes_.size());
+    }
     if (dev_ && ok_ && cache_fs_) save_pipeline_cache();
     if (!dev_) {
         if (own_ && inst_ && vk_.DestroyInstance) vk_.DestroyInstance(inst_, nullptr);
@@ -1011,7 +1058,7 @@ void VkNvRenderer::forget_binds(bool command_buffer) {
     bound_pipe_ = VK_NULL_HANDLE;
     bound_set_ = VK_NULL_HANDLE;
     bound_uoff_[0] = bound_uoff_[1] = bound_uoff_[2] = bound_uoff_[3] = ~0u;
-    bound_info_ok_ = bound_vp_ = bound_sc_ok_ = bound_bc_ok_ = bound_db_ok_ = false;
+    bound_info_ok_ = bound_vp_ = bound_sc_ok_ = bound_bc_ok_ = bound_db_ok_ = bound_dyn_ok_ = false;
     if (command_buffer) bound_vtx_ = bound_idx_ = false;
 }
 
@@ -1552,13 +1599,20 @@ VkPipeline VkNvRenderer::build_pipeline(const PipeKey& k, VkRenderPass rp, const
     VkPipelineColorBlendStateCreateInfo cb{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
     cb.attachmentCount = 1;
     cb.pAttachments = &ba;
-    const VkDynamicState dyn[4] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR, VK_DYNAMIC_STATE_BLEND_CONSTANTS,
-                                   VK_DYNAMIC_STATE_DEPTH_BIAS};
+    VkDynamicState dyn[16] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR, VK_DYNAMIC_STATE_BLEND_CONSTANTS};
     VkPipelineDynamicStateCreateInfo ds{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
     ds.dynamicStateCount = 3;   // viewport, scissor and the blend constants (NV097_SET_BLEND_COLOR, set per draw)
     if (zk & (1ull << 46)) {    // map shadows' polygon offset: depth bias set per draw
         rs.depthBiasEnable = VK_TRUE;
-        ds.dynamicStateCount = 4;
+        dyn[ds.dynamicStateCount++] = VK_DYNAMIC_STATE_DEPTH_BIAS;
+    }
+    if (dynstate_) {            // NGB_PGRAPH_DYNSTATE: set per draw, not in the pipeline (the key no longer carries them)
+        for (VkDynamicState d : {VK_DYNAMIC_STATE_CULL_MODE_EXT, VK_DYNAMIC_STATE_FRONT_FACE_EXT,
+                                 VK_DYNAMIC_STATE_DEPTH_TEST_ENABLE_EXT, VK_DYNAMIC_STATE_DEPTH_WRITE_ENABLE_EXT,
+                                 VK_DYNAMIC_STATE_DEPTH_COMPARE_OP_EXT, VK_DYNAMIC_STATE_STENCIL_TEST_ENABLE_EXT,
+                                 VK_DYNAMIC_STATE_STENCIL_OP_EXT, VK_DYNAMIC_STATE_STENCIL_COMPARE_MASK,
+                                 VK_DYNAMIC_STATE_STENCIL_WRITE_MASK, VK_DYNAMIC_STATE_STENCIL_REFERENCE})
+            dyn[ds.dynamicStateCount++] = d;
     }
     ds.pDynamicStates = dyn;
     // Depth/stencil (the key packs NvDepthStencil, see draw_internal; VkCompareOp/VkStencilOp share its order).
@@ -2088,6 +2142,7 @@ void VkNvRenderer::release_prewarm(std::vector<gfx::PrewarmItem> items) {
         PipeKey k;
         gfx::SpecConstants spec;
         if (!decode_req(it.bytes, &k, &spec)) continue;
+        if (dynstate_) std::get<5>(k) &= kDynKeep;   // recipes name the full state; the key keeps only what the pipeline bakes
         // Portability (rc10): a recipe recorded elsewhere (the Mac harness's shipped list, another MSAA setting) names
         // the sample count it was drawn with; draws here go to targets with this renderer's count.
         std::get<7>(k) = it.samples ? static_cast<unsigned>(it.samples) : static_cast<unsigned>(samples_);
@@ -2810,7 +2865,9 @@ void VkNvRenderer::draw_internal(const NvSurface& s, const NvDrawState& st, cons
                   static_cast<std::uint64_t>(z.stencil_write_mask) << 25 | static_cast<std::uint64_t>(z.op_fail & 7) << 33 |
                   static_cast<std::uint64_t>(z.op_zfail & 7) << 36 | static_cast<std::uint64_t>(z.op_zpass & 7) << 39;
     }
-    const PipeKey key{st.blend.enable, st.blend.sfactor, st.blend.dfactor, st.blend.equation, st.color_mask, zk,
+    if (dynstate_) raw_zk_.insert(zk);
+    const PipeKey key{st.blend.enable, st.blend.sfactor, st.blend.dfactor, st.blend.equation, st.color_mask,
+                      dynstate_ ? (zk & kDynKeep) : zk,
                       zt ? s.zeta_format : 0u, static_cast<unsigned>(tgt->samples),
                       vp ? kVpVertexKey : ff ? (ff_specialise_ ? ff->variant.key() : 3u << 30) : 0u, 0u};
     // Combiner: the specialised pipeline for this state when it is built, else the uber pipeline (UBO interpreter)
@@ -3118,6 +3175,27 @@ void VkNvRenderer::draw_internal(const NvSurface& s, const NvDrawState& st, cons
             bound_db_[0] = db[0];
             bound_db_[1] = db[1];
             bound_db_ok_ = true;
+        }
+    }
+    if (dynstate_) {   // the states the pipeline no longer carries; zk is the full (un-normalised) draw state
+        const std::uint64_t dz = zk & ~kDynKeep;
+        if (!bound_dyn_ok_ || bound_dyn_zk_ != dz) {
+            p_cull_(cmd_, (dz & (1ull << 42))
+                              ? (((dz & (1ull << 43)) ? VK_CULL_MODE_FRONT_BIT : 0) | ((dz & (1ull << 44)) ? VK_CULL_MODE_BACK_BIT : 0))
+                              : VK_CULL_MODE_NONE);
+            p_front_(cmd_, (dz & (1ull << 45)) ? VK_FRONT_FACE_COUNTER_CLOCKWISE : VK_FRONT_FACE_CLOCKWISE);
+            p_dtest_(cmd_, (dz & 1) ? VK_TRUE : VK_FALSE);
+            p_dwrite_(cmd_, (dz & 2) ? VK_TRUE : VK_FALSE);
+            p_dcmp_(cmd_, static_cast<VkCompareOp>((dz >> 2) & 7));
+            p_stest_(cmd_, (dz & (1ull << 5)) ? VK_TRUE : VK_FALSE);
+            p_sop_(cmd_, VK_STENCIL_FACE_FRONT_AND_BACK, static_cast<VkStencilOp>((dz >> 33) & 7),
+                   static_cast<VkStencilOp>((dz >> 39) & 7), static_cast<VkStencilOp>((dz >> 36) & 7),
+                   static_cast<VkCompareOp>((dz >> 6) & 7));
+            vk_.CmdSetStencilReference(cmd_, VK_STENCIL_FACE_FRONT_AND_BACK, static_cast<std::uint32_t>((dz >> 9) & 0xFF));
+            vk_.CmdSetStencilCompareMask(cmd_, VK_STENCIL_FACE_FRONT_AND_BACK, static_cast<std::uint32_t>((dz >> 17) & 0xFF));
+            vk_.CmdSetStencilWriteMask(cmd_, VK_STENCIL_FACE_FRONT_AND_BACK, static_cast<std::uint32_t>((dz >> 25) & 0xFF));
+            bound_dyn_zk_ = dz;
+            bound_dyn_ok_ = true;
         }
     }
     if (!bound_vtx_) {   // one binding at offset 0 per command buffer; draws index it with firstVertex
