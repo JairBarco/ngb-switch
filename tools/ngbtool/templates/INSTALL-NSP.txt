@@ -14,6 +14,10 @@ rc11 REPLACES rc10 (same title ID 0x01F2936F41602000): install it over rc10 with
 entry (older title ID), delete it: System Settings > Data Management > Manage Software > Ninja Gaiden Black (the older
 one) > Delete Software. Saves, settings and the shader cache are on the SD card (sdmc:/switch/ngb-switch) and stay.
 
+What changed in rc11: the same list as INSTALL.txt in the package folder (clocks restored on exit and sleep, quicker return to
+60 in quiet scenes, fewer stops in new areas, distortion layers, presets that differ, optional FSR upscaler in the
+Performance preset, steadier sound, no fast-forward after sleep). Nothing is different about installing it.
+
 What you need
 -------------
   - A console with custom firmware (Atmosphere) and signature patches (sigpatches).

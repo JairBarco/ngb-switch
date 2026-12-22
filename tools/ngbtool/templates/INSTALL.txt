@@ -73,19 +73,24 @@ or use emuMMC. Your console, your risk. This package does not include a forwarde
 
 What is new in rc11 (since rc10)
 -------------------------------
-rc11 REPLACES rc10: install it over the old one the same way (saves and settings stay).
-  - Console clocks: the game now asks for the official performance configuration and boosts the CPU while loading.
-  - First start: a friendly "First-time setup" notice instead of the "could not start" screen; the game then restarts.
-  - Shaders are prepared up front: a "Preparing shaders N / M" screen at the first launch (B or + skips it). The list
-    is kept across updates, so later launches skip the wait.
-  - Sound: the sound chip runs on its own thread and pauses when the game stalls (fewer breaks and repeats), the
-    long (sinc) resampling filter is the default, and room reverb is an option (Settings > General > Room reverb,
-    off by default).
-  - When the game cannot start, the reason is written to boot-ui.log (a BOOT_FAIL line).
-  - The HOME icon now shows in all 16 languages.
-  - Shadows: real shadows are ON by default (the game's shadow maps). Settings > Graphics > Shadows turns them off
-    at once (the rc7-rc9 picture); the choice is saved.
-  - Dynamic resolution steps down straight to the size that fits (fewer render rebuilds).
+rc11 REPLACES rc10 (same title ID): install it over the old one the same way (saves, settings and the shader cache stay).
+  - Console clocks: the stock performance configuration is put back every time the game ends, you go to HOME or the
+    console sleeps; a clock left behind by an earlier crash is found and fixed at the next start.
+  - Smoother after fights: menus, pauses and quiet scenes go back to 60 frames a second within a second or two (they
+    used to stay at 30 for several seconds).
+  - Fewer stops in new areas: "Preparing shaders" now builds at the console's own settings from a larger list, ships a
+    ready pipeline cache, and builds what a scene needs first; a shader that is still compiling no longer makes the
+    game skip the object.
+  - Distortion effects (the game's bump-map layers, for example heat or water) are drawn with their distortion.
+  - Movies and cutscenes load their frames without the texture cache (less work per frame).
+  - Presets really differ now: Performance, Balanced, Quality and Custom change the lowest and starting resolution and
+    the cost budget; shadows stay on. The resolution no longer stalls the GPU when it changes (dock, preset).
+  - Performance preset only: Settings > Graphics > Upscaling (FSR 1) renders smaller and sharpens; off by default.
+  - Sound: the drift between the game and the speaker is corrected smoothly; if the sound ever runs dry the last 20 ms
+    are repeated and faded out instead of a click.
+  - Sleep and wake: the game no longer runs at about four times speed for a moment after waking.
+  - Diag logs now also carry GPU_PASSES, VK_FEATURES, ICALL, stage counts in PIPELINES, HITCH causes, OC_RESTORE and
+    OC_LEAK_DETECTED lines (please send the newest diag-NNN.txt as before).
 
 Switches for troubleshooting (a line in ngb-env.txt, one per test run; delete the file to go back to normal)
   NGB_APU_VP=guest        sound chip on the game thread again (rc9 timing)
@@ -95,7 +100,19 @@ Switches for troubleshooting (a line in ngb-env.txt, one per test run; delete th
   NGB_PREWARM_PHASE=0     no "Preparing shaders" screen; shaders build while you play
   NGB_PREWARM_GUEST_CORE=0  "Preparing shaders" leaves the game's core alone (one thread less)
   NGB_PGRAPH_SHADOWS=lit|map|legacy  shadows off (rc7-rc9), on, or the rc6 drawing; overrides the Shadows setting
-  NGB_PGRAPH_DRAW_WAIT=critical  skip 3D draws while their pipeline compiles (rc8 way)
+  NGB_PGRAPH_DRAW_WAIT=skip|critical|all  what a draw does while its pipeline compiles: skip it, skip only the
+                          non-critical ones (rc8 way), or wait for it (default)
+  NGB_PGRAPH_URGENT_COMPILE=0   no separate fast lane for the pipelines a draw needs now (rc10 compile order)
+  NGB_PGRAPH_TWINS_EARLY=0      build the scene's fallback pipelines in the rc10 order instead of first
+  NGB_PGRAPH_BUMPMAP=0          no distortion (bump-map) layers: the rc10 picture
+  NGB_PGRAPH_MOVIE=0            movie frames through the texture cache again (rc10)
+  NGB_PGRAPH_TARGET_PARK=0      drain the GPU when the resolution changes (rc10)
+  NGB_PGRAPH_FSR=0|1            force the Performance-preset upscaler off or on (Performance preset only)
+  NGB_PGRAPH_DYNSTATE=1         extended dynamic state (fewer pipeline variants); off by default, only if the console
+                          reports it (VK_FEATURES line)
+  NGB_PGRAPH_GPU_PASSES=1       GPU time per pass in the diag (test 11 of the checklist only)
+  NGB_IO_NONBLOCK=1             a slow file read no longer stops the whole game (off by default)
+  NGB_GAME_SPEED_LIGHT=0        quiet scenes stay at 30 until the old slow rule says 60 (rc10)
   NGB_PGRAPH_PRESENT_COPY=1      the old present path
   NGB_SPLIT_RING=0        no separate upload ring
   NGB_RENDER_SPLIT=0      one drawing thread
