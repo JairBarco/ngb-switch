@@ -768,6 +768,7 @@ void VkNvRenderer::close() {
     wq_uber_.clear();
     requested_.clear();
     demand_t_.clear();
+    spec_demanded_.clear();
     spec_tab_.clear();
     spec_ids_.clear();
     spec_words_.clear();
@@ -1883,7 +1884,10 @@ void VkNvRenderer::worker_main(bool helper, bool urgent) {
             // On-demand compiles first: a draw is waiting on them; prewarm only fills the gaps. Among them the uber
             // twins go first: without its twin a draw is skipped (or waits), with it it only runs on the slower shader.
             // Urgent lane: draws' twins only. Others: draws' twins, speculative twins (prewarm queue, then early),
-            // specialised on-demand, prewarm; during the prewarm phase the early twins go last instead.
+            // specialised on-demand, prewarm; during the prewarm phase the early twins go last instead. Twins before
+            // the specialised pipelines in use: measured with the console compile model (500:2700 ms), the other order
+            // cut uber draws by half but brought back the waits and skips (277 skipped draws against 4, 44 s of
+            // stalled frames against 7 s), since every scene's twins then arrive as demands on one lane.
             // (During the phase no scene is drawn: the urgent lane helps with its twins and the early ones, as before.)
             const bool twins_first = (urgent ? phase_w_ : (!helper && !phase_w_)) && wq_uber_.empty();
             const auto pu = twins_first ? pre_uber() : wq_pre_.end();
@@ -1937,7 +1941,30 @@ void VkNvRenderer::worker_main(bool helper, bool urgent) {
 }
 
 void VkNvRenderer::request(const PipeKey& k, const gfx::SpecConstants& spec, bool prewarm) {
-    if (!requested_.insert(k).second) return;
+    if (!requested_.insert(k).second) {
+        // Queued by the prewarm and now in use by a draw (which runs on the uber shader until this exists): moved to
+        // the on-demand queue, once, instead of waiting for its turn in the prewarm order.
+        if (!prewarm && worker_.joinable() && spec_demanded_.insert(k).second) {
+            bool moved = false;
+            {
+                std::lock_guard<std::mutex> g(wmu_);
+                for (auto it = wq_pre_.begin(); it != wq_pre_.end(); ++it) {
+                    if (!it->uber && it->key == k) {
+                        wq_.push_back(*it);
+                        wq_pre_.erase(it);
+                        moved = true;
+                        break;
+                    }
+                }
+            }
+            if (moved) {
+                ++pstats_.spec_promoted;
+                wcv_.notify_all();
+            }
+        }
+        return;
+    }
+    if (!prewarm) spec_demanded_.insert(k);
     SpecReq q;
     q.key = k;
     q.rp = render_pass_of(k);

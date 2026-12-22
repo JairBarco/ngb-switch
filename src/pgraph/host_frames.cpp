@@ -803,9 +803,10 @@ std::string HostFrames::summary() const {
         const VkNvRenderer::PipelineStats ps = impl_->vk.pipeline_stats();
         char t[256];
         std::snprintf(t, sizeof t,
-                      "\npgraph: demand twins=%llu promoted=%llu demand_ms=%.1f demand_max_ms=%.1f bump_fallback_draws=%llu "
+                      "\npgraph: demand twins=%llu promoted=%llu spec_promoted=%llu demand_ms=%.1f demand_max_ms=%.1f bump_fallback_draws=%llu "
                       "bump_prewarmed=%llu",
-                      (unsigned long long)ps.demand_twins, (unsigned long long)ps.uber_promoted, ps.demand_ms, ps.demand_max_ms,
+                      (unsigned long long)ps.demand_twins, (unsigned long long)ps.uber_promoted, (unsigned long long)ps.spec_promoted,
+                      ps.demand_ms, ps.demand_max_ms,
                       (unsigned long long)ps.bump_fallback_draws, (unsigned long long)ps.bump_prewarmed);
         out += t;
     }

@@ -237,6 +237,7 @@ public:
         // rc11: speculative twins (prewarm / early queue) a draw asked for and that were moved to the front of the
         // demand queue; twins built on demand and their latency from the draw's request to the pipeline (ms).
         std::uint64_t uber_promoted = 0, demand_twins = 0;
+        std::uint64_t spec_promoted = 0;   // prewarm-queued specialised pipelines a draw started using: built ahead of the rest
         double demand_ms = 0, demand_max_ms = 0;
         std::uint64_t twins_early = 0;            // rc11: recipes whose uber twin was queued at load (request_twins)
         double urgent_ms = 0;
@@ -483,6 +484,7 @@ private:
     // Twins a draw asked for: when (cleared to the epoch once built). Render thread only.
     std::map<PipeKey, std::chrono::steady_clock::time_point> demand_t_;
     bool promote_uber(const PipeKey& k);
+    std::set<PipeKey> spec_demanded_;   // specialised keys a draw has asked for (promoted from the prewarm queue once)
     bool phase_w_ = false;   // under wmu_: the first-launch prewarm phase is running (worker_main's queue order)
     std::atomic<double> test_compile_delay_ms_{0.0};   // tests: every worker build takes this much longer
     std::thread worker_;
