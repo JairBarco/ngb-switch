@@ -58,6 +58,8 @@ namespace ngb::overlay {
     X(InfoGameSpeedAutoWhy, "60 when light scenes allow, 30 locked otherwise", "60 si la escena es ligera; si no, fijo a 30") \
     X(InfoGameSpeedLock, "30 locked", "fijo a 30") \
     X(InfoGameSpeedLockWhy, "30 locked, game logic at full speed", "fijo a 30, la lógica a velocidad completa") \
+    X(InfoGameSpeedCap, "30 shown (cap)", "30 en pantalla (límite)") \
+    X(InfoGameSpeedCapWhy, "Screen capped at 30; game logic runs as at 60 (no CPU saving)", "Pantalla limitada a 30; la lógica va como a 60 (no ahorra CPU)") \
     X(InfoStock, "stock", "de fábrica") \
     X(InfoOverclockOn, "overclock {0} (until exit)", "overclock {0} (hasta salir)") \
     X(Overclock, "Overclock (optional)", "Overclock (opcional)") \

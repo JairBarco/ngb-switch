@@ -981,6 +981,15 @@ TEST(rc10_1_info_page_explains_the_game_speed_cadence) {
     const auto vt = t.items(Page::Info);
     CHECK(label_of(vt, "Game speed") && label_of(vt, "Game speed")->value == "30 locked");
     CHECK(label_of(vt, "30 locked, game logic at full speed") != nullptr);
+    Settings cap;   // "30 (no CPU saving)": the screen is capped at 30, the logic still runs as at 60
+    cap.docked.fps_mode = ngb::settings::FpsMode::Present30;
+    Menu c = make(cap);
+    const auto vc = c.items(Page::Info);
+    CHECK(label_of(vc, "Game speed") && label_of(vc, "Game speed")->value == "30 shown (cap)");
+    CHECK(label_of(vc, "Screen capped at 30; game logic runs as at 60 (no CPU saving)") != nullptr);
+    CHECK(label_of(vc, "60 when light scenes allow, 30 locked otherwise") == nullptr);
+    Menu ch = make(cap, OperationMode::Handheld);   // the handheld profile is still 60: the usual text
+    CHECK(label_of(ch.items(Page::Info), "Game speed")->value == "60 / 30 lock");
 }
 
 // Experiments page ("Lab" tab): each row writes one ngb-env.txt key through hooks.experiment; restart-required rows are
