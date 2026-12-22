@@ -137,6 +137,8 @@ const std::vector<Experiment>& experiments() {
         {"NGB_APU_SRC", Str::ExpSrc, {"", "sinc", "cubic", "linear"}, false},
         // F4 (#338): grace window in ms, 1..8 (above 8 clamps, 0/unset = off); configured once at launch.
         {"NGB_PACE_GRACE_MS", Str::ExpPaceGrace, {"", "2", "4", "6", "8"}, false},
+        // #339: adaptive spin-then-park for the device lock and the idle pusher; only "1" turns it on; read at boot (rt_boot.cpp).
+        {"NGB_PUSHER_PARK", Str::ExpPusherPark, {"", "1"}, false},
     };
     return v;
 }

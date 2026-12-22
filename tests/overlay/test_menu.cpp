@@ -1040,6 +1040,10 @@ TEST(experiments_page_writes_keys_and_counts_restarts) {
     const ItemView* grace = find_item(it, Field::Exp10);   // F4: NGB_PACE_GRACE_MS, Default then 2..8 ms, restart needed
     CHECK(grace && grace->label == "Pacing grace (ms) (NGB_PACE_GRACE_MS)" && grace->value == "Default" &&
           grace->policy == ApplyPolicy::Later);
+    const ItemView* park = find_item(it, Field::Exp11);   // #339: NGB_PUSHER_PARK, Default (off) / On (=1), restart needed
+    CHECK(park && park->label == "Pusher spin-then-park (NGB_PUSHER_PARK)" && park->value == "Default" &&
+          park->policy == ApplyPolicy::Later);
+    CHECK(experiments()[11].choices.size() == 2 && std::string(experiments()[11].choices[1]) == "1");
 
     m.set_focus(6);   // intro + 5: the shadows row
     CHECK(m.items()[m.focus()].field == Field::Exp5);
