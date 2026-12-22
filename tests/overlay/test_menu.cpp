@@ -21,7 +21,7 @@ TEST(page_layout_and_defaults) {
     CHECK(m.is_open());
     CHECK(m.page() == Page::Graphics);
     auto g = m.items(Page::Graphics);
-    CHECK(g.size() == 13);   // + Upscaling (rc11 FSR1, greyed out outside Performance)
+    CHECK(g.size() == 14);   // + Upscaling (rc11 FSR1, greyed out outside Performance), Movie upscaling (v14)
     CHECK(g[0].field == Field::EditProfile && g[0].policy == ApplyPolicy::Local);
     CHECK(find_item(g, Field::ResPreset)->value == "Auto");
     CHECK(find_item(g, Field::Aniso)->value == "4x");
@@ -387,6 +387,33 @@ TEST(upscaling_toggle_only_in_performance) {
     Menu e = make(es, OperationMode::Handheld);
     v = row(e);
     CHECK(u->label == "Escalado (FSR 1)" && u->value == "Solo con el ajuste Rendimiento");
+}
+
+// Movie upscaling (settings v14): a live per-profile toggle on every preset, on by default; choosing a preset keeps it.
+TEST(movie_upscaling_toggle_on_every_preset) {
+    Menu m = make(Settings(), OperationMode::Docked);
+    auto row = [](const Menu& mm) { const auto it = mm.items(Page::Graphics); const ItemView* p = find_item(it, Field::MovieUpscaling); return p ? *p : ItemView{}; };
+    ItemView v = row(m);
+    CHECK(v.field == Field::MovieUpscaling && v.focusable && v.policy == ApplyPolicy::Immediate && v.value == "On");
+    int applies = 0;
+    m.hooks.apply = [&](const Settings& s) { ++applies; CHECK(s.docked.movie_upscaling == m.applied().docked.movie_upscaling); };
+    m.set_value(Field::MovieUpscaling, 0);
+    CHECK(!m.working().docked.movie_upscaling && !m.applied().docked.movie_upscaling && applies == 1);   // live
+    CHECK(m.working().handheld.movie_upscaling);   // per profile
+    v = row(m);
+    CHECK(v.value == "Off" && v.changed && m.dirty());
+    for (int q = 0; q < 4; ++q) {
+        m.set_value(Field::Quality, q);
+        v = row(m);
+        CHECK(v.focusable && v.value == "Off" && !m.working().docked.movie_upscaling);
+    }
+    m.set_value(Field::MovieUpscaling, 1);
+    CHECK(m.working().docked.movie_upscaling);
+    Settings es;
+    es.general.language = "es";
+    Menu e = make(es, OperationMode::Handheld);
+    v = row(e);
+    CHECK(v.label == "Escalado de vídeos (FSR 1)" && v.value == "Sí");
 }
 
 // Shadows is an off/on toggle over shadow_quality: off stores Off, on restores the profile's Balanced level (docked

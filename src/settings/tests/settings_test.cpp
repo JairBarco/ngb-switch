@@ -71,7 +71,7 @@ TEST(roundtrip_modified) {
 
 TEST(output_has_comments_and_version) {
     std::string t = to_toml(Settings());
-    CHECK(t.find("config_version = 13") != std::string::npos);
+    CHECK(t.find("config_version = 14") != std::string::npos);
     CHECK(t.find("# anisotropic") != std::string::npos);
     CHECK(t.find("[docked]") != std::string::npos && t.find("[handheld]") != std::string::npos);
 }
@@ -357,7 +357,7 @@ TEST(load_recovers_interrupted_save_states) {
 
 TEST(v3_defaults) {
     Settings s;
-    CHECK(kConfigVersion == 13);
+    CHECK(kConfigVersion == 14);
     CHECK(!s.general.overlay_large_text && !s.general.overlay_high_contrast);
     CHECK(s.general.overlay_chord.empty());
     CHECK(std::string(kDefaultOverlayChord) == "minus+r");
@@ -431,6 +431,22 @@ TEST(v4_keys_roundtrip_validation_and_migration) {
         CHECK(detect_quality_preset(g, false, false) == static_cast<QualityPreset>(q));
         apply_quality_preset(g, QualityPreset::Balanced, false, false);
         CHECK(g.upscaling);
+    }
+    // v14: FSR1 on movies on by default, kept per profile, and an older file (no key) reads as on.
+    CHECK(Settings().docked.movie_upscaling && Settings().handheld.movie_upscaling);
+    s.docked.movie_upscaling = false;
+    {
+        const Settings u = load_from_string(to_toml(s)).settings;
+        CHECK(!u.docked.movie_upscaling && u.handheld.movie_upscaling);
+        CHECK(load_from_string("config_version = 13\n[docked]\nupscaling = false\n").settings.docked.movie_upscaling);
+    }
+    for (int q = 0; q < kQualityPresetCount - 1; ++q) {
+        GraphicsProfile g;
+        apply_quality_preset(g, static_cast<QualityPreset>(q), true, false);
+        g.movie_upscaling = false;
+        CHECK(detect_quality_preset(g, true, false) == static_cast<QualityPreset>(q));
+        apply_quality_preset(g, QualityPreset::Quality, true, false);
+        CHECK(!g.movie_upscaling);
     }
     // Validation: unknown choice -> default + warning; out of range -> clamped + warning.
     LoadResult bad = load_from_string(

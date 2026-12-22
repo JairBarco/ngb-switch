@@ -336,6 +336,8 @@ public:
         // Movie frames (rc11): frames uploaded into a stream's ring, draws that found the frame already there, ring
         // images created (a slot still read by the GPU is never written; ring of 3, 4 with three command contexts).
         std::uint64_t movie_uploads = 0, movie_hits = 0, movie_images = 0;
+        // Movie upscaling (v14): movie frames upscaled with FSR1 (EASU + RCAS), draws that found the upscaled frame.
+        std::uint64_t movie_fsr = 0, movie_fsr_hits = 0;
         std::uint64_t device_peak_bytes = 0, staging_shrinks = 0;
         // rc11 P3 texture uploads: bytes copied through staging and the time it took (memcpy and copy commands),
         // submits forced by a full staging ring, uploads deferred by the budget, frames whose draw-sampled uploads alone
@@ -367,6 +369,13 @@ public:
     std::uint64_t texture_budget() const { return tex_budget_; }
     std::uint64_t texture_bytes() const { return tex_bytes_; }
     std::uint64_t movie_bytes() const { return movie_bytes_; }
+    // Why movie upscaling is off for good (its Vulkan objects failed), empty while it works.
+    const std::string& movie_fsr_error() const { return mfsr_error_; }
+    // The smallest movie frame that is upscaled (default 320x240; tests use synthetic 8x4 movies).
+    void set_movie_fsr_min(int w, int h) {
+        movie_min_w_ = w;
+        movie_min_h_ = h;
+    }
     // Texture uploads (rc11 P3). Staging: NGB_PGRAPH_STAGING_KEEP=1 sizes every context's staging ring to the most one
     // frame's uploads needed (up to kStagingKeep) and keeps it there, so a scene change's burst does not split the frame
     // into extra submits (each one a fence wait on an older context). Budget: NGB_PGRAPH_UPLOAD_BUDGET_KB=n (0 or unset:
@@ -898,6 +907,10 @@ private:
     struct MovieSlot {
         Img im;
         std::uint64_t hash = 0;
+        // Movie upscaling (NvQuality::movie_fsr): `im` upscaled with FSR1 to the render target's size, for the frame
+        // `up_hash` (one EASU + RCAS per movie frame; draws of the same frame sample it again).
+        Img up;
+        std::uint64_t up_hash = 0;
     };
     struct MovieStream {
         std::array<MovieSlot, kMovieSlots> slot{};
@@ -907,7 +920,27 @@ private:
     bool movie_ok_ = true;
     std::uint64_t movie_bytes_ = 0;   // device bytes of the movie rings (not in the texture budget)
     Img* movie_texture(const gfx::NvTexture& t);
+    MovieSlot* movie_slot(const gfx::NvTexture& t);
     void evict_movies(bool all);
+    // Movie upscaling (settings v14, NvQuality::movie_fsr): FSR1 EASU into mfsr_mid_, RCAS into the slot's `up` image,
+    // both at the size of the render target being drawn (movie_out_w_/h_, set by draw_internal). Objects are made on the
+    // first movie frame; a failure turns it off for good (mfsr_error_, the frame as uploaded is sampled instead).
+    int movie_min_w_ = 320, movie_min_h_ = 240;   // smaller rewritten buffers are not movies (tests lower it)
+    Img* movie_fsr(MovieSlot& sl, const gfx::NvTexture& t);
+    bool mfsr_open();
+    bool mfsr_fb(Img& im);
+    void mfsr_close();
+    bool mfsr_fail(const char* step, VkResult r);
+    int movie_out_w_ = 0, movie_out_h_ = 0;
+    bool mfsr_failed_ = false;
+    std::string mfsr_error_;
+    Img mfsr_mid_;
+    VkRenderPass mfsr_rp_ = VK_NULL_HANDLE;
+    VkDescriptorSetLayout mfsr_dsl_ = VK_NULL_HANDLE;
+    VkPipelineLayout mfsr_pl_ = VK_NULL_HANDLE;
+    VkPipeline mfsr_easu_ = VK_NULL_HANDLE, mfsr_rcas_ = VK_NULL_HANDLE;
+    VkShaderModule mfsr_vs_ = VK_NULL_HANDLE, mfsr_easu_fs_ = VK_NULL_HANDLE, mfsr_rcas_fs_ = VK_NULL_HANDLE;
+    VkSampler mfsr_smp_ = VK_NULL_HANDLE;
     std::uint64_t submits_ = 0;
 };
 

@@ -1235,12 +1235,22 @@ int main(int argc, char** argv) {
     // ngb-env.txt forces it off, =1 forces it on (still Performance only). Off: the compositor's linear blit, as before.
     const gfx::FsrOverride fsr_override = gfx::fsr_override_from(std::getenv("NGB_PGRAPH_FSR"));
     bool fsr_on = false, fsr_logged = false;
+    // Movie upscaling (settings v14 movie_upscaling, default on, any preset; gfx::movie_fsr_active): the renderer upscales
+    // each movie frame to the render target with FSR1 (NvQuality::movie_fsr). NGB_PGRAPH_FSR_MOVIE=0 / =1 forces it.
+    const gfx::FsrOverride movie_fsr_override = gfx::fsr_override_from(std::getenv("NGB_PGRAPH_FSR_MOVIE"));
+    int movie_fsr_logged = -1;
     std::string fsr_failure;   // set once when the compositor's FSR objects failed (linear from then on)
     gfx::DynResController dyn_res;
     gfx::NvQuality quality_base;
     struct { u64 at_ms = 0, flips = 0, gpu_us = 0; } dyn_prev;
     auto apply_quality = [&](const settings::ResolvedGraphics& g) {
         gfx::NvQuality q = gfx::nv_quality_for(g);
+        q.movie_fsr = gfx::movie_fsr_active(g, movie_fsr_override);
+        if (static_cast<int>(q.movie_fsr) != movie_fsr_logged) {
+            movie_fsr_logged = q.movie_fsr ? 1 : 0;
+            milestone("MOVIE_UPSCALER", std::string(q.movie_fsr ? "fsr1 easu+rcas sharpness=0.25" : "linear") +
+                                            (movie_fsr_override == gfx::FsrOverride::None ? "" : " env=NGB_PGRAPH_FSR_MOVIE"));
+        }
         quality_base = q;
         if (dyn_res_on) {
             const gfx::DynResPlan plan = gfx::dyn_res_plan_for(g, dyn_res_knee, dyn_res_legacy);
@@ -1683,6 +1693,7 @@ int main(int argc, char** argv) {
         add("Anisotropy", std::to_string(e.aniso) + "x");
         add("Upscaler", !fsr_on ? std::string("linear") : fsr_failure.empty() ? std::string("FSR 1 (EASU + RCAS)")
                                                                                           : "linear (FSR failed)");
+        add("Movie upscaler", quality_base.movie_fsr ? std::string("FSR 1 (EASU + RCAS)") : std::string("linear"));
         add("Master volume", std::to_string(audio.gain.percent()) + " %");
         add("Room reverb", audio.room_reverb ? "on" : "off");
         add("Camera", std::to_string(session.applied().input.camera_sensitivity) + " %" + (session.applied().input.invert_camera_y ? ", Y inverted" : ""));
