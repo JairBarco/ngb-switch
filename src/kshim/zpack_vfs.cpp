@@ -11,12 +11,21 @@
 #include <algorithm>
 #include <chrono>
 #include <cstring>
+#include <thread>
 
 #if defined(__ARM_FEATURE_CRC32)
 #include <arm_acle.h>
 #endif
 
 namespace ngb::kshim {
+
+namespace {
+// ZpackOptions::slow_block_us (harness A/B only): a slow card that serves one block read at a time (slept with the
+// backend lock held, so a demand read waits behind a read-ahead read, as on a real card).
+void slow_block(uint32_t us) {
+    if (us) std::this_thread::sleep_for(std::chrono::microseconds(us));
+}
+}  // namespace
 
 namespace zpack {
 
@@ -303,6 +312,7 @@ void ZpackVfs::set_pattern(io::PatternList list, const std::string& base) {
     pattern_base_ = base;
     while (!pattern_base_.empty() && pattern_base_.back() == '/') pattern_base_.pop_back();
     have_pattern_ = pattern_.size() != 0;
+    scene_mode_ = have_pattern_ && pattern_.scenes() != 0 && opt_.scene_window != 0;
 }
 
 void ZpackVfs::set_learn_path(const std::string& path, const std::string& base) {
@@ -354,8 +364,15 @@ void ZpackVfs::write_learned(bool cancelled) {
         path = learn_path_;
         n = recorded_.size();
         text = "# ngb io prefetch list v1: game-derived, local only (never commit or share). <path>\t<block>\n";
-        text.reserve(n * 48);
+        text.reserve(n * 48 + rec_scenes_.size() * 8);
+        size_t k = 0, si = 0;
         for (const auto& p : recorded_) {
+            if (si < rec_scenes_.size() && rec_scenes_[si] == k) {
+                text += io::PatternList::kSceneMark;
+                text += '\n';
+                ++si;
+            }
+            ++k;
             text += p.first;
             text += '\t';
             text += std::to_string(p.second);
@@ -644,6 +661,7 @@ std::string ZpackVfs::decode_plain(const Container& c, uint32_t i, uint8_t* dst,
     VfsError re;
     {
         std::lock_guard<std::mutex> ig(inner_mu_);
+        slow_block(opt_.slow_block_us);
         re = inner_.read(c.fd, e.offset, src, e.stored, got);
     }
     if (re != VfsError::Ok || got != e.stored)
@@ -785,6 +803,7 @@ std::string ZpackVfs::decode_block(const Container& c, uint32_t i, uint8_t* dst,
     VfsError re;
     {
         std::lock_guard<std::mutex> ig(inner_mu_);
+        slow_block(opt_.slow_block_us);
         re = inner_.read(c.fd, e.offset, dc.scratch.data(), e.stored, got);
     }
     if (re != VfsError::Ok || got != e.stored)
@@ -820,6 +839,7 @@ VfsError ZpackVfs::read(Fd fd, uint64_t off, void* dst, uint32_t len, uint32_t& 
     const uint64_t end = std::min<uint64_t>(c.h.size, off + len);
     uint8_t* out = static_cast<uint8_t*>(dst);
     const uint32_t shift = c.h.shift;
+    bool missed = false;
     for (uint64_t pos = off; pos < end;) {
         const uint32_t i = static_cast<uint32_t>(pos >> shift);
         const uint64_t bstart = static_cast<uint64_t>(i) << shift;
@@ -835,7 +855,7 @@ VfsError ZpackVfs::read(Fd fd, uint64_t off, void* dst, uint32_t len, uint32_t& 
                 std::memcpy(out + (pos - off), hit->data() + in, n);
                 break;
             }
-            if (!counted_miss) ++st_.cache_misses, counted_miss = true;
+            if (!counted_miss) ++st_.cache_misses, counted_miss = true, missed = true;
             auto p = pending_.find(key);
             if (p != pending_.end() && p->second == Pend::InFlight) {
                 // Another thread (the I/O worker, or a reader on another host thread) is decoding this block: wait
@@ -886,11 +906,11 @@ VfsError ZpackVfs::read(Fd fd, uint64_t off, void* dst, uint32_t len, uint32_t& 
     }
     got = static_cast<uint32_t>(end - off);
     st_.bytes_out += got;
-    if (worker_ && !closing_) after_read(fd, cp, off, end);
+    if (worker_ && !closing_) after_read(fd, cp, off, end, missed);
     return VfsError::Ok;
 }
 
-void ZpackVfs::after_read(Fd fd, const std::shared_ptr<Container>& c, uint64_t off, uint64_t end) {
+void ZpackVfs::after_read(Fd fd, const std::shared_ptr<Container>& c, uint64_t off, uint64_t end, bool missed) {
     const uint32_t shift = c->h.shift;
     const uint32_t count = static_cast<uint32_t>(c->h.table.size());
     auto it = fds_.find(fd);
@@ -899,36 +919,65 @@ void ZpackVfs::after_read(Fd fd, const std::shared_ptr<Container>& c, uint64_t o
         const uint32_t last = static_cast<uint32_t>((end - 1) >> shift);
         for (uint32_t k = 1; k <= w && last + k < count; ++k) queue_block(c, last + k);
     }
-    if (!learn_path_.empty() && recorded_.size() < 400000 && c->path.size() > pattern_base_.size() + 1 &&
-        c->path.compare(0, pattern_base_.size(), pattern_base_) == 0) {
+    const bool under_base = c->path.size() > pattern_base_.size() + 1 &&
+                            c->path.compare(0, pattern_base_.size(), pattern_base_) == 0;
+    if (!learn_path_.empty() && recorded_.size() < 400000 && under_base) {
         const std::string rel = c->path.substr(pattern_base_.size() + 1);
-        for (uint32_t b = static_cast<uint32_t>(off >> shift), e = static_cast<uint32_t>((end - 1) >> shift); b <= e; ++b)
-            if (rec_seen_.emplace(rel, b).second) recorded_.emplace_back(rel, b);
+        const auto now = std::chrono::steady_clock::now();
+        bool fresh = false;
+        for (uint32_t b = static_cast<uint32_t>(off >> shift), e = static_cast<uint32_t>((end - 1) >> shift); b <= e; ++b) {
+            if (!rec_seen_.emplace(rel, b).second) continue;
+            // A first-touch read after a quiet spell starts a segment ("#scene" in the written list).
+            if (!fresh && opt_.scene_gap_ms && !recorded_.empty() &&
+                now - rec_last_new_ >= std::chrono::milliseconds(opt_.scene_gap_ms) &&
+                (rec_scenes_.empty() || rec_scenes_.back() != recorded_.size()))
+                rec_scenes_.push_back(recorded_.size());
+            fresh = true;
+            recorded_.emplace_back(rel, b);
+        }
+        if (fresh) rec_last_new_ = now;
     }
-    if (have_pattern_ && opt_.pattern_lookahead && c->path.size() > pattern_base_.size() + 1 &&
-        c->path.compare(0, pattern_base_.size(), pattern_base_) == 0) {
+    if (have_pattern_ && opt_.pattern_lookahead && under_base) {
         const std::string rel = c->path.substr(pattern_base_.size() + 1);
         std::vector<io::PatternList::Item> next;
-        if (pattern_.on_demand(rel, static_cast<uint32_t>(off >> shift), opt_.pattern_lookahead, next)) {
+        const uint32_t blk = static_cast<uint32_t>(off >> shift);
+        if (scene_mode_) {
+            bool switched = false;
+            std::vector<io::PatternList::Item> plain;
+            if (!pattern_.on_demand_scene(rel, blk, missed, opt_.pattern_lookahead, opt_.scene_window,
+                                          opt_.scene_min_pairs, opt_.scene_head, plain, next, switched))
+                return;
             ++st_.pattern_hits;
-            // Group consecutive pairs of one file into one task.
-            for (size_t a = 0; a < next.size();) {
-                size_t b = a;
-                std::vector<uint32_t> blocks;
-                while (b < next.size() && next[b].path == next[a].path) blocks.push_back(next[b++].block);
-                if (next[a].path == rel) {
-                    for (uint32_t blk : blocks)
-                        if (blk < count) queue_block(c, blk);
-                } else {
-                    queue_path(next[a].path, std::move(blocks));
-                }
-                a = b;
-            }
+            if (switched) ++scene_gen_, ++st_.scene_switches;  // queued blocks of the old scene are dropped
+            queue_items(c, rel, plain, 0);  // the plain lookahead first: the guest's nearest next reads
+            st_.scene_queued += next.size();
+            queue_items(c, rel, next, scene_gen_);
+        } else if (pattern_.on_demand(rel, blk, opt_.pattern_lookahead, next)) {
+            ++st_.pattern_hits;
+            queue_items(c, rel, next, 0);
         }
     }
 }
 
-void ZpackVfs::queue_block(const std::shared_ptr<Container>& c, uint32_t i) {
+void ZpackVfs::queue_items(const std::shared_ptr<Container>& c, const std::string& rel,
+                           const std::vector<io::PatternList::Item>& next, uint64_t gen) {
+    const uint32_t count = static_cast<uint32_t>(c->h.table.size());
+    // Group consecutive pairs of one file into one task.
+    for (size_t a = 0; a < next.size();) {
+        size_t b = a;
+        std::vector<uint32_t> blocks;
+        while (b < next.size() && next[b].path == next[a].path) blocks.push_back(next[b++].block);
+        if (next[a].path == rel) {
+            for (uint32_t blk : blocks)
+                if (blk < count) queue_block(c, blk, gen);
+        } else {
+            queue_path(next[a].path, std::move(blocks), gen);
+        }
+        a = b;
+    }
+}
+
+void ZpackVfs::queue_block(const std::shared_ptr<Container>& c, uint32_t i, uint64_t gen) {
     const io::BlockKey key{c->id, i};
     if (cache_.contains(key) || pending_.count(key)) return;
     pending_[key] = Pend::Queued;
@@ -938,22 +987,26 @@ void ZpackVfs::queue_block(const std::shared_ptr<Container>& c, uint32_t i) {
     // keep a container (whose destructor calls back into this object) alive past ~ZpackVfs.
     std::weak_ptr<Container> wc = c;
     const uint64_t id = c->id;
-    if (!worker_->post([this, wc, id, i](bool cancelled) { prefetch_task(wc, id, i, cancelled); }, false)) {
+    if (!worker_->post([this, wc, id, i, gen](bool cancelled) { prefetch_task(wc, id, i, gen, cancelled); }, false)) {
         pending_.erase(key);
         --outstanding_;
         ++st_.prefetch_dropped;
     }
 }
 
-void ZpackVfs::queue_path(const std::string& rel, std::vector<uint32_t> blocks) {
+void ZpackVfs::queue_path(const std::string& rel, std::vector<uint32_t> blocks, uint64_t gen) {
     // The container may not be open: resolve it on the worker, and read its header without holding mu_ (the guest
     // must never wait on the worker's I/O for a lock).
     const std::string path = pattern_base_ + "/" + rel;
     ++outstanding_;
     const bool ok = worker_->post(
-        [this, path, blocks](bool cancelled) {
+        [this, path, blocks, gen](bool cancelled) {
             std::unique_lock<std::mutex> g(mu_);
             std::shared_ptr<Container> c;
+            if (gen && gen != scene_gen_ && !cancelled) {
+                st_.scene_cancelled += blocks.size();  // the scene changed: do not even open the file
+                cancelled = true;
+            }
             if (!cancelled && !closing_) {
                 for (auto& p : pinned_)
                     if (p.first == path) c = p.second;
@@ -988,7 +1041,7 @@ void ZpackVfs::queue_path(const std::string& rel, std::vector<uint32_t> blocks) 
                         if (pinned_.size() > opt_.pinned_containers) pinned_.pop_front();
                     }
                     for (uint32_t b : blocks)
-                        if (b < c->h.table.size()) queue_block(c, b);
+                        if (b < c->h.table.size()) queue_block(c, b, gen);
                 }
             }
             c.reset();
@@ -999,11 +1052,15 @@ void ZpackVfs::queue_path(const std::string& rel, std::vector<uint32_t> blocks) 
     if (!ok) --outstanding_;
 }
 
-void ZpackVfs::prefetch_task(const std::weak_ptr<Container>& wc, uint64_t id, uint32_t i, bool cancelled) {
+void ZpackVfs::prefetch_task(const std::weak_ptr<Container>& wc, uint64_t id, uint32_t i, uint64_t gen, bool cancelled) {
     const io::BlockKey key{id, i};
     std::unique_lock<std::mutex> g(mu_);
     auto p = pending_.find(key);
     const bool mine = p != pending_.end() && p->second == Pend::Queued;
+    if (mine && gen && gen != scene_gen_ && !cancelled) {  // queued for a scene the guest has left
+        ++st_.scene_cancelled;
+        cancelled = true;
+    }
     std::shared_ptr<Container> c = mine && !cancelled && !closing_ ? wc.lock() : nullptr;
     if (!c) {  // dropped, the file was closed, or a reader took the block over
         if (mine) pending_.erase(p), ++st_.prefetch_dropped;

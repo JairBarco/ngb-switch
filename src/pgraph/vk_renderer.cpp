@@ -74,6 +74,11 @@ constexpr VkFormat kFormat = VK_FORMAT_R8G8B8A8_UNORM;
 // follows the measured per-frame peak instead of a fixed worst case (amendment 10: 152 MiB fixed before).
 constexpr VkDeviceSize kVtxRing = 4u << 20, kIdxRing = 1u << 20, kUboRing = 1u << 20, kStaging = 4u << 20;
 constexpr VkDeviceSize kVtxCap = 64u << 20, kIdxCap = 16u << 20, kUboCap = 8u << 20, kStagingCap = 64u << 20;
+// rc11 P3 (NGB_PGRAPH_STAGING_KEEP=1): the most staging a context keeps for one frame's uploads (host-visible memory per
+// context); a bigger burst still grows its ring for the moment and shrinks back as before (MEM-7).
+constexpr VkDeviceSize kStagingKeep = 16u << 20;
+constexpr std::size_t kMaxDeferredUploads = 512;   // prefetched textures waiting for budget (oldest dropped beyond)
+constexpr unsigned kMaxUploadLines = 200;          // UPLOAD lines per run
 // The vertex ring is also the FF vertex shader's attribute buffer (storage, ADR 0028).
 constexpr VkBufferUsageFlags kVtxUsage = VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
 constexpr std::uint32_t kMaxSets = 1024;
@@ -493,6 +498,10 @@ bool VkNvRenderer::init_common() {
     // into a sampled BC image are core 1.0 (every format with SAMPLED_IMAGE accepts vkCmdCopyBufferToImage). So it is
     // required only when the driver reports any TRANSFER bit for the format.
     bc_allowed_ = !std::getenv("NGB_PGRAPH_NO_BC");
+    {
+        const char* e = std::getenv("NGB_PGRAPH_MOVIE");
+        movie_ok_ = !(e && e[0] == '0');
+    }
     // GFX-12 (ADR 0028 amendment 4): NGB_PGRAPH_GPU_VP=1 runs transform programs on the GPU, =0 on the CPU interpreter
     // (host harness and console ngb-env.txt); unset keeps kDefaultGpuVp.
     if (const char* e = std::getenv("NGB_PGRAPH_GPU_VP")) gpu_vp_ = e[0] != '0';
@@ -508,6 +517,9 @@ bool VkNvRenderer::init_common() {
     if (const char* e = std::getenv("NGB_PGRAPH_SHADOWS")) shadow_env_ = std::strcmp(e, "map") == 0 ? 1 : 0;
     shadow_maps_.store(shadow_env_ >= 0 ? shadow_env_ == 1 : quality_.shadow_maps, std::memory_order_relaxed);
     if (const char* e = std::getenv("NGB_PGRAPH_TARGET_PARK")) park_targets_ = e[0] != '0';   // rc11 A/B
+    // rc11 P3: both off by default (set_upload_budget(), set_staging_keep()).
+    if (const char* e = std::getenv("NGB_PGRAPH_UPLOAD_BUDGET_KB")) upload_budget_ = std::strtoull(e, nullptr, 10) * 1024u;
+    if (const char* e = std::getenv("NGB_PGRAPH_STAGING_KEEP")) staging_keep_ = e[0] == '1';
     // rc7: NGB_PGRAPH_DRAW_WAIT=skip|critical|all (DrawWait); unset or anything else keeps kDefaultDrawWait.
     if (const char* e = std::getenv("NGB_PGRAPH_DRAW_WAIT")) {
         const std::string v(e);
@@ -713,6 +725,8 @@ void VkNvRenderer::close() {
         for (auto& p : present_) destroy_image(p);
         for (auto& r : rpz_) vk_.DestroyRenderPass(dev_, r.second, nullptr);
         for (auto& t : textures_) destroy_image(t.second);
+        for (auto& m : movies_)
+            for (auto& sl : m.second.slot) destroy_image(sl.im);
         for (auto& g : graveyard_) destroy_image(g.im);
         destroy_image(dummy_);
         destroy_buffer(vtx_);
@@ -759,6 +773,8 @@ void VkNvRenderer::close() {
     zetas_.clear();
     rpz_.clear();
     textures_.clear();
+    movies_.clear();
+    movie_bytes_ = 0;
     graveyard_.clear();
     tex_bytes_ = 0;
     vs_ = fs_ = ffvs_ = specfs_ = VK_NULL_HANDLE;
@@ -918,9 +934,12 @@ void VkNvRenderer::evict_targets() {
     ++flips_;
     frame_wait_ms_ = 0;   // a new frame: a new draw-wait budget
     frame_wait_capped_ = false;
+    end_upload_frame();
     // Textures (MEM-7): over the budget, least recently used first; any unused for 1800 frames regardless.
     evict_textures(0);
+    evict_movies(false);
     reap_graveyard();
+    if (!deferred_.empty()) drain_deferred();
     std::uint64_t total = target_bytes();
     work_.target_peak_bytes = std::max(work_.target_peak_bytes, total);
     struct Cand { std::uint64_t last; std::map<std::uint64_t, Img>* m; std::uint64_t key; };
@@ -1354,10 +1373,12 @@ void VkNvRenderer::swap_ctx() {
 // Staging (MEM-7): a staging ring that grew for a burst of uploads goes back to its start size once its context's
 // resets in a row over about 120 submits (60 with two contexts, 40 with three) used under a quarter of it. Called only
 // while its context is idle.
+// With NGB_PGRAPH_STAGING_KEEP=1 a ring never goes below the kept frame demand (staging_want_).
 void VkNvRenderer::shrink_staging(Buffer& b) {
-    if (b.size > kStaging && b.used < b.size / 4) {
+    const VkDeviceSize floor = std::max(kStaging, staging_keep_ ? staging_want_ : VkDeviceSize(0));
+    if (b.size > floor && b.used < b.size / 4) {
         if (++b.low >= static_cast<std::uint32_t>(120 / contexts_)) {
-            const VkDeviceSize n = std::max<VkDeviceSize>(kStaging, b.used * 2);
+            const VkDeviceSize n = std::max(floor, b.used * 2);
             Buffer nb;
             if (create_buffer(n, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, &nb)) {
                 destroy_buffer(b);
@@ -1382,6 +1403,8 @@ void VkNvRenderer::reset_rings() {
         if (idx_want_ > idx_.size) grow_ring(idx_, idx_want_, kIdxCap, VK_BUFFER_USAGE_INDEX_BUFFER_BIT);
         if (ubo_want_ > ubo_.size) grow_ring(ubo_, ubo_want_, kUboCap, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT);
     }
+    if (staging_keep_ && staging_want_ > staging_.size)
+        grow_ring(staging_, staging_want_, kStagingCap, VK_BUFFER_USAGE_TRANSFER_SRC_BIT);
     last_uoff_ = kNoOffset;
     last_ffoff_ = last_vpprog_off_ = last_vpst_off_ = kNoOffset;
     vtx_.used = idx_.used = ubo_.used = staging_.used = 0;
@@ -2781,14 +2804,22 @@ bool VkNvRenderer::upload_levels(Img& im, const gfx::NvTexture& t) {
     auto data = [&](int l) -> const std::vector<std::uint8_t>& {
         return t.bc ? t.blocks[static_cast<std::size_t>(l)] : t.level(l);
     };
+    const auto t0 = std::chrono::steady_clock::now();
     VkDeviceSize bytes = 0;
     for (int l = 0; l < t.levels(); ++l) bytes += (data(l).size() + 15) & ~std::size_t(15);
     if (staging_.used + bytes > staging_.size) {
+        ++work_.staging_flushes;
+        // Kept staging (rc11 P3): remember this frame's upload demand so far (all its submits), up to kStagingKeep;
+        // every context grows to it when idle (here right after the flush, the others in reset_rings()).
+        if (staging_keep_)
+            staging_want_ = std::max(staging_want_, std::min(kStagingKeep, std::max<VkDeviceSize>(staging_.used, frame_upload_bytes_) + bytes));
         if (!flush()) return false;
         if (bytes > staging_.size || staging_.used + bytes > staging_.size)
             if (!grow_ring(staging_, std::max(staging_.size * 2, bytes), kStagingCap, VK_BUFFER_USAGE_TRANSFER_SRC_BIT))
                 return false;
         if (bytes > staging_.size) return false;
+        if (staging_keep_ && staging_want_ > staging_.size)
+            grow_ring(staging_, staging_want_, kStagingCap, VK_BUFFER_USAGE_TRANSFER_SRC_BIT);   // fails: kept as is
     }
     if (!begin_cmd()) return false;
     end_pass();
@@ -2806,7 +2837,61 @@ bool VkNvRenderer::upload_levels(Img& im, const gfx::NvTexture& t) {
         vk_.CmdCopyBufferToImage(cmd_, staging_.buf, im.img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &cp);
     }
     barrier(im, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    const auto ns = static_cast<std::uint64_t>(
+        std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count());
+    work_.ns_upload += ns;
+    work_.upload_bytes += bytes;
+    frame_upload_ns_ += ns;
+    frame_upload_bytes_ += bytes;
     return true;
+}
+
+bool VkNvRenderer::prefetch_texture(const std::shared_ptr<const gfx::NvTexture>& tp) {
+    if (!tp || !ok_ || tp->movie || textures_.count(tp->hash)) return false;
+    if (upload_budget_ && frame_upload_bytes_ > 0) {
+        std::uint64_t bytes = 0;
+        for (int l = 0; l < tp->levels(); ++l)
+            bytes += tp->bc ? tp->blocks[static_cast<std::size_t>(l)].size() : tp->level(l).size();
+        if (frame_upload_bytes_ + bytes > upload_budget_) {   // a frame's first upload always goes (never starved)
+            if (deferred_.size() >= kMaxDeferredUploads) deferred_.pop_front();
+            deferred_.push_back(tp);
+            ++work_.uploads_deferred;
+            ++frame_deferred_;
+            return false;
+        }
+    }
+    return texture(tp) != nullptr;
+}
+
+// At a flip, budget on: one UPLOAD line for a frame over the budget or with deferred uploads; the frame's counts reset.
+void VkNvRenderer::end_upload_frame() {
+    if (upload_budget_ && frame_upload_bytes_ > upload_budget_ && frame_deferred_ == 0) ++work_.upload_over_frames;
+    if (upload_budget_ && (frame_upload_bytes_ > upload_budget_ || frame_deferred_) && upload_lines_ < kMaxUploadLines) {
+        ++upload_lines_;
+        std::fprintf(stderr, "UPLOAD flip=%llu bytes=%llu deferred=%llu pending=%zu ms=%.3f budget_kb=%llu\n",
+                     static_cast<unsigned long long>(flips_), static_cast<unsigned long long>(frame_upload_bytes_),
+                     static_cast<unsigned long long>(frame_deferred_), deferred_.size(), frame_upload_ns_ / 1e6,
+                     static_cast<unsigned long long>(upload_budget_ / 1024u));
+    }
+    frame_upload_bytes_ = frame_upload_ns_ = frame_deferred_ = 0;
+}
+
+// At a flip: prefetched textures that waited for budget, oldest first, under the new frame's budget.
+void VkNvRenderer::drain_deferred() {
+    while (!deferred_.empty()) {
+        std::shared_ptr<const gfx::NvTexture> tp = std::move(deferred_.front());
+        deferred_.pop_front();
+        if (tp.use_count() == 1) continue;   // Kelvin dropped these texels: nothing will sample them
+        const std::uint64_t before = work_.uploads_deferred;
+        prefetch_texture(tp);
+        if (work_.uploads_deferred != before) {   // over the budget again: back at the front, stop for this frame
+            deferred_.pop_back();
+            --work_.uploads_deferred;
+            --frame_deferred_;
+            deferred_.push_front(std::move(tp));
+            break;
+        }
+    }
 }
 
 // Texture cache (MEM-7): one image per content hash, its device bytes counted against the budget. DXT stays BC1-3
@@ -2815,6 +2900,7 @@ VkNvRenderer::Img* VkNvRenderer::texture(const std::shared_ptr<const gfx::NvText
     PhaseTimer phase(work_.ns_tex);
     ngb::prof::RenderScope prof_phase(ngb::prof::kTexture);
     const gfx::NvTexture& t = *tp;
+    if (t.movie) return movie_texture(t);
     auto it = textures_.find(t.hash);
     if (it != textures_.end()) {
         ++work_.tex_hits;   // cache hit (uploads are the misses)
@@ -2850,6 +2936,79 @@ VkNvRenderer::Img* VkNvRenderer::texture(const std::shared_ptr<const gfx::NvText
     tex_bytes_ += im.alloc;
     work_.tex_peak_bytes = std::max(work_.tex_peak_bytes, tex_bytes_);
     return &textures_.emplace(t.hash, im).first->second;
+}
+
+// A movie frame (rc11): the stream's slot holding it, else the frame is uploaded into a slot the GPU no longer reads
+// (the least recently used such one), else into a new image while the ring has room, else the oldest slot is retired
+// (destroyed once its batches complete) and remade. No hash and no decode: the BGRA bytes are copied once into staging.
+// The ring is 3 images (one being recorded, two on the GPU) and 4 with three command contexts (three on the GPU), so a
+// steady 1-submit-per-frame movie always finds an idle slot and never makes an image after the first frames.
+VkNvRenderer::Img* VkNvRenderer::movie_texture(const gfx::NvTexture& t) {
+    if (t.levels() != 1 || t.rgba.size() != static_cast<std::size_t>(t.w) * t.h * 4) return nullptr;
+    MovieStream& ms = movies_[t.movie];
+    ms.last_use = flips_;
+    const std::size_t ring = std::min<std::size_t>(kMovieSlots, static_cast<std::size_t>(std::max(2, contexts_ + 1)));
+    MovieSlot* pick = nullptr;
+    for (std::size_t k = 0; k < ring; ++k) {
+        MovieSlot& sl = ms.slot[k];
+        if (sl.im.img && sl.hash == t.hash) {
+            ++work_.movie_hits;
+            sl.im.last_use = flips_;
+            sl.im.serial = submits_ + 1;
+            return &sl.im;
+        }
+    }
+    auto older = [](const MovieSlot* a, const MovieSlot& b) { return !a || b.im.serial < a->im.serial; };
+    for (std::size_t k = 0; k < ring; ++k) {   // idle and the right size first
+        MovieSlot& sl = ms.slot[k];
+        if (sl.im.img && sl.im.serial <= completed_ && sl.im.w == t.w && sl.im.h == t.h && older(pick, sl)) pick = &sl;
+    }
+    for (std::size_t k = 0; !pick && k < ring; ++k)   // then an empty slot
+        if (!ms.slot[k].im.img) pick = &ms.slot[k];
+    if (!pick)   // then the oldest (retired below)
+        for (std::size_t k = 0; k < ring; ++k)
+            if (older(pick, ms.slot[k])) pick = &ms.slot[k];
+    if (pick->im.img && (pick->im.serial > completed_ || pick->im.w != t.w || pick->im.h != t.h)) {
+        movie_bytes_ -= std::min(movie_bytes_, static_cast<std::uint64_t>(pick->im.alloc));
+        retire(pick->im);
+    }
+    if (!pick->im.img) {
+        pick->hash = 0;
+        if (!create_image(t.w, t.h, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, &pick->im,
+                          VK_FORMAT_B8G8R8A8_UNORM, 1)) {
+            pick->im = Img{};
+            return nullptr;
+        }
+        ++work_.movie_images;
+        movie_bytes_ += pick->im.alloc;
+    }
+    if (!upload_levels(pick->im, t)) {
+        movie_bytes_ -= std::min(movie_bytes_, static_cast<std::uint64_t>(pick->im.alloc));
+        retire(pick->im);
+        pick->hash = 0;
+        return nullptr;
+    }
+    pick->hash = t.hash;
+    pick->im.last_use = flips_;
+    pick->im.serial = submits_ + 1;
+    ++work_.movie_uploads;
+    return &pick->im;
+}
+
+// At a flip: streams not drawn for kMovieIdle flips give their images back (retired: freed once the GPU is done).
+void VkNvRenderer::evict_movies(bool all) {
+    for (auto it = movies_.begin(); it != movies_.end();) {
+        if (all || it->second.last_use + kMovieIdle < flips_) {
+            for (MovieSlot& sl : it->second.slot)
+                if (sl.im.img) {
+                    movie_bytes_ -= std::min(movie_bytes_, static_cast<std::uint64_t>(sl.im.alloc));
+                    retire(sl.im);
+                }
+            it = movies_.erase(it);
+        } else {
+            ++it;
+        }
+    }
 }
 
 // Evicts textures not used in this or the previous frame until `need` more bytes fit under the budget; at a flip

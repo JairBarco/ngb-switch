@@ -112,6 +112,9 @@ struct ZpackStats {
     uint64_t inflight_waits = 0;  // a reader found its block being decoded by another thread and waited for it
     uint64_t inflight_wait_ns = 0;
     uint64_t pattern_hits = 0;    // demand reads found in the recorded prefetch list
+    // Scene prefetch (rc11 P3; lists with "#scene" segments): scene switches, blocks asked for by the active scene,
+    // and queued scene blocks dropped because the scene changed before the worker reached them.
+    uint64_t scene_switches = 0, scene_queued = 0, scene_cancelled = 0;
     uint64_t evictions = 0;
     uint64_t bytes_out = 0;
     uint64_t errors = 0;
@@ -132,6 +135,16 @@ struct ZpackOptions {
     uint32_t readahead_base = 4;         // sequential read-ahead window in blocks (0 = off), doubling per
     uint32_t readahead_max = 16;         // sequential read up to this many
     size_t pattern_lookahead = 16;       // recorded-list pairs queued ahead of a matching demand read
+    // Scene prefetch (rc11 P3, docs/architecture/IO_PREFETCH.md): with a list split into "#scene" segments, on top of
+    // the plain lookahead, the active scene's pairs are queued up to `scene_window` ahead of the guest (bounded memory: at most half the general tier
+    // at 128 KiB blocks), never into the next segment; a scene change drops the old scene's queued blocks. 0 = the
+    // plain `pattern_lookahead` behaviour even on a segmented list.
+    size_t scene_window = 64;
+    size_t scene_min_pairs = 8;          // shorter segments (a stream that started alone) never switch the scene
+    size_t scene_head = 4;               // a read of a segment's first pairs switches to it even when cached
+    uint32_t scene_gap_ms = 1000;        // learner: a first-touch read after this long without one starts a segment
+                                         // (0 = no marks written)
+    uint32_t slow_block_us = 0;          // harness A/B only: host sleep per block read from the backend (slow card)
     size_t pinned_containers = 16;       // containers kept open for list prefetches of files the guest has not opened
     size_t base_containers = 16;         // v2: base containers kept open while their referrers stream (ADR 0034 3.1)
     bool cache_ref_bases = false;        // v2: keep the base blocks a reference decoded in the cache (ADR 0034 3.4)
@@ -230,10 +243,13 @@ private:
     VfsError fail(const std::string& path, const std::string& why);
     void close_inner(Fd fd);
     // Read-ahead (mu_ held): queue one block on the worker unless cached, queued or in flight.
-    void queue_block(const std::shared_ptr<Container>& c, uint32_t i);
-    void queue_path(const std::string& rel, std::vector<uint32_t> blocks);
-    void prefetch_task(const std::weak_ptr<Container>& wc, uint64_t id, uint32_t i, bool cancelled);
-    void after_read(Fd fd, const std::shared_ptr<Container>& c, uint64_t off, uint64_t end);
+    // `gen` != 0: a scene prefetch of scene generation `gen`, dropped if the scene changed before the worker got to it.
+    void queue_block(const std::shared_ptr<Container>& c, uint32_t i, uint64_t gen = 0);
+    void queue_path(const std::string& rel, std::vector<uint32_t> blocks, uint64_t gen = 0);
+    void queue_items(const std::shared_ptr<Container>& c, const std::string& rel, const std::vector<io::PatternList::Item>& next,
+                     uint64_t gen);
+    void prefetch_task(const std::weak_ptr<Container>& wc, uint64_t id, uint32_t i, uint64_t gen, bool cancelled);
+    void after_read(Fd fd, const std::shared_ptr<Container>& c, uint64_t off, uint64_t end, bool missed);
 
     IVfs& inner_;
     std::vector<std::string> prefixes_;
@@ -261,9 +277,13 @@ private:
     io::PatternList pattern_;
     std::string pattern_base_;
     bool have_pattern_ = false;
+    bool scene_mode_ = false;  // the list has segments and opt_.scene_window != 0
+    uint64_t scene_gen_ = 0;   // bumped on every scene switch
     std::string learn_path_;
     std::vector<std::pair<std::string, uint32_t>> recorded_;   // first-touch order of demand reads
     std::set<std::pair<std::string, uint32_t>> rec_seen_;
+    std::vector<size_t> rec_scenes_;  // recorded_ positions that start a segment (a gap of opt_.scene_gap_ms before)
+    std::chrono::steady_clock::time_point rec_last_new_{};
     size_t saved_pairs_ = 0;
     bool learn_busy_ = false;
     std::chrono::steady_clock::time_point learn_last_{};

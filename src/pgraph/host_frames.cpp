@@ -620,6 +620,10 @@ std::string HostFrames::summary() const {
                   (unsigned long long)k.tex_hash_bytes, (unsigned long long)k.tex_hash_calls,
                   (unsigned long long)k.tex_hash_dup_bytes, k.tex_hash_ns / 1e6, (unsigned long long)k.flips);
     out += t;
+    std::snprintf(t, sizeof t, "\npgraph: tex_decode ms=%.1f calls=%llu movie_frames=%llu movie_copy_ms=%.1f movie_streams=%llu",
+                  k.tex_decode_ns / 1e6, (unsigned long long)k.tex_decode_calls, (unsigned long long)k.movie_frames,
+                  k.movie_copy_ns / 1e6, (unsigned long long)k.movie_streams);
+    out += t;
     std::snprintf(t, sizeof t,
                   "\npgraph: render_thread busy_ms=%.1f cpu_ms=%.1f batches=%llu present_ms=%.1f flips=%llu full_waits=%llu "
                   "full_wait_ms=%.1f%s",
@@ -729,6 +733,20 @@ std::string HostFrames::summary() const {
                       (unsigned long long)w.tex_uploads, (unsigned long long)w.tex_reuploads, (unsigned long long)w.tex_bc, impl_->vk.texture_retired_bytes() / 1048576.0,
                       impl_->vk.device_bytes() / 1048576.0, w.device_peak_bytes / 1048576.0,
                       (unsigned long long)w.staging_shrinks);
+        out += t;
+        // rc11 P3 texture uploads: bytes and time through staging, submits a full staging ring forced, budget deferrals.
+        std::snprintf(t, sizeof t,
+                      "\npgraph: upload mb=%.1f ms=%.1f staging_flushes=%llu staging_mb=%.1f deferred=%llu pending=%zu "
+                      "over_frames=%llu budget_kb=%llu",
+                      w.upload_bytes / 1048576.0, w.ns_upload / 1e6, (unsigned long long)w.staging_flushes,
+                      impl_->vk.staging_bytes() / 1048576.0, (unsigned long long)w.uploads_deferred,
+                      impl_->vk.uploads_pending(), (unsigned long long)w.upload_over_frames,
+                      (unsigned long long)(impl_->vk.upload_budget() / 1024u));
+        out += t;
+        // rc11 movie frames: ring uploads, draws that found the frame in the ring, ring images made, their bytes.
+        std::snprintf(t, sizeof t, "\npgraph: movie uploads=%llu hits=%llu images=%llu mb=%.1f",
+                      (unsigned long long)w.movie_uploads, (unsigned long long)w.movie_hits,
+                      (unsigned long long)w.movie_images, impl_->vk.movie_bytes() / 1048576.0);
         out += t;
     }
     {

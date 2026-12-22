@@ -54,6 +54,9 @@ struct KelvinStats {
     // Texture re-hash (PERF-17): source bytes actually hashed, hash calls, bytes a same-frame repeat of the same guest
     // range did not hash again (a second key, e.g. another sampler format, over the same bytes), and render-thread time.
     std::uint64_t tex_hash_bytes = 0, tex_hash_calls = 0, tex_hash_dup_bytes = 0, tex_hash_ns = 0;
+    // CPU decodes (texture cache misses: every level, render-thread time) and movie frames (rc11, NvTexture::movie):
+    // frames copied as they are (no hash, no decode), their time, guest buffers promoted to movie streams.
+    std::uint64_t tex_decode_ns = 0, tex_decode_calls = 0, movie_frames = 0, movie_copy_ns = 0, movie_streams = 0;
     // Draw kinds (local triage, counts only): transform program vs fixed function, FF with lighting, fog.
     std::uint64_t draws_vp = 0, draws_ff = 0, draws_ff_lit = 0;
     std::uint64_t draws_ff_gpu = 0;         // fixed-function draws transformed by the renderer's FF vertex shader (ADR 0028)
@@ -284,6 +287,10 @@ private:
     struct TexEntry {
         std::shared_ptr<NvTexture> tex;
         std::uint64_t src_hash = 0, frame = 0;
+        // Movie detection (rc11): revalidations that found new bytes, each within kMovieWindow flips of the one before,
+        // and the flip of the last one.
+        unsigned changes = 0;
+        std::uint64_t changed_at = 0;
     };
     static constexpr std::size_t kTexCacheMax = 2048;
     std::map<TexKey, TexEntry> tex_cache_;
@@ -299,8 +306,28 @@ private:
     std::uint64_t tex_cache_epoch_ = 1;
     void clear_tex_cache() {
         tex_cache_.clear();
+        movies_.clear();
         ++tex_cache_epoch_;
     }
+    // Movie frames (rc11): a linear A8R8G8B8 (0x12) key whose bytes changed kMoviePromote times, each within
+    // kMovieWindow flips of the previous change, is a buffer the guest keeps rewriting (the SFD decoder's output). With
+    // a renderer that takes movie frames it leaves the cache: from then on its bytes are copied as they are once per
+    // frame (no hash, no decode) into a pooled NvTexture of the stream. Same frame contract as the cache (the bytes at
+    // the first use in a frame).
+    static constexpr unsigned kMoviePromote = 3;
+    static constexpr std::uint64_t kMovieWindow = 60;
+    static constexpr std::size_t kMovieMax = 4;   // streams; one not drawn for kMovieWindow flips goes at the next promotion
+    struct Movie {
+        std::uint32_t id = 0;
+        std::uint64_t frame = 0;   // st_.flips of `cur` (set at promotion: movie_frame follows it)
+        std::shared_ptr<NvTexture> cur;
+        std::array<std::shared_ptr<NvTexture>, 4> pool{};
+    };
+    std::map<TexKey, Movie> movies_;
+    std::uint32_t next_movie_id_ = 0;
+    std::uint64_t movie_seq_ = 0;
+    std::shared_ptr<NvTexture> movie_frame(Movie& m, const std::uint8_t* src, int w, int h, int pitch);
+    void promote_movie(std::map<TexKey, TexEntry>::iterator ce);
     // Hashes taken in the current frame by guest range (source, bytes, palette): a second key over the same bytes in
     // the same frame reuses it, which is the frame contract above (a write within a frame is seen from the next one).
     struct RangeHash { const std::uint8_t* src; std::size_t bytes; const std::uint8_t* pal; std::size_t pal_n; std::uint64_t h; };

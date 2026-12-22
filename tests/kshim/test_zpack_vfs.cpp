@@ -5,6 +5,7 @@
 #include <unistd.h>
 
 #include <atomic>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <map>
@@ -473,6 +474,111 @@ TEST(learner_records_first_touch_order_and_writes_a_list) {
     CHECK(pl.load(text) == 2);
     std::vector<io::PatternList::Item> next;
     CHECK(pl.on_demand("sub/b.bin", 2, 4, next) && next.size() == 1 && next[0].path == "a.bin" && next[0].block == 0);
+    std::remove(list.c_str());
+    ::rmdir(dir);
+}
+
+TEST(scene_prefetch_reads_the_scene_ahead_and_drops_the_old_one) {
+    ZpackOptions o;
+    o.readahead_base = 0;  // isolate the list
+    o.scene_window = 16;
+    o.scene_min_pairs = 2;
+    o.pattern_lookahead = 1;  // the plain lookahead still runs underneath (one pair)
+    PEnv e(o);
+    const std::string a = zt::synth(6 * BS, 'm', 41), b = zt::synth(6 * BS, 't', 42);
+    e.mem.put_file("sd/game/a.bin", zt::pack(a, 3));
+    e.mem.put_file("sd/game/b.bin", zt::pack(b, 3));
+    std::string text;
+    for (int k = 0; k < 6; ++k) text += "a.bin\t" + std::to_string(k) + "\n";
+    text += "#scene\n";
+    for (int k = 0; k < 6; ++k) text += "b.bin\t" + std::to_string(k) + "\n";
+    io::PatternList pl;
+    CHECK(pl.load(text) == 12);
+    e.z.set_pattern(std::move(pl), "sd/game");
+
+    // Hold the worker so scene a's blocks are still queued when the guest moves on to scene b.
+    std::atomic<bool> go{false};
+    CHECK(e.worker.post([&](bool) { while (!go.load()) std::this_thread::yield(); }, false));
+    const IVfs::Fd fa = e.open("sd/game/a.bin");
+    CHECK(e.read(fa, 0, 100) == a.substr(0, 100));  // segment 0's head: plain a.bin 1, scene a.bin 1..5, never b.bin
+    ZpackStats s = e.z.stats();
+    CHECK(s.scene_switches == 1 && s.scene_queued == 5);
+    const IVfs::Fd fb = e.open("sd/game/b.bin");
+    CHECK(e.read(fb, 0, 100) == b.substr(0, 100));  // segment 1's head: switch, plain b.bin 1, scene b.bin 1..5
+    go = true;
+    e.worker.wait_idle();
+    s = e.z.stats();
+    CHECK(s.scene_switches == 2 && s.scene_queued == 10);
+    CHECK(s.scene_cancelled == 4);  // a.bin 2..5 dropped unread (a.bin 1 came from the plain lookahead)
+    CHECK(s.prefetch_decodes == 6);
+    bool same = true;
+    for (uint32_t k = 1; k < 6; ++k) same &= e.read(fb, k * BS + 3, 64) == b.substr(k * BS + 3, 64);
+    CHECK(same);
+    s = e.z.stats();
+    CHECK(s.prefetch_used == 5 && s.demand_decodes == 2 && s.errors == 0);
+    // Scene a again (cold): back to segment 0, its blocks come ahead again.
+    CHECK(e.read(fa, BS * 3 + 1, 10) == a.substr(BS * 3 + 1, 10));
+    e.worker.wait_idle();
+    s = e.z.stats();
+    CHECK(s.scene_switches == 3 && s.prefetch_decodes == 8);  // a.bin 4 and 5
+    e.z.close(fa);
+    e.z.close(fb);
+}
+
+TEST(scene_window_zero_keeps_the_plain_lookahead) {
+    ZpackOptions o;
+    o.readahead_base = 0;
+    o.scene_window = 0;
+    PEnv e(o);
+    const std::string a = zt::synth(2 * BS, 'm', 43), b = zt::synth(2 * BS, 't', 44);
+    e.mem.put_file("sd/game/a.bin", zt::pack(a, 3));
+    e.mem.put_file("sd/game/b.bin", zt::pack(b, 3));
+    io::PatternList pl;
+    CHECK(pl.load("a.bin\t0\na.bin\t1\n#scene\nb.bin\t0\nb.bin\t1\n") == 4);
+    e.z.set_pattern(std::move(pl), "sd/game");
+    const IVfs::Fd fa = e.open("sd/game/a.bin");
+    CHECK(e.read(fa, 0, 10) == a.substr(0, 10));
+    e.worker.wait_idle();
+    const ZpackStats s = e.z.stats();
+    CHECK(s.prefetch_decodes == 3 && s.scene_switches == 0);  // crosses the mark, as before
+    e.z.close(fa);
+}
+
+TEST(learner_marks_a_scene_after_a_quiet_spell) {
+    char dir[] = "/tmp/ngb-learn-XXXXXX";
+    CHECK(mkdtemp(dir) != nullptr);
+    const std::string list = std::string(dir) + "/ngb-io-prefetch.txt";
+    {
+        ZpackOptions o;
+        o.scene_gap_ms = 20;
+        PEnv e(o);
+        const std::string a = zt::synth(2 * BS, 'm', 45), b = zt::synth(2 * BS, 't', 46);
+        e.mem.put_file("sd/game/a.bin", zt::pack(a, 3));
+        e.mem.put_file("sd/game/b.bin", zt::pack(b, 3));
+        e.z.set_learn_path(list, "sd/game");
+        const IVfs::Fd fa = e.open("sd/game/a.bin");
+        CHECK(e.read(fa, 0, 2 * BS) == a);
+        std::this_thread::sleep_for(std::chrono::milliseconds(60));
+        CHECK(e.read(fa, 10, 10) == a.substr(10, 10));  // re-read: not new, no mark
+        const IVfs::Fd fb = e.open("sd/game/b.bin");
+        CHECK(e.read(fb, 0, 2 * BS) == b);  // first touch after the gap: a mark before b.bin 0
+        e.worker.wait_idle();
+        e.z.learn_tick(true);
+        e.z.close(fa);
+        e.z.close(fb);
+    }
+    std::FILE* f = std::fopen(list.c_str(), "rb");
+    CHECK(f != nullptr);
+    std::string text;
+    if (f) {
+        char buf[512];
+        size_t n;
+        while ((n = std::fread(buf, 1, sizeof buf, f)) > 0) text.append(buf, n);
+        std::fclose(f);
+    }
+    CHECK(text.find("a.bin\t1\n#scene\nb.bin\t0\n") != std::string::npos);
+    io::PatternList pl;
+    CHECK(pl.load(text) == 4 && pl.scenes() == 2 && pl.scene_begin(1) == 2);
     std::remove(list.c_str());
     ::rmdir(dir);
 }

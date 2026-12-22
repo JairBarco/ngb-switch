@@ -1147,6 +1147,19 @@ NvTexStage Kelvin::texture_stage(int i, unsigned mode) {
     // one frame after its first use are therefore not seen (bounded like the vertex data, ADR 0025).
     const TexKey key{dma, t.offset, t.format, t.control1, t.rect, fmt == 0x0B ? t.palette : 0u};
     std::shared_ptr<NvTexture> tex;
+    if (fmt == 0x12 && src && !movies_.empty()) {
+        auto mv = movies_.find(key);
+        if (mv != movies_.end()) {
+            if (r_->texture_movie()) tex = movie_frame(mv->second, src, w, h, pitch);
+            else movies_.erase(mv);   // the renderer stopped taking them: back to the cache
+        }
+        if (tex) {
+            st.tex = tex;
+            st.unnormalized = true;
+            sampler_params(t, &st);
+            return st;
+        }
+    }
     TexMemo& memo = tex_memo_[static_cast<std::size_t>(i)];
     auto ce = memo.epoch == tex_cache_epoch_ && memo.key == key ? memo.it : tex_cache_.find(key);
     if (ce != tex_cache_.end()) memo = TexMemo{key, ce, tex_cache_epoch_};
@@ -1177,9 +1190,14 @@ NvTexStage Kelvin::texture_stage(int i, unsigned mode) {
             ++st_.tex_hash_calls;
             frame_hashes_.push_back(RangeHash{src, bytes, pal, pal_n, sh});
         }
+        const unsigned changes =
+            ce == tex_cache_.end() ? 0u : st_.flips - ce->second.changed_at <= kMovieWindow ? ce->second.changes + 1 : 1u;
         if (ce != tex_cache_.end() && ce->second.src_hash == sh) {
             ce->second.frame = st_.flips;
             tex = ce->second.tex;
+        } else if (fmt == 0x12 && nlev == 1 && changes >= kMoviePromote && w * 4 <= pitch && r_->texture_movie()) {
+            promote_movie(ce);
+            tex = movie_frame(movies_[key], src, w, h, pitch);
         } else {
             auto fresh = std::make_shared<NvTexture>();
             bool ok;
@@ -1196,13 +1214,17 @@ NvTexStage Kelvin::texture_stage(int i, unsigned mode) {
                     if (ok) fresh->blocks.emplace_back(src + o, src + o + n);
                 }
             } else {
+                const auto d0 = std::chrono::steady_clock::now();
                 ok = nv_tex_decode(fmt, src, bytes, w, h, pitch, &fresh->rgba, pal, pal ? pal_n : 0);
-            }
-            for (int l = 1; ok && !bc && l < nlev; ++l) {
-                fresh->mips.emplace_back();
-                const std::size_t o = lev_off[static_cast<std::size_t>(l)];
-                ok = nv_tex_decode(fmt, src + o, bytes - o, std::max(1, w >> l), std::max(1, h >> l), pitch,
-                                   &fresh->mips.back(), pal, pal ? pal_n : 0);
+                for (int l = 1; ok && l < nlev; ++l) {
+                    fresh->mips.emplace_back();
+                    const std::size_t o = lev_off[static_cast<std::size_t>(l)];
+                    ok = nv_tex_decode(fmt, src + o, bytes - o, std::max(1, w >> l), std::max(1, h >> l), pitch,
+                                       &fresh->mips.back(), pal, pal ? pal_n : 0);
+                }
+                st_.tex_decode_ns += static_cast<std::uint64_t>(
+                    std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - d0).count());
+                ++st_.tex_decode_calls;
             }
             if (ok) {
                 fresh->w = w;
@@ -1214,7 +1236,8 @@ NvTexStage Kelvin::texture_stage(int i, unsigned mode) {
                                                static_cast<std::uint64_t>(h) << 24 ^ static_cast<std::uint64_t>(nlev) << 16 ^
                                                static_cast<std::uint64_t>(pitch) ^ static_cast<std::uint64_t>(fresh->bc) << 8));
                 if (tex_cache_.size() >= kTexCacheMax) clear_tex_cache();
-                memo = TexMemo{key, tex_cache_.insert_or_assign(key, TexEntry{fresh, sh, st_.flips}).first, tex_cache_epoch_};
+                memo = TexMemo{key, tex_cache_.insert_or_assign(key, TexEntry{fresh, sh, st_.flips, changes, st_.flips}).first,
+                               tex_cache_epoch_};
                 tex = fresh;
             }
         }
@@ -1243,6 +1266,71 @@ bool Kelvin::bumpmap_enabled() {
         return !(e && e[0] == '0');   // on since rc11 (GFX-RC11-1); NGB_PGRAPH_BUMPMAP=0 is the rc10 image
     }();
     return on;
+}
+
+// Moves a cache entry to the movie streams (its memo pointers are voided first: they hold its iterator).
+void Kelvin::promote_movie(std::map<TexKey, TexEntry>::iterator ce) {
+    const TexKey key = ce->first;
+    for (TexMemo& m : tex_memo_)
+        if (m.epoch == tex_cache_epoch_ && m.it == ce) m.epoch = 0;
+    tex_cache_.erase(ce);
+    for (auto j = movies_.begin(); j != movies_.end();)   // streams the title stopped drawing (their pooled frames go)
+        j = j->second.frame + kMovieWindow < st_.flips ? movies_.erase(j) : std::next(j);
+    if (movies_.size() >= kMovieMax) {   // drop the least recently used stream
+        auto old = movies_.begin();
+        for (auto j = movies_.begin(); j != movies_.end(); ++j)
+            if (j->second.frame < old->second.frame) old = j;
+        movies_.erase(old);
+    }
+    Movie& m = movies_[key];
+    m.id = ++next_movie_id_;
+    if (m.id == 0) m.id = ++next_movie_id_;
+    ++st_.movie_streams;
+}
+
+// This frame's copy of a movie buffer: made at the stream's first use in the frame, reused after. A pooled NvTexture
+// whose only owner is the pool (the renderer dropped it) is refilled; with all of them still queued, a fresh one.
+std::shared_ptr<NvTexture> Kelvin::movie_frame(Movie& m, const std::uint8_t* src, int w, int h, int pitch) {
+    if (m.cur && m.frame == st_.flips && m.cur->w == w && m.cur->h == h) return m.cur;
+    const auto t0 = std::chrono::steady_clock::now();
+    std::shared_ptr<NvTexture> t;
+    for (auto& p : m.pool)
+        if (p && p.use_count() == 1) {
+            t = p;
+            break;
+        }
+    if (!t)
+        for (auto& p : m.pool)
+            if (!p) {
+                p = std::make_shared<NvTexture>();
+                t = p;
+                break;
+            }
+    if (!t) t = std::make_shared<NvTexture>();
+    std::atomic_thread_fence(std::memory_order_acquire);   // the last reader's release (its shared_ptr drop) is seen
+    NvTexture& n = *t;
+    n.w = w;
+    n.h = h;
+    n.bgra = true;
+    n.movie = m.id;
+    n.bc = 0;
+    n.mips.clear();
+    n.blocks.clear();
+    const std::size_t row = static_cast<std::size_t>(w) * 4;
+    n.rgba.resize(row * static_cast<std::size_t>(h));
+    if (static_cast<std::size_t>(pitch) == row) {
+        std::memcpy(n.rgba.data(), src, row * static_cast<std::size_t>(h));
+    } else {
+        for (int y = 0; y < h; ++y)
+            std::memcpy(n.rgba.data() + row * static_cast<std::size_t>(y), src + static_cast<std::size_t>(y) * pitch, row);
+    }
+    n.hash = mix64(static_cast<std::uint64_t>(m.id) << 40 ^ ++movie_seq_);
+    m.cur = t;
+    m.frame = st_.flips;
+    ++st_.movie_frames;
+    st_.movie_copy_ns += static_cast<std::uint64_t>(
+        std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count());
+    return t;
 }
 
 void Kelvin::sampler_params(const Tex& t, NvTexStage* out) {
