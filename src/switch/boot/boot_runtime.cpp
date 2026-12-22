@@ -237,6 +237,8 @@ int ngb_boot_icall_summary(char* out, size_t size) {
     return 1;
 }
 
+double ngb_boot_io_blocked_ms() { return static_cast<double>(ngb::kshim::io_live_blocked_ns()) / 1e6; }
+
 int ngb_boot_live_counters(unsigned long long* out, size_t n) {
     const ngb::boot::LiveCounters c = ngb::boot::live_counters();
     const unsigned long long v[] = {c.kernel_calls, c.distinct_exports, c.threads_created, c.threads_exited, c.files_opened,

@@ -112,7 +112,7 @@ TEST(hit_rate) {
                                               "compile_ms=321.5 compile_max_ms=40.2 skipped_draws=7 sync_compiles=0 "
                                               "sync_ms=0.0 sync_max_ms=0.0 cache_saves=5 draw_waits=0 draw_wait_ms=0.0 "
                                               "draw_wait_max_ms=0.0 prewarm_left=0 cache_loaded=0 cache_hits=0 cache_misses=0 "
-                                              "recipes_status=none draw_wait_timeouts=0 stage_pipelines=0 stage_vs=0 "
+                                              "recipes_status=none draw_wait_timeouts=0 urgent_built=0 urgent_ms=0.0 stage_pipelines=0 stage_vs=0 "
                                               "stage_fs=0 stage_per_pipeline=0.00 stage_cls=none");
         pc.draw_waits = 3;
         pc.draw_wait_ms = 450.26;

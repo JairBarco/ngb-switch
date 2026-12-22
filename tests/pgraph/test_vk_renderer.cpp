@@ -375,6 +375,41 @@ int main() {
                         "prewarmed %llu)\n", bok ? "ok" : "FAIL", (unsigned long long)fb, (unsigned long long)bs.bump_prewarmed);
             if (!bok) ++failed;
         }
+        {   // rc11 demand promotion: on a cold driver cache with a known recipe list every twin is queued at load
+            // (early twins). A draw that does not wait (DrawWait::Skip) and whose twin is late in that queue moves it to
+            // the front: it is built after at most the builds in flight, not after the whole queue.
+            const double delay = 25.0;
+            ngb::pgraph::VkNvRenderer d2;
+            bool dok = d2.open(gipa);
+            d2.set_spec_pipelines(ngb::pgraph::SpecPipelines::Async);
+            d2.set_async_uber(true);
+            d2.set_draw_wait(ngb::pgraph::VkNvRenderer::DrawWait::Skip);
+            d2.set_test_compile_delay_ms(delay);
+            dok = dok && d2.open_pipeline_cache(fs, "cache/pipelines");   // the scenes' recipes saved above
+            const std::uint64_t early = d2.pipeline_stats().twins_early;
+            std::vector<ngbt_nv::Stream> all = ngbt_nv::all_scenes();
+            Image i1;
+            dok = dok && early >= 12 && ngbt_nv::run(all.back(), d2, &i1);   // its recipes were recorded last
+            const auto t0 = std::chrono::steady_clock::now();
+            auto s0 = d2.pipeline_stats();
+            while (dok && s0.demand_twins < s0.uber_promoted &&
+                   std::chrono::steady_clock::now() - t0 < std::chrono::seconds(20)) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+                Image i;
+                ngbt_nv::Stream again = ngbt_nv::all_scenes().back();
+                dok = ngbt_nv::run(again, d2, &i);
+                s0 = d2.pipeline_stats();
+            }
+            const double fifo_ms = static_cast<double>(early) * delay;
+            dok = dok && s0.uber_promoted > 0 && s0.demand_twins >= s0.uber_promoted && s0.demand_max_ms < 0.5 * fifo_ms &&
+                  s0.draw_wait_timeouts == 0;
+            d2.set_test_compile_delay_ms(0.0);
+            d2.wait_pipelines();
+            std::printf("  demand promotion (cold cache, %llu early twins, %.0f ms builds): %s (promoted %llu, demand max "
+                        "%.1f ms, whole queue %.0f ms)\n", (unsigned long long)early, delay, dok ? "ok" : "FAIL",
+                        (unsigned long long)s0.uber_promoted, s0.demand_max_ms, fifo_ms);
+            if (!dok) ++failed;
+        }
         std::printf("  prewarm A/B (synthetic scenes): cold run %llu on-demand compiles, warm run %llu (uber draws 0, prewarm %.1f ms)\n",
                     (unsigned long long)built, (unsigned long long)w1.ondemand_compiles, w0.prewarm_ms);
         // Prewarm schedule (Q-02): synthetic recipe files built from the recipes the scenes saved. Most-used first, a bounded

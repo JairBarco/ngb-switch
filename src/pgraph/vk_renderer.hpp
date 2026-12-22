@@ -46,6 +46,10 @@ namespace ngb::pgraph {
 // Set by the platform before the renderer opens (console: core and priority of the compile worker, below the
 // presenter and the I/O worker). Called on the worker thread when it starts.
 inline void (*compile_thread_start_hook)() = nullptr;
+// rc11 P1 (compile priority): the urgent compile thread builds only the uber twins a draw is asking for now; the worker
+// above then carries the background work (specialised pipelines, prewarm, cache saves). Console: the urgent thread at the
+// compile priority, the worker below it, so a scene entry's twins never queue behind a background build in flight.
+inline void (*compile_urgent_thread_start_hook)() = nullptr;
 
 // A presented colour surface kept on the GPU (readback-free present, slice 2d): a copy of the surface in an image the
 // renderer owns, left in TRANSFER_SRC_OPTIMAL. The copy is submitted (not waited for) on the shared queue before the
@@ -115,6 +119,7 @@ public:
     // Production (host harness, console): a draw whose uber pipeline is not built yet is skipped while the worker builds
     // it, so no pipeline is ever created on the render thread. Off (tests): the first draw compiles synchronously.
     void set_async_uber(bool on) { async_uber_ = on; }
+    void set_test_compile_delay_ms(double ms) { test_compile_delay_ms_.store(ms, std::memory_order_relaxed); }   // tests only
     bool async_uber() const { return async_uber_; }
     // rc7: what a draw does when its uber twin is still compiling (async uber only). Skip drops it for a frame or two
     // (rc6 behaviour: white "Now Loading" flashes, missing assets); Critical waits for the twin when the draw is a 2D
@@ -228,6 +233,14 @@ public:
         double draw_wait_ms = 0, draw_wait_max_ms = 0;
         std::uint64_t draw_wait_timeouts = 0;  // waits that hit kDrawWaitCapMs (the draw was then skipped)
         std::uint64_t draw_wait_frame_caps = 0;   // frames whose waits used up kDrawWaitFrameCapMs (rc9)
+        std::uint64_t urgent_built = 0;           // rc11 P1: twins the urgent compile thread built
+        // rc11: speculative twins (prewarm / early queue) a draw asked for and that were moved to the front of the
+        // demand queue; twins built on demand and their latency from the draw's request to the pipeline (ms).
+        std::uint64_t uber_promoted = 0, demand_twins = 0;
+        std::uint64_t spec_promoted = 0;   // prewarm-queued specialised pipelines a draw started using: built ahead of the rest
+        double demand_ms = 0, demand_max_ms = 0;
+        std::uint64_t twins_early = 0;            // rc11: recipes whose uber twin was queued at load (request_twins)
+        double urgent_ms = 0;
         double draw_wait_frame_max_ms = 0;        // longest total wait in one frame (rc9)
         std::uint64_t prewarm_left = 0;        // recipes not handed to the worker yet (published per frame)
         std::uint64_t sync_compiles = 0;       // pipelines built ON the render thread (tests, Off/Sync modes, failed twins)
@@ -468,22 +481,36 @@ private:
     std::uint32_t spec_id(const std::vector<std::uint32_t>& words);
     std::uint32_t spec_id_of(const gfx::SpecConstants& k);
     std::set<PipeKey> requested_;
+    // Twins a draw asked for: when (cleared to the epoch once built). Render thread only.
+    std::map<PipeKey, std::chrono::steady_clock::time_point> demand_t_;
+    bool promote_uber(const PipeKey& k);
+    std::set<PipeKey> spec_demanded_;   // specialised keys a draw has asked for (promoted from the prewarm queue once)
+    bool phase_w_ = false;   // under wmu_: the first-launch prewarm phase is running (worker_main's queue order)
+    std::atomic<double> test_compile_delay_ms_{0.0};   // tests: every worker build takes this much longer
     std::thread worker_;
     std::mutex wmu_;
     std::condition_variable wcv_, widle_;
     std::deque<SpecReq> wq_uber_; // on-demand uber twins: a draw is drawn (or skipped) until one exists; built first
     std::deque<SpecReq> wq_;      // on-demand specialised requests: built after the twins
     std::deque<SpecReq> wq_pre_;  // prewarm requests: built only while both queues above are empty
+    // rc11: every known recipe's uber twin, queued at load (request_twins). The urgent lane takes them when no draw is
+    // waiting; the other threads only when every other queue is empty. Not part of the prewarm phase's count (the
+    // first-launch screen never waits for them).
+    std::deque<SpecReq> wq_early_;
     std::vector<SpecDone> wdone_;
     std::atomic<bool> wdone_any_{false};
     bool wstop_ = false;
     int wbusy_ = 0;
-    void worker_main(bool helper = false);
+    // lane: 0 the worker (everything, twins first), 1 a prewarm-phase helper, 2 the urgent thread (on-demand twins only).
+    void worker_main(bool helper = false, bool urgent = false);
+    static double compile_delay_ms(const PipeKey& k);   // harness console proxy (NGB_PGRAPH_COMPILE_DELAY_MS)
+    std::thread uworker_;   // rc11 P1: the urgent compile thread (NGB_PGRAPH_URGENT_COMPILE=0: none, the rc10 single worker)
+    std::atomic<std::uint64_t> urgent_built_{0}, urgent_us_{0};
     void start_worker();
     void stop_worker();
     void request(const PipeKey& k, const gfx::SpecConstants& spec, bool prewarm);
     // The uber twin of a key (spec id 0) on the worker: draws never compile on the render thread (async mode).
-    void request_uber(const PipeKey& uber_key, bool prewarm);
+    void request_uber(const PipeKey& uber_key, bool prewarm, bool early = false);
     mutable std::atomic<std::uint64_t> saves_{0};   // cache writes that reached the files (worker or close)
     std::set<PipeKey> uber_failed_;   // uber builds that failed: those draws take the synchronous path (and fail loudly)
     void drain_done();
@@ -541,6 +568,7 @@ private:
     std::size_t prewarm_inflight_ = 0;   // released to the worker, not yet drained
     std::uint64_t uber_at_tick_ = 0;
     std::size_t merge_recipes(gfx::BlobCache& store);
+    void request_twins(const std::vector<gfx::PrewarmItem>& items);
     void release_prewarm(std::vector<gfx::PrewarmItem> items);
     std::vector<std::string> seed_paths_;
     std::vector<int> also_samples_;

@@ -525,6 +525,9 @@ def render_pipelines(r, p):
           "pacer reanchor %s, unexplained %s" % (d.get("n50"), d.get("n100"), d.get("max_ms"), d.get("with_sync_compile"),
                                                d.get("with_worker_compile"), d.get("with_tex_upload"),
                                                d.get("with_reanchor"), d.get("unexplained")))
+        if "with_draw_wait" in d:   # rc11 stall attribution
+            p("  rc11 causes: draw wait %s, GPU drain / new targets %s, file IO %s, render split behind %s" % (
+                d.get("with_draw_wait"), d.get("with_target"), d.get("with_io"), d.get("with_split")))
     for h in r.hitch_lines[:5]:
         p("  HITCH %s" % h[:150])
 def render_gpu_passes(r, p):

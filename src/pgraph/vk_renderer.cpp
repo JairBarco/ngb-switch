@@ -767,6 +767,8 @@ void VkNvRenderer::close() {
     wq_.clear();
     wq_uber_.clear();
     requested_.clear();
+    demand_t_.clear();
+    spec_demanded_.clear();
     spec_tab_.clear();
     spec_ids_.clear();
     spec_words_.clear();
@@ -777,6 +779,7 @@ void VkNvRenderer::close() {
     packed_words_.clear();
     packed_gen_ = 0;
     wq_pre_.clear();
+    wq_early_.clear();
     recipes_.clear();
     recipe_by_key_.clear();
     last_use_ = nullptr;
@@ -1785,6 +1788,10 @@ void VkNvRenderer::start_worker() {
     stop_worker();
     wstop_ = false;
     worker_ = std::thread([this] { worker_main(); });
+    // rc11 P1: a second, urgent lane for the twins a draw needs now, so they never wait behind a background build in
+    // flight (a console compile is 0.3-2.7 s; diag-004 hit the 400 ms draw-wait cap at scene entries with a warm cache).
+    static const bool urgent = [] { const char* e = std::getenv("NGB_PGRAPH_URGENT_COMPILE"); return !(e && e[0] == '0'); }();
+    if (urgent) uworker_ = std::thread([this] { worker_main(false, true); });
 }
 
 void VkNvRenderer::stop_worker() {
@@ -1795,9 +1802,11 @@ void VkNvRenderer::stop_worker() {
         wq_.clear();
         wq_uber_.clear();
         wq_pre_.clear();
+        wq_early_.clear();
     }
     wcv_.notify_all();
     worker_.join();
+    if (uworker_.joinable()) uworker_.join();
     for (std::thread& h : helpers_)
         if (h.joinable()) h.join();
     helpers_.clear();
@@ -1805,20 +1814,60 @@ void VkNvRenderer::stop_worker() {
     drain_done();
 }
 
+double VkNvRenderer::compile_delay_ms(const PipeKey& k) {
+    struct Model {
+        double mean = 0, max = 0;
+    };
+    static const Model m = [] {
+        Model r;
+        const char* e = std::getenv("NGB_PGRAPH_COMPILE_DELAY_MS");
+        if (!e) return r;
+        r.mean = std::atof(e);
+        const char* c = std::strchr(e, ':');
+        r.max = c ? std::atof(c + 1) : -1;   // no max: a fixed delay (the rc8 form)
+        return r;
+    }();
+    if (m.mean <= 0) return 0;
+    if (m.max < 0) return m.mean;
+    // Seed from every field of the key (splitmix64 steps).
+    std::uint64_t h = 0x9E3779B97F4A7C15ull;
+    std::apply([&](const auto&... f) {
+        ((h = (h ^ static_cast<std::uint64_t>(f)) * 0xBF58476D1CE4E5B9ull, h ^= h >> 31), ...);
+    }, k);
+    h *= 0x94D049BB133111EBull;
+    h ^= h >> 32;
+    const double u = (static_cast<double>(h >> 11) + 0.5) * (1.0 / 9007199254740992.0);   // (0, 1)
+    return std::min(m.max, -m.mean * std::log(u));
+}
+
 // Builds queued pipelines one at a time, off the render thread. The pipeline cache is internally synchronised; the
 // render passes were created by the render thread before the request was queued.
-void VkNvRenderer::worker_main(bool helper) {
-    if (!helper && compile_thread_start_hook) compile_thread_start_hook();
+void VkNvRenderer::worker_main(bool helper, bool urgent) {
+    if (urgent) {
+        if (compile_urgent_thread_start_hook) compile_urgent_thread_start_hook();
+    } else if (!helper && compile_thread_start_hook) {
+        compile_thread_start_hook();
+    }
     for (;;) {
         SpecReq q;
         {
             std::unique_lock<std::mutex> g(wmu_);
+            // The urgent lane takes only the twins a draw is asking for (wq_uber_), so it is free when a draw needs one:
+            // a demand never queues behind a speculative build on it. Speculative twins (the prewarm queue's and the
+            // early ones) are the background worker's first work after the demands, ahead of specialised pipelines,
+            // except during the first-launch prewarm phase, whose screen must not wait for the early twins.
+            auto pre_uber = [&] {
+                for (auto it = wq_pre_.begin(); it != wq_pre_.end(); ++it)
+                    if (it->uber) return it;
+                return wq_pre_.end();
+            };
             wcv_.wait(g, [&] {
-                return wstop_ || (helper && helpers_stop_) || !wq_uber_.empty() || !wq_.empty() || !wq_pre_.empty() ||
-                       (!helper && save_pending_);
+                if (wstop_ || (helper && helpers_stop_)) return true;
+                if (urgent) return !wq_uber_.empty() || (phase_w_ && (!wq_early_.empty() || pre_uber() != wq_pre_.end()));
+                return !wq_uber_.empty() || !wq_.empty() || !wq_pre_.empty() || !wq_early_.empty() || (!helper && save_pending_);
             });
             if (wstop_ || (helper && helpers_stop_)) return;
-            if (!helper && save_pending_) {
+            if (!helper && !urgent && save_pending_) {
                 std::vector<std::vector<std::uint8_t>> r;
                 std::vector<gfx::Key128> dn;
                 r.swap(save_recipes_);
@@ -1834,9 +1883,28 @@ void VkNvRenderer::worker_main(bool helper) {
             }
             // On-demand compiles first: a draw is waiting on them; prewarm only fills the gaps. Among them the uber
             // twins go first: without its twin a draw is skipped (or waits), with it it only runs on the slower shader.
-            std::deque<SpecReq>& src = !wq_uber_.empty() ? wq_uber_ : !wq_.empty() ? wq_ : wq_pre_;
-            q = src.front();
-            src.pop_front();
+            // Urgent lane: draws' twins only. Others: draws' twins, speculative twins (prewarm queue, then early),
+            // specialised on-demand, prewarm; during the prewarm phase the early twins go last instead. Twins before
+            // the specialised pipelines in use: measured with the console compile model (500:2700 ms), the other order
+            // cut uber draws by half but brought back the waits and skips (277 skipped draws against 4, 44 s of
+            // stalled frames against 7 s), since every scene's twins then arrive as demands on one lane.
+            // (During the phase no scene is drawn: the urgent lane helps with its twins and the early ones, as before.)
+            const bool twins_first = (urgent ? phase_w_ : (!helper && !phase_w_)) && wq_uber_.empty();
+            const auto pu = twins_first ? pre_uber() : wq_pre_.end();
+            if (twins_first && pu != wq_pre_.end()) {
+                q = *pu;
+                wq_pre_.erase(pu);
+            } else if (twins_first && !wq_early_.empty()) {
+                q = wq_early_.front();
+                wq_early_.pop_front();
+            } else {
+                std::deque<SpecReq>& src = (urgent || !wq_uber_.empty()) ? wq_uber_
+                                           : !wq_.empty()                ? wq_
+                                           : !wq_pre_.empty()            ? wq_pre_
+                                                                         : wq_early_;
+                q = src.front();
+                src.pop_front();
+            }
             ++wbusy_;
         }
         SpecDone d;
@@ -1845,11 +1913,18 @@ void VkNvRenderer::worker_main(bool helper) {
         d.uber = q.uber;
         d.pipe = build_pipeline(q.key, q.rp, q.uber ? nullptr : q.spec.data(), &d.ms, &d.hit);
         // Console proxy on the host (local A/B only): NGB_PGRAPH_COMPILE_DELAY_MS=n makes every worker build take n ms
-        // more, as a ~200-300 ms A57 compile does (docs/perf/HITCHES.md 2.1). Unset in the game and in tests.
-        static const int delay_ms = [] { const char* e = std::getenv("NGB_PGRAPH_COMPILE_DELAY_MS"); return e ? std::atoi(e) : 0; }();
+        // more, as a ~200-300 ms A57 compile does (docs/perf/HITCHES.md 2.1). rc11: "mean:max" draws each build's delay
+        // from an exponential with that mean, capped at max, seeded by the pipeline key (the same pipeline always gets
+        // the same delay), shaped on the rc10 console logs (diag-003/004: about 0.5 s mean, tail to 2.7 s). Unset in the
+        // game and in tests.
+        const double delay_ms = compile_delay_ms(q.key) + test_compile_delay_ms_.load(std::memory_order_relaxed);
         if (delay_ms > 0) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(delay_ms));
+            std::this_thread::sleep_for(std::chrono::microseconds(static_cast<std::int64_t>(delay_ms * 1000.0)));
             d.ms += delay_ms;
+        }
+        if (urgent) {
+            urgent_built_.fetch_add(1, std::memory_order_relaxed);
+            urgent_us_.fetch_add(static_cast<std::uint64_t>(d.ms * 1000.0), std::memory_order_relaxed);
         }
         if (q.prewarm) {   // the prewarm phase's progress (read from the owning thread)
             pre_build_us_.fetch_add(static_cast<std::uint64_t>(d.ms * 1000.0), std::memory_order_relaxed);
@@ -1866,7 +1941,30 @@ void VkNvRenderer::worker_main(bool helper) {
 }
 
 void VkNvRenderer::request(const PipeKey& k, const gfx::SpecConstants& spec, bool prewarm) {
-    if (!requested_.insert(k).second) return;
+    if (!requested_.insert(k).second) {
+        // Queued by the prewarm and now in use by a draw (which runs on the uber shader until this exists): moved to
+        // the on-demand queue, once, instead of waiting for its turn in the prewarm order.
+        if (!prewarm && worker_.joinable() && spec_demanded_.insert(k).second) {
+            bool moved = false;
+            {
+                std::lock_guard<std::mutex> g(wmu_);
+                for (auto it = wq_pre_.begin(); it != wq_pre_.end(); ++it) {
+                    if (!it->uber && it->key == k) {
+                        wq_.push_back(*it);
+                        wq_pre_.erase(it);
+                        moved = true;
+                        break;
+                    }
+                }
+            }
+            if (moved) {
+                ++pstats_.spec_promoted;
+                wcv_.notify_all();
+            }
+        }
+        return;
+    }
+    if (!prewarm) spec_demanded_.insert(k);
     SpecReq q;
     q.key = k;
     q.rp = render_pass_of(k);
@@ -1894,24 +1992,67 @@ void VkNvRenderer::request(const PipeKey& k, const gfx::SpecConstants& spec, boo
         (prewarm ? wq_pre_ : wq_).push_back(q);
         if (prewarm) pre_queued_.fetch_add(1, std::memory_order_relaxed);
     }
-    wcv_.notify_one();
+    wcv_.notify_all();   // all: a lane that will not take this job must not swallow the wake (rc11 urgent lane)
 }
 
-void VkNvRenderer::request_uber(const PipeKey& k, bool prewarm) {
+void VkNvRenderer::request_uber(const PipeKey& k, bool prewarm, bool early) {
     if (!async_uber_ || spec_mode_ != SpecPipelines::Async || !worker_.joinable()) return;
-    if (!requested_.insert(k).second) return;
+    if (!requested_.insert(k).second) {
+        // Already queued as a speculative twin (prewarm or early): a draw asking for it now moves it to the front of
+        // the demand queue, once (it is built next, on the urgent lane), instead of leaving it at its place in the FIFO.
+        if (!prewarm && !early && pipes_.find(k) == pipes_.end() && demand_t_.find(k) == demand_t_.end()) promote_uber(k);
+        return;
+    }
     SpecReq q;
     q.key = k;
     q.rp = render_pass_of(k);
     q.prewarm = prewarm;
     q.uber = true;
     if (!q.rp) return;
+    if (!prewarm && !early) demand_t_.emplace(k, std::chrono::steady_clock::now());
     {
         std::lock_guard<std::mutex> g(wmu_);
-        (prewarm ? wq_pre_ : wq_uber_).push_back(q);
-        if (prewarm) pre_queued_.fetch_add(1, std::memory_order_relaxed);
+        if (early) {
+            q.prewarm = false;   // not counted by the prewarm phase (its screen never waits for these)
+            wq_early_.push_back(q);
+        } else {
+            (prewarm ? wq_pre_ : wq_uber_).push_back(q);
+            if (prewarm) pre_queued_.fetch_add(1, std::memory_order_relaxed);
+        }
     }
-    wcv_.notify_one();
+    // notify_all: notify_one could wake only a lane that will not take this job (the urgent lane ignores prewarm).
+    wcv_.notify_all();
+}
+
+// Moves a queued speculative twin to the front of the demand queue. Returns false when it is not queued any more (in
+// a build, or built). The demand's start time feeds demand_ms (request to built, read in drain_done).
+bool VkNvRenderer::promote_uber(const PipeKey& k) {
+    demand_t_.emplace(k, std::chrono::steady_clock::now());
+    bool moved = false;
+    {
+        std::lock_guard<std::mutex> g(wmu_);
+        for (auto it = wq_pre_.begin(); it != wq_pre_.end(); ++it) {
+            if (it->uber && it->key == k) {
+                wq_uber_.push_front(*it);
+                wq_pre_.erase(it);
+                moved = true;
+                break;
+            }
+        }
+        for (auto it = wq_early_.begin(); !moved && it != wq_early_.end(); ++it) {
+            if (it->key == k) {
+                wq_uber_.push_front(*it);
+                wq_early_.erase(it);
+                moved = true;
+                break;
+            }
+        }
+    }
+    if (moved) {
+        ++pstats_.uber_promoted;
+        wcv_.notify_all();
+    }
+    return moved;
 }
 
 void VkNvRenderer::drain_done() {
@@ -1924,6 +2065,14 @@ void VkNvRenderer::drain_done() {
     }
     for (const SpecDone& d : done) {
         if (d.uber) {
+            const auto dt = demand_t_.find(d.key);
+            if (dt != demand_t_.end() && dt->second != std::chrono::steady_clock::time_point{}) {
+                const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - dt->second).count();
+                ++pstats_.demand_twins;
+                pstats_.demand_ms += ms;
+                pstats_.demand_max_ms = std::max(pstats_.demand_max_ms, ms);
+                dt->second = std::chrono::steady_clock::time_point{};   // kept: the key is never promoted again
+            }
             if (!d.pipe) {
                 uber_failed_.insert(d.key);
             } else if (!pipes_.emplace(d.key, d.pipe).second) {
@@ -1979,17 +2128,8 @@ bool VkNvRenderer::wait_uber(const PipeKey& k) {
     }
     const auto t0 = std::chrono::steady_clock::now();
     const auto cap = t0 + std::chrono::microseconds(static_cast<std::int64_t>(std::min(kDrawWaitCapMs, left) * 1000.0));
-    {
-        std::lock_guard<std::mutex> g(wmu_);
-        for (auto it = wq_pre_.begin(); it != wq_pre_.end(); ++it) {
-            if (it->uber && it->key == k) {
-                wq_uber_.push_front(*it);
-                wq_pre_.erase(it);
-                break;
-            }
-        }
-    }
-    wcv_.notify_one();
+    if (demand_t_.find(k) == demand_t_.end()) promote_uber(k);
+    wcv_.notify_all();
     bool built = false;
     for (;;) {
         drain_done();
@@ -2015,7 +2155,9 @@ void VkNvRenderer::wait_pipelines() {
     if (!prewarm_.done()) prewarm_recipes();   // "wait for everything" includes the rest of the prewarm
     {
         std::unique_lock<std::mutex> g(wmu_);
-        widle_.wait(g, [&] { return wq_uber_.empty() && wq_.empty() && wq_pre_.empty() && wbusy_ == 0 && !save_pending_; });
+        widle_.wait(g, [&] {
+            return wq_uber_.empty() && wq_.empty() && wq_pre_.empty() && wq_early_.empty() && wbusy_ == 0 && !save_pending_;
+        });
     }
     drain_done();
 }
@@ -2023,6 +2165,8 @@ void VkNvRenderer::wait_pipelines() {
 VkNvRenderer::PipelineStats VkNvRenderer::pipeline_stats() const {
     PipelineStats s = pstats_;
     s.saves = saves_.load(std::memory_order_relaxed);
+    s.urgent_built = urgent_built_.load(std::memory_order_relaxed);
+    s.urgent_ms = static_cast<double>(urgent_us_.load(std::memory_order_relaxed)) / 1000.0;
     return s;
 }
 
@@ -2214,6 +2358,7 @@ std::size_t VkNvRenderer::merge_recipes(gfx::BlobCache& store) {
     }
     const std::size_t n = items.size();
     pstats_.recipes_loaded += n;
+    request_twins(items);
     const std::size_t kept = prewarm_.add(std::move(items));
     pstats_.recipes_skipped += n - kept;
     return kept;
@@ -2233,6 +2378,25 @@ std::size_t VkNvRenderer::add_prewarm_recipes(gfx::FileSystem& fs, const std::st
     return n;
 }
 
+// rc11: the uber twin of every known recipe is queued as soon as the list is loaded, not when the prewarm schedule
+// reaches the recipe (it releases a few per frame): twins are few (about 250 for the title) and the urgent compile lane
+// builds them ahead of the specialised work, so a scene's first draws find their twin instead of waiting or being
+// skipped. Frames are unchanged (the same pipelines, built earlier). NGB_PGRAPH_TWINS_EARLY=0: the rc10 drip.
+void VkNvRenderer::request_twins(const std::vector<gfx::PrewarmItem>& items) {
+    static const bool on = [] { const char* e = std::getenv("NGB_PGRAPH_TWINS_EARLY"); return !(e && e[0] == '0'); }();
+    if (!on || !async_uber_ || spec_mode_ != SpecPipelines::Async) return;
+    for (const gfx::PrewarmItem& it : items) {
+        PipeKey k;
+        gfx::SpecConstants spec;
+        if (!decode_req(it.bytes, &k, &spec)) continue;
+        if (dynstate_) std::get<5>(k) &= kDynKeep;
+        std::get<7>(k) = it.samples ? static_cast<unsigned>(it.samples) : static_cast<unsigned>(samples_);
+        std::get<9>(k) = 0;
+        request_uber(k, true, true);
+        ++pstats_.twins_early;
+    }
+}
+
 void VkNvRenderer::release_prewarm(std::vector<gfx::PrewarmItem> items) {
     if (items.empty()) return;
     pstats_.prewarm_max_batch = std::max<std::uint64_t>(pstats_.prewarm_max_batch, items.size());
@@ -2248,13 +2412,12 @@ void VkNvRenderer::release_prewarm(std::vector<gfx::PrewarmItem> items) {
             // A bump twin (recorded by a bump draw): the uber shader's bump variant only, no specialised pipeline.
             std::get<9>(k) = 0;
             if (cache_fs_ && !recipe_by_key_.count(k)) recipe_by_key_[k] = note_recipe(encode_req(k, gfx::SpecConstants{}), 0, nullptr);
+            // Its twin may be queued already (request_twins at load): counted either way.
             if (!requested_.count(k) && pipes_.find(k) == pipes_.end()) {
                 request_uber(k, true);
-                if (requested_.count(k)) {
-                    ++pstats_.prewarm_released;
-                    ++pstats_.bump_prewarmed;
-                }
+                if (requested_.count(k)) ++pstats_.prewarm_released;
             }
+            if (requested_.count(k) || pipes_.find(k) != pipes_.end()) ++pstats_.bump_prewarmed;
             continue;
         }
         std::get<9>(k) = spec_id_of(spec);
@@ -2307,6 +2470,8 @@ void VkNvRenderer::prewarm_tick() {
     std::lock_guard<std::mutex> g(pub_mu_);
     pub_ = pstats_;
     pub_.saves = saves_.load(std::memory_order_relaxed);
+    pub_.urgent_built = urgent_built_.load(std::memory_order_relaxed);
+    pub_.urgent_ms = static_cast<double>(urgent_us_.load(std::memory_order_relaxed)) / 1000.0;
 }
 
 VkNvRenderer::PipelineStats VkNvRenderer::pipeline_stats_published() const {
@@ -2373,7 +2538,9 @@ std::size_t VkNvRenderer::begin_prewarm_phase(unsigned helpers, void (*helper_st
     {
         std::lock_guard<std::mutex> g(wmu_);
         helpers_stop_ = false;
+        phase_w_ = true;
     }
+    wcv_.notify_all();
     for (unsigned i = 0; i < helpers; ++i)
         helpers_.emplace_back([this, helper_start] {
             if (helper_start) helper_start();
@@ -2410,6 +2577,7 @@ void VkNvRenderer::end_prewarm_phase(bool skipped) {
     {
         std::lock_guard<std::mutex> g(wmu_);
         helpers_stop_ = true;   // they exit after the build in flight; joined at close
+        phase_w_ = false;
     }
     wcv_.notify_all();
     if (!phase_later_.empty()) prewarm_.add(std::move(phase_later_));
@@ -2494,7 +2662,7 @@ void VkNvRenderer::maybe_save() {
         save_done_ = done_list();
         save_pending_ = true;
     }
-    wcv_.notify_one();
+    wcv_.notify_all();   // all: a lane that will not take this job must not swallow the wake (rc11 urgent lane)
 }
 
 VkSampler VkNvRenderer::sampler(const gfx::NvTexStage& st, int levels) {

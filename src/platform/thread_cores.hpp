@@ -86,6 +86,10 @@ constexpr int kIoThreadPriority = 0x2D;
 // render thread. Same core as the I/O worker, one step below it (0x2E), so a compile only fills the presenter's vsync
 // waits and never preempts the guest, render, presenter, audio or I/O threads.
 constexpr int kCompileThreadPriority = 0x2E;
+// rc11 P1: the compile worker's background builds (specialised pipelines, prewarm, cache saves) once an urgent compile
+// thread at kCompileThreadPriority takes the twins draws wait for: the application's lowest priority, so they only use
+// time nothing else wants and a twin's build preempts them on the shared core.
+constexpr int kCompileBackgroundPriority = 0x3B;
 // The I/O worker's core: the same rule as audio_core (the presenter's, else the guest's, else -1).
 int io_core(const CorePlan& plan);
 
