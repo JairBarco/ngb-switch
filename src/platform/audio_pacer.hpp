@@ -38,6 +38,7 @@ struct PacerConfig {
     unsigned fade_frames = 96;      // 2 ms
     unsigned max_ppm = 5000;        // drift correction bound
     double smooth_s = 0.5;          // fill smoothing time constant
+    double integral_s = 15.0;       // integral time of the drift controller; 0 = proportional only
     Interp interp = Interp::Linear;  // drift resampler kernel (NGB_APU_SRC)
 };
 
@@ -103,7 +104,16 @@ public:
         const double a = std::min(1.0, static_cast<double>(n) / (kOutputRate * std::max(0.001, c_.smooth_s)));
         ema_ += a * (static_cast<double>(fill) - ema_);
         const double err = (ema_ - c_.target_frames) / c_.target_frames;
-        double ppm = err * 2.0 * c_.max_ppm;
+        // PI controller: the proportional part alone settles with a standing fill error proportional to the rate
+        // mismatch (0.3 % -> 30 % under target, so bursts underrun); the integral part learns the mismatch and
+        // re-centres the fill on the target.
+        const double kp = 2.0 * c_.max_ppm;
+        double ppm = err * kp;
+        if (c_.integral_s > 0.0) {
+            i_ppm_ += err * kp * (static_cast<double>(n) / kOutputRate) / c_.integral_s;
+            i_ppm_ = std::max(-double(c_.max_ppm), std::min(double(c_.max_ppm), i_ppm_));
+            ppm += i_ppm_;
+        }
         ppm = std::max(-double(c_.max_ppm), std::min(double(c_.max_ppm), ppm));
         const double ratio = 1.0 + ppm * 1e-6;
         ratio_ppm_.store(static_cast<int64_t>(std::lround(ppm)), std::memory_order_relaxed);
@@ -273,7 +283,7 @@ private:
     std::vector<float> fl_, fr_;
     float hist_l_[kHist] = {}, hist_r_[kHist] = {};
     bool playing_ = false, started_ = false;
-    double frac_ = 0.0, ema_ = 0.0;
+    double frac_ = 0.0, ema_ = 0.0, i_ppm_ = 0.0;
     unsigned fade_in_ = 0, decay_left_ = 0;
     int16_t last_[2] = {0, 0};
     std::atomic<uint64_t> reads_{0}, played_{0}, underruns_{0}, concealed_{0}, dropped_{0}, starts_{0}, fill_sum_{0},

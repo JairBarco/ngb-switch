@@ -583,6 +583,24 @@ TEST(pacer_corrects_drift_both_ways) {
     }
 }
 
+TEST(pacer_recentres_fill_on_target_under_standing_drift_for_30_minutes) {
+    // A producer 0.3 % slow in 33 ms bursts: proportional control alone parks the fill ~30 % under the target (the
+    // drain seen in the rc10 console logs); the integral term must bring it back to the target.
+    for (double rate : {0.997, 1.003}) {
+        PaceSim s;
+        s.run(120, rate, 33.3);  // settle
+        const auto a = s.pacer.stats();
+        s.run(1800, rate, 33.3);
+        const auto b = s.pacer.stats();
+        const double avg_ms = double(b.fill_sum - a.fill_sum) / double(b.fill_reads - a.fill_reads) / 48.0;
+        std::printf("  30 min at %.3f x: fill avg %.1f ms, drift %lld ppm, underruns %llu, dropped %llu\n", rate,
+                    avg_ms, (long long)b.ratio_ppm, (unsigned long long)b.underruns,
+                    (unsigned long long)b.dropped_frames);
+        CHECK(avg_ms > 54 && avg_ms < 66);
+        CHECK(b.underruns == 0 && b.dropped_frames == 0 && s.clicks == 0);
+    }
+}
+
 TEST(pacer_fast_producer_is_cut_back_without_overflow) {
     PaceSim s;
     s.run(5, 1.0, 8);
