@@ -133,6 +133,8 @@ on the Settings > Lab page)
   NGB_APU_SRC=linear      rc9 sound resampling (duller highs)
   NGB_APU_PACE=wall|guest sound pacing: wall clock, or the game's clock
   NGB_APU_REVERB=1        room reverb on (=0 forces it off)
+  NGB_APU_REVERB_SCENE=0  room reverb keeps one fixed room instead of following the game's room per area
+                          (caves, halls); diag: one APU_I3DL2 line per change of room
   NGB_PREWARM_PHASE=0     no "Preparing shaders" screen; shaders build while you play
   NGB_PREWARM_GUEST_CORE=0  "Preparing shaders" leaves the game's core alone (one thread less)
   NGB_PGRAPH_SHADOWS=lit|map|legacy  shadows off (rc7-rc9), on, or the rc6 drawing; overrides the Shadows setting

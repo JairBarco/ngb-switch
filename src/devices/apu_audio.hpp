@@ -17,6 +17,8 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <mutex>
+#include <string>
 #include <thread>
 #include <vector>
 
@@ -43,11 +45,15 @@ public:
         bool front_bins_only = false;
         platform::Interp interp = platform::Interp::Linear;  // NGB_APU_SRC: the voice pitch interpolation kernel
         bool reverb = false;  // NGB_APU_REVERB / Settings "Room reverb" (ADR 0047): the I3DL2 send through I3dl2Reverb
+        // The reverb follows the title's I3DL2 listener calls (I3dl2ListenerBox, apu_reverb.hpp); false
+        // (NGB_APU_REVERB_SCENE=0) keeps the default environment. Nothing is heard of it while the reverb is off.
+        bool reverb_scene = true;
         void apply(const ApuAbFlags& f) {
             scalar_mixer = f.scalar;
             front_bins_only = f.bins_front;
             interp = f.src;
             reverb = f.reverb;
+            reverb_scene = !f.reverb_scene_off;
         }
     };
 
@@ -71,7 +77,21 @@ public:
     // frame; returns the 32-sample frames mixed.
     size_t drain();
     // Room reverb on or off while playing (any thread; the audio thread applies it before its next frame).
-    void set_reverb(bool on) { reverb_req_.store(on ? 1 : 0, std::memory_order_release); }
+    void set_reverb(bool on);
+    // The title's I3DL2 listener parameters (any thread; the I3dl2ListenerBox sink). Remembered; while the reverb is on
+    // a reverb with them is prepared here, on the caller's thread (the impulse-response measurement costs a few ms),
+    // and the audio thread swaps it in before its next frame. A repeat of the current parameters does nothing.
+    void set_listener(const I3dl2Params& p);
+    struct ListenerStats {
+        uint64_t calls = 0, changes = 0, applied = 0;  // listener calls seen, of them new values, reverbs swapped in
+        bool have = false;                             // a call was seen (latest is the title's, else the default)
+        I3dl2Params latest;
+    };
+    ListenerStats listener_stats() const;
+    // Diagnostics: one line per listener change not yet reported ("APU_I3DL2 n=.. t=..s room=.. ..."; t = guest time
+    // of the last mixed frame), appended to *out; at most 64 are kept between calls (lost ones are counted in the
+    // next line's `lost=`). Returns the lines added.
+    size_t listener_lines(std::vector<std::string>* out);
     void flush();  // hands a partial block to the sink
 
     struct Stats {
@@ -125,6 +145,16 @@ private:
     std::thread thread_;
     std::atomic<bool> running_{false};
     std::atomic<int> reverb_req_{-1};  // set_reverb: -1 none pending
+    // Per-scene reverb parameters (set_listener). lis_m_ guards everything below it; the audio thread only try-locks.
+    void stage_locked(const I3dl2Params& p);
+    mutable std::mutex lis_m_;
+    ListenerStats lis_;
+    bool reverb_want_ = false;               // the last set_reverb / Options::reverb
+    std::unique_ptr<I3dl2Reverb> staged_;    // prepared, waiting for the audio thread; afterwards the retired one
+    std::atomic<bool> staged_ready_{false};
+    std::vector<std::string> lis_lines_;
+    uint64_t lis_lost_ = 0;
+    std::atomic<int64_t> last_guest_ns_{-1};
     std::atomic<uint64_t> frames_in_{0}, frames_dropped_{0}, frames_mixed_{0}, voice_records_{0}, out_frames_{0},
         nonsilent_{0}, blocks_{0}, mix_ns_{0}, max_block_ns_{0}, max_voices_{0}, effect_only_{0}, adpcm_rewrites_{0},
         unsupported_{0}, clipped_samples_{0}, clipped_blocks_{0}, gain_steps_{0}, hard_starts_{0}, hard_stops_{0};
