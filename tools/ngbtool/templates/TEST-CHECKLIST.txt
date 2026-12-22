@@ -93,7 +93,8 @@ Older switches, only when asked:
 
 Diag lines: AUDIO and APU_VOICES (sound), PIPELINES and HITCH (shaders, hitches; skipped_draws), PREWARM (first-launch build), OC_* (clocks),
 PROF_CLASS and WORST (slow frames), PUSHER, RENDER_PHASES, SPLIT, FRAMES (timing), GPU_PASSES (GPU time per pass, test
-11 only), CRASH (why a run ended).
+11 only), CRASH (why a run ended). GFRAME_VBL (new in rc11): how many 60 Hz refreshes each game frame stayed on screen.
+In play (30 fps) almost all should be n2; many n3 with as many n1 means uneven motion (judder): say if it looks jerky.
 
 Report template (copy it into your message)
 -------------------------------------------
