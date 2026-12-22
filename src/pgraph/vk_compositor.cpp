@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "vk_compositor.hpp"
 
+#include "fsr_easu_frag_spv.h"  // generated at build time from src/pgraph/shaders/fsr* (never committed)
+#include "fsr_rcas_frag_spv.h"
+#include "fsr_vert_spv.h"
 #include "overlay_frag_spv.h"  // generated at build time from src/pgraph/shaders/overlay.* (never committed)
 #include "overlay_vert_spv.h"
 
@@ -139,6 +142,7 @@ void VkCompositor::close() {
         vk_.DeviceWaitIdle(dev_);
     }
     drop_targets();
+    fsr_close();
     for (Buf& b : vtx_) free_buffer(b);
     for (Buf& b : glyph_staging_) free_buffer(b);
     if (pipe_) vk_.DestroyPipeline(dev_, pipe_, nullptr);
@@ -221,8 +225,10 @@ bool VkCompositor::make_pipeline(VkFormat fmt) {
         }
         drop_targets();
         if (pipe_) vk_.DestroyPipeline(dev_, pipe_, nullptr);
+        if (rcas_pipe_) vk_.DestroyPipeline(dev_, rcas_pipe_, nullptr);
         if (rp_) vk_.DestroyRenderPass(dev_, rp_, nullptr);
         pipe_ = VK_NULL_HANDLE;
+        rcas_pipe_ = VK_NULL_HANDLE;
         rp_ = VK_NULL_HANDLE;
     }
     VkAttachmentDescription att{};
@@ -426,14 +432,20 @@ bool VkCompositor::record(const present::GpuTarget& t, const GpuFrame* src, cons
             vk_.CmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &cb, 0, nullptr,
                                    0, nullptr);
         }
-        VkImageBlit bl{};
-        bl.srcSubresource = bl.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-        bl.srcOffsets[1] = {src->w, src->h, 1};
-        bl.dstOffsets[0] = {px0, py0, 0};
-        bl.dstOffsets[1] = {px1, py1, 1};
-        const bool same = src->w == px1 - px0 && src->h == py1 - py0;
-        vk_.CmdBlitImage(cmd, src->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1,
-                         &bl, same || filter == Filter::Nearest ? VK_FILTER_NEAREST : VK_FILTER_LINEAR);
+        const int pw = px1 - px0, ph = py1 - py0;
+        const bool upscale = src->w <= pw && src->h <= ph && (src->w < pw || src->h < ph);
+        if (filter == Filter::Fsr && upscale && src->view && fsr_prepare(t, pw, ph)) {
+            fsr_record(cmd, t, *src, px0, py0, px1, py1);
+        } else {
+            VkImageBlit bl{};
+            bl.srcSubresource = bl.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+            bl.srcOffsets[1] = {src->w, src->h, 1};
+            bl.dstOffsets[0] = {px0, py0, 0};
+            bl.dstOffsets[1] = {px1, py1, 1};
+            const bool same = src->w == pw && src->h == ph;
+            vk_.CmdBlitImage(cmd, src->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                             1, &bl, same || filter == Filter::Nearest ? VK_FILTER_NEAREST : VK_FILTER_LINEAR);
+        }
     } else {
         VkClearColorValue cv{};
         cv.float32[0] = clear.r / 255.0f;
@@ -550,6 +562,371 @@ bool VkCompositor::record(const present::GpuTarget& t, const GpuFrame* src, cons
     out->stage = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
     out->access = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
     return true;
+}
+
+// ---- FSR1 (AMD FidelityFX Super Resolution 1: EASU + RCAS; shaders src/pgraph/shaders/fsr_*.frag) -----------------
+
+namespace {
+struct FsrPush {
+    float size[4];          // source w, h, output w, h
+    std::int32_t origin[2];  // output pixel at the pass's (0,0)
+    float sharp;            // RCAS stops
+    float pad;
+};
+constexpr VkFormat kMidFormat = VK_FORMAT_R8G8B8A8_UNORM;
+}  // namespace
+
+std::uint32_t VkCompositor::memory_type(std::uint32_t bits, VkMemoryPropertyFlags want) const {
+    for (std::uint32_t i = 0; i < memp_.memoryTypeCount; ++i)
+        if ((bits & (1u << i)) && (memp_.memoryTypes[i].propertyFlags & want) == want) return i;
+    for (std::uint32_t i = 0; i < memp_.memoryTypeCount; ++i)
+        if (bits & (1u << i)) return i;
+    return UINT32_MAX;
+}
+
+bool VkCompositor::fsr_fail(const char* step, VkResult r) {
+    fsr_err_ = std::string(step) + " failed (VkResult " + std::to_string(static_cast<int>(r)) + ")";
+    fsr_failed_ = true;
+    return false;
+}
+
+// Full-screen-triangle pipeline (no vertex input, no blending, viewport and scissor dynamic) for an FSR pass.
+bool VkCompositor::fsr_pipeline(VkRenderPass rp, VkShaderModule fs, VkPipeline* out) {
+    VkPipelineShaderStageCreateInfo st[2]{};
+    st[0].sType = st[1].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+    st[0].stage = VK_SHADER_STAGE_VERTEX_BIT;
+    st[0].module = fsr_vs_;
+    st[0].pName = "main";
+    st[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT;
+    st[1].module = fs;
+    st[1].pName = "main";
+    VkPipelineVertexInputStateCreateInfo vi{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
+    VkPipelineInputAssemblyStateCreateInfo ia{VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
+    ia.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+    VkPipelineViewportStateCreateInfo vp{VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO};
+    vp.viewportCount = vp.scissorCount = 1;
+    VkPipelineRasterizationStateCreateInfo rs{VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO};
+    rs.polygonMode = VK_POLYGON_MODE_FILL;
+    rs.cullMode = VK_CULL_MODE_NONE;
+    rs.lineWidth = 1.0f;
+    VkPipelineMultisampleStateCreateInfo ms{VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
+    ms.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
+    VkPipelineColorBlendAttachmentState ba{};
+    ba.colorWriteMask = 0xF;
+    VkPipelineColorBlendStateCreateInfo cb{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
+    cb.attachmentCount = 1;
+    cb.pAttachments = &ba;
+    const VkDynamicState dyn[2] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
+    VkPipelineDynamicStateCreateInfo ds{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
+    ds.dynamicStateCount = 2;
+    ds.pDynamicStates = dyn;
+    VkGraphicsPipelineCreateInfo gi{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
+    gi.stageCount = 2;
+    gi.pStages = st;
+    gi.pVertexInputState = &vi;
+    gi.pInputAssemblyState = &ia;
+    gi.pViewportState = &vp;
+    gi.pRasterizationState = &rs;
+    gi.pMultisampleState = &ms;
+    gi.pColorBlendState = &cb;
+    gi.pDynamicState = &ds;
+    gi.layout = fsr_pl_;
+    gi.renderPass = rp;
+    const VkResult r = vk_.CreateGraphicsPipelines(dev_, VK_NULL_HANDLE, 1, &gi, nullptr, out);
+    return r == VK_SUCCESS || fsr_fail("vkCreateGraphicsPipelines (fsr)", r);
+}
+
+// Samplers, descriptor sets, layout, shaders, the EASU render pass and pipeline. Once; a failure turns FSR off for good.
+bool VkCompositor::fsr_open() {
+    if (easu_pipe_) return true;
+    if (fsr_failed_) return false;
+    VkSamplerCreateInfo si{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
+    si.magFilter = si.minFilter = VK_FILTER_LINEAR;   // EASU's gathers read the 2x2 footprint; the filter is unused there
+    si.addressModeU = si.addressModeV = si.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+    VkResult r = vk_.CreateSampler(dev_, &si, nullptr, &fsr_linear_);
+    if (r != VK_SUCCESS) return fsr_fail("vkCreateSampler (fsr)", r);
+    VkDescriptorSetLayoutBinding b{};
+    b.binding = 0;
+    b.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    b.descriptorCount = 1;
+    b.stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+    VkDescriptorSetLayoutCreateInfo dli{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+    dli.bindingCount = 1;
+    dli.pBindings = &b;
+    if ((r = vk_.CreateDescriptorSetLayout(dev_, &dli, nullptr, &fsr_dsl_)) != VK_SUCCESS)
+        return fsr_fail("vkCreateDescriptorSetLayout (fsr)", r);
+    VkDescriptorPoolSize ps{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, kSlots + 1};
+    VkDescriptorPoolCreateInfo dpi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
+    dpi.maxSets = kSlots + 1;
+    dpi.poolSizeCount = 1;
+    dpi.pPoolSizes = &ps;
+    if ((r = vk_.CreateDescriptorPool(dev_, &dpi, nullptr, &fsr_dpool_)) != VK_SUCCESS)
+        return fsr_fail("vkCreateDescriptorPool (fsr)", r);
+    VkDescriptorSetLayout layouts[kSlots + 1];
+    for (VkDescriptorSetLayout& l : layouts) l = fsr_dsl_;
+    VkDescriptorSet sets[kSlots + 1];
+    VkDescriptorSetAllocateInfo dai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+    dai.descriptorPool = fsr_dpool_;
+    dai.descriptorSetCount = kSlots + 1;
+    dai.pSetLayouts = layouts;
+    if ((r = vk_.AllocateDescriptorSets(dev_, &dai, sets)) != VK_SUCCESS) return fsr_fail("vkAllocateDescriptorSets (fsr)", r);
+    for (std::uint32_t i = 0; i < kSlots; ++i) easu_set_[i] = sets[i];
+    rcas_set_ = sets[kSlots];
+    VkPushConstantRange pcr{VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(FsrPush)};
+    VkPipelineLayoutCreateInfo pli{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+    pli.setLayoutCount = 1;
+    pli.pSetLayouts = &fsr_dsl_;
+    pli.pushConstantRangeCount = 1;
+    pli.pPushConstantRanges = &pcr;
+    if ((r = vk_.CreatePipelineLayout(dev_, &pli, nullptr, &fsr_pl_)) != VK_SUCCESS)
+        return fsr_fail("vkCreatePipelineLayout (fsr)", r);
+    VkShaderModuleCreateInfo smi{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
+    smi.codeSize = sizeof(kFsrVertSpv);
+    smi.pCode = kFsrVertSpv;
+    if ((r = vk_.CreateShaderModule(dev_, &smi, nullptr, &fsr_vs_)) != VK_SUCCESS) return fsr_fail("fsr vertex shader", r);
+    smi.codeSize = sizeof(kFsrEasuFragSpv);
+    smi.pCode = kFsrEasuFragSpv;
+    if ((r = vk_.CreateShaderModule(dev_, &smi, nullptr, &easu_fs_)) != VK_SUCCESS) return fsr_fail("fsr easu shader", r);
+    smi.codeSize = sizeof(kFsrRcasFragSpv);
+    smi.pCode = kFsrRcasFragSpv;
+    if ((r = vk_.CreateShaderModule(dev_, &smi, nullptr, &rcas_fs_)) != VK_SUCCESS) return fsr_fail("fsr rcas shader", r);
+
+    // EASU writes the whole intermediate image (contents discarded on load) and leaves it ready for RCAS's reads. The
+    // dependencies order this frame's write after the previous frame's RCAS read of the same image (same queue).
+    VkAttachmentDescription att{};
+    att.format = kMidFormat;
+    att.samples = VK_SAMPLE_COUNT_1_BIT;
+    att.loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+    att.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+    att.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+    att.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+    att.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    att.finalLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    VkAttachmentReference ref{0, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL};
+    VkSubpassDescription sub{};
+    sub.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
+    sub.colorAttachmentCount = 1;
+    sub.pColorAttachments = &ref;
+    VkSubpassDependency dep[2]{};
+    dep[0].srcSubpass = VK_SUBPASS_EXTERNAL;
+    dep[0].dstSubpass = 0;
+    dep[0].srcStageMask = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+    dep[0].dstStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+    dep[0].srcAccessMask = 0;
+    dep[0].dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+    dep[1].srcSubpass = 0;
+    dep[1].dstSubpass = VK_SUBPASS_EXTERNAL;
+    dep[1].srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+    dep[1].dstStageMask = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
+    dep[1].srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+    dep[1].dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+    VkRenderPassCreateInfo rpi{VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO};
+    rpi.attachmentCount = 1;
+    rpi.pAttachments = &att;
+    rpi.subpassCount = 1;
+    rpi.pSubpasses = &sub;
+    rpi.dependencyCount = 2;
+    rpi.pDependencies = dep;
+    if ((r = vk_.CreateRenderPass(dev_, &rpi, nullptr, &easu_rp_)) != VK_SUCCESS) return fsr_fail("vkCreateRenderPass (easu)", r);
+    return fsr_pipeline(easu_rp_, easu_fs_, &easu_pipe_);
+}
+
+void VkCompositor::fsr_close() {
+    if (mid_fb_) vk_.DestroyFramebuffer(dev_, mid_fb_, nullptr);
+    if (mid_view_) vk_.DestroyImageView(dev_, mid_view_, nullptr);
+    if (mid_) vk_.DestroyImage(dev_, mid_, nullptr);
+    if (mid_mem_) vk_.FreeMemory(dev_, mid_mem_, nullptr);
+    if (easu_pipe_) vk_.DestroyPipeline(dev_, easu_pipe_, nullptr);
+    if (rcas_pipe_) vk_.DestroyPipeline(dev_, rcas_pipe_, nullptr);
+    if (easu_rp_) vk_.DestroyRenderPass(dev_, easu_rp_, nullptr);
+    for (VkShaderModule m : {fsr_vs_, easu_fs_, rcas_fs_})
+        if (m) vk_.DestroyShaderModule(dev_, m, nullptr);
+    if (fsr_pl_) vk_.DestroyPipelineLayout(dev_, fsr_pl_, nullptr);
+    if (fsr_dpool_) vk_.DestroyDescriptorPool(dev_, fsr_dpool_, nullptr);
+    if (fsr_dsl_) vk_.DestroyDescriptorSetLayout(dev_, fsr_dsl_, nullptr);
+    if (fsr_linear_) vk_.DestroySampler(dev_, fsr_linear_, nullptr);
+    mid_fb_ = VK_NULL_HANDLE;
+    mid_view_ = VK_NULL_HANDLE;
+    mid_ = VK_NULL_HANDLE;
+    mid_mem_ = VK_NULL_HANDLE;
+    mid_w_ = mid_h_ = 0;
+    easu_pipe_ = rcas_pipe_ = VK_NULL_HANDLE;
+    easu_rp_ = VK_NULL_HANDLE;
+    fsr_vs_ = easu_fs_ = rcas_fs_ = VK_NULL_HANDLE;
+    fsr_pl_ = VK_NULL_HANDLE;
+    fsr_dpool_ = VK_NULL_HANDLE;
+    for (VkDescriptorSet& d : easu_set_) d = VK_NULL_HANDLE;
+    rcas_set_ = VK_NULL_HANDLE;
+    fsr_dsl_ = VK_NULL_HANDLE;
+    fsr_linear_ = VK_NULL_HANDLE;
+    fsr_failed_ = false;
+    fsr_err_.clear();
+}
+
+// The intermediate image at the picture size (recreated when the picture size changes: dock change, pillarbox).
+bool VkCompositor::fsr_mid(int w, int h) {
+    if (mid_ && mid_w_ == w && mid_h_ == h) return true;
+    if (mid_) {   // an earlier frame's passes may still read it
+        if (qlock_) {
+            std::lock_guard<std::mutex> g(*qlock_);
+            vk_.DeviceWaitIdle(dev_);
+        } else {
+            vk_.DeviceWaitIdle(dev_);
+        }
+        vk_.DestroyFramebuffer(dev_, mid_fb_, nullptr);
+        vk_.DestroyImageView(dev_, mid_view_, nullptr);
+        vk_.DestroyImage(dev_, mid_, nullptr);
+        vk_.FreeMemory(dev_, mid_mem_, nullptr);
+        mid_fb_ = VK_NULL_HANDLE;
+        mid_view_ = VK_NULL_HANDLE;
+        mid_ = VK_NULL_HANDLE;
+        mid_mem_ = VK_NULL_HANDLE;
+        mid_w_ = mid_h_ = 0;
+    }
+    VkImageCreateInfo ii{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+    ii.imageType = VK_IMAGE_TYPE_2D;
+    ii.format = kMidFormat;
+    ii.extent = {static_cast<std::uint32_t>(w), static_cast<std::uint32_t>(h), 1};
+    ii.mipLevels = ii.arrayLayers = 1;
+    ii.samples = VK_SAMPLE_COUNT_1_BIT;
+    ii.tiling = VK_IMAGE_TILING_OPTIMAL;
+    ii.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+    VkResult r = vk_.CreateImage(dev_, &ii, nullptr, &mid_);
+    if (r != VK_SUCCESS) return fsr_fail("vkCreateImage (fsr)", r);
+    VkMemoryRequirements mr;
+    vk_.GetImageMemoryRequirements(dev_, mid_, &mr);
+    VkMemoryAllocateInfo ai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+    ai.allocationSize = mr.size;
+    ai.memoryTypeIndex = memory_type(mr.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+    if ((r = vk_.AllocateMemory(dev_, &ai, nullptr, &mid_mem_)) != VK_SUCCESS) return fsr_fail("vkAllocateMemory (fsr)", r);
+    vk_.BindImageMemory(dev_, mid_, mid_mem_, 0);
+    VkImageViewCreateInfo vi{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+    vi.image = mid_;
+    vi.viewType = VK_IMAGE_VIEW_TYPE_2D;
+    vi.format = kMidFormat;
+    vi.subresourceRange = kColor;
+    if ((r = vk_.CreateImageView(dev_, &vi, nullptr, &mid_view_)) != VK_SUCCESS) return fsr_fail("vkCreateImageView (fsr)", r);
+    VkFramebufferCreateInfo fi{VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO};
+    fi.renderPass = easu_rp_;
+    fi.attachmentCount = 1;
+    fi.pAttachments = &mid_view_;
+    fi.width = static_cast<std::uint32_t>(w);
+    fi.height = static_cast<std::uint32_t>(h);
+    fi.layers = 1;
+    if ((r = vk_.CreateFramebuffer(dev_, &fi, nullptr, &mid_fb_)) != VK_SUCCESS) return fsr_fail("vkCreateFramebuffer (fsr)", r);
+    VkDescriptorImageInfo dii{sampler_, mid_view_, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};   // texelFetch: filter unused
+    VkWriteDescriptorSet wr{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+    wr.dstSet = rcas_set_;
+    wr.descriptorCount = 1;
+    wr.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    wr.pImageInfo = &dii;
+    vk_.UpdateDescriptorSets(dev_, 1, &wr, 0, nullptr);
+    mid_w_ = w;
+    mid_h_ = h;
+    return true;
+}
+
+// Every object the FSR passes need, before anything is recorded: false = record the Linear blit instead.
+bool VkCompositor::fsr_prepare(const present::GpuTarget& t, int w, int h) {
+    if (!fsr_open() || !fsr_mid(w, h)) return false;
+    if (!make_pipeline(static_cast<VkFormat>(t.format))) {
+        fsr_err_ = err_;
+        fsr_failed_ = true;
+        return false;
+    }
+    if (!rcas_pipe_ && !fsr_pipeline(rp_, rcas_fs_, &rcas_pipe_)) return false;
+    if (!target_for(t)) {
+        fsr_err_ = err_;
+        fsr_failed_ = true;
+        return false;
+    }
+    return true;
+}
+
+// EASU: the frame (sampled, so it leaves TRANSFER_SRC_OPTIMAL for the pass and comes back) upscaled into mid_; RCAS:
+// mid_ sharpened into the picture rectangle of the target. The target enters and leaves in TRANSFER_DST_OPTIMAL, as
+// after the blit, so the overlay pass and the backend see the same state either way.
+void VkCompositor::fsr_record(VkCommandBuffer cmd, const present::GpuTarget& t, const GpuFrame& src, int px0, int py0, int px1,
+                              int py1) {
+    const VkImage dst = handle<VkImage>(t.image);
+    VkDescriptorImageInfo dii{fsr_linear_, src.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+    VkWriteDescriptorSet wr{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+    wr.dstSet = easu_set_[t.slot];   // the slot's previous submit is complete
+    wr.descriptorCount = 1;
+    wr.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    wr.pImageInfo = &dii;
+    vk_.UpdateDescriptorSets(dev_, 1, &wr, 0, nullptr);
+
+    VkImageMemoryBarrier sb{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+    sb.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;   // snapshot copy or ping-pong pass
+    sb.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+    sb.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+    sb.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    sb.srcQueueFamilyIndex = sb.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    sb.image = src.image;
+    sb.subresourceRange = kColor;
+    vk_.CmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                           VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 0, nullptr, 0, nullptr, 1, &sb);
+    const int pw = px1 - px0, ph = py1 - py0;
+    FsrPush pc{{static_cast<float>(src.w), static_cast<float>(src.h), static_cast<float>(pw), static_cast<float>(ph)},
+               {0, 0}, fsr_sharp_, 0.0f};
+    VkRenderPassBeginInfo rb{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
+    rb.renderPass = easu_rp_;
+    rb.framebuffer = mid_fb_;
+    rb.renderArea = {{0, 0}, {static_cast<std::uint32_t>(pw), static_cast<std::uint32_t>(ph)}};
+    vk_.CmdBeginRenderPass(cmd, &rb, VK_SUBPASS_CONTENTS_INLINE);
+    vk_.CmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, easu_pipe_);
+    vk_.CmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, fsr_pl_, 0, 1, &easu_set_[t.slot], 0, nullptr);
+    vk_.CmdPushConstants(cmd, fsr_pl_, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof pc, &pc);
+    VkViewport vpt{0.0f, 0.0f, static_cast<float>(pw), static_cast<float>(ph), 0.0f, 1.0f};
+    vk_.CmdSetViewport(cmd, 0, 1, &vpt);
+    vk_.CmdSetScissor(cmd, 0, 1, &rb.renderArea);
+    vk_.CmdDraw(cmd, 3, 1, 0, 0);
+    vk_.CmdEndRenderPass(cmd);
+
+    // The frame back to the layout the renderer and read_snapshot expect; the target to COLOR_ATTACHMENT for RCAS (the
+    // pillarbox clear before it is a transfer write).
+    VkImageMemoryBarrier b2[2];
+    b2[0] = sb;
+    b2[0].srcAccessMask = 0;   // a read: nothing to flush
+    b2[0].dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+    b2[0].oldLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    b2[0].newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+    b2[1] = sb;
+    b2[1].srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+    b2[1].dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+    b2[1].oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+    b2[1].newLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+    b2[1].image = dst;
+    vk_.CmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT,
+                           VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, 0, 0, nullptr, 0,
+                           nullptr, 2, b2);
+
+    Target* tg = target_for(t);   // made by fsr_prepare
+    rb.renderPass = rp_;
+    rb.framebuffer = tg->fb;
+    rb.renderArea = {{0, 0}, {static_cast<std::uint32_t>(t.extent.w), static_cast<std::uint32_t>(t.extent.h)}};
+    vk_.CmdBeginRenderPass(cmd, &rb, VK_SUBPASS_CONTENTS_INLINE);
+    vk_.CmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, rcas_pipe_);
+    vk_.CmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, fsr_pl_, 0, 1, &rcas_set_, 0, nullptr);
+    pc.origin[0] = px0;
+    pc.origin[1] = py0;
+    vk_.CmdPushConstants(cmd, fsr_pl_, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof pc, &pc);
+    vpt = VkViewport{static_cast<float>(px0), static_cast<float>(py0), static_cast<float>(pw), static_cast<float>(ph), 0.0f, 1.0f};
+    vk_.CmdSetViewport(cmd, 0, 1, &vpt);
+    const VkRect2D sc{{px0, py0}, {static_cast<std::uint32_t>(pw), static_cast<std::uint32_t>(ph)}};
+    vk_.CmdSetScissor(cmd, 0, 1, &sc);
+    vk_.CmdDraw(cmd, 3, 1, 0, 0);
+    vk_.CmdEndRenderPass(cmd);
+
+    VkImageMemoryBarrier tb = b2[1];
+    tb.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+    tb.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
+    tb.oldLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+    tb.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+    vk_.CmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0,
+                           nullptr, 1, &tb);
+    ++fsr_frames_;
 }
 
 }  // namespace ngb::pgraph

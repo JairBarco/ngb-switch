@@ -108,8 +108,13 @@ if [ -n "$vkinc" ] && command -v glslangValidator >/dev/null 2>&1; then
   sh "$src/pgraph/shaders/make_spec_combiner.sh" "$src/gfx/shaders/uber_combiner.frag" "$gen_pg/spec_combiner.frag"
   sh "$src/pgraph/shaders/make_pgraph_frag.sh" "$gen_pg/spec_combiner.frag" "$src/pgraph/shaders/pgraph_tex.glsl" "$gen_pg/pgraph_spec.frag"
   glslangValidator -V --quiet --vn kPgraphSpecFragSpv -o "$gen_pg/pgraph_spec_frag_spv.h" "$gen_pg/pgraph_spec.frag"
+  sh "$src/pgraph/shaders/make_pgraph_bump_frag.sh" "$gen_pg/pgraph.frag" "$src/pgraph/shaders/pgraph_bump.glsl" "$gen_pg/pgraph_bump.frag"
+  glslangValidator -V --quiet --vn kPgraphBumpFragSpv -o "$gen_pg/pgraph_bump_frag_spv.h" "$gen_pg/pgraph_bump.frag"
   glslangValidator -V --quiet --vn kOverlayVertSpv -o "$gen_pg/overlay_vert_spv.h" "$src/pgraph/shaders/overlay.vert"
   glslangValidator -V --quiet --vn kOverlayFragSpv -o "$gen_pg/overlay_frag_spv.h" "$src/pgraph/shaders/overlay.frag"
+  glslangValidator -V --quiet --vn kFsrVertSpv -o "$gen_pg/fsr_vert_spv.h" "$src/pgraph/shaders/fsr.vert"
+  glslangValidator -V --quiet --vn kFsrEasuFragSpv -o "$gen_pg/fsr_easu_frag_spv.h" "$src/pgraph/shaders/fsr_easu.frag"
+  glslangValidator -V --quiet --vn kFsrRcasFragSpv -o "$gen_pg/fsr_rcas_frag_spv.h" "$src/pgraph/shaders/fsr_rcas.frag"
   rt_src="$rt_src pgraph/pgraph_tap.cpp pgraph/render_split.cpp pgraph/vk_renderer.cpp pgraph/vk_compositor.cpp pgraph/vk_offscreen.cpp present/presenter.cpp pgraph/host_frames.cpp pgraph/frame_dir.cpp gfx/hash.cpp gfx/combiner.cpp
 gfx/combiner_glsl.cpp gfx/image.cpp gfx/render_scale.cpp gfx/nv_vertex_program.cpp gfx/nv_texture.cpp gfx/nv_renderer.cpp
 gfx/kelvin.cpp gfx/cache_fs.cpp gfx/pipeline_cache.cpp overlay/png.cpp overlay/raster.cpp overlay/drawlist.cpp overlay/font.cpp overlay/session.cpp

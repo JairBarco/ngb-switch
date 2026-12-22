@@ -120,7 +120,14 @@ std::string format_pipeline_counters(const PipelineCounters& c) {
                   (unsigned long long)c.cache_hits, (unsigned long long)c.cache_misses,
                   c.recipes_status ? c.recipes_status : "none", (unsigned long long)c.draw_wait_timeouts,
                   (unsigned long long)c.urgent_built, c.urgent_ms);
-    return b;
+    std::string out = b;
+    char st[160];
+    std::snprintf(st, sizeof st, " stage_pipelines=%llu stage_vs=%llu stage_fs=%llu stage_per_pipeline=%.2f stage_cls=",
+                  (unsigned long long)c.stage_pipelines, (unsigned long long)c.stage_vs, (unsigned long long)c.stage_fs,
+                  c.stage_pipelines ? static_cast<double>(c.stage_vs + c.stage_fs) / static_cast<double>(c.stage_pipelines) : 0.0);
+    out += st;
+    out += c.stage_classes.empty() ? std::string("none") : c.stage_classes.substr(0, 200);
+    return out;
 }
 
 AudioCounters audio_counters(const AudioPacer::Stats& s, unsigned target_frames, unsigned device_queue_frames) {

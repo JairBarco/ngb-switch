@@ -23,7 +23,7 @@ Meta meta_of(Field f) {
         case Field::ProfileSelect: return {ItemKind::Choice, 0, 2, 1};
         case Field::PerfOverlay: case Field::LargeText: case Field::HighContrast:
         case Field::Bloom: case Field::PostProcessing: case Field::Widescreen: case Field::VSync:
-        case Field::Hud: case Field::InvertY: case Field::LowerDetail: case Field::RoomReverb: case Field::Shadows:
+        case Field::Hud: case Field::InvertY: case Field::LowerDetail: case Field::RoomReverb: case Field::Shadows: case Field::Upscaling:
             return {ItemKind::Toggle, 0, 1, 1};
         case Field::Layout: return {ItemKind::Choice, 0, 3, 1};
         case Field::FrameHud: return {ItemKind::Toggle, 0, 1, 1};
@@ -84,6 +84,7 @@ Str label_of(Field f) {
         case Field::FpsMode: return Str::FpsMode;
         case Field::VSync: return Str::VSync;
         case Field::Msaa: return Str::Msaa;
+        case Field::Upscaling: return Str::Upscaling;
         case Field::LowerDetail: return Str::LowerDetail;
         case Field::Hud: return Str::Hud;
         case Field::MasterVolume: return Str::MasterVolume;
@@ -124,7 +125,7 @@ const std::vector<Menu::Slot>& Menu::slots() {
         for (int p = 0; p < 2; ++p)
             for (Field f : {Field::ResPreset, Field::ResScale, Field::Aniso, Field::Shadows, Field::Bloom,
                             Field::PostProcessing, Field::Widescreen, Field::FpsMode, Field::VSync, Field::Msaa,
-                            Field::LowerDetail})
+                            Field::Upscaling, Field::LowerDetail})
                 r.push_back({f, p});
         return r;
     }();
@@ -186,6 +187,7 @@ int Menu::get(const Settings& s, Slot sl) const {
         case Field::FpsMode: return static_cast<int>(g.fps_mode);
         case Field::VSync: return g.vsync;
         case Field::Msaa: return static_cast<int>(g.msaa);
+        case Field::Upscaling: return g.upscaling;
         case Field::LowerDetail: return g.lower_detail;
         default: return 0;
     }
@@ -235,6 +237,7 @@ void Menu::put(Settings& s, Slot sl, int v) const {
         case Field::FpsMode: g.fps_mode = static_cast<FpsMode>(std::clamp(v, 0, 2)); break;
         case Field::VSync: g.vsync = v != 0; break;
         case Field::Msaa: g.msaa = static_cast<MsaaMode>(std::clamp(v, 0, 2)); break;
+        case Field::Upscaling: g.upscaling = v != 0; break;
         case Field::LowerDetail: g.lower_detail = v != 0; break;
         default: break;
     }
@@ -342,6 +345,8 @@ void Menu::set_value(Field f, int v) {
         v = std::clamp(v, m.min, m.max);
     }
     if (f == Field::FpsMode && !fps_choice_available(v)) return;
+    // FSR1 is a Performance-preset option (supervisor, rc11): the row is greyed out on every other preset.
+    if (f == Field::Upscaling && quality_preset(editing_) != QualityPreset::Performance) return;
     Snapshot before = snap();
     put(working_, Slot{f, is_profile_field(f) ? editing_ : 0}, v);
     commit(before);
@@ -450,7 +455,7 @@ std::vector<Field> Menu::page_fields_all(Page p) const {
             const QualityPreset q = quality_preset(editing_);
             if (q == QualityPreset::Enhanced || (q == QualityPreset::Performance && !caps.two_tick)) v.push_back(Field::QualityNote);
             for (Field f : {Field::ResPreset, Field::ResScale, Field::Aniso, Field::Shadows, Field::Bloom, Field::PostProcessing,
-                            Field::Widescreen, Field::Msaa, Field::LowerDetail, Field::Hud})
+                            Field::Widescreen, Field::Msaa, Field::Upscaling, Field::LowerDetail, Field::Hud})
                 v.push_back(f);
             return v;
         }
@@ -661,6 +666,12 @@ std::vector<ItemView> Menu::items(Page p) const {
                 v.can_dec = v.can_inc = true;
                 break;
             }
+            case Field::Upscaling:
+                // Live, Performance preset only: elsewhere greyed out and labelled so (the stored value is kept).
+                v.focusable = quality_preset(editing_) == QualityPreset::Performance;
+                v.value = v.focusable ? onoff(cur) : tr(L, Str::UpscalingPerfOnly);
+                if (!v.focusable) v.policy = ApplyPolicy::ReadOnly;
+                break;
             case Field::FpsMode: {
                 static const Str ids[3] = {Str::Fps60, Str::Fps30Cap, Str::Fps30TwoTick};
                 v.value = tr(L, ids[cur]);

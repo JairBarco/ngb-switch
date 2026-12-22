@@ -10,7 +10,7 @@
 
 namespace ngb::settings {
 
-constexpr int kConfigVersion = 12;
+constexpr int kConfigVersion = 13;
 
 enum class OperationMode { Handheld, Docked };
 enum class ProfileSelect { Auto, Handheld, Docked };  // Auto follows the console's operation mode
@@ -86,6 +86,9 @@ struct GraphicsProfile {
     MsaaMode msaa = MsaaMode::Off;   // v4; applies by recompiling pipelines (hitch on change); bandwidth heavy, unmeasured
     TextureDetail texture_detail = TextureDetail::Standard;   // v8: LOD bias on mipmapped textures (renderer sampler)
     bool lower_detail = true;        // v4; "lower detail under load": the game swaps shadow maps for blobs above ~94 % GPU load
+    // v13: FSR1 upscaler (AMD FidelityFX EASU + RCAS) from the render size to the screen. Opt-in, and used only while the
+    // profile matches the Performance preset (gfx::fsr_active); not part of any preset bundle.
+    bool upscaling = false;
     int fps_cap() const { return fps_mode == FpsMode::Fps60 ? 60 : 30; }  // presented frames per second
 };
 

@@ -22,6 +22,7 @@
 #include "../gfx/nv_renderer.hpp"
 #include "../gfx/pipeline_cache.hpp"
 #include "gpu_pass_prof.hpp"
+#include "stage_modules.hpp"
 
 #include <array>
 #include <atomic>
@@ -223,6 +224,9 @@ public:
         // Compile cost seen from the render thread (docs/perf/HITCHES.md): what a frame could have waited on.
         std::uint64_t uber_built = 0;          // uber pipelines built on the worker
         double uber_compile_ms = 0;            // worker time for them
+        // Bump-env draws (pgraph_bump.glsl): twins queued by the prewarm, and draws that went through the ordinary
+        // pipelines (no offset) while their twin was compiling.
+        std::uint64_t bump_prewarmed = 0, bump_fallback_draws = 0;
         std::uint64_t skipped_draws = 0;       // draws dropped because their uber pipeline was still compiling
         std::uint64_t draw_waits = 0;          // draws that waited for their uber twin instead (DrawWait)
         double draw_wait_ms = 0, draw_wait_max_ms = 0;
@@ -367,6 +371,12 @@ public:
     void set_clear_full(bool on) { clear_full_ = on; }
     const GpuPassStats& gpu_pass_stats() const { return pass_stats_; }
     void reset_gpu_pass_stats() { pass_stats_ = GpuPassStats(); }
+    // rc11 R1: the per-class GPU_PASSES table (same segments; the owner drives end_flip / close_scene on the thread
+    // that records, which is the one collecting the timestamps) and the device's timestamp support for its header.
+    GpuPassTable& gpu_pass_table() { return pass_table_; }
+    const std::string& gpu_timestamp_status() const { return ts_status_; }
+    // rc11 R3: pipelines built and the distinct vertex / fragment stages among them (thread safe).
+    StageModuleCounts stage_module_counts() const { return stage_modules_.counts(); }
 
 private:
     struct Buffer {
@@ -494,7 +504,7 @@ private:
     // face, depth test/write/compare and stencil test/ops (and the core stencil reference/masks) are set per draw instead
     // of baked into the pipeline, and the pipeline key drops them: fewer variants, identical rendering.
     bool eds1_ = false, dynstate_ = false;
-    static constexpr std::uint64_t kDynKeep = 1ull << 46;   // the only zk bit that stays in the key: the depth-bias enable
+    static constexpr std::uint64_t kDynKeep = 1ull << 46 | 1ull << 47;   // the zk bits that stay in the key: the depth-bias enable, the bump twin
     static bool dynstate_requested() {
         const char* e = std::getenv("NGB_PGRAPH_DYNSTATE");
         return e && e[0] == '1';
@@ -671,7 +681,9 @@ private:
     VkPipelineLayout pl_ = VK_NULL_HANDLE;
     VkDescriptorPool dpool_ = VK_NULL_HANDLE;
     std::uint32_t dsets_used_ = 0;
-    VkShaderModule vs_ = VK_NULL_HANDLE, fs_ = VK_NULL_HANDLE, ffvs_ = VK_NULL_HANDLE, specfs_ = VK_NULL_HANDLE, vpvs_ = VK_NULL_HANDLE;
+    VkShaderModule vs_ = VK_NULL_HANDLE, fs_ = VK_NULL_HANDLE, ffvs_ = VK_NULL_HANDLE, specfs_ = VK_NULL_HANDLE, vpvs_ = VK_NULL_HANDLE,
+                   bumpfs_ = VK_NULL_HANDLE;   // the uber fragment shader's bump-env twin (pgraph_bump.glsl)
+    std::vector<std::uint32_t> bump_words_;   // a bump draw's UBO words: the combiner words, then the bump-env block
     bool gpu_ff_ = true, ff_specialise_ = true, gpu_vp_ = kDefaultGpuVp;
     std::vector<gfx::NvVertex> no_verts_;
     VkDeviceSize last_ffoff_ = ~VkDeviceSize(0);   // FF state block last written in the current context's UBO ring
@@ -776,6 +788,10 @@ private:
     std::uint32_t pass_q_ = 0;
     std::vector<GpuSegMeta> segs_;
     GpuPassStats pass_stats_;
+    GpuPassTable pass_table_;
+    unsigned ts_bits_ = 0;        // the queue family's timestampValidBits (0 = no timestamps)
+    std::string ts_status_ = "ts_valid_bits=0";
+    mutable StageModules stage_modules_;   // noted by build_pipeline (const; workers and the render thread)
     void gpu_mark(GpuSeg kind, const Img* im = nullptr, const Img* z = nullptr);
     GpuSegMeta* gpu_seg() { return pass_q_ && !segs_.empty() ? &segs_.back() : nullptr; }
     bool aniso_ = false;

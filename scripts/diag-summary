@@ -82,6 +82,7 @@ class Run:
         self.ticks = []         # (t_ms, cumulative guest flips) from TICK lines (boot-ui.log); a new boot restarts them
         self.render_scale = None  # last RENDER_SCALE line (dyn-res state; rc10.1 adds floor, budget and time at each scale)
         self.dyn_res = []         # DYN_RES change lines (scale, gpu_ms, budget_ms)
+        self.gpu_passes = None    # the last GPU_PASSES table (rc11: header line, then class and pass lines)
 
 
 def parse(name, text):
@@ -140,6 +141,11 @@ def parse(name, text):
         elif word == "PIPELINES":
             if r.scenes:
                 r.scenes[-1]["pipes"] = kv(rest)
+        elif word == "GPU_PASSES":
+            if rest.startswith("v=") or rest.startswith("gpu_passes "):   # a new table (rc11) or window (rc8)
+                r.gpu_passes = [rest]
+            elif r.gpu_passes is not None:
+                r.gpu_passes.append(rest)
         elif word == "HITCHES":
             if r.scenes:
                 r.scenes[-1]["hitches"] = kv(rest)
@@ -481,6 +487,10 @@ def render_pipelines(r, p):
               "misses %s" % (d.get("draw_waits", "-"), d.get("draw_wait_ms", "-"), d.get("draw_wait_max_ms", "-"), d.get("draw_wait_timeouts", "-"),
                              d.get("prewarm_left", "-"), d.get("cache_loaded", "-"), d.get("recipes_status", "-"),
                              d.get("cache_hits", "-"), d.get("cache_misses", "-")))
+        if "stage_pipelines" in d:   # rc11 R3: NVK compiles per stage, so the stage count drives compile time
+            p("  stage modules: %s vertex + %s fragment for %s pipelines (%s per pipeline); per class pipelines/new vs/new fs: %s" % (
+                d.get("stage_vs", "?"), d.get("stage_fs", "?"), d.get("stage_pipelines", "?"),
+                d.get("stage_per_pipeline", "?"), d.get("stage_cls", "none")))
     pw = r.prewarm
     if pw:   # rc10 first-launch prewarm screen; on-demand compiles after it = the last PIPELINES ondemand (no draws before)
         p("prewarm screen: %s/%s builds in %s ms (%s ms per build, %s threads), recipes %s (resumed %s, shipped %s), skipped %s, "
@@ -520,6 +530,31 @@ def render_pipelines(r, p):
                 d.get("with_draw_wait"), d.get("with_target"), d.get("with_io"), d.get("with_split")))
     for h in r.hitch_lines[:5]:
         p("  HITCH %s" % h[:150])
+def render_gpu_passes(r, p):
+    """The last GPU_PASSES table (NGB_PGRAPH_GPU_PASSES=1; rc11: per scene class, cumulative since boot)."""
+    t = r.gpu_passes
+    if not t:
+        return
+    if not t[0].startswith("v="):   # rc8-rc10 window lines: print them as they are
+        p("gpu passes (rc8 window): %s" % t[0][:150])
+        for line in t[1:9]:
+            p("  %s" % line[:150])
+        return
+    h = kv(t[0])
+    p("gpu passes (NGB_PGRAPH_GPU_PASSES=1, up %s s; timestamps: valid bits %s, period %s ns, profiler %s):" % (
+        h.get("up_s", "?"), h.get("ts_valid_bits", "?"), h.get("period_ns", "?"), h.get("profiler", "?")))
+    p("  %-10s %-24s %16s %6s %7s %7s" % ("class", "pass", "gpu ms p50/p95", "in %", "draws", "uber %"))
+    for line in t[1:]:
+        d = kv(line)
+        if "pass" in d:
+            p("  %-10s %-24s %16s %6s %7s %7s" % (d.get("cls", "?"), d["pass"][:24], d.get("ms", "?"), d.get("in_pct", "?"),
+                                                  d.get("draws", "?"), d.get("uber_pct", "?")))
+        elif "flips" in d:
+            p("  %-10s %-24s %16s %6s %7s %7s  (spec %s %%)" % (
+                d.get("cls", "?"), "ALL (%s flips)" % d["flips"], d.get("gpu_ms", "?"), "100", d.get("draws", "?"),
+                d.get("uber_pct", "?"), d.get("spec_pct", "?")))
+
+
 def audio_line(r):
     """One line about sound: the AUDIO diagnostics line when there is one (ADR 0039), else the AUDIO_STATS milestone."""
     a = r.audio
@@ -650,6 +685,7 @@ def render(r, syms=None, top=8):
     if r.io:
         p("io: %s" % r.io[:150])
     render_pipelines(r, p)
+    render_gpu_passes(r, p)
     p(audio_line(r))
     render_prof(r, p, syms or [], top)
     p("stalls: %d%s" % (len(r.stalls), "" if not r.stalls else " (last: %s)" % r.stalls[-1][:110]))

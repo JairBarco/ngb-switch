@@ -216,8 +216,11 @@ TEST(scene_classes_and_per_class_percentiles) {
         w.render = worst_render;
         p.frame(t0 + 500, w);
     };
+    CHECK(g_prof_active.load());
     scene(kWaitVblank, kRenderIdle, 16.7, 1);   // menu
     scene(kWaitFlip, kParse, 33.3, 60);         // gameplay: render bound
+    // rc11: the scene just closed (the menu one, when the gameplay scene began) is published for per-flip consumers
+    CHECK(g_scene_closed.load() == ((1u << 4) | static_cast<unsigned>(kClsMenu)));
     scene(kWaitFlip, kParse, 50.0, 70);         // gameplay, missing 30 fps
     scene(kShim, kRenderIdle, 16.7, 1);         // movie (the kernels run in the shim zone)
     scene(kWaitObject, kRenderIdle, 300, 1);    // loading
