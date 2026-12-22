@@ -30,6 +30,7 @@
 #include "ngb_rt.h"
 #include "posix_fault_host.hpp"
 #include "apu_ab.hpp"
+#include "apu_reverb.hpp"
 #include "archive_vfs.hpp"
 #include "crash_context.hpp"
 #include "posix_vfs.hpp"
@@ -1310,4 +1311,30 @@ std::string format_report(const BootReport& r) {
     return s;
 }
 
+// The sound library's I3DL2 listener call (ADR 0047, per-scene room reverb), as the public API declares it: stdcall
+// (this, const listener block*, apply flags). Only reads: the twelve words of the block go to I3dl2ListenerBox.
+bool i3dl2_listener_peek() {
+    if (!g || !g->kernel) return false;
+    uint32_t gpr[8];
+    ngb_rt_gpr_get(gpr);
+    const uint32_t esp = gpr[3];  // at the return address
+    auto& mem = g->kernel->mem;
+    if (!mem.valid(esp, 16)) return false;
+    const uint32_t block = mem.rd32(esp + 8);
+    if (!mem.valid(block, 4 * dev::kI3dl2ListenerWords)) return false;
+    uint32_t w[dev::kI3dl2ListenerWords];
+    for (unsigned i = 0; i < dev::kI3dl2ListenerWords; ++i) w[i] = mem.rd32(block + 4 * i);
+    dev::I3dl2Params p;
+    if (!dev::i3dl2_from_listener(w, &p)) return false;
+    dev::I3dl2ListenerBox::get().post(p);
+    return true;
+}
+
 }  // namespace ngb::boot
+
+// hooks.json hook (`fallback: true`) for the title's copy of the sound library's I3DL2 listener call; which guest
+// function that is stays in the local annotation set. Always returns 0: the lifted body runs unchanged.
+extern "C" int ngb_apu_i3dl2_listener_hook(void) {
+    ngb::boot::i3dl2_listener_peek();
+    return 0;
+}

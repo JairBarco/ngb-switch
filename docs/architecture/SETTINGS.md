@@ -32,7 +32,8 @@ v11 adds `[general]` `profile` (bool, false) and `profile_hz` (20-2000, 500): th
 
 v12 adds `[audio]` `room_reverb` (bool, false): the I3DL2 room reverb on the 3D sounds (ADR 0047), the "Room reverb"
 toggle on the General page, live; `NGB_APU_REVERB=1` / `=0` in ngb-env.txt overrides it. Migration 11 to 12 changes
-nothing.
+nothing. With the reverb on it follows the title's own I3DL2 environment per scene when the local annotation set hooks
+the title's listener call (ADR 0047, "Per-scene parameters"); `NGB_APU_REVERB_SCENE=0` keeps the default environment.
 
 v13 adds, per profile, `upscaling` (bool, false): the FSR1 upscaler (AMD FidelityFX EASU + RCAS, MIT, docs/ATTRIBUTION.md)
 in the compositor, from the render size to the screen instead of the linear blit. Used only while the profile matches the

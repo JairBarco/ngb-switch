@@ -56,5 +56,24 @@ default environment are not decoded. The founder's A/B decides the default.
 - Good: 3D sounds get the room the original gives them, behind a toggle the founder can flip in game.
 - Bad: one fixed environment for every scene (the title may switch presets per area: not seen in the first 340 s); no
   HRTF (3D sounds stay centred).
-- Follow-up: if the founder keeps it on, decode the per-scene listener updates (a breakpoint on the library's I3DL2
-  call in a local annotation set) and drive `I3dl2Reverb::set` from them.
+- Follow-up (done 2026-12-22, next section): decode the per-scene listener updates and drive the reverb from them.
+
+## Per-scene parameters (2026-12-22)
+
+The title does change its environment: it calls the sound library's I3DL2 listener function (the public call: this,
+a pointer to the twelve-word listener block, an apply flag) with one of the environments of its own table when an
+area's script asks for it. The "live copy" above was the library's constant default, not the listener in use.
+
+- Binding: a `hooks.json` entry of the local annotation set (`fallback: true`, hook `ngb_apu_i3dl2_listener_hook`) on
+  the title's copy of that library function. The address is title data: it is in the annotation set only. Without the
+  entry nothing changes (the default environment, as before).
+- The hook (`rt_boot.cpp`) only reads: the block's twelve words, decoded and clamped to the I3DL2 ranges by
+  `i3dl2_from_listener` (`apu_reverb.hpp`; a block with a non-finite float is ignored), posted to `I3dl2ListenerBox`.
+  It returns 0, so the lifted function runs as before.
+- `ApuAudio` binds to the box. A new value is remembered; while the reverb is on, a reverb with the new parameters is
+  prepared on the calling thread (the impulse-response measurement is too long for the audio thread) and the audio
+  thread swaps it in before its next frame (a try-lock, no allocation). The old tail ends at the swap.
+- Switches: none new in the menu. `NGB_APU_REVERB_SCENE=0` (ngb-env.txt) keeps the default environment. The reverb
+  itself stays off by default; with it off the output is bit for bit the same.
+- Diagnostics: one `APU_I3DL2` line per change (count, guest time, every parameter, whether the reverb is on).
+

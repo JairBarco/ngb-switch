@@ -520,6 +520,131 @@ TEST(room_reverb_toggles_live_and_parses) {
     CHECK(o.reverb);
 }
 
+// ---- Per-scene reverb parameters: the title's I3DL2 listener block (ADR 0047) ----------------------------------------
+namespace {
+// A listener block as the library call gets it: twelve little-endian words (integers and floats).
+struct Block {
+    uint32_t w[dev::kI3dl2ListenerWords];
+    Block(int room, int room_hf, float rolloff, float decay, float hf_ratio, int refl, float refl_delay, int reverb,
+          float reverb_delay, float diffusion, float density, float hf_ref) {
+        const auto f = [](float v) { uint32_t b; std::memcpy(&b, &v, 4); return b; };
+        const uint32_t v[dev::kI3dl2ListenerWords] = {uint32_t(room), uint32_t(room_hf), f(rolloff), f(decay), f(hf_ratio),
+            uint32_t(refl), f(refl_delay), uint32_t(reverb), f(reverb_delay), f(diffusion), f(density), f(hf_ref)};
+        std::memcpy(w, v, sizeof w);
+    }
+};
+// Two environments of the public I3DL2 preset list.
+const Block kEnvDefault(-1000, -100, 0.0f, 1.49f, 0.83f, -2602, 0.007f, 200, 0.011f, 100.0f, 100.0f, 5000.0f);
+const Block kEnvCave(-1000, 0, 0.0f, 2.91f, 1.30f, -602, 0.015f, -302, 0.022f, 100.0f, 100.0f, 5000.0f);
+dev::I3dl2Params params(const Block& b) {
+    dev::I3dl2Params p;
+    CHECK(dev::i3dl2_from_listener(b.w, &p));
+    return p;
+}
+// burst() with the reverb on and a listener post: before the engine exists (`early`), or once it runs.
+std::vector<int16_t> burst_env(const Block* env, bool early, dev::ApuAudio::Options o, bool toggle = false,
+                               dev::ApuAudio::ListenerStats* ls = nullptr) {
+    dev::I3dl2ListenerBox::get().reset();
+    if (env && early) dev::I3dl2ListenerBox::get().post(params(*env));
+    Capture cap;
+    Rig r(&cap, o);
+    if (env && !early) dev::I3dl2ListenerBox::get().post(params(*env));
+    if (toggle) r.audio.set_reverb(true);
+    for (int i = 0; i < 480; ++i) wr16(kData + 2 * i, int16_t((i * 7919) % 16000 - 8000));
+    r.voice(70, Rig::fmt(1, 1, false, false, 1), 0, 0, 479, 0, kSendBins, kDirectAndSend);
+    r.run(1500);
+    if (ls) *ls = r.audio.listener_stats();
+    std::vector<int16_t> l(cap.frames());
+    for (size_t k = 0; k < l.size(); ++k) l[k] = cap.l(k);
+    dev::I3dl2ListenerBox::get().reset();
+    return l;
+}
+dev::ApuAudio::Options reverb_opts(bool on = true, bool scene = true) {
+    dev::ApuAudio::Options o;
+    o.reverb = on;
+    o.reverb_scene = scene;
+    return o;
+}
+}  // namespace
+
+TEST(i3dl2_listener_block_maps_to_the_reverb_parameters) {
+    CHECK(params(kEnvDefault) == dev::I3dl2Params::defaults());
+    const dev::I3dl2Params c = params(kEnvCave);
+    CHECK(c.room_mb == -1000 && c.room_hf_mb == 0 && c.decay_s == 2.91f && c.decay_hf_ratio == 1.30f);
+    CHECK(c.reflections_mb == -602 && c.reflections_delay_s == 0.015f && c.reverb_mb == -302 && c.reverb_delay_s == 0.022f);
+    CHECK(c.diffusion == 100.0f && c.density == 100.0f && c.hf_ref == 5000.0f);
+    CHECK(c != dev::I3dl2Params::defaults());
+    // Out-of-range values are clamped to the I3DL2 ranges.
+    const dev::I3dl2Params w = params(Block(500, -20000, 0.0f, 90.0f, 0.0f, 5000, 2.0f, 9000, -1.0f, 300.0f, -5.0f, 1e6f));
+    CHECK(w.room_mb == 0 && w.room_hf_mb == -10000 && w.decay_s == 20.0f && w.decay_hf_ratio == 0.1f);
+    CHECK(w.reflections_mb == 1000 && w.reflections_delay_s == 0.3f && w.reverb_mb == 2000 && w.reverb_delay_s == 0.0f);
+    CHECK(w.diffusion == 100.0f && w.density == 0.0f && w.hf_ref == 20000.0f);
+    // A block with a float that is not finite is not a listener block: refused, the output untouched.
+    Block bad = kEnvCave;
+    bad.w[3] = 0x7FC00000u;  // decay time NaN
+    dev::I3dl2Params keep;
+    keep.decay_s = 7.0f;
+    CHECK(!dev::i3dl2_from_listener(bad.w, &keep) && keep.decay_s == 7.0f);
+    bad = kEnvCave;
+    bad.w[11] = 0x7F800000u;  // HF reference infinite
+    CHECK(!dev::i3dl2_from_listener(bad.w, &keep));
+    // The flag.
+    const auto fl = dev::ApuAbFlags::parse([](const char* k) { return std::strcmp(k, "NGB_APU_REVERB_SCENE") ? nullptr : "0"; });
+    CHECK(fl.reverb_scene_off && fl.describe() == "NGB_APU_REVERB_SCENE=0");
+    dev::ApuAudio::Options o;
+    CHECK(o.reverb_scene);
+    o.apply(fl);
+    CHECK(!o.reverb_scene && !o.reverb);
+}
+
+TEST(room_reverb_follows_the_titles_listener) {
+    const std::vector<int16_t> def = burst_env(nullptr, false, reverb_opts());
+    CHECK(def == burst(true, kDirectAndSend));  // no listener call: the default environment, as before
+    dev::ApuAudio::ListenerStats ls;
+    const std::vector<int16_t> cave = burst_env(&kEnvCave, false, reverb_opts(), false, &ls);
+    CHECK(ls.calls == 1 && ls.changes == 1 && ls.applied == 1 && ls.have && ls.latest.decay_s == 2.91f);
+    CHECK(cave != def);
+    // The cave's tail is longer (decay 2.91 s against 1.49 s): less decay between the two windows.
+    const double d_def = 10 * std::log10(energy(def, 38400, 48000) / energy(def, 9600, 19200));
+    const double d_cave = 10 * std::log10(energy(cave, 38400, 48000) / energy(cave, 9600, 19200));
+    std::printf("  tail 800-1000 ms rel. 200-400 ms: default %.1f dB, cave %.1f dB\n", d_def, d_cave);
+    CHECK(d_def < -20.0 && d_def > -30.0);   // 60 dB per 1.49 s over 0.6 s: about -24 dB
+    CHECK(d_cave < -8.0 && d_cave > -16.0);  // 60 dB per 2.91 s over 0.6 s: about -12 dB
+    // A call made before the engine exists is replayed; a repeat of the same values changes nothing.
+    CHECK(burst_env(&kEnvCave, true, reverb_opts()) == cave);
+    // The default environment posted by the title is the default.
+    CHECK(burst_env(&kEnvDefault, false, reverb_opts()) == def);
+    // NGB_APU_REVERB_SCENE=0: the default environment whatever the title asks for.
+    CHECK(burst_env(&kEnvCave, false, reverb_opts(true, false), false, &ls) == def);
+    CHECK(ls.calls == 0);
+    // Reverb off: the call is remembered, the output is the dry one bit for bit; turned on live, the cave is heard.
+    CHECK(burst_env(&kEnvCave, false, reverb_opts(false), false, &ls) == burst(false, kDirectAndSend));
+    CHECK(ls.changes == 1 && ls.applied == 0);
+    CHECK(burst_env(&kEnvCave, false, reverb_opts(false), true) == cave);
+}
+
+TEST(listener_changes_are_reported_once_each) {
+    dev::I3dl2ListenerBox::get().reset();
+    Capture cap;
+    Rig r(&cap, reverb_opts());
+    std::vector<std::string> lines;
+    CHECK(r.audio.listener_lines(&lines) == 0);
+    dev::I3dl2ListenerBox::get().post(params(kEnvCave));
+    dev::I3dl2ListenerBox::get().post(params(kEnvCave));  // the same again: a call, not a change
+    dev::I3dl2ListenerBox::get().post(params(kEnvDefault));
+    CHECK(r.audio.listener_lines(&lines) == 2 && lines.size() == 2);
+    CHECK(lines[0].find("APU_I3DL2 n=1 ") == 0 && lines[0].find(" decay_s=2.91 ") != std::string::npos);
+    CHECK(lines[0].find(" room_hf=0 ") != std::string::npos && lines[0].find(" refl=-602 refl_delay_ms=15 ") != std::string::npos);
+    CHECK(lines[1].find("APU_I3DL2 n=2 ") == 0 && lines[1].find(" decay_s=1.49 ") != std::string::npos);
+    CHECK(r.audio.listener_lines(&lines) == 0);
+    const auto ls = r.audio.listener_stats();
+    CHECK(ls.calls == 3 && ls.changes == 2);
+    r.run(10);
+    CHECK(r.audio.listener_stats().applied == 1);  // the two prepared in a row: the audio thread takes the latest
+    CHECK(r.audio.mixer().reverb_params() == dev::I3dl2Params::defaults());
+    dev::I3dl2ListenerBox::get().reset();
+}
+
 TEST(scalar_flag_selects_the_scalar_mixer_and_gives_the_same_bits) {
     dev::ApuAudio::Options o;
     o.apply(dev::ApuAbFlags::parse([](const char* k) -> const char* {
