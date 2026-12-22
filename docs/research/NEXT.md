@@ -26,4 +26,5 @@ the same pattern (level 4 from 36 s, M1 67.3 % -> 65.0 %).
 Test plan: a `tests/gfx/test_stable30.cpp` case that feeds a CPU-bound / judder frame-time stream after a run of steps
 down and expects the level back up within N windows plus the lockout; then the same host pair (mode off / on) on
 `gameplay-long.txt`, where the time at level 4 should fall to a few windows. Console answer: the `STABLE30` line
-(`time_s=`, `down=`, `up=`, `reverts=`) with `GFRAME_VBL`, `FRAMES` and `WORST` from one run on and one off.
+(`time_s=`, `down=`, `up=`, `reverts=`) with `UNDER30` (M1 `m1_pct`, M2 `win_under`, M3 `judder_pm`;
+[UNDER30.md](../perf/UNDER30.md)), `GFRAME_VBL`, `FRAMES` and `WORST` from one run on and one off.

@@ -148,8 +148,8 @@ switch/ngb-switch/, one KEY=VALUE per line. An unknown key is ignored (boot log:
                             model it did not help CPU-bound or judder scenes and lowered the resolution for no gain; the
                             console may differ (it could help where the GPU is the limit). Two runs, same fight, same
                             save, 3-5 minutes: run A Stable 30 on, run B off; Export logs after each. Send STABLE30 (run
-                            A: level, seconds per level, steps) and GFRAME_VBL, FRAMES, WORST, HITCH (both runs). Info
-                            page "Stable 30 (EXPERIMENTAL)" shows the level. There is no UNDER30 line on the console.
+                            A: level, seconds per level, steps) and UNDER30 (cls=gameplay and cls=all), GFRAME_VBL,
+                            FRAMES, WORST, HITCH (both runs). Info page "Stable 30 (EXPERIMENTAL)" shows the level.
   NGB_IO_NONBLOCK=1         a slow file read no longer freezes the whole game: fewer hitches in loads and scene changes?
   NGB_IO_SCENE=64           read the next scene's files ahead (needs the learned list): shorter loads? (no change in the picture)
   NGB_PGRAPH_STAGING_KEEP=1 keep texture upload buffers grown: fewer short stops when many textures load together?
