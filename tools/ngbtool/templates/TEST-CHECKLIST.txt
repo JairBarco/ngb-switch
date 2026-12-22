@@ -6,7 +6,7 @@ NRO sha256 @NRO_SHA@
 NRO size   @NRO_BYTES@ bytes
 Package    @CREATED@, game files: @GAME_MODE@
 @PROFILE_NOTE@
-rc10 REPLACES rc9. Install it as INSTALL.txt says (rsync -rtv, not a Finder drag), run in application mode (hold R while
+rc11 REPLACES rc10. Install it as INSTALL.txt says (rsync -rtv, not a Finder drag), run in application mode (hold R while
 opening a game), at the default settings, with the console charged or on the charger. Write this sha256 on every
 report. Tick each line PASS, FAIL or SKIP with a short note. No ngb-env.txt unless a test asks for it.
 
@@ -40,7 +40,7 @@ Tests
                        same fight docked if you can.
 @OVERCLOCK_LINE@
 
-What is new in rc10 (since rc9)
+What is new in rc11 (since rc10)
 -------------------------------
   - Official performance configuration and CPU boost at boot (clocks).
   - First-time setup is a notice, not the "could not start" screen; a failed start writes a BOOT_FAIL line.
