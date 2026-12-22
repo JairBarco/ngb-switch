@@ -73,3 +73,9 @@ at all at the transition, cold or warm cache.
 
 The rc10 console log agrees on what is left: of its first 30 `HITCH` lines, the 15 with a compile in flight
 (`queue` > 0, no draw wait) carry 72 % of the hitch time.
+
+Fight route (same setup, 420 s, cache warmed by the mission-1 route only): 258 stall frames, 20.7 s. One event stands
+out, the first attacks at 320-339 s: 35 frames up to 436 ms, 7.7 s, of which 6.6 s is the record thread in draw waits
+(46 on-demand compiles, 23 waits at the 410 ms frame cap, 647 skipped draws) for pipelines that the warming route never
+drew. That is recipe coverage, the shader lever again; outside it the fight has the same 50-76 ms frames as above
+(texture upload 71 ms and texture hash/decode 131 ms in the whole run).
