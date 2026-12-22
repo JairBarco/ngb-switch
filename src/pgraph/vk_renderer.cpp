@@ -1929,6 +1929,10 @@ void VkNvRenderer::drain_done() {
             } else if (!pipes_.emplace(d.key, d.pipe).second) {
                 vk_.DestroyPipeline(dev_, d.pipe, nullptr);
             } else {
+                if ((std::get<5>(d.key) & kBumpKey) && cache_fs_) {   // a bump twin's recipe is built (prewarmed.bin)
+                    auto rk = recipe_by_key_.find(d.key);
+                    if (rk != recipe_by_key_.end() && rk->second) done_keys_.insert(rk->second->key);
+                }
                 ++pstats_.uber_built;
                 pstats_.uber_compile_ms += d.ms;
                 if (d.hit > 0) ++pstats_.cache_hits;
@@ -2240,6 +2244,19 @@ void VkNvRenderer::release_prewarm(std::vector<gfx::PrewarmItem> items) {
         // Portability (rc10): a recipe recorded elsewhere (the Mac harness's shipped list, another MSAA setting) names
         // the sample count it was drawn with; draws here go to targets with this renderer's count.
         std::get<7>(k) = it.samples ? static_cast<unsigned>(it.samples) : static_cast<unsigned>(samples_);
+        if (std::get<5>(k) & kBumpKey) {
+            // A bump twin (recorded by a bump draw): the uber shader's bump variant only, no specialised pipeline.
+            std::get<9>(k) = 0;
+            if (cache_fs_ && !recipe_by_key_.count(k)) recipe_by_key_[k] = note_recipe(encode_req(k, gfx::SpecConstants{}), 0, nullptr);
+            if (!requested_.count(k) && pipes_.find(k) == pipes_.end()) {
+                request_uber(k, true);
+                if (requested_.count(k)) {
+                    ++pstats_.prewarm_released;
+                    ++pstats_.bump_prewarmed;
+                }
+            }
+            continue;
+        }
         std::get<9>(k) = spec_id_of(spec);
         const std::size_t before = pstats_.spec_requested;
         PipeKey uk = k;
@@ -2966,10 +2983,29 @@ void VkNvRenderer::draw_internal(const NvSurface& s, const NvDrawState& st, cons
                   static_cast<std::uint64_t>(z.op_zfail & 7) << 36 | static_cast<std::uint64_t>(z.op_zpass & 7) << 39;
     }
     if (dynstate_) raw_zk_.insert(zk);
-    const PipeKey key{st.blend.enable, st.blend.sfactor, st.blend.dfactor, st.blend.equation, st.color_mask,
-                      (dynstate_ ? (zk & kDynKeep) : zk) | (bump_draw ? kBumpKey : 0),
-                      zt ? s.zeta_format : 0u, static_cast<unsigned>(tgt->samples),
-                      vp ? kVpVertexKey : ff ? (ff_specialise_ ? ff->variant.key() : 3u << 30) : 0u, 0u};
+    PipeKey key{st.blend.enable, st.blend.sfactor, st.blend.dfactor, st.blend.equation, st.color_mask,
+                (dynstate_ ? (zk & kDynKeep) : zk) | (bump_draw ? kBumpKey : 0),
+                zt ? s.zeta_format : 0u, static_cast<unsigned>(tgt->samples),
+                vp ? kVpVertexKey : ff ? (ff_specialise_ ? ff->variant.key() : 3u << 30) : 0u, 0u};
+    if (bump_draw && spec_mode_ != SpecPipelines::Off) {
+        // The bump twin is a recipe of its own (the key with kBumpKey, no specialisation constants): recorded so the
+        // next launch's prewarm builds it before the first bump draw. While it is still compiling (async), the draw
+        // goes through the ordinary pipelines for this state with the stage as project2d (no offset) instead of
+        // being skipped or waited for.
+        drain_done();
+        if (cache_fs_ && !recipe_by_key_.count(key)) recipe_by_key_[key] = note_recipe(encode_req(key, gfx::SpecConstants{}), 0, nullptr);
+        if (cache_fs_) note_use(key);
+        if (async_uber_ && spec_mode_ == SpecPipelines::Async && worker_.joinable() && !uber_failed_.count(key) &&
+            pipes_.find(key) == pipes_.end()) {
+            request_uber(key, false);
+            drain_done();
+            if (pipes_.find(key) == pipes_.end()) {
+                bump_draw = false;
+                std::get<5>(key) &= ~kBumpKey;
+                ++pstats_.bump_fallback_draws;
+            }
+        }
+    }
     // Combiner: the specialised pipeline for this state when it is built, else the uber pipeline (UBO interpreter)
     // while the worker compiles it (ADR 0028 option 4).
     PhaseTimer pipe_phase(work_.ns_pipe);

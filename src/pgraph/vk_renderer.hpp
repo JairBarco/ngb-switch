@@ -220,6 +220,9 @@ public:
         // Compile cost seen from the render thread (docs/perf/HITCHES.md): what a frame could have waited on.
         std::uint64_t uber_built = 0;          // uber pipelines built on the worker
         double uber_compile_ms = 0;            // worker time for them
+        // Bump-env draws (pgraph_bump.glsl): twins queued by the prewarm, and draws that went through the ordinary
+        // pipelines (no offset) while their twin was compiling.
+        std::uint64_t bump_prewarmed = 0, bump_fallback_draws = 0;
         std::uint64_t skipped_draws = 0;       // draws dropped because their uber pipeline was still compiling
         std::uint64_t draw_waits = 0;          // draws that waited for their uber twin instead (DrawWait)
         double draw_wait_ms = 0, draw_wait_max_ms = 0;

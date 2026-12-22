@@ -275,8 +275,8 @@ private:
     std::array<std::uint32_t, 8> color_icw_{}, color_ocw_{}, alpha_icw_{}, alpha_ocw_{}, factor0_{}, factor1_{};
     std::uint32_t final_cw0_ = 0, final_cw1_ = 0, spec_fog_factor_[2] = {0, 0}, combiner_ctl_ = 1, stage_program_ = 0;
     std::uint32_t other_stage_input_ = 0;   // SET_SHADER_OTHER_STAGE_INPUT: stage 2's source in bits 16-19, stage 3's in 20-23
-    // NGB_PGRAPH_BUMPMAP=1: SZ_G8B8 decoded and modes 6/7 drawn as bump-env stages (off: undecoded / project2d, the rc10
-    // image). Read once.
+    // SZ_G8B8 decoded and modes 6/7 drawn as bump-env stages (on since rc11, GFX-RC11-1). NGB_PGRAPH_BUMPMAP=0:
+    // undecoded / project2d, the rc10 image. Read once.
     static bool bumpmap_enabled();
     std::array<Tex, 4> tex_{};
     // dma, offset, format, control1 (pitch), rect, palette
