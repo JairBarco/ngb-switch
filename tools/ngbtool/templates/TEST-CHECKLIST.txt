@@ -88,6 +88,7 @@ switch/ngb-switch/, one KEY=VALUE per line. An unknown key is ignored (boot log:
   NGB_PGRAPH_MOVIE=0        movie frames through the texture cache (rc10): stutter or flash in movies?
   NGB_PGRAPH_TARGET_PARK=0  GPU drained on a resolution change (rc10): a stop when docking or changing the preset?
   NGB_PGRAPH_FSR=1          upscaler on (Performance preset only; =0 forces it off): sharper? artefacts at edges?
+  NGB_PGRAPH_FSR_MOVIE=0    movie upscaling off (on by default): movies softer? any stutter difference in movies?
   NGB_PGRAPH_DYNSTATE=1     extended dynamic state (only when VK_FEATURES says the console has it): any change?
   NGB_GAME_SPEED_LIGHT=0    quiet scenes slow to return to 60 (rc10): is rc11 smoother after fights?
   NGB_PGRAPH_PRESENT_COPY=1 the old present path

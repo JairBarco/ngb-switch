@@ -446,6 +446,11 @@ std::unique_ptr<HostFrames> HostFrames::start(const Options& o, std::string* err
         if (const char* v = std::getenv("NGB_PGRAPH_ANISO")) q.anisotropy = std::atoi(v);
         if (const char* v = std::getenv("NGB_PGRAPH_MSAA")) q.msaa = std::atoi(v);
         if (const char* v = std::getenv("NGB_PGRAPH_PCF")) q.shadow_pcf = v[0] != '0';   // rc10.1: shadow 2x2 PCF A/B
+        // Movie upscaling (settings v14, default on as on the console): NGB_PGRAPH_FSR_MOVIE=0 off, =1 on.
+        {
+            const gfx::FsrOverride mo = gfx::fsr_override_from(std::getenv("NGB_PGRAPH_FSR_MOVIE"));
+            if (mo != gfx::FsrOverride::None) q.movie_fsr = mo == gfx::FsrOverride::On;
+        }
         // MEM-7: texture-cache cap in MiB (default: the renderer's 256, the application plan's cap).
         if (const char* v = std::getenv("NGB_PGRAPH_TEX_BUDGET_MB"))
             impl->vk.set_texture_budget(static_cast<std::uint64_t>(std::atof(v) * 1048576.0));
@@ -744,9 +749,11 @@ std::string HostFrames::summary() const {
                       (unsigned long long)(impl_->vk.upload_budget() / 1024u));
         out += t;
         // rc11 movie frames: ring uploads, draws that found the frame in the ring, ring images made, their bytes.
-        std::snprintf(t, sizeof t, "\npgraph: movie uploads=%llu hits=%llu images=%llu mb=%.1f",
+        std::snprintf(t, sizeof t, "\npgraph: movie uploads=%llu hits=%llu images=%llu mb=%.1f fsr=%llu fsr_hits=%llu%s%s",
                       (unsigned long long)w.movie_uploads, (unsigned long long)w.movie_hits,
-                      (unsigned long long)w.movie_images, impl_->vk.movie_bytes() / 1048576.0);
+                      (unsigned long long)w.movie_images, impl_->vk.movie_bytes() / 1048576.0,
+                      (unsigned long long)w.movie_fsr, (unsigned long long)w.movie_fsr_hits,
+                      impl_->vk.movie_fsr_error().empty() ? "" : " fsr_error=", impl_->vk.movie_fsr_error().c_str());
         out += t;
     }
     {

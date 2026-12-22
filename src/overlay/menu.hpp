@@ -48,7 +48,7 @@ enum class Field : int {
     // custom controls: the Switch button that drives each Xbox input (settings::XboxInput order), shown only for layout Custom
     MapA, MapB, MapX, MapY, MapBlack, MapWhite, MapStart, MapBack, MapLT, MapRT, MapLThumb, MapRThumb,
     // per profile
-    ResPreset, ResScale, Aniso, Shadows, Bloom, PostProcessing, Widescreen, FpsMode, VSync, Msaa, Upscaling, LowerDetail,
+    ResPreset, ResScale, Aniso, Shadows, Bloom, PostProcessing, Widescreen, FpsMode, VSync, Msaa, Upscaling, MovieUpscaling, LowerDetail,
     // view-only / actions / info
     EditProfile, Quality, QualityNote, OcWarn1, OcWarn2, OcDesc, OcNote, Diagram0, Diagram1, Diagram2, ActResetCustom, ActSave, ActApply, ActDiscard, ActResetPage, ActResetAll, ActOverwrite, ActExit, Info,
     Count

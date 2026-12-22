@@ -10,7 +10,7 @@
 
 namespace ngb::settings {
 
-constexpr int kConfigVersion = 13;
+constexpr int kConfigVersion = 14;
 
 enum class OperationMode { Handheld, Docked };
 enum class ProfileSelect { Auto, Handheld, Docked };  // Auto follows the console's operation mode
@@ -89,6 +89,9 @@ struct GraphicsProfile {
     // v13: FSR1 upscaler (AMD FidelityFX EASU + RCAS) from the render size to the screen. Opt-in, and used only while the
     // profile matches the Performance preset (gfx::fsr_active); not part of any preset bundle.
     bool upscaling = false;
+    // v14: FSR1 on movie frames only (pgraph::GpuFrame::movie), on every preset, when the frame is scaled up to the
+    // screen (gfx::movie_fsr_active). On by default; not part of any preset bundle.
+    bool movie_upscaling = true;
     int fps_cap() const { return fps_mode == FpsMode::Fps60 ? 60 : 30; }  // presented frames per second
 };
 
