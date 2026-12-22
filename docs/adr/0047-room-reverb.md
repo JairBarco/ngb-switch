@@ -77,3 +77,23 @@ area's script asks for it. The "live copy" above was the library's constant defa
   itself stays off by default; with it off the output is bit for bit the same.
 - Diagnostics: one `APU_I3DL2` line per change (count, guest time, every parameter, whether the reverb is on).
 
+Measured on the host harness (M1, console memory layout, deterministic capture, 420 s from New Game into the first
+mission, the hook bound by a local annotation entry):
+
+- Reverb off: 840 of 840 sampled frames and the audio capture are identical to main without the hook.
+- The title makes 13 listener calls, 6 of them changes: an open-air environment at boot (decay 1.49 s, HF ratio 0.50,
+  reflections -2466 mB at 179 ms, diffusion 21 %), the I3DL2 default when the mission loads, then the mission's first
+  area (decay 1.65 s, HF ratio 1.50, reflections -1363 mB at 8 ms, reverb -1153 mB at 12 ms), and the same three again
+  when the area restarts after its opening scene. Reverb on: 5 reverbs swapped in (two calls in a row count once),
+  frames identical to reverb off.
+- Cost: `mix_ms_per_5ms_block` 0.0109 off, 0.0128 on (M1): +0.4 % of an A57 core with the x10 console proxy.
+  Preparing a reverb takes 0.2 to 1.2 ms on the M1 (decay 0.4 to 10 s), on the calling thread.
+- Stall harness (real time from boot, `guest-stall:3000:400`, the same 230 s route, sinc): 11 underruns and 1.8 s
+  concealed with the reverb off, 7 and 1.0 s, then 6 and 0.8 s in two runs with it on. The underruns are the route's
+  own (loading stalls); following the listener adds none.
+- The stand-in's decay per environment (impulse response, Schroeder fit): 1.37 s for 1.49 s, 2.91 s for 2.91 s (the
+  I3DL2 cave), 8.9 s for 10.05 s, 0.38 s for 0.4 s.
+- Not measured: an area that asks for a cave or a hall environment. The harness's scripted input does not get past the
+  first area's climb, so which areas use which environment is not known; the title's table holds them (decay 0.17 to
+  10 s) and the same call carries them.
+
