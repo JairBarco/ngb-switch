@@ -105,6 +105,21 @@ def main():
                             "held_ms=0 holds_given_up=0 stall_pauses=7 stall_ms=2800\n")
         r = run([av])
         check("holds 0 (0 ms held, 0 given up) | stall pauses 7 (2800 ms)" in r.stdout, "stall pauses (ADR 0046)")
+        gp = os.path.join(d, "diag-003.txt")   # rc11 R1/R3: the GPU_PASSES table and the stage-module counts
+        open(gp, "w").write("BUILD x\n== periodic t=60s dock=handheld preset=balanced overclock=off ==\n"
+                            "PIPELINES recipes=1 skipped=0 prewarmed=1 prewarm_ms=1.0 ondemand=0 built=40 stage_pipelines=40 "
+                            "stage_vs=3 stage_fs=25 stage_per_pipeline=0.70 stage_cls=loading:30/2/20,gameplay:10/1/5\n"
+                            "GPU_PASSES v=2 ts_valid_bits=64 period_ns=1.000 compute_graphics=1 every_s=60 up_s=60 profiler=1\n"
+                            "GPU_PASSES cls=gameplay flips=2400 gpu_ms=18.50/24.10 draws=812 spec_pct=94.1 uber_pct=5.9\n"
+                            "GPU_PASSES cls=gameplay pass=pass:960x720z ms=12.100/16.400 in_pct=100 draws=700 uber_pct=4.0\n"
+                            "GPU_PASSES cls=gameplay pass=upload ms=0.410/1.900 in_pct=35 draws=0 uber_pct=0.0\n")
+        r = run([gp])
+        check("gpu passes (NGB_PGRAPH_GPU_PASSES=1, up 60 s; timestamps: valid bits 64, period 1.000 ns, profiler 1)" in r.stdout,
+              "GPU_PASSES header")
+        check("ALL (2400 flips)" in r.stdout and "18.50/24.10" in r.stdout and "(spec 94.1 %)" in r.stdout, "GPU_PASSES class row")
+        check("pass:960x720z" in r.stdout and "12.100/16.400" in r.stdout, "GPU_PASSES pass row")
+        check("stage modules: 3 vertex + 25 fragment for 40 pipelines (0.70 per pipeline); per class pipelines/new vs/new fs: "
+              "loading:30/2/20,gameplay:10/1/5" in r.stdout, "stage-module counts")
         plain = os.path.join(d, "plain.txt")
         open(plain, "w").write("BUILD x\n")
         r = run([plain])

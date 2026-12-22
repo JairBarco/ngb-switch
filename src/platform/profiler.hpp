@@ -102,6 +102,9 @@ private:
 class Profiler {
 public:
     explicit Profiler(const Config& c = Config());
+    ~Profiler();
+    Profiler(const Profiler&) = delete;
+    Profiler& operator=(const Profiler&) = delete;
     const Config& config() const { return cfg_; }
 
     // Optional symbol table: sorted function start offsets and the end offset of the last one. With it samples are keyed

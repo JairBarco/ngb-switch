@@ -451,8 +451,22 @@ bool VkNvRenderer::init_common() {
         (i ? z24_sampled_ : z16_sampled_) = (fp.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT) != 0;
     }
     if (!queue_) vk_.GetDeviceQueue(dev_, qfi_, 0, &queue_);
-    // GPU time per submit (local measurement): two timestamps per context when the device has them.
-    if (props.limits.timestampComputeAndGraphics && props.limits.timestampPeriod > 0 && vk_.CreateQueryPool) {
+    // GPU time per submit (local measurement): two timestamps per context when the device has them. What decides is
+    // the queue family's timestampValidBits (a family with valid bits writes timestamps whatever
+    // timestampComputeAndGraphics says, which only promises it for every graphics and compute family); results are
+    // masked to those bits (gpu_ts_delta). rc11 R1: the console's NXVK reports both in the GPU_PASSES header line.
+    {
+        std::uint32_t qc = 0;
+        if (vk_.GetPhysicalDeviceQueueFamilyProperties) vk_.GetPhysicalDeviceQueueFamilyProperties(phys_, &qc, nullptr);
+        std::vector<VkQueueFamilyProperties> qf(qc);
+        if (qc) vk_.GetPhysicalDeviceQueueFamilyProperties(phys_, &qc, qf.data());
+        ts_bits_ = qfi_ < qc ? qf[qfi_].timestampValidBits : (props.limits.timestampComputeAndGraphics ? 64u : 0u);
+        char t[128];
+        std::snprintf(t, sizeof t, "ts_valid_bits=%u period_ns=%.3f compute_graphics=%d", ts_bits_,
+                      static_cast<double>(props.limits.timestampPeriod), props.limits.timestampComputeAndGraphics ? 1 : 0);
+        ts_status_ = t;
+    }
+    if (ts_bits_ > 0 && props.limits.timestampPeriod > 0 && vk_.CreateQueryPool) {
         VkQueryPoolCreateInfo qi{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
         qi.queryType = VK_QUERY_TYPE_TIMESTAMP;
         // NGB_PGRAPH_GPU_PASSES=1: room for a timestamp at every pass and transfer boundary (gpu_pass_prof.hpp).
@@ -1043,8 +1057,9 @@ void VkNvRenderer::collect_gpu_time(VkQueryPool qp, bool* timed, std::vector<Gpu
     *timed = false;
     std::uint64_t t[2] = {0, 0};
     if (vk_.GetQueryPoolResults(dev_, qp, 0, 2, sizeof t, t, sizeof t[0], VK_QUERY_RESULT_64_BIT) == VK_SUCCESS &&
-        t[1] >= t[0]) {
-        work_.gpu_ms += static_cast<double>(t[1] - t[0]) * ts_period_ns_ / 1e6;
+        (ts_bits_ < 64 || t[1] >= t[0])) {
+        const std::uint64_t span = gpu_ts_delta(t[0], t[1], ts_bits_);
+        work_.gpu_ms += static_cast<double>(span) * ts_period_ns_ / 1e6;
         ++work_.gpu_submits;
         if (pass_q_ && segs && !segs->empty()) {
             const std::uint32_t n = static_cast<std::uint32_t>(segs->size());
@@ -1053,10 +1068,14 @@ void VkNvRenderer::collect_gpu_time(VkQueryPool qp, bool* timed, std::vector<Gpu
                 VK_SUCCESS) {
                 m[n] = t[1];
                 for (std::uint32_t i = 0; i < n; ++i) {
-                    // A timestamp written before its predecessor completed (BOTTOM_OF_PIPE is monotonic on one queue,
-                    // but be safe): the segment counts as zero.
-                    const std::uint64_t a = std::max(m[i], t[0]), b = std::max(m[i + 1], a);
-                    pass_stats_.add((*segs)[i], static_cast<double>(b - a) * ts_period_ns_ / 1e6);
+                    // Offsets from the command buffer's first timestamp (wrap-safe), clamped to the span. A timestamp
+                    // written before its predecessor completed (BOTTOM_OF_PIPE is monotonic on one queue, but be safe):
+                    // the segment counts as zero.
+                    const std::uint64_t a = std::min(gpu_ts_delta(t[0], m[i], ts_bits_), span);
+                    const std::uint64_t b = std::max(std::min(gpu_ts_delta(t[0], m[i + 1], ts_bits_), span), a);
+                    const double ms = static_cast<double>(b - a) * ts_period_ns_ / 1e6;
+                    pass_stats_.add((*segs)[i], ms);
+                    pass_table_.add((*segs)[i], ms);
                 }
             }
         }
@@ -1713,6 +1732,14 @@ VkPipeline VkNvRenderer::build_pipeline(const PipeKey& k, VkRenderPass rp, const
     const auto t0 = std::chrono::steady_clock::now();
     const VkResult r = vk_.CreateGraphicsPipelines(dev_, pcache_, 1, &gi, nullptr, &p);
     *took_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    if (r == VK_SUCCESS) {   // rc11 R3: the stages NVK compiles (module + specialisation data), PIPELINES stage_*
+        auto stage_id = [](VkShaderModule mod, const VkSpecializationInfo* sp) {
+            const std::uint64_t m = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(mod));
+            return sp ? gfx::hash64_fast(sp->pData, sp->dataSize, m) : gfx::hash64_fast(&m, sizeof m);
+        };
+        stage_modules_.note(stage_id(st[0].module, st[0].pSpecializationInfo),
+                            stage_id(st[1].module, st[1].pSpecializationInfo));
+    }
     *cache_hit = -1;
     if (feedback_ && (fb.flags & VK_PIPELINE_CREATION_FEEDBACK_VALID_BIT_EXT))
         *cache_hit = (fb.flags & VK_PIPELINE_CREATION_FEEDBACK_APPLICATION_PIPELINE_CACHE_HIT_BIT_EXT) ? 1 : 0;
