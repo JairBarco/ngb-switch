@@ -177,6 +177,84 @@ private:
     std::uint64_t frames_ = 0, locked_run_ = 0;
 };
 
+// Grace window (opt-in, NGB_PACE_GRACE_MS=1..8 in ngb-env.txt; 0 or unset = off, the presenter is unchanged). With
+// the vsync lock the presenter wakes on a display vsync and shows the newest finished game frame. A frame that
+// finishes just after that wake waits a whole cadence (16.7 ms at 60, 33.3 ms at the 30 lock) while the previous one is
+// shown again: a repeat followed by a late frame, the "60 -> 30" hiccup of a tiny overrun. With a grace of G ms the
+// presenter, finding no fresh frame at the wake, waits up to G ms for one and then presents it for the same vblank it
+// would have shown the repeat at (FIFO: a frame queued before the next vblank is shown at it). Nothing else moves: guest
+// time, the swap interval, the pacer's statistics and the hitch counters are as before.
+//   - Armed only after kArmStreak cycles in a row that had a fresh frame (the game is keeping the cadence), so a game
+//     running at half the present rate (a fresh frame every other wake) never waits, and one wait that ends without a
+//     frame (a real miss) disarms it until the game is back on the cadence.
+//   - The wait is bounded by the grace counted from the vsync wake, and the grace is clamped to kMaxMs (half a vblank),
+//     so composition and the present call keep at least half a vblank before the next one.
+// Pure and clock-free like the rest of this file: the caller passes the time since the wake.
+int grace_ms_from_env(const char* value);   // "0".."8" -> the value; larger -> 8; unset, empty, negative, not a number -> 0
+
+class GraceWindow {
+public:
+    static constexpr int kMaxMs = 8;
+    static constexpr int kArmStreak = 2;
+
+    void configure(int grace_ms) {
+        grace_ns_ = static_cast<std::int64_t>(grace_ms < 0 ? 0 : grace_ms > kMaxMs ? kMaxMs : grace_ms) * 1'000'000;
+        streak_ = 0;
+        waiting_ = false;
+    }
+    bool enabled() const { return grace_ns_ > 0; }
+    int grace_ms() const { return static_cast<int>(grace_ns_ / 1'000'000); }
+    bool armed() const { return enabled() && streak_ >= kArmStreak; }
+
+    // Once per present cycle, at the vsync wake. `live`: a game frame can be shown this cycle (the game draws, is not
+    // parked, the wake was a real vsync). `fresh`: a new frame is already waiting. True: wait for one, polling
+    // left_ns(), then call end(). False: present now (a fresh frame, not armed, not live or off).
+    bool begin(bool live, bool fresh) {
+        waiting_ = false;
+        if (!enabled()) return false;
+        if (!live) {
+            streak_ = 0;
+            return false;
+        }
+        if (fresh) {
+            if (streak_ < kArmStreak) ++streak_;
+            return false;
+        }
+        if (streak_ < kArmStreak) {
+            streak_ = 0;
+            return false;
+        }
+        waiting_ = true;
+        ++waits_;
+        return true;
+    }
+    // While waiting: how much of the grace is left `since_wake_ns` after the vsync wake (0: stop waiting).
+    std::int64_t left_ns(std::int64_t since_wake_ns) const {
+        if (!waiting_ || since_wake_ns < 0) return 0;
+        return since_wake_ns < grace_ns_ ? grace_ns_ - since_wake_ns : 0;
+    }
+    // The wait ended: with a fresh frame (a grace hit, the cadence holds) or without one (a miss: disarmed).
+    void end(bool fresh) {
+        if (!waiting_) return;
+        waiting_ = false;
+        if (fresh) {
+            ++hits_;
+        } else {
+            ++misses_;
+            streak_ = 0;
+        }
+    }
+    std::uint64_t waits() const { return waits_; }     // cycles that waited
+    std::uint64_t hits() const { return hits_; }       // a frame arrived within the grace and was presented on time
+    std::uint64_t misses() const { return misses_; }   // the grace ran out: the previous frame was shown again
+
+private:
+    std::int64_t grace_ns_ = 0;
+    int streak_ = 0;
+    bool waiting_ = false;
+    std::uint64_t waits_ = 0, hits_ = 0, misses_ = 0;
+};
+
 // CPU and GPU work per presented frame. CPU: the largest CPU-time delta among the measured threads (guest, render,
 // presenter) since the previous frame, and only when every listed thread was read this frame and the previous one (a
 // missing thread could be the busiest one, so a partial reading is "not measured", never an understated time); GPU: the GPU's busy fraction over the frame times its length. -1 = not measured.

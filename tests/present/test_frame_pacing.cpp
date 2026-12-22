@@ -7,6 +7,7 @@
 
 #include <cmath>
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -262,4 +263,129 @@ TEST(phase_lock_converges_from_any_phase_and_treats_a_near_miss_as_late) {
     CHECK(pl.on_frame(0, 16'500'000) < 0);   // waited almost a whole vblank: it missed the one before, go earlier
     CHECK(pl.on_frame(0, 12'000'000) > 0);   // plenty of slack: go later (less latency)
     CHECK(pl.on_frame(0, 8'000'000) == 0);
+}
+
+// Grace window (opt-in, NGB_PACE_GRACE_MS): the value is clamped to 0..8 ms and anything that is not a plain number is off.
+TEST(grace_env_value_is_clamped_and_off_by_default) {
+    CHECK(grace_ms_from_env(nullptr) == 0);
+    CHECK(grace_ms_from_env("") == 0);
+    CHECK(grace_ms_from_env("0") == 0);
+    CHECK(grace_ms_from_env("1") == 1);
+    CHECK(grace_ms_from_env("4") == 4);
+    CHECK(grace_ms_from_env("8") == 8);
+    CHECK(grace_ms_from_env("9") == 8);
+    CHECK(grace_ms_from_env("16") == 8);
+    CHECK(grace_ms_from_env("99999999999999999999") == 8);   // no overflow
+    CHECK(grace_ms_from_env("-3") == 0);
+    CHECK(grace_ms_from_env("3ms") == 0);
+    CHECK(grace_ms_from_env(" 3") == 0);
+    CHECK(grace_ms_from_env("on") == 0);
+    GraceWindow g;
+    CHECK(!g.enabled() && g.grace_ms() == 0);   // default constructed: off
+    g.configure(-5);
+    CHECK(!g.enabled());
+    g.configure(100);
+    CHECK(g.enabled() && g.grace_ms() == GraceWindow::kMaxMs);
+}
+
+// Off (the default): it never asks for a wait and never counts, whatever the frames do.
+TEST(grace_off_never_waits) {
+    GraceWindow g;
+    g.configure(0);
+    for (int i = 0; i < 100; ++i) {
+        CHECK(!g.begin(true, i % 3 != 0));
+        CHECK(g.left_ns(0) == 0);
+        g.end(true);
+    }
+    CHECK(!g.armed() && g.waits() == 0 && g.hits() == 0 && g.misses() == 0);
+}
+
+TEST(grace_arms_on_a_cadence_and_disarms_on_a_miss) {
+    GraceWindow g;
+    g.configure(4);
+    CHECK(!g.begin(true, false) && !g.armed());   // no frame and no cadence yet: present now
+    CHECK(!g.begin(true, true) && !g.armed());    // one fresh frame is not a cadence
+    CHECK(!g.begin(true, true) && g.armed());     // two in a row: armed
+    // An armed cycle without a fresh frame waits, for at most the grace counted from the vsync wake.
+    CHECK(g.begin(true, false));
+    CHECK(g.left_ns(0) == 4'000'000 && g.left_ns(1'500'000) == 2'500'000);
+    CHECK(g.left_ns(4'000'000) == 0 && g.left_ns(9'000'000) == 0 && g.left_ns(-1) == 0);
+    g.end(true);                                  // the frame came: a hit, still armed
+    CHECK(g.hits() == 1 && g.misses() == 0 && g.waits() == 1 && g.armed());
+    CHECK(g.left_ns(0) == 0);                     // not waiting any more
+    g.end(true);                                  // a stray end() counts nothing
+    CHECK(g.hits() == 1);
+    CHECK(g.begin(true, false));
+    g.end(false);                                 // the grace ran out: a miss disarms
+    CHECK(g.misses() == 1 && g.waits() == 2 && !g.armed());
+    CHECK(!g.begin(true, false));                 // the next empty cycle does not wait again
+    CHECK(!g.begin(true, true) && !g.begin(true, true) && g.armed());
+    // A cycle that cannot show a game frame (menu open, game parked, vsync timeout) never waits and disarms.
+    CHECK(!g.begin(false, false) && !g.armed());
+    CHECK(!g.begin(true, true) && !g.begin(true, true) && g.armed());
+    g.configure(4);                               // reconfigure starts over; the counters are totals
+    CHECK(!g.armed() && g.waits() == 2);
+}
+
+namespace {
+struct GraceSim {
+    int repeats = 0, shown = 0;
+    std::int64_t max_start_ns = 0;   // latest present start after its vsync wake
+    GraceWindow g;
+};
+// The presenter loop of main.cpp at 60 with the vsync lock, on a fake clock: a wake at every k * P, game frame i ready at
+// ready(i) (increasing), the slot holds the newest finished frame. Polls every 250 us while the grace window waits.
+GraceSim grace_sim(int grace_ms, int cycles, const std::function<std::int64_t(int)>& ready) {
+    GraceSim r;
+    r.g.configure(grace_ms);
+    int next = 0;   // first frame not taken yet
+    for (int k = 1; k <= cycles; ++k) {
+        const std::int64_t wake = k * kVblankNs;
+        std::int64_t now = wake;
+        auto fresh_at = [&](std::int64_t t) { return ready(next) <= t; };
+        bool fresh = fresh_at(now);
+        if (r.g.begin(true, fresh)) {
+            for (std::int64_t left; !fresh && (left = r.g.left_ns(now - wake)) > 0;) {
+                now += left < 250'000 ? left : 250'000;
+                fresh = fresh_at(now);
+            }
+            r.g.end(fresh);
+        }
+        r.max_start_ns = now - wake > r.max_start_ns ? now - wake : r.max_start_ns;
+        if (fresh) {
+            while (ready(next) <= now) ++next;   // the newest finished frame is the one shown
+            ++r.shown;
+        } else {
+            ++r.repeats;
+        }
+    }
+    return r;
+}
+}  // namespace
+
+// A game on the 60 cadence whose every 10th frame finishes 3 ms after the vsync wake instead of 3 ms before it.
+TEST(grace_presents_a_slightly_late_frame_on_its_own_vblank) {
+    auto ready = [](int i) { return (i + 1) * kVblankNs + (i % 10 == 9 ? 3'000'000 : -3'000'000); };
+    const GraceSim off = grace_sim(0, 600, ready);
+    CHECK(off.repeats == 60 && off.max_start_ns == 0);          // each overrun shows the previous frame again
+    CHECK(off.g.waits() == 0 && off.g.hits() == 0);
+    const GraceSim on = grace_sim(4, 600, ready);
+    CHECK(on.repeats == 0 && on.shown == 600);                  // every frame on its own vblank
+    CHECK(on.g.hits() == 60 && on.g.misses() == 0);
+    CHECK(on.max_start_ns <= 3'250'000);                        // started within the overrun plus one poll
+    const GraceSim small = grace_sim(2, 600, ready);            // a grace shorter than the overrun cannot help
+    CHECK(small.repeats == 60 && small.g.hits() == 0 && small.g.misses() == 60);
+    CHECK(small.max_start_ns <= 2'000'000);                     // and never waits longer than the grace
+}
+
+// A game at half the present rate (a fresh frame every other wake) is never on the cadence: no waits at all, so the
+// repeated presents are not delayed. The same for a game that stopped producing frames.
+TEST(grace_never_waits_for_a_game_below_the_cadence) {
+    const GraceSim half = grace_sim(8, 600, [](int i) { return (2 * i + 2) * kVblankNs - 3'000'000; });
+    CHECK(half.g.waits() == 0 && half.max_start_ns == 0 && half.repeats == 300);
+    // 30 good frames, then nothing more: one wait that misses, then no waits.
+    const GraceSim stop = grace_sim(8, 600, [](int i) {
+        return i < 30 ? (i + 1) * kVblankNs - 3'000'000 : std::int64_t(1) << 60;
+    });
+    CHECK(stop.g.waits() == 1 && stop.g.misses() == 1 && stop.g.hits() == 0);
 }
