@@ -114,6 +114,47 @@ TEST(pattern_list_follows_the_recorded_order) {
     CHECK(p.load("", &err) == 0 && p.size() == 0);
 }
 
+TEST(pattern_list_scenes_stay_inside_their_segment) {
+    PatternList p;
+    // Segment 0: s0 (5 pairs); segment 1: one stray stream block; segment 2: s2 (6 pairs). Trailing mark ignored.
+    std::string text = "# header\n";
+    for (int b = 0; b < 5; ++b) text += "s0.bin\t" + std::to_string(b) + "\n";
+    text += "#scene\nbgm.bin\t9\n#scene gap=1200ms\n";
+    for (int b = 0; b < 6; ++b) text += "s2.bin\t" + std::to_string(b) + "\n";
+    text += "#scene\n";
+    CHECK(p.load(text) == 12);
+    CHECK(p.scenes() == 3 && p.scene_begin(1) == 5 && p.scene_end(1) == 6 && p.scene_end(2) == 12);
+    CHECK(p.scene_of(0) == 0 && p.scene_of(5) == 1 && p.scene_of(11) == 2);
+    std::vector<PatternList::Item> next;
+    bool sw = false;
+    // A cached re-read never switches the scene.
+    CHECK(p.on_demand_scene("s0.bin", 0, false, 3, 2, next, sw) && !sw && next.empty());
+    CHECK(p.active_scene() == PatternList::kNone);
+    // A miss switches; the window stops at the segment's end (pair 5 is the next segment).
+    CHECK(p.on_demand_scene("s0.bin", 1, true, 8, 2, next, sw) && sw && p.active_scene() == 0);
+    CHECK(next.size() == 3 && next[0].block == 2 && next[2].block == 4);
+    next.clear();
+    // Pairs already asked for are not asked for again.
+    CHECK(p.on_demand_scene("s0.bin", 2, false, 8, 2, next, sw) && !sw && next.empty());
+    // A segment shorter than min_pairs (a stream that started alone) neither switches nor asks.
+    CHECK(p.on_demand_scene("bgm.bin", 9, true, 8, 2, next, sw) && !sw && next.empty() && p.active_scene() == 0);
+    // The next scene: window 2, then the frontier moves with the guest.
+    CHECK(p.on_demand_scene("s2.bin", 0, true, 2, 2, next, sw) && sw && p.active_scene() == 2);
+    CHECK(next.size() == 2 && next[0].block == 1 && next[1].block == 2);
+    next.clear();
+    CHECK(p.on_demand_scene("s2.bin", 2, false, 2, 2, next, sw) && next.size() == 2 && next[0].block == 3);
+    next.clear();
+    CHECK(!p.on_demand_scene("nope", 0, true, 2, 2, next, sw));
+    // The plain lookahead ignores the marks (lists from older builds and NGB_IO_SCENE=0 behave as before).
+    CHECK(p.on_demand("s0.bin", 4, 2, next) && next.size() == 2 && next[0].path == "bgm.bin");
+    // A list without marks has no segments: scene mode asks for nothing.
+    CHECK(p.load("a\t0\na\t1\n") == 2 && p.scenes() == 0);
+    next.clear();
+    CHECK(p.on_demand_scene("a", 0, true, 4, 1, next, sw) && next.empty() && !sw);
+    // "#scenery" is a comment, not a mark.
+    CHECK(p.load("a\t0\n#scenery\na\t1\n") == 2 && p.scenes() == 0);
+}
+
 TEST(worker_runs_urgent_first_and_fifo) {
     IoWorker w;
     std::mutex m;

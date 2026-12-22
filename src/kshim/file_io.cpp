@@ -1006,6 +1006,9 @@ void apply_io_env(KernelConfig& c) {
     env_u32("NGB_IO_NONBLOCK_US", c.io_nonblock_slice_us);
     env_u32("NGB_IO_NONBLOCK_MAX_US", c.io_nonblock_max_us);
     env_u32("NGB_IO_SLOW_US", c.io_slow_us);
+    env_u32("NGB_IO_SLOW_BLOCK_US", c.io_slow_block_us);
+    env_u32("NGB_IO_SCENE", c.io_scene_window);
+    env_u32("NGB_IO_SCENE_GAP_MS", c.io_scene_gap_ms);
     env_u32("NGB_IO_CACHE_MB", c.io_cache_mb);
     env_u32("NGB_IO_HOT_MB", c.io_hot_mb);
     env_u32("NGB_IO_READAHEAD", c.io_readahead_blocks);
@@ -1079,6 +1082,9 @@ IVfs& Kernel::io_setup(IVfs& backend, ISched& s) {
         o.readahead_base = prefetch ? cfg.io_readahead_blocks : 0;
         o.readahead_max = o.readahead_base * 4;
         o.pattern_lookahead = prefetch ? o.pattern_lookahead : 0;
+        o.scene_window = cfg.io_scene_window;
+        o.scene_gap_ms = cfg.io_scene_gap_ms;
+        o.slow_block_us = cfg.io_slow_block_us;
         const std::string game = cfg.roots.game_dir.empty() ? root + "/game" : cfg.roots.game_dir;
         auto z = std::make_unique<ZpackVfs>(backend, std::vector<std::string>{game}, o, &diag);
         if (prefetch) {
@@ -1132,6 +1138,8 @@ IVfs& Kernel::io_setup(IVfs& backend, ISched& s) {
         diag.info("io: non-blocking completion on (slice " + std::to_string(cfg.io_nonblock_slice_us) + " us, max " +
                   std::to_string(cfg.io_nonblock_max_us) + " us)");
     if (cfg.io_slow_us) diag.warn("io: slow-storage injection " + std::to_string(cfg.io_slow_us) + " us per read (A/B)");
+    if (cfg.io_slow_block_us)
+        diag.warn("io: slow-storage injection " + std::to_string(cfg.io_slow_block_us) + " us per zpack block read (A/B)");
     g_io_kernel = this;
     if (!cfg.io_trace.empty()) {
         std::string why;
@@ -1178,7 +1186,7 @@ Kernel::IoStats Kernel::io_stats() const {
 
 std::string Kernel::io_summary() const {
     const IoStats s = io_stats();
-    char b[900];
+    char b[1100];
     int n = std::snprintf(b, sizeof b,
                           "reads=%llu async=%llu async_stolen=%llu bytes=%llu blocked_ms=%.3f max_stall_ms=%.3f cpu_ms=%.3f "
                           "max_cpu_ms=%.3f worker_waits=%llu worker_wait_ms=%.3f async_mode=%d zpack=%d prefetch=%d "
@@ -1199,13 +1207,15 @@ std::string Kernel::io_summary() const {
         std::snprintf(b + n, sizeof b - static_cast<size_t>(n),
                       " zpack_hits=%llu zpack_misses=%llu hit_rate=%.3f demand_decodes=%llu prefetch_decodes=%llu "
                       "prefetch_used=%llu prefetch_wasted=%llu inflight_waits=%llu inflight_wait_ms=%.3f "
-                      "pattern_hits=%llu evictions=%llu errors=%llu",
+                      "pattern_hits=%llu evictions=%llu errors=%llu scene_switches=%llu scene_queued=%llu "
+                      "scene_cancelled=%llu",
                       (unsigned long long)z.cache_hits, (unsigned long long)z.cache_misses,
                       look ? double(z.cache_hits) / double(look) : 0.0, (unsigned long long)z.demand_decodes,
                       (unsigned long long)z.prefetch_decodes, (unsigned long long)z.prefetch_used,
                       (unsigned long long)z.prefetch_wasted, (unsigned long long)z.inflight_waits,
                       z.inflight_wait_ns / 1e6, (unsigned long long)z.pattern_hits, (unsigned long long)z.evictions,
-                      (unsigned long long)z.errors);
+                      (unsigned long long)z.errors, (unsigned long long)z.scene_switches,
+                      (unsigned long long)z.scene_queued, (unsigned long long)z.scene_cancelled);
     }
 #else
     (void)n;

@@ -56,6 +56,28 @@ tools/ngb io-prefetch-list --trace ~/ngb-local/io/run.trace --out <SD root>/ngb-
 The trace and the list hold game file names and the game's access order: game-derived, local only, never committed,
 shipped or uploaded. Both commands refuse paths inside a git checkout.
 
+Without any tool, the runtime learns the list itself (`NGB_IO_PREFETCH_LEARN`, on by default): the first-touch order of
+this run's demand reads is written to the list path every 20 s and at exit when it holds more pairs than the loaded list.
+
+**Scene prefetch** (rc11 P3, `KernelConfig::io_scene_window`, `NGB_IO_SCENE=<blocks>`, default 64, 0 = off). The
+learner also writes a `#scene` line before a first-touch read that comes `io_scene_gap_ms` (1000, `NGB_IO_SCENE_GAP_MS`,
+0 = no marks) after the previous first-touch read, so each segment is one burst of new reads: one scene or zone load
+(`tools/ngb io-prefetch-list --scene-gap-ms` does the same from a trace, on guest time). Older builds read `#scene` as
+a comment. On a segmented list the plain 16-pair lookahead is replaced by:
+
+- a demand read that *missed* the decoded-block cache inside another segment of at least 8 pairs makes that segment the
+  active scene (a re-read of another scene's cached block, such as shared data, does not; shorter segments are streams
+  that started on their own, which the sequential detector handles);
+- reads in the active scene queue its pairs up to 64 blocks (8 MiB, half the general tier) ahead of the guest, each
+  pair once, never past the segment's end (the list's next segment is the next scene of the run that recorded it, not
+  necessarily the next one now);
+- a scene switch bumps a generation: blocks queued for the old scene and not reached yet are dropped by the worker
+  (files not opened yet are not even opened).
+
+All of it is background work on the I/O worker (below the guest's overlapped reads) into the same bounded cache, so the
+bytes a read returns and the guest-time completion points do not change (frames and audio are identical; checked on
+the harness, deterministic and realtime). Summary counters: `scene_switches`, `scene_queued`, `scene_cancelled`.
+
 **Overlapped reads** (`Kernel::read_async`, file_io.cpp). `NtReadFile` on a read-only drive (the game files) through
 a handle opened without `FILE_SYNCHRONOUS_IO_*` that passes an event or an APC returns `STATUS_PENDING` (on a writable
 drive a write, truncation, rename or shadow commit could race the worker's read of the same fd, and saves are small,
@@ -91,7 +113,9 @@ order, IOSB, event and APC are as before; only the guest time of a completion ca
 `NGB_IO_NONBLOCK_MAX_US` (500000) of guest time past the first point it waits as before. Synchronous reads are
 unchanged. The completion moment depends on host timing, so `--deterministic-capture` forces it off. Summary counters:
 `nonblock`, `nb_defers`, `nb_fallbacks`. `NGB_IO_SLOW_US=N` (harness A/B only) sleeps N us before every guest file read
-(a slow-SD-card stand-in).
+(a slow-SD-card stand-in). `NGB_IO_SLOW_BLOCK_US=N` (harness A/B only) instead sleeps N us per zpack block read from
+the backend, one read at a time with the backend lock held: a slow card that read-ahead can hide (a demand read still
+waits behind a read-ahead read in progress, as on a real card).
 
 Pacing: a slice only helps while another guest thread can run. When none is runnable the simulated clock jumps to the
 next point, which would run through the whole bound of guest time in no host time and then wait as before. A point
