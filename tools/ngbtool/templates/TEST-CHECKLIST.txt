@@ -49,6 +49,9 @@ Tests
                         sound come back, game speed is normal (no fast-forward), the picture is the right size and the
                         controls work. In the diag: PERF_CONFIG why=focus-regain and why=mode-change lines, OC_RESTORE
                         (focus-lost), no SWAPCHAIN_RETRY with fallback=1.
+[ ] 13. Lab and logs    Settings > Lab (steps in the section below): set one yellow switch, quit to HOME, start again,
+                        check the change took (ENV_FILE line in boot-ui.log names the key); set it back to Default.
+                        Then Export logs: the row shows the path of the ngb-logs file and the file is on the card.
 
 What is new in rc11 (since rc10)
 -------------------------------
@@ -68,16 +71,21 @@ What is new in rc11 (since rc10)
 
 Settings > Lab (Experiments) and Export logs
 ---------------------------------------------
-  - Open the menu (hold Minus+R), go to the Lab page (ZL/ZR). Each row is one A/B switch of the list below, with its key
-    in brackets; Left/Right changes it, X puts it back to Default (the line leaves ngb-env.txt). The app writes
-    ngb-env.txt for you and keeps every other line of it. Yellow (!) rows need a restart: quit to HOME and start
-    the game again ("Restart needed: N change(s)" shows until then). The green (+) row (room reverb) applies at once.
-  - Export logs (last row of the Lab page): writes ONE file, /switch/ngb-switch/ngb-logs-<date>-<time>.txt, with the
-    newest diag-NNN.txt, boot-ui.log, boot-stage.txt, boot.log and ngb-env.txt inside (counters and log text only; no
-    keys, no game data; at most 1 MiB). The row then shows the file's path. Use it at the end of each run (before
-    quitting) and send the ngb-logs file instead of the separate files.
-  - Check: changing a row and quitting shows the line in ngb-env.txt; Default removes it; Export logs shows a path and the
-    file is on the card.
+Open:      hold Minus+R (0.5 s) in game; press ZR until the "Lab" tab is lit (Graphics, Performance, Input, General, Lab).
+Rows:      one A/B switch per row, its key in brackets, for example "Shadow path (NGB_PGRAPH_SHADOWS)".
+           Up/Down picks a row; Left/Right changes the value; X puts it back to Default.
+           Default = the line is removed from ngb-env.txt; the build's normal behaviour.
+           The app writes /switch/ngb-switch/ngb-env.txt itself and keeps every other line in it (your own lines too).
+Colours:   ! yellow = read at start: quit to HOME and start the game again. "Restart needed: N change(s)" shows until then.
+           + green  = applies at once (room reverb override only).
+Export:    last row "Export logs (one file to send)", press A. One file is written:
+             /switch/ngb-switch/ngb-logs-<YYYYMMDD>-<HHMMSS>.txt
+           The row then shows "Logs saved: <path>". Inside: the newest logs/diag-NNN.txt, boot-ui.log, boot-stage.txt,
+           boot.log and ngb-env.txt, each under a ===== header. Counters and log text only: no keys, no saves, no game
+           data; at most 1 MiB (the newest part of each file). "Export failed: <reason>" = card full or read-only; say so.
+When:      at the end of every run, before quitting (the diag of the run in progress is flushed into it).
+Send:      that one ngb-logs file per run (name it A, B... for A/B runs). After a crash, when the menu cannot be opened,
+           send the files listed under "What to send back" instead.
 
 A/B recipes (one ngb-env.txt key per run)
 ------------------------------------------
@@ -151,7 +159,7 @@ Report template (copy it into your message)
   Build / NRO sha256:   @BUILD_ID@ / @NRO_SHA@
   Mode and preset:      docked or handheld; Performance / Balanced / Quality / Enhanced; 30 lock yes/no
   Launch:               application mode (held R)? yes/no; or the NSP from the HOME menu
-  Tests 1-12:           PASS / FAIL / SKIP with a note each
+  Tests 1-13:           PASS / FAIL / SKIP with a note each
   Crash or freeze:      what you saw, in which scene, how many minutes in
   Files attached:       the ngb-logs-<date>-<time>.txt file (Settings > Lab > Export logs) for each run; or boot-ui.log,
                         the newest logs/diag-NNN.txt (and the one before after a crash), ngb-env.txt if you made one;
