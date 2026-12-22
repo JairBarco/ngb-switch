@@ -706,6 +706,14 @@ std::string HostFrames::summary() const {
                       w.ns_draw / 1e6, w.ns_tex / 1e6, w.ns_pipe / 1e6, w.ns_desc / 1e6, w.ns_fence / 1e6, w.ns_snap / 1e6,
                       (unsigned long long)w.submits, (unsigned long long)impl_->vk.descriptor_set_reuses());
         out += t;
+        // rc11 P5: state commands the draws recorded and skipped; set and sampler lookups the draw path skipped.
+        std::snprintf(t, sizeof t,
+                      "\npgraph: binds pipeline=%llu set=%llu push=%llu dynamic=%llu skipped=%llu desc_fast=%llu "
+                      "sampler_fast=%llu",
+                      (unsigned long long)w.bind_pipe, (unsigned long long)w.bind_set, (unsigned long long)w.bind_push,
+                      (unsigned long long)w.bind_dyn, (unsigned long long)w.bind_skipped, (unsigned long long)w.desc_fast,
+                      (unsigned long long)w.smp_fast);
+        out += t;
         // rc9 ping-pong present: flips handed out by swapping images, by copying; owed pixels copied back or skipped.
         std::snprintf(t, sizeof t, "\npgraph: present swaps=%llu copies=%llu fills=%llu fills_skipped=%llu",
                       (unsigned long long)w.present_swaps, (unsigned long long)w.present_copies,
