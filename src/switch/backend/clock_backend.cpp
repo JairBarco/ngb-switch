@@ -220,9 +220,11 @@ ClockFocusGuard::ClockFocusGuard() { appletHook(&cookie_, &ClockFocusGuard::hook
 ClockFocusGuard::~ClockFocusGuard() { appletUnhook(&cookie_); }
 
 void ClockFocusGuard::hook_cb(AppletHookType type, void*) {
-    if (type == AppletHookType_OnExitRequest ||
-        (type == AppletHookType_OnFocusState && appletGetFocusState() != AppletFocusState_InFocus))
-        platform::overclock_emergency_restore();
+    // rc10.1: an exit request (HOME close) ends the process: everything back to the official stock; losing the focus (HOME,
+    // sleep) only undoes what the overclock changed (the CPU boost of the boot may be on legitimately).
+    if (type == AppletHookType_OnExitRequest) platform::overclock_emergency_restore("applet-exit");
+    else if (type == AppletHookType_OnFocusState && appletGetFocusState() != AppletFocusState_InFocus)
+        platform::overclock_emergency_restore("focus-lost");
 }
 
 }  // namespace ngb::sw

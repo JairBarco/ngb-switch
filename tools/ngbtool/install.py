@@ -54,7 +54,7 @@ def write_package(out: str, package_dir: str, compress: bool, nro: Optional[str]
                   game_files: Optional[str] = None, offline: bool = False, cache: Optional[str] = None,
                   env=None, say=print, forwarder: bool = False, prod_keys: Optional[str] = None,
                   nsp_icon: Optional[str] = None, zpack_version: Optional[int] = None, profile: bool = True,
-                  recipes: Optional[str] = None) -> int:
+                  recipes=None, pipeline_seed: Optional[str] = None) -> int:
     """Console package from the build folder `out` (its state.json names the game files and the NRO)."""
     env = os.environ if env is None else env
     try:
@@ -72,6 +72,8 @@ def write_package(out: str, package_dir: str, compress: bool, nro: Optional[str]
             package_dir, nro, game, compress=compress, offline=offline, forwarder=fwd, zpack_version=zpack_version, profile=profile,
             # rc10: the shader recipe list (scripts/record-shader-recipes.sh): --recipes or $NGB_SHADER_RECIPES
             recipes=recipes or env.get("NGB_SHADER_RECIPES") or None,
+            # rc10.1: a console's pipelines.bin as the first launch's VkPipelineCache seed: --pipeline-seed or $NGB_PIPELINE_SEED
+            pipeline_seed=pipeline_seed or env.get("NGB_PIPELINE_SEED") or None,
             cache_dir=cache or paths.default_cache_dir(env), log=lambda m: say("  " + m),
             # No input hash here: the XBE SHA-256 identifies the player's disc, and a known one is already in
             # docs/known-hashes.md; whether it matched is all the package needs to record.
@@ -107,6 +109,8 @@ def write_package(out: str, package_dir: str, compress: bool, nro: Optional[str]
     say("  switch-sd %d files, %.2f GB" % (rep.files, rep.sd_bytes / gb))
     if rep.shader_recipes:
         say("  shaders   %d recipes in cache/shader-recipes.bin (prewarmed at first launch)" % rep.shader_recipes)
+    if rep.pipeline_seed:
+        say("  shaders   pipeline cache seed cache/pipeline-seed.bin (%d bytes; used when the driver accepts it)" % rep.pipeline_seed)
     if fwd and fwd.nsp:
         say("  forwarder %s (title id %s): install it with your usual installer, see INSTALL.txt" % (package.NSP_NAME, fwd.title_id))
     say("Copy the contents of %s to the root of your SD card; INSTALL.txt has the steps." % rep.sd_root)
@@ -115,7 +119,7 @@ def write_package(out: str, package_dir: str, compress: bool, nro: Optional[str]
 
 def run(opts: build.Options, package_dir: str, compress: bool, out=None, forwarder: bool = False,
         prod_keys: Optional[str] = None, nsp_icon: Optional[str] = None, zpack_version: Optional[int] = None,
-        smoke_seconds: Optional[int] = smoke.DEFAULT_SECONDS, recipes: Optional[str] = None) -> int:
+        smoke_seconds: Optional[int] = smoke.DEFAULT_SECONDS, recipes=None, pipeline_seed: Optional[str] = None) -> int:
     """verify -> extract -> ... -> switch-build (resumable, cached), then the console package."""
     out = out or sys.stdout
 
@@ -138,7 +142,7 @@ def run(opts: build.Options, package_dir: str, compress: bool, out=None, forward
         return code
     code = write_package(opts.out, package_dir, compress, nro=opts.nro, offline=opts.offline, cache=opts.cache,
                          env=opts.env, say=say, forwarder=forwarder, prod_keys=prod_keys, nsp_icon=nsp_icon,
-                         zpack_version=zpack_version, recipes=recipes)
+                         zpack_version=zpack_version, recipes=recipes, pipeline_seed=pipeline_seed)
     if code != build.EXIT_OK or not smoke_seconds:
         return code
     say("smoke run (ngb install runs it by default; --no-smoke skips it, never for a package you will use):")

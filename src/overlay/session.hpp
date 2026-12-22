@@ -66,7 +66,13 @@ public:
 
     // The console is leaving the foreground (sleep, HOME, exit request): clocks go back to stock and the menu shows Off.
     // Call it from the applet handling; the destructor does the same, and platform::overclock_emergency_restore covers crashes.
-    void clocks_to_stock();
+    // `where` names the path in the OC_RESTORE lines; `full` (exit, setup restart) also writes back a domain this session did not
+    // change but that is off the official baseline (a leftover of an earlier run).
+    void clocks_to_stock(const char* where = "suspend", bool full = false);
+    // rc10.1: the official configuration's rates (platform::choose_baseline): the stock every restore goes back to. Call at boot,
+    // after a docked/handheld change and after the focus comes back, before set_mode.
+    void set_clock_baseline(const ngb::platform::ClockBaseline& b) { if (oc_) oc_->set_baseline(b); }
+    void set_cpu_boost(bool on) { if (oc_) oc_->set_cpu_boost(on); }
     OperationMode mode() const { return mode_; }
     // The Info page's effective values (Menu::set_effective_rows).
     void set_effective_rows(Menu::InfoRows rows) { ctl_->menu.set_effective_rows(std::move(rows)); }

@@ -144,6 +144,8 @@ struct GameSpeedBackoff {
     uint64_t backoffs = 0;            // failed steps down that doubled the threshold
     uint32_t down_need = 0;           // threshold in effect (frames)
     uint64_t frames_at_need[4] = {};  // controlled frames at 45, 90, 180, >= 360
+    uint64_t light_downs = 0;         // rc10.1: quick steps back to 60 in light scenes
+    uint64_t light_bounces = 0;       // ... that did not hold (the light path then rests)
 };
 GameSpeedBackoff game_speed_backoff();
 // ADR 0040: change the controller's mode while the game runs (the frame-rate option); applied at the next vblank. Only

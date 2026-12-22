@@ -326,7 +326,8 @@ TEST(oc3_a_hot_console_or_low_battery_refuses_and_backs_off) {
         CHECK(c.verify(OpMode::Handheld));
         CHECK(c.active() == OverclockProfile::Off && f.cpu_hz == 1785000000u && f.gpu_hz == 614400000u);
         const auto ev = c.drain_events();
-        CHECK(ev.size() == 1 && ev[0].find("OC_REVERT reason=thermal action=restore_stock") == 0);
+        CHECK(ev.size() == 3 && ev[0].find("OC_REVERT reason=thermal action=restore_stock") == 0);   // then OC_RESTORE cpu, gpu
+        CHECK(ev[1].find("OC_RESTORE where=guard-thermal dom=cpu") == 0 && ev[2].find("dom=gpu") != std::string::npos);
         f.sensors.skin_mc = 35000;
         CHECK(!c.verify(OpMode::Handheld) && c.active() == OverclockProfile::Off);
     }
@@ -529,4 +530,244 @@ TEST(oc4_set_emc_failure_puts_everything_back) {
     std::string err;
     CHECK(!c.select(OverclockProfile::High, OpMode::Handheld, &err) && err == "rc=0xFAKE");
     CHECK(f.cpu_hz == 1020000000u && f.gpu_hz == 307200000u && f.emc_hz == 1331200000u && !c.changed());
+}
+
+// ---- rc10.1: clock leak across exits (console rc10 run 1 -> run 2) ------------------------------------------------------
+namespace {
+constexpr uint32_t kHandheldOfficial = 0x92220007u;   // CPU 1020 / GPU 460.8 / EMC 1600
+constexpr uint32_t kHandheldDefault = 0x00020003u;    // CPU 1020 / GPU 307.2 / EMC 1331.2 (apm before our request)
+bool has_line(const std::vector<std::string>& v, const std::string& part) {
+    for (const std::string& s : v) if (s.find(part) != std::string::npos) return true;
+    return false;
+}
+// Run 2's boot: the rates run 1's profile left behind.
+void leaked(FakeClockBackend& f) { f.cpu_hz = 1785000000u; f.gpu_hz = 614400000u; f.emc_hz = 1600000000u; }
+}  // namespace
+
+TEST(rc10_1_official_baseline_comes_from_the_documented_configuration) {
+    const ClockBaseline b = official_baseline(kHandheldOfficial);
+    CHECK(b.valid() && b.hz[0] == 1020000000u && b.hz[1] == 460800000u && b.hz[2] == 1600000000u && b.conf == kHandheldOfficial);
+    CHECK(std::string(b.source) == "official");
+    const ClockBaseline d = official_baseline(0x00010001u);
+    CHECK(d.hz[0] == 1020000000u && d.hz[1] == 768000000u);
+    CHECK(!official_baseline(0x12345678u).valid());
+}
+
+TEST(rc10_1_boot_leak_is_detected_against_the_configuration_in_force) {
+    const ClockBaseline at_boot = official_baseline(kHandheldDefault);
+    const uint32_t run1[3] = {1020000000u, 307200000u, 1331200000u};   // clean boot
+    CHECK(!check_boot_leak(run1, at_boot).leaked);
+    const uint32_t run2[3] = {1785000000u, 614400000u, 1600000000u};   // run 1's Mild/Boosted/High left in clkrst
+    const ClockLeak l = check_boot_leak(run2, at_boot);
+    CHECK(l.leaked && l.dom[0] && l.dom[1] && l.dom[2]);
+    const std::string line = clock_leak_line(l, kHandheldDefault);
+    CHECK(line.find("OC_LEAK_DETECTED cpu_mhz=1785>1020 gpu_mhz=614>307 emc_mhz=1600>1331") == 0);
+    CHECK(line.find("boot_conf=0x00020003") != std::string::npos);
+    // Below the configuration (a transient after an apm request) is not a leak; within 1 MHz is the same rate.
+    const uint32_t low[3] = {1020000000u, 76800000u, 1331200000u + 400000u};
+    CHECK(!check_boot_leak(low, at_boot).leaked);
+}
+
+TEST(rc10_1_baseline_selection_never_uses_a_leaked_read_back) {
+    const uint32_t clean[3] = {1020000000u, 307200000u, 1331200000u};
+    const uint32_t dirty[3] = {1785000000u, 614400000u, 1600000000u};
+    const ClockLeak none = check_boot_leak(clean, official_baseline(kHandheldDefault));
+    const ClockLeak leak = check_boot_leak(dirty, official_baseline(kHandheldDefault));
+    // apm accepted the official configuration: its documented rates, whatever was read at boot.
+    ClockBaseline b = choose_baseline(kHandheldOfficial, dirty, leak, kHandheldDefault);
+    CHECK(std::string(b.source) == "official" && b.hz[0] == 1020000000u && b.hz[1] == 460800000u);
+    // apm refused everything: the boot read-back of THIS process, only when it was not a leak ...
+    b = choose_baseline(0, clean, none, kHandheldDefault);
+    CHECK(std::string(b.source) == "readback" && b.hz[1] == 307200000u);
+    // ... else the documented rates of the configuration in force at boot.
+    b = choose_baseline(0, dirty, leak, kHandheldDefault);
+    CHECK(std::string(b.source) == "boot-config" && b.hz[0] == 1020000000u && b.hz[1] == 307200000u);
+}
+
+TEST(rc10_1_boot_restore_writes_only_leaked_domains_and_logs_each) {
+    FakeClockBackend f;
+    leaked(f);
+    const ClockBaseline at_boot = official_baseline(kHandheldDefault);
+    const uint32_t boot[3] = {f.cpu_hz, f.gpu_hz, f.emc_hz};
+    const ClockLeak l = check_boot_leak(boot, at_boot);
+    std::vector<std::string> log;
+    CHECK(restore_clocks(f, official_baseline(kHandheldOfficial), "boot-leak", l.dom, &log));
+    CHECK(f.cpu_hz == 1020000000u && f.gpu_hz == 460800000u && f.emc_hz == 1600000000u);   // EMC already at the official 1600
+    CHECK(log.size() == 2);
+    CHECK(has_line(log, "OC_RESTORE where=boot-leak dom=cpu from_mhz=1785 to_mhz=1020 after_mhz=1020 rc=ok source=official"));
+    CHECK(has_line(log, "dom=gpu from_mhz=614 to_mhz=461"));
+    // A refused set is reported, not hidden.
+    leaked(f);
+    f.fail_set_gpu = true;
+    log.clear();
+    CHECK(!restore_clocks(f, official_baseline(kHandheldOfficial), "boot-leak", nullptr, &log));
+    CHECK(has_line(log, "dom=gpu") && has_line(log, "rc=fail err=rc=0xFAKE"));
+    // Under the baseline (the boost's GPU 76.8, a transient): left alone.
+    FakeClockBackend g;
+    g.cpu_hz = 1020000000u; g.gpu_hz = 76800000u; g.emc_hz = 1600000000u;
+    log.clear();
+    CHECK(restore_clocks(g, official_baseline(kHandheldOfficial), "exit", nullptr, &log) && g.calls.empty() && log.empty());
+}
+
+TEST(rc10_1_stock_is_the_official_baseline_not_the_leftover) {
+    // Run 2 as logged: boot clocks were run 1's (the boot restore failed or was skipped). With the baseline the profile plans from
+    // 1020 / 460.8 (not 1785 / 614), and Off really goes back to the official stock.
+    FakeClockBackend f;
+    leaked(f);
+    OverclockController c(f);
+    c.set_baseline(official_baseline(kHandheldOfficial));
+    CHECK(c.select(OverclockProfile::Mild, OpMode::Handheld));
+    CHECK(c.stock_cpu_hz() == 1020000000u && c.stock_gpu_hz() == 460800000u);
+    CHECK(has_line(c.drain_events(), "stock_mhz=1020"));
+    CHECK(c.select(OverclockProfile::Off, OpMode::Handheld));
+    CHECK(f.cpu_hz == 1020000000u && f.gpu_hz == 460800000u && !c.changed());
+    const std::vector<std::string> ev = c.drain_events();
+    CHECK(has_line(ev, "OC_RESTORE where=off dom=cpu") && has_line(ev, "to_mhz=1020"));
+    CHECK(has_line(ev, "OC_RESTORE where=off dom=gpu"));
+    // Off with no profile ever applied, on the leftover itself: not ours, but above stock, so it goes too.
+    {
+        FakeClockBackend g;
+        leaked(g);
+        OverclockController d(g);
+        d.set_baseline(official_baseline(kHandheldOfficial));
+        CHECK(d.select(OverclockProfile::Off, OpMode::Handheld));
+        CHECK(g.cpu_hz == 1020000000u && g.gpu_hz == 460800000u);
+        CHECK(has_line(d.drain_events(), "OC_RESTORE where=off dom=cpu from_mhz=1785 to_mhz=1020 after_mhz=1020 rc=ok source=official"));
+    }
+    // The OC_APPLY profile=off status shows what the system holds now (rc10 run 2 still said effective_gpu 768).
+    const OverclockStatus s = c.status();
+    CHECK(s.eff_cpu == 1020000000u && s.eff_gpu == 460800000u && s.target_cpu == 0 && s.target_gpu == 0);
+}
+
+TEST(rc10_1_exit_paths_restore_to_the_baseline) {
+    const ClockBaseline base = official_baseline(kHandheldOfficial);
+    // Normal quit (on_exit, full): our profile and anything above stock go back.
+    {
+        FakeClockBackend f;
+        f.cpu_hz = 1020000000u; f.gpu_hz = 460800000u; f.emc_hz = 1600000000u;
+        OverclockController c(f);
+        c.set_baseline(base);
+        CHECK(c.select(OverclockProfile::High, OpMode::Handheld));
+        CHECK(f.cpu_hz > 1020000000u && f.gpu_hz > 460800000u);
+        c.on_exit("exit");
+        CHECK(f.cpu_hz == 1020000000u && f.gpu_hz == 460800000u && f.emc_hz == 1600000000u);
+        CHECK(has_line(c.drain_events(), "OC_RESTORE where=exit dom=cpu"));
+    }
+    // HOME (focus lost, partial): only what we changed; the boot boost's CPU stays.
+    {
+        FakeClockBackend f;
+        f.cpu_hz = 1785000000u; f.gpu_hz = 76800000u; f.emc_hz = 1600000000u;
+        OverclockController c(f);
+        c.set_baseline(base);
+        c.set_cpu_boost(true);
+        c.on_suspend("focus-lost");
+        CHECK(f.calls.empty());
+        c.on_exit("exit");   // boost still on (a refused Normal): its CPU is the system's own
+        CHECK(f.calls.empty());
+        c.set_cpu_boost(false);
+        c.on_exit("exit");   // boost off and the CPU still above stock: a leftover
+        CHECK(f.cpu_hz == 1020000000u && f.gpu_hz == 76800000u);   // the GPU below stock is left to the system
+    }
+    // Destructor (process end without the exit path): full restore.
+    {
+        FakeClockBackend f;
+        leaked(f);
+        {
+            OverclockController c(f);
+            c.set_baseline(base);
+        }
+        CHECK(f.cpu_hz == 1020000000u && f.gpu_hz == 460800000u);
+    }
+    // Crash, abort, HOME close: the emergency hook, with its lines in the registered sink.
+    for (const char* where : {"crash", "abort", "applet-exit"}) {
+        FakeClockBackend f;
+        f.cpu_hz = 1020000000u; f.gpu_hz = 460800000u;
+        OverclockController c(f);
+        c.set_baseline(base);
+        CHECK(c.select(OverclockProfile::Boosted, OpMode::Handheld));
+        static std::vector<std::string> sink;
+        sink.clear();
+        overclock_set_emergency(&c);
+        overclock_set_restore_log([](const std::string& l) { sink.push_back(l); });
+        overclock_emergency_restore(where);
+        overclock_set_emergency(nullptr);
+        overclock_set_restore_log(nullptr);
+        CHECK(f.cpu_hz == 1020000000u && f.gpu_hz == 460800000u && !c.changed());
+        CHECK(has_line(sink, std::string("OC_RESTORE where=") + where + " dom=cpu"));
+    }
+}
+
+TEST(rc10_1_verify_keeps_the_official_stock_when_the_os_moves_a_clock) {
+    FakeClockBackend f;
+    f.cpu_hz = 1020000000u; f.gpu_hz = 460800000u;
+    OverclockController c(f);
+    c.set_baseline(official_baseline(kHandheldOfficial));
+    CHECK(c.select(OverclockProfile::Mild, OpMode::Handheld));
+    f.os_sets(f.cpu_hz, 614400000u);   // rc10 run 2: the OS put the GPU at 614 behind our back
+    c.advance(1000);
+    CHECK(c.verify(OpMode::Handheld));
+    CHECK(c.stock_gpu_hz() == 460800000u);   // not 614: a later Off still goes to the official 460.8
+    CHECK(c.select(OverclockProfile::Off, OpMode::Handheld) && f.gpu_hz == 460800000u);
+}
+
+namespace {
+// The boot sequence of main.cpp, step for step: read the clocks, compare them with the configuration in force, log and restore a
+// leak, then pick the baseline the controller works from.
+struct BootResult {
+    ClockLeak leak;
+    ClockBaseline base;
+    std::vector<std::string> log;   // OC_LEAK_DETECTED + the OC_RESTORE lines
+};
+BootResult boot_like_main(FakeClockBackend& f, uint32_t boot_conf, uint32_t accepted_conf) {
+    BootResult r;
+    const uint32_t boot_hz[3] = {f.cpu_hz, f.gpu_hz, f.emc_hz};
+    r.leak = check_boot_leak(boot_hz, official_baseline(boot_conf));
+    if (r.leak.leaked) {
+        r.log.push_back(clock_leak_line(r.leak, boot_conf));
+        restore_clocks(f, official_baseline(accepted_conf), "boot-leak", r.leak.dom, &r.log);
+    }
+    r.base = choose_baseline(accepted_conf, boot_hz, r.leak, boot_conf);
+    return r;
+}
+}  // namespace
+
+TEST(rc10_1_run_after_a_leaking_run_starts_from_the_official_config_and_cleans_up) {
+    // Run 1 ended without restoring: clkrst still holds 1785 / 614 for run 2.
+    FakeClockBackend f;
+    leaked(f);
+    f.gpu_hz = 614400000u;
+    const BootResult b = boot_like_main(f, kHandheldDefault, kHandheldOfficial);
+    // Baseline is the official configuration, never the leaked read-back.
+    CHECK(std::string(b.base.source) == "official");
+    CHECK(b.base.hz[0] == 1020000000u && b.base.hz[1] == 460800000u && b.base.hz[2] == 1600000000u);
+    // The leak is logged once, and a restore was issued for the leaked domains.
+    CHECK(b.leak.leaked && b.leak.dom[0] && b.leak.dom[1]);
+    CHECK(has_line(b.log, "OC_LEAK_DETECTED cpu_mhz=1785>1020 gpu_mhz=614>307"));
+    CHECK(has_line(b.log, "OC_RESTORE where=boot-leak dom=cpu from_mhz=1785 to_mhz=1020"));
+    CHECK(has_line(b.log, "OC_RESTORE where=boot-leak dom=gpu from_mhz=614 to_mhz=461"));
+    CHECK(f.cpu_hz == 1020000000u && f.gpu_hz == 460800000u);
+    // The profile of run 2 plans from the official stock.
+    OverclockController c(f);
+    c.set_baseline(b.base);
+    CHECK(c.select(OverclockProfile::Mild, OpMode::Handheld));
+    CHECK(c.stock_cpu_hz() == 1020000000u && c.stock_gpu_hz() == 460800000u);
+    // A clean run does not log a leak and writes nothing at boot.
+    FakeClockBackend g;
+    g.cpu_hz = 1020000000u; g.gpu_hz = 307200000u; g.emc_hz = 1331200000u;
+    const BootResult clean = boot_like_main(g, kHandheldDefault, kHandheldOfficial);
+    CHECK(!clean.leak.leaked && clean.log.empty() && g.calls.empty());
+}
+
+TEST(rc10_1_off_after_a_leaking_run_restores_the_stock_not_the_leftover) {
+    FakeClockBackend f;
+    leaked(f);
+    f.gpu_hz = 614400000u;
+    const BootResult b = boot_like_main(f, kHandheldDefault, kHandheldOfficial);
+    OverclockController c(f);
+    c.set_baseline(b.base);
+    CHECK(c.select(OverclockProfile::High, OpMode::Handheld));
+    CHECK(f.cpu_hz > 1020000000u);
+    CHECK(c.select(OverclockProfile::Off, OpMode::Handheld));
+    CHECK(f.cpu_hz == 1020000000u && f.gpu_hz == 460800000u && !c.changed());
+    CHECK(has_line(c.drain_events(), "OC_RESTORE where=off dom=cpu"));
 }

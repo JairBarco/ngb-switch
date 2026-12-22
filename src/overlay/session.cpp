@@ -151,7 +151,8 @@ void Session::mark_clean_exit() {
 Session::~Session() {
     mark_clean_exit();
     if (oc_) {
-        oc_->on_exit();
+        oc_->on_exit("session-end");   // normally a no-op: the front end's exit path ran clocks_to_stock("exit", true) already
+        oc_->drain_events();           // the log sinks may be closed by now
         ngb::platform::overclock_set_emergency(nullptr);
     }
     sync_marker();
@@ -199,9 +200,11 @@ void Session::apply_remembered_overclock() {
     if (ctl_->menu.overclock_active() == p) ctl_->menu.notice(Str::NoticeOcRemembered, name);   // else the failure status shows
 }
 
-void Session::clocks_to_stock() {
+void Session::clocks_to_stock(const char* where, bool full) {
     if (!oc_) return;
-    oc_->on_suspend();
+    if (full) oc_->on_exit(where);
+    else oc_->on_suspend(where);
+    for (const std::string& e : oc_->drain_events()) if (on_overclock_event) on_overclock_event(e);   // OC_RESTORE
     ctl_->menu.overclock_released();
     ctl_->menu.set_overclock_status(ngb::platform::overclock_status_text(oc_->status()));
     sync_marker();

@@ -427,6 +427,69 @@ int main() {
                         (unsigned long long)pp.total, pp.elapsed_ms, (unsigned long long)phs.ondemand_compiles,
                         (unsigned long long)pa.recipes_resumed);
             if (!rok) ++failed;
+            // rc10.1 portability: the list was recorded at 1x (the Mac harness); a console with MSAA set before the cache
+            // opens prewarms at its own sample count, so its draws find every pipeline built (rc10 console: the phase built
+            // at 1x before the settings applied 2x, 342 on-demand compiles). The next launch at that count resumes, and a
+            // later MSAA change queues the list again in the background.
+            ngb::gfx::MemFileSystem fs3;
+            fs3.make_dirs("cache/pipelines");
+            fs3.write_file("cache/pipelines/recipes.bin", before);
+            ngb::gfx::NvQuality ms4;
+            ms4.msaa = 4;
+            ngb::pgraph::VkNvRenderer mp;
+            bool mok = mp.open(gipa);
+            mp.set_async_uber(true);
+            mp.set_prewarm_phase_min(1);
+            if (mok) mp.set_quality(ms4);
+            const int msn = mok ? mp.samples() : 1;
+            mok = mok && mp.open_pipeline_cache(fs3, "cache/pipelines");
+            const std::size_t mn = mok ? mp.begin_prewarm_phase(1) : 0;
+            ngb::pgraph::VkNvRenderer::PrewarmPhase mpp = mp.prewarm_phase();
+            for (int i = 0; i < 20000 && !(mpp = mp.prewarm_phase()).finished; ++i)
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            mp.end_prewarm_phase(false);
+            for (ngbt_nv::Stream& sc : ngbt_nv::all_scenes()) {
+                Image i;
+                mok = mok && ngbt_nv::run(sc, mp, &i);
+            }
+            const auto mps = mp.pipeline_stats();
+            mok = mok && mn > 0 && mps.ondemand_compiles == 0 && mps.skipped_draws == 0 && mps.prewarm_requeues == 0;
+            mp.close();
+            // Next launch at the MSAA the phase built: nothing to show (prewarmed.bin names the 4x builds, the list 1x).
+            ngb::pgraph::VkNvRenderer mp2;
+            mp2.set_prewarm_phase_min(1);
+            mp2.set_async_uber(true);
+            bool m2ok = mp2.open(gipa);
+            if (m2ok) mp2.set_quality(ms4);
+            mp2.set_prewarm_also_samples({1, 4});   // the other preset's count goes on the background schedule
+            m2ok = m2ok && mp2.open_pipeline_cache(fs3, "cache/pipelines") && mp2.begin_prewarm_phase(1) == 0;
+            mok = mok && m2ok;
+            mp2.wait_pipelines();
+            mp2.prewarm_tick();   // the list is done at 4x: the 1x builds are queued now
+            mp2.wait_pipelines();
+            const auto mps2 = mp2.pipeline_stats();
+            mok = mok && (msn == 1 || mps2.prewarm_other_samples >= mn);   // the card list holds the 4x records too
+            // Back to 1x mid-game: every recipe goes back on the schedule; once it drains, no draw compiles.
+            ngb::gfx::NvQuality one;
+            one.msaa = 1;
+            mp2.set_quality(one);
+            const auto rq = mp2.pipeline_stats();
+            for (int i = 0; i < 20000 && mp2.prewarm_pending() > 0; ++i) mp2.prewarm_tick();
+            mp2.wait_pipelines();
+            for (ngbt_nv::Stream& sc : ngbt_nv::all_scenes()) {
+                Image i;
+                mok = mok && ngbt_nv::run(sc, mp2, &i);
+            }
+            const auto rq1 = mp2.pipeline_stats();
+            // Built ahead at 1x: the requeue after the switch finds nothing new to build.
+            const bool requeued = msn == 1 || (rq.prewarm_requeues == 1 && rq1.ondemand_compiles == mps2.ondemand_compiles &&
+                                               rq1.spec_requested == mps2.spec_requested);
+            mok = mok && requeued;
+            std::printf("  prewarm at the console's MSAA: %s (%dx, %zu recipes recorded at 1x, on-demand after %llu; 1x again: "
+                        "requeued %llu, on-demand %llu; next launch shows nothing)\n", mok ? "ok" : "FAIL", msn, mn,
+                        (unsigned long long)mps.ondemand_compiles, (unsigned long long)rq.prewarm_requeues,
+                        (unsigned long long)(rq1.ondemand_compiles - mps2.ondemand_compiles));
+            if (!mok) ++failed;
         }
         // Damaged cache files (truncated, flipped bytes, garbage, version header changed): the renderer must open,
         // ignore them and still draw correctly.

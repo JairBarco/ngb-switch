@@ -75,7 +75,9 @@ def verify(package_dir: str, deep: bool = False, say: Callable[[str], None] = la
     for d in ("saves", "cache", "logs"):
         dd = os.path.join(app, d)
         # rc10: cache/ may hold the shipped shader recipe list (checked against the manifest like every file)
-        extra = [n for n in os.listdir(dd) if not (d == "cache" and n == recipes_mod.SHIPPED_NAME)] if os.path.isdir(dd) else []
+        # rc10.1: and a pipeline-cache seed
+        shipped_names = (recipes_mod.SHIPPED_NAME, recipes_mod.SEED_NAME)
+        extra = [n for n in os.listdir(dd) if not (d == "cache" and n in shipped_names)] if os.path.isdir(dd) else []
         if extra:
             problems.append("%s/%s is not empty (%d entr%s): a package ships with empty saves/, cache/ and logs/; a "
                             "run wrote into it, remove those files and never run anything on the package folder itself"
@@ -86,6 +88,12 @@ def verify(package_dir: str, deep: bool = False, say: Callable[[str], None] = la
             recipes_mod.check(shipped)
         except (OSError, recipes_mod.RecipeError) as e:
             problems.append("bad shader recipe list %s/cache/%s: %s" % (APP, recipes_mod.SHIPPED_NAME, e))
+    seed = os.path.join(app, "cache", recipes_mod.SEED_NAME)
+    if os.path.isfile(seed):
+        try:
+            recipes_mod.check_seed(seed)
+        except (OSError, recipes_mod.RecipeError) as e:
+            problems.append("bad pipeline cache seed %s/cache/%s: %s" % (APP, recipes_mod.SEED_NAME, e))
     for name in package.LEGAL_FILES:   # licences and third-party notices travel with the program (GPL, BSD notices)
         if not os.path.isfile(os.path.join(app, package.LEGAL_DIR, name)):
             problems.append("missing licence file %s/%s/%s" % (APP, package.LEGAL_DIR, name))
