@@ -1207,6 +1207,86 @@ int main() {
         std::printf("  staging shrinks after a burst: %s (rings %llu -> %llu -> %llu bytes)\n", gok ? "ok" : "FAIL",
                     (unsigned long long)rings0, (unsigned long long)rings1, (unsigned long long)m.ring_bytes());
         if (!gok) ++failed;
+        // rc11 P3 kept staging: three 4 MiB textures in one frame overflow the 4 MiB start ring (2 extra submits); with
+        // NGB_PGRAPH_STAGING_KEEP every context grows to the frame's demand, so later frames upload without splitting,
+        // and the pixels are the same either way.
+        {
+            NvSurface s3;
+            s3.color_offset = 0xC000;
+            s3.w = s3.h = 16;
+            std::uint64_t id = 0x57A6E000ull;
+            auto frame = [&](Image* out) {
+                for (int k = 0; k < 3; ++k) {
+                    NvDrawState st3;
+                    st3.stages[0].mode = NvTexMode::Project2D;
+                    st3.stages[0].tex = solid(++id, 1024, static_cast<std::uint8_t>(40 * (k + 1)));
+                    st3.combiner.fin.a = st3.combiner.fin.b = st3.combiner.fin.c = st3.combiner.fin.e = st3.combiner.fin.f = Input{};
+                    st3.combiner.fin.d = Input{Reg::T0, Map::UnsignedIdentity, Chan::Rgb};
+                    st3.combiner.fin.g = Input{Reg::T0, Map::UnsignedIdentity, Chan::Alpha};
+                    NvVertex a{}, b{}, c{};
+                    a.pos[0] = a.pos[1] = -1;
+                    b.pos[0] = 3;
+                    b.pos[1] = -1;
+                    c.pos[0] = -1;
+                    c.pos[1] = 3;
+                    for (NvVertex* v : {&a, &b, &c}) {
+                        v->t[0][0] = v->t[0][1] = 0.5f;
+                        v->t[0][3] = 1.0f;
+                    }
+                    m.draw(s3, st3, {a, b, c});
+                }
+                return m.read(s3, out);
+            };
+            Image off, on;
+            const std::uint64_t f0 = m.work().staging_flushes;
+            bool kok = frame(&off);
+            const std::uint64_t f_off = m.work().staging_flushes - f0;
+            m.set_staging_keep(true);
+            for (int i = 0; i < 4 && kok; ++i) kok = frame(&on);
+            const std::uint64_t f1 = m.work().staging_flushes;
+            kok = kok && frame(&on);
+            const std::uint64_t f_on = m.work().staging_flushes - f1;
+            kok = kok && f_off >= 2 && f_on == 0 && off.px(8, 8)[0] == 120 && on.px(8, 8)[0] == 120;
+            std::printf("  kept staging: no split after the first burst: %s (flushes off %llu, kept %llu)\n", kok ? "ok" : "FAIL",
+                        (unsigned long long)f_off, (unsigned long long)f_on);
+            if (!kok) ++failed;
+            m.set_staging_keep(false);
+        }
+        // rc11 P3 upload budget: a draw's texture is always uploaded in its frame; a prefetched one over the budget waits
+        // for the next flip; one whose texels Kelvin dropped meanwhile is never uploaded.
+        {
+            m.set_upload_budget(1024);
+            Image bo;
+            const std::uint64_t d0 = m.work().uploads_deferred, up0 = m.work().tex_uploads;
+            auto drawn = solid(0xD1A0ull, 64, 7);   // 16 KiB, over the budget: drawn anyway
+            NvSurface s4;
+            s4.color_offset = 0xC000;
+            s4.w = s4.h = 16;
+            bool bok = draw_tex(drawn, &bo) && bo.px(8, 8)[0] == 7 && m.work().uploads_deferred == d0;
+            NvDrawState st4;
+            st4.stages[0].mode = NvTexMode::Project2D;
+            st4.stages[0].tex = solid(0xD1A1ull, 64, 9);
+            st4.combiner.fin.d = Input{Reg::T0, Map::UnsignedIdentity, Chan::Rgb};
+            NvVertex a{}, b{}, c{};
+            a.pos[0] = a.pos[1] = -1;
+            b.pos[0] = 3;
+            b.pos[1] = -1;
+            c.pos[0] = -1;
+            c.pos[1] = 3;
+            m.draw(s4, st4, {a, b, c});   // this frame has uploaded 16 KiB
+            const auto later = solid(0xD1A2ull, 64, 11);
+            auto dropped = solid(0xD1A3ull, 64, 13);
+            const bool q1 = !m.prefetch_texture(later), q2 = !m.prefetch_texture(dropped);
+            const bool queued = q1 && q2 && m.uploads_pending() == 2 && m.work().uploads_deferred == d0 + 2;
+            const std::uint64_t up1 = m.work().tex_uploads;
+            dropped.reset();   // only the queue holds it now
+            bok = bok && queued && m.read(s4, &bo);   // flip: `later` is uploaded, `dropped` skipped
+            const bool drained = m.uploads_pending() == 0 && m.work().tex_uploads == up1 + 1;
+            bok = bok && drained && m.work().tex_uploads == up0 + 3;
+            std::printf("  upload budget defers only prefetches: %s (queued %d, drained %d)\n", bok ? "ok" : "FAIL", queued, drained);
+            if (!bok) ++failed;
+            m.set_upload_budget(0);
+        }
     }
     // ADR 0041 item 4: a frame bigger than the start vertex ring, flushed once per flip by the snapshot, stops
     // splitting after the rings of both submit contexts have grown to the demand (one submit per flip).

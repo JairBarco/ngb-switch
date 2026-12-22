@@ -733,6 +733,15 @@ std::string HostFrames::summary() const {
                       impl_->vk.device_bytes() / 1048576.0, w.device_peak_bytes / 1048576.0,
                       (unsigned long long)w.staging_shrinks);
         out += t;
+        // rc11 P3 texture uploads: bytes and time through staging, submits a full staging ring forced, budget deferrals.
+        std::snprintf(t, sizeof t,
+                      "\npgraph: upload mb=%.1f ms=%.1f staging_flushes=%llu staging_mb=%.1f deferred=%llu pending=%zu "
+                      "over_frames=%llu budget_kb=%llu",
+                      w.upload_bytes / 1048576.0, w.ns_upload / 1e6, (unsigned long long)w.staging_flushes,
+                      impl_->vk.staging_bytes() / 1048576.0, (unsigned long long)w.uploads_deferred,
+                      impl_->vk.uploads_pending(), (unsigned long long)w.upload_over_frames,
+                      (unsigned long long)(impl_->vk.upload_budget() / 1024u));
+        out += t;
         // rc11 movie frames: ring uploads, draws that found the frame in the ring, ring images made, their bytes.
         std::snprintf(t, sizeof t, "\npgraph: movie uploads=%llu hits=%llu images=%llu mb=%.1f",
                       (unsigned long long)w.movie_uploads, (unsigned long long)w.movie_hits,
