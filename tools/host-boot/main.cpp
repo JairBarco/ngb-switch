@@ -209,6 +209,11 @@ struct HostAudio {
     ngb::platform::WavSink dev_wav;
     std::thread dev;
     std::atomic<bool> dev_run{false};
+    // With --audio-timeline and a device model: <timeline>.dev.csv has one row per second of device time (steady-clock ns, the
+    // clock --flip-log uses, so a scene-change stall lines up with the underruns and stall pauses around it).
+    struct DevRow { int64_t ns; uint64_t underruns; double concealed_ms, dropped_ms; uint64_t stall_pauses, stall_frames; };
+    std::vector<DevRow> dev_rows;
+    uint64_t dev_reads = 0;
     ngb::platform::AudioPacer::Stats dev_base{};
     void start_device() {
         if (!pacer || dev_run.exchange(true)) return;
@@ -221,6 +226,15 @@ struct HostAudio {
                 std::this_thread::sleep_until(next);
                 pacer->read(buf, 512);
                 if (dev_wav.ok()) dev_wav.write(buf, 512);
+                if (!timeline_path.empty() && ++dev_reads % 94 == 0) {   // about once a second of device time
+                    auto p = pacer->stats();
+                    uint64_t f[9];
+                    ngb::boot::apu_feed_counters(f);
+                    dev_rows.push_back({std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                            std::chrono::steady_clock::now().time_since_epoch()).count(),
+                                        p.underruns - dev_base.underruns, (p.concealed_frames - dev_base.concealed_frames) / 48.0,
+                                        (p.dropped_frames - dev_base.dropped_frames) / 48.0, f[7], f[8]});
+                }
             }
         });
     }
@@ -228,6 +242,15 @@ struct HostAudio {
         if (!engine) return;
         if (dev_run.exchange(false) && dev.joinable()) dev.join();
         dev_wav.close();
+        if (!timeline_path.empty() && !dev_rows.empty()) {
+            if (std::FILE* f = std::fopen((timeline_path + ".dev.csv").c_str(), "w")) {
+                std::fprintf(f, "steady_ns,underruns,concealed_ms,dropped_ms,stall_pauses,stall_frames\n");
+                for (const DevRow& r : dev_rows)
+                    std::fprintf(f, "%lld,%llu,%.1f,%.1f,%llu,%llu\n", (long long)r.ns, (unsigned long long)r.underruns, r.concealed_ms,
+                                 r.dropped_ms, (unsigned long long)r.stall_pauses, (unsigned long long)r.stall_frames);
+                std::fclose(f);
+            }
+        }
         {
             uint64_t f[9];
             ngb::boot::apu_feed_counters(f);
