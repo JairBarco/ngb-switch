@@ -425,11 +425,14 @@ void install_crash_handler() {
 //   render:A:B          the render thread takes A..B ms more per frame (sleep after decoding the flip's batch)
 //   gpu:A:B             a GPU timeline of A..B ms per frame; the render thread waits for frame N-2 (N-2 fences, #209);
 //                       the frame is shown when its GPU work is done
+//   gpu-scale:F:M       the same timeline, each frame taking F times the GPU time the host measured for a recent flip
+//                       (timestamp queries), at least M ms: a console GPU that follows the renderer's quality, so a
+//                       closed-loop mode (NGB_STABLE30=1) sees its own steps
 // --flip-log <csv>: one row per frame the render thread finished: wall ns it is shown at (GPU done for the gpu model),
 // wall ns the render thread finished, the game-speed frames and ticks at that time.
 namespace load {
 struct Model {
-    enum Kind { VblankFixed, VblankJitter, GuestJitter, GuestStall, Render, Gpu } kind;
+    enum Kind { VblankFixed, VblankJitter, GuestJitter, GuestStall, Render, Gpu, GpuScale } kind;
     double a = 0, b = 0;
 };
 std::vector<Model> g_models;
@@ -465,6 +468,10 @@ bool parse(const std::string& v) {
     else if (k == "guest-stall") m.kind = Model::GuestStall;
     else if (k == "render") m.kind = Model::Render;
     else if (k == "gpu") m.kind = Model::Gpu;
+    else if (k == "gpu-scale") {
+        m.kind = Model::GpuScale;
+        if (c2 == std::string::npos) m.b = 0;   // no floor given
+    }
     else return false;
     g_models.push_back(m);
     return true;
@@ -548,6 +555,26 @@ void on_flip() {
             if (g_gpu_n >= 2) sleep_until(g_gpu_done[(g_gpu_n + 2) & 3]);  // frame N-2's fence
             ++g_gpu_n;
             shown = fin;
+        }
+        double gpu_model_ms = 0;
+        if (const Model* m = find(Model::GpuScale)) {
+            gpu_model_ms = std::max(m->b, m->a * ngb::pgraph::host_flip_gpu_ms());
+            const int64_t sub = now_ns(), prev = g_gpu_done[(g_gpu_n + 3) & 3];
+            const int64_t fin = (sub > prev ? sub : prev) + int64_t(gpu_model_ms * 1e6);
+            g_gpu_done[g_gpu_n & 3] = fin;
+            if (g_gpu_n >= 2) sleep_until(g_gpu_done[(g_gpu_n + 2) & 3]);  // frame N-2's fence
+            ++g_gpu_n;
+            shown = fin;
+        }
+        // Stable 30 on the harness: one sample per shown frame, on the display's 60 Hz grid as the console's vsync-locked
+        // presenter shows it (a frame is on screen from the first vblank after it is done).
+        static const bool s30 = [] { const char* e = std::getenv("NGB_STABLE30"); return e && e[0] == '1'; }();
+        if (s30) {
+            static int64_t prev_vbl = 0;
+            constexpr int64_t kVbl = 16666667;
+            const int64_t vbl = (shown + kVbl - 1) / kVbl;
+            if (prev_vbl && vbl > prev_vbl) ngb::pgraph::stable30_host_frame((vbl - prev_vbl) * (kVbl / 1e6), 0, gpu_model_ms);
+            if (vbl > prev_vbl) prev_vbl = vbl;
         }
     }
     if (g_flip_log && g_on.load(std::memory_order_relaxed)) {
@@ -967,7 +994,17 @@ int main(int argc, char** argv) {
             std::fputs("# t_us guest render record io_worker prefetch compile compile_urgent guest_flips presents pc\n", rf);
             sampler->set_raw(rf);
         }
-        if (cpu_slow > 1) sampler->set_cpu_model(cpu_slow, ngb::prof::make_host_hold(pthread_self()));
+        if (cpu_slow > 1) {
+            // With --realtime-from-ms the CPU model starts with the real-time window, like the load models: the minutes
+            // before it run at host speed.
+            auto hold = ngb::prof::make_host_hold(pthread_self());
+            if (load::g_from_ms >= 0 && hold)
+                sampler->set_cpu_model(cpu_slow, [hold](unsigned mask, std::int64_t ns) {
+                    if (load::g_on.load(std::memory_order_relaxed)) hold(mask, ns);
+                });
+            else
+                sampler->set_cpu_model(cpu_slow, hold);
+        }
         sampler->start();
 #endif
     }

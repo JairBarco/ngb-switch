@@ -71,7 +71,7 @@ TEST(roundtrip_modified) {
 
 TEST(output_has_comments_and_version) {
     std::string t = to_toml(Settings());
-    CHECK(t.find("config_version = 15") != std::string::npos);
+    CHECK(t.find("config_version = 16") != std::string::npos);
     CHECK(t.find("# anisotropic") != std::string::npos);
     CHECK(t.find("[docked]") != std::string::npos && t.find("[handheld]") != std::string::npos);
 }
@@ -357,7 +357,7 @@ TEST(load_recovers_interrupted_save_states) {
 
 TEST(v3_defaults) {
     Settings s;
-    CHECK(kConfigVersion == 15);
+    CHECK(kConfigVersion == 16);
     CHECK(!s.general.overlay_large_text && !s.general.overlay_high_contrast);
     CHECK(s.general.overlay_chord.empty());
     CHECK(std::string(kDefaultOverlayChord) == "minus+r");
@@ -448,6 +448,26 @@ TEST(v4_keys_roundtrip_validation_and_migration) {
         apply_quality_preset(g, QualityPreset::Quality, true, false);
         CHECK(!g.movie_upscaling);
     }
+    // v16: Stable 30 off by default, kept per profile, an older file (no key) reads as off and is upgraded; no preset
+    // bundle sets it and it does not change which preset a profile is.
+    CHECK(!Settings().docked.stable30 && !Settings().handheld.stable30);
+    {
+        Settings v;
+        v.handheld.stable30 = true;
+        const LoadResult u = load_from_string(to_toml(v));
+        CHECK(u.settings.handheld.stable30 && !u.settings.docked.stable30);
+        CHECK(to_toml(v).find("stable30 = true") != std::string::npos);
+        const LoadResult old = load_from_string("config_version = 15\n[handheld]\nmovie_upscaling = false\n");
+        CHECK(!old.settings.handheld.stable30 && !old.settings.handheld.movie_upscaling);
+        for (int q = 0; q < kQualityPresetCount - 1; ++q) {
+            GraphicsProfile g;
+            apply_quality_preset(g, static_cast<QualityPreset>(q), false, false);
+            g.stable30 = true;
+            CHECK(detect_quality_preset(g, false, false) == static_cast<QualityPreset>(q));
+            apply_quality_preset(g, QualityPreset::Balanced, false, false);
+            CHECK(g.stable30);
+        }
+    }
     // v15 per-preset texture filtering: Performance off, Balanced 4x, Quality 8x, Enhanced 16x in both modes; Balanced is
     // still the defaults.
     {
@@ -467,15 +487,15 @@ TEST(v4_keys_roundtrip_validation_and_migration) {
         Settings v14;
         v14.handheld.anisotropic = 2;
         std::string t = to_toml(v14);
-        const std::string v15line = "config_version = 15";
-        t.replace(t.find(v15line), v15line.size(), "config_version = 14");
+        const std::string verline = "config_version = 16";   // the version to_toml writes
+        t.replace(t.find(verline), verline.size(), "config_version = 14");
         LoadResult r = load_from_string(t);
         CHECK(r.diag.migrated && r.settings.handheld.anisotropic == 4 && r.settings.docked.anisotropic == 4);
         CHECK(detect_quality_preset(r.settings.handheld, false, false) == QualityPreset::Balanced);
         Settings custom = v14;
         custom.handheld.shadow_quality = ShadowQuality::Off;
         t = to_toml(custom);
-        t.replace(t.find(v15line), v15line.size(), "config_version = 14");
+        t.replace(t.find(verline), verline.size(), "config_version = 14");
         CHECK(load_from_string(t).settings.handheld.anisotropic == 2);
         CHECK(load_from_string(to_toml(v14)).settings.handheld.anisotropic == 2);   // v15: as written
     }

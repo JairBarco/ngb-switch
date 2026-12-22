@@ -8,7 +8,7 @@ import sys
 from typing import List, Optional
 
 from . import (annotations, bind_imports, build, doctor, fetch, icallsites, inputs, install, ioprefetch, known_hashes,
-               package, paths, pgo, pkgverify, profile, smoke, xbe, xiso)
+               package, paths, pgo, pkgverify, profile, recipe_record, smoke, xbe, xiso)
 
 REPO_ROOT = paths.REPO_ROOT
 DEFAULT_HASHES = os.path.join(REPO_ROOT, "docs", "known-hashes.md")
@@ -226,7 +226,7 @@ def cmd_install(a) -> int:
     return install.run(_build_opts(a), pdir, compress=not a.no_compress, forwarder=a.forwarder, prod_keys=a.prod_keys,
                        nsp_icon=a.nsp_icon, zpack_version=getattr(a, "zpack_version", None),
                        smoke_seconds=0 if a.no_smoke else a.smoke_seconds, recipes=a.recipes,
-                       pipeline_seed=a.pipeline_seed)
+                       pipeline_seed=a.pipeline_seed, record_routes=a.record_recipes, record_args=a)
 
 
 def cmd_package(a) -> int:
@@ -404,6 +404,10 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--pipeline-seed", help="rc10.1: a console's pipelines.bin shipped as cache/pipeline-seed.bin, the first "
                    "launch's VkPipelineCache (used only when the driver accepts its header; default: $NGB_PIPELINE_SEED; "
                    "game-derived, private packages only)")
+    s.add_argument("--record-recipes", metavar="ROUTES",
+                   help="record a shader recipe list on this disc first (`ngb recipes record`: the host harness over "
+                        "the input routes in this folder) and ship it merged with any --recipes lists (default: off)")
+    recipe_record.add_record_args(s, prefix="record-")
     s.set_defaults(func=cmd_install)
 
     s = sub.add_parser("build", help="run the user build stages in order, resumably",
@@ -474,6 +478,7 @@ def build_parser() -> argparse.ArgumentParser:
     profile.register(sub)
     pgo.register(sub)
     icallsites.register(sub)
+    recipe_record.register(sub)
     return p
 
 

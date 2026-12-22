@@ -15,6 +15,7 @@
 #include "render_split.hpp"
 #include "vk_loader.hpp"
 #include "../gfx/quality_map.hpp"
+#include "../gfx/stable30.hpp"
 #include "../overlay/session.hpp"
 #include "../platform/input_map.hpp"
 #include "vk_compositor.hpp"
@@ -22,6 +23,7 @@
 #include "vk_renderer.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <thread>
@@ -81,6 +83,20 @@ bool FrameDumpBackend::submit(const present::Image& f) {
     else ++write_failures;
     return true;
 }
+
+// Stable 30 on the harness: frames reported by the flip probe (any thread), consumed by the render thread.
+namespace {
+std::mutex g_s30_mu;
+std::vector<gfx::Stable30Frame> g_s30_frames;
+std::atomic<bool> g_s30_external{false};
+std::atomic<double> g_s30_gpu_ms{0};
+}  // namespace
+void stable30_host_frame(double frame_ms, double cpu_ms, double gpu_ms) {
+    g_s30_external.store(true, std::memory_order_relaxed);
+    std::lock_guard<std::mutex> g(g_s30_mu);
+    if (g_s30_frames.size() < 4096) g_s30_frames.push_back({frame_ms, cpu_ms, gpu_ms});
+}
+double host_flip_gpu_ms() { return g_s30_gpu_ms.load(std::memory_order_relaxed); }
 
 struct HostFrames::Impl final : PgraphTap::Consumer {
     VkNvRenderer vk;
@@ -208,6 +224,52 @@ struct HostFrames::Impl final : PgraphTap::Consumer {
     // the frames written as PNG (every Nth) are read back. NGB_PGRAPH_READBACK=1 restores a readback per flip.
     bool readback_all = false;
     bool fsr = false;   // NGB_PGRAPH_PRESET=performance + NGB_PGRAPH_FSR=1: the compositor upscales with FSR1
+    // Stable 30 (NGB_STABLE30=1): the console's controller on the harness. s30_base is the quality without the mode.
+    bool s30_on = false, s30_fsr_base = false, s30_msaa_ready = false;
+    gfx::Stable30Controller s30;
+    gfx::NvQuality s30_base;
+    double s30_floor = 1.0, s30_gpu_prev = 0;
+    std::chrono::steady_clock::time_point s30_last{};
+    void stable30_step() {
+        const auto now = std::chrono::steady_clock::now();
+        const double now_ms = std::chrono::duration<double, std::milli>(now.time_since_epoch()).count();
+        std::vector<gfx::Stable30Frame> fed;
+        {
+            std::lock_guard<std::mutex> g(g_s30_mu);
+            fed.swap(g_s30_frames);
+        }
+        if (g_s30_external.load(std::memory_order_relaxed)) {
+            for (const gfx::Stable30Frame& f : fed) s30.frame(f);
+        } else if (s30_last.time_since_epoch().count()) {   // no probe: the renderer's own flip-to-flip time
+            s30.frame({std::chrono::duration<double, std::milli>(now - s30_last).count(), 0,
+                       g_s30_gpu_ms.load(std::memory_order_relaxed)});
+        }
+        s30_last = now;
+        if (s30_base.msaa > 1) {   // as on the console: an MSAA step (either way) only with its pipelines built
+            const auto ps = vk.pipeline_stats();
+            const bool ready = ps.prewarm_other_ready && ps.prewarm_left == 0 && ps.spec_requested <= ps.spec_built + ps.spec_failed;
+            s30.set_up_blocked(!ready && s30.level() >= 2);
+            const bool offer = ready || s30.level() >= 2;
+            if (offer != s30_msaa_ready) {
+                s30_msaa_ready = offer;
+                s30.set_available(gfx::stable30_available(s30_base, s30_floor, offer));
+                std::fprintf(stderr, "[pgraph] STABLE30_MSAA_READY %d flip=%llu other_count_recipes=%llu\n", offer ? 1 : 0,
+                             (unsigned long long)flips, (unsigned long long)ps.prewarm_other_samples);
+            }
+        }
+        const int before = s30.level(), reverts = s30.reverts();
+        if (!s30.tick(now_ms)) return;
+        stable30_set(before, s30.level() > before ? "down" : s30.reverts() > reverts ? "revert" : "up");
+    }
+    void stable30_set(int before, const char* what) {
+        bool f = false;
+        const gfx::NvQuality q = gfx::stable30_apply(s30_base, s30.level(), s30_floor, &f);
+        vk.set_quality(q);
+        fsr = s30_fsr_base || f;
+        std::fprintf(stderr, "[pgraph] STABLE30 step=%s flip=%llu level=%d (%s) from=%d scale=%.3f msaa=%d pcf=%d aniso=%d fsr=%d %s\n",
+                     what, (unsigned long long)flips, s30.level(), s30.level_name(), before,
+                     q.scale, q.msaa, q.shadow_pcf ? 1 : 0, q.anisotropy, fsr ? 1 : 0, s30.diag_fields().c_str());
+    }
     VkCompositor compositor;
     std::unique_ptr<VkOffscreenBackend> offscreen;
     std::unique_ptr<present::Presenter> gpu_presenter;
@@ -316,6 +378,13 @@ struct HostFrames::Impl final : PgraphTap::Consumer {
         ngb::prof::g_presents.fetch_add(1, std::memory_order_relaxed);   // frame boundary for the raw sample trace
         log_frame(kst);
         gpu_pass_window();
+        {   // GPU time of the newest flip with timestamps (cumulative counter, lags the flip by a frame or two): for the
+            // harness's gpu-scale load model and Stable 30. A counter only; nothing is drawn differently.
+            const double gpu_total = vk.work().gpu_ms;
+            if (gpu_total > s30_gpu_prev) g_s30_gpu_ms.store(gpu_total - s30_gpu_prev, std::memory_order_relaxed);
+            s30_gpu_prev = gpu_total;
+        }
+        if (s30_on) stable30_step();
         // rc11 stall work (local A/B): NGB_PGRAPH_SCALE_TOGGLE=a:b:n switches the render scale between a and b every n
         // flips, as dynamic resolution does on the console, to measure what a scale change costs (target re-creation).
         {
@@ -420,6 +489,7 @@ std::unique_ptr<HostFrames> HostFrames::start(const Options& o, std::string* err
     // NGB_PGRAPH_ANISO=1..16.
     {
         gfx::NvQuality q;
+        double s30_floor = 0.75;   // Stable 30: the preset's dynamic-resolution floor when a preset is named
         // NGB_PGRAPH_PRESET=performance|balanced|quality|enhanced (+ NGB_PGRAPH_DOCKED=1): the settings preset mapped to the
         // renderer exactly as the console build does (gfx::nv_quality_for); the knobs below then override single fields.
         if (const char* pr = std::getenv("NGB_PGRAPH_PRESET")) {
@@ -435,6 +505,7 @@ std::unique_ptr<HostFrames> HostFrames::start(const Options& o, std::string* err
                 const settings::ResolvedGraphics rg =
                     settings::resolve(st, docked ? settings::OperationMode::Docked : settings::OperationMode::Handheld);
                 q = gfx::nv_quality_for(rg);
+                s30_floor = gfx::dyn_res_plan_for(rg).floor;
                 // rc11 FSR1, as on the console: NGB_PGRAPH_FSR=1 turns the preset's Settings "Upscaling" on (Performance only).
                 impl->fsr = gfx::fsr_active(rg, gfx::fsr_override_from(std::getenv("NGB_PGRAPH_FSR")));
             } else {
@@ -454,6 +525,32 @@ std::unique_ptr<HostFrames> HostFrames::start(const Options& o, std::string* err
         // MEM-7: texture-cache cap in MiB (default: the renderer's 256, the application plan's cap).
         if (const char* v = std::getenv("NGB_PGRAPH_TEX_BUDGET_MB"))
             impl->vk.set_texture_budget(static_cast<std::uint64_t>(std::atof(v) * 1048576.0));
+        // Stable 30 (NGB_STABLE30=1; off: nothing below runs). The first level's scale is the preset's dynamic-resolution
+        // floor (NGB_STABLE30_FLOOR overrides; 0.75 without a preset). NGB_STABLE30_GPU_GATE_MS moves the GPU gate,
+        // NGB_STABLE30_LEVEL=n pins level n from the first frame (cost of one level, no controller).
+        if (gfx::stable30_enabled(false, std::getenv("NGB_STABLE30"))) {
+            impl->s30_on = true;
+            q.keep_other_msaa_warm = true;   // recipes first drawn in this run get their twin at the other MSAA count too
+            impl->s30_base = q;
+            impl->s30_fsr_base = impl->fsr;
+            impl->s30_floor = s30_floor;
+            if (const char* v = std::getenv("NGB_STABLE30_FLOOR")) impl->s30_floor = std::atof(v);
+            gfx::Stable30Config sc;
+            if (const char* v = std::getenv("NGB_STABLE30_GPU_GATE_MS")) sc.gpu_gate_ms = std::atof(v);
+            impl->s30 = gfx::Stable30Controller(sc);
+            impl->s30.set_available(gfx::stable30_available(q, impl->s30_floor, false));
+            impl->vk.set_prewarm_also_samples({1, 2});   // as the console does (#298): both preset MSAA counts are prewarmed
+            impl->compositor.set_fsr_prewarm(true);
+            std::fprintf(stderr, "[pgraph] STABLE30 on avail=0x%x floor=%.3f gpu_gate_ms=%.1f\n", impl->s30.available(),
+                         impl->s30_floor, impl->s30.config().gpu_gate_ms);
+            if (const char* v = std::getenv("NGB_STABLE30_LEVEL")) {
+                impl->s30_on = false;   // pinned: no controller
+                bool f = false;
+                q = gfx::stable30_apply(q, std::atoi(v), impl->s30_floor, &f);
+                impl->fsr = impl->fsr || f;
+                std::fprintf(stderr, "[pgraph] STABLE30 pinned level=%d fsr=%d\n", std::atoi(v), impl->fsr ? 1 : 0);
+            }
+        }
         impl->vk.set_quality(q);
         if (impl->fsr) std::fprintf(stderr, "[pgraph] upscaler fsr1 easu+rcas (NGB_PGRAPH_FSR=1, Performance preset)\n");
         if (q != gfx::NvQuality())
@@ -645,6 +742,11 @@ std::string HostFrames::summary() const {
                   (unsigned long long)k.tex_title_aniso[2], (unsigned long long)k.tex_title_aniso[3],
                   (unsigned long long)k.tex_trilinear);
     out += t;
+    std::snprintf(t, sizeof t, "\npgraph: tex_stages minf 0=%llu 1=%llu 2=%llu 3=%llu 4=%llu 5=%llu 6=%llu 7=%llu",
+                  (unsigned long long)k.tex_minf[0], (unsigned long long)k.tex_minf[1], (unsigned long long)k.tex_minf[2],
+                  (unsigned long long)k.tex_minf[3], (unsigned long long)k.tex_minf[4], (unsigned long long)k.tex_minf[5],
+                  (unsigned long long)k.tex_minf[6], (unsigned long long)k.tex_minf[7]);
+    out += t;
     std::snprintf(t, sizeof t,
                   "\npgraph: render_thread busy_ms=%.1f cpu_ms=%.1f batches=%llu present_ms=%.1f flips=%llu full_waits=%llu "
                   "full_wait_ms=%.1f%s",
@@ -705,6 +807,7 @@ std::string HostFrames::summary() const {
                       impl_->vk.gpu_vp() ? 1 : 0);
         out += t;
     }
+    if (impl_->s30_on) out += "\npgraph: STABLE30 on " + impl_->s30.diag_fields();
     std::snprintf(t, sizeof t, "\npgraph: rtt hits=%llu cpu_writes=%llu rejects=%llu gpu_samples=%llu",
                   (unsigned long long)k.rtt_hits, (unsigned long long)k.rtt_cpu_writes, (unsigned long long)k.rtt_rejects,
                   (unsigned long long)impl_->vk.rt_samples());

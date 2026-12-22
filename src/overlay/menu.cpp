@@ -24,7 +24,7 @@ Meta meta_of(Field f) {
         case Field::PerfOverlay: case Field::LargeText: case Field::HighContrast:
         case Field::Bloom: case Field::PostProcessing: case Field::Widescreen: case Field::VSync:
         case Field::Hud: case Field::InvertY: case Field::LowerDetail: case Field::RoomReverb: case Field::Shadows: case Field::Upscaling:
-        case Field::MovieUpscaling:
+        case Field::MovieUpscaling: case Field::Stable30:
             return {ItemKind::Toggle, 0, 1, 1};
         case Field::Layout: return {ItemKind::Choice, 0, 3, 1};
         case Field::FrameHud: return {ItemKind::Toggle, 0, 1, 1};
@@ -97,6 +97,7 @@ Str label_of(Field f) {
         case Field::Msaa: return Str::Msaa;
         case Field::Upscaling: return Str::Upscaling;
         case Field::MovieUpscaling: return Str::MovieUpscaling;
+        case Field::Stable30: return Str::Stable30;
         case Field::LowerDetail: return Str::LowerDetail;
         case Field::Hud: return Str::Hud;
         case Field::MasterVolume: return Str::MasterVolume;
@@ -161,7 +162,7 @@ const std::vector<Menu::Slot>& Menu::slots() {
         for (int p = 0; p < 2; ++p)
             for (Field f : {Field::ResPreset, Field::ResScale, Field::Aniso, Field::Shadows, Field::Bloom,
                             Field::PostProcessing, Field::Widescreen, Field::FpsMode, Field::VSync, Field::Msaa,
-                            Field::Upscaling, Field::MovieUpscaling, Field::LowerDetail})
+                            Field::Upscaling, Field::MovieUpscaling, Field::Stable30, Field::LowerDetail})
                 r.push_back({f, p});
         return r;
     }();
@@ -225,6 +226,7 @@ int Menu::get(const Settings& s, Slot sl) const {
         case Field::Msaa: return static_cast<int>(g.msaa);
         case Field::Upscaling: return g.upscaling;
         case Field::MovieUpscaling: return g.movie_upscaling;
+        case Field::Stable30: return g.stable30;
         case Field::LowerDetail: return g.lower_detail;
         default: return 0;
     }
@@ -276,6 +278,7 @@ void Menu::put(Settings& s, Slot sl, int v) const {
         case Field::Msaa: g.msaa = static_cast<MsaaMode>(std::clamp(v, 0, 2)); break;
         case Field::Upscaling: g.upscaling = v != 0; break;
         case Field::MovieUpscaling: g.movie_upscaling = v != 0; break;
+        case Field::Stable30: g.stable30 = v != 0; break;
         case Field::LowerDetail: g.lower_detail = v != 0; break;
         default: break;
     }
@@ -544,7 +547,7 @@ std::vector<Field> Menu::page_fields_all(Page p) const {
             const QualityPreset q = quality_preset(editing_);
             if (q == QualityPreset::Enhanced || (q == QualityPreset::Performance && !caps.two_tick)) v.push_back(Field::QualityNote);
             for (Field f : {Field::ResPreset, Field::ResScale, Field::Aniso, Field::Shadows, Field::Bloom, Field::PostProcessing,
-                            Field::Widescreen, Field::Msaa, Field::Upscaling, Field::MovieUpscaling, Field::LowerDetail,
+                            Field::Widescreen, Field::Msaa, Field::Upscaling, Field::MovieUpscaling, Field::Stable30, Field::LowerDetail,
                             Field::Hud})
                 v.push_back(f);
             return v;

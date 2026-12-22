@@ -216,6 +216,9 @@ public:
         bool prewarm_timed_out = false;
         std::uint64_t prewarm_requeues = 0;
         bool cache_seeded = false;
+        // 1 while every known recipe has been handed to the worker at the other preset counts too (Stable 30 MSAA step)
+        std::uint64_t prewarm_other_ready = 0;
+        std::uint64_t recipes_known = 0;       // recipes in the list now (loaded, shipped and first drawn in this session)
         std::uint64_t prewarm_other_samples = 0;   // recipes queued at the presets' other MSAA counts (rc10.1)             // the blob came from a shipped seed (rc10.1)    // MSAA changes that queued every recipe again (rc10.1)
         const char* recipes_status = "none";   // recipes.bin: missing / ok / corrupt ...
         std::uint64_t spec_draws = 0, uber_draws = 0;   // draws on a specialised / the uber combiner pipeline
@@ -614,6 +617,8 @@ private:
     void release_prewarm(std::vector<gfx::PrewarmItem> items);
     std::vector<std::string> seed_paths_;
     std::vector<int> also_samples_;
+    std::vector<int> also_keep_;          // the counts of also_samples_ once queued (NvQuality::keep_other_msaa_warm queues again)
+    std::size_t other_recipes_ = 0;       // recipes known when the other counts were last queued
     const char* seed_status_ = "none";
     const char* try_pipeline_seed(gfx::FileSystem& fs, const std::string& path, const gfx::DriverIdentity& drv,
                                   VkPipelineCache* out, std::uint64_t* bytes);
@@ -866,6 +871,7 @@ private:
     float max_aniso_ = 1.0f;
     // Honour the title's per-texture max anisotropy (NvTexStage::max_aniso). NGB_PGRAPH_ANISO_TITLE=0: off (A/B).
     bool aniso_title_ = true;
+    std::uint32_t aniso_logged_ = 0;   // maxAnisotropy values already logged (diag)
     gfx::NvQuality quality_;
     // Render-target size for a guest surface at the current scale (clamped to 1..4096).
     int scaled(int guest) const;

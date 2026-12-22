@@ -1,6 +1,6 @@
 # ngb-switch settings. Edit freely; the in-game menu rewrites this file.
 # Invalid values are ignored with a warning in the log and replaced by defaults.
-config_version = 15
+config_version = 16
 
 [general]
 # language: "auto" follows the console language
@@ -123,6 +123,10 @@ upscaling = false
 # movie_upscaling: FSR 1 on the game's movies (720x480 cutscenes) when they are scaled up to the screen, any preset;
 #   the rest of the game is unchanged. On by default.
 movie_upscaling = true
+# stable30: Stable 30. While gameplay frames miss the 30 fps slot the renderer lowers its own quality step by step
+#   (render scale, MSAA, shadow filter, sub-native scale with FSR 1, texture filtering) and restores it when there is
+#   headroom. The game itself is untouched. Off by default.
+stable30 = false
 
 [handheld]
 # Used in handheld / tabletop mode.
@@ -161,4 +165,8 @@ upscaling = false
 # movie_upscaling: FSR 1 on the game's movies (720x480 cutscenes) when they are scaled up to the screen, any preset;
 #   the rest of the game is unchanged. On by default.
 movie_upscaling = true
+# stable30: Stable 30. While gameplay frames miss the 30 fps slot the renderer lowers its own quality step by step
+#   (render scale, MSAA, shadow filter, sub-native scale with FSR 1, texture filtering) and restores it when there is
+#   headroom. The game itself is untouched. Off by default.
+stable30 = false
 
