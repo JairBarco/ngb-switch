@@ -336,7 +336,13 @@ public:
         // Movie frames (rc11): frames uploaded into a stream's ring, draws that found the frame already there, ring
         // images created (a slot still read by the GPU is never written; ring of 3, 4 with three command contexts).
         std::uint64_t movie_uploads = 0, movie_hits = 0, movie_images = 0;
+        // Movie upscaling (v14): movie frames upscaled with FSR1 (EASU + RCAS), draws that found the upscaled frame.
+        std::uint64_t movie_fsr = 0, movie_fsr_hits = 0;
         std::uint64_t device_peak_bytes = 0, staging_shrinks = 0;
+        // rc11 P3 texture uploads: bytes copied through staging and the time it took (memcpy and copy commands),
+        // submits forced by a full staging ring, uploads deferred by the budget, frames whose draw-sampled uploads alone
+        // were over it.
+        std::uint64_t upload_bytes = 0, ns_upload = 0, staging_flushes = 0, uploads_deferred = 0, upload_over_frames = 0;
         // Render-thread phase times (ADR 0041, steady clock, cumulative ns; NGB_PGRAPH_PHASES=0 turns the clock reads
         // off): the whole draw path, and inside it texture lookup and upload, pipeline selection, descriptor sets;
         // fence waits in flush(); the flip's snapshot. Submits counted alongside.
@@ -367,6 +373,28 @@ public:
     std::uint64_t texture_budget() const { return tex_budget_; }
     std::uint64_t texture_bytes() const { return tex_bytes_; }
     std::uint64_t movie_bytes() const { return movie_bytes_; }
+    // Why movie upscaling is off for good (its Vulkan objects failed), empty while it works.
+    const std::string& movie_fsr_error() const { return mfsr_error_; }
+    // The smallest movie frame that is upscaled (default 320x240; tests use synthetic 8x4 movies).
+    void set_movie_fsr_min(int w, int h) {
+        movie_min_w_ = w;
+        movie_min_h_ = h;
+    }
+    // Texture uploads (rc11 P3). Staging: NGB_PGRAPH_STAGING_KEEP=1 sizes every context's staging ring to the most one
+    // frame's uploads needed (up to kStagingKeep) and keeps it there, so a scene change's burst does not split the frame
+    // into extra submits (each one a fence wait on an older context). Budget: NGB_PGRAPH_UPLOAD_BUDGET_KB=n (0 or unset:
+    // off) caps the bytes uploaded per frame for textures no draw of the frame samples (prefetch_texture()); a texture
+    // a draw samples is always uploaded in its frame (deferring it would draw it missing or stale). Over the budget
+    // such uploads wait for a later frame (deferred), and an UPLOAD line (bytes, deferred, ms) goes to stderr.
+    void set_upload_budget(std::uint64_t bytes) { upload_budget_ = bytes; }
+    std::uint64_t upload_budget() const { return upload_budget_; }
+    void set_staging_keep(bool on) { staging_keep_ = on; }
+    // Uploads tp now when the frame's budget allows (true), else queues it for a later frame. Never needed for a draw:
+    // texture() uploads whatever a draw samples. A queued texture already uploaded by then, or whose texels Kelvin
+    // dropped meanwhile (only the queue holds it), is skipped.
+    bool prefetch_texture(const std::shared_ptr<const gfx::NvTexture>& tp);
+    std::size_t uploads_pending() const { return deferred_.size(); }
+    std::uint64_t staging_bytes() const { return staging_.size + spare_.staging.size + spare2_.staging.size; }
     // Evicted textures whose memory is not freed yet (their last batch is still on the GPU).
     std::uint64_t texture_retired_bytes() const { return graveyard_bytes_; }
     // Device memory the renderer allocated (all heaps) and whether DXT is kept compressed.
@@ -466,6 +494,7 @@ private:
         gfx::SpecConstants spec{};
         bool prewarm = false;
         bool uber = false;   // the uber combiner (no specialisation constants; key's spec id 0)
+        bool early = false;  // a known recipe's twin queued at load (harness compile model: known to a warm cache)
     };
     struct SpecDone {
         PipeKey key;
@@ -513,6 +542,8 @@ private:
     int wbusy_ = 0;
     // lane: 0 the worker (everything, twins first), 1 a prewarm-phase helper, 2 the urgent thread (on-demand twins only).
     void worker_main(bool helper = false, bool urgent = false);
+    static bool compile_delay_miss_only();   // NGB_PGRAPH_COMPILE_DELAY_MS=mean:max:miss
+    std::atomic<bool> cache_blob_loaded_{false};
     static double compile_delay_ms(const PipeKey& k);   // harness console proxy (NGB_PGRAPH_COMPILE_DELAY_MS)
     std::thread uworker_;   // rc11 P1: the urgent compile thread (NGB_PGRAPH_URGENT_COMPILE=0: none, the rc10 single worker)
     std::atomic<std::uint64_t> urgent_built_{0}, urgent_us_{0};
@@ -847,6 +878,15 @@ private:
     // scale returns. Keyed by (kind, surface key, image size). Evicted like the live targets (budget, 1800 idle flips).
     std::map<std::uint64_t, Img> parked_;
     bool park_targets_ = true;   // NGB_PGRAPH_TARGET_PARK=0: the rc10 drain-and-destroy on every size change
+    // rc11 P3 uploads (set_upload_budget(), set_staging_keep()): this frame's upload bytes and time, the queue of
+    // prefetched textures over the budget, the staging demand of one frame (kept rings grow to it), UPLOAD lines logged.
+    std::uint64_t upload_budget_ = 0, frame_upload_bytes_ = 0, frame_upload_ns_ = 0, frame_deferred_ = 0;
+    std::deque<std::shared_ptr<const gfx::NvTexture>> deferred_;
+    bool staging_keep_ = false;
+    VkDeviceSize staging_want_ = 0;
+    unsigned upload_lines_ = 0;
+    void end_upload_frame();
+    void drain_deferred();
     static std::uint64_t pkey(int kind, std::uint64_t sk, int w, int h) {
         std::uint64_t x = sk ^ (static_cast<std::uint64_t>(kind) << 62);
         x = (x ^ (x >> 30)) * 0xBF58476D1CE4E5B9ull;
@@ -879,6 +919,10 @@ private:
     struct MovieSlot {
         Img im;
         std::uint64_t hash = 0;
+        // Movie upscaling (NvQuality::movie_fsr): `im` upscaled with FSR1 to the render target's size, for the frame
+        // `up_hash` (one EASU + RCAS per movie frame; draws of the same frame sample it again).
+        Img up;
+        std::uint64_t up_hash = 0;
     };
     struct MovieStream {
         std::array<MovieSlot, kMovieSlots> slot{};
@@ -888,7 +932,27 @@ private:
     bool movie_ok_ = true;
     std::uint64_t movie_bytes_ = 0;   // device bytes of the movie rings (not in the texture budget)
     Img* movie_texture(const gfx::NvTexture& t);
+    MovieSlot* movie_slot(const gfx::NvTexture& t);
     void evict_movies(bool all);
+    // Movie upscaling (settings v14, NvQuality::movie_fsr): FSR1 EASU into mfsr_mid_, RCAS into the slot's `up` image,
+    // both at the size of the render target being drawn (movie_out_w_/h_, set by draw_internal). Objects are made on the
+    // first movie frame; a failure turns it off for good (mfsr_error_, the frame as uploaded is sampled instead).
+    int movie_min_w_ = 320, movie_min_h_ = 240;   // smaller rewritten buffers are not movies (tests lower it)
+    Img* movie_fsr(MovieSlot& sl, const gfx::NvTexture& t);
+    bool mfsr_open();
+    bool mfsr_fb(Img& im);
+    void mfsr_close();
+    bool mfsr_fail(const char* step, VkResult r);
+    int movie_out_w_ = 0, movie_out_h_ = 0;
+    bool mfsr_failed_ = false;
+    std::string mfsr_error_;
+    Img mfsr_mid_;
+    VkRenderPass mfsr_rp_ = VK_NULL_HANDLE;
+    VkDescriptorSetLayout mfsr_dsl_ = VK_NULL_HANDLE;
+    VkPipelineLayout mfsr_pl_ = VK_NULL_HANDLE;
+    VkPipeline mfsr_easu_ = VK_NULL_HANDLE, mfsr_rcas_ = VK_NULL_HANDLE;
+    VkShaderModule mfsr_vs_ = VK_NULL_HANDLE, mfsr_easu_fs_ = VK_NULL_HANDLE, mfsr_rcas_fs_ = VK_NULL_HANDLE;
+    VkSampler mfsr_smp_ = VK_NULL_HANDLE;
     std::uint64_t submits_ = 0;
 };
 

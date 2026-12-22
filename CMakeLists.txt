@@ -37,7 +37,7 @@ target_sources(ngb_platform PRIVATE src/platform/input_script.cpp)
 target_include_directories(ngb_platform PUBLIC src/platform)
 target_compile_options(ngb_platform PRIVATE -Wall -Wextra -Wpedantic)
 target_link_libraries(ngb_platform PUBLIC ngb_settings)
-foreach(t input audio adpcm paths save applet diag pad_bridge skip_intro input_script thread_cores input_pump overclock perf_config diag_log guest_rate env_file profiler)
+foreach(t input audio adpcm paths save applet diag pad_bridge skip_intro input_script thread_cores input_pump overclock perf_config diag_log guest_rate env_file env_edit log_bundle profiler)
   add_executable(platform_${t}_test tests/platform/test_${t}.cpp)
   target_link_libraries(platform_${t}_test PRIVATE ngb_platform Threads::Threads)
   target_compile_options(platform_${t}_test PRIVATE -Wall -Wextra)
@@ -47,6 +47,7 @@ add_test(NAME diag_readonly COMMAND ${CMAKE_SOURCE_DIR}/scripts/check-diag-reado
 find_program(NGB_PYTHON3 python3)
 if(NGB_PYTHON3)
   add_test(NAME diag_summary_prof COMMAND ${NGB_PYTHON3} -I ${CMAKE_SOURCE_DIR}/tests/platform/test_diag_summary.py)
+  add_test(NAME stall_trace COMMAND ${NGB_PYTHON3} -I ${CMAKE_SOURCE_DIR}/tests/platform/test_stall_trace.py)
 endif()
 
 # --- guest memory: MMIO bus, AArch64 load/store decoder, fault path (ADR 0018, docs/architecture/GUEST_MEMORY_MMIO.md).

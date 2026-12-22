@@ -56,6 +56,32 @@ class T(unittest.TestCase):
             self.assertTrue(10000 <= int(at) < 20000 and 100 <= int(hold) <= 600 and ctl)
         self.assertEqual(text, st.fuzz_script(random.Random(3), {"fuzz_extra": ["start"]}, 10, 20))
 
+    def test_capture_vblanks_are_not_frame_cost(self):
+        # rc11: a PNG dump / ref-diff interval puts 1.5 s of process CPU on a vblank the guest ran in 6 ms: the suite's own
+        # work, not a frame (chapter1-walk "17.8 s frame" at 250 s). It is left out and counted; a slow frame the guest
+        # itself pays for, and a plain render-heavy one, stay in.
+        hdr = "guest_ms,guest_cpu_ns,process_cpu_ns,wall_ns,gs_frames,gs_ticks,flips,vblanks"
+        rows = [hdr] + ["%d,6000000,9000000,1,0,0,%d,%d" % (i * 17, i, i) for i in range(1, 300)]
+        rows[150] = "%d,6500000,1800000000,1,0,0,150,150" % (150 * 17)    # capture work: guest 6.5 ms, process 1.8 s
+        rows[160] = "%d,45000000,50000000,1,0,0,160,160" % (160 * 17)     # a real slow guest frame (450 ms proxy)
+        rows[170] = "%d,6000000,120000000,1,0,0,170,170" % (170 * 17)     # heavy render (120 ms host): kept
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "l.csv")
+            open(p, "w").write("\n".join(rows))
+            c = st.frame_cost(p, 0, 10 ** 6, 10.0)
+            self.assertEqual(c["capture_excluded"], 1)
+            self.assertAlmostEqual(c["max"], 1200.0, places=3)           # the render-heavy one, not 18000
+            self.assertEqual(c["n"], 298)
+            # a ref-diff window excludes its flips (and two after) whatever their CPU
+            w = st.parse_flip_windows("100-101,200-200")
+            self.assertEqual(w, [(100, 101), (200, 200)])
+            c = st.frame_cost(p, 0, 10 ** 6, 10.0, w)
+            self.assertEqual(c["capture_excluded"], 1 + 4 + 3)
+            self.assertEqual(st.parse_flip_windows(""), [])
+        self.assertTrue(st.is_capture_vblank(6_000_000, 1_500_000_000))
+        self.assertFalse(st.is_capture_vblank(30_000_000, 1_500_000_000))   # the guest was busy too: a real frame
+        self.assertFalse(st.is_capture_vblank(6_000_000, 100_000_000))
+
     def test_frame_cost_and_report_parse(self):
         with tempfile.TemporaryDirectory() as d:
             p = os.path.join(d, "l.csv")

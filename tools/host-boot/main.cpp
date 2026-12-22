@@ -211,7 +211,7 @@ struct HostAudio {
     std::atomic<bool> dev_run{false};
     // With --audio-timeline and a device model: <timeline>.dev.csv has one row per second of device time (steady-clock ns, the
     // clock --flip-log uses, so a scene-change stall lines up with the underruns and stall pauses around it).
-    struct DevRow { int64_t ns; uint64_t underruns; double concealed_ms, dropped_ms; uint64_t stall_pauses, stall_frames; };
+    struct DevRow { int64_t ns; uint64_t underruns; double concealed_ms, dropped_ms; uint64_t stall_pauses, stall_frames, vp_iters, late_us, lock_us, chunk_us; };
     std::vector<DevRow> dev_rows;
     uint64_t dev_reads = 0;
     ngb::platform::AudioPacer::Stats dev_base{};
@@ -228,12 +228,13 @@ struct HostAudio {
                 if (dev_wav.ok()) dev_wav.write(buf, 512);
                 if (!timeline_path.empty() && ++dev_reads % 94 == 0) {   // about once a second of device time
                     auto p = pacer->stats();
-                    uint64_t f[9];
+                    uint64_t f[9], vd[4];
                     ngb::boot::apu_feed_counters(f);
+                    ngb::boot::apu_vp_diag(vd);
                     dev_rows.push_back({std::chrono::duration_cast<std::chrono::nanoseconds>(
                                             std::chrono::steady_clock::now().time_since_epoch()).count(),
                                         p.underruns - dev_base.underruns, (p.concealed_frames - dev_base.concealed_frames) / 48.0,
-                                        (p.dropped_frames - dev_base.dropped_frames) / 48.0, f[7], f[8]});
+                                        (p.dropped_frames - dev_base.dropped_frames) / 48.0, f[7], f[8], vd[0], vd[1] / 1000, vd[2] / 1000, vd[3] / 1000});
                 }
             }
         });
@@ -244,10 +245,12 @@ struct HostAudio {
         dev_wav.close();
         if (!timeline_path.empty() && !dev_rows.empty()) {
             if (std::FILE* f = std::fopen((timeline_path + ".dev.csv").c_str(), "w")) {
-                std::fprintf(f, "steady_ns,underruns,concealed_ms,dropped_ms,stall_pauses,stall_frames\n");
+                std::fprintf(f, "steady_ns,underruns,concealed_ms,dropped_ms,stall_pauses,stall_frames,vp_iters,vp_late_max_us,vp_lock_wait_max_us,vp_chunk_max_us\n");
                 for (const DevRow& r : dev_rows)
-                    std::fprintf(f, "%lld,%llu,%.1f,%.1f,%llu,%llu\n", (long long)r.ns, (unsigned long long)r.underruns, r.concealed_ms,
-                                 r.dropped_ms, (unsigned long long)r.stall_pauses, (unsigned long long)r.stall_frames);
+                    std::fprintf(f, "%lld,%llu,%.1f,%.1f,%llu,%llu,%llu,%llu,%llu,%llu\n", (long long)r.ns, (unsigned long long)r.underruns,
+                                 r.concealed_ms, r.dropped_ms, (unsigned long long)r.stall_pauses, (unsigned long long)r.stall_frames,
+                                 (unsigned long long)r.vp_iters, (unsigned long long)r.late_us, (unsigned long long)r.lock_us,
+                                 (unsigned long long)r.chunk_us);
                 std::fclose(f);
             }
         }
@@ -588,6 +591,8 @@ int main(int argc, char** argv) {
     unsigned overlay_chord_frame = 0;  // --overlay-chord-frame K: hold Minus+R from presented frame K (overlay check)
     unsigned prof_hz = 0;   // --profile
     std::string prof_out;   // --profile-out <file>: default stderr
+    std::string prof_raw;   // --profile-raw <file>
+    unsigned cpu_slow = 0;  // --cpu-slow N
     std::string frames_dir = std::string(std::getenv("HOME") ? std::getenv("HOME") : "") + "/ngb-local/host-boot/frames";
     for (int i = 1; i < argc; ++i) {
         const std::string a = argv[i];
@@ -662,6 +667,10 @@ int main(int argc, char** argv) {
             prof_hz = (v && std::atoi(v) > 0) ? static_cast<unsigned>(std::atoi(argv[++i])) : 500;
         }
         else if (a == "--profile-out" && v) prof_out = argv[++i];
+        // rc11 stall trace (docs/perf/STALL_TRACE.md), with --profile: every sample as a line (scripts/stall-trace reads
+        // it), and a CPU-speed model that runs the guest, decoding and record threads at 1/N speed.
+        else if (a == "--profile-raw" && v) prof_raw = argv[++i];
+        else if (a == "--cpu-slow" && v) cpu_slow = static_cast<unsigned>(std::atoi(argv[++i]));
         else if (a == "--wall-limit-s" && v) {
             // Watchdog: after N host seconds, log the live summary (recent MMIO faults) and exit (local triage).
             const int secs = std::atoi(argv[++i]);
@@ -934,6 +943,7 @@ int main(int argc, char** argv) {
     ngb::boot::BootReport r;
     std::unique_ptr<ngb::prof::Profiler> profiler;
     std::unique_ptr<ngb::prof::Sampler> sampler;
+    std::FILE* rf = nullptr;   // --profile-raw
 #if !defined(__APPLE__)
     if (prof_hz) {   // the host pc source (prof_sampler.cpp) is macOS only
         std::fprintf(stderr, "--profile: the host pc sampler is macOS only; ignored\n");
@@ -948,12 +958,23 @@ int main(int argc, char** argv) {
         profiler.reset(new ngb::prof::Profiler(pc));
 #if defined(__APPLE__)
         sampler.reset(new ngb::prof::Sampler(*profiler, ngb::prof::make_host_pc_source(pthread_self())));
+        if (!prof_raw.empty()) {
+            rf = std::fopen(prof_raw.c_str(), "w");
+            if (!rf) {
+                std::fprintf(stderr, "--profile-raw: cannot open %s\n", prof_raw.c_str());
+                return 2;
+            }
+            std::fputs("# t_us guest render record io_worker prefetch compile compile_urgent guest_flips presents pc\n", rf);
+            sampler->set_raw(rf);
+        }
+        if (cpu_slow > 1) sampler->set_cpu_model(cpu_slow, ngb::prof::make_host_hold(pthread_self()));
         sampler->start();
 #endif
     }
     const int rc = ngb::boot::run(o, r);
     if (sampler) {
         sampler->stop();
+        if (rf) std::fclose(rf);
         profiler->finish(sampler->now_ms());
         const std::string txt = profiler->take_output() + sampler->cost_line();
         if (prof_out.empty()) std::fputs(txt.c_str(), stderr);

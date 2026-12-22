@@ -101,10 +101,15 @@ void Apu::vp_thread_main(void (*on_start)(), void (*wake)(void*), void* wake_use
         audio_gate_passed_ = true;
     }
     auto next = std::chrono::steady_clock::now();
+    auto ns_since = [](std::chrono::steady_clock::time_point a) {
+        return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - a).count();
+    };
     while (!vp_thread_stop_.load(std::memory_order_acquire)) {
         int64_t due;
         {
+            const auto lw0 = std::chrono::steady_clock::now();
             Guard g(*this);
+            diag_max(diag_lock_max_, ns_since(lw0));
             const int64_t now = pace_.now_ns(pace_.user);
             due = pace_due(now);
             guest_stalled_ = now - guest_alive_ns_.load(std::memory_order_acquire) > kGuestStallNs;
@@ -112,10 +117,14 @@ void Apu::vp_thread_main(void (*on_start)(), void (*wake)(void*), void* wake_use
         bool raised = false;
         while (due > 0 && !vp_thread_stop_.load(std::memory_order_relaxed)) {
             const unsigned n = static_cast<unsigned>(std::min<int64_t>(due, kVpThreadChunk));
+            const auto lw0 = std::chrono::steady_clock::now();
             Guard g(*this);
+            const auto held0 = std::chrono::steady_clock::now();
+            diag_max(diag_lock_max_, std::chrono::duration_cast<std::chrono::nanoseconds>(held0 - lw0).count());
             const uint64_t before = notifies_ + traps_;
             vp_guest_ns_ = pace_origin_guest_ns_ + (pace_last_ns_ - due * kFrameNs - pace_origin_ns_);
             const unsigned done = vp_run(n);
+            diag_max(diag_chunk_max_, ns_since(held0));
             raised |= notifies_ + traps_ != before;
             if (done < n) break;  // trapped or halted: the rest of this step is not run (as vp_run on the guest thread)
             due -= n;
@@ -125,6 +134,8 @@ void Apu::vp_thread_main(void (*on_start)(), void (*wake)(void*), void* wake_use
         const auto now = std::chrono::steady_clock::now();
         if (next < now) next = now;
         std::this_thread::sleep_until(next);
+        diag_max(diag_late_max_, ns_since(next));
+        diag_iters_.fetch_add(1, std::memory_order_relaxed);
     }
 }
 

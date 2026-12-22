@@ -488,6 +488,7 @@ void read_profile(Reader& r, const std::string& t, GraphicsProfile& p) {
     r.boolean(t, "lower_detail", p.lower_detail);
     r.enumeration(t, "texture_detail", p.texture_detail, kTextureDetails);
     r.boolean(t, "upscaling", p.upscaling);
+    r.boolean(t, "movie_upscaling", p.movie_upscaling);
 }
 
 // ---- migration ---------------------------------------------------------------------------------
@@ -595,9 +596,11 @@ void migrate_11_to_12(Document&, Diagnostics&) {}
 
 // v13 adds the per-profile key upscaling (default false: the FSR1 upscaler, Performance preset only); nothing to rewrite.
 void migrate_12_to_13(Document&, Diagnostics&) {}
+// v14 adds the per-profile key movie_upscaling (default true: FSR1 on movie frames); nothing to rewrite.
+void migrate_13_to_14(Document&, Diagnostics&) {}
 
 using Migration = std::function<void(Document&, Diagnostics&)>;
-const Migration kMigrations[] = {nullptr /*0*/, migrate_1_to_2 /*1->2*/, migrate_2_to_3 /*2->3*/, migrate_3_to_4 /*3->4*/, migrate_4_to_5 /*4->5*/, migrate_5_to_6 /*5->6*/, migrate_6_to_7 /*6->7*/, migrate_7_to_8 /*7->8*/, migrate_8_to_9 /*8->9*/, migrate_9_to_10 /*9->10*/, migrate_10_to_11 /*10->11*/, migrate_11_to_12 /*11->12*/, migrate_12_to_13 /*12->13*/};
+const Migration kMigrations[] = {nullptr /*0*/, migrate_1_to_2 /*1->2*/, migrate_2_to_3 /*2->3*/, migrate_3_to_4 /*3->4*/, migrate_4_to_5 /*4->5*/, migrate_5_to_6 /*5->6*/, migrate_6_to_7 /*6->7*/, migrate_7_to_8 /*7->8*/, migrate_8_to_9 /*8->9*/, migrate_9_to_10 /*9->10*/, migrate_10_to_11 /*10->11*/, migrate_11_to_12 /*11->12*/, migrate_12_to_13 /*12->13*/, migrate_13_to_14 /*13->14*/};
 static_assert(sizeof(kMigrations) / sizeof(kMigrations[0]) == kConfigVersion, "one migration per version step");
 
 const char* kKnownTables[] = {"", "general", "input", "controls", "audio", "overclock", "docked", "handheld"};
@@ -832,7 +835,10 @@ void write_profile(std::ostringstream& o, const char* name, const GraphicsProfil
       << "texture_detail = " << toml_lite::quote(to_string(p.texture_detail)) << "\n"
       << "# upscaling: FSR 1 upscaler (AMD FidelityFX) from the render size to the screen, sharper than plain scaling; used only\n"
       << "#   while this profile is on the Performance preset (off otherwise). Off by default.\n"
-      << "upscaling = " << (p.upscaling ? "true" : "false") << "\n\n";
+      << "upscaling = " << (p.upscaling ? "true" : "false") << "\n"
+      << "# movie_upscaling: FSR 1 on the game's movies (720x480 cutscenes) when they are scaled up to the screen, any preset;\n"
+      << "#   the rest of the game is unchanged. On by default.\n"
+      << "movie_upscaling = " << (p.movie_upscaling ? "true" : "false") << "\n\n";
 }
 }  // namespace
 

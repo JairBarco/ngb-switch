@@ -5,6 +5,7 @@
 // src/switch/boot/main.cpp) pauses the guest thread and reads its context, the host one (macOS) suspends it with Mach.
 // The source must not allocate or lock while it holds the target stopped.
 #pragma once
+#include <cstdio>
 #include <atomic>
 #include <cstdint>
 #include <functional>
@@ -31,6 +32,17 @@ public:
     // Optional second source: the render thread's pc, asked only while the render phase slot is busy (rc8). Call
     // before start().
     void set_render_source(PcSource s) { rsrc_ = std::move(s); }
+    // rc11 stall trace (host harness, local measurement). Call before start().
+    // Raw trace: one line per tick, "t_us guest render record aux_io aux_prefetch aux_compile aux_urgent guest_flips
+    // presents pc" (zone and phase numbers as in prof_hooks.hpp; pc = offset in the executable, hex). Counters only.
+    void set_raw(std::FILE* f) { raw_ = f; }
+    // CPU-speed model: after each tick, `hold(mask, ns)` keeps the threads in `mask` (bit 0 guest, 1 decoder, 2 record)
+    // stopped for ns; the mask holds the threads that were doing CPU work at the tick, so each runs at 1/factor speed
+    // while waits (GPU, vblank, I/O, compiles) keep their real duration.
+    void set_cpu_model(unsigned factor, std::function<void(unsigned mask, std::int64_t ns)> hold) {
+        slow_ = factor;
+        hold_ = std::move(hold);
+    }
     bool start();
     void stop();
     SamplerStats stats() const;
@@ -41,6 +53,10 @@ private:
     void run();
     Profiler& p_;
     PcSource src_, rsrc_;
+    std::FILE* raw_ = nullptr;
+    unsigned slow_ = 0;
+    std::int64_t resumed_ns_ = 0;
+    std::function<void(unsigned, std::int64_t)> hold_;
     std::function<void()> on_start_;
     std::thread th_;
     std::atomic<bool> stop_{false}, running_{false};
@@ -52,6 +68,9 @@ private:
 // Host PcSource: suspends `target`, reads its pc, resumes it; the offset is relative to the main executable's image.
 // Returns an empty function when the thread is invalid or the architecture is not handled.
 PcSource make_host_pc_source(std::thread::native_handle_type target);
+// Host CPU-speed model for Sampler::set_cpu_model: stops the guest thread (`guest`), the decoding thread and the record
+// thread (which announce themselves through prof_hooks.hpp g_thread_hook) for the given time. Call before the run starts.
+std::function<void(unsigned, std::int64_t)> make_host_hold(std::thread::native_handle_type guest);
 #endif
 
 }  // namespace ngb::prof

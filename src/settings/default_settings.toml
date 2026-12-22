@@ -1,6 +1,6 @@
 # ngb-switch settings. Edit freely; the in-game menu rewrites this file.
 # Invalid values are ignored with a warning in the log and replaced by defaults.
-config_version = 13
+config_version = 14
 
 [general]
 # language: "auto" follows the console language
@@ -120,6 +120,9 @@ texture_detail = "standard"
 # upscaling: FSR 1 upscaler (AMD FidelityFX) from the render size to the screen, sharper than plain scaling; used only
 #   while this profile is on the Performance preset (off otherwise). Off by default.
 upscaling = false
+# movie_upscaling: FSR 1 on the game's movies (720x480 cutscenes) when they are scaled up to the screen, any preset;
+#   the rest of the game is unchanged. On by default.
+movie_upscaling = true
 
 [handheld]
 # Used in handheld / tabletop mode.
@@ -155,4 +158,7 @@ texture_detail = "standard"
 # upscaling: FSR 1 upscaler (AMD FidelityFX) from the render size to the screen, sharper than plain scaling; used only
 #   while this profile is on the Performance preset (off otherwise). Off by default.
 upscaling = false
+# movie_upscaling: FSR 1 on the game's movies (720x480 cutscenes) when they are scaled up to the screen, any preset;
+#   the rest of the game is unchanged. On by default.
+movie_upscaling = true
 

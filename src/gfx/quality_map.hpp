@@ -22,6 +22,7 @@ inline NvQuality nv_quality_for(const settings::ResolvedGraphics& g) {
     q.lod_bias = settings::texture_lod_bias(g.profile.texture_detail);
     q.shadow_maps = g.profile.shadow_quality != settings::ShadowQuality::Off;   // Shadows on: real shadow maps
     q.shadow_pcf = g.profile.shadow_quality >= settings::ShadowQuality::Medium;   // Low: one compare per lookup (rc10.1)
+    q.movie_fsr = g.profile.movie_upscaling;   // v14: FSR1 on movie frames, any preset
     return q;
 }
 
@@ -72,6 +73,15 @@ inline bool fsr_preset_allows(const settings::GraphicsProfile& p, bool docked) {
 inline bool fsr_active(const settings::ResolvedGraphics& g, FsrOverride o = FsrOverride::None) {
     if (o == FsrOverride::Off || !fsr_preset_allows(g.profile, g.mode == settings::OperationMode::Docked)) return false;
     return o == FsrOverride::On || g.profile.upscaling;
+}
+
+// FSR1 on movies (settings v14 `movie_upscaling`, default on, every preset; NvQuality::movie_fsr): the renderer upscales
+// each movie frame (720x480 BGRA, the SFD decoder's output) to the size of the render target it is drawn into, when
+// that is larger, with FSR1 EASU + RCAS. Movies leave GPU headroom, so no preset gate. NGB_PGRAPH_FSR_MOVIE=0 forces it
+// off, =1 on.
+inline bool movie_fsr_active(const settings::ResolvedGraphics& g, FsrOverride o = FsrOverride::None) {
+    if (o != FsrOverride::None) return o == FsrOverride::On;
+    return g.profile.movie_upscaling;
 }
 
 }  // namespace ngb::gfx

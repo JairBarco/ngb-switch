@@ -1104,6 +1104,13 @@ void apu_voice_counters(uint64_t out[5]) {
     out[4] = a.vp_voices_ended();
 }
 
+void apu_vp_diag(uint64_t out[4]) {
+    for (int i = 0; i < 4; ++i) out[i] = 0;
+    if (!g) return;
+    const dev::Apu::VpDiag d = g->devices.apu.vp_diag_take();
+    out[0] = d.iters; out[1] = d.late_max_ns; out[2] = d.lock_wait_max_ns; out[3] = d.chunk_max_ns;
+}
+
 void apu_feed_counters(uint64_t out[9]) {
     for (int i = 0; i < 9; ++i) out[i] = 0;
     if (!g) return;

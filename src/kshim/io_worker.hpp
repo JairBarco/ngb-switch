@@ -12,6 +12,7 @@
 // still queued is called once with cancelled = true on the stopping thread (so an owner can fail a guest request
 // instead of leaving it pending). A post after stop() runs nothing and returns false. Header-only (see io_prefetch.hpp).
 #pragma once
+#include "../platform/prof_hooks.hpp"
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -93,6 +94,7 @@ private:
     void run() {
         worker_id_.store(std::this_thread::get_id(), std::memory_order_release);
         if (io_thread_start_hook) io_thread_start_hook();
+        ngb::prof::mark_thread_not_guest();   // its reads and decodes are not the guest thread's profiler zones
         std::unique_lock<std::mutex> g(mu_);
         for (;;) {
             cv_.wait(g, [this] { return stopped_ || !urgent_.empty() || !background_.empty(); });
@@ -104,6 +106,7 @@ private:
             busy_ = true;
             g.unlock();
             const auto t0 = std::chrono::steady_clock::now();
+            ngb::prof::AuxScope aux(urgent ? ngb::prof::kAuxIoWorker : ngb::prof::kAuxPrefetch);
             t(false);
             const auto ns = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0);
             g.lock();

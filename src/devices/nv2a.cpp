@@ -956,7 +956,7 @@ int Nv2a::pusher_summary(char* buf, std::size_t n) const {
 
 void Nv2a::pusher_main() {
     mem::mark_thread_not_guest();  // a fault on this thread is a host bug: the MMIO fault handlers do not decode it
-    ngb::prof::mark_thread_not_guest();  // its flip and ring-full waits are not the guest's profiler zones
+    ngb::prof::mark_thread_not_guest(1);  // its flip and ring-full waits are not the guest's profiler zones
     if (popt_.on_thread_start) popt_.on_thread_start(popt_.user);
     const uint32_t chunk = popt_.chunk_words;
     uint64_t seen = 0;

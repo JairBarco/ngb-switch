@@ -32,7 +32,7 @@ Dependencies: `src/settings` (schema, `resolve()`), `src/platform/input_map.hpp`
 `strip_overlay_chord`), `src/gfx/frame_stats.hpp` and `frame_pacer.hpp` (read only, not modified).
 
 ## 2. Pages and items
-Six pages, switched with ZL / ZR (or touch). `[P]` marks a per-profile field (docked and handheld hold separate values).
+Seven pages, switched with ZL / ZR (or touch). `[P]` marks a per-profile field (docked and handheld hold separate values).
 
 | Page | Rows |
 |---|---|
@@ -40,6 +40,7 @@ Six pages, switched with ZL / ZR (or touch). `[P]` marks a per-profile field (do
 | Performance | Editing profile, Frame-rate mode `[P]` (60 / 30 present cap, labelled "no CPU saving" / 30 2-tick), V-Sync `[P]`, Performance overlay |
 | Input | Controller layout, left and right stick dead zone (0-90 % step 5), Rumble strength (0-100 step 10) |
 | General | Language, Profile in use (auto, handheld, docked), Large text, High contrast |
+| Lab (Experiments) | One row per A/B switch of `ngb-env.txt` (`experiments()` in `menu.cpp`: key, label, choices, live flag; choice 0 = Default = the line is removed). A change goes through `hooks.experiment`, which rewrites `ngb-env.txt` keeping every other line and writes it atomically (`src/platform/env_edit.hpp`); live switches (room reverb override) are applied at once (green), the rest are read at launch (yellow) and a "Restart needed: N change(s)" row counts those that differ from the launch value. Export logs (`hooks.export_logs`, `src/platform/log_bundle.hpp`): the newest `logs/diag-NNN.txt`, `boot-ui.log`, `boot-stage.txt`, `boot.log` and `ngb-env.txt` in one size-capped file `ngb-logs-<stamp>.txt` (key-length hex removed); the row then shows the path. Nothing here touches `settings.toml`. |
 | Info | Console mode, render and output resolution (from `resolve()`), changes waiting for restart, unsaved changes, config error, warnings from loading |
 | Save | Save to file, [Overwrite file from newer version, only when `newer_than_supported`], Apply pending changes, Discard unsaved changes, Reset last edited page, Reset everything |
 

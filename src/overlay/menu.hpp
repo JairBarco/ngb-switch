@@ -17,7 +17,8 @@ namespace ngb::overlay {
 using ngb::settings::OperationMode;
 using ngb::settings::Settings;
 
-enum class Page : int { Graphics, Performance, Input, General, Info, Save, Count };
+// Experiments ("Lab" tab): the A/B switches of ngb-env.txt and the Export logs action (src/platform/env_edit.hpp, log_bundle.hpp).
+enum class Page : int { Graphics, Performance, Input, General, Experiments, Info, Save, Count };
 constexpr int kPageCount = static_cast<int>(Page::Count);
 
 // Frame-rate choice shown in the menu: the schema's per-profile fps_mode (settings v3). Present30 is labelled as a
@@ -48,11 +49,25 @@ enum class Field : int {
     // custom controls: the Switch button that drives each Xbox input (settings::XboxInput order), shown only for layout Custom
     MapA, MapB, MapX, MapY, MapBlack, MapWhite, MapStart, MapBack, MapLT, MapRT, MapLThumb, MapRThumb,
     // per profile
-    ResPreset, ResScale, Aniso, Shadows, Bloom, PostProcessing, Widescreen, FpsMode, VSync, Msaa, Upscaling, LowerDetail,
+    ResPreset, ResScale, Aniso, Shadows, Bloom, PostProcessing, Widescreen, FpsMode, VSync, Msaa, Upscaling, MovieUpscaling, LowerDetail,
     // view-only / actions / info
+    // Experiments page: one row per entry of experiments() (kMaxExperiments slots), the intro and restart notes, Export logs
+    Exp0, Exp1, Exp2, Exp3, Exp4, Exp5, Exp6, Exp7, Exp8, Exp9, Exp10, Exp11, ExpIntro, ExpRestart, ActExportLogs,
     EditProfile, Quality, QualityNote, OcWarn1, OcWarn2, OcDesc, OcNote, Diagram0, Diagram1, Diagram2, ActResetCustom, ActSave, ActApply, ActDiscard, ActResetPage, ActResetAll, ActOverwrite, ActExit, Info,
     Count
 };
+
+// An A/B switch of ngb-env.txt shown on the Experiments page. choices[0] is "" (Default: the key is not in the file, the
+// build's default applies). live: the front end applies a change at once (hooks.experiment), else it needs a restart.
+// The keys are our own runtime switches only (NGB_*); values "0"/"1" are shown as Off/On, others as written.
+struct Experiment {
+    const char* key;
+    Str label;
+    std::vector<const char*> choices;
+    bool live;
+};
+constexpr int kMaxExperiments = 12;
+const std::vector<Experiment>& experiments();
 
 enum class ItemKind { Toggle, Choice, Number, Action, Info };
 // Colour scheme of nfsmw-nx adopted: Immediate green, Later yellow, ReadOnly grey. Inactive: the edited profile is not the
@@ -83,6 +98,12 @@ struct Hooks {
     std::function<bool(ngb::settings::OverclockProfile, std::string* err)> overclock;
     // The user confirmed "Exit to homebrew menu". Absent: the entry is not shown (hosts without a way to quit).
     std::function<void()> exit_request;
+    // Experiments page: write `key`=`value` into ngb-env.txt (empty value: remove the line) keeping every other line, and,
+    // when `live`, apply it now. Return false and fill *err when the file could not be written. Absent: rows are read-only.
+    std::function<bool(const std::string& key, const std::string& value, bool live, std::string* err)> experiment;
+    // "Export logs": bundle the logs into one file; fill *path_or_err with the path written (true) or the reason (false).
+    // Absent: the entry is not shown.
+    std::function<bool(std::string* path_or_err)> export_logs;
 };
 
 struct Snapshot {
@@ -165,6 +186,13 @@ public:
     int value_of(Field f) const;                       // current working value for the edited profile
     void set_value(Field f, int v);                    // clamps, tracks, applies, may start the confirmation
     const ngb::settings::Diagnostics& diagnostics() const { return diag_; }
+    // ---- Experiments page: the value of each experiments() key at launch (the front end passes getenv(key), "" = unset).
+    // A change goes through hooks.experiment; restart-required ones that differ from the launch value are counted.
+    void set_experiment_values(const std::vector<std::string>& values_at_launch);
+    const std::string& experiment_value(int i) const;
+    int experiments_restart_count() const;
+    // The last Export logs result path (empty before the first success).
+    const std::string& exported_path() const { return exported_; }
 
 private:
     struct Slot { Field f; int prof; };
@@ -215,6 +243,10 @@ private:
     int notice_left_ms_ = 0;
     std::string build_id_;
     int status_left_ms_ = 0;
+    std::vector<std::string> exp_launch_, exp_value_;
+    std::string exported_;
+    void step_experiment(int i, int dir);
+    void choose_experiment(int i, int choice);
 };
 
 const char* page_name(Lang l, Page p);

@@ -21,7 +21,7 @@ TEST(page_layout_and_defaults) {
     CHECK(m.is_open());
     CHECK(m.page() == Page::Graphics);
     auto g = m.items(Page::Graphics);
-    CHECK(g.size() == 13);   // + Upscaling (rc11 FSR1, greyed out outside Performance)
+    CHECK(g.size() == 14);   // + Upscaling (rc11 FSR1, greyed out outside Performance), Movie upscaling (v14)
     CHECK(g[0].field == Field::EditProfile && g[0].policy == ApplyPolicy::Local);
     CHECK(find_item(g, Field::ResPreset)->value == "Auto");
     CHECK(find_item(g, Field::Aniso)->value == "4x");
@@ -389,6 +389,33 @@ TEST(upscaling_toggle_only_in_performance) {
     CHECK(u->label == "Escalado (FSR 1)" && u->value == "Solo con el ajuste Rendimiento");
 }
 
+// Movie upscaling (settings v14): a live per-profile toggle on every preset, on by default; choosing a preset keeps it.
+TEST(movie_upscaling_toggle_on_every_preset) {
+    Menu m = make(Settings(), OperationMode::Docked);
+    auto row = [](const Menu& mm) { const auto it = mm.items(Page::Graphics); const ItemView* p = find_item(it, Field::MovieUpscaling); return p ? *p : ItemView{}; };
+    ItemView v = row(m);
+    CHECK(v.field == Field::MovieUpscaling && v.focusable && v.policy == ApplyPolicy::Immediate && v.value == "On");
+    int applies = 0;
+    m.hooks.apply = [&](const Settings& s) { ++applies; CHECK(s.docked.movie_upscaling == m.applied().docked.movie_upscaling); };
+    m.set_value(Field::MovieUpscaling, 0);
+    CHECK(!m.working().docked.movie_upscaling && !m.applied().docked.movie_upscaling && applies == 1);   // live
+    CHECK(m.working().handheld.movie_upscaling);   // per profile
+    v = row(m);
+    CHECK(v.value == "Off" && v.changed && m.dirty());
+    for (int q = 0; q < 4; ++q) {
+        m.set_value(Field::Quality, q);
+        v = row(m);
+        CHECK(v.focusable && v.value == "Off" && !m.working().docked.movie_upscaling);
+    }
+    m.set_value(Field::MovieUpscaling, 1);
+    CHECK(m.working().docked.movie_upscaling);
+    Settings es;
+    es.general.language = "es";
+    Menu e = make(es, OperationMode::Handheld);
+    v = row(e);
+    CHECK(v.label == "Escalado de vídeos (FSR 1)" && v.value == "Sí");
+}
+
 // Shadows is an off/on toggle over shadow_quality: off stores Off, on restores the profile's Balanced level (docked
 // Medium, handheld Low) and keeps a level that is already on; it applies at once (renderer quality).
 TEST(shadows_toggle_maps_onto_shadow_quality) {
@@ -559,8 +586,8 @@ TEST(navigation_wraps_skips_and_remembers_focus) {
     CHECK(m.page() == Page::Graphics && m.focus() == 0);
     m.handle(Nav::PageNext);
     CHECK(m.focus() == 1);  // remembered per page
-    for (int i = 0; i < 6; ++i) m.handle(Nav::PagePrev);
-    CHECK(m.page() == Page::Performance);  // wrapped around the six pages
+    for (int i = 0; i < 7; ++i) m.handle(Nav::PagePrev);
+    CHECK(m.page() == Page::Performance);  // wrapped around the seven pages
     CHECK(page_name(Lang::En, Page::Save) == std::string("Save"));
 }
 
@@ -954,4 +981,112 @@ TEST(rc10_1_info_page_explains_the_game_speed_cadence) {
     const auto vt = t.items(Page::Info);
     CHECK(label_of(vt, "Game speed") && label_of(vt, "Game speed")->value == "30 locked");
     CHECK(label_of(vt, "30 locked, game logic at full speed") != nullptr);
+    Settings cap;   // "30 (no CPU saving)": the screen is capped at 30, the logic still runs as at 60
+    cap.docked.fps_mode = ngb::settings::FpsMode::Present30;
+    Menu c = make(cap);
+    const auto vc = c.items(Page::Info);
+    CHECK(label_of(vc, "Game speed") && label_of(vc, "Game speed")->value == "30 shown (cap)");
+    CHECK(label_of(vc, "Screen capped at 30; game logic runs as at 60 (no CPU saving)") != nullptr);
+    CHECK(label_of(vc, "60 when light scenes allow, 30 locked otherwise") == nullptr);
+    Menu ch = make(cap, OperationMode::Handheld);   // the handheld profile is still 60: the usual text
+    CHECK(label_of(ch.items(Page::Info), "Game speed")->value == "60 / 30 lock");
+}
+
+// Experiments page ("Lab" tab): each row writes one ngb-env.txt key through hooks.experiment; restart-required rows are
+// counted against the launch values; the live one (room reverb) is marked "applies now".
+TEST(experiments_page_writes_keys_and_counts_restarts) {
+    Menu m = make();
+    struct Call { std::string key, value; bool live; };
+    std::vector<Call> calls;
+    bool fail = false;
+    m.hooks.experiment = [&](const std::string& k, const std::string& v, bool live, std::string* err) {
+        if (fail) { *err = "CommitFailed"; return false; }
+        calls.push_back({k, v, live});
+        return true;
+    };
+    std::vector<std::string> boot(experiments().size());
+    boot[7] = "0";       // NGB_RENDER_SPLIT=0 from the file at launch
+    boot[9] = "zoh";     // a hand-written value outside the list
+    m.set_experiment_values(boot);
+    m.set_page(Page::Experiments);
+    auto it = m.items();
+    CHECK(it.front().field == Field::ExpIntro && !it.front().focusable);
+    CHECK(find_item(it, Field::ActExportLogs) == nullptr);   // no export hook: no row
+    CHECK(find_item(it, Field::ExpRestart) == nullptr);
+    const ItemView* shadows = find_item(it, Field::Exp5);
+    CHECK(shadows && shadows->label == "Shadow path (NGB_PGRAPH_SHADOWS)" && shadows->value == "Default");
+    CHECK(shadows->policy == ApplyPolicy::Later);
+    CHECK(find_item(it, Field::Exp8)->policy == ApplyPolicy::Immediate);   // NGB_APU_REVERB: live
+    CHECK(find_item(it, Field::Exp7)->value == "Off");
+    CHECK(find_item(it, Field::Exp9)->value == "zoh");
+    CHECK(experiments().size() <= static_cast<std::size_t>(kMaxExperiments));
+
+    m.set_focus(6);   // intro + 5: the shadows row
+    CHECK(m.items()[m.focus()].field == Field::Exp5);
+    m.handle(Nav::Right);
+    CHECK(calls.size() == 1 && calls[0].key == "NGB_PGRAPH_SHADOWS" && calls[0].value == "map" && !calls[0].live);
+    CHECK(m.experiment_value(5) == "map" && m.experiments_restart_count() == 1);
+    CHECK(m.status() == "Saved to ngb-env.txt: restart needed");
+    it = m.items();
+    CHECK(find_item(it, Field::Exp5)->changed && find_item(it, Field::ExpRestart) != nullptr);
+    CHECK(find_item(it, Field::ExpRestart)->label == "Restart needed: 1 change(s) apply at the next start");
+    m.handle(Nav::Left);   // back to Default: the key leaves the file, no restart pending
+    CHECK(calls.back().value.empty() && m.experiments_restart_count() == 0);
+
+    m.set_value(Field::Exp8, 1);   // room reverb forced on: live, not a restart
+    CHECK(calls.back().key == "NGB_APU_REVERB" && calls.back().value == "1" && calls.back().live);
+    CHECK(m.experiments_restart_count() == 0 && m.status() == "Applied now, saved to ngb-env.txt");
+
+    m.set_value(Field::Exp7, 0);   // NGB_RENDER_SPLIT back to Default: differs from launch
+    CHECK(m.experiments_restart_count() == 1);
+    m.set_focus(10);   // the resampler row with the hand-written value: a step lands on the list
+    m.handle(Nav::Right);
+    CHECK(m.experiment_value(9) == "");
+
+    fail = true;      // a failed write keeps the old value and says why
+    const std::size_t n = calls.size();
+    m.set_value(Field::Exp1, 1);
+    CHECK(calls.size() == n && m.experiment_value(1).empty() && m.status() == "Could not write ngb-env.txt: CommitFailed");
+    fail = false;
+    m.set_value(Field::Exp1, 1);
+    m.handle(Nav::Reset);   // X on the focused row (resampler): Default
+    CHECK(m.experiment_value(1) == "64");
+    // settings.toml is untouched by the page
+    CHECK(!m.dirty() && m.pending_count() == 0);
+}
+
+TEST(experiments_page_without_hooks_is_read_only) {
+    Menu m = make();
+    m.set_page(Page::Experiments);
+    const auto it = m.items();
+    CHECK(it.size() == experiments().size() + 1);
+    for (const ItemView& v : it) CHECK(!v.focusable && (v.policy == ApplyPolicy::ReadOnly));
+    m.set_value(Field::Exp0, 1);
+    CHECK(m.experiment_value(0).empty());
+}
+
+TEST(export_logs_shows_the_path_or_the_reason) {
+    Menu m = make();
+    bool ok = false;
+    m.hooks.experiment = [](const std::string&, const std::string&, bool, std::string*) { return true; };
+    m.hooks.export_logs = [&](std::string* r) {
+        *r = ok ? "sdmc:/switch/ngb-switch/ngb-logs-20261222-041500.txt" : "TmpWriteFailed";
+        return ok;
+    };
+    m.set_page(Page::Experiments);
+    auto it = m.items();
+    CHECK(it.back().field == Field::ActExportLogs && it.back().label == "Export logs (one file to send)");
+    m.set_focus(static_cast<int>(it.size()) - 1);
+    m.handle(Nav::Accept);
+    CHECK(m.status() == "Export failed: TmpWriteFailed" && m.exported_path().empty());
+    ok = true;
+    m.handle(Nav::Accept);
+    CHECK(m.status() == "Logs saved: sdmc:/switch/ngb-switch/ngb-logs-20261222-041500.txt");
+    m.update(9000);
+    CHECK(m.status().empty());
+    CHECK(m.items().back().label == "Logs saved: sdmc:/switch/ngb-switch/ngb-logs-20261222-041500.txt");
+    m.set_value(Field::LargeText, 0);
+    m.set_value(Field::Language, 2);   // Spanish
+    CHECK(page_name(m.lang(), Page::Experiments) == std::string("Lab"));
+    CHECK(m.items().back().label == "Registros guardados: sdmc:/switch/ngb-switch/ngb-logs-20261222-041500.txt");
 }

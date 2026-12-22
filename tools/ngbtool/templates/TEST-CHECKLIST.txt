@@ -14,7 +14,8 @@ Tests
 -----
 [ ] 1. First start     fresh card: "First-time setup complete - restarting" (or "First-time setup finished: start Ninja Gaiden Black again", then start it again). Then the
                        "Preparing shaders N / M" screen (B or + skips it). boot-ui.log has a PREWARM line when it ran
-                       to the end. Second launch: no waiting. Note how long the shader screen took.
+                       to the end. Second launch: no waiting. Note how long the shader screen took: it should be short, because the package
+                       carries a ready shader list and cache (send the PREWARM line).
 [ ] 2. Boot and quit   black screen is normal; the title comes up. + is Start and never quits. Hold + and - for 3 s
                        quits to the homebrew menu; HOME works. Minus+R (0.5 s) opens the settings menu.
 [ ] 3. Clocks          the new performance configuration. In the newest diag-NNN.txt or boot.log send the OC_CLOCKS,
@@ -48,6 +49,9 @@ Tests
                         sound come back, game speed is normal (no fast-forward), the picture is the right size and the
                         controls work. In the diag: PERF_CONFIG why=focus-regain and why=mode-change lines, OC_RESTORE
                         (focus-lost), no SWAPCHAIN_RETRY with fallback=1.
+[ ] 13. Lab and logs    Settings > Lab (steps in the section below): set one yellow switch, quit to HOME, start again,
+                        check the change took (ENV_FILE line in boot-ui.log names the key); set it back to Default.
+                        Then Export logs: the row shows the path of the ngb-logs file and the file is on the card.
 
 What is new in rc11 (since rc10)
 -------------------------------
@@ -61,12 +65,33 @@ What is new in rc11 (since rc10)
   - Sound drift control and a short fade-out instead of a click when the sound runs dry.
   - Sleep and wake: no short fast-forward afterwards.
   - Real shadows ON by default (rc10); Settings > Graphics > Shadows turns them off at once.
+  - New off-by-default test switches: kept texture upload buffers, per-frame upload budget, next-scene file prefetch,
+    non-blocking file reads (A/B list below). Diag: GFRAME_VBL (frame spacing) and the file-read blocked time split in
+    sync / stolen / worker wait.
+
+Settings > Lab (Experiments) and Export logs
+---------------------------------------------
+Open:      hold Minus+R (0.5 s) in game; press ZR until the "Lab" tab is lit (Graphics, Performance, Input, General, Lab).
+Rows:      one A/B switch per row, its key in brackets, for example "Shadow path (NGB_PGRAPH_SHADOWS)".
+           Up/Down picks a row; Left/Right changes the value; X puts it back to Default.
+           Default = the line is removed from ngb-env.txt; the build's normal behaviour.
+           The app writes /switch/ngb-switch/ngb-env.txt itself and keeps every other line in it (your own lines too).
+Colours:   ! yellow = read at start: quit to HOME and start the game again. "Restart needed: N change(s)" shows until then.
+           + green  = applies at once (room reverb override only).
+Export:    last row "Export logs (one file to send)", press A. One file is written:
+             /switch/ngb-switch/ngb-logs-<YYYYMMDD>-<HHMMSS>.txt
+           The row then shows "Logs saved: <path>". Inside: the newest logs/diag-NNN.txt, boot-ui.log, boot-stage.txt,
+           boot.log and ngb-env.txt, each under a ===== header. Counters and log text only: no keys, no saves, no game
+           data; at most 1 MiB (the newest part of each file). "Export failed: <reason>" = card full or read-only; say so.
+When:      at the end of every run, before quitting (the diag of the run in progress is flushed into it).
+Send:      that one ngb-logs file per run (name it A, B... for A/B runs). After a crash, when the menu cannot be opened,
+           send the files listed under "What to send back" instead.
 
 A/B recipes (one ngb-env.txt key per run)
 ------------------------------------------
 Only when we ask. Same save, same place, same 3-5 minutes. Run A has no ngb-env.txt. Run B has ONE line from the list
 and nothing else; delete the file after. Note each run's diag-NNN.txt (the number is in boot-ui.log, DIAG_LOG) and tell us
-which run was better. Make the file on a computer: a plain-text file named exactly ngb-env.txt (not .txt.txt) in
+which run was better. Easiest: set the one switch on the Settings > Lab page and restart. Or make the file on a computer: a plain-text file named exactly ngb-env.txt (not .txt.txt) in
 switch/ngb-switch/, one KEY=VALUE per line. An unknown key is ignored (boot log: ENV_FILE ... skipped=).
 
   NGB_APU_VP=guest          sound chip on the game thread (rc9 timing): do breaks come back?
@@ -84,6 +109,7 @@ switch/ngb-switch/, one KEY=VALUE per line. An unknown key is ignored (boot log:
   NGB_PGRAPH_MOVIE=0        movie frames through the texture cache (rc10): stutter or flash in movies?
   NGB_PGRAPH_TARGET_PARK=0  GPU drained on a resolution change (rc10): a stop when docking or changing the preset?
   NGB_PGRAPH_FSR=1          upscaler on (Performance preset only; =0 forces it off): sharper? artefacts at edges?
+  NGB_PGRAPH_FSR_MOVIE=0    movie upscaling off (on by default): movies softer? any stutter difference in movies?
   NGB_PGRAPH_DYNSTATE=1     extended dynamic state (only when VK_FEATURES says the console has it): any change?
   NGB_GAME_SPEED_LIGHT=0    quiet scenes slow to return to 60 (rc10): is rc11 smoother after fights?
   NGB_PGRAPH_PRESENT_COPY=1 the old present path
@@ -91,7 +117,23 @@ switch/ngb-switch/, one KEY=VALUE per line. An unknown key is ignored (boot log:
   NGB_RENDER_SPLIT=0        one drawing thread: flicker, missing objects, freezes?
   NGB_DYN_RES=0             dynamic resolution off: smoother or sharper?
   NGB_IO_NONBLOCK=1         a slow file read no longer freezes the whole game: fewer hitches in loads and scene changes?
+  NGB_IO_SCENE=64           read the next scene's files ahead (needs the learned list): shorter loads? (no change in the picture)
+  NGB_PGRAPH_STAGING_KEEP=1 keep texture upload buffers grown: fewer short stops when many textures load together?
+  NGB_PGRAPH_UPLOAD_BUDGET_KB=2048  per-frame upload cap: no change expected yet, only if asked
   NGB_OC_PROBE=1            one extra OC_PROBE clock line (nothing else changes)
+
+The rc11 A/B round (copy exactly; one ngb-env.txt per run, one line only, same save, same 5 minutes: a fight, then a
+scene change or loading screen, then a walk; Balanced, handheld; quit to HOME after each run; delete the file after):
+  Run A   no ngb-env.txt (baseline)
+  Run B   NGB_PGRAPH_STAGING_KEEP=1
+  Run C   NGB_IO_SCENE=64
+  Run D   NGB_IO_NONBLOCK=1
+  Run E   no ngb-env.txt again (baseline repeat, to see run-to-run noise)
+Compare each run against A and E: smoother or not (your feeling first); loads and scene changes shorter or longer; any
+new flash, missing object or freeze.
+Send for every run (newest diag-NNN.txt, name them A-E in your message): GFRAME_VBL, FRAMES and WORST, HITCH,
+RENDER_PHASES (upload_ms, upload_kb, staging_flushes), the file-read summary (blocked_ms, sync_blocked_ms,
+stolen_blocked_ms, worker_wait_ms; with run C also scene_switches; with run D also nb_defers, nb_fallbacks), plus boot-ui.log.
 
 Older switches, only when asked:
   NGB_PUSHER=sync           game thread reads the drawing commands (async is the default): shadows, flicker, freezes
@@ -110,20 +152,24 @@ Diag lines: AUDIO and APU_VOICES (sound), PIPELINES (with stage counts) and HITC
 build), OC_* incl. OC_RESTORE and OC_LEAK_DETECTED (clocks), VK_FEATURES (console Vulkan features), ICALL (missed calls; send it
 when not 0),
 PROF_CLASS and WORST (slow frames), PUSHER, RENDER_PHASES, SPLIT, FRAMES (timing), GPU_PASSES (GPU time per pass, test
-11 only), CRASH (why a run ended).
+11 only), CRASH (why a run ended). GFRAME_VBL (new in rc11): how many 60 Hz refreshes each game frame stayed on screen.
+In play (30 fps) almost all should be n2; many n3 with as many n1 means uneven motion (judder): say if it looks jerky.
 
 Report template (copy it into your message)
 -------------------------------------------
   Build / NRO sha256:   @BUILD_ID@ / @NRO_SHA@
   Mode and preset:      docked or handheld; Performance / Balanced / Quality / Enhanced; 30 lock yes/no
   Launch:               application mode (held R)? yes/no; or the NSP from the HOME menu
-  Tests 1-12:           PASS / FAIL / SKIP with a note each
+  Tests 1-13:           PASS / FAIL / SKIP with a note each
   Crash or freeze:      what you saw, in which scene, how many minutes in
-  Files attached:       boot-ui.log, the newest logs/diag-NNN.txt (and the one before after a crash), ngb-env.txt if you
-                        made one, a photo of the screen if something looked wrong
+  Files attached:       the ngb-logs-<date>-<time>.txt file (Settings > Lab > Export logs) for each run; or boot-ui.log,
+                        the newest logs/diag-NNN.txt (and the one before after a crash), ngb-env.txt if you made one;
+                        a photo of the screen if something looked wrong
 
 What to send back
 -----------------
+  - Easiest: send the ngb-logs file. Settings > Lab > Export logs writes /switch/ngb-switch/ngb-logs-<date>-<time>.txt
+    (all the files below in one, size-capped). After a crash, when the menu cannot be opened, send the files below.
   - /switch/ngb-switch/boot-ui.log
   - the newest /switch/ngb-switch/logs/diag-NNN.txt (and diag-NNN.old.txt files)
   - /switch/ngb-switch/ngb-env.txt, if you made one

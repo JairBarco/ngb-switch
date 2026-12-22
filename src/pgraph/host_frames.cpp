@@ -313,6 +313,7 @@ struct HostFrames::Impl final : PgraphTap::Consumer {
     void present(const gfx::NvSurface& s, const gfx::KelvinStats& kst) {
         const auto t0 = std::chrono::steady_clock::now();
         ++flips;
+        ngb::prof::g_presents.fetch_add(1, std::memory_order_relaxed);   // frame boundary for the raw sample trace
         log_frame(kst);
         gpu_pass_window();
         // rc11 stall work (local A/B): NGB_PGRAPH_SCALE_TOGGLE=a:b:n switches the render scale between a and b every n
@@ -445,6 +446,11 @@ std::unique_ptr<HostFrames> HostFrames::start(const Options& o, std::string* err
         if (const char* v = std::getenv("NGB_PGRAPH_ANISO")) q.anisotropy = std::atoi(v);
         if (const char* v = std::getenv("NGB_PGRAPH_MSAA")) q.msaa = std::atoi(v);
         if (const char* v = std::getenv("NGB_PGRAPH_PCF")) q.shadow_pcf = v[0] != '0';   // rc10.1: shadow 2x2 PCF A/B
+        // Movie upscaling (settings v14, default on as on the console): NGB_PGRAPH_FSR_MOVIE=0 off, =1 on.
+        {
+            const gfx::FsrOverride mo = gfx::fsr_override_from(std::getenv("NGB_PGRAPH_FSR_MOVIE"));
+            if (mo != gfx::FsrOverride::None) q.movie_fsr = mo == gfx::FsrOverride::On;
+        }
         // MEM-7: texture-cache cap in MiB (default: the renderer's 256, the application plan's cap).
         if (const char* v = std::getenv("NGB_PGRAPH_TEX_BUDGET_MB"))
             impl->vk.set_texture_budget(static_cast<std::uint64_t>(std::atof(v) * 1048576.0));
@@ -611,6 +617,10 @@ std::string HostFrames::summary() const {
                   k.transform_ns / 1e6, k.state_ns / 1e6, k.renderer_ns / 1e6, (unsigned long long)k.vertices);
     out += t;
     // Where the producer (guest thread in sync mode, pusher thread in async) waited for the render thread.
+    std::snprintf(t, sizeof t, "\npgraph: flip spacing in vblanks n1=%llu n2=%llu n3=%llu n4=%llu n5p=%llu", (unsigned long long)c.flip_vbl[0],
+                  (unsigned long long)c.flip_vbl[1], (unsigned long long)c.flip_vbl[2], (unsigned long long)c.flip_vbl[3],
+                  (unsigned long long)c.flip_vbl[4]);
+    out += t;
     std::snprintf(t, sizeof t, "\npgraph: waits flip_waits=%llu flip_wait_ms=%.1f full_waits=%llu full_wait_ms=%.1f busy_ms=%.1f busy_cpu_ms=%.1f",
                   (unsigned long long)c.flip_waits, c.flip_wait_us / 1e3, (unsigned long long)c.full_waits, c.full_wait_us / 1e3,
                   c.busy_us / 1e3, c.busy_cpu_us / 1e3);
@@ -741,10 +751,21 @@ std::string HostFrames::summary() const {
                       impl_->vk.device_bytes() / 1048576.0, w.device_peak_bytes / 1048576.0,
                       (unsigned long long)w.staging_shrinks);
         out += t;
+        // rc11 P3 texture uploads: bytes and time through staging, submits a full staging ring forced, budget deferrals.
+        std::snprintf(t, sizeof t,
+                      "\npgraph: upload mb=%.1f ms=%.1f staging_flushes=%llu staging_mb=%.1f deferred=%llu pending=%zu "
+                      "over_frames=%llu budget_kb=%llu",
+                      w.upload_bytes / 1048576.0, w.ns_upload / 1e6, (unsigned long long)w.staging_flushes,
+                      impl_->vk.staging_bytes() / 1048576.0, (unsigned long long)w.uploads_deferred,
+                      impl_->vk.uploads_pending(), (unsigned long long)w.upload_over_frames,
+                      (unsigned long long)(impl_->vk.upload_budget() / 1024u));
+        out += t;
         // rc11 movie frames: ring uploads, draws that found the frame in the ring, ring images made, their bytes.
-        std::snprintf(t, sizeof t, "\npgraph: movie uploads=%llu hits=%llu images=%llu mb=%.1f",
+        std::snprintf(t, sizeof t, "\npgraph: movie uploads=%llu hits=%llu images=%llu mb=%.1f fsr=%llu fsr_hits=%llu%s%s",
                       (unsigned long long)w.movie_uploads, (unsigned long long)w.movie_hits,
-                      (unsigned long long)w.movie_images, impl_->vk.movie_bytes() / 1048576.0);
+                      (unsigned long long)w.movie_images, impl_->vk.movie_bytes() / 1048576.0,
+                      (unsigned long long)w.movie_fsr, (unsigned long long)w.movie_fsr_hits,
+                      impl_->vk.movie_fsr_error().empty() ? "" : " fsr_error=", impl_->vk.movie_fsr_error().c_str());
         out += t;
     }
     {

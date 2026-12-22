@@ -3,6 +3,7 @@
 // synthetic sampling run through the real sampler thread (synthetic pcs only, no game data).
 #include <atomic>
 #include <chrono>
+#include <cstdio>
 #include <cstring>
 #include <sstream>
 #include <thread>
@@ -298,6 +299,57 @@ TEST(synthetic_sampling_thread) {
     CHECK(s.cost_line().rfind("PROF_COST hz=1000 ticks=", 0) == 0);
     g_guest = kLifted;
     g_render = kRenderIdle;
+}
+
+// rc11 stall trace: the new zones have names, the raw trace has one line per tick, and the CPU-speed model holds only
+// threads that were doing CPU work, for (factor - 1) times what they ran.
+TEST(raw_trace_and_cpu_model) {
+    CHECK(std::strcmp(guest_name(kIo), "io") == 0 && std::strcmp(guest_name(kZpack), "zpack") == 0);
+    CHECK(std::strcmp(render_name(kTexDecode), "texdecode") == 0 && std::strcmp(render_name(kPipeWait), "pipewait") == 0 &&
+          std::strcmp(render_name(kDrain), "drain") == 0);
+    Config c;
+    c.hz = 1000;
+    c.scene_ms = 1000;
+    Profiler p(c);
+    std::FILE* raw = std::tmpfile();
+    CHECK(raw != nullptr);
+    std::atomic<unsigned> holds{0}, bad_mask{0};
+    std::atomic<long long> held_ns{0};
+    g_guest = kWaitVblank;
+    g_render = kRenderIdle;
+    g_record = kRenderIdle;
+    Sampler s(p, [] { return std::uint32_t{0x4000}; });
+    s.set_raw(raw);
+    s.set_cpu_model(3, [&](unsigned mask, std::int64_t ns) {
+        ++holds;
+        if (mask != 5u) ++bad_mask;
+        held_ns += ns;
+    });
+    CHECK(s.start());
+    std::this_thread::sleep_for(std::chrono::milliseconds(60));
+    CHECK(holds.load() == 0);   // everything waits or is idle: nothing to slow down
+    g_guest = kLifted;
+    g_record = kRecord;
+    { AuxScope aux(kAuxCompile); std::this_thread::sleep_for(std::chrono::milliseconds(120)); }
+    s.stop();
+    g_guest = kLifted;
+    g_record = kRenderIdle;
+    CHECK(holds.load() >= 20 && bad_mask.load() == 0);   // guest (bit 0) and record thread (bit 2)
+    CHECK(held_ns.load() / static_cast<long long>(holds.load()) >= 1000000 &&
+          held_ns.load() / static_cast<long long>(holds.load()) <= 4000000);   // 2 x (one to two periods)
+    std::rewind(raw);
+    unsigned n = 0, lifted = 0, compiling = 0;
+    char line[160];
+    while (std::fgets(line, sizeof line, raw)) {
+        long long t;
+        unsigned g, r, rec, io, pre, comp, urg, gf, pr, pc;
+        if (std::sscanf(line, "%lld %u %u %u %u %u %u %u %u %u %x", &t, &g, &r, &rec, &io, &pre, &comp, &urg, &gf, &pr, &pc) != 11) continue;
+        ++n;
+        lifted += g == kLifted && rec == kRecord && pc == 0x4000;
+        compiling += comp == 1;
+    }
+    std::fclose(raw);
+    CHECK(n == s.stats().ticks && lifted >= 20 && compiling >= 20 && compiling <= lifted);
 }
 
 #if defined(__APPLE__)

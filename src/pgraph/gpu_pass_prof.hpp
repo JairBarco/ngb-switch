@@ -20,7 +20,7 @@
 
 namespace ngb::pgraph {
 
-enum class GpuSeg : std::uint8_t { Other, Pass, ClearImage, Resolve, Upload, Copy, Readback };
+enum class GpuSeg : std::uint8_t { Other, Pass, ClearImage, Resolve, Upload, Copy, Readback, MovieFsr };
 
 inline const char* gpu_seg_name(GpuSeg k) {
     switch (k) {
@@ -30,6 +30,7 @@ inline const char* gpu_seg_name(GpuSeg k) {
         case GpuSeg::Upload: return "upload";
         case GpuSeg::Copy: return "copy";
         case GpuSeg::Readback: return "readback";
+        case GpuSeg::MovieFsr: return "movie_fsr";   // FSR1 EASU + RCAS of one movie frame (settings v14)
         default: return "other";
     }
 }

@@ -13,6 +13,9 @@
 #include "pgraph_vp_vert_spv.h"
 #include "pgraph_spec_frag_spv.h"
 #include "pgraph_bump_frag_spv.h"
+#include "fsr_easu_frag_spv.h"  // FSR1 passes, shared with the compositor (movie upscaling, settings v14)
+#include "fsr_rcas_frag_spv.h"
+#include "fsr_vert_spv.h"
 
 #include <algorithm>
 #include <chrono>
@@ -74,6 +77,11 @@ constexpr VkFormat kFormat = VK_FORMAT_R8G8B8A8_UNORM;
 // follows the measured per-frame peak instead of a fixed worst case (amendment 10: 152 MiB fixed before).
 constexpr VkDeviceSize kVtxRing = 4u << 20, kIdxRing = 1u << 20, kUboRing = 1u << 20, kStaging = 4u << 20;
 constexpr VkDeviceSize kVtxCap = 64u << 20, kIdxCap = 16u << 20, kUboCap = 8u << 20, kStagingCap = 64u << 20;
+// rc11 P3 (NGB_PGRAPH_STAGING_KEEP=1): the most staging a context keeps for one frame's uploads (host-visible memory per
+// context); a bigger burst still grows its ring for the moment and shrinks back as before (MEM-7).
+constexpr VkDeviceSize kStagingKeep = 16u << 20;
+constexpr std::size_t kMaxDeferredUploads = 512;   // prefetched textures waiting for budget (oldest dropped beyond)
+constexpr unsigned kMaxUploadLines = 200;          // UPLOAD lines per run
 // The vertex ring is also the FF vertex shader's attribute buffer (storage, ADR 0028).
 constexpr VkBufferUsageFlags kVtxUsage = VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
 constexpr std::uint32_t kMaxSets = 1024;
@@ -512,6 +520,9 @@ bool VkNvRenderer::init_common() {
     if (const char* e = std::getenv("NGB_PGRAPH_SHADOWS")) shadow_env_ = std::strcmp(e, "map") == 0 ? 1 : 0;
     shadow_maps_.store(shadow_env_ >= 0 ? shadow_env_ == 1 : quality_.shadow_maps, std::memory_order_relaxed);
     if (const char* e = std::getenv("NGB_PGRAPH_TARGET_PARK")) park_targets_ = e[0] != '0';   // rc11 A/B
+    // rc11 P3: both off by default (set_upload_budget(), set_staging_keep()).
+    if (const char* e = std::getenv("NGB_PGRAPH_UPLOAD_BUDGET_KB")) upload_budget_ = std::strtoull(e, nullptr, 10) * 1024u;
+    if (const char* e = std::getenv("NGB_PGRAPH_STAGING_KEEP")) staging_keep_ = e[0] == '1';
     // rc7: NGB_PGRAPH_DRAW_WAIT=skip|critical|all (DrawWait); unset or anything else keeps kDefaultDrawWait.
     if (const char* e = std::getenv("NGB_PGRAPH_DRAW_WAIT")) {
         const std::string v(e);
@@ -718,7 +729,11 @@ void VkNvRenderer::close() {
         for (auto& r : rpz_) vk_.DestroyRenderPass(dev_, r.second, nullptr);
         for (auto& t : textures_) destroy_image(t.second);
         for (auto& m : movies_)
-            for (auto& sl : m.second.slot) destroy_image(sl.im);
+            for (auto& sl : m.second.slot) {
+                destroy_image(sl.im);
+                destroy_image(sl.up);
+            }
+        mfsr_close();
         for (auto& g : graveyard_) destroy_image(g.im);
         destroy_image(dummy_);
         destroy_buffer(vtx_);
@@ -932,10 +947,12 @@ void VkNvRenderer::evict_targets() {
     ++flips_;
     frame_wait_ms_ = 0;   // a new frame: a new draw-wait budget
     frame_wait_capped_ = false;
+    end_upload_frame();
     // Textures (MEM-7): over the budget, least recently used first; any unused for 1800 frames regardless.
     evict_textures(0);
     evict_movies(false);
     reap_graveyard();
+    if (!deferred_.empty()) drain_deferred();
     std::uint64_t total = target_bytes();
     work_.target_peak_bytes = std::max(work_.target_peak_bytes, total);
     struct Cand { std::uint64_t last; std::map<std::uint64_t, Img>* m; std::uint64_t key; };
@@ -1370,10 +1387,12 @@ void VkNvRenderer::swap_ctx() {
 // Staging (MEM-7): a staging ring that grew for a burst of uploads goes back to its start size once its context's
 // resets in a row over about 120 submits (60 with two contexts, 40 with three) used under a quarter of it. Called only
 // while its context is idle.
+// With NGB_PGRAPH_STAGING_KEEP=1 a ring never goes below the kept frame demand (staging_want_).
 void VkNvRenderer::shrink_staging(Buffer& b) {
-    if (b.size > kStaging && b.used < b.size / 4) {
+    const VkDeviceSize floor = std::max(kStaging, staging_keep_ ? staging_want_ : VkDeviceSize(0));
+    if (b.size > floor && b.used < b.size / 4) {
         if (++b.low >= static_cast<std::uint32_t>(120 / contexts_)) {
-            const VkDeviceSize n = std::max<VkDeviceSize>(kStaging, b.used * 2);
+            const VkDeviceSize n = std::max(floor, b.used * 2);
             Buffer nb;
             if (create_buffer(n, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, &nb)) {
                 destroy_buffer(b);
@@ -1398,6 +1417,8 @@ void VkNvRenderer::reset_rings() {
         if (idx_want_ > idx_.size) grow_ring(idx_, idx_want_, kIdxCap, VK_BUFFER_USAGE_INDEX_BUFFER_BIT);
         if (ubo_want_ > ubo_.size) grow_ring(ubo_, ubo_want_, kUboCap, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT);
     }
+    if (staging_keep_ && staging_want_ > staging_.size)
+        grow_ring(staging_, staging_want_, kStagingCap, VK_BUFFER_USAGE_TRANSFER_SRC_BIT);
     last_uoff_ = kNoOffset;
     last_ffoff_ = last_vpprog_off_ = last_vpst_off_ = kNoOffset;
     vtx_.used = idx_.used = ubo_.used = staging_.used = 0;
@@ -1483,6 +1504,7 @@ bool VkNvRenderer::flush() {
 
 // Everything submitted so far is complete (before a readback or destroying an object the GPU may still use).
 bool VkNvRenderer::wait_idle() {
+    ngb::prof::RenderScope prof_phase(ngb::prof::kDrain);
     ++work_.idle_waits;
     const auto t0 = std::chrono::steady_clock::now();
     struct Clock {
@@ -1832,6 +1854,16 @@ void VkNvRenderer::stop_worker() {
     drain_done();
 }
 
+bool VkNvRenderer::compile_delay_miss_only() {
+    static const bool on = [] {
+        const char* e = std::getenv("NGB_PGRAPH_COMPILE_DELAY_MS");
+        const char* c = e ? std::strchr(e, ':') : nullptr;
+        c = c ? std::strchr(c + 1, ':') : nullptr;
+        return c && !std::strcmp(c + 1, "miss");
+    }();
+    return on;
+}
+
 double VkNvRenderer::compile_delay_ms(const PipeKey& k) {
     struct Model {
         double mean = 0, max = 0;
@@ -1929,13 +1961,18 @@ void VkNvRenderer::worker_main(bool helper, bool urgent) {
         d.key = q.key;
         d.prewarm = q.prewarm;
         d.uber = q.uber;
+        ngb::prof::AuxScope aux(urgent ? ngb::prof::kAuxCompileUrgent : ngb::prof::kAuxCompile);
         d.pipe = build_pipeline(q.key, q.rp, q.uber ? nullptr : q.spec.data(), &d.ms, &d.hit);
         // Console proxy on the host (local A/B only): NGB_PGRAPH_COMPILE_DELAY_MS=n makes every worker build take n ms
         // more, as a ~200-300 ms A57 compile does (docs/perf/HITCHES.md 2.1). rc11: "mean:max" draws each build's delay
         // from an exponential with that mean, capped at max, seeded by the pipeline key (the same pipeline always gets
         // the same delay), shaped on the rc10 console logs (diag-003/004: about 0.5 s mean, tail to 2.7 s). Unset in the
         // game and in tests.
-        const double delay_ms = compile_delay_ms(q.key) + test_compile_delay_ms_.load(std::memory_order_relaxed);
+        // "mean:max:miss" delays only what a console with a warm cache would really compile: a build of a known recipe
+        // (the prewarm list or an early twin) with a pipeline cache blob loaded, or a reported cache hit, is not delayed
+        // (the console's second launch builds its ~300 known pipelines in about 50 ms).
+        const bool model_hit = compile_delay_miss_only() && (d.hit > 0 || ((q.prewarm || q.early) && cache_blob_loaded_.load(std::memory_order_relaxed)));
+        const double delay_ms = (model_hit ? 0.0 : compile_delay_ms(q.key)) + test_compile_delay_ms_.load(std::memory_order_relaxed);
         if (delay_ms > 0) {
             std::this_thread::sleep_for(std::chrono::microseconds(static_cast<std::int64_t>(delay_ms * 1000.0)));
             d.ms += delay_ms;
@@ -2032,6 +2069,7 @@ void VkNvRenderer::request_uber(const PipeKey& k, bool prewarm, bool early) {
         std::lock_guard<std::mutex> g(wmu_);
         if (early) {
             q.prewarm = false;   // not counted by the prewarm phase (its screen never waits for these)
+            q.early = true;
             wq_early_.push_back(q);
         } else {
             (prewarm ? wq_pre_ : wq_uber_).push_back(q);
@@ -2144,6 +2182,7 @@ bool VkNvRenderer::wait_uber(const PipeKey& k) {
         }
         return false;
     }
+    ngb::prof::RenderScope prof_phase(ngb::prof::kPipeWait);
     const auto t0 = std::chrono::steady_clock::now();
     const auto cap = t0 + std::chrono::microseconds(static_cast<std::int64_t>(std::min(kDrawWaitCapMs, left) * 1000.0));
     if (demand_t_.find(k) == demand_t_.end()) promote_uber(k);
@@ -2283,6 +2322,7 @@ bool VkNvRenderer::open_pipeline_cache(gfx::FileSystem& fs, const std::string& r
             if (pcache_) vk_.DestroyPipelineCache(dev_, pcache_, nullptr);
             pcache_ = c;
             pstats_.cache_loaded_bytes = blob->size();
+            cache_blob_loaded_.store(true, std::memory_order_relaxed);
         }
     }
     seed_status_ = seed_paths_.empty() ? "none" : pstats_.cache_loaded_bytes ? "skipped-own-cache" : "missing";
@@ -2300,6 +2340,7 @@ bool VkNvRenderer::open_pipeline_cache(gfx::FileSystem& fs, const std::string& r
         if (pcache_) vk_.DestroyPipelineCache(dev_, pcache_, nullptr);
         pcache_ = c;
         pstats_.cache_loaded_bytes = n;
+        cache_blob_loaded_.store(true, std::memory_order_relaxed);
         pstats_.cache_seeded = true;
     }
     // L3: recipes of the specialised pipelines earlier runs needed, in <root>/recipes.bin (driver- and build-independent,
@@ -2795,14 +2836,22 @@ bool VkNvRenderer::upload_levels(Img& im, const gfx::NvTexture& t) {
     auto data = [&](int l) -> const std::vector<std::uint8_t>& {
         return t.bc ? t.blocks[static_cast<std::size_t>(l)] : t.level(l);
     };
+    const auto t0 = std::chrono::steady_clock::now();
     VkDeviceSize bytes = 0;
     for (int l = 0; l < t.levels(); ++l) bytes += (data(l).size() + 15) & ~std::size_t(15);
     if (staging_.used + bytes > staging_.size) {
+        ++work_.staging_flushes;
+        // Kept staging (rc11 P3): remember this frame's upload demand so far (all its submits), up to kStagingKeep;
+        // every context grows to it when idle (here right after the flush, the others in reset_rings()).
+        if (staging_keep_)
+            staging_want_ = std::max(staging_want_, std::min(kStagingKeep, std::max<VkDeviceSize>(staging_.used, frame_upload_bytes_) + bytes));
         if (!flush()) return false;
         if (bytes > staging_.size || staging_.used + bytes > staging_.size)
             if (!grow_ring(staging_, std::max(staging_.size * 2, bytes), kStagingCap, VK_BUFFER_USAGE_TRANSFER_SRC_BIT))
                 return false;
         if (bytes > staging_.size) return false;
+        if (staging_keep_ && staging_want_ > staging_.size)
+            grow_ring(staging_, staging_want_, kStagingCap, VK_BUFFER_USAGE_TRANSFER_SRC_BIT);   // fails: kept as is
     }
     if (!begin_cmd()) return false;
     end_pass();
@@ -2820,7 +2869,61 @@ bool VkNvRenderer::upload_levels(Img& im, const gfx::NvTexture& t) {
         vk_.CmdCopyBufferToImage(cmd_, staging_.buf, im.img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &cp);
     }
     barrier(im, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    const auto ns = static_cast<std::uint64_t>(
+        std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count());
+    work_.ns_upload += ns;
+    work_.upload_bytes += bytes;
+    frame_upload_ns_ += ns;
+    frame_upload_bytes_ += bytes;
     return true;
+}
+
+bool VkNvRenderer::prefetch_texture(const std::shared_ptr<const gfx::NvTexture>& tp) {
+    if (!tp || !ok_ || tp->movie || textures_.count(tp->hash)) return false;
+    if (upload_budget_ && frame_upload_bytes_ > 0) {
+        std::uint64_t bytes = 0;
+        for (int l = 0; l < tp->levels(); ++l)
+            bytes += tp->bc ? tp->blocks[static_cast<std::size_t>(l)].size() : tp->level(l).size();
+        if (frame_upload_bytes_ + bytes > upload_budget_) {   // a frame's first upload always goes (never starved)
+            if (deferred_.size() >= kMaxDeferredUploads) deferred_.pop_front();
+            deferred_.push_back(tp);
+            ++work_.uploads_deferred;
+            ++frame_deferred_;
+            return false;
+        }
+    }
+    return texture(tp) != nullptr;
+}
+
+// At a flip, budget on: one UPLOAD line for a frame over the budget or with deferred uploads; the frame's counts reset.
+void VkNvRenderer::end_upload_frame() {
+    if (upload_budget_ && frame_upload_bytes_ > upload_budget_ && frame_deferred_ == 0) ++work_.upload_over_frames;
+    if (upload_budget_ && (frame_upload_bytes_ > upload_budget_ || frame_deferred_) && upload_lines_ < kMaxUploadLines) {
+        ++upload_lines_;
+        std::fprintf(stderr, "UPLOAD flip=%llu bytes=%llu deferred=%llu pending=%zu ms=%.3f budget_kb=%llu\n",
+                     static_cast<unsigned long long>(flips_), static_cast<unsigned long long>(frame_upload_bytes_),
+                     static_cast<unsigned long long>(frame_deferred_), deferred_.size(), frame_upload_ns_ / 1e6,
+                     static_cast<unsigned long long>(upload_budget_ / 1024u));
+    }
+    frame_upload_bytes_ = frame_upload_ns_ = frame_deferred_ = 0;
+}
+
+// At a flip: prefetched textures that waited for budget, oldest first, under the new frame's budget.
+void VkNvRenderer::drain_deferred() {
+    while (!deferred_.empty()) {
+        std::shared_ptr<const gfx::NvTexture> tp = std::move(deferred_.front());
+        deferred_.pop_front();
+        if (tp.use_count() == 1) continue;   // Kelvin dropped these texels: nothing will sample them
+        const std::uint64_t before = work_.uploads_deferred;
+        prefetch_texture(tp);
+        if (work_.uploads_deferred != before) {   // over the budget again: back at the front, stop for this frame
+            deferred_.pop_back();
+            --work_.uploads_deferred;
+            --frame_deferred_;
+            deferred_.push_front(std::move(tp));
+            break;
+        }
+    }
 }
 
 // Texture cache (MEM-7): one image per content hash, its device bytes counted against the budget. DXT stays BC1-3
@@ -2872,7 +2975,7 @@ VkNvRenderer::Img* VkNvRenderer::texture(const std::shared_ptr<const gfx::NvText
 // (destroyed once its batches complete) and remade. No hash and no decode: the BGRA bytes are copied once into staging.
 // The ring is 3 images (one being recorded, two on the GPU) and 4 with three command contexts (three on the GPU), so a
 // steady 1-submit-per-frame movie always finds an idle slot and never makes an image after the first frames.
-VkNvRenderer::Img* VkNvRenderer::movie_texture(const gfx::NvTexture& t) {
+VkNvRenderer::MovieSlot* VkNvRenderer::movie_slot(const gfx::NvTexture& t) {
     if (t.levels() != 1 || t.rgba.size() != static_cast<std::size_t>(t.w) * t.h * 4) return nullptr;
     MovieStream& ms = movies_[t.movie];
     ms.last_use = flips_;
@@ -2884,7 +2987,7 @@ VkNvRenderer::Img* VkNvRenderer::movie_texture(const gfx::NvTexture& t) {
             ++work_.movie_hits;
             sl.im.last_use = flips_;
             sl.im.serial = submits_ + 1;
-            return &sl.im;
+            return &sl;
         }
     }
     auto older = [](const MovieSlot* a, const MovieSlot& b) { return !a || b.im.serial < a->im.serial; };
@@ -2903,6 +3006,7 @@ VkNvRenderer::Img* VkNvRenderer::movie_texture(const gfx::NvTexture& t) {
     }
     if (!pick->im.img) {
         pick->hash = 0;
+        pick->up_hash = 0;
         if (!create_image(t.w, t.h, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, &pick->im,
                           VK_FORMAT_B8G8R8A8_UNORM, 1)) {
             pick->im = Img{};
@@ -2921,18 +3025,283 @@ VkNvRenderer::Img* VkNvRenderer::movie_texture(const gfx::NvTexture& t) {
     pick->im.last_use = flips_;
     pick->im.serial = submits_ + 1;
     ++work_.movie_uploads;
-    return &pick->im;
+    return pick;
 }
+
+VkNvRenderer::Img* VkNvRenderer::movie_texture(const gfx::NvTexture& t) {
+    MovieSlot* sl = movie_slot(t);
+    if (!sl) return nullptr;
+    if (Img* up = movie_fsr(*sl, t)) return up;
+    return &sl->im;
+}
+
+bool VkNvRenderer::mfsr_fail(const char* step, VkResult r) {
+    mfsr_error_ = std::string(step) + " failed (VkResult " + std::to_string(static_cast<int>(r)) + ")";
+    mfsr_failed_ = true;
+    std::fprintf(stderr, "[pgraph] movie upscaling off: %s\n", mfsr_error_.c_str());
+    return false;
+}
+
+// The movie-upscaling objects, once: a linear clamp sampler (EASU gathers; RCAS uses texelFetch), one combined-image
+// set layout, a 32-byte push range (the fsr_*.frag Pc block), one colour render pass (whole image written, left ready
+// for sampling) and the EASU / RCAS full-screen-triangle pipelines. The shaders are the compositor's (#313).
+bool VkNvRenderer::mfsr_open() {
+    if (mfsr_rcas_) return true;
+    if (mfsr_failed_) return false;
+    VkSamplerCreateInfo si{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
+    si.magFilter = si.minFilter = VK_FILTER_LINEAR;
+    si.addressModeU = si.addressModeV = si.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+    VkResult r = vk_.CreateSampler(dev_, &si, nullptr, &mfsr_smp_);
+    if (r != VK_SUCCESS) return mfsr_fail("vkCreateSampler (movie fsr)", r);
+    VkDescriptorSetLayoutBinding b{};
+    b.binding = 0;
+    b.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    b.descriptorCount = 1;
+    b.stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+    VkDescriptorSetLayoutCreateInfo dli{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+    dli.bindingCount = 1;
+    dli.pBindings = &b;
+    if ((r = vk_.CreateDescriptorSetLayout(dev_, &dli, nullptr, &mfsr_dsl_)) != VK_SUCCESS)
+        return mfsr_fail("vkCreateDescriptorSetLayout (movie fsr)", r);
+    VkPushConstantRange pcr{VK_SHADER_STAGE_FRAGMENT_BIT, 0, 32};
+    VkPipelineLayoutCreateInfo pli{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+    pli.setLayoutCount = 1;
+    pli.pSetLayouts = &mfsr_dsl_;
+    pli.pushConstantRangeCount = 1;
+    pli.pPushConstantRanges = &pcr;
+    if ((r = vk_.CreatePipelineLayout(dev_, &pli, nullptr, &mfsr_pl_)) != VK_SUCCESS)
+        return mfsr_fail("vkCreatePipelineLayout (movie fsr)", r);
+    VkShaderModuleCreateInfo smi{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
+    const std::pair<const std::uint32_t*, std::size_t> code[3] = {{kFsrVertSpv, sizeof(kFsrVertSpv)},
+                                                                   {kFsrEasuFragSpv, sizeof(kFsrEasuFragSpv)},
+                                                                   {kFsrRcasFragSpv, sizeof(kFsrRcasFragSpv)}};
+    VkShaderModule* mods[3] = {&mfsr_vs_, &mfsr_easu_fs_, &mfsr_rcas_fs_};
+    for (int i = 0; i < 3; ++i) {
+        smi.pCode = code[i].first;
+        smi.codeSize = code[i].second;
+        if ((r = vk_.CreateShaderModule(dev_, &smi, nullptr, mods[i])) != VK_SUCCESS)
+            return mfsr_fail("vkCreateShaderModule (movie fsr)", r);
+    }
+    // Every pixel is written (contents discarded on load); the result is sampled next (EASU's by RCAS, RCAS's by the
+    // title's draw). The first dependency orders the write after earlier reads of the same image (the shared
+    // intermediate: the previous movie frame's RCAS).
+    VkAttachmentDescription att{};
+    att.format = VK_FORMAT_R8G8B8A8_UNORM;
+    att.samples = VK_SAMPLE_COUNT_1_BIT;
+    att.loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+    att.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+    att.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+    att.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+    att.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    att.finalLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    VkAttachmentReference ref{0, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL};
+    VkSubpassDescription sub{};
+    sub.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
+    sub.colorAttachmentCount = 1;
+    sub.pColorAttachments = &ref;
+    VkSubpassDependency dep[2]{};
+    dep[0].srcSubpass = VK_SUBPASS_EXTERNAL;
+    dep[0].dstSubpass = 0;
+    dep[0].srcStageMask = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+    dep[0].dstStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+    dep[0].dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+    dep[1].srcSubpass = 0;
+    dep[1].dstSubpass = VK_SUBPASS_EXTERNAL;
+    dep[1].srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+    dep[1].dstStageMask = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
+    dep[1].srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+    dep[1].dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+    VkRenderPassCreateInfo rpi{VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO};
+    rpi.attachmentCount = 1;
+    rpi.pAttachments = &att;
+    rpi.subpassCount = 1;
+    rpi.pSubpasses = &sub;
+    rpi.dependencyCount = 2;
+    rpi.pDependencies = dep;
+    if ((r = vk_.CreateRenderPass(dev_, &rpi, nullptr, &mfsr_rp_)) != VK_SUCCESS)
+        return mfsr_fail("vkCreateRenderPass (movie fsr)", r);
+    VkPipelineShaderStageCreateInfo st[2]{};
+    st[0].sType = st[1].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+    st[0].stage = VK_SHADER_STAGE_VERTEX_BIT;
+    st[0].module = mfsr_vs_;
+    st[0].pName = st[1].pName = "main";
+    st[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT;
+    VkPipelineVertexInputStateCreateInfo vi{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
+    VkPipelineInputAssemblyStateCreateInfo ia{VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
+    ia.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+    VkPipelineViewportStateCreateInfo vp{VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO};
+    vp.viewportCount = vp.scissorCount = 1;
+    VkPipelineRasterizationStateCreateInfo rs{VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO};
+    rs.polygonMode = VK_POLYGON_MODE_FILL;
+    rs.cullMode = VK_CULL_MODE_NONE;
+    rs.lineWidth = 1.0f;
+    VkPipelineMultisampleStateCreateInfo ms{VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
+    ms.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
+    VkPipelineColorBlendAttachmentState ba{};
+    ba.colorWriteMask = 0xF;
+    VkPipelineColorBlendStateCreateInfo cb{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
+    cb.attachmentCount = 1;
+    cb.pAttachments = &ba;
+    const VkDynamicState dyn[2] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
+    VkPipelineDynamicStateCreateInfo ds{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
+    ds.dynamicStateCount = 2;
+    ds.pDynamicStates = dyn;
+    VkGraphicsPipelineCreateInfo gi{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
+    gi.stageCount = 2;
+    gi.pStages = st;
+    gi.pVertexInputState = &vi;
+    gi.pInputAssemblyState = &ia;
+    gi.pViewportState = &vp;
+    gi.pRasterizationState = &rs;
+    gi.pMultisampleState = &ms;
+    gi.pColorBlendState = &cb;
+    gi.pDynamicState = &ds;
+    gi.layout = mfsr_pl_;
+    gi.renderPass = mfsr_rp_;
+    st[1].module = mfsr_easu_fs_;
+    if ((r = vk_.CreateGraphicsPipelines(dev_, VK_NULL_HANDLE, 1, &gi, nullptr, &mfsr_easu_)) != VK_SUCCESS)
+        return mfsr_fail("vkCreateGraphicsPipelines (movie easu)", r);
+    st[1].module = mfsr_rcas_fs_;
+    if ((r = vk_.CreateGraphicsPipelines(dev_, VK_NULL_HANDLE, 1, &gi, nullptr, &mfsr_rcas_)) != VK_SUCCESS)
+        return mfsr_fail("vkCreateGraphicsPipelines (movie rcas)", r);
+    return true;
+}
+
+void VkNvRenderer::mfsr_close() {
+    destroy_image(mfsr_mid_);
+    for (VkPipeline p : {mfsr_easu_, mfsr_rcas_})
+        if (p) vk_.DestroyPipeline(dev_, p, nullptr);
+    for (VkShaderModule m : {mfsr_vs_, mfsr_easu_fs_, mfsr_rcas_fs_})
+        if (m) vk_.DestroyShaderModule(dev_, m, nullptr);
+    if (mfsr_rp_) vk_.DestroyRenderPass(dev_, mfsr_rp_, nullptr);
+    if (mfsr_pl_) vk_.DestroyPipelineLayout(dev_, mfsr_pl_, nullptr);
+    if (mfsr_dsl_) vk_.DestroyDescriptorSetLayout(dev_, mfsr_dsl_, nullptr);
+    if (mfsr_smp_) vk_.DestroySampler(dev_, mfsr_smp_, nullptr);
+    mfsr_easu_ = mfsr_rcas_ = VK_NULL_HANDLE;
+    mfsr_vs_ = mfsr_easu_fs_ = mfsr_rcas_fs_ = VK_NULL_HANDLE;
+    mfsr_rp_ = VK_NULL_HANDLE;
+    mfsr_pl_ = VK_NULL_HANDLE;
+    mfsr_dsl_ = VK_NULL_HANDLE;
+    mfsr_smp_ = VK_NULL_HANDLE;
+}
+
+bool VkNvRenderer::mfsr_fb(Img& im) {
+    if (im.fb) return true;
+    VkFramebufferCreateInfo fi{VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO};
+    fi.renderPass = mfsr_rp_;
+    fi.attachmentCount = 1;
+    fi.pAttachments = &im.view;
+    fi.width = static_cast<std::uint32_t>(im.w);
+    fi.height = static_cast<std::uint32_t>(im.h);
+    fi.layers = 1;
+    const VkResult r = vk_.CreateFramebuffer(dev_, &fi, nullptr, &im.fb);
+    return r == VK_SUCCESS || mfsr_fail("vkCreateFramebuffer (movie fsr)", r);
+}
+
+// Movie upscaling (settings v14 movie_upscaling, NvQuality::movie_fsr): the movie frame in `sl` upscaled with FSR1 to
+// the size of the render target the title is drawing into (movie_out_w_ x movie_out_h_, its guest surface times the
+// internal scale), when that is larger than the frame on one axis and smaller on none. The title's draw then samples
+// this image instead: its texture coordinates are normalised by the frame's own size (unnormalized rectangles divide by
+// NvTexture::w/h), so the same rectangle maps onto the larger image. Once per movie frame; later draws of the same frame
+// reuse it. Null: sample the frame as uploaded (off, too small, no upscale, or the objects failed).
+VkNvRenderer::Img* VkNvRenderer::movie_fsr(MovieSlot& sl, const gfx::NvTexture& t) {
+    const int ow = movie_out_w_, oh = movie_out_h_;
+    if (!quality_.movie_fsr || mfsr_failed_ || t.w < movie_min_w_ || t.h < movie_min_h_ || ow < t.w || oh < t.h ||
+        (ow == t.w && oh == t.h))
+        return nullptr;
+    Img& up = sl.up;
+    if (up.img && sl.up_hash == sl.hash && up.w == ow && up.h == oh) {
+        ++work_.movie_fsr_hits;
+        up.last_use = flips_;
+        up.serial = submits_ + 1;
+        return &up;
+    }
+    if (!mfsr_open()) return nullptr;
+    auto drop = [&](Img& im) {
+        if (im.img && im.alloc && &im != &mfsr_mid_) movie_bytes_ -= std::min(movie_bytes_, static_cast<std::uint64_t>(im.alloc));
+        retire(im);
+    };
+    if (up.img && (up.serial > completed_ || up.w != ow || up.h != oh)) drop(up);   // still read by the GPU, or resized
+    if (mfsr_mid_.img && (mfsr_mid_.w != ow || mfsr_mid_.h != oh)) drop(mfsr_mid_);
+    const VkImageUsageFlags use = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+    if (!mfsr_mid_.img && (!create_image(ow, oh, use, &mfsr_mid_) || !mfsr_fb(mfsr_mid_))) {
+        if (!mfsr_failed_) mfsr_fail("movie fsr intermediate image", VK_ERROR_OUT_OF_DEVICE_MEMORY);
+        destroy_image(mfsr_mid_);
+        return nullptr;
+    }
+    if (!up.img) {
+        sl.up_hash = 0;
+        if (!create_image(ow, oh, use, &up)) return nullptr;   // out of memory now: the frame as uploaded, try again later
+        movie_bytes_ += up.alloc;
+        if (!mfsr_fb(up)) {
+            drop(up);
+            return nullptr;
+        }
+    }
+    VkDescriptorSetLayout layouts[2] = {mfsr_dsl_, mfsr_dsl_};
+    VkDescriptorSet sets[2];
+    VkDescriptorSetAllocateInfo dai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+    dai.descriptorPool = dpool_;   // this context's pool: reset only once its batches completed
+    dai.descriptorSetCount = 2;
+    dai.pSetLayouts = layouts;
+    if (dsets_used_ + 2 > kMaxSets || vk_.AllocateDescriptorSets(dev_, &dai, sets) != VK_SUCCESS) return nullptr;
+    dsets_used_ += 2;
+    VkDescriptorImageInfo ii[2] = {{mfsr_smp_, sl.im.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
+                                   {mfsr_smp_, mfsr_mid_.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL}};
+    VkWriteDescriptorSet w[2]{};
+    for (int i = 0; i < 2; ++i) {
+        w[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+        w[i].dstSet = sets[i];
+        w[i].descriptorCount = 1;
+        w[i].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+        w[i].pImageInfo = &ii[i];
+    }
+    vk_.UpdateDescriptorSets(dev_, 2, w, 0, nullptr);
+    if (!begin_cmd()) return nullptr;
+    end_pass();
+    gpu_mark(GpuSeg::MovieFsr, &up);
+    struct {
+        float size[4];
+        std::int32_t origin[2];
+        float sharp, pad;
+    } pc{{static_cast<float>(t.w), static_cast<float>(t.h), static_cast<float>(ow), static_cast<float>(oh)}, {0, 0}, 0.25f, 0.0f};
+    const VkViewport vp{0.0f, 0.0f, static_cast<float>(ow), static_cast<float>(oh), 0.0f, 1.0f};
+    const VkRect2D sc{{0, 0}, {static_cast<std::uint32_t>(ow), static_cast<std::uint32_t>(oh)}};
+    const std::pair<Img*, VkPipeline> passes[2] = {{&mfsr_mid_, mfsr_easu_}, {&up, mfsr_rcas_}};
+    for (int i = 0; i < 2; ++i) {
+        VkRenderPassBeginInfo rb{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
+        rb.renderPass = mfsr_rp_;
+        rb.framebuffer = passes[i].first->fb;
+        rb.renderArea = sc;
+        vk_.CmdBeginRenderPass(cmd_, &rb, VK_SUBPASS_CONTENTS_INLINE);
+        vk_.CmdBindPipeline(cmd_, VK_PIPELINE_BIND_POINT_GRAPHICS, passes[i].second);
+        vk_.CmdSetViewport(cmd_, 0, 1, &vp);
+        vk_.CmdSetScissor(cmd_, 0, 1, &sc);
+        vk_.CmdBindDescriptorSets(cmd_, VK_PIPELINE_BIND_POINT_GRAPHICS, mfsr_pl_, 0, 1, &sets[i], 0, nullptr);
+        vk_.CmdPushConstants(cmd_, mfsr_pl_, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof pc, &pc);
+        vk_.CmdDraw(cmd_, 3, 1, 0, 0);
+        vk_.CmdEndRenderPass(cmd_);
+        passes[i].first->layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        passes[i].first->serial = submits_ + 1;
+        passes[i].first->last_use = flips_;
+    }
+    forget_binds(false);   // our pipeline, sets, viewport and scissor replaced the draws' bindings
+    sl.up_hash = sl.hash;
+    ++work_.movie_fsr;
+    return &up;
+}
+
 
 // At a flip: streams not drawn for kMovieIdle flips give their images back (retired: freed once the GPU is done).
 void VkNvRenderer::evict_movies(bool all) {
     for (auto it = movies_.begin(); it != movies_.end();) {
         if (all || it->second.last_use + kMovieIdle < flips_) {
             for (MovieSlot& sl : it->second.slot)
-                if (sl.im.img) {
-                    movie_bytes_ -= std::min(movie_bytes_, static_cast<std::uint64_t>(sl.im.alloc));
-                    retire(sl.im);
-                }
+                for (Img* im : {&sl.im, &sl.up})
+                    if (im->img) {
+                        movie_bytes_ -= std::min(movie_bytes_, static_cast<std::uint64_t>(im->alloc));
+                        retire(*im);
+                    }
             it = movies_.erase(it);
         } else {
             ++it;
@@ -3135,6 +3504,8 @@ void VkNvRenderer::draw_internal(const NvSurface& s, const NvDrawState& st, cons
     const std::uint32_t* ring_idx = in_ring && gen ? rref->ring_idx : nullptr;
     const bool seq = gen && !ring_idx && !gen->gidx && gen->prim == gfx::vtx::kTriangles;
     if (!ok_ || (raw ? icount == 0 : tris.empty()) || s.w <= 0 || s.h <= 0 || (idx && idx->empty())) return;
+    movie_out_w_ = scaled(s.w);   // movie upscaling (movie_fsr): the size this draw's movie frame is upscaled to
+    movie_out_h_ = scaled(s.h);
     FfRange ranges[16];
     int range_of[16] = {};
     int nranges = 0;

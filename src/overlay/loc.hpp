@@ -45,6 +45,7 @@ namespace ngb::overlay {
     X(Msaa4x, "MSAA 4x", "MSAA 4x") \
     X(Upscaling, "Upscaling (FSR 1)", "Escalado (FSR 1)") \
     X(UpscalingPerfOnly, "Performance preset only", "Solo con el ajuste Rendimiento") \
+    X(MovieUpscaling, "Movie upscaling (FSR 1)", "Escalado de vídeos (FSR 1)") \
     X(LowerDetail, "Lower detail under load", "Menos detalle bajo carga") \
     X(Hud, "HUD", "HUD") \
     X(MasterVolume, "Master volume", "Volumen general") \
@@ -57,6 +58,8 @@ namespace ngb::overlay {
     X(InfoGameSpeedAutoWhy, "60 when light scenes allow, 30 locked otherwise", "60 si la escena es ligera; si no, fijo a 30") \
     X(InfoGameSpeedLock, "30 locked", "fijo a 30") \
     X(InfoGameSpeedLockWhy, "30 locked, game logic at full speed", "fijo a 30, la lógica a velocidad completa") \
+    X(InfoGameSpeedCap, "30 shown (cap)", "30 en pantalla (límite)") \
+    X(InfoGameSpeedCapWhy, "Screen capped at 30; game logic runs as at 60 (no CPU saving)", "Pantalla limitada a 30; la lógica va como a 60 (no ahorra CPU)") \
     X(InfoStock, "stock", "de fábrica") \
     X(InfoOverclockOn, "overclock {0} (until exit)", "overclock {0} (hasta salir)") \
     X(Overclock, "Overclock (optional)", "Overclock (opcional)") \
@@ -181,7 +184,28 @@ namespace ngb::overlay {
     X(PerfGpu, "GPU", "GPU") \
     X(PerfLate, "late", "tardíos") \
     X(PerfMode, "mode", "modo") \
-    X(PerfNoData, "no data yet", "sin datos aún")
+    X(PerfNoData, "no data yet", "sin datos aún") \
+    X(PageExperiments, "Lab", "Lab") \
+    X(ExpIntro, "Experiments: A/B switches for test runs (ngb-env.txt)", "Experimentos: interruptores A/B para pruebas (ngb-env.txt)") \
+    X(ExpRestart, "Restart needed: {0} change(s) apply at the next start", "Hay que reiniciar: {0} cambio(s) se aplican al volver a iniciar") \
+    X(ExpDefault, "Default", "Por defecto") \
+    X(ExpStagingKeep, "Keep upload memory", "Mantener memoria de subida") \
+    X(ExpIoScene, "Scene read-ahead", "Lectura anticipada de escena") \
+    X(ExpIoNonblock, "Non-blocking disc reads", "Lecturas de disco sin bloqueo") \
+    X(ExpFsrMovie, "Movie upscaling", "Escalado de vídeos") \
+    X(ExpBumpmap, "Bump mapping", "Relieve (bump mapping)") \
+    X(ExpShadows, "Shadow path", "Ruta de sombras") \
+    X(ExpDrawWait, "Wait for new shaders", "Esperar shaders nuevos") \
+    X(ExpRenderSplit, "Render thread split", "Render en hilo aparte") \
+    X(ExpReverb, "Room reverb override", "Forzar reverberación") \
+    X(ExpSrc, "Audio resampler", "Remuestreo de audio") \
+    X(ExpPaceGrace, "Pacing grace (ms)", "Margen de ritmo (ms)") \
+    X(ActExportLogs, "Export logs (one file to send)", "Exportar registros (un archivo)") \
+    X(StatusExpLive, "Applied now, saved to ngb-env.txt", "Aplicado ya, guardado en ngb-env.txt") \
+    X(StatusExpLater, "Saved to ngb-env.txt: restart needed", "Guardado en ngb-env.txt: hay que reiniciar") \
+    X(StatusExpFailed, "Could not write ngb-env.txt: {0}", "No se pudo escribir ngb-env.txt: {0}") \
+    X(StatusExported, "Logs saved: {0}", "Registros guardados: {0}") \
+    X(StatusExportFailed, "Export failed: {0}", "Error al exportar: {0}")
 
 enum class Str : int {
 #define X(id, en, es) id,

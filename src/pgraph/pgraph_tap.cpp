@@ -101,7 +101,16 @@ bool PgraphTap::wait_room(std::uint64_t h, std::size_t need, const std::atomic<b
 
 void PgraphTap::wait_flip(std::uint64_t h, const std::atomic<bool>* cancel) {
     ngb::prof::GuestScope zone(ngb::prof::kWaitFlip);
+    ngb::prof::g_guest_flips.fetch_add(1, std::memory_order_relaxed);
     flip_waits_.fetch_add(1, std::memory_order_relaxed);
+    {   // Flip spacing in vblanks (Counters::flip_vbl). Counters only.
+        const std::int64_t t = now_us();
+        if (last_flip_us_) {
+            const std::int64_t v = (t - last_flip_us_ + 8333) / 16667;   // nearest 60 Hz vblank count
+            flip_vbl_[v <= 1 ? 0 : v >= 5 ? 4 : v - 1].fetch_add(1, std::memory_order_relaxed);
+        }
+        last_flip_us_ = t;
+    }
     // A frame takes milliseconds to render: after a short spin the waiting thread parks until the render thread
     // releases the flip (addr_wait.hpp), bounded at 1 ms so the cancel flag and the limit are re-read. It used to sleep
     // in 100 us steps (a yield loop before that cost the guest core about as much CPU as the frame took; perf report on
@@ -234,6 +243,7 @@ PgraphTap::Counters PgraphTap::counters() const {
     c.flip_waits = flip_waits_.load(std::memory_order_relaxed);
     c.flip_timeouts = flip_timeouts_.load(std::memory_order_relaxed);
     c.flip_wait_us = flip_wait_us_.load(std::memory_order_relaxed);
+    for (int i = 0; i < 5; ++i) c.flip_vbl[i] = flip_vbl_[i].load(std::memory_order_relaxed);
     c.full_waits = full_waits_.load(std::memory_order_relaxed);
     c.full_wait_us = full_wait_us_.load(std::memory_order_relaxed);
     c.batches = batches_.load(std::memory_order_relaxed);

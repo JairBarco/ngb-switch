@@ -78,6 +78,9 @@
 #include "guest_rate.hpp"
 #include "thread_cores.hpp"
 #include "env_file.hpp"
+#include "env_edit.hpp"
+#include "log_bundle.hpp"
+#include <ctime>
 #include "xbox_pad_bridge.hpp"
 #if NGB_HAVE_PGRAPH_VK
 #include "vk_compositor.hpp"
@@ -226,9 +229,16 @@ struct GameAudio {
         return true;
     }
     // Room reverb (ADR 0047): the Settings toggle, unless ngb-env.txt says NGB_APU_REVERB=1 (on) or =0 (off).
+    // Settings > Experiments changes the override live: reverb_ab_live holds the new value ("" = no override) and wins over
+    // the launch environment from then on (the process environment is not modified).
     bool room_reverb = false;
+    bool reverb_ab_set = false;
+    std::string reverb_ab_live;
     void set_room_reverb(bool setting) {
-        const dev::ApuAbFlags ab = dev::ApuAbFlags::from_env();
+        const dev::ApuAbFlags ab = dev::ApuAbFlags::parse([this](const char* k) -> const char* {
+            if (reverb_ab_set && std::strcmp(k, "NGB_APU_REVERB") == 0) return reverb_ab_live.empty() ? nullptr : reverb_ab_live.c_str();
+            return std::getenv(k);
+        });
         const bool on = ab.reverb_off ? false : (ab.reverb || setting);
         if (engine) engine->set_reverb(on);
         room_reverb = on;
@@ -1216,6 +1226,45 @@ int main(int argc, char** argv) {
                   " gpu_mhz=" + std::to_string(b.hz[1] / 1000000u) + " emc_mhz=" + std::to_string(b.hz[2] / 1000000u));
     };
     session.on_saved = [&](const std::string& p) { milestone(ms::kSettingsSaved, "path=" + p); };
+    {   // Settings > Experiments (Lab tab): the A/B switches of ngb-env.txt and Export logs (src/platform/env_edit.hpp, log_bundle.hpp).
+        std::vector<std::string> launch;
+        for (const overlay::Experiment& e : overlay::experiments()) {
+            const char* v = std::getenv(e.key);
+            launch.emplace_back(v ? v : "");
+        }
+        session.menu().set_experiment_values(launch);
+        const std::string env_path = root + "/ngb-env.txt";
+        session.menu().hooks.experiment = [&, env_path](const std::string& key, const std::string& value, bool live, std::string* err) {
+            platform::PosixFileOps fs;
+            if (!platform::env_file_set(fs, env_path, key, value, err)) {
+                diag_note("EXPERIMENT_FAIL key=" + key + " reason=" + (err ? *err : std::string()));
+                return false;
+            }
+            if (live && key == "NGB_APU_REVERB") {
+                audio.reverb_ab_set = true;
+                audio.reverb_ab_live = value;
+                audio.set_room_reverb(session.applied().audio.room_reverb);
+            }
+            diag_note("EXPERIMENT key=" + key + " value=" + (value.empty() ? std::string("default") : value) +
+                      (live ? " applied=now" : " applied=restart"));
+            return true;
+        };
+        session.menu().hooks.export_logs = [&](std::string* r) {
+            diag_log.flush();   // the newest counters go into the bundle
+            char stamp[32];
+            const std::time_t t = std::time(nullptr);
+            std::tm tmv{};
+            if (localtime_r(&t, &tmv)) std::strftime(stamp, sizeof stamp, "%Y%m%d-%H%M%S", &tmv);
+            else std::snprintf(stamp, sizeof stamp, "%llu", static_cast<unsigned long long>(t));
+            platform::PosixFileOps fs;
+            std::string path, err;
+            const bool ok = platform::export_logs(fs, root, stamp, std::string("ngb-switch logs ") + version + " exported " + stamp,
+                                                  &path, &err);
+            *r = ok ? path : err;
+            diag_note(ok ? "LOGS_EXPORTED path=" + path : "LOGS_EXPORT_FAIL reason=" + err);
+            return ok;
+        };
+    }
     // OC-2: apply / re-assert / failure lines with stock, target and effective (read-back) MHz.
     session.on_overclock_event = [&](const std::string& l) { milestone("OC_EVENT", l); diag_note(l); };
     // F2: the renderer's quality follows the active graphics profile (internal resolution as a scale of the title's
@@ -1235,12 +1284,22 @@ int main(int argc, char** argv) {
     // ngb-env.txt forces it off, =1 forces it on (still Performance only). Off: the compositor's linear blit, as before.
     const gfx::FsrOverride fsr_override = gfx::fsr_override_from(std::getenv("NGB_PGRAPH_FSR"));
     bool fsr_on = false, fsr_logged = false;
+    // Movie upscaling (settings v14 movie_upscaling, default on, any preset; gfx::movie_fsr_active): the renderer upscales
+    // each movie frame to the render target with FSR1 (NvQuality::movie_fsr). NGB_PGRAPH_FSR_MOVIE=0 / =1 forces it.
+    const gfx::FsrOverride movie_fsr_override = gfx::fsr_override_from(std::getenv("NGB_PGRAPH_FSR_MOVIE"));
+    int movie_fsr_logged = -1;
     std::string fsr_failure;   // set once when the compositor's FSR objects failed (linear from then on)
     gfx::DynResController dyn_res;
     gfx::NvQuality quality_base;
     struct { u64 at_ms = 0, flips = 0, gpu_us = 0; } dyn_prev;
     auto apply_quality = [&](const settings::ResolvedGraphics& g) {
         gfx::NvQuality q = gfx::nv_quality_for(g);
+        q.movie_fsr = gfx::movie_fsr_active(g, movie_fsr_override);
+        if (static_cast<int>(q.movie_fsr) != movie_fsr_logged) {
+            movie_fsr_logged = q.movie_fsr ? 1 : 0;
+            milestone("MOVIE_UPSCALER", std::string(q.movie_fsr ? "fsr1 easu+rcas sharpness=0.25" : "linear") +
+                                            (movie_fsr_override == gfx::FsrOverride::None ? "" : " env=NGB_PGRAPH_FSR_MOVIE"));
+        }
         quality_base = q;
         if (dyn_res_on) {
             const gfx::DynResPlan plan = gfx::dyn_res_plan_for(g, dyn_res_knee, dyn_res_legacy);
@@ -1629,6 +1688,11 @@ int main(int argc, char** argv) {
                           (unsigned long long)tc.flip_timeouts, (unsigned long long)(tc.full_wait_us / 1000),
                           (unsigned long long)tc.full_waits, waited / 1000000, rean, vb);
             diag_note(b);
+            // rc11: the game's flip spacing in vblanks (cumulative). 30 fps = n2; n3 with as many n1 = judder.
+            std::snprintf(b, sizeof b, "GFRAME_VBL n1=%llu n2=%llu n3=%llu n4=%llu n5p=%llu", (unsigned long long)tc.flip_vbl[0],
+                          (unsigned long long)tc.flip_vbl[1], (unsigned long long)tc.flip_vbl[2], (unsigned long long)tc.flip_vbl[3],
+                          (unsigned long long)tc.flip_vbl[4]);
+            diag_note(b);
         }
         diag_log.flush();
     };
@@ -1683,6 +1747,7 @@ int main(int argc, char** argv) {
         add("Anisotropy", std::to_string(e.aniso) + "x");
         add("Upscaler", !fsr_on ? std::string("linear") : fsr_failure.empty() ? std::string("FSR 1 (EASU + RCAS)")
                                                                                           : "linear (FSR failed)");
+        add("Movie upscaler", quality_base.movie_fsr ? std::string("FSR 1 (EASU + RCAS)") : std::string("linear"));
         add("Master volume", std::to_string(audio.gain.percent()) + " %");
         add("Room reverb", audio.room_reverb ? "on" : "off");
         add("Camera", std::to_string(session.applied().input.camera_sensitivity) + " %" + (session.applied().input.invert_camera_y ? ", Y inverted" : ""));
