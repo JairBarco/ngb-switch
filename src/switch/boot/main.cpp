@@ -1503,6 +1503,10 @@ int main(int argc, char** argv) {
         char io[512] = {};
         diag_note(ngb_boot_io_summary(io, sizeof io) ? std::string("IO ") + io : std::string("IO not counted yet"));
         {
+            char ic[96] = {};
+            if (ngb_boot_icall_summary(ic, sizeof ic)) diag_note(std::string("ICALL ") + ic);
+        }
+        {
             char pl[384] = {};
             if (ngb_boot_pusher_summary(pl, sizeof pl)) diag_note(std::string("PUSHER ") + pl);
         }
