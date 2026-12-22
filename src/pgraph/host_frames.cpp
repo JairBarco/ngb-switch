@@ -645,6 +645,11 @@ std::string HostFrames::summary() const {
                   (unsigned long long)k.tex_title_aniso[2], (unsigned long long)k.tex_title_aniso[3],
                   (unsigned long long)k.tex_trilinear);
     out += t;
+    std::snprintf(t, sizeof t, "\npgraph: tex_stages minf 0=%llu 1=%llu 2=%llu 3=%llu 4=%llu 5=%llu 6=%llu 7=%llu",
+                  (unsigned long long)k.tex_minf[0], (unsigned long long)k.tex_minf[1], (unsigned long long)k.tex_minf[2],
+                  (unsigned long long)k.tex_minf[3], (unsigned long long)k.tex_minf[4], (unsigned long long)k.tex_minf[5],
+                  (unsigned long long)k.tex_minf[6], (unsigned long long)k.tex_minf[7]);
+    out += t;
     std::snprintf(t, sizeof t,
                   "\npgraph: render_thread busy_ms=%.1f cpu_ms=%.1f batches=%llu present_ms=%.1f flips=%llu full_waits=%llu "
                   "full_wait_ms=%.1f%s",
