@@ -289,6 +289,11 @@ struct PusherOptions {
     uint32_t acquire_poll_us = 200;  // re-check period of a SEMAPHORE_ACQUIRE the guest satisfies with a RAM store
     uint32_t idle_spins = 256;       // yields before the pusher sleeps
     uint32_t idle_sleep_us = 100;    // length of an idle sleep (also bounds the wait for a doorbell from a fault handler)
+    // Adaptive spin-then-park (NGB_PUSHER_PARK=1; off = the fixed spins and timed idle sleeps above). The device lock
+    // spins for about as long as a park costs before it parks (spin_lock.hpp SpinBudget, measured at run time), and
+    // the idle pusher yields by the same rule (at most idle_spins times), then parks on the doorbell word until a kick wakes it (an address
+    // wait, so a kick from the MMIO fault handler wakes it too) or idle_sleep_us x 16 pass.
+    bool park = false;
     // Runs first on the pusher thread (the game NRO pins it to core 1, priority 0x2C). null = nothing.
     void (*on_thread_start)(void* user) = nullptr;
     // Called on the pusher thread after the device lock is released, when the chunk changed the interrupt line: the
@@ -354,6 +359,17 @@ public:
     // ADR 0041 safeguards. Device-lock contention totals (racy, any thread).
     SpinLockStats lock_stats() const { return mu_.stats(); }
     uint64_t lock_yields() const { return lock_yields_.load(std::memory_order_relaxed); }  // async chunks cut for a waiter
+    // The idle pusher (async; racy, any thread): yields before a sleep, sleeps, and how long after a kick it ran again.
+    struct IdleStats {
+        uint64_t spins = 0;        // yields while idle
+        uint64_t parks = 0;        // idle sleeps (timed sleeps, or parks on the doorbell with PusherOptions::park)
+        uint64_t wakes = 0;        // sleeps ended by a kick that found the pusher asleep
+        uint64_t wake_ns = 0;      // those: total time from the kick to the pusher running again
+        uint64_t max_wake_ns = 0;  // the longest
+        uint32_t spin_bound = 0;   // yields before the next sleep (idle_spins unless park)
+        bool park = false;         // PusherOptions::park is on
+    };
+    IdleStats idle_stats() const;
     // Watchdog view (any thread, no lock): async on, runnable work pending, and the wall time since the pusher last
     // made progress. A hung async pusher shows runnable with a growing stall.
     bool async_mode() const { return async_.load(std::memory_order_acquire); }
@@ -454,7 +470,14 @@ private:
     std::atomic<bool> stop_{false};      // stop request; also the cancel flag the tap's reserve()/after_flip() watch
     std::atomic<bool> runnable_{false};  // async: the pusher has (or may have) work; written under mu_
     std::atomic<bool> sleeping_{false};  // the pusher waits on wake_cv_
-    std::atomic<uint64_t> doorbell_{0}, progress_{0}, runaways_{0}, last_progress_ns_{0}, fallbacks_{0}, runaways_at_start_{0};
+    std::atomic<uint32_t> doorbell_{0};  // compared for change only; 32 bits so the idle pusher can park on it (addr_wait.hpp)
+    std::atomic<uint64_t> progress_{0}, runaways_{0}, last_progress_ns_{0}, fallbacks_{0}, runaways_at_start_{0};
+    // PusherOptions::park and the idle counters (IdleStats). kick_ns_: when wake_pusher last found the pusher asleep.
+    std::atomic<bool> park_{false};
+    SpinBudget idle_budget_;
+    std::atomic<uint64_t> idle_spins_{0}, idle_parks_{0}, idle_wakes_{0}, idle_wake_ns_{0}, idle_max_wake_ns_{0}, kick_ns_{0};
+    struct Idle;                       // the pusher thread's idle bookkeeping (nv2a.cpp)
+    void idle_woke(Idle& st, uint32_t seen);   // after an idle sleep: wake latency, and what the adaptive bound learns
     // RAMIN sequence (ADR 0041): odd while a RAMIN word is being written (under mu_). dma_map() reads DMA objects with
     // it instead of the device lock, so the render thread never queues on the ticket lock in steady state.
     std::atomic<uint32_t> ramin_seq_{0};

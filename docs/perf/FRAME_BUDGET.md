@@ -290,6 +290,20 @@ polling in a tight loop re-took the lock before the pusher saw it free, and the 
 seconds instead of milliseconds in an optimised build. The wait was found only through async timing, so other unmodelled PGRAPH registers could
 still hide behind it: keep `sync` the default until a console run.
 
+**Adaptive spin-then-park (`NGB_PUSHER_PARK=1`, off by default; host, 2026-12-22).** The device lock already parks a
+waiter on its ticket word after 256 spins and wakes it at the release. With the ticket order that makes a convoy under
+polling: the holder releases to a waiter that is still waking up, queues behind it, spins 256 times (less than a wake
+takes) and parks as well, and from then on the two hand the lock over at one kernel wake per acquisition. With the flag
+the spin bound is the measured cost of a park (wake latency x spin rate, `SpinBudget` in `spin_lock.hpp`, 16 to 4,096
+spins), so a waiter spins through a wake instead of joining the convoy, and the idle pusher yields by the same rule and
+then parks on its doorbell word (woken by the kick, also from the MMIO fault handler) instead of 100 us timed sleeps.
+`make -C src/devices bench`, `async polled` row (the guest polls `DMA_GET` in a tight loop, the worst case), per frame,
+two runs each (H): parks 2,722-3,566 with the fixed bound against 4-8 with the flag, spins 1.8-2.1 M against 1.3 M,
+pusher thread CPU 8.2-10.6 ms against 2.4-2.5 ms; guest-side share inside the 0.05 ms bound both ways; the `async paced`
+row does not contend and is unchanged within noise. That is the synthetic worst case on an M1, not gameplay and not the
+console: the `PUSHER` diag line carries the counters for a console A/B (CONSOLE_TEST_CHECKLIST), and the default changes
+only after one.
+
 ### Memory (ADR 0030 item n, host, 2026-12-16)
 
 The whole-process memory budget, its planner (caps and fallback) and the host peaks in Chapter 1 gameplay are in

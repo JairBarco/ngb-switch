@@ -840,6 +840,9 @@ void Nv2a::set_pusher(const PusherOptions& o) {
     stop_pusher();
     popt_ = o;
     if (popt_.chunk_words < 1) popt_.chunk_words = 1;
+    park_.store(o.mode == PusherMode::Async && o.park, std::memory_order_release);
+    mu_.set_adaptive(park_.load(std::memory_order_relaxed));
+    idle_budget_.reset(popt_.idle_spins, popt_.idle_spins);
     if (o.mode != PusherMode::Async) return;
     stop_.store(false, std::memory_order_release);
     last_progress_ns_.store(uint64_t(steady_ns()), std::memory_order_relaxed);
@@ -877,6 +880,12 @@ void Nv2a::stop_pusher() {
 void Nv2a::wake_pusher() {
     // seq_cst pairs with the pusher's sleeping_/doorbell_ handshake: either it sees the bell, or we see it asleep.
     if (!sleeping_.load(std::memory_order_seq_cst)) return;
+    kick_ns_.store(uint64_t(steady_ns()), std::memory_order_relaxed);   // IdleStats wake latency
+    // Parked on the doorbell word: an address wake, async-signal-safe, so the MMIO fault handler wakes it as well.
+    if (park_.load(std::memory_order_acquire)) {
+        addr::wake_all(doorbell_);
+        return;
+    }
     // A condition-variable notify is not async-signal-safe: from the MMIO fault handler the doorbell bump alone is
     // enough, because the pusher's idle wait is bounded (PusherOptions::idle_sleep_us).
     if (mem::in_mmio_fault()) return;
@@ -954,17 +963,97 @@ int Nv2a::pusher_summary(char* buf, std::size_t n) const {
                          (fifo(PFIFO_CACHE1_DMA_PUSH) & DMA_PUSH_ACQUIRE) ? 1 : 0, parked_ ? 1 : 0, (long long)since);
 }
 
+// One idle period of the pusher thread (from the last chunk to the next kick).
+struct Nv2a::Idle {
+    uint64_t t0 = 0;       // park mode: when the yields began
+    uint64_t t_sleep = 0;  // when the first sleep began
+    uint64_t parks = 0;    // sleeps so far
+    uint32_t bound = 0;    // park mode: yields allowed before the first sleep
+    bool slept = false;    // the first sleep has ended (the yield rate is measured once per idle period)
+};
+
+void Nv2a::idle_woke(Idle& st, uint32_t seen) {
+    const uint64_t now = uint64_t(steady_ns());
+    const bool rang = doorbell_.load(std::memory_order_seq_cst) != seen;
+    // A kick stamps kick_ns_ only when it finds the pusher asleep, so a stamp from this sleep is the kick that ended it.
+    const uint64_t kick = kick_ns_.load(std::memory_order_relaxed);
+    const bool stamped = rang && kick >= st.t_sleep && kick <= now;
+    if (stamped) {
+        const uint64_t w = now - kick;
+        idle_wakes_.fetch_add(1, std::memory_order_relaxed);
+        idle_wake_ns_.fetch_add(w, std::memory_order_relaxed);
+        uint64_t m = idle_max_wake_ns_.load(std::memory_order_relaxed);
+        while (w > m && !idle_max_wake_ns_.compare_exchange_weak(m, w, std::memory_order_relaxed)) {}
+    }
+    if (park_.load(std::memory_order_relaxed)) {
+        // The adaptive bound: yield for about as long as a wake from the park takes (SpinBudget).
+        if (!st.slept) idle_budget_.parked(st.bound, st.t_sleep > st.t0 ? st.t_sleep - st.t0 : 0);
+        if (stamped) idle_budget_.woke(now - kick);
+    }
+    st.slept = true;
+}
+
+Nv2a::IdleStats Nv2a::idle_stats() const {
+    IdleStats s;
+    s.spins = idle_spins_.load(std::memory_order_relaxed);
+    s.parks = idle_parks_.load(std::memory_order_relaxed);
+    s.wakes = idle_wakes_.load(std::memory_order_relaxed);
+    s.max_wake_ns = idle_max_wake_ns_.load(std::memory_order_relaxed);
+    s.wake_ns = idle_wake_ns_.load(std::memory_order_relaxed);
+    s.park = park_.load(std::memory_order_relaxed);
+    s.spin_bound = s.park ? idle_budget_.bound() : idle_budget_.max();   // max = idle_spins (at least SpinBudget::kMin)
+    return s;
+}
+
 void Nv2a::pusher_main() {
     mem::mark_thread_not_guest();  // a fault on this thread is a host bug: the MMIO fault handlers do not decode it
     ngb::prof::mark_thread_not_guest(1);  // its flip and ring-full waits are not the guest's profiler zones
     if (popt_.on_thread_start) popt_.on_thread_start(popt_.user);
     const uint32_t chunk = popt_.chunk_words;
-    uint64_t seen = 0;
+    const bool park = park_.load(std::memory_order_acquire);
+    uint32_t seen = 0;
     bool more = false, acq = false;
     unsigned idle = 0, sleeps = 0;
+    Idle st;
+    // The counters of an idle period, added when it ends (and when the thread stops inside one).
+    const auto flush_idle = [&] {
+        if (idle) idle_spins_.fetch_add(idle, std::memory_order_relaxed);
+        if (st.parks) idle_parks_.fetch_add(st.parks, std::memory_order_relaxed);
+        st = Idle{};
+    };
     while (!stop_.load(std::memory_order_acquire)) {
-        const uint64_t bell = doorbell_.load(std::memory_order_seq_cst);
-        if (bell == seen && !more) {
+        const uint32_t bell = doorbell_.load(std::memory_order_seq_cst);
+        if (bell == seen && !more && park) {
+            // Adaptive spin-then-park (PusherOptions::park). Yields for about as long as a wake from the park takes
+            // (a kick often follows the last chunk within microseconds), then parks on the doorbell word. No lost wake: a kick bumps the bell
+            // (seq_cst) and then reads sleeping_; this thread sets sleeping_ and then the kernel compares the bell with
+            // `seen` before it blocks. So either the kick sees sleeping_ and wakes the word, or the bell had already
+            // moved and the wait returns at once. The bound on the wait is a second line of defence only. Nothing is
+            // pending while it parks (get == put, or a stall only a guest register write ends, which is a kick), so a
+            // guest polling GET never waits on a parked pusher; an acquire stall is re-checked every acquire_poll_us.
+            if (!acq) {
+                if (idle == 0 && !st.slept) {
+                    st.t0 = uint64_t(steady_ns());
+                    st.bound = std::min(idle_budget_.bound(), popt_.idle_spins);
+                }
+                if (idle < st.bound) {
+                    ++idle;
+                    std::this_thread::yield();
+                    continue;
+                }
+                if (!st.slept) st.t_sleep = uint64_t(steady_ns());
+                ++st.parks;
+            }
+            const uint64_t us = acq ? popt_.acquire_poll_us : popt_.idle_sleep_us * 16ull;
+            sleeping_.store(true, std::memory_order_seq_cst);
+            if (!stop_.load(std::memory_order_acquire)) addr::wait(doorbell_, seen, int64_t(us ? us : 1) * 1000);
+            sleeping_.store(false, std::memory_order_seq_cst);
+            if (!acq) {
+                idle_woke(st, seen);
+                continue;
+            }
+            // An acquire poll: fall through to one re-run even though the bell did not ring.
+        } else if (bell == seen && !more) {
             // Quiet: yields first, then bounded sleeps on the wake condition variable. An acquire stall re-checks the
             // guest RAM word every acquire_poll_us (the guest satisfies it with a plain store, no register write).
             if (!acq && idle < popt_.idle_spins) {
@@ -973,6 +1062,10 @@ void Nv2a::pusher_main() {
                 continue;
             }
             const uint64_t us = acq ? popt_.acquire_poll_us : (sleeps++ < 64 ? popt_.idle_sleep_us : popt_.idle_sleep_us * 16u);
+            if (!acq) {
+                if (!st.slept) st.t_sleep = uint64_t(steady_ns());
+                ++st.parks;
+            }
             {
                 std::unique_lock<std::mutex> lk(wake_mu_);
                 sleeping_.store(true, std::memory_order_seq_cst);
@@ -980,11 +1073,15 @@ void Nv2a::pusher_main() {
                     wake_cv_.wait_for(lk, std::chrono::microseconds(us ? us : 1));
                 sleeping_.store(false, std::memory_order_seq_cst);
             }
-            if (!acq) continue;
+            if (!acq) {
+                idle_woke(st, seen);
+                continue;
+            }
             // An acquire poll: fall through to one re-run even though the bell did not ring.
         }
         polling_ = acq && bell == seen && !more;
         seen = bell;
+        flush_idle();   // the idle period ends
         idle = sleeps = 0;
         // Room in the tap's ring for a whole chunk, outside the device lock (a full ring or a hung render thread blocks
         // only this thread). false = cancelled or dropping; the chunk still runs (method() drops by itself).
@@ -1023,6 +1120,7 @@ void Nv2a::pusher_main() {
             if (MethodTap* tap = method_tap()) tap->after_flip(stop_);
         }
     }
+    flush_idle();
 }
 
 }  // namespace ngb::dev
