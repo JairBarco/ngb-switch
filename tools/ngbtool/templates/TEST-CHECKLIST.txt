@@ -53,6 +53,18 @@ Tests
                         check the change took (ENV_FILE line in boot-ui.log names the key); set it back to Default.
                         Then Export logs: the row shows the path of the ngb-logs file and the file is on the card.
 
+New in this final rc11 build (since the early rc11 build, 8bdf1c17)
+---------------------------------------------------------------------
+  - Movie upscaling (FSR 1) on by default in every preset (Graphics > Movie upscaling; NGB_PGRAPH_FSR_MOVIE=0 off).
+  - Texture filtering per preset: Performance off, Balanced 4x, Quality 8x, Enhanced 16x; the game's own level is a
+    minimum (NGB_PGRAPH_ANISO_TITLE=0 ignores it).
+  - Settings > Lab (12 A/B switches) and Export logs (test 13; send the ngb-logs file).
+  - Info page: "30 (no CPU saving)" shows "30 shown (cap)".
+  - Off-by-default switches: NGB_PACE_GRACE_MS=1..8 (pacing grace), NGB_PUSHER_PARK=1 (pusher sleeps instead of
+    spinning). On by default: draw cache (NGB_PGRAPH_DRAW_CACHE=0 turns it off).
+  - settings.toml from rc10 or the early rc11 carries over (settings version 15): preset profiles get the new values,
+    Custom profiles are kept. Check the Build line above matches the Settings menu footer.
+
 What is new in rc11 (since rc10)
 -------------------------------
   - Clocks restored at exit, HOME and sleep; a leftover from a crashed run is fixed at start (OC_RESTORE, OC_LEAK_DETECTED).
@@ -115,6 +127,8 @@ switch/ngb-switch/, one KEY=VALUE per line. An unknown key is ignored (boot log:
   NGB_GAME_SPEED_LIGHT=0    quiet scenes slow to return to 60 (rc10): is rc11 smoother after fights?
   NGB_PACE_GRACE_MS=4       a frame up to 4 ms late keeps its screen refresh (1-8, off without the line): fewer small
                             stutters at 60? (PACING_STATS: grace_hits_s, grace_misses; compare vblanks_1..6)
+  NGB_PUSHER_PARK=1         drawing-command thread sleeps instead of spinning (PUSHER park=1): smoother, or more stutter?
+  NGB_PGRAPH_DRAW_CACHE=0   no shortcut for unchanged draws (on by default): only if asked; the picture must not change
   NGB_PGRAPH_PRESENT_COPY=1 the old present path
   NGB_SPLIT_RING=0          no separate upload ring
   NGB_RENDER_SPLIT=0        one drawing thread: flicker, missing objects, freezes?
@@ -155,8 +169,9 @@ Diag lines: AUDIO and APU_VOICES (sound), PIPELINES (with stage counts) and HITC
 build), OC_* incl. OC_RESTORE and OC_LEAK_DETECTED (clocks), VK_FEATURES (console Vulkan features), ICALL (missed calls; send it
 when not 0),
 PROF_CLASS and WORST (slow frames), PUSHER, RENDER_PHASES, SPLIT, FRAMES (timing), GPU_PASSES (GPU time per pass, test
-11 only), CRASH (why a run ended). GFRAME_VBL (new in rc11): how many 60 Hz refreshes each game frame stayed on screen.
-In play (30 fps) almost all should be n2; many n3 with as many n1 means uneven motion (judder): say if it looks jerky.
+11 only), CRASH (why a run ended). GFRAME_VBL (new in rc11, whole run): how many 60 Hz refreshes each game frame stayed
+on screen. n1 = 60 fps (menus, quiet scenes), n2 = 30 fps (fights); many n3 with as many n1 means uneven motion
+(judder): say if it looks jerky; n4 and n5p are short stops.
 
 Report template (copy it into your message)
 -------------------------------------------

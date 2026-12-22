@@ -48,6 +48,7 @@ Step 2. Copy to the SD card
 
 Updating later: copy only the new switch-sd/switch/ngb-switch/ngb-switch.nro to /switch/ngb-switch/ on the card. Copying all of switch-sd/ again
 also works, but it puts settings.toml back to the defaults. Saves are kept (nothing here deletes files on the card).
+With only the .nro copied, your settings.toml carries over and is upgraded (see "Settings from older builds").
 
 Step 3. Launch (application mode)
 ---------------------------------
@@ -71,6 +72,30 @@ For the shortcut's icon, copy one of the images in this folder to the SD card if
 Forwarders need Atmosphere with signature patches; installed unsigned titles can be flagged online, so stay offline
 or use emuMMC. Your console, your risk. This package does not include a forwarder.
 
+New in this final rc11 build (since the early rc11 build, 8bdf1c17)
+---------------------------------------------------------------------
+The build line at the top of this file (and on the Settings menu footer) says which build you have. Install it over
+the early rc11 the same way; settings carry over (see "Settings from older builds" below).
+  - Movie upscaling: cutscene movies are upscaled with FSR 1 in every preset, on by default (Settings > Graphics >
+    Movie upscaling; NGB_PGRAPH_FSR_MOVIE=0 in ngb-env.txt turns it off).
+  - Texture filtering per preset: Performance off, Balanced 4x, Quality 8x, Enhanced 16x. Where the game asks for
+    sharper filtering on a texture, its own level is used as a minimum (NGB_PGRAPH_ANISO_TITLE=0 ignores it).
+  - Settings > Lab: the 12 A/B test switches in the menu (the app writes ngb-env.txt and says when a restart is
+    needed), and Export logs: one file, /switch/ngb-switch/ngb-logs-<date>-<time>.txt, to send after a run.
+  - Info page: with "30 (no CPU saving)" it now says "30 shown (cap)" instead of "60 / 30 lock".
+  - Pacing grace (test switch, off): NGB_PACE_GRACE_MS=1..8 lets a game frame that is up to that many ms late keep
+    its screen refresh (values above 8 count as 8).
+  - Pusher park (test switch, off): NGB_PUSHER_PARK=1 lets the drawing-command thread sleep instead of spinning while
+    it waits.
+  - Cheaper draws: a draw with the same textures and samplers as the one before skips those lookups (on;
+    NGB_PGRAPH_DRAW_CACHE=0 turns it off).
+
+Settings from older builds
+--------------------------
+settings.toml from rc10 or the early rc11 is read and upgraded in place (settings version 15). A graphics profile that
+was exactly a preset gets that preset's new values (Balanced handheld texture filtering 2x -> 4x) and still reads as
+that preset; a profile you changed yourself (Custom) is kept as it is. Nothing to do; do not delete the file.
+
 What is new in rc11 (since rc10)
 -------------------------------
 rc11 REPLACES rc10 (same title ID): install it over the old one the same way (saves, settings and the shader cache stay).
@@ -91,8 +116,9 @@ rc11 REPLACES rc10 (same title ID): install it over the old one the same way (sa
   - Sleep and wake: the game no longer runs at about four times speed for a moment after waking.
   - Test switches, all off by default (see the list below and TEST-CHECKLIST.txt): kept texture upload buffers and an
     upload budget per frame, next-scene file prefetch, and non-blocking file reads.
-  - The diag has a GFRAME_VBL line: how many screen refreshes (1/60 s) each game frame stayed up. In play almost all
-    should be n2 (30 frames a second); many n3 together with many n1 is uneven motion. Please always send it.
+  - The diag has a GFRAME_VBL line: how many screen refreshes (1/60 s) each game frame stayed up, counted for the whole
+    run. n1 is 60 frames a second (menus, quiet scenes), n2 is 30 (fights, busy scenes); many n3 together with many
+    n1 is uneven motion (judder); n4 and n5p are short stops. Please always send it.
   - The file-read summary in the diag now splits the blocked time into sync (whole game waits), stolen and worker wait.
   - Diag logs now also carry GPU_PASSES, VK_FEATURES, ICALL, stage counts in PIPELINES, HITCH causes, OC_RESTORE and
     OC_LEAK_DETECTED lines (please send the newest diag-NNN.txt as before).
@@ -133,6 +159,8 @@ on the Settings > Lab page)
   NGB_RENDER_SPLIT=0      one drawing thread
   NGB_DYN_RES=0           dynamic resolution off
   NGB_OC_PROBE=1          one extra clock line (OC_PROBE) in the log, for the clock tests; changes nothing else
+  NGB_PUSHER_PARK=1       drawing-command thread sleeps instead of spinning while it waits (off by default)
+  NGB_PGRAPH_DRAW_CACHE=0 no shortcut for draws with unchanged textures and samplers (on by default)
 
 What to expect at start (0.9.0-rc11)
 -----------------------------------
