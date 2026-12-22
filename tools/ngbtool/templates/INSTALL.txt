@@ -95,8 +95,8 @@ the early rc11 the same way; settings carry over (see "Settings from older build
     the processor or by the game's own frame spacing (judder), not by the graphics chip, so it lowered the resolution
     for no gain. The console may behave differently: scenes where the graphics chip is the limit are where it could
     help. Please do two runs of the same fight (same save, same 3-5 minutes): one with Stable 30 on, one with it off,
-    and use Export logs (Settings > Lab) after each. We need the STABLE30 line (run with it on) and the GFRAME_VBL,
-    FRAMES, WORST and HITCH lines (both runs). The console writes no UNDER30 line: we compute that from these.
+    and use Export logs (Settings > Lab) after each. We need the STABLE30 line (run with it on) and the UNDER30,
+    GFRAME_VBL, FRAMES, WORST and HITCH lines (both runs); the ngb-logs file already holds them all.
   - Texture filtering now really applies (it was a no-op before): the game's mipmapped textures get the preset's
     level (Settings > Graphics > Texture filtering, per docked/handheld profile: 1x = off, 2x, 4x, 8x, 16x;
     Performance stays off).

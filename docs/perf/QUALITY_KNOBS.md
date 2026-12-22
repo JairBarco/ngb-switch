@@ -277,7 +277,8 @@ title's samplers (min-linear with mip nearest). With #349 the level is a real st
 at level 4.
 
 M1 (frames within 34.0 ms), M2 (10 s windows under 29.5 fps), M3 (judder pairs per minute), host-model numbers from
-the harness flip log with the UNDER30 definitions (local flip-log tooling; the console writes no UNDER30 line).
+the harness flip log with the UNDER30 definitions ([UNDER30.md](UNDER30.md), `scripts/under30-from-fliplog`; the
+console diag has the same UNDER30 lines since #346).
 Two routes, one run each, mode off and on: the fight route (`fight.txt`), and ONE `gameplay-long.txt` run whose flip
 log is cut into three guest-time windows. walk, mission and gameplay-long below are those windows of the same run, not
 separate routes, so they overlap and are not independent samples:
@@ -305,6 +306,5 @@ Reading:
   identical to main.
 
 Not run: the same pairs at 14.5x and a GPU-bound case (lock time went to the integration gate). The console answer is
-the `STABLE30` line of a run with `NGB_STABLE30=1` plus `GFRAME_VBL`, `FRAMES`, `WORST` and `HITCH` from that run and
-from one with it off (Export logs after each, TEST-CHECKLIST.txt). The console writes no `UNDER30` line; the same
-measures come from those lines.
+the `STABLE30` line of a run with `NGB_STABLE30=1` plus `UNDER30` (`cls=gameplay` and `cls=all`), `GFRAME_VBL`, `FRAMES`,
+`WORST` and `HITCH` from that run and from one with it off (Export logs after each, TEST-CHECKLIST.txt).
