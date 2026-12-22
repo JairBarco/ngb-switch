@@ -28,6 +28,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
+#include <cstdlib>
 #include <deque>
 #include <map>
 #include <mutex>
@@ -78,6 +79,7 @@ struct VkShared {
     bool anisotropy = false;   // samplerAnisotropy was enabled on the device
     bool creation_feedback = false;   // VK_EXT_pipeline_creation_feedback was enabled (pipeline-cache hit counts)
     bool texture_bc = false;   // textureCompressionBC was enabled (DXT sampled as BC1-3, MEM-7)
+    bool eds1 = false;         // VK_EXT_extended_dynamic_state was enabled with its feature (NGB_PGRAPH_DYNSTATE)
 };
 
 // Specialised combiner pipelines (ADR 0028 option 4). Off: every draw uses the uber combiner (UBO interpreter).
@@ -328,6 +330,7 @@ public:
         // rc10.1 scene-change stalls: full GPU drains (wait_idle) and their time, render targets / depth buffers created
         // (new scene surfaces, or re-created after a resolution change). Counters only.
         std::uint64_t idle_waits = 0, ns_idle = 0, targets_created = 0;
+        std::uint64_t targets_parked = 0, targets_reused = 0;   // rc11: size changes parked / taken back without a drain
     };
     // Memory (console budget, amendment 10): host-visible ring bytes of both submit contexts, and the bytes of render
     // targets, multisampled targets and zeta buffers.
@@ -487,6 +490,25 @@ private:
     PipelineStats pstats_;
     VkPipelineCache pcache_ = VK_NULL_HANDLE;
     bool feedback_ = false;
+    // NGB_PGRAPH_DYNSTATE=1 (off by default): with VK_EXT_extended_dynamic_state enabled on the device, cull mode, front
+    // face, depth test/write/compare and stencil test/ops (and the core stencil reference/masks) are set per draw instead
+    // of baked into the pipeline, and the pipeline key drops them: fewer variants, identical rendering.
+    bool eds1_ = false, dynstate_ = false;
+    static constexpr std::uint64_t kDynKeep = 1ull << 46;   // the only zk bit that stays in the key: the depth-bias enable
+    static bool dynstate_requested() {
+        const char* e = std::getenv("NGB_PGRAPH_DYNSTATE");
+        return e && e[0] == '1';
+    }
+    PFN_vkCmdSetCullModeEXT p_cull_ = nullptr;
+    PFN_vkCmdSetFrontFaceEXT p_front_ = nullptr;
+    PFN_vkCmdSetDepthTestEnableEXT p_dtest_ = nullptr;
+    PFN_vkCmdSetDepthWriteEnableEXT p_dwrite_ = nullptr;
+    PFN_vkCmdSetDepthCompareOpEXT p_dcmp_ = nullptr;
+    PFN_vkCmdSetStencilTestEnableEXT p_stest_ = nullptr;
+    PFN_vkCmdSetStencilOpEXT p_sop_ = nullptr;
+    std::uint64_t bound_dyn_zk_ = 0;
+    bool bound_dyn_ok_ = false;
+    std::unordered_set<std::uint64_t> raw_zk_;   // distinct draw states seen with dynstate_ (the pipelines it saved)
     gfx::FileSystem* cache_fs_ = nullptr;
     std::string cache_dir_;
     struct RecipeInfo {
@@ -605,7 +627,7 @@ private:
     X(DestroyDevice) X(GetDeviceQueue) X(DeviceWaitIdle) X(QueueSubmit) X(QueueWaitIdle) X(CreateCommandPool)           \
     X(DestroyCommandPool) X(AllocateCommandBuffers) X(ResetCommandBuffer) X(BeginCommandBuffer) X(EndCommandBuffer)     \
     X(CmdPipelineBarrier) X(CmdCopyBufferToImage) X(CmdCopyImageToBuffer) X(CmdCopyImage) X(CmdResolveImage) X(CmdBeginRenderPass) X(CmdEndRenderPass)    \
-    X(CmdBindPipeline) X(CmdBindDescriptorSets) X(CmdBindVertexBuffers) X(CmdBindIndexBuffer) X(CmdDraw) X(CmdDrawIndexed) X(CmdSetViewport) X(CmdSetScissor) X(CmdSetBlendConstants) X(CmdSetDepthBias) \
+    X(CmdBindPipeline) X(CmdBindDescriptorSets) X(CmdBindVertexBuffers) X(CmdBindIndexBuffer) X(CmdDraw) X(CmdDrawIndexed) X(CmdSetViewport) X(CmdSetScissor) X(CmdSetBlendConstants) X(CmdSetDepthBias) X(CmdSetStencilCompareMask) X(CmdSetStencilWriteMask) X(CmdSetStencilReference) \
     X(CmdPushConstants) X(CmdClearColorImage) X(CmdClearDepthStencilImage) X(CmdClearAttachments) X(CreateFence) X(DestroyFence) X(WaitForFences) X(ResetFences)            \
     X(CreateBuffer) X(DestroyBuffer) X(GetBufferMemoryRequirements) X(AllocateMemory) X(FreeMemory)                     \
     X(BindBufferMemory) X(MapMemory) X(UnmapMemory) X(CreateImage) X(DestroyImage) X(GetImageMemoryRequirements)       \
@@ -768,6 +790,20 @@ private:
     // Render targets and zeta buffers are keyed by guest offset and guest size: titles reuse one offset at several
     // sizes within a frame (an effect chain), and re-creating the image on every size change waited for the GPU each
     // time (amendment 9).
+    // rc11 scene-change stalls: a render target, MSAA twin or zeta buffer whose size changes (a render-scale change) is
+    // parked here instead of destroyed behind a full GPU drain, and taken back (cleared, as a new one would be) when the
+    // scale returns. Keyed by (kind, surface key, image size). Evicted like the live targets (budget, 1800 idle flips).
+    std::map<std::uint64_t, Img> parked_;
+    bool park_targets_ = true;   // NGB_PGRAPH_TARGET_PARK=0: the rc10 drain-and-destroy on every size change
+    static std::uint64_t pkey(int kind, std::uint64_t sk, int w, int h) {
+        std::uint64_t x = sk ^ (static_cast<std::uint64_t>(kind) << 62);
+        x = (x ^ (x >> 30)) * 0xBF58476D1CE4E5B9ull;
+        x ^= (static_cast<std::uint64_t>(static_cast<std::uint32_t>(w)) << 32) | static_cast<std::uint32_t>(h);
+        x = (x ^ (x >> 27)) * 0x94D049BB133111EBull;
+        return x ^ (x >> 31);
+    }
+    void park(int kind, std::uint64_t sk, Img& im);
+    bool unpark(int kind, std::uint64_t sk, int w, int h, VkFormat fmt, VkSampleCountFlagBits samples, bool need_sampled, Img* out);
     static std::uint64_t skey(std::uint32_t offset, int w, int h) {
         return static_cast<std::uint64_t>(offset) << 26 ^ static_cast<std::uint64_t>(w & 0x1FFF) << 13 ^
                static_cast<std::uint64_t>(h & 0x1FFF);

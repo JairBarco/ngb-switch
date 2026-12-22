@@ -27,6 +27,11 @@ struct VkDeviceInfo {
     bool sampler_anisotropy = false;        // VkPhysicalDeviceFeatures::samplerAnisotropy
     float max_sampler_anisotropy = 0.0f;    // VkPhysicalDeviceLimits::maxSamplerAnisotropy
     bool texture_compression_bc = false;    // VkPhysicalDeviceFeatures::textureCompressionBC (DXT as BC1-3, MEM-7)
+    // Boot probe (R7, report only; nothing here is enabled on the device): feature bits of the structs the extension
+    // list offers, "name" in eds3_features for every extendedDynamicState3* bit that is set.
+    bool eds1 = false, eds2 = false, eds2_logic_op = false, eds2_patch_control = false;
+    bool shader_object = false, graphics_pipeline_library = false, timeline_semaphore = false;
+    std::vector<std::string> eds3_features;
 };
 
 enum class CapSource : std::uint8_t { Core, Extension, Missing };
@@ -44,6 +49,10 @@ struct VkCapsReport {
 };
 
 VkCapsReport evaluate_vk_caps(const VkDeviceInfo& d);
+// One line for the VK_FEATURES milestone: extended dynamic state 1/2/3 (with sub-features), shader_object,
+// graphics_pipeline_library, push_descriptor, dynamic_rendering, timeline_semaphore, and the extension count / names
+// of interest ("eds1=1 eds2=0 ... exts=NN").
+std::string summarize_vk_features(const VkDeviceInfo& d);
 // One "VK_CAP <name>=<ok|missing> (<detail>)" line per capability, then "VK_CAPS all_ok=<0|1>".
 std::string format_vk_caps(const VkCapsReport& r);
 // The same on one line for a milestone: "dynamic_rendering=ok synchronization2=ok push_descriptor=missing ... all_ok=0".

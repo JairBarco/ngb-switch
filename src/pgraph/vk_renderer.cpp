@@ -163,6 +163,8 @@ void VkNvRenderer::set_quality(const gfx::NvQuality& q) {
         wait_idle();
         for (auto& t : mstargets_) destroy_image(t.second);
         mstargets_.clear();
+        for (auto& t : parked_) destroy_image(t.second);   // parked twins are at the old count
+        parked_.clear();
     }
     // rc10.1: recipes name the sample count they were drawn with and are rebuilt at the count in force when released
     // (release_prewarm). A new count makes every pipeline built so far a miss for the next draws: queue every known recipe
@@ -193,20 +195,26 @@ std::vector<std::uint8_t> VkNvRenderer::at_current_samples(const std::vector<std
 VkNvRenderer::Img* VkNvRenderer::draw_target(const NvSurface& s) {
     Img* one = target(s);
     if (!one || samples_ == VK_SAMPLE_COUNT_1_BIT) return one;
-    auto it = mstargets_.find(skey(s.color_offset, s.w, s.h));
+    const std::uint64_t sk = skey(s.color_offset, s.w, s.h);
+    auto it = mstargets_.find(sk);
     if (it != mstargets_.end() && (it->second.w != one->w || it->second.h != one->h || it->second.samples != samples_)) {
-        wait_idle();
-        destroy_image(it->second);
+        if (park_targets_ && it->second.samples == samples_) {
+            park(1, sk, it->second);   // rc11: a scale change parks instead of draining
+        } else {
+            wait_idle();
+            destroy_image(it->second);
+        }
         mstargets_.erase(it);
         it = mstargets_.end();
     }
     if (it == mstargets_.end()) {
         Img im;
-        if (!create_image(one->w, one->h, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
+        if (!(park_targets_ && unpark(1, sk, one->w, one->h, kFormat, samples_, false, &im)) &&
+            !create_image(one->w, one->h, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
                                               VK_IMAGE_USAGE_TRANSFER_DST_BIT,
                           &im, kFormat, 1, samples_))
             return nullptr;
-        it = mstargets_.emplace(skey(s.color_offset, s.w, s.h), im).first;
+        it = mstargets_.emplace(sk, im).first;
         if (!begin_cmd()) return nullptr;
         end_pass();
         gpu_mark(GpuSeg::ClearImage, &it->second);
@@ -258,6 +266,7 @@ VkShared VkNvRenderer::shared() const {
     s.anisotropy = aniso_;
     s.creation_feedback = feedback_;
     s.texture_bc = bc_feature_;
+    s.eds1 = eds1_;
     return s;
 }
 
@@ -293,6 +302,10 @@ bool VkNvRenderer::open(PFN_vkGetInstanceProcAddr gipa) {
             iexts.push_back("VK_KHR_portability_enumeration");
             portability = true;
         }
+    if (dynstate_requested())   // the feature query for VK_EXT_extended_dynamic_state (an API 1.0 instance needs the KHR alias)
+        for (const auto& e : ie)
+            if (!std::strcmp(e.extensionName, "VK_KHR_get_physical_device_properties2"))
+                iexts.push_back("VK_KHR_get_physical_device_properties2");
     VkApplicationInfo app{VK_STRUCTURE_TYPE_APPLICATION_INFO};
     app.pApplicationName = "ngb-pgraph";
     app.apiVersion = VK_API_VERSION_1_0;
@@ -326,11 +339,28 @@ bool VkNvRenderer::open(PFN_vkGetInstanceProcAddr gipa) {
     std::vector<VkExtensionProperties> de(dn);
     vk_.EnumerateDeviceExtensionProperties(phys_, nullptr, &dn, de.data());
     std::vector<const char*> dexts;
+    bool eds_listed = false;
     for (const auto& e : de) {
         if (!std::strcmp(e.extensionName, "VK_KHR_portability_subset")) dexts.push_back("VK_KHR_portability_subset");
         if (!std::strcmp(e.extensionName, "VK_EXT_pipeline_creation_feedback")) {
             dexts.push_back("VK_EXT_pipeline_creation_feedback");   // pipeline-cache hit counts (ADR 0028)
             feedback_ = true;
+        }
+        if (!std::strcmp(e.extensionName, "VK_EXT_extended_dynamic_state")) eds_listed = true;
+    }
+    VkPhysicalDeviceExtendedDynamicStateFeaturesEXT eds_f{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_FEATURES_EXT};
+    if (eds_listed && dynstate_requested()) {
+        // The feature bit decides, not the extension list alone (vkGetPhysicalDeviceFeatures2, or its KHR alias).
+        auto gf2 = reinterpret_cast<PFN_vkGetPhysicalDeviceFeatures2>(gipa_(inst_, "vkGetPhysicalDeviceFeatures2"));
+        if (!gf2) gf2 = reinterpret_cast<PFN_vkGetPhysicalDeviceFeatures2>(gipa_(inst_, "vkGetPhysicalDeviceFeatures2KHR"));
+        if (gf2) {
+            VkPhysicalDeviceFeatures2 q{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
+            q.pNext = &eds_f;
+            gf2(phys_, &q);
+            if (eds_f.extendedDynamicState) {
+                dexts.push_back("VK_EXT_extended_dynamic_state");
+                eds1_ = true;
+            }
         }
     }
     const float prio = 1.0f;
@@ -351,6 +381,10 @@ bool VkNvRenderer::open(PFN_vkGetInstanceProcAddr gipa) {
     dci.pQueueCreateInfos = &qci;
     dci.enabledExtensionCount = static_cast<std::uint32_t>(dexts.size());
     dci.ppEnabledExtensionNames = dexts.data();
+    if (eds1_) {
+        eds_f.pNext = nullptr;
+        dci.pNext = &eds_f;
+    }
     r = vk_.CreateDevice(phys_, &dci, nullptr, &dev_);
     if (r != VK_SUCCESS) return fail("vkCreateDevice", r);
     return init_common();
@@ -368,6 +402,7 @@ bool VkNvRenderer::open_shared(const VkShared& s) {
     aniso_ = s.anisotropy;
     feedback_ = s.creation_feedback;
     bc_feature_ = s.texture_bc;
+    eds1_ = s.eds1;
     own_ = false;
     if (!gipa_ || !inst_ || !phys_ || !dev_) return fail("shared device", VK_ERROR_INITIALIZATION_FAILED);
 #define NGB_PG_LOAD_I(fn) vk_.fn = reinterpret_cast<PFN_vk##fn>(gipa_(inst_, "vk" #fn));
@@ -382,6 +417,20 @@ bool VkNvRenderer::init_common() {
     NGB_PG_DEVICE_FNS(NGB_PG_LOAD_D)
 #undef NGB_PG_LOAD_D
     if (!vk_.CreateGraphicsPipelines || !vk_.QueueSubmit) return fail("device entry points", VK_ERROR_INITIALIZATION_FAILED);
+    dynstate_ = false;
+    if (eds1_ && dynstate_requested()) {
+#define NGB_PG_EDS(var, name) var = reinterpret_cast<decltype(var)>(vk_.GetDeviceProcAddr(dev_, name));
+        NGB_PG_EDS(p_cull_, "vkCmdSetCullModeEXT") NGB_PG_EDS(p_front_, "vkCmdSetFrontFaceEXT")
+        NGB_PG_EDS(p_dtest_, "vkCmdSetDepthTestEnableEXT") NGB_PG_EDS(p_dwrite_, "vkCmdSetDepthWriteEnableEXT")
+        NGB_PG_EDS(p_dcmp_, "vkCmdSetDepthCompareOpEXT") NGB_PG_EDS(p_stest_, "vkCmdSetStencilTestEnableEXT")
+        NGB_PG_EDS(p_sop_, "vkCmdSetStencilOpEXT")
+#undef NGB_PG_EDS
+        dynstate_ = p_cull_ && p_front_ && p_dtest_ && p_dwrite_ && p_dcmp_ && p_stest_ && p_sop_;
+        std::fprintf(stderr, "[pgraph] dynstate %s: cull_mode front_face depth_test depth_write depth_compare stencil_test stencil_op "
+                             "stencil_ref/masks dynamic\n", dynstate_ ? "on" : "unavailable (entry points)");
+    } else if (dynstate_requested()) {
+        std::fprintf(stderr, "[pgraph] dynstate requested but VK_EXT_extended_dynamic_state is not enabled on the device\n");
+    }
     VkPhysicalDeviceProperties props;
     vk_.GetPhysicalDeviceProperties(phys_, &props);
     dev_name_ = props.deviceName;
@@ -437,6 +486,7 @@ bool VkNvRenderer::init_common() {
     // Kelvin::ShadowPolicy: the env A/B wins over the Shadows setting (NvQuality::shadow_maps).
     if (const char* e = std::getenv("NGB_PGRAPH_SHADOWS")) shadow_env_ = std::strcmp(e, "map") == 0 ? 1 : 0;
     shadow_maps_.store(shadow_env_ >= 0 ? shadow_env_ == 1 : quality_.shadow_maps, std::memory_order_relaxed);
+    if (const char* e = std::getenv("NGB_PGRAPH_TARGET_PARK")) park_targets_ = e[0] != '0';   // rc11 A/B
     // rc7: NGB_PGRAPH_DRAW_WAIT=skip|critical|all (DrawWait); unset or anything else keeps kDefaultDrawWait.
     if (const char* e = std::getenv("NGB_PGRAPH_DRAW_WAIT")) {
         const std::string v(e);
@@ -609,6 +659,12 @@ bool VkNvRenderer::init_common() {
 
 void VkNvRenderer::close() {
     stop_worker();
+    if (dynstate_ && !raw_zk_.empty()) {
+        std::set<std::uint64_t> norm;
+        for (std::uint64_t z : raw_zk_) norm.insert(z & kDynKeep);
+        std::fprintf(stderr, "[pgraph] dynstate: %zu distinct depth/stencil/cull states -> %zu pipeline state variants (%zu pipelines built)\n",
+                     raw_zk_.size(), norm.size(), pipes_.size());
+    }
     if (dev_ && ok_ && cache_fs_) save_pipeline_cache();
     if (!dev_) {
         if (own_ && inst_ && vk_.DestroyInstance) vk_.DestroyInstance(inst_, nullptr);
@@ -629,6 +685,7 @@ void VkNvRenderer::close() {
         for (auto& t : targets_) destroy_image(t.second);
         for (auto& t : mstargets_) destroy_image(t.second);
         for (auto& t : zetas_) destroy_image(t.second);
+        for (auto& t : parked_) destroy_image(t.second);
         for (auto& p : present_) destroy_image(p);
         for (auto& r : rpz_) vk_.DestroyRenderPass(dev_, r.second, nullptr);
         for (auto& t : textures_) destroy_image(t.second);
@@ -821,7 +878,7 @@ std::uint64_t VkNvRenderer::img_bytes(const Img& im) {
 
 std::uint64_t VkNvRenderer::target_bytes() const {
     std::uint64_t n = 0;
-    for (const auto* m : {&targets_, &mstargets_, &zetas_})
+    for (const auto* m : {&targets_, &mstargets_, &zetas_, &parked_})
         for (const auto& t : *m) n += img_bytes(t.second);
     return n;
 }
@@ -840,7 +897,7 @@ void VkNvRenderer::evict_targets() {
     work_.target_peak_bytes = std::max(work_.target_peak_bytes, total);
     struct Cand { std::uint64_t last; std::map<std::uint64_t, Img>* m; std::uint64_t key; };
     std::vector<Cand> c;
-    for (auto* m : {&targets_, &mstargets_, &zetas_})
+    for (auto* m : {&targets_, &mstargets_, &zetas_, &parked_})
         for (auto& t : *m)
             if (t.second.last_use + 2 <= flips_ && (total > target_budget_ || t.second.last_use + 1800 <= flips_))
                 c.push_back({t.second.last_use, m, t.first});
@@ -931,7 +988,7 @@ void VkNvRenderer::destroy_image(Img& im) {
                 t.fbz.erase(f);
             }
         };
-        for (auto* m : {&targets_, &mstargets_})
+        for (auto* m : {&targets_, &mstargets_, &parked_})
             for (auto& t : *m) drop(t.second);
         for (Img& p : present_) drop(p);   // ping-pong: a present image was a target and keeps its framebuffers
     }
@@ -1011,7 +1068,7 @@ void VkNvRenderer::forget_binds(bool command_buffer) {
     bound_pipe_ = VK_NULL_HANDLE;
     bound_set_ = VK_NULL_HANDLE;
     bound_uoff_[0] = bound_uoff_[1] = bound_uoff_[2] = bound_uoff_[3] = ~0u;
-    bound_info_ok_ = bound_vp_ = bound_sc_ok_ = bound_bc_ok_ = bound_db_ok_ = false;
+    bound_info_ok_ = bound_vp_ = bound_sc_ok_ = bound_bc_ok_ = bound_db_ok_ = bound_dyn_ok_ = false;
     if (command_buffer) bound_vtx_ = bound_idx_ = false;
 }
 
@@ -1117,11 +1174,18 @@ VkNvRenderer::Img* VkNvRenderer::zeta(const NvSurface& s) {
     const int zw = scaled(s.w), zh = scaled(s.h);
     // Shadows turned on: a zeta image made without SAMPLED usage is made again (once per image; the title clears it).
     const bool want_sampled = shadow_maps_.load(std::memory_order_relaxed) && (s.zeta_format == 1 ? z16_sampled_ : z24_sampled_);
+    const std::uint64_t sk = skey(s.zeta_offset, s.w, s.h);
     if (it != zetas_.end() &&
         (it->second.w != zw || it->second.h != zh || it->second.format != f || it->second.samples != samples_ ||
          (want_sampled && !it->second.sampled))) {
-        wait_idle();
-        destroy_image(it->second);
+        // rc11: only a size change (scale) parks; a format, sample-count or usage change is rare and drains as before.
+        const bool size_only = it->second.format == f && it->second.samples == samples_ && !(want_sampled && !it->second.sampled);
+        if (park_targets_ && size_only) {
+            park(2, sk, it->second);
+        } else {
+            wait_idle();
+            destroy_image(it->second);
+        }
         zetas_.erase(it);
         it = zetas_.end();
     }
@@ -1130,12 +1194,14 @@ VkNvRenderer::Img* VkNvRenderer::zeta(const NvSurface& s) {
         // Map shadows: sampleable where the device samples the format (single-sampled ones only are sampled;
         // shadow_source() checks the usage).
         const VkImageUsageFlags su = want_sampled ? VK_IMAGE_USAGE_SAMPLED_BIT : 0;
-        if (!create_image(zw, zh, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | su, &im, f, 1,
-                          samples_))
-            return nullptr;
-        im.sampled = su != 0;
-        it = zetas_.emplace(skey(s.zeta_offset, s.w, s.h), im).first;
-        ++work_.targets_created;
+        if (!(park_targets_ && unpark(2, sk, zw, zh, f, samples_, want_sampled, &im))) {
+            if (!create_image(zw, zh, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | su, &im, f, 1,
+                              samples_))
+                return nullptr;
+            im.sampled = su != 0;
+            ++work_.targets_created;
+        }
+        it = zetas_.emplace(sk, im).first;
         if (!begin_cmd()) return nullptr;
         end_pass();
         gpu_mark(GpuSeg::ClearImage, &it->second);
@@ -1389,22 +1455,59 @@ bool VkNvRenderer::wait_idle() {
     return true;
 }
 
+// Parks an image whose surface changed size: no drain, no destroy (the GPU may still use it; it is destroyed later by
+// evict_targets, which drains first). Pixels owed to it from a present image are dropped: a taken-back image is cleared.
+void VkNvRenderer::park(int kind, std::uint64_t sk, Img& im) {
+    if (pass_ == &im || pass_z_ == &im) end_pass();
+    im.fill_from = VK_NULL_HANDLE;
+    im.ms_dirty = false;   // a taken-back twin is cleared: nothing of its old frame is resolved
+    const std::uint64_t k = pkey(kind, sk, im.w, im.h);
+    auto old = parked_.find(k);
+    if (old != parked_.end()) {   // the same size parked twice (rare): the older one goes the drained way
+        wait_idle();
+        destroy_image(old->second);
+        parked_.erase(old);
+    }
+    parked_.emplace(k, im);
+    im = Img{};
+    ++work_.targets_parked;
+}
+
+bool VkNvRenderer::unpark(int kind, std::uint64_t sk, int w, int h, VkFormat fmt, VkSampleCountFlagBits samples, bool need_sampled,
+                          Img* out) {
+    auto it = parked_.find(pkey(kind, sk, w, h));
+    if (it == parked_.end()) return false;
+    const Img& im = it->second;
+    if (im.w != w || im.h != h || im.format != fmt || im.samples != samples || (need_sampled && !im.sampled)) return false;
+    *out = im;
+    parked_.erase(it);
+    ++work_.targets_reused;
+    return true;
+}
+
 VkNvRenderer::Img* VkNvRenderer::target(const NvSurface& s) {
-    auto it = targets_.find(skey(s.color_offset, s.w, s.h));
+    const std::uint64_t sk = skey(s.color_offset, s.w, s.h);
+    auto it = targets_.find(sk);
     const int tw = scaled(s.w), th = scaled(s.h);
     if (it != targets_.end() && (it->second.w != tw || it->second.h != th)) {
-        wait_idle();
-        destroy_image(it->second);
+        if (park_targets_) {
+            park(0, sk, it->second);   // rc11: a scale change no longer drains the GPU per target
+        } else {
+            wait_idle();
+            destroy_image(it->second);
+        }
         targets_.erase(it);
         it = targets_.end();
     }
     if (it == targets_.end()) {
         Img im;
-        if (!create_image(tw, th, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
-                                        VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, &im))
-            return nullptr;
-        it = targets_.emplace(skey(s.color_offset, s.w, s.h), im).first;
-        ++work_.targets_created;
+        if (!(park_targets_ && unpark(0, sk, tw, th, kFormat, VK_SAMPLE_COUNT_1_BIT, false, &im))) {
+            if (!create_image(tw, th, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
+                                            VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, &im))
+                return nullptr;
+            ++work_.targets_created;
+        }
+        it = targets_.emplace(sk, im).first;
         if (!begin_cmd()) return nullptr;
         end_pass();  // no layout transitions inside a render pass
         gpu_mark(GpuSeg::ClearImage, &it->second);
@@ -1552,13 +1655,20 @@ VkPipeline VkNvRenderer::build_pipeline(const PipeKey& k, VkRenderPass rp, const
     VkPipelineColorBlendStateCreateInfo cb{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
     cb.attachmentCount = 1;
     cb.pAttachments = &ba;
-    const VkDynamicState dyn[4] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR, VK_DYNAMIC_STATE_BLEND_CONSTANTS,
-                                   VK_DYNAMIC_STATE_DEPTH_BIAS};
+    VkDynamicState dyn[16] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR, VK_DYNAMIC_STATE_BLEND_CONSTANTS};
     VkPipelineDynamicStateCreateInfo ds{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
     ds.dynamicStateCount = 3;   // viewport, scissor and the blend constants (NV097_SET_BLEND_COLOR, set per draw)
     if (zk & (1ull << 46)) {    // map shadows' polygon offset: depth bias set per draw
         rs.depthBiasEnable = VK_TRUE;
-        ds.dynamicStateCount = 4;
+        dyn[ds.dynamicStateCount++] = VK_DYNAMIC_STATE_DEPTH_BIAS;
+    }
+    if (dynstate_) {            // NGB_PGRAPH_DYNSTATE: set per draw, not in the pipeline (the key no longer carries them)
+        for (VkDynamicState d : {VK_DYNAMIC_STATE_CULL_MODE_EXT, VK_DYNAMIC_STATE_FRONT_FACE_EXT,
+                                 VK_DYNAMIC_STATE_DEPTH_TEST_ENABLE_EXT, VK_DYNAMIC_STATE_DEPTH_WRITE_ENABLE_EXT,
+                                 VK_DYNAMIC_STATE_DEPTH_COMPARE_OP_EXT, VK_DYNAMIC_STATE_STENCIL_TEST_ENABLE_EXT,
+                                 VK_DYNAMIC_STATE_STENCIL_OP_EXT, VK_DYNAMIC_STATE_STENCIL_COMPARE_MASK,
+                                 VK_DYNAMIC_STATE_STENCIL_WRITE_MASK, VK_DYNAMIC_STATE_STENCIL_REFERENCE})
+            dyn[ds.dynamicStateCount++] = d;
     }
     ds.pDynamicStates = dyn;
     // Depth/stencil (the key packs NvDepthStencil, see draw_internal; VkCompareOp/VkStencilOp share its order).
@@ -2149,6 +2259,7 @@ void VkNvRenderer::release_prewarm(std::vector<gfx::PrewarmItem> items) {
         PipeKey k;
         gfx::SpecConstants spec;
         if (!decode_req(it.bytes, &k, &spec)) continue;
+        if (dynstate_) std::get<5>(k) &= kDynKeep;   // recipes name the full state; the key keeps only what the pipeline bakes
         // Portability (rc10): a recipe recorded elsewhere (the Mac harness's shipped list, another MSAA setting) names
         // the sample count it was drawn with; draws here go to targets with this renderer's count.
         std::get<7>(k) = it.samples ? static_cast<unsigned>(it.samples) : static_cast<unsigned>(samples_);
@@ -2835,7 +2946,8 @@ void VkNvRenderer::draw_internal(const NvSurface& s, const NvDrawState& st, cons
             // zeta image (w stays 0) the shader reads the stage lit.
             if (Img* im = ts.zs.valid() ? shadow_source(ts.zs) : nullptr) {
                 tex[i] = im;
-                info[4 * i + 3] = 200.0f + static_cast<float>((ts.zs.func & 7) | (ts.mag_linear ? 8 : 0));
+                // Shadows Low (NvQuality::shadow_pcf false): one compare instead of the 2x2 PCF (rc10.1 shadow cost).
+                info[4 * i + 3] = 200.0f + static_cast<float>((ts.zs.func & 7) | (ts.mag_linear && quality_.shadow_pcf ? 8 : 0));
                 info[4 * i + 1] = ts.unnormalized ? 1.0f / ts.zs.tex_w : 1.0f;
                 info[4 * i + 2] = ts.unnormalized ? 1.0f / ts.zs.tex_h : 1.0f;
                 info[20 + 2 * i] = static_cast<float>(ts.zs.tex_w) / ts.zs.surf_w;
@@ -2872,7 +2984,9 @@ void VkNvRenderer::draw_internal(const NvSurface& s, const NvDrawState& st, cons
                   static_cast<std::uint64_t>(z.stencil_write_mask) << 25 | static_cast<std::uint64_t>(z.op_fail & 7) << 33 |
                   static_cast<std::uint64_t>(z.op_zfail & 7) << 36 | static_cast<std::uint64_t>(z.op_zpass & 7) << 39;
     }
-    const PipeKey key{st.blend.enable, st.blend.sfactor, st.blend.dfactor, st.blend.equation, st.color_mask, zk,
+    if (dynstate_) raw_zk_.insert(zk);
+    const PipeKey key{st.blend.enable, st.blend.sfactor, st.blend.dfactor, st.blend.equation, st.color_mask,
+                      dynstate_ ? (zk & kDynKeep) : zk,
                       zt ? s.zeta_format : 0u, static_cast<unsigned>(tgt->samples),
                       vp ? kVpVertexKey : ff ? (ff_specialise_ ? ff->variant.key() : 3u << 30) : 0u, 0u};
     // Combiner: the specialised pipeline for this state when it is built, else the uber pipeline (UBO interpreter)
@@ -3180,6 +3294,27 @@ void VkNvRenderer::draw_internal(const NvSurface& s, const NvDrawState& st, cons
             bound_db_[0] = db[0];
             bound_db_[1] = db[1];
             bound_db_ok_ = true;
+        }
+    }
+    if (dynstate_) {   // the states the pipeline no longer carries; zk is the full (un-normalised) draw state
+        const std::uint64_t dz = zk & ~kDynKeep;
+        if (!bound_dyn_ok_ || bound_dyn_zk_ != dz) {
+            p_cull_(cmd_, (dz & (1ull << 42))
+                              ? (((dz & (1ull << 43)) ? VK_CULL_MODE_FRONT_BIT : 0) | ((dz & (1ull << 44)) ? VK_CULL_MODE_BACK_BIT : 0))
+                              : VK_CULL_MODE_NONE);
+            p_front_(cmd_, (dz & (1ull << 45)) ? VK_FRONT_FACE_COUNTER_CLOCKWISE : VK_FRONT_FACE_CLOCKWISE);
+            p_dtest_(cmd_, (dz & 1) ? VK_TRUE : VK_FALSE);
+            p_dwrite_(cmd_, (dz & 2) ? VK_TRUE : VK_FALSE);
+            p_dcmp_(cmd_, static_cast<VkCompareOp>((dz >> 2) & 7));
+            p_stest_(cmd_, (dz & (1ull << 5)) ? VK_TRUE : VK_FALSE);
+            p_sop_(cmd_, VK_STENCIL_FACE_FRONT_AND_BACK, static_cast<VkStencilOp>((dz >> 33) & 7),
+                   static_cast<VkStencilOp>((dz >> 39) & 7), static_cast<VkStencilOp>((dz >> 36) & 7),
+                   static_cast<VkCompareOp>((dz >> 6) & 7));
+            vk_.CmdSetStencilReference(cmd_, VK_STENCIL_FACE_FRONT_AND_BACK, static_cast<std::uint32_t>((dz >> 9) & 0xFF));
+            vk_.CmdSetStencilCompareMask(cmd_, VK_STENCIL_FACE_FRONT_AND_BACK, static_cast<std::uint32_t>((dz >> 17) & 0xFF));
+            vk_.CmdSetStencilWriteMask(cmd_, VK_STENCIL_FACE_FRONT_AND_BACK, static_cast<std::uint32_t>((dz >> 25) & 0xFF));
+            bound_dyn_zk_ = dz;
+            bound_dyn_ok_ = true;
         }
     }
     if (!bound_vtx_) {   // one binding at offset 0 per command buffer; draws index it with firstVertex

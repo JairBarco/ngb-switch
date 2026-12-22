@@ -162,9 +162,12 @@ struct NvQuality {
     // Shadows (Settings > Graphics > Shadows, shadow_quality != off): shadow-map stages compare with the zeta buffer the
     // title drew (Kelvin ShadowPolicy::Map) instead of reading lit. NGB_PGRAPH_SHADOWS=legacy|lit|map overrides it.
     bool shadow_maps = true;
+    // rc10.1 shadow cost per level: true keeps the hardware-style 2x2 PCF where the title filters the shadow map linearly
+    // (4 compares per lookup); false compares once (Shadows Low). Shadows stay on either way.
+    bool shadow_pcf = true;
     bool operator==(const NvQuality& o) const {
         return scale == o.scale && anisotropy == o.anisotropy && msaa == o.msaa && lod_bias == o.lod_bias &&
-               shadow_maps == o.shadow_maps;
+               shadow_maps == o.shadow_maps && shadow_pcf == o.shadow_pcf;
     }
     bool operator!=(const NvQuality& o) const { return !(*this == o); }
 };

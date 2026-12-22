@@ -302,6 +302,20 @@ struct HostFrames::Impl final : PgraphTap::Consumer {
         ++flips;
         log_frame(kst);
         gpu_pass_window();
+        // rc11 stall work (local A/B): NGB_PGRAPH_SCALE_TOGGLE=a:b:n switches the render scale between a and b every n
+        // flips, as dynamic resolution does on the console, to measure what a scale change costs (target re-creation).
+        {
+            static const struct T { double a = 0, b = 0; unsigned long long n = 0; } tg = [] {
+                T t;
+                if (const char* e = std::getenv("NGB_PGRAPH_SCALE_TOGGLE")) std::sscanf(e, "%lf:%lf:%llu", &t.a, &t.b, &t.n);
+                return t;
+            }();
+            if (tg.n && flips % tg.n == 0) {
+                gfx::NvQuality q = vk.quality();
+                q.scale = (flips / tg.n) % 2 ? tg.b : tg.a;
+                vk.set_quality(q);
+            }
+        }
         gfx::Image img;
         bool ok;
         if (ref && ref_img_flip == flips) {   // reference diff frame: read the GPU image back and compare
@@ -414,6 +428,7 @@ std::unique_ptr<HostFrames> HostFrames::start(const Options& o, std::string* err
         if (const char* v = std::getenv("NGB_PGRAPH_SCALE")) q.scale = std::atof(v);
         if (const char* v = std::getenv("NGB_PGRAPH_ANISO")) q.anisotropy = std::atoi(v);
         if (const char* v = std::getenv("NGB_PGRAPH_MSAA")) q.msaa = std::atoi(v);
+        if (const char* v = std::getenv("NGB_PGRAPH_PCF")) q.shadow_pcf = v[0] != '0';   // rc10.1: shadow 2x2 PCF A/B
         // MEM-7: texture-cache cap in MiB (default: the renderer's 256, the application plan's cap).
         if (const char* v = std::getenv("NGB_PGRAPH_TEX_BUDGET_MB"))
             impl->vk.set_texture_budget(static_cast<std::uint64_t>(std::atof(v) * 1048576.0));

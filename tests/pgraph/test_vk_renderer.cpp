@@ -71,6 +71,30 @@ int main() {
         std::printf("  shadows setting applies live: %s\n", ok ? "ok" : "FAIL");
         if (!ok) ++failed;
     }
+    {   // rc11: a scale change parks the old-size targets (no drain) and a return to that scale takes them back cleared:
+        // the image is the same as at the first visit, and the second visit creates nothing.
+        ngbt_nv::Stream s = ngbt_nv::scene_shadow_map();   // colour target + zeta buffer
+        Image a, b, c;
+        NvQuality q = vk.quality();
+        const double s0 = q.scale;
+        bool ok = ngbt_nv::run(s, vk, &a);
+        q.scale = 2.0;
+        vk.set_quality(q);
+        const auto w1 = vk.work();
+        ok = ok && ngbt_nv::run(s, vk, &b);
+        q.scale = s0;
+        vk.set_quality(q);
+        const auto w2 = vk.work();
+        ok = ok && ngbt_nv::run(s, vk, &c);
+        const auto w3 = vk.work();
+        const CompareResult cr = compare_images(a, c, nullptr, 0);
+        ok = ok && b.w == 2 * a.w && !cr.size_mismatch && cr.over_tolerance == 0;
+        ok = ok && w2.targets_parked > w1.targets_parked && w3.targets_reused > w2.targets_reused &&
+             w3.targets_created == w2.targets_created && w2.idle_waits >= w1.idle_waits;
+        std::printf("  scale change parks and reuses targets: %s (parked %llu, reused %llu)\n", ok ? "ok" : "FAIL",
+                    static_cast<unsigned long long>(w3.targets_parked), static_cast<unsigned long long>(w3.targets_reused));
+        if (!ok) ++failed;
+    }
     for (ngbt_nv::Stream& s : ngbt_nv::all_scenes()) {
         Image img, gold;
         std::vector<std::uint8_t> bytes;

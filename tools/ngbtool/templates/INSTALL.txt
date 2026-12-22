@@ -71,9 +71,9 @@ For the shortcut's icon, copy one of the images in this folder to the SD card if
 Forwarders need Atmosphere with signature patches; installed unsigned titles can be flagged online, so stay offline
 or use emuMMC. Your console, your risk. This package does not include a forwarder.
 
-What is new in rc10 (since rc9)
+What is new in rc11 (since rc10)
 -------------------------------
-rc10 REPLACES rc9: install it over the old one the same way (saves and settings stay).
+rc11 REPLACES rc10: install it over the old one the same way (saves and settings stay).
   - Console clocks: the game now asks for the official performance configuration and boosts the CPU while loading.
   - First start: a friendly "First-time setup" notice instead of the "could not start" screen; the game then restarts.
   - Shaders are prepared up front: a "Preparing shaders N / M" screen at the first launch (B or + skips it). The list
@@ -102,7 +102,7 @@ Switches for troubleshooting (a line in ngb-env.txt, one per test run; delete th
   NGB_DYN_RES=0           dynamic resolution off
   NGB_OC_PROBE=1          one extra clock line (OC_PROBE) in the log, for the clock tests; changes nothing else
 
-What to expect at start (0.9.0-rc10)
+What to expect at start (0.9.0-rc11)
 -----------------------------------
 A plain BLACK screen for a few seconds is normal: the game is loading. Do nothing. Then the game's own screens come:
 its notice screens, then the intro movie (about a minute), then the title. All of that comes before the title menu.

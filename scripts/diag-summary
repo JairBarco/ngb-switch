@@ -80,6 +80,8 @@ class Run:
         self.guest_stats = []   # GUEST_STATS lines (boot-ui.log), one per 10 s of presented frames
         self.prof = None        # self-profiler lines (PROF_CFG, PROF, HOT, WORST, PROF_COST, PROF_SRC, PROF_END)
         self.ticks = []         # (t_ms, cumulative guest flips) from TICK lines (boot-ui.log); a new boot restarts them
+        self.render_scale = None  # last RENDER_SCALE line (dyn-res state; rc10.1 adds floor, budget and time at each scale)
+        self.dyn_res = []         # DYN_RES change lines (scale, gpu_ms, budget_ms)
 
 
 def parse(name, text):
@@ -125,6 +127,10 @@ def parse(name, text):
             r.textures = kv(rest)   # the last block wins (counters are cumulative)
         elif word == "UNSUPPORTED":
             r.unsupported = rest.strip()
+        elif word == "RENDER_SCALE":
+            r.render_scale = kv(rest)
+        elif word == "DYN_RES":
+            r.dyn_res.append(kv(rest))
         elif word == "IO":
             r.io = rest
             if r.scenes:
@@ -630,6 +636,15 @@ def render(r, syms=None, top=8):
         p("unsupported by the renderer (format:hex*count, mode:n*count): %s" % r.unsupported)
     if r.budget:
         p("memory budget: %s" % r.budget[:150])
+    if r.render_scale:
+        rs = r.render_scale
+        # rc10.1: time at each scale (scale:seconds) says whether a preset ran at its own resolution or sat on the floor
+        p("render scale: last %s, ceiling %s, floor %s, budget %s ms, changes %s, dyn_res %s | time at scale (s): %s" % (
+            rs.get("scale", "?"), rs.get("ceiling", "?"), rs.get("floor", "?"), rs.get("budget_ms", "?"), rs.get("changes", "?"),
+            rs.get("dyn_res", "?"), rs.get("time_s", "not logged")))
+    if r.dyn_res:
+        p("dyn-res changes: %d, last %s" % (len(r.dyn_res), ", ".join(
+            "%s@%sms" % (d.get("scale", "?"), d.get("gpu_ms", "?")) for d in r.dyn_res[-6:])))
     for e in r.events:
         p("event: %s" % e[:150])
     if r.io:

@@ -583,6 +583,54 @@ TEST(pacer_corrects_drift_both_ways) {
     }
 }
 
+TEST(pacer_recentres_fill_on_target_under_standing_drift_for_30_minutes) {
+    // A producer 0.3 % slow in 33 ms bursts: proportional control alone parks the fill ~30 % under the target (the
+    // drain seen in the rc10 console logs); the integral term must bring it back to the target.
+    for (double rate : {0.997, 1.003}) {
+        PaceSim s;
+        s.run(120, rate, 33.3);  // settle
+        const auto a = s.pacer.stats();
+        s.run(1800, rate, 33.3);
+        const auto b = s.pacer.stats();
+        const double avg_ms = double(b.fill_sum - a.fill_sum) / double(b.fill_reads - a.fill_reads) / 48.0;
+        std::printf("  30 min at %.3f x: fill avg %.1f ms, drift %lld ppm, underruns %llu, dropped %llu\n", rate,
+                    avg_ms, (long long)b.ratio_ppm, (unsigned long long)b.underruns,
+                    (unsigned long long)b.dropped_frames);
+        CHECK(avg_ms > 54 && avg_ms < 66);
+        CHECK(b.underruns == 0 && b.dropped_frames == 0 && s.clicks == 0);
+    }
+}
+
+TEST(pacer_underrun_replays_the_tail_then_fades_to_silence_without_clicks) {
+    AudioRing r(9600);
+    PacerConfig c;
+    AudioPacer p(r, c);
+    const double slope = 8000 * kTwoPi * 220 / 48000;
+    double ph = 0;
+    std::vector<int16_t> in(2 * 4800), out(2 * 256);
+    for (auto& v : in) v = 0;
+    for (size_t i = 0; i < 4800; ++i, ph += kTwoPi * 220 / 48000) in[2 * i] = in[2 * i + 1] = int16_t(8000 * std::sin(ph));
+    r.write(in.data(), 4800);
+    int prev = 0, clicks = 0;
+    bool started = false;
+    unsigned loud = 0, tail_loud = 0;
+    for (int k = 0; k < 60; ++k) {  // 60 x 256 frames = 320 ms; the ring (100 ms) runs dry after 18 reads
+        p.read(out.data(), 256);
+        for (int i = 0; i < 256; ++i) {
+            if (started && std::abs(out[2 * i] - prev) > slope * 1.1 + 8000.0 / 96 + 2) ++clicks;
+            prev = out[2 * i];
+            started = started || out[2 * i] != 0;
+            if (k >= 20 && k < 30 && out[2 * i]) ++loud;  // 20-30: after the ring ran dry, inside the 50 ms replay
+            if (k >= 50 && out[2 * i]) ++tail_loud;
+        }
+    }
+    const auto st = p.stats();
+    CHECK(st.underruns == 1);
+    CHECK(clicks == 0);
+    CHECK(loud > 300);      // replayed, not an instant cut to silence
+    CHECK(tail_loud == 0);  // and silent once the hold has faded
+}
+
 TEST(pacer_fast_producer_is_cut_back_without_overflow) {
     PaceSim s;
     s.run(5, 1.0, 8);

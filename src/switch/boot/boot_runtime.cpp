@@ -21,6 +21,7 @@
 #include "boot_progress.h"
 #include "boot_runtime.h"
 #include "kernel.hpp"
+#include "ngb_rt.h"
 #include "pause.hpp"
 #include "ready_gate.hpp"
 #include "path_map.hpp"
@@ -225,6 +226,15 @@ int ngb_boot_io_summary(char* out, size_t size) {
     const std::string s = ngb::kshim::io_live_summary();
     std::snprintf(out, size, "%s", s.c_str());
     return s.empty() ? 0 : 1;
+}
+
+int ngb_boot_icall_summary(char* out, size_t size) {
+    if (!out || !size) return 0;
+    ngb_rt_stats st{};
+    ngb_rt_get_stats(&st);
+    std::snprintf(out, size, "misses=%llu not_code=%llu", static_cast<unsigned long long>(st.icall_fail),
+                  static_cast<unsigned long long>(st.icall_not_code));
+    return 1;
 }
 
 double ngb_boot_io_blocked_ms() { return static_cast<double>(ngb::kshim::io_live_blocked_ns()) / 1e6; }
