@@ -4,6 +4,7 @@
 #define NGB_TEST_NAME "platform_log_bundle"
 #include "check.hpp"
 
+#include <cctype>
 #include <cstdio>
 #include <cstdlib>
 #include <string>
@@ -106,5 +107,63 @@ TEST(export_writes_one_file_from_the_root) {
         std::remove((root + n).c_str());
     std::remove(path.c_str());
     rmdir((root + "/logs").c_str());
+    rmdir(root.c_str());
+}
+
+namespace {
+// Longest run of hex digits in s.
+std::size_t longest_hex_run(const std::string& s) {
+    std::size_t best = 0, cur = 0;
+    for (char c : s) {
+        cur = std::isxdigit(static_cast<unsigned char>(c)) ? cur + 1 : 0;
+        if (cur > best) best = cur;
+    }
+    return best;
+}
+}  // namespace
+
+// Export logs over a fake card root as the console lays it out: the bundle is <root>/ngb-logs-<stamp>.txt, at most 1 MiB
+// even with big logs, has no hex run as long as a key, and carries nothing from the game or save folders next to the logs.
+TEST(export_over_a_fake_card_root_is_capped_keyless_and_has_no_game_data) {
+    char tmpl[] = "/tmp/ngb-logcard-XXXXXX";
+    const char* d = mkdtemp(tmpl);
+    CHECK(d != nullptr);
+    if (!d) return;
+    const std::string root = d;
+    for (const char* sub : {"/logs", "/game", "/saves", "/keys"}) mkdir((root + sub).c_str(), 0755);
+    const std::string key = "0123456789abcdef0123456789ABCDEF0123";   // 36 hex digits: a dummy key
+    std::string big;
+    for (int i = 0; i < 40000; ++i) big += "FRAMES n=" + std::to_string(i) + " mean=33.3 p99=41.0\n";   // ~1.3 MiB
+    write(root + "/logs/diag-004.txt", "DIAG run 4\n" + big + "DIAG_TAIL newest\n");
+    write(root + "/logs/diag-003.old.txt", "DIAG older half\n");
+    write(root + "/boot-ui.log", big + "BOOT_UI tail\n");
+    write(root + "/boot-stage.txt", "TitleFrame\n");
+    write(root + "/boot.log", "boot ok\ntitle_key=" + key + "\n" + big);
+    write(root + "/ngb-env.txt", "# test\nNGB_PUSHER_PARK=1\nNGB_DUMMY_KEY=" + key + "\n");
+    // what must never travel: game files, saves, keys, the disc image (markers only, no real data)
+    write(root + "/game/default.xbe", "XBEH GAME_DATA_MARKER_XBE\n");
+    write(root + "/saves/save.dat", "SAVE_DATA_MARKER\n");
+    write(root + "/keys/prod.keys", "header_key = " + key + " KEYFILE_MARKER\n");
+    write(root + "/NGB.iso", "MICROSOFT*XBOX*MEDIA ISO_DATA_MARKER\n");
+    write(root + "/settings.toml", "SETTINGS_MARKER\n");
+    PosixFileOps fs;
+    std::string path, err;
+    CHECK(export_logs(fs, root, "20261222-120000", "ngb-switch test bundle", &path, &err));
+    CHECK(path == root + "/ngb-logs-20261222-120000.txt");
+    const std::string t = read(path);
+    CHECK(!t.empty() && t.size() <= kLogBundleCap);
+    CHECK(longest_hex_run(t) < 32);
+    CHECK(t.find(key) == std::string::npos && t.find("[hex removed]") != std::string::npos);
+    CHECK(t.find("NGB_PUSHER_PARK=1") != std::string::npos);
+    CHECK(t.find("DIAG_TAIL newest") != std::string::npos && t.find("DIAG older half") == std::string::npos);
+    CHECK(t.find("TitleFrame") != std::string::npos && t.find("BOOT_UI tail") != std::string::npos);
+    for (const char* m : {"GAME_DATA_MARKER_XBE", "XBEH", "SAVE_DATA_MARKER", "KEYFILE_MARKER", "ISO_DATA_MARKER",
+                          "MICROSOFT*XBOX*MEDIA", "SETTINGS_MARKER", "default.xbe", "NGB.iso", "prod.keys"})
+        CHECK(t.find(m) == std::string::npos);
+    for (const char* n : {"/logs/diag-004.txt", "/logs/diag-003.old.txt", "/boot-ui.log", "/boot-stage.txt", "/boot.log",
+                          "/ngb-env.txt", "/game/default.xbe", "/saves/save.dat", "/keys/prod.keys", "/NGB.iso", "/settings.toml"})
+        std::remove((root + n).c_str());
+    std::remove(path.c_str());
+    for (const char* sub : {"/logs", "/game", "/saves", "/keys"}) rmdir((root + sub).c_str());
     rmdir(root.c_str());
 }
