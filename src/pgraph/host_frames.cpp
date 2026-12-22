@@ -799,6 +799,8 @@ std::string HostFrames::summary() const {
                       (unsigned long long)top[i].first);
         out += b;
     }
+    // The console diag's UNSUPPORTED census (texture formats, shader modes, shadow and bump stages) for local triage.
+    out += "\npgraph: census=" + impl_->kelvin->unsupported_census();
     return out;
 }
 

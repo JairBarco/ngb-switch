@@ -24,6 +24,7 @@ static bool read_scene_golden(const std::string& name, ngb::gfx::Image* g) {
 }
 
 int main() {
+    setenv("NGB_PGRAPH_BUMPMAP", "1", 1);   // read once by Kelvin: bump-env stages on (only they read it)
     unsetenv("NGB_PGRAPH_SHADOWS");   // the Shadows setting (NvQuality::shadow_maps) decides, as on the console
     PFN_vkGetInstanceProcAddr gipa = ngb::pgraph::load_vulkan_loader();
     ngb::pgraph::VkNvRenderer vk;
@@ -40,6 +41,18 @@ int main() {
         const bool ok = ngbt_nv::run(s, vk, &img) && vk.rt_samples() - before == 3;
         std::printf("  rtt samples the target: %s (%llu)\n", ok ? "ok" : "FAIL",
                     static_cast<unsigned long long>(vk.rt_samples() - before));
+        if (!ok) ++failed;
+    }
+    {   // Bump-env (NGB_PGRAPH_BUMPMAP=1, set in main): the bump twin of the uber shader reads the checker one texel to
+        // the right of the project2d draw, as the CPU reference does (tests/gfx/test_kelvin.cpp bumpenv_g8b8_offset).
+        bool ok = true;
+        for (int bump = 0; bump < 2; ++bump) {
+            ngbt_nv::Stream s = ngbt_nv::scene_bumpenv(bump != 0);
+            Image img;
+            ok = ok && ngbt_nv::run(s, vk, &img) && img.w > 21 && img.px(21, 15)[0] == (bump ? 0x30 : 0xE0) &&
+                 img.px(9, 15)[1] == (bump ? 0xFF : 0x40);
+        }
+        std::printf("  bump-env stage offsets its lookup: %s\n", ok ? "ok" : "FAIL");
         if (!ok) ++failed;
     }
     {   // Map shadows: both stages of nv_shadow_map compare with the zeta image (no guest bytes, no lit fallback).

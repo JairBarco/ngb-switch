@@ -108,6 +108,8 @@ if [ -n "$vkinc" ] && command -v glslangValidator >/dev/null 2>&1; then
   sh "$src/pgraph/shaders/make_spec_combiner.sh" "$src/gfx/shaders/uber_combiner.frag" "$gen_pg/spec_combiner.frag"
   sh "$src/pgraph/shaders/make_pgraph_frag.sh" "$gen_pg/spec_combiner.frag" "$src/pgraph/shaders/pgraph_tex.glsl" "$gen_pg/pgraph_spec.frag"
   glslangValidator -V --quiet --vn kPgraphSpecFragSpv -o "$gen_pg/pgraph_spec_frag_spv.h" "$gen_pg/pgraph_spec.frag"
+  sh "$src/pgraph/shaders/make_pgraph_bump_frag.sh" "$gen_pg/pgraph.frag" "$src/pgraph/shaders/pgraph_bump.glsl" "$gen_pg/pgraph_bump.frag"
+  glslangValidator -V --quiet --vn kPgraphBumpFragSpv -o "$gen_pg/pgraph_bump_frag_spv.h" "$gen_pg/pgraph_bump.frag"
   glslangValidator -V --quiet --vn kOverlayVertSpv -o "$gen_pg/overlay_vert_spv.h" "$src/pgraph/shaders/overlay.vert"
   glslangValidator -V --quiet --vn kOverlayFragSpv -o "$gen_pg/overlay_frag_spv.h" "$src/pgraph/shaders/overlay.frag"
   glslangValidator -V --quiet --vn kFsrVertSpv -o "$gen_pg/fsr_vert_spv.h" "$src/pgraph/shaders/fsr.vert"

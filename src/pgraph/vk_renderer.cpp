@@ -12,6 +12,7 @@
 #include "pgraph_ff_vert_spv.h"
 #include "pgraph_vp_vert_spv.h"
 #include "pgraph_spec_frag_spv.h"
+#include "pgraph_bump_frag_spv.h"
 
 #include <algorithm>
 #include <chrono>
@@ -76,7 +77,13 @@ constexpr VkDeviceSize kVtxCap = 64u << 20, kIdxCap = 16u << 20, kUboCap = 8u <<
 // The vertex ring is also the FF vertex shader's attribute buffer (storage, ADR 0028).
 constexpr VkBufferUsageFlags kVtxUsage = VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
 constexpr std::uint32_t kMaxSets = 1024;
-constexpr std::size_t kUberBytes = gfx::kUberWords * 4;
+// The combiner words (pack_uber_state), then, for draws with a bump-env stage only, the bump-env block of
+// pgraph_bump.glsl (ngb_bump: 6 vec4). Those draws use the bump twin of the uber fragment shader (kBumpKey in the
+// pipeline key's depth/stencil/raster word) and never a specialised pipeline or a recipe, so every other pipeline is
+// built from the same SPIR-V and key as before.
+constexpr std::size_t kBumpWords = 24;
+constexpr std::uint64_t kBumpKey = 1ull << 47;
+constexpr std::size_t kUberBytes = (gfx::kUberWords + kBumpWords) * 4;
 constexpr std::size_t kFfStateBytes = gfx::kNvFfStateWords * 4, kFfDrawBytes = gfx::kNvFfDrawWords * 4;
 // VP blocks (ADR 0028 amendment 4): the program shares binding 7 with the FF state (its descriptor range is
 // kFfStateBytes, so a program slice reserves that much); the VP state is binding 8.
@@ -634,6 +641,9 @@ bool VkNvRenderer::init_common() {
     smi.codeSize = sizeof(kPgraphSpecFragSpv);
     smi.pCode = kPgraphSpecFragSpv;
     if ((r = vk_.CreateShaderModule(dev_, &smi, nullptr, &specfs_)) != VK_SUCCESS) return fail("specialised combiner", r);
+    smi.codeSize = sizeof(kPgraphBumpFragSpv);
+    smi.pCode = kPgraphBumpFragSpv;
+    if ((r = vk_.CreateShaderModule(dev_, &smi, nullptr, &bumpfs_)) != VK_SUCCESS) return fail("bump fragment shader", r);
     {   // An empty pipeline cache until open_pipeline_cache() replaces it with the one on disk.
         VkPipelineCacheCreateInfo pci{VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO};
         if (vk_.CreatePipelineCache(dev_, &pci, nullptr, &pcache_) != VK_SUCCESS) pcache_ = VK_NULL_HANDLE;
@@ -730,6 +740,7 @@ void VkNvRenderer::close() {
         if (ffvs_) vk_.DestroyShaderModule(dev_, ffvs_, nullptr);
         if (vpvs_) vk_.DestroyShaderModule(dev_, vpvs_, nullptr);
         if (specfs_) vk_.DestroyShaderModule(dev_, specfs_, nullptr);
+        if (bumpfs_) vk_.DestroyShaderModule(dev_, bumpfs_, nullptr);
         for (auto& d : wdone_)
             if (d.pipe) vk_.DestroyPipeline(dev_, d.pipe, nullptr);
         if (pcache_) vk_.DestroyPipelineCache(dev_, pcache_, nullptr);
@@ -1625,7 +1636,7 @@ VkPipeline VkNvRenderer::build_pipeline(const PipeKey& k, VkRenderPass rp, const
         if (!(ffk & (1u << 30))) st[0].pSpecializationInfo = &si;   // bit 30: the unspecialised uber FF shader
     }
     st[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT;
-    st[1].module = fs_;
+    st[1].module = (std::get<5>(k) & kBumpKey) ? bumpfs_ : fs_;
     st[1].pName = "main";
     // Specialised combiner (ADR 0028 option 4): the stage configuration as specialisation constants.
     VkSpecializationMapEntry fme[gfx::kSpecConstants];
@@ -2610,7 +2621,8 @@ VkNvRenderer::Img* VkNvRenderer::texture(const std::shared_ptr<const gfx::NvText
     if (t.bc && !(bc_ok_ && bc_allowed_)) return nullptr;   // Kelvin keeps blocks only when texture_bc() is true
     const int levels = t.levels();
     if (levels < 1) return nullptr;
-    const VkFormat fmt = t.bc == 1 ? VK_FORMAT_BC1_RGBA_UNORM_BLOCK
+    const VkFormat fmt = t.snorm ? VK_FORMAT_R8G8B8A8_SNORM
+                         : t.bc == 1 ? VK_FORMAT_BC1_RGBA_UNORM_BLOCK
                          : t.bc == 2 ? VK_FORMAT_BC2_UNORM_BLOCK
                          : t.bc == 3 ? VK_FORMAT_BC3_UNORM_BLOCK
                                      : kFormat;
@@ -2875,6 +2887,7 @@ void VkNvRenderer::draw_internal(const NvSurface& s, const NvDrawState& st, cons
     Img* tex[4] = {&dummy_, &dummy_, &dummy_, &dummy_};
     // 4 x texture info, then alpha test (x = func, 7 = always; y = reference 0-255), then per stage the share of its
     // render target a render-to-texture stage covers (x, y pairs).
+    bool bump_draw = false;   // a BumpEnv / BumpEnvLum stage: the bump twin of the uber shader draws it
     float info[kInfoFloats] = {};   // [28..31]: the title's own mip LOD bias per stage (SET_TEXTURE_FILTER), in levels
     info[16] = st.alpha.enable ? static_cast<float>(st.alpha.func & 7) : 7.0f;
     info[17] = static_cast<float>(st.alpha.ref);
@@ -2884,10 +2897,14 @@ void VkNvRenderer::draw_internal(const NvSurface& s, const NvDrawState& st, cons
     info[19] = quality_.lod_bias;
     for (int i = 0; i < 4; ++i) {
         const gfx::NvTexStage& ts = st.stages[static_cast<std::size_t>(i)];
-        info[4 * i] = static_cast<float>(static_cast<int>(ts.mode));
+        const bool bump_stage = (ts.mode == gfx::NvTexMode::BumpEnv || ts.mode == gfx::NvTexMode::BumpEnvLum) && i > 0;
+        bump_draw = bump_draw || bump_stage;
+        // A bump stage is a project2d lookup for ngb_sample; the bump twin (pgraph_bump.glsl) offsets its coordinates.
+        info[4 * i] = bump_stage ? 1.0f : static_cast<float>(static_cast<int>(ts.mode));
         info[4 * i + 1] = info[4 * i + 2] = 1.0f;
         info[4 * i + 3] = 0.0f;  // 1 = texture bound
-        if (ts.mode == gfx::NvTexMode::Project2D && ts.rt.valid()) {
+        const bool sampled = ts.mode == gfx::NvTexMode::Project2D || bump_stage;
+        if (sampled && ts.rt.valid()) {
             // Render to texture: sample the target itself, at the internal resolution. Normalised coordinates span the
             // texture (tex_w of the surface's surf_w pixels); unnormalised ones are texels of the surface.
             // The texture may cover only part of the surface: its wrap mode applies to its own region, so the
@@ -2918,7 +2935,7 @@ void VkNvRenderer::draw_internal(const NvSurface& s, const NvDrawState& st, cons
                 info[21 + 2 * i] = static_cast<float>(ts.zs.tex_h) / ts.zs.surf_h;
                 info[28 + i] = 1.0f / ts.zs.zdiv;
             }
-        } else if (ts.mode == gfx::NvTexMode::Project2D && ts.tex) {
+        } else if (sampled && ts.tex) {
             if (Img* im = texture(ts.tex)) {
                 tex[i] = im;
                 info[4 * i + 3] = 1.0f;
@@ -2950,7 +2967,7 @@ void VkNvRenderer::draw_internal(const NvSurface& s, const NvDrawState& st, cons
     }
     if (dynstate_) raw_zk_.insert(zk);
     const PipeKey key{st.blend.enable, st.blend.sfactor, st.blend.dfactor, st.blend.equation, st.color_mask,
-                      dynstate_ ? (zk & kDynKeep) : zk,
+                      (dynstate_ ? (zk & kDynKeep) : zk) | (bump_draw ? kBumpKey : 0),
                       zt ? s.zeta_format : 0u, static_cast<unsigned>(tgt->samples),
                       vp ? kVpVertexKey : ff ? (ff_specialise_ ? ff->variant.key() : 3u << 30) : 0u, 0u};
     // Combiner: the specialised pipeline for this state when it is built, else the uber pipeline (UBO interpreter)
@@ -2964,11 +2981,26 @@ void VkNvRenderer::draw_internal(const NvSurface& s, const NvDrawState& st, cons
         packed_fog_ = st.fog_color;
         ++packed_serial_;
     }
-    const std::vector<std::uint32_t>& words = packed_words_;
+    if (bump_draw) {
+        // The combiner words, then the bump-env block. Never the previous draw's UBO slice (it may be a short one).
+        bump_words_.assign(packed_words_.begin(), packed_words_.end());
+        bump_words_.resize(gfx::kUberWords + kBumpWords, 0u);
+        for (int i = 1; i < 4; ++i) {
+            const gfx::NvTexStage& ts = st.stages[static_cast<std::size_t>(i)];
+            if (ts.mode != gfx::NvTexMode::BumpEnv && ts.mode != gfx::NvTexMode::BumpEnvLum) continue;
+            const std::size_t o = gfx::kUberWords + static_cast<std::size_t>(8 * (i - 1));
+            std::memcpy(&bump_words_[o], ts.bump.mat, 16);
+            const float lum[4] = {ts.bump.scale, ts.bump.offset, static_cast<float>(ts.bump.input),
+                                  (ts.mode == gfx::NvTexMode::BumpEnvLum ? 2.0f : 1.0f) + (ts.bump.src_signed ? 0.0f : 4.0f)};
+            std::memcpy(&bump_words_[o + 4], lum, 16);
+        }
+        last_uoff_ = kNoOffset;
+    }
+    const std::vector<std::uint32_t>& words = bump_draw ? bump_words_ : packed_words_;
     const bool dcache_on = draw_cache();
     VkPipeline pipe = VK_NULL_HANDLE;
     PipeKey sk = key;
-    if (spec_mode_ != SpecPipelines::Off) {
+    if (spec_mode_ != SpecPipelines::Off && !bump_draw) {
         drain_done();
         // rc6: the specialisation id follows the packed words; while they are the ones it was computed for (same
         // serial) the word compare inside spec_id() is skipped, and a draw with the previous draw's key reuses its
@@ -2996,7 +3028,7 @@ void VkNvRenderer::draw_internal(const NvSurface& s, const NvDrawState& st, cons
             last_pipe_ = pipe;
         }
     }
-    if (cache_fs_ && spec_mode_ != SpecPipelines::Off) note_use(sk);
+    if (cache_fs_ && spec_mode_ != SpecPipelines::Off && !bump_draw) note_use(sk);
     const bool spec_pipe = pipe != VK_NULL_HANDLE;
     if (pipe) ++pstats_.spec_draws;
     else ++pstats_.uber_draws;

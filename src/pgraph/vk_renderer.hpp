@@ -491,7 +491,7 @@ private:
     // face, depth test/write/compare and stencil test/ops (and the core stencil reference/masks) are set per draw instead
     // of baked into the pipeline, and the pipeline key drops them: fewer variants, identical rendering.
     bool eds1_ = false, dynstate_ = false;
-    static constexpr std::uint64_t kDynKeep = 1ull << 46;   // the only zk bit that stays in the key: the depth-bias enable
+    static constexpr std::uint64_t kDynKeep = 1ull << 46 | 1ull << 47;   // the zk bits that stay in the key: the depth-bias enable, the bump twin
     static bool dynstate_requested() {
         const char* e = std::getenv("NGB_PGRAPH_DYNSTATE");
         return e && e[0] == '1';
@@ -668,7 +668,9 @@ private:
     VkPipelineLayout pl_ = VK_NULL_HANDLE;
     VkDescriptorPool dpool_ = VK_NULL_HANDLE;
     std::uint32_t dsets_used_ = 0;
-    VkShaderModule vs_ = VK_NULL_HANDLE, fs_ = VK_NULL_HANDLE, ffvs_ = VK_NULL_HANDLE, specfs_ = VK_NULL_HANDLE, vpvs_ = VK_NULL_HANDLE;
+    VkShaderModule vs_ = VK_NULL_HANDLE, fs_ = VK_NULL_HANDLE, ffvs_ = VK_NULL_HANDLE, specfs_ = VK_NULL_HANDLE, vpvs_ = VK_NULL_HANDLE,
+                   bumpfs_ = VK_NULL_HANDLE;   // the uber fragment shader's bump-env twin (pgraph_bump.glsl)
+    std::vector<std::uint32_t> bump_words_;   // a bump draw's UBO words: the combiner words, then the bump-env block
     bool gpu_ff_ = true, ff_specialise_ = true, gpu_vp_ = kDefaultGpuVp;
     std::vector<gfx::NvVertex> no_verts_;
     VkDeviceSize last_ffoff_ = ~VkDeviceSize(0);   // FF state block last written in the current context's UBO ring
