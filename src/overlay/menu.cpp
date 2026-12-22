@@ -135,6 +135,8 @@ const std::vector<Experiment>& experiments() {
         {"NGB_RENDER_SPLIT", Str::ExpRenderSplit, {"", "0", "1"}, false},
         {"NGB_APU_REVERB", Str::ExpReverb, {"", "1", "0"}, true},
         {"NGB_APU_SRC", Str::ExpSrc, {"", "sinc", "cubic", "linear"}, false},
+        // F4 (#338): grace window in ms, 1..8 (above 8 clamps, 0/unset = off); configured once at launch.
+        {"NGB_PACE_GRACE_MS", Str::ExpPaceGrace, {"", "2", "4", "6", "8"}, false},
     };
     return v;
 }

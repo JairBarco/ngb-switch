@@ -1037,6 +1037,9 @@ TEST(experiments_page_writes_keys_and_counts_restarts) {
     CHECK(find_item(it, Field::Exp7)->value == "Off");
     CHECK(find_item(it, Field::Exp9)->value == "zoh");
     CHECK(experiments().size() <= static_cast<std::size_t>(kMaxExperiments));
+    const ItemView* grace = find_item(it, Field::Exp10);   // F4: NGB_PACE_GRACE_MS, Default then 2..8 ms, restart needed
+    CHECK(grace && grace->label == "Pacing grace (ms) (NGB_PACE_GRACE_MS)" && grace->value == "Default" &&
+          grace->policy == ApplyPolicy::Later);
 
     m.set_focus(6);   // intro + 5: the shadows row
     CHECK(m.items()[m.focus()].field == Field::Exp5);
