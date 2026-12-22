@@ -1,0 +1,96 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Console-presenter model for a host harness flip log (docs/research/NEXT_PACING_MODEL.md).
+
+    python3 -I scripts/vsync-model [--interval 2] [--grace-ms 0] [--phase-ms 0] [--column shown_ns] in.csv out.csv
+
+The harness (tools/host-boot --flip-log) logs when the render thread finished each frame, on the wall clock, with no
+vsync: it has no presenter. The console presenter wakes on the display's vsync (60 Hz), at most once per `interval`
+vblanks (2 = the 30 fps lock), and shows the newest finished frame; older frames not shown yet are dropped; with no
+fresh frame the previous one stays on screen (no output row). --grace-ms models present::GraceWindow
+(NGB_PACE_GRACE_MS): armed after 2 wakes in a row that had a fresh frame; when armed and no frame is ready at a wake,
+a frame finishing within the grace is still shown at that vblank; a wait that ends empty disarms it. --phase-ms moves
+the vsync grid against the first frame.
+
+Writes a CSV with the columns shown_ns (the vblank each shown frame is presented at) and cls (copied from the input's cls
+column when it has one, else "all"), the input format of scripts/under30-from-fliplog, so the same M1/M2/M3 numbers
+can be compared between the raw harness log, this model and a console UNDER30 line. Prints one summary line:
+`vsync-model: in=N shown=N dropped=N interval=I grace_ms=G phase_ms=P grace_hits=N grace_misses=N`.
+Standard library only. Exit 0; 2 on an unreadable file, a missing column or an empty log."""
+import argparse
+import csv
+import sys
+
+VBLANK_NS = 1e9 / 60.0
+ARM_STREAK = 2   # present::GraceWindow::kArmStreak
+
+
+def model(ready, interval=2, grace_ms=0.0, phase_ms=0.0):
+    """ready: [(ns, cls)] sorted by time. Returns ([(shown_ns, cls)], stats dict)."""
+    shown, stats = [], {"grace_hits": 0, "grace_misses": 0}
+    if not ready:
+        return shown, stats
+    grace = grace_ms * 1e6
+    t0 = ready[0][0] + phase_ms * 1e6
+    end = ready[-1][0]
+    i, n, v, last_v, streak = 0, len(ready), 0, None, 0
+    while t0 + v * VBLANK_NS <= end + 4 * VBLANK_NS:
+        tv = t0 + v * VBLANK_NS
+        if last_v is not None and v - last_v < interval:
+            v += 1
+            continue
+        j = i
+        while j < n and ready[j][0] <= tv:
+            j += 1
+        if j > i:   # fresh frame(s): the newest is shown, older ones are dropped
+            shown.append((int(round(tv)), ready[j - 1][1]))
+            i, last_v, streak = j, v, min(streak + 1, ARM_STREAK)
+        elif grace > 0 and streak >= ARM_STREAK and i < n:
+            if ready[i][0] <= tv + grace:   # arrived within the grace: shown at this vblank
+                shown.append((int(round(tv)), ready[i][1]))
+                i, last_v = i + 1, v
+                stats["grace_hits"] += 1
+            else:                           # the grace ran out: disarmed
+                streak = 0
+                stats["grace_misses"] += 1
+        elif i < n:
+            streak = 0   # a wake without a fresh frame
+        v += 1
+    return shown, stats
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    ap.add_argument("--interval", type=int, default=2, help="vblanks per present at most (1 = 60 fps, 2 = the 30 lock)")
+    ap.add_argument("--grace-ms", type=float, default=0.0)
+    ap.add_argument("--phase-ms", type=float, default=0.0)
+    ap.add_argument("--column", default="shown_ns")
+    ap.add_argument("inp")
+    ap.add_argument("out")
+    a = ap.parse_args(argv)
+    if a.interval < 1:
+        print("vsync-model: --interval must be >= 1", file=sys.stderr)
+        return 2
+    try:
+        with open(a.inp, newline="") as f:
+            rows = list(csv.DictReader(f))
+    except OSError as e:
+        print("vsync-model: %s" % e, file=sys.stderr)
+        return 2
+    if not rows or a.column not in rows[0]:
+        print("vsync-model: no rows or no column %s in %s" % (a.column, a.inp), file=sys.stderr)
+        return 2
+    ready = sorted((int(r[a.column]), r.get("cls") or "all") for r in rows)
+    shown, st = model(ready, a.interval, a.grace_ms, a.phase_ms)
+    with open(a.out, "w", newline="") as f:
+        w = csv.writer(f)
+        w.writerow(["shown_ns", "cls"])
+        w.writerows(shown)
+    print("vsync-model: in=%d shown=%d dropped=%d interval=%d grace_ms=%g phase_ms=%g grace_hits=%d grace_misses=%d" % (
+        len(ready), len(shown), len(ready) - len(shown), a.interval, a.grace_ms, a.phase_ms, st["grace_hits"],
+        st["grace_misses"]))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
