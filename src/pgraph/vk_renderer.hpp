@@ -471,6 +471,10 @@ private:
     std::deque<SpecReq> wq_uber_; // on-demand uber twins: a draw is drawn (or skipped) until one exists; built first
     std::deque<SpecReq> wq_;      // on-demand specialised requests: built after the twins
     std::deque<SpecReq> wq_pre_;  // prewarm requests: built only while both queues above are empty
+    // rc11: every known recipe's uber twin, queued at load (request_twins). The urgent lane takes them when no draw is
+    // waiting; the other threads only when every other queue is empty. Not part of the prewarm phase's count (the
+    // first-launch screen never waits for them).
+    std::deque<SpecReq> wq_early_;
     std::vector<SpecDone> wdone_;
     std::atomic<bool> wdone_any_{false};
     bool wstop_ = false;
@@ -484,7 +488,7 @@ private:
     void stop_worker();
     void request(const PipeKey& k, const gfx::SpecConstants& spec, bool prewarm);
     // The uber twin of a key (spec id 0) on the worker: draws never compile on the render thread (async mode).
-    void request_uber(const PipeKey& uber_key, bool prewarm);
+    void request_uber(const PipeKey& uber_key, bool prewarm, bool early = false);
     mutable std::atomic<std::uint64_t> saves_{0};   // cache writes that reached the files (worker or close)
     std::set<PipeKey> uber_failed_;   // uber builds that failed: those draws take the synchronous path (and fail loudly)
     void drain_done();

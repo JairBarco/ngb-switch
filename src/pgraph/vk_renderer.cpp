@@ -752,6 +752,7 @@ void VkNvRenderer::close() {
     packed_words_.clear();
     packed_gen_ = 0;
     wq_pre_.clear();
+    wq_early_.clear();
     recipes_.clear();
     recipe_by_key_.clear();
     last_use_ = nullptr;
@@ -1761,6 +1762,7 @@ void VkNvRenderer::stop_worker() {
         wq_.clear();
         wq_uber_.clear();
         wq_pre_.clear();
+        wq_early_.clear();
     }
     wcv_.notify_all();
     worker_.join();
@@ -1821,8 +1823,8 @@ void VkNvRenderer::worker_main(bool helper, bool urgent) {
             };
             wcv_.wait(g, [&] {
                 if (wstop_ || (helper && helpers_stop_)) return true;
-                if (urgent) return !wq_uber_.empty() || pre_uber() != wq_pre_.end();
-                return !wq_uber_.empty() || !wq_.empty() || !wq_pre_.empty() || (!helper && save_pending_);
+                if (urgent) return !wq_uber_.empty() || !wq_early_.empty() || pre_uber() != wq_pre_.end();
+                return !wq_uber_.empty() || !wq_.empty() || !wq_pre_.empty() || !wq_early_.empty() || (!helper && save_pending_);
             });
             if (wstop_ || (helper && helpers_stop_)) return;
             if (!helper && !urgent && save_pending_) {
@@ -1841,12 +1843,22 @@ void VkNvRenderer::worker_main(bool helper, bool urgent) {
             }
             // On-demand compiles first: a draw is waiting on them; prewarm only fills the gaps. Among them the uber
             // twins go first: without its twin a draw is skipped (or waits), with it it only runs on the slower shader.
+            // Urgent lane: draws' twins, then the phase's prewarm twins, then the early twins. Others: draws' twins,
+            // specialised on-demand, prewarm, then the early twins last.
             if (urgent && wq_uber_.empty()) {
                 const auto it = pre_uber();
-                q = *it;
-                wq_pre_.erase(it);
+                if (it != wq_pre_.end()) {
+                    q = *it;
+                    wq_pre_.erase(it);
+                } else {
+                    q = wq_early_.front();
+                    wq_early_.pop_front();
+                }
             } else {
-                std::deque<SpecReq>& src = (urgent || !wq_uber_.empty()) ? wq_uber_ : !wq_.empty() ? wq_ : wq_pre_;
+                std::deque<SpecReq>& src = (urgent || !wq_uber_.empty()) ? wq_uber_
+                                           : !wq_.empty()                ? wq_
+                                           : !wq_pre_.empty()            ? wq_pre_
+                                                                         : wq_early_;
                 q = src.front();
                 src.pop_front();
             }
@@ -1917,7 +1929,7 @@ void VkNvRenderer::request(const PipeKey& k, const gfx::SpecConstants& spec, boo
     wcv_.notify_all();   // all: a lane that will not take this job must not swallow the wake (rc11 urgent lane)
 }
 
-void VkNvRenderer::request_uber(const PipeKey& k, bool prewarm) {
+void VkNvRenderer::request_uber(const PipeKey& k, bool prewarm, bool early) {
     if (!async_uber_ || spec_mode_ != SpecPipelines::Async || !worker_.joinable()) return;
     if (!requested_.insert(k).second) return;
     SpecReq q;
@@ -1928,8 +1940,13 @@ void VkNvRenderer::request_uber(const PipeKey& k, bool prewarm) {
     if (!q.rp) return;
     {
         std::lock_guard<std::mutex> g(wmu_);
-        (prewarm ? wq_pre_ : wq_uber_).push_back(q);
-        if (prewarm) pre_queued_.fetch_add(1, std::memory_order_relaxed);
+        if (early) {
+            q.prewarm = false;   // not counted by the prewarm phase (its screen never waits for these)
+            wq_early_.push_back(q);
+        } else {
+            (prewarm ? wq_pre_ : wq_uber_).push_back(q);
+            if (prewarm) pre_queued_.fetch_add(1, std::memory_order_relaxed);
+        }
     }
     // notify_all: notify_one could wake only a lane that will not take this job (the urgent lane ignores prewarm).
     wcv_.notify_all();
@@ -1998,10 +2015,19 @@ bool VkNvRenderer::wait_uber(const PipeKey& k) {
     const auto cap = t0 + std::chrono::microseconds(static_cast<std::int64_t>(std::min(kDrawWaitCapMs, left) * 1000.0));
     {
         std::lock_guard<std::mutex> g(wmu_);
+        bool moved = false;
         for (auto it = wq_pre_.begin(); it != wq_pre_.end(); ++it) {
             if (it->uber && it->key == k) {
                 wq_uber_.push_front(*it);
                 wq_pre_.erase(it);
+                moved = true;
+                break;
+            }
+        }
+        for (auto it = wq_early_.begin(); !moved && it != wq_early_.end(); ++it) {
+            if (it->key == k) {
+                wq_uber_.push_front(*it);
+                wq_early_.erase(it);
                 break;
             }
         }
@@ -2032,7 +2058,9 @@ void VkNvRenderer::wait_pipelines() {
     if (!prewarm_.done()) prewarm_recipes();   // "wait for everything" includes the rest of the prewarm
     {
         std::unique_lock<std::mutex> g(wmu_);
-        widle_.wait(g, [&] { return wq_uber_.empty() && wq_.empty() && wq_pre_.empty() && wbusy_ == 0 && !save_pending_; });
+        widle_.wait(g, [&] {
+            return wq_uber_.empty() && wq_.empty() && wq_pre_.empty() && wq_early_.empty() && wbusy_ == 0 && !save_pending_;
+        });
     }
     drain_done();
 }
@@ -2267,7 +2295,7 @@ void VkNvRenderer::request_twins(const std::vector<gfx::PrewarmItem>& items) {
         if (dynstate_) std::get<5>(k) &= kDynKeep;
         std::get<7>(k) = it.samples ? static_cast<unsigned>(it.samples) : static_cast<unsigned>(samples_);
         std::get<9>(k) = 0;
-        request_uber(k, true);
+        request_uber(k, true, true);
         ++pstats_.twins_early;
     }
 }
