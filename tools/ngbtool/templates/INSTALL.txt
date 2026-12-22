@@ -89,6 +89,11 @@ rc11 REPLACES rc10 (same title ID): install it over the old one the same way (sa
   - Sound: the drift between the game and the speaker is corrected smoothly; if the sound ever runs dry the last 20 ms
     are repeated and faded out instead of a click.
   - Sleep and wake: the game no longer runs at about four times speed for a moment after waking.
+  - Test switches, all off by default (see the list below and TEST-CHECKLIST.txt): kept texture upload buffers and an
+    upload budget per frame, next-scene file prefetch, and non-blocking file reads.
+  - The diag has a GFRAME_VBL line: how many screen refreshes (1/60 s) each game frame stayed up. In play almost all
+    should be n2 (30 frames a second); many n3 together with many n1 is uneven motion. Please always send it.
+  - The file-read summary in the diag now splits the blocked time into sync (whole game waits), stolen and worker wait.
   - Diag logs now also carry GPU_PASSES, VK_FEATURES, ICALL, stage counts in PIPELINES, HITCH causes, OC_RESTORE and
     OC_LEAK_DETECTED lines (please send the newest diag-NNN.txt as before).
 
@@ -112,6 +117,9 @@ Switches for troubleshooting (a line in ngb-env.txt, one per test run; delete th
                           reports it (VK_FEATURES line)
   NGB_PGRAPH_GPU_PASSES=1       GPU time per pass in the diag (test 11 of the checklist only)
   NGB_IO_NONBLOCK=1             a slow file read no longer stops the whole game (off by default)
+  NGB_IO_SCENE=64               read the next scene's files ahead of time (off by default; needs the learned file list)
+  NGB_PGRAPH_STAGING_KEEP=1     keep the texture upload buffers grown: fewer GPU waits when many textures load at once
+  NGB_PGRAPH_UPLOAD_BUDGET_KB=2048  cap texture uploads per frame (off by default; no change expected yet)
   NGB_GAME_SPEED_LIGHT=0        quiet scenes stay at 30 until the old slow rule says 60 (rc10)
   NGB_PGRAPH_PRESENT_COPY=1      the old present path
   NGB_SPLIT_RING=0        no separate upload ring
