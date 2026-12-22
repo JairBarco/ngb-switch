@@ -60,6 +60,7 @@
 #include "effective_state.hpp"
 #include "dyn_res.hpp"
 #include "stable30.hpp"
+#include "stable30_under30.hpp"
 #include "quality_map.hpp"
 #include "frame_pacing.hpp"
 #include "hello_scene.hpp"
@@ -1312,6 +1313,7 @@ int main(int argc, char** argv) {
             q = gfx::stable30_apply(q, stable30.level(), stable30_floor, &stable30_fsr);
             q.keep_other_msaa_warm = true;   // recipes first drawn in this session get their twin at the other MSAA count
         }
+        gfx::stable30_publish_level(stable30_on, stable30.level());   // UNDER30 level= (every level change comes through here)
         return q;
     };
     struct { u64 at_ms = 0, flips = 0, gpu_us = 0; } dyn_prev;

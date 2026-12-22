@@ -4,6 +4,7 @@
 // small shadow-filter and anisotropy parts; a presented frame is the larger of the CPU and GPU cost rounded up to the
 // 60 Hz grid, never shorter than the 30 fps slot.
 #include "../../src/gfx/stable30.hpp"
+#include "../../src/gfx/stable30_under30.hpp"
 #include "test_util.hpp"
 
 #include <cmath>
@@ -430,6 +431,30 @@ TEST(windows_outside_gameplay_decide_nothing_and_reset_keeps_the_counters) {
     CHECK(c.diag_fields().rfind("level=0 time_s=0:", 0) == 0);
     CHECK(c.diag_fields().find(" down=" + std::to_string(downs) + " up=0 ") != std::string::npos);
     CHECK(std::string(c.level_name()) == "preset");
+}
+
+TEST(the_level_in_force_reaches_the_under30_lines) {
+    CHECK_EQ(g_stable30_level.load(), -1);   // nobody published: UNDER30 prints level=-
+    Stable30Controller c;
+    c.set_available(stable30_available(quality_like(), 0.75));
+    stable30_publish_level(true, c.level());
+    CHECK_EQ(g_stable30_level.load(), 0);
+    Console con;
+    con.load = 1.85;
+    double t = 0;
+    while (t < 30000) {
+        const Stable30Frame f = con.frame(stable30_apply(quality_like(), c.level(), 0.75));
+        t += f.frame_ms;
+        c.frame(f);
+        if (c.tick(t)) {
+            stable30_publish_level(true, c.level());
+            CHECK_EQ(g_stable30_level.load(), c.level());
+        }
+    }
+    CHECK_EQ(g_stable30_level.load(), 3);
+    stable30_publish_level(false, c.level());   // the mode turned off
+    CHECK_EQ(g_stable30_level.load(), -1);
+    CHECK_EQ(stable30_published_level(true, 5), 5);
 }
 
 TEST_MAIN("stable30")
