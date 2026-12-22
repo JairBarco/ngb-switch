@@ -24,7 +24,9 @@ profiler's own classification of its sampled scenes, so there is no cheaper sign
 (test packages from `ngb package` ship it on), or put a file named `profile` next to the NRO. The `cls=all` line is
 always there.
 
-The host harness (`tools/host-boot`, with `--frames`) prints the same six lines at exit with the prefix `under30:`. On a
+The host harness (`tools/host-boot`, with `--frames`) prints the same six lines at exit with the prefix `under30:`, with
+numbers on the all line only: it does not feed the profiler's guest-frame histogram (`Profiler::guest_flip`, called by
+the console's main loop), so its scenes would all classify as loading. On a
 fight input route (the script's file name contains `fight`) the harness reports the route's gameplay frames (all frames
 without `--profile`) as `cls=fight`, and the gameplay line says `why=fight_route`; `scripts/under30-from-fliplog
 --fight-route` does the same offline.

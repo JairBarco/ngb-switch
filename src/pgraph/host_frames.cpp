@@ -588,8 +588,9 @@ void HostFrames::finish() {
 }
 
 std::string HostFrames::under30_lines(const char* prefix, bool fight_route) const {
-    const gfx::Under30& u = impl_->tap->under30();
-    return u.lines(prefix, ngb::prof::g_prof_active.load(std::memory_order_relaxed) || u.classified(), fight_route);
+    // Only the all class (and fight on a fight route): the harness never calls Profiler::guest_flip (the console's main
+    // loop does), so every harness scene has an empty guest-frame histogram and classifies as loading.
+    return impl_->tap->under30().lines(prefix, false, fight_route);
 }
 
 std::string HostFrames::summary() const {
