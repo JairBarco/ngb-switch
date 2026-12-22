@@ -35,6 +35,17 @@ class BuildList(unittest.TestCase):
         lines = [l for l in text.splitlines() if not l.startswith("#")]
         self.assertEqual(lines, ["a.bin\t0", "sub/b.bin\t12"])
 
+    def test_scene_marks_after_a_guest_time_gap(self):
+        ms = 1000000
+        trace = ("F 2 game/a.bin\nR %d 2 0 16 16 1 S\nR %d 2 0 16 16 1 S\nR %d 2 %d 16 16 1 S\nR %d 2 %d 16 16 1 S\n"
+                 % (0, 5000 * ms, 5100 * ms, BS, 5200 * ms, 2 * BS))
+        # The re-read at 5000 ms is not a first touch: the gap counts from 0 ms to the next new block at 5100 ms.
+        items = ioprefetch.build_list(trace.splitlines(True), scene_gap_ms=1000)
+        self.assertEqual(items, [("a.bin", 0), ioprefetch.SCENE, ("a.bin", 1), ("a.bin", 2)])
+        self.assertEqual(ioprefetch.build_list(trace.splitlines(True)), [("a.bin", 0), ("a.bin", 1), ("a.bin", 2)])
+        text = ioprefetch.format_list(items)
+        self.assertIn("a.bin\t0\n#scene\na.bin\t1\n", text)
+
     def test_malformed_traces_fail(self):
         for bad in ("R 1 9 0 1 1 1 S\n", "F 1\n", "X 1\n", "F 1 game/a\nR 1 1 x 1 1 1 S\n"):
             with self.assertRaises(ioprefetch.TraceError):

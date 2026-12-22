@@ -3,6 +3,7 @@
 // cache, the per-handle sequential detector and the recorded-pattern prefetch list. No threads, no locks, no zstd: the
 // owner (ZpackVfs) locks around them. Header-only so every build that lists the kshim sources needs no new file.
 #pragma once
+#include <algorithm>
 #include <cstdint>
 #include <list>
 #include <map>
@@ -182,17 +183,27 @@ private:
 // While the guest reads, the list follows it: a demand read of a pair at list position i moves the cursor to i and
 // asks for the next `lookahead` pairs. A pair that is not in the list asks for nothing; one listed several times
 // matches the first occurrence at or after the cursor (else the first one).
+//
+// Scenes (rc11 P3): a "#scene" line starts a new segment (one burst of first-touch reads, usually one scene or zone
+// load). Readers that predate it skip it as a comment. With segments, on_demand_scene follows the list one segment at
+// a time: a demand read that missed the cache inside another segment makes that segment the active scene, and the
+// list then asks for up to `window` pairs ahead without ever crossing the segment's end; pairs already asked for are
+// not asked for again.
 class PatternList {
 public:
     struct Item {
         std::string path;
         uint32_t block;
     };
+    static constexpr const char* kSceneMark = "#scene";
     // Parses `text`; returns the number of pairs, or -1 (and `err`) on a malformed line.
     long load(const std::string& text, std::string* err = nullptr) {
         items_.clear();
         where_.clear();
+        starts_.clear();
         cursor_ = 0;
+        active_ = kNone;
+        frontier_ = 0;
         size_t i = 0, line = 0;
         while (i < text.size()) {
             size_t j = text.find('\n', i);
@@ -201,6 +212,10 @@ public:
             i = j + 1;
             ++line;
             if (!l.empty() && l.back() == '\r') l.pop_back();
+            if (l.compare(0, 6, kSceneMark) == 0 && (l.size() == 6 || l[6] == ' ' || l[6] == '\t')) {
+                if (starts_.empty() || starts_.back() != items_.size()) starts_.push_back(items_.size());
+                continue;
+            }
             if (l.empty() || l[0] == '#') continue;
             const size_t tab = l.rfind('\t');
             if (tab == std::string::npos || tab == 0 || tab + 1 >= l.size()) {
@@ -222,27 +237,79 @@ public:
             where_[{l.substr(0, tab), static_cast<uint32_t>(b)}].push_back(items_.size());
             items_.push_back(Item{l.substr(0, tab), static_cast<uint32_t>(b)});
         }
+        while (!starts_.empty() && starts_.back() >= items_.size()) starts_.pop_back();  // trailing marks
+        if (!starts_.empty() && starts_.front() != 0) starts_.insert(starts_.begin(), 0);
         return static_cast<long>(items_.size());
     }
     size_t size() const { return items_.size(); }
     size_t cursor() const { return cursor_; }
+    // Segments: 0 when the list has no "#scene" marks.
+    size_t scenes() const { return starts_.size(); }
+    // The segment holding list position `pos` and its [begin, end) bounds (lists with segments only).
+    size_t scene_of(size_t pos) const {
+        size_t s = static_cast<size_t>(std::upper_bound(starts_.begin(), starts_.end(), pos) - starts_.begin());
+        return s ? s - 1 : 0;
+    }
+    size_t scene_begin(size_t s) const { return starts_[s]; }
+    size_t scene_end(size_t s) const { return s + 1 < starts_.size() ? starts_[s + 1] : items_.size(); }
+    // The active scene (kNone before the first switch).
+    static constexpr size_t kNone = static_cast<size_t>(-1);
+    size_t active_scene() const { return active_; }
 
     // A demand read of (path, block); appends up to `lookahead` following pairs to `out`. False if not listed.
     bool on_demand(const std::string& path, uint32_t block, size_t lookahead, std::vector<Item>& out) {
-        auto it = where_.find({path, block});
-        if (it == where_.end()) return false;
-        size_t at = it->second.front();
-        for (size_t p : it->second)
-            if (p >= cursor_) { at = p; break; }
-        cursor_ = at;
+        size_t at = 0;
+        if (!find(path, block, at)) return false;
         for (size_t k = at + 1; k < items_.size() && k <= at + lookahead; ++k) out.push_back(items_[k]);
         return true;
     }
 
+    // Scene mode (lists with segments), on top of the plain lookahead (which on_demand gives: `plain` gets up to
+    // `lookahead` following pairs, across marks). `missed`: the read missed the decoded-block cache. Segments shorter
+    // than `min_pairs` (streams that started on their own) never become the active scene. A read in another segment
+    // switches to it (`switched` = true) when it missed the cache or is one of the segment's first `head` pairs (the
+    // plain lookahead usually has the head cached already); a cached re-read further in (shared data) does not. A read
+    // in the active segment asks (`out`) for the pairs up to `window` ahead of it that were not asked for yet, never
+    // past the segment's end. False if not listed.
+    bool on_demand_scene(const std::string& path, uint32_t block, bool missed, size_t lookahead, size_t window,
+                         size_t min_pairs, size_t head, std::vector<Item>& plain, std::vector<Item>& out,
+                         bool& switched) {
+        switched = false;
+        size_t at = 0;
+        if (!find(path, block, at)) return false;
+        for (size_t k = at + 1; k < items_.size() && k <= at + lookahead; ++k) plain.push_back(items_[k]);
+        if (starts_.empty()) return true;
+        const size_t s = scene_of(at), end = scene_end(s);
+        if (end - scene_begin(s) < min_pairs) return true;
+        if (s != active_) {
+            if (!missed && at - scene_begin(s) >= head) return true;
+            active_ = s;
+            frontier_ = at + 1;
+            switched = true;
+        }
+        const size_t to = std::min(end, at + 1 + window);
+        for (size_t k = std::max(at + 1, frontier_); k < to; ++k) out.push_back(items_[k]);
+        frontier_ = std::max(frontier_, to);
+        return true;
+    }
+
 private:
+    bool find(const std::string& path, uint32_t block, size_t& at) {
+        auto it = where_.find({path, block});
+        if (it == where_.end()) return false;
+        at = it->second.front();
+        for (size_t p : it->second)
+            if (p >= cursor_) { at = p; break; }
+        cursor_ = at;
+        return true;
+    }
+
     std::vector<Item> items_;
     std::map<std::pair<std::string, uint32_t>, std::vector<size_t>> where_;
+    std::vector<size_t> starts_;  // first list position of each segment (ascending; [0] == 0 when not empty)
     size_t cursor_ = 0;
+    size_t active_ = kNone;
+    size_t frontier_ = 0;  // list positions below this were already asked for in the active scene
 };
 
 }  // namespace ngb::kshim::io
