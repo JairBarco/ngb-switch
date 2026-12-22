@@ -313,6 +313,7 @@ struct HostFrames::Impl final : PgraphTap::Consumer {
     void present(const gfx::NvSurface& s, const gfx::KelvinStats& kst) {
         const auto t0 = std::chrono::steady_clock::now();
         ++flips;
+        ngb::prof::g_presents.fetch_add(1, std::memory_order_relaxed);   // frame boundary for the raw sample trace
         log_frame(kst);
         gpu_pass_window();
         // rc11 stall work (local A/B): NGB_PGRAPH_SCALE_TOGGLE=a:b:n switches the render scale between a and b every n

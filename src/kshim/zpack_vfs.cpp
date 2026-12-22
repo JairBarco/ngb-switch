@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // ZpackVfs: see zpack_vfs.hpp and docs/adr/0020-install-size.md ("Container format (version 1)").
+#include "../platform/prof_hooks.hpp"
 #include "zpack_vfs.hpp"
 
 #include <zstd.h>
@@ -878,7 +879,11 @@ VfsError ZpackVfs::read(Fd fd, uint64_t off, void* dst, uint32_t len, uint32_t& 
             DecodeCtx* dc = take_ctx();
             g.unlock();
             bool raw = false;
-            const std::string why = decode_block(c, i, direct ? out + (pos - off) : buf.data(), *dc, raw);
+            std::string why;
+            {
+                ngb::prof::GuestScope zone(ngb::prof::kZpack);   // a no-op on the I/O worker (not the guest thread)
+                why = decode_block(c, i, direct ? out + (pos - off) : buf.data(), *dc, raw);
+            }
             g.lock();
             give_ctx(dc);
             pending_.erase(key);

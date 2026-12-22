@@ -101,6 +101,7 @@ bool PgraphTap::wait_room(std::uint64_t h, std::size_t need, const std::atomic<b
 
 void PgraphTap::wait_flip(std::uint64_t h, const std::atomic<bool>* cancel) {
     ngb::prof::GuestScope zone(ngb::prof::kWaitFlip);
+    ngb::prof::g_guest_flips.fetch_add(1, std::memory_order_relaxed);
     flip_waits_.fetch_add(1, std::memory_order_relaxed);
     // A frame takes milliseconds to render: after a short spin the waiting thread parks until the render thread
     // releases the flip (addr_wait.hpp), bounded at 1 ms so the cancel flag and the limit are re-read. It used to sleep

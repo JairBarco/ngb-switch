@@ -588,6 +588,8 @@ int main(int argc, char** argv) {
     unsigned overlay_chord_frame = 0;  // --overlay-chord-frame K: hold Minus+R from presented frame K (overlay check)
     unsigned prof_hz = 0;   // --profile
     std::string prof_out;   // --profile-out <file>: default stderr
+    std::string prof_raw;   // --profile-raw <file>
+    unsigned cpu_slow = 0;  // --cpu-slow N
     std::string frames_dir = std::string(std::getenv("HOME") ? std::getenv("HOME") : "") + "/ngb-local/host-boot/frames";
     for (int i = 1; i < argc; ++i) {
         const std::string a = argv[i];
@@ -662,6 +664,10 @@ int main(int argc, char** argv) {
             prof_hz = (v && std::atoi(v) > 0) ? static_cast<unsigned>(std::atoi(argv[++i])) : 500;
         }
         else if (a == "--profile-out" && v) prof_out = argv[++i];
+        // rc11 stall trace (docs/perf/STALL_TRACE.md), with --profile: every sample as a line (scripts/stall-trace reads
+        // it), and a CPU-speed model that runs the guest, decoding and record threads at 1/N speed.
+        else if (a == "--profile-raw" && v) prof_raw = argv[++i];
+        else if (a == "--cpu-slow" && v) cpu_slow = static_cast<unsigned>(std::atoi(argv[++i]));
         else if (a == "--wall-limit-s" && v) {
             // Watchdog: after N host seconds, log the live summary (recent MMIO faults) and exit (local triage).
             const int secs = std::atoi(argv[++i]);
@@ -934,6 +940,7 @@ int main(int argc, char** argv) {
     ngb::boot::BootReport r;
     std::unique_ptr<ngb::prof::Profiler> profiler;
     std::unique_ptr<ngb::prof::Sampler> sampler;
+    std::FILE* rf = nullptr;   // --profile-raw
 #if !defined(__APPLE__)
     if (prof_hz) {   // the host pc source (prof_sampler.cpp) is macOS only
         std::fprintf(stderr, "--profile: the host pc sampler is macOS only; ignored\n");
@@ -948,12 +955,23 @@ int main(int argc, char** argv) {
         profiler.reset(new ngb::prof::Profiler(pc));
 #if defined(__APPLE__)
         sampler.reset(new ngb::prof::Sampler(*profiler, ngb::prof::make_host_pc_source(pthread_self())));
+        if (!prof_raw.empty()) {
+            rf = std::fopen(prof_raw.c_str(), "w");
+            if (!rf) {
+                std::fprintf(stderr, "--profile-raw: cannot open %s\n", prof_raw.c_str());
+                return 2;
+            }
+            std::fputs("# t_us guest render record io_worker prefetch compile compile_urgent guest_flips presents pc\n", rf);
+            sampler->set_raw(rf);
+        }
+        if (cpu_slow > 1) sampler->set_cpu_model(cpu_slow, ngb::prof::make_host_hold(pthread_self()));
         sampler->start();
 #endif
     }
     const int rc = ngb::boot::run(o, r);
     if (sampler) {
         sampler->stop();
+        if (rf) std::fclose(rf);
         profiler->finish(sampler->now_ms());
         const std::string txt = profiler->take_output() + sampler->cost_line();
         if (prof_out.empty()) std::fputs(txt.c_str(), stderr);

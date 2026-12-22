@@ -1,0 +1,208 @@
+#!/usr/bin/env python3
+"""Stall attribution from a raw profiler trace of the host harness (counters only, standard library only).
+
+    python3 -I scripts/stall-trace [--min-ms 50] [--gap-s 2] [--from-s A] [--to-s B] [--symbols nm.txt] [--frames]
+                                   [--top N] trace.txt
+
+The trace is what `ngb-host-boot --profile 1000 --profile-raw trace.txt` writes: one line per sampler tick with the
+guest thread's zone, the decoding thread's phase, the record thread's phase, helper-thread activity (I/O worker,
+read-ahead, compile workers), the guest flip and presented-frame counters, and the guest thread's pc
+(docs/perf/STALL_TRACE.md, src/platform/prof_hooks.hpp).
+
+A frame is the time between two presents. Every frame of --min-ms or more is a stall frame; each of its samples is
+charged to one cause, from the end of the chain back to its start (guest -> decoding thread -> record thread ->
+present), because a stage with nothing to do is waiting for the stage before it:
+
+  record thread busy          -> its phase: texture upload, pipeline wait, GPU drain, GPU fence wait, submit, record CPU
+  else decoding thread busy   -> its phase: texture hash/decode, texture upload, pipeline wait, drain, state, vertex, parse
+  else the guest thread       -> lifted code, kernel shim, file read (blocked), zpack decode, pusher, or a wait
+                                 (vblank pacing, object wait, flip wait, ring wait)
+
+Stall frames closer than --gap-s are one event (a scene change); events are listed with their causes, then a table of
+causes over all events. --symbols takes `nm -n` output of the harness binary (local only: it names lifted functions)
+and adds the hottest guest functions inside the stall frames.
+"""
+import argparse
+import bisect
+import collections
+import sys
+
+GUEST = ["lifted", "shim", "flip", "vblank", "object", "ring", "pusher", "sched", "isr", "dpc", "io", "gamespeed", "idle",
+         "zpack"]
+RENDER = ["idle", "parse", "state", "vertex", "texture", "record", "submit", "wait", "texdecode", "pipewait", "drain"]
+
+GUEST_CAUSE = {
+    "lifted": "guest: lifted code", "shim": "guest: kernel shim", "pusher": "guest: pusher", "sched": "guest: scheduler",
+    "isr": "guest: scheduler", "dpc": "guest: scheduler", "io": "guest: file read (blocked)", "zpack": "guest: zpack decode",
+    "vblank": "guest: vblank pacing sleep", "object": "guest: object wait (idle / I/O completion)",
+    "flip": "guest: flip wait (renderer idle)", "ring": "guest: ring wait (renderer idle)", "gamespeed": "guest: game speed",
+    "idle": "guest: idle",
+}
+STAGE_CAUSE = {
+    "texture": "texture upload", "texdecode": "texture hash/decode (CPU)", "pipewait": "pipeline compile (draw wait)",
+    "drain": "GPU drain / target change", "submit": "submit / present",
+}
+
+
+def cause(g, r, rec):
+    """The cause of one sample: record thread first, then the decoding thread, then the guest."""
+    rn, pn, gn = RENDER[rec] if rec < len(RENDER) else "idle", RENDER[r] if r < len(RENDER) else "idle", GUEST[g] if g < len(GUEST) else "idle"
+    if rn != "idle":
+        if rn == "wait":
+            return "record: GPU fence wait"
+        if rn == "record":
+            return "record: replay CPU"
+        return "record: " + STAGE_CAUSE.get(rn, rn)
+    if pn not in ("idle", "wait"):
+        if pn in STAGE_CAUSE:
+            return "decode: " + STAGE_CAUSE[pn]
+        return "decode: " + pn + " CPU"
+    return GUEST_CAUSE.get(gn, "guest: " + gn)
+
+
+def load(path, t_from, t_to):
+    rows = []
+    with open(path) as f:
+        for line in f:
+            if line.startswith("#"):
+                continue
+            p = line.split()
+            if len(p) != 11:
+                continue
+            t = int(p[0])
+            if t < t_from or t >= t_to:
+                continue
+            rows.append((t, int(p[1]), int(p[2]), int(p[3]), int(p[4]), int(p[5]), int(p[6]), int(p[7]), int(p[8]), int(p[9]),
+                         int(p[10], 16)))
+    return rows
+
+
+def load_symbols(path):
+    addrs, names = [], []
+    base = None
+    with open(path) as f:
+        for line in f:
+            p = line.split()
+            if len(p) < 3 or p[1] not in "tT":
+                continue
+            a = int(p[0], 16)
+            if p[2] == "__mh_execute_header" or p[2] == "_mh_execute_header":
+                base = a
+            addrs.append(a)
+            names.append(p[2])
+    if base is None:
+        base = 0x100000000
+    return base, addrs, names
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("trace")
+    ap.add_argument("--min-ms", type=float, default=50.0)
+    ap.add_argument("--gap-s", type=float, default=2.0)
+    ap.add_argument("--from-s", type=float, default=0.0)
+    ap.add_argument("--to-s", type=float, default=1e12)
+    ap.add_argument("--symbols")
+    ap.add_argument("--frames", action="store_true", help="list every stall frame")
+    ap.add_argument("--top", type=int, default=15)
+    ap.add_argument("--event-min-ms", type=float, default=300.0, help="events below this total are listed as 'small'")
+    a = ap.parse_args()
+    rows = load(a.trace, int(a.from_s * 1e6), int(a.to_s * 1e6))
+    if len(rows) < 2:
+        print("no samples")
+        return 1
+    # Sample weights: the time to the next sample (a tick that ran late covers the gap).
+    frames = []   # (t_start_us, t_end_us, first_row, last_row_exclusive)
+    start_i = 0
+    for i in range(1, len(rows)):
+        if rows[i][9] != rows[i - 1][9]:
+            frames.append((rows[start_i][0], rows[i][0], start_i, i))
+            start_i = i
+    total_us = rows[-1][0] - rows[0][0]
+    stalls = [f for f in frames[1:] if (f[1] - f[0]) / 1000.0 >= a.min_ms]
+    print("trace %.1f s, %d samples, %d presented frames, %d stall frames >= %.0f ms (%.1f s, %.1f %% of the run)" % (
+        total_us / 1e6, len(rows), len(frames), len(stalls), a.min_ms, sum(f[1] - f[0] for f in stalls) / 1e6,
+        100.0 * sum(f[1] - f[0] for f in stalls) / max(1, total_us)))
+    events = []
+    for f in stalls:
+        if events and f[0] - events[-1][-1][1] <= a.gap_s * 1e6:
+            events[-1].append(f)
+        else:
+            events.append([f])
+    sym = load_symbols(a.symbols) if a.symbols else None
+    grand = collections.Counter()
+    grand_aux = collections.Counter()
+    hot = collections.Counter()
+    hot_n = 0
+    n_big = 0
+    small = collections.Counter()
+    small_n = 0
+
+    def charge(f, into, aux):
+        for i in range(f[2], f[3]):
+            r = rows[i]
+            w = (rows[i + 1][0] if i + 1 < len(rows) else r[0]) - r[0]
+            c = cause(r[1], r[2], r[3])
+            into[c] += w
+            if r[6]:
+                aux["compile worker busy"] += w
+            if r[7]:
+                aux["urgent compile busy"] += w
+            if r[4]:
+                aux["I/O worker busy (read)"] += w
+            if r[5]:
+                aux["I/O worker busy (read-ahead)"] += w
+            if sym and c in ("guest: lifted code", "guest: kernel shim", "guest: pusher", "guest: zpack decode") and r[10]:
+                hot[r[10]] += w
+
+    for ev in events:
+        ec, ea = collections.Counter(), collections.Counter()
+        for f in ev:
+            charge(f, ec, ea)
+        tot = sum(f[1] - f[0] for f in ev)
+        if tot / 1000.0 < a.event_min_ms:
+            small.update(ec)
+            small_n += 1
+            continue
+        n_big += 1
+        grand.update(ec)
+        grand_aux.update(ea)
+        top = ", ".join("%s %.0f" % (k, v / 1000.0) for k, v in ec.most_common(6))
+        print("event t=%.1f-%.1f s: %d stall frames, %.0f ms (max %.0f) | %s%s" % (
+            ev[0][0] / 1e6, ev[-1][1] / 1e6, len(ev), tot / 1000.0, max(f[1] - f[0] for f in ev) / 1000.0, top,
+            (" | meanwhile: " + ", ".join("%s %.0f" % (k, v / 1000.0) for k, v in ea.most_common(3))) if ea else ""))
+        if a.frames:
+            for f in ev:
+                fc, fa = collections.Counter(), collections.Counter()
+                charge(f, fc, fa)
+                print("    frame t=%.3f s %.0f ms: %s" % (f[0] / 1e6, (f[1] - f[0]) / 1000.0,
+                                                           ", ".join("%s %.0f" % (k, v / 1000.0) for k, v in fc.most_common(4))))
+    print()
+    print("causes over %d events (>= %.0f ms each), ms total and per event:" % (n_big, a.event_min_ms))
+    gt = sum(grand.values())
+    for k, v in grand.most_common():
+        print("  %-46s %9.0f %8.0f  %5.1f %%" % (k, v / 1000.0, v / 1000.0 / max(1, n_big), 100.0 * v / max(1, gt)))
+    print("  %-46s %9.0f %8.0f" % ("total", gt / 1000.0, gt / 1000.0 / max(1, n_big)))
+    if grand_aux:
+        print("helper threads busy during those stall frames (ms): " + ", ".join("%s %.0f" % (k, v / 1000.0) for k, v in grand_aux.most_common()))
+    if small_n:
+        print("small events (%d, %.0f ms): %s" % (small_n, sum(small.values()) / 1000.0,
+                                                 ", ".join("%s %.0f" % (k, v / 1000.0) for k, v in small.most_common(5))))
+    if sym and hot:
+        base, addrs, names = sym
+        fn = collections.Counter()
+        for off, w in hot.items():
+            j = bisect.bisect_right(addrs, base + off) - 1
+            # Past the last symbol by more than a function's worth: a system library (a trap or a libc routine).
+            outside = j == len(addrs) - 1 and base + off - addrs[j] > 0x100000
+            fn["(system libraries)" if outside else names[j] if j >= 0 else "?"] += w
+        ht = sum(fn.values())
+        print()
+        print("hottest guest-thread functions inside the stall frames (CPU zones only, %.0f ms):" % (ht / 1000.0))
+        for k, v in fn.most_common(a.top):
+            print("  %-60s %8.0f ms %5.1f %%" % (k[:60], v / 1000.0, 100.0 * v / max(1, ht)))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

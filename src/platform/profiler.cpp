@@ -267,8 +267,8 @@ SceneClass Profiler::classify(const Scene& s) const {
     if (!s.hgframe.count() || share(s.guest, kGuestStates, {kWaitObject}) >= 0.5 ||
         share(s.guest, kGuestStates, {kWaitRing}) >= 0.3 || gp50 >= 120)
         return kClsLoading;
-    if (share(s.guest, kGuestStates, {kShim}) >= 0.35) return kClsMovie;
-    if (share(s.render, kRenderPhases, {kParse, kState, kVertex, kTexture, kRecord, kSubmit}) < 0.15 && gp50 <= 17.5)
+    if (share(s.guest, kGuestStates, {kShim, kIo, kZpack}) >= 0.35) return kClsMovie;   // kIo/kZpack: shim time before rc11
+    if (share(s.render, kRenderPhases, {kParse, kState, kVertex, kTexture, kRecord, kSubmit, kTexDecode}) < 0.15 && gp50 <= 17.5)
         return kClsMenu;
     return kClsGameplay;
 }
