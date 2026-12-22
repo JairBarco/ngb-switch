@@ -39,7 +39,8 @@ tap down
 tap down
 tap down
 tap left
-note Save page: Save to file
+note Save page (past Lab and Info): Save to file
+tap zr
 tap zr
 tap zr
 tap a

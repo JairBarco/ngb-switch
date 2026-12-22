@@ -78,6 +78,9 @@
 #include "guest_rate.hpp"
 #include "thread_cores.hpp"
 #include "env_file.hpp"
+#include "env_edit.hpp"
+#include "log_bundle.hpp"
+#include <ctime>
 #include "xbox_pad_bridge.hpp"
 #if NGB_HAVE_PGRAPH_VK
 #include "vk_compositor.hpp"
@@ -226,9 +229,16 @@ struct GameAudio {
         return true;
     }
     // Room reverb (ADR 0047): the Settings toggle, unless ngb-env.txt says NGB_APU_REVERB=1 (on) or =0 (off).
+    // Settings > Experiments changes the override live: reverb_ab_live holds the new value ("" = no override) and wins over
+    // the launch environment from then on (the process environment is not modified).
     bool room_reverb = false;
+    bool reverb_ab_set = false;
+    std::string reverb_ab_live;
     void set_room_reverb(bool setting) {
-        const dev::ApuAbFlags ab = dev::ApuAbFlags::from_env();
+        const dev::ApuAbFlags ab = dev::ApuAbFlags::parse([this](const char* k) -> const char* {
+            if (reverb_ab_set && std::strcmp(k, "NGB_APU_REVERB") == 0) return reverb_ab_live.empty() ? nullptr : reverb_ab_live.c_str();
+            return std::getenv(k);
+        });
         const bool on = ab.reverb_off ? false : (ab.reverb || setting);
         if (engine) engine->set_reverb(on);
         room_reverb = on;
@@ -1216,6 +1226,45 @@ int main(int argc, char** argv) {
                   " gpu_mhz=" + std::to_string(b.hz[1] / 1000000u) + " emc_mhz=" + std::to_string(b.hz[2] / 1000000u));
     };
     session.on_saved = [&](const std::string& p) { milestone(ms::kSettingsSaved, "path=" + p); };
+    {   // Settings > Experiments (Lab tab): the A/B switches of ngb-env.txt and Export logs (src/platform/env_edit.hpp, log_bundle.hpp).
+        std::vector<std::string> launch;
+        for (const overlay::Experiment& e : overlay::experiments()) {
+            const char* v = std::getenv(e.key);
+            launch.emplace_back(v ? v : "");
+        }
+        session.menu().set_experiment_values(launch);
+        const std::string env_path = root + "/ngb-env.txt";
+        session.menu().hooks.experiment = [&, env_path](const std::string& key, const std::string& value, bool live, std::string* err) {
+            platform::PosixFileOps fs;
+            if (!platform::env_file_set(fs, env_path, key, value, err)) {
+                diag_note("EXPERIMENT_FAIL key=" + key + " reason=" + (err ? *err : std::string()));
+                return false;
+            }
+            if (live && key == "NGB_APU_REVERB") {
+                audio.reverb_ab_set = true;
+                audio.reverb_ab_live = value;
+                audio.set_room_reverb(session.applied().audio.room_reverb);
+            }
+            diag_note("EXPERIMENT key=" + key + " value=" + (value.empty() ? std::string("default") : value) +
+                      (live ? " applied=now" : " applied=restart"));
+            return true;
+        };
+        session.menu().hooks.export_logs = [&](std::string* r) {
+            diag_log.flush();   // the newest counters go into the bundle
+            char stamp[32];
+            const std::time_t t = std::time(nullptr);
+            std::tm tmv{};
+            if (localtime_r(&t, &tmv)) std::strftime(stamp, sizeof stamp, "%Y%m%d-%H%M%S", &tmv);
+            else std::snprintf(stamp, sizeof stamp, "%llu", static_cast<unsigned long long>(t));
+            platform::PosixFileOps fs;
+            std::string path, err;
+            const bool ok = platform::export_logs(fs, root, stamp, std::string("ngb-switch logs ") + version + " exported " + stamp,
+                                                  &path, &err);
+            *r = ok ? path : err;
+            diag_note(ok ? "LOGS_EXPORTED path=" + path : "LOGS_EXPORT_FAIL reason=" + err);
+            return ok;
+        };
+    }
     // OC-2: apply / re-assert / failure lines with stock, target and effective (read-back) MHz.
     session.on_overclock_event = [&](const std::string& l) { milestone("OC_EVENT", l); diag_note(l); };
     // F2: the renderer's quality follows the active graphics profile (internal resolution as a scale of the title's

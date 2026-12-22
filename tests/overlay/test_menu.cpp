@@ -586,8 +586,8 @@ TEST(navigation_wraps_skips_and_remembers_focus) {
     CHECK(m.page() == Page::Graphics && m.focus() == 0);
     m.handle(Nav::PageNext);
     CHECK(m.focus() == 1);  // remembered per page
-    for (int i = 0; i < 6; ++i) m.handle(Nav::PagePrev);
-    CHECK(m.page() == Page::Performance);  // wrapped around the six pages
+    for (int i = 0; i < 7; ++i) m.handle(Nav::PagePrev);
+    CHECK(m.page() == Page::Performance);  // wrapped around the seven pages
     CHECK(page_name(Lang::En, Page::Save) == std::string("Save"));
 }
 
@@ -981,4 +981,103 @@ TEST(rc10_1_info_page_explains_the_game_speed_cadence) {
     const auto vt = t.items(Page::Info);
     CHECK(label_of(vt, "Game speed") && label_of(vt, "Game speed")->value == "30 locked");
     CHECK(label_of(vt, "30 locked, game logic at full speed") != nullptr);
+}
+
+// Experiments page ("Lab" tab): each row writes one ngb-env.txt key through hooks.experiment; restart-required rows are
+// counted against the launch values; the live one (room reverb) is marked "applies now".
+TEST(experiments_page_writes_keys_and_counts_restarts) {
+    Menu m = make();
+    struct Call { std::string key, value; bool live; };
+    std::vector<Call> calls;
+    bool fail = false;
+    m.hooks.experiment = [&](const std::string& k, const std::string& v, bool live, std::string* err) {
+        if (fail) { *err = "CommitFailed"; return false; }
+        calls.push_back({k, v, live});
+        return true;
+    };
+    std::vector<std::string> boot(experiments().size());
+    boot[6] = "0";       // NGB_RENDER_SPLIT=0 from the file at launch
+    boot[8] = "zoh";     // a hand-written value outside the list
+    m.set_experiment_values(boot);
+    m.set_page(Page::Experiments);
+    auto it = m.items();
+    CHECK(it.front().field == Field::ExpIntro && !it.front().focusable);
+    CHECK(find_item(it, Field::ActExportLogs) == nullptr);   // no export hook: no row
+    CHECK(find_item(it, Field::ExpRestart) == nullptr);
+    const ItemView* shadows = find_item(it, Field::Exp4);
+    CHECK(shadows && shadows->label == "Shadow path (NGB_PGRAPH_SHADOWS)" && shadows->value == "Default");
+    CHECK(shadows->policy == ApplyPolicy::Later);
+    CHECK(find_item(it, Field::Exp7)->policy == ApplyPolicy::Immediate);   // NGB_APU_REVERB: live
+    CHECK(find_item(it, Field::Exp6)->value == "Off");
+    CHECK(find_item(it, Field::Exp8)->value == "zoh");
+    CHECK(experiments().size() <= static_cast<std::size_t>(kMaxExperiments));
+
+    m.set_focus(5);   // intro + 4: the shadows row
+    CHECK(m.items()[m.focus()].field == Field::Exp4);
+    m.handle(Nav::Right);
+    CHECK(calls.size() == 1 && calls[0].key == "NGB_PGRAPH_SHADOWS" && calls[0].value == "map" && !calls[0].live);
+    CHECK(m.experiment_value(4) == "map" && m.experiments_restart_count() == 1);
+    CHECK(m.status() == "Saved to ngb-env.txt: restart needed");
+    it = m.items();
+    CHECK(find_item(it, Field::Exp4)->changed && find_item(it, Field::ExpRestart) != nullptr);
+    CHECK(find_item(it, Field::ExpRestart)->label == "Restart needed: 1 change(s) apply at the next start");
+    m.handle(Nav::Left);   // back to Default: the key leaves the file, no restart pending
+    CHECK(calls.back().value.empty() && m.experiments_restart_count() == 0);
+
+    m.set_value(Field::Exp7, 1);   // room reverb forced on: live, not a restart
+    CHECK(calls.back().key == "NGB_APU_REVERB" && calls.back().value == "1" && calls.back().live);
+    CHECK(m.experiments_restart_count() == 0 && m.status() == "Applied now, saved to ngb-env.txt");
+
+    m.set_value(Field::Exp6, 0);   // NGB_RENDER_SPLIT back to Default: differs from launch
+    CHECK(m.experiments_restart_count() == 1);
+    m.set_focus(9);   // the resampler row with the hand-written value: a step lands on the list
+    m.handle(Nav::Right);
+    CHECK(m.experiment_value(8) == "");
+
+    fail = true;      // a failed write keeps the old value and says why
+    const std::size_t n = calls.size();
+    m.set_value(Field::Exp1, 1);
+    CHECK(calls.size() == n && m.experiment_value(1).empty() && m.status() == "Could not write ngb-env.txt: CommitFailed");
+    fail = false;
+    m.set_value(Field::Exp1, 1);
+    m.handle(Nav::Reset);   // X on the focused row (resampler): Default
+    CHECK(m.experiment_value(1) == "64");
+    // settings.toml is untouched by the page
+    CHECK(!m.dirty() && m.pending_count() == 0);
+}
+
+TEST(experiments_page_without_hooks_is_read_only) {
+    Menu m = make();
+    m.set_page(Page::Experiments);
+    const auto it = m.items();
+    CHECK(it.size() == experiments().size() + 1);
+    for (const ItemView& v : it) CHECK(!v.focusable && (v.policy == ApplyPolicy::ReadOnly));
+    m.set_value(Field::Exp0, 1);
+    CHECK(m.experiment_value(0).empty());
+}
+
+TEST(export_logs_shows_the_path_or_the_reason) {
+    Menu m = make();
+    bool ok = false;
+    m.hooks.experiment = [](const std::string&, const std::string&, bool, std::string*) { return true; };
+    m.hooks.export_logs = [&](std::string* r) {
+        *r = ok ? "sdmc:/switch/ngb-switch/ngb-logs-20261222-041500.txt" : "TmpWriteFailed";
+        return ok;
+    };
+    m.set_page(Page::Experiments);
+    auto it = m.items();
+    CHECK(it.back().field == Field::ActExportLogs && it.back().label == "Export logs (one file to send)");
+    m.set_focus(static_cast<int>(it.size()) - 1);
+    m.handle(Nav::Accept);
+    CHECK(m.status() == "Export failed: TmpWriteFailed" && m.exported_path().empty());
+    ok = true;
+    m.handle(Nav::Accept);
+    CHECK(m.status() == "Logs saved: sdmc:/switch/ngb-switch/ngb-logs-20261222-041500.txt");
+    m.update(9000);
+    CHECK(m.status().empty());
+    CHECK(m.items().back().label == "Logs saved: sdmc:/switch/ngb-switch/ngb-logs-20261222-041500.txt");
+    m.set_value(Field::LargeText, 0);
+    m.set_value(Field::Language, 2);   // Spanish
+    CHECK(page_name(m.lang(), Page::Experiments) == std::string("Lab"));
+    CHECK(m.items().back().label == "Registros guardados: sdmc:/switch/ngb-switch/ngb-logs-20261222-041500.txt");
 }

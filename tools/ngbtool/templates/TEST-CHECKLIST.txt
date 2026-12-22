@@ -66,11 +66,24 @@ What is new in rc11 (since rc10)
     non-blocking file reads (A/B list below). Diag: GFRAME_VBL (frame spacing) and the file-read blocked time split in
     sync / stolen / worker wait.
 
+Settings > Lab (Experiments) and Export logs
+---------------------------------------------
+  - Open the menu (hold Minus+R), go to the Lab page (ZL/ZR). Each row is one A/B switch of the list below, with its key
+    in brackets; Left/Right changes it, X puts it back to Default (the line leaves ngb-env.txt). The app writes
+    ngb-env.txt for you and keeps every other line of it. Yellow (!) rows need a restart: quit to HOME and start
+    the game again ("Restart needed: N change(s)" shows until then). The green (+) row (room reverb) applies at once.
+  - Export logs (last row of the Lab page): writes ONE file, /switch/ngb-switch/ngb-logs-<date>-<time>.txt, with the
+    newest diag-NNN.txt, boot-ui.log, boot-stage.txt, boot.log and ngb-env.txt inside (counters and log text only; no
+    keys, no game data; at most 1 MiB). The row then shows the file's path. Use it at the end of each run (before
+    quitting) and send the ngb-logs file instead of the separate files.
+  - Check: changing a row and quitting shows the line in ngb-env.txt; Default removes it; Export logs shows a path and the
+    file is on the card.
+
 A/B recipes (one ngb-env.txt key per run)
 ------------------------------------------
 Only when we ask. Same save, same place, same 3-5 minutes. Run A has no ngb-env.txt. Run B has ONE line from the list
 and nothing else; delete the file after. Note each run's diag-NNN.txt (the number is in boot-ui.log, DIAG_LOG) and tell us
-which run was better. Make the file on a computer: a plain-text file named exactly ngb-env.txt (not .txt.txt) in
+which run was better. Easiest: set the one switch on the Settings > Lab page and restart. Or make the file on a computer: a plain-text file named exactly ngb-env.txt (not .txt.txt) in
 switch/ngb-switch/, one KEY=VALUE per line. An unknown key is ignored (boot log: ENV_FILE ... skipped=).
 
   NGB_APU_VP=guest          sound chip on the game thread (rc9 timing): do breaks come back?
@@ -140,11 +153,14 @@ Report template (copy it into your message)
   Launch:               application mode (held R)? yes/no; or the NSP from the HOME menu
   Tests 1-12:           PASS / FAIL / SKIP with a note each
   Crash or freeze:      what you saw, in which scene, how many minutes in
-  Files attached:       boot-ui.log, the newest logs/diag-NNN.txt (and the one before after a crash), ngb-env.txt if you
-                        made one, a photo of the screen if something looked wrong
+  Files attached:       the ngb-logs-<date>-<time>.txt file (Settings > Lab > Export logs) for each run; or boot-ui.log,
+                        the newest logs/diag-NNN.txt (and the one before after a crash), ngb-env.txt if you made one;
+                        a photo of the screen if something looked wrong
 
 What to send back
 -----------------
+  - Easiest: send the ngb-logs file. Settings > Lab > Export logs writes /switch/ngb-switch/ngb-logs-<date>-<time>.txt
+    (all the files below in one, size-capped). After a crash, when the menu cannot be opened, send the files below.
   - /switch/ngb-switch/boot-ui.log
   - the newest /switch/ngb-switch/logs/diag-NNN.txt (and diag-NNN.old.txt files)
   - /switch/ngb-switch/ngb-env.txt, if you made one

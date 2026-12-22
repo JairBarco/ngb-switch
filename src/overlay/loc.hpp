@@ -182,7 +182,28 @@ namespace ngb::overlay {
     X(PerfGpu, "GPU", "GPU") \
     X(PerfLate, "late", "tardíos") \
     X(PerfMode, "mode", "modo") \
-    X(PerfNoData, "no data yet", "sin datos aún")
+    X(PerfNoData, "no data yet", "sin datos aún") \
+    X(PageExperiments, "Lab", "Lab") \
+    X(ExpIntro, "Experiments: A/B switches for test runs (ngb-env.txt)", "Experimentos: interruptores A/B para pruebas (ngb-env.txt)") \
+    X(ExpRestart, "Restart needed: {0} change(s) apply at the next start", "Hay que reiniciar: {0} cambio(s) se aplican al volver a iniciar") \
+    X(ExpDefault, "Default", "Por defecto") \
+    X(ExpStagingKeep, "Keep upload memory", "Mantener memoria de subida") \
+    X(ExpIoScene, "Scene read-ahead", "Lectura anticipada de escena") \
+    X(ExpIoNonblock, "Non-blocking disc reads", "Lecturas de disco sin bloqueo") \
+    X(ExpFsrMovie, "Movie upscaling", "Escalado de vídeos") \
+    X(ExpBumpmap, "Bump mapping", "Relieve (bump mapping)") \
+    X(ExpShadows, "Shadow path", "Ruta de sombras") \
+    X(ExpDrawWait, "Wait for new shaders", "Esperar shaders nuevos") \
+    X(ExpRenderSplit, "Render thread split", "Render en hilo aparte") \
+    X(ExpReverb, "Room reverb override", "Forzar reverberación") \
+    X(ExpSrc, "Audio resampler", "Remuestreo de audio") \
+    X(ExpPaceGrace, "Pacing grace (ms)", "Margen de ritmo (ms)") \
+    X(ActExportLogs, "Export logs (one file to send)", "Exportar registros (un archivo)") \
+    X(StatusExpLive, "Applied now, saved to ngb-env.txt", "Aplicado ya, guardado en ngb-env.txt") \
+    X(StatusExpLater, "Saved to ngb-env.txt: restart needed", "Guardado en ngb-env.txt: hay que reiniciar") \
+    X(StatusExpFailed, "Could not write ngb-env.txt: {0}", "No se pudo escribir ngb-env.txt: {0}") \
+    X(StatusExported, "Logs saved: {0}", "Registros guardados: {0}") \
+    X(StatusExportFailed, "Export failed: {0}", "Error al exportar: {0}")
 
 enum class Str : int {
 #define X(id, en, es) id,

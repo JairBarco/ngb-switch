@@ -97,7 +97,12 @@ rc11 REPLACES rc10 (same title ID): install it over the old one the same way (sa
   - Diag logs now also carry GPU_PASSES, VK_FEATURES, ICALL, stage counts in PIPELINES, HITCH causes, OC_RESTORE and
     OC_LEAK_DETECTED lines (please send the newest diag-NNN.txt as before).
 
-Switches for troubleshooting (a line in ngb-env.txt, one per test run; delete the file to go back to normal)
+  - Settings > Lab (Experiments): the A/B switches below can be set in the menu; the app writes ngb-env.txt for you
+    (other lines kept) and says when a restart is needed. Export logs on the same page bundles the logs into one file,
+    /switch/ngb-switch/ngb-logs-<date>-<time>.txt, and shows its path: send that file.
+
+Switches for troubleshooting (a line in ngb-env.txt, one per test run; delete the file to go back to normal; or set them
+on the Settings > Lab page)
   NGB_APU_VP=guest        sound chip on the game thread again (rc9 timing)
   NGB_APU_SRC=linear      rc9 sound resampling (duller highs)
   NGB_APU_PACE=wall|guest sound pacing: wall clock, or the game's clock
@@ -187,7 +192,9 @@ Step 5. Where things are on the card
   /switch/ngb-switch/boot-ui.log     start-up milestones (safe to share)
   /switch/ngb-switch/boot-stage.txt  one line: the boot stage reached (safe to share)
   /switch/ngb-switch/boot.log        detailed boot log (names of files only, no game data; it can name game files)
+  /switch/ngb-switch/ngb-logs-*.txt  Settings > Lab > Export logs: the logs below in one file (safe to share)
   /switch/ngb-switch/ngb-env.txt     optional, not shipped: troubleshooting switches, one NGB_...=value per line.
+                                     Settings > Lab writes it for you (and Default removes a line).
                                      Only create it when a test step asks for it (TEST-CHECKLIST.txt step 11) or to undo the async pusher.
                                      How to make it: it is a plain text file, nothing else. On a computer, open the SD
                                      card, go into switch/ngb-switch/, make a new text file with a plain text editor
@@ -242,6 +249,9 @@ Follow TEST-CHECKLIST.txt in this folder, then see "How to report" below.
 
 How to report
 -------------
+Easiest: open the menu (hold Minus+R), go to the Lab page, choose "Export logs" and send the ngb-logs file it names
+(/switch/ngb-switch/ngb-logs-<date>-<time>.txt). It holds the newest diag-NNN.txt, boot-ui.log, boot-stage.txt, boot.log
+and ngb-env.txt (counters and log text only, no keys, no game data). If the game crashed or the menu cannot be opened:
 Send these, all in /switch/ngb-switch/ on the card (and ngb-env.txt if you made one) (counters, timings and file names only, no game data):
   boot-ui.log, boot-stage.txt, boot.log and logs/diag-NNN.txt (details below).
   /switch/ngb-switch/logs/diag-NNN.txt   the run's diagnostics; send the newest one, plus the one before it after a crash.
