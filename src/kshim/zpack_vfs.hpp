@@ -135,12 +135,13 @@ struct ZpackOptions {
     uint32_t readahead_base = 4;         // sequential read-ahead window in blocks (0 = off), doubling per
     uint32_t readahead_max = 16;         // sequential read up to this many
     size_t pattern_lookahead = 16;       // recorded-list pairs queued ahead of a matching demand read
-    // Scene prefetch (rc11 P3, docs/architecture/IO_PREFETCH.md): with a list split into "#scene" segments, the active
-    // scene's pairs are queued up to `scene_window` ahead of the guest (bounded memory: at most half the general tier
+    // Scene prefetch (rc11 P3, docs/architecture/IO_PREFETCH.md): with a list split into "#scene" segments, on top of
+    // the plain lookahead, the active scene's pairs are queued up to `scene_window` ahead of the guest (bounded memory: at most half the general tier
     // at 128 KiB blocks), never into the next segment; a scene change drops the old scene's queued blocks. 0 = the
     // plain `pattern_lookahead` behaviour even on a segmented list.
     size_t scene_window = 64;
     size_t scene_min_pairs = 8;          // shorter segments (a stream that started alone) never switch the scene
+    size_t scene_head = 4;               // a read of a segment's first pairs switches to it even when cached
     uint32_t scene_gap_ms = 1000;        // learner: a first-touch read after this long without one starts a segment
                                          // (0 = no marks written)
     uint32_t slow_block_us = 0;          // harness A/B only: host sleep per block read from the backend (slow card)

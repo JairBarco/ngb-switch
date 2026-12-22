@@ -264,20 +264,25 @@ public:
         return true;
     }
 
-    // Scene mode (lists with segments). `missed`: the read missed the decoded-block cache. Segments shorter than
-    // `min_pairs` (streams that started on their own) neither switch the scene nor ask for anything. A cache miss in
-    // another segment switches to it (`switched` = true); a read in the active segment asks for the pairs up to
-    // `window` ahead of it that were not asked for yet, never past the segment's end. False if not listed.
-    bool on_demand_scene(const std::string& path, uint32_t block, bool missed, size_t window, size_t min_pairs,
-                         std::vector<Item>& out, bool& switched) {
+    // Scene mode (lists with segments), on top of the plain lookahead (which on_demand gives: `plain` gets up to
+    // `lookahead` following pairs, across marks). `missed`: the read missed the decoded-block cache. Segments shorter
+    // than `min_pairs` (streams that started on their own) never become the active scene. A read in another segment
+    // switches to it (`switched` = true) when it missed the cache or is one of the segment's first `head` pairs (the
+    // plain lookahead usually has the head cached already); a cached re-read further in (shared data) does not. A read
+    // in the active segment asks (`out`) for the pairs up to `window` ahead of it that were not asked for yet, never
+    // past the segment's end. False if not listed.
+    bool on_demand_scene(const std::string& path, uint32_t block, bool missed, size_t lookahead, size_t window,
+                         size_t min_pairs, size_t head, std::vector<Item>& plain, std::vector<Item>& out,
+                         bool& switched) {
         switched = false;
         size_t at = 0;
         if (!find(path, block, at)) return false;
+        for (size_t k = at + 1; k < items_.size() && k <= at + lookahead; ++k) plain.push_back(items_[k]);
         if (starts_.empty()) return true;
         const size_t s = scene_of(at), end = scene_end(s);
         if (end - scene_begin(s) < min_pairs) return true;
         if (s != active_) {
-            if (!missed) return true;  // a re-read of another scene's (cached) block: shared data, not a scene change
+            if (!missed && at - scene_begin(s) >= head) return true;
             active_ = s;
             frontier_ = at + 1;
             switched = true;

@@ -483,6 +483,7 @@ TEST(scene_prefetch_reads_the_scene_ahead_and_drops_the_old_one) {
     o.readahead_base = 0;  // isolate the list
     o.scene_window = 16;
     o.scene_min_pairs = 2;
+    o.pattern_lookahead = 1;  // the plain lookahead still runs underneath (one pair)
     PEnv e(o);
     const std::string a = zt::synth(6 * BS, 'm', 41), b = zt::synth(6 * BS, 't', 42);
     e.mem.put_file("sd/game/a.bin", zt::pack(a, 3));
@@ -499,17 +500,17 @@ TEST(scene_prefetch_reads_the_scene_ahead_and_drops_the_old_one) {
     std::atomic<bool> go{false};
     CHECK(e.worker.post([&](bool) { while (!go.load()) std::this_thread::yield(); }, false));
     const IVfs::Fd fa = e.open("sd/game/a.bin");
-    CHECK(e.read(fa, 0, 100) == a.substr(0, 100));  // miss in segment 0: queue a.bin 1..5, never b.bin
+    CHECK(e.read(fa, 0, 100) == a.substr(0, 100));  // segment 0's head: plain a.bin 1, scene a.bin 1..5, never b.bin
     ZpackStats s = e.z.stats();
     CHECK(s.scene_switches == 1 && s.scene_queued == 5);
     const IVfs::Fd fb = e.open("sd/game/b.bin");
-    CHECK(e.read(fb, 0, 100) == b.substr(0, 100));  // miss in segment 1: switch, queue b.bin 1..5
+    CHECK(e.read(fb, 0, 100) == b.substr(0, 100));  // segment 1's head: switch, plain b.bin 1, scene b.bin 1..5
     go = true;
     e.worker.wait_idle();
     s = e.z.stats();
     CHECK(s.scene_switches == 2 && s.scene_queued == 10);
-    CHECK(s.scene_cancelled == 5);  // a.bin 1..5 dropped unread
-    CHECK(s.prefetch_decodes == 5);
+    CHECK(s.scene_cancelled == 4);  // a.bin 2..5 dropped unread (a.bin 1 came from the plain lookahead)
+    CHECK(s.prefetch_decodes == 6);
     bool same = true;
     for (uint32_t k = 1; k < 6; ++k) same &= e.read(fb, k * BS + 3, 64) == b.substr(k * BS + 3, 64);
     CHECK(same);
@@ -519,7 +520,7 @@ TEST(scene_prefetch_reads_the_scene_ahead_and_drops_the_old_one) {
     CHECK(e.read(fa, BS * 3 + 1, 10) == a.substr(BS * 3 + 1, 10));
     e.worker.wait_idle();
     s = e.z.stats();
-    CHECK(s.scene_switches == 3 && s.prefetch_decodes == 7);  // a.bin 4 and 5
+    CHECK(s.scene_switches == 3 && s.prefetch_decodes == 8);  // a.bin 4 and 5
     e.z.close(fa);
     e.z.close(fb);
 }

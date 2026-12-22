@@ -938,9 +938,13 @@ void ZpackVfs::after_read(Fd fd, const std::shared_ptr<Container>& c, uint64_t o
         const uint32_t blk = static_cast<uint32_t>(off >> shift);
         if (scene_mode_) {
             bool switched = false;
-            if (!pattern_.on_demand_scene(rel, blk, missed, opt_.scene_window, opt_.scene_min_pairs, next, switched)) return;
+            std::vector<io::PatternList::Item> plain;
+            if (!pattern_.on_demand_scene(rel, blk, missed, opt_.pattern_lookahead, opt_.scene_window,
+                                          opt_.scene_min_pairs, opt_.scene_head, plain, next, switched))
+                return;
             ++st_.pattern_hits;
             if (switched) ++scene_gen_, ++st_.scene_switches;  // queued blocks of the old scene are dropped
+            queue_items(c, rel, plain, 0);  // the plain lookahead first: the guest's nearest next reads
             st_.scene_queued += next.size();
             queue_items(c, rel, next, scene_gen_);
         } else if (pattern_.on_demand(rel, blk, opt_.pattern_lookahead, next)) {

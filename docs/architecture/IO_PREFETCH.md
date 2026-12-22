@@ -63,16 +63,17 @@ this run's demand reads is written to the list path every 20 s and at exit when 
 learner also writes a `#scene` line before a first-touch read that comes `io_scene_gap_ms` (1000, `NGB_IO_SCENE_GAP_MS`,
 0 = no marks) after the previous first-touch read, so each segment is one burst of new reads: one scene or zone load
 (`tools/ngb io-prefetch-list --scene-gap-ms` does the same from a trace, on guest time). Older builds read `#scene` as
-a comment. On a segmented list the plain 16-pair lookahead is replaced by:
+a comment. On a segmented list the plain 16-pair lookahead still runs, and on top of it:
 
-- a demand read that *missed* the decoded-block cache inside another segment of at least 8 pairs makes that segment the
-  active scene (a re-read of another scene's cached block, such as shared data, does not; shorter segments are streams
-  that started on their own, which the sequential detector handles);
+- a read inside another segment of at least 8 pairs makes that segment the active scene when it missed the decoded-block
+  cache or is one of the segment's first 4 pairs (the plain lookahead often has those cached already); a cached re-read
+  further in, such as shared data, does not; shorter segments are streams that started on their own, which the
+  sequential detector handles;
 - reads in the active scene queue its pairs up to 64 blocks (8 MiB, half the general tier) ahead of the guest, each
   pair once, never past the segment's end (the list's next segment is the next scene of the run that recorded it, not
   necessarily the next one now);
-- a scene switch bumps a generation: blocks queued for the old scene and not reached yet are dropped by the worker
-  (files not opened yet are not even opened).
+- a scene switch bumps a generation: scene blocks queued for the old scene and not reached yet are dropped by the
+  worker (files not opened yet are not even opened).
 
 All of it is background work on the I/O worker (below the guest's overlapped reads) into the same bounded cache, so the
 bytes a read returns and the guest-time completion points do not change (frames and audio are identical; checked on
