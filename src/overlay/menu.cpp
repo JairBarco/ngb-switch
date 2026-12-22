@@ -635,9 +635,14 @@ std::vector<ItemView> Menu::items(Page p) const {
         // rc10.1: the game logic runs at 60 Hz; the game-speed controller (ADR 0040) holds 60 where the scene is light enough and
         // drops to the exact 30 lock (two ticks a frame, still full speed) where it is not. The 2-tick option always locks 30.
         // The explanation goes on a row of its own: the label column has room for it, the value column does not.
-        const bool lock30 = profile_for(applied_, mode_).fps_mode == FpsMode::TwoTick30;
-        row(tr(L, Str::InfoGameSpeed), tr(L, lock30 ? Str::InfoGameSpeedLock : Str::InfoGameSpeedAuto));
-        row(tr(L, lock30 ? Str::InfoGameSpeedLockWhy : Str::InfoGameSpeedAutoWhy), "");
+        // "30 (no CPU saving)" (Present30) shows every second frame (swap interval 2) while the controller still runs the game
+        // logic as at 60: the screen never goes above 30, so the 60 / 30 text would be wrong there.
+        const FpsMode fm = profile_for(applied_, mode_).fps_mode;
+        const Str speed = fm == FpsMode::TwoTick30 ? Str::InfoGameSpeedLock : fm == FpsMode::Present30 ? Str::InfoGameSpeedCap : Str::InfoGameSpeedAuto;
+        const Str why = fm == FpsMode::TwoTick30 ? Str::InfoGameSpeedLockWhy
+                      : fm == FpsMode::Present30 ? Str::InfoGameSpeedCapWhy : Str::InfoGameSpeedAutoWhy;
+        row(tr(L, Str::InfoGameSpeed), tr(L, speed));
+        row(tr(L, why), "");
         row(tr(L, Str::InfoClocks), !oc_status_.empty() ? oc_status_
                                     : oc_active_ == OverclockProfile::Off ? std::string(tr(L, Str::InfoStock))
                                                                           : tr_fmt(L, Str::InfoOverclockOn, {to_string(oc_active_)}));
