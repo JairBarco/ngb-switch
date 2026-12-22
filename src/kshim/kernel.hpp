@@ -187,6 +187,12 @@ public:
         uint64_t async_stolen = 0;    // overlapped reads the completion point ran itself (the worker had not started)
         uint64_t nonblock_defers = 0;     // io_nonblock: completion points moved on because the read was not done
         uint64_t nonblock_fallbacks = 0;  // io_nonblock: completions that hit io_nonblock_max_us and waited as before
+        // io_nonblock: points that arrived (almost) no host time after the previous one (no guest thread was runnable:
+        // the clock jumped) and waited for the worker for up to a slice of host time first; the host time so spent.
+        uint64_t nonblock_paced = 0, nonblock_paced_ns = 0;
+        // blocked_ns by cause (the rest is worker_wait_ns): synchronous reads on the guest thread, and overlapped
+        // reads the completion point read itself (the worker had not started them).
+        uint64_t sync_blocked_ns = 0, stolen_blocked_ns = 0;
         bool nonblock_enabled = false;
         bool async_enabled = false, zpack_enabled = false, prefetch_enabled = false;
     };
@@ -513,7 +519,6 @@ private:
     NTSTATUS read_async(uint32_t h, FileState* f, uint32_t event, uint32_t apc, uint32_t apc_ctx, uint32_t iosb_va,
                         uint32_t buf, uint32_t len, uint64_t off, uint64_t size);
     void complete_async_one();
-    bool nonblock_redefer(uint64_t& first_point, bool& seen);  // io_nonblock: move a completion point on (io_->mu held)
     static void async_done_cb(void* kernel);
     NTSTATUS do_wait(const uint32_t* keys, uint32_t count, bool wait_all, bool alertable, uint32_t timeout_va, const char* who);
     NTSTATUS handle_key(uint32_t handle, uint32_t& key, const char* who);

@@ -4,7 +4,9 @@
 // (the stub's run_deferred) in issue order: IOSB, event, APC. Also: synchronous handles stay synchronous, a handle
 // closed before completion, a stopped worker cancels, and destruction with reads outstanding. Synthetic files only.
 #include <cstring>
+#include <chrono>
 #include <future>
+#include <thread>
 
 #include "kshim_test.hpp"
 
@@ -314,6 +316,108 @@ TEST(nonblock_flag_leaves_synchronous_reads_and_a_ready_read_alone) {
     // Off by default.
     AsyncEnv off;
     CHECK(!off.k.io_stats().nonblock_enabled);
+    e.k.NtClose(h);
+    e.k.NtClose(hs);
+}
+
+// Pacing (rc11 R10 follow-up): with no runnable guest thread the simulated clock jumps from point to point, so the
+// points would run through the whole bound of guest time while the worker has had no host time. Each such point
+// waits for the worker for up to one slice of host time first: guest time moves on no faster than the host's.
+TEST(nonblock_points_do_not_outrun_the_host_clock_when_the_guest_is_idle) {
+    KernelConfig c = nonblock_config(500000);
+    c.io_nonblock_slice_us = 1000;  // 1 ms slices
+    AsyncEnv e(true, c);
+    const uint32_t h = e.open("D:\\Media\\big.dat", 0), ev = e.event();
+    WorkerGate gate(*e.k.io_worker);
+    NTSTATUS s;
+    const auto r = e.issue(h, ev, 0, 0, 0, 4096, &s);
+    CHECK(s == st::PENDING);
+    const uint64_t g0 = e.sched.now;
+    const auto w0 = std::chrono::steady_clock::now();
+    std::thread rel([&] {
+        std::this_thread::sleep_for(std::chrono::milliseconds(40));  // the "SD card" takes 40 ms of host time
+        gate.release();
+    });
+    // The idle guest: nothing runs but the completion points.
+    int points = 0;
+    while (e.k.mem.rd32(r.iosb) == st::PENDING && points < 100000 && e.sched.run_next_deferred()) ++points;
+    rel.join();
+    const double host_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - w0).count();
+    const double guest_ms = static_cast<double>(e.sched.now - g0) / 10000.0;
+    CHECK(e.k.mem.rd32(r.iosb) == st::SUCCESS && e.bytes(r) == e.data.substr(0, 4096) && e.event_state(ev) == 1);
+    const auto io = e.k.io_stats();
+    CHECK(io.nonblock_fallbacks == 0 && io.async_stolen == 0);  // never reached the 500 ms bound, never read inline
+    CHECK(io.nonblock_paced > 0 && io.nonblock_defers >= 10);
+    CHECK(guest_ms <= host_ms + 5.0);  // not 500 ms of guest time in no host time
+    CHECK(guest_ms >= 10.0);
+    e.k.NtClose(h);
+    CHECK(e.fatals.empty());
+}
+
+TEST(nonblock_read_survives_its_handle_being_closed_while_the_point_moves_on) {
+    AsyncEnv e(true, nonblock_config());
+    const uint32_t h = e.open("D:\\Media\\big.dat", 0), ev = e.event();
+    WorkerGate gate(*e.k.io_worker);
+    NTSTATUS s;
+    const auto r = e.issue(h, ev, 0, 0, 100, 5000, &s);
+    CHECK(s == st::PENDING);
+    for (int i = 0; i < 3; ++i) CHECK(e.sched.run_next_deferred());
+    CHECK(e.k.NtClose(h) == st::SUCCESS);  // the request keeps the file object (and its fd) alive
+    for (int i = 0; i < 3; ++i) CHECK(e.sched.run_next_deferred());
+    CHECK(e.k.mem.rd32(r.iosb) == st::PENDING && e.sched.deferred.size() == 1);
+    gate.release();
+    e.k.io_worker->wait_idle();
+    CHECK(e.sched.run_deferred() == 1);
+    CHECK(e.k.mem.rd32(r.iosb) == st::SUCCESS && e.bytes(r) == e.data.substr(100, 5000) && e.event_state(ev) == 1);
+    CHECK(e.k.io_stats().async_completed == 1 && e.k.io_stats().async_cancelled == 0);
+    CHECK(e.fatals.empty());
+}
+
+TEST(nonblock_point_completes_a_read_the_stopped_worker_cancelled) {
+    // Shutdown with reads outstanding: the worker's stop() marks the queued reads cancelled; the next point completes
+    // each with STATUS_CANCELLED at once instead of moving on until the bound.
+    AsyncEnv e(true, nonblock_config());
+    const uint32_t h = e.open("D:\\Media\\big.dat", 0), ea = e.event(), eb = e.event();
+    WorkerGate gate(*e.k.io_worker);
+    NTSTATUS s;
+    const auto a = e.issue(h, ea, 0, 0, 0, 1000, &s);
+    const auto b = e.issue(h, eb, 0, 0, 2000, 1000, &s);
+    CHECK(e.sched.run_next_deferred() && e.sched.run_next_deferred());
+    CHECK(e.k.mem.rd32(a.iosb) == st::PENDING && e.k.mem.rd32(b.iosb) == st::PENDING);
+    std::thread stopper([&] { e.k.io_worker->stop(); });   // waits for the task in flight (the gate)
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    gate.release();
+    stopper.join();
+    const uint64_t defers = e.k.io_stats().nonblock_defers;
+    CHECK(e.sched.run_deferred() == 2);
+    CHECK(e.k.mem.rd32(a.iosb) == st::CANCELLED && e.k.mem.rd32(b.iosb) == st::CANCELLED);
+    CHECK(e.event_state(ea) == 1 && e.event_state(eb) == 1);
+    CHECK(e.k.io_stats().nonblock_defers == defers && e.k.io_stats().async_cancelled == 2);
+    CHECK(e.sched.deferred.empty());
+    e.k.NtClose(h);
+    CHECK(e.fatals.empty());
+}
+
+TEST(io_stats_split_blocked_time_by_cause) {
+    KernelConfig c = small_config();
+    c.io_slow_us = 3000;  // every read takes 3 ms of host time
+    AsyncEnv e(true, c);
+    const uint32_t hs = e.open("D:\\Media\\small.dat", fa::SYNCHRONOUS_IO_NONALERT);
+    NTSTATUS s;
+    e.issue(hs, 0, 0, 0, 0, 10, &s);
+    CHECK(s == st::SUCCESS);
+    auto io = e.k.io_stats();
+    CHECK(io.sync_blocked_ns >= 2500000 && io.stolen_blocked_ns == 0 && io.worker_wait_ns == 0);
+    const uint32_t h = e.open("D:\\Media\\big.dat", 0);
+    const uint32_t ev = e.event();
+    WorkerGate gate(*e.k.io_worker);
+    e.issue(h, ev, 0, 0, 0, 64, &s);
+    CHECK(s == st::PENDING && e.sched.run_deferred() == 1);  // the worker is held: the point reads it itself
+    io = e.k.io_stats();
+    CHECK(io.async_stolen == 1 && io.stolen_blocked_ns >= 2500000);
+    CHECK(e.k.io_summary().find("sync_blocked_ms=") != std::string::npos);
+    gate.release();
+    e.k.io_worker->wait_idle();
     e.k.NtClose(h);
     e.k.NtClose(hs);
 }
