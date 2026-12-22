@@ -82,6 +82,9 @@ void ngb_boot_set_pusher_thread_hook(void (*on_start)(void*), void* user);
 // Counters of the game's file I/O so far (reads, blocked_ms, max_stall_ms, zpack hit rate), one line, no names. Copies at
 // most size-1 bytes; returns 0 and an empty string when the kernel is not up. Safe to call from the presenter thread.
 int ngb_boot_io_summary(char* out, size_t size);
+// Missed indirect calls so far, one line "misses=N not_code=M" (rc11: a call to a target with no translated function is skipped with
+// eax = 0; any non-zero count in a diag names a lift gap to feed to the annotation set). Always 1.
+int ngb_boot_icall_summary(char* out, size_t size);
 // ADR 0041: the NV2A pusher line for the diag log (mode, watchdog fallbacks and reason, device-lock contention).
 // 0 before the runtime exists.
 int ngb_boot_pusher_summary(char* out, size_t size);
