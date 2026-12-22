@@ -709,3 +709,65 @@ TEST(rc10_1_verify_keeps_the_official_stock_when_the_os_moves_a_clock) {
     CHECK(c.stock_gpu_hz() == 460800000u);   // not 614: a later Off still goes to the official 460.8
     CHECK(c.select(OverclockProfile::Off, OpMode::Handheld) && f.gpu_hz == 460800000u);
 }
+
+namespace {
+// The boot sequence of main.cpp, step for step: read the clocks, compare them with the configuration in force, log and restore a
+// leak, then pick the baseline the controller works from.
+struct BootResult {
+    ClockLeak leak;
+    ClockBaseline base;
+    std::vector<std::string> log;   // OC_LEAK_DETECTED + the OC_RESTORE lines
+};
+BootResult boot_like_main(FakeClockBackend& f, uint32_t boot_conf, uint32_t accepted_conf) {
+    BootResult r;
+    const uint32_t boot_hz[3] = {f.cpu_hz, f.gpu_hz, f.emc_hz};
+    r.leak = check_boot_leak(boot_hz, official_baseline(boot_conf));
+    if (r.leak.leaked) {
+        r.log.push_back(clock_leak_line(r.leak, boot_conf));
+        restore_clocks(f, official_baseline(accepted_conf), "boot-leak", r.leak.dom, &r.log);
+    }
+    r.base = choose_baseline(accepted_conf, boot_hz, r.leak, boot_conf);
+    return r;
+}
+}  // namespace
+
+TEST(rc10_1_run_after_a_leaking_run_starts_from_the_official_config_and_cleans_up) {
+    // Run 1 ended without restoring: clkrst still holds 1785 / 614 for run 2.
+    FakeClockBackend f;
+    leaked(f);
+    f.gpu_hz = 614400000u;
+    const BootResult b = boot_like_main(f, kHandheldDefault, kHandheldOfficial);
+    // Baseline is the official configuration, never the leaked read-back.
+    CHECK(std::string(b.base.source) == "official");
+    CHECK(b.base.hz[0] == 1020000000u && b.base.hz[1] == 460800000u && b.base.hz[2] == 1600000000u);
+    // The leak is logged once, and a restore was issued for the leaked domains.
+    CHECK(b.leak.leaked && b.leak.dom[0] && b.leak.dom[1]);
+    CHECK(has_line(b.log, "OC_LEAK_DETECTED cpu_mhz=1785>1020 gpu_mhz=614>307"));
+    CHECK(has_line(b.log, "OC_RESTORE where=boot-leak dom=cpu from_mhz=1785 to_mhz=1020"));
+    CHECK(has_line(b.log, "OC_RESTORE where=boot-leak dom=gpu from_mhz=614 to_mhz=461"));
+    CHECK(f.cpu_hz == 1020000000u && f.gpu_hz == 460800000u);
+    // The profile of run 2 plans from the official stock.
+    OverclockController c(f);
+    c.set_baseline(b.base);
+    CHECK(c.select(OverclockProfile::Mild, OpMode::Handheld));
+    CHECK(c.stock_cpu_hz() == 1020000000u && c.stock_gpu_hz() == 460800000u);
+    // A clean run does not log a leak and writes nothing at boot.
+    FakeClockBackend g;
+    g.cpu_hz = 1020000000u; g.gpu_hz = 307200000u; g.emc_hz = 1331200000u;
+    const BootResult clean = boot_like_main(g, kHandheldDefault, kHandheldOfficial);
+    CHECK(!clean.leak.leaked && clean.log.empty() && g.calls.empty());
+}
+
+TEST(rc10_1_off_after_a_leaking_run_restores_the_stock_not_the_leftover) {
+    FakeClockBackend f;
+    leaked(f);
+    f.gpu_hz = 614400000u;
+    const BootResult b = boot_like_main(f, kHandheldDefault, kHandheldOfficial);
+    OverclockController c(f);
+    c.set_baseline(b.base);
+    CHECK(c.select(OverclockProfile::High, OpMode::Handheld));
+    CHECK(f.cpu_hz > 1020000000u);
+    CHECK(c.select(OverclockProfile::Off, OpMode::Handheld));
+    CHECK(f.cpu_hz == 1020000000u && f.gpu_hz == 460800000u && !c.changed());
+    CHECK(has_line(c.drain_events(), "OC_RESTORE where=off dom=cpu"));
+}
