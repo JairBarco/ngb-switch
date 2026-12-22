@@ -482,6 +482,11 @@ bool GameFrames::take_gpu(GpuFrameRef* out) {
     return true;
 }
 
+bool GameFrames::gpu_fresh() const {
+    std::lock_guard<std::mutex> g(impl_->slot_mu);
+    return impl_->gpu_fresh;
+}
+
 bool GameFrames::gpu_present() const { return impl_->gpu_on.load(std::memory_order_acquire); }
 
 void GameFrames::set_gpu_present(bool on) {

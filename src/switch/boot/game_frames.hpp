@@ -99,6 +99,7 @@ public:
     // hands out the newest one not taken yet; it stays "held" (the renderer never overwrites it) until a newer one is
     // taken, so the presenter can show it again between flips. False if none.
     bool take_gpu(GpuFrameRef* out);
+    bool gpu_fresh() const;   // a snapshot is waiting for take_gpu() (the presenter's grace window peeks; nothing is taken)
     bool gpu_present() const;
     void set_gpu_present(bool on);   // off: back to readback per flip (the presenter's GPU path failed)
     // Tests: the snapshot function used on the GPU path (start_vulkan sets VkNvRenderer::snapshot).

@@ -174,8 +174,9 @@ TEST(gpu_path_hands_out_snapshots_and_protects_the_held_image) {
     CHECK(!gf.take_gpu(&f));
     ngbt_nv::Stream s = ngbt_nv::scene_clear();
     feed(gf, s);
+    CHECK(gf.gpu_fresh() && gf.gpu_fresh());     // the grace window's peek takes nothing
     CHECK(gf.take_gpu(&f) && f.image == 100u && f.w == ngbt_nv::kW);
-    CHECK(!gf.take_gpu(&f));                     // taken once
+    CHECK(!gf.take_gpu(&f) && !gf.gpu_fresh());  // taken once
     ngb::overlay::Image cpu;
     CHECK(!gf.take(cpu));                        // no readback on the GPU path
     ngbt_nv::Stream s2 = ngbt_nv::scene_clear();
