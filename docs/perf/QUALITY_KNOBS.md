@@ -250,7 +250,8 @@ scale (levels 1 and 4).
 Diagnostics: `STABLE30_MODE on|off avail=0x.. floor=..` when the mode changes; one `STABLE30 step=down|up level=N (name)
 from=M scale= msaa= pcf= aniso= fsr=` line per step (`step=revert` for an undone run); in every diag block `STABLE30
 on|off level=N time_s=0:s,1:s,2:s,3:s,4:s,5:s down=N up=N reverts=N windows=N late_windows=N cpu_bound=N frames=N
-late_frames=N judder=N lockout_ms=N down_lockout_ms=N avail=0x..`. `Stable30Controller::level_times()` is the `time_s=` value on its own, for other diag lines. The overlay's
+late_frames=N judder=N lockout_ms=N down_lockout_ms=N avail=0x..`. The level in force is published to the UNDER30 lines (`gfx::stable30_publish_level`, `src/gfx/stable30_under30.hpp`;
+-1 while the mode is off), which print the frame time at each level per scene class ([UNDER30.md](UNDER30.md)). The overlay's
 Info page shows "Stable 30 (EXPERIMENTAL): off" or "level N (name)".
 
 Harness (local): `NGB_STABLE30=1` runs the same controller in `src/pgraph/host_frames.cpp` (`NGB_STABLE30_FLOOR`,

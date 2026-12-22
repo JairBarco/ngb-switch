@@ -16,6 +16,7 @@
 #include "vk_loader.hpp"
 #include "../gfx/quality_map.hpp"
 #include "../gfx/stable30.hpp"
+#include "../gfx/stable30_under30.hpp"
 #include "../overlay/session.hpp"
 #include "../platform/input_map.hpp"
 #include "vk_compositor.hpp"
@@ -265,6 +266,7 @@ struct HostFrames::Impl final : PgraphTap::Consumer {
         bool f = false;
         const gfx::NvQuality q = gfx::stable30_apply(s30_base, s30.level(), s30_floor, &f);
         vk.set_quality(q);
+        gfx::stable30_publish_level(true, s30.level());   // under30: level=
         fsr = s30_fsr_base || f;
         std::fprintf(stderr, "[pgraph] STABLE30 step=%s flip=%llu level=%d (%s) from=%d scale=%.3f msaa=%d pcf=%d aniso=%d fsr=%d %s\n",
                      what, (unsigned long long)flips, s30.level(), s30.level_name(), before,
@@ -543,7 +545,9 @@ std::unique_ptr<HostFrames> HostFrames::start(const Options& o, std::string* err
             impl->compositor.set_fsr_prewarm(true);
             std::fprintf(stderr, "[pgraph] STABLE30 on avail=0x%x floor=%.3f gpu_gate_ms=%.1f\n", impl->s30.available(),
                          impl->s30_floor, impl->s30.config().gpu_gate_ms);
+            gfx::stable30_publish_level(true, 0);   // under30: level= (the controller starts at the preset)
             if (const char* v = std::getenv("NGB_STABLE30_LEVEL")) {
+                gfx::stable30_publish_level(true, std::max(0, std::min(gfx::kStable30Levels - 1, std::atoi(v))));
                 impl->s30_on = false;   // pinned: no controller
                 bool f = false;
                 q = gfx::stable30_apply(q, std::atoi(v), impl->s30_floor, &f);
