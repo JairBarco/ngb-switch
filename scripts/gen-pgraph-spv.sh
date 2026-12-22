@@ -24,6 +24,10 @@ sh "$tree/src/pgraph/shaders/make_spec_combiner.sh" "$tree/src/gfx/shaders/uber_
 sh "$tree/src/pgraph/shaders/make_pgraph_frag.sh" "$out/spec_combiner.frag" "$tree/src/pgraph/shaders/pgraph_tex.glsl" \
   "$out/pgraph_spec.frag"
 "$glslang" -V --quiet --vn kPgraphSpecFragSpv -o "$out/pgraph_spec_frag_spv.h" "$out/pgraph_spec.frag"
+# Bump-env twin of the uber fragment shader (NGB_PGRAPH_BUMPMAP=1; pgraph.frag and pgraph_spec.frag stay as they are).
+sh "$tree/src/pgraph/shaders/make_pgraph_bump_frag.sh" "$out/pgraph.frag" "$tree/src/pgraph/shaders/pgraph_bump.glsl" \
+  "$out/pgraph_bump.frag"
+"$glslang" -V --quiet --vn kPgraphBumpFragSpv -o "$out/pgraph_bump_frag_spv.h" "$out/pgraph_bump.frag"
 # Zero-copy present: the overlay drawn on the GPU (src/pgraph/vk_compositor.cpp).
 "$glslang" -V --quiet --vn kOverlayVertSpv -o "$out/overlay_vert_spv.h" "$tree/src/pgraph/shaders/overlay.vert"
 "$glslang" -V --quiet --vn kOverlayFragSpv -o "$out/overlay_frag_spv.h" "$tree/src/pgraph/shaders/overlay.frag"
@@ -32,6 +36,6 @@ sh "$tree/src/pgraph/shaders/make_pgraph_frag.sh" "$out/spec_combiner.frag" "$tr
 "$glslang" -V --quiet --vn kFsrVertSpv -o "$out/fsr_vert_spv.h" "$tree/src/pgraph/shaders/fsr.vert"
 "$glslang" -V --quiet --vn kFsrEasuFragSpv -o "$out/fsr_easu_frag_spv.h" "$tree/src/pgraph/shaders/fsr_easu.frag"
 "$glslang" -V --quiet --vn kFsrRcasFragSpv -o "$out/fsr_rcas_frag_spv.h" "$tree/src/pgraph/shaders/fsr_rcas.frag"
-test -s "$out/pgraph_frag_spv.h" && test -s "$out/pgraph_vert_spv.h" && test -s "$out/pgraph_ff_vert_spv.h" && test -s "$out/pgraph_vp_vert_spv.h" && test -s "$out/pgraph_spec_frag_spv.h" && test -s "$out/overlay_vert_spv.h" && \
+test -s "$out/pgraph_frag_spv.h" && test -s "$out/pgraph_vert_spv.h" && test -s "$out/pgraph_ff_vert_spv.h" && test -s "$out/pgraph_vp_vert_spv.h" && test -s "$out/pgraph_spec_frag_spv.h" && test -s "$out/pgraph_bump_frag_spv.h" && test -s "$out/overlay_vert_spv.h" && \
   test -s "$out/overlay_frag_spv.h" && test -s "$out/fsr_vert_spv.h" && test -s "$out/fsr_easu_frag_spv.h" && \
   test -s "$out/fsr_rcas_frag_spv.h"

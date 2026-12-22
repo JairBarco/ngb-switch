@@ -160,6 +160,7 @@ void Kelvin::reset() {
     combiner_ctl_ = 1;
     comb_dirty_ = true;
     stage_program_ = 0;
+    other_stage_input_ = 0;
     tex_ = {};
     lighting_ = false;
     specular_ = false;
@@ -455,6 +456,9 @@ void Kelvin::method(std::uint32_t grclass, std::uint32_t m, std::uint32_t p) {
             case 0x1C: t.rect = p; return;
             case 0x20: t.palette = p; return;
             case 0x24: t.border = p; return;
+            case 0x28: case 0x2C: case 0x30: case 0x34: t.bump_mat[((m - M_TEXTURE) % 64 - 0x28) / 4] = as_f(p); return;
+            case 0x38: t.bump_scale = as_f(p); return;
+            case 0x3C: t.bump_offset = as_f(p); return;
             default: unhandled(0x970000u | m); return;
             }
         }
@@ -540,6 +544,7 @@ void Kelvin::method(std::uint32_t grclass, std::uint32_t m, std::uint32_t p) {
     case M_COMBINER_SPECULAR_FOG_CW1: final_cw1_ = p; comb_dirty_ = true; return;
     case M_COMBINER_CONTROL: combiner_ctl_ = p; comb_dirty_ = true; return;
     case M_SHADER_STAGE_PROGRAM: stage_program_ = p; return;
+    case 0x1E78: other_stage_input_ = p; return;   // SET_SHADER_OTHER_STAGE_INPUT
     case M_FOG_COLOR: fog_color_ = p; return;
     case M_BLEND_ENABLE: blend_.enable = p != 0; return;
     case M_BLEND_SFACTOR: blend_.sfactor = p; return;
@@ -1050,6 +1055,22 @@ NvTexStage Kelvin::texture_stage(int i, unsigned mode) {
     case 0: st.mode = NvTexMode::None; return st;
     case 1: st.mode = NvTexMode::Project2D; break;
     case 4: st.mode = NvTexMode::PassThru; return st;
+    case 6: case 7:
+        if (i > 0 && bumpmap_enabled()) {
+            // BUMPENVMAP(_LUMINANCE): this stage's texture, offset by an earlier stage's (b, g) (NvTexStage::NvBump).
+            const Tex& bt = tex_[static_cast<std::size_t>(i)];
+            st.mode = mode == 6 ? NvTexMode::BumpEnv : NvTexMode::BumpEnvLum;
+            for (int k = 0; k < 4; ++k) st.bump.mat[k] = bt.bump_mat[k];
+            st.bump.scale = bt.bump_scale;
+            st.bump.offset = bt.bump_offset;
+            const unsigned in = i == 1 ? 0u : i == 2 ? (other_stage_input_ >> 16) & 0xF : (other_stage_input_ >> 20) & 0xF;
+            st.bump.input = static_cast<int>(std::min<unsigned>(in, static_cast<unsigned>(i - 1)));
+            // A source that is not a signed format has its bytes read as two's complement by the bump stage.
+            st.bump.src_signed = nv_tex_signed((tex_[static_cast<std::size_t>(st.bump.input)].format >> 8) & 0xFF);
+            ++bump_stages_;
+            break;
+        }
+        [[fallthrough]];
     default:
         feature("texture shader mode other than none/project2d/passthru");
         ++unsupported_shader_mode_[mode & 31];
@@ -1080,7 +1101,8 @@ NvTexStage Kelvin::texture_stage(int i, unsigned mode) {
         st.wrap_u = st.wrap_v = NvWrap::Clamp;
         return st;
     }
-    const NvTexFormatInfo info = nv_tex_format_info(fmt);
+    // SZ_G8B8 is decoded only with bump-env stages on (off: undecoded, sampled (0, 0, 0, 1) as before).
+    const NvTexFormatInfo info = nv_tex_signed(fmt) && !bumpmap_enabled() ? NvTexFormatInfo{} : nv_tex_format_info(fmt);
     int w = 1 << ((t.format >> 20) & 0xF), h = 1 << ((t.format >> 24) & 0xF);
     if (info.linear) {
         w = static_cast<int>(t.rect >> 16);
@@ -1100,7 +1122,7 @@ NvTexStage Kelvin::texture_stage(int i, unsigned mode) {
     // Larger than the decoder accepts (4096) or than a 32-bit DMA length (whole chain): never map or hash it. Without
     // this the length passed to map() is truncated while the hash below reads `bytes` (log2 sizes reach 2^15, so a
     // 32-bit 32768x32768 texture wraps to 0).
-    if (w > 4096 || h > 4096 || bytes > 0xFFFFFFFFull) bytes = 0;
+    if (w > 4096 || h > 4096 || bytes > 0xFFFFFFFFull || !info.known) bytes = 0;
     const std::uint32_t dma = ((t.format & 3) == 2) ? dma_b_ : dma_a_;
     if (rt_stage(dma, t.offset, fmt, info.linear, pitch, w, h, &st)) {
         st.unnormalized = info.linear;
@@ -1178,6 +1200,7 @@ NvTexStage Kelvin::texture_stage(int i, unsigned mode) {
             if (ok) {
                 fresh->w = w;
                 fresh->h = h;
+                fresh->snorm = nv_tex_signed(fmt);
                 // Identity for the GPU texture cache: the same source (and palette) bytes decoded with the same format,
                 // size, pitch and level count give the same texels, so no hash over the decoded pixels is needed.
                 fresh->hash = mix64(sh ^ mix64(static_cast<std::uint64_t>(fmt) << 56 ^ static_cast<std::uint64_t>(w) << 40 ^
@@ -1205,6 +1228,14 @@ NvTexStage Kelvin::texture_stage(int i, unsigned mode) {
     st.unnormalized = info.linear;
     sampler_params(t, &st);
     return st;
+}
+
+bool Kelvin::bumpmap_enabled() {
+    static const bool on = [] {
+        const char* e = std::getenv("NGB_PGRAPH_BUMPMAP");
+        return e && e[0] == '1';
+    }();
+    return on;
 }
 
 void Kelvin::sampler_params(const Tex& t, NvTexStage* out) {

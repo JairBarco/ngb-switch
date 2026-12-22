@@ -140,6 +140,7 @@ public:
             if (unsupported_shader_mode_[i]) { std::snprintf(b, sizeof b, "%smode:%zu*%llu", o.empty() ? "" : " ", i, (unsigned long long)unsupported_shader_mode_[i]); o += b; }
         if (shadow_lit_) { std::snprintf(b, sizeof b, "%sshadow_lit*%llu", o.empty() ? "" : " ", (unsigned long long)shadow_lit_); o += b; }
         if (shadow_map_) { std::snprintf(b, sizeof b, "%sshadow_map*%llu", o.empty() ? "" : " ", (unsigned long long)shadow_map_); o += b; }
+        if (bump_stages_) { std::snprintf(b, sizeof b, "%sbump*%llu", o.empty() ? "" : " ", (unsigned long long)bump_stages_); o += b; }
         if (shadow_miss_) { std::snprintf(b, sizeof b, "%sshadow_miss*%llu", o.empty() ? "" : " ", (unsigned long long)shadow_miss_); o += b; }
         return o;
     }
@@ -162,6 +163,8 @@ private:
     };
     struct Tex {
         std::uint32_t offset = 0, format = 0, address = 0, control0 = 0, control1 = 0, filter = 0, rect = 0, border = 0, palette = 0;
+        float bump_mat[4] = {0, 0, 0, 0};   // SET_TEXTURE_SET_BUMP_ENV_MAT (+0x28..+0x34), SCALE (+0x38), OFFSET (+0x3C)
+        float bump_scale = 0, bump_offset = 0;
     };
 
     void unhandled(std::uint32_t key);
@@ -231,6 +234,7 @@ private:
     std::unordered_map<const char*, std::uint64_t> features_;
     std::array<std::uint64_t, 256> unknown_tex_fmt_{};
     std::array<std::uint64_t, 32> unsupported_shader_mode_{};
+    std::uint64_t bump_stages_ = 0;   // bump-env stages drawn (NGB_PGRAPH_BUMPMAP=1), in the census
     ShadowPolicy shadow_policy_ = ShadowPolicy::Legacy;
     std::uint64_t shadow_lit_ = 0;   // shadow-map stages drawn lit (NGB_PGRAPH_SHADOWS=lit), also in the census
     // Map policy: stages compared with a zeta buffer, and stages whose depth texture matched no zeta buffer drawn
@@ -270,6 +274,10 @@ private:
     std::uint32_t color_mask_ = 0x01010101, fog_color_ = 0;
     std::array<std::uint32_t, 8> color_icw_{}, color_ocw_{}, alpha_icw_{}, alpha_ocw_{}, factor0_{}, factor1_{};
     std::uint32_t final_cw0_ = 0, final_cw1_ = 0, spec_fog_factor_[2] = {0, 0}, combiner_ctl_ = 1, stage_program_ = 0;
+    std::uint32_t other_stage_input_ = 0;   // SET_SHADER_OTHER_STAGE_INPUT: stage 2's source in bits 16-19, stage 3's in 20-23
+    // NGB_PGRAPH_BUMPMAP=1: SZ_G8B8 decoded and modes 6/7 drawn as bump-env stages (off: undecoded / project2d, the rc10
+    // image). Read once.
+    static bool bumpmap_enabled();
     std::array<Tex, 4> tex_{};
     // dma, offset, format, control1 (pitch), rect, palette
     using TexKey = std::tuple<std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t>;

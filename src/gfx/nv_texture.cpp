@@ -8,7 +8,7 @@ namespace ngb::gfx {
 namespace {
 
 enum Kind : std::uint8_t { kNone, kY8, kAY8, kA8, kA8Y8, kA1R5G5B5, kX1R5G5B5, kA4R4G4B4, kR5G6B5, kA8R8G8B8, kX8R8G8B8,
-                           kA8B8G8R8, kB8G8R8A8, kR8G8B8A8, kDxt1, kDxt3, kDxt5, kI8, kYuy2, kUyvy };
+                           kA8B8G8R8, kB8G8R8A8, kR8G8B8A8, kDxt1, kDxt3, kDxt5, kI8, kYuy2, kUyvy, kG8B8 };
 
 struct Entry {
     Kind kind;
@@ -43,6 +43,7 @@ Entry entry(unsigned f) {
     case 0x20: return {kA8Y8, false, true};
     case 0x24: return {kYuy2, false, true};  // LC_IMAGE_CR8YB8CB8YA8: Y0 U Y1 V per texel pair (xemu: YUY2, (1))
     case 0x25: return {kUyvy, false, true};  // LC_IMAGE_YB8CR8YA8CB8: U Y0 V Y1 (UYVY, (1))
+    case 0x28: return {kG8B8, true, false};  // SZ_G8B8: B in the low byte, G in the high one (bump du/dv maps)
     case 0x3A: return {kA8B8G8R8, true, false};
     case 0x3B: return {kB8G8R8A8, true, false};
     case 0x3C: return {kR8G8B8A8, true, false};
@@ -56,7 +57,7 @@ Entry entry(unsigned f) {
 int texel_bytes(Kind k) {
     switch (k) {
     case kY8: case kAY8: case kA8: case kI8: return 1;
-    case kA8Y8: case kA1R5G5B5: case kX1R5G5B5: case kA4R4G4B4: case kR5G6B5: case kYuy2: case kUyvy: return 2;
+    case kA8Y8: case kA1R5G5B5: case kX1R5G5B5: case kA4R4G4B4: case kR5G6B5: case kYuy2: case kUyvy: case kG8B8: return 2;
     case kDxt1: return 8;
     case kDxt3: case kDxt5: return 16;
     case kNone: return 0;
@@ -85,6 +86,8 @@ void texel(Kind k, const std::uint8_t* p, std::uint8_t* o) {
     case kA8B8G8R8: o[0] = p[0]; o[1] = p[1]; o[2] = p[2]; o[3] = p[3]; break;
     case kB8G8R8A8: o[0] = p[1]; o[1] = p[2]; o[2] = p[3]; o[3] = p[0]; break;
     case kR8G8B8A8: o[0] = p[3]; o[1] = p[2]; o[2] = p[1]; o[3] = p[0]; break;
+    // Signed bytes kept as they are (NvTexture::snorm): r = a = 1 (127), g = G, b = B ((U) for r and a).
+    case kG8B8: o[0] = 127; o[1] = p[1]; o[2] = p[0]; o[3] = 127; break;
     default: o[0] = o[1] = o[2] = o[3] = 0; break;
     }
 }

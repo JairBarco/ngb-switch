@@ -1009,3 +1009,49 @@ TEST(yuv_odd_width_reads_whole_pairs) {
 }
 
 int main() { return ngbt::run_all("kelvin"); }
+
+// Bump-env (NGB_PGRAPH_BUMPMAP=1): SZ_G8B8 decodes to signed bytes (r = a = 1, g = G, b = B), and a BUMPENVMAP stage
+// samples its texture at (s, t) + matrix * (du, dv) of stage 0. Here du = 1 (B = 127), dv = 0 and m00 = 1/8: the
+// checker on stage 1 is read one texel to the right. The env is read once per process; only these stages read it.
+TEST(bumpenv_g8b8_offset) {
+    std::vector<std::uint8_t> out;
+    const std::uint8_t g8b8[8] = {0x7F, 0x00, 0x80, 0x40, 0x00, 0x7F, 0x10, 0xF0};   // 2x2 swizzled: (B, G) per texel
+    CHECK(nv_tex_decode(0x28, g8b8, 8, 2, 2, 0, &out));
+    CHECK(out[0] == 127 && out[1] == 0x00 && out[2] == 0x7F && out[3] == 127);
+    CHECK(out[5] == 0x40 && out[6] == 0x80);   // texel (1, 0): G = 0x40, B = -128
+    CHECK(nv_tex_signed(0x28) && !nv_tex_signed(0x06));
+    // The maths: offset = (m00 du + m10 dv, m01 du + m11 dv) with du = b, dv = g; an unsigned source is read as signed
+    // bytes; the luminance factor is clamp(r * scale + offset).
+    NvTexStage::NvBump nb;
+    nb.mat[0] = 0.5f; nb.mat[1] = 0.25f; nb.mat[2] = -1.0f; nb.mat[3] = 2.0f;
+    double ds = 0, dt = 0;
+    nv_bump_offset(nb, Vec4{0, -0.5, 1.0, 1}, &ds, &dt);   // du = 1, dv = -0.5
+    CHECK(std::fabs(ds - 1.0) < 1e-9 && std::fabs(dt - (-0.75)) < 1e-9);
+    CHECK(std::fabs(nv_bump_signed(127.0 / 255.0) - 1.0) < 1e-9 && nv_bump_signed(0.0) == 0.0);
+    CHECK(nv_bump_signed(128.0 / 255.0) == -1.0 && std::fabs(nv_bump_signed(1.0) + 1.0 / 127.0) < 1e-9);
+    nb.src_signed = false;
+    nv_bump_offset(nb, Vec4{0, 1.0, 64.0 / 255.0, 1}, &ds, &dt);   // du = 64/127, dv = -1/127
+    CHECK(std::fabs(ds - (0.5 * 64.0 / 127.0 + 1.0 / 127.0)) < 1e-9);
+    CHECK(std::fabs(dt - (0.25 * 64.0 / 127.0 - 2.0 / 127.0)) < 1e-9);
+    nb.scale = 2.0f; nb.offset = -0.5f;
+    CHECK(std::fabs(nv_bump_luminance(nb, Vec4{0.5, 0, 0, 1}) - 0.5) < 1e-9);
+    CHECK(nv_bump_luminance(nb, Vec4{1.0, 0, 0, 1}) == 1.0 && nv_bump_luminance(nb, Vec4{0.0, 0, 0, 1}) == 0.0);
+#if defined(_WIN32)
+    _putenv_s("NGB_PGRAPH_BUMPMAP", "1");
+#else
+    setenv("NGB_PGRAPH_BUMPMAP", "1", 1);
+#endif
+    for (int bump = 0; bump < 2; ++bump) {
+        ngbt_nv::Stream s = ngbt_nv::scene_bumpenv(bump != 0);
+        NvCpuRenderer r;
+        Image img;
+        KelvinStats st;
+        CHECK(ngbt_nv::run(s, r, &img, &st));
+        CHECK_EQ(st.texture_failures, 0u);
+        CHECK_EQ(st.unsupported_features, 0u);
+        // Texel (3, 2) (pixel 21, 15): red 0xE0 unbumped; bumped it reads texel (4, 2), blue-ish (red 0x30).
+        CHECK_EQ(int(img.px(21, 15)[0]), bump ? 0x30 : 0xE0);
+        // Texel (1, 2): bumped it reads the diagonal (2, 2), white.
+        CHECK_EQ(int(img.px(9, 15)[1]), bump ? 0xFF : 0x40);
+    }
+}

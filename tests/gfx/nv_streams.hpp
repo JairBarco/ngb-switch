@@ -1367,6 +1367,55 @@ inline Stream scene_vp_ops() {
     return s;
 }
 
+// Bump-env (NGB_PGRAPH_BUMPMAP=1): stage 0 is an SZ_G8B8 du/dv map with du = 1 (B = 127), dv = 0 everywhere, stage 1
+// the checker of put_texture in mode BUMPENVMAP (bump) or project2d, m00 = 1/8: bumped, every pixel reads the checker
+// one texel to the right. The combiner outputs t1.
+inline Stream scene_bumpenv(bool bump) {
+    Stream s;
+    s.name = "nv_bumpenv";
+    surface_setup(s, 0x0);
+    clear(s, 0xFF202020u, 0, 0, kW - 1, kH - 1, 0xF0);
+    ff_identity(s);
+    put_texture(s.ram, 0x8000);
+    for (int i = 0; i < 64; ++i) {   // du = 1, dv = 0 everywhere
+        s.ram.bytes[0x8400 + 2 * i] = 0x7F;
+        s.ram.bytes[0x8400 + 2 * i + 1] = 0x00;
+    }
+    s.op(0x0184, 0x2000);
+    // Stage 0: the du/dv map (SZ_G8B8 8x8); stage 1: the checker (SZ_A8R8G8B8 8x8), nearest, clamped.
+    s.op(0x1B00, 0x8400);
+    s.op(0x1B04, 1u | 2u << 4 | 0x28u << 8 | 1u << 16 | 3u << 20 | 3u << 24);
+    s.op(0x1B08, 0x00030303);
+    s.op(0x1B0C, 1u << 30);
+    s.op(0x1B14, 0x01010000);
+    s.op(0x1B40, 0x8000);
+    s.op(0x1B44, 1u | 2u << 4 | 0x06u << 8 | 1u << 16 | 3u << 20 | 3u << 24);
+    s.op(0x1B48, 0x00030303);
+    s.op(0x1B4C, 1u << 30);
+    s.op(0x1B54, 0x01010000);
+    s.opf(0x1B68, 0.125f);   // SET_TEXTURE_SET_BUMP_ENV_MAT stage 1 (0x1B28 + 64): m00 m01 m10 m11
+    s.opf(0x1B6C, 0.0f);
+    s.opf(0x1B70, 0.0f);
+    s.opf(0x1B74, 0.0f);
+    s.op(0x1E70, 1u | (bump ? 6u : 1u) << 5);
+    combiner_final(s, 0x09, 0x19u << 8);   // out = t1
+    attr_formats(s, 4, false, 2, 32);
+    s.op(0x1760 + 4 * 10, 2u | 2u << 4 | 32u << 8);   // texcoord 1
+    s.op(0x019C, 0x3000);
+    s.op(0x1720 + 0, 0x1000);
+    s.op(0x1720 + 4 * 9, 0x1000 + 16);
+    s.op(0x1720 + 4 * 10, 0x1000 + 24);
+    const float quad[4][8] = {{0, 0, 0, 1, 0, 0, 0, 0}, {48, 0, 0, 1, 1, 0, 1, 0},
+                              {48, 48, 0, 1, 1, 1, 1, 1}, {0, 48, 0, 1, 0, 1, 0, 1}};
+    for (int v = 0; v < 4; ++v)
+        for (int k = 0; k < 8; ++k) s.ram.putf(0x1000 + 32 * v + 4 * k, quad[v][k]);
+    s.op(0x17FC, 8);
+    s.op(0x1810, 0 | 3u << 24);
+    s.op(0x17FC, 0);
+    s.op(0x012C, 0);
+    return s;
+}
+
 // Shadow-map stage (texture shader mode 2 over LU_IMAGE_DEPTH_X8_Y24_FIXED, format 0x2E): a 16x16 depth texture with a
 // gradient, drawn with out = t0 over a grey clear as a PROJECT3D stage (left) and as a PROJECT2D stage (right). Legacy:
 // both sample (0, 0, 0, 1) (black, today's image). Lit ("simple shadows", NGB_PGRAPH_SHADOWS=lit): the PROJECT3D
