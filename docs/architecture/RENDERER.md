@@ -395,6 +395,11 @@ Map semantics (hardware behaviour as documented for NV2x shadow buffers and as x
   images (MSAA on) are not sampled: such stages read lit.
 - **Unverified on hardware**: the operand order and the exact PCF weights are taken from the documentation; the
   harness frames are the check until a console A/B.
+- **PCF budget (rc11b, opt-in).** `NGB_PGRAPH_SHADOW_PCF_BUDGET=<draws>` (0 = off, the default; `gfx/shadow_pcf_budget.hpp`):
+  a frame that follows one with more shadow-map stages than the budget samples them with one compare (as Shadows Low
+  does), and keeps doing so until a frame has at most 3/4 of the budget. The rc11 console log drew 40-70 thousand
+  shadow-map stages a minute in the level 2 fights, where frames ran late. The diag `GPU` line gets
+  `shadow_pcf_shed_frames=` once a frame was shed. Off, the image is unchanged.
 - **Harness (first-mission cave, scale 1.5).** The title draws one 128×128 Z24S8 map per frame (no polygon offset),
   samples it with `GEQUAL`, a linear filter and border addressing, and uses the result's alpha: Legacy and Lit give the
   same image (alpha 1 both ways). Map: a soft character shadow on the ground, small stone shadows on the cave floor,

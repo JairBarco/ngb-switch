@@ -99,7 +99,7 @@ struct GameFrames::Impl final : pgraph::PgraphTap::Consumer {
         std::string census;
     };
     std::function<void(const FlipSnap&)> sample_memory;
-    std::atomic<std::uint64_t> tex_bytes{0}, tex_peak{0}, tex_evicted{0}, tex_bc{0}, tex_budget{0}, device_peak{0}, tex_hits{0}, tex_uploads{0}, tex_reuploads{0}, tex_evicted_dead{0}, tex_cpu_dxt{0}, tex_bc_on{0};
+    std::atomic<std::uint64_t> tex_bytes{0}, tex_peak{0}, tex_evicted{0}, tex_bc{0}, tex_budget{0}, device_peak{0}, tex_hits{0}, tex_uploads{0}, tex_reuploads{0}, tex_evicted_dead{0}, tex_cpu_dxt{0}, tex_bc_on{0}, shadow_pcf_shed{0};
     std::mutex census_mu;
     std::string census;   // Kelvin::unsupported_census(), copied by the render thread
     std::string gpu_passes;   // the latest GPU_PASSES table (NGB_PGRAPH_GPU_PASSES=1), under census_mu
@@ -337,6 +337,7 @@ bool GameFrames::start_vulkan(const pgraph::VkShared* dev, const Options& o, std
             im->tex_budget.store(raw->texture_budget(), std::memory_order_relaxed);
             im->device_peak.store(w.device_peak_bytes, std::memory_order_relaxed);
             im->tex_hits.store(w.tex_hits, std::memory_order_relaxed);
+            im->shadow_pcf_shed.store(w.shadow_pcf_shed_frames, std::memory_order_relaxed);
             {   // ADR 0041 phases
                 auto st = [](std::atomic<std::uint64_t>& a, std::uint64_t v) { a.store(v, std::memory_order_relaxed); };
                 if (fs.valid) {
@@ -571,6 +572,7 @@ GameFrames::TexCounters GameFrames::tex_counters() const {
     t.evicted_dead = ld(impl_->tex_evicted_dead);
     t.cpu_dxt = ld(impl_->tex_cpu_dxt);
     t.bc_on = ld(impl_->tex_bc_on) != 0;
+    t.shadow_pcf_shed = ld(impl_->shadow_pcf_shed);
     {
         std::lock_guard<std::mutex> g(impl_->census_mu);
         t.unsupported = impl_->census;

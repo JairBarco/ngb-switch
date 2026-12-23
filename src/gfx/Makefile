@@ -15,7 +15,7 @@ LIB_SRC := hash.cpp render_scale.cpp frame_stats.cpp frame_pacer.cpp rate_select
            nv_vertex_program.cpp nv_texture.cpp nv_renderer.cpp kelvin.cpp
 LIB_HDR := $(wildcard *.hpp)
 LIB_OBJ := $(patsubst %.cpp,$(BUILD)/obj/%.o,$(LIB_SRC))
-TESTS := test_render_scale test_dyn_res test_stable30 test_gpu_pass_prof test_under30 test_frame_pacer test_pipeline_cache test_combiner test_scene test_kelvin test_gpu_mem test_vtx_index
+TESTS := test_render_scale test_dyn_res test_stable30 test_gpu_pass_prof test_under30 test_frame_pacer test_pipeline_cache test_combiner test_scene test_kelvin test_gpu_mem test_vtx_index test_shadow_pcf_budget
 
 all: $(addprefix $(BUILD)/,$(TESTS)) $(BUILD)/ngb-scene-tool
 
