@@ -5,24 +5,41 @@
 // a budget, a frame that follows one with more shadow-map draws than the budget samples them with one compare, as
 // Shadows Low does, and keeps doing so until a frame draws at most 3/4 of the budget (no flicker at the threshold).
 // Off, nothing changes. The renderer counts in draw() and ends the frame at each flip.
+//
+// rc11c (supervisor 2026-12-23: on by default, engaged only under an observed overrun): with an overrun threshold the
+// shed starts only when, besides the draw count, the GPU time of the most recent measured frame is at least that many
+// ms, so a scene that fits its frame keeps the 2x2 PCF however many shadows it draws. The release is by draw count
+// only (GPU time falls once the PCF is shed; releasing on it would flicker). The renderer's defaults are
+// kShadowPcfBudgetDraws and kShadowPcfOverrunMs; NGB_PGRAPH_SHADOW_PCF_BUDGET=0 turns it off and
+// NGB_PGRAPH_SHADOW_PCF_OVERRUN_MS=0 is the rc11b rule (draw count only). The 24 draws are an estimate from the rc11 /
+// rc11b console logs (about 14 shadow-map stages a frame on average in the level, 22-39 in the level 2 fights); 25 ms
+// is three quarters of the 33.3 ms slot.
 #pragma once
 
 #include <cstdint>
 
 namespace ngb::gfx {
 
+constexpr unsigned kShadowPcfBudgetDraws = 24;
+constexpr double kShadowPcfOverrunMs = 25.0;
+
 class ShadowPcfBudget {
 public:
     void set_budget(unsigned draws) { budget_ = draws; }
+    // 0: the draw count alone decides (rc11b). Otherwise the shed also needs a recent frame with this much GPU time.
+    void set_overrun_ms(double ms) { overrun_ms_ = ms > 0 ? ms : 0; }
+    double overrun_ms() const { return overrun_ms_; }
     unsigned budget() const { return budget_; }
     // One shadow-map stage drawn in the current frame.
     void draw() { ++frame_draws_; }
     // False while the PCF is shed (the frame samples with one compare).
     bool pcf() const { return !shed_; }
     // At a flip: decides the next frame, counts shed frames, starts a new count.
-    void end_frame() {
+    // gpu_ms: GPU time of the most recent measured frame (below 0: unknown, which never starts a shed under an overrun
+    // threshold).
+    void end_frame(double gpu_ms = -1) {
         if (budget_) {
-            if (frame_draws_ > budget_) shed_ = true;
+            if (frame_draws_ > budget_ && (overrun_ms_ <= 0 || gpu_ms >= overrun_ms_)) shed_ = true;
             else if (static_cast<std::uint64_t>(frame_draws_) * 4u <= static_cast<std::uint64_t>(budget_) * 3u) shed_ = false;
         } else {
             shed_ = false;
@@ -34,6 +51,7 @@ public:
 
 private:
     unsigned budget_ = 0, frame_draws_ = 0;
+    double overrun_ms_ = 0;
     bool shed_ = false;
     std::uint64_t shed_frames_ = 0;
 };

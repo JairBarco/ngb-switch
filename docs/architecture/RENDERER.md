@@ -397,11 +397,15 @@ Map semantics (hardware behaviour as documented for NV2x shadow buffers and as x
   images (MSAA on) are not sampled: such stages read lit.
 - **Unverified on hardware**: the operand order and the exact PCF weights are taken from the documentation; the
   harness frames are the check until a console A/B.
-- **PCF budget (rc11b, opt-in).** `NGB_PGRAPH_SHADOW_PCF_BUDGET=<draws>` (0 = off, the default; `gfx/shadow_pcf_budget.hpp`):
-  a frame that follows one with more shadow-map stages than the budget samples them with one compare (as Shadows Low
-  does), and keeps doing so until a frame has at most 3/4 of the budget. The rc11 console log drew 40-70 thousand
-  shadow-map stages a minute in the level 2 fights, where frames ran late. The diag `GPU` line gets
-  `shadow_pcf_shed_frames=` once a frame was shed. Off, the image is unchanged.
+- **PCF budget (rc11c: on by default, engaged only under an observed GPU overrun).** `gfx/shadow_pcf_budget.hpp`: a
+  frame that follows one with more than 24 shadow-map stages, while the most recent measured frame took at least 25 ms
+  of GPU time, samples them with one compare (as Shadows Low does), and keeps doing so until a frame has at most 3/4 of
+  the budget. A scene that fits its frame keeps the 2x2 PCF however many shadows it draws; without GPU timestamps
+  nothing is ever shed. `NGB_PGRAPH_SHADOW_PCF_BUDGET=<draws>` moves the count (`0` = off, the image is unchanged);
+  `NGB_PGRAPH_SHADOW_PCF_OVERRUN_MS=<ms>` moves the GPU threshold (`0` = the rc11b rule, draw count only). The 24 is an
+  estimate from the console logs (about 14 shadow-map stages a frame on average in the level, 22-39 in the level 2
+  fights) and has not been tuned on the console. The diag `GPU` line gets `shadow_pcf_shed_frames=` once a frame was
+  shed.
 - **Harness (first-mission cave, scale 1.5).** The title draws one 128×128 Z24S8 map per frame (no polygon offset),
   samples it with `GEQUAL`, a linear filter and border addressing, and uses the result's alpha: Legacy and Lit give the
   same image (alpha 1 both ways). Map: a soft character shadow on the ground, small stone shadows on the cave floor,

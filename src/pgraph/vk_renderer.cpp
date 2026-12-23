@@ -521,8 +521,13 @@ bool VkNvRenderer::init_common() {
     if (const char* e = std::getenv("NGB_PGRAPH_SHADOWS")) shadow_env_ = std::strcmp(e, "map") == 0 ? 1 : 0;
     shadow_maps_.store(shadow_env_ >= 0 ? shadow_env_ == 1 : quality_.shadow_maps, std::memory_order_relaxed);
     if (const char* e = std::getenv("NGB_PGRAPH_TARGET_PARK")) park_targets_ = e[0] != '0';   // rc11 A/B
-    if (const char* e = std::getenv("NGB_PGRAPH_SHADOW_PCF_BUDGET"))   // rc11b, off by default
+    // rc11c: on by default, engaged only under an observed GPU overrun (gfx/shadow_pcf_budget.hpp). =0 turns it off;
+    // NGB_PGRAPH_SHADOW_PCF_OVERRUN_MS=0 is the rc11b rule (draw count only).
+    shadow_pcf_budget_.set_budget(gfx::kShadowPcfBudgetDraws);
+    shadow_pcf_budget_.set_overrun_ms(gfx::kShadowPcfOverrunMs);
+    if (const char* e = std::getenv("NGB_PGRAPH_SHADOW_PCF_BUDGET"))
         shadow_pcf_budget_.set_budget(static_cast<unsigned>(std::strtoul(e, nullptr, 10)));
+    if (const char* e = std::getenv("NGB_PGRAPH_SHADOW_PCF_OVERRUN_MS")) shadow_pcf_budget_.set_overrun_ms(std::atof(e));
     // rc11 P3: both off by default (set_upload_budget(), set_staging_keep()).
     if (const char* e = std::getenv("NGB_PGRAPH_UPLOAD_BUDGET_KB")) upload_budget_ = std::strtoull(e, nullptr, 10) * 1024u;
     if (const char* e = std::getenv("NGB_PGRAPH_STAGING_KEEP")) staging_keep_ = e[0] == '1';
@@ -951,7 +956,10 @@ void VkNvRenderer::evict_targets() {
     frame_wait_ms_ = 0;   // a new frame: a new draw-wait budget
     frame_wait_capped_ = false;
     end_upload_frame();
-    shadow_pcf_budget_.end_frame();
+    // GPU time measured since the previous flip (the contexts whose fences were collected: usually the frame before).
+    if (work_.gpu_ms > pcf_gpu_mark_) pcf_gpu_recent_ = work_.gpu_ms - pcf_gpu_mark_;
+    pcf_gpu_mark_ = work_.gpu_ms;
+    shadow_pcf_budget_.end_frame(work_.gpu_timed ? pcf_gpu_recent_ : -1.0);
     work_.shadow_pcf_shed_frames = shadow_pcf_budget_.shed_frames();
     // Textures (MEM-7): over the budget, least recently used first; any unused for 1800 frames regardless.
     evict_textures(0);

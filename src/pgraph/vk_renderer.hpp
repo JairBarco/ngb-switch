@@ -664,6 +664,7 @@ private:
     // Written on the render thread (set_quality, open), read by Kelvin on the decoding thread (shadow_maps()).
     std::atomic<bool> shadow_maps_{true};
     int shadow_env_ = -1;   // NGB_PGRAPH_SHADOWS: -1 unset (follow NvQuality::shadow_maps), 0 legacy/lit, 1 map
+    double pcf_gpu_mark_ = 0, pcf_gpu_recent_ = -1;   // rc11c: GPU ms measured between the last two flips (overrun gate)
     gfx::ShadowPcfBudget shadow_pcf_budget_;   // rc11b, NGB_PGRAPH_SHADOW_PCF_BUDGET (gfx/shadow_pcf_budget.hpp), off
     bool z16_sampled_ = false, z24_sampled_ = false;   // the device samples D16 / the Z24S8 stand-in (open())
     std::uint64_t fence_timeout_ns_ = 5000000000ull;   // a submit not done after this is a lost device (NGB_PGRAPH_FENCE_TIMEOUT_MS)
