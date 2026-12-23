@@ -245,6 +245,7 @@ void RenderSplit::commit(Cmd& c, bool flip) {
         max_into(c_bytes_max_, bytes_pushed_ - retired_cache_);
         add(c_depth_sum_, depth);
         add(c_depth_samples_, 1);
+        if (ngb::etrace::on()) ngb::etrace::g_render_queue_depth.store(static_cast<std::uint32_t>(depth), std::memory_order_relaxed);
     }
 }
 

@@ -36,6 +36,8 @@ enum Kind : std::uint8_t {
     kFifo,        // pusher FIFO sample (watchdog): a = GET, b = PUT | busy << 63
     kMark,        // watchdog marker: sub 1 = stall start, 2 = stall end; a = stall number
     kReanchor,    // the real-time vblank anchor re-anchored (the guest fell behind the wall clock): a = count, b = guest ns
+    kWaitArm,     // a guest thread blocks in the scheduler: sub = object type (0xff = delay), a = thread, x = mutant owner,
+                  // b = computed deadline (guest ns, -1 = none), aux = requested timeout (48 bits, guest ns) | object slot << 48
     kKinds
 };
 
@@ -67,6 +69,7 @@ inline std::atomic<std::int64_t> g_sched_lat_max_ns{0};      // largest readied-
 inline std::atomic<std::uint64_t> g_underruns{0};            // audio ring underrun events
 inline std::atomic<std::uint64_t> g_kernel_waits{0};         // guest kernel wait calls completed
 inline std::atomic<std::uint64_t> g_reanchors{0};            // real-time vblank re-anchors
+inline std::atomic<std::uint32_t> g_render_queue_depth{0};   // render split queue depth at the last flip (commands)
 // The guest host thread's CPU time in ns (cumulative, -1 = unknown), read by the watchdog every tick to tell on-CPU from
 // off-CPU time. Set by the platform (console: svcGetInfo thread tick count; host: Mach thread_info).
 inline std::atomic<std::int64_t (*)()> g_guest_cpu_ns{nullptr};

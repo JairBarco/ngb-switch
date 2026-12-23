@@ -91,6 +91,9 @@ struct KernelConfig {
     // (NGB_IO_SCENE_GAP_MS, 0 = no marks; older builds read the marks as comments).
     uint32_t io_scene_window = 0;
     uint32_t io_scene_gap_ms = 1000;
+    // RC12 5.2 (NGB_IO_REQ=1, off by default): zpack blocks go through the request table (io_request.hpp): states,
+    // coalescing, demand over speculative, bounded speculative work, scene changes drop queued speculative blocks.
+    bool io_request_states = false;
     bool io_zpack = true;           // serve zpack containers under game/ (builds with NGB_HAVE_ZSTD only)
     bool io_prefetch = true;        // zpack read-ahead on the I/O worker (sequential + recorded list)
     bool io_zpack_legacy = false;   // zpack as before (m): 1 MiB cache, no hot tier, no worker (A/B baseline)

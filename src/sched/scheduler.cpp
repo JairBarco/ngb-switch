@@ -948,6 +948,17 @@ ngb_status Scheduler::do_wait(Object** objs, uint32_t n, bool wait_all, bool ale
     }
     t->state = ThreadState::Waiting;
     if (irql_ >= kDispatchLevel) ++stats_.raised_blocks;  // NT bug-checks; blocking beats a frozen guest
+    if (ngb::etrace::on()) {
+        // RC12 event trace: what this wait is on. sub = object type of the first object (0xff = a delay), a = thread,
+        // x = the mutant's owner, b = computed deadline (guest ns, -1 = none), aux = requested timeout (guest ns, -1)
+        // | first object slot << 48.
+        const Object* o0 = (!is_delay && n) ? objs[0] : nullptr;
+        const int64_t req = deadline >= 0 ? deadline - now_ : -1;
+        ngb::etrace::event(ngb::etrace::kWaitArm, o0 ? static_cast<std::uint8_t>(o0->type) : 0xff, tid(t),
+                           static_cast<std::uint64_t>(deadline),
+                           (static_cast<std::uint64_t>(req) & 0xffffffffffffull) | (static_cast<std::uint64_t>(o0 ? o0->slot : 0) << 48),
+                           static_cast<std::uint16_t>(o0 && o0->owner ? tid(o0->owner) : 0));
+    }
     trace_add(TraceKind::Block, t, 0, t->prio, 0, Reason::Block, n);
     block_current(Reason::Block);
     const ngb_status st = t->wait_status;
@@ -1671,7 +1682,7 @@ bool Scheduler::device_wait_step() {
             return false;
         }
     }
-    if (now - dev_stall_since_ >= cfg_.device_wait_budget_ns) {  // hung: the guest must not hang with it
+    if (cfg_.device_wait_budget_ns >= 0 && now - dev_stall_since_ >= cfg_.device_wait_budget_ns) {  // hung: the guest must not hang with it
         ++stats_.device_wait_timeouts;
         live_device_timeouts_.fetch_add(1, std::memory_order_relaxed);
         dev_gave_up_ = true;
