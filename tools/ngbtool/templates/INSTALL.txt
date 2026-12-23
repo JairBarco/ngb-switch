@@ -87,8 +87,8 @@ Mac model only, not yet on a console (please tell us what you see).
     (NGB_DYN_RES_LEGACY=1 for the rc11 controller).
   - [on] Movies: no supersampling while a movie plays; the render scale is capped at the screen's size
     (NGB_PGRAPH_MOVIE_SCALE_CAP=0 off).
-  - [on] Shadow softening (PCF) is trimmed only when the graphics chip runs over its frame budget
-    (NGB_PGRAPH_SHADOW_PCF_BUDGET=0 off).
+  - [opt-in] Shadow softening (PCF) trimmed only when the graphics chip runs over its frame budget
+    (NGB_PGRAPH_SHADOW_PCF_BUDGET=24 in ngb-env.txt turns it on; off by default).
   - [on] The shaders the game draws first (boot, menus, prologue, chapter card) are prepared first
     (NGB_PREWARM_BOOT_FIRST=0 for the old order).
   - [on] Fixes: a thread that ends holding a lock no longer leaves others waiting forever; a "wait forever" timer value
