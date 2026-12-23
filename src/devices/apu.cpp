@@ -112,7 +112,7 @@ void Apu::vp_thread_main(void (*on_start)(), void (*wake)(void*), void* wake_use
             diag_max(diag_lock_max_, ns_since(lw0));
             const int64_t now = pace_.now_ns(pace_.user);
             due = pace_due(now);
-            guest_stalled_ = now - guest_alive_ns_.load(std::memory_order_acquire) > kGuestStallNs;
+            guest_stalled_ = now - guest_alive_ns_.load(std::memory_order_acquire) > guest_stall_ns_;
         }
         bool raised = false;
         while (due > 0 && !vp_thread_stop_.load(std::memory_order_relaxed)) {

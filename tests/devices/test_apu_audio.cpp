@@ -426,6 +426,20 @@ TEST(ab_flags_default_off_and_parse) {
     CHECK(d.src == platform::Interp::Sinc && one("NGB_APU_SRC", "sinc").src == platform::Interp::Sinc);
     CHECK(one("NGB_APU_SRC", "linear").src == platform::Interp::Linear && one("NGB_APU_SRC", "linear").any());
     CHECK(one("NGB_APU_SRC", "linear").describe() == "NGB_APU_SRC=linear" && !one("NGB_APU_SRC", "sinc").any());
+    // rc11 lane C
+    CHECK(!d.trap_run && d.stall_ms == 0);
+    CHECK(one("NGB_APU_TRAP", "run").trap_run && one("NGB_APU_TRAP", "run").describe() == "NGB_APU_TRAP=run");
+    CHECK(!one("NGB_APU_TRAP", "stop").any() && one("NGB_APU_TRAP", "stop").warn.empty());
+    CHECK(one("NGB_APU_TRAP", "x").warn == "NGB_APU_TRAP=x");
+    CHECK(one("NGB_APU_STALL_MS", "150").stall_ms == 150 && one("NGB_APU_STALL_MS", "150").describe() == "NGB_APU_STALL_MS=150");
+    CHECK(one("NGB_APU_STALL_MS", "0").warn == "NGB_APU_STALL_MS=0" && !one("NGB_APU_STALL_MS", "0").any());
+    CHECK(one("NGB_APU_STALL_MS", "12x").warn == "NGB_APU_STALL_MS=12x" && one("NGB_APU_STALL_MS", "9999").stall_ms == 0);
+    Apu a;
+    CHECK(a.guest_stall_ns() == Apu::kGuestStallNs);
+    a.set_guest_stall_ms(150);
+    CHECK(a.guest_stall_ns() == 150'000'000);
+    a.set_guest_stall_ms(0);
+    CHECK(a.guest_stall_ns() == Apu::kGuestStallNs);
 }
 
 TEST(linear_path_is_bit_identical_to_the_golden_with_every_other_flag_off) {

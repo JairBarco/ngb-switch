@@ -222,6 +222,9 @@ public:
     // processor. The trapping frame plays on; while the trap waits for the guest, further idle voices are skipped (each is
     // reported once the guest acknowledges the one before, as now). Off: the VP stops at the trap until the guest clears it.
     void set_trap_run(bool on) { trap_run_ = on; }
+    // rc11 lane C (NGB_APU_STALL_MS, harness/console A/B): the guest-stall pause threshold (kGuestStallNs by default).
+    void set_guest_stall_ms(unsigned ms) { guest_stall_ns_ = ms ? int64_t(ms) * 1'000'000 : kGuestStallNs; }
+    int64_t guest_stall_ns() const { return guest_stall_ns_; }
     bool trap_run() const { return trap_run_; }
     void set_feed_hold(bool on) { feed_hold_ = on; }
     void set_feed_resume_frames(uint32_t n) { feed_resume_ = n; }  // default kResumeFrames (harness A/B)
@@ -328,6 +331,7 @@ private:
     }
     std::atomic<int64_t> guest_alive_ns_{-1};  // pace clock at the guest thread's last frame()
     bool guest_stalled_ = false;               // VP thread: the guest-fed voices pause (kGuestStallNs)
+    int64_t guest_stall_ns_ = kGuestStallNs;   // set_guest_stall_ms
     bool stall_pause(uint32_t v, VoiceState& s, uint32_t fmt, uint32_t frac, double step, uint32_t la);
 };
 

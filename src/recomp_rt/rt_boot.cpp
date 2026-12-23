@@ -690,6 +690,7 @@ int run(const BootOptions& opt, BootReport& rep) {
             // ADR 0043: guest-fed streams are held at the guest's write point (NGB_APU_PACE=wall: the rc6 behaviour).
             rt->devices.apu.set_feed_hold(!ab.feed_hold_off);
             rt->devices.apu.set_trap_run(ab.trap_run);  // NGB_APU_TRAP=run (rc11 lane C; VP thread only)
+            rt->devices.apu.set_guest_stall_ms(ab.stall_ms);  // NGB_APU_STALL_MS (0: ADR 0046 default)
         }
     }
     // Gamepads: controller port p on USB0 root port kPadRootPort[p], behind the controller's own 3-port hub (xemu's default xbox machine wiring: players 1-4
@@ -1139,7 +1140,9 @@ void apu_pace_wall_now(bool feed_hold, int resume_frames) {
     if (resume_frames >= 0) g->devices.apu.set_feed_resume_frames(static_cast<uint32_t>(resume_frames));
     if (!g_apu_wall) g_apu_wall = &apu_steady_ns;
     g->devices.apu.set_feed_hold(feed_hold);
-    g->devices.apu.set_trap_run(dev::ApuAbFlags::from_env().trap_run);
+    const dev::ApuAbFlags ab = dev::ApuAbFlags::from_env();
+    g->devices.apu.set_trap_run(ab.trap_run);
+    g->devices.apu.set_guest_stall_ms(ab.stall_ms);
     g->devices.apu.set_pace_clock(dev::Apu::Clock{nullptr, [](void*) { return g_apu_wall(); }});
     if (start_apu_vp_thread(*g->sched, g->devices.apu)) g->log("[boot] APU voice processor on its own thread (ADR 0046)");
     g->apu_tick.reset(new glue::ServiceTick(*g->sched, 4'000'000, [](void*) { g->devices.apu.frame(); }, nullptr));
