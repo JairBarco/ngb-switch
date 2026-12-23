@@ -1,6 +1,6 @@
 # ngb-switch settings. Edit freely; the in-game menu rewrites this file.
 # Invalid values are ignored with a warning in the log and replaced by defaults.
-config_version = 16
+config_version = 17
 
 [general]
 # language: "auto" follows the console language
@@ -127,6 +127,9 @@ movie_upscaling = true
 #   (render scale, MSAA, shadow filter, sub-native scale with FSR 1, texture filtering) and restores it when there is
 #   headroom. The game itself is untouched. Off by default.
 stable30 = false
+# even30: Even 30 pacing. One scheduler decides at every display refresh whether to show a new frame; while the game
+#   itself runs at 30 each frame stays for exactly two refreshes. EXPERIMENTAL. Off by default.
+even30 = false
 
 [handheld]
 # Used in handheld / tabletop mode.
@@ -169,4 +172,7 @@ movie_upscaling = true
 #   (render scale, MSAA, shadow filter, sub-native scale with FSR 1, texture filtering) and restores it when there is
 #   headroom. The game itself is untouched. Off by default.
 stable30 = false
+# even30: Even 30 pacing. One scheduler decides at every display refresh whether to show a new frame; while the game
+#   itself runs at 30 each frame stays for exactly two refreshes. EXPERIMENTAL. Off by default.
+even30 = false
 

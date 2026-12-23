@@ -490,6 +490,7 @@ void read_profile(Reader& r, const std::string& t, GraphicsProfile& p) {
     r.boolean(t, "upscaling", p.upscaling);
     r.boolean(t, "movie_upscaling", p.movie_upscaling);
     r.boolean(t, "stable30", p.stable30);
+    r.boolean(t, "even30", p.even30);
 }
 
 // ---- migration ---------------------------------------------------------------------------------
@@ -605,6 +606,8 @@ void migrate_13_to_14(Document&, Diagnostics&) {}
 void migrate_14_to_15(Document&, Diagnostics&) {}
 // v16 adds the per-profile key stable30 (default false: the Stable 30 adaptive-quality mode); nothing to rewrite.
 void migrate_15_to_16(Document&, Diagnostics&) {}
+// v17 adds the per-profile key even30 (default false: the presentation scheduler, EXPERIMENTAL); nothing to rewrite.
+void migrate_16_to_17(Document&, Diagnostics&) {}
 
 // The anisotropic value each preset had before v15 [preset][docked], where it differs from kBundles (0: unchanged).
 constexpr int kAnisoBeforeV15[kQualityPresetCount - 1][2] = {{0, 0}, {2, 0}, {0, 0}, {0, 0}};
@@ -627,7 +630,7 @@ void presets_v15_aniso(GraphicsProfile& p, bool docked) {
 }
 
 using Migration = std::function<void(Document&, Diagnostics&)>;
-const Migration kMigrations[] = {nullptr /*0*/, migrate_1_to_2 /*1->2*/, migrate_2_to_3 /*2->3*/, migrate_3_to_4 /*3->4*/, migrate_4_to_5 /*4->5*/, migrate_5_to_6 /*5->6*/, migrate_6_to_7 /*6->7*/, migrate_7_to_8 /*7->8*/, migrate_8_to_9 /*8->9*/, migrate_9_to_10 /*9->10*/, migrate_10_to_11 /*10->11*/, migrate_11_to_12 /*11->12*/, migrate_12_to_13 /*12->13*/, migrate_13_to_14 /*13->14*/, migrate_14_to_15 /*14->15*/, migrate_15_to_16 /*15->16*/};
+const Migration kMigrations[] = {nullptr /*0*/, migrate_1_to_2 /*1->2*/, migrate_2_to_3 /*2->3*/, migrate_3_to_4 /*3->4*/, migrate_4_to_5 /*4->5*/, migrate_5_to_6 /*5->6*/, migrate_6_to_7 /*6->7*/, migrate_7_to_8 /*7->8*/, migrate_8_to_9 /*8->9*/, migrate_9_to_10 /*9->10*/, migrate_10_to_11 /*10->11*/, migrate_11_to_12 /*11->12*/, migrate_12_to_13 /*12->13*/, migrate_13_to_14 /*13->14*/, migrate_14_to_15 /*14->15*/, migrate_15_to_16 /*15->16*/, migrate_16_to_17 /*16->17*/};
 static_assert(sizeof(kMigrations) / sizeof(kMigrations[0]) == kConfigVersion, "one migration per version step");
 
 const char* kKnownTables[] = {"", "general", "input", "controls", "audio", "overclock", "docked", "handheld"};
@@ -873,7 +876,10 @@ void write_profile(std::ostringstream& o, const char* name, const GraphicsProfil
       << "# stable30: Stable 30. While gameplay frames miss the 30 fps slot the renderer lowers its own quality step by step\n"
       << "#   (render scale, MSAA, shadow filter, sub-native scale with FSR 1, texture filtering) and restores it when there is\n"
       << "#   headroom. The game itself is untouched. Off by default.\n"
-      << "stable30 = " << (p.stable30 ? "true" : "false") << "\n\n";
+      << "stable30 = " << (p.stable30 ? "true" : "false") << "\n"
+      << "# even30: Even 30 pacing. One scheduler decides at every display refresh whether to show a new frame; while the game\n"
+      << "#   itself runs at 30 each frame stays for exactly two refreshes. EXPERIMENTAL. Off by default.\n"
+      << "even30 = " << (p.even30 ? "true" : "false") << "\n\n";
 }
 }  // namespace
 
