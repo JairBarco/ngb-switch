@@ -8,6 +8,7 @@
 
 #include <switch.h>
 
+#include "audio_device_stats.hpp"
 #include "audio_pacer.hpp"
 
 namespace ngb::sw {
@@ -26,12 +27,16 @@ public:
     void shutdown();
     Result last_error() const { return rc_; }
     bool running() const { return started_; }
+    // Device-queue accounting (RC12 4.1 stage 6): dry queue, poll cadence, played against wall time. Measurement only.
+    platform::DeviceQueueMonitor::Stats device_stats() const { return mon_.stats(); }
 
 private:
     bool submit(AudioOutBuffer& b);
     AudioOutBuffer bufs_[kBuffers] = {};
     void* mem_[kBuffers] = {};
     platform::AudioPacer* pacer_ = nullptr;
+    platform::DeviceQueueMonitor mon_{kFrames};
+    uint32_t polls_ = 0;
     bool inited_ = false, started_ = false;
     Result rc_ = 0;
 };
