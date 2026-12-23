@@ -204,6 +204,9 @@ public:
         // blocked_ns by cause (the rest is worker_wait_ns): synchronous reads on the guest thread, and overlapped
         // reads the completion point read itself (the worker had not started them).
         uint64_t sync_blocked_ns = 0, stolen_blocked_ns = 0;
+        // File opens (NtCreateFile/IoCreateFile/NtOpenFile: path resolve, stat, open, the zpack container open), host
+        // time on the guest thread while guest time stands still; not part of blocked_ns (rc12: rule IO in or out).
+        uint64_t opens = 0, open_ns = 0, max_open_ns = 0;
         bool nonblock_enabled = false;
         bool async_enabled = false, zpack_enabled = false, prefetch_enabled = false;
     };

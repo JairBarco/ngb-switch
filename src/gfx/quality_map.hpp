@@ -36,9 +36,17 @@ inline NvQuality nv_quality_for(const settings::ResolvedGraphics& g) {
 // the ceiling, floor 1.0, budget 1000 / fps cap) for A/B (NGB_DYN_RES_LEGACY=1).
 struct DynResPlan {
     double ceiling = 1.0, floor = 1.0, start = 1.0, budget_ms = 16.7;
+    // rc11c: headroom at a 60 fps target and the panic step (dyn_res.hpp kDynResDownAt60 / kDynResPanicAt); headroom
+    // false = the rc11b values.
+    double down_at = kDynResDownAt, panic_at = 0;
 };
-inline DynResPlan dyn_res_plan_for(const settings::ResolvedGraphics& g, double knee_ms = kDynResGpuKneeMs, bool legacy = false) {
+inline DynResPlan dyn_res_plan_for(const settings::ResolvedGraphics& g, double knee_ms = kDynResGpuKneeMs, bool legacy = false,
+                                   bool headroom = true) {
     DynResPlan p;
+    if (headroom && !legacy) {
+        p.down_at = g.profile.fps_cap() >= 60 ? kDynResDownAt60 : kDynResDownAt;   // at 30 the 20 ms knee is the headroom
+        p.panic_at = kDynResPanicAt;
+    }
     p.ceiling = nv_quality_for(g).scale;
     if (legacy) {
         p.floor = 1.0;
