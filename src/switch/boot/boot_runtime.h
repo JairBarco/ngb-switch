@@ -115,6 +115,8 @@ long long ngb_boot_guest_ms(void);
 // before the boot. Returns 1 while a boot runs.
 enum { NGB_BOOT_GUEST_CLOCK = 6 };
 int ngb_boot_guest_clock(long long* out);
+// NGB_ENTRY_GAPS=1 only: the "ENTRY_GAPS ..." diag line (rt_boot.hpp entry_gaps_summary). 0 (empty) when off.
+int ngb_boot_entry_gaps(char* out, size_t size);
 // The guest scheduler's state for a stall report (threads, which one runs, what each waits on; spin loops; NV2A and
 // fibre counters), several lines. Holds guest addresses, no game bytes. Racy: call it only when the guest looks stuck.
 int ngb_boot_live_summary(char* out, size_t size);

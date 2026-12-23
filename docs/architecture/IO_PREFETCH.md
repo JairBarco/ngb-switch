@@ -153,6 +153,26 @@ stored uncompressed. Either way the decoded bytes are the same as the original's
 SHA-256). With no policy the output is byte-identical to before. The list names game files: keep it local, next to the
 package, never in the repository. Choose files from the IO trace or the zpack counters (`zp_req_mb` against
 `zp_phys_mb`, `zp_decode_ms`, `zp_read_max_ms`).
+### Request states (RC12 5.2, NGB_IO_REQ=1, off by default)
+
+`src/kshim/io_request.hpp` keeps one record per block in flight: queued, reading, decoding, CPU-ready, uploading,
+GPU-ready, failed. Rules:
+
+- A second submit of a key coalesces with the first. Demand outranks audio streaming, which outranks speculative; an
+  upgrade moves a queued request to the higher queue.
+- A speculative submit is refused past `max_queued` or the speculative byte budget. A refused block is simply not read
+  ahead.
+- A demand submit is never refused: it pushes out the newest speculative request, or else counts an overflow.
+- A demand reader that finds its block in flight waits for CPU-ready or failed. Failed is never ready: the reader reads
+  the block itself.
+- Eviction waits for the last pin.
+- A scene change drops the queued speculative requests.
+
+With `NGB_IO_REQ=1`, ZpackVfs sends every read-ahead block and every demand miss through the table. A block retires
+once it is in the decoded-block cache (which owns the bytes) or has been copied to the reader. The IO line gains
+`req_submitted`, `req_coalesced`, `req_upgraded`, `req_refused`, `req_displaced`, `req_scene_dropped`, `req_failed`
+and `req_max_queued`. The uploading and GPU-ready states are for the renderer's consumers (5.3). The trace hook
+(`set_trace`) is where lane T's event trace attaches IO spans.
 
 ## Measurements
 
