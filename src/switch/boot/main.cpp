@@ -60,6 +60,7 @@
 #include "nv_renderer.hpp"
 #include "effective_state.hpp"
 #include "dyn_res.hpp"
+#include "cadence_follow.hpp"
 #include "stable30.hpp"
 #include "stable30_under30.hpp"
 #include "quality_map.hpp"
@@ -1420,8 +1421,22 @@ int main(int argc, char** argv) {
     milestone("VSYNC_EVENT", vsync.ok ? "ok" : std::string("unavailable vi=") + (vsync.vi ? "1" : "0") +
                                               " display=" + (vsync.open ? "1" : "0"));
     bool plan_set = false;
+    // rc12, opt-in (NGB_PACE_FOLLOW=1 in ngb-env.txt): with a 60 fps target the presenter follows the game's own cadence
+    // (present::CadenceFollow): swap interval two while the game holds 30 flips a second, one again when it is back at 60.
+    // Unset or 0: off, the interval is the profile's and nothing below changes.
+    present::CadenceFollow follow;
+    follow.set_enabled([] { const char* e = std::getenv("NGB_PACE_FOLLOW"); return e && e[0] == '1'; }());
+    if (follow.enabled()) milestone("PACE_FOLLOW", "on env=NGB_PACE_FOLLOW");
+    int profile_interval = 1;      // the profile's own swap interval (what the follower starts from)
+    unsigned long long follow_flips = 0;
     auto apply_pacing = [&](const settings::ResolvedGraphics& g, bool force) {
-        const present::PacingPlan p = present::plan_pacing(g.profile.fps_mode);
+        present::PacingPlan p = present::plan_pacing(g.profile.fps_mode);
+        profile_interval = p.swap_interval;
+        if (follow.enabled() && p.swap_interval == 1 && follow.interval() == 2) {   // the follower holds 30 under a 60 target
+            p.swap_interval = 2;
+            p.target_fps = 30;
+            p.label = "30 (following the game)";
+        }
         if (!force && plan_set && p.swap_interval == plan.swap_interval) return;
         plan = p;
         plan_set = true;
@@ -2506,6 +2521,25 @@ int main(int argc, char** argv) {
             break;
         }
         pacer.on_presented(now_ns());
+        if (follow.enabled()) {
+            // The game's flips since the previous present decide the presenter's interval (60 target only; a 30 profile,
+            // an open menu or a parked guest keep the profile's own).
+            unsigned long long flc[NGB_BOOT_LIVE_COUNTERS] = {};
+            ngb_boot_live_counters(flc, NGB_BOOT_LIVE_COUNTERS);
+            const unsigned long long d_flips = follow_flips && flc[6] > follow_flips ? flc[6] - follow_flips : 0;
+            follow_flips = flc[6];
+            const int f_before = follow.interval();
+            if (profile_interval != 1 || session.menu().is_open() || ngb_boot_parked()) follow.reset();
+            else follow.update(static_cast<double>(now_ns()) / 1e6, d_flips);
+            if (follow.interval() != f_before) {
+                apply_pacing(settings::resolve(session.applied(), to_settings(pres->mode())), false);
+                char fb[160];
+                std::snprintf(fb, sizeof fb, "PACE_FOLLOW interval=%d game_fps=%.1f changes=%llu bounces=%llu need_one_windows=%d",
+                              follow.interval(), follow.last_fps(), (unsigned long long)follow.changes(),
+                              (unsigned long long)follow.bounces(), follow.need_one_windows());
+                diag_note(fb);
+            }
+        }
         // Every 10 s at the target rate: the cadence (jitter = standard deviation of the present intervals), the guest
         // vblank's real-time anchor and where the pad was sampled. Shareable numbers only (no guest data).
         if (pacer.stats().count() >= stats_mark + 600u / static_cast<unsigned>(plan.swap_interval)) {
