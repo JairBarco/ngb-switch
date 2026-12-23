@@ -116,6 +116,12 @@ public:
     // early), but draws, clears and flips reach no renderer. Lets a harness start drawing late in a run without missing
     // state set at boot.
     void set_state_only(bool on) { state_only_ = on; }
+    // Frame capture (Settings > Lab "Capture next frame", RENDERER.md "Frame capture"): the Kelvin methods that rebuild
+    // this decoder's state in a fresh Kelvin, in an order that gives the same decoded state: the last value of every
+    // state method (no draws, clears, flips, semaphores, immediate vertices), the window clips, the current values of
+    // attributes 1-15, the transform program and constants as they are now, then the program/constant cursors.
+    // Cost while not capturing: one store per Kelvin method (raw_).
+    void capture_state(std::vector<std::pair<std::uint32_t, std::uint32_t>>* out) const;
 
     // One executed method. grclass is the class bound to the subchannel (0x97 = Kelvin); other classes are counted.
     void method(std::uint32_t grclass, std::uint32_t method, std::uint32_t param);
@@ -381,6 +387,9 @@ private:
     void ff_transform(const std::array<Vec4f, kVpInputs>& in, VpOutputs* o);
     float fog_factor(float distance) const;
     std::array<std::uint32_t, 8> window_clip_h_{}, window_clip_v_{};
+    // Frame capture: the last parameter written to each Kelvin method (index method / 4) and whether it was written.
+    std::array<std::uint32_t, 0x800> raw_{};
+    std::array<std::uint8_t, 0x800> raw_set_{};
     // Vertex pipeline.
     std::array<Attr, 16> attr_{};
     std::array<std::array<std::uint32_t, 4>, kVpMaxInstructions> program_{};

@@ -12,10 +12,10 @@ T := ../../tests/gfx
 
 LIB_SRC := hash.cpp render_scale.cpp frame_stats.cpp frame_pacer.cpp rate_selector.cpp pacer_sim.cpp cache_fs.cpp pipeline_cache.cpp dyn_res.cpp \
            combiner.cpp combiner_glsl.cpp ff_combiner.cpp image.cpp scene.cpp \
-           nv_vertex_program.cpp nv_texture.cpp nv_renderer.cpp kelvin.cpp
+           nv_vertex_program.cpp nv_texture.cpp nv_renderer.cpp kelvin.cpp nv_capture.cpp
 LIB_HDR := $(wildcard *.hpp)
 LIB_OBJ := $(patsubst %.cpp,$(BUILD)/obj/%.o,$(LIB_SRC))
-TESTS := test_render_scale test_dyn_res test_stable30 test_gpu_pass_prof test_under30 test_frame_pacer test_pipeline_cache test_combiner test_scene test_kelvin test_gpu_mem test_vtx_index test_shadow_pcf_budget
+TESTS := test_render_scale test_dyn_res test_stable30 test_gpu_pass_prof test_under30 test_frame_pacer test_pipeline_cache test_combiner test_scene test_kelvin test_gpu_mem test_vtx_index test_shadow_pcf_budget test_capture
 
 all: $(addprefix $(BUILD)/,$(TESTS)) $(BUILD)/ngb-scene-tool
 
@@ -49,6 +49,15 @@ $(BUILD)/ngb-scene-tool: $(T)/scene_tool.cpp $(BUILD)/libngbgfx.a $(LIB_HDR)
 test: all
 	@set -e; for t in $(TESTS); do (cd $(T) && "$(CURDIR)/$(BUILD)/$$t"); done
 	@$(MAKE) --no-print-directory scenes
+	@$(MAKE) --no-print-directory capture-replay
+
+# Frame capture CLI on a synthetic capture (never a game capture): one flip, one PNG.
+capture-replay: $(BUILD)/ngb-scene-tool $(BUILD)/test_capture
+	@mkdir -p $(BUILD)/capture-out
+	NGB_CAPTURE_SYNTH_OUT=$(BUILD)/synthetic.ngbcap $(BUILD)/test_capture > /dev/null
+	$(BUILD)/ngb-scene-tool replay --capture $(BUILD)/synthetic.ngbcap --out $(BUILD)/capture-out --passes 2
+	test -s $(BUILD)/capture-out/flip_01.png
+	! $(BUILD)/ngb-scene-tool replay --capture Makefile --out $(BUILD)/capture-out 2> /dev/null
 
 scenes: $(BUILD)/ngb-scene-tool
 	$(BUILD)/ngb-scene-tool check --scenes $(T)/scenes --golden $(T)/golden --out $(BUILD)/scene-out
@@ -66,4 +75,4 @@ $(BUILD)/ngb-vk-scene-runner: $(T)/vk/vk_scene_runner.cpp $(LIB_SRC) $(LIB_HDR)
 clean:
 	rm -rf $(BUILD)
 
-.PHONY: all test scenes bless vk-runner clean
+.PHONY: all test scenes bless vk-runner clean capture-replay

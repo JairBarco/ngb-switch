@@ -27,7 +27,7 @@ ALLOW_FILE = os.path.join(HERE, "no-game-data.allow")
 DENY_FILE = os.path.join(HERE, "denylist.sha256")
 
 BAD_EXT = re.compile(r"\.(iso|xiso|xbe|xbx|xpr|xmv|xwb|xsb|xip|nro|nsp|xci|nca|keys?"
-                     r"|bin|cue|img|mdf|mds|nrg|ccd|cso|7z|rar|log)$", re.I)
+                     r"|bin|cue|img|mdf|mds|nrg|ccd|cso|7z|rar|log|ngbcap|ngbcap\.zst)$", re.I)
 # Folders of disc dumps and of `ngb build` outputs (ADR 0010: gen/, gen-raw/, analysis/, game_files/, logs/).
 BAD_DIR = re.compile(r"(^|/)(disc|game|gamedata|game_files|firmware|shader-cache|shadercache|recomp-out|generated"
                      r"|gen|gen-raw|analysis|lifted|logs|ngb-local|keys)/", re.I)
@@ -163,6 +163,8 @@ def scan(rel, size, opener, cfg):
             why.append("Xbox XPR resource magic")
         if head[:3] == b"XIP":
             why.append("Xbox XIP resource magic")
+        if head[:8] == b"NGBCAP01":
+            why.append("frame capture (guest RAM, game data; keep it local)")
         if head.lstrip(b"\xef\xbb\xbf \t\r\n").startswith(ICALL_HEADER):
             why.append("indirect-call target sets (ngb icall-sites output)")
         if head.startswith(IO_HEADS):
@@ -410,6 +412,8 @@ def self_test():
         put(t, "bad/hexrun.txt", b"A" * 2000 + b"\n")
         put(t, "bad/subs.c", b"".join(b"void sub_%08X(void);\n" % i for i in range(30)))
         put(t, "bad/xbe.nro", b"x")
+        put(t, "bad/frame.dat", b"NGBCAP01" + b"\0" * 16)
+        put(t, "bad/frame.ngbcap.zst", b"x")
         put(t, "ok2/okelf.elf", b"\x7fELF" + b"\0" * (MAX_BIN_BYTES + 10))
         put(t, "ok2/dir/note.md", b"RECOMP_ENTRY(0x mentioned in docs is fine\n")
         pe = bytearray(b"MZ" + b"\0" * 0x3E)

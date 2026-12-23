@@ -6,6 +6,7 @@
 #include "../gfx/test_util.hpp"
 
 #include "../../src/gfx/image.hpp"
+#include "../../src/gfx/nv_capture.hpp"
 #include "../../src/pgraph/vk_loader.hpp"
 #include "../../src/pgraph/render_split.hpp"
 #include "../../src/pgraph/vk_renderer.hpp"
@@ -43,6 +44,35 @@ int main() {
         const bool ok = ngbt_nv::run(s, vk, &img) && vk.rt_samples() - before == 3;
         std::printf("  rtt samples the target: %s (%llu)\n", ok ? "ok" : "FAIL",
                     static_cast<unsigned long long>(vk.rt_samples() - before));
+        if (!ok) ++failed;
+    }
+    {   // Frame capture (src/gfx/nv_capture.hpp): a synthetic capture taken at the frame's start replays on Vulkan to the
+        // image the stream draws directly (the harness round trip does the same with a game frame, locally only).
+        bool ok = true;
+        for (auto make : {ngbt_nv::scene_textured_quad, ngbt_nv::scene_vp_ops, ngbt_nv::scene_ff_gpu_light}) {
+            ngbt_nv::Stream s = make();
+            Image want, got;
+            ok = ok && ngbt_nv::run(s, vk, &want);
+            NvCapture c;
+            {
+                ngbt_nv::Stream pre = make();
+                NvCpuRenderer cpu;
+                Kelvin k(cpu, &pre.ram);
+                k.capture_state(&c.preamble);   // nothing executed yet: the reset state
+            }
+            for (const auto& mp : s.m) c.methods.push_back({0x97, mp.first, mp.second});
+            c.ramin.assign(0x100000, 0);
+            for (const auto& mp : s.m)
+                if (mp.first >= 0x0180 && mp.first <= 0x01A8 && (mp.second & 3) == 0 && mp.second + 12 <= c.ramin.size()) {
+                    const std::uint32_t lim = static_cast<std::uint32_t>(s.ram.bytes.size() - 1);
+                    std::memcpy(&c.ramin[mp.second + 4], &lim, 4);
+                }
+            c.ram = s.ram.bytes;
+            const std::uint64_t flips = nv_capture_replay(c, vk, 1, Kelvin::ShadowPolicy::Legacy,
+                                                               [&](const NvSurface& surf) { vk.read(surf, &got); });
+            ok = ok && flips == 1 && got.w == want.w && got.rgba == want.rgba;
+        }
+        std::printf("  frame capture replays to the same image: %s\n", ok ? "ok" : "FAIL");
         if (!ok) ++failed;
     }
     {   // Bump-env (NGB_PGRAPH_BUMPMAP=1, set in main): the bump twin of the uber shader reads the checker one texel to

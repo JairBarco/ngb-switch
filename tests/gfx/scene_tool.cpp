@@ -4,13 +4,20 @@
 //                                                  the render and the diff on failure; exit 1 on any failure
 //   bless --scenes DIR --golden DIR               (re)write goldens from the CPU reference
 //   glsl  --scene FILE                            print the generated fragment shader of a scene
+//   replay --capture FILE.ngbcap --out DIR [--passes N] [--shadows legacy|lit|map] [--trace N]
+//                                                  replay a frame capture (src/gfx/nv_capture.hpp) on the CPU
+//                                                  reference: one PNG per flip (flip_NN.png) and a summary line.
+//                                                  Captures hold game data: keep them and their PNGs local.
 // Goldens are images we generate from scenes we author (RENDERER.md §16); never images of the game.
 #include "../../src/gfx/combiner_glsl.hpp"
 #include "../../src/gfx/image.hpp"
+#include "../../src/gfx/nv_capture.hpp"
+#include "../../src/gfx/nv_renderer.hpp"
 #include "../../src/gfx/scene.hpp"
 
 #include <algorithm>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <dirent.h>
 #include <string>
@@ -42,8 +49,47 @@ const char* arg(int argc, char** argv, const char* name, const char* def = nullp
 
 int usage() {
     std::fprintf(stderr, "usage: ngb-scene-tool check|bless --scenes DIR --golden DIR [--out DIR]\n"
-                         "       ngb-scene-tool glsl --scene FILE\n");
+                         "       ngb-scene-tool glsl --scene FILE\n"
+                         "       ngb-scene-tool replay --capture FILE.ngbcap --out DIR [--passes N] [--shadows legacy|lit|map]\n");
     return 2;
+}
+
+int replay(int argc, char** argv) {
+    const char* f = arg(argc, argv, "--capture");
+    const char* out = arg(argc, argv, "--out");
+    if (!f || !out) return usage();
+    std::vector<std::uint8_t> bytes;
+    if (!read_file_bytes(f, &bytes)) {
+        std::fprintf(stderr, "replay: cannot read %s (a .ngbcap.zst needs `zstd -d` first)\n", f);
+        return 1;
+    }
+    NvCapture c;
+    std::string err;
+    if (!nv_capture_read(bytes.data(), bytes.size(), &c, &err)) {
+        std::fprintf(stderr, "replay: %s\n", err.c_str());
+        return 1;
+    }
+    const int passes = std::max(1, std::atoi(arg(argc, argv, "--passes", "1")));
+    const std::string sh = arg(argc, argv, "--shadows", "map");
+    const Kelvin::ShadowPolicy policy = sh == "legacy" ? Kelvin::ShadowPolicy::Legacy
+                                        : sh == "lit"  ? Kelvin::ShadowPolicy::Lit
+                                                       : Kelvin::ShadowPolicy::Map;
+    mkdir(out, 0755);
+    NvCpuRenderer r;
+    int n = 0;
+    bool ok = true;
+    KelvinStats st;
+    const std::uint64_t flips = nv_capture_replay(c, r, passes, policy, [&](const NvSurface& s) {
+        Image img;
+        char name[32];
+        std::snprintf(name, sizeof name, "/flip_%02d.png", n++);
+        ok = r.read(s, &img) && write_file_bytes(std::string(out) + name, encode_png(img)) && ok;
+    }, &st);
+    std::printf("replay: %s preamble=%zu methods=%zu ram_mib=%.1f flips=%llu draws=%llu unsupported=%llu meta=\"%s\"\n",
+                ok ? "ok" : "FAIL", c.preamble.size(), c.methods.size(), c.ram.size() / 1048576.0,
+                static_cast<unsigned long long>(flips), static_cast<unsigned long long>(st.draws),
+                static_cast<unsigned long long>(st.unsupported_features), c.meta.c_str());
+    return ok && flips ? 0 : 1;
 }
 
 }  // namespace
@@ -51,6 +97,7 @@ int usage() {
 int main(int argc, char** argv) {
     if (argc < 2) return usage();
     const std::string cmd = argv[1];
+    if (cmd == "replay") return replay(argc, argv);
     if (cmd == "glsl") {
         const char* f = arg(argc, argv, "--scene");
         if (!f) return usage();

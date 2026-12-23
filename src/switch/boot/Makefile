@@ -11,7 +11,7 @@ T := ../../../tests/boot
 G := ../../gfx
 SRC := game_frames.cpp ../../pgraph/pgraph_tap.cpp ../../pgraph/render_split.cpp ../../devices/nv2a.cpp \
        $(addprefix $(G)/,hash.cpp combiner.cpp combiner_glsl.cpp image.cpp render_scale.cpp nv_vertex_program.cpp \
-       nv_texture.cpp nv_renderer.cpp kelvin.cpp)
+       nv_texture.cpp nv_renderer.cpp kelvin.cpp nv_capture.cpp)
 HDR := $(wildcard *.hpp) $(wildcard $(G)/*.hpp) ../../pgraph/pgraph_tap.hpp ../../pgraph/render_split.hpp ../../devices/nv2a.hpp
 
 $(BUILD)/test_game_frames: $(T)/test_game_frames.cpp $(SRC) $(HDR)
