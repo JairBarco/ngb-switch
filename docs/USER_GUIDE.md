@@ -214,6 +214,8 @@ applied if you left Overclock Off, or picked a profile without ticking Remember.
 - It still goes back to stock on quit, HOME, sleep and crash; after sleep or HOME it stays off until you pick it again. Untick Remember to
   stop it for good.
 
+**sys-clk and other clock tools:** if sys-clk is installed and has a clock set for this game (or a global one), it decides the clocks, not this menu. On a Switch OLED or other Mariko console, sys-clk caps the GPU at 614 MHz in handheld on battery and 768 MHz on a USB or unofficial charger, with no cap on the official charger or docked. That cap protects the battery and the power chip from too much draw. The game detects sys-clk and says so ("sys-clk caps the GPU at 614 MHz: use the official charger or change sys-clk settings", also in Export logs as `OC_EXTCAP`), and never overrides it. To go higher, use the official charger or dock the console, or change the sys-clk settings yourself, at your own risk.
+
 Stock clocks stay the target: the quality presets are tuned for them. Not tested on a console yet.
 
 ## Troubleshooting

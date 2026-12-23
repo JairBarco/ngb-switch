@@ -122,6 +122,8 @@ private:
     ngb::platform::BootContext boot_ctx_;
     void sync_marker();
     void refresh_oc_status(const char* event);
+    void note_ext_cap();
+    ngb::settings::OverclockProfile ext_cap_noted_ = ngb::settings::OverclockProfile::Off;   // profile whose sys-clk cap was announced
     bool oc_was_active_ = false;
     std::string boot_path_, boot_crash_path_;
     int boot_crashes_ = 0;        // launches that ended before the first game frame, counted across launches

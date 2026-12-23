@@ -26,6 +26,7 @@ public:
     std::string last_error() const override { return last_error_; }
     // OC-3: psm battery and charger, tc skin temperature, apm mode and configuration. Each field stays -1 when its service is unavailable.
     bool read_sensors(platform::ClockSensors* s) override;
+    bool ext_manager(platform::ExtClockManager* m) override;   // sys-clk ("sys:clk") via Atmosphere's sm HasService
     // OC-4: the platform's possible rates per domain (read once at start) and the SoC (spl), for the data-driven ladder.
     bool get_rates(platform::ClockDomain d, std::vector<uint32_t>* rates) override;
     bool hardware(platform::ClockHardware* h) override;   // "rc=0x...(m<module>,d<description>)" of the last refused call

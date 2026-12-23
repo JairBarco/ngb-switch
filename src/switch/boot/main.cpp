@@ -2315,13 +2315,14 @@ int main(int argc, char** argv) {
             // rc11b: OC_SAMPLE once a minute, always on (three clock reads and the sensors: cheap), so the log shows whether
             // something outside the game pulls the clocks down during play.
             static platform::OcSampleTimer oc_sample;
+            static const u64 oc_sample_t0 = tn;   // rc11b: boot_start_ms is on another time base (every sample said t_s=0)
             if (oc_sample.due(tn)) {
                 static const platform::ClockDomain kDom[3] = {platform::ClockDomain::Cpu, platform::ClockDomain::Gpu, platform::ClockDomain::Emc};
                 uint32_t hz[3] = {0, 0, 0};
                 for (int i = 0; i < 3; ++i) if (!clocks.get_hz(kDom[i], &hz[i])) hz[i] = 0;
                 platform::ClockSensors sn;
                 const bool have_sn = clocks.read_sensors(&sn);
-                const std::string line = platform::oc_sample_line(tn > boot_progress_get().boot_start_ms ? tn - boot_progress_get().boot_start_ms : 0, session.overclock_status(), hz, sn, have_sn);
+                const std::string line = platform::oc_sample_line(tn - oc_sample_t0, session.overclock_status(), hz, sn, have_sn);
                 milestone("OC_SAMPLE", line.substr(sizeof("OC_SAMPLE")));
                 diag_note(line);
             }
@@ -2355,7 +2356,9 @@ int main(int argc, char** argv) {
             diag_note(std::string("OC_BOOT remembered_applied=") + (session.overclock_profile() != settings::OverclockProfile::Off ? "1" : "0") +
                       " skipped=" + (session.overclock_skipped() ? "1" : "0") + " safe_mode=" + (session.overclock_safe_mode() ? "1" : "0") +
                       " oc_crashes=" + std::to_string(session.overclock_crashes()) + " last_crashed=" + (session.overclock_marker_crash() ? "1" : "0") +
-                      " crash_loop=" + (session.crash_loop() ? "1" : "0") + " overclock=" + oc_name());
+                      " crash_loop=" + (session.crash_loop() ? "1" : "0") + " overclock=" + oc_name() +
+                      " extmgr=" + (session.overclock_status().ext_name.empty() ? std::string("none") : session.overclock_status().ext_name +
+                      " extmgr_api=" + std::to_string(session.overclock_status().ext_api)));
         }
         dl.clear();
         {
