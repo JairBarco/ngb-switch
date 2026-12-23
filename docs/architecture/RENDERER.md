@@ -314,7 +314,9 @@ The problem: every new combination costs 50-100 ms on NVK, and up to 245 ms of h
 
 **Bump-env stages (rc11, on by default; `NGB_PGRAPH_BUMPMAP=0` is the rc10 image).**
 - Texture format `0x28` is `SZ_G8B8`, the du/dv map of bump-env stages (the console census counts `fmt:28` and `mode:6`
-  one to one). It decodes to signed bytes (`g` = G, `b` = B, `r` = `a` = 1) and is uploaded as `R8G8B8A8_SNORM`.
+  one to one). It decodes to signed bytes (`g` = G, `b` = B, `r` = 0, `a` = 1) and is uploaded as `R8G8B8A8_SNORM`.
+  `r` was 1 in the first rc11 build: a combiner that reads the du/dv stage itself (the level-2 lake) drew flat red; 0 is
+  what rc10 gave that stage (undecoded), and a bump-env stage reads only `(b, g)`.
 - Texture shader modes 6 (`BUMPENVMAP`) and 7 (`BUMPENVMAP_LUMINANCE`) on stage 1-3 sample the stage's own texture at
   its `(s, t)` plus the 2x2 bump matrix (`SET_TEXTURE_SET_BUMP_ENV_MAT`, `+0x28..+0x34` of the stage, sent as m00 m01 m11 m10 (U))
   times `(du, dv)` = `(b, g)` of an earlier stage's result (stage 0 for stage 1, else `SET_SHADER_OTHER_STAGE_INPUT`):
