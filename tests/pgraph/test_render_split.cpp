@@ -378,6 +378,7 @@ TEST(a_window_made_worse_falls_back_to_inline) {
     SlowRec rec;
     RenderSplit::Options o;
     o.watch_ms = 150;
+    o.bad_windows = 1;
     o.min_fps = 1000;   // any rate is "slow" here; the record thread is busy all the time
     o.busy_pct = 80;
     RenderSplit split(rec, o);
@@ -394,11 +395,146 @@ TEST(a_window_made_worse_falls_back_to_inline) {
     CHECK_EQ(c.fallbacks, 1u);
     CHECK(c.fallback == RenderSplit::Fallback::kRecordBusy);
     CHECK(std::string(RenderSplit::fallback_name(c.fallback)) == "record_busy");
+    CHECK(c.last_fallback == RenderSplit::Fallback::kRecordBusy);
+    CHECK_EQ(c.restarts, 0u);
+    CHECK_EQ(c.bad_windows, 1u);
+    CHECK(!split.poll());   // the inline time (30 s by default) is not over
     CHECK(c.ahead_max >= 1u && c.ahead_max <= 2u);
     const int n = rec.calls.load();
     split.clear(s, IRect{0, 0, 8, 8}, Vec4{}, 0xF);   // inline now
     CHECK_EQ(rec.calls.load(), n + 1);
     CHECK(rec.last == std::this_thread::get_id());
+}
+
+// rc11 console (build 64204385): a GPU-bound scene. The record thread is "busy" all the time, but in the presents
+// (the frame's fence wait), and the game is slow: not the split's doing, no fallback.
+TEST(a_slow_present_is_not_a_fallback) {
+    SlowRec rec;
+    RenderSplit::Options o;
+    o.watch_ms = 100;
+    o.min_fps = 1000;
+    o.busy_pct = 80;
+    o.bad_windows = 1;
+    RenderSplit split(rec, o);
+    split.start();
+    for (int i = 0; i < 30; ++i) split.flip([] { std::this_thread::sleep_for(std::chrono::milliseconds(20)); });
+    CHECK(split.running());
+    const RenderSplit::Counters c = split.counters();
+    CHECK_EQ(c.fallbacks, 0u);
+    CHECK_EQ(c.bad_windows, 0u);
+    CHECK(c.record_busy_us >= 400000u);   // busy by the old measure
+    split.stop();
+}
+
+// One bad window is a transient (a compile, a load): the split needs bad_windows in a row to stop.
+TEST(one_bad_window_is_not_a_fallback) {
+    SlowRec rec;
+    RenderSplit::Options o;
+    o.watch_ms = 150;
+    o.min_fps = 1000;
+    o.busy_pct = 80;
+    o.bad_windows = 1000;
+    RenderSplit split(rec, o);
+    split.start();
+    NvSurface s;
+    s.w = s.h = 8;
+    for (int i = 0; i < 30; ++i) {
+        split.clear(s, IRect{0, 0, 8, 8}, Vec4{}, 0xF);
+        split.clear(s, IRect{0, 0, 8, 8}, Vec4{}, 0xF);
+        split.flip(nullptr);
+    }
+    CHECK(split.running());
+    CHECK_EQ(split.counters().fallbacks, 0u);
+    CHECK(split.counters().bad_windows >= 1u);
+    split.stop();
+}
+
+// The fallback is a probation: after retry_ms inline poll() starts the split again, the calls queue again in order,
+// a second fallback holds twice as long, and the owner's stop() ends it for good.
+TEST(a_fallback_recovers_after_its_inline_time) {
+    SlowRec rec;
+    RenderSplit::Options o;
+    o.watch_ms = 100;
+    o.min_fps = 1000;
+    o.busy_pct = 80;
+    o.bad_windows = 2;
+    o.retry_ms = 200;
+    o.retry_max_ms = 100000;
+    RenderSplit split(rec, o);
+    split.start();
+    NvSurface s;
+    s.w = s.h = 8;
+    const auto frame = [&] {
+        split.clear(s, IRect{0, 0, 8, 8}, Vec4{}, 0xF);
+        split.clear(s, IRect{0, 0, 8, 8}, Vec4{}, 0xF);
+        split.flip(nullptr);
+    };
+    const auto fall = [&] {
+        for (int i = 0; i < 60 && split.running(); ++i) frame();
+        return !split.running();
+    };
+    CHECK(fall());
+    RenderSplit::Counters c = split.counters();
+    CHECK_EQ(c.fallbacks, 1u);
+    CHECK(c.bad_windows >= 2u);
+    CHECK(c.fallback == RenderSplit::Fallback::kRecordBusy);
+    CHECK(!split.poll());                                    // too early
+    int n = rec.calls.load();
+    split.clear(s, IRect{0, 0, 8, 8}, Vec4{}, 0xF);          // inline meanwhile
+    CHECK_EQ(rec.calls.load(), n + 1);
+    CHECK(rec.last == std::this_thread::get_id());
+    std::this_thread::sleep_for(std::chrono::milliseconds(230));
+    CHECK(split.poll());                                     // the inline time is over: split again
+    CHECK(split.running());
+    c = split.counters();
+    CHECK_EQ(c.restarts, 1u);
+    CHECK(c.fallback == RenderSplit::Fallback::kNone);
+    CHECK(c.last_fallback == RenderSplit::Fallback::kRecordBusy);
+    CHECK(c.inline_us >= 200000u);
+    n = rec.calls.load();
+    split.clear(s, IRect{0, 0, 8, 8}, Vec4{}, 0xF);
+    split.read(s, nullptr);                                  // drains
+    CHECK_EQ(rec.calls.load(), n + 1);
+    CHECK(rec.last != std::this_thread::get_id());           // on the record thread again
+    CHECK(fall());                                           // still slow: the second fallback holds 2 x retry_ms
+    CHECK_EQ(split.counters().fallbacks, 2u);
+    std::this_thread::sleep_for(std::chrono::milliseconds(150));
+    CHECK(!split.poll());
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    CHECK(split.poll());
+    CHECK_EQ(split.counters().restarts, 2u);
+    CHECK(fall());
+    split.stop();                                            // the owner's stop: no restart, the inline time closed
+    const std::uint64_t in = split.counters().inline_us;
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    CHECK(!split.poll());
+    CHECK(!split.running());
+    CHECK_EQ(split.counters().inline_us, in);
+    CHECK(split.counters().fallback == RenderSplit::Fallback::kNone);
+}
+
+// retry_ms 0: the fallback lasts for the session (the rc8 behaviour, NGB_SPLIT_RETRY_MS=0).
+TEST(retry_zero_keeps_the_fallback) {
+    SlowRec rec;
+    RenderSplit::Options o;
+    o.watch_ms = 100;
+    o.min_fps = 1000;
+    o.busy_pct = 80;
+    o.bad_windows = 1;
+    o.retry_ms = 0;
+    RenderSplit split(rec, o);
+    split.start();
+    NvSurface s;
+    s.w = s.h = 8;
+    for (int i = 0; i < 40 && split.running(); ++i) {
+        split.clear(s, IRect{0, 0, 8, 8}, Vec4{}, 0xF);
+        split.clear(s, IRect{0, 0, 8, 8}, Vec4{}, 0xF);
+        split.flip(nullptr);
+    }
+    CHECK(!split.running());
+    std::this_thread::sleep_for(std::chrono::milliseconds(30));
+    CHECK(!split.poll());
+    CHECK(!split.running());
 }
 
 TEST(a_healthy_window_keeps_the_split) {

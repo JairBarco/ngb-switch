@@ -191,7 +191,7 @@ struct GameFrames::Impl final : pgraph::PgraphTap::Consumer {
             fs.vp_cpu_vertices = kelvin->vp_stats().vertices;
             fs.census = kelvin->unsupported_census();
         }
-        if (split && split->running()) split->flip([this, s, fs = std::move(fs)] { present(s, fs); });
+        if (split && split->poll()) split->flip([this, s, fs = std::move(fs)] { present(s, fs); });
         else present(s, fs);
     }
     // Render thread (record thread with the split): the frame's snapshot or readback, on the real renderer.
@@ -689,15 +689,18 @@ std::string GameFrames::split_line() const {
     const pgraph::RenderSplit::Counters c = impl_->split->counters();
     const bool lost = impl_->split_fell_back.load(std::memory_order_relaxed);
     const bool on = impl_->split->running();
-    // mode=inline: the split stopped itself (automatic fallback) or the R-06 GPU-loss fallback stopped it.
+    // mode=inline: the split stopped itself (automatic fallback, until its retry) or the R-06 GPU-loss fallback stopped
+    // it. transitions counts every change of mode (fallbacks and restarts); last_reason and inline_ms keep the history
+    // once the split runs again.
     const char* reason = c.fallback != pgraph::RenderSplit::Fallback::kNone ? pgraph::RenderSplit::fallback_name(c.fallback)
                          : lost                                               ? "gpu_lost"
                                                                               : "none";
-    char b[768];
+    char b[960];
     std::snprintf(b, sizeof b,
                   "SPLIT on=%d mode=%s fallback=%llu reason=%s ahead_max=%llu flips=%llu cmds=%llu depth_avg=%.1f depth_max=%llu queued_mb_max=%.1f copy_mb=%.1f "
                   "parse_full_waits=%llu parse_full_ms=%llu parse_flip_waits=%llu parse_flip_ms=%llu record_busy_ms=%llu "
-                  "record_idle_ms=%llu lag_ms_avg=%.2f lag_ms_max=%.2f lag_prev_ms_max=%.2f present_ms_max=%.2f state_mb=%.1f ring_mb=%.1f ring_misses=%llu",
+                  "record_idle_ms=%llu lag_ms_avg=%.2f lag_ms_max=%.2f lag_prev_ms_max=%.2f present_ms_max=%.2f state_mb=%.1f ring_mb=%.1f ring_misses=%llu "
+                  "transitions=%llu restarts=%llu last_reason=%s inline_ms=%llu bad_windows=%llu",
                   on ? 1 : 0, on ? "split" : "inline", (unsigned long long)(c.fallbacks + (lost ? 1 : 0)), reason,
                   (unsigned long long)c.ahead_max, (unsigned long long)c.flips, (unsigned long long)c.cmds,
                   c.depth_samples ? double(c.depth_sum) / double(c.depth_samples) : 0.0, (unsigned long long)c.depth_max,
@@ -706,7 +709,10 @@ std::string GameFrames::split_line() const {
                   (unsigned long long)(c.parse_flip_us / 1000), (unsigned long long)(c.record_busy_us / 1000),
                   (unsigned long long)(c.record_idle_us / 1000), c.flips ? c.lag_us_sum / 1000.0 / double(c.flips) : 0.0,
                   c.lag_us_max / 1000.0, c.lag_prev_us_max / 1000.0, c.flip_exec_us_max / 1000.0, c.state_bytes / 1048576.0,
-                  c.ring_bytes / 1048576.0, (unsigned long long)c.ring_misses);
+                  c.ring_bytes / 1048576.0, (unsigned long long)c.ring_misses,
+                  (unsigned long long)(c.fallbacks + c.restarts + (lost ? 1 : 0)), (unsigned long long)c.restarts,
+                  lost ? "gpu_lost" : pgraph::RenderSplit::fallback_name(c.last_fallback),
+                  (unsigned long long)(c.inline_us / 1000), (unsigned long long)c.bad_windows);
     return b;
 }
 

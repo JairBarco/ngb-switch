@@ -63,6 +63,7 @@ TEST(split_frames_match_the_reference) {
         ngbt_nv::Stream s = scene;
         feed(gf, s);
         CHECK(gf.split_line().find("SPLIT on=1 mode=split fallback=0 reason=none ahead_max=") == 0);
+        CHECK(gf.split_line().find(" transitions=0 restarts=0 last_reason=none inline_ms=0 bad_windows=0") != std::string::npos);
         gf.stop();   // drains the record thread: the flip is presented
         CHECK_EQ(record_started.load(), 1);
         ngb::overlay::Image out;
