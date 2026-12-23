@@ -1,0 +1,42 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// The backend switch (NGB_GFX_BACKEND, src/pgraph/gpu_backend.hpp): Vulkan unless deko3d is asked for and built in.
+#include "../../src/pgraph/gpu_backend.hpp"
+
+#include <cstdio>
+#include <cstring>
+
+namespace {
+int failures = 0;
+void check(bool ok, const char* what) {
+    if (!ok) {
+        std::fprintf(stderr, "FAIL: %s\n", what);
+        ++failures;
+    }
+}
+}  // namespace
+
+int main() {
+    using ngb::pgraph::choose_gpu_backend;
+    using ngb::pgraph::GpuBackendKind;
+    for (const bool built : {false, true}) {
+        for (const char* v : {static_cast<const char*>(nullptr), "", "vulkan"}) {
+            const auto c = choose_gpu_backend(v, built);
+            check(c.kind == GpuBackendKind::Vulkan && !c.requested_deko3d && !c.note, "default is vulkan, silently");
+        }
+        const auto bad = choose_gpu_backend("opengl", built);
+        check(bad.kind == GpuBackendKind::Vulkan && !bad.requested_deko3d && bad.note, "unknown value: vulkan with a note");
+    }
+    const auto missing = choose_gpu_backend("deko3d", false);
+    check(missing.kind == GpuBackendKind::Vulkan && missing.requested_deko3d && missing.note,
+          "deko3d without the backend: vulkan with a note");
+    const auto native = choose_gpu_backend("deko3d", true);
+    check(native.kind == GpuBackendKind::Deko3d && native.requested_deko3d && !native.note, "deko3d when built in");
+    check(std::strcmp(ngb::pgraph::gpu_backend_name(GpuBackendKind::Vulkan), "vulkan") == 0, "name vulkan");
+    check(std::strcmp(ngb::pgraph::gpu_backend_name(GpuBackendKind::Deko3d), "deko3d") == 0, "name deko3d");
+    // The counters cross the interface by value: a default block is all zeros / "none".
+    const ngb::pgraph::GpuPipelineStats ps;
+    check(ps.spec_requested == 0 && std::strcmp(ps.recipes_status, "none") == 0, "default pipeline stats");
+    if (failures) return 1;
+    std::puts("test_gpu_backend: ok");
+    return 0;
+}

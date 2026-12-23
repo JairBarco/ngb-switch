@@ -12,6 +12,7 @@
 #include "../../gfx/nv_renderer.hpp"
 #include "../../gfx/pipeline_cache.hpp"
 #include "../../pgraph/frame_capture.hpp"
+#include "../../pgraph/gpu_backend.hpp"
 #include "../../pgraph/pgraph_tap.hpp"
 #include "../../pgraph/render_split.hpp"
 #include "../../pgraph/stage_modules.hpp"
@@ -94,6 +95,8 @@ struct GameFrames::Impl final : pgraph::PgraphTap::Consumer {
         gpu_lost.store(true, std::memory_order_release);
     }
     std::unique_ptr<gfx::NvRenderer> old_renderer;
+    // `renderer` as the GPU backend: only while it is one (kind Vulkan; a GPU start put it there).
+    pgraph::GpuBackend* gpu_backend() const { return static_cast<pgraph::GpuBackend*>(renderer.get()); }
     std::function<std::string(const gfx::NvRenderer&)> renderer_error;
     // Vulkan renderer memory after each flip (render thread writes, summary() reads): texture bytes, their peak,
     // evictions, textures kept as BC1-3, and the renderer's device memory peak (MEM-7).
@@ -121,7 +124,7 @@ struct GameFrames::Impl final : pgraph::PgraphTap::Consumer {
     std::atomic<std::uint64_t> ph_transform{0}, ph_state{0}, ph_tex_hash{0}, ph_renderer{0}, ph_draw{0}, ph_tex{0}, ph_pipe{0},
         ph_desc{0}, ph_fence{0}, ph_idle_waits{0}, ph_idle{0}, ph_targets{0}, ph_snap{0}, ph_submits{0}, ph_ring_flushes{0}, ph_draws{0}, ph_vertex_bytes{0}, ph_flips{0},
         ph_vp_gpu_draws{0}, ph_vp_cpu_vertices{0}, ph_gpu_us{0}, ph_upload{0}, ph_upload_bytes{0}, ph_staging_flushes{0},
-        ph_upload_deferred{0};
+        ph_upload_deferred{0}, ph_movie_frames{0};
     std::atomic<std::uint64_t> pc_recipes{0}, pc_skipped{0}, pc_prewarmed{0}, pc_ondemand{0}, pc_built{0}, pc_spec{0}, pc_uber{0}, pc_fallback{0}, pc_prewarm_us{0}, pc_queue{0}, pc_uber_built{0}, pc_skipdraw{0}, pc_sync{0}, pc_saves{0}, pc_compile_us{0}, pc_compile_max_us{0}, pc_sync_us{0}, pc_sync_max_us{0}, pc_wait{0}, pc_wait_us{0}, pc_wait_max_us{0}, pc_wait_timeouts{0}, pc_urgent{0}, pc_urgent_us{0}, pc_prewarm_left{0}, pc_prewarm_other{0}, pc_cache_loaded{0}, pc_cache_hits{0}, pc_cache_misses{0};
     std::atomic<const char*> pc_recipes_status{"none"};
     std::uint64_t shipped_recipes = 0;   // recipes merged from the shipped lists at start
@@ -150,11 +153,10 @@ struct GameFrames::Impl final : pgraph::PgraphTap::Consumer {
     std::int64_t (*clock_ns)() = nullptr;
     std::uint64_t held = 0, gpu_taken = 0;
 
-#if NGB_HAVE_PGRAPH_VK
     // Once per presented frame on the thread that records (rc11 R1/R3): closes the GPU_PASSES flip, hands the flips and
     // the pipeline builds since the previous profiler scene close to that scene's class, and refreshes the table every
     // NGB_PGRAPH_GPU_PASSES_SECS (default 60, the diag block period). Without the profiler the table has one class, all.
-    void scene_flip(pgraph::VkNvRenderer& vk) {
+    void scene_flip(pgraph::GpuBackend& vk) {
         const bool passes = vk.gpu_pass_profiling();
         if (passes) vk.gpu_pass_table().end_flip();
         const std::uint32_t sc = ngb::prof::g_scene_closed.load(std::memory_order_acquire);
@@ -188,7 +190,6 @@ struct GameFrames::Impl final : pgraph::PgraphTap::Consumer {
         std::lock_guard<std::mutex> g(census_mu);
         gpu_passes.swap(r);
     }
-#endif
     // Decoding thread, from Kelvin's flip: present now, or (render split) queue the present behind the frame's draws.
     void on_flip(const gfx::NvSurface& s) {
         FlipSnap fs;
@@ -297,41 +298,15 @@ bool GameFrames::start_cpu(const Options& o) {
     return true;
 }
 
-bool GameFrames::start_vulkan(const pgraph::VkShared* dev, const Options& o, std::string* err) {
-#if NGB_HAVE_PGRAPH_VK
-    if (impl_->kind != Kind::Off) {
-        if (err) *err = "already started";
-        return false;
-    }
-    if (!dev) {
-        if (err) *err = "no shared Vulkan device";
-        return false;
-    }
-    auto vk = std::make_unique<pgraph::VkNvRenderer>();
-    pgraph::VkShared d = *dev;
-    if (!d.queue_lock) d.queue_lock = &queue_lock();   // the renderer locks it around its own queue calls only
-    if (!vk->open_shared(d)) {
-        if (err) *err = vk->error();
-        vk.reset();   // its close() waits for the device under the same lock
-        return false;
-    }
-    {   // Specialised combiner pipelines and their cache on the SD card (ADR 0028): runtime files, never shipped.
-        static gfx::PosixFileSystem cache_fs;   // stateless; outlives the renderer
-        vk->set_async_uber(true);   // no pipeline is ever built on the render thread (docs/perf/HITCHES.md)
-        if (o.initial_quality) vk->set_quality(*o.initial_quality);   // before the recipes: prewarm at the real MSAA
-        vk->set_pipeline_seeds(o.pipeline_seeds);
-        vk->set_prewarm_also_samples({1, 2});   // the presets' MSAA counts (settings.cpp kBundles: Off and 2x; 4x is experimental)
-        vk->open_pipeline_cache(cache_fs, gfx::join_path(gfx::kSdCacheRoot, "pipelines"));
-        impl_->seed_status = vk->pipeline_seed_status();
-        impl_->cache_bytes = vk->pipeline_stats().cache_loaded_bytes;
-        for (const std::string& p : o.shipped_recipes) impl_->shipped_recipes += vk->add_prewarm_recipes(cache_fs, p);
-    }
+// The backend-independent part of a GPU start: budgets, the per-flip sampler, the zero-copy snapshot, the threads.
+// `gpu` is open, with its pipeline cache and recipes loaded.
+void GameFrames::attach_gpu(std::unique_ptr<pgraph::GpuBackend> gpu, const Options& o) {
     impl_->clock_ns = o.clock_ns;
-    if (o.target_budget) vk->set_target_budget(o.target_budget);   // memory budget plan (ADR 0030 item n)
-    if (o.texture_budget) vk->set_texture_budget(o.texture_budget);   // MEM-7
-    impl_->renderer = std::move(vk);
+    if (o.target_budget) gpu->set_target_budget(o.target_budget);   // memory budget plan (ADR 0030 item n)
+    if (o.texture_budget) gpu->set_texture_budget(o.texture_budget);   // MEM-7
+    impl_->renderer = std::move(gpu);
     {
-        pgraph::VkNvRenderer* raw = static_cast<pgraph::VkNvRenderer*>(impl_->renderer.get());
+        pgraph::GpuBackend* raw = impl_->gpu_backend();
         Impl* im = impl_.get();
         auto cb = o.memory_sample;
         im->sample_memory = [raw, im, cb](const Impl::FlipSnap& fs) {
@@ -355,6 +330,7 @@ bool GameFrames::start_vulkan(const pgraph::VkShared* dev, const Options& o, std
                     st(im->ph_renderer, ks.renderer_ns);
                     st(im->ph_flips, ks.flips);
                     st(im->ph_vp_gpu_draws, ks.draws_vp_gpu);
+                    st(im->ph_movie_frames, ks.movie_frames);
                     st(im->ph_vp_cpu_vertices, fs.vp_cpu_vertices);
                 }
                 st(im->ph_draw, w.ns_draw);
@@ -428,17 +404,17 @@ bool GameFrames::start_vulkan(const pgraph::VkShared* dev, const Options& o, std
         };
     }
     impl_->renderer_error = [](const gfx::NvRenderer& r) {
-        return static_cast<const pgraph::VkNvRenderer&>(r).error();
+        return static_cast<const pgraph::GpuBackend&>(r).error();
     };
     {
-        pgraph::VkNvRenderer* raw = static_cast<pgraph::VkNvRenderer*>(impl_->renderer.get());
+        pgraph::GpuBackend* raw = impl_->gpu_backend();
         set_snapshot_fn([raw](const gfx::NvSurface& s, std::uint64_t avoid, GpuFrameRef* out) {
-            pgraph::GpuFrame f;
-            if (!raw->snapshot(s, &f, reinterpret_cast<VkImage>(static_cast<std::uintptr_t>(avoid)))) return false;
-            out->image = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(f.image));
-            out->view = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(f.view));
-            out->format = static_cast<std::uint32_t>(f.format);
-            out->layout = static_cast<std::uint32_t>(f.layout);
+            pgraph::GpuFrameHandle f;
+            if (!raw->snapshot_frame(s, &f, avoid)) return false;
+            out->image = f.image;
+            out->view = f.view;
+            out->format = f.format;
+            out->layout = f.layout;
             out->w = f.w;
             out->h = f.h;
             out->seq = f.seq;
@@ -448,6 +424,38 @@ bool GameFrames::start_vulkan(const pgraph::VkShared* dev, const Options& o, std
     }
     impl_->kind = Kind::Vulkan;
     impl_->start(o);
+}
+
+bool GameFrames::start_vulkan(const pgraph::VkShared* dev, const Options& o, std::string* err) {
+#if NGB_HAVE_PGRAPH_VK
+    if (impl_->kind != Kind::Off) {
+        if (err) *err = "already started";
+        return false;
+    }
+    if (!dev) {
+        if (err) *err = "no shared Vulkan device";
+        return false;
+    }
+    auto vk = std::make_unique<pgraph::VkNvRenderer>();
+    pgraph::VkShared d = *dev;
+    if (!d.queue_lock) d.queue_lock = &queue_lock();   // the renderer locks it around its own queue calls only
+    if (!vk->open_shared(d)) {
+        if (err) *err = vk->error();
+        vk.reset();   // its close() waits for the device under the same lock
+        return false;
+    }
+    {   // Specialised combiner pipelines and their cache on the SD card (ADR 0028): runtime files, never shipped.
+        static gfx::PosixFileSystem cache_fs;   // stateless; outlives the renderer
+        vk->set_async_uber(true);   // no pipeline is ever built on the render thread (docs/perf/HITCHES.md)
+        if (o.initial_quality) vk->set_quality(*o.initial_quality);   // before the recipes: prewarm at the real MSAA
+        vk->set_pipeline_seeds(o.pipeline_seeds);
+        vk->set_prewarm_also_samples({1, 2});   // the presets' MSAA counts (settings.cpp kBundles: Off and 2x; 4x is experimental)
+        vk->open_pipeline_cache(cache_fs, gfx::join_path(gfx::kSdCacheRoot, "pipelines"));
+        impl_->seed_status = vk->pipeline_seed_status();
+        impl_->cache_bytes = vk->pipeline_stats().cache_loaded_bytes;
+        for (const std::string& p : o.shipped_recipes) impl_->shipped_recipes += vk->add_prewarm_recipes(cache_fs, p);
+    }
+    attach_gpu(std::move(vk), o);
     return true;
 #else
     (void)dev;
@@ -633,8 +641,7 @@ GameFrames::PipeCounters GameFrames::pipe_counters() const {
 }
 
 namespace {
-#if NGB_HAVE_PGRAPH_VK
-GameFrames::PrewarmPhase to_phase(const pgraph::VkNvRenderer::PrewarmPhase& p, std::uint64_t shipped) {
+GameFrames::PrewarmPhase to_phase(const pgraph::GpuPrewarmPhase& p, std::uint64_t shipped) {
     GameFrames::PrewarmPhase o;
     o.active = p.active;
     o.finished = p.finished;
@@ -651,40 +658,28 @@ GameFrames::PrewarmPhase to_phase(const pgraph::VkNvRenderer::PrewarmPhase& p, s
     o.build_ms = p.build_ms;
     return o;
 }
-#endif
 }  // namespace
 
 std::size_t GameFrames::begin_prewarm_phase(unsigned helpers, void (*helper_start)()) {
-#if NGB_HAVE_PGRAPH_VK
     if (impl_->kind == Kind::Vulkan && impl_->renderer)
-        return static_cast<pgraph::VkNvRenderer*>(impl_->renderer.get())->begin_prewarm_phase(helpers, helper_start);
-#endif
-    (void)helpers;
-    (void)helper_start;
+        return impl_->gpu_backend()->begin_prewarm_phase(helpers, helper_start);
     return 0;
 }
 
 GameFrames::PrewarmPhase GameFrames::prewarm_phase() {
-#if NGB_HAVE_PGRAPH_VK
     if (impl_->kind == Kind::Vulkan && impl_->renderer)
-        return to_phase(static_cast<pgraph::VkNvRenderer*>(impl_->renderer.get())->prewarm_phase(), impl_->shipped_recipes);
-#endif
+        return to_phase(impl_->gpu_backend()->prewarm_phase(), impl_->shipped_recipes);
     return PrewarmPhase();
 }
 
 void GameFrames::end_prewarm_phase(bool skipped) {
-#if NGB_HAVE_PGRAPH_VK
     if (impl_->kind == Kind::Vulkan && impl_->renderer)
-        static_cast<pgraph::VkNvRenderer*>(impl_->renderer.get())->end_prewarm_phase(skipped);
-#endif
-    (void)skipped;
+        impl_->gpu_backend()->end_prewarm_phase(skipped);
 }
 
 std::string GameFrames::texture_bc_status() const {
-#if NGB_HAVE_PGRAPH_VK
     if (impl_->kind == Kind::Vulkan && impl_->renderer)
-        return static_cast<const pgraph::VkNvRenderer*>(impl_->renderer.get())->bc_status();
-#endif
+        return impl_->gpu_backend()->bc_status();
     return "bc=0 reason=no-vulkan-renderer";
 }
 
@@ -755,6 +750,7 @@ GameFrames::RenderPhases GameFrames::render_phases() const {
     p.vp_gpu_draws = ld(impl_->ph_vp_gpu_draws);
     p.vp_cpu_vertices = ld(impl_->ph_vp_cpu_vertices);
     p.gpu_us = ld(impl_->ph_gpu_us);
+    p.movie_frames = ld(impl_->ph_movie_frames);
     p.upload_ns = ld(impl_->ph_upload);
     p.upload_bytes = ld(impl_->ph_upload_bytes);
     p.staging_flushes = ld(impl_->ph_staging_flushes);

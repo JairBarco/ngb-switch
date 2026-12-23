@@ -3,7 +3,7 @@
 # lifted function); it stays outside every repository and is never committed, uploaded or shared (AGENTS.md, RECOMP-3).
 #
 #   tools/host-boot/pgo-train.sh --out <ngb build folder> --script <input script> [--profile <dir>] [--ms N]
-#                                [--movie-ms N] [--jobs N] [--cache <dir>]
+#                                [--movie-ms N] [--jobs N] [--cache <dir>] [--extra <input script>:<ms>]...
 #
 # What it does, in Docker on an arm64 host (Apple silicon with colima, or arm64 Linux):
 #   1. builds the image in tools/host-boot/pgo (GCC 15.2.0 = devkitA64's GCC, Debian arm64);
@@ -12,7 +12,9 @@
 #      -DNGB_GEN_HIDDEN=1, the prelude) plus -fprofile-generate, with the repository mounted at /work and the lift at
 #      /gen: the Switch build's container paths, which GCC hashes into its per-function profile ids;
 #   3. runs the training window: the intro with no input (movies), then your scripted gameplay (default 720 s of
-#      guest time; the guest clock is simulated, so the run is deterministic);
+#      guest time; the guest clock is simulated, so the run is deterministic), then each --extra script for its own
+#      guest time (RC12 section 8: combat and scene transitions, e.g. --extra fight.txt:420000); every leg's counts
+#      merge into the same .gcda files;
 #   4. writes the flat .gcda files and pgo.json (what it was trained on) to --profile (default <out>/pgo).
 # Then: tools/ngb install ... --pgo <profile>   (switch-build checks the profile against the lift; ADR 0042).
 # --cache: a harness root's cache/ folder (the HDD partitions) copied into each run's fresh root, as for the A/B runs.
@@ -21,7 +23,7 @@ set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$here/../.." && pwd -P)
 "$repo/scripts/ensure-inputs.sh" || exit 4
-out="" script="" prof="" ms=720000 movie_ms=120000 jobs=4 cache=""
+out="" script="" prof="" ms=720000 movie_ms=120000 jobs=4 cache="" extras="" nextra=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --out) out=$2; shift 2;;
@@ -31,6 +33,12 @@ while [ $# -gt 0 ]; do
     --movie-ms) movie_ms=$2; shift 2;;
     --jobs) jobs=$2; shift 2;;
     --cache) cache=$(cd "$2" && pwd -P); shift 2;;
+    --extra)  # <input script>:<guest ms>, repeatable
+      ef=${2%:*}; em=${2##*:}
+      case "$em" in ''|*[!0-9]*) echo "pgo-train: --extra wants <input script>:<ms>, got $2"; exit 2;; esac
+      [ -f "$ef" ] || { echo "pgo-train: --extra script $ef not found"; exit 2; }
+      case "$ef" in *" "*) echo "pgo-train: --extra script path must not contain spaces"; exit 2;; esac
+      extras="$extras $(cd "$(dirname "$ef")" && pwd -P)/$(basename "$ef"):$em"; shift 2;;
     *) echo "pgo-train: unknown option $1"; exit 2;;
   esac
 done
@@ -89,10 +97,17 @@ train_leg() {
 cp "$work/none.txt" "$work/runs/none.txt"
 train_leg movie "$movie_ms" /runs/none.txt
 train_leg play "$ms" /input/play.txt
+for x in $extras; do   # paths have no spaces (checked at --extra)
+  nextra=$((nextra + 1))
+  cp "${x%:*}" "$work/runs/extra$nextra.txt"
+  train_leg "extra$nextra" "${x##*:}" "/runs/extra$nextra.txt"
+done
+extra_desc=""
+for x in $extras; do extra_desc="$extra_desc + $(basename "${x%:*}") 0-${x##*:} ms"; done
 rm -f "$prof"/*.gcda
 find "$work/prof" -name '*.gcda' -exec cp {} "$prof"/ \;
 PYTHONPATH="$repo/tools" python3 -m ngbtool pgo manifest --profile "$prof" --gen "$gen" --switch-src "$repo" \
   --toolkit-commit "$kit_commit" --gcc "$gcc_v" \
-  --window "console-layout host harness, Linux arm64 GCC $gcc_v: intro 0-$movie_ms ms (no input) + $(basename "$script") 0-$ms ms"
+  --window "console-layout host harness, Linux arm64 GCC $gcc_v: intro 0-$movie_ms ms (no input) + $(basename "$script") 0-$ms ms$extra_desc"
 rm -rf "$work"
 echo "pgo-train: profile in $prof (local only; never commit it). Use: tools/ngb install ... --pgo $prof"
