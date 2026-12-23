@@ -89,7 +89,15 @@ public:
     // One per VP frame, before its voices (ApuAudio::drain): a voice's history is used only by the very next frame.
     void begin_frame() { ++frame_seq_; }
     // After the frame's voices: counts the voices that stopped at a high level since the previous frame (hard_stops).
-    void end_frame();
+    // With set_declick, a voice that stopped at a high level decays to zero over this frame in acc (kFrame interleaved
+    // stereo floats) instead of cutting; acc may be null (counters only).
+    void end_frame(float* acc = nullptr);
+    // NGB_APU_DECLICK (apu_ab.hpp, default off): a voice's gains move to a new value over kRampFrames frames (linear, per
+    // sample) instead of stepping at the frame edge; a voice that starts above kHardLevel fades in over its first frame;
+    // one that stops above it decays over the next frame. Off: the mix is the shipped one, bit for bit.
+    static constexpr unsigned kRampFrames = 4;  // 4 x 32 samples = 2.67 ms
+    void set_declick(bool on) { declick_ = on; }
+    uint64_t declicks() const { return declicks_; }  // frames a ramp, fade-in or decay was applied to
     // Discontinuity counters (always on; they do not change the output): gain changes of more than 1 dB between two
     // frames of a voice, voice starts and stops with an output sample above kHardLevel.
     static constexpr float kHardLevel = 0.03f;  // about -30 dBFS
@@ -155,9 +163,12 @@ private:
         uint64_t seq = 0;  // frame_seq_ of its last record (0: none)
         float g[2][2] = {};
         float last[2] = {};  // its last output sample
+        float cur[2][2] = {};  // set_declick: the gains reached at the end of its last frame
+        unsigned ramp_left = 0;  // set_declick: frames left of the ramp from cur to g
     };
     VoiceTrack track_[kMaxVoices];
-    uint64_t gain_steps_ = 0, hard_starts_ = 0, hard_stops_ = 0;
+    uint64_t gain_steps_ = 0, hard_starts_ = 0, hard_stops_ = 0, declicks_ = 0;
+    bool declick_ = false;
     AdpcmCache adpcm_[kMaxVoices];
     bool front_only_ = false;
     bool reverb_on_ = false;
