@@ -480,6 +480,7 @@ TEST(prewarm_scheduler_order_and_bounds) {
     lim.max_per_frame = 4;
     lim.budget_ms = 12;
     lim.max_inflight = 8;
+    lim.boot_first = 0;   // plain most-used-first (the boot-first prefix has its own test)
     PrewarmScheduler sc(lim);
     CHECK_EQ(sc.add(synth_items(50)), 50u);
     // Most used first, ties in first-seen order.
@@ -516,6 +517,7 @@ TEST(prewarm_scheduler_memory_and_total_time_caps) {
     PrewarmLimits lim;
     lim.max_recipes = 10;
     lim.max_total_ms = 1000;
+    lim.boot_first = 0;
     PrewarmScheduler sc(lim);
     sc.add(synth_items(30));
     CHECK_EQ(sc.pending(), 10u);
@@ -529,9 +531,40 @@ TEST(prewarm_scheduler_memory_and_total_time_caps) {
     CHECK(sc.done());
     CHECK_EQ(sc.dropped(), 20u + 10u - first.size());
     // release_all (install-time prebuild) ignores the per-frame bounds.
-    PrewarmScheduler r;
+    PrewarmLimits all;
+    all.boot_first = 0;
+    PrewarmScheduler r(all);
     r.add(synth_items(40));
     CHECK_EQ(r.release_all().size(), 40u);
+}
+
+TEST(prewarm_scheduler_boot_first_prefix) {
+    // rc11c: the recipes first seen at boot (order < boot_first) go first, in first-seen order, even with few uses;
+    // the rest stays most used first. Recipes added later (a second list, the phase's leftovers) keep that order.
+    PrewarmLimits lim;
+    lim.boot_first = 10;
+    lim.max_recipes = 25;
+    PrewarmScheduler sc(lim);
+    std::vector<PrewarmItem> v = synth_items(30);
+    for (auto& it : v)
+        if (it.order < 10) it.uses = 0;   // seen once at boot: a most-used-first order would build them last
+    std::vector<PrewarmItem> later(v.begin() + 5, v.end()), first(v.begin(), v.begin() + 5);
+    CHECK_EQ(sc.add(std::move(later)), 25u);
+    sc.add(std::move(first));             // the cap now drops 5 of the non-prefix tail, never the prefix
+    CHECK_EQ(sc.pending(), 25u);
+    CHECK_EQ(sc.dropped(), 5u);
+    std::vector<PrewarmItem> all = sc.release_all();
+    for (std::uint32_t i = 0; i < 10; ++i) CHECK_EQ(all[i].order, i);
+    for (std::size_t i = 11; i < all.size(); ++i) {
+        CHECK(all[i].order >= 10);
+        CHECK(all[i - 1].uses > all[i].uses || (all[i - 1].uses == all[i].uses && all[i - 1].order < all[i].order));
+    }
+    // The default prefix is the shipped constant; 0 turns it off.
+    CHECK_EQ(PrewarmLimits().boot_first, kPrewarmBootFirst);
+    lim.boot_first = 0;
+    PrewarmScheduler plain(lim);
+    plain.add(synth_items(10));
+    CHECK(plain.release_all()[0].uses == 8);
 }
 
 TEST(recipe_use_count_record) {

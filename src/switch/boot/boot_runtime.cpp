@@ -20,6 +20,7 @@
 #include "boot_fail_log.hpp"
 #include "boot_progress.h"
 #include "boot_runtime.h"
+#include "event_trace.hpp"
 #include "kernel.hpp"
 #include "ngb_rt.h"
 #include "pause.hpp"
@@ -210,7 +211,10 @@ void ngb_boot_vblank_clock(unsigned long long* count, long long* last_wall_ns, l
 
 void ngb_boot_vblank_phase_nudge(long long ns) { ngb::glue::vblank_phase_nudge(ns); }
 
-void ngb_boot_pause(int paused) { g_gate.set_paused(paused != 0); }
+void ngb_boot_pause(int paused) {
+    ngb::etrace::g_paused.store(paused != 0, std::memory_order_relaxed);   // a paused game is not a stall
+    g_gate.set_paused(paused != 0);
+}
 int ngb_boot_parked(void) { return g_gate.parked() ? 1 : 0; }
 unsigned long long ngb_boot_pause_parks(void) { return g_gate.parks(); }
 
@@ -264,6 +268,13 @@ int ngb_boot_apu_voices(unsigned long long* out) {
     return ngb::boot::live_counters().running ? 1 : 0;
 }
 
+int ngb_boot_apu_vp_diag(unsigned long long* out) {
+    uint64_t v[4];
+    ngb::boot::apu_vp_diag(v);
+    for (int i = 0; i < 4; ++i) out[i] = v[i];
+    return ngb::boot::live_counters().running ? 1 : 0;
+}
+
 int ngb_boot_apu_feed(unsigned long long* out) {
     uint64_t v[ngb::boot::kApuFeedCounters];
     ngb::boot::apu_feed_counters(v);
@@ -272,6 +283,24 @@ int ngb_boot_apu_feed(unsigned long long* out) {
 }
 
 long long ngb_boot_guest_ms(void) { return static_cast<long long>(ngb::boot::guest_ms()); }
+
+int ngb_boot_guest_clock(long long* out) {
+    const ngb::boot::GuestClock c = ngb::boot::guest_clock();
+    out[0] = c.guest_ns / 1000000;
+    out[1] = c.idle_ns / 1000000;
+    out[2] = c.device_wait_ns / 1000000;
+    out[3] = static_cast<long long>(c.device_waits);
+    out[4] = static_cast<long long>(c.device_wait_timeouts);
+    out[5] = static_cast<long long>(c.device_hold_releases);
+    return ngb::boot::live_counters().running ? 1 : 0;
+}
+
+int ngb_boot_entry_gaps(char* out, size_t size) {
+    if (!out || !size) return 0;
+    const std::string s = ngb::boot::entry_gaps_summary();
+    std::snprintf(out, size, "%s", s.c_str());
+    return s.empty() ? 0 : 1;
+}
 
 int ngb_boot_guest_position(unsigned* thread, char* last_call, size_t size) {
     const ngb::boot::LiveCounters c = ngb::boot::live_counters();

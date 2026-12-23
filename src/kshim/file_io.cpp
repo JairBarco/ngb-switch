@@ -68,6 +68,19 @@ struct Kernel::IoState {
         bool deferred_once = false;
         int64_t last_point_host_ns = 0;  // io_nonblock: host time of the previous completion point (pacing, nonblock_redefer)
     };
+    // RC12 5.1: host closes of file objects and their host time. Shared with each file object's close callback: the
+    // object manager outlives io_, so a handle still open at teardown closes after this state is gone.
+    struct Closes {
+        std::atomic<uint64_t> n{0}, ns{0}, max_ns{0};
+        void add(uint64_t t) {
+            n.fetch_add(1, std::memory_order_relaxed);
+            ns.fetch_add(t, std::memory_order_relaxed);
+            uint64_t m = max_ns.load(std::memory_order_relaxed);
+            while (t > m && !max_ns.compare_exchange_weak(m, t, std::memory_order_relaxed)) {
+            }
+        }
+    };
+    std::shared_ptr<Closes> closes = std::make_shared<Closes>();
     std::mutex mu;  // queue state shared with the worker
     std::condition_variable cv;
     std::deque<std::shared_ptr<Req>> queue;  // issued and not yet completed, oldest first
@@ -337,6 +350,18 @@ NTSTATUS Kernel::create_file(uint32_t handle_va, uint32_t access, uint32_t oa_va
                              uint32_t disposition, uint32_t options, const char* who) {
     if (!mem.valid(handle_va, 4)) return st::ACCESS_VIOLATION;
     if (disposition > fa::OVERWRITE_IF) return st::INVALID_PARAMETER;
+    struct OpenTimer {   // every return below counts: the host time of the open, whatever its result
+        Kernel* k;
+        std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now();
+        ~OpenTimer() {
+            const auto ns = static_cast<uint64_t>(
+                std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count());
+            std::lock_guard<std::mutex> g(k->io_->mu);
+            ++k->io_->st.opens;
+            k->io_->st.open_ns += ns;
+            if (ns > k->io_->st.max_open_ns) k->io_->st.max_open_ns = ns;
+        }
+    } open_timer{this};
     if ((options & fa::DIRECTORY_FILE) && (options & fa::NON_DIRECTORY_FILE)) return st::INVALID_PARAMETER;
     std::string name;
     NTSTATUS err;
@@ -410,7 +435,9 @@ NTSTATUS Kernel::create_file(uint32_t handle_va, uint32_t access, uint32_t oa_va
     o->ext = fs;
     IVfs* v = &vfs;
     Diag* dg = &diag;
-    o->on_delete = [v, dg](Object& obj) {
+    std::shared_ptr<IoState::Closes> closes = io_ ? io_->closes : nullptr;
+    o->on_delete = [v, dg, closes](Object& obj) {
+        const auto c0 = std::chrono::steady_clock::now();
         auto* f = static_cast<FileState*>(obj.ext.get());
         if (!f->shadow_path.empty() && !f->delete_on_close) {
             const VfsError e = FileOps::commit_shadow(*v, *f);
@@ -423,6 +450,9 @@ NTSTATUS Kernel::create_file(uint32_t handle_va, uint32_t access, uint32_t oa_va
             FileOps::drop_stale_shadow(*v, f->host_path);
             v->remove(f->host_path);
         }
+        if (closes)
+            closes->add(static_cast<uint64_t>(
+                std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - c0).count()));
     };
     s2 = ob.insert_handle(body, h);
     ob.dereference(body);  // the handle now holds the only reference
@@ -1011,6 +1041,7 @@ void apply_io_env(KernelConfig& c) {
     env_u32("NGB_IO_SLOW_BLOCK_US", c.io_slow_block_us);
     env_u32("NGB_IO_SCENE", c.io_scene_window);
     env_u32("NGB_IO_SCENE_GAP_MS", c.io_scene_gap_ms);
+    env_flag("NGB_IO_REQ", c.io_request_states);
     env_u32("NGB_IO_CACHE_MB", c.io_cache_mb);
     env_u32("NGB_IO_HOT_MB", c.io_hot_mb);
     env_u32("NGB_IO_READAHEAD", c.io_readahead_blocks);
@@ -1086,6 +1117,7 @@ IVfs& Kernel::io_setup(IVfs& backend, ISched& s) {
         o.pattern_lookahead = prefetch ? o.pattern_lookahead : 0;
         o.scene_window = cfg.io_scene_window;
         o.scene_gap_ms = cfg.io_scene_gap_ms;
+        o.request_states = cfg.io_request_states && prefetch;
         o.slow_block_us = cfg.io_slow_block_us;
         const std::string game = cfg.roots.game_dir.empty() ? root + "/game" : cfg.roots.game_dir;
         auto z = std::make_unique<ZpackVfs>(backend, std::vector<std::string>{game}, o, &diag);
@@ -1183,17 +1215,22 @@ void Kernel::io_shutdown_trace() {
 
 Kernel::IoStats Kernel::io_stats() const {
     std::lock_guard<std::mutex> g(io_->mu);
-    return io_->st;
+    IoStats s = io_->st;
+    s.closes = io_->closes->n.load(std::memory_order_relaxed);
+    s.close_ns = io_->closes->ns.load(std::memory_order_relaxed);
+    s.max_close_ns = io_->closes->max_ns.load(std::memory_order_relaxed);
+    return s;
 }
 
 std::string Kernel::io_summary() const {
     const IoStats s = io_stats();
-    char b[1100];
+    char b[1600];
     int n = std::snprintf(b, sizeof b,
                           "reads=%llu async=%llu async_stolen=%llu bytes=%llu blocked_ms=%.3f max_stall_ms=%.3f cpu_ms=%.3f "
                           "max_cpu_ms=%.3f worker_waits=%llu worker_wait_ms=%.3f async_mode=%d zpack=%d prefetch=%d "
                           "nonblock=%d nb_defers=%llu nb_fallbacks=%llu nb_paced=%llu nb_paced_ms=%.3f sync_blocked_ms=%.3f "
-                          "stolen_blocked_ms=%.3f",
+                          "stolen_blocked_ms=%.3f opens=%llu open_ms=%.3f max_open_ms=%.3f closes=%llu "
+                          "close_ms=%.3f max_close_ms=%.3f",
                           (unsigned long long)s.reads, (unsigned long long)s.async_reads,
                           (unsigned long long)s.async_stolen, (unsigned long long)s.bytes, s.blocked_ns / 1e6,
                           s.max_blocked_ns / 1e6, s.cpu_ns / 1e6, s.max_cpu_ns / 1e6,
@@ -1201,7 +1238,8 @@ std::string Kernel::io_summary() const {
                           s.zpack_enabled, s.prefetch_enabled, s.nonblock_enabled,
                           (unsigned long long)s.nonblock_defers, (unsigned long long)s.nonblock_fallbacks,
                           (unsigned long long)s.nonblock_paced, s.nonblock_paced_ns / 1e6, s.sync_blocked_ns / 1e6,
-                          s.stolen_blocked_ns / 1e6);
+                          s.stolen_blocked_ns / 1e6, (unsigned long long)s.opens, s.open_ns / 1e6, s.max_open_ns / 1e6,
+                          (unsigned long long)s.closes, s.close_ns / 1e6, s.max_close_ns / 1e6);
 #if defined(NGB_HAVE_ZSTD)
     if (io_->zpack && n > 0 && n < static_cast<int>(sizeof b)) {
         const ZpackStats z = io_->zpack->stats();
@@ -1210,14 +1248,26 @@ std::string Kernel::io_summary() const {
                       " zpack_hits=%llu zpack_misses=%llu hit_rate=%.3f demand_decodes=%llu prefetch_decodes=%llu "
                       "prefetch_used=%llu prefetch_wasted=%llu inflight_waits=%llu inflight_wait_ms=%.3f "
                       "pattern_hits=%llu evictions=%llu errors=%llu scene_switches=%llu scene_queued=%llu "
-                      "scene_cancelled=%llu",
+                      "scene_cancelled=%llu zp_reads=%llu zp_req_mb=%.1f zp_phys_mb=%.1f zp_decoded_mb=%.1f "
+                      "zp_decode_ms=%.1f zp_read_ms=%.1f zp_read_max_ms=%.2f",
                       (unsigned long long)z.cache_hits, (unsigned long long)z.cache_misses,
                       look ? double(z.cache_hits) / double(look) : 0.0, (unsigned long long)z.demand_decodes,
                       (unsigned long long)z.prefetch_decodes, (unsigned long long)z.prefetch_used,
                       (unsigned long long)z.prefetch_wasted, (unsigned long long)z.inflight_waits,
                       z.inflight_wait_ns / 1e6, (unsigned long long)z.pattern_hits, (unsigned long long)z.evictions,
                       (unsigned long long)z.errors, (unsigned long long)z.scene_switches,
-                      (unsigned long long)z.scene_queued, (unsigned long long)z.scene_cancelled);
+                      (unsigned long long)z.scene_queued, (unsigned long long)z.scene_cancelled,
+                      (unsigned long long)z.reads, z.bytes_requested / 1048576.0, z.bytes_physical / 1048576.0,
+                      z.bytes_decoded / 1048576.0, z.decode_ns / 1e6, z.read_ns / 1e6, z.max_read_ns / 1e6);
+        const size_t m = std::strlen(b);
+        if (z.req_on && m < sizeof b)
+            std::snprintf(b + m, sizeof b - m,
+                          " req_submitted=%llu req_coalesced=%llu req_upgraded=%llu req_refused=%llu req_displaced=%llu "
+                          "req_scene_dropped=%llu req_failed=%llu req_max_queued=%llu",
+                          (unsigned long long)z.req.submitted, (unsigned long long)z.req.coalesced,
+                          (unsigned long long)z.req.upgraded, (unsigned long long)z.req.refused,
+                          (unsigned long long)z.req.displaced, (unsigned long long)z.req.scene_dropped,
+                          (unsigned long long)z.req.failed, (unsigned long long)z.req.max_queued_seen);
     }
 #else
     (void)n;

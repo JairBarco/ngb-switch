@@ -215,7 +215,11 @@ RunResult Scheduler::run() {
             if (device_wait_step()) continue;  // a busy device on its own thread: wait in host time, guest time stays
             if (d == kInf) { res = RunResult::Deadlock; break; }
             if (cfg_.time_limit_ns >= 0) d = std::min(d, cfg_.time_limit_ns);
-            if (d > now_) { stats_.idle_ns += d - now_; now_ = d; }
+            if (d > now_) {
+                stats_.idle_ns += d - now_;
+                live_idle_ns_.fetch_add(d - now_, std::memory_order_relaxed);
+                now_ = d;
+            }
             continue;
         }
         // Host clock: sleep until the next deadline or an interrupt.
@@ -230,6 +234,7 @@ RunResult Scheduler::run() {
         }
         now_ = std::max(now_, host_now_ns() - host_t0_);
         stats_.idle_ns += now_ - t_before;
+        live_idle_ns_.fetch_add(now_ - t_before, std::memory_order_relaxed);
         if (no_deadline && deliverable_irqs() == 0 && !stop_requested_.load() && now_ >= wake) {
             res = RunResult::Deadlock;
             break;
@@ -360,6 +365,13 @@ uint32_t Scheduler::tid(const Thread* t) const { return t ? t->id : 0; }
 void Scheduler::trace_add(TraceKind k, const Thread* t, uint32_t other, int prio, int prio_other, Reason r,
                           int64_t value) {
     if (trace_.enabled()) trace_.add(now_, k, tid(t), other, prio, prio_other, r, value);
+    // RC12 event trace (docs/perf/EVENT_TRACE.md): the same record on the host timebase, with the guest time beside it.
+    // Off: one relaxed load. sub = kind, a = thread, b = value (wait status, readied-to-running latency, object count).
+    if (ngb::etrace::on()) {
+        ngb::etrace::event(ngb::etrace::kSched, static_cast<std::uint8_t>(k), tid(t), static_cast<std::uint64_t>(value),
+                           static_cast<std::uint64_t>(now_), static_cast<std::uint16_t>(other));
+        if (k == TraceKind::Switch) ngb::etrace::note_sched_latency(value);
+    }
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -936,6 +948,17 @@ ngb_status Scheduler::do_wait(Object** objs, uint32_t n, bool wait_all, bool ale
     }
     t->state = ThreadState::Waiting;
     if (irql_ >= kDispatchLevel) ++stats_.raised_blocks;  // NT bug-checks; blocking beats a frozen guest
+    if (ngb::etrace::on()) {
+        // RC12 event trace: what this wait is on. sub = object type of the first object (0xff = a delay), a = thread,
+        // x = the mutant's owner, b = computed deadline (guest ns, -1 = none), aux = requested timeout (guest ns, -1)
+        // | first object slot << 48.
+        const Object* o0 = (!is_delay && n) ? objs[0] : nullptr;
+        const int64_t req = deadline >= 0 ? deadline - now_ : -1;
+        ngb::etrace::event(ngb::etrace::kWaitArm, o0 ? static_cast<std::uint8_t>(o0->type) : 0xff, tid(t),
+                           static_cast<std::uint64_t>(deadline),
+                           (static_cast<std::uint64_t>(req) & 0xffffffffffffull) | (static_cast<std::uint64_t>(o0 ? o0->slot : 0) << 48),
+                           static_cast<std::uint16_t>(o0 && o0->owner ? tid(o0->owner) : 0));
+    }
     trace_add(TraceKind::Block, t, 0, t->prio, 0, Reason::Block, n);
     block_current(Reason::Block);
     const ngb_status st = t->wait_status;
@@ -1646,13 +1669,32 @@ bool Scheduler::device_wait_step() {
         dev_stall_since_ = now;
     }
     if (dev_gave_up_) return false;
-    if (now - dev_stall_since_ >= cfg_.device_wait_budget_ns) {  // hung: the guest must not hang with it
+    if (cfg_.device_hold_ns >= 0) {   // hold cap: guest time stands still for at most device_hold_ns of wall time
+        if (dev_hold_at_ != now_) {
+            dev_hold_at_ = now_;
+            dev_hold_since_ = now;
+        }
+        // Only with somewhere to move on to: with no timer pending the guest waits for the device itself, so keep
+        // waiting (moving on would read as a deadlock).
+        if (now - dev_hold_since_ >= cfg_.device_hold_ns && next_deadline() != kInf) {
+            ++stats_.device_hold_releases;
+            live_device_holds_.fetch_add(1, std::memory_order_relaxed);
+            return false;
+        }
+    }
+    if (cfg_.device_wait_budget_ns >= 0 && now - dev_stall_since_ >= cfg_.device_wait_budget_ns) {  // hung: the guest must not hang with it
         ++stats_.device_wait_timeouts;
+        live_device_timeouts_.fetch_add(1, std::memory_order_relaxed);
         dev_gave_up_ = true;
         return false;
     }
     ++stats_.device_waits;
-    cfg_.device_wait(cfg_.device_user, 1'000'000);
+    live_device_waits_.fetch_add(1, std::memory_order_relaxed);
+    {
+        ngb::etrace::HoldScope hold;   // RC12 event trace: guest time held for the device (flag + span; nothing while off)
+        cfg_.device_wait(cfg_.device_user, 1'000'000);
+    }
+    live_device_wait_ns_.fetch_add(host_now_ns() - now, std::memory_order_relaxed);
     const bool still_busy = cfg_.device_busy(cfg_.device_user);
     const uint64_t after = cfg_.device_progress ? cfg_.device_progress(cfg_.device_user)
                                                 : stats_.isrs + stats_.dpcs + stats_.timers_fired;
@@ -1662,6 +1704,16 @@ bool Scheduler::device_wait_step() {
         complete_wait(spin_waiter_, NGB_STATUS_SUCCESS, 0);
     }
     return true;
+}
+
+Scheduler::LiveClock Scheduler::live_clock() const {
+    LiveClock c;
+    c.idle_ns = live_idle_ns_.load(std::memory_order_relaxed);
+    c.device_wait_ns = live_device_wait_ns_.load(std::memory_order_relaxed);
+    c.device_waits = live_device_waits_.load(std::memory_order_relaxed);
+    c.device_wait_timeouts = live_device_timeouts_.load(std::memory_order_relaxed);
+    c.device_hold_releases = live_device_holds_.load(std::memory_order_relaxed);
+    return c;
 }
 
 void Scheduler::raise_interrupt(uint32_t vector) {

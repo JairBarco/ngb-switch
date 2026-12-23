@@ -33,6 +33,7 @@
 #include "apu_reverb.hpp"
 #include "archive_vfs.hpp"
 #include "crash_context.hpp"
+#include "event_trace.hpp"
 #include "posix_vfs.hpp"
 #include "pusher_guard.hpp"
 #include "rt_fibers.hpp"
@@ -205,9 +206,65 @@ void on_spin(uint32_t loop_va) {
 constexpr uint32_t kEntryEvery = 64;
 constexpr int64_t kEntryNs = 100;
 void (*g_entry_probe)() = nullptr;  // BootOptions::entry_probe (harness load model)
-void on_entry(uint32_t) {
+
+// RC12 diagnostic, NGB_ENTRY_GAPS=1 (off by default; harness and console logs): host time between two entry
+// checkpoints of the same guest thread with no kernel call and no thread switch in between, i.e. lifted code only
+// (64 function entries). Guest time is charged per entry, so a long "pure" gap is host CPU the guest clock never saw:
+// a call-free loop (or a run of MMIO), during which no vblank, timer or preemption is delivered.
+struct EntryGaps {
+    bool on = false;
+    int64_t last_ns = 0;
+    uint64_t kcalls = 0, switches = 0;
+    uint32_t va_prev = 0;
+    uint64_t pure = 0, hist[16] = {};          // pure gaps; log2 buckets of microseconds (0: < 2 us ... 15: >= 32 ms)
+    int64_t pure_ns = 0, over_1ms_ns = 0;      // host time in pure gaps; in the ones of 1 ms or more
+    struct Top { int64_t ns = 0; uint32_t from = 0, to = 0; int64_t guest_ms = 0; };
+    Top top[12];
+};
+EntryGaps g_gaps;
+
+void gap_note(uint32_t va, int64_t now) {
+    if (g_gaps.last_ns && g->rep->kernel_calls == g_gaps.kcalls && g->sched->stats().switches == g_gaps.switches) {
+        const int64_t ns = now - g_gaps.last_ns;
+        ++g_gaps.pure;
+        g_gaps.pure_ns += ns;
+        if (ns >= 1'000'000) g_gaps.over_1ms_ns += ns;
+        int b = 0;
+        for (int64_t us = ns / 2000; us > 0 && b < 15; us >>= 1) ++b;
+        ++g_gaps.hist[b];
+        EntryGaps::Top* lo = &g_gaps.top[0];
+        for (auto& t : g_gaps.top)
+            if (t.ns < lo->ns) lo = &t;
+        if (ns > lo->ns) *lo = {ns, g_gaps.va_prev, va, g->sched->now_ns() / 1000000};
+    }
+}
+
+void on_entry(uint32_t va) {
     if (g_entry_probe) g_entry_probe();
+    if (g_gaps.on && g && g->sched && g->rep) gap_note(va, apu_steady_ns());
     if (g && g->sched) g->sched->consume(kEntryEvery * kEntryNs);
+    if (g_gaps.on && g && g->sched && g->rep) {  // after consume: a switch or a service pass inside it is not guest code
+        g_gaps.last_ns = apu_steady_ns();
+        g_gaps.kcalls = g->rep->kernel_calls;
+        g_gaps.switches = g->sched->stats().switches;
+        g_gaps.va_prev = va;
+    }
+}
+
+std::string entry_gaps_line() {
+    char b[1200];
+    int n = std::snprintf(b, sizeof b, "ENTRY_GAPS pure=%llu pure_ms=%.1f over_1ms_ms=%.1f hist_us=",
+                          (unsigned long long)g_gaps.pure, g_gaps.pure_ns / 1e6, g_gaps.over_1ms_ns / 1e6);
+    for (int i = 0; i < 16 && n > 0 && n < static_cast<int>(sizeof b); ++i)
+        n += std::snprintf(b + n, sizeof b - static_cast<size_t>(n), "%s%llu", i ? "," : "", (unsigned long long)g_gaps.hist[i]);
+    EntryGaps::Top t[12];
+    std::copy(std::begin(g_gaps.top), std::end(g_gaps.top), t);
+    std::sort(std::begin(t), std::end(t), [](const EntryGaps::Top& a, const EntryGaps::Top& c) { return a.ns > c.ns; });
+    for (const auto& x : t)
+        if (x.ns > 0 && n > 0 && n < static_cast<int>(sizeof b))
+            n += std::snprintf(b + n, sizeof b - static_cast<size_t>(n), " %08x>%08x:%.2fms@%llds", x.from, x.to, x.ns / 1e6,
+                               (long long)(x.guest_ms / 1000));
+    return b;
 }
 
 std::string end_name(sched::RunResult r) {
@@ -222,6 +279,9 @@ std::string end_name(sched::RunResult r) {
 }
 
 }  // namespace
+
+// Any thread (racy reads, diagnostics): empty unless NGB_ENTRY_GAPS=1.
+std::string entry_gaps_summary() { return g_gaps.on ? entry_gaps_line() : std::string(); }
 
 bool read_file_bytes(const std::string& path, std::vector<uint8_t>& out) {
     FILE* f = std::fopen(path.c_str(), "rb");
@@ -564,6 +624,19 @@ int run(const BootOptions& opt, BootReport& rep) {
         sc.device_busy = [](void* u) { return !static_cast<dev::Nv2a*>(u)->quiescent(); };
         sc.device_wait = [](void* u, int64_t ns) { static_cast<dev::Nv2a*>(u)->wait_quiescent(ns); };
         sc.device_progress = [](void* u) { return static_cast<dev::Nv2a*>(u)->progress(); };
+        // rc11c (off by default): NGB_SCHED_DEVICE_HOLD_MS=N caps how long guest time may stand still behind a busy
+        // pusher (sched::Config::device_hold_ns; ADR 0033 amendment).
+        if (opt.deterministic_device) {
+            sc.device_wait_budget_ns = -1;   // progress only: a loaded host must not move guest time
+            if (std::getenv("NGB_SCHED_DEVICE_HOLD_MS"))
+                rt->log("[boot] NGB_SCHED_DEVICE_HOLD_MS ignored: deterministic capture (the hold is wall-clock based)");
+        } else {
+            // RC12 default (supervisor 2026-12-23): guest time stands still behind a busy pusher for at most
+            // kDeviceHoldDefaultMs of wall time. NGB_SCHED_DEVICE_HOLD_MS=-1 (or off) is the old behaviour (no cap).
+            std::string why;
+            sc.device_hold_ns = device_hold_ns_from_env(std::getenv("NGB_SCHED_DEVICE_HOLD_MS"), &why);
+            if (!why.empty()) rt->log("[boot] " + why);
+        }
     }
     rt->sched.reset(new sched::Scheduler(sc));
     rt->adapter.reset(new glue::SchedAdapter(*rt->sched, rt->calls));
@@ -637,6 +710,11 @@ int run(const BootOptions& opt, BootReport& rep) {
     ngb_rt_spin_hook = on_spin;
     g_entry_probe = opt.entry_probe;
     if (opt.entry_checkpoints) ngb_rt_set_entry_hook(on_entry, kEntryEvery);
+    g_gaps = EntryGaps();   // every boot starts off (a harness may boot twice in one process)
+    if (const char* eg = std::getenv("NGB_ENTRY_GAPS"); eg && eg[0] == '1' && eg[1] == '\0') {
+        g_gaps.on = true;
+        rt->log("[boot] NGB_ENTRY_GAPS=1: timing lifted-code stretches between entry checkpoints (diagnostic)");
+    }
 
     stage_mark("kernel_sched");
     // 2. Devices and the MMIO fault path.
@@ -674,6 +752,16 @@ int run(const BootOptions& opt, BootReport& rep) {
     }});
     rt->devices.nv2a.set_method_sink(&rt->nv2a_methods);
     rt->vblank.reset(new glue::VblankSource(*rt->sched, rt->devices.nv2a));
+    // RC12 event trace (docs/perf/EVENT_TRACE.md): this thread runs the guest; the stall watchdog reads the pusher through
+    // these probes (atomic counters per tick, GET/PUT once per stall) until stop_pusher below clears them.
+    ngb::etrace::set_thread_role(ngb::etrace::kRoleGuest);
+    static ngb::etrace::Probes trace_probes;
+    trace_probes.user = &rt->devices.nv2a;
+    trace_probes.progress = [](void* u) { return static_cast<dev::Nv2a*>(u)->progress(); };
+    trace_probes.busy = [](void* u) { return !static_cast<dev::Nv2a*>(u)->quiescent(); };
+    trace_probes.get = [](void* u) { return static_cast<dev::Nv2a*>(u)->dma_get(); };
+    trace_probes.put = [](void* u) { return static_cast<dev::Nv2a*>(u)->dma_put(); };
+    ngb::etrace::set_probes(&trace_probes);
     {
         // ADR 0039: real-time vblanks (game NRO) also pace the voice processor by the wall clock, so a guest slower than
         // the console still hears 48 kHz of real time; off for the harness and every replay (guest clock, as before).
@@ -943,6 +1031,7 @@ int run(const BootOptions& opt, BootReport& rep) {
     rt->vblank->stop();
     if (rt->apu_tick) rt->apu_tick->stop();
     rt->devices.apu.stop_vp_thread();  // it reads and writes guest RAM and feeds the tap
+    ngb::etrace::clear_probes();       // waits for a watchdog read in flight
     rt->devices.nv2a.stop_pusher();
 #if defined(NGB_PERF) && NGB_PERF > 0
     ngb_perf_mode(NGB_PERF_RUNTIME);
@@ -962,8 +1051,12 @@ int run(const BootOptions& opt, BootReport& rep) {
         const sched::Stats& ss = rt->sched->stats();
         if (!rep.nv2a.empty() && rep.nv2a.back() == '\n') rep.nv2a.pop_back();
         rep.nv2a += " device_waits=" + std::to_string(ss.device_waits) +
-                    " device_wait_timeouts=" + std::to_string(ss.device_wait_timeouts) + "\n";
+                    " device_wait_timeouts=" + std::to_string(ss.device_wait_timeouts) +
+                    " device_hold_releases=" + std::to_string(ss.device_hold_releases) +
+                    " device_wait_ms=" + std::to_string(rt->sched->live_clock().device_wait_ns / 1000000) +
+                    " idle_jump_ms=" + std::to_string(rt->sched->live_clock().idle_ns / 1000000) + "\n";
     }
+    if (g_gaps.on) rt->log("[boot] " + entry_gaps_line());
     if (rt->game_speed) {
         const rt::GameSpeedStats& gst = rt->game_speed->stats();
         const glue::VblankClock vc = glue::vblank_clock();
@@ -1070,7 +1163,33 @@ LiveCounters live_counters() {
     return c;
 }
 
+int64_t device_hold_ns_from_env(const char* v, std::string* why) {
+    const int64_t def = kDeviceHoldDefaultMs * 1'000'000;
+    if (!v || !*v) return def;
+    if (std::strcmp(v, "off") == 0) return -1;
+    char* end = nullptr;
+    const long n = std::strtol(v, &end, 10);
+    if (end && *end == '\0' && n == -1) return -1;
+    if (end && *end == '\0' && n >= 0 && n <= 1000) return static_cast<int64_t>(n) * 1'000'000;
+    if (why) *why = std::string("NGB_SCHED_DEVICE_HOLD_MS=") + v + " is not -1, off or 0..1000; the default " +
+                    std::to_string(kDeviceHoldDefaultMs) + " ms applies";
+    return def;
+}
+
 int64_t guest_ms() { return g && g->sched ? g->sched->now_ns() / 1000000 : 0; }
+
+GuestClock guest_clock() {
+    GuestClock c;
+    if (!g || !g->sched) return c;
+    c.guest_ns = g->sched->now_ns();
+    const sched::Scheduler::LiveClock l = g->sched->live_clock();
+    c.idle_ns = l.idle_ns;
+    c.device_wait_ns = l.device_wait_ns;
+    c.device_waits = l.device_waits;
+    c.device_wait_timeouts = l.device_wait_timeouts;
+    c.device_hold_releases = l.device_hold_releases;
+    return c;
+}
 
 void set_game_speed_mode(rt::GameSpeedMode m) {
     if (g) g->gs_mode_req.store(static_cast<int>(m), std::memory_order_release);

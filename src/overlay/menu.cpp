@@ -24,10 +24,11 @@ Meta meta_of(Field f) {
         case Field::PerfOverlay: case Field::LargeText: case Field::HighContrast:
         case Field::Bloom: case Field::PostProcessing: case Field::Widescreen: case Field::VSync:
         case Field::Hud: case Field::InvertY: case Field::LowerDetail: case Field::RoomReverb: case Field::Shadows: case Field::Upscaling:
-        case Field::MovieUpscaling: case Field::Stable30:
+        case Field::MovieUpscaling: case Field::Stable30: case Field::Even30:
             return {ItemKind::Toggle, 0, 1, 1};
         case Field::Layout: return {ItemKind::Choice, 0, 3, 1};
         case Field::FrameHud: return {ItemKind::Toggle, 0, 1, 1};
+        case Field::Profiler: return {ItemKind::Toggle, 0, 1, 1};
         case Field::Overclock: return {ItemKind::Choice, 0, 3, 1};
         case Field::OverclockRemember: return {ItemKind::Toggle, 0, 1, 1};
         case Field::OverclockStored: return {ItemKind::Info, 0, 3, 1};   // hidden: carries the remembered profile for change tracking
@@ -79,6 +80,7 @@ Str label_of(Field f) {
         case Field::HighContrast: return Str::HighContrast;
         case Field::Layout: return Str::Layout;
         case Field::FrameHud: return Str::FrameHud;
+        case Field::Profiler: return Str::Profiler;
         case Field::Overclock: return Str::Overclock;
         case Field::OverclockRemember: return Str::OcRemember;
         case Field::Quality: return Str::Quality;
@@ -99,6 +101,7 @@ Str label_of(Field f) {
         case Field::Upscaling: return Str::Upscaling;
         case Field::MovieUpscaling: return Str::MovieUpscaling;
         case Field::Stable30: return Str::Stable30;
+        case Field::Even30: return Str::Even30;
         case Field::LowerDetail: return Str::LowerDetail;
         case Field::Hud: return Str::Hud;
         case Field::MasterVolume: return Str::MasterVolume;
@@ -158,13 +161,13 @@ const std::vector<Menu::Slot>& Menu::slots() {
         for (Field f : {Field::Language, Field::GameLanguage, Field::ProfileSelect, Field::PerfOverlay, Field::LargeText, Field::HighContrast,
                         Field::Layout, Field::DeadzoneLeft, Field::DeadzoneRight, Field::Rumble, Field::Hud,
                         Field::MasterVolume, Field::RoomReverb, Field::CameraSens, Field::InvertY, Field::FrameHud,
-                        Field::OverclockRemember, Field::OverclockStored})
+                        Field::Profiler, Field::OverclockRemember, Field::OverclockStored})
             r.push_back({f, 0});
         for (int i = 0; i < kControlCount; ++i) r.push_back({static_cast<Field>(static_cast<int>(Field::MapA) + i), 0});
         for (int p = 0; p < 2; ++p)
             for (Field f : {Field::ResPreset, Field::ResScale, Field::Aniso, Field::Shadows, Field::Bloom,
                             Field::PostProcessing, Field::Widescreen, Field::FpsMode, Field::VSync, Field::Msaa,
-                            Field::Upscaling, Field::MovieUpscaling, Field::Stable30, Field::LowerDetail})
+                            Field::Upscaling, Field::MovieUpscaling, Field::Stable30, Field::Even30, Field::LowerDetail})
                 r.push_back({f, p});
         return r;
     }();
@@ -200,6 +203,7 @@ int Menu::get(const Settings& s, Slot sl) const {
         case Field::HighContrast: return s.general.overlay_high_contrast;
         case Field::Layout: return static_cast<int>(s.input.layout_preset);
         case Field::FrameHud: return s.general.frame_time_hud;
+        case Field::Profiler: return s.general.profile;
         case Field::OverclockRemember: return s.overclock.remember;
         case Field::OverclockStored: return static_cast<int>(s.overclock.profile);
         case Field::DeadzoneLeft: return round100(s.input.deadzone_left);
@@ -229,6 +233,7 @@ int Menu::get(const Settings& s, Slot sl) const {
         case Field::Upscaling: return g.upscaling;
         case Field::MovieUpscaling: return g.movie_upscaling;
         case Field::Stable30: return g.stable30;
+        case Field::Even30: return g.even30;
         case Field::LowerDetail: return g.lower_detail;
         default: return 0;
     }
@@ -250,6 +255,7 @@ void Menu::put(Settings& s, Slot sl, int v) const {
             s.input.layout = s.input.layout_preset == ControllerPreset::Switch ? ControllerLayout::NintendoLabel : ControllerLayout::XboxPosition;
             break;
         case Field::FrameHud: s.general.frame_time_hud = v != 0; break;
+        case Field::Profiler: s.general.profile = v != 0; break;
         case Field::OverclockRemember: s.overclock.remember = v != 0; if (!s.overclock.remember) s.overclock.profile = OverclockProfile::Off; break;
         case Field::OverclockStored: s.overclock.profile = static_cast<OverclockProfile>(std::clamp(v, 0, 3)); break;
         case Field::MapA: case Field::MapB: case Field::MapX: case Field::MapY: case Field::MapBlack: case Field::MapWhite:
@@ -281,6 +287,7 @@ void Menu::put(Settings& s, Slot sl, int v) const {
         case Field::Upscaling: g.upscaling = v != 0; break;
         case Field::MovieUpscaling: g.movie_upscaling = v != 0; break;
         case Field::Stable30: g.stable30 = v != 0; break;
+        case Field::Even30: g.even30 = v != 0; break;
         case Field::LowerDetail: g.lower_detail = v != 0; break;
         default: break;
     }
@@ -299,6 +306,7 @@ ApplyPolicy Menu::policy_of(Slot sl) const {
     switch (sl.f) {
         case Field::GameLanguage: return ApplyPolicy::Later;  // the game reads XC_LANGUAGE once at boot
         case Field::Language: return ApplyPolicy::Later;  // the game's own text; the overlay itself follows at once
+        case Field::Profiler: return ApplyPolicy::Later;  // the sampler starts at launch (switch/boot/main.cpp)
         case Field::Aniso: return caps.aniso_live ? ApplyPolicy::Immediate : ApplyPolicy::Later;
         case Field::Shadows: return caps.shadows_live ? ApplyPolicy::Immediate : ApplyPolicy::Later;
         case Field::Widescreen: return caps.widescreen_live ? ApplyPolicy::Immediate : ApplyPolicy::Later;
@@ -549,7 +557,7 @@ std::vector<Field> Menu::page_fields_all(Page p) const {
             const QualityPreset q = quality_preset(editing_);
             if (q == QualityPreset::Enhanced || (q == QualityPreset::Performance && !caps.two_tick)) v.push_back(Field::QualityNote);
             for (Field f : {Field::ResPreset, Field::ResScale, Field::Aniso, Field::Shadows, Field::Bloom, Field::PostProcessing,
-                            Field::Widescreen, Field::Msaa, Field::Upscaling, Field::MovieUpscaling, Field::Stable30, Field::LowerDetail,
+                            Field::Widescreen, Field::Msaa, Field::Upscaling, Field::MovieUpscaling, Field::Stable30, Field::Even30, Field::LowerDetail,
                             Field::Hud})
                 v.push_back(f);
             return v;
@@ -571,7 +579,7 @@ std::vector<Field> Menu::page_fields_all(Page p) const {
         }
         case Page::General:
             return {Field::Language, Field::GameLanguage, Field::ProfileSelect, Field::MasterVolume, Field::RoomReverb,
-                    Field::LargeText, Field::HighContrast};
+                    Field::LargeText, Field::HighContrast, Field::Profiler};
         case Page::Experiments: {
             std::vector<Field> v = {Field::ExpIntro};
             for (int i = 0; i < static_cast<int>(experiments().size()) && i < kMaxExperiments; ++i)

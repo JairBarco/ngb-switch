@@ -139,6 +139,27 @@ def main():
         r = run([u3])
         check("  gameplay  frames 1800 | m1 97.5 % (m1j ? %) | p95 33.6 p99 50.2 ms | windows under 1 of 6 (16.7 %) | judder 2.00/min (2)"
               in r.stdout and "  fight     n/a (no_signal)" in r.stdout, "UNDER30 lines")
+        gc = os.path.join(d, "diag-006.txt")   # RC12: GUEST_CLOCK per block (cumulative), deltas printed
+        open(gc, "w").write("BUILD x\nGUEST_CLOCK guest_ms=60000 guest_cpu_ms=20000 idle_jump_ms=30000 device_wait_ms=100 "
+                            "device_waits=120 device_wait_timeouts=0 hold_releases=0\n"
+                            "GUEST_CLOCK guest_ms=67000 guest_cpu_ms=45000 idle_jump_ms=31000 device_wait_ms=40100 "
+                            "device_waits=40300 device_wait_timeouts=0 hold_releases=2\n")
+        r = run([gc])
+        check("guest clock block: guest +7000 ms | guest-thread cpu +25000 ms | idle jumps +1000 ms | device waits +40180 "
+              "(40000 ms wall, guest time still) | hold releases +2" in r.stdout, "GUEST_CLOCK deltas")
+        st = os.path.join(d, "diag-007.txt")   # RC12 stall watchdog (docs/perf/EVENT_TRACE.md)
+        open(st, "w").write("BUILD x\nSTALL_CFG v=1 stall_ms=100\n"
+                            "STALL_EVENT n=1 t_s=12.5 dur_ms=150 trigger=guest+present cause=storage share=0.90 mix=storage:90,execution:10 "
+                            "zone=io render=idle record=idle dev_hold_ms=0.0 wait_object_id=na completion_status=na guest_pc_or_runtime_symbol=0x1040\n"
+                            "STALL_EVENT n=2 t_s=40.0 dur_ms=4800 trigger=guest+present cause=device_sync share=0.71 mix=device_sync:71,guest_wait:29 "
+                            "zone=sched render=parse record=idle dev_hold_ms=3400.0 wait_object_id=na completion_status=na guest_pc_or_runtime_symbol=0x2000\n"
+                            "STALL_SUM stalls=2 emitted=2 suppressed=0 by_cause=device_sync:1,storage:1 ms_by_cause=device_sync:4800,storage:150 "
+                            "present_misses=7 miss_by_cause=present_wait:7 underruns=0 snapshots=2 dropped_events=0 ticks=100 capped=0\n")
+        r = run([st])
+        check("stall watchdog: 2 stalls, by cause device_sync:1,storage:1" in r.stdout and "frame misses 7 (present_wait:7)" in r.stdout,
+              "STALL_SUM summary")
+        check(r.stdout.find("STALL t=40.0s 4800ms device_sync") < r.stdout.find("STALL t=12.5s 150ms storage") and
+              "hold=3400.0ms" in r.stdout, "longest stalls first, with class and hold")
         plain = os.path.join(d, "plain.txt")
         open(plain, "w").write("BUILD x\n")
         r = run([plain])

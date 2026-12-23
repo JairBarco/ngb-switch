@@ -27,6 +27,29 @@
 //   NGB_APU_STALL_MS=<1..2000>   the guest-fed voices pause only after the guest thread has been stalled this long. Default
 //                        200 ms since rc11b (kDefaultStallMs; 50 ms = the ADR 0046 rc11 value): no music/voice fade-out
 //                        on short hitches (host stall harness, 120 ms stalls: 102 pauses -> 0, no replays).
+//   NGB_APU_CONCEAL=replay   (rc12 kill switch; default fade) on an output underrun the pacer replays the last 20 ms
+//                        played (ping-pong) under a 50 ms fade again (rc11b). Default (=fade): the last sample decays
+//                        over 2 ms and then silence: no audio is repeated. The AUDIO line's replayed_ms / synth_ms /
+//                        silence_ms say what was heard.
+//   NGB_APU_DRIFT=v1     (rc12 kill switch; default v2) the rc11b drift controller of the output pacer: no slew limit, the
+//                        integral keeps growing at the bound and is not reset after a stall. Default (=v2): slew limit
+//                        (1000 ppm/s), anti-windup and a return to the settled value after a restart or an overflow cut
+//                        (audio_pacer.hpp drift_v2).
+//   NGB_APU_DRIFT=off    isolation switch: no adaptive resampling at all (ratio 1.0; the fill is then only kept by the
+//                        underrun / overflow handling). For finding a fault, not for shipping.
+//   NGB_APU_DECLICK=0    (rc12 kill switch; default 1) the rc11b mix, bit for bit: a voice's gains step at a frame edge,
+//                        a voice starts and stops with a step. Default (=1): gain changes ramp over kRampFrames VP
+//                        frames (2.7 ms), a voice that starts at a high level fades in over one frame (0.67 ms) and one
+//                        that stops at a high level decays over one frame instead of cutting.
+//   NGB_APU_ISO=nohrtf|flat[,..]   (RC12 spec 4.2) isolation switches, to find a faulty stage, not to ship:
+//                        nohrtf: 3D voices (0-63) are routed by their own mixbins like 2D voices instead of the HRTF
+//                        submix bins of slots 0-3 (the xemu #2343 lead: a level problem that goes away without HRTF);
+//                        flat: every audible voice plays at one fixed gain (-12 dB) on both sides, whatever its
+//                        attenuations and mixbins say (per-voice attenuation and routing out of the picture).
+//                        The other stages have their switch already: room reverb NGB_APU_REVERB=0, the 3D list
+//                        NGB_APU_LISTS=no3d, adaptive resampling NGB_APU_DRIFT=off, the pitch kernel NGB_APU_SRC. The
+//                        mixer applies no HRTF filter, no per-voice filter and no envelope, so there is nothing to
+//                        switch off there.
 // An unrecognised value is ignored (off) and named in `warn`.
 #pragma once
 #include <cstdlib>
@@ -52,10 +75,16 @@ struct ApuAbFlags {
     unsigned list_mute = 0;  // bit 0: 2D list, bit 1: 3D list, bit 2: multipass list
     static constexpr platform::Interp kDefaultSrc = platform::Interp::Sinc;
     platform::Interp src = kDefaultSrc;  // NGB_APU_SRC
+    // rc12 defaults (supervisor decision): fade concealment, drift controller v2, de-click. Each has its kill switch.
+    bool conceal_fade = true;  // NGB_APU_CONCEAL=replay turns it off
+    bool drift_v2 = true;      // NGB_APU_DRIFT=v1 turns it off
+    bool drift_off = false;    // NGB_APU_DRIFT=off
+    bool declick = true;       // NGB_APU_DECLICK=0 turns it off
+    bool iso_nohrtf = false, iso_flat = false;  // NGB_APU_ISO
     std::string warn;        // unrecognised values (for the boot log)
 
     bool any() const {
-        return pace_guest || feed_hold_off || bins_front || scalar || vp_guest || reverb || reverb_off || reverb_scene_off || !trap_run || stall_ms != kDefaultStallMs || list_mute || src != kDefaultSrc;
+        return pace_guest || feed_hold_off || bins_front || scalar || vp_guest || reverb || reverb_off || reverb_scene_off || !trap_run || stall_ms != kDefaultStallMs || list_mute || src != kDefaultSrc || !conceal_fade || !drift_v2 || drift_off || !declick || iso_nohrtf || iso_flat;
     }
     std::string describe() const {
         std::string s;
@@ -72,6 +101,11 @@ struct ApuAbFlags {
         if (stall_ms != kDefaultStallMs) s += " NGB_APU_STALL_MS=" + std::to_string(stall_ms);
         if (src == platform::Interp::Cubic) s += " NGB_APU_SRC=cubic";
         if (src == platform::Interp::Linear) s += " NGB_APU_SRC=linear";
+        if (!conceal_fade) s += " NGB_APU_CONCEAL=replay";
+        if (drift_off) s += " NGB_APU_DRIFT=off";
+        else if (!drift_v2) s += " NGB_APU_DRIFT=v1";
+        if (!declick) s += " NGB_APU_DECLICK=0";
+        if (iso_nohrtf || iso_flat) s += std::string(" NGB_APU_ISO=") + (iso_nohrtf ? "nohrtf" : "") + (iso_nohrtf && iso_flat ? "," : "") + (iso_flat ? "flat" : "");
         return s.empty() ? s : s.substr(1);
     }
 
@@ -127,8 +161,45 @@ struct ApuAbFlags {
             else if (is(v, "linear")) f.src = platform::Interp::Linear;
             else if (*v && !is(v, "sinc")) f.warn += " NGB_APU_SRC=" + std::string(v);
         }
+        if (const char* v = get("NGB_APU_CONCEAL")) {
+            if (is(v, "replay")) f.conceal_fade = false;
+            else if (*v && !is(v, "fade")) f.warn += " NGB_APU_CONCEAL=" + std::string(v);
+        }
+        if (const char* v = get("NGB_APU_DRIFT")) {
+            if (is(v, "v1")) f.drift_v2 = false;
+            else if (is(v, "off")) f.drift_off = true;
+            else if (*v && !is(v, "v2")) f.warn += " NGB_APU_DRIFT=" + std::string(v);
+        }
+        if (const char* v = get("NGB_APU_DECLICK")) {
+            if (is(v, "0")) f.declick = false;
+            else if (*v && !is(v, "1")) f.warn += " NGB_APU_DECLICK=" + std::string(v);
+        }
+        if (const char* v = get("NGB_APU_ISO")) {
+            std::string rest = v;
+            bool bad = false;
+            while (!rest.empty()) {
+                const size_t comma = rest.find(',');
+                const std::string tok = rest.substr(0, comma);
+                rest = comma == std::string::npos ? std::string() : rest.substr(comma + 1);
+                if (tok == "nohrtf") f.iso_nohrtf = true;
+                else if (tok == "flat") f.iso_flat = true;
+                else if (!tok.empty()) bad = true;
+            }
+            if (bad) {
+                f.iso_nohrtf = f.iso_flat = false;
+                f.warn += " NGB_APU_ISO=" + std::string(v);
+            }
+        }
         if (!f.warn.empty()) f.warn = f.warn.substr(1);
         return f;
+    }
+    // The output pacer's part of the flags (console and harness build their PacerConfig through this).
+    template <class Config>
+    void apply_pacer(Config& c) const {
+        c.interp = src;
+        if (conceal_fade) c.hold_frames = 0;  // NGB_APU_CONCEAL=fade: no replay, a 2 ms decay then silence
+        c.drift_v2 = drift_v2;
+        if (drift_off) c.max_ppm = 0;
     }
     static ApuAbFlags from_env() {
         return parse([](const char* k) { return std::getenv(k); });

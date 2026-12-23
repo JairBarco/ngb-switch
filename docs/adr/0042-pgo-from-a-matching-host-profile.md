@@ -99,3 +99,12 @@ profile in `<out>/pgo`; `make NGB_PGO_USE=` for a direct make.
   arm64 Docker host to train (Apple silicon or arm64 Linux).
 - The real gain is console-only: the host proxies cannot show I-cache or iTLB effects of a 24 MB `.text` on the A57.
   The console A/B is owed (CONSOLE_TEST_CHECKLIST.md §11).
+
+## Amendment 2 (RC12 section 8): more training legs
+
+`pgo-train.sh --extra <input script>:<ms>` (repeatable) adds training legs after the gameplay leg; all legs merge into
+the same `.gcda` files and `pgo.json`'s window names every leg. RC12 adds combat and scene transitions,
+`--extra fight.txt:420000`, because on the console-like model the combat route's lifted time is spread thin (the hottest
+function is under 3 % of the critical path; RC12 section 8 profile), which is the case PGO's layout and inlining help.
+The gates above apply unchanged to a profile trained this way: identical guest-visible counters and WAV, and
+console-layout smoke at 0.

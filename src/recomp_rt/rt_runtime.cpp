@@ -218,8 +218,14 @@ void ngb_rt_kernel_call(uint32_t ordinal, ngb_rt_kregs* r) {
         const uint32_t prev = slot ? *slot : 0;
         if (slot) *slot = r->esp;
         {
-            ngb::prof::GuestScope zone(kernel_zone(ordinal));
+            const ngb::prof::Guest kz = kernel_zone(ordinal);
+            const std::int64_t wt0 = kz == ngb::prof::kWaitObject ? ngb::etrace::span_begin() : 0;
+            ngb::prof::GuestScope zone(kz);
             g_kernel->call(ordinal, c);
+            if (wt0) {   // RC12 event trace: a kernel wait returned (ordinal, NTSTATUS, how long it blocked)
+                ngb::etrace::g_kernel_waits.fetch_add(1, std::memory_order_relaxed);
+                ngb::etrace::span_end(ngb::etrace::kKernelWait, 0, wt0, ordinal, c.eax);
+            }
         }
         if (slot) *slot = prev;
         r->eax = c.eax;

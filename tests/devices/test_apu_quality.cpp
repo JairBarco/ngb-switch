@@ -426,8 +426,12 @@ TEST(ab_flag_parses_src) {
 namespace {
 // A constant (DC) 48 kHz voice at half scale; after 10 frames its slot-0 attenuation becomes `att` (or, att < 0,
 // the voice is switched off). Returns the left channel and the discontinuity counters.
-std::vector<int16_t> step_voice(int att, uint64_t* steps, uint64_t* starts, uint64_t* stops) {
-    Rig r(Interp::Linear);
+std::vector<int16_t> step_voice(int att, uint64_t* steps, uint64_t* starts, uint64_t* stops, bool declick = false,
+                                uint64_t* declicks = nullptr) {
+    dev::ApuAudio::Options o;
+    o.interp = Interp::Linear;
+    o.declick = declick;
+    Rig r(o);
     for (uint32_t i = 0; i < 4800; ++i) { g_ram[kData + 2 * i] = 0x00; g_ram[kData + 2 * i + 1] = 0x40; }  // 16384
     r.voice(71, 4799, 0);
     r.apu.vp_run(10);
@@ -444,6 +448,7 @@ std::vector<int16_t> step_voice(int att, uint64_t* steps, uint64_t* starts, uint
     *steps = st.gain_steps;
     *starts = st.hard_starts;
     *stops = st.hard_stops;
+    if (declicks) *declicks = st.declicks;
     std::vector<int16_t> l;
     for (size_t i = 0; i < r.cap.s.size() / 2; ++i) l.push_back(r.cap.s[2 * i]);
     return l;
@@ -461,6 +466,47 @@ TEST(discontinuity_counters_count_gain_steps_and_hard_starts_and_stops) {
     CHECK(b.size() == 640 && steps == 0 && starts == 1 && stops == 0);
     step_voice(-1, &steps, &starts, &stops);  // switched off at half scale
     CHECK(steps == 0 && stops == 1);
+}
+
+// NGB_APU_DECLICK (RC12): the same three events without the one-sample step.
+TEST(declick_ramps_gain_changes_and_fades_hard_starts_and_stops) {
+    auto max_step = [](const std::vector<int16_t>& v, size_t from, size_t to) {
+        int m = 0;
+        for (size_t i = from + 1; i < to; ++i) m = std::max(m, std::abs(int(v[i]) - int(v[i - 1])));
+        return m;
+    };
+    uint64_t steps = 0, starts = 0, stops = 0, shaped = 0;
+    // Off (the default): one step of 12269 at the frame edge, nothing shaped.
+    const auto off = step_voice(768, &steps, &starts, &stops, false, &shaped);
+    CHECK(max_step(off, 32, off.size()) == 16384 - 4115 && shaped == 0);
+    // On: the hard start fades in over the first frame, the -12 dB change ramps over kRampFrames frames.
+    const auto a = step_voice(768, &steps, &starts, &stops, true, &shaped);
+    CHECK(a.size() == 640 && steps == 1 && starts == 0 && stops == 0);
+    CHECK(shaped == 1 + dev::ApuMixer::kRampFrames);
+    CHECK(a[0] == 512 && a[31] == 16384 && max_step(a, 0, 32) <= 513);       // 16384 / 32 per sample
+    for (size_t i = 32; i < 320; ++i) CHECK(a[i] == 16384);
+    CHECK(max_step(a, 319, 640) <= 97);                                       // 12269 over 128 samples
+    for (size_t i = 321; i < 448; ++i) CHECK(a[i] <= a[i - 1]);
+    for (size_t i = 320 + 32 * dev::ApuMixer::kRampFrames - 1; i < 640; ++i) CHECK(a[i] == 4115);
+    // No change: only the fade-in.
+    const auto b = step_voice(0, &steps, &starts, &stops, true, &shaped);
+    CHECK(steps == 0 && shaped == 1 && b[639] == 16384);
+    // Switched off at half scale: the last sample decays over the next frame instead of a cut to zero.
+    const auto c = step_voice(-1, &steps, &starts, &stops, true, &shaped);
+    CHECK(stops == 1 && shaped == 2);
+    CHECK(c.size() == 640 && c[319] == 16384 && c[320] == 15872 && c[351] == 0 && max_step(c, 319, 640) <= 513);
+    // The flag.
+    // The flag: on by default since rc12, NGB_APU_DECLICK=0 is the kill switch. Options (the library default) stays off.
+    const auto kill = dev::ApuAbFlags::parse([](const char* k) -> const char* { return std::strcmp(k, "NGB_APU_DECLICK") == 0 ? "0" : nullptr; });
+    const auto def = dev::ApuAbFlags::parse([](const char*) -> const char* { return nullptr; });
+    CHECK(def.declick && !def.any());
+    CHECK(!kill.declick && kill.any() && kill.describe() == "NGB_APU_DECLICK=0");
+    dev::ApuAudio::Options o;
+    CHECK(!o.declick);
+    o.apply(def);
+    CHECK(o.declick);
+    o.apply(kill);
+    CHECK(!o.declick);
 }
 
 TEST(pacer_kernel_cost) {

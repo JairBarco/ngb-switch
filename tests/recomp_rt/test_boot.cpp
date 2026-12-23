@@ -10,6 +10,7 @@
 #include <string>
 #include <unistd.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <vector>
 
 #include "../platform/check.hpp"
@@ -210,4 +211,99 @@ TEST(z_boot_to_first_unimplemented) {
 #else
     CHECK(r.perf.empty());  // counters off by default
 #endif
+}
+
+TEST(z_entry_gaps_is_a_diagnostic_off_by_default) {
+    // RC12 NGB_ENTRY_GAPS=1: logs one ENTRY_GAPS line and reports it to the console diag; off (unset or not "1") it
+    // logs nothing and the run reports the same as before. Each boot runs in a child process (several boots in one
+    // process leave the runtime's per-boot allocations to LeakSanitizer; a child that _exit()s reports nothing).
+    struct Out {
+        std::string result;            // end, kernel calls, first unimplemented export
+        bool log_on = false, log_line = false, summary = false, summary_prefix = false;
+    };
+    auto boot_once = [](const char* env, bool second_boot_off) {
+        int fds[2];
+        Out out;
+        if (::pipe(fds) != 0) return out;
+        const pid_t pid = ::fork();
+        if (pid == 0) {
+            ::close(fds[0]);
+            auto one = [](const char* e, Out& o) {
+                if (e) ::setenv("NGB_ENTRY_GAPS", e, 1);
+                else ::unsetenv("NGB_ENTRY_GAPS");
+                const std::string d = temp_dir();
+                ::mkdir((d + "/game").c_str(), 0755);
+                write_file(d + "/game/default.xbe", synthetic_xbe(126, 25));
+                boot::BootOptions bo;
+                bo.xbe_path = d + "/game/default.xbe";
+                bo.root = d;
+                bo.time_limit_ns = 1'000'000'000;
+                bo.window = 16u << 20;
+                bo.fault_handler = false;
+                std::vector<std::string> log;
+                bo.log = [&](const std::string& m) { log.push_back(m); };
+                boot::BootReport r;
+                const int rc = boot::run(bo, r);
+                o = Out();
+                for (const auto& l : log) {
+                    o.log_on |= l.find("NGB_ENTRY_GAPS=1") != std::string::npos;
+                    o.log_line |= l.find("ENTRY_GAPS pure=") != std::string::npos;
+                }
+                const std::string g = boot::entry_gaps_summary();
+                o.summary = !g.empty();
+                o.summary_prefix = g.rfind("ENTRY_GAPS pure=", 0) == 0;
+                o.result = std::to_string(rc) + " " + r.end + " " + std::to_string(r.kernel_calls) + " " + r.first_unimplemented;
+                ::unsetenv("NGB_ENTRY_GAPS");
+            };
+            Out o;
+            one(env, o);
+            if (second_boot_off) one(nullptr, o);   // a later boot in the same process without the switch
+            const std::string msg = std::string(o.log_on ? "1" : "0") + (o.log_line ? "1" : "0") + (o.summary ? "1" : "0") +
+                                    (o.summary_prefix ? "1" : "0") + o.result;
+            if (::write(fds[1], msg.data(), msg.size()) < 0) ::_exit(2);
+            ::_exit(0);
+        }
+        ::close(fds[1]);
+        std::string msg;
+        char buf[256];
+        for (ssize_t n; (n = ::read(fds[0], buf, sizeof buf)) > 0;) msg.append(buf, static_cast<size_t>(n));
+        ::close(fds[0]);
+        int status = 0;
+        ::waitpid(pid, &status, 0);
+        if (msg.size() >= 4 && WIFEXITED(status) && WEXITSTATUS(status) == 0) {
+            out.log_on = msg[0] == '1';
+            out.log_line = msg[1] == '1';
+            out.summary = msg[2] == '1';
+            out.summary_prefix = msg[3] == '1';
+            out.result = msg.substr(4);
+        }
+        return out;
+    };
+    const Out off = boot_once(nullptr, false), odd = boot_once("yes", false), on = boot_once("1", false);
+    const Out after = boot_once("1", true);   // on, then a second boot without it: off again
+    CHECK(!off.result.empty() && off.result.rfind("0 ", 0) == 0);
+    CHECK(!off.log_on && !off.log_line && !off.summary);
+    CHECK(!odd.log_on && !odd.log_line && !odd.summary);
+    CHECK(on.log_on && on.log_line && on.summary && on.summary_prefix);
+    CHECK(!after.log_on && !after.log_line && !after.summary);
+    CHECK(off.result == on.result && off.result == odd.result);
+}
+
+TEST(device_hold_default_and_kill_switch) {
+    // RC12: 5 ms by default; -1 or off is the old behaviour (no cap); 0..1000 ms as given; anything else warns and keeps
+    // the default.
+    std::string why;
+    CHECK(boot::kDeviceHoldDefaultMs == 5);
+    CHECK(boot::device_hold_ns_from_env(nullptr, &why) == 5'000'000 && why.empty());
+    CHECK(boot::device_hold_ns_from_env("", &why) == 5'000'000 && why.empty());
+    CHECK(boot::device_hold_ns_from_env("-1", &why) == -1 && why.empty());
+    CHECK(boot::device_hold_ns_from_env("off", &why) == -1 && why.empty());
+    CHECK(boot::device_hold_ns_from_env("0", &why) == 0 && why.empty());
+    CHECK(boot::device_hold_ns_from_env("2", &why) == 2'000'000 && why.empty());
+    CHECK(boot::device_hold_ns_from_env("1000", &why) == 1'000'000'000 && why.empty());
+    CHECK(boot::device_hold_ns_from_env("1001", &why) == 5'000'000 && !why.empty());
+    why.clear();
+    CHECK(boot::device_hold_ns_from_env("-2", &why) == 5'000'000 && !why.empty());
+    why.clear();
+    CHECK(boot::device_hold_ns_from_env("5ms", &why) == 5'000'000 && !why.empty());
 }

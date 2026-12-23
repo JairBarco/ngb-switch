@@ -50,6 +50,7 @@
 #include "audio_pacer.hpp"
 #include "mem_budget.hpp"  // ADR 0030 item n: per-subsystem peaks (--mem-sample-ms)
 #include "prof_sampler.hpp"  // --profile: the self-profiler of the console build (docs/perf/PROFILER.md)
+#include "stall_watch.hpp"   // --event-trace: RC12 event trace and stall watchdog (docs/perf/EVENT_TRACE.md)
 #ifdef __APPLE__
 #include <malloc/malloc.h>
 #include <mach/mach.h>
@@ -82,7 +83,7 @@ namespace {
 // NGB_APU_SRC (apu_ab.hpp, default sinc): the pacer's drift resampler kernel, as on the console.
 ngb::platform::PacerConfig pacer_config_from_env() {
     ngb::platform::PacerConfig c;
-    c.interp = ngb::dev::ApuAbFlags::from_env().src;
+    ngb::dev::ApuAbFlags::from_env().apply_pacer(c);  // NGB_APU_SRC, NGB_APU_CONCEAL, NGB_APU_DRIFT
     return c;
 }
 // Crash report (opt-in: --crash-handler or NGB_CRASH_HANDLER=1; off by default, so a crash reaches the debugger or
@@ -266,10 +267,10 @@ struct HostAudio {
                         double(f[10]) * 2 / 3, double(f[11]) * 2 / 3, (unsigned long long)f[12]);
             const auto st = engine->stats();
             std::printf("apu_mix: clipped=%llu clipped_blocks=%llu adpcm_rewrites=%llu gain_steps=%llu hard_starts=%llu "
-                        "hard_stops=%llu\n",
+                        "hard_stops=%llu declicks=%llu\n",
                         (unsigned long long)st.clipped_samples, (unsigned long long)st.clipped_blocks,
                         (unsigned long long)st.adpcm_rewrites, (unsigned long long)st.gain_steps,
-                        (unsigned long long)st.hard_starts, (unsigned long long)st.hard_stops);
+                        (unsigned long long)st.hard_starts, (unsigned long long)st.hard_stops, (unsigned long long)st.declicks);
         }
         engine->stop();
         ngb::dev::set_apu_voice_tap(nullptr);
@@ -298,12 +299,15 @@ struct HostAudio {
             p.played_frames -= dev_base.played_frames; p.underruns -= dev_base.underruns;
             p.concealed_frames -= dev_base.concealed_frames; p.dropped_frames -= dev_base.dropped_frames;
             p.starts -= dev_base.starts;
+            p.replayed_frames -= dev_base.replayed_frames; p.synthesized_frames -= dev_base.synthesized_frames;
+            p.silence_frames -= dev_base.silence_frames;
             const double secs = p.played_frames / 48000.0;
             std::printf("audio_out: secs=%.1f underruns=%llu underruns_per_s=%.2f fill_avg_ms=%.1f fill_min_ms=%.1f "
-                        "drift_ppm=%lld concealed_ms=%.1f dropped_ms=%.1f starts=%llu\n", secs,
+                        "drift_ppm=%lld concealed_ms=%.1f dropped_ms=%.1f starts=%llu replayed_ms=%.1f synth_ms=%.1f silence_ms=%.1f\n", secs,
                         (unsigned long long)p.underruns, secs > 0 ? p.underruns / secs : 0.0,
                         p.fill_reads ? p.fill_sum / 48.0 / p.fill_reads : 0.0, p.fill_min / 48.0, (long long)p.ratio_ppm,
-                        p.concealed_frames / 48.0, p.dropped_frames / 48.0, (unsigned long long)p.starts);
+                        p.concealed_frames / 48.0, p.dropped_frames / 48.0, (unsigned long long)p.starts,
+                        p.replayed_frames / 48.0, p.synthesized_frames / 48.0, p.silence_frames / 48.0);
         }
         if (!timeline_path.empty()) {
             if (std::FILE* f = std::fopen(timeline_path.c_str(), "w")) {
@@ -629,6 +633,8 @@ int main(int argc, char** argv) {
     unsigned overlay_chord_frame = 0;  // --overlay-chord-frame K: hold Minus+R from presented frame K (overlay check)
     unsigned prof_hz = 0;   // --profile
     std::string prof_out;   // --profile-out <file>: default stderr
+    bool event_trace = false;   // --event-trace: event rings + stall watchdog on the profiler's sampler (STALL_* lines)
+    std::string event_out;      // --event-trace-out <file>: default with the PROF output
     std::string prof_raw;   // --profile-raw <file>
     unsigned cpu_slow = 0;  // --cpu-slow N
     std::string frames_dir = std::string(std::getenv("HOME") ? std::getenv("HOME") : "") + "/ngb-local/host-boot/frames";
@@ -705,6 +711,8 @@ int main(int argc, char** argv) {
             prof_hz = (v && std::atoi(v) > 0) ? static_cast<unsigned>(std::atoi(argv[++i])) : 500;
         }
         else if (a == "--profile-out" && v) prof_out = argv[++i];
+        else if (a == "--event-trace") event_trace = true;
+        else if (a == "--event-trace-out" && v) { event_trace = true; event_out = argv[++i]; }
         // rc11 stall trace (docs/perf/STALL_TRACE.md), with --profile: every sample as a line (scripts/stall-trace reads
         // it), and a CPU-speed model that runs the guest, decoding and record threads at 1/N speed.
         else if (a == "--profile-raw" && v) prof_raw = argv[++i];
@@ -781,6 +789,9 @@ int main(int argc, char** argv) {
     }
     // The non-blocking I/O completion point (NGB_IO_NONBLOCK, file_io.cpp) completes reads at a guest time that
     // depends on host timing: never in a capture that must be a function of the guest alone.
+    // ...and the scheduler's wait for a busy async pusher gives up on progress alone, never on the wall clock (a host
+    // under load starved the pusher past the 2 s budget once and moved guest time at the chapter card: rc12 lane T).
+    o.deterministic_device = det_capture;
     if (det_capture && std::getenv("NGB_IO_NONBLOCK")) {
         std::fprintf(stderr, "--deterministic-capture: NGB_IO_NONBLOCK ignored (completion timing would depend on the host)\n");
         setenv("NGB_IO_NONBLOCK", "0", 1);
@@ -982,6 +993,8 @@ int main(int argc, char** argv) {
     std::unique_ptr<ngb::prof::Profiler> profiler;
     std::unique_ptr<ngb::prof::Sampler> sampler;
     std::FILE* rf = nullptr;   // --profile-raw
+    std::unique_ptr<ngb::etrace::Watchdog> watch;
+    if (event_trace && !prof_hz) prof_hz = 500;   // the watchdog runs on the profiler's sampling thread
 #if !defined(__APPLE__)
     if (prof_hz) {   // the host pc source (prof_sampler.cpp) is macOS only
         std::fprintf(stderr, "--profile: the host pc sampler is macOS only; ignored\n");
@@ -1016,12 +1029,33 @@ int main(int argc, char** argv) {
             else
                 sampler->set_cpu_model(cpu_slow, hold);
         }
+        if (event_trace && ngb::etrace::enable()) {
+            // The guest runs on this thread: its CPU time (Mach, microseconds) tells on-CPU from off-CPU in a stall.
+            static thread_act_t guest_port = pthread_mach_thread_np(pthread_self());
+            ngb::etrace::g_guest_cpu_ns.store(+[]() -> std::int64_t {
+                thread_basic_info_data_t bi;
+                mach_msg_type_number_t n = THREAD_BASIC_INFO_COUNT;
+                if (thread_info(guest_port, THREAD_BASIC_INFO, reinterpret_cast<thread_info_t>(&bi), &n) != KERN_SUCCESS) return -1;
+                return (static_cast<std::int64_t>(bi.user_time.seconds + bi.system_time.seconds) * 1000000 +
+                        bi.user_time.microseconds + bi.system_time.microseconds) * 1000;
+            });
+            watch.reset(new ngb::etrace::Watchdog());
+            ngb::etrace::Watchdog* w = watch.get();
+            sampler->set_tick_hook([w](std::int64_t t, std::uint32_t pc) { w->feed(ngb::etrace::sample_now(t, pc)); });
+        }
         sampler->start();
 #endif
     }
     const int rc = ngb::boot::run(o, r);
     if (sampler) {
         sampler->stop();
+        if (watch) {
+            watch->finish(ngb::etrace::now_ns());
+            ngb::etrace::disable();
+            const std::string st = watch->take_output();
+            if (event_out.empty()) std::fputs(st.c_str(), stderr);
+            else if (FILE* ef = std::fopen(event_out.c_str(), "w")) { std::fputs(st.c_str(), ef); std::fclose(ef); }
+        }
         if (rf) std::fclose(rf);
         profiler->finish(sampler->now_ms());
         const std::string txt = profiler->take_output() + sampler->cost_line();

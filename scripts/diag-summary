@@ -32,6 +32,21 @@ WAIT_RE = re.compile(r"^(?:\[[^\]]*\]\s*)?WAIT\b")
 HEAP_KEYS = ("heap", "textures", "targets", "rings", "guest_window", "code", "zpack", "audio", "stacks")
 
 
+def guest_clock_lines(r):
+    """RC12 3.1: per block, guest time against what the guest thread did (CPU, idle jumps, device waits)."""
+    out = []
+    prev = {}
+    for g in r.guest_clock:
+        d = {k: num(g.get(k)) - num(prev.get(k)) for k in ("guest_ms", "guest_cpu_ms", "idle_jump_ms", "device_wait_ms",
+                                                           "device_waits", "hold_releases")}
+        out.append("guest clock block: guest +%.0f ms | guest-thread cpu +%.0f ms | idle jumps +%.0f ms | device waits "
+                   "+%.0f (%.0f ms wall, guest time still) | hold releases +%.0f" % (
+                       d["guest_ms"], d["guest_cpu_ms"], d["idle_jump_ms"], d["device_waits"], d["device_wait_ms"],
+                       d["hold_releases"]))
+        prev = g
+    return out
+
+
 def num(s, default=0.0):
     try:
         return float(s)
@@ -61,6 +76,8 @@ class Run:
         self.io = None
         self.prewarm = None     # rc10 PREWARM line (first-launch shader screen)
         self.audio = None        # last AUDIO line (cumulative counters, ADR 0039)
+        self.audio_dev = None    # last AUDIO_DEV line (the audout queue itself: dry polls, played against wall time)
+        self.apu_rt = None       # APU_RT lines (RC12): the worst per-block maxima of the audio threads
         self.apu_voices = None   # last APU_VOICES line (per-list voice counts, voice life, effect-only hits)
         self.audio_stats = None  # last AUDIO_STATS milestone (boot logs; rc4 and later)
         self.stalls = []
@@ -81,6 +98,7 @@ class Run:
         self.game_speed = None  # last GAME_SPEED line (diag log, ADR 0040: logic ticks per second, 60 = real time)
         self.gs_backoff = None  # last GAME_SPEED_BACKOFF line (rc7: the controller's step-down backoff)
         self.waits_line = None  # last WAITS line (diag log)
+        self.guest_clock = []  # GUEST_CLOCK lines (RC12: where guest time came from), cumulative, one per block
         self.phases = []        # RENDER_PHASES lines with flips (per-block per-flip render-thread times, ADR 0041)
         self.pusher_line = None  # last PUSHER line (ADR 0041)
         self.guest_stats = []   # GUEST_STATS lines (boot-ui.log), one per 10 s of presented frames
@@ -89,6 +107,8 @@ class Run:
         self.render_scale = None  # last RENDER_SCALE line (dyn-res state; rc10.1 adds floor, budget and time at each scale)
         self.dyn_res = []         # DYN_RES change lines (scale, gpu_ms, budget_ms)
         self.gpu_passes = None    # the last GPU_PASSES table (rc11: header line, then class and pass lines)
+        self.stall_events = []    # RC12 stall watchdog STALL_EVENT lines (docs/perf/EVENT_TRACE.md), parsed
+        self.stall_sum = None     # its STALL_SUM line
 
 
 def parse(name, text):
@@ -157,10 +177,25 @@ def parse(name, text):
                 r.scenes[-1]["hitches"] = kv(rest)
         elif word == "HITCH":
             r.hitch_lines.append(rest)
+        elif word == "STALL_EVENT":
+            r.stall_events.append(kv(rest))
+        elif word == "STALL_SUM":
+            r.stall_sum = kv(rest)
         elif word == "AUDIO" and "=" in rest:
             r.audio = kv(rest)
+        elif word == "AUDIO_DEV" and "=" in rest:
+            r.audio_dev = kv(rest)
         elif word == "APU_VOICES" and "=" in rest:
             r.apu_voices = kv(rest)
+        elif word == "APU_RT" and "=" in rest:  # maxima per block: keep the worst of the session
+            d = kv(rest)
+            if r.apu_rt is None:
+                r.apu_rt = d
+            else:
+                for k in ("vp_late_max_us", "vp_lock_wait_max_us", "vp_chunk_max_us", "mix_block_max_us"):
+                    if num(d.get(k)) > num(r.apu_rt.get(k)):
+                        r.apu_rt[k] = d[k]
+                r.apu_rt["sink_dropped"] = d.get("sink_dropped", "0")
         elif word == "AUDIO_STATS" or (word == "NGB_HELLO" and rest.startswith("AUDIO_STATS ")):
             r.audio_stats = kv(rest)
         elif word == "FRAMES":
@@ -205,6 +240,8 @@ def parse(name, text):
             r.gs_backoff = rest
         elif word == "WAITS":
             r.waits_line = rest
+        elif word == "GUEST_CLOCK":
+            r.guest_clock.append(kv(rest))
         elif word == "RENDER_PHASES":
             if rest.startswith("flips="):
                 r.phases.append(rest)
@@ -582,10 +619,27 @@ def audio_line(r):
         if num(a.get("concealed_ms")) or num(a.get("dropped_ms")) or num(a.get("vp_skipped")):
             line += " | concealed %s ms, dropped %s ms, vp skipped %s" % (a.get("concealed_ms", "0"), a.get("dropped_ms", "0"),
                                                                       a.get("vp_skipped", "0"))
+        if "replayed_ms" in a and num(a.get("concealed_ms")):  # RC12: what the concealed time was
+            line += " (replayed %s, synthesized %s, silence %s ms)" % (a.get("replayed_ms", "0"), a.get("synth_ms", "0"),
+                                                                     a.get("silence_ms", "0"))
         if num(a.get("clipped")):
             line += " | clipped %s samples in %s blocks" % (a.get("clipped", "0"), a.get("clipped_blocks", "0"))
         if num(a.get("underruns_per_s")) >= 1.0:
             line += " | SOUND BREAKS UP"
+        dv = getattr(r, "audio_dev", None)
+        if dv:  # RC12: the device queue (a dry queue is silence the pacer counters cannot see)
+            line += ("\n         device: dry polls %s (>= %s ms silent) | fewest buffers queued %s | longest poll gap %s ms | "
+                     "played %s of %s ms (shortfall %s ms)%s" %
+                     (dv.get("dry_polls", "?"), dv.get("dry_ms", "?"), dv.get("min_held", "?"), dv.get("max_poll_gap_ms", "?"),
+                      dv.get("played_ms", "?"), dv.get("wall_ms", "?"), dv.get("shortfall_ms", "?"),
+                      " | DEVICE QUEUE RAN DRY" if num(dv.get("dry_polls")) else ""))
+        rt = getattr(r, "apu_rt", None)
+        if rt:  # RC12 spec 4.3: is the voice processor or the mixer ever late?
+            line += ("\n         threads (worst block): vp late %s us, vp waits for the APU lock %s us, vp holds it %s us | "
+                     "mix %s us per 5 ms block | sink dropped %s%s" %
+                     (rt.get("vp_late_max_us", "?"), rt.get("vp_lock_wait_max_us", "?"), rt.get("vp_chunk_max_us", "?"),
+                      rt.get("mix_block_max_us", "?"), rt.get("sink_dropped", "0"),
+                      " | AUDIO THREAD LATE" if max(num(rt.get("vp_late_max_us")), num(rt.get("vp_lock_wait_max_us"))) >= 20000 else ""))
         v = r.apu_voices
         if v:
             line += ("\n         voices: 2d %s, 3d %s, multipass %s | effect-only %s | on %s ended %s | max %s | unsupported %s | "
@@ -608,6 +662,22 @@ def audio_line(r):
         return "audio: ring_underruns %s, out_frames %s, nonsilent %s, mix %s us/block (AUDIO_STATS only; no rate)" % (
             s.get("ring_underruns", "?"), s.get("out_frames", "?"), s.get("nonsilent", "?"), s.get("mix_us_per_block", "?"))
     return "audio: not logged"
+
+
+def render_stall_watch(r, p):
+    """RC12 stall watchdog: the summary, then the longest stalls with their root-cause class."""
+    if not r.stall_events and not r.stall_sum:
+        return
+    s = r.stall_sum or {}
+    p("stall watchdog: %s stalls, by cause %s, ms by cause %s, frame misses %s (%s), underruns %s" % (
+        s.get("stalls", len(r.stall_events)), s.get("by_cause", "?"), s.get("ms_by_cause", "?"),
+        s.get("present_misses", "?"), s.get("miss_by_cause", "?"), s.get("underruns", "?")))
+    longest = sorted(r.stall_events, key=lambda e: -num(e.get("dur_ms", "0")))[:6]
+    for e in longest:
+        p("  STALL t=%ss %sms %s (share %s; %s) trigger=%s zone=%s render=%s record=%s hold=%sms wait=%s/%s pc=%s" % (
+            e.get("t_s", "?"), e.get("dur_ms", "?"), e.get("cause", "?"), e.get("share", "?"), e.get("mix", "?"),
+            e.get("trigger", "?"), e.get("zone", "?"), e.get("render", "?"), e.get("record", "?"), e.get("dev_hold_ms", "?"),
+            e.get("wait_object_id", "?"), e.get("completion_status", "?"), e.get("guest_pc_or_runtime_symbol", "?")))
 
 
 def render(r, syms=None, top=8):
@@ -643,6 +713,8 @@ def render(r, syms=None, top=8):
         tl = tick_timeline(r.ticks)
         p("game fps (10 s windows, from TICK lines): %s" % tl[:200] if tl else "game fps: not logged")
     for line in under30_lines(r):
+        p(line)
+    for line in guest_clock_lines(r):
         p(line)
     if r.game_speed:
         gd = kv(r.game_speed)
@@ -717,6 +789,7 @@ def render(r, syms=None, top=8):
     render_gpu_passes(r, p)
     p(audio_line(r))
     render_prof(r, p, syms or [], top)
+    render_stall_watch(r, p)
     p("stalls: %d%s" % (len(r.stalls), "" if not r.stalls else " (last: %s)" % r.stalls[-1][:110]))
     p("WAIT lines: %d%s" % (len(r.waits), "" if not r.waits else " (last: %s)" % r.waits[-1][:110]))
     if r.relaunch:

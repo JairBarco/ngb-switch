@@ -153,6 +153,25 @@ TEST(cache_hits_and_lru_eviction) {
     CHECK(e.z.stats().direct == 1);
 }
 
+TEST(requested_physical_and_decoded_bytes_are_counted) {
+    // RC12 5.1: a small read asks for few bytes but reads and decodes a whole stored block; a cache hit reads and
+    // decodes nothing more. The host time inside zstd and inside read() is counted.
+    ZEnv e(4);
+    const std::string data = zt::synth(2 * BS, 'q', 4);
+    const std::string packed = zt::pack(data, 3);
+    e.mem.put_file("sd/game/q.bin", packed);
+    CHECK(e.read("sd/game/q.bin", 10, 100) == data.substr(10, 100));
+    ZpackStats s = e.z.stats();
+    CHECK(s.reads == 1 && s.bytes_requested == 100);
+    CHECK(s.bytes_decoded == BS);
+    CHECK(s.bytes_physical > 0 && s.bytes_physical < packed.size());   // one stored block, not the container
+    CHECK(s.read_ns > 0 && s.max_read_ns == s.read_ns);
+    const uint64_t phys = s.bytes_physical;
+    CHECK(e.read("sd/game/q.bin", 200, 50) == data.substr(200, 50));   // same block: a hit
+    s = e.z.stats();
+    CHECK(s.reads == 2 && s.bytes_requested == 150 && s.bytes_physical == phys && s.bytes_decoded == BS);
+}
+
 namespace {
 // Forwards to a MemVfs and counts the calls a header probe makes.
 struct CountingVfs final : IVfs {
@@ -523,6 +542,46 @@ TEST(scene_prefetch_reads_the_scene_ahead_and_drops_the_old_one) {
     CHECK(s.scene_switches == 3 && s.prefetch_decodes == 8);  // a.bin 4 and 5
     e.z.close(fa);
     e.z.close(fb);
+}
+
+TEST(request_states_bound_read_ahead_and_count_every_block) {
+    // RC12 5.2 (request_states): the same bytes as without it; speculative read-ahead is refused past the byte budget
+    // (backpressure: those blocks are just not read ahead), every finished block retires from the table, and a scene
+    // change drops the old scene's queued blocks from the table too.
+    for (int pass = 0; pass < 2; ++pass) {
+        ZpackOptions o;
+        o.readahead_base = 4;
+        o.readahead_max = 8;
+        o.request_states = true;
+        o.req_cfg.spec_budget_bytes = pass ? 2ull * BS : 64ull * BS;   // pass 1: room for two blocks only
+        PEnv e(o);
+        const std::string data = zt::synth(12 * BS, 'm', 51);
+        e.mem.put_file("sd/game/s.bin", zt::pack(data, 3));
+        std::atomic<bool> go{false};
+        CHECK(e.worker.post([&](bool) { while (!go.load()) std::this_thread::yield(); }, false));   // hold the worker
+        const IVfs::Fd fd = e.open("sd/game/s.bin");
+        CHECK(e.read(fd, 0, 100) == data.substr(0, 100));
+        CHECK(e.read(fd, 100, 100) == data.substr(100, 100));   // sequential: read-ahead asked for
+        ZpackStats s = e.z.stats();
+        CHECK(s.req_on && s.req.submitted >= 2);
+        if (pass) CHECK(s.req.refused > 0);
+        else CHECK(s.req.refused == 0);
+        go = true;
+        e.worker.wait_idle();
+        bool same = true;
+        for (uint64_t off = 0; off < data.size(); off += 40000) {
+            const uint32_t n = static_cast<uint32_t>(std::min<uint64_t>(40000, data.size() - off));
+            same &= e.read(fd, off, n) == data.substr(size_t(off), n);
+        }
+        e.worker.wait_idle();
+        CHECK(same);
+        s = e.z.stats();
+        uint64_t live = 0;
+        for (int k = 0; k < io::kReqStates; ++k) live += s.req.in_state[k];
+        CHECK(live == 0);   // every block retired (in the cache or read directly)
+        CHECK(s.errors == 0 && s.req.failed == 0 && s.req.bad_transitions == 0);
+        e.z.close(fd);
+    }
 }
 
 TEST(scene_window_zero_keeps_the_plain_lookahead) {

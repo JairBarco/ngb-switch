@@ -422,6 +422,33 @@ TEST(ab_flags_default_off_and_parse) {
     CHECK(one("NGB_APU_PACE", "wall").feed_hold_off && one("NGB_APU_PACE", "wall").describe() == "NGB_APU_PACE=wall");
     CHECK(one("NGB_APU_PACE", "fast").warn == "NGB_APU_PACE=fast" && !one("NGB_APU_PACE", "fast").any());
     CHECK(one("NGB_APU_SCALAR", "1").describe() == "NGB_APU_SCALAR=1");
+    // rc12 defaults: fade concealment, drift controller v2, de-click; each kill switch gives the rc11b behaviour back.
+    CHECK(d.conceal_fade && d.drift_v2 && !d.drift_off && d.declick);
+    CHECK(!one("NGB_APU_CONCEAL", "fade").any() && one("NGB_APU_CONCEAL", "x").warn == "NGB_APU_CONCEAL=x");
+    CHECK(!one("NGB_APU_CONCEAL", "replay").conceal_fade && one("NGB_APU_CONCEAL", "replay").describe() == "NGB_APU_CONCEAL=replay");
+    CHECK(!one("NGB_APU_DRIFT", "v2").any() && one("NGB_APU_DRIFT", "x").warn == "NGB_APU_DRIFT=x");
+    CHECK(!one("NGB_APU_DRIFT", "v1").drift_v2 && one("NGB_APU_DRIFT", "v1").describe() == "NGB_APU_DRIFT=v1");
+    CHECK(one("NGB_APU_DRIFT", "off").drift_off && one("NGB_APU_DRIFT", "off").describe() == "NGB_APU_DRIFT=off");
+    CHECK(!one("NGB_APU_DECLICK", "1").any() && one("NGB_APU_DECLICK", "x").warn == "NGB_APU_DECLICK=x");
+    CHECK(!one("NGB_APU_DECLICK", "0").declick && one("NGB_APU_DECLICK", "0").describe() == "NGB_APU_DECLICK=0");
+    {
+        platform::PacerConfig pc;
+        d.apply_pacer(pc);  // the defaults: no replay, v2, the usual bound, sinc
+        CHECK(pc.drift_v2 && pc.hold_frames == 0 && pc.max_ppm == 5000 && pc.interp == platform::Interp::Sinc);
+        platform::PacerConfig old;
+        one("NGB_APU_DRIFT", "v1").apply_pacer(old);
+        CHECK(!old.drift_v2 && old.hold_frames == 0);
+        platform::PacerConfig rep;
+        one("NGB_APU_CONCEAL", "replay").apply_pacer(rep);
+        CHECK(rep.hold_frames == platform::PacerConfig().hold_frames && rep.drift_v2);
+        one("NGB_APU_DRIFT", "off").apply_pacer(pc);
+        CHECK(pc.max_ppm == 0);
+        dev::ApuAudio::Options o;
+        o.apply(d);
+        CHECK(o.declick);
+        o.apply(one("NGB_APU_DECLICK", "0"));
+        CHECK(!o.declick);
+    }
     // rc10: the windowed sinc is the default; NGB_APU_SRC=linear is the rc9 path.
     CHECK(d.src == platform::Interp::Sinc && one("NGB_APU_SRC", "sinc").src == platform::Interp::Sinc);
     CHECK(one("NGB_APU_SRC", "linear").src == platform::Interp::Linear && one("NGB_APU_SRC", "linear").any());
@@ -448,9 +475,11 @@ TEST(ab_flags_default_off_and_parse) {
 TEST(linear_path_is_bit_identical_to_the_golden_with_every_other_flag_off) {
     // The golden checksum of golden_wav_checksum_of_a_synthetic_voice_set was recorded before these flags existed; with
     // NGB_APU_SRC=linear (the rc9 default) and nothing else set, the whole path (VP lists, mixer, s16 conversion) must
-    // still produce exactly it.
-    const dev::ApuAbFlags f =
-        dev::ApuAbFlags::parse([](const char* k) -> const char* { return std::strcmp(k, "NGB_APU_SRC") ? nullptr : "linear"; });
+    // still produce exactly it. Since rc12 the de-click ramps are on by default: NGB_APU_DECLICK=0 is part of "the rc9
+    // path", and this test is what holds that kill switch to the old bits.
+    const dev::ApuAbFlags f = dev::ApuAbFlags::parse([](const char* k) -> const char* {
+        return !std::strcmp(k, "NGB_APU_SRC") ? "linear" : !std::strcmp(k, "NGB_APU_DECLICK") ? "0" : nullptr;
+    });
     dev::ApuAudio::Options o;
     o.apply(f);
     CHECK(!o.scalar_mixer && !o.front_bins_only);
@@ -665,7 +694,8 @@ TEST(listener_changes_are_reported_once_each) {
 TEST(scalar_flag_selects_the_scalar_mixer_and_gives_the_same_bits) {
     dev::ApuAudio::Options o;
     o.apply(dev::ApuAbFlags::parse([](const char* k) -> const char* {
-        return !std::strcmp(k, "NGB_APU_SCALAR") ? "1" : !std::strcmp(k, "NGB_APU_SRC") ? "linear" : nullptr;
+        return !std::strcmp(k, "NGB_APU_SCALAR") ? "1" : !std::strcmp(k, "NGB_APU_SRC") ? "linear" :
+               !std::strcmp(k, "NGB_APU_DECLICK") ? "0" : nullptr;
     }));
     Capture cap;
     Rig r(&cap, o);
@@ -700,6 +730,48 @@ TEST(front_bins_flag_weights_only_bins_0_to_2_scaled_to_unity) {
         OneVoice a(off, 0, 1), b(front, 0, 1);
         CHECK(a.cap.s == b.cap.s);
     }
+}
+
+// NGB_APU_ISO (RC12 spec 4.2): isolation switches.
+TEST(iso_flags_route_3d_voices_by_their_own_bins_and_flatten_gains) {
+    // nohrtf: a 3D voice (index < 64) keeps the mixbins of its own slots 0-3 instead of the HRTF submix bins.
+    {
+        dev::ApuVoiceFrame f{};
+        f.voice = 5;
+        f.vbin = 0u | 1u << 5 | 4u << 10 | 5u << 16 | 6u << 21 | 7u << 26;
+        const uint8_t hb[4] = {8, 9, 8, 9};
+        for (int i = 0; i < 4; ++i) f.hrtf_bins[i] = hb[i];
+        uint8_t bins[8];
+        uint16_t att[8];
+        dev::ApuMixer::slots(f, bins, att);
+        CHECK(bins[0] == 8 && bins[1] == 9 && bins[2] == 8 && bins[3] == 9 && bins[4] == 6 && bins[5] == 7);
+        dev::ApuMixer::slots(f, bins, att, false);
+        CHECK(bins[0] == 0 && bins[1] == 1 && bins[2] == 4 && bins[3] == 5 && bins[4] == 6 && bins[5] == 7);
+        f.voice = 64;  // a 2D voice never used them
+        dev::ApuMixer::slots(f, bins, att);
+        CHECK(bins[0] == 0 && bins[3] == 5);
+    }
+    // flat: one gain on both sides whatever the bins and attenuations say; a silent voice stays silent.
+    {
+        dev::ApuAudio::Options off, flat;
+        flat.iso_flat = true;
+        OneVoice a(off, 4, -1), b(flat, 4, -1);  // rear left only, 0 dB, samples of 1000
+        CHECK(a.cap.l(5) == 1000 && a.cap.r(5) == 0);
+        CHECK(b.cap.l(5) == 250 && b.cap.r(5) == 250);
+        OneVoice c(flat, 0, 1);  // front left and right: the same
+        CHECK(c.cap.l(5) == 250 && c.cap.r(5) == 250);
+    }
+    // The flag.
+    auto one = [](const char* key, const char* val) {
+        return dev::ApuAbFlags::parse([&](const char* k) -> const char* { return std::strcmp(k, key) == 0 ? val : nullptr; });
+    };
+    CHECK(one("NGB_APU_ISO", "nohrtf").iso_nohrtf && !one("NGB_APU_ISO", "nohrtf").iso_flat);
+    CHECK(one("NGB_APU_ISO", "nohrtf,flat").iso_flat && one("NGB_APU_ISO", "nohrtf,flat").describe() == "NGB_APU_ISO=nohrtf,flat");
+    CHECK(one("NGB_APU_ISO", "flat").describe() == "NGB_APU_ISO=flat" && one("NGB_APU_ISO", "flat").any());
+    CHECK(!one("NGB_APU_ISO", "flat,bogus").any() && one("NGB_APU_ISO", "flat,bogus").warn == "NGB_APU_ISO=flat,bogus");
+    dev::ApuAudio::Options o;
+    o.apply(one("NGB_APU_ISO", "nohrtf,flat"));
+    CHECK(o.iso_nohrtf && o.iso_flat);
 }
 
 TEST(list_flags_mute_lists_in_the_output_but_the_processor_still_runs_them) {

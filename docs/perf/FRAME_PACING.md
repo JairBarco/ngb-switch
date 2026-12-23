@@ -249,3 +249,92 @@ the same vblank (FIFO shows a frame queued before the next vblank at it).
   grace_misses= grace_waits=` (hits per second since the previous line; totals; waits = hits + misses).
 - Tests: `tests/present/test_frame_pacing.cpp` (clamp, arming, hit, miss and a 60 Hz loop model: every 10th frame 3 ms
   late gives 60 repeats in 600 cycles off, 0 with a 4 ms grace).
+
+## Following the game's cadence (rc12, opt-in)
+
+`NGB_PACE_FOLLOW=1` in `ngb-env.txt`. With a 60 fps target the presenter shows a frame on every vblank, while in heavy
+scenes the game itself runs at 30 (two ticks a frame). Its flips do not land on a fixed display vblank, so a frame stays
+on screen for one, two or three vblanks. The rc11b console log (diag-007) has 85 % of the level's game frames at the 30
+cadence under a 60 target.
+
+`present::CadenceFollow` (`src/present/cadence_follow.hpp`) counts the game's flips per second as the presenter sees
+them and switches the presenter to swap interval two while the game holds 24-36 flips a second for two one-second
+windows, and back to one after a window at 50 or more. Changes are at least 3 s apart. A return to 30 within 10 s of
+leaving it doubles the windows the next step to 60 needs (up to 16), so a scene at the edge settles at 30. Windows
+outside both bands (loading, pause, stalls) decide nothing. A 30 fps profile, an open menu and a parked guest keep the
+profile's interval. The game's own speed control (ADR 0040) is not touched.
+
+Diag: `PACE_FOLLOW interval= game_fps= changes= bounces= need_one_windows=` at each change; `PACING` shows the label
+`30 (following the game)`.
+
+Off by default. It is not tested on the console and the host harness has no presenter, so there are no numbers yet. The
+open risk: at interval two a frame that misses its vblank waits two vblanks instead of one (66.7 ms on screen for the
+previous one), so the mode can be worse where the game's flips drift against the display. The console A/B to run:
+the same route with it off and on, comparing `UNDER30` (`m1j_pct`, `judder_pm`), `GFRAME_VBL` and `PACING_STATS
+vblanks_1..6`. With `NGB_PACE_PHASE_LOCK=1` or `NGB_PACE_GRACE_MS` as a second pair if the first shows late frames.
+
+## One presentation scheduler (rc12 design, core only)
+
+`present::PresentScheduler` (`src/present/present_scheduler.hpp`) is the decision logic for RC12-SPEC 6.1 as one pure
+unit: one call per display vsync, one decision (skip, present new, present repeat, or "you may wait up to the grace").
+It is **not wired into the console loop yet**; this section is the design the wiring follows.
+
+What moves into it:
+
+| Today, in the loop | In the scheduler |
+| --- | --- |
+| `PresentPacer::on_vsync` counts every N-th vsync on a fixed grid | the slot grid, which at 30 moves to the game's flips (re-phase) |
+| `frames.take_gpu` takes whatever is newest; nobody counts repeats | newest frame only; `unique`, `repeats`, `dropped`, `held[1..5]`, `repeat_run_max` |
+| `CadenceFollow` (NGB_PACE_FOLLOW) | owned by the scheduler |
+| `GraceWindow` (NGB_PACE_GRACE_MS) | `Wait` decision with a bounded grace, armed only while the cadence holds |
+| `PhaseLock` steers the guest vblank from `ready_ns` | `lead_ns()`: the smoothed ready-to-shown time it steers by |
+
+Rules:
+
+- The display's vsync count is the only presentation clock. The scheduler never sleeps and never adds a host wait to
+  the vsync wake; the only wait it can ask for is the grace, bounded and optional. The guest's vblank stays a separate
+  clock that is steered towards the display's (PhaseLock), never waited for in series with it.
+- At the 30 cadence a slot with no new frame is given up at the next vsync that has one, and the grid moves there. One
+  frame is on screen for three vsyncs; after that frames arrive about one vsync before their slot, so timing noise no
+  longer crosses the slot. At most one re-phase per 8 slots.
+- A repeat is never progress: a stall shows as `repeats` and `repeat_run_max`, not as frames.
+
+Host model (synthetic streams, `tests/present/test_present_scheduler.cpp`; measured on the Mac, not on a console):
+
+- 30 flips a second with +-3 ms of noise, 60 s, at 13 phases of the grid: the fixed grid drops 138-276 of 1797 frames
+  and holds as many for four vsyncs at 3 of the 13 phases. The scheduler shows at least 1792 of them for exactly two
+  vsyncs at every phase, with at most 2 re-phases and 1 dropped frame.
+- 60 target, the game at 30 for 40 s with flips straddling the vsync: presenting on every vsync gives 184 three-vsync
+  holds (and as many one-vsync frames); the scheduler gives 9, all in the hand-over seconds, and drops 31 frames while
+  the game is back at 60 before the follower lets go.
+
+Console wiring: done behind `NGB_PRESENT_SCHED=1` (off by default; compiled by CI only, never run on a console). With
+it on, `NGB_PACE_FOLLOW` is ignored and `NGB_PACE_GRACE_MS` sets the scheduler's grace. Each diag block has
+
+`PRESENT_SCHED interval= vsyncs= presents= unique= repeats= dropped= sched_held=a,b,c,d,e wall_held=a,b,c,d,e rephases=
+cadence_changes= grace=hits/offers repeat_run_max= denied= present_ms_avg= present_ms_max=`
+
+- `sched_held`: new frames by the vsync wakes the frame before them stayed (1, 2, 3, 4, 5 or more), as the scheduler
+  counted them.
+- `wall_held`: the same from the wall clock when the present call returned.
+- The two agree when the display shows each present at the next vblank. `wall_held` shifted towards longer holds than
+  `sched_held`, or `present_ms_max` near or over one vblank (16.7 ms), means the display queue holds frames: the answer
+  to the open question below.
+- `denied`: presents where the scheduler allowed a new frame and none could be taken (the flip was counted before the
+  frame was finished). It should stay near zero.
+- Known gap: frames the renderer replaced before the presenter took one are not in `dropped` on the console (the loop
+  sees the guest's flip count and "a frame is waiting", not each finished frame).
+
+The plan it followed:
+
+1. Each vsync wake: `d = sched.on_vsync(now, frames.flips_done(), frames.newest_ready_ns())`.
+2. `Skip`: back to the vsync wait (replaces the pacer's N-th vsync count; the swap interval stays 1 on the display).
+3. `Wait`: the existing grace wait, then `after_grace`.
+4. `Present`: `take_gpu` only when `d.fresh`; compose and present.
+5. `PRESENTS` diag from `sched.stats()`; `PhaseLock` fed from `lead_ns()`.
+6. `reset()` on menu open, park, profile or backend change.
+
+Open points: the scheduler presents on single vsyncs at interval two (a re-phase needs it), so the display must stay at
+swap interval 1 and the loop must skip the present on `Skip`; whether NXVK's FIFO queue then holds a frame exactly two
+vsyncs needs the console. Recorded console flip times are local, game-derived data and cannot be test inputs in the
+repository; `scripts/vsync-model` remains the tool for local logs.

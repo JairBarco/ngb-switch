@@ -22,6 +22,7 @@
 //     in parallel with the display, renderer and audio; the guest waits only at the ready gates (first push-buffer kick,
 //     first audio frame).
 // Without a display (no backend opens) it falls back to the console report.
+#include <cmath>
 #include <switch.h>
 #include <sys/stat.h>
 #include <cerrno>
@@ -49,6 +50,7 @@
 #include "diag_log.hpp"
 #include "prof_sampler.hpp"
 #include "profiler.hpp"
+#include "stall_watch.hpp"   // RC12 event trace + stall watchdog, carried by the profiler toggle (docs/perf/EVENT_TRACE.md)
 #include "display_stack.hpp"
 #include "game_frames.hpp"
 #include "../../pgraph/pgraph_tap.hpp"
@@ -60,6 +62,9 @@
 #include "nv_renderer.hpp"
 #include "effective_state.hpp"
 #include "dyn_res.hpp"
+#include "movie_cap.hpp"
+#include "cadence_follow.hpp"
+#include "present_scheduler.hpp"
 #include "stable30.hpp"
 #include "stable30_under30.hpp"
 #include "quality_map.hpp"
@@ -200,7 +205,7 @@ unsigned prewarm_helpers() {
 struct GameAudio {
     static platform::PacerConfig pacer_config() {
         platform::PacerConfig c;
-        c.interp = dev::ApuAbFlags::from_env().src;
+        dev::ApuAbFlags::from_env().apply_pacer(c);  // NGB_APU_SRC, NGB_APU_CONCEAL, NGB_APU_DRIFT
         return c;
     }
     platform::AudioRing ring{9600};  // 200 ms
@@ -275,6 +280,24 @@ struct GameAudio {
         c.clipped = st.clipped_samples;
         c.clipped_blocks = st.clipped_blocks;
         return platform::format_audio_counters(c);
+    }
+    // The AUDIO_DEV diagnostics line (RC12 4.1 stage 6): the audout queue itself.
+    std::string device_line() const {
+        if (!engine) return "AUDIO_DEV off (no audio output)";
+        return platform::DeviceQueueMonitor::format(out.device_stats());
+    }
+    // The APU_RT diagnostics line (RC12 spec 4.3): the two audio threads' timing since the previous block.
+    std::string rt_line() const {
+        if (!engine) return platform::format_apu_rt(platform::ApuRtCounters{});
+        const auto st = engine->stats();
+        unsigned long long v[4] = {};
+        ngb_boot_apu_vp_diag(v);
+        platform::ApuRtCounters c;
+        c.valid = true;
+        c.vp_iters = v[0]; c.vp_late_max_ns = v[1]; c.vp_lock_wait_max_ns = v[2]; c.vp_chunk_max_ns = v[3];
+        c.mix_blocks = st.blocks; c.mix_ns = st.mix_ns; c.mix_max_block_ns = st.max_block_ns;
+        c.sink_dropped = sink.dropped();
+        return platform::format_apu_rt(c);
     }
     // The APU_VOICES diagnostics line.
     std::string voices_line() const {
@@ -358,6 +381,9 @@ std::int64_t thread_cpu_ns(Handle h) {
         return static_cast<std::int64_t>(armTicksToNs(t));
     return -1;
 }
+// RC12 stall watchdog: the guest thread's CPU time (on-CPU vs off-CPU during a stall). Set before the sampler starts.
+Handle g_trace_guest_thread = INVALID_HANDLE;
+std::int64_t trace_guest_cpu_ns() { return thread_cpu_ns(g_trace_guest_thread); }
 // Self-profiler PC source (docs/perf/PROFILER.md): pause the guest thread, read its context, resume it. Nothing here
 // allocates or takes a lock while the target is stopped. When the kernel refuses every attempt the profiler keeps
 // running on zones and render phases alone (nopc counts the samples without a pc) and the log says which result code.
@@ -464,7 +490,7 @@ std::string stall_probe() {
                   "nv2a_flips=%llu vblanks=%llu guest_ms=%llu parked=%d\n",
                   running ? 1 : 0, c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7], c[8], ngb_boot_parked());
     s += b;
-    char io[512] = {};
+    char io[1600] = {};  // the whole IO line (512 cut the zpack counters off)
     s += ngb_boot_io_summary(io, sizeof io) ? std::string("io ") + io + "\n" : std::string("io not counted yet\n");
     if (boot::GameFrames* f = g_frames.load(std::memory_order_acquire)) {
         const boot::GameFrames::PipeCounters pc = f->pipe_counters();
@@ -1010,6 +1036,7 @@ int main(int argc, char** argv) {
     // 10 us per tick and sleeps otherwise, so it is never starved). PROF/HOT/WORST lines go to the diag log every 10 s.
     std::unique_ptr<ngb::prof::Profiler> profiler;
     std::unique_ptr<ngb::prof::Sampler> sampler;
+    std::unique_ptr<ngb::etrace::Watchdog> stall_watch;
     if (threaded) {
         const settings::General pg = settings::load_from_file(root + "/settings.toml").settings.general;
         struct stat psb;
@@ -1034,17 +1061,33 @@ int main(int argc, char** argv) {
                 svcSetThreadPriority(CUR_THREAD_HANDLE, platform::kProfilerThreadPriority);
             }));
             sampler->set_render_source(nx_render_pc_source());
+            // RC12 event trace and the 100 ms stall watchdog ride on the profiler toggle: the rings are allocated here
+            // (8 MiB, once), the watchdog runs on the sampler thread, STALL_* lines go to the diag log with PROF.
+            // NGB_EVENT_TRACE=0 keeps the profiler without them (A/B of the trace's own cost).
+            const char* et = std::getenv("NGB_EVENT_TRACE");
+            if (!(et && et[0] == '0') && ngb::etrace::enable()) {
+                g_trace_guest_thread = boot_thread.handle;
+                ngb::etrace::g_guest_cpu_ns.store(&trace_guest_cpu_ns, std::memory_order_release);
+                stall_watch.reset(new ngb::etrace::Watchdog());
+                ngb::etrace::Watchdog* w = stall_watch.get();
+                sampler->set_tick_hook([w](std::int64_t t, std::uint32_t pc) { w->feed(ngb::etrace::sample_now(t, pc)); });
+            }
             const bool started = sampler->start();
             milestone("PROFILER", std::string(started ? "on" : "thread failed") + " hz=" + std::to_string(profiler->config().hz) +
                                       (has_file ? " (profile file)" : " (settings)"));
             diag_note(std::string("PROF_START ") + (started ? "on" : "failed") + " hz=" + std::to_string(profiler->config().hz));
-            if (!started) { sampler.reset(); profiler.reset(); }
+            if (started && stall_watch) diag_note("EVENT_TRACE on rings=16x16384 stall_ms=100");
+            if (!started) { sampler.reset(); profiler.reset(); stall_watch.reset(); ngb::etrace::disable(); }
         }
     }
     auto prof_flush = [&] {
         if (!profiler) return;
         const std::string s = profiler->take_output();
         if (!s.empty()) diag_note(s);
+        if (stall_watch) {
+            const std::string st = stall_watch->take_output();
+            if (!st.empty()) diag_note(st);
+        }
     };
     auto services_failed = [&](const char* why) {   // the guest must never wait for a service that will not come
         ngb_boot_gate_unavailable(NGB_GATE_RENDERER);
@@ -1300,6 +1343,15 @@ int main(int argc, char** argv) {
     // rc10.1: per-preset floor and start, budget capped by the GPU knee (gfx::dyn_res_plan_for). NGB_DYN_RES_LEGACY=1 is the
     // rc10 controller (start at the ceiling, floor 1.0, 1000 / fps cap); NGB_DYN_RES_KNEE_MS moves the knee (0 = no cap).
     const bool dyn_res_legacy = [] { const char* e = std::getenv("NGB_DYN_RES_LEGACY"); return e && e[0] == '1'; }();
+    // rc11c (default on, supervisor 2026-12-23): dynamic resolution also steps down while the render thread waits on the
+    // GPU fence gfx::kDynResFenceMs per flip (gfx::DynResConfig::fence_at_ms). NGB_DYN_RES_FENCE_MS=<ms> moves it, =0 is
+    // off (rc11b). NGB_DYN_RES_HEADROOM=0 restores the rc11b thresholds (step down at 95 % of the budget, no panic step).
+    const double dyn_res_fence = [] {
+        const char* e = std::getenv("NGB_DYN_RES_FENCE_MS");
+        const double v = e ? std::atof(e) : gfx::kDynResFenceMs;
+        return v > 0 ? v : 0.0;
+    }();
+    const bool dyn_res_headroom = [] { const char* e = std::getenv("NGB_DYN_RES_HEADROOM"); return !(e && e[0] == '0'); }();
     const double dyn_res_knee = [] {
         const char* e = std::getenv("NGB_DYN_RES_KNEE_MS");
         return e ? std::atof(e) : gfx::kDynResGpuKneeMs;
@@ -1327,9 +1379,21 @@ int main(int argc, char** argv) {
     std::int64_t s30_ready_ns = 0;
     struct { std::int64_t take_ns = 0; double cpu_ms = 0; u64 flips = 0, gpu_us = 0; } s30_acc;
     // The quality in force: the preset's knobs, the scale dynamic resolution picked, then the Stable 30 level on top.
+    // rc12 (default on; NGB_PGRAPH_MOVIE_SCALE_CAP=0 turns it off): while a movie plays the render scale is at most the
+    // panel's (gfx::MovieCap: 1.5 on the 720-line screen, 2.25 docked). A movie frame is 720x480; rendering it above the
+    // screen's size and scaling it down again only costs GPU time (rc11b console: the prologue at 2.25 x, GPU-bound).
+    gfx::MovieCap movie_cap;
+    movie_cap.set_enabled([] { const char* e = std::getenv("NGB_PGRAPH_MOVIE_SCALE_CAP"); return !(e && e[0] == '0'); }());
+    u64 movie_prev = 0;
+    bool movie_binds = false;   // the cap, not dynamic resolution, set the scale in force
     auto quality_now = [&] {
         gfx::NvQuality q = quality_base;
         if (dyn_res_on) q.scale = dyn_res.scale();
+        {
+            const double capped = movie_cap.apply(q.scale, static_cast<int>(pres->extent().h));
+            movie_binds = capped < q.scale - 1e-9;
+            q.scale = capped;
+        }
         stable30_fsr = false;
         if (stable30_on) {
             q = gfx::stable30_apply(q, stable30.level(), stable30_floor, &stable30_fsr);
@@ -1338,7 +1402,7 @@ int main(int argc, char** argv) {
         gfx::stable30_publish_level(stable30_on, stable30.level());   // UNDER30 level= (every level change comes through here)
         return q;
     };
-    struct { u64 at_ms = 0, flips = 0, gpu_us = 0; } dyn_prev;
+    struct { u64 at_ms = 0, flips = 0, gpu_us = 0, fence_ns = 0; } dyn_prev;
     auto apply_quality = [&](const settings::ResolvedGraphics& g) {
         gfx::NvQuality q = gfx::nv_quality_for(g);
         q.movie_fsr = gfx::movie_fsr_active(g, movie_fsr_override);
@@ -1349,9 +1413,12 @@ int main(int argc, char** argv) {
         }
         quality_base = q;
         if (dyn_res_on) {
-            const gfx::DynResPlan plan = gfx::dyn_res_plan_for(g, dyn_res_knee, dyn_res_legacy);
+            const gfx::DynResPlan plan = gfx::dyn_res_plan_for(g, dyn_res_knee, dyn_res_legacy, dyn_res_headroom);
             dyn_res.reset(plan.ceiling, plan.floor, plan.start);
             dyn_res.set_budget_ms(plan.budget_ms);
+            dyn_res.set_fence_at_ms(dyn_res_legacy ? 0.0 : dyn_res_fence);
+            dyn_res.set_down_at(plan.down_at);
+            dyn_res.set_panic_at(plan.panic_at);
             q.scale = dyn_res.scale();   // the starting step (Quality: native until the GPU shows headroom)
         }
         stable30_on = gfx::stable30_enabled(g.profile.stable30, stable30_env);
@@ -1420,15 +1487,64 @@ int main(int argc, char** argv) {
     milestone("VSYNC_EVENT", vsync.ok ? "ok" : std::string("unavailable vi=") + (vsync.vi ? "1" : "0") +
                                               " display=" + (vsync.open ? "1" : "0"));
     bool plan_set = false;
+    // rc12, opt-in (NGB_PACE_FOLLOW=1 in ngb-env.txt): with a 60 fps target the presenter follows the game's own cadence
+    // (present::CadenceFollow): swap interval two while the game holds 30 flips a second, one again when it is back at 60.
+    // Unset or 0: off, the interval is the profile's and nothing below changes.
+    present::CadenceFollow follow;
+    follow.set_enabled([] { const char* e = std::getenv("NGB_PACE_FOLLOW"); return e && e[0] == '1'; }());
+    if (follow.enabled()) milestone("PACE_FOLLOW", "on env=NGB_PACE_FOLLOW");
+    int profile_interval = 1;      // the profile's own swap interval (what the follower starts from)
+    // rc12, opt-in (NGB_PRESENT_SCHED=1 in ngb-env.txt): one presentation scheduler (present::PresentScheduler,
+    // docs/perf/FRAME_PACING.md). The display stays at swap interval one and the scheduler decides on every vsync wake
+    // whether to present, with which frame, and at which cadence (it owns the 60 / 30 hand-over and the 30 grid's phase,
+    // so NGB_PACE_FOLLOW is ignored with it). Settings v17 "Even 30 pacing" (per profile, off by default) turns it on;
+    // NGB_PRESENT_SCHED=1 / =0 forces it. Off: the loop below is unchanged.
+    // Not proven on the console: PRESENT_SCHED lines carry what one run needs to judge it (see the doc).
+    const int sched_env = [] { const char* e = std::getenv("NGB_PRESENT_SCHED"); return e && e[0] == '1' ? 1 : e && e[0] == '0' ? 0 : -1; }();
+    bool sched_on = false;   // decided in apply_pacing (the env, else the profile's even30)
+    present::PresentScheduler sched;
+    struct SchedLoop {
+        bool active = false, fresh = true;        // this cycle was decided by the scheduler; it allows a new game frame
+        unsigned long long taken_flips = 0;       // the guest flip count when the last frame was taken
+        std::int64_t last_fresh_ns = 0;           // when the last present with a new frame returned
+        unsigned long long wall_held[6] = {};     // new frames by the wall time since the previous one, in vblanks (1..4, 5+)
+        unsigned long long denied = 0;            // presents where the scheduler allowed a new frame and none could be taken
+        double present_ms_max = 0, present_ms_sum = 0;
+        unsigned long long present_n = 0;
+        std::int64_t present_start_ns = 0;
+    } sl;
+    unsigned long long follow_flips = 0;
     auto apply_pacing = [&](const settings::ResolvedGraphics& g, bool force) {
-        const present::PacingPlan p = present::plan_pacing(g.profile.fps_mode);
-        if (!force && plan_set && p.swap_interval == plan.swap_interval) return;
+        present::PacingPlan p = present::plan_pacing(g.profile.fps_mode);
+        profile_interval = p.swap_interval;
+        const bool sched_want = sched_env >= 0 ? sched_env == 1 : g.profile.even30;
+        const bool sched_changed = sched_want != sched_on;
+        if (sched_changed) {
+            sched_on = sched_want;
+            sl.active = false;
+            follow.reset();   // the follower is not used with the scheduler; it starts clean when the scheduler goes
+            milestone("PRESENT_SCHED", std::string(sched_on ? "on" : "off") + (sched_env >= 0 ? " env=NGB_PRESENT_SCHED" : " setting=even30"));
+        }
+        if (!sched_on && follow.enabled() && p.swap_interval == 1 && follow.interval() == 2) {   // the follower holds 30 under a 60 target
+            p.swap_interval = 2;
+            p.target_fps = 30;
+            p.label = "30 (following the game)";
+        }
+        if (!force && !sched_changed && plan_set && p.swap_interval == plan.swap_interval) return;
         plan = p;
         plan_set = true;
         // ADR 0040: the game's ticks per frame follow the wall clock (auto); "30 (full speed)" holds at least two.
         ngb_boot_set_game_speed(p.two_tick_requested ? 3 : 2);
-        const bool hw = pres->set_swap_interval(p.swap_interval);
-        pacer.configure(p.swap_interval, hw);
+        // With the scheduler the display takes a frame on any vsync and the scheduler skips the ones between two slots.
+        const int display_interval = sched_on ? 1 : p.swap_interval;
+        const bool hw = pres->set_swap_interval(display_interval);
+        pacer.configure(display_interval, hw);
+        if (sched_on) {
+            present::PresentSchedulerConfig sc;
+            sc.profile_interval = present::plan_pacing(g.profile.fps_mode).swap_interval;
+            sc.grace_ns = static_cast<std::int64_t>(grace.grace_ms()) * 1'000'000;
+            sched = present::PresentScheduler(sc);
+        }
         pacer.set_vsync_locked(hw && vsync.ok);
         phase_lock.configure(present::kVblankNs * p.swap_interval, 8'000'000);
         char b[192];
@@ -1579,6 +1695,12 @@ int main(int argc, char** argv) {
         unsigned logged = 0, block_logged = 0;
     } hitch;
     constexpr unsigned kHitchLinesFirst = 30, kHitchLinesPerBlock = 4;
+    // rc12 (RC12-SPEC 6.1): presents that showed a new game frame against presents that repeated the previous one, so a
+    // frozen image (loading, a stalled guest) never reads as a steady frame rate in FRAMES. Counted on the GPU present
+    // path only, cumulative; dup_run_max is the longest run of repeats, in presents. Counters only.
+    struct PresentCount {
+        unsigned long long total = 0, unique = 0, dup = 0, dup_run = 0, dup_run_max = 0, runs_ge3 = 0;
+    } present_count;
     auto hitch_frame = [&](double ms) {
         const boot::GameFrames::PipeCounters pc = frames.pipe_counters();
         const boot::GameFrames::TexCounters tc = frames.tex_counters();
@@ -1724,7 +1846,7 @@ int main(int argc, char** argv) {
             d.stage_classes = pc.stage_classes;
             diag_note(platform::format_pipeline_counters(d));
         }
-        char io[512] = {};
+        char io[1600] = {};  // the whole IO line (512 cut the zpack counters off)
         diag_note(ngb_boot_io_summary(io, sizeof io) ? std::string("IO ") + io : std::string("IO not counted yet"));
         {
             char ic[96] = {};
@@ -1756,7 +1878,9 @@ int main(int argc, char** argv) {
         }
         hitch.block_logged = 0;   // the next block logs its own first kHitchLinesPerBlock hitches
         diag_note(audio.diag_line());
+        diag_note(audio.device_line());
         diag_note(audio.voices_line());
+        diag_note(audio.rt_line());
         {  // ADR 0047: one APU_I3DL2 line per change of the title's reverb environment since the last report
             std::vector<std::string> ll;
             if (audio.engine) audio.engine->listener_lines(&ll);
@@ -1802,11 +1926,54 @@ int main(int argc, char** argv) {
                           (unsigned long long)tc.flip_timeouts, (unsigned long long)(tc.full_wait_us / 1000),
                           (unsigned long long)tc.full_waits, waited / 1000000, rean, vb);
             diag_note(b);
+            // RC12 3.1: where guest time came from, so a slow guest (reanchors with little flip or vblank wait) splits
+            // into guest-thread CPU, idle jumps and device waits (the idle dispatcher waiting for a busy pusher while
+            // guest time stands still, ADR 0033). Cumulative, like WAITS; wall time is the block's t.
+            long long gc[NGB_BOOT_GUEST_CLOCK] = {};
+            ngb_boot_guest_clock(gc);
+            const std::int64_t gcpu = thread_cpu_ns(boot_thread.handle);
+            std::snprintf(b, sizeof b,
+                          "GUEST_CLOCK guest_ms=%lld guest_cpu_ms=%lld idle_jump_ms=%lld device_wait_ms=%lld device_waits=%lld "
+                          "device_wait_timeouts=%lld hold_releases=%lld",
+                          gc[0], gcpu >= 0 ? (long long)(gcpu / 1000000) : -1LL, gc[1], gc[2], gc[3], gc[4], gc[5]);
+            diag_note(b);
+            {   // RC12 diagnostic, NGB_ENTRY_GAPS=1 only: lifted-code stretches the guest clock never saw (cumulative)
+                char eg[1200];
+                if (ngb_boot_entry_gaps(eg, sizeof eg)) diag_note(eg);
+            }
             // rc11: the game's flip spacing in vblanks (cumulative). 30 fps = n2; n3 with as many n1 = judder.
+            if (sched_on) {
+                // sched_held: vsync wakes the frame before each new one stayed (the scheduler's count); wall_held: the
+                // same from the wall clock at the present's return. They agree when the display shows each present at
+                // the next vblank; wall_held shifted towards longer holds, or present_ms_max near a vblank or more, means
+                // the display queue is holding frames (the open question of docs/perf/FRAME_PACING.md).
+                const present::PresentSchedulerStats& ss = sched.stats();
+                std::snprintf(b, sizeof b,
+                              "PRESENT_SCHED interval=%d vsyncs=%llu presents=%llu unique=%llu repeats=%llu dropped=%llu "
+                              "sched_held=%llu,%llu,%llu,%llu,%llu wall_held=%llu,%llu,%llu,%llu,%llu rephases=%llu "
+                              "cadence_changes=%llu grace=%llu/%llu repeat_run_max=%llu denied=%llu present_ms_avg=%.2f "
+                              "present_ms_max=%.2f",
+                              sched.interval(), (unsigned long long)ss.vsyncs, (unsigned long long)ss.presents,
+                              (unsigned long long)ss.unique, (unsigned long long)ss.repeats, (unsigned long long)ss.dropped,
+                              (unsigned long long)ss.held[1], (unsigned long long)ss.held[2], (unsigned long long)ss.held[3],
+                              (unsigned long long)ss.held[4], (unsigned long long)ss.held[5], sl.wall_held[1], sl.wall_held[2],
+                              sl.wall_held[3], sl.wall_held[4], sl.wall_held[5], (unsigned long long)ss.rephases,
+                              (unsigned long long)ss.cadence_changes, (unsigned long long)ss.grace_hits,
+                              (unsigned long long)ss.grace_offers, (unsigned long long)ss.repeat_run_max, sl.denied,
+                              sl.present_n ? sl.present_ms_sum / static_cast<double>(sl.present_n) : 0.0, sl.present_ms_max);
+                diag_note(b);
+            }
             std::snprintf(b, sizeof b, "GFRAME_VBL n1=%llu n2=%llu n3=%llu n4=%llu n5p=%llu", (unsigned long long)tc.flip_vbl[0],
                           (unsigned long long)tc.flip_vbl[1], (unsigned long long)tc.flip_vbl[2], (unsigned long long)tc.flip_vbl[3],
                           (unsigned long long)tc.flip_vbl[4]);
             diag_note(b);
+            if (present_count.total) {
+                std::snprintf(b, sizeof b, "PRESENTS total=%llu unique=%llu dup=%llu unique_pct=%.1f dup_run_max=%llu dup_runs_ge3=%llu",
+                              present_count.total, present_count.unique, present_count.dup,
+                              100.0 * static_cast<double>(present_count.unique) / static_cast<double>(present_count.total),
+                              present_count.dup_run_max, present_count.runs_ge3);
+                diag_note(b);
+            }
             // rc11: UNDER30 per scene class (src/gfx/under30.hpp, docs/perf/UNDER30.md), cumulative since boot.
             if (pgraph::PgraphTap* tap = frames.tap()) {
                 const std::string u30 = tap->under30().lines("UNDER30 ", ngb::prof::g_prof_active.load(std::memory_order_relaxed));
@@ -1965,6 +2132,7 @@ int main(int argc, char** argv) {
         // A timeout (no vsync for 50 ms) presents anyway; PresentPacer::kVsyncSilentLimit timeouts in a row mean the
         // event never fires for us: the lock turns off for good (queue depth 2, blocking on the acquire as before).
         bool vsync_woke = false;   // this cycle starts on a real display vsync (not a timeout, not unlocked)
+        sl.active = false;         // set again below when the scheduler decides this cycle
         if (pacer.vsync_locked()) {
             for (;;) {
                 if (!vsync.wait(50'000'000ull)) {
@@ -1976,13 +2144,39 @@ int main(int argc, char** argv) {
                 }
                 if (pacer.on_vsync(now_ns())) {
                     vsync_woke = true;
+#if NGB_HAVE_PGRAPH_VK
+                    sl.active = false;
+                    if (sched_on) {
+                        // Gameplay frames only: with the menu open, a parked guest or no GPU frames the loop presents on
+                        // every vsync as before and the scheduler starts clean afterwards.
+                        if (!frames.gpu_present() || ngb_boot_parked() || session.menu().is_open()) {
+                            sched.reset();
+                        } else {
+                            auto done_now = [&] {   // a new finished frame waits: the guest's flip count, else the last taken one
+                                unsigned long long c[NGB_BOOT_LIVE_COUNTERS] = {};
+                                ngb_boot_live_counters(c, NGB_BOOT_LIVE_COUNTERS);
+                                if (frames.gpu_fresh() && c[6] > sl.taken_flips) return c[6];
+                                return frames.gpu_fresh() ? sl.taken_flips + 1 : sl.taken_flips;
+                            };
+                            present::PresentDecision sd = sched.on_vsync(now_ns(), done_now());
+                            if (sd.act == present::PresentDecision::Act::Skip) continue;   // not a slot: the next vsync
+                            if (sd.act == present::PresentDecision::Act::Wait) {
+                                const std::int64_t w0 = now_ns();
+                                while (!frames.gpu_fresh() && now_ns() - w0 < sd.grace_ns) svcSleepThread(250'000);
+                                sd = sched.after_grace(now_ns(), done_now());
+                            }
+                            sl.active = true;
+                            sl.fresh = sd.fresh;
+                        }
+                    }
+#endif
                     break;
                 }
             }
         }
         vsync_start_ns = now_ns();
 #if NGB_HAVE_PGRAPH_VK
-        if (grace.enabled()) {
+        if (grace.enabled() && !sched_on) {   // the scheduler does its own bounded wait
             // No fresh game frame at the wake although the game was keeping the cadence: wait up to the grace for it,
             // counted from the wake, so it is shown at the coming vblank and not one cadence later.
             const bool live = vsync_woke && have_gpu_frame && frames.gpu_present() && !ngb_boot_parked();
@@ -2038,6 +2232,10 @@ int main(int argc, char** argv) {
                 if (stable30_on && ws.cpu_ms > 0) s30_acc.cpu_ms += ws.cpu_ms;
                 if (have_game_frame) {
                     frame_stats.add(preset_label, pres->mode() == present::OutputMode::Docked, frame_ms);
+                    {   // RC12 event trace / stall watchdog: a frame presented (the host harness counts it in host_frames)
+                        const std::uint32_t np = ngb::prof::g_presents.fetch_add(1, std::memory_order_relaxed) + 1;
+                        ngb::etrace::event(ngb::etrace::kPresent, 0, np, 0);
+                    }
                     if (profiler && sampler) {
                         // Per-frame breakdown for the profiler: CPU of the guest and render threads, the guest's waits on the
                         // renderer (flip and full ring) and on the wall clock at vblank, all as differences since the last frame.
@@ -2073,24 +2271,42 @@ int main(int argc, char** argv) {
                     }
                     hitch_frame(frame_ms);
                 }
-                if (dyn_res_on && t - dyn_prev.at_ms >= 500) {
+                if ((dyn_res_on || movie_cap.enabled()) && t - dyn_prev.at_ms >= 500) {
                     const boot::GameFrames::RenderPhases rp = frames.render_phases();
+                    if (rp.valid && dyn_prev.at_ms && rp.flips >= dyn_prev.flips) {
+                        if (movie_cap.update(rp.movie_frames - movie_prev, rp.flips - dyn_prev.flips)) {
+                            const gfx::NvQuality q = quality_now();
+                            frames.set_quality(q);
+                            char mb[128];
+                            std::snprintf(mb, sizeof mb, "MOVIE_SCALE_CAP %s scale=%.3f panel_lines=%d changes=%llu",
+                                          movie_cap.active() ? "on" : "off", q.scale, static_cast<int>(pres->extent().h),
+                                          (unsigned long long)movie_cap.changes());
+                            milestone("MOVIE_SCALE_CAP", mb + 16);
+                            diag_note(mb);
+                        }
+                    }
+                    if (rp.valid) movie_prev = rp.movie_frames;
                     // While a Stable 30 level holds the scale at the floor, dynamic resolution is not fed (the GPU time it
                     // would see is the floor's): it resumes from its own step when the mode is back at level 0.
                     const bool s30_holds = stable30_on && stable30.level() > 0;
-                    if (rp.valid && rp.flips > dyn_prev.flips && dyn_prev.at_ms && !s30_holds) {
+                    // The same while the movie cap sets the scale: the GPU time is the cap's, not the controller's step.
+                    if (dyn_res_on && rp.valid && rp.flips > dyn_prev.flips && dyn_prev.at_ms && !s30_holds && !movie_binds) {
                         const double gpu = (rp.gpu_us - dyn_prev.gpu_us) / 1000.0 / static_cast<double>(rp.flips - dyn_prev.flips);
-                        if (dyn_res.feed(gpu, static_cast<double>(t))) {
+                        const double fence = (rp.fence_ns - dyn_prev.fence_ns) / 1e6 / static_cast<double>(rp.flips - dyn_prev.flips);
+                        if (dyn_res.feed(gpu, static_cast<double>(t), fence)) {
                             const gfx::NvQuality q = quality_now();
                             frames.set_quality(q);
-                            char b[192];
-                            std::snprintf(b, sizeof b, "DYN_RES scale=%.3f ceiling=%.3f gpu_ms=%.2f budget_ms=%.1f changes=%d lockout_ms=%.0f",
-                                          q.scale, dyn_res.ceiling(), gpu, dyn_res.budget_ms(), dyn_res.changes(), dyn_res.lockout_ms());
+                            char b[256];
+                            int bn = std::snprintf(b, sizeof b, "DYN_RES scale=%.3f ceiling=%.3f gpu_ms=%.2f budget_ms=%.1f changes=%d lockout_ms=%.0f",
+                                                   q.scale, dyn_res.ceiling(), gpu, dyn_res.budget_ms(), dyn_res.changes(), dyn_res.lockout_ms());
+                            if (dyn_res.fence_at_ms() > 0 && bn > 0 && bn < static_cast<int>(sizeof b))
+                                std::snprintf(b + bn, sizeof b - static_cast<std::size_t>(bn), " fence_ms=%.2f fence_at_ms=%.1f fence_downs=%d",
+                                              fence, dyn_res.fence_at_ms(), dyn_res.fence_downs());
                             milestone("DYN_RES", b + 8);
                             diag_note(b);
                         }
                     }
-                    if (rp.valid) dyn_prev = {t, rp.flips, rp.gpu_us};
+                    if (rp.valid) dyn_prev = {t, rp.flips, rp.gpu_us, rp.fence_ns};
                     else dyn_prev.at_ms = t;
                 }
             }
@@ -2230,8 +2446,30 @@ int main(int argc, char** argv) {
 #if NGB_HAVE_PGRAPH_VK
         gpu_path = compositor.is_open() && frames.gpu_present() && frames.kind() == boot::GameFrames::Kind::Vulkan &&
                    pres->gpu_capable();
-        const bool took_gpu = gpu_path && frames.take_gpu(&gpu_frame);
+        // The scheduler (when it decided this cycle) says whether a new game frame goes in; a repeat leaves it queued.
+        const bool took_gpu = gpu_path && (!sl.active || sl.fresh) && frames.take_gpu(&gpu_frame);
+        if (sl.active) {
+            if (took_gpu) {
+                unsigned long long c[NGB_BOOT_LIVE_COUNTERS] = {};
+                ngb_boot_live_counters(c, NGB_BOOT_LIVE_COUNTERS);
+                sl.taken_flips = std::max(sl.taken_flips + 1, c[6]);
+            } else if (sl.fresh) {
+                ++sl.denied;
+            }
+            sl.present_start_ns = now_ns();
+        }
         if (took_gpu) last_frame_ms = now_ms();
+        if (gpu_path) {
+            ++present_count.total;
+            if (took_gpu) {
+                ++present_count.unique;
+                if (present_count.dup_run >= 3) ++present_count.runs_ge3;
+                present_count.dup_run = 0;
+            } else {
+                ++present_count.dup;
+                present_count.dup_run_max = std::max(present_count.dup_run_max, ++present_count.dup_run);
+            }
+        }
         if (stable30_on) {
             // One sample per new game frame shown: the time since the previous one (a multiple of the display's vblank
             // under the vsync lock: 33.3 ms on time at 30, 50 ms when the frame missed its slot). A parked guest (menu
@@ -2268,7 +2506,7 @@ int main(int argc, char** argv) {
             if (stable30.tick(static_cast<double>(s30_now) / 1e6)) {
                 const gfx::NvQuality q = quality_now();
                 frames.set_quality(q);
-                char sb[384];
+                char sb[512];
                 std::snprintf(sb, sizeof sb, "STABLE30 step=%s level=%d (%s) from=%d scale=%.3f msaa=%d pcf=%d aniso=%d fsr=%d %s",
                               stable30.level() > s30_before ? "down" : stable30.reverts() > s30_reverts ? "revert" : "up",
                               stable30.level(), stable30.level_name(), s30_before,
@@ -2320,6 +2558,7 @@ int main(int argc, char** argv) {
                 static const platform::ClockDomain kDom[3] = {platform::ClockDomain::Cpu, platform::ClockDomain::Gpu, platform::ClockDomain::Emc};
                 uint32_t hz[3] = {0, 0, 0};
                 for (int i = 0; i < 3; ++i) if (!clocks.get_hz(kDom[i], &hz[i])) hz[i] = 0;
+                ngb::etrace::event(ngb::etrace::kClock, 0, hz[0] / 1000000u, (hz[1] / 1000000u) | (std::uint64_t(hz[2] / 1000000u) << 32));
                 platform::ClockSensors sn;
                 const bool have_sn = clocks.read_sensors(&sn);
                 const std::string line = platform::oc_sample_line(tn - oc_sample_t0, session.overclock_status(), hz, sn, have_sn);
@@ -2506,6 +2745,45 @@ int main(int argc, char** argv) {
             break;
         }
         pacer.on_presented(now_ns());
+#if NGB_HAVE_PGRAPH_VK
+        if (sl.active) {
+            // What the display really did: the wall time between two presents that carried a new frame, in vblanks, and
+            // how long this cycle took from the take to the present's return (a FIFO queue that backs up shows here).
+            const std::int64_t pn = now_ns();
+            const double pms = (pn - sl.present_start_ns) / 1e6;
+            sl.present_ms_max = std::max(sl.present_ms_max, pms);
+            sl.present_ms_sum += pms;
+            ++sl.present_n;
+            if (took_gpu) {
+                if (sl.last_fresh_ns) {
+                    const long vb = std::lround(static_cast<double>(pn - sl.last_fresh_ns) / static_cast<double>(present::kVblankNs));
+                    ++sl.wall_held[std::min<long>(std::max<long>(vb, 1), 5)];
+                }
+                sl.last_fresh_ns = pn;
+            }
+        } else {
+            sl.last_fresh_ns = 0;   // menu, park: the next interval is not a frame
+        }
+#endif
+        if (follow.enabled() && !sched_on) {
+            // The game's flips since the previous present decide the presenter's interval (60 target only; a 30 profile,
+            // an open menu or a parked guest keep the profile's own).
+            unsigned long long flc[NGB_BOOT_LIVE_COUNTERS] = {};
+            ngb_boot_live_counters(flc, NGB_BOOT_LIVE_COUNTERS);
+            const unsigned long long d_flips = follow_flips && flc[6] > follow_flips ? flc[6] - follow_flips : 0;
+            follow_flips = flc[6];
+            const int f_before = follow.interval();
+            if (profile_interval != 1 || session.menu().is_open() || ngb_boot_parked()) follow.reset();
+            else follow.update(static_cast<double>(now_ns()) / 1e6, d_flips);
+            if (follow.interval() != f_before) {
+                apply_pacing(settings::resolve(session.applied(), to_settings(pres->mode())), false);
+                char fb[160];
+                std::snprintf(fb, sizeof fb, "PACE_FOLLOW interval=%d game_fps=%.1f changes=%llu bounces=%llu need_one_windows=%d",
+                              follow.interval(), follow.last_fps(), (unsigned long long)follow.changes(),
+                              (unsigned long long)follow.bounces(), follow.need_one_windows());
+                diag_note(fb);
+            }
+        }
         // Every 10 s at the target rate: the cadence (jitter = standard deviation of the present intervals), the guest
         // vblank's real-time anchor and where the pad was sampled. Shareable numbers only (no guest data).
         if (pacer.stats().count() >= stats_mark + 600u / static_cast<unsigned>(plan.swap_interval)) {
@@ -2640,6 +2918,10 @@ int main(int argc, char** argv) {
     if (sampler && profiler) {
         sampler->stop();
         profiler->finish(sampler->now_ms());
+        if (stall_watch) {
+            stall_watch->finish(ngb::etrace::now_ns());
+            ngb::etrace::disable();
+        }
         prof_flush();
         diag_note(sampler->cost_line());
         char pcs[240];

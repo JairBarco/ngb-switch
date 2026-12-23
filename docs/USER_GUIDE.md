@@ -154,9 +154,16 @@ scale and internal resolution (the size the game draws at, for example 1080x720 
 1920x1080 docked), where the picture sits (full 16:9 or a 4:3 box with black bars), frame-rate lock, preset, anti-aliasing,
 anisotropy, then the live numbers: game fps (how often the game finishes a frame), game speed, presenter fps, CPU and GPU ms, and
 the CPU / GPU / EMC clocks read back from the console. The game is paused while the menu is open, so the live numbers are the last
-ones measured while it ran. Widescreen is read when the game starts: change it, save, and restart. Every option in the menu does something: master volume scales the sound live, camera sensitivity and Invert Y change the right stick (the
+ones measured while it ran. Widescreen is read when the game starts: change it, save, and restart. Sound since rc12: volume changes glide instead of jumping, the correction that keeps the sound and console clocks together moves slowly and does not overshoot after a hitch, and a sound break is a short fade to silence instead of a replay. All three are on by default; a line in `ngb-env.txt` (in `switch/ngb-switch/` on the SD card; these three are not on the Settings > Lab page) gives the rc11 behaviour back: `NGB_APU_DECLICK=0`, `NGB_APU_DRIFT=v1`, `NGB_APU_CONCEAL=replay`. Every option in the menu does something: master volume scales the sound live, camera sensitivity and Invert Y change the right stick (the
 camera) before the game sees it. Shadows (Graphics) turns the game's real shadows on or off at once (on by default). V-Sync, Bloom, Post-processing, Lower detail and the game's HUD switch are not in the menu because this
 build cannot honour them; their keys stay in `settings.toml` so older files still load ([SETTINGS.md section 11](architecture/SETTINGS.md)).
+
+**Even 30 pacing (EXPERIMENTAL)** (Graphics page, per profile, off by default). In heavy scenes the game runs at 30
+frames per second even with the frame rate set to 60, and the frames can reach the screen unevenly (one refresh, then
+three). With this on, one scheduler decides at every screen refresh whether to show a new frame, and while the game
+runs at 30 each frame should stay for exactly two refreshes. It does not change the picture or the game's speed. It has
+not been tested on a console yet: if it stutters more or the controls feel later, turn it off. `NGB_PRESENT_SCHED=0` in
+`ngb-env.txt` forces it off, `=1` on.
 
 ## The start-up screen
 

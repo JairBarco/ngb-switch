@@ -4199,6 +4199,20 @@ bool VkNvRenderer::snapshot(const NvSurface& s, GpuFrame* out, VkImage avoid) {
     return true;
 }
 
+bool VkNvRenderer::snapshot_frame(const NvSurface& s, GpuFrameHandle* out, std::uint64_t avoid) {
+    GpuFrame f;
+    if (!snapshot(s, &f, reinterpret_cast<VkImage>(static_cast<std::uintptr_t>(avoid)))) return false;
+    out->image = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(f.image));
+    out->view = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(f.view));
+    out->format = static_cast<std::uint32_t>(f.format);
+    out->layout = static_cast<std::uint32_t>(f.layout);
+    out->w = f.w;
+    out->h = f.h;
+    out->seq = f.seq;
+    out->has_alpha = f.has_alpha;
+    return true;
+}
+
 bool VkNvRenderer::read_snapshot(const GpuFrame& f, gfx::Image* out) {
     for (Img& p : present_)
         if (p.img == f.image) {

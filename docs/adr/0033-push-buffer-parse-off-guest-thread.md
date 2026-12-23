@@ -331,3 +331,54 @@ a 512-word chunk. Changes, none of them guest-visible (the sync capture is bit-i
 
 Host A/B (mission window 540-700 s of `gameplay-long.txt`, async, Auto game speed, M1): lock_contended 924 k → 460 k,
 lock_sleeps (now parks) 1.16 M → 71 k, lock_wait_ms 9,183 → 273, lock_max_us 5,288 → 82; 41,972 flips in both, no hang.
+
+## Amendment (rc11c, default in RC12): a cap on the clock hold (`NGB_SCHED_DEVICE_HOLD_MS`, 5 ms)
+
+**Problem.** Section 5 holds guest time while the pusher is busy and gives up only after `device_wait_budget_ns` of wall
+time *without progress*. A pusher that keeps progressing (frame after frame behind a slow GPU) never trips that budget.
+When the guest is idle between frames (waiting for its vblank or a timer), guest time then moves only in the short
+quiescent gaps. Suspected (not yet confirmed) cause of the console stall below; the flag exists for the console A/B.
+Console logs, rc11 (64204385) and rc11b (ca5b25a6), chapter-1 card: guest time ran at 12 % of wall time
+for about 40 s (`[speed]` lines, guest_s +1.2 per 10 s wall). The game was at its normal 2 vblanks per frame in guest
+time, with GPU 11-21 ms per card frame, no compiles (draw_waits 0), and IO under 0.5 s in the window. The HUD read
+"game 5 fps, 40 % speed" with CPU and GPU near idle. Audio pitch is unaffected (the voice processor runs on wall time);
+the guest-fed voices see a stalled guest.
+
+**Change.** `sched::Config::device_hold_ns` (-1 = no cap: bit for bit as before; the scheduler's own default). With a cap, the dispatcher
+holds guest time behind a busy device for at most that much wall time *at one guest time*. After that it moves on to
+the next deadline, as it would with an idle device, and the hold starts over at the new guest time. With no timer
+pending it keeps waiting, because the guest then waits for the device itself. `spin_raised` is bounded by its span as
+before. Counted as `device_hold_releases` in the harness `nv2a` line. `rt_boot` reads `NGB_SCHED_DEVICE_HOLD_MS`
+(0-1000) in async mode only; sync and deterministic runs never install the hooks, so their frames and WAV are unchanged.
+
+**What the guest may now observe.** A vblank or timer can fire while the pusher is still behind, after at most the cap
+of wall time. That is what real hardware does: the GPU runs in parallel with time. The original reason for the hold
+(a GET-polling spin skipping 16.7 ms per poll) is kept for any device work that ends within the cap.
+
+**Mac model so far.** `--load render:30:40` from guest 140 s on `gameplay-long.txt`: guest time at 0.31-0.40 of wall
+with the cap off and 0.34-0.72 with a 5 ms cap (3,467 releases), so under that model most of the stall is the guest
+blocked in its flip wait (host time, guest time standing), not the idle hold. `--load gpu:11:21` (with or without
+`--cpu-slow 6`) gives 0.88-1.0 at the same loading screen. The console's 0.12 is not reproduced on the Mac yet.
+
+**Default (RC12, supervisor 2026-12-23): 5 ms.** `rt_boot` sets `device_hold_ns` to `kDeviceHoldDefaultMs` (5 ms) in
+async mode. `NGB_SCHED_DEVICE_HOLD_MS` overrides it:
+- `-1` or `off` restores the rc11 behaviour: no cap, the kill switch.
+- `0..1000` sets that many ms. `0` releases at once, which is not the old behaviour.
+- Anything else logs a line and keeps the default.
+
+Deterministic captures (`--deterministic-capture`, #397) and sync mode never apply a hold.
+
+Evidence [Mac model, lane T console settings: `--apu-pace wall-hold --cpu-slow 12 --load gpu-scale:12:0`, quality
+1.0, slow IO, compile delay; fight route, real time from guest 300 s, 3 runs per arm, mean ± half-range]:
+
+| | no cap | 5 ms cap |
+|---|---|---|
+| game speed | 0.969 ± 0.025 | 0.994 ± 0.008 |
+| reanchors | 81 ± 62 | 24 ± 32 |
+| new-frame intervals > 100 ms | 10 ± 8 | 2 ± 4 |
+| longest interval | 413 ± 290 ms | 168 ± 178 ms |
+| M1j (intervals <= 34 ms) | 69.1 ± 14.0 % | 60.4 ± 5.0 % |
+
+M1j comes out lower with the cap, but one no-cap run (86.7 %) is an outlier: the medians are 61.9 and 58.4 %. With the
+cap the long stalls go and game speed holds; the cadence below 34 ms is about the same or slightly worse. A 2 ms cap (one
+run) cut long stalls further but doubled the reanchors.

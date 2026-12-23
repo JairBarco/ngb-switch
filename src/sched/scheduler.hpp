@@ -60,7 +60,18 @@ struct Config {
     void (*device_wait)(void* device_user, int64_t max_wall_ns) = nullptr;
     uint64_t (*device_progress)(void* device_user) = nullptr;  // optional: a counter that changes on device progress
     void* device_user = nullptr;
+    // < 0: never give up while the device is busy (progress only). Deterministic captures use it: a wall-clock give-up
+    // fires when the host is loaded (the pusher thread starved for 2 s) and moves guest time, so the capture would
+    // depend on the host. The console keeps the 2 s budget (a hung device must not hang the game).
     int64_t device_wait_budget_ns = 2'000'000'000;
+    // rc11c hold cap (-1 here = no cap; the game and harness set 5 ms since RC12, rt_boot kDeviceHoldDefaultMs, and
+    // NGB_SCHED_DEVICE_HOLD_MS=-1 brings back no cap): at most this much wall time of device waits at one
+    // guest time. A device that keeps making progress (a pusher draining frame after frame behind a slow GPU) never
+    // trips device_wait_budget_ns, so an idle guest (waiting for its vblank or a timer) would see guest time stand still
+    // for as long as the device stays busy: rc11/rc11b console, chapter-1 card, guest time at 12 % of wall for 40 s.
+    // Past the cap the clock moves on to the next deadline as with an idle device; the hold starts over at the new
+    // guest time. -1 = no cap (the scheduler as before, bit for bit).
+    int64_t device_hold_ns = -1;
 };
 
 #define NGB_SCHED_HAS_DEVICE_WAIT 1
@@ -87,6 +98,7 @@ struct Stats {
     uint64_t raised_blocks = 0;           // blocking waits at IRQL >= DISPATCH_LEVEL (a bug check on NT; switched)
     uint64_t device_waits = 0;          // device_wait() calls (ADR 0033)
     uint64_t device_wait_timeouts = 0;  // times the device was given up for lack of progress
+    uint64_t device_hold_releases = 0;  // times the hold cap (device_hold_ns) let the clock move on past a busy device
     int64_t idle_ns = 0;
     int64_t max_ready_latency_ns = 0;     // readied -> running, any reason
     int64_t max_async_latency_ns = 0;     // readied by timer/DPC/ISR above the running thread -> running
@@ -220,6 +232,15 @@ public:
     TraceRecorder& trace() { return trace_; }
     const TraceRecorder& trace() const { return trace_; }
     const Stats& stats() const { return stats_; }
+    // Clock counters for a reader on another host thread (the console diag's GUEST_CLOCK line): relaxed atomic copies
+    // of the idle and device-wait figures in Stats, updated only on the idle paths. Guest time that jumped forward
+    // while nothing was runnable, wall time spent in device_wait() with guest time standing still, and the counts.
+    struct LiveClock {
+        int64_t idle_ns = 0;
+        int64_t device_wait_ns = 0;
+        uint64_t device_waits = 0, device_wait_timeouts = 0, device_hold_releases = 0;
+    };
+    LiveClock live_clock() const;
     std::string deadlock_report() const;
     bool in_dispatch_context() const { return in_service_ > 0; }
 
@@ -327,6 +348,8 @@ private:
     int64_t dev_stall_since_ = 0;  // wall ns when the busy device last made progress (or was first waited for)
     uint64_t dev_last_progress_ = 0;
     bool dev_tracking_ = false, dev_gave_up_ = false;
+    int64_t dev_hold_at_ = -1;      // guest time the current hold is at (device_hold_ns)
+    int64_t dev_hold_since_ = 0;    // wall ns the hold at dev_hold_at_ began
     Thread* spin_waiter_ = nullptr;  // the thread blocked in spin_wait(), woken by the next delivery in service()
     std::atomic<bool> stop_requested_{false};
     int64_t now_ = 0;
@@ -340,6 +363,8 @@ private:
     bool time_limit_hit_ = false;
     TraceRecorder trace_;
     Stats stats_;
+    std::atomic<int64_t> live_idle_ns_{0}, live_device_wait_ns_{0};
+    std::atomic<uint64_t> live_device_waits_{0}, live_device_timeouts_{0}, live_device_holds_{0};
     struct IdleWait;
     std::unique_ptr<IdleWait> idle_;
 };
