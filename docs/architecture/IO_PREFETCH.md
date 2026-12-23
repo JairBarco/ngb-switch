@@ -143,6 +143,17 @@ Guard: `scripts/check-no-game-data.sh` blocks `ngb-io-prefetch*` by name and any
 Trace format (v1): `F <id> <path below the root>`, `R <guest_ns> <id> <offset> <length> <got> <blocked_ns> <S|A>`,
 `C <guest_ns> <id> <wait_ns> <worker_ns> <got>` (overlapped completion), and a `# summary` line.
 
+### Latency policy at packaging (RC12 5.1)
+
+`NGB_ZPACK_POLICY=<file>` (local, off by default) gives `ngb install` / `ngb package` a list of latency-critical files.
+Each line is `independent <glob>` or `raw <glob>`: a relative tree path with `/`, matched case-insensitively, `#` starts a
+comment, and the first matching rule wins. An `independent` file never references another file's block or a prefix
+(zpack v2 deltas and cross-file duplicates are off for it, so every block decodes on its own). A `raw` file is also
+stored uncompressed. Either way the decoded bytes are the same as the original's (the package verify checks the
+SHA-256). With no policy the output is byte-identical to before. The list names game files: keep it local, next to the
+package, never in the repository. Choose files from the IO trace or the zpack counters (`zp_req_mb` against
+`zp_phys_mb`, `zp_decode_ms`, `zp_read_max_ms`).
+
 ## Measurements
 
 See [docs/perf/FRAME_BUDGET.md](../perf/FRAME_BUDGET.md), section "zpack read-ahead and overlapped reads".
