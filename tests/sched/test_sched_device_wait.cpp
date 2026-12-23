@@ -124,6 +124,45 @@ TEST(idle_device_hook_changes_nothing) {
     }
 }
 
+TEST(hold_cap_moves_the_clock_past_a_device_that_keeps_progressing) {
+    // rc11c (device_hold_ns): a device that is busy but keeps making progress (a pusher draining frame after frame
+    // behind a slow GPU) never trips device_wait_budget_ns. An idle guest sleeping 10 ms per frame then waits for
+    // the whole busy period per sleep. With the cap, each sleep ends after about the cap in wall time.
+    FOR_EACH_BACKEND(b) {
+        auto run = [&](int64_t hold_ns, int64_t* end, uint64_t* releases) {
+            FakeDevice d;
+            Config c = device_cfg(b, d);
+            c.device_progress = [](void* u) { return static_cast<FakeDevice*>(u)->waits.load(); };   // progresses on every wait
+            c.device_hold_ns = hold_ns;
+            Scheduler s(c);
+            std::thread dev([&] {   // busy for 150 ms of wall time, then idle
+                std::this_thread::sleep_for(std::chrono::milliseconds(150));
+                d.busy.store(false, std::memory_order_release);
+            });
+            ngb_handle h;
+            s.create_thread([&] {
+                for (int i = 0; i < 3; ++i) s.sleep_ns(ms(10));
+                *end = s.now_ns();
+            }, 8, &h);
+            const auto t0 = std::chrono::steady_clock::now();
+            CHECK(s.run() == RunResult::AllExited);
+            const auto wall = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
+            dev.join();
+            *releases = s.stats().device_hold_releases;
+            CHECK(s.stats().device_wait_timeouts == 0);
+            return wall;
+        };
+        int64_t end_off = -1, end_on = -1;
+        uint64_t rel_off = 0, rel_on = 0;
+        const auto wall_off = run(-1, &end_off, &rel_off);
+        const auto wall_on = run(ms(5), &end_on, &rel_on);
+        CHECK(end_off == ms(30) && end_on == ms(30));   // the guest sees the same guest times either way
+        CHECK(wall_off >= 140);                          // off: the first sleep waits out the whole busy period
+        CHECK(wall_on < 120);                            // on: about 5 ms of wall per sleep
+        CHECK(rel_off == 0 && rel_on >= 3);
+    }
+}
+
 TEST(device_that_never_progresses_is_given_up) {
     // A hung device (busy forever, no progress) must not hang the guest: after device_wait_budget_ns of wall time
     // without progress the dispatcher treats it as idle, counts a timeout, and the clock moves on.

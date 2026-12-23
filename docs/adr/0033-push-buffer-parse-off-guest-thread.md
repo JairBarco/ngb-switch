@@ -331,3 +331,34 @@ a 512-word chunk. Changes, none of them guest-visible (the sync capture is bit-i
 
 Host A/B (mission window 540-700 s of `gameplay-long.txt`, async, Auto game speed, M1): lock_contended 924 k → 460 k,
 lock_sleeps (now parks) 1.16 M → 71 k, lock_wait_ms 9,183 → 273, lock_max_us 5,288 → 82; 41,972 flips in both, no hang.
+
+## Amendment (rc11c): a cap on the clock hold (`NGB_SCHED_DEVICE_HOLD_MS`, off by default)
+
+**Problem.** Section 5 holds guest time while the pusher is busy and gives up only after `device_wait_budget_ns` of wall
+time *without progress*. A pusher that keeps progressing (frame after frame behind a slow GPU) never trips that budget.
+When the guest is idle between frames (waiting for its vblank or a timer), guest time then moves only in the short
+quiescent gaps. Suspected (not yet confirmed) cause of the console stall below; the flag exists for the console A/B.
+Console logs, rc11 (64204385) and rc11b (ca5b25a6), chapter-1 card: guest time ran at 12 % of wall time
+for about 40 s (`[speed]` lines, guest_s +1.2 per 10 s wall). The game was at its normal 2 vblanks per frame in guest
+time, with GPU 11-21 ms per card frame, no compiles (draw_waits 0), and IO under 0.5 s in the window. The HUD read
+"game 5 fps, 40 % speed" with CPU and GPU near idle. Audio pitch is unaffected (the voice processor runs on wall time);
+the guest-fed voices see a stalled guest.
+
+**Change.** `sched::Config::device_hold_ns` (-1 = no cap, the default: bit for bit as before). With a cap, the dispatcher
+holds guest time behind a busy device for at most that much wall time *at one guest time*. After that it moves on to
+the next deadline, as it would with an idle device, and the hold starts over at the new guest time. With no timer
+pending it keeps waiting, because the guest then waits for the device itself. `spin_raised` is bounded by its span as
+before. Counted as `device_hold_releases` in the harness `nv2a` line. `rt_boot` reads `NGB_SCHED_DEVICE_HOLD_MS`
+(0-1000) in async mode only; sync and deterministic runs never install the hooks, so their frames and WAV are unchanged.
+
+**What the guest may now observe.** A vblank or timer can fire while the pusher is still behind, after at most the cap
+of wall time. That is what real hardware does: the GPU runs in parallel with time. The original reason for the hold
+(a GET-polling spin skipping 16.7 ms per poll) is kept for any device work that ends within the cap.
+
+**Mac model so far.** `--load render:30:40` from guest 140 s on `gameplay-long.txt`: guest time at 0.31-0.40 of wall
+with the cap off and 0.34-0.72 with a 5 ms cap (3,467 releases), so under that model most of the stall is the guest
+blocked in its flip wait (host time, guest time standing), not the idle hold. `--load gpu:11:21` (with or without
+`--cpu-slow 6`) gives 0.88-1.0 at the same loading screen. The console's 0.12 is not reproduced on the Mac yet.
+
+**Default.** Off until the supervisor decides, on numbers from the console A/B (`[speed]` rate at the chapter card,
+GAME_SPEED and GUEST_FPS worst windows, fight M1) and from the harness under `--load gpu:11:21`.
