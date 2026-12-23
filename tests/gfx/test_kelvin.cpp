@@ -79,6 +79,18 @@ TEST(vp_arl_relative_constant) {
     vp_run(program({a, b}), 0, k, in, &o, nullptr);
     CHECK_NEAR(o.o[kOutPos].x, 7.0, 1e-6);
     CHECK_NEAR(o.o[kOutPos].w, 10.0, 1e-6);
+    // Out of range (10 + 190 = 200 > 191, and 10 - 20 < 0): read as 0 and counted (VpStats::rel_oob).
+    VpStats st;
+    in[1] = Vec4f{190.0f, 0, 0, 0};
+    vp_run(program({a, b}), 0, k, in, &o, &st);
+    CHECK_NEAR(o.o[kOutPos].x, 0.0, 1e-6);
+    in[1] = Vec4f{-20.0f, 0, 0, 0};
+    vp_run(program({a, b}), 0, k, in, &o, &st);
+    CHECK_NEAR(o.o[kOutPos].w, 0.0, 1e-6);
+    CHECK_EQ(st.rel_oob, 2u);
+    in[1] = Vec4f{3.0f, 0, 0, 0};
+    vp_run(program({a, b}), 0, k, in, &o, &st);
+    CHECK_EQ(st.rel_oob, 2u);
 }
 
 TEST(texture_swizzle_and_dxt1) {

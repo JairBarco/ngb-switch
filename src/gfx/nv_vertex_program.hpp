@@ -43,6 +43,7 @@ struct VpStats {
     std::uint64_t vertices = 0, instructions = 0;
     std::uint64_t const_writes = 0;   // instructions writing a constant (OUT_ORB = C): not supported, skipped
     std::uint64_t no_final = 0;       // runs that reached the end of program memory without a FINAL flag
+    std::uint64_t rel_oob = 0;        // relative constant reads c[a0 + n] outside 0..191 (read as 0, as on the GPU path)
 };
 
 // Runs `program` (4 words per instruction, starting at `start`) for one vertex. Constants are read-only here.
