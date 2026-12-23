@@ -58,6 +58,33 @@ std::vector<std::vector<Seg>> wrap(const std::vector<Seg>& segs, int max_chars) 
     return lines;
 }
 
+// The status row: one line next to the build id; a text that does not fit wraps onto a second, full-width line above it (rc11
+// console: "Overclock failed: <reason>" was cut off after a few words). Returns the lines top-down, at most two.
+std::vector<std::string> status_rows(const std::string& st, int inner_chars, int bottom_chars) {
+    std::vector<std::string> out;
+    if (st.empty()) return out;
+    if (utf8_length(st.c_str()) <= bottom_chars) { out.push_back(st); return out; }
+    // Byte offset of the last space within the first inner_chars code points.
+    std::size_t cut = std::string::npos;
+    int cps = 0;
+    for (std::size_t i = 0; i < st.size() && cps <= inner_chars; ++i) {
+        const unsigned char c = static_cast<unsigned char>(st[i]);
+        if ((c & 0xC0) == 0x80) continue;
+        if (c == ' ' && cps > 0) cut = i;
+        ++cps;
+    }
+    if (cut == std::string::npos) { out.push_back(fit_text(st, bottom_chars)); return out; }
+    out.push_back(st.substr(0, cut));
+    out.push_back(fit_text(st.substr(cut + 1), bottom_chars));
+    return out;
+}
+
+int status_bottom_chars(const Menu& m, int inner_chars) {
+    const int id_chars = static_cast<int>(m.build_id().size());
+    const bool show_id = id_chars > 0 && inner_chars >= id_chars + 12;
+    return show_id ? inner_chars - id_chars - 2 : inner_chars;
+}
+
 std::vector<Seg> hint_segments(const std::string& hint, Color c) {
     std::vector<Seg> v;
     std::size_t pos = 0;
@@ -151,7 +178,8 @@ Layout compute_layout(const Menu& m, int W, int H) {
     legend_segs.push_back({std::string("- ") + tr(L, Str::FlagReadOnly), th.grey});
     auto legend_lines = wrap(legend_segs, inner_chars);
     auto hint_lines = wrap(hint_segments(tr(L, Str::HintMain), th.text_dim), inner_chars);
-    int footer_lines = static_cast<int>(hint_lines.size()) + 1;
+    const int status_lines = std::max<int>(1, static_cast<int>(status_rows(status_line(m), inner_chars, status_bottom_chars(m, inner_chars)).size()));
+    int footer_lines = static_cast<int>(hint_lines.size()) + status_lines;
     const int rows_top = y;
     int avail = l.panel.y + ph - pad - rows_top;
     int with_legend = footer_lines + static_cast<int>(legend_lines.size());
@@ -272,9 +300,12 @@ void draw_menu(const Menu& m, const Layout& l, DrawList& dl) {
     const int id_chars = static_cast<int>(build_id.size());
     const bool show_id = id_chars > 0 && inner_chars >= id_chars + 12;
     if (show_id) dl.text(l.panel.x + l.panel.w - pad - id_chars * cw, fy + ty, S, th.text_dim, build_id);
-    if (!st.empty())
-        dl.text(l.panel.x + pad, fy + ty, S, m.status().empty() && m.notice_text().empty() ? th.warn : th.accent,
-                fit_text(st, show_id ? inner_chars - id_chars - 2 : inner_chars));
+    const std::vector<std::string> rows = status_rows(st, inner_chars, show_id ? inner_chars - id_chars - 2 : inner_chars);
+    const Color st_color = m.status().empty() && m.notice_text().empty() ? th.warn : th.accent;
+    for (int i = static_cast<int>(rows.size()) - 1; i >= 0; --i) {
+        dl.text(l.panel.x + pad, fy + ty, S, st_color, rows[i]);
+        if (i > 0) fy -= lh;
+    }
     fy -= lh;
     auto hint_lines = wrap(hint_segments(tr(L, Str::HintMain), th.text_dim), inner_chars);
     for (int i = static_cast<int>(hint_lines.size()) - 1; i >= 0; --i) {
