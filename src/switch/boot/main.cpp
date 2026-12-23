@@ -276,6 +276,11 @@ struct GameAudio {
         c.clipped_blocks = st.clipped_blocks;
         return platform::format_audio_counters(c);
     }
+    // The AUDIO_DEV diagnostics line (RC12 4.1 stage 6): the audout queue itself.
+    std::string device_line() const {
+        if (!engine) return "AUDIO_DEV off (no audio output)";
+        return platform::DeviceQueueMonitor::format(out.device_stats());
+    }
     // The APU_VOICES diagnostics line.
     std::string voices_line() const {
         if (!engine) return platform::format_apu_voices(platform::ApuVoiceCounters{});
@@ -464,7 +469,7 @@ std::string stall_probe() {
                   "nv2a_flips=%llu vblanks=%llu guest_ms=%llu parked=%d\n",
                   running ? 1 : 0, c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7], c[8], ngb_boot_parked());
     s += b;
-    char io[512] = {};
+    char io[1600] = {};  // the whole IO line (512 cut the zpack counters off)
     s += ngb_boot_io_summary(io, sizeof io) ? std::string("io ") + io + "\n" : std::string("io not counted yet\n");
     if (boot::GameFrames* f = g_frames.load(std::memory_order_acquire)) {
         const boot::GameFrames::PipeCounters pc = f->pipe_counters();
@@ -1300,6 +1305,15 @@ int main(int argc, char** argv) {
     // rc10.1: per-preset floor and start, budget capped by the GPU knee (gfx::dyn_res_plan_for). NGB_DYN_RES_LEGACY=1 is the
     // rc10 controller (start at the ceiling, floor 1.0, 1000 / fps cap); NGB_DYN_RES_KNEE_MS moves the knee (0 = no cap).
     const bool dyn_res_legacy = [] { const char* e = std::getenv("NGB_DYN_RES_LEGACY"); return e && e[0] == '1'; }();
+    // rc11c (default on, supervisor 2026-12-23): dynamic resolution also steps down while the render thread waits on the
+    // GPU fence gfx::kDynResFenceMs per flip (gfx::DynResConfig::fence_at_ms). NGB_DYN_RES_FENCE_MS=<ms> moves it, =0 is
+    // off (rc11b). NGB_DYN_RES_HEADROOM=0 restores the rc11b thresholds (step down at 95 % of the budget, no panic step).
+    const double dyn_res_fence = [] {
+        const char* e = std::getenv("NGB_DYN_RES_FENCE_MS");
+        const double v = e ? std::atof(e) : gfx::kDynResFenceMs;
+        return v > 0 ? v : 0.0;
+    }();
+    const bool dyn_res_headroom = [] { const char* e = std::getenv("NGB_DYN_RES_HEADROOM"); return !(e && e[0] == '0'); }();
     const double dyn_res_knee = [] {
         const char* e = std::getenv("NGB_DYN_RES_KNEE_MS");
         return e ? std::atof(e) : gfx::kDynResGpuKneeMs;
@@ -1338,7 +1352,7 @@ int main(int argc, char** argv) {
         gfx::stable30_publish_level(stable30_on, stable30.level());   // UNDER30 level= (every level change comes through here)
         return q;
     };
-    struct { u64 at_ms = 0, flips = 0, gpu_us = 0; } dyn_prev;
+    struct { u64 at_ms = 0, flips = 0, gpu_us = 0, fence_ns = 0; } dyn_prev;
     auto apply_quality = [&](const settings::ResolvedGraphics& g) {
         gfx::NvQuality q = gfx::nv_quality_for(g);
         q.movie_fsr = gfx::movie_fsr_active(g, movie_fsr_override);
@@ -1349,9 +1363,12 @@ int main(int argc, char** argv) {
         }
         quality_base = q;
         if (dyn_res_on) {
-            const gfx::DynResPlan plan = gfx::dyn_res_plan_for(g, dyn_res_knee, dyn_res_legacy);
+            const gfx::DynResPlan plan = gfx::dyn_res_plan_for(g, dyn_res_knee, dyn_res_legacy, dyn_res_headroom);
             dyn_res.reset(plan.ceiling, plan.floor, plan.start);
             dyn_res.set_budget_ms(plan.budget_ms);
+            dyn_res.set_fence_at_ms(dyn_res_legacy ? 0.0 : dyn_res_fence);
+            dyn_res.set_down_at(plan.down_at);
+            dyn_res.set_panic_at(plan.panic_at);
             q.scale = dyn_res.scale();   // the starting step (Quality: native until the GPU shows headroom)
         }
         stable30_on = gfx::stable30_enabled(g.profile.stable30, stable30_env);
@@ -1724,7 +1741,7 @@ int main(int argc, char** argv) {
             d.stage_classes = pc.stage_classes;
             diag_note(platform::format_pipeline_counters(d));
         }
-        char io[512] = {};
+        char io[1600] = {};  // the whole IO line (512 cut the zpack counters off)
         diag_note(ngb_boot_io_summary(io, sizeof io) ? std::string("IO ") + io : std::string("IO not counted yet"));
         {
             char ic[96] = {};
@@ -1756,6 +1773,7 @@ int main(int argc, char** argv) {
         }
         hitch.block_logged = 0;   // the next block logs its own first kHitchLinesPerBlock hitches
         diag_note(audio.diag_line());
+        diag_note(audio.device_line());
         diag_note(audio.voices_line());
         {  // ADR 0047: one APU_I3DL2 line per change of the title's reverb environment since the last report
             std::vector<std::string> ll;
@@ -1801,6 +1819,17 @@ int main(int argc, char** argv) {
                           (unsigned long long)(tc.flip_wait_us / 1000), (unsigned long long)tc.flip_waits,
                           (unsigned long long)tc.flip_timeouts, (unsigned long long)(tc.full_wait_us / 1000),
                           (unsigned long long)tc.full_waits, waited / 1000000, rean, vb);
+            diag_note(b);
+            // RC12 3.1: where guest time came from, so a slow guest (reanchors with little flip or vblank wait) splits
+            // into guest-thread CPU, idle jumps and device waits (the idle dispatcher waiting for a busy pusher while
+            // guest time stands still, ADR 0033). Cumulative, like WAITS; wall time is the block's t.
+            long long gc[NGB_BOOT_GUEST_CLOCK] = {};
+            ngb_boot_guest_clock(gc);
+            const std::int64_t gcpu = thread_cpu_ns(boot_thread.handle);
+            std::snprintf(b, sizeof b,
+                          "GUEST_CLOCK guest_ms=%lld guest_cpu_ms=%lld idle_jump_ms=%lld device_wait_ms=%lld device_waits=%lld "
+                          "device_wait_timeouts=%lld hold_releases=%lld",
+                          gc[0], gcpu >= 0 ? (long long)(gcpu / 1000000) : -1LL, gc[1], gc[2], gc[3], gc[4], gc[5]);
             diag_note(b);
             // rc11: the game's flip spacing in vblanks (cumulative). 30 fps = n2; n3 with as many n1 = judder.
             std::snprintf(b, sizeof b, "GFRAME_VBL n1=%llu n2=%llu n3=%llu n4=%llu n5p=%llu", (unsigned long long)tc.flip_vbl[0],
@@ -2080,17 +2109,21 @@ int main(int argc, char** argv) {
                     const bool s30_holds = stable30_on && stable30.level() > 0;
                     if (rp.valid && rp.flips > dyn_prev.flips && dyn_prev.at_ms && !s30_holds) {
                         const double gpu = (rp.gpu_us - dyn_prev.gpu_us) / 1000.0 / static_cast<double>(rp.flips - dyn_prev.flips);
-                        if (dyn_res.feed(gpu, static_cast<double>(t))) {
+                        const double fence = (rp.fence_ns - dyn_prev.fence_ns) / 1e6 / static_cast<double>(rp.flips - dyn_prev.flips);
+                        if (dyn_res.feed(gpu, static_cast<double>(t), fence)) {
                             const gfx::NvQuality q = quality_now();
                             frames.set_quality(q);
-                            char b[192];
-                            std::snprintf(b, sizeof b, "DYN_RES scale=%.3f ceiling=%.3f gpu_ms=%.2f budget_ms=%.1f changes=%d lockout_ms=%.0f",
-                                          q.scale, dyn_res.ceiling(), gpu, dyn_res.budget_ms(), dyn_res.changes(), dyn_res.lockout_ms());
+                            char b[256];
+                            int bn = std::snprintf(b, sizeof b, "DYN_RES scale=%.3f ceiling=%.3f gpu_ms=%.2f budget_ms=%.1f changes=%d lockout_ms=%.0f",
+                                                   q.scale, dyn_res.ceiling(), gpu, dyn_res.budget_ms(), dyn_res.changes(), dyn_res.lockout_ms());
+                            if (dyn_res.fence_at_ms() > 0 && bn > 0 && bn < static_cast<int>(sizeof b))
+                                std::snprintf(b + bn, sizeof b - static_cast<std::size_t>(bn), " fence_ms=%.2f fence_at_ms=%.1f fence_downs=%d",
+                                              fence, dyn_res.fence_at_ms(), dyn_res.fence_downs());
                             milestone("DYN_RES", b + 8);
                             diag_note(b);
                         }
                     }
-                    if (rp.valid) dyn_prev = {t, rp.flips, rp.gpu_us};
+                    if (rp.valid) dyn_prev = {t, rp.flips, rp.gpu_us, rp.fence_ns};
                     else dyn_prev.at_ms = t;
                 }
             }

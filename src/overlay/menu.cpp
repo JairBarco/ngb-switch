@@ -28,6 +28,7 @@ Meta meta_of(Field f) {
             return {ItemKind::Toggle, 0, 1, 1};
         case Field::Layout: return {ItemKind::Choice, 0, 3, 1};
         case Field::FrameHud: return {ItemKind::Toggle, 0, 1, 1};
+        case Field::Profiler: return {ItemKind::Toggle, 0, 1, 1};
         case Field::Overclock: return {ItemKind::Choice, 0, 3, 1};
         case Field::OverclockRemember: return {ItemKind::Toggle, 0, 1, 1};
         case Field::OverclockStored: return {ItemKind::Info, 0, 3, 1};   // hidden: carries the remembered profile for change tracking
@@ -79,6 +80,7 @@ Str label_of(Field f) {
         case Field::HighContrast: return Str::HighContrast;
         case Field::Layout: return Str::Layout;
         case Field::FrameHud: return Str::FrameHud;
+        case Field::Profiler: return Str::Profiler;
         case Field::Overclock: return Str::Overclock;
         case Field::OverclockRemember: return Str::OcRemember;
         case Field::Quality: return Str::Quality;
@@ -158,7 +160,7 @@ const std::vector<Menu::Slot>& Menu::slots() {
         for (Field f : {Field::Language, Field::GameLanguage, Field::ProfileSelect, Field::PerfOverlay, Field::LargeText, Field::HighContrast,
                         Field::Layout, Field::DeadzoneLeft, Field::DeadzoneRight, Field::Rumble, Field::Hud,
                         Field::MasterVolume, Field::RoomReverb, Field::CameraSens, Field::InvertY, Field::FrameHud,
-                        Field::OverclockRemember, Field::OverclockStored})
+                        Field::Profiler, Field::OverclockRemember, Field::OverclockStored})
             r.push_back({f, 0});
         for (int i = 0; i < kControlCount; ++i) r.push_back({static_cast<Field>(static_cast<int>(Field::MapA) + i), 0});
         for (int p = 0; p < 2; ++p)
@@ -200,6 +202,7 @@ int Menu::get(const Settings& s, Slot sl) const {
         case Field::HighContrast: return s.general.overlay_high_contrast;
         case Field::Layout: return static_cast<int>(s.input.layout_preset);
         case Field::FrameHud: return s.general.frame_time_hud;
+        case Field::Profiler: return s.general.profile;
         case Field::OverclockRemember: return s.overclock.remember;
         case Field::OverclockStored: return static_cast<int>(s.overclock.profile);
         case Field::DeadzoneLeft: return round100(s.input.deadzone_left);
@@ -250,6 +253,7 @@ void Menu::put(Settings& s, Slot sl, int v) const {
             s.input.layout = s.input.layout_preset == ControllerPreset::Switch ? ControllerLayout::NintendoLabel : ControllerLayout::XboxPosition;
             break;
         case Field::FrameHud: s.general.frame_time_hud = v != 0; break;
+        case Field::Profiler: s.general.profile = v != 0; break;
         case Field::OverclockRemember: s.overclock.remember = v != 0; if (!s.overclock.remember) s.overclock.profile = OverclockProfile::Off; break;
         case Field::OverclockStored: s.overclock.profile = static_cast<OverclockProfile>(std::clamp(v, 0, 3)); break;
         case Field::MapA: case Field::MapB: case Field::MapX: case Field::MapY: case Field::MapBlack: case Field::MapWhite:
@@ -299,6 +303,7 @@ ApplyPolicy Menu::policy_of(Slot sl) const {
     switch (sl.f) {
         case Field::GameLanguage: return ApplyPolicy::Later;  // the game reads XC_LANGUAGE once at boot
         case Field::Language: return ApplyPolicy::Later;  // the game's own text; the overlay itself follows at once
+        case Field::Profiler: return ApplyPolicy::Later;  // the sampler starts at launch (switch/boot/main.cpp)
         case Field::Aniso: return caps.aniso_live ? ApplyPolicy::Immediate : ApplyPolicy::Later;
         case Field::Shadows: return caps.shadows_live ? ApplyPolicy::Immediate : ApplyPolicy::Later;
         case Field::Widescreen: return caps.widescreen_live ? ApplyPolicy::Immediate : ApplyPolicy::Later;
@@ -571,7 +576,7 @@ std::vector<Field> Menu::page_fields_all(Page p) const {
         }
         case Page::General:
             return {Field::Language, Field::GameLanguage, Field::ProfileSelect, Field::MasterVolume, Field::RoomReverb,
-                    Field::LargeText, Field::HighContrast};
+                    Field::LargeText, Field::HighContrast, Field::Profiler};
         case Page::Experiments: {
             std::vector<Field> v = {Field::ExpIntro};
             for (int i = 0; i < static_cast<int>(experiments().size()) && i < kMaxExperiments; ++i)

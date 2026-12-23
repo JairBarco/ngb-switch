@@ -139,6 +139,14 @@ def main():
         r = run([u3])
         check("  gameplay  frames 1800 | m1 97.5 % (m1j ? %) | p95 33.6 p99 50.2 ms | windows under 1 of 6 (16.7 %) | judder 2.00/min (2)"
               in r.stdout and "  fight     n/a (no_signal)" in r.stdout, "UNDER30 lines")
+        gc = os.path.join(d, "diag-006.txt")   # RC12: GUEST_CLOCK per block (cumulative), deltas printed
+        open(gc, "w").write("BUILD x\nGUEST_CLOCK guest_ms=60000 guest_cpu_ms=20000 idle_jump_ms=30000 device_wait_ms=100 "
+                            "device_waits=120 device_wait_timeouts=0 hold_releases=0\n"
+                            "GUEST_CLOCK guest_ms=67000 guest_cpu_ms=45000 idle_jump_ms=31000 device_wait_ms=40100 "
+                            "device_waits=40300 device_wait_timeouts=0 hold_releases=2\n")
+        r = run([gc])
+        check("guest clock block: guest +7000 ms | guest-thread cpu +25000 ms | idle jumps +1000 ms | device waits +40180 "
+              "(40000 ms wall, guest time still) | hold releases +2" in r.stdout, "GUEST_CLOCK deltas")
         plain = os.path.join(d, "plain.txt")
         open(plain, "w").write("BUILD x\n")
         r = run([plain])
