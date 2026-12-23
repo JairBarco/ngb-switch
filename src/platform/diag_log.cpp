@@ -167,6 +167,19 @@ std::string format_audio_counters(const AudioCounters& c) {
     return b;
 }
 
+std::string format_apu_rt(const ApuRtCounters& c) {
+    if (!c.valid) return "APU_RT off (no audio output)";
+    char b[320];
+    std::snprintf(b, sizeof b,
+                  "APU_RT vp_iters=%llu vp_late_max_us=%.0f vp_lock_wait_max_us=%.0f vp_chunk_max_us=%.0f mix_block_avg_us=%.1f "
+                  "mix_block_max_us=%.0f sink_dropped=%llu",
+                  (unsigned long long)c.vp_iters, static_cast<double>(c.vp_late_max_ns) / 1e3,
+                  static_cast<double>(c.vp_lock_wait_max_ns) / 1e3, static_cast<double>(c.vp_chunk_max_ns) / 1e3,
+                  c.mix_blocks ? static_cast<double>(c.mix_ns) / 1e3 / static_cast<double>(c.mix_blocks) : 0.0,
+                  static_cast<double>(c.mix_max_block_ns) / 1e3, (unsigned long long)c.sink_dropped);
+    return b;
+}
+
 std::string format_apu_voices(const ApuVoiceCounters& c) {
     if (!c.valid) return "APU_VOICES off (no audio output)";
     char b[320];

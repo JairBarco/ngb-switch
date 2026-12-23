@@ -163,6 +163,17 @@ TEST(audio_line) {
           "out_frames=4800000 nonsilent=4000000 vp_frames=150000 vp_skipped=12 sink_dropped=0 clipped=77 clipped_blocks=9");
 }
 
+TEST(apu_rt_line) {
+    CHECK(format_apu_rt(ApuRtCounters{}) == "APU_RT off (no audio output)");
+    ApuRtCounters c;
+    c.valid = true;
+    c.vp_iters = 30000; c.vp_late_max_ns = 1500000; c.vp_lock_wait_max_ns = 250000; c.vp_chunk_max_ns = 90000;
+    c.mix_blocks = 1000; c.mix_ns = 12500000; c.mix_max_block_ns = 740000; c.sink_dropped = 3;
+    CHECK(format_apu_rt(c) ==
+          "APU_RT vp_iters=30000 vp_late_max_us=1500 vp_lock_wait_max_us=250 vp_chunk_max_us=90 mix_block_avg_us=12.5 "
+          "mix_block_max_us=740 sink_dropped=3");
+}
+
 TEST(apu_voices_line) {
     CHECK(format_apu_voices(ApuVoiceCounters{}) == "APU_VOICES off (no audio output)");
     ApuVoiceCounters c;
