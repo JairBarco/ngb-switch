@@ -789,6 +789,9 @@ int main(int argc, char** argv) {
     }
     // The non-blocking I/O completion point (NGB_IO_NONBLOCK, file_io.cpp) completes reads at a guest time that
     // depends on host timing: never in a capture that must be a function of the guest alone.
+    // ...and the scheduler's wait for a busy async pusher gives up on progress alone, never on the wall clock (a host
+    // under load starved the pusher past the 2 s budget once and moved guest time at the chapter card: rc12 lane T).
+    o.deterministic_device = det_capture;
     if (det_capture && std::getenv("NGB_IO_NONBLOCK")) {
         std::fprintf(stderr, "--deterministic-capture: NGB_IO_NONBLOCK ignored (completion timing would depend on the host)\n");
         setenv("NGB_IO_NONBLOCK", "0", 1);
