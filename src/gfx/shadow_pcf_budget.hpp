@@ -22,6 +22,12 @@ namespace ngb::gfx {
 
 constexpr unsigned kShadowPcfBudgetDraws = 24;
 constexpr double kShadowPcfOverrunMs = 25.0;
+// rc12 spike step: a measured frame with at least this much GPU time (a missed 30 fps slot on the GPU alone) and any
+// shadow-map draw sheds the PCF for the next kShadowPcfSpikeHold frames, whatever the draw count; another such frame
+// starts the hold again. A reaction to one frame, not to a window mean (the fight spikes of the rc11b console log are
+// one to three frames of 42-75 ms at a mean of 11-14 ms). NGB_PGRAPH_SHADOW_PCF_SPIKE_MS=0 turns it off.
+constexpr double kShadowPcfSpikeMs = 33.3;
+constexpr unsigned kShadowPcfSpikeHold = 60;
 
 class ShadowPcfBudget {
 public:
@@ -29,11 +35,19 @@ public:
     // 0: the draw count alone decides (rc11b). Otherwise the shed also needs a recent frame with this much GPU time.
     void set_overrun_ms(double ms) { overrun_ms_ = ms > 0 ? ms : 0; }
     double overrun_ms() const { return overrun_ms_; }
+    // 0 ms: no spike step.
+    void set_spike(double ms, unsigned hold_frames) {
+        spike_ms_ = ms > 0 ? ms : 0;
+        spike_frames_ = hold_frames;
+        if (spike_ms_ <= 0) spike_hold_ = 0;
+    }
+    double spike_ms() const { return spike_ms_; }
+    std::uint64_t spikes() const { return spikes_; }   // frames that started or renewed a spike hold
     unsigned budget() const { return budget_; }
     // One shadow-map stage drawn in the current frame.
     void draw() { ++frame_draws_; }
     // False while the PCF is shed (the frame samples with one compare).
-    bool pcf() const { return !shed_; }
+    bool pcf() const { return !shed_ && spike_hold_ == 0; }
     // At a flip: decides the next frame, counts shed frames, starts a new count.
     // gpu_ms: GPU time of the most recent measured frame (below 0: unknown, which never starts a shed under an overrun
     // threshold).
@@ -44,14 +58,21 @@ public:
         } else {
             shed_ = false;
         }
-        if (shed_) ++shed_frames_;
+        if (spike_hold_ > 0) --spike_hold_;
+        if (spike_ms_ > 0 && frame_draws_ > 0 && gpu_ms >= spike_ms_) {
+            spike_hold_ = spike_frames_;
+            ++spikes_;
+        }
+        if (shed_ || spike_hold_ > 0) ++shed_frames_;
         frame_draws_ = 0;
     }
     std::uint64_t shed_frames() const { return shed_frames_; }
 
 private:
     unsigned budget_ = 0, frame_draws_ = 0;
-    double overrun_ms_ = 0;
+    double overrun_ms_ = 0, spike_ms_ = 0;
+    unsigned spike_frames_ = 0, spike_hold_ = 0;
+    std::uint64_t spikes_ = 0;
     bool shed_ = false;
     std::uint64_t shed_frames_ = 0;
 };

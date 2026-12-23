@@ -528,6 +528,9 @@ bool VkNvRenderer::init_common() {
     if (const char* e = std::getenv("NGB_PGRAPH_SHADOW_PCF_BUDGET"))
         shadow_pcf_budget_.set_budget(static_cast<unsigned>(std::strtoul(e, nullptr, 10)));
     if (const char* e = std::getenv("NGB_PGRAPH_SHADOW_PCF_OVERRUN_MS")) shadow_pcf_budget_.set_overrun_ms(std::atof(e));
+    // rc12 spike step (same header): on with the budget; NGB_PGRAPH_SHADOW_PCF_SPIKE_MS=0 turns it off.
+    shadow_pcf_budget_.set_spike(shadow_pcf_budget_.budget() ? gfx::kShadowPcfSpikeMs : 0.0, gfx::kShadowPcfSpikeHold);
+    if (const char* e = std::getenv("NGB_PGRAPH_SHADOW_PCF_SPIKE_MS")) shadow_pcf_budget_.set_spike(std::atof(e), gfx::kShadowPcfSpikeHold);
     // rc11 P3: both off by default (set_upload_budget(), set_staging_keep()).
     if (const char* e = std::getenv("NGB_PGRAPH_UPLOAD_BUDGET_KB")) upload_budget_ = std::strtoull(e, nullptr, 10) * 1024u;
     if (const char* e = std::getenv("NGB_PGRAPH_STAGING_KEEP")) staging_keep_ = e[0] == '1';

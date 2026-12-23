@@ -406,6 +406,10 @@ Map semantics (hardware behaviour as documented for NV2x shadow buffers and as x
   estimate from the console logs (about 14 shadow-map stages a frame on average in the level, 22-39 in the level 2
   fights) and has not been tuned on the console. The diag `GPU` line gets `shadow_pcf_shed_frames=` once a frame was
   shed.
+  **Spike step (rc12).** A measured frame with at least 33.3 ms of GPU time and any shadow-map draw sheds the PCF for
+  the next 60 frames whatever the draw count; another such frame starts the hold again. It reacts to one frame instead
+  of a window mean. `NGB_PGRAPH_SHADOW_PCF_SPIKE_MS=<ms>` moves it (`0` = off). It can only help where the PCF is part
+  of the spike's cost, which the console logs do not show; the harness report prints `shadow_pcf shed_frames=`.
 - **Harness (first-mission cave, scale 1.5).** The title draws one 128×128 Z24S8 map per frame (no polygon offset),
   samples it with `GEQUAL`, a linear filter and border addressing, and uses the result's alpha: Legacy and Lit give the
   same image (alpha 1 both ways). Map: a soft character shadow on the ground, small stone shadows on the cave floor,

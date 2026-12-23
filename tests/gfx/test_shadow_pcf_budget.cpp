@@ -88,4 +88,41 @@ TEST(rc11c_with_an_overrun_threshold_a_frame_that_fits_keeps_the_pcf) {
     CHECK(!b.pcf());
 }
 
+TEST(rc12_one_heavy_frame_sheds_the_next_sixty) {
+    ShadowPcfBudget b;
+    b.set_budget(ngb::gfx::kShadowPcfBudgetDraws);
+    b.set_overrun_ms(ngb::gfx::kShadowPcfOverrunMs);
+    b.set_spike(ngb::gfx::kShadowPcfSpikeMs, ngb::gfx::kShadowPcfSpikeHold);
+    auto frame = [&](unsigned draws, double gpu_ms) {
+        for (unsigned i = 0; i < draws; ++i) b.draw();
+        b.end_frame(gpu_ms);
+    };
+    for (int i = 0; i < 300; ++i) frame(10, 14.0);   // under the draw budget, in budget: untouched
+    CHECK(b.pcf() && b.shed_frames() == 0);
+    frame(10, 58.0);                                 // one 58 ms frame with shadows in it
+    CHECK(!b.pcf());
+    CHECK_EQ(b.spikes(), 1u);
+    for (int i = 0; i < 59; ++i) frame(10, 14.0);
+    CHECK(!b.pcf());                                 // held for 60 frames
+    frame(10, 14.0);
+    CHECK(b.pcf());
+    CHECK_EQ(b.shed_frames(), 60u);
+    // Another spike inside the hold starts it again; a heavy frame without shadow draws does nothing.
+    frame(10, 40.0);
+    for (int i = 0; i < 30; ++i) frame(10, 14.0);
+    frame(10, 40.0);
+    for (int i = 0; i < 59; ++i) frame(10, 14.0);
+    CHECK(!b.pcf());
+    frame(10, 14.0);
+    CHECK(b.pcf());
+    frame(0, 80.0);
+    CHECK(b.pcf());
+    frame(10, -1.0);                                 // no GPU time known
+    CHECK(b.pcf());
+    // Off.
+    b.set_spike(0, 60);
+    frame(10, 80.0);
+    CHECK(b.pcf());
+}
+
 TEST_MAIN("shadow_pcf_budget")
