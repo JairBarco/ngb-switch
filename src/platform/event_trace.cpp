@@ -201,7 +201,7 @@ struct Watchdog::Episode {
     std::uint32_t flips0 = 0, presents0 = 0, flips = 0, presents = 0;
     std::uint64_t underruns0 = 0, underruns = 0;
     std::int64_t cpu_ns = 0, cpu_wall_ns = 0;   // guest CPU time and the wall time of the ticks that had it
-    std::uint64_t offzone[prof::kGuestStates] = {};   // zones of the off-CPU ticks (under 50 % on CPU)
+    std::uint64_t offzone[prof::kGuestStates + 1] = {};   // zones of the off-CPU ticks (under 50 % on CPU); last = device hold
     std::uint64_t reanchors0 = 0, reanchors = 0;
     bool ends_in_reanchor = false;
     bool closed = false, collected = false, snap = false;
@@ -268,7 +268,10 @@ void Watchdog::count_tick(Episode& e, const Tick& t) {
     if (t.oncpu_pct >= 0) {
         e.cpu_wall_ns += 1;   // ticks with a CPU reading; the share is the mean of the per-tick shares
         e.cpu_ns += t.oncpu_pct;
-        if (t.oncpu_pct < 50 && t.guest < prof::kGuestStates) ++e.offzone[t.guest];
+        if (t.oncpu_pct < 50) {
+            if (t.dev_hold) ++e.offzone[prof::kGuestStates];   // waiting in the scheduler's device hold (zone left as it was)
+            else if (t.guest < prof::kGuestStates) ++e.offzone[t.guest];
+        }
     }
     if (t.pc) {   // the most frequent pcs (64-byte granularity, as the profiler's pc64 key), space-saving counters
         const std::uint32_t k = t.pc & ~63u;
@@ -317,13 +320,13 @@ void Watchdog::collect(Episode& e, std::int64_t to_ns) {
     const std::int64_t from = e.t_detect - cfg_.before_ns;
     std::vector<Ev> ev;
     ev.reserve(4096);
-    std::int64_t reach = INT64_MIN;
+    std::int64_t reach = INT64_MIN;   // the guest thread's ring: the busiest one, and the one a stall is about
     const unsigned used = std::min<unsigned>(p->used.load(std::memory_order_relaxed), kRings);
     for (unsigned i = 0; i < used; ++i) {
         const std::int64_t oldest = read_ring(p->rings[i], from, to_ns, ev);
-        if (oldest != INT64_MAX) reach = std::max(reach, std::max(oldest, from));
+        if (oldest != INT64_MAX && p->rings[i].role.load(std::memory_order_relaxed) == kRoleGuest) reach = std::max(oldest, from);
     }
-    d.coverage_ns = reach == INT64_MIN ? 0 : e.t_detect - reach;
+    d.coverage_ns = reach == INT64_MIN ? -1 : e.t_detect - reach;
     std::sort(ev.begin(), ev.end(), [](const Ev& x, const Ev& y) { return x.t < y.t; });
     for (const Ev& v : ev) {
         const std::uint8_t k = v.kind();
@@ -331,7 +334,7 @@ void Watchdog::collect(Episode& e, std::int64_t to_ns) {
         const bool span = k == kZone || k == kRender || k == kAuxWork || k == kDevHold || k == kKernelWait;
         const std::int64_t dur = span ? static_cast<std::int64_t>(v.w1) : 0;
         if (k == kSched) {
-            if (v.sub() == kSchedSwitch && v.t <= e.t_detect + 1) d.guest_thread = v.a();
+            if (v.sub() == kSchedSwitch && v.a() && v.t <= e.t_detect + 1) d.guest_thread = v.a();   // 0 = the idle dispatcher
             if (in_stall && v.sub() == kSchedIsr) ++d.isrs;
             // wake of the guest thread that was running at the trigger: who signalled it (0 = a timer, DPC or ISR)
             if (in_stall && v.sub() == 4 && d.guest_thread && v.a() == d.guest_thread && !d.wait_owner) d.wait_owner = v.x() ? v.x() : 0xffff;
@@ -430,12 +433,12 @@ void Watchdog::close_and_emit(Episode& e) {   // lock held; e is closed and coll
     else l += " audio_ring_fill_frames=na";
     l += fmt(" audio_hardware_queue_depth=na scheduler_wake_latency_ns=%lld dev_hold_ms=%.1f flips=%u presents=%u underruns=%" PRIu64,
              static_cast<long long>(e.lat_max), d.hold_ns / 1e6, e.flips - e.flips0, e.presents - e.presents0, e.underruns - e.underruns0);
-    const int offz = argmax(e.offzone, prof::kGuestStates);
+    const int offz = argmax(e.offzone, prof::kGuestStates + 1);
     if (e.cpu_wall_ns) l += fmt(" guest_oncpu_pct=%lld offcpu_zone=%s", static_cast<long long>(e.cpu_ns / e.cpu_wall_ns),
-                                e.offzone[offz] ? prof::guest_name(offz) : "none");
+                                !e.offzone[offz] ? "none" : offz == prof::kGuestStates ? "dev_hold" : prof::guest_name(offz));
     else l += " guest_oncpu_pct=na offcpu_zone=na";
-    l += fmt(" reanchors=%" PRIu64 " ends_in_reanchor=%d coverage_ms=%lld\n", e.reanchors - e.reanchors0, e.ends_in_reanchor ? 1 : 0,
-             static_cast<long long>(d.coverage_ns / 1000000));
+    l += fmt(" reanchors=%" PRIu64 " ends_in_reanchor=%d", e.reanchors - e.reanchors0, e.ends_in_reanchor ? 1 : 0);
+    l += d.coverage_ns >= 0 ? fmt(" coverage_ms=%lld\n", static_cast<long long>(d.coverage_ns / 1000000)) : std::string(" coverage_ms=na\n");
     line(l);
     if (e.snap && d.valid) {
         for (const Detail::Agg& a : d.spans)
