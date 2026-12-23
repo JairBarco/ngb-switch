@@ -162,6 +162,26 @@ struct OverclockStatus {
 // "overclock failed rc=...". Technical text, not localised. Empty for Off with no error.
 std::string overclock_status_text(const OverclockStatus& s);
 
+// rc11b: OC_SAMPLE, one diag line a minute while the game runs (always on, overclock or not), so a console log shows whether
+// something outside the game (the OS, another clock tool) moves the clocks during play.
+constexpr uint64_t kOcSampleIntervalMs = 60000;
+class OcSampleTimer {
+public:
+    explicit OcSampleTimer(uint64_t interval_ms = kOcSampleIntervalMs) : interval_ms_(interval_ms) {}
+    // The first call starts the clock and is never due; then true once per interval. A late call (suspend, a long hitch)
+    // fires once and restarts the interval from now: no burst of catch-up samples.
+    bool due(uint64_t now_ms);
+private:
+    uint64_t interval_ms_;
+    uint64_t next_ms_ = 0;
+    bool started_ = false;
+};
+// One sample as read now. `hz` 0 = unreadable ("?"). `st`: the requested profile and its targets (targets 0 = none).
+// `sn`/`have_sn`: apm mode and configuration, temperature, battery (unknown fields "?").
+// "OC_SAMPLE t_s=120 profile=high cpu_mhz=1785.0 gpu_mhz=921.6 emc_mhz=1600.0 target_cpu_mhz=1785.0 target_gpu_mhz=921.6
+//  apm_mode=0 apm_conf=0x92220007 temp_c=37 battery_pct=70 charging=0 reasserts=3"
+std::string oc_sample_line(uint64_t t_ms, const OverclockStatus& st, const uint32_t hz[3], const ClockSensors& sn, bool have_sn);
+
 // ---- stock baseline (rc10.1) ---------------------------------------------------------------------------------
 // Console finding rc10 (2026-12-21): clkrst rates set by one run survive the process (run 1 ended on High, run 2 booted at CPU 1785 /
 // GPU 614 with apm still on its default configuration), so a read-back can be our own leftover. The stock the controller returns

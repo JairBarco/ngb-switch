@@ -472,6 +472,39 @@ std::string overclock_status_text(const OverclockStatus& s) {
     return "overclock capped by the console: requested CPU " + mhz(nc) + " / GPU " + mhz(ng) + " MHz, got " + eff + fights;
 }
 
+bool OcSampleTimer::due(uint64_t now_ms) {
+    if (!started_) {
+        started_ = true;
+        next_ms_ = now_ms + interval_ms_;
+        return false;
+    }
+    if (now_ms < next_ms_) return false;
+    next_ms_ = now_ms + interval_ms_;
+    return true;
+}
+
+std::string oc_sample_line(uint64_t t_ms, const OverclockStatus& st, const uint32_t hz[3], const ClockSensors& sn, bool have_sn) {
+    auto mhz = [](uint32_t v) {
+        if (v == 0) return std::string("?");
+        char b[24];
+        std::snprintf(b, sizeof b, "%u.%u", static_cast<unsigned>(v / 1000000u), static_cast<unsigned>((v % 1000000u + 50000u) / 100000u % 10u));
+        return std::string(b);
+    };
+    auto num = [&](int v) { return have_sn && v >= 0 ? std::to_string(v) : std::string("?"); };
+    std::string apm_conf = "?";
+    if (have_sn && sn.apm_conf != -1) {
+        char b[16];
+        std::snprintf(b, sizeof b, "0x%08X", static_cast<unsigned>(sn.apm_conf));
+        apm_conf = b;
+    }
+    const bool on = st.profile != OverclockProfile::Off;
+    return std::string("OC_SAMPLE t_s=") + std::to_string(t_ms / 1000) + " profile=" + overclock_entry(st.profile).name + " cpu_mhz=" + mhz(hz[0]) +
+           " gpu_mhz=" + mhz(hz[1]) + " emc_mhz=" + mhz(hz[2]) + " target_cpu_mhz=" + (on && st.target_cpu ? mhz(st.target_cpu) : "-") +
+           " target_gpu_mhz=" + (on && st.target_gpu ? mhz(st.target_gpu) : "-") + " apm_mode=" + num(sn.apm_mode) + " apm_conf=" + apm_conf +
+           " temp_c=" + (have_sn && sn.skin_mc >= 0 ? std::to_string(sn.skin_mc / 1000) : "?") + " battery_pct=" + num(sn.battery_pct) +
+           " charging=" + (have_sn ? (sn.charging ? "1" : "0") : "?") + " reasserts=" + std::to_string(st.reasserts);
+}
+
 bool overclock_must_restore(const Actions& a) {
     return a.has(Action::BeginShutdown) || a.has(Action::StopPresenting) || a.has(Action::PauseGame);
 }
