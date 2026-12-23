@@ -805,9 +805,10 @@ std::string HostFrames::summary() const {
     {
         const gfx::VpStats& vp = impl_->kelvin->vp_stats();
         std::snprintf(t, sizeof t, "\npgraph: vp vertices=%llu instructions=%llu const_writes=%llu no_final=%llu "
-                      "gpu_draws=%llu gpu_vertices=%llu gpu_vp=%d",
+                      "rel_oob=%llu gpu_draws=%llu gpu_vertices=%llu gpu_vp=%d",
                       (unsigned long long)vp.vertices, (unsigned long long)vp.instructions,
                       (unsigned long long)vp.const_writes, (unsigned long long)vp.no_final,
+                      (unsigned long long)vp.rel_oob,
                       (unsigned long long)k.draws_vp_gpu, (unsigned long long)k.vp_gpu_vertices,
                       impl_->vk.gpu_vp() ? 1 : 0);
         out += t;

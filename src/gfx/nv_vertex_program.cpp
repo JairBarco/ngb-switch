@@ -86,6 +86,7 @@ void vp_run(const std::array<std::array<std::uint32_t, 4>, kVpMaxInstructions>& 
             else if (mux == 3) {
                 const int ci = static_cast<int>(cidx) + (a0x ? s.a0 : 0);
                 if (ci >= 0 && ci < kVpConstants) src = constants[static_cast<std::size_t>(ci)];
+                else if (stats) ++stats->rel_oob;
             }
             unsigned sw[4];
             for (int i = 0; i < 4; ++i) sw[i] = fld(t, neg_word, neg_bit - 2 - 2 * i, 2);
