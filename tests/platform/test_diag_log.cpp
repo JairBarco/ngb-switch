@@ -149,6 +149,9 @@ TEST(audio_line) {
     ps.fill_max = 4800;
     ps.fill = 2400;
     ps.ratio_ppm = -120;
+    ps.replayed_frames = 2400;
+    ps.synthesized_frames = 96;
+    ps.silence_frames = 2304;
     AudioCounters c = audio_counters(ps, 2880, 1792);
     c.paced = true;
     c.out_frames = 4800000;
@@ -160,7 +163,19 @@ TEST(audio_line) {
     CHECK(format_audio_counters(c) ==
           "AUDIO vp_pace=wall secs=100.0 underruns=5 underruns_per_s=0.05 latency_ms=97.3 fill_ms=50.0 fill_avg_ms=60.0 "
           "fill_min_ms=20.0 fill_max_ms=100.0 target_ms=60.0 drift_ppm=-120 concealed_ms=100.0 dropped_ms=10.0 starts=6 "
-          "out_frames=4800000 nonsilent=4000000 vp_frames=150000 vp_skipped=12 sink_dropped=0 clipped=77 clipped_blocks=9");
+          "out_frames=4800000 nonsilent=4000000 vp_frames=150000 vp_skipped=12 sink_dropped=0 clipped=77 clipped_blocks=9 "
+          "replayed_ms=50.0 synth_ms=2.0 silence_ms=48.0");
+}
+
+TEST(apu_rt_line) {
+    CHECK(format_apu_rt(ApuRtCounters{}) == "APU_RT off (no audio output)");
+    ApuRtCounters c;
+    c.valid = true;
+    c.vp_iters = 30000; c.vp_late_max_ns = 1500000; c.vp_lock_wait_max_ns = 250000; c.vp_chunk_max_ns = 90000;
+    c.mix_blocks = 1000; c.mix_ns = 12500000; c.mix_max_block_ns = 740000; c.sink_dropped = 3;
+    CHECK(format_apu_rt(c) ==
+          "APU_RT vp_iters=30000 vp_late_max_us=1500 vp_lock_wait_max_us=250 vp_chunk_max_us=90 mix_block_avg_us=12.5 "
+          "mix_block_max_us=740 sink_dropped=3");
 }
 
 TEST(apu_voices_line) {
