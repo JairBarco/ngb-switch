@@ -228,6 +228,15 @@ public:
     TraceRecorder& trace() { return trace_; }
     const TraceRecorder& trace() const { return trace_; }
     const Stats& stats() const { return stats_; }
+    // Clock counters for a reader on another host thread (the console diag's GUEST_CLOCK line): relaxed atomic copies
+    // of the idle and device-wait figures in Stats, updated only on the idle paths. Guest time that jumped forward
+    // while nothing was runnable, wall time spent in device_wait() with guest time standing still, and the counts.
+    struct LiveClock {
+        int64_t idle_ns = 0;
+        int64_t device_wait_ns = 0;
+        uint64_t device_waits = 0, device_wait_timeouts = 0, device_hold_releases = 0;
+    };
+    LiveClock live_clock() const;
     std::string deadlock_report() const;
     bool in_dispatch_context() const { return in_service_ > 0; }
 
@@ -350,6 +359,8 @@ private:
     bool time_limit_hit_ = false;
     TraceRecorder trace_;
     Stats stats_;
+    std::atomic<int64_t> live_idle_ns_{0}, live_device_wait_ns_{0};
+    std::atomic<uint64_t> live_device_waits_{0}, live_device_timeouts_{0}, live_device_holds_{0};
     struct IdleWait;
     std::unique_ptr<IdleWait> idle_;
 };
