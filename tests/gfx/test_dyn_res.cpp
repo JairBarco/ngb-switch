@@ -223,3 +223,38 @@ TEST(performance_drops_to_its_floor_and_counts_time) {
 }
 
 TEST_MAIN("dyn_res")
+
+TEST(rc11c_fence_wait_steps_down_when_the_gpu_time_alone_does_not) {
+    // diag-007, the minute at scale 2.25: gpu_ms 10.75 per flip, fence_ms 15.12. Off (the default): nothing moves.
+    DynResController off;
+    off.reset(2.25, 1.0, 2.25);
+    double t = 0;
+    for (int i = 0; i < 120; ++i) CHECK(!off.feed(10.75, t += 500, 15.12));
+    CHECK_NEAR(off.scale(), 2.25, 1e-9);
+    CHECK_EQ(off.fence_downs(), 0);
+    // On at 4 ms: one step per cooldown while the wait lasts, never below the floor.
+    DynResController on;
+    on.reset(2.25, 1.0, 2.25);
+    on.set_fence_at_ms(4.0);
+    double u = 0;
+    int changes = 0;
+    for (int i = 0; i < 5; ++i) changes += on.feed(10.75, u += 500, 15.12) ? 1 : 0;
+    CHECK_EQ(changes, 1);   // two windows, then the 2 s cooldown
+    CHECK_NEAR(on.scale(), 2.0, 1e-9);
+    for (int i = 0; i < 200; ++i) on.feed(10.75, u += 500, 15.12);
+    CHECK_NEAR(on.scale(), 1.0, 1e-9);
+    CHECK_EQ(on.fence_downs(), 5);
+    // The wait gone (in-level blocks: 0.03-1.8 ms): steps up by the usual rule, but not while it is half the threshold.
+    for (int i = 0; i < 40; ++i) on.feed(4.0, u += 500, 2.5);
+    CHECK_NEAR(on.scale(), 1.0, 1e-9);
+    for (int i = 0; i < 40; ++i) on.feed(4.0, u += 500, 0.3);
+    CHECK(on.scale() > 1.0);
+    // A window over on GPU time is not a fence step, and the fit jump still applies.
+    DynResController g;
+    g.reset(2.25, 1.0, 2.25);
+    g.set_fence_at_ms(4.0);
+    double v = 0;
+    for (int i = 0; i < 3; ++i) g.feed(30.0, v += 500, 0.0);
+    CHECK(g.scale() < 2.0);
+    CHECK_EQ(g.fence_downs(), 0);
+}

@@ -1300,6 +1300,13 @@ int main(int argc, char** argv) {
     // rc10.1: per-preset floor and start, budget capped by the GPU knee (gfx::dyn_res_plan_for). NGB_DYN_RES_LEGACY=1 is the
     // rc10 controller (start at the ceiling, floor 1.0, 1000 / fps cap); NGB_DYN_RES_KNEE_MS moves the knee (0 = no cap).
     const bool dyn_res_legacy = [] { const char* e = std::getenv("NGB_DYN_RES_LEGACY"); return e && e[0] == '1'; }();
+    // rc11c, opt-in: NGB_DYN_RES_FENCE_MS=<ms> (suggested 4) also steps down while the render thread waits on the GPU
+    // fence that long per flip (gfx::DynResConfig::fence_at_ms). Unset or 0: off, the controller and its lines unchanged.
+    const double dyn_res_fence = [] {
+        const char* e = std::getenv("NGB_DYN_RES_FENCE_MS");
+        const double v = e ? std::atof(e) : 0.0;
+        return v > 0 ? v : 0.0;
+    }();
     const double dyn_res_knee = [] {
         const char* e = std::getenv("NGB_DYN_RES_KNEE_MS");
         return e ? std::atof(e) : gfx::kDynResGpuKneeMs;
@@ -1338,7 +1345,7 @@ int main(int argc, char** argv) {
         gfx::stable30_publish_level(stable30_on, stable30.level());   // UNDER30 level= (every level change comes through here)
         return q;
     };
-    struct { u64 at_ms = 0, flips = 0, gpu_us = 0; } dyn_prev;
+    struct { u64 at_ms = 0, flips = 0, gpu_us = 0, fence_ns = 0; } dyn_prev;
     auto apply_quality = [&](const settings::ResolvedGraphics& g) {
         gfx::NvQuality q = gfx::nv_quality_for(g);
         q.movie_fsr = gfx::movie_fsr_active(g, movie_fsr_override);
@@ -1352,6 +1359,7 @@ int main(int argc, char** argv) {
             const gfx::DynResPlan plan = gfx::dyn_res_plan_for(g, dyn_res_knee, dyn_res_legacy);
             dyn_res.reset(plan.ceiling, plan.floor, plan.start);
             dyn_res.set_budget_ms(plan.budget_ms);
+            dyn_res.set_fence_at_ms(dyn_res_fence);
             q.scale = dyn_res.scale();   // the starting step (Quality: native until the GPU shows headroom)
         }
         stable30_on = gfx::stable30_enabled(g.profile.stable30, stable30_env);
@@ -2080,17 +2088,21 @@ int main(int argc, char** argv) {
                     const bool s30_holds = stable30_on && stable30.level() > 0;
                     if (rp.valid && rp.flips > dyn_prev.flips && dyn_prev.at_ms && !s30_holds) {
                         const double gpu = (rp.gpu_us - dyn_prev.gpu_us) / 1000.0 / static_cast<double>(rp.flips - dyn_prev.flips);
-                        if (dyn_res.feed(gpu, static_cast<double>(t))) {
+                        const double fence = (rp.fence_ns - dyn_prev.fence_ns) / 1e6 / static_cast<double>(rp.flips - dyn_prev.flips);
+                        if (dyn_res.feed(gpu, static_cast<double>(t), fence)) {
                             const gfx::NvQuality q = quality_now();
                             frames.set_quality(q);
-                            char b[192];
-                            std::snprintf(b, sizeof b, "DYN_RES scale=%.3f ceiling=%.3f gpu_ms=%.2f budget_ms=%.1f changes=%d lockout_ms=%.0f",
-                                          q.scale, dyn_res.ceiling(), gpu, dyn_res.budget_ms(), dyn_res.changes(), dyn_res.lockout_ms());
+                            char b[256];
+                            int bn = std::snprintf(b, sizeof b, "DYN_RES scale=%.3f ceiling=%.3f gpu_ms=%.2f budget_ms=%.1f changes=%d lockout_ms=%.0f",
+                                                   q.scale, dyn_res.ceiling(), gpu, dyn_res.budget_ms(), dyn_res.changes(), dyn_res.lockout_ms());
+                            if (dyn_res.fence_at_ms() > 0 && bn > 0 && bn < static_cast<int>(sizeof b))
+                                std::snprintf(b + bn, sizeof b - static_cast<std::size_t>(bn), " fence_ms=%.2f fence_at_ms=%.1f fence_downs=%d",
+                                              fence, dyn_res.fence_at_ms(), dyn_res.fence_downs());
                             milestone("DYN_RES", b + 8);
                             diag_note(b);
                         }
                     }
-                    if (rp.valid) dyn_prev = {t, rp.flips, rp.gpu_us};
+                    if (rp.valid) dyn_prev = {t, rp.flips, rp.gpu_us, rp.fence_ns};
                     else dyn_prev.at_ms = t;
                 }
             }

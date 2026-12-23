@@ -169,6 +169,12 @@ performance. rc10.1 (`gfx::dyn_res_plan_for`, `src/gfx/quality_map.hpp`):
 - Budget = the lock's frame time capped by the GPU knee (`dyn_res_budget_ms`, 20 ms): 16.7 ms at 60, 20 ms at 30 (the
   rc6/rc10 fence wait grows past about 20 GPU ms per flip). `NGB_DYN_RES_KNEE_MS` moves the knee, `NGB_DYN_RES_LEGACY=1`
   restores the rc10 controller (start at the ceiling, floor 1.0, 1000 / fps).
+- rc11c, opt-in: `NGB_DYN_RES_FENCE_MS=<ms>` (suggested 4) adds the render thread's fence wait per flip as a second
+  "over budget" signal. The timestamp queries cover the game's own passes only: in the rc11b console log (diag-007) one
+  minute at scale 2.25 has `gpu_ms=10.75` per flip, under 0.95 x 16.7, with `fence_ms=15.12` (55 flips a second), and the
+  scale stayed at 2.25 for 86.8 s. A window at or over the threshold counts as over budget (one step per cooldown, no
+  jump); a step up needs the wait under half of it. In-level blocks of the same log wait 0.03-1.8 ms. `DYN_RES` lines then
+  carry `fence_ms= fence_at_ms= fence_downs=`. Unset or 0: the controller and its lines are unchanged.
 - `RENDER_SCALE` gains `floor=`, `budget_ms=` and `time_s=` (seconds at each scale over the session); `scripts/diag-summary`
   prints them as "render scale ... time at scale".
 - Shadows stay on in every preset (the lit fallback looked wrong on the console). Cost per level: Low compares once,

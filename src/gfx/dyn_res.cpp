@@ -51,7 +51,7 @@ std::string DynResController::time_at_summary() const {
     return out.empty() ? "none" : out;
 }
 
-bool DynResController::feed(double gpu_ms, double now_ms) {
+bool DynResController::feed(double gpu_ms, double now_ms, double fence_ms) {
     // Time at the scale in force since the previous window (also on windows without data: the scale was still shown).
     if (last_feed_ >= 0 && now_ms > last_feed_ && idx_ < steps_.size()) {
         const double sc = steps_[idx_];
@@ -63,11 +63,14 @@ bool DynResController::feed(double gpu_ms, double now_ms) {
     last_feed_ = now_ms;
     if (!(gpu_ms > 0) || steps_.size() < 2) return false;
     const double budget = cfg_.budget_ms;
-    over_ = gpu_ms > budget * cfg_.down_at ? over_ + 1 : 0;
+    const bool gpu_over = gpu_ms > budget * cfg_.down_at;
+    const bool fence_over = cfg_.fence_at_ms > 0 && fence_ms >= cfg_.fence_at_ms;
+    over_ = gpu_over || fence_over ? over_ + 1 : 0;
     bool up_ok = false;
     if (idx_ > 0) {
         const double r = steps_[idx_ - 1] / steps_[idx_];
         up_ok = gpu_ms * r * r < budget * cfg_.up_at;   // GPU time about proportional to pixels
+        if (cfg_.fence_at_ms > 0 && fence_ms >= cfg_.fence_at_ms * 0.5) up_ok = false;   // already waiting on the GPU
     }
     under_ = up_ok ? under_ + 1 : 0;
     if (now_ms - last_change_ < cfg_.cooldown_ms) return false;
@@ -78,6 +81,7 @@ bool DynResController::feed(double gpu_ms, double now_ms) {
             lock_until_ = now_ms + lockout_;
         }
         ++idx_;
+        if (!gpu_over) ++fence_downs_;   // one step: the fence wait says "over", not by how much
         if (gpu_ms > budget * cfg_.jump_at && idx_ + 1 < steps_.size()) ++idx_;
         // rc10: straight to the step the pixel model predicts fits (GPU time about proportional to pixels), instead of
         // one step per cooldown: every step re-creates the render targets, so 2.0 -> 1.0 at 23 ms of 16.7 was four

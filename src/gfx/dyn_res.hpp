@@ -26,6 +26,12 @@ struct DynResConfig {
     double up_lockout_ms = 10000;  // after a step up undone within this time, step-ups wait this long (doubles, capped)
     double max_lockout_ms = 120000;
     double floor_scale = 1.0;      // default floor; a preset passes its own to reset() (rc10.1: Performance 0.6)
+    // rc11c, opt-in (NGB_DYN_RES_FENCE_MS in ngb-env.txt; 0 = off, the controller is unchanged): the render thread's
+    // wait on the GPU fence per flip as a second "over budget" signal. The timestamp queries only cover the game's own
+    // passes; the rc11b console log (diag-007) has a minute at scale 2.25 with gpu_ms 10.75 per flip (under 0.95 x 16.7)
+    // and fence_ms 15.12: the GPU was the limit (55 flips a second, 36-47 presented) and the controller never saw it.
+    // A window whose fence wait per flip is at least this counts as over budget; a step up needs it under half of this.
+    double fence_at_ms = 0;
 };
 
 // rc10.1: the frame budget the controller aims at. The presented-frame budget (1000 / fps cap: 16.7 ms at 60, 33.3 ms at 30)
@@ -49,7 +55,11 @@ public:
     double budget_ms() const { return cfg_.budget_ms; }
     // One window: mean GPU ms per flip (ignored when <= 0, e.g. no flips or no timestamps) at time now_ms. True when the
     // scale changed; scale() is the one to apply.
-    bool feed(double gpu_ms_per_flip, double now_ms);
+    // fence_ms_per_flip: the render thread's fence wait per flip over the same window (only used with fence_at_ms > 0).
+    bool feed(double gpu_ms_per_flip, double now_ms, double fence_ms_per_flip = 0);
+    void set_fence_at_ms(double ms) { cfg_.fence_at_ms = ms > 0 ? ms : 0; }
+    double fence_at_ms() const { return cfg_.fence_at_ms; }
+    int fence_downs() const { return fence_downs_; }   // steps down the fence signal alone asked for
     double scale() const { return steps_.empty() ? 1.0 : steps_[idx_]; }
     double ceiling() const { return steps_.empty() ? 1.0 : steps_.front(); }
     const std::vector<double>& steps() const { return steps_; }
@@ -67,7 +77,7 @@ private:
     std::vector<std::pair<double, double>> time_at_;   // (scale, ms), highest scale first; survives reset()
     double last_feed_ = -1;
     std::size_t idx_ = 0;
-    int over_ = 0, under_ = 0, changes_ = 0;
+    int over_ = 0, under_ = 0, changes_ = 0, fence_downs_ = 0;
     double last_change_ = -1e18, last_up_ = -1e18, lockout_ = 0, lock_until_ = -1e18;
     bool last_was_up_ = false;
 };
