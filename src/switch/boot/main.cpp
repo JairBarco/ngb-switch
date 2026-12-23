@@ -62,6 +62,7 @@
 #include "nv_renderer.hpp"
 #include "effective_state.hpp"
 #include "dyn_res.hpp"
+#include "movie_cap.hpp"
 #include "cadence_follow.hpp"
 #include "present_scheduler.hpp"
 #include "stable30.hpp"
@@ -1378,9 +1379,21 @@ int main(int argc, char** argv) {
     std::int64_t s30_ready_ns = 0;
     struct { std::int64_t take_ns = 0; double cpu_ms = 0; u64 flips = 0, gpu_us = 0; } s30_acc;
     // The quality in force: the preset's knobs, the scale dynamic resolution picked, then the Stable 30 level on top.
+    // rc12 (default on; NGB_PGRAPH_MOVIE_SCALE_CAP=0 turns it off): while a movie plays the render scale is at most the
+    // panel's (gfx::MovieCap: 1.5 on the 720-line screen, 2.25 docked). A movie frame is 720x480; rendering it above the
+    // screen's size and scaling it down again only costs GPU time (rc11b console: the prologue at 2.25 x, GPU-bound).
+    gfx::MovieCap movie_cap;
+    movie_cap.set_enabled([] { const char* e = std::getenv("NGB_PGRAPH_MOVIE_SCALE_CAP"); return !(e && e[0] == '0'); }());
+    u64 movie_prev = 0;
+    bool movie_binds = false;   // the cap, not dynamic resolution, set the scale in force
     auto quality_now = [&] {
         gfx::NvQuality q = quality_base;
         if (dyn_res_on) q.scale = dyn_res.scale();
+        {
+            const double capped = movie_cap.apply(q.scale, static_cast<int>(pres->extent().h));
+            movie_binds = capped < q.scale - 1e-9;
+            q.scale = capped;
+        }
         stable30_fsr = false;
         if (stable30_on) {
             q = gfx::stable30_apply(q, stable30.level(), stable30_floor, &stable30_fsr);
@@ -2258,12 +2271,26 @@ int main(int argc, char** argv) {
                     }
                     hitch_frame(frame_ms);
                 }
-                if (dyn_res_on && t - dyn_prev.at_ms >= 500) {
+                if ((dyn_res_on || movie_cap.enabled()) && t - dyn_prev.at_ms >= 500) {
                     const boot::GameFrames::RenderPhases rp = frames.render_phases();
+                    if (rp.valid && dyn_prev.at_ms && rp.flips >= dyn_prev.flips) {
+                        if (movie_cap.update(rp.movie_frames - movie_prev, rp.flips - dyn_prev.flips)) {
+                            const gfx::NvQuality q = quality_now();
+                            frames.set_quality(q);
+                            char mb[128];
+                            std::snprintf(mb, sizeof mb, "MOVIE_SCALE_CAP %s scale=%.3f panel_lines=%d changes=%llu",
+                                          movie_cap.active() ? "on" : "off", q.scale, static_cast<int>(pres->extent().h),
+                                          (unsigned long long)movie_cap.changes());
+                            milestone("MOVIE_SCALE_CAP", mb + 16);
+                            diag_note(mb);
+                        }
+                    }
+                    if (rp.valid) movie_prev = rp.movie_frames;
                     // While a Stable 30 level holds the scale at the floor, dynamic resolution is not fed (the GPU time it
                     // would see is the floor's): it resumes from its own step when the mode is back at level 0.
                     const bool s30_holds = stable30_on && stable30.level() > 0;
-                    if (rp.valid && rp.flips > dyn_prev.flips && dyn_prev.at_ms && !s30_holds) {
+                    // The same while the movie cap sets the scale: the GPU time is the cap's, not the controller's step.
+                    if (dyn_res_on && rp.valid && rp.flips > dyn_prev.flips && dyn_prev.at_ms && !s30_holds && !movie_binds) {
                         const double gpu = (rp.gpu_us - dyn_prev.gpu_us) / 1000.0 / static_cast<double>(rp.flips - dyn_prev.flips);
                         const double fence = (rp.fence_ns - dyn_prev.fence_ns) / 1e6 / static_cast<double>(rp.flips - dyn_prev.flips);
                         if (dyn_res.feed(gpu, static_cast<double>(t), fence)) {
