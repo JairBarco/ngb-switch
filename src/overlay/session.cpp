@@ -122,6 +122,7 @@ Session::Session(const SessionConfig& cfg) : allow_exit_(cfg.allow_exit), sw_(cf
     if (cfg.clock_backend) {
         oc_ = std::make_unique<ngb::platform::OverclockController>(*cfg.clock_backend);
         ngb::platform::overclock_set_emergency(oc_.get());
+        oc_->probe_ext_manager();   // sys-clk: named in OC_BOOT / OC_SAMPLE even with the overclock off
         std::snprintf(g_marker_path, sizeof g_marker_path, "%s", marker_path_.c_str());
         ngb::platform::overclock_set_crash_note(&note_crash_in_marker);
     }
@@ -210,6 +211,22 @@ void Session::sync_marker() {
 }
 
 // Pushes the controller's read-back to the Info page and the log. `event` names the log line (null = Info page only).
+// rc11b console: sys-clk holds the GPU at 614.4 MHz in handheld on battery and undoes every higher rate within its poll. Once per
+// profile choice, say so on screen (the notice strip, menu open or not) and in the log, instead of a silent fight.
+void Session::note_ext_cap() {
+    if (!oc_) return;
+    const ngb::platform::OverclockStatus st = oc_->status();
+    const std::uint32_t cap = st.ext_cap_gpu();
+    if (cap == 0 || ext_cap_noted_ == st.profile) return;
+    ext_cap_noted_ = st.profile;
+    ctl_->menu.notice(Str::NoticeOcExtCap, std::to_string((cap + 500000u) / 1000000u));
+    if (on_overclock_event)
+        on_overclock_event(std::string("OC_EXTCAP manager=") + st.ext_name + " api=" + std::to_string(st.ext_api) + " profile=" + ngb::settings::to_string(st.profile) +
+                           " target_gpu_mhz=" + std::to_string((st.target_gpu + 500000u) / 1000000u) + " held_gpu_mhz=" + std::to_string((cap + 500000u) / 1000000u) +
+                           " handheld=" + (st.handheld ? "1" : "0") + " charging=" + (st.charging ? "1" : "0") + " reason=\"" +
+                           ngb::platform::overclock_ext_cap_text(st.ext_name, cap, st.handheld, st.charging) + "\"");
+}
+
 void Session::refresh_oc_status(const char* event) {
     if (!oc_) return;
     const ngb::platform::OverclockStatus st = oc_->status();
@@ -263,6 +280,7 @@ OverlayOutput Session::update(int dt_ms, const PadFrame& in) {
         if (oc_->verify_due()) {
             const bool again = oc_->verify(mode_ == OperationMode::Docked ? ngb::platform::OpMode::Docked : ngb::platform::OpMode::Handheld);
             refresh_oc_status(again ? "OC_REASSERT" : nullptr);
+            note_ext_cap();
             if (on_overclock_event) for (const std::string& e : oc_->drain_events()) on_overclock_event(e);   // OC_REVERT ...
             else oc_->drain_events();
         }
@@ -270,6 +288,7 @@ OverlayOutput Session::update(int dt_ms, const PadFrame& in) {
     if (oc_ && oc_->active() == ngb::settings::OverclockProfile::Off) {
         if (ctl_->menu.overclock_active() != ngb::settings::OverclockProfile::Off) refresh_oc_status("OC_FAIL");   // dropped by itself
         ctl_->menu.overclock_released();
+        ext_cap_noted_ = ngb::settings::OverclockProfile::Off;   // a later choice announces the cap again
     }
     sync_marker();
     sync_pause(out.want_pause);
