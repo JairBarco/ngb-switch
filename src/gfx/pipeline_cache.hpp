@@ -179,6 +179,10 @@ constexpr double kStaleGuardAvgMs = 20.0;
 // without ever blocking the guest or the presenter: each presented frame releases a bounded number of them to the
 // worker (a count per frame, an estimated compile-time budget per frame, a cap on what is in flight), so the work
 // resumes across frames; a total wall-clock cap and a recipe cap bound time and memory. Pure logic (no Vulkan).
+// Boot-first prefix (PrewarmLimits::boot_first), measured: a fresh pipeline cache on the harness (card route: boot, menus,
+// prologue and the chapter-1 card, to guest 175 s) asks for 6 distinct pipelines, and they are exactly the first 6 recipes
+// of the shipped list's first-seen order (rc11b and rc11c lists, at 1x). Those are built first, whatever their use count.
+constexpr std::size_t kPrewarmBootFirst = 6;
 struct PrewarmLimits {
     std::size_t max_per_frame = 4;     // recipes released to the worker per frame
     double budget_ms = 12.0;           // estimated worker compile time released per frame (avg ms x count)
@@ -187,6 +191,11 @@ struct PrewarmLimits {
     // Wall clock since the first frame; after it the remaining recipes are dropped. 0 = no limit (rc7 default: every
     // recorded recipe is built; at ~200-300 ms a pipeline on the console 120 s dropped the tail of a long play).
     double max_total_ms = 0.0;
+    // rc11c boot-first order: the recipes first seen before this many others (PrewarmItem::order < boot_first) go
+    // first, in first-seen order, ahead of the most-used ones. Recipe lists are written in first-seen order, so these
+    // are what boot, the menus, the prologue and the chapter-1 card draw, which a most-used-first order built last
+    // (seen briefly, few uses). 0 = plain most-used-first.
+    std::size_t boot_first = kPrewarmBootFirst;
 };
 struct PrewarmItem {
     std::vector<std::uint8_t> bytes;   // the recipe's request bytes (game-derived: runtime only)
@@ -199,8 +208,8 @@ public:
     explicit PrewarmScheduler(PrewarmLimits l = PrewarmLimits()) : lim_(l) {}
     void set_limits(const PrewarmLimits& l) { lim_ = l; }
     const PrewarmLimits& limits() const { return lim_; }
-    // Adds recipes (most used first, then first seen); the unreleased ones stay sorted. Returns how many were kept
-    // (the recipe cap drops the least used).
+    // Adds recipes (the boot-first prefix in first-seen order, then most used first, then first seen); the unreleased
+    // ones stay sorted. Returns how many were kept (the recipe cap drops the least used outside the prefix).
     std::size_t add(std::vector<PrewarmItem> items);
     // One frame. avg_ms: mean worker compile time so far (0 before any), inflight: recipes queued or compiling,
     // elapsed_ms: wall clock since the prewarm began. Returns the recipes to hand to the worker (at least one when

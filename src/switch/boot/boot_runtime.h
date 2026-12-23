@@ -105,6 +105,9 @@ int ngb_boot_apu_voices(unsigned long long* out);
 // APU feed tracking (ADR 0043): out[7] = {SSL list changes, stale SSL list changes, guest-fed rings, stale ring entries
 // (replays), voice frames held, holds, holds given up}.
 int ngb_boot_apu_feed(unsigned long long* out);  // 13 counters (rt_boot.hpp apu_feed_counters, kApuFeedCounters)
+// The voice processor thread since the last call (rt_boot.hpp apu_vp_diag; taking resets the maxima): out[4] = {loop
+// iterations, latest wake-up ns, longest wait for the APU lock ns, longest locked chunk ns}.
+int ngb_boot_apu_vp_diag(unsigned long long* out);
 // The guest clock in ms (0 before the boot runs): cheap, lock-free, for the skip_intro schedule on the guest's vblank hook.
 long long ngb_boot_guest_ms(void);
 // GUEST_CLOCK (RC12 3.1): out[6] = guest ms, ms guest time jumped while idle, wall ms the idle dispatcher waited for a

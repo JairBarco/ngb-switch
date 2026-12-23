@@ -370,7 +370,11 @@ std::size_t PrewarmScheduler::add(std::vector<PrewarmItem> items) {
     next_ = 0;
     const std::size_t before = items_.size();
     for (auto& i : items) items_.push_back(std::move(i));
-    std::stable_sort(items_.begin(), items_.end(), [](const PrewarmItem& a, const PrewarmItem& b) {
+    const std::size_t boot = lim_.boot_first;
+    std::stable_sort(items_.begin(), items_.end(), [boot](const PrewarmItem& a, const PrewarmItem& b) {
+        const bool ab = a.order < boot, bb = b.order < boot;
+        if (ab != bb) return ab;              // the boot-first prefix before everything else
+        if (ab) return a.order < b.order;     // inside it: first-seen order (the order the game will draw them)
         return a.uses != b.uses ? a.uses > b.uses : a.order < b.order;
     });
     if (items_.size() > lim_.max_recipes) {
