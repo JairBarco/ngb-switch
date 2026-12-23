@@ -6,6 +6,10 @@ vblank phase).
 
 ## 1. Stable 30: undo a step up the ladder that does not pay, with a lockout
 
+Status 2026-12-23: implemented in the controller (hold check every 10 windows, one level back per failed check; step
+up at a late share of at most 4 %; GPU spikes pass the gate). See QUALITY_KNOBS.md section 5. The host pair and the
+console A/B below are still the proof to collect.
+
 What: in `gfx::Stable30Controller` (`src/gfx/stable30.hpp`), treat a level held after a run of steps down like a step
 that must keep earning its place. After N decision windows at a level (N about 10), compare M1 (share of frames within
 their 30 fps slot) over those windows with M1 over the windows before the run of steps; if M1 did not improve by a

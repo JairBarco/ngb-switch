@@ -4,7 +4,11 @@
 #define NGB_TEST_NAME "platform_adpcm"
 #include "check.hpp"
 
+#include <algorithm>
 #include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
 #include <vector>
 
 #include "../../src/platform/adpcm_xbox.hpp"
@@ -233,4 +237,116 @@ TEST(encoder_decoder_state_stays_in_sync_over_blocks_with_noise) {
     bool ok = true;
     for (int b = 0; b < 30; ++b) ok = ok && dec[b * 65] == pcm[b * 65];
     CHECK(ok);
+}
+
+// ---- RC12 spec 4.2: Xbox ADPCM against an independent decoder (FFmpeg's adpcm_ima_xbox), generated vectors only ----
+// The vectors are 4000 random blocks per layout (every header predictor, step index and nibble value) from the LCG
+// below. They were written as WAVE format 0x0069 files (block align 36 / 72, 64 samples per block) and decoded offline
+// with FFmpeg (git a7e72d6, 2026-12-23, decoder adpcm_ima_xbox); the FNV-1a hashes of FFmpeg's PCM are pinned here.
+// What the comparison showed, and what this test keeps true without FFmpeg in the build:
+//  - layout: 64 samples per block and channel = the header predictor and the first 63 decoded nibbles (FFmpeg decodes
+//    all 64 nibbles and drops the last sample; our decoder returns 65 and the voice processor addresses the first 64),
+//    low nibble first, stereo in 4-byte groups left then right, clamped to 16 bits, step index clamped to 0..88;
+//  - arithmetic: FFmpeg expands a nibble as ((2 * (n & 7) + 1) * step) >> 3; this decoder uses the IMA shift-and-add
+//    form (step >> 3, + step, + step >> 1, + step >> 2), the one the Microsoft / Xbox codec and its encoder use. The
+//    two differ by rounding only: at most 13 (mono) / 18 (stereo) LSB on these vectors, -84 dB relative to the signal.
+// So: ffmpeg_form() below, a second decoder written here with FFmpeg's expansion, must reproduce FFmpeg's output bit
+// for bit (the pinned hash), and must differ from ours only by that rounding, never by layout.
+namespace {
+uint64_t fnv1a(const std::vector<int16_t>& v) {
+    uint64_t h = 0xcbf29ce484222325ull;
+    for (int16_t s : v) {
+        for (int b = 0; b < 2; ++b) {
+            h ^= static_cast<uint8_t>(static_cast<uint16_t>(s) >> (8 * b));
+            h *= 0x100000001b3ull;
+        }
+    }
+    return h;
+}
+struct Lcg {
+    uint32_t r = 12345;
+    uint32_t next() { r = r * 1664525u + 1013904223u; return r >> 8; }
+};
+std::vector<uint8_t> random_blocks(Lcg& g, int ch, size_t blocks) {
+    std::vector<uint8_t> d(blocks * 36 * ch);
+    for (size_t b = 0; b < blocks; ++b) {
+        uint8_t* p = &d[b * 36 * ch];
+        for (int c = 0; c < ch; ++c) {
+            const int16_t pr = static_cast<int16_t>(g.next());
+            p[c * 4] = static_cast<uint8_t>(pr & 0xFF);
+            p[c * 4 + 1] = static_cast<uint8_t>(static_cast<uint16_t>(pr) >> 8);
+            p[c * 4 + 2] = static_cast<uint8_t>(g.next() % 89);
+            p[c * 4 + 3] = 0;
+        }
+        for (int i = 4 * ch; i < 36 * ch; ++i) p[i] = static_cast<uint8_t>(g.next());
+    }
+    return d;
+}
+// The voice processor's view of our decoder: the first 64 of the 65 samples of each block.
+std::vector<int16_t> ours64(const std::vector<uint8_t>& d, int ch) {
+    std::vector<int16_t> out;
+    int16_t tmp[65 * 2];
+    for (size_t b = 0; b + 36 * ch <= d.size(); b += 36 * ch) {
+        xadpcm_decode_block(&d[b], ch, tmp);
+        out.insert(out.end(), tmp, tmp + 64 * ch);
+    }
+    return out;
+}
+// A decoder written again here from the block layout, with FFmpeg's nibble expansion.
+std::vector<int16_t> ffmpeg_form(const std::vector<uint8_t>& d, int ch) {
+    std::vector<int16_t> out;
+    for (size_t b = 0; b + 36 * ch <= d.size(); b += 36 * ch) {
+        const uint8_t* blk = &d[b];
+        int pred[2] = {0, 0}, idx[2] = {0, 0};
+        int16_t col[2][64];
+        for (int c = 0; c < ch; ++c) {
+            pred[c] = static_cast<int16_t>(blk[c * 4] | blk[c * 4 + 1] << 8);
+            idx[c] = blk[c * 4 + 2] > 88 ? 88 : blk[c * 4 + 2];
+            col[c][0] = static_cast<int16_t>(pred[c]);
+        }
+        for (int k = 0; k < 63; ++k) {
+            for (int c = 0; c < ch; ++c) {
+                const uint8_t byte = blk[4 * ch + (k / 8) * 4 * ch + c * 4 + (k % 8) / 2];
+                const unsigned n = (k & 1) ? byte >> 4 : byte & 15;
+                const int diff = ((2 * static_cast<int>(n & 7) + 1) * kImaStepTable[idx[c]]) >> 3;
+                pred[c] += (n & 8) ? -diff : diff;
+                pred[c] = pred[c] > 32767 ? 32767 : pred[c] < -32768 ? -32768 : pred[c];
+                idx[c] += kImaIndexTable[n & 7];
+                idx[c] = idx[c] < 0 ? 0 : idx[c] > 88 ? 88 : idx[c];
+                col[c][k + 1] = static_cast<int16_t>(pred[c]);
+            }
+        }
+        for (int i = 0; i < 64; ++i)
+            for (int c = 0; c < ch; ++c) out.push_back(col[c][i]);
+    }
+    return out;
+}
+}  // namespace
+
+TEST(xbox_adpcm_matches_ffmpeg_adpcm_ima_xbox_in_layout_and_differs_only_by_rounding) {
+    Lcg g;
+    const uint64_t ffmpeg_hash[2] = {0x7ea64ade165c0f5full, 0x11a0c644f0fc1672ull};  // FFmpeg's PCM, decoded offline
+    const uint64_t ours_hash[2] = {0xdb29051cb9514f2eull, 0x263cadc1a56c0511ull};    // the decoder compared with it
+    const int max_diff[2] = {13, 18};
+    for (int ch = 1; ch <= 2; ++ch) {
+        const std::vector<uint8_t> d = random_blocks(g, ch, 4000);
+        const std::vector<int16_t> a = ours64(d, ch), f = ffmpeg_form(d, ch);
+        CHECK(a.size() == size_t(4000) * 64 * ch && f.size() == a.size());  // 64 samples per block and channel
+        CHECK(fnv1a(f) == ffmpeg_hash[ch - 1]);  // the FFmpeg form here is FFmpeg, bit for bit
+        CHECK(fnv1a(a) == ours_hash[ch - 1]);    // and the decoder is the one that was compared
+        int worst = 0;
+        double e = 0, p = 0;
+        bool headers = true;
+        for (size_t i = 0; i < a.size(); ++i) {
+            worst = std::max(worst, std::abs(int(a[i]) - int(f[i])));
+            e += double(a[i] - f[i]) * double(a[i] - f[i]);
+            p += double(a[i]) * double(a[i]);
+            if (i / ch % 64 == 0) headers = headers && a[i] == f[i];  // the header sample is the first output of each block
+        }
+        CHECK(headers);
+        CHECK(worst == max_diff[ch - 1]);        // rounding only: a layout error would be thousands
+        CHECK(10 * std::log10(e / p) < -80.0);
+        std::printf("  %s: 4000 blocks, max |ours - ffmpeg| %d LSB, difference %.1f dB relative to the signal\n",
+                    ch == 1 ? "mono  " : "stereo", worst, 10 * std::log10(e / p));
+    }
 }

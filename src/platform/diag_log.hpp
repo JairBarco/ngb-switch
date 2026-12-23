@@ -88,6 +88,8 @@ struct AudioCounters {
     bool valid = false, paced = false;
     double secs = 0, fill_ms = 0, fill_avg_ms = 0, fill_min_ms = 0, fill_max_ms = 0, target_ms = 0, device_ms = 0;
     double concealed_ms = 0, dropped_ms = 0;
+    // RC12: what the concealed time was: replayed (repeated audio), synthesized (decay of the last sample), silence (missing).
+    double replayed_ms = 0, synth_ms = 0, silence_ms = 0;
     int64_t drift_ppm = 0;
     uint64_t underruns = 0, starts = 0, out_frames = 0, nonsilent = 0, vp_frames = 0, vp_skipped = 0, sink_dropped = 0;
     // The s16 conversion: samples clamped to 16 bits (L and R each) and the 32-sample frames that had any (cumulative).
@@ -119,6 +121,19 @@ struct ApuVoiceCounters {
     uint64_t lost_trapped = 0, lost_halted = 0, lost_other = 0, traps = 0;
 };
 std::string format_apu_voices(const ApuVoiceCounters& c);
+
+// APU_RT, one per diag block (RC12 spec 4.3): the real-time behaviour of the two audio threads since the previous
+// block. "APU_RT vp_iters=.. vp_late_max_us=.. vp_lock_wait_max_us=.. vp_chunk_max_us=.. mix_block_avg_us=..
+// mix_block_max_us=.. sink_dropped=..". vp_*: the voice processor thread (2 ms period): loop iterations, its latest
+// wake-up, its longest wait for the APU lock it shares with the guest's register accesses, and the longest it held that
+// lock for one chunk of frames. mix_*: the mixer thread's cost per 5 ms block (max is since boot). sink_dropped: frames
+// the mixer could not hand to the output ring within 100 ms (cumulative).
+struct ApuRtCounters {
+    bool valid = false;
+    uint64_t vp_iters = 0, vp_late_max_ns = 0, vp_lock_wait_max_ns = 0, vp_chunk_max_ns = 0;
+    uint64_t mix_blocks = 0, mix_ns = 0, mix_max_block_ns = 0, sink_dropped = 0;
+};
+std::string format_apu_rt(const ApuRtCounters& c);
 
 // Which session file to use in logs/ and which old ones to delete. `existing` are file names in the folder; only
 // "diag-NNN.txt" and "diag-NNN.old.txt" are looked at. The new session is one above the highest number; sessions at or

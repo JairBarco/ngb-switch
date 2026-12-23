@@ -182,6 +182,18 @@ int SchedAdapter::level_for_increment(int32_t inc) const {
     return static_cast<int>(std::min<int64_t>(15, std::max<int64_t>(1, v)));
 }
 
+namespace {
+// An NT timeout (100 ns units; negative = relative, positive = absolute interrupt time) as an absolute time in 100 ns,
+// saturated like sched::Scheduler::deadline_from_100ns: a guest "practically forever" (INT64_MIN, or any value whose
+// x100 or now+ overflows) stays far in the future instead of wrapping into the past (signed overflow is UB).
+constexpr int64_t kMaxDue100ns = INT64_MAX / 200;
+int64_t absolute_100ns(int64_t now_100ns, int64_t timeout) {
+    if (timeout >= 0) return std::min(timeout, kMaxDue100ns);
+    const int64_t rel = timeout == INT64_MIN ? kMaxDue100ns : std::min(-timeout, kMaxDue100ns);
+    return now_100ns + rel;
+}
+}  // namespace
+
 uint64_t SchedAdapter::interrupt_time() const {
     const int64_t ns = s_.now_ns();
     return ns > 0 ? static_cast<uint64_t>(ns / 100) : 0;
@@ -405,15 +417,19 @@ bool SchedAdapter::satisfy(Waiter& w, uint32_t key) {
         uint32_t idx = 0;
         while (idx < w.count && w.keys[idx] != key) ++idx;
         if (idx < w.count && w.target->try_satisfy(key, tid)) {
-            w.status = st::WAIT_0 + idx;
+            w.status = (w.target->take_abandoned(key) ? st::ABANDONED_WAIT_0 : st::WAIT_0) + idx;
             ok = true;
         }
     } else {
         ok = true;
         for (uint32_t i = 0; i < w.count && ok; ++i) ok = w.target->is_signalled(w.keys[i], tid);
         if (ok) {
-            for (uint32_t i = 0; i < w.count; ++i) w.target->try_satisfy(w.keys[i], tid);
-            w.status = st::WAIT_0;
+            bool ab = false;
+            for (uint32_t i = 0; i < w.count; ++i) {
+                w.target->try_satisfy(w.keys[i], tid);
+                ab |= w.target->take_abandoned(w.keys[i]);
+            }
+            w.status = ab ? st::ABANDONED_WAIT_0 : st::WAIT_0;
         }
     }
     acting_for_ = nullptr;
@@ -447,13 +463,17 @@ NTSTATUS_ SchedAdapter::wait(kshim::IWaitTarget& target, const uint32_t* keys, u
     // Already satisfiable: take it now (wait-any: lowest index; wait-all: all or nothing).
     if (!wait_all) {
         for (uint32_t i = 0; i < count; ++i)
-            if (target.try_satisfy(keys[i], tid)) return st::WAIT_0 + i;
+            if (target.try_satisfy(keys[i], tid)) return (target.take_abandoned(keys[i]) ? st::ABANDONED_WAIT_0 : st::WAIT_0) + i;
     } else {
         bool all = true;
         for (uint32_t i = 0; i < count && all; ++i) all = target.is_signalled(keys[i], tid);
         if (all) {
-            for (uint32_t i = 0; i < count; ++i) target.try_satisfy(keys[i], tid);
-            return st::WAIT_0;
+            bool ab = false;
+            for (uint32_t i = 0; i < count; ++i) {
+                target.try_satisfy(keys[i], tid);
+                ab |= target.take_abandoned(keys[i]);
+            }
+            return ab ? st::ABANDONED_WAIT_0 : st::WAIT_0;
         }
     }
     if (timeout && *timeout == 0) {
@@ -483,7 +503,7 @@ NTSTATUS_ SchedAdapter::wait(kshim::IWaitTarget& target, const uint32_t* keys, u
     s_.reset_event(r->wake, nullptr);  // a stale wake from an earlier wait must not end this one
     const int64_t* t = timeout;
     int64_t abs_deadline = 0;
-    if (timeout && *timeout < 0) abs_deadline = static_cast<int64_t>(interrupt_time()) - *timeout;
+    if (timeout && *timeout < 0) abs_deadline = absolute_100ns(static_cast<int64_t>(interrupt_time()), *timeout);
     for (;;) {
         const ngb_status s = s_.wait(r->wake, alertable, t);
         if (w.satisfied) {
@@ -579,7 +599,7 @@ bool SchedAdapter::set_timer(uint32_t timer, int64_t due, int32_t period_ms, uin
     t->dpc = dpc;
     t->periodic = period_ms > 0;
     t->period_ms = period_ms;
-    t->due_ns = due < 0 ? s_.now_ns() - due * 100 : due * 100;
+    t->due_ns = absolute_100ns(s_.now_ns() / 100, due) * 100;
     int was = 0;
     s_.set_timer(t->handle, due, period_ms, &SchedAdapter::timer_fired, t, &was);
     return was != 0;
