@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "mmio_bus.hpp"
 
+#include "../prof_hooks.hpp"   // profiler zone + event-trace span "mmio" (RC12: MMIO spins show as their own zone)
+
 namespace ngb::mem {
 
 bool MmioBus::add(const char* name, uint32_t base, uint32_t size, const MmioOps& ops) {
@@ -34,6 +36,7 @@ bool MmioBus::read(uint32_t addr, unsigned size, uint64_t& value) {
     if (i < 0) { unmapped_.fetch_add(1, std::memory_order_relaxed); return false; }
     Dev& d = dev_[i];
     uint64_t v = 0;
+    ngb::prof::GuestScope zone(ngb::prof::kMmio);
     if (!d.ops.read(d.ops.user, addr - d.base, size, v)) { d.rejected.fetch_add(1, std::memory_order_relaxed); return false; }
     if (size < 8) v &= (uint64_t(1) << (size * 8)) - 1;
     value = v;
@@ -47,6 +50,7 @@ bool MmioBus::write(uint32_t addr, unsigned size, uint64_t value) {
     if (i < 0) { unmapped_.fetch_add(1, std::memory_order_relaxed); return false; }
     Dev& d = dev_[i];
     if (size < 8) value &= (uint64_t(1) << (size * 8)) - 1;
+    ngb::prof::GuestScope zone(ngb::prof::kMmio);
     if (!d.ops.write(d.ops.user, addr - d.base, size, value)) { d.rejected.fetch_add(1, std::memory_order_relaxed); return false; }
     d.writes.fetch_add(1, std::memory_order_relaxed);
     return true;

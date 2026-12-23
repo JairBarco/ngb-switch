@@ -365,6 +365,13 @@ uint32_t Scheduler::tid(const Thread* t) const { return t ? t->id : 0; }
 void Scheduler::trace_add(TraceKind k, const Thread* t, uint32_t other, int prio, int prio_other, Reason r,
                           int64_t value) {
     if (trace_.enabled()) trace_.add(now_, k, tid(t), other, prio, prio_other, r, value);
+    // RC12 event trace (docs/perf/EVENT_TRACE.md): the same record on the host timebase, with the guest time beside it.
+    // Off: one relaxed load. sub = kind, a = thread, b = value (wait status, readied-to-running latency, object count).
+    if (ngb::etrace::on()) {
+        ngb::etrace::event(ngb::etrace::kSched, static_cast<std::uint8_t>(k), tid(t), static_cast<std::uint64_t>(value),
+                           static_cast<std::uint64_t>(now_), static_cast<std::uint16_t>(other));
+        if (k == TraceKind::Switch) ngb::etrace::note_sched_latency(value);
+    }
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -1672,7 +1679,10 @@ bool Scheduler::device_wait_step() {
     }
     ++stats_.device_waits;
     live_device_waits_.fetch_add(1, std::memory_order_relaxed);
-    cfg_.device_wait(cfg_.device_user, 1'000'000);
+    {
+        ngb::etrace::HoldScope hold;   // RC12 event trace: guest time held for the device (flag + span; nothing while off)
+        cfg_.device_wait(cfg_.device_user, 1'000'000);
+    }
     live_device_wait_ns_.fetch_add(host_now_ns() - now, std::memory_order_relaxed);
     const bool still_busy = cfg_.device_busy(cfg_.device_user);
     const uint64_t after = cfg_.device_progress ? cfg_.device_progress(cfg_.device_user)
