@@ -35,6 +35,7 @@ ApuAudio::ApuAudio(platform::AudioSink* sink, Options o)
     if (opt_.front_bins_only) mixer_->set_front_bins_only(true);
     mixer_->set_interp(opt_.interp);
     mixer_->set_declick(opt_.declick);
+    mixer_->set_iso(opt_.iso_nohrtf, opt_.iso_flat);
     mixer_->set_reverb(opt_.reverb);
     reverb_want_ = opt_.reverb;
     lookahead_ = mixer_->lookahead();

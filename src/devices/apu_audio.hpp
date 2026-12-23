@@ -49,8 +49,11 @@ public:
         // (NGB_APU_REVERB_SCENE=0) keeps the default environment. Nothing is heard of it while the reverb is off.
         bool reverb_scene = true;
         bool declick = false;  // NGB_APU_DECLICK: gain ramps and start/stop de-click ramps (ApuMixer::set_declick)
+        bool iso_nohrtf = false, iso_flat = false;  // NGB_APU_ISO (ApuMixer::set_iso)
         void apply(const ApuAbFlags& f) {
             declick = f.declick;
+            iso_nohrtf = f.iso_nohrtf;
+            iso_flat = f.iso_flat;
             scalar_mixer = f.scalar;
             front_bins_only = f.bins_front;
             interp = f.src;

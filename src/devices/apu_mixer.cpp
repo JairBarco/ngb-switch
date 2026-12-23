@@ -59,13 +59,13 @@ int ApuMixer::attenuation_to_mb(uint32_t att12) {
 
 float ApuMixer::slot_gain(uint32_t att12) { return platform::Mixer::mb_to_gain(attenuation_to_mb(att12)); }
 
-void ApuMixer::slots(const ApuVoiceFrame& f, uint8_t bins[8], uint16_t att[8]) {
+void ApuMixer::slots(const ApuVoiceFrame& f, uint8_t bins[8], uint16_t att[8], bool hrtf) {
     const uint32_t vb = f.vbin, fm = f.fmt, a = f.vol[0], b = f.vol[1], c = f.vol[2];
     const unsigned shifts[6] = {0, 5, 10, 16, 21, 26};
     for (int i = 0; i < 6; ++i) bins[i] = static_cast<uint8_t>((vb >> shifts[i]) & 0x1F);
     bins[6] = static_cast<uint8_t>(fm & 0x1F);
     bins[7] = static_cast<uint8_t>((fm >> 5) & 0x1F);
-    if (f.voice < kMax3dVoices)
+    if (hrtf && f.voice < kMax3dVoices)
         for (int i = 0; i < 4; ++i) bins[i] = f.hrtf_bins[i];  // 3D voices: HRTF submixes (xemu voice_process)
     att[0] = static_cast<uint16_t>((a >> 4) & 0xFFF);
     att[1] = static_cast<uint16_t>(a >> 20);
@@ -555,7 +555,7 @@ int ApuMixer::prepare(const ApuVoiceFrame& f, Fetch& c, float g[2][2]) {
     // Gains: per output side, per source channel.
     uint8_t bins[8];
     uint16_t att[8];
-    slots(f, bins, att);
+    slots(f, bins, att, !iso_nohrtf_);
     g[0][0] = g[0][1] = g[1][0] = g[1][1] = 0;  // g[side][channel]
     gs_[0] = gs_[1] = 0;
     float loudest = 0;
@@ -571,6 +571,14 @@ int ApuMixer::prepare(const ApuVoiceFrame& f, Fetch& c, float g[2][2]) {
         g[1][b % c.channels] += gain * wr;
     }
     if (loudest <= 0) return 0;  // silent: nothing to fetch
+    if (iso_flat_) {  // NGB_APU_ISO=flat: one gain, both sides; no send
+        g[0][0] = kFlatGain;
+        g[1][c.channels - 1] = kFlatGain;
+        g[0][1] = g[1][0] = 0;
+        if (c.channels == 1) g[1][0] = kFlatGain;
+        gs_[0] = gs_[1] = 0;
+        return 1;
+    }
     if (front_only_) {  // scale to unity: the loudest side keeps the loudest slot's gain
         const float top = std::max(std::max(g[0][0], g[0][1]), std::max(g[1][0], g[1][1]));
         if (top > 0) {
