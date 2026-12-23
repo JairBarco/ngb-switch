@@ -247,10 +247,23 @@ A scale or MSAA step re-creates the render targets at their next use, as a dynam
 Shadow-map resolution is not a level: the shadow maps are the title's own render targets and already follow the render
 scale (levels 1 and 4).
 
+rc11c controller changes (the mode is still opt-in and EXPERIMENTAL; nothing changes while it is off):
+
+- GPU spikes pass the gate. The gate compared the window's mean GPU time with 18 ms; the rc11b console log (diag-007)
+  has late windows at a mean of 11-14 ms per flip whose late frames carried 42-75 ms of GPU work, so 57 of 60 late
+  windows were counted CPU bound and the mode never left level 0. A late frame whose own GPU time is at least
+  `late_gpu_ms` (25 ms) now passes the gate for its window (`spike=` counts those windows). Two such windows in a row are
+  still needed, so one burst of two or three long frames does not step.
+- A level keeps earning its place (NEXT.md item 1). After the first check of a run of steps down, the same test (late
+  share at most 0.67 of what it was, or mean frame time at most 0.90) runs again every `hold_windows` (10) windows; when
+  it fails the mode goes back up one level and steps down wait (the doubling lockout). `hold_reverts=` counts them.
+- A step up no longer needs ten windows without a single late frame: a window with a late share of at most `up_share`
+  (0.04, one frame in thirty) counts as clean.
+
 Diagnostics: `STABLE30_MODE on|off avail=0x.. floor=..` when the mode changes; one `STABLE30 step=down|up level=N (name)
 from=M scale= msaa= pcf= aniso= fsr=` line per step (`step=revert` for an undone run); in every diag block `STABLE30
 on|off level=N time_s=0:s,1:s,2:s,3:s,4:s,5:s down=N up=N reverts=N windows=N late_windows=N cpu_bound=N frames=N
-late_frames=N judder=N lockout_ms=N down_lockout_ms=N avail=0x..`. The level in force is published to the UNDER30 lines (`gfx::stable30_publish_level`, `src/gfx/stable30_under30.hpp`;
+late_frames=N judder=N lockout_ms=N down_lockout_ms=N avail=0x.. spike=N hold_reverts=N`. The level in force is published to the UNDER30 lines (`gfx::stable30_publish_level`, `src/gfx/stable30_under30.hpp`;
 -1 while the mode is off), which print the frame time at each level per scene class ([UNDER30.md](UNDER30.md)). The overlay's
 Info page shows "Stable 30 (EXPERIMENTAL): off" or "level N (name)".
 
