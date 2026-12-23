@@ -21,7 +21,7 @@ TEST(page_layout_and_defaults) {
     CHECK(m.is_open());
     CHECK(m.page() == Page::Graphics);
     auto g = m.items(Page::Graphics);
-    CHECK(g.size() == 15);   // + Upscaling (rc11 FSR1, greyed out outside Performance), Movie upscaling (v14), Stable 30 (v16)
+    CHECK(g.size() == 16);   // + Upscaling (rc11 FSR1, greyed out outside Performance), Movie upscaling (v14), Stable 30 (v16), Even 30 pacing (v17)
     CHECK(g[0].field == Field::EditProfile && g[0].policy == ApplyPolicy::Local);
     CHECK(find_item(g, Field::ResPreset)->value == "Auto");
     CHECK(find_item(g, Field::Aniso)->value == "4x");
@@ -414,6 +414,21 @@ TEST(movie_upscaling_toggle_on_every_preset) {
     Menu e = make(es, OperationMode::Handheld);
     v = row(e);
     CHECK(v.label == "Escalado de vídeos (FSR 1)" && v.value == "Sí");
+}
+
+// Even 30 pacing (settings v17): a live per-profile toggle on every preset, off by default.
+TEST(even30_toggle_on_every_preset) {
+    Menu m = make(Settings(), OperationMode::Handheld);
+    auto row = [](const Menu& mm) { const auto it = mm.items(Page::Graphics); const ItemView* p = find_item(it, Field::Even30); return p ? *p : ItemView(); };
+    ItemView v = row(m);
+    CHECK(v.field == Field::Even30 && v.focusable && v.policy == ApplyPolicy::Immediate && v.value == "Off");
+    int applies = 0;
+    m.hooks.apply = [&](const Settings& s) { ++applies; CHECK(s.handheld.even30 == m.applied().handheld.even30); };
+    m.set_value(Field::Even30, 1);
+    CHECK(m.working().handheld.even30 && m.applied().handheld.even30 && applies == 1);   // live
+    CHECK(!m.working().docked.even30);                                                    // per profile
+    CHECK(!m.working().handheld.stable30);                                                // its own key
+    CHECK(row(m).value == "On");
 }
 
 // Stable 30 (settings v16): a live per-profile toggle on every preset, off by default; choosing a preset keeps it.

@@ -71,7 +71,7 @@ TEST(roundtrip_modified) {
 
 TEST(output_has_comments_and_version) {
     std::string t = to_toml(Settings());
-    CHECK(t.find("config_version = 16") != std::string::npos);
+    CHECK(t.find("config_version = 17") != std::string::npos);
     CHECK(t.find("# anisotropic") != std::string::npos);
     CHECK(t.find("[docked]") != std::string::npos && t.find("[handheld]") != std::string::npos);
 }
@@ -357,7 +357,7 @@ TEST(load_recovers_interrupted_save_states) {
 
 TEST(v3_defaults) {
     Settings s;
-    CHECK(kConfigVersion == 16);
+    CHECK(kConfigVersion == 17);
     CHECK(!s.general.overlay_large_text && !s.general.overlay_high_contrast);
     CHECK(s.general.overlay_chord.empty());
     CHECK(std::string(kDefaultOverlayChord) == "minus+r");
@@ -483,11 +483,32 @@ TEST(v4_keys_roundtrip_validation_and_migration) {
     }
     // A v14 file with the stock Balanced handheld profile (anisotropic 2) loads as Balanced 4x; a Custom 2x profile
     // (shadows off) and a v15 file keep their 2x.
+    // v17: Even 30 pacing off by default, kept per profile, an older file (no key) reads as off and is upgraded; no
+    // preset bundle sets it and it does not change which preset a profile is.
+    CHECK(!Settings().docked.even30 && !Settings().handheld.even30);
+    {
+        Settings v;
+        v.docked.even30 = true;
+        const LoadResult u = load_from_string(to_toml(v));
+        CHECK(u.settings.docked.even30 && !u.settings.handheld.even30);
+        CHECK(to_toml(v).find("even30 = true") != std::string::npos);
+        const LoadResult old = load_from_string("config_version = 16\n[handheld]\nstable30 = true\n");
+        CHECK(!old.settings.handheld.even30 && old.settings.handheld.stable30);
+        CHECK(to_toml(old.settings).find("config_version = 17") != std::string::npos);
+        for (int q = 0; q < kQualityPresetCount - 1; ++q) {
+            GraphicsProfile g;
+            apply_quality_preset(g, static_cast<QualityPreset>(q), false, false);
+            g.even30 = true;
+            CHECK(detect_quality_preset(g, false, false) == static_cast<QualityPreset>(q));
+            apply_quality_preset(g, QualityPreset::Balanced, false, false);
+            CHECK(g.even30);
+        }
+    }
     {
         Settings v14;
         v14.handheld.anisotropic = 2;
         std::string t = to_toml(v14);
-        const std::string verline = "config_version = 16";   // the version to_toml writes
+        const std::string verline = "config_version = 17";   // the version to_toml writes
         t.replace(t.find(verline), verline.size(), "config_version = 14");
         LoadResult r = load_from_string(t);
         CHECK(r.diag.migrated && r.settings.handheld.anisotropic == 4 && r.settings.docked.anisotropic == 4);

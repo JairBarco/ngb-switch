@@ -1463,9 +1463,11 @@ int main(int argc, char** argv) {
     // rc12, opt-in (NGB_PRESENT_SCHED=1 in ngb-env.txt): one presentation scheduler (present::PresentScheduler,
     // docs/perf/FRAME_PACING.md). The display stays at swap interval one and the scheduler decides on every vsync wake
     // whether to present, with which frame, and at which cadence (it owns the 60 / 30 hand-over and the 30 grid's phase,
-    // so NGB_PACE_FOLLOW is ignored with it). Unset or 0: off, the loop below is unchanged.
+    // so NGB_PACE_FOLLOW is ignored with it). Settings v17 "Even 30 pacing" (per profile, off by default) turns it on;
+    // NGB_PRESENT_SCHED=1 / =0 forces it. Off: the loop below is unchanged.
     // Not proven on the console: PRESENT_SCHED lines carry what one run needs to judge it (see the doc).
-    const bool sched_on = [] { const char* e = std::getenv("NGB_PRESENT_SCHED"); return e && e[0] == '1'; }();
+    const int sched_env = [] { const char* e = std::getenv("NGB_PRESENT_SCHED"); return e && e[0] == '1' ? 1 : e && e[0] == '0' ? 0 : -1; }();
+    bool sched_on = false;   // decided in apply_pacing (the env, else the profile's even30)
     present::PresentScheduler sched;
     struct SchedLoop {
         bool active = false, fresh = true;        // this cycle was decided by the scheduler; it allows a new game frame
@@ -1477,20 +1479,24 @@ int main(int argc, char** argv) {
         unsigned long long present_n = 0;
         std::int64_t present_start_ns = 0;
     } sl;
-    if (sched_on) {
-        follow.set_enabled(false);
-        milestone("PRESENT_SCHED", "on env=NGB_PRESENT_SCHED");
-    }
     unsigned long long follow_flips = 0;
     auto apply_pacing = [&](const settings::ResolvedGraphics& g, bool force) {
         present::PacingPlan p = present::plan_pacing(g.profile.fps_mode);
         profile_interval = p.swap_interval;
-        if (follow.enabled() && p.swap_interval == 1 && follow.interval() == 2) {   // the follower holds 30 under a 60 target
+        const bool sched_want = sched_env >= 0 ? sched_env == 1 : g.profile.even30;
+        const bool sched_changed = sched_want != sched_on;
+        if (sched_changed) {
+            sched_on = sched_want;
+            sl.active = false;
+            follow.reset();   // the follower is not used with the scheduler; it starts clean when the scheduler goes
+            milestone("PRESENT_SCHED", std::string(sched_on ? "on" : "off") + (sched_env >= 0 ? " env=NGB_PRESENT_SCHED" : " setting=even30"));
+        }
+        if (!sched_on && follow.enabled() && p.swap_interval == 1 && follow.interval() == 2) {   // the follower holds 30 under a 60 target
             p.swap_interval = 2;
             p.target_fps = 30;
             p.label = "30 (following the game)";
         }
-        if (!force && plan_set && p.swap_interval == plan.swap_interval) return;
+        if (!force && !sched_changed && plan_set && p.swap_interval == plan.swap_interval) return;
         plan = p;
         plan_set = true;
         // ADR 0040: the game's ticks per frame follow the wall clock (auto); "30 (full speed)" holds at least two.
@@ -2702,7 +2708,7 @@ int main(int argc, char** argv) {
             sl.last_fresh_ns = 0;   // menu, park: the next interval is not a frame
         }
 #endif
-        if (follow.enabled()) {
+        if (follow.enabled() && !sched_on) {
             // The game's flips since the previous present decide the presenter's interval (60 target only; a 30 profile,
             // an open menu or a parked guest keep the profile's own).
             unsigned long long flc[NGB_BOOT_LIVE_COUNTERS] = {};
