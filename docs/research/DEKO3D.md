@@ -221,6 +221,10 @@ make APP=ngb-switch NGB_GEN_DIR=<gen> NGB_DKSH_DIR=build-dksh [NGB_VULKAN=1 NGB_
 On the console: add `NGB_GFX_BACKEND=deko3d` to `<root>/ngb-env.txt`. Remove the line to go back. A build without
 `NGB_DKSH_DIR` ignores the line and logs `GFX_BACKEND ... note="deko3d not built in: using vulkan"`.
 
+**Build flag: `NGB_DEKO3D=1`.** Release builds (RC12 onward) set it, so the released NRO carries the backend; the
+renderer in use is still NXVK unless `ngb-env.txt` says otherwise. CI compiles this configuration on every PR that
+touches the renderer (`nxvk.yml`, "Release configuration").
+
 `tools/ngb install` builds the backend in only when asked: `NGB_DEKO3D=1 tools/ngb install ...` generates the DKSH
 headers in the toolchain image and passes `NGB_DKSH_DIR` (the manifest records `"deko3d": true`). If that step fails the
 package is built without the backend and says so. Without `NGB_DEKO3D=1` the build is what it was. The combiner pack is

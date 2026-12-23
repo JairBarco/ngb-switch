@@ -21,6 +21,8 @@ on:
       - "src/overlay/**"
       - "tests/fixtures/synthetic_lift/**"
       - "scripts/gen-pgraph-spv.sh"
+      - "scripts/gen-pgraph-dksh.sh"
+      - "scripts/glsl_vk_to_dk.py"
       - "src/present/**"
       - "Makefile"
       - "tools/ngbtool/switchbuild.py"
@@ -41,6 +43,8 @@ on:
       - "src/overlay/**"
       - "tests/fixtures/synthetic_lift/**"
       - "scripts/gen-pgraph-spv.sh"
+      - "scripts/gen-pgraph-dksh.sh"
+      - "scripts/glsl_vk_to_dk.py"
       - "src/present/**"
       - "Makefile"
       - ".github/workflows/nxvk.yml"
@@ -113,3 +117,17 @@ jobs:
           grep -q "NGB-RENDERER:vulkan" ngb-switch.nro || { echo "NRO has no vulkan renderer marker"; exit 1; }
           ! grep -q "NGB-RENDERER:cpu" ngb-switch.nro || { echo "NRO has the cpu renderer marker"; exit 1; }
           ! grep -q "built without the Vulkan renderer" ngb-switch.nro || { echo "NRO was built without the Vulkan renderer"; exit 1; }
+      - name: Release configuration - the same game NRO with the deko3d backend built in (NGB_DEKO3D=1 in ngb install)
+        # Compile and link only: NXVK stays the renderer unless ngb-env.txt asks for deko3d (docs/research/DEKO3D.md).
+        run: |
+          docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/src" -w /src -e DEVKITPRO=/opt/devkitpro \
+            ngb-switch-toolchain:ci sh -c "sh scripts/gen-pgraph-dksh.sh /src/dksh /src && \
+            make APP=ngb-switch NGB_GEN_DIR=tests/fixtures/synthetic_lift NGB_GEN_TYPES_H=fixture_types.h NGB_VULKAN=1 \
+            NGB_SPV_DIR=spv NGB_DKSH_DIR=dksh NGB_LTO=0 -j4"
+          ls -l ngb-switch.nro
+          docker run --rm -v "$PWD:/src" -w /src ngb-switch-toolchain:ci \
+            /opt/devkitpro/devkitA64/bin/aarch64-none-elf-nm -C ngb-switch.elf > syms.txt
+          grep -q "ngb::sw::DkNvRenderer::open()" syms.txt || { echo "deko3d backend not linked"; exit 1; }
+          grep -q "ngb::pgraph::VkNvRenderer::open_shared" syms.txt || { echo "Vulkan renderer not linked"; exit 1; }
+          grep -q "NGB-RENDERER:vulkan" ngb-switch.nro || { echo "NRO has no vulkan renderer marker"; exit 1; }
+          rm -f syms.txt

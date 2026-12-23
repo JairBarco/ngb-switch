@@ -231,7 +231,8 @@ The game renders with Vulkan (NXVK). A second, Switch-native renderer on deko3d 
 run on a console**: expect it to be slow, to draw some things wrong (no shadow maps, no MSAA or resolution scale, no
 bump mapping), or not to start. It is off unless you ask for it twice:
 
-1. Build the package with it: `NGB_DEKO3D=1 tools/ngb install ...` (without this the renderer is not in the NRO).
+1. Build the package with it: `NGB_DEKO3D=1 tools/ngb install ...` (without this the renderer is not in the NRO;
+   release packages from RC12 on are built with it).
 2. On the SD card, add the line `NGB_GFX_BACKEND=deko3d` to `ngb-env.txt` in the game's folder.
 
 If deko3d does not start, the game starts on Vulkan as usual; the diagnostics log has a `GFX_BACKEND` line that says
