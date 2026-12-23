@@ -43,6 +43,7 @@ jobs:
         # run on a console for this backend, and it is our code only.
         run: |
           sh scripts/gen-pgraph-dksh.sh "$PWD/build-dksh" "$PWD"
+          sh scripts/tests/test_combiner_dksh_pack.sh "$PWD/build-dksh"
           make ngb-dkprobe NGB_DKSH_DIR=build-dksh -j4
           mv ngb-switch.nro hello-ngb-switch.nro
           make APP=ngb-switch NGB_GEN_DIR=tests/fixtures/synthetic_lift NGB_GEN_TYPES_H=fixture_types.h NGB_DKSH_DIR=build-dksh NGB_LTO=0 -j4

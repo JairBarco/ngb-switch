@@ -1127,6 +1127,12 @@ int main(int argc, char** argv) {
         if (choice.kind == pgraph::GpuBackendKind::Deko3d) {
             auto dk = std::make_unique<sw::DkNvRenderer>();
             if (dk->open()) {
+                // Specialised combiners built with the package (gen-combiner-dksh-pack.py); without a pack the uber
+                // combiner draws everything.
+                std::size_t programs = 0;
+                for (const std::string& p : {root + "/cache/combiner-pack-dk.bin", std::string("romfs:/ngb/combiner-pack-dk.bin")})
+                    if (!programs) programs = dk->load_combiner_pack(p.c_str());
+                line += " combiner_programs=" + std::to_string(programs);
                 native_gpu = std::move(dk);
             } else {
                 line += " open=fail error=\"" + dk->error() + "\"";

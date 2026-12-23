@@ -22,6 +22,7 @@
 #include <array>
 #include <cstdint>
 #include <map>
+#include <cstddef>
 #include <memory>
 #include <string>
 #include <unordered_map>
@@ -45,6 +46,11 @@ public:
     // The probe NRO: a swapchain on `native_window` (libnx NWindow*), w x h, and a blit of a surface into it.
     bool open_swapchain(void* native_window, int w, int h);
     bool present_surface(const gfx::NvSurface& s);
+    // Specialised combiners (scripts/gen-combiner-dksh-pack.py): one fragment program per combiner configuration of the
+    // recipe list, used instead of the uber combiner when a draw's configuration is in the pack. Returns the programs
+    // loaded (0: no file, another source key, or a damaged file; the uber combiner then draws everything). After open().
+    std::size_t load_combiner_pack(const char* path);
+    std::size_t combiner_programs() const { return spec_.size(); }
 
     // gfx::NvRenderer
     void clear(const gfx::NvSurface& s, const gfx::IRect& rect, const gfx::Vec4& rgba, unsigned channel_mask) override;
@@ -95,7 +101,7 @@ public:
     std::uint64_t textures() const { return textures_.size(); }
 
 private:
-    static constexpr std::uint32_t kCodeBytes = 1u << 20;
+    static constexpr std::uint32_t kCodeBytes = 4u << 20;
     static constexpr std::uint32_t kCmdBytes = 4u << 20;
     static constexpr std::uint32_t kDataBytes = 32u << 20;
     static constexpr std::uint32_t kImageChunk = 32u << 20;
@@ -140,6 +146,8 @@ private:
     DkMemBlock code_mem_ = nullptr, cmd_mem_ = nullptr, data_mem_ = nullptr, desc_mem_ = nullptr;
     std::uint32_t code_used_ = 0, data_used_ = 0;
     DkShader vs_{}, fs_{};
+    std::unordered_map<std::string, DkShader> spec_;   // key: the 138 constants as bytes
+    std::string spec_key_;
     std::vector<Chunk> target_pool_, texture_pool_;
     std::map<std::uint64_t, Img> targets_, zetas_;   // key: offset << 32 | w << 16 | h
     std::unordered_map<std::uint64_t, Img> textures_;   // key: NvTexture::hash

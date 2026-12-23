@@ -51,6 +51,7 @@ scaling, FSR) and the host harness (`host_frames.cpp` owns a `VkNvRenderer` by v
 | `sw::DkNvRenderer` (`src/switch/gfx_dk`): device, queue, memory, shaders, targets, clears, pre-transformed draws with the uber combiner, RGBA8 textures with mips, samplers, render-to-texture, blend / depth / stencil / cull / colour mask / scissor, readback | Compiles, no warnings | **untested** |
 | `ngb-dkprobe.nro`: clear, depth clear, a coloured triangle, a textured indexed quad, readback of four pixels, present; writes `PASS`/`FAIL` lines to `sdmc:/switch/ngb-dkprobe.log` | Links (432 KB) | **untested** |
 | Game wiring: `NGB_GFX_BACKEND=deko3d` in `ngb-env.txt` opens deko3d first; on failure it is closed and the game starts on NXVK exactly as without the variable (`GFX_BACKEND` diag line). On success the display uses the framebuffer presenter and frames reach it through `read()` | Host test with a fake native backend passes (`native_backend_renders_through_the_interface`); the real path is | host logic measured-on-Mac; on console **untested** |
+| Specialised combiners: `scripts/gen-combiner-dksh-pack.py` (one DKSH per recipe constant set), loader and per-draw selection in `DkNvRenderer` | Pack builds from the rc11b list (66 programs, 450 KB); CI test on a synthetic list | builder measured-on-Mac; drawing **untested** |
 | Mid-run fallback: a deko3d error sets `fatal()`, `GameFrames` switches to the CPU reference renderer (the existing R-06 path) | Shared code, tested with a fake renderer | host logic measured-on-Mac; deko3d error callback **untested** |
 
 What `DkNvRenderer` does **not** do yet (each is a visible difference from NXVK, so deko3d cannot be the default):
@@ -59,7 +60,8 @@ What `DkNvRenderer` does **not** do yet (each is a visible difference from NXVK,
   backend. Correct, and every draw path of the title goes through it, but it is the slow path the Vulkan renderer left
   in rc7. The two vertex shaders compile with uam (2.2); the renderer side (raw attribute ring as a storage buffer,
   state blocks) is not written.
-- Specialised combiner variants: every draw uses the uber combiner (UBO interpreter).
+- Specialised combiners are selected from a pack (2.3) when one is installed; `tools/ngb install` does not build the
+  pack yet, so by default every draw uses the uber combiner (UBO interpreter).
 - Shadow-map stages (read as lit), the bump-env twin (stage drawn as a plain lookup), BC textures (Kelvin decodes DXT
   on the CPU), movie frames without the cache, the upload ring.
 - Internal resolution scale, MSAA, anisotropy, LOD-bias quality settings (`set_quality` is stored and ignored).
@@ -127,15 +129,20 @@ inside NXVK, so the two can differ in both.
   screen on this backend: `begin_prewarm_phase()` returns 0. (**untested** in the sense that matters: whether state
   changes and shader binds are cheap enough on the console is exactly what a console run has to show.)
 - deko3d has **no specialisation constants and no run-time compiler**. A specialised combiner is a separate DKSH built
-  with uam on the build machine. With today's list (878 recipes) that is up to 878 fragment programs compiled by
-  `ngb install` (the player's machine, like the lift), about 33 ms each for the trivial case above, so tens of
-  seconds, **measured-on-Mac for one empty variant only**. Unknown: the size of real variants, how many distinct
-  constant sets the 878 recipes hold (several recipes share one), the code-memory cost on the console.
+  with uam on the build machine: `scripts/gen-combiner-dksh-pack.py <dksh-dir> <recipes.bin> -o combiner-pack-dk.bin`.
+  **measured-on-Mac** (uam in the container, the rc11b shipped list): the list's 442 records hold **66 distinct
+  combiner constant sets**; all 66 compile; DKSH sizes 1.3 KB to 18 KB (median 5.6 KB), 450 KB for the pack; 3.2 s of
+  uam in total. So the pack is cheap to build with the package and small to ship. Whether the 66 programs draw
+  correctly, and what they save over the uber combiner, is **untested**.
+- The backend loads the pack from `<root>/cache/combiner-pack-dk.bin` (or `romfs:/ngb/`), keyed by the hash of the
+  specialised combiner's source the build was made from; a pack with another key is ignored. Per draw it looks the
+  configuration up (the same 138 constants the Vulkan path uses as specialisation constants) and binds that program,
+  else the uber combiner. `GFX_BACKEND ... combiner_programs=N` in the diag log says how many loaded. **untested**.
 - A combination the recipe list does not have cannot be compiled on the console. It draws with the uber combiner for
   the whole session (the Vulkan backend builds it in the background). So on deko3d the recipe list is a **coverage**
   list, not a warm-up hint: a missed recipe costs frame time, never correctness.
-- Cache format and version key: a deko3d shader pack would be keyed by (uam version, hash of the GLSL sources, hash of
-  the recipe list). It shares nothing with `pipelines.bin`. Not built yet.
+- Cache format and version key: the pack has its own format ("NGBD" v1) and key; it shares nothing with
+  `pipelines.bin`. The uam version is not in the key yet (one pinned image builds both sides today).
 - The pipeline-cache seed (`pipeline-seed.bin`) is Vulkan-only and ignored by this backend (`pipeline_seed_status()`
   is "none").
 
@@ -162,11 +169,11 @@ Order matters: each step is useless until the one before it has run on a console
 | d | `draw_ff` / `draw_vp` on the GPU, the upload ring, index generation | 3-5 days |
 | e | Shadow maps (depth image as texture), bump twin, BC textures, movie frames | 3-4 days |
 | f | Quality: scale, MSAA + resolve, anisotropy, dynamic resolution hooks | 2-3 days |
-| g | Specialised combiner pack built by `ngb install`, its cache key, loading and selection | 3-4 days |
+| g | Specialised combiner pack: built by `ngb install` and placed in the package (builder, key, loading and selection exist, untested) | 1-2 days |
 | h | Target and texture eviction within the memory budget, counters, GPU pass timing, overlay lines | 2-3 days |
 | i | Lab switch, docs, the same acceptance routes as NXVK, A/B on the console | 2-3 days |
 
-Total: about 22-34 working days, with a console in the loop for a, b and i at least. Without console turnarounds the
+Total: about 20-32 working days, with a console in the loop for a, b and i at least. Without console turnarounds the
 calendar time is unknown. This is the honest size of "deko3d at parity"; the first slice in PR 2 is a small part of it and has
 not run.
 
@@ -188,8 +195,8 @@ not change; deko3d can only help the CPU-side submission cost and compile hitche
   renders offscreen. Expected to work (separate layers of the display stack), **untested**.
 - **uam is old.** 2020 Mesa code generator, no updates. A miscompile in the 86 KB uber combiner would be ours to work
   around in GLSL; there is no second compiler.
-- **Memory.** Images come from 32 MiB blocks; the code block is 1 MiB (enough for the two shaders, not for a
-  specialised pack). The memory budget plan (`mem_budget.hpp`) does not know this backend yet.
+- **Memory.** Images come from 32 MiB blocks; the code block is 4 MiB (uber shaders plus the pack). The memory
+  budget plan (`mem_budget.hpp`) does not know this backend yet.
 - **Licence.** deko3d is linked statically. Upstream states zlib; the image's package metadata says "custom". To be
   confirmed and added to the notices before any build with the backend is delivered (`docs/ATTRIBUTION.md` row
   updated to "linked, licence to confirm"). uam (ISC, with Mesa code) is a build tool and is not shipped.
