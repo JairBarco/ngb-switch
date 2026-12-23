@@ -20,6 +20,10 @@
 //                        pacer's drift correction. Default sinc (24-tap Kaiser-windowed sinc, ~60 dB image rejection;
 //                        ADR 0039 addendum: +1.2 % of a core for the title's voices, +0.8 % for the pacer); linear is
 //                        the rc9 path (bit for bit the golden checksum), cubic a 4-tap Catmull-Rom.
+//   NGB_APU_TRAP=run     (rc11 lane C) a pending idle-voice trap no longer stops the voice processor on its own thread: the
+//                        frame plays on and the next idle voice is reported once the guest acknowledged the last one.
+//                        Without it every voice end stops all audio until the guest's interrupt handler runs (rc11
+//                        console: 88 s concealed in 30 min).
 // An unrecognised value is ignored (off) and named in `warn`.
 #pragma once
 #include <cstdlib>
@@ -39,13 +43,14 @@ struct ApuAbFlags {
     bool reverb = false;      // NGB_APU_REVERB=1
     bool reverb_off = false;  // NGB_APU_REVERB=0
     bool reverb_scene_off = false;  // NGB_APU_REVERB_SCENE=0
+    bool trap_run = false;          // NGB_APU_TRAP=run
     unsigned list_mute = 0;  // bit 0: 2D list, bit 1: 3D list, bit 2: multipass list
     static constexpr platform::Interp kDefaultSrc = platform::Interp::Sinc;
     platform::Interp src = kDefaultSrc;  // NGB_APU_SRC
     std::string warn;        // unrecognised values (for the boot log)
 
     bool any() const {
-        return pace_guest || feed_hold_off || bins_front || scalar || vp_guest || reverb || reverb_off || reverb_scene_off || list_mute || src != kDefaultSrc;
+        return pace_guest || feed_hold_off || bins_front || scalar || vp_guest || reverb || reverb_off || reverb_scene_off || trap_run || list_mute || src != kDefaultSrc;
     }
     std::string describe() const {
         std::string s;
@@ -58,6 +63,7 @@ struct ApuAbFlags {
         if (reverb) s += " NGB_APU_REVERB=1";
         if (reverb_off) s += " NGB_APU_REVERB=0";
         if (reverb_scene_off) s += " NGB_APU_REVERB_SCENE=0";
+        if (trap_run) s += " NGB_APU_TRAP=run";
         if (src == platform::Interp::Cubic) s += " NGB_APU_SRC=cubic";
         if (src == platform::Interp::Linear) s += " NGB_APU_SRC=linear";
         return s.empty() ? s : s.substr(1);
@@ -99,6 +105,10 @@ struct ApuAbFlags {
         if (const char* v = get("NGB_APU_REVERB_SCENE")) {
             if (is(v, "0")) f.reverb_scene_off = true;
             else if (*v && !is(v, "1")) f.warn += " NGB_APU_REVERB_SCENE=" + std::string(v);
+        }
+        if (const char* v = get("NGB_APU_TRAP")) {
+            if (is(v, "run")) f.trap_run = true;
+            else if (*v && !is(v, "stop")) f.warn += " NGB_APU_TRAP=" + std::string(v);
         }
         if (const char* v = get("NGB_APU_SRC")) {
             if (is(v, "cubic")) f.src = platform::Interp::Cubic;

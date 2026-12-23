@@ -211,8 +211,18 @@ public:
         uint64_t held_frames = 0, holds = 0, hold_timeouts = 0;       // voice frames held; holds; holds given up
         // ADR 0046 (the VP on its own thread): guest-fed voices paused while the guest thread is stalled; voice frames
         uint64_t stall_pauses = 0, stall_frames = 0;
+        // rc11 lane C: frames due on the VP thread that did not run (their time is gone: the output falls short of 48 kHz
+        // of real time and the pacer conceals the gap). By the front end's mode when the step stopped: trapped (an
+        // idle-voice trap the guest has not acknowledged yet; the FE mode bits include the halted bit), halted (the guest
+        // halted the FE), other (XCNTMODE off, no voice table).
+        uint64_t lost_trapped = 0, lost_halted = 0, lost_other = 0;
     };
     const FeedStats& feed_stats() const { return feed_; }
+    // rc11 lane C (NGB_APU_TRAP=run, VP thread only; off by default): a pending idle-voice trap no longer stops the voice
+    // processor. The trapping frame plays on; while the trap waits for the guest, further idle voices are skipped (each is
+    // reported once the guest acknowledges the one before, as now). Off: the VP stops at the trap until the guest clears it.
+    void set_trap_run(bool on) { trap_run_ = on; }
+    bool trap_run() const { return trap_run_; }
     void set_feed_hold(bool on) { feed_hold_ = on; }
     void set_feed_resume_frames(uint32_t n) { feed_resume_ = n; }  // default kResumeFrames (harness A/B)
     bool feed_hold() const { return feed_hold_; }
@@ -245,6 +255,7 @@ private:
     bool vp_runnable() const;
     bool vp_frame();  // false: the front end trapped
     bool vp_frame_lists();
+    void idle_voice_trap(uint32_t v);  // SE2FE_IDLE_VOICE: the FE trapped, the trap interrupt raised
     ApuVoiceFrame tap_frame(uint32_t v, uint32_t fmt, uint32_t frac, double step_per_frame) const;
     void vp_voice(uint32_t v);
 
@@ -282,6 +293,7 @@ private:
     uint64_t list_voices_[3] = {0, 0, 0};
     FeedStats feed_;
     bool feed_hold_ = false;
+    bool trap_run_ = false;
     uint32_t feed_resume_ = kResumeFrames;
     unsigned list_mute_ = 0, cur_list_ = 0;
     uint64_t vp_frames_ = 0, vp_methods_ = 0, voices_on_ = 0, voices_ended_ = 0, notifies_ = 0, traps_ = 0;

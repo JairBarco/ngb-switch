@@ -265,9 +265,9 @@ int ngb_boot_apu_voices(unsigned long long* out) {
 }
 
 int ngb_boot_apu_feed(unsigned long long* out) {
-    uint64_t v[9];
+    uint64_t v[ngb::boot::kApuFeedCounters];
     ngb::boot::apu_feed_counters(v);
-    for (int i = 0; i < 9; ++i) out[i] = v[i];
+    for (int i = 0; i < ngb::boot::kApuFeedCounters; ++i) out[i] = v[i];
     return ngb::boot::live_counters().running ? 1 : 0;
 }
 

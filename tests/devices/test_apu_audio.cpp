@@ -1137,6 +1137,76 @@ TEST(vp_thread_plays_through_a_guest_thread_stall) {
     CHECK(loud > frames * Apu::kSamplesPerFrame / 2);
 }
 
+// rc11 lane C: an idle-voice trap the guest is slow to acknowledge. Off (the default), the VP thread stops at the trap
+// (FE mode trapped includes the halted bit) and that time is lost; NGB_APU_TRAP=run plays on, reports the trap once, and
+// reports the next idle voice only after the guest cleared the first.
+namespace {
+struct TrapRun {
+    uint64_t frames = 0, traps = 0, lost = 0;
+    size_t loud = 0;
+};
+TrapRun run_unacked_trap(bool trap_run) {
+    Rig r;
+    constexpr int kPeriod = 480;
+    for (int i = 0; i < kPeriod; ++i) wr16(kData + 2 * i, int16_t(std::lround(8000.0 * std::sin(2 * kPi * i / kPeriod))));
+    r.voice(70, Rig::fmt(1, 1, false, true, 1), 0, 0, kPeriod - 1, 0, kFront, kBoth);
+    r.voice(71, Rig::fmt(1, 1, false, true, 1), 0, 0, kPeriod - 1, 0, kFront, kBoth);
+    r.voice(72, Rig::fmt(1, 1, false, true, 1), 0, 0, kPeriod - 1, 0, kFront, kBoth);
+    r.m(Apu::kMVoiceOff, 71);  // off, still linked (72 -> 71 -> 70): the driver wants to hear about it
+    r.m(Apu::kMVoiceOff, 72);
+    r.w(Apu::kFeTForce1, Apu::kForceIdleVoice);
+    g_sim_guest = 0;
+    r.apu.set_clock(Apu::Clock{nullptr, &sim_guest});
+    r.apu.set_pace_clock(Apu::Clock{nullptr, &real_wall});
+    r.apu.set_trap_run(trap_run);
+    CHECK(r.apu.start_vp_thread(nullptr, nullptr, nullptr));
+    const uint64_t f0 = r.apu.vp_frames();
+    const auto t0 = std::chrono::steady_clock::now();
+    while (std::chrono::steady_clock::now() - t0 < std::chrono::milliseconds(200)) {  // the guest does not acknowledge
+        r.audio.drain();
+        std::this_thread::sleep_for(std::chrono::microseconds(500));
+    }
+    r.apu.stop_vp_thread();
+    TrapRun o;
+    o.frames = r.apu.vp_frames() - f0;
+    o.traps = r.apu.vp_traps();
+    o.lost = r.apu.feed_stats().lost_trapped;
+    CHECK(r.apu.feed_stats().lost_halted == 0 && r.apu.feed_stats().lost_other == 0);
+    uint32_t fe = 0;
+    {
+        uint64_t v = 0;
+        Apu::mmio_read(&r.apu, Apu::kFeCtl, 4, v);
+        fe = static_cast<uint32_t>(v);
+    }
+    CHECK((fe & Apu::kFeCtlModeMask) == Apu::kFeCtlTrapped);
+    uint64_t param = 0;
+    Apu::mmio_read(&r.apu, Apu::kFeDecParam, 4, param);
+    CHECK(param == 72);  // the first idle voice in list order; 71 waits for the acknowledgement
+    r.audio.drain();
+    r.audio.flush();
+    for (size_t i = 0; i < r.cap.frames(); ++i) o.loud += r.cap.l(i) != 0;
+    return o;
+}
+}  // namespace
+
+TEST(vp_thread_idle_voice_trap_stops_the_voice_processor_by_default) {
+    const TrapRun o = run_unacked_trap(false);
+    std::printf("  trap stop: %llu VP frames, %llu traps, %llu frames lost\n", (unsigned long long)o.frames,
+                (unsigned long long)o.traps, (unsigned long long)o.lost);
+    CHECK(o.traps == 1 && o.frames == 1);  // the trapping frame, then nothing until the guest clears the trap
+    CHECK(o.lost > 100);                   // about 300 frames in 200 ms
+    CHECK(o.loud == 0);                    // voice 70 sits after the idle voice: not even the first frame reached it
+}
+
+TEST(vp_thread_trap_run_plays_on_through_an_unacknowledged_trap) {
+    const TrapRun o = run_unacked_trap(true);
+    std::printf("  trap run: %llu VP frames, %llu traps, %llu frames lost\n", (unsigned long long)o.frames,
+                (unsigned long long)o.traps, (unsigned long long)o.lost);
+    CHECK(o.traps == 1 && o.lost == 0);
+    CHECK(double(o.frames) > 0.8 * 200e6 / Apu::kFrameNs);
+    CHECK(o.loud > o.frames * Apu::kSamplesPerFrame / 2);
+}
+
 // ADR 0046: a guest-fed ring (the guest rewrites it while it plays) pauses while the guest thread is stalled (no
 // frame() for kGuestStallNs) and plays on when it is back: no hold, no replay; a static voice plays through the stall.
 TEST(vp_thread_pauses_guest_fed_voices_while_the_guest_is_stalled) {
