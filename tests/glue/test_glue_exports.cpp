@@ -485,6 +485,35 @@ TEST(timers_signal_guest_objects_and_queue_their_dpcs) {
     }
 }
 
+TEST(practically_infinite_due_times_never_wrap_into_the_past) {
+    // RC12 3.2: a guest "forever" (INT64_MIN, or a relative/absolute time whose x100 overflows) must stay in the future.
+    // The adapter computed now - due * 100 for the timer's due time: signed overflow (UBSan), and a wrapped value.
+    FOR_EACH_BACKEND(b) {
+        Env e(b);
+        LeakGuard lg(e);
+        const uint32_t t1 = e.buf(0x28), t2 = e.buf(0x28), ev = e.buf(16);
+        const RunResult r = e.boot([&](ngb_guest_ctx&, const uint32_t*, uint32_t) {
+            e.k.KeInitializeTimerEx(t1, 0);
+            e.k.KeInitializeTimerEx(t2, 0);
+            e.k.KeInitializeEvent(ev, 1, 0);
+            CHECK(e.k.KeSetTimer(t1, INT64_MIN, 0) == 0);
+            CHECK(e.k.KeSetTimer(t2, -(INT64_MAX / 50), 0) == 0);
+            const uint64_t t0 = e.a.interrupt_time();
+            // Neither fires: a 50 ms wait on the first times out after exactly 50 ms.
+            CHECK(e.k.KeWaitForSingleObject(t1, 0, 0, 0, e.i64(-ms100(50))) == st::TIMEOUT);
+            CHECK(e.k.KeWaitForSingleObject(t2, 0, 0, 0, e.i64(0)) == st::TIMEOUT);
+            CHECK(e.a.interrupt_time() - t0 == static_cast<uint64_t>(ms100(50)));
+            CHECK(e.k.KeCancelTimer(t1) == 1 && e.k.KeCancelTimer(t2) == 1);
+            // A wait with an INT64_MIN timeout is a wait without end: a timer satisfies it.
+            CHECK(e.k.KeSetTimer(t1, -ms100(3), 0) == 0);
+            CHECK(e.k.KeWaitForSingleObject(t1, 0, 0, 0, e.i64(INT64_MIN)) == st::WAIT_0);
+            return 0u;
+        });
+        CHECK(r == RunResult::AllExited);
+        lg.check();
+    }
+}
+
 TEST(cancelling_a_timer_whose_expiry_is_already_queued_is_safe) {
     // A device callback (or guest DPC) earlier in the same service pass cancels a KTIMER whose expiry callback is
     // already queued behind it: the callback must see a retired record, not freed memory (ASan checks).

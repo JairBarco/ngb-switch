@@ -1081,6 +1081,19 @@ LiveCounters live_counters() {
 
 int64_t guest_ms() { return g && g->sched ? g->sched->now_ns() / 1000000 : 0; }
 
+GuestClock guest_clock() {
+    GuestClock c;
+    if (!g || !g->sched) return c;
+    c.guest_ns = g->sched->now_ns();
+    const sched::Scheduler::LiveClock l = g->sched->live_clock();
+    c.idle_ns = l.idle_ns;
+    c.device_wait_ns = l.device_wait_ns;
+    c.device_waits = l.device_waits;
+    c.device_wait_timeouts = l.device_wait_timeouts;
+    c.device_hold_releases = l.device_hold_releases;
+    return c;
+}
+
 void set_game_speed_mode(rt::GameSpeedMode m) {
     if (g) g->gs_mode_req.store(static_cast<int>(m), std::memory_order_release);
 }
