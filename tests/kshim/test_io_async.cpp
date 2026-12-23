@@ -60,8 +60,12 @@ struct AsyncEnv : Env {
 TEST(overlapped_read_pends_then_completes_with_event_and_iosb) {
     AsyncEnv e;
     CHECK(e.k.io_stats().async_enabled);
+    const uint64_t opens0 = e.k.io_stats().opens;
     const uint32_t h = e.open("D:\\Media\\big.dat", 0), ev = e.event();
     CHECK(h != 0);
+    // rc12: every open is counted with its host time (open_ms in the IO line)
+    CHECK(e.k.io_stats().opens == opens0 + 1);
+    CHECK(e.k.io_stats().max_open_ns <= e.k.io_stats().open_ns && e.k.io_summary().find(" open_ms=") != std::string::npos);
     e.k.NtSetEvent(ev, 0);  // NT resets the event when the request is queued
     NTSTATUS s;
     const auto r = e.issue(h, ev, 0, 0, 1000, 70000, &s);
