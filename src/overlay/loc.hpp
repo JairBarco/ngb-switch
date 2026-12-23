@@ -47,6 +47,7 @@ namespace ngb::overlay {
     X(UpscalingPerfOnly, "Performance preset only", "Solo con el ajuste Rendimiento") \
     X(MovieUpscaling, "Movie upscaling (FSR 1)", "Escalado de vídeos (FSR 1)") \
     X(Stable30, "Stable 30 (adaptive, EXPERIMENTAL)", "30 estable (adaptativo, EXPERIMENTAL)") \
+    X(Even30, "Even 30 pacing (EXPERIMENTAL)", "Ritmo 30 uniforme (EXPERIMENTAL)") \
     X(LowerDetail, "Lower detail under load", "Menos detalle bajo carga") \
     X(Hud, "HUD", "HUD") \
     X(MasterVolume, "Master volume", "Volumen general") \
