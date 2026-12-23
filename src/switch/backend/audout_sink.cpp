@@ -27,6 +27,7 @@ bool AudoutSink::init(platform::AudioPacer* pacer) {
     if (R_FAILED(rc_)) return false;
     started_ = true;
     for (int i = 0; i < kBuffers; ++i) audoutAppendAudioOutBuffer(&bufs_[i]);  // silence primes the queue
+    mon_.poll(static_cast<int64_t>(armTicksToNs(armGetSystemTick())), 0, kBuffers);
     return true;
 }
 
@@ -45,10 +46,21 @@ int AudoutSink::poll() {
     AudioOutBuffer* released = nullptr;
     u32 count = 0;
     audoutGetReleasedAudioOutBuffer(&released, &count);
+    unsigned held_before = 0;
     for (int i = 0; i < kBuffers; ++i) {
         bool held = true;
-        if (R_FAILED(audoutContainsAudioOutBuffer(&bufs_[i], &held))) continue;
-        if (!held && submit(bufs_[i])) ++n;
+        if (R_FAILED(audoutContainsAudioOutBuffer(&bufs_[i], &held))) {
+            ++held_before;  // unknown: not counted as an empty queue
+            continue;
+        }
+        if (held) ++held_before;
+        else if (submit(bufs_[i])) ++n;
+    }
+    const int64_t now = static_cast<int64_t>(armTicksToNs(armGetSystemTick()));
+    mon_.poll(now, held_before, static_cast<unsigned>(n));
+    if ((polls_++ & 0xFF) == 0) {  // the device's own played-sample counter, about four times a second
+        u64 played = 0;
+        if (R_SUCCEEDED(audoutGetAudioOutPlayedSampleCount(&played))) mon_.played(now, played);
     }
     return n;
 }
