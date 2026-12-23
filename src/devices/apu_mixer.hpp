@@ -51,12 +51,17 @@ public:
     static int attenuation_to_mb(uint32_t att12);
     static float slot_gain(uint32_t att12);
     // The eight (bin, attenuation) slots of a record.
-    static void slots(const ApuVoiceFrame& f, uint8_t bins[8], uint16_t att[8]);
+    // hrtf = false: a 3D voice keeps its own mixbins for slots 0-3 (NGB_APU_ISO=nohrtf).
+    static void slots(const ApuVoiceFrame& f, uint8_t bins[8], uint16_t att[8], bool hrtf = true);
     // Stereo weights of a mixbin (see the header comment).
     static void bin_weights(unsigned bin, float* l, float* r);
 
     // A/B (apu_ab.hpp, default off): only mixbins 0-2 weigh in, scaled so the loudest side keeps the loudest slot's gain.
     void set_front_bins_only(bool on) { front_only_ = on; }
+    // Isolation switches (NGB_APU_ISO, apu_ab.hpp; default off): nohrtf routes 3D voices by their own mixbins; flat
+    // plays every audible voice at kFlatGain on both sides.
+    static constexpr float kFlatGain = 0.25f;  // -12 dB
+    void set_iso(bool nohrtf, bool flat) { iso_nohrtf_ = nohrtf; iso_flat_ = flat; }
 
     // Room reverb (ADR 0047; NGB_APU_REVERB / the Settings toggle, default off). Off: the mix is bit for bit the one
     // before it. Audio thread only (ApuAudio applies a live change between frames).
@@ -171,6 +176,7 @@ private:
     bool declick_ = false;
     AdpcmCache adpcm_[kMaxVoices];
     bool front_only_ = false;
+    bool iso_nohrtf_ = false, iso_flat_ = false;
     bool reverb_on_ = false;
     I3dl2Reverb reverb_;
     float send_[kFrame] = {};

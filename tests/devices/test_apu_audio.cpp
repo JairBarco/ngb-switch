@@ -713,6 +713,48 @@ TEST(front_bins_flag_weights_only_bins_0_to_2_scaled_to_unity) {
     }
 }
 
+// NGB_APU_ISO (RC12 spec 4.2): isolation switches.
+TEST(iso_flags_route_3d_voices_by_their_own_bins_and_flatten_gains) {
+    // nohrtf: a 3D voice (index < 64) keeps the mixbins of its own slots 0-3 instead of the HRTF submix bins.
+    {
+        dev::ApuVoiceFrame f{};
+        f.voice = 5;
+        f.vbin = 0u | 1u << 5 | 4u << 10 | 5u << 16 | 6u << 21 | 7u << 26;
+        const uint8_t hb[4] = {8, 9, 8, 9};
+        for (int i = 0; i < 4; ++i) f.hrtf_bins[i] = hb[i];
+        uint8_t bins[8];
+        uint16_t att[8];
+        dev::ApuMixer::slots(f, bins, att);
+        CHECK(bins[0] == 8 && bins[1] == 9 && bins[2] == 8 && bins[3] == 9 && bins[4] == 6 && bins[5] == 7);
+        dev::ApuMixer::slots(f, bins, att, false);
+        CHECK(bins[0] == 0 && bins[1] == 1 && bins[2] == 4 && bins[3] == 5 && bins[4] == 6 && bins[5] == 7);
+        f.voice = 64;  // a 2D voice never used them
+        dev::ApuMixer::slots(f, bins, att);
+        CHECK(bins[0] == 0 && bins[3] == 5);
+    }
+    // flat: one gain on both sides whatever the bins and attenuations say; a silent voice stays silent.
+    {
+        dev::ApuAudio::Options off, flat;
+        flat.iso_flat = true;
+        OneVoice a(off, 4, -1), b(flat, 4, -1);  // rear left only, 0 dB, samples of 1000
+        CHECK(a.cap.l(5) == 1000 && a.cap.r(5) == 0);
+        CHECK(b.cap.l(5) == 250 && b.cap.r(5) == 250);
+        OneVoice c(flat, 0, 1);  // front left and right: the same
+        CHECK(c.cap.l(5) == 250 && c.cap.r(5) == 250);
+    }
+    // The flag.
+    auto one = [](const char* key, const char* val) {
+        return dev::ApuAbFlags::parse([&](const char* k) -> const char* { return std::strcmp(k, key) == 0 ? val : nullptr; });
+    };
+    CHECK(one("NGB_APU_ISO", "nohrtf").iso_nohrtf && !one("NGB_APU_ISO", "nohrtf").iso_flat);
+    CHECK(one("NGB_APU_ISO", "nohrtf,flat").iso_flat && one("NGB_APU_ISO", "nohrtf,flat").describe() == "NGB_APU_ISO=nohrtf,flat");
+    CHECK(one("NGB_APU_ISO", "flat").describe() == "NGB_APU_ISO=flat" && one("NGB_APU_ISO", "flat").any());
+    CHECK(!one("NGB_APU_ISO", "flat,bogus").any() && one("NGB_APU_ISO", "flat,bogus").warn == "NGB_APU_ISO=flat,bogus");
+    dev::ApuAudio::Options o;
+    o.apply(one("NGB_APU_ISO", "nohrtf,flat"));
+    CHECK(o.iso_nohrtf && o.iso_flat);
+}
+
 TEST(list_flags_mute_lists_in_the_output_but_the_processor_still_runs_them) {
     auto run = [](unsigned mask, std::vector<int16_t>* out, uint64_t* counts) {
         Capture cap;

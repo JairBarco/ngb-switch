@@ -39,6 +39,15 @@
 //                        and one that stops at a high level decays over one frame instead of cutting: the gain_steps /
 //                        hard_starts / hard_stops events of the APU_MIX counters no longer click. Off: the mix is bit for
 //                        bit the shipped one.
+//   NGB_APU_ISO=nohrtf|flat[,..]   (RC12 spec 4.2) isolation switches, to find a faulty stage, not to ship:
+//                        nohrtf: 3D voices (0-63) are routed by their own mixbins like 2D voices instead of the HRTF
+//                        submix bins of slots 0-3 (the xemu #2343 lead: a level problem that goes away without HRTF);
+//                        flat: every audible voice plays at one fixed gain (-12 dB) on both sides, whatever its
+//                        attenuations and mixbins say (per-voice attenuation and routing out of the picture).
+//                        The other stages have their switch already: room reverb NGB_APU_REVERB=0, the 3D list
+//                        NGB_APU_LISTS=no3d, adaptive resampling NGB_APU_DRIFT=off, the pitch kernel NGB_APU_SRC. The
+//                        mixer applies no HRTF filter, no per-voice filter and no envelope, so there is nothing to
+//                        switch off there.
 // An unrecognised value is ignored (off) and named in `warn`.
 #pragma once
 #include <cstdlib>
@@ -68,10 +77,11 @@ struct ApuAbFlags {
     bool drift_v2 = false;   // NGB_APU_DRIFT=v2
     bool drift_off = false;  // NGB_APU_DRIFT=off
     bool declick = false;    // NGB_APU_DECLICK=1
+    bool iso_nohrtf = false, iso_flat = false;  // NGB_APU_ISO
     std::string warn;        // unrecognised values (for the boot log)
 
     bool any() const {
-        return pace_guest || feed_hold_off || bins_front || scalar || vp_guest || reverb || reverb_off || reverb_scene_off || !trap_run || stall_ms != kDefaultStallMs || list_mute || src != kDefaultSrc || conceal_fade || drift_v2 || drift_off || declick;
+        return pace_guest || feed_hold_off || bins_front || scalar || vp_guest || reverb || reverb_off || reverb_scene_off || !trap_run || stall_ms != kDefaultStallMs || list_mute || src != kDefaultSrc || conceal_fade || drift_v2 || drift_off || declick || iso_nohrtf || iso_flat;
     }
     std::string describe() const {
         std::string s;
@@ -92,6 +102,7 @@ struct ApuAbFlags {
         if (drift_v2) s += " NGB_APU_DRIFT=v2";
         if (drift_off) s += " NGB_APU_DRIFT=off";
         if (declick) s += " NGB_APU_DECLICK=1";
+        if (iso_nohrtf || iso_flat) s += std::string(" NGB_APU_ISO=") + (iso_nohrtf ? "nohrtf" : "") + (iso_nohrtf && iso_flat ? "," : "") + (iso_flat ? "flat" : "");
         return s.empty() ? s : s.substr(1);
     }
 
@@ -159,6 +170,22 @@ struct ApuAbFlags {
         if (const char* v = get("NGB_APU_DECLICK")) {
             if (is(v, "1")) f.declick = true;
             else if (*v && !is(v, "0")) f.warn += " NGB_APU_DECLICK=" + std::string(v);
+        }
+        if (const char* v = get("NGB_APU_ISO")) {
+            std::string rest = v;
+            bool bad = false;
+            while (!rest.empty()) {
+                const size_t comma = rest.find(',');
+                const std::string tok = rest.substr(0, comma);
+                rest = comma == std::string::npos ? std::string() : rest.substr(comma + 1);
+                if (tok == "nohrtf") f.iso_nohrtf = true;
+                else if (tok == "flat") f.iso_flat = true;
+                else if (!tok.empty()) bad = true;
+            }
+            if (bad) {
+                f.iso_nohrtf = f.iso_flat = false;
+                f.warn += " NGB_APU_ISO=" + std::string(v);
+            }
         }
         if (!f.warn.empty()) f.warn = f.warn.substr(1);
         return f;
