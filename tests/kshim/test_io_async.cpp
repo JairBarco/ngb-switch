@@ -60,8 +60,12 @@ struct AsyncEnv : Env {
 TEST(overlapped_read_pends_then_completes_with_event_and_iosb) {
     AsyncEnv e;
     CHECK(e.k.io_stats().async_enabled);
+    const uint64_t opens0 = e.k.io_stats().opens;
     const uint32_t h = e.open("D:\\Media\\big.dat", 0), ev = e.event();
     CHECK(h != 0);
+    // rc12: every open is counted with its host time (open_ms in the IO line)
+    CHECK(e.k.io_stats().opens == opens0 + 1);
+    CHECK(e.k.io_stats().max_open_ns <= e.k.io_stats().open_ns && e.k.io_summary().find(" open_ms=") != std::string::npos);
     e.k.NtSetEvent(ev, 0);  // NT resets the event when the request is queued
     NTSTATUS s;
     const auto r = e.issue(h, ev, 0, 0, 1000, 70000, &s);
@@ -176,6 +180,24 @@ TEST(stopped_worker_cancels_and_teardown_with_reads_outstanding_is_clean) {
         const uint32_t th = t.open("D:\\Media\\big.dat", 0), tev = t.event();
         for (int i = 0; i < 3; ++i) t.issue(th, tev, 0, 0, uint64_t(i) * 1000, 50000, &s);
         CHECK(s == st::PENDING);
+    }
+}
+
+TEST(file_closes_are_counted_even_after_the_io_state_is_gone) {
+    // RC12 5.1: host closes of file objects with their host time; a handle still open at kernel teardown closes after
+    // the I/O state is gone (the object manager outlives it) and must not touch freed memory.
+    AsyncEnv e;
+    const uint64_t c0 = e.k.io_stats().closes;
+    const uint32_t h = e.open("D:\\Media\\small.dat", 0);
+    CHECK(h != 0);
+    CHECK(e.k.io_stats().closes == c0);
+    CHECK(e.k.NtClose(h) == st::SUCCESS);
+    const auto s = e.k.io_stats();
+    CHECK(s.closes == c0 + 1 && s.max_close_ns <= s.close_ns);
+    CHECK(e.k.io_summary().find(" max_close_ms=") != std::string::npos);
+    {
+        AsyncEnv t;
+        CHECK(t.open("D:\\Media\\small.dat", 0) != 0);
     }
 }
 

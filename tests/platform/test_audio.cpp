@@ -11,6 +11,7 @@
 #include "../../src/platform/adpcm_xbox.hpp"
 #include "../../src/platform/audio_mixer.hpp"
 #include "../../src/platform/audio_resample.hpp"
+#include "../../src/platform/audio_device_stats.hpp"
 #include "../../src/platform/audio_pacer.hpp"
 #include "../../src/platform/audio_ring.hpp"
 #include "../../src/platform/audio_sink.hpp"
@@ -690,4 +691,42 @@ TEST(pacer_starvation_fades_out_and_restarts_with_a_fade_in) {
     int16_t out[64];
     p.read(out, 32);
     CHECK(p.stats().concealed_frames == 0 && p.stats().played_frames == 0 && out[0] == 0);
+}
+
+// ---- device queue monitor (RC12 4.1 stage 6: the device's own queue running dry is invisible to the pacer) ----
+TEST(device_queue_monitor_counts_a_dry_queue_and_the_time_it_was_empty) {
+    DeviceQueueMonitor m(512);
+    const int64_t ms = 1000000;
+    m.poll(0, 0, 4);                // priming: nothing queued before the first submission is not a dry queue
+    CHECK(m.stats().dry_polls == 0);
+    m.poll(11 * ms, 3, 1);          // one buffer played, refilled
+    m.poll(22 * ms, 3, 1);
+    CHECK(m.stats().dry_polls == 0 && m.stats().min_held == 3);
+    // The feeder is late by 60 ms: four buffers (42.67 ms) cannot cover it, the device was silent for 17.3 ms at least.
+    m.poll(82 * ms, 0, 4);
+    DeviceQueueMonitor::Stats s = m.stats();
+    CHECK(s.dry_polls == 1 && s.min_held == 0);
+    CHECK(s.max_poll_gap_ns == 60 * ms);
+    CHECK(s.dry_ns > 17 * ms && s.dry_ns < 18 * ms);
+    CHECK(s.submitted_frames == 10 * 512);
+    CHECK(s.polls == 4);
+    // A poll that finds the queue empty but within what was queued (it drained exactly) counts dry, with no dry time.
+    m.poll(120 * ms, 0, 4);
+    CHECK(m.stats().dry_polls == 2 && m.stats().dry_ns == s.dry_ns);
+}
+
+TEST(device_queue_monitor_reports_played_against_wall_time) {
+    DeviceQueueMonitor m(512);
+    CHECK(!m.stats().played_valid);
+    CHECK(DeviceQueueMonitor::format(m.stats()) ==
+          "AUDIO_DEV polls=0 dry_polls=0 dry_ms=0.0 min_held=0 max_poll_gap_ms=0.0 submitted_ms=0.0 played_ms=-1.0 wall_ms=-1.0 "
+          "shortfall_ms=-1.0");
+    m.played(1000000000, 96000);             // the origin: counts from here
+    m.played(2000000000, 96000 + 47040);     // one second of wall time, 980 ms played: 20 ms were not sound
+    const DeviceQueueMonitor::Stats s = m.stats();
+    CHECK(s.played_valid && s.played_frames == 47040 && s.wall_ns == 1000000000);
+    m.poll(0, 0, 4);
+    CHECK(DeviceQueueMonitor::format(m.stats()) ==
+          "AUDIO_DEV polls=1 dry_polls=0 dry_ms=0.0 min_held=0 max_poll_gap_ms=0.0 submitted_ms=42.7 played_ms=980.0 wall_ms=1000.0 "
+          "shortfall_ms=20.0");
 }

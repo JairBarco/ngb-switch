@@ -153,6 +153,25 @@ TEST(cache_hits_and_lru_eviction) {
     CHECK(e.z.stats().direct == 1);
 }
 
+TEST(requested_physical_and_decoded_bytes_are_counted) {
+    // RC12 5.1: a small read asks for few bytes but reads and decodes a whole stored block; a cache hit reads and
+    // decodes nothing more. The host time inside zstd and inside read() is counted.
+    ZEnv e(4);
+    const std::string data = zt::synth(2 * BS, 'q', 4);
+    const std::string packed = zt::pack(data, 3);
+    e.mem.put_file("sd/game/q.bin", packed);
+    CHECK(e.read("sd/game/q.bin", 10, 100) == data.substr(10, 100));
+    ZpackStats s = e.z.stats();
+    CHECK(s.reads == 1 && s.bytes_requested == 100);
+    CHECK(s.bytes_decoded == BS);
+    CHECK(s.bytes_physical > 0 && s.bytes_physical < packed.size());   // one stored block, not the container
+    CHECK(s.read_ns > 0 && s.max_read_ns == s.read_ns);
+    const uint64_t phys = s.bytes_physical;
+    CHECK(e.read("sd/game/q.bin", 200, 50) == data.substr(200, 50));   // same block: a hit
+    s = e.z.stats();
+    CHECK(s.reads == 2 && s.bytes_requested == 150 && s.bytes_physical == phys && s.bytes_decoded == BS);
+}
+
 namespace {
 // Forwards to a MemVfs and counts the calls a header probe makes.
 struct CountingVfs final : IVfs {
