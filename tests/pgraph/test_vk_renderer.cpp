@@ -53,6 +53,16 @@ int main() {
             Image img;
             ok = ok && ngbt_nv::run(s, vk, &img) && img.w > 21 && img.px(21, 15)[0] == (bump ? 0x30 : 0xE0) &&
                  img.px(9, 15)[1] == (bump ? 0xFF : 0x40);
+            // The combiner reads the du/dv stage itself over a flat map (the rc11 red lake): black, not red.
+            ngbt_nv::Stream d = ngbt_nv::scene_bumpenv(bump != 0, true);
+            Image di;
+            ok = ok && ngbt_nv::run(d, vk, &di) && di.w > 21 && di.px(21, 15)[0] == 0 && di.px(21, 15)[1] == 0 &&
+                 di.px(21, 15)[2] == 0;
+        }
+        {   // BUMPENVMAP_LUMINANCE over the G8B8 map: the bumped texel's red 0x30 times 0.75 (the CPU reference's 0x24).
+            ngbt_nv::Stream l = ngbt_nv::scene_bumpenv(true, false, true);
+            Image li;
+            ok = ok && ngbt_nv::run(l, vk, &li) && li.w > 21 && std::abs(int(li.px(21, 15)[0]) - 0x24) <= 1;
         }
         std::printf("  bump-env stage offsets its lookup: %s\n", ok ? "ok" : "FAIL");
         if (!ok) ++failed;

@@ -86,8 +86,10 @@ void texel(Kind k, const std::uint8_t* p, std::uint8_t* o) {
     case kA8B8G8R8: o[0] = p[0]; o[1] = p[1]; o[2] = p[2]; o[3] = p[3]; break;
     case kB8G8R8A8: o[0] = p[1]; o[1] = p[2]; o[2] = p[3]; o[3] = p[0]; break;
     case kR8G8B8A8: o[0] = p[3]; o[1] = p[2]; o[2] = p[1]; o[3] = p[0]; break;
-    // Signed bytes kept as they are (NvTexture::snorm): r = a = 1 (127), g = G, b = B ((U) for r and a).
-    case kG8B8: o[0] = 127; o[1] = p[1]; o[2] = p[0]; o[3] = 127; break;
+    // Signed bytes kept as they are (NvTexture::snorm): r = 0, g = G, b = B, a = 1 (127). A bump-env stage reads only
+    // (b, g). r is 0, not 1: a combiner that also reads the du/dv stage itself (the level-2 lake) must not get a
+    // constant red (rc11 console, flat red water); 0 is the colour rc10 gave it (undecoded). (U) for r and a.
+    case kG8B8: o[0] = 0; o[1] = p[1]; o[2] = p[0]; o[3] = 127; break;
     default: o[0] = o[1] = o[2] = o[3] = 0; break;
     }
 }

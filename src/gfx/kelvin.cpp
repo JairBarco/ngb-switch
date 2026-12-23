@@ -1073,6 +1073,12 @@ NvTexStage Kelvin::texture_stage(int i, unsigned mode) {
             st.bump.input = static_cast<int>(std::min<unsigned>(in, static_cast<unsigned>(i - 1)));
             // A source that is not a signed format has its bytes read as two's complement by the bump stage.
             st.bump.src_signed = nv_tex_signed((tex_[static_cast<std::size_t>(st.bump.input)].format >> 8) & 0xFF);
+            // A SZ_G8B8 source has no luminance (its r decodes to 0, see nv_texture.cpp): the luminance factor keeps
+            // the value it had when r decoded to 1, clamp(scale + offset), folded into the offset.
+            if (mode == 7 && st.bump.src_signed) {
+                st.bump.offset = st.bump.scale + st.bump.offset;
+                st.bump.scale = 0;
+            }
             ++bump_stages_;
             break;
         }
