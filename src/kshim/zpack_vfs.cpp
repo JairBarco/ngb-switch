@@ -254,7 +254,9 @@ ZpackVfs::ZpackVfs(IVfs& inner, std::vector<std::string> prefixes, size_t cache_
     : ZpackVfs(inner, std::move(prefixes), legacy_options(cache_blocks), diag) {}
 
 ZpackVfs::ZpackVfs(IVfs& inner, std::vector<std::string> prefixes, const ZpackOptions& opt, Diag* diag)
-    : inner_(inner), prefixes_(std::move(prefixes)), opt_(opt), diag_(diag), cache_(opt.cache_bytes, opt.hot_bytes) {}
+    : inner_(inner), prefixes_(std::move(prefixes)), opt_(opt), diag_(diag), cache_(opt.cache_bytes, opt.hot_bytes) {
+    if (opt_.request_states) req_.reset(new io::RequestTable(opt_.req_cfg));
+}
 
 ZpackVfs::~ZpackVfs() {
     {
@@ -286,6 +288,10 @@ ZpackStats ZpackVfs::stats() const {
     s.bytes_physical = phys_bytes_.load(std::memory_order_relaxed);
     s.bytes_decoded = decoded_bytes_.load(std::memory_order_relaxed);
     s.decode_ns = decode_ns_.load(std::memory_order_relaxed);
+    if (req_) {
+        s.req_on = true;
+        s.req = req_->stats();
+    }
     const io::CacheStats& c = cache_.stats();
     s.prefetch_used = c.prefetch_used;
     s.prefetch_wasted = c.prefetch_wasted;
@@ -884,6 +890,10 @@ VfsError ZpackVfs::read(Fd fd, uint64_t off, void* dst, uint32_t len, uint32_t& 
                 // The other decode failed or its block was not kept (direct, or too big for a tier): decode here.
             }
             pending_[key] = Pend::InFlight;  // a queued read-ahead of this block now skips it
+            if (req_) {  // a demand: coalesces with (and upgrades) a queued read-ahead of the block
+                req_->submit(key, io::ReqClass::Demand, blen);
+                req_->advance(key, io::ReqState::Reading);
+            }
             // A reference block is always cached under its own key (ADR 0034 3.4); plain and duplicate blocks decode direct.
             const bool direct = in == 0 && n == blen && !c.hot && c.h.table[i].kind != zpack::kKindRef;
             std::vector<uint8_t> buf;
@@ -900,6 +910,10 @@ VfsError ZpackVfs::read(Fd fd, uint64_t off, void* dst, uint32_t len, uint32_t& 
             give_ctx(dc);
             pending_.erase(key);
             cv_.notify_all();
+            if (req_) {
+                req_->advance(key, why.empty() ? io::ReqState::CpuReady : io::ReqState::Failed);
+                req_->evict(key);
+            }
             if (!why.empty()) {
                 got = 0;
                 return fail(c.path, why);
@@ -965,7 +979,10 @@ void ZpackVfs::after_read(Fd fd, const std::shared_ptr<Container>& c, uint64_t o
                                           opt_.scene_min_pairs, opt_.scene_head, plain, next, switched))
                 return;
             ++st_.pattern_hits;
-            if (switched) ++scene_gen_, ++st_.scene_switches;  // queued blocks of the old scene are dropped
+            if (switched) {
+                ++scene_gen_, ++st_.scene_switches;  // queued blocks of the old scene are dropped
+                if (req_) req_->scene_changed();
+            }
             queue_items(c, rel, plain, 0);  // the plain lookahead first: the guest's nearest next reads
             st_.scene_queued += next.size();
             queue_items(c, rel, next, scene_gen_);
@@ -997,6 +1014,10 @@ void ZpackVfs::queue_items(const std::shared_ptr<Container>& c, const std::strin
 void ZpackVfs::queue_block(const std::shared_ptr<Container>& c, uint32_t i, uint64_t gen) {
     const io::BlockKey key{c->id, i};
     if (cache_.contains(key) || pending_.count(key)) return;
+    if (req_ && !req_->submit(key, io::ReqClass::Speculative, c->h.block_len(i)).accepted) {
+        ++st_.prefetch_dropped;  // backpressure: over the queue or the speculative byte budget
+        return;
+    }
     pending_[key] = Pend::Queued;
     ++outstanding_;
     ++st_.prefetch_queued;
@@ -1008,6 +1029,7 @@ void ZpackVfs::queue_block(const std::shared_ptr<Container>& c, uint32_t i, uint
         pending_.erase(key);
         --outstanding_;
         ++st_.prefetch_dropped;
+        if (req_) req_->evict(key);
     }
 }
 
@@ -1081,11 +1103,14 @@ void ZpackVfs::prefetch_task(const std::weak_ptr<Container>& wc, uint64_t id, ui
     std::shared_ptr<Container> c = mine && !cancelled && !closing_ ? wc.lock() : nullptr;
     if (!c) {  // dropped, the file was closed, or a reader took the block over
         if (mine) pending_.erase(p), ++st_.prefetch_dropped;
+        io::ReqState rs;
+        if (req_ && mine && req_->find(key, rs) && rs == io::ReqState::Queued) req_->evict(key);  // not a reader's
         --outstanding_;
         cv_.notify_all();
         return;
     }
     p->second = Pend::InFlight;
+    if (req_) req_->advance(key, io::ReqState::Reading);
     std::vector<uint8_t> buf(c->h.block_len(i));
     DecodeCtx* dc = take_ctx();
     g.unlock();
@@ -1094,6 +1119,10 @@ void ZpackVfs::prefetch_task(const std::weak_ptr<Container>& wc, uint64_t id, ui
     g.lock();
     give_ctx(dc);
     pending_.erase(key);
+    if (req_) {  // CPU-ready (in the cache, which owns the bytes from here) or failed; the record retires either way
+        req_->advance(key, why.empty() ? io::ReqState::CpuReady : io::ReqState::Failed);
+        req_->evict(key);
+    }
     if (why.empty()) {
         ++(raw ? st_.raw_blocks : st_.blocks_decoded);
         ++st_.prefetch_decodes;

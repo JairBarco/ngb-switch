@@ -1041,6 +1041,7 @@ void apply_io_env(KernelConfig& c) {
     env_u32("NGB_IO_SLOW_BLOCK_US", c.io_slow_block_us);
     env_u32("NGB_IO_SCENE", c.io_scene_window);
     env_u32("NGB_IO_SCENE_GAP_MS", c.io_scene_gap_ms);
+    env_flag("NGB_IO_REQ", c.io_request_states);
     env_u32("NGB_IO_CACHE_MB", c.io_cache_mb);
     env_u32("NGB_IO_HOT_MB", c.io_hot_mb);
     env_u32("NGB_IO_READAHEAD", c.io_readahead_blocks);
@@ -1116,6 +1117,7 @@ IVfs& Kernel::io_setup(IVfs& backend, ISched& s) {
         o.pattern_lookahead = prefetch ? o.pattern_lookahead : 0;
         o.scene_window = cfg.io_scene_window;
         o.scene_gap_ms = cfg.io_scene_gap_ms;
+        o.request_states = cfg.io_request_states && prefetch;
         o.slow_block_us = cfg.io_slow_block_us;
         const std::string game = cfg.roots.game_dir.empty() ? root + "/game" : cfg.roots.game_dir;
         auto z = std::make_unique<ZpackVfs>(backend, std::vector<std::string>{game}, o, &diag);
@@ -1257,6 +1259,15 @@ std::string Kernel::io_summary() const {
                       (unsigned long long)z.scene_queued, (unsigned long long)z.scene_cancelled,
                       (unsigned long long)z.reads, z.bytes_requested / 1048576.0, z.bytes_physical / 1048576.0,
                       z.bytes_decoded / 1048576.0, z.decode_ns / 1e6, z.read_ns / 1e6, z.max_read_ns / 1e6);
+        const size_t m = std::strlen(b);
+        if (z.req_on && m < sizeof b)
+            std::snprintf(b + m, sizeof b - m,
+                          " req_submitted=%llu req_coalesced=%llu req_upgraded=%llu req_refused=%llu req_displaced=%llu "
+                          "req_scene_dropped=%llu req_failed=%llu req_max_queued=%llu",
+                          (unsigned long long)z.req.submitted, (unsigned long long)z.req.coalesced,
+                          (unsigned long long)z.req.upgraded, (unsigned long long)z.req.refused,
+                          (unsigned long long)z.req.displaced, (unsigned long long)z.req.scene_dropped,
+                          (unsigned long long)z.req.failed, (unsigned long long)z.req.max_queued_seen);
     }
 #else
     (void)n;
