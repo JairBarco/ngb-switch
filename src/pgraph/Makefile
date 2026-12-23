@@ -90,6 +90,12 @@ $(BUILD)/test_vk_renderer: $(T)/test_vk_renderer.cpp vk_renderer.cpp render_spli
 		$(BUILD)/gen/fsr_vert_spv.h $(BUILD)/gen/fsr_easu_frag_spv.h $(BUILD)/gen/fsr_rcas_frag_spv.h
 	$(CXX) -std=c++17 -O2 -g -Wall -Wextra -Werror -Wno-missing-field-initializers $(INC) $(T)/test_vk_renderer.cpp vk_renderer.cpp render_split.cpp $(GFX_SRC) -o $@ -ldl -lpthread
 
+# Frame capture replay on Vulkan (tools/tests/capture_roundtrip.sh; local, captures hold game data).
+vk-replay: $(BUILD)/ngb-vk-replay
+$(BUILD)/ngb-vk-replay: $(T)/vk_replay.cpp vk_renderer.cpp render_split.cpp $(GFX_SRC) $(HDR) $(BUILD)/gen/pgraph_frag_spv.h $(BUILD)/gen/pgraph_vert_spv.h $(BUILD)/gen/pgraph_ff_vert_spv.h $(BUILD)/gen/pgraph_vp_vert_spv.h $(BUILD)/gen/pgraph_spec_frag_spv.h $(BUILD)/gen/pgraph_bump_frag_spv.h \
+		$(BUILD)/gen/fsr_vert_spv.h $(BUILD)/gen/fsr_easu_frag_spv.h $(BUILD)/gen/fsr_rcas_frag_spv.h
+	$(CXX) -std=c++17 -O2 -g -Wall -Wextra -Werror -Wno-missing-field-initializers $(INC) $(T)/vk_replay.cpp vk_renderer.cpp render_split.cpp $(GFX_SRC) -o $@ -ldl -lpthread
+
 # Zero-copy present (ADR 0025 amendment 5): snapshot -> blit -> GPU overlay on an offscreen "swapchain" image.
 $(BUILD)/test_vk_present: $(T)/test_vk_present.cpp vk_renderer.cpp $(PRESENT_SRC) $(GFX_SRC) $(HDR) $(wildcard $(O)/*.hpp) \
 		$(BUILD)/gen/pgraph_frag_spv.h $(BUILD)/gen/pgraph_vert_spv.h $(BUILD)/gen/pgraph_ff_vert_spv.h $(BUILD)/gen/pgraph_vp_vert_spv.h $(BUILD)/gen/pgraph_spec_frag_spv.h $(BUILD)/gen/pgraph_bump_frag_spv.h $(BUILD)/gen/overlay_vert_spv.h $(BUILD)/gen/overlay_frag_spv.h \
@@ -119,4 +125,4 @@ tsan:
 	@cd $(T) && TSAN_OPTIONS="halt_on_error=1:$$TSAN_OPTIONS" "$(CURDIR)/build/tsan/test_render_split" && \
 	  TSAN_OPTIONS="halt_on_error=1:$$TSAN_OPTIONS" "$(CURDIR)/build/tsan/test_pgraph_tap"
 
-.PHONY: all test tsan bench clean
+.PHONY: all test tsan bench clean vk-replay

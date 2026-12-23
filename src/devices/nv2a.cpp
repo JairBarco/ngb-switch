@@ -240,6 +240,13 @@ void Nv2a::legacy_kick() {
 
 // ---- DMA objects and RAMHT (xemu nv2a.c nv_dma_load/nv_dma_map, pfifo.c ramht_hash/ramht_lookup, (1)). ----
 
+void Nv2a::copy_ramin(uint8_t* out) const {
+    for (uint32_t i = 0; i < kRaminSize; i += 4) {
+        const uint32_t w = __atomic_load_n(reinterpret_cast<const uint32_t*>(ramin_.get() + i), __ATOMIC_RELAXED);
+        std::memcpy(out + i, &w, 4);
+    }
+}
+
 Nv2a::Dma Nv2a::dma_object(uint32_t inst) const {
     // A DMA object in RAMIN: word 0 flags (class in bits 0-11, adjust in bits 20-31), word 1 limit (last valid
     // byte offset), word 2 frame (page address in bits 12-31). Address masked to the 128 MiB physical range.

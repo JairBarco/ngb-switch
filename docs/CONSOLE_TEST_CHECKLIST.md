@@ -394,6 +394,17 @@ rc6 baseline: `UNSUPPORTED fmt:2e*129963 mode:2*129963` (shadow-map stages drawn
       the character on the ground, pointing away from the light, no black blobs, no stripes (acne) on lit ground. Note
       `gpu_ms` against the default in the same scene.
 
+## Frame capture (Settings > Lab "Capture next frame"; developer diagnostic, off until used)
+
+Use it only when asked to capture a scene that looks wrong (rc11: the red lake and the sliver on Ryu on level 2).
+- [ ] **Capture.** Stand where the problem shows. Open the menu, go to Lab, choose "Capture next frame" and close the
+      menu. The game stops for about a second once. The diag shows `CAPTURE_ARMED path=...` and then
+      `CAPTURE path=sdmc:/switch/ngb-switch/capture/frame-<stamp>.ngbcap.zst bytes=...` (or `fail=` and a reason).
+- [ ] **Hand-off.** The file holds game data (the guest's memory). It stays on the SD card: copy it to the developer's
+      machine by hand, never upload, attach or share it anywhere. Export logs does not include it.
+- [ ] **No capture, no change.** Without the Lab action nothing is recorded: frames, audio and the diag counters are as
+      before.
+
 ## Render-thread phases (ADR 0041 item 3, console data owed)
 
 Every diag block has a `RENDER_PHASES flips=N per_flip ...` line: the render thread's busy time per flip and where it

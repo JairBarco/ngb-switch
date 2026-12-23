@@ -41,6 +41,9 @@ struct NvCapture {
 // Serialises / parses the file format above. nv_capture_read: false (and *err) on a bad magic or a truncated or
 // malformed section.
 void nv_capture_write(const NvCapture& c, std::vector<std::uint8_t>* out);
+// Everything up to and including the RAM section's header (c.ram is not read): a writer streams `ram_size` bytes of
+// guest RAM after it without holding a copy (the device's capture, src/pgraph/frame_capture.cpp).
+void nv_capture_write_prefix(const NvCapture& c, std::uint64_t ram_size, std::vector<std::uint8_t>* out);
 bool nv_capture_read(const std::uint8_t* p, std::size_t n, NvCapture* out, std::string* err);
 
 // Guest memory of a capture: a DMA object is resolved from the captured RAMIN as Nv2a::dma_object does (word 0 flags,
