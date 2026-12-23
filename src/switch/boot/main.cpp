@@ -201,7 +201,9 @@ unsigned prewarm_helpers() {
 struct GameAudio {
     static platform::PacerConfig pacer_config() {
         platform::PacerConfig c;
-        c.interp = dev::ApuAbFlags::from_env().src;
+        const dev::ApuAbFlags ab = dev::ApuAbFlags::from_env();
+        c.interp = ab.src;
+        if (ab.conceal_fade) c.hold_frames = 0;  // NGB_APU_CONCEAL=fade: no replay, a 2 ms decay then silence
         return c;
     }
     platform::AudioRing ring{9600};  // 200 ms

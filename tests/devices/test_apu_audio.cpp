@@ -422,6 +422,8 @@ TEST(ab_flags_default_off_and_parse) {
     CHECK(one("NGB_APU_PACE", "wall").feed_hold_off && one("NGB_APU_PACE", "wall").describe() == "NGB_APU_PACE=wall");
     CHECK(one("NGB_APU_PACE", "fast").warn == "NGB_APU_PACE=fast" && !one("NGB_APU_PACE", "fast").any());
     CHECK(one("NGB_APU_SCALAR", "1").describe() == "NGB_APU_SCALAR=1");
+    CHECK(one("NGB_APU_CONCEAL", "fade").conceal_fade && one("NGB_APU_CONCEAL", "fade").describe() == "NGB_APU_CONCEAL=fade");
+    CHECK(!one("NGB_APU_CONCEAL", "replay").any() && one("NGB_APU_CONCEAL", "x").warn == "NGB_APU_CONCEAL=x");
     // rc10: the windowed sinc is the default; NGB_APU_SRC=linear is the rc9 path.
     CHECK(d.src == platform::Interp::Sinc && one("NGB_APU_SRC", "sinc").src == platform::Interp::Sinc);
     CHECK(one("NGB_APU_SRC", "linear").src == platform::Interp::Linear && one("NGB_APU_SRC", "linear").any());

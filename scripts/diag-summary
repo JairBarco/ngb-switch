@@ -603,6 +603,9 @@ def audio_line(r):
         if num(a.get("concealed_ms")) or num(a.get("dropped_ms")) or num(a.get("vp_skipped")):
             line += " | concealed %s ms, dropped %s ms, vp skipped %s" % (a.get("concealed_ms", "0"), a.get("dropped_ms", "0"),
                                                                       a.get("vp_skipped", "0"))
+        if "replayed_ms" in a and num(a.get("concealed_ms")):  # RC12: what the concealed time was
+            line += " (replayed %s, synthesized %s, silence %s ms)" % (a.get("replayed_ms", "0"), a.get("synth_ms", "0"),
+                                                                     a.get("silence_ms", "0"))
         if num(a.get("clipped")):
             line += " | clipped %s samples in %s blocks" % (a.get("clipped", "0"), a.get("clipped_blocks", "0"))
         if num(a.get("underruns_per_s")) >= 1.0:
