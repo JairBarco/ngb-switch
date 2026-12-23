@@ -598,6 +598,10 @@ def audio_line(r):
                          (v.get("rings", "?"), int(stale), v.get("holds", "0"), v.get("held_ms", "0"), v.get("holds_given_up", "0"),
                           (" | stall pauses %s (%s ms)" % (v["stall_pauses"], v.get("stall_ms", "0"))) if "stall_pauses" in v else "",
                           " | STALE REPLAY" if stale else ""))
+            if "trap_lost_ms" in v:  # rc11 lane C: voice-processor time lost (never made up) by front-end mode
+                line += ("\n         vp lost: trapped %s ms, halted %s ms, other %s ms | traps %s%s" %
+                         (v.get("trap_lost_ms", "0"), v.get("halt_lost_ms", "0"), v.get("other_lost_ms", "0"),
+                          v.get("traps", "0"), " | VP STOPPED BY TRAPS (try NGB_APU_TRAP=run)" if num(v.get("trap_lost_ms")) >= 1000 else ""))
         return line
     s = r.audio_stats
     if s:
