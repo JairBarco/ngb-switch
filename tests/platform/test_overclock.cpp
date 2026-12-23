@@ -771,3 +771,44 @@ TEST(rc10_1_off_after_a_leaking_run_restores_the_stock_not_the_leftover) {
     CHECK(f.cpu_hz == 1020000000u && f.gpu_hz == 460800000u && !c.changed());
     CHECK(has_line(c.drain_events(), "OC_RESTORE where=off dom=cpu"));
 }
+
+// rc11b: OC_SAMPLE once a minute while the game runs, overclock or not.
+TEST(oc_sample_timer_fires_once_a_minute_without_catch_up_bursts) {
+    OcSampleTimer t;
+    CHECK(!t.due(5000));           // first call only starts the clock
+    CHECK(!t.due(64999));
+    CHECK(t.due(65000));
+    CHECK(!t.due(65001));
+    CHECK(!t.due(124999));
+    CHECK(t.due(125000));
+    CHECK(t.due(600000));          // after a long suspend: one sample, not eight
+    CHECK(!t.due(600001));
+    CHECK(!t.due(659999));
+    CHECK(t.due(660000));
+}
+
+TEST(oc_sample_line_reports_clocks_profile_targets_and_apm) {
+    OverclockStatus st;
+    st.profile = OverclockProfile::High;
+    st.target_cpu = 1785000000u;
+    st.target_gpu = 921600000u;
+    st.reasserts = 3;
+    const uint32_t hz[3] = {1785000000u, 614400000u, 1600000000u};
+    ClockSensors sn;
+    sn.apm_mode = 0;
+    sn.apm_conf = static_cast<int>(0x92220007u);
+    sn.skin_mc = 37500;
+    sn.battery_pct = 70;
+    const std::string l = oc_sample_line(120500, st, hz, sn, true);
+    CHECK(l == "OC_SAMPLE t_s=120 profile=Max cpu_mhz=1785.0 gpu_mhz=614.4 emc_mhz=1600.0 target_cpu_mhz=1785.0 target_gpu_mhz=921.6 "
+               "apm_mode=0 apm_conf=0x92220007 temp_c=37 battery_pct=70 charging=0 reasserts=3");
+}
+
+TEST(oc_sample_line_with_overclock_off_and_unreadable_values) {
+    OverclockStatus st;   // Off: no targets
+    st.target_gpu = 768000000u;   // stale target of a released profile is not reported
+    const uint32_t hz[3] = {1020000000u, 0u, 1331200000u};
+    const std::string l = oc_sample_line(61000, st, hz, ClockSensors(), false);
+    CHECK(l == "OC_SAMPLE t_s=61 profile=Off cpu_mhz=1020.0 gpu_mhz=? emc_mhz=1331.2 target_cpu_mhz=- target_gpu_mhz=- "
+               "apm_mode=? apm_conf=? temp_c=? battery_pct=? charging=? reasserts=0");
+}

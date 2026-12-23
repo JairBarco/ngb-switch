@@ -2312,6 +2312,19 @@ int main(int argc, char** argv) {
                 clocks.diag_snapshot((std::string("profile=") + oc_name() + " settle+" + std::to_string(kSettleMs[oc_settle] / 1000) + "s").c_str());
                 ++oc_settle;
             }
+            // rc11b: OC_SAMPLE once a minute, always on (three clock reads and the sensors: cheap), so the log shows whether
+            // something outside the game pulls the clocks down during play.
+            static platform::OcSampleTimer oc_sample;
+            if (oc_sample.due(tn)) {
+                static const platform::ClockDomain kDom[3] = {platform::ClockDomain::Cpu, platform::ClockDomain::Gpu, platform::ClockDomain::Emc};
+                uint32_t hz[3] = {0, 0, 0};
+                for (int i = 0; i < 3; ++i) if (!clocks.get_hz(kDom[i], &hz[i])) hz[i] = 0;
+                platform::ClockSensors sn;
+                const bool have_sn = clocks.read_sensors(&sn);
+                const std::string line = platform::oc_sample_line(tn > boot_progress_get().boot_start_ms ? tn - boot_progress_get().boot_start_ms : 0, session.overclock_status(), hz, sn, have_sn);
+                milestone("OC_SAMPLE", line.substr(sizeof("OC_SAMPLE")));
+                diag_note(line);
+            }
         }
         {   // rc10: official CPU boost (FastLoad) while the game boots; Normal from the first game frame, before the remembered
             // overclock below reads its stock clocks. In game only with NGB_BOOST_INGAME=1 (the GPU drops to 76.8 MHz while boosted).

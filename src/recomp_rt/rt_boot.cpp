@@ -689,8 +689,8 @@ int run(const BootOptions& opt, BootReport& rep) {
             rt->devices.apu.set_pace_clock(dev::Apu::Clock{nullptr, [](void*) { return g_apu_wall(); }});
             // ADR 0043: guest-fed streams are held at the guest's write point (NGB_APU_PACE=wall: the rc6 behaviour).
             rt->devices.apu.set_feed_hold(!ab.feed_hold_off);
-            rt->devices.apu.set_trap_run(ab.trap_run);  // NGB_APU_TRAP=run (rc11 lane C; VP thread only)
-            rt->devices.apu.set_guest_stall_ms(ab.stall_ms);  // NGB_APU_STALL_MS (0: ADR 0046 default)
+            rt->devices.apu.set_trap_run(ab.trap_run);  // default on (rc11b); NGB_APU_TRAP=0 = old behaviour
+            rt->devices.apu.set_guest_stall_ms(ab.stall_ms);  // NGB_APU_STALL_MS, default 200 (rc11b)
         }
     }
     // Gamepads: controller port p on USB0 root port kPadRootPort[p], behind the controller's own 3-port hub (xemu's default xbox machine wiring: players 1-4

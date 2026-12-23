@@ -20,12 +20,13 @@
 //                        pacer's drift correction. Default sinc (24-tap Kaiser-windowed sinc, ~60 dB image rejection;
 //                        ADR 0039 addendum: +1.2 % of a core for the title's voices, +0.8 % for the pacer); linear is
 //                        the rc9 path (bit for bit the golden checksum), cubic a 4-tap Catmull-Rom.
-//   NGB_APU_TRAP=run     (rc11 lane C) a pending idle-voice trap no longer stops the voice processor on its own thread: the
-//                        frame plays on and the next idle voice is reported once the guest acknowledged the last one.
-//                        Without it every voice end stops all audio until the guest's interrupt handler runs (rc11
-//                        console: 88 s concealed in 30 min).
-//   NGB_APU_STALL_MS=<1..2000>   (rc11 lane C) the guest-fed voices pause only after the guest thread has been stalled this
-//                        long (default 50 ms, ADR 0046): fewer music/voice fade-outs on short hitches.
+//   NGB_APU_TRAP=0       (rc11b kill switch; default run) a pending idle-voice trap stops the voice processor again until
+//                        the guest's interrupt handler clears it (rc11: 88 s concealed in 30 min on the console). Default
+//                        (=run): on its own thread the frame plays on and the next idle voice is reported once the guest
+//                        acknowledged the last one.
+//   NGB_APU_STALL_MS=<1..2000>   the guest-fed voices pause only after the guest thread has been stalled this long. Default
+//                        200 ms since rc11b (kDefaultStallMs; 50 ms = the ADR 0046 rc11 value): no music/voice fade-out
+//                        on short hitches (host stall harness, 120 ms stalls: 102 pauses -> 0, no replays).
 // An unrecognised value is ignored (off) and named in `warn`.
 #pragma once
 #include <cstdlib>
@@ -45,15 +46,16 @@ struct ApuAbFlags {
     bool reverb = false;      // NGB_APU_REVERB=1
     bool reverb_off = false;  // NGB_APU_REVERB=0
     bool reverb_scene_off = false;  // NGB_APU_REVERB_SCENE=0
-    bool trap_run = false;          // NGB_APU_TRAP=run
-    unsigned stall_ms = 0;          // NGB_APU_STALL_MS (0: the default threshold)
+    static constexpr unsigned kDefaultStallMs = 200;
+    bool trap_run = true;               // NGB_APU_TRAP=0 turns it off
+    unsigned stall_ms = kDefaultStallMs;  // NGB_APU_STALL_MS
     unsigned list_mute = 0;  // bit 0: 2D list, bit 1: 3D list, bit 2: multipass list
     static constexpr platform::Interp kDefaultSrc = platform::Interp::Sinc;
     platform::Interp src = kDefaultSrc;  // NGB_APU_SRC
     std::string warn;        // unrecognised values (for the boot log)
 
     bool any() const {
-        return pace_guest || feed_hold_off || bins_front || scalar || vp_guest || reverb || reverb_off || reverb_scene_off || trap_run || stall_ms || list_mute || src != kDefaultSrc;
+        return pace_guest || feed_hold_off || bins_front || scalar || vp_guest || reverb || reverb_off || reverb_scene_off || !trap_run || stall_ms != kDefaultStallMs || list_mute || src != kDefaultSrc;
     }
     std::string describe() const {
         std::string s;
@@ -66,8 +68,8 @@ struct ApuAbFlags {
         if (reverb) s += " NGB_APU_REVERB=1";
         if (reverb_off) s += " NGB_APU_REVERB=0";
         if (reverb_scene_off) s += " NGB_APU_REVERB_SCENE=0";
-        if (trap_run) s += " NGB_APU_TRAP=run";
-        if (stall_ms) s += " NGB_APU_STALL_MS=" + std::to_string(stall_ms);
+        if (!trap_run) s += " NGB_APU_TRAP=0";
+        if (stall_ms != kDefaultStallMs) s += " NGB_APU_STALL_MS=" + std::to_string(stall_ms);
         if (src == platform::Interp::Cubic) s += " NGB_APU_SRC=cubic";
         if (src == platform::Interp::Linear) s += " NGB_APU_SRC=linear";
         return s.empty() ? s : s.substr(1);
@@ -111,8 +113,8 @@ struct ApuAbFlags {
             else if (*v && !is(v, "1")) f.warn += " NGB_APU_REVERB_SCENE=" + std::string(v);
         }
         if (const char* v = get("NGB_APU_TRAP")) {
-            if (is(v, "run")) f.trap_run = true;
-            else if (*v && !is(v, "stop")) f.warn += " NGB_APU_TRAP=" + std::string(v);
+            if (is(v, "0") || is(v, "stop")) f.trap_run = false;
+            else if (*v && !is(v, "run") && !is(v, "1")) f.warn += " NGB_APU_TRAP=" + std::string(v);
         }
         if (const char* v = get("NGB_APU_STALL_MS")) {
             char* end = nullptr;

@@ -27,7 +27,7 @@ Tests
                        moment? PIPELINES line: ondemand, skipped_draws and draw_wait_timeouts near 0 is good.
 [ ] 5. Sound           movie and music in the first levels (New Game, do not skip the opening movie). Breaks, repeats,
                        echo, "twice"? Send the AUDIO line (underruns_per_s, concealed_ms) and APU_VOICES (stall_pauses,
-                       stall_ms, holds_given_up) from the newest diag-NNN.txt. Room reverb is off by default; try it
+                       stall_ms, holds_given_up, trap_lost_ms) from the newest diag-NNN.txt. Room reverb is off by default; try it
                        once in Settings > General > Room reverb and say if the original console sounds like it.
 [ ] 6. Flicker         loading screens and scene changes: white flashes, flicker, wrong colours? Say where and for how
                        long. Look at the HITCH lines of the diag.
@@ -118,6 +118,8 @@ switch/ngb-switch/, one KEY=VALUE per line. An unknown key is ignored (boot log:
   NGB_APU_PACE=guest        sound on the game's own clock (rc5 way): crackle, drift?
   NGB_APU_REVERB=1          room reverb on (=0 forces it off): more like the original?
   NGB_APU_REVERB_SCENE=0    with room reverb on: one fixed room instead of the game's room per area (cave, hall).
+  NGB_APU_TRAP=0            sound chip stops at each voice end (rc11 way; default on = keeps playing): do breaks come back?
+  NGB_APU_STALL_MS=50       music/voice fade out after a 50 ms hitch (rc11 way; default 200 ms): more fades?
                             Not active yet: this build always uses the fixed room; skip this one
   NGB_PREWARM_PHASE=0       no "Preparing shaders" screen; shaders build while you play (delete cache/pipelines first)
   NGB_PREWARM_GUEST_CORE=0  "Preparing shaders" without the game's core (one thread less): PREWARM ms longer?

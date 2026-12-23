@@ -427,13 +427,16 @@ TEST(ab_flags_default_off_and_parse) {
     CHECK(one("NGB_APU_SRC", "linear").src == platform::Interp::Linear && one("NGB_APU_SRC", "linear").any());
     CHECK(one("NGB_APU_SRC", "linear").describe() == "NGB_APU_SRC=linear" && !one("NGB_APU_SRC", "sinc").any());
     // rc11 lane C
-    CHECK(!d.trap_run && d.stall_ms == 0);
-    CHECK(one("NGB_APU_TRAP", "run").trap_run && one("NGB_APU_TRAP", "run").describe() == "NGB_APU_TRAP=run");
-    CHECK(!one("NGB_APU_TRAP", "stop").any() && one("NGB_APU_TRAP", "stop").warn.empty());
-    CHECK(one("NGB_APU_TRAP", "x").warn == "NGB_APU_TRAP=x");
-    CHECK(one("NGB_APU_STALL_MS", "150").stall_ms == 150 && one("NGB_APU_STALL_MS", "150").describe() == "NGB_APU_STALL_MS=150");
+    // rc11b defaults: trap run on, 200 ms stall threshold; NGB_APU_TRAP=0 / NGB_APU_STALL_MS=50 give the rc11 behaviour.
+    CHECK(d.trap_run && d.stall_ms == 200 && dev::ApuAbFlags::kDefaultStallMs == 200);
+    CHECK(!one("NGB_APU_TRAP", "0").trap_run && one("NGB_APU_TRAP", "0").describe() == "NGB_APU_TRAP=0");
+    CHECK(!one("NGB_APU_TRAP", "stop").trap_run && one("NGB_APU_TRAP", "stop").warn.empty());
+    CHECK(one("NGB_APU_TRAP", "run").trap_run && !one("NGB_APU_TRAP", "run").any() && one("NGB_APU_TRAP", "1").warn.empty());
+    CHECK(one("NGB_APU_TRAP", "x").warn == "NGB_APU_TRAP=x" && one("NGB_APU_TRAP", "x").trap_run);
+    CHECK(one("NGB_APU_STALL_MS", "50").stall_ms == 50 && one("NGB_APU_STALL_MS", "50").describe() == "NGB_APU_STALL_MS=50");
+    CHECK(!one("NGB_APU_STALL_MS", "200").any());
     CHECK(one("NGB_APU_STALL_MS", "0").warn == "NGB_APU_STALL_MS=0" && !one("NGB_APU_STALL_MS", "0").any());
-    CHECK(one("NGB_APU_STALL_MS", "12x").warn == "NGB_APU_STALL_MS=12x" && one("NGB_APU_STALL_MS", "9999").stall_ms == 0);
+    CHECK(one("NGB_APU_STALL_MS", "12x").warn == "NGB_APU_STALL_MS=12x" && one("NGB_APU_STALL_MS", "9999").stall_ms == 200);
     Apu a;
     CHECK(a.guest_stall_ns() == Apu::kGuestStallNs);
     a.set_guest_stall_ms(150);
@@ -1110,10 +1113,10 @@ TEST(vp_thread_plays_through_a_guest_thread_stall) {
     r.apu.set_pace_clock(Apu::Clock{nullptr, &real_wall});
     static std::atomic<int> started{0};
     g_wakes = 0;
+    const uint64_t f0 = r.apu.vp_frames();  // read before the thread starts (it writes the counter)
     CHECK(r.apu.start_vp_thread([] { started.fetch_add(1); }, [](void*) { g_wakes.fetch_add(1); }, nullptr));
     CHECK(r.apu.vp_threaded());
     CHECK(!r.apu.start_vp_thread(nullptr, nullptr, nullptr));  // once
-    const uint64_t f0 = r.apu.vp_frames();
     const auto t0 = std::chrono::steady_clock::now();
     uint64_t reads = 0;
     // The guest thread is stalled (no frame(), no guest time) but its MMIO and the audio thread's drain go on.
@@ -1151,9 +1154,9 @@ TEST(vp_thread_plays_through_a_guest_thread_stall) {
     CHECK(loud > frames * Apu::kSamplesPerFrame / 2);
 }
 
-// rc11 lane C: an idle-voice trap the guest is slow to acknowledge. Off (the default), the VP thread stops at the trap
-// (FE mode trapped includes the halted bit) and that time is lost; NGB_APU_TRAP=run plays on, reports the trap once, and
-// reports the next idle voice only after the guest cleared the first.
+// rc11 lane C: an idle-voice trap the guest is slow to acknowledge. Trap run off (NGB_APU_TRAP=0), the VP thread stops at
+// the trap (FE mode trapped includes the halted bit) and that time is lost; trap run (the game default since rc11b) plays
+// on, reports the trap once, and reports the next idle voice only after the guest cleared the first.
 namespace {
 struct TrapRun {
     uint64_t frames = 0, traps = 0, lost = 0;
@@ -1173,8 +1176,8 @@ TrapRun run_unacked_trap(bool trap_run) {
     r.apu.set_clock(Apu::Clock{nullptr, &sim_guest});
     r.apu.set_pace_clock(Apu::Clock{nullptr, &real_wall});
     r.apu.set_trap_run(trap_run);
+    const uint64_t f0 = r.apu.vp_frames();  // before the thread starts (TSan)
     CHECK(r.apu.start_vp_thread(nullptr, nullptr, nullptr));
-    const uint64_t f0 = r.apu.vp_frames();
     const auto t0 = std::chrono::steady_clock::now();
     while (std::chrono::steady_clock::now() - t0 < std::chrono::milliseconds(200)) {  // the guest does not acknowledge
         r.audio.drain();
@@ -1203,7 +1206,7 @@ TrapRun run_unacked_trap(bool trap_run) {
 }
 }  // namespace
 
-TEST(vp_thread_idle_voice_trap_stops_the_voice_processor_by_default) {
+TEST(vp_thread_idle_voice_trap_stops_the_voice_processor_with_trap_run_off) {
     const TrapRun o = run_unacked_trap(false);
     std::printf("  trap stop: %llu VP frames, %llu traps, %llu frames lost\n", (unsigned long long)o.frames,
                 (unsigned long long)o.traps, (unsigned long long)o.lost);
