@@ -175,9 +175,12 @@ TEST(apu_voices_line) {
     c.rings = 5; c.ring_stale = 0; c.ssl_stale = 0; c.holds = 12; c.held_frames = 300; c.holds_given_up = 0;
     CHECK(format_apu_voices(c) == "APU_VOICES list2d=1000 list3d=200 listmp=3 effect_only=40 voices_on=55 voices_ended=50 "
                                   "max_voices=31 unsupported=1 adpcm_rewrites=6 rings=5 ring_stale=0 ssl_stale=0 holds=12 "
-                                  "held_ms=200 holds_given_up=0 stall_pauses=0 stall_ms=0");
+                                  "held_ms=200 holds_given_up=0 stall_pauses=0 stall_ms=0 trap_lost_ms=0 halt_lost_ms=0 "
+                                  "other_lost_ms=0 traps=0");
     c.stall_pauses = 3; c.stall_frames = 600;  // ADR 0046
     CHECK(format_apu_voices(c).find(" stall_pauses=3 stall_ms=400") != std::string::npos);
+    c.lost_trapped = 1500; c.lost_halted = 3; c.traps = 7;  // rc11 lane C
+    CHECK(format_apu_voices(c).find(" trap_lost_ms=1000 halt_lost_ms=2 other_lost_ms=0 traps=7") != std::string::npos);
 }
 
 TEST(session_naming_and_pruning) {

@@ -187,6 +187,10 @@ std::string format_apu_voices(const ApuVoiceCounters& c) {
                       (unsigned long long)c.holds_given_up, (unsigned long long)c.stall_pauses,
                       (unsigned long long)(c.stall_frames * 2 / 3));
         s += b;
+        std::snprintf(b, sizeof b, " trap_lost_ms=%llu halt_lost_ms=%llu other_lost_ms=%llu traps=%llu",
+                      (unsigned long long)(c.lost_trapped * 2 / 3), (unsigned long long)(c.lost_halted * 2 / 3),
+                      (unsigned long long)(c.lost_other * 2 / 3), (unsigned long long)c.traps);
+        s += b;
     }
     return s;
 }

@@ -164,8 +164,11 @@ void apu_progress(uint64_t* vp_frames, bool* paced, uint64_t* skipped);
 void apu_voice_counters(uint64_t out[5]);
 
 // APU feed tracking (ADR 0043): out = {SSL list changes, stale SSL list changes, rewritten looping buffers, stale ring
-// chunk entries, voice frames held, holds, holds given up}. Racy reads; zeros before the boot starts.
-void apu_feed_counters(uint64_t out[9]);
+// chunk entries, voice frames held, holds, holds given up, stall pauses, stall frames, then (rc11 lane C) VP-thread frames
+// lost while the FE was trapped, halted, or otherwise not runnable, and idle-voice traps raised}. Racy reads; zeros before
+// the boot starts.
+constexpr int kApuFeedCounters = 13;
+void apu_feed_counters(uint64_t out[kApuFeedCounters]);
 // Maxima since the last call (resets them): {VP thread iterations, wake lateness ns, spin-lock wait ns, locked chunk ns}; zeros without a VP thread.
 void apu_vp_diag(uint64_t out[4]);
 
