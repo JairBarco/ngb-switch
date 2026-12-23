@@ -206,9 +206,65 @@ void on_spin(uint32_t loop_va) {
 constexpr uint32_t kEntryEvery = 64;
 constexpr int64_t kEntryNs = 100;
 void (*g_entry_probe)() = nullptr;  // BootOptions::entry_probe (harness load model)
-void on_entry(uint32_t) {
+
+// RC12 diagnostic, NGB_ENTRY_GAPS=1 (off by default; harness and console logs): host time between two entry
+// checkpoints of the same guest thread with no kernel call and no thread switch in between, i.e. lifted code only
+// (64 function entries). Guest time is charged per entry, so a long "pure" gap is host CPU the guest clock never saw:
+// a call-free loop (or a run of MMIO), during which no vblank, timer or preemption is delivered.
+struct EntryGaps {
+    bool on = false;
+    int64_t last_ns = 0;
+    uint64_t kcalls = 0, switches = 0;
+    uint32_t va_prev = 0;
+    uint64_t pure = 0, hist[16] = {};          // pure gaps; log2 buckets of microseconds (0: < 2 us ... 15: >= 32 ms)
+    int64_t pure_ns = 0, over_1ms_ns = 0;      // host time in pure gaps; in the ones of 1 ms or more
+    struct Top { int64_t ns = 0; uint32_t from = 0, to = 0; int64_t guest_ms = 0; };
+    Top top[12];
+};
+EntryGaps g_gaps;
+
+void gap_note(uint32_t va, int64_t now) {
+    if (g_gaps.last_ns && g->rep->kernel_calls == g_gaps.kcalls && g->sched->stats().switches == g_gaps.switches) {
+        const int64_t ns = now - g_gaps.last_ns;
+        ++g_gaps.pure;
+        g_gaps.pure_ns += ns;
+        if (ns >= 1'000'000) g_gaps.over_1ms_ns += ns;
+        int b = 0;
+        for (int64_t us = ns / 2000; us > 0 && b < 15; us >>= 1) ++b;
+        ++g_gaps.hist[b];
+        EntryGaps::Top* lo = &g_gaps.top[0];
+        for (auto& t : g_gaps.top)
+            if (t.ns < lo->ns) lo = &t;
+        if (ns > lo->ns) *lo = {ns, g_gaps.va_prev, va, g->sched->now_ns() / 1000000};
+    }
+}
+
+void on_entry(uint32_t va) {
     if (g_entry_probe) g_entry_probe();
+    if (g_gaps.on && g && g->sched && g->rep) gap_note(va, apu_steady_ns());
     if (g && g->sched) g->sched->consume(kEntryEvery * kEntryNs);
+    if (g_gaps.on && g && g->sched && g->rep) {  // after consume: a switch or a service pass inside it is not guest code
+        g_gaps.last_ns = apu_steady_ns();
+        g_gaps.kcalls = g->rep->kernel_calls;
+        g_gaps.switches = g->sched->stats().switches;
+        g_gaps.va_prev = va;
+    }
+}
+
+std::string entry_gaps_line() {
+    char b[1200];
+    int n = std::snprintf(b, sizeof b, "ENTRY_GAPS pure=%llu pure_ms=%.1f over_1ms_ms=%.1f hist_us=",
+                          (unsigned long long)g_gaps.pure, g_gaps.pure_ns / 1e6, g_gaps.over_1ms_ns / 1e6);
+    for (int i = 0; i < 16 && n > 0 && n < static_cast<int>(sizeof b); ++i)
+        n += std::snprintf(b + n, sizeof b - static_cast<size_t>(n), "%s%llu", i ? "," : "", (unsigned long long)g_gaps.hist[i]);
+    EntryGaps::Top t[12];
+    std::copy(std::begin(g_gaps.top), std::end(g_gaps.top), t);
+    std::sort(std::begin(t), std::end(t), [](const EntryGaps::Top& a, const EntryGaps::Top& c) { return a.ns > c.ns; });
+    for (const auto& x : t)
+        if (x.ns > 0 && n > 0 && n < static_cast<int>(sizeof b))
+            n += std::snprintf(b + n, sizeof b - static_cast<size_t>(n), " %08x>%08x:%.2fms@%llds", x.from, x.to, x.ns / 1e6,
+                               (long long)(x.guest_ms / 1000));
+    return b;
 }
 
 std::string end_name(sched::RunResult r) {
@@ -223,6 +279,9 @@ std::string end_name(sched::RunResult r) {
 }
 
 }  // namespace
+
+// Any thread (racy reads, diagnostics): empty unless NGB_ENTRY_GAPS=1.
+std::string entry_gaps_summary() { return g_gaps.on ? entry_gaps_line() : std::string(); }
 
 bool read_file_bytes(const std::string& path, std::vector<uint8_t>& out) {
     FILE* f = std::fopen(path.c_str(), "rb");
@@ -650,6 +709,11 @@ int run(const BootOptions& opt, BootReport& rep) {
     ngb_rt_spin_hook = on_spin;
     g_entry_probe = opt.entry_probe;
     if (opt.entry_checkpoints) ngb_rt_set_entry_hook(on_entry, kEntryEvery);
+    g_gaps = EntryGaps();   // every boot starts off (a harness may boot twice in one process)
+    if (const char* eg = std::getenv("NGB_ENTRY_GAPS"); eg && eg[0] == '1' && eg[1] == '\0') {
+        g_gaps.on = true;
+        rt->log("[boot] NGB_ENTRY_GAPS=1: timing lifted-code stretches between entry checkpoints (diagnostic)");
+    }
 
     stage_mark("kernel_sched");
     // 2. Devices and the MMIO fault path.
@@ -989,6 +1053,7 @@ int run(const BootOptions& opt, BootReport& rep) {
                     " device_wait_timeouts=" + std::to_string(ss.device_wait_timeouts) +
                     " device_hold_releases=" + std::to_string(ss.device_hold_releases) + "\n";
     }
+    if (g_gaps.on) rt->log("[boot] " + entry_gaps_line());
     if (rt->game_speed) {
         const rt::GameSpeedStats& gst = rt->game_speed->stats();
         const glue::VblankClock vc = glue::vblank_clock();
