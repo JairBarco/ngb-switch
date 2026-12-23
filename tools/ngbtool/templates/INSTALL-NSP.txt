@@ -11,9 +11,15 @@ This file was built on YOUR computer from YOUR OWN disc and contains the game's 
 share, upload or post it. This is not legal advice. Licences and third-party notices are in the licenses/ folder
 next to this file (NOTICES.txt, LICENSE-GPL-3.0.txt).
 
-rc11 REPLACES rc10 (same title ID 0x01F2936F41602000): install it over rc10 with DBI. If you still have the rc9
+RC12 REPLACES rc11 (same title ID 0x01F2936F41602000): install it over rc11 (or rc10) with DBI. If you still have the rc9
 entry (older title ID), delete it: System Settings > Data Management > Manage Software > Ninja Gaiden Black (the older
 one) > Delete Software. Saves, settings and the shader cache are on the SD card (sdmc:/switch/ngb-switch) and stay.
+
+What changed in RC12: see "What is new in RC12" in INSTALL.txt in the package folder (fewer long stops in fights
+and loading, cleaner sound, movie and shadow cost trims, the opening shaders prepared first; experimental Even 30 pacing
+and deko3d renderer, both off; Settings > General > Profiler in logs; new GUEST_CLOCK, STALL_EVENT, PRESENT_SCHED,
+AUDIO_DEV and APU_RT diag lines). Marks there: [on] default with its off switch, [opt-in], [Mac] = not yet seen on a
+console.
 
 What changed in rc11: the same list as INSTALL.txt in the package folder (clocks restored on exit and sleep, quicker return to
 60 in quiet scenes, fewer stops in new areas, distortion layers, presets that differ, optional FSR upscaler in the

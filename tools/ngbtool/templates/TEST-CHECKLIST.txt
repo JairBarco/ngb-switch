@@ -6,7 +6,7 @@ NRO sha256 @NRO_SHA@
 NRO size   @NRO_BYTES@ bytes
 Package    @CREATED@, game files: @GAME_MODE@
 @PROFILE_NOTE@
-rc11 REPLACES rc10. Install it as INSTALL.txt says (rsync -rtv, not a Finder drag), run in application mode (hold R while
+RC12 REPLACES rc11. Install it as INSTALL.txt says (rsync -rtv, not a Finder drag), run in application mode (hold R while
 opening a game), at the default settings, with the console charged or on the charger. Write this sha256 on every
 report. Tick each line PASS, FAIL or SKIP with a short note. No ngb-env.txt unless a test asks for it.
 
@@ -52,6 +52,40 @@ Tests
 [ ] 13. Lab and logs    Settings > Lab (steps in the section below): set one yellow switch, quit to HOME, start again,
                         check the change took (ENV_FILE line in boot-ui.log names the key); set it back to Default.
                         Then Export logs: the row shows the path of the ngb-logs file and the file is on the card.
+
+What is new in RC12 (0.9.0-rc12, since the final rc11 build ca5b25a6)
+--------------------------------------------------------------------
+RC12 REPLACES rc11 (same title ID): install it over rc11 the same way (saves, settings and the shader cache stay).
+Marks: [on] on by default, with the switch that turns it off; [opt-in] off unless you turn it on; [Mac] measured on our
+Mac model only, not yet on a console (please tell us what you see).
+  - [on][Mac] Fewer long stops in fights and loading: the game clock no longer waits more than 5 ms behind the
+    drawing thread (NGB_SCHED_DEVICE_HOLD_MS=-1 in ngb-env.txt brings back the old wait). Mac model: game speed
+    0.97 -> 0.99, stops over 100 ms 10 -> 2 per two minutes of fighting.
+  - [on][Mac] Cleaner sound: de-click ramps when voices start, stop or change volume (NGB_APU_DECLICK=0 off), a
+    steadier drift controller (NGB_APU_DRIFT=v1 for the old one), and a short fade instead of repeated audio after a
+    hitch (NGB_APU_CONCEAL=replay for the old behaviour).
+  - [on] Dynamic resolution reacts to the GPU's own fence waits and keeps headroom at a 60 target
+    (NGB_DYN_RES_LEGACY=1 for the rc11 controller).
+  - [on] Movies: no supersampling while a movie plays; the render scale is capped at the screen's size
+    (NGB_PGRAPH_MOVIE_SCALE_CAP=0 off).
+  - [on] Shadow softening (PCF) is trimmed only when the graphics chip runs over its frame budget
+    (NGB_PGRAPH_SHADOW_PCF_BUDGET=0 off).
+  - [on] The shaders the game draws first (boot, menus, prologue, chapter card) are prepared first
+    (NGB_PREWARM_BOOT_FIRST=0 for the old order).
+  - [on] Fixes: a thread that ends holding a lock no longer leaves others waiting forever; a "wait forever" timer value
+    no longer overflows; the IO line in the diag is no longer cut short.
+  - [opt-in][Mac] Even 30 pacing (EXPERIMENTAL; Settings > Graphics > Even 30, or NGB_PRESENT_SCHED=1): one pacing
+    decision per screen refresh, an even 30 when the game cannot hold 60. NGB_PACE_FOLLOW=1 is the simpler follower.
+  - [opt-in] deko3d renderer (EXPERIMENTAL, untested on a console): NGB_GFX_BACKEND=deko3d uses the Switch's native
+    graphics API instead of Vulkan. Expect missing effects; if it does not start, remove the line.
+  - [opt-in] Settings > General > Profiler in logs: puts the PROF/HOT/WORST lines in the diag (after a restart). Your
+    old settings.toml may have it off even if the package ships it on: turn it on there.
+  - [opt-in] Stable 30 (Settings > Graphics) gives back a quality level that stops helping; still EXPERIMENTAL.
+  - [opt-in] Test switches (only if we ask): NGB_IO_REQ=1, NGB_ENTRY_GAPS=1, NGB_APU_ISO=nohrtf|flat.
+  - Diag (nothing to do; Export logs collects it): new GUEST_CLOCK (where game time went), STALL_EVENT (cause of each
+    stop over 100 ms), PRESENT_SCHED (Even 30 decisions), AUDIO_DEV (the sound output queue), APU_RT (sound thread
+    timing) and PRESENTS (new frames against repeats) lines; the IO line gains file open/close and zpack read counters.
+  - settings.toml carries over and is upgraded in place (settings version 17 adds the Even 30 toggle).
 
 New in rc12: sound (on by default)
 ---------------------------------------------------------------------
