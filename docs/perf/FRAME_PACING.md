@@ -249,3 +249,26 @@ the same vblank (FIFO shows a frame queued before the next vblank at it).
   grace_misses= grace_waits=` (hits per second since the previous line; totals; waits = hits + misses).
 - Tests: `tests/present/test_frame_pacing.cpp` (clamp, arming, hit, miss and a 60 Hz loop model: every 10th frame 3 ms
   late gives 60 repeats in 600 cycles off, 0 with a 4 ms grace).
+
+## Following the game's cadence (rc12, opt-in)
+
+`NGB_PACE_FOLLOW=1` in `ngb-env.txt`. With a 60 fps target the presenter shows a frame on every vblank, while in heavy
+scenes the game itself runs at 30 (two ticks a frame). Its flips do not land on a fixed display vblank, so a frame stays
+on screen for one, two or three vblanks. The rc11b console log (diag-007) has 85 % of the level's game frames at the 30
+cadence under a 60 target.
+
+`present::CadenceFollow` (`src/present/cadence_follow.hpp`) counts the game's flips per second as the presenter sees
+them and switches the presenter to swap interval two while the game holds 24-36 flips a second for two one-second
+windows, and back to one after a window at 50 or more. Changes are at least 3 s apart. A return to 30 within 10 s of
+leaving it doubles the windows the next step to 60 needs (up to 16), so a scene at the edge settles at 30. Windows
+outside both bands (loading, pause, stalls) decide nothing. A 30 fps profile, an open menu and a parked guest keep the
+profile's interval. The game's own speed control (ADR 0040) is not touched.
+
+Diag: `PACE_FOLLOW interval= game_fps= changes= bounces= need_one_windows=` at each change; `PACING` shows the label
+`30 (following the game)`.
+
+Off by default. It is not tested on the console and the host harness has no presenter, so there are no numbers yet. The
+open risk: at interval two a frame that misses its vblank waits two vblanks instead of one (66.7 ms on screen for the
+previous one), so the mode can be worse where the game's flips drift against the display. The console A/B to run:
+the same route with it off and on, comparing `UNDER30` (`m1j_pct`, `judder_pm`), `GFRAME_VBL` and `PACING_STATS
+vblanks_1..6`. With `NGB_PACE_PHASE_LOCK=1` or `NGB_PACE_GRACE_MS` as a second pair if the first shows late frames.

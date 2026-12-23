@@ -26,6 +26,7 @@
 // handle queues the next blocks on the worker, and a recorded prefetch list (set_pattern) queues what the user's own
 // earlier run read next. Read-ahead only fills the cache: the bytes a read returns never depend on it.
 #pragma once
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
@@ -124,6 +125,11 @@ struct ZpackStats {
     uint64_t ref_base_hits = 0;     // base block found in the decoded-block cache
     uint64_t dup_blocks = 0;        // duplicate blocks (kind 3) served
     uint64_t max_prefix_bytes = 0;  // largest base block used as a prefix
+    // RC12 5.1 (zpack as a possible stall source): reads of containers and the bytes they asked for, against the
+    // stored bytes physically read from the backend and the bytes decoded (demand, read-ahead and base blocks alike),
+    // the host time inside zstd, and the host time readers spent in read() (blocked on the request; the worst one too).
+    uint64_t reads = 0, bytes_requested = 0, bytes_physical = 0, bytes_decoded = 0;
+    uint64_t decode_ns = 0, read_ns = 0, max_read_ns = 0;
 };
 
 // Read-ahead and cache configuration (docs/architecture/IO_PREFETCH.md). The defaults fit the memory budget of
@@ -293,6 +299,8 @@ private:
     bool closing_ = false;
     std::vector<std::string> deferred_errors_;
     ZpackStats st_;
+    // Updated outside mu_ (decodes run unlocked): folded into stats().
+    std::atomic<uint64_t> phys_bytes_{0}, decoded_bytes_{0}, decode_ns_{0};
 };
 
 }  // namespace ngb::kshim
