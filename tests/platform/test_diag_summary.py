@@ -105,6 +105,13 @@ def main():
                             "held_ms=0 holds_given_up=0 stall_pauses=7 stall_ms=2800\n")
         r = run([av])
         check("holds 0 (0 ms held, 0 given up) | stall pauses 7 (2800 ms)" in r.stdout, "stall pauses (ADR 0046)")
+        open(av, "a").write("APU_VOICES list2d=1000 list3d=200 listmp=3 effect_only=40 voices_on=55 voices_ended=50 "
+                            "max_voices=31 unsupported=1 adpcm_rewrites=6 rings=5 ring_stale=0 ssl_stale=0 holds=0 "
+                            "held_ms=0 holds_given_up=0 stall_pauses=7 stall_ms=2800 trap_lost_ms=1383 halt_lost_ms=0 "
+                            "other_lost_ms=182 traps=58\n")
+        r = run([av])
+        check("vp lost: trapped 1383 ms, halted 0 ms, other 182 ms | traps 58 | VP STOPPED BY TRAPS" in r.stdout,
+              "VP lost time (rc11 lane C)")
         gp = os.path.join(d, "diag-003.txt")   # rc11 R1/R3: the GPU_PASSES table and the stage-module counts
         open(gp, "w").write("BUILD x\n== periodic t=60s dock=handheld preset=balanced overclock=off ==\n"
                             "PIPELINES recipes=1 skipped=0 prewarmed=1 prewarm_ms=1.0 ondemand=0 built=40 stage_pipelines=40 "
