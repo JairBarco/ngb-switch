@@ -53,7 +53,11 @@
 #include "stall_watch.hpp"   // RC12 event trace + stall watchdog, carried by the profiler toggle (docs/perf/EVENT_TRACE.md)
 #include "display_stack.hpp"
 #include "game_frames.hpp"
+#include "../../pgraph/gpu_backend.hpp"
 #include "../../pgraph/pgraph_tap.hpp"
+#if NGB_HAVE_DEKO3D
+#include "../gfx_dk/dk_renderer.hpp"
+#endif
 #include "../../pgraph/render_split.hpp"
 #include "apu.hpp"
 #include "apu_audio.hpp"
@@ -680,8 +684,10 @@ u64 used_memory() {
 
 // The renderer on the presenter's Vulkan device when there is one and the build has the shaders, else on the CPU. The
 // caller installs its tap (GameFrames::install) and opens the renderer gate.
+// `native`: an open deko3d backend (NGB_GFX_BACKEND=deko3d; the display is on the framebuffer presenter then), or null.
 boot::GameFrames* start_renderer(sw::DisplayStack& display, const std::function<void(const char*, const std::string&)>& ms,
-                                 uint64_t target_budget, uint64_t texture_budget, const std::string& root) {
+                                 uint64_t target_budget, uint64_t texture_budget, const std::string& root,
+                                 std::unique_ptr<pgraph::GpuBackend> native) {
     // Never destroyed: a guest thread may still be inside the tap when main returns (the process exits right after).
     boot::GameFrames* gf = new boot::GameFrames;
     boot::GameFrames::Options o;
@@ -729,6 +735,13 @@ boot::GameFrames* start_renderer(sw::DisplayStack& display, const std::function<
         mem::ledger().set(mem::Sub::Textures, textures);
     };
     std::string why = "presenter is not Vulkan";
+    if (native) {
+        if (gf->start_gpu(std::move(native), o, &why)) {
+            ms("RENDERER", "kind=deko3d present=readback-framebuffer");
+            return gf;
+        }
+        why = "deko3d: " + why;
+    }
 #if NGB_HAVE_VULKAN
     if (sw::VkBackend* vk = display.vulkan()) {
 #if NGB_HAVE_PGRAPH_VK
@@ -1098,7 +1111,36 @@ int main(int argc, char** argv) {
     boot_progress_set_background(BootStage::Graphics, "opening the display");
     sw::DisplayStack display;
     present::OutputMode mode = console_mode();
-    present::Presenter* active = display.open(mode, [&](const char* n, const std::string& d) { milestone(n, d); });
+    // The GPU backend (RC12 spec 7.4): Vulkan on NXVK unless NGB_GFX_BACKEND=deko3d asks for the native one and it
+    // opens. deko3d is opened first and alone: when it fails it is closed again and the display opens on NXVK as if it
+    // had not been asked for (GFX_BACKEND says so). Without the variable nothing here runs or logs.
+    std::unique_ptr<pgraph::GpuBackend> native_gpu;
+    {
+#if NGB_HAVE_DEKO3D
+        const bool dk_built = true;
+#else
+        const bool dk_built = false;
+#endif
+        const pgraph::GpuBackendChoice choice = pgraph::choose_gpu_backend(std::getenv("NGB_GFX_BACKEND"), dk_built);
+        std::string line = std::string("requested=") + (choice.requested_deko3d ? "deko3d" : "other");
+#if NGB_HAVE_DEKO3D
+        if (choice.kind == pgraph::GpuBackendKind::Deko3d) {
+            auto dk = std::make_unique<sw::DkNvRenderer>();
+            if (dk->open()) {
+                native_gpu = std::move(dk);
+            } else {
+                line += " open=fail error=\"" + dk->error() + "\"";
+            }
+        }
+#endif
+        if (choice.requested_deko3d || choice.note) {
+            line += std::string(" active=") + (native_gpu ? "deko3d" : "vulkan");
+            if (choice.note) line += std::string(" note=\"") + choice.note + "\"";
+            milestone("GFX_BACKEND", line);
+        }
+    }
+    present::Presenter* active =
+        display.open(mode, [&](const char* n, const std::string& d) { milestone(n, d); }, native_gpu != nullptr);
     if (!active) {
         milestone(ms::kFail, "display-open, console fallback");
         services_failed("display-open failed");
@@ -1147,7 +1189,7 @@ int main(int argc, char** argv) {
     // The renderer: its tap goes to the NV2A model; the guest picks it up at its first kick (ready gate), not when it
     // attaches guest RAM. A guest that already gave up waiting (30 s budget) is not handed a half-ready tap.
     boot_progress_tick("starting the renderer");
-    boot::GameFrames& frames = *start_renderer(display, milestone, budget.caps.targets, budget.caps.textures, root);
+    boot::GameFrames& frames = *start_renderer(display, milestone, budget.caps.targets, budget.caps.textures, root, std::move(native_gpu));
     g_frames.store(&frames, std::memory_order_release);
     {   // rc10.1: did the shipped pipeline-cache seed load (first launch), or was it rejected (other driver build)?
         const std::string seed = std::string("status=") + frames.pipeline_seed_status() +

@@ -10,6 +10,7 @@
 #include "../../src/devices/nv2a.hpp"
 #include "../../src/gfx/image.hpp"
 #include "../../src/gfx/nv_capture.hpp"
+#include "../../src/pgraph/gpu_backend.hpp"
 #include "../../src/pgraph/pgraph_tap.hpp"
 #include "../../src/switch/boot/game_frames.hpp"
 
@@ -203,6 +204,91 @@ TEST(fatal_gpu_renderer_falls_back_to_cpu) {
         same = (i % 4 == 3) || out.rgba[i] == want.rgba[i];
     CHECK(same);
     CHECK(gf.summary().find("renderer=cpu") != std::string::npos);
+    gf.stop();
+}
+
+namespace {
+// A GPU backend as GameFrames sees one that is not the Vulkan renderer (deko3d): the CPU reference renderer behind the
+// pgraph::GpuBackend interface, without pipelines to cache and without a zero-copy snapshot.
+struct FakeNativeBackend final : ngb::pgraph::GpuBackend {
+    ngb::gfx::NvCpuRenderer cpu;
+    std::string none, name = "fake";
+    ngb::pgraph::GpuWorkCounters counters;
+    ngb::pgraph::GpuPassTable table;
+    bool lost = false;
+    void clear(const ngb::gfx::NvSurface& s, const ngb::gfx::IRect& r, const ngb::gfx::Vec4& c, unsigned m) override { cpu.clear(s, r, c, m); }
+    void clear_zs(const ngb::gfx::NvSurface& s, const ngb::gfx::IRect& r, bool d, float dv, bool st, std::uint8_t sv) override {
+        cpu.clear_zs(s, r, d, dv, st, sv);
+    }
+    void draw(const ngb::gfx::NvSurface& s, const ngb::gfx::NvDrawState& st, const std::vector<ngb::gfx::NvVertex>& t) override {
+        ++counters.draws;
+        cpu.draw(s, st, t);
+    }
+    bool read(const ngb::gfx::NvSurface& s, ngb::gfx::Image* out) override { return cpu.read(s, out); }
+    bool fatal() const override { return lost; }
+    ngb::pgraph::GpuBackendKind kind() const override { return ngb::pgraph::GpuBackendKind::Deko3d; }
+    const std::string& error() const override { return name; }
+    const std::string& device_name() const override { return name; }
+    const std::string& bc_status() const override { return name; }
+    void set_async_uber(bool) override {}
+    void set_pipeline_seeds(std::vector<std::string>) override {}
+    const char* pipeline_seed_status() const override { return "none"; }
+    void set_prewarm_also_samples(std::vector<int>) override {}
+    bool open_pipeline_cache(ngb::gfx::FileSystem&, const std::string&) override { return true; }
+    bool save_pipeline_cache() override { return true; }
+    std::size_t add_prewarm_recipes(ngb::gfx::FileSystem&, const std::string&) override { return 0; }
+    void wait_pipelines() override {}
+    std::size_t begin_prewarm_phase(unsigned, void (*)()) override { return 0; }
+    ngb::pgraph::GpuPrewarmPhase prewarm_phase() override { return {}; }
+    void end_prewarm_phase(bool) override {}
+    ngb::pgraph::GpuPipelineStats pipeline_stats() const override { return {}; }
+    ngb::pgraph::GpuPipelineStats pipeline_stats_published() const override { return {}; }
+    ngb::pgraph::StageModuleCounts stage_module_counts() const override { return {}; }
+    void set_target_budget(std::uint64_t) override {}
+    void set_texture_budget(std::uint64_t) override {}
+    std::uint64_t texture_budget() const override { return 0; }
+    std::uint64_t texture_bytes() const override { return 0; }
+    std::uint64_t ring_bytes() const override { return 0; }
+    std::uint64_t target_bytes() const override { return 0; }
+    const ngb::pgraph::GpuWorkCounters& work() const override { return counters; }
+    bool gpu_pass_profiling() const override { return false; }
+    ngb::pgraph::GpuPassTable& gpu_pass_table() override { return table; }
+    const std::string& gpu_timestamp_status() const override { return none; }
+    bool snapshot_frame(const ngb::gfx::NvSurface&, ngb::pgraph::GpuFrameHandle*, std::uint64_t) override { return false; }
+    bool snapshots() const override { return false; }
+};
+}  // namespace
+
+// NGB_GFX_BACKEND=deko3d: a backend the caller opened renders through the same hookup; without a zero-copy presenter
+// its frames come through read(), and they are the reference renderer's.
+TEST(native_backend_renders_through_the_interface) {
+    GameFrames gf;
+    GameFrames::Options o;
+    o.flip_wait_ms = 2000;
+    std::string err;
+    CHECK(!gf.start_gpu(nullptr, o, &err));
+    CHECK(err == "no backend");
+    CHECK(std::string(gf.gpu_backend_name()) == "none");
+    CHECK(gf.start_gpu(std::unique_ptr<ngb::pgraph::GpuBackend>(new FakeNativeBackend), o, &err));
+    CHECK(!gf.start_gpu(std::unique_ptr<ngb::pgraph::GpuBackend>(new FakeNativeBackend), o, &err));   // once
+    CHECK(err == "already started");
+    CHECK(gf.kind() == GameFrames::Kind::Vulkan);   // "the GPU renderer"
+    CHECK(std::string(gf.gpu_backend_name()) == "deko3d");
+    CHECK(!gf.gpu_present());   // no presenter asked for snapshots
+    CHECK(gf.begin_prewarm_phase(2, nullptr) == 0u);   // nothing to compile
+    CHECK(!gf.prewarm_phase().active);
+    gf.end_prewarm_phase(false);
+    ngbt_nv::Stream s = ngbt_nv::scene_triangle();
+    feed(gf, s);
+    ngb::overlay::Image out;
+    CHECK(gf.take(out));
+    ngb::gfx::NvCpuRenderer ref;
+    ngb::gfx::Image want;
+    ngbt_nv::Stream s2 = ngbt_nv::scene_triangle();
+    CHECK(ngbt_nv::run(s2, ref, &want));
+    bool same = out.w == want.w && out.rgba.size() == want.rgba.size();
+    for (std::size_t i = 0; same && i < want.rgba.size(); ++i) same = (i % 4 == 3) || out.rgba[i] == want.rgba[i];
+    CHECK(same);
     gf.stop();
 }
 

@@ -95,6 +95,7 @@ struct GameFrames::Impl final : pgraph::PgraphTap::Consumer {
         gpu_lost.store(true, std::memory_order_release);
     }
     std::unique_ptr<gfx::NvRenderer> old_renderer;
+    const char* backend_name = "vulkan";
     // `renderer` as the GPU backend: only while it is one (kind Vulkan; a GPU start put it there).
     pgraph::GpuBackend* gpu_backend() const { return static_cast<pgraph::GpuBackend*>(renderer.get()); }
     std::function<std::string(const gfx::NvRenderer&)> renderer_error;
@@ -406,7 +407,7 @@ void GameFrames::attach_gpu(std::unique_ptr<pgraph::GpuBackend> gpu, const Optio
     impl_->renderer_error = [](const gfx::NvRenderer& r) {
         return static_cast<const pgraph::GpuBackend&>(r).error();
     };
-    {
+    if (impl_->gpu_backend()->snapshots()) {
         pgraph::GpuBackend* raw = impl_->gpu_backend();
         set_snapshot_fn([raw](const gfx::NvSurface& s, std::uint64_t avoid, GpuFrameRef* out) {
             pgraph::GpuFrameHandle f;
@@ -424,6 +425,20 @@ void GameFrames::attach_gpu(std::unique_ptr<pgraph::GpuBackend> gpu, const Optio
     }
     impl_->kind = Kind::Vulkan;
     impl_->start(o);
+}
+
+bool GameFrames::start_gpu(std::unique_ptr<pgraph::GpuBackend> gpu, const Options& o, std::string* err) {
+    if (impl_->kind != Kind::Off || !gpu) {
+        if (err) *err = gpu ? "already started" : "no backend";
+        return false;
+    }
+    impl_->backend_name = pgraph::gpu_backend_name(gpu->kind());
+    attach_gpu(std::move(gpu), o);
+    return true;
+}
+
+const char* GameFrames::gpu_backend_name() const {
+    return kind() == Kind::Vulkan ? impl_->backend_name : "none";
 }
 
 bool GameFrames::start_vulkan(const pgraph::VkShared* dev, const Options& o, std::string* err) {

@@ -212,6 +212,8 @@ public:
     // Readback-free present: copies the surface into an image the backend owns and submits without waiting. `avoid`
     // is the image a consumer still holds (never reused; 0: none). False if the surface was never drawn.
     virtual bool snapshot_frame(const gfx::NvSurface& s, GpuFrameHandle* out, std::uint64_t avoid) = 0;
+    // False: snapshot_frame() is not implemented; the owner presents through read() (a CPU copy per frame).
+    virtual bool snapshots() const { return true; }
 };
 
 }  // namespace ngb::pgraph

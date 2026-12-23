@@ -17,6 +17,11 @@
 #   make APP=ngb-sched         -> only the scheduler self-test/bench NRO (src/switch/sched + src/sched, ADR 0014)
 #   make ngb-vkprobe           -> Vulkan capability probe (src/switch/vkprobe). Needs the NXVK toolchain image
 #                                 (docker/Dockerfile); not part of the default goal, the plain devkitA64 image has no Vulkan
+#   make ngb-dkprobe NGB_DKSH_DIR=<dir>
+#                              -> deko3d backend probe (src/switch/dkprobe + src/switch/gfx_dk, RC12 spec 7.4): the plain
+#                                 devkitA64 image has deko3d and uam; <dir> holds the headers scripts/gen-pgraph-dksh.sh
+#                                 writes. Not part of the default goal. The game build takes the same NGB_DKSH_DIR to
+#                                 carry the deko3d backend next to Vulkan (opt-in at run time: NGB_GFX_BACKEND=deko3d)
 #   make clean                 -> cleans every app
 # Known limitation: a repo path containing spaces breaks the VPATH/recursive-make logic (and devkitPro's rules);
 # build from a path without spaces (docs/BUILDING.md).
@@ -28,15 +33,16 @@
 # No APP given: build every app by re-invoking make once per app (APP on the command line also reaches the
 # recursive make inside the build directory through MAKEFLAGS).
 ifeq ($(origin APP),undefined)
-.PHONY: all clean ngb-switch ngb-diag ngb-sched ngb-vkprobe
+.PHONY: all clean ngb-switch ngb-diag ngb-sched ngb-vkprobe ngb-dkprobe
 all: ngb-switch ngb-diag ngb-sched
-ngb-switch ngb-diag ngb-sched ngb-vkprobe:
+ngb-switch ngb-diag ngb-sched ngb-vkprobe ngb-dkprobe:
 	@$(MAKE) --no-print-directory APP=$@
 clean:
 	@$(MAKE) --no-print-directory APP=ngb-switch clean
 	@$(MAKE) --no-print-directory APP=ngb-diag clean
 	@$(MAKE) --no-print-directory APP=ngb-sched clean
 	@$(MAKE) --no-print-directory APP=ngb-vkprobe clean
+	@$(MAKE) --no-print-directory APP=ngb-dkprobe clean
 else
 
 ifeq ($(strip $(DEVKITPRO)),)
@@ -96,6 +102,14 @@ SOURCE_FILES += src/pgraph/vk_renderer.cpp src/pgraph/vk_compositor.cpp
 BUILD       := build-game-vk-gpu
 endif
 endif
+# The deko3d backend next to the others (opt-in at run time, docs/research/DEKO3D.md): its own object directory, as
+# for the Vulkan modes above.
+ifneq ($(strip $(NGB_DKSH_DIR)),)
+NGB_DKSH_ABS ?= $(abspath $(NGB_DKSH_DIR))
+export NGB_DKSH_ABS
+SOURCE_FILES += src/switch/gfx_dk/dk_renderer.cpp
+BUILD       := $(BUILD)-dk
+endif
 # Resolved once in the top-level make (relative to the repo or staged tree) and inherited by the recursive make.
 NGB_GEN_ABS ?= $(abspath $(NGB_GEN_DIR))
 NGB_TOOLKIT_ABS ?= $(if $(strip $(NGB_TOOLKIT_DIR)),$(abspath $(NGB_TOOLKIT_DIR)))
@@ -121,8 +135,18 @@ BUILD       := build-vkprobe
 SOURCES     := src/switch/vkprobe
 INCLUDES    :=
 APP_TITLE   := ngb-vkprobe
+else ifeq ($(APP),ngb-dkprobe)
+TARGET      := ngb-dkprobe
+BUILD       := build-dkprobe
+SOURCES     := src/switch/dkprobe src/switch/gfx_dk
+SOURCE_FILES := src/gfx/combiner.cpp src/gfx/combiner_glsl.cpp src/gfx/nv_renderer.cpp src/gfx/nv_texture.cpp src/gfx/image.cpp \
+                src/gfx/hash.cpp
+INCLUDES    := src/switch/gfx_dk src/platform/mem
+APP_TITLE   := ngb-dkprobe
+NGB_DKSH_ABS ?= $(abspath $(NGB_DKSH_DIR))
+export NGB_DKSH_ABS
 else
-$(error Unknown APP '$(APP)': use ngb-switch, ngb-diag, ngb-sched or ngb-vkprobe)
+$(error Unknown APP '$(APP)': use ngb-switch, ngb-diag, ngb-sched, ngb-vkprobe or ngb-dkprobe)
 endif
 
 APP_AUTHOR  := ngb-switch contributors
@@ -169,6 +193,18 @@ $(error NGB_SPV_DIR=$(NGB_SPV_DIR) has no overlay_frag_spv.h (or pgraph_*); run 
 endif
 CFLAGS   += -I$(NGB_SPV_ABS) -DNGB_HAVE_PGRAPH_VK=1
 CXXFLAGS += -I$(NGB_SPV_ABS) -DNGB_HAVE_PGRAPH_VK=1
+endif
+ifneq ($(strip $(NGB_DKSH_ABS)),)
+ifeq ($(wildcard $(NGB_DKSH_ABS)/pgraph_frag_dksh.h)$(filter clean,$(MAKECMDGOALS)),)
+$(error NGB_DKSH_DIR=$(NGB_DKSH_DIR) has no pgraph_frag_dksh.h; run scripts/gen-pgraph-dksh.sh <dir> first)
+endif
+CFLAGS   += -I$(NGB_DKSH_ABS) -DNGB_HAVE_DEKO3D=1
+CXXFLAGS += -I$(NGB_DKSH_ABS) -DNGB_HAVE_DEKO3D=1
+LIBS     := -ldeko3d $(LIBS)
+else ifeq ($(APP),ngb-dkprobe)
+ifeq ($(filter clean,$(MAKECMDGOALS)),)
+$(error ngb-dkprobe needs NGB_DKSH_DIR=<dir> (scripts/gen-pgraph-dksh.sh <dir>))
+endif
 endif
 ifneq ($(APP)$(strip $(NGB_GEN_DIR)),ngb-switch)
 ifeq ($(APP),ngb-switch)

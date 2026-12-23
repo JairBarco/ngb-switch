@@ -87,6 +87,12 @@ public:
     // Starts it on Vulkan with a device someone else owns (the presenter's VkBackend). Builds without
     // NGB_HAVE_PGRAPH_VK return false with *err saying why.
     bool start_vulkan(const pgraph::VkShared* dev, const Options& o, std::string* err);
+    // A GPU backend the caller opened itself (deko3d: sw::DkNvRenderer, NGB_GFX_BACKEND=deko3d). kind() reports Vulkan
+    // ("the GPU renderer") for it too; gpu_backend_name() tells them apart. Frames reach the presenter through read()
+    // unless the backend implements snapshot_frame() and the presenter can take its handles (set_gpu_present).
+    bool start_gpu(std::unique_ptr<pgraph::GpuBackend> gpu, const Options& o, std::string* err);
+    // "vulkan" or "deko3d" while a GPU backend renders, else "none".
+    const char* gpu_backend_name() const;
     static bool vulkan_built();
 
     // Hands the tap to the NV2A model (dev::set_method_tap). Call before the boot attaches guest RAM to the model.
