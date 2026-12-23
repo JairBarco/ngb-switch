@@ -308,7 +308,24 @@ Host model (synthetic streams, `tests/present/test_present_scheduler.cpp`; measu
   holds (and as many one-vsync frames); the scheduler gives 9, all in the hand-over seconds, and drops 31 frames while
   the game is back at 60 before the follower lets go.
 
-Console wiring plan (thin, behind `NGB_PRESENT_SCHED=1`, off by default until a console A/B):
+Console wiring: done behind `NGB_PRESENT_SCHED=1` (off by default; compiled by CI only, never run on a console). With
+it on, `NGB_PACE_FOLLOW` is ignored and `NGB_PACE_GRACE_MS` sets the scheduler's grace. Each diag block has
+
+`PRESENT_SCHED interval= vsyncs= presents= unique= repeats= dropped= sched_held=a,b,c,d,e wall_held=a,b,c,d,e rephases=
+cadence_changes= grace=hits/offers repeat_run_max= denied= present_ms_avg= present_ms_max=`
+
+- `sched_held`: new frames by the vsync wakes the frame before them stayed (1, 2, 3, 4, 5 or more), as the scheduler
+  counted them.
+- `wall_held`: the same from the wall clock when the present call returned.
+- The two agree when the display shows each present at the next vblank. `wall_held` shifted towards longer holds than
+  `sched_held`, or `present_ms_max` near or over one vblank (16.7 ms), means the display queue holds frames: the answer
+  to the open question below.
+- `denied`: presents where the scheduler allowed a new frame and none could be taken (the flip was counted before the
+  frame was finished). It should stay near zero.
+- Known gap: frames the renderer replaced before the presenter took one are not in `dropped` on the console (the loop
+  sees the guest's flip count and "a frame is waiting", not each finished frame).
+
+The plan it followed:
 
 1. Each vsync wake: `d = sched.on_vsync(now, frames.flips_done(), frames.newest_ready_ns())`.
 2. `Skip`: back to the vsync wait (replaces the pacer's N-th vsync count; the swap interval stays 1 on the display).
