@@ -26,6 +26,7 @@ struct NvSurface;
 namespace ngb::pgraph {
 class PgraphTap;
 struct VkShared;
+class GpuBackend;
 }  // namespace ngb::pgraph
 
 namespace ngb::boot {
@@ -220,6 +221,7 @@ public:
     pgraph::PgraphTap* tap();   // tests: feed synthetic methods
 
 private:
+    void attach_gpu(std::unique_ptr<pgraph::GpuBackend> gpu, const Options& o);
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };
