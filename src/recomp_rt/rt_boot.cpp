@@ -33,6 +33,7 @@
 #include "apu_reverb.hpp"
 #include "archive_vfs.hpp"
 #include "crash_context.hpp"
+#include "event_trace.hpp"
 #include "posix_vfs.hpp"
 #include "pusher_guard.hpp"
 #include "rt_fibers.hpp"
@@ -682,6 +683,16 @@ int run(const BootOptions& opt, BootReport& rep) {
     }});
     rt->devices.nv2a.set_method_sink(&rt->nv2a_methods);
     rt->vblank.reset(new glue::VblankSource(*rt->sched, rt->devices.nv2a));
+    // RC12 event trace (docs/perf/EVENT_TRACE.md): this thread runs the guest; the stall watchdog reads the pusher through
+    // these probes (atomic counters per tick, GET/PUT once per stall) until stop_pusher below clears them.
+    ngb::etrace::set_thread_role(ngb::etrace::kRoleGuest);
+    static ngb::etrace::Probes trace_probes;
+    trace_probes.user = &rt->devices.nv2a;
+    trace_probes.progress = [](void* u) { return static_cast<dev::Nv2a*>(u)->progress(); };
+    trace_probes.busy = [](void* u) { return !static_cast<dev::Nv2a*>(u)->quiescent(); };
+    trace_probes.get = [](void* u) { return static_cast<dev::Nv2a*>(u)->dma_get(); };
+    trace_probes.put = [](void* u) { return static_cast<dev::Nv2a*>(u)->dma_put(); };
+    ngb::etrace::set_probes(&trace_probes);
     {
         // ADR 0039: real-time vblanks (game NRO) also pace the voice processor by the wall clock, so a guest slower than
         // the console still hears 48 kHz of real time; off for the harness and every replay (guest clock, as before).
@@ -951,6 +962,7 @@ int run(const BootOptions& opt, BootReport& rep) {
     rt->vblank->stop();
     if (rt->apu_tick) rt->apu_tick->stop();
     rt->devices.apu.stop_vp_thread();  // it reads and writes guest RAM and feeds the tap
+    ngb::etrace::clear_probes();       // waits for a watchdog read in flight
     rt->devices.nv2a.stop_pusher();
 #if defined(NGB_PERF) && NGB_PERF > 0
     ngb_perf_mode(NGB_PERF_RUNTIME);

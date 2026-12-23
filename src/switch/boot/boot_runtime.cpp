@@ -20,6 +20,7 @@
 #include "boot_fail_log.hpp"
 #include "boot_progress.h"
 #include "boot_runtime.h"
+#include "event_trace.hpp"
 #include "kernel.hpp"
 #include "ngb_rt.h"
 #include "pause.hpp"
@@ -210,7 +211,10 @@ void ngb_boot_vblank_clock(unsigned long long* count, long long* last_wall_ns, l
 
 void ngb_boot_vblank_phase_nudge(long long ns) { ngb::glue::vblank_phase_nudge(ns); }
 
-void ngb_boot_pause(int paused) { g_gate.set_paused(paused != 0); }
+void ngb_boot_pause(int paused) {
+    ngb::etrace::g_paused.store(paused != 0, std::memory_order_relaxed);   // a paused game is not a stall
+    g_gate.set_paused(paused != 0);
+}
 int ngb_boot_parked(void) { return g_gate.parked() ? 1 : 0; }
 unsigned long long ngb_boot_pause_parks(void) { return g_gate.parks(); }
 

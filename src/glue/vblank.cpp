@@ -113,7 +113,13 @@ void VblankSource::on_fire() {
                 ngb::prof::GuestScope zone(ngb::prof::kWaitVblank);
                 (h.sleep_ns ? h.sleep_ns : &sleep_for_ns)(w);
             }
-            if (anchor_.reanchors() != before) g_clock.reanchors.fetch_add(1, std::memory_order_relaxed);
+            if (anchor_.reanchors() != before) {
+                const uint64_t n = g_clock.reanchors.fetch_add(1, std::memory_order_relaxed) + 1;
+                if (ngb::etrace::on()) {   // RC12 event trace: the reanchor itself (count, guest time) for the stall watchdog
+                    ngb::etrace::g_reanchors.fetch_add(1, std::memory_order_relaxed);
+                    ngb::etrace::event(ngb::etrace::kReanchor, 0, static_cast<uint32_t>(n), static_cast<uint64_t>(now));
+                }
+            }
         }
         if (h.before) h.before(h.user);  // the pad is sampled here: the latest point before the guest's frame
         wall = wall_now();

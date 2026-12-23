@@ -19,6 +19,7 @@
 #include <ctime>
 
 #include "addr_wait.hpp"
+#include "../platform/prof_hooks.hpp"   // RC12: a contended wait shows as the guest's "lock" zone and a trace span
 
 namespace ngb::dev {
 
@@ -168,6 +169,7 @@ private:
         while (v > m && !max.compare_exchange_weak(m, v, std::memory_order_release, std::memory_order_relaxed)) {}
     }
     void lock_slow(uint32_t my) noexcept {
+        ngb::prof::GuestScope zone(ngb::prof::kHostLock);
         const uint64_t t0 = now_ns();
         const bool adaptive = adaptive_.load(std::memory_order_relaxed);
         const uint32_t bound = adaptive ? budget_.bound() : kSpins;
