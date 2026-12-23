@@ -337,6 +337,18 @@ NTSTATUS Kernel::create_file(uint32_t handle_va, uint32_t access, uint32_t oa_va
                              uint32_t disposition, uint32_t options, const char* who) {
     if (!mem.valid(handle_va, 4)) return st::ACCESS_VIOLATION;
     if (disposition > fa::OVERWRITE_IF) return st::INVALID_PARAMETER;
+    struct OpenTimer {   // every return below counts: the host time of the open, whatever its result
+        Kernel* k;
+        std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now();
+        ~OpenTimer() {
+            const auto ns = static_cast<uint64_t>(
+                std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count());
+            std::lock_guard<std::mutex> g(k->io_->mu);
+            ++k->io_->st.opens;
+            k->io_->st.open_ns += ns;
+            if (ns > k->io_->st.max_open_ns) k->io_->st.max_open_ns = ns;
+        }
+    } open_timer{this};
     if ((options & fa::DIRECTORY_FILE) && (options & fa::NON_DIRECTORY_FILE)) return st::INVALID_PARAMETER;
     std::string name;
     NTSTATUS err;
@@ -1188,12 +1200,12 @@ Kernel::IoStats Kernel::io_stats() const {
 
 std::string Kernel::io_summary() const {
     const IoStats s = io_stats();
-    char b[1100];
+    char b[1300];
     int n = std::snprintf(b, sizeof b,
                           "reads=%llu async=%llu async_stolen=%llu bytes=%llu blocked_ms=%.3f max_stall_ms=%.3f cpu_ms=%.3f "
                           "max_cpu_ms=%.3f worker_waits=%llu worker_wait_ms=%.3f async_mode=%d zpack=%d prefetch=%d "
                           "nonblock=%d nb_defers=%llu nb_fallbacks=%llu nb_paced=%llu nb_paced_ms=%.3f sync_blocked_ms=%.3f "
-                          "stolen_blocked_ms=%.3f",
+                          "stolen_blocked_ms=%.3f opens=%llu open_ms=%.3f max_open_ms=%.3f",
                           (unsigned long long)s.reads, (unsigned long long)s.async_reads,
                           (unsigned long long)s.async_stolen, (unsigned long long)s.bytes, s.blocked_ns / 1e6,
                           s.max_blocked_ns / 1e6, s.cpu_ns / 1e6, s.max_cpu_ns / 1e6,
@@ -1201,7 +1213,7 @@ std::string Kernel::io_summary() const {
                           s.zpack_enabled, s.prefetch_enabled, s.nonblock_enabled,
                           (unsigned long long)s.nonblock_defers, (unsigned long long)s.nonblock_fallbacks,
                           (unsigned long long)s.nonblock_paced, s.nonblock_paced_ns / 1e6, s.sync_blocked_ns / 1e6,
-                          s.stolen_blocked_ns / 1e6);
+                          s.stolen_blocked_ns / 1e6, (unsigned long long)s.opens, s.open_ns / 1e6, s.max_open_ns / 1e6);
 #if defined(NGB_HAVE_ZSTD)
     if (io_->zpack && n > 0 && n < static_cast<int>(sizeof b)) {
         const ZpackStats z = io_->zpack->stats();
