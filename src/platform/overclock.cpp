@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <cstring>
 #include <string>
 
 #include "perf_config.hpp"
@@ -478,8 +479,12 @@ bool overclock_must_restore(const Actions& a) {
 static OverclockController* g_emergency = nullptr;
 static void (*g_restore_log)(const std::string&) = nullptr;
 void overclock_set_emergency(OverclockController* c) { g_emergency = c; }
+static void (*g_crash_note)() = nullptr;
 void overclock_set_restore_log(void (*sink)(const std::string&)) { g_restore_log = sink; }
+void overclock_set_crash_note(void (*note)()) { g_crash_note = note; }
 void overclock_emergency_restore(const char* where) {
+    // No allocation before the note: this runs in the exception handler.
+    if (g_crash_note && !(where && (std::strcmp(where, "focus-lost") == 0 || std::strcmp(where, "applet-exit") == 0))) g_crash_note();
     if (!g_emergency) return;
     // HOME / sleep while running: only what we changed (the CPU boost may be legitimately on). Process end (crash, abort, exit
     // request): everything back to the official baseline, so nothing outlives the process.

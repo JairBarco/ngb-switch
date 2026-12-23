@@ -1010,14 +1010,14 @@ TEST(yuv_odd_width_reads_whole_pairs) {
 
 int main() { return ngbt::run_all("kelvin"); }
 
-// Bump-env (NGB_PGRAPH_BUMPMAP=1): SZ_G8B8 decodes to signed bytes (r = a = 1, g = G, b = B), and a BUMPENVMAP stage
+// Bump-env (NGB_PGRAPH_BUMPMAP=1): SZ_G8B8 decodes to signed bytes (r = 0, g = G, b = B, a = 1), and a BUMPENVMAP stage
 // samples its texture at (s, t) + matrix * (du, dv) of stage 0. Here du = 0, dv = 1 (G = 127) and m10 = 1/8: the
 // checker on stage 1 is read one texel to the right. The env is read once per process; only these stages read it.
 TEST(bumpenv_g8b8_offset) {
     std::vector<std::uint8_t> out;
     const std::uint8_t g8b8[8] = {0x7F, 0x00, 0x80, 0x40, 0x00, 0x7F, 0x10, 0xF0};   // 2x2 swizzled: (B, G) per texel
     CHECK(nv_tex_decode(0x28, g8b8, 8, 2, 2, 0, &out));
-    CHECK(out[0] == 127 && out[1] == 0x00 && out[2] == 0x7F && out[3] == 127);
+    CHECK(out[0] == 0 && out[1] == 0x00 && out[2] == 0x7F && out[3] == 127);
     CHECK(out[5] == 0x40 && out[6] == 0x80);   // texel (1, 0): G = 0x40, B = -128
     CHECK(nv_tex_signed(0x28) && !nv_tex_signed(0x06));
     // The maths: offset = (m00 du + m10 dv, m01 du + m11 dv) with du = b, dv = g; an unsigned source is read as signed
@@ -1053,5 +1053,24 @@ TEST(bumpenv_g8b8_offset) {
         CHECK_EQ(int(img.px(21, 15)[0]), bump ? 0x30 : 0xE0);
         // Texel (1, 2): bumped it reads the diagonal (2, 2), white.
         CHECK_EQ(int(img.px(9, 15)[1]), bump ? 0xFF : 0x40);
+    }
+    // A combiner that reads the du/dv stage itself (rc11 console: the level-2 lake drew flat red): a flat map is black.
+    for (int bump = 0; bump < 2; ++bump) {
+        ngbt_nv::Stream s = ngbt_nv::scene_bumpenv(bump != 0, true);
+        NvCpuRenderer r;
+        Image img;
+        KelvinStats st;
+        CHECK(ngbt_nv::run(s, r, &img, &st));
+        CHECK_EQ(int(img.px(21, 15)[0]), 0);
+        CHECK_EQ(int(img.px(21, 15)[1]), 0);
+        CHECK_EQ(int(img.px(21, 15)[2]), 0);
+    }
+    {   // BUMPENVMAP_LUMINANCE over the G8B8 map: the bumped texel (red 0x30) times clamp(0.5 + 0.25) = 0.75.
+        ngbt_nv::Stream s = ngbt_nv::scene_bumpenv(true, false, true);
+        NvCpuRenderer r;
+        Image img;
+        KelvinStats st;
+        CHECK(ngbt_nv::run(s, r, &img, &st));
+        CHECK_EQ(int(img.px(21, 15)[0]), 0x24);
     }
 }
