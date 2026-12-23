@@ -276,6 +276,11 @@ struct GameAudio {
         c.clipped_blocks = st.clipped_blocks;
         return platform::format_audio_counters(c);
     }
+    // The AUDIO_DEV diagnostics line (RC12 4.1 stage 6): the audout queue itself.
+    std::string device_line() const {
+        if (!engine) return "AUDIO_DEV off (no audio output)";
+        return platform::DeviceQueueMonitor::format(out.device_stats());
+    }
     // The APU_VOICES diagnostics line.
     std::string voices_line() const {
         if (!engine) return platform::format_apu_voices(platform::ApuVoiceCounters{});
@@ -1756,6 +1761,7 @@ int main(int argc, char** argv) {
         }
         hitch.block_logged = 0;   // the next block logs its own first kHitchLinesPerBlock hitches
         diag_note(audio.diag_line());
+        diag_note(audio.device_line());
         diag_note(audio.voices_line());
         {  // ADR 0047: one APU_I3DL2 line per change of the title's reverb environment since the last report
             std::vector<std::string> ll;
