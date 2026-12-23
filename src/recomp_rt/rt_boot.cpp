@@ -630,11 +630,12 @@ int run(const BootOptions& opt, BootReport& rep) {
             sc.device_wait_budget_ns = -1;   // progress only: a loaded host must not move guest time
             if (std::getenv("NGB_SCHED_DEVICE_HOLD_MS"))
                 rt->log("[boot] NGB_SCHED_DEVICE_HOLD_MS ignored: deterministic capture (the hold is wall-clock based)");
-        } else if (const char* hm = std::getenv("NGB_SCHED_DEVICE_HOLD_MS"); hm && *hm) {
-            char* end = nullptr;
-            const long v = std::strtol(hm, &end, 10);
-            if (end && *end == '\0' && v >= 0 && v <= 1000) sc.device_hold_ns = static_cast<int64_t>(v) * 1'000'000;
-            else rt->log(std::string("[boot] NGB_SCHED_DEVICE_HOLD_MS=") + hm + " is not 0..1000; ignored");
+        } else {
+            // RC12 default (supervisor 2026-12-23): guest time stands still behind a busy pusher for at most
+            // kDeviceHoldDefaultMs of wall time. NGB_SCHED_DEVICE_HOLD_MS=-1 (or off) is the old behaviour (no cap).
+            std::string why;
+            sc.device_hold_ns = device_hold_ns_from_env(std::getenv("NGB_SCHED_DEVICE_HOLD_MS"), &why);
+            if (!why.empty()) rt->log("[boot] " + why);
         }
     }
     rt->sched.reset(new sched::Scheduler(sc));
@@ -1160,6 +1161,19 @@ LiveCounters live_counters() {
     const uint32_t o = g_last_ordinal.load(std::memory_order_relaxed);
     c.last_kernel_call = o ? kshim::export_name(o) : "none";
     return c;
+}
+
+int64_t device_hold_ns_from_env(const char* v, std::string* why) {
+    const int64_t def = kDeviceHoldDefaultMs * 1'000'000;
+    if (!v || !*v) return def;
+    if (std::strcmp(v, "off") == 0) return -1;
+    char* end = nullptr;
+    const long n = std::strtol(v, &end, 10);
+    if (end && *end == '\0' && n == -1) return -1;
+    if (end && *end == '\0' && n >= 0 && n <= 1000) return static_cast<int64_t>(n) * 1'000'000;
+    if (why) *why = std::string("NGB_SCHED_DEVICE_HOLD_MS=") + v + " is not -1, off or 0..1000; the default " +
+                    std::to_string(kDeviceHoldDefaultMs) + " ms applies";
+    return def;
 }
 
 int64_t guest_ms() { return g && g->sched ? g->sched->now_ns() / 1000000 : 0; }

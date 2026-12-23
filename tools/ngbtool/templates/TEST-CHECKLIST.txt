@@ -141,6 +141,8 @@ switch/ngb-switch/, one KEY=VALUE per line. An unknown key is ignored (boot log:
   NGB_PACE_GRACE_MS=4       a frame up to 4 ms late keeps its screen refresh (1-8, off without the line): fewer small
                             stutters at 60? (PACING_STATS: grace_hits_s, grace_misses; compare vblanks_1..6)
   NGB_PUSHER_PARK=1         drawing-command thread sleeps instead of spinning (PUSHER park=1): smoother, or more stutter?
+  NGB_SCHED_DEVICE_HOLD_MS=-1  the old clock hold behind the drawing thread (RC12 default: 5 ms cap). Chapter card or
+                            fights worse or better without the cap? (GUEST_CLOCK device_wait_ms, hold_releases)
   NGB_PGRAPH_DRAW_CACHE=0   no shortcut for unchanged draws (on by default): only if asked; the picture must not change
   NGB_PGRAPH_PRESENT_COPY=1 the old present path
   NGB_SPLIT_RING=0          no separate upload ring

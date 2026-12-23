@@ -64,7 +64,8 @@ struct Config {
     // fires when the host is loaded (the pusher thread starved for 2 s) and moves guest time, so the capture would
     // depend on the host. The console keeps the 2 s budget (a hung device must not hang the game).
     int64_t device_wait_budget_ns = 2'000'000'000;
-    // rc11c hold cap (NGB_SCHED_DEVICE_HOLD_MS, off by default = -1): at most this much wall time of device waits at one
+    // rc11c hold cap (-1 here = no cap; the game and harness set 5 ms since RC12, rt_boot kDeviceHoldDefaultMs, and
+    // NGB_SCHED_DEVICE_HOLD_MS=-1 brings back no cap): at most this much wall time of device waits at one
     // guest time. A device that keeps making progress (a pusher draining frame after frame behind a slow GPU) never
     // trips device_wait_budget_ns, so an idle guest (waiting for its vblank or a timer) would see guest time stand still
     // for as long as the device stays busy: rc11/rc11b console, chapter-1 card, guest time at 12 % of wall for 40 s.

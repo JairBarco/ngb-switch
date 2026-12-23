@@ -141,6 +141,13 @@ std::string pusher_live_summary();
 // checkpoints with no kernel call or switch: count, ms, ms in stretches >= 1 ms, log2 histogram, the longest), cumulative.
 // Empty when off. Racy reads; any thread.
 std::string entry_gaps_summary();
+// RC12 device hold (ADR 0033 amendment): with the async pusher, guest time stands still behind a busy pusher for at most
+// this many ms of wall time, then moves on to the next deadline (sched::Config::device_hold_ns). Default on since RC12.
+constexpr int64_t kDeviceHoldDefaultMs = 5;
+// NGB_SCHED_DEVICE_HOLD_MS: unset or empty = the default; -1 or "off" = no cap (the rc11 behaviour, the kill switch);
+// 0..1000 = that many ms (0 = never hold: the clock moves on at once, which is NOT the old behaviour). Anything else:
+// the default, and `why` says so. Returns sched::Config::device_hold_ns (-1 = no cap).
+int64_t device_hold_ns_from_env(const char* v, std::string* why);
 // Guest clock of the running boot in milliseconds (0 before it starts): for input scripts and other time sources.
 int64_t guest_ms();
 // Where guest time came from (the console diag's GUEST_CLOCK line, RC12 3.1): guest ns now, ns it jumped while the
