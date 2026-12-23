@@ -121,7 +121,7 @@ struct GameFrames::Impl final : pgraph::PgraphTap::Consumer {
     std::atomic<std::uint64_t> ph_transform{0}, ph_state{0}, ph_tex_hash{0}, ph_renderer{0}, ph_draw{0}, ph_tex{0}, ph_pipe{0},
         ph_desc{0}, ph_fence{0}, ph_idle_waits{0}, ph_idle{0}, ph_targets{0}, ph_snap{0}, ph_submits{0}, ph_ring_flushes{0}, ph_draws{0}, ph_vertex_bytes{0}, ph_flips{0},
         ph_vp_gpu_draws{0}, ph_vp_cpu_vertices{0}, ph_gpu_us{0}, ph_upload{0}, ph_upload_bytes{0}, ph_staging_flushes{0},
-        ph_upload_deferred{0};
+        ph_upload_deferred{0}, ph_movie_frames{0};
     std::atomic<std::uint64_t> pc_recipes{0}, pc_skipped{0}, pc_prewarmed{0}, pc_ondemand{0}, pc_built{0}, pc_spec{0}, pc_uber{0}, pc_fallback{0}, pc_prewarm_us{0}, pc_queue{0}, pc_uber_built{0}, pc_skipdraw{0}, pc_sync{0}, pc_saves{0}, pc_compile_us{0}, pc_compile_max_us{0}, pc_sync_us{0}, pc_sync_max_us{0}, pc_wait{0}, pc_wait_us{0}, pc_wait_max_us{0}, pc_wait_timeouts{0}, pc_urgent{0}, pc_urgent_us{0}, pc_prewarm_left{0}, pc_prewarm_other{0}, pc_cache_loaded{0}, pc_cache_hits{0}, pc_cache_misses{0};
     std::atomic<const char*> pc_recipes_status{"none"};
     std::uint64_t shipped_recipes = 0;   // recipes merged from the shipped lists at start
@@ -355,6 +355,7 @@ bool GameFrames::start_vulkan(const pgraph::VkShared* dev, const Options& o, std
                     st(im->ph_renderer, ks.renderer_ns);
                     st(im->ph_flips, ks.flips);
                     st(im->ph_vp_gpu_draws, ks.draws_vp_gpu);
+                    st(im->ph_movie_frames, ks.movie_frames);
                     st(im->ph_vp_cpu_vertices, fs.vp_cpu_vertices);
                 }
                 st(im->ph_draw, w.ns_draw);
@@ -755,6 +756,7 @@ GameFrames::RenderPhases GameFrames::render_phases() const {
     p.vp_gpu_draws = ld(impl_->ph_vp_gpu_draws);
     p.vp_cpu_vertices = ld(impl_->ph_vp_cpu_vertices);
     p.gpu_us = ld(impl_->ph_gpu_us);
+    p.movie_frames = ld(impl_->ph_movie_frames);
     p.upload_ns = ld(impl_->ph_upload);
     p.upload_bytes = ld(impl_->ph_upload_bytes);
     p.staging_flushes = ld(impl_->ph_staging_flushes);
