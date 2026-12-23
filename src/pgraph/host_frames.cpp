@@ -367,7 +367,7 @@ struct HostFrames::Impl final : PgraphTap::Consumer {
     // Render thread, from Kelvin's flip: present now, or (render split) queue it behind the frame's draws with the
     // decoder's counters as they are at this flip.
     void on_flip(const gfx::NvSurface& s) {
-        if (split && split->running()) {
+        if (split && split->poll()) {
             const gfx::KelvinStats k = kelvin->stats();
             split->flip([this, s, k] { present(s, k); });
         } else {
@@ -765,7 +765,7 @@ std::string HostFrames::summary() const {
                       "parse_full_waits=%llu parse_full_ms=%.1f parse_flip_waits=%llu parse_flip_ms=%.1f drains=%llu "
                       "record_busy_ms=%.1f record_cpu_ms=%.1f record_idle_ms=%.1f lag_ms_avg=%.2f lag_ms_max=%.2f lag_queue_ms_max=%.2f "
                       "present_ms_avg=%.2f present_ms_max=%.2f lag_prev_flips=%llu lag_prev_ms_max=%.2f state_mb=%.1f "
-                      "ahead_max=%llu fallback=%llu reason=%s ring_mb=%.1f ring_misses=%llu",
+                      "ahead_max=%llu fallback=%llu reason=%s ring_mb=%.1f ring_misses=%llu restarts=%llu last_reason=%s inline_ms=%.1f",
                       (unsigned long long)sc.flips, (unsigned long long)sc.cmds,
                       sc.depth_samples ? double(sc.depth_sum) / double(sc.depth_samples) : 0.0,
                       (unsigned long long)sc.depth_max, sc.bytes_max / 1048576.0, sc.copy_bytes / 1048576.0,
@@ -776,7 +776,8 @@ std::string HostFrames::summary() const {
                       sc.flip_exec_us_max / 1e3, (unsigned long long)sc.lag_prev_flips, sc.lag_prev_us_max / 1e3,
                       sc.state_bytes / 1048576.0, (unsigned long long)sc.ahead_max, (unsigned long long)sc.fallbacks,
                       RenderSplit::fallback_name(sc.fallback), sc.ring_bytes / 1048576.0,
-                      (unsigned long long)sc.ring_misses);
+                      (unsigned long long)sc.ring_misses, (unsigned long long)sc.restarts,
+                      RenderSplit::fallback_name(sc.last_fallback), sc.inline_us / 1e3);
         out += t;
     }
     std::snprintf(t, sizeof t, "\npgraph: tap batch_max_ms=%.1f slow_batches=%llu first_drop_batch=%llu",

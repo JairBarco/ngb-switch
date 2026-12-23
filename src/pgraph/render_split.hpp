@@ -66,13 +66,24 @@ public:
         std::uint64_t max_bytes = 32ull << 20;    // other payload bytes queued (vertices, indices, oversized draws)
         unsigned frames_ahead = 1;                // flips the parse thread may be ahead of the record thread
         std::function<void()> on_record_thread;   // runs once on the record thread before its first command (pinning)
-        // Automatic fallback (rc8 default on): checked at each flip over windows of watch_ms. When the split makes
-        // things worse in one window (fewer than min_fps flips per second while the record thread was busy for at
-        // least busy_pct of it, or the parse thread stalled on a full queue for at least stall_pct of it), the split
-        // stops itself and every later call goes inline on the parse thread. watch_ms 0 = never.
+        // Automatic fallback (rc8 default on): checked at each flip over windows of watch_ms. A window is bad when the
+        // split makes things worse in it: fewer than min_fps flips per second while the record thread worked for at
+        // least busy_pct of it, or the parse thread stalled on a full queue for at least stall_pct of it. The record
+        // thread's work is its busy time without the presents: a present waits for the GPU (the frame's fence), so a
+        // GPU-bound scene keeps the record thread "busy" all the time and slow without the split being the cause
+        // (rc11 console: one such window turned the split off for the rest of the session). After bad_windows bad
+        // windows in a row the split stops itself and every later call goes inline on the parse thread.
+        // watch_ms 0 = never.
         std::uint32_t watch_ms = 10000;
         double min_fps = 27.0;
         unsigned busy_pct = 95, stall_pct = 20;
+        unsigned bad_windows = 2;
+        // The fallback is a probation, not the rest of the session: after retry_ms inline, poll() starts the split
+        // again. A split that falls back again before it had healthy_windows good windows in a row doubles the next
+        // inline time (up to retry_max_ms); healthy_windows good windows reset it. retry_ms 0 (NGB_SPLIT_RETRY_MS=0):
+        // the fallback lasts for the session, as before.
+        std::uint32_t retry_ms = 30000, retry_max_ms = 240000;
+        unsigned healthy_windows = 6;
     };
     enum class Fallback : std::uint8_t { kNone, kRecordBusy, kQueueStalls };
     static const char* fallback_name(Fallback f);
@@ -96,8 +107,12 @@ public:
         // the latency the one-frame lookahead adds over drawing inline, where the guest would have waited for it.
         std::uint64_t lag_prev_us_sum = 0, lag_prev_us_max = 0, lag_prev_flips = 0;
         std::uint64_t ahead_max = 0;                         // most flips posted and not yet finished (frames ahead)
-        std::uint64_t fallbacks = 0;                         // automatic fallbacks to inline (0 or 1)
-        Fallback fallback = Fallback::kNone;                 // why, once it fell back
+        std::uint64_t fallbacks = 0;                         // automatic fallbacks to inline
+        Fallback fallback = Fallback::kNone;                 // why it is inline now (kNone while the split runs)
+        Fallback last_fallback = Fallback::kNone;            // why it fell back the last time
+        std::uint64_t restarts = 0;                          // times the split started again after a fallback
+        std::uint64_t inline_us = 0;                         // time inline after automatic fallbacks (to now, if inline)
+        std::uint64_t bad_windows = 0;                       // watch windows judged bad
     };
 
     explicit RenderSplit(gfx::NvRenderer& target) : RenderSplit(target, Options()) {}
@@ -110,6 +125,9 @@ public:
     // Drains the queue and joins the record thread. Afterwards every call goes straight to the target on the caller's
     // thread (the split is a pass-through), so an owner may stop it and keep drawing through it.
     void stop();
+    // Parse thread, before each flip: starts the split again when an automatic fallback's inline time is over. Returns
+    // running(). A split stopped by its owner (stop()) stays stopped.
+    bool poll();
     bool running() const { return running_.load(std::memory_order_acquire); }
     gfx::NvRenderer& target() { return *target_; }
 
@@ -184,8 +202,11 @@ private:
     std::uint64_t flips_posted_ = 0;
     // Fallback window (parse thread): its start and the counters there.
     std::int64_t win_t0_ = 0;
-    std::uint64_t win_flips0_ = 0, win_busy0_ = 0, win_full0_ = 0;
+    std::uint64_t win_flips0_ = 0, win_busy0_ = 0, win_full0_ = 0, win_present0_ = 0;
+    unsigned bad_run_ = 0, good_run_ = 0, retry_level_ = 0;
+    std::int64_t retry_at_ = 0;                       // when poll() may start the split again
     void watch();
+    void halt();
     std::uint64_t tail_cache_ = 0, retired_cache_ = 0, bytes_pushed_ = 0, arena_cache_ = 0;
     std::shared_ptr<const std::vector<std::uint32_t>> last_prog_;   // the last vertex program copied, by program_hash
     std::uint64_t last_prog_hash_ = 0;
@@ -215,7 +236,11 @@ private:
         c_busy_us_{0}, c_cpu_us_{0}, c_idle_us_{0}, c_lag_sum_{0}, c_lag_max_{0}, c_lag_queue_max_{0}, c_flip_exec_sum_{0},
         c_flip_exec_max_{0}, c_lag_prev_sum_{0}, c_lag_prev_max_{0}, c_lag_prev_flips_{0}, c_ahead_max_{0}, c_fallbacks_{0},
         c_ring_bytes_{0}, c_ring_misses_{0};
-    std::atomic<std::uint8_t> fallback_{0};
+    std::atomic<std::uint8_t> fallback_{0}, last_fallback_{0};
+    // Automatic fallback in force (stop() by the owner clears it), when it began, and the closed inline time.
+    std::atomic<bool> auto_inline_{false};
+    std::atomic<std::int64_t> inline_t0_{0};
+    std::atomic<std::uint64_t> c_restarts_{0}, c_inline_us_{0}, c_bad_windows_{0};
 };
 
 }  // namespace ngb::pgraph

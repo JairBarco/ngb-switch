@@ -1165,9 +1165,16 @@ no automatic fallback. Default on (no `NGB_RENDER_SPLIT` set) vs main: 210/210 f
 **Decision: on by default.** Identical frames and sound, TSan clean, the added latency is one frame (structural), and
 the model is at or under 33.3 ms p95 for fight and walk at both factors, better than main at 14.5x (walk p95 50 -> 33.3,
 fight 33.3-50 -> 33.3). `NGB_RENDER_SPLIT=0` (host env, console `ngb-env.txt`) is the way back (`SPLIT on=0 mode=off reason=env`).
-Safety nets: the split stops itself for the session (`mode=inline fallback=1 reason=record_busy|queue_stalls`) when a
-10 s window had under 27 flips/s with the record thread at least 95 % busy, or the decode stalled on a full queue for at
-least 20 % of it; `reason=gpu_lost` after the R-06 fallback; with fewer than 3 cores for the game it never starts
+Safety nets: the split stops itself (`mode=inline fallback=N reason=record_busy|queue_stalls`) after two 10 s windows
+in a row that had under 27 flips/s with the record thread working at least 95 % of the time, or the decode stalled on a
+full queue for at least 20 % of it. The record thread's work is its busy time without the presents: a present waits for
+the frame's fence, so a GPU-bound scene keeps the record thread busy and slow without the split being the cause (rc11
+console, build 64204385: one 10 s window of a heavy level-2 scene, record 25 ms per flip of which 10 ms fence wait, turned
+the split off for the rest of a 30 min session). The fallback is a probation: after 30 s inline the split starts again;
+a split that falls back again before 6 good windows in a row doubles the inline time (240 s at most).
+`NGB_SPLIT_RETRY_MS=0` keeps the fallback for the session, `=<n>` sets the first inline time. `NGB_SPLIT_WATCH=<watch_ms>:<min_fps>:<busy_pct>` is the harness knob that forces fallbacks and restarts (identity runs). The `SPLIT` line ends with
+`transitions=` (fallbacks and restarts), `restarts=`, `last_reason=`, `inline_ms=` (time inline after fallbacks) and
+`bad_windows=`; `reason=gpu_lost` after the R-06 fallback; with fewer than 3 cores for the game it never starts
 (`reason=cores`: the record thread never goes on the guest's core, and on the decode's it would only add work). The
 `SPLIT` line also has `ahead_max` (flips posted and not finished, 2 at most). The console A/B (CONSOLE_TEST_CHECKLIST "Render
 split A/B") checks it on the hardware.
