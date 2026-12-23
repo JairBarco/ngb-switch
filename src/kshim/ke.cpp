@@ -65,6 +65,12 @@ bool Kernel::try_satisfy(uint32_t key, uint32_t tid) {
     return true;
 }
 
+bool Kernel::take_abandoned(uint32_t key) {
+    if (mem.rd8(key) != dobj::Mutant || !mem.rd8(key + 0x1C)) return false;
+    mem.wr8(key + 0x1C, 0);  // NT clears Abandoned when the mutant is acquired (STATUS_ABANDONED once)
+    return true;
+}
+
 // ---- events, semaphores, mutants ----
 
 void Kernel::KeInitializeEvent(uint32_t ev, uint32_t type, uint32_t state) {
@@ -497,6 +503,13 @@ NTSTATUS Kernel::PsCreateSystemThread(uint32_t handle_va, uint32_t tid_va, uint3
 }
 
 void Kernel::PsTerminateSystemThread(NTSTATUS status) {
+    // NT (KeRundownThread): mutants the thread still owns are abandoned (released, marked Abandoned) so their waiters
+    // run (with STATUS_ABANDONED_WAIT_0) instead of waiting forever on a thread that is gone.
+    const uint32_t tid = sched.current_thread();
+    std::vector<uint32_t> owned;
+    for (const auto& [m, owner] : mutant_owner_)
+        if (owner == tid) owned.push_back(m);
+    for (uint32_t m : owned) KeReleaseMutant(m, 0, 1, 0);
     const uint32_t self = sched.current_thread_object();
     if (Object* o = ob.get(self); o && o->type == ObType::Thread) {
         mem.wr32(self + 4, 1);  // the thread object becomes signalled: waiters on its handle wake

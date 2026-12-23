@@ -60,6 +60,7 @@
 #include "nv_renderer.hpp"
 #include "effective_state.hpp"
 #include "dyn_res.hpp"
+#include "cadence_follow.hpp"
 #include "stable30.hpp"
 #include "stable30_under30.hpp"
 #include "quality_map.hpp"
@@ -200,7 +201,7 @@ unsigned prewarm_helpers() {
 struct GameAudio {
     static platform::PacerConfig pacer_config() {
         platform::PacerConfig c;
-        c.interp = dev::ApuAbFlags::from_env().src;
+        dev::ApuAbFlags::from_env().apply_pacer(c);  // NGB_APU_SRC, NGB_APU_CONCEAL, NGB_APU_DRIFT
         return c;
     }
     platform::AudioRing ring{9600};  // 200 ms
@@ -275,6 +276,24 @@ struct GameAudio {
         c.clipped = st.clipped_samples;
         c.clipped_blocks = st.clipped_blocks;
         return platform::format_audio_counters(c);
+    }
+    // The AUDIO_DEV diagnostics line (RC12 4.1 stage 6): the audout queue itself.
+    std::string device_line() const {
+        if (!engine) return "AUDIO_DEV off (no audio output)";
+        return platform::DeviceQueueMonitor::format(out.device_stats());
+    }
+    // The APU_RT diagnostics line (RC12 spec 4.3): the two audio threads' timing since the previous block.
+    std::string rt_line() const {
+        if (!engine) return platform::format_apu_rt(platform::ApuRtCounters{});
+        const auto st = engine->stats();
+        unsigned long long v[4] = {};
+        ngb_boot_apu_vp_diag(v);
+        platform::ApuRtCounters c;
+        c.valid = true;
+        c.vp_iters = v[0]; c.vp_late_max_ns = v[1]; c.vp_lock_wait_max_ns = v[2]; c.vp_chunk_max_ns = v[3];
+        c.mix_blocks = st.blocks; c.mix_ns = st.mix_ns; c.mix_max_block_ns = st.max_block_ns;
+        c.sink_dropped = sink.dropped();
+        return platform::format_apu_rt(c);
     }
     // The APU_VOICES diagnostics line.
     std::string voices_line() const {
@@ -464,7 +483,7 @@ std::string stall_probe() {
                   "nv2a_flips=%llu vblanks=%llu guest_ms=%llu parked=%d\n",
                   running ? 1 : 0, c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7], c[8], ngb_boot_parked());
     s += b;
-    char io[512] = {};
+    char io[1600] = {};  // the whole IO line (512 cut the zpack counters off)
     s += ngb_boot_io_summary(io, sizeof io) ? std::string("io ") + io + "\n" : std::string("io not counted yet\n");
     if (boot::GameFrames* f = g_frames.load(std::memory_order_acquire)) {
         const boot::GameFrames::PipeCounters pc = f->pipe_counters();
@@ -1432,8 +1451,22 @@ int main(int argc, char** argv) {
     milestone("VSYNC_EVENT", vsync.ok ? "ok" : std::string("unavailable vi=") + (vsync.vi ? "1" : "0") +
                                               " display=" + (vsync.open ? "1" : "0"));
     bool plan_set = false;
+    // rc12, opt-in (NGB_PACE_FOLLOW=1 in ngb-env.txt): with a 60 fps target the presenter follows the game's own cadence
+    // (present::CadenceFollow): swap interval two while the game holds 30 flips a second, one again when it is back at 60.
+    // Unset or 0: off, the interval is the profile's and nothing below changes.
+    present::CadenceFollow follow;
+    follow.set_enabled([] { const char* e = std::getenv("NGB_PACE_FOLLOW"); return e && e[0] == '1'; }());
+    if (follow.enabled()) milestone("PACE_FOLLOW", "on env=NGB_PACE_FOLLOW");
+    int profile_interval = 1;      // the profile's own swap interval (what the follower starts from)
+    unsigned long long follow_flips = 0;
     auto apply_pacing = [&](const settings::ResolvedGraphics& g, bool force) {
-        const present::PacingPlan p = present::plan_pacing(g.profile.fps_mode);
+        present::PacingPlan p = present::plan_pacing(g.profile.fps_mode);
+        profile_interval = p.swap_interval;
+        if (follow.enabled() && p.swap_interval == 1 && follow.interval() == 2) {   // the follower holds 30 under a 60 target
+            p.swap_interval = 2;
+            p.target_fps = 30;
+            p.label = "30 (following the game)";
+        }
         if (!force && plan_set && p.swap_interval == plan.swap_interval) return;
         plan = p;
         plan_set = true;
@@ -1591,6 +1624,12 @@ int main(int argc, char** argv) {
         unsigned logged = 0, block_logged = 0;
     } hitch;
     constexpr unsigned kHitchLinesFirst = 30, kHitchLinesPerBlock = 4;
+    // rc12 (RC12-SPEC 6.1): presents that showed a new game frame against presents that repeated the previous one, so a
+    // frozen image (loading, a stalled guest) never reads as a steady frame rate in FRAMES. Counted on the GPU present
+    // path only, cumulative; dup_run_max is the longest run of repeats, in presents. Counters only.
+    struct PresentCount {
+        unsigned long long total = 0, unique = 0, dup = 0, dup_run = 0, dup_run_max = 0, runs_ge3 = 0;
+    } present_count;
     auto hitch_frame = [&](double ms) {
         const boot::GameFrames::PipeCounters pc = frames.pipe_counters();
         const boot::GameFrames::TexCounters tc = frames.tex_counters();
@@ -1736,7 +1775,7 @@ int main(int argc, char** argv) {
             d.stage_classes = pc.stage_classes;
             diag_note(platform::format_pipeline_counters(d));
         }
-        char io[512] = {};
+        char io[1600] = {};  // the whole IO line (512 cut the zpack counters off)
         diag_note(ngb_boot_io_summary(io, sizeof io) ? std::string("IO ") + io : std::string("IO not counted yet"));
         {
             char ic[96] = {};
@@ -1768,7 +1807,9 @@ int main(int argc, char** argv) {
         }
         hitch.block_logged = 0;   // the next block logs its own first kHitchLinesPerBlock hitches
         diag_note(audio.diag_line());
+        diag_note(audio.device_line());
         diag_note(audio.voices_line());
+        diag_note(audio.rt_line());
         {  // ADR 0047: one APU_I3DL2 line per change of the title's reverb environment since the last report
             std::vector<std::string> ll;
             if (audio.engine) audio.engine->listener_lines(&ll);
@@ -1814,11 +1855,29 @@ int main(int argc, char** argv) {
                           (unsigned long long)tc.flip_timeouts, (unsigned long long)(tc.full_wait_us / 1000),
                           (unsigned long long)tc.full_waits, waited / 1000000, rean, vb);
             diag_note(b);
+            // RC12 3.1: where guest time came from, so a slow guest (reanchors with little flip or vblank wait) splits
+            // into guest-thread CPU, idle jumps and device waits (the idle dispatcher waiting for a busy pusher while
+            // guest time stands still, ADR 0033). Cumulative, like WAITS; wall time is the block's t.
+            long long gc[NGB_BOOT_GUEST_CLOCK] = {};
+            ngb_boot_guest_clock(gc);
+            const std::int64_t gcpu = thread_cpu_ns(boot_thread.handle);
+            std::snprintf(b, sizeof b,
+                          "GUEST_CLOCK guest_ms=%lld guest_cpu_ms=%lld idle_jump_ms=%lld device_wait_ms=%lld device_waits=%lld "
+                          "device_wait_timeouts=%lld hold_releases=%lld",
+                          gc[0], gcpu >= 0 ? (long long)(gcpu / 1000000) : -1LL, gc[1], gc[2], gc[3], gc[4], gc[5]);
+            diag_note(b);
             // rc11: the game's flip spacing in vblanks (cumulative). 30 fps = n2; n3 with as many n1 = judder.
             std::snprintf(b, sizeof b, "GFRAME_VBL n1=%llu n2=%llu n3=%llu n4=%llu n5p=%llu", (unsigned long long)tc.flip_vbl[0],
                           (unsigned long long)tc.flip_vbl[1], (unsigned long long)tc.flip_vbl[2], (unsigned long long)tc.flip_vbl[3],
                           (unsigned long long)tc.flip_vbl[4]);
             diag_note(b);
+            if (present_count.total) {
+                std::snprintf(b, sizeof b, "PRESENTS total=%llu unique=%llu dup=%llu unique_pct=%.1f dup_run_max=%llu dup_runs_ge3=%llu",
+                              present_count.total, present_count.unique, present_count.dup,
+                              100.0 * static_cast<double>(present_count.unique) / static_cast<double>(present_count.total),
+                              present_count.dup_run_max, present_count.runs_ge3);
+                diag_note(b);
+            }
             // rc11: UNDER30 per scene class (src/gfx/under30.hpp, docs/perf/UNDER30.md), cumulative since boot.
             if (pgraph::PgraphTap* tap = frames.tap()) {
                 const std::string u30 = tap->under30().lines("UNDER30 ", ngb::prof::g_prof_active.load(std::memory_order_relaxed));
@@ -2248,6 +2307,17 @@ int main(int argc, char** argv) {
                    pres->gpu_capable();
         const bool took_gpu = gpu_path && frames.take_gpu(&gpu_frame);
         if (took_gpu) last_frame_ms = now_ms();
+        if (gpu_path) {
+            ++present_count.total;
+            if (took_gpu) {
+                ++present_count.unique;
+                if (present_count.dup_run >= 3) ++present_count.runs_ge3;
+                present_count.dup_run = 0;
+            } else {
+                ++present_count.dup;
+                present_count.dup_run_max = std::max(present_count.dup_run_max, ++present_count.dup_run);
+            }
+        }
         if (stable30_on) {
             // One sample per new game frame shown: the time since the previous one (a multiple of the display's vblank
             // under the vsync lock: 33.3 ms on time at 30, 50 ms when the frame missed its slot). A parked guest (menu
@@ -2284,7 +2354,7 @@ int main(int argc, char** argv) {
             if (stable30.tick(static_cast<double>(s30_now) / 1e6)) {
                 const gfx::NvQuality q = quality_now();
                 frames.set_quality(q);
-                char sb[384];
+                char sb[512];
                 std::snprintf(sb, sizeof sb, "STABLE30 step=%s level=%d (%s) from=%d scale=%.3f msaa=%d pcf=%d aniso=%d fsr=%d %s",
                               stable30.level() > s30_before ? "down" : stable30.reverts() > s30_reverts ? "revert" : "up",
                               stable30.level(), stable30.level_name(), s30_before,
@@ -2522,6 +2592,25 @@ int main(int argc, char** argv) {
             break;
         }
         pacer.on_presented(now_ns());
+        if (follow.enabled()) {
+            // The game's flips since the previous present decide the presenter's interval (60 target only; a 30 profile,
+            // an open menu or a parked guest keep the profile's own).
+            unsigned long long flc[NGB_BOOT_LIVE_COUNTERS] = {};
+            ngb_boot_live_counters(flc, NGB_BOOT_LIVE_COUNTERS);
+            const unsigned long long d_flips = follow_flips && flc[6] > follow_flips ? flc[6] - follow_flips : 0;
+            follow_flips = flc[6];
+            const int f_before = follow.interval();
+            if (profile_interval != 1 || session.menu().is_open() || ngb_boot_parked()) follow.reset();
+            else follow.update(static_cast<double>(now_ns()) / 1e6, d_flips);
+            if (follow.interval() != f_before) {
+                apply_pacing(settings::resolve(session.applied(), to_settings(pres->mode())), false);
+                char fb[160];
+                std::snprintf(fb, sizeof fb, "PACE_FOLLOW interval=%d game_fps=%.1f changes=%llu bounces=%llu need_one_windows=%d",
+                              follow.interval(), follow.last_fps(), (unsigned long long)follow.changes(),
+                              (unsigned long long)follow.bounces(), follow.need_one_windows());
+                diag_note(fb);
+            }
+        }
         // Every 10 s at the target rate: the cadence (jitter = standard deviation of the present intervals), the guest
         // vblank's real-time anchor and where the pad was sampled. Shareable numbers only (no guest data).
         if (pacer.stats().count() >= stats_mark + 600u / static_cast<unsigned>(plan.swap_interval)) {

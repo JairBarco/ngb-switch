@@ -59,13 +59,13 @@ int ApuMixer::attenuation_to_mb(uint32_t att12) {
 
 float ApuMixer::slot_gain(uint32_t att12) { return platform::Mixer::mb_to_gain(attenuation_to_mb(att12)); }
 
-void ApuMixer::slots(const ApuVoiceFrame& f, uint8_t bins[8], uint16_t att[8]) {
+void ApuMixer::slots(const ApuVoiceFrame& f, uint8_t bins[8], uint16_t att[8], bool hrtf) {
     const uint32_t vb = f.vbin, fm = f.fmt, a = f.vol[0], b = f.vol[1], c = f.vol[2];
     const unsigned shifts[6] = {0, 5, 10, 16, 21, 26};
     for (int i = 0; i < 6; ++i) bins[i] = static_cast<uint8_t>((vb >> shifts[i]) & 0x1F);
     bins[6] = static_cast<uint8_t>(fm & 0x1F);
     bins[7] = static_cast<uint8_t>((fm >> 5) & 0x1F);
-    if (f.voice < kMax3dVoices)
+    if (hrtf && f.voice < kMax3dVoices)
         for (int i = 0; i < 4; ++i) bins[i] = f.hrtf_bins[i];  // 3D voices: HRTF submixes (xemu voice_process)
     att[0] = static_cast<uint16_t>((a >> 4) & 0xFFF);
     att[1] = static_cast<uint16_t>(a >> 20);
@@ -427,7 +427,69 @@ bool ApuMixer::mix_voice(const ApuVoiceFrame& f, float* acc) {
             }
         if (stepped) ++gain_steps_;
     }
-    if (reverb_on_ && gs_[0] + gs_[1] > 0) {
+    static constexpr float kUnityGains[2][2] = {{1, 0}, {0, 1}};
+    bool shaped = false;
+    if (declick_) {
+        // NGB_APU_DECLICK: the gains reached at the end of the voice's last frame (cur) move to g over kRampFrames
+        // frames; a voice that starts at a high level fades in over this frame.
+        float g0[2][2], g1[2][2];
+        bool ramp = false;
+        if (cont) {
+            bool changed = false;
+            for (int i = 0; i < 2; ++i)
+                for (int j = 0; j < 2; ++j) changed = changed || g[i][j] != t.g[i][j];
+            if (changed) t.ramp_left = kRampFrames;
+            if (t.ramp_left) {
+                ramp = true;
+                for (int i = 0; i < 2; ++i)
+                    for (int j = 0; j < 2; ++j) {
+                        g0[i][j] = t.cur[i][j];
+                        g1[i][j] = t.ramp_left == 1 ? g[i][j] : g0[i][j] + (g[i][j] - g0[i][j]) / static_cast<float>(t.ramp_left);
+                    }
+                --t.ramp_left;
+            }
+        } else {
+            t.ramp_left = 0;
+        }
+        if (!ramp)
+            for (int i = 0; i < 2; ++i)
+                for (int j = 0; j < 2; ++j) g0[i][j] = g1[i][j] = g[i][j];
+        float src[kFrame * 2] = {};
+        bool have_src = false, fade_in = false;
+        if (!cont) {
+            render(f, c, kUnityGains, src);
+            have_src = true;
+            const float l = g[0][0] * src[0] + g[0][1] * src[1], r = g[1][0] * src[0] + g[1][1] * src[1];
+            fade_in = std::max(std::fabs(l), std::fabs(r)) > kHardLevel;
+        }
+        if (ramp || fade_in) {
+            if (!have_src) render(f, c, kUnityGains, src);
+            for (unsigned k = 0; k < kFrame; ++k) {
+                const float u = static_cast<float>(k + 1) / static_cast<float>(kFrame), w = fade_in ? u : 1.0f;
+                const float a = src[2 * k], b = src[2 * k + 1];
+                out[2 * k] = w * ((g0[0][0] + (g1[0][0] - g0[0][0]) * u) * a + (g0[0][1] + (g1[0][1] - g0[0][1]) * u) * b);
+                out[2 * k + 1] = w * ((g0[1][0] + (g1[1][0] - g0[1][0]) * u) * a + (g0[1][1] + (g1[1][1] - g0[1][1]) * u) * b);
+                if (reverb_on_) send_[k] += gs_[0] * a + gs_[1] * b;
+            }
+            if (reverb_on_ && gs_[0] + gs_[1] > 0) ++reverb_sends_;
+            ++declicks_;
+            shaped = true;
+        } else if (have_src) {
+            // A quiet start: the samples are already fetched (a second render would decode them again).
+            for (unsigned k = 0; k < kFrame; ++k) {
+                const float a = src[2 * k], b = src[2 * k + 1];
+                out[2 * k] = g[0][0] * a + g[0][1] * b;
+                out[2 * k + 1] = g[1][0] * a + g[1][1] * b;
+                if (reverb_on_) send_[k] += gs_[0] * a + gs_[1] * b;
+            }
+            if (reverb_on_ && gs_[0] + gs_[1] > 0) ++reverb_sends_;
+            shaped = true;
+        }
+        for (int i = 0; i < 2; ++i)
+            for (int j = 0; j < 2; ++j) t.cur[i][j] = g1[i][j];
+    }
+    if (shaped) {
+    } else if (reverb_on_ && gs_[0] + gs_[1] > 0) {
         // Room reverb (ADR 0047): the voice's source samples once (unity gains), then its mix and its I3DL2 send.
         static constexpr float kUnity[2][2] = {{1, 0}, {0, 1}};
         float src[kFrame * 2] = {};
@@ -452,11 +514,21 @@ bool ApuMixer::mix_voice(const ApuVoiceFrame& f, float* acc) {
     return true;
 }
 
-void ApuMixer::end_frame() {
+void ApuMixer::end_frame(float* acc) {
     // Voices that played in the previous frame and not in this one: a stop at a high level is a hard cut (a click).
     for (VoiceTrack& t : track_) {
         if (t.seq == 0 || t.seq + 1 != frame_seq_) continue;
-        if (std::max(std::fabs(t.last[0]), std::fabs(t.last[1])) > kHardLevel) ++hard_stops_;
+        if (std::max(std::fabs(t.last[0]), std::fabs(t.last[1])) > kHardLevel) {
+            ++hard_stops_;
+            if (declick_ && acc) {  // NGB_APU_DECLICK: its last sample decays to zero over this frame
+                for (unsigned k = 0; k < kFrame; ++k) {
+                    const float w = 1.0f - static_cast<float>(k + 1) / static_cast<float>(kFrame);
+                    acc[2 * k] += t.last[0] * w;
+                    acc[2 * k + 1] += t.last[1] * w;
+                }
+                ++declicks_;
+            }
+        }
         t.seq = 0;
     }
 }
@@ -483,7 +555,7 @@ int ApuMixer::prepare(const ApuVoiceFrame& f, Fetch& c, float g[2][2]) {
     // Gains: per output side, per source channel.
     uint8_t bins[8];
     uint16_t att[8];
-    slots(f, bins, att);
+    slots(f, bins, att, !iso_nohrtf_);
     g[0][0] = g[0][1] = g[1][0] = g[1][1] = 0;  // g[side][channel]
     gs_[0] = gs_[1] = 0;
     float loudest = 0;
@@ -499,6 +571,14 @@ int ApuMixer::prepare(const ApuVoiceFrame& f, Fetch& c, float g[2][2]) {
         g[1][b % c.channels] += gain * wr;
     }
     if (loudest <= 0) return 0;  // silent: nothing to fetch
+    if (iso_flat_) {  // NGB_APU_ISO=flat: one gain, both sides; no send
+        g[0][0] = kFlatGain;
+        g[1][c.channels - 1] = kFlatGain;
+        g[0][1] = g[1][0] = 0;
+        if (c.channels == 1) g[1][0] = kFlatGain;
+        gs_[0] = gs_[1] = 0;
+        return 1;
+    }
     if (front_only_) {  // scale to unity: the loudest side keeps the loudest slot's gain
         const float top = std::max(std::max(g[0][0], g[0][1]), std::max(g[1][0], g[1][1]));
         if (top > 0) {

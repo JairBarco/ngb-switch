@@ -47,7 +47,15 @@ struct Stable30Config {
     // under the console's GPU knee (about 20 ms per flip, where the render thread starts to wait on fences: dyn_res.hpp
     // kDynResGpuKneeMs). 0: no gate. A window without a GPU time (no timestamps) passes the gate.
     double gpu_gate_ms = 18.0;
+    // rc11c: the window mean hides spikes (console diag-007: late windows at a mean of 11-14 ms per flip whose late
+    // frames carried 42-75 ms of GPU work). A late frame whose own GPU time is at least this passes the gate for its
+    // window whatever the mean. 0: the mean only (rc11).
+    double late_gpu_ms = 25.0;
     double up_work_ms = 25.0;      // step up when no frame was late and the busiest stage stayed under this ...
+    // rc11c: "no frame late" never happens where the game's own 3-vblank / 1-vblank judder leaves a late frame now and
+    // then, so a level could stay for the rest of a run. A window whose late share is at most this counts as clean
+    // (0.04: one late frame in a 30-frame window). 0: none at all (rc11).
+    double up_share = 0.04;
     int up_windows = 10;           // ... for this many windows in a row
     double cooldown_ms = 2000;     // no change sooner than this after the previous one
     double up_lockout_ms = 20000;  // a step up undone within this time locks step-ups out this long (doubles, capped)
@@ -59,6 +67,10 @@ struct Stable30Config {
     int verify_windows = 6;
     double verify_share = 0.67, verify_ms = 0.90;
     double down_lockout_ms = 60000;
+    // rc11c (docs/research/NEXT.md item 1): a run that passed its check keeps earning its place. Every hold_windows
+    // windows at a level below the one the run began at, the same test runs on those windows; when it fails the mode
+    // goes back up one level and steps down wait (the same doubling lockout). 0: one check only (rc11).
+    int hold_windows = 10;
 };
 
 // One presented gameplay frame.
@@ -91,6 +103,7 @@ public:
         last_was_up_ = false;
         win_start_ = last_tick_ = -1;
         run_from_ = -1;
+        run_checked_ = false;
         down_lockout_ = 0;
         down_lock_until_ = -1e18;
     }
@@ -102,6 +115,7 @@ public:
         if (f.frame_ms > cfg_.late_ms) {
             ++win_.late;
             ++late_frames_;
+            if (cfg_.late_gpu_ms > 0 && f.gpu_ms >= cfg_.late_gpu_ms) ++win_.late_gpu;
             prev_late_ = true;
         } else {
             if (prev_late_ && f.frame_ms < cfg_.pair_ms) {
@@ -135,11 +149,12 @@ public:
         const double share = static_cast<double>(w.late) / w.frames;
         const double gpu = w.gpu_n ? w.gpu_ms / w.gpu_n : 0, work = w.work_n ? w.work_ms / w.work_n : 0;
         const bool late = share >= cfg_.down_share;
-        const bool gpu_bound = cfg_.gpu_gate_ms <= 0 || w.gpu_n == 0 || gpu >= cfg_.gpu_gate_ms;
+        const bool gpu_bound = cfg_.gpu_gate_ms <= 0 || w.gpu_n == 0 || gpu >= cfg_.gpu_gate_ms || w.late_gpu > 0;
+        if (late && w.late_gpu > 0 && w.gpu_n && gpu < cfg_.gpu_gate_ms) ++spike_windows_;
         if (late) ++late_windows_;
         if (late && !gpu_bound) ++cpu_bound_windows_;
         over_ = late && gpu_bound ? over_ + 1 : 0;
-        under_ = w.late == 0 && (w.work_n == 0 || work < cfg_.up_work_ms) ? under_ + 1 : 0;
+        under_ = (w.late == 0 || share <= cfg_.up_share) && (w.work_n == 0 || work < cfg_.up_work_ms) ? under_ + 1 : 0;
         const double frame_ms = w.frame_ms / w.frames;
         if (run_from_ >= 0) {   // a run of steps down under check: the windows since its last step
             ++run_n_;
@@ -160,16 +175,34 @@ public:
             }
             run_n_ = 0;
             run_share_ = run_ms_ = 0;
+            run_checked_ = false;
             return change(down, now_ms, false);
         }
-        if (run_from_ >= 0 && run_n_ >= cfg_.verify_windows) {
+        if (run_from_ >= 0 && level_ <= run_from_) {   // back at the level the run began at (steps up): nothing left to check
+            run_from_ = -1;
+            run_checked_ = false;
+        }
+        if (run_from_ >= 0 && run_n_ >= (run_checked_ ? cfg_.hold_windows : cfg_.verify_windows)) {
             const bool helped = run_share_ / run_n_ <= cfg_.verify_share * run_share0_ || run_ms_ / run_n_ <= cfg_.verify_ms * run_ms0_;
             if (helped) {
-                run_from_ = -1;
-                down_lockout_ = 0;
+                if (!run_checked_) down_lockout_ = 0;
+                if (cfg_.hold_windows > 0) {   // checked again on the next hold_windows windows
+                    run_checked_ = true;
+                    run_n_ = 0;
+                    run_share_ = run_ms_ = 0;
+                } else {
+                    run_from_ = -1;
+                }
             } else if (!up_blocked_) {   // nothing gained: the image back, and no new run for a while
-                const int to = (avail_ >> run_from_ & 1u) ? run_from_ : below(run_from_);
-                run_from_ = -1;
+                // First check: the whole run is undone. A later one: one level up, then the next windows decide again.
+                const int to = run_checked_ ? below(level_) : (avail_ >> run_from_ & 1u) ? run_from_ : below(run_from_);
+                if (run_checked_) ++hold_reverts_;
+                if (!run_checked_ || to <= run_from_) {
+                    run_from_ = -1;
+                    run_checked_ = false;
+                }
+                run_n_ = 0;
+                run_share_ = run_ms_ = 0;
                 down_lockout_ = std::min(cfg_.max_lockout_ms, down_lockout_ > 0 ? down_lockout_ * 2 : cfg_.down_lockout_ms);
                 down_lock_until_ = now_ms + down_lockout_;
                 ++reverts_;
@@ -194,6 +227,9 @@ public:
     unsigned long long windows() const { return windows_; }
     unsigned long long late_windows() const { return late_windows_; }
     unsigned long long cpu_bound_windows() const { return cpu_bound_windows_; }
+    // rc11c: late windows that passed the GPU gate on a late frame's own GPU time, and levels given back by a hold check.
+    unsigned long long spike_windows() const { return spike_windows_; }
+    int hold_reverts() const { return hold_reverts_; }
     unsigned long long frames() const { return frames_; }
     unsigned long long late_frames() const { return late_frames_; }
     unsigned long long judder_pairs() const { return judder_pairs_; }
@@ -209,17 +245,18 @@ public:
     }
     // The fields of the STABLE30 diag line after the tag: level, time at each level, step counts, window counts.
     std::string diag_fields() const {
-        char b[320];
+        char b[384];
         std::snprintf(b, sizeof b, "level=%d time_s=%s down=%d up=%d reverts=%d windows=%llu late_windows=%llu cpu_bound=%llu "
-                                   "frames=%llu late_frames=%llu judder=%llu lockout_ms=%.0f down_lockout_ms=%.0f avail=0x%x",
+                                   "frames=%llu late_frames=%llu judder=%llu lockout_ms=%.0f down_lockout_ms=%.0f avail=0x%x spike=%llu "
+                                   "hold_reverts=%d",
                       level_, level_times().c_str(), downs_, ups_, reverts_, windows_, late_windows_, cpu_bound_windows_,
-                      frames_, late_frames_, judder_pairs_, lockout_, down_lockout_, avail_);
+                      frames_, late_frames_, judder_pairs_, lockout_, down_lockout_, avail_, spike_windows_, hold_reverts_);
         return b;
     }
 
 private:
     struct Window {
-        int frames = 0, late = 0, gpu_n = 0, work_n = 0;
+        int frames = 0, late = 0, late_gpu = 0, gpu_n = 0, work_n = 0;
         double gpu_ms = 0, work_ms = 0, frame_ms = 0;
     };
     int above(int l) const {   // the next available level down the ladder (cheaper), or l
@@ -252,7 +289,9 @@ private:
     Window win_;
     double win_start_ = -1, last_tick_ = -1;
     double last_change_ = -1e18, last_up_ = -1e18, lockout_ = 0, lock_until_ = -1e18;
-    bool last_was_up_ = false, up_blocked_ = false, prev_late_ = false;
+    bool last_was_up_ = false, up_blocked_ = false, prev_late_ = false, run_checked_ = false;
+    int hold_reverts_ = 0;
+    unsigned long long spike_windows_ = 0;
     int run_from_ = -1, run_n_ = 0, reverts_ = 0;   // the run of steps down under check (level it began at), reverts so far
     double run_share0_ = 0, run_ms0_ = 0, run_share_ = 0, run_ms_ = 0;
     double down_lockout_ = 0, down_lock_until_ = -1e18;
