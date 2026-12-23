@@ -1051,7 +1051,9 @@ int run(const BootOptions& opt, BootReport& rep) {
         if (!rep.nv2a.empty() && rep.nv2a.back() == '\n') rep.nv2a.pop_back();
         rep.nv2a += " device_waits=" + std::to_string(ss.device_waits) +
                     " device_wait_timeouts=" + std::to_string(ss.device_wait_timeouts) +
-                    " device_hold_releases=" + std::to_string(ss.device_hold_releases) + "\n";
+                    " device_hold_releases=" + std::to_string(ss.device_hold_releases) +
+                    " device_wait_ms=" + std::to_string(rt->sched->live_clock().device_wait_ns / 1000000) +
+                    " idle_jump_ms=" + std::to_string(rt->sched->live_clock().idle_ns / 1000000) + "\n";
     }
     if (g_gaps.on) rt->log("[boot] " + entry_gaps_line());
     if (rt->game_speed) {
