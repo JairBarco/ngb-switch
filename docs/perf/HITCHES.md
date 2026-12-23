@@ -67,7 +67,13 @@ SPIR-V + recipe format + driver vendor/device/version/pipelineCacheUUID).
 `PIPELINES ... uber_built= compile_ms= compile_max_ms= skipped_draws= sync_compiles= sync_ms= sync_max_ms= cache_saves=`;
 `HITCHES n50= n100= max_ms= with_sync_compile= with_worker_compile= with_tex_upload= with_reanchor= unexplained=` per diag
 block; `HITCH ms= sync_compiles= worker_builds= skipped_draws= tex_uploads= reanchors= queue=` for the first 30 frames of
-50 ms or more, each tied to what moved since the previous presented frame. `scripts/diag-summary` prints per-scene
+50 ms or more (rc11b: then the first 4 of every diag block, so a long session still shows its late scenes), each tied to
+what moved since the previous presented frame. rc11b adds `with_gpu= with_render= with_guest=` to `HITCHES` and
+`gpu_ms= render_busy_ms= guest_wait_ms=` to `HITCH`: the rc11 console log (diag-006) left 749 of 1441 hitches
+"unexplained". Order of the causes: render-thread compile, draw wait, drain / new target, file IO, render split, GPU (the
+GPU work finished in the frame is at least half of it), render thread (consumer busy at least half), worker compile, texture
+upload, guest code (the guest waited on flips, vblanks, the split and file reads for less than a quarter of the frame),
+pacer reanchor, unexplained. `scripts/diag-summary` prints per-scene
 (60 s block) hitch and compile deltas, the compile totals and the prefetch counters.
 
 ## 4. Loading and stutter

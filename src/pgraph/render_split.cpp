@@ -92,6 +92,18 @@ struct RenderSplit::Cmd {
 };
 
 RenderSplit::RenderSplit(gfx::NvRenderer& target, Options o) : target_(&target), opt_(std::move(o)) {
+    if (const char* e = std::getenv("NGB_SPLIT_RETRY_MS")) opt_.retry_ms = static_cast<std::uint32_t>(std::strtoul(e, nullptr, 10));
+    // Test knob (harness: forces fallbacks and restarts to compare frames): NGB_SPLIT_WATCH=<watch_ms>:<min_fps>:<busy_pct>.
+    if (const char* e = std::getenv("NGB_SPLIT_WATCH")) {
+        char* end = nullptr;
+        const unsigned long ms = std::strtoul(e, &end, 10);
+        const double fps = *end == ':' ? std::strtod(end + 1, &end) : -1.0;
+        if (fps >= 0 && *end == ':') {
+            opt_.watch_ms = static_cast<std::uint32_t>(ms);
+            opt_.min_fps = fps;
+            opt_.busy_pct = static_cast<unsigned>(std::strtoul(end + 1, nullptr, 10));
+        }
+    }
     std::size_t n = 16;
     while (n < opt_.slots) n <<= 1;
     ring_.reset(new Cmd[n]);
@@ -131,11 +143,21 @@ void RenderSplit::start() {
     ring_gen_ = uring_.size != 0 && target_->index_gen();
     stop_.store(false, std::memory_order_relaxed);
     win_t0_ = 0;
+    bad_run_ = good_run_ = 0;
     running_.store(true, std::memory_order_release);
     thread_ = std::thread([this] { run(); });
 }
 
 void RenderSplit::stop() {
+    // The owner's stop ends an automatic fallback's probation too: poll() does not start the split again.
+    if (auto_inline_.exchange(false, std::memory_order_acq_rel)) {
+        add(c_inline_us_, static_cast<std::uint64_t>(now_us() - inline_t0_.load(std::memory_order_relaxed)));
+        fallback_.store(0, std::memory_order_relaxed);
+    }
+    halt();
+}
+
+void RenderSplit::halt() {
     if (!running_.load(std::memory_order_acquire)) return;
     drain();
     stop_.store(true, std::memory_order_seq_cst);
@@ -591,21 +613,54 @@ void RenderSplit::watch() {
         win_flips0_ = flips_posted_;
         win_busy0_ = busy();
         win_full0_ = c_full_us_.load(std::memory_order_relaxed);
+        win_present0_ = c_flip_exec_sum_.load(std::memory_order_relaxed);
         return;
     }
     const std::int64_t span = t - win_t0_;
     if (span < static_cast<std::int64_t>(opt_.watch_ms) * 1000) return;
     // The record thread's busy time is closed at each flip it starts, so it covers this window's flips but the last.
+    // Its work is that time without the presents (they wait for the GPU: Options::watch_ms).
     const double fps = static_cast<double>(flips_posted_ - win_flips0_) * 1e6 / static_cast<double>(span);
-    const std::uint64_t b = busy() - win_busy0_, full = c_full_us_.load(std::memory_order_relaxed) - win_full0_;
+    const std::uint64_t b = busy() - win_busy0_, pres = c_flip_exec_sum_.load(std::memory_order_relaxed) - win_present0_;
+    const std::uint64_t work = b > pres ? b - pres : 0, full = c_full_us_.load(std::memory_order_relaxed) - win_full0_;
     Fallback why = Fallback::kNone;
-    if (fps < opt_.min_fps && b * 100 >= static_cast<std::uint64_t>(span) * opt_.busy_pct) why = Fallback::kRecordBusy;
+    if (fps < opt_.min_fps && work * 100 >= static_cast<std::uint64_t>(span) * opt_.busy_pct) why = Fallback::kRecordBusy;
     else if (full * 100 >= static_cast<std::uint64_t>(span) * opt_.stall_pct) why = Fallback::kQueueStalls;
     win_t0_ = 0;   // the next flip starts a new window
-    if (why == Fallback::kNone) return;
+    if (why == Fallback::kNone) {
+        bad_run_ = 0;
+        if (++good_run_ >= opt_.healthy_windows) retry_level_ = 0;   // healthy again: the next fallback is a short one
+        return;
+    }
+    good_run_ = 0;
+    add(c_bad_windows_, 1);
+    if (++bad_run_ < opt_.bad_windows) return;   // one bad window is a transient (a compile, a load)
+    bad_run_ = 0;
     fallback_.store(static_cast<std::uint8_t>(why), std::memory_order_relaxed);
+    last_fallback_.store(static_cast<std::uint8_t>(why), std::memory_order_relaxed);
     add(c_fallbacks_, 1);
-    stop();   // drains (this frame's present runs first) and joins; every later call goes straight to the target
+    // Inline for retry_ms, doubled for each fallback since the split was last healthy.
+    std::uint64_t hold = opt_.retry_ms;
+    for (unsigned i = 0; i < retry_level_ && hold < opt_.retry_max_ms; ++i) hold *= 2;
+    if (hold > opt_.retry_max_ms && opt_.retry_max_ms >= opt_.retry_ms) hold = opt_.retry_max_ms;
+    if (retry_level_ < 16) ++retry_level_;
+    retry_at_ = t + static_cast<std::int64_t>(hold) * 1000;
+    inline_t0_.store(t, std::memory_order_relaxed);
+    auto_inline_.store(true, std::memory_order_release);
+    halt();   // drains (this frame's present runs first) and joins; every later call goes straight to the target
+}
+
+bool RenderSplit::poll() {
+    if (running_.load(std::memory_order_acquire)) return true;
+    if (!opt_.retry_ms || !auto_inline_.load(std::memory_order_acquire)) return false;
+    const std::int64_t t = now_us();
+    if (t < retry_at_) return false;
+    auto_inline_.store(false, std::memory_order_release);
+    add(c_inline_us_, static_cast<std::uint64_t>(t - inline_t0_.load(std::memory_order_relaxed)));
+    fallback_.store(0, std::memory_order_relaxed);
+    add(c_restarts_, 1);
+    start();
+    return true;
 }
 
 // ---- record thread ----
@@ -781,6 +836,14 @@ RenderSplit::Counters RenderSplit::counters() const {
     c.ahead_max = ld(c_ahead_max_);
     c.fallbacks = ld(c_fallbacks_);
     c.fallback = static_cast<Fallback>(fallback_.load(std::memory_order_relaxed));
+    c.last_fallback = static_cast<Fallback>(last_fallback_.load(std::memory_order_relaxed));
+    c.restarts = ld(c_restarts_);
+    c.bad_windows = ld(c_bad_windows_);
+    c.inline_us = ld(c_inline_us_);
+    if (auto_inline_.load(std::memory_order_acquire)) {
+        const std::int64_t d = now_us() - inline_t0_.load(std::memory_order_relaxed);
+        if (d > 0) c.inline_us += static_cast<std::uint64_t>(d);
+    }
     return c;
 }
 

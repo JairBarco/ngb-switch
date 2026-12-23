@@ -416,10 +416,13 @@ milestone, `SPLIT on=0`), the way back to one thread. Same scene both ways: the 
 - [ ] **Image.** Frames look the same as without the split (no missing, late or flickering draws, HUD and movies intact).
 - [ ] **Per-frame cost.** `scripts/frame-budget diag.txt` per class: gameplay `render` with the split (the larger of
       the PROF `render=` and `record=` shares) against the run without; `gframe` p50/p95 in gameplay.
-- [ ] **Mode.** `SPLIT on=1 mode=split fallback=0 reason=none ahead_max=1..2`. The split turns itself off for the rest
-      of the session (`on=0 mode=inline fallback=1 reason=record_busy|queue_stalls`) when a 10 s window made things
-      worse: under 27 flips/s with the record thread at least 95 % busy, or the decode stalled on a full queue for at
-      least 20 % of the window; `reason=gpu_lost` after the R-06 fallback. With fewer than 3 cores for the game
+- [ ] **Mode.** `SPLIT on=1 mode=split fallback=0 reason=none ahead_max=1..2`. The split turns itself off
+      (`on=0 mode=inline fallback=N reason=record_busy|queue_stalls`) when two 10 s windows in a row made things
+      worse: under 27 flips/s with the record thread working (presents and their GPU wait not counted) at least 95 %
+      of the time, or the decode stalled on a full queue for at least 20 % of the window. It starts again after 30 s
+      inline (doubled up to 240 s while it keeps falling back; `NGB_SPLIT_RETRY_MS=0`: inline for the session). The
+      line ends with `transitions=`, `restarts=`, `last_reason=`, `inline_ms=`, `bad_windows=`: report them when
+      `transitions` is not 0. `reason=gpu_lost` after the R-06 fallback. With fewer than 3 cores for the game
       (milestone `RENDER_SPLIT on=0 reason=cores`, `SPLIT on=0 mode=off reason=cores`) it never starts: the record
       thread never shares the guest's core, and on the decode's core it would only add work. `NGB_RENDER_SPLIT=0`:
       `SPLIT on=0 mode=off reason=env`. Compare stutter (`HITCHES`, `PACING`) between the two runs.

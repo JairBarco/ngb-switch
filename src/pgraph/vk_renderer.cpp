@@ -521,6 +521,8 @@ bool VkNvRenderer::init_common() {
     if (const char* e = std::getenv("NGB_PGRAPH_SHADOWS")) shadow_env_ = std::strcmp(e, "map") == 0 ? 1 : 0;
     shadow_maps_.store(shadow_env_ >= 0 ? shadow_env_ == 1 : quality_.shadow_maps, std::memory_order_relaxed);
     if (const char* e = std::getenv("NGB_PGRAPH_TARGET_PARK")) park_targets_ = e[0] != '0';   // rc11 A/B
+    if (const char* e = std::getenv("NGB_PGRAPH_SHADOW_PCF_BUDGET"))   // rc11b, off by default
+        shadow_pcf_budget_.set_budget(static_cast<unsigned>(std::strtoul(e, nullptr, 10)));
     // rc11 P3: both off by default (set_upload_budget(), set_staging_keep()).
     if (const char* e = std::getenv("NGB_PGRAPH_UPLOAD_BUDGET_KB")) upload_budget_ = std::strtoull(e, nullptr, 10) * 1024u;
     if (const char* e = std::getenv("NGB_PGRAPH_STAGING_KEEP")) staging_keep_ = e[0] == '1';
@@ -949,6 +951,8 @@ void VkNvRenderer::evict_targets() {
     frame_wait_ms_ = 0;   // a new frame: a new draw-wait budget
     frame_wait_capped_ = false;
     end_upload_frame();
+    shadow_pcf_budget_.end_frame();
+    work_.shadow_pcf_shed_frames = shadow_pcf_budget_.shed_frames();
     // Textures (MEM-7): over the budget, least recently used first; any unused for 1800 frames regardless.
     evict_textures(0);
     evict_movies(false);
@@ -3616,7 +3620,10 @@ void VkNvRenderer::draw_internal(const NvSurface& s, const NvDrawState& st, cons
             if (Img* im = ts.zs.valid() ? shadow_source(ts.zs) : nullptr) {
                 tex[i] = im;
                 // Shadows Low (NvQuality::shadow_pcf false): one compare instead of the 2x2 PCF (rc10.1 shadow cost).
-                info[4 * i + 3] = 200.0f + static_cast<float>((ts.zs.func & 7) | (ts.mag_linear && quality_.shadow_pcf ? 8 : 0));
+                // rc11b: NGB_PGRAPH_SHADOW_PCF_BUDGET sheds the PCF for a frame after one with many shadow-map draws.
+                shadow_pcf_budget_.draw();
+                const bool pcf = ts.mag_linear && quality_.shadow_pcf && shadow_pcf_budget_.pcf();
+                info[4 * i + 3] = 200.0f + static_cast<float>((ts.zs.func & 7) | (pcf ? 8 : 0));
                 info[4 * i + 1] = ts.unnormalized ? 1.0f / ts.zs.tex_w : 1.0f;
                 info[4 * i + 2] = ts.unnormalized ? 1.0f / ts.zs.tex_h : 1.0f;
                 info[20 + 2 * i] = static_cast<float>(ts.zs.tex_w) / ts.zs.surf_w;
