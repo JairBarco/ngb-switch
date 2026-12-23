@@ -83,7 +83,7 @@ namespace {
 // NGB_APU_SRC (apu_ab.hpp, default sinc): the pacer's drift resampler kernel, as on the console.
 ngb::platform::PacerConfig pacer_config_from_env() {
     ngb::platform::PacerConfig c;
-    c.interp = ngb::dev::ApuAbFlags::from_env().src;
+    ngb::dev::ApuAbFlags::from_env().apply_pacer(c);  // NGB_APU_SRC, NGB_APU_CONCEAL, NGB_APU_DRIFT
     return c;
 }
 // Crash report (opt-in: --crash-handler or NGB_CRASH_HANDLER=1; off by default, so a crash reaches the debugger or
@@ -267,10 +267,10 @@ struct HostAudio {
                         double(f[10]) * 2 / 3, double(f[11]) * 2 / 3, (unsigned long long)f[12]);
             const auto st = engine->stats();
             std::printf("apu_mix: clipped=%llu clipped_blocks=%llu adpcm_rewrites=%llu gain_steps=%llu hard_starts=%llu "
-                        "hard_stops=%llu\n",
+                        "hard_stops=%llu declicks=%llu\n",
                         (unsigned long long)st.clipped_samples, (unsigned long long)st.clipped_blocks,
                         (unsigned long long)st.adpcm_rewrites, (unsigned long long)st.gain_steps,
-                        (unsigned long long)st.hard_starts, (unsigned long long)st.hard_stops);
+                        (unsigned long long)st.hard_starts, (unsigned long long)st.hard_stops, (unsigned long long)st.declicks);
         }
         engine->stop();
         ngb::dev::set_apu_voice_tap(nullptr);
@@ -299,12 +299,15 @@ struct HostAudio {
             p.played_frames -= dev_base.played_frames; p.underruns -= dev_base.underruns;
             p.concealed_frames -= dev_base.concealed_frames; p.dropped_frames -= dev_base.dropped_frames;
             p.starts -= dev_base.starts;
+            p.replayed_frames -= dev_base.replayed_frames; p.synthesized_frames -= dev_base.synthesized_frames;
+            p.silence_frames -= dev_base.silence_frames;
             const double secs = p.played_frames / 48000.0;
             std::printf("audio_out: secs=%.1f underruns=%llu underruns_per_s=%.2f fill_avg_ms=%.1f fill_min_ms=%.1f "
-                        "drift_ppm=%lld concealed_ms=%.1f dropped_ms=%.1f starts=%llu\n", secs,
+                        "drift_ppm=%lld concealed_ms=%.1f dropped_ms=%.1f starts=%llu replayed_ms=%.1f synth_ms=%.1f silence_ms=%.1f\n", secs,
                         (unsigned long long)p.underruns, secs > 0 ? p.underruns / secs : 0.0,
                         p.fill_reads ? p.fill_sum / 48.0 / p.fill_reads : 0.0, p.fill_min / 48.0, (long long)p.ratio_ppm,
-                        p.concealed_frames / 48.0, p.dropped_frames / 48.0, (unsigned long long)p.starts);
+                        p.concealed_frames / 48.0, p.dropped_frames / 48.0, (unsigned long long)p.starts,
+                        p.replayed_frames / 48.0, p.synthesized_frames / 48.0, p.silence_frames / 48.0);
         }
         if (!timeline_path.empty()) {
             if (std::FILE* f = std::fopen(timeline_path.c_str(), "w")) {

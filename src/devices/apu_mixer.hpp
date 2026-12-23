@@ -51,12 +51,17 @@ public:
     static int attenuation_to_mb(uint32_t att12);
     static float slot_gain(uint32_t att12);
     // The eight (bin, attenuation) slots of a record.
-    static void slots(const ApuVoiceFrame& f, uint8_t bins[8], uint16_t att[8]);
+    // hrtf = false: a 3D voice keeps its own mixbins for slots 0-3 (NGB_APU_ISO=nohrtf).
+    static void slots(const ApuVoiceFrame& f, uint8_t bins[8], uint16_t att[8], bool hrtf = true);
     // Stereo weights of a mixbin (see the header comment).
     static void bin_weights(unsigned bin, float* l, float* r);
 
     // A/B (apu_ab.hpp, default off): only mixbins 0-2 weigh in, scaled so the loudest side keeps the loudest slot's gain.
     void set_front_bins_only(bool on) { front_only_ = on; }
+    // Isolation switches (NGB_APU_ISO, apu_ab.hpp; default off): nohrtf routes 3D voices by their own mixbins; flat
+    // plays every audible voice at kFlatGain on both sides.
+    static constexpr float kFlatGain = 0.25f;  // -12 dB
+    void set_iso(bool nohrtf, bool flat) { iso_nohrtf_ = nohrtf; iso_flat_ = flat; }
 
     // Room reverb (ADR 0047; NGB_APU_REVERB / the Settings toggle, default off). Off: the mix is bit for bit the one
     // before it. Audio thread only (ApuAudio applies a live change between frames).
@@ -89,7 +94,15 @@ public:
     // One per VP frame, before its voices (ApuAudio::drain): a voice's history is used only by the very next frame.
     void begin_frame() { ++frame_seq_; }
     // After the frame's voices: counts the voices that stopped at a high level since the previous frame (hard_stops).
-    void end_frame();
+    // With set_declick, a voice that stopped at a high level decays to zero over this frame in acc (kFrame interleaved
+    // stereo floats) instead of cutting; acc may be null (counters only).
+    void end_frame(float* acc = nullptr);
+    // NGB_APU_DECLICK (apu_ab.hpp, default off): a voice's gains move to a new value over kRampFrames frames (linear, per
+    // sample) instead of stepping at the frame edge; a voice that starts above kHardLevel fades in over its first frame;
+    // one that stops above it decays over the next frame. Off: the mix is the shipped one, bit for bit.
+    static constexpr unsigned kRampFrames = 4;  // 4 x 32 samples = 2.67 ms
+    void set_declick(bool on) { declick_ = on; }
+    uint64_t declicks() const { return declicks_; }  // frames a ramp, fade-in or decay was applied to
     // Discontinuity counters (always on; they do not change the output): gain changes of more than 1 dB between two
     // frames of a voice, voice starts and stops with an output sample above kHardLevel.
     static constexpr float kHardLevel = 0.03f;  // about -30 dBFS
@@ -155,11 +168,15 @@ private:
         uint64_t seq = 0;  // frame_seq_ of its last record (0: none)
         float g[2][2] = {};
         float last[2] = {};  // its last output sample
+        float cur[2][2] = {};  // set_declick: the gains reached at the end of its last frame
+        unsigned ramp_left = 0;  // set_declick: frames left of the ramp from cur to g
     };
     VoiceTrack track_[kMaxVoices];
-    uint64_t gain_steps_ = 0, hard_starts_ = 0, hard_stops_ = 0;
+    uint64_t gain_steps_ = 0, hard_starts_ = 0, hard_stops_ = 0, declicks_ = 0;
+    bool declick_ = false;
     AdpcmCache adpcm_[kMaxVoices];
     bool front_only_ = false;
+    bool iso_nohrtf_ = false, iso_flat_ = false;
     bool reverb_on_ = false;
     I3dl2Reverb reverb_;
     float send_[kFrame] = {};
