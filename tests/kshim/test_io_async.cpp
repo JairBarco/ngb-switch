@@ -183,6 +183,24 @@ TEST(stopped_worker_cancels_and_teardown_with_reads_outstanding_is_clean) {
     }
 }
 
+TEST(file_closes_are_counted_even_after_the_io_state_is_gone) {
+    // RC12 5.1: host closes of file objects with their host time; a handle still open at kernel teardown closes after
+    // the I/O state is gone (the object manager outlives it) and must not touch freed memory.
+    AsyncEnv e;
+    const uint64_t c0 = e.k.io_stats().closes;
+    const uint32_t h = e.open("D:\\Media\\small.dat", 0);
+    CHECK(h != 0);
+    CHECK(e.k.io_stats().closes == c0);
+    CHECK(e.k.NtClose(h) == st::SUCCESS);
+    const auto s = e.k.io_stats();
+    CHECK(s.closes == c0 + 1 && s.max_close_ns <= s.close_ns);
+    CHECK(e.k.io_summary().find(" max_close_ms=") != std::string::npos);
+    {
+        AsyncEnv t;
+        CHECK(t.open("D:\\Media\\small.dat", 0) != 0);
+    }
+}
+
 TEST(io_trace_refuses_relative_and_checkout_paths) {
     KernelConfig c = small_config();
     c.io_trace = "relative.trace";

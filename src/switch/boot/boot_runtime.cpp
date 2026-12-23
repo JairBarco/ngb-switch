@@ -280,6 +280,17 @@ int ngb_boot_apu_feed(unsigned long long* out) {
 
 long long ngb_boot_guest_ms(void) { return static_cast<long long>(ngb::boot::guest_ms()); }
 
+int ngb_boot_guest_clock(long long* out) {
+    const ngb::boot::GuestClock c = ngb::boot::guest_clock();
+    out[0] = c.guest_ns / 1000000;
+    out[1] = c.idle_ns / 1000000;
+    out[2] = c.device_wait_ns / 1000000;
+    out[3] = static_cast<long long>(c.device_waits);
+    out[4] = static_cast<long long>(c.device_wait_timeouts);
+    out[5] = static_cast<long long>(c.device_hold_releases);
+    return ngb::boot::live_counters().running ? 1 : 0;
+}
+
 int ngb_boot_guest_position(unsigned* thread, char* last_call, size_t size) {
     const ngb::boot::LiveCounters c = ngb::boot::live_counters();
     if (thread) *thread = c.current_thread;

@@ -135,6 +135,14 @@ std::string pusher_live_summary();
 
 // Guest clock of the running boot in milliseconds (0 before it starts): for input scripts and other time sources.
 int64_t guest_ms();
+// Where guest time came from (the console diag's GUEST_CLOCK line, RC12 3.1): guest ns now, ns it jumped while the
+// guest was idle, wall ns the idle dispatcher waited for a busy device with guest time standing still, and the device
+// wait counts (sched::Scheduler::live_clock). Any thread; zeros before the boot.
+struct GuestClock {
+    int64_t guest_ns = 0, idle_ns = 0, device_wait_ns = 0;
+    uint64_t device_waits = 0, device_wait_timeouts = 0, device_hold_releases = 0;
+};
+GuestClock guest_clock();
 // ADR 0040: the game-speed controller's counters (racy reads; zeros when off or before the boot). frames: guest flips
 // it saw; ticks: logic ticks those frames ran; ticks_now: ticks per frame in effect.
 void game_speed_counters(uint64_t* frames, uint64_t* ticks, uint32_t* ticks_now);
