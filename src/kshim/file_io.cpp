@@ -1246,14 +1246,17 @@ std::string Kernel::io_summary() const {
                       " zpack_hits=%llu zpack_misses=%llu hit_rate=%.3f demand_decodes=%llu prefetch_decodes=%llu "
                       "prefetch_used=%llu prefetch_wasted=%llu inflight_waits=%llu inflight_wait_ms=%.3f "
                       "pattern_hits=%llu evictions=%llu errors=%llu scene_switches=%llu scene_queued=%llu "
-                      "scene_cancelled=%llu",
+                      "scene_cancelled=%llu zp_reads=%llu zp_req_mb=%.1f zp_phys_mb=%.1f zp_decoded_mb=%.1f "
+                      "zp_decode_ms=%.1f zp_read_ms=%.1f zp_read_max_ms=%.2f",
                       (unsigned long long)z.cache_hits, (unsigned long long)z.cache_misses,
                       look ? double(z.cache_hits) / double(look) : 0.0, (unsigned long long)z.demand_decodes,
                       (unsigned long long)z.prefetch_decodes, (unsigned long long)z.prefetch_used,
                       (unsigned long long)z.prefetch_wasted, (unsigned long long)z.inflight_waits,
                       z.inflight_wait_ns / 1e6, (unsigned long long)z.pattern_hits, (unsigned long long)z.evictions,
                       (unsigned long long)z.errors, (unsigned long long)z.scene_switches,
-                      (unsigned long long)z.scene_queued, (unsigned long long)z.scene_cancelled);
+                      (unsigned long long)z.scene_queued, (unsigned long long)z.scene_cancelled,
+                      (unsigned long long)z.reads, z.bytes_requested / 1048576.0, z.bytes_physical / 1048576.0,
+                      z.bytes_decoded / 1048576.0, z.decode_ns / 1e6, z.read_ns / 1e6, z.max_read_ns / 1e6);
     }
 #else
     (void)n;
