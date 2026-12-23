@@ -141,8 +141,8 @@ TEST(classify_tick_table) {
     CHECK(classify_tick(t) == kStorage);
     t.guest = prof::kZpack;
     CHECK(classify_tick(t) == kDecode);
-    t.guest = prof::kWaitVblank;
-    CHECK(classify_tick(t) == kGuestWait);
+    t.guest = prof::kWaitVblank;   // the runtime's pacer sleep
+    CHECK(classify_tick(t) == kPresentWait);
     t.dev_hold = true;   // the hold wins over the zone the scheduler left
     CHECK(classify_tick(t) == kDeviceSync);
     t.dev_hold = false;
@@ -198,14 +198,14 @@ TEST(device_hold_stall_is_device_sync) {
     disable();
 }
 
-TEST(vblank_sleep_stall_is_guest_wait_not_device_sync) {
+TEST(pacer_sleep_stall_is_present_wait_not_device_sync) {
     Sim s;
     s.play(2000);
     s.run(400, false, [](Tick& k, int) { k.guest = prof::kWaitVblank; });
     s.play(1000);
     s.w.finish(s.t);
     const auto ev = with_prefix(s.w.take_output(), "STALL_EVENT");
-    CHECK(ev.size() == 1 && has(ev[0], " cause=guest_wait ") && has(ev[0], " state=SLEEPING "));
+    CHECK(ev.size() == 1 && has(ev[0], " cause=present_wait ") && has(ev[0], " state=SLEEPING "));
 }
 
 TEST(storage_stall_and_pc) {
@@ -222,7 +222,7 @@ TEST(mixed_stall_stays_unknown) {
     Sim s;
     s.play(2000);
     s.run(600, false, [](Tick& k, int i) {
-        k.guest = i % 3 == 0 ? prof::kIo : i % 3 == 1 ? prof::kZpack : prof::kWaitVblank;
+        k.guest = i % 3 == 0 ? prof::kIo : i % 3 == 1 ? prof::kZpack : prof::kWaitObject;
     });
     s.play(1000);
     s.w.finish(s.t);
@@ -282,6 +282,9 @@ TEST(snapshot_reads_the_rings) {
     // A 5 ms kernel wait (ordinal 0x63, STATUS_TIMEOUT) and 3 ms of device hold.
     put(wt, 5'000'000, pack(kKernelWait, 0, 0x63), 0x102);
     put(wt + 1, 3'000'000, pack(kDevHold, 0, 0), 0);
+    // The scheduler wait behind it: a semaphore (type 2) in slot 7, owner 0, 16 ms requested, deadline at guest 1 s.
+    put(wt + 2, (std::uint64_t(16'000'000)) | (std::uint64_t(7) << 48), pack(kWaitArm, 2, 3), 1'000'000'000);
+    g_render_queue_depth.store(0);
     s.run(400, false, [](Tick& k, int) { k.guest = prof::kWaitObject; });
     s.play(2500);
     s.w.finish(s.t);
@@ -290,7 +293,10 @@ TEST(snapshot_reads_the_rings) {
     CHECK(ev.size() == 1);
     if (!ev.empty()) {
         CHECK(has(ev[0], " cause=guest_wait "));
-        CHECK(has(ev[0], "wait_object_id=99 "));
+        CHECK(has(ev[0], "kernel_ordinal=99 "));
+        CHECK(has(ev[0], "wait_object_type=semaphore wait_object_id=7 "));
+        CHECK(has(ev[0], "requested_timeout=16000000 computed_deadline=1000000000 "));
+        CHECK(has(ev[0], "renderer_queue_depth=0 "));
         CHECK(has(ev[0], "completion_status=0x00000102"));
         CHECK(has(ev[0], "actual_wait_ns=5000000"));
         CHECK(has(ev[0], "dev_hold_ms=3.0"));

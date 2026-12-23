@@ -17,13 +17,18 @@ namespace {
 const char* const kCauseNames[kCauses] = {"execution", "scheduler_starvation", "guest_wait", "device_sync", "storage",
                                           "decode",    "upload",               "pipeline_creation", "present_wait", "unknown"};
 const char* const kKindNames[kKinds] = {"none", "sched", "zone", "render", "aux", "dev_hold", "kernel_wait",
-                                        "audio", "present", "guest_flip", "clock", "fifo", "mark", "reanchor"};
+                                        "audio", "present", "guest_flip", "clock", "fifo", "mark", "reanchor", "wait_arm"};
 const char* const kRoleNames[] = {"other", "guest", "pusher", "record", "io", "compile", "audio", "present"};
 // sched::TraceKind (src/sched/trace.hpp), repeated here so the platform layer does not depend on the scheduler.
 const char* const kSchedKinds[] = {"create", "switch", "ready", "block", "wake", "timer", "dpc",
                                    "isr",    "prio",   "exit",  "suspend", "resume", "apc"};
 constexpr std::uint8_t kSchedSwitch = 1, kSchedIsr = 7;
 const char* const kAuxNames[] = {"io_worker", "prefetch", "compile", "compile_urgent"};
+// sched ObjType (src/sched/scheduler.cpp), 0xff = a delay (KeDelayExecution).
+const char* obj_type_name(std::uint8_t t) {
+    static const char* const n[] = {"free", "event", "semaphore", "mutant", "timer", "thread"};
+    return t == 0xff ? "delay" : t < sizeof n / sizeof n[0] ? n[t] : "?";
+}
 
 const char* role_name(std::uint32_t r) { return r < sizeof kRoleNames / sizeof kRoleNames[0] ? kRoleNames[r] : "?"; }
 const char* kind_name(std::uint8_t k) { return k < kKinds ? kKindNames[k] : "?"; }
@@ -139,7 +144,10 @@ Cause classify_tick(const Tick& t) {
     case kLifted: case kShim: case kPusher: case kIsr: case kDpc: return kExecution;
     case kMmio: case kHostLock: return kDeviceSync;   // spinning on a device register, or on the device lock
     case kWaitFlip: case kWaitRing: return renderer();
-    case kWaitObject: case kWaitVblank: case kGuestIdle: case kGameSpeed: case prof::kSched: return kGuestWait;
+    // The vblank zone is the runtime's real-time pacer sleep (glue/vblank.cpp): our pacer holding the guest to the display
+    // clock, not a guest wait.
+    case kWaitVblank: return kPresentWait;
+    case kWaitObject: case kGuestIdle: case kGameSpeed: case prof::kSched: return kGuestWait;
     default: return kUnknown;
     }
 }
@@ -161,6 +169,7 @@ Tick sample_now(std::int64_t t_ns, std::uint32_t pc) {
     k.reanchors = g_reanchors.load(std::memory_order_relaxed);
     if (std::int64_t (*cpu)() = g_guest_cpu_ns.load(std::memory_order_acquire)) k.cpu_ns = cpu();
     k.model_hold_ns = g_model_hold_ns.load(std::memory_order_relaxed);
+    k.render_queue = g_render_queue_depth.load(std::memory_order_relaxed);
     g_probe_users.fetch_add(1, std::memory_order_seq_cst);
     if (const Probes* p = g_probes.load(std::memory_order_seq_cst)) {
         k.have_pusher = true;
@@ -185,6 +194,10 @@ struct Watchdog::Detail {
     std::int64_t gpu_wait_ns = 0;
     std::uint32_t fifo_get = 0, fifo_put = 0;
     bool have_fifo = false;
+    bool have_arm = false;            // the guest thread's last scheduler wait in the stall (kWaitArm)
+    std::uint8_t arm_type = 0;
+    std::uint32_t arm_slot = 0, arm_owner = 0;
+    std::int64_t arm_req = -1, arm_deadline = -1;
     struct Agg { std::uint32_t role; std::uint8_t kind, sub; std::uint64_t n; std::int64_t total, max; };
     std::vector<Agg> spans;
     struct Top { std::uint32_t role; std::uint8_t kind, sub; std::int64_t at, dur; std::uint32_t a; std::uint64_t b; };
@@ -199,6 +212,7 @@ struct Watchdog::Episode {
     std::uint64_t zone[prof::kGuestStates] = {}, rend[prof::kRenderPhases] = {}, rec[prof::kRenderPhases] = {};
     std::uint32_t pcs[8] = {}, pcn[8] = {};
     std::int64_t lat_max = 0;
+    std::uint32_t rq_max = 0;
     std::uint32_t flips0 = 0, presents0 = 0, flips = 0, presents = 0;
     std::uint64_t underruns0 = 0, underruns = 0;
     std::int64_t cpu_ns = 0, cpu_wall_ns = 0;   // guest CPU time and the wall time of the ticks that had it
@@ -266,6 +280,7 @@ void Watchdog::count_tick(Episode& e, const Tick& t) {
     if (t.render < prof::kRenderPhases) ++e.rend[t.render];
     if (t.record < prof::kRenderPhases) ++e.rec[t.record];
     e.lat_max = std::max(e.lat_max, t.sched_lat_ns);
+    e.rq_max = std::max(e.rq_max, t.render_queue);
     if (t.oncpu_pct >= 0) {
         e.cpu_wall_ns += 1;   // ticks with a CPU reading; the share is the mean of the per-tick shares
         e.cpu_ns += t.oncpu_pct;
@@ -340,6 +355,15 @@ void Watchdog::collect(Episode& e, std::int64_t to_ns) {
             if (in_stall && v.sub() == kSchedIsr) ++d.isrs;
             // wake of the guest thread that was running at the trigger: who signalled it (0 = a timer, DPC or ISR)
             if (in_stall && v.sub() == 4 && d.guest_thread && v.a() == d.guest_thread && !d.wait_owner) d.wait_owner = v.x() ? v.x() : 0xffff;
+        }
+        if (k == kWaitArm && v.t <= stall_end && (!d.guest_thread || v.a() == d.guest_thread)) {   // latest wins
+            d.have_arm = true;
+            d.arm_type = v.sub();
+            d.arm_slot = static_cast<std::uint32_t>(v.w1 >> 48);
+            d.arm_owner = v.x();
+            const std::uint64_t req = v.w1 & 0xffffffffffffull;
+            d.arm_req = req == 0xffffffffffffull ? -1 : static_cast<std::int64_t>(req);
+            d.arm_deadline = static_cast<std::int64_t>(v.w3);
         }
         if (in_stall && k == kKernelWait && dur > d.wait_ns) {
             d.wait_ns = dur;
@@ -421,16 +445,22 @@ void Watchdog::close_and_emit(Episode& e) {   // lock held; e is closed and coll
                         kCauseNames[cause], share, mix.empty() ? "none" : mix.c_str());
     l += fmt(" state=%s zone=%s render=%s record=%s guest_thread_id=%u guest_pc_or_runtime_symbol=0x%x pc_samples=%u", state,
              prof::guest_name(zone), prof::render_name(rend), prof::render_name(rec), d.guest_thread, e.pcs[pcj], e.pcn[pcj]);
-    if (d.wait_ns)
-        l += fmt(" wait_object_type=kernel_ordinal wait_object_id=%u wait_owner_or_signaler=%u requested_timeout=na computed_deadline=na actual_wait_ns=%lld completion_status=0x%08x",
-                 d.wait_ord, d.wait_owner, static_cast<long long>(d.wait_ns), d.wait_status);
+    auto ns_or_inf = [](std::int64_t v) { return v < 0 ? std::string("inf") : std::to_string(v); };
+    if (d.have_arm)   // owner: the mutant's owner when there is one, else who woke the thread
+        l += fmt(" wait_object_type=%s wait_object_id=%u wait_owner_or_signaler=%u requested_timeout=%s computed_deadline=%s",
+                 obj_type_name(d.arm_type), d.arm_slot, d.arm_owner ? d.arm_owner : d.wait_owner, ns_or_inf(d.arm_req).c_str(),
+                 ns_or_inf(d.arm_deadline).c_str());
     else
-        l += " wait_object_type=none wait_object_id=na wait_owner_or_signaler=na requested_timeout=na computed_deadline=na actual_wait_ns=0 completion_status=na";
+        l += fmt(" wait_object_type=none wait_object_id=na wait_owner_or_signaler=%u requested_timeout=na computed_deadline=na", d.wait_owner);
+    if (d.wait_ns)
+        l += fmt(" kernel_ordinal=%u actual_wait_ns=%lld completion_status=0x%08x", d.wait_ord, static_cast<long long>(d.wait_ns), d.wait_status);
+    else
+        l += " kernel_ordinal=na actual_wait_ns=0 completion_status=na";
     if (d.have_fifo) l += fmt(" fifo_get=0x%08x fifo_put=0x%08x", d.fifo_get, d.fifo_put);
     else l += " fifo_get=na fifo_put=na";
     l += fmt(" pusher_busy=%d pending_interrupts=%" PRIu64 " io_queue_depth=%" PRIu64 " decompression_queue_depth=%" PRIu64 " upload_queue_depth=%" PRIu64,
              (e.trig & 2) ? 1 : 0, d.isrs, d.io_spans, d.decode_spans, d.upload_spans);
-    l += fmt(" gpu_wait_reason=%s renderer_queue_depth=na", d.gpu_wait == 0xff ? "none" : prof::render_name(d.gpu_wait));
+    l += fmt(" gpu_wait_reason=%s renderer_queue_depth=%u", d.gpu_wait == 0xff ? "none" : prof::render_name(d.gpu_wait), e.rq_max);
     if (d.audio_fill != UINT64_MAX) l += fmt(" audio_ring_fill_frames=%" PRIu64, d.audio_fill);
     else l += " audio_ring_fill_frames=na";
     l += fmt(" audio_hardware_queue_depth=na scheduler_wake_latency_ns=%lld dev_hold_ms=%.1f flips=%u presents=%u underruns=%" PRIu64,

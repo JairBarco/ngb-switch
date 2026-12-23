@@ -56,6 +56,10 @@ struct BootOptions {
     // pusher.on_thread_start lets the game NRO place the thread (core 1, priority 0x2C).
     ngb::dev::PusherOptions pusher;
     bool pusher_set = false;
+    // Deterministic captures (host harness --deterministic-capture): the scheduler waits for a busy async pusher on
+    // progress alone (no 2 s wall-clock give-up) and NGB_SCHED_DEVICE_HOLD_MS is ignored, so guest time never depends
+    // on host load. False everywhere else (the console keeps the wall-clock budget).
+    bool deterministic_device = false;
     // Game speed (ADR 0040, game_speed.hpp): Off everywhere but the game NRO (and harness runs that ask for it); the
     // controller adapts the title's ticks per frame to the wall clock so its simulation keeps real time.
     ngb::rt::GameSpeedConfig game_speed;
@@ -133,6 +137,10 @@ LiveCounters live_counters();
 // before the runtime exists. Racy totals, any thread.
 std::string pusher_live_summary();
 
+// NGB_ENTRY_GAPS=1 (RC12 diagnostic, off by default): one "ENTRY_GAPS ..." line (lifted-code stretches between entry
+// checkpoints with no kernel call or switch: count, ms, ms in stretches >= 1 ms, log2 histogram, the longest), cumulative.
+// Empty when off. Racy reads; any thread.
+std::string entry_gaps_summary();
 // Guest clock of the running boot in milliseconds (0 before it starts): for input scripts and other time sources.
 int64_t guest_ms();
 // Where guest time came from (the console diag's GUEST_CLOCK line, RC12 3.1): guest ns now, ns it jumped while the
