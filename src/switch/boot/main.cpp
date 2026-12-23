@@ -1596,6 +1596,12 @@ int main(int argc, char** argv) {
         unsigned logged = 0, block_logged = 0;
     } hitch;
     constexpr unsigned kHitchLinesFirst = 30, kHitchLinesPerBlock = 4;
+    // rc12 (RC12-SPEC 6.1): presents that showed a new game frame against presents that repeated the previous one, so a
+    // frozen image (loading, a stalled guest) never reads as a steady frame rate in FRAMES. Counted on the GPU present
+    // path only, cumulative; dup_run_max is the longest run of repeats, in presents. Counters only.
+    struct PresentCount {
+        unsigned long long total = 0, unique = 0, dup = 0, dup_run = 0, dup_run_max = 0, runs_ge3 = 0;
+    } present_count;
     auto hitch_frame = [&](double ms) {
         const boot::GameFrames::PipeCounters pc = frames.pipe_counters();
         const boot::GameFrames::TexCounters tc = frames.tex_counters();
@@ -1836,6 +1842,13 @@ int main(int argc, char** argv) {
                           (unsigned long long)tc.flip_vbl[1], (unsigned long long)tc.flip_vbl[2], (unsigned long long)tc.flip_vbl[3],
                           (unsigned long long)tc.flip_vbl[4]);
             diag_note(b);
+            if (present_count.total) {
+                std::snprintf(b, sizeof b, "PRESENTS total=%llu unique=%llu dup=%llu unique_pct=%.1f dup_run_max=%llu dup_runs_ge3=%llu",
+                              present_count.total, present_count.unique, present_count.dup,
+                              100.0 * static_cast<double>(present_count.unique) / static_cast<double>(present_count.total),
+                              present_count.dup_run_max, present_count.runs_ge3);
+                diag_note(b);
+            }
             // rc11: UNDER30 per scene class (src/gfx/under30.hpp, docs/perf/UNDER30.md), cumulative since boot.
             if (pgraph::PgraphTap* tap = frames.tap()) {
                 const std::string u30 = tap->under30().lines("UNDER30 ", ngb::prof::g_prof_active.load(std::memory_order_relaxed));
@@ -2265,6 +2278,17 @@ int main(int argc, char** argv) {
                    pres->gpu_capable();
         const bool took_gpu = gpu_path && frames.take_gpu(&gpu_frame);
         if (took_gpu) last_frame_ms = now_ms();
+        if (gpu_path) {
+            ++present_count.total;
+            if (took_gpu) {
+                ++present_count.unique;
+                if (present_count.dup_run >= 3) ++present_count.runs_ge3;
+                present_count.dup_run = 0;
+            } else {
+                ++present_count.dup;
+                present_count.dup_run_max = std::max(present_count.dup_run_max, ++present_count.dup_run);
+            }
+        }
         if (stable30_on) {
             // One sample per new game frame shown: the time since the previous one (a multiple of the display's vblank
             // under the vsync lock: 33.3 ms on time at 30, 50 ms when the frame missed its slot). A parked guest (menu
