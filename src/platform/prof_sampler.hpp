@@ -43,6 +43,9 @@ public:
         slow_ = factor;
         hold_ = std::move(hold);
     }
+    // RC12 stall watchdog (stall_watch.hpp): called on the sampler thread after every tick with the tick's steady-clock
+    // time (the event trace's timebase) and the guest pc it read. Call before start().
+    void set_tick_hook(std::function<void(std::int64_t t_ns, std::uint32_t pc)> h) { tick_ = std::move(h); }
     bool start();
     void stop();
     SamplerStats stats() const;
@@ -58,6 +61,7 @@ private:
     std::int64_t resumed_ns_ = 0;
     std::function<void(unsigned, std::int64_t)> hold_;
     std::function<void()> on_start_;
+    std::function<void(std::int64_t, std::uint32_t)> tick_;
     std::thread th_;
     std::atomic<bool> stop_{false}, running_{false};
     std::atomic<std::uint64_t> ticks_{0}, missed_{0}, src_ns_{0}, no_pc_{0};

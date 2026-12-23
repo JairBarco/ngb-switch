@@ -67,6 +67,7 @@ void Sampler::run() {
             p_.render_sample(now_ms(), rpc);
         }
         ticks_.fetch_add(1, std::memory_order_relaxed);
+        if (tick_) tick_(t, pc);
         const std::uint8_t gz = g_guest.load(std::memory_order_relaxed), rec = g_record.load(std::memory_order_relaxed);
         if (raw_)
             std::fprintf(raw_, "%lld %u %u %u %u %u %u %u %u %u %x\n", static_cast<long long>((t - t0_ns_) / 1000), gz, phase, rec,
@@ -77,7 +78,7 @@ void Sampler::run() {
             auto cpu_phase = [](std::uint8_t p) {
                 return p == kParse || p == kState || p == kVertex || p == kTexture || p == kRecord || p == kSubmit || p == kTexDecode;
             };
-            const bool g_cpu = gz == kLifted || gz == kShim || gz == kPusher || gz == kSched || gz == kIsr || gz == kDpc || gz == kZpack;
+            const bool g_cpu = gz == kLifted || gz == kShim || gz == kPusher || gz == kSched || gz == kIsr || gz == kDpc || gz == kZpack || gz == kMmio;
             const unsigned mask = (g_cpu ? 1u : 0u) | (cpu_phase(phase) ? 2u : 0u) | (cpu_phase(rec) ? 4u : 0u);
             // Each of them ran since the last hold ended (or one period): stop it for (factor - 1) times that, so the
             // model holds whatever the sampling itself costs. Ticks are late while a thread is held; the trace's

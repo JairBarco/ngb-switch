@@ -103,7 +103,8 @@ bool PgraphTap::wait_room(std::uint64_t h, std::size_t need, const std::atomic<b
 
 void PgraphTap::wait_flip(std::uint64_t h, const std::atomic<bool>* cancel) {
     ngb::prof::GuestScope zone(ngb::prof::kWaitFlip);
-    ngb::prof::g_guest_flips.fetch_add(1, std::memory_order_relaxed);
+    const std::uint32_t nflip = ngb::prof::g_guest_flips.fetch_add(1, std::memory_order_relaxed) + 1;
+    ngb::etrace::event(ngb::etrace::kGuestFlip, 0, nflip, 0);   // RC12 event trace (nothing while off)
     flip_waits_.fetch_add(1, std::memory_order_relaxed);
     {   // Flip spacing in vblanks (Counters::flip_vbl). Counters only.
         const std::int64_t t = now_us();

@@ -106,6 +106,8 @@ class Run:
         self.render_scale = None  # last RENDER_SCALE line (dyn-res state; rc10.1 adds floor, budget and time at each scale)
         self.dyn_res = []         # DYN_RES change lines (scale, gpu_ms, budget_ms)
         self.gpu_passes = None    # the last GPU_PASSES table (rc11: header line, then class and pass lines)
+        self.stall_events = []    # RC12 stall watchdog STALL_EVENT lines (docs/perf/EVENT_TRACE.md), parsed
+        self.stall_sum = None     # its STALL_SUM line
 
 
 def parse(name, text):
@@ -174,6 +176,10 @@ def parse(name, text):
                 r.scenes[-1]["hitches"] = kv(rest)
         elif word == "HITCH":
             r.hitch_lines.append(rest)
+        elif word == "STALL_EVENT":
+            r.stall_events.append(kv(rest))
+        elif word == "STALL_SUM":
+            r.stall_sum = kv(rest)
         elif word == "AUDIO" and "=" in rest:
             r.audio = kv(rest)
         elif word == "AUDIO_DEV" and "=" in rest:
@@ -638,6 +644,22 @@ def audio_line(r):
     return "audio: not logged"
 
 
+def render_stall_watch(r, p):
+    """RC12 stall watchdog: the summary, then the longest stalls with their root-cause class."""
+    if not r.stall_events and not r.stall_sum:
+        return
+    s = r.stall_sum or {}
+    p("stall watchdog: %s stalls, by cause %s, ms by cause %s, frame misses %s (%s), underruns %s" % (
+        s.get("stalls", len(r.stall_events)), s.get("by_cause", "?"), s.get("ms_by_cause", "?"),
+        s.get("present_misses", "?"), s.get("miss_by_cause", "?"), s.get("underruns", "?")))
+    longest = sorted(r.stall_events, key=lambda e: -num(e.get("dur_ms", "0")))[:6]
+    for e in longest:
+        p("  STALL t=%ss %sms %s (share %s; %s) trigger=%s zone=%s render=%s record=%s hold=%sms wait=%s/%s pc=%s" % (
+            e.get("t_s", "?"), e.get("dur_ms", "?"), e.get("cause", "?"), e.get("share", "?"), e.get("mix", "?"),
+            e.get("trigger", "?"), e.get("zone", "?"), e.get("render", "?"), e.get("record", "?"), e.get("dev_hold_ms", "?"),
+            e.get("wait_object_id", "?"), e.get("completion_status", "?"), e.get("guest_pc_or_runtime_symbol", "?")))
+
+
 def render(r, syms=None, top=8):
     out = []
     p = out.append
@@ -747,6 +769,7 @@ def render(r, syms=None, top=8):
     render_gpu_passes(r, p)
     p(audio_line(r))
     render_prof(r, p, syms or [], top)
+    render_stall_watch(r, p)
     p("stalls: %d%s" % (len(r.stalls), "" if not r.stalls else " (last: %s)" % r.stalls[-1][:110]))
     p("WAIT lines: %d%s" % (len(r.waits), "" if not r.waits else " (last: %s)" % r.waits[-1][:110]))
     if r.relaunch:
