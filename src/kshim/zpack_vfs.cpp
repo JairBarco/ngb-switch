@@ -283,6 +283,9 @@ void ZpackVfs::close_inner(Fd fd) {
 ZpackStats ZpackVfs::stats() const {
     std::lock_guard<std::mutex> g(mu_);
     ZpackStats s = st_;
+    s.bytes_physical = phys_bytes_.load(std::memory_order_relaxed);
+    s.bytes_decoded = decoded_bytes_.load(std::memory_order_relaxed);
+    s.decode_ns = decode_ns_.load(std::memory_order_relaxed);
     const io::CacheStats& c = cache_.stats();
     s.prefetch_used = c.prefetch_used;
     s.prefetch_wasted = c.prefetch_wasted;
@@ -664,14 +667,18 @@ std::string ZpackVfs::decode_plain(const Container& c, uint32_t i, uint8_t* dst,
         slow_block(opt_.slow_block_us);
         re = inner_.read(c.fd, e.offset, src, e.stored, got);
     }
+    phys_bytes_.fetch_add(got, std::memory_order_relaxed);
     if (re != VfsError::Ok || got != e.stored)
         return "block " + std::to_string(i) + " is truncated (" + std::to_string(got) + " of " +
                std::to_string(e.stored) + " bytes)";
     if (!e.raw) {
+        const int64_t d0 = now_ns();
         const size_t n = ZSTD_decompressDCtx(static_cast<ZSTD_DCtx*>(dc.dctx), dst, want, src, e.stored);
+        decode_ns_.fetch_add(static_cast<uint64_t>(now_ns() - d0), std::memory_order_relaxed);
         if (ZSTD_isError(n)) return "block " + std::to_string(i) + ": zstd: " + ZSTD_getErrorName(n);
         if (n != want) return "block " + std::to_string(i) + " decodes to the wrong size";
     }
+    decoded_bytes_.fetch_add(want, std::memory_order_relaxed);
     if (zpack::crc32(dst, want) != e.crc) return "block " + std::to_string(i) + " CRC-32 mismatch";
     return {};
 }
@@ -806,14 +813,18 @@ std::string ZpackVfs::decode_block(const Container& c, uint32_t i, uint8_t* dst,
         slow_block(opt_.slow_block_us);
         re = inner_.read(c.fd, e.offset, dc.scratch.data(), e.stored, got);
     }
+    phys_bytes_.fetch_add(got, std::memory_order_relaxed);
     if (re != VfsError::Ok || got != e.stored)
         return "block " + std::to_string(i) + " is truncated (" + std::to_string(got) + " of " +
                std::to_string(e.stored) + " bytes)";
     ZSTD_DCtx* dctx = static_cast<ZSTD_DCtx*>(dc.dctx);
+    const int64_t d0 = now_ns();
     ZSTD_DCtx_reset(dctx, ZSTD_reset_session_only);
     size_t n = ZSTD_DCtx_refPrefix(dctx, dc.prefix.data(), blen);
     if (!ZSTD_isError(n)) n = ZSTD_decompressDCtx(dctx, dst, want, dc.scratch.data(), e.stored);
     ZSTD_DCtx_reset(dctx, ZSTD_reset_session_and_parameters);  // drop the prefix reference
+    decode_ns_.fetch_add(static_cast<uint64_t>(now_ns() - d0), std::memory_order_relaxed);
+    if (!ZSTD_isError(n)) decoded_bytes_.fetch_add(want, std::memory_order_relaxed);
     if (ZSTD_isError(n)) return "block " + std::to_string(i) + ": zstd: " + ZSTD_getErrorName(n);
     if (n != want) return "block " + std::to_string(i) + " decodes to the wrong size";
     if (zpack::crc32(dst, want) != e.crc) return "block " + std::to_string(i) + " CRC-32 mismatch";
@@ -836,6 +847,7 @@ VfsError ZpackVfs::read(Fd fd, uint64_t off, void* dst, uint32_t len, uint32_t& 
     const std::shared_ptr<Container> cp = it->second.c;  // keeps the container alive while the lock is dropped
     const Container& c = *cp;
     if (off >= c.h.size || len == 0) return VfsError::Ok;
+    const int64_t r0 = now_ns();
     const uint64_t end = std::min<uint64_t>(c.h.size, off + len);
     uint8_t* out = static_cast<uint8_t*>(dst);
     const uint32_t shift = c.h.shift;
@@ -906,6 +918,11 @@ VfsError ZpackVfs::read(Fd fd, uint64_t off, void* dst, uint32_t len, uint32_t& 
     }
     got = static_cast<uint32_t>(end - off);
     st_.bytes_out += got;
+    ++st_.reads;
+    st_.bytes_requested += len;
+    const uint64_t rns = static_cast<uint64_t>(now_ns() - r0);
+    st_.read_ns += rns;
+    if (rns > st_.max_read_ns) st_.max_read_ns = rns;
     if (worker_ && !closing_) after_read(fd, cp, off, end, missed);
     return VfsError::Ok;
 }

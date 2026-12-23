@@ -564,6 +564,14 @@ int run(const BootOptions& opt, BootReport& rep) {
         sc.device_busy = [](void* u) { return !static_cast<dev::Nv2a*>(u)->quiescent(); };
         sc.device_wait = [](void* u, int64_t ns) { static_cast<dev::Nv2a*>(u)->wait_quiescent(ns); };
         sc.device_progress = [](void* u) { return static_cast<dev::Nv2a*>(u)->progress(); };
+        // rc11c (off by default): NGB_SCHED_DEVICE_HOLD_MS=N caps how long guest time may stand still behind a busy
+        // pusher (sched::Config::device_hold_ns; ADR 0033 amendment).
+        if (const char* hm = std::getenv("NGB_SCHED_DEVICE_HOLD_MS"); hm && *hm) {
+            char* end = nullptr;
+            const long v = std::strtol(hm, &end, 10);
+            if (end && *end == '\0' && v >= 0 && v <= 1000) sc.device_hold_ns = static_cast<int64_t>(v) * 1'000'000;
+            else rt->log(std::string("[boot] NGB_SCHED_DEVICE_HOLD_MS=") + hm + " is not 0..1000; ignored");
+        }
     }
     rt->sched.reset(new sched::Scheduler(sc));
     rt->adapter.reset(new glue::SchedAdapter(*rt->sched, rt->calls));
@@ -962,7 +970,8 @@ int run(const BootOptions& opt, BootReport& rep) {
         const sched::Stats& ss = rt->sched->stats();
         if (!rep.nv2a.empty() && rep.nv2a.back() == '\n') rep.nv2a.pop_back();
         rep.nv2a += " device_waits=" + std::to_string(ss.device_waits) +
-                    " device_wait_timeouts=" + std::to_string(ss.device_wait_timeouts) + "\n";
+                    " device_wait_timeouts=" + std::to_string(ss.device_wait_timeouts) +
+                    " device_hold_releases=" + std::to_string(ss.device_hold_releases) + "\n";
     }
     if (rt->game_speed) {
         const rt::GameSpeedStats& gst = rt->game_speed->stats();
@@ -1071,6 +1080,19 @@ LiveCounters live_counters() {
 }
 
 int64_t guest_ms() { return g && g->sched ? g->sched->now_ns() / 1000000 : 0; }
+
+GuestClock guest_clock() {
+    GuestClock c;
+    if (!g || !g->sched) return c;
+    c.guest_ns = g->sched->now_ns();
+    const sched::Scheduler::LiveClock l = g->sched->live_clock();
+    c.idle_ns = l.idle_ns;
+    c.device_wait_ns = l.device_wait_ns;
+    c.device_waits = l.device_waits;
+    c.device_wait_timeouts = l.device_wait_timeouts;
+    c.device_hold_releases = l.device_hold_releases;
+    return c;
+}
 
 void set_game_speed_mode(rt::GameSpeedMode m) {
     if (g) g->gs_mode_req.store(static_cast<int>(m), std::memory_order_release);

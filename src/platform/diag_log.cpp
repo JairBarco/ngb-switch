@@ -143,6 +143,9 @@ AudioCounters audio_counters(const AudioPacer::Stats& s, unsigned target_frames,
     c.device_ms = static_cast<double>(device_queue_frames) * ms;
     c.concealed_ms = static_cast<double>(s.concealed_frames) * ms;
     c.dropped_ms = static_cast<double>(s.dropped_frames) * ms;
+    c.replayed_ms = static_cast<double>(s.replayed_frames) * ms;
+    c.synth_ms = static_cast<double>(s.synthesized_frames) * ms;
+    c.silence_ms = static_cast<double>(s.silence_frames) * ms;
     c.drift_ppm = s.ratio_ppm;
     c.underruns = s.underruns;
     c.starts = s.starts;
@@ -156,14 +159,14 @@ std::string format_audio_counters(const AudioCounters& c) {
                   "AUDIO vp_pace=%s secs=%.1f underruns=%llu underruns_per_s=%.2f latency_ms=%.1f fill_ms=%.1f fill_avg_ms=%.1f "
                   "fill_min_ms=%.1f fill_max_ms=%.1f target_ms=%.1f drift_ppm=%lld concealed_ms=%.1f dropped_ms=%.1f "
                   "starts=%llu out_frames=%llu nonsilent=%llu vp_frames=%llu vp_skipped=%llu sink_dropped=%llu clipped=%llu "
-                  "clipped_blocks=%llu",
+                  "clipped_blocks=%llu replayed_ms=%.1f synth_ms=%.1f silence_ms=%.1f",
                   c.paced ? "wall" : "guest", c.secs, (unsigned long long)c.underruns,
                   c.secs > 0 ? static_cast<double>(c.underruns) / c.secs : 0.0, c.fill_avg_ms + c.device_ms, c.fill_ms,
                   c.fill_avg_ms, c.fill_min_ms, c.fill_max_ms, c.target_ms, (long long)c.drift_ppm, c.concealed_ms,
                   c.dropped_ms, (unsigned long long)c.starts, (unsigned long long)c.out_frames,
                   (unsigned long long)c.nonsilent, (unsigned long long)c.vp_frames, (unsigned long long)c.vp_skipped,
                   (unsigned long long)c.sink_dropped, (unsigned long long)c.clipped,
-                  (unsigned long long)c.clipped_blocks);
+                  (unsigned long long)c.clipped_blocks, c.replayed_ms, c.synth_ms, c.silence_ms);
     return b;
 }
 

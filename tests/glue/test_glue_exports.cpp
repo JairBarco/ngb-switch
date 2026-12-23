@@ -358,6 +358,38 @@ TEST(semaphores_mutants_and_critical_sections_across_threads) {
     }
 }
 
+TEST(a_thread_that_exits_holding_a_mutant_abandons_it) {
+    // RC12 3.2 (wait status, lost wakes): NT abandons the mutants of an exiting thread. Before, the owner record
+    // stayed and a waiter (here main, blocked before the exit) waited forever on a thread that was gone.
+    FOR_EACH_BACKEND(b) {
+        Env e(b);
+        LeakGuard lg(e);
+        const uint32_t m = e.buf(0x20);
+        const uint32_t worker = e.g.add([&](ngb_guest_ctx&, const uint32_t*, uint32_t) {
+            CHECK(e.k.KeWaitForSingleObject(m, 0, 0, 0, 0) == st::WAIT_0);
+            CHECK(e.k.KeWaitForSingleObject(m, 0, 0, 0, 0) == st::WAIT_0);  // recursive: depth 2
+            e.k.KeDelayExecutionThread(0, 0, e.i64(-ms100(2)));             // main blocks on it meanwhile
+            return 0u;                                                       // exits still owning it
+        });
+        const RunResult r = e.boot([&](ngb_guest_ctx&, const uint32_t*, uint32_t) {
+            e.k.KeInitializeMutant(m, 0);
+            const uint32_t h = e.thread(worker);
+            e.k.KeDelayExecutionThread(0, 0, e.i64(-ms100(1)));
+            CHECK(e.k.KeWaitForSingleObject(m, 0, 0, 0, e.i64(-ms100(50))) == st::ABANDONED_WAIT_0);
+            CHECK(e.k.mem.rd32(m + 0x18) == e.k.KeGetCurrentThread());  // main owns it now
+            CHECK(e.k.KeReleaseMutant(m, 0, 0, 0) == 0);
+            // Abandoned is reported once: the next acquisition is a plain WAIT_0.
+            CHECK(e.k.KeWaitForSingleObject(m, 0, 0, 0, e.i64(0)) == st::WAIT_0);
+            CHECK(e.k.KeReleaseMutant(m, 0, 0, 0) == 0);
+            CHECK(e.k.NtWaitForSingleObject(h, 0, 0) == st::WAIT_0);
+            e.k.NtClose(h);
+            return 0u;
+        });
+        CHECK(r == RunResult::AllExited);
+        lg.check();
+    }
+}
+
 TEST(delay_stall_and_yield) {
     cover({"KeDelayExecutionThread", "KeStallExecutionProcessor", "NtYieldExecution"});
     FOR_EACH_BACKEND(b) {
@@ -449,6 +481,35 @@ TEST(timers_signal_guest_objects_and_queue_their_dpcs) {
         CHECK(ticks.size() == 10);
         CHECK(bad_dpc_ctx == 0);
         CHECK(e.a.stats().timers_fired == 11);
+        lg.check();
+    }
+}
+
+TEST(practically_infinite_due_times_never_wrap_into_the_past) {
+    // RC12 3.2: a guest "forever" (INT64_MIN, or a relative/absolute time whose x100 overflows) must stay in the future.
+    // The adapter computed now - due * 100 for the timer's due time: signed overflow (UBSan), and a wrapped value.
+    FOR_EACH_BACKEND(b) {
+        Env e(b);
+        LeakGuard lg(e);
+        const uint32_t t1 = e.buf(0x28), t2 = e.buf(0x28), ev = e.buf(16);
+        const RunResult r = e.boot([&](ngb_guest_ctx&, const uint32_t*, uint32_t) {
+            e.k.KeInitializeTimerEx(t1, 0);
+            e.k.KeInitializeTimerEx(t2, 0);
+            e.k.KeInitializeEvent(ev, 1, 0);
+            CHECK(e.k.KeSetTimer(t1, INT64_MIN, 0) == 0);
+            CHECK(e.k.KeSetTimer(t2, -(INT64_MAX / 50), 0) == 0);
+            const uint64_t t0 = e.a.interrupt_time();
+            // Neither fires: a 50 ms wait on the first times out after exactly 50 ms.
+            CHECK(e.k.KeWaitForSingleObject(t1, 0, 0, 0, e.i64(-ms100(50))) == st::TIMEOUT);
+            CHECK(e.k.KeWaitForSingleObject(t2, 0, 0, 0, e.i64(0)) == st::TIMEOUT);
+            CHECK(e.a.interrupt_time() - t0 == static_cast<uint64_t>(ms100(50)));
+            CHECK(e.k.KeCancelTimer(t1) == 1 && e.k.KeCancelTimer(t2) == 1);
+            // A wait with an INT64_MIN timeout is a wait without end: a timer satisfies it.
+            CHECK(e.k.KeSetTimer(t1, -ms100(3), 0) == 0);
+            CHECK(e.k.KeWaitForSingleObject(t1, 0, 0, 0, e.i64(INT64_MIN)) == st::WAIT_0);
+            return 0u;
+        });
+        CHECK(r == RunResult::AllExited);
         lg.check();
     }
 }

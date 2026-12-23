@@ -321,6 +321,130 @@ TEST(steps_that_do_not_help_are_undone_and_not_tried_again_soon) {
     CHECK_EQ(b.reverts(), 1);
 }
 
+// rc11c helpers: one second of 30 fps frames with `late` of them at late_ms carrying gpu_late ms of GPU work; the rest at
+// 33.3 ms with gpu_ok.
+namespace {
+bool feed_second(Stable30Controller& c, double* t, int late, double late_ms, double gpu_late, double gpu_ok, double cpu = 12) {
+    bool changed = false;
+    double used = 0;
+    int i = 0;
+    while (used < 1000.0) {
+        Stable30Frame f;
+        const bool l = i < late * 4 && i % 4 == 0;   // late frames spread out (never a judder pair: the next is 33.3 ms)
+        f.frame_ms = l ? late_ms : 1000.0 / 30;
+        f.gpu_ms = l ? gpu_late : gpu_ok;
+        f.cpu_ms = cpu;
+        ++i;
+        used += f.frame_ms;
+        *t += f.frame_ms;
+        c.frame(f);
+        changed = c.tick(*t) || changed;
+    }
+    return changed;
+}
+}  // namespace
+
+TEST(rc11c_gpu_spikes_under_a_low_mean_pass_the_gate) {
+    // diag-007: 11-14 ms of GPU per flip on average, late frames with 42-75 ms. The mean is under the gate; the late
+    // frames' own GPU time is what says a renderer knob can help.
+    Stable30Controller c;
+    c.set_available(0x3f);
+    double t = 0;
+    for (int s = 0; s < 6 && c.level() == 0; ++s) feed_second(c, &t, 4, 66.7, 45, 10);
+    CHECK_EQ(c.level(), 1);
+    CHECK(c.spike_windows() >= 2);
+    CHECK_EQ(c.cpu_bound_windows(), 0u);
+    CHECK(c.diag_fields().find(" spike=") != std::string::npos);
+    // The same frame times with the GPU idle in the late frames (guest code): CPU bound, no step.
+    Stable30Controller g;
+    g.set_available(0x3f);
+    double u = 0;
+    for (int s = 0; s < 30; ++s) feed_second(g, &u, 4, 66.7, 11, 11);
+    CHECK_EQ(g.level(), 0);
+    CHECK_EQ(g.spike_windows(), 0u);
+    CHECK(g.cpu_bound_windows() >= 25);
+    // late_gpu_ms = 0 is the rc11 gate: the mean only.
+    Stable30Config cfg;
+    cfg.late_gpu_ms = 0;
+    Stable30Controller o(cfg);
+    o.set_available(0x3f);
+    double v = 0;
+    for (int s = 0; s < 30; ++s) feed_second(o, &v, 4, 66.7, 45, 10);
+    CHECK_EQ(o.level(), 0);
+}
+
+TEST(rc11c_a_level_that_stops_paying_is_given_back_one_step_at_a_time) {
+    // NEXT.md item 1: the run passes its first check (the scene got lighter for a few seconds), then the same late share
+    // is back for a reason no knob reaches. rc11: the level stays for the rest of the run. rc11c: every hold_windows
+    // windows the test runs again and the mode climbs back, one level per failed check, with the down lockout.
+    Stable30Controller c;
+    c.set_available(0x3f);
+    double t = 0;
+    for (int s = 0; s < 4; ++s) feed_second(c, &t, 6, 66.7, 30, 22);   // GPU bound and late: two steps
+    CHECK(c.level() >= 1);
+    for (int s = 0; s < 7; ++s) feed_second(c, &t, 0, 66.7, 0, 16);    // clean: the first check passes
+    const int held = c.level();
+    CHECK(held >= 1);
+    CHECK_EQ(c.reverts(), 0);
+    int s = 0;
+    for (; s < 200 && c.level() > 0; ++s) feed_second(c, &t, 6, 66.7, 10, 10);   // late again, the GPU idle
+    CHECK_EQ(c.level(), 0);
+    CHECK(s <= 11 * held + 2);   // one level per hold_windows windows
+    CHECK_EQ(c.hold_reverts(), held);
+    CHECK(c.down_lockout_ms() >= 60000);
+    CHECK(c.diag_fields().find(" hold_reverts=" + std::to_string(held)) != std::string::npos);
+    // hold_windows = 0 is rc11: once checked, the level stays.
+    Stable30Config cfg;
+    cfg.hold_windows = 0;
+    Stable30Controller o(cfg);
+    o.set_available(0x3f);
+    double u = 0;
+    for (int k = 0; k < 4; ++k) feed_second(o, &u, 6, 66.7, 30, 22);
+    for (int k = 0; k < 7; ++k) feed_second(o, &u, 0, 66.7, 0, 16);
+    const int oheld = o.level();
+    for (int k = 0; k < 200; ++k) feed_second(o, &u, 6, 66.7, 10, 10);
+    CHECK_EQ(o.level(), oheld);
+    CHECK(oheld >= 1);
+}
+
+TEST(rc11c_a_level_that_keeps_paying_stays) {
+    Stable30Controller c;
+    c.set_available(stable30_available(quality_like(), 0.75));
+    Console con;
+    con.load = 1.85;
+    double t = 0;
+    play(c, con, quality_like(), 0.75, 600, &t);
+    CHECK_EQ(c.level(), 3);
+    CHECK_EQ(c.hold_reverts(), 0);
+    CHECK_EQ(c.reverts(), 0);
+}
+
+TEST(rc11c_one_late_frame_in_a_window_does_not_block_the_step_up) {
+    Stable30Controller c;
+    c.set_available(0x3f);
+    double t = 0;
+    for (int s = 0; s < 4; ++s) feed_second(c, &t, 6, 66.7, 30, 22);
+    // Light scene with the title's judder: one late frame a second (3.4 % of the window).
+    feed_second(c, &t, 1, 50.0, 8, 8);   // the window that straddles the change of scene may still step
+    const int low = c.level();
+    CHECK(low >= 1);
+    for (int s = 0; s < 40; ++s) feed_second(c, &t, 1, 50.0, 8, 8);
+    CHECK(c.level() < low);
+    CHECK(c.steps_up() >= 1);
+    Stable30Config cfg;
+    cfg.up_share = 0;
+    cfg.hold_windows = 0;
+    Stable30Controller o(cfg);
+    o.set_available(0x3f);
+    double u = 0;
+    for (int s = 0; s < 4; ++s) feed_second(o, &u, 6, 66.7, 30, 22);
+    feed_second(o, &u, 1, 50.0, 8, 8);
+    const int olow = o.level();
+    for (int s = 0; s < 40; ++s) feed_second(o, &u, 1, 50.0, 8, 8);
+    CHECK_EQ(o.level(), olow);
+    CHECK_EQ(o.steps_up(), 0);
+}
+
 TEST(a_hopeless_gpu_load_keeps_the_levels_because_frames_still_get_shorter) {
     Stable30Controller c;
     c.set_available(stable30_available(quality_like(), 0.75));

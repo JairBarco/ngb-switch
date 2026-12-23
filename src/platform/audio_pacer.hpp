@@ -38,10 +38,20 @@ struct PacerConfig {
     unsigned fade_frames = 96;      // 2 ms
     unsigned replay_frames = 960;   // concealment replays the last 20 ms played, ping-pong (no seam click) ...
     unsigned hold_frames = 2400;    // ... fading out over 50 ms; 0 = just the fade_frames decay of the last sample
+                                    // (NGB_APU_CONCEAL=fade, apu_ab.hpp: no audio is repeated)
     unsigned max_ppm = 5000;        // drift correction bound
     double smooth_s = 0.5;          // fill smoothing time constant
     double integral_s = 15.0;       // integral time of the drift controller; 0 = proportional only
     Interp interp = Interp::Linear;  // drift resampler kernel (NGB_APU_SRC)
+    // NGB_APU_DRIFT=v2 (RC12 spec 4.5, default off = the shipped controller, bit for bit):
+    //  - slew limit: the correction moves by at most slew_ppm_per_s (no audible pitch step);
+    //  - anti-windup: the integral does not grow while the output is at its bound and the error pushes further;
+    //  - discontinuities (a restart after an underrun, an overflow cut): the integral returns to its last settled value
+    //    (what it had learned of the two clocks before the stall bent it) and holds still for settle_s while the fill
+    //    average recovers. Rate control never chases a stall.
+    bool drift_v2 = false;
+    unsigned slew_ppm_per_s = 1000;
+    double settle_s = 1.0;
 };
 
 class AudioPacer {
@@ -51,6 +61,10 @@ public:
         uint64_t played_frames = 0;     // frames handed to the device since the first start (sound or concealment)
         uint64_t underruns = 0;         // starvations while playing (each one a fade to silence)
         uint64_t concealed_frames = 0;  // silence / decay frames handed out after the first start
+        // What the concealed frames were (they add up to concealed_frames): frames replayed from the tail of what was
+        // just played (repeated audio), frames made up by decaying the last sample (synthesized), and plain silence
+        // (missing audio). An underrun count alone does not say how much of each was heard.
+        uint64_t replayed_frames = 0, synthesized_frames = 0, silence_frames = 0;
         uint64_t dropped_frames = 0;    // frames cut on overflow
         uint64_t starts = 0;            // starts and restarts after an underrun
         uint64_t fill_sum = 0, fill_reads = 0;  // ring fill at each request while playing (average = sum / reads)
@@ -70,7 +84,15 @@ public:
         if (c_.target_frames > c_.high_frames) c_.target_frames = c_.high_frames;
         if (!c_.fade_frames) c_.fade_frames = 1;
         fill_min_.store(UINT64_MAX, std::memory_order_relaxed);
+        // RC12 spec 4.3: no allocation on the device thread for any request up to kPreallocFrames (audout asks for
+        // 512): the scratch buffers are sized here; a larger request still grows them once.
+        const size_t need = kPreallocFrames + kPreallocFrames / 100 + InterpKernel::kMaxTaps + 2;  // +1 % drift, kernel look-ahead
+        in_.resize(need * 2);
+        xf_.resize(size_t(c_.fade_frames) * 2);
+        if (kern_) { fl_.resize(kHist + need); fr_.resize(kHist + need); }
+        if (c_.replay_frames && c_.hold_frames) tail_.assign(size_t(c_.replay_frames) * 2, 0);
     }
+    static constexpr size_t kPreallocFrames = 4096;
     AudioPacer(const AudioPacer&) = delete;
     AudioPacer& operator=(const AudioPacer&) = delete;
 
@@ -97,6 +119,7 @@ public:
             fade_in_ = c_.fade_frames;
             decay_left_ = 0;
             clear_history();
+            drift_discontinuity();
         }
         // Fill statistics and the drift controller.
         fill_sum_.fetch_add(fill, std::memory_order_relaxed);
@@ -112,11 +135,29 @@ public:
         const double kp = 2.0 * c_.max_ppm;
         double ppm = err * kp;
         if (c_.integral_s > 0.0) {
-            i_ppm_ += err * kp * (static_cast<double>(n) / kOutputRate) / c_.integral_s;
+            bool integrate = true;
+            if (c_.drift_v2) {
+                const double un = ppm + i_ppm_;  // unclamped output
+                if ((un > double(c_.max_ppm) && err > 0) || (un < -double(c_.max_ppm) && err < 0)) integrate = false;
+                if (settle_left_ > 0.0) integrate = false;
+            }
+            if (integrate) i_ppm_ += err * kp * (static_cast<double>(n) / kOutputRate) / c_.integral_s;
             i_ppm_ = std::max(-double(c_.max_ppm), std::min(double(c_.max_ppm), i_ppm_));
             ppm += i_ppm_;
         }
         ppm = std::max(-double(c_.max_ppm), std::min(double(c_.max_ppm), ppm));
+        if (c_.drift_v2) {
+            const double dt = static_cast<double>(n) / kOutputRate;
+            const double step = double(c_.slew_ppm_per_s) * dt;
+            ppm = std::max(out_ppm_ - step, std::min(out_ppm_ + step, ppm));
+            out_ppm_ = ppm;
+            if (settle_left_ > 0.0) {
+                settle_left_ -= dt;
+            } else if (std::fabs(err) < 0.25) {
+                // The integral while the loop is quiet: what it knows of the clocks (5 s average).
+                i_settled_ += (i_ppm_ - i_settled_) * std::min(1.0, dt / 5.0);
+            }
+        }
         const double ratio = 1.0 + ppm * 1e-6;
         ratio_ppm_.store(static_cast<int64_t>(std::lround(ppm)), std::memory_order_relaxed);
 
@@ -133,6 +174,7 @@ public:
             frac_ = 0.0;
             ema_ = static_cast<double>(fill);
             clear_history();
+            drift_discontinuity();
         }
 
         const size_t need = static_cast<size_t>(std::floor(frac_ + double(n - 1) * ratio)) + 1 + (kern_ ? kern_->after() : 1);
@@ -182,6 +224,13 @@ public:
         played_.fetch_add(n, std::memory_order_relaxed);
     }
 
+    // NGB_APU_DRIFT=v2: after a restart or an overflow cut the integral goes back to its settled value and waits.
+    void drift_discontinuity() {
+        if (!c_.drift_v2) return;
+        i_ppm_ = i_settled_;
+        out_ppm_ = i_settled_;  // a restart fades in from silence, a cut crossfades: no pitch step to hide
+        settle_left_ = c_.settle_s;
+    }
     void clear_history() {
         std::fill(std::begin(hist_l_), std::end(hist_l_), 0.0f);
         std::fill(std::begin(hist_r_), std::end(hist_r_), 0.0f);
@@ -227,6 +276,9 @@ public:
         s.played_frames = played_.load(std::memory_order_relaxed);
         s.underruns = underruns_.load(std::memory_order_relaxed);
         s.concealed_frames = concealed_.load(std::memory_order_relaxed);
+        s.replayed_frames = replayed_.load(std::memory_order_relaxed);
+        s.synthesized_frames = synthesized_.load(std::memory_order_relaxed);
+        s.silence_frames = silence_.load(std::memory_order_relaxed);
         s.dropped_frames = dropped_.load(std::memory_order_relaxed);
         s.starts = starts_.load(std::memory_order_relaxed);
         s.fill_sum = fill_sum_.load(std::memory_order_relaxed);
@@ -279,18 +331,21 @@ private:
     }
     // Frames [from, n): the last sample played decays to 0 over fade_frames (after an underrun), then silence.
     void conceal(int16_t* out, size_t from, size_t n) {
+        size_t replayed = 0, synthesized = 0;
         for (size_t i = from; i < n; ++i) {
             if (decay_left_) {
                 const float g = float(decay_left_) / float(decay_total_ + 1);
                 if (decay_total_ == c_.fade_frames && !(c_.hold_frames && c_.replay_frames && tail_n_)) {
                     out[i * 2] = clamp16(last_[0] * g);
                     out[i * 2 + 1] = clamp16(last_[1] * g);
+                    ++synthesized;
                 } else {
                     // Ping-pong through the tail, newest sample first: continuous with what was just played.
                     const size_t L = tail_n_, t = decay_total_ - decay_left_ + 1, p = t % (2 * L);
                     const size_t idx = p < L ? L - 1 - p : p - L;
                     out[i * 2] = clamp16(tail_[idx * 2] * g);
                     out[i * 2 + 1] = clamp16(tail_[idx * 2 + 1] * g);
+                    ++replayed;
                 }
                 --decay_left_;
             } else {
@@ -299,6 +354,9 @@ private:
         }
         if (started_ && n > from) {
             concealed_.fetch_add(n - from, std::memory_order_relaxed);
+            replayed_.fetch_add(replayed, std::memory_order_relaxed);
+            synthesized_.fetch_add(synthesized, std::memory_order_relaxed);
+            silence_.fetch_add(n - from - replayed - synthesized, std::memory_order_relaxed);
             played_.fetch_add(n - from, std::memory_order_relaxed);
         }
     }
@@ -312,12 +370,13 @@ private:
     float hist_l_[kHist] = {}, hist_r_[kHist] = {};
     bool playing_ = false, started_ = false;
     double frac_ = 0.0, ema_ = 0.0, i_ppm_ = 0.0;
+    double out_ppm_ = 0.0, i_settled_ = 0.0, settle_left_ = 0.0;  // drift_v2
     unsigned fade_in_ = 0, decay_left_ = 0, decay_total_ = 0;
     std::vector<int16_t> tail_;  // newest replay_frames played (oldest first, right-aligned)
     size_t tail_n_ = 0;
     int16_t last_[2] = {0, 0};
     std::atomic<uint64_t> reads_{0}, played_{0}, underruns_{0}, concealed_{0}, dropped_{0}, starts_{0}, fill_sum_{0},
-        fill_reads_{0}, fill_min_{0}, fill_max_{0}, fill_{0};
+        fill_reads_{0}, fill_min_{0}, fill_max_{0}, fill_{0}, replayed_{0}, synthesized_{0}, silence_{0};
     std::atomic<int64_t> ratio_ppm_{0};
     std::atomic<bool> playing_flag_{false};
 };

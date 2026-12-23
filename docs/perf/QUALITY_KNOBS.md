@@ -169,6 +169,18 @@ performance. rc10.1 (`gfx::dyn_res_plan_for`, `src/gfx/quality_map.hpp`):
 - Budget = the lock's frame time capped by the GPU knee (`dyn_res_budget_ms`, 20 ms): 16.7 ms at 60, 20 ms at 30 (the
   rc6/rc10 fence wait grows past about 20 GPU ms per flip). `NGB_DYN_RES_KNEE_MS` moves the knee, `NGB_DYN_RES_LEGACY=1`
   restores the rc10 controller (start at the ceiling, floor 1.0, 1000 / fps).
+- rc11c (default on, supervisor 2026-12-23): three changes to when the scale steps down.
+  - Fence wait. The render thread's fence wait per flip is a second "over budget" signal (4 ms; `NGB_DYN_RES_FENCE_MS`
+    moves it, `=0` is off). The timestamp queries cover the game's own passes only: in the rc11b console log (diag-007)
+    one minute at scale 2.25 has `gpu_ms=10.75` per flip, under 0.95 x 16.7, with `fence_ms=15.12` (55 flips a second),
+    and the scale stayed at 2.25 for 86.8 s. A window at or over the threshold counts as over budget (one step per
+    cooldown, no jump); a step up needs the wait under half of it. In-level blocks of the same log wait 0.03-1.8 ms.
+    `DYN_RES` lines carry `fence_ms= fence_at_ms= fence_downs=`.
+  - Headroom. At a 60 fps target the step-down threshold is 85 % of the budget (14.2 ms), not 95 % (15.9 ms, which left
+    0.8 ms of the frame for everything the timestamps do not cover). At 30 the 20 ms knee already is the headroom.
+  - Panic step. One window over 1.5 x budget steps at once instead of after two (the 2 s cooldown still spaces changes).
+  `NGB_DYN_RES_HEADROOM=0` restores the rc11b thresholds; `NGB_DYN_RES_LEGACY=1` turns all three off with the rest.
+  Not console-tested: the host harness has no dynamic resolution, so the proof is the next console log.
 - `RENDER_SCALE` gains `floor=`, `budget_ms=` and `time_s=` (seconds at each scale over the session); `scripts/diag-summary`
   prints them as "render scale ... time at scale".
 - Shadows stay on in every preset (the lit fallback looked wrong on the console). Cost per level: Low compares once,
@@ -247,10 +259,23 @@ A scale or MSAA step re-creates the render targets at their next use, as a dynam
 Shadow-map resolution is not a level: the shadow maps are the title's own render targets and already follow the render
 scale (levels 1 and 4).
 
+rc11c controller changes (the mode is still opt-in and EXPERIMENTAL; nothing changes while it is off):
+
+- GPU spikes pass the gate. The gate compared the window's mean GPU time with 18 ms; the rc11b console log (diag-007)
+  has late windows at a mean of 11-14 ms per flip whose late frames carried 42-75 ms of GPU work, so 57 of 60 late
+  windows were counted CPU bound and the mode never left level 0. A late frame whose own GPU time is at least
+  `late_gpu_ms` (25 ms) now passes the gate for its window (`spike=` counts those windows). Two such windows in a row are
+  still needed, so one burst of two or three long frames does not step.
+- A level keeps earning its place (NEXT.md item 1). After the first check of a run of steps down, the same test (late
+  share at most 0.67 of what it was, or mean frame time at most 0.90) runs again every `hold_windows` (10) windows; when
+  it fails the mode goes back up one level and steps down wait (the doubling lockout). `hold_reverts=` counts them.
+- A step up no longer needs ten windows without a single late frame: a window with a late share of at most `up_share`
+  (0.04, one frame in thirty) counts as clean.
+
 Diagnostics: `STABLE30_MODE on|off avail=0x.. floor=..` when the mode changes; one `STABLE30 step=down|up level=N (name)
 from=M scale= msaa= pcf= aniso= fsr=` line per step (`step=revert` for an undone run); in every diag block `STABLE30
 on|off level=N time_s=0:s,1:s,2:s,3:s,4:s,5:s down=N up=N reverts=N windows=N late_windows=N cpu_bound=N frames=N
-late_frames=N judder=N lockout_ms=N down_lockout_ms=N avail=0x..`. The level in force is published to the UNDER30 lines (`gfx::stable30_publish_level`, `src/gfx/stable30_under30.hpp`;
+late_frames=N judder=N lockout_ms=N down_lockout_ms=N avail=0x.. spike=N hold_reverts=N`. The level in force is published to the UNDER30 lines (`gfx::stable30_publish_level`, `src/gfx/stable30_under30.hpp`;
 -1 while the mode is off), which print the frame time at each level per scene class ([UNDER30.md](UNDER30.md)). The overlay's
 Info page shows "Stable 30 (EXPERIMENTAL): off" or "level N (name)".
 

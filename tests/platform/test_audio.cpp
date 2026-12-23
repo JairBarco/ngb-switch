@@ -11,6 +11,7 @@
 #include "../../src/platform/adpcm_xbox.hpp"
 #include "../../src/platform/audio_mixer.hpp"
 #include "../../src/platform/audio_resample.hpp"
+#include "../../src/platform/audio_device_stats.hpp"
 #include "../../src/platform/audio_pacer.hpp"
 #include "../../src/platform/audio_ring.hpp"
 #include "../../src/platform/audio_sink.hpp"
@@ -503,7 +504,11 @@ constexpr double kTwoPi = 6.28318530717958647692;
 // A 220 Hz sine source written to the ring in bursts; the device reads 512 frames whenever due. Simulated time.
 struct PaceSim {
     AudioRing ring{9600};
-    AudioPacer pacer{ring};
+    AudioPacer pacer;
+    PaceSim() : PaceSim(PacerConfig()) {}
+    explicit PaceSim(const PacerConfig& c) : pacer(ring, c) {}
+    int64_t max_ppm_step = 0, last_ppm = 0;  // largest change of the correction between two device reads
+    std::vector<int64_t>* trace = nullptr;   // the correction at each device read (one per 10.67 ms)
     double phase = 0, amp = 8000;
     uint64_t clicks = 0, overrun = 0;
     int prev = 0;
@@ -531,6 +536,12 @@ struct PaceSim {
             }
             if (t >= next_dev) {
                 pacer.read(out.data(), 512);
+                {
+                    const int64_t ppm = pacer.stats().ratio_ppm;
+                    max_ppm_step = std::max<int64_t>(max_ppm_step, std::llabs(ppm - last_ppm));
+                    last_ppm = ppm;
+                    if (trace) trace->push_back(ppm);
+                }
                 for (int i = 0; i < 512; ++i) {
                     // The resampler moves the pitch by at most 0.5 %, a crossfade or fade by amp / 96 per frame.
                     if (count_clicks && have && std::abs(out[2 * i] - prev) > slope * 1.1 + amp / 96.0 + 2) ++clicks;
@@ -629,6 +640,38 @@ TEST(pacer_underrun_replays_the_tail_then_fades_to_silence_without_clicks) {
     CHECK(clicks == 0);
     CHECK(loud > 300);      // replayed, not an instant cut to silence
     CHECK(tail_loud == 0);  // and silent once the hold has faded
+    // RC12 accounting: the 50 ms hold is repeated audio, the rest is missing; nothing is unaccounted for.
+    CHECK(st.replayed_frames == c.hold_frames && st.synthesized_frames == 0);
+    CHECK(st.silence_frames > 0 && st.replayed_frames + st.synthesized_frames + st.silence_frames == st.concealed_frames);
+}
+
+// NGB_APU_CONCEAL=fade (hold_frames = 0): the same starvation with no repeated audio: a 2 ms decay, then silence.
+TEST(pacer_fade_recovery_repeats_nothing_and_accounts_for_every_concealed_frame) {
+    AudioRing r(9600);
+    PacerConfig c;
+    c.hold_frames = 0;
+    AudioPacer p(r, c);
+    std::vector<int16_t> in(2 * 4800), out(2 * 256);
+    double ph = 0;
+    for (size_t i = 0; i < 4800; ++i, ph += kTwoPi * 220 / 48000) in[2 * i] = in[2 * i + 1] = int16_t(8000 * std::sin(ph));
+    r.write(in.data(), 4800);
+    int prev = 0, worst = 0;
+    unsigned late_loud = 0;
+    for (int k = 0; k < 60; ++k) {
+        p.read(out.data(), 256);
+        for (int i = 0; i < 256; ++i) {
+            worst = std::max(worst, std::abs(out[2 * i] - prev));
+            prev = out[2 * i];
+            if (k >= 20 && out[2 * i]) ++late_loud;  // 13 ms after the ring ran dry: already silent
+        }
+    }
+    const auto st = p.stats();
+    CHECK(st.underruns == 1);
+    CHECK(st.replayed_frames == 0);
+    CHECK(st.synthesized_frames > 0 && st.synthesized_frames <= c.fade_frames);
+    CHECK(st.replayed_frames + st.synthesized_frames + st.silence_frames == st.concealed_frames);
+    CHECK(late_loud == 0);
+    CHECK(worst < 8000 * kTwoPi * 220 / 48000 * 1.1 + 8000.0 / 96 + 2);  // no step larger than the tone's slope plus the decay's
 }
 
 TEST(pacer_fast_producer_is_cut_back_without_overflow) {
@@ -658,4 +701,126 @@ TEST(pacer_starvation_fades_out_and_restarts_with_a_fade_in) {
     int16_t out[64];
     p.read(out, 32);
     CHECK(p.stats().concealed_frames == 0 && p.stats().played_frames == 0 && out[0] == 0);
+}
+
+// ---- device queue monitor (RC12 4.1 stage 6: the device's own queue running dry is invisible to the pacer) ----
+TEST(device_queue_monitor_counts_a_dry_queue_and_the_time_it_was_empty) {
+    DeviceQueueMonitor m(512);
+    const int64_t ms = 1000000;
+    m.poll(0, 0, 4);                // priming: nothing queued before the first submission is not a dry queue
+    CHECK(m.stats().dry_polls == 0);
+    m.poll(11 * ms, 3, 1);          // one buffer played, refilled
+    m.poll(22 * ms, 3, 1);
+    CHECK(m.stats().dry_polls == 0 && m.stats().min_held == 3);
+    // The feeder is late by 60 ms: four buffers (42.67 ms) cannot cover it, the device was silent for 17.3 ms at least.
+    m.poll(82 * ms, 0, 4);
+    DeviceQueueMonitor::Stats s = m.stats();
+    CHECK(s.dry_polls == 1 && s.min_held == 0);
+    CHECK(s.max_poll_gap_ns == 60 * ms);
+    CHECK(s.dry_ns > 17 * ms && s.dry_ns < 18 * ms);
+    CHECK(s.submitted_frames == 10 * 512);
+    CHECK(s.polls == 4);
+    // A poll that finds the queue empty but within what was queued (it drained exactly) counts dry, with no dry time.
+    m.poll(120 * ms, 0, 4);
+    CHECK(m.stats().dry_polls == 2 && m.stats().dry_ns == s.dry_ns);
+}
+
+TEST(device_queue_monitor_reports_played_against_wall_time) {
+    DeviceQueueMonitor m(512);
+    CHECK(!m.stats().played_valid);
+    CHECK(DeviceQueueMonitor::format(m.stats()) ==
+          "AUDIO_DEV polls=0 dry_polls=0 dry_ms=0.0 min_held=0 max_poll_gap_ms=0.0 submitted_ms=0.0 played_ms=-1.0 wall_ms=-1.0 "
+          "shortfall_ms=-1.0");
+    m.played(1000000000, 96000);             // the origin: counts from here
+    m.played(2000000000, 96000 + 47040);     // one second of wall time, 980 ms played: 20 ms were not sound
+    const DeviceQueueMonitor::Stats s = m.stats();
+    CHECK(s.played_valid && s.played_frames == 47040 && s.wall_ns == 1000000000);
+    m.poll(0, 0, 4);
+    CHECK(DeviceQueueMonitor::format(m.stats()) ==
+          "AUDIO_DEV polls=1 dry_polls=0 dry_ms=0.0 min_held=0 max_poll_gap_ms=0.0 submitted_ms=42.7 played_ms=980.0 wall_ms=1000.0 "
+          "shortfall_ms=20.0");
+}
+// ---- NGB_APU_DRIFT=v2 (RC12 spec 4.5): bounded, slew-limited, anti-windup, reset after a discontinuity ----
+namespace {
+PacerConfig drift_v2_config() {
+    PacerConfig c;
+    c.drift_v2 = true;
+    return c;
+}
+}  // namespace
+
+TEST(drift_v2_holds_the_target_under_standing_drift_like_the_shipped_controller) {
+    for (double rate : {0.997, 1.003}) {
+        PaceSim s(drift_v2_config());
+        s.run(120, rate, 33.3);
+        const auto a = s.pacer.stats();
+        s.run(600, rate, 33.3);
+        const auto b = s.pacer.stats();
+        const double avg_ms = double(b.fill_sum - a.fill_sum) / double(b.fill_reads - a.fill_reads) / 48.0;
+        std::printf("  v2, 10 min at %.3f x: fill avg %.1f ms, drift %lld ppm, underruns %llu, dropped %llu, largest step %lld ppm\n",
+                    rate, avg_ms, (long long)b.ratio_ppm, (unsigned long long)b.underruns,
+                    (unsigned long long)b.dropped_frames, (long long)s.max_ppm_step);
+        CHECK(avg_ms > 54 && avg_ms < 66);
+        CHECK(b.underruns == 0 && b.dropped_frames == 0 && s.clicks == 0);
+        CHECK(std::llabs(b.ratio_ppm) <= 5000);
+    }
+}
+
+TEST(drift_v2_is_slew_limited) {
+    // 512 frames per read at 1000 ppm/s: at most 10.7 ppm per read (+1 for the rounding of the reported value). The
+    // shipped controller jumps by hundreds of ppm on a burst.
+    PaceSim v1, v2(drift_v2_config());
+    for (PaceSim* s : {&v1, &v2}) {
+        s->run(20, 1.0, 33.3);
+        s->run(20, 1.001, 33.3);  // the producer's clock steps by 0.1 %, then by 0.2 % the other way
+        s->run(20, 0.999, 33.3);
+    }
+    std::printf("  largest change of the correction between two reads: shipped %lld ppm, v2 %lld ppm\n",
+                (long long)v1.max_ppm_step, (long long)v2.max_ppm_step);
+    CHECK(v2.max_ppm_step <= 12);
+    CHECK(v1.max_ppm_step > v2.max_ppm_step);
+    CHECK(v2.pacer.stats().underruns == 0);
+}
+
+TEST(drift_v2_does_not_wind_up_in_a_stall_and_returns_to_its_settled_value) {
+    // A long quiet stretch at +0.1 % teaches the integral the clocks; then the producer starves for 20 s (a guest
+    // stall: 60 % of real time), then it is back. The shipped controller leaves the stall with its integral bent
+    // towards the rail; v2 restarts from what it had learned.
+    int64_t before[2] = {0, 0}, peak[2] = {0, 0};
+    double mean_dev[2] = {0, 0};
+    uint64_t underruns[2] = {0, 0};
+    for (int v = 0; v < 2; ++v) {
+        PaceSim s(v ? drift_v2_config() : PacerConfig());
+        s.run(180, 1.001, 8);
+        before[v] = s.pacer.stats().ratio_ppm;
+        s.run(30, 0.992, 8, false);  // 0.8 % slow: more than the controller may correct
+        std::vector<int64_t> tr;
+        s.trace = &tr;
+        const uint64_t u0 = s.pacer.stats().underruns;
+        s.run(30, 1.001, 8, false);
+        underruns[v] = s.pacer.stats().underruns - u0;
+        // The 15 s after the stall (1406 reads): how far the correction is from what the clocks need, and for how long.
+        const size_t n = std::min<size_t>(tr.size(), 1406);
+        for (size_t i = 0; i < n; ++i) {
+            const int64_t d = std::llabs(tr[i] - before[v]);
+            peak[v] = std::max(peak[v], d);
+            mean_dev[v] += double(d) / double(n);
+        }
+        std::printf("  %s: settled %lld ppm; 15 s after a 30 s stall: mean pitch error %.0f ppm, peak %lld ppm; underruns %llu\n",
+                    v ? "v2     " : "shipped", (long long)before[v], mean_dev[v], (long long)peak[v],
+                    (unsigned long long)underruns[v]);
+    }
+    CHECK(std::llabs(before[0] - 1000) < 400 && std::llabs(before[1] - 1000) < 400);  // both learned +0.1 %
+    CHECK(peak[0] > 5500);                       // shipped: left at the rail (-5000 against +1000 needed)
+    CHECK(peak[1] < 3500);                       // v2: never near it
+    CHECK(mean_dev[1] < 0.6 * mean_dev[0]);
+    CHECK(underruns[1] <= underruns[0]);
+}
+
+TEST(drift_off_is_ratio_one) {
+    PacerConfig c;
+    c.max_ppm = 0;
+    PaceSim s(c);
+    s.run(30, 1.001, 8);
+    CHECK(s.pacer.stats().ratio_ppm == 0 && s.max_ppm_step == 0);
 }

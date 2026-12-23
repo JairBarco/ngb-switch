@@ -106,6 +106,7 @@ namespace ngb::overlay {
     X(NotePerf30, "30 fps cap only in this build: no CPU saving", "Solo límite de 30 fps en esta versión: sin ahorro de CPU") \
     X(StatusEnhancedLocked, "Enhanced is locked until the frame-time readout proves headroom", "Mejorado se bloquea hasta que el medidor demuestre margen") \
     X(FrameHud, "Frame-time readout", "Medidor de tiempo de cuadro") \
+    X(Profiler, "Profiler in logs", "Perfilador en registros") \
     X(HudAvg, "avg", "prom") \
     X(HudGame, "game", "juego") \
     X(HudDisplay, "display", "pantalla") \

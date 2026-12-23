@@ -229,6 +229,52 @@ class Packer(V2Base):
         self.assert_roundtrip()
 
 
+class LatencyPolicy(V2Base):
+    """RC12 5.1: listed latency-critical files are stored with independent (or raw) blocks, byte-identical after decode."""
+
+    def test_independent_file_has_no_reference_and_raw_file_no_compression(self):
+        base, var = variant_pair()
+        shared = os.urandom(BS)
+        self.put("movie/a.sfd", base)
+        self.put("movie/b.sfd", var)                       # would reference a.sfd
+        self.put("snd/x.afs", shared + os.urandom(BS))
+        self.put("snd/y.afs", shared + bytes(BS))          # would be a cross-file duplicate; the zero block compresses
+        rules = zpack.parse_policy("# comment\nindependent movie/b.*\nraw SND/Y.AFS  # case-insensitive\n")
+        st = zpack.pack_tree(self.src, self.dst, self.backend, 9, jobs=2, shift=SHIFT, version=2, policy=tuple(rules))
+        self.assertEqual(st["policy_files"], 2)
+        self.assertTrue(all(k in (KIND_RAW, KIND_ZSTD) for k in self.kinds("movie/b.sfd")))
+        self.assertEqual(self.kinds("snd/y.afs"), [KIND_RAW, KIND_RAW])
+        self.assertEqual(zpack.read_header(os.path.join(self.dst, "snd/y.afs")).bases, [])
+        self.assert_roundtrip()
+
+    def test_no_policy_output_is_unchanged(self):
+        base, var = variant_pair()
+        self.put("movie/a.sfd", base)
+        self.put("movie/b.sfd", var)
+        self.pack()
+        before = {}
+        for rel in ("movie/a.sfd", "movie/b.sfd"):
+            with open(os.path.join(self.dst, rel), "rb") as fh:
+                before[rel] = fh.read()
+        shutil.rmtree(self.dst)
+        zpack.pack_tree(self.src, self.dst, self.backend, 9, jobs=2, shift=SHIFT, version=2,
+                        policy=tuple(zpack.parse_policy("raw nothing/*\n")))
+        for rel, data in before.items():
+            with open(os.path.join(self.dst, rel), "rb") as fh:
+                self.assertEqual(fh.read(), data, rel)
+
+    def test_v1_raw_policy_and_bad_lines(self):
+        self.put("a.bin", bytes(4 * BS))
+        zpack.pack_tree(self.src, self.dst, self.backend, 9, jobs=2, shift=SHIFT, version=1,
+                        policy=(("raw", "a.bin"),))
+        self.assertEqual(self.kinds("a.bin"), [KIND_RAW] * 4)   # zero blocks would compress; raw keeps them as they are
+        self.assert_roundtrip()
+        with self.assertRaises(zpack.ZpackError):
+            zpack.parse_policy("fast *.afs\n")
+        with self.assertRaises(zpack.ZpackError):
+            zpack.parse_policy("raw\n")
+
+
 class Failures(V2Base):
     def setUp(self):
         super().setUp()
