@@ -122,6 +122,19 @@ struct ApuVoiceCounters {
 };
 std::string format_apu_voices(const ApuVoiceCounters& c);
 
+// APU_RT, one per diag block (RC12 spec 4.3): the real-time behaviour of the two audio threads since the previous
+// block. "APU_RT vp_iters=.. vp_late_max_us=.. vp_lock_wait_max_us=.. vp_chunk_max_us=.. mix_block_avg_us=..
+// mix_block_max_us=.. sink_dropped=..". vp_*: the voice processor thread (2 ms period): loop iterations, its latest
+// wake-up, its longest wait for the APU lock it shares with the guest's register accesses, and the longest it held that
+// lock for one chunk of frames. mix_*: the mixer thread's cost per 5 ms block (max is since boot). sink_dropped: frames
+// the mixer could not hand to the output ring within 100 ms (cumulative).
+struct ApuRtCounters {
+    bool valid = false;
+    uint64_t vp_iters = 0, vp_late_max_ns = 0, vp_lock_wait_max_ns = 0, vp_chunk_max_ns = 0;
+    uint64_t mix_blocks = 0, mix_ns = 0, mix_max_block_ns = 0, sink_dropped = 0;
+};
+std::string format_apu_rt(const ApuRtCounters& c);
+
 // Which session file to use in logs/ and which old ones to delete. `existing` are file names in the folder; only
 // "diag-NNN.txt" and "diag-NNN.old.txt" are looked at. The new session is one above the highest number; sessions at or
 // below (new - keep) are listed in `prune`.

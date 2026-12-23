@@ -282,6 +282,19 @@ struct GameAudio {
         if (!engine) return "AUDIO_DEV off (no audio output)";
         return platform::DeviceQueueMonitor::format(out.device_stats());
     }
+    // The APU_RT diagnostics line (RC12 spec 4.3): the two audio threads' timing since the previous block.
+    std::string rt_line() const {
+        if (!engine) return platform::format_apu_rt(platform::ApuRtCounters{});
+        const auto st = engine->stats();
+        unsigned long long v[4] = {};
+        ngb_boot_apu_vp_diag(v);
+        platform::ApuRtCounters c;
+        c.valid = true;
+        c.vp_iters = v[0]; c.vp_late_max_ns = v[1]; c.vp_lock_wait_max_ns = v[2]; c.vp_chunk_max_ns = v[3];
+        c.mix_blocks = st.blocks; c.mix_ns = st.mix_ns; c.mix_max_block_ns = st.max_block_ns;
+        c.sink_dropped = sink.dropped();
+        return platform::format_apu_rt(c);
+    }
     // The APU_VOICES diagnostics line.
     std::string voices_line() const {
         if (!engine) return platform::format_apu_voices(platform::ApuVoiceCounters{});
@@ -1796,6 +1809,7 @@ int main(int argc, char** argv) {
         diag_note(audio.diag_line());
         diag_note(audio.device_line());
         diag_note(audio.voices_line());
+        diag_note(audio.rt_line());
         {  // ADR 0047: one APU_I3DL2 line per change of the title's reverb environment since the last report
             std::vector<std::string> ll;
             if (audio.engine) audio.engine->listener_lines(&ll);
