@@ -544,6 +544,46 @@ TEST(scene_prefetch_reads_the_scene_ahead_and_drops_the_old_one) {
     e.z.close(fb);
 }
 
+TEST(request_states_bound_read_ahead_and_count_every_block) {
+    // RC12 5.2 (request_states): the same bytes as without it; speculative read-ahead is refused past the byte budget
+    // (backpressure: those blocks are just not read ahead), every finished block retires from the table, and a scene
+    // change drops the old scene's queued blocks from the table too.
+    for (int pass = 0; pass < 2; ++pass) {
+        ZpackOptions o;
+        o.readahead_base = 4;
+        o.readahead_max = 8;
+        o.request_states = true;
+        o.req_cfg.spec_budget_bytes = pass ? 2ull * BS : 64ull * BS;   // pass 1: room for two blocks only
+        PEnv e(o);
+        const std::string data = zt::synth(12 * BS, 'm', 51);
+        e.mem.put_file("sd/game/s.bin", zt::pack(data, 3));
+        std::atomic<bool> go{false};
+        CHECK(e.worker.post([&](bool) { while (!go.load()) std::this_thread::yield(); }, false));   // hold the worker
+        const IVfs::Fd fd = e.open("sd/game/s.bin");
+        CHECK(e.read(fd, 0, 100) == data.substr(0, 100));
+        CHECK(e.read(fd, 100, 100) == data.substr(100, 100));   // sequential: read-ahead asked for
+        ZpackStats s = e.z.stats();
+        CHECK(s.req_on && s.req.submitted >= 2);
+        if (pass) CHECK(s.req.refused > 0);
+        else CHECK(s.req.refused == 0);
+        go = true;
+        e.worker.wait_idle();
+        bool same = true;
+        for (uint64_t off = 0; off < data.size(); off += 40000) {
+            const uint32_t n = static_cast<uint32_t>(std::min<uint64_t>(40000, data.size() - off));
+            same &= e.read(fd, off, n) == data.substr(size_t(off), n);
+        }
+        e.worker.wait_idle();
+        CHECK(same);
+        s = e.z.stats();
+        uint64_t live = 0;
+        for (int k = 0; k < io::kReqStates; ++k) live += s.req.in_state[k];
+        CHECK(live == 0);   // every block retired (in the cache or read directly)
+        CHECK(s.errors == 0 && s.req.failed == 0 && s.req.bad_transitions == 0);
+        e.z.close(fd);
+    }
+}
+
 TEST(scene_window_zero_keeps_the_plain_lookahead) {
     ZpackOptions o;
     o.readahead_base = 0;
