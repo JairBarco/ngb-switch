@@ -43,6 +43,7 @@
 
 #include "diag.hpp"
 #include "io_prefetch.hpp"
+#include "io_request.hpp"
 #include "vfs.hpp"
 
 namespace ngb::kshim {
@@ -130,6 +131,9 @@ struct ZpackStats {
     // the host time inside zstd, and the host time readers spent in read() (blocked on the request; the worst one too).
     uint64_t reads = 0, bytes_requested = 0, bytes_physical = 0, bytes_decoded = 0;
     uint64_t decode_ns = 0, read_ns = 0, max_read_ns = 0;
+    // RC12 5.2 request table (ZpackOptions::request_states): its counters, when on.
+    bool req_on = false;
+    io::ReqStats req;
 };
 
 // Read-ahead and cache configuration (docs/architecture/IO_PREFETCH.md). The defaults fit the memory budget of
@@ -154,6 +158,11 @@ struct ZpackOptions {
     size_t pinned_containers = 16;       // containers kept open for list prefetches of files the guest has not opened
     size_t base_containers = 16;         // v2: base containers kept open while their referrers stream (ADR 0034 3.1)
     bool cache_ref_bases = false;        // v2: keep the base blocks a reference decoded in the cache (ADR 0034 3.4)
+    // RC12 5.2 (NGB_IO_REQ=1, off by default): every read-ahead and demand block goes through an io::RequestTable
+    // (io_request.hpp): coalesced, demand over speculative, speculative work bounded by req_cfg (a refused block is
+    // simply not read ahead), scene changes drop queued speculative blocks, and each block's states are counted.
+    bool request_states = false;
+    io::ReqTableConfig req_cfg;
 };
 
 class IoWorker;
@@ -301,6 +310,7 @@ private:
     ZpackStats st_;
     // Updated outside mu_ (decodes run unlocked): folded into stats().
     std::atomic<uint64_t> phys_bytes_{0}, decoded_bytes_{0}, decode_ns_{0};
+    std::unique_ptr<io::RequestTable> req_;  // opt_.request_states only
 };
 
 }  // namespace ngb::kshim
